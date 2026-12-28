@@ -807,13 +807,41 @@ func TestAResumePreflightForAnUnknownSessionIsRefusedWithoutTheController(t *tes
 	}
 }
 
-// The web Resume action refuses a session's placement before the controller
+// The web Resume action refuses a restore's placement before the controller
 // decides anything, so the preflight a browser runs first must answer that
-// refusal in the same words rather than call the session ready (#3242): a
-// failed first launch retried on a runtime since turned off, a parked
-// session on a target its checkout cannot resume on, a runtime that is not
-// installed, and a profile since deleted.
-func TestAResumePreflightAnswersTheResumeActionsRefusalWithoutTheController(t *testing.T) {
+// refusal in the same words, in the caller's language, rather than call the
+// session ready (#3242).
+func TestAResumePreflightAnswersTheResumeActionsRefusalForARestoreWithoutTheController(t *testing.T) {
+	app := newPlainViewerApp(t)
+	snapshot := app.server.snapshotTx.Borrow()
+	session := snapshot.Sessions.Rows.GetShared("session-1")
+	refusal := validationRefusal(t, validateAction(ControllerActionResume{
+		SessionID: session.ID, WorkspaceID: session.WorkspaceID, ProfileID: "deleted",
+		TargetID: "podman", Queue: core.ResumeQueueDispositionStart,
+	}, &snapshot))
+	if refusal.status != http.StatusBadRequest || refusal.words.IsZero() {
+		t.Fatalf("the Resume action answered %d %q, want a worded 400", refusal.status, refusal.message)
+	}
+	for _, language := range []string{"en", "fr"} {
+		done := startViewerRequest(app.handler, http.MethodPost, "/api/v1/preflight/resume",
+			map[string]string{"Cookie": testViewerCookie(), "Content-Type": "application/json", "Accept-Language": language},
+			`{"session_id":"session-1","profile_id":"deleted","target_id":"podman"}`)
+		response := awaitResponse(t, done)
+		want := map[string]any{"kind": "unavailable", "detail": refusal.words.In(l10n.For(l10n.Language(language)))}
+		if response.Code != http.StatusOK || !reflect.DeepEqual(jsonValue(t, response.Body.String()), want) {
+			t.Fatalf("%s preflight = %d %s, want 200 %v", language, response.Code, response.Body, want)
+		}
+	}
+	if !noCall(app.preflights) {
+		t.Fatal("the preflight reached the controller")
+	}
+}
+
+// A parked wake and a failed-launch retry restore nothing, and the daemon
+// alone decides their placement (#3400): the web Resume action passes them
+// through, and the preflight asks the daemon, whatever the snapshot says
+// about the target or the profile.
+func TestResumePreflightDefersWakesAndLaunchRetriesToTheDaemon(t *testing.T) {
 	for _, test := range []struct {
 		name, request string
 		adjust        func(*core.Config, *core.StateState)
@@ -880,25 +908,19 @@ func TestAResumePreflightAnswersTheResumeActionsRefusalWithoutTheController(t *t
 			if request.ProfileID != nil {
 				profile = *request.ProfileID
 			}
-			refusal := validationRefusal(t, validateAction(ControllerActionResume{
+			err := validateAction(ControllerActionResume{
 				SessionID: session.ID, WorkspaceID: session.WorkspaceID, ProfileID: profile,
 				TargetID: request.TargetID, Queue: core.ResumeQueueDispositionStart,
-			}, &snapshot))
-			if refusal.status != http.StatusBadRequest || refusal.words.IsZero() {
-				t.Fatalf("the Resume action answered %d %q, want a worded 400", refusal.status, refusal.message)
+			}, &snapshot)
+			if err != nil {
+				t.Fatal(err)
 			}
-			for _, language := range []string{"en", "fr"} {
-				done := startViewerRequest(app.handler, http.MethodPost, "/api/v1/preflight/resume",
-					map[string]string{"Cookie": testViewerCookie(), "Content-Type": "application/json", "Accept-Language": language},
-					test.request)
-				response := awaitResponse(t, done)
-				want := map[string]any{"kind": "unavailable", "detail": refusal.words.In(l10n.For(l10n.Language(language)))}
-				if response.Code != http.StatusOK || !reflect.DeepEqual(jsonValue(t, response.Body.String()), want) {
-					t.Fatalf("%s preflight = %d %s, want 200 %v", language, response.Code, response.Body, want)
-				}
-			}
-			if !noCall(app.preflights) {
-				t.Fatal("the preflight reached the controller")
+			done := startViewerRequest(app.handler, http.MethodPost, "/api/v1/preflight/resume", map[string]string{"Cookie": testViewerCookie(), "Content-Type": "application/json"}, test.request)
+			call := receiveCall(t, app.preflights, "the controller to be asked")
+			call.resume.reply.Send(InnerOk[PreflightResume, PreflightFailure](PreflightResumeReady{}))
+			response := awaitResponse(t, done)
+			if response.Code != http.StatusOK || !reflect.DeepEqual(jsonValue(t, response.Body.String()), map[string]any{"kind": "ready"}) {
+				t.Fatalf("preflight = %d %s", response.Code, response.Body)
 			}
 		})
 	}

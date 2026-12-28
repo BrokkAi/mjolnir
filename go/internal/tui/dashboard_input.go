@@ -821,6 +821,14 @@ func (d *DashboardState) handleSessionActionKey(key tea.KeyMsg) DashboardAction 
 	return nil
 }
 
+// A failed upgrade owns Enter and its row hint even if the profile is missing.
+func (d *DashboardState) configurationRepairIssue(session *core.SessionRecord) (string, bool) {
+	if d.verdict(session.ID).ContainerUpgrade != core.ContainerUpgradeDispositionNone {
+		return "", false
+	}
+	return d.state.Get().ConfigurationIssue(session, d.config.Get())
+}
+
 // openSelectedSession opens the selected session's conversation and hands
 // the keyboard to its composer.
 //
@@ -849,7 +857,7 @@ func (d *DashboardState) openSelectedSession() DashboardAction {
 	if d.IsNativeAgent(session.ID) || d.IsStoppedSubagent(session.ID) {
 		return DashboardActionOpen{SessionID: session.ID}
 	}
-	if issue, ok := d.state.Get().ConfigurationIssue(session, d.config.Get()); ok {
+	if issue, ok := d.configurationRepairIssue(session); ok {
 		dialog := d.confirmDialog(ConfirmationConfigurationRepair{
 			SessionID: session.ID,
 			Error:     issue,
@@ -887,12 +895,27 @@ func (d *DashboardState) openSelectedSession() DashboardAction {
 		d.mode = ModeConfirm{&dialog}
 		return DashboardActionNone{}
 	}
-	if _, ok := d.failedLaunchRetries[session.ID]; ok {
-		return recoverFailed(true, true)
-	}
+	verdict := d.verdict(session.ID)
 	if transition := d.TransitionKind(session.ID); transition != nil {
 		d.notices.Set(l10n.F("%s is in progress; select another session while it completes.", transition.Label()))
 		return DashboardActionNone{}
+	}
+	if verdict.ContainerUpgrade != core.ContainerUpgradeDispositionNone {
+		if d.resumeInProgress(verdict) {
+			return DashboardActionNone{}
+		}
+		dialog := d.confirmDialog(ConfirmationRecoverFailed{
+			SessionID:    session.ID,
+			Error:        session.LastError,
+			Refusal:      upgradeRecoveryRefusal(session.ID, verdict),
+			DestroyOnly:  verdict.ContainerUpgrade == core.ContainerUpgradeDispositionHeld,
+			RetryUpgrade: verdict.ContainerUpgradeRetry.Offered(),
+		})
+		d.mode = ModeConfirm{&dialog}
+		return DashboardActionNone{}
+	}
+	if _, ok := d.failedLaunchRetries[session.ID]; ok {
+		return recoverFailed(true, true)
 	}
 	if d.TransitionFailureKind(session.ID) != nil {
 		return recoverFailed(d.verdict(session.ID).RecoveryAvailable, false)

@@ -286,12 +286,18 @@ func (r *RuntimeState) startOrchestratorSession(ctx context.Context, parentID st
 	// have consolidated a sized alias into the canonical bundle), not the
 	// config captured before the call.
 	var bundleSize *core.HostContainerSize
+	var bundle *core.ProjectBundle
 	if repos != nil {
 		created, err := r.CreateBundleFromSources(ctx, *repos, false)
 		if err != nil {
 			return core.SubagentRecord{}, err
 		}
 		bundleID = created.BundleID
+		saved, ok := created.Config.Bundles[bundleID]
+		if !ok {
+			return core.SubagentRecord{}, errors.New("created project is missing")
+		}
+		bundle = &saved
 		bundleSize = created.Config.BundleContainerSize(bundleID)
 		project = &created.Project
 	} else {
@@ -315,7 +321,7 @@ func (r *RuntimeState) startOrchestratorSession(ctx context.Context, parentID st
 		bundleID, project = parent.BundleID, inherited
 		bundleSize = config.BundleContainerSize(bundleID)
 	}
-	sizing, sized := snapshotTargetContainerSizing(template, &projection.Metadata, hostCapacityForTarget(&projection.Metadata, targetID), bundleSize)
+	sizing, sized := snapshotTargetContainerSizing(template, &projection.Metadata, targetID, bundleSize)
 	if sized {
 		// The published-resolution size is checked now, before placement
 		// selection; admission re-resolves against its own capacity sample
@@ -416,6 +422,7 @@ func (r *RuntimeState) startOrchestratorSession(ctx context.Context, parentID st
 		}, controller.OrchestratorPlacement{
 			TargetID:   targetID,
 			BundleID:   bundleID,
+			Bundle:     bundle,
 			Project:    project,
 			Directory:  resolved,
 			Allocation: capacity.allocation,

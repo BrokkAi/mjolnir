@@ -168,6 +168,8 @@ export interface ViewerSessionCapabilities {
   move_session?: boolean;
   change_workspace?: boolean;
   container_settings?: boolean;
+  /** A committed container upgrade can be retried although no worker runs. */
+  retry_container_upgrade?: boolean;
   restart?: boolean;
   interrupt_all?: boolean;
 }
@@ -180,6 +182,8 @@ export interface WorkCompleteNotice {
   completed_at_ms: number;
   idle_since_ms: number;
 }
+
+export type ContainerUpgradeDisposition = 'committed' | 'held';
 
 export interface SessionVerdict {
   waiting_for?: string;
@@ -209,6 +213,15 @@ export interface SessionVerdict {
   move_retry?: boolean;
   change_workspace: SessionOffer;
   container_settings: SessionOffer;
+  /**
+   * What a recorded container upgrade leaves a person able to do; omitted when
+   * none. `held`: cleanup began with the upgrade kept, so only Destroy can go
+   * on. `committed`: the upgrade stopped after it committed, so retry it or
+   * destroy the session.
+   */
+  container_upgrade?: ContainerUpgradeDisposition;
+  /** Whether the committed upgrade can be retried now; omitted when hidden. */
+  container_upgrade_retry?: SessionOffer;
   resume: SessionOffer;
   working_children: number;
   working_descendants?: number;
@@ -789,6 +802,26 @@ export type SessionSummary = Pick<ViewerSession, SummaryField> & {
 };
 
 export type SessionRow = ViewerSession | SessionSummary;
+
+/** Whether a recorded container upgrade keeps this session from resuming. */
+export function blockedByContainerUpgrade(row: Pick<SessionRow, 'verdict'>): boolean {
+  return row.verdict?.container_upgrade !== undefined;
+}
+
+// Mirrors viewerSuspendedRow / viewerStoppedRoot in go/internal/server/server_viewer_wire.go.
+export function isSuspendedCatalogRow(row: SessionRow): boolean {
+  return !row.subagent_parent_id && (
+    row.lifecycle === 'suspended' ||
+    row.capabilities.resume === true ||
+    (row.state === 'error' && blockedByContainerUpgrade(row))
+  );
+}
+
+export function isStoppedCatalogRow(row: SessionRow): boolean {
+  return isSuspendedCatalogRow(row) || (!row.subagent_parent_id && (
+    row.state === 'suspended' || row.state === 'lost' || row.state === 'destroyed-with-data-loss'
+  ));
+}
 
 export function isParkedRoot(session: SessionRow): boolean {
   return session.state === 'parked' && !session.subagent_parent_id;

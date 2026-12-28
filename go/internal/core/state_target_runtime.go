@@ -292,15 +292,22 @@ func (s *TargetRuntimeSettings) FollowingMachine(machine Machine) *TargetRuntime
 	if !ok {
 		return nil
 	}
-	recorded := recordedConnection.SSH
-	if !sameSSHPlace(recorded, ssh.SSH) {
+	if !sameSSHPlace(recordedConnection.SSH, ssh.SSH) {
 		return nil
 	}
+	return s.withSSHOptionsOf(recordedConnection.SSH, ssh.SSH)
+}
+
+// withSSHOptionsOf is these settings with recorded, the connection they
+// hold, taking how to connect from now, which reaches the same place. The
+// host and user stay as recorded: the placement's locator names that host,
+// and sameSSHPlace has shown they give ssh the same destination as now's.
+func (s *TargetRuntimeSettings) withSSHOptionsOf(recorded, now SshConnection) *TargetRuntimeSettings {
 	refreshed := *s
 	refreshed.Environment = maps.Clone(s.Environment)
 	connection := recorded
-	connection.IdentityFile = ssh.SSH.IdentityFile
-	connection.ExtraArgs = slices.Clone(ssh.SSH.ExtraArgs)
+	connection.IdentityFile = cloneStringPtr(now.IdentityFile)
+	connection.ExtraArgs = slices.Clone(now.ExtraArgs)
 	refreshed.Connection = TargetConnectionSsh{SSH: connection}
 	return &refreshed
 }
@@ -334,72 +341,96 @@ func MachineHostsPlacement(machine Machine, locatorHost *string, runtime *Target
 	panic(fmt.Sprintf("unknown machine %T", machine))
 }
 
-// sameSSHPlace reports whether two SSH connections reach the same place: the
-// same host, login user and port, and the same EC2 provisioning operation (or
-// none for both). The other options say how to connect, not where.
+// sameSSHPlace reports whether two SSH connections certainly reach the same
+// place (compareSSHPlaces) with the same EC2 provisioning operation, or none
+// for both, so recorded settings may take how to connect from now.
 func sameSSHPlace(recorded, now SshConnection) bool {
 	recOp, recOK := Ec2OperationOf(recorded)
 	nowOp, nowOK := Ec2OperationOf(now)
-	if recOK != nowOK || recOp != nowOp {
-		return false
-	}
-	location := func(ssh *SshConnection) ManagedWorktreeTargetSsh {
-		target := SshTargetFromSshConnection(ssh)
-		return ManagedWorktreeTargetSsh{Destination: target.Destination, SSHArgs: slices.Clone(ssh.ExtraArgs)}
-	}
-	return location(&recorded).SameLocation(location(&now))
+	return recOK == nowOK && recOp == nowOp && compareSSHPlaces(recorded, now) == sshPlaceSame
 }
 
-// sshPlacesDiffer reports whether two SSH connections certainly reach
-// different places: another host, or a login user or port that both state
-// without doubt and that differ. It is sameSSHPlace with the opposite doubt,
-// for proving that a placement left a machine: a user or port only one side
-// states may be what ~/.ssh/config gives the other, and a spelling this
-// reads with any doubt proves nothing.
-func sshPlacesDiffer(recorded, now SshConnection) bool {
-	if recorded.Host != now.Host {
-		return true
+// sshPlaceMatch is what two SSH connections' settings say about whether
+// they reach one place.
+type sshPlaceMatch int
+
+const (
+	// sshPlaceUnknown: the settings cannot tell. A user or port only one
+	// side states may be what ~/.ssh/config gives the other, and an
+	// argument this does not read (-F, -J, -o HostName=, a quoted value)
+	// may change where ssh connects.
+	sshPlaceUnknown sshPlaceMatch = iota
+	sshPlaceSame
+	sshPlaceDifferent
+)
+
+// compareSSHPlaces compares where two SSH connections reach: the host, the
+// login user and the port. It reads only plain settings and does not try to
+// copy ssh's own reading, which depends on ~/.ssh/config.
+//
+// Only connections that give ssh the same destination text are the same
+// place. Among those, settings that differ only in options that say how to
+// connect are one place, whatever the other arguments mean; otherwise every
+// argument must be read, the arguments not read as a user or port must be
+// the same on both sides, and the user and port must agree. Different
+// destination text is at most unknown, unless the host or a plain user or
+// port certainly differs; for that the destination is split as ssh splits
+// it, at its last `@`, since a machine's host may hold a user (`bob@box`).
+// Routing acts only on sshPlaceSame; removing a checkout or a machine needs
+// sshPlaceDifferent.
+func compareSSHPlaces(a, b SshConnection) sshPlaceMatch {
+	sameDestination := sshDestination(&a) == sshDestination(&b)
+	a, b = sshConnectionTo(sshDestination(&a), a.ExtraArgs), sshConnectionTo(sshDestination(&b), b.ExtraArgs)
+	if a.Host != b.Host {
+		return sshPlaceDifferent
 	}
-	recUser, recUserOK := sshKnownUser(recorded)
-	nowUser, nowUserOK := sshKnownUser(now)
-	if recUserOK && nowUserOK && !strings.EqualFold(recUser, nowUser) {
-		return true
+	placeA, placeB := readSSHPlace(a), readSSHPlace(b)
+	if sameDestination && slices.Equal(placeA.where, placeB.where) {
+		return sshPlaceSame
 	}
-	recPort, recPortOK := sshKnownPort(recorded)
-	nowPort, nowPortOK := sshKnownPort(now)
-	return recPortOK && nowPortOK && recPort != nowPort
+	if !placeA.read || !placeB.read || !slices.Equal(placeA.other, placeB.other) {
+		return sshPlaceUnknown
+	}
+	user, port := compareSSHValues(placeA.user, placeB.user), compareSSHValues(placeA.port, placeB.port)
+	switch {
+	case user == sshPlaceDifferent || port == sshPlaceDifferent:
+		return sshPlaceDifferent
+	case sameDestination && user == sshPlaceSame && port == sshPlaceSame:
+		return sshPlaceSame
+	}
+	return sshPlaceUnknown
 }
 
-// sshKnownUser is the login user ssh certainly uses for a connection. -l and
-// -o User= take precedence over the destination's user@ (the extra arguments
-// precede it), so when the arguments set or may set the user, the User field
-// is not consulted.
-func sshKnownUser(ssh SshConnection) (string, bool) {
-	if user := readSSHArgs(ssh.ExtraArgs).user; user.stated {
-		return user.value, user.known && bareSSHUser(user.value)
+// compareSSHValues compares a login user or port two connections state ("" when
+// they state none). Windows logins ignore case, so a user that differs only
+// in case is not certainly another one.
+func compareSSHValues(a, b string) sshPlaceMatch {
+	switch {
+	case a == b:
+		return sshPlaceSame
+	case plainSSHWord(a) && plainSSHWord(b) && !strings.EqualFold(a, b):
+		return sshPlaceDifferent
 	}
-	if ssh.User != nil && bareSSHUser(*ssh.User) {
-		return *ssh.User, true
-	}
-	return "", false
+	return sshPlaceUnknown
 }
 
-// bareSSHUser is whether ssh certainly uses user exactly as written: a
-// non-empty name of ASCII letters, digits, `.`, `_` and `-`. Any other
-// character may be quoted, escaped, ended or expanded by ssh.
-func bareSSHUser(user string) bool {
-	return user != "" && strings.Trim(user, "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789._-") == ""
-}
-
-// sshKnownPort is the port the arguments certainly give a connection: a
-// decimal number, compared by value as ssh reads it (022 is 22).
-func sshKnownPort(ssh SshConnection) (uint64, bool) {
-	value := readSSHArgs(ssh.ExtraArgs).port
-	if !value.known || value.value == "" || strings.Trim(value.value, "0123456789") != "" {
-		return 0, false
-	}
-	port, err := strconv.ParseUint(value.value, 10, 16)
-	return port, err == nil && port != 0
+// sshPlace is what a connection's settings plainly say about where ssh
+// connects.
+type sshPlace struct {
+	// where is every argument, as written and in order, except flags
+	// without an operand other than -4 and -6 (kept alone, out of their
+	// cluster), -i, -S, -c, -m, -E and the -o options in sshAccessOptions,
+	// which only say how to connect.
+	where []string
+	// read reports that every argument was read: where each flag's operand
+	// is, and every user and port value.
+	read bool
+	// user and port are the first values -l, -p, -o User= and -o Port=
+	// give, ssh's precedence, or "". The user falls back to the
+	// destination's user@.
+	user, port string
+	// other is where without the user and port options.
+	other []string
 }
 
 // ssh(1)'s short flags, from OpenSSH's getopt string, split by whether
@@ -409,171 +440,106 @@ const (
 	sshFlagsWithoutOperand = "1246afgknqstvxyACGKMNTVXY"
 )
 
-// sshArgsPlace is what ssh arguments that precede the destination say about
-// where ssh connects: the login user and port they give.
-type sshArgsPlace struct {
-	user, port sshArgValue
-	// certain reports that the walk read the structure of every argument:
-	// which argument each flag's operand is and that none names another
-	// host. A user or port it gives may still be unknown.
-	certain bool
+// sshAccessOptions are -o keywords, in lower case, that say how ssh
+// connects, not where: keys, host-key checks, timeouts, keepalives and
+// connection sharing. They follow the machine's current configuration.
+var sshAccessOptions = []string{
+	"addkeystoagent", "batchmode", "certificatefile", "checkhostip", "compression",
+	"connectionattempts", "connecttimeout", "controlmaster", "controlpath",
+	"controlpersist", "forwardagent", "globalknownhostsfile", "identitiesonly",
+	"identityagent", "identityfile", "loglevel", "passwordauthentication",
+	"preferredauthentications", "pubkeyauthentication", "serveraliveinterval",
+	"serveralivecountmax", "stricthostkeychecking", "tcpkeepalive", "updatehostkeys",
+	"userknownhostsfile",
 }
 
-// sshArgValue is an option as ssh arguments give it: stated reports that
-// they set the option or may set it, and known that value is exactly what
-// ssh stores for it. An -o value ssh may unquote or unescape is stated but
-// unknown with its spelling as value, so it equals only the same spelling
-// of the same option, which ssh reads the same way.
-type sshArgValue struct {
-	value         string
-	stated, known bool
-}
-
-// readSSHArgs reads ssh arguments that precede the destination the way
-// ssh's getopt does. Flags may be clustered (-4p2222, -vl alice); a flag
-// that takes an operand takes the rest of its argument, or else the next
-// argument whatever it holds (-i -p); and an option keeps the first value
-// its flag or an -o line gives it. -o lines are read as ssh reads them
-// (sshOptionLine); a User or Port value that is not a literal word gives
-// its option an unknown value and reading continues, since ssh either sets
-// the option from that line or refuses to run. Reading stops at the first
-// argument whose structure it cannot read: an unknown flag, a missing
-// operand, an operand where ssh expects a flag (ssh takes it as the host),
-// or anything after --. An option not given before that point is then
-// stated but unknown, so a later argument is never taken in its place.
-//
-// Routing (SameLocation) and removal proof (sshPlacesDiffer) both read
-// arguments here and differ only in what they make of doubt.
-func readSSHArgs(args []string) sshArgsPlace {
-	var place sshArgsPlace
-	give := func(option *sshArgValue, value string, known bool) {
-		if !option.stated {
-			*option = sshArgValue{value: value, stated: true, known: known}
-		}
-	}
-	doubt := func() sshArgsPlace {
-		give(&place.user, "", false)
-		give(&place.port, "", false)
-		return place
-	}
+// readSSHPlace reads a connection's arguments one at a time as ssh's getopt
+// does: flags without an operand, alone or leading a cluster, of which it
+// keeps only -4 and -6; -i, -S, -c,
+// -m and -E; -l and -p; and -o lines whose keyword ends at `=`, a space or a tab. A user, port
+// or -o line in another spelling is kept as written but not read. When it
+// cannot tell which argument is which (a word that is not a flag, an
+// unknown flag, a missing operand), it keeps the rest as written and stops.
+func readSSHPlace(ssh SshConnection) sshPlace {
+	place := sshPlace{read: true}
+	args := ssh.ExtraArgs
 	for index := 0; index < len(args); index++ {
-		arg := args[index]
-		if arg == "--" {
-			// ssh takes the argument after -- as the host, so only a
-			// final -- leaves the destination as the host.
-			if index+1 < len(args) {
-				return doubt()
+		first, arg := index, args[index]
+		rest := ""
+		if len(arg) >= 2 && arg[0] == '-' {
+			// Flags without an operand may lead a cluster (-4p2222). Of
+			// them only -4 and -6 say where: a name may reach another
+			// machine over IPv4 than over IPv6.
+			rest = strings.TrimLeft(arg[1:], sshFlagsWithoutOperand)
+			for _, family := range arg[1 : len(arg)-len(rest)] {
+				if family == '4' || family == '6' {
+					place.where = append(place.where, "-"+string(family))
+					place.other = append(place.other, "-"+string(family))
+				}
 			}
-			break
-		}
-		if len(arg) < 2 || arg[0] != '-' {
-			return doubt()
-		}
-		for at := 1; at < len(arg); at++ {
-			name := arg[at]
-			if strings.IndexByte(sshFlagsWithoutOperand, name) >= 0 {
+			if rest == "" {
 				continue
 			}
-			if strings.IndexByte(sshFlagsWithOperand, name) < 0 {
-				return doubt()
-			}
-			operand := arg[at+1:]
-			if operand == "" {
-				if index+1 == len(args) {
-					return doubt()
-				}
-				index++
-				operand = args[index]
-			}
-			switch name {
-			case 'l':
-				give(&place.user, operand, true)
-			case 'p':
-				give(&place.port, operand, true)
-			case 'o':
-				// ssh lowercases the keyword in ASCII.
-				switch keyword, value := sshOptionLine(operand); {
-				case sshEqualFoldASCII(keyword, "user"):
-					give(&place.user, value, sshLiteralWord(value))
-				case sshEqualFoldASCII(keyword, "port"):
-					give(&place.port, value, sshLiteralWord(value))
-				}
-			}
-			// The operand ends the argument.
+		}
+		if rest == "" || strings.IndexByte(sshFlagsWithOperand, rest[0]) < 0 || rest[1:] == "" && index+1 == len(args) {
+			place.where = append(place.where, args[first:]...)
+			place.read = false
 			break
 		}
+		flag, operand := rest[0], rest[1:]
+		if operand == "" {
+			index++
+			operand = args[index]
+		}
+		unit := args[first : index+1]
+		keyword, value := string(flag), operand
+		if flag == 'o' {
+			at := strings.IndexAny(operand, "= \t")
+			if at <= 0 || strings.Trim(operand[:at], "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789") != "" {
+				keyword = ""
+			} else {
+				keyword, value = strings.ToLower(operand[:at]), operand[at+1:]
+			}
+		}
+		// -i (key), -S (ControlPath), -c (ciphers), -m (MACs) and -E (log
+		// file) only say how to connect.
+		if flag != 'o' && strings.IndexByte("iScmE", flag) >= 0 ||
+			flag == 'o' && slices.Contains(sshAccessOptions, keyword) && !strings.ContainsAny(value, "\r\n") {
+			continue
+		}
+		place.where = append(place.where, unit...)
+		switch {
+		case keyword == "l" || keyword == "user":
+			// ssh splits an -o line into words, but takes -l as written.
+			if value == "" || keyword == "user" && !plainSSHWord(value) {
+				place.read = false
+			} else if place.user == "" {
+				place.user = value
+			}
+		case keyword == "p" || keyword == "port":
+			port, err := strconv.ParseUint(value, 10, 16)
+			if err != nil || port == 0 {
+				place.read = false
+			} else if place.port == "" {
+				place.port = strconv.FormatUint(port, 10)
+			}
+		case keyword == "":
+			place.read = false
+		default:
+			place.other = append(place.other, unit...)
+		}
 	}
-	place.certain = true
+	if place.user == "" && ssh.User != nil {
+		place.user = *ssh.User
+	}
 	return place
 }
 
-// sshWhitespace is OpenSSH's WHITESPACE (misc.h).
-const sshWhitespace = " \t\r\n"
-
-// sshOptionLine is the keyword and value of an -o line as ssh reads a
-// configuration line (process_config_line_depth in OpenSSH's readconf.c):
-// trailing whitespace and form feeds go, except the first byte; the
-// keyword is the first token, or the second when the first is empty; and
-// a line without a keyword, or whose keyword starts with `#`, sets
-// nothing and gives an empty keyword. The value is still to be split by
-// ssh, so it counts as known only when sshLiteralWord holds.
-func sshOptionLine(line string) (keyword, value string) {
-	end := len(line)
-	for end > 1 && strings.IndexByte(sshWhitespace+"\f", line[end-1]) >= 0 {
-		end--
-	}
-	if line = line[:end]; line == "" {
-		return "", ""
-	}
-	keyword, rest, more, ok := sshConfigToken(line)
-	if ok && keyword == "" && more {
-		keyword, rest, more, ok = sshConfigToken(rest)
-	}
-	if !ok || keyword == "" || keyword[0] == '\n' || keyword[0] == '#' {
-		return "", ""
-	}
-	if !more {
-		rest = ""
-	}
-	return keyword, strings.TrimLeft(rest, sshWhitespace)
-}
-
-// sshConfigToken is OpenSSH's strdelim (misc.c): the first token of s and
-// what follows it. A token ends at whitespace, `=` or `"`. A `"` joins the
-// text up to the next `"` to the token, and only whitespace after that
-// quote is skipped; after another delimiter, whitespace and at most one
-// `=` in all are. more is false when no delimiter follows the token (ssh's
-// NULL), and ok is false for an unmatched quote.
-func sshConfigToken(s string) (token, rest string, more, ok bool) {
-	at := strings.IndexAny(s, sshWhitespace+`"=`)
-	if at < 0 {
-		return s, "", false, true
-	}
-	if s[at] == '"' {
-		quoted := s[at+1:]
-		end := strings.IndexByte(quoted, '"')
-		if end < 0 {
-			return "", "", false, false
-		}
-		return s[:at] + quoted[:end], strings.TrimLeft(quoted[end+1:], sshWhitespace), true, true
-	}
-	rest = strings.TrimLeft(s[at+1:], sshWhitespace)
-	if s[at] != '=' {
-		if after, equals := strings.CutPrefix(rest, "="); equals {
-			rest = strings.TrimLeft(after, sshWhitespace)
-		}
-	}
-	return s[:at], rest, true, true
-}
-
-// sshLiteralWord is whether ssh stores an -o value exactly as written, as
-// it stores a -l or -p operand: a non-empty word without whitespace,
-// control characters, quotes, a backslash, `#` or `=`, which ssh's
-// argument splitting may split, unquote, unescape or end.
-func sshLiteralWord(word string) bool {
-	return word != "" && !strings.ContainsFunc(word, func(c rune) bool {
-		return c <= ' ' || c == 0x7f || strings.ContainsRune(`"'\#=`, c)
-	})
+// plainSSHWord is whether ssh uses a user name or port exactly as written:
+// ASCII letters, digits, `.`, `_` and `-`. Any other character may be
+// quoted, escaped or expanded by ssh.
+func plainSSHWord(word string) bool {
+	return word != "" && strings.Trim(word, "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789._-") == ""
 }
 
 // WithCurrentSSHOptions is these recorded settings with the SSH options
@@ -601,13 +567,7 @@ func (s *TargetRuntimeSettings) WithCurrentSSHOptions(current *TargetRuntimeSett
 	if !sameSSHPlace(recorded, now) {
 		return nil
 	}
-	refreshed := *s
-	refreshed.Environment = maps.Clone(s.Environment)
-	connection := recorded
-	connection.IdentityFile = now.IdentityFile
-	connection.ExtraArgs = slices.Clone(now.ExtraArgs)
-	refreshed.Connection = TargetConnectionSsh{SSH: connection}
-	return &refreshed
+	return s.withSSHOptionsOf(recorded, now)
 }
 
 // TargetRuntimeSettingsFromTemplate is From<&TargetTemplate> for

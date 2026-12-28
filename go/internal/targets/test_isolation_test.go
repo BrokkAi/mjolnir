@@ -218,8 +218,9 @@ func TestIsolatedTestTerminatesDescendantHoldingOutputOnExit(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer conn.Close()
-			if _, err := conn.Write([]byte{1}); err != nil {
-				t.Fatal(err)
+			var b [1]byte
+			if _, err := io.ReadFull(conn, b[:]); err != nil || b[0] != 1 {
+				t.Fatalf("descendant readiness: %v, %v", b, err)
 			}
 			// The child uses the remaining standard handle for readiness.
 			if _, err := os.Stdin.Write([]byte{1}); err != nil {
@@ -256,8 +257,9 @@ func TestIsolatedTestTerminatesDescendantHoldingOutputOnExit(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer listener.Close()
-	// Accept while the child runs: Windows drops a connection that its peer's
-	// end resets before it is accepted.
+	// The descendant signals the child only after reading our byte. This
+	// guarantees acceptance before teardown and leaves no readiness data
+	// to read after Windows resets the killed descendant's connection.
 	type acceptance struct {
 		conn net.Conn
 		err  error
@@ -265,6 +267,12 @@ func TestIsolatedTestTerminatesDescendantHoldingOutputOnExit(t *testing.T) {
 	accepted := make(chan acceptance, 1)
 	go func() {
 		conn, err := listener.Accept()
+		if err == nil {
+			_, err = conn.Write([]byte{1})
+			if err != nil {
+				_ = conn.Close()
+			}
+		}
 		accepted <- acceptance{conn, err}
 	}()
 	// The descendant must not have time to exit naturally.
@@ -287,9 +295,6 @@ func TestIsolatedTestTerminatesDescendantHoldingOutputOnExit(t *testing.T) {
 		t.Fatal(err)
 	}
 	var b [1]byte
-	if _, err := io.ReadFull(conn, b[:]); err != nil || b[0] != 1 {
-		t.Fatalf("descendant readiness: %v, %v", b, err)
-	}
 	// The end of a killed process's connection is EOF, or on Windows a reset.
 	if n, err := conn.Read(b[:]); n != 0 || err == nil || errors.Is(err, os.ErrDeadlineExceeded) {
 		t.Fatalf("descendant connection: read %d, %v, want its end", n, err)

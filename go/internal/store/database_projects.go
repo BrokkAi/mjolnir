@@ -675,26 +675,32 @@ func DiscoveryErrors() ([]string, error) {
 
 // SavedProject is the canonical id and snapshot a bundle id names; ok is
 // false when the catalog has neither (Rust's Option<(String,
-// ProjectBundleSnapshot)>).
+// ProjectBundleSnapshot)>). It also finds a hidden (removed) project.
 func SavedProject(bundleID string) (canonical string, project core.ProjectBundleSnapshot, ok bool, err error) {
+	canonical, project, _, ok, err = CatalogProject(bundleID)
+	return canonical, project, ok, err
+}
+
+// CatalogProject is SavedProject with whether the canonical project's row is
+// hidden, as HideCatalogProject leaves a removed project, read in one
+// statement. An alias whose canonical row is missing counts as hidden.
+func CatalogProject(bundleID string) (canonical string, project core.ProjectBundleSnapshot, hidden bool, ok bool, err error) {
 	connection, err := openReader(DatabasePath())
 	if err != nil {
-		return "", core.ProjectBundleSnapshot{}, false, err
+		return "", core.ProjectBundleSnapshot{}, false, false, err
 	}
 	defer connection.Close()
-	canonical, err = canonicalProjectID(connection, bundleID)
-	if err != nil {
-		return "", core.ProjectBundleSnapshot{}, false, err
-	}
 	var snapshot string
-	found, err := valuesOptional(connection.QueryRow("SELECT snapshot_json FROM project_aliases WHERE bundle_id=?1 UNION ALL SELECT snapshot_json FROM project_catalog WHERE bundle_id=?1 LIMIT 1", bundleID).Scan(&snapshot))
+	found, err := valuesOptional(connection.QueryRow(`SELECT a.canonical_id,a.snapshot_json,COALESCE(p.hidden,1) FROM project_aliases a
+ LEFT JOIN project_catalog p ON p.bundle_id=a.canonical_id WHERE a.bundle_id=?1
+ UNION ALL SELECT bundle_id,snapshot_json,hidden FROM project_catalog WHERE bundle_id=?1 LIMIT 1`, bundleID).Scan(&canonical, &snapshot, &hidden))
 	if err != nil || !found {
-		return "", core.ProjectBundleSnapshot{}, false, err
+		return "", core.ProjectBundleSnapshot{}, false, false, err
 	}
 	if err := json.Unmarshal([]byte(snapshot), &project); err != nil {
-		return "", core.ProjectBundleSnapshot{}, false, err
+		return "", core.ProjectBundleSnapshot{}, false, false, err
 	}
-	return canonical, project, true, nil
+	return canonical, project, hidden, true, nil
 }
 
 // HideCatalogProject hides a removed project and finishes every alias that

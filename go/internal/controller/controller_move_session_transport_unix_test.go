@@ -9,6 +9,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
@@ -62,39 +63,18 @@ fi
 	transportWrite(t, filepath.Join(dir, "worker.bash"), []byte(script))
 	core.InstallScriptOnlyFake(dir, "fake-mj-worker.sh", "exec /bin/bash \"${0%/*}/worker.bash\" \"$@\"\n")
 
+	payload := strings.Repeat("archive-payload", 16384)
 	srcArchive := filepath.Join(dir, "src.hel.zip")
-	transportWrite(t, srcArchive, []byte("archive-payload"))
-	sha := transportSHA256([]byte("archive-payload"))
+	transportWrite(t, srcArchive, []byte(payload))
+	sha := transportSHA256([]byte(payload))
 	srcKeep := filepath.Join(dir, "src_keep")
 	transportWrite(t, filepath.Join(srcKeep, "keep.txt"), []byte("must-arrive"))
 	transportWrite(t, filepath.Join(srcKeep, "skip.txt"), []byte("must-skip"))
 
-	makePeer := func(keepDest string) *DirectPeerConfig {
-		keepDir := srcKeep
-		return &DirectPeerConfig{
-			OperationID:               "op-keep",
-			SourceAddress:             "10.0.0.1",
-			DestinationAddress:        "10.0.0.2",
-			DestinationSSHDestination: "user@dst",
-			SourceSSHDestination:      "user@src",
-			DestinationHostKey:        "ssh-ed25519 AAAA",
-			SourceHostKey:             "ssh-ed25519 BBBB",
-			SourceStageDir:            filepath.Join(dir, "src-stage"),
-			DestinationStageDir:       filepath.Join(dir, "dst-stage"),
-			DestinationAuthorizedKeys: filepath.Join(dir, "dst-auth"),
-			SourceAuthorizedKeys:      filepath.Join(dir, "src-auth"),
-			SourceWorkerBin:           fakeWorker,
-			DestinationWorkerBin:      fakeWorker,
-			SourceHostWorkerBin:       fakeWorker,
-			DestinationHostWorkerBin:  fakeWorker,
-			DestinationEC2Grant:       nil,
-			SourceEC2Grant:            nil,
-			Keep: KeepTransferOptions{
-				KeepDir:  &keepDir,
-				KeepDest: &keepDest,
-				Skip:     []string{"skip.txt"},
-			},
-			Cleanup: NewDirectCleanupTracker(),
+	stream := func(keepDest string) WorkerStreamConfig {
+		return WorkerStreamConfig{
+			SourceWorkerBin: fakeWorker, DestinationWorkerBin: fakeWorker,
+			Keep: KeepTransferOptions{KeepDir: &srcKeep, KeepDest: &keepDest, Skip: []string{"skip.txt"}},
 		}
 	}
 	mustExist := func(path string, want string) {
@@ -114,10 +94,14 @@ fi
 	sameDstArchive := filepath.Join(dir, "same/dst.hel.zip")
 	sameDstKeep := filepath.Join(dir, "same/keep")
 	local := core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorLocalBare, WorkerRoot: dir}
-	if err := transferSameHostStream(&local, srcArchive, &local, sameDstArchive, sha, core.ProcessExecutor{}, makePeer(sameDstKeep)); err != nil {
+	receipt, err := TransferMoveStreamWithDirect(&local, srcArchive, &local, sameDstArchive, sha, core.ProcessExecutor{}, stream(sameDstKeep), nil, nil)
+	if err != nil {
 		t.Fatalf("same-host stream with keep: %v", err)
 	}
-	mustExist(sameDstArchive, "archive-payload")
+	if receipt.Route != core.TransferRouteSameHost {
+		t.Fatalf("unexpected route %v", receipt.Route)
+	}
+	mustExist(sameDstArchive, payload)
 	mustExist(filepath.Join(sameDstKeep, "keep.txt"), "must-arrive")
 	mustNotExist(filepath.Join(sameDstKeep, "skip.txt"))
 
@@ -126,10 +110,11 @@ fi
 	daemonDstKeep := filepath.Join(dir, "daemon/keep")
 	sshA := transportSSHBare("user@host-a")
 	sshB := transportSSHBare("user@host-b")
-	if err := TransferDaemonStreamWithWorker(&sshA, srcArchive, &sshB, daemonDstArchive, sha, makePeer(daemonDstKeep), twoHostLocalStreamPipe{}); err != nil {
+	cfg := stream(daemonDstKeep)
+	if _, err := transferDaemonStreamWithConfig(&sshA, srcArchive, &sshB, daemonDstArchive, sha, &cfg, twoHostLocalStreamPipe{}); err != nil {
 		t.Fatalf("daemon-stream with keep: %v", err)
 	}
-	mustExist(daemonDstArchive, "archive-payload")
+	mustExist(daemonDstArchive, payload)
 	mustExist(filepath.Join(daemonDstKeep, "keep.txt"), "must-arrive")
 	mustNotExist(filepath.Join(daemonDstKeep, "skip.txt"))
 
@@ -137,10 +122,10 @@ fi
 	apoSrc := filepath.Join(dir, "it's-src.hel.zip")
 	apoDst := filepath.Join(dir, "it's-dst.hel.zip")
 	apoKeepDst := filepath.Join(dir, "it's-keep")
-	transportWrite(t, apoSrc, []byte("archive-payload"))
-	if err := transferSameHostStream(&local, apoSrc, &local, apoDst, sha, core.ProcessExecutor{}, makePeer(apoKeepDst)); err != nil {
+	transportWrite(t, apoSrc, []byte(payload))
+	if _, err := TransferMoveStreamWithDirect(&local, apoSrc, &local, apoDst, sha, core.ProcessExecutor{}, stream(apoKeepDst), nil, nil); err != nil {
 		t.Fatalf("same-host stream with apostrophe path: %v", err)
 	}
-	mustExist(apoDst, "archive-payload")
+	mustExist(apoDst, payload)
 	mustExist(filepath.Join(apoKeepDst, "keep.txt"), "must-arrive")
 }

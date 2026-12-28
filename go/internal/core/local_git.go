@@ -919,7 +919,7 @@ func IdentityFetchURL(path string, executor CommandExecutor) (*string, error) {
 		if err != nil {
 			return nil, err
 		}
-		if cached, ok := CachedRemoteHead(specs, initial, strings.TrimSpace(text)); ok {
+		if cached, ok := CachedRemoteHead(specs[initial], initial, strings.TrimSpace(text)); ok {
 			defaultBranch = cached
 		}
 	case 1:

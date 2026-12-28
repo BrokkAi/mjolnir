@@ -567,8 +567,10 @@ type ConfirmationRecoverFailed struct {
 	Error     *string
 	// Recoverable says whether an environment can be repaired or a verified
 	// archive restored.
-	Recoverable bool
-	RetryLaunch bool
+	Recoverable  bool
+	RetryLaunch  bool
+	DestroyOnly  bool
+	RetryUpgrade bool
 	// Refusal is why Resume refuses the recovery copy an unrecoverable
 	// session holds, empty when it holds none.
 	Refusal string
@@ -2204,6 +2206,14 @@ func (d *DashboardState) activateConfirmationButton(confirmation Confirmation, i
 			return DashboardActionOpen{SessionID: c.SessionID}
 		case 2:
 			d.CancelModal()
+			switch {
+			case c.DestroyOnly:
+				dialog := d.confirmDialog(ConfirmationForceDestroy{SessionID: c.SessionID})
+				d.mode = ModeConfirm{&dialog}
+				return DashboardActionNone{}
+			case c.RetryUpgrade:
+				return DashboardActionPreviewContainerUpgrade{SessionID: c.SessionID, UpgradeOnly: true}
+			}
 			return d.BeginResumeFor(c.SessionID)
 		}
 	case ConfirmationRecoverMove:

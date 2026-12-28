@@ -530,7 +530,7 @@ func treeEntries(runner checkpoint.GitCommandRunner, root, treeIsh string, paths
 // Origin's fetch refspecs decide which remote-tracking refs those are
 // (core.TrackedBranch), not the path `refs/remotes/origin/`: a checkout can
 // fetch origin elsewhere under `refs/remotes/`, leaving stale refs at that
-// path, and a remote named, for example, origin/fork writes under it (#3013).
+// path (#3013).
 type originBranches struct {
 	// tracked are the refs that hold one of origin's branches and a commit,
 	// in Git's order by name.
@@ -569,7 +569,7 @@ func readOriginBranches(runner checkpoint.GitCommandRunner, root string) (origin
 		}
 		name, symref, kind, commit := fields[0], fields[1], fields[2], fields[3]
 		if symref != "" {
-			if _, ok := core.CachedRemoteHead(specs, "origin", symref); ok && name == "refs/remotes/origin/HEAD" && utf8.ValidString(symref) {
+			if _, ok := core.CachedRemoteHead(specs["origin"], "origin", symref); ok && name == "refs/remotes/origin/HEAD" && utf8.ValidString(symref) {
 				headTarget = symref
 			}
 			continue
@@ -577,7 +577,7 @@ func readOriginBranches(runner checkpoint.GitCommandRunner, root string) (origin
 		if kind != "commit" {
 			continue
 		}
-		if tracked, ok := core.TrackedBranch(specs, "origin", name); ok {
+		if tracked, ok := core.TrackedBranch(specs["origin"], name); ok {
 			branches.tracked = append(branches.tracked, branchRef{ref: name, branch: tracked, commit: commit})
 		}
 	}

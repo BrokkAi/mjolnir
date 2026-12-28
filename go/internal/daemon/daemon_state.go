@@ -1230,6 +1230,10 @@ func (r *RuntimeState) restoreStartupDeliveries(ctx context.Context) error {
 // fires under, so no queue starts after it.
 func (r *RuntimeState) startPersistedStartupDelivery(delivery store.StartupDelivery) {
 	sessionID := delivery.SessionID
+	// Read before the queues' lock, which is never held while taking the
+	// owner's: the queue keeps the profile for a record that is gone by the
+	// time a refusal settles.
+	profile := r.startupProfile(sessionID, "")
 	queues := r.startupPrompts.Lock()
 	defer r.startupPrompts.Unlock()
 	if _, running := queues.running[sessionID]; running || queues.stop.Err() != nil {
@@ -1243,7 +1247,7 @@ func (r *RuntimeState) startPersistedStartupDelivery(delivery store.StartupDeliv
 	// One owned task: cancelling and joining it also settles the producer
 	// before a cancellation releases its durable command receipts.
 	task := core.Spawn(func() struct{} {
-		r.runStartupQueue(work, sessionID, cancelCtx, identity)
+		r.runStartupQueue(work, sessionID, profile, cancelCtx, identity)
 		return struct{}{}
 	})
 	queues.running[sessionID] = startupQueue{identity: identity, cancelCtx: cancelCtx, cancel: cancel, task: task}
@@ -1307,8 +1311,10 @@ func (r *startupRetry) attempted(err error) {
 }
 
 // runStartupQueue is the only owner of retries for a session's durable
-// startup steps. It ends when the queue is empty or cancelled.
-func (r *RuntimeState) runStartupQueue(ctx context.Context, sessionID string, cancel context.Context, identity *arcIdentity) {
+// startup steps. It ends when the queue is empty or cancelled. profile is the
+// session's profile when the queue started; each round takes the record's
+// current one while the record exists.
+func (r *RuntimeState) runStartupQueue(ctx context.Context, sessionID string, profile string, cancel context.Context, identity *arcIdentity) {
 	backoff := r.startupRetryBackoff
 	if backoff == 0 {
 		backoff = time.Second
@@ -1332,7 +1338,8 @@ func (r *RuntimeState) runStartupQueue(ctx context.Context, sessionID string, ca
 			}
 			delivery.uncertain = false
 			attempts := delivery.attempts
-			err = r.drainStartupStepRecovering(ctx, sessionID, cancel, step, &delivery)
+			profile = r.startupProfile(sessionID, profile)
+			err = r.drainStartupStepRecovering(ctx, sessionID, profile, cancel, step, &delivery)
 			outage.commandID = step.CommandID
 			if !store.IsLocalFailure(err) {
 				failing, report, outage = &delivery, r.reportStartupFailure, startupRetry{}
@@ -1932,6 +1939,33 @@ func (r *RuntimeState) settleRefusedStartupStep(ctx context.Context, sessionID s
 	return true, nil
 }
 
+// recheckRefusedProfile asks the catalog to discover the session's profile
+// again once a required startup setting was refused. The model and effort
+// were chosen from the catalog's answer for that profile, so the refusal is
+// evidence the answer is out of date. The catalog stays the only owner of
+// what a profile offers: it re-probes, and the next placement reads the
+// result. Called once per settled step, so a held rejection that retries
+// does not probe again.
+func (r *RuntimeState) recheckRefusedProfile(sessionID string, profile string, decoded store.StartupStep) {
+	if configure, ok := decoded.(store.StartupStepConfigure); !ok || configure.Optional {
+		return
+	}
+	catalog, installed := r.profileCatalog.Get()
+	if profile = r.startupProfile(sessionID, profile); installed && profile != "" {
+		catalog.Recheck(profile)
+	}
+}
+
+// startupProfile is the profile the session's record names, or known once
+// the record is gone or names none: a failed child's cleanup can delete its
+// record before its startup queue settles the refusal that failed it.
+func (r *RuntimeState) startupProfile(sessionID string, known string) string {
+	if record, found := r.SessionRecord(sessionID); found && record.LastProfile != "" {
+		return record.LastProfile
+	}
+	return known
+}
+
 func (r *RuntimeState) isReviewerChild(sessionID string) bool {
 	return withOwner(r, func(owner *runtimeStateOwner) bool {
 		child := owner.controller().State.Subagents.GetShared(sessionID)
@@ -2085,8 +2119,9 @@ func (r *RuntimeState) nextStartupStep(ctx context.Context, sessionID string, ca
 
 // drainStartupStep makes one attempt at a step. An error leaves the step in
 // the queue, and runStartupQueue decides when to try again. The delivery gate
-// it takes is released when the call returns.
-func (r *RuntimeState) drainStartupStep(ctx context.Context, sessionID string, cancel context.Context, step *store.StartupDelivery, retry *startupRetry) error {
+// it takes is released when the call returns. profile is the session's last
+// known profile (startupProfile).
+func (r *RuntimeState) drainStartupStep(ctx context.Context, sessionID string, profile string, cancel context.Context, step *store.StartupDelivery, retry *startupRetry) error {
 	// Initial worker input is already in the worker's FIFO. This
 	// daemon owns only its durable receipt monitoring, including after
 	// a fast first turn has finished and the child has parked.
@@ -2103,6 +2138,9 @@ func (r *RuntimeState) drainStartupStep(ctx context.Context, sessionID string, c
 	refuse := func(decoded store.StartupStep, refusal startupRefusal) error {
 		retry.refusal = &refusal
 		settled, err := r.settleRefusedStartupStep(ctx, sessionID, step, decoded, refusal)
+		if settled {
+			r.recheckRefusedProfile(sessionID, profile, decoded)
+		}
 		switch {
 		case err != nil || settled:
 			return err
@@ -2272,7 +2310,7 @@ func (r *RuntimeState) finishStartupStep(ctx context.Context, step *store.Startu
 
 // drainStartupStepRecovering turns a panic into a failed attempt, as Rust's
 // `catch_unwind` does. The step's first panic is logged with its stack.
-func (r *RuntimeState) drainStartupStepRecovering(ctx context.Context, sessionID string, cancel context.Context, step *store.StartupDelivery, retry *startupRetry) (err error) {
+func (r *RuntimeState) drainStartupStepRecovering(ctx context.Context, sessionID string, profile string, cancel context.Context, step *store.StartupDelivery, retry *startupRetry) (err error) {
 	defer func() {
 		if panicked := async.CapturePanic(recover()); panicked != nil {
 			if !retry.panicked {
@@ -2283,7 +2321,7 @@ func (r *RuntimeState) drainStartupStepRecovering(ctx context.Context, sessionID
 			retry.attempted(err)
 		}
 	}()
-	return r.drainStartupStep(ctx, sessionID, cancel, step, retry)
+	return r.drainStartupStep(ctx, sessionID, profile, cancel, step, retry)
 }
 
 // errorChainText is anyhow's `{:#}`: the error and its causes.

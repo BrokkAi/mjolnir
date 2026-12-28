@@ -22,7 +22,6 @@ import (
 // target still draws on its host's memory.
 func CapacityHosts(config *core.Config, activeRecords iter.Seq[*core.SessionRecord]) []core.DeploymentCapacityTarget {
 	hosts := map[string]*core.DeploymentCapacityTarget{}
-	hasNitro := map[string]bool{}
 	for _, targetID := range sortedKeys(config.Targets) {
 		template := config.Targets[targetID]
 		host := core.DeploymentCapacityTarget{Kind: core.DeploymentCapacityKindHost}
@@ -62,17 +61,19 @@ func CapacityHosts(config *core.Config, activeRecords iter.Seq[*core.SessionReco
 		identity := entry.StableIdentity
 		connectionIndex(identity, template)
 		// A host with a Nitro sandbox, on which every target that draws on
-		// memory is one, through whichever login, has the engine's pool as
-		// its memory total. A host shared with other runtimes keeps its
-		// physical memory as the total, because their sessions draw on all
-		// of it.
+		// memory is one, through whichever login, has the sandbox pool as
+		// its only memory budget. A host shared with other runtimes keeps
+		// its physical memory as their budget, because their sessions draw
+		// on all of it, and its sandboxes must fit both.
 		//
 		// A disabled target with no live session draws on no memory.
 		// `mj ec2 create` registers a Nitro host with a disabled bare
-		// sibling, which must not turn the pool back into physical memory
-		// less the host reserve.
+		// sibling, which must not add physical memory less the host reserve
+		// as a second budget.
 		_, nitro := template.(core.TargetTemplateSshNitro)
-		hasNitro[host.ID] = hasNitro[host.ID] || nitro
+		if nitro {
+			identity.NitroTargetIDs = append(identity.NitroTargetIDs, targetID)
+		}
 		if !nitro && identity.NitroPool {
 			_, disabled := config.DisabledTargets[targetID]
 			identity.NitroPool = disabled && !hasActiveSession(activeRecords, targetID)
@@ -81,7 +82,7 @@ func CapacityHosts(config *core.Config, activeRecords iter.Seq[*core.SessionReco
 	grouped := make([]core.DeploymentCapacityTarget, 0, len(hosts))
 	for _, id := range sortedKeys(hosts) {
 		entry := hosts[id]
-		if !hasNitro[id] && entry.StableIdentity != nil {
+		if entry.StableIdentity != nil && !entry.StableIdentity.SamplesNitroPool() {
 			entry.StableIdentity.NitroPool = false
 		}
 		grouped = append(grouped, *entry)
@@ -523,7 +524,7 @@ func addSSHHostConnections(host *core.DeploymentCapacityTarget, index int, confi
 		}
 		switch {
 		case len(host.TargetIDs) == 0:
-		case host.StableIdentity.NitroPool:
+		case host.StableIdentity.SamplesNitroPool():
 			host.Probes = append(host.Probes, SSHNitroHostCapacityCommand(&connection.SSH))
 		default:
 			host.Probes = append(host.Probes, SSHHostCapacityCommand(&connection.SSH))

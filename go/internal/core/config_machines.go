@@ -1028,7 +1028,7 @@ func PlacementNoLongerConfigured(locator TargetLocator, machineID *MachineID, ru
 	// SSH locators retain the host, but not the connection's user or port;
 	// the recorded access settings hold those. A machine on the same host
 	// may be this machine renamed unless its user or port certainly differ
-	// (sshPlacesDiffer). Without recorded SSH settings only the host is
+	// (compareSSHPlaces). Without recorded SSH settings only the host is
 	// known, so a matching host never proves loss.
 	var recorded *SshConnection
 	if runtime != nil {
@@ -1059,7 +1059,7 @@ func PlacementNoLongerConfigured(locator TargetLocator, machineID *MachineID, ru
 	}
 	for _, candidate := range config.Machines {
 		ssh, ok := candidate.(MachineSsh)
-		if ok && ssh.SSH.Host == host && (recorded == nil || !sshPlacesDiffer(*recorded, ssh.SSH)) {
+		if ok && ssh.SSH.Host == host && (recorded == nil || compareSSHPlaces(*recorded, ssh.SSH) != sshPlaceDifferent) {
 			return false
 		}
 	}

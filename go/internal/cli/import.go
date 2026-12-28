@@ -395,7 +395,7 @@ func importNative(harness core.HarnessKind, args nativeImportArgs, source *impor
 	// writes a synthesized one with the session, so the client never edits
 	// the configuration file. The bundle decides which checkouts the import
 	// reads, so it is resolved before the safety warnings name them.
-	bundleID, bundle, err := resolveImportBundle(&importConfig, &transcript, &targets, args.bundle)
+	bundleID, synthesized, err := resolveImportBundle(&importConfig, &targets, args.bundle)
 	if err != nil {
 		return nil, err
 	}
@@ -444,14 +444,7 @@ func importNative(harness core.HarnessKind, args nativeImportArgs, source *impor
 	if review != nil {
 		session.Review = &review
 	}
-	var importedBundle *client.ImportedBundle
-	switch {
-	case imported.RemappedBundle != nil:
-		importedBundle = &client.ImportedBundle{BundleID: imported.BundleID, Bundle: *imported.RemappedBundle}
-	case bundle != nil:
-		importedBundle = &client.ImportedBundle{BundleID: imported.BundleID, Bundle: *bundle}
-	}
-	if err := persistImportedSession(*session, importedBundle); err != nil {
+	if err := persistImportedSession(*session, importedBundleMetadata(&imported, synthesized)); err != nil {
 		return nil, err
 	}
 	printReportLine(importSuccessMessage(&imported))
@@ -516,7 +509,10 @@ func importSuccessMessage(imported *mjimport.ImportedClaudeSession) string {
 	return l10n.F("Imported %s as Mjolnir session %s (bundle %s)", imported.NativeSessionID, imported.SessionID, imported.BundleID)
 }
 
-func resolveImportBundle(config *core.Config, transcript *mjimport.ClaudeTranscript, targets *mjimport.SessionEditTargets, requestedBundle *string) (string, *core.ProjectBundle, error) {
+// resolveImportBundle chooses the project an import records its session
+// under. A project the import synthesized is added to config and returned;
+// it is nil when config already has the project.
+func resolveImportBundle(config *core.Config, targets *mjimport.SessionEditTargets, requestedBundle *string) (string, *core.ProjectBundle, error) {
 	resolution, err := mjimport.ResolveBundle(config, targets, requestedBundle)
 	if err != nil {
 		return "", nil, err
@@ -530,6 +526,20 @@ func resolveImportBundle(config *core.Config, transcript *mjimport.ClaudeTranscr
 		return resolved.ID, &bundle, nil
 	}
 	panic(fmt.Sprintf("unknown bundle resolution %T", resolution))
+}
+
+// importedBundleMetadata is the project the daemon saves with an imported
+// session: the one the import remapped or synthesized. It is nil for a
+// project the import found configured, which the daemon must still have, so
+// a removal that commits first refuses the import instead of being undone.
+func importedBundleMetadata(imported *mjimport.ImportedClaudeSession, synthesized *core.ProjectBundle) *client.ImportedBundle {
+	switch {
+	case imported.RemappedBundle != nil:
+		return &client.ImportedBundle{BundleID: imported.BundleID, Bundle: *imported.RemappedBundle}
+	case synthesized != nil:
+		return &client.ImportedBundle{BundleID: imported.BundleID, Bundle: *synthesized}
+	}
+	return nil
 }
 
 func confirmImportSafety(targets *mjimport.SessionEditTargets, bundle *core.ProjectBundle, allowDirty bool, allowOmittedNonGit bool) (bool, error) {
@@ -638,6 +648,8 @@ type dashboardImportSuccess struct {
 	archiveDirectory string
 	sessionID        string
 	controller       controller.Controller
+	// bundle is what importedBundleMetadata sends with the session.
+	bundle *client.ImportedBundle
 }
 
 // dashboardImportTaskResult is how an import task ended.
@@ -736,11 +748,7 @@ func spawnDashboardImport(source *controller.Controller, request dashboardImport
 			if session == nil {
 				panic("imported record")
 			}
-			bundle := client.ImportedBundle{
-				BundleID: session.BundleID,
-				Bundle:   success.controller.Config.Bundles[session.BundleID],
-			}
-			persisted, persistErr := persistImportedSessionCancellable(*session, &bundle, cancelled, &importRegistering{taskID: taskID, updates: updates})
+			persisted, persistErr := persistImportedSessionCancellable(*session, success.bundle, cancelled, &importRegistering{taskID: taskID, updates: updates})
 			// The daemon has its own copy of an archive it accepted, and
 			// nothing needs one it refused.
 			if success.archiveDirectory != "" {

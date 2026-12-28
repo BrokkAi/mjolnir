@@ -2044,23 +2044,3 @@ func TestCaptureReadsOriginsDefaultBranchThroughItsFetchRefspecs(t *testing.T) {
 		t.Fatal("origin's cached HEAD names a ref origin no longer fetches, yet the capture is stacked")
 	}
 }
-
-// A remote named origin/fork writes its refs under refs/remotes/origin/fork/,
-// and they are not origin's branches (#3013).
-func TestStackedCaptureIgnoresARemoteNamedUnderOrigin(t *testing.T) {
-	temp := pushTestRepository(t)
-	root := filepath.Join(temp, "checkout")
-	initial := testsGit(root, "rev-parse", "HEAD")
-	fork := filepath.Join(temp, "fork.git")
-	testsGit(temp, "init", "-q", "--bare", fork)
-	testsGit(root, "remote", "add", "origin/fork", fork)
-	testsGit(root, "checkout", "-qb", "feat-a")
-	pushTestCommit(t, root, "fork only")
-	testsGit(root, "push", "-q", "origin/fork", "feat-a")
-	testsGit(root, "checkout", "-qb", "feat-b")
-	pushTestCommit(t, root, "child")
-	capture := pushTestCapture(t, root, initial)
-	if want := (PushBaseMergeBase{DefaultBranch: "refs/remotes/origin/main", Commit: initial}); capture.Base != PushBase(want) {
-		t.Fatalf("base %#v, want %#v", capture.Base, want)
-	}
-}

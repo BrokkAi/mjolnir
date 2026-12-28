@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 
@@ -359,7 +360,7 @@ func TestResumePreflightsAgreeWithResumeForAFailedFirstLaunch(t *testing.T) {
 
 // Retry Launch compares the target's access settings with the ones the failed
 // launch recorded before it contacts a host
-// (controller.ValidateProvisioningTargetAccess, through
+// (controller.ValidateRetryLaunchPlacement, through
 // prepareRecoveringCreateHosts), and refuses when they changed (#3401). The
 // preflights must give the same refusal instead of offering a Retry that is
 // refused, and must still offer the retry while the settings are unchanged.
@@ -523,40 +524,124 @@ func TestResumePreflightsAgreeWithResumeForAHeldAccount(t *testing.T) {
 	})
 }
 
-// The daemon's wake of a parked session restores nothing and checks neither
-// the target's enablement nor the checkout's compatibility with it before it
-// accepts (unparkWork in daemon_subagent_park.go), so the daemon's preflights
-// must not refuse for either. The web Resume action refuses both before it
-// reaches the daemon, and the web server's preflight answers that refusal
-// first (ValidateResumePreflight;
-// TestAResumePreflightAnswersTheResumeActionsRefusalWithoutTheController).
-func TestResumePreflightsOfAParkedWakeDoNotGateTheTarget(t *testing.T) {
-	if !isolatedTestStore(t, daemonTestsModule) {
-		return
+// webResumeAnswer is what the web server's preflight answers: its own check of
+// the Resume action's placement against the daemon's newest view, then the
+// daemon's preflight (server.preflightResume). incompatible asserts that the
+// view lists target as one the session cannot resume on.
+func (f *agreementFixture) webResumeAnswer(id, profile, target string, incompatible bool) preflightAnswer {
+	views, err := f.state.browserViews(nil)
+	resumeMust(f.t, err)
+	if incompatible && !slices.Contains(views.Current.Sessions.Rows.GetShared(id).IncompatibleResumeTargets, target) {
+		f.t.Fatal("fixture target is compatible")
 	}
-	turnedOff := agreementSession("a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a1", core.SessionStateParked)
-	// A raw checkout last run on an SSH host while its template is now a
-	// local one: ResumeCompatibilityWithCheckout refuses that pairing.
-	repointed := agreementSession("a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a2", core.SessionStateParked)
-	checkout := t.TempDir()
-	repointed.ProjectDirectory = &checkout
-	repointed.Target = core.TargetLocatorSshBare{Host: "builder", Workspace: "/workspace/" + repointed.ID}
-	turnedOff.TargetTemplateID = "podman"
-	turnedOff.Target = core.TargetLocatorLocalPodman{ContainerID: turnedOff.ID, WorkspaceStorage: core.PodmanWorkspaceLocatorContainerLayer{}}
-	saveAgreementSessionsIn(t, func(config *core.Config) {
-		config.DisabledTargets = map[string]struct{}{"podman": {}}
-	}, turnedOff, repointed)
-	f := startAgreementRuntime(t)
+	if err := server.ValidateResumePreflight(id, &profile, target, views.Current); err != nil {
+		words, ok := server.CallerFailureWords(err)
+		if !ok {
+			f.t.Fatal(err)
+		}
+		return preflightAnswer{kind: "refused", words: words.English()}
+	}
+	return f.web(id, &profile, target)
+}
 
-	for name, session := range map[string]core.SessionRecord{"target turned off": turnedOff, "repointed target": repointed} {
-		t.Run(name, func(t *testing.T) {
-			f.t = t
-			profile := session.LastProfile
-			daemon := f.web(session.ID, &profile, session.TargetTemplateID)
-			wantReady(t, "daemon preflight for the web", daemon)
-			tui := f.tui(session.ID, &profile, session.TargetTemplateID)
-			wantReady(t, "terminal preflight", tui)
-			wantAdvisoryReceipt(t, "terminal preflight", tui, session.ID)
-		})
+// The terminal and the web must give one answer for a parked wake and a
+// failed-launch retry whose target or profile changed (#3400): the web
+// preflight, the terminal preflight and Resume itself. A parked wake places no
+// new work, so like every other wake it is not refused for its target or
+// profile. A retry provisions a new environment, so a deleted profile and a
+// target that is unknown or turned off refuse it, in the configuration's own
+// words and before the failed launch is consumed. Neither checks checkout
+// compatibility, and an engine that is not installed is reported by the
+// launch, not refused in advance.
+func TestResumeSurfacesAgreeOnTheTargetAndProfileOfAParkedWakeOrAFailedLaunch(t *testing.T) {
+	for name, state := range map[string]core.SessionState{"parked": core.SessionStateParked, "failed": core.SessionStateError} {
+		for _, problem := range []string{"disabled", "missing", "deleted", "removed", "incompatible"} {
+			t.Run(name+"/"+problem, func(t *testing.T) {
+				if !isolatedTestStore(t, daemonTestsModule) {
+					return
+				}
+				s := agreementSession("a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a1", state)
+				failed := state == core.SessionStateError
+				if problem == "disabled" || problem == "missing" {
+					s.TargetTemplateID = "podman"
+					s.Target = core.TargetLocatorLocalPodman{ContainerID: s.ID, WorkspaceStorage: core.PodmanWorkspaceLocatorContainerLayer{}}
+				}
+				if problem == "removed" {
+					s.TargetTemplateID = "removed"
+				}
+				if problem == "incompatible" && !failed {
+					dir := t.TempDir()
+					s.ProjectDirectory = &dir
+					s.Target = core.TargetLocatorSshBare{Host: "builder", Workspace: "/workspace/" + s.ID}
+				}
+				if failed {
+					s.Target = nil
+				}
+				saveAgreementSessionsIn(t, func(c *core.Config) {
+					switch problem {
+					case "disabled":
+						c.DisabledTargets = map[string]struct{}{"podman": {}}
+					case "incompatible":
+						if failed {
+							// Local bare cannot restore a multi-repository bundle.
+							b := c.Bundles[s.BundleID]
+							dir := t.TempDir()
+							b.Repositories = append(b.Repositories, core.ProjectRepository{ID: "extra", Destination: "extra", Local: &dir})
+							c.Bundles[s.BundleID] = b
+						}
+					case "deleted":
+						delete(c.Profiles, s.LastProfile)
+					}
+				}, s)
+				if problem == "missing" {
+					t.Setenv("PATH", t.TempDir())
+				}
+				f := startAgreementRuntime(t)
+				projection, _, err := f.state.RuntimeProjection()
+				resumeMust(t, err)
+				if _, listed := projection.Metadata.FailedLaunchRetries[s.ID]; listed != failed {
+					t.Fatal("wrong failed launch status")
+				}
+				profile, target := s.LastProfile, s.TargetTemplateID
+				web := f.webResumeAnswer(s.ID, profile, target, problem == "incompatible")
+				terminal := f.tui(s.ID, &profile, target)
+				// Keep the operation handle to cancel and drain accepted work.
+				control := NewLifecycleControl()
+				started, err := f.state.startResumeSession(t.Context(), request(s, profile, target), control)
+				resume := resumeAnswer(err)
+				if err == nil {
+					control.RequestCancel("test complete")
+					if _, err := waitStartedLifecycle(t.Context(), started); err != nil {
+						t.Log(err)
+					}
+				}
+				want := resumeAnswer(nil)
+				if failed {
+					config := projection.Metadata.InstalledConfig()
+					switch problem {
+					case "disabled", "removed":
+						_, err := config.EnsureTargetEnabled(target)
+						want = resumeAnswer(err)
+					case "deleted":
+						_, err := config.NamedProfile(profile)
+						want = resumeAnswer(err)
+					}
+				}
+				if want.kind == "refused" {
+					record, err := store.ReadFailedLaunchRecord(s.ID)
+					resumeMust(t, err)
+					if record == nil {
+						t.Fatal("retry refusal consumed the failed launch")
+					}
+				} else {
+					wantAdvisoryReceipt(t, "terminal preflight", terminal, s.ID)
+				}
+				for surface, answer := range map[string]preflightAnswer{"web": web, "terminal": terminal, "Resume": resume} {
+					if answer.kind != want.kind || answer.words != want.words {
+						t.Errorf("%s = %s, want %s", surface, answer, want)
+					}
+				}
+			})
+		}
 	}
 }

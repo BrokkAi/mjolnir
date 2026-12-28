@@ -890,3 +890,56 @@ func TestSubagentRegistrationAppliesTheChildsGithubCredentialPolicyToTheProfiles
 		}
 	}
 }
+
+func TestStandaloneOrchestratorRefusesAProjectRemovedBeforeItIsRecorded(t *testing.T) {
+	if !subagentsInChild(t, "MJ_TEST_ORCHESTRATOR_PROJECT_REMOVAL", nil) {
+		return
+	}
+	installIsolatedWriter(t)
+	dir := t.TempDir()
+	config := registrationConfig()
+	config.Profiles["codex"] = loggedInCodexProfile(t, dir)
+	parent := store.CheckpointTestSession("parent")
+	parent.BundleID = "parent-project"
+	parent.State = core.SessionStateRunning
+	parent.TargetTemplateID = "podman"
+	parent.Target = core.TargetLocatorLocalPodman{ContainerID: "parent-container"}
+	parent.Subagents = &core.SubagentPolicy{Mode: core.SubagentPolicyMjolnir, Orchestrators: true}
+	parent.ProjectDirectory = &dir
+	requireNoError(t, store.SaveSession(&parent))
+	state, err := store.LoadState()
+	requireNoError(t, err)
+	c := &Controller{Config: config, State: state}
+	bundle := config.Bundles["project"]
+	saveProject(t, "project", bundle)
+	project, shown := catalogShows(t, "project")
+	if !shown {
+		t.Fatal("missing project")
+	}
+	placement := OrchestratorPlacement{TargetID: "podman", BundleID: "project", Bundle: &bundle, Project: &project}
+	registerChild := func(task string) error {
+		_, err := c.registerSubagentInner(sessiontypes.RegisterSubagentRequest{
+			ParentSessionID: parent.ID, TaskName: task, ProfileID: "codex", WorkingDirectory: dir,
+			InitialPrompt: "do work", RequestKey: "req-" + task,
+			Kind: core.SubagentKindWorker, Orchestrator: true, Category: "orchestrator",
+		}, &placement, nil)
+		return err
+	}
+	_, err = RemoveBundle("project")
+	requireNoError(t, err)
+	err = registerChild("removed")
+	if refusal, ok := core.RefusalOf(err); !ok || refusal.Kind() != core.RefusalKindPrecondition || !strings.Contains(err.Error(), "was removed while the session was starting") {
+		t.Errorf("expected refusal for removed project, got %v", err)
+	}
+	durable, err := store.LoadState()
+	requireNoError(t, err)
+	if durable.Sessions.Len() != 1 {
+		t.Fatalf("expected only parent, found %d sessions", durable.Sessions.Len())
+	}
+	saveProject(t, "project", bundle)
+	requireNoError(t, registerChild("saved"))
+	_, err = RemoveBundle("project")
+	if refusal, ok := core.RefusalOf(err); !ok || refusal.Kind() != core.RefusalKindPrecondition || !strings.Contains(err.Error(), "saved") {
+		t.Fatalf("expected removal refusal naming child, got %v", err)
+	}
+}

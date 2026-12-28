@@ -706,7 +706,8 @@ func TestDoctorMeasuresTheStorageOfAnInstalledEngineWhateverItsState(t *testing.
 			{"installed, switched off", true, fmt.Sprintf("[targets.%s]\nkind = %q\nimage = \"example.invalid/off\"\nenabled = false\n[machines.local]\nkind = \"local\"\n[machines.local.build_cache]\ndirectory = '%%s'\n", e.id, e.id), false},
 		} {
 			t.Run(e.id+", "+c.name, func(t *testing.T) {
-				cache := filepath.Join(t.TempDir(), "mbx")
+				// The shared mbx cache names a Linux host path. Only probe inputs are collected.
+				const cache = "/var/cache/example-mbx"
 				configured := strings.Contains(c.blocks, "build_cache")
 				if configured {
 					c.blocks = fmt.Sprintf(c.blocks, cache)

@@ -29,6 +29,7 @@ import {
 import { ViewerEventStream, type StreamStatus } from '../api/events';
 import { onLanguageChange, t, tf } from '../l10n';
 import {
+  isStoppedCatalogRow,
   isSummaryRow,
   resolveSessionInterned,
   type ConversationVersion,
@@ -752,15 +753,7 @@ export const useSessionStore = create<SessionState>((set, get) => ({
       };
       for (const [id, row] of changes) {
         const held = sessionsById[id];
-        if (
-          !held &&
-          row &&
-          (row.subagent_parent_id ||
-            row.lifecycle === 'suspended' ||
-            row.capabilities.resume === true ||
-            row.state === 'lost' ||
-            row.state === 'destroyed-with-data-loss')
-        ) {
+        if (!held && row && (row.subagent_parent_id || isStoppedCatalogRow(row))) {
           membershipChanges.push(row);
         }
         if (held && !row) membershipChanges.push(held);

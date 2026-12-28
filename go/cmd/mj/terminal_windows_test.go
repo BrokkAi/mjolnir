@@ -28,7 +28,7 @@ const (
 	// combined dashboard is ready.
 	windowsReadyMarker = "No live session"
 	reattachMessage    = "The Mjolnir daemon is still running with no active sessions. " +
-		"`mj --instance windows-terminal daemon stop` stops it."
+		"`mj --instance=windows-terminal daemon stop` stops it."
 	// Startup includes the daemon's first initialization of the store.
 	windowsStartupTimeout = 60 * time.Second
 	windowsTimeout        = 15 * time.Second

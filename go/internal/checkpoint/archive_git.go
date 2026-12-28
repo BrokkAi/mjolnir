@@ -194,22 +194,6 @@ func HostGitArguments(arguments []string) []string {
 	return append([]string{"-c", HostGitLongPathsConfig}, arguments...)
 }
 
-// hostGitEnvironment is the process environment with what every Git started
-// on this host needs. Git for Windows runs its shell scripts, such as
-// `git submodule`, and hooks through MSYS sh, and quotes an argument for it
-// only around whitespace and \ " { ' ? * ~ (compat/mingw.c,
-// quote_arg_msys2). The MSYS2 runtime expands an unquoted argument started
-// by a native program as a glob, so `[` in a path made a pattern:
-// `git submodule update -- 'sub[0]'` initialized the module at sub0. Its
-// noglob option turns the expansion off.
-func hostGitEnvironment() []string {
-	environment := os.Environ()
-	if runtime.GOOS != "windows" {
-		return environment
-	}
-	return append(environment, "MSYS="+strings.TrimSpace(os.Getenv("MSYS")+" noglob"))
-}
-
 // prepareGitCommand is command run in repository; an empty repository is this
 // process's own directory.
 //
@@ -225,7 +209,7 @@ func prepareGitCommand(repository string, command *GitCommand) *exec.Cmd {
 	}
 	process := exec.Command("git", HostGitArguments(arguments)...)
 	// Later entries win in os/exec, as later `Command::env` calls do in Rust.
-	process.Env = hostGitEnvironment()
+	process.Env = os.Environ()
 	for _, pair := range RunnerGitEnv {
 		process.Env = append(process.Env, pair[0]+"="+pair[1])
 	}
@@ -999,10 +983,8 @@ func HasOriginRefs(runner GitCommandRunner, repository string) (bool, error) {
 
 // originObjects are what origin has, as last fetched: the objects of the
 // remote-tracking refs that origin's fetch refspecs write from its branches
-// and tags and that no other mapping can fill (TrackingRefFilter.Classify).
-// The refspecs decide, not the path `refs/remotes/origin/`: a checkout can
-// fetch origin elsewhere under `refs/remotes/`, leaving stale refs at that
-// path, and a remote named, for example, origin/fork writes under it (#3013).
+// and tags alone (TrackingRefFilter.Classify). Origin can fetch elsewhere
+// under refs/remotes/, leaving stale refs at refs/remotes/origin/ (#3013).
 // Ref names, remote names and refspecs stay the bytes Git printed: none
 // needs to be UTF-8, and one that is not origin's must not stop the listing.
 func originObjects(runner GitCommandRunner, repository string) ([]string, error) {
@@ -2113,7 +2095,7 @@ func workingTrees(runner GitCommandRunner, checkout string, privateIndex string,
 	// the commit of a submodule is recorded. With `none`, Git also runs `status`
 	// in each submodule, and fails if one has lost its Git directory.
 	list := []string{"-c", "diff.autoRefreshIndex=true", "-c", "core.safecrlf=false", "diff", "--raw", "-z", "--no-renames", "--ignore-submodules=dirty"}
-	onDisk, err := gitScanTracked(runner, checkout, &GitCommand{Arguments: list, Env: indexEnv}, "list the changed tracked files")
+	onDisk, err := scanTrackedFiles(runner, checkout, &GitCommand{Arguments: list, Env: indexEnv}, "list the changed tracked files")
 	if err != nil {
 		return treePair{}, err
 	}
@@ -5664,7 +5646,7 @@ type trackedChange struct {
 	submodule bool
 }
 
-// gitScanTracked runs a scan of the tracked files. Git leaves out a tracked
+// scanTrackedFiles runs a scan of the tracked files. Git leaves out a tracked
 // file it cannot look up and only warns, but clean filters and configuration
 // write to standard error too, so a warning only starts a check. The check
 // cannot tell whether the scan was complete, since a folder can become
@@ -5677,19 +5659,7 @@ type trackedChange struct {
 // index is also looked up here. One that still cannot be looked up names the
 // folder that hides it. Git skips a file marked skip-worktree or
 // assume-unchanged, so they are not looked up.
-//
-// Comparing the index with the disk, Git stops at a submodule or a
-// repository in place of a file that it cannot read, even a submodule it is
-// told to ignore, which is refused once the scan stops
-// (stoppedAtRepositories). Any other failure of Git itself is returned as
-// Git's.
-func gitScanTracked(runner GitCommandRunner, checkout string, command *GitCommand, action string) (trackedScan, error) {
-	scan, err := scanTrackedFiles(runner, checkout, command, action)
-	return scan, stoppedAtRepositories(runner, checkout, command.Env, nil, command.Arguments, action, scan.Status, err)
-}
-
-// scanTrackedFiles is gitScanTracked before a scan Git stopped is asked
-// where it stopped. With a refusal it also returns what the scan found
+// With a refusal it also returns what the scan found
 // outside the folders it names: Git's output and the paths it can have left
 // out that could be looked up. The refusal gives the line of the lookup that
 // found each folder (deniedRefusal), not Git's warning: a scan that compares
@@ -5880,58 +5850,29 @@ var submoduleStatus = []string{
 }
 
 // statusDirty runs `git status` with arguments, which compare submodules, in
-// checkout and reports whether it found a change. After a warning, the walk
-// for untracked files is checked when status lists them. Status also leaves
-// out a submodule it cannot look up, and the tracked scan compares only a
-// submodule's commit, so each submodule present is then asked in turn, as
-// status asks it, untracked files included. After a warning every one is
-// asked, even once a change is found, so a refusal names each folder Git
-// cannot read in any of them, and a change does not hide a folder Git
-// cannot read: both are returned.
-//
-// Where status stops, only the repositories Git cannot read that stop it,
-// at every level, are named (repositoryStops), and any other stop leaves
-// Git's failure. Status skips a submodule in a folder it cannot search
-// without a word, so every submodule below checkout whose metadata Git
-// cannot read, looked up before the status runs (unreadableGitFiles), is
-// named too once Git's failure is known not to stand. Git cannot compare the tree of such a submodule, so
-// no status runs in it, and where status stops in checkout, no further one
-// runs: the tracked paths of every checkout the walk reached, less checkout
-// itself when status finished, are looked up instead
-// (unreadableTrackedFolders). That refusal names every folder there that
-// hides a tracked path Git looks up, and nothing below a submodule whose
-// .git Git cannot read. A change checkout's own status found is returned
-// with it; no other change in that tree is reported.
+// checkout and reports whether it found a change. A status that fails
+// returns Git's failure. Status skips a submodule whose folder or metadata it
+// cannot read without a word and exits 0, so every submodule below checkout
+// is looked up before the status runs (unreadableGitFiles); when status
+// finishes, each one it cannot read is refused, together with the folders
+// that hide a tracked path in each checkout the walk reached below checkout
+// (unreadableTrackedFolders). After a warning, the walk for untracked files
+// is checked when status lists them, and each submodule present is asked in
+// turn, as status asks it, because the tracked scan compares only a
+// submodule's commit. A change found is returned with any refusal.
 func statusDirty(runner GitCommandRunner, checkout string, arguments []string, untracked bool, action string) (bool, error) {
 	walked, walkErr := unreadableGitFiles(runner, checkout, action)
-	scan, failure := scanTrackedFiles(runner, checkout, &GitCommand{Arguments: arguments}, action)
+	scan, err := scanTrackedFiles(runner, checkout, &GitCommand{Arguments: arguments}, action)
 	dirty := len(bytes.TrimSpace(scan.Stdout)) != 0 || len(scan.changed) != 0
-	stops := repositoryStops{runner: runner, action: action, nested: submoduleStatusCommand(arguments)}
-	err := stops.refusal(checkout, nil, arguments, scan.Status, failure)
 	found, refused := errors.AsType[*unreadableCheckoutError](err)
 	if err != nil && !refused {
 		return false, err
 	}
-	// After a status that stopped, any failure to ask leaves Git's.
-	stopped := scan.Status != 0
 	if found, err = keepUnreadable(checkout, found, walkErr); err != nil {
-		if stopped {
-			return false, failure
-		}
 		return false, err
 	}
 	if found != nil {
-		// A status Git finished looked up every tracked path of checkout
-		// itself; one it stopped did not.
-		looked := walked[1:]
-		if stopped {
-			looked = walked
-		}
-		err := unreadableTrackedFolders(runner, checkout, looked, found, action)
-		if _, refused := errors.AsType[*unreadableCheckoutError](err); stopped && !refused {
-			return false, failure
-		}
-		return dirty, err
+		return dirty, unreadableTrackedFolders(runner, checkout, walked[1:], found, action)
 	}
 	if len(bytes.TrimSpace(scan.Stderr)) == 0 {
 		return dirty, nil
@@ -6108,8 +6049,10 @@ func walkUntracked(runner GitCommandRunner, checkout string, global []string, op
 	return output, scanWarning(output.Stderr), nil
 }
 
-// untrackedPaths lists the untracked files and repositories replacing tracked files.
-func untrackedPaths(runner GitCommandRunner, checkout string) ([]string, error) {
+// untrackedPaths lists the untracked files and repositories replacing tracked
+// files. notices is the retained-files preview's, or nil for a checkout that
+// is captured (repositoriesInPlaceOfFiles).
+func untrackedPaths(runner GitCommandRunner, checkout string, notices *[]string) ([]string, error) {
 	listed, err := scanUntracked(runner, checkout, nil)
 	if err != nil {
 		return nil, err
@@ -6118,7 +6061,7 @@ func untrackedPaths(runner GitCommandRunner, checkout string) ([]string, error) 
 	if err != nil {
 		return nil, err
 	}
-	nested, err := repositoriesInPlaceOfFiles(runner, checkout)
+	nested, err := repositoriesInPlaceOfFiles(runner, checkout, notices)
 	return append(paths, nested...), err
 }
 
@@ -6134,9 +6077,16 @@ func untrackedPaths(runner GitCommandRunner, checkout string) ([]string, error) 
 // index with the disk, check every indexed file. The repositories found
 // are returned with Git's refusal and the folders that refused a lookup,
 // which Git's scans do not name when they skip every path behind one.
-func repositoriesInPlaceOfFiles(runner GitCommandRunner, checkout string) ([]string, error) {
+//
+// Git's failure to compare is returned at once, unless notices, the
+// retained-files preview's, is given: that checkout stays in place and the
+// list is only shown, so the failure is noted there and every indexed file
+// is checked instead.
+func repositoriesInPlaceOfFiles(runner GitCommandRunner, checkout string, notices *[]string) ([]string, error) {
 	action := "list the tracked files that are gone"
-	scan, scanErr := gitScanTracked(runner, checkout, &GitCommand{Arguments: []string{"diff-files", "--raw", "-z", "--no-renames", "--ignore-submodules=all", "--diff-filter=DTU"}}, action)
+	scan, scanErr := scanTrackedFiles(runner, checkout, &GitCommand{Arguments: []string{"diff-files", "--raw", "-z", "--no-renames", "--ignore-submodules=all", "--diff-filter=DTU"}}, action)
+	// Every indexed file is checked when Git could not compare.
+	everyFile := scanErr != nil
 	changed := map[string]bool{}
 	if scanErr == nil {
 		records, err := diffRecords(scan.Stdout)
@@ -6151,8 +6101,12 @@ func repositoriesInPlaceOfFiles(runner GitCommandRunner, checkout string) ([]str
 				changed[string(change.path)] = true
 			}
 		}
-	} else if _, ok := errors.AsType[*unreadableCheckoutError](scanErr); !ok {
-		return nil, scanErr
+	} else if _, refused := errors.AsType[*unreadableCheckoutError](scanErr); !refused {
+		if notices == nil || scan.Status == 0 {
+			return nil, scanErr
+		}
+		*notices = append(*notices, scanErr.Error())
+		scanErr = nil
 	}
 	listing, err := gitScanWorktree(runner, checkout, &GitCommand{Arguments: []string{"ls-files", "-v", "--stage", "-z"}}, action)
 	if err != nil {
@@ -6163,7 +6117,7 @@ func repositoriesInPlaceOfFiles(runner GitCommandRunner, checkout string) ([]str
 	var candidates []*indexEntry
 	var entry indexEntry
 	keep := func() {
-		if entry.raw != nil && !entry.gitlink && (scanErr != nil || entry.hidden || changed[string(entry.raw)]) {
+		if entry.raw != nil && !entry.gitlink && (everyFile || entry.hidden || changed[string(entry.raw)]) {
 			candidates = append(candidates, &indexEntry{raw: entry.raw})
 		}
 	}
@@ -7478,27 +7432,9 @@ func SessionDiffPatchBytes(runner GitCommandRunner, repository string, base *str
 	}
 	patch, err := sessionPatchBytes(runner, start.topLevel, start.tree, nil)
 	if err != nil {
-		return nil, sessionDiffFailure(err)
+		return nil, SessionExportErrorFailed{Err: err}
 	}
 	return patch, nil
-}
-
-// sessionDiffFailure is err as a session export error. A submodule or folder
-// Git cannot read stops its comparison, so the diff is refused, naming each
-// one from the checkout; Git's own words stay in the diagnostic.
-func sessionDiffFailure(err error) SessionExportError {
-	unreadable, ok := errors.AsType[*unreadableCheckoutError](err)
-	if !ok {
-		return SessionExportErrorFailed{Err: err}
-	}
-	names := make([]string, len(unreadable.Folders))
-	for index, folder := range unreadable.Folders {
-		names[index] = gitRustDebugString(folder)
-	}
-	return SessionExportErrorRefused{Words: l10n.CountMsg(len(names),
-		"Git cannot read %s in the checkout, so it cannot compare the session's changes; make it readable to the session and retry",
-		"Git cannot read %s in the checkout, so it cannot compare the session's changes; make them readable to the session and retry",
-		strings.Join(names, ", ")), Err: err}
 }
 
 // sessionDiffWithMode: nil paths select the whole-checkout patch used by
@@ -7535,11 +7471,11 @@ func sessionDiffWithMode(runner GitCommandRunner, repository string, base *strin
 	case paths == nil:
 		var err error
 		if result.Diff, err = sessionPatch(runner, repository, start.tree, nil); err != nil {
-			return SessionDiff{}, sessionDiffFailure(err)
+			return failed(err)
 		}
 	case len(paths) == 0:
 		if err := summarizeSessionDiff(runner, repository, start.tree, &result); err != nil {
-			return SessionDiff{}, sessionDiffFailure(err)
+			return failed(err)
 		}
 	default:
 		untracked, err := selectedUntracked(runner, start, paths)
@@ -7555,7 +7491,7 @@ func sessionDiffWithMode(runner GitCommandRunner, repository string, base *strin
 				strings.Join(untracked, ", "))
 		}
 		if result.Diff, err = sessionPatch(runner, repository, start.tree, paths); err != nil {
-			return SessionDiff{}, sessionDiffFailure(err)
+			return failed(err)
 		}
 	}
 	return result, nil
@@ -7633,8 +7569,7 @@ func sessionPatch(runner GitCommandRunner, repository string, base string, paths
 // (patchFormat), and never writes the user's index. Edits inside a submodule
 // are left out: a patch cannot carry them, and Git would only add "-dirty" to
 // the submodule's commit. Git still reads the commit of each submodule paths
-// select, so one it cannot read is refused once Git stops at it, as is a
-// repository in place of a file (sessionComparison).
+// select and fails when it cannot read one.
 func sessionPatchBytes(runner GitCommandRunner, repository string, base string, paths []string) ([]byte, error) {
 	action := "diff tracked session paths"
 	comparison := []string{"diff-index", "-p", "--binary", "--no-ext-diff", "--ignore-submodules=dirty", "-M", base}
@@ -7644,9 +7579,7 @@ func sessionPatchBytes(runner GitCommandRunner, repository string, base string, 
 // sessionComparison is the output of comparison, Git's arguments for a
 // comparison of the working tree of repository, the checkout's top level,
 // without a pathspec. It is limited to paths when there are any, and otherwise
-// covers the whole checkout. When Git stops at a repository in place of a
-// file or a submodule it cannot read, it is the refusal that names it
-// (stoppedAtRepositories).
+// covers the whole checkout.
 func sessionComparison(runner GitCommandRunner, repository string, comparison []string, paths []string, action string) ([]byte, error) {
 	arguments := slices.Concat(comparison, []string{"--", ":/"})
 	if len(paths) != 0 {
@@ -7657,7 +7590,7 @@ func sessionComparison(runner GitCommandRunner, repository string, comparison []
 		return nil, err
 	}
 	if output.Status != 0 {
-		return nil, stoppedAtRepositories(runner, repository, nil, paths, comparison, action, output.Status, gitFailure(action, &output))
+		return nil, gitFailure(action, &output)
 	}
 	return output.Stdout, nil
 }
@@ -7676,8 +7609,7 @@ func nulRecords(output []byte) []string {
 
 // summarizeSessionDiff summarizes the changes from base to the working tree
 // of repository, the checkout's top level. Git reads the commit of each
-// submodule, so one it cannot read is refused once Git stops at it, as is a
-// repository in place of a file (sessionComparison).
+// submodule and fails when it cannot read one.
 func summarizeSessionDiff(runner GitCommandRunner, repository string, base string, result *SessionDiff) error {
 	// Keep stat and numstat aligned. Disabling renames gives each old/new
 	// name its own row and each row a single literal path.

@@ -955,7 +955,7 @@ func (c *Controller) EnsureSupportedOnWindowsTarget(sessionID string, destinatio
 		return windowsTargetUnsupported{core.RefusalPreconditionf("Move is not yet supported on Windows targets")}
 	}
 	if operation == "resume" && (sourceKnown && sourceWindows != destinationWindows || !sourceKnown && destinationWindows) {
-		return windowsTargetUnsupported{core.RefusalPreconditionf("Resuming between Windows and another operating system is not supported because checkout and harness state compatibility has not been proven (#1957). Resume on the original target instead.")}
+		return windowsTargetUnsupported{core.RefusalPreconditionf("Resuming between Windows and another operating system is not supported because checkout and harness state compatibility has not been proven (#1957). Resume on the original target instead.").Final()}
 	}
 	if sourceWindows && c.State.Subagents.ContainsKey(sessionID) {
 		if owns, known := c.State.OwnsEnvironment(sessionID); known && owns {
@@ -1616,26 +1616,42 @@ func recordLaunch(bundle *core.ProjectBundle, project *core.ProjectBundleSnapsho
 	if bundle == nil {
 		return save()
 	}
-	fresh, guard, err := core.ConfigLoadLocked()
+	guard, err := lockSavedBundle(record.BundleID, *bundle)
 	if err != nil {
 		return store.SavedLaunchPreferences{}, err
 	}
 	defer guard.Close() //nolint:errcheck // lock file: closing releases the lock; nothing is written
-	current, ok := fresh.Bundles[record.BundleID]
-	if !ok {
-		return store.SavedLaunchPreferences{}, core.RefusalPreconditionf(
-			"Project %s was removed while the session was starting, so no session was created.", core.RustDebugString(record.BundleID))
-	}
-	if !current.SameRepositoryDefinition(*bundle) {
-		return store.SavedLaunchPreferences{}, core.RefusalPreconditionf(
-			"Project %s changed while the session was starting, so no session was created. Start the session again.", core.RustDebugString(record.BundleID))
-	}
 	canonical, err := store.StoreCatalogProject(record.BundleID, project, true)
 	if err != nil {
 		return store.SavedLaunchPreferences{}, err
 	}
 	record.BundleID = canonical
 	return save()
+}
+
+// lockSavedBundle takes the config lock for recording a new session on
+// bundleID and checks that the saved config still defines it as bundle, the
+// definition the session was prepared from. The caller records the session
+// before it closes the guard. RemoveBundle reads the sessions under the same
+// lock, so a removal or replacement that committed first refuses the new
+// session, and one that comes later sees it.
+func lockSavedBundle(bundleID string, bundle core.ProjectBundle) (*core.ConfigReadGuard, error) {
+	fresh, guard, err := core.ConfigLoadLocked()
+	if err != nil {
+		return nil, err
+	}
+	current, ok := fresh.Bundles[bundleID]
+	if !ok {
+		guard.Close() //nolint:errcheck // lock file: closing releases the lock; nothing is written
+		return nil, core.RefusalPreconditionf(
+			"Project %s was removed while the session was starting, so no session was created.", core.RustDebugString(bundleID))
+	}
+	if !current.SameRepositoryDefinition(bundle) {
+		guard.Close() //nolint:errcheck // lock file: closing releases the lock; nothing is written
+		return nil, core.RefusalPreconditionf(
+			"Project %s changed while the session was starting, so no session was created. Start the session again.", core.RustDebugString(bundleID))
+	}
+	return guard, nil
 }
 
 // asciiLower is `make_ascii_lowercase`: only A to Z change.

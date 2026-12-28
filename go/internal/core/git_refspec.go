@@ -43,28 +43,24 @@ func FetchRefspecSources(specs []string, destination string) []string {
 	return slices.Sorted(maps.Keys(sources))
 }
 
-// TrackedBranch is the branch of remote that destination, a full ref name,
-// holds: destination is a remote-tracking ref, under `refs/remotes/`;
-// remote's fetch refspecs (specs maps each remote to its
-// `remote.<name>.fetch` values) write it from one source only,
-// `refs/heads/<branch>`; and no other remote's refspecs write it. Git's
-// fetch can write a ref that several mappings name from any of them, so such
-// a ref holds no branch for certain. Git reads tracking refs through the
-// refspecs too, and refuses to track a ref that several remotes map.
+// TrackedBranch is the branch of a remote that destination, a full ref name,
+// holds: destination is a remote-tracking ref, under `refs/remotes/`, and
+// the remote's fetch refspecs (specs, its `remote.<name>.fetch` values)
+// write it from one source only, `refs/heads/<branch>`. Git's fetch can
+// write a ref that several mappings name from any of them, so such a ref
+// holds no branch for certain. Destination must be a direct ref: a symref,
+// such as the `refs/remotes/<remote>/HEAD` that Git's clone and newer
+// Git's fetch write, names a branch instead of holding one, so callers skip
+// symrefs.
 //
 // Elsewhere a ref has other writers: a commit moves `refs/heads/<branch>`
 // and `git tag -f` a tag, so a refspec that maps a ref there shows no more
 // than that a fetch may write it.
-func TrackedBranch(specs map[string][]string, remote string, destination string) (string, bool) {
+func TrackedBranch(specs []string, destination string) (string, bool) {
 	if !strings.HasPrefix(destination, "refs/remotes/") {
 		return "", false
 	}
-	for name, others := range specs {
-		if name != remote && len(FetchRefspecSources(others, destination)) > 0 {
-			return "", false
-		}
-	}
-	sources := FetchRefspecSources(specs[remote], destination)
+	sources := FetchRefspecSources(specs, destination)
 	if len(sources) != 1 {
 		return "", false
 	}
@@ -79,12 +75,12 @@ func TrackedBranch(specs map[string][]string, remote string, destination string)
 // `refs/heads/<branch>`, into a ref that TrackedBranch takes as that
 // branch. When it does not, fetching again cannot help a checkout that
 // lacks such a ref (#2997).
-func FetchesBranch(specs map[string][]string, remote string, branch string) bool {
+func FetchesBranch(specs []string, branch string) bool {
 	if branch == "" {
 		return false
 	}
 	source := "refs/heads/" + branch
-	for _, spec := range specs[remote] {
+	for _, spec := range specs {
 		if strings.HasPrefix(spec, "^") {
 			continue
 		}
@@ -97,7 +93,7 @@ func FetchesBranch(specs map[string][]string, remote string, branch string) bool
 			continue
 		}
 		ref := strings.Replace(fetchDestination(destination), "*", suffix, 1)
-		if tracked, ok := TrackedBranch(specs, remote, ref); ok && tracked == branch {
+		if tracked, ok := TrackedBranch(specs, ref); ok && tracked == branch {
 			return true
 		}
 	}
@@ -109,15 +105,14 @@ func FetchesBranch(specs map[string][]string, remote string, branch string) bool
 // git clone as the ref its fetch refspecs then wrote from the default
 // branch, git remote set-head as refs/remotes/<remote>/<branch>. Neither the
 // path nor today's refspecs alone show which branch the writer meant once
-// the refspecs change or another remote's refspecs can write the same ref,
-// as Git's `branch --track` reports for remotes origin and origin/fork. So
-// the path and TrackedBranch must give the same branch.
-func CachedRemoteHead(specs map[string][]string, remote string, target string) (string, bool) {
+// the refspecs change, so the path and TrackedBranch must give the same
+// branch.
+func CachedRemoteHead(specs []string, remote string, target string) (string, bool) {
 	cached, found := strings.CutPrefix(target, "refs/remotes/"+remote+"/")
 	if !found {
 		return "", false
 	}
-	if branch, ok := TrackedBranch(specs, remote, target); !ok || branch != cached {
+	if branch, ok := TrackedBranch(specs, target); !ok || branch != cached {
 		return "", false
 	}
 	return cached, true
@@ -133,51 +128,34 @@ func FetchRefspecsArgs() []string {
 }
 
 // ParseFetchRefspecs reads the output of Git run with FetchRefspecsArgs into
-// each remote's fetch refspecs (ParseRemotes).
+// each remote's fetch refspecs. A remote name can hold dots, so the name is
+// what lies between `remote.` and the key's last dot.
 func ParseFetchRefspecs(output *CommandOutput) (map[string][]string, error) {
-	_, specs, err := ParseRemotes(output)
-	return specs, err
-}
-
-// ParseRemotes reads the output of Git run with FetchRefspecsArgs into the
-// names of the remotes the configuration has any key for, sorted, and each
-// remote's fetch refspecs. A remote name can hold dots, so the name is what
-// lies between `remote.` and the key's last dot.
-func ParseRemotes(output *CommandOutput) ([]string, map[string][]string, error) {
 	specs := map[string][]string{}
 	switch output.Status {
 	case 0:
 	case 1:
-		return nil, specs, nil
+		return specs, nil
 	default:
 		detail := strings.TrimSpace(fromUTF8Lossy(output.Stderr))
 		if detail == "" {
-			return nil, nil, fmt.Errorf("read Git fetch refspecs failed with status %d", output.Status)
+			return nil, fmt.Errorf("read Git fetch refspecs failed with status %d", output.Status)
 		}
-		return nil, nil, fmt.Errorf("read Git fetch refspecs failed: %s", detail)
+		return nil, fmt.Errorf("read Git fetch refspecs failed: %s", detail)
 	}
 	// A refspec or a remote's name can be bytes that are not UTF-8, and
-	// dropping one could leave a ref uncontested or a branch not negated, so
-	// the bytes are kept as they are.
-	text := string(output.Stdout)
-	var names []string
-	// Each entry is `key\nvalue\0`; a key set without a value has no
-	// newline and no refspec.
-	for _, entry := range strings.Split(strings.TrimSuffix(text, "\x00"), "\x00") {
+	// dropping one could leave a branch not negated, so the bytes are kept
+	// as they are. Each entry is `key\nvalue\0`; a key set without a value
+	// has no newline and no refspec.
+	for _, entry := range strings.Split(strings.TrimSuffix(string(output.Stdout), "\x00"), "\x00") {
 		key, value, hasValue := strings.Cut(entry, "\n")
 		section, found := strings.CutPrefix(key, "remote.")
 		dot := strings.LastIndexByte(section, '.')
-		if !found || dot < 0 {
-			continue
-		}
-		remote := section[:dot]
-		names = append(names, remote)
-		if hasValue && section[dot+1:] == "fetch" {
-			specs[remote] = append(specs[remote], value)
+		if found && dot >= 0 && hasValue && section[dot+1:] == "fetch" {
+			specs[section[:dot]] = append(specs[section[:dot]], value)
 		}
 	}
-	slices.Sort(names)
-	return slices.Compact(names), specs, nil
+	return specs, nil
 }
 
 func refspecSuffix(pattern string, reference string) (string, bool) {

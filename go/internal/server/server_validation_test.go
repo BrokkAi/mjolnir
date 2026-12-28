@@ -556,6 +556,12 @@ func TestMoveAndResumeRefuseATargetThatTakesNoWorkWithItsReason(t *testing.T) {
 					"move":   validateMoveSelection(&core.MoveSelection{SessionID: "session-1", TargetTemplateID: &target}, &snapshot),
 				}
 				for operation, err := range answers {
+					if operation == "resume" && (failedLaunchRetry || sessionState == core.SessionStateParked) {
+						if err != nil {
+							t.Errorf("%s Resume should reach daemon: %v", name, err)
+						}
+						continue
+					}
 					refusal := validationRefusal(t, err)
 					if refusal.status != http.StatusBadRequest || refusal.message != tc.english {
 						t.Errorf("%s %s answered %d %q, want 400 %q", name, operation, refusal.status, refusal.message, tc.english)
