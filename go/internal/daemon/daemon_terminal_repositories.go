@@ -87,10 +87,7 @@ func (r *RuntimeState) DestroyRecovery(ctx context.Context, request client.Destr
 	if err := prepareOrphanWindowsCleanupUnlessDraining(ctx, request.SessionID, request.TargetID); err != nil {
 		return core.RecoveryDestroyOutcome{}, err
 	}
-	// Only admitted work outlives the request.
-	if err := ctx.Err(); err != nil {
-		return core.RecoveryDestroyOutcome{}, err
-	}
+	// A request cancelled before admission is still admitted, as one cancelled just after it is (#2125).
 	work, err := core.UpgradeDestroyActivityUnlessDraining(request.SessionID)
 	if err != nil {
 		return core.RecoveryDestroyOutcome{}, err

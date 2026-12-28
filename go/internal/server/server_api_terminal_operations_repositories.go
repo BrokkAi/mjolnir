@@ -130,13 +130,7 @@ func destroyRecovery(ctx context.Context, state *serverState, r *http.Request) (
 	}
 	// A disconnect cancels preparation. The daemon detaches after admission.
 	outcome, err := runDetached(ctx, "destroy recovered environment", func(context.Context) (core.RecoveryDestroyOutcome, error) {
-		result, err := backend.DestroyRecovery(ctx, request)
-		if refusal, ok := core.RefusalOf(err); ok {
-			if code, _ := refusal.Code(); code == DaemonHandoffCode {
-				return result, ApiFailureHandoff()
-			}
-		}
-		return result, err
+		return backend.DestroyRecovery(ctx, request)
 	})
 	if err != nil {
 		return nil, err
