@@ -14,17 +14,29 @@ import (
 )
 
 func TestMigrationLayoutLinks(t *testing.T) {
-	for _, name := range []string{"shared-to-separate", "separate-to-separate"} {
+	for _, name := range []string{"shared-to-separate", "config-alias", "parent-alias", "separate-to-separate"} {
 		t.Run(name, func(t *testing.T) {
 			w := newTransferWorld(t)
-			shared := name == "shared-to-separate"
-			if shared {
+			const prefs = "projects/preferences.json"
+			prefsLink := prefs
+			shared := name != "separate-to-separate"
+			switch name {
+			case "config-alias", "parent-alias":
+				w.aConfig = filepath.Join(filepath.Dir(w.aData), "config")
+				requireNoError(t, os.Symlink("data", w.aConfig))
+				prefsLink = "../data/" + prefs
+				if name == "parent-alias" {
+					requireNoError(t, os.Symlink(".", filepath.Join(filepath.Dir(w.aData), "alias")))
+					prefsLink = "../alias/data/" + prefs
+				}
+			case "shared-to-separate":
 				w.aConfig = w.aData
+			}
+			if shared {
 				requireNoError(t, os.Symlink("mj.sqlite3", filepath.Join(w.aConfig, "store.db")))
 			}
-			const prefs = "projects/preferences.json"
 			transferWrite(t, filepath.Join(w.aConfig, prefs), []byte("{}"))
-			requireNoError(t, os.Symlink(prefs, filepath.Join(w.aConfig, "go.json")))
+			requireNoError(t, os.Symlink(prefsLink, filepath.Join(w.aConfig, "go.json")))
 			transferWrite(t, filepath.Join(w.aConfig, "other-keys/token"), []byte("credential"))
 			dir := "keys-dir"
 			target := "other-keys"
@@ -94,7 +106,7 @@ func TestMigrationLayoutLinks(t *testing.T) {
 					t.Errorf("link through directory alias = %q (%v)", alias, err)
 				}
 			}
-			check(filepath.Join(w.bConfig, "go.json"), prefs, "", filepath.Join(root, prefs), filepath.Join(other, prefs), "{}")
+			check(filepath.Join(w.bConfig, "go.json"), prefsLink, "", filepath.Join(root, prefs), filepath.Join(other, prefs), "{}")
 			check(filepath.Join(root, dir), target, "token", filepath.Join(w.bConfig, "other-keys/token"), filepath.Join(w.bData, "other-keys/token"), "credential")
 			if !shared {
 				got, err := core.ConfigLoadFrom(filepath.Join(w.bConfig, "config.toml"))

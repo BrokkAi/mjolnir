@@ -230,15 +230,28 @@ func localPlacementRequirements(inventory *store.StoreMigrationInventory) (bool,
 	return hasLocal, engines
 }
 
+func (hello HelloAck) checkSpace(dataSize, configSize uint64, resuming bool) error {
+	if hello.sharedRoots() {
+		// Both readings describe the same capacity. Each staging tree
+		// contributes its own credit against the combined inventory.
+		available := hello.AvailableBytesData
+		if other := hello.AvailableBytesConfig; other != nil && (available == nil || *other < *available) {
+			available = other
+		}
+		staged := saturatingAdd(hello.StagedBytesData, hello.StagedBytesConfig)
+		return checkMigrationSpace("data and config", available, staged, saturatingAdd(dataSize, configSize), resuming)
+	}
+	if err := checkMigrationSpace("data", hello.AvailableBytesData, hello.StagedBytesData, dataSize, resuming); err != nil {
+		return err
+	}
+	return checkMigrationSpace("config", hello.AvailableBytesConfig, hello.StagedBytesConfig, configSize, resuming)
+}
+
 func checkMigrationSpace(label string, available *uint64, staged uint64, required uint64, resuming bool) error {
 	if available == nil {
 		return nil
 	}
-	total := *available + staged
-	if total < staged {
-		total = ^uint64(0)
-	}
-	if total >= required {
+	if saturatingAdd(*available, staged) >= required {
 		return nil
 	}
 	if resuming {
@@ -703,10 +716,7 @@ wait:
 			configSize += entry.SizeBytes
 		}
 	}
-	if err := checkMigrationSpace("data", hello.AvailableBytesData, hello.StagedBytesData, dataSize, resuming != nil); err != nil {
-		return err
-	}
-	if err := checkMigrationSpace("config", hello.AvailableBytesConfig, hello.StagedBytesConfig, configSize, resuming != nil); err != nil {
+	if err := hello.checkSpace(dataSize, configSize, resuming != nil); err != nil {
 		return err
 	}
 	fmt.Fprintf(os.Stderr, "Destination data: %s\nDestination config: %s\nDestination home: %s\nSession history travels in mj.sqlite3. External indexes are left untouched.\n",

@@ -754,7 +754,7 @@ func (l migrationSourceLayout) splitLink(key scanKey, link FileKindSymlink, sour
 	base := l.root(key.V0)
 	parent, _ := core.HostPathParent(key.V1)
 	path := core.ResolveParentSteps(core.PathPush(core.PathPush(base, parent), link.Target))
-	suffix, ok := core.StripNormalPrefix(path, base)
+	suffix, ok := sharedLinkSuffix(path, base, l.root(other))
 	if !ok || suffix == "" {
 		return link
 	}
@@ -763,6 +763,27 @@ func (l migrationSourceLayout) splitLink(key scanKey, link FileKindSymlink, sour
 		link.Target = core.PathPush(root, suffix)
 	}
 	return link
+}
+
+// A parent step through a symlink can return to the shared directory
+// under a third spelling. Identify that ancestor without following the
+// leaf or rewriting the remaining path through directory links.
+func sharedLinkSuffix(path, base, alias string) (string, bool) {
+	for _, root := range []string{base, alias} {
+		if suffix, ok := core.StripNormalPrefix(path, root); ok {
+			return suffix, true
+		}
+	}
+	root, err := os.Stat(base)
+	if err != nil {
+		return "", false
+	}
+	for dir, ok := core.HostPathParent(path); ok; dir, ok = core.HostPathParent(dir) {
+		if info, err := os.Stat(dir); err == nil && os.SameFile(root, info) {
+			return core.StripNormalPrefix(path, dir)
+		}
+	}
+	return "", false
 }
 
 // The main database is published separately from the scanned files. A
