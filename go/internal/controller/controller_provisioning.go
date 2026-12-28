@@ -928,8 +928,8 @@ func (c *Controller) prepareProvisioningPlan(sessionID string, session *core.Ses
 // configured (a turned-off profile is allowed, as for any named profile), its
 // target still takes new work, and the target's access settings are the ones
 // the launch recorded. Retry Launch asks it before it contacts a host, and
-// both Resume preflights ask it (RuntimeState.ResumeWithoutRestore). It reads
-// only the configuration and the record, so it never contacts a host.
+// both Resume preflights ask it (RuntimeState.ResumeWithoutRestore). Worker
+// availability is checked locally, without probing or pinning.
 func (c *Controller) ValidateRetryLaunchPlacement(session *core.SessionRecord) error {
 	if _, err := c.Config.NamedProfile(session.LastProfile); err != nil {
 		return err
@@ -938,8 +938,10 @@ func (c *Controller) ValidateRetryLaunchPlacement(session *core.SessionRecord) e
 	if err != nil {
 		return err
 	}
-	_, err = validatedProvisioningTargetRuntime(&c.Config, session, selected)
-	return err
+	if _, err := validatedProvisioningTargetRuntime(&c.Config, session, selected); err != nil {
+		return err
+	}
+	return c.validateResumeWorker(session, session.TargetTemplateID, selected)
 }
 
 func validatedProvisioningTargetRuntime(config *core.Config, session *core.SessionRecord, selected core.TargetTemplate) (core.TargetRuntimeSettings, error) {
