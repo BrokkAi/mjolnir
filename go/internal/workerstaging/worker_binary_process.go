@@ -1026,8 +1026,10 @@ func WorkerBinaryProbeFailure(executor core.CommandExecutor, locator *core.Targe
 // The probe script prints exactly this document: the worker's own startup
 // and exit records, inserted unchanged, and the live processes for its
 // root. All three facts come from one command, because on a container or
-// SSH target every probe costs a round trip. A second document holds the
-// records read again after the processes; parseWorkerProbe applies it.
+// SSH target every probe costs a round trip. They are one look under the
+// root's lock, except from a root whose binaries predate `worker probe`:
+// there a second document holds the records read again after the
+// processes, and parseWorkerProbe applies it.
 type WorkerProbe struct {
 	// Startup is `worker-startup.json`, when the worker wrote one.
 	Startup *WorkerStartupRecord `json:"startup"`
@@ -1445,8 +1447,9 @@ func parseWorkerProbe(output *core.CommandOutput) (*WorkerProbe, error) {
 	if err := documents.Decode(&probe); err != nil {
 		return nil, fmt.Errorf("read the worker probe: %s: %w", strings.TrimSpace(lossyText(output.Stdout)), err)
 	}
-	// The second document only updates the first. It can be unreadable, because
-	// another launch may be replacing the records; the first then stands.
+	// Only the unlocked probe of an older root prints a second document. It
+	// only updates the first. It can be unreadable, because another launch
+	// may be replacing the records; the first then stands.
 	var last struct {
 		Startup *WorkerStartupRecord `json:"startup"`
 		Exit    *WorkerExitRecord    `json:"exit"`
@@ -1477,14 +1480,26 @@ func (p *WorkerProbe) takeLastRecords(startup *WorkerStartupRecord, exit *Worker
 	}
 }
 
-// workerProbeScript is the shell half of ProbeWorker and
-// DiagnoseWorkerReadOnly. The records are JSON the worker wrote, so they are
-// inserted as they are; everything else it prints is a number. The live pid
-// is the holder of the worker lock, the same fact the liveness probe
-// reports. A worker can write its last records and exit while the script
-// asks for the holder, so the script then reads them again. That read may
-// fail; it must not fail the probe.
+// workerProbeScriptWithRecords is the shell half of ProbeWorker and
+// DiagnoseWorkerReadOnly. It asks `worker probe` from the root (one look
+// under the root's lock), and only when no binary in the root serves it,
+// from a build that predates it, runs workerUnlockedProbeScript. Neither
+// installs anything.
 func workerProbeScriptWithRecords(workerRoot, startupFile, exitFile string) targets.ControlScript {
+	unlocked := workerUnlockedProbeScript(workerRoot, startupFile, exitFile)
+	return targets.WorkerDaemonProbeScript(workerRoot, startupFile, exitFile, "hel_probe_unlocked; exit $?").MapScript(func(probe string) string {
+		return "hel_probe_unlocked() {\n" + unlocked.UnstagedScript() + "}\n" + probe
+	})
+}
+
+// workerUnlockedProbeScript reads the records without the root's lock. The
+// records are JSON the worker wrote, so they are inserted as they are;
+// everything else it prints is a number. The live pid is the holder of the
+// worker lock, the same fact the liveness probe reports. A worker can write
+// its last records and exit while the script asks for the holder, so the
+// script then reads them again. That read may fail; it must not fail the
+// probe.
+func workerUnlockedProbeScript(workerRoot, startupFile, exitFile string) targets.ControlScript {
 	return targets.WorkerDaemonHolderScript(workerRoot).MapScript(func(holder string) string {
 		return "hel_root=" + core.PosixQuote(workerRoot) + "\n" +
 			"hel_record() {\n" +

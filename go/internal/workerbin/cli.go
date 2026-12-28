@@ -608,6 +608,7 @@ func newCliCommand(parsed *cli) *cobra.Command {
 	var receiveMove workerCommandReceiveMoveStream
 	var liveness workerCommandLiveness
 	var holder workerCommandHolder
+	var probe workerCommandProbe
 	var windowsProbe workerCommandWindowsProbe
 	var suspendRecords workerCommandReadSuspendRecords
 	var clearSuspendRecords workerCommandClearSuspendRecords
@@ -701,6 +702,13 @@ func newCliCommand(parsed *cli) *cobra.Command {
 		leaf("holder", "Print the pid of the worker holding a root's lock, or nothing", true,
 			func(flags *pflag.FlagSet) { path(flags, &holder.root, "root", "") },
 			func() workerCommand { return holder }),
+		leaf("probe", "Print a root's startup and exit records and the pid of the worker holding its lock, read while no worker can change them", true,
+			func(flags *pflag.FlagSet) {
+				path(flags, &probe.root, "root", "")
+				text(flags, &probe.startupName, "startup_name", "")
+				text(flags, &probe.exitName, "exit_name", "")
+			},
+			func() workerCommand { return probe }),
 		leaf("stop", "Stop the worker that owns a root and every process it started, and return only when its lock is free and none of them is left", true,
 			func(flags *pflag.FlagSet) {
 				path(flags, &stop.root, "root", "")

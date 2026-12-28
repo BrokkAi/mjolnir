@@ -24,19 +24,24 @@
 // (`targets::worker_daemon`). That detection is the only version logic.
 //
 //   - The names, arguments, stdout tokens and exit-status meanings of
-//     `worker liveness`, `worker holder` and `worker stop [--kill]` (all with
+//     `worker liveness`, `worker holder`, `worker stop [--kill]` and
+//     `worker probe --startup-name <file> --exit-name <file>` (all with
 //     `--root <dir>`) are frozen. `liveness` prints `dead`, `starting` or
 //     `alive`; `holder` prints the holder's pid, or nothing when no worker
-//     holds the lock; `stop` prints nothing; status 0 is success and any
-//     other status is a failure.
+//     holds the lock; `stop` prints nothing; `probe` prints one JSON line,
+//     `{"startup":<record>,"exit":<record>,"pids":[<holder pid>]}`, each
+//     record as the worker wrote it or null, read under the lock's shared
+//     side when no worker holds it, and `pids` empty then; status 0 is
+//     success and any other status is a failure.
 //   - Never change an existing control subcommand's arguments. New behavior
 //     is a new subcommand, which the same `--help` probe detects.
 //   - `--help` exits 0 on each of these subcommands. That is how a build
 //     proves it has them, and a build that predates them exits 2.
 //   - What the commands read in the root is frozen and may change only by
 //     addition: the exclusive flock on `worker.lock`, held for the worker's
-//     life, and the startup-record fields stop uses (`pid` and
-//     `process_birth` in the startup record). This replaces any rule that an
+//     life and for every write of its startup and exit records, and the
+//     startup-record fields stop uses (`pid` and `process_birth` in the
+//     startup record). This replaces any rule that an
 //     older build must not judge a newer worker: every build that has the
 //     commands reads the same things the same way, so any of them may stop
 //     any worker.
