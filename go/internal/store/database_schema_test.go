@@ -2863,6 +2863,9 @@ func stampSchemaVersion(t testing.TB, path string, version int64) {
 		return
 	}
 	connection := schemaTestOpen(t, path)
+	if version < ec2DestroyRequestsRevision {
+		schemaTestExec(t, connection, "DROP TABLE IF EXISTS ec2_destroy_requests")
+	}
 	if version < destroyStartedRevision {
 		schemaTestExecWhenColumn(t, connection, "sessions", "destroy_started", "ALTER TABLE sessions DROP COLUMN destroy_started")
 	}
@@ -6741,4 +6744,17 @@ func TestUnconfirmedResizeForwardMigration(t *testing.T) {
 	if settings.ResourceAllocation != applied || settings.UnconfirmedResize == nil || *settings.UnconfirmedResize != pending {
 		t.Fatalf("resize did not round-trip: %+v", settings)
 	}
+}
+
+func TestSchemaEc2DestroyRequestsCompatibleMigration(t *testing.T) {
+	path := dtDatabase(t, "store.sqlite3")
+	dtOK(t, schemaTestWriter(t, path).Close())
+	stampSchemaVersion(t, path, unconfirmedResizeRevision)
+	db := schemaTestOpen(t, path)
+	schemaTestExpectState(t, schemaTestState(t, db), unconfirmedResizeRevision, unconfirmedResizeRevision)
+	dtOK(t, db.Close())
+	db = schemaTestWriter(t, path)
+	defer db.Close()
+	schemaTestExpectState(t, schemaTestState(t, db), schemaVersion, minimumCompatibleVersion)
+	schemaTestExec(t, db, "SELECT operation, target_name, requested_at FROM ec2_destroy_requests")
 }
