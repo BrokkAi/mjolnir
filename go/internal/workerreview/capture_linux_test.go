@@ -14,17 +14,37 @@ import (
 	"golang.org/x/sys/unix"
 )
 
+// Publish the marker only after the hook has left Git's process group.
+const escapedRefHook = `exec setsid sh -c 'echo "$PPID" > held; exec sleep 60'`
+
+func TestCancellingTheSessionStartWithEscapedHook(t *testing.T) {
+	checkSessionStartCancellation(t, escapedRefHook, func(_, _ string, cancel context.CancelFunc, result <-chan error) error {
+		cancel()
+		return waitForStartCancellation(t, result)
+	})
+}
+
 // Stall Git longer than capture's two-second grace while its hook ignores
 // termination. Both the launcher and Git must survive the stall (#2508).
 func TestCancellingTheSessionStartDuringStalledCheckout(t *testing.T) {
+	t.Run("same group", func(t *testing.T) { checkStalledGit(t, false) })
+	t.Run("separate sessions", func(t *testing.T) { checkStalledGit(t, true) })
+}
+
+func checkStalledGit(t *testing.T, separate bool) {
+	t.Helper()
 	git, err := exec.LookPath("git")
 	if err != nil {
 		t.Fatal(err)
 	}
 	bin := t.TempDir()
-	const wrapper = `#!/bin/sh
+	prefix, hook := "", "trap '' TERM"
+	if separate {
+		prefix, hook = "setsid ", escapedRefHook
+	}
+	wrapper := `#!/bin/sh
 case " $* " in
-  *" update-ref "*) "$REAL_GIT" "$@"; exit $? ;;
+  *" update-ref "*) ` + prefix + `"$REAL_GIT" "$@"; exit $? ;;
   *) exec "$REAL_GIT" "$@" ;;
 esac
 `
@@ -33,7 +53,7 @@ esac
 	}
 	t.Setenv("REAL_GIT", git)
 	t.Setenv("PATH", bin+":"+os.Getenv("PATH"))
-	checkSessionStartCancellation(t, "trap '' TERM", func(raw, lock string, cancel context.CancelFunc, result <-chan error) error {
+	checkSessionStartCancellation(t, hook, func(raw, lock string, cancel context.CancelFunc, result <-chan error) error {
 		pid, err := strconv.Atoi(raw)
 		if err != nil {
 			t.Fatal(err)
@@ -62,7 +82,11 @@ esac
 		}
 		child := live(uint32(pid))
 		launcher := live(child.Ppid)
-		if launcher.Ppid != uint32(os.Getpid()) || launcher.Pgrp != child.Ppid || child.Pgrp != launcher.Pgrp {
+		wantGroup := launcher.Pgrp
+		if separate {
+			wantGroup = uint32(pid)
+		}
+		if launcher.Ppid != uint32(os.Getpid()) || launcher.Pgrp != child.Ppid || child.Pgrp != wantGroup {
 			t.Fatalf("unexpected launcher %+v and Git %+v", launcher, child)
 		}
 		original, err := os.Stat(lock)

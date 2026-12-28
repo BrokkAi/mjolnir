@@ -30,12 +30,17 @@ func TestRefHelperWithoutPidfd(t *testing.T) {
 				t.Fatal("missing helper")
 			}
 			member := WorkerIdentity{Pid: uint32(child.pid()), Start: stat.Start}
-			stale := member
-			stale.Start++
-			if err := child.retryRefHelperByPID(stale, cause); err != nil {
+			live, err := liveRefProcesses()
+			if err != nil {
 				t.Fatal(err)
 			}
-			if err := child.retryRefHelperByPID(member, unix.EMFILE); !errors.Is(err, unix.EMFILE) {
+			tree := refProcessTree{group: uint32(child.pid()), live: live}
+			stale := member
+			stale.Start++
+			if err := tree.retryRefHelperByPID(stale, cause); err != nil {
+				t.Fatal(err)
+			}
+			if err := tree.retryRefHelperByPID(member, unix.EMFILE); !errors.Is(err, unix.EMFILE) {
 				t.Fatalf("unexpected fallback on descriptor exhaustion: %v", err)
 			}
 			// A stale identity or an unrelated error must leave the helper running.
@@ -45,7 +50,7 @@ func TestRefHelperWithoutPidfd(t *testing.T) {
 			if _, err := io.ReadFull(output, make([]byte, 1)); err != nil {
 				t.Fatal(err)
 			}
-			if err := child.retryRefHelperByPID(member, cause); err != nil {
+			if err := tree.retryRefHelperByPID(member, cause); err != nil {
 				t.Fatal(err)
 			}
 			if !child.waitExit(5*time.Second) || child.err != nil || child.state.Success() {

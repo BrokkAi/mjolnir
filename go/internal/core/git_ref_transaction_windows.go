@@ -11,15 +11,16 @@ func (c *targetChild) watchRefExit() {
 
 func (c *targetChild) finishRefExit() { c.releaseTree() }
 
-func (c *targetChild) refMembers() ([]WorkerIdentity, error) {
+func (c *targetChild) refMembers() (refSnapshot, error) {
 	if c.tree.job == nil {
-		return nil, errMissingRefJob
+		return refSnapshot{}, errMissingRefJob
 	}
 	ids, err := c.tree.job.WorkerProcessIDs()
 	if err != nil {
-		return nil, err
+		return refSnapshot{}, err
 	}
-	return c.tree.job.WorkerMembers(ids)
+	members, err := c.tree.job.WorkerMembers(ids)
+	return refSnapshot{members: members, stop: c.stopRefHelper}, err
 }
 
 func (c *targetChild) stopRefHelper(member WorkerIdentity) error {

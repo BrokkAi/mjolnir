@@ -12,66 +12,54 @@ func refLeaderExited(pid int) bool {
 	return err == nil && found && stat.Zombie()
 }
 
-func (c *targetChild) refMembers() ([]WorkerIdentity, error) {
+func lookupRefProcess(pid uint32) (refProcess, bool, error) {
+	stat, found, err := ReadProcStat(pid)
+	return refProcess{parent: stat.Ppid, group: stat.Pgrp, start: stat.Start}, found && !stat.Zombie(), err
+}
+
+func liveRefProcesses() (map[uint32]refProcess, error) {
 	entries, err := os.ReadDir("/proc")
 	if err != nil {
 		return nil, err
 	}
-	var members []WorkerIdentity
+	live := make(map[uint32]refProcess)
 	for _, entry := range entries {
 		pid, err := strconv.ParseUint(entry.Name(), 10, 32)
 		if err != nil {
 			continue
 		}
-		group, err := unix.Getpgid(int(pid))
-		if err != nil {
-			if refHelperError(err) != nil {
-				return nil, err
-			}
-			continue
-		}
-		if group != c.pid() {
-			continue
-		}
-		stat, found, err := ReadProcStat(uint32(pid))
-		if err != nil {
-			return nil, err
-		}
-		if found && stat.Pgrp == uint32(c.pid()) && !stat.Zombie() {
-			members = append(members, WorkerIdentity{Pid: uint32(pid), Start: stat.Start})
+		// Processes outside our tree may be inaccessible. A missing
+		// link cannot establish ownership of any of its descendants.
+		if process, found, err := lookupRefProcess(uint32(pid)); err == nil && found {
+			live[uint32(pid)] = process
 		}
 	}
-	return members, nil
+	return live, nil
 }
 
-func (c *targetChild) stopRefHelper(member WorkerIdentity) error {
+func (tree refProcessTree) stopRefHelper(member WorkerIdentity) error {
 	fd, err := unix.PidfdOpen(int(member.Pid), 0)
 	if err != nil {
-		return c.retryRefHelperByPID(member, err)
+		return tree.retryRefHelperByPID(member, err)
 	}
 	defer unix.Close(fd) //nolint:errcheck // pidfd
-	if match, err := c.matchesRefHelper(member); err != nil || !match {
+	if match, err := tree.matchesRefHelper(member); err != nil || !match {
 		return err
 	}
 	if err := unix.PidfdSendSignal(fd, unix.SIGKILL, nil, 0); err != nil {
-		return c.retryRefHelperByPID(member, err)
+		return tree.retryRefHelperByPID(member, err)
 	}
 	return nil
 }
 
 // An older kernel or a syscall filter may deny either pidfd operation.
-// Recheck birth and group immediately before the unpinned signal.
-func (c *targetChild) retryRefHelperByPID(member WorkerIdentity, cause error) error {
+// Recheck birth and ownership immediately before the unpinned signal.
+func (tree refProcessTree) retryRefHelperByPID(member WorkerIdentity, cause error) error {
 	if cause != unix.ENOSYS && cause != unix.EPERM {
 		return refHelperError(cause)
 	}
-	if match, err := c.matchesRefHelper(member); err != nil || !match {
+	if match, err := tree.matchesRefHelper(member); err != nil || !match {
 		return err
 	}
 	return refHelperError(unix.Kill(int(member.Pid), unix.SIGKILL))
-}
-
-func (c *targetChild) matchesRefHelper(member WorkerIdentity) (bool, error) {
-	stat, found, err := ReadProcStat(member.Pid)
-	return found && stat.Start == member.Start && stat.Pgrp == uint32(c.pid()) && !stat.Zombie(), err
 }
