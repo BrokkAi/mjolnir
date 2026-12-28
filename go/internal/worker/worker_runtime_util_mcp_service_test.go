@@ -4,7 +4,9 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"strings"
@@ -276,4 +278,174 @@ func TestGhSubscribeTakesExactlyOneOfTargetAndQuery(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "missing subscription_id") {
 		t.Fatalf("%v", err)
 	}
+}
+
+func TestUtilMcpRejectsOversizedScheduledWakes(t *testing.T) {
+	root := core.ShortTempDir(t)
+	relay := utilMCPTestRelay(t, root)
+	guard := utilMCPTestService(t, root, relay, newDispatchWakeChannel())
+	defer guard.Shutdown()
+	s := guard.service
+	schedule := func(prompt, reason string) error {
+		_, err := s.schedule(jsonvalue.Object{
+			{Key: "delay_seconds", Value: int64(3600)},
+			{Key: "prompt", Value: prompt},
+			{Key: "reason", Value: reason},
+		}, time.Minute)
+		return err
+	}
+	checkRejected := func(err error, advice string, want int) {
+		t.Helper()
+		if err == nil || !strings.Contains(err.Error(), advice) {
+			t.Fatalf("expected error containing %q, got %v", advice, err)
+		}
+		if pending := RelayWriteValue(relay, func(r *DurableRelay) int { return r.scheduledWakes }); pending != want {
+			t.Fatalf("got %d scheduled wakes, want %d", pending, want)
+		}
+	}
+
+	// Each byte expands to six bytes when encoded as JSON.
+	oversized := strings.Repeat("\x00", core.RelayCommandByteBudget/6+1)
+	const timerAdvice = "shorten the wakeup reason or prompt"
+	checkRejected(schedule(oversized, "test"), timerAdvice, 0)
+	_, err := utilMCPCronCreate(s, jsonvalue.Object{
+		{Key: "cron", Value: "* * * * *"}, {Key: "prompt", Value: oversized},
+	})
+	checkRejected(err, "shorten the cron expression or prompt", 0)
+	s.jobsMu.Lock()
+	jobs := len(s.jobs)
+	s.jobsMu.Unlock()
+	if jobs != 0 {
+		t.Fatalf("%d cron jobs registered", jobs)
+	}
+
+	if err := schedule("fire", "test"); err != nil {
+		t.Fatal(err)
+	}
+	s.wakeupMu.Lock()
+	original := s.wakeup
+	if original == nil {
+		s.wakeupMu.Unlock()
+		t.Fatal("valid timer was not registered")
+	}
+	cancel := original.cancel
+	cancelled := false
+	original.cancel = func() {
+		cancelled = true
+		cancel()
+	}
+	s.wakeupMu.Unlock()
+	checkRejected(schedule("fire", oversized), timerAdvice, 1)
+	s.wakeupMu.Lock()
+	defer s.wakeupMu.Unlock()
+	if s.wakeup != original || cancelled {
+		t.Fatal("rejected replacement disturbed the existing timer")
+	}
+}
+
+func TestUtilMcpWakeBudgetBoundary(t *testing.T) {
+	id := utilMCPID()
+	// A full read can arrive when the batch is one byte short of flushing.
+	batch := strings.Repeat("\x00", monitorFlushThreshold-1+monitorReadSize)
+	for _, tc := range []struct {
+		name   string
+		format func(string) string
+	}{
+		{"timer", func(prompt string) string { return scheduledWakeText("test", prompt) }},
+		{"cron", func(prompt string) string {
+			return (&utilMCPJob{ID: id, Cron: "* * * * *", Prompt: prompt, Recurring: true}).wakeText()
+		}},
+		{"monitor", func(description string) string { return monitorOutputPrefix(id, description) + batch }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			// Every removed ASCII x saves exactly one serialized byte.
+			input := strings.Repeat("x", core.RelayCommandByteBudget)
+			err := validateUtilityWake(tc.format(input))
+			var exceeded *core.RelayBudgetExceeded
+			if !errors.As(err, &exceeded) {
+				t.Fatalf("expected relay budget error, got %v", err)
+			}
+			n := len(input) - (exceeded.Size - exceeded.Budget)
+			text := tc.format(input[:n])
+			if err := validateUtilityWake(text); err != nil {
+				t.Fatal(err)
+			}
+			if err := validateUtilityWake(tc.format(input[:n+1])); !errors.As(err, &exceeded) {
+				t.Fatalf("expected budget error one byte over limit, got %v", err)
+			}
+			relay, err := openRelay(t, t.TempDir(), "test-session", "test")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := relay.DeliverAgentWake(core.UtilMCPServer, "test-"+id, text); err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+}
+
+func TestUtilMcpScheduledWakeRetries(t *testing.T) {
+	root := core.ShortTempDir(t)
+	relay := utilMCPTestRelay(t, root)
+	wake := newDispatchWakeChannel()
+	guard := utilMCPTestService(t, root, relay, wake)
+	defer guard.Shutdown()
+
+	log := newRuntimeRelayCapturedLog()
+	defer testSupportUseSlog(slog.New(slog.NewTextHandler(log, &slog.HandlerOptions{Level: slog.LevelDebug})))()
+
+	prompt := strings.Repeat("x", core.RelayMailboxByteBudget/2)
+	retry := scheduledWakeRetry{interval: time.Second}
+	deliver := func() bool {
+		return retry.deliver(guard.service, "wakeup-"+utilMCPID(), prompt)
+	}
+	op := "move"
+	relay.Write(func(r *DurableRelay) { r.setQuiescedOperation(&op) })
+	for range 2 {
+		if deliver() {
+			t.Fatal("wake accepted while quiesced")
+		}
+	}
+	relay.Write(func(r *DurableRelay) {
+		r.setQuiescedOperation(nil)
+		barrier := "checkpoint"
+		r.snapshot.CheckpointBarrier = &barrier
+	})
+	if deliver() {
+		t.Fatal("wake accepted during checkpoint")
+	}
+	relay.Write(func(r *DurableRelay) { r.snapshot.CheckpointBarrier = nil })
+	if !deliver() {
+		t.Fatal("wake still refused after checkpoint")
+	}
+	select {
+	case <-wake.wakes:
+	default:
+		t.Fatal("accepted wake did not signal dispatch")
+	}
+	// The first wake still occupies half the mailbox.
+	for range 2 {
+		if deliver() {
+			t.Fatal("wake accepted into full mailbox")
+		}
+	}
+	relay.Write(func(r *DurableRelay) { r.snapshot.PendingMailboxEvents = nil })
+	if !deliver() {
+		t.Fatal("wake still refused after mailbox drained")
+	}
+	got, _ := log.current()
+	if utilityWakeLevels(got) != "DEBUG DEBUG DEBUG WARN DEBUG INFO" || !strings.Contains(got, "mailbox is full") {
+		t.Fatalf("expected quiet Move and checkpoint waits, then full mailbox retries and recovery, got %s", got)
+	}
+}
+
+func utilityWakeLevels(got string) string {
+	var levels []string
+	for line := range strings.Lines(got) {
+		if strings.Contains(line, "utility wake") {
+			_, level, _ := strings.Cut(line, "level=")
+			levels = append(levels, strings.Fields(level)[0])
+		}
+	}
+	return strings.Join(levels, " ")
 }

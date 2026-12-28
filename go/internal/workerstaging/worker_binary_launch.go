@@ -38,11 +38,13 @@ type WorkerFilePreparation struct {
 	// BinaryInstalled means this operation already installed its current
 	// worker. Otherwise staging installs it before changing any live file.
 	BinaryInstalled bool
-	Kind            WorkerFilePreparationKind
-	OperationID     string
-	ExpectedStoreID string
-	CandidateID     string
-	WorkerProtocol  uint32
+	// Only an unpark retaining its profile may reuse verified project memory.
+	CheckMemoryReplica bool
+	Kind               WorkerFilePreparationKind
+	OperationID        string
+	ExpectedStoreID    string
+	CandidateID        string
+	WorkerProtocol     uint32
 	// WindowsMemorySeedRunner is prepared before the session permit for refresh or candidate staging.
 	WindowsMemorySeedRunner *WindowsStoreRunner
 }
@@ -440,6 +442,12 @@ func WorkerLaunchConfigWithCheckoutAndResolver(session *core.SessionRecord, chec
 	}
 	site := core.LaunchSite{OS: backend.HostOS(), Environment: targetEnvironment, NoGithubCredentials: session.NoGithubCredentials}
 	environment := profile.EnvironmentAt(site)
+	// The worker chooses a mise directory after applying the target. Keep
+	// only the profile's override in the layer above that choice, including
+	// an explicit clear even when the target also set an empty value.
+	if profile.OriginAt("MISE_CONFIG_DIR", site).Origin == core.ValueOriginTarget {
+		core.RemoveEnvironmentForTarget(environment, "MISE_CONFIG_DIR", site.OS)
+	}
 	// Only the placement may set the Nitro mbx launch directive.
 	nitroMbxDirective := core.SessionNitroMbxEnv
 	core.RemoveEnvironmentForTarget(targetEnvironment, nitroMbxDirective, backend.HostOS())

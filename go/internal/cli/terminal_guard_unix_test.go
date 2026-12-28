@@ -33,6 +33,7 @@ import (
 	"golang.org/x/sys/unix"
 
 	"github.com/BrokkAi/mjolnir/go/internal/chat"
+	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
 
 // What the guard asks a terminal on entry, and what the fake terminal here
@@ -259,8 +260,9 @@ func nextEvent(t *testing.T, events terminalEvents) terminalEvent {
 }
 
 const (
-	// What crossterm writes for each command the guard executes, in the
-	// order the guard executes them.
+	// Screen, mouse, and paste modes the guard takes and restores. Kitty
+	// keyboard enhancement is pushed after wantEnterModes so it lands on the
+	// alternate screen's own stack and popped before wantLeaveModes.
 	wantEnterModes = "\x1b[?1049h" +
 		"\x1b[?1000h\x1b[?1002h\x1b[?1003h\x1b[?1015h\x1b[?1006h" +
 		"\x1b[?2004h"
@@ -276,7 +278,7 @@ func TestTheGuardEntersAndLeavesAsCrosstermDoes(t *testing.T) {
 	if terminal.state() == cooked {
 		t.Fatal("the terminal is not in raw mode")
 	}
-	entered := fakeBackgroundQuery + fakeKeyboardQuery + "\x1b[>1u" + wantEnterModes
+	entered := fakeBackgroundQuery + fakeKeyboardQuery + wantEnterModes + "\x1b[>1u"
 	if written := terminal.waitWritten("the terminal modes", func(w string) bool { return len(w) >= len(entered) }); written != entered {
 		t.Fatalf("entering wrote %q, want %q", written, entered)
 	}
@@ -432,6 +434,64 @@ func TestInputReachesTheLoopAsCrosstermReportsIt(t *testing.T) {
 	case <-time.After(10 * time.Second):
 		t.Fatal("the input did not end when the terminal was given back")
 	}
+}
+
+func TestComposerAcceptsModifiedEnterNewlinesFromTerminalInput(t *testing.T) {
+	terminal := newFakeTerminal(t, 80, 24, true)
+	guard := terminal.enterGuard()
+	events, err := guard.startInput()
+	if err != nil {
+		t.Fatal(err)
+	}
+	config := core.DefaultConfig()
+	composer := standbyComposer("session", &config)
+	sendKey := func(raw string) tea.KeyPressMsg {
+		t.Helper()
+		terminal.typed(raw)
+		event := nextEvent(t, events)
+		if event.err != nil {
+			t.Fatalf("input for %q failed: %v", raw, event.err)
+		}
+		press, ok := event.msg.(tea.KeyPressMsg)
+		if !ok {
+			t.Fatalf("event for %q = %T %#v, want KeyPressMsg", raw, event.msg, event.msg)
+		}
+		return press
+	}
+	for _, step := range []struct {
+		name  string
+		label string
+		raw   string
+	}{
+		{"Kitty Shift+Enter", "a", "\x1b[13;2u"},
+		{"Kitty Ctrl+Enter", "b", "\x1b[13;5u"},
+		{"Kitty Ctrl+Shift+Enter", "c", "\x1b[13;6u"},
+		{"modifyOtherKeys Shift+Enter", "d", "\x1b[27;2;13~"},
+		{"modifyOtherKeys Ctrl+Enter", "e", "\x1b[27;5;13~"},
+		{"legacy LF", "f", "\n"},
+		{"Alt+Enter", "g", "\x1b\r"},
+		{"Kitty keypad Ctrl+Enter", "h", "\x1b[57414;5u"},
+	} {
+		composer.HandleKey(sendKey(step.label))
+		if action := composer.HandleKey(sendKey(step.raw)); action != (chat.ChatActionNone{}) {
+			t.Fatalf("%s (%q) returned %#v, want ChatActionNone", step.name, step.raw, action)
+		}
+	}
+	composer.HandleKey(sendKey("i"))
+	got, ok := composer.HandleKey(sendKey("\r")).(chat.ChatActionPrompt)
+	if !ok {
+		t.Fatalf("plain Enter did not submit composer draft")
+	}
+	const want = "a\nb\nc\nd\ne\nf\ng\nh\ni"
+	if got.Text != want {
+		t.Fatalf("submitted text = %q, want %q", got.Text, want)
+	}
+	// Single-line quick replies keep Ctrl+Enter available for the host's Send binding.
+	singleLine := standbyComposer("quick-reply", &config)
+	if result := singleLine.HandleSingleLinePromptKey(sendKey("\x1b[13;5u")); result.Consumed || result.Action != nil {
+		t.Fatalf("single-line Ctrl+Enter = %#v, want ignored", result)
+	}
+	guard.close()
 }
 
 // Each series of terminal writes, each write taken by a read of its own (as
@@ -895,7 +955,8 @@ func TestASignalEndsAnEntryWhoseWriteIsBlocked(t *testing.T) {
 		{"background", fakeBackgroundQuery, fakeBackgroundQuery},
 		{"keyboard", fakeKeyboardQuery, questions},
 		// The modes were on their way, so they are undone.
-		{"screen", enterAlternateScreen, questions + "\x1b[>1u" + wantEnterModes + "\x1b[<1u" + wantLeaveModes + "\x1b[?25h"},
+		{"screen", enterAlternateScreen, questions + wantEnterModes + wantLeaveModes + "\x1b[?25h"},
+		{"keyboard push", keyboardEnhancementPush, questions + wantEnterModes + "\x1b[>1u" + "\x1b[<1u" + wantLeaveModes + "\x1b[?25h"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			terminal := newFakeTerminal(t, 80, 24, true)

@@ -114,3 +114,44 @@ func TestWindowsRulesFindTheAccountsMiseDirectories(t *testing.T) {
 		})
 	}
 }
+
+// Hard-won: #2325: replaying an empty target setting hid the chosen mise directory.
+func TestMiseConfigDirectoryLayers(t *testing.T) {
+	const key = "MISE_CONFIG_DIR"
+	const absent = "<absent>"
+	const fallback = "/login/.config/mise"
+	layer := func(value string) map[string]string {
+		if value == absent {
+			return nil
+		}
+		return map[string]string{key: value}
+	}
+	for _, tc := range []struct {
+		account, target, inherited string
+	}{
+		{absent, absent, fallback},
+		{absent, "", fallback},
+		{absent, "/target", "/target"},
+		{"", absent, fallback},
+		{"", "", fallback},
+		{"", "/target", "/target"},
+		{"/account", absent, "/account"},
+		{"/account", "", fallback},
+		{"/account", "/target", "/target"},
+	} {
+		for _, profile := range []string{absent, "", "/profile"} {
+			account := map[string]string{"HOME": "/login"}
+			maps.Copy(account, layer(tc.account))
+			config := core.WorkerLaunchConfig{TargetEnvironment: layer(tc.target), Environment: layer(profile)}
+			harnessinstall.ApplyTargetSettings(core.SshHostOsPosix, account, config.TargetEnvironment, "")
+			applyEnvOverrides(account, launchOverrides(&config))
+			want := profile
+			if profile == absent {
+				want = tc.inherited
+			}
+			if got, ok := account[key]; !ok || got != want {
+				t.Errorf("account %q, target %q, profile %q gave %q (present %t), want %q", tc.account, tc.target, profile, got, ok, want)
+			}
+		}
+	}
+}

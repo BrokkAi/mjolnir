@@ -16,6 +16,7 @@ import (
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
+	"github.com/BrokkAi/mjolnir/go/internal/worker"
 )
 
 // ClaudeDisableAutoMemoryEnv is Claude Code's switch for its auto-memory
@@ -95,16 +96,45 @@ func CanonicalMemoryRoot(projectKey string) string {
 
 // StageMemorySeed writes the canonical memory's snapshot to seed, which
 // InstallMemorySeed transfers to the worker.
-func StageMemorySeed(memory *core.ProjectMemoryLaunchConfig, seed string) error {
-	snapshot, err := core.ReadCanonical(CanonicalMemoryRoot(memory.ProjectKey))
+func StageMemorySeed(memory *core.ProjectMemoryLaunchConfig, seed string) (core.TreeVersion, error) {
+	state, err := core.ReadCanonicalState(CanonicalMemoryRoot(memory.ProjectKey))
 	if err != nil {
-		return err
+		return "", err
 	}
 	// An empty snapshot still needs a directory to transfer to the worker.
 	if err := os.MkdirAll(seed, 0o777); err != nil {
-		return rustIOError(err)
+		return "", rustIOError(err)
 	}
-	return core.RenderMemoryTree(seed, &snapshot, false)
+	return state.Version, core.RenderMemoryTree(seed, &state.Tree, false)
+}
+
+// MemoryReplicaIntact requires a positive answer from the target. An
+// unavailable probe costs one ordinary seed transfer.
+func MemoryReplicaIntact(executor core.CommandExecutor, locator *core.TargetsTargetLocator, workerRoot, profileID string, launch *core.WorkerLaunchConfig, version core.TreeVersion) bool {
+	sessionID, memory := launch.SessionID, launch.ProjectMemory
+	check := worker.MemoryReplicaCheck{
+		WorkerRoot: workerRoot, SessionID: sessionID, ProfileID: profileID,
+		Harness: launch.Harness, HarnessHome: launch.HarnessHome,
+		ProjectKey: memory.ProjectKey, Root: memory.Root, BaselineRoot: memory.BaselineRoot,
+		Version: version,
+	}
+	if locator.Kind == core.TargetsTargetLocatorLocalBare {
+		return check.Intact()
+	}
+	command, err := targets.OperationsFor(locator, nil).InstalledWorkerCommand(sessionID, []string{"check-memory-replica"}, "check parked project memory")
+	if err != nil {
+		return false
+	}
+	body, err := core.SerdeJSON(check)
+	if err != nil {
+		return false
+	}
+	output, err := targets.ExecuteChecked(executor, command.WithSensitiveStdin(body))
+	if err != nil {
+		slog.Debug("could not verify parked project memory, uploading seed", "session_id", sessionID, "error", err)
+		return false
+	}
+	return string(output.Stdout) == "intact\n"
 }
 
 // StagedMemoryIndex reads the canonical-memory snapshot already copied into

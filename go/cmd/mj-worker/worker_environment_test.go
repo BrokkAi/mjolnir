@@ -827,6 +827,7 @@ func TestHarnessReadsOneMiseConfigurationWhateverItsHomes(t *testing.T) {
 		files      []string
 		emptyLogin bool
 		explicit   map[string]string
+		profile    map[string]string
 		bare       bool
 		want       string
 	}{
@@ -838,6 +839,16 @@ func TestHarnessReadsOneMiseConfigurationWhateverItsHomes(t *testing.T) {
 			files: []string{"login/.config/mise/conf.d/node/mise.toml", "container/.config/mise/config.toml"},
 			want:  "login/.config/mise"},
 		{name: "no configuration yet", want: "login/.config/mise"},
+		{name: "empty target value", explicit: map[string]string{"MISE_CONFIG_DIR": ""}, want: "login/.config/mise"},
+		{name: "empty target uses container configuration", files: []string{"container/.config/mise/config.toml"},
+			explicit: map[string]string{"MISE_CONFIG_DIR": ""}, want: "container/.config/mise"},
+		{name: "profile clears target directory", explicit: map[string]string{"MISE_CONFIG_DIR": "/target"},
+			profile: map[string]string{"MISE_CONFIG_DIR": ""}},
+		{name: "both empty", explicit: map[string]string{"MISE_CONFIG_DIR": ""},
+			profile: map[string]string{"MISE_CONFIG_DIR": ""}},
+		{name: "profile directory with empty target", explicit: map[string]string{"MISE_CONFIG_DIR": ""},
+			profile: map[string]string{"MISE_CONFIG_DIR": "/profile"}, want: "/profile"},
+		{name: "empty profile value", profile: map[string]string{"MISE_CONFIG_DIR": ""}},
 		{name: "login account wins", files: []string{"login/.config/mise/config.toml", "container/.config/mise/config.toml"},
 			want: "login/.config/mise"},
 		{name: "explicit directory", files: []string{"container/.config/mise/config.toml"},
@@ -878,6 +889,10 @@ func TestHarnessReadsOneMiseConfigurationWhateverItsHomes(t *testing.T) {
 			for name, value := range test.explicit {
 				target[name] = value
 			}
+			environment := map[string]string{"XDG_CONFIG_HOME": filepath.Join(root, "staged")}
+			for name, value := range test.profile {
+				environment[name] = value
+			}
 			workerRoot := filepath.Join(root, "worker")
 			seen := filepath.Join(root, "seen")
 			config := filepath.Join(root, "launch.json")
@@ -885,10 +900,10 @@ func TestHarnessReadsOneMiseConfigurationWhateverItsHomes(t *testing.T) {
 				"session_id": stopTestSession, "harness": "open-code",
 				"seed_image_environment": !test.bare,
 				"bridge_command":         "/bin/sh",
-				"bridge_args":            []string{"-c", `printf '%s\n%s\n' "$XDG_CONFIG_HOME" "$MISE_CONFIG_DIR" >"$1"`, "sh", seen},
+				"bridge_args":            []string{"-c", `printf '%s\n%s\n' "$XDG_CONFIG_HOME" "${MISE_CONFIG_DIR-unset}" >"$1"`, "sh", seen},
 				// OpenCode is launched with XDG_CONFIG_HOME naming its staged
 				// home's parent.
-				"environment":        map[string]any{"XDG_CONFIG_HOME": filepath.Join(root, "staged")},
+				"environment":        environment,
 				"target_environment": target,
 				"cwd":                root, "execution_policy": "configured_approvals",
 				"harness_home": filepath.Join(root, "staged", "opencode"),
@@ -928,9 +943,10 @@ func TestHarnessKeepsTheAccountsMiseToolsUnlessTheCheckoutHasARecipe(t *testing.
 	const sharedInstalls = "container/.local/share/mise/installs"
 	empty, baked := "", "/opt/mise"
 	for _, test := range []struct {
-		name   string
-		bare   bool
-		recipe bool
+		name        string
+		bare        bool
+		recipe      bool
+		clearConfig bool
 		// image is the container image's MISE_DATA_DIR; nil leaves it unset.
 		image    *string
 		loginXDG string
@@ -951,6 +967,7 @@ func TestHarnessKeepsTheAccountsMiseToolsUnlessTheCheckoutHasARecipe(t *testing.
 		{name: "login data home beside ~", bare: true, loginXDG: "~/../shared", want: "~/../shared/mise"},
 		{name: "container without a recipe", want: "login/.local/share/mise"},
 		{name: "container with a recipe", recipe: true, want: projectTools},
+		{name: "profile clears configuration with a recipe", recipe: true, clearConfig: true, want: projectTools},
 		{name: "empty value with a recipe", recipe: true, image: &empty, want: projectTools},
 		{name: "image value", image: &baked, want: baked},
 		{name: "image value with a recipe", recipe: true, image: &baked, want: baked},
@@ -988,7 +1005,10 @@ func TestHarnessKeepsTheAccountsMiseToolsUnlessTheCheckoutHasARecipe(t *testing.
 				}
 			}
 			// This mise reports nothing missing, so no installation starts.
-			if err := os.WriteFile(filepath.Join(bin, "mise"), []byte("#!/bin/sh\necho '{}'\n"), 0o777); err != nil {
+			if err := os.WriteFile(filepath.Join(bin, "mise"), []byte(`#!/bin/sh
+printf '%s\n' "${MISE_CONFIG_DIR-unset}" >>"${1#--cd=}/mise-config-seen" || exit 1
+echo '{}'
+`), 0o777); err != nil {
 				t.Fatal(err)
 			}
 			if test.recipe {
@@ -1005,6 +1025,12 @@ func TestHarnessKeepsTheAccountsMiseToolsUnlessTheCheckoutHasARecipe(t *testing.
 			}
 			harness, stagedData := "open-code", filepath.Join(home, ".data")
 			environment := map[string]any{"XDG_CONFIG_HOME": filepath.Join(root, "staged"), "XDG_DATA_HOME": stagedData}
+			if test.recipe {
+				target["MISE_CONFIG_DIR"] = ""
+				if test.clearConfig {
+					environment["MISE_CONFIG_DIR"] = ""
+				}
+			}
 			if test.grok {
 				harness, stagedData = "grok", ""
 				environment = map[string]any{"GROK_HOME": home}
@@ -1031,7 +1057,8 @@ func TestHarnessKeepsTheAccountsMiseToolsUnlessTheCheckoutHasARecipe(t *testing.
 			})
 			stageWorkers(t, workerRoot)
 			// Unset what this test's own shell may export.
-			arguments := []string{"-u", "XDG_DATA_HOME", "-u", "MISE_DATA_DIR", "MISE_SHARED_INSTALL_DIRS=" + test.imageShared,
+			arguments := []string{"-u", "MISE_CONFIG_DIR", "-u", "MISE_GLOBAL_CONFIG_FILE", "-u", "XDG_CONFIG_HOME",
+				"-u", "XDG_DATA_HOME", "-u", "MISE_DATA_DIR", "MISE_SHARED_INSTALL_DIRS=" + test.imageShared,
 				"HOME=" + filepath.Join(root, "container")}
 			if test.image != nil {
 				arguments = append(arguments, "MISE_DATA_DIR="+*test.image)
@@ -1046,6 +1073,21 @@ func TestHarnessKeepsTheAccountsMiseToolsUnlessTheCheckoutHasARecipe(t *testing.
 			got, err := os.ReadFile(seen)
 			if err != nil {
 				t.Fatalf("the harness never started: %v: %s", err, output.Stderr)
+			}
+			if test.recipe {
+				configs, err := os.ReadFile(filepath.Join(checkout, "mise-config-seen"))
+				if err != nil {
+					t.Fatal(err)
+				}
+				want := filepath.Join(root, "login", ".config", "mise")
+				if test.clearConfig {
+					want = ""
+				}
+				for _, value := range strings.Split(strings.TrimSuffix(string(configs), "\n"), "\n") {
+					if value != want {
+						t.Fatalf("project tools MISE_CONFIG_DIR %q, want %q", value, want)
+					}
+				}
 			}
 			// The container's HOME is the worker's own knowledge.
 			expected := strings.Join([]string{stagedData, inRoot(test.want), inRoot(test.wantShared), "unset", ""}, "\n")

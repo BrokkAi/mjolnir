@@ -1152,3 +1152,108 @@ func TestWindowsRefreshAndCandidateRequirePreparedSeedHelper(t *testing.T) {
 		}
 	}
 }
+
+func TestRefreshProfileMemorySeed(t *testing.T) {
+	const marker = "MJ_TEST_REFRESH_SEED"
+	if os.Getenv(marker) == "" {
+		targets.NewIsolatedTest(targets.TestName("mj_worker_launch::worker_launch::tests", t.Name())).
+			Env(marker, "1").
+			Env("MJ_WORKER_BINARY", core.FakeWorkerDispatcher()).
+			IsolatedStore(t.TempDir()).
+			Run(t)
+		return
+	}
+	writer := store.InstallIsolatedTestWriter()
+	defer writer.Shutdown()
+	dir := t.TempDir()
+	source := filepath.Join(dir, "source")
+	workerLaunchMkdirAll(t, source)
+	workerLaunchWriteFile(t, filepath.Join(source, "auth.json"), `{"OPENAI_API_KEY":"test-key"}`)
+	config := core.DefaultConfig().WithLocalTargets()
+	config.Profiles["codex"] = core.NewHarnessProfile(core.HarnessKindCodex, source)
+	id := "55555555555555555555555555555555"
+	root := filepath.Join(dir, id)
+	workerLaunchMkdirAll(t, root)
+	backend := core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorLocalBare, WorkerRoot: root}
+	session := store.CheckpointTestSession(id)
+	session.LastProfile = "codex"
+	session.HarnessKind = core.HarnessKindCodex
+	session.NativeSessionID = nil
+	session.ProjectDirectory = &dir
+	session.Target = core.TargetLocatorLocalBare{WorkerRoot: root}
+	session.TargetTemplateID = "localhost"
+	workerLaunchMust(t, store.SaveSession(&session))
+	refresh := func() {
+		t.Helper()
+		state := workerLaunchValue[core.StateState](t)(store.LoadState())
+		store.WorkerTestScope(context.Background(), id, func(ctx context.Context) struct{} {
+			preparation := workerstaging.WorkerFilePreparation{Kind: workerstaging.WorkerFilePreparationRefreshProfile, CheckMemoryReplica: true}
+			_, _, err := StageWorkerFilesFor(ctx, &config, &state, id, &backend, root, core.ProcessExecutor{}, preparation, workerstaging.LaunchHistoryStored{}, nil)
+			workerLaunchMust(t, err)
+			return struct{}{}
+		})
+	}
+	// Publish the previous launch and ownership using the normal staging path.
+	refresh()
+	settings := workerLaunchValue[string](t)(core.CurrentLocalWorkerSettingsPath(root))
+	memory := workerLaunchValue[core.WorkerLaunchConfig](t)(core.WorkerLaunchConfigRead(settings)).ProjectMemory
+	seed := core.ProjectMemorySeedRoot(memory.BaselineRoot)
+	workerLaunchMust(t, os.RemoveAll(seed))
+	canonical := workerstaging.CanonicalMemoryRoot(memory.ProjectKey)
+	current := workerLaunchValue[core.CanonicalMemory](t)(core.ReadCanonicalState(canonical))
+	tree := core.ProjectMemorySnapshot{Files: map[string]string{"/MEMORY.md": "current"}}
+	_, err := core.CommitCanonical(canonical, &current, id, &tree, nil)
+	workerLaunchMust(t, err)
+	workerLaunchMkdirAll(t, memory.BaselineRoot)
+	record := filepath.Join(memory.BaselineRoot, ".hel-memory-record.json")
+	data := workerLaunchValue[[]byte](t)(json.Marshal(map[string]any{"base": tree, "base_version": tree.Version()}))
+	for _, scenario := range []string{
+		"intact", "missing record", "corrupt record", "wrong version", "stale base",
+		"missing replica", "changed replica", "corrupt replica", "stale seed",
+		"different project", "different root", "profile swap",
+	} {
+		workerLaunchMust(t, os.RemoveAll(seed))
+		workerLaunchMust(t, core.RenderMemoryTree(memory.Root, &tree, false))
+		workerLaunchWriteFile(t, record, string(data))
+		switch scenario {
+		case "missing record":
+			workerLaunchMust(t, os.Remove(record))
+		case "corrupt record":
+			workerLaunchWriteFile(t, record, "{")
+		case "wrong version":
+			workerLaunchWriteFile(t, record, strings.Replace(string(data), string(tree.Version()), "stale", 1))
+		case "stale base":
+			workerLaunchWriteFile(t, record, strings.Replace(string(data), "current", "old", 1))
+			workerLaunchWriteFile(t, filepath.Join(memory.Root, "MEMORY.md"), "old")
+		case "different project", "different root":
+			previous := workerLaunchValue[core.WorkerLaunchConfig](t)(core.WorkerLaunchConfigRead(settings))
+			if scenario == "different project" {
+				previous.ProjectMemory.ProjectKey += "-other"
+			} else {
+				previous.ProjectMemory.Root += "-other"
+			}
+			workerLaunchMust(t, previous.Write(settings))
+		case "missing replica":
+			workerLaunchMust(t, os.RemoveAll(memory.Root))
+		case "changed replica":
+			workerLaunchWriteFile(t, filepath.Join(memory.Root, "MEMORY.md"), "different")
+		case "corrupt replica":
+			workerLaunchWriteFile(t, filepath.Join(memory.Root, "MEMORY.md"), "\xff")
+		case "stale seed":
+			workerLaunchMkdirAll(t, seed)
+			workerLaunchWriteFile(t, filepath.Join(seed, "MEMORY.md"), "stale")
+		case "profile swap":
+			config.Profiles["other"] = config.Profiles["codex"]
+			session.LastProfile = "other"
+			workerLaunchMust(t, store.SaveSession(&session))
+		}
+		refresh()
+		if scenario == "intact" {
+			if _, err := os.Lstat(seed); !errors.Is(err, os.ErrNotExist) {
+				t.Errorf("intact refresh should omit seed, lstat returned %v", err)
+			}
+		} else if got := string(workerLaunchReadFile(t, filepath.Join(seed, "MEMORY.md"))); got != "current" {
+			t.Errorf("%s: seed = %q", scenario, got)
+		}
+	}
+}

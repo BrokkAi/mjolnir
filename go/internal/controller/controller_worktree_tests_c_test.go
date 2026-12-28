@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/mjimport"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
@@ -367,6 +368,8 @@ func checkTearingDownADeletedWorktreeKeepsItsSubmoduleRepositories(t *testing.T,
 	t.Helper()
 	library := CommittedRepository(t)
 	repository := CommittedRepository(t)
+	// Make Git suffix the registration name independently of the checkout.
+	store.TestGit(repository, []string{"worktree", "add", "-b", "other", filepath.Join(t.TempDir(), wtcSessionID)})
 	worktree := *ManagedWorktreeSession(repository, wtcSessionID).ManagedWorktree
 	worktree.Target = target
 	store.TestGit(worktree.WorktreeRoot, []string{"-c", "protocol.file.allow=always", "submodule", "add", library, "vendor/library"})
@@ -374,17 +377,49 @@ func checkTearingDownADeletedWorktreeKeepsItsSubmoduleRepositories(t *testing.T,
 	store.TestGit(submodule, []string{"-c", "user.name=Hel Tests", "-c", "user.email=hel@example.invalid", "commit", "--allow-empty", "-m", "unpushed"})
 	unpushed := store.TestGit(submodule, []string{"rev-parse", "HEAD"})
 	gitDir := store.TestGit(submodule, []string{"rev-parse", "--absolute-git-dir"})
+	admin := filepath.Base(store.TestGit(worktree.WorktreeRoot, []string{"rev-parse", "--absolute-git-dir"}))
+	store.TestGit(repository, []string{"worktree", "lock", worktree.WorktreeRoot})
 	requireNoError(t, os.RemoveAll(worktree.WorktreeRoot))
 
 	// Archiving runs the branch cleanup again after the environment is gone.
 	// The session branch is merged: main contains it.
 	for _, branch := range []BranchDisposition{BranchDispositionDelete, BranchDispositionDeleteIfMerged} {
-		present, err := removeManagedWorktreeCheckout(core.ProcessExecutor{}, &worktree)
+		locked := branch == BranchDispositionDelete
+		if !locked {
+			store.TestGit(repository, []string{"worktree", "unlock", worktree.WorktreeRoot})
+		}
+		var notices []l10n.Message
+		executor := core.ProcessExecutor{}
+		executor.OnNotice = func(words l10n.Message) { notices = append(notices, words) }
+		present, err := removeManagedWorktreeCheckout(executor, &worktree)
 		requireNoError(t, err)
 		if !present {
 			t.Fatal("the source repository was reported gone")
 		}
 		requireNoError(t, cleanupManagedWorktreeBranch(core.ProcessExecutor{}, &worktree, branch))
+		if len(notices) != 1 {
+			t.Errorf("locked=%v: want one kept registration notice, got %v", locked, notices)
+			continue
+		}
+		for language, risk := range map[l10n.Language]string{
+			"en":    "unpushed commits or stashes",
+			"es":    "commits sin enviar o stashes",
+			"fr":    "commits non poussés ou des stashes",
+			"pt-BR": "commits não enviados ou stashes",
+		} {
+			text := notices[0].In(l10n.For(language))
+			for _, want := range []string{risk, "worktrees/" + admin, "git rev-parse --git-common-dir", "git worktree remove .mj/worktrees/" + wtcSessionID, core.MjCommand("trace --session " + wtcSessionID)} {
+				if !strings.Contains(text, want) {
+					t.Errorf("%s: missing %q in %q", language, want, text)
+				}
+			}
+			if strings.Contains(text, "git worktree unlock .mj/worktrees/"+wtcSessionID) != locked || strings.Contains(text, repository) || strings.Contains(text, "@") {
+				t.Errorf("locked=%v: wrong commands or private details in %q", locked, text)
+			}
+			if ssh := targets.ManagedTargetSSH(target); ssh != nil && !strings.Contains(text, core.SSHHostName(ssh.Destination)) {
+				t.Errorf("missing SSH host in %q", text)
+			}
+		}
 	}
 	if !wtcIsDir(gitDir) {
 		t.Fatalf("the submodule's repository with the unpushed commit %s was deleted", unpushed)
