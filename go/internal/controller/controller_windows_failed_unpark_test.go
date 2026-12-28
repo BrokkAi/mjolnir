@@ -47,7 +47,7 @@ func (e *failedWakeReadOnlyExecutor) Execute(command *core.CommandSpec) (core.Co
 		}
 		e.reads++
 		if !e.present {
-			return core.CommandOutput{Status: 1, Stderr: []byte("hel-run-missing\r\n")}, nil
+			return core.CommandOutput{Status: 1, Stdout: []byte("hel-run-missing\r\n")}, nil
 		}
 		return core.CommandOutput{Stdout: []byte(fmt.Sprintf(`{"launch_id":%q,"reason":"startup failed","harness_startup_failure":{"message":"workspace disappeared","kind":"working_directory_unavailable"}}`, e.launchID)), Stderr: []byte("hel-run-start\n\nhel-run-exit: 0\n")}, nil
 	default:

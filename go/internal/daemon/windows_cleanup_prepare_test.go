@@ -333,7 +333,7 @@ func (e *missingCleanupWorkerExecutor) Execute(command *core.CommandSpec) (core.
 		return core.CommandOutput{Status: 1}, nil
 	}
 	if command.Purpose == "verify shared Mjolnir worker" {
-		return core.CommandOutput{Status: 1, Stderr: []byte("hel-run-missing\r\n")}, nil
+		return core.CommandOutput{Status: 1, Stdout: []byte("hel-run-missing\r\n")}, nil
 	}
 	return core.CommandOutput{}, nil
 }

@@ -82,7 +82,7 @@ func TestWindowsProjectGitUsesPinnedHelperAndDoesNotPublish(t *testing.T) {
 		if line == "echo %PROCESSOR_ARCHITECTURE%" {
 			return core.CommandOutput{Stdout: []byte("AMD64\r\n")}, nil
 		}
-		return core.CommandOutput{Status: 1, Stderr: []byte("hel-run-missing\r\n")}, nil
+		return core.CommandOutput{Status: 1, Stdout: []byte("hel-run-missing\r\n")}, nil
 	}}
 	_, err = ProjectGitExecutor(fail, &ssh).Execute(&git)
 	if !errors.Is(err, ErrWindowsWorkerNeedsPreparation) {
@@ -129,7 +129,7 @@ func TestProjectPreparationDoesNotConsumeValidationDeadline(t *testing.T) {
 		case "detect target platform":
 			return core.CommandOutput{Stdout: []byte("AMD64\n")}, nil
 		case "verify shared Mjolnir worker":
-			return core.CommandOutput{Status: 1, Stderr: []byte("hel-run-missing\r\n")}, nil
+			return core.CommandOutput{Status: 1, Stdout: []byte("hel-run-missing\r\n")}, nil
 		case "publish and link Mjolnir worker":
 			published++
 		}

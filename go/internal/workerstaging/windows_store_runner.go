@@ -13,9 +13,9 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
 )
 
-var windowsStoreStart = []byte("hel-run-start\n")
 var windowsStoreExit = []byte("hel-run-exit: ")
 
+var errWindowsWorkerUnframed = errors.New("Windows worker outcome unknown")
 var errWindowsWorkerMissing = errors.New("Windows worker executable missing")
 
 // Only the shell branch that skipped dispatch permits publication and one
@@ -35,36 +35,31 @@ func runWindowsStoreOperation(sensitive bool, run func() (core.CommandOutput, er
 			}
 			continue
 		}
-		start := bytes.Index(output.Stderr, windowsStoreStart)
-		if start > 0 && output.Stderr[start-1] != '\n' {
-			start = -1
-		}
 		// Without a start line, none of the diagnostics are known to
 		// precede the sensitive command's own output.
-		before := output.Stderr[:max(start, 0)]
-		failure := func(message string, detail []byte) error {
+		before, after, started := core.WindowsWorkerStart(output.Stderr)
+		failure := func(cause error, detail []byte) error {
 			if sensitive {
 				detail = before
 			}
 			if len(bytes.TrimSpace(detail)) == 0 {
-				return errors.New(message)
+				return cause
 			}
-			return fmt.Errorf("%s: %s", message, detail)
+			return fmt.Errorf("%w: %s", cause, detail)
 		}
-		if start < 0 {
-			return output, failure(fmt.Sprintf("Windows worker outcome unknown (status %d)", output.Status), output.Stderr)
+		if !started {
+			return output, failure(fmt.Errorf("%w (status %d)", errWindowsWorkerUnframed, output.Status), output.Stderr)
 		}
-		stderr := append([]byte{}, output.Stderr[:start]...)
-		stderr = append(stderr, output.Stderr[start+len(windowsStoreStart):]...)
+		stderr := bytes.Join([][]byte{before, after}, nil)
 		end := bytes.LastIndex(stderr, windowsStoreExit)
 		if end <= 0 || stderr[end-1] != '\n' || len(stderr) == 0 || stderr[len(stderr)-1] != '\n' {
 			output.Stderr = stderr
-			return output, failure("Windows worker started but did not report completion", stderr)
+			return output, failure(errors.New("Windows worker started but did not report completion"), stderr)
 		}
 		status, err := strconv.Atoi(string(stderr[end+len(windowsStoreExit) : len(stderr)-1]))
 		if err != nil || status != output.Status {
 			output.Stderr = stderr
-			return output, failure("Windows worker reported an invalid exit status", stderr[end:])
+			return output, failure(errors.New("Windows worker reported an invalid exit status"), stderr[end:])
 		}
 		// The writer adds exactly one newline to put the marker on its own line.
 		output.Stderr = stderr[:end-1]

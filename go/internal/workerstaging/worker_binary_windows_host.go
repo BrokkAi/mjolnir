@@ -89,12 +89,21 @@ func ensureWindowsWorkerPublished(ctx context.Context, executor core.CommandExec
 
 // Only the store's verify and ensure commands reserve status 77 for a
 // digest mismatch. An arbitrary worker command may itself exit with 77.
-func windowsStoreNeedsUpload(executor core.CommandExecutor, check *core.CommandSpec) (bool, error) {
+func windowsStoreNeedsUpload(executor core.CommandExecutor, ssh *core.SshTarget, entry, expectedDigest string, check *core.CommandSpec) (bool, error) {
 	output, err := runWindowsStoreOperation(false, func() (core.CommandOutput, error) {
 		return executor.Execute(check)
 	}, nil)
 	if errors.Is(err, errWindowsWorkerMissing) {
 		return true, nil
+	}
+	// A damaged image may never run far enough to verify itself. Only
+	// publication may consult the file again, never a mutation deciding
+	// whether it can retry.
+	if errors.Is(err, errWindowsWorkerUnframed) && output.Status > 0 && output.Status != core.SSHTransportExitStatus {
+		probe := core.SSHWindowsStoreDigestCommand(ssh, entry).WithPurpose("check shared Windows worker digest")
+		if result, probeErr := executor.Execute(&probe); probeErr == nil && core.WindowsStoreDigestMismatch(result, expectedDigest) {
+			return true, nil
+		}
 	}
 	if err != nil {
 		return false, err
@@ -183,7 +192,7 @@ func installWindowsWorkerBinaryWithDigestContext(ctx context.Context, executor c
 		checkArgs = []string{"windows-store", "--operation", "ensure", "--expected-digest", digest, "--store", store}
 	}
 	check := targets.WindowsWorkerSubcommand(core.SshTrafficClassControl, ssh, entry, append([]string{"--hel-run"}, checkArgs...)).WithPurpose("verify shared Mjolnir worker")
-	checkStore := func() (bool, error) { return windowsStoreNeedsUpload(executor, &check) }
+	checkStore := func() (bool, error) { return windowsStoreNeedsUpload(executor, ssh, entry, digest, &check) }
 	miss, checkErr := checkStore()
 	if checkErr != nil {
 		return checkErr

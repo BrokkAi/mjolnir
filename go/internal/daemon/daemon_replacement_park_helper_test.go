@@ -80,7 +80,7 @@ func (h *windowsHelperHost) Execute(command *core.CommandSpec) (core.CommandOutp
 	case command.Purpose == "publish and link Mjolnir worker":
 		h.published = true
 	case strings.Contains(line, "--hel-run") && !h.published:
-		return core.CommandOutput{Status: 1, Stderr: []byte("hel-run-missing\r\n")}, nil
+		return core.CommandOutput{Status: 1, Stdout: []byte("hel-run-missing\r\n")}, nil
 	case strings.Contains(line, "claude-jobs"):
 		return core.CommandOutput{Stdout: []byte(h.schedule + "\n"), Stderr: []byte("hel-run-start\n\nhel-run-exit: 0\n")}, nil
 	}

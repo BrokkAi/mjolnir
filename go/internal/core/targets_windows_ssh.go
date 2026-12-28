@@ -22,6 +22,7 @@
 package core
 
 import (
+	"bytes"
 	"encoding/base64"
 	"errors"
 	"fmt"
@@ -269,7 +270,7 @@ func SSHWindowsDirectCommandInHome(class SshTrafficClass, ssh *SshTarget, args [
 }
 
 const windowsMissingProgram = "hel-run-missing"
-const windowsMissingBranch = " (echo " + windowsMissingProgram + ">&2& exit /b 1) else "
+const windowsMissingBranch = " (echo " + windowsMissingProgram + "& exit /b 1) else "
 
 // SSHWindowsDirectCommandInHomeReportingMissing reports a missing executable
 // from the branch that skips dispatch. A later lookup cannot prove whether
@@ -285,9 +286,62 @@ func SSHWindowsDirectCommandInHomeReportingMissing(class SshTrafficClass, ssh *S
 	return windowsSSHCommand(class, ssh, windowsDirect(line, err))
 }
 
-// WindowsProgramMissing recognizes only the complete cmd.exe refusal.
+// WindowsWorkerStart splits stderr at the worker's first standalone start line.
+func WindowsWorkerStart(stderr []byte) (before, after []byte, started bool) {
+	offset := 0
+	for line := range bytes.Lines(stderr) {
+		if bytes.Equal(line, []byte("hel-run-start\n")) || bytes.Equal(line, []byte("hel-run-start\r\n")) {
+			return stderr[:offset], stderr[offset+len(line):], true
+		}
+		offset += len(line)
+	}
+	return nil, nil, false
+}
+
+// WindowsProgramMissing tolerates SSH diagnostics on stderr, but a started
+// command can itself print the refusal on stdout and exit 1.
 func WindowsProgramMissing(output CommandOutput) bool {
-	return output.Status == 1 && len(output.Stdout) == 0 && string(output.Stderr) == windowsMissingProgram+"\r\n"
+	if output.Status != 1 || string(output.Stdout) != windowsMissingProgram+"\r\n" {
+		return false
+	}
+	_, _, started := WindowsWorkerStart(output.Stderr)
+	return !started
+}
+
+const windowsEmptyProgram = "hel-run-empty"
+const windowsDigestBranch = " (echo " + windowsMissingProgram + ") else for %I in ("
+
+// SSHWindowsStoreDigestCommand inspects an entry without executing it.
+// certutil cannot hash an empty file, so cmd reports that case directly.
+func SSHWindowsStoreDigestCommand(ssh *SshTarget, entry string) CommandSpec {
+	path, err := WindowsDirectCommandLine([]string{entry})
+	direct := "if not exist " + path + windowsDigestBranch + path +
+		`) do if "%~zI"=="0" (echo ` + windowsEmptyProgram + `) else "%SystemRoot%\System32\certutil.exe" -hashfile ` + path + " SHA256"
+	line, err := windowsLineInHome(direct, err)
+	return windowsSSHCommand(SshTrafficClassControl, ssh, windowsDirect(line, err))
+}
+
+// WindowsStoreDigestMismatch accepts only an explicit miss, an empty file,
+// or one unambiguous digest. certutil localizes the surrounding lines.
+func WindowsStoreDigestMismatch(output CommandOutput, expected string) bool {
+	if output.Status != 0 {
+		return false
+	}
+	stdout := string(output.Stdout)
+	if stdout == windowsMissingProgram+"\r\n" || stdout == windowsEmptyProgram+"\r\n" {
+		return true
+	}
+	var digest string
+	for line := range strings.SplitSeq(stdout, "\n") {
+		hash := strings.ToLower(strings.ReplaceAll(strings.TrimSpace(line), " ", ""))
+		if IsLowerHexSha256(hash) {
+			if digest != "" {
+				return false
+			}
+			digest = hash
+		}
+	}
+	return digest != "" && !strings.EqualFold(digest, expected)
 }
 
 // WindowsHomeEntered is the line SSHWindowsDirectCommandInHomeReportingEntry
@@ -310,10 +364,7 @@ func SSHWindowsSystemTarCommandInHome(class SshTrafficClass, ssh *SshTarget, arg
 	if err == nil {
 		direct = `"%SystemRoot%\System32\tar.exe"` + strings.TrimPrefix(direct, `"tar.exe"`)
 	}
-	line := `cd /d "%USERPROFILE%" && ` + direct
-	if err == nil && utf8.RuneCountInString(line) > WindowsCmdMaxChars {
-		err = fmt.Errorf("Windows command line exceeds cmd.exe's limit of %d", WindowsCmdMaxChars)
-	}
+	line, err := windowsLineInHome(direct, err)
 	return windowsSSHCommand(class, ssh, windowsDirect(line, err))
 }
 
@@ -329,10 +380,14 @@ func windowsDirectCommandLineInHome(args []string, between string) (string, erro
 	// The builder keeps `cmd.exe` from expanding the caller's arguments; the
 	// `%USERPROFILE%` here is the one expansion we want.
 	direct, err := WindowsDirectCommandLine(args)
+	return windowsLineInHome(between+direct, err)
+}
+
+func windowsLineInHome(direct string, err error) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	line := `cd /d "%USERPROFILE%" && ` + between + direct
+	line := `cd /d "%USERPROFILE%" && ` + direct
 	if count := utf8.RuneCountInString(line); count > WindowsCmdMaxChars {
 		return "", fmt.Errorf("Windows command line is %d characters, over cmd.exe's limit of %d", count, WindowsCmdMaxChars)
 	}

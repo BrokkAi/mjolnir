@@ -105,7 +105,7 @@ case "$*" in
  exit 0;;
  *windows-store*publish*) : > "$MJ_TEST_CREATE_HOSTS/published-$host"; exit 0;;
  *--hel-run*)
-   [ -e "$MJ_TEST_CREATE_HOSTS/published-$host" ] || { printf 'hel-run-missing\r\n' >&2; exit 1; }
+   [ -e "$MJ_TEST_CREATE_HOSTS/published-$host" ] || { printf 'hel-run-missing\r\n'; exit 1; }
    printf 'hel-run-start\n\nhel-run-exit: 0\n' >&2
    case "$*" in *windows-cleanup*) printf '%s\n' "$host" >> "$MJ_TEST_CREATE_HOSTS/cleanups";; *missing-control*) printf 'missing\n';; esac
    exit 0;;
@@ -516,7 +516,7 @@ if [ "$host" = new ] && [ -e "$MJ_TEST_CREATE_HOSTS/observe-provision" ] && [ ! 
 fi
 case "$*" in
  *windows-git*)
-   [ -e "$MJ_TEST_CREATE_HOSTS/published-$host" ] || { printf 'hel-run-missing\r\n' >&2; exit 1; }
+   [ -e "$MJ_TEST_CREATE_HOSTS/published-$host" ] || { printf 'hel-run-missing\r\n'; exit 1; }
    for last do :; done
    encoded=$(printf '%s' "${last##* }" | tr -d '"' | tr '_-' '/+')
    case $((${#encoded} % 4)) in 2) encoded="$encoded==";; 3) encoded="$encoded=";; esac
@@ -539,7 +539,7 @@ case "$*" in
  *tar.exe*) cat >/dev/null; : > "$MJ_TEST_CREATE_HOSTS/upload-$host"; if [ "$host" = old ]; then ` + core.TestShellGate(t, `"$MJ_TEST_CREATE_HOSTS/allow"`) + `
  fi; exit 0;;
  *windows-store*publish*) : > "$MJ_TEST_CREATE_HOSTS/published-$host"; exit 0;;
- *--hel-run*) [ -e "$MJ_TEST_CREATE_HOSTS/published-$host" ] || { printf 'hel-run-missing\r\n' >&2; exit 1; }; printf 'hel-run-start\n\nhel-run-exit: 0\n' >&2; exit 0;;
+ *--hel-run*) [ -e "$MJ_TEST_CREATE_HOSTS/published-$host" ] || { printf 'hel-run-missing\r\n'; exit 1; }; printf 'hel-run-start\n\nhel-run-exit: 0\n' >&2; exit 0;;
  *) exit 0;;
 esac
 `
@@ -732,7 +732,7 @@ printf 'MJOLNIR-SSH-SESSION-STARTED\n'
 case "$*" in
  *PROCESSOR_ARCHITECTURE*) printf 'AMD64\n'; exit 0;;
  *tar.exe*) cat >/dev/null; echo $$ > "$MJ_TEST_CLEANUP_SHUTDOWN/upload-pid.tmp"; mv "$MJ_TEST_CLEANUP_SHUTDOWN/upload-pid.tmp" "$MJ_TEST_CLEANUP_SHUTDOWN/upload-pid"; : > "$MJ_TEST_CLEANUP_SHUTDOWN/upload-started"; exec sleep 60;;
- *--hel-run*) printf 'hel-run-missing\r\n' >&2; exit 1;;
+ *--hel-run*) printf 'hel-run-missing\r\n'; exit 1;;
  *) exit 0;;
 esac
 `
@@ -845,9 +845,9 @@ case "$*" in
    if [ "$missed" -lt "$MJ_TEST_CREATE_MISSING_GIT" ]; then
       echo $((missed+1)) > "$MJ_TEST_CREATE_HOSTS/git-missed"
       rm -f "$MJ_TEST_CREATE_HOSTS/published-new"
-      printf 'hel-run-missing\r\n' >&2; exit 1
+      printf 'hel-run-missing\r\n'; exit 1
    fi
-   [ -e "$MJ_TEST_CREATE_HOSTS/published-new" ] || { printf 'hel-run-missing\r\n' >&2; exit 1; }
+   [ -e "$MJ_TEST_CREATE_HOSTS/published-new" ] || { printf 'hel-run-missing\r\n'; exit 1; }
    for last do :; done
    encoded=$(printf '%s' "${last##* }" | tr -d '"' | tr '_-' '/+')
    case $((${#encoded} % 4)) in 2) encoded="$encoded==";; 3) encoded="$encoded=";; esac
@@ -866,7 +866,7 @@ case "$*" in
  *PROCESSOR_ARCHITECTURE*) printf 'AMD64\n'; exit 0;;
  *tar.exe*) cat >/dev/null; exit 0;;
  *windows-store*publish*) : > "$MJ_TEST_CREATE_HOSTS/published-new"; exit 0;;
- *--hel-run*) [ -e "$MJ_TEST_CREATE_HOSTS/published-new" ] || { printf 'hel-run-missing\r\n' >&2; exit 1; }; printf 'hel-run-start\n\nhel-run-exit: 0\n' >&2; exit 0;;
+ *--hel-run*) [ -e "$MJ_TEST_CREATE_HOSTS/published-new" ] || { printf 'hel-run-missing\r\n'; exit 1; }; printf 'hel-run-start\n\nhel-run-exit: 0\n' >&2; exit 0;;
  *--show-toplevel*) printf '/checkout\n'; exit 0;;
  *--git-common-dir*) printf '/checkout/.git\n'; exit 0;;
  *get-url*) printf 'https://example.test/project.git\n'; exit 0;;

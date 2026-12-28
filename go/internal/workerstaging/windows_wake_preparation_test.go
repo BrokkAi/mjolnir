@@ -43,7 +43,7 @@ func TestWindowsStaleWorkerPreparationUploadsBeforePermitAndPromotionDoesNot(t *
 			}
 			return core.CommandOutput{Stdout: []byte(strings.Repeat("0", 64))}, nil
 		case "verify shared Mjolnir worker":
-			return core.CommandOutput{Status: 1, Stderr: []byte("hel-run-missing\r\n")}, nil
+			return core.CommandOutput{Status: 1, Stdout: []byte("hel-run-missing\r\n")}, nil
 		case "publish and link Mjolnir worker":
 			if missingRoot && strings.Contains(strings.Join(command.Args, " "), "--require-root") {
 				return core.CommandOutput{}, errors.New("worker root does not exist")

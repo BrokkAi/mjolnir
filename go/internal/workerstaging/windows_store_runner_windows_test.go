@@ -28,7 +28,7 @@ func TestWindowsStoreRunnerNativeHelper(t *testing.T) {
 		fmt.Fprintln(os.Stderr, "hel-run-start")
 		os.Exit(9)
 	case "missing-input":
-		fmt.Fprint(os.Stderr, "hel-run-missing\r\n")
+		fmt.Fprint(os.Stdout, "hel-run-missing\r\n")
 		os.Exit(1)
 	case "stream-input":
 		fmt.Fprintln(os.Stderr, "hel-run-start")
@@ -118,6 +118,73 @@ func TestWindowsStoreRunnerNativeInputRetryAndConcurrentOutput(t *testing.T) {
 	}
 }
 
+func nativeStoreCommand(command core.CommandSpec, profile string) *exec.Cmd {
+	line := command.Args[len(command.Args)-1]
+	c := exec.Command("cmd.exe")
+	c.SysProcAttr = &syscall.SysProcAttr{CmdLine: `cmd.exe /d /c "` + line + `"`}
+	c.Env = append(os.Environ(), "USERPROFILE="+profile)
+	return c
+}
+
+func TestWindowsStoreRunnerNativeMissingExecutable(t *testing.T) {
+	command := core.SSHWindowsDirectCommandInHomeReportingMissing(core.SshTrafficClassControl,
+		windowsTestLocator().SSH, []string{`worker store\missing worker.exe`})
+	out, err := core.RunWithInput(nativeStoreCommand(command, t.TempDir()), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out.Status.ExitCode() != 1 || string(out.Stdout) != "hel-run-missing\r\n" || len(out.Stderr) != 0 {
+		t.Fatalf("status=%d stdout=%q stderr=%q", out.Status.ExitCode(), out.Stdout, out.Stderr)
+	}
+}
+
+func TestWindowsStoreRunnerNativeDigest(t *testing.T) {
+	const entry = `worker store\worker build.exe`
+	for _, tc := range []struct {
+		name   string
+		data   []byte
+		marker string
+	}{
+		{"missing", nil, "hel-run-missing\r\n"},
+		{"empty", []byte{}, "hel-run-empty\r\n"},
+		{"nonempty", []byte("worker\x00\xff\r\n"), ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			profile := filepath.Join(t.TempDir(), "test profile")
+			path := filepath.Join(profile, entry)
+			if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if tc.data != nil {
+				if err := os.WriteFile(path, tc.data, 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			command := core.SSHWindowsStoreDigestCommand(windowsTestLocator().SSH, entry)
+			out, err := core.RunWithInput(nativeStoreCommand(command, profile), nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if out.Status.ExitCode() != 0 || len(out.Stderr) != 0 {
+				t.Fatalf("status=%d stdout=%q stderr=%q", out.Status.ExitCode(), out.Stdout, out.Stderr)
+			}
+			if tc.marker != "" {
+				if string(out.Stdout) != tc.marker {
+					t.Fatalf("stdout=%q, want %q", out.Stdout, tc.marker)
+				}
+				return
+			}
+			want := fmt.Sprintf("%x", sha256.Sum256(tc.data))
+			for _, line := range strings.Split(string(out.Stdout), "\n") {
+				if strings.EqualFold(strings.Join(strings.Fields(line), ""), want) {
+					return
+				}
+			}
+			t.Fatalf("missing SHA256 %s in certutil output %q", want, out.Stdout)
+		})
+	}
+}
+
 func TestWindowsStoreRunnerNativeStartAndRetry(t *testing.T) {
 	exe, err := os.Executable()
 	if err != nil {
@@ -145,13 +212,12 @@ func TestWindowsStoreRunnerNativeStartAndRetry(t *testing.T) {
 				locator := windowsTestLocator()
 				command := core.SSHWindowsDirectCommandInHomeReportingMissing(core.SshTrafficClassControl, locator.SSH,
 					[]string{program, "-test.run=^TestWindowsStoreRunnerNativeHelper$"})
-				line := command.Args[len(command.Args)-1]
-				c := exec.Command("cmd.exe")
-				c.SysProcAttr = &syscall.SysProcAttr{CmdLine: `cmd.exe /d /c "` + line + `"`}
-				c.Env = append(os.Environ(), "MJ_TEST_STORE_RUNNER="+tc.mode)
+				profile := t.TempDir()
 				if tc.failCD {
-					c.Env = append(c.Env, "USERPROFILE="+filepath.Join(t.TempDir(), "missing"))
+					profile = filepath.Join(profile, "missing")
 				}
+				c := nativeStoreCommand(command, profile)
+				c.Env = append(c.Env, "MJ_TEST_STORE_RUNNER="+tc.mode)
 				out, err := core.RunWithInput(c, nil)
 				if err != nil {
 					return core.CommandOutput{}, err

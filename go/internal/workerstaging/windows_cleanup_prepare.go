@@ -29,7 +29,7 @@ func PrepareWindowsCleanupWorker(ctx context.Context, executor core.CommandExecu
 	entry := windowsJoin(windowsJoin(store, digest), "hel.exe")
 	command := targets.WindowsWorkerSubcommand(core.SshTrafficClassControl, ssh, entry,
 		[]string{"--hel-run", "windows-store", "--operation", "ensure", "--expected-digest", digest, "--store", store}).WithPurpose("verify shared Mjolnir worker")
-	missing, err := windowsStoreNeedsUpload(executor, &command)
+	missing, err := windowsStoreNeedsUpload(executor, ssh, entry, digest, &command)
 	if err != nil || !missing {
 		return err
 	}

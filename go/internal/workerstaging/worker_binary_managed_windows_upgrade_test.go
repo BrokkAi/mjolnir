@@ -102,7 +102,7 @@ func TestWindowsHarnessPreparationCleansOnlyDefiniteNonStarts(t *testing.T) {
 					if command.Purpose == stage {
 						switch failure {
 						case "not started":
-							return core.CommandOutput{Status: 1, Stderr: []byte("hel-run-missing\r\n")}, nil
+							return core.CommandOutput{Status: 1, Stdout: []byte("hel-run-missing\r\n")}, nil
 						case "unframed status 1":
 							return core.CommandOutput{Status: 1, Stderr: []byte("cannot start")}, nil
 						case "transport status":
