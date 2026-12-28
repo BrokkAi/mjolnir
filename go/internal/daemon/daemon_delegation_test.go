@@ -955,6 +955,7 @@ func TestChildrenSettleWhenTheReviewHostFailedItsStartupRecovery(t *testing.T) {
 
 // toggleParentExports is `ToggleParent`.
 type toggleParentExports struct {
+	duringPark func()
 	delegationTestExports
 	running atomic.Bool
 	parks   atomic.Int64
@@ -972,6 +973,9 @@ func (e *toggleParentExports) SessionRecord(sessionID string) (core.SessionRecor
 }
 
 func (e *toggleParentExports) ParkSubagent(context.Context, string, uint64) (controller.ParkOutcome, error) {
+	if e.duringPark != nil {
+		e.duringPark()
+	}
 	e.parks.Add(1)
 	return controller.ParkOutcomeParked, nil
 }
@@ -1831,6 +1835,11 @@ func TestAChildWithoutLiveProcessesOrWithAStoppedParentIsParkedAtOnce(t *testing
 	skipWhenUnported(t, func() {
 		installIsolatedWriter(t)
 		held := newHeldChild(t, "park gate open")
+		held.parks.duringPark = func() {
+			if labels := core.UpgradeActiveLabels(); len(labels) != 0 {
+				t.Errorf("park preparation holds admission: %v", labels)
+			}
+		}
 		turn := turnAt(t, "turn", 10, 1, nil)
 		held.childEnded(&turn)
 		recorded, err := store.RecordSubagentHandback("child", &core.SubagentHandback{CommandID: "turn", Message: "done", RecordedAtMs: 1})

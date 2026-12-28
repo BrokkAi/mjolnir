@@ -264,11 +264,8 @@ func keepS3RestoreHTTPStatus(stderr string) (string, bool) {
 	}
 }
 
-// ReadStagedLogin reads ownership and the copied login after the worker stops.
+// ReadStagedLogin reads a remote worker's ownership and copied login after it stops.
 func (o Operations) ReadStagedLogin(executor core.CommandExecutor, workerRoot, home string, kind core.HarnessKind) (ownership, login []byte, err error) {
-	if o.locator.Kind == core.TargetsTargetLocatorLocalBare {
-		return core.ReadStagedLogin(workerRoot, kind, home)
-	}
 	var output core.CommandOutput
 	if _, windows := WindowsTargetOf(o.locator); windows {
 		output, err = o.stager.RunWindowsStoreOperation(executor, o.locator, []string{

@@ -276,19 +276,29 @@ func TestWindowsParkPreparesBeforeAdmission(t *testing.T) {
 		return
 	}
 	state, session, marker := runningWindowsSessionWithFailingSSH(t)
-	called := false
-	_, err := state.runHousekeepingPark(t.Context(), session.ID, func(context.Context, *RuntimeState, string, LifecycleControl, core.SessionAdmission) (daemonLifecycleResult, error) {
-		called = true
+	stop := func(context.Context, *RuntimeState, string, LifecycleControl, core.SessionAdmission) (daemonLifecycleResult, error) {
 		return daemonLifecycleResultPark{value: core.ParkOutcomeParked}, nil
-	})
-	if called || err == nil {
-		t.Fatalf("stop called=%v, preparation error=%v", called, err)
 	}
-	if _, err := os.Stat(marker); err != nil {
-		t.Fatal(err)
+	check := func(got daemonLifecycleResult, err error) {
+		t.Helper()
+		if err != nil || got != (daemonLifecycleResultPark{value: core.ParkOutcomeParked}) {
+			t.Errorf("park after failed preparation = %v, %v", got, err)
+		}
+		if err := os.Remove(marker); err != nil {
+			t.Fatalf("missing SSH attempt: %v", err)
+		}
 	}
-	if saved := resumeDurableRecord(t, session.ID); saved.State != core.SessionStateRunning {
-		t.Fatalf("state=%v", saved.State)
+	check(state.runHousekeepingPark(t.Context(), session.ID, stop))
+	check(state.runFailedStartPark(t.Context(), session.ID, stop))
+
+	core.UpgradeGate().BeginDraining()
+	defer core.UpgradeGate().ExpireDrainForTest()
+	var deferred *parkDeferred
+	if _, err := state.runHousekeepingPark(t.Context(), session.ID, stop); !errors.As(err, &deferred) {
+		t.Fatalf("draining housekeeping park = %v", err)
+	}
+	if _, err := state.runFailedStartPark(t.Context(), session.ID, stop); !isUpgradeHandoffRefusal(err) {
+		t.Fatalf("draining failed start = %v", err)
 	}
 }
 

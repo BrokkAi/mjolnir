@@ -161,6 +161,9 @@ func TestWindowsParkHarvestStoppedLogin(t *testing.T) {
 		if !verified || !published {
 			t.Fatal("read before helper preparation")
 		}
+		if strings.Contains(line, "claude") {
+			return core.CommandOutput{Stdout: []byte(`{"profile_id":"claude"}` + "\x00" + `{"claudeAiOauth":{"accessToken":"new","refreshToken":"grant"}}`), Stderr: []byte("hel-run-start\n\nhel-run-exit: 0\n")}, nil
+		}
 		for _, arg := range []string{digest, "windows-probe", "--mode", "staged-login", "--root", core.TextForSSH(core.SshHostOsWindows, root), "--home", core.TextForSSH(core.SshHostOsWindows, launch.HarnessHome), "--harness", "codex"} {
 			if !strings.Contains(line, arg) {
 				t.Fatalf("missing %q in %s", arg, line)
@@ -180,12 +183,23 @@ func TestWindowsParkHarvestStoppedLogin(t *testing.T) {
 	skipped.State = core.SessionStateParked
 	c.State.Sessions.Insert(id, skipped)
 	requireNoError(t, c.PrepareParkLoginRead(t.Context(), id, noCommands))
-	skipped = session
-	skipped.HarnessKind = core.HarnessKindClaude
-	skipped.LastProfile = "claude"
-	c.Config.Profiles["claude"] = core.NewHarnessProfile(skipped.HarnessKind, t.TempDir())
-	c.State.Sessions.Insert(id, skipped)
-	requireNoError(t, c.PrepareParkLoginRead(t.Context(), id, noCommands))
+	claude := session
+	claude.HarnessKind = core.HarnessKindClaude
+	claude.LastProfile = "claude"
+	c.Config.Profiles["claude"] = core.NewHarnessProfile(claude.HarnessKind, t.TempDir())
+	c.State.Sessions.Insert(id, claude)
+	// A sign-in inside a Claude session can leave a refresh grant.
+	requireNoError(t, c.PrepareParkLoginRead(t.Context(), id, executor))
+	// Read the grant without installing it in a host's Claude Keychain.
+	claudeLaunch, err := c.currentWorkerLaunchConfig(id, backend)
+	requireNoError(t, err)
+	ops := targets.OperationsFor(backend, workerstaging.ControlWorker{})
+	_, grant, err := ops.ReadStagedLogin(executor, root, claudeLaunch.HarnessHome, claude.HarnessKind)
+	requireNoError(t, err)
+	if !core.CredentialHoldsRefreshToken(claude.HarnessKind, grant) {
+		t.Fatal("missing Claude grant")
+	}
+	verified, published = false, false
 	c.State.Sessions.Insert(id, session)
 	requireNoError(t, c.PrepareParkLoginRead(t.Context(), id, executor))
 	adopted, err := c.harvestStoppedLogin(t.Context(), id, &session, backend, executor)

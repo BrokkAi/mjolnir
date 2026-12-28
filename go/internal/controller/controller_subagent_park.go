@@ -559,10 +559,6 @@ func (c *Controller) PrepareParkLoginRead(ctx context.Context, sessionID string,
 		return nil
 	}
 	facts := c.parkLoginFacts(session, &backend, executor)
-	// An ordinary Claude copy holds no grant to lose (#1490).
-	if facts.Kind.CopiesOmitRefreshToken() {
-		return nil
-	}
 	if core.HarvestSkipBeforeRead(&facts) != nil {
 		return nil
 	}
@@ -624,15 +620,22 @@ func (c *Controller) harvestStoppedLogin(ctx context.Context, sessionID string, 
 	if err != nil {
 		return false, err
 	}
-	if backend.Kind == core.TargetsTargetLocatorLocalBare {
+	local := backend.Kind == core.TargetsTargetLocatorLocalBare
+	var ownership, bytes []byte
+	if local {
 		stagedPath := core.HarnessAuthenticationMarker(kind, launch.HarnessHome)
 		facts.StagedIsProfileFile = core.HostPathEqual(stagedPath, profile.AuthenticationMarker())
 		if core.HarvestSkipBeforeRead(&facts) != nil {
 			return false, nil
 		}
+		ownership, err = core.ReadStagedOwnership(workerRoot)
+	} else {
+		ops := targets.OperationsFor(backend, workerstaging.ControlWorker{})
+		ownership, bytes, err = ops.ReadStagedLogin(executor, workerRoot, launch.HarnessHome, kind)
 	}
-	ops := targets.OperationsFor(backend, workerstaging.ControlWorker{})
-	ownership, bytes, err := ops.ReadStagedLogin(executor, workerRoot, launch.HarnessHome, kind)
+	if err != nil {
+		return false, err
+	}
 	if ownership != nil {
 		stagedProfile, err := decodeStagedOwnershipProfile(ownership)
 		if err != nil {
@@ -643,8 +646,12 @@ func (c *Controller) harvestStoppedLogin(ctx context.Context, sessionID string, 
 	if skipsBeforeCopy(&facts) {
 		return false, nil
 	}
-	if err != nil {
-		return false, err
+	// Never open a local login belonging to a different profile.
+	if local {
+		bytes, err = core.ReadCopiedLogin(kind, launch.HarnessHome)
+		if err != nil {
+			return false, err
+		}
 	}
 	if bytes == nil {
 		facts.Copy = core.CopyReadingAbsent{}

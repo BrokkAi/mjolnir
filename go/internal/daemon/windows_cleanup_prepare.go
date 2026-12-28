@@ -403,15 +403,20 @@ func prepareWindowsCleanupHostsReporting(ctx context.Context, locators []core.Ta
 	return result
 }
 
-func prepareParkLoginRead(ctx context.Context, sessionID string) error {
-	return startRecoveryUnlessDraining(ctx, func(ctx context.Context) error {
-		loaded, err := blocking(ctx, controller.ControllerLoad)
-		if err != nil {
-			return err
-		}
-		executor := core.NewCancellableProcessExecutor(new(atomic.Bool)).WithCancellation(ctx)
-		return loaded.PrepareParkLoginRead(ctx, sessionID, executor)
+// Stopping an older worker must not require publishing this daemon's build.
+// The post-stop read reports a failed pull if the helper is still unavailable.
+func (r *RuntimeState) prepareParkLoginRead(ctx context.Context, sessionID string) error {
+	loaded := WithControllerOf(r, func(current *controller.Controller) controller.Controller {
+		return controller.Controller{Config: current.Config, State: current.State}
 	})
+	_, err := prepareBeforeAdmission(ctx, r.shutdown, nil, 0, func(ctx context.Context, executor core.CancellableProcessExecutor) (struct{}, error) {
+		return struct{}{}, loaded.PrepareParkLoginRead(ctx, sessionID, executor)
+	})
+	if err != nil && !isUpgradeHandoffRefusal(err) && !core.CancellationOnlyError(err) {
+		slog.Debug("Windows login helper preparation failed, continuing park", "session_id", sessionID, "error", err)
+		return nil
+	}
+	return err
 }
 
 // startRecoveryUnlessDraining cancels Windows preparation before admission.
