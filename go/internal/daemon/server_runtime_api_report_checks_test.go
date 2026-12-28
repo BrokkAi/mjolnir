@@ -8,6 +8,7 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/BrokkAi/mjolnir/go/internal/accounts"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
@@ -410,7 +411,7 @@ func TestReportReconcileKeepsUntoldMailboxFailureUncheckedWhileQueueUnread(t *te
 	}
 }
 
-func TestReportReconcileRecordsCheckForDurableQueuedMailboxMessage(t *testing.T) {
+func TestReportReconcileRecordsCheckForQuietDurableQueuedMailboxMessage(t *testing.T) {
 	if !isolatedTestStore(t, apiTestsModule) {
 		return
 	}
@@ -418,11 +419,11 @@ func TestReportReconcileRecordsCheckForDurableQueuedMailboxMessage(t *testing.T)
 	reconcileReports(t, backend, 2)
 
 	key := core.ParentMessageEventKey("queued-durable")
-	encoded, err := json.Marshal(core.MailboxEvent{Key: key, Source: "parent", Wake: true, CreatedAtMs: 8, Body: core.MailboxEventBodyParentMessage{Text: "later"}})
+	encoded, err := json.Marshal(core.MailboxEvent{Key: key, Source: "parent", Wake: false, CreatedAtMs: 8, Body: core.MailboxEventBodyParentMessage{Text: "later"}})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := store.EnqueueMailboxEvent(key, "child-1", string(encoded), true, true); err != nil {
+	if _, err := store.EnqueueMailboxEvent(key, "child-1", string(encoded), false, false); err != nil {
 		t.Fatal(err)
 	}
 
@@ -434,5 +435,84 @@ func TestReportReconcileRecordsCheckForDurableQueuedMailboxMessage(t *testing.T)
 	reconcileReports(t, backend, 1)
 	if loaded := exports.loaded(); len(loaded) != 0 {
 		t.Fatalf("child with unchanged durable queued message was reloaded: %v", loaded)
+	}
+}
+
+type autoSuspendedReportExports struct{ *checkedChildrenExports }
+
+func (e autoSuspendedReportExports) ChildParkSnapshot(id string) (core.SessionRecord, core.ChildLife, bool, bool) {
+	record, life, closing, found := e.checkedChildrenExports.ChildParkSnapshot(id)
+	if id == "child-1" {
+		record.State, life = core.SessionStateStopped, core.ChildLifeAutoSuspended
+	}
+	return record, life, closing, found
+}
+
+// #3336: a queued wake must not hide the account action needed to run it.
+func TestParentSeesAccountHoldOnlyForPendingWake(t *testing.T) {
+	if !isolatedTestStore(t, apiTestsModule) {
+		return
+	}
+	b, exports := parkedReportedChildren(t, "child-1")
+	publish := func(held bool) {
+		report := quotaReport("helper", core.HarnessKindCodex, 60, 55)
+		if held {
+			failure, page := "verification required", "https://example.org/verify"
+			report.Windows, report.Error, report.AccountVerificationURL = nil, &failure, &page
+		}
+		reports := b.quotaReports.Lock()
+		defer b.quotaReports.Unlock()
+		(*reports)["helper"] = accounts.QuotaReportPublication{Report: &report}
+	}
+	queue := func(key string, wake bool) {
+		event := core.MailboxEvent{Key: core.ParentMessageEventKey(key), Source: "parent", Wake: wake, CreatedAtMs: 8, Body: core.MailboxEventBodyParentMessage{Text: key}}
+		data, err := json.Marshal(event)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := store.EnqueueMailboxEvent(event.Key, "child-1", string(data), wake, wake); err != nil {
+			t.Fatal(err)
+		}
+	}
+	check := func(want string, pending int) notificationChildSnapshot {
+		t.Helper()
+		inputs, children, err := b.notificationChildren(t.Context(), "parent-1", nil)
+		if err != nil || len(children) != 1 || children[0].state != want || len(inputs.pending["child-1"]) != pending {
+			t.Fatalf("want %s, got %+v, pending %v, %v", want, children, inputs.pending, err)
+		}
+		response := b.executeSubagentToolPrepared(t.Context(), "parent-1", core.SubagentToolRequest{RequestID: "list", Action: core.SubagentToolActionListAgents{}}, nil, nil, core.PeerEvidenceFromMailbox(false), nil)
+		_, agents, _ := parseListing(t, response)
+		if len(agents) != 1 {
+			t.Fatalf("agents %v", agents)
+		}
+		if state, _ := agents[0].Get("state"); state != want {
+			t.Fatalf("want %s, listing %v", want, agents)
+		}
+		child := children[0]
+		if want == "failed" {
+			reason, _ := b.accountRefusal("helper")
+			detail, _ := agents[0].Get("error")
+			_, promptable := agents[0].Get("promptable")
+			if promptable || detail != reason.English() || child.output == nil || *child.output != detail || child.identity == nil || child.identity.Kind != core.SubagentFinishIdentityTerminal || !child.progress.memoryDependent {
+				t.Fatalf("held child %+v, listing %v", child, agents)
+			}
+		}
+		return child
+	}
+	publish(true)
+	check("completed", 0)
+	queue("quiet", false)
+	check("running", 1)
+	queue("wake", true)
+	check("failed", 2)
+	b.exports = autoSuspendedReportExports{exports}
+	check("failed", 2)
+	b.exports = exports
+	exports.setChildState(core.SessionStateRunning)
+	check("running", 2)
+	exports.setChildState(core.SessionStateParked)
+	publish(false)
+	if child := check("running", 2); !child.progress.memoryDependent {
+		t.Fatal("wake without hold still depends on account state")
 	}
 }

@@ -1249,13 +1249,20 @@ func recordParkedTargetMissing(session *core.SessionRecord, missing error) error
 	return missing
 }
 
+// WakeRefusal marks a policy decision before boot. A failed attempt to
+// start the target may also carry a refusal, but still needs reporting.
+type WakeRefusal struct{ Err error }
+
+func (r WakeRefusal) Error() string { return r.Err.Error() }
+func (r WakeRefusal) Unwrap() error { return r.Err }
+
 // UnparkSession starts the worker of any parked session. moveDestination is
 // the session as an in-place Move changes it. onLaunched, unless nil, is called
 // once the start is durable: from then on the next daemon finishes it.
 func (c *Controller) UnparkSession(ctx context.Context, admission *core.SessionAdmission, sessionID string, moveDestination *struct {
 	V0 *core.SessionRecord
 	V1 core.ParkedMoveLaunch
-}, onLaunched func(), executor core.CommandExecutor, preparedWake *PreparedWorker) error {
+}, onLaunched func(), executor core.CommandExecutor, preparedWake *PreparedWorker, holds AccountHolds) error {
 	if session := c.State.Sessions.GetShared(sessionID); session != nil && session.State == core.SessionStateParked && preparedWake == nil {
 		return errors.New("parked worker was not prepared")
 	}
@@ -1278,6 +1285,9 @@ func (c *Controller) UnparkSession(ctx context.Context, admission *core.SessionA
 		case core.UnparkDecisionRefuse:
 			return struct{}{}, fmt.Errorf("session %s is %s and cannot be started again", sessionID, decision.State.AsStr())
 		case core.UnparkDecisionProbeLiveness, core.UnparkDecisionRetireDeadIntent, core.UnparkDecisionRefuseLiveBoot, core.UnparkDecisionBegin:
+		}
+		if err := holds.Refusal(session.LastProfile); err != nil {
+			return struct{}{}, WakeRefusal{Err: err}
 		}
 		backend, workerRoot, err := c.workerPlacement(ctx, sessionID)
 		if err != nil {
@@ -1390,6 +1400,11 @@ func (c *Controller) UnparkSession(ctx context.Context, admission *core.SessionA
 			destination = moveDestination.V0
 		}
 		stagedAws := staged.AwsProfile
+		// The account can become unavailable during staging or the
+		// container slot wait. A Move already owns its accepted launch.
+		if err := holds.Refusal(session.LastProfile); err != nil {
+			return struct{}{}, WakeRefusal{Err: err}
+		}
 		if err := owner.BeginUnpark(ctx, target, destination, &stagedAws); err != nil {
 			return struct{}{}, err
 		}

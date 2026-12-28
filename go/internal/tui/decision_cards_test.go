@@ -1297,7 +1297,7 @@ func TestDecisionMarkdownAndRecommendationSpacing(t *testing.T) {
 	body := func() []decisionRow {
 		entry := d.decisionEntry(&card)
 		inputs := newStreamContext(d, 80, false).decisionInputs(&entry)
-		return buildDecisionBody(&inputs.cardContent)
+		return slices.Concat(new(decisionBody).sections(&inputs)...)
 	}
 	rows := body()
 	if rows[1].text != "Keep both." || rows[2].line.String() != "" || rows[3].text != "Recommendation: Choose one." {
@@ -1417,7 +1417,7 @@ func TestDecisionCardDrawsWithoutTerminalControls(t *testing.T) {
 	entry := d.decisionEntry(published)
 	d.notifications.decisions.expanded["dec_esc"] = map[string]bool{decisionQAKey(published.ContextQA, 0): true}
 	inputs := newStreamContext(d, 100, false).decisionInputs(&entry)
-	for index, row := range buildDecisionBody(&inputs.cardContent) {
+	for index, row := range slices.Concat(new(decisionBody).sections(&inputs)...) {
 		check(fmt.Sprintf("body row %d line", index), row.line.String())
 		if row.selectable != nil {
 			check(fmt.Sprintf("body row %d logical", index), row.text)
@@ -1472,6 +1472,34 @@ func TestDecisionCardDrawsWithoutTerminalControls(t *testing.T) {
 		}
 		if got := d.decisionCard("dec_esc").ReviewRoot; got != root {
 			t.Errorf("published root %q, want %q", got, root)
+		}
+	}
+}
+
+// A status can change the style or even the presence of unchanged source
+// lines. The rows and soft-wrap copy joins must match one Markdown document.
+func TestPriorityStatusKeepsMarkdownBoundaries(t *testing.T) {
+	d := decisionFixtureDashboard()
+	d.SetPriorityTab(PriorityTabNotifications)
+	c := newStreamContext(d, 17, false)
+	for _, message := range []string{
+		"```go\nopen fence", "# Heading", "> quote", "- list", "word\n\n", "===\nbody",
+		"plain text that wraps", "[link][a]\n\n[a]: https://example.org", "<!-- hidden",
+	} {
+		entry := NotificationEntry{item: core.PriorityItem{ID: "form", SessionID: "d1", Kind: core.PriorityKindForm,
+			Form: &core.PriorityFormRef{Holder: "d1", RequestID: "pending", Message: message}}}
+		var previous *cardLayout
+		for _, active := range []bool{true, false, true} {
+			status, after := c.formStatusText("d1", active, false)
+			source := status + "\n" + message
+			if after {
+				source = message + "\n" + status
+			}
+			want := wrapNotificationText("", source, c.width)
+			previous = layoutCard(previous, c.notificationInputs(&entry, active, false))
+			if got := previous.content.message; !reflect.DeepEqual(got.parts, want.parts) {
+				t.Fatalf("active=%v, source %q: styled rows or copy joins differ from a single document", active, source)
+			}
 		}
 	}
 }
