@@ -1174,7 +1174,13 @@ func drawEntry(entries *client.EntryList, cache *TranscriptRenderCache, index in
 			)...)
 		}
 	}
-	return &CachedEntry{lines: rows}
+	cached := &CachedEntry{lines: rows}
+	// A standalone tool occupies the whole entry. Keep its range and identity
+	// just as for grouped calls so an anchor can follow it across regrouping.
+	if entry.Role == core.ChatRoleTool && len(rows) > 0 {
+		cached.tools = []toolRowRange{{end: len(rows), startSeq: entry.StartSeq}}
+	}
+	return cached
 }
 
 func defaultTranscriptRenderCache() TranscriptRenderCache {
@@ -1961,24 +1967,19 @@ func (s *ChatState) transcriptDayChanged() bool {
 	return s.renderCache.width != 0 && s.renderCache.localDay != chatLocalToday()
 }
 
-func (s *ChatState) prepareEntryRowsOn(surface transcriptRowSurface) {
-	var trackedSeq uint64
-	var oldToolStart, trackedOffset int
-	tracked := false
-	if anchor, ok := s.anchor.(TranscriptAnchorRow); ok && anchor.Entry < len(s.renderCache.entries) && anchor.Entry < s.entries.Len() {
-		if cached := s.renderCache.entries[anchor.Entry]; cached != nil && len(cached.tools) > 0 {
-			entrySeq := s.entries.At(anchor.Entry).StartSeq
-			for _, item := range cached.tools {
-				if !item.toggle && item.startSeq == entrySeq && anchor.Row >= item.start && anchor.Row < item.end {
-					tracked = true
-					trackedSeq = entrySeq
-					oldToolStart = item.start
-					trackedOffset = anchor.Row - item.start
-					break
-				}
+func (c *CachedEntry) toolRows(seq uint64) (toolRowRange, bool) {
+	if c != nil {
+		for _, item := range c.tools {
+			if !item.toggle && item.startSeq == seq {
+				return item, true
 			}
 		}
 	}
+	return toolRowRange{}, false
+}
+
+func (s *ChatState) prepareEntryRowsOn(surface transcriptRowSurface) {
+	previous := s.renderCache.entries
 	prevVersion := s.renderCache.rowsVersion
 	prepareRenderCache(
 		s.entries,
@@ -1990,25 +1991,25 @@ func (s *ChatState) prepareEntryRowsOn(surface transcriptRowSurface) {
 		s.expandedToolCalls, s.expandedToolGroups,
 		s.expandedDisclosures,
 	)
-	if !tracked || s.renderCache.rowsVersion == prevVersion || s.renderCache.width == 0 {
+	if s.renderCache.rowsVersion == prevVersion || s.renderCache.width == 0 {
 		return
 	}
 	anchor, ok := s.anchor.(TranscriptAnchorRow)
-	if !ok || anchor.Entry >= s.entries.Len() || s.entries.At(anchor.Entry).StartSeq != trackedSeq {
+	if !ok || anchor.Entry >= len(previous) || anchor.Entry >= s.entries.Len() {
 		return
 	}
-	lines := cachedEntryLines(s.entries, &s.renderCache, anchor.Entry)
-	if newCached := s.renderCache.entries[anchor.Entry]; newCached != nil && len(newCached.tools) > 0 {
-		for _, item := range newCached.tools {
-			if !item.toggle && item.startSeq == trackedSeq {
-				if item.start != oldToolStart {
-					s.anchor = TranscriptAnchorRow{Entry: anchor.Entry, Row: min(item.start+trackedOffset, max(item.end-1, item.start))}
-				}
-				return
-			}
-		}
-	} else if len(lines) > 0 && oldToolStart > 0 {
-		s.anchor = TranscriptAnchorRow{Entry: anchor.Entry, Row: min(trackedOffset, len(lines)-1)}
+	// A thought or fold toggle can move above the tool. Keep the same row
+	// within the call, leaving anchors on the prefix itself alone.
+	seq := s.entries.At(anchor.Entry).StartSeq
+	old, ok := previous[anchor.Entry].toolRows(seq)
+	if !ok || anchor.Row < old.start || anchor.Row >= old.end {
+		return
+	}
+	cachedEntryLines(s.entries, &s.renderCache, anchor.Entry)
+	current, ok := s.renderCache.entries[anchor.Entry].toolRows(seq)
+	if ok && current.start != old.start {
+		anchor.Row = min(current.start+(anchor.Row-old.start), current.end-1)
+		s.anchor = anchor
 	}
 }
 

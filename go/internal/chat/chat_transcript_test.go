@@ -2406,6 +2406,41 @@ func TestScrolledApprovalAnchorStaysOnToolAfterResolution(t *testing.T) {
 	}
 }
 
+func TestResolvedApprovalKeepsTopRowWhenThoughtMovesAboveTool(t *testing.T) {
+	for _, row := range []int{0, 2} {
+		t.Run(fmt.Sprintf("row-%d", row), func(t *testing.T) {
+			chat := newTranscriptChat()
+			approval := core.ChatEntryTool(1, "approval-call", nil, core.ToolStatusRunning)
+			approval.AwaitingApproval = true
+			approval.ToolSummary = transcriptPtr("approval summary")
+			approval.ToolContent = []core.ToolDetail{{Text: "approval detail"}}
+			chat.entries.Append(approval,
+				core.ChatEntryPlain(2, core.ChatRoleThought, "later thought"),
+				completedTool(3, "next-call"),
+				core.ChatEntryPlain(4, core.ChatRoleAgent, strings.Repeat("following reply line\n", 25)))
+			beforeText, afterText := "waiting for approval", "approval summary"
+			if row > 0 {
+				beforeText, afterText = "approval detail", "approval detail"
+				chat.expandedToolCalls = map[uint64]struct{}{1: {}}
+			}
+			chat.anchor = TranscriptAnchorRow{Entry: 0, Row: row}
+
+			before := drawnTranscript(chat, 60, 10)
+			if !strings.Contains(before[1], beforeText) {
+				t.Fatalf("expected %q at top before resolution: %#v", beforeText, before)
+			}
+			chat.entries.Update(func(entries []core.ChatEntry) []core.ChatEntry {
+				entries[0].AwaitingApproval = false
+				return entries
+			})
+			after := drawnTranscript(chat, 60, 10)
+			if !strings.Contains(after[1], afterText) {
+				t.Fatalf("expected %q at top after resolution: %#v", afterText, after)
+			}
+		})
+	}
+}
+
 func TestClosingRolledOutToolKeepsViewportInList(t *testing.T) {
 	chat := newTranscriptChat()
 	thought := core.ChatEntryPlain(1, core.ChatRoleThought, "thought line 1\nthought line 2\nthought line 3")
