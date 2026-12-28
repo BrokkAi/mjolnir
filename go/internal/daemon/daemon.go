@@ -312,6 +312,7 @@ type surfaceNotice struct {
 }
 
 type RuntimeState struct {
+	shutdown context.Context
 	activity activityOwner
 	// activityFlush and workComplete each admit one writer at a time: the
 	// tracker, or a park that needs a session's facts stored (settlePublishedSession).

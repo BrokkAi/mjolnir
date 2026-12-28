@@ -678,6 +678,7 @@ func runDaemonRuntime(ctx context.Context, epilogue *epilogueClock, ownerPID *ui
 		workerUpgrades.Observer(),
 		workspaces,
 	)
+	state.shutdown = cancellation
 	// Set as startup starts them; startupFailed awaits the ones that started.
 	var (
 		guardianClassifier    *githubrelevance.GuardianClassifier

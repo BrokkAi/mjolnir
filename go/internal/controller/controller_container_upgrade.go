@@ -670,7 +670,8 @@ func (c *Controller) editableContainer(sessionID string) (*core.ContainerSetting
 // charge, even when the request clears an override back to a target default.
 type ContainerResize struct {
 	Backend core.TargetsTargetLocator
-	Size    core.SessionResourceAllocation
+	Size    core.SessionResourceAllocationContainer
+	Applied core.SessionResourceAllocationContainer
 }
 
 // PlanContainerResize does not inspect, start or change the container.
@@ -679,19 +680,22 @@ func (c *Controller) PlanContainerResize(sessionID string, settings *core.Contai
 	if err != nil || applied == nil || !slices.Equal(applied.AdditionalMounts, settings.Mounts) {
 		return nil, err
 	}
-	size := effectiveContainerSize(template, settings.ResourceAllocation)
-	if size == nil {
-		return nil, nil
-	}
-	if reflect.DeepEqual(applied.ResourceAllocation, size) {
+	size, ok := effectiveContainerSize(template, settings.ResourceAllocation).(core.SessionResourceAllocationContainer)
+	if !ok {
 		return nil, nil
 	}
 	record := c.State.Sessions.GetShared(sessionID)
+	// A lost update response can leave a conservative capacity charge.
+	// Trust it without inspecting only if the saved size agrees too.
+	previous, _ := applied.ResourceAllocation.(core.SessionResourceAllocationContainer)
+	if previous == size && effectiveContainerSize(template, record.ResourceAllocation) == size {
+		return nil, nil
+	}
 	backend, err := targets.BackendLocator(record.Target, record, &c.Config)
 	if err != nil {
 		return nil, err
 	}
-	return &ContainerResize{Backend: backend, Size: size}, nil
+	return &ContainerResize{Backend: backend, Size: size, Applied: previous}, nil
 }
 
 // Neither engine removes a limit on update with a zero value.

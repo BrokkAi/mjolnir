@@ -10,10 +10,25 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
 
+// ContainerResize binds the update and any subsequent readback to the same container.
+type ContainerResize struct {
+	host           core.ImageHost
+	id, sessionID  string
+	update         core.CommandSpec
+	AlreadyApplied bool
+}
+
+func (h inspectHost) containerSize() (core.SessionResourceAllocationContainer, bool) {
+	if h.Memory <= 0 || h.NanoCpus <= 0 || h.NanoCpus%1_000_000_000 != 0 {
+		return core.SessionResourceAllocationContainer{}, false
+	}
+	return core.SessionResourceAllocationContainer{Cpus: uint64(h.NanoCpus / 1_000_000_000), MemoryBytes: uint64(h.Memory)}, true
+}
+
 // PrepareContainerResize prepares an update for the owned container by immutable ID, including
 // when stopped. The caller resolves target defaults first: update treats
 // zero as unchanged, so it cannot remove an existing limit.
-func PrepareContainerResize(locator *core.TargetsTargetLocator, sessionID string, allocation core.SessionResourceAllocation, executor core.CommandExecutor) (*core.CommandSpec, error) {
+func PrepareContainerResize(locator *core.TargetsTargetLocator, sessionID string, allocation core.SessionResourceAllocation, executor core.CommandExecutor) (*ContainerResize, error) {
 	size, ok := allocation.(core.SessionResourceAllocationContainer)
 	if !ok || size.Validate() != nil {
 		return nil, errors.New("container update needs positive CPU and memory limits")
@@ -34,6 +49,9 @@ func PrepareContainerResize(locator *core.TargetsTargetLocator, sessionID string
 	}
 	if record == nil {
 		return nil, ErrRetainedContainerMissing
+	}
+	if record.ID == "" {
+		return nil, errors.New("container inspection returned an empty ID")
 	}
 	if err := owned(record, sessionID); err != nil {
 		return nil, err
@@ -77,13 +95,45 @@ func PrepareContainerResize(locator *core.TargetsTargetLocator, sessionID string
 		args = append(args, "--memory-swap", strconv.FormatUint(2*size.MemoryBytes, 10))
 	}
 	command := host.Command(append(args, record.ID), "resize container")
-	return &command, nil
+	current, concrete := record.HostConfig.containerSize()
+	return &ContainerResize{host: host, id: record.ID, sessionID: sessionID, update: command, AlreadyApplied: concrete && current == size}, nil
 }
 
-// ApplyContainerResize runs only the update prepared for the inspected container.
-func ApplyContainerResize(command *core.CommandSpec, executor core.CommandExecutor) error {
-	_, err := ExecuteChecked(executor, *command)
-	return err
+// ApplyContainerResize reports uncertainty when the update may have run
+// but the executor or SSH transport lost its result.
+func ApplyContainerResize(plan *ContainerResize, executor core.CommandExecutor) (uncertain bool, err error) {
+	if plan.AlreadyApplied {
+		return false, nil
+	}
+	output, err := executor.Execute(&plan.update)
+	if err != nil {
+		return true, err
+	}
+	_, err = CheckOutput(&plan.update, output)
+	return plan.host.SSH != nil && output.Status == 255, err
+}
+
+// InspectContainerSize reads the owned container's current limits by ID.
+func InspectContainerSize(plan *ContainerResize, executor core.CommandExecutor) (core.SessionResourceAllocationContainer, error) {
+	var zero core.SessionResourceAllocationContainer
+	record, err := inspect(&plan.host, plan.id, executor)
+	if err != nil {
+		return zero, err
+	}
+	if record == nil {
+		return zero, ErrRetainedContainerMissing
+	}
+	if record.ID != plan.id {
+		return zero, errors.New("container inspection returned a different ID")
+	}
+	if err := owned(record, plan.sessionID); err != nil {
+		return zero, err
+	}
+	size, ok := record.HostConfig.containerSize()
+	if !ok {
+		return zero, fmt.Errorf("expected positive whole CPUs and memory limits, got NanoCpus=%d Memory=%d", record.HostConfig.NanoCpus, record.HostConfig.Memory)
+	}
+	return size, nil
 }
 
 // With the host cgroup namespace the mount can expose the whole hierarchy.

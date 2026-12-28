@@ -59,8 +59,8 @@ func (r *RuntimeState) setContainerSettings(ctx context.Context, sessionID strin
 	if err := r.validateContainerSettingsSize(ctx, sessionID, settings.ResourceAllocation); err != nil {
 		return core.ContainerUpgradePreview{}, false, err
 	}
-	// The blocking task owns the guards. Cancellation stops its probes but
-	// cannot release the session underneath an accepted engine update.
+	// The blocking task owns the guards. After cancellation it still
+	// reconciles any engine mutation before releasing capacity.
 	preview, err := processProbe(ctx, nil, func(executor *core.CancellableProcessExecutor) (*core.ContainerUpgradePreview, error) {
 		if sessionruntime.MoveOwnsSession(sessionID) {
 			return nil, core.RefusalPreconditionf("This session is moving. Change its container settings after the Move finishes.")
@@ -87,7 +87,7 @@ func (r *RuntimeState) setContainerSettings(ctx context.Context, sessionID strin
 		if err != nil {
 			return nil, err
 		}
-		return nil, r.saveContainerSettings(ctx, sessionID, store.ValidatedContainerSettings{Baseline: baseline, Change: settings}, resize)
+		return nil, r.saveContainerSettings(ctx, sessionID, store.ValidatedContainerSettings{Baseline: baseline, Change: settings}, resize, executor)
 	})
 	if preview != nil {
 		return *preview, true, nil
@@ -95,8 +95,7 @@ func (r *RuntimeState) setContainerSettings(ctx context.Context, sessionID strin
 	return core.ContainerUpgradePreview{}, false, err
 }
 
-func (r *RuntimeState) saveContainerSettings(ctx context.Context, sessionID string, save store.ValidatedContainerSettings, resize *controller.ContainerResize) error {
-	var capacity containerAdmission
+func (r *RuntimeState) saveContainerSettings(ctx context.Context, sessionID string, save store.ValidatedContainerSettings, resize *controller.ContainerResize, executor *core.CancellableProcessExecutor) error {
 	if resize != nil {
 		foreground, err := r.sessionGate().EnterForegroundWithProgress(ctx, sessionID, "Container settings", nil, r.sessionWait(sessionID))
 		if err != nil {
@@ -107,14 +106,6 @@ func (r *RuntimeState) saveContainerSettings(ctx context.Context, sessionID stri
 		if busy, ok := r.sessionLifecycleBusy(sessionID); ok {
 			return &busy
 		}
-		capacity, err = r.admitContainerLaunch(ctx, containerLaunch{
-			targetID: save.Baseline.TargetTemplateID, allocation: resize.Size,
-			sessionID: &sessionID, replaced: map[string]struct{}{sessionID: {}},
-		})
-		if err != nil {
-			return err
-		}
-		defer capacity.Drop()
 	}
 	if _, busy := r.containerSettingsSaves.LoadOrStore(sessionID, struct{}{}); busy {
 		return core.RefusalPreconditionf("container settings changed while saving; review them and save again")
@@ -127,11 +118,8 @@ func (r *RuntimeState) saveContainerSettings(ctx context.Context, sessionID stri
 	if err != nil {
 		return err
 	}
-	var update *core.CommandSpec
+	var update *targets.ContainerResize
 	if resize != nil {
-		if err := capacity.validateDestination(&loaded.Config, save.Baseline.TargetTemplateID); err != nil {
-			return err
-		}
 		if err := refuseRestartDuringMove(sessionID); err != nil {
 			return err
 		}
@@ -148,7 +136,7 @@ func (r *RuntimeState) saveContainerSettings(ctx context.Context, sessionID stri
 		if err := store.RequireContainerSettingsBaseline(loaded.State.Sessions.Index(sessionID), save.Baseline); err != nil {
 			return err
 		}
-		update, err = prepareWindowsBeforeAdmission(ctx, nil, nil, 0, false, func(_ context.Context, executor core.CancellableProcessExecutor) (*core.CommandSpec, error) {
+		update, err = prepareWindowsBeforeAdmission(ctx, r.shutdown, nil, 0, false, func(_ context.Context, executor core.CancellableProcessExecutor) (*targets.ContainerResize, error) {
 			return targets.PrepareContainerResize(&resize.Backend, sessionID, resize.Size, executor)
 		})
 		if err != nil && !errors.Is(err, targets.ErrRetainedContainerMissing) {
@@ -158,26 +146,91 @@ func (r *RuntimeState) saveContainerSettings(ctx context.Context, sessionID stri
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	// Only the mutation and publication hold handoff. They finish even if
-	// the requester disconnects after the engine command starts.
-	admission, err := core.UpgradeActivityUnlessDraining("save container settings")
-	if err != nil {
-		return err
-	}
-	defer admission.Release()
-	if update != nil {
-		if err := targets.ApplyContainerResize(update, core.ProcessExecutor{}); err != nil {
+	var outcome error
+	admit := core.UpgradeActivityUnlessDraining
+	if update != nil && !update.AlreadyApplied {
+		capacity, err := r.admitContainerLaunch(ctx, containerLaunch{
+			targetID: save.Baseline.TargetTemplateID, allocation: resize.Size,
+			sessionID: &sessionID, replaced: map[string]struct{}{sessionID: {}},
+		})
+		if err != nil {
 			return err
 		}
+		defer capacity.Drop()
+		if err := capacity.validateDestination(&loaded.Config, save.Baseline.TargetTemplateID); err != nil {
+			return err
+		}
+		save.AppliedSize, outcome = r.applyContainerResize(ctx, executor, update, resize)
+		if save.AppliedSize == nil {
+			return outcome
+		}
+		if outcome != nil {
+			// Record the capacity charge without accepting the failed edit.
+			save.Change = core.ContainerSettingsChange{ResourceAllocation: save.Baseline.ResourceAllocation, Mounts: save.Baseline.Mounts}
+		}
+		// A drain can defer an ordinary save, but we must publish an
+		// engine mutation even when handoff has started waiting.
+		admit = core.UpgradeActivity
+	} else if update != nil {
 		save.AppliedSize = resize.Size
 	}
-	if err := loaded.SaveValidatedSessionContainerSettings(sessionID, save); err != nil {
+	admission, err := admit("save container settings")
+	if err == nil {
+		defer admission.Release()
+		err = loaded.SaveValidatedSessionContainerSettings(sessionID, save)
+	}
+	if err != nil {
 		if save.AppliedSize != nil {
-			return fmt.Errorf("container limits changed but saving the applied size failed: %w", err)
+			return errors.Join(outcome, fmt.Errorf("container limits may have changed but saving the applied size failed: %w", err))
 		}
 		return err
 	}
-	return r.ReloadController(context.Background())
+	return errors.Join(outcome, r.ReloadController(context.Background()))
+}
+
+// applyContainerResize returns a size to publish only if the engine accepted
+// the update or the outcome needs reconciliation. A rejection writes nothing.
+func (r *RuntimeState) applyContainerResize(ctx context.Context, executor *core.CancellableProcessExecutor, update *targets.ContainerResize, resize *controller.ContainerResize) (core.SessionResourceAllocation, error) {
+	if core.UpgradeIsDraining() {
+		return nil, core.UpgradeHandoffWaitingRefusal()
+	}
+	run, cancel := context.WithCancel(ctx)
+	defer cancel()
+	_, stop := cancelOnDrain(run, cancel)
+	defer stop()
+	uncertain, err := targets.ApplyContainerResize(update, executor.WithCancellation(run).WithShutdownCancellation(r.shutdown))
+	if err == nil {
+		return resize.Size, nil
+	}
+	if !uncertain {
+		return nil, err
+	}
+
+	// A disconnected client no longer owns the readback. The same resource
+	// probe budget applies, and shutdown still interrupts the inspection.
+	if !core.UpgradeIsDraining() && (r.shutdown == nil || r.shutdown.Err() == nil) {
+		observed, inspectErr := prepareWindowsBeforeAdmission(context.WithoutCancel(ctx), r.shutdown, nil, resourcePollTimeout, false, func(_ context.Context, probe core.CancellableProcessExecutor) (core.SessionResourceAllocationContainer, error) {
+			return targets.InspectContainerSize(update, probe)
+		})
+		if inspectErr == nil {
+			if observed == resize.Size {
+				return observed, nil
+			}
+			return observed, fmt.Errorf("container update failed, recorded observed limits of %d CPUs and %d bytes: %w", observed.Cpus, observed.MemoryBytes, err)
+		}
+		err = errors.Join(err, fmt.Errorf("verify container size: %w", inspectErr))
+	}
+
+	// Keep charging the larger value of each resource until a later save
+	// can check what the engine actually applied.
+	charge := core.SessionResourceAllocationContainer{
+		Cpus:        max(resize.Applied.Cpus, resize.Size.Cpus),
+		MemoryBytes: max(resize.Applied.MemoryBytes, resize.Size.MemoryBytes),
+	}
+	if charge == resize.Applied {
+		return nil, err
+	}
+	return charge, fmt.Errorf("could not confirm container limits, reserving %d CPUs and %d bytes: %w", charge.Cpus, charge.MemoryBytes, err)
 }
 
 func (r *RuntimeState) PreviewContainerUpgrade(ctx context.Context, sessionID string) (core.ContainerUpgradePreview, error) {

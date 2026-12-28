@@ -42,16 +42,34 @@ case "$MJ_TEST_MODE $*" in
         echo 1048576
         exit ;;
     parked-resize-*" update --cpus 3 --memory 8589934592 source-container")
-        if [ "$MJ_TEST_MODE" = parked-resize-overlap ]; then touch entered; hold unstall; fi
+        if [ -f retry ]; then touch restored; exit; fi
+        case "$MJ_TEST_MODE" in
+            parked-resize-overlap|parked-resize-unsaved|parked-resize-drain|parked-resize-shutdown|parked-resize-confirmed|parked-resize-uncertain|parked-resize-retry)
+                touch entered; hold unstall ;;
+        esac
         echo x >>updated
         if [ "$MJ_TEST_MODE" = parked-resize-error ]; then echo "cannot lower memory" >&2; exit 125; fi
         exit ;;
+    parked-resize-*" update --cpus 4 --memory 4294967296 source-container")
+        touch restored; exit ;;
     parked*" container inspect --format {{json .Mounts}} "*)
         echo '[{"Type":"volume","Name":"workspace","Source":"/volume","Destination":"/workspace","RW":true}]'
         exit ;;
     parked*" container inspect "*)
         if [ -f stall ]; then echo $$ >stalling; mv stalling stalled; hold unstall; fi
         if [ -f removed ]; then echo "Error: no such container" >&2; exit 125; fi
+        cpu=4000000000 memory=4294967296
+        if [ "$MJ_TEST_MODE" = parked-resize-retry ]; then cpu=2000000000; fi
+        if [ -f retry ]; then touch rechecked; fi
+        if [ -f entered ] && [ ! -f restored ]; then
+            cpu=3000000000 memory=8589934592
+            # Only memory changed. The conservative snapshot matches the
+            # request, but retry still needs to fix the CPU limit.
+            if [ "$MJ_TEST_MODE" = parked-resize-retry ]; then cpu=2000000000; fi
+            if [ "$*" = "container inspect source-container" ]; then touch verified; fi
+            if [ "$MJ_TEST_MODE" != parked-resize-confirmed ] && [ ! -f retry ]; then exit 125; fi
+        fi
+        if [ -f restored ] && [ "$MJ_TEST_MODE" = parked-resize-retry ]; then cpu=3000000000 memory=8589934592; fi
         current=source-container label= running=true status=running
         if [ -f other ]; then current=other-container; fi
         if [ -f killed ]; then running=false status=exited; fi
@@ -61,7 +79,7 @@ case "$MJ_TEST_MODE $*" in
                 if [ -f retired ]; then echo "Error: no such container" >&2; exit 125; fi ;;
             *) if [ -f replaced ]; then current=new label=$(cat replaced) running=true status=running; fi ;;
         esac
-        echo '[{"Name":"'"$MJ_TEST_NAME"'","Image":"sha256:source","ImageName":"source","HostConfig":{},"Mounts":[{"Type":"volume","Name":"workspace","Source":"/volume","Destination":"/workspace","RW":true}],"Id":"'"$current"'","Config":{"Image":"source","Cmd":["sleep","infinity"],"Labels":{"dev.mj.managed":"true","dev.mj.session":"'"$MJ_TEST_ID"'","dev.mj.container-upgrade":"'"$label"'"}},"State":{"Running":'"$running"',"Status":"'"$status"'"}}]'
+        echo '[{"Name":"'"$MJ_TEST_NAME"'","Image":"sha256:source","ImageName":"source","HostConfig":{"NanoCpus":'"$cpu"',"Memory":'"$memory"'},"Mounts":[{"Type":"volume","Name":"workspace","Source":"/volume","Destination":"/workspace","RW":true}],"Id":"'"$current"'","Config":{"Image":"source","Cmd":["sleep","infinity"],"Labels":{"dev.mj.managed":"true","dev.mj.session":"'"$MJ_TEST_ID"'","dev.mj.container-upgrade":"'"$label"'"}},"State":{"Running":'"$running"',"Status":"'"$status"'"}}]'
         exit ;;
     parked-uncached*" image inspect "*) echo "Error: no such image" >&2; exit 125 ;;
     parked*" image inspect "*) echo sha256:target; exit ;;
