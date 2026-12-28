@@ -261,10 +261,10 @@ A request the guardian flags now waits for a person on every session kind,
 including sub-agents, before-push reviewers, oracle sessions, and goal turns.
 With Operator Away on (manual or automatic), each distinct flagged request is
 skipped once and an identical retry waits for the person. Starting a session
-with `--ignore-notifications` silences terminal alerts and Web Push while you
-wait; the permission form still appears in **Notifications** and triggers
-desktop notifications. The `mj wait` command itself stays silent while waiting
-unless you pass `--return-on-input` or `--timeout`.
+with `--ignore-notifications` silences terminal alerts while you wait; the
+permission form still appears in **Notifications**, triggers desktop
+notifications, and remains eligible for Web Push. The `mj wait` command itself
+stays silent while waiting unless you pass `--return-on-input` or `--timeout`.
 
 If a review fails or reaches its 90-second deadline, the ordinary permission
 form opens and explains why the guardian could not decide. The relay review's

@@ -285,6 +285,12 @@ type SuspendConsent struct {
 	HistoryOnly bool `json:"history_only,omitempty"`
 }
 
+// ConfirmsWorkspaceDiscard is the session-wide authorization to retire a
+// checkout even when the session has no complete recovery copy.
+func (c *SuspendConsent) ConfirmsWorkspaceDiscard() bool {
+	return c != nil && c.WithoutCheckpoint && c.ConfirmNoCheckpoint
+}
+
 // Validate refuses a history-only suspend that also skips the checkpoint.
 func (c *SuspendConsent) Validate() error {
 	if c.WithoutCheckpoint && c.HistoryOnly {

@@ -1,12 +1,10 @@
 package core
 
 import (
-	"bytes"
 	"errors"
 	"fmt"
 	"io/fs"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"time"
 )
@@ -51,6 +49,12 @@ type SuspendOrigins struct {
 	NotAccepted bool
 }
 
+// SuspendHasOrigin checks presence without decoding the URL. A nonzero
+// Git exit leaves a missing checkout to suspend's archive handling.
+func SuspendHasOrigin(status int, stdout []byte) bool {
+	return status == 0 && activeRemoteURLs(stdout).FetchURL() != nil
+}
+
 // ReadSuspendOrigins checks acceptance before examining the repositories.
 func ReadSuspendOrigins(root string, repositories []string) (SuspendOrigins, error) {
 	records, err := ReadSuspendRecords(root, []string{WorkerSuspendAccepted})
@@ -62,11 +66,11 @@ func ReadSuspendOrigins(root string, repositories []string) (SuspendOrigins, err
 	}
 	result := SuspendOrigins{NotAccepted: true, Origins: make([]bool, 0, len(repositories))}
 	for _, repo := range repositories {
-		output, err := RunWithInput(exec.Command("git", "-C", repo, "config", "--get", "remote.origin.url"), nil)
+		output, err := runGit(repo, RemoteURLArgs("origin")...)
 		if err != nil {
 			return SuspendOrigins{}, err
 		}
-		result.Origins = append(result.Origins, output.Status.Success() && len(bytes.Trim(output.Stdout, " \t\n\f\r")) != 0)
+		result.Origins = append(result.Origins, SuspendHasOrigin(output.Status.ExitCode(), output.Stdout))
 	}
 	return result, nil
 }

@@ -375,6 +375,9 @@ func renderNewWizard(frame *chat.Frame, area uv.Rectangle, dashboard *DashboardS
 			}
 		}
 		projectLabel, project, projectNote := l10n.T("Project:"), bundleID, ""
+		if !rawProject && wizard.goDirectory != "" {
+			project = wizard.goDirectory
+		}
 		if rawProject {
 			projectLabel = l10n.T("Project directory:")
 			project = strings.TrimSpace(wizard.projectDirectory.Value())
@@ -418,7 +421,7 @@ func renderNewWizard(frame *chat.Frame, area uv.Rectangle, dashboard *DashboardS
 				conflicts:               conflicts,
 				submitEnabled:           wizard.reviewSubmitEnabled(dashboard, conflicts),
 				subagents:               wizard.subagents,
-				remoteRepositories:      wizard.remoteRepositories,
+				checkedPlan:             wizard.checkedPlan,
 				remotePreflightInFlight: wizard.remotePreflightInFlight,
 				remotePreflightError:    reviewError,
 				localChangesExcluded:    !rawProject,
@@ -907,8 +910,8 @@ type ReviewWizardView struct {
 	queue            *reviewWizardQueue
 	queuedEntries    []core.QueuedPrompt
 	preparedEntries  []core.MaterializedQueuedPrompt
-	// remoteRepositories is the resolved network plan; nil until resolved.
-	remoteRepositories      *[]RemoteRepositoryPreview
+	// checkedPlan is the resolved network plan; nil until resolved.
+	checkedPlan             *checkedRemotePlan
 	remotePreflightInFlight bool
 	remotePreflightError    *string
 	localChangesExcluded    bool
@@ -1082,13 +1085,13 @@ func renderReviewWizard(frame *chat.Frame, area uv.Rectangle, dashboard *Dashboa
 	case view.remotePreflightError != nil:
 		lines = append(lines, blank)
 		lines = append(lines, dialogsMessageLines(*view.remotePreflightError, errorStyle)...)
-	case view.remoteRepositories != nil:
+	case view.checkedPlan != nil:
 		plan := l10n.T("Network clone plan:")
 		if view.localChangesExcluded {
 			plan = l10n.T("Network clone plan (local commits and dirty files excluded):")
 		}
 		lines = append(lines, blank, chat.StyledLine(plan, muted))
-		for _, repository := range *view.remoteRepositories {
+		for _, repository := range view.checkedPlan.repositories {
 			pushes := l10n.Tc("push destinations", "none")
 			if len(repository.PushURLs) > 0 {
 				pushes = strings.Join(repository.PushURLs, ", ")
@@ -1307,7 +1310,7 @@ func renderReviewWizard(frame *chat.Frame, area uv.Rectangle, dashboard *Dashboa
 		Label: view.submitLabel,
 		Enabled: view.submitEnabled &&
 			!view.remotePreflightInFlight &&
-			(view.remoteRepositories != nil || !view.localChangesExcluded || view.remotePreflightError != nil) &&
+			(view.checkedPlan != nil || !view.localChangesExcluded || view.remotePreflightError != nil) &&
 			(view.allocation != nil || !ec2),
 	})
 	form.RenderActions(frame, layout.Actions, buttons)

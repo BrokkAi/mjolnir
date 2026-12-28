@@ -18,6 +18,24 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 )
 
+// A Go launch can ask about tracking before its project is saved. Resolve
+// the same candidate again on confirmation, then check each proposed repair
+// against the current checkout as for any saved project.
+func preflightProject(c *controller.Controller, bundleID string, directory *string, executor core.CommandExecutor) (string, error) {
+	if bundleID != "" || directory == nil {
+		return bundleID, nil
+	}
+	if err := core.ValidateAbsoluteInput(*directory); err != nil {
+		return "", err
+	}
+	p, err := controller.PrepareLaunchProjectWithExecutor(c.Config, []string{*directory}, false, executor)
+	if err != nil {
+		return "", err
+	}
+	c.Config = p.Config
+	return p.BundleID, nil
+}
+
 // Rust: `RepositoriesOperations::new_session_remote_repairs`.
 func (r *RuntimeState) NewSessionRemoteRepairs(ctx context.Context, request client.NewSessionRemoteRepairsRequest) ([]core.LocalRemoteRepair, error) {
 	configOnly := WithConfigOf(r, func(config *core.Config) controller.Controller {
@@ -25,7 +43,11 @@ func (r *RuntimeState) NewSessionRemoteRepairs(ctx context.Context, request clie
 	})
 	deadline := 30 * time.Second
 	return processProbe(ctx, &deadline, func(executor *core.CancellableProcessExecutor) ([]core.LocalRemoteRepair, error) {
-		result, err := configOnly.PreflightNewSession(request.BundleID, request.TargetID, nil, executor)
+		id, err := preflightProject(&configOnly, request.BundleID, request.ProjectDirectory, executor)
+		if err != nil {
+			return nil, err
+		}
+		result, err := configOnly.PreflightNewSession(id, request.TargetID, nil, executor)
 		if err != nil {
 			return nil, err
 		}
@@ -39,11 +61,15 @@ func (r *RuntimeState) RepairRepositoryRemotes(ctx context.Context, request clie
 		return controller.ConfigOnlyController(*config)
 	})
 	if _, err := terminalBlocking(ctx, func() (struct{}, error) {
-		bundle, found := configOnly.Config.Bundles[request.BundleID]
+		executor := core.NewCancellableProcessExecutor(new(atomic.Bool)).WithDeadline(30 * time.Second)
+		id, err := preflightProject(&configOnly, request.BundleID, request.ProjectDirectory, &executor)
+		if err != nil {
+			return struct{}{}, err
+		}
+		bundle, found := configOnly.Config.Bundles[id]
 		if !found {
 			return struct{}{}, errors.New("unknown bundle")
 		}
-		executor := core.NewCancellableProcessExecutor(new(atomic.Bool)).WithDeadline(30 * time.Second)
 		return struct{}{}, core.ApplyRepositoryRemoteRepairs(&bundle, request.Repairs, &executor)
 	}); err != nil {
 		return err
