@@ -41,7 +41,7 @@ func init() {
 // `<hold>` before a reply holds it until the test writes `release`. A first
 // reply of `<start-error>` rejects initialization.
 const guardianScriptedHarness = `
-import json, os, sys, time
+import json, os, sys
 root, commands, replies = sys.argv[1], json.loads(sys.argv[2]), json.loads(sys.argv[3])
 mode = sys.argv[4]
 role = 'session'
@@ -109,7 +109,7 @@ while True:
             print('SECRET_DATA', file=sys.stderr, flush=True)
             sys.exit(1)
         if reply.startswith('<hold>'):
-            while not os.path.exists(os.path.join(root, 'release')): time.sleep(0.01)
+            wait_for_file(os.path.join(root, 'release'))
             reply = reply[len('<hold>'):]
         if reply == '<hang>':
             while True:
@@ -179,7 +179,7 @@ func startScriptedHarness(
 ) guardianScriptedSession {
 	t.Helper()
 	script := filepath.Join(root, "harness.py")
-	if err := os.WriteFile(script, []byte(guardianScriptedHarness), 0o644); err != nil {
+	if err := os.WriteFile(script, []byte(core.TestPythonGate(t)+guardianScriptedHarness), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	spec := silentBridgeSpec(core.StallPolicy{})

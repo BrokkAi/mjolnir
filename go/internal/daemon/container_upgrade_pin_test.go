@@ -60,7 +60,7 @@ func checkContainerUpgradeImageTag(t *testing.T, mode string) {
 	dir := t.TempDir()
 	path := func(name string) string { return filepath.Join(dir, name) }
 	exists := func(name string) bool { _, err := os.Stat(path(name)); return err == nil }
-	core.InstallScriptOnlyFake(dir, "podman", pinTestEngine)
+	core.InstallScriptOnlyFake(dir, "podman", pinTestEngine(t))
 	if mode != "preempt-unreserved" {
 		must(os.WriteFile(path("pin"), nil, 0600))
 	}
@@ -306,7 +306,7 @@ func testFailedDestroyKeepsUpgrade(t *testing.T, initial core.SessionState, phon
 	}
 	const id, operation = "session-1", "upgrade-test"
 	dir := t.TempDir()
-	core.InstallScriptOnlyFake(dir, "podman", pinTestEngine)
+	core.InstallScriptOnlyFake(dir, "podman", pinTestEngine(t))
 	t.Setenv("PATH", dir+":"+os.Getenv("PATH"))
 	for _, name := range []string{"pin", "backup", "renamed"} {
 		resumeMust(t, os.WriteFile(filepath.Join(dir, name), nil, 0600))
@@ -736,10 +736,12 @@ func (race *upgradeRetryRace) run(beforeAccept func()) {
 	if race.retryFromPreview {
 		preview, err := race.state.PreviewContainerUpgrade(ctx, race.id)
 		resumeMust(t, err)
-		if preview.Settings == nil || preview.Settings.ForgottenMountSources != nil || len(preview.Settings.Mounts) != 0 {
+		requested := race.request.Selection.Settings
+		if preview.Settings == nil || requested == nil ||
+			!reflect.DeepEqual(preview.Settings.ResourceAllocation, requested.ResourceAllocation) ||
+			!slices.Equal(preview.Settings.Mounts, requested.Mounts) || len(preview.Settings.ForgottenMountSources) != 0 {
 			t.Fatalf("unexpected retained settings: %+v", preview.Settings)
 		}
-		preview.Settings.Mounts = []core.AdditionalMount{}
 		retry.Selection = preview
 	}
 	go func() { bDone <- race.state.UpgradeContainer(ctx, retry) }()
@@ -784,8 +786,8 @@ func TestContainerUpgradeRetryAnswersAsAJoinWould(t *testing.T) {
 		// upgrade after, which is as far as these tests need it to go.
 		engine := "#!/bin/sh\ncd \"${0%/*}\" || exit 1\n" +
 			"case \"$*\" in \"image tag \"*) printf '%s\\n' \"$*\" >>log; touch inspected\n" +
-			"while [ -f stall ]; do sleep .02; done; echo \"tag refused\" >&2; exit 1 ;; esac\n" +
-			strings.TrimPrefix(pinTestEngine, "#!/bin/sh\n")
+			core.TestShellWait(t, "[ -f stall ]") + "; echo \"tag refused\" >&2; exit 1 ;; esac\n" +
+			strings.TrimPrefix(pinTestEngine(t), "#!/bin/sh\n")
 		core.InstallScriptOnlyFake(dir, "podman", strings.ReplaceAll(engine, "session-1", id))
 		t.Setenv("PATH", dir+":"+os.Getenv("PATH"))
 		for _, name := range []string{"pin", "backup"} {
@@ -912,6 +914,7 @@ func TestContainerUpgradeRetryAnswersAsAJoinWould(t *testing.T) {
 		state := testRuntimeStateLoadingTheStore(t)
 		selection, replaces, err := state.SetContainerSettings(t.Context(), id, core.ContainerSettingsChange{
 			ResourceAllocation:    core.SessionResourceAllocationContainer{Cpus: 3, MemoryBytes: 8 << 30},
+			Mounts:                []core.AdditionalMount{{Source: t.TempDir(), Destination: "/mnt/attached", Access: core.MountAccessRo}},
 			ForgottenMountSources: []string{t.TempDir()},
 		})
 		resumeMust(t, err)
@@ -1006,6 +1009,9 @@ func TestContainerUpgradeRetryAnswersAsAJoinWould(t *testing.T) {
 			}
 			history, err := store.LoadMountHistory()
 			resumeMust(t, err)
+			if !slices.Contains(history["local"], first.Selection.Settings.Mounts[0].Source) {
+				t.Errorf("attached source missing from %v", history)
+			}
 			if slices.Contains(history["local"], first.Selection.Settings.ForgottenMountSources[0]) {
 				t.Errorf("forgotten source still present in %v", history)
 			}

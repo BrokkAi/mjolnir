@@ -283,6 +283,10 @@ func StageWorkerFilesFor(ctx context.Context, config *core.Config, state *core.S
 		if projectMemory == nil {
 			return nil
 		}
+		attempt, err := store.NextMemorySeedAttempt()
+		if err != nil {
+			return err
+		}
 		destination := core.ProjectMemorySeedRootForTarget(projectMemory.BaselineRoot, targetOS)
 		if _, windows := targets.WindowsTargetOf(backend); windows {
 			if preparation.Kind == workerstaging.WorkerFilePreparationInstall {
@@ -291,11 +295,11 @@ func StageWorkerFilesFor(ctx context.Context, config *core.Config, state *core.S
 					return err
 				}
 				source, _ := worker.HostBinary()
-				return workerstaging.InstallWindowsMemorySeed(executor, backend, sessionID, source, seedStage, destination)
+				return workerstaging.InstallWindowsMemorySeed(executor, backend, sessionID, source, seedStage, destination, attempt)
 			}
-			return workerstaging.InstallPreparedWindowsMemorySeed(executor, backend, sessionID, seedStage, destination, preparation.WindowsMemorySeedRunner)
+			return workerstaging.InstallPreparedWindowsMemorySeed(executor, backend, sessionID, seedStage, destination, preparation.WindowsMemorySeedRunner, attempt)
 		}
-		return workerstaging.InstallMemorySeed(executor, backend, sessionID, seedStage, destination)
+		return workerstaging.InstallMemorySeed(executor, backend, sessionID, seedStage, destination, attempt)
 	}
 	launchPath := filepath.Join(staging, "settings.json")
 	if err := launch.Write(launchPath); err != nil {

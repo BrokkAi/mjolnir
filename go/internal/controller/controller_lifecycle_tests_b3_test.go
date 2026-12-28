@@ -23,6 +23,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/checkpoint"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
+	"github.com/BrokkAi/mjolnir/go/internal/sessiontypes"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
 )
@@ -639,4 +640,385 @@ func TestLifecycleRecoversPublishedSuspendAndSealsNewerDestroyingGeneration(t *t
 		}
 	}
 	shutdownLatchSessionManager(ctx, t, manager)
+}
+
+func TestInterruptedCloseTerminatedEc2(t *testing.T) {
+	for _, name := range []string{
+		"live", "matching", "newer", "old-zero", "archive", "history", "full-with-consent", "before-failure",
+		"missing", "unpublished-intent", "corrupt", "partial", "no-projection", "mismatch",
+		"conversation-only-over-legacy", "damaged-over-legacy", "retained-over-legacy", "broken-legacy",
+		"raw-lost", "raw-pinned", "without", "cancelled", "local-delta",
+	} {
+		t.Run(name, func(t *testing.T) {
+			if !inIsolatedStore(t) {
+				return
+			}
+			installIsolatedWriter(t)
+			s := terminatedEc2ParkSession(t, core.SessionStateClosing)
+			id := s.ID
+			raw := name == "raw-lost" || name == "raw-pinned"
+			if raw {
+				workspace := "/lost/checkout"
+				s.Target = core.TargetLocatorSshBare{Host: "host", Workspace: workspace, WorkerID: &id}
+				s.TargetRuntime.Kind = core.LocatorKindName(s.Target)
+				s.TargetTemplateID = "spot-raw"
+				s.ProjectDirectory = &workspace
+			}
+			badPin := name == "unpublished-intent" || name == "corrupt"
+			fallback := name == "conversation-only-over-legacy" || name == "damaged-over-legacy" || name == "retained-over-legacy"
+			if name == "local-delta" {
+				repo := purgeOriginDeltaRepository()
+				repo.Metadata.Origin = "/local/origin"
+				repo.Metadata.OriginDelta.OriginURL = &repo.Metadata.Origin
+				archive := writeCheckpointArchive(t.TempDir(), id, 7, []checkpoint.RepositorySnapshot{repo}, nil)
+				archive.CreatedAt = "2099-01-01T00:00:00Z"
+				s.Checkpoint = &archive
+				requireNoError(t, store.SaveSession(&s))
+			} else if name == "archive" || raw || badPin || fallback || name == "broken-legacy" {
+				archive := WriteNetworkCheckpointArchive(t.TempDir(), id, 7)
+				archive.CreatedAt = "2020-01-01T00:00:00Z"
+				if name == "broken-legacy" {
+					requireNoError(t, os.Remove(archive.ArchivePath))
+				}
+				s.Checkpoint = &archive
+				requireNoError(t, store.SaveSession(&s))
+			}
+			// Reproduce older records and interrupted writes outside the normal store API.
+			editFixture := func(query, sessionID string) {
+				t.Helper()
+				db, err := store.OpenConnection(store.DatabasePath())
+				requireNoError(t, err)
+				defer db.Close()
+				_, err = db.Exec(query, sessionID)
+				requireNoError(t, err)
+			}
+			const childID = "0123456789abcdef0123456789abcdef"
+			var before BeforeClose
+			if name == "live" {
+				s.State = core.SessionStateRunning
+				requireNoError(t, store.SaveSession(&s))
+				child := store.CheckpointTestSession(childID)
+				target := s.Target.(core.TargetLocatorSshPodman)
+				target.BorrowedFrom = &id
+				child.Target, child.TargetRuntime, child.TargetTemplateID = target, s.TargetRuntime, s.TargetTemplateID
+				relation := failedSubagentRelation(child.ID)
+				relation.ParentSessionID = id
+				requireNoError(t, store.SaveSubagentSession(&child, &relation))
+				s.State = core.SessionStateClosing
+				requireNoError(t, store.SaveSession(&s))
+				editFixture("UPDATE environment_workers SET runtime_json=NULL WHERE worker_session_id=?", child.ID)
+			}
+			empty := core.MaterializedSessionEmpty(id)
+			requireNoError(t, store.SaveMaterializedSession(&empty))
+			without := name == "without" || name == "cancelled"
+			mirror := !without && name != "archive" && name != "missing"
+			if mirror {
+				fields, file := lifecycleBFieldsFile(t)
+				repos := []string{"project"}
+				historyMirror := name == "history" || name == "conversation-only-over-legacy" || name == "mismatch"
+				retained := map[string]string{}
+				if raw || name == "retained-over-legacy" {
+					retained["project"] = "/lost/checkout"
+				}
+				if name == "partial" || historyMirror || len(retained) > 0 {
+					repos = []string{}
+				}
+				files := []checkpoint.ManifestFile{file}
+				for _, part := range MirrorGitParts(id, repos) {
+					if part.Path != "fields.json" {
+						files = append(files, part)
+					}
+				}
+				path := filepath.Join(core.CurrentDataLayout().SessionMirrorBuildDir(id, ""), "fields.json")
+				requireNoError(t, os.WriteFile(path, fields, 0o600))
+				data, err := core.SerdeJSON(checkpoint.Manifest{HistoryOnly: historyMirror, Files: files, RepositoriesCovered: repos, Trigger: "suspend", Git: core.GitCaptureBorrowed{}, GitOrdinals: map[string]uint64{}, RetainedCheckouts: retained, GitNotices: []string{}})
+				requireNoError(t, err)
+				_, err = store.PublishTestGeneration(id, 1, 0, "first", string(data), false)
+				requireNoError(t, err)
+				if name == "corrupt" || name == "damaged-over-legacy" {
+					requireNoError(t, os.Remove(path))
+				}
+			}
+			if name == "matching" || name == "newer" || badPin || name == "raw-pinned" {
+				requireNoError(t, store.RecordSuspendGeneration(id, 1, false))
+			}
+			switch name {
+			case "old-zero":
+				editFixture("INSERT INTO session_suspend_generations (session_id,generation) VALUES (?,0)", id)
+			case "unpublished-intent":
+				editFixture("DELETE FROM session_mirrors WHERE session_id=?", id)
+			case "no-projection":
+				editFixture("DELETE FROM materialized_sessions WHERE session_id=?", id)
+			}
+			if name == "newer" {
+				data, err := os.ReadFile(filepath.Join(core.CurrentDataLayout().SessionMirrorBuildDir(id, "first"), "manifest.json"))
+				requireNoError(t, err)
+				_, err = store.PublishTestGeneration(id, 2, 1, "second", string(data), true)
+				requireNoError(t, err)
+			}
+			state, err := store.LoadState()
+			requireNoError(t, err)
+			c := Controller{Config: core.DefaultConfig(), State: state}
+			executor := failingExecutor{}
+			if name == "raw-pinned" {
+				current, err := store.LoadPublishedGeneration(id)
+				requireNoError(t, err)
+				// A nil executor makes any attempt to probe the lost checkout fail the test.
+				err = verifyPublishedSuspendMirror(id, &s, &c.Config, current, false, nil)
+				var refusal core.Refusal
+				if !errors.As(err, &refusal) {
+					t.Fatalf("expected portable checkout refusal, got %v", err)
+				}
+			}
+			pre, err := c.SuspendPreflight(id, false, true, false, executor)
+			requireNoError(t, err)
+			pending := name == "missing" || name == "partial" || raw || name == "no-projection"
+			if name == "history" || name == "mismatch" {
+				if pre.ExistingCheckpoint != nil && pre.ExistingCheckpoint.Verified {
+					t.Fatal("history-only mirror counted as a workspace checkpoint")
+				}
+				_, _, err := c.verifyExistingCheckpointForWithoutCheckpoint(id, false, executor)
+				var refusal core.Refusal
+				if !errors.As(err, &refusal) || !refusal.IsFinal() {
+					t.Fatalf("expected refusal without --yes, got %v", err)
+				}
+				_, _, err = c.verifyExistingCheckpointForWithoutCheckpoint(id, true, executor)
+				requireNoError(t, err)
+			} else if pending || without {
+				if pre.ExistingCheckpoint != nil && (!raw || pre.ExistingCheckpoint.Verified) {
+					t.Fatalf("unexpected copy %+v", pre.ExistingCheckpoint)
+				}
+			} else if mirror {
+				pub, err := store.LoadPublishedGeneration(id)
+				requireNoError(t, err)
+				var wantTime string
+				if fallback || badPin {
+					wantTime = s.Checkpoint.CreatedAt
+				} else {
+					wantTime = pub.PublishedAt
+					if name == "local-delta" {
+						cand, err := archiveRestoreCandidate(&s, &c.Config, s.Checkpoint)
+						requireNoError(t, err)
+						published, err := chronoRFC3339Error("mirror time", pub.PublishedAt)
+						requireNoError(t, err)
+						if len(cand.missing) != 0 || !cand.time.After(published) {
+							t.Fatal("fixture needs a newer complete local-origin archive")
+						}
+					}
+				}
+				if summary := pre.ExistingCheckpoint; summary == nil || !summary.Verified || summary.AgeSeconds == nil || *summary.CreatedAt != wantTime {
+					t.Fatalf("summary %+v", summary)
+				}
+				if name == "live" {
+					c.State.Sessions.IndexMut(id).Checkpoint = &core.CheckpointMetadata{}
+					pre, err = c.SuspendPreflight(id, false, true, false, executor)
+					requireNoError(t, err)
+					if pre.ExistingCheckpoint == nil || !pre.ExistingCheckpoint.Verified {
+						t.Fatal("corrupt archive masked mirror")
+					}
+					c.State.Sessions.IndexMut(id).Checkpoint = nil
+				}
+			}
+			ctx := t.Context()
+			manager, err := sessionruntime.SpawnSessionManager(ctx)
+			requireNoError(t, err)
+			admission := store.SessionAdmission(id)
+			if name == "cancelled" {
+				requireNoError(t, store.RecordClosingCancelRequested(&s))
+				cancelled, err := store.LoadClosingCancelRequested(id)
+				requireNoError(t, err)
+				if !cancelled {
+					t.Fatal("cancellation not recorded")
+				}
+			}
+			pending = pending || name == "mismatch" || badPin
+			called := false
+			beforeFailure := errors.New("child failed to suspend")
+			if pending || name == "before-failure" {
+				before = func(context.Context) error { called = true; return beforeFailure }
+			}
+			if name == "live" {
+				before = func(ctx context.Context) error {
+					return store.WorkerTestScope(ctx, childID, func(ctx context.Context) error {
+						return stopBorrower(ctx, childID, &c.Config, executor)
+					})
+				}
+			}
+			deferred, err := c.RecoverInterruptedCloseManaged(ctx, &admission, id, executor, &manager.Control, &core.SuspendConsent{HistoryOnly: name == "history" || name == "full-with-consent", WithoutCheckpoint: without, ConfirmNoCheckpoint: without}, before, SuspendSettlementSuspend)
+			got := c.State.Sessions.Index(id)
+			if name == "before-failure" || name == "mismatch" {
+				intent, loadErr := store.LoadSuspendGeneration(id)
+				requireNoError(t, loadErr)
+				if intent != nil {
+					t.Fatal("generation recorded before successful child suspension")
+				}
+				if name == "before-failure" {
+					if !called || !errors.Is(err, beforeFailure) || got.State != core.SessionStateClosing {
+						t.Fatalf("beforeClose called %v, state %v, error %v", called, got.State, err)
+					}
+					admission = store.SessionAdmission(id)
+					deferred, err = c.RecoverInterruptedCloseManaged(ctx, &admission, id, executor, &manager.Control, &core.SuspendConsent{}, nil, SuspendSettlementSuspend)
+					got = c.State.Sessions.Index(id)
+				}
+			}
+			if pending {
+				var refusal core.Refusal
+				if called || !errors.As(err, &refusal) || !refusal.IsFinal() {
+					t.Fatalf("beforeClose called %v, expected final refusal, got %v", called, err)
+				}
+				if err == nil || !hasLifecycleFailureReason(err, sessiontypes.LifecycleFailureReasonSuspendPending) || got.State != core.SessionStateClosing {
+					t.Fatalf("state %v error %v", got.State, err)
+				}
+				return
+			}
+			requireNoError(t, err)
+			if deferred || got.State != core.SessionStateStopped || got.Target != nil || got.LastError != nil {
+				t.Fatalf("deferred %v state %v target %v error %v", deferred, got.State, got.Target, got.LastError)
+			}
+			intent, err := store.LoadSuspendGeneration(id)
+			requireNoError(t, err)
+			if intent != nil {
+				t.Fatal("generation intent remains")
+			}
+			reloaded, err := store.ReadDurableSessionRecord(id)
+			requireNoError(t, err)
+			if reloaded == nil || reloaded.State != core.SessionStateStopped || reloaded.Target != nil || reloaded.LastError != nil {
+				t.Fatalf("unexpected persisted session %+v", reloaded)
+			}
+			selected, err := selectRestoreSource(reloaded, &c.Config, restoreScopeFullRestore, nil)
+			requireNoError(t, err)
+			if fallback || name == "archive" {
+				requireLegacyArchiveSource(t, selected)
+				if !reflect.DeepEqual(reloaded.Checkpoint, s.Checkpoint) {
+					t.Fatal("lost archive")
+				}
+			} else if mirror {
+				source, ok := selected.Source.(restoreSourceMirror)
+				if !ok {
+					t.Fatalf("expected mirror, got %T: %v", selected.Source, selected.Failures)
+				}
+				pinned := name == "matching" || name == "newer"
+				notice, show := mirrorRestoreNotice(&source.value)
+				if source.value.IsSealed != pinned || show == pinned || show && !strings.Contains(notice.English(), source.value.PublishedAt) {
+					t.Fatalf("pinned %v, sealed %v, notice %v %v", pinned, source.value.IsSealed, show, notice)
+				}
+			}
+		})
+	}
+}
+
+func TestTerminatedEc2LegacyBorrowerRetainsRuntimeOnStop(t *testing.T) {
+	if !inIsolatedStore(t) {
+		return
+	}
+	installIsolatedWriter(t)
+	owner := terminatedEc2ParkSession(t, core.SessionStateRunning)
+	const childID = "0123456789abcdef0123456789abcdef"
+	child := store.CheckpointTestSession(childID)
+	target := owner.Target.(core.TargetLocatorSshPodman)
+	target.BorrowedFrom = &owner.ID
+	child.Target, child.TargetRuntime, child.TargetTemplateID = target, owner.TargetRuntime, owner.TargetTemplateID
+	child.State = core.SessionStateClosing
+	relation := failedSubagentRelation(child.ID)
+	relation.ParentSessionID = owner.ID
+	requireNoError(t, store.SaveSubagentSession(&child, &relation))
+	repo := purgeOriginDeltaRepository()
+	repo.Metadata.Origin = "/local/origin"
+	repo.Metadata.OriginDelta.OriginURL = &repo.Metadata.Origin
+	archive := writeCheckpointArchive(t.TempDir(), childID, 7, []checkpoint.RepositorySnapshot{repo}, nil)
+	archive.CreatedAt = "2099-01-01T00:00:00Z"
+	child.Checkpoint = &archive
+	requireNoError(t, store.SaveSession(&child))
+	db, err := store.OpenConnection(store.DatabasePath())
+	requireNoError(t, err)
+	_, err = db.Exec("UPDATE sessions SET target_runtime_json=NULL WHERE session_id=?", childID)
+	requireNoError(t, err)
+	_, err = db.Exec("UPDATE environment_workers SET runtime_json=NULL WHERE worker_session_id=?", childID)
+	requireNoError(t, err)
+	requireNoError(t, db.Close())
+
+	empty := core.MaterializedSessionEmpty(childID)
+	requireNoError(t, store.SaveMaterializedSession(&empty))
+	fields, file := lifecycleBFieldsFile(t)
+	files := []checkpoint.ManifestFile{file}
+	for _, part := range MirrorGitParts(childID, []string{"project"}) {
+		if part.Path != "fields.json" {
+			files = append(files, part)
+		}
+	}
+	path := filepath.Join(core.CurrentDataLayout().SessionMirrorBuildDir(childID, ""), "fields.json")
+	requireNoError(t, os.WriteFile(path, fields, 0o600))
+	data, err := core.SerdeJSON(checkpoint.Manifest{Files: files, RepositoriesCovered: []string{"project"}, Trigger: "suspend", Git: core.GitCaptureBorrowed{}, GitOrdinals: map[string]uint64{}, RetainedCheckouts: map[string]string{}, GitNotices: []string{}})
+	requireNoError(t, err)
+	_, err = store.PublishTestGeneration(childID, 1, 0, "first", string(data), false)
+	requireNoError(t, err)
+
+	state, err := store.LoadState()
+	requireNoError(t, err)
+	c := Controller{Config: core.DefaultConfig(), State: state}
+	ctx := t.Context()
+	manager, err := sessionruntime.SpawnSessionManager(ctx)
+	requireNoError(t, err)
+	admission := store.SessionAdmission(childID)
+	deferred, err := c.RecoverInterruptedCloseManaged(ctx, &admission, childID, failingExecutor{}, &manager.Control, &core.SuspendConsent{}, nil, SuspendSettlementSuspend)
+	requireNoError(t, err)
+	if deferred {
+		t.Fatal("legacy borrower close deferred on terminated EC2 host")
+	}
+	reloaded, err := store.ReadDurableSessionRecord(childID)
+	requireNoError(t, err)
+	if reloaded == nil || reloaded.State != core.SessionStateStopped || reloaded.Target != nil || reloaded.TargetRuntime == nil {
+		t.Fatalf("unexpected stopped legacy borrower %+v", reloaded)
+	}
+	selected, err := selectRestoreSource(reloaded, &c.Config, restoreScopeFullRestore, nil)
+	requireNoError(t, err)
+	if _, ok := selected.Source.(restoreSourceMirror); !ok {
+		t.Fatalf("expected portable mirror after reload, got %T: %v", selected.Source, selected.Failures)
+	}
+}
+func TestSuspendParkedBorrowerAfterBothEnvironmentsReclaimed(t *testing.T) {
+	if !subagentParkInChild(t, parkInContainer) {
+		return
+	}
+	installIsolatedWriter(t)
+	owner := terminatedEc2ParkSession(t, core.SessionStateRunning)
+	const childID = "0123456789abcdef0123456789abcdef"
+	child := store.CheckpointTestSession(childID)
+	target := owner.Target.(core.TargetLocatorSshPodman)
+	target.BorrowedFrom = &owner.ID
+	child.Target, child.TargetRuntime, child.TargetTemplateID = target, owner.TargetRuntime, owner.TargetTemplateID
+	child.State = core.SessionStateParked
+	relation := failedSubagentRelation(child.ID)
+	relation.ParentSessionID = owner.ID
+	requireNoError(t, store.SaveSubagentSession(&child, &relation))
+	reclaim := func() {
+		env, err := store.SessionEnvironment(owner.ID)
+		requireNoError(t, err)
+		_, _, err = store.BeginEnvironmentRetirement(env.ID)
+		requireNoError(t, err)
+		requireNoError(t, store.FinishEnvironmentRetirement(env.ID))
+	}
+	reclaim()
+	moved := owner.Target.(core.TargetLocatorSshPodman)
+	moved.Host = "new-host"
+	owner.Target = moved
+	owner.State = core.SessionStateStopped
+	requireNoError(t, store.SaveSession(&owner))
+	reclaim()
+	requireNoError(t, store.SaveSuspensionIntentWithOrigins(&child, nil, nil, nil, false, nil, core.CloseKindSuspend))
+	c := loadedParkController(t)
+	manager, err := sessionruntime.SpawnSessionManager(t.Context())
+	requireNoError(t, err)
+	admission := store.SessionAdmission(childID)
+	executor := newWakeTarget(t)
+	deferred, err := c.SuspendSubagentControlledReserved(t.Context(), &admission, childID, executor, &manager.Control, nil, nil, core.CloseKindSuspend)
+	requireNoError(t, err)
+	stopped, err := store.ReadDurableSessionRecord(childID)
+	requireNoError(t, err)
+	if deferred || stopped == nil || stopped.State != core.SessionStateStopped || stopped.Target != nil {
+		t.Fatalf("deferred=%v, borrower=%+v", deferred, stopped)
+	}
+	if calls := executor.recordedPurposes(); len(calls) != 0 {
+		t.Fatalf("unexpected commands: %v", calls)
+	}
 }

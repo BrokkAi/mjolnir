@@ -1051,7 +1051,6 @@ export interface DecisionEvidenceTable { type: 'table'; title?: string; headers:
 export interface DecisionEvidenceMarkdown { type: 'markdown'; title?: string; text: string }
 export type DecisionEvidenceBlock = DecisionEvidenceTable | DecisionEvidenceMarkdown;
 export interface DecisionCard {
-  hidden_in_priority?: boolean;
   decision_id: string; session_id: string; status: DecisionCardStatus;
   created_at_ms: number; updated_at_ms: number; resolved_at_ms?: number;
   response_kind?: DecisionResponseKind; chosen_option_id?: string; response_note?: string;
@@ -2102,6 +2101,7 @@ export interface WikiRestoreBody {
 
 export interface WikiRestoreResponse {
   session_id: string;
+  notice?: string;
   registered?: JsonObject;
 }
 

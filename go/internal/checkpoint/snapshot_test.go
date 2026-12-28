@@ -1406,6 +1406,37 @@ func (w *liveCaptureWriter) RunToFile(repo string, command *GitCommand, file *os
 	return fileGit{}.RunToFile(repo, command, file)
 }
 
+type liveIndexWriter struct {
+	fileGit
+	written atomic.Bool
+}
+
+func (w *liveIndexWriter) Run(repo string, command *GitCommand) (GitOutput, error) {
+	out, err := w.fileGit.Run(repo, command)
+	if err == nil && slices.Contains(command.Arguments, "ls-files") && slices.Contains(command.Arguments, "--stage") && !w.written.Swap(true) {
+		snapGit(repo, "rm", "--cached", "-f", "file")
+	}
+	return out, err
+}
+
+// Hard-won: #2316. The index can change between reading the gitlinks and recording the staged tree.
+func TestLiveCaptureUsesOneIndexForGitlinksAndEdits(t *testing.T) {
+	t.Parallel()
+	r := newSnapRepo(t)
+	snapMustDo(os.WriteFile(filepath.Join(r.checkout, "file"), []byte("staged"), 0o644))
+	snapGit(r.checkout, "add", "file")
+	writer := &liveIndexWriter{}
+	snapshot := snapMust(CaptureLiveWorkspaceSnapshot(writer, r.checkout, filepath.Join(r.temp, "live"), nil, nil))
+	if !writer.written.Load() {
+		t.Fatal("the writer did not replace the index")
+	}
+	restored := r.provision("index-restored")
+	snapMust(RestoreWorkspaceSnapshot(fileGit{}, snapshot, restored))
+	if got := snapGit(restored, "show", ":file"); got != "staged" {
+		t.Fatalf("restored staged contents = %q", got)
+	}
+}
+
 func TestLiveCaptureWriterKeepsPinnedRefs(t *testing.T) {
 	t.Parallel()
 	r := newSnapRepo(t)
@@ -1686,7 +1717,9 @@ func TestWorkingStateKeepsAnUnstagedEditThatLooksRacilyClean(t *testing.T) {
 		t.Fatalf("git diff --name-only = %q, want %q", got, "file")
 	}
 
-	state, _, err := workingState(fileGit{}, checkout)
+	frozen := snapMust(freezeCheckout(fileGit{}, checkout))
+	defer frozen.index.remove()
+	state, _, err := frozen.workingState()
 	snapMustDo(err)
 	if state == nil {
 		t.Fatal("working state is absent")
@@ -5736,5 +5769,204 @@ func TestLiveCheckoutOriginAndPushURLResets(t *testing.T) {
 	}
 	if got := snapMust(collectGitPushURLs(fileGit{}, r.checkout)); !slices.Equal(got, []string{"first:project.git", "second:project.git"}) {
 		t.Errorf("push URLs after reset = %q", got)
+	}
+}
+
+type checkoutRaceWriter struct {
+	fileGit
+	target, original            string
+	dirty, replaceIndex         bool
+	sawIndex, changed, returned atomic.Bool
+}
+
+func (w *checkoutRaceWriter) Run(repo string, command *GitCommand) (GitOutput, error) {
+	args := command.Arguments
+	if slices.Contains(args, "--git-path") && slices.Contains(args, "index") && samePath(repo, w.target) && !w.sawIndex.Swap(true) {
+		if !w.replaceIndex {
+			snapGit(repo, "switch", "--discard-changes", "B")
+			if w.dirty {
+				snapMustDo(os.WriteFile(filepath.Join(repo, "file"), []byte("dirty"), 0o644))
+			}
+			w.changed.Store(true)
+		}
+	}
+	if w.replaceIndex && w.sawIndex.Load() && slices.Contains(args, "symbolic-ref") && samePath(repo, w.target) && !w.changed.Swap(true) {
+		snapGit(repo, "add", "file")
+	}
+	// Hide the move from the final live refs and HEAD comparison.
+	if !w.replaceIndex && w.changed.Load() && slices.Contains(args, "for-each-ref") && slices.Contains(args, "refs/mj/") && !w.returned.Swap(true) {
+		snapGit(w.target, "switch", "--discard-changes", w.original)
+	}
+	return w.fileGit.Run(repo, command)
+}
+
+func TestCaptureHeadIndexRace(t *testing.T) {
+	t.Parallel()
+	for _, mode := range []string{"live", "prepared"} {
+		for _, change := range []string{"clean", "dirty", "replace index"} {
+			for _, tree := range []string{"primary", "linked"} {
+				t.Run(mode+"/"+change+"/"+tree, func(t *testing.T) {
+					t.Parallel()
+					r := newSnapRepoIn(core.ShortTempDir(t), "sha1")
+					managed := mode == "live" && change == "replace index"
+					var modules []SnapshotSubmodule
+					var links []SnapshotGitlink
+					if managed {
+						sub := addSubmodule(r, newSnapRepoIn(core.ShortTempDir(t), "sha1"))
+						commit := snapGit(sub, "rev-parse", "HEAD")
+						modules = []SnapshotSubmodule{{Path: "sub", Commit: commit}}
+						links = []SnapshotGitlink{{Path: "sub", Commit: commit}}
+					}
+					target := r.checkout
+					if tree == "linked" {
+						target = filepath.Join(r.checkout, "lane")
+						snapGit(r.checkout, "worktree", "add", "-b", "lane", target)
+						if managed {
+							snapGit(target, "submodule", "update", "--init")
+						}
+					}
+					w := &checkoutRaceWriter{target: target, dirty: change == "dirty", replaceIndex: change == "replace index"}
+					if w.replaceIndex {
+						snapMustDo(os.WriteFile(filepath.Join(target, "file"), []byte("to stage"), 0o644))
+					} else {
+						w.original = snapGit(target, "branch", "--show-current")
+						snapGit(target, "switch", "-c", "B")
+						snapMustDo(os.WriteFile(filepath.Join(target, "file"), []byte("B"), 0o644))
+						snapGit(target, "add", "file")
+						snapGit(target, "update-index", "--add", "--cacheinfo", "160000,"+snapGit(target, "rev-parse", "HEAD")+",module")
+						snapGit(target, "commit", "-m", "B")
+						snapGit(target, "switch", "--discard-changes", w.original)
+					}
+					pack := filepath.Join(r.temp, "snapshot.pack")
+					if mode == "prepared" {
+						repository := RawSnapshotInput("workspace", r.checkout, nil, nil, pack)
+						inventory := snapMust(repositoryInventory(fileGit{}, repository, false))
+						var packs []string
+						_, err := capturePreparedWorkspace(w, repository, anyConsent(), nil, repositoryKey(repository.ID), &packs, inventory)
+						if !w.changed.Load() || err == nil || !strings.Contains(err.Error(), "retry") {
+							t.Fatalf("changed=%v, want retry error, got %v", w.changed.Load(), err)
+						}
+						return
+					}
+					m := snapMust(CaptureLiveWorkspaceSnapshotWithCutoff(w, r.checkout, pack, nil, nil, nil, false, managed)).Metadata
+					if !w.changed.Load() {
+						t.Fatal("writer did not run")
+					}
+					if !w.replaceIndex && !w.returned.Load() {
+						t.Fatal("writer did not return to the original branch")
+					}
+					if !m.WorkingStateSkipped || m.WorkingState != nil || !slices.Contains(m.Notices, "HEAD or refs changed during capture; tracked working state was omitted.") || !m.HasUncommittedState {
+						t.Errorf("expected omission, got %+v", m)
+					}
+					if managed && (!slices.Equal(m.IndexGitlinks, links) || !slices.Equal(m.InitializedSubmodules, modules) || !slices.Contains(m.Notices, "Submodule sub commits, including unpushed commits, were omitted.")) {
+						t.Errorf("missing primary submodule metadata or notice: %+v", m)
+					}
+					if tree == "linked" {
+						if len(m.Worktrees) != 1 {
+							t.Fatalf("worktrees: %+v", m.Worktrees)
+						}
+						lane := m.Worktrees[0]
+						if managed && (!slices.Equal(lane.IndexGitlinks, links) || !slices.Equal(lane.InitializedSubmodules, modules)) {
+							t.Errorf("missing linked submodule metadata: %+v", lane)
+						}
+						if !lane.WorkingStateSkipped || lane.WorkingState != nil || !lane.HasUncommittedState {
+							t.Errorf("expected linked omission, got %+v", lane)
+						}
+					}
+				})
+			}
+		}
+	}
+}
+
+// A first git add can create an index while an unborn HEAD is being read.
+func TestArchiveRejectsIndexCreatedDuringHeadRead(t *testing.T) {
+	t.Parallel()
+	checkout := t.TempDir()
+	snapGit(checkout, "init", "-b", "main")
+	snapMustDo(os.WriteFile(filepath.Join(checkout, "file"), []byte("staged"), 0o644))
+	writer := &checkoutRaceWriter{target: checkout, replaceIndex: true}
+	_, err := CollectGitSnapshot(writer, checkout, &GitCollectionSpec{
+		ID: "repo", RelativeDestination: "repo", History: GitHistoryModeNoBundle{},
+	})
+	if !writer.changed.Load() || !errors.Is(err, errCheckoutMoved) {
+		t.Fatalf("index created=%v, want retry error, got %v", writer.changed.Load(), err)
+	}
+}
+
+func TestPreparedSubmodulePositions(t *testing.T) {
+	t.Parallel()
+	for _, tree := range []string{".", "linked"} {
+		for _, change := range []string{"add", "index", "advance and stage", "child HEAD", "stable divergence"} {
+			t.Run(tree+"/"+change, func(t *testing.T) {
+				t.Parallel()
+				r := newSnapRepoIn(core.ShortTempDir(t), "sha1")
+				module := newSnapRepoIn(core.ShortTempDir(t), "sha1")
+				base := snapGit(module.checkout, "rev-parse", "HEAD")
+				if change != "add" {
+					addSubmodule(r, module)
+				}
+				target := filepath.Join(r.checkout, tree)
+				if tree == "linked" {
+					snapGit(r.checkout, "worktree", "add", "--detach", target)
+					if change != "add" {
+						snapGit(target, "submodule", "update", "--init")
+					}
+				}
+				sub := filepath.Join(target, "sub")
+				module.commit("next\n")
+				snapGit(module.checkout, "push", "origin", "main")
+				next := snapGit(module.checkout, "rev-parse", "HEAD")
+				stage := func() {
+					snapGit(target, "update-index", "--cacheinfo", "160000,"+next+",sub")
+				}
+				if change == "stable divergence" {
+					stage()
+				}
+				pack := filepath.Join(r.temp, "snapshot.pack")
+				repository := RawSnapshotInput("workspace", r.checkout, nil, nil, pack)
+				inventory := snapMust(repositoryInventory(fileGit{}, repository, false))
+				switch change {
+				case "add":
+					snapGit(target, "submodule", "add", module.origin, "sub")
+				case "index":
+					stage()
+				case "advance and stage", "child HEAD":
+					snapGit(sub, "fetch", "origin")
+					snapGit(sub, "checkout", "--detach", next)
+					if change == "advance and stage" {
+						snapGit(target, "add", "sub")
+					}
+				}
+				var packs []string
+				snapshot, err := capturePreparedWorkspace(fileGit{}, repository, anyConsent(), nil, repositoryKey(repository.ID), &packs, inventory)
+				if change != "stable divergence" {
+					if !errors.Is(err, errCheckoutMoved) {
+						t.Errorf("want checkout moved, got %v", err)
+					}
+					if _, statErr := os.Stat(pack); !errors.Is(statErr, os.ErrNotExist) || len(packs) != 0 {
+						t.Errorf("unexpected pack: stat=%v, pending=%v", statErr, packs)
+					}
+					return
+				}
+				if err != nil {
+					t.Fatal(err)
+				}
+				dirty := snapshot.Metadata.HasUncommittedState
+				if tree == "linked" {
+					dirty = snapshot.Metadata.Worktrees[0].HasUncommittedState
+				}
+				if !dirty {
+					t.Error("staged gitlink change recorded as clean")
+				}
+				restored := filepath.Join(r.restore(snapshot), tree)
+				if got := snapGit(restored, "rev-parse", ":sub"); got != next {
+					t.Errorf("restored gitlink %s, want %s", got, next)
+				}
+				if got := snapGit(filepath.Join(restored, "sub"), "rev-parse", "HEAD"); got != base {
+					t.Errorf("restored child HEAD %s, want %s", got, base)
+				}
+			})
+		}
 	}
 }

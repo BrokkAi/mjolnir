@@ -92,9 +92,13 @@ func TestNewPreflightRejectsABareProjectWithoutAGitHead(t *testing.T) {
 type failedProjectProbe struct {
 	core.CommandExecutorDefaults
 	output core.CommandOutput
+	calls  *atomic.Int32
 }
 
 func (p failedProjectProbe) Execute(*core.CommandSpec) (core.CommandOutput, error) {
+	if p.calls != nil {
+		p.calls.Add(1)
+	}
 	return p.output, nil
 }
 func (p failedProjectProbe) ExecuteWithoutDeadline(c *core.CommandSpec) (core.CommandOutput, error) {
@@ -357,4 +361,63 @@ func prettyJSON(t *testing.T, value any) string {
 		t.Fatalf("could not serialise %T: %v", value, err)
 	}
 	return string(encoded)
+}
+
+func TestNewPreflightRejectsInvalidChoicesBeforeGitDiscovery(t *testing.T) {
+	directory := t.TempDir()
+	for _, tc := range []struct {
+		name, profile, target, want string
+	}{
+		{"disabled target", "codex", "off", `runtime "off" is turned off; turn it on in Settings › Runtimes or choose another`},
+		{"unknown target", "codex", "missing", "unknown target"},
+		{"unknown profile", "missing", "podman", "unknown profile"},
+		{"auto without enabled profiles", "", "podman", "no enabled profile is configured"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			config := core.DefaultConfig()
+			profile := core.NewHarnessProfile(core.HarnessKindCodex, t.TempDir())
+			profile.Enabled = tc.profile != ""
+			config.Profiles["codex"] = profile
+			config.Targets["podman"] = core.TargetTemplateLocalPodman{}
+			config.Targets["off"] = core.TargetTemplateLocalPodman{}
+			config.DisabledTargets = map[string]struct{}{"off": {}}
+			var calls atomic.Int32
+			probe := failedProjectProbe{output: core.CommandOutput{Status: 128}, calls: &calls}
+			_, err := preflightNewRequest(config, client.NewSessionPreflightRequest{ProfileID: tc.profile, TargetID: tc.target, ProjectDirectory: &directory}, probe)
+			if words, ok := server.CallerFailureWords(err); !ok || words.English() != tc.want {
+				t.Errorf("got %v, want caller refusal %q", err, tc.want)
+			}
+			if n := calls.Load(); n != 0 {
+				t.Errorf("ran %d discovery commands before refusing launch", n)
+			}
+		})
+	}
+}
+
+func TestNewPreflightAcceptsNamedDisabledProfile(t *testing.T) {
+	if !inIsolatedParkedTest(t) {
+		return
+	}
+	t.Setenv("GIT_ALLOW_PROTOCOL", "file")
+	project, workspaceID, _ := restoreFixture(t, func(config *core.Config, _ string) {
+		profile := config.Profiles["codex"]
+		profile.Enabled = false
+		config.Profiles["codex"] = profile
+		config.Targets["bare"] = core.TargetTemplateLocalBare{}
+	})
+	cacheRestoreOrigin(project)
+	config, err := core.ConfigLoad()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, target := range []string{"bare", "podman"} {
+		t.Run(target, func(t *testing.T) {
+			_, err := preflightNewRequest(config, client.NewSessionPreflightRequest{
+				WorkspaceID: workspaceID, ProfileID: "codex", TargetID: target, ProjectDirectory: &project,
+			}, preflightRemoteExecutor{})
+			if err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
 }

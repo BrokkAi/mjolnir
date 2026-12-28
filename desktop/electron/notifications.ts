@@ -111,7 +111,7 @@ export class NotificationManager {
     const decision = offer.decision;
     if (decision?.recommendedOptionId) actions.push({ label: labels.acceptRecommendation, intent: { kind: 'accept', ...item, optionId: decision.recommendedOptionId } });
     if (decision?.canDismiss) actions.push({ label: labels.dismiss, intent: { kind: 'dismiss-decision', ...item } });
-    if (!decision) actions.push({ label: labels.muteSession, intent: { kind: 'mute', ...item } });
+    if (offer.category === 'answer' || offer.category === 'completed') actions.push({ label: labels.muteSession, intent: { kind: 'mute', ...item } });
     const hasReply = Boolean(decision && (this.platform === 'darwin' || this.platform === 'win32'));
     // macOS ignores all but the first action when inline reply is present.
     const visibleActions = this.platform === 'darwin' && hasReply ? actions.slice(0, 1) : actions;

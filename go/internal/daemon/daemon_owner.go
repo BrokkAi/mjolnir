@@ -500,13 +500,6 @@ func (r *runtimeStateOwner) committed() *store.CommittedState {
 	return nil
 }
 
-func (r *runtimeStateOwner) committedSnapshot() *store.CommittedState {
-	if current, ok := r.store.(storeStateCurrent); ok {
-		return current.value
-	}
-	return nil
-}
-
 func (r *runtimeStateOwner) controller() *controller.Controller {
 	return &r.controllerField
 }

@@ -168,13 +168,13 @@ func (c *Controller) PrepareMoveSessionControlled(ctx context.Context, catalog *
 		previous.HoldsSourceEnvironment() &&
 		!previous.RetryRetained() &&
 		!source.LifecycleGenerationPinned {
-		return none, fmt.Errorf("this Move cannot be retried. %s", missingMoveCheckpointRecovery(&c.State, source.ID).English())
+		return none, core.RefusalPreconditionMsg(reportMissingMoveCheckpoint(previous)).Final()
 	}
 	retry := MoveRetries(previous, source)
 	if !((source.State == core.SessionStateRunning || source.State == core.SessionStateDisconnected) ||
 		source.State == core.SessionStateParked ||
 		retry) {
-		return none, core.RefusalPreconditionf("Only active sessions can move. Run `mj resume` (or POST /api/v1/sessions/%s/resume) for a stopped or lost session.", source.ID)
+		return none, core.RefusalPreconditionf("Only active sessions can move. Run `%s` (or POST /api/v1/sessions/%s/resume) for a stopped or lost session.", core.MjCommand("resume"), source.ID)
 	}
 	if selection.ProfileID == nil {
 		profile := source.LastProfile

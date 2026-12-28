@@ -43,10 +43,6 @@ func (e delegationExports) ParkSubagent(ctx context.Context, sessionID string, c
 	return e.RuntimeState.ParkSubagent2(ctx, sessionID, completedOrdinal)
 }
 
-func (e delegationExports) CloseWorkspace(ctx context.Context, id string, admission *core.UpgradeWork) error {
-	return e.RuntimeState.CloseWorkspace2(ctx, id, admission)
-}
-
 func (e delegationExports) RemoveProject(ctx context.Context, id string) error {
 	return e.RuntimeState.RemoveProject2(ctx, id)
 }

@@ -506,13 +506,14 @@ func recoverFixture(t *testing.T, targets map[string]core.TargetTemplate) (recov
 	// The stand-in relay is this test binary, which must not build mj again.
 	// While the file `hold` exists, the worker answers one connection and keeps
 	// the next one waiting.
+	hold := core.PosixQuote(filepath.Join(storage.path(), "hold"))
 	reach := fmt.Sprintf(`  *ownership.json*) if [ -e %[1]s ]; then printf 'present\n'; cat %[1]s; else printf 'absent\n'; fi ;;
   *proxy*)
-    if [ -e %[2]s.used ]; then while [ -e %[2]s ]; do sleep 0.05; done; fi
+    if [ -e %[2]s.used ]; then %[6]s; fi
     if [ -e %[2]s ]; then : > %[2]s.used; fi
     set -a; . %[5]s; %[3]s=1 %[4]s ;;
 esac
-`, core.PosixQuote(marker), core.PosixQuote(filepath.Join(storage.path(), "hold")), rerunVariable, controller.LatchRelayProxyCommand(relay), core.PosixQuote(environment))
+`, core.PosixQuote(marker), hold, rerunVariable, controller.LatchRelayProxyCommand(relay), core.PosixQuote(environment), core.TestShellWait(t, "[ -e "+hold+" ]"))
 	core.InstallFakeCommand(tools, "ssh", `case " $* " in *" -O "*) exit 0 ;; esac
 case "$*" in
   *"'find'"*) printf '.local/share/hel/workers/`+sessionID+`/ownership.json\n' ;;

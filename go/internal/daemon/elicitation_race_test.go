@@ -40,7 +40,7 @@ func TestLosingASimultaneousElicitationAnswerIsNotAFailure(t *testing.T) {
 	upgrades := WorkerUpgradeCoordinatorSpawn(manager.Control, manager.Control.SessionGate)
 	loaded, err := controller.ControllerLoad()
 	requireNoError(t, err)
-	state := runtimeStateNewWithControllerLoader(manager.Control, loaded, manager.Control.SessionGate, upgrades.Observer(), nil, controller.ControllerLoad)
+	state := runtimeStateNewWithControllerLoader(manager.Control, loaded, manager.Control.SessionGate, upgrades.Observer(), controller.ControllerLoad)
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	requireNoError(t, err)
 	publishFakeDaemon(t, listener.Addr(), testHTTPAPIToken)

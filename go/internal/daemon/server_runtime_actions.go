@@ -157,6 +157,8 @@ func applyPhoneAction(ctx context.Context, controllerArg *controller.Controller,
 			panic("New action has a daemon create control")
 		}
 		request := client.CreateSessionRequest{
+			DirectoryLaunch:       action.DirectoryLaunch,
+			DiscoveredSource:      action.DiscoveredSource,
 			RememberLaunchChoices: action.RememberLaunchChoices,
 			RememberContainerSize: action.RememberContainerSize,
 			CreateManagedWorktree: action.CreateManagedWorktree,

@@ -1031,10 +1031,7 @@ type captureGit struct {
 }
 
 func (g captureGit) runsHere() (context.Context, bool) {
-	if local, ok := g.inner.(localGitRunner); ok {
-		return local.runsHere()
-	}
-	return nil, false
+	return localGitContext(g.inner)
 }
 
 func newCaptureGit(inner GitCommandRunner) captureGit {
@@ -1622,52 +1619,89 @@ func nonCommitStashTip(runner GitCommandRunner, checkout, tip string) error {
 }
 
 func readHead(runner GitCommandRunner, checkout string) (SnapshotHead, error) {
-	symbolic, err := runGit(runner, checkout, []string{"symbolic-ref", "-q", "HEAD"}, nil)
-	if err != nil {
-		return SnapshotHead{}, err
+	head, err := readHeadBytes(runner, checkout)
+	if err == nil {
+		err = validateHeadName(head.Name)
 	}
-	if symbolic.Status > 1 {
-		return SnapshotHead{}, gitFailure("read symbolic HEAD", &symbolic)
-	}
-	// A snapshot records HEAD's branch as JSON text.
-	name := strings.TrimSuffix(string(symbolic.Stdout), "\n")
-	if symbolic.Status == 0 && !utf8.ValidString(name) {
-		return SnapshotHead{}, fmt.Errorf("HEAD names branch %s, which is not UTF-8; rename it", core.RustOsStrDebug(name))
-	}
-	commit, err := headOID(runner, checkout)
-	if err != nil {
-		return SnapshotHead{}, err
-	}
-	if symbolic.Status == 1 {
-		return SnapshotHead{Kind: core.SnapshotHeadDetached, Commit: commit}, nil
-	}
-	return SnapshotHead{Kind: core.SnapshotHeadBranch, Name: name, Commit: commit}, nil
+	return head, err
 }
 
-// headOID is the commit HEAD names, or "" when HEAD is unborn: it names a
-// branch that has no commit, as after `git init` or `git switch --orphan`.
-func headOID(runner GitCommandRunner, checkout string) (string, error) {
-	output, err := runGit(runner, checkout, []string{"rev-parse", "--verify", "--quiet", "HEAD"}, nil)
+// Validate the name as stored in JSON. Archives store just the branch,
+// while a workspace snapshot records the full ref.
+func validateHeadName(name string) error {
+	if !utf8.ValidString(name) {
+		return fmt.Errorf("HEAD names branch %s, which is not UTF-8; rename it", core.RustOsStrDebug(name))
+	}
+	return nil
+}
+
+func symbolicHead(runner GitCommandRunner, checkout string) (string, error) {
+	symbolic, err := runGit(runner, checkout, []string{"symbolic-ref", "-q", "HEAD"}, nil)
 	if err != nil {
 		return "", err
 	}
-	switch output.Status {
+	switch symbolic.Status {
 	case 0:
-		return trimOutput(output.Stdout, "decode the HEAD commit id")
+		return core.GitOutputLine(string(symbolic.Stdout)), nil
 	case 1:
-		// Git answers the same for a branch whose ref is damaged, but refuses
-		// to name that branch. The name stays bytes: it need not be UTF-8,
-		// and a caller that records it refuses it by name (#3418).
-		output, err := gitBytesOwned(runner, checkout, []string{"symbolic-ref", "HEAD"}, "read symbolic HEAD")
-		if err != nil {
-			return "", err
-		}
-		if name := core.GitOutputLine(string(output)); !strings.HasPrefix(name, "refs/heads/") {
-			return "", fmt.Errorf("HEAD names %s, which does not exist and is not a branch", core.RustOsStrDebug(name))
-		}
-		return "", nil
+		return "", nil // detached
+	default:
+		return "", gitFailure("read symbolic HEAD", &symbolic)
 	}
-	return "", gitFailure("read HEAD", &output)
+}
+
+func readHeadBytes(runner GitCommandRunner, checkout string) (SnapshotHead, error) {
+	name, err := symbolicHead(runner, checkout)
+	if err != nil {
+		return SnapshotHead{}, err
+	}
+	if name == "" {
+		// A switch may attach HEAD before rev-parse reads it. Recheck
+		// before calling the commit detached. An attach followed by
+		// another detach between the two observations is undetectable.
+		resolved, err := runGit(runner, checkout, []string{"rev-parse", "--verify", "--quiet", "HEAD"}, nil)
+		if err != nil {
+			return SnapshotHead{}, err
+		}
+		name, err = symbolicHead(runner, checkout)
+		if err != nil {
+			return SnapshotHead{}, err
+		}
+		if name == "" {
+			if resolved.Status != 0 {
+				return SnapshotHead{}, gitFailure("resolve detached HEAD", &resolved)
+			}
+			return SnapshotHead{Kind: core.SnapshotHeadDetached, Commit: core.GitOutputLine(string(resolved.Stdout))}, nil
+		}
+	}
+
+	// Resolve the observed name through Git's ref backend. Revision
+	// lookup guesses other namespaces, and listing refs compares spelling
+	// even when a loose ref lives on a case-insensitive filesystem.
+	head := SnapshotHead{Kind: core.SnapshotHeadBranch, Name: name}
+	exists, err := runGit(runner, checkout, []string{"show-ref", "--verify", "--quiet", name}, nil)
+	if err != nil {
+		return SnapshotHead{}, err
+	}
+	switch exists.Status {
+	case 0:
+		head.Commit, err = gitText(runner, checkout, []string{"show-ref", "--verify", "--hash", name})
+		return head, err
+	case 1:
+		if !strings.HasPrefix(name, "refs/heads/") {
+			return SnapshotHead{}, fmt.Errorf("HEAD names %s, which does not exist and is not a branch", core.RustOsStrDebug(name))
+		}
+		return head, nil
+	default:
+		return SnapshotHead{}, gitFailure("resolve symbolic HEAD", &exists)
+	}
+}
+
+// headOID is the commit HEAD names, or "" when HEAD is unborn. Only a
+// caller recording the branch name needs to validate it as UTF-8.
+func headOID(runner GitCommandRunner, checkout string) (string, error) {
+	head, err := readHeadBytes(runner, checkout)
+	return head.Commit, err
 }
 
 // HeadCommit is the commit HEAD names, or emptyCommit when HEAD is unborn, for
@@ -1807,55 +1841,35 @@ func abortOperationArguments(kind GitOperationKind) [2]string {
 	panic(fmt.Sprintf("unclassified Git operation kind %v", kind))
 }
 
-func submoduleUncommittedState(runner GitCommandRunner, checkout string, inventory *WorkspaceInventory) (bool, error) {
-	if len(inventory.DirtySubmodules) > 0 {
-		return true, nil
+func submoduleUncommittedState(runner GitCommandRunner, checkout string, tree *SnapshotWorktree) (bool, error) {
+	// Inventory visits initialized parents before their children. Keep their
+	// gitlinks by full path so a nested module never reopens its parent's index.
+	pins := make(map[string]string)
+	for _, link := range tree.IndexGitlinks {
+		pins[gitComponentKey(link.Path)] = link.Commit
 	}
-	for _, module := range inventory.InitializedSubmodules {
-		directory := gitJoin(checkout, module.Value.Path)
-		var pin *string
-		if index := slices.IndexFunc(inventory.IndexGitlinks, func(link Scoped[SnapshotGitlink]) bool {
-			return checkpointPathEqual(link.Value.Path, module.Value.Path)
-		}); index >= 0 {
-			pin = &inventory.IndexGitlinks[index].Value.Commit
-		} else {
-			parent, ok := checkpointParent(directory)
-			if !ok {
-				return false, errors.New("module has no parent")
-			}
-			leaf, ok := checkpointFileName(directory)
-			if !ok {
-				return false, errors.New("module has no name")
-			}
-			links, err := snapshotIndexGitlinks(runner, parent)
-			if err != nil {
-				return false, err
-			}
-			for _, link := range links {
-				if checkpointPathEqual(link.Path, leaf) {
-					pin = &link.Commit
-					break
-				}
-			}
-		}
-		if pin == nil || *pin != module.Value.Commit {
+	for _, module := range tree.InitializedSubmodules {
+		if pins[gitComponentKey(module.Path)] != module.Commit {
 			return true, nil
 		}
-		staged, err := stagedGitlinkChanges(runner, directory)
+		directory := gitJoin(checkout, module.Path)
+		staged, err := stagedGitlinkChanges(runner, directory, module.Commit)
+		if err != nil || staged {
+			return staged, err
+		}
+		links, err := snapshotIndexGitlinks(runner, directory)
 		if err != nil {
 			return false, err
 		}
-		if staged {
-			return true, nil
+		for _, link := range links {
+			pins[gitComponentKey(gitJoin(module.Path, link.Path))] = link.Commit
 		}
 	}
 	return false, nil
 }
 
-func stagedGitlinkChanges(runner GitCommandRunner, checkout string) (bool, error) {
-	raw, err := gitBytes(runner, checkout, []string{
-		"diff", "--cached", "--ignore-submodules=none", "--raw", "--no-renames", "--no-ext-diff", "-z",
-	}, nil, "inspect staged gitlinks")
+func stagedGitlinkChanges(runner GitCommandRunner, checkout, head string) (bool, error) {
+	raw, err := stagedGitlinkDiff(runner, checkout, &head)
 	if err != nil {
 		return false, err
 	}
@@ -1961,6 +1975,75 @@ func privateIndex(runner GitCommandRunner, checkout string) (snapshotTempFile, e
 	if err != nil {
 		return snapshotTempFile{}, err
 	}
+	return copyIndex(index)
+}
+
+var errCheckoutMoved = errors.New("HEAD or index changed during capture; retry the checkpoint")
+
+// A checkout without an index needs an absent private index too.
+func openIndex(path string) (*os.File, error) {
+	input, err := core.OpenForReading(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, nil
+	}
+	return input, err
+}
+
+// Observe HEAD while holding the index open. Git replaces its index by
+// rename, so check that we still have the version that spanned the read.
+// This cannot make Git's separate index and HEAD updates atomic.
+func freezeCheckout(runner GitCommandRunner, checkout string) (*frozenCheckout, error) {
+	path, err := gitPath(runner, checkout, "index")
+	if err != nil {
+		return nil, err
+	}
+	input, err := openIndex(path)
+	if err != nil {
+		return nil, err
+	}
+	if input != nil {
+		defer input.Close() //nolint:errcheck // read-only handle
+	}
+	// Validate the name where it is recorded: archives store short names.
+	head, err := readHeadBytes(runner, checkout)
+	if err != nil {
+		return nil, fmt.Errorf("repository has no valid Git HEAD: %w", err)
+	}
+	current, err := os.Stat(path)
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return nil, err
+	}
+	if (input == nil) != (current == nil) {
+		return nil, errCheckoutMoved
+	}
+	if input != nil {
+		opened, err := input.Stat()
+		if err != nil {
+			return nil, err
+		}
+		if !os.SameFile(opened, current) {
+			return nil, errCheckoutMoved
+		}
+	}
+	index, err := copyOpenIndex(path, input)
+	if err != nil {
+		return nil, err
+	}
+	return &frozenCheckout{inner: runner, directory: checkout, head: head, index: index}, nil
+}
+
+func copyIndex(index string) (snapshotTempFile, error) {
+	input, err := openIndex(index)
+	if err != nil {
+		return snapshotTempFile{}, err
+	}
+	if input != nil {
+		defer input.Close() //nolint:errcheck // read-only handle
+	}
+	return copyOpenIndex(index, input)
+}
+
+func copyOpenIndex(index string, input *os.File) (snapshotTempFile, error) {
 	parent, ok := checkpointParent(index)
 	if !ok {
 		return snapshotTempFile{}, errors.New("index has no parent")
@@ -1971,69 +2054,52 @@ func privateIndex(runner GitCommandRunner, checkout string) (snapshotTempFile, e
 	}
 	temporary := snapshotTempFile{path: file.Name()}
 	file.Close() //nolint:errcheck // nothing is written through this handle
-	exists, err := checkpointTryExists(index)
+	if input == nil {
+		temporary.remove()
+		return temporary, nil
+	}
+	info, err := snapshotCopyOpenFile(input, temporary.path)
 	if err != nil {
 		temporary.remove()
 		return snapshotTempFile{}, err
 	}
-	if exists {
-		if err := snapshotCopyFile(index, temporary.path); err != nil {
-			temporary.remove()
-			return snapshotTempFile{}, err
-		}
-		// Git trusts an entry whose file stat matches only when the entry is
-		// older than the index file; an entry as new as the index is
-		// "racily clean" and gets its content compared. A fresh copy is newer
-		// than every entry, so without the original's time an edit made in
-		// the same timestamp tick as the entry, to a file of the same size,
-		// looks unchanged and its content is left out of the snapshot.
-		if err := snapshotCopyModified(index, temporary.path); err != nil {
-			temporary.remove()
-			return snapshotTempFile{}, err
-		}
-	} else {
+	// Git compares content for entries as new as the index. Use the
+	// open file's timestamp because Git can replace the live path during
+	// the copy. A newer timestamp can hide a same-size edit.
+	if err := os.Chtimes(temporary.path, time.Time{}, info.ModTime()); err != nil {
 		temporary.remove()
+		return snapshotTempFile{}, err
 	}
 	return temporary, nil
 }
 
-// snapshotCopyModified sets destination's modification time to source's,
-// leaving its access time alone, as Rust's File::set_modified does.
-func snapshotCopyModified(source, destination string) error {
-	file, err := os.OpenFile(destination, os.O_WRONLY, 0)
-	if err != nil {
-		return err
-	}
-	file.Close() //nolint:errcheck // nothing is written through this handle
-	info, err := os.Stat(source)
-	if err != nil {
-		return err
-	}
-	return os.Chtimes(destination, time.Time{}, info.ModTime())
-}
-
-// workingState records the tracked changes of checkout as a stash commit, or
-// nil when it has none. It also returns the paths in conflict, whose files the
-// commit carries as ordinary edits. A conflicted file can hold exactly what the
-// checkout's own side does, so a checkout with conflicts can have no commit
-// and still not be clean.
-func workingState(runner GitCommandRunner, checkout string) (*string, []string, error) {
-	temporary, err := privateIndex(runner, checkout)
+// workingState records the tracked changes as a stash commit. Keep the
+// original stages available to Git while converting conflicts to edits.
+func (runner *frozenCheckout) workingState() (*string, []string, error) {
+	checkout := runner.directory
+	temporary, err := copyIndex(runner.index.path)
 	if err != nil {
 		return nil, nil, err
 	}
 	defer temporary.remove()
-	conflicts, err := mergeConflictsAsEdits(runner, checkout, temporary.path)
+	unmerged, err := unmergedEntries(runner, checkout)
 	if err != nil {
 		return nil, nil, err
 	}
-	head, err := HeadCommit(runner, checkout)
+	stages := gitmodulesStages(unmerged)
+	conflicts, err := mergeConflictsAsEdits(runner, checkout, temporary.path, unmerged)
 	if err != nil {
 		return nil, nil, err
+	}
+	head := runner.head.Commit
+	if head == "" {
+		if head, err = emptyCommit(runner, checkout); err != nil {
+			return nil, nil, err
+		}
 	}
 	// Restore writes the working tree and then the index over it, which leaves
 	// a file `git rm --cached` left on disk untracked again.
-	removed, err := removedFiles(runner, checkout, nil)
+	removed, err := removedFiles(runner, checkout, head, nil)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -2042,10 +2108,10 @@ func workingState(runner GitCommandRunner, checkout string) (*string, []string, 
 		return nil, nil, err
 	}
 	// A snapshot records the index's submodules on their own.
-	if !trees.filesChanged {
+	if !trees.filesChanged && len(stages) == 0 {
 		return nil, conflicts, nil
 	}
-	// The commits are the ones `git stash create` makes.
+	// The working state has the same two parents as a tracked Git stash.
 	commit := func(tree string, message string, parents ...string) (string, error) {
 		arguments := []string{"commit-tree", tree, "-m", message}
 		for _, parent := range parents {
@@ -2058,7 +2124,27 @@ func workingState(runner GitCommandRunner, checkout string) (*string, []string, 
 		}
 		return trimOutput(output, "decode the working state commit id")
 	}
-	staged, err := commit(trees.index, "index", head)
+	// A tree cannot hold more than one entry per path. Give the index
+	// commit a second parent whose tree holds the .gitmodules entries under
+	// their stage numbers. This keeps even blobs absent from the saved refs
+	// in the pack, without using a stash's untracked-files parent.
+	parents := []string{head}
+	if len(stages) > 0 {
+		var listing strings.Builder
+		for _, entry := range stages {
+			fmt.Fprintf(&listing, "%s %s %s\t%d\n", entry.Mode, conflictObjectType(entry.Mode), entry.Object, entry.Stage)
+		}
+		tree, err := gitBytes(runner, checkout, []string{"mktree"}, []byte(listing.String()), "save the .gitmodules conflict")
+		if err != nil {
+			return nil, nil, err
+		}
+		conflict, err := commit(strings.TrimSpace(string(tree)), ".gitmodules conflict")
+		if err != nil {
+			return nil, nil, err
+		}
+		parents = append(parents, conflict)
+	}
+	staged, err := commit(trees.index, "index", parents...)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -2069,8 +2155,68 @@ func workingState(runner GitCommandRunner, checkout string) (*string, []string, 
 	return &state, conflicts, nil
 }
 
-// conflictEntries chooses the one entry a snapshot records for each unmerged
-// path of checkout's index, or of the index env names, in index order.
+// A gitlink stage names a commit in another repository.
+func conflictObjectType(mode string) string {
+	if mode == "160000" {
+		return "commit"
+	}
+	return "blob"
+}
+
+// gitmodulesStages returns the one conflict that cannot safely be restored
+// as an ordinary edit. Git would parse the conflict markers as configuration.
+func gitmodulesStages(entries []core.SavedUnmergedEntry) []core.SavedUnmergedEntry {
+	var stages []core.SavedUnmergedEntry
+	for _, entry := range entries {
+		if entry.Path == ".gitmodules" {
+			stages = append(stages, entry)
+		}
+	}
+	return stages
+}
+
+// restoreGitmodulesConflict replaces stage zero and installs all saved
+// stages in one index update, leaving the working file untouched.
+func restoreGitmodulesConflict(runner GitCommandRunner, checkout string, stages []core.SavedUnmergedEntry) error {
+	if len(stages) == 0 {
+		return nil
+	}
+	var input strings.Builder
+	fmt.Fprintf(&input, "0 %s\t.gitmodules\x00", stages[0].Object)
+	for _, entry := range stages {
+		fmt.Fprintf(&input, "%s %s %d\t.gitmodules\x00", entry.Mode, entry.Object, entry.Stage)
+	}
+	_, err := gitBytes(runner, checkout, []string{"update-index", "-z", "--index-info"}, []byte(input.String()), "restore the .gitmodules conflict")
+	return err
+}
+
+// The index commit has only its HEAD parent in older snapshots and when
+// .gitmodules is not conflicted. Restore the stages last so Git can use
+// our side of .gitmodules to find URLs during submodule initialization.
+func restoreWorkingConflict(runner GitCommandRunner, checkout string, state string) error {
+	parents, err := gitText(runner, checkout, []string{"rev-list", "--parents", "-n", "1", state + "^2"})
+	if err != nil {
+		return err
+	}
+	if len(strings.Fields(parents)) < 3 {
+		return nil
+	}
+	listing, err := gitText(runner, checkout, []string{"ls-tree", state + "^2^2"})
+	if err != nil {
+		return err
+	}
+	var stages []core.SavedUnmergedEntry
+	for _, line := range gitLines(listing) {
+		fields := strings.Fields(line)
+		if len(fields) != 4 || fields[1] != conflictObjectType(fields[0]) || len(fields[3]) != 1 || fields[3][0] < '1' || fields[3][0] > '3' {
+			return fmt.Errorf("invalid .gitmodules conflict entry %q", line)
+		}
+		stages = append(stages, core.SavedUnmergedEntry{Mode: fields[0], Object: fields[2], Stage: fields[3][0] - '0', Path: ".gitmodules"})
+	}
+	return restoreGitmodulesConflict(runner, checkout, stages)
+}
+
+// conflictEntries chooses one ordinary entry per unmerged path, in index order.
 //
 // The entry is the checkout's own side, so the file on disk becomes an unstaged
 // edit of it. A path its own side does not hold keeps the entry of another
@@ -2078,11 +2224,7 @@ func workingState(runner GitCommandRunner, checkout string) (*string, []string, 
 // left out. When there is nothing, the entry's mode is 0, which removes the
 // path from an index. A directory is something only for a submodule: the files
 // in one that has replaced a file have paths of their own (#2477).
-func conflictEntries(runner GitCommandRunner, checkout string, env [][2]string) ([]core.SavedUnmergedEntry, error) {
-	unmerged, err := unmergedEntries(runner, checkout, env)
-	if err != nil {
-		return nil, err
-	}
+func conflictEntries(checkout string, unmerged []core.SavedUnmergedEntry) ([]core.SavedUnmergedEntry, error) {
 	var entries []core.SavedUnmergedEntry
 	for _, path := range uniquePaths(unmerged) {
 		var chosen core.SavedUnmergedEntry
@@ -2108,21 +2250,23 @@ func conflictEntries(runner GitCommandRunner, checkout string, env [][2]string) 
 
 // mergeConflictsAsEdits gives each unmerged path of index, a private index of
 // checkout, the ordinary entry conflictEntries chooses, because Git writes no
-// tree from an index with an unmerged one. It returns the paths.
+// tree from an unmerged index. It returns the paths restored as ordinary edits.
 //
 // Conflicts come from an operation in progress, or from a conflicted
 // `git stash pop`, `git cherry-pick -n` or `git merge --squash` that set no edits
 // aside, which leave no operation in progress.
-func mergeConflictsAsEdits(runner GitCommandRunner, checkout string, index string) ([]string, error) {
+func mergeConflictsAsEdits(runner GitCommandRunner, checkout, index string, unmerged []core.SavedUnmergedEntry) ([]string, error) {
 	env := [][2]string{{"GIT_INDEX_FILE", index}}
-	chosen, err := conflictEntries(runner, checkout, env)
+	chosen, err := conflictEntries(checkout, unmerged)
 	if err != nil || len(chosen) == 0 {
 		return nil, err
 	}
 	var paths []string
 	var entries []byte
 	for _, entry := range chosen {
-		paths = append(paths, entry.Path)
+		if entry.Path != ".gitmodules" {
+			paths = append(paths, entry.Path)
+		}
 		entries = append(entries, entry.Mode+" "+entry.Object+"\t"+entry.Path+"\x00"...)
 	}
 	// An entry with no stage replaces every unmerged entry of its path.
@@ -2236,7 +2380,7 @@ func (s *savedOperations) notices(skipped bool) []string {
 	if len(s.operations) > 0 {
 		notice := fmt.Sprintf("The Git operation in progress (%s) was not saved.", core.GitOperationNames(s.operations))
 		if !skipped {
-			notice += " Uncommitted changes to tracked files were saved as ordinary edits."
+			notice += " Uncommitted changes to tracked files were saved."
 		}
 		notices = append(notices, notice)
 	}
@@ -2778,24 +2922,43 @@ func PinWorkspaceCut(runner GitCommandRunner, checkout string, ownership Checkou
 	return pinWorkspaceCutScoped(runner, checkout, scope)
 }
 
+// The cut records a resolved symbolic HEAD as detached if its ref wasn't
+// enumerated. Compare in that representation without substituting the
+// enumerated OID for the one observed with the index.
+func (cut PinnedWorkspaceCut) observedHead(head SnapshotHead) SnapshotHead {
+	if _, listed := cut.Refs[head.Name]; !listed && head.Commit != "" {
+		return SnapshotHead{Kind: core.SnapshotHeadDetached, Commit: head.Commit}
+	}
+	return head
+}
+
+func (cut PinnedWorkspaceCut) freezeCheckout(runner GitCommandRunner, directory string, expected SnapshotHead) (*frozenCheckout, error) {
+	frozen, err := freezeCheckout(runner, directory)
+	if err != nil {
+		return nil, err
+	}
+	if cut.observedHead(frozen.head) != expected {
+		frozen.index.remove()
+		return nil, errCheckoutMoved
+	}
+	return frozen, nil
+}
+
 func pinWorkspaceCutScoped(runner GitCommandRunner, checkout string, scope worktreeScope) (PinnedWorkspaceCut, error) {
 	refs, err := readAllRefs(runner, checkout)
 	if err != nil {
 		return PinnedWorkspaceCut{}, err
 	}
+	cut := PinnedWorkspaceCut{Refs: refs}
 	read := func(path string) (SnapshotHead, error) {
 		head, err := readHead(runner, path)
 		if err != nil {
 			return SnapshotHead{}, err
 		}
-		if head.Kind != core.SnapshotHeadDetached {
-			if value, ok := refs[head.Name]; ok {
-				head.Commit = value
-			} else if head.Commit != "" {
-				head = SnapshotHead{Kind: core.SnapshotHeadDetached, Commit: head.Commit}
-			}
+		if value, ok := refs[head.Name]; ok {
+			head.Commit = value
 		}
-		return head, nil
+		return cut.observedHead(head), nil
 	}
 	head, err := read(checkout)
 	if err != nil {
@@ -2818,7 +2981,8 @@ func pinWorkspaceCutScoped(runner GitCommandRunner, checkout string, scope workt
 			RelativePath:    tree.relative,
 		})
 	}
-	return PinnedWorkspaceCut{Refs: refs, Head: head, Worktrees: worktrees}, nil
+	cut.Head, cut.Worktrees = head, worktrees
+	return cut, nil
 }
 
 // inventoryTrees is the inventory followed by its nested worktrees'.
@@ -3890,22 +4054,23 @@ func estimateDeltaWithSource(inner GitCommandRunner, checkout string, ownership 
 		return DeltaEstimate{CommittedBytes: committedBytes, RemoteRefsStale: stale}, nil
 	}
 	var working []string
-	state, _, err := workingState(runner, checkout)
-	if err != nil {
-		return DeltaEstimate{}, err
-	}
-	if state != nil {
-		working = append(working, *state)
-	}
-	if err := cut.eachWorktree(func(_ int, tree PinnedWorktree) error {
-		state, _, err := workingState(runner, tree.sourceDirectory)
+	estimate := func(directory string, head SnapshotHead) error {
+		frozen, err := cut.freezeCheckout(runner, directory, head)
 		if err != nil {
 			return err
 		}
-		if state != nil {
+		defer frozen.index.remove()
+		state, _, err := frozen.workingState()
+		if err == nil && state != nil {
 			working = append(working, *state)
 		}
-		return nil
+		return err
+	}
+	if err := estimate(checkout, cut.Head); err != nil {
+		return DeltaEstimate{}, err
+	}
+	if err := cut.eachWorktree(func(_ int, tree PinnedWorktree) error {
+		return estimate(tree.sourceDirectory, tree.Head)
 	}); err != nil {
 		return DeltaEstimate{}, err
 	}
@@ -4235,7 +4400,7 @@ func CaptureWorkspaceSnapshot(runner GitCommandRunner, checkout string, ownershi
 // CaptureLiveWorkspaceSnapshot captures a live checkout without changing its
 // refs, index, or working files. Untracked files are never included. The
 // tracked files of a checkout with a Git operation in progress are saved as
-// they are, with its conflicts as ordinary edits, but not the operation.
+// they are, without the operation. Only .gitmodules retains conflict stages.
 //
 // A session's launch record, when sessionID names one and it exists, keeps
 // the refs the checkout started with out of the snapshot, as for any raw
@@ -4360,88 +4525,53 @@ func CaptureLiveWorkspaceSnapshotWithCutoff(inner GitCommandRunner, checkout str
 			notices = append(notices, fmt.Sprintf("Commits reachable only from external linked worktree %s were omitted.", path))
 		}
 	}
-	gitlinks, err := snapshotIndexGitlinks(runner, checkout)
+	unstable := false
+	var operations savedOperations
+	capture := func(directory, relative string, head SnapshotHead) (SnapshotWorktree, []string, error) {
+		key := CheckoutKey{CheckoutPath: relative}
+		op, err := operations.detectAndAdd(runner, directory, key)
+		if err != nil {
+			return SnapshotWorktree{}, nil, err
+		}
+		// Only managed restores without a history cutoff fetch submodules.
+		inspectModules := managed && !historyCutoff
+		tree, conflicts, err := cut.captureSnapshotTree(runner, directory, relative, head, op, inspectModules)
+		if errors.Is(err, errCheckoutMoved) {
+			unstable = true
+			// Working state is skipped, but restore still needs the live gitlinks.
+			tree = SnapshotWorktree{Head: head, RelativePath: relative}
+			err = captureTreeSubmodules(runner, directory, &tree, inspectModules)
+			return tree, nil, err
+		}
+		return tree, conflicts, err
+	}
+	primary, conflicts, err := capture(checkout, "", cut.Head)
 	if err != nil {
 		return WorkspaceSnapshot{}, err
 	}
-	for _, module := range gitlinks {
+	for _, module := range primary.IndexGitlinks {
 		notices = append(notices, fmt.Sprintf("Submodule %s commits, including unpushed commits, were omitted.", module.Path))
 	}
-	primaryGitlinkChanges, err := stagedGitlinkChanges(runner, checkout)
-	if err != nil {
-		return WorkspaceSnapshot{}, err
-	}
-	// Restore checks out only the submodules of a managed checkout, and it
-	// cannot fetch them for a snapshot with a history cutoff. The index's
-	// gitlinks are recorded for every checkout.
-	inspectSubmodules := managed && !historyCutoff
-	var modules snapshotSubmoduleInspection
-	if inspectSubmodules {
-		if modules, err = inspectSnapshotSubmodules(runner, checkout, CheckoutKey{}, nil, false); err != nil {
-			return WorkspaceSnapshot{}, err
-		}
-	}
-	var operations savedOperations
-	inProgress, err := operations.detectAndAdd(runner, checkout, CheckoutKey{})
-	if err != nil {
-		return WorkspaceSnapshot{}, err
-	}
-	working, conflicts, err := workingState(runner, checkout)
-	if err != nil {
-		return WorkspaceSnapshot{}, err
-	}
-	conflicted := len(conflicts) > 0
+	working := primary.WorkingState
 	worktrees := []SnapshotWorktree{}
 	if err := cut.eachWorktree(func(_ int, tree PinnedWorktree) error {
-		directory := tree.sourceDirectory
-		treeOperation, err := operations.detectAndAdd(runner, directory, CheckoutKey{CheckoutPath: tree.RelativePath})
-		if err != nil {
-			return err
-		}
-		state, treeConflicts, err := workingState(runner, directory)
+		saved, treeConflicts, err := capture(tree.sourceDirectory, tree.RelativePath, tree.Head)
 		if err != nil {
 			return err
 		}
 		for _, path := range treeConflicts {
 			conflicts = append(conflicts, gitJoin(tree.RelativePath, path))
 		}
-		treeGitlinks, err := snapshotIndexGitlinks(runner, directory)
-		if err != nil {
-			return err
-		}
-		gitlinkChanges, err := stagedGitlinkChanges(runner, directory)
-		if err != nil {
-			return err
-		}
-		var treeModules snapshotSubmoduleInspection
-		if inspectSubmodules {
-			if treeModules, err = inspectSnapshotSubmodules(runner, directory, CheckoutKey{CheckoutPath: tree.RelativePath}, nil, false); err != nil {
-				return err
-			}
-		}
-		worktrees = append(worktrees, SnapshotWorktree{
-			RelativePath:          tree.RelativePath,
-			Head:                  tree.Head,
-			HasUncommittedState:   state != nil || treeOperation != nil || gitlinkChanges || len(treeConflicts) > 0,
-			WorkingState:          state,
-			InitializedSubmodules: snapshotNonNil(treeModules.initialized),
-			IndexGitlinks:         treeGitlinks,
-		})
+		worktrees = append(worktrees, saved)
 		return nil
 	}); err != nil {
 		return WorkspaceSnapshot{}, err
 	}
-	moved, err := liveCutMoved(runner, checkout, cut)
+	skipped, err := liveCutMoved(runner, checkout, cut)
 	if err != nil {
 		return WorkspaceSnapshot{}, err
 	}
-	// A stash can have been created against a different HEAD even if HEAD
-	// moved back.
-	wrongParent, err := liveWorkingStateParentMoved(runner, checkout, cut, working, worktrees)
-	if err != nil {
-		return WorkspaceSnapshot{}, err
-	}
-	skipped := moved || wrongParent
+	skipped = skipped || unstable
 	if skipped {
 		working = nil
 		conflicts = nil
@@ -4496,12 +4626,12 @@ func CaptureLiveWorkspaceSnapshotWithCutoff(inner GitCommandRunner, checkout str
 			Refs:                  refs,
 			BranchTracking:        tracking,
 			Stash:                 stash,
-			HasUncommittedState:   working != nil || skipped || inProgress != nil || primaryGitlinkChanges || conflicted,
+			HasUncommittedState:   primary.HasUncommittedState || skipped,
 			WorkingState:          working,
 			WorkingStateSkipped:   skipped,
 			Worktrees:             worktrees,
-			InitializedSubmodules: snapshotNonNil(modules.initialized),
-			IndexGitlinks:         gitlinks,
+			InitializedSubmodules: primary.InitializedSubmodules,
+			IndexGitlinks:         primary.IndexGitlinks,
 			RemoteRefsStale:       exclusions.stale,
 			Prerequisites:         prerequisites,
 			HistoryCutoff:         historyCutoff,
@@ -4535,36 +4665,16 @@ func liveCutMoved(runner GitCommandRunner, checkout string, cut PinnedWorkspaceC
 	if err != nil {
 		return false, err
 	}
-	if head != cut.Head {
+	if cut.observedHead(head) != cut.Head {
 		return true, nil
 	}
 	moved := false
 	err = cut.eachWorktree(func(_ int, tree PinnedWorktree) error {
 		head, err := readHead(runner, tree.sourceDirectory)
-		moved = moved || head != tree.Head
+		moved = moved || cut.observedHead(head) != tree.Head
 		return err
 	})
 	return moved, err
-}
-
-// liveWorkingStateParentMoved reports whether a working-state stash has a
-// parent other than the pinned HEAD, in the checkout or a linked worktree.
-func liveWorkingStateParentMoved(runner GitCommandRunner, checkout string, cut PinnedWorkspaceCut, working *string, worktrees []SnapshotWorktree) (bool, error) {
-	head, err := headForWorkingState(runner, checkout, cut.Head, working)
-	if err != nil {
-		return false, err
-	}
-	if head != cut.Head {
-		return true, nil
-	}
-	wrong := false
-	err = cut.eachWorktree(func(index int, pinned PinnedWorktree) error {
-		tree := worktrees[index]
-		head, err := headForWorkingState(runner, pinned.sourceDirectory, tree.Head, tree.WorkingState)
-		wrong = wrong || head != tree.Head
-		return err
-	})
-	return wrong, err
 }
 
 func ownsGitDirectory(runner GitCommandRunner, checkout string, ownership CheckoutOwnership) (bool, error) {
@@ -4717,61 +4827,46 @@ func capturePreparedWorkspace(runner GitCommandRunner, repository RepositoryInpu
 		return WorkspaceSnapshot{}, err
 	}
 	var operations savedOperations
-	if err := operations.add(runner, checkout, inventory.Operation); err != nil {
-		return WorkspaceSnapshot{}, err
+	capture := func(directory, relative string, head SnapshotHead, own *WorkspaceInventory) (SnapshotWorktree, []string, error) {
+		if err := operations.add(runner, directory, own.Operation); err != nil {
+			return SnapshotWorktree{}, nil, err
+		}
+		tree, conflicts, err := cut.captureSnapshotTree(runner, directory, relative, head, own.Operation, true)
+		if err != nil {
+			return SnapshotWorktree{}, nil, err
+		}
+		// The staged gitlink and checked-out commit can differ intentionally.
+		// Each must still match its own position at preflight.
+		if !slices.Equal(tree.IndexGitlinks, scopedValues(own.IndexGitlinks)) ||
+			!slices.Equal(tree.InitializedSubmodules, scopedValues(own.InitializedSubmodules)) {
+			return SnapshotWorktree{}, nil, errCheckoutMoved
+		}
+		tree.HasUncommittedState = tree.HasUncommittedState || len(own.DirtySubmodules) > 0
+		if !tree.HasUncommittedState {
+			tree.HasUncommittedState, err = submoduleUncommittedState(runner, directory, &tree)
+		}
+		return tree, conflicts, err
 	}
-	working, conflicts, err := workingState(runner, checkout)
-	if err != nil {
-		return WorkspaceSnapshot{}, err
-	}
-	conflicted := len(conflicts) > 0
-	head, err := headForWorkingState(runner, checkout, cut.Head, working)
+	primary, conflicts, err := capture(checkout, "", cut.Head, &inventory)
 	if err != nil {
 		return WorkspaceSnapshot{}, err
 	}
 	worktrees := []SnapshotWorktree{}
 	if err := cut.eachWorktree(func(_ int, tree PinnedWorktree) error {
-		directory := tree.sourceDirectory
 		index := slices.IndexFunc(inventory.Worktrees, func(nested NestedInventory) bool {
 			return checkpointPathEqual(nested.Path, tree.RelativePath)
 		})
 		if index < 0 {
 			return errors.New("missing checkout inventory")
 		}
-		own := &inventory.Worktrees[index].Inventory
-		if err := operations.add(runner, directory, own.Operation); err != nil {
-			return err
-		}
-		state, treeConflicts, err := workingState(runner, directory)
+		saved, treeConflicts, err := capture(tree.sourceDirectory, tree.RelativePath, tree.Head, &inventory.Worktrees[index].Inventory)
 		if err != nil {
 			return err
 		}
 		for _, path := range treeConflicts {
 			conflicts = append(conflicts, gitJoin(tree.RelativePath, path))
 		}
-		treeHead, err := headForWorkingState(runner, directory, tree.Head, state)
-		if err != nil {
-			return err
-		}
-		uncommitted := state != nil || own.Operation != nil || len(treeConflicts) > 0
-		if !uncommitted {
-			if uncommitted, err = stagedGitlinkChanges(runner, directory); err != nil {
-				return err
-			}
-		}
-		if !uncommitted {
-			if uncommitted, err = submoduleUncommittedState(runner, directory, own); err != nil {
-				return err
-			}
-		}
-		worktrees = append(worktrees, SnapshotWorktree{
-			HasUncommittedState:   uncommitted,
-			RelativePath:          tree.RelativePath,
-			Head:                  treeHead,
-			WorkingState:          state,
-			InitializedSubmodules: scopedValues(own.InitializedSubmodules),
-			IndexGitlinks:         scopedValues(own.IndexGitlinks),
-		})
+		worktrees = append(worktrees, saved)
 		return nil
 	}); err != nil {
 		return WorkspaceSnapshot{}, err
@@ -4781,7 +4876,7 @@ func capturePreparedWorkspace(runner GitCommandRunner, repository RepositoryInpu
 	}
 	stash = operations.addTo(stash)
 	notices = append(notices, operations.notices(false)...)
-	tips := snapshotTips(head, refs, stash, working, worktrees)
+	tips := snapshotTips(cut.Head, refs, stash, primary.WorkingState, worktrees)
 	prerequisites, err := packPrerequisites(runner, checkout, tips, exclusions.objects)
 	if err != nil {
 		return WorkspaceSnapshot{}, err
@@ -4809,17 +4904,6 @@ func capturePreparedWorkspace(runner GitCommandRunner, repository RepositoryInpu
 			return WorkspaceSnapshot{}, err
 		}
 	}
-	uncommitted := working != nil || inventory.Operation != nil || conflicted
-	if !uncommitted {
-		if uncommitted, err = stagedGitlinkChanges(runner, checkout); err != nil {
-			return WorkspaceSnapshot{}, err
-		}
-	}
-	if !uncommitted {
-		if uncommitted, err = submoduleUncommittedState(runner, checkout, &inventory); err != nil {
-			return WorkspaceSnapshot{}, err
-		}
-	}
 	stale := exclusions.stale || inventory.RemoteRefsStale
 	for _, nested := range inventory.Worktrees {
 		stale = stale || nested.Inventory.RemoteRefsStale
@@ -4829,15 +4913,15 @@ func capturePreparedWorkspace(runner GitCommandRunner, repository RepositoryInpu
 			ObjectFormat:          objectFormat,
 			OriginURL:             originURL,
 			Notices:               notices,
-			Head:                  head,
+			Head:                  cut.Head,
 			Refs:                  maps.Clone(refs),
 			BranchTracking:        tracking,
 			Stash:                 stash,
-			HasUncommittedState:   uncommitted,
-			WorkingState:          working,
+			HasUncommittedState:   primary.HasUncommittedState,
+			WorkingState:          primary.WorkingState,
 			Worktrees:             worktrees,
-			InitializedSubmodules: scopedValues(inventory.InitializedSubmodules),
-			IndexGitlinks:         scopedValues(inventory.IndexGitlinks),
+			InitializedSubmodules: primary.InitializedSubmodules,
+			IndexGitlinks:         primary.IndexGitlinks,
 			RemoteRefsStale:       stale,
 			Prerequisites:         prerequisites,
 			HistoryCutoff:         historyCutoff,
@@ -4854,23 +4938,44 @@ func scopedValues[T any](entries []Scoped[T]) []T {
 	return values
 }
 
-func headForWorkingState(runner GitCommandRunner, checkout string, head SnapshotHead, state *string) (SnapshotHead, error) {
-	if state != nil {
-		parent, err := gitText(runner, checkout, []string{"rev-parse", *state + "^1"})
-		if err != nil {
-			return SnapshotHead{}, err
-		}
-		named := head.Commit
-		if named == "" {
-			if named, err = emptyCommit(runner, checkout); err != nil {
-				return SnapshotHead{}, err
-			}
-		}
-		if parent != named {
-			return SnapshotHead{Kind: core.SnapshotHeadDetached, Commit: parent}, nil
-		}
+func captureTreeSubmodules(runner GitCommandRunner, directory string, tree *SnapshotWorktree, inspectModules bool) error {
+	if !inspectModules {
+		tree.InitializedSubmodules = []SnapshotSubmodule{}
+		links, err := snapshotIndexGitlinks(runner, directory)
+		tree.IndexGitlinks = links
+		return err
 	}
-	return head, nil
+	modules, err := inspectSnapshotSubmodules(runner, directory, CheckoutKey{CheckoutPath: tree.RelativePath}, nil, false)
+	if err != nil {
+		return err
+	}
+	tree.InitializedSubmodules = snapshotNonNil(modules.initialized)
+	tree.IndexGitlinks = snapshotNonNil(modules.indexGitlinks)
+	return nil
+}
+
+// The primary checkout and linked worktrees each have their own index.
+// Read gitlinks and tracked edits from the same copy, even during live sync.
+func (cut PinnedWorkspaceCut) captureSnapshotTree(runner GitCommandRunner, directory, relative string, head SnapshotHead, operation *GitOperation, inspectModules bool) (SnapshotWorktree, []string, error) {
+	frozen, err := cut.freezeCheckout(runner, directory, head)
+	if err != nil {
+		return SnapshotWorktree{}, nil, err
+	}
+	defer frozen.index.remove()
+	tree := SnapshotWorktree{Head: head, RelativePath: relative}
+	if err := captureTreeSubmodules(frozen, directory, &tree, inspectModules); err != nil {
+		return SnapshotWorktree{}, nil, err
+	}
+	state, conflicts, err := frozen.workingState()
+	if err != nil {
+		return SnapshotWorktree{}, nil, err
+	}
+	tree.WorkingState = state
+	tree.HasUncommittedState = state != nil || operation != nil || len(conflicts) > 0
+	if !tree.HasUncommittedState {
+		tree.HasUncommittedState, err = stagedGitlinkChanges(frozen, directory, frozen.head.Commit)
+	}
+	return tree, conflicts, err
 }
 
 func packPrerequisites(runner GitCommandRunner, checkout string, tips []string, exclusions []string) ([]string, error) {
@@ -6487,19 +6592,28 @@ func restoreWorkspaceSnapshotForSession(runner GitCommandRunner, snapshot Worksp
 	if err := checkoutHead(runner, destination, metadata.Head); err != nil {
 		return nil, err
 	}
-	if metadata.WorkingState != nil {
-		if err := applyWorkingState(runner, destination, *metadata.WorkingState); err != nil {
-			return nil, err
+	restore := func(checkout string, working *string, skipped, uncommitted bool, links []SnapshotGitlink, modules []SnapshotSubmodule) error {
+		if working != nil {
+			if err := applyWorkingState(runner, checkout, *working); err != nil {
+				return err
+			}
 		}
+		if metadata.HistoryCutoff && len(modules) > 0 {
+			return errors.New("history-cutoff snapshot cannot restore initialized submodules without fetching later history")
+		}
+		gitlinks, err := savedGitlinks(runner, checkout, links, working, skipped, uncommitted)
+		if err != nil {
+			return err
+		}
+		if err := restoreSubmodules(runner, checkout, modules, gitlinks, &notices); err != nil {
+			return err
+		}
+		if working != nil {
+			return restoreWorkingConflict(runner, checkout, *working)
+		}
+		return nil
 	}
-	if metadata.HistoryCutoff && len(metadata.InitializedSubmodules) > 0 {
-		return nil, errors.New("history-cutoff snapshot cannot restore initialized submodules without fetching later history")
-	}
-	gitlinks, err := savedGitlinks(runner, destination, metadata.IndexGitlinks, metadata.WorkingState, metadata.WorkingStateSkipped, metadata.HasUncommittedState)
-	if err != nil {
-		return nil, err
-	}
-	if err := restoreSubmodules(runner, destination, metadata.InitializedSubmodules, gitlinks, &notices); err != nil {
+	if err := restore(destination, metadata.WorkingState, metadata.WorkingStateSkipped, metadata.HasUncommittedState, metadata.IndexGitlinks, metadata.InitializedSubmodules); err != nil {
 		return nil, err
 	}
 	for _, tree := range metadata.Worktrees {
@@ -6530,19 +6644,7 @@ func restoreWorkspaceSnapshotForSession(runner GitCommandRunner, snapshot Worksp
 		if err := checkoutHead(runner, path, tree.Head); err != nil {
 			return nil, err
 		}
-		if tree.WorkingState != nil {
-			if err := applyWorkingState(runner, path, *tree.WorkingState); err != nil {
-				return nil, err
-			}
-		}
-		if metadata.HistoryCutoff && len(tree.InitializedSubmodules) > 0 {
-			return nil, errors.New("history-cutoff snapshot cannot restore initialized submodules without fetching later history")
-		}
-		gitlinks, err := savedGitlinks(runner, path, tree.IndexGitlinks, tree.WorkingState, tree.WorkingStateSkipped, tree.HasUncommittedState)
-		if err != nil {
-			return nil, err
-		}
-		if err := restoreSubmodules(runner, path, tree.InitializedSubmodules, gitlinks, &notices); err != nil {
+		if err := restore(path, tree.WorkingState, tree.WorkingStateSkipped, tree.HasUncommittedState, tree.IndexGitlinks, tree.InitializedSubmodules); err != nil {
 			return nil, err
 		}
 	}
@@ -6980,22 +7082,27 @@ func snapshotCopyFile(source string, destination string) error {
 		return err
 	}
 	defer input.Close() //nolint:errcheck // read-only handle
+	_, err = snapshotCopyOpenFile(input, destination)
+	return err
+}
+
+func snapshotCopyOpenFile(input *os.File, destination string) (fs.FileInfo, error) {
 	info, err := input.Stat()
 	if err != nil {
-		return err
+		return nil, err
 	}
 	output, err := os.OpenFile(destination, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, info.Mode().Perm())
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if _, err := io.Copy(output, input); err != nil {
 		output.Close() //nolint:errcheck // already failing; the earlier error is reported
-		return err
+		return nil, err
 	}
 	if err := output.Close(); err != nil {
-		return err
+		return nil, err
 	}
-	return os.Chmod(destination, info.Mode().Perm())
+	return info, os.Chmod(destination, info.Mode().Perm())
 }
 
 // MovedWorktree is one external worktree moved inside its clone.

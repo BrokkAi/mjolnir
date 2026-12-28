@@ -123,6 +123,58 @@ func TestPriorityActionSubjects(t *testing.T) {
 	}
 }
 
+func TestPriorityActionSucceedsWhenCaptureFails(t *testing.T) {
+	if !isolatedTestStore(t, daemonTestsModule) {
+		return
+	}
+	record := runtimeTestSession("priority-session", core.DefaultWorkspaceID, core.SessionStateRunning)
+	if err := store.SaveSession(&record); err != nil {
+		t.Fatal(err)
+	}
+	state := testRuntimeStateLoadingTheStore(t)
+	activity, err := store.LoadActivityState()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := state.initActivity("test-daemon", activity); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.ApplyWorkCompleteTransitions([]store.WorkCompleteMutation{{Row: store.WorkCompleteRow{
+		SessionID: record.ID, State: store.WorkCompleteStateOpen, EpisodeID: "ep", ReplyID: "agent:one",
+	}}}); err != nil {
+		t.Fatal(err)
+	}
+	api := startTestDashboardHTTPAPI(t, state)
+	defer api.Stop(t)
+	restore := failViewerCapture(t, state)
+	req := core.PriorityActionRequest{SessionID: record.ID, ItemID: core.PriorityReplyItemID(record.ID, "agent:one"), EpisodeID: "ep"}
+	for _, action := range []core.PriorityActionKind{core.PriorityActionAcknowledgeWork, core.PriorityActionDismiss} {
+		req.Action = action
+		result, err := api.HTTP.PriorityAction(t.Context(), req)
+		if err != nil {
+			t.Errorf("%s: %v", action, err)
+		} else if result != (core.PriorityActionResult{Incarnation: "test-daemon"}) {
+			t.Errorf("%s returned a marker without capturing the dismissal: %+v", action, result)
+		}
+	}
+	restore()
+	rows, err := store.LoadWorkCompleteStates()
+	if err != nil || rows[record.ID].State != store.WorkCompleteStateDismissed {
+		t.Fatalf("work acknowledgement: %+v, %v", rows, err)
+	}
+	activity, err = store.LoadActivityState()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := activity.DismissedReplies[record.ID]["agent:one"]; !ok {
+		t.Error("reply dismissal was not saved")
+	}
+	replay, err := api.HTTP.PriorityAction(t.Context(), req)
+	if err != nil || replay.Incarnation != "test-daemon" || replay.NotificationsRevision == 0 || replay.ActivityRevision == 0 {
+		t.Errorf("replay after recovery returned %+v, %v", replay, err)
+	}
+}
+
 func TestPriorityProjectionIndependentRevisions(t *testing.T) {
 	var priorityFeed *core.ActivityFeed
 	h := runtimeHistory{incarnation: "feed"}
@@ -1235,5 +1287,37 @@ func TestPriorityItemKeepsItsSequenceWhileUnlisted(t *testing.T) {
 		if want, before := first[id]; before && seq != want || !before && seq <= opened {
 			t.Fatalf("%s has sequence %d, was %v, newest before it %d", id, seq, first, opened)
 		}
+	}
+}
+
+func TestPriorityMutedParentAndChildKeepOnlyHumanRequests(t *testing.T) {
+	var prev wiretypes.RuntimeProjection
+	p := attnRuntime()
+	p.Subagents.Insert("child", attnSubagent("child", "parent"))
+	p.Records.GetMut("parent").NotificationsIgnored = true
+	p.Records.GetMut("child").NotificationsIgnored = true
+	p.DecisionCards.Insert("d", core.DecisionCard{DecisionID: "d", SessionID: "parent"})
+	m := core.MaterializedSessionEmpty("child")
+	permission := attnRequest("permission", "Allow?")
+	permission.ToolPermission = &core.ToolPermissionForm{}
+	m.PendingElicitations = []core.ElicitationRequest{permission, attnRequest("agent", "Which file?")}
+	p.Transcripts.Insert("child", attnTail(&m, 0))
+	attnUpdate(&prev, &p)
+	p.Verdicts.GetMut("parent").WorkComplete = &core.WorkCompleteNotice{EpisodeID: "ep", IdleSinceMs: 10}
+	feed := &core.ActivityFeed{Answers: []core.ActivityFeedEntry{{SessionID: "parent", Completion: &core.NotificationStackEntry{CompletedOrdinal: 1, Message: core.EntryMessageNone{}, Relevance: &core.TurnRelevance{Answer: true}}}}}
+	h := runtimeHistory{incarnation: "i"}
+	h.projectPriority(&p, feed)
+	var decision, form bool
+	for _, item := range p.PriorityNotifications.Items {
+		if item.Kind == core.PriorityKindDecision {
+			decision = item.SessionID == "parent" && item.DecisionID == "d"
+		} else if item.Kind == core.PriorityKindElicitation {
+			form = item.SessionID == "child" && item.TargetSessionID == "child" && item.Form.RequestID == "permission"
+		} else {
+			t.Fatalf("unexpected muted item: %+v", item)
+		}
+	}
+	if p.PriorityNotifications.Count != 2 || !decision || !form {
+		t.Fatalf("muted requests: %+v", p.PriorityNotifications)
 	}
 }

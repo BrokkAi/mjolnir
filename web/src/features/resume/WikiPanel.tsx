@@ -320,7 +320,8 @@ export function WikiPanel({ workspaceId, wikiId }: WikiPanelProps) {
     if (restoreEffort) body.effort = restoreEffort;
     try {
       const result = await restoreWikiSession(selectedId, body);
-      pushToast('success', t('Restored the archived session.'));
+      if (result.notice) pushToast('info', result.notice);
+      else pushToast('success', t('Restored the archived session.'));
       navigate({ name: 'conversation', sessionId: result.session_id });
     } catch (error) {
       setRestoreError(describe(error));

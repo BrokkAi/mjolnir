@@ -80,7 +80,9 @@ proposent tous deux ce choix. Ouvrir un espace de travail vide ne crée pas de s
 
 Le provisionnement s'exécute en arrière-plan. La nouvelle ligne apparaît immédiatement dans Sessions, son état change à mesure que chaque étape du lancement se termine, et un échec reste visible avec des diagnostics utiles. `prefix+shift+c` annule un lancement en cours sans bloquer le reste du tableau de bord.
 
-Les choix de CPU, de mémoire et de répertoires attachés propres à chaque session sont conservés dans la base de données d'état de Mjolnir, et non dans `config.toml`. Les paramètres du conteneur utilisent la même allocation que la création, la reprise et le déplacement : des CPU entiers et une mémoire en GiB. L'enregistrement valide la taille ; l'admission sur l'hôte a lieu lorsque le prochain conteneur est créé. D'ici là, un conteneur en cours d'exécution continue d'être compté à la taille qui lui a été appliquée. Les modifications du conteneur faites plus tard depuis la palette de commandes (`prefix+:`) → **Paramètres du conteneur** prennent effet à la prochaine création de ce conteneur.
+Mjolnir enregistre les CPU, la mémoire et les répertoires attachés de chaque session dans sa base de données d'état. Pour les modifier, ouvrez la palette de commandes (`prefix+:`) et choisissez **Paramètres du conteneur**. Indiquez un nombre entier de CPU et la mémoire en GiB.
+
+Si vous modifiez uniquement la taille, Mjolnir peut mettre à jour le conteneur Podman ou Docker de la session sans réveiller le worker en pause. Effacer la taille personnalisée rétablit la taille par défaut de la cible. La suppression de toutes les limites ou la modification des répertoires attachés peut nécessiter la confirmation du remplacement du conteneur. Si la session n'a pas de conteneur, les paramètres s'appliquent à la prochaine création. La capacité de l'hôte tient compte de la taille appliquée.
 
 ## Travailler, mettre en file d'attente et annuler
 

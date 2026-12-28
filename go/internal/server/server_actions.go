@@ -404,6 +404,10 @@ type ControllerActionTurnControl struct {
 
 // ControllerActionNew creates a session.
 type ControllerActionNew struct {
+	// DirectoryLaunch asks the daemon to bind ProjectDirectory at admission.
+	// An empty DiscoveredSource uses the local checkout as the source.
+	DirectoryLaunch  bool   `json:"-"`
+	DiscoveredSource string `json:"-"`
 	// GitURLCredentialsRemoved records removal during project discovery.
 	GitURLCredentialsRemoved bool              `json:"-"`
 	DelegationFallback       bool              `json:"-"`

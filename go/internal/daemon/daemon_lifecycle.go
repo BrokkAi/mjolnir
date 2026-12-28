@@ -311,6 +311,50 @@ func cancelOnDrain(ctx context.Context, cancel context.CancelFunc) (<-chan struc
 	return draining, stop
 }
 
+// waitPreparation keeps the blocking task owned until its work
+// has stopped and reaped its subprocesses, even if the caller cancels.
+func waitPreparation[T any](ctx context.Context, work func() T) (T, error) {
+	return core.SpawnBlockingIn(ctx, work).Join(context.WithoutCancel(ctx))
+}
+
+// prepareBeforeAdmission owns restartable work until its subprocesses exit.
+func prepareBeforeAdmission[T any](ctx context.Context, shutdown context.Context, cancelled *atomic.Bool, timeout time.Duration, step func(context.Context, core.CancellableProcessExecutor) (T, error)) (T, error) {
+	prepCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	if shutdown != nil {
+		defer context.AfterFunc(shutdown, cancel)()
+	}
+	draining, stop := cancelOnDrain(prepCtx, cancel)
+	defer stop()
+	if cancelled == nil {
+		cancelled = new(atomic.Bool)
+	}
+	executor := core.NewCancellableProcessExecutor(cancelled).WithCancellation(prepCtx).WithShutdownCancellation(shutdown)
+	if timeout > 0 {
+		executor = executor.WithDeadline(timeout)
+	}
+	result, joinErr := waitPreparation(prepCtx, func() async.Result[T] {
+		value, err := step(prepCtx, executor)
+		return async.Result[T]{Value: value, Err: err}
+	})
+	handoff := core.UpgradeIsDraining()
+	select {
+	case <-draining:
+		handoff = true
+	default:
+	}
+	if handoff {
+		return result.Value, core.UpgradeHandoffWaitingRefusal()
+	}
+	if joinErr != nil {
+		return result.Value, joinErr
+	}
+	if prepCtx.Err() != nil {
+		return result.Value, prepCtx.Err()
+	}
+	return result.Value, result.Err
+}
+
 // watchCancelled reports on the returned channel once the control's cancel
 // flag is set. No control means no cancellation: the channel is nil. The
 // flag is a plain atomic its setters do not signal, so the watcher polls it.
@@ -682,6 +726,13 @@ func (r *RuntimeState) admitLifecycleLocked(lifecycleOwner *runtimeStateOwner, s
 	var supersededRestartIntent *string
 	if err := lifecycleOwner.ensureAvailable(); err != nil {
 		return startedLifecycle{}, err
+	}
+	// A durable resize may be waiting for the new daemon's first foreground
+	// slot. Do not let a fresh lifecycle change its placement in that gap.
+	if mode == admissionModeFreshRequest && (kind == lifecycleKindMove || kind == lifecycleKindSuspend || kind == lifecycleKindResume || kind == lifecycleKindRestart || kind == lifecycleKindUpgradeContainer) {
+		if err := lifecycleOwner.controller().State.Sessions.GetShared(sessionID).RequireNoPendingResize(); err != nil {
+			return startedLifecycle{}, err
+		}
 	}
 	if start.automaticQuotaRecovery && !lifecycleOwner.controller().Config.QuotaRecoveryEnabled() {
 		return startedLifecycle{}, errAutomaticQuotaRecoveryDisabled

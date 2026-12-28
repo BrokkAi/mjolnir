@@ -61,6 +61,16 @@ func (e *StoreAlreadyOwnedError) Error() string {
 	return fmt.Sprintf("another Mjolnir controller is already using %s; stop it before starting this command", e.DataDir)
 }
 
+// AcquireDaemonStoreFence serializes the first database open with EC2
+// destroy, which must preserve a machine's first-launch state.
+func AcquireDaemonStoreFence() (*core.FileLock, error) {
+	layout := core.CurrentDataLayout()
+	if err := core.CreateOwnerOnlyDirectory(layout.Root()); err != nil {
+		return nil, err
+	}
+	return core.AcquireFileLockBlocking(layout.DaemonStoreFenceLock())
+}
+
 // ControllerStoreGuardAcquire takes the guard for this instance's data
 // directory, or fails with StoreAlreadyOwnedError.
 func ControllerStoreGuardAcquire() (*ControllerStoreGuard, error) {
@@ -269,103 +279,31 @@ func CreateBundleFromSources(sources []string) (QuickBundleCreation, error) {
 }
 
 func PersistProjectSources(sources []string, discovered bool) (QuickBundleCreation, error) {
-	var notices []l10n.Message
-	var committed core.ProjectBundleSnapshot
-	config, bundleID, err := core.ConfigUpdate(func(config *core.Config) (string, error) {
-		previous := cloneBundles(config.Bundles)
-		id, messages, err := addProjectSources(config, sources, discovered)
-		notices = messages
+	config, created, err := core.ConfigUpdate(func(config *core.Config) (QuickBundleCreation, error) {
+		p, err := PrepareLaunchProject(*config, sources, discovered)
 		if err != nil {
-			return "", err
+			return QuickBundleCreation{}, err
 		}
-		if old, ok := previous[id]; ok {
-			if current, found := config.Bundles[id]; !found || !current.SameRepositoryDefinition(old) {
-				accepted, err := mjimport.Snapshot(&old, projectCatalogExecutor(), true)
-				if err != nil {
-					return "", err
-				}
-				if _, err := store.StoreCatalogProject(id, &accepted, true); err != nil {
-					return "", err
-				}
-			}
-		}
-		bundle, ok := config.Bundles[id]
-		if !ok {
-			return "", errors.New("created project is missing")
-		}
-		project, err := mjimport.Snapshot(&bundle, projectCatalogExecutor(), false)
+		_, err = store.WriteCatalogProjects(func(tx *store.Transaction) (struct{}, error) {
+			return struct{}{}, p.storeProjects(tx, nil)
+		})
 		if err != nil {
-			return "", err
+			return QuickBundleCreation{}, err
 		}
-		canonical, err := store.StoreCatalogProject(id, &project, true)
-		if err != nil {
-			return "", err
-		}
-		committed = project
-		if canonical != id {
-			catalog, err := store.ReadProjectCatalog()
-			if err != nil {
-				return "", err
-			}
-			var saved *core.ProjectBundleSnapshot
-			for i := range catalog.Projects {
-				if catalog.Projects[i].BundleID == canonical {
-					saved = &catalog.Projects[i].Project
-					break
-				}
-			}
-			if saved == nil {
-				return "", errors.New("canonical project is missing")
-			}
-			configured, isConfigured := config.Bundles[canonical]
-			if isConfigured {
-				if err := checkBundleSSHLogins(canonical, &configured, &project.Bundle); err != nil {
-					return "", err
-				}
-			}
-			// A discovered source leaves a configured project and its catalog
-			// row as they are; otherwise the row takes the new sources.
-			replacement := configured
-			if !discovered || !isConfigured {
-				saved.Bundle = cloneBundle(saved.Bundle)
-				for i := range saved.Bundle.Repositories {
-					repository := &saved.Bundle.Repositories[i]
-					identity, ok := saved.Identities[repository.ID]
-					if !ok {
-						return "", errors.New("canonical repository identity is missing")
-					}
-					for j := range project.Bundle.Repositories {
-						source := &project.Bundle.Repositories[j]
-						sourceIdentity, known := project.Identities[source.ID]
-						if known && repositoryIdentityKey(sourceIdentity) == repositoryIdentityKey(identity) &&
-							source.Destination == repository.Destination {
-							repository.Local = source.Local
-							repository.Github = source.Github
-							break
-						}
-					}
-				}
-				if _, err := store.StoreCatalogProject(canonical, saved, true); err != nil {
-					return "", err
-				}
-				replacement = saved.Bundle
-			}
-			committed = *saved
-			config.ReplaceBundle(canonical, cloneBundle(replacement), id)
-			delete(config.Bundles, id)
-			config.Images.ConsolidateBundle(id, canonical)
-		}
-		return canonical, nil
+		*config = p.Config
+		return p.QuickBundleCreation, nil
 	})
 	if err != nil {
 		return QuickBundleCreation{}, err
 	}
-	return QuickBundleCreation{Notices: notices, Config: config, BundleID: bundleID, Project: committed}, nil
+	created.Config = config
+	return created, nil
 }
 
-// projectCatalogExecutor is `CancellableProcessExecutor::with_timeout(15s)`.
+const projectCatalogTimeout = 15 * time.Second
+
 func projectCatalogExecutor() core.CommandExecutor {
-	executor := core.CancellableProcessExecutorWithTimeout(15 * time.Second)
+	executor := core.CancellableProcessExecutorWithTimeout(projectCatalogTimeout)
 	return &executor
 }
 
@@ -473,11 +411,11 @@ func RemoveBundle(bundleID string) (core.Config, error) {
 // interpretation is shared with the persisted [`create_bundle_from_sources`]
 // entry point and the legacy quick-bundle helper.
 func CreateBundleFromSourcesInConfig(config *core.Config, sources []string) (string, error) {
-	id, _, err := addProjectSources(config, sources, false)
+	id, _, err := addProjectSources(config, sources, false, &core.ProcessExecutor{})
 	return id, err
 }
 
-func addProjectSources(config *core.Config, sources []string, discovered bool) (string, []l10n.Message, error) {
+func addProjectSources(config *core.Config, sources []string, discovered bool, executor core.CommandExecutor) (string, []l10n.Message, error) {
 	var notices []l10n.Message
 	interpreted := make([]interpretedRepositorySource, 0, len(sources))
 	for _, source := range sources {
@@ -486,7 +424,7 @@ func addProjectSources(config *core.Config, sources []string, discovered bool) (
 		if discovered {
 			result, err = interpretNetworkSource(source, core.ShorthandRejected)
 		} else {
-			result, err = interpretRepositorySource(source)
+			result, err = interpretRepositorySource(source, executor)
 		}
 		if err != nil {
 			return "", nil, err
@@ -509,7 +447,7 @@ func addProjectSources(config *core.Config, sources []string, discovered bool) (
 		identities[key] = struct{}{}
 	}
 
-	existing, found, err := exactConfiguredBundle(config, interpreted)
+	existing, found, err := exactConfiguredBundle(config, interpreted, executor)
 	if err != nil {
 		return "", nil, err
 	}
@@ -523,7 +461,10 @@ func addProjectSources(config *core.Config, sources []string, discovered bool) (
 		repositories := slices.Clone(bundle.Repositories)
 		for i := range repositories {
 			repository := &repositories[i]
-			identity := mjimport.ConfiguredRepositoryIdentityForLookup(existing, repository)
+			identity, err := mjimport.ConfiguredRepositoryIdentityForLookup(existing, repository, executor)
+			if err != nil {
+				return "", nil, err
+			}
 			if identity == nil {
 				continue
 			}
@@ -623,7 +564,7 @@ func (i *interpretedRepositorySource) intoProjectRepository(id string) core.Proj
 
 // Interpret a source once, including local Git canonicalization and GitHub
 // parsing, so all creation paths use exactly the same source semantics.
-func interpretRepositorySource(source string) (interpretedRepositorySource, error) {
+func interpretRepositorySource(source string, executor core.CommandExecutor) (interpretedRepositorySource, error) {
 	// The source is a local path exactly as given, since a name may end in
 	// spaces or line breaks (#3297). The dashboard and the web viewer trim
 	// what a person typed, and core.ProjectSource trims a URL or shorthand.
@@ -639,8 +580,7 @@ func interpretRepositorySource(source string) (interpretedRepositorySource, erro
 	_, statErr := os.Stat(expanded)
 	switch {
 	case statErr == nil:
-		// Local Git reads only; like `root_identity`, they get no deadline.
-		resolved, err := core.ResolveDirectory(expanded, nil, &core.ProcessExecutor{})
+		resolved, err := core.ResolveDirectory(expanded, nil, executor)
 		var unavailable core.RepositoryUnavailable
 		switch {
 		case errors.As(err, &unavailable):
@@ -702,7 +642,7 @@ func interpretNetworkSource(source string, shorthand core.Shorthand) (interprete
 	}, nil
 }
 
-func checkBundleSSHLogins(id string, saved *core.ProjectBundle, requested *core.ProjectBundle) error {
+func checkBundleSSHLogins(id string, saved *core.ProjectBundle, requested *core.ProjectBundle, executor core.CommandExecutor) error {
 	for i := range requested.Repositories {
 		source := &requested.Repositories[i]
 		if source.Github == nil {
@@ -711,7 +651,7 @@ func checkBundleSSHLogins(id string, saved *core.ProjectBundle, requested *core.
 		for j := range saved.Repositories {
 			existing := &saved.Repositories[j]
 			if existing.Destination == source.Destination {
-				if err := checkSSHLogin(id, existing, *source.Github); err != nil {
+				if err := checkSSHLogin(id, existing, *source.Github, executor); err != nil {
 					return err
 				}
 				break
@@ -721,7 +661,7 @@ func checkBundleSSHLogins(id string, saved *core.ProjectBundle, requested *core.
 	return nil
 }
 
-func checkSSHLogin(id string, saved *core.ProjectRepository, requested string) error {
+func checkSSHLogin(id string, saved *core.ProjectRepository, requested string, executor core.CommandExecutor) error {
 	if _, network := core.RepositoryIdentityFromRemote(requested).(core.RepositoryIdentityNetwork); !network {
 		return nil
 	}
@@ -729,7 +669,7 @@ func checkSSHLogin(id string, saved *core.ProjectRepository, requested string) e
 	if !ok {
 		return nil
 	}
-	source, err := core.ResolveRepository(saved, &core.ProcessExecutor{})
+	source, err := core.ResolveRepository(saved, executor)
 	if err != nil {
 		return err
 	}
@@ -747,7 +687,7 @@ func checkSSHLogin(id string, saved *core.ProjectRepository, requested string) e
 	return nil
 }
 
-func exactConfiguredBundle(config *core.Config, requested []interpretedRepositorySource) (string, bool, error) {
+func exactConfiguredBundle(config *core.Config, requested []interpretedRepositorySource, executor core.CommandExecutor) (string, bool, error) {
 	if len(requested) == 0 {
 		return "", false, errors.New("no repository sources")
 	}
@@ -774,7 +714,10 @@ func exactConfiguredBundle(config *core.Config, requested []interpretedRepositor
 		identities := make([]core.RepositoryIdentity, 0, len(bundle.Repositories))
 		missing := false
 		for i := range bundle.Repositories {
-			identity := mjimport.ConfiguredRepositoryIdentityForLookup(id, &bundle.Repositories[i])
+			identity, err := mjimport.ConfiguredRepositoryIdentityForLookup(id, &bundle.Repositories[i], executor)
+			if err != nil {
+				return "", false, err
+			}
 			if identity == nil {
 				missing = true
 				continue
@@ -802,7 +745,7 @@ func exactConfiguredBundle(config *core.Config, requested []interpretedRepositor
 						continue
 					}
 					if network, ok := source.kind.(repositorySourceKindNetwork); ok {
-						if err := checkSSHLogin(id, &bundle.Repositories[i], network.value); err != nil {
+						if err := checkSSHLogin(id, &bundle.Repositories[i], network.value, executor); err != nil {
 							return "", false, err
 						}
 					}
@@ -839,12 +782,15 @@ func uniqueID(base string, isUsed func(string) bool) string {
 // A newly registered session and any notice about its review settings,
 // which the request that asked for the session words.
 type SessionRegistration struct {
+	ProjectNoticeWords       *l10n.Message
 	GitURLCredentialsRemoved bool
 	ID                       string
 	ReviewNotice             *l10n.Message
 }
 
 type SessionLaunchOptions struct {
+	InitialStartup []store.StartupStepEntry
+	LaunchProject  *LaunchProject
 	// The provider preference key resolved alongside the admitted profile.
 	ProviderKey *string
 	// Allow this interactive launch to seed later new-session forms.
@@ -1410,6 +1356,7 @@ func (c *Controller) registerSessionWithExecutor(profileID string, bundleID stri
 	}
 	var plainDirectory core.PlainDirectoryReason
 	primaryCheckout := false
+	var registerProject store.RegisterProject
 	var project *core.ProjectBundleSnapshot
 	var credentialsRemoved bool
 	if bundle != nil {
@@ -1445,12 +1392,17 @@ func (c *Controller) registerSessionWithExecutor(profileID string, bundleID stri
 			}
 		}
 		primaryCheckout = !resolved.IsPlain() && core.HostPathEqual(resolved.CheckoutRoot, resolved.RepositoryRoot)
-		id, snapshot, err := mjimport.AcceptResolvedDirectory(host, directory, resolved)
-		if err != nil {
-			return SessionRegistration{}, err
-		}
-		bundleID = id
+		snapshot := mjimport.DirectorySnapshot(&resolved)
 		project = &snapshot
+		location := mjimport.DirectoryLocation(host, directory, resolved)
+		registerProject = func(tx *store.Transaction, session *core.SessionRecord) error {
+			id, err := tx.StoreDirectoryProject(project)
+			if err != nil {
+				return err
+			}
+			session.BundleID = id
+			return tx.StoreProjectLocation(&location)
+		}
 	}
 	// The choice is stored as requested. The automatic rules apply at
 	// every launch; this reports what they do to this one.
@@ -1559,14 +1511,32 @@ func (c *Controller) registerSessionWithExecutor(profileID string, bundleID stri
 	if options.RememberLaunchChoices {
 		preferenceKey = providerKey
 	}
-	saved, err := recordLaunch(bundle, project, &record, func() (store.SavedLaunchPreferences, error) {
-		return store.SaveNewSessionWithPreferences(&record, selectedContainerSize, store.NewSessionPreferences{
+	startup, err := encodeStartupDeliveries(record.ID, nil, options.InitialStartup)
+	if err != nil {
+		return SessionRegistration{}, err
+	}
+	var saved store.SavedLaunchPreferences
+	var projectNoticeWords *l10n.Message
+	save := func(register store.RegisterProject) (bool, error) {
+		var err error
+		saved, err = store.SaveNewSessionWithPreferences(&record, selectedContainerSize, store.NewSessionPreferences{
+			RegisterProject:       register,
+			Startup:               startup,
 			RememberLaunchChoices: options.RememberLaunchChoices,
 			RememberContainerSize: options.RememberContainerSize,
 			SubagentPolicy:        options.SubagentPreference,
 			PreferenceKey:         preferenceKey,
 		})
-	})
+		return err == nil, err
+	}
+	switch {
+	case options.LaunchProject != nil:
+		projectNoticeWords, err = admitLaunchProject(options.LaunchProject, &record, save)
+	case bundle != nil:
+		err = recordLaunch(*bundle, &record, save)
+	default:
+		_, err = save(registerProject)
+	}
 	if err != nil {
 		return SessionRegistration{}, err
 	}
@@ -1600,33 +1570,24 @@ func (c *Controller) registerSessionWithExecutor(profileID string, bundleID stri
 		GitURLCredentialsRemoved: credentialsRemoved,
 		ID:                       id,
 		ReviewNotice:             reviewNotice,
+		ProjectNoticeWords:       projectNoticeWords,
 	}, nil
 }
 
-// recordLaunch records a new session through save. A session on a
-// configured bundle also stores the bundle's catalog row, and both writes
-// happen under the config lock, after checking that the config still defines
-// record.BundleID as LaunchSnapshot read it. RemoveBundle reads the sessions
-// and hides the row under the same lock, so a removal or replacement that
-// committed while the launch did its Git work refuses the launch, and one
-// that comes later sees the session. The lock covers only the check and the
-// two writes. Lock order is config lock, then the SQLite writer, as in
-// RemoveBundle.
-func recordLaunch(bundle *core.ProjectBundle, project *core.ProjectBundleSnapshot, record *core.SessionRecord, save func() (store.SavedLaunchPreferences, error)) (store.SavedLaunchPreferences, error) {
-	if bundle == nil {
-		return save()
-	}
-	guard, err := lockSavedBundle(record.BundleID, *bundle)
+// recordLaunch checks a previously saved project under the same lock as
+// RemoveBundle, then records its catalog row and session together.
+func recordLaunch(bundle core.ProjectBundle, record *core.SessionRecord, save func(store.RegisterProject) (bool, error)) error {
+	guard, err := lockSavedBundle(record.BundleID, bundle)
 	if err != nil {
-		return store.SavedLaunchPreferences{}, err
+		return err
 	}
-	defer guard.Close() //nolint:errcheck // lock file: closing releases the lock; nothing is written
-	canonical, err := store.StoreCatalogProject(record.BundleID, project, true)
-	if err != nil {
-		return store.SavedLaunchPreferences{}, err
-	}
-	record.BundleID = canonical
-	return save()
+	defer guard.Close() //nolint:errcheck // Closing releases the file lock.
+	_, err = save(func(tx *store.Transaction, session *core.SessionRecord) error {
+		canonical, err := tx.StoreCatalogProject(session.BundleID, session.Project, true)
+		session.BundleID = canonical
+		return err
+	})
+	return err
 }
 
 // lockSavedBundle takes the config lock for recording a new session on
@@ -2021,21 +1982,20 @@ func (c *Controller) UpdateSessionContainerSettings(sessionID string, resourceAl
 		return err
 	}
 	defer admission.Release()
-	return c.SaveValidatedSessionContainerSettings(sessionID, baseline, resourceAllocation, additionalMounts, forgottenSources)
+	return c.SaveValidatedSessionContainerSettings(sessionID, store.ValidatedContainerSettings{
+		Baseline: baseline,
+		Change:   core.ContainerSettingsChange{ResourceAllocation: resourceAllocation, Mounts: additionalMounts, ForgottenMountSources: forgottenSources},
+	})
 }
 
 // Persist settings after validation. The caller holds upgrade admission.
 // baseline is what validation read; the save is refused if the stored record
 // has changed since.
-func (c *Controller) SaveValidatedSessionContainerSettings(sessionID string, baseline store.ContainerSettingsBaseline, resourceAllocation core.SessionResourceAllocation, additionalMounts []core.AdditionalMount, forgottenSources []string) error {
+func (c *Controller) SaveValidatedSessionContainerSettings(sessionID string, settings store.ValidatedContainerSettings) error {
 	if _, err := c.containerSettingsSession(sessionID); err != nil {
 		return err
 	}
-	settings := store.ValidatedContainerSettings{
-		Change:   core.ContainerSettingsChange{ResourceAllocation: resourceAllocation, Mounts: additionalMounts, ForgottenMountSources: forgottenSources},
-		Baseline: baseline,
-	}
-	if template, ok := c.Config.Targets[baseline.TargetTemplateID]; ok {
+	if template, ok := c.Config.Targets[settings.Baseline.TargetTemplateID]; ok {
 		if host, hasHost := core.MountHistoryHost(template); hasHost {
 			settings.MountHistoryHost = &host
 		}
@@ -2054,8 +2014,8 @@ func (c *Controller) SaveValidatedSessionContainerSettings(sessionID string, bas
 		}
 	}
 	updated := c.State.Sessions.GetMut(sessionID)
-	updated.ResourceAllocation = resourceAllocation
-	updated.AdditionalMounts = additionalMounts
+	updated.ResourceAllocation = settings.Change.ResourceAllocation
+	updated.AdditionalMounts = settings.Change.Mounts
 	updated.UpdatedAt = updatedAt
 	return nil
 }

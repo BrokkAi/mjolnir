@@ -237,11 +237,11 @@ func (d *DashboardState) changeGoSetup() DashboardAction {
 	return action
 }
 
-// GoLaunchAction is the session a prepared fast-start launch creates. simple
-// is the launch's own marker (DashboardActionGoLaunch.Simple): a simple
-// launch turns review off and asks for a worktree when the folder can have
-// one.
-func (d *DashboardState) GoLaunchAction(workspaceID string, recipe core.GoRecipe, simple bool) DashboardAction {
+// GoLaunchAction uses the launch's original folder even when preparation
+// completes after a workspace switch. A resolved bare recipe already names
+// the target path. An isolated recipe can leave the project implicit.
+func (d *DashboardState) GoLaunchAction(launch DashboardActionGoLaunch) DashboardAction {
+	recipe := launch.Recipe
 	// Normalize explicit choices from old recipes and let admission resolve
 	// omission.
 	var subagents *core.SubagentPolicy
@@ -255,21 +255,19 @@ func (d *DashboardState) GoLaunchAction(workspaceID string, recipe core.GoRecipe
 	bundleID := ""
 	if recipe.BundleID != nil {
 		bundleID = *recipe.BundleID
+	} else if recipe.ProjectDirectory != nil {
+		bundleID = core.RawProjectContextID(*recipe.ProjectDirectory)
 	} else {
-		projectDirectory := ""
-		if recipe.ProjectDirectory != nil {
-			projectDirectory = *recipe.ProjectDirectory
-		}
-		bundleID = core.RawProjectContextID(projectDirectory)
+		recipe.ProjectDirectory = &launch.Directory
 	}
 	var review *core.SessionReview
-	if simple {
+	if launch.Simple {
 		var off core.SessionReview = core.SessionReviewOff{}
 		review = &off
 	}
 	return DashboardActionCreateSession{
 		RememberContainerSize: false,
-		WorkspaceID:           workspaceID,
+		WorkspaceID:           launch.WorkspaceID,
 		ProfileID:             recipe.ProfileID,
 		Provider:              nil,
 		TargetTemplateID:      recipe.TargetID,
@@ -284,7 +282,7 @@ func (d *DashboardState) GoLaunchAction(workspaceID string, recipe core.GoRecipe
 		Carried:               CarriedLaunchSettings{},
 
 		// Registration decides from its own reading of the folder.
-		ManagedWorktreeWhenAvailable: simple,
+		ManagedWorktreeWhenAvailable: launch.Simple,
 	}
 }
 
@@ -319,11 +317,16 @@ func (d *DashboardState) RememberGoLaunch(action DashboardAction) *RememberedGoL
 		id := create.BundleID
 		bundleID = &id
 	}
+	directory := create.ProjectDirectory
+	if create.BundleID == "" {
+		// The workspace supplies the folder. It is not a remote bare path.
+		directory = nil
+	}
 	recipe := core.GoRecipe{
 		ProfileID:             create.ProfileID,
 		TargetID:              create.TargetTemplateID,
 		BundleID:              bundleID,
-		ProjectDirectory:      create.ProjectDirectory,
+		ProjectDirectory:      directory,
 		CreateManagedWorktree: create.CreateManagedWorktree,
 		Subagents:             create.Subagents,
 		AdditionalMounts:      slices.Clone(create.AdditionalMounts),

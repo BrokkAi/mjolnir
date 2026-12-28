@@ -390,7 +390,7 @@ func ProjectPriority(in PriorityProjectionInput) (PriorityNotifications, Priorit
 	}
 	for _, c := range in.Cards {
 		s, ok := in.Sessions[c.SessionID]
-		if !ok || s.Record.Archived || !s.DecisionVisible || c.HiddenInPriority || (s.Record.NotificationsIgnored && !c.IsReviewCheckin()) {
+		if !ok || s.Record.Archived || !s.DecisionVisible {
 			continue
 		}
 		// Card bodies, including headlines, arrive on the decision-card stream.
@@ -404,7 +404,7 @@ func ProjectPriority(in PriorityProjectionInput) (PriorityNotifications, Priorit
 	liveForms := map[string]ActivityFeedEntry{}
 	for _, f := range in.Forms {
 		s, ok := in.Sessions[f.SessionID]
-		if !ok || s.Record.Archived || !s.DecisionVisible || s.Record.NotificationsIgnored {
+		if !ok || s.Record.Archived || !s.DecisionVisible {
 			continue
 		}
 		kind := PriorityKindElicitation
@@ -563,7 +563,7 @@ func projectPriorityActivity(a *PriorityActivity, in PriorityProjectionInput, op
 			if !hasSession || s.Record.Archived {
 				continue
 			}
-			if s.Record.NotificationsIgnored && !e.ReviewCheckin {
+			if s.Record.NotificationsIgnored && !e.ExemptFromMute() {
 				continue
 			}
 		}
