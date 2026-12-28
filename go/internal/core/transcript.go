@@ -283,6 +283,9 @@ type ToolCallPresentation struct {
 	DurationMs     *int64            `json:"duration_ms,omitempty"`
 	CommandPreview *string           `json:"command_preview,omitempty"`
 	RetainedParams json.RawMessage   `json:"retained_params,omitempty"`
+	// GithubItemSuffix is the part of a gh summary supplied by its result,
+	// including the number if the command did not name one.
+	GithubItemSuffix string `json:"github_item_suffix,omitempty"`
 }
 
 // DefaultToolCallPresentation is Rust's ToolCallPresentation::default: an
