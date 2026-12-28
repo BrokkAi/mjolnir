@@ -10,6 +10,7 @@ import (
 	"os"
 	"syscall"
 
+	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"golang.org/x/sys/unix"
 )
 
@@ -66,14 +67,7 @@ func daemonExitStatus(state *os.ProcessState) string {
 	return text
 }
 
-// ProcessIsAlive reports whether pid names a live process: kill(pid, 0) is
-// the standard existence probe, EPERM still means the process exists, and a
-// zombie counts as gone.
+// ProcessIsAlive reports whether pid names a live process.
 func ProcessIsAlive(pid uint32) bool {
-	if pid == 0 || pid > 1<<31-1 {
-		return false
-	}
-	err := unix.Kill(int(pid), 0)
-	exists := err == nil || errors.Is(err, unix.EPERM)
-	return exists && !ProcessIsZombie(pid)
+	return core.ProcessIsAlive(pid)
 }

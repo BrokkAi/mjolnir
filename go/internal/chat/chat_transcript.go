@@ -1254,6 +1254,13 @@ func (c *TranscriptRenderCache) toolDetail(entry *core.ChatEntry) HydratedToolDe
 func (c *TranscriptRenderCache) detailEntry(entry *core.ChatEntry, collapse client.EntryCollapse) *core.ChatEntry {
 	if c.mode == client.TranscriptRenderModeRaw || collapse.Kind == client.EntryCollapseExpanded {
 		if full, ok := c.toolDetail(entry).(HydratedToolDetailFull); ok {
+			// The live summary can change independently of the stored detail
+			// when a message recipient is renamed.
+			if p := entry.ToolPresentation; p != nil && p.MessageRecipients != nil {
+				detail := *full.Entry
+				detail.ToolSummary = entry.ToolSummary
+				return &detail
+			}
 			return full.Entry
 		}
 	}

@@ -15,9 +15,14 @@ import (
 	"testing/synctest"
 	"time"
 
+	uv "github.com/charmbracelet/ultraviolet"
+
 	"github.com/BrokkAi/mjolnir/go/internal/async"
+	"github.com/BrokkAi/mjolnir/go/internal/chat"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
+	"github.com/BrokkAi/mjolnir/go/internal/sessiontypes"
 	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
@@ -58,18 +63,11 @@ func runtimeView(sessionID string, projectionOrdinal uint64, projectionDigest st
 	}
 }
 
-func feedProjection(sessionID string, ordinal uint64, digest string) *struct {
-	V0 core.MaterializedSession
-	V1 core.ProjectionWindow
-} {
+func feedProjection(sessionID string, ordinal uint64, digest string) *wiretypes.SessionTail {
 	materialized := core.MaterializedSessionEmpty(sessionID)
 	materialized.AppliedEventOrdinal = ordinal
 	materialized.AppliedEventDigest = digest
-	window := core.ProjectionWindowOf(&materialized)
-	return &struct {
-		V0 core.MaterializedSession
-		V1 core.ProjectionWindow
-	}{V0: materialized, V1: window}
+	return sessionTailForTest(materialized)
 }
 
 func feedSnapshot(revision uint64, sessions []wiretypes.RuntimeSessionView, records []core.SessionRecord) wiretypes.RuntimeProjection {
@@ -554,12 +552,7 @@ func TestATailThatChangedAtTheSameOrdinalIsPublishedAgain(t *testing.T) {
 			if loadIndex.Add(1) == 1 {
 				text = "full output"
 			}
-			session := materialized(sessionID, text)
-			window := core.ProjectionWindowOf(&session)
-			return &struct {
-				V0 core.MaterializedSession
-				V1 core.ProjectionWindow
-			}{V0: session, V1: window}, nil
+			return sessionTailForTest(materialized(sessionID, text)), nil
 		})
 	t.Cleanup(feed.Drop)
 
@@ -571,6 +564,115 @@ func TestATailThatChangedAtTheSameOrdinalIsPublishedAgain(t *testing.T) {
 	if text := rawChunkText(compacted.Snapshot.Materialized.Transcript[0]); !strings.Contains(text, "compacted") {
 		t.Fatalf("%s", text)
 	}
+}
+
+func TestRemoteHandleFollowsRecipientRenameAtSameOrdinal(t *testing.T) {
+	if isolateRuntimeFeedTest(t, daemonTestsModule) {
+		return
+	}
+	const id = "sender"
+	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+	defer cancel()
+	manager, err := sessionruntime.SpawnRemoteSessionManager(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		if err := manager.Shutdown.Shutdown(t.Context()); err != nil {
+			t.Error(err)
+		}
+	}()
+	if err := manager.Targets.Send([]sessiontypes.RelaySessionTarget{{SessionID: id}}); err != nil {
+		t.Fatal(err)
+	}
+
+	runtime := runtimeFeedView(id, 1, "digest-1")
+	call := core.OpaqueToolCallFromValue(json.RawMessage(`{"toolCallId":"send","title":"mj-agents.send_message","status":"completed","rawInput":{"session_id":"bbbbbbbb"}}`))
+	m := feedProjection(id, 1, "digest-1").Header
+	m.Transcript = []*core.TranscriptItem{{StableID: "tool:send", Position: 1, LastChangedAtMs: 1,
+		Body: core.TranscriptBodyTool{Call: call}}}
+	raw := sessionTailForTest(m)
+	named := func(name string) wiretypes.SessionTail {
+		records := core.NewStateState()
+		recipient := feedRecord("bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", core.SessionStateRunning)
+		recipient.SessionTitleOverride = &name
+		records.Sessions.Insert(recipient.ID, recipient)
+		return namedTail(*raw, &records)
+	}
+	tail := named("First")
+	feed := spawnScriptedFeed(t, func(_ context.Context, _ string) (storedProjection, error) {
+		loaded := tail
+		return &loaded, nil
+	})
+	publish := func(revision uint64) {
+		t.Helper()
+		snapshot := feedSnapshot(revision, []wiretypes.RuntimeSessionView{runtime}, nil)
+		// The first poll loads the subscribed tail lazily.
+		if revision > 1 {
+			snapshot.Transcripts.Insert(id, tail)
+		}
+		feed.nextPoll(t).answer(snapshot, nil)
+		if err := manager.Publisher.Publish(ctx, id, nextSessionUpdate(t, &feed.feed)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	publish(1)
+	handle, err := manager.Control.WaitForSessionReady(ctx, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	active := chat.ActiveChatOpen(handle.Client(), "bundle", nil, manager.Control.Client(), chat.SessionHeaderIdentity{}, "", chat.NewNotices())
+	defer active.Close()
+	check := func(view client.ManagedSessionView, name string, queued int, revision uint64) {
+		t.Helper()
+		if view.TailRevision != revision {
+			t.Fatalf("tail revision = %d, want %d", view.TailRevision, revision)
+		}
+		m := view.Snapshot.Materialized
+		summary := m.Transcript[0].Body.(core.TranscriptBodyTool).Presentation.Summary
+		if summary != "mj_send_message "+name || len(m.QueuedPrompts) != queued {
+			t.Fatalf("got %q with %d queued, want recipient %s with %d queued", summary, len(m.QueuedPrompts), name, queued)
+		}
+		for {
+			buffer := uv.NewBuffer(90, 24)
+			active.DrawIn(chat.NewFrame(buffer), chat.ChatRegions{Transcript: buffer.Bounds(), Overlay: buffer.Bounds()}, false, true, false)
+			if strings.Contains(buffer.String(), summary) {
+				break
+			}
+			if ctx.Err() != nil {
+				t.Fatalf("open chat missed %q: %s", summary, buffer.String())
+			}
+			chat.ActiveChatPump(ctx, active)
+		}
+	}
+	changed := func(name string, queued int, revision uint64) {
+		t.Helper()
+		view, err := handle.Changed(ctx)
+		if err != nil {
+			t.Fatalf("waiting for %s: %v", name, err)
+		}
+		check(view, name, queued, revision)
+	}
+	check(handle.CurrentView(), "First", 0, 1)
+	tail = named("Second")
+	publish(2)
+	changed("Second", 0, 2)
+
+	// Let both publications reach the actor before consuming the watch.
+	observer := handle.Clone()
+	tail = named("Third")
+	publish(3)
+	tail.Header.QueuedPrompts = []core.MaterializedQueuedPrompt{{CommandID: "queued", Kind: core.QueuedCommandKindPrompt{}, Content: []any{}}}
+	publish(4)
+	for len(observer.CurrentView().Snapshot.Materialized.QueuedPrompts) == 0 {
+		if _, err := observer.Changed(ctx); err != nil {
+			t.Fatal(err)
+		}
+	}
+	changed("Third", 1, 3)
+	tail.Header.QueuedPrompts = nil
+	publish(5)
+	changed("Third", 0, 3)
 }
 
 func rawChunkText(item *core.TranscriptItem) string {

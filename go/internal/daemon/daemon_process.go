@@ -14,7 +14,6 @@ import (
 	"path/filepath"
 	"runtime"
 	"slices"
-	"strconv"
 	"strings"
 	"sync/atomic"
 	"syscall"
@@ -305,38 +304,6 @@ func (w *wolfGuardianStage1) Classify(ctx context.Context, request *core.Guardia
 
 // PID of the process this daemon must not outlive, if one was requested.
 //
-// Tests start daemons that no client ever attaches to, so idle exit cannot
-// retire them, and a test process that dies without unwinding never runs its
-// teardown. Naming an owner makes the daemon responsible for its own lifetime.
-func ownerPIDToWatch() (uint32, bool, error) {
-	value, ok := core.EnvOverride("DAEMON_OWNER_PID")
-	if !ok {
-		return 0, false, nil
-	}
-	pid, ok := parseRustU32(value)
-	if !ok {
-		return 0, false, fmt.Errorf("MJ_DAEMON_OWNER_PID must be a process id, but it is %s", core.RustDebugString(value))
-	}
-	if !client.ProcessIsAlive(pid) {
-		return 0, false, fmt.Errorf("MJ_DAEMON_OWNER_PID names process %d, which is not running", pid)
-	}
-	return pid, true, nil
-}
-
-// parseRustU32 is `value.trim().parse::<u32>()`: decimal digits with an
-// optional leading plus sign.
-func parseRustU32(value string) (uint32, bool) {
-	digits := strings.TrimPrefix(strings.TrimSpace(value), "+")
-	if digits == "" || digits[0] == '-' || digits[0] == '+' {
-		return 0, false
-	}
-	parsed, err := strconv.ParseUint(digits, 10, 32)
-	if err != nil {
-		return 0, false
-	}
-	return uint32(parsed), true
-}
-
 // Where this daemon runs, from [`mj_core::placement::daemon_container`].
 func placement() client.DaemonPlacement {
 	name, ok := core.DaemonContainer()
@@ -483,7 +450,7 @@ func logStartupPhase(phase string, started time.Time) {
 
 // DestroyedWithDataLoss only ever comes from an older build.
 func isTombstone(session *core.SessionRecord) bool {
-	if session == nil {
+	if session == nil || session.DestroyStarted {
 		return false
 	}
 	if session.State != core.SessionStateLost {

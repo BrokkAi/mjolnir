@@ -113,7 +113,7 @@ func TestIncrementalAttentionRelations(t *testing.T) {
 		p.Records.Insert(id, runtimeTestSession(id, "workspace", core.SessionStateRunning))
 	}
 	var empty wiretypes.RuntimeProjection
-	update(&empty, &p, nil)
+	attnUpdate(&empty, &p)
 	steps := []func(*wiretypes.RuntimeProjection){
 		func(p *wiretypes.RuntimeProjection) { p.Subagents.Insert("child", verdSubagentLink("parent", "child")) },
 		func(p *wiretypes.RuntimeProjection) {
@@ -129,7 +129,7 @@ func TestIncrementalAttentionRelations(t *testing.T) {
 	for i, edit := range steps {
 		next := p
 		edit(&next)
-		update(&p, &next, nil)
+		attnUpdate(&p, &next)
 		full := projectStates(&next, attnRecordIDs(&next), nil, nil)
 		if got := attnValues(next.Metadata.SessionAttention); !reflect.DeepEqual(got, full.states) {
 			t.Fatalf("step %d: attention got %v want %v", i, got, full.states)

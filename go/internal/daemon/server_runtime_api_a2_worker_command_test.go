@@ -387,7 +387,7 @@ type stoppedExports struct {
 	record core.SessionRecord
 }
 
-func (stoppedExports) SessionTransitioning(string) (bool, error) { return false, nil }
+func (stoppedExports) CheckPushLifecycle(string) error { return nil }
 
 func (stoppedExports) ObserveFailedCheckoutRead(context.Context, string) bool { return false }
 
@@ -631,7 +631,7 @@ func TestPushBranchOffer(t *testing.T) {
 		} else {
 			runtime.Sessions.Insert(id, *view)
 		}
-		if got := pushBranchOffer(&runtime, id, live, false); got != want {
+		if got := pushBranchOffer(&runtime, id, live, wiretypes.SessionOfferReady); got != want {
 			t.Fatalf("push branch offer = %v, want %v", got, want)
 		}
 	}

@@ -203,9 +203,10 @@ type SessionVerdict struct {
 	ChangeWorkspace   SessionOffer `json:"change_workspace"`
 	ContainerSettings SessionOffer `json:"container_settings"`
 	Resume            SessionOffer `json:"resume"`
-	// ContainerUpgrade is the session's container-upgrade disposition,
-	// omitted when none. Either other value withholds Resume.
-	ContainerUpgrade core.ContainerUpgradeDisposition `json:"container_upgrade,omitempty"`
+	// The two wire fields distinguish an upgrade from a failed Destroy.
+	// Readers use RecoveryHold for the common decision.
+	ContainerUpgrade core.RecoveryHold `json:"container_upgrade,omitempty"`
+	FailedDestroy    bool              `json:"failed_destroy,omitempty"`
 	// ContainerUpgradeRetry offers the retry of a committed container
 	// upgrade; omitted when hidden.
 	ContainerUpgradeRetry SessionOffer `json:"container_upgrade_retry,omitempty"`
@@ -218,6 +219,27 @@ type SessionVerdict struct {
 	// WorkingDescendants defaults to 0 when absent (serde default).
 	WorkingDescendants int `json:"working_descendants"`
 	UnfinishedChildren int `json:"unfinished_children"`
+}
+
+// SetRecoveryHold keeps the existing container_upgrade wire values specific
+// to upgrades. Only a committed upgrade can be retried.
+func (v *SessionVerdict) SetRecoveryHold(hold core.RecoveryHold, operation SessionOffer) {
+	v.ContainerUpgrade = hold
+	v.FailedDestroy = hold == core.RecoveryHoldFailedDestroy
+	if v.FailedDestroy {
+		v.ContainerUpgrade = core.RecoveryHoldNone
+	}
+	v.ContainerUpgradeRetry = SessionOfferHidden
+	if hold == core.RecoveryHoldCommittedUpgrade {
+		v.ContainerUpgradeRetry = operation
+	}
+}
+
+func (v SessionVerdict) RecoveryHold() core.RecoveryHold {
+	if v.FailedDestroy {
+		return core.RecoveryHoldFailedDestroy
+	}
+	return v.ContainerUpgrade
 }
 
 func (v SessionVerdict) MarshalJSON() ([]byte, error) {
@@ -1613,7 +1635,13 @@ func sessionTailEqual(a, b *SessionTail) bool {
 	return QuotaOptionalEqual(a.LatestUserPosition, b.LatestUserPosition) &&
 		materializedEqual(&a.Header, &b.Header) &&
 		projectionWindowEqual(&a.Window, &b.Window) &&
-		a.Items.Equal(b.Items, transcriptItemPointerEqual)
+		SessionTailItemsEqual(*a, *b)
+}
+
+// SessionTailItemsEqual compares the displayed rows independently of the
+// queue, projection window and other session metadata.
+func SessionTailItemsEqual(a, b SessionTail) bool {
+	return a.Items.Equal(b.Items, transcriptItemPointerEqual)
 }
 
 func tailKey(item *core.TranscriptItem) TailKey {

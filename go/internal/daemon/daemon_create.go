@@ -1395,14 +1395,6 @@ func (r *RuntimeState) startFailedLaunchRetry(ctx context.Context, record core.S
 					return nil, err
 				}
 			}
-			loadDestination := func() (controller.Controller, error) {
-				loaded, err := state.controllerLoader()
-				if err != nil {
-					return controller.Controller{}, err
-				}
-				preparedTargetForRecovery(prepared, sessionID, hosts).apply(&loaded.Config)
-				return loaded, nil
-			}
 			if err := func() error {
 				handoff, err := core.UpgradeActivityUnlessDraining("failed launch retry admission")
 				if err != nil {
@@ -1436,16 +1428,19 @@ func (r *RuntimeState) startFailedLaunchRetry(ctx context.Context, record core.S
 							}
 						}
 					}
-					loaded, err := loadDestination()
+					loaded, err := state.controllerLoader()
 					if err != nil {
 						return retryBegun{}, err
 					}
 					if err := capacity.validateDestination(&loaded.Config, record.TargetTemplateID); err != nil {
 						return retryBegun{}, err
 					}
-					// The request asked too, but a hold may have been published
-					// while it prepared hosts or waited for capacity.
+					// Recheck the account and recorded placement after preparing
+					// hosts and waiting for capacity, before accepting the retry.
 					if err := state.accountHolds().Refusal(record.LastProfile); err != nil {
+						return retryBegun{}, err
+					}
+					if err := loaded.ValidateRetryLaunchPlacement(&record); err != nil {
 						return retryBegun{}, err
 					}
 					operationID, err := store.BeginFailedLaunchRetry(record)
@@ -1468,10 +1463,12 @@ func (r *RuntimeState) startFailedLaunchRetry(ctx context.Context, record core.S
 			if err := state.ReloadController(ctx); err != nil {
 				return nil, err
 			}
-			loaded, err := blocking(ctx, loadDestination)
+			loaded, err := blocking(ctx, state.controllerLoader)
 			if err != nil {
 				return nil, err
 			}
+			// Only the accepted create may use the prepared Windows template.
+			preparedTargetForRecovery(prepared, sessionID, hosts).apply(&loaded.Config)
 			if err := capacity.validateDestination(&loaded.Config, record.TargetTemplateID); err != nil {
 				// Acceptance published a recoverable create. Settle it so a
 				// daemon restart cannot replay the refused launch.

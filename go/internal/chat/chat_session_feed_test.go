@@ -331,3 +331,73 @@ func TestAComposerAdoptedAfterAReconnectLeavesTheConnectionAlone(t *testing.T) {
 		activePumpUntil(t, active, 5*time.Second, func() bool { return active.activityConnection == client.RelayConnected }, "the new feed delivered nothing")
 	}
 }
+
+// A recipient rename changes the published summary without advancing the
+// sender's journal, even when the same view also updates its queue.
+func TestOpenChatShowsRenamedMessageRecipient(t *testing.T) {
+	full := toolDetailProjection(t, "sender", 1)
+	full.Transcript[0].Body = core.TranscriptBodyTool{Call: core.OpaqueToolCallFromValue([]byte(`{
+		"toolCallId":"1","title":"mj-agents.send_message","status":"completed",
+		"rawInput":{"session_id":"0e37f2940123","message":"please review"},
+		"rawOutput":{"session_title":"Original"}
+	}`))}
+	compact := activeCloneSession(full)
+	trimDetailProjection(t, &compact)
+	named := func(session core.MaterializedSession, name string) core.MaterializedSession {
+		session = activeCloneSession(session)
+		session.Transcript[0] = transcript.WithMessageNames(session.Transcript[0], func(string) string { return name })
+		return session
+	}
+	opened := named(compact, "First")
+	fixture, active := feedTestChat(t, &opened)
+	active.applySessionView(<-active.feed.views)
+	chat := active.ChatState
+	check := func(name string) {
+		t.Helper()
+		rows := drawnTranscript(chat, 90, 24)
+		if !activeAnyLineContains(rows, "mj_send_message "+name) {
+			t.Fatalf("expected recipient %s in %q", name, rows)
+		}
+	}
+	check("First")
+	clickToolDetail(t, chat, 1)
+	request := activePopToolDetailRequest(t, chat)
+	revision, ok := entryToolDetailRevision(&request)
+	if !ok {
+		t.Fatal("missing detail revision")
+	}
+	entry := client.ToolDetailChatEntry(request.Source.Item, request.Seq, full.Transcript[0].Body)
+	chat.applyToolDetail(chat.toolDetailGeneration, *request.StableID, revision, &entry, nil)
+	check("First")
+
+	renamed := named(compact, "Second")
+	renamed.QueuedPrompts = []core.MaterializedQueuedPrompt{{
+		CommandID: "queued", Content: []any{map[string]any{"type": "text", "text": "later"}},
+	}}
+	publish := func(session core.MaterializedSession) {
+		view := managedView(session)
+		view.TailRevision = 1
+		fixture.ReplacementView.SendReplace(view)
+		// The feed may still have a duplicate opening view in flight.
+		for len(active.applied.Snapshot.Materialized.QueuedPrompts) != len(session.QueuedPrompts) {
+			active.applySessionView(<-active.feed.views)
+		}
+	}
+	publish(renamed)
+	if len(chat.pendingToolDetailRequests) != 0 {
+		t.Fatal("rename requested stored detail again")
+	}
+	check("Second")
+	if !activeAnyLineContains(drawnTranscript(chat, 90, 24), "please review") {
+		t.Fatal("rename lost the expanded message")
+	}
+	clickToolDetail(t, chat, 1)
+	check("Second")
+
+	beforeQueue := chat.entries.Revision()
+	renamed.QueuedPrompts = nil
+	publish(renamed)
+	if got := chat.entries.Revision(); got != beforeQueue {
+		t.Fatalf("queue-only update changed entry revision from %d to %d", beforeQueue, got)
+	}
+}

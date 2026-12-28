@@ -206,8 +206,8 @@ func (d *DashboardState) stoppedNotificationRow(sessionID string) bool {
 		d.isListedTopLevelSession(session, session.WorkspaceID)
 }
 
-func upgradeRecoveryRefusal(id string, verdict wiretypes.SessionVerdict) string {
-	if refusal, ok := verdict.ContainerUpgrade.Refusal(id, verdict.Transition); ok {
+func recoveryRefusal(id string, verdict wiretypes.SessionVerdict) string {
+	if refusal, ok := verdict.RecoveryHold().Refusal(id, verdict.Transition); ok {
 		return refusal.MessageIn(l10n.Current())
 	}
 	return ""
@@ -216,7 +216,7 @@ func upgradeRecoveryRefusal(id string, verdict wiretypes.SessionVerdict) string 
 // The actions menu can be available even when a configuration failure
 // has no recorded failure to dismiss.
 func (d *DashboardState) stoppedFailureGuidance(sessionID string) string {
-	if refusal := upgradeRecoveryRefusal(sessionID, d.verdict(sessionID)); refusal != "" {
+	if refusal := recoveryRefusal(sessionID, d.verdict(sessionID)); refusal != "" {
 		return refusal
 	}
 	hints := []string{l10n.T("Sessions")}

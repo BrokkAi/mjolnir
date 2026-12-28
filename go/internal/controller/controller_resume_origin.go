@@ -431,7 +431,7 @@ func checkpointSourceMissingCommitBody(configured *core.ProjectRepository, accep
 	}()
 	initialize := func(name string) (string, error) {
 		repository := filepath.Join(staging, name)
-		command := core.NewCommandSpec("git", []string{"init", "--bare", "--quiet", repository}).
+		command := core.NewCommandSpec("git", core.ScratchCheckoutInitArgs("--quiet", repository)).
 			WithPurpose("initialize repository source preflight")
 		_, err := checkedPreflightGit(executor, command)
 		return repository, err
@@ -458,11 +458,8 @@ func checkpointSourceMissingCommitBody(configured *core.ProjectRepository, accep
 		}
 		return "", false, nil
 	}
-	probe, err := prepareSourceProbe(executor, configured, acceptedSource, githubToken)
+	probe, err := prepareSourceProbe(executor, repository, configured, acceptedSource, githubToken)
 	if err != nil {
-		return "", false, err
-	}
-	if err := probe.useScratch(repository); err != nil {
 		return "", false, err
 	}
 	out, err := probe.run("list checkpoint source refs", nil, "ls-remote", "--", probe.prepared.Address, "HEAD", "refs/heads/*", "refs/tags/*")
@@ -488,7 +485,7 @@ func checkpointSourceMissingCommitBody(configured *core.ProjectRepository, accep
 		if err != nil {
 			return "", false, err
 		}
-		if err := probe.useScratch(repository); err != nil {
+		if probe.prepared, err = probe.prepared.InScratch(repository); err != nil {
 			return "", false, err
 		}
 	}
