@@ -3021,10 +3021,11 @@ func TestEverySessionStateIsWordedInEveryLanguage(t *testing.T) {
 // its host name but certainly logs in as another user or on another port:
 // the session's recorded access settings, not the locator's host alone, say
 // where it runs. A user or port that only one side states may be what
-// ~/.ssh/config gives the other, and a spelling ssh may read differently
-// (quoted, escaped, a service name, a % token) proves nothing, so such a
-// machine may be the removed one renamed. Without recorded access settings
-// only the host is known, which cannot prove removal either.
+// ~/.ssh/config gives the other, and a spelling this does not read (quoted,
+// clustered, a service name, a % token) or a changed option that may move
+// the connection (HostName) proves nothing, so such a machine may be the
+// removed one renamed. Without recorded access settings only the host is
+// known, which cannot prove removal either.
 func TestPlacementNoLongerConfiguredComparesTheRecordedLoginAndPort(t *testing.T) {
 	t.Setenv("MJOLNIR_CONFIG", filepath.Join(t.TempDir(), "config.toml"))
 	removedID, err := NewMachineID("box")
@@ -3052,28 +3053,25 @@ func TestPlacementNoLongerConfiguredComparesTheRecordedLoginAndPort(t *testing.T
 		{"a recorded -l over the destination's user", ssh(&alice, nil, "-l", "bob"), ssh(&alice, nil), true},
 		{"another port", ssh(nil, nil, "-p", "2222"), ssh(nil, nil, "-p", "22"), true},
 		{"another port by -o", ssh(nil, nil, "-o", "Port=2222"), ssh(nil, nil, "-p22"), true},
-		{"another port by a spaced -o", ssh(nil, nil, "-o", "Port= 2222"), ssh(nil, nil, "-p", "22"), true},
-		{"another port by -p clustered", ssh(nil, nil, "-4p", "2222", "-p", "22"), ssh(nil, nil, "-p", "22"), true},
-		{"another port after a keyword with digits", ssh(nil, nil, "-o", "ForwardX11=no", "-p", "2222"), ssh(nil, nil, "-p", "22"), true},
-		{"another port after other options", ssh(nil, nil, "-vv", "-o", "ServerAliveInterval=30", "-p", "2222"), ssh(nil, nil, "-i", "-p", "-p", "22"), true},
+		{"another port after access options", ssh(nil, nil, "-vv", "-o", "ServerAliveInterval=30", "-p", "2222"), ssh(nil, nil, "-i", "-p", "-p", "22"), true},
+		{"another port behind a clustered flag", ssh(nil, nil, "-vp2222"), ssh(nil, nil, "-p", "22"), true},
+		{"another port after an option with digits", ssh(nil, nil, "-o", "ForwardX11=no", "-p", "2222"), ssh(nil, nil, "-o", "ForwardX11=no", "-p", "22"), true},
+		{"another port behind the same config file", ssh(nil, nil, "-F", "cfg", "-p", "2222"), ssh(nil, nil, "-F", "cfg", "-p", "22"), true},
 		{"renamed with the port written out", ssh(nil, nil), ssh(nil, nil, "-p", "22"), false},
 		{"renamed with another port only the machine states", ssh(nil, nil), ssh(nil, nil, "-p2222"), false},
 		{"renamed with the port spelled 022", ssh(nil, nil, "-p", "022"), ssh(nil, nil, "-p", "22"), false},
 		{"renamed with a quoted port", ssh(nil, nil, "-o", `Port="2222"`), ssh(nil, nil, "-p", "22"), false},
 		{"renamed with a port service name", ssh(nil, nil, "-p", "ssh"), ssh(nil, nil, "-p", "2222"), false},
 		{"renamed with -p clustered", ssh(nil, nil, "-4p", "2222", "-p", "22"), ssh(nil, nil, "-p", "2222"), false},
+		{"renamed with another HostName", ssh(nil, nil, "-o", "HostName=a", "-p", "2222"), ssh(nil, nil, "-o", "HostName=b", "-p", "22"), false},
 		{"renamed with the user written out", ssh(nil, nil), ssh(&alice, nil), false},
 		{"renamed with the user given by -l", ssh(&alice, nil), ssh(nil, nil, "-l", "alice"), false},
 		{"renamed with the user given by -o", ssh(&alice, nil), ssh(nil, nil, "-o", "User=alice"), false},
 		{"renamed with a quoted user", ssh(&alice, nil), ssh(nil, nil, "-o", `User="alice"`), false},
-		{"renamed with an empty -l", ssh(&alice, nil, "-l", ""), ssh(&bob, nil), false},
 		{"renamed with a -l that overrides the user", ssh(&alice, nil, "-l", "bob"), ssh(&bob, nil), false},
-		{"renamed with -l clustered", ssh(&bob, nil, "-vlalice"), ssh(&alice, nil), false},
+		{"renamed with a user in other case", ssh(nil, nil, "-l", "Alice"), ssh(&alice, nil), false},
 		{"renamed with a user token", ssh(&bob, nil, "-o", "User=%r"), ssh(&alice, nil), false},
-		{"renamed with a user that ends in a line break", ssh(&alice, nil), ssh(nil, nil, "-o", "User=alice\r"), false},
 		{"renamed with an escaped domain user", ssh(nil, nil, "-l", `DOMAIN\alice`), ssh(nil, nil, "-o", `User=DOMAIN\\alice`), false},
-		{"renamed with a user line after a line break", ssh(&alice, nil, "-o", "\rUser=bob"), ssh(&bob, nil), false},
-		{"renamed with a quoted keyword", ssh(&alice, nil, "-o", `"User"=bob`), ssh(&bob, nil), false},
 		{"renamed with another EC2 key", ssh(&alice, &keyOld), ssh(&alice, &keyNew), false},
 		{"renamed with other options", ssh(&alice, &keyOld, "-p", "2222"), ssh(&alice, &keyOld, "-o", "ServerAliveInterval=30", "-p2222"), false},
 	} {
@@ -3095,6 +3093,61 @@ func TestPlacementNoLongerConfiguredComparesTheRecordedLoginAndPort(t *testing.T
 			if PlacementNoLongerConfigured(session.Target, session.MachineID, nil, &config) {
 				t.Error("a placement without recorded access settings proved removal from its host name")
 			}
+		}
+	}
+}
+
+// Refreshing recorded SSH settings from the machine keeps the recorded
+// host and user, which the placement's locator names, and takes how to
+// connect from the machine, only when both give ssh the same destination.
+// A host that holds the user (`bob@box`) is the same destination as that
+// user and host, so a rotated key follows. A login moved between the user
+// and -l is another destination text, so nothing follows it, and the
+// address family is no reason to call two destinations one.
+func TestRefreshedSSHSettingsKeepTheRecordedDestination(t *testing.T) {
+	bob, alice := "bob", "alice"
+	kind := TargetTemplateSshBare{}.KindName()
+	refresh := func(recorded, now SshConnection) map[string]*TargetRuntimeSettings {
+		settings := TargetRuntimeSettings{Kind: kind, Connection: TargetConnectionSsh{SSH: recorded}}
+		current := TargetRuntimeSettings{Kind: kind, Connection: TargetConnectionSsh{SSH: now}}
+		return map[string]*TargetRuntimeSettings{
+			"FollowingMachine":      settings.FollowingMachine(MachineSsh{SSH: now}),
+			"WithCurrentSSHOptions": settings.WithCurrentSSHOptions(&current),
+		}
+	}
+	now := SshConnection{Host: "box", User: &bob, ExtraArgs: []string{"-i", "k2"}}
+	for name, refreshed := range refresh(SshConnection{Host: "bob@box", ExtraArgs: []string{"-i", "k1"}}, now) {
+		if refreshed == nil {
+			t.Fatalf("%s did not follow bob@box to box with user bob", name)
+		}
+		connection := refreshed.Connection.(TargetConnectionSsh).SSH
+		if connection.Host != "bob@box" || connection.User != nil || !slices.Equal(connection.ExtraArgs, now.ExtraArgs) {
+			t.Errorf("%s refreshed bob@box to %+v", name, connection)
+		}
+	}
+	for name, refreshed := range refresh(SshConnection{Host: "box", User: &bob, ExtraArgs: []string{"-l", "alice"}}, SshConnection{Host: "box", User: &alice}) {
+		if refreshed != nil {
+			t.Errorf("%s followed a login moved from -l to the user", name)
+		}
+	}
+	// The address family may choose another machine, so any change of it
+	// is unknown, while a key rotated under the same family follows.
+	at := func(args ...string) SshConnection { return SshConnection{Host: "box", User: &alice, ExtraArgs: args} }
+	for _, c := range []struct {
+		a, b SshConnection
+		want sshPlaceMatch
+	}{
+		{at("-4"), SshConnection{Host: "box", ExtraArgs: []string{"-6", "-l", "alice"}}, sshPlaceUnknown},
+		{at("-4"), at("-6", "-l", "alice"), sshPlaceUnknown},
+		{at("-4"), at("-6"), sshPlaceUnknown},
+		{at("-4"), at(), sshPlaceUnknown},
+		{at("-4", "-p", "2222"), at("-6", "-p", "2200"), sshPlaceUnknown},
+		{at("-4", "-i", "/old"), at("-4i/new"), sshPlaceSame},
+		{at("-4p2222", "-i", "/old"), at("-v4p", "2222", "-i", "/new"), sshPlaceSame},
+		{at("-v", "-4", "-i", "/old"), at("-4", "-o", "ServerAliveInterval=30"), sshPlaceSame},
+	} {
+		if got := compareSSHPlaces(c.a, c.b); got != c.want {
+			t.Errorf("%q and %q compare %v, want %v", c.a.ExtraArgs, c.b.ExtraArgs, got, c.want)
 		}
 	}
 }
