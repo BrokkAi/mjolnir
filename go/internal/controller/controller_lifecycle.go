@@ -231,6 +231,10 @@ func (capture *suspendCapture) release() {
 }
 
 func (capture *suspendCapture) hold(ctx context.Context, executor core.CommandExecutor, sessionID string) error {
+	return capture.holdAndRecordCancellation(ctx, executor, sessionID, nil)
+}
+
+func (capture *suspendCapture) holdAndRecordCancellation(ctx context.Context, executor core.CommandExecutor, sessionID string, recordCancellation func() error) error {
 	manager := capture.manager
 	if manager == nil || capture.selection.Exclusion != nil {
 		return nil
@@ -238,6 +242,13 @@ func (capture *suspendCapture) hold(ctx context.Context, executor core.CommandEx
 	return suspendResumableWork(executor, "continue suspend capture after live sync", func() error {
 		var err error
 		capture.selection.Exclusion, err = holdLiveSyncForWorkerStop(ctx, executor, manager, sessionID)
+		// Handoff can refuse readmission and mask the cancellation. Save
+		// the veto here, including when the slot became free as we cancelled.
+		if recordCancellation != nil && (err == nil || errors.Is(err, core.ErrOperationCancelled)) {
+			if recordErr := recordCancellation(); recordErr != nil {
+				return recordErr
+			}
+		}
 		return err
 	})
 }
@@ -390,18 +401,17 @@ func (c *Controller) prepareCheckpointStop(ctx context.Context, admission *core.
 				return false, false, c.restartAfterRefusedOriginDelta(ctx, admission, sessionID, executor, capture, attempt, previous, errors.New(reason))
 			}
 		}
-		// A cancelled Suspend still has to settle its accepted stop. Record
-		// the veto before waiting through a personal cancellation, even
-		// when the cancellation itself interrupted the wait.
+		// A cancelled Suspend still has to settle its accepted stop.
+		// Only resume the wait if this daemon was readmitted.
 		wait := executor
 		if attempt.restart != nil {
 			wait = cleanup
 		}
-		if err := capture.hold(ctx, wait, sessionID); err != nil {
-			if !owningSuspend || !userCancelled() || !errors.Is(err, core.ErrOperationCancelled) {
-				return false, false, err
-			}
-			if err := recordCancellation(attempt); err != nil {
+		err := capture.holdAndRecordCancellation(ctx, wait, sessionID, func() error {
+			return recordCancellation(attempt)
+		})
+		if err != nil {
+			if attempt.restart == nil || executor.ShutdownInterrupted() || !errors.Is(err, core.ErrOperationCancelled) {
 				return false, false, err
 			}
 			if err := capture.hold(ctx, cleanup, sessionID); err != nil {

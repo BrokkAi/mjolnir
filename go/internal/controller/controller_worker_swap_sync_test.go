@@ -379,7 +379,32 @@ func TestSuspendWaitsForSyncBeforeReplacingUnscopedWorker(t *testing.T) {
 	})
 }
 
+type suspendSyncRefusal struct {
+	core.CommandExecutor
+	root     string
+	refusal  error
+	shutdown atomic.Bool
+	veto     core.SuspendReceipt
+	readErr  error
+}
+
+func (e *suspendSyncRefusal) ShutdownInterrupted() bool { return e.shutdown.Load() }
+
+func (e *suspendSyncRefusal) EndResumableWork(string) error {
+	e.veto, _, e.readErr = core.WorkerSuspendRead[core.SuspendReceipt](e.root, core.WorkerSuspendRestart)
+	e.shutdown.Store(true)
+	return e.refusal
+}
+
 func TestSuspendRecordsCancellationWhileJoiningSync(t *testing.T) {
+	checkSuspendSyncCancellation(t, false)
+}
+
+func TestSuspendRecordsCancellationWhileJoiningSyncBeforeHandoff(t *testing.T) {
+	checkSuspendSyncCancellation(t, true)
+}
+
+func checkSuspendSyncCancellation(t *testing.T, handoff bool) {
 	if !inIsolatedStore(t) {
 		return
 	}
@@ -406,9 +431,16 @@ func TestSuspendRecordsCancellationWhileJoiningSync(t *testing.T) {
 	admission := store.SessionAdmission(id)
 	defer admission.Release()
 	var cancelled atomic.Bool
+	var executor core.CommandExecutor = core.NewCancellableProcessExecutor(&cancelled)
+	probe := &suspendSyncRefusal{CommandExecutor: executor, root: root, refusal: errors.New("daemon draining")}
+	if handoff {
+		executor = probe
+	}
+	var teardown bool
 	done := make(chan error, 1)
 	go func() {
-		_, err := controller.RecoverInterruptedCloseManaged(ctx, &admission, id, core.NewCancellableProcessExecutor(&cancelled), &manager, &consent, func(context.Context) error {
+		_, err := controller.RecoverInterruptedCloseManaged(ctx, &admission, id, executor, &manager, &consent, func(context.Context) error {
+			teardown = true
 			return errors.New("cancelled Suspend entered teardown")
 		}, SuspendSettlementSuspend)
 		done <- err
@@ -420,6 +452,20 @@ func TestSuspendRecordsCancellationWhileJoiningSync(t *testing.T) {
 		t.Fatalf("recovery ended before joining sync: %v", err)
 	case <-ctx.Done():
 		t.Fatal(ctx.Err())
+	}
+	if handoff {
+		// Keep the sync running through readmission. The next daemon must
+		// see the veto even if this one exits immediately on refusal.
+		err = <-done
+		requireNoError(t, probe.readErr)
+		if probe.veto.Operation != attempt.operation || probe.veto.Error == nil || *probe.veto.Error == "" {
+			t.Errorf("restart veto at readmission = %+v, want cancellation for %s", probe.veto, attempt.operation)
+		}
+		state := controller.State.Sessions.Index(id).State
+		if !errors.Is(err, probe.refusal) || teardown || state != core.SessionStateClosing {
+			t.Fatalf("handoff recovery = %v, teardown=%v state=%v", err, teardown, state)
+		}
+		return
 	}
 	// The next daemon must see the veto even if handoff interrupts the join.
 	recorded := originDeltaMarkerReached(ctx.Done(), filepath.Join(root, core.WorkerSuspendRestart))
