@@ -5,6 +5,7 @@ package store
 import (
 	"encoding/json"
 	"errors"
+	"math"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -1389,6 +1390,30 @@ func TestWriterGenerationAcrossMigrationAndRestart(t *testing.T) {
 	}
 	if got, ok := restarted.State.MountHistory.Get("local"); !ok || !reflect.DeepEqual(got, sources) {
 		t.Fatalf("mount history after restart = %v, want %v", got, sources)
+	}
+}
+
+func TestMemorySeedAttemptsAcrossWriterRestart(t *testing.T) {
+	path := dtDatabase(t, "store.sqlite3")
+	owner := dtMust(startDatabaseWriterAt(path, true))
+	defer func() { dtOK(t, owner.Shutdown()) }()
+	first := dtMust(NextMemorySeedAttempt())
+	second := dtMust(NextMemorySeedAttempt())
+	if first.Boot != "0000000000000001" || second.Boot != first.Boot || first.Sequence != 1 || second.Sequence != 2 || second.Fence() <= first.Fence() {
+		t.Fatalf("attempts against the same publication: %+v then %+v", first, second)
+	}
+	dtOK(t, owner.Shutdown())
+	owner = dtMust(startDatabaseWriterAt(path, true))
+	restarted := dtMust(NextMemorySeedAttempt())
+	if restarted.Boot != "0000000000000002" || restarted.Sequence != 1 || restarted.Fence() <= second.Fence() {
+		t.Fatalf("attempt after restart: %+v followed %+v", restarted, second)
+	}
+	slot := databaseWriterSlot()
+	slot.mu.Lock()
+	owner.writer.memorySeedSequence = math.MaxUint64
+	slot.mu.Unlock()
+	if _, err := NextMemorySeedAttempt(); err == nil {
+		t.Fatal("memory seed sequence wrapped")
 	}
 }
 
