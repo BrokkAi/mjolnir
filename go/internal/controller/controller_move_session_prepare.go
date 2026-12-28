@@ -922,6 +922,10 @@ func (c *Controller) ConfirmMoveResize(request *core.MoveSessionRequest) error {
 		!c.moveKeepsHarness(source, selection) || c.State.MoveKeepsTarget(source.ID) {
 		return MoveConfirmationExpired()
 	}
+	// DisabledTargets is separate from the fingerprinted target template.
+	if _, err := c.Config.EnsureTargetEnabled(*selection.TargetTemplateID); err != nil {
+		return err
+	}
 	fingerprint, err := c.moveFingerprint(source, selection, nil, nil)
 	if err != nil {
 		return err

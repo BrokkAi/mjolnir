@@ -50,6 +50,7 @@ func TestParkedContainerUpgrade(t *testing.T) {
 		"parked-resize-move-running", "parked-resize-move-parked", "parked-resize-move-stopped", "parked-resize-move-http",
 		"parked-resize-move-config-explicit", "parked-resize-move-config-auto",
 		"parked-resize-move-config-explicit-missing", "parked-resize-move-config-auto-missing",
+		"parked-resize-move-config-disabled", "parked-resize-move-config-auto-disabled-missing",
 		"parked-resize-move-web-cancel-foreground", "parked-resize-move-web-cancel-inspect", "parked-resize-move-web-cancel-missing",
 		"parked-resize-move-web-committed", "parked-resize-move-web-missing", "parked-resize-move-web-removed-on-update", "parked-resize-move-web-drain",
 		"parked-resize-move-direct-drain", "parked-resize-move-http-drain",
@@ -398,7 +399,12 @@ func checkParkedContainerUpgrade(t *testing.T, mode string) {
 					done <- err
 				}()
 				engineStalls()
+				disable := strings.Contains(mode, "-disabled")
 				_, _, err := core.ConfigUpdate(func(config *core.Config) (struct{}, error) {
+					if disable {
+						config.DisabledTargets = map[string]struct{}{"podman": {}}
+						return struct{}{}, nil
+					}
 					target := config.Targets["podman"].(core.TargetTemplateLocalPodman)
 					target.ContainerTemplate.MemoryHardLimit = ptrTo(false)
 					config.Targets["podman"] = target
@@ -409,7 +415,11 @@ func checkParkedContainerUpgrade(t *testing.T, mode string) {
 					write("removed", "")
 				}
 				write("unstall", "")
-				checkRefusal(<-done, controller.MoveConfirmationExpired().Message())
+				want := controller.MoveConfirmationExpired().Message()
+				if disable {
+					want = `runtime "podman" is turned off; turn it on in Settings › Runtimes or choose another`
+				}
+				checkRefusal(<-done, want)
 				saved := resumeDurableRecord(t, id)
 				if !control.isCancellable() || exists("updated") || !reflect.DeepEqual(before.TargetRuntime, saved.TargetRuntime) ||
 					!reflect.DeepEqual(store.ContainerSettingsBaselineOf(before), store.ContainerSettingsBaselineOf(saved)) {
