@@ -103,9 +103,9 @@ func (c *Controller) PreflightNewSession(bundleID string, targetID string, proje
 			return NewSessionPreflight{}, core.OperationCancelled("repository preflight cancelled")
 		}
 		source := &sources[i]
-		defaultBranch, err := source.DefaultBranch(executor)
+		defaultBranch, err := repositoryDefaultBranch(repository.ID, source, executor)
 		if err != nil {
-			return NewSessionPreflight{}, fmt.Errorf("repository %s: %w", core.RustDebugString(repository.ID), err)
+			return NewSessionPreflight{}, err
 		}
 		remoteRepositories = append(remoteRepositories, NewSessionRepository{
 			ID:            repository.ID,
@@ -121,4 +121,28 @@ func (c *Controller) PreflightNewSession(bundleID string, targetID string, proje
 		RemoteRepositories:   remoteRepositories,
 		LocalChangesExcluded: true,
 	}, nil
+}
+
+// Include the repository ID in the refusal itself. Only its words reach the caller.
+func repositoryDefaultBranch(id string, source *core.ResolvedGitSource, executor core.CommandExecutor) (string, error) {
+	branch, err := source.DefaultBranch(executor)
+	if err == nil {
+		return branch, nil
+	}
+	name := core.RustDebugString(id)
+	refusal, ok := core.RefusalOf(err)
+	if !ok {
+		return "", fmt.Errorf("repository %s: %w", name, err)
+	}
+	const format = "Repository %s: %s"
+	var wrapped core.Refusal
+	if refusal.Kind() == core.RefusalKindUnusable {
+		wrapped = core.RefusalUnusablef(format, name, refusal.Words())
+	} else {
+		wrapped = core.RefusalPreconditionf(format, name, refusal.Words())
+	}
+	if refusal.IsFinal() {
+		wrapped = wrapped.Final()
+	}
+	return "", wrapped.Wrap(err)
 }

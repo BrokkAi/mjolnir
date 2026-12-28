@@ -1125,15 +1125,15 @@ func spawnSetupSave(
 		l10n.T("saving setup"),
 		updates,
 		saveAckTimeout,
-		func(ctx context.Context) (core.Config, error) {
+		func(ctx context.Context) (client.SetupSaveResult, error) {
 			// The daemon checks the edit against the stored sessions it would
 			// disturb; only it opens the store.
-			return actionDaemonRequest(ctx, ConnectOrStart, func(daemonClient *client.DaemonClient) (core.Config, error) {
+			return actionDaemonRequest(ctx, ConnectOrStart, func(daemonClient *client.DaemonClient) (client.SetupSaveResult, error) {
 				return daemonClient.SaveSetup(ctx, original, updated, secrets)
 			})
 		},
-		func(config core.Config, err error) dashboardIoUpdate {
-			return dashboardIoUpdateSetupSaved{generation: generation, config: config, err: err, loginProfile: loginProfile}
+		func(saved client.SetupSaveResult, err error) dashboardIoUpdate {
+			return dashboardIoUpdateSetupSaved{generation: generation, config: saved.Config, receipt: saved.Receipt, err: err, loginProfile: loginProfile}
 		},
 	)
 }

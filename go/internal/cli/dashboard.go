@@ -598,11 +598,9 @@ type dashboardContext struct {
 	// until a daemon accepts or refuses it (advanceQuotaProbes).
 	quotaProbes      map[string]*quotaProbeRequest
 	targetTestCancel *targetTestHandle
-	pathInputJob     *pathInputJob
-	// completionJob is the completion request in flight, with the draft it
-	// was asked for. A newer request or a changed draft cancels it; only its
-	// own answer is applied, and that answer ends it.
-	completionJob *pathInputJob
+	// A draft can request a completion while its validation is pending.
+	pathChecks  pathJobs
+	completions pathJobs
 	// discoveryJob is the project discovery in flight, with the picker
 	// context it was asked for. A newer discovery, or a picker that no longer
 	// takes its answer, cancels it; its own answer ends it. The picker decides
@@ -642,6 +640,7 @@ type dashboardContext struct {
 	runtimeReviewViews        map[string][]wiretypes.RuntimeReviewView
 	runtimeConfig             *daemonfeed.Feed[daemonfeed.RuntimeLaunchConfig]
 	pendingRuntimeUpdates     []pendingRuntimeUpdate
+	heldLaunchChecks          []dashboardIoUpdate
 	remoteLifecycleOperations map[string]remoteLifecycleObservation
 	// pendingWorkspaceSelection is a workspace the user just created, opened
 	// once the feed carries it.

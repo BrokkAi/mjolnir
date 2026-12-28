@@ -281,7 +281,7 @@ func (d *DashboardState) recentProjectEntries() []core.ProjectEntry {
 }
 
 func (d *DashboardState) ApplyProjectCatalogStatus(status core.ProjectCatalogStatus) {
-	d.underConfirmations(func() { d.applyProjectCatalogStatus(status) })
+	d.underOverlays(func() { d.applyProjectCatalogStatus(status) })
 }
 
 func (d *DashboardState) applyProjectCatalogStatus(status core.ProjectCatalogStatus) {
@@ -322,14 +322,14 @@ func (d *DashboardState) TakeProjectDiscovery() DashboardAction {
 // `Result<ProjectDiscovery, String>`: err set for Err) to the picker that
 // asked for it.
 func (d *DashboardState) ApplyProjectDiscovery(context string, result core.ProjectDiscovery, err error) {
-	d.underConfirmations(func() { d.applyProjectDiscovery(context, result, err) })
+	d.underOverlays(func() { d.applyProjectDiscovery(context, result, err) })
 }
 
 // ProjectDiscoveryContext identifies the discovery whose answer the open
 // project picker takes, on screen or under a confirmation; ok is false when
 // no picker takes one.
 func (d *DashboardState) ProjectDiscoveryContext() (context string, ok bool) {
-	d.underConfirmations(func() { context, ok = d.projectDiscoveryContext() })
+	d.underOverlays(func() { context, ok = d.projectDiscoveryContext() })
 	return context, ok
 }
 

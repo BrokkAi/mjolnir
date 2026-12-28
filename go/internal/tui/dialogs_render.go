@@ -818,9 +818,9 @@ func renderTargetActions(frame *chat.Frame, area uv.Rectangle, dashboard *Dashbo
 	}
 	chat.ChoiceListRender(frame, listArea, listRows, dialog.targetIndex, chat.ListKeys(dialog.targetIDs...), &form.Form, DialogControlTargetList)
 	form.RenderActions(frame, footer, []chat.ButtonSpec[DialogControl]{
-		{ID: DialogControlTargetRename, Label: l10n.T("Rename"), Enabled: dialog.testing == nil},
-		{ID: DialogControlTargetTest, Label: l10n.T("Test"), Enabled: dialog.testing == nil},
-		{ID: DialogControlTargetSettings, Label: l10n.T("Settings"), Enabled: dialog.testing == nil},
+		{ID: DialogControlTargetRename, Label: l10n.T("Rename"), Enabled: dialog.canAct()},
+		{ID: DialogControlTargetTest, Label: l10n.T("Test"), Enabled: dialog.canAct()},
+		{ID: DialogControlTargetSettings, Label: l10n.T("Settings"), Enabled: dialog.canAct()},
 	})
 	form.EndFrame(DialogControlTargetList)
 }
@@ -1518,7 +1518,7 @@ func renderRepositoryOrigin(frame *chat.Frame, area uv.Rectangle, dialog *Reposi
 	chat.PathFieldRender(frame, field, &dialog.replacement, &form.Form, DialogControlField)
 	form.RenderActions(frame, footer, []chat.ButtonSpec[DialogControl]{
 		{ID: DialogControlCancel, Label: l10n.T("Cancel"), Enabled: true},
-		{ID: DialogControlPrimary, Label: l10n.T("Check origin"), Enabled: true},
+		{ID: DialogControlPrimary, Label: l10n.T("Check origin"), Enabled: !dialog.submitting},
 	})
 	form.EndFrame(DialogControlField)
 }

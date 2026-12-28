@@ -369,7 +369,7 @@ func portableRecoveryCopies(session *core.SessionRecord, config *core.Config, ca
 				return nil, nil, err
 			}
 			failure.copy = "mirror " + candidate.source.(restoreSourceMirror).value.BuildDir
-			failure.err = validateRecoveryMirror(session, config, candidate.mirror.Manifest(), candidate.fields, projection, nil, nil)
+			failure.err = validateRecoveryMirror(session, config, candidate.mirror.Manifest(), candidate.fields, projection, portableSuspendMirror, nil)
 		} else {
 			failure.copy = "archive " + candidate.source.(restoreSourceLegacyArchive).value.ArchivePath
 			manifest := &candidate.archive.Manifest

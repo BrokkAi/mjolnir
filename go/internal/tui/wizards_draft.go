@@ -800,7 +800,7 @@ func (d *DashboardState) askProject(wizard *NewWizard, removal bool) uint64 {
 // or under a confirmation, and gives it the answer. It does nothing when that
 // wizard has closed: another wizard must not take the answer for its own.
 func (d *DashboardState) answerProject(id uint64, answer func(*NewWizard)) {
-	d.underConfirmations(func() {
+	d.underOverlays(func() {
 		if mode, ok := d.mode.(ModeNew); ok && id != 0 && mode.projectRequest.id == id {
 			mode.projectRequest = projectRequest{}
 			answer(mode.NewWizard)
@@ -1042,14 +1042,12 @@ func (w *ResumeWizard) ReviewBackStep(dashboard *DashboardState) WizardStep {
 // draft, so every edit but a bundle choice (which resume has no step for)
 // discards it.
 func (w *ResumeWizard) NoteDraftChange(dashboard *DashboardState, change DraftChange) {
-	// A check still running describes the draft before this change; its
-	// answer must not launch that one.
-	dashboard.EndResumePreflight()
 	switch change {
 	case DraftChangeTargetSelected, DraftChangeProfileSelected, DraftChangeResourcesAdjusted:
-		w.noteDestinationChange()
+		w.noteDestinationChange(dashboard)
 	case DraftChangeBundleSelected:
 	default:
+		dashboard.EndResumePreflight()
 		invalidateMovePreparation(w)
 	}
 }
@@ -1102,8 +1100,7 @@ func (w *ResumeWizard) HandleExtraShortcut(dashboard *DashboardState, key tea.Ke
 			oldChoice, oldFocus := picker.profile, picker.focusedProvider
 			picker.handleProviderShortcut(dashboard, key)
 			if oldChoice != picker.profile || oldFocus != picker.focusedProvider {
-				picker.profileSelectionRequest = nil
-				w.noteDestinationChange()
+				w.noteDestinationChange(dashboard)
 			}
 		}
 	}
@@ -1243,7 +1240,12 @@ func (w *ResumeWizard) expireMoveHandoff() {
 	}
 }
 
-func (w *ResumeWizard) noteDestinationChange() {
+func (w *ResumeWizard) noteDestinationChange(d *DashboardState) {
+	// A conversion prompt still holds the old launch after the Resume
+	// check has finished. Expire both when the destination changes.
+	if !w.moving || d.resumePreflightInFlight() {
+		d.invalidateSessionPreflight()
+	}
 	invalidateMovePreparation(w)
 	// A draw in flight was asked for the destination before the change.
 	w.picker.profileSelectionRequest = nil

@@ -917,6 +917,25 @@ func TestDeletingAnEmptyWorkspaceFromItsShortcutActsWithoutConfirmation(t *testi
 	}
 }
 
+func TestWorkspaceShortcutCompletesUnderSettings(t *testing.T) {
+	d := dashboardWithSession(runningSession())
+	d.SetActiveWorkspace(workspacesStringPtr("a"))
+	generation := workspacesLoadGeneration(t, chord(d, CommandIdCloseWorkspace))
+	openSettingsFromLaunchFailure(t, d)
+	outcome := d.FinishWorkspaceManagement(generation, []WorkspaceManagementEntry{workspacesEntry("a", "Example")}, nil, false)
+	if outcome.Foreground || outcome.Action != DashboardAction(DashboardActionCloseWorkspace{Generation: generation, WorkspaceID: "a"}) {
+		t.Fatalf("shortcut lost under Settings: %#v", outcome)
+	}
+	d.FinishWorkspaceMutation(generation, WorkspaceMutationResult{Kind: WorkspaceMutationClose, WorkspaceID: "a"})
+	if !isMode[ModeSetup](d.mode) {
+		t.Fatalf("mutation closed Settings: %T", d.mode)
+	}
+	d.HandleKey(key(tea.KeyEscape))
+	if d.ModalOpen() {
+		t.Fatalf("closed workspace left its manager open: %T", d.mode)
+	}
+}
+
 func TestDeletingAWorkspaceWithSessionsOrDraftsFromItsShortcutStillAsks(t *testing.T) {
 	for _, check := range []struct {
 		sessions uint64

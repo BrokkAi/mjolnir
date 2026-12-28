@@ -527,7 +527,7 @@ func TestShutdownStopsARecoveredDestroyWaitingInItsTeardown(t *testing.T) {
 	}
 	// The next daemon finishes the destroy from what it left: a record that
 	// still names its target, failed as a destroy or stopped mid-close.
-	if record := resumeDurableRecord(t, destroy.sessionID); record == nil || !(isInterruptedDestroy(record) || IsInterruptedClose(record)) {
+	if record := resumeDurableRecord(t, destroy.sessionID); record == nil || !(isInterruptedDestroy(record) || controller.IsInterruptedClose(record)) {
 		t.Fatalf("the interrupted destroy left no record the next daemon recovers: %+v", record)
 	}
 	gate := core.UpgradeGate()

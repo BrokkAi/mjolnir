@@ -878,7 +878,9 @@ func Main() int {
 	}
 	args := os.Args
 	if len(args) >= 3 && args[1] == "worker" && args[2] == "--hel-run" {
-		fmt.Fprintln(os.Stderr, "hel-run-start")
+		if _, err := fmt.Fprintln(os.Stderr, "hel-run-start"); err != nil {
+			return 1
+		}
 		args = append(append([]string{}, args[:2]...), args[3:]...)
 		status := workerMain(args)
 		fmt.Fprintf(os.Stderr, "\nhel-run-exit: %d\n", status)

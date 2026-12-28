@@ -349,7 +349,7 @@ func (d *DashboardState) workspaceDisplayName(workspaceID string) string {
 // caller should save any open chat draft before invoking this setter; the
 // setter itself performs no external work.
 func (d *DashboardState) SetActiveWorkspace(workspaceID *string) {
-	if manager, ok := d.mode.(ModeWorkspaceManager); ok {
+	if manager := d.workspaceManagerForResults(); manager != nil {
 		manager.activeWorkspaceID = workspaceCopyID(workspaceID)
 	}
 	current := *d.activeWorkspaceID.Get()
