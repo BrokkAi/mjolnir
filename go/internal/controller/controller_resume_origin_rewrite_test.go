@@ -267,7 +267,7 @@ func TestLocalOriginPreflightAgreesWithTheRestoreItGuards(t *testing.T) {
 			refusal:       "unavailable",
 		},
 		{
-			// The restore clones from origin instead of seeding from a
+			// The restore fetches from origin instead of seeding from a
 			// checkout of another object format, so the checkout's rule
 			// never applies.
 			name: "checkout rule, but the checkout has another object format",
@@ -383,9 +383,8 @@ func TestLocalOriginPreflightAgreesWithTheRestoreItGuards(t *testing.T) {
 			arrange: func(t *testing.T, w *world) {
 				w.worktree.SourceRepository = filepath.Join(t.TempDir(), "gone")
 			},
-			wantPreflight: false,
-			wantRestore:   false,
-			refusal:       "without the project's checkout",
+			wantPreflight: true,
+			wantRestore:   true,
 		},
 		{
 			// Git groups values by the URL they stand for, in the order

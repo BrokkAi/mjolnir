@@ -1516,19 +1516,7 @@ func TestOriginSeededCloneRestoresAndRetiresAfterSourceRepositoryDeletion(t *tes
 	// `restore_repositories` (rather than refusing non-local targets). This
 	// machine plays the SSH host: its scripts run in a POSIX shell, and the
 	// SSH worktree's paths are spelled with `/`, as a POSIX host's are.
-	targetShell, err := core.POSIXShell()
-	requireNoError(t, err)
-	localSSHShim := &ctlTestExecutor{execute: func(command *core.CommandSpec) (core.CommandOutput, error) {
-		if command.Program != "ssh" {
-			t.Errorf("expected ssh command: %+v", command)
-		}
-		if len(command.Args) == 0 {
-			panic("ssh command carries remote shell script")
-		}
-		script := command.Args[len(command.Args)-1]
-		shell := core.NewCommandSpec(targetShell, []string{"-c", script})
-		return core.ProcessExecutor{}.Execute(&shell)
-	}}
+	localSSHShim := newLocalSSH(t.TempDir())
 	sshCloneRoot := filepath.Join(temp, "ssh-clone-root")
 	sshWorktree := worktree
 	sshWorktree.SourceRepository = filepath.ToSlash(worktree.SourceRepository)

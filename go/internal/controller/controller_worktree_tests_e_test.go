@@ -584,3 +584,70 @@ func TestManagedCloneResolvesCredentialsOnlyForGithubHTTPS(t *testing.T) {
 		})
 	}
 }
+
+func TestRemoteSnapshotWithoutSourceMatchesNoCheckoutClone(t *testing.T) {
+	for _, name := range []string{"custom", "unborn", "dangling", "hidden HEAD", "hidden HEAD matching", "hidden branch", "detached matching", "detached unmatched", "sha256 explicit", "sha256 omitted", "sha256 empty omitted"} {
+		t.Run(name, func(t *testing.T) {
+			root := t.TempDir()
+			source := filepath.Join(root, "origin")
+			format := "sha1"
+			if strings.HasPrefix(name, "sha256") {
+				format = "sha256"
+			}
+			store.TestGit(root, []string{"init", "--initial-branch=custom", "--object-format=" + format, source})
+			git := func(args ...string) { store.TestGit(source, args) }
+			commit := func() {
+				git("-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "--allow-empty", "-m", "base")
+			}
+			if name != "unborn" && name != "sha256 empty omitted" {
+				commit()
+			}
+			switch name {
+			case "dangling":
+				git("symbolic-ref", "HEAD", "refs/heads/missing")
+			case "hidden HEAD", "hidden HEAD matching":
+				if name == "hidden HEAD matching" {
+					t.Setenv("GIT_CONFIG_GLOBAL", filepath.Join(root, "gitconfig"))
+					git("config", "--global", "init.defaultBranch", "custom")
+				}
+				git("config", "uploadpack.hideRefs", "HEAD")
+			case "hidden branch":
+				git("config", "uploadpack.hideRefs", "refs/heads/custom")
+			case "detached matching", "detached unmatched":
+				git("switch", "--detach")
+				if name == "detached unmatched" {
+					commit()
+				}
+			case "sha256 omitted", "sha256 empty omitted":
+				format = ""
+			}
+
+			// Exercise upload-pack's advertised refs even with a local fixture.
+			origin := "file:///" + strings.TrimPrefix(filepath.ToSlash(source), "/")
+			reference := filepath.Join(root, "reference")
+			store.TestGit(root, []string{"clone", "--no-checkout", origin, reference})
+			checkout := core.ManagedWorktree{
+				Kind:             core.ManagedCheckoutKindClone,
+				Target:           core.ManagedWorktreeTargetLocal{},
+				SourceRepository: filepath.Join(root, "missing"),
+				WorktreeRoot:     filepath.Join(root, "managed"),
+			}
+			_, err := createManagedCloneWithSnapshot(core.ProcessExecutor{}, &checkout, cloneSeedModeRemoteSnapshot{objectFormat: format, originURL: &origin}, nil)
+			requireNoError(t, err)
+
+			state := func(dir string) string {
+				config := strings.Split(store.TestGit(dir, []string{"config", "--local", "--get-regexp", `^(branch\.|remote\.origin\.fetch$)`}), "\n")
+				slices.Sort(config)
+				return strings.Join([]string{
+					strings.TrimSpace(string(tbReadFile(t, filepath.Join(dir, ".git", "HEAD")))),
+					store.TestGit(dir, []string{"rev-parse", "--show-object-format"}),
+					store.TestGit(dir, []string{"for-each-ref", "--format=%(refname) %(objectname) %(symref) %(upstream)"}),
+					strings.Join(config, "\n"),
+				}, "\n")
+			}
+			if got, want := state(checkout.WorktreeRoot), state(reference); got != want {
+				t.Errorf("managed clone:\n%s\ngit clone --no-checkout:\n%s", got, want)
+			}
+		})
+	}
+}

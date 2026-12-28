@@ -34,7 +34,7 @@ func TestLocalNetworkGitUnattended(t *testing.T) {
 	}
 	for _, tc := range []struct{ site, verb string }{
 		{"checkpoint", "ls-remote"},
-		{"snapshot", "clone"},
+		{"snapshot", "ls-remote"},
 		{"legacy", "clone"},
 		{"exact", "fetch"},
 	} {
