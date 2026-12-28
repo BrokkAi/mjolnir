@@ -44,6 +44,10 @@ func TestMigrationLayoutLinks(t *testing.T) {
 				t.Helper()
 				requireNoError(t, os.Symlink(target, filepath.Join(w.aConfig, name)))
 			}
+			dangling := map[string]string{
+				"missing-detour": "missing/../projects/preferences.json",
+				"file-detour":    "b/../projects/preferences.json",
+			}
 			transferWrite(t, filepath.Join(w.aConfig, "projects/preferences.json"), []byte("{}"))
 			if shared {
 				transferWrite(t, filepath.Join(w.aConfig, "preferences.json"), []byte("{}"))
@@ -56,10 +60,16 @@ func TestMigrationLayoutLinks(t *testing.T) {
 				link("project", "projects/preferences.json")
 				link("root-link", ".")
 				link("preferences-link", "root-link/projects/preferences.json")
+				link("root-up", "../data")
+				link("sub/data-root", "../../data")
+				for name, target := range dangling {
+					link(name, target)
+				}
 				link("store.db", "mj.sqlite3")
 				if tc.source == "alias" {
 					link("via-data", "../data/projects/preferences.json")
 					link("via-parent", "../alias/data/projects/preferences.json")
+					link("external-root", "../config")
 				}
 			} else {
 				link("go.json", "projects/preferences.json")
@@ -113,8 +123,8 @@ func TestMigrationLayoutLinks(t *testing.T) {
 					t.Errorf("%s (%v) should resolve to %s (%v)", link, err, actual, fileErr)
 				}
 				if want != "" {
-					if data, err := os.ReadFile(actual); err != nil || string(data) != want {
-						t.Errorf("%s: got %q (%v), want %q", actual, data, err, want)
+					if data, err := os.ReadFile(filepath.Join(link, leaf)); err != nil || string(data) != want {
+						t.Errorf("read through %s: got %q (%v), want %q", link, data, err, want)
 					}
 				}
 				if _, err := os.Lstat(shadow); shadow != actual && !os.IsNotExist(err) {
@@ -133,7 +143,25 @@ func TestMigrationLayoutLinks(t *testing.T) {
 				local("local.json", "preferences.json", "preferences.json", "{}")
 				local("detour", "", "preferences.json", "{}")
 				local("sub/a", "../b", "b", "nested")
-				check(filepath.Join(w.bConfig, "root-link"), ".", "preferences.json", filepath.Join(w.bConfig, "preferences.json"), filepath.Join(w.bData, "preferences.json"), "{}", false)
+				checkRoot := func(name, expected string) {
+					t.Helper()
+					check(filepath.Join(w.bConfig, name), expected, "preferences.json", filepath.Join(w.bConfig, "preferences.json"), filepath.Join(w.bData, "preferences.json"), "{}", false)
+				}
+				checkRoot("root-link", ".")
+				checkRoot("root-up", ".")
+				checkRoot("sub/data-root", "..")
+				if tc.source == "alias" {
+					checkRoot("external-root", ".")
+				}
+				for name, target := range dangling {
+					path := filepath.Join(w.bConfig, name)
+					if got, err := os.Readlink(path); err != nil || got != target {
+						t.Errorf("link %s = %q (%v), want %q", path, got, err, target)
+					}
+					if _, err := os.Stat(path); err == nil {
+						t.Errorf("dangling link %s unexpectedly resolves", path)
+					}
+				}
 				check(filepath.Join(w.bConfig, "store.db"), "mj.sqlite3", "", core.DataLayoutAt(w.bData).Database(), filepath.Join(w.bConfig, "mj.sqlite3"), "", split)
 				check(filepath.Join(w.bConfig, "token-link"), dir+"/token", "", filepath.Join(w.bConfig, "other-keys/token"), filepath.Join(w.bData, "other-keys/token"), "credential", split)
 				if split {

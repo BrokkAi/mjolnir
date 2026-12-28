@@ -743,15 +743,25 @@ func (l migrationSourceLayout) relocateLink(key scanKey, link FileKindSymlink, s
 		return link, nil
 	}
 	parent := filepath.Dir(key.V1)
-	path := core.ResolveParentSteps(core.PathPush(core.PathPush(l.root(key.V0), parent), link.Target))
-	suffix := l.sharedLinkSuffix(path)
+	raw := core.PathPush(core.PathPush(l.root(key.V0), parent), link.Target)
+	// Cleaning ".." can hide a missing or non-directory path component.
+	rawInfo, err := os.Lstat(raw)
+	if err != nil {
+		return link, nil
+	}
+	path := core.ResolveParentSteps(raw)
+	suffix := l.sharedLinkSuffix(raw, path, rawInfo)
 	if suffix == "" {
 		return link, nil
 	}
-	suffix = filepath.Clean(suffix)
-	owner := l.scope(core.PathComponents(suffix)[0])
-	if !publishesLinkTarget(owner, suffix, source) {
-		return link, nil
+	// A link to the root itself stays in its own tree if the destination splits.
+	owner := key.V0
+	if suffix != "." {
+		suffix = filepath.Clean(suffix)
+		owner = l.scope(core.PathComponents(suffix)[0])
+		if !publishesLinkTarget(owner, suffix, source) {
+			return link, nil
+		}
 	}
 	if owner == key.V0 || destination.sharedRoots() {
 		relative, err := filepath.Rel(parent, suffix)
@@ -767,17 +777,25 @@ func (l migrationSourceLayout) relocateLink(key scanKey, link FileKindSymlink, s
 	return link, nil
 }
 
-// Start at the parent so the leaf stays intact. The deepest ancestor
-// matching the shared root accounts for links back into it, even via ".".
-func (l migrationSourceLayout) sharedLinkSuffix(path string) string {
+// Return "." for the root, or the suffix below its deepest alias. Keep a
+// named leaf intact even when it is itself a symlink to the root.
+func (l migrationSourceLayout) sharedLinkSuffix(raw, path string, rawInfo os.FileInfo) string {
 	root, err := os.Stat(l.dataDir)
 	if err != nil {
 		return ""
+	}
+	if os.SameFile(root, rawInfo) {
+		return "."
 	}
 	for dir, ok := core.HostPathParent(path); ok; dir, ok = core.HostPathParent(dir) {
 		if info, err := os.Stat(dir); err == nil && os.SameFile(root, info) {
 			suffix, _ := core.StripNormalPrefix(path, dir)
 			return suffix
+		}
+	}
+	if rawInfo.Mode()&os.ModeSymlink != 0 {
+		if info, err := os.Stat(raw); err == nil && os.SameFile(root, info) {
+			return "."
 		}
 	}
 	return ""
