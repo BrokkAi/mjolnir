@@ -19,6 +19,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
 )
@@ -310,7 +311,8 @@ func WorkerBinarySourceSnapshotCapture(cacheRoot string, resolve func(arch strin
 	for index, key := range architectures {
 		group.Go(func() {
 			defer func() {
-				if recover() != nil {
+				if p := async.CapturePanic(recover()); p != nil {
+					slog.Error("resolving worker source panicked", "arch", key.Arch, "requirement", key.Requirement, "panic", p.Error(), "stack", p.Stack)
 					resolved[index] = resolution{err: fmt.Errorf(
 						"resolving the worker source for %s (%s) panicked", key.Arch, key.Requirement)}
 				}
@@ -375,7 +377,8 @@ func WorkerBinarySourceSnapshotCapture(cacheRoot string, resolve func(arch strin
 	for index, path := range uniquePaths {
 		group.Go(func() {
 			defer func() {
-				if recover() != nil {
+				if p := async.CapturePanic(recover()); p != nil {
+					slog.Error("pinning worker source panicked", "path", path, "panic", p.Error(), "stack", p.Stack)
 					pins[index] = pin{err: fmt.Errorf("pinning %s panicked", path)}
 				}
 			}()
