@@ -752,7 +752,9 @@ func handlePreRelayRequest(root string, request *core.RelayRequestEnvelope, maxP
 	// connection and answered readiness, and then goes away.
 	if _, waiting := request.Request.(core.RelayRequestWaitForChange); waiting &&
 		standInExists(filepath.Join(root, "exit-while-waiting-for-native")) {
-		standInMust(os.Rename(filepath.Join(root, "exit-while-waiting-for-native"), filepath.Join(root, core.FencedWorkerExitFile)), "publish worker exit")
+		layout, err := core.LocalWorkerRootLayout(root)
+		standInMust(err, "select stand-in layout")
+		standInMust(os.Rename(filepath.Join(root, "exit-while-waiting-for-native"), filepath.Join(root, layout.ExitEvidence)), "publish worker exit")
 		os.Exit(1)
 	}
 	var payload core.RelayResponsePayload
