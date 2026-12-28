@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
@@ -287,4 +288,79 @@ func TestBrowserSendPresentationKey(t *testing.T) {
 		t.Errorf("queue-only update: ResetThroughSeq = %d, want 3", got.ResetThroughSeq)
 	}
 	project(4, "completed", "Fix CI", 3)
+}
+
+func TestBrowserOneShotRecipientRename(t *testing.T) {
+	const sender = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	const recipient = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+	records := core.NewStateState()
+	records.EnvironmentOwners.Insert(sender, sender)
+	records.Sessions.Insert(sender, feedRecord(sender, core.SessionStateRunning))
+	record := feedRecord(recipient, core.SessionStateRunning)
+	record.Title = "Original"
+	records.Sessions.Insert(recipient, record)
+	owner := newRuntimeStateOwner(controller.Controller{Config: core.DefaultConfig(), State: records}, nil)
+	owner.transcripts.Insert(sender, messageTailForTest(sender, `{"session_id":"`+recipient+`"}`))
+	state := &RuntimeState{ownerField: async.NewMutex(owner), revisions: newRuntimeRevisions(0)}
+	initLocked(&state.browser, defaultBrowserState())
+
+	// Keep every read in flight until all three have captured their inputs.
+	held := make([]func(), maxConcurrentConversationProjections)
+	for i := range held {
+		release, err := state.browserProjectionPermits().acquire(t.Context(), false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(release)
+		held[i] = release
+	}
+	type result struct {
+		view *client.WebBrowserTranscript
+		err  error
+	}
+	var reads [3]chan result
+	for i, wantFlights := range []int{1, 1, 2} {
+		if i == 1 {
+			state.revisions.publish()
+		}
+		if i == 2 {
+			feedWithOwner(state, func(owner *runtimeStateOwner) {
+				owner.editSessions(func(sessions *core.SnapshotMap[string, core.SessionRecord]) any {
+					record.Title = "Renamed"
+					sessions.Insert(recipient, record)
+					return nil
+				})
+			})
+		}
+		reads[i] = make(chan result, 1)
+		go func() {
+			view, err := state.projectBrowserConversation(t.Context(), t.Context(), sender)
+			reads[i] <- result{view, err}
+		}()
+		var flights int
+		feedEventually(t, 2*time.Second, time.Millisecond, "browser reads registered", func() bool {
+			waiters := 0
+			state.browser.With(func(b *browserState) {
+				flights = len(b.oneShots)
+				for _, f := range b.oneShots {
+					waiters += f.waiters
+				}
+			})
+			return waiters == i+1
+		})
+		if flights != wantFlights {
+			t.Errorf("%d readers joined %d flights, want %d", i+1, flights, wantFlights)
+		}
+	}
+	for _, release := range held {
+		release()
+	}
+	for i, name := range []string{"Original", "Original", "Renamed"} {
+		got := <-reads[i]
+		if got.err != nil || got.view == nil || len(got.view.Entries) != 1 || len(got.view.Entries[0].Lines) == 0 {
+			t.Errorf("read %d: want recipient %q, got %+v, err %v", i+1, name, got.view, got.err)
+		} else if line := got.view.Entries[0].Lines[0]; line != "mj_send_message "+name {
+			t.Errorf("read %d: want recipient %q, got %q", i+1, name, line)
+		}
+	}
 }

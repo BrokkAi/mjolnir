@@ -1353,6 +1353,14 @@ func messageLabel(record *core.SessionRecord) string {
 	return core.BoundedOneLine(record.NoticeName(), core.MessageNameChars)
 }
 
+func sameMessageName(a, b *core.SessionRecord) bool {
+	return a.CreatedAt == b.CreatedAt && messageLabel(a) == messageLabel(b)
+}
+
+func sameMessageVisibility(a, b *core.SubagentMetadata) bool {
+	return a.Kind.IsHiddenFromAgents() == b.Kind.IsHiddenFromAgents()
+}
+
 func (m *messageNames) name(item *core.TranscriptItem, requestedIDs *[]string) *core.TranscriptItem {
 	return transcript.WithMessageNames(item, func(requested string) string {
 		if m.state == nil {
@@ -1469,17 +1477,11 @@ func (h *runtimeHistory) nameMessages(full *wiretypes.RuntimeProjection) message
 	}
 	state := core.StateState{Sessions: full.Records, Subagents: full.Subagents}
 	named := h.full.Transcripts
-	sameName := func(a, b *core.SessionRecord) bool {
-		return a.CreatedAt == b.CreatedAt && messageLabel(a) == messageLabel(b)
-	}
-	sameVisibility := func(a, b *core.SubagentMetadata) bool {
-		return a.Kind.IsHiddenFromAgents() == b.Kind.IsHiddenFromAgents()
-	}
 	changed := make(map[string]struct{})
-	for id := range before.Records.Changes(full.Records, sameName) {
+	for id := range before.Records.Changes(full.Records, sameMessageName) {
 		changed[id] = struct{}{}
 	}
-	for id := range before.Subagents.Changes(full.Subagents, sameVisibility) {
+	for id := range before.Subagents.Changes(full.Subagents, sameMessageVisibility) {
 		changed[id] = struct{}{}
 	}
 	dirty := make(map[string]map[wiretypes.TailMapKey]struct{})

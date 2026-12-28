@@ -102,8 +102,9 @@ type browserConversationDemand struct {
 }
 
 type browserOneShotKey struct {
-	sessionID string
-	key       conversationProjectionKey
+	sessionID            string
+	messageNamesRevision uint64
+	key                  conversationProjectionKey
 }
 
 type browserOneShotFlight struct {
@@ -455,9 +456,9 @@ func (r *RuntimeState) recordBrowserAction(id *string, errorArg *string, launchF
 }
 
 type browserProjectionCapture struct {
+	browserOneShotKey
 	state core.StateState
 	tail  *wiretypes.SessionTail
-	key   conversationProjectionKey
 	found bool
 }
 
@@ -467,7 +468,16 @@ func captureBrowserProjectionLocked(owner *runtimeStateOwner, id string) browser
 	if record == nil || !record.State.IsActive() || tail == nil {
 		return browserProjectionCapture{}
 	}
-	return browserProjectionCapture{state: owner.controller().State, tail: tail, key: conversationProjectionKeyOf(&tail.Header), found: true}
+	return browserProjectionCapture{
+		browserOneShotKey: browserOneShotKey{
+			sessionID:            id,
+			key:                  conversationProjectionKeyOf(&tail.Header),
+			messageNamesRevision: owner.messageNamesRevision,
+		},
+		state: owner.controller().State,
+		tail:  tail,
+		found: true,
+	}
 }
 
 func (r *RuntimeState) projectBrowserConversation(ctx context.Context, shutdown context.Context, id string) (*client.WebBrowserTranscript, error) {
@@ -508,7 +518,7 @@ func (r *RuntimeState) projectBrowserConversation(ctx context.Context, shutdown 
 		r.browser.With(func(b *browserState) {
 			capture.key.display = b.displayRevision
 			display = b.display
-			flightKey = browserOneShotKey{sessionID: id, key: capture.key}
+			flightKey = capture.browserOneShotKey
 			previous := b.inputs.conversations.GetShared(id)
 			if cached := b.transcripts.Borrow().GetShared(id); cached != nil && previous != nil && previous.key.display == b.displayRevision {
 				immediate, hit = *cached, true
