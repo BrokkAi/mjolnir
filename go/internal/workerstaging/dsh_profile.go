@@ -14,30 +14,38 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
 
+// Bundle layers stay at their staged paths. Only the two user layers
+// (no target path) are combined into the staged SDK patch.
+type dshLayer struct {
+	dshPaths
+	rows           *yaml.Node
+	installedGroup string
+}
+
 // DSH applies one flat list in SDK then home order. Stage that list as the
 // SDK patch so discovery, grant filtering, the reviewer and the worker all
 // read the same rows. The worker still owns the final home policy layer.
-func stageDshProfile(source, destination, sdkPath string) error {
+func stageDshProfile(source, destination, sdkPath string) ([]profileGrantFile, error) {
 	// A configured home may itself be a link. Resolve that trusted root
 	// once, then confine every read below it to the opened directory.
 	resolved, err := filepath.EvalSymlinks(source)
 	if errors.Is(err, os.ErrNotExist) {
-		return nil
+		return nil, nil
 	}
 	if err != nil {
-		return err
+		return nil, err
 	}
 	profile, err := core.ConfinedDirOpenRoot(resolved)
 	if err != nil || profile == nil {
-		return err
+		return nil, err
 	}
 	defer profile.Close() //nolint:errcheck // directory handle
 	stage, err := core.ConfinedDirOpenRoot(destination)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if stage == nil {
-		return os.ErrNotExist
+		return nil, os.ErrNotExist
 	}
 	defer stage.Close() //nolint:errcheck // directory handle
 	sdk := stagedDshSDK{stage, filepath.FromSlash(sdkPath)}
@@ -46,117 +54,139 @@ func stageDshProfile(source, destination, sdkPath string) error {
 	// and package trees still use the no-follow directory handles.
 	root, err := os.OpenRoot(resolved)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	defer root.Close() //nolint:errcheck // directory handle
 	patchFiles := core.DshProfilePatchFiles(resolved)
 	sdkSource := filepath.Dir(filepath.FromSlash(patchFiles[0]))
 	packages := dshPackages{profile, sdk, dshModuleRoots(sdkSource, sdk.path), make(map[string]bool)}
-	inserts := make(dshInserts)
-	combined := yaml.Node{Kind: yaml.SequenceNode}
+	layers, err := packages.stageBundles(sdkSource)
+	if err != nil {
+		return nil, err
+	}
 	var original []byte
 	rewrite := false
 	for _, file := range patchFiles {
 		patch := filepath.FromSlash(file)
 		kind, data, err := core.ReadDshPatch(root, patch)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		switch kind {
 		case core.RegularFileAbsent:
 			continue
 		case core.RegularFileNotRegular:
-			return fmt.Errorf("DSH patch %s is not a regular file", file)
+			return nil, fmt.Errorf("DSH patch %s is not a regular file", file)
 		case core.RegularFileBytes:
 		}
 		rows, err := parseDshProfilePatch(file, data)
 		if err != nil {
-			return err
+			return nil, err
 		}
-		indexInsert := false
-		for entry, inserted := range dshEntries(rows) {
-			if !inserted {
-				indexInsert = inserts.patch(entry)
-				continue
-			}
-			id := dshString(entry, "id")
-			if indexInsert && id != "" {
-				inserts[id] = dshInsert{group: dshGroup(entry)}
-			}
-			name := dshMember(entry, "name")
-			if name == nil || name.ShortTag() != "!!str" {
-				continue
-			}
-			local, err := stageDshPlugin(profile, sdk, source, patch, name.Value)
-			if err != nil {
-				return fmt.Errorf("stage DSH plugin %q in %s: %w", name.Value, file, err)
-			}
-			if local == "" {
-				if err := packages.stageInsert(name.Value); err != nil {
-					return fmt.Errorf("stage DSH package %q in %s: %w", name.Value, file, err)
-				}
-			} else {
-				if indexInsert && id != "" {
-					target := inserts[id]
-					target.url = dshInsertURL(source, patch, name.Value)
-					inserts[id] = target
-				}
-				name.Value = local
-				rewrite = true
-			}
-		}
-		rewrite = rewrite || original != nil
+		layers = append(layers, dshLayer{dshPaths: dshPaths{source: patch}, rows: rows})
+		rewrite = original != nil
 		original = data
-		combined.Content = append(combined.Content, rows.Content...)
 	}
-	if err := packages.stageBundles(sdkSource); err != nil {
-		return err
+
+	inserts := make(dshInserts)
+	combined := yaml.Node{Kind: yaml.SequenceNode}
+	var grants []profileGrantFile
+	for _, layer := range layers {
+		if layer.installedGroup != "" {
+			inserts[layer.installedGroup] = dshInsert{name: "cordis:group", group: true}
+			continue
+		}
+		changed, err := inserts.apply(layer, source, packages)
+		if err != nil {
+			return nil, err
+		}
+		if layer.target != "" {
+			grants = append(grants, profileGrantFile{layer.target, omitDshWritableRoots})
+			continue
+		}
+		rewrite = rewrite || changed
+		combined.Content = append(combined.Content, layer.rows.Content...)
 	}
 	if original == nil {
-		return nil
+		return grants, nil
 	}
 	if rewrite {
 		original, err = yaml.Marshal(&combined)
 		if err != nil {
-			return err
+			return nil, err
 		}
 	}
-	return sdk.write(core.DshHomePatchFile, original)
+	return grants, sdk.write(core.DshHomePatchFile, original)
 }
 
-// DSH indexes the last inserted row for each id, across both patches.
+// DSH indexes the last row with each id, in bundle, SDK and home order.
 type dshInsert struct {
-	url   string
-	group bool
+	name        string
+	group, file bool
 }
 
 type dshInserts map[string]dshInsert
 
-// patch reports whether DSH will index this patch's inserts.
-func (inserts dshInserts) patch(entry *yaml.Node) bool {
-	id := dshString(entry, "id")
-	target, known := inserts[id]
-	if dshMember(entry, "insert") != nil {
-		// DSH skips inserts targeting an absent or non-group row.
-		return id == "" || target.group
-	}
-	if !known {
-		return false
-	}
-	// DSH anchors inserts but compares assertion names literally. Check
-	// before relocation, when the original URL is still known. Leave
-	// mismatches intact so DSH still skips those overrides.
-	if name := dshString(entry, "name"); name != "" {
-		if name != target.url {
-			return false
+// Process only top-level patches. A failed insert contributes neither
+// assets nor ids. Children of a successful group are indexed in place.
+func (inserts dshInserts) apply(layer dshLayer, source string, packages dshPackages) (bool, error) {
+	rewrite := false
+	for _, patch := range layer.rows.Content {
+		id := dshString(patch, "id")
+		target, known := inserts[id]
+		insert := dshMember(patch, "insert")
+		if insert == nil {
+			assertion := dshString(patch, "name")
+			if !known || (assertion != "" && assertion != target.name) {
+				continue
+			}
+			// DSH anchors inserted paths but compares assertions literally.
+			// Clear only a proven match before its URL changes on transfer.
+			if layer.target == "" && assertion != "" && target.file {
+				dshMember(patch, "name").SetString("")
+				rewrite = true
+			}
+			if dshMember(patch, "group") != nil {
+				target.group = dshGroup(patch)
+				inserts[id] = target
+			}
+			continue
 		}
-		dshMember(entry, "name").SetString("")
+		if id != "" && !target.group {
+			continue
+		}
+		for entry := range dshGroupRows(insert) {
+			name := dshString(entry, "name")
+			row := dshInsert{name: name, group: dshGroup(entry)}
+			if dshFileName(name) {
+				row.name = dshInsertURL(source, layer.source, name)
+				row.file = true
+			}
+			if child := dshString(entry, "id"); child != "" {
+				inserts[child] = row
+			}
+			// Bundles travel with their files and declared dependencies.
+			if layer.target != "" || name == "" {
+				continue
+			}
+			if row.file {
+				local, err := stageDshPlugin(packages.source, packages.destination, source, layer.source, name)
+				if err != nil {
+					return false, fmt.Errorf("stage DSH plugin %q in %s: %w", name, layer.source, err)
+				}
+				dshMember(entry, "name").Value = local
+				rewrite = true
+			} else if err := packages.stageInsert(name); err != nil {
+				return false, fmt.Errorf("stage DSH package %q in %s: %w", name, layer.source, err)
+			}
+		}
 	}
-	if dshMember(entry, "group") != nil {
-		target.group = dshGroup(entry)
-		inserts[id] = target
-	}
-	return false
+	return rewrite, nil
+}
+
+func dshFileName(name string) bool {
+	return strings.HasPrefix(name, "file://") || filepath.IsAbs(name) ||
+		strings.HasPrefix(name, "./") || strings.HasPrefix(name, "../")
 }
 
 // Match Node's pathToFileURL(resolve(dirname(patch), name)).href. A file
@@ -199,10 +229,8 @@ func stageDshPlugin(profile *core.ConfinedDir, sdk stagedDshSDK, source, patch, 
 			return "", fmt.Errorf("invalid local file URL")
 		}
 		name = path
-	case strings.HasPrefix(name, "./"), strings.HasPrefix(name, "../"):
-		name = filepath.Join(filepath.Dir(patch), name)
 	case !filepath.IsAbs(name):
-		return "", nil // DSH resolves package names on the target.
+		name = filepath.Join(filepath.Dir(patch), name)
 	}
 	if filepath.IsAbs(name) {
 		relative, err := filepath.Rel(profile.Path(), name)
@@ -326,20 +354,34 @@ func dshGroup(entry *yaml.Node) bool {
 	return group != nil && strings.EqualFold(group.Value, "true")
 }
 
-// Only inserted rows and their group children load plugins. A name on a
-// patch row is an assertion. An ordinary plugin's config is opaque data.
-func dshEntries(rows *yaml.Node) iter.Seq2[*yaml.Node, bool] {
-	return func(yield func(*yaml.Node, bool) bool) {
-		var visit func(*yaml.Node, bool) bool
-		visit = func(entries *yaml.Node, inserted bool) bool {
+// The pinned loader indexes inserted rows and their group children.
+// A plugin's other configuration is opaque.
+func dshGroupRows(rows *yaml.Node) iter.Seq[*yaml.Node] {
+	return func(yield func(*yaml.Node) bool) {
+		var visit func(*yaml.Node) bool
+		visit = func(entries *yaml.Node) bool {
 			if entries == nil || entries.Kind != yaml.SequenceNode {
 				return true
 			}
 			for _, entry := range entries.Content {
-				if !yield(entry, inserted) || !visit(dshMember(entry, "insert"), true) {
+				if !yield(entry) || dshGroup(entry) && !visit(dshMember(entry, "config")) {
 					return false
 				}
-				if dshGroup(entry) && !visit(dshMember(entry, "config"), inserted) {
+			}
+			return true
+		}
+		visit(rows)
+	}
+}
+
+// Policy checks and grant filtering inspect every declared insert, even
+// when the target runtime could skip a layer or a particular patch.
+func dshEntries(rows *yaml.Node) iter.Seq2[*yaml.Node, bool] {
+	return func(yield func(*yaml.Node, bool) bool) {
+		var visit func(*yaml.Node, bool) bool
+		visit = func(entries *yaml.Node, inserted bool) bool {
+			for entry := range dshGroupRows(entries) {
+				if !yield(entry, inserted) || !visit(dshMember(entry, "insert"), true) {
 					return false
 				}
 			}

@@ -29,8 +29,9 @@ import (
 // writable_paths. A rule stays when it only takes access away, when its path is
 // relative to the project, and when it is not known to be about a path. A file
 // with nothing to leave out is not written.
-func OmitProfilePathGrants(harness core.HarnessKind, home string, backend *core.TargetsTargetLocator) ([]string, error) {
-	removed, err := omitFromProfile(profileGrantFiles(harness, backend.HostOS()), "path rules", home, backend)
+func (s StagedProfile) OmitProfilePathGrants(backend *core.TargetsTargetLocator) ([]string, error) {
+	files := append(profileGrantFiles(s.harness, backend.HostOS()), s.extraGrants...)
+	removed, err := omitFromProfile(files, "path rules", s.home, backend)
 	slices.Sort(removed)
 	return slices.Compact(removed), err
 }

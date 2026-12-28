@@ -242,3 +242,66 @@ func TestDshProfileValidatesSelectedBundlePatches(t *testing.T) {
 		})
 	}
 }
+
+func TestDshProfileSkipsIgnoredTopLevelInserts(t *testing.T) {
+	home := t.TempDir()
+	const patch = `- insert: [{id: plain, name: plain}]
+- id: absent
+  insert: [{name: ./missing.mjs}, {name: ./ignored.mjs}, {name: ignored}]
+- id: plain
+  insert: [{name: ./missing.mjs}, {name: ./ignored.mjs}, {name: ignored}]
+`
+	writeFixture(t, filepath.Join(home, core.DshHomePatchFile), []byte(patch))
+	writeFixture(t, filepath.Join(home, "ignored.mjs"), []byte("ignored"))
+	writeFixture(t, filepath.Join(home, core.DshSdkDirectory, "node_modules/ignored/package.json"), []byte("{}"))
+	sdk, err := stageDshPackageFixture(t, home)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := readFixture(t, filepath.Join(sdk, core.DshHomePatchFile)); got != patch {
+		t.Fatalf("ignored inserts rewrote patch:\n%s", got)
+	}
+	for _, path := range []string{"mj-plugins/ignored.mjs", "node_modules/ignored/package.json"} {
+		if _, err := os.Stat(filepath.Join(sdk, path)); !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("ignored insert staged %s (stat error %v)", path, err)
+		}
+	}
+
+	writeFixture(t, filepath.Join(home, core.DshHomePatchFile), []byte(`- insert: [{id: active, group: true}]
+- id: active
+  insert: [{name: ./missing.mjs}]`))
+	if _, err := stageDshPackageFixture(t, home); err == nil || !strings.Contains(err.Error(), "missing.mjs") {
+		t.Fatalf("missing active script error = %v", err)
+	}
+}
+
+func TestDshProfileIndexesNestedAndOptionalGroupsInOrder(t *testing.T) {
+	home := t.TempDir()
+	sdk := filepath.Join(home, core.DshSdkDirectory)
+	writeFixture(t, filepath.Join(sdk, "package.json"), []byte(`{"dsh":{"profile":{"bundles":["bundle",
+	"@deepseek-ai/dsh-experimental-session-search","@deepseek-ai/dsh-experimental-ralph-bundle",
+	"@deepseek-ai/dsh-experimental-terminal-bundle"]}}}`))
+	bundle := filepath.Join(sdk, "node_modules/bundle")
+	writeFixture(t, filepath.Join(bundle, "package.json"), []byte(`{"dsh":{"bundle":{"patch":"layer.yml"}}}`))
+	writeFixture(t, filepath.Join(bundle, "layer.yml"), []byte(`- insert: [{id: outer, group: true, config: [{id: nested, group: true}]}]`))
+	writeFixture(t, filepath.Join(home, core.DshSdkPatchFile), []byte(`- id: nested
+  insert: [{id: child, group: true}]
+- insert: [{id: duplicate, name: first}, {id: duplicate, name: second}]
+`))
+	patch := "- {id: duplicate, name: second, group: true}\n"
+	groups := []string{"child", "optional-session-search", "optional-ralph", "optional-persistent-terminals", "duplicate"}
+	for _, id := range groups {
+		patch += "- id: " + id + "\n  insert: [{name: ./" + id + ".mjs}]\n"
+		writeFixture(t, filepath.Join(home, id+".mjs"), []byte(id))
+	}
+	writeFixture(t, filepath.Join(home, core.DshHomePatchFile), []byte(patch))
+	staged, err := stageDshPackageFixture(t, home)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range groups {
+		if got := readFixture(t, filepath.Join(staged, "mj-plugins", id+".mjs")); got != id {
+			t.Errorf("script for %s = %q", id, got)
+		}
+	}
+}

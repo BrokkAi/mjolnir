@@ -31,10 +31,11 @@ func TestDshProfileHomePatchKeepsEndpointWhenContainerRootsAreOmitted(t *testing
 		{Kind: core.TargetsTargetLocatorSshPodman, SSH: &ssh},
 	} {
 		staged := t.TempDir()
-		if err := StageProfile(&profile, core.ProfileOnlySite(core.ThisMachineOS()), core.SkillSources{}, staged); err != nil {
+		files, err := StageProfileWithCatalog("dsh", &profile, core.SkillSources{}, staged, core.ProfileOnlySite(core.ThisMachineOS()), nil, nil)
+		if err != nil {
 			t.Fatal(err)
 		}
-		if _, err := OmitProfilePathGrants(profile.Kind, staged, &backend); err != nil {
+		if _, err := files.OmitProfilePathGrants(&backend); err != nil {
 			t.Fatal(err)
 		}
 		patch := readFixture(t, filepath.Join(staged, profile.Kind.StagedUserPath(core.DshSdkPatchFile)))
@@ -119,8 +120,9 @@ func TestDshProfileStagesNestedGroupInsertAndOmitsRemoteWritableRoots(t *testing
 			"        - insert:\n"+
 			"            - id: sandbox-policy\n"+
 			"              config: {additionalWritableRoots: ["+hostRoot+", ./out]}\n"+
-			"            - id: mine\n"+
-			"              name: ./mine.mjs\n",
+			"            - name: ./ignored.mjs\n"+
+			"        - id: mine\n"+
+			"          name: ./mine.mjs\n",
 	))
 	writeFixture(t, filepath.Join(home, "mine.mjs"), []byte(script))
 	ssh := core.SshTargetFromSshConnection(&core.SshConnection{Host: "host.test", Os: core.SshHostOsPosix})
@@ -130,10 +132,11 @@ func TestDshProfileStagesNestedGroupInsertAndOmitsRemoteWritableRoots(t *testing
 	} {
 		staged := t.TempDir()
 		profile := core.NewHarnessProfile(core.HarnessKindDsh, home)
-		if err := StageProfile(&profile, core.ProfileOnlySite(core.ThisMachineOS()), core.SkillSources{}, staged); err != nil {
+		files, err := StageProfileWithCatalog("dsh", &profile, core.SkillSources{}, staged, core.ProfileOnlySite(core.ThisMachineOS()), nil, nil)
+		if err != nil {
 			t.Fatal(err)
 		}
-		if _, err := OmitProfilePathGrants(profile.Kind, staged, &backend); err != nil {
+		if _, err := files.OmitProfilePathGrants(&backend); err != nil {
 			t.Fatal(err)
 		}
 		patch := readFixture(t, filepath.Join(staged, profile.Kind.StagedUserPath(core.DshSdkPatchFile)))

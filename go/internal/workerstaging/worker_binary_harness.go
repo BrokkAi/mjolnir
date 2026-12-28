@@ -294,10 +294,23 @@ func SharedProfilePaths(harness core.HarnessKind) []string {
 	return paths
 }
 
+// StagedProfile tracks the files selected while staging one harness home.
+type StagedProfile struct {
+	harness     core.HarnessKind
+	home        string
+	extraGrants []profileGrantFile
+}
+
 // StageProfile stages the selected profile with user instructions and skills.
 // Use StageProfileWithCatalog when the harness needs its model catalog.
 func StageProfile(profile *core.HarnessProfile, site core.LaunchSite, skillSources core.SkillSources, destination string) error {
+	var staged StagedProfile
+	return staged.stage(profile, site, skillSources, destination)
+}
+
+func (s *StagedProfile) stage(profile *core.HarnessProfile, site core.LaunchSite, skillSources core.SkillSources, destination string) error {
 	harness := profile.Kind
+	*s = StagedProfile{harness: harness, home: destination}
 	source := profile.Home
 	if err := os.MkdirAll(destination, 0o777); err != nil {
 		return rustIOError(err)
@@ -315,7 +328,7 @@ func StageProfile(profile *core.HarnessProfile, site core.LaunchSite, skillSourc
 		}
 		group.Go(func() {
 			if entry.kind == dshProfile {
-				failures[index] = stageDshProfile(source, destination, entry.stagedPath(harness))
+				s.extraGrants, failures[index] = stageDshProfile(source, destination, entry.stagedPath(harness))
 				return
 			}
 			name := entry.path
@@ -463,9 +476,10 @@ func StripStagedRefreshToken(harness core.HarnessKind, destination string) error
 // capability probe all offer the same models: a reviewer staged without the
 // catalog offered OpenAI's built-in model names on a DeepSeek profile
 // (#1320).
-func StageProfileWithCatalog(profileID string, profile *core.HarnessProfile, skillSources core.SkillSources, destination string, site core.LaunchSite, fetch CatalogFetch, cache CatalogCache) error {
-	if err := StageProfile(profile, site, skillSources, destination); err != nil {
-		return err
+func StageProfileWithCatalog(profileID string, profile *core.HarnessProfile, skillSources core.SkillSources, destination string, site core.LaunchSite, fetch CatalogFetch, cache CatalogCache) (StagedProfile, error) {
+	var staged StagedProfile
+	if err := staged.stage(profile, site, skillSources, destination); err != nil {
+		return StagedProfile{}, err
 	}
-	return StageCodexCatalog(profileID, profile, destination, site, fetch, cache)
+	return staged, StageCodexCatalog(profileID, profile, destination, site, fetch, cache)
 }
