@@ -2122,6 +2122,19 @@ func ValidateResumePreflight(sessionID string, profileID *string, targetID strin
 // ValidateNewPreflight validates a new-session preflight request against a
 // snapshot, as the action itself would.
 func ValidateNewPreflight(request *client.NewSessionPreflightRequest, snapshot *ViewerSnapshot) error {
+	return validateNewPreflight(request, snapshot, false)
+}
+
+// ValidateNewPreflightBeforeDiscovery checks the dashboard selection before
+// Git resolves its directory. A picker choice must still be enabled, even
+// though an explicitly named launch can use a disabled profile.
+func ValidateNewPreflightBeforeDiscovery(request *client.NewSessionPreflightRequest, snapshot *ViewerSnapshot) error {
+	choices := *snapshot
+	choices.DisabledProfileIDs = nil
+	return validateNewPreflight(request, &choices, true)
+}
+
+func validateNewPreflight(request *client.NewSessionPreflightRequest, snapshot *ViewerSnapshot, directoryLaunch bool) error {
 	// Auto (Primary) and provider load-balancing submit an empty profile_id;
 	// preflight only validates target, bundle, and mounts, while actual
 	// profile resolution runs when session creation starts.
@@ -2138,6 +2151,7 @@ func ValidateNewPreflight(request *client.NewSessionPreflightRequest, snapshot *
 		BundleID:         request.BundleID,
 		TargetID:         request.TargetID,
 		ProjectDirectory: request.ProjectDirectory,
+		DirectoryLaunch:  directoryLaunch,
 		AdditionalMounts: request.AdditionalMounts,
 	}
 	return validateNewAction(action, snapshot)

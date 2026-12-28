@@ -92,9 +92,13 @@ func TestNewPreflightRejectsABareProjectWithoutAGitHead(t *testing.T) {
 type failedProjectProbe struct {
 	core.CommandExecutorDefaults
 	output core.CommandOutput
+	calls  *atomic.Int32
 }
 
 func (p failedProjectProbe) Execute(*core.CommandSpec) (core.CommandOutput, error) {
+	if p.calls != nil {
+		p.calls.Add(1)
+	}
 	return p.output, nil
 }
 func (p failedProjectProbe) ExecuteWithoutDeadline(c *core.CommandSpec) (core.CommandOutput, error) {
@@ -357,4 +361,37 @@ func prettyJSON(t *testing.T, value any) string {
 		t.Fatalf("could not serialise %T: %v", value, err)
 	}
 	return string(encoded)
+}
+
+func TestNewPreflightRejectsInvalidChoicesBeforeGitDiscovery(t *testing.T) {
+	directory := t.TempDir()
+	for _, tc := range []struct {
+		name, profile, want string
+		disableTarget       bool
+	}{
+		{"disabled profile", "disabled", "unknown profile", false},
+		{"disabled target", "enabled", `runtime "podman" is turned off; turn it on in Settings › Runtimes or choose another`, true},
+		{"missing profile", "missing", "unknown profile", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			config := core.DefaultConfig()
+			profile := core.NewHarnessProfile(core.HarnessKindCodex, t.TempDir())
+			config.Profiles["enabled"] = profile
+			profile.Enabled = false
+			config.Profiles["disabled"] = profile
+			config.Targets["podman"] = core.TargetTemplateLocalPodman{}
+			if tc.disableTarget {
+				config.DisabledTargets = map[string]struct{}{"podman": {}}
+			}
+			var calls atomic.Int32
+			probe := failedProjectProbe{output: core.CommandOutput{Status: 128}, calls: &calls}
+			_, err := preflightNewRequest(config, client.NewSessionPreflightRequest{ProfileID: tc.profile, TargetID: "podman", ProjectDirectory: &directory}, probe)
+			if words, ok := server.CallerFailureWords(err); !ok || words.English() != tc.want {
+				t.Errorf("got %v, want caller refusal %q", err, tc.want)
+			}
+			if n := calls.Load(); n != 0 {
+				t.Errorf("ran %d discovery commands before refusing launch", n)
+			}
+		})
+	}
 }

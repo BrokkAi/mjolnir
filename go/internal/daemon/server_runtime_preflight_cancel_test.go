@@ -44,6 +44,7 @@ func TestCancelNewPreflightGit(t *testing.T) {
 	for _, phase := range []string{"requested", "configured"} {
 		t.Run(phase, func(t *testing.T) {
 			config := core.DefaultConfig()
+			config.Profiles["codex"] = core.NewHarnessProfile(core.HarnessKindCodex, t.TempDir())
 			config.Targets["podman"] = core.TargetTemplateLocalPodman{}
 			root, err := core.Canonicalize(t.TempDir())
 			if err != nil {
