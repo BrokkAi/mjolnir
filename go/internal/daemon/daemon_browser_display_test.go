@@ -13,41 +13,58 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
-func TestBrowserRejectedWarmupReturnsNamedRetryTail(t *testing.T) {
+func TestBrowserRejectedWarmupRetriesPublishedNames(t *testing.T) {
 	const sender = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
 	const recipient = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
 	records := core.NewStateState()
 	records.EnvironmentOwners.Insert(sender, sender)
 	records.Sessions.Insert(sender, feedRecord(sender, core.SessionStateRunning))
-	recipientRecord := feedRecord(recipient, core.SessionStateRunning)
-	recipientRecord.Title = "Live recipient"
-	records.Sessions.Insert(recipient, recipientRecord)
-	// A retry needs only the owner and browser, without a feed or store.
 	owner := newRuntimeStateOwner(controller.Controller{Config: core.DefaultConfig(), State: records}, nil)
 	tail := messageTailForTest(sender, `{"session_id":"`+recipient+`"}`)
 	owner.transcripts.Insert(sender, tail)
-	state := &RuntimeState{ownerField: async.NewMutex(owner)}
+	state := &RuntimeState{ownerField: async.NewMutex(owner), revisions: newRuntimeRevisions(0)}
 	initLocked(&state.browser, defaultBrowserState())
 	gen, release := state.acquireBrowserConversations()
 	defer release()
 
-	key := conversationProjectionKeyOf(&tail.Header)
-	key.digest = "stale"
-	retry := state.installBrowserConversation(sender, key, client.WebBrowserTranscript{}, gen)
-	if retry == nil {
-		t.Fatal("rejected warmup returned no retry tail")
+	results, completed := async.NewMpsc[conversationProjectionResult](1)
+	dispatcher := newConversationProjectionDispatcher(results, projectionShutdown(t))
+	dispatcher.clear(gen)
+	stale := tail
+	stale.Header.AppliedEventDigest = "stale"
+	dispatcher.enqueue(&stale)
+	_, rejected, view, ok := dispatcher.finish(nextConversationProjection(t, completed, "warmup"), true)
+	if !ok || !state.installBrowserConversation(sender, rejected, view, gen) {
+		t.Fatal("stale warmup did not request a retry")
 	}
-	summary := func(tail *wiretypes.SessionTail) string {
-		return tail.Materialized().Transcript[0].Body.(core.TranscriptBodyTool).Presentation.Summary
-	}
-	if got := summary(retry); got != "mj_send_message Live recipient" {
-		t.Errorf("retry summary = %q, want live recipient name", got)
-	}
-	feedWithOwner(state, func(owner *runtimeStateOwner) {
-		if got := summary(owner.transcripts.Index(sender)); got != "mj_send_message recorded" {
-			t.Errorf("retry changed the raw actor summary to %q", got)
+
+	var raw wiretypes.RuntimeProjection
+	raw.Transcripts.Insert(sender, tail)
+	var history runtimeHistory
+	for _, name := range []string{"Live recipient", "Renamed", "recorded"} {
+		record := feedRecord(recipient, core.SessionStateRunning)
+		record.Title = name
+		raw.Records.Insert(recipient, record)
+		previous := history.full.Transcripts.GetShared(sender)
+		publishMessageTails(&history, raw)
+		latest := history.full.Transcripts.Index(sender)
+		if previous == nil {
+			dispatcher.retryAfterRejection(sender, rejected, latest)
+		} else {
+			dispatcher.enqueuePublication(previous, latest)
 		}
-	})
+		_, key, view, ok := dispatcher.finish(nextConversationProjection(t, completed, name), true)
+		if !ok || key != conversationProjectionKeyOf(&tail.Header) || state.installBrowserConversation(sender, key, view, gen) {
+			t.Fatalf("unexpected projection for %q: %+v", name, key)
+		}
+		checkBrowserSend(t, state, sender, name)
+		feedWithOwner(state, func(owner *runtimeStateOwner) {
+			item := owner.transcripts.Index(sender).Materialized().Transcript[0]
+			if got := item.Body.(core.TranscriptBodyTool).Presentation.Summary; got != "mj_send_message recorded" {
+				t.Errorf("publication %q changed raw summary to %q", name, got)
+			}
+		})
+	}
 }
 
 func TestBrowserToolDisplayControlsProjection(t *testing.T) {
@@ -132,20 +149,20 @@ func TestBrowserToolDisplayControlsProjection(t *testing.T) {
 	defer release()
 	key := conversationProjectionKeyOf(&materialized)
 	key.display = revision
-	if retry := state.installBrowserConversation(id, key, *inline, gen); retry != nil {
-		t.Fatalf("inline install returned retry %+v", retry)
+	if state.installBrowserConversation(id, key, *inline, gen) {
+		t.Fatal("inline install requested retry")
 	}
 	nextRevision, changed := state.setBrowserToolDisplay(client.BrowserToolDisplay{Layout: core.ToolOutputGrouped, OutputLines: 5})
 	if !changed || nextRevision <= revision {
 		t.Fatalf("second display change = (%d, %v)", nextRevision, changed)
 	}
-	if retry := state.installBrowserConversation(id, key, *inline, gen); retry == nil {
+	if !state.installBrowserConversation(id, key, *inline, gen) {
 		t.Fatal("stale display result was accepted")
 	}
 	groupedKey := conversationProjectionKeyOf(&materialized)
 	groupedKey.display = nextRevision
-	if retry := state.installBrowserConversation(id, groupedKey, *grouped, gen); retry != nil {
-		t.Fatalf("grouped install returned retry %+v", retry)
+	if state.installBrowserConversation(id, groupedKey, *grouped, gen) {
+		t.Fatal("grouped install requested retry")
 	}
 }
 
@@ -182,6 +199,21 @@ func TestASessionPreviewClipsALongLineBeforeTrimmingIt(t *testing.T) {
 	if spanish[3] != preview.lines[3] {
 		t.Errorf("Spanish message preview %q", spanish[3])
 	}
+}
+
+func checkBrowserSend(t *testing.T, state *RuntimeState, id, name string) *client.WebBrowserTranscript {
+	t.Helper()
+	got, err := state.projectBrowserConversation(t.Context(), t.Context(), id)
+	if err != nil || got == nil {
+		t.Fatalf("browser read: %v %v", got, err)
+	}
+	if name != "" && len(got.Entries) != 1 {
+		t.Fatalf("got %d rows, want one send", len(got.Entries))
+	}
+	if name != "" && (len(got.Entries[0].Lines) == 0 || got.Entries[0].Lines[0] != "mj_send_message "+name) {
+		t.Fatalf("want current recipient %q, got %+v", name, got.Entries[0].Lines)
+	}
+	return got
 }
 
 func TestBrowserSendPresentationKey(t *testing.T) {
@@ -221,19 +253,10 @@ func TestBrowserSendPresentationKey(t *testing.T) {
 		dispatcher.enqueuePublication(previous, &published)
 		previous = &published
 		_, key, view, ok := dispatcher.finish(nextConversationProjection(t, completed, status), true)
-		if !ok || state.installBrowserConversation(id, key, view, gen) != nil {
+		if !ok || state.installBrowserConversation(id, key, view, gen) {
 			t.Fatal("projection rejected")
 		}
-		got, err := state.projectBrowserConversation(t.Context(), t.Context(), id)
-		if err != nil || got == nil {
-			t.Fatalf("browser read: %v %v", got, err)
-		}
-		if name != "" && len(got.Entries) != 1 {
-			t.Fatalf("got %d rows, want one send", len(got.Entries))
-		}
-		if name != "" && (len(got.Entries[0].Lines) == 0 || got.Entries[0].Lines[0] != "mj_send_message "+name) {
-			t.Fatalf("want current recipient %q, got %+v", name, got.Entries[0].Lines)
-		}
+		got := checkBrowserSend(t, state, id, name)
 		if got.ResetThroughSeq != wantResetThrough {
 			t.Errorf("ordinal %d (%q): ResetThroughSeq = %d, want %d", ordinal, name, got.ResetThroughSeq, wantResetThrough)
 		}

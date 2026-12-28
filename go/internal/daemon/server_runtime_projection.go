@@ -172,6 +172,7 @@ type conversationProjectionDispatcher struct {
 		V1 uint64
 	}
 	pending         map[string]conversationProjectionRequest
+	retryOnRevision map[string]struct{}
 	completed       map[string]conversationProjectionKey
 	generations     map[string]uint64
 	permits         *conversationProjectionGate
@@ -195,13 +196,14 @@ func newConversationProjectionDispatcherWithGate(results async.MpscSender[conver
 			V0 conversationProjectionKey
 			V1 uint64
 		}{},
-		pending:     map[string]conversationProjectionRequest{},
-		completed:   map[string]conversationProjectionKey{},
-		generations: map[string]uint64{},
-		permits:     permits,
-		results:     results,
-		shutdown:    shutdown,
-		display:     client.DefaultBrowserToolDisplay(),
+		pending:         map[string]conversationProjectionRequest{},
+		retryOnRevision: map[string]struct{}{},
+		completed:       map[string]conversationProjectionKey{},
+		generations:     map[string]uint64{},
+		permits:         permits,
+		results:         results,
+		shutdown:        shutdown,
+		display:         client.DefaultBrowserToolDisplay(),
 	}
 }
 
@@ -224,6 +226,7 @@ func (c *conversationProjectionDispatcher) enqueuePublication(old, tail *wiretyp
 // retained for any given session.
 func (c *conversationProjectionDispatcher) enqueue(tail *wiretypes.SessionTail) {
 	sessionID := tail.Header.SessionID
+	delete(c.retryOnRevision, sessionID)
 	key := conversationProjectionKeyOf(&tail.Header)
 	key.display = c.displayRevision
 	if completed, found := c.completed[sessionID]; found && !key.isNewerThan(&completed) {
@@ -311,21 +314,45 @@ func (c *conversationProjectionDispatcher) finish(result conversationProjectionR
 	return sessionID, key, projected, true
 }
 
-// retryAfterRejection clears a completed marker for a projection that
-// installBrowserConversation declined (for example due to a newer one-shot
-// floor) and reports whether it queued the latest published tail.
-func (c *conversationProjectionDispatcher) retryAfterRejection(sessionID string, rejected conversationProjectionKey, old, latest *wiretypes.SessionTail) bool {
+// A rollback can arrive during a warmup and be skipped as older. Retry it
+// from the last named publication even if no further watch update arrives.
+func (c *conversationProjectionDispatcher) retryAfterRejection(sessionID string, rejected conversationProjectionKey, latest *wiretypes.SessionTail) {
 	if completed, ok := c.completed[sessionID]; ok && completed == rejected {
 		delete(c.completed, sessionID)
 	}
-	if _, running := c.inFlight[sessionID]; running || latest == nil {
-		return false
+	if _, running := c.inFlight[sessionID]; running {
+		return
 	}
-	c.enqueuePublication(old, latest)
-	return true
+	// The rejected projector can carry entry cursors beyond a rollback.
+	delete(c.projectors, sessionID)
+	if latest == nil {
+		return
+	}
+	latestKey := conversationProjectionKeyOf(&latest.Header)
+	latestKey.display = c.displayRevision
+	// If the owner is ahead of the publication, wait for its revision
+	// instead of rendering the same rejected input in a loop.
+	if latestKey != rejected {
+		c.enqueue(latest)
+	} else {
+		c.retryOnRevision[sessionID] = struct{}{}
+	}
+}
+
+// A repair and its rollback can coalesce into a publication identical to
+// the rejected one. Retry once after processing the ordinary tail changes,
+// which already remove any session they enqueue or forget.
+func (c *conversationProjectionDispatcher) resumeRejected(published *wiretypes.RuntimeProjection) {
+	for id := range c.retryOnRevision {
+		delete(c.retryOnRevision, id)
+		if tail := published.Transcripts.GetShared(id); tail != nil {
+			c.enqueue(tail)
+		}
+	}
 }
 
 func (c *conversationProjectionDispatcher) clear(next uint64) {
+	clear(c.retryOnRevision)
 	if c.demandCancel != nil {
 		c.demandCancel()
 		c.demandCancel = nil
@@ -359,6 +386,7 @@ func (c *conversationProjectionDispatcher) clear(next uint64) {
 // session. An in-flight task is allowed to finish; `finish` receives the
 // current active-state guard and discards its result.
 func (c *conversationProjectionDispatcher) forget(sessionID string) {
+	delete(c.retryOnRevision, sessionID)
 	delete(c.projectors, sessionID)
 	delete(c.pending, sessionID)
 	delete(c.completed, sessionID)

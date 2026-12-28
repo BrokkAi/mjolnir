@@ -6,6 +6,8 @@ package daemon
 
 import (
 	"context"
+	"encoding/json"
+	"slices"
 	"testing"
 	"time"
 
@@ -181,37 +183,116 @@ func TestProjectionClearDoesNotDisturbNewDemand(t *testing.T) {
 }
 
 func TestProjectionRetryAfterRejectionRequeuesWithoutWatchDiff(t *testing.T) {
-	results, completed := async.NewMpsc[conversationProjectionResult](4)
-	d := newConversationProjectionDispatcherWithPermits(results, projectionShutdown(t), 1)
-	d.clear(1)
-	mA := materializedAt(5)
-	mA.AppliedEventDigest = "a"
-	mB := materializedAt(5)
-	mB.AppliedEventDigest = "b"
-	tailA := sessionTailForTest(mA)
-	tailB := sessionTailForTest(mB)
-	d.enqueue(tailA)
-	first := nextConversationProjection(t, completed, "initial projection A did not complete")
-	if _, _, _, ok := d.finish(first, true); !ok {
-		t.Fatal("initial projection A was discarded")
+	tail := func(ordinal uint64, text string) *wiretypes.SessionTail {
+		m := materializedAt(ordinal)
+		content := json.RawMessage(`{"type":"text","text":"` + text + `"}`)
+		m.Transcript = []*core.TranscriptItem{{
+			StableID: "user:1", Position: 1, LatestContentEventOrdinal: &ordinal,
+			Body: core.TranscriptBodyUser{Content: []json.RawMessage{content}},
+		}}
+		return sessionTailForTest(m)
 	}
-	d.retryAfterRejection(mA.SessionID, first.key, tailA, tailB)
-	if _, exists := d.completed[mA.SessionID]; exists {
-		t.Fatal("retryAfterRejection retained rejected completed key")
-	}
-	second := nextConversationProjection(t, completed, "retried projection B did not complete")
-	if second.key != conversationProjectionKeyOf(&mB) {
-		t.Fatalf("retried key = %+v, want digest b", second.key)
-	}
-	// If another render is already in flight, retryAfterRejection only clears a
-	// matching completed entry and leaves pending untouched.
-	d.permits = newConversationProjectionGate(0)
-	if _, _, _, ok := d.finish(second, true); !ok {
-		t.Fatal("retried projection B was discarded")
-	}
-	d.enqueue(tailA)
-	d.retryAfterRejection(mA.SessionID, second.key, tailA, tailB)
+	results, completed := async.NewMpsc[conversationProjectionResult](1)
+	d := newConversationProjectionDispatcherWithPermits(results, projectionShutdown(t), 0)
+	six, five := tail(6, "rejected"), tail(5, "published")
+	d.enqueue(six)
+	d.enqueuePublication(six, five)
 	if len(d.pending) != 0 {
-		t.Fatalf("retryAfterRejection queued %+v while a newer render was in flight", d.pending)
+		t.Fatal("rollback unexpectedly queued behind ordinal 6")
+	}
+	d.permits.addPermits(1)
+	finish := func(want string) conversationProjectionResult {
+		t.Helper()
+		result := nextConversationProjection(t, completed, want)
+		_, _, transcript, ok := d.finish(result, true)
+		if !ok || len(transcript.Entries) != 1 || !slices.Equal(transcript.Entries[0].Lines, []string{want}) {
+			t.Fatalf("projection = %+v (accepted %v), want one row with %q", transcript, ok, want)
+		}
+		return result
+	}
+	first := finish("rejected")
+	projector := d.projectors[first.sessionID]
+	d.retryAfterRejection(first.sessionID, first.key, five)
+	if d.projectors[first.sessionID] == projector {
+		t.Fatal("rollback reused the rejected projector")
+	}
+	if second := finish("published"); second.key != conversationProjectionKeyOf(&five.Header) {
+		t.Fatalf("retried key = %+v, want published ordinal 5", second.key)
+	}
+}
+
+func TestProjectionRetryAfterRejectionPublicationKey(t *testing.T) {
+	for _, change := range []string{"missing", "identical", "coalesced", "digest", "display"} {
+		t.Run(change, func(t *testing.T) {
+			results, completed := async.NewMpsc[conversationProjectionResult](1)
+			d := newConversationProjectionDispatcher(results, projectionShutdown(t))
+			d.setDisplay(d.display, 1)
+			d.enqueue(tailAt(5))
+			first := nextConversationProjection(t, completed, "initial projection")
+			id, key, _, ok := d.finish(first, true)
+			if !ok {
+				t.Fatal("initial projection discarded")
+			}
+			latest := tailAt(5)
+			switch change {
+			case "missing":
+				latest = nil
+			case "digest":
+				latest.Header.AppliedEventDigest = "repair"
+			case "display":
+				d.setDisplay(d.display, 2)
+			}
+			d.retryAfterRejection(id, key, latest)
+			if _, exists := d.completed[id]; exists {
+				t.Fatal("retained rejected completed key")
+			}
+			if change == "missing" || change == "identical" || change == "coalesced" {
+				if len(d.inFlight) != 0 {
+					t.Fatal("retried before the next publication")
+				}
+				// The owner may have repaired the digest and changed it back
+				// before the watch was read, leaving no transcript diff.
+				if change != "coalesced" {
+					next := tailAt(6)
+					d.enqueuePublication(latest, next)
+					latest = next
+				}
+				var published wiretypes.RuntimeProjection
+				published.Transcripts.Insert(id, *latest)
+				d.resumeRejected(&published)
+				if len(d.retryOnRevision) != 0 || len(d.pending) != 0 || len(d.inFlight) != 1 {
+					t.Fatal("expected exactly one render after the publication")
+				}
+			}
+			want := conversationProjectionKeyOf(&latest.Header)
+			want.display = d.displayRevision
+			if got := nextConversationProjection(t, completed, "changed publication"); got.key != want {
+				t.Fatalf("projection key = %+v, want %+v", got.key, want)
+			}
+		})
+	}
+}
+
+func TestProjectionRejectionLeavesCoalescedRenderInFlight(t *testing.T) {
+	results, completed := async.NewMpsc[conversationProjectionResult](1)
+	d := newConversationProjectionDispatcher(results, projectionShutdown(t))
+	d.enqueue(tailAt(5))
+	d.enqueue(tailAt(6))
+	d.enqueue(tailAt(7))
+	first := nextConversationProjection(t, completed, "initial projection")
+	id, key, _, ok := d.finish(first, true)
+	if !ok {
+		t.Fatal("initial projection discarded")
+	}
+	projector := d.projectors[id]
+	repair := tailAt(7)
+	repair.Header.AppliedEventDigest = "repair"
+	d.retryAfterRejection(id, key, repair)
+	if len(d.completed) != 0 || len(d.pending) != 0 || d.projectors[id] != projector {
+		t.Fatal("rejection retained completed key or disturbed coalesced render")
+	}
+	second := nextConversationProjection(t, completed, "coalesced projection")
+	if _, got, _, ok := d.finish(second, true); !ok || got != conversationProjectionKeyOf(&tailAt(7).Header) {
+		t.Fatalf("coalesced key = %+v (accepted %v), want original ordinal 7", got, ok)
 	}
 }

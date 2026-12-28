@@ -355,6 +355,7 @@ func startAPI(ctx context.Context, listener net.Listener, loopbackToken string, 
 							conversationProjections.forget(id)
 						}
 					}
+					conversationProjections.resumeRejected(&published)
 				}
 				transcripts = published.Transcripts
 				installCapturedRecords(&controllerArg, &published)
@@ -393,10 +394,8 @@ func startAPI(ctx context.Context, listener net.Listener, loopbackToken string, 
 					conversationProjections.forget(projected.sessionID)
 				}
 				if sessionID, key, transcript, finished := conversationProjections.finish(projected, sessionActive && activeDemandGen != 0 && projected.demandGeneration == activeDemandGen); finished {
-					if retryTail := daemonRuntime.installBrowserConversation(sessionID, key, transcript, projected.demandGeneration); retryTail != nil {
-						if conversationProjections.retryAfterRejection(sessionID, key, transcripts.GetShared(sessionID), retryTail) {
-							transcripts.Insert(sessionID, *retryTail)
-						}
+					if daemonRuntime.installBrowserConversation(sessionID, key, transcript, projected.demandGeneration) {
+						conversationProjections.retryAfterRejection(sessionID, key, transcripts.GetShared(sessionID))
 					}
 				}
 				// SessionManagerUpdates has a synchronous pending fast

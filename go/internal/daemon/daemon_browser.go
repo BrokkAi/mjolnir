@@ -345,31 +345,33 @@ func (r *RuntimeState) acquireBrowserConversations() (uint64, func()) {
 	})
 }
 
-func (r *RuntimeState) installBrowserConversation(id string, key conversationProjectionKey, transcriptArg client.WebBrowserTranscript, demandGen uint64) *wiretypes.SessionTail {
-	return withOwner(r, func(owner *runtimeStateOwner) *wiretypes.SessionTail {
+// installBrowserConversation reports whether the dispatcher should retry
+// from its latest published transcript.
+func (r *RuntimeState) installBrowserConversation(id string, key conversationProjectionKey, transcriptArg client.WebBrowserTranscript, demandGen uint64) bool {
+	return withOwner(r, func(owner *runtimeStateOwner) bool {
 		record := owner.controller().State.Sessions.GetShared(id)
 		if record == nil || !record.State.IsActive() {
-			return nil
+			return false
 		}
 		tail := owner.transcripts.GetShared(id)
 		if tail == nil {
-			return nil
+			return false
 		}
 		latest := conversationProjectionKeyOf(&tail.Header)
-		var retryTail *wiretypes.SessionTail
+		var retryNeeded bool
 		r.browser.With(func(browser *browserState) {
 			if demandGen == 0 || browser.viewers == 0 || browser.demandGeneration != demandGen {
 				return
 			}
 			latest.display = browser.displayRevision
 			if key.display != browser.displayRevision {
-				retryTail = tail
+				retryNeeded = true
 				return
 			}
 			previous := browser.inputs.conversations.GetShared(id)
 			if latest.ordinal < key.ordinal {
 				if previous == nil {
-					retryTail = tail
+					retryNeeded = true
 				}
 				return
 			}
@@ -378,12 +380,10 @@ func (r *RuntimeState) installBrowserConversation(id string, key conversationPro
 					(key.ordinal == previous.key.ordinal && key != latest)) {
 				return
 			}
-			// Do not install a superseded warmup snapshot ahead of a newer
-			// one-shot floor or stale same-ordinal digest on an empty cache;
-			// return the current owner tail so the dispatcher retries even if
-			// intermediate watch publications coalesced.
+			// A newer one-shot read or a same-ordinal repair can supersede
+			// a warmup before the first cached conversation is installed.
 			if key != latest && (!browser.satisfiesOneShot(id, key) || (previous == nil && key.ordinal == latest.ordinal)) {
-				retryTail = tail
+				retryNeeded = true
 				return
 			}
 			browser.clearOneShotFloor(id)
@@ -410,12 +410,7 @@ func (r *RuntimeState) installBrowserConversation(id string, key conversationPro
 			}
 			r.publishRevision()
 		})
-		if retryTail != nil {
-			// Resolve against the same owner snapshot without recapturing the feed.
-			named := namedTail(*retryTail, &owner.controller().State)
-			return &named
-		}
-		return nil
+		return retryNeeded
 	})
 }
 

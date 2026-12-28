@@ -2216,16 +2216,16 @@ func TestBrowserDemandAndOnDemandProjection(t *testing.T) {
 	feedWithOwner(state, func(owner *runtimeStateOwner) {
 		owner.transcripts.GetMut(id).Publish(&afterRepair, &core.ProjectionWindow{}, 20)
 	})
-	if retry := state.installBrowserConversation(id, keyA, rawA, gen7); retry == nil || conversationProjectionKeyOf(&retry.Header) != conversationProjectionKeyOf(&afterRepair) {
-		t.Fatalf("rejected warmup A retry tail = %+v, want afterRepair", retry)
+	if !state.installBrowserConversation(id, keyA, rawA, gen7) {
+		t.Fatal("rejected warmup A did not request a retry")
 	}
 	state.browser.With(func(b *browserState) {
 		if got := b.transcripts.Borrow().GetShared(id); got != nil {
 			t.Fatalf("pre-repair warmup A overwrote post-repair floor B: %+v", got)
 		}
 	})
-	if retry := state.installBrowserConversation(id, keyB, rawB, gen7); retry != nil {
-		t.Fatalf("accepted warmup B returned unexpected retry tail: %+v", retry)
+	if state.installBrowserConversation(id, keyB, rawB, gen7) {
+		t.Fatal("accepted warmup B requested a retry")
 	}
 	state.browser.With(func(b *browserState) {
 		if got := b.transcripts.Borrow().GetShared(id); got == nil || b.oneShotFloor != nil {
