@@ -113,7 +113,7 @@ func ToolErrorSnippet(output string) (string, bool) {
 				}
 				// Decoding restores escaped controls (ANSI, NUL) the
 				// raw output path sanitized before encoding them.
-				text = core.SanitizeTerminalText(core.RedactHistorySecrets(text))
+				text = historySafeToolText(text)
 				if strings.TrimSpace(text) != "" {
 					return OneLine(text, toolErrorMessageMaxRunes), true
 				}
@@ -2160,6 +2160,10 @@ func EnglishDetails(details []core.ToolDetail) []string {
 // ToolContentDetails is the readable detail of a tool call's content: its
 // text blocks and the output of the terminals it ran.
 func ToolContentDetails(content []acp.ToolCallContent, terminalOutputs []core.TerminalOutputRecord, rawOutput json.RawMessage, status core.ToolStatus) []core.ToolDetail {
+	return toolContentDetails(content, terminalOutputs, rawOutput, status, nil)
+}
+
+func toolContentDetails(content []acp.ToolCallContent, terminalOutputs []core.TerminalOutputRecord, rawOutput json.RawMessage, status core.ToolStatus, transformText func(string) string) []core.ToolDetail {
 	terminalFinished := func(record *core.TerminalOutputRecord) bool {
 		return !(status == core.ToolStatusPending || status == core.ToolStatusRunning) ||
 			record.ExitCode != nil || record.Signal != nil
@@ -2182,6 +2186,9 @@ func ToolContentDetails(content []acp.ToolCallContent, terminalOutputs []core.Te
 		switch {
 		case item.Content != nil:
 			detail.Text, ok = core.ContentBlockText(&item.Content.Content)
+			if ok && transformText != nil {
+				detail.Text = transformText(detail.Text)
+			}
 		case item.Diff != nil:
 		// Kimi-style agents send a terminal reference and no textual copy
 		// of the output, so the record hel captured is the only thing a
@@ -2231,6 +2238,10 @@ func ToolContentDetails(content []acp.ToolCallContent, terminalOutputs []core.Te
 	return details
 }
 
+func historySafeToolText(text string) string {
+	return core.SanitizeTerminalText(core.RedactHistorySecrets(text))
+}
+
 // Flat rows show terminals alongside the summary. Failed edits can also
 // report the reason for rejection in a text block alongside the diff.
 func flatToolDetails(call *acp.ToolCall, terminals []core.TerminalOutputRecord, p *core.ToolCallPresentation) []core.ToolDetail {
@@ -2247,7 +2258,7 @@ func flatToolDetails(call *acp.ToolCall, terminals []core.TerminalOutputRecord, 
 			return item.Terminal == nil
 		})
 	}
-	details := ToolContentDetails(content, terminals, call.RawOutput, core.ToolStatusOf(status))
+	details := toolContentDetails(content, terminals, call.RawOutput, core.ToolStatusOf(status), historySafeToolText)
 	if !showFailure {
 		return details
 	}
@@ -2255,6 +2266,8 @@ func flatToolDetails(call *acp.ToolCall, terminals []core.TerminalOutputRecord, 
 	fromSnippet := diagnostic == nil
 	if fromSnippet {
 		diagnostic = p.ErrorSnippet
+	} else {
+		diagnostic = new(historySafeToolText(*diagnostic))
 	}
 	if diagnostic == nil {
 		return details

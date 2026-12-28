@@ -5290,7 +5290,10 @@ func checkGhShellTerminal(t *testing.T, provisional bool) {
 
 func TestProjectedEditFailureDrawnOnceThroughRetention(t *testing.T) {
 	const failure = "apply_patch verification failed: Failed to find expected lines in demo.go"
-	for _, source := range []string{"content", "rawOutput.error", "empty content", "both"} {
+	const secret = "sk-abcdef012345678901234567890123"
+	const diagnostic = failure + " " + secret
+	redacted := core.RedactHistorySecrets(diagnostic)
+	for _, source := range []string{"content", "rawOutput.error", "empty content", "both", "already redacted content"} {
 		t.Run(source, func(t *testing.T) {
 			session := core.MaterializedSessionEmpty("session-1")
 			projectionApplyObservation(t, &session, projectionToolCall(schema.ToolCall{
@@ -5299,9 +5302,12 @@ func TestProjectedEditFailureDrawnOnceThroughRetention(t *testing.T) {
 			}))
 			update := schema.ToolCallUpdate{ToolCallID: "patch", Status: projectionStatus(schema.ToolCallStatusFailed)}
 			if source != "rawOutput.error" {
-				text := failure
-				if source == "empty content" {
+				text := diagnostic
+				switch source {
+				case "empty content":
 					text = ""
+				case "already redacted content":
+					text = redacted
 				}
 				update.Content = []schema.ToolCallContent{{
 					Kind:    schema.ToolCallContentKindContent,
@@ -5309,7 +5315,7 @@ func TestProjectedEditFailureDrawnOnceThroughRetention(t *testing.T) {
 				}}
 			}
 			if source != "content" {
-				update.RawOutput = transcriptTestJSON(map[string]string{"error": failure})
+				update.RawOutput = transcriptTestJSON(map[string]string{"error": diagnostic})
 			}
 			projectionApplyObservation(t, &session, projectionToolCallUpdate(update))
 			if len(session.Transcript) != 1 {
@@ -5324,10 +5330,10 @@ func TestProjectedEditFailureDrawnOnceThroughRetention(t *testing.T) {
 				if !ok || tool.Call.TypedStatus() != acp.ToolCallStatusFailed {
 					t.Fatalf("compact=%t expected a failed tool, got %#v", compact, item.Body)
 				}
-				if compact && (tool.Presentation == nil || tool.Presentation.ErrorSnippet == nil || *tool.Presentation.ErrorSnippet != failure) {
+				if compact && (tool.Presentation == nil || tool.Presentation.ErrorSnippet == nil || *tool.Presentation.ErrorSnippet != redacted) {
 					t.Errorf("missing retained failure in %#v", tool.Presentation)
 				}
-				if text := TranscriptItemDrawnText(item); strings.Count(text, failure) != 1 {
+				if text := TranscriptItemDrawnText(item); strings.Contains(text, secret) || !strings.Contains(text, redacted) || strings.Count(text, failure) != 1 {
 					t.Errorf("compact=%t expected one patch failure in %q", compact, text)
 				}
 			}
@@ -5336,7 +5342,7 @@ func TestProjectedEditFailureDrawnOnceThroughRetention(t *testing.T) {
 	for _, test := range []struct{ name, output, diagnostic string }{
 		{"silent terminal", "", failure},
 		{"exit only", "", ""},
-		{"distinct terminal", "applying patch", failure},
+		{"distinct terminal", "applying patch " + secret, failure},
 		{"identical terminal", failure + "\n", failure},
 		{"multiline terminal", failure + "\nmore context", " "},
 	} {
