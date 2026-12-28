@@ -32,13 +32,11 @@ func MaterializedSessionFromLiveBaseline(baseline *core.LiveSessionBaseline) (co
 	}
 	delete(configuration.Values, core.PlanRecoveryID)
 	maps.Copy(values, configuration.Values)
+	configuration.Values = values
 	applyCanonicalConfigSelectors(values, state.ConfigOptions, map[string]*string{"model": effective.Model, "effort": effective.Effort})
 	for _, key := range core.SessionModeKeys {
 		if mode := core.OperationalSessionMode(state.Config, state.ConfigOptions, key); mode != nil {
-			values[key] = *mode
-			if key == "mode" && configuration.ModeSelectorID != "" {
-				values[configuration.ModeSelectorID] = *mode
-			}
+			setConfigurationValue(&configuration, key, *mode)
 		} else {
 			delete(values, key)
 		}
@@ -47,7 +45,6 @@ func MaterializedSessionFromLiveBaseline(baseline *core.LiveSessionBaseline) (co
 	delete(values, core.ModelIdentityProjectionKey)
 	delete(values, core.ModeSelectorProjectionKey)
 	delete(values, HandoffStateKey)
-	configuration.Values = values
 	projection.Configuration = configuration
 	if state.Goal.Known {
 		goal := state.Goal

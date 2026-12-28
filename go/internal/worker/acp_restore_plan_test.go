@@ -1466,28 +1466,20 @@ func TestPlanRecoveryWithoutExitControl(t *testing.T) {
 }
 
 func TestReopenPreFoldedPlanWithIncompleteSelector(t *testing.T) {
-	root := t.TempDir()
+	const harness = core.HarnessKindClaude
 	selector := planSelector("mode", "default")
 	selector.Select.Options = []schema.SessionConfigSelectOption{{Value: "default", Name: "Default"}}
-	t.Run("Persist", func(t *testing.T) {
-		relay := sessionConfigOpenRelay(t, root)
-		runtimeRelayTestsSubmit(t, relay, "active-turn", core.RelayCommandPrompt{Prompt: []schema.ContentBlock{acpFeaturesText("active")}})
-		runtimeRelayTestsSubmit(t, relay, "queued-turn", core.RelayCommandPrompt{Prompt: []schema.ContentBlock{acpFeaturesText("queued")}})
-		// Write the old fold directly. No mode command receipt survives to replay.
-		relay.snapshot.Config["mode"] = "plan"
-		relay.snapshot.ConfigOptions = []schema.SessionConfigOption{selector}
-		relay.snapshot.Modes = &schema.SessionModeState{
-			CurrentModeID:  "plan",
-			AvailableModes: []schema.SessionMode{{ID: "default", Name: "Default"}, {ID: "plan", Name: "Plan"}},
-		}
-		runtimeRelayMust(t, relay.persistSnapshot())
-	})
-	relay := sessionConfigOpenRelay(t, root)
-	if q := relay.snapshot.QueuedPrompts; len(q) != 1 || q[0].CommandID != "queued-turn" {
-		t.Fatalf("reopened queue = %+v", q)
+	modeList := []schema.SessionMode{{ID: "default", Name: "Default"}, {ID: "plan", Name: "Plan"}}
+	modes := func(current string) *schema.SessionModeState {
+		return &schema.SessionModeState{CurrentModeID: schema.SessionModeId(current), AvailableModes: modeList}
 	}
-	const harness = core.HarnessKindClaude
-	check := func(stage, want string, requirement core.PlanRequirement) {
+	currentModeUpdate := func(mode string) core.RelayObservation {
+		return core.RelayObservationSessionUpdate{Update: schema.SessionUpdate{
+			Kind:              schema.SessionUpdateKindCurrentModeUpdate,
+			CurrentModeUpdate: &schema.CurrentModeUpdate{CurrentModeID: schema.SessionModeId(mode)},
+		}}
+	}
+	check := func(t *testing.T, relay *DurableRelay, stage, want string, requirement core.PlanRequirement) {
 		t.Helper()
 		if got := relay.savedPlan(harness); got != requirement {
 			t.Errorf("%s: saved Plan = %q, want %q", stage, got, requirement)
@@ -1518,9 +1510,47 @@ func TestReopenPreFoldedPlanWithIncompleteSelector(t *testing.T) {
 			t.Errorf("%s: refreshed Plan active = %t", stage, surface.PlanModeActive())
 		}
 	}
-	check("reopen", "plan", core.RestorePlan)
-	sessionConfigObserve(t, relay, core.RelayObservationSessionConfigured{ConfigOptions: []schema.SessionConfigOption{selector}})
-	check("replacement", "default", "")
-	sessionConfigObserve(t, relay, core.RelayObservationSessionConfigured{ConfigOptions: []schema.SessionConfigOption{}})
-	check("drop", "", "")
+	for _, tc := range []struct {
+		name  string
+		first core.RelayObservation
+	}{
+		{"SessionModesConfiguredPlan", core.RelayObservationSessionModesConfigured{Modes: modes("plan")}},
+		{"SessionModesConfiguredDefault", core.RelayObservationSessionModesConfigured{Modes: modes("default")}},
+		{"CurrentModePlan", currentModeUpdate("plan")},
+		{"CurrentModeDefault", currentModeUpdate("default")},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			relay := sessionConfigOpenRelay(t, root)
+			runtimeRelayTestsSubmit(t, relay, "active-turn", core.RelayCommandPrompt{Prompt: []schema.ContentBlock{acpFeaturesText("active")}})
+			runtimeRelayTestsSubmit(t, relay, "queued-turn", core.RelayCommandPrompt{Prompt: []schema.ContentBlock{acpFeaturesText("queued")}})
+			// Write the old fold directly. No mode command receipt survives to replay.
+			relay.snapshot.Config["mode"] = "plan"
+			relay.snapshot.ConfigOptions = []schema.SessionConfigOption{selector}
+			relay.snapshot.Modes = modes("plan")
+			runtimeRelayMust(t, relay.persistSnapshot())
+			relay.Shutdown()
+			relay = sessionConfigOpenRelay(t, root)
+			if q := relay.snapshot.QueuedPrompts; len(q) != 1 || q[0].CommandID != "queued-turn" {
+				t.Fatalf("reopened queue = %+v", q)
+			}
+			oldSelector := relay.snapshot.ConfigOptions
+			check(t, relay, "reopen", "plan", core.RestorePlan)
+			if oldSelector[0].Select.CurrentValue != "default" {
+				t.Fatalf("reopened selector = %q, want default", oldSelector[0].Select.CurrentValue)
+			}
+			sessionConfigObserve(t, relay, tc.first)
+			check(t, relay, "first event", "plan", core.RestorePlan)
+			if oldSelector[0].Select.CurrentValue != "default" || relay.snapshot.ConfigOptions[0].Select.CurrentValue != "plan" {
+				t.Errorf("first event selector = %q, old selector = %q; want a copied plan selector and unchanged default", relay.snapshot.ConfigOptions[0].Select.CurrentValue, oldSelector[0].Select.CurrentValue)
+			}
+
+			sessionConfigObserve(t, relay, core.RelayObservationSessionConfigured{ConfigOptions: []schema.SessionConfigOption{selector}})
+			check(t, relay, "replacement", "default", "")
+			sessionConfigObserve(t, relay, currentModeUpdate("plan"))
+			check(t, relay, "stale Plan after replacement", "default", "")
+			sessionConfigObserve(t, relay, core.RelayObservationSessionConfigured{ConfigOptions: []schema.SessionConfigOption{}})
+			check(t, relay, "drop", "", "")
+		})
+	}
 }

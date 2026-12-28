@@ -158,6 +158,15 @@ func cloneSessionConfiguration(configuration core.SessionConfiguration) core.Ses
 	return configuration
 }
 
+// Keep the catalogue ID and the canonical mode in sync for aliased selectors.
+func setConfigurationValue(configuration *core.SessionConfiguration, key, value string) {
+	configuration.Values[key] = value
+	if id := configuration.ModeSelectorID; id != "" && (key == "mode" || key == id) {
+		configuration.Values["mode"] = value
+		configuration.Values[id] = value
+	}
+}
+
 // A harness catalogue cannot replace state owned by Mjolnir.
 func keepInternalState(current *core.MaterializedSession, configuration *core.SessionConfiguration) {
 	for _, key := range []string{HandoffStateKey, core.PlanRecoveryID} {
@@ -406,11 +415,7 @@ func projectObservation(current *core.MaterializedSession, index *ProjectionInde
 			return nil
 		}
 		configuration := cloneSessionConfiguration(current.Configuration)
-		configuration.Values[observation.Key] = observation.Value
-		if id := configuration.ModeSelectorID; id != "" && (observation.Key == "mode" || observation.Key == id) {
-			configuration.Values["mode"] = observation.Value
-			configuration.Values[id] = observation.Value
-		}
+		setConfigurationValue(&configuration, observation.Key, observation.Value)
 		if identity := configuration.ModelIdentity; identity != nil {
 			optionID := identity.OptionID
 			if optionID != "" && optionID != "model" {
@@ -590,7 +595,7 @@ func projectObservation(current *core.MaterializedSession, index *ProjectionInde
 	case core.RelayObservationNotice:
 		stableID := fmt.Sprintf("system:%d", event.Ordinal)
 		if event.CommandID != nil {
-			stableID = "system:notice:" + *event.CommandID
+			stableID = commandNoticeItemID(*event.CommandID)
 		}
 		if index.get(stableID) == nil {
 			pushSystemWithWords(mutation, event, stableID, observation.Message, observation.Words)
@@ -902,6 +907,22 @@ func projectCommandStarted(
 	return nil
 }
 
+// Older workers journaled the mode in the command's notice but left it
+// out of both the completion and the catalogue. Match the stored message
+// shape, never the rendered text. Only a successful completion confirms it.
+func completedSessionMode(index *ProjectionIndex, commandID string) (string, bool) {
+	item := index.get(commandNoticeItemID(commandID))
+	if item == nil {
+		return "", false
+	}
+	body, ok := item.Body.(core.TranscriptBodySystem)
+	if !ok || body.Words == nil {
+		return "", false
+	}
+	mode, ok := body.Words.StringArg(0)
+	return mode, ok && strings.TrimSpace(mode) != "" && reflect.DeepEqual(*body.Words, l10n.Msg("Session mode: %s", mode))
+}
+
 func projectCommandCompleted(
 	current *core.MaterializedSession,
 	index *ProjectionIndex,
@@ -1024,6 +1045,13 @@ func projectCommandCompleted(
 		}
 	case core.RelayCommandOutcomeConfigured, core.RelayCommandOutcomeSessionModeSet:
 		mutation.ConfigResults = append(mutation.ConfigResults, core.MaterializedConfigResult{ConfigID: commandID})
+		if _, set := outcome.(core.RelayCommandOutcomeSessionModeSet); set {
+			if mode, ok := completedSessionMode(index, commandID); ok {
+				configuration := cloneSessionConfiguration(current.Configuration)
+				setConfigurationValue(&configuration, "mode", mode)
+				mutation.Configuration = &configuration
+			}
+		}
 	case core.RelayCommandOutcomeCancelled:
 	case core.RelayCommandOutcomeGoalControlled,
 		core.RelayCommandOutcomeCheckpointCompleted,
@@ -1472,6 +1500,10 @@ func deliveredMessages(index *ProjectionIndex, delivery *core.RelayEvent, events
 			Body:            core.TranscriptBodyMessage{Event: &delivered},
 		})
 	}
+}
+
+func commandNoticeItemID(commandID string) string {
+	return "system:notice:" + commandID
 }
 
 func userShellItemID(commandID string) string {

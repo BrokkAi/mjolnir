@@ -486,8 +486,18 @@ func (s *RelaySnapshot) ApplySessionModesConfigured(modes *acpschema.SessionMode
 		current := string(modes.CurrentModeID)
 		reported = &current
 	}
-	if mode := sessionMode("mode", s.ConfigOptions, reported); mode != nil {
-		s.Config["mode"] = *mode
+	s.applyReportedMode(reported)
+}
+
+// A legacy report can change the mode only without a selector. Resolve
+// an existing selector against the previous fold before writing anything
+// so a recovered Plan survives the first report after reopening.
+func (s *RelaySnapshot) applyReportedMode(reported *string) {
+	if ConfigCurrentValue(s.ConfigOptions, "mode") != nil {
+		reported = OperationalSessionMode(s.Config, s.ConfigOptions, "mode")
+	}
+	if reported != nil {
+		s.ApplyConfigurationUpdated("mode", *reported)
 	}
 }
 
@@ -496,8 +506,8 @@ func (s *RelaySnapshot) ApplyConfigurationUpdated(key, value string) {
 
 	snapshot.Config[key] = value
 	if key == "mode" {
-		// Older workers stated the accepted mode separately from the
-		// catalogue. Unsolicited reports go through ApplySessionUpdate.
+		// Keep the selector in sync even when an older worker stated
+		// the accepted mode separately from the catalogue.
 		UpdateSessionModeOption(&snapshot.ConfigOptions, value)
 		return
 	}
@@ -542,7 +552,7 @@ func (s *RelaySnapshot) ApplySessionUpdate(event *RelayObservationSessionUpdate,
 			snapshot.Modes = &modes
 		}
 		reported := string(update.CurrentModeUpdate.CurrentModeID)
-		snapshot.Config["mode"] = *sessionMode("mode", snapshot.ConfigOptions, &reported)
+		snapshot.applyReportedMode(&reported)
 	default:
 	}
 

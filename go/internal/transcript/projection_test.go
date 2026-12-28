@@ -4988,3 +4988,87 @@ func TestOldWorkerModeProjection(t *testing.T) {
 		})
 	}
 }
+
+func TestLegacySessionModeCompletion(t *testing.T) {
+	kind := core.RelayCommandKindSetSessionMode
+	id := "set-mode"
+	done := core.RelayObservationCommandCompleted{CommandID: id, Command: &kind, Outcome: core.RelayCommandOutcomeSessionModeSet{}}
+	// Older workers could set plan outside an incomplete selector and emit
+	// only a command notice and completion.
+	for _, tc := range []struct {
+		name, noticeID string
+		terminal       core.RelayObservation
+		want           string
+	}{
+		{"completed", id, done, "plan"},
+		{"alias", id, done, "plan"},
+		{"unrelated", "other", done, "default"},
+		{"wrong template", id, done, "default"},
+		{"rejected", id, core.RelayObservationCommandRejected{CommandID: id, Command: kind, Message: "refused"}, "default"},
+		{"interrupted", id, core.RelayObservationCommandInterrupted{CommandID: id, Command: kind, Message: "stopped"}, "default"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			session := core.MaterializedSessionEmpty("legacy-mode")
+			var baseline core.LiveSessionBaseline
+			baseline.State.SessionID = session.SessionID
+			baseline.State.Config = map[string]string{"mode": tc.want}
+			projectionApplyObservation(t, &session, projectionQueued(id, core.RelayCommandSetSessionMode{ModeID: "plan"}, 10))
+			projectionApplyObservation(t, &session, core.RelayObservationCommandStarted{CommandID: id, StartedAtMs: 20})
+			key := "mode"
+			if tc.name == "alias" {
+				key = "workflow"
+			}
+			selector := projectionUpdateJSON(t, fmt.Sprintf(`{"sessionUpdate":"config_option_update","configOptions":[{"id":%q,"category":"mode","name":"Mode","type":"select","currentValue":"default","options":[{"value":"default","name":"Default"}]}]}`, key))
+			baseline.State.ConfigOptions = selector.Update.ConfigOptionUpdate.ConfigOptions
+			projectionApplyObservation(t, &session, selector)
+			projectionApplyObservation(t, &session, core.RelayObservationSessionModesConfigured{Modes: &schema.SessionModeState{CurrentModeID: "plan"}})
+			words := l10n.Msg("Session mode: %s", "plan")
+			if tc.name == "wrong template" {
+				words = l10n.Msg("Goal: %s", "plan")
+			}
+			notice := projectionEvent(t, &session, core.RelayObservationNotice{Message: words.English(), Words: &words})
+			notice.CommandID = &tc.noticeID
+			projectionRedigest(t, &notice)
+			projectionApply(t, &session, notice)
+			if session.Configuration.Values["mode"] != "default" {
+				t.Fatal("mode changed before completion")
+			}
+			end := projectionEvent(t, &session, tc.terminal)
+			end.CommandID = &id
+			projectionRedigest(t, &end)
+			baseline.State.LatestOrdinal = end.Ordinal
+			baseline.State.LatestDigest = end.Digest
+			live, err := MaterializedSessionFromLiveBaseline(&baseline)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if live.Configuration.Values["mode"] != tc.want {
+				t.Fatalf("baseline = %v", live.Configuration.Values)
+			}
+			refs, err := HistoricalReferencesOf([]core.RelayEvent{end})
+			if err != nil {
+				t.Fatal(err)
+			}
+			var chunk core.MaterializedSession
+			if err := json.Unmarshal([]byte(projectionJSONText(t, session)), &chunk); err != nil {
+				t.Fatal(err)
+			}
+			rows := chunk.Transcript
+			chunk.Transcript = nil
+			for _, row := range rows {
+				if slices.Contains(refs.IDs, row.StableID) {
+					chunk.Transcript = append(chunk.Transcript, row)
+				}
+			}
+			for name, state := range map[string]*core.MaterializedSession{"full": &session, "split": &chunk} {
+				projectionApply(t, state, end)
+				for _, key := range []string{"mode", "workflow"} {
+					if state.Configuration.Values[key] != live.Configuration.Values[key] {
+						t.Errorf("%s replay = %v, live = %v", name, state.Configuration.Values, live.Configuration.Values)
+						break
+					}
+				}
+			}
+		})
+	}
+}
