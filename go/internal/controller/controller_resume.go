@@ -1230,11 +1230,11 @@ func deferredMailCommandsFromMailbox(mailbox *core.CanonicalMailbox) []struct {
 	return deferredMailCommandsFromMailboxBody(mailbox)
 }
 
-func restoreArchiveProjection(ctx context.Context, sessionID string, canonicalSession *core.CanonicalSessionSnapshot, projectionBuild *core.JoinHandle[async.Result[core.MaterializedSession]], discardQueuedPrompts bool, preserveMoveQueue bool, mirrorMailbox *struct {
+func restoreArchiveProjection(ctx context.Context, sessionID string, canonicalSession *core.CanonicalSessionSnapshot, projectionBuild *core.JoinHandle[async.Result[core.MaterializedSession]], queuePolicy checkpoint.QueueRestorePolicy, preserveMoveQueue bool, mirrorMailbox *struct {
 	V0 core.CanonicalMailbox
 	V1 uint64
 }, mirrorResults mirrorProjectedResults) error {
-	return restoreArchiveProjectionBody(ctx, sessionID, canonicalSession, projectionBuild, discardQueuedPrompts, preserveMoveQueue, mirrorMailbox, mirrorResults)
+	return restoreArchiveProjectionBody(ctx, sessionID, canonicalSession, projectionBuild, queuePolicy, preserveMoveQueue, mirrorMailbox, mirrorResults)
 }
 
 // Prepare the destination worker, seed its relay, start the harness, and

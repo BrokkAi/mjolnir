@@ -120,7 +120,7 @@ func LoadMaterializedSessionWithGeneration(sessionID string) (*core.Materialized
 // generation when its frontier is still the one the caller observed. A
 // non-nil replaceQueue replaces the queue in the same transaction.
 func AdvanceProjectionGenerationIfFrontier(sessionID string, expectedOrdinal uint64, expectedDigest string, replaceQueue *[]core.MaterializedQueuedPrompt) (bool, error) {
-	return AdvanceProjectionGenerationIfFrontierWithMirror(sessionID, expectedOrdinal, expectedDigest, replaceQueue, nil)
+	return AdvanceProjectionGenerationIfFrontierWithMirror(sessionID, expectedOrdinal, expectedDigest, replaceQueue, nil, nil)
 }
 
 // MirrorMailboxSeed is the mirror mailbox a restore captured and the fields
@@ -132,7 +132,7 @@ type MirrorMailboxSeed struct {
 
 // AdvanceProjectionGenerationIfFrontierWithMirror advances a matching
 // restored frontier and reconciles its mirror mail atomically.
-func AdvanceProjectionGenerationIfFrontierWithMirror(sessionID string, expectedOrdinal uint64, expectedDigest string, replaceQueue *[]core.MaterializedQueuedPrompt, mirrorMailbox *MirrorMailboxSeed) (bool, error) {
+func AdvanceProjectionGenerationIfFrontierWithMirror(sessionID string, expectedOrdinal uint64, expectedDigest string, replaceQueue *[]core.MaterializedQueuedPrompt, mirrorMailbox *MirrorMailboxSeed, steering *core.SteeringOperation) (bool, error) {
 	var queue *[]core.MaterializedQueuedPrompt
 	if replaceQueue != nil {
 		cloned := slices.Clone(*replaceQueue)
@@ -161,7 +161,13 @@ func AdvanceProjectionGenerationIfFrontierWithMirror(sessionID string, expectedO
 		if err != nil {
 			return false, err
 		}
-		if matched && cut != nil {
+		if !matched {
+			return false, nil
+		}
+		if err := writeSessionSteering(tx, sessionID, expectedOrdinal, expectedDigest, steering); err != nil {
+			return false, err
+		}
+		if cut != nil {
 			if err := reofferMirrorMailboxEventsInTx(tx, sessionID, cut, false); err != nil {
 				return false, err
 			}
@@ -205,9 +211,11 @@ func advanceProjectionGenerationIfFrontierWithMirrorCut(tx *Transaction, session
 // exact frontier; an older or missing row leaves the caller to fall back to
 // its recovery copy.
 type ProjectedSteering struct {
-	ThroughOrdinal uint64
-	ThroughDigest  string
-	Steering       *core.SteeringOperation
+	// AcceptedOrdinal is zero when the restored hold has no local acceptance receipt.
+	AcceptedOrdinal uint64
+	ThroughOrdinal  uint64
+	ThroughDigest   string
+	Steering        *core.SteeringOperation
 }
 
 // LoadSessionSteering reads the projected steering state; nil when the
@@ -217,12 +225,40 @@ func LoadSessionSteering(sessionID string) (*ProjectedSteering, error) {
 }
 
 func loadSessionSteeringFrom(path string, sessionID string) (*ProjectedSteering, error) {
-	connection, done, err := openReadSnapshot(path)
+	tx, done, err := openReadSnapshot(path)
 	if err != nil {
 		return nil, err
 	}
 	defer done()
-	return readSessionSteering(connection, sessionID)
+	projected, err := readSessionSteering(tx, sessionID)
+	if err != nil || projected == nil || projected.Steering == nil || !projected.Steering.HoldsQueue() {
+		return projected, err
+	}
+	// Read the steer's acceptance at the same snapshot, including after a
+	// settlement has removed it from the set of unfinished commands.
+	receipt, err := loadPromptAcceptanceStateWith(tx, sessionID, projected.Steering.CommandID)
+	if err != nil {
+		return nil, err
+	}
+	if accepted, ok := receipt.(CommandSubmissionStateAccepted); ok {
+		projected.AcceptedOrdinal = accepted.Value
+	}
+	return projected, nil
+}
+
+func writeSessionSteering(tx *Transaction, sessionID string, ordinal uint64, digest string, steering *core.SteeringOperation) error {
+	steeringJSON, err := databaseMarshalJSON(steering)
+	if err != nil {
+		return err
+	}
+	_, err = tx.Exec(`INSERT INTO session_steering(session_id, through_ordinal, through_digest, steering_json)
+         VALUES (?1, ?2, ?3, ?4)
+         ON CONFLICT(session_id) DO UPDATE SET
+             through_ordinal = excluded.through_ordinal,
+             through_digest = excluded.through_digest,
+             steering_json = excluded.steering_json`,
+		sessionID, ordinal, digest, string(steeringJSON))
+	return err
 }
 
 func readSessionSteering(connection Queryer, sessionID string) (*ProjectedSteering, error) {
@@ -794,8 +830,8 @@ func LoadPromptAcceptance(sessionID string, commandID string) (uint64, bool, err
 	panic("unexpected prompt acceptance state")
 }
 
-// UnfinishedCommand is an accepted command the projection has not seen finish.
-type UnfinishedCommand struct {
+// CutCommand identifies a command open or just settled at a projection cut.
+type CutCommand struct {
 	CommandID string
 	Kind      core.RelayCommandKind
 }
@@ -814,7 +850,10 @@ type MaterializedCut struct {
 	// no terminal outcome at or before it and a known kind, in acceptance
 	// order: the complement of Settled at the frontier. Rows written before
 	// revision 238 have no kind and are not listed.
-	Unfinished []UnfinishedCommand
+	Unfinished []CutCommand
+	// AtFrontier identifies commands finished by the last event. A retry
+	// can use them to recognize a synthetic settlement at the frontier.
+	AtFrontier []CutCommand
 	// HarnessTouchOrdinal is the ordinal of the last projected event that may
 	// have reached the harness, as of the projection's frontier
 	// (harnessTouchAt).
@@ -864,24 +903,29 @@ func LoadMaterializedCut(sessionID string, commandIDs []string) (*MaterializedCu
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
-	unfinished, err := tx.Query(`SELECT command_id, command_kind FROM materialized_accepted_commands
- WHERE session_id = ?1 AND discarded = 0 AND (terminal_ordinal IS NULL OR terminal_ordinal > ?2) AND accepted_ordinal <= ?2
+	commands, err := tx.Query(`SELECT command_id, command_kind, terminal_ordinal FROM materialized_accepted_commands
+ WHERE session_id = ?1 AND discarded = 0 AND (terminal_ordinal IS NULL OR terminal_ordinal >= ?2) AND accepted_ordinal <= ?2
  AND command_kind IS NOT NULL ORDER BY accepted_ordinal, command_id`,
 		sessionID, projection.AppliedEventOrdinal)
 	if err != nil {
 		return nil, err
 	}
-	defer unfinished.Close()
-	for unfinished.Next() {
-		var command UnfinishedCommand
+	defer commands.Close()
+	for commands.Next() {
+		var command CutCommand
 		var kind string
-		if err := unfinished.Scan(&command.CommandID, &kind); err != nil {
+		var terminal *uint64
+		if err := commands.Scan(&command.CommandID, &kind, &terminal); err != nil {
 			return nil, err
 		}
 		command.Kind = core.RelayCommandKind(kind)
-		cut.Unfinished = append(cut.Unfinished, command)
+		if terminal != nil && *terminal == projection.AppliedEventOrdinal {
+			cut.AtFrontier = append(cut.AtFrontier, command)
+		} else {
+			cut.Unfinished = append(cut.Unfinished, command)
+		}
 	}
-	return cut, unfinished.Err()
+	return cut, commands.Err()
 }
 
 func loadPromptAcceptanceStateWith(connection Queryer, sessionID, commandID string) (CommandSubmissionState, error) {
@@ -3032,7 +3076,7 @@ func SaveMaterializedSession(materialized *core.MaterializedSession) error {
 
 // SaveRestoredMaterializedSession installs a restored projection and its
 // mirror mailbox cut in one transaction.
-func SaveRestoredMaterializedSession(materialized *core.MaterializedSession, preserveQueue bool, mirrorMailbox *MirrorMailboxSeed) error {
+func SaveRestoredMaterializedSession(materialized *core.MaterializedSession, preserveQueue bool, mirrorMailbox *MirrorMailboxSeed, steering *core.SteeringOperation) error {
 	if err := materialized.Validate(); err != nil {
 		return err
 	}
@@ -3068,6 +3112,9 @@ func SaveRestoredMaterializedSession(materialized *core.MaterializedSession, pre
 			mirrorCutOrdinal = &ordinal
 		}
 		if err := writeMaterializedSessionWithMirrorCut(tx, &materializedCopy, preserveQueue, true, mirrorCutOrdinal); err != nil {
+			return unitResult{}, err
+		}
+		if err := writeSessionSteering(tx, materializedCopy.SessionID, materializedCopy.AppliedEventOrdinal, materializedCopy.AppliedEventDigest, steering); err != nil {
 			return unitResult{}, err
 		}
 		if cut != nil {
@@ -3299,17 +3346,7 @@ func installLiveSessionBaselineWith(tx *Transaction, materialized *core.Material
 	}
 	// The baseline carries the worker's full operational state at this cut, so
 	// its steering is known even when no steering event was projected yet.
-	steeringJSON, err := databaseMarshalJSON(baseline.State.Steering)
-	if err != nil {
-		return false, err
-	}
-	if _, err := tx.Exec(`INSERT INTO session_steering(session_id, through_ordinal, through_digest, steering_json)
-         VALUES (?1, ?2, ?3, ?4)
-         ON CONFLICT(session_id) DO UPDATE SET
-             through_ordinal = excluded.through_ordinal,
-             through_digest = excluded.through_digest,
-             steering_json = excluded.steering_json`,
-		materialized.SessionID, baseline.State.LatestOrdinal, baseline.State.LatestDigest, string(steeringJSON)); err != nil {
+	if err := writeSessionSteering(tx, materialized.SessionID, baseline.State.LatestOrdinal, baseline.State.LatestDigest, baseline.State.Steering); err != nil {
 		return false, err
 	}
 	var turnID *uint64
@@ -3897,17 +3934,7 @@ func (p *ProjectionPage) Flush() error {
 		}
 	}
 	if p.steeringKnown {
-		steering, err := databaseMarshalJSON(p.steering)
-		if err != nil {
-			return err
-		}
-		if _, err := tx.Exec(`INSERT INTO session_steering(session_id, through_ordinal, through_digest, steering_json)
-                 VALUES (?1, ?2, ?3, ?4)
-                 ON CONFLICT(session_id) DO UPDATE SET
-                     through_ordinal = excluded.through_ordinal,
-                     through_digest = excluded.through_digest,
-                     steering_json = excluded.steering_json`,
-			sessionID, p.appliedOrdinal, p.appliedDigest, string(steering)); err != nil {
+		if err := writeSessionSteering(tx, sessionID, p.appliedOrdinal, p.appliedDigest, p.steering); err != nil {
 			return err
 		}
 	}

@@ -1201,16 +1201,7 @@ func restoredRelaySnapshot(root, sessionID string) (core.RelaySnapshot, error) {
 			CreatedAtMs: queued.QueuedAtMs,
 		})
 	}
-	snapshot.Steering = nil
-	if steering := restored.UncertainSteering; steering != nil {
-		snapshot.Steering = &core.SteeringOperation{
-			CommandID:      steering.CommandID,
-			ActivePromptID: steering.ActivePromptID,
-			QueuedPromptID: steering.QueuedPromptID,
-			Status:         core.SteeringStatusUnconfirmed,
-			Message:        steering.Message,
-		}
-	}
+	snapshot.Steering = restored.UncertainSteering.Operation()
 	// The archived worker's mail, as the restore policy selected it. A
 	// claimed context may name a prompt the controller admits later under
 	// the same command ID; dispatch finds it there before that prompt starts.

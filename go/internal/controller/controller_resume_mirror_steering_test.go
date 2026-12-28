@@ -1,6 +1,7 @@
 package controller
 
 import (
+	"encoding/json"
 	"testing"
 
 	"github.com/BrokkAi/mjolnir/go/internal/checkpoint"
@@ -30,17 +31,23 @@ func TestMirrorRestoreKeepsTheSteeringStateAtTheFrontier(t *testing.T) {
 		_, err = prepareMirrorCanonicalWithFields(id, core.SyncWorkerFields{Ordinal: cut, QueuedPrompts: &queue, ActivePromptID: &active}, false)
 		requireNoError(t, err)
 	}
-	setup := func(t *testing.T, id string) {
+	setup := func(t *testing.T, id string, collision bool) uint64 {
 		t.Helper()
 		state := core.NewStateState()
 		state.Sessions.Insert(id, store.CheckpointTestSession(id))
 		requireNoError(t, store.SaveState(&state))
 		projection := core.MaterializedSessionEmpty(id)
 		requireNoError(t, store.SaveMaterializedSession(&projection))
+		if collision {
+			// A prior use of the ID left an immutable transcript item.
+			mirrorCanonicalProject(t, id, core.RelayObservationCommandQueued{CommandID: "held-prompt", Command: core.RelayCommandPrompt{Prompt: textPrompt("prior")}, CreatedAtMs: 97})
+			mirrorCanonicalProject(t, id, core.RelayObservationCommandStarted{CommandID: "held-prompt", StartedAtMs: 98})
+			mirrorCanonicalProject(t, id, core.RelayObservationCommandCompleted{CommandID: "held-prompt", Outcome: core.RelayCommandOutcomePrompt{StopReason: "end_turn"}})
+		}
 		mirrorCanonicalProject(t, id, core.RelayObservationCommandQueued{CommandID: "first", Command: core.RelayCommandPrompt{Prompt: textPrompt("work")}, CreatedAtMs: 100})
 		mirrorCanonicalProject(t, id, core.RelayObservationCommandStarted{CommandID: "first", StartedAtMs: 101})
 		mirrorCanonicalProject(t, id, core.RelayObservationCommandQueued{CommandID: "held-prompt", Command: core.RelayCommandPrompt{Prompt: textPrompt("later")}, CreatedAtMs: 102})
-		mirrorCanonicalProject(t, id, core.RelayObservationCommandQueued{CommandID: "steer", Command: core.RelayCommandSteer{ActivePromptID: "first", QueuedPromptID: "held-prompt"}, CreatedAtMs: 103})
+		return mirrorCanonicalProject(t, id, core.RelayObservationCommandQueued{CommandID: "steer", Command: core.RelayCommandSteer{ActivePromptID: "first", QueuedPromptID: "held-prompt"}, CreatedAtMs: 103})
 	}
 	frontier := func(t *testing.T, id string) *store.ProjectedSteering {
 		t.Helper()
@@ -56,7 +63,7 @@ func TestMirrorRestoreKeepsTheSteeringStateAtTheFrontier(t *testing.T) {
 
 	t.Run("resolved steering and an open shell", func(t *testing.T) {
 		const id = "steering-resolved"
-		setup(t, id)
+		setup(t, id, false)
 		mirrorCanonicalProject(t, id, core.RelayObservationCommandStarted{CommandID: "steer", StartedAtMs: 104})
 		command := core.RelayCommandKindSteer
 		mirrorCanonicalProject(t, id, core.RelayObservationCommandRejected{CommandID: "steer", Command: command, Message: "refused"})
@@ -77,7 +84,7 @@ func TestMirrorRestoreKeepsTheSteeringStateAtTheFrontier(t *testing.T) {
 
 	t.Run("open steer in an active turn", func(t *testing.T) {
 		const id = "steering-open"
-		setup(t, id)
+		setup(t, id, false)
 		cut := mirrorCanonicalProject(t, id, core.RelayObservationCommandStarted{CommandID: "steer", StartedAtMs: 104})
 		prepare(t, id, cut)
 		steering := frontier(t, id)
@@ -90,4 +97,52 @@ func TestMirrorRestoreKeepsTheSteeringStateAtTheFrontier(t *testing.T) {
 			t.Fatalf("hold = %+v, want the steer's queued prompt held", hold)
 		}
 	})
+	for _, name := range []string{"captured", "renamed", "legacy", "after-capture", "missing"} {
+		t.Run(name, func(t *testing.T) {
+			id := "steering-" + name
+			cut := setup(t, id, name == "renamed")
+			queue := []core.CanonicalQueuedPrompt{
+				{CommandID: "held-prompt", QueuedAtMs: 102, Content: []json.RawMessage{json.RawMessage(`{"type":"text","text":"later"}`)}},
+				{CommandID: "other", QueuedAtMs: 103, Content: []json.RawMessage{json.RawMessage(`{"type":"text","text":"other"}`)}},
+			}
+			active := "first"
+			fields := core.SyncWorkerFields{Ordinal: cut, ActivePromptID: &active, QueuedPrompts: &queue}
+			want := "held-prompt"
+			switch name {
+			case "renamed":
+				want = core.MirrorReplayCommandID(want)
+			case "legacy":
+				fields.QueuedPrompts = nil
+			case "after-capture":
+				fields.Ordinal-- // The prompt was already queued, but the steer was not.
+				want = ""
+			case "missing":
+				queue = queue[1:]
+				want = ""
+			}
+			for range 2 {
+				result, err := prepareMirrorCanonicalWithFields(id, fields, false)
+				requireNoError(t, err)
+				requireNoError(t, result.Canonical.Validate())
+				for _, policy := range []checkpoint.QueueRestorePolicy{checkpoint.QueueRestorePolicyRestore, checkpoint.QueueRestorePolicyDefer} {
+					seed, err := checkpoint.RelaySeedForRestore(&result.Canonical, core.HarnessKindCodex, true, policy)
+					requireNoError(t, err)
+					requireNoError(t, seed.Validate())
+					hold := seed.UncertainSteering
+					if want == "" {
+						if hold != nil {
+							t.Fatalf("%s: unexpected hold %+v", policy, hold)
+						}
+						continue
+					}
+					if hold == nil || hold.CommandID != "steer" || hold.ActivePromptID != active || hold.QueuedPromptID != want {
+						t.Errorf("%s: hold = %+v, want steer holding %q", policy, hold, want)
+					}
+					if policy == checkpoint.QueueRestorePolicyDefer && (len(seed.QueuedPrompts) != 1 || seed.QueuedPrompts[0].CommandID != want) {
+						t.Errorf("deferred queue = %+v, want only %q", seed.QueuedPrompts, want)
+					}
+				}
+			}
+		})
+	}
 }
