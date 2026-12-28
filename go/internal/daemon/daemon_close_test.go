@@ -832,3 +832,74 @@ func testPhoneRestartCancel(t *testing.T, closed bool) {
 		t.Fatalf("intents at handoff = %+v", saved)
 	}
 }
+
+// Suspend must leave the session Running until Move recovery settles its boot.
+func TestSuspendLeavesPendingParkedMoveToRecovery(t *testing.T) {
+	if !fencedIsolatedOnEachPlacement(t) {
+		return
+	}
+	installFencedWriter(t)
+	move := newPendingParkedMove(t)
+	state := moveTestRuntime(t, move.loaded, move.manager)
+	id := move.source.ID
+	before := pendingBoot(t, id)
+	err := state.SuspendSessionWithConsent(t.Context(), id, core.SuspendConsent{Interrupt: true, HistoryOnly: true})
+	_, refused := core.RefusalOf(err)
+	_, pending, checkErr := unsettledMove(id, move.operation.OperationID)
+	fencedMustNoError(t, "check Move recovery", checkErr)
+	after, checkErr := store.LoadWorkerRestart(id)
+	fencedMustNoError(t, "read boot after Suspend", checkErr)
+	if !refused || !pending || !reflect.DeepEqual(before, after) {
+		t.Fatalf("Suspend returned %v, recovery pending = %v, boot before %+v, after %+v", err, pending, before, after)
+	}
+}
+
+func TestChildCloseLeavesPendingParkedMoveToRecovery(t *testing.T) {
+	if !fencedIsolatedOnEachPlacement(t) {
+		return
+	}
+	installFencedWriter(t)
+	move := newPendingParkedMove(t)
+	id := move.source.ID
+	parent := runtimeTestSession("0123456789abcdef0123456789abcdef", move.source.WorkspaceID, core.SessionStateRunning)
+	fencedMustNoError(t, "save parent", store.SaveSession(&parent))
+	child := *move.loaded.State.Sessions.GetShared(id)
+	if child.ProjectDirectory != nil {
+		gitInitWithOrigin(t, *child.ProjectDirectory, "https://github.com/example/project.git")
+		cmd := core.NewCommandSpec("git", []string{"-C", *child.ProjectDirectory, "-c", "user.name=Test", "-c", "user.email=test@example.org", "commit", "--allow-empty", "-m", "initial"})
+		output, err := core.ProcessExecutor{}.Execute(&cmd)
+		fencedMustNoError(t, "commit initial tree", err)
+		if output.Status != 0 {
+			t.Fatal(output.Stderr)
+		}
+	}
+	relation := runtimeTestSubagent(id, parent.ID)
+	fencedMustNoError(t, "save child", store.SaveSubagentSession(&child, &relation))
+	var err error
+	move.loaded.State, err = store.LoadState()
+	fencedMustNoError(t, "load child", err)
+	state := moveTestRuntime(t, move.loaded, move.manager)
+	before := pendingBoot(t, id)
+	// A cascade must refuse before the parent enters Closing.
+	err = state.SuspendSessionWithConsent(t.Context(), parent.ID, core.SuspendConsent{Interrupt: true, HistoryOnly: true})
+	if refusal, ok := core.RefusalOf(err); !ok || !strings.Contains(refusal.Message(), id) {
+		t.Fatalf("parent Suspend returned %v, want refusal naming the child's pending Move", err)
+	}
+	currentParent, checkErr := store.ReadDurableSessionRecord(parent.ID)
+	fencedMustNoError(t, "read parent after Suspend", checkErr)
+	if currentParent == nil || currentParent.State != parent.State {
+		t.Fatalf("parent changed during refused Suspend: %+v", currentParent)
+	}
+
+	err = state.CloseSubagentRequest(t.Context(), id, parent.ID, "close-child")
+	_, refused := core.RefusalOf(err)
+	_, pending, checkErr := unsettledMove(id, move.operation.OperationID)
+	fencedMustNoError(t, "check Move recovery", checkErr)
+	after, checkErr := store.LoadWorkerRestart(id)
+	fencedMustNoError(t, "read boot after child close", checkErr)
+	loaded, checkErr := store.LoadState()
+	fencedMustNoError(t, "read child after close", checkErr)
+	if current := loaded.Sessions.GetShared(id); !refused || !pending || !reflect.DeepEqual(before, after) || current == nil || current.State != child.State {
+		t.Fatalf("child close returned %v, recovery pending = %v, boot before %+v, after %+v, child %+v", err, pending, before, after, current)
+	}
+}

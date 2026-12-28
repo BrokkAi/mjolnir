@@ -1530,3 +1530,75 @@ func driveParentRecovery(t *testing.T, fixture *InPlaceFixture) (*RecordingProce
 	}
 	return recorder, executor
 }
+
+// The SSH host still has the checkout, but its container disappeared after
+// Move woke a parked session and before the worker reported readiness.
+func TestResumeMissingSSHContainerPreservesParkedMoveBoot(t *testing.T) {
+	if !taInChild(t, "MJ_MOVE_REFUSAL_CHILD", core.TestWorkerExecutable()) {
+		return
+	}
+	installIsolatedWriter(t)
+	fixture := TestFixturesInPlaceFixtureInContainer(core.HarnessKindClaude, core.HarnessKindClaude, t.TempDir())
+	defer fixture.Drop()
+	c := &fixture.Controller
+	const id = core.LatchRelaySession
+	session := c.State.Sessions.GetMut(id)
+	name, err := core.ResourceName(id)
+	requireNoError(t, err)
+	c.Config.Targets[session.TargetTemplateID] = core.TargetTemplateSshDocker{SSH: core.SshConnection{Host: "builder"}, ContainerTemplate: containerTarget("image", core.ImagePullPolicyAuto)}
+	session.Target = core.TargetLocatorSshDocker{Host: "builder", ContainerID: name}
+	session.ProjectDirectory = nil
+	session.AdditionalMounts = []core.AdditionalMount{{Source: fixture.Checkout, Destination: core.ContainerWorkspaceRoot(nil), Access: core.MountAccessRw}}
+	session.State = core.SessionStateParked
+	session.Checkpoint = nil
+	session.NativeSessionID = ctlStr("source-thread")
+	requireNoError(t, store.SaveSession(session))
+	op := InPlaceOperation(c, InPlaceDestinationProfile)
+	op.Phase = core.MovePhaseDestinationStarting
+	requireNoError(t, store.SaveMoveOperation(&op))
+	ctx := t.Context()
+	owner, err := store.WorkerTestPermit(ctx, id, "wake parked Move")
+	requireNoError(t, err)
+	destination := *session
+	destination.LastProfile = InPlaceDestinationProfile
+	err = owner.BeginUnpark(owner.ScopeBlocking(ctx), session.Target, &destination, nil, &core.ParkedMoveCut{Cursor: core.RelayCursor{Digest: core.RelayEventGenesisDigest}})
+	owner.Release()
+	requireNoError(t, err)
+	before := tbLoadSession(t)
+	boot, err := store.LoadWorkerRestart(id)
+	requireNoError(t, err)
+	if boot == nil || !boot.HasParkedSource || before.State != core.SessionStateRunning {
+		t.Fatal("Move did not wake the parked session")
+	}
+	c.State.Sessions.Insert(id, *before)
+	executor := &ctlTestExecutor{execute: func(cmd *core.CommandSpec) (core.CommandOutput, error) {
+		switch cmd.Purpose {
+		case "check for Mjolnir Docker session container":
+			return core.CommandOutput{}, nil
+		case "probe retained environment directory":
+			return core.CommandOutput{Stdout: []byte("present")}, nil
+		}
+		return core.CommandOutput{}, errors.New("unexpected command: " + cmd.Purpose)
+	}}
+	if got := classifyResumeEnvironment(ctx, c, id, executor); got != (resumeEnvironmentRetainedContainerMissing{}) {
+		t.Fatalf("environment = %#v", got)
+	}
+	accepted := false
+	err = store.WorkerTestScopeAsync(ctx, id, func(ctx context.Context) error {
+		_, err := c.ResumeSessionWithConfirmedLoss(ctx, id, before.LastProfile, before.TargetTemplateID, store.SessionResumeOptions{}, nil, TargetLossClassificationMissing{}, executor, func() { accepted = true }, nil, LifecycleWorker{}, nil)
+		return err
+	})
+	if err == nil || accepted {
+		t.Errorf("Resume must refuse before acceptance, accepted=%v, err=%v", accepted, err)
+	}
+	remaining, err := store.LoadWorkerRestart(id)
+	requireNoError(t, err)
+	if !reflect.DeepEqual(remaining, boot) {
+		t.Error("Resume replaced or retired Move's pending boot")
+	}
+	owned, err := store.ParkedMoveOwnsBoot(id)
+	requireNoError(t, err)
+	if after := tbLoadSession(t); !owned || after.State != core.SessionStateRunning {
+		t.Errorf("Move owns boot=%v, state=%v, error=%s", owned, after.State, stringOrEmpty(after.LastError))
+	}
+}

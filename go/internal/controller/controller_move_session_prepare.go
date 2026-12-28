@@ -77,6 +77,11 @@ func (c *Controller) PrepareMoveSessionControlled(ctx context.Context, catalog *
 	if err != nil {
 		return none, err
 	}
+	// Confirmation repeats preparation under the worker permit. Even when
+	// the destination took the source, it still owes this Move a receipt.
+	if previous != nil && previous.StartsParkedSession(source.State) {
+		return none, core.ParkedMoveBootRefusal(source.ID)
+	}
 	if selection.InheritWorkerChoices {
 		selection.InheritWorkerChoices = false
 		if !selection.Subagents.UsesMjolnir() || selection.Subagents.Straightforward != nil || selection.Subagents.Subtle != nil {

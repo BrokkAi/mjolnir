@@ -395,6 +395,16 @@ func ParkedMoveOwnsBoot(sessionID string) (bool, error) {
 	return parkedMoveOwnsBootWith(connection, sessionID)
 }
 
+// RequireNoParkedMoveBoot is the admission check for operations that would
+// displace a parked Move's start. Recheck under the session permit after waiting.
+func RequireNoParkedMoveBoot(sessionID string) error {
+	owned, err := ParkedMoveOwnsBoot(sessionID)
+	if owned {
+		return core.ParkedMoveBootRefusal(sessionID)
+	}
+	return err
+}
+
 func parkedMoveOwnsBootWith(conn Queryer, sessionID string) (bool, error) {
 	intent, err := loadWorkerRestartWith(conn, sessionID)
 	if err != nil || intent == nil || !intent.HasParkedSource {

@@ -12845,6 +12845,11 @@
         "internal/sessionruntime/session_manager_actor.go"
       ]
     },
+    "Move is still starting this session's worker. Mjolnir retries automatically. To request cancellation, run `%s`. If the target is unreachable, restore access so Mjolnir can check whether the Move took effect.": {
+      "in": [
+        "internal/core/state_session_move.go"
+      ]
+    },
     "Move is unavailable now: %s.": {
       "in": [
         "internal/tui/wizards_dashboard_targets.go"

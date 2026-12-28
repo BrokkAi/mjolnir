@@ -1696,6 +1696,12 @@ func (o *MoveOperation) HoldsSourceEnvironment() bool {
 	return !o.InPlace && o.RetainsSourceEnvironment() && !o.IsResolved() && o.RecoverySession != nil
 }
 
+// ParkedMoveBootRefusal leaves a wake with its owner until recovery can
+// determine whether the destination already accepted work.
+func ParkedMoveBootRefusal(sessionID string) Refusal {
+	return RefusalPreconditionf("Move is still starting this session's worker. Mjolnir retries automatically. To request cancellation, run `%s`. If the target is unreachable, restore access so Mjolnir can check whether the Move took effect.", MjCommand("move --cancel --session "+sessionID)).Final()
+}
+
 // MoveEnvironmentHeldRefusal applies while a Move holds its source for a retry.
 func MoveEnvironmentHeldRefusal() Refusal {
 	return RefusalPreconditionf("Move still holds this environment. Retry Move with the same destination.").Final()

@@ -136,9 +136,8 @@ func (r *RuntimeState) restartWorker(loaded *controller.Controller, id string, c
 	return controller.LifecycleWorker{Prepared: prepared, Request: &lifecyclePreparation{prepare: prepare}}
 }
 
-// refuseRestartDuringMove refuses while an unfinished Move holds the session's
-// source environment for a retry. Call it under the session's worker permit, or
-// under the owner lock while no lifecycle runs.
+// Check both a held source environment and a parked Move's pending wake.
+// Admission repeats the preflight check under the session's worker permit.
 func refuseRestartDuringMove(sessionID string) error {
 	operation, err := store.LoadMoveOperation(sessionID)
 	if err != nil {
@@ -147,7 +146,7 @@ func refuseRestartDuringMove(sessionID string) error {
 	if core.WorkerRestartMachineAdmission(operation != nil && operation.HoldsSourceEnvironment(), false) != core.WorkerRestartMachineEffectWriteIntent {
 		return core.MoveEnvironmentHeldRefusal()
 	}
-	return nil
+	return store.RequireNoParkedMoveBoot(sessionID)
 }
 
 // restartIntentRequestKey identifies work carrying out one recorded Restart or upgrade.

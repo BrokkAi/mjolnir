@@ -2897,6 +2897,7 @@
     "Move interrupted for %s (operation %s)": "Traslado interrumpido para %s (operación %s)",
     "Move is not yet supported on Windows targets": "Mover aún no está disponible en destinos Windows",
     "Move is starting the worker. Waiting for it to finish.": "El traslado está iniciando el worker. Esperando a que termine.",
+    "Move is still starting this session's worker. Mjolnir retries automatically. To request cancellation, run `%s`. If the target is unreachable, restore access so Mjolnir can check whether the Move took effect.": "El traslado sigue iniciando el worker de esta sesión. Mjolnir lo reintenta automáticamente. Para solicitar la cancelación, ejecuta `%s`. Si el destino no es accesible, restablece el acceso para que Mjolnir pueda comprobar si el traslado surtió efecto.",
     "Move is unavailable now: %s.": "Mover no está disponible ahora: %s.",
     "Move needs a profile and a target template.": "Mover necesita un perfil y una plantilla de destino.",
     "Move needs recovery at destination %s / %s.": "El traslado al destino %s / %s necesita recuperación.",

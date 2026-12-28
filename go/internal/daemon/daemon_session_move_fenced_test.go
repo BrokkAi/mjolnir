@@ -901,6 +901,16 @@ func TestUnsettledParkedMoveReturnsToItsSourceWithoutDaemonRestart(t *testing.T)
 		move.awaitPending(t)
 		move.makeJournalReadable(t)
 	case "unanswered-then-cancelled":
+		// Restart should explain how to cancel the pending Move.
+		bootID := pendingBoot(t, id).OperationID
+		err := state.RestartSession(t.Context(), id, false)
+		refusal, ok := core.RefusalOf(err)
+		if !ok || !strings.Contains(refusal.Message(), core.MjCommand("move --cancel --session "+id)) || !strings.Contains(refusal.Message(), "automatically") {
+			t.Errorf("Restart returned %v, want Move recovery and cancellation guidance", err)
+		}
+		if boot := pendingBoot(t, id); boot.OperationID != bootID || !boot.HasParkedSource {
+			t.Fatalf("Restart changed the Move's boot: %+v", boot)
+		}
 		move.recover(t, state)
 		move.awaitPending(t)
 		move.makeJournalReadable(t)
@@ -2080,4 +2090,50 @@ func pendingBoot(t *testing.T, id string) *store.WorkerRestartIntent {
 		t.Fatal("no boot is pending")
 	}
 	return intent
+}
+
+// A second Move must preserve a parked Move until its worker start settles.
+func TestPendingParkedMoveRefusesSecondMove(t *testing.T) {
+	for _, mode := range []string{"new ID", "same ID"} {
+		t.Run(mode, func(t *testing.T) { testSecondMove(t, mode == "same ID") })
+	}
+}
+
+func testSecondMove(t *testing.T, sameID bool) {
+	if !fencedIsolatedOnEachPlacement(t) {
+		return
+	}
+	installFencedWriter(t)
+	move := newPendingParkedMove(t)
+	const id = core.LatchRelaySession
+	bootID := pendingBoot(t, id).OperationID
+	// Prepare against the same destination settings before publishing the
+	// competing Move. Its arrival must invalidate even a matching fingerprint.
+	fencedMustNoError(t, "withhold the Move", store.DeleteMoveOperation(id))
+	login := filepath.Join(move.loaded.Config.Profiles[move.source.LastProfile].Home, "auth.json")
+	fencedMustNoError(t, "profile login", os.WriteFile(login, []byte("{}"), 0o600))
+	state := moveTestRuntime(t, move.loaded, move.manager)
+	selection := core.MoveSelection{SessionID: id, ProfileID: &move.source.LastProfile}
+	prepared, err := state.PrepareMoveSession(t.Context(), selection)
+	fencedMustNoError(t, "prepare the second Move", err)
+	fencedSaveMove(t, &move.operation)
+
+	wantRefusal := func(step string, err error) {
+		t.Helper()
+		if _, refused := core.RefusalOf(err); !refused || !strings.Contains(err.Error(), "move --cancel") {
+			t.Errorf("%s returned %v, want a refusal explaining how to cancel the pending Move", step, err)
+		}
+	}
+	_, err = state.PrepareMoveSession(t.Context(), selection)
+	wantRefusal("prepare", err)
+	if sameID {
+		prepared.OperationID = move.operation.OperationID
+	}
+	_, err = state.MoveSession(t.Context(), core.MoveSessionRequest{Preparation: prepared, AcknowledgeInterruption: true})
+	wantRefusal("confirm "+prepared.OperationID, err)
+	current := fencedMustLoadMove(t)
+	boot := pendingBoot(t, id)
+	if current.OperationID != move.operation.OperationID || !current.IsParkedMoveStart() || boot.OperationID != bootID || !boot.HasParkedSource {
+		t.Fatalf("second Move changed pending Move %s or boot %s", move.operation.OperationID, bootID)
+	}
 }
