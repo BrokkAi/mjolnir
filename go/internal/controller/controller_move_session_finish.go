@@ -270,10 +270,10 @@ func (c *Controller) finishMoveResult(ctx context.Context, operation *core.MoveO
 		// recovery (and fresh worker attach) retries releasing the hold.
 		wasActive := operation.IsActive()
 		core.MoveMachineStep(operation, core.MoveMachineEventFailed(cancelled))
-		// A late cancellation can release the hold in executeInPlaceSwap
-		// itself, without passing through relay reconciliation.
-		if wasActive && operation.Phase == core.MovePhaseCancelled && operation.InPlaceState.Kind == core.InPlaceMoveStateSettledOnDestination {
-			notice = core.InPlaceMoveCancelledAfterSwitch
+		// A late failure or cancellation can release the hold in
+		// executeInPlaceSwap itself, without relay reconciliation.
+		if wasActive && operation.InPlaceState.Kind == core.InPlaceMoveStateSettledOnDestination {
+			notice = interruptedSwitchNotice(operation.Phase)
 		}
 		sourceLive := false
 		if current := c.State.Sessions.GetShared(sessionID); current != nil {
@@ -599,6 +599,18 @@ func (c *Controller) reopenUnfencedMoveAdmission(ctx context.Context, admission 
 		return nil
 	default:
 		return fmt.Errorf("unknown worker liveness: %s", answer)
+	}
+}
+
+func interruptedSwitchNotice(phase core.MovePhase) core.InPlaceMoveNotice {
+	switch phase {
+	case core.MovePhaseCancelled:
+		return core.InPlaceMoveCancelledAfterSwitch
+	case core.MovePhaseFailed:
+		return core.InPlaceMoveFailedAfterSwitch
+	default:
+		// DispatchReleased still awaits recovery.
+		return core.NoInPlaceMoveNotice
 	}
 }
 
@@ -1008,8 +1020,8 @@ func (c *Controller) reconcileInPlaceMoveOnRelay(ctx context.Context, operation 
 	core.MoveMachineStep(&settled, core.MoveMachineEventFencedOutcomeSettled(terminalPhase))
 	settled.UpdatedAt = now()
 	notice := core.NoInPlaceMoveNotice
-	if started && terminalPhase == core.MovePhaseCancelled {
-		notice = core.InPlaceMoveCancelledAfterSwitch
+	if started {
+		notice = interruptedSwitchNotice(terminalPhase)
 	}
 	if err := c.saveInPlaceMoveOutcome(&settled, notice); err != nil {
 		return nil, err

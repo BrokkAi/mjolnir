@@ -19033,6 +19033,11 @@
         "internal/tui/actions.go"
       ]
     },
+    "Switched from %s / %s to %s / %s in place. The Move failed, but the session kept the new profile.": {
+      "in": [
+        "internal/core/state_session_move.go"
+      ]
+    },
     "Switched from %s / %s to %s / %s in place. The Move was cancelled, but the session kept the new profile.": {
       "in": [
         "internal/core/state_session_move.go"

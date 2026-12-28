@@ -665,6 +665,15 @@ func TestReleasedReloadFailureKeepsItsRetryWhenTheNoticeWriteFails(t *testing.T)
 }
 
 func TestInPlaceMoveCancelledAfterTheHoldWasReleased(t *testing.T) {
+	checkMoveAfterHoldReleased(t, core.MovePhaseCancelled, "The Move was cancelled, but the session kept the new profile.")
+}
+
+func TestInPlaceMoveFailedAfterTheHoldWasReleased(t *testing.T) {
+	checkMoveAfterHoldReleased(t, core.MovePhaseFailed, "The Move failed, but the session kept the new profile.")
+}
+
+func checkMoveAfterHoldReleased(t *testing.T, phase core.MovePhase, reason string) {
+	t.Helper()
 	if !stagedIsolated(t) {
 		return
 	}
@@ -674,12 +683,21 @@ func TestInPlaceMoveCancelledAfterTheHoldWasReleased(t *testing.T) {
 	operation := InPlaceOperation(&fixture.Controller, InPlaceDestinationProfile)
 	requireNoError(t, fixture.Controller.applyInPlaceDestination(&operation))
 	requireNoError(t, store.SaveResumedSession(fixture.Controller.State.Sessions.Index(core.LatchRelaySession), nil))
+	operation.InPlaceState.FenceDispatch("store")
 	operation.InPlaceState.MarkHandoffComplete()
-	operation.CancellationRequested = true
+	core.MoveMachineStep(&operation, core.MoveMachineEvent{Kind: core.MoveMachineEventKindFenceAborted})
+	failure := errors.New("queue preparation failed")
+	if phase == core.MovePhaseCancelled {
+		operation.CancellationRequested = true
+		failure = core.OperationCancelled("cancelled")
+	}
 	requireNoError(t, store.SaveMoveOperation(&operation))
-	_, err := fixture.Controller.FinishMoveResult(&operation, async.Result[struct{}]{Err: core.OperationCancelled("cancelled")}, stagedMoveExecutor())
+	_, err := fixture.Controller.FinishMoveResult(&operation, async.Result[struct{}]{Err: failure}, stagedMoveExecutor())
 	requireNoError(t, err)
-	requireInterruptedSwitchNotice(t, operation, "The Move was cancelled, but the session kept the new profile.")
+	if settled := tcLoadMove(t); settled.Phase != phase || settled.InPlaceState.Kind != core.InPlaceMoveStateSettledOnDestination {
+		t.Fatalf("expected %s on the destination, got %+v", phase, settled)
+	}
+	requireInterruptedSwitchNotice(t, operation, reason)
 	requireNoError(t, store.DeleteSessionNotice(operation.NoticeCommandID()))
 	requireNoError(t, fixture.Controller.retireDeadInPlaceMove(core.LatchRelaySession, "the environment was rebuilt"))
 	requireNoSwitchedInPlaceNotice(t)
@@ -1294,6 +1312,7 @@ func TestActiveFencedMoveOnARecreatedStoreSettlesAsFailed(t *testing.T) {
 	if record := tcLoadSession(t); record.LastProfile != InPlaceDestinationProfile {
 		t.Fatalf("the committed launch proves the destination was applied: last profile = %q, want %q", record.LastProfile, InPlaceDestinationProfile)
 	}
+	requireInterruptedSwitchNotice(t, operation, "The Move failed, but the session kept the new profile.")
 	if calls := executor.MoveStopCalls(); calls != 0 {
 		t.Fatalf("settling a changed store must not re-execute the Move: %d move stop calls", calls)
 	}

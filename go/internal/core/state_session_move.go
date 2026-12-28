@@ -1510,6 +1510,7 @@ const (
 	NoInPlaceMoveNotice InPlaceMoveNotice = iota
 	InPlaceMoveFinished
 	InPlaceMoveCancelledAfterSwitch
+	InPlaceMoveFailedAfterSwitch
 	InPlaceMoveReloadFailed
 	InPlaceMoveEnvironmentLost
 )
@@ -1533,6 +1534,9 @@ func (o *MoveOperation) SwitchedInPlaceNotice(notice InPlaceMoveNotice) *l10n.Me
 	switch {
 	case notice == InPlaceMoveCancelledAfterSwitch:
 		words = l10n.Msg("Switched from %s / %s to %s / %s in place. The Move was cancelled, but the session kept the new profile.",
+			o.SourceProfileID, o.SourceTargetTemplateID, profile, target)
+	case notice == InPlaceMoveFailedAfterSwitch:
+		words = l10n.Msg("Switched from %s / %s to %s / %s in place. The Move failed, but the session kept the new profile.",
 			o.SourceProfileID, o.SourceTargetTemplateID, profile, target)
 	case notice == InPlaceMoveReloadFailed:
 		words = l10n.Msg("Switched from %s / %s to %s / %s in place. The reload failed, but the session kept the new profile.",
