@@ -367,7 +367,7 @@ func AcpSupervisorSpecFrom(config *core.WorkerLaunchConfig) AcpSupervisorSpec {
 	if config.NoGithubCredentials {
 		excluded = credentialFreeExclusions(excluded)
 	}
-	excluded = sessionGitConfigExclusions(excluded, config.Environment, config.NoGithubCredentials)
+	excluded = sessionGitConfigExclusions(excluded, config.Environment)
 	environment := make(map[string]string, len(config.Environment))
 	applyEnvOverrides(environment, config.Environment)
 	return AcpSupervisorSpec{

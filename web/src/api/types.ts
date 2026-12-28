@@ -52,7 +52,12 @@ export type SessionOffer =
   | 'no_recovery_copy'
   | 'no_other_workspace'
   | 'active'
-  | 'move_environment_retained';
+  | 'move_environment_retained'
+  | 'plain_directory'
+  | 'no_reviewers'
+  | 'worker_unavailable'
+  | 'worker_too_old'
+  | 'no_live_checkout';
 export type ResumeQueueDisposition = 'start' | 'discard';
 export type MountAccess = 'ro' | 'cow' | 'rw';
 export type ResourceAllocationKind = 'fixed' | 'container' | 'aws-ec2';
@@ -150,6 +155,8 @@ export type SessionResourceAllocation =
 /* -------------------------------------------------------------------------- */
 
 export interface ViewerSessionCapabilities {
+  start_review?: boolean;
+  push_branch?: boolean;
   open: boolean;
   prompt: boolean;
   run_shell: boolean;
@@ -206,6 +213,8 @@ export interface SessionVerdict {
   interrupt_member: boolean;
   interrupt_all: boolean;
   interrupt_count: number;
+  start_review?: SessionOffer;
+  push_branch?: SessionOffer;
   stop: SessionOffer;
   restart: SessionOffer;
   move_session: SessionOffer;
@@ -653,6 +662,7 @@ export interface ViewerSession {
   review_trigger: ReviewTrigger;
   review_count: number;
   review_unavailable?: string;
+  push_unavailable?: string;
   container_upgrade_supported?: boolean;
   subagents: SubagentPolicy;
   at?: string;
@@ -772,6 +782,8 @@ export type SummaryField =
   | 'configuration_issue'
   | 'launch_error'
   | 'storage_problem'
+  | 'review_unavailable'
+  | 'push_unavailable'
   | 'project_label'
   | 'display_location'
   | 'lifecycle'

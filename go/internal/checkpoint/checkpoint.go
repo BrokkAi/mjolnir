@@ -368,7 +368,7 @@ func ReadJSONFrom[T any](reader io.Reader, description string) (T, error) {
 // of bundling full history.
 //
 // This is the one network call in an export. It cannot stop on a prompt:
-// SystemGit runs every child with RunnerGitEnv.
+// SystemGit runs every child with PrepareRunnerGit.
 //
 // Public because the same rule applies wherever a session delta is bundled,
 // including the raw-checkout conversion in the controller.
@@ -383,7 +383,7 @@ func RepairOriginRefs(git GitCommandRunner, path string, id string) error {
 	if ok, err := listed(); err != nil || ok {
 		return err
 	}
-	fetch, err := git.Run(path, &GitCommand{Arguments: []string{"fetch", "origin"}})
+	fetch, err := runNetworkGit(git, path, &GitCommand{Arguments: []string{"fetch", "origin"}})
 	if err != nil {
 		return err
 	}
@@ -392,7 +392,7 @@ func RepairOriginRefs(git GitCommandRunner, path string, id string) error {
 	}
 	outcome := "repair fetch produced no origin refs"
 	if fetch.Status != 0 {
-		outcome = fmt.Sprintf("repair fetch failed with status %d: %s", fetch.Status, strings.TrimSpace(checkpointLossy(fetch.Stderr)))
+		outcome = gitFailure("repair fetch", &fetch).Error()
 	}
 	return fmt.Errorf("repository '%s' has no origin refs to delta against; refusing to bundle full history (%s)", id, outcome)
 }

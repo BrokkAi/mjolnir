@@ -215,7 +215,7 @@ func signIn(ctx context.Context, kind core.HarnessKind, home string, command str
 		login := loginCommand(terminal.command, terminal.args, loginEnvironmentList(childEnvironment))
 		login.Dir = home
 		login.Stdin, login.Stdout, login.Stderr = os.Stdin, os.Stdout, os.Stderr
-		if err := core.SpawnChild(login); err != nil {
+		if err := core.SpawnChildInDirectory(ctx, login); err != nil {
 			return nil, fmt.Errorf("run `%s` for the %s login: %w", rendered, name, err)
 		}
 		waited := make(chan error, 1)
@@ -491,7 +491,7 @@ func acpSessionStart(ctx context.Context, kind core.HarnessKind, cwd string, com
 	if ownsGroup {
 		child.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	}
-	err = core.SpawnChild(child)
+	err = core.SpawnChildInDirectory(ctx, child)
 	stdinRead.Close()   //nolint:errcheck // pipe end: closing it cannot lose data
 	stdoutWrite.Close() //nolint:errcheck // pipe end: closing it cannot lose data
 	if err != nil {

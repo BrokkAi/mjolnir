@@ -134,7 +134,7 @@ func toolCachePrepare(cwd string, environment map[string]string) error {
 		return err
 	}
 	if toolCacheHasAny(roots, []string{"go.mod", "go.work"}) {
-		if err := preserveGoSettings(home, environment); err != nil {
+		if err := preserveGoSettings(environment); err != nil {
 			return err
 		}
 		toolCacheSetDefault(environment, "GOCACHE", core.Join(shared, "go"))
@@ -626,7 +626,7 @@ export PATH
 unset mj_path mj_path_set mj_rest mj_entry mj_more
 `
 
-func preserveGoSettings(home string, environment map[string]string) error {
+func preserveGoSettings(environment map[string]string) error {
 	goCommand, found, err := harnessinstall.FindCommand("go", environment)
 	if err != nil {
 		return err
@@ -638,7 +638,7 @@ func preserveGoSettings(home string, environment map[string]string) error {
 	// preparation. GOENV includes `go env -w` settings, not just shell
 	// exports.
 	command := exec.Command(goCommand, "env", "GOENV")
-	command.Dir = home
+	command.Dir = "/" // Like the mbx probe, avoid entering a possibly stalled home or checkout.
 	childEnvironment := make(map[string]string, len(environment)+1)
 	for name, value := range environment {
 		childEnvironment[name] = value

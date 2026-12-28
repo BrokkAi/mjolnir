@@ -4572,9 +4572,9 @@
         "internal/store/database_startup.go"
       ]
     },
-    "A queued prompt was refused and returned to your draft: %s": {
+    "A queued prompt was refused and saved as a detached draft. To recover it, open Workspaces in the terminal dashboard, select this workspace, and choose Drafts.": {
       "in": [
-        "internal/daemon/daemon_state.go"
+        "internal/store/database_startup.go"
       ]
     },
     "A readiness probe is still pending": {
@@ -7336,6 +7336,11 @@
     "Could not confirm saved draft for %s: %s": {
       "in": [
         "internal/cli/dashboard_io.go"
+      ]
+    },
+    "Could not confirm the mbx installation on %s. Run Install again.": {
+      "in": [
+        "internal/cli/dashboard_actions.go"
       ]
     },
     "Could not confirm the reply: %s; checking its status.": {
@@ -15126,7 +15131,8 @@
     },
     "Queued prompt not sent. To recover it, open Workspaces and choose Drafts: %s": {
       "in": [
-        "internal/cli/dashboard_startup_prompts.go"
+        "internal/cli/dashboard_startup_prompts.go",
+        "internal/daemon/daemon_state.go"
       ]
     },
     "Queued prompt removal failed: %s": {
@@ -18453,6 +18459,7 @@
     },
     "Status": {
       "in": [
+        "internal/chat/chat_autocomplete.go",
         "internal/tui/combined.go"
       ]
     },
@@ -19571,6 +19578,11 @@
         "internal/controller/controller_resume_repair.go"
       ]
     },
+    "The attached directory is missing. Restore it at its original path": {
+      "in": [
+        "internal/controller/controller_resume_repair.go"
+      ]
+    },
     "The automatic switch to profile %s after the quota stop failed: %s.": {
       "in": [
         "internal/daemon/daemon_continuation_quota.go"
@@ -20279,6 +20291,11 @@
     "The session's worker is no longer running.": {
       "in": [
         "internal/tui/dashboard_standby.go"
+      ]
+    },
+    "The session's worker is too old for review. Restart the session.": {
+      "in": [
+        "internal/wiretypes/runtime_feed.go"
       ]
     },
     "The session's workspace no longer exists, so this session starts in %s.": {
@@ -21219,11 +21236,6 @@
     "To keep worker choices, select Mjolnir delegation and omit worker model overrides.": {
       "in": [
         "internal/controller/controller_move_session_prepare.go"
-      ]
-    },
-    "To recover it, open Workspaces and choose Drafts.": {
-      "in": [
-        "internal/cli/dashboard_startup_prompts.go"
       ]
     },
     "To store a new token, run `%s`; if %s is a directory or a symbolic link, remove it first. If no session of this profile should use a stored token, remove it instead of storing a new one.": {
@@ -22913,7 +22925,8 @@
     },
     "a session transition is in progress": {
       "in": [
-        "internal/tui/actions.go"
+        "internal/tui/actions.go",
+        "internal/wiretypes/runtime_feed.go"
       ]
     },
     "a settings draft is incomplete": {
@@ -28415,7 +28428,8 @@
     },
     "session %s has no live target; resume it first": {
       "in": [
-        "internal/daemon/server_runtime_api.go"
+        "internal/daemon/server_runtime_api.go",
+        "internal/server/server_viewer_types.go"
       ]
     },
     "session %s has no stored projection": {
@@ -29758,7 +29772,8 @@
     },
     "the live session is unavailable": {
       "in": [
-        "internal/server/server_api_sessions.go"
+        "internal/server/server_api_sessions.go",
+        "internal/wiretypes/runtime_feed.go"
       ]
     },
     "the local machine": {
@@ -30416,7 +30431,8 @@
     },
     "this session is running a turn; cancel or wait for it before pushing": {
       "in": [
-        "internal/daemon/server_runtime_api.go"
+        "internal/daemon/server_runtime_api.go",
+        "internal/server/server_viewer_types.go"
       ]
     },
     "this session opens %s on %s; resume it on a bare target on that host": {
@@ -30807,6 +30823,7 @@
       "in": [
         "internal/cli/api_commands.go",
         "internal/daemon/daemon_purge.go",
+        "internal/daemon/daemon_views.go",
         "internal/daemon/server_runtime_api.go"
       ]
     },

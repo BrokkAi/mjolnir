@@ -365,8 +365,7 @@ func (f *projectFolder) hostScript(script, purpose string, args ...string) (core
 // command writes, or empty for one that writes nothing.
 func (f *projectFolder) hostGit(args []string, purpose, writes string) (core.CommandOutput, error) {
 	command := core.NewCommandSpec("git", args).WithPurpose(purpose).WithWritesPath(writes)
-	command.Env["GIT_TERMINAL_PROMPT"] = "0"
-	command.Env["GCM_INTERACTIVE"] = "never"
+	core.UnattendedRemoteGitEnvironment(&command)
 	command.Env["LC_ALL"] = "C"
 	command.SensitiveOutput = true
 	output, err := f.git.Executor().Execute(&command)

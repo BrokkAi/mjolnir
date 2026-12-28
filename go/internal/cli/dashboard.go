@@ -471,6 +471,7 @@ type dashboardContext struct {
 	activityReadTask       *dashboardTask
 	terminal               *terminalGuard
 	controller             controller.Controller
+	storeRevision          client.StoreRevision
 	workspaceID            string
 	clientID               string
 	dashboard              *tui.DashboardState
@@ -534,6 +535,7 @@ type dashboardContext struct {
 	// draftSaveFailures are retained so quitting cannot erase their notice
 	// before it is read.
 	draftSaveFailures      map[string]string
+	mbxInstalls            []*mbxInstallDestination
 	pendingDraftRecoveries map[string][]pendingDraftRecovery
 	// openingChatSessions: session-manager attachment is asynchronous; an
 	// actor may need to answer from a worker or relay before a chat can be
@@ -1205,6 +1207,7 @@ type loadedDashboard struct {
 	workspaceID         string
 	clientID            string
 	controller          controller.Controller
+	storeRevision       client.StoreRevision
 	bootstrap           wiretypes.RuntimeReplica
 	layouts             map[string]core.PaneSizes
 	conversationLayouts map[string]core.ConversationLayout
@@ -1237,6 +1240,7 @@ func loadedDashboardFromDaemon(workspaceID, clientID string, startup client.Dash
 		workspaceID:         workspaceID,
 		clientID:            clientID,
 		controller:          controller.Controller{Config: config, State: state},
+		storeRevision:       startup.Metadata.Revision,
 		bootstrap:           bootstrap,
 		layouts:             startup.PaneSizes,
 		conversationLayouts: startup.ConversationLayouts,
