@@ -519,14 +519,7 @@ func TestChildCloseFailedCheckpointWorkerStopKeepsCancellationPending(t *testing
 		return
 	}
 	const id = core.LatchRelaySession
-	// A checkpoint worker only opens an existing journal.
-	root := filepath.Join(os.Getenv("MJ_DATA_DIR"), "relay")
-	requireNoError(t, os.MkdirAll(root, 0o700))
-	journal, err := worker.DurableRelayOpen(root, id, "1.0.0")
-	requireNoError(t, err)
-	journal.Shutdown()
-	t.Setenv(core.LatchCheckpointOnly, "1")
-	controller, channels := suspendUpgradeFixture(t)
+	controller, channels := checkpointOnlyCancellationFixture(t)
 	relation := failedSubagentRelation(id)
 	controller.State.Subagents.Insert(id, core.SubagentMetadataFrom(&relation))
 	session := controller.State.Sessions.IndexMut(id)
@@ -549,5 +542,75 @@ func TestChildCloseFailedCheckpointWorkerStopKeepsCancellationPending(t *testing
 	requireNoError(t, err)
 	if durable.State != core.SessionStateClosing || durable.Target == nil || !cancelled {
 		t.Fatalf("state = %v, target = %v, cancelled = %v", durable.State, durable.Target, cancelled)
+	}
+}
+
+func checkpointOnlyCancellationFixture(t *testing.T) (*Controller, *sessionruntime.SessionManagerChannels) {
+	t.Helper()
+	const id = core.LatchRelaySession
+	// A checkpoint worker only opens an existing journal.
+	root := filepath.Join(os.Getenv("MJ_DATA_DIR"), "relay")
+	requireNoError(t, os.MkdirAll(root, 0o700))
+	journal, err := worker.DurableRelayOpen(root, id, "1.0.0")
+	requireNoError(t, err)
+	journal.Shutdown()
+	t.Setenv(core.LatchCheckpointOnly, "1")
+	return suspendUpgradeFixture(t)
+}
+
+func TestCancelledLegacySuspendWithoutCheckpointStopsCheckpointWorker(t *testing.T) {
+	checkLegacyCheckpointCancellation(t, false)
+}
+
+func TestCancelledLegacySuspendWithoutCheckpointFailedStopStaysPending(t *testing.T) {
+	checkLegacyCheckpointCancellation(t, true)
+}
+
+func checkLegacyCheckpointCancellation(t *testing.T, failStop bool) {
+	if !checkpointTestsInCloseCutChild(t, core.LateHarnessNotification) {
+		return
+	}
+	const id = core.LatchRelaySession
+	controller, channels := checkpointOnlyCancellationFixture(t)
+	session := controller.State.Sessions.IndexMut(id)
+	session.State = core.SessionStateClosing
+	requireNoError(t, store.SaveLifecycleSession(session))
+	// Legacy recovery has a durable intent but no ACCEPTED marker.
+	consent := core.SuspendConsent{WithoutCheckpoint: true, ConfirmNoCheckpoint: true}
+	requireNoError(t, store.SaveSuspensionIntent(session, nil, &consent))
+	requireNoError(t, store.RecordClosingCancelRequested(session))
+	executor := newRestartCheckpointExecutor()
+	execute := executor.execute
+	stops := 0
+	executor.execute = func(command *core.CommandSpec) (core.CommandOutput, error) {
+		if command.Purpose == "stop Mjolnir worker daemon" {
+			stops++
+			if failStop {
+				return core.CommandOutput{Status: 1}, nil
+			}
+			return core.CommandOutput{Status: 0}, nil
+		}
+		return execute(command)
+	}
+	admission := store.SessionAdmission(id)
+	defer admission.Release()
+	_, failure := controller.RecoverInterruptedCloseManaged(t.Context(), &admission, id, executor, &channels.Control, &consent, func(context.Context) error {
+		t.Error("cancelled Suspend entered teardown")
+		return errors.New("unexpected teardown")
+	}, SuspendSettlementSuspend)
+	durable, err := store.ReadDurableSessionRecord(id)
+	requireNoError(t, err)
+	state := controller.State.Sessions.Index(id).State
+	if stops != 1 || durable.Target == nil {
+		t.Errorf("stops = %d, target = %v, recovery = %v", stops, durable.Target, failure)
+	}
+	if failStop {
+		cancelled, err := store.LoadClosingCancelRequested(id)
+		requireNoError(t, err)
+		if !hasLifecycleFailureReason(failure, sessiontypes.LifecycleFailureReasonSuspendPending) || state != core.SessionStateClosing || durable.State != core.SessionStateClosing || !cancelled {
+			t.Fatalf("state = %v, durable = %v, cancelled = %v, recovery = %v", state, durable.State, cancelled, failure)
+		}
+	} else if failure == nil || state != core.SessionStateError || durable.State != core.SessionStateError {
+		t.Fatalf("state = %v, durable = %v, recovery = %v", state, durable.State, failure)
 	}
 }

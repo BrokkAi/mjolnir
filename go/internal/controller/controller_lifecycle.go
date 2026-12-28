@@ -1947,7 +1947,11 @@ func (c *Controller) settleWithoutCheckpointAdmitted(ctx context.Context, admiss
 				return false, err
 			}
 			if cancelled {
-				return c.recoverInterruptedCloseAdmitted(ctx, admission, sessionID, executor, manager, consent, beforeClose, settlement, CheckpointRetryAfterRepair, heldReservation)
+				deferred, err := c.recoverInterruptedCloseAdmitted(ctx, admission, sessionID, executor, manager, consent, beforeClose, settlement, CheckpointRetryAfterRepair, heldReservation)
+				if err != nil {
+					return false, c.pendingSuspendIfClosing(sessionID, err)
+				}
+				return deferred, nil
 			}
 		}
 		if err := func() error {
@@ -2315,13 +2319,53 @@ func (c *Controller) suspendSessionControlledWithManager(ctx context.Context, ad
 	// Explicit rollbacks settle Closing themselves. If an owning Suspend
 	// cannot prove settlement, its next retry still owns that intent.
 	if err != nil && owningSuspend {
-		session := c.State.Sessions.GetShared(sessionID)
-		if session != nil && session.State == core.SessionStateClosing &&
-			!hasLifecycleFailureReason(err, sessiontypes.LifecycleFailureReasonSuspendPending) {
-			return false, withLifecycleFailureReason(err, sessiontypes.LifecycleFailureReasonSuspendPending)
-		}
+		return false, c.pendingSuspendIfClosing(sessionID, err)
 	}
 	return result, err
+}
+
+func (c *Controller) pendingSuspendIfClosing(sessionID string, err error) error {
+	session := c.State.Sessions.GetShared(sessionID)
+	if session != nil && session.State == core.SessionStateClosing &&
+		!hasLifecycleFailureReason(err, sessiontypes.LifecycleFailureReasonSuspendPending) {
+		return withLifecycleFailureReason(err, sessiontypes.LifecycleFailureReasonSuspendPending)
+	}
+	return err
+}
+
+// The caller holds live-sync exclusion and has just synced the unsealed
+// relay. Only a child proved dead with no journal has no relay at all.
+func (c *Controller) rejectUnsealedClose(ctx context.Context, previous *core.SessionRecord, relay *controllerRelayLease, executor core.CommandExecutor, harnessFailure *core.WorkerHarnessStartupFailure, rejection error) error {
+	reason, _ := core.RefusalOf(rejection)
+	code, _ := reason.Code()
+	if code == core.HandoffRefusalCode || (executor.ShutdownInterrupted() && !errors.Is(rejection, ErrCloseCancelledBeforeCommit)) {
+		return rejection
+	}
+
+	sessionID := previous.ID
+	hasHarness := false
+	if *relay != nil {
+		hasHarness = !controllerRelayLeaseConnectionMut(relay).OperationalState().CheckpointOnly
+		// Disconnecting releases any abandoned checkpoint barrier.
+		dropHeldRelay(relay)
+		if !hasHarness {
+			if err := c.stopQuiescentWorker(ctx, sessionID, executor, core.NewShutdownOnly(executor)); err != nil {
+				return fmt.Errorf("stop the checkpoint worker after cancellation: %w", err)
+			}
+		}
+	}
+
+	closing := *c.State.Sessions.Index(sessionID)
+	record := c.State.Sessions.GetMut(sessionID)
+	if hasHarness || harnessFailure != nil {
+		applyCloseCheckpointFailure(record, previous, rejection, now(), harnessFailure)
+	} else {
+		// Retain the target and journal for repair. A checkpoint-only
+		// worker cannot take a turn even if it survived a handoff.
+		record.State = core.SessionStateError
+		record.UpdatedAt = now()
+	}
+	return c.persistFailedCheckpointStateOrRestore(sessionID, &closing, rejection)
 }
 
 // Stop the quiescent worker and record the session `Parked`. Admission
@@ -3017,6 +3061,10 @@ func (c *Controller) recoverInterruptedCloseAdmitted(ctx context.Context, admiss
 	}
 	slog.Info("suspension recovery read the worker's execution state",
 		"session_id", sessionID, "execution", execution, "elapsed_ms", time.Since(started).Milliseconds())
+	if consent.WithoutCheckpoint && (execution == core.RelayExecutionStateIdle || execution == core.RelayExecutionStateRunning) {
+		// Rejection owns cleanup even if this daemon reopened the relay.
+		return false, c.rejectUnsealedClose(ctx, session, &relay, executor, capture.harnessFailure, ErrCloseCancelledBeforeCommit)
+	}
 	closed, closeErr := func() (bool, error) {
 		// Legacy sealed-intent compatibility branch (removable only once
 		// the upgrade floor guarantees no older daemon could have left a
@@ -3036,11 +3084,6 @@ func (c *Controller) recoverInterruptedCloseAdmitted(ctx context.Context, admiss
 				return false, wait
 			}
 		case core.RelayExecutionStateIdle, core.RelayExecutionStateRunning:
-			if consent.WithoutCheckpoint {
-				previous := *session
-				applyCloseCheckpointFailure(c.State.Sessions.GetMut(sessionID), &previous, ErrCloseCancelledBeforeCommit, now(), capture.harnessFailure)
-				return false, c.persistFailedCheckpointStateOrRestore(sessionID, &previous, ErrCloseCancelledBeforeCommit)
-			}
 			moved := relay
 			relay = nil
 			return c.suspendSessionControlledWithManager(
