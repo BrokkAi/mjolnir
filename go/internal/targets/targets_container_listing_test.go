@@ -109,26 +109,54 @@ func TestPodmanListingEvidence(t *testing.T) {
 }
 
 func TestFailedContainerListingIsNeverMissing(t *testing.T) {
-	for _, kind := range []core.TargetsTargetLocatorKind{core.TargetsTargetLocatorLocalPodman, core.TargetsTargetLocatorLocalDocker} {
-		locator := &core.TargetsTargetLocator{Kind: kind, ContainerID: mustResourceName(t, testSession)}
-		p := parkedForListing(t, locator, testSession)
-		engine, _ := locator.ContainerEngine()
-		for _, status := range []int{1, 3, 4, 125} {
-			t.Run(fmt.Sprintf("%s/%d", engine, status), func(t *testing.T) {
-				failed := func() *testExecutor {
-					return listingExecutor(t, listingStep{listingCommand(engine), core.CommandOutput{Status: status}})
+	ssh := testSSH()
+	for _, tc := range []struct {
+		name        string
+		kind        core.TargetsTargetLocatorKind
+		host        *core.SshTarget
+		missing     core.CommandOutput
+		unreachable []int
+	}{
+		{"local podman", core.TargetsTargetLocatorLocalPodman, nil, podmanOutput("[]"), []int{1, 125}},
+		{"local docker", core.TargetsTargetLocatorLocalDocker, nil, podmanOutput(""), []int{1, 125}},
+		{"remote podman", core.TargetsTargetLocatorSshPodman, &ssh, podmanOutput("[]"), []int{1, 125, 255}},
+		{"remote docker", core.TargetsTargetLocatorSshDocker, &ssh, podmanOutput(""), []int{1, 125, 255}},
+		{"Nitro", core.TargetsTargetLocatorSshNitro, &ssh, core.CommandOutput{Status: 1}, []int{125, 255}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			locator := &core.TargetsTargetLocator{Kind: tc.kind, ContainerID: mustResourceName(t, testSession), SSH: tc.host}
+			p := parkedForListing(t, locator, testSession)
+			absent := listingExecutor(t, listingStep{p.plan.Exists, tc.missing})
+			if a, err := p.Availability(absent, CheckRetention); err != nil || a != TargetAvailabilityMissing {
+				t.Fatalf("absent container = %v, %v", a, err)
+			}
+			for _, status := range []int{1, 2, 3, 4, 125, 126, 127, 255} {
+				if status == tc.missing.Status {
+					continue // Nitro's native exists command confirmed absence above.
 				}
-				if a, err := p.Availability(failed(), CheckRetention); err != nil || a != TargetAvailabilityUnreachable {
-					t.Errorf("availability = %v, %v", a, err)
-				}
-				if _, err := p.State(failed()); err == nil {
-					t.Error("State accepted a failed listing")
-				}
-				if _, err := EnsureRecoveryTargetRunning(failed(), p.plan); err == nil {
-					t.Error("recovery accepted a failed listing")
-				}
-			})
-		}
+				t.Run(fmt.Sprint(status), func(t *testing.T) {
+					const diagnostic = "sudo: command not found"
+					failed := func() *testExecutor {
+						out := core.CommandOutput{Status: status, Stderr: []byte(diagnostic)}
+						return listingExecutor(t, listingStep{p.plan.Exists, out})
+					}
+					a, err := p.Availability(failed(), CheckRetention)
+					if slices.Contains(tc.unreachable, status) {
+						if err != nil || a != TargetAvailabilityUnreachable {
+							t.Errorf("availability = %v, %v, want unreachable", a, err)
+						}
+					} else if err == nil || !strings.Contains(err.Error(), fmt.Sprintf("status %d: %s", status, diagnostic)) {
+						t.Errorf("availability error = %v, want status and stderr", err)
+					}
+					if _, err := p.State(failed()); err == nil {
+						t.Error("State accepted a failed lookup")
+					}
+					if _, err := EnsureRecoveryTargetRunning(failed(), p.plan); err == nil {
+						t.Error("recovery accepted a failed lookup")
+					}
+				})
+			}
+		})
 	}
 }
 

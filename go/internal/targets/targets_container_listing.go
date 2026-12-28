@@ -257,7 +257,16 @@ func findRecoveryTarget(executor core.CommandExecutor, plan *core.TargetRecovery
 		return nil, nil
 	}
 	if _, err := core.CheckedCommandOutput(&plan.Exists, output); err != nil {
-		return nil, fmt.Errorf("%w: %w", errContainerUnreachable, err)
+		// A stopped Docker daemon or broken rootless Podman runtime can
+		// make a direct listing exit 1. Nitro's exists uses 1 for absence.
+		switch {
+		case output.Status == core.SSHTransportExitStatus && plan.Endpoint.SSH != nil,
+			output.Status == 125,
+			output.Status == 1 && (plan.Endpoint.Engine == "podman" || plan.Endpoint.Engine == "docker"):
+			return nil, fmt.Errorf("%w: %w", errContainerUnreachable, err)
+		default:
+			return nil, fmt.Errorf("check whether container session target exists: %w", err)
+		}
 	}
 	if plan.Endpoint.Engine == core.MicrovmEngine {
 		// Nitro's exists command supplies no ID or labels.

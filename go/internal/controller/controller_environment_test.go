@@ -1444,10 +1444,17 @@ func TestClassifyTargetLossAfterPodmanRemoval(t *testing.T) {
 	if got != nil || !errors.Is(err, targets.ErrContainerOwnerMismatch) {
 		t.Errorf("foreign removing container classified as %T, error %v, want unknown with an ownership error", got, err)
 	}
-	for _, status := range []int{1, 3, 4, 125} {
+	for _, status := range []int{1, 125} {
 		got, err := ClassifyTargetLoss(&c, id, preflightProbe(status))
 		if got != nil || err == nil || !strings.Contains(err.Error(), "unreachable") {
 			t.Errorf("listing status %d: classification %T, error %v, want unknown with unreachable engine", status, got, err)
+		}
+	}
+	for _, status := range []int{3, 4, 127} {
+		failed := core.CommandOutput{Status: status, Stderr: []byte("could not run podman")}
+		got, err := ClassifyTargetLoss(&c, id, podmanLossProbe(t, failed))
+		if got != nil || err == nil || !strings.Contains(err.Error(), fmt.Sprintf("status %d: could not run podman", status)) {
+			t.Errorf("listing status %d: classification %T, error %v, want the command failure", status, got, err)
 		}
 	}
 }
