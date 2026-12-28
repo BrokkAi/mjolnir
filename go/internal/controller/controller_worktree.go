@@ -3943,11 +3943,19 @@ func snapshotCloneSeedsFromSource(executor core.CommandExecutor, target core.Man
 // after its URL is unset if other settings such as promisor remain.
 func checkoutHistoryRemote(executor core.CommandExecutor, checkout *core.ManagedWorktree, promisor string) (string, bool, error) {
 	target, source := checkout.Target, checkout.SourceRepository
-	listed, err := managedGitStdout(executor, target, source, []string{"remote"}, "list checkout remotes")
-	if err != nil || listed == "" {
+	read := func(args ...string) ([]byte, error) {
+		command := managedGitCommand(core.SshTrafficClassControl, target, source, args, "read checkout remotes")
+		output, err := targets.ExecuteChecked(executor, command)
+		return output.Stdout, err
+	}
+	listed, err := read("remote")
+	if err != nil {
 		return "", false, err
 	}
-	remotes := rustLines(listed)
+	remotes, err := core.ParseRemoteNames(string(listed))
+	if err != nil || len(remotes) == 0 {
+		return "", false, err
+	}
 	preferred := func(name string) (string, bool, error) {
 		index := slices.Index(remotes, name)
 		if index < 0 {
@@ -3959,18 +3967,16 @@ func checkoutHistoryRemote(executor core.CommandExecutor, checkout *core.Managed
 	if url, ok, err := preferred(promisor); ok || err != nil {
 		return url, ok, err
 	}
-	branch, err := managedGitStdout(executor, target, source, []string{"branch", "--show-current"}, "read current checkout branch")
+	branch, err := read("branch", "--show-current")
 	if err != nil {
 		return "", false, err
 	}
-	if branch != "" {
-		tracked, err := managedGitStdout(executor, target, source, []string{"config", "--default=", "--get", "branch." + branch + ".remote"}, "read checkout tracking remote")
-		if err != nil {
-			return "", false, err
-		}
-		if url, ok, err := preferred(tracked); ok || err != nil {
-			return url, ok, err
-		}
+	tracked, err := core.ReadTrackingRemote(core.GitOutputLine(string(branch)), read)
+	if err != nil {
+		return "", false, err
+	}
+	if url, ok, err := preferred(tracked); ok || err != nil {
+		return url, ok, err
 	}
 	var sole string
 	for _, remote := range remotes {

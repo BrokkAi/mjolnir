@@ -80,6 +80,23 @@ func networkGitChecked(t *testing.T, executor core.CommandExecutor, directory st
 	return strings.TrimSpace(string(output.Stdout))
 }
 
+func TestHistoryCutoffRejectsRemoteWhitespaceBeforeRemovingOrigin(t *testing.T) {
+	t.Parallel()
+	dir := filepath.Join(t.TempDir(), "session1")
+	executor := core.ProcessExecutor{}
+	networkGitChecked(t, executor, filepath.Dir(dir), "init", "-q", dir)
+	networkGitChecked(t, executor, dir, "remote", "add", "origin", "origin.git")
+	networkGitChecked(t, executor, dir, "remote", "add", "origin\u00a0", "other.git")
+
+	_, checked, _ := networkGitRunners(executor, networkGitLocalBare(dir), "session1", dir, core.SshTrafficClassControl, "verify workspace history cutoff")
+	if err := configureWorkspaceWithoutOrigin(checked, nil, "HEAD"); err == nil {
+		t.Fatal("expected refusal for remote with trailing whitespace")
+	}
+	if got, err := checked([]string{"remote", "get-url", "origin"}); err != nil || got != "origin.git" {
+		t.Fatalf("expected unchanged origin, got %q, %v", got, err)
+	}
+}
+
 func TestResumeCloneUsesArchivedDestinationsAndRejectsLegacyProvenance(t *testing.T) {
 	root := t.TempDir()
 	sessionID := "11111111-1111-4111-8111-111111111111"
