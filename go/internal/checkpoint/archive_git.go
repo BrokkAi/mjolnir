@@ -2026,6 +2026,17 @@ func unstagedTrees(runner GitCommandRunner, repository string, head string, unme
 		return "", "", err
 	}
 	defer temporary.remove()
+	// Patches cannot carry index flags. Check the same index that will
+	// supply the trees, before reading a file Git may have left off disk.
+	indexEnv := append([][2]string{{"GIT_INDEX_FILE", temporary.path}}, env...)
+	hidden, err := hiddenTrackedPaths(runner, repository, indexEnv)
+	if err != nil {
+		return "", "", err
+	}
+	if len(hidden) > 0 {
+		key := CheckoutKey{CheckoutPath: filepath.ToSlash(repository)}
+		return "", "", SnapshotRefusedHiddenTrackedEdits(scopePaths(key, hidden))
+	}
 	if len(unmergedPaths) > 0 {
 		var paths []byte
 		for _, path := range unmergedPaths {
@@ -2034,7 +2045,7 @@ func unstagedTrees(runner GitCommandRunner, repository string, head string, unme
 		}
 		if _, err := gitSuccess(runner, repository, &GitCommand{
 			Arguments: []string{"update-index", "--force-remove", "-z", "--stdin"}, Stdin: paths,
-			Env: append([][2]string{{"GIT_INDEX_FILE", temporary.path}}, env...),
+			Env: indexEnv,
 		}, "leave the unmerged paths out of the index tree"); err != nil {
 			return "", "", err
 		}
@@ -6161,16 +6172,21 @@ func repositoryInPlaceOfFile(checkout string, path string, metadata fs.FileInfo)
 }
 
 // HiddenTrackedPaths lists the tracked paths whose index flags
-// (skip-worktree, assume-unchanged) can hide tracked edits from Git's stash
-// machinery.
+// (skip-worktree, assume-unchanged) can hide edits from Git's worktree scans.
 func HiddenTrackedPaths(runner GitCommandRunner, checkout string) ([]string, error) {
-	listed, err := gitBytes(runner, checkout, []string{"ls-files", "-v", "-z"}, nil, "inspect hidden tracked files")
+	return hiddenTrackedPaths(runner, checkout, nil)
+}
+
+func hiddenTrackedPaths(runner GitCommandRunner, checkout string, env [][2]string) ([]string, error) {
+	listed, err := gitSuccess(runner, checkout, &GitCommand{
+		Arguments: []string{"ls-files", "-v", "-z"}, Env: env,
+	}, "inspect hidden tracked files")
 	if err != nil {
 		return nil, err
 	}
 	paths := []string{}
-	for _, entry := range bytes.Split(listed, []byte{0}) {
-		if len(entry) == 0 || (entry[0] != 'S' && !(entry[0] >= 'a' && entry[0] <= 'z')) {
+	for entry := range bytes.SplitSeq(listed, []byte{0}) {
+		if len(entry) == 0 || !hiddenIndexTag(entry[:1]) {
 			continue
 		}
 		if len(entry) < 2 || entry[1] != ' ' {

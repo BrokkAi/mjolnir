@@ -102,6 +102,130 @@ func TestFilesRemovedOnlyFromTheIndexAreRestored(t *testing.T) {
 	})
 }
 
+// #2358: capture must refuse staged skip-worktree files changed or absent on disk.
+func TestCollectGitSnapshotRefusesChangedSkipWorktreeFiles(t *testing.T) {
+	t.Parallel()
+	for _, test := range []struct {
+		name, relative  string
+		sparse, missing bool
+	}{
+		{name: "root"},
+		{name: "linked", relative: "linked"},
+		{name: "sparse mixed", sparse: true, missing: true},
+		{name: "manual missing", missing: true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			lab := newOperationLab(t)
+			if test.relative != "" {
+				git(lab.source, "worktree", "add", "-q", "--detach", filepath.Join(lab.source, test.relative))
+			}
+			checkout := filepath.Join(lab.source, test.relative)
+			path := filepath.Join(checkout, "a.txt")
+			const staged = "staged contents\n"
+			archiveWriteFile(t, path, []byte(staged))
+			git(checkout, "add", "a.txt")
+			names := []string{"a.txt"}
+			flags := "S a.txt"
+			diskA := "different disk contents\n"
+			const diskB = "edited b\n"
+			if test.missing {
+				diskA = checkedOut(t, checkout, "a.txt", []byte(staged))
+			}
+			if test.sparse {
+				git(checkout, "sparse-checkout", "set", "--no-cone", "/*", "!/a.txt")
+				git(checkout, "update-index", "--assume-unchanged", "--", "b.txt")
+				archiveWriteFile(t, filepath.Join(checkout, "b.txt"), []byte(diskB))
+				names = append(names, "b.txt")
+				flags += "\nh b.txt"
+			} else {
+				git(checkout, "update-index", "--skip-worktree", "--", "a.txt")
+				if test.missing {
+					git(checkout, "update-index", "--assume-unchanged", "--", "a.txt")
+					flags = "s a.txt"
+					if err := os.Remove(path); err != nil {
+						t.Fatal(err)
+					}
+				} else {
+					archiveWriteFile(t, path, []byte(diskA))
+				}
+			}
+			spec := &GitCollectionSpec{
+				ID: "repo", RelativeDestination: "repo", History: GitHistoryModeCloneFrom(lab.base),
+			}
+			_, err := CollectGitSnapshot(SystemGit{}, lab.source, spec)
+			for _, want := range []string{"a.txt", "skip-worktree"} {
+				archiveAssertErrorContains(t, err, want)
+			}
+			if test.relative != "" {
+				archiveAssertErrorContains(t, err, "linked worktree linked")
+			}
+			advice := err.Error()
+			args := "'" + strings.Join(names, "' '") + "'"
+			for _, step := range []string{
+				"sparse-checkout disable",
+				"checkout-index --ignore-skip-worktree-bits -- FILE",
+				"Stop if a wanted file is still missing",
+				"Remaining missing files will count as deletions",
+				"update-index --no-skip-worktree -- " + args,
+				"update-index --no-assume-unchanged -- " + args,
+				"status --short",
+			} {
+				_, rest, ok := strings.Cut(advice, step)
+				if !ok {
+					t.Fatalf("missing or out-of-order %q in %q", step, err)
+				}
+				advice = rest
+			}
+			verify := func(dir string, missing bool) {
+				t.Helper()
+				for _, name := range names {
+					index, disk := staged, diskA
+					if name == "b.txt" {
+						index, disk = "b\n", diskB
+					}
+					if got := string(git(dir, "show", ":"+name)); got != index {
+						t.Errorf("%s staged %q, want %q", name, got, index)
+					}
+					file := filepath.Join(dir, name)
+					if missing && name == "a.txt" {
+						if _, err := os.Stat(file); !os.IsNotExist(err) {
+							t.Errorf("expected missing %s, stat error %v", file, err)
+						}
+					} else if got := string(archiveReadFile(t, file)); got != disk {
+						t.Errorf("%s disk %q, want %q", file, got, disk)
+					}
+				}
+			}
+			verify(checkout, test.missing)
+			if got := gitLine(checkout, append([]string{"ls-files", "-v", "--"}, names...)...); got != flags {
+				t.Fatalf("flags after refusal %q, want %q", got, flags)
+			}
+			if test.sparse {
+				git(checkout, "sparse-checkout", "disable")
+			} else if test.missing {
+				git(checkout, "checkout-index", "--ignore-skip-worktree-bits", "--", "a.txt")
+			}
+			for _, flag := range []string{"--no-skip-worktree", "--no-assume-unchanged"} {
+				git(checkout, append([]string{"update-index", flag, "--"}, names...)...)
+			}
+			if status := gitLine(checkout, "status", "--short"); strings.Contains(status, "MD ") {
+				t.Fatalf("unexpected deletion: %s", status)
+			}
+			verify(checkout, false)
+			snapshot, err := CollectGitSnapshot(SystemGit{}, lab.source, spec)
+			if err != nil {
+				t.Fatal(err)
+			}
+			restored := cloneRepository(t, lab.directory, lab.origin, "restored")
+			if err := RestoreGitSnapshot(SystemGit{}, restored, &snapshot); err != nil {
+				t.Fatal(err)
+			}
+			verify(filepath.Join(restored, test.relative), false)
+		})
+	}
+}
+
 // Hard-won: #2348: the unstaged patch carried files the index does not hold. An import excludes untracked files, but HEAD holds these.
 func TestOnlyTheUntrackedFilesCarryAFileRemovedFromTheIndex(t *testing.T) {
 	t.Parallel()
