@@ -39,7 +39,7 @@ case "$MJ_TEST_MODE $*" in
     parked-resize-*" info --format {{json .Host}}")
         echo '{"cgroupVersion":"v2","cgroupControllers":["cpu","memory"]}'
         exit ;;
-    parked-resize-sample" exec source-container sh -c "*memory.current*)
+    parked-resize-sample*" exec source-container sh -c "*memory.current*)
         touch sampling; hold unstall
         echo 9663676416
         exit ;;
@@ -50,7 +50,7 @@ case "$MJ_TEST_MODE $*" in
         touch entered; hold unstall; exit ;;
     parked-resize-*" update --cpus 3 --memory 8589934592 source-container")
         case "$MJ_TEST_MODE" in
-            parked-resize-overlap|parked-resize-unsaved|parked-resize-drain|parked-resize-shutdown|parked-resize-shrink|parked-resize-unknown)
+            parked-resize-overlap|parked-resize-unsaved|parked-resize-drain|parked-resize-disconnect|parked-resize-shutdown|parked-resize-shrink|parked-resize-unknown)
                 touch entered; hold unstall ;;
         esac
         case "$MJ_TEST_MODE" in
@@ -71,7 +71,7 @@ case "$MJ_TEST_MODE $*" in
                 cpu=4000000000 memory=4294967296
                 case "$MJ_TEST_MODE" in
                     parked-resize-grow) cpu=3000000000 memory=8589934592 ;;
-                    parked-resize-shrink|parked-resize-sample) cpu=3000000000 memory=17179869184 ;;
+                    parked-resize-shrink|parked-resize-sample*) cpu=3000000000 memory=17179869184 ;;
                 esac
                 if [ -f entered ] || [ -f updated ]; then
                     touch readback

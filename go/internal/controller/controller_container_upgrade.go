@@ -884,6 +884,10 @@ func (c *Controller) RecordContainerUpgrade(sessionID string, plan *targets.Reta
 		settings := *runtime.ContainerSettings
 		if plan.ReplacesSettings() {
 			settings = core.ContainerSettingsRequested(record)
+			// Clearing an override can still create a bounded container.
+			if size := plan.ReplacementSize(); size != nil {
+				settings.ResourceAllocation = size
+			}
 		} else if settings.UnconfirmedResize != nil {
 			// The new container inherits the inspected limits. A delayed
 			// resize can only affect the old container's immutable ID.

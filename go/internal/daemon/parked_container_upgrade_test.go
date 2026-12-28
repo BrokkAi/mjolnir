@@ -46,7 +46,7 @@ import (
 // container starts.
 func TestParkedContainerUpgrade(t *testing.T) {
 	for _, mode := range []string{"parked-running", "parked-stopped", "parked-broken", "parked-stale", "parked-stalled", "parked-fenced", "parked-launching", "parked-moving", "parked-uncached", "parked-borrowed",
-		"parked-resize-sample", "parked-resize-running", "parked-resize-parked", "parked-resize-overlap", "parked-resize-unsaved", "parked-resize-stopped", "parked-resize-error", "parked-resize-lost", "parked-resize-stalled", "parked-resize-missing", "parked-resize-drain", "parked-resize-shutdown", "parked-resize-unknown", "parked-resize-grow", "parked-resize-shrink", "parked-resize-absent",
+		"parked-resize-sample", "parked-resize-sample-drain", "parked-resize-sample-disconnect", "parked-resize-running", "parked-resize-parked", "parked-resize-overlap", "parked-resize-unsaved", "parked-resize-stopped", "parked-resize-error", "parked-resize-lost", "parked-resize-stalled", "parked-resize-missing", "parked-resize-drain", "parked-resize-disconnect", "parked-resize-shutdown", "parked-resize-unknown", "parked-resize-grow", "parked-resize-shrink", "parked-resize-absent",
 		"parked-settings", "parked-settings-late", "parked-settings-replaced", "parked-settings-gone", "parked-settings-oversized", "parked-settings-moving",
 		"parked-settings-missing", "parked-settings-removed", "parked-settings-overlapped",
 		"parked-resume-held", "parked-restart-held", "parked-held", "parked-settings-held", "parked-confirm-held", "parked-settings-confirm-held", "parked-held-after-recording"} {
@@ -88,11 +88,11 @@ func checkParkedContainerUpgrade(t *testing.T, mode string) {
 	if mode == "parked-resize-grow" {
 		old = container(3, 8<<30)
 	}
-	sample := mode == "parked-resize-sample"
+	sample := strings.HasPrefix(mode, "parked-resize-sample")
 	if sample || mode == "parked-resize-shrink" {
 		old = container(3, 16<<30)
 	}
-	strict := sample || slices.Contains([]string{"parked-resize-drain", "parked-resize-shutdown", "parked-resize-error", "parked-resize-lost", "parked-resize-grow", "parked-resize-shrink", "parked-resize-absent"}, mode)
+	strict := sample || slices.Contains([]string{"parked-resize-drain", "parked-resize-disconnect", "parked-resize-shutdown", "parked-resize-error", "parked-resize-lost", "parked-resize-grow", "parked-resize-shrink", "parked-resize-absent"}, mode)
 	ctl, channels, handle := controller.CloseCutControllerPlaced(t, ctx, core.SessionStateParked, false, func(session *core.SessionRecord, config *core.Config) {
 		seedCodexLogin(t, config.Profiles["codex"].Home)
 		locator, template := upgradeTestTarget(t, id)
@@ -273,9 +273,11 @@ func checkParkedContainerUpgrade(t *testing.T, mode string) {
 		}
 		desired, applied := settings.ResourceAllocation, settings.ResourceAllocation
 		switch mode {
-		case "parked-resize-sample":
+		case "parked-resize-sample", "parked-resize-sample-drain", "parked-resize-sample-disconnect":
+			client, disconnect := context.WithCancel(ctx)
+			defer disconnect()
 			done := make(chan error, 1)
-			go func() { done <- resize(ctx) }()
+			go func() { done <- resize(client) }()
 			startupTestWaitUntil(t, daemonTestWait, "memory sample", func() bool { return exists("sampling") || len(done) > 0 })
 			if !exists("sampling") {
 				t.Fatalf("resize ended before memory sample: %v", <-done)
@@ -297,10 +299,28 @@ func checkParkedContainerUpgrade(t *testing.T, mode string) {
 			if withOwner(state, func(owner *runtimeStateOwner) bool { _, reserved := owner.containerReservations[id]; return reserved }) {
 				t.Error("memory sample retained a transient reservation")
 			}
-			write("unstall", "")
-			checkRefusal(<-done, "The container is using 9663676416 bytes. Free memory or choose a higher limit.")
+			switch mode {
+			case "parked-resize-sample":
+				write("unstall", "")
+				checkRefusal(<-done, "The container is using 9663676416 bytes. Free memory or choose a higher limit.")
+			case "parked-resize-sample-drain":
+				if core.UpgradeGate().TryClose() {
+					t.Error("handoff closed over memory sample")
+				}
+			case "parked-resize-sample-disconnect":
+				disconnect()
+			}
+			if mode != "parked-resize-sample" {
+				startupTestWaitUntil(t, daemonTestWait, "cancelled sample", func() bool {
+					_, busy := state.containerSettingsSaves.Load(id)
+					return !busy && len(done) != 0
+				})
+				if err := <-done; err == nil {
+					t.Error("cancelled sample succeeded")
+				}
+			}
 			if exists("updated") {
-				t.Error("engine updated despite excessive usage")
+				t.Error("engine updated after failed sample")
 			}
 			checkSnapshot(nil)
 			return
@@ -309,7 +329,7 @@ func checkParkedContainerUpgrade(t *testing.T, mode string) {
 			write("removed", "")
 			must(resize(ctx))
 			applied = old
-		case "parked-resize-drain", "parked-resize-shutdown", "parked-resize-unknown", "parked-resize-grow", "parked-resize-shrink":
+		case "parked-resize-drain", "parked-resize-disconnect", "parked-resize-shutdown", "parked-resize-unknown", "parked-resize-grow", "parked-resize-shrink":
 			readings.SendReplace(capacityReadings{"local": capacityReadingOf(host, 20)})
 			var stop context.CancelFunc
 			state.shutdown, stop = context.WithCancel(ctx)
@@ -357,28 +377,51 @@ func checkParkedContainerUpgrade(t *testing.T, mode string) {
 			if held := core.UpgradeActiveLabels(); !slices.Equal(held, []string{"container resize"}) {
 				t.Errorf("stalled update holds %v, want one container resize", held)
 			}
-			switch mode {
-			case "parked-resize-drain":
-				if core.UpgradeGate().TryClose() {
-					t.Error("handoff closed over stalled update")
+			if mode == "parked-resize-drain" || mode == "parked-resize-disconnect" {
+				if mode == "parked-resize-drain" {
+					if core.UpgradeGate().TryClose() {
+						t.Error("handoff closed over stalled update")
+					}
+				} else {
+					disconnect()
+					if err := <-done; err == nil {
+						t.Error("disconnected caller reported success")
+					}
 				}
-			case "parked-resize-shutdown":
-				stop()
-			default:
-				disconnect()
+				// Keep the update blocked across several subprocess cancellation polls.
+				select {
+				case err := <-done:
+					t.Fatalf("update returned before engine release: %v", err)
+				case <-time.After(200 * time.Millisecond):
+				}
+				if _, busy := state.containerSettingsSaves.Load(id); !busy {
+					t.Fatal("save ended before engine release")
+				}
+				checkCharge()
+				write("unstall", "")
+				if mode == "parked-resize-drain" {
+					must(<-done)
+					if !core.UpgradeGate().TryClose() {
+						t.Errorf("handoff still blocked by %v", core.UpgradeActiveLabels())
+					}
+				} else {
+					startupTestWaitUntil(t, daemonTestWait, "disconnected save", func() bool {
+						_, busy := state.containerSettingsSaves.Load(id)
+						return !busy
+					})
+				}
+				desired, applied = settings.ResourceAllocation, settings.ResourceAllocation
+				break
 			}
+			stop()
 			released := make(chan error, 1)
 			timer := time.AfterFunc(2*time.Second, func() {
 				released <- os.WriteFile(path("unstall"), nil, 0600)
 			})
 			resizeErr := <-done
-			if mode == "parked-resize-drain" || mode == "parked-resize-shutdown" {
-				checkRefusal(resizeErr, "The container size change could not be confirmed. Save the settings again.")
-				if isUpgradeHandoffRefusal(resizeErr) {
-					t.Error("interrupted update advertised a retryable handoff")
-				}
-			} else if resizeErr == nil {
-				t.Error("interrupted resize reported success")
+			checkRefusal(resizeErr, "The container size change could not be confirmed. Save the settings again.")
+			if isUpgradeHandoffRefusal(resizeErr) {
+				t.Error("interrupted update advertised a retryable handoff")
 			}
 			startupTestWaitUntil(t, daemonTestWait, "guarded save", func() bool { _, busy := state.containerSettingsSaves.Load(id); return !busy })
 			if !timer.Stop() {
@@ -388,9 +431,6 @@ func checkParkedContainerUpgrade(t *testing.T, mode string) {
 			checkCharge()
 			if exists("readback") {
 				t.Error("inspected after cancellation")
-			}
-			if mode == "parked-resize-drain" && !core.UpgradeGate().TryClose() {
-				t.Errorf("handoff still blocked by %v", core.UpgradeActiveLabels())
 			}
 			if mode != "parked-resize-grow" && mode != "parked-resize-shrink" {
 				return

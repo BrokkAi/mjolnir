@@ -194,11 +194,17 @@ func (r *RuntimeState) applyContainerResize(ctx context.Context, executor *core.
 	_, stop := cancelOnDrain(run, cancel)
 	defer stop()
 	engine := executor.WithCancellation(run).WithShutdownCancellation(r.shutdown)
-	if err := targets.CheckContainerResizeMemory(update, engine); err != nil {
+	err := targets.CheckContainerResizeMemory(update, engine)
+	if err == nil {
+		err = run.Err() // Some resizes need no sample.
+	}
+	if err != nil {
 		// No update was dispatched, so even a cancelled sample can release the reservation.
 		return errors.Join(err, store.RecordContainerResize(sessionID, baseline, nil))
 	}
-	if err := targets.ApplyContainerResize(update, engine); err != nil {
+	// Dispatch commits us to waiting for the engine reply under upgrade
+	// admission, even if the client disconnects or handoff starts.
+	if err := targets.ApplyContainerResize(update, core.NewShutdownOnly(engine)); err != nil {
 		// A nonzero exit can mean the client lost the engine's reply.
 		// Keep the reservation. A later inspection cannot prove completion.
 		return core.RefusalPreconditionf("The container size change could not be confirmed. Save the settings again.").Wrap(err)

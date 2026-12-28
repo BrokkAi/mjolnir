@@ -3810,6 +3810,14 @@ type ContainerCharge struct {
 	SessionID string
 	// Allocation is the size it is charged at, nil when unknown.
 	Allocation SessionResourceAllocation
+	// Pending CPUs still count against shared CPU capacity when RAM is unknown.
+	pendingCPUs uint64
+}
+
+// ContainerChargeForSession counts applied limits and any unconfirmed resize.
+func ContainerChargeForSession(placement ContainerPlacement, session *SessionRecord) ContainerCharge {
+	allocation, pending := containerCapacityAllocation(session)
+	return ContainerCharge{ContainerPlacement: placement, SessionID: session.ID, Allocation: allocation, pendingCPUs: pending}
 }
 
 // ComputeHostContainerCapacity is state.rs host_container_capacity (renamed:
@@ -3856,9 +3864,11 @@ func ComputeHostContainerCapacity(total HostContainerSize, memoryIsPool bool, ho
 	var committed HostContainerSize
 	complete := true
 	bySession := map[string]HostContainerSize{}
-	charge := func(sessionID string, nitro bool, allocation SessionResourceAllocation) {
-		container, known := allocation.(SessionResourceAllocationContainer)
-		if memoryIsPool && !nitro {
+	charge := func(c ContainerCharge) {
+		sessionID := c.SessionID
+		container, known := c.Allocation.(SessionResourceAllocationContainer)
+		if memoryIsPool && !c.Nitro {
+			container.Cpus = max(container.Cpus, c.pendingCPUs)
 			container.MemoryBytes = 0
 		} else if !known {
 			complete = false
@@ -3881,16 +3891,12 @@ func ComputeHostContainerCapacity(total HostContainerSize, memoryIsPool bool, ho
 			placement = ContainerPlacement{HostID: hostID, Nitro: slices.Contains(nitroTargetIDs, session.TargetTemplateID)}
 		}
 		if placement.HostID == hostID {
-			allocation, pendingCPUs := containerCapacityAllocation(session)
-			if memoryIsPool && !placement.Nitro && allocation == nil && pendingCPUs != 0 {
-				allocation = SessionResourceAllocationContainer{Cpus: pendingCPUs}
-			}
-			charge(session.ID, placement.Nitro, allocation)
+			charge(ContainerChargeForSession(placement, session))
 		}
 	}
 	for _, other := range charges {
 		if other.HostID == hostID {
-			charge(other.SessionID, other.Nitro, other.Allocation)
+			charge(other)
 		}
 	}
 	if !complete {
