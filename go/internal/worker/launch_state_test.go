@@ -764,20 +764,29 @@ func TestClaudePublicationOnlyClearsOwnedCloudLogin(t *testing.T) {
 		clear       bool
 	}{
 		{"target cloud", nil, "owned", true},
-		{"relative profile", nil, "relative", true},
+		{"bare profile resolved from cwd", nil, "relative", false},
+		{"absolute container", nil, "container", true},
+		{"relative remote", nil, "remote", true},
+		{"linked profiles parent", nil, "parent", false},
+		{"linked sibling home", nil, "sibling", false},
+		{"wrong ID", nil, "wrong", false},
+		{"invalid layout", nil, "layout", false},
+		{"invalid ID", nil, "invalid", false},
+		{"traversal", nil, "traversal", false},
 		{"profile overrides target", map[string]string{"CLAUDE_CODE_USE_VERTEX": "0"}, "owned", false},
 		{"token", map[string]string{"CLAUDE_CODE_USE_VERTEX": "0", "ANTHROPIC_AUTH_TOKEN": "token"}, "owned", false},
 		{"linked home", nil, "linked", false},
 		{"personal home", nil, "personal", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			const id = "0123456789abcdef0123456789abcdef"
 			root := t.TempDir()
 			home := filepath.Join(root, "profile")
 			personal := filepath.Join(t.TempDir(), "profile")
 			t.Chdir(filepath.Dir(personal))
 			writeLogin := func(dir string) string {
 				t.Helper()
-				if err := os.Mkdir(dir, 0700); err != nil {
+				if err := os.MkdirAll(dir, 0700); err != nil {
 					t.Fatal(err)
 				}
 				login := filepath.Join(dir, ".credentials.json")
@@ -789,6 +798,46 @@ func TestClaudePublicationOnlyClearsOwnedCloudLogin(t *testing.T) {
 			personalLogin := writeLogin(personal)
 			var login string
 			switch tc.kind {
+			case "container", "remote", "parent", "sibling", "wrong", "layout", "invalid", "traversal":
+				base := filepath.Join(filepath.Dir(personal), "var", "lib", "hel")
+				if tc.kind == "remote" || tc.kind == "traversal" {
+					base = filepath.Join(".local", "share", "hel")
+				}
+				workerID, profileID := id, id
+				if tc.kind == "wrong" {
+					profileID = "abcdef0123456789abcdef0123456789"
+				}
+				if tc.kind == "invalid" {
+					workerID, profileID = "short", "short"
+				}
+				root = filepath.Join(base, "workers", workerID)
+				if tc.kind == "layout" {
+					root = filepath.Join(base, "sessions", workerID)
+				}
+				if err := os.MkdirAll(root, 0700); err != nil {
+					t.Fatal(err)
+				}
+				profiles := filepath.Join(base, "profiles")
+				home = filepath.Join(profiles, profileID)
+				switch tc.kind {
+				case "parent":
+					login = writeLogin(filepath.Join(personal, profileID))
+					if err := core.InstallDirectoryLink(personal, profiles); err != nil {
+						t.Fatal(err)
+					}
+				case "sibling":
+					if err := os.MkdirAll(profiles, 0700); err != nil {
+						t.Fatal(err)
+					}
+					if err := core.InstallDirectoryLink(personal, home); err != nil {
+						t.Fatal(err)
+					}
+				case "traversal":
+					login = writeLogin(home)
+					home = profiles + filepath.FromSlash("/"+id+"/../"+id)
+				default:
+					login = writeLogin(home)
+				}
 			case "personal":
 				home = personal
 			case "linked":
@@ -802,7 +851,7 @@ func TestClaudePublicationOnlyClearsOwnedCloudLogin(t *testing.T) {
 				}
 			}
 			var launch core.WorkerLaunchConfig
-			if err := json.Unmarshal(launchTestSettings("fixture"), &launch); err != nil {
+			if err := json.Unmarshal(launchTestSettings(id), &launch); err != nil {
 				t.Fatal(err)
 			}
 			launch.Harness, launch.HarnessHome = core.HarnessKindClaude, home

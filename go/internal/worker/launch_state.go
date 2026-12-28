@@ -150,23 +150,37 @@ func clearUnusedClaudeLogin(root string, launch *core.WorkerLaunchConfig) error 
 	}
 	// Only the worker's own profile may be cleared. A legacy profile
 	// link can point at the user's personal login.
-	home, err := filepath.Abs(filepath.Join(root, "profile"))
+	// Reject traversal before Abs cleans away parent components.
+	if core.HasParentDirForSSH(target, root) || core.HasParentDirForSSH(target, launch.HarnessHome) {
+		return nil
+	}
+	root, err := filepath.Abs(root)
 	if err != nil {
 		return err
 	}
-	configured := launch.HarnessHome
-	if !filepath.IsAbs(configured) {
-		configured = filepath.Join(filepath.Dir(home), configured)
-	}
-	if !core.HostPathEqual(configured, home) {
-		return nil
-	}
-	info, err := os.Lstat(home)
-	if errors.Is(err, os.ErrNotExist) || (err == nil && (!info.IsDir() || core.ModeIsLink(info.Mode()))) {
-		return nil
-	}
+	home, err := filepath.Abs(launch.HarnessHome)
 	if err != nil {
 		return err
+	}
+	dirs := []string{home}
+	if !core.HostPathEqual(home, filepath.Join(root, "profile")) {
+		workers, id := filepath.Dir(root), filepath.Base(root)
+		if filepath.Base(workers) != "workers" || core.ValidateSessionID(id) != nil {
+			return nil
+		}
+		if !core.HostPathEqual(home, filepath.Join(filepath.Dir(workers), "profiles", id)) {
+			return nil
+		}
+		dirs = []string{filepath.Dir(home), home}
+	}
+	for _, dir := range dirs {
+		info, err := os.Lstat(dir)
+		if errors.Is(err, os.ErrNotExist) || (err == nil && (!info.IsDir() || core.ModeIsLink(info.Mode()))) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
 	}
 	err = os.Remove(filepath.Join(home, launch.Harness.CredentialFileName()))
 	if errors.Is(err, os.ErrNotExist) {

@@ -758,7 +758,7 @@ func (c *Controller) executeInPlacePostHold(ctx context.Context, operation *core
 				return err
 			}
 			if found {
-				workerAWSFromLaunch(&launch, sourceBackend.HostOS()).Apply(c.State.Sessions.IndexMut(id))
+				launch.WorkerAWS(sourceBackend.HostOS()).Apply(c.State.Sessions.IndexMut(id))
 			}
 		} else {
 			if err := c.executeInPlaceReload(ctx, operation, executor, conn, state, &previousSession, &sourceBackend, sourceWorkerRoot); err != nil {
@@ -895,7 +895,7 @@ func (c *Controller) executeInPlaceReload(ctx context.Context, operation *core.M
 		c.State.Sessions.Insert(id, *previousSession)
 		return err
 	}
-	aws := workerAWSFromLaunch(launchConfig, sourceBackend.HostOS())
+	aws := launchConfig.WorkerAWS(sourceBackend.HostOS())
 	aws.StagedAwsProfile = staged.AwsProfile
 	// The worker answers only once the replacement harness
 	// has opened its session, or has failed to, so the

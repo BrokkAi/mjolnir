@@ -106,6 +106,19 @@ func (c *WorkerLaunchConfig) LaunchCredentials(target SshHostOs) string {
 	return LaunchExternal
 }
 
+// WorkerAWS binds a staged profile only when the launch uses our AWS files.
+// A target-supplied profile does not identify a staged source.
+func (c *WorkerLaunchConfig) WorkerAWS(target SshHostOs) WorkerAWS {
+	provider := c.LaunchCredentials(target)
+	aws := WorkerAWS{LaunchedAwsProvider: &provider}
+	if provider == LaunchCodexAWS || strings.HasPrefix(provider, managedAWS) {
+		if profile, _ := LookupEnvironmentForTarget(c.Environment, "AWS_PROFILE", target); profile != "" {
+			aws.StagedAwsProfile = &profile
+		}
+	}
+	return aws
+}
+
 func (w WorkerAWS) KnownCredentialLaunch() bool {
 	if w.LaunchedAwsProvider == nil || *w.LaunchedAwsProvider == "" {
 		return false

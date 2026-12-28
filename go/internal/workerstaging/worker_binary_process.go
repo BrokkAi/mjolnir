@@ -641,18 +641,18 @@ var ErrWorkerLaunchOccupied = errors.New("worker launch root is occupied")
 
 // Decode only the projection used by credential sync. The target validates
 // the complete settings on publication.
-func launchCredentials(settings []byte, target core.SshHostOs) (string, error) {
+func launchCredentialSettings(settings []byte) (core.WorkerLaunchConfig, error) {
 	var launch struct {
-		Harness           core.HarnessKind  `json:"harness"`
-		Home              string            `json:"harness_home"`
-		Environment       map[string]string `json:"environment"`
-		TargetEnvironment map[string]string `json:"target_environment"`
+		AcceptedReloadOperationID *string           `json:"accepted_reload_operation_id"`
+		Harness                   core.HarnessKind  `json:"harness"`
+		Home                      string            `json:"harness_home"`
+		Environment               map[string]string `json:"environment"`
+		TargetEnvironment         map[string]string `json:"target_environment"`
 	}
 	if err := json.Unmarshal(settings, &launch); err != nil {
-		return "", fmt.Errorf("decode worker launch settings for credential selection: %w", err)
+		return core.WorkerLaunchConfig{}, fmt.Errorf("decode worker launch settings for credential selection: %w", err)
 	}
-	config := core.WorkerLaunchConfig{Harness: launch.Harness, HarnessHome: launch.Home, Environment: launch.Environment, TargetEnvironment: launch.TargetEnvironment}
-	return config.LaunchCredentials(target), nil
+	return core.WorkerLaunchConfig{Harness: launch.Harness, HarnessHome: launch.Home, Environment: launch.Environment, TargetEnvironment: launch.TargetEnvironment, AcceptedReloadOperationID: launch.AcceptedReloadOperationID}, nil
 }
 
 // StartWorkerDurably: every accepted boot is protected by the durable
@@ -773,11 +773,11 @@ func StartWorkerDurablyWithAwsProfile(ctx context.Context, owner *store.WorkerPe
 	if !retry {
 		// A retry of an already pending boot uses the settings in its fence.
 		// Only bind a new AWS selection when publishing new settings.
-		provider, err := launchCredentials(settings, locator.HostOS())
+		launch, err := launchCredentialSettings(settings)
 		if err != nil {
 			return err
 		}
-		if err := store.RecordWorkerRestartAWS(ctx, id, owner.BootID(), stagedAwsProfile, provider); err != nil {
+		if err := store.RecordWorkerRestartAWS(ctx, id, owner.BootID(), stagedAwsProfile, launch.LaunchCredentials(locator.HostOS())); err != nil {
 			return err
 		}
 		result, publishErr := PublishLaunchFence(ctx, owner, executor, locator, workerRoot, executable, record, owner.BootID(), core.WorkerBuildID(), settings)
@@ -811,12 +811,17 @@ func StartWorkerDurablyWithAwsProfile(ctx context.Context, owner *store.WorkerPe
 		if len(files) != 1 || files[0] == nil {
 			return errors.New("published worker settings are missing")
 		}
-		provider, err := launchCredentials(*files[0], locator.HostOS())
+		launch, err := launchCredentialSettings(*files[0])
 		if err != nil {
 			return err
 		}
-		if err := store.RecordWorkerRestartAWS(ctx, id, owner.BootID(), nil, provider); err != nil {
-			return err
+		// Later boots inherit the fence's reload ID. Only the matching
+		// committed settings supersede a retry's original AWS selection.
+		if !retry || (launch.AcceptedReloadOperationID != nil && *launch.AcceptedReloadOperationID == record.IncludedReloadID) {
+			winning := launch.WorkerAWS(locator.HostOS())
+			if err := store.RecordWorkerRestartAWS(ctx, id, owner.BootID(), &winning.StagedAwsProfile, *winning.LaunchedAwsProvider); err != nil {
+				return err
+			}
 		}
 	}
 	before := core.WorkerRestartMachineBeforeStartWorker()
