@@ -3925,6 +3925,7 @@
         "internal/core/elicitation.go",
         "internal/core/recovery_gate.go",
         "internal/core/state.go",
+        "internal/daemon/daemon_restart.go",
         "internal/profilecatalog/profile_catalog.go"
       ]
     },
@@ -23472,6 +23473,11 @@
         "internal/chat/chat_history.go"
       ]
     },
+    "accepted delegation requests": {
+      "in": [
+        "internal/store/database_session_restart.go"
+      ]
+    },
     "accounting retained after cleanup": {
       "in": [
         "internal/cli/api_commands.go"
@@ -24285,6 +24291,11 @@
     "checking project directory %s": {
       "in": [
         "internal/cli/dashboard_actions.go"
+      ]
+    },
+    "child session %s (%s)": {
+      "in": [
+        "internal/store/database_session_restart.go"
       ]
     },
     "child session is closing or stopped; queued message was not delivered": {
@@ -26731,6 +26742,11 @@
         "internal/cli/dashboard_actions.go"
       ]
     },
+    "moving session %s": {
+      "in": [
+        "internal/store/database_session_restart.go"
+      ]
+    },
     "moving session %s to a workspace": {
       "in": [
         "internal/cli/dashboard_io_spawn.go"
@@ -27450,6 +27466,11 @@
     "operation observation is unavailable; check session status": {
       "in": [
         "internal/cli/pollers.go"
+      ]
+    },
+    "oracle session %s (%s)": {
+      "in": [
+        "internal/store/database_session_restart.go"
       ]
     },
     "orphan has no ownership marker; pass --bundle": {
@@ -28862,6 +28883,11 @@
     "reviewer model must not be empty": {
       "in": [
         "internal/cli/api_commands.go"
+      ]
+    },
+    "reviewer session %s (%s)": {
+      "in": [
+        "internal/store/database_session_restart.go"
       ]
     },
     "reviewer sessions cannot move to a different harness": {
@@ -32104,6 +32130,11 @@
     "worker restarted with a retired cancel command": {
       "in": [
         "internal/worker/relay_journal.go"
+      ]
+    },
+    "worker session %s (%s)": {
+      "in": [
+        "internal/store/database_session_restart.go"
       ]
     },
     "worker upgrade": {
