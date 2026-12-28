@@ -31,14 +31,10 @@ func checkoutPositionExecutor(headCommit string, branch *string) *ctlTestExecuto
 		case slices.Contains(command.Args, "rev-parse"):
 			stdout = headCommit
 		case slices.Contains(command.Args, "symbolic-ref"):
-			switch {
-			case branch != nil && slices.Contains(command.Args, "--short"):
-				stdout = strings.TrimPrefix(*branch, "refs/heads/")
-			case branch != nil:
-				stdout = *branch
-			default:
-				return core.CommandOutput{Status: 1, Stdout: []byte{}, Stderr: []byte{}}, nil
+			if branch == nil {
+				return core.CommandOutput{Status: 1}, nil
 			}
+			stdout = *branch
 		default:
 			panic(fmt.Sprintf("unexpected command %v", command.Args))
 		}
@@ -72,7 +68,7 @@ func TestARawCheckoutThatMovedWhileStoppedGetsAConversationLine(t *testing.T) {
 	config := ResumeCompatibilityConfig()
 	session := ManagedRawSession(core.ManagedWorktreeTargetLocal{})
 	directory := *session.ProjectDirectory
-	executor := checkoutPositionExecutor(strings.Repeat("b", 40), ctlStr("mj/0123456789abcdef0123456789abcdef"))
+	executor := checkoutPositionExecutor(strings.Repeat("b", 40), ctlStr("refs/heads/mj/0123456789abcdef0123456789abcdef"))
 
 	live, err := rawCheckoutPosition(&session, &config, directory, executor)
 	requireNoError(t, err)
@@ -99,7 +95,7 @@ func TestARawCheckoutThatStayedPutGetsNoConversationLine(t *testing.T) {
 	config := ResumeCompatibilityConfig()
 	session := ManagedRawSession(core.ManagedWorktreeTargetLocal{})
 	directory := *session.ProjectDirectory
-	executor := checkoutPositionExecutor(strings.Repeat("a", 40), ctlStr("main"))
+	executor := checkoutPositionExecutor(strings.Repeat("a", 40), ctlStr("refs/heads/main"))
 
 	live, err := rawCheckoutPosition(&session, &config, directory, executor)
 	requireNoError(t, err)
