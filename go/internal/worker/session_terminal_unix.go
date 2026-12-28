@@ -65,7 +65,7 @@ func sessionTerminalHangUp(command *exec.Cmd) (killRest func()) {
 		// from them now.
 		left := tree.refreshed(table)
 		var failures []string
-		stopSignalTree(&left, syscall.SIGKILL, uint32(syscall.Getpgrp()), &failures)
+		stopSignalTree(&left, syscall.SIGKILL, &failures)
 		if len(failures) > 0 {
 			slog.Debug("kill the session terminal's processes", "errors", failures)
 		}
