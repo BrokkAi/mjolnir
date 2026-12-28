@@ -1156,7 +1156,7 @@ func drawEntry(entries *client.EntryList, cache *TranscriptRenderCache, index in
 	var bodyStart int
 	switch collapse.Kind {
 	case client.EntryCollapseNone:
-		rows, bodyStart = renderEntryTracking(detailEntry, width, cache.mode, cache.tools.view(), nil)
+		rows = renderTranscriptEntryWithOptions(detailEntry, width, cache.mode, cache.tools.view())
 	case client.EntryCollapseHidden, client.EntryCollapseOmitted:
 		rows = nil
 	case client.EntryCollapseExpanded:
@@ -1178,11 +1178,11 @@ func drawEntry(entries *client.EntryList, cache *TranscriptRenderCache, index in
 		}
 	}
 	cached := &CachedEntry{lines: rows}
-	// A standalone tool occupies the whole entry. Keep its range and identity
-	// just as for grouped calls so an anchor can follow it across regrouping.
-	if entry.Role == core.ChatRoleTool && len(rows) > 0 {
-		// The final blank separator alone does not constitute a detail body.
-		if !showDetails || bodyStart == len(rows)-1 {
+	// Only Rich grouped output can fold a standalone call into a streak.
+	if entry.Role == core.ChatRoleTool && len(rows) > 0 &&
+		cache.mode == client.TranscriptRenderModeRich && cache.tools.Layout == core.ToolOutputGrouped {
+		// A summary or a trailing blank alone has no expanded detail body.
+		if collapse.Kind != client.EntryCollapseExpanded || bodyStart == len(rows)-1 {
 			bodyStart = len(rows)
 		}
 		cached.tools = []toolRowRange{{bodyStart: bodyStart, end: len(rows), startSeq: entry.StartSeq}}
@@ -2012,18 +2012,25 @@ func (s *ChatState) prepareEntryRowsOn(surface transcriptRowSurface) {
 	if !ok || anchor.Row < old.start || anchor.Row >= old.end {
 		return
 	}
-	cachedEntryLines(s.entries, &s.renderCache, anchor.Entry)
-	current, ok := s.renderCache.entries[anchor.Entry].toolRows(seq)
+	lines := cachedEntryLines(s.entries, &s.renderCache, anchor.Entry)
+	cached := s.renderCache.entries[anchor.Entry]
+	current, ok := cached.toolRows(seq)
 	if !ok {
+		// Leaving grouped output removes the streak prefix.
+		if old.start > 0 && len(lines) > 0 && len(cached.tools) == 0 {
+			anchor.Row = min(anchor.Row-old.start, len(lines)-1)
+			s.anchor = anchor
+		}
 		return
 	}
-	from, to, end := old.start, current.start, current.end
-	if anchor.Row >= old.bodyStart && current.bodyStart < current.end {
-		from, to = old.bodyStart, current.bodyStart
-	} else if current.bodyStart > current.start {
-		end = current.bodyStart
+	if old.bodyStart < old.end && current.bodyStart < current.end {
+		if anchor.Row >= old.bodyStart {
+			old.start, current.start = old.bodyStart, current.bodyStart
+		} else {
+			current.end = current.bodyStart
+		}
 	}
-	row := min(to+(anchor.Row-from), end-1)
+	row := min(current.start+(anchor.Row-old.start), current.end-1)
 	if row != anchor.Row {
 		anchor.Row = row
 		s.anchor = anchor

@@ -2469,6 +2469,28 @@ func TestExpandedApprovalKeepsTopDetailWhenSummaryWraps(t *testing.T) {
 	}
 }
 
+func TestStandaloneApprovalKeepsTitleWhenTogglingRaw(t *testing.T) {
+	chat := newTranscriptChat()
+	approval := core.ChatEntryTool(1, "git status", nil, core.ToolStatusRunning)
+	approval.AwaitingApproval = true
+	chat.entries.Append(approval,
+		core.ChatEntryPlain(2, core.ChatRoleAgent, strings.Repeat("following reply line\n", 25)))
+	chat.anchor = TranscriptAnchorRow{Entry: 0, Row: 1}
+
+	checkTitle := func(stage string) {
+		t.Helper()
+		lines := drawnTranscript(chat, 60, 10)
+		if !strings.Contains(lines[1], "git status") {
+			t.Fatalf("expected approval title at top %s: %#v", stage, lines)
+		}
+	}
+	checkTitle("before toggling raw")
+	chat.ToggleRenderMode()
+	checkTitle("in raw mode")
+	chat.ToggleRenderMode()
+	checkTitle("after toggling back")
+}
+
 func TestClosingRolledOutToolKeepsViewportInList(t *testing.T) {
 	chat := newTranscriptChat()
 	thought := core.ChatEntryPlain(1, core.ChatRoleThought, "thought line 1\nthought line 2\nthought line 3")
