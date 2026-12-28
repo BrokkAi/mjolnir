@@ -6,11 +6,14 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -487,15 +490,64 @@ func countTreeEntries(t *testing.T, root string) int {
 	return count
 }
 
+// removeHalfThenWaitArg makes the test binary, run again, stand in for the
+// child of removeLocalWindowsTree: it reads the path on stdin, removes the
+// first half of the tree's dir-NN directories, writes its process ID to the
+// file named by removeHalfReadyEnv and waits to be killed.
+const (
+	removeHalfThenWaitArg = "mj-test-remove-half-then-wait"
+	removeHalfReadyEnv    = "MJ_TEST_REMOVE_HALF_READY"
+)
+
+func init() {
+	if len(os.Args) != 2 || os.Args[1] != removeHalfThenWaitArg {
+		return
+	}
+	err := func() error {
+		path, err := io.ReadAll(os.Stdin)
+		if err != nil {
+			return err
+		}
+		entries, err := os.ReadDir(string(path))
+		if err != nil {
+			return err
+		}
+		var dirs []string
+		for _, entry := range entries {
+			if strings.HasPrefix(entry.Name(), "dir-") {
+				dirs = append(dirs, filepath.Join(string(path), entry.Name()))
+			}
+		}
+		for _, dir := range dirs[:len(dirs)/2] {
+			if err := os.RemoveAll(dir); err != nil {
+				return err
+			}
+		}
+		return os.WriteFile(os.Getenv(removeHalfReadyEnv), []byte(strconv.Itoa(os.Getpid())), 0o600)
+	}()
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
+	for {
+		time.Sleep(time.Hour)
+	}
+}
+
 func TestLocalWindowsCleanupStopsPartwayThroughALargeTreeAndRetryFinishes(t *testing.T) {
 	parent := t.TempDir()
 	root, checkout := filepath.Join(parent, "worker"), filepath.Join(parent, "attached-checkout")
-	const dirs = 64
+	const dirs = 8
 	total := writeWorkerTree(t, root, checkout, dirs)
 	// The session's profile root is a link here; removing it must unlink it
 	// without entering the checkout.
 	profile := filepath.Join(parent, "profile")
 	linkTo(t, checkout, profile)
+	ready := filepath.Join(parent, "ready")
+	t.Setenv(removeHalfReadyEnv, ready)
+	realArg := localWindowsRemoveArg
+	localWindowsRemoveArg = removeHalfThenWaitArg
+	t.Cleanup(func() { localWindowsRemoveArg = realArg })
 	stopped := func(*core.CommandSpec) (core.CommandOutput, error) { return core.CommandOutput{}, nil }
 	fixture := &localDrainFixture{}
 	fixture.onStop = func() {
@@ -512,14 +564,11 @@ func TestLocalWindowsCleanupStopsPartwayThroughALargeTreeAndRetryFinishes(t *tes
 		_, err := plan.ExecuteContext(ctx, &testExecutor{execute: stopped}, fixture)
 		result <- err
 	}()
-	// Cancel once the removal has taken its first directory, with most of
-	// the tree still to go.
+	// Cancel once the child has removed half the tree and stopped.
+	var pid []byte
 	for {
-		entries, err := os.ReadDir(root)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if len(entries) < dirs+3 {
+		var err error
+		if pid, err = os.ReadFile(ready); err == nil && len(pid) > 0 {
 			break
 		}
 		select {
@@ -528,28 +577,34 @@ func TestLocalWindowsCleanupStopsPartwayThroughALargeTreeAndRetryFinishes(t *tes
 		case <-time.After(time.Millisecond):
 		}
 	}
+	left := countTreeEntries(t, root)
 	cancel()
 	if err := <-result; !core.CancellationOnlyError(err) {
 		t.Fatalf("cancelled cleanup: %v", err)
 	}
-	left := countTreeEntries(t, root)
-	if left == 0 || left >= total {
-		t.Fatalf("cancelled cleanup left %d of %d entries", left, total)
+	// The child has exited and been reaped, and nothing more goes.
+	child, err := strconv.Atoi(string(pid))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if process, err := os.FindProcess(child); err == nil {
+		if err := process.Signal(syscall.Signal(0)); err == nil {
+			t.Fatalf("child %d still runs after the cleanup returned", child)
+		}
+	}
+	if after := countTreeEntries(t, root); after != left || left == 0 || left >= total {
+		t.Fatalf("cancelled cleanup left %d of %d entries, then %d", left, total, after)
 	}
 	if _, err := os.Lstat(profile); err != nil {
 		t.Fatalf("cancelled cleanup went on to the profile: %v", err)
 	}
-	// The removal ended with the cleanup: nothing more goes.
-	time.Sleep(200 * time.Millisecond)
-	if after := countTreeEntries(t, root); after != left {
-		t.Fatalf("removal went on after the cleanup returned: %d entries, then %d", left, after)
-	}
 	if fixture.stops != 1 {
 		t.Fatalf("stops = %d", fixture.stops)
 	}
+	localWindowsRemoveArg = realArg
 	for range 2 {
-		// The retry stops the worker again and removes what is left; a
-		// second one finds nothing and creates nothing.
+		// The retry stops the worker again and the real child removes what
+		// is left; a second one finds nothing and creates nothing.
 		if _, err := plan.Execute(&testExecutor{execute: stopped}, &localDrainFixture{}); err != nil {
 			t.Fatal(err)
 		}

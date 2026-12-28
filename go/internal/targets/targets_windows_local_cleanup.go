@@ -139,8 +139,9 @@ func RemoveWindowsTree(path string) error {
 }
 
 // localWindowsRemoveArg is the argument that makes this program, run again,
-// remove the tree whose path it reads on stdin (removeLocalWindowsTree).
-const localWindowsRemoveArg = "mj-remove-local-windows-tree"
+// remove the tree whose path it reads on stdin (removeLocalWindowsTree). A
+// test points it at a child that stops at a known place.
+var localWindowsRemoveArg = "mj-remove-local-windows-tree"
 
 func init() {
 	if len(os.Args) == 2 && os.Args[1] == localWindowsRemoveArg {
