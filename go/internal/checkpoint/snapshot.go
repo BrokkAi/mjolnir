@@ -3422,8 +3422,23 @@ func captureOrigin(runner GitCommandRunner, checkout string, override *string, p
 	if accepted == nil {
 		return &configured, resolved, nil
 	}
-	if *accepted == configured || *accepted == destination {
+	if *accepted == configured {
 		return accepted, resolved, nil
+	}
+	if *accepted == destination {
+		// Restore gives Git the accepted URL as a fresh input. A second
+		// insteadOf rule can send it somewhere the alias never reached.
+		got, err := (exclusionRemote{url: *accepted}).resolve(runner, checkout)
+		if err != nil {
+			return nil, exclusionRemote{}, err
+		}
+		redactedGot, err := recordedOrigin(checkout, got)
+		if err != nil {
+			return nil, exclusionRemote{}, err
+		}
+		if redactedGot == destination {
+			return accepted, resolved, nil
+		}
 	}
 	return accepted, standalone, nil
 }

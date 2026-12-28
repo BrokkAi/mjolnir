@@ -1022,6 +1022,41 @@ exec git-upload-pack "$@"
 	return log
 }
 
+func TestLiveCaptureRedirectedAcceptedOrigin(t *testing.T) {
+	t.Parallel()
+	r := newSnapRepo(t)
+	log := logOriginUploadPack(r)
+	redirected := filepath.Join(r.temp, "redirected.git")
+	snapGit(r.temp, "init", "--bare", redirected)
+
+	snapGit(r.checkout, "remote", "set-url", "origin", "alias:repo.git")
+	snapGit(r.checkout, "config", "url."+r.origin+".insteadOf", "alias:repo.git")
+	snapGit(r.checkout, "config", "url."+redirected+".insteadOf", r.origin)
+
+	accepted := r.origin
+	snapshot, err := CaptureLiveWorkspaceSnapshotWithCutoff(fileGit{}, r.checkout,
+		filepath.Join(r.temp, "accepted.pack"), &accepted, nil, nil, true, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := snapshot.Metadata.OriginURL; got == nil || *got != accepted {
+		t.Errorf("recorded origin = %v, want %q", got, accepted)
+	}
+	if got := string(snapMust(os.ReadFile(log))); got != "" {
+		t.Errorf("origin upload-pack calls %q, want none", got)
+	}
+
+	fresh := filepath.Join(r.temp, "fresh")
+	snapGit(r.temp, "init", "--initial-branch=main", fresh)
+	snapGit(fresh, "config", "url."+redirected+".insteadOf", accepted)
+	if _, err := RestoreWorkspaceSnapshot(fileGit{}, snapshot, fresh); err != nil {
+		t.Fatalf("restore redirected accepted origin: %v", err)
+	}
+	if got, want := snapGit(fresh, "rev-parse", "HEAD"), snapGit(r.checkout, "rev-parse", "HEAD"); got != want {
+		t.Errorf("restored HEAD = %s, want checkout HEAD %s", got, want)
+	}
+}
+
 func TestLiveCaptureAcceptedTransport(t *testing.T) {
 	t.Parallel()
 	for _, source := range []string{"matching", "credentials", "alias", "repointed", "relative collision"} {
