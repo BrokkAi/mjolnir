@@ -420,8 +420,8 @@ func TestAWindowsSSHCheckoutIsReadThroughTheSessionsOwnWorker(t *testing.T) {
 		}
 		scripts := host.scriptsSnapshot()
 		switch script := scripts[len(scripts)-1]; {
-		case strings.Contains(script, `"rev-parse" "--abbrev-ref"`):
-			output.Stdout = []byte("main\n")
+		case strings.Contains(script, `"symbolic-ref" "--quiet" "HEAD"`):
+			output.Stdout = []byte("refs/heads/main\n")
 		case strings.Contains(script, `"status"`):
 			output.Stdout = []byte("## main...origin/main [behind 3]\x00 M a.txt\x00")
 		case strings.Contains(script, `"--numstat"`):
@@ -523,7 +523,7 @@ func TestManagedCloneResolvesCredentialsOnlyForGithubHTTPS(t *testing.T) {
 				case "check retained project directory", "check whether retained project is a Git checkout":
 				case inspectRawProjectOverSSHPurpose:
 					return core.CommandOutput{Stdout: targets.SSHPodmanProbeFixture([]targets.ProbeFixture{
-						{Name: "toplevel", Stdout: "/repo"}, {Name: "prefix"}, {Name: "git_dir", Stdout: "/repo/.git"}, {Name: "common_git_dir", Stdout: "/repo/.git"}, {Name: "branch", Stdout: "main"}, {Name: "upstream"},
+						{Name: "toplevel", Stdout: "/repo"}, {Name: "prefix"}, {Name: "git_dir", Stdout: "/repo/.git"}, {Name: "common_git_dir", Stdout: "/repo/.git"}, {Name: "branch", Stdout: "refs/heads/main"}, {Name: "upstream"},
 					})}, nil
 				case "inspect origin remote":
 					if tc.origin == "" {
@@ -547,7 +547,7 @@ func TestManagedCloneResolvesCredentialsOnlyForGithubHTTPS(t *testing.T) {
 				case "resolve remote default branch":
 					stdout = "ref: refs/heads/main\tHEAD\n"
 				case "resolve source checkout branch":
-					stdout = "main"
+					stdout = "refs/heads/main"
 				case "check managed worktree path":
 					return core.CommandOutput{Status: 1}, nil
 				case "resolve selected branch tip":
