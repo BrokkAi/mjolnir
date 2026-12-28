@@ -237,7 +237,7 @@ func TestOlderParentAndPeerDeliveriesKeepOutboxTimestampsAndOrder(t *testing.T) 
 // the same `Annotate` the listing runs, in the Rust fixture's order: four
 // projected acknowledgements (created 0..3), then the turn fixtures
 // (created 3, delivered/sent/accepted/unknown/failed).
-func TestListAgentsCompactionKeepsThreeRecentSuccesses(t *testing.T) {
+func TestListAgentsCompactionOmitsAllAndOnlyFinalSuccesses(t *testing.T) {
 	delivery := func(request, status, via string, created int64) jsonvalue.Object {
 		return jsonvalue.Object{
 			{Key: "request_id", Value: request},
@@ -260,32 +260,18 @@ func TestListAgentsCompactionKeepsThreeRecentSuccesses(t *testing.T) {
 	}
 	entry := &jsonvalue.Object{}
 	progress.Annotate("child-1", entry)
-	compactDeliveredEntries(entry)
+	compactDeliveredEntries(entry, 0)
 	omitted, found := entry.Get("omitted_delivered_count")
-	if !found || !jsonvalue.Equal(omitted, 2) {
-		t.Fatalf("omitted_delivered_count = %v (found %v), want 2", omitted, found)
+	if !found || !jsonvalue.Equal(omitted, 5) {
+		t.Fatalf("omitted_delivered_count = %v (found %v), want 5", omitted, found)
 	}
 	listed, _ := entry.Get("message_deliveries")
 	rows, ok := listed.([]any)
 	if !ok {
 		t.Fatalf("message_deliveries = %#v, want an array", listed)
 	}
-	present := func(request string) bool {
-		for _, row := range rows {
-			if deliveryMember(row, "request_id") == request {
-				return true
-			}
-		}
-		return false
-	}
-	for index := range 4 {
-		request := fmt.Sprintf("projected-ack-%d", index)
-		if got, want := present(request), index >= 2; got != want {
-			t.Errorf("%s present = %v, want %v", request, got, want)
-		}
-	}
-	if !present("fixture-delivered") {
-		t.Errorf("fixture-delivered is absent, want the third recent success kept")
+	if len(rows) != 4 {
+		t.Fatalf("want only four non-final deliveries, got %v", rows)
 	}
 	for _, status := range []string{"sent", "accepted", "unknown", "failed"} {
 		found := false
@@ -315,7 +301,7 @@ func TestListAgentsCompactionKeepsThreeRecentSuccesses(t *testing.T) {
 	// no-history child shows.
 	empty := &jsonvalue.Object{}
 	progress.Annotate("no-such-child", empty)
-	compactDeliveredEntries(empty)
+	compactDeliveredEntries(empty, 0)
 	if _, found := empty.Get("message_deliveries"); found {
 		t.Errorf("message_deliveries = %#v, want absent without a history", fieldOf(empty, "message_deliveries"))
 	}
