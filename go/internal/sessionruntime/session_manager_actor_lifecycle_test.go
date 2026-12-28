@@ -204,10 +204,11 @@ func checkLifecycleLeaseDials(t *testing.T) {
 		synctest.Wait()
 		return starts.Load()
 	}
-	actor, leaseID, connection := smLeaseALiveActor(t)
+	actor, leaseID, owned := smLeaseALiveActor(t)
+	defer func() { closeStandalone(owned) }()
 	root := actor.relayRoot
 	before := dials()
-	if connection.subagentQueue != nil {
+	if owned.subagentQueue != nil {
 		t.Fatal("the lease retained a delegation observer")
 	}
 	requests := func() string {
@@ -222,7 +223,7 @@ func checkLifecycleLeaseDials(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(root, "worker-unreachable"), []byte("stopped for park or swap"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := connection.Sync(context.Background()); err == nil {
+	if _, err := owned.Sync(context.Background()); err == nil {
 		t.Fatal("a stopped worker answered a sync")
 	}
 	if len(requests()) <= beforeSync {
@@ -242,7 +243,8 @@ func checkLifecycleLeaseDials(t *testing.T) {
 		t.Fatalf("started %d proxies while leased", got-before)
 	}
 
-	connection.Close()
+	owned.Close()
+	owned = nil
 
 	// The same lease can replace a worker. Returning it resumes replication,
 	// whereas a park retires the actor while still holding its lease.
@@ -254,18 +256,19 @@ func checkLifecycleLeaseDials(t *testing.T) {
 		t.Fatal(err)
 	}
 	target := LeasedRelayTarget(root)
-	connection, err = ConnectStandaloneSession(context.Background(), &target)
+	owned, err = ConnectStandaloneSession(context.Background(), &target)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if connection.WaitsForChanges() {
+	if owned.WaitsForChanges() {
 		t.Fatal("lifecycle connections do not start observers")
 	}
 	if got := dials(); got != before+1 {
 		t.Fatalf("replacement started %d proxies, want only the control connection", got-before)
 	}
 	prior := len(requests())
-	smReturn(t, actor, leaseID, connection)
+	smReturn(t, actor, leaseID, owned)
+	owned = nil
 	smEventually(t, 10*time.Second, "returning control must resume queue observation", func() bool {
 		return strings.Contains(requests()[prior:], "poll_subagent_queue")
 	})
@@ -279,6 +282,7 @@ func checkLifecycleLeaseDials(t *testing.T) {
 		t.Fatal(granted.Err)
 	}
 	lease := granted.Value
+	defer lease.Close()
 	// Hard-won: 583e6ea48: close returned its sealed connection before target teardown, restarting background polls.
 	closed := *lease.ConnectionMut().Operational.Get()
 	closed.Execution = core.RelayExecutionStateClosed
