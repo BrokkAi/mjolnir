@@ -101,6 +101,9 @@ func (l *localSSH) shellCommand(command *core.CommandSpec) core.CommandSpec {
 	shell := core.NewCommandSpec(hostCacheShell(), []string{"-c",
 		"export PATH=\"$HOME/shims:/usr/bin:/bin:/cmd\" && cd \"$HOME\" && " + line})
 	shell.Env = map[string]string{"HOME": l.home}
+	if input, ok := command.SensitiveStdin(); ok {
+		shell = shell.WithSensitiveStdin(slices.Clone(input))
+	}
 	return shell
 }
 

@@ -126,13 +126,8 @@ func (r *RuntimeState) ResumeWithoutRestore(sessionID string, profileID *string,
 		request.TargetTemplateID = targetID
 		return request
 	}
-	if parked := withOwner(r, func(owner *runtimeStateOwner) *core.SessionRecord {
-		return owner.parkedForResume(sessionID)
-	}); parked != nil {
-		if err := validateParkedResumeRequest(asked(parked), parked); err != nil {
-			return parked, err
-		}
-		return parked, r.accountHolds().Refusal(parked.LastProfile)
+	if parked, err := r.parkedForResume(sessionID, asked); parked != nil || err != nil {
+		return parked, err
 	}
 	failed, err := store.ReadFailedLaunchRecord(sessionID)
 	if err != nil {

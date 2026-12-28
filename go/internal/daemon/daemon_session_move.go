@@ -1707,41 +1707,49 @@ func (r *RuntimeState) armFencedMoveAdmissionWakeup(sessionID string, operationI
 // Cancel the running lifecycle, or, when none runs, recover a dormant
 // fenced in-place Move so its controller can settle the fence.
 func (r *RuntimeState) cancelLifecycleOrDormantMove(ctx context.Context, sessionID string) (cancelLifecycleOutcome, error) {
-	// One decision names the target before anything durable is written.
-	// A running non-Move lifecycle owns the session, so cancel it alone:
-	// marking a dormant Move would make a later recovery cancel a Move
-	// nobody asked to cancel.
-	activeKind, running := withOwner2(r, func(owner *runtimeStateOwner) (lifecycleKind, bool) {
-		if active, found := owner.lifecycle[sessionID]; found && active.isRunning() {
-			return active.kind, true
-		}
-		return 0, false
-	})
-	if running && activeKind != lifecycleKindMove {
-		cancelled, err := r.CancelLifecycleIfActive(ctx, sessionID)
-		if err != nil {
+	outcome, restart, err := r.requestLifecycleOrDormantMoveCancel(ctx, sessionID)
+	if restart != nil {
+		if err = r.persistRestartCancellation(ctx, sessionID, restart); err != nil {
 			return 0, err
 		}
-		if cancelled {
-			return cancelLifecycleOutcomeCancelledActive, nil
+	}
+	return outcome, err
+}
+
+// Select the operation before returning. Only a Restart or upgrade can
+// still need persistence before the caller answers the cancellation.
+func (r *RuntimeState) requestLifecycleOrDormantMoveCancel(ctx context.Context, sessionID string) (cancelLifecycleOutcome, *acceptedLifecycleCancel, error) {
+	// Never mark a dormant Move when a different lifecycle owns the session.
+	checkMove := withOwner(r, func(owner *runtimeStateOwner) bool {
+		active := owner.lifecycle[sessionID]
+		return active == nil || !active.isRunning() || active.kind == lifecycleKindMove
+	})
+	if checkMove {
+		// A concurrently admitted Move must observe the durable flag.
+		if _, err := blocking(ctx, func() (struct{}, error) {
+			return struct{}{}, store.RequestMoveCancellation(sessionID)
+		}); err != nil {
+			return 0, nil, fmt.Errorf("record Move cancellation request: %w", err)
 		}
-		return cancelLifecycleOutcomeNotRunning, nil
 	}
-	// The durable flag comes first, so a concurrently admitted lifecycle
-	// observes the cancel request and a dormant Move records it before the
-	// recovery lifecycle starts.
-	if _, err := blocking(ctx, func() (struct{}, error) {
-		return struct{}{}, store.RequestMoveCancellation(sessionID)
-	}); err != nil {
-		return 0, fmt.Errorf("record Move cancellation request: %w", err)
-	}
-	cancelled, err := r.CancelLifecycleIfActive(ctx, sessionID)
+	cancel, err := r.requestLifecycleCancel(sessionID, nil, nil)
 	if err != nil {
-		return 0, err
+		return 0, nil, err
 	}
-	if cancelled {
-		return cancelLifecycleOutcomeCancelledActive, nil
+	if cancel != nil {
+		if cancel.restart {
+			return cancelLifecycleOutcomeCancelledActive, cancel, nil
+		}
+		return cancelLifecycleOutcomeCancelledActive, nil, nil
 	}
+	if !checkMove {
+		return cancelLifecycleOutcomeNotRunning, nil, nil
+	}
+	outcome, err := r.cancelDormantMove(ctx, sessionID)
+	return outcome, nil, err
+}
+
+func (r *RuntimeState) cancelDormantMove(ctx context.Context, sessionID string) (cancelLifecycleOutcome, error) {
 	operation, err := blocking(ctx, func() (*core.MoveOperation, error) { return store.LoadMoveOperation(sessionID) })
 	if err != nil {
 		return 0, fmt.Errorf("load Move for dormant cancellation: %w", err)
