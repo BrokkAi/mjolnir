@@ -135,6 +135,7 @@ func TestCheckpointExportNotices(t *testing.T) {
 		{idFor("1"), "lost", core.SessionStateLost, nil, "", recovery},
 		{idFor("2"), "target missing", core.SessionStateRunning, core.TargetLocatorLocalBare{WorkerRoot: "/missing/" + idFor("2")}, "", recovery},
 		{idFor("3"), "removed machine", core.SessionStateError, core.TargetLocatorSshBare{Host: "removed.test", Workspace: "work/" + idFor("3")}, "", recovery},
+		{idFor("8"), "ec2_fenced", core.SessionStateError, nil, "", recovery},
 		{idFor("4"), "history before cleanup", core.SessionStateStopped, core.TargetLocatorLocalBare{WorkerRoot: "/retained/" + idFor("4")}, "", history},
 		{idFor("5"), "history after cleanup", core.SessionStateStopped, nil, "", history},
 		{idFor("6"), "clean suspend", core.SessionStateStopped, nil, "", ""},
@@ -147,7 +148,7 @@ func TestCheckpointExportNotices(t *testing.T) {
 			session.NoGithubCredentials = true
 			session.State = tc.state
 			session.Target = tc.target
-			if tc.state == core.SessionStateError {
+			if _, remote := tc.target.(core.TargetLocatorSshBare); remote {
 				session.MachineID = &machine
 			}
 			archive := localGitCheckpointArchive(t, id)

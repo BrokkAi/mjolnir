@@ -417,7 +417,7 @@ func (c *Controller) CheckpointForExport(record *core.SessionRecord, syncExclusi
 	switch {
 	case selection.HistoryOnlyFallback:
 		exported.Notice = l10n.Msg("The latest checkpoint contains only session history. This export uses an older recovery copy from %s. Later work may be missing.", createdAt)
-	case record.State == core.SessionStateLost || (record.State.IsActive() && record.Target != nil && !record.HasLiveCheckout(&c.Config)):
+	case record.State == core.SessionStateLost || (record.State.IsActive() && !record.HasLiveCheckout(&c.Config)):
 		exported.Notice = l10n.Msg("This export uses the recovery copy from %s. Later work may be missing.", createdAt)
 	}
 	return exported, nil
