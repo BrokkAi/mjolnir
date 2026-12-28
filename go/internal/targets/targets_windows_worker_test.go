@@ -12,6 +12,7 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
@@ -422,22 +423,6 @@ func TestLocalWindowsDestroyDrainsRecordedJobBeforeRemoval(t *testing.T) {
 	}
 }
 
-// cancelAfterContext reports cancellation from Err once it has been asked
-// more than limit times, so a test can cancel partway through a walk.
-type cancelAfterContext struct {
-	context.Context
-	checks *int
-	limit  int
-}
-
-func (c cancelAfterContext) Err() error {
-	*c.checks++
-	if *c.checks > c.limit {
-		return context.Canceled
-	}
-	return nil
-}
-
 // linkTo makes path a link to the directory target: a junction on Windows,
 // which needs no privilege, and a symlink elsewhere.
 func linkTo(t *testing.T, target, path string) {
@@ -451,10 +436,10 @@ func linkTo(t *testing.T, target, path string) {
 	}
 }
 
-// writeWorkerTree fills root with a worker binary, many nested files, a
-// read-only file, a read-only directory and links to an attached checkout
-// beside it, and returns how many entries are below root.
-func writeWorkerTree(t *testing.T, root, checkout string) int {
+// writeWorkerTree fills root with a worker binary, a read-only file, dirs
+// directories of many files and links to an attached checkout beside it, and
+// returns how many entries are below root.
+func writeWorkerTree(t *testing.T, root, checkout string, dirs int) int {
 	t.Helper()
 	if err := os.MkdirAll(checkout, 0o700); err != nil {
 		t.Fatal(err)
@@ -463,14 +448,14 @@ func writeWorkerTree(t *testing.T, root, checkout string) int {
 		t.Fatal(err)
 	}
 	entries := 0
-	for d := range 32 {
+	for d := range dirs {
 		dir := filepath.Join(root, fmt.Sprintf("dir-%02d", d), "nested")
 		if err := os.MkdirAll(dir, 0o700); err != nil {
 			t.Fatal(err)
 		}
 		entries += 2
-		for f := range 64 {
-			if err := os.WriteFile(filepath.Join(dir, fmt.Sprintf("file-%02d", f)), []byte("state"), 0o600); err != nil {
+		for f := range 256 {
+			if err := os.WriteFile(filepath.Join(dir, fmt.Sprintf("file-%03d", f)), []byte("state"), 0o600); err != nil {
 				t.Fatal(err)
 			}
 			entries++
@@ -482,17 +467,6 @@ func writeWorkerTree(t *testing.T, root, checkout string) int {
 		}
 		entries++
 	}
-	readOnly := filepath.Join(root, "dir-01", "read-only")
-	if err := os.Mkdir(readOnly, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(readOnly, "file"), []byte("owned"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Chmod(readOnly, 0o500); err != nil {
-		t.Fatal(err)
-	}
-	entries += 2
 	for _, link := range []string{filepath.Join(root, "checkout"), filepath.Join(root, "dir-00", "nested", "checkout")} {
 		linkTo(t, checkout, link)
 		entries++
@@ -513,56 +487,79 @@ func countTreeEntries(t *testing.T, root string) int {
 	return count
 }
 
-func TestLocalWindowsCleanupObservesCancellationInsideALargeTreeAndRetryFinishes(t *testing.T) {
-	for _, source := range []string{"executor", "context"} {
-		t.Run(source, func(t *testing.T) {
-			parent := t.TempDir()
-			root, checkout := filepath.Join(parent, "worker"), filepath.Join(parent, "attached-checkout")
-			total := writeWorkerTree(t, root, checkout)
-			// The session's profile root is a link here; removing it must
-			// unlink it without entering the checkout.
-			profile := filepath.Join(parent, "profile")
-			linkTo(t, checkout, profile)
-			stopped := func(*core.CommandSpec) (core.CommandOutput, error) { return core.CommandOutput{}, nil }
-			checks := 0
-			ctx, executor := context.Context(context.Background()), &testExecutor{execute: stopped}
-			if source == "executor" {
-				executor.cancelled = func() bool { checks++; return checks > total/4 }
-			} else {
-				ctx = cancelAfterContext{Context: ctx, checks: &checks, limit: total / 4}
+func TestLocalWindowsCleanupStopsPartwayThroughALargeTreeAndRetryFinishes(t *testing.T) {
+	parent := t.TempDir()
+	root, checkout := filepath.Join(parent, "worker"), filepath.Join(parent, "attached-checkout")
+	const dirs = 64
+	total := writeWorkerTree(t, root, checkout, dirs)
+	// The session's profile root is a link here; removing it must unlink it
+	// without entering the checkout.
+	profile := filepath.Join(parent, "profile")
+	linkTo(t, checkout, profile)
+	stopped := func(*core.CommandSpec) (core.CommandOutput, error) { return core.CommandOutput{}, nil }
+	fixture := &localDrainFixture{}
+	fixture.onStop = func() {
+		if left := countTreeEntries(t, root); left != total {
+			t.Errorf("removal began before the worker stopped: %d of %d entries left", left, total)
+		}
+	}
+	cleanup := localWindowsCleanup{root: root, stop: localStopKill, remove: []string{root, profile}, purpose: "destroy"}
+	plan := localWindowsCleanupPlan("stop and remove a worker", &cleanup)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	result := make(chan error, 1)
+	go func() {
+		_, err := plan.ExecuteContext(ctx, &testExecutor{execute: stopped}, fixture)
+		result <- err
+	}()
+	// Cancel once the removal has taken its first directory, with most of
+	// the tree still to go.
+	for {
+		entries, err := os.ReadDir(root)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(entries) < dirs+3 {
+			break
+		}
+		select {
+		case err := <-result:
+			t.Fatalf("cleanup finished before it could be cancelled: %v", err)
+		case <-time.After(time.Millisecond):
+		}
+	}
+	cancel()
+	if err := <-result; !core.CancellationOnlyError(err) {
+		t.Fatalf("cancelled cleanup: %v", err)
+	}
+	left := countTreeEntries(t, root)
+	if left == 0 || left >= total {
+		t.Fatalf("cancelled cleanup left %d of %d entries", left, total)
+	}
+	if _, err := os.Lstat(profile); err != nil {
+		t.Fatalf("cancelled cleanup went on to the profile: %v", err)
+	}
+	// The removal ended with the cleanup: nothing more goes.
+	time.Sleep(200 * time.Millisecond)
+	if after := countTreeEntries(t, root); after != left {
+		t.Fatalf("removal went on after the cleanup returned: %d entries, then %d", left, after)
+	}
+	if fixture.stops != 1 {
+		t.Fatalf("stops = %d", fixture.stops)
+	}
+	for range 2 {
+		// The retry stops the worker again and removes what is left; a
+		// second one finds nothing and creates nothing.
+		if _, err := plan.Execute(&testExecutor{execute: stopped}, &localDrainFixture{}); err != nil {
+			t.Fatal(err)
+		}
+		for _, path := range []string{root, profile} {
+			if _, err := os.Lstat(path); !errors.Is(err, os.ErrNotExist) {
+				t.Fatalf("retry left %s: %v", path, err)
 			}
-			fixture := &localDrainFixture{}
-			fixture.onStop = func() {
-				if left := countTreeEntries(t, root); left != total {
-					t.Errorf("removal began before the worker stopped: %d of %d entries left", left, total)
-				}
-			}
-			cleanup := localWindowsCleanup{root: root, stop: localStopKill, remove: []string{root, profile}, purpose: "destroy"}
-			plan := localWindowsCleanupPlan("stop and remove a worker", &cleanup)
-			if _, err := plan.ExecuteContext(ctx, executor, fixture); !errors.Is(err, core.ErrOperationCancelled) {
-				t.Fatalf("cleanup of %d entries ignored cancellation: %v", total, err)
-			}
-			if left := countTreeEntries(t, root); left == 0 || left >= total {
-				t.Fatalf("cancelled cleanup left %d of %d entries", left, total)
-			}
-			if fixture.stops != 1 {
-				t.Fatalf("stops = %d", fixture.stops)
-			}
-			for range 2 {
-				// The retry stops the worker again and removes what is left;
-				// a second one finds nothing and creates nothing.
-				if _, err := plan.Execute(&testExecutor{execute: stopped}, &localDrainFixture{}); err != nil {
-					t.Fatal(err)
-				}
-				for _, path := range []string{root, profile} {
-					if _, err := os.Lstat(path); !errors.Is(err, os.ErrNotExist) {
-						t.Fatalf("retry left %s: %v", path, err)
-					}
-				}
-			}
-			if got, err := os.ReadFile(filepath.Join(checkout, "source.go")); err != nil || string(got) != "package checkout\n" {
-				t.Fatalf("cleanup touched the attached checkout: %q %v", got, err)
-			}
-		})
+		}
+	}
+	if got, err := os.ReadFile(filepath.Join(checkout, "source.go")); err != nil || string(got) != "package checkout\n" {
+		t.Fatalf("cleanup touched the attached checkout: %q %v", got, err)
 	}
 }

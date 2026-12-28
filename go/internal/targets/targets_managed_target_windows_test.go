@@ -3,11 +3,11 @@
 package targets
 
 import (
+	"context"
 	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
-	"strings"
 	"testing"
 	"time"
 
@@ -67,7 +67,7 @@ func TestRemovingAClonePrunesReadOnlyGitObjectsAndWaitsForAHeldFile(t *testing.T
 	}
 }
 
-func TestRemoveLocalWindowsTreeUnlinksAJunctionAndResumesAfterAHeldFile(t *testing.T) {
+func TestRemoveLocalWindowsTreeStopsDuringAHeldFileRetryAndResumes(t *testing.T) {
 	parent := t.TempDir()
 	root, checkout := filepath.Join(parent, "worker"), filepath.Join(parent, "attached-checkout")
 	readOnly := filepath.Join(root, "read-only")
@@ -77,12 +77,16 @@ func TestRemoveLocalWindowsTreeUnlinksAJunctionAndResumesAfterAHeldFile(t *testi
 		}
 	}
 	source := filepath.Join(checkout, "source.go")
-	for _, file := range []string{source, filepath.Join(readOnly, "file")} {
+	// NTFS lists names in order, so a-sibling goes before the held file and
+	// z-sibling after it.
+	before, after := filepath.Join(root, "a-sibling"), filepath.Join(root, "z-sibling")
+	for _, file := range []string{source, filepath.Join(readOnly, "file"), before, after} {
 		if err := os.WriteFile(file, []byte("package checkout\n"), 0o400); err != nil {
 			t.Fatal(err)
 		}
 	}
-	output, err := core.RunCapturingStdout(exec.Command("cmd", "/c", "mklink", "/J", filepath.Join(root, "checkout"), checkout))
+	junction := filepath.Join(root, "checkout")
+	output, err := core.RunCapturingStdout(exec.Command("cmd", "/c", "mklink", "/J", junction, checkout))
 	if err != nil || !output.Status.Success() {
 		t.Fatalf("mklink: %v %s %s", err, output.Stdout, output.Stderr)
 	}
@@ -100,16 +104,34 @@ func TestRemoveLocalWindowsTreeUnlinksAJunctionAndResumesAfterAHeldFile(t *testi
 	if err != nil {
 		t.Fatal(err)
 	}
-	// One pass stops at the held file and names it; the rest stays for the
-	// next one.
-	err = core.RemoveTreeUnless(root, nil)
-	if !errors.Is(err, windows.ERROR_SHARING_VIOLATION) || !strings.Contains(err.Error(), heldPath) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	result := make(chan error, 1)
+	go func() { result <- removeLocalWindowsTree(ctx, &testExecutor{}, root) }()
+	// The removal goes on past the held file, then waits for it.
+	for _, path := range []string{before, junction, readOnly, after} {
+		for {
+			if _, err := os.Lstat(path); errors.Is(err, os.ErrNotExist) {
+				break
+			}
+			select {
+			case err := <-result:
+				t.Fatalf("removal ended while the file was held: %v", err)
+			case <-time.After(10 * time.Millisecond):
+			}
+		}
+	}
+	cancel()
+	if err := <-result; !core.CancellationOnlyError(err) {
+		t.Fatalf("cancelled removal: %v", err)
+	}
+	if _, err := os.Lstat(heldPath); err != nil {
 		t.Fatalf("held file: %v", err)
 	}
 	if err := windows.CloseHandle(held); err != nil {
 		t.Fatal(err)
 	}
-	if err := removeLocalWindowsTree(root, nil); err != nil {
+	if err := removeLocalWindowsTree(context.Background(), &testExecutor{}, root); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := os.Lstat(root); !os.IsNotExist(err) {

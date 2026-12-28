@@ -12,8 +12,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"syscall"
@@ -44,8 +46,8 @@ type localWindowsCleanup struct {
 }
 
 // run stops the worker, when the root has one, then removes the paths. A
-// cancelled run stops between filesystem operations and leaves the rest in
-// place; running the cleanup again removes what is left.
+// cancelled run stops partway through and leaves the rest in place; running
+// the cleanup again removes what is left.
 func (c *localWindowsCleanup) run(ctx context.Context, executor core.CommandExecutor, stager ControlWorkerStager) ([]core.CommandOutput, error) {
 	cancelled := func() bool { return ctx.Err() != nil || executor.CancellationRequested() }
 	var outputs []core.CommandOutput
@@ -98,7 +100,10 @@ func (c *localWindowsCleanup) run(ctx context.Context, executor core.CommandExec
 		outputs = append(outputs, output)
 	}
 	for _, path := range c.remove {
-		if err := removeLocalWindowsTree(path, cancelled); err != nil {
+		if cancelled() {
+			return nil, core.ErrOperationCancelled
+		}
+		if err := removeLocalWindowsTree(ctx, executor, path); err != nil {
 			return nil, fmt.Errorf("%s: %w", c.purpose, err)
 		}
 	}
@@ -124,37 +129,73 @@ func isUnstartableLocalWindowsWorker(executable string, err error) bool {
 // executable a process still runs. Once `worker stop` has ended the worker's
 // job, the processes still holding files in the root are ones that are
 // exiting, such as the daemon's `hel.exe worker proxy` for the session,
-// which ends when the worker's connection closes. Removal of what is left is
-// retried while one of those refusals lasts, for the local cleanup, managed
-// clones on this machine and `hel.exe worker windows-cleanup` on an SSH
-// host, within one bound (WindowsCleanupAttempts, WindowsCleanupRetryMs); a
-// path still held after the last attempt fails, naming the path and the
-// error.
+// which ends when the worker's connection closes. Removal is retried while
+// one of those refusals lasts, for the local cleanup, managed clones on this
+// machine and `hel.exe worker windows-cleanup` on an SSH host, within one
+// bound (WindowsCleanupAttempts, WindowsCleanupRetryMs); a path still held
+// after the last attempt fails, naming the path and the error.
 func RemoveWindowsTree(path string) error {
-	return retryHeldPath("remove", path, nil, func() error { return os.RemoveAll(path) })
+	return retryHeldPath("remove", path, func() error { return os.RemoveAll(path) })
+}
+
+// localWindowsRemoveArg is the argument that makes this program, run again,
+// remove the tree whose path it reads on stdin (removeLocalWindowsTree).
+const localWindowsRemoveArg = "mj-remove-local-windows-tree"
+
+func init() {
+	if len(os.Args) == 2 && os.Args[1] == localWindowsRemoveArg {
+		os.Exit(runLocalWindowsRemove())
+	}
+}
+
+// runLocalWindowsRemove is the child of removeLocalWindowsTree.
+func runLocalWindowsRemove() int {
+	path, err := io.ReadAll(os.Stdin)
+	if err == nil && len(path) == 0 {
+		err = errors.New("no path to remove on stdin")
+	}
+	if err == nil {
+		err = RemoveWindowsTree(string(path))
+	}
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		return 1
+	}
+	return 0
 }
 
 // removeLocalWindowsTree is RemoveWindowsTree for a session's own worker or
-// profile root, which a destroy or reset may cancel: it asks cancelled
-// before each filesystem operation (core.RemoveTreeUnless) and during each
-// wait.
-func removeLocalWindowsTree(path string, cancelled func() bool) error {
-	return retryHeldPath("remove", path, cancelled, func() error { return core.RemoveTreeUnless(path, cancelled) })
+// profile root, which a destroy or reset may cancel while it runs. No
+// recursive removal can be asked to stop, so it runs in a child: this
+// program again, started from outside the tree. Cancelling ctx or the
+// executor ends the child and waits for it to exit, so nothing is removed
+// after this returns, and the next cleanup removes what is left.
+func removeLocalWindowsTree(ctx context.Context, executor core.CommandExecutor, path string) (err error) {
+	program, err := os.Executable()
+	if err != nil {
+		return fmt.Errorf("cannot remove %s: %w", path, err)
+	}
+	ctx, finish := core.CommandExecutorCancellationContext(ctx, executor, "remove "+path)
+	defer finish(&err)
+	command := exec.Command(program, localWindowsRemoveArg)
+	command.Dir = os.TempDir()
+	output, err := core.CaptureWithInput(ctx, command, []byte(path))
+	if err != nil {
+		return fmt.Errorf("cannot remove %s: %w", path, err)
+	}
+	if !output.Status.Success() {
+		return fmt.Errorf("remove %s: %s: %s", path, output.Status, strings.TrimSpace(string(output.Stderr)))
+	}
+	return nil
 }
 
 // RenameRetiredTree waits for transient Windows handles just like deletion.
 // On other hosts heldByAnotherProcess is always false.
 func RenameRetiredTree(path, destination string) error {
-	return retryHeldPath("rename", path, nil, func() error { return os.Rename(path, destination) })
+	return retryHeldPath("rename", path, func() error { return os.Rename(path, destination) })
 }
 
-// retryHeldPath runs work again while Windows reports a held handle. A
-// cancellation, whether work reports it or cancelled (nil: never) answers it
-// during a wait, is returned as it is.
-func retryHeldPath(action, path string, cancelled func() bool, work func() error) error {
-	if cancelled == nil {
-		cancelled = func() bool { return false }
-	}
+func retryHeldPath(action, path string, work func() error) error {
 	for attempt := 1; ; attempt++ {
 		err := work()
 		if err == nil {
@@ -164,14 +205,9 @@ func retryHeldPath(action, path string, cancelled func() bool, work func() error
 			}
 			return nil
 		}
-		if errors.Is(err, core.ErrOperationCancelled) {
-			return err
-		}
 		if !heldByAnotherProcess(err) || attempt == WindowsCleanupAttempts {
 			return fmt.Errorf("cannot %s %s: %w", action, path, err)
 		}
-		if !core.SleepUnlessCancelled(WindowsCleanupRetryMs*time.Millisecond, cancelled) {
-			return core.ErrOperationCancelled
-		}
+		time.Sleep(WindowsCleanupRetryMs * time.Millisecond)
 	}
 }
