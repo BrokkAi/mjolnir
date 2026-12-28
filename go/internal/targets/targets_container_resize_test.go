@@ -2,6 +2,8 @@ package targets
 
 import (
 	"errors"
+	"fmt"
+	"slices"
 	"strings"
 	"testing"
 
@@ -54,6 +56,9 @@ func TestResizeStoppedContainer(t *testing.T) {
 			if tc.flag == "overflow" {
 				if err == nil || !strings.Contains(err.Error(), "container limits are too large") {
 					t.Fatalf("expected overflow refusal, got %v", err)
+				}
+				if _, retryErr := PreparePendingContainerResize(locator, "session-fixture", "source-id", size, executor); retryErr == nil || retryErr.Error() != err.Error() {
+					t.Fatalf("expected same overflow refusal on retry, got %v", retryErr)
 				}
 				return
 			}
@@ -176,6 +181,83 @@ func TestResizeUpdateFailure(t *testing.T) {
 		err = ApplyContainerResize(plan, executor)
 		if err == nil || (tc.failure != nil && !errors.Is(err, lost)) || (tc.failure == nil && err.Error() != "engine error") {
 			t.Fatalf("%v: err %v", tc, err)
+		}
+	}
+}
+
+func TestPendingResizeReplay(t *testing.T) {
+	locator := &core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorLocalDocker, ContainerID: "container-name"}
+	const gib = 1 << 30
+	size := core.SessionResourceAllocationContainer{Cpus: 2, MemoryBytes: gib}
+	for _, tc := range []struct {
+		name             string
+		old, swap, after int64
+	}{
+		{"no previous limit", 0, 123, 2 * gib},
+		{"disabled", 2 * gib, 2 * gib, gib},
+		{"unset", 2 * gib, 0, 0},
+		{"unlimited", 2 * gib, -1, -1},
+		{"finite", 2 * gib, 5 * gib, 4 * gib},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			memory, swap := tc.old, tc.swap
+			wantID := locator.ContainerID
+			samples := 0
+			executor := &testExecutor{execute: func(cmd *core.CommandSpec) (core.CommandOutput, error) {
+				switch cmd.Args[0] {
+				case "container":
+					if cmd.Args[2] != wantID {
+						t.Fatalf("expected inspection of %s, got %v", wantID, cmd.Args)
+					}
+					record := strings.Replace(retainedInspection(nil), `"Memory":0`, fmt.Sprintf(`"Memory":%d,"MemorySwap":%d`, memory, swap), 1)
+					return core.CommandOutput{Stdout: []byte(record)}, nil
+				case "info":
+					return core.CommandOutput{Stdout: []byte(`{"ServerVersion":"27","OSType":"linux"}`)}, nil
+				case "exec":
+					samples++
+					return core.CommandOutput{Stdout: []byte("123")}, nil
+				}
+				return core.CommandOutput{}, errors.New("unexpected command")
+			}}
+			first, err := PrepareContainerResize(locator, "session-fixture", size, executor)
+			if err != nil {
+				t.Fatal(err)
+			}
+			wantID = "source-id"
+			for _, wantSamples := range []int{1, 0} {
+				samples = 0
+				retry, err := PreparePendingContainerResize(locator, "session-fixture", first.ContainerID(), size, executor)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if !slices.Equal(first.update.Args, retry.update.Args) {
+					t.Fatalf("changed update from %v to %v", first.update.Args, retry.update.Args)
+				}
+				if err := CheckContainerResizeMemory(retry, executor); err != nil || samples != wantSamples {
+					t.Fatalf("got %d samples, want %d, err %v", samples, wantSamples, err)
+				}
+				memory, swap = gib, tc.after
+			}
+		})
+	}
+}
+
+func TestPendingResizeRequiresOriginalContainer(t *testing.T) {
+	locator := &core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorLocalDocker, ContainerID: "container-name"}
+	size := core.SessionResourceAllocationContainer{Cpus: 2, MemoryBytes: 1 << 30}
+	for _, id := range []string{"", "replacement", "missing"} {
+		executor := &testExecutor{execute: func(cmd *core.CommandSpec) (core.CommandOutput, error) {
+			if id == "" || !slices.Equal(cmd.Args, []string{"container", "inspect", id}) {
+				t.Fatalf("unexpected command %v", cmd)
+			}
+			if id == "missing" {
+				return core.CommandOutput{Status: 1, Stderr: []byte("no such container")}, nil
+			}
+			return core.CommandOutput{Stdout: []byte(retainedInspection(nil))}, nil
+		}}
+		plan, err := PreparePendingContainerResize(locator, "session-fixture", id, size, executor)
+		if plan != nil || err == nil || errors.Is(err, ErrRetainedContainerMissing) != (id == "missing") {
+			t.Fatalf("id %q: plan %v, err %v", id, plan, err)
 		}
 	}
 }

@@ -637,6 +637,9 @@ func (c *Controller) editableContainer(sessionID string) (*core.ContainerSetting
 	if err != nil {
 		return nil, nil, err
 	}
+	if err := record.RequireNoPendingResize(); err != nil {
+		return nil, nil, err
+	}
 	switch record.State {
 	case core.SessionStateRunning, core.SessionStateDisconnected, core.SessionStateParked:
 	default:
@@ -718,7 +721,8 @@ func (c *Controller) PlanContainerSettingsReplacement(sessionID string, operatio
 	if err != nil || applied == nil {
 		return targets.RetainedContainer{}, false, err
 	}
-	if (applied.UnconfirmedResize == nil && reflect.DeepEqual(applied.ResourceAllocation, effectiveContainerSize(template, settings.ResourceAllocation)) &&
+	if ((applied.UnconfirmedResize == nil || applied.ResourceAllocation == *applied.UnconfirmedResize) &&
+		reflect.DeepEqual(applied.ResourceAllocation, effectiveContainerSize(template, settings.ResourceAllocation)) &&
 		slices.Equal(applied.AdditionalMounts, settings.Mounts)) ||
 		slices.ContainsFunc(settings.Mounts, func(mount core.AdditionalMount) bool { return mount.Access == core.MountAccessCow }) {
 		return targets.RetainedContainer{}, false, nil
@@ -799,6 +803,9 @@ func replaceableContainerTemplate(template core.TargetTemplate) (core.ContainerT
 func (c *Controller) planContainerReplacement(sessionID string, operationID string, settings *core.ContainerSettingsChange, executor core.CommandExecutor, accountHolds AccountHolds) (targets.RetainedContainer, error) {
 	session, err := c.containerSettingsSession(sessionID)
 	if err != nil {
+		return targets.RetainedContainer{}, err
+	}
+	if err := session.RequireNoPendingResize(); err != nil {
 		return targets.RetainedContainer{}, err
 	}
 	if session.Target == nil {

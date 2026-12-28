@@ -5,8 +5,10 @@ package daemon
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"reflect"
 	"slices"
+	"sync/atomic"
 
 	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/controller"
@@ -46,11 +48,7 @@ func containerUpgradePreviewsEqual(a, b *core.ContainerUpgradePreview) bool {
 	if a.Settings == nil {
 		return true
 	}
-	left, right := a.Settings, b.Settings
-	if !reflect.DeepEqual(left.ResourceAllocation, right.ResourceAllocation) || !slices.Equal(left.Mounts, right.Mounts) {
-		return false
-	}
-	return slices.Equal(left.ForgottenMountSources, right.ForgottenMountSources)
+	return a.Settings.Equal(*b.Settings)
 }
 
 // Apply a resize, save deferred settings or return a replacement preview.
@@ -86,7 +84,7 @@ func (r *RuntimeState) setContainerSettings(ctx context.Context, sessionID strin
 		if err != nil {
 			return nil, err
 		}
-		return nil, r.saveContainerSettings(ctx, sessionID, store.ValidatedContainerSettings{Baseline: baseline, Change: settings}, resize, executor)
+		return nil, r.saveContainerSettings(ctx, sessionID, store.ValidatedContainerSettings{Baseline: baseline, Change: settings}, resize)
 	})
 	if preview != nil {
 		return *preview, true, nil
@@ -94,7 +92,7 @@ func (r *RuntimeState) setContainerSettings(ctx context.Context, sessionID strin
 	return core.ContainerUpgradePreview{}, false, err
 }
 
-func (r *RuntimeState) saveContainerSettings(ctx context.Context, sessionID string, save store.ValidatedContainerSettings, resize *controller.ContainerResize, executor *core.CancellableProcessExecutor) error {
+func (r *RuntimeState) saveContainerSettings(ctx context.Context, sessionID string, save store.ValidatedContainerSettings, resize *controller.ContainerResize) error {
 	if resize != nil {
 		foreground, err := r.sessionGate().EnterForegroundWithProgress(ctx, sessionID, "Container settings", nil, r.sessionWait(sessionID))
 		if err != nil {
@@ -145,12 +143,25 @@ func (r *RuntimeState) saveContainerSettings(ctx context.Context, sessionID stri
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	// A missing container has nothing to resize. Its deferred save needs
-	// neither a capacity reservation nor an engine command.
+	if update == nil {
+		// There is no engine operation for a missing container or a deferred edit.
+		admission, err := core.UpgradeActivityUnlessDraining("save container settings")
+		if err != nil {
+			return err
+		}
+		defer admission.Release()
+		if err := loaded.SaveValidatedSessionContainerSettings(sessionID, save); err != nil {
+			return err
+		}
+		return r.ReloadController(context.Background())
+	}
+
+	// An existing RAM charge already covers a shrink or a CPU-only edit,
+	// even on a host that is over its hard limit.
+	record := loaded.State.Sessions.Index(sessionID)
+	old, known := core.AppliedContainerSettingsOf(record).ResourceAllocation.(core.SessionResourceAllocationContainer)
 	var capacity containerAdmission
-	label := "save container settings"
-	if update != nil {
-		label = "container resize"
+	if !known || resize.Size.MemoryBytes > old.MemoryBytes {
 		capacity, err = r.admitContainerLaunch(ctx, containerLaunch{
 			targetID: save.Baseline.TargetTemplateID, allocation: resize.Size,
 			sessionID: &sessionID, replaced: map[string]struct{}{sessionID: {}},
@@ -163,53 +174,154 @@ func (r *RuntimeState) saveContainerSettings(ctx context.Context, sessionID stri
 			return err
 		}
 	}
-	admission, err := core.UpgradeActivityUnlessDraining(label)
+	_, err = prepareWindowsBeforeAdmission(ctx, r.shutdown, nil, 0, false, func(_ context.Context, executor core.CancellableProcessExecutor) (struct{}, error) {
+		return struct{}{}, targets.CheckContainerResizeMemory(update, executor)
+	})
 	if err != nil {
 		return err
 	}
+	pending := core.PendingContainerResize{ContainerID: update.ContainerID(), Change: save.Change}
+	admission, err := core.UpgradeActivityUnlessDraining("record container resize")
+	if err != nil {
+		return err
+	}
+	err = store.BeginContainerResize(sessionID, save.Baseline, resize.Size, pending)
+	admission.Release()
+	if err != nil {
+		return err
+	}
+	capacity.Drop()
+	if err := r.ReloadController(context.Background()); err != nil {
+		// The edit is already durable. Settlement will refresh the cache again.
+		slog.Warn("could not refresh controller after recording container resize, continuing with saved edit", "session_id", sessionID, "error", err)
+	}
+	return r.reconcileContainerResize(&loaded, record, pending, resize.Size, update)
+}
+
+// On startup, recover the recorded edit, not the current target defaults.
+// A lapsed handoff also resumes here if the upgrading client went away.
+func (r *RuntimeState) resumeContainerResize(sessionID string) {
+	goLogged("recover container resize", func() {
+		ctx := r.shutdown
+		if ctx == nil {
+			ctx = context.Background()
+		}
+		if !core.UpgradeGate().WaitAfterDraining(ctx) {
+			return
+		}
+		if err := r.recoverContainerResize(ctx, sessionID); err != nil && !isUpgradeHandoffRefusal(err) {
+			slog.Error("could not recover container resize", "session_id", sessionID, "error", errorChainText(err))
+		}
+	})
+}
+
+func (r *RuntimeState) recoverContainerResize(ctx context.Context, sessionID string) error {
+	foreground, err := r.sessionGate().EnterForegroundWithProgress(ctx, sessionID, "Container settings", nil, r.sessionWait(sessionID))
+	if err != nil {
+		return err
+	}
+	defer foreground.Release()
+	loaded, err := controller.ControllerLoad()
+	if err != nil {
+		return err
+	}
+	record := loaded.State.Sessions.GetShared(sessionID)
+	pending := record.PendingContainerResize()
+	if pending == nil {
+		return nil
+	}
+	size := record.TargetRuntime.ContainerSettings.UnconfirmedResize
+	if size == nil {
+		return errors.New("pending container resize has no target size")
+	}
+	return r.reconcileContainerResize(&loaded, record, *pending, *size, nil)
+}
+
+func prepareResizeReplay(loaded *controller.Controller, record *core.SessionRecord, id string, size core.SessionResourceAllocationContainer, executor core.CommandExecutor) (*targets.ContainerResize, error) {
+	if !core.SessionOwnsContainer(record) || !core.ContainerSettingsUpgradeSupported(record) {
+		return nil, targets.ErrRetainedContainerMissing
+	}
+	backend, err := targets.BackendLocator(record.Target, record, &loaded.Config)
+	if err != nil {
+		return nil, err
+	}
+	update, err := targets.PreparePendingContainerResize(&backend, record.ID, id, size, executor)
+	if err != nil {
+		return nil, err
+	}
+	return update, targets.CheckContainerResizeMemory(update, executor)
+}
+
+// The foreground hold serializes this container. Only local transactions
+// hold upgrade admission. A closed gate leaves the edit to the next daemon.
+func (r *RuntimeState) reconcileContainerResize(loaded *controller.Controller, record *core.SessionRecord, pending core.PendingContainerResize, size core.SessionResourceAllocationContainer, update *targets.ContainerResize) error {
+	sessionID := record.ID
+	replay := update == nil
+	run, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	_, stop := cancelOnDrain(run, cancel)
+	defer stop()
+	engine := core.NewCancellableProcessExecutor(new(atomic.Bool)).WithCancellation(run).WithShutdownCancellation(r.shutdown)
+	var err error
+	if replay {
+		update, err = prepareResizeReplay(loaded, record, pending.ContainerID, size, engine)
+	}
+	if err == nil {
+		err = targets.ApplyContainerResize(update, engine)
+	}
+	if run.Err() != nil || core.UpgradeIsDraining() || engine.ShutdownInterrupted() {
+		// Already accepted. A daemon_handoff refusal would replay the HTTP request.
+		if !engine.ShutdownInterrupted() {
+			r.resumeContainerResize(sessionID)
+		}
+		return nil
+	}
+	admission, admitErr := core.UpgradeActivity("settle container resize")
+	if admitErr != nil {
+		return nil // The gate closed after dispatch.
+	}
 	defer admission.Release()
-	if update != nil {
-		if err := store.RecordContainerResize(sessionID, save.Baseline, &resize.Size); err != nil {
+	if errors.Is(err, targets.ErrRetainedContainerMissing) {
+		if err := store.EndContainerResize(sessionID, pending, nil); err != nil {
 			return err
 		}
-		// Drop observes the committed charge under the capacity owner's lock.
-		capacity.Drop()
-		if err := r.applyContainerResize(ctx, executor, update, sessionID, save.Baseline); err != nil {
-			return err
-		}
-		save.AppliedSize = resize.Size
+		return r.ReloadController(context.Background())
+	}
+	if err != nil {
+		return r.failContainerResize(record, pending, core.RefusalPreconditionf("The container size change could not be confirmed. Save the settings again."), err)
+	}
+	save := store.ValidatedContainerSettings{
+		Baseline: store.ContainerSettingsBaselineOf(record), Change: pending.Change,
+		CompletingContainerID: pending.ContainerID, AppliedSize: size,
+	}
+	if replay {
+		// An orphan can still set this same size. Keep later different
+		// sizes on the replacement path until this immutable ID retires.
+		save.UnconfirmedResize = &size
 	}
 	if err := loaded.SaveValidatedSessionContainerSettings(sessionID, save); err != nil {
-		if update != nil {
-			return core.RefusalPreconditionf("The container limits changed, but the new size could not be saved. Save the settings again.").Wrap(err)
-		}
-		return err
+		return r.failContainerResize(record, pending, core.RefusalPreconditionf("The container limits changed, but the new size could not be saved. Save the settings again."), err)
 	}
 	return r.ReloadController(context.Background())
 }
 
-func (r *RuntimeState) applyContainerResize(ctx context.Context, executor *core.CancellableProcessExecutor, update *targets.ContainerResize, sessionID string, baseline store.ContainerSettingsBaseline) error {
-	run, cancel := context.WithCancel(ctx)
-	defer cancel()
-	_, stop := cancelOnDrain(run, cancel)
-	defer stop()
-	engine := executor.WithCancellation(run).WithShutdownCancellation(r.shutdown)
-	err := targets.CheckContainerResizeMemory(update, engine)
-	if err == nil {
-		err = run.Err() // Some resizes need no sample.
+func (r *RuntimeState) failContainerResize(record *core.SessionRecord, pending core.PendingContainerResize, failure core.Refusal, cause error) error {
+	sessionID := record.ID
+	// Publish independently of the HTTP waiter, which can leave at any time.
+	if err := store.EndContainerResize(sessionID, pending, &failure); err != nil {
+		slog.Error("could not persist container resize failure", "session_id", sessionID, "error", err, "failure", errorChainText(cause))
+		cause = errors.Join(cause, err)
+	} else {
+		if err := r.ReloadController(context.Background()); err != nil {
+			slog.Error("could not refresh controller after container resize failure", "session_id", sessionID, "error", err)
+			cause = errors.Join(cause, err)
+		}
+		if record.State.HasRelayActor() {
+			// A parked worker gets its queued notice on resume.
+			spawnPendingNoticeDelivery(r, sessionID)
+		}
 	}
-	if err != nil {
-		// No update was dispatched, so even a cancelled sample can release the reservation.
-		return errors.Join(err, store.RecordContainerResize(sessionID, baseline, nil))
-	}
-	// Dispatch commits us to waiting for the engine reply under upgrade
-	// admission, even if the client disconnects or handoff starts.
-	if err := targets.ApplyContainerResize(update, core.NewShutdownOnly(engine)); err != nil {
-		// A nonzero exit can mean the client lost the engine's reply.
-		// Keep the reservation. A later inspection cannot prove completion.
-		return core.RefusalPreconditionf("The container size change could not be confirmed. Save the settings again.").Wrap(err)
-	}
-	return nil
+	return failure.Wrap(cause)
 }
 
 func (r *RuntimeState) PreviewContainerUpgrade(ctx context.Context, sessionID string) (core.ContainerUpgradePreview, error) {

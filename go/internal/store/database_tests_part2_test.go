@@ -74,46 +74,55 @@ func TestAppliedContainerSizePreservesPendingSettings(t *testing.T) {
 	}
 	// Reload between dispatch and settlement. Reserving a growth cannot
 	// publish the edit or erase the last confirmed limits.
-	reservation := ValidatedContainerSettings{
-		Baseline:          settings.Baseline,
-		UnconfirmedResize: &core.SessionResourceAllocationContainer{Cpus: 1, MemoryBytes: 12 << 30},
-	}
-	dtMust(updateSessionContainerSettingsTo(database, record.ID, &reservation, nil))
+	reservation := core.PendingContainerResize{ContainerID: "one", Change: settings.Change}
+	size := core.SessionResourceAllocationContainer{Cpus: 1, MemoryBytes: 12 << 30}
+	begin := func() error { return beginContainerResizeTo(database, record.ID, settings.Baseline, size, reservation) }
+	dtOK(t, begin())
 	pending := dtSessionOf(dtMust(LoadStateFrom(database)), record.ID)
 	dtEqual(t, pending.TargetRuntime.ContainerSettings.ResourceAllocation, runtime.ContainerSettings.ResourceAllocation)
 	dtEqual(t, core.CountedContainerAllocation(&pending), dtContainerAllocation(2, 12<<30))
 	dtEqual(t, ContainerSettingsBaselineOf(&pending), settings.Baseline)
 
-	if _, err := updateSessionContainerSettingsTo(database, record.ID, &reservation, nil); err == nil {
+	if err := begin(); err == nil {
 		t.Fatal("accepted a second resize while an earlier one was unconfirmed")
 	}
 	deferred := ValidatedContainerSettings{
 		Baseline: settings.Baseline,
 		Change:   core.ContainerSettingsChange{ResourceAllocation: record.ResourceAllocation, Mounts: record.AdditionalMounts},
 	}
-	dtMust(setSessionContainerSettingsTo(database, record.ID, &deferred, record.UpdatedAt))
-	saved := dtSessionOf(dtMust(LoadStateFrom(database)), record.ID)
-	dtEqual(t, saved.TargetRuntime.ContainerSettings, pending.TargetRuntime.ContainerSettings)
-
-	// A refused memory check releases even a first reservation, with
-	// neither an observed size nor an earlier reservation to restore.
-	rollback := ValidatedContainerSettings{Baseline: settings.Baseline}
-	dtMust(updateSessionContainerSettingsTo(database, record.ID, &rollback, nil))
+	if _, err := setSessionContainerSettingsTo(database, record.ID, &deferred, record.UpdatedAt); err == nil {
+		t.Fatal("accepted competing desired edit")
+	}
+	stale := reservation
+	stale.Change.ForgottenMountSources = nil
+	if err := endContainerResizeTo(database, record.ID, stale, nil); err == nil {
+		t.Fatal("released another edit")
+	}
+	dtOK(t, endContainerResizeTo(database, record.ID, reservation, nil))
 	released := dtSessionOf(dtMust(LoadStateFrom(database)), record.ID)
 	dtEqual(t, released.TargetRuntime.ContainerSettings.UnconfirmedResize, runtime.ContainerSettings.UnconfirmedResize)
 	dtEqual(t, core.CountedContainerAllocation(&released), runtime.ContainerSettings.ResourceAllocation)
 
-	dtMust(updateSessionContainerSettingsTo(database, record.ID, &settings, nil))
-	settings.Baseline.Mounts = nil
-	settings.AppliedSize = dtContainerAllocation(1, 2<<30)
-	if _, err := updateSessionContainerSettingsTo(database, record.ID, &settings, nil); err == nil {
-		t.Fatal("accepted stale baseline")
+	size = settings.AppliedSize.(core.SessionResourceAllocationContainer)
+	dtOK(t, begin())
+	settings.CompletingContainerID = reservation.ContainerID
+	wrong := settings
+	wrong.AppliedSize = dtContainerAllocation(1, 2<<30)
+	if _, err := setSessionContainerSettingsTo(database, record.ID, &wrong, record.UpdatedAt); err == nil {
+		t.Fatal("accepted a different applied size")
+	}
+	dtMust(setSessionContainerSettingsTo(database, record.ID, &settings, record.UpdatedAt))
+	if err := endContainerResizeTo(database, record.ID, reservation, nil); err == nil {
+		t.Fatal("released settled edit")
 	}
 	state := dtMust(LoadStateFrom(database))
 	loaded := dtSessionOf(state, record.ID)
-	dtEqual(t, ContainerSettingsBaselineOf(&loaded), ContainerSettingsBaselineOf(&record))
-	dtEqual(t, loaded.UpdatedAt, record.UpdatedAt)
-	dtEqual(t, *state.MountHistory.Index(host), []string{"/host/cache"})
+	if loaded.TargetRuntime.ContainerSettings.PendingResize != nil || len(loaded.AdditionalMounts) != 0 {
+		t.Fatal("resize did not commit desired settings")
+	}
+	if state.MountHistory.ContainsKey(host) {
+		t.Fatal("forgotten suggestion retained")
+	}
 	dtEqual(t, core.CountedContainerAllocation(&loaded), dtContainerAllocation(8, 16<<30))
 	if loaded.TargetRuntime.ContainerSettings.UnconfirmedResize != nil {
 		t.Fatal("confirmed resize retained its reservation")

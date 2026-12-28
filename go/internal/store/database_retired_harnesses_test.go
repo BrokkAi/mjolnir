@@ -136,10 +136,14 @@ func TestRetiredContainerKeepsPendingResizeUntilReclaimed(t *testing.T) {
 			runtime.ContainerSettings = &core.ContainerSettings{ResourceAllocation: tc.applied}
 			record.TargetRuntime = &runtime
 			dtOK(t, SaveSessionTo(path, &record))
-			dtMust(updateSessionContainerSettingsTo(path, record.ID, &ValidatedContainerSettings{
-				Baseline:          ContainerSettingsBaselineOf(&record),
-				UnconfirmedResize: &core.SessionResourceAllocationContainer{Cpus: 4, MemoryBytes: 12 << 30},
-			}, nil))
+			pending := core.PendingContainerResize{ContainerID: "one", Change: core.ContainerSettingsChange{ResourceAllocation: record.ResourceAllocation}}
+			dtOK(t, beginContainerResizeTo(path, record.ID, ContainerSettingsBaselineOf(&record), core.SessionResourceAllocationContainer{Cpus: 4, MemoryBytes: 12 << 30}, pending))
+			failure := core.RefusalPreconditionf("resize failed")
+			dtOK(t, endContainerResizeTo(path, record.ID, pending, &failure))
+			loaded := dtSessionOf(dtMust(LoadStateFrom(path)), record.ID)
+			if loaded.TargetRuntime.ContainerSettings.PendingResize != nil {
+				t.Fatal("ambiguous resize left retry enabled")
+			}
 
 			connection := dtMust(open(path))
 			defer connection.Close()

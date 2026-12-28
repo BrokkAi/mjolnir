@@ -884,6 +884,11 @@ func runDaemonRuntime(ctx context.Context, epilogue *epilogueClock, ownerPID *ui
 		if err := restorePendingSessionNotices(ctx, state); err != nil {
 			return startupOwnership{}, err
 		}
+		for session := range loaded.State.Sessions.Values() {
+			if session.PendingContainerResize() != nil {
+				state.resumeContainerResize(session.ID)
+			}
+		}
 		return startupOwnership{destroys: destroys, moveSessions: moveSessions, lifecycleOwned: lifecycleOwned, moveCloses: moveOwners.closes}, nil
 	}()
 	logStartupPhase("recover moves and startup deliveries", bootstrapping)

@@ -686,6 +686,13 @@ func (r *RuntimeState) admitLifecycleLocked(lifecycleOwner *runtimeStateOwner, s
 	if err := lifecycleOwner.ensureAvailable(); err != nil {
 		return startedLifecycle{}, err
 	}
+	// A durable resize may be waiting for the new daemon's first foreground
+	// slot. Do not let a fresh lifecycle change its placement in that gap.
+	if mode == admissionModeFreshRequest && (kind == lifecycleKindMove || kind == lifecycleKindSuspend || kind == lifecycleKindResume || kind == lifecycleKindRestart || kind == lifecycleKindUpgradeContainer) {
+		if err := lifecycleOwner.controller().State.Sessions.GetShared(sessionID).RequireNoPendingResize(); err != nil {
+			return startedLifecycle{}, err
+		}
+	}
 	if start.automaticQuotaRecovery && !lifecycleOwner.controller().Config.QuotaRecoveryEnabled() {
 		return startedLifecycle{}, errAutomaticQuotaRecoveryDisabled
 	}

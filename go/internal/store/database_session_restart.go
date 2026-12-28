@@ -276,6 +276,9 @@ func beginSessionRestartWith(sessionID, operationID string, cancelled *atomic.Bo
 		if record == nil {
 			return SessionRestartIntent{}, fmt.Errorf("unknown session %s", sessionID)
 		}
+		if err := record.RequireNoPendingResize(); err != nil {
+			return SessionRestartIntent{}, err
+		}
 		// A Restart never acquires replacement authority from an image or
 		// settings mismatch, including an acknowledgment sent by an old
 		// client.

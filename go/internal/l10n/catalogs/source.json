@@ -4520,6 +4520,11 @@
         "internal/tui/dialogs_render.go"
       ]
     },
+    "A container resize is in progress. Wait for it to finish before changing the container.": {
+      "in": [
+        "internal/core/state_target_runtime.go"
+      ]
+    },
     "A container upgrade needs your acknowledgment that state in the container's writable layer may be lost.": {
       "in": [
         "internal/daemon/daemon_container_upgrade.go"

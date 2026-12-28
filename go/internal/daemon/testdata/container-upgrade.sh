@@ -50,11 +50,11 @@ case "$MJ_TEST_MODE $*" in
         touch entered; hold unstall; exit ;;
     parked-resize-*" update --cpus 3 --memory 8589934592 source-container")
         case "$MJ_TEST_MODE" in
-            parked-resize-overlap|parked-resize-unsaved|parked-resize-drain|parked-resize-disconnect|parked-resize-shutdown|parked-resize-shrink|parked-resize-unknown)
+            parked-resize-overlap|parked-resize-unsaved|parked-resize-drain|parked-resize-disconnect*|parked-resize-shutdown|parked-resize-shrink|parked-resize-unknown)
                 touch entered; hold unstall ;;
         esac
         case "$MJ_TEST_MODE" in
-            parked-resize-error) echo "lost update reply" >&2; exit 125 ;;
+            parked-resize-error|parked-resize-disconnect-error|parked-resize-recover-error) echo "lost update reply" >&2; exit 125 ;;
             parked-resize-lost) echo "lost update reply" >&2; exit 1 ;;
         esac
         exit ;;
@@ -71,7 +71,8 @@ case "$MJ_TEST_MODE $*" in
                 cpu=4000000000 memory=4294967296
                 case "$MJ_TEST_MODE" in
                     parked-resize-grow) cpu=3000000000 memory=8589934592 ;;
-                    parked-resize-shrink|parked-resize-sample*) cpu=3000000000 memory=17179869184 ;;
+                    parked-resize-cpu|parked-resize-disconnect-error) memory=8589934592 ;;
+                    parked-resize-overcommitted|parked-resize-shrink|parked-resize-sample*) cpu=3000000000 memory=17179869184 ;;
                 esac
                 if [ -f entered ] || [ -f updated ]; then
                     touch readback

@@ -19,6 +19,9 @@ type ContainerResize struct {
 	memoryBytes       uint64
 }
 
+// ContainerID identifies the inspected container across retries.
+func (plan *ContainerResize) ContainerID() string { return plan.id }
+
 func (h inspectHost) containerSize() (core.SessionResourceAllocationContainer, bool) {
 	if h.Memory <= 0 || h.NanoCpus <= 0 || h.NanoCpus%1_000_000_000 != 0 {
 		return core.SessionResourceAllocationContainer{}, false
@@ -30,6 +33,19 @@ func (h inspectHost) containerSize() (core.SessionResourceAllocationContainer, b
 // when stopped. The caller resolves target defaults first: update treats
 // zero as unchanged, so it cannot remove an existing limit.
 func PrepareContainerResize(locator *core.TargetsTargetLocator, sessionID string, allocation core.SessionResourceAllocation, executor core.CommandExecutor) (*ContainerResize, error) {
+	return prepareContainerResize(locator, sessionID, "", allocation, executor)
+}
+
+// PreparePendingContainerResize retries only against the original container,
+// even when another container now holds the session name.
+func PreparePendingContainerResize(locator *core.TargetsTargetLocator, sessionID, containerID string, allocation core.SessionResourceAllocation, executor core.CommandExecutor) (*ContainerResize, error) {
+	if containerID == "" {
+		return nil, errors.New("pending resize requires a container ID")
+	}
+	return prepareContainerResize(locator, sessionID, containerID, allocation, executor)
+}
+
+func prepareContainerResize(locator *core.TargetsTargetLocator, sessionID, containerID string, allocation core.SessionResourceAllocation, executor core.CommandExecutor) (*ContainerResize, error) {
 	size, ok := allocation.(core.SessionResourceAllocationContainer)
 	if !ok || size.Validate() != nil {
 		return nil, errors.New("container update needs positive CPU and memory limits")
@@ -44,6 +60,9 @@ func PrepareContainerResize(locator *core.TargetsTargetLocator, sessionID string
 	if host.Kind == core.ImageHostSshNitro {
 		return nil, errors.New("Nitro sandboxes do not support container update")
 	}
+	if containerID != "" {
+		name = containerID
+	}
 	record, err := inspect(&host, name, executor)
 	if err != nil {
 		return nil, err
@@ -53,6 +72,9 @@ func PrepareContainerResize(locator *core.TargetsTargetLocator, sessionID string
 	}
 	if record.ID == "" {
 		return nil, errors.New("container inspection returned an empty ID")
+	}
+	if containerID != "" && record.ID != containerID {
+		return nil, fmt.Errorf("pending resize expected container %s, inspected %s", containerID, record.ID)
 	}
 	if err := owned(record, sessionID); err != nil {
 		return nil, err

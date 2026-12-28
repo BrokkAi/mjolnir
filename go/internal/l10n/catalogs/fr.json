@@ -1211,6 +1211,7 @@
     "A Jev API key must use printable ASCII without spaces.": "Une clé d'API Jev doit être en ASCII imprimable, sans espace.",
     "A Move did not deliver your queued prompts; they were returned to your draft.": "Un déplacement n'a pas remis vos prompts en file d'attente ; ils ont été remis dans votre brouillon.",
     "A checkpoint does not preserve the whole environment.": "Un point de contrôle ne conserve pas tout l'environnement.",
+    "A container resize is in progress. Wait for it to finish before changing the container.": "Le redimensionnement du conteneur est en cours. Attendez la fin de cette opération avant de modifier le conteneur.",
     "A container upgrade needs your acknowledgment that state in the container's writable layer may be lost.": "Une mise à niveau du conteneur exige que vous confirmiez que l'état de la couche inscriptible du conteneur peut être perdu.",
     "A directory project without a committed Git checkout cannot move to an isolated target.": "Un projet de répertoire sans copie de travail Git contenant au moins un commit ne peut pas être déplacé vers une cible isolée.",
     "A disk on %s has %s free, which is not enough for this write and the %s Mjolnir keeps free for running sessions. Free space there to continue.": "Un disque de %s a %s d'espace libre, ce qui ne suffit pas pour cette écriture et les %s que Mjolnir garde libres pour les sessions en cours. Libérez-y de l'espace pour continuer.",
