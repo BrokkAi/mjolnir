@@ -234,37 +234,105 @@ func (p *LaunchProject) storeProjects(tx *store.Transaction, launch *core.Projec
 	return nil
 }
 
-// admitLaunchProject is the commit point shared by directory launches and
-// standalone orchestrators. Git, provider selection and capacity probes run
+// ErrLaunchTargetChanged allows a named launch to restart preparation when
+// only its destination changed. The enclosing refusal is safe to surface.
+var ErrLaunchTargetChanged = errors.New("launch target changed")
+
+func admitLaunchProject(p *LaunchProject, session *core.SessionRecord, save func(store.RegisterProject) (bool, error)) (*l10n.Message, error) {
+	return launchAdmission{
+		prepared: &p.Config, options: &SessionLaunchOptions{LaunchProject: p},
+		profileID: session.LastProfile, targetID: session.TargetTemplateID, bundleID: session.BundleID,
+		withhold: session.NoGithubCredentials,
+	}.commit(session.ID, nil, save)
+}
+
+type launchAdmission struct {
+	prepared                      *core.Config
+	options                       *SessionLaunchOptions
+	profileID, targetID, bundleID string
+	bundle                        *core.ProjectBundle
+	withhold                      bool
+}
+
+// The destination may have changed to one that accepts the original request.
+// Check the same inputs before reporting the old destination's path error.
+func (a launchAdmission) pathFailure(cause error) (SessionRegistration, error) {
+	_, err := a.commit("", nil, func(store.RegisterProject) (bool, error) { return false, cause })
+	return SessionRegistration{}, err
+}
+
+// commit serializes top-level launches and standalone orchestrators.
+// Git, provider selection and capacity probes run
 // before taking the config lock. Recheck their inputs under it and keep it
 // through registration so a settings edit or project removal orders wholly
 // before or after the new session. The SQLite transaction owns both the
 // session and the catalog. Only its winner can add a project to TOML.
-func admitLaunchProject(p *LaunchProject, session *core.SessionRecord, save func(store.RegisterProject) (bool, error)) (*l10n.Message, error) {
+func (a launchAdmission) commit(sessionID string, register store.RegisterProject, save func(store.RegisterProject) (bool, error)) (*l10n.Message, error) {
+	prepared, options, bundle := a.prepared, a.options, a.bundle
 	fresh, guard, err := core.ConfigLoadLocked()
 	if err != nil {
 		return nil, err
 	}
 	defer guard.Close() //nolint:errcheck // Closing releases the file lock.
-	changed, err := p.Apply(&fresh)
+	p := options.LaunchProject
+	changed := false
+	id, targetID := a.bundleID, a.targetID
+	drift := core.RefusalPreconditionf("Launch settings changed while the session was starting. Start the session again.")
+	if p != nil {
+		changed, err = p.Apply(&fresh)
+		if err != nil {
+			return nil, err
+		}
+		register = p.register
+	} else if bundle != nil {
+		if err := checkSavedBundle(&fresh, id, *bundle); err != nil {
+			return nil, err
+		}
+		if !reflect.DeepEqual(fresh.BundleContainerSize(id), prepared.BundleContainerSize(id)) || !sameLaunchEntry(fresh.Images.Bundles, prepared.Images.Bundles, id) {
+			return nil, drift
+		}
+		register = registerSavedProject
+	}
+	sameProfile := func(id string) bool {
+		before, was := prepared.Profiles[id]
+		after, now := fresh.Profiles[id]
+		return was == now && before.Equal(after)
+	}
+	if profile, ok := fresh.Profiles[a.profileID]; ok && options.ExpectedHarness != nil && profile.Kind != *options.ExpectedHarness {
+		return nil, core.RefusalPreconditionf("The harness changed from %s to %s. Start the session again.", *options.ExpectedHarness, profile.Kind)
+	}
+	// A draw depends on the alternatives as well as its winner. Explicit
+	// launches can ignore edits to other profiles.
+	// A launch that already withheld credentials keeps that decision even
+	// if sharing was enabled during preparation.
+	if !sameProfile(a.profileID) ||
+		(options.SourceProfile != nil && !sameProfile(*options.SourceProfile)) ||
+		(options.DrawnProfile && !maps.EqualFunc(fresh.Profiles, prepared.Profiles, core.HarnessProfile.Equal)) ||
+		!reflect.DeepEqual(fresh.Subagents, prepared.Subagents) ||
+		!fresh.Guardian.Equal(prepared.Guardian) ||
+		!reflect.DeepEqual(fresh.Review, prepared.Review) ||
+		(!a.withhold && (!fresh.Github.SessionCredentials ||
+			!reflect.DeepEqual(fresh.Github.App, prepared.Github.App) ||
+			!reflect.DeepEqual(fresh.Github.SessionTokenPath, prepared.Github.SessionTokenPath))) {
+		return nil, drift
+	}
+	target, err := fresh.EnsureTargetEnabled(targetID)
+	if refusal, ok := core.RefusalOf(err); ok {
+		return nil, core.RefusalPreconditionMsg(refusal.Words())
+	}
 	if err != nil {
 		return nil, err
 	}
-	target, err := fresh.EnsureTargetEnabled(session.TargetTemplateID)
-	if err != nil {
-		return nil, err
+	if !reflect.DeepEqual(target, prepared.Targets[targetID]) {
+		return nil, core.RefusalPreconditionf("Target %s configuration changed during launch admission", targetID).Wrap(ErrLaunchTargetChanged)
 	}
-	if !reflect.DeepEqual(target, p.Config.Targets[session.TargetTemplateID]) ||
-		!reflect.DeepEqual(fresh.Profiles[session.LastProfile], p.Config.Profiles[session.LastProfile]) ||
-		!reflect.DeepEqual(fresh.Github, p.Config.Github) ||
-		!reflect.DeepEqual(fresh.Subagents, p.Config.Subagents) {
-		return nil, core.RefusalPreconditionf("Target %s configuration changed during launch admission", session.TargetTemplateID)
+	if p != nil {
+		if err := fresh.Validate(); err != nil {
+			return nil, err
+		}
 	}
-	if err := fresh.Validate(); err != nil {
-		return nil, err
-	}
-	created, err := save(p.register)
-	if err != nil || !created {
+	created, err := save(register)
+	if err != nil || !created || p == nil {
 		return nil, err
 	}
 	if changed {
@@ -275,8 +343,8 @@ func admitLaunchProject(p *LaunchProject, session *core.SessionRecord, save func
 		if err != nil {
 			// The session and its accepted snapshot are already durable. A
 			// refusal here would invite a retry and create a duplicate session.
-			slog.Error("could not save the registered session's project to configuration", "session_id", session.ID, "bundle_id", session.BundleID, "error", err)
-			notice := l10n.Msg("Session created. Mjolnir couldn't confirm that project %s was saved to settings. Check your saved projects before the next launch.", session.BundleID)
+			slog.Error("could not save the registered session's project to configuration", "session_id", sessionID, "bundle_id", a.bundleID, "error", err)
+			notice := l10n.Msg("Session created. Mjolnir couldn't confirm that project %s was saved to settings. Check your saved projects before the next launch.", a.bundleID)
 			return &notice, nil
 		}
 	}

@@ -336,3 +336,82 @@ func TestSavedBundleKeepsGithubCredentialsWithheldAfterCapacity(t *testing.T) {
 		t.Fatalf("expected multiple-installation refusal on next launch, got %v", err)
 	}
 }
+
+func TestFreshCreateProfileChangedDuringCapacity(t *testing.T) {
+	for _, kind := range []string{"saved", "directory", "provider", "disabled", "subagents", "unrelated"} {
+		t.Run(kind, func(t *testing.T) {
+			if !inIsolatedParkedTest(t) {
+				return
+			}
+			f := configuredCapacityCommitFixture(t, core.SessionStateStopped, func(config *core.Config, _ *core.SessionRecord) {
+				config.Targets["bare"] = core.TargetTemplateLocalBare{}
+				config.Bundles["app"] = core.ProjectBundle{PrimaryRepo: "app", Repositories: []core.ProjectRepository{{ID: "app", Github: ptrTo("acme/app"), Destination: "app"}}}
+			})
+			request := client.CreateSessionRequest{WorkspaceID: f.session.WorkspaceID, ProfileID: "codex", TargetTemplateID: "podman", Title: "app"}
+			// Exercise the request as handed to admission after a draw.
+			if kind == "provider" {
+				request.Provider = core.QuotaProviderOpenAI{}
+			}
+			if kind != "directory" {
+				request.BundleID = "app"
+			} else {
+				project := t.TempDir()
+				request.ProjectDirectory = &project
+				request.TargetTemplateID = "bare"
+			}
+			const hook = "fresh_create_after_capacity"
+			root := t.TempDir()
+			core.EnableTestHooks()
+			t.Setenv("MJ_CHAOS_ISOLATED", "1")
+			t.Setenv("MJ_TEST_HOOK", hook)
+			t.Setenv("MJ_TEST_HOOK_DIR", root)
+			var registered client.RegisteredSession
+			done := make(chan error, 1)
+			go func() {
+				var err error
+				registered, err = admitRestore(t, f.state, request)
+				done <- err
+			}()
+			pollDaemonTest(t, daemonTestWait, "capacity admission", func() bool {
+				select {
+				case err := <-done:
+					t.Fatalf("launch ended before capacity hook: %v", err)
+				default:
+				}
+				_, err := os.Stat(filepath.Join(root, hook+".reached"))
+				return err == nil
+			})
+
+			switch kind {
+			case "disabled":
+				f.config.DisabledTargets["podman"] = struct{}{}
+			case "subagents":
+				f.config.Subagents.MaxConcurrent++
+			case "provider", "unrelated":
+				f.config.Profiles["other"] = core.NewHarnessProfile(core.HarnessKindCodex, t.TempDir())
+			default:
+				profile := f.config.Profiles["codex"]
+				profile.Home = filepath.Join(t.TempDir(), "replacement")
+				f.config.Profiles["codex"] = profile
+			}
+			resumeMust(t, f.config.Save())
+			resumeMust(t, os.WriteFile(filepath.Join(root, hook+".continue"), nil, 0600))
+			err := <-done
+			if kind == "unrelated" {
+				resumeMust(t, err)
+				return
+			}
+			if refusal, ok := core.RefusalOf(err); !ok || refusal.Kind() != core.RefusalKindPrecondition {
+				t.Errorf("expected configuration change precondition, got %v (registered %q)", err, registered.Session.ID)
+			}
+			after, err := store.LoadState()
+			resumeMust(t, err)
+			if reservations := f.state.containerCapacityReservations(); len(reservations) != 0 {
+				t.Errorf("left reservations: %+v", reservations)
+			}
+			if after.Sessions.Len() != 1 || after.Sessions.GetShared(f.session.ID) == nil {
+				t.Errorf("expected only fixture session, got %d sessions", after.Sessions.Len())
+			}
+		})
+	}
+}

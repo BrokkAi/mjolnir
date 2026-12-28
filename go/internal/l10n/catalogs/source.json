@@ -11689,6 +11689,11 @@
         "internal/tui/priority.go"
       ]
     },
+    "Launch settings changed while the session was starting. Start the session again.": {
+      "in": [
+        "internal/controller/project_launch.go"
+      ]
+    },
     "Launched %s; waiting for EC2 running state and cloud-init.": {
       "in": [
         "internal/controller/ec2_create.go"
@@ -20475,6 +20480,11 @@
     "The harness accepted the %s change but no longer offers this setting": {
       "in": [
         "internal/worker/relay_commands.go"
+      ]
+    },
+    "The harness changed from %s to %s. Start the session again.": {
+      "in": [
+        "internal/controller/project_launch.go"
       ]
     },
     "The harness refused %s.": {
