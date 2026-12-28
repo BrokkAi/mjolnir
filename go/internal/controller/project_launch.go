@@ -234,10 +234,6 @@ func (p *LaunchProject) storeProjects(tx *store.Transaction, launch *core.Projec
 	return nil
 }
 
-// ErrLaunchTargetChanged allows a named launch to restart preparation when
-// only its destination changed. The enclosing refusal is safe to surface.
-var ErrLaunchTargetChanged = errors.New("launch target changed")
-
 func admitLaunchProject(p *LaunchProject, session *core.SessionRecord, save func(store.RegisterProject) (bool, error)) (*l10n.Message, error) {
 	return launchAdmission{
 		prepared: &p.Config, options: &SessionLaunchOptions{LaunchProject: p},
@@ -252,13 +248,6 @@ type launchAdmission struct {
 	profileID, targetID, bundleID string
 	bundle                        *core.ProjectBundle
 	withhold                      bool
-}
-
-// The destination may have changed to one that accepts the original request.
-// Check the same inputs before reporting the old destination's path error.
-func (a launchAdmission) pathFailure(cause error) (SessionRegistration, error) {
-	_, err := a.commit("", nil, func(store.RegisterProject) (bool, error) { return false, cause })
-	return SessionRegistration{}, err
 }
 
 // commit serializes top-level launches and standalone orchestrators.
@@ -324,7 +313,7 @@ func (a launchAdmission) commit(sessionID string, register store.RegisterProject
 		return nil, err
 	}
 	if !reflect.DeepEqual(target, prepared.Targets[targetID]) {
-		return nil, core.RefusalPreconditionf("Target %s configuration changed during launch admission", targetID).Wrap(ErrLaunchTargetChanged)
+		return nil, core.RefusalPreconditionf("Target %s configuration changed during launch admission", targetID)
 	}
 	if p != nil {
 		if err := fresh.Validate(); err != nil {

@@ -1302,7 +1302,7 @@ func (c *Controller) registerSessionWithExecutor(profileID string, bundleID stri
 		withhold: c.Config.Github.WithholdsCredentials(options.NoGithubCredentials),
 	}
 	if (options.ProjectDirectory != nil) != core.IsBareProjectTarget(template) {
-		return admission.pathFailure(core.RefusalUnusablef("`project_directory` is required exactly for bare targets"))
+		return SessionRegistration{}, core.RefusalUnusablef("`project_directory` is required exactly for bare targets")
 	}
 	mountHost, hasMountHost := core.MountHistoryHost(template)
 	if len(options.AdditionalMounts) != 0 && !hasMountHost {
@@ -1312,7 +1312,7 @@ func (c *Controller) registerSessionWithExecutor(profileID string, bundleID stri
 		if options.ProjectDirectoryExecutor != nil {
 			resolved, err := c.ResolveProjectDirectory(targetID, *options.ProjectDirectory, options.ProjectDirectoryExecutor)
 			if err != nil {
-				return admission.pathFailure(err)
+				return SessionRegistration{}, err
 			}
 			options.ProjectDirectory = &resolved
 		}
@@ -1321,7 +1321,7 @@ func (c *Controller) registerSessionWithExecutor(profileID string, bundleID stri
 			validate = core.ValidateLocalBareProjectPath
 		}
 		if err := validate(*options.ProjectDirectory); err != nil {
-			return admission.pathFailure(err)
+			return SessionRegistration{}, err
 		}
 	}
 	if options.ProjectDirectory == nil && bundle == nil {
@@ -1394,7 +1394,7 @@ func (c *Controller) registerSessionWithExecutor(profileID string, bundleID stri
 		directory := *options.ProjectDirectory
 		host, resolved, err := mjimport.ResolveDirectory(template, directory, executor)
 		if err != nil {
-			return admission.pathFailure(err)
+			return SessionRegistration{}, err
 		}
 		plainDirectory = resolved.Plain
 		if options.ManagedWorktreeWhenAvailable {

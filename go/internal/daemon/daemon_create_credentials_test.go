@@ -290,6 +290,14 @@ func TestOrchestratorReplayCannotFailConcurrentWinner(t *testing.T) {
 }
 
 func TestSavedBundleKeepsGithubCredentialsWithheldAfterCapacity(t *testing.T) {
+	savedBundleWithheld(t, false)
+}
+
+func TestFreshCreateKeepsGithubCredentialsWithheldAcrossTargetRestart(t *testing.T) {
+	savedBundleWithheld(t, true)
+}
+
+func savedBundleWithheld(t *testing.T, repoint bool) {
 	if !inIsolatedParkedTest(t) {
 		return
 	}
@@ -326,6 +334,11 @@ func TestSavedBundleKeepsGithubCredentialsWithheldAfterCapacity(t *testing.T) {
 		return err == nil
 	})
 	f.config.Github.SessionCredentials = true
+	if repoint {
+		target := f.config.Targets["podman"].(core.TargetTemplateLocalPodman)
+		target.ContainerTemplate.Image = "replacement"
+		f.config.Targets["podman"] = target
+	}
 	resumeMust(t, f.config.Save())
 	resumeMust(t, os.WriteFile(filepath.Join(root, hook+".continue"), nil, 0600))
 	resumeMust(t, <-done)

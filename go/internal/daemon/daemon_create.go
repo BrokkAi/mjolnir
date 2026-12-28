@@ -938,6 +938,20 @@ func (r *RuntimeState) reloadAfterStaleConfiguration(ctx context.Context, err er
 	}
 }
 
+// A failed attempt can describe a destination that Settings has since replaced.
+// Only a named launch without a prepared project can follow that edit.
+func launchTargetRepointed(ctx context.Context, config *core.Config, targetID string, drawn bool, project *controller.LaunchProject) bool {
+	if ctx.Err() != nil || drawn || project != nil {
+		return false
+	}
+	fresh, err := blocking(ctx, core.ConfigLoad)
+	if err != nil {
+		return false
+	}
+	target, err := fresh.EnsureTargetEnabled(targetID)
+	return err == nil && !reflect.DeepEqual(target, config.Targets[targetID])
+}
+
 func (r *RuntimeState) startCreateSessionInner(ctx context.Context, request client.CreateSessionRequest, control LifecycleControl, publication *async.OneshotReceiver[async.Result[struct{}]], defaults createDefaults, downgradeDelegation bool, placement *createPlacement, sizeOverride core.ContainerSizeOverride, discoveryRemovedCredentials bool, initial ...store.StartupStepEntry) (client.RegisteredSession, *l10n.Message, []l10n.Message, error) {
 	// The registration step is the one the publication's owner waits on: an
 	// admission refused before a create owns the receiver drops it here, as
@@ -994,16 +1008,26 @@ restart:
 		return client.RegisteredSession{}, nil, nil, err
 	}
 	config, kind, providerKey, remembered := inputs.config, inputs.kind, inputs.providerKey, inputs.remembered
-	if err := checkEc2Launch(ctx, config.Ec2TargetOperation(request.TargetTemplateID), request.TargetTemplateID); err != nil {
-		return client.RegisteredSession{}, nil, nil, err
+	var launchProject *controller.LaunchProject
+	var policy core.SubagentPolicy
+	var delegationNotice *l10n.Message
+	var subagentPreference store.SubagentPreferenceWrite
+	var validationRelease func()
+	var preparedTarget *preparedCreateTarget
+	var capacity containerAdmission
+	var upgradeWork *core.UpgradeWork
+	var registration createRegistration
+	explicitPolicy := request.Subagents != nil
+	downgraded := false
+	if err = checkEc2Launch(ctx, config.Ec2TargetOperation(request.TargetTemplateID), request.TargetTemplateID); err != nil {
+		goto failed
 	}
-	validationRelease, err := r.acquireEc2AdmissionGuard(&config, request.TargetTemplateID)
+	validationRelease, err = r.acquireEc2AdmissionGuard(&config, request.TargetTemplateID)
 	if err != nil {
-		return client.RegisteredSession{}, nil, nil, err
+		goto failed
 	}
 	validationRelease()
-	explicitPolicy := request.Subagents != nil
-	var policy core.SubagentPolicy
+
 	switch {
 	case request.Subagents != nil:
 		policy = *request.Subagents
@@ -1014,62 +1038,65 @@ restart:
 	default:
 		policy = core.SubagentPolicy{Mode: core.SubagentPolicyMjolnir}
 	}
-	validationTiming := workerlaunch.NewLaunchPhaseTimer("", "validate subagent choices")
-	catalog, installed := r.profileCatalog.Get()
-	if !installed {
-		panic("catalog installed before serving")
-	}
-	validation := profilecatalog.ValidateSessionSubagentPolicy(ctx, catalog, &config, request.ProfileID, &policy, request.OracleChoice)
-	validationTiming.End()
-	downgraded := false
-	var delegationNotice *l10n.Message
-	if validation != nil {
-		r.reloadAfterStaleConfiguration(ctx, validation)
-		refusal, refused := core.RefusalOf(validation)
-		code, coded := refusal.Code()
-		if (explicitPolicy && !downgradeDelegation) || !policy.UsesMjolnir() || !refused || !coded || code != core.ChoiceUnavailableCode {
-			return client.RegisteredSession{}, nil, nil, validation
+	{
+		validationTiming := workerlaunch.NewLaunchPhaseTimer("", "validate subagent choices")
+		catalog, installed := r.profileCatalog.Get()
+		if !installed {
+			panic("catalog installed before serving")
 		}
-		downgraded = true
-		policy = core.SubagentPolicyDefaultFor(kind)
-		mode := "none"
-		if policy.IsNative() {
-			mode = "native"
-		}
-		notice := l10n.Msg("Mjolnir delegation is unavailable. Using sub-agent mode %s for this session. %s", mode, refusal)
-		if !kind.SupportsDelegationTools() {
-			notice = l10n.Msg("Profile %s (%s) does not support Mjolnir delegation. Using sub-agent mode %s for this session.", request.ProfileID, kind.DisplayName(), mode)
-		}
-		// Where nobody set up Mjolnir delegation or asked for it, the
-		// harness's own mode is the ordinary default, and a notice would
-		// read as a failure.
-		if explicitPolicy || remembered != nil || request.OracleChoice != nil || config.Subagents.AnyRoleConfigured() {
-			delegationNotice = &notice
+		validation := profilecatalog.ValidateSessionSubagentPolicy(ctx, catalog, &config, request.ProfileID, &policy, request.OracleChoice)
+		validationTiming.End()
+
+		if validation != nil {
+			r.reloadAfterStaleConfiguration(ctx, validation)
+			refusal, refused := core.RefusalOf(validation)
+			code, coded := refusal.Code()
+			if (explicitPolicy && !downgradeDelegation) || !policy.UsesMjolnir() || !refused || !coded || code != core.ChoiceUnavailableCode {
+				err = validation
+				goto failed
+			}
+			downgraded = true
+			policy = core.SubagentPolicyDefaultFor(kind)
+			mode := "none"
+			if policy.IsNative() {
+				mode = "native"
+			}
+			notice := l10n.Msg("Mjolnir delegation is unavailable. Using sub-agent mode %s for this session. %s", mode, refusal)
+			if !kind.SupportsDelegationTools() {
+				notice = l10n.Msg("Profile %s (%s) does not support Mjolnir delegation. Using sub-agent mode %s for this session.", request.ProfileID, kind.DisplayName(), mode)
+			}
+			// Where nobody set up Mjolnir delegation or asked for it, the
+			// harness's own mode is the ordinary default, and a notice would
+			// read as a failure.
+			if explicitPolicy || remembered != nil || request.OracleChoice != nil || config.Subagents.AnyRoleConfigured() {
+				delegationNotice = &notice
+			}
 		}
 	}
 	if request.ResourceAllocation != nil {
-		if err := request.ResourceAllocation.ValidateMinimumUsefulContainer(); err != nil {
-			return client.RegisteredSession{}, nil, nil, err
+		if err = request.ResourceAllocation.ValidateMinimumUsefulContainer(); err != nil {
+			goto failed
 		}
 	}
 	// Reject invalid input before destination preparation contacts the host.
 	if request.ProjectDirectory != nil {
-		if err := core.ValidateAbsoluteInput(*request.ProjectDirectory); err != nil {
-			return client.RegisteredSession{}, nil, nil, err
+		if err = core.ValidateAbsoluteInput(*request.ProjectDirectory); err != nil {
+			goto failed
 		}
 	}
 	// Empty bundle plus a directory is an unbound launch. Prepare a
 	// candidate without saving it. Registration checks this configuration
 	// under the config lock after the slow Git and provider work.
-	var launchProject *controller.LaunchProject
 	if request.BundleID == "" && request.ProjectDirectory != nil {
-		target, err := config.EnsureTargetEnabled(request.TargetTemplateID)
+		var target core.TargetTemplate
+		target, err = config.EnsureTargetEnabled(request.TargetTemplateID)
 		if err != nil {
-			return client.RegisteredSession{}, nil, nil, err
+			goto failed
 		}
 		if core.IsBareProjectTarget(target) {
 			if request.DirectoryLaunch || request.DiscoveredSource != "" {
-				return client.RegisteredSession{}, nil, nil, core.RefusalPreconditionf("Target %s configuration changed during launch admission", request.TargetTemplateID)
+				err = core.RefusalPreconditionf("Target %s configuration changed during launch admission", request.TargetTemplateID)
+				goto failed
 			}
 		} else {
 			source := request.DiscoveredSource
@@ -1081,7 +1108,7 @@ restart:
 				return prepareLaunchProject(config, request.TargetTemplateID, []string{source}, discovered, executor)
 			})
 			if err != nil {
-				return client.RegisteredSession{}, nil, nil, err
+				goto failed
 			}
 			config = launchProject.Config
 			request.BundleID = launchProject.BundleID
@@ -1094,28 +1121,28 @@ restart:
 	if request.ProjectDirectory == nil && request.BundleID != "" {
 		// Withholding credentials is sticky once we skip installation validation.
 		request.NoGithubCredentials = config.Github.WithholdsCredentials(request.NoGithubCredentials)
-		if err := validateLaunchGithub(ctx, &config, request.BundleID, request.NoGithubCredentials); err != nil {
-			return client.RegisteredSession{}, nil, nil, err
+		if err = validateLaunchGithub(ctx, &config, request.BundleID, request.NoGithubCredentials); err != nil {
+			goto failed
 		}
 	}
 	// A Windows destination is published before admission and its checked
 	// configuration is carried through registration and provisioning.
 prepareDestination:
-	var preparedTarget *preparedCreateTarget
+	preparedTarget = nil
 	if template, windows := config.Targets[request.TargetTemplateID].(core.TargetTemplateSshBare); windows && template.SSH.Os.IsWindows() {
 		ssh := core.SshTargetFromSshConnection(&template.SSH)
 		locator := core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorSshBare, SSH: &ssh}
-		if err := prepareWindowsCreateHosts(ctx, windowsCreateHostInventory{prospective: &locator}, &control); err != nil {
-			return client.RegisteredSession{}, nil, nil, err
+		if err = prepareWindowsCreateHosts(ctx, windowsCreateHostInventory{prospective: &locator}, &control); err != nil {
+			goto failed
 		}
 		preparedTarget = &preparedCreateTarget{id: request.TargetTemplateID, template: template}
 	}
 	if core.TestHooksEnabled() {
-		if err := core.ReachTestHook("fresh_create_before_capacity"); err != nil {
-			return client.RegisteredSession{}, nil, nil, err
+		if err = core.ReachTestHook("fresh_create_before_capacity"); err != nil {
+			goto failed
 		}
 	}
-	containerAdmission, err := r.admitContainerLaunch(ctx, containerLaunch{
+	capacity, err = r.admitContainerLaunch(ctx, containerLaunch{
 		targetID:         request.TargetTemplateID,
 		allocation:       request.ResourceAllocation,
 		defaultForBundle: &request.BundleID,
@@ -1123,21 +1150,21 @@ prepareDestination:
 		override:         sizeOverride,
 	})
 	if err != nil {
-		return client.RegisteredSession{}, nil, nil, err
+		goto failed
 	}
 	if core.TestHooksEnabled() {
-		if err := core.ReachTestHook("fresh_create_after_capacity"); err != nil {
-			containerAdmission.Drop()
-			return client.RegisteredSession{}, nil, nil, err
+		if err = core.ReachTestHook("fresh_create_after_capacity"); err != nil {
+			capacity.Drop()
+			goto failed
 		}
 	}
 	// Discovery is restartable preparation, not admitted lifecycle work.
-	upgradeWork, err := core.UpgradeActivityUnlessDraining("session admission")
+	upgradeWork, err = core.UpgradeActivityUnlessDraining("session admission")
 	if err != nil {
-		containerAdmission.Drop()
-		return client.RegisteredSession{}, nil, nil, err
+		capacity.Drop()
+		goto failed
 	}
-	var subagentPreference store.SubagentPreferenceWrite
+
 	switch {
 	// A copied launch carries its source's policy (possibly downgraded for
 	// the drawn profile), which is nobody's choice for this provider.
@@ -1151,7 +1178,7 @@ prepareDestination:
 
 	// Once admission starts, hold capacity until the writer answers even
 	// if the caller disconnects.
-	registration, err := blocking(context.WithoutCancel(ctx), func() (createRegistration, error) {
+	registration, err = blocking(context.WithoutCancel(ctx), func() (createRegistration, error) {
 		loaded, err := loadLaunchController(&config)
 		if err != nil {
 			return createRegistration{}, err
@@ -1191,8 +1218,8 @@ prepareDestination:
 			InitialPrompt:            request.InitialPrompt,
 			WorkspaceID:              request.WorkspaceID,
 			AdditionalMounts:         request.AdditionalMounts,
-			ResourceAllocation:       containerAdmission.allocation,
-			MachineFingerprint:       containerAdmission.machineFingerprint,
+			ResourceAllocation:       capacity.allocation,
+			MachineFingerprint:       capacity.machineFingerprint,
 			ProjectDirectory:         request.ProjectDirectory,
 			ProjectDirectoryExecutor: &pathExecutor,
 			SessionTitleOverride:     request.SessionTitleOverride,
@@ -1247,53 +1274,57 @@ prepareDestination:
 	})
 	if err != nil {
 		upgradeWork.Release()
-		containerAdmission.Drop()
-		if errors.Is(err, controller.ErrLaunchTargetChanged) && !drawn && launchProject == nil {
-			// Restart from a fresh disk read, never the changed snapshot.
-			snapshot = nil
-			goto restart
+		capacity.Drop()
+		goto failed
+	}
+	{
+		defer capacity.Drop()
+		defer upgradeWork.Release()
+		registered := registration.registered
+		admissionTiming.SetSessionID(registered.Session.ID)
+		endAdmissionTiming()
+		notices := registration.notices(launchProject, discoveryRemovedCredentials, delegationNotice, capacity.warning)
+		if !policy.UsesMjolnir() && (request.OracleChoice != nil || delegationNotice != nil) {
+			notices = append(notices, l10n.Msg("The oracle (ask_oracle) requires Mjolnir delegation and is inactive for this session."))
 		}
-		if errors.Is(err, workerstaging.ErrWindowsProjectHelperNotPublished) && missingProjectHelperRetries == 0 {
-			missingProjectHelperRetries++
-			goto prepareDestination
+		capacity.Drop()
+		sessionID := registered.Session.ID
+		// From here the create owns the publication, whether or not admission
+		// accepts it.
+		owned = true
+		if err := r.startCreateLifecycle(ctx, sessionID, control, createInputs{
+			preparedTarget:        preparedTarget,
+			child:                 nil,
+			publication:           publication,
+			rememberLaunchChoices: request.RememberLaunchChoices,
+		}, nil); err != nil {
+			return client.RegisteredSession{}, nil, nil, err
 		}
+		publishing := workerlaunch.NewLaunchPhaseTimer(sessionID, "publish registered session view")
+		// Registration and lifecycle admission succeeded. The lifecycle
+		// reports any provisioning failure on the session.
+		if err := r.ReloadController(ctx); err != nil {
+			slog.Warn("could not reload the controller after registering a session",
+				"session_id", sessionID, "error", errorChainText(err))
+		}
+		publishing.End()
+		if len(initial) != 0 {
+			r.startPersistedStartupDelivery(sessionID)
+		}
+		return registered, registration.reviewNotice, notices, nil
+	}
+failed:
+	if launchTargetRepointed(ctx, &config, request.TargetTemplateID, drawn, launchProject) {
+		snapshot = nil
+		original.NoGithubCredentials = request.NoGithubCredentials
+		goto restart
+	}
+	if errors.Is(err, workerstaging.ErrWindowsProjectHelperNotPublished) && missingProjectHelperRetries == 0 {
+		missingProjectHelperRetries++
+		goto prepareDestination
+	}
 
-		return client.RegisteredSession{}, nil, nil, err
-	}
-	defer containerAdmission.Drop()
-	defer upgradeWork.Release()
-	registered := registration.registered
-	admissionTiming.SetSessionID(registered.Session.ID)
-	endAdmissionTiming()
-	notices := registration.notices(launchProject, discoveryRemovedCredentials, delegationNotice, containerAdmission.warning)
-	if !policy.UsesMjolnir() && (request.OracleChoice != nil || delegationNotice != nil) {
-		notices = append(notices, l10n.Msg("The oracle (ask_oracle) requires Mjolnir delegation and is inactive for this session."))
-	}
-	containerAdmission.Drop()
-	sessionID := registered.Session.ID
-	// From here the create owns the publication, whether or not admission
-	// accepts it.
-	owned = true
-	if err := r.startCreateLifecycle(ctx, sessionID, control, createInputs{
-		preparedTarget:        preparedTarget,
-		child:                 nil,
-		publication:           publication,
-		rememberLaunchChoices: request.RememberLaunchChoices,
-	}, nil); err != nil {
-		return client.RegisteredSession{}, nil, nil, err
-	}
-	publishing := workerlaunch.NewLaunchPhaseTimer(sessionID, "publish registered session view")
-	// Registration and lifecycle admission succeeded. The lifecycle
-	// reports any provisioning failure on the session.
-	if err := r.ReloadController(ctx); err != nil {
-		slog.Warn("could not reload the controller after registering a session",
-			"session_id", sessionID, "error", errorChainText(err))
-	}
-	publishing.End()
-	if len(initial) != 0 {
-		r.startPersistedStartupDelivery(sessionID)
-	}
-	return registered, registration.reviewNotice, notices, nil
+	return client.RegisteredSession{}, nil, nil, err
 }
 
 func recordedCreateIdentity(record *core.SessionRecord) (string, string) {
