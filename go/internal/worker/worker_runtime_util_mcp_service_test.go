@@ -434,8 +434,8 @@ func TestUtilMcpScheduledWakeRetries(t *testing.T) {
 		t.Fatal("wake still refused after mailbox drained")
 	}
 	got, _ := log.current()
-	if utilityWakeLevels(got) != "WARN DEBUG DEBUG INFO WARN DEBUG INFO" || !strings.Contains(got, "mailbox is full") {
-		t.Fatalf("expected retries and recovery for checkpoint and full mailbox, got %s", got)
+	if utilityWakeLevels(got) != "DEBUG DEBUG DEBUG WARN DEBUG INFO" || !strings.Contains(got, "mailbox is full") {
+		t.Fatalf("expected quiet Move and checkpoint waits, then full mailbox retries and recovery, got %s", got)
 	}
 }
 

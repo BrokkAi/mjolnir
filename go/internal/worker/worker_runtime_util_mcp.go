@@ -196,9 +196,10 @@ func (r *scheduledWakeRetry) deliver(s *utilMCPService, key, text string) bool {
 	})
 	if err != nil {
 		var refused *mailboxEventRefusal
-		// The relay marks an admitted checkpoint as a retryable state refusal.
-		if errors.As(err, &refused) && refused.refusal.Code == core.RelayErrorCodeInvalidState && refused.refusal.Retryable {
-			slog.Debug("utility wake waiting for checkpoint", "key", key, "error", err)
+		// Local wakes wait through lifecycle changes even when the relay
+		// does not mark the refusal retryable, as during Move.
+		if errors.As(err, &refused) && refused.refusal.Code == core.RelayErrorCodeInvalidState {
+			slog.Debug("utility wake waiting for relay", "key", key, "error", err)
 		} else if reason := wakeFailureReason(err); reason == r.reason {
 			slog.Debug("utility wake still not accepted", "key", key, "error", err)
 		} else {
