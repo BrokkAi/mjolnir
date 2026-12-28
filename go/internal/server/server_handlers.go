@@ -1034,10 +1034,8 @@ func action(ctx context.Context, state *serverState, r *http.Request) (*Response
 				autoPrimarySelection.ProfileID, model, err.Error()))
 		}
 	}
-	if _, created := decoded.(ControllerActionNew); created {
-		if notice := accepted.NoticeIn(requestLocalizer(ctx)); notice != nil {
-			return JSONResponse(http.StatusAccepted, map[string]string{"notice": *notice}), nil
-		}
+	if notice := accepted.NoticeIn(requestLocalizer(ctx)); notice != nil {
+		return JSONResponse(http.StatusAccepted, map[string]string{"notice": *notice}), nil
 	}
 	return StatusResponse(http.StatusAccepted), nil
 }

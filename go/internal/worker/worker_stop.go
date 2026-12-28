@@ -24,10 +24,16 @@
 // (`targets::worker_daemon`). That detection is the only version logic.
 //
 //   - The names, arguments, stdout tokens and exit-status meanings of
-//     `worker liveness`, `worker holder` and `worker stop [--kill]` (all with
+//     `worker liveness`, `worker holder`, `worker stop [--kill]` and
+//     `worker probe --startup-name <file> --exit-name <file>` (all with
 //     `--root <dir>`) are frozen. `liveness` prints `dead`, `starting` or
 //     `alive`; `holder` prints the holder's pid, or nothing when no worker
-//     holds the lock; `stop` prints nothing; status 0 is success and any
+//     holds the lock; `stop` prints nothing; `probe` prints one JSON line,
+//     `{"startup":<record>,"exit":<record>,"pids":[<holder pid>]}`, each
+//     record as the worker wrote it or null: read under the lock's shared
+//     side when no worker holds it, with `pids` empty; read while the same
+//     holder kept the lock and its startup record when one does; and with
+//     `pids` empty when there is no lock file; status 0 is success and any
 //     other status is a failure.
 //   - Never change an existing control subcommand's arguments. New behavior
 //     is a new subcommand, which the same `--help` probe detects.
@@ -35,8 +41,9 @@
 //     proves it has them, and a build that predates them exits 2.
 //   - What the commands read in the root is frozen and may change only by
 //     addition: the exclusive flock on `worker.lock`, held for the worker's
-//     life, and the startup-record fields stop uses (`pid` and
-//     `process_birth` in the startup record). This replaces any rule that an
+//     life and for every write of its startup and exit records, and the
+//     startup-record fields stop uses (`pid` and `process_birth` in the
+//     startup record). This replaces any rule that an
 //     older build must not judge a newer worker: every build that has the
 //     commands reads the same things the same way, so any of them may stop
 //     any worker.
@@ -147,32 +154,31 @@ func workerControlSocketExists(root string) bool {
 // birth is not an identity, so the wait goes on until the holder writes its
 // own or releases the lock.
 func Holder(root string) (uint32, bool, error) {
+	pid, _, held, err := HolderIdentity(root)
+	return pid, held, err
+}
+
+// HolderIdentity is Holder with the holder's process birth, which tells it
+// apart from a later process with the same pid.
+func HolderIdentity(root string) (uint32, string, bool, error) {
 	return holderWithin(root, workerStopRecordWait)
 }
 
-func holderWithin(root string, wait time.Duration) (uint32, bool, error) {
+func holderWithin(root string, wait time.Duration) (uint32, string, bool, error) {
 	deadline := time.Now().Add(wait)
 	for {
 		held, err := WorkerRootOwnerIsHeld(root)
 		if err != nil || !held {
-			return 0, false, err
+			return 0, "", false, err
 		}
-		if pid, ok := recordedWorker(root); ok {
-			return pid, true, nil
+		if pid, birth, ok := recordedWorkerWithBirth(root); ok {
+			return pid, birth, true, nil
 		}
 		if !time.Now().Before(deadline) {
-			return 0, false, fmt.Errorf("a process holds the worker lock in %s but no startup record identifies it", root)
+			return 0, "", false, fmt.Errorf("a process holds the worker lock in %s but no startup record identifies it", root)
 		}
 		time.Sleep(workerStopPollInterval)
 	}
-}
-
-// recordedWorker is the pid in the worker's own startup record, when the
-// process with that pid is the one that wrote it. A pid alone is not an
-// identity.
-func recordedWorker(root string) (uint32, bool) {
-	pid, _, ok := recordedWorkerWithBirth(root)
-	return pid, ok
 }
 
 // rawStartupRecord is the pid and process birth the startup record names,

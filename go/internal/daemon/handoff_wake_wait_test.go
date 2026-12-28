@@ -434,3 +434,51 @@ func TestAHandoffWaitsUntilAWebActionsReplyIsSent(t *testing.T) {
 		t.Fatalf("the handoff could not close after the loop exited: %+v", g.Blockers())
 	}
 }
+
+func TestSuspendAcceptanceBeforeTargetHandoff(t *testing.T) {
+	if !startupPromptTestStore(t) {
+		return
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), daemonTestWait)
+	defer cancel()
+	workspace, err := store.CreateWorkspace("Suspend acceptance")
+	parkedMust(t, err)
+	const id = "11111111111111111111111111111111"
+	session := controller.ManagedCloneSession(controller.CommittedRepository(t), id)
+	session.WorkspaceID = workspace.ID
+	session.State = core.SessionStateParked
+	session.TargetTemplateID = "local"
+	root := filepath.Join(t.TempDir(), id)
+	parkedMust(t, os.Mkdir(root, 0700))
+	session.Target = core.TargetLocatorLocalBare{WorkerRoot: root}
+	parkedMust(t, store.SaveSession(&session))
+	state := testRuntimeStateLoadingTheStore(t)
+	reached, resume, remove := hookPair(&suspendAfterClosingTestHook)
+	defer remove()
+	defer close(resume)
+	started, err := state.startSuspendSession(ctx, id, core.SuspendConsent{})
+	parkedMust(t, err)
+	waitHook(t, reached, "Closing")
+	g := core.UpgradeGate()
+	defer g.ExpireDrainForTest()
+	if g.TryClose() {
+		t.Fatal("gate closed before Suspend yielded")
+	}
+	resume <- struct{}{}
+	parkedMust(t, g.WaitForResumableWaiterForTest(ctx))
+	if !g.TryClose() {
+		t.Fatalf("handoff blocked: %+v", g.Blockers())
+	}
+	_, err = waitStartedLifecycleResult(t, started)
+	if !isUpgradeHandoffRefusal(err) {
+		t.Fatalf("completion = %v", err)
+	}
+	saved, err := store.LoadSessionRecord(id)
+	parkedMust(t, err)
+	if saved.State != core.SessionStateClosing {
+		t.Fatalf("state = %v", saved.State)
+	}
+	if accepted := started.acceptance.Borrow(); accepted == nil || accepted.Err != nil {
+		t.Fatalf("Suspend acceptance = %+v", accepted)
+	}
+}

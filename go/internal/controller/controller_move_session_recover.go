@@ -952,11 +952,7 @@ func (c *Controller) finishParkedInPlaceMove(ctx context.Context, admission *cor
 			"session_id", id, "operation_id", operation.OperationID, "error", err.Error())
 		return c.executeParkedInPlaceMove(ctx, admission, operation, executor, worker)
 	}
-	if err != nil {
-		return err
-	}
-	core.MoveMachineStep(operation, core.MoveMachineEvent{Kind: core.MoveMachineEventKindHandoffInstalled})
-	core.MoveMachineStep(operation, core.MoveMachineEvent{Kind: core.MoveMachineEventKindParkedMoveCompleted})
-	operation.UpdatedAt = now()
-	return store.CompleteInPlaceMove(operation)
+	// The finalizer reads the boot outcome in the transaction that records
+	// an interrupted attempt. Retirement of an intent alone proves nothing.
+	return err
 }

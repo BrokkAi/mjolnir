@@ -188,6 +188,10 @@ type workerCommandHolder struct {
 	root string
 }
 
+// workerCommandProbe prints a root's startup and exit records and the pid of
+// the worker holding its lock as one observation (hidden).
+type workerCommandProbe struct{ root, startupName, exitName string }
+
 // workerCommandStop stops the worker that owns a root and every process it
 // started, and returns only when its lock is free and none of them is left
 // (hidden).
@@ -554,6 +558,7 @@ func (workerCommandClearSuspendRecords) isWorkerCommand()    {}
 func (workerCommandReadSuspendRecords) isWorkerCommand()     {}
 func (workerCommandWindowsProbe) isWorkerCommand()           {}
 func (workerCommandHolder) isWorkerCommand()                 {}
+func (workerCommandProbe) isWorkerCommand()                  {}
 func (workerCommandStop) isWorkerCommand()                   {}
 func (workerCommandQuiesce) isWorkerCommand()                {}
 func (workerCommandIdentityAlive) isWorkerCommand()          {}
@@ -1360,6 +1365,8 @@ func runCommand(ctx context.Context, parsed command, owner *worker.WorkerRootOwn
 			return writeStdout([]byte(strconv.FormatUint(uint64(pid), 10) + "\n"))
 		}
 		return nil
+	case workerCommandProbe:
+		return runProbe(command)
 	case workerCommandStop:
 		grace := worker.TermGrace
 		if command.kill {

@@ -36,8 +36,9 @@ func ProvisionPlan(
 }
 
 type ProvisionOptions struct {
-	GithubToken    core.GithubTokenSource
-	NitroMbxRemote *NitroMbxRemote
+	MachineFingerprint string
+	GithubToken        core.GithubTokenSource
+	NitroMbxRemote     *NitroMbxRemote
 }
 
 // ProvisionPlanNamed builds the plan for the resource name. instance is the
@@ -220,6 +221,25 @@ func ProvisionPlanNamed(
 		commands = append(commands, clones...)
 	default:
 		return core.CommandPlan{}, fmt.Errorf("unknown target kind %s", core.RustDebugString(string(template.Kind)))
+	}
+	// Check the admitted machine in the same SSH invocation as creation,
+	// including each retry after a Podman image miss.
+	if _, container := template.ContainerEngine(); container && template.SSH != nil && !template.SSH.Os.IsWindows() && options.MachineFingerprint != "" {
+		const guard = `actual=$(` + machineFingerprintScript + `)
+if [ "$actual" != "machine.fingerprint=$1" ]; then
+    echo "Could not confirm the SSH host selected for creation. Refresh host capacity and retry." >&2
+    exit 1
+fi
+shift
+exec "$@"`
+		for i := range commands {
+			if commands[i].CreatesTarget {
+				args := commands[i].Args
+				last := len(args) - 1
+				args[last] = core.RemoteCommandLine([]string{"sh", "-c", guard, "mj-create", options.MachineFingerprint}) + " " + args[last]
+				break
+			}
+		}
 	}
 	return core.CommandPlan{
 		Description: "provision Mjolnir session " + sessionID,

@@ -20,6 +20,8 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
 )
 
+func grantTestRestart() bool { return true }
+
 func preparedRestart(t *testing.T, ctx context.Context, c *Controller, executor core.CommandExecutor) LifecycleWorker {
 	t.Helper()
 	p := c.PrepareRestartWorker(ctx, core.LatchRelaySession, executor)
@@ -49,7 +51,7 @@ func TestRestartSessionWorkerPreparesAgainAfterAFailureForUnknownSettings(t *tes
 	requireNoError(t, err)
 	admission := store.SessionAdmission(core.LatchRelaySession)
 	again := errors.New("prepare again")
-	err = controller.RestartSessionWorker(ctx, &admission, core.LatchRelaySession, executor, &channels.Control, true,
+	err = controller.RestartSessionWorker(ctx, &admission, core.LatchRelaySession, executor, &channels.Control, true, grantTestRestart,
 		func() { t.Error("accepted without a prepared worker") },
 		LifecycleWorker{Prepared: &PreparedWorker{Backend: backend, Err: errors.New("session profile is missing")}, Request: again}, nil)
 	if !errors.Is(err, again) {
@@ -104,7 +106,7 @@ func TestRestartSessionWorkerUsesRestartAdmissionAndBusyRefusal(t *testing.T) {
 
 		executor := newRestartCheckpointExecutor()
 		worker := preparedRestart(t, ctx, &controller, executor)
-		restartError := controller.RestartSessionWorker(ctx, &admission, core.LatchRelaySession, executor, &channels.Control, true,
+		restartError := controller.RestartSessionWorker(ctx, &admission, core.LatchRelaySession, executor, &channels.Control, true, grantTestRestart,
 			func() { panic("busy worker must not accept restart") }, worker, nil)
 		if restartError == nil {
 			t.Fatal("busy worker must refuse restart")
@@ -139,7 +141,7 @@ func TestRestartSessionWorkerUsesRestartAdmissionAndBusyRefusal(t *testing.T) {
 		requireNoError(t, err)
 		swapCheck := make(chan error, 1)
 		go func() {
-			swapCheck <- controller.RestartSessionWorker(ctx, &admission, core.LatchRelaySession, executor, &channels.Control, false,
+			swapCheck <- controller.RestartSessionWorker(ctx, &admission, core.LatchRelaySession, executor, &channels.Control, false, grantTestRestart,
 				func() { panic("busy worker must not accept restart") }, worker, nil)
 		}()
 		sawRestartSwap := false

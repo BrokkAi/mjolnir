@@ -784,6 +784,10 @@ func (c *WorkerLaunchConfig) UnmarshalJSON(data []byte) error {
 	return nil
 }
 
+// The relay records ownership and application separately for each Move.
+func ParkedMoveStartedMarker(moveID string) string { return "parked-move-started:" + moveID }
+func ParkedMoveAppliedMarker(moveID string) string { return "parked-move:" + moveID }
+
 // ParkedMoveLaunch is serialized with deny_unknown_fields.
 type ParkedMoveLaunch struct {
 	OperationID            string                `json:"operation_id"`

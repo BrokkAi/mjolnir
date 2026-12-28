@@ -1082,22 +1082,34 @@ printf '` + sshResultPrefix + `staged\n'
 // StagedWorkerProfile is the staged files a worker's profile install
 // uploads.
 type StagedWorkerProfile struct {
-	Launch      string
+	Launch      string // Empty for a profile refresh, which leaves live settings in place.
 	Ownership   string
 	Profile     string
 	SharedLogin *SharedLogin
 	SharedPaths []string
 }
 
-// InstallWorkerProfileFiles installs the staged launch configuration,
-// ownership marker and profile on the session's target.
+// All transfers, including the remote container archive and permission
+// changes, use the same list of files selected for this install.
+func (s StagedWorkerProfile) files(settingsName string) []workerFile {
+	var files []workerFile
+	if s.Launch != "" {
+		files = append(files, workerFile{settingsName, s.Launch, "launch configuration", "settings.json"})
+	}
+	peer := filepath.Join(filepath.Dir(s.Ownership), core.WorkerPeerFile)
+	return append(files,
+		workerFile{"ownership.json", s.Ownership, "ownership marker", "ownership.json"},
+		workerFile{core.WorkerPeerFile, peer, "peer metadata", core.WorkerPeerFile})
+}
+
+// InstallWorkerProfileFiles installs the profile and its staged worker files.
 func InstallWorkerProfileFiles(executor core.CommandExecutor, locator *core.TargetsTargetLocator, sessionID string, workerRoot string, profileHome string, staged StagedWorkerProfile, layout core.WorkerRootLayout) error {
 	return installWorkerProfileFiles(executor, locator, sessionID, workerRoot, profileHome, staged, layout.Settings)
 }
 
 func installWorkerProfileFiles(executor core.CommandExecutor, locator *core.TargetsTargetLocator, sessionID, workerRoot, profileHome string, staged StagedWorkerProfile, settingsName string) error {
-	launchConfig, ownership, profileStage := staged.Launch, staged.Ownership, staged.Profile
-	peer := filepath.Join(filepath.Dir(ownership), core.WorkerPeerFile)
+	files := staged.files(settingsName)
+	profileStage := staged.Profile
 	switch locator.Kind {
 	case core.TargetsTargetLocatorLocalBare:
 		if info, err := os.Stat(profileStage); err == nil && info.IsDir() {
@@ -1118,18 +1130,15 @@ func installWorkerProfileFiles(executor core.CommandExecutor, locator *core.Targ
 			}
 		}
 		if localWindows(locator) {
-			return installLocalWindowsWorkerFiles(workerRoot, launchConfig, ownership, peer, settingsName)
+			return installLocalWindowsWorkerFiles(workerRoot, files, settingsName)
 		}
-		for _, command := range []core.CommandSpec{
-			core.NewCommandSpec("mkdir", []string{"-p", workerRoot}).
-				WithPurpose("create local bare worker directory"),
-			core.NewCommandSpec("cp", []string{launchConfig, workerRoot + "/" + settingsName}).
-				WithPurpose("install local worker launch configuration"),
-			core.NewCommandSpec("cp", []string{ownership, workerRoot + "/ownership.json"}).
-				WithPurpose("install local worker ownership marker"),
-			core.NewCommandSpec("cp", []string{peer, workerRoot + "/peer.json"}).
-				WithPurpose("install local worker peer metadata"),
-		} {
+		mkdir := core.NewCommandSpec("mkdir", []string{"-p", workerRoot}).WithPurpose("create local bare worker directory")
+		if _, err := targets.ExecuteChecked(executor, mkdir); err != nil {
+			return err
+		}
+		for _, file := range files {
+			command := core.NewCommandSpec("cp", []string{file.source, workerRoot + "/" + file.name}).
+				WithPurpose("install local worker " + file.what)
 			if _, err := targets.ExecuteChecked(executor, command); err != nil {
 				return err
 			}
@@ -1139,16 +1148,16 @@ func installWorkerProfileFiles(executor core.CommandExecutor, locator *core.Targ
 		if err := UnlinkHostBareProfileHome(executor, locator, sessionID, profileHome); err != nil {
 			return err
 		}
-		return installWorkerOverSSH(executor, locator.SSH, workerRoot, profileHome, launchConfig, ownership, profileStage, staged.SharedPaths, settingsName)
+		return installWorkerOverSSH(executor, locator.SSH, workerRoot, profileHome, profileStage, staged.SharedPaths, files)
 	case core.TargetsTargetLocatorAwsEc2, core.TargetsTargetLocatorSshBare:
 		if ssh := WindowsHost(locator); ssh != nil {
 			controlRoot, err := core.WorkerRoot(locator, sessionID)
 			if err != nil {
 				return err
 			}
-			return installWorkerOverWindowsSSHNamed(executor, ssh, workerRoot, controlRoot, profileHome, launchConfig, ownership, profileStage, settingsName)
+			return installWorkerOverWindowsSSHNamed(executor, ssh, workerRoot, controlRoot, profileHome, profileStage, files)
 		}
-		return installWorkerOverSSH(executor, locator.SSH, workerRoot, profileHome, launchConfig, ownership, profileStage, staged.SharedPaths, settingsName)
+		return installWorkerOverSSH(executor, locator.SSH, workerRoot, profileHome, profileStage, staged.SharedPaths, files)
 	default:
 	}
 	endpoint, ok := locator.ContainerEndpoint()
@@ -1159,7 +1168,7 @@ func installWorkerProfileFiles(executor core.CommandExecutor, locator *core.Targ
 	upload := ""
 	if ssh != nil {
 		upload = core.RemoteUploadStaging + "/" + sessionID
-		// The profile upload creates `{upload}` (under umask 077); the two
+		// The profile upload creates `{upload}` (under umask 077); the
 		// worker files travel with the install script below.
 		stagedProfile := upload + "/profile"
 		if engine == core.MicrovmEngine {
@@ -1173,9 +1182,6 @@ func installWorkerProfileFiles(executor core.CommandExecutor, locator *core.Targ
 		}
 	}
 
-	launchInstalled := workerRoot + "/" + settingsName
-	ownershipInstalled := workerRoot + "/ownership.json"
-	peerInstalled := workerRoot + "/peer.json"
 	copyInto := func(source, destination string) core.CommandSpec {
 		return core.ContainerUpload(engine, source, containerID, destination)
 	}
@@ -1203,31 +1209,29 @@ func installWorkerProfileFiles(executor core.CommandExecutor, locator *core.Targ
 	commands := []core.CommandSpec{
 		containerExec("mkdir", "-p", workerRoot, profileHome).
 			WithPurpose("create target worker directories"),
-		copyInto(stagedFile(launchConfig, "settings.json"), launchInstalled).
-			WithPurpose("upload worker launch configuration"),
-		copyInto(stagedFile(ownership, "ownership.json"), ownershipInstalled).
-			WithPurpose("upload worker ownership marker"),
-		copyInto(stagedFile(peer, "peer.json"), peerInstalled).
-			WithPurpose("upload worker peer metadata"),
+	}
+	var installed []string
+	for _, file := range files {
+		path := workerRoot + "/" + file.name
+		installed = append(installed, path)
+		commands = append(commands, copyInto(stagedFile(file.source, file.archiveName), path).
+			WithPurpose("upload worker "+file.what))
+	}
+	commands = append(commands,
 		profileCopy.WithPurpose("upload harness profile allowlist"),
-		core.NewCommandSpec(engine, ContainerUploadOwnershipArgs(engine, containerID, workerRoot,
-			[]string{launchInstalled, ownershipInstalled, peerInstalled, profileHome})).
+		core.NewCommandSpec(engine, ContainerUploadOwnershipArgs(engine, containerID, workerRoot, append(installed, profileHome))).
 			InContainer().
 			WithPurpose("match uploaded files to the worker directory owner"),
 		// A copy from a Windows computer carries no Unix mode, so the worker
 		// files are restricted here with the profile.
-		containerExec("chmod", "-R", "go-rwx", profileHome, launchInstalled, ownershipInstalled, peerInstalled).
+		containerExec(append([]string{"chmod", "-R", "go-rwx", profileHome}, installed...)...).
 			WithPurpose("restrict harness profile permissions"),
-	}
+	)
 	if ssh != nil {
 		// The worker files arrive on the script's stdin, so they cost no SSH
 		// command of their own and stay out of argv. The first step unpacks
 		// them into the staging the profile upload created.
-		workerFiles, err := workerFilesArchive([]workerFile{
-			{"settings.json", launchConfig},
-			{"ownership.json", ownership},
-			{"peer.json", peer},
-		})
+		workerFiles, err := workerFilesArchive(files)
 		if err != nil {
 			return err
 		}
@@ -1261,11 +1265,11 @@ func installWorkerProfileFiles(executor core.CommandExecutor, locator *core.Targ
 	return nil
 }
 
-// workerFile is one file of workerFilesArchive: its name in the archive and
-// the file it is read from.
 type workerFile struct {
-	name   string
-	source string
+	name        string
+	source      string
+	what        string
+	archiveName string
 }
 
 // workerFilesArchive is an uncompressed tar of small private files, each
@@ -1279,7 +1283,7 @@ func workerFilesArchive(files []workerFile) ([]byte, error) {
 			return nil, fmt.Errorf("read worker upload %s: %w", file.source, rustIOError(err))
 		}
 		if err := archive.WriteHeader(&tar.Header{
-			Name:     file.name,
+			Name:     file.archiveName,
 			Mode:     0o600,
 			Size:     int64(len(body)),
 			Typeflag: tar.TypeReg,
@@ -1499,18 +1503,14 @@ func UploadWorkerFile(executor core.CommandExecutor, ssh *core.SshTarget, source
 	return err
 }
 
-func installWorkerOverSSH(executor core.CommandExecutor, ssh *core.SshTarget, workerRoot, profileHome, launchConfig, ownership, profileStage string, sharedPaths []string, settingsName string) error {
+func installWorkerOverSSH(executor core.CommandExecutor, ssh *core.SshTarget, workerRoot, profileHome, profileStage string, sharedPaths []string, files []workerFile) error {
 	if _, err := targets.ExecuteChecked(executor,
 		core.SSHCommand(core.SshTrafficClassControl, ssh, []string{"mkdir", "-p", workerRoot, profileHome}).
 			WithPurpose("create SSH worker directories")); err != nil {
 		return err
 	}
-	for _, file := range []struct{ source, remote string }{
-		{launchConfig, workerRoot + "/" + settingsName},
-		{ownership, workerRoot + "/ownership.json"},
-		{filepath.Join(filepath.Dir(ownership), core.WorkerPeerFile), workerRoot + "/peer.json"},
-	} {
-		if err := UploadWorkerFile(executor, ssh, file.source, file.remote, "upload SSH worker file"); err != nil {
+	for _, file := range files {
+		if err := UploadWorkerFile(executor, ssh, file.source, workerRoot+"/"+file.name, "upload SSH worker file"); err != nil {
 			return err
 		}
 	}

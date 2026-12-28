@@ -59,3 +59,7 @@ untracked items staying in the raw checkout:
   - "workspace:a\x1b[2Jb\r\n\t\u009b\u202e"
   - workspace:vendor/tool (nested repository)
   - workspace: stash 01234567 (WIP)
+
+=== live resize ===
+session-1: Resize the container without restarting the session.
+Destination container size: 6 CPUs, 12 GiB.

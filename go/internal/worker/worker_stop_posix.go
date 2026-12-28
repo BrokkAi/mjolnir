@@ -68,7 +68,7 @@ func stopSignalTree(tree *stopTree, signal syscall.Signal, ownGroup uint32, sign
 }
 
 func stopWithin(root string, termGrace, killWait, recordWait time.Duration) error {
-	leader, held, err := holderWithin(root, recordWait)
+	leader, _, held, err := holderWithin(root, recordWait)
 	if err != nil || !held {
 		return err
 	}

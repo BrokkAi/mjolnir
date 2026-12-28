@@ -1,7 +1,8 @@
 // Recent session launch failures reported by the daemon. Workspaces lists all
 // of them with `LaunchFailureAlerts`, muted sessions included, as it does for
 // sessions. Priority draws `LaunchFailureAlert` for those `priorityLaunchFailures`
-// keeps.
+// keeps. Dismissing asks the daemon to drop the failure for every client; the
+// alert hides at once and stays hidden here if the daemon refuses.
 
 import { TriangleAlert, X } from 'lucide-react';
 import type { SessionRow, ViewerLaunchFailure } from '../api/types';

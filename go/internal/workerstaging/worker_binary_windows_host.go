@@ -262,7 +262,7 @@ func WindowsPrivateWriteError(err error) error {
 	return err
 }
 
-func installWorkerOverWindowsSSHNamed(executor core.CommandExecutor, ssh *core.SshTarget, workerRoot, controlRoot, profileHome, launchConfig, ownership, profileStage, settingsName string) error {
+func installWorkerOverWindowsSSHNamed(executor core.CommandExecutor, ssh *core.SshTarget, workerRoot, controlRoot, profileHome, profileStage string, files []workerFile) error {
 	for _, directory := range []string{workerRoot, profileHome} {
 		command := targets.WindowsWorkerSubcommand(core.SshTrafficClassControl, ssh, targets.WindowsWorkerBinary(controlRoot), []string{"ensure-directory", "--path", windowsText(directory)}).WithPurpose("create SSH worker directory")
 		if _, err := targets.ExecuteChecked(executor, command); err != nil {
@@ -270,10 +270,7 @@ func installWorkerOverWindowsSSHNamed(executor core.CommandExecutor, ssh *core.S
 		}
 	}
 
-	for _, file := range []windowsArchiveFile{
-		{launchConfig, settingsName}, {ownership, "ownership.json"},
-		{filepath.Join(filepath.Dir(ownership), core.WorkerPeerFile), "peer.json"},
-	} {
+	for _, file := range files {
 		input, err := os.Open(file.source)
 		if err != nil {
 			return err
