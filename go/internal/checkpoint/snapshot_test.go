@@ -1717,7 +1717,7 @@ func TestWorkingStateKeepsAnUnstagedEditThatLooksRacilyClean(t *testing.T) {
 		t.Fatalf("git diff --name-only = %q, want %q", got, "file")
 	}
 
-	frozen := snapMust(freezeCheckout(fileGit{}, checkout, snapMust(readHead(fileGit{}, checkout))))
+	frozen := snapMust(freezeCheckout(fileGit{}, checkout))
 	defer frozen.index.remove()
 	state, _, err := frozen.workingState()
 	snapMustDo(err)
@@ -5769,5 +5769,114 @@ func TestLiveCheckoutOriginAndPushURLResets(t *testing.T) {
 	}
 	if got := snapMust(collectGitPushURLs(fileGit{}, r.checkout)); !slices.Equal(got, []string{"first:project.git", "second:project.git"}) {
 		t.Errorf("push URLs after reset = %q", got)
+	}
+}
+
+type checkoutRaceWriter struct {
+	fileGit
+	target, original            string
+	dirty, replaceIndex         bool
+	sawIndex, changed, returned atomic.Bool
+}
+
+func (w *checkoutRaceWriter) Run(repo string, command *GitCommand) (GitOutput, error) {
+	args := command.Arguments
+	if slices.Contains(args, "--git-path") && slices.Contains(args, "index") && samePath(repo, w.target) && !w.sawIndex.Swap(true) {
+		if !w.replaceIndex {
+			snapGit(repo, "switch", "--discard-changes", "B")
+			if w.dirty {
+				snapMustDo(os.WriteFile(filepath.Join(repo, "file"), []byte("dirty"), 0o644))
+			}
+			w.changed.Store(true)
+		}
+	}
+	if w.replaceIndex && w.sawIndex.Load() && slices.Contains(args, "symbolic-ref") && samePath(repo, w.target) && !w.changed.Swap(true) {
+		snapGit(repo, "add", "file")
+	}
+	// Hide the move from the final live refs and HEAD comparison.
+	if !w.replaceIndex && w.changed.Load() && slices.Contains(args, "for-each-ref") && slices.Contains(args, "refs/mj/") && !w.returned.Swap(true) {
+		snapGit(w.target, "switch", "--discard-changes", w.original)
+	}
+	return w.fileGit.Run(repo, command)
+}
+
+func TestCaptureHeadIndexRace(t *testing.T) {
+	t.Parallel()
+	testCaptureHeadIndexRace(t, "clean", "dirty")
+}
+
+func testCaptureHeadIndexRace(t *testing.T, changes ...string) {
+	t.Helper()
+	for _, mode := range []string{"live", "prepared"} {
+		for _, change := range changes {
+			for _, tree := range []string{"primary", "linked"} {
+				t.Run(mode+"/"+change+"/"+tree, func(t *testing.T) {
+					t.Parallel()
+					r := newSnapRepo(t)
+					target := r.checkout
+					if tree == "linked" {
+						target = filepath.Join(r.checkout, "lane")
+						snapGit(r.checkout, "worktree", "add", "-b", "lane", target)
+					}
+					w := &checkoutRaceWriter{target: target, dirty: change == "dirty", replaceIndex: change == "replace index"}
+					if w.replaceIndex {
+						snapMustDo(os.WriteFile(filepath.Join(target, "file"), []byte("to stage"), 0o644))
+					} else {
+						w.original = snapGit(target, "branch", "--show-current")
+						snapGit(target, "switch", "-c", "B")
+						snapMustDo(os.WriteFile(filepath.Join(target, "file"), []byte("B"), 0o644))
+						snapGit(target, "add", "file")
+						snapGit(target, "update-index", "--add", "--cacheinfo", "160000,"+snapGit(target, "rev-parse", "HEAD")+",module")
+						snapGit(target, "commit", "-m", "B")
+						snapGit(target, "switch", "--discard-changes", w.original)
+					}
+					pack := filepath.Join(r.temp, "snapshot.pack")
+					if mode == "prepared" {
+						repository := RawSnapshotInput("workspace", r.checkout, nil, nil, pack)
+						inventory := snapMust(repositoryInventory(fileGit{}, repository, false))
+						var packs []string
+						_, err := capturePreparedWorkspace(w, repository, anyConsent(), nil, repositoryKey(repository.ID), &packs, inventory)
+						if !w.changed.Load() || err == nil || !strings.Contains(err.Error(), "retry") {
+							t.Fatalf("changed=%v, want retry error, got %v", w.changed.Load(), err)
+						}
+						return
+					}
+					m := snapMust(CaptureLiveWorkspaceSnapshot(w, r.checkout, pack, nil, nil)).Metadata
+					if !w.changed.Load() {
+						t.Fatal("writer did not run")
+					}
+					if !w.replaceIndex && !w.returned.Load() {
+						t.Fatal("writer did not return to the original branch")
+					}
+					if !m.WorkingStateSkipped || m.WorkingState != nil || !slices.Contains(m.Notices, "HEAD or refs changed during capture; tracked working state was omitted.") || len(m.IndexGitlinks)+len(m.InitializedSubmodules) != 0 {
+						t.Errorf("expected omission, got %+v", m)
+					}
+					if tree == "linked" {
+						if len(m.Worktrees) != 1 {
+							t.Fatalf("worktrees: %+v", m.Worktrees)
+						}
+						lane := m.Worktrees[0]
+						if !lane.WorkingStateSkipped || lane.WorkingState != nil || len(lane.IndexGitlinks)+len(lane.InitializedSubmodules) != 0 {
+							t.Errorf("expected linked omission, got %+v", lane)
+						}
+					}
+				})
+			}
+		}
+	}
+}
+
+// A first git add can create an index while an unborn HEAD is being read.
+func TestArchiveRejectsIndexCreatedDuringHeadRead(t *testing.T) {
+	t.Parallel()
+	checkout := t.TempDir()
+	snapGit(checkout, "init", "-b", "main")
+	snapMustDo(os.WriteFile(filepath.Join(checkout, "file"), []byte("staged"), 0o644))
+	writer := &checkoutRaceWriter{target: checkout, replaceIndex: true}
+	_, err := CollectGitSnapshot(writer, checkout, &GitCollectionSpec{
+		ID: "repo", RelativeDestination: "repo", History: GitHistoryModeNoBundle{},
+	})
+	if !writer.changed.Load() || !errors.Is(err, errCheckoutMoved) {
+		t.Fatalf("index created=%v, want retry error, got %v", writer.changed.Load(), err)
 	}
 }

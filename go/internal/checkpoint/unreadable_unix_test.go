@@ -3407,9 +3407,8 @@ func requireGitFailure(t *testing.T, err error) {
 }
 
 func checkUntrackedTar(checkout string) error {
-	head := snapMust(readHead(fileGit{}, checkout))
-	frozen := snapMust(freezeCheckout(fileGit{}, checkout, head))
+	frozen := snapMust(freezeCheckout(fileGit{}, checkout))
 	defer frozen.index.remove()
-	_, err := collectUntrackedTar(frozen, head.Commit, nil, UntrackedFilesInclude, nil, func(GitSnapshotProgress) error { return nil }, inlinePayloads{})
+	_, err := collectUntrackedTar(frozen, frozen.head.Commit, nil, UntrackedFilesInclude, nil, func(GitSnapshotProgress) error { return nil }, inlinePayloads{})
 	return err
 }

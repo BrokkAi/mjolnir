@@ -1200,3 +1200,9 @@ func TestManagedCapturesWithReadOnlySubmoduleGitDirectory(t *testing.T) {
 		check(t, s, err)
 	})
 }
+
+// Windows can prevent Git from replacing an open index.
+func TestCaptureHeadIndexRaceReplacement(t *testing.T) {
+	t.Parallel()
+	testCaptureHeadIndexRace(t, "replace index")
+}

@@ -1978,7 +1978,72 @@ func privateIndex(runner GitCommandRunner, checkout string) (snapshotTempFile, e
 	return copyIndex(index)
 }
 
+var errCheckoutMoved = errors.New("HEAD or index changed during capture; retry the checkpoint")
+
+// A checkout without an index needs an absent private index too.
+func openIndex(path string) (*os.File, error) {
+	input, err := os.Open(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, nil
+	}
+	return input, err
+}
+
+// Observe HEAD while holding the index open. Git replaces its index by
+// rename, so check that we still have the version that spanned the read.
+// This cannot make Git's separate index and HEAD updates atomic.
+func freezeCheckout(runner GitCommandRunner, checkout string) (*frozenCheckout, error) {
+	path, err := gitPath(runner, checkout, "index")
+	if err != nil {
+		return nil, err
+	}
+	input, err := openIndex(path)
+	if err != nil {
+		return nil, err
+	}
+	if input != nil {
+		defer input.Close() //nolint:errcheck // read-only handle
+	}
+	// Validate the name where it is recorded: archives store short names.
+	head, err := readHeadBytes(runner, checkout)
+	if err != nil {
+		return nil, fmt.Errorf("repository has no valid Git HEAD: %w", err)
+	}
+	current, err := os.Stat(path)
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return nil, err
+	}
+	if (input == nil) != (current == nil) {
+		return nil, errCheckoutMoved
+	}
+	if input != nil {
+		opened, err := input.Stat()
+		if err != nil {
+			return nil, err
+		}
+		if !os.SameFile(opened, current) {
+			return nil, errCheckoutMoved
+		}
+	}
+	index, err := copyOpenIndex(path, input)
+	if err != nil {
+		return nil, err
+	}
+	return &frozenCheckout{inner: runner, directory: checkout, head: head, index: index}, nil
+}
+
 func copyIndex(index string) (snapshotTempFile, error) {
+	input, err := openIndex(index)
+	if err != nil {
+		return snapshotTempFile{}, err
+	}
+	if input != nil {
+		defer input.Close() //nolint:errcheck // read-only handle
+	}
+	return copyOpenIndex(index, input)
+}
+
+func copyOpenIndex(index string, input *os.File) (snapshotTempFile, error) {
 	parent, ok := checkpointParent(index)
 	if !ok {
 		return snapshotTempFile{}, errors.New("index has no parent")
@@ -1989,15 +2054,10 @@ func copyIndex(index string) (snapshotTempFile, error) {
 	}
 	temporary := snapshotTempFile{path: file.Name()}
 	file.Close() //nolint:errcheck // nothing is written through this handle
-	input, err := os.Open(index)
-	if err != nil {
+	if input == nil {
 		temporary.remove()
-		if errors.Is(err, fs.ErrNotExist) {
-			return temporary, nil
-		}
-		return snapshotTempFile{}, err
+		return temporary, nil
 	}
-	defer input.Close() //nolint:errcheck // read-only handle
 	info, err := snapshotCopyOpenFile(input, temporary.path)
 	if err != nil {
 		temporary.remove()
@@ -2779,24 +2839,43 @@ func PinWorkspaceCut(runner GitCommandRunner, checkout string, ownership Checkou
 	return pinWorkspaceCutScoped(runner, checkout, scope)
 }
 
+// The cut records a resolved symbolic HEAD as detached if its ref wasn't
+// enumerated. Compare in that representation without substituting the
+// enumerated OID for the one observed with the index.
+func (cut PinnedWorkspaceCut) observedHead(head SnapshotHead) SnapshotHead {
+	if _, listed := cut.Refs[head.Name]; !listed && head.Commit != "" {
+		return SnapshotHead{Kind: core.SnapshotHeadDetached, Commit: head.Commit}
+	}
+	return head
+}
+
+func (cut PinnedWorkspaceCut) freezeCheckout(runner GitCommandRunner, directory string, expected SnapshotHead) (*frozenCheckout, error) {
+	frozen, err := freezeCheckout(runner, directory)
+	if err != nil {
+		return nil, err
+	}
+	if cut.observedHead(frozen.head) != expected {
+		frozen.index.remove()
+		return nil, errCheckoutMoved
+	}
+	return frozen, nil
+}
+
 func pinWorkspaceCutScoped(runner GitCommandRunner, checkout string, scope worktreeScope) (PinnedWorkspaceCut, error) {
 	refs, err := readAllRefs(runner, checkout)
 	if err != nil {
 		return PinnedWorkspaceCut{}, err
 	}
+	cut := PinnedWorkspaceCut{Refs: refs}
 	read := func(path string) (SnapshotHead, error) {
 		head, err := readHead(runner, path)
 		if err != nil {
 			return SnapshotHead{}, err
 		}
-		if head.Kind != core.SnapshotHeadDetached {
-			if value, ok := refs[head.Name]; ok {
-				head.Commit = value
-			} else if head.Commit != "" {
-				head = SnapshotHead{Kind: core.SnapshotHeadDetached, Commit: head.Commit}
-			}
+		if value, ok := refs[head.Name]; ok {
+			head.Commit = value
 		}
-		return head, nil
+		return cut.observedHead(head), nil
 	}
 	head, err := read(checkout)
 	if err != nil {
@@ -2819,7 +2898,8 @@ func pinWorkspaceCutScoped(runner GitCommandRunner, checkout string, scope workt
 			RelativePath:    tree.relative,
 		})
 	}
-	return PinnedWorkspaceCut{Refs: refs, Head: head, Worktrees: worktrees}, nil
+	cut.Head, cut.Worktrees = head, worktrees
+	return cut, nil
 }
 
 // inventoryTrees is the inventory followed by its nested worktrees'.
@@ -3892,7 +3972,7 @@ func estimateDeltaWithSource(inner GitCommandRunner, checkout string, ownership 
 	}
 	var working []string
 	estimate := func(directory string, head SnapshotHead) error {
-		frozen, err := freezeCheckout(runner, directory, head)
+		frozen, err := cut.freezeCheckout(runner, directory, head)
 		if err != nil {
 			return err
 		}
@@ -4362,6 +4442,7 @@ func CaptureLiveWorkspaceSnapshotWithCutoff(inner GitCommandRunner, checkout str
 			notices = append(notices, fmt.Sprintf("Commits reachable only from external linked worktree %s were omitted.", path))
 		}
 	}
+	unstable := false
 	var operations savedOperations
 	capture := func(directory, relative string, head SnapshotHead) (SnapshotWorktree, []string, error) {
 		key := CheckoutKey{CheckoutPath: relative}
@@ -4370,7 +4451,12 @@ func CaptureLiveWorkspaceSnapshotWithCutoff(inner GitCommandRunner, checkout str
 			return SnapshotWorktree{}, nil, err
 		}
 		// Only managed restores without a history cutoff fetch submodules.
-		return captureSnapshotTree(runner, directory, relative, head, op, managed && !historyCutoff)
+		tree, conflicts, err := cut.captureSnapshotTree(runner, directory, relative, head, op, managed && !historyCutoff)
+		if errors.Is(err, errCheckoutMoved) {
+			unstable = true
+			return SnapshotWorktree{Head: head, RelativePath: relative}, nil, nil
+		}
+		return tree, conflicts, err
 	}
 	primary, conflicts, err := capture(checkout, "", cut.Head)
 	if err != nil {
@@ -4398,6 +4484,7 @@ func CaptureLiveWorkspaceSnapshotWithCutoff(inner GitCommandRunner, checkout str
 	if err != nil {
 		return WorkspaceSnapshot{}, err
 	}
+	skipped = skipped || unstable
 	if skipped {
 		working = nil
 		conflicts = nil
@@ -4491,13 +4578,13 @@ func liveCutMoved(runner GitCommandRunner, checkout string, cut PinnedWorkspaceC
 	if err != nil {
 		return false, err
 	}
-	if head != cut.Head {
+	if cut.observedHead(head) != cut.Head {
 		return true, nil
 	}
 	moved := false
 	err = cut.eachWorktree(func(_ int, tree PinnedWorktree) error {
 		head, err := readHead(runner, tree.sourceDirectory)
-		moved = moved || head != tree.Head
+		moved = moved || cut.observedHead(head) != tree.Head
 		return err
 	})
 	return moved, err
@@ -4657,7 +4744,7 @@ func capturePreparedWorkspace(runner GitCommandRunner, repository RepositoryInpu
 		if err := operations.add(runner, directory, own.Operation); err != nil {
 			return SnapshotWorktree{}, nil, err
 		}
-		tree, conflicts, err := captureSnapshotTree(runner, directory, relative, head, own.Operation, false)
+		tree, conflicts, err := cut.captureSnapshotTree(runner, directory, relative, head, own.Operation, false)
 		if err != nil {
 			return SnapshotWorktree{}, nil, err
 		}
@@ -4761,8 +4848,8 @@ func scopedValues[T any](entries []Scoped[T]) []T {
 
 // The primary checkout and linked worktrees each have their own index.
 // Read gitlinks and tracked edits from the same copy, even during live sync.
-func captureSnapshotTree(runner GitCommandRunner, directory, relative string, head SnapshotHead, operation *GitOperation, inspectModules bool) (SnapshotWorktree, []string, error) {
-	frozen, err := freezeCheckout(runner, directory, head)
+func (cut PinnedWorkspaceCut) captureSnapshotTree(runner GitCommandRunner, directory, relative string, head SnapshotHead, operation *GitOperation, inspectModules bool) (SnapshotWorktree, []string, error) {
+	frozen, err := cut.freezeCheckout(runner, directory, head)
 	if err != nil {
 		return SnapshotWorktree{}, nil, err
 	}

@@ -451,16 +451,16 @@ func collectGitSnapshotInto[B repositoryPayloadBody](
 		return RepositorySnapshotOf[B]{}, err
 	}
 	repository = checkout.topLevel
-	identity, err := collectGitIdentity(runner, repository, spec.OriginOverride)
-	if err != nil {
-		return RepositorySnapshotOf[B]{}, err
-	}
-	frozen, err := freezeCheckout(runner, repository, identity.head)
+	frozen, err := freezeCheckout(runner, repository)
 	if err != nil {
 		return RepositorySnapshotOf[B]{}, err
 	}
 	defer frozen.index.remove()
 	runner = frozen
+	identity, err := collectGitIdentity(runner, repository, frozen.head, spec.OriginOverride)
+	if err != nil {
+		return RepositorySnapshotOf[B]{}, err
+	}
 	var cloneState *cloneRefState[B]
 	if base, ok := spec.History.(GitHistoryModeCloneFrom); ok {
 		state, err := collectCloneRefs(runner, repository, string(base), identity.head.Commit, payloads)
@@ -585,7 +585,11 @@ func collectGitMetadataSnapshotWith[T repositoryPayloadBody](runner GitCommandRu
 	if err := validateArchiveRelativePath(spec.RelativeDestination); err != nil {
 		return RepositorySnapshotOf[T]{}, err
 	}
-	identity, err := collectGitIdentity(runner, repository, spec.OriginOverride)
+	head, err := readHeadBytes(runner, repository)
+	if err != nil {
+		return RepositorySnapshotOf[T]{}, fmt.Errorf("repository has no valid Git HEAD: %w", err)
+	}
+	identity, err := collectGitIdentity(runner, repository, head, spec.OriginOverride)
 	if err != nil {
 		return RepositorySnapshotOf[T]{}, err
 	}
@@ -804,11 +808,7 @@ type collectedGitIdentity struct {
 
 // collectGitIdentity leaves the commit empty when HEAD is unborn, as a
 // snapshot does; branch then names the branch that has no commit.
-func collectGitIdentity(runner GitCommandRunner, repository string, originOverride *string) (collectedGitIdentity, error) {
-	head, err := readHeadBytes(runner, repository)
-	if err != nil {
-		return collectedGitIdentity{}, fmt.Errorf("repository has no valid Git HEAD: %w", err)
-	}
+func collectGitIdentity(runner GitCommandRunner, repository string, head SnapshotHead, originOverride *string) (collectedGitIdentity, error) {
 	var origin string
 	if originOverride != nil {
 		origin = core.RedactOriginCredentials(*originOverride)
@@ -848,14 +848,6 @@ type frozenCheckout struct {
 	directory string
 	head      SnapshotHead
 	index     snapshotTempFile
-}
-
-func freezeCheckout(runner GitCommandRunner, checkout string, head SnapshotHead) (*frozenCheckout, error) {
-	index, err := privateIndex(runner, checkout)
-	if err != nil {
-		return nil, err
-	}
-	return &frozenCheckout{inner: runner, directory: checkout, head: head, index: index}, nil
 }
 
 func (f *frozenCheckout) command(repository string, command *GitCommand) *GitCommand {
@@ -4434,8 +4426,13 @@ func prepareLinkedWorktrees[B repositoryPayloadBody](
 		directory := location.directory
 		name := location.relative
 		describe := func(action string) string { return fmt.Sprintf("%s of linked worktree %s", action, name) }
-		head, err := readHead(runner, directory)
+		frozen, err := freezeCheckout(runner, directory)
 		if err != nil {
+			return nil, fmt.Errorf("%s: %w", describe("freeze the checkout"), err)
+		}
+		prepared = append(prepared, preparedWorktree[B]{frozen: frozen, location: location})
+		head := frozen.head
+		if err := validateHeadName(head.Name); err != nil {
 			return nil, fmt.Errorf("%s: %w", describe("read the HEAD"), err)
 		}
 		headCommit := head.Commit
@@ -4447,11 +4444,7 @@ func prepareLinkedWorktrees[B repositoryPayloadBody](
 			}
 			branch = &short
 		}
-		frozen, err := freezeCheckout(runner, directory, head)
-		if err != nil {
-			return nil, err
-		}
-		prepared = append(prepared, preparedWorktree[B]{frozen: frozen, location: location, branch: branch})
+		prepared[index].branch = branch
 		locked, err := gitPaths(runner, directory, []string{"locked"})
 		if err != nil {
 			return nil, fmt.Errorf("%s: %w", describe("find the lock"), err)
