@@ -218,9 +218,52 @@ func (c *HttpDaemonClient) RunDoctor(ctx context.Context) ([]string, error) {
 	return body.value, err
 }
 
-func (c *HttpDaemonClient) SaveSetup(ctx context.Context, original, updated string, secrets map[string]string) (core.Config, error) {
-	body, err := HttpPostJSON[daemonBody[core.Config]](ctx, c, "/api/v1/setup/save", SaveSetupRequest{Original: original, Updated: updated, Secrets: secrets})
-	return body.value, err
+// SetupSaveReceipt identifies the runtime publication after a setup save.
+type SetupSaveReceipt struct {
+	Incarnation string
+	Revision    uint64
+}
+
+type SetupSaveResult struct {
+	Config core.Config
+	// Receipt is nil if the daemon did not confirm the reload.
+	Receipt *SetupSaveReceipt
+}
+
+const (
+	SetupReceiptIncarnationHeader = "X-Mjolnir-Setup-Incarnation"
+	SetupReceiptRevisionHeader    = "X-Mjolnir-Setup-Revision"
+)
+
+// WriteHeader leaves the config body unchanged for older clients.
+func (r SetupSaveReceipt) WriteHeader(header http.Header) {
+	header.Set(SetupReceiptIncarnationHeader, r.Incarnation)
+	header.Set(SetupReceiptRevisionHeader, strconv.FormatUint(r.Revision, 10))
+}
+
+// Missing or invalid headers cannot confirm a reload, even when the save succeeded.
+func setupReceiptFrom(header http.Header) *SetupSaveReceipt {
+	incarnation, revision := header.Values(SetupReceiptIncarnationHeader), header.Values(SetupReceiptRevisionHeader)
+	if len(incarnation) != 1 || incarnation[0] == "" || len(revision) != 1 {
+		return nil
+	}
+	n, err := strconv.ParseUint(revision[0], 10, 64)
+	if err != nil || n == 0 {
+		return nil
+	}
+	return &SetupSaveReceipt{Incarnation: incarnation[0], Revision: n}
+}
+
+func (c *HttpDaemonClient) SaveSetup(ctx context.Context, original, updated string, secrets map[string]string) (SetupSaveResult, error) {
+	spec, err := jsonBody(http.MethodPost, "/api/v1/setup/save", SaveSetupRequest{Original: original, Updated: updated, Secrets: secrets})
+	if err != nil {
+		return SetupSaveResult{}, err
+	}
+	body, header, err := httpJSONHeader[daemonBody[core.Config]](ctx, c, spec, true)
+	if err != nil {
+		return SetupSaveResult{}, err
+	}
+	return SetupSaveResult{Config: body.value, Receipt: setupReceiptFrom(header)}, nil
 }
 
 func (c *HttpDaemonClient) APICredential(ctx context.Context) (string, error) {

@@ -43,7 +43,7 @@ printf 'MJOLNIR-SSH-SESSION-STARTED\n'
 case "$*" in
  *PROCESSOR_ARCHITECTURE*) printf 'AMD64\n'; exit 0;;
  *tar.exe*) cat >/dev/null; : > "$MJ_TEST_BLOCKED_UPLOAD"; while [ -e "$MJ_TEST_BLOCKED_UPLOAD" ] && kill -0 "$MJ_TEST_OWNER_PID" 2>/dev/null; do sleep 1; done;;
- *--hel-run*) exit 1;;
+ *--hel-run*) printf 'hel-run-missing\r\n'; exit 1;;
  *) exit 0;;
 esac
 `
@@ -143,7 +143,7 @@ printf 'MJOLNIR-SSH-SESSION-STARTED\n'
 case "$*" in
  *PROCESSOR_ARCHITECTURE*) printf 'AMD64\n'; exit 0;;
  *--hel-run*)
-   if [ ! -e "$MJ_TEST_STORE_ENTRY" ]; then exit 1; fi
+   if [ ! -e "$MJ_TEST_STORE_ENTRY" ]; then printf 'hel-run-missing\r\n'; exit 1; fi
    case "$*" in
      *windows-store*ensure*) touch "$MJ_TEST_STORE_ENTRY";;
      *missing-control*) printf 'missing\n';;

@@ -33,8 +33,7 @@ func WindowsWorkerFile(workerRoot, name string) string {
 // WindowsWorkerCommand is `hel.exe worker <arguments>` run directly on the
 // host.
 func WindowsWorkerCommand(class core.SshTrafficClass, ssh *core.SshTarget, workerRoot string, arguments []string) core.CommandSpec {
-	argv := append([]string{WindowsWorkerBinary(workerRoot), "worker"}, arguments...)
-	return core.SSHWindowsDirectCommandInHome(class, ssh, argv)
+	return WindowsWorkerSubcommand(class, ssh, WindowsWorkerBinary(workerRoot), arguments)
 }
 
 // WindowsWorkerControlCommand is one control subcommand of a worker:

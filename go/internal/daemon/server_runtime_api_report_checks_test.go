@@ -516,3 +516,56 @@ func TestParentSeesAccountHoldOnlyForPendingWake(t *testing.T) {
 		t.Fatal("wake without hold still depends on account state")
 	}
 }
+
+func TestReportReconcileChecksSuppressedParkedHostLoss(t *testing.T) {
+	if !isolatedTestStore(t, apiTestsModule) {
+		return
+	}
+	const id = "child-1"
+	backend, exports := parkedReportedChildren(t, id)
+	record := exports.records[id]
+	if err := store.SaveSession(&record); err != nil {
+		t.Fatal(err)
+	}
+	key := core.ParentMessageEventKey("lost")
+	event := core.MailboxEvent{Key: key, Source: "parent", Wake: true, CreatedAtMs: 7, Body: core.MailboxEventBodyParentMessage{Text: "keep going"}}
+	encoded, err := json.Marshal(event)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.EnqueueMailboxEvent(key, id, string(encoded), true, true); err != nil {
+		t.Fatal(err)
+	}
+	state, ok, err := store.MarkParkedTargetMissingIfCurrent(id, "host lost", "2026-12-01T00:00:00Z", record.UpdatedAt)
+	if err != nil || !ok || state != core.SessionStateLost {
+		t.Fatalf("mark lost: %v %v %v", state, ok, err)
+	}
+	lost := record
+	lost.State = state
+	exports.records[id] = lost
+	reconcileReports(t, backend, 1)
+	if len(reportsByChild(t)) != 0 || len(unreviewedParents(t)) != 0 {
+		t.Fatal("suppressed child was reported or still unchecked")
+	}
+	exports.loaded()
+	reconcileReports(t, backend, 1)
+	if got := exports.loaded(); len(got) != 0 {
+		t.Fatalf("reloaded suppressed child %v", got)
+	}
+	if err := store.MarkMailboxEventFailed(key, "recipient unavailable"); err != nil {
+		t.Fatal(err)
+	}
+	reconcileReports(t, backend, 2)
+	if got := reportsByChild(t)[id]; got != 1 {
+		t.Fatalf("want one failure notice, got %d", got)
+	}
+	exports.loaded()
+	exports.records[id] = record
+	if err := store.SaveSession(&record); err != nil {
+		t.Fatal(err)
+	}
+	reconcileReports(t, backend, 1)
+	if got := exports.loaded(); !slices.Equal(got, []string{id}) || reportsByChild(t)[id] != 2 {
+		t.Fatalf("after recovery loaded %v reports %v", got, reportsByChild(t))
+	}
+}

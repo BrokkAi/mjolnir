@@ -53,12 +53,7 @@ func InstallWindowsWorkerAt(executor core.CommandExecutor, locator *core.Targets
 }
 
 // EnsureWindowsWorkerPublished ensures source is verified in the host store
-// and returns its target path, without creating a session or a pin. A runner
-// may reuse this path during a readiness wait, re-ensuring only when the start
-// marker is absent because collection may evict an unpinned entry. Runner subcommands write "hel-run-start" to stderr
-// before work and "hel-run-exit: <n>" at completion. Retry once only when the
-// start line is absent; a start without a trailer is an abnormal result and
-// must never be replayed. Strip both lines, preserving stdout and other stderr.
+// and returns its target path, without creating a session or a pin.
 func EnsureWindowsWorkerPublished(executor core.CommandExecutor, locator *core.TargetsTargetLocator, source string) (_ string, err error) {
 	ctx, cancel := workerDownloadContext(context.Background(), executor)
 	defer cancel(&err)
@@ -90,6 +85,37 @@ func ensureWindowsWorkerPublished(ctx context.Context, executor core.CommandExec
 		return "", err
 	}
 	return windowsJoin(windowsJoin(WindowsWorkerStoreRoot(), digest), "hel.exe"), nil
+}
+
+// Only the store's verify and ensure commands reserve status 77 for a
+// digest mismatch. An arbitrary worker command may itself exit with 77.
+func windowsStoreNeedsUpload(executor core.CommandExecutor, ssh *core.SshTarget, entry, expectedDigest string, check *core.CommandSpec) (bool, error) {
+	output, err := runWindowsStoreOperation(false, func() (core.CommandOutput, error) {
+		return executor.Execute(check)
+	}, nil)
+	if errors.Is(err, errWindowsWorkerMissing) {
+		return true, nil
+	}
+	// A damaged image may never run far enough to verify itself. Only
+	// publication may consult the file again, never a mutation deciding
+	// whether it can retry.
+	if errors.Is(err, errWindowsWorkerUnframed) && output.Status > 0 && output.Status != core.SSHTransportExitStatus {
+		probe := core.SSHWindowsStoreDigestCommand(ssh, entry).WithPurpose("check shared Windows worker digest")
+		if result, probeErr := executor.Execute(&probe); probeErr == nil && core.WindowsStoreDigestMismatch(result, expectedDigest) {
+			return true, nil
+		}
+	}
+	if err != nil {
+		return false, err
+	}
+	switch output.Status {
+	case 0:
+		return false, nil
+	case workerstore.WindowsStoreDigestMismatchExitCode:
+		return true, nil
+	default:
+		return false, fmt.Errorf("verify shared Windows worker exited with status %d: %s", output.Status, output.Stderr)
+	}
 }
 
 // EnsureWindowsRecoverySource publishes an already verified startup pin.
@@ -166,23 +192,7 @@ func installWindowsWorkerBinaryWithDigestContext(ctx context.Context, executor c
 		checkArgs = []string{"windows-store", "--operation", "ensure", "--expected-digest", digest, "--store", store}
 	}
 	check := targets.WindowsWorkerSubcommand(core.SshTrafficClassControl, ssh, entry, append([]string{"--hel-run"}, checkArgs...)).WithPurpose("verify shared Mjolnir worker")
-	checkStore := func() (bool, error) {
-		missing := errors.New("worker did not start")
-		output, err := runWindowsStoreOperation(false, func() (core.CommandOutput, error) { return executor.Execute(&check) }, func() error { return missing })
-		if errors.Is(err, missing) {
-			return true, nil
-		}
-		if err != nil {
-			return false, err
-		}
-		if output.Status == workerstore.WindowsStoreDigestMismatchExitCode {
-			return true, nil
-		}
-		if output.Status != 0 {
-			return false, fmt.Errorf("verify shared Windows worker exited with status %d: %s", output.Status, output.Stderr)
-		}
-		return false, nil
-	}
+	checkStore := func() (bool, error) { return windowsStoreNeedsUpload(executor, ssh, entry, digest, &check) }
 	miss, checkErr := checkStore()
 	if checkErr != nil {
 		return checkErr

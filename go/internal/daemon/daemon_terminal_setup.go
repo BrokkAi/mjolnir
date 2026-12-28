@@ -60,7 +60,7 @@ func (r *RuntimeState) RunDoctor(ctx context.Context) ([]string, error) {
 }
 
 // Rust: `SetupOperations::save_setup`.
-func (r *RuntimeState) SaveSetup(ctx context.Context, request client.SaveSetupRequest) (core.Config, error) {
+func (r *RuntimeState) SaveSetup(ctx context.Context, request client.SaveSetupRequest) (client.SetupSaveResult, error) {
 	var capabilities *core.ProfileCapabilitiesSnapshot
 	if catalog, found := r.profileCatalog.Get(); found {
 		snapshot := catalog.Snapshot()
@@ -80,10 +80,13 @@ func (r *RuntimeState) SaveSetup(ctx context.Context, request client.SaveSetupRe
 		return client.SaveAtWithCapabilities(core.ConfigPath(), request.Original, request.Updated, &sessions, capabilities)
 	})
 	if err != nil {
-		return core.Config{}, err
+		return client.SetupSaveResult{}, err
 	}
-	refreshRuntimeController(ctx, r)
-	return saved, nil
+	result := client.SetupSaveResult{Config: saved}
+	if revision := refreshRuntimeController(ctx, r); revision != 0 && r.activity.incarnation != "" {
+		result.Receipt = &client.SetupSaveReceipt{Incarnation: r.activity.incarnation, Revision: revision}
+	}
+	return result, nil
 }
 
 // Rust: `SetupOperations::api_credential`.
@@ -206,12 +209,6 @@ func (r *RuntimeState) ProbeQuotaProfiles(ctx context.Context, request client.Pr
 
 // Rust: `SetupOperations::subagent_options`.
 func (r *RuntimeState) SubagentOptions(ctx context.Context, request client.SubagentOptionsRequest) (core.SubagentOptions, error) {
-	var config core.Config
-	if request.Config != nil {
-		config = *request.Config
-	} else {
-		config = r.workerControllerProjection().Config
-	}
 	catalog, found := r.profileCatalog.Get()
 	if !found {
 		return core.SubagentOptions{}, errors.New("profile catalogue unavailable")
@@ -223,6 +220,10 @@ func (r *RuntimeState) SubagentOptions(ctx context.Context, request client.Subag
 	if request.Model != nil {
 		selection.Model = *request.Model
 	}
+	if request.Config != nil {
+		return catalog.DraftOptionsFor(ctx, request.Config, request.Profile, selection)
+	}
+	config := r.workerControllerProjection().Config
 	return catalog.OptionsFor(ctx, &config, request.Profile, selection)
 }
 

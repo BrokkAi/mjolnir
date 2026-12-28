@@ -127,6 +127,11 @@ func (r *RuntimeState) refreshBackgroundPolicies(ctx context.Context, tasks *asy
 }
 
 func (r *RuntimeState) ReloadController(ctx context.Context) error {
+	_, err := r.reloadController(ctx)
+	return err
+}
+
+func (r *RuntimeState) reloadController(ctx context.Context) (uint64, error) {
 	// Serialize installs so an earlier phone publication cannot overwrite
 	// a later completed lifecycle with the controller snapshot it loaded.
 	ack, err := func() (*async.OneshotReceiver[async.Result[struct{}]], error) {
@@ -158,7 +163,7 @@ func (r *RuntimeState) ReloadController(ctx context.Context) error {
 		}), nil
 	}()
 	if err != nil {
-		return err
+		return 0, err
 	}
 	if ack != nil {
 		result, recvErr := ack.Recv(ctx)
@@ -169,8 +174,7 @@ func (r *RuntimeState) ReloadController(ctx context.Context) error {
 			slog.Warn("role assignment sync failed", "error", result.Err)
 		}
 	}
-	r.publishRevision()
-	return nil
+	return r.publishRevision(), nil
 }
 
 // gainsMachine is whether after has a machine before does not. A machine
@@ -213,10 +217,18 @@ func (r *RuntimeState) missingTargetRecord(sessionID string, view *client.Manage
 
 // lifecycleOwnsPlacement is whether a running lifecycle operation, or a
 // container upgrade that will restart the session, owns the session's
-// placement, so no observation may record its loss.
+// placement, so no observation may record its loss. A container upgrade owns
+// it only once it has committed: before that it has not touched the
+// container, and a pending upgrade can wait for a long time.
 func (r *runtimeStateOwner) lifecycleOwnsPlacement(sessionID string) bool {
 	active, ok := r.lifecycle[sessionID]
-	return ok && (active.isRunning() || (active.kind == lifecycleKindUpgradeContainer && active.restartIntent != nil))
+	if !ok {
+		return false
+	}
+	if active.kind == lifecycleKindUpgradeContainer {
+		return (active.isRunning() || active.restartIntent != nil) && active.control.isCommitted()
+	}
+	return active.isRunning()
 }
 
 // checkoutReadFailed is whether a read of a session's checkout ran into its

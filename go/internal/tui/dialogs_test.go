@@ -3197,3 +3197,61 @@ func TestLateTargetTestResultAfterRetry(t *testing.T) {
 		})
 	}
 }
+
+func TestConfigReloadDuringTargetRename(t *testing.T) {
+	d := dashboardWithSession(runningSession())
+	d.beginTargetActions()
+	rename := func() {
+		clickDialogLabel(d, drawn(d, 120, 34), "Rename")
+		if editor := d.mode.(ModeConfigId); editor.oldID != "podman" {
+			t.Fatalf("renaming %q", editor.oldID)
+		}
+	}
+	rename()
+	added := config()
+	added.Targets["alpha"] = added.Targets["podman"]
+	d.installConfig(added)
+	d.HandleKey(key(tea.KeyEscape))
+	rename()
+
+	removed := config()
+	removed.Targets["alpha"] = removed.Targets["podman"]
+	delete(removed.Targets, "podman")
+	openSettingsFromLaunchFailure(t, d)
+	d.SetupSaved(setupDialogMut(d.mode).generation, removed, false, nil)
+	dialog := d.mode.(ModeTargetActions)
+	if dialog.targetIndex != 0 || !slices.Equal(dialog.targetIDs, []string{"alpha"}) || !dialog.form.IsFocused(DialogControlTargetList) {
+		t.Fatalf("stale rename destination: %#v", dialog.TargetActionsDialog)
+	}
+}
+
+func TestConfigReloadDuringTargetTest(t *testing.T) {
+	d := dashboardWithSession(runningSession())
+	d.beginTargetActions()
+	run := clickDialogLabel(d, drawn(d, 120, 34), "Test").(DashboardActionTestTarget)
+	openSettingsFromLaunchFailure(t, d)
+	empty := config()
+	clear(empty.Targets)
+	d.SetConfig(empty)
+	d.ApplyTargetTest(run.Run, nil, nil)
+	d.HandleKey(key(tea.KeyEscape))
+	dialog := d.mode.(ModeTargetActions)
+	if len(dialog.targetIDs) != 0 || dialog.testing != nil || dialog.result == nil || dialog.result.targetID != run.TargetID {
+		t.Fatalf("lost test result on empty list: %#v", dialog.TargetActionsDialog)
+	}
+	d.installConfig(config())
+	if dialog.targetIDs[dialog.targetIndex] != run.TargetID {
+		t.Fatalf("target list failed to repopulate: %v", dialog.targetIDs)
+	}
+}
+
+func TestConfigReloadRemovesProfileBeingRenamed(t *testing.T) {
+	d := dashboardWithSession(runningSession())
+	d.mode = ModeConfigId{&ConfigIdEditor{kind: ConfigEntryKindProfile, oldID: "claude-1"}}
+	updated := config()
+	delete(updated.Profiles, "claude-1")
+	d.installConfig(updated)
+	if !isMode[ModeDashboard](d.mode) {
+		t.Fatalf("removed profile still editable: %T", d.mode)
+	}
+}

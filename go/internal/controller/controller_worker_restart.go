@@ -320,6 +320,9 @@ func workerLivenessIsDead(output core.CommandOutput) bool {
 // A reconstructed pathname cannot repair a process's unlinked cwd.
 // Reuse the upgrade reservation before replacing only this parent.
 func (c *Controller) restartWorkerAfterCheckoutRecovery(ctx context.Context, sessionID string, discardQueue bool, stagedAwsProfile *workerlaunch.StagedWorkerProfile, executor core.CommandExecutor, rebindWorkspaceID *string) (core.MaterializedSession, error) {
+	if err := store.RequireNoStartingParkedMove(sessionID); err != nil {
+		return core.MaterializedSession{}, err
+	}
 	backend, root, err := c.workerPlacement(ctx, sessionID)
 	if err != nil {
 		return core.MaterializedSession{}, err
@@ -473,7 +476,7 @@ func (c *Controller) upgradeSessionWorker(ctx context.Context, admission *core.S
 	if WorkerRunsInstalledBuild(reportedBuild, installed) {
 		return WorkerUpgradeOutcomeAlreadyCurrent{Build: installed}, nil
 	}
-	owned, err := store.ContainerUpgradeOwnsTarget(sessionID)
+	owned, err := store.ContainerUpgradeRecorded(sessionID)
 	if err != nil {
 		return nil, err
 	}
@@ -519,7 +522,7 @@ func (c *Controller) upgradeSessionWorker(ctx context.Context, admission *core.S
 	if err := owner.VerifyTarget(target); err != nil {
 		return nil, err
 	}
-	owned, err = store.ContainerUpgradeOwnsTarget(sessionID)
+	owned, err = store.ContainerUpgradeRecorded(sessionID)
 	if err != nil {
 		return nil, err
 	}
@@ -792,7 +795,7 @@ func (c *Controller) replaceSessionWorkerFor(_ context.Context, admission *core.
 		}
 		reconnect := plan.Commands[0]
 		installed := core.WorkerBuildID()
-		owned, err := store.ContainerUpgradeOwnsTarget(sessionID)
+		owned, err := store.ContainerUpgradeRecorded(sessionID)
 		if err != nil {
 			return err
 		}
@@ -830,7 +833,7 @@ func (c *Controller) replaceSessionWorkerFor(_ context.Context, admission *core.
 			return err
 		}
 		if purpose == workerSwapPurposeSuspendUpgrade {
-			owned, err = store.ContainerUpgradeOwnsTarget(sessionID)
+			owned, err = store.ContainerUpgradeRecorded(sessionID)
 			if err != nil {
 				return err
 			}
@@ -1267,17 +1270,7 @@ func (c *Controller) restartWorkerWithInstalledBinary(ctx context.Context, sessi
 				return sessionruntime.StandaloneSession{}, err
 			}
 			if pending != nil {
-				output, err := workerstaging.ProbeWorkerLiveness(executor, restart.Backend, sessionID, restart.WorkerRoot)
-				if err != nil {
-					return sessionruntime.StandaloneSession{}, err
-				}
-				if !workerLivenessIsDead(output) {
-					return sessionruntime.StandaloneSession{}, errors.New("worker replacement is still booting; reconnect before restarting it")
-				}
-				if err := workerstaging.FenceDeadWorker(ctx, owner, executor, restart.Backend, restart.WorkerRoot); err != nil {
-					return sessionruntime.StandaloneSession{}, err
-				}
-				if err := owner.SettleDeadRestart(ctx, target); err != nil {
+				if err := workerstaging.SettleDeadWorkerForRepair(ctx, owner, target, executor, restart.Backend, restart.WorkerRoot); err != nil {
 					return sessionruntime.StandaloneSession{}, err
 				}
 			}
@@ -1337,17 +1330,7 @@ func (c *Controller) startInstalledWorker(ctx context.Context, sessionID string,
 					return sessionruntime.StandaloneSession{}, err
 				}
 				if core.WorkerRestartMachineLaunch(phase, intent.OperationID == owner.BootID(), true) == core.WorkerRestartMachineEffectProbeDeadAndSettle {
-					output, err := workerstaging.ProbeWorkerLiveness(executor, restart.Backend, sessionID, restart.WorkerRoot)
-					if err != nil {
-						return sessionruntime.StandaloneSession{}, err
-					}
-					if !workerLivenessIsDead(output) {
-						return sessionruntime.StandaloneSession{}, errors.New("worker replacement is still booting")
-					}
-					if err := workerstaging.FenceDeadWorker(ctx, owner, executor, restart.Backend, restart.WorkerRoot); err != nil {
-						return sessionruntime.StandaloneSession{}, err
-					}
-					if err := owner.SettleDeadRestart(ctx, target); err != nil {
+					if err := workerstaging.SettleDeadWorkerForRepair(ctx, owner, target, executor, restart.Backend, restart.WorkerRoot); err != nil {
 						return sessionruntime.StandaloneSession{}, err
 					}
 				}

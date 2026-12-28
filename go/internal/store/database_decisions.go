@@ -963,6 +963,7 @@ func resetWorkCompleteInTx(tx *Transaction, sessionID string, child bool, baseli
 	}
 	if n > 0 {
 		tx.decisionCardsWithdrawn = true
+		markWorkCompleteChanged(sessionID)
 	}
 	return nil
 }

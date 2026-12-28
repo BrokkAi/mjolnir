@@ -586,24 +586,41 @@ func (c *dashboardContext) startChatAttach(sessionID string) {
 	)
 }
 
-// trackPathInput remembers the path-input operation in flight; a new one
-// asks the previous one to stop. Cancellation is cooperative, so this only
-// requests it.
-func (c *dashboardContext) trackPathInput(cancelled *atomic.Bool) {
-	previous := c.pathInputJob
-	c.pathInputJob = &pathInputJob{draft: c.dashboard.PathInputContext(), cancelled: cancelled}
-	if previous != nil {
+// Settings and the screen beneath it can each have a request in flight.
+// Only a newer request for the same draft supersedes an existing job.
+type pathJobs map[string]*pathInputJob
+
+func (jobs *pathJobs) track(job *pathInputJob) {
+	if *jobs == nil {
+		*jobs = make(pathJobs)
+	}
+	if previous := (*jobs)[job.draft]; previous != nil {
 		previous.cancelled.Store(true)
+	}
+	(*jobs)[job.draft] = job
+}
+
+// finish rejects late replies, including those already queued at cancellation.
+func (jobs pathJobs) finish(job *pathInputJob) bool {
+	if job == nil || jobs[job.draft] != job {
+		return false
+	}
+	delete(jobs, job.draft)
+	return true
+}
+
+func (jobs pathJobs) cancelStale(dashboard *tui.DashboardState) {
+	for draft, job := range jobs {
+		if !dashboard.HasPathDraft(draft) {
+			delete(jobs, draft)
+			job.cancelled.Store(true)
+		}
 	}
 }
 
-// trackCompletion remembers the completion request in flight. Only one is
-// useful at a time, so a new one cancels the last.
-func (c *dashboardContext) trackCompletion(job *pathInputJob) {
-	if previous := c.completionJob; previous != nil {
-		previous.cancelled.Store(true)
-	}
-	c.completionJob = job
+// The dialog handles even a cancelled validation reply so it can end its wait.
+func (c *dashboardContext) trackPathInput(cancelled *atomic.Bool) {
+	c.pathChecks.track(&pathInputJob{draft: c.dashboard.PathInputContext(), cancelled: cancelled})
 }
 
 // trackDiscovery remembers the project discovery in flight. The picker waits
@@ -616,15 +633,8 @@ func (c *dashboardContext) trackDiscovery(job *pathInputJob) {
 }
 
 func (c *dashboardContext) cancelStalePathInput() {
-	inputContext := c.dashboard.PathInputContext()
-	if job := c.pathInputJob; job != nil && job.draft != inputContext {
-		c.pathInputJob = nil
-		job.cancelled.Store(true)
-	}
-	if job := c.completionJob; job != nil && job.draft != inputContext {
-		c.completionJob = nil
-		job.cancelled.Store(true)
-	}
+	c.pathChecks.cancelStale(c.dashboard)
+	c.completions.cancelStale(c.dashboard)
 	// A discovery belongs to the picker that asked, not to the path draft.
 	if job := c.discoveryJob; job != nil {
 		if current, ok := c.dashboard.ProjectDiscoveryContext(); !ok || current != job.draft {

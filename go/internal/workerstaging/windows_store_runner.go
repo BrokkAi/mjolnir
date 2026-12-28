@@ -13,61 +13,53 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
 )
 
-var windowsStoreStart = []byte("hel-run-start\n")
 var windowsStoreExit = []byte("hel-run-exit: ")
 
-// A non-255 result without a start marker means Windows did not launch the
-// helper. An unlaunchable existing image is accepted as a miss: publication
-// retries once and reports any actual access error, leaving cleanup to collection.
-func windowsStoreDidNotStart(output core.CommandOutput) bool {
-	start := bytes.Index(output.Stderr, windowsStoreStart)
-	return output.Status != 255 && (start < 0 || (start > 0 && output.Stderr[start-1] != '\n'))
-}
+var errWindowsWorkerUnframed = errors.New("Windows worker outcome unknown")
+var errWindowsWorkerMissing = errors.New("Windows worker executable missing")
 
-// runWindowsStoreOperation retries only commands which did not start. A
-// started command without a completion marker may have changed the target.
+// Only the shell branch that skipped dispatch permits publication and one
+// retry. Losing either worker marker leaves the outcome unknown.
 func runWindowsStoreOperation(sensitive bool, run func() (core.CommandOutput, error), ensure func() error) (core.CommandOutput, error) {
 	for attempt := 0; ; attempt++ {
 		output, err := run()
 		if err != nil {
 			return output, err
 		}
-		start := bytes.Index(output.Stderr, windowsStoreStart)
-		// A sensitive command's errors keep only what was printed before the
-		// helper started: what follows can be the program's own output.
-		before := output.Stderr[:max(start, 0):max(start, 0)]
-		failure := func(message string, detail []byte) error {
-			if sensitive && start >= 0 {
-				if len(bytes.TrimSpace(before)) == 0 {
-					return errors.New(message)
-				}
-				detail = before
-			}
-			return fmt.Errorf("%s: %s", message, detail)
-		}
-		if start < 0 || (start > 0 && output.Stderr[start-1] != '\n') {
-			if !windowsStoreDidNotStart(output) {
-				return output, failure(fmt.Sprintf("Windows worker transport failed with status %d", output.Status), output.Stderr)
-			}
-			if attempt != 0 {
-				return output, failure("Windows worker did not start", output.Stderr)
+		if core.WindowsProgramMissing(output) {
+			if ensure == nil || attempt != 0 {
+				return output, errWindowsWorkerMissing
 			}
 			if err := ensure(); err != nil {
 				return output, fmt.Errorf("publish Windows worker: %w", err)
 			}
 			continue
 		}
-		stderr := append([]byte{}, output.Stderr[:start]...)
-		stderr = append(stderr, output.Stderr[start+len(windowsStoreStart):]...)
+		// Without a start line, none of the diagnostics are known to
+		// precede the sensitive command's own output.
+		before, after, started := core.WindowsWorkerStart(output.Stderr)
+		failure := func(cause error, detail []byte) error {
+			if sensitive {
+				detail = before
+			}
+			if len(bytes.TrimSpace(detail)) == 0 {
+				return cause
+			}
+			return fmt.Errorf("%w: %s", cause, detail)
+		}
+		if !started {
+			return output, failure(fmt.Errorf("%w (status %d)", errWindowsWorkerUnframed, output.Status), output.Stderr)
+		}
+		stderr := bytes.Join([][]byte{before, after}, nil)
 		end := bytes.LastIndex(stderr, windowsStoreExit)
 		if end <= 0 || stderr[end-1] != '\n' || len(stderr) == 0 || stderr[len(stderr)-1] != '\n' {
 			output.Stderr = stderr
-			return output, failure("Windows worker started but did not report completion", stderr)
+			return output, failure(errors.New("Windows worker started but did not report completion"), stderr)
 		}
 		status, err := strconv.Atoi(string(stderr[end+len(windowsStoreExit) : len(stderr)-1]))
 		if err != nil || status != output.Status {
 			output.Stderr = stderr
-			return output, failure("Windows worker reported an invalid exit status", stderr[end:])
+			return output, failure(errors.New("Windows worker reported an invalid exit status"), stderr[end:])
 		}
 		// The writer adds exactly one newline to put the marker on its own line.
 		output.Stderr = stderr[:end-1]
@@ -75,11 +67,9 @@ func runWindowsStoreOperation(sensitive bool, run func() (core.CommandOutput, er
 	}
 }
 
-// WindowsStoreRunner reuses a verified host-store executable. Commands emit
-// hel-run-start before work and hel-run-exit: <status> on completion. A complete
-// pair returns the program status and output, stripping both lines and preserving
-// stdout. A start without an exit is an error and is never retried. No start
-// permits one re-ensure and retry; read-only calls instead report unavailable.
+// WindowsStoreRunner reuses a verified host-store executable. A complete
+// hel-run-start/hel-run-exit pair returns the program's status and output.
+// Only a confirmed missing executable may trigger re-publication.
 type WindowsStoreRunner struct {
 	executor   core.CommandExecutor
 	locator    *core.TargetsTargetLocator
@@ -88,8 +78,7 @@ type WindowsStoreRunner struct {
 	readOnly   bool
 }
 
-// NewWindowsStoreRunner ensures the build once; later calls only ensure again
-// if the start marker proves the command did not begin.
+// NewWindowsStoreRunner ensures the build before its first use.
 func NewWindowsStoreRunner(executor core.CommandExecutor, locator *core.TargetsTargetLocator, source string) (_ *WindowsStoreRunner, err error) {
 	ctx, cancel := workerDownloadContext(context.Background(), executor)
 	defer cancel(&err)
@@ -169,7 +158,6 @@ func (r *WindowsStoreRunner) runWithInput(args []string, allowEnsure, recovery b
 	if ssh == nil {
 		return core.CommandOutput{}, fmt.Errorf("Windows host required")
 	}
-	var last core.CommandOutput
 	run := func() (core.CommandOutput, error) {
 		traffic := core.SshTrafficClassControl
 		if inputPath != "" {
@@ -179,23 +167,16 @@ func (r *WindowsStoreRunner) runWithInput(args []string, allowEnsure, recovery b
 		if inner != nil {
 			command = command.Wrapping(inner)
 		}
-		var output core.CommandOutput
-		var err error
 		if inputPath == "" {
-			output, err = r.executor.Execute(&command)
-		} else {
-			output, err = runWindowsStoreWithInput(inputPath, func(input io.Reader) (core.CommandOutput, error) {
-				return r.executor.ExecuteWithStdin(&command, input)
-			})
+			return r.executor.Execute(&command)
 		}
-		last = output
-		return output, err
+		return runWindowsStoreWithInput(inputPath, func(input io.Reader) (core.CommandOutput, error) {
+			return r.executor.ExecuteWithStdin(&command, input)
+		})
 	}
 	ensure := func() error {
 		if !allowEnsure {
-			// SSH itself uses 255 for transport failure. It proves nothing
-			// about the target executable and must not trigger preparation.
-			if recovery && windowsStoreDidNotStart(last) {
+			if recovery {
 				return ErrWindowsWorkerNeedsPreparation
 			}
 			return fmt.Errorf("published Windows worker unavailable")

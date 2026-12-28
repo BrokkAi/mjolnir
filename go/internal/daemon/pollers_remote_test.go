@@ -1279,3 +1279,32 @@ func TestQueuedPromptEntriesHideMailboxWakes(t *testing.T) {
 		t.Fatalf("entries = %#v", entries)
 	}
 }
+
+func TestRuntimeLaunchConfigWatchAdvancesSilentlyOnlyForRevisionChanges(t *testing.T) {
+	snapshot := wiretypes.RuntimeProjection{Incarnation: "first", Revision: 1}
+	watch := async.NewWatchCell(RuntimeLaunchConfigFrom(&snapshot))
+	feed := daemonfeed.NewFeed[daemonfeed.RuntimeLaunchConfig](daemonfeed.NewWatchSource(watch))
+	snapshot.Revision++
+	publishRuntimeLaunchConfig(watch, RuntimeLaunchConfigFrom(&snapshot))
+	if _, ok := feed.NextReady(); ok {
+		t.Fatal("revision alone woke the dashboard")
+	}
+	if got := feed.Latest(); got.Incarnation != "first" || got.Revision != 2 {
+		t.Fatalf("latest publication = %q at %d", got.Incarnation, got.Revision)
+	}
+
+	snapshot.Revision++
+	snapshot.Metadata.DefaultTargets = wiretypes.SortedStringSet{"host": {}}
+	publishRuntimeLaunchConfig(watch, RuntimeLaunchConfigFrom(&snapshot))
+	got, ok := feed.NextReady()
+	if _, present := got.Config.DefaultTargets["host"]; !ok || got.Revision != 3 || !present {
+		t.Fatal("changed config and its revision were not delivered together")
+	}
+
+	snapshot.Incarnation = "second"
+	snapshot.Revision = 1
+	publishRuntimeLaunchConfig(watch, RuntimeLaunchConfigFrom(&snapshot))
+	if got, ok := feed.NextReady(); !ok || got.Incarnation != "second" || got.Revision != 1 {
+		t.Fatalf("daemon replacement = %q at %d, delivered %v", got.Incarnation, got.Revision, ok)
+	}
+}

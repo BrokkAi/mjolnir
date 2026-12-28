@@ -820,14 +820,32 @@ func checkPreparedSuspendParticipant(ctx context.Context, prepared suspendPrepar
 	return entry, nil
 }
 
-// checkSuspendPreparation compares every participant with its admitted placement.
-func checkSuspendPreparation(ctx context.Context, sessionID string, cascadeOwned bool) error {
+// Check under session admission, before either Suspend or permanent child
+// close records an intent that would take the wake away from Move recovery.
+func checkSuspendPreparation(ctx context.Context, sessionID string, cascadeOwned bool, invocation suspendInvocation) error {
 	prepared, _ := ctx.Value(suspendPreparationKey{}).(suspendPreparation)
-	loaded, err := blocking(ctx, controller.ControllerLoad)
+	ids, err := blocking(ctx, func() ([]string, error) {
+		loaded, err := controller.ControllerLoad()
+		if err != nil {
+			return nil, err
+		}
+		ids := suspendParticipantIDs(&loaded, sessionID, cascadeOwned)
+		for _, id := range ids {
+			// An accepted parent must finish. The cascade checks each child
+			// under its own admission and reports any refusal to the parent.
+			if invocation == suspendInvocationRecovery && id != sessionID {
+				continue
+			}
+			if err := store.RequireNoStartingParkedMove(id); err != nil {
+				return nil, err
+			}
+		}
+		return ids, nil
+	})
 	if err != nil {
 		return err
 	}
-	for _, id := range suspendParticipantIDs(&loaded, sessionID, cascadeOwned) {
+	for _, id := range ids {
 		if _, err := checkPreparedSuspendParticipant(ctx, prepared, id); err != nil {
 			return err
 		}
@@ -870,7 +888,7 @@ func (r *RuntimeState) suspendOriginWork(ctx context.Context, sessionID string, 
 		return nil, errors.New("unknown session")
 	}
 	cascadeOwned := invocation == suspendInvocationStandalone || invocation == suspendInvocationPermanentClose || (recovery != nil && !recovery.autoSuspended)
-	if err := checkSuspendPreparation(ctx, sessionID, cascadeOwned); err != nil {
+	if err := checkSuspendPreparation(ctx, sessionID, cascadeOwned, invocation); err != nil {
 		if errors.Is(err, errWindowsCreateDestinationChanged) {
 			return nil, core.RefusalPreconditionf("The session placement changed during suspension preparation; retry the suspension.").Final()
 		}
@@ -945,6 +963,16 @@ func (r *RuntimeState) suspendOriginWork(ctx context.Context, sessionID string, 
 			if record == nil {
 				return nil, errors.New("unknown session")
 			}
+		}
+	}
+	// History-only skips the live Git inventory. Reject it before recording
+	// Closing, but let an interrupted close choose among its existing copies.
+	if consent.HistoryOnly && controller.CloseRouteFor(record, ownsEnvironment) == controller.CloseRouteGraceful {
+		executor := newDaemonStageReportingExecutor(control.executor(), state, sessionID)
+		if err := resumableOffWorker(&executor, "check history-only suspend", func() error {
+			return controller.ValidateHistoryOnlySuspend(record, &loaded.Config, &executor)
+		}); err != nil {
+			return nil, err
 		}
 	}
 	// Closing durably records admission; recovery finishes teardown without
@@ -1697,7 +1725,7 @@ func (r *RuntimeState) CloseSubagentRequest(ctx context.Context, sessionID strin
 					return nil, core.OperationCancelled("operation cancelled before the session began to stop")
 				}
 				runSuspendTestHook(ctx, &childCloseBeforeCommitTestHook)
-				if err := checkSuspendPreparation(ctx, sessionID, false); err != nil {
+				if err := checkSuspendPreparation(ctx, sessionID, false, suspendInvocationPermanentClose); err != nil {
 					if errors.Is(err, errWindowsCreateDestinationChanged) {
 						return daemonLifecycleResultDone{retryPreparation: true}, nil
 					}
@@ -1860,8 +1888,8 @@ func (r *RuntimeState) suspendWithLoadedControllerReserved(ctx context.Context, 
 	if !known {
 		return nil, errors.New("session has no environment binding")
 	}
-	route := daemonCloseRoute(session, ownsEnvironment)
-	if route == closeRouteDone || route == closeRouteDeferredCleanup {
+	route := controller.CloseRouteFor(session, ownsEnvironment)
+	if route == controller.CloseRouteDone || route == controller.CloseRouteDeferredCleanup {
 		if err := r.stopSubagentsBeforeClose(sessionID, commit, cascadeOwned)(ctx); err != nil {
 			return nil, err
 		}
@@ -1876,19 +1904,19 @@ func (r *RuntimeState) suspendWithLoadedControllerReserved(ctx context.Context, 
 			}
 			r.wakeKeepS3Cleanup()
 		}
-		if route == closeRouteDeferredCleanup {
+		if route == controller.CloseRouteDeferredCleanup {
 			return daemonLifecycleResultDeferredCleanup{}, nil
 		}
 		return daemonLifecycleResultDone{}, nil
 	}
 	var deferred bool
 	switch route {
-	case closeRouteBorrower:
+	case controller.CloseRouteBorrower:
 		deferred, err = controllerArg.SuspendSubagentControlledReserved(ctx, sessionAdmission, sessionID, executor, &r.sessionManager,
 			r.stopSubagentsBeforeClose(sessionID, commit, cascadeOwned), heldReservation, closeKind)
 	// `prepare_suspension` marks a live session `Closing`,
 	// so this is also the route of every live workspace-owning suspend.
-	case closeRouteRecoverInterrupted:
+	case controller.CloseRouteRecoverInterrupted:
 		deferred, err = controllerArg.RecoverInterruptedCloseManagedReserved(ctx, sessionAdmission, sessionID, executor, &r.sessionManager, consent,
 			r.stopSubagentsBeforeClose(sessionID, commit, cascadeOwned), settlement, retry, heldReservation)
 	// Nothing to archive and no relay to latch, so this
@@ -1896,7 +1924,7 @@ func (r *RuntimeState) suspendWithLoadedControllerReserved(ctx context.Context, 
 	// decided after `wait_before_close` let any live
 	// create or resume finish, so a session that is still
 	// genuinely provisioning is not caught here.
-	case closeRouteSettleWithoutCheckpoint:
+	case controller.CloseRouteSettleWithoutCheckpoint:
 		deferred, err = r.settleWithoutCheckpoint(ctx, sessionID, controllerArg, executor, commit, cascadeOwned, settlement, heldReservation)
 	default:
 		deferred, err = controllerArg.SuspendSessionManagedControlledReserved(ctx, sessionAdmission, sessionID, executor, &r.sessionManager, consent,
