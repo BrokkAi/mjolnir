@@ -959,24 +959,15 @@ func (c *NotificationCard) ItemIdentity(session string, item int) (string, bool)
 		if c.Form == nil {
 			return "", false
 		}
-		return FormIdentity(c.ItemDestination(session, item), c.Form.RequestID, c.Form.RaisedAtMs)
+		// An unknown raise time is not an identity: keying it with 0 would
+		// make a just-answered form look like a new one and alert again.
+		if c.Form.RaisedAtMs == 0 {
+			return "", false
+		}
+		identity = []any{"form", c.ItemDestination(session, item), c.Form.RequestID, c.Form.RaisedAtMs}
 	default:
 		return "", false
 	}
-	return notificationIdentity(identity)
-}
-
-// FormIdentity is the durable notify-once key for a live form, shared by
-// NotificationCard.ItemIdentity and Web Push.
-func FormIdentity(holder, requestID string, raisedAtMs int64) (string, bool) {
-	// An unknown raise time would make a just-answered form look new.
-	if raisedAtMs == 0 {
-		return "", false
-	}
-	return notificationIdentity([]any{"form", holder, requestID, raisedAtMs})
-}
-
-func notificationIdentity(identity []any) (string, bool) {
 	encoded, err := jsonvalue.Marshal(identity)
 	if err != nil {
 		panic(fmt.Sprintf("a notification identity serializes: %v", err))

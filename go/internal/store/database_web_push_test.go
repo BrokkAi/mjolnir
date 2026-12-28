@@ -269,11 +269,11 @@ func TestPromotedQuestionPushUsesTheCardOwnerMutePreference(t *testing.T) {
 	for _, c := range []struct {
 		parentMuted, childMuted bool
 		owner                   string
-		wantAlert               bool
+		expected                *string
 	}{
-		{false, true, "parent", true},
-		{true, true, "parent", false},
-		{false, false, "child", true},
+		{false, true, "parent", pushTestPointer("parent")},
+		{true, true, "parent", nil},
+		{false, false, "child", pushTestPointer("child")},
 	} {
 		db := pushTestOpen(t, filepath.Join(t.TempDir(), "push.sqlite3"))
 		if err := pushSubscribeWith(db, pushTestSubscription(), l10n.English); err != nil {
@@ -302,23 +302,33 @@ func TestPromotedQuestionPushUsesTheCardOwnerMutePreference(t *testing.T) {
 			Message:    "Approve?",
 		}
 		due := pushTestClaim(t, db, &runtime, 1)
-		if len(due) != 1 {
+		expectedDue := 0
+		if c.expected != nil {
+			expectedDue = 1
+		}
+		if len(due) != expectedDue {
 			t.Fatalf("%+v: due = %d", c, len(due))
 		}
-		notice := pushTestNotice(t, &due[0])
-		if notice.SessionID == nil || *notice.SessionID != c.owner || notice.URL != "/#conversation/child" {
-			t.Fatalf("%+v: notice = %+v", c, notice)
-		}
 		_, events := pushTestAlerts(t, db, pushTestZero())
-		if c.wantAlert {
-			if len(events) != 1 || events[0].Destination != "child" {
-				t.Fatalf("%+v: alerts = %+v", c, events)
+		if len(events) != len(due) {
+			t.Fatalf("%+v: alerts = %d", c, len(events))
+		}
+		if c.expected != nil {
+			notice := pushTestNotice(t, &due[0])
+			if notice.SessionID == nil || *notice.SessionID != *c.expected {
+				t.Fatalf("%+v: notice session = %v", c, notice.SessionID)
 			}
-		} else if len(events) != 0 {
-			t.Fatalf("muted alerts = %+v", events)
+			if events[0].Destination != "child" {
+				t.Fatalf("%+v: alert destination = %s", c, events[0].Destination)
+			}
+			if notice.URL != "/#conversation/child" {
+				t.Fatalf("%+v: url = %s", c, notice.URL)
+			}
 		}
 	}
 }
+
+func pushTestPointer[T any](value T) *T { return &value }
 
 func TestAlertDecisionIsIndependentOfPresenceDevicesAndReusedFormIDs(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "alerts.sqlite3")
