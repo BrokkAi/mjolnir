@@ -22,6 +22,18 @@ func supplyLaunchWorker(t *testing.T) {
 	}
 }
 
+func TestLaunchWorkerSourceInvalidConfigIsPrecondition(t *testing.T) {
+	if !inIsolatedParkedTest(t) {
+		return
+	}
+	resumeMust(t, os.MkdirAll(filepath.Dir(core.ConfigPath()), 0o755))
+	resumeMust(t, os.WriteFile(core.ConfigPath(), []byte("invalid = ["), 0o600))
+	err := checkLaunchWorkerSource("podman", "app")
+	if refusal, ok := core.RefusalOf(err); !ok || refusal.Kind() != core.RefusalKindPrecondition {
+		t.Fatalf("want configuration precondition, got %v", err)
+	}
+}
+
 func TestDirectoryLaunchWorkerSource(t *testing.T) {
 	const custom = "example/custom:latest"
 	for _, tc := range []struct {

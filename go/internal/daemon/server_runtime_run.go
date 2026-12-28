@@ -116,7 +116,7 @@ func cloneUpgradeWork(work *core.UpgradeWork) *core.UpgradeWork {
 func checkLaunchWorkerSource(targetID, bundleID string) error {
 	config, err := core.ConfigLoad()
 	if err != nil {
-		return err
+		return core.RefusalPrecondition(err.Error()).Wrap(err)
 	}
 	c := controller.ConfigOnlyController(config)
 	return c.CheckLaunchWorkerSource(targetID, bundleID, core.ProcessExecutor{})
