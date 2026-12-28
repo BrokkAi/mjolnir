@@ -430,12 +430,12 @@ func claudeCloudEnvironment(host map[string]string, profile map[string]string) m
 				forward(name, value)
 			}
 		}
-		filesAndSSO, inheritIdentity := claudeHostAWSAccess(profile, auth.AWS)
-		if !filesAndSSO {
+		access := claudeHostAWSAccess(profile, auth.AWS)
+		if !access.files {
 			break
 		}
-		// Each file can refer to the other or to the SSO cache. A profile
-		// choosing either file owns the identity, including static credentials.
+		// Keep both paths visible in the empty HOME so the AWS SDK can
+		// resolve the selected profile and decide credential precedence.
 		files := [][2]string{
 			{"AWS_SHARED_CREDENTIALS_FILE", "credentials"},
 			{"AWS_CONFIG_FILE", "config"},
@@ -455,7 +455,7 @@ func claudeCloudEnvironment(host map[string]string, profile map[string]string) m
 				forward(name, path)
 			}
 		}
-		if inheritIdentity {
+		if access.inheritIdentity {
 			for _, name := range slices.Concat(claudeAWSSelectors, claudeStaticAWSCredentials, []string{auth.AWS.APIKey}) {
 				if value, set := host[name]; set {
 					forward(name, value)
@@ -484,39 +484,34 @@ func claudeCloudEnvironment(host map[string]string, profile map[string]string) m
 	return forwarded
 }
 
-// An explicit profile or file can still require the host's AWS files and
-// cached login when instance metadata is enabled. Metadata alone must not
-// pick up the host's default login in the compaction sandbox.
-func claudeHostAWSAccess(profile map[string]string, aws core.AuthSchemeAws) (filesAndSSO, inheritIdentity bool) {
+type claudeAWSAccess struct {
+	files, sso, inheritIdentity bool
+}
+
+func claudeHostAWSAccess(profile map[string]string, aws core.AuthSchemeAws) claudeAWSAccess {
 	target := core.ThisMachineOS()
 	if aws.SkipsAuth(profile, target) || aws.MissingWorkspace(profile, target) {
-		return false, false
+		return claudeAWSAccess{}
 	}
-	_, ownIdentity := core.LookupEnvironmentForTarget(profile, "AWS_ROLE_ARN", target)
+	access := claudeAWSAccess{files: true, sso: true, inheritIdentity: true}
 	for _, name := range slices.Concat(claudeStaticAWSCredentials, []string{aws.APIKey}) {
 		if name == "" {
 			continue
 		}
 		if value, set := core.LookupEnvironmentForTarget(profile, name, target); set {
+			// Even a cleared credential rules out mixing in host keys.
+			access.inheritIdentity = false
 			if strings.TrimSpace(value) != "" {
-				return false, false
+				access.sso = false
 			}
-			// A cleared credential rules out mixing in host keys but leaves file-based login available.
-			ownIdentity = true
 		}
 	}
-	for _, name := range []string{"AWS_PROFILE", "AWS_DEFAULT_PROFILE", "AWS_CONFIG_FILE", "AWS_SHARED_CREDENTIALS_FILE"} {
-		if value, set := core.LookupEnvironmentForTarget(profile, name, target); set {
-			if strings.TrimSpace(value) != "" {
-				return true, false
-			}
-			ownIdentity = true
+	for _, name := range slices.Concat(claudeAWSSelectors, []string{"AWS_CONFIG_FILE", "AWS_SHARED_CREDENTIALS_FILE"}) {
+		if _, set := core.LookupEnvironmentForTarget(profile, name, target); set {
+			access.inheritIdentity = false
 		}
 	}
-	if disabled, _ := core.LookupEnvironmentForTarget(profile, "AWS_EC2_METADATA_DISABLED", target); disabled == "false" {
-		return false, false
-	}
-	return true, !ownIdentity
+	return access
 }
 
 func claudeSSOCacheSource(host map[string]string, profile map[string]string) (string, bool) {
@@ -524,7 +519,7 @@ func claudeSSOCacheSource(host map[string]string, profile map[string]string) (st
 	if !ok || auth.Kind != core.ClaudeEnvironmentAuthAWS {
 		return "", false
 	}
-	if filesAndSSO, _ := claudeHostAWSAccess(profile, auth.AWS); !filesAndSSO {
+	if !claudeHostAWSAccess(profile, auth.AWS).sso {
 		return "", false
 	}
 	home := host["HOME"]

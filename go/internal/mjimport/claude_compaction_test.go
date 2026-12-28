@@ -505,38 +505,30 @@ func TestClaudeCompactionAWSForwarding(t *testing.T) {
 	const platform = "ANTHROPIC_AWS_API_KEY"
 	host := map[string]string{"HOME": home, bedrock: "bedrock", platform: "platform", "AWS_ACCESS_KEY_ID": "host"}
 	backend := newClaudePrintCompactionBackend(context.Background(), "", host, nil, nil, nil, "")
+	const credentials = "AWS_SHARED_CREDENTIALS_FILE"
+	bedrockIdentity := map[string]string{credentials: file, bedrock: "bedrock", "AWS_ACCESS_KEY_ID": "host"}
+	platformIdentity := map[string]string{credentials: file, platform: "platform", "AWS_ACCESS_KEY_ID": "host"}
+	filesOnly := map[string]string{credentials: file}
+	const usePlatform, workspace = "CLAUDE_CODE_USE_ANTHROPIC_AWS", "ANTHROPIC_AWS_WORKSPACE_ID"
 	for _, tc := range []struct {
-		name, key, other string
-		own              string
-		want             bool
+		name      string
+		env, want map[string]string
+		sso       bool
 	}{
-		{"BEDROCK", bedrock, platform, "", true},
-		{"MANTLE", bedrock, platform, "", true},
-		{"MANTLE", bedrock, platform, "CLAUDE_CODE_SKIP_MANTLE_AUTH", false},
-		{"ANTHROPIC_AWS", platform, bedrock, "", true},
-		{"ANTHROPIC_AWS", platform, bedrock, "missing workspace", false},
-		{"ANTHROPIC_AWS", platform, bedrock, platform, false},
-		{"ANTHROPIC_AWS", platform, bedrock, "AWS_ACCESS_KEY_ID", false},
+		{"Bedrock", map[string]string{"CLAUDE_CODE_USE_BEDROCK": "1"}, bedrockIdentity, true},
+		{"Mantle", map[string]string{"CLAUDE_CODE_USE_MANTLE": "1"}, bedrockIdentity, true},
+		{"Mantle skip", map[string]string{"CLAUDE_CODE_USE_MANTLE": "1", "CLAUDE_CODE_SKIP_MANTLE_AUTH": "1"}, nil, false},
+		{"Anthropic AWS", map[string]string{usePlatform: "1", workspace: "workspace"}, platformIdentity, true},
+		{"missing workspace", map[string]string{usePlatform: "1"}, nil, false},
+		{"platform key", map[string]string{usePlatform: "1", workspace: "workspace", platform: "key"}, filesOnly, false},
+		{"partial credential", map[string]string{usePlatform: "1", workspace: "workspace", "AWS_ACCESS_KEY_ID": "id"}, filesOnly, false},
 	} {
-		t.Run(tc.name+"/"+tc.own, func(t *testing.T) {
-			env := map[string]string{"CLAUDE_CODE_USE_" + tc.name: "1"}
-			if tc.name == "ANTHROPIC_AWS" && tc.own != "missing workspace" {
-				env["ANTHROPIC_AWS_WORKSPACE_ID"] = "workspace"
+		t.Run(tc.name, func(t *testing.T) {
+			if got := claudeInheritedEnvironment(backend.host, tc.env); !maps.Equal(got, tc.want) {
+				t.Errorf("inherited %v, want %v", got, tc.want)
 			}
-			if tc.own != "" && tc.own != "missing workspace" {
-				env[tc.own] = "1"
-			}
-			inherited := claudeInheritedEnvironment(backend.host, env)
-			_, sso := claudeSSOCacheSource(backend.host, env)
-			if sso != tc.want {
-				t.Errorf("SSO = %v", sso)
-			}
-			if tc.want {
-				if inherited[tc.key] != host[tc.key] || inherited[tc.other] != "" || inherited["AWS_SHARED_CREDENTIALS_FILE"] != file {
-					t.Errorf("unexpected inheritance %v", inherited)
-				}
-			} else if len(inherited) != 0 {
-				t.Errorf("unexpected inheritance %v", inherited)
+			if _, sso := claudeSSOCacheSource(backend.host, tc.env); sso != tc.sso {
+				t.Errorf("SSO = %v, want %v", sso, tc.sso)
 			}
 		})
 	}
@@ -561,8 +553,12 @@ func TestClaudeCompactionAWSOwnFilesKeepSSOCache(t *testing.T) {
 	if err := os.MkdirAll(cache, 0700); err != nil {
 		t.Fatal(err)
 	}
-	for _, file := range []string{"config", "custom-credentials", "sso/cache/token.json"} {
-		if err := os.WriteFile(filepath.Join(home, ".aws", file), []byte("{}"), 0600); err != nil {
+	for file, contents := range map[string]string{
+		"config":               "[default]\n",
+		"custom-credentials":   "[team]\naws_access_key_id = team-id\naws_secret_access_key = team-secret\n",
+		"sso/cache/token.json": "{}",
+	} {
+		if err := os.WriteFile(filepath.Join(home, ".aws", file), []byte(contents), 0600); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -574,28 +570,31 @@ func TestClaudeCompactionAWSOwnFilesKeepSSOCache(t *testing.T) {
 	}
 	configPath := filepath.Join(home, ".aws", "config")
 	bothFiles := map[string]string{config: configPath, credentials: host[credentials]}
+	withIdentity := maps.Clone(bothFiles)
+	for _, key := range []string{"AWS_PROFILE", "AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_BEARER_TOKEN_BEDROCK"} {
+		withIdentity[key] = host[key]
+	}
 	const metadata, bedrock = "AWS_EC2_METADATA_DISABLED", "CLAUDE_CODE_USE_BEDROCK"
 	for _, tc := range []struct {
 		name      string
 		env, want map[string]string
 		sso       bool
 	}{
+		{"default", map[string]string{bedrock: "1"}, withIdentity, true},
+		{"complete key pair", map[string]string{bedrock: "1", "AWS_ACCESS_KEY_ID": "id", "AWS_SECRET_ACCESS_KEY": "secret"}, bothFiles, false},
 		{"config", map[string]string{"CLAUDE_CODE_USE_ANTHROPIC_AWS": "1", "ANTHROPIC_AWS_WORKSPACE_ID": "workspace", config: "custom"}, map[string]string{credentials: host[credentials]}, true},
 		{"credentials", map[string]string{"CLAUDE_CODE_USE_BEDROCK": "1", "AWS_PROFILE": "sso", credentials: "custom"}, map[string]string{config: configPath}, true},
 		{"both", map[string]string{"CLAUDE_CODE_USE_MANTLE": "1", config: "custom", credentials: "custom-creds"}, nil, true},
-		{"profile with cleared token", map[string]string{bedrock: "1", "AWS_PROFILE": "sso", "AWS_SESSION_TOKEN": ""}, bothFiles, true},
-		{"profile with cleared key", map[string]string{bedrock: "1", "AWS_PROFILE": "sso", "AWS_BEARER_TOKEN_BEDROCK": ""}, bothFiles, true},
-		{"default with blank access key", map[string]string{bedrock: "1", "AWS_ACCESS_KEY_ID": " \t"}, bothFiles, true},
-		{"profile with session token", map[string]string{bedrock: "1", "AWS_PROFILE": "sso", "AWS_SESSION_TOKEN": "token"}, nil, false},
-		{"metadata with cleared token", map[string]string{bedrock: "1", metadata: "false", "AWS_SESSION_TOKEN": ""}, nil, false},
-		{"metadata only", map[string]string{bedrock: "1", metadata: "false"}, nil, false},
-		{"metadata and empty profile", map[string]string{bedrock: "1", metadata: "false", "AWS_PROFILE": ""}, nil, false},
-		{"metadata and role only", map[string]string{bedrock: "1", metadata: "false", "AWS_ROLE_ARN": "role"}, nil, false},
+		{"profile with cleared token", map[string]string{bedrock: "1", "AWS_PROFILE": "team", "AWS_SESSION_TOKEN": ""}, bothFiles, true},
+		{"profile with session token", map[string]string{bedrock: "1", "AWS_PROFILE": "team", "AWS_SESSION_TOKEN": "token"}, bothFiles, false},
+		{"cleared key", map[string]string{bedrock: "1", "AWS_BEARER_TOKEN_BEDROCK": ""}, bothFiles, true},
+		{"blank access key", map[string]string{bedrock: "1", "AWS_ACCESS_KEY_ID": " \t"}, bothFiles, true},
+		{"metadata only", map[string]string{bedrock: "1", metadata: "false"}, withIdentity, true},
+		{"metadata and empty profile", map[string]string{bedrock: "1", metadata: "false", "AWS_PROFILE": ""}, bothFiles, true},
+		{"metadata and role only", map[string]string{bedrock: "1", metadata: "false", "AWS_ROLE_ARN": "role"}, bothFiles, true},
 		{"metadata and profile", map[string]string{bedrock: "1", metadata: "false", "AWS_PROFILE": "sso"}, bothFiles, true},
 		{"metadata and default profile", map[string]string{bedrock: "1", metadata: "false", "AWS_DEFAULT_PROFILE": "sso"}, bothFiles, true},
-		{"metadata and config", map[string]string{bedrock: "1", metadata: "false", config: "custom"}, map[string]string{credentials: host[credentials]}, true},
-		{"metadata and credentials", map[string]string{bedrock: "1", metadata: "false", credentials: "custom"}, map[string]string{config: configPath}, true},
-		{"metadata and profile with key", map[string]string{bedrock: "1", metadata: "false", "AWS_PROFILE": "sso", "AWS_BEARER_TOKEN_BEDROCK": "key"}, nil, false},
+		{"metadata and profile with key", map[string]string{bedrock: "1", metadata: "false", "AWS_PROFILE": "team", "AWS_BEARER_TOKEN_BEDROCK": "key"}, bothFiles, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			env := tc.env
