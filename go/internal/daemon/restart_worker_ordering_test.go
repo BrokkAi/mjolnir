@@ -93,7 +93,7 @@ esac
 		ctl.State.EnvironmentOwners.Insert(other.ID, other.ID)
 		manager := channels.Control
 		upgrades := WorkerUpgradeCoordinatorSpawn(manager, manager.SessionGate)
-		state = runtimeStateNewWithControllerLoader(manager, ctl, manager.SessionGate, upgrades.Observer(), nil, controller.ControllerLoad)
+		state = runtimeStateNewWithControllerLoader(manager, ctl, manager.SessionGate, upgrades.Observer(), controller.ControllerLoad)
 		api = startTestHTTPAPI(t, state)
 		defer api.Stop(t)
 	} else {

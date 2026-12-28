@@ -248,7 +248,7 @@ type SubagentBackend interface {
 	// name instead of one of them meeting a SQLite conflict. The daemon
 	// overrides it to republish the list afterwards.
 	CreateWorkspace(ctx context.Context, name string) (core.WorkspaceRecord, error)
-	RefreshWorkspaces(ctx context.Context) error
+	RefreshWorkspaces()
 	CloseWorkspace(ctx context.Context, id string, admission *core.UpgradeWork) error
 	ListWorkspaceDrafts(ctx context.Context) ([]client.WorkspaceDrafts, error)
 	RemoveProject(ctx context.Context, id string) error
@@ -584,7 +584,7 @@ func (SubagentBackendDefaults) CreateWorkspace(ctx context.Context, name string)
 	return store.CreateOrGetWorkspace(name)
 }
 
-func (SubagentBackendDefaults) RefreshWorkspaces(ctx context.Context) error { return nil }
+func (SubagentBackendDefaults) RefreshWorkspaces() {}
 
 func (SubagentBackendDefaults) CloseWorkspace(ctx context.Context, id string, admission *core.UpgradeWork) error {
 	return ApiFailureUnavailablef("workspace close is unavailable")

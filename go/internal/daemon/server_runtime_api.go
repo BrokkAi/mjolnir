@@ -249,10 +249,8 @@ type ExportRuntime interface {
 	// Both of the above, for input that goes straight to the worker.
 	EnsureSessionAwakeForInput(ctx context.Context, sessionID string) (release func(), err error)
 	CancelOrWaitIdleAutoSuspend(ctx context.Context, sessionID string)
-	// Refresh the daemon's shared workspace feed before a new workspace is
-	// returned to callers. Test backends without a daemon have no feed.
-	// (Rust provides a default body.)
-	RefreshWorkspaces(ctx context.Context) error
+	// Refresh the daemon's shared workspace feed after a successful write.
+	RefreshWorkspaces()
 	// (Rust provides a default body.)
 	CloseWorkspace(ctx context.Context, id string, admission *core.UpgradeWork) error
 	// (Rust provides a default body.)
@@ -628,11 +626,6 @@ func (r *RuntimeState) CloseSubagent(ctx context.Context, sessionID string) erro
 // Rust: `ExportRuntime::park_subagent`.
 func (r *RuntimeState) ParkSubagent2(ctx context.Context, sessionID string, completedOrdinal uint64) (core.ParkOutcome, error) {
 	return r.ParkSubagent(ctx, sessionID, completedOrdinal)
-}
-
-// Rust: `ExportRuntime::refresh_workspaces`.
-func (r *RuntimeState) RefreshWorkspaces(ctx context.Context) error {
-	return r.refreshWorkspaces(ctx)
 }
 
 // Rust: `ExportRuntime::close_workspace`.
@@ -6155,8 +6148,7 @@ func (a *ApiBackend) SubagentReport(ctx context.Context, sessionID string) (*ser
 	})
 }
 
-// Create the workspace, then republish the list so the terminal tabs and
-// the viewer see it without waiting for the next daemon action.
+// Wake terminal and browser subscribers after the writer publishes the list.
 // Rust: `SubagentBackend::create_workspace`.
 func (a *ApiBackend) CreateWorkspace(ctx context.Context, name string) (core.WorkspaceRecord, error) {
 	workspace, err := joinBlocking(ctx, func() (core.WorkspaceRecord, error) {
@@ -6165,23 +6157,18 @@ func (a *ApiBackend) CreateWorkspace(ctx context.Context, name string) (core.Wor
 	if err != nil {
 		return core.WorkspaceRecord{}, err
 	}
-	if err := a.exports.RefreshWorkspaces(ctx); err != nil {
-		return core.WorkspaceRecord{}, err
-	}
+	a.RefreshWorkspaces()
 	return workspace, nil
 }
 
 // Rust: `SubagentBackend::refresh_workspaces`.
-func (a *ApiBackend) RefreshWorkspaces(ctx context.Context) error {
-	return a.exports.RefreshWorkspaces(ctx)
+func (a *ApiBackend) RefreshWorkspaces() {
+	a.exports.RefreshWorkspaces()
 }
 
 // Rust: `SubagentBackend::close_workspace`.
 func (a *ApiBackend) CloseWorkspace(ctx context.Context, id string, admission *core.UpgradeWork) error {
-	if err := a.exports.CloseWorkspace(ctx, id, admission); err != nil {
-		return err
-	}
-	return nil
+	return a.exports.CloseWorkspace(ctx, id, admission)
 }
 
 // Rust: `SubagentBackend::list_workspace_drafts`.
