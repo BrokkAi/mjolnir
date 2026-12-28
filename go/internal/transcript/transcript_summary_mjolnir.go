@@ -311,10 +311,15 @@ func ghShellSuffix(summary, output string, raw json.RawMessage) string {
 			}
 		}
 	default:
-		// The TTY view header ends in OWNER/REPO#number.
+		// The TTY view header ends in OWNER/REPO#number. Verify it with the
+		// state line or the canonical footer before using that number.
 		if i := strings.LastIndexByte(line, ' '); i >= 0 {
-			_, item.Number, _ = safeGitHubInputRepo(line[i+1:])
-			item.Title = line[:i]
+			ref := line[i+1:]
+			repo, refNumber, ok := safeGitHubInputRepo(ref)
+			if ok && ghTTYViewVerified(command, repo, refNumber, rest) {
+				item.Number = refNumber
+				item.Title = line[:i]
+			}
 		}
 	}
 	if strings.HasPrefix(item.URL, "https://") {
@@ -330,6 +335,32 @@ func ghShellSuffix(summary, output string, raw json.RawMessage) string {
 		return strings.TrimPrefix(label, "#"+target)
 	}
 	return " " + label
+}
+
+func ghTTYViewVerified(command, repo string, number uint64, rest string) bool {
+	state, _, _ := strings.Cut(rest, "\n")
+	if i := strings.LastIndex(state, " · "); i >= 0 {
+		state = state[i+len(" · "):]
+	}
+	status, _, hasBullet := strings.Cut(state, " •")
+	if hasBullet {
+		switch strings.TrimSpace(status) {
+		case "Open", "Merged", "Draft", "Closed":
+			return true
+		}
+	}
+
+	kind, path := "pull request", "pull"
+	if strings.HasPrefix(command, "gh issue ") {
+		kind, path = "issue", "issues"
+	}
+	footer := fmt.Sprintf("View this %s on GitHub: https://github.com/%s/%s/%d", kind, repo, path, number)
+	for line := range strings.Lines(rest) {
+		if strings.TrimSpace(line) == footer {
+			return true
+		}
+	}
+	return false
 }
 
 // Raw-only calls have no content or terminal for ToolOutput to render.

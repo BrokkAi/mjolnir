@@ -617,6 +617,35 @@ func TestMaterializedSummaryFromAnOlderParserIsRepaired(t *testing.T) {
 	}
 }
 
+func TestGhShellSuffixRecoversFromV19Presentation(t *testing.T) {
+	call := newTranscriptTestCall("gh-view", "Bash").kind(acp.ToolKindExecute).
+		status(acp.ToolCallStatusCompleted).
+		rawInput(transcriptCommand("gh pr view")).
+		rawOutput(map[string]any{"stdout": `{"number":42,"title":"Repair widget"}`}).build()
+	stored := core.ToolCallPresentation{
+		Summary:        "gh pr view",
+		Source:         core.NewPackedText("gh pr view"),
+		SourceKind:     core.ToolSummarySourceKindRawInput,
+		ToolKind:       acp.ToolKindExecute,
+		SummaryVersion: 19,
+	}
+
+	repaired := MaterializedToolCallPresentation(&stored, call)
+	if repaired.Summary != "gh pr view #42 (Repair widget)" || repaired.GithubItemSuffix != " #42 (Repair widget)" {
+		t.Fatalf("repaired presentation %+v", repaired)
+	}
+
+	stored.ExitCode = new(int64(1))
+	if failed := MaterializedToolCallPresentation(&stored, call); failed.Summary != "gh pr view" {
+		t.Fatalf("terminal failure %+v", failed)
+	}
+	stored.ExitCode = nil
+	call.Status = new(acp.ToolCallStatusFailed)
+	if failed := MaterializedToolCallPresentation(&stored, call); failed.Summary != "gh pr view" {
+		t.Fatalf("failed presentation %+v", failed)
+	}
+}
+
 func TestExecuteSummaryBoundsTheRetainedSourceBeforeParsing(t *testing.T) {
 	command := "echo " + strings.Repeat("argument", toolSummarySourceBytes)
 	call := newTranscriptTestCall("bounded", "Bash").kind(acp.ToolKindExecute).rawInput(transcriptCommand(command)).build()

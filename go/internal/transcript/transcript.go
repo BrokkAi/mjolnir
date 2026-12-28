@@ -660,7 +660,18 @@ func MaterializedToolCallPresentation(stored *core.ToolCallPresentation, call *a
 		rebuilt.Source = core.PackedText{}
 	}
 	presentation := *stored
-	presentation.Summary = rebuilt.Summary + stored.GithubItemSuffix
+	// Pre-v20 calls can still have content or raw output even when no
+	// result label was recorded. A terminal failure can survive only in
+	// the presentation, so check that outcome as well.
+	if presentation.GithubItemSuffix == "" && rebuilt.ToolKind == acp.ToolKindExecute &&
+		strings.HasPrefix(rebuilt.Summary, "gh ") && toolCallStatus(call) == acp.ToolCallStatusCompleted {
+		outcome := ToolOutcome{ExitCode: stored.ExitCode, Signal: stored.Signal}
+		if _, protected := HistoryToolName(call); !protected && !outcome.IsError() &&
+			(stored.OutputIsError == nil || !*stored.OutputIsError) && !ToolOutputIsError(call, nil) {
+			presentation.GithubItemSuffix = ghShellSuffix(rebuilt.Summary, ToolOutput(call, nil), call.RawOutput)
+		}
+	}
+	presentation.Summary = rebuilt.Summary + presentation.GithubItemSuffix
 	presentation.Source = rebuilt.Source
 	presentation.SourceKind = rebuilt.SourceKind
 	presentation.ToolKind = rebuilt.ToolKind
