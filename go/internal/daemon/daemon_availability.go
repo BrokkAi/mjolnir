@@ -533,6 +533,19 @@ func project(report *setup.AvailabilityReport, config *core.Config, engines *ins
 func availabilityTargetFinding(config *core.Config, id string, target core.TargetTemplate, report *setup.AvailabilityReport, machines map[string]*setup.MachineProbe) targetFinding {
 	unknown := targetFindingVerdict{value: wiretypes.AvailabilityVerdict{Kind: wiretypes.AvailabilityVerdictUnknown}}
 	available := targetFindingVerdict{value: wiretypes.AvailabilityVerdict{Kind: wiretypes.AvailabilityVerdictAvailable}}
+	// The configured directory decides this even before a probe completes,
+	// and on Windows, where there is no runtime probe.
+	machineID, configured := core.TargetMachineID(target, config.Machines)
+	if bare, ok := target.(core.TargetTemplateSshBare); ok {
+		machine, found := config.Machines[machineID].(core.MachineSsh)
+		if !configured || !found {
+			machine = core.MachineSsh{SSH: bare.SSH, WorkspacePrefix: bare.WorkspacePrefix}
+			machineID = core.MachineID(id)
+		}
+		if err := machine.WorkspacePrefixError(machineID); err != nil {
+			return targetFindingReason(err.Error())
+		}
+	}
 	if report == nil {
 		return unknown
 	}
@@ -560,8 +573,7 @@ func availabilityTargetFinding(config *core.Config, id string, target core.Targe
 		}
 		return unknown
 	default:
-		machineID, found := core.TargetMachineID(target, config.Machines)
-		if !found {
+		if !configured {
 			return unknown
 		}
 		probe, found := machines[string(machineID)]

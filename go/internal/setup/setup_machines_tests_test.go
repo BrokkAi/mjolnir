@@ -410,3 +410,67 @@ func TestAMachineWhoseSSHFailsIsUnreachableWithTheSSHError(t *testing.T) {
 		}
 	}
 }
+
+func TestLegacyWorkspacePrefixRuntimeDiscovery(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.toml")
+	body := fmt.Sprintf(`version = %d
+[machines.builder]
+kind = "ssh"
+host = "builder.example.test"
+workspace_prefix = "./"
+[machines.winbox]
+kind = "ssh"
+host = "winbox.example.test"
+os = "windows"
+workspace_prefix = 'C:\'
+[targets.winbox]
+machine = "winbox"
+kind = "bare"
+permissions = "guardian"
+`, core.ConfigVersion)
+	if err := os.WriteFile(path, []byte(body), 0600); err != nil {
+		t.Fatal(err)
+	}
+	config, err := core.ConfigLoadFrom(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	batch := machineProbeFixture(
+		machineProbeResult{"platform", 0, []byte("Linux x86_64\n"), ""},
+		machineProbeResult{"podman", 127, nil, "podman: command not found"},
+		machineProbeResult{"docker", 0, []byte(`{"ServerVersion":"27.5.1","OSType":"linux"}`), ""},
+	)
+	executor := newFakeExecutor(respond(output(string(batch))), respond(output(string(batch))))
+	probe, ok := ProbeMachine("builder", config.Machines["builder"], executor)
+	if !ok {
+		t.Fatal("builder was not probed")
+	}
+	runtimes := probe.Runtimes()
+	if len(runtimes) != 1 || core.RuntimeKindName(runtimes[0].Target) != RuntimeKindDocker.Name() {
+		t.Errorf("expected only Docker to be offered, got %+v", runtimes)
+	}
+	if !slices.ContainsFunc(probe.found(), func(r RuntimeProbe) bool {
+		return r.Kind == RuntimeKindBare && r.Status == CheckStatusFixable && strings.Contains(r.Detail, "workspace_prefix")
+	}) {
+		t.Errorf("expected fixable bare runtime with prefix diagnosis, got %+v", probe.Outcome)
+	}
+	checks := machineRuntimeChecks(configStatus{Value: &config}, executor)
+	for id, want := range map[string]string{
+		"machine.workspace:builder": "/srv/workspaces",
+		"machine.workspace:winbox":  `C:\workspaces`,
+		"machine:builder":           RuntimeKindDocker.Label(),
+	} {
+		index := slices.IndexFunc(checks, func(c DoctorCheck) bool { return c.ID == id })
+		if index < 0 {
+			t.Errorf("missing %s in %+v", id, checks)
+			continue
+		}
+		check := checks[index]
+		if check.Status != CheckStatusFixable || !strings.Contains(check.Detail, want) || check.Remediation == nil || *check.Remediation == "" {
+			t.Errorf("expected a fix for %s mentioning %s, got %+v", id, want, check)
+		}
+		if id == "machine:builder" && strings.Contains(check.Detail, RuntimeKindBare.Label()) {
+			t.Errorf("doctor recommended bare: %s", check.Detail)
+		}
+	}
+}

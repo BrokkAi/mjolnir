@@ -6180,6 +6180,11 @@
         "internal/cli/go.go"
       ]
     },
+    "Change the workspace directory in Settings › Machines.": {
+      "in": [
+        "internal/setup/doctor_ssh.go"
+      ]
+    },
     "Change what the person's dashboard shows: pane sizes, which session is open, or Settings with changes staged for them to save": {
       "in": [
         "internal/cli/root.go"
@@ -22836,7 +22841,8 @@
     },
     "Workspace directory for bare runtimes": {
       "in": [
-        "internal/client/settings_schema.go"
+        "internal/client/settings_schema.go",
+        "internal/setup/doctor_ssh.go"
       ]
     },
     "Workspace id to create the session in. `--workspace NAME` names the same workspace by name": {

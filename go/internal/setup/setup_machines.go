@@ -123,7 +123,7 @@ func ProbeMachine(machineID core.MachineID, machine core.Machine, executor core.
 		if machine.SSH.Os.IsWindows() {
 			return MachineProbe{}, false
 		}
-		outcome = probeSSHMachine(&machine.SSH, executor)
+		outcome = probeSSHMachine(machineID, machine, executor)
 	default:
 		panic(fmt.Sprintf("unknown machine %T", machine))
 	}
@@ -344,8 +344,8 @@ func recordMachine(target *core.SshTarget, executor core.CommandExecutor) *recor
 
 // Connectivity first: a runtime probe on a host that does not answer would
 // report a runtime problem the user does not have.
-func probeSSHMachine(ssh *core.SshConnection, executor core.CommandExecutor) MachineProbeOutcome {
-	target := core.SshTargetFromSshConnection(ssh)
+func probeSSHMachine(id core.MachineID, machine core.MachineSsh, executor core.CommandExecutor) MachineProbeOutcome {
+	target := core.SshTargetFromSshConnection(&machine.SSH)
 	recorded := recordMachine(&target, executor)
 	// The batch's deadline expiring says only that the check did not finish:
 	// SSH may still have been connecting (a configured `ConnectTimeout` beats
@@ -378,7 +378,9 @@ func probeSSHMachine(ssh *core.SshConnection, executor core.CommandExecutor) Mac
 	destination := target.Destination
 	platform, platformErr := machinesProbePlatform(&target, recorded)
 	var bare RuntimeProbe
-	if platformErr == nil {
+	if check, invalid := workspacePrefixCheck(id, machine); invalid {
+		bare = runtimeProbeFromCheck(RuntimeKindBare, check)
+	} else if platformErr == nil {
 		var system string
 		switch platform.Os {
 		case targets.TargetOsLinux:

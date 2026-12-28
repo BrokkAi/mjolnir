@@ -495,3 +495,47 @@ func TestAnInstalledConfigurationThatGainsAMachineAsksWhatItRuns(t *testing.T) {
 		t.Fatal("a machine the configuration refresher installed was not asked what it runs")
 	}
 }
+
+func TestLegacyWorkspacePrefixAvailability(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.toml")
+	body := fmt.Sprintf(`version = %d
+[machines.builder]
+kind = "ssh"
+host = "builder.example.test"
+workspace_prefix = "./"
+[targets.raw]
+machine = "builder"
+kind = "bare"
+permissions = "guardian"
+[targets.box]
+machine = "builder"
+kind = "docker"
+image = "example.invalid/agent:latest"
+`, core.ConfigVersion)
+	if err := os.WriteFile(path, []byte(body), 0600); err != nil {
+		t.Fatal(err)
+	}
+	config, err := core.ConfigLoadFrom(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	report := setup.AvailabilityReport{
+		Targets: config.Targets,
+		Machines: []setup.MachineProbe{{
+			MachineID: "builder",
+			Machine:   config.Machines["builder"],
+			Outcome: setup.MachineProbeOutcomeAnswered{Value: []setup.RuntimeProbe{
+				{Kind: setup.RuntimeKindBare, Status: setup.CheckStatusReady},
+				{Kind: setup.RuntimeKindDocker, Status: setup.CheckStatusReady},
+			}},
+		}},
+	}
+	verdicts := project(&report, &config, &installedEngines{})
+	raw := verdicts.Targets["raw"]
+	if reason, missing := raw.MissingReason(); !missing || !strings.Contains(reason, "workspace_prefix") {
+		t.Errorf("expected missing bare runtime with prefix diagnosis, got %+v", raw)
+	}
+	if box := verdicts.Targets["box"]; box.Kind != wiretypes.AvailabilityVerdictAvailable {
+		t.Errorf("expected Docker to remain available, got %+v", box)
+	}
+}

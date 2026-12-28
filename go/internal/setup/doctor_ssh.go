@@ -901,8 +901,20 @@ func storageVerdict(checkID string, title string, host string, view core.TargetS
 	}
 }
 
-// One check per SSH or EC2 machine that no runtime runs on: no session can
-// use such a machine, and the check says what probing it found instead.
+func workspacePrefixCheck(id core.MachineID, machine core.MachineSsh) (DoctorCheck, bool) {
+	err := machine.WorkspacePrefixError(id)
+	if err == nil {
+		return DoctorCheck{}, false
+	}
+	return DoctorCheckFixable(
+		doctorCheckID("machine.workspace", string(id)),
+		l10n.T("Workspace directory for bare runtimes"),
+		l10n.Current().Reason(err),
+		l10n.T("Change the workspace directory in Settings › Machines."),
+	), true
+}
+
+// Check saved workspace directories even on machines discovery cannot probe.
 // Use the original configuration because a switched-off runtime still belongs to its machine.
 func machineRuntimeChecks(config configStatus, executor core.CommandExecutor) []DoctorCheck {
 	loaded, ok := readableConfig(config)
@@ -910,6 +922,13 @@ func machineRuntimeChecks(config configStatus, executor core.CommandExecutor) []
 		return []DoctorCheck{}
 	}
 	found := []DoctorCheck{}
+	for _, id := range slices.Sorted(maps.Keys(loaded.Machines)) {
+		if machine, ok := loaded.Machines[id].(core.MachineSsh); ok {
+			if check, invalid := workspacePrefixCheck(id, machine); invalid {
+				found = append(found, check)
+			}
+		}
+	}
 	for id, machine := range loaded.MachinesWithoutRuntimes() {
 		probe, ok := ProbeMachine(id, machine, executor)
 		if !ok {

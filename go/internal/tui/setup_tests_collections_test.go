@@ -329,3 +329,23 @@ func TestSavedArchiveWindowDistinguishesPendingAndDraftReclaim(t *testing.T) {
 		t.Fatalf("estimate = %q", got)
 	}
 }
+
+func TestSetupMachineShowsUnusableWorkspacePrefixOnOpen(t *testing.T) {
+	dashboard := dashboardWithSession(stoppedSession())
+	configuration := *dashboard.config.Get()
+	configuration.Machines = maps.Clone(configuration.Machines)
+	configuration.Machines["builder"] = core.MachineSsh{
+		SSH:             core.SshConnection{Host: "builder.example.test"},
+		WorkspacePrefix: "./",
+	}
+	dashboard.SetConfig(configuration)
+	entry := "builder"
+	dashboard.beginSettingsSection("machines", &entry)
+
+	screen := strings.Join(bufferLines(setupRenderBuffer(dashboard, 140, 35)), "\n")
+	for _, want := range []string{`workspace_prefix "./"`, "must name", "~/workspaces"} {
+		if !strings.Contains(screen, want) {
+			t.Errorf("opening the machine should explain the unusable path and show a replacement, missing %q:\n%s", want, screen)
+		}
+	}
+}
