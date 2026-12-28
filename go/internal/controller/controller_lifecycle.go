@@ -1097,18 +1097,22 @@ func (c *Controller) takeFinalCheckpoint(ctx context.Context, admission *core.Se
 		return nil, c.rollbackFinalCapture(ctx, admission, sessionID, executor, capture, attempt, previous, heldRelay, err)
 	}
 	receipt, syncErr := manager.FinalLiveSync(ctx, sessionID, operation, repositories, historyOnly, selection)
-	if syncErr == nil {
+	var failure error
+	if syncErr != nil {
+		failure = fmt.Errorf("final suspend live sync failed: %w", syncErr)
+	} else {
 		selection.Exclusion = receipt.SyncExclusion
+		// Recovery treats a pin as accepted. Recheck the live checkout while
+		// admission is still yielded, before the pin can survive a handoff.
+		if historyOnly {
+			failure = ValidateHistoryOnlySuspend(c.State.Sessions.Index(sessionID), &c.Config, executor)
+		}
 	}
 	if err := executor.EndResumableWork("record final suspend sync"); err != nil {
 		return nil, c.rollbackFinalCapture(ctx, admission, sessionID, executor, capture, attempt, previous, heldRelay, err)
 	}
-	var failure error
 	checkpointFailure := true
-	hasReceipt := syncErr == nil
-	if !hasReceipt {
-		failure = fmt.Errorf("final suspend live sync failed: %w", syncErr)
-	}
+	hasReceipt := failure == nil
 	effect := core.SourceCutMachineAfter(core.SourceCutMachineStageCapture, hasReceipt)
 	pendingBeforeClose := beforeClose
 seal:
@@ -1128,7 +1132,7 @@ seal:
 			if !hasReceipt {
 				return nil, errors.New("final sync receipt is missing")
 			}
-			if err := c.verifyFreshSuspendGeneration(sessionID, receipt.Generation, executor); err != nil {
+			if err := c.verifySuspendGeneration(sessionID, receipt.Generation, executor); err != nil {
 				failure = err
 				effect = core.SourceCutMachineAfter(core.SourceCutMachineStageVerify, false)
 			} else {
@@ -3747,15 +3751,7 @@ func (c *Controller) destroyAfterVerifiedCheckpoint(ctx context.Context, session
 	return c.destroyAfterVerifiedSourceWith(ctx, sessionID, verifiedSuspendSourceArchive{value: verified}, executor, settlement.withCheckpoint, settlement.IsSuspendLike())
 }
 
-// A fresh capture can probe a legacy checkout. The generation is pinned
-// before we yield, so handoff can resume the close from that publication.
-func (c *Controller) verifyFreshSuspendGeneration(sessionID string, generation int64, executor core.CommandExecutor) error {
-	return suspendResumableWork(executor, "verify suspend recovery copy", func() error {
-		return c.verifySuspendGeneration(sessionID, generation, freshSuspendMirror, executor)
-	})
-}
-
-func (c *Controller) verifySuspendGeneration(sessionID string, generation int64, use suspendMirrorUse, executor core.CommandExecutor) error {
+func (c *Controller) verifySuspendGeneration(sessionID string, generation int64, executor core.CommandExecutor) error {
 	session := c.State.Sessions.GetShared(sessionID)
 	if session == nil {
 		return fmt.Errorf("unknown session %s", sessionID)
@@ -3774,7 +3770,7 @@ func (c *Controller) verifySuspendGeneration(sessionID string, generation int64,
 	if mirror == nil || mirror.Generation != generation || intent.Generation != generation {
 		return errors.New("refusing to destroy session: suspend generation is stale or no longer published")
 	}
-	if err := verifyPublishedSuspendMirror(sessionID, session, &c.Config, mirror, intent.HistoryOnly, use, executor); err != nil {
+	if err := verifyPublishedSuspendMirror(sessionID, session, &c.Config, mirror, intent.HistoryOnly, acceptedSuspendMirror, executor); err != nil {
 		return fmt.Errorf("suspend mirror failed verification before teardown: %w", err)
 	}
 	return nil
@@ -3811,7 +3807,7 @@ func (c *Controller) recoverMoveFinalCapture(ctx context.Context, admission *cor
 	if err := capture.hold(ctx, executor, sessionID); err != nil {
 		return err
 	}
-	if err := c.verifySuspendGeneration(sessionID, generation, acceptedSuspendMirror, executor); err != nil {
+	if err := c.verifySuspendGeneration(sessionID, generation, executor); err != nil {
 		return err
 	}
 	parked := attempt.alreadyQuiescent()
@@ -3880,7 +3876,7 @@ func (c *Controller) destroyAfterVerifiedSourceWith(ctx context.Context, session
 			}
 		case verifiedSuspendSourceMirror:
 			cleanup := core.SourceCutMachineCleanupOf(
-				c.verifySuspendGeneration(sessionID, verified.value, acceptedSuspendMirror, executor),
+				c.verifySuspendGeneration(sessionID, verified.value, executor),
 				func(err error) error { return err },
 			)
 			if cleanup.Refuse {
@@ -5244,12 +5240,11 @@ func (c *Controller) loadSuspendPriorGit(sessionID string, missing *missingDirec
 
 // A daemon upgrade can leave a published close that was accepted before
 // history-only required a recorded origin. Finish it on the original host.
-// A new capture or a copy needed after host loss must be restorable.
+// After host loss, even a pinned generation must be portable.
 type suspendMirrorUse uint8
 
 const (
-	freshSuspendMirror suspendMirrorUse = iota
-	acceptedSuspendMirror
+	acceptedSuspendMirror suspendMirrorUse = iota
 	portableSuspendMirror
 )
 
@@ -5274,10 +5269,8 @@ func verifyPublishedSuspendMirror(sessionID string, record *core.SessionRecord, 
 
 func validateRecoveryMirror(record *core.SessionRecord, config *core.Config, manifest *checkpoint.Manifest, fields *core.SyncWorkerFields, projection *core.MaterializedSession, use suspendMirrorUse, executor core.CommandExecutor) error {
 	var destination core.ManagedWorktreeTarget
-	var live core.CommandExecutor
-	if use != portableSuspendMirror {
+	if use == acceptedSuspendMirror {
 		destination = mirrorOwnerTarget(record, config)
-		live = executor
 	}
 	if manifest.HistoryOnly {
 		if len(manifest.RepositoriesCovered) != 0 ||
@@ -5287,8 +5280,8 @@ func validateRecoveryMirror(record *core.SessionRecord, config *core.Config, man
 			holdsCopiedGit(manifest) {
 			return errors.New("history-only mirror contains Git")
 		}
-		if use != acceptedSuspendMirror {
-			if err := ValidateHistoryOnlySuspend(record, config, live); err != nil {
+		if use == portableSuspendMirror {
+			if err := ValidateHistoryOnlySuspend(record, config, nil); err != nil {
 				return err
 			}
 		}

@@ -451,7 +451,7 @@ func ReadLocalGitRepositoryAbsence(ctx context.Context, directory string, status
 	return GitRepositoryNotAbsent, fmt.Errorf("check %s: %s", entry, strings.TrimSpace(fromUTF8Lossy(probe.Stderr)))
 }
 
-// HasLocalGitEntry checks for a .git file or directory at or above directory
+// HasLocalGitEntry checks for a .git entry at or above directory
 // when Git cannot run. The search respects Git's configured ceilings.
 func HasLocalGitEntry(directory string, executor CommandExecutor) (found bool, err error) {
 	ctx, finish := CommandExecutorContext(context.Background(), executor, "check for a local Git repository")
@@ -492,7 +492,7 @@ var nearestGitEntry = func(directory, mountPoint string) (string, error) {
 	ceilings := gitCeilingDirectories()
 	for dir != mountPoint {
 		entry := filepath.Join(dir, ".git")
-		_, err := os.Stat(entry)
+		_, err := os.Lstat(entry)
 		if err == nil {
 			return entry, nil
 		}

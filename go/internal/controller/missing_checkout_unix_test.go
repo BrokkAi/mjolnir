@@ -16,7 +16,6 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
-	"syscall"
 	"testing"
 
 	"github.com/BrokkAi/mjolnir/go/internal/checkpoint"
@@ -216,7 +215,7 @@ func TestSuspendAttachedLocalOrigin(t *testing.T) {
 	publishTestGeneration(t, id, 1, "first", mustMarshalManifest(t, &manifest))
 	requireNoError(t, store.RecordSuspendGeneration(id, 1, false))
 	executor := core.ProcessExecutor{}
-	requireNoError(t, ctl.verifySuspendGeneration(id, 1, freshSuspendMirror, executor))
+	requireNoError(t, ctl.verifySuspendGeneration(id, 1, executor))
 	mirror, err := store.LoadPublishedGeneration(id)
 	requireNoError(t, err)
 	config := ResumeCompatibilityConfig()
@@ -225,7 +224,7 @@ func TestSuspendAttachedLocalOrigin(t *testing.T) {
 	record.Target = core.TargetLocatorSshBare{Host: "builder"}
 	settings := core.TargetRuntimeSettingsFromTemplate(config.Targets["ssh-bare"])
 	record.TargetRuntime = &settings
-	requireNoError(t, verifyPublishedSuspendMirror(id, &record, &config, mirror, false, freshSuspendMirror, executor))
+	requireNoError(t, verifyPublishedSuspendMirror(id, &record, &config, mirror, false, acceptedSuspendMirror, executor))
 	record.Target = nil
 	record.State = core.SessionStateStopped
 	config.Profiles[record.LastProfile] = core.NewHarnessProfile(record.HarnessKind, t.TempDir())
@@ -249,7 +248,7 @@ func TestSuspendAttachedLocalOrigin(t *testing.T) {
 		t.Fatalf("Resume on a different host: %v", err)
 	}
 	container := store.CheckpointTestSession(id)
-	if err := verifyPublishedSuspendMirror(id, &container, &config, mirror, false, freshSuspendMirror, executor); err == nil || !strings.Contains(err.Error(), "no network remote") {
+	if err := verifyPublishedSuspendMirror(id, &container, &config, mirror, false, acceptedSuspendMirror, executor); err == nil || !strings.Contains(err.Error(), "no network remote") {
 		t.Fatalf("Suspend before workspace teardown: %v", err)
 	}
 }
@@ -1044,6 +1043,7 @@ func TestLegacyAttachedHistoryOnlyPreflight(t *testing.T) {
 		{kind: "nested", withoutGit: true},
 		{kind: "broken-link"},
 		{kind: "loop", withoutGit: true},
+		{kind: "dangling", withoutGit: true},
 		{kind: "missing"},
 	} {
 		kind := tc.kind
@@ -1057,6 +1057,8 @@ func TestLegacyAttachedHistoryOnlyPreflight(t *testing.T) {
 				path = CommittedRepository(t)
 			case "nested":
 				path = filepath.Join(CommittedRepository(t), "nested")
+			case "dangling":
+				requireNoError(t, os.Symlink("unmounted", filepath.Join(path, ".git")))
 			case "loop":
 				requireNoError(t, os.Symlink(".git", filepath.Join(path, ".git")))
 			case "unborn":
@@ -1085,15 +1087,14 @@ func TestLegacyAttachedHistoryOnlyPreflight(t *testing.T) {
 				}
 			}
 			_, results["actual"] = ctl.checkOriginDeltaPreflight(id, &core.SuspendConsent{HistoryOnly: true}, nil, nil, executor)
+			if kind == "dangling" {
+				results["validate"] = ValidateHistoryOnlySuspend(ctl.State.Sessions.Index(id), &ctl.Config, executor)
+			}
 			if kind == "plain" {
 				results["nil executor"] = ValidateHistoryOnlySuspend(ctl.State.Sessions.Index(id), &ctl.Config, nil)
 			}
 			for stage, err := range results {
 				switch {
-				case kind == "loop":
-					if !errors.Is(err, syscall.ELOOP) {
-						t.Errorf("%s: expected ELOOP, got %v", stage, err)
-					}
 				case !tc.allow || stage == "nil executor":
 					if reason, ok := core.RefusalOf(err); !ok || !strings.Contains(reason.Message(), "no recorded network origin") {
 						t.Errorf("%s: expected missing origin refusal, got %v", stage, err)
@@ -1114,7 +1115,7 @@ func TestInterruptedClosePinnedHistoryOnlyLiveCheckout(t *testing.T) {
 	path := CommittedRepository(t)
 	ctl, id := pinnedHistoryFixture(t, "live-history", path, acceptedRawSession(t, path).Project)
 	// The same generation would be refused for a fresh capture.
-	if err := ctl.verifySuspendGeneration(id, 1, freshSuspendMirror, core.ProcessExecutor{}); !errors.Is(err, errHistoryOnlyOrigin) {
+	if err := ValidateHistoryOnlySuspend(ctl.State.Sessions.Index(id), &ctl.Config, core.ProcessExecutor{}); !errors.Is(err, errHistoryOnlyOrigin) {
 		t.Fatalf("fresh capture without a recorded origin: %v", err)
 	}
 	before, err := store.LoadPublishedGeneration(id)
@@ -1309,19 +1310,6 @@ func TestHistoryOnlySuspendPreflightYieldsForLegacyDirectoryProbe(t *testing.T) 
 	_, err := ctl.SuspendSessionManagedControlled(t.Context(), &admission, id, legacySuspendProbe(t, nil), nil, &core.SuspendConsent{HistoryOnly: true}, nil, SuspendSettlementSuspend, CheckpointRetryWithoutCheckpoint)
 	if !errors.Is(err, errHistoryOnlyOrigin) {
 		t.Fatalf("expected missing origin refusal, got %v", err)
-	}
-}
-
-func TestFreshSuspendVerificationYieldsForLegacyDirectoryProbe(t *testing.T) {
-	if !inIsolatedStore(t) {
-		return
-	}
-	installIsolatedWriter(t)
-	ctl, id := pinnedHistoryFixture(t, "legacy-verify", t.TempDir(), nil)
-	requireNoError(t, ctl.verifyFreshSuspendGeneration(id, 1, legacySuspendProbe(t, nil)))
-	handoff := errors.New("handoff during verification")
-	if err := ctl.verifyFreshSuspendGeneration(id, 1, legacySuspendProbe(t, handoff)); !errors.Is(err, handoff) {
-		t.Fatalf("verification lost handoff: %v", err)
 	}
 }
 

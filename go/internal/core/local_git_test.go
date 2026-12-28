@@ -1030,7 +1030,7 @@ func TestLocalGitRepositoryAbsence(t *testing.T) {
 		{"missing objects", GitRepositoryNotAbsent, true},
 		{"symlink", GitRepositoryNotAbsent, true},
 		{"ancestor", GitRepositoryNotAbsent, true},
-		{"dangling", GitRepositoryNone, false},
+		{"dangling", GitRepositoryNotAbsent, true},
 		{"ceiling", GitRepositoryNone, false},
 		{"empty at ceiling", GitRepositoryNone, false},
 		{"empty in starting ceiling", GitRepositoryNotAbsent, true},
@@ -1081,6 +1081,12 @@ func TestLocalGitRepositoryAbsence(t *testing.T) {
 				must(os.Symlink(target, entry))
 				if tc.name == "dangling" {
 					must(os.Remove(target))
+					t.Run("without Git", func(t *testing.T) {
+						t.Setenv("PATH", t.TempDir())
+						if found, err := HasLocalGitEntry(dir, ProcessExecutor{}); !found || err != nil {
+							t.Fatalf("dangling .git: got %v, %v, want true, nil", found, err)
+						}
+					})
 				}
 			case "bare":
 				runTestGit(t, dir, "init", "--bare")
@@ -1105,6 +1111,17 @@ func TestLocalGitRepositoryAbsence(t *testing.T) {
 	stderr := "fatal: not a git repository (or any parent up to mount point " + parent + ")\nStopping at filesystem boundary (GIT_DISCOVERY_ACROSS_FILESYSTEM not set).\n"
 	if got, err := ReadLocalGitRepositoryAbsence(context.Background(), mounted, 128, []byte(stderr)); got != GitRepositoryNone || err != nil {
 		t.Fatalf("below mount point %s: got %v, %v, want no repository", parent, got, err)
+	}
+}
+
+func TestHasLocalGitEntryPropagatesLookupError(t *testing.T) {
+	original := nearestGitEntry
+	t.Cleanup(func() { nearestGitEntry = original })
+	nearestGitEntry = func(string, string) (string, error) {
+		return "", os.ErrPermission
+	}
+	if found, err := HasLocalGitEntry(t.TempDir(), ProcessExecutor{}); found || !errors.Is(err, os.ErrPermission) {
+		t.Fatalf("got %v, %v, want false and permission error", found, err)
 	}
 }
 

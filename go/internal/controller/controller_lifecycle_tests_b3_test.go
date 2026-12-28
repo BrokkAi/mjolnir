@@ -51,7 +51,7 @@ func TestLifecycleRefusesToDestroyFromReplacedSuspendGeneration(t *testing.T) {
 		guard, err := holdLiveSyncOnBlockingThread(ctx, owner)
 		requireNoError(t, err)
 		defer guard.Release()
-		err = controller.verifySuspendGeneration(id, 1, freshSuspendMirror, core.ProcessExecutor{})
+		err = controller.verifySuspendGeneration(id, 1, core.ProcessExecutor{})
 		if err == nil {
 			t.Fatal("a replaced generation was verified")
 		}
@@ -547,9 +547,9 @@ func TestLifecycleRecoversPublishedSuspendAndSealsNewerDestroyingGeneration(t *t
 			if mirror == nil {
 				t.Fatalf("%s: no generation is published", id)
 			}
-			requireNoError(t, verifyPublishedSuspendMirror(id, controller.State.Sessions.Index(id), &controller.Config, mirror, historyOnly, freshSuspendMirror, core.ProcessExecutor{}))
+			requireNoError(t, verifyPublishedSuspendMirror(id, controller.State.Sessions.Index(id), &controller.Config, mirror, historyOnly, acceptedSuspendMirror, core.ProcessExecutor{}))
 			if historyOnly {
-				if verifyPublishedSuspendMirror(id, controller.State.Sessions.Index(id), &controller.Config, mirror, false, freshSuspendMirror, core.ProcessExecutor{}) == nil {
+				if verifyPublishedSuspendMirror(id, controller.State.Sessions.Index(id), &controller.Config, mirror, false, acceptedSuspendMirror, core.ProcessExecutor{}) == nil {
 					t.Fatalf("%s: a full suspend must reject a history-only generation", id)
 				}
 			}
@@ -563,7 +563,7 @@ func TestLifecycleRecoversPublishedSuspendAndSealsNewerDestroyingGeneration(t *t
 					return false, err
 				}
 				defer guard.Release()
-				if err := controller.verifySuspendGeneration(id, 1, freshSuspendMirror, core.ProcessExecutor{}); err != nil {
+				if err := controller.verifySuspendGeneration(id, 1, core.ProcessExecutor{}); err != nil {
 					return false, err
 				}
 				if lateDelete {
@@ -788,7 +788,7 @@ func TestInterruptedCloseTerminatedEc2(t *testing.T) {
 				current, err := store.LoadPublishedGeneration(id)
 				requireNoError(t, err)
 				// A nil executor makes any attempt to probe the lost checkout fail the test.
-				err = verifyPublishedSuspendMirror(id, &s, &c.Config, current, false, freshSuspendMirror, nil)
+				err = verifyPublishedSuspendMirror(id, &s, &c.Config, current, false, acceptedSuspendMirror, nil)
 				var refusal core.Refusal
 				if !errors.As(err, &refusal) {
 					t.Fatalf("expected portable checkout refusal, got %v", err)
