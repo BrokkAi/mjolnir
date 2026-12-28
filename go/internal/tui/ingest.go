@@ -925,6 +925,7 @@ func (d *DashboardState) installConfig(config core.Config) {
 		!reflect.DeepEqual(previous.Targets, config.Targets) ||
 		!reflect.DeepEqual(previous.DisabledTargets, config.DisabledTargets)
 	d.config.Set(config)
+	d.reconcileConfigDialog()
 	d.RebuildResumeRows()
 	if loginsChanged {
 		d.invalidateProfileLoginStatuses()
@@ -940,8 +941,8 @@ func (d *DashboardState) installConfig(config core.Config) {
 // installed; before is what the wizard showed under the old one.
 func (d *DashboardState) reconcileWizardConfig(before wizardChoices) {
 	d.observeMoveWizardReturn()
-	d.underConfirmations(func() {
-		d.reconcileResumeWizard()
+	d.underOverlays(func() {
+		d.reconcileResumeWizard(before)
 		d.reconcileNewWizard(before)
 		d.returnToRedefinedTarget(before)
 		// The step left behind may have been editing a directory.

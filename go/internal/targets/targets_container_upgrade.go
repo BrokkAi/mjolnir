@@ -1510,11 +1510,12 @@ func (r *RetainedContainer) Replace(sessionID string, instance string, executor 
 	switch host.Kind {
 	case core.ImageHostSshPodman, core.ImageHostSshDocker:
 	default:
-		staging, err := core.CreateSecretStaging()
+		privateStage, err := core.CreateSecretStaging()
 		if err != nil {
 			return fmt.Errorf("create private container environment file: %w", err)
 		}
-		dropEnvironment = func() { core.RemoveAllLeftover(staging, core.LeftoverSecret) }
+		staging := privateStage.Path
+		dropEnvironment = privateStage.Drop
 		defer dropEnvironment()
 		environmentPath, environmentOnStdin = filepath.Join(staging, "environment"), false
 		if err := os.WriteFile(environmentPath, input, 0o600); err != nil {

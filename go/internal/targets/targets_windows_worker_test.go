@@ -6,10 +6,15 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"runtime"
+	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
@@ -291,7 +296,7 @@ func TestLocalWindowsDestroyCancellationKeepsFiles(t *testing.T) {
 			}
 			executor := &testExecutor{execute: func(*core.CommandSpec) (core.CommandOutput, error) { return core.CommandOutput{}, failure }}
 			cleanup := localWindowsCleanup{root: root, stop: localStopKill, remove: []string{root}, purpose: "destroy"}
-			_, err := cleanup.run(executor, &windowsFallbackFixture{})
+			_, err := cleanup.run(context.Background(), executor, &windowsFallbackFixture{})
 			if !errors.Is(err, failure) {
 				t.Fatalf("cancellation: %v", err)
 			}
@@ -361,7 +366,7 @@ func TestLocalWindowsDestroyUnexpectedStopFailureKeepsFiles(t *testing.T) {
 			}
 			executor := &testExecutor{execute: func(*core.CommandSpec) (core.CommandOutput, error) { return tc.output, tc.err }}
 			cleanup := localWindowsCleanup{root: root, stop: localStopKill, remove: []string{root}, purpose: "destroy"}
-			_, err := cleanup.run(executor, &windowsFallbackFixture{})
+			_, err := cleanup.run(context.Background(), executor, &windowsFallbackFixture{})
 			if err == nil {
 				t.Fatal("unexpectedly succeeded")
 			}
@@ -379,10 +384,17 @@ type localDrainFixture struct {
 	windowsFallbackFixture
 	stops   int
 	stopErr error
+	onStop  func()
 }
 
-func (*localDrainFixture) CheckLocalWindowsOwner(string) error  { return nil }
-func (s *localDrainFixture) StopLocalWindowsOwner(string) error { s.stops++; return s.stopErr }
+func (*localDrainFixture) CheckLocalWindowsOwner(string) error { return nil }
+func (s *localDrainFixture) StopLocalWindowsOwner(string) error {
+	s.stops++
+	if s.onStop != nil {
+		s.onStop()
+	}
+	return s.stopErr
+}
 
 func TestLocalWindowsDestroyDrainsRecordedJobBeforeRemoval(t *testing.T) {
 	for _, state := range []string{"missing", "running-control", "non-regular"} {
@@ -402,7 +414,7 @@ func TestLocalWindowsDestroyDrainsRecordedJobBeforeRemoval(t *testing.T) {
 			fixture := &localDrainFixture{stopErr: errors.New("drain failed")}
 			executor := &testExecutor{execute: func(*core.CommandSpec) (core.CommandOutput, error) { return core.CommandOutput{}, nil }}
 			cleanup := localWindowsCleanup{root: root, stop: localStopKill, remove: []string{root}, purpose: "destroy"}
-			_, err := cleanup.run(executor, fixture)
+			_, err := cleanup.run(context.Background(), executor, fixture)
 			if fixture.stops != 1 || !errors.Is(err, fixture.stopErr) {
 				t.Fatalf("stops=%d error=%v", fixture.stops, err)
 			}
@@ -410,5 +422,230 @@ func TestLocalWindowsDestroyDrainsRecordedJobBeforeRemoval(t *testing.T) {
 				t.Fatalf("destroy removed root after failed drain: %v", err)
 			}
 		})
+	}
+}
+
+// linkTo makes path a link to the directory target: a junction on Windows,
+// which needs no privilege, and a symlink elsewhere.
+func linkTo(t *testing.T, target, path string) {
+	t.Helper()
+	if runtime.GOOS == "windows" {
+		if output, err := exec.Command("cmd", "/c", "mklink", "/J", path, target).CombinedOutput(); err != nil {
+			t.Fatalf("make a junction: %v: %s", err, output)
+		}
+	} else if err := os.Symlink(target, path); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// writeWorkerTree fills root with a worker binary, a read-only file, dirs
+// directories of many files and links to an attached checkout beside it, and
+// returns how many entries are below root.
+func writeWorkerTree(t *testing.T, root, checkout string, dirs int) int {
+	t.Helper()
+	if err := os.MkdirAll(checkout, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(checkout, "source.go"), []byte("package checkout\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	entries := 0
+	for d := range dirs {
+		dir := filepath.Join(root, fmt.Sprintf("dir-%02d", d), "nested")
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		entries += 2
+		for f := range 256 {
+			if err := os.WriteFile(filepath.Join(dir, fmt.Sprintf("file-%03d", f)), []byte("state"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			entries++
+		}
+	}
+	for name, mode := range map[string]os.FileMode{"hel.exe": 0o700, "read-only": 0o400} {
+		if err := os.WriteFile(filepath.Join(root, name), []byte("owned"), mode); err != nil {
+			t.Fatal(err)
+		}
+		entries++
+	}
+	for _, link := range []string{filepath.Join(root, "checkout"), filepath.Join(root, "dir-00", "nested", "checkout")} {
+		linkTo(t, checkout, link)
+		entries++
+	}
+	return entries
+}
+
+func countTreeEntries(t *testing.T, root string) int {
+	t.Helper()
+	count := -1
+	err := filepath.WalkDir(root, func(_ string, _ os.DirEntry, err error) error {
+		count++
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return count
+}
+
+// removeHalfThenWaitArg makes the test binary, run again, stand in for the
+// child of removeLocalWindowsTree: it reads the path on stdin, removes the
+// first half of the tree's dir-NN directories, writes its process ID to the
+// file named by removeHalfReadyEnv and waits to be killed.
+const (
+	removeHalfThenWaitArg = "mj-test-remove-half-then-wait"
+	removeHalfReadyEnv    = "MJ_TEST_REMOVE_HALF_READY"
+)
+
+func init() {
+	if len(os.Args) != 2 || os.Args[1] != removeHalfThenWaitArg {
+		return
+	}
+	err := func() error {
+		path, err := io.ReadAll(os.Stdin)
+		if err != nil {
+			return err
+		}
+		entries, err := os.ReadDir(string(path))
+		if err != nil {
+			return err
+		}
+		var dirs []string
+		for _, entry := range entries {
+			if strings.HasPrefix(entry.Name(), "dir-") {
+				dirs = append(dirs, filepath.Join(string(path), entry.Name()))
+			}
+		}
+		for _, dir := range dirs[:len(dirs)/2] {
+			if err := os.RemoveAll(dir); err != nil {
+				return err
+			}
+		}
+		return os.WriteFile(os.Getenv(removeHalfReadyEnv), []byte(strconv.Itoa(os.Getpid())), 0o600)
+	}()
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
+	for {
+		time.Sleep(time.Hour)
+	}
+}
+
+func TestLocalWindowsCleanupStopsPartwayThroughALargeTreeAndRetryFinishes(t *testing.T) {
+	parent := t.TempDir()
+	root, checkout := filepath.Join(parent, "worker"), filepath.Join(parent, "attached-checkout")
+	const dirs = 8
+	total := writeWorkerTree(t, root, checkout, dirs)
+	// The session's profile root is a link here; removing it must unlink it
+	// without entering the checkout.
+	profile := filepath.Join(parent, "profile")
+	linkTo(t, checkout, profile)
+	ready := filepath.Join(parent, "ready")
+	t.Setenv(removeHalfReadyEnv, ready)
+	realArg := localWindowsRemoveArg
+	localWindowsRemoveArg = removeHalfThenWaitArg
+	t.Cleanup(func() { localWindowsRemoveArg = realArg })
+	stopped := func(*core.CommandSpec) (core.CommandOutput, error) { return core.CommandOutput{}, nil }
+	fixture := &localDrainFixture{}
+	fixture.onStop = func() {
+		if left := countTreeEntries(t, root); left != total {
+			t.Errorf("removal began before the worker stopped: %d of %d entries left", left, total)
+		}
+	}
+	cleanup := localWindowsCleanup{root: root, stop: localStopKill, remove: []string{root, profile}, purpose: "destroy"}
+	plan := localWindowsCleanupPlan("stop and remove a worker", &cleanup)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	result := make(chan error, 1)
+	go func() {
+		_, err := plan.ExecuteContext(ctx, &testExecutor{execute: stopped}, fixture)
+		result <- err
+	}()
+	// Cancel once the child has removed half the tree and stopped.
+	var pid []byte
+	for {
+		var err error
+		if pid, err = os.ReadFile(ready); err == nil && len(pid) > 0 {
+			break
+		}
+		select {
+		case err := <-result:
+			t.Fatalf("cleanup finished before it could be cancelled: %v", err)
+		case <-time.After(time.Millisecond):
+		}
+	}
+	left := countTreeEntries(t, root)
+	cancel()
+	if err := <-result; !core.CancellationOnlyError(err) {
+		t.Fatalf("cancelled cleanup: %v", err)
+	}
+	// The child has exited and been reaped, and nothing more goes.
+	child, err := strconv.Atoi(string(pid))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if core.ProcessIsAlive(uint32(child)) {
+		t.Fatalf("child %d still runs after the cleanup returned", child)
+	}
+	if after := countTreeEntries(t, root); after != left || left == 0 || left >= total {
+		t.Fatalf("cancelled cleanup left %d of %d entries, then %d", left, total, after)
+	}
+	if _, err := os.Lstat(profile); err != nil {
+		t.Fatalf("cancelled cleanup went on to the profile: %v", err)
+	}
+	if fixture.stops != 1 {
+		t.Fatalf("stops = %d", fixture.stops)
+	}
+	localWindowsRemoveArg = realArg
+	for range 2 {
+		// The retry stops the worker again and the real child removes what
+		// is left; a second one finds nothing and creates nothing.
+		if _, err := plan.Execute(&testExecutor{execute: stopped}, &localDrainFixture{}); err != nil {
+			t.Fatal(err)
+		}
+		for _, path := range []string{root, profile} {
+			if _, err := os.Lstat(path); !errors.Is(err, os.ErrNotExist) {
+				t.Fatalf("retry left %s: %v", path, err)
+			}
+		}
+	}
+	if got, err := os.ReadFile(filepath.Join(checkout, "source.go")); err != nil || string(got) != "package checkout\n" {
+		t.Fatalf("cleanup touched the attached checkout: %q %v", got, err)
+	}
+}
+
+// The child runs outside the tree, so a relative root (from a relative
+// MJ_DATA_DIR) must still name the tree under the caller's directory.
+func TestRemoveLocalWindowsTreeResolvesARelativePathFromTheCallersDirectory(t *testing.T) {
+	parent := t.TempDir()
+	root := filepath.Join(parent, "worker")
+	total := writeWorkerTree(t, root, filepath.Join(parent, "attached-checkout"), 1)
+	t.Chdir(filepath.Dir(parent))
+	relative := filepath.Join(filepath.Base(parent), "worker")
+	if err := removeLocalWindowsTree(context.Background(), &testExecutor{}, relative); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Lstat(root); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("removing %s left %s (%d entries before): %v", relative, root, total, err)
+	}
+}
+
+// The removal must not depend on the temporary directory, which can be gone
+// or out of reach.
+func TestRemoveLocalWindowsTreeWorksWithoutATemporaryDirectory(t *testing.T) {
+	parent := t.TempDir()
+	root := filepath.Join(parent, "worker")
+	writeWorkerTree(t, root, filepath.Join(parent, "attached-checkout"), 1)
+	missing := filepath.Join(parent, "missing-temp")
+	for _, name := range []string{"TMPDIR", "TEMP", "TMP"} {
+		t.Setenv(name, missing)
+	}
+	if err := removeLocalWindowsTree(context.Background(), &testExecutor{}, root); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Lstat(root); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("removal left %s: %v", root, err)
 	}
 }

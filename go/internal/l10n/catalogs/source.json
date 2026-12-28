@@ -3379,6 +3379,7 @@
     "%s is no longer available.": {
       "in": [
         "internal/tui/availability.go",
+        "internal/tui/dialogs.go",
         "internal/tui/dialogs_container.go"
       ]
     },
@@ -5275,6 +5276,11 @@
     "An image upload was interrupted. Re-paste the failed attachment to retry.": {
       "in": [
         "internal/chat/chat_input_state.go"
+      ]
+    },
+    "An older daemon created this directory without recording its process ID. Run `%s` to restart the daemon and clean up unused directories.": {
+      "in": [
+        "internal/setup/doctor.go"
       ]
     },
     "Another Restart or upgrade already owns this environment.": {
@@ -7436,6 +7442,11 @@
     "Could not check skills: %s": {
       "in": [
         "internal/setup/doctor_harness.go"
+      ]
+    },
+    "Could not check temporary private data": {
+      "in": [
+        "internal/setup/doctor.go"
       ]
     },
     "Could not check the container engine on %s: %s": {
@@ -10021,11 +10032,6 @@
         "internal/wiretypes/review.go"
       ]
     },
-    "Finish or close this dialog first, then open Settings.": {
-      "in": [
-        "internal/tui/dialogs.go"
-      ]
-    },
     "Finished": {
       "in": [
         "internal/tui/notify.go"
@@ -11723,6 +11729,11 @@
         "internal/client/settings_schema.go"
       ]
     },
+    "Leftover private data": {
+      "in": [
+        "internal/setup/doctor.go"
+      ]
+    },
     "Lifecycle": {
       "in": [
         "internal/client/usage_format.go",
@@ -12389,7 +12400,7 @@
         "internal/accounts/harness_login_vibe.go"
       ]
     },
-    "Mjolnir cannot tell which build is newer, so the daemon keeps running and this client uses it. Run `mj daemon restart` to replace it with this build.": {
+    "Mjolnir cannot tell which build is newer, so the daemon keeps running and this client uses it. Run `%s` to replace it with this build.": {
       "in": [
         "internal/cli/daemon.go"
       ]
@@ -12405,7 +12416,7 @@
         "internal/daemon/daemon_state.go"
       ]
     },
-    "Mjolnir cannot verify whether it exited. Verify that no container daemon is running, then run `mj daemon stop --force` to clear the stale record.": {
+    "Mjolnir cannot verify whether it exited. Verify that no container daemon is running, then run `%s` to clear the stale record.": {
       "in": [
         "internal/cli/daemon.go"
       ]
@@ -12470,7 +12481,7 @@
         "internal/cli/daemon.go"
       ]
     },
-    "Mjolnir daemon %d runs build %s, not this build (%s). Another attached client started it. Close clients from the previous build, then run `mj daemon restart` again.": {
+    "Mjolnir daemon %d runs build %s, not this build (%s). Another attached client started it. Close clients from the previous build, then run `%s` again.": {
       "in": [
         "internal/cli/daemon.go"
       ]
@@ -12855,6 +12866,11 @@
         "internal/sessionruntime/session_manager_actor.go"
       ]
     },
+    "Move is still starting this session's worker. Mjolnir retries automatically. To request cancellation, run `%s`. If the target is unreachable, restore access so Mjolnir can check whether the Move took effect.": {
+      "in": [
+        "internal/core/state_session_move.go"
+      ]
+    },
     "Move is unavailable now: %s.": {
       "in": [
         "internal/tui/wizards_dashboard_targets.go"
@@ -12968,6 +12984,16 @@
     "Move was cancelled: %s": {
       "in": [
         "internal/store/database_startup.go"
+      ]
+    },
+    "Move's destination container is gone. Resume the session to check what can be recovered.": {
+      "in": [
+        "internal/core/state_session_move.go"
+      ]
+    },
+    "Move's destination worker is still starting. Restore target access if needed and retry once the worker is ready.": {
+      "in": [
+        "internal/core/state_session_move.go"
       ]
     },
     "Moved %s to %s; ready and idle (operation %s)": {
@@ -15066,6 +15092,11 @@
     "Private IP address": {
       "in": [
         "internal/client/settings_schema.go"
+      ]
+    },
+    "Private files may still be in use": {
+      "in": [
+        "internal/setup/doctor.go"
       ]
     },
     "Probe a managed worker and add it back to controller state": {
@@ -20022,7 +20053,7 @@
         "internal/cli/dashboard_actions.go"
       ]
     },
-    "The Mjolnir daemon still owns its store and did not acknowledge the stop. Run `mj daemon stop --force` to stop it: %w": {
+    "The Mjolnir daemon still owns its store and did not acknowledge the stop. Run `%s` to stop it: %w": {
       "in": [
         "internal/cli/daemon.go"
       ]
@@ -20136,6 +20167,11 @@
     "The agent's account directory, such as ~/.codex. Save, then choose Sign in.": {
       "in": [
         "internal/client/settings_schema.go"
+      ]
+    },
+    "The agent's worker is not running, so the container was not upgraded. Cancel this upgrade and wait for Mjolnir to reconnect the agent, or Resume the session if it failed. Then upgrade the container again.": {
+      "in": [
+        "internal/controller/controller_container_upgrade.go"
       ]
     },
     "The archived origin cannot identify the project, so this checkout cannot move to another target.": {
@@ -20295,6 +20331,11 @@
         "internal/daemon/daemon_container_upgrade.go"
       ]
     },
+    "The container this session shares with session %s is being upgraded. Retry when that upgrade finishes. If it failed, retry it from session %s, or destroy that session.": {
+      "in": [
+        "internal/store/database_session_restart.go"
+      ]
+    },
     "The container upgrade changed while this request waited. Retry the upgrade.": {
       "in": [
         "internal/daemon/daemon_container_upgrade.go",
@@ -20376,7 +20417,7 @@
         "internal/cli/daemon.go"
       ]
     },
-    "The daemon's build is newer, so it was not restarted. Run `mj daemon restart` from the daemon's build, or run `mj daemon stop` first to start this older build instead.": {
+    "The daemon's build is newer, so it was not restarted. Run `%s` from the daemon's build, or run `%s` first to start this older build instead.": {
       "in": [
         "internal/cli/daemon.go"
       ]
@@ -20635,6 +20676,11 @@
     "The original checkout was lost with its host. Restored captured Git, including any captured tracked edits; untracked files and submodule changes were not captured.": {
       "in": [
         "internal/controller/controller_resume_session.go"
+      ]
+    },
+    "The original container or its workspace is unavailable, so Mjolnir could not upgrade it. Cancel this upgrade.": {
+      "in": [
+        "internal/store/database_session_restart.go"
       ]
     },
     "The pane to resize": {
@@ -21349,6 +21395,11 @@
         "internal/cli/main.go"
       ]
     },
+    "This checkout has no recorded network origin, so --history-only cannot rebuild it. If the checkout is available, suspend without --history-only. If the host is lost, use mj suspend --without-checkpoint --yes or mj destroy.": {
+      "in": [
+        "internal/controller/controller_worktree.go"
+      ]
+    },
     "This checkout is a partial clone without an origin remote, so a managed clone of it cannot get the objects the checkout lacks. Add the repository it was cloned from as its origin remote, or turn the managed worktree off to work in the folder directly": {
       "in": [
         "internal/controller/controller_worktree.go"
@@ -21394,7 +21445,7 @@
         "internal/workerstaging/windows_cleanup_prepare.go"
       ]
     },
-    "This daemon runs build %s, not this client's build (%s); commands work, but code you rebuilt is not running. Run `mj daemon restart` from this build.": {
+    "This daemon runs build %s, not this client's build (%s); commands work, but code you rebuilt is not running. Run `%s` from this build.": {
       "in": [
         "internal/cli/main.go"
       ]
@@ -21499,6 +21550,11 @@
     "This operation is at its commit boundary.": {
       "in": [
         "internal/tui/combined.go"
+      ]
+    },
+    "This path may contain sensitive data. Remove it only after confirming that no process still uses it.": {
+      "in": [
+        "internal/setup/doctor.go"
       ]
     },
     "This profile does not support Mjolnir delegation.": {
@@ -21862,6 +21918,11 @@
         "internal/controller/controller_lifecycle.go"
       ]
     },
+    "This session's working directory no longer exists. Recreate the directory. Any earlier checkpoint was kept. Without a recorded network origin, --history-only cannot rebuild the checkout. Run `%s` on the computer that runs Mjolnir to see which directory that is.": {
+      "in": [
+        "internal/controller/controller_lifecycle.go"
+      ]
+    },
     "This session's working directory no longer exists. Your earlier Git changes are still saved, but Suspend cannot carry them forward. Make sure the source repository is available and complete. Or run Suspend with --history-only to replace the saved Git changes with the conversation alone. Run `%s` on the computer that runs Mjolnir to see which directory that is.": {
       "in": [
         "internal/controller/controller_lifecycle.go"
@@ -21878,6 +21939,11 @@
       ]
     },
     "This session's working directory on %s no longer exists. Recreate the directory and resume, or run Suspend to save the conversation. If Suspend cannot keep the earlier Git changes, --history-only replaces them with the conversation alone. Run `%s` on the computer that runs Mjolnir to see which directory that is.": {
+      "in": [
+        "internal/controller/controller_lifecycle.go"
+      ]
+    },
+    "This session's working directory on %s no longer exists. Recreate the directory. Any earlier checkpoint was kept. Without a recorded network origin, --history-only cannot rebuild the checkout. Run `%s` on the computer that runs Mjolnir to see which directory that is.": {
       "in": [
         "internal/controller/controller_lifecycle.go"
       ]
@@ -22564,7 +22630,7 @@
         "internal/tui/actions.go"
       ]
     },
-    "Verify that no container daemon is running, then run `mj daemon stop --force` to clear the unreadable daemon-container.json: %w": {
+    "Verify that no container daemon is running, then run `%s` to clear the unreadable daemon-container.json: %w": {
       "in": [
         "internal/cli/daemon.go"
       ]

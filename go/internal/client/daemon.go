@@ -2916,10 +2916,10 @@ func (c *DaemonClient) ArchiveSpacePreview(ctx context.Context, olderThanDays *u
 	return api.ArchiveSpacePreview(ctx, olderThanDays)
 }
 
-func (c *DaemonClient) SaveSetup(ctx context.Context, original, updated string, secrets map[string]string) (core.Config, error) {
+func (c *DaemonClient) SaveSetup(ctx context.Context, original, updated string, secrets map[string]string) (SetupSaveResult, error) {
 	api, err := c.HTTP(ctx)
 	if err != nil {
-		return core.Config{}, err
+		return SetupSaveResult{}, err
 	}
 	return api.SaveSetup(ctx, original, updated, secrets)
 }

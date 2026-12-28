@@ -741,6 +741,23 @@ func (c *Controller) harvestParkedLogin(ctx context.Context, sessionID string, s
 	return nil
 }
 
+// recordMissingMoveContainer ends a pending Move and keeps the destination
+// available for Resume to inspect its retained storage.
+func (c *Controller) recordMissingMoveContainer(ctx context.Context, sessionID string) error {
+	session := c.State.Sessions.GetShared(sessionID)
+	if session == nil {
+		return errors.New("session disappeared while checking its container")
+	}
+	changed, err := store.FailParkedMoveForMissingContainer(ctx, sessionID, session.Target, session.UpdatedAt)
+	if err != nil {
+		return err
+	}
+	if !changed {
+		return errors.New("session changed while checking its container. Retry Resume")
+	}
+	return c.reloadSession(sessionID)
+}
+
 // Finish a durable parked Move boot before admitting destination work. A boot
 // that failed before the Move took effect returns the session to Parked on its
 // source. returned is true only if recovery should run the Move again.
@@ -771,6 +788,12 @@ func (c *Controller) settlePendingParkedMoveBoot(ctx context.Context, admission 
 		}
 		reconnect := plan.Commands[0]
 		if err := c.startParkedTarget(sessionID, &backend, executor); err != nil {
+			if !core.IsBorrowed(&backend) && (errors.Is(err, errParkedContainerMissing) || errors.Is(err, targets.ErrContainerRemovalInterrupted)) {
+				if err := c.recordMissingMoveContainer(ctx, sessionID); err != nil {
+					return false, err
+				}
+				return false, core.ParkedMoveContainerMissingRefusal()
+			}
 			return false, err
 		}
 		liveness, err := workerstaging.ProbeWorkerLiveness(executor, &backend, sessionID, workerRoot)
@@ -913,13 +936,14 @@ func (p *PreparedWorker) Close() {
 
 // PrepareContainerWorker stages the worker a container replacement will run.
 // While the source exists it always stages a host worker's bytes: even an
-// identical installed worker can be a link into the old image.
-func (c *Controller) PrepareContainerWorker(ctx context.Context, sessionID string, plan *targets.RetainedContainer, executor core.CommandExecutor) *PreparedWorker {
+// identical installed worker can be a link into the old image. committed is
+// whether the upgrade has committed by the time this runs.
+func (c *Controller) PrepareContainerWorker(ctx context.Context, sessionID string, plan *targets.RetainedContainer, committed bool, executor core.CommandExecutor) *PreparedWorker {
 	backend, _, err := c.workerPlacement(ctx, sessionID)
 	if err != nil {
 		return &PreparedWorker{Err: err}
 	}
-	source, err := plan.SourceIsCurrent(executor)
+	source, err := confirmUpgradeSource(plan, committed, executor)
 	if err != nil {
 		return &PreparedWorker{Err: err}
 	}
@@ -1179,7 +1203,7 @@ func (c *Controller) startParkedTarget(sessionID string, backend *core.TargetsTa
 		return store.EnsureContainerParentAvailable(sessionID)
 	}
 	// An upgrade renames the container, so a missing one may be its work.
-	upgrading, err := store.ContainerUpgradeOwnsTarget(sessionID)
+	upgrading, err := store.ContainerUpgradeRecorded(sessionID)
 	if err != nil {
 		return err
 	}

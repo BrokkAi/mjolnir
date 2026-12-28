@@ -33,6 +33,7 @@ type pendingFinalSync struct {
 	trigger      string
 	repositories *[]core.SyncRepository
 	prior        *PriorGit
+	validation   *publishValidation
 	historyOnly  bool
 	reply        *async.OneshotSender[async.Result[FinalSyncReceipt]]
 }
@@ -819,6 +820,7 @@ func (a *sessionActor) beginPass() bool {
 	projection := a.projection
 	var selectedRepositories *[]core.SyncRepository
 	var prior *PriorGit
+	var validation *publishValidation
 	historyOnly := false
 	finalCoversLive := false
 	var caller context.Context
@@ -826,6 +828,7 @@ func (a *sessionActor) beginPass() bool {
 		caller = a.finalPending[0].ctx
 		selectedRepositories = a.finalPending[0].repositories
 		prior = a.finalPending[0].prior
+		validation = a.finalPending[0].validation
 		historyOnly = a.finalPending[0].historyOnly
 		finalCoversLive = !historyOnly && selectedRepositories == nil
 	}
@@ -851,6 +854,7 @@ func (a *sessionActor) beginPass() bool {
 					}
 					if isFinal {
 						provided.Value.prior = prior
+						provided.Value.validation = validation
 						publication, err := runFinalLiveSync(ctx, &target, guard, trigger, provided.Value, historyOnly, projection)
 						if err != nil {
 							return nil, err
@@ -2304,6 +2308,7 @@ func (a *sessionActor) handleCommand(command ActorCommand) (stop bool) {
 			trigger:      command.Trigger,
 			repositories: command.Repositories,
 			prior:        command.Prior,
+			validation:   command.validation,
 			historyOnly:  command.HistoryOnly,
 			reply:        command.Reply,
 		})

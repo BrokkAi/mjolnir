@@ -435,7 +435,6 @@ func runDaemonRuntime(ctx context.Context, epilogue *epilogueClock, ownerExited 
 	} else if !errors.Is(err, fs.ErrNotExist) {
 		return err
 	}
-	staged := leftoverStaging()
 	progress, err := daemonProgressMonitorStart()
 	if err != nil {
 		return err
@@ -902,7 +901,7 @@ func runDaemonRuntime(ctx context.Context, epilogue *epilogueClock, ownerExited 
 		return struct{}{}
 	})
 	stagingSweep := core.SpawnBlocking(func() struct{} {
-		removeLeftoverStaging(cancellation, core.NewBoundedProcessExecutor(15*time.Second), staged)
+		removeLeftoverStaging(cancellation, core.NewBoundedProcessExecutor(15*time.Second))
 		return struct{}{}
 	})
 	mirrorSweepCancellation := newCancellationToken(cancellation)
