@@ -17,6 +17,7 @@ import (
 
 	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
+	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
 
 // A client killed while the daemon transcribes cannot clean up, so the
@@ -48,7 +49,7 @@ func TestTheRecordingIsOffTheDiskWhileTheDaemonTranscribesIt(t *testing.T) {
 		if err != nil || !bytes.Equal(uploaded, recording) {
 			t.Errorf("the daemon received %d bytes of a %d byte recording: %v", len(uploaded), len(recording), err)
 		}
-		left, err := os.ReadDir(temporary)
+		left, err := os.ReadDir(core.CurrentDataLayout().StagingDir())
 		if err != nil || len(left) != 0 {
 			t.Errorf("on disk during the transcription: %v, %v", left, err)
 		}

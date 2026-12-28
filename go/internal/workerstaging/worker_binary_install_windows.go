@@ -13,18 +13,22 @@ import (
 	"os"
 	"path/filepath"
 
+	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"golang.org/x/sys/windows"
 )
 
-// profileArchiveSpool creates a file in the temporary directory that Windows
-// deletes when its last handle closes, so nothing is left behind.
+// profileArchiveSpool creates a file that Windows deletes when its last handle closes.
 func profileArchiveSpool() (*os.File, error) {
+	parent, prefix, err := core.SecretStagingPrefix()
+	if err != nil {
+		return nil, err
+	}
 	for {
 		var random [8]byte
 		if _, err := rand.Read(random[:]); err != nil {
 			return nil, err
 		}
-		path := filepath.Join(os.TempDir(), ".tmp"+hex.EncodeToString(random[:]))
+		path := filepath.Join(parent, prefix+hex.EncodeToString(random[:]))
 		name, err := windows.UTF16PtrFromString(path)
 		if err != nil {
 			return nil, err

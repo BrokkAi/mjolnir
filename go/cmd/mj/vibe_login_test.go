@@ -52,7 +52,10 @@ case "$request" in *'"method":"authenticate"'*) ;; *) exit 15 ;; esac
 case "$request" in *'"methodId":"browser-auth-delegated"'*) ;; *) exit 16 ;; esac
 case "$request" in *'"_meta":{"action":"complete","attemptId":"recorded-attempt"}'*) ;; *) exit 17 ;; esac
 if [ "$MJ_TEST_VIBE_SCENARIO" = cancel ]; then
-    kill -INT "$PPID"
+    # The bridge is a child of the subprocess guard. Interrupt the CLI.
+    owner=$(ps -p "$PPID" -o ppid= | tr -d " ")
+    [ "$owner" -gt 1 ]
+    kill -INT "$owner"
     IFS= read -r request || :
     exit 0
 fi
@@ -179,7 +182,7 @@ OTHER = "kept"
 				t.Fatalf("profile home holds %v, expected %v", names, files)
 			}
 			usedHome, err := os.ReadFile(record)
-			if err != nil || filepath.Dir(string(usedHome)) != scratch {
+			if err != nil || filepath.Dir(filepath.Dir(string(usedHome))) != core.DataLayoutAt(data).StagingDir() {
 				t.Fatalf("bridge did not use an isolated home: %q, %v", usedHome, err)
 			}
 			if _, err := os.Lstat(string(usedHome)); !errors.Is(err, fs.ErrNotExist) {

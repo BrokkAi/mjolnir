@@ -7427,6 +7427,11 @@
         "internal/setup/doctor_harness.go"
       ]
     },
+    "Could not check temporary private data": {
+      "in": [
+        "internal/setup/doctor.go"
+      ]
+    },
     "Could not check the container engine on %s: %s": {
       "in": [
         "internal/daemon/daemon_process_run.go"
@@ -11695,6 +11700,11 @@
     "Left": {
       "in": [
         "internal/client/settings_schema.go"
+      ]
+    },
+    "Leftover private data": {
+      "in": [
+        "internal/setup/doctor.go"
       ]
     },
     "Lifecycle": {
@@ -21362,6 +21372,11 @@
     "This operation is at its commit boundary.": {
       "in": [
         "internal/tui/combined.go"
+      ]
+    },
+    "This path may contain sensitive data. Remove it only after confirming that no process still uses it.": {
+      "in": [
+        "internal/setup/doctor.go"
       ]
     },
     "This profile does not support Mjolnir delegation.": {

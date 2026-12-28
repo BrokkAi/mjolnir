@@ -29,6 +29,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
+	"github.com/BrokkAi/mjolnir/go/internal/workerlaunch"
 	"github.com/BrokkAi/mjolnir/go/internal/workerstaging"
 )
 
@@ -199,6 +200,7 @@ func RunWithConfigPath(configPath string, executor core.CommandExecutor, applePl
 	if check, ok := retiredHarnessSessionsCheck(); ok {
 		results = append(results, check)
 	}
+	results = append(results, secretStagingChecks(executor)...)
 	// The engines are checked before the profiles, which are judged by the
 	// runtimes that can be used, and reported after them.
 	podman := podmanChecks(runtimes, executor, options.Smoke, &applePlatform)
@@ -570,6 +572,30 @@ const retiredHarnessSessionsCheckID = "store.retired_harnesses"
 
 // Nested in `retired_harness_sessions_check` in Rust.
 const retiredHarnessSessionsCheckTitle l10n.Text = "Retired-harness sessions"
+
+func secretStagingChecks(executor core.CommandExecutor) []DoctorCheck {
+	staging, err := core.InspectSecretStaging()
+	unused, _, processErr := workerlaunch.CheckStagingChildren(executor, staging.Dead)
+	err = errors.Join(err, processErr)
+	var checks []DoctorCheck
+	for _, path := range append(unused, staging.Failed...) {
+		checks = append(checks, doctorCheckWarning(
+			doctorCheckID("staging.unused", path),
+			l10n.T("Leftover private data"),
+			path,
+			l10n.T("This path may contain sensitive data. Remove it only after confirming that no process still uses it."),
+		))
+	}
+	if err != nil {
+		checks = append(checks, DoctorCheck{
+			ID:     "staging.scan",
+			Title:  l10n.T("Could not check temporary private data"),
+			Status: CheckStatusWarning,
+			Detail: err.Error(),
+		})
+	}
+	return checks
+}
 
 // Report the environment a session worker on this machine starts from.
 //

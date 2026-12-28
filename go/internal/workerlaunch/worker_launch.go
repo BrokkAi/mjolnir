@@ -259,11 +259,12 @@ func StageWorkerFilesFor(ctx context.Context, config *core.Config, state *core.S
 		operationID := preparation.OperationID
 		launch.AcceptedReloadOperationID = &operationID
 	}
-	staging, err := core.CreateSecretStaging()
+	privateStage, err := core.CreateSecretStaging()
 	if err != nil {
 		return fail(fmt.Errorf("create worker staging directory: %w", rustIOError(err)))
 	}
-	defer core.RemoveAllLeftover(staging, core.LeftoverSecret)
+	defer privateStage.Drop()
+	staging := privateStage.Path
 	seedStage := filepath.Join(staging, "project-memory-seed")
 	var seedVersion core.TreeVersion
 	if launch.ProjectMemory != nil {

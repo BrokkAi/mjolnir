@@ -484,7 +484,7 @@ func (l DataLayout) LogsDir() string                { return l.entry(layoutLogs)
 func (l DataLayout) DiagnosticsDir() string         { return l.entry(layoutDiagnostics) }
 func (l DataLayout) JevDecisionsDir() string        { return l.entry(layoutJevDecisions) }
 
-// StagingDir holds the daemon's short-lived directories of files that can
+// StagingDir holds this instance's short-lived files and directories that can
 // carry credentials or a person's voice; see CreateSecretStaging.
 func (l DataLayout) StagingDir() string { return l.entry(layoutStaging) }
 

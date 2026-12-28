@@ -263,7 +263,7 @@ func VapidLoad() (*Vapid, error) {
 		}
 		// Atomic no-clobber publication also handles concurrent public-key
 		// requests.
-		if err := webPushPublishNoClobber(directory, path, document); err != nil {
+		if err := webPushPublishNoClobber(path, document); err != nil {
 			return nil, err
 		}
 	}
@@ -285,16 +285,21 @@ func VapidLoad() (*Vapid, error) {
 	return &Vapid{key: key}, nil
 }
 
-// webPushPublishNoClobber writes document to a temporary file beside path,
+// webPushPublishNoClobber writes document to a staged file,
 // syncs it, and links it to path unless path already exists (tempfile's
 // persist_noclobber). A path that appeared meanwhile is kept.
-func webPushPublishNoClobber(directory, path string, document []byte) error {
-	file, err := os.CreateTemp(directory, ".tmp")
+func webPushPublishNoClobber(path string, document []byte) error {
+	stage, err := core.CreateSecretStaging()
+	if err != nil {
+		return err
+	}
+	defer stage.Drop()
+	file, err := os.CreateTemp(stage.Path, "")
 	if err != nil {
 		return err
 	}
 	temporary := file.Name()
-	defer core.RemoveLeftover(temporary, core.LeftoverSecret) // the VAPID private key
+
 	if _, err := file.Write(document); err != nil {
 		file.Close() //nolint:errcheck // already failing; the earlier error is reported
 		return err

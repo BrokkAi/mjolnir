@@ -16,6 +16,7 @@ import (
 
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	mjsetup "github.com/BrokkAi/mjolnir/go/internal/setup"
 )
 
 // The daemon is killed while a profile probe that never finishes uses a staged
@@ -77,7 +78,10 @@ environment = { XDG_CACHE_HOME = %q }
 		t.Fatal("the running probe has no staged login")
 	}
 	// It sorts first, so the sweep has passed it once the others are gone.
-	held := filepath.Join(staging, "0-held")
+	held := filepath.Join(staging, "1000000000")
+	// An unknown owner must not interrupt retries for the held entry.
+	unknown := filepath.Join(staging, fmt.Sprintf("p%d-0-456", os.Getpid()))
+	mustMkdirAll(t, unknown)
 	mustMkdirAll(t, held)
 	mustWrite(t, filepath.Join(held, "login"), []byte(login), 0o600)
 	// The holder names it through a link, as a process of a daemon that was
@@ -86,7 +90,7 @@ environment = { XDG_CACHE_HOME = %q }
 	if err := os.Symlink(filepath.Join(root, "data"), link); err != nil {
 		t.Fatal(err)
 	}
-	holder := spawn(t, exec.Command("tail", "-f", filepath.Join(link, "staging", "0-held", "login")))
+	holder := spawn(t, exec.Command("tail", "-f", filepath.Join(link, "staging", "1000000000", "login")))
 
 	sendSignal(t, int(first.Pid), syscall.SIGKILL)
 	waitForDaemonExit(t, func() bool { return !client.ProcessIsAlive(first.Pid) }, "the killed daemon did not exit")
@@ -112,6 +116,9 @@ environment = { XDG_CACHE_HOME = %q }
 
 	holder.kill()
 	waitForManualDaemonReady(t, func() bool { return !exists(held) }, "the daemon left a directory nobody uses any more")
+	if !exists(unknown) {
+		t.Fatal("swept staging with unknown start time")
+	}
 	for _, path := range own {
 		if path != held && !exists(path) {
 			t.Fatalf("the daemon removed %s, which its own probe uses", path)
@@ -153,4 +160,77 @@ func stagedWith(t *testing.T, staging, text string) []string {
 		}
 	}
 	return found
+}
+
+func TestDaemonKeepsSecretStagingOfAnotherLiveProcess(t *testing.T) {
+	storage := upgradeStorage(t)
+	t.Setenv("MJ_DATA_DIR", filepath.Join(storage.path(), "data"))
+	t.Setenv("MJ_WORKER_BINARY", workerExecutable(t))
+
+	// The test process owns the directory without naming it in its arguments.
+	privateStage, err := core.CreateSecretStaging()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer privateStage.Drop()
+	live := privateStage.Path
+	login := filepath.Join(live, "login")
+	mustWrite(t, login, []byte("live"), 0o600)
+	// A second operation by the same live process fails to clean up.
+	// The directory remover refuses a regular file even when running as root.
+	failed, err := core.CreateSecretStaging()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer failed.Drop()
+	if err := os.Remove(failed.Path); err != nil {
+		t.Fatal(err)
+	}
+	mustWrite(t, failed.Path, []byte("private"), 0o600)
+	if err := failed.Release(); err == nil {
+		t.Fatal("cleanup unexpectedly succeeded")
+	}
+	failedRoot := filepath.Dir(failed.Path)
+	doctor := func(want bool) {
+		t.Helper()
+		command := upgradeCommand(t, storage, "doctor", "--json")
+		agentIsolationUnder(t, storage.path()).apply(command)
+		output, err := core.RunWithInput(command, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var checks []mjsetup.DoctorCheck
+		if err := json.Unmarshal(output.Stdout, &checks); err != nil {
+			t.Fatalf("doctor: %v: %s", err, output.Stderr)
+		}
+		found := false
+		for _, check := range checks {
+			if check.Detail == filepath.Dir(live) {
+				t.Fatal("doctor reported an active login")
+			}
+			if check.Detail == failedRoot && check.Status == mjsetup.CheckStatusWarning {
+				found = true
+			}
+		}
+		if found != want {
+			t.Fatalf("doctor warning for %s = %t, want %t", failedRoot, found, want)
+		}
+	}
+	// The PID has been reused. Only the recorded start time differs.
+	leftover := filepath.Join(filepath.Dir(failedRoot), fmt.Sprintf("p%d-%d-123", os.Getpid(), uint64(1)<<63))
+	mustMkdirAll(t, leftover)
+	first := startHostDaemon(t, storage)
+	waitForManualDaemonReady(t, func() bool { return !exists(leftover) }, "daemon did not sweep staging")
+	doctor(true)
+	sendSignal(t, int(first.Pid), syscall.SIGKILL)
+	waitForDaemonExit(t, func() bool { return !client.ProcessIsAlive(first.Pid) }, "the killed daemon did not exit")
+	startHostDaemon(t, storage)
+	doctor(true)
+	if !exists(login) {
+		t.Fatalf("daemon swept %s while its owner was alive", login)
+	}
+	if err := os.RemoveAll(failedRoot); err != nil {
+		t.Fatal(err)
+	}
+	doctor(false)
 }

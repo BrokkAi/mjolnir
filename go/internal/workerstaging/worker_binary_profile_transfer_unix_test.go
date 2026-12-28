@@ -923,3 +923,34 @@ func TestHostTransfersSerializeAndOnlyALaunchThatSendsObjectsAdvancesTheGenerati
 		t.Fatalf("generation %d, want %d", got, initial+2)
 	}
 }
+
+func TestProfileTransferSpoolsUseSecretStaging(t *testing.T) {
+	t.Setenv("MJ_DATA_DIR", t.TempDir())
+	staging, err := core.SecretStagingDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	check := func(file *os.File, err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := file.Close(); err != nil {
+			t.Fatal(err)
+		}
+		if rel, err := filepath.Rel(staging, file.Name()); err != nil || !filepath.IsLocal(rel) {
+			t.Errorf("spool %s outside secret staging %s", file.Name(), staging)
+		}
+	}
+
+	source := t.TempDir()
+	login := filepath.Join(source, "login")
+	if err := os.WriteFile(login, []byte("private"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	manifest := ProfileContentManifest{source: source, private: []string{"login"}}
+	check(manifest.privateBundle())
+	check(archive(func(writer *tar.Writer) error {
+		return archiveAppendPath(writer, login, "login")
+	}))
+}

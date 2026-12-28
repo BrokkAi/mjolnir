@@ -9,6 +9,7 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"math/big"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -162,5 +163,29 @@ func TestWebPushDecisionCardsStableAcrossContext(t *testing.T) {
 	after, _ = CardEntries(&runtime)
 	if entry, ok := after["decision:dec_a"]; !ok || !entry.PhoneEligible || !entry.SuppressAlert {
 		t.Fatalf("muted decision: %#v", after)
+	}
+}
+
+// Concurrent first requests must all read the key that won publication,
+// including when another request has already linked it but not returned.
+func TestVapidFirstRequestsPublishOneKeyAndRetireTheirStaging(t *testing.T) {
+	t.Setenv("MJ_DATA_DIR", t.TempDir())
+	type result struct {
+		key *Vapid
+		err error
+	}
+	results := make(chan result, 2)
+	for range 2 {
+		go func() { key, err := VapidLoad(); results <- result{key, err} }()
+	}
+	first, second := <-results, <-results
+	if first.err != nil || second.err != nil {
+		t.Fatalf("load keys: %v, %v", first.err, second.err)
+	}
+	if first.key.Public() != second.key.Public() {
+		t.Fatal("concurrent requests published different keys")
+	}
+	if left, err := os.ReadDir(core.CurrentDataLayout().StagingDir()); err != nil || len(left) != 0 {
+		t.Fatalf("temporary keys: %v, %v", left, err)
 	}
 }
