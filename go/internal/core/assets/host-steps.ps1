@@ -403,22 +403,6 @@ function Invoke-MjStep([string]$Op, $Step) {
     switch -CaseSensitive ($Op) {
         'launch' { Start-MjSessionContainer $Step }
         'init-home' { Initialize-MjContainerHome $Step }
-        'exists' {
-            $engine = [string]$Step.engine
-            $null = Get-MjEngineName $engine
-            switch (Test-MjResource $engine 'container' ([string]$Step.container)) {
-                'present' {
-                    if ($engine -ceq 'podman' -and $script:MjState -ceq 'removing') {
-                        $owned = Test-MjOwnedContainer $engine ([string]$Step.container) ([string]$Step.session)
-                        if ($owned -eq 'absent') { Stop-MjStep 4 '' }
-                        if ($owned -ne 'present') { Stop-MjStep 125 '' }
-                        if ($script:MjState -ceq 'removing') { Stop-MjStep 3 '' }
-                    }
-                }
-                'absent' { Stop-MjStep 1 '' }
-                default { Stop-MjStep 125 '' }
-            }
-        }
         'stop' { Stop-MjSessionContainer $Step }
         'remove-container' { Remove-MjSessionContainer $Step }
         'remove-volume' { Remove-MjOwnedVolume ([string]$Step.engine) ([string]$Step.volume) ([string]$Step.session) ([string]$Step.what) }

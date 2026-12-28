@@ -213,9 +213,9 @@ type parkContainer struct {
 	root string
 	// status is the engine's word for the container's state, "missing" when
 	// it does not exist.
-	status async.Mutex[string]
-	// owner is the session the container's label names.
-	owner string
+	status       async.Mutex[string]
+	owner        string
+	foreignLabel bool
 }
 
 // newParkContainer is the container of this child run, nil on the local
@@ -242,24 +242,38 @@ func (c *parkContainer) currentStatus() string {
 	return status
 }
 
+// Interrupted removal is a Podman state and cannot be inspected.
+func parkDuringRemoval(controller *Controller, record *core.SessionRecord) {
+	docker := record.Target.(core.TargetLocatorLocalDocker)
+	record.TargetTemplateID = "podman"
+	controller.Config.Targets["podman"] = core.TargetTemplateLocalPodman{ContainerTemplate: parkContainerTemplate().ContainerTemplate}
+	record.Target = core.TargetLocatorLocalPodman{ContainerID: docker.ContainerID, BorrowedFrom: docker.BorrowedFrom, WorkspaceStorage: core.PodmanWorkspaceLocatorContainerLayer{}}
+}
+
 // engineAnswer carries out the commands that read or start the container, and
 // refuses every other one as the engine does while it is not running.
 func (c *parkContainer) engineAnswer(command *core.CommandSpec) (core.CommandOutput, bool) {
 	status := c.currentStatus()
 	switch command.Purpose {
+	case "check for Mjolnir session container":
+		return podmanListing(c.t, c.owner, c.owner, status), true
 	case "check for Mjolnir Docker session container":
 		if status == "missing" {
-			return core.CommandOutput{Status: 1}, true
+			return core.CommandOutput{}, true
 		}
-		// Only Podman leaves this state; the plans are the same otherwise.
-		if status == "removing" {
-			return core.CommandOutput{Status: core.ContainerExistsRemovalInterrupted}, true
+		return dockerListing(c.t, c.owner), true
+	case "probe running Mjolnir session container":
+		if status == "running" {
+			return core.CommandOutput{}, true
 		}
-		return core.CommandOutput{}, true
 	case "inspect Mjolnir Docker session container":
+		owner := c.owner
+		if c.foreignLabel {
+			owner = "another-session"
+		}
 		return core.CommandOutput{Stdout: fmt.Appendf(nil,
 			`[{"Config":{"Labels":{%q:"true",%q:%q}},"State":{"Status":%q}}]`,
-			core.ManagedLabel, core.SessionLabel, c.owner, status)}, true
+			core.ManagedLabel, core.SessionLabel, owner, status)}, true
 	case "start stopped Mjolnir Docker session container":
 		if status == "missing" {
 			return core.CommandOutput{Status: 1, Stderr: []byte("no such container")}, true

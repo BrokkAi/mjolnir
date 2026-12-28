@@ -144,7 +144,7 @@ func TestRestartTargetProbeOnlyAllowsFallbackForAProvenMissingTarget(t *testing.
 		WorkspaceStorage: core.PodmanWorkspaceLocatorContainerLayer{},
 	}
 	projection.State.Sessions.Insert(missing.ID, missing)
-	unavailable, err := restartTargetAvailability(&projection, "session-1", statusExecutor{status: 1})
+	unavailable, err := restartTargetAvailability(&projection, "session-1", statusExecutor{stdout: []byte("[]")})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -325,7 +325,9 @@ func TestLegacyRestartFallbackOffersResumeOnlyWhereResumeCanGoOn(t *testing.T) {
 		t.Fatal(err)
 	}
 	recoveryCopy := &core.CheckpointMetadata{ArchivePath: "session.tar"}
-	stopped := fmt.Appendf(nil, `[{"Config":{"Labels":{%q:"true",%q:%q}},"State":{"Status":"exited"}}]`, core.ManagedLabel, core.SessionLabel, id)
+	stopped := podmanTestListing(containerID, id, "exited")
+	removing := podmanTestListing(containerID, id, "removing")
+	empty := []byte("[]")
 	// "subagent-1" is a sub-agent that works in the container of "session-1".
 	// Resume cannot restore it from a recovery copy of its own.
 	parent := runtimeTestSession(id, core.DefaultWorkspaceID, core.SessionStateRunning)
@@ -359,10 +361,10 @@ func TestLegacyRestartFallbackOffersResumeOnlyWhereResumeCanGoOn(t *testing.T) {
 		checkpoint *core.CheckpointMetadata
 		want       string
 	}{
-		{"borrowed missing with copy", true, core.SessionStateStopped, 1, nil, recoveryCopy, borrowedAdvice},
+		{"borrowed missing with copy", true, core.SessionStateStopped, 0, empty, recoveryCopy, borrowedAdvice},
 		{"borrowed still there suspended with copy", true, core.SessionStateStopped, 0, stopped, recoveryCopy, borrowedAdvice},
-		{"missing with copy", false, core.SessionStateClosing, 1, nil, recoveryCopy, "Resume the session to continue from its latest recovery copy"},
-		{"missing without copy", false, core.SessionStateClosing, 1, nil, nil, "Start a new session"},
+		{"missing with copy", false, core.SessionStateClosing, 0, empty, recoveryCopy, "Resume the session to continue from its latest recovery copy"},
+		{"missing without copy", false, core.SessionStateClosing, 0, empty, nil, "Start a new session"},
 		{"unreachable", false, core.SessionStateClosing, 125, nil, recoveryCopy, "check the session's container"},
 		{"still there", false, core.SessionStateClosing, 0, stopped, nil, "Restart cannot continue in it. Resume the session to continue."},
 		{"still there after a failure", false, core.SessionStateError, 0, stopped, nil, "Restart cannot continue in it. Resume the session to continue."},
@@ -373,8 +375,8 @@ func TestLegacyRestartFallbackOffersResumeOnlyWhereResumeCanGoOn(t *testing.T) {
 		{"still there lost without copy", false, core.SessionStateLost, 0, stopped, nil, "Mjolnir kept its container. Start a new session"},
 		{"borrowed still there lost with copy", true, core.SessionStateLost, 0, stopped, recoveryCopy, borrowedAdvice},
 		{"still there after data loss", false, core.SessionStateDestroyedWithDataLoss, 0, stopped, recoveryCopy, "This session cannot be resumed. Mjolnir kept its container."},
-		{"removal interrupted with copy", false, core.SessionStateClosing, core.ContainerExistsRemovalInterrupted, nil, recoveryCopy, "Resume removes the rest of the container"},
-		{"removal interrupted without copy", false, core.SessionStateClosing, core.ContainerExistsRemovalInterrupted, nil, nil, "Start a new session"},
+		{"removal interrupted with copy", false, core.SessionStateClosing, 0, removing, recoveryCopy, "Resume removes the rest of the container"},
+		{"removal interrupted without copy", false, core.SessionStateClosing, 0, removing, nil, "Start a new session"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			projection := state.controllerProjection()
@@ -405,12 +407,13 @@ func TestLegacyRestartFallbackOffersResumeOnlyWhereResumeCanGoOn(t *testing.T) {
 				}
 				return
 			}
-			if tc.state == core.SessionStateStopped || tc.status != 0 {
+			interrupted, missing := string(tc.stdout) == string(removing), string(tc.stdout) == string(empty)
+			if tc.state == core.SessionStateStopped || interrupted || missing {
 				if tc.checkpoint == nil && (!strings.Contains(message, "no recovery copy") || strings.Contains(message, "Resume")) {
 					t.Fatalf("wrong advice without a recovery copy: %v", err)
 				}
 			}
-			interrupted, missing := tc.status == core.ContainerExistsRemovalInterrupted, tc.status == 1
+
 			if errors.Is(err, targets.ErrContainerRemovalInterrupted) != interrupted || strings.Contains(message, "no longer exists") != missing {
 				t.Fatalf("container missing %v, removal interrupted %v, reported as %v", missing, interrupted, err)
 			}
@@ -463,7 +466,7 @@ func TestLegacyRestartFallbackRefusedForGoodIsNotReplayedOnTheNextStart(t *testi
 			t.Fatal(err)
 		}
 		containers[id] = name
-		listing += fmt.Sprintf("%064x %s|exited\n", len(containers), name)
+		listing += fmt.Sprintf("%064x %s\n", len(containers), name)
 		fake += fmt.Sprintf("  %s) id=%s;;\n", name, id)
 	}
 	fake = "if [ \"$1 $2\" = \"container ls\" ]; then printf '%s' '" + listing + "'; exit 0; fi\n" +

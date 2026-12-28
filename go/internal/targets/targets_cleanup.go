@@ -389,15 +389,13 @@ resource_absent() {
 }
 `
 
-const podmanOwnedContainerExists = `resource_exists podman container "$container" --filter label=dev.mj.managed=true --filter "label=dev.mj.session=$session"`
-
 // podmanContainerIdentityScript ends the script when the container is absent
 // or is not this session's.
 const podmanContainerIdentityScript = `set -eu
 container=$1
 session=$2
 status=0
-` + podmanOwnedContainerExists + ` || status=$?
+resource_exists podman container "$container" --filter label=dev.mj.managed=true --filter "label=dev.mj.session=$session" || status=$?
 if [ "$status" -eq 1 ]; then
     status=0
     resource_exists podman container "$container" || status=$?

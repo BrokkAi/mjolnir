@@ -5374,20 +5374,20 @@ func (l *TargetsTargetLocator) ContainerEngine() (string, bool) {
 // their durable files provide one; callers leave every other target kind
 // alone.
 //
-// Probe and Stop are optional (populated for Podman). When conmon dies without
-// writing its exit file, Podman's inspect still reports State.Status="running"
+// Probe and Stop are optional. When conmon dies without writing its exit
+// file, Podman still reports the container as running
 // even though OCI exec fails and `podman start` is a no-op; Probe verifies a
 // reported-running container accepts exec, and Stop reconciles a proven-dead
 // container back to a startable stopped state before Start runs.
 //
-// Exists ends with status 0 when the container is there, 1 when it is not, 125
-// when the engine cannot say, or one of the Podman-specific statuses
-// ContainerExistsRemovalInterrupted and ContainerExistsOwnerMismatch.
+// Exists lists containers directly for Podman and Docker. Only Nitro has
+// a native exists command whose status 1 proves absence.
 //
 // ContainerKey uniquely identifies the container across every session sharing
 // it (owner and borrowed sub-agents) so recovery transitions serialize on one
 // decision point per container.
 type TargetRecoveryPlan struct {
+	Endpoint     ContainerEndpoint
 	Exists       CommandSpec
 	Inspect      CommandSpec
 	Probe        *CommandSpec
@@ -5396,15 +5396,6 @@ type TargetRecoveryPlan struct {
 	SessionID    string
 	ContainerKey string
 }
-
-// ContainerExistsRemovalInterrupted is the exit status of an existence check
-// that finds a Podman container whose removal was interrupted. Podman lists it
-// and keeps its name, but its files may be gone.
-const ContainerExistsRemovalInterrupted = 3
-
-// ContainerExistsOwnerMismatch means Podman listed a removing container
-// but did not list it with this session's ownership labels.
-const ContainerExistsOwnerMismatch = 4
 
 // TargetRecoveryOutcome is what recovering a target did.
 type TargetRecoveryOutcome int

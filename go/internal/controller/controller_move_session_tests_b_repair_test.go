@@ -725,8 +725,11 @@ func testAwaitingReloadRefusal(t *testing.T, want resumeEnvironment, receipt *co
 	}
 	before := tbLoadSession(t)
 	executor := &ctlTestExecutor{execute: func(cmd *core.CommandSpec) (core.CommandOutput, error) {
-		if missing && strings.HasPrefix(cmd.Purpose, "check for ") {
-			return core.CommandOutput{Status: 1}, nil
+		if cmd.Purpose == "check for Mjolnir Docker session container" {
+			if missing {
+				return core.CommandOutput{}, nil
+			}
+			return dockerListing(t, id), nil
 		}
 		answer := "present"
 		switch cmd.Purpose {

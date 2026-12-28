@@ -6,7 +6,6 @@ package sessionruntime
 import (
 	"context"
 	"crypto/sha256"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -442,6 +441,14 @@ func TestRecoveryPublishesExactLaunchSettingsBeforeRestart(t *testing.T) {
 	mustExist(t, restarted, "the worker was not started after publication")
 }
 
+func recoveryListing(state string) core.CommandSpec {
+	listing := "[]"
+	if state != "" {
+		listing = fmt.Sprintf(`[{"ID":"%064x","Names":["fixture"],"Labels":{"dev.mj.managed":"true","dev.mj.session":"session-1"},"State":%q}]`, 1, state)
+	}
+	return recoverySpec("sh", "check test target", "-c", "echo '"+listing+"'")
+}
+
 func TestRecoveryStartsAStoppedTargetBeforeProbingItsWorker(t *testing.T) {
 	if !ownedRecoveryChild(t) {
 		return
@@ -449,25 +456,10 @@ func TestRecoveryStartsAStoppedTargetBeforeProbingItsWorker(t *testing.T) {
 	directory := t.TempDir()
 	targetStarted := filepath.Join(directory, "target-started")
 	workerRestarted := filepath.Join(directory, "worker-restarted")
-	inspection := func(status string) string {
-		encoded, err := json.Marshal([]map[string]any{{
-			"Config": map[string]any{"Labels": map[string]string{
-				core.ManagedLabel: "true",
-				core.SessionLabel: "session-1",
-			}},
-			"State": map[string]any{"Status": status},
-		}})
-		if err != nil {
-			t.Fatal(err)
-		}
-		return string(encoded)
-	}
 	inspect := withRecoveryEnv(
 		recoverySpec("sh", "inspect test target", "-c",
-			`if [ -f "$MJ_TEST_TARGET_STARTED" ]; then printf '%s\n' "$MJ_TEST_RUNNING"; else printf '%s\n' "$MJ_TEST_EXITED"; fi`),
-		"MJ_TEST_TARGET_STARTED", targetStarted,
-		"MJ_TEST_RUNNING", inspection("running"),
-		"MJ_TEST_EXITED", inspection("exited"))
+			`test -f "$MJ_TEST_TARGET_STARTED" && echo '[{"Config":{"Labels":{"dev.mj.managed":"true","dev.mj.session":"session-1"}},"State":{"Status":"running"}}]'`),
+		"MJ_TEST_TARGET_STARTED", targetStarted)
 	start := withRecoveryEnv(
 		recoverySpec("sh", "start test target", "-c", `touch -- "$MJ_TEST_TARGET_STARTED"`),
 		"MJ_TEST_TARGET_STARTED", targetStarted)
@@ -478,7 +470,8 @@ func TestRecoveryStartsAStoppedTargetBeforeProbingItsWorker(t *testing.T) {
 	plan := sessiontypes.WorkerRecoveryPlan{
 		SourceTarget: smRecoverySourceTarget(),
 		Target: &core.TargetRecoveryPlan{
-			Exists:    recoverySpec("true", "check test target"),
+			Endpoint:  core.ContainerEndpoint{Engine: "podman", ContainerID: "fixture"},
+			Exists:    recoveryListing("exited"),
 			Inspect:   inspect,
 			Start:     start,
 			SessionID: "session-1",
@@ -500,7 +493,8 @@ func TestRecoveryReportsAMissingTargetWithoutRunningWorkerCommands(t *testing.T)
 	plan := sessiontypes.WorkerRecoveryPlan{
 		SourceTarget: smRecoverySourceTarget(),
 		Target: &core.TargetRecoveryPlan{
-			Exists:    recoverySpec("false", ""),
+			Endpoint:  core.ContainerEndpoint{Engine: "podman", ContainerID: "fixture"},
+			Exists:    recoveryListing(""),
 			Inspect:   recoverySpec("false", ""),
 			Start:     recoverySpec("false", ""),
 			SessionID: "session-1",
@@ -511,7 +505,7 @@ func TestRecoveryReportsAMissingTargetWithoutRunningWorkerCommands(t *testing.T)
 	expectOutcome(t, plan, true, WorkerRecoveryOutcome{Kind: WorkerRecoveryOutcomeKindTargetMissing, TargetMissing: "the managed Podman session container no longer exists"})
 
 	// What an interrupted removal left is neither started nor removed.
-	plan.Target.Exists = recoverySpec("sh", "", "-c", fmt.Sprintf("exit %d", core.ContainerExistsRemovalInterrupted))
+	plan.Target.Exists = recoveryListing("removing")
 	expectOutcome(t, plan, true, WorkerRecoveryOutcome{Kind: WorkerRecoveryOutcomeKindTargetMissing,
 		TargetMissing: targets.ErrContainerRemovalInterrupted.Error()})
 }

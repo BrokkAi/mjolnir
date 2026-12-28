@@ -13,6 +13,7 @@ import (
 	"io"
 	"slices"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
@@ -116,12 +117,16 @@ func containerListedName(container map[string]any) string {
 		names = strings.Split(listed, ",")
 	}
 	for _, name := range names {
-		if name = strings.TrimPrefix(strings.TrimSpace(name), "/"); name != "" && !strings.Contains(name, "/") {
+		if name = listedName(name); name != "" && !strings.Contains(name, "/") {
 			return name
 		}
 	}
 	name, _ := container["id"].(string)
 	return name
+}
+
+func listedName(name string) string {
+	return strings.TrimPrefix(strings.TrimSpace(name), "/")
 }
 
 func labelValue(labels any, key string) (string, bool) {
@@ -153,18 +158,120 @@ func managedContainerOwner(labels any) (string, error) {
 	return session, nil
 }
 
+var ErrContainerOwnerMismatch = errors.New("the container does not belong to this session")
+
 func checkContainerOwnership(labels map[string]any, sessionID string) error {
 	if labels == nil {
-		return errors.New("container session target has no ownership labels")
+		return fmt.Errorf("%w: container session target has no ownership labels", ErrContainerOwnerMismatch)
 	}
 	owner, err := managedContainerOwner(labels)
 	if err != nil {
-		return err
+		return fmt.Errorf("%w: %v", ErrContainerOwnerMismatch, err)
 	}
 	if owner != sessionID {
-		return errors.New("container target owned by another session")
+		return fmt.Errorf("%w: container target owned by another session", ErrContainerOwnerMismatch)
 	}
 	return nil
+}
+
+// Podman lists ownership and state even when removal has made inspect
+// impossible. Docker's text listing supplies only identity, never labels.
+type listedContainer struct {
+	ID     string
+	Names  []string
+	Labels map[string]any
+	State  string
+}
+
+func listedRecoveryContainer(endpoint core.ContainerEndpoint, stdout []byte) (*listedContainer, error) {
+	if !utf8.Valid(stdout) {
+		return nil, errors.New("container listing is not valid UTF-8")
+	}
+	var rows []listedContainer
+	switch endpoint.Engine {
+	case "podman":
+		if err := json.Unmarshal(stdout, &rows); err != nil {
+			return nil, fmt.Errorf("parse Podman container list: %w", err)
+		}
+		if rows == nil {
+			return nil, errors.New("expected a Podman container list")
+		}
+	case "docker":
+		for _, line := range libLines(string(stdout)) {
+			id, names, _ := strings.Cut(line, " ")
+			rows = append(rows, listedContainer{ID: id, Names: strings.Split(names, ",")})
+		}
+	default:
+		panic("engine has no container listing")
+	}
+
+	want := endpoint.ContainerID
+	byID := core.IsRuntimeContainerID(want)
+	var match *listedContainer
+	for i := range rows {
+		row := &rows[i]
+		if !core.IsRuntimeContainerID(row.ID) || len(row.Names) == 0 {
+			return nil, errors.New("container listing has an unreadable identity")
+		}
+		matches := byID && strings.HasPrefix(row.ID, want)
+		for _, name := range row.Names {
+			name = listedName(name)
+			if name == "" || strings.ContainsAny(name, " \t\n\r") {
+				return nil, errors.New("container listing has an unreadable name")
+			}
+			if name == want {
+				matches = true
+			}
+		}
+		if matches {
+			if match != nil {
+				return nil, fmt.Errorf("container identity %q is ambiguous", want)
+			}
+			match = row
+		}
+	}
+	return match, nil
+}
+
+// observeRecoveryTarget returns the engine state and whether absence was
+// confirmed. Only an absence-only caller can omit inspection on a match.
+func observeRecoveryTarget(executor core.CommandExecutor, plan *core.TargetRecoveryPlan, inspect bool) (state string, missing bool, err error) {
+	output, err := executor.Execute(&plan.Exists)
+	if err != nil {
+		return "", false, fmt.Errorf("check whether container session target exists: %w", err)
+	}
+	if plan.Endpoint.Engine == core.MicrovmEngine && output.Status == 1 {
+		return "", true, nil
+	}
+	if _, err := core.CheckedCommandOutput(&plan.Exists, output); err != nil {
+		return "", false, fmt.Errorf("%w: %w", errContainerUnreachable, err)
+	}
+	if plan.Endpoint.Engine != core.MicrovmEngine {
+		row, err := listedRecoveryContainer(plan.Endpoint, output.Stdout)
+		if err != nil {
+			return "", false, err
+		}
+		if row == nil {
+			return "", true, nil
+		}
+		if plan.Endpoint.Engine == "podman" {
+			if err := checkContainerOwnership(row.Labels, plan.SessionID); err != nil {
+				return "", false, err
+			}
+			switch row.State {
+			case "":
+				return "", false, errors.New("Podman container listing has no state")
+			case "removing":
+				return "", false, ErrContainerRemovalInterrupted
+			}
+			return row.State, false, nil
+		}
+	}
+	if !inspect {
+		return "", false, nil
+	}
+	state, err = inspectRecoveryTarget(executor, plan)
+	return state, false, err
 }
 
 type TargetAvailability int
@@ -175,7 +282,7 @@ const (
 	TargetAvailabilityUnreachable
 )
 
-var errAppleHostUnreachable = errors.New("the container's host is unreachable")
+var errContainerUnreachable = errors.New("the container engine is unreachable")
 
 func (p *ParkedContainer) appleContainerAvailability(executor core.CommandExecutor, check ContainerCheck) (TargetAvailability, error) {
 	state, err := p.appleContainerState(executor)
@@ -188,12 +295,14 @@ func (p *ParkedContainer) appleContainerAvailability(executor core.CommandExecut
 		}
 	}
 	switch {
-	case errors.Is(err, errAppleHostUnreachable):
+	case errors.Is(err, errContainerUnreachable):
 		return TargetAvailabilityUnreachable, nil
 	case err != nil:
 		return 0, err
 	case state == ContainerStateStopping && check != CheckRetention:
 		return 0, ErrContainerStopping
+	case state == ContainerStateStopped && check == CheckBeforeExec:
+		return 0, errors.New("the Apple container is stopped. Start the owning session before trying again")
 	case state == ContainerStateMissing:
 		return TargetAvailabilityMissing, nil
 	default:
@@ -258,7 +367,7 @@ func retainedAppleContainerCommand(endpoint core.ContainerEndpoint, executor cor
 		return nil, fmt.Errorf("%s: %w", command.Purpose, err)
 	}
 	if output.Status == 255 && endpoint.SSH != nil {
-		return nil, errAppleHostUnreachable
+		return nil, errContainerUnreachable
 	}
 	if output.Status != 0 {
 		return nil, fmt.Errorf("%s failed with status %d: %s", command.Purpose, output.Status,

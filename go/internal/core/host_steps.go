@@ -69,13 +69,6 @@ type HostInitHome struct {
 	Container string `json:"container"`
 }
 
-// HostContainerExists reports the exit statuses documented on TargetRecoveryPlan.Exists.
-type HostContainerExists struct {
-	Session   string `json:"session,omitempty"`
-	Engine    string `json:"engine"`
-	Container string `json:"container"`
-}
-
 // HostStopContainer stops a session's container, if it is still there.
 type HostStopContainer struct {
 	Engine    string `json:"engine"`
@@ -142,7 +135,6 @@ type HostExec struct {
 
 func (HostLaunch) hostOp() string           { return "launch" }
 func (HostInitHome) hostOp() string         { return "init-home" }
-func (HostContainerExists) hostOp() string  { return "exists" }
 func (HostStopContainer) hostOp() string    { return "stop" }
 func (HostRemoveContainer) hostOp() string  { return "remove-container" }
 func (HostRemoveVolume) hostOp() string     { return "remove-volume" }
@@ -155,7 +147,6 @@ func (HostExec) hostOp() string             { return "exec" }
 
 func (s HostLaunch) drivesPodman() bool          { return isPodmanProgram(s.Engine) }
 func (s HostInitHome) drivesPodman() bool        { return isPodmanProgram(s.Engine) }
-func (s HostContainerExists) drivesPodman() bool { return isPodmanProgram(s.Engine) }
 func (s HostStopContainer) drivesPodman() bool   { return isPodmanProgram(s.Engine) }
 func (s HostRemoveContainer) drivesPodman() bool { return isPodmanProgram(s.Engine) }
 func (s HostRemoveVolume) drivesPodman() bool    { return isPodmanProgram(s.Engine) }

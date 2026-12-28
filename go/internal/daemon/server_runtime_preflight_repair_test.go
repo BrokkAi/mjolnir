@@ -2,7 +2,6 @@ package daemon
 
 import (
 	"context"
-	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -28,6 +27,7 @@ type scriptedContainer struct {
 // them by purpose. A nil container is a bare target.
 type repairProbeExecutor struct {
 	core.ProcessExecutor
+	name      string
 	container *scriptedContainer
 	absent    bool
 	// oldWorker: the installed worker has no liveness command (status 78).
@@ -52,8 +52,8 @@ func (e *repairProbeExecutor) Execute(cmd *core.CommandSpec) (core.CommandOutput
 	e.purposes[cmd.Purpose]++
 	var answer string
 	switch cmd.Purpose {
-	case "inspect Mjolnir session container":
-		answer = fmt.Sprintf(`[{"Config":{"Labels":{"dev.mj.managed":"true","dev.mj.session":%q}},"State":{"Status":%q}}]`, e.container.owner, e.container.status)
+	case "check for Mjolnir session container":
+		answer = string(podmanTestListing(e.name, e.container.owner, e.container.status))
 	case "probe Mjolnir worker daemon liveness":
 		if e.oldWorker {
 			return core.CommandOutput{Status: 78}, nil
@@ -186,7 +186,7 @@ func TestResumePreflightProbesOnlyChangedPlacement(t *testing.T) {
 	state.Sessions.Insert(id, session)
 	c := controller.Controller{Config: config, State: state}
 	want := "Resume repairs the existing environment. Resume with profile " + session.LastProfile + " on target podman, then use Move to change them."
-	host := []string{"check for Mjolnir session container", "inspect Mjolnir session container"}
+	host := []string{"check for Mjolnir session container"}
 	for _, tc := range []struct {
 		name      string
 		container scriptedContainer
@@ -204,8 +204,8 @@ func TestResumePreflightProbesOnlyChangedPlacement(t *testing.T) {
 			profile *string
 			target  string
 		}{{&other, "podman"}, {nil, "local-bare"}} {
-			tui := &repairProbeExecutor{container: &tc.container, absent: tc.absent}
-			web := &repairProbeExecutor{container: &tc.container, absent: tc.absent}
+			tui := &repairProbeExecutor{name: id, container: &tc.container, absent: tc.absent}
+			web := &repairProbeExecutor{name: id, container: &tc.container, absent: tc.absent}
 			if checkCrossOS(change.profile, change.target, tui, web) {
 				continue
 			}

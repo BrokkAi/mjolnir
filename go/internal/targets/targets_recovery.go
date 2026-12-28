@@ -171,24 +171,8 @@ func containerRecoveryPlan(locator *core.TargetsTargetLocator, ownerID string) *
 	var probe, stop *core.CommandSpec
 	switch endpoint.Engine {
 	case "podman":
-		exists = core.NewCommandSpec("sh", []string{
-			"-c",
-			resourceExistsScript + fmt.Sprintf(`container=$1
-session=$2
-resource_exists podman container "$container" || exit
-[ "$mj_state" = removing ] || exit 0
-`+podmanOwnedContainerExists+` || {
-    [ "$?" -eq 1 ] && exit %d
-    exit 125
-}
-[ "$mj_state" = removing ] || exit 0
-exit %d
-`, core.ContainerExistsOwnerMismatch, core.ContainerExistsRemovalInterrupted),
-			"mj-podman-exists",
-			containerID, ownerID,
-		}).
-			WithPurpose("check for Mjolnir session container").
-			WithWindowsHostSteps(core.HostContainerExists{Engine: "podman", Container: containerID, Session: ownerID})
+		exists = core.NewCommandSpec("podman", []string{"container", "ls", "--all", "--no-trunc", "--format", "json"}).
+			WithPurpose("check for Mjolnir session container")
 		inspect = core.NewCommandSpec("podman", []string{"container", "inspect", containerID}).
 			WithPurpose("inspect Mjolnir session container")
 		probeCmd := core.LocatorCommand(core.SshTrafficClassControl, locator, []string{"sh", "-c", ":"}).
@@ -201,13 +185,8 @@ exit %d
 		start = core.NewCommandSpec("podman", []string{"start", containerID}).
 			WithPurpose("start stopped Mjolnir session container")
 	case "docker":
-		exists = core.NewCommandSpec("sh", []string{
-			"-c",
-			resourceExistsScript + `resource_exists docker container "$1"`,
-			"mj-docker-exists",
-			containerID,
-		}).WithPurpose("check for Mjolnir Docker session container").
-			WithWindowsHostSteps(core.HostContainerExists{Engine: "docker", Container: containerID})
+		exists = core.NewCommandSpec("docker", []string{"container", "ls", "--all", "--no-trunc", "--format", "{{.ID}} {{.Names}}"}).
+			WithPurpose("check for Mjolnir Docker session container")
 		inspect = core.NewCommandSpec("docker", []string{"container", "inspect", containerID}).
 			WithPurpose("inspect Mjolnir Docker session container")
 		start = core.NewCommandSpec("docker", []string{"start", containerID}).
@@ -228,6 +207,7 @@ exit %d
 	inspect = endpoint.HostCommand(core.SshTrafficClassControl, inspect)
 	start = endpoint.HostCommand(core.SshTrafficClassControl, start)
 	return &core.TargetRecoveryPlan{
+		Endpoint:     endpoint,
 		Exists:       exists,
 		Inspect:      inspect,
 		Probe:        probe,
@@ -346,6 +326,9 @@ type ParkedContainer struct {
 	endpoint core.ContainerEndpoint
 	// plan is nil for an Apple container, which has no inspection plan.
 	plan *core.TargetRecoveryPlan
+	// Only a check before entering needs to probe Docker or Nitro. A parked
+	// wake can inspect either before it has permission to enter the container.
+	execProbe *core.CommandSpec
 }
 
 // ParkedContainerOf is the container behind locator; nil for a bare target.
@@ -361,7 +344,16 @@ func ParkedContainerOf(locator *core.TargetsTargetLocator, sessionID string) (*P
 	if locator.BorrowedFrom != nil {
 		owner = *locator.BorrowedFrom
 	}
-	return &ParkedContainer{owner: owner, endpoint: endpoint, plan: containerRecoveryPlan(locator, owner)}, nil
+	p := &ParkedContainer{owner: owner, endpoint: endpoint, plan: containerRecoveryPlan(locator, owner)}
+	if p.plan != nil {
+		p.execProbe = p.plan.Probe
+		if p.execProbe == nil {
+			cmd := core.LocatorCommand(core.SshTrafficClassControl, locator, []string{"true"}).
+				WithPurpose("probe running Mjolnir session container")
+			p.execProbe = &cmd
+		}
+	}
+	return p, nil
 }
 
 // ContainerCheck distinguishes evidence of retention from checks before
@@ -379,75 +371,57 @@ func (p *ParkedContainer) Availability(executor core.CommandExecutor, check Cont
 	if p.plan == nil {
 		return p.appleContainerAvailability(executor, check)
 	}
-	presence, err := p.presence(executor)
-	if err != nil || presence != TargetAvailabilityReachable {
-		return presence, err
-	}
-	if check != StartIfStopped {
-		if _, err := inspectRecoveryTarget(executor, p.plan); err != nil {
-			return 0, err
+	var missing bool
+	var err error
+	switch check {
+	case CheckRetention:
+		_, missing, err = observeRecoveryTarget(executor, p.plan, true)
+	case CheckBeforeExec:
+		var state ContainerState
+		state, err = p.stateWithProbe(executor, p.execProbe)
+		missing = state == ContainerStateMissing || state == ContainerStateRemovalInterrupted
+		if err == nil && !missing && state != ContainerStateRunning {
+			return 0, errors.New("the session container is not running. Start the owning session before trying again")
 		}
+	case StartIfStopped:
+		var outcome core.TargetRecoveryOutcome
+		outcome, err = EnsureRecoveryTargetRunning(executor, p.plan)
+		missing = outcome == core.TargetRecoveryOutcomeMissing
+	default:
+		panic("unknown container check")
+	}
+	switch {
+	case errors.Is(err, errContainerUnreachable):
+		return TargetAvailabilityUnreachable, nil
+	case errors.Is(err, ErrContainerRemovalInterrupted):
+		return TargetAvailabilityMissing, nil
+	case err != nil:
+		return 0, err
+	case missing:
+		return TargetAvailabilityMissing, nil
+	default:
 		return TargetAvailabilityReachable, nil
 	}
-	outcome, err := EnsureRecoveryTargetRunning(executor, p.plan)
-	if errors.Is(err, ErrContainerRemovalInterrupted) || outcome == core.TargetRecoveryOutcomeMissing {
-		return TargetAvailabilityMissing, nil
-	}
-	return TargetAvailabilityReachable, err
 }
 
 // ConfirmedMissing needs only negative evidence. A failed checkout read
 // must not wait for a recovery lock or an inspection of a present target.
 func (p *ParkedContainer) ConfirmedMissing(executor core.CommandExecutor) (bool, error) {
-	presence, err := p.presence(executor)
-	return err == nil && presence == TargetAvailabilityMissing, err
-}
-
-// ErrContainerOwnerMismatch means the engine answered but its ownership
-// filter excluded the named container.
-var ErrContainerOwnerMismatch = errors.New("the container does not belong to this session")
-
-func recoveryTargetExistence(executor core.CommandExecutor, plan *core.TargetRecoveryPlan) (core.CommandOutput, error) {
-	output, err := executor.Execute(&plan.Exists)
-	if err != nil {
-		return output, fmt.Errorf("check whether container session target exists: %w", err)
-	}
-	if output.Status == core.ContainerExistsOwnerMismatch {
-		return output, ErrContainerOwnerMismatch
-	}
-	return output, nil
-}
-
-func (p *ParkedContainer) presence(executor core.CommandExecutor) (TargetAvailability, error) {
 	if p.plan == nil {
-		return p.appleContainerAvailability(executor, CheckRetention)
+		state, err := p.appleContainerState(executor)
+		return err == nil && state == ContainerStateMissing, err
 	}
-	output, err := recoveryTargetExistence(executor, p.plan)
-	if err != nil {
-		return 0, err
+	_, missing, err := observeRecoveryTarget(executor, p.plan, false)
+	if errors.Is(err, ErrContainerRemovalInterrupted) {
+		return true, nil
 	}
-	switch {
-	case output.Status == 0:
-		return TargetAvailabilityReachable, nil
-	case output.Status == 1, output.Status == core.ContainerExistsRemovalInterrupted:
-		return TargetAvailabilityMissing, nil
-	case output.Status == 125, output.Status == 255 && p.endpoint.SSH != nil:
-		return TargetAvailabilityUnreachable, nil
-	default:
-		return 0, fmt.Errorf("could not confirm retained target availability before Restart (status %d): %s",
-			output.Status, strings.TrimSpace(core.LossyUTF8(output.Stderr)))
-	}
+	return missing, err
 }
 
 // StateWithoutExec checks ownership and engine state without entering a
 // running container. Resume preflight needs only evidence of retention.
-func (p ParkedContainer) StateWithoutExec(executor core.CommandExecutor) (ContainerState, error) {
-	if p.plan != nil {
-		plan := *p.plan
-		plan.Probe = nil
-		p.plan = &plan
-	}
-	return p.State(executor)
+func (p *ParkedContainer) StateWithoutExec(executor core.CommandExecutor) (ContainerState, error) {
+	return p.stateWithProbe(executor, nil)
 }
 
 // State inspects the container without starting it. It serializes behind any
@@ -466,6 +440,15 @@ func (p *ParkedContainer) State(executor core.CommandExecutor) (ContainerState, 
 	}
 	defer unlock()
 	return recoveryTargetState(executor, p.plan)
+}
+
+func (p ParkedContainer) stateWithProbe(executor core.CommandExecutor, probe *core.CommandSpec) (ContainerState, error) {
+	if p.plan != nil {
+		plan := *p.plan
+		plan.Probe = probe
+		p.plan = &plan
+	}
+	return p.State(executor)
 }
 
 // Start starts the container when it is stopped.
@@ -570,7 +553,7 @@ func EnsureRecoveryTargetRunning(executor core.CommandExecutor, plan *core.Targe
 		return 0, fmt.Errorf("container session target reported %s after start", core.RustDebugString(after))
 	}
 	if plan.Probe != nil {
-		probed, err := probeRecoveryTarget(executor, plan.Probe)
+		probed, err := probeRecoveryTarget(executor, plan)
 		if err != nil {
 			return 0, fmt.Errorf("verify container session target after starting it: %w", err)
 		}
@@ -604,28 +587,14 @@ func recoveryTargetState(executor core.CommandExecutor, plan *core.TargetRecover
 }
 
 func recoveryTargetDetailedState(executor core.CommandExecutor, plan *core.TargetRecoveryPlan) (recoveryInspectState, error) {
-	existence, err := recoveryTargetExistence(executor, plan)
-	if err != nil {
-		return 0, err
-	}
-	switch existence.Status {
-	case 0:
-	case 1:
-		// Podman existence plans report 1 only from a successful engine
-		// listing; `podman exists` itself also returns 1 when its rootless
-		// runtime is broken (#1708). SSH preserves the remote status.
-		return recoveryInspectMissing, nil
-	case core.ContainerExistsRemovalInterrupted:
+	status, missing, err := observeRecoveryTarget(executor, plan, true)
+	switch {
+	case errors.Is(err, ErrContainerRemovalInterrupted):
 		return recoveryInspectRemovalInterrupted, nil
-	default:
-		if _, err := core.CheckedCommandOutput(&plan.Exists, existence); err != nil {
-			return 0, fmt.Errorf("check whether container session target exists: %w", err)
-		}
-		panic("unreachable: a successful checked command has status zero")
-	}
-	status, err := inspectRecoveryTarget(executor, plan)
-	if err != nil {
+	case err != nil:
 		return 0, err
+	case missing:
+		return recoveryInspectMissing, nil
 	}
 	// Every other engine finishes a stop by itself.
 	if status == "stopping" && plan.Stop != nil {
@@ -636,7 +605,7 @@ func recoveryTargetDetailedState(executor core.CommandExecutor, plan *core.Targe
 		if plan.Probe == nil {
 			return recoveryInspectRunning, nil
 		}
-		return probeRecoveryTarget(executor, plan.Probe)
+		return probeRecoveryTarget(executor, plan)
 	case "created", "initialized", "stopped", "exited":
 		return recoveryInspectStopped, nil
 	case "paused", "removing", "stopping", "unknown":
@@ -709,7 +678,8 @@ func isOciContainerNotRunning(stderr string) bool {
 	return false
 }
 
-func probeRecoveryTarget(executor core.CommandExecutor, probe *core.CommandSpec) (recoveryInspectState, error) {
+func probeRecoveryTarget(executor core.CommandExecutor, plan *core.TargetRecoveryPlan) (recoveryInspectState, error) {
+	probe := plan.Probe
 	output, err := executor.Execute(probe)
 	if err != nil {
 		return 0, fmt.Errorf("probe running container session target: %w", err)
@@ -717,7 +687,7 @@ func probeRecoveryTarget(executor core.CommandExecutor, probe *core.CommandSpec)
 	if output.Status == 0 {
 		return recoveryInspectRunning, nil
 	}
-	if isOciContainerNotRunning(core.LossyUTF8(output.Stderr)) {
+	if plan.Stop != nil && isOciContainerNotRunning(core.LossyUTF8(output.Stderr)) {
 		return recoveryInspectStaleRunning, nil
 	}
 	if _, err := core.CheckedCommandOutput(probe, output); err != nil {

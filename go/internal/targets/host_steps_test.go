@@ -15,6 +15,9 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
 
+const fakeContainerID = "abababababababababababababababababababababababababababababababab"
+const fakeBackupID = "cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd"
+
 // fakeHostPodman answers like Podman from files in $FAKE_STATE, one per
 // container and volume holding "managed|session", and writes each call to
 // $FAKE_LOG, one argument per bracket. $FAKE_FAIL names a verb that fails.
@@ -36,8 +39,19 @@ shift
 [ "${FAKE_FAIL:-}" != "$verb" ] || { echo "fake $verb failure" >&2; exit 125; }
 last=
 for argument in "$@"; do last=$argument; done
-# A container's ID is its name after "id-".
-last=${last#id-}
+container_id() {
+    case $1 in
+        *-upgrade-*) echo '` + fakeBackupID + `' ;;
+        *) echo '` + fakeContainerID + `' ;;
+    esac
+}
+case $last in
+    '` + fakeContainerID + `'|'` + fakeBackupID + `')
+        for file in "$state"/container-*; do
+            name=${file#"$state/container-"}
+            if [ "$(container_id "$name")" = "$last" ]; then last=$name; break; fi
+        done ;;
+esac
 labels() {
     managed= session= name=
     for argument in "$@"; do
@@ -80,6 +94,8 @@ case $verb in
     'volume rm') rm -f "$state/volume-$last" ;;
     'volume ls') for file in "$state"/volume-*; do [ ! -f "$file" ] || echo "${file#"$state/volume-"}"; done ;;
     'container ls')
+        separator=
+        if [ "$*" = "--all --no-trunc --format json" ]; then printf '['; fi
         only=
         for argument in "$@"; do
             case $argument in
@@ -87,20 +103,23 @@ case $verb in
                 label=dev.mj.session=*) only="$only${argument##*=}" ;;
             esac
         done
-        if [ -n "$only" ]; then
-            [ "${FAKE_FAIL:-}" != "filtered container ls" ] || refuse "fake filtered container ls failure"
-        fi
         for file in "$state"/container-*; do
             [ -f "$file" ] || continue
             [ -z "$only" ] || [ "$(cat "$file")" = "$only" ] || continue
             name=${file#"$state/container-"}
             now=$(state_of "$name")
-            if [ -n "$only" ] && [ -f "$state/filtered-$name" ]; then now=$(cat "$state/filtered-$name"); fi
             case "$*" in
-                *'|{{.State}}'*) echo "id-$name $name|$(listed "$now")" ;;
-                *) echo "id-$name $name" ;;
+                '--all --no-trunc --format json')
+                    owner=$(cat "$file")
+                    printf '%s{"ID":"%s","Names":["%s"],"Labels":{"dev.mj.managed":"%s","dev.mj.session":"%s"},"State":"%s"}' \
+                        "$separator" "$(container_id "$name")" "$name" "${owner%%|*}" "${owner#*|}" "$now"
+                    separator=, ;;
+                *'|{{.State}}'*) echo "$(container_id "$name") $name|$(listed "$now")" ;;
+                '--all --no-trunc --format {{.ID}} {{.Names}}') echo "$(container_id "$name") $name" ;;
+                *) refuse "unexpected listing $*" ;;
             esac
         done
+        if [ "$*" = "--all --no-trunc --format json" ]; then echo ']'; fi
         echo "$state matched $(echo "$state"/container-*)" >>"$FAKE_TRACE" ;;
     'container inspect')
         [ -f "$state/container-$last" ] || { echo "no such container $last" >&2; exit 125; }
@@ -113,8 +132,8 @@ case $verb in
             *--format*) cat "$state/container-$last" ;;
             *)
                 owner=$(cat "$state/container-$last")
-                printf '[{"Id":"id-%s","Name":"%s","Image":"sha256:image","HostConfig":{},"Mounts":[],"Config":{"Image":"image","Labels":{"dev.mj.managed":"%s","dev.mj.session":"%s","dev.mj.container-upgrade":"upgrade-test"}},"State":{"Running":%s,"Status":"%s"}}]\n' \
-                    "$last" "$last" "${owner%%|*}" "${owner#*|}" "$running" "$now" ;;
+                printf '[{"Id":"%s","Name":"%s","Image":"sha256:image","HostConfig":{},"Mounts":[],"Config":{"Image":"image","Labels":{"dev.mj.managed":"%s","dev.mj.session":"%s","dev.mj.container-upgrade":"upgrade-test"}},"State":{"Running":%s,"Status":"%s"}}]\n' \
+                    "$(container_id "$last")" "$last" "${owner%%|*}" "${owner#*|}" "$running" "$now" ;;
         esac ;;
     run)
         labels "$@"
@@ -129,7 +148,7 @@ case $verb in
             previous=$argument
         done
         printf '%s' "$managed|$session" >"$state/container-$name"
-        echo "id-$name" ;;
+        container_id "$name" ;;
     stop)
         case $(state_of "$last") in
             removing | paused) refuse "container $last is running or paused, refusing to clean up" ;;
@@ -221,11 +240,6 @@ func TestPodmanHostStepsDoWhatTheHostScriptsDoGolden(t *testing.T) {
 		return seed
 	}
 
-	foreignRemoval := left("removing")
-	foreignRemoval["container-"+name] = foreign
-	changedRemoval := left("removing")
-	changedRemoval["filtered-"+name] = "running"
-
 	launch := func(template *core.TargetsContainerTemplate, gate LaunchImageGate) func(*testing.T) []core.CommandSpec {
 		return func(t *testing.T) []core.CommandSpec {
 			command, err := podmanContainerRunGated(template, name, session, "test-instance", nil, nil, "/workspace", gate)
@@ -267,14 +281,6 @@ func TestPodmanHostStepsDoWhatTheHostScriptsDoGolden(t *testing.T) {
 		}
 		return []core.CommandSpec{captured}
 	}
-	exists := func(t *testing.T) []core.CommandSpec {
-		plan, err := TargetRecoveryPlan(locator, session)
-		if err != nil {
-			t.Fatal(err)
-		}
-		return []core.CommandSpec{plan.Exists}
-	}
-
 	scenarios := []hostStepsScenario{
 		{name: "launch", commands: launch(&template, LaunchImageGateExclusive)},
 		{name: "launch without the image", environment: map[string]string{"FAKE_NO_IMAGE": "1"}, commands: launch(&template, LaunchImageGateSharedPullOnMiss)},
@@ -325,14 +331,6 @@ func TestPodmanHostStepsDoWhatTheHostScriptsDoGolden(t *testing.T) {
 		{name: "absent with a volume left", seed: map[string]string{"volume-" + workspace.Name: ours}, commands: absence(workspace)},
 		{name: "absence unknown", environment: map[string]string{"FAKE_FAIL": "container ls"}, commands: absence(workspace)},
 		{name: "helper workspace left", seed: map[string]string{"workspace-" + managed.Resource: ""}, commands: absence(managed)},
-		{name: "exists", seed: full, commands: exists},
-		{name: "exists after an interrupted stop", seed: left("stopping"), environment: podman43, commands: exists},
-		{name: "exists after an interrupted removal", seed: left("removing"), environment: podman43, commands: exists},
-		{name: "exists during a foreign removal", seed: foreignRemoval, commands: exists},
-		{name: "exists when the filtered listing fails", seed: left("removing"), environment: map[string]string{"FAKE_FAIL": "filtered container ls"}, commands: exists},
-		{name: "exists when the owned container is now running", seed: changedRemoval, commands: exists},
-		{name: "does not exist", commands: exists},
-		{name: "existence unknown", environment: map[string]string{"FAKE_FAIL": "container ls"}, commands: exists},
 		{name: "setup smoke test", commands: func(t *testing.T) []core.CommandSpec {
 			plan, err := SetupSmokePlan(containerTarget(core.TargetsTargetTemplateLocalPodman, template), session)
 			if err != nil {
@@ -398,10 +396,13 @@ func TestRecoveryAfterAnInterruptedPodmanStopOrRemoval(t *testing.T) {
 			}
 		}
 		t.Run(version+" stopping", func(t *testing.T) {
-			_, changes := engine(t, "stopping", testSession, "")
+			root, changes := engine(t, "stopping", testSession, "")
 			state, err := parked.State(core.ProcessExecutor{})
 			if err != nil || state != ContainerStateStopped || changes() != "" {
 				t.Fatalf("state = %v, %v after %q", state, err, changes())
+			}
+			if log := readFile(t, filepath.Join(root, "log")); strings.Contains(log, "[container] [inspect]") {
+				t.Fatalf("initial state inspected the container: %s", log)
 			}
 			if err := parked.Start(core.ProcessExecutor{}); err != nil {
 				t.Fatal(err)
@@ -451,10 +452,10 @@ func TestUpgradeAndResumeFinishAnInterruptedPodmanRemoval(t *testing.T) {
 	installHostTools(t, map[string]string{"podman": fakeHostPodman})
 	upgrade := ContainerUpgradeTestPlan(testSession)
 	upgrade.ImagePinReserved = true
-	upgrade.SourceID = "id-" + upgrade.BackupName
+	upgrade.SourceID = fakeBackupID
 	// replaced is an upgrade whose backup name another container took.
 	replaced := upgrade
-	replaced.SourceID = "id-of-the-source"
+	replaced.SourceID = fakeContainerID
 	workspace := upgrade.Locator.WorkspaceStorage.Name
 	template := containerTemplate("example.test/session:1", core.ImagePullPolicyMissing, nil,
 		core.TargetsPodmanWorkspaceStorage{Kind: core.TargetsPodmanWorkspaceStoragePodmanVolume})
@@ -517,6 +518,32 @@ var fakeHostDocker = strings.NewReplacer(
 	"printf 'podman'", "printf 'docker'",
 	"fake podman: unknown", "fake docker: unknown",
 ).Replace(fakeHostPodman)
+
+func TestDockerRecoveryState(t *testing.T) {
+	installHostTools(t, map[string]string{"docker": fakeHostDocker})
+	name := mustResourceName(t, testSession)
+	parked, err := ParkedContainerOf(&core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorLocalDocker, ContainerID: name}, testSession)
+	if err != nil {
+		t.Fatal(err)
+	}
+	root := t.TempDir()
+	t.Setenv("FAKE_STATE", filepath.ToSlash(root))
+	t.Setenv("FAKE_LOG", filepath.ToSlash(filepath.Join(root, "log")))
+	t.Setenv("FAKE_TRACE", filepath.ToSlash(filepath.Join(root, "trace")))
+	if state, err := parked.State(core.ProcessExecutor{}); err != nil || state != ContainerStateMissing {
+		t.Fatalf("absent: %v, %v", state, err)
+	}
+	writeFile(t, filepath.Join(root, "container-"+name), "true|"+testSession)
+	if state, err := parked.State(core.ProcessExecutor{}); err != nil || state != ContainerStateRunning {
+		t.Fatalf("present: %v, %v", state, err)
+	}
+	for _, verb := range []string{"container ls", "container inspect"} {
+		t.Setenv("FAKE_FAIL", verb)
+		if state, err := parked.State(core.ProcessExecutor{}); err == nil {
+			t.Fatalf("refused %s reported state %v", verb, state)
+		}
+	}
+}
 
 // A Windows controller's own Docker must do what the host scripts do: the same
 // changes to the engine, the same status and the same state left. This is the
@@ -587,14 +614,6 @@ func TestDockerHostStepsDoWhatTheHostScriptsDoGolden(t *testing.T) {
 	homeDirectory := captured(func(executor core.CommandExecutor) error {
 		return InitializeContainerHome(locator, executor)
 	})
-	exists := func(t *testing.T) []core.CommandSpec {
-		plan, err := TargetRecoveryPlan(locator, session)
-		if err != nil {
-			t.Fatal(err)
-		}
-		return []core.CommandSpec{plan.Exists}
-	}
-
 	scenarios := []hostStepsScenario{
 		{name: "launch", commands: launch(&template)},
 		{name: "launch whose run fails", environment: map[string]string{"FAKE_FAIL": "run"}, commands: launch(&template)},
@@ -628,10 +647,6 @@ func TestDockerHostStepsDoWhatTheHostScriptsDoGolden(t *testing.T) {
 		{name: "absent with a container left when inspection is refused", seed: map[string]string{"container-" + name: ours}, environment: refusedInspection, commands: absence},
 		{name: "absence unknown", environment: map[string]string{"FAKE_FAIL": "container ls"}, commands: absence},
 		{name: "absence unknown when volumes cannot be listed", environment: map[string]string{"FAKE_FAIL": "volume ls"}, commands: absence},
-		{name: "exists", seed: full, commands: exists},
-		{name: "exists when inspection is refused", seed: full, environment: refusedInspection, commands: exists},
-		{name: "does not exist", commands: exists},
-		{name: "existence unknown", environment: map[string]string{"FAKE_FAIL": "container ls"}, commands: exists},
 	}
 	checkHostStepsTranscript(t, scenarios, hostStepsTranscript{
 		golden:               "docker-host-steps",

@@ -163,12 +163,20 @@ func runStandInDocker(args []string) (int, error) {
 			core.ManagedLabel, core.SessionLabel, core.LatchRelaySession)
 		return 0, nil
 	}
-	if slices.Equal(args, []string{"container", "ls", "--all", "--no-trunc", "--format", "{{.ID}} {{.Names}}|{{.State}}"}) {
+	if len(args) == 6 && slices.Equal(args[:5], []string{"container", "ls", "--all", "--no-trunc", "--format"}) {
+		suffix := ""
+		switch args[5] {
+		case "{{.ID}} {{.Names}}":
+		case "{{.ID}} {{.Names}}|{{.State}}":
+			suffix = "|running"
+		default:
+			return 125, fmt.Errorf("unexpected container listing %q", args)
+		}
 		container, err := core.ResourceName(core.LatchRelaySession)
 		if err != nil {
 			return 125, err
 		}
-		fmt.Printf("%064d %s|running\n", 1, container)
+		fmt.Printf("%064d %s%s\n", 1, container, suffix)
 		return 0, nil
 	}
 	if len(args) == 0 || args[0] != "exec" {

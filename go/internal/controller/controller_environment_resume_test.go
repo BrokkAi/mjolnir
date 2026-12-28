@@ -164,7 +164,7 @@ func TestResumeStartsRetainedAppleContainersBeforeProbingTheirWorker(t *testing.
 				if !checkout {
 					t.Fatalf("remote=%v running=%v failStart=%v: the checkout was not found", remote, running, failStart)
 				}
-			} else if err == nil || err.Error() != "cannot inspect pending checkout recovery" {
+			} else if err == nil || !strings.Contains(err.Error(), "stopped") {
 				t.Fatalf("remote=%v running=%v failStart=%v: %v", remote, running, failStart, err)
 			}
 			commands := engine.takeCommands()
