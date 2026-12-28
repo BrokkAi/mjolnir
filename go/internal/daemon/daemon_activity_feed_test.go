@@ -1437,3 +1437,65 @@ func TestDismissedLaunchFailureLeavesTheBrowserSnapshotButNotTheWait(t *testing.
 		t.Fatalf("wait after dismissal = %q, want the launch failure %q", got, reason)
 	}
 }
+
+func TestActivityFlushSkipsUnrelatedChanges(t *testing.T) {
+	var r RuntimeState
+	p := attnRuntime()
+	s := &store.ActivityState{Rows: map[string]store.ActivityRow{}, Cutoffs: map[string]uint64{}, DismissedReplies: map[string]map[string]struct{}{"dismissed": {"reply": {}}}}
+	p.Records.Insert("dismissed", runtimeTestSession("dismissed", "default", core.SessionStateRunning))
+	event := core.ActivityFeedEntry{Kind: core.ActivityDecision, SessionID: "parent", DecisionID: "decision"}
+	s.Rows[activityKey(event)] = store.ActivityRow{ActivityFeedEntry: event, State: store.ActivityRetained}
+	r.activity.publish(s)
+	flush := func() {
+		t.Helper()
+		h := r.feed.Lock()
+		h.full = p
+		h.lastActivityFeed = r.activity.current.Load().feed
+		r.feed.Unlock()
+		if ok, err := r.flushActivity(); !ok || err != nil {
+			t.Fatalf("flush: %v, %v", ok, err)
+		}
+	}
+	flush()
+	c := r.activity.reconciled
+	flush()
+	p.Records.GetMut("child").Archived = true
+	p.Sessions.Remove("child")
+	flush()
+	if c == nil || r.activity.reconciled != c {
+		t.Fatal("unrelated changes repeated reconciliation")
+	}
+	for name, change := range map[string]func(*wiretypes.RuntimeProjection){
+		"record":  func(q *wiretypes.RuntimeProjection) { q.Records.Remove("parent") },
+		"session": func(q *wiretypes.RuntimeProjection) { q.Sessions.Remove("parent") },
+		"move":    func(q *wiretypes.RuntimeProjection) { q.Moves.Insert("parent", core.MoveOperation{}) },
+		"open":    func(q *wiretypes.RuntimeProjection) { q.ActivityOpenCards.Insert("decision", core.DecisionCard{}) },
+		"work": func(q *wiretypes.RuntimeProjection) {
+			q.ActivityWork = map[string]core.WorkCompleteNotice{"parent": {}}
+		},
+		"lifecycle": func(q *wiretypes.RuntimeProjection) {
+			q.Metadata.Lifecycles = []wiretypes.RuntimeLifecycleView{{SessionID: "parent"}}
+		},
+		"live": func(q *wiretypes.RuntimeProjection) {
+			q.ActivityForms = []core.ActivityFeedEntry{{Kind: core.ActivityForm, SessionID: "parent"}}
+		},
+		"native":    func(q *wiretypes.RuntimeProjection) { q.ActivityNativeSeq++ },
+		"decision":  func(q *wiretypes.RuntimeProjection) { q.ActivityDecisionSeq++ },
+		"dismissed": func(q *wiretypes.RuntimeProjection) { q.Records.Remove("dismissed") },
+	} {
+		q := p
+		change(&q)
+		if c.unchanged(r.activity.current.Load(), &q, liveActivity(&q)) {
+			t.Errorf("skipped %s change", name)
+		}
+	}
+	p.Sessions.Remove("parent")
+	flush()
+	if r.activity.reconciled == c {
+		t.Fatal("tracked session change skipped reconciliation")
+	}
+	r.activity.publish(s)
+	if r.activity.reconciled != nil {
+		t.Fatal("publication retained stale reconciliation")
+	}
+}
