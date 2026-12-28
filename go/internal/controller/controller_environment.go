@@ -1324,6 +1324,16 @@ func SessionConfirmedTerminatedEc2(session *core.SessionRecord) (bool, error) {
 	return terminated, err
 }
 
+// A stopped session keeps its runtime after teardown clears the target.
+// Legacy borrowers may only have the environment's runtime while placed.
+func sessionRecordedEc2Terminated(session *core.SessionRecord) (bool, error) {
+	if session.TargetRuntime == nil {
+		return SessionConfirmedTerminatedEc2(session)
+	}
+	_, terminated, err := placementEc2Terminated(session.TargetRuntime)
+	return terminated, err
+}
+
 // ConfirmedTargetMissing reports whether the managed target of a session is
 // confirmed gone, read without starting, entering, changing or locking it:
 // its EC2 host is recorded terminated, or the container engine answered that

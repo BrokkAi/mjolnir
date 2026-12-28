@@ -2835,6 +2835,51 @@ func (c *Controller) RecoverInterruptedCloseManagedReserved(ctx context.Context,
 	})
 }
 
+// No final generation was recorded. Keep Closing retryable until the
+// Stopped commit and leave any periodic mirror unsealed for Resume.
+func (c *Controller) recoverUnpinnedClose(ctx context.Context, session *core.SessionRecord, executor core.CommandExecutor, consent *core.SuspendConsent, beforeClose BeforeClose, settlement SuspendSettlement) (bool, error) {
+	id := session.ID
+	selection, err := selectRestoreSource(session, &c.Config, restoreScopeFullRestore, nil)
+	if err != nil {
+		return false, err
+	}
+	if len(selection.MissingRepositories) > 0 {
+		return false, terminatedSuspendPending(nil)
+	}
+	prerequisite := cloneRetirementPrerequisiteNone
+	switch source := selection.Source.(type) {
+	case restoreSourceNone:
+		return false, terminatedSuspendPending(nil)
+	case restoreSourceLegacyArchive:
+		if err := verifyInstalledCheckpointGate(id, &source.value); err != nil {
+			return false, terminatedSuspendPending(err)
+		}
+		prerequisite = cloneRetirementPrerequisiteForCheckpoint(&source.value)
+	case restoreSourceMirror:
+		if selection.Mirror.Manifest().HistoryOnly && (consent == nil || !consent.HistoryOnly) {
+			return false, terminatedSuspendPending(errors.New("mirror history-only intent does not match suspend"))
+		}
+	}
+	if beforeClose != nil {
+		if err := beforeClose(ctx); err != nil {
+			return false, err
+		}
+	}
+	deferred, err := store.RunBlocking(ctx, id, "close from existing recovery copy", executor, func(ctx context.Context) (bool, error) {
+		return c.teardownAndPersistStopped(ctx, *c.State.Sessions.Index(id), executor, prerequisite, settlement.withCheckpoint)
+	})
+	return c.suspendTeardownResult(id, deferred, err)
+}
+
+func terminatedSuspendPending(cause error) error {
+	refusal := core.RefusalPreconditionf("The EC2 host was terminated and no verified recovery copy is available for this suspend. Use mj suspend --without-checkpoint --yes or mj destroy.").Final()
+	var err error = refusal
+	if cause != nil {
+		err = refusal.Wrap(cause)
+	}
+	return withLifecycleFailureReason(err, sessiontypes.LifecycleFailureReasonSuspendPending)
+}
+
 // The recovery itself, under the session's worker permit. Nested in
 // `recover_interrupted_close_managed_reserved` in Rust (the `run_admitted`
 // block).
@@ -2865,59 +2910,30 @@ func (c *Controller) recoverInterruptedCloseAdmitted(ctx context.Context, admiss
 	// A terminated host cannot finish the worker handshake or restart.
 	// Keep the live-sync hold from source selection through teardown.
 	if terminated && state == core.SessionStateClosing {
-		historyOnly := consent != nil && consent.HistoryOnly
+		if intent == nil {
+			return c.recoverUnpinnedClose(ctx, session, executor, consent, beforeClose, settlement)
+		}
 		current, err := store.LoadPublishedGeneration(sessionID)
 		if err != nil {
 			return false, err
 		}
-		if intent != nil {
-			historyOnly = intent.HistoryOnly
-			if current == nil || current.Generation < intent.Generation {
-				return false, terminatedSuspendPending(nil)
-			}
+		if current == nil || current.Generation < intent.Generation {
+			return false, terminatedSuspendPending(nil)
 		}
-		// Suspend also requires the mirror to match the intent and projection.
-		// Rank only usable copies, preferring the mirror on a tie.
-		var mirrorErr error
-		var mirrorTime time.Time
-		if current != nil {
-			mirrorErr = verifyPublishedSuspendMirror(sessionID, session, &c.Config, current, historyOnly, executor)
-			if mirrorErr == nil && intent == nil {
-				mirrorTime, mirrorErr = chronoRFC3339Error("invalid mirror publication time", current.PublishedAt)
-			}
-		}
-		var archive *core.CheckpointMetadata
-		var archiveErr error
-		if intent == nil && session.Checkpoint != nil {
-			candidate, err := archiveRestoreCandidate(session, &c.Config, session.Checkpoint)
-			archiveErr = err
-			if archiveErr == nil && len(candidate.missing) == 0 {
-				archiveErr = verifyInstalledCheckpointGate(sessionID, session.Checkpoint)
-				if archiveErr == nil && (current == nil || mirrorErr != nil || mirrorTime.Before(candidate.time)) {
-					archive = session.Checkpoint
-				}
-			}
-		}
-		if archive == nil && (current == nil || mirrorErr != nil) {
-			return false, terminatedSuspendPending(errors.Join(mirrorErr, archiveErr))
+		if err := verifyPublishedSuspendMirror(sessionID, session, &c.Config, current, intent.HistoryOnly, executor); err != nil {
+			return false, terminatedSuspendPending(err)
 		}
 		if beforeClose != nil {
 			if err := beforeClose(ctx); err != nil {
 				return false, err
 			}
 		}
-		var deferred bool
-		if archive != nil {
-			deferred, err = c.destroyAfterVerifiedCheckpoint(ctx, sessionID, archive, executor, settlement)
-		} else {
-			generation := current.Generation
-			if intent == nil || generation > intent.Generation {
-				if err := store.RecordSuspendGeneration(sessionID, generation, historyOnly); err != nil {
-					return false, err
-				}
+		if current.Generation > intent.Generation {
+			if err := store.RecordSuspendGeneration(sessionID, current.Generation, intent.HistoryOnly); err != nil {
+				return false, err
 			}
-			deferred, err = c.settleFinalGeneration(ctx, sessionID, generation, executor, settlement, capture.selection.Exclusion)
 		}
+		deferred, err := c.settleFinalGeneration(ctx, sessionID, current.Generation, executor, settlement, capture.selection.Exclusion)
 		return c.suspendTeardownResult(sessionID, deferred, err)
 	}
 	if intent != nil {
@@ -3746,10 +3762,6 @@ func (c *Controller) destroyAfterVerifiedSourceWith(ctx context.Context, session
 		}(); err != nil {
 			return false, err
 		}
-		owns, known := c.State.OwnsEnvironment(sessionID)
-		if !known {
-			return false, errors.New("session has no environment binding")
-		}
 		var prerequisite cloneRetirementPrerequisite
 		switch verified := verified.(type) {
 		case verifiedSuspendSourceArchive:
@@ -3758,24 +3770,8 @@ func (c *Controller) destroyAfterVerifiedSourceWith(ctx context.Context, session
 			slog.Debug("tearing down verified suspend generation", "generation", verified.value)
 			prerequisite = cloneRetirementPrerequisiteNone
 		}
-		deferred, err := teardownStoppingSession(ctx, &destroying, &c.Config, executor, owns, prerequisite)
+		deferred, err := c.teardownAndPersistStopped(ctx, destroying, executor, prerequisite, persist)
 		if err != nil {
-			return false, err
-		}
-		record := c.State.Sessions.GetMut(sessionID)
-		record.State = core.SessionStateStopped
-		if !deferred {
-			record.Target = nil
-		}
-		record.UpdatedAt = now()
-		record.LastError = nil
-		if err := persistSessionRecordTransitionOrRestore(
-			&c.State,
-			sessionID,
-			&destroying,
-			"persist stopped state after target cleanup",
-			persist,
-		); err != nil {
 			return false, err
 		}
 		if _, mirror := verified.(verifiedSuspendSourceMirror); mirror {
@@ -3785,6 +3781,35 @@ func (c *Controller) destroyAfterVerifiedSourceWith(ctx context.Context, session
 		}
 		return deferred, nil
 	})
+}
+
+func (c *Controller) teardownAndPersistStopped(ctx context.Context, previous core.SessionRecord, executor core.CommandExecutor, prerequisite cloneRetirementPrerequisite, persist func(*core.SessionRecord) error) (bool, error) {
+	sessionID := previous.ID
+	owns, known := c.State.OwnsEnvironment(sessionID)
+	if !known {
+		return false, errors.New("session has no environment binding")
+	}
+	deferred, err := teardownStoppingSession(ctx, &previous, &c.Config, executor, owns, prerequisite)
+	if err != nil {
+		return false, err
+	}
+	record := c.State.Sessions.GetMut(sessionID)
+	record.State = core.SessionStateStopped
+	if !deferred {
+		record.Target = nil
+	}
+	record.UpdatedAt = now()
+	record.LastError = nil
+	if err := persistSessionRecordTransitionOrRestore(
+		&c.State,
+		sessionID,
+		&previous,
+		"persist stopped state after target cleanup",
+		persist,
+	); err != nil {
+		return false, err
+	}
+	return deferred, nil
 }
 
 // checkoutKeptError is a deferred cleanup's refusal to retire a checkout that
@@ -5026,15 +5051,19 @@ func verifyPublishedSuspendMirror(sessionID string, record *core.SessionRecord, 
 	if err != nil {
 		return err
 	}
-	return validateSuspendManifest(record, config, verified, historyOnly, executor, projection, mirrorOwnerTarget(record, config))
+	terminated, err := sessionRecordedEc2Terminated(record)
+	if err != nil {
+		return err
+	}
+	var destination core.ManagedWorktreeTarget
+	if !terminated {
+		destination = mirrorOwnerTarget(record, config)
+	}
+	return validateSuspendManifest(record, config, verified, historyOnly, executor, projection, destination)
 }
 
-func validateSuspendManifest(record *core.SessionRecord, config *core.Config, verified *verifiedMirror, historyOnly bool, executor core.CommandExecutor, projection *core.MaterializedSession, destination core.ManagedWorktreeTarget) error {
-	manifest := verified.Manifest()
-	if manifest.HistoryOnly != historyOnly {
-		return errors.New("mirror history-only intent does not match suspend")
-	}
-	if historyOnly {
+func validateRecoveryMirror(record *core.SessionRecord, config *core.Config, manifest *checkpoint.Manifest, fields *core.SyncWorkerFields, projection *core.MaterializedSession, destination core.ManagedWorktreeTarget, executor core.CommandExecutor) error {
+	if manifest.HistoryOnly {
 		if len(manifest.RepositoriesCovered) != 0 ||
 			len(manifest.GitOrdinals) != 0 ||
 			len(manifest.RetainedCheckouts) != 0 ||
@@ -5046,10 +5075,18 @@ func validateSuspendManifest(record *core.SessionRecord, config *core.Config, ve
 	if projection == nil {
 		return errors.New("mirror session projection is missing")
 	}
-	if projection.AppliedEventOrdinal < verified.fields.Ordinal {
+	if projection.AppliedEventOrdinal < fields.Ordinal {
 		return errors.New("mirror projection does not cover worker fields")
 	}
-	if err := validateMirrorLocation(record, config, record.RecordCheckout(), destination, manifest, executor); err != nil {
+	return validateMirrorLocation(record, config, record.RecordCheckout(), destination, manifest, executor)
+}
+
+func validateSuspendManifest(record *core.SessionRecord, config *core.Config, verified *verifiedMirror, historyOnly bool, executor core.CommandExecutor, projection *core.MaterializedSession, destination core.ManagedWorktreeTarget) error {
+	manifest := verified.Manifest()
+	if manifest.HistoryOnly != historyOnly {
+		return errors.New("mirror history-only intent does not match suspend")
+	}
+	if err := validateRecoveryMirror(record, config, manifest, verified.fields, projection, destination, executor); err != nil {
 		return err
 	}
 	if !historyOnly {
@@ -5409,13 +5446,4 @@ func existingCheckpointSummary(session *core.SessionRecord, config *core.Config)
 		summary.AgeSeconds = &age
 	}
 	return &summary, nil
-}
-
-func terminatedSuspendPending(cause error) error {
-	refusal := core.RefusalPreconditionf("The EC2 host was terminated and no verified recovery copy is available for this suspend. Use mj suspend --without-checkpoint --yes or mj destroy.").Final()
-	var err error = refusal
-	if cause != nil {
-		err = refusal.Wrap(cause)
-	}
-	return withLifecycleFailureReason(err, sessiontypes.LifecycleFailureReasonSuspendPending)
 }

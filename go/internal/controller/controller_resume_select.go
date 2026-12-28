@@ -351,6 +351,38 @@ func verifiedRecoveryCopies(session *core.SessionRecord, config *core.Config, sc
 	return candidates, failures
 }
 
+func (c restoreCandidate) unsealedHistoryOnly() bool {
+	source, ok := c.source.(restoreSourceMirror)
+	return ok && !source.value.IsSealed && c.mirror.Manifest().HistoryOnly
+}
+
+// A terminated host cannot supply a retained checkout or a local origin.
+// Keep archival's inventory intact and filter only full restore choices.
+func portableRecoveryCopies(session *core.SessionRecord, config *core.Config, candidates []restoreCandidate, failures restoreFailures) ([]restoreCandidate, restoreFailures, error) {
+	portable := candidates[:0]
+	_, raw := session.RecordCheckout().ProjectDirectory()
+	for _, candidate := range candidates {
+		var failure restoreFailure
+		if candidate.mirror != nil {
+			projection, err := store.LoadMaterializedSession(session.ID)
+			if err != nil {
+				return nil, nil, err
+			}
+			failure.copy = "mirror " + candidate.source.(restoreSourceMirror).value.BuildDir
+			failure.err = validateRecoveryMirror(session, config, candidate.mirror.Manifest(), candidate.fields, projection, nil, nil)
+		} else if raw {
+			failure.copy = "archive " + candidate.source.(restoreSourceLegacyArchive).value.ArchivePath
+			_, failure.err = lostRawLegacyRepository(&candidate.archive.Manifest)
+		}
+		if failure.err != nil {
+			failures = append(failures, failure)
+		} else {
+			portable = append(portable, candidate)
+		}
+	}
+	return portable, failures, nil
+}
+
 func selectRestoreSourceOf(session *core.SessionRecord, config *core.Config, scope restoreScope, exactGeneration *int64) (restoreSelection, error) {
 	mirror, err := store.LoadPublishedGeneration(session.ID)
 	if err != nil {
@@ -363,12 +395,29 @@ func selectRestoreSourceOf(session *core.SessionRecord, config *core.Config, sco
 	if exactGeneration != nil && len(candidates) == 0 {
 		return restoreSelection{}, fmt.Errorf("lifecycle checkpoint generation is missing or failed verification: %s", failures.text())
 	}
+	terminated := false
+	if exactGeneration == nil && scope == restoreScopeFullRestore {
+		terminated, err = sessionRecordedEc2Terminated(session)
+		if err != nil {
+			return restoreSelection{}, err
+		}
+		if terminated {
+			candidates, failures, err = portableRecoveryCopies(session, config, candidates, failures)
+			if err != nil {
+				return restoreSelection{}, err
+			}
+		}
+	}
 	// Complete copies first, then the newest; the best is last. The sort is
 	// stable, so the mirror wins a tie with the archive.
 	sort.SliceStable(candidates, func(a, b int) bool {
 		completeA, completeB := len(candidates[a].missing) == 0, len(candidates[b].missing) == 0
 		if completeA != completeB {
 			return !completeA
+		}
+		// A periodic history-only copy cannot replace the lost workspace.
+		if terminated && completeA && candidates[a].unsealedHistoryOnly() != candidates[b].unsealedHistoryOnly() {
+			return candidates[a].unsealedHistoryOnly()
 		}
 		return candidates[a].time.Compare(candidates[b].time) < 0
 	})

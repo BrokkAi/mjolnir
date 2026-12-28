@@ -643,7 +643,12 @@ func TestLifecycleRecoversPublishedSuspendAndSealsNewerDestroyingGeneration(t *t
 }
 
 func TestInterruptedCloseTerminatedEc2(t *testing.T) {
-	for _, name := range []string{"live", "matching", "newer", "archive", "missing", "unpublished-intent", "corrupt", "partial", "without", "cancelled", "history", "mismatch", "before-failure", "conversation-only-over-legacy", "damaged-over-legacy", "broken-legacy"} {
+	for _, name := range []string{
+		"live", "matching", "newer", "old-zero", "archive", "history", "history-with-full", "before-failure",
+		"missing", "unpublished-intent", "corrupt", "partial", "no-projection", "mismatch",
+		"conversation-only-over-legacy", "damaged-over-legacy", "retained-over-legacy", "broken-legacy",
+		"raw-lost", "raw-pinned", "without", "cancelled",
+	} {
 		t.Run(name, func(t *testing.T) {
 			if !inIsolatedStore(t) {
 				return
@@ -651,8 +656,17 @@ func TestInterruptedCloseTerminatedEc2(t *testing.T) {
 			installIsolatedWriter(t)
 			s := terminatedEc2ParkSession(t, core.SessionStateClosing)
 			id := s.ID
-			fallback := name == "conversation-only-over-legacy" || name == "damaged-over-legacy"
-			if name == "archive" || fallback || name == "broken-legacy" {
+			raw := name == "raw-lost" || name == "raw-pinned"
+			if raw {
+				workspace := "/lost/checkout"
+				s.Target = core.TargetLocatorSshBare{Host: "host", Workspace: workspace, WorkerID: &id}
+				s.TargetRuntime.Kind = core.LocatorKindName(s.Target)
+				s.TargetTemplateID = "spot-raw"
+				s.ProjectDirectory = &workspace
+			}
+			badPin := name == "unpublished-intent" || name == "corrupt"
+			fallback := name == "conversation-only-over-legacy" || name == "damaged-over-legacy" || name == "retained-over-legacy"
+			if name == "archive" || raw || badPin || fallback || name == "broken-legacy" {
 				archive := WriteNetworkCheckpointArchive(t.TempDir(), id, 7)
 				archive.CreatedAt = "2020-01-01T00:00:00Z"
 				if name == "broken-legacy" {
@@ -660,6 +674,15 @@ func TestInterruptedCloseTerminatedEc2(t *testing.T) {
 				}
 				s.Checkpoint = &archive
 				requireNoError(t, store.SaveSession(&s))
+			}
+			// Reproduce older records and interrupted writes outside the normal store API.
+			editFixture := func(query, sessionID string) {
+				t.Helper()
+				db, err := store.OpenConnection(store.DatabasePath())
+				requireNoError(t, err)
+				defer db.Close()
+				_, err = db.Exec(query, sessionID)
+				requireNoError(t, err)
 			}
 			const childID = "0123456789abcdef0123456789abcdef"
 			var before BeforeClose
@@ -675,11 +698,7 @@ func TestInterruptedCloseTerminatedEc2(t *testing.T) {
 				requireNoError(t, store.SaveSubagentSession(&child, &relation))
 				s.State = core.SessionStateClosing
 				requireNoError(t, store.SaveSession(&s))
-				db, err := store.OpenConnection(store.DatabasePath())
-				requireNoError(t, err)
-				_, err = db.Exec("UPDATE environment_workers SET runtime_json=NULL WHERE worker_session_id=?", child.ID)
-				db.Close()
-				requireNoError(t, err)
+				editFixture("UPDATE environment_workers SET runtime_json=NULL WHERE worker_session_id=?", child.ID)
 			}
 			empty := core.MaterializedSessionEmpty(id)
 			requireNoError(t, store.SaveMaterializedSession(&empty))
@@ -688,8 +707,12 @@ func TestInterruptedCloseTerminatedEc2(t *testing.T) {
 			if mirror {
 				fields, file := lifecycleBFieldsFile(t)
 				repos := []string{"project"}
-				historyMirror := name == "history" || name == "conversation-only-over-legacy"
-				if name == "partial" || historyMirror {
+				historyMirror := name == "history" || name == "conversation-only-over-legacy" || name == "mismatch"
+				retained := map[string]string{}
+				if raw || name == "retained-over-legacy" {
+					retained["project"] = "/lost/checkout"
+				}
+				if name == "partial" || historyMirror || len(retained) > 0 {
 					repos = []string{}
 				}
 				files := []checkpoint.ManifestFile{file}
@@ -700,7 +723,7 @@ func TestInterruptedCloseTerminatedEc2(t *testing.T) {
 				}
 				path := filepath.Join(core.CurrentDataLayout().SessionMirrorBuildDir(id, ""), "fields.json")
 				requireNoError(t, os.WriteFile(path, fields, 0o600))
-				data, err := core.SerdeJSON(checkpoint.Manifest{HistoryOnly: historyMirror, Files: files, RepositoriesCovered: repos, Trigger: "suspend", Git: core.GitCaptureBorrowed{}, GitOrdinals: map[string]uint64{}, RetainedCheckouts: map[string]string{}, GitNotices: []string{}})
+				data, err := core.SerdeJSON(checkpoint.Manifest{HistoryOnly: historyMirror, Files: files, RepositoriesCovered: repos, Trigger: "suspend", Git: core.GitCaptureBorrowed{}, GitOrdinals: map[string]uint64{}, RetainedCheckouts: retained, GitNotices: []string{}})
 				requireNoError(t, err)
 				_, err = store.PublishTestGeneration(id, 1, 0, "first", string(data), false)
 				requireNoError(t, err)
@@ -708,15 +731,16 @@ func TestInterruptedCloseTerminatedEc2(t *testing.T) {
 					requireNoError(t, os.Remove(path))
 				}
 			}
-			if name == "matching" || name == "newer" || name == "corrupt" || name == "unpublished-intent" {
+			if name == "matching" || name == "newer" || badPin || name == "raw-pinned" {
 				requireNoError(t, store.RecordSuspendGeneration(id, 1, false))
 			}
-			if name == "unpublished-intent" {
-				db, err := store.OpenConnection(store.DatabasePath())
-				requireNoError(t, err)
-				_, err = db.Exec("DELETE FROM session_mirrors WHERE session_id=?", id)
-				db.Close()
-				requireNoError(t, err)
+			switch name {
+			case "old-zero":
+				editFixture("INSERT INTO session_suspend_generations (session_id,generation) VALUES (?,0)", id)
+			case "unpublished-intent":
+				editFixture("DELETE FROM session_mirrors WHERE session_id=?", id)
+			case "no-projection":
+				editFixture("DELETE FROM materialized_sessions WHERE session_id=?", id)
 			}
 			if name == "newer" {
 				data, err := os.ReadFile(filepath.Join(core.CurrentDataLayout().SessionMirrorBuildDir(id, "first"), "manifest.json"))
@@ -728,19 +752,31 @@ func TestInterruptedCloseTerminatedEc2(t *testing.T) {
 			requireNoError(t, err)
 			c := Controller{Config: core.DefaultConfig(), State: state}
 			executor := failingExecutor{}
+			if name == "raw-pinned" {
+				current, err := store.LoadPublishedGeneration(id)
+				requireNoError(t, err)
+				// A nil executor makes any attempt to probe the lost checkout fail the test.
+				err = verifyPublishedSuspendMirror(id, &s, &c.Config, current, false, nil)
+				var refusal core.Refusal
+				if !errors.As(err, &refusal) {
+					t.Fatalf("expected portable checkout refusal, got %v", err)
+				}
+			}
 			pre, err := c.SuspendPreflight(id, false, true, false, executor)
 			requireNoError(t, err)
-			pending := name == "missing" || name == "unpublished-intent" || name == "corrupt" || name == "partial"
+			pending := name == "missing" || name == "partial" || raw || name == "no-projection"
 			if pending || without {
-				if pre.ExistingCheckpoint != nil {
+				if pre.ExistingCheckpoint != nil && (!raw || pre.ExistingCheckpoint.Verified) {
 					t.Fatalf("unexpected copy %+v", pre.ExistingCheckpoint)
 				}
 			} else if mirror {
 				pub, err := store.LoadPublishedGeneration(id)
 				requireNoError(t, err)
-				wantTime := pub.PublishedAt
-				if name == "damaged-over-legacy" {
+				var wantTime string
+				if fallback || badPin {
 					wantTime = s.Checkpoint.CreatedAt
+				} else {
+					wantTime = pub.PublishedAt
 				}
 				if summary := pre.ExistingCheckpoint; summary == nil || !summary.Verified || summary.AgeSeconds == nil || *summary.CreatedAt != wantTime {
 					t.Fatalf("summary %+v", summary)
@@ -767,7 +803,7 @@ func TestInterruptedCloseTerminatedEc2(t *testing.T) {
 					t.Fatal("cancellation not recorded")
 				}
 			}
-			pending = pending || name == "mismatch"
+			pending = pending || name == "mismatch" || badPin
 			called := false
 			beforeFailure := errors.New("child failed to suspend")
 			if pending || name == "before-failure" {
@@ -780,7 +816,7 @@ func TestInterruptedCloseTerminatedEc2(t *testing.T) {
 					})
 				}
 			}
-			deferred, err := c.RecoverInterruptedCloseManaged(ctx, &admission, id, executor, &manager.Control, &core.SuspendConsent{HistoryOnly: name == "history" || name == "mismatch", WithoutCheckpoint: without, ConfirmNoCheckpoint: without}, before, SuspendSettlementSuspend)
+			deferred, err := c.RecoverInterruptedCloseManaged(ctx, &admission, id, executor, &manager.Control, &core.SuspendConsent{HistoryOnly: name == "history" || name == "history-with-full", WithoutCheckpoint: without, ConfirmNoCheckpoint: without}, before, SuspendSettlementSuspend)
 			got := c.State.Sessions.Index(id)
 			if name == "before-failure" || name == "mismatch" {
 				intent, loadErr := store.LoadSuspendGeneration(id)
@@ -792,7 +828,9 @@ func TestInterruptedCloseTerminatedEc2(t *testing.T) {
 					if !called || !errors.Is(err, beforeFailure) || got.State != core.SessionStateClosing {
 						t.Fatalf("beforeClose called %v, state %v, error %v", called, got.State, err)
 					}
-					return
+					admission = store.SessionAdmission(id)
+					deferred, err = c.RecoverInterruptedCloseManaged(ctx, &admission, id, executor, &manager.Control, &core.SuspendConsent{}, nil, SuspendSettlementSuspend)
+					got = c.State.Sessions.Index(id)
 				}
 			}
 			if pending {
@@ -814,14 +852,27 @@ func TestInterruptedCloseTerminatedEc2(t *testing.T) {
 			if intent != nil {
 				t.Fatal("generation intent remains")
 			}
-			if mirror {
-				pub, err := store.LoadPublishedGeneration(id)
-				requireNoError(t, err)
-				if fallback && (!reflect.DeepEqual(got.Checkpoint, s.Checkpoint) || pub == nil || pub.IsSealed) {
-					t.Fatalf("expected archive settlement, checkpoint %+v mirror %+v", got.Checkpoint, pub)
+			reloaded, err := store.ReadDurableSessionRecord(id)
+			requireNoError(t, err)
+			if reloaded == nil || reloaded.State != core.SessionStateStopped || reloaded.Target != nil || reloaded.LastError != nil {
+				t.Fatalf("unexpected persisted session %+v", reloaded)
+			}
+			selected, err := selectRestoreSource(reloaded, &c.Config, restoreScopeFullRestore, nil)
+			requireNoError(t, err)
+			if fallback || name == "archive" {
+				requireLegacyArchiveSource(t, selected)
+				if !reflect.DeepEqual(reloaded.Checkpoint, s.Checkpoint) {
+					t.Fatal("lost archive")
 				}
-				if pub == nil {
-					t.Fatal("lost mirror")
+			} else if mirror {
+				source, ok := selected.Source.(restoreSourceMirror)
+				if !ok {
+					t.Fatalf("expected mirror, got %T: %v", selected.Source, selected.Failures)
+				}
+				pinned := name == "matching" || name == "newer"
+				notice, show := mirrorRestoreNotice(&source.value)
+				if source.value.IsSealed != pinned || show == pinned || show && !strings.Contains(notice.English(), source.value.PublishedAt) {
+					t.Fatalf("pinned %v, sealed %v, notice %v %v", pinned, source.value.IsSealed, show, notice)
 				}
 			}
 		})
