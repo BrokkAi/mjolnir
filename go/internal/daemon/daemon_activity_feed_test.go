@@ -1373,7 +1373,7 @@ func TestDismissedLaunchFailureLeavesTheBrowserSnapshotButNotTheWait(t *testing.
 	t.Cleanup(remote.Shutdown.Close)
 	gate := remote.Control.SessionGate
 	upgrades := WorkerUpgradeCoordinatorSpawn(remote.Control, gate)
-	state := runtimeStateNewWithControllerLoader(remote.Control, loaded, gate, upgrades.Observer(), nil, load)
+	state := runtimeStateNewWithControllerLoader(remote.Control, loaded, gate, upgrades.Observer(), load)
 	t.Cleanup(func() {
 		if err := state.ReviewHost().Shutdown(context.Background()); err != nil {
 			t.Errorf("shut down the review host: %v", err)
