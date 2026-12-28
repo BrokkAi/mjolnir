@@ -1266,6 +1266,18 @@ func TestMbxExitIdentifiesFailedAndUnconfirmedSSHInstalls(t *testing.T) {
 	}
 }
 
+func TestMbxRetryWithCorrectedSSHKeyClearsFailure(t *testing.T) {
+	c := idleDrainContext(actionsPopulatedDashboard())
+	machine := mbxSSHMachine("2222")
+	machine.SSH.IdentityFile = stringPointer("/wrong/key")
+	finishMbxInstall(c.beginMbxInstall("build-west", machine), errors.New("permission denied"))
+	machine.SSH.IdentityFile = stringPointer("/right/key")
+	finishMbxInstall(c.beginMbxInstall("build-west", machine), nil)
+	if got := mbxExitWarnings(t, c); got != "" {
+		t.Fatalf("successful retry with corrected SSH key left a warning: %q", got)
+	}
+}
+
 func TestMbxSuccessOnAnotherSSHPortKeepsFailure(t *testing.T) {
 	c := idleDrainContext(actionsPopulatedDashboard())
 	finishMbxInstall(c.beginMbxInstall("build-west", mbxSSHMachine("2222")), errors.New("disk full"))

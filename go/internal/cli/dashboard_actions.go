@@ -49,7 +49,7 @@ func (c *dashboardContext) beginMbxInstall(machineID string, machine core.Machin
 		if host.IsLocal() != d.host.IsLocal() {
 			continue
 		}
-		if host.IsLocal() || core.SameSshTarget(host.SSH, d.host.SSH) {
+		if host.IsLocal() || core.SameSshPlace(host.SSH, d.host.SSH) {
 			dest = d
 			break
 		}

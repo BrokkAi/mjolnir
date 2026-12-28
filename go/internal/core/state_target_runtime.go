@@ -342,6 +342,13 @@ func MachineHostsPlacement(machine Machine, locatorHost *string, runtime *Target
 	panic(fmt.Sprintf("unknown machine %T", machine))
 }
 
+// SameSshPlace reports whether two targets reach the same SSH destination
+// even when their access settings differ.
+func SameSshPlace(a, b *SshTarget) bool {
+	left, right := sshConnectionTo(a.Destination, a.SSHArgs), sshConnectionTo(b.Destination, b.SSHArgs)
+	return compareSSHPlaces(left, right) == sshPlaceSame || SameSshTarget(a, b)
+}
+
 // sameSSHPlace reports whether two SSH connections certainly reach the same
 // place (compareSSHPlaces) with the same EC2 provisioning operation, or none
 // for both, so recorded settings may take how to connect from now.
