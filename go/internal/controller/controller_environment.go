@@ -1151,10 +1151,6 @@ type resumeCheckoutEvidence struct {
 
 func probeResumeCheckout(controller *Controller, sessionID string, backend *core.TargetsTargetLocator, root string, executor core.CommandExecutor) (resumeCheckoutEvidence, error) {
 	var checkout resumeCheckoutEvidence
-	present, err := resumeCheckoutsPresent(controller, sessionID, backend, executor)
-	if err != nil {
-		return checkout, err
-	}
 	command := workerstaging.WorkerRecoveryCommand(backend, root)
 	output, err := executor.Execute(&command)
 	if err != nil {
@@ -1167,8 +1163,12 @@ func probeResumeCheckout(controller *Controller, sessionID string, backend *core
 		return checkout, errors.New("cannot inspect pending checkout recovery")
 	}
 	checkout.recovery = strings.TrimSpace(core.LossyUTF8(output.Stdout))
-	checkout.present = present && checkout.recovery != "checkout-partial"
-	return checkout, nil
+	// An interrupted repair needs Git recovery even if its path is unreadable.
+	if checkout.recovery == "checkout-partial" {
+		return checkout, nil
+	}
+	checkout.present, err = resumeCheckoutsPresent(controller, sessionID, backend, executor)
+	return checkout, err
 }
 
 func resumeCheckoutDirectories(controller *Controller, sessionID string, backend *core.TargetsTargetLocator) ([]string, error) {

@@ -266,6 +266,46 @@ func (h *hostShell) run(command *core.CommandSpec) (core.CommandOutput, error) {
 	return core.ProcessExecutor{}.Execute(&local)
 }
 
+func TestResumePendingCheckoutRecoveryPrecedesDirectoryProbe(t *testing.T) {
+	if !isolatedResumeChild(t, "MJ_RESUME_PENDING_CHECKOUT_TEST", "controller::resume::tests") {
+		return
+	}
+	session := store.CheckpointTestSession("0123456789abcdef0123456789abcdef")
+	session.State = core.SessionStateError
+	session.TargetTemplateID = "ssh-bare"
+	session.Target = core.TargetLocatorSshBare{Host: "builder", Workspace: "/workspace/" + session.ID}
+	c := preflightController(ResumeCompatibilityConfig(), session)
+	for _, tc := range []struct {
+		recovery string
+		want     resumeObservation
+	}{
+		{"checkout-partial", observationMissingCheckout},
+		{"nothing", observationUnknown},
+	} {
+		t.Run(tc.recovery, func(t *testing.T) {
+			probed := false
+			executor := &ctlTestExecutor{execute: func(cmd *core.CommandSpec) (core.CommandOutput, error) {
+				switch cmd.Purpose {
+				case "probe Mjolnir worker root":
+					return core.CommandOutput{Stdout: []byte(tc.recovery)}, nil
+				case "probe retained environment directory":
+					probed = true
+					return core.CommandOutput{}, os.ErrPermission
+				case "probe Mjolnir worker daemon liveness":
+					return core.CommandOutput{Stdout: []byte("dead")}, nil
+				default:
+					t.Fatalf("unexpected probe %q", cmd.Purpose)
+					return core.CommandOutput{}, nil
+				}
+			}}
+			got := c.observeResume(t.Context(), &session, session.TargetTemplateID, executor, false)
+			if got != tc.want || probed != (tc.recovery == "nothing") {
+				t.Fatalf("observation = %v, want %v, directory probed = %v", got, tc.want, probed)
+			}
+		})
+	}
+}
+
 // Hard-won: 4c7ea3e31 review: a reachable bare host hid a deleted worker root from archive recovery.
 func TestResumeDistinguishesAbsentBareRootsFromEmptyOrUnknownRoots(t *testing.T) {
 	skipLocalBareOnWindows(t)
