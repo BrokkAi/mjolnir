@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/client"
+	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/harnessinstall"
 )
 
@@ -32,9 +33,9 @@ func TestTheNextDaemonRemovesTheRecordingACrashedDaemonLeft(t *testing.T) {
 	installSpeechEngine(t, cache, fmt.Sprintf(`#!/bin/sh
 for recording; do :; done
 echo "$recording" >> '%s'
-while [ ! -e '%s' ]; do sleep 0.05; done
+%s
 echo '0.000 -- 1.000: hello'
-`, started, finish))
+`, started, core.TestShellGate(t, core.PosixQuote(finish))))
 
 	type outcome struct {
 		text string

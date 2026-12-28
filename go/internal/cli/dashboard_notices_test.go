@@ -379,7 +379,7 @@ func TestAnEndedOperationTakesDownOnlyItsOwnProgress(t *testing.T) {
 				answer.err = nil
 				return answer
 			},
-			want: "Container settings saved for session-; applies when it is next recreated.", closes: true, reread: true,
+			want: "Container settings saved for session-.", closes: true, reread: true,
 		},
 		{
 			// The editor reports the failure itself.

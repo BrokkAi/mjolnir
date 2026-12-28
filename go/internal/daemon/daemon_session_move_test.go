@@ -879,7 +879,7 @@ func TestStuckCancelledInPlaceMove(t *testing.T) {
 		movesMust(t, err)
 		recovery := channels.Control.SessionGate
 		upgrades := WorkerUpgradeCoordinatorSpawn(channels.Control, recovery)
-		state := runtimeStateNewWithControllerLoader(channels.Control, loaded, recovery, upgrades.Observer(), nil, controller.ControllerLoad)
+		state := runtimeStateNewWithControllerLoader(channels.Control, loaded, recovery, upgrades.Observer(), controller.ControllerLoad)
 		operations, closeOperations, err := store.LoadMoveRecovery()
 		movesMust(t, err)
 		owners, err := state.recoverMoves(ctx, operations, closeOperations, map[string]struct{}{})

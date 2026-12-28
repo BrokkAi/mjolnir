@@ -237,6 +237,37 @@ func TestACheckoutThatAnswersTooLateIsNotRecordedAsTheLaunch(t *testing.T) {
 	}
 }
 
+// Run the hold in a child so the test can observe whether cancellation
+// reaches Git's descendants. Losing the test must also stop the update.
+func reviewGateGitScript(repository, hold, pidFile, git string) string {
+	return fmt.Sprintf(`#!/bin/sh
+case "$*" in
+  *%s*update-ref*)
+    (%s) &
+    child=$!
+    pid_file=%s
+    echo "$child" > "$pid_file.new"
+    mv "$pid_file.new" "$pid_file"
+    wait "$child" || exit $? ;;
+esac
+exec %s "$@"
+`, core.PosixQuote(repository), hold, core.PosixQuote(pidFile), core.PosixQuote(git))
+}
+
+func TestFailedReviewGateHoldAbortsGitUpdate(t *testing.T) {
+	root := t.TempDir()
+	called := filepath.Join(root, "called")
+	core.InstallScriptOnlyFake(root, "git", ": > "+core.PosixQuote(called)+"\n")
+	script := reviewGateGitScript("repo", "exit 7", filepath.Join(root, "pid"), filepath.Join(root, "git"))
+	out, err := core.RunWithInput(exec.Command("/bin/sh", "-c", script, "git", "-C", "repo", "update-ref"), nil)
+	if err != nil || out.Status.ExitCode() != 7 {
+		t.Errorf("failed hold: status %v, error %v, stderr %s", out.Status, err, out.Stderr)
+	}
+	if _, err := os.Stat(called); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("Git ran after the hold failed or its marker was unreadable: %v", err)
+	}
+}
+
 // Cancelling a preparation, and a step's limit, kill the Git commands of the
 // review gate before the preparation gate is released (#2479).
 func TestEndingTheReviewGateKillsItsGitCommands(t *testing.T) {
@@ -252,14 +283,13 @@ func TestEndingTheReviewGateKillsItsGitCommands(t *testing.T) {
 			}
 			repositories := reviewGateRepositories(t, root, "a", "b")
 			launch := reviewGateLaunch(repositories)
-			// Git's helper process runs for as long as stalled exists, so it
-			// ends with the test even when nothing kills it.
+			// Hold Git while the marker exists and the test is alive.
 			bin, pidFile, stalled := t.TempDir(), filepath.Join(root, "pid"), filepath.Join(root, "stalled")
 			if err := os.WriteFile(stalled, nil, 0o666); err != nil {
 				t.Fatal(err)
 			}
-			script := fmt.Sprintf("#!/bin/sh\ncase \"$*\" in *\"%s\"*update-ref*) (while [ -e '%s' ]; do sleep 0.1; done) & echo $! > '%s.new'; mv '%s.new' '%s'; wait;; esac\nexec '%s' \"$@\"\n",
-				repositories[1], stalled, pidFile, pidFile, pidFile, git)
+			hold := core.TestShellWait(t, "[ -e "+core.PosixQuote(stalled)+" ]")
+			script := reviewGateGitScript(repositories[1], hold, pidFile, git)
 			if err := os.WriteFile(filepath.Join(bin, "git"), []byte(script), 0o755); err != nil {
 				t.Fatal(err)
 			}

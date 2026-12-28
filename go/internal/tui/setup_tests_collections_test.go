@@ -14,6 +14,7 @@ import (
 
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
 func TestThisMachineIsAlwaysListedAndCannotBeRemoved(t *testing.T) {
@@ -328,4 +329,54 @@ func TestSavedArchiveWindowDistinguishesPendingAndDraftReclaim(t *testing.T) {
 	if got := estimate(nil); got != "Keeps all sessions · sessions use 4.8G (40 sessions)" {
 		t.Fatalf("estimate = %q", got)
 	}
+}
+
+func TestSetupMachineShowsUnusableWorkspacePrefixOnOpen(t *testing.T) {
+	dashboard := dashboardWithSession(stoppedSession())
+	configuration := *dashboard.config.Get()
+	configuration.Machines = maps.Clone(configuration.Machines)
+	configuration.Machines["builder"] = core.MachineSsh{
+		SSH:             core.SshConnection{Host: "builder.example.test"},
+		WorkspacePrefix: "./",
+	}
+	dashboard.SetConfig(configuration)
+	entry := "builder"
+	dashboard.beginSettingsSection("machines", &entry)
+
+	screen := strings.Join(bufferLines(setupRenderBuffer(dashboard, 140, 35)), "\n")
+	for _, want := range []string{`workspace_prefix "./"`, "must name", "~/workspaces"} {
+		if !strings.Contains(screen, want) {
+			t.Errorf("opening the machine should explain the unusable path and show a replacement, missing %q:\n%s", want, screen)
+		}
+	}
+}
+
+func TestBareMachineAnswerAcrossWorkspaceRepair(t *testing.T) {
+	machine := core.MachineSsh{SSH: core.SshConnection{Host: "builder.example.test"}, WorkspacePrefix: "./"}
+	cfg := core.DefaultConfig()
+	cfg.Machines["builder"] = machine
+	_, draft := client.DraftOpen(&cfg)
+	dialog := SetupDialog{draft: draft, path: []string{"machines", "builder"}}
+	probe := wiretypes.MachineRuntimeProbe{
+		MachineID: "builder", Machine: machine,
+		Finding: wiretypes.MachineFindingAnswered{
+			Runtimes: []wiretypes.DaemonPair[string, core.TargetTemplate]{
+				{First: "builder", Second: core.TargetTemplateSshBare{SSH: machine.SSH, WorkspacePrefix: machine.WorkspacePrefix, Permissions: core.PermissionModeGuardian}},
+			},
+		},
+	}
+	dialog.beginMachineCheck("builder")
+	dialog.machineChecked("builder", SetupDetection{Machines: []wiretypes.MachineRuntimeProbe{probe}}, nil)
+	check := func(prefix string) {
+		t.Helper()
+		lines := dialog.machineCheckLines(120)
+		if len(lines) == 0 || !strings.Contains(lines[0].String(), "No usable runtime is configured") {
+			t.Errorf("workspace %q: expected a settings warning for a host that supports Bare, got %v", prefix, lines)
+		}
+	}
+	check("./")
+	if err := client.Stage(&dialog.draft, []string{"machines", "builder", "workspace_prefix"}, "~/work"); err != nil {
+		t.Fatal(err)
+	}
+	check("~/work")
 }

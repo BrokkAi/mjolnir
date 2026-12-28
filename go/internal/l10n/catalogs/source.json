@@ -3018,6 +3018,11 @@
         "internal/client/settings_machine_check.go"
       ]
     },
+    "%s answered. No usable runtime is configured. Check the settings and test again.": {
+      "in": [
+        "internal/client/settings_machine_check.go"
+      ]
+    },
     "%s asked to change settings, but %v": {
       "in": [
         "internal/tui/ui_requests.go"
@@ -4554,6 +4559,11 @@
         "internal/tui/dialogs_render.go"
       ]
     },
+    "A container resize is in progress. Wait for it to finish before changing the container.": {
+      "in": [
+        "internal/core/state_target_runtime.go"
+      ]
+    },
     "A container upgrade needs your acknowledgment that state in the container's writable layer may be lost.": {
       "in": [
         "internal/daemon/daemon_container_upgrade.go"
@@ -6064,6 +6074,21 @@
         "internal/core/profile_capabilities.go"
       ]
     },
+    "Cannot block new sessions on %s (%s) while the daemon owns the store. Retry after the database is available. Error: %w": {
+      "in": [
+        "internal/cli/ec2_destroy.go"
+      ]
+    },
+    "Cannot check sessions on %s (%s). Pass --force to destroy anyway. Error: %w": {
+      "in": [
+        "internal/cli/ec2_destroy.go"
+      ]
+    },
+    "Cannot destroy %s (%s). Sessions still on this host: %d\n%s\nSuspend or move these sessions first, or pass --force to destroy anyway.": {
+      "in": [
+        "internal/cli/ec2_destroy.go"
+      ]
+    },
     "Cannot destroy retired-harness session %s while supported-harness child %s depends on it.": {
       "in": [
         "internal/store/database_retired_harnesses.go"
@@ -6178,6 +6203,11 @@
     "Change the remembered setup for this folder": {
       "in": [
         "internal/cli/go.go"
+      ]
+    },
+    "Change the workspace directory in Settings › Machines.": {
+      "in": [
+        "internal/setup/doctor_ssh.go"
       ]
     },
     "Change what the person's dashboard shows: pane sizes, which session is open, or Settings with changes staged for them to save": {
@@ -7083,6 +7113,7 @@
     },
     "Container settings": {
       "in": [
+        "internal/daemon/daemon_container_upgrade.go",
         "internal/tui/actions.go"
       ]
     },
@@ -7106,7 +7137,7 @@
         "internal/cli/main.go"
       ]
     },
-    "Container settings saved for %s; applies when it is next recreated.": {
+    "Container settings saved for %s.": {
       "in": [
         "internal/cli/dashboard_io.go"
       ]
@@ -9161,6 +9192,11 @@
         "internal/tui/wizards_render.go"
       ]
     },
+    "EC2 host %s is being destroyed; choose another target.": {
+      "in": [
+        "internal/core/ec2_records.go"
+      ]
+    },
     "EC2 host %s is not terminated but is unreachable. Restore access to it, or terminate it in AWS if it is no longer needed": {
       "in": [
         "internal/controller/controller_environment.go"
@@ -9189,6 +9225,11 @@
     "EC2 host fencing skipped because another operation owns these sessions: %s": {
       "in": [
         "internal/daemon/daemon_ec2_fence.go"
+      ]
+    },
+    "EC2 host is being destroyed; choose another target.": {
+      "in": [
+        "internal/core/ec2_records.go"
       ]
     },
     "EC2 host record %s conflicts with recorded termination metadata: %s": {
@@ -10716,6 +10757,7 @@
     },
     "Have systemd delegate the controllers to user sessions: create `/etc/systemd/system/user@.service.d/80-delegate.conf` containing `[Service]` and `Delegate=pids memory cpu`, run `sudo systemctl daemon-reload`, then log in again.": {
       "in": [
+        "internal/targets/targets_container_resize.go",
         "internal/targets/targets_preflight.go"
       ]
     },
@@ -16126,11 +16168,6 @@
         "internal/cli/dashboard_actions.go"
       ]
     },
-    "Replace the container where supported, or save for its next creation.": {
-      "in": [
-        "internal/tui/dialogs_container.go"
-      ]
-    },
     "Replace the file if it already exists": {
       "in": [
         "internal/cli/api_commands.go"
@@ -18467,6 +18504,11 @@
         "internal/tui/go.go"
       ]
     },
+    "Size changes can apply live. Changing mounts or removing limits may replace the container. Other changes may wait until recreation.": {
+      "in": [
+        "internal/tui/dialogs_container.go"
+      ]
+    },
     "Size of /dev/shm inside the container (for example \"16g\" or \"2048m\"). Useful for multi-GPU PyTorch/NCCL workloads; leave blank for the engine default.": {
       "in": [
         "internal/client/settings_schema.go"
@@ -19694,6 +19736,11 @@
         "internal/cli/ec2.go"
       ]
     },
+    "Terminate the host even if sessions are still active, parked, or suspending on it": {
+      "in": [
+        "internal/cli/ec2.go"
+      ]
+    },
     "Test": {
       "in": [
         "internal/client/settings_view.go",
@@ -19800,6 +19847,11 @@
     "The EC2 host was interrupted. Automatic resume was skipped because host bind mounts do not carry over to a new EC2 VM. For manual Podman Resume, provide replacement mounts or clear the mounts.": {
       "in": [
         "internal/daemon/daemon_ec2_fence.go"
+      ]
+    },
+    "The EC2 host was terminated and no verified recovery copy is available for this suspend. Use mj suspend --without-checkpoint --yes or mj destroy.": {
+      "in": [
+        "internal/controller/controller_lifecycle.go"
       ]
     },
     "The EC2 instance will be created and checked after you confirm Move.": {
@@ -20063,6 +20115,21 @@
         "internal/tui/dialogs_render.go"
       ]
     },
+    "The container is gone and the new size could not be saved. Save the settings again.": {
+      "in": [
+        "internal/daemon/daemon_container_upgrade.go"
+      ]
+    },
+    "The container is using %d bytes. Free memory or choose a higher limit.": {
+      "in": [
+        "internal/targets/targets_container_resize.go"
+      ]
+    },
+    "The container limits changed, but the new size could not be saved. Save the settings again.": {
+      "in": [
+        "internal/daemon/daemon_container_upgrade.go"
+      ]
+    },
     "The container of this session no longer exists, and there is no recovery copy to resume from. Start a new session to continue the work.": {
       "in": [
         "internal/controller/controller_subagent_park.go"
@@ -20109,6 +20176,11 @@
       ]
     },
     "The container settings or their preservation check changed since you confirmed them. Review the settings again.": {
+      "in": [
+        "internal/daemon/daemon_container_upgrade.go"
+      ]
+    },
+    "The container size change could not be confirmed. Save the settings again.": {
       "in": [
         "internal/daemon/daemon_container_upgrade.go"
       ]
@@ -20739,6 +20811,11 @@
     "The session left a worker behind on target %s. If you do not need that worker's files, destroy it with: %s": {
       "in": [
         "internal/controller/controller_recovery_scan.go"
+      ]
+    },
+    "The session no longer owns a supported container. The pending size change was discarded.": {
+      "in": [
+        "internal/daemon/daemon_container_upgrade.go"
       ]
     },
     "The session placement changed during suspension preparation; retry the suspension.": {
@@ -21749,6 +21826,11 @@
         "internal/chat/chat_input_state.go"
       ]
     },
+    "This workspace directory cannot be used. Change it in Settings › Machines.": {
+      "in": [
+        "internal/daemon/daemon_availability.go"
+      ]
+    },
     "This workspace has no detached drafts.": {
       "in": [
         "internal/tui/workspaces.go"
@@ -22523,6 +22605,11 @@
         "internal/workerlaunch/worker_launch.go"
       ]
     },
+    "Warning: could not block new sessions on %s (%s). Continuing with --force: %s": {
+      "in": [
+        "internal/cli/ec2_destroy.go"
+      ]
+    },
     "Warning: could not forget the destroyed host's snapshot cache copies: %s": {
       "in": [
         "internal/controller/ec2_destroy.go"
@@ -22531,6 +22618,11 @@
     "Warning: could not plan EC2 image warming: %s\nThe host is registered; the background image refresher can retry.": {
       "in": [
         "internal/cli/ec2_create.go"
+      ]
+    },
+    "Warning: could not record EC2 termination in the database. Keeping the local record for startup recovery: %s": {
+      "in": [
+        "internal/controller/ec2_destroy.go"
       ]
     },
     "Warning: dev image predownload failed for %s: %s. The host is registered; the background image refresher can retry.": {
@@ -22736,6 +22828,11 @@
         "internal/cli/api_commands.go"
       ]
     },
+    "Without a checkpoint, work stored only in the deleted environment is lost forever.": {
+      "in": [
+        "internal/tui/dialogs_render.go"
+      ]
+    },
     "Without paths, print a diffstat and list untracked files. With paths, print a unified diff of the selected tracked files relative to the checkout root. Use `mj fetch` to read untracked files": {
       "in": [
         "internal/cli/api_commands.go"
@@ -22849,7 +22946,8 @@
     },
     "Workspace directory for bare runtimes": {
       "in": [
-        "internal/client/settings_schema.go"
+        "internal/client/settings_schema.go",
+        "internal/setup/doctor_ssh.go"
       ]
     },
     "Workspace id to create the session in. `--workspace NAME` names the same workspace by name": {
@@ -24646,6 +24744,7 @@
     },
     "container settings changed while saving; review them and save again": {
       "in": [
+        "internal/daemon/daemon_container_upgrade.go",
         "internal/store/database_sessions.go"
       ]
     },
@@ -29936,6 +30035,11 @@
         "internal/controller/controller_lifecycle.go"
       ]
     },
+    "suspending": {
+      "in": [
+        "internal/cli/ec2_destroy.go"
+      ]
+    },
     "suspension accepted for %s": {
       "in": [
         "internal/cli/api_commands.go"
@@ -29990,7 +30094,7 @@
     },
     "target %s EC2 Spot host was terminated or replaced; choose another target such as localhost": {
       "in": [
-        "internal/daemon/daemon_ec2_admission.go"
+        "internal/core/ec2_records.go"
       ]
     },
     "target %s has enabled = %s; write true or false": {

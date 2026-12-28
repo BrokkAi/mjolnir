@@ -130,7 +130,9 @@ func testRestoreQueue(t *testing.T, target string) {
 			t.Fatalf("visible session missing initial handoff: %+v, %v", step, err)
 		}
 		go func() { prompt <- queueStartupPromptStep(t.Context(), state, id, "continue") }()
-		waitForGoroutineBlockedOnMutex(t, "queueStartupStepsWithIDs")
+		pollDaemonTest(t, 10*time.Second, "follow-up waiting for the startup queue", func() bool {
+			return goroutineBlockedOnMutex("queueStartupStepsWithIDs")
+		})
 	}()
 	if err := waitForResult(t, done, "restore registration"); err != nil {
 		t.Fatal(err)

@@ -870,6 +870,21 @@ func TestRuntimeCapacityProjectionIncludesTheMoveReservation(t *testing.T) {
 		if got := (*resized.Get())["local"].Capacity.Remaining.Cpus; got != 12 {
 			t.Fatalf("remaining cpus after the resize = %d, want 12", got)
 		}
+		editReading(func(reading *capacityReading) {
+			pool := *reading.latest.Usage
+			pool.MemoryPool = true
+			reading.latest.Usage = &pool
+		})
+		for _, cpus := range []uint64{4, 6} {
+			source.TargetRuntime = &core.TargetRuntimeSettings{ContainerSettings: &core.ContainerSettings{
+				UnconfirmedResize: &core.SessionResourceAllocationContainer{Cpus: cpus, MemoryBytes: 12 << 30},
+			}}
+			sessions.Sessions.Insert(source.ID, source)
+			pending := publisher.project(state, hosts, &sessions.Sessions, state.containerCapacityReservations(), retired)
+			if got := (*pending.Get())["local"].Capacity.Committed.Cpus; got != cpus {
+				t.Errorf("projected CPUs = %d, want pending %d", got, cpus)
+			}
+		}
 		if got := *publisher.project(state, nil, &sessions.Sessions, state.containerCapacityReservations(), retired).Get(); len(got) != 0 {
 			t.Fatalf("a configuration with no targets published %d hosts", len(got))
 		}

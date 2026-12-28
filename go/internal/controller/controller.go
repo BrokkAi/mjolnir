@@ -61,6 +61,16 @@ func (e *StoreAlreadyOwnedError) Error() string {
 	return fmt.Sprintf("another Mjolnir controller is already using %s; stop it before starting this command", e.DataDir)
 }
 
+// AcquireDaemonStoreFence serializes the first database open with EC2
+// destroy, which must preserve a machine's first-launch state.
+func AcquireDaemonStoreFence() (*core.FileLock, error) {
+	layout := core.CurrentDataLayout()
+	if err := core.CreateOwnerOnlyDirectory(layout.Root()); err != nil {
+		return nil, err
+	}
+	return core.AcquireFileLockBlocking(layout.DaemonStoreFenceLock())
+}
+
 // ControllerStoreGuardAcquire takes the guard for this instance's data
 // directory, or fails with StoreAlreadyOwnedError.
 func ControllerStoreGuardAcquire() (*ControllerStoreGuard, error) {
@@ -1972,21 +1982,20 @@ func (c *Controller) UpdateSessionContainerSettings(sessionID string, resourceAl
 		return err
 	}
 	defer admission.Release()
-	return c.SaveValidatedSessionContainerSettings(sessionID, baseline, resourceAllocation, additionalMounts, forgottenSources)
+	return c.SaveValidatedSessionContainerSettings(sessionID, store.ValidatedContainerSettings{
+		Baseline: baseline,
+		Change:   core.ContainerSettingsChange{ResourceAllocation: resourceAllocation, Mounts: additionalMounts, ForgottenMountSources: forgottenSources},
+	})
 }
 
 // Persist settings after validation. The caller holds upgrade admission.
 // baseline is what validation read; the save is refused if the stored record
 // has changed since.
-func (c *Controller) SaveValidatedSessionContainerSettings(sessionID string, baseline store.ContainerSettingsBaseline, resourceAllocation core.SessionResourceAllocation, additionalMounts []core.AdditionalMount, forgottenSources []string) error {
+func (c *Controller) SaveValidatedSessionContainerSettings(sessionID string, settings store.ValidatedContainerSettings) error {
 	if _, err := c.containerSettingsSession(sessionID); err != nil {
 		return err
 	}
-	settings := store.ValidatedContainerSettings{
-		Change:   core.ContainerSettingsChange{ResourceAllocation: resourceAllocation, Mounts: additionalMounts, ForgottenMountSources: forgottenSources},
-		Baseline: baseline,
-	}
-	if template, ok := c.Config.Targets[baseline.TargetTemplateID]; ok {
+	if template, ok := c.Config.Targets[settings.Baseline.TargetTemplateID]; ok {
 		if host, hasHost := core.MountHistoryHost(template); hasHost {
 			settings.MountHistoryHost = &host
 		}
@@ -2005,8 +2014,8 @@ func (c *Controller) SaveValidatedSessionContainerSettings(sessionID string, bas
 		}
 	}
 	updated := c.State.Sessions.GetMut(sessionID)
-	updated.ResourceAllocation = resourceAllocation
-	updated.AdditionalMounts = additionalMounts
+	updated.ResourceAllocation = settings.Change.ResourceAllocation
+	updated.AdditionalMounts = settings.Change.Mounts
 	updated.UpdatedAt = updatedAt
 	return nil
 }

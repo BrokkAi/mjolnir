@@ -54,7 +54,7 @@ func TestAFailedMetadataReadStillReportsTheSavedChange(t *testing.T) {
 			name:     "container settings",
 			mutation: "PUT /api/v1/sessions/session-1/container-settings",
 			response: `{"preview":null}`,
-			want:     "Container settings saved for session-; applies when it is next recreated.",
+			want:     "Container settings saved for session-.",
 			rereads:  true,
 		},
 		{
@@ -462,7 +462,7 @@ func TestContainerMetadataAfterChange(t *testing.T) {
 				c.applyDashboardIoUpdate(nextUpdate(ctx, t, c))
 			} else {
 				save(1, heldMetadataRead.fail)
-				if notice, _ := c.dashboard.Notice(); notice != "Container settings saved for session-; applies when it is next recreated." {
+				if notice, _ := c.dashboard.Notice(); notice != "Container settings saved for session-." {
 					t.Errorf("notice %q", notice)
 				}
 			}
