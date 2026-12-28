@@ -586,7 +586,14 @@ func TestManagedCloneResolvesCredentialsOnlyForGithubHTTPS(t *testing.T) {
 }
 
 func TestRemoteSnapshotWithoutSourceMatchesNoCheckoutClone(t *testing.T) {
-	for _, name := range []string{"custom", "unborn", "dangling", "hidden HEAD", "hidden HEAD matching", "hidden branch", "detached matching", "detached unmatched", "sha256 explicit", "sha256 omitted", "sha256 empty omitted", "shallow"} {
+	for _, name := range []string{
+		"custom", "unborn", "dangling", "shallow",
+		"hidden HEAD", "hidden HEAD matching", "hidden branch",
+		"detached matching", "detached unmatched",
+		"moving unreachable", "moving retained", "moving symbolic",
+		"HEAD appears", "HEAD disappears",
+		"sha256 explicit", "sha256 omitted", "sha256 empty omitted",
+	} {
 		t.Run(name, func(t *testing.T) {
 			root := t.TempDir()
 			source := filepath.Join(root, "origin")
@@ -602,7 +609,23 @@ func TestRemoteSnapshotWithoutSourceMatchesNoCheckoutClone(t *testing.T) {
 			if name != "unborn" && name != "sha256 empty omitted" {
 				commit()
 			}
+			var beforeFetch []string
 			switch name {
+			case "moving unreachable", "moving retained", "moving symbolic":
+				if name != "moving symbolic" {
+					git("switch", "--detach")
+				}
+				if name == "moving unreachable" {
+					commit()
+				}
+				// An unrelated root reachable only through HEAD after the move.
+				nextHead := strings.TrimSpace(store.TestGit(source, []string{"-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit-tree", "HEAD^{tree}", "-m", "new root"}))
+				beforeFetch = []string{"update-ref", "--no-deref", "HEAD", nextHead}
+			case "HEAD appears":
+				git("config", "uploadpack.hideRefs", "HEAD")
+				beforeFetch = []string{"config", "--unset", "uploadpack.hideRefs"}
+			case "HEAD disappears":
+				beforeFetch = []string{"config", "uploadpack.hideRefs", "HEAD"}
 			case "shallow":
 				commit()
 				shallowDir := filepath.Join(root, "shallow")
@@ -630,14 +653,26 @@ func TestRemoteSnapshotWithoutSourceMatchesNoCheckoutClone(t *testing.T) {
 			// Exercise upload-pack's advertised refs even with a local fixture.
 			origin := "file:///" + strings.TrimPrefix(filepath.ToSlash(source), "/")
 			reference := filepath.Join(root, "reference")
-			store.TestGit(root, []string{"clone", "--no-checkout", origin, reference})
+
 			checkout := core.ManagedWorktree{
 				Kind:             core.ManagedCheckoutKindClone,
 				Target:           core.ManagedWorktreeTargetLocal{},
 				SourceRepository: filepath.Join(root, "missing"),
 				WorktreeRoot:     filepath.Join(root, "managed"),
 			}
-			_, err := createManagedCloneWithSnapshot(core.ProcessExecutor{}, &checkout, cloneSeedModeRemoteSnapshot{objectFormat: format, originURL: &origin}, nil)
+			changed := false
+			executor := &ctlTestExecutor{execute: func(command *core.CommandSpec) (core.CommandOutput, error) {
+				if beforeFetch != nil && !changed && command.Purpose == "fetch managed clone history from origin" {
+					git(beforeFetch...)
+					changed = true
+				}
+				return core.ProcessExecutor{}.Execute(command)
+			}}
+			_, err := createManagedCloneWithSnapshot(executor, &checkout, cloneSeedModeRemoteSnapshot{objectFormat: format, originURL: &origin}, nil)
+			if beforeFetch != nil && !changed {
+				t.Fatalf("origin HEAD never changed before fetch (clone error: %v)", err)
+			}
+			store.TestGit(root, []string{"clone", "--no-checkout", origin, reference})
 			requireNoError(t, err)
 
 			state := func(dir string) string {

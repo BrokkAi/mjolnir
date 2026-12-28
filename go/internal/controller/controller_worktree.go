@@ -3546,7 +3546,7 @@ func seedCloneFromRemote(executor core.CommandExecutor, checkout *core.ManagedWo
 	}
 	// Fetch all tags, including those no branch reaches.
 	fetch := []string{"fetch", "--no-write-fetch-head", "--no-recurse-submodules", "--tags"}
-	var branch, head string
+	var branch, unborn string
 	if !seedFromSource {
 		// Like clone, accept the recorded origin's shallow boundaries.
 		// Otherwise Git can skip refs with only a warning.
@@ -3559,17 +3559,17 @@ func seedCloneFromRemote(executor core.CommandExecutor, checkout *core.ManagedWo
 			return err
 		}
 		branch = advertisedDefaultBranch(advertised)
-		_, head = core.AdvertisedGitTips(advertised)
-		format := "sha1"
-		if head == "" {
-			branch, format, err = unbornCloneHead(executor, checkout.Target, staging, network)
-			if err != nil {
-				return err
-			}
-		} else if len(head) == 64 {
-			format = "sha256"
-		}
 		if objectFormat == "" {
+			_, tip := core.AdvertisedGitTips(advertised)
+			format := "sha1"
+			if tip == "" {
+				unborn, format, err = unbornCloneHead(executor, checkout.Target, staging, network)
+				if err != nil {
+					return err
+				}
+			} else if len(tip) == 64 {
+				format = "sha256"
+			}
 			// Only an empty, newly initialized repository can change format.
 			if err := appendCloneGitConfig(executor, checkout.Target, staging, []gitConfigEntry{
 				{key: "core.repositoryformatversion", value: "1"},
@@ -3584,8 +3584,10 @@ func seedCloneFromRemote(executor core.CommandExecutor, checkout *core.ManagedWo
 		fetch = append([]string{"-C", checkout.SourceRepository, "--git-dir=" + joinOnManagedTarget(checkout.Target, staging, ".git")}, fetch...)
 	}
 	fetch = append(fetch, "origin")
-	if head != "" {
-		fetch = append(fetch, "+refs/heads/*:refs/remotes/origin/*", "HEAD")
+	if !seedFromSource {
+		// HEAD may move, appear or disappear after ls-remote. Fetch it
+		// alongside the branches, allowing no match for an unborn HEAD.
+		fetch = append(fetch, "+refs/heads/*:refs/remotes/origin/*", "+HEAD*:"+snapshotOriginHeadRef+"*")
 	}
 	if _, err := network(throughOrigin(fetch...), nil, "fetch managed clone history from origin"); err != nil {
 		if !seedFromSource {
@@ -3594,6 +3596,19 @@ func seedCloneFromRemote(executor core.CommandExecutor, checkout *core.ManagedWo
 		return fmt.Errorf("the checkout at %s is a shallow or partial clone, so its managed clone takes the history and objects it lacks from a remote, and fetching it failed: %w", checkout.SourceRepository, err)
 	}
 	if !seedFromSource {
+		head, err := takeSnapshotOriginHead(executor, checkout.Target, staging)
+		if err != nil {
+			return err
+		}
+		if head == "" {
+			branch = unborn
+			if branch == "" {
+				branch, _, err = unbornCloneHead(executor, checkout.Target, staging, network)
+				if err != nil {
+					return err
+				}
+			}
+		}
 		if err := setSnapshotCloneHead(executor, checkout, staging, branch, head); err != nil {
 			return err
 		}
@@ -3727,6 +3742,32 @@ func unbornCloneHead(executor core.CommandExecutor, target core.ManagedWorktreeT
 	return branch, format, err
 }
 
+const snapshotOriginHeadRef = "refs/mj/restore/origin-head"
+
+// Consume the exact HEAD and remove every private ref the wildcard fetched
+// before the clone can be published. Any error discards the staging clone.
+func takeSnapshotOriginHead(executor core.CommandExecutor, target core.ManagedWorktreeTarget, staging string) (string, error) {
+	refs, err := managedGitStdout(executor, target, staging,
+		[]string{"for-each-ref", "--format=%(refname) %(objectname)", "refs/mj/restore/"}, "read fetched origin HEAD")
+	if err != nil {
+		return "", err
+	}
+	var head string
+	for _, line := range rustLines(refs) {
+		ref, oid, _ := strings.Cut(line, " ")
+		if !strings.HasPrefix(ref, snapshotOriginHeadRef) {
+			continue
+		}
+		if ref == snapshotOriginHeadRef {
+			head = oid
+		}
+		if _, err := managedGitStdout(executor, target, staging, []string{"update-ref", "--no-deref", "-d", ref}, "remove temporary origin HEAD"); err != nil {
+			return "", err
+		}
+	}
+	return head, nil
+}
+
 // setSnapshotCloneHead reproduces clone --no-checkout without populating
 // the index. A detached HEAD can still name a branch by its commit.
 func setSnapshotCloneHead(executor core.CommandExecutor, checkout *core.ManagedWorktree, staging, branch, head string) error {
@@ -3737,10 +3778,10 @@ func setSnapshotCloneHead(executor core.CommandExecutor, checkout *core.ManagedW
 		return managedGitStdout(executor, checkout.Target, staging, args, purpose)
 	}
 	const prefix = "refs/remotes/origin/"
-	// For a symbolic HEAD use the branch as fetched, even if it moved
-	// since ls-remote. Only guess by commit for a detached HEAD.
+	// The symbolic name from ls-remote is only a hint. Its fetched
+	// branch must still point at the HEAD from that same fetch.
 	args := []string{"for-each-ref", "--format=%(refname)"}
-	if branch == "" {
+	if head != "" {
 		args = append(args, "--points-at="+head)
 	}
 	refs, err := git("find branches at origin HEAD", append(args, prefix+branch)...)
