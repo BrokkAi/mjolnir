@@ -104,11 +104,11 @@ func TestStoppedSuspendPurgesKeepS3(t *testing.T) {
 			if !known {
 				t.Fatal("missing environment ownership")
 			}
-			wantRoute := closeRouteDone
+			wantRoute := controller.CloseRouteDone
 			if tc.deferred {
-				wantRoute = closeRouteDeferredCleanup
+				wantRoute = controller.CloseRouteDeferredCleanup
 			}
-			if got := daemonCloseRoute(current, owns); got != wantRoute {
+			if got := controller.CloseRouteFor(current, owns); got != wantRoute {
 				t.Fatalf("route=%v want=%v", got, wantRoute)
 			}
 

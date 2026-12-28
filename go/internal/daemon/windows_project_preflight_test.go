@@ -32,7 +32,7 @@ func (h *projectPreflightHost) Execute(command *core.CommandSpec) (core.CommandO
 	case command.Purpose == "verify shared Mjolnir worker":
 		h.ensures++
 		if !h.present {
-			return core.CommandOutput{Status: 1}, nil
+			return core.CommandOutput{Status: 1, Stdout: []byte("hel-run-missing\r\n")}, nil
 		}
 		return core.CommandOutput{Stderr: []byte("hel-run-start\n\nhel-run-exit: 0\n")}, nil
 	case command.Purpose == "publish and link Mjolnir worker":
@@ -41,7 +41,7 @@ func (h *projectPreflightHost) Execute(command *core.CommandSpec) (core.CommandO
 		return core.CommandOutput{}, nil
 	case strings.Contains(line, `"windows-git"`):
 		if !h.present {
-			return core.CommandOutput{Status: 1, Stderr: []byte("not found")}, nil
+			return core.CommandOutput{Status: 1, Stdout: []byte("hel-run-missing\r\n")}, nil
 		}
 		fields := strings.Fields(line)
 		request, err := core.DecodeWindowsGitRequest(strings.Trim(fields[len(fields)-1], `"`))

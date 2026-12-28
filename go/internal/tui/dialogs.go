@@ -403,15 +403,18 @@ func (d *WebDialog) resetForm() {
 // RepositoryOriginDialog asks for a replacement origin when the configured
 // source lacks a checkpoint's base commit.
 type RepositoryOriginDialog struct {
-	sessionID        string
-	repositoryID     string
-	missingCommit    string
-	archivedOrigin   string
-	configuredOrigin string
-	replacement      chat.PathInput
-	error            *string
-	form             chat.Dialog[DialogControl]
-	launch           DashboardAction
+	previous            Mode
+	preflightGeneration uint64
+	sessionID           string
+	repositoryID        string
+	missingCommit       string
+	archivedOrigin      string
+	configuredOrigin    string
+	submitting          bool
+	replacement         chat.PathInput
+	error               *string
+	form                chat.Dialog[DialogControl]
+	launch              DashboardAction
 }
 
 // Clone is Rust's derived Clone: the form is copied, not shared.
@@ -630,6 +633,8 @@ const (
 // state.
 type ConfirmDialog struct {
 	confirmation Confirmation
+	// Only prompts that can launch the draft beneath them expire with it.
+	preflightGeneration *uint64
 	// sessionName is the name the Sessions list shows for the session the
 	// confirmation is about. The body names the session by it, and falls back
 	// to the id when it is nil.
@@ -639,7 +644,8 @@ type ConfirmDialog struct {
 
 // updatePrevious replaces the mode the confirmation returns to, if it has one,
 // with what update makes of it.
-func (d *ConfirmDialog) updatePrevious(update func(Mode) Mode) {
+func (d *ConfirmDialog) updatePrevious(visit modeUpdate) {
+	update := func(previous Mode) Mode { return visit(previous, d.preflightGeneration) }
 	switch c := d.confirmation.(type) {
 	case ConfirmationDismiss:
 		c.Mode = update(c.Mode)
@@ -780,18 +786,8 @@ func confirmationForm(confirmation Confirmation) chat.Dialog[DialogControl] {
 	return form
 }
 
-func targetActionsForm(targetIDs []string, selected int, initial DialogControl) chat.Dialog[DialogControl] {
-	form := chat.NewDialog[DialogControl]()
-	form.Declare(DialogControlTargetList, chat.ControlKindChoiceList{
-		Len:      len(targetIDs),
-		Selected: min(selected, max(len(targetIDs)-1, 0)),
-		Identity: chat.ListKeys(targetIDs...),
-	})
-	form.Declare(DialogControlTargetRename, chat.ControlKindButton{})
-	form.Declare(DialogControlTargetTest, chat.ControlKindButton{})
-	form.Declare(DialogControlTargetSettings, chat.ControlKindButton{})
-	form.EndFrame(initial)
-	return form
+func (d *TargetActionsDialog) canAct() bool {
+	return d.testing == nil && d.targetIndex >= 0 && d.targetIndex < len(d.targetIDs)
 }
 
 func syncTargetActionsForm(dialog *TargetActionsDialog) {
@@ -804,9 +800,9 @@ func syncTargetActionsForm(dialog *TargetActionsDialog) {
 	// Rename, Test and Settings wait for a running test: the dialog on screen
 	// is the only place its result can land, and the only place it can be
 	// cancelled.
-	form.DeclareWithEnabled(DialogControlTargetRename, chat.ControlKindButton{}, dialog.testing == nil)
-	form.DeclareWithEnabled(DialogControlTargetTest, chat.ControlKindButton{}, dialog.testing == nil)
-	form.DeclareWithEnabled(DialogControlTargetSettings, chat.ControlKindButton{}, dialog.testing == nil)
+	form.DeclareWithEnabled(DialogControlTargetRename, chat.ControlKindButton{}, dialog.canAct())
+	form.DeclareWithEnabled(DialogControlTargetTest, chat.ControlKindButton{}, dialog.canAct())
+	form.DeclareWithEnabled(DialogControlTargetSettings, chat.ControlKindButton{}, dialog.canAct())
 	form.EndFrame(DialogControlTargetList)
 }
 
@@ -1100,18 +1096,71 @@ func (d *DashboardState) beginTargetActions() {
 			preferred = &first
 		}
 	}
-	targetIDs := slices.Sorted(maps.Keys(d.config.Get().Targets))
+	targetIDs := availabilityTargetKeys(d.config.Get())
 	targetIndex := 0
 	if preferred != nil {
 		if index := slices.Index(targetIDs, *preferred); index >= 0 {
 			targetIndex = index
 		}
 	}
-	d.mode = ModeTargetActions{&TargetActionsDialog{
+	dialog := &TargetActionsDialog{
 		targetIDs:   targetIDs,
 		targetIndex: targetIndex,
-		form:        targetActionsForm(targetIDs, targetIndex, DialogControlTargetList),
-	}}
+		form:        chat.NewDialog[DialogControl](),
+	}
+	syncTargetActionsForm(dialog)
+	d.mode = ModeTargetActions{dialog}
+}
+
+// A target rename retains the same list that Escape will return to.
+func (d *DashboardState) reconcileConfigDialog() {
+	d.underOverlays(func() {
+		config := d.config.Get()
+		var dialog *TargetActionsDialog
+		switch mode := d.mode.(type) {
+		case ModeTargetActions:
+			dialog = mode.TargetActionsDialog
+		case ModeConfigId:
+			dialog = mode.returnTo
+			_, exists := config.Profiles[mode.oldID]
+			if mode.kind == ConfigEntryKindTarget {
+				_, exists = config.Targets[mode.oldID]
+			}
+			if !exists {
+				d.cancelConfigRename(dialog)
+				d.SetFailureNotice(l10n.F("%s is no longer available.", mode.oldID))
+			}
+		default:
+			return
+		}
+		if dialog == nil {
+			return
+		}
+		ids := availabilityTargetKeys(config)
+		if slices.Equal(ids, dialog.targetIDs) {
+			return
+		}
+		index := -1
+		if len(dialog.targetIDs) > 0 {
+			index = slices.Index(ids, dialog.targetIDs[dialog.targetIndex])
+		}
+		if index < 0 {
+			// A focused action must not carry over to a different target.
+			dialog.form = chat.NewDialog[DialogControl]()
+			index = min(dialog.targetIndex, max(len(ids)-1, 0))
+		}
+		dialog.targetIDs = ids
+		dialog.targetIndex = index
+		syncTargetActionsForm(dialog)
+	})
+}
+
+func (d *DashboardState) cancelConfigRename(parent *TargetActionsDialog) {
+	if parent != nil {
+		d.mode = ModeTargetActions{parent}
+	} else {
+		d.CancelModal()
+	}
 }
 
 // targetTestRunning says whether the target-actions dialog is running a test
@@ -1169,16 +1218,17 @@ func (d *DashboardState) handleTargetActionsEvent(event tea.Msg, dialog TargetAc
 		dialog.targetIndex = min(interaction.Index, max(len(dialog.targetIDs)-1, 0))
 		d.mode = ModeTargetActions{&dialog}
 	case chat.InteractionActivate[DialogControl]:
-		if dialog.targetIndex < 0 || dialog.targetIndex >= len(dialog.targetIDs) {
-			d.CancelModal()
+		if !dialog.canAct() {
+			d.mode = ModeTargetActions{&dialog}
 			return DashboardActionNone{}
 		}
 		targetID := dialog.targetIDs[dialog.targetIndex]
-		switch {
-		case interaction.ID == DialogControlTargetSettings && dialog.testing == nil:
+		switch interaction.ID {
+		case DialogControlTargetSettings:
+			d.mode = ModeTargetActions{&dialog}
 			d.beginSettingsSection("targets", &targetID)
 			return DashboardActionNone{}
-		case interaction.ID == DialogControlTargetRename && dialog.testing == nil:
+		case DialogControlTargetRename:
 			parent := dialog
 			d.mode = ModeConfigId{&ConfigIdEditor{
 				kind:     ConfigEntryKindTarget,
@@ -1191,7 +1241,7 @@ func (d *DashboardState) handleTargetActionsEvent(event tea.Msg, dialog TargetAc
 				),
 			}}
 			return DashboardActionNone{}
-		case interaction.ID == DialogControlTargetTest && dialog.testing == nil:
+		case DialogControlTargetTest:
 			d.targetTestRun++
 			testing := DashboardActionTestTarget{TargetID: targetID, Run: d.targetTestRun}
 			dialog.testing = &testing
@@ -1199,8 +1249,9 @@ func (d *DashboardState) handleTargetActionsEvent(event tea.Msg, dialog TargetAc
 			syncTargetActionsForm(&dialog)
 			d.mode = ModeTargetActions{&dialog}
 			return testing
+		default:
+			d.mode = ModeTargetActions{&dialog}
 		}
-		d.mode = ModeTargetActions{&dialog}
 	default:
 		d.mode = ModeTargetActions{&dialog}
 	}
@@ -1242,14 +1293,7 @@ func (d *DashboardState) handleConfigIDEvent(event tea.Msg, editor ConfigIdEdito
 	outcome := d.handleTextPromptEvent(&editor.form, &editor.value, event, l10n.T("Configuration ID cannot be empty."))
 	switch outcome {
 	case TextPromptOutcomeCancel:
-		// This editor can be reached from the target actions dialog, which
-		// expects to come back when the rename is abandoned.
-		if parent := editor.returnTo; parent != nil {
-			editor.returnTo = nil
-			d.mode = ModeTargetActions{parent}
-		} else {
-			d.CancelModal()
-		}
+		d.cancelConfigRename(editor.returnTo)
 	case TextPromptOutcomeEdited, TextPromptOutcomeRejected:
 		d.mode = ModeConfigId{&editor}
 	case TextPromptOutcomeSubmit:
@@ -1285,19 +1329,25 @@ func (d *DashboardState) ApplyTargetTest(run uint64, warnings []string, err erro
 	syncTargetActionsForm(dialog)
 }
 
+func (d *RepositoryOriginDialog) updatePrevious(update modeUpdate) {
+	d.previous = update(d.previous, &d.preflightGeneration)
+}
+
 func (d *DashboardState) ShowRepositoryOriginDialog(sessionID string, repositoryID string, missingCommit string, archivedOrigin string, configuredOrigin string, launch DashboardAction) {
-	d.underConfirmations(func() {
+	d.underOverlays(func() {
 		// This dialog is a result of the resume check. Moving the generation on
 		// ends the check, so any other result sent under it is dropped instead of
 		// replacing this dialog or launching behind it.
 		d.invalidateSessionPreflight()
 		d.mode = ModeRepositoryOrigin{&RepositoryOriginDialog{
-			sessionID:        sessionID,
-			repositoryID:     repositoryID,
-			missingCommit:    missingCommit,
-			archivedOrigin:   archivedOrigin,
-			replacement:      chat.NewPathInput(),
-			configuredOrigin: configuredOrigin,
+			previous:            d.mode,
+			preflightGeneration: d.SessionPreflightGeneration(),
+			sessionID:           sessionID,
+			repositoryID:        repositoryID,
+			missingCommit:       missingCommit,
+			archivedOrigin:      archivedOrigin,
+			replacement:         chat.NewPathInput(),
+			configuredOrigin:    configuredOrigin,
 			form: dialogForm(
 				[]DialogControl{DialogControlField, DialogControlCancel, DialogControlPrimary},
 				DialogControlField,
@@ -1308,13 +1358,12 @@ func (d *DashboardState) ShowRepositoryOriginDialog(sessionID string, repository
 }
 
 func (d *DashboardState) ApplyRepositoryOriginFailure(repositoryID string, message string) {
-	d.underConfirmations(func() {
-		if mode, ok := d.mode.(ModeRepositoryOrigin); ok && mode.repositoryID == repositoryID {
-			mode.error = &message
-			mode.form.Focus(DialogControlField)
-			mode.form.RevealTop()
-		}
-	})
+	if mode, ok := openMode[ModeRepositoryOrigin](d.mode); ok && mode.repositoryID == repositoryID {
+		mode.submitting = false
+		mode.error = &message
+		mode.form.Focus(DialogControlField)
+		mode.form.RevealTop()
+	}
 }
 
 func (d *DashboardState) handleRepositoryOriginEvent(event tea.Msg, dialog RepositoryOriginDialog) DashboardAction {
@@ -1324,8 +1373,8 @@ func (d *DashboardState) handleRepositoryOriginEvent(event tea.Msg, dialog Repos
 	result := dialog.form.Handle(event)
 	d.lastEventConsumed = result.Consumed
 	action, interaction, consumed := routePathCompletion(d, &dialog, result.Action)
+	d.mode = ModeRepositoryOrigin{&dialog}
 	if consumed {
-		d.mode = ModeRepositoryOrigin{&dialog}
 		return action
 	}
 	switch interaction := interaction.(type) {
@@ -1336,34 +1385,32 @@ func (d *DashboardState) handleRepositoryOriginEvent(event tea.Msg, dialog Repos
 		case DialogControlCancel:
 			d.CancelModal()
 		case DialogControlField, DialogControlPrimary:
+			if dialog.submitting {
+				break
+			}
 			if strings.TrimSpace(dialog.replacement.Value()) == "" {
 				message := l10n.T("Enter the repository's new origin.")
 				dialog.error = &message
 				dialog.form.Focus(DialogControlField)
 				dialog.form.RevealTop()
-				d.mode = ModeRepositoryOrigin{&dialog}
 			} else {
-				action := DashboardActionReplaceResumeRepositoryOrigin{
+				dialog.error = nil
+				dialog.submitting = true
+				return DashboardActionReplaceResumeRepositoryOrigin{
 					SessionID:    dialog.sessionID,
 					RepositoryID: dialog.repositoryID,
 					Replacement:  dialog.replacement.String(),
 					Launch:       dialog.launch,
 				}
-				d.mode = ModeRepositoryOrigin{&dialog}
-				return action
 			}
 		default:
-			d.mode = ModeRepositoryOrigin{&dialog}
 		}
 	case chat.InteractionEdit[DialogControl]:
-		if interaction.ID == DialogControlField {
+		if !dialog.submitting && interaction.ID == DialogControlField {
 			if chat.PathFieldApply(&dialog.replacement, interaction.Edit) == chat.EditOutcomeChanged {
 				dialog.error = nil
 			}
 		}
-		d.mode = ModeRepositoryOrigin{&dialog}
-	default:
-		d.mode = ModeRepositoryOrigin{&dialog}
 	}
 	return DashboardActionNone{}
 }
@@ -1395,9 +1442,10 @@ func (d *DashboardState) ShowFinalSessionLaunchFailure(message string) {
 
 func (d *DashboardState) showLaunchFailure(failure ConfirmationLaunchFailed) {
 	d.SetFailureNotice(l10n.T("The session could not start."))
-	failure.Previous = d.mode
-	dialog := newConfirmDialog(failure)
-	d.mode = ModeConfirm{&dialog}
+	d.openForRetry(failure.Retry, func(previous Mode) Confirmation {
+		failure.Previous = previous
+		return failure
+	})
 }
 
 // ShowImportFailure reports a failed import in a dialog that stays until
@@ -1416,29 +1464,26 @@ func (d *DashboardState) ShowRemoteRepairConfirmation(bundleID string, repairs [
 		Repairs:  slices.Clone(repairs),
 		Retry:    retry,
 	}
-	d.openForRetry(retry, func() {
-		dialog := newConfirmDialog(ConfirmationRepairRepositoryRemotes{Action: action, Repairs: repairs, Previous: d.mode})
-		d.mode = ModeConfirm{&dialog}
+	d.openForRetry(retry, func(previous Mode) Confirmation {
+		return ConfirmationRepairRepositoryRemotes{Action: action, Repairs: repairs, Previous: previous}
 	})
 }
 
-// ShowRemoteRepairFailure reports a repair that failed. retry checks or
-// launches the session again.
-func (d *DashboardState) ShowRemoteRepairFailure(message string, retry DashboardAction) {
-	d.openForRetry(retry, func() { d.ShowLaunchFailure(message, retry) })
+// A submitted launch has no wizard left. Its prompt goes on top and
+// survives changes to any draft the person has opened since.
+func (d *DashboardState) openForRetry(retry DashboardAction, prompt func(Mode) Confirmation) {
+	if _, check := retry.(DashboardActionPreflightCreateSession); check {
+		d.underOverlays(func() { d.confirmPreflight(prompt(d.mode)) })
+		return
+	}
+	dialog := newConfirmDialog(prompt(d.mode))
+	d.mode = ModeConfirm{&dialog}
 }
 
-// openForRetry runs open, which opens a dialog about the launch that retry
-// repeats, where that launch waits. A wizard's check waits in the wizard, so
-// its dialog opens there, beneath the confirmations over it. A launch already
-// submitted has no screen, so its dialog opens on top: beneath a confirmation,
-// a button that does not return, such as discarding Settings, would lose it.
-func (d *DashboardState) openForRetry(retry DashboardAction, open func()) {
-	if _, check := retry.(DashboardActionPreflightCreateSession); check {
-		d.underConfirmations(open)
-	} else {
-		open()
-	}
+func (d *DashboardState) confirmPreflight(prompt Confirmation) {
+	dialog := newConfirmDialog(prompt)
+	dialog.preflightGeneration = new(d.SessionPreflightGeneration())
+	d.mode = ModeConfirm{&dialog}
 }
 
 // ShowCloseFailure shows the recovery choices after a checkpointed close
@@ -1557,18 +1602,17 @@ func (d *DashboardState) ShowImportBundleConfirmation(dirtyGitRoots []string, om
 // into an isolated workspace. Cancelling returns to the wizard the preflight
 // was started from.
 func (d *DashboardState) ShowRawConversionConfirmation(launch DashboardAction, receipt core.ResumeRepositorySourceReceipt, preview core.RawConversionPreview) {
-	d.underConfirmations(func() {
+	d.underOverlays(func() {
 		// This confirmation is a result of the resume check. Moving the
 		// generation on ends the check, so any other result sent under it is
 		// dropped instead of opening a second confirmation over this one.
 		d.invalidateSessionPreflight()
-		dialog := newConfirmDialog(ConfirmationConvertRawCheckout{
+		d.confirmPreflight(ConfirmationConvertRawCheckout{
 			Launch:   launch,
 			Receipt:  receipt,
 			Preview:  preview,
 			Previous: d.mode,
 		})
-		d.mode = ModeConfirm{&dialog}
 	})
 }
 
@@ -2046,16 +2090,7 @@ func (d *DashboardState) activateConfirmationButton(confirmation Confirmation, i
 		d.restoreDismissedMode(c.Previous)
 		switch {
 		case (c.Retry != nil && index == 2) || (c.Retry == nil && index == 1):
-			// The failure can come over any screen, which Settings must not
-			// discard: an import's question, a failed save, typed text. The
-			// launch's own failure would keep an ordinary notice off the bar.
-			switch d.mode.(type) {
-			case ModeDashboard, ModeNew, ModeResume:
-				d.BeginSetup()
-			case ModeSetup:
-			default:
-				d.SetFailureNotice(l10n.T("Finish or close this dialog first, then open Settings."))
-			}
+			d.BeginSetup()
 			return DashboardActionNone{}
 		case index == 1:
 			var retry DashboardAction = DashboardActionNone{}
@@ -2087,6 +2122,7 @@ func (d *DashboardState) activateConfirmationButton(confirmation Confirmation, i
 		case 0:
 			return d.restoreDismissedMode(c.Mode)
 		case 1:
+			d.mode = c.Mode
 			d.CancelModal()
 			if c.Intent == DismissalIntentCancelImport {
 				return DashboardActionCancelImport{}
@@ -2267,7 +2303,7 @@ func (d *DashboardState) restoreDismissedMode(mode Mode) DashboardAction {
 // origin may be a URL, so it completes only while it reads as a path on the
 // controller.
 func (d *RepositoryOriginDialog) focusedPathInput(dashboard *DashboardState) (*chat.PathInput, core.CompletionHost, core.CompletionKind, bool) {
-	if !d.form.IsFocused(DialogControlField) || !core.LooksLikePath(d.replacement.Value()) {
+	if d.submitting || !d.form.IsFocused(DialogControlField) || !core.LooksLikePath(d.replacement.Value()) {
 		return nil, nil, 0, false
 	}
 	return &d.replacement, core.CompletionHostLocal{}, core.CompletionKindDirectories, true

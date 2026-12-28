@@ -4,13 +4,16 @@ package core
 
 import (
 	"errors"
+	"fmt"
 	"io/fs"
 	"math"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 )
 
 // The guard relays the request, both outputs and the exit status. The request
@@ -70,5 +73,42 @@ func TestReexecHelperEnvDisablesRaceExitSleep(t *testing.T) {
 	t.Setenv("GORACE", "halt_on_error=1")
 	if got, want := reexecHelperEnv("A=1"), []string{"GORACE=halt_on_error=1 atexit_sleep_ms=0", "A=1"}; !slices.Equal(got, want) {
 		t.Fatalf("set GORACE: got %q, want %q", got, want)
+	}
+}
+
+// The owner exits without cleanup. The command never reads stdin, so only
+// the guard can stop it when the owner goes away.
+func TestGuardStopsPipedChildOnOwnerExit(t *testing.T) {
+	const marker = "MJ_TEST_PIPE_OWNER"
+	if dir := os.Getenv(marker); dir != "" {
+		command := exec.Command("sh", "-c", "echo $$; exec sleep 300")
+		command.Dir = dir
+		child, err := SupervisedPipeChildSpawnUntilOwnerExits(command)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var pid int
+		if _, err := fmt.Fscanln(child.TakeStdout(), &pid); err != nil {
+			t.Fatal(err)
+		}
+		fmt.Println(pid)
+		return
+	}
+
+	owner := exec.Command(RunningProgram(), "-test.run=^"+t.Name()+"$")
+	owner.Env = append(os.Environ(), marker+"="+t.TempDir())
+	output, err := owner.CombinedOutput()
+	if err != nil {
+		t.Fatalf("owner: %v: %s", err, output)
+	}
+	var pid uint32
+	if _, err := fmt.Sscanln(string(output), &pid); err != nil {
+		t.Fatalf("child PID: %v: %s", err, output)
+	}
+	for deadline := time.Now().Add(10 * time.Second); ProcessIsAlive(pid); {
+		if time.Now().After(deadline) {
+			t.Fatalf("child %d survived its owner", pid)
+		}
+		time.Sleep(10 * time.Millisecond)
 	}
 }

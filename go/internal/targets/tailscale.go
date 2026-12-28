@@ -218,5 +218,5 @@ func certDomain(status *tailscaleStatus) (string, error) {
 			return domain, nil
 		}
 	}
-	return "", errors.New("this tailnet has no HTTPS certificate domains; enable MagicDNS and HTTPS Certificates under the DNS tab at https://login.tailscale.com/admin/dns, then run `mj daemon restart`")
+	return "", fmt.Errorf("this tailnet has no HTTPS certificate domains; enable MagicDNS and HTTPS Certificates under the DNS tab at https://login.tailscale.com/admin/dns, then run `%s`", core.MjCommand("daemon restart"))
 }

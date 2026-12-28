@@ -179,6 +179,9 @@ func (s ControlScript) MapScript(compose func(string) string) ControlScript {
 // path on a Windows SSH target. Paths are interpreted relative to the user's home.
 func WindowsWorkerSubcommand(class core.SshTrafficClass, ssh *core.SshTarget, executable string, arguments []string) core.CommandSpec {
 	argv := append([]string{core.TextForSSH(core.SshHostOsWindows, executable), "worker"}, arguments...)
+	if len(arguments) > 0 && arguments[0] == "--hel-run" {
+		return core.SSHWindowsDirectCommandInHomeReportingMissing(class, ssh, argv)
+	}
 	return core.SSHWindowsDirectCommandInHome(class, ssh, argv)
 }
 
@@ -472,7 +475,7 @@ func (p *WorkerControlPlan) ExecuteContext(ctx context.Context, executor core.Co
 		outputs = append(outputs, output)
 	}
 	if p.localCleanup != nil {
-		cleaned, err := p.localCleanup.run(executor, stager)
+		cleaned, err := p.localCleanup.run(ctx, executor, stager)
 		if err != nil {
 			return nil, err
 		}

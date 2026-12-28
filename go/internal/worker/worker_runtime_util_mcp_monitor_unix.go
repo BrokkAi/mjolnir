@@ -6,7 +6,6 @@
 package worker
 
 import (
-	"context"
 	"fmt"
 	"log/slog"
 	"os/exec"
@@ -59,7 +58,7 @@ func pollMonitorExit(pid uint32, stopped <-chan struct{}) {
 }
 
 // utilMCPMonitorCommand retains the Unix monitor shell.
-func utilMCPMonitorCommand(_ context.Context, environment map[string]string, text string) (*exec.Cmd, error) {
+func utilMCPMonitorCommand(environment map[string]string, text string) (*exec.Cmd, error) {
 	child := exec.Command("sh", "-c", text)
 	child.Env = []string{}
 	for key, value := range environment {

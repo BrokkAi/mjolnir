@@ -90,6 +90,7 @@ func TestAPercentInAWindowsArgumentReachesTheProgramUnexpanded(t *testing.T) {
 		}{
 			{SSHWindowsDirectCommand(SshTrafficClassControl, &ssh, args), [][]string{args}},
 			{SSHWindowsDirectCommandInHome(SshTrafficClassControl, &ssh, args), [][]string{{"cd", "/d", `C:\Users\dev`}, args}},
+			{SSHWindowsDirectCommandInHomeReportingMissing(SshTrafficClassControl, &ssh, args), [][]string{{"cd", "/d", `C:\Users\dev`}, args}},
 			{SSHWindowsSystemTarCommandInHome(SshTrafficClassBulk, &ssh, args), [][]string{{"cd", "/d", `C:\Users\dev`}, append([]string{`C:\Windows\System32\tar.exe`}, args...)}},
 		} {
 			if err := built.command.RefuseUnsupportedHost(SshHostOsWindows); err != nil {
@@ -305,6 +306,26 @@ func TestADirectCommandInTheProfileDirectoryChangesIntoItAndRefusesWhatItCannotQ
 	for _, bad := range []string{`a"b`, "a\nb"} {
 		if _, err := WindowsDirectCommandLineInHome([]string{"x.exe", bad}); err == nil {
 			t.Errorf("%q was accepted", bad)
+		}
+	}
+}
+
+func TestWindowsStoreDigestCommand(t *testing.T) {
+	ssh := windowsHostTarget()
+	const path = `worker & store\%TEMP%\hel.exe`
+	cmd := SSHWindowsStoreDigestCommand(&ssh, path)
+	if err := cmd.RefuseUnsupportedHost(SshHostOsWindows); err != nil {
+		t.Fatal(err)
+	}
+	got, err := FakeWindowsCommandLine(cmd.Args[len(cmd.Args)-1], windowsPercentVariables)
+	want := [][]string{{"cd", "/d", `C:\Users\dev`}, {`C:\Windows\System32\certutil.exe`, "-hashfile", path, "SHA256"}}
+	if err != nil || !reflect.DeepEqual(got, want) {
+		t.Fatalf("got %q, %v, want %q", got, err, want)
+	}
+	for _, invalid := range []string{"", `worker"file`, "entry\n", strings.Repeat("x", WindowsCmdMaxChars/2)} {
+		cmd := SSHWindowsStoreDigestCommand(&ssh, invalid)
+		if cmd.RefuseUnsupportedHost(SshHostOsWindows) == nil {
+			t.Errorf("accepted invalid path of length %d", len(invalid))
 		}
 	}
 }

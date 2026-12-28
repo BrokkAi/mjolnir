@@ -108,6 +108,7 @@ type ActorCommandTriggerLiveSync struct{ Trigger string }
 type ActorCommandFinalLiveSync struct {
 	selection    *core.ProjectMemorySyncGuard
 	Prior        *PriorGit
+	validation   *publishValidation
 	Context      context.Context
 	Trigger      string
 	Repositories *[]core.SyncRepository
