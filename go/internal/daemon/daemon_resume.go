@@ -376,7 +376,10 @@ func (r *RuntimeState) borrowerResumeGuard(sessionID string) (*restartWorkspaceH
 }
 
 func (r *RuntimeState) startResumeSession(ctx context.Context, request client.ResumeSessionRequest, control LifecycleControl) (startedLifecycle, error) {
-	r.waitForPark(ctx, request.SessionID)
+	r.waitForPark(ctx, request.SessionID, &control)
+	if control.Cancelled.Load() {
+		return startedLifecycle{}, core.OperationCancelled("Resume cancelled before admission")
+	}
 	if err := ctx.Err(); err != nil {
 		return startedLifecycle{}, err
 	}
