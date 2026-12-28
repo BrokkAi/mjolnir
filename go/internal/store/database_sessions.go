@@ -193,7 +193,7 @@ func saveNewSessionWithPreferencesTo(path string, session *core.SessionRecord, c
 	if err := insertSession(tx, session, sessionsRootFor(path)); err != nil {
 		return saved, err
 	}
-	if _, err := insertCreateIntent(tx, session, preferences.RememberLaunchChoices); err != nil {
+	if _, err := insertCreateIntent(tx, session, preferences.RememberLaunchChoices, ""); err != nil {
 		return saved, err
 	}
 	// Publish initial work with the session so no later prompt can precede it.
@@ -451,7 +451,21 @@ func RegisterSubagentWithProject(session *core.SessionRecord, subagent *core.Sub
 		if err := insertSessionWithParent(tx, &sessionCopy, parent, configuredSessionsRoot()); err != nil {
 			return unitResult{}, err
 		}
-		if _, err := insertCreateIntent(tx, &sessionCopy, false); err != nil {
+		var fallbackEc2Op string
+		if parent != nil && core.Ec2RuntimeOperation(sessionCopy.TargetRuntime) == "" {
+			var raw *string
+			if err := tx.QueryRow("SELECT target_runtime_json FROM sessions WHERE session_id=?1", *parent).Scan(&raw); err != nil {
+				return unitResult{}, err
+			}
+			if raw != nil {
+				var runtime core.TargetRuntimeSettings
+				if err := json.Unmarshal([]byte(*raw), &runtime); err != nil {
+					return unitResult{}, err
+				}
+				fallbackEc2Op = core.Ec2RuntimeOperation(&runtime)
+			}
+		}
+		if _, err := insertCreateIntent(tx, &sessionCopy, false, fallbackEc2Op); err != nil {
 			return unitResult{}, err
 		}
 		if err := recordChildAccounting(tx, &subagentCopy, category); err != nil {

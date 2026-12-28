@@ -818,7 +818,7 @@ func (r *RuntimeState) startResumeSessionInner(ctx context.Context, request clie
 			// The held EC2 admission belongs to the config checked before preparation.
 			// Do not provision a different identity if the configuration changed.
 			if state.ec2IdentityForTargetInConfig(&checked.Config, effectiveTarget) != state.ec2IdentityForTargetInConfig(&loaded.Config, effectiveTarget) {
-				return nil, &ec2AdmissionError{target: effectiveTarget}
+				return nil, ec2TerminatedRefusal(effectiveTarget)
 			}
 			if replacement == nil && (!sameWindowsResumeDestination(preparedDestination, &checked, sessionID, request.TargetTemplateID) ||
 				!sameWindowsResumeDestination(preparedDestination, &loaded, sessionID, request.TargetTemplateID)) {
