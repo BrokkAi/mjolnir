@@ -4882,13 +4882,7 @@ func TestLiveCaptureUsesAcceptedOriginAfterRemoteIsRemoved(t *testing.T) {
 func TestLiveCaptureUsesAcceptedOriginDespiteRelativeRewrite(t *testing.T) {
 	r := newSnapRepo(t)
 	accepted := r.origin
-	other := filepath.Join(snapMust(core.Canonicalize(r.temp)), "other.git")
-	snapGit(r.checkout, "remote", "set-url", "origin", "mirror:other.git")
-	snapGit(r.checkout, "config", "url.../.insteadOf", "mirror:")
-	snapGit(r.checkout, "config", "url."+other+".redirect.insteadOf", other)
-	if got := snapGit(r.checkout, "remote", "get-url", "origin"); got != "../other.git" {
-		t.Fatalf("Git resolved origin to %q", got)
-	}
+	configureCollidingRelativeOrigin(t, r)
 	t.Run("inventory", func(t *testing.T) {
 		input := snapMust(ManagedCloneSnapshotInput("project", r.checkout, nil, "", &accepted))
 		inventory, err := SessionInventoryWithAcceptedOrigin(fileGit{}, []RepositoryInput{input}, true)
@@ -4909,6 +4903,85 @@ func TestLiveCaptureUsesAcceptedOriginDespiteRelativeRewrite(t *testing.T) {
 			t.Fatalf("capture origin %v, want %q", got, accepted)
 		}
 	})
+}
+
+func TestExplicitRemoteExclusionInventoryOverridesCollidingOrigin(t *testing.T) {
+	r := newSnapRepo(t)
+	configureCollidingRelativeOrigin(t, r)
+
+	t.Run("explicit remote", func(t *testing.T) {
+		input := snapMust(ManagedCloneSnapshotInput("project", r.checkout, nil, "", nil))
+		input.Exclusions = ExclusionSource{Kind: ExclusionSourceRemote, Remote: r.origin}
+		inventory, err := SessionInventory(fileGit{}, []RepositoryInput{input})
+		if err != nil {
+			t.Fatalf("inventory with explicit remote: %v", err)
+		}
+		if got := inventory["project"].ObservedOrigin; got == nil || *got != r.origin {
+			t.Fatalf("inventory origin %v, want explicit remote %q", got, r.origin)
+		}
+	})
+	t.Run("default origin control", func(t *testing.T) {
+		input := snapMust(ManagedCloneSnapshotInput("project", r.checkout, nil, "", nil))
+		if _, err := SessionInventory(fileGit{}, []RepositoryInput{input}); err == nil || !strings.Contains(err.Error(), "Git rewrites the checkpoint origin after relocation") {
+			t.Fatalf("origin inventory error %v, want relative rewrite refusal", err)
+		}
+	})
+}
+
+func TestExplicitRemoteExclusionDeltaOverridesCollidingOrigin(t *testing.T) {
+	r := newSnapRepo(t)
+	configureCollidingRelativeOrigin(t, r)
+
+	t.Run("explicit remote", func(t *testing.T) {
+		input := snapMust(ManagedCloneSnapshotInput("project", r.checkout, nil, "", nil))
+		input.Exclusions = ExclusionSource{Kind: ExclusionSourceRemote, Remote: r.origin}
+		estimate, err := EstimateRepositoryDelta(fileGit{}, input)
+		if err != nil {
+			t.Fatalf("delta estimate with explicit remote: %v", err)
+		}
+		if estimate.CommittedBytes != 0 {
+			t.Fatalf("committed bytes %d, want zero with selected remote %q", estimate.CommittedBytes, r.origin)
+		}
+	})
+	t.Run("default origin control", func(t *testing.T) {
+		input := snapMust(ManagedCloneSnapshotInput("project", r.checkout, nil, "", nil))
+		if _, err := EstimateRepositoryDelta(fileGit{}, input); err == nil || !strings.Contains(err.Error(), "Git rewrites the checkpoint origin after relocation") {
+			t.Fatalf("origin delta estimate error %v, want relative rewrite refusal", err)
+		}
+	})
+}
+
+func TestExplicitRemoteRawCaptureWithoutConfiguredOrigin(t *testing.T) {
+	r := newSnapRepo(t)
+	snapGit(r.checkout, "remote", "remove", "origin")
+
+	input := RepositoryInput{
+		ID:         "raw",
+		Checkout:   r.checkout,
+		Ownership:  CheckoutOwnershipRaw(nil),
+		PackPath:   filepath.Join(r.temp, "raw-explicit-remote.pack"),
+		Exclusions: ExclusionSource{Kind: ExclusionSourceRemote, Remote: r.origin},
+	}
+	session, err := CaptureSessionSnapshot(fileGit{}, []RepositoryInput{input}, SessionCaptureConsent{
+		Repositories: map[string]CaptureConsent{"raw": anyConsent()},
+	})
+	if err != nil {
+		t.Fatalf("raw capture with explicit remote and no configured origin: %v", err)
+	}
+	if got := session.Repositories["raw"].Metadata.OriginURL; got == nil || *got != r.origin {
+		t.Fatalf("captured origin %v, want explicit remote %q", got, r.origin)
+	}
+}
+
+func configureCollidingRelativeOrigin(t *testing.T, r *snapRepo) {
+	t.Helper()
+	other := filepath.Join(snapMust(core.Canonicalize(r.temp)), "other.git")
+	snapGit(r.checkout, "remote", "set-url", "origin", "mirror:other.git")
+	snapGit(r.checkout, "config", "url.../.insteadOf", "mirror:")
+	snapGit(r.checkout, "config", "url."+other+".redirect.insteadOf", other)
+	if got := snapGit(r.checkout, "remote", "get-url", "origin"); got != "../other.git" {
+		t.Fatalf("Git resolved origin to %q, want colliding relative path", got)
+	}
 }
 
 func TestLiveCaptureAcceptedOriginHandlesOfflineRepointAndUnfetchedTips(t *testing.T) {

@@ -3737,49 +3737,15 @@ func EstimateRepositoryDelta(runner GitCommandRunner, repository RepositoryInput
 
 func estimateDeltaWithSource(inner GitCommandRunner, checkout string, ownership CheckoutOwnership, originOverride *string, source ExclusionSource) (DeltaEstimate, error) {
 	var runner GitCommandRunner = newCaptureGit(inner)
-	historyCutoff := source.Kind == ExclusionSourceCommits
-	var remote string
-	var inventoryOrigin *string
-	switch source.Kind {
-	case ExclusionSourceCommits:
-	case ExclusionSourceRemote:
-		absolute, err := absoluteConfigURL(checkout, source.Remote)
-		if err != nil {
-			return DeltaEstimate{}, err
-		}
-		url := source.Remote
-		remote, inventoryOrigin = absolute, &url
-	default:
-		configured, err := runGit(runner, checkout, []string{"remote", "get-url", "origin"}, nil)
-		if err != nil {
-			return DeltaEstimate{}, err
-		}
-		var selected *string
-		if configured.Status == 0 {
-			origin := "origin"
-			selected = &origin
-		} else {
-			selected = originOverride
-		}
-		if selected == nil {
-			if !ownership.Raw {
-				return DeltaEstimate{}, errors.New("managed snapshot requires an origin remote or source override")
-			}
-			return DeltaEstimate{}, nil
-		}
-		resolved := *selected
-		if configured.Status != 0 {
-			absolute, err := absoluteConfigURL(checkout, *selected)
-			if err != nil {
-				return DeltaEstimate{}, err
-			}
-			resolved = absolute
-		}
-		remote, inventoryOrigin = resolved, selected
-	}
-	inventory, err := workspaceInventoryScoped(runner, checkout, ownership, core.DefaultCheckoutKey(), inventoryOrigin, historyCutoff, false)
+	inventory, err := workspaceInventoryScoped(runner, checkout, ownership, core.DefaultCheckoutKey(), originOverride, source, false)
 	if err != nil {
 		return DeltaEstimate{}, err
+	}
+	if inventory.InPlaceOnly {
+		return DeltaEstimate{}, nil
+	}
+	if source.Kind != ExclusionSourceCommits && inventory.ObservedOrigin == nil {
+		return DeltaEstimate{}, errors.New("managed snapshot requires an origin remote or source override")
 	}
 	cut, err := PinWorkspaceCut(runner, checkout, ownership)
 	if err != nil {
@@ -3792,7 +3758,7 @@ func estimateDeltaWithSource(inner GitCommandRunner, checkout string, ownership 
 	if err != nil {
 		return DeltaEstimate{}, err
 	}
-	exclusions, err := snapshotExclusions(runner, checkout, remote, cut.Refs, refs, source)
+	exclusions, err := snapshotExclusions(runner, checkout, inventory.originRemote, cut.Refs, refs, source)
 	if err != nil {
 		return DeltaEstimate{}, err
 	}
@@ -4026,9 +3992,8 @@ func CaptureSessionSnapshot(inner GitCommandRunner, repositories []RepositoryInp
 	}
 	inventories := map[string]*captureMode{}
 	if err := eachRepository(repositories, func(repository RepositoryInput) error {
-		historyCutoff := repository.Exclusions.Kind == ExclusionSourceCommits
 		inPlace := false
-		if !historyCutoff {
+		if repository.Exclusions.Kind == ExclusionSourceOrigin {
 			mode, err := inPlaceOnlyMode(runner, repository.Checkout, repository.Ownership, repository.OriginOverride)
 			if err != nil {
 				return err
@@ -4599,25 +4564,9 @@ func capturePreparedWorkspace(runner GitCommandRunner, repository RepositoryInpu
 	checkout := repository.Checkout
 	ownership := repository.Ownership
 	historyCutoff := repository.Exclusions.Kind == ExclusionSourceCommits
-	var originURL *string
-	var remote string
-	switch repository.Exclusions.Kind {
-	case ExclusionSourceCommits:
-	case ExclusionSourceRemote:
-		absolute, err := absoluteConfigURL(checkout, repository.Exclusions.Remote)
-		if err != nil {
-			return WorkspaceSnapshot{}, err
-		}
-		redacted, err := redactSnapshotURL(repository.Exclusions.Remote)
-		if err != nil {
-			return WorkspaceSnapshot{}, err
-		}
-		originURL, remote = &redacted, absolute
-	default:
-		originURL, remote = inventory.ObservedOrigin, inventory.originRemote
-		if originURL == nil {
-			return captureInPlaceMetadata(runner, repository)
-		}
+	originURL := inventory.ObservedOrigin
+	if !historyCutoff && originURL == nil {
+		return captureInPlaceMetadata(runner, repository)
 	}
 	cut, err := PinWorkspaceCut(runner, checkout, ownership)
 	if err != nil {
@@ -4630,7 +4579,7 @@ func capturePreparedWorkspace(runner GitCommandRunner, repository RepositoryInpu
 	if err != nil {
 		return WorkspaceSnapshot{}, err
 	}
-	exclusions, err := snapshotExclusions(runner, checkout, remote, cut.Refs, refs, repository.Exclusions)
+	exclusions, err := snapshotExclusions(runner, checkout, inventory.originRemote, cut.Refs, refs, repository.Exclusions)
 	if err != nil {
 		return WorkspaceSnapshot{}, err
 	}
@@ -4942,12 +4891,7 @@ func sortScopedPaths(paths []Scoped[string]) []Scoped[string] {
 }
 
 func repositoryInventory(runner GitCommandRunner, repository RepositoryInput, preferOverride bool) (WorkspaceInventory, error) {
-	historyCutoff := repository.Exclusions.Kind == ExclusionSourceCommits
-	originOverride := repository.OriginOverride
-	if historyCutoff {
-		originOverride = nil
-	}
-	inventory, err := workspaceInventoryScoped(runner, repository.Checkout, repository.Ownership, repositoryKey(repository.ID), originOverride, historyCutoff, preferOverride)
+	inventory, err := workspaceInventoryScoped(runner, repository.Checkout, repository.Ownership, repositoryKey(repository.ID), repository.OriginOverride, repository.Exclusions, preferOverride)
 	if err != nil {
 		return WorkspaceInventory{}, err
 	}
@@ -4998,7 +4942,7 @@ func repositoryInventory(runner GitCommandRunner, repository RepositoryInput, pr
 }
 
 func WorkspaceInventoryOf(inner GitCommandRunner, checkout string, ownership CheckoutOwnership) (WorkspaceInventory, error) {
-	return workspaceInventoryScoped(newCaptureGit(inner), checkout, ownership, core.DefaultCheckoutKey(), nil, false, false)
+	return workspaceInventoryScoped(newCaptureGit(inner), checkout, ownership, core.DefaultCheckoutKey(), nil, ExclusionSource{}, false)
 }
 
 func SessionInventory(inner GitCommandRunner, repositories []RepositoryInput) (map[string]WorkspaceInventory, error) {
@@ -5854,8 +5798,24 @@ func inventoryCollect(runner GitCommandRunner, checkout string, raw bool, nested
 	}, nil
 }
 
-func workspaceInventoryScoped(runner GitCommandRunner, checkout string, ownership CheckoutOwnership, key CheckoutKey, originOverride *string, historyCutoff bool, preferOverride bool) (WorkspaceInventory, error) {
-	if !historyCutoff {
+func workspaceInventoryScoped(runner GitCommandRunner, checkout string, ownership CheckoutOwnership, key CheckoutKey, originOverride *string, source ExclusionSource, preferOverride bool) (WorkspaceInventory, error) {
+	// Select the pack source and the origin shared by all worktrees together.
+	// An explicit source never depends on the checkout's configured origin.
+	var remote string
+	switch source.Kind {
+	case ExclusionSourceCommits:
+		originOverride = nil
+	case ExclusionSourceRemote:
+		absolute, err := absoluteConfigURL(checkout, source.Remote)
+		if err != nil {
+			return WorkspaceInventory{}, err
+		}
+		redacted, err := redactSnapshotURL(source.Remote)
+		if err != nil {
+			return WorkspaceInventory{}, err
+		}
+		originOverride, remote = &redacted, absolute
+	case ExclusionSourceOrigin:
 		inPlace, err := inPlaceOnlyMode(runner, checkout, ownership, originOverride)
 		if err != nil {
 			return WorkspaceInventory{}, err
@@ -5863,17 +5823,12 @@ func workspaceInventoryScoped(runner GitCommandRunner, checkout string, ownershi
 		if inPlace {
 			return inPlaceOnlyInventory(runner, checkout, key)
 		}
-	}
-	// Restore shares the primary checkout's anchored origin with its linked
-	// worktrees, even when their source config contains a relative URL.
-	var remote string
-	if !historyCutoff {
-		var err error
 		originOverride, remote, err = captureOrigin(runner, checkout, originOverride, preferOverride)
 		if err != nil {
 			return WorkspaceInventory{}, err
 		}
 	}
+	historyCutoff := source.Kind == ExclusionSourceCommits
 	raw := ownership.Raw
 	scope, err := worktreeScopeFor(runner, checkout, ownership)
 	if err != nil {
