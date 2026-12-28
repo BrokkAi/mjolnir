@@ -1773,3 +1773,68 @@ func TestMoveRecoveryReportsLegacyControllerErrorOnce(t *testing.T) {
 	fencedMustNoError(t, "recover legacy Move", err)
 	checkMoveRecoveryFailure(t, state)
 }
+
+func TestDestroyStopsMoveRetry(t *testing.T) {
+	if !fencedIsolated(t) {
+		return
+	}
+	installFencedWriter(t)
+	id := core.LatchRelaySession
+	source := fencedRecordedSource(t)
+	session := *source.State.Sessions.GetShared(id)
+	session.State = core.SessionStateClosing
+	fencedSaveSession(t, &session)
+	operation := controller.SourceRecoveryOperation(&session)
+	fencedSaveMove(t, &operation)
+	if _, found, err := currentUnsettledMove(id); err != nil || !found {
+		t.Fatalf("before Destroy: unsettled=%v err=%v", found, err)
+	}
+	state, _, channels := fencedFailingRuntime(t)
+	entries := state.moveRetries.Lock()
+	(*entries)[id] = moveRetryState{operationID: operation.OperationID, generation: 1}
+	state.moveRetries.Unlock()
+	_, err := store.BeginSessionDestroy(id)
+	requireNoError(t, err)
+	// An older lifecycle saves Closing again. Destroy still owns teardown.
+	requireNoError(t, store.SaveLifecycleSession(&session))
+	admitted, err := state.retryUnsettledMove(t.Context(), id, operation.OperationID, false)
+	requireNoError(t, err)
+	entries = state.moveRetries.Lock()
+	entry, found := (*entries)[id]
+	delete(*entries, id)
+	state.moveRetries.Unlock()
+	if admitted || found {
+		t.Errorf("after Destroy: admitted=%v retry=%+v present=%v", admitted, entry, found)
+	}
+	if fencedMustLoadMove(t).OperationID != operation.OperationID {
+		t.Error("Destroy lost the original Move")
+	}
+	requireNoError(t, channels.Shutdown.Shutdown(t.Context()))
+}
+
+func TestDestroyStopsFencedMoveRecovery(t *testing.T) {
+	if !fencedIsolated(t) {
+		return
+	}
+	installFencedWriter(t)
+	id := core.LatchRelaySession
+	fencedSaveFencedMove(t, core.MovePhaseFailed, false)
+	state, _, channels := fencedFailingRuntime(t)
+	if !state.hasFencedInPlaceMove(id, 1) {
+		t.Fatal("expected fenced recovery before Destroy")
+	}
+	_, err := store.BeginSessionDestroy(id)
+	requireNoError(t, err)
+	if state.hasFencedInPlaceMove(id, 1) {
+		t.Error("fenced recovery eligible during Destroy")
+	}
+	session, err := store.ReadDurableSessionRecord(id)
+	requireNoError(t, err)
+	session.State = core.SessionStateError
+	session.SetLastFailure(core.SessionFailureDestruction, "retry failed")
+	requireNoError(t, store.SaveLifecycleSession(session))
+	if state.hasFencedInPlaceMove(id, 1) {
+		t.Error("fenced recovery eligible after failed Destroy")
+	}
+	requireNoError(t, channels.Shutdown.Shutdown(t.Context()))
+}

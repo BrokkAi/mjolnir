@@ -32,8 +32,8 @@ type moveRetryState struct {
 	inFlight    bool
 }
 
-// If the caller disappears while admission is pending, leave a timer owning
-// the durable intent rather than leaving an in-flight marker behind.
+// A dropped or refused admission leaves a timer owning the durable intent
+// unless Destroy has taken over.
 type moveRetryAdmissionGuard struct {
 	state       *RuntimeState
 	sessionID   string
@@ -97,6 +97,9 @@ func currentUnsettledMove(id string) (core.MoveOperation, bool, error) {
 	}
 	if closeRequested {
 		return core.MoveOperation{}, false, nil
+	}
+	if hold, err := store.SessionRecoveryHold(id); err != nil || hold.DestroyOnly() {
+		return core.MoveOperation{}, false, err
 	}
 	suspendGeneration, err := store.LoadSuspendGeneration(id)
 	if err != nil {
@@ -1108,6 +1111,17 @@ func (r *RuntimeState) armMoveRetry(sessionID string, operationID string, replac
 	})
 }
 
+// A stale timer must leave a newer Move's retry intact.
+func (r *RuntimeState) clearMoveRetry(sessionID, operationID string) bool {
+	entries := r.moveRetries.Lock()
+	defer r.moveRetries.Unlock()
+	if entry, found := (*entries)[sessionID]; found && entry.operationID == operationID {
+		delete(*entries, sessionID)
+		return true
+	}
+	return false
+}
+
 func (r *RuntimeState) retryUnsettledMove(ctx context.Context, sessionID string, operationID string, force bool) (bool, error) {
 	newer, err := blocking(ctx, func() (*core.MoveOperation, error) {
 		current, found, err := currentUnsettledMove(sessionID)
@@ -1119,29 +1133,12 @@ func (r *RuntimeState) retryUnsettledMove(ctx context.Context, sessionID string,
 	if err != nil {
 		return false, err
 	}
-	if newer != nil && newer.OperationID != operationID {
-		if force {
+	if newer == nil || newer.OperationID != operationID {
+		if newer != nil && force {
 			return false, fmt.Errorf("Move %s is no longer current for session %s", operationID, sessionID)
 		}
-		ownsEntry := func() bool {
-			entries := r.moveRetries.Lock()
-			defer r.moveRetries.Unlock()
-			if entry, found := (*entries)[sessionID]; found && entry.operationID == operationID {
-				delete(*entries, sessionID)
-				return true
-			}
-			return false
-		}()
-		if ownsEntry {
+		if r.clearMoveRetry(sessionID, operationID) && newer != nil {
 			r.armMoveRetry(sessionID, newer.OperationID, true)
-		}
-		return false, nil
-	}
-	if newer == nil {
-		entries := r.moveRetries.Lock()
-		defer r.moveRetries.Unlock()
-		if entry, found := (*entries)[sessionID]; found && entry.operationID == operationID {
-			delete(*entries, sessionID)
 		}
 		return false, nil
 	}
@@ -1207,23 +1204,22 @@ func (r *RuntimeState) retryUnsettledMove(ctx context.Context, sessionID string,
 		}
 		return daemonLifecycleResultMove{value: outcome}, nil
 	})
-	admissionGuard.armed = false
 	if err != nil {
-		func() {
-			entries := r.moveRetries.Lock()
-			defer r.moveRetries.Unlock()
-			if entry, found := (*entries)[sessionID]; found && entry.operationID == operationID {
-				entry.inFlight = false
-				entry.failures = saturatingIncrement(entry.failures)
-				(*entries)[sessionID] = entry
-			}
-		}()
-		r.armMoveRetry(sessionID, operationID, false)
+		// Destroy may have begun after currentUnsettledMove. Only a
+		// confirmed hold disarms the guard on a refused admission.
+		hold, holdErr := blocking(ctx, func() (core.RecoveryHold, error) {
+			return store.SessionRecoveryHold(sessionID)
+		})
+		if holdErr == nil && hold.DestroyOnly() {
+			admissionGuard.armed = false
+			r.clearMoveRetry(sessionID, operationID)
+		}
 		if force {
 			return false, fmt.Errorf("Move retry was not admitted: %w", err)
 		}
 		return false, nil
 	}
+	admissionGuard.armed = false
 	state := r
 	id := sessionID
 	op := operationID
@@ -1331,6 +1327,9 @@ func (r *RuntimeState) hasFencedInPlaceMove(sessionID string, connectionGenerati
 	fenced, found := withOwner2(r, func(owner *runtimeStateOwner) (fencedMove, bool) {
 		committed := owner.committed()
 		if committed == nil {
+			return fencedMove{}, false
+		}
+		if hold, ok := committed.RecoveryHolds.Get(sessionID); ok && hold.DestroyOnly() {
 			return fencedMove{}, false
 		}
 		operation := committed.Moves.GetShared(sessionID)
