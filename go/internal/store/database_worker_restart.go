@@ -26,6 +26,9 @@ type WorkerRestartIntent struct {
 	// HasParkedSource: the boot is the wake of a Move, and the intent holds the
 	// settings the session parked with. Only a loaded intent sets it.
 	HasParkedSource bool
+	// UnclaimedMoveID records a ready wake with neither receipt. If that
+	// still holds after the worker stops, rollback ends this Move.
+	UnclaimedMoveID *string
 }
 
 // parkedSource is the settings of a session that the wake of a Move changes.
@@ -347,8 +350,10 @@ func LoadWorkerRestart(sessionID string) (*WorkerRestartIntent, error) {
 func loadWorkerRestartWith(conn Queryer, sessionID string) (*WorkerRestartIntent, error) {
 	var intent WorkerRestartIntent
 	var target string
-	found, err := valuesOptional(conn.QueryRow("SELECT operation_id,target_json,desired_build,parked_source_json IS NOT NULL FROM worker_restart_intents WHERE session_id=?1", sessionID).
-		Scan(&intent.OperationID, &target, &intent.DesiredBuild, &intent.HasParkedSource))
+	found, err := valuesOptional(conn.QueryRow(`SELECT operation_id, target_json, desired_build,
+         parked_source_json IS NOT NULL, json_extract(parked_source_json, '$.unclaimed_move_id')
+         FROM worker_restart_intents WHERE session_id=?1`, sessionID).
+		Scan(&intent.OperationID, &target, &intent.DesiredBuild, &intent.HasParkedSource, &intent.UnclaimedMoveID))
 	if err != nil || !found {
 		return nil, err
 	}
@@ -439,6 +444,9 @@ func activateParkedMoveWith(tx *Transaction, sessionID, bootID string, operation
 	if (intent == nil && bootID != "") || (intent != nil && intent.OperationID != bootID) {
 		return errors.New("parked Move boot changed during readiness observation")
 	}
+	if intent != nil && intent.UnclaimedMoveID != nil && *intent.UnclaimedMoveID != move.OperationID {
+		return errors.New("parked Move changed after its worker started without the handoff")
+	}
 	ownsSource := intent != nil && intent.HasParkedSource
 	if !core.WorkerRestartNativeReady(operational) {
 		if ownsSource {
@@ -454,6 +462,20 @@ func activateParkedMoveWith(tx *Transaction, sessionID, bootID string, operation
 		return settleParkedMoveWith(tx, move, nil, core.InPlaceMoveFinished)
 	case ParkedMoveMissing:
 		if ownsSource {
+			// The park agreement itself can end the worker. Record the
+			// observation before asking, while this boot still owns the source.
+			if intent.UnclaimedMoveID == nil {
+				n, err := changedRows(tx.Exec(`UPDATE worker_restart_intents
+                     SET parked_source_json=json_set(parked_source_json, '$.unclaimed_move_id', ?3)
+                     WHERE session_id=?1 AND operation_id=?2 AND parked_source_json IS NOT NULL`,
+					sessionID, bootID, move.OperationID))
+				if err != nil {
+					return err
+				}
+				if n != 1 {
+					return errors.New("could not record the unclaimed parked Move")
+				}
+			}
 			return ErrParkedMoveUnclaimed
 		}
 	case ParkedMoveStarted:
@@ -591,6 +613,13 @@ func ActivateWorkerRestart(ctx context.Context, sessionID, operationID string, o
 		}
 		defer tx.Rollback()
 		if err := activateParkedMoveWith(tx, sessionID, operationID, operational, receipt); err != nil {
+			if errors.Is(err, ErrParkedMoveUnclaimed) {
+				// Only a committed observation authorizes a stop. Keep the
+				// intent and the old AWS settings until the journal is final.
+				if commitErr := tx.Commit(); commitErr != nil {
+					return core.WorkerAWS{}, commitErr
+				}
+			}
 			return core.WorkerAWS{}, err
 		}
 		aws, err := publishWorkerRestartAWS(tx, sessionID, &operationID)
@@ -675,7 +704,7 @@ func FailSessionUnpark(ctx context.Context, sessionID, operationID string, failu
 	}
 	failsSubagent := false
 	var detail string
-	var unclaimed *SessionUnparkFailureUnclaimedMove
+	var unclaimedMoveID *string
 	var published core.SessionRecord
 	switch failure := failure.(type) {
 	case SessionUnparkFailureRetryable:
@@ -690,7 +719,7 @@ func FailSessionUnpark(ctx context.Context, sessionID, operationID string, failu
 	case SessionUnparkFailureWorkingDirectoryUnavailable:
 		failsSubagent, detail = true, failure.Value
 	case SessionUnparkFailureUnclaimedMove:
-		unclaimed = &failure
+		unclaimedMoveID = &failure.MoveID
 		published.ID = sessionID
 		published.SetLastFailureWords(core.SessionFailureMove, l10n.Msg("The destination worker started without the Move handoff. The session is still parked on its previous profile. Try Move again."))
 		detail = *published.LastError
@@ -703,12 +732,12 @@ func FailSessionUnpark(ctx context.Context, sessionID, operationID string, failu
 		defer tx.Rollback()
 		state, archive := core.SessionStateParked, false
 		var move *core.MoveOperation
-		if unclaimed != nil {
+		if unclaimedMoveID != nil {
 			move, err = startingParkedMoveWith(tx, sessionID)
 			if err != nil {
 				return struct{}{}, err
 			}
-			if move == nil || move.OperationID != unclaimed.MoveID {
+			if move == nil || move.OperationID != *unclaimedMoveID {
 				return struct{}{}, errors.New("parked Move changed before its failed wake")
 			}
 		}
@@ -731,8 +760,8 @@ func FailSessionUnpark(ctx context.Context, sessionID, operationID string, failu
 		result, err := tx.Exec(`UPDATE sessions SET state=?5, last_error=?3, updated_at=?4, archived=CASE WHEN ?6 THEN 1 ELSE archived END
              WHERE session_id=?1 AND state='running'
              AND EXISTS (SELECT 1 FROM worker_restart_intents WHERE session_id=?1 AND operation_id=?2
-                         AND (NOT ?7 OR parked_source_json IS NOT NULL))`,
-			sessionID, operationID, detail, core.FormatChronoRFC3339(time.Now()), state.AsStr(), archive, unclaimed != nil)
+                         AND json_extract(parked_source_json, '$.unclaimed_move_id') IS ?7)`,
+			sessionID, operationID, detail, core.FormatChronoRFC3339(time.Now()), state.AsStr(), archive, unclaimedMoveID)
 		if err != nil {
 			return struct{}{}, err
 		}

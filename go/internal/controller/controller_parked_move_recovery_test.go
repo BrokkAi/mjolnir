@@ -756,11 +756,7 @@ func TestNativeReadyParkedMoveWithoutReceipts(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			eachParkedRole(t, func(t *testing.T, topLevel bool) {
-				m := interruptParkedMove(t, topLevel, tc.stage, failedBootMarkerAbsent)
-				// The live relay opens the native session without applying the Move.
-				// Only the stopped-worker inspection sees receipts written during stop.
-				requireNoError(t, os.Remove(filepath.Join(*m.source.ProjectDirectory, "staged-worker-root")))
-				m.target.failedBootJournal.marker = tc.marker
+				m := unclaimedParkedMove(t, topLevel, tc.stage, tc.marker)
 				if tc.stage == beforeWake {
 					ctx := context.Background()
 					prepared := prepareTestWake(t, &m.controller, ctx, m.executor)
@@ -770,7 +766,6 @@ func TestNativeReadyParkedMoveWithoutReceipts(t *testing.T) {
 						t.Fatal("foreground Move succeeded without receipts")
 					}
 				} else {
-					m.target.deadBeforeStart.Store(false)
 					outcome := m.recoverMove(t)
 					want := "failed"
 					if tc.marker != failedBootMarkerAbsent {
@@ -810,4 +805,79 @@ func TestNativeReadyParkedMoveWithoutReceipts(t *testing.T) {
 			})
 		})
 	}
+}
+
+func unclaimedParkedMove(t *testing.T, topLevel bool, stage parkedMoveStage, marker failedBootMarker) interruptedParkedMove {
+	t.Helper()
+	m := interruptParkedMove(t, topLevel, stage, failedBootMarkerAbsent)
+	// The live relay opens the native session without applying the Move.
+	// Only the stopped-worker inspection sees receipts written during stop.
+	requireNoError(t, os.Remove(filepath.Join(*m.source.ProjectDirectory, "staged-worker-root")))
+	m.target.failedBootJournal.marker = marker
+	m.target.deadBeforeStart.Store(stage == beforeWake)
+	return m
+}
+
+func TestUnclaimedParkedMoveRecoveryAfterUnreadableJournal(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		marker failedBootMarker
+	}{
+		{"absent", failedBootMarkerAbsent}, {"started", failedBootMarkerStarted}, {"applied", failedBootMarkerPresent},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			eachParkedRole(t, func(t *testing.T, topLevel bool) {
+				m := unclaimedParkedMove(t, topLevel, launchPublished, failedBootMarkerUnreadable)
+				first := m.recoverMove(t)
+				if first.Outcome != "interrupted" || !m.target.deadBeforeStart.Load() || !slices.Contains(m.target.recordedPurposes(), "inspect stopped worker") {
+					t.Fatalf("expected interrupted inspection after stop, got %+v, %v", first, m.target.recordedPurposes())
+				}
+				intent, err := store.LoadWorkerRestart(m.source.ID)
+				requireNoError(t, err)
+				if intent == nil || optionalString(intent.UnclaimedMoveID) != m.operation.OperationID {
+					t.Fatalf("missing rollback decision on boot: %+v", intent)
+				}
+				// A new daemon can read the journal. Any subsequent launch gets its full settings.
+				state, err := store.LoadState()
+				requireNoError(t, err)
+				m.controller.State = state
+				saved, err := store.LoadMoveOperation(m.source.ID)
+				requireNoError(t, err)
+				m.operation = *saved
+				stageRelayWorkerRoot(t, *m.source.ProjectDirectory, &m.controller)
+				m.target.failedBootJournal.marker = tc.marker
+				outcome := m.recoverMove(t)
+				if tc.marker != failedBootMarkerAbsent {
+					requireAwake(t, "late Move receipt", "destination")
+					if m.workerStarts() != 1 {
+						t.Fatalf("expected one destination restart after a late receipt, got %d", m.workerStarts())
+					}
+					return
+				}
+				if m.workerStarts() != 0 || outcome.Outcome != "failed" || !strings.Contains(optionalString(outcome.Error), "without the Move handoff") {
+					t.Fatalf("after journal recovery got %d starts and %s (%s), want no starts and missing handoff failure", m.workerStarts(), outcome.Outcome, optionalString(outcome.Error))
+				}
+				m.requireParkedOnSource(t)
+			})
+		})
+	}
+}
+
+func TestUnclaimedParkedMoveRequiresDurableEvidenceBeforeStop(t *testing.T) {
+	eachParkedRole(t, func(t *testing.T, topLevel bool) {
+		m := unclaimedParkedMove(t, topLevel, launchPublished, failedBootMarkerAbsent)
+		db, err := store.OpenConnection(store.DatabasePath())
+		requireNoError(t, err)
+		defer db.Close()
+		_, err = db.Exec(`CREATE TRIGGER refuse_evidence BEFORE UPDATE OF parked_source_json ON worker_restart_intents
+			BEGIN SELECT RAISE(ABORT, 'cannot record missing receipts'); END;`)
+		requireNoError(t, err)
+		outcome := m.recoverMove(t)
+		intent, err := store.LoadWorkerRestart(m.source.ID)
+		requireNoError(t, err)
+		stopped := slices.Contains(m.target.recordedPurposes(), "stop Mjolnir worker daemon")
+		if stopped || intent == nil || !intent.HasParkedSource || intent.UnclaimedMoveID != nil || outcome.Outcome != "interrupted" || !strings.Contains(optionalString(outcome.Error), "cannot record missing receipts") {
+			t.Fatalf("stop=%t, intent=%+v, outcome=%s (%s)", stopped, intent, outcome.Outcome, optionalString(outcome.Error))
+		}
+	})
 }

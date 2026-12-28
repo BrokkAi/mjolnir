@@ -749,6 +749,10 @@ func (c *Controller) settlePendingParkedMoveBoot(ctx context.Context, admission 
 		if err != nil || intent == nil {
 			return false, err
 		}
+		if intent.UnclaimedMoveID != nil && *intent.UnclaimedMoveID != moveOperationID {
+			return false, errors.New("parked Move changed after its worker started without the handoff")
+		}
+		boot := failedWakeBoot{ID: intent.OperationID, MoveOperationID: moveOperationID, Unclaimed: intent.UnclaimedMoveID != nil}
 		owner, err := store.Require(ctx, sessionID)
 		if err != nil {
 			return false, err
@@ -772,7 +776,6 @@ func (c *Controller) settlePendingParkedMoveBoot(ctx context.Context, admission 
 		if err != nil {
 			return false, err
 		}
-		boot := failedWakeBoot{ID: intent.OperationID, MoveOperationID: moveOperationID}
 		// A daemon older than the stored source left none to return to. Its
 		// boot only starts the destination again.
 		canReturn := intent.HasParkedSource
@@ -859,7 +862,7 @@ func (c *Controller) settlePendingParkedMoveBoot(ctx context.Context, admission 
 // record nothing may go on, so the boot does not count as settled.
 func (c *Controller) returnFailedMoveToSource(ctx context.Context, owner *store.WorkerPermit, sessionID string, boot failedWakeBoot, failure error, executor core.CommandExecutor, backend *core.TargetsTargetLocator, workerRoot string) (failedWakeOutcome, error) {
 	outcome, err := c.settleFailedUnpark(ctx, owner, sessionID, boot, failure, executor, backend, workerRoot)
-	if outcome == failedWakeSettled {
+	if outcome == failedWakeSettled || outcome == failedWakeMoveFailed {
 		if reload := c.reloadSession(sessionID); reload != nil {
 			return failedWakePending, errors.Join(err, reload)
 		}
@@ -1502,6 +1505,7 @@ func (c *Controller) activateWake(ctx context.Context, owner *store.WorkerPermit
 	// Recheck both receipts after fencing. A late claim leaves the boot
 	// for the next recovery pass to restart on the destination. Otherwise
 	// the Move fails with its source restored, without replaying the wake.
+	boot.Unclaimed = true
 	_, err = c.returnFailedMoveToSource(ctx, owner, sessionID, boot, store.ErrParkedMoveUnclaimed, executor, backend, workerRoot)
 	return err
 }
@@ -1561,6 +1565,9 @@ type failedWakeBoot struct {
 	ID string
 	// MoveOperationID is the Move the wake carried out; empty for a plain wake.
 	MoveOperationID string
+	// Unclaimed is the boot's durable observation, subject to a final
+	// receipt check after the worker exits.
+	Unclaimed bool
 	// ProfileID and Login are the login this daemon staged for the boot; Login
 	// is nil when it staged none.
 	ProfileID string
@@ -1582,6 +1589,8 @@ const (
 	// failedWakeSettled: the session is Parked again, or in Error, and the
 	// boot intent is gone.
 	failedWakeSettled
+	// failedWakeMoveFailed: rollback also ended the Move. Never replay it.
+	failedWakeMoveFailed
 )
 
 // The wake failed after its intent became durable. Probe liveness first:
@@ -1619,13 +1628,13 @@ func (c *Controller) settleFailedUnpark(ctx context.Context, owner *store.Worker
 			return failedWakePending, observeErr
 		case receipts[marker] || receipts[started]:
 			return failedWakeMoveTookEffect, observeErr
-		case errors.Is(observeErr, store.ErrParkedMoveUnclaimed):
+		case boot.Unclaimed:
 			if err := store.FailSessionUnpark(ctx, sessionID, boot.ID, store.SessionUnparkFailureUnclaimedMove{MoveID: boot.MoveOperationID}); err != nil {
 				return failedWakePending, err
 			}
-			return failedWakeSettled, observeErr
+			return failedWakeMoveFailed, store.ErrParkedMoveUnclaimed
 		}
-	} else if errors.Is(observeErr, store.ErrParkedMoveUnclaimed) {
+	} else if boot.Unclaimed {
 		return failedWakePending, observeErr
 	}
 

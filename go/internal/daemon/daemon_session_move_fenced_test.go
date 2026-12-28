@@ -1965,8 +1965,8 @@ func TestParkedMoveAfterActorRecovery(t *testing.T) {
 				// the boot stays pending for Move recovery.
 				refused, refusalMove = pendingBoot(t, id), fencedMustLoadMove(t)
 				_, err := store.ActivateWorkerRestart(ctx, id, owner.BootID(), ready, missing(owner.BootID()))
-				if err == nil {
-					t.Fatal("activation without any receipt settled the original boot")
+				if !errors.Is(err, store.ErrParkedMoveUnclaimed) {
+					t.Fatalf("expected an unclaimed wake, got %v", err)
 				}
 			case "stale-move-id":
 				refused, refusalMove = pendingBoot(t, id), fencedMustLoadMove(t)
@@ -2006,8 +2006,8 @@ func TestParkedMoveAfterActorRecovery(t *testing.T) {
 				fencedMustNoError(t, "observe ready worker", err)
 			}
 			if refused != nil {
-				// A refusal commits nothing: the same boot stays eligible and the
-				// Move stays pending, so a later attempt with a true receipt works.
+				// Even a recorded missing handoff yields to a later receipt.
+				// The same boot stays eligible and the Move stays pending.
 				after, err := store.LoadWorkerRestart(id)
 				fencedMustNoError(t, "read boot after refusal", err)
 				if after == nil || after.OperationID != refused.OperationID || after.HasParkedSource != refused.HasParkedSource {
