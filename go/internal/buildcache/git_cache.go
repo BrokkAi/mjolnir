@@ -14,6 +14,7 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
 )
@@ -208,6 +209,8 @@ func Prepare(target *core.TargetsTargetTemplate, sessionID string, bundle *core.
 			defer running.Done()
 			defer func() {
 				if payload := recover(); payload != nil {
+					panicked := async.CapturePanic(payload)
+					slog.Error("clone-cache preparation thread panicked", "panic", panicked.Error(), "stack", panicked.Stack)
 					results[index].err = fmt.Errorf("clone-cache preparation thread panicked: %s", core.CommandThreadPanicMessage(payload))
 				}
 			}()

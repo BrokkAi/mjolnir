@@ -87,8 +87,9 @@ func (t *nativeAgentTasks) spawn(work func(ctx context.Context) nativeAgentRead)
 	go func() {
 		var completion nativeAgentCompletion
 		defer func() {
-			if recovered := recover(); recovered != nil {
-				completion = nativeAgentCompletion{panicked: fmt.Errorf("task panicked: %v", recovered)}
+			if p := async.CapturePanic(recover()); p != nil {
+				slog.Error("native projection task failed", "panic", p.Error(), "stack", p.Stack)
+				completion = nativeAgentCompletion{panicked: fmt.Errorf("task panicked: %v", p)}
 			}
 			_ = t.results.Send(completion)
 		}()
@@ -280,7 +281,6 @@ func (n *nativeAgentLoader) startReads(load func(context.Context, core.NativeAge
 func (n *nativeAgentLoader) settle(completed nativeAgentCompletion) {
 	if completed.panicked != nil {
 		// A panic is reported for every affected read and retried on the next poll.
-		slog.Warn("native projection task failed", "error", completed.panicked)
 		n.Close()
 		active := n.active
 		n.active = map[string]struct{}{}

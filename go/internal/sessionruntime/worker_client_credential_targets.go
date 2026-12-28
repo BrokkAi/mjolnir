@@ -6,10 +6,10 @@ package sessionruntime
 
 import (
 	"context"
-	"fmt"
 	"log/slog"
 	"sync"
 
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/workerlaunch"
 )
@@ -91,8 +91,8 @@ func StagedCredentialSessionsWithCache(ctx context.Context, config *core.Config,
 		go func() {
 			defer tasks.Done()
 			defer func() {
-				if recovered := recover(); recovered != nil {
-					slog.Error("credential profile observation panicked", "panic", fmt.Sprint(recovered))
+				if p := async.CapturePanic(recover()); p != nil {
+					slog.Error("credential profile observation panicked", "panic", p.Error(), "stack", p.Stack)
 				}
 			}()
 			ownership, known := workerlaunch.ProbeStagedHomeOnTarget(session, config, core.ProcessExecutor{})

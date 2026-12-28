@@ -28,6 +28,7 @@ import (
 
 	"github.com/BrokkAi/acp-go/jsonvalue"
 
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
 
@@ -189,8 +190,8 @@ func Serve(reader io.Reader, writer io.Writer, server MCPServer) error {
 				go func() {
 					defer calls.Done()
 					defer func() {
-						if recovered := recover(); recovered != nil {
-							slog.Warn("an MCP tool call thread panicked", "panic", fmt.Sprint(recovered))
+						if p := async.CapturePanic(recover()); p != nil {
+							slog.Error("an MCP tool call thread panicked", "panic", p.Error(), "stack", p.Stack)
 						}
 					}()
 					progress := mcpProgressHandle(output, token, hasToken, interval)

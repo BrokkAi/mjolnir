@@ -1536,7 +1536,7 @@ func (r *RuntimeState) stopSubagentsWithLoss(ctx context.Context, children []str
 					// A task that panics is a failure of its child, never a lost one.
 					defer func() {
 						if recovered := recover(); recovered != nil {
-							text := fmt.Sprintf("stop sub-agent %s: %s", childID, panicAsError(recovered))
+							text := fmt.Sprintf("stop sub-agent %s: %s", childID, async.PanicAsError(recovered))
 							failure = &text
 						}
 					}()
