@@ -6884,6 +6884,28 @@ PRAGMA user_version=%[1]d;`, unplacedWorkersIndexRevision)); err != nil {
 		}
 	}
 
+	// Compatible: older writers ignore this table. The next writer that
+	// publishes a generation advances it even after an older writer ran.
+	if version < writerGenerationRevision {
+		tx, err := connection.BeginWith(TransactionImmediate)
+		if err != nil {
+			return err
+		}
+		defer tx.Rollback()
+		if _, err := tx.Exec(fmt.Sprintf(`CREATE TABLE IF NOT EXISTS writer_generation (
+            singleton INTEGER PRIMARY KEY CHECK(singleton = 1),
+            generation INTEGER NOT NULL CHECK(generation > 0)
+        ) STRICT;
+        INSERT INTO schema_migrations(version, applied_at)
+             VALUES (%[1]d, strftime('%%Y-%%m-%%dT%%H:%%M:%%fZ', 'now'));
+        PRAGMA user_version=%[1]d;`, writerGenerationRevision)); err != nil {
+			return err
+		}
+		if err := tx.Commit(); err != nil {
+			return err
+		}
+	}
+
 	var recorded sql.NullInt64
 	if err := connection.QueryRow("SELECT max(version) FROM schema_migrations").Scan(&recorded); err != nil {
 		return err

@@ -181,8 +181,8 @@ func startRefMonitorWith(relay *RelayCell, probe func(ctx context.Context) ([]gi
 	go func() {
 		defer close(monitor.done)
 		defer func() {
-			if recovered := recover(); recovered != nil {
-				slog.Warn("git ref monitor stopped unexpectedly", "error", recovered)
+			if p := async.CapturePanic(recover()); p != nil {
+				slog.Error("git ref monitor stopped unexpectedly", "panic", p.Error(), "stack", p.Stack)
 			}
 		}()
 		var previous []gitRefProbe
@@ -213,11 +213,11 @@ func startRefMonitorWith(relay *RelayCell, probe func(ctx context.Context) ([]gi
 				// nobody waits for a late one's answer.
 				return
 			}
-			if stopped != nil {
-				// Rust runs the probe on a blocking task, so a panic in it
-				// ends that task and not the monitor.
-				slog.Warn("git ref observation task stopped", "error", stopped)
-			} else if err != nil {
+			first = false
+			if stopped {
+				continue
+			}
+			if err != nil {
 				slog.Warn("git ref observation failed", "error", err)
 			} else {
 				// The initial probe can overlap the first tool call. Report
@@ -230,7 +230,6 @@ func startRefMonitorWith(relay *RelayCell, probe func(ctx context.Context) ([]gi
 				reportedFirstCompletion = reportedFirstCompletion || completionSeen
 				previous, havePrevious = current, true
 			}
-			first = false
 		}
 	}()
 	return monitor
@@ -238,10 +237,15 @@ func startRefMonitorWith(relay *RelayCell, probe func(ctx context.Context) ([]gi
 
 // probeGitRefs is one probe as Rust's spawn_blocking runs it: a panic inside
 // it is returned as stopped and the monitor loops on.
-func probeGitRefs(ctx context.Context, probe func(ctx context.Context) ([]gitRefProbe, error)) (refs []gitRefProbe, stopped any, err error) {
-	defer func() { stopped = recover() }()
+func probeGitRefs(ctx context.Context, probe func(ctx context.Context) ([]gitRefProbe, error)) (refs []gitRefProbe, stopped bool, err error) {
+	defer func() {
+		if p := async.CapturePanic(recover()); p != nil {
+			slog.Error("git ref observation task stopped", "panic", p.Error(), "stack", p.Stack)
+			stopped = true
+		}
+	}()
 	refs, err = probe(ctx)
-	return refs, nil, err
+	return refs, false, err
 }
 
 // toolFinished reports a completed tool call.
@@ -436,9 +440,9 @@ type verdictTaskResult struct {
 	err        error
 	// cancelled is a task the coordinator aborted before it finished.
 	cancelled bool
-	// failure is a task that panicked (Rust: a JoinError that is not a
+	// panicked marks a task that panicked (Rust: a JoinError that is not a
 	// cancellation).
-	failure error
+	panicked bool
 }
 
 // locatorTaskResult is one finished question locator task.
@@ -448,7 +452,6 @@ type locatorTaskResult struct {
 	index   int
 	located bool
 	err     error
-	failure error
 }
 
 // loginReadResult is the initial Claude login read.
@@ -592,8 +595,8 @@ func runRelayCoordinatorWithQuiesce(ctx context.Context, relay *RelayCell, event
 			result := loginReadResult{revision: revision}
 			func() {
 				defer func() {
-					if payload := recover(); payload != nil {
-						result.failure = fmt.Errorf("task panicked: %v", payload)
+					if recovered := recover(); recovered != nil {
+						result.failure = async.PanicAsError(recovered)
 					}
 				}()
 				result.login, result.err = readClaudeLoginFingerprint(readCtx, path)
@@ -719,13 +722,14 @@ func runRelayCoordinatorWithQuiesce(ctx context.Context, relay *RelayCell, event
 					result := verdictTaskResult{generation: generation}
 					func() {
 						defer func() {
-							if payload := recover(); payload != nil {
-								result.failure = fmt.Errorf("task panicked: %v", payload)
+							if p := async.CapturePanic(recover()); p != nil {
+								slog.Error("completed-turn classifier task failed", "target", "mj_jev", "panic", p.Error(), "stack", p.Stack)
+								result.panicked = true
 							}
 						}()
 						result.attempt, result.answer, result.err = client.askGlideLogged(verdictCtx, session, generation, &evidence, &facts, native)
 					}()
-					if result.failure == nil && result.err != nil && verdictCtx.Err() != nil {
+					if !result.panicked && result.err != nil && verdictCtx.Err() != nil {
 						// An aborted request ends its attempt as cancelled. An
 						// answer that arrived first is still delivered, as a
 						// finished task's output is, and the coordinator
@@ -1051,8 +1055,7 @@ func runRelayCoordinatorWithQuiesce(ctx context.Context, relay *RelayCell, event
 		onVerdict := func(result verdictTaskResult) (bool, error) {
 			verdictPending--
 			switch {
-			case result.failure != nil:
-				slog.Warn("completed-turn classifier task failed", "target", "mj_jev", "error", result.failure)
+			case result.panicked:
 				if err := RelayWriteValue(relay, func(guard *DurableRelay) error {
 					return guard.failTurnAssessment(result.generation, "classifier_task_failed")
 				}); err != nil {
@@ -1070,8 +1073,6 @@ func runRelayCoordinatorWithQuiesce(ctx context.Context, relay *RelayCell, event
 			locatorPending--
 			var target *string
 			switch {
-			case result.failure != nil:
-				slog.Warn("question locator task failed", "target", "mj_jev", "error", result.failure)
 			case result.err != nil:
 				slog.Warn("question locator failed", "target", "mj_jev", "error", result.err)
 			case result.located && result.index >= 0 && result.index < len(result.ids):
@@ -1396,8 +1397,8 @@ func applyVerdictResult(ctx context.Context, relay *RelayCell, verdict *VerdictC
 				outcome := locatorTaskResult{id: id, ids: located.MessageIDs}
 				func() {
 					defer func() {
-						if payload := recover(); payload != nil {
-							outcome.failure = fmt.Errorf("task panicked: %v", payload)
+						if p := async.CapturePanic(recover()); p != nil {
+							slog.Error("question locator task failed", "target", "mj_jev", "panic", p.Error(), "stack", p.Stack)
 						}
 					}()
 					outcome.index, outcome.located, outcome.err = client.locateQuestion(taskCtx, session, &located)

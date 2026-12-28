@@ -26,6 +26,7 @@ import (
 
 	"github.com/BrokkAi/mjolnir/go/internal/accounts"
 	"github.com/BrokkAi/mjolnir/go/internal/anvilclient"
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
@@ -380,7 +381,6 @@ func (r *UtilityLlmRuntime) Quotas(profiles []UtilityProfile) map[string]wiretyp
 		profileID string
 		report    *wiretypes.ProfileQuota
 		err       error
-		panicked  any
 	}
 	reads := make(chan stored, len(profiles))
 	for _, entry := range profiles {
@@ -388,8 +388,9 @@ func (r *UtilityLlmRuntime) Quotas(profiles []UtilityProfile) map[string]wiretyp
 		profile := *entry.Profile
 		go func() {
 			defer func() {
-				if recovered := recover(); recovered != nil {
-					reads <- stored{profileID: profileID, panicked: recovered}
+				if p := async.CapturePanic(recover()); p != nil {
+					slog.Error("quota cache read task failed", "profile_id", profileID, "panic", p.Error(), "stack", p.Stack)
+					reads <- stored{profileID: profileID}
 				}
 			}()
 			request := quotaRequest(profileID, &profile)
@@ -403,8 +404,6 @@ func (r *UtilityLlmRuntime) Quotas(profiles []UtilityProfile) map[string]wiretyp
 	for range profiles {
 		read := <-reads
 		switch {
-		case read.panicked != nil:
-			slog.Warn("quota cache read task failed", "error", fmt.Sprint(read.panicked))
 		case read.err != nil:
 			slog.Warn("could not read the stored utility quota report", "profile_id", read.profileID, "error", read.err)
 		case read.report != nil && saturatingSub(now, read.report.RefreshedAtEpochSeconds) <= quotaFreshSeconds:

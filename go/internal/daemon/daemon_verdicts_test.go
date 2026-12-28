@@ -1400,3 +1400,90 @@ func TestAFailedSessionsLiveCheckoutVerdictFollowsItsMachine(t *testing.T) {
 		}
 	}
 }
+
+func TestReviewOfferTracksEffectiveReviewersAndWorker(t *testing.T) {
+	var capture, before wiretypes.RuntimeProjection
+	verdInsertRunningSession(&capture, "parent")
+	verdInsertManagedChild(&capture)
+	for _, id := range []string{"parent", "child"} {
+		capture.EnvironmentOwners.Insert(id, "parent")
+		live := runtimeTestOperational(id)
+		protocol := core.RelayProtocolVersion
+		live.RelayProtocolVersion = &protocol
+		view := operationalView(id, live)
+		view.Connected = true
+		materialized := core.NewSharedSnapshot(wiretypes.RuntimeMaterializedSession{QueuedPrompts: []core.QueuedPrompt{{Text: "later"}}})
+		view.Materialized = &materialized
+		capture.Sessions.Insert(id, view)
+	}
+	capture.Metadata.Reviews = []wiretypes.RuntimeReviewView{{SessionID: "parent", Phase: core.TurnReviewPhaseCapturingDelta{}, Roots: []string{"other"}}}
+	check := func(want wiretypes.SessionOffer) {
+		t.Helper()
+		verdProject(&capture, &before, nil, nil)
+		before = capture
+		for _, id := range []string{"parent", "child"} {
+			if got := verdictOf(t, &capture, id).StartReview; got != want {
+				t.Errorf("%s review offer = %v, want %v", id, got, want)
+			}
+		}
+	}
+	check(wiretypes.SessionOfferNoReviewers)
+	capture.Metadata.Config.Mut().Review = core.ReviewConfig{Disabled: true, Reviewers: []core.SubagentChoice{{Model: "reviewer"}}}
+	check(wiretypes.SessionOfferReady)
+	if !verdictOf(t, &capture, "parent").ReviewWorking {
+		t.Fatal("expected concurrent review")
+	}
+	var override core.SessionReview = core.SessionReviewPush{Reviewers: &[]core.SubagentChoice{}}
+	capture.Records.GetMut("parent").Review = &override
+	check(wiretypes.SessionOfferNoReviewers)
+	capture.Records.GetMut("parent").Review = nil
+	capture.Metadata.Config.Mut().Review = core.ReviewConfigLegacyDefault()
+	check(wiretypes.SessionOfferReady)
+	capture.Records.GetMut("parent").State = core.SessionStateParked
+	capture.Sessions.Remove("parent")
+	capture.Sessions.GetMut("child").Connected = false
+	verdProject(&capture, &before, nil, nil)
+	if !verdictOf(t, &capture, "parent").StartReview.Offered() || verdictOf(t, &capture, "child").StartReview.Offered() {
+		t.Fatal("only the parked primary can wake for review")
+	}
+}
+
+func TestReviewOfferTracksBorrowerOwnerAvailability(t *testing.T) {
+	var capture, before wiretypes.RuntimeProjection
+	parent := runtimeTestSession("parent", "default", core.SessionStateRunning)
+	parent.Target = core.TargetLocatorLocalBare{WorkerRoot: "/parent"}
+	capture.Records.Insert("parent", parent)
+	capture.EnvironmentOwners.Insert("parent", "parent")
+	verdInsertManagedChild(&capture)
+	capture.Records.GetMut("child").Target = parent.Target
+	live := runtimeTestOperational("child")
+	protocol := core.RelayProtocolVersion
+	live.RelayProtocolVersion = &protocol
+	view := operationalView("child", live)
+	view.Connected = true
+	capture.Sessions.Insert("child", view)
+	capture.Metadata.Config.Mut().Review = core.ReviewConfig{Reviewers: []core.SubagentChoice{{Model: "reviewer"}}}
+
+	check := func(want, push wiretypes.SessionOffer) {
+		t.Helper()
+		projectActivity(&capture, &before, nil, nil)
+		before = capture
+		verdict := verdictOf(t, &capture, "child")
+		if verdict.PushBranch != push {
+			t.Errorf("child push offer = %v, want %v", verdict.PushBranch, push)
+		}
+		if got := verdict.StartReview; got != want {
+			t.Errorf("child review offer = %v, want %v", got, want)
+		}
+	}
+	check(wiretypes.SessionOfferHidden, wiretypes.SessionOfferNoLiveCheckout)
+	capture.EnvironmentOwners.Insert("child", "parent")
+	check(wiretypes.SessionOfferReady, wiretypes.SessionOfferReady)
+	capture.Records.Remove("parent")
+	check(wiretypes.SessionOfferHidden, wiretypes.SessionOfferNoLiveCheckout)
+	capture.Records.Insert("parent", parent)
+	check(wiretypes.SessionOfferReady, wiretypes.SessionOfferReady)
+	var off core.SessionReview = core.SessionReviewOff{}
+	capture.Records.GetMut("parent").Review = &off
+	check(wiretypes.SessionOfferReady, wiretypes.SessionOfferReady)
+}

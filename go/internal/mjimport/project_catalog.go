@@ -19,6 +19,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 	"github.com/BrokkAi/mjolnir/go/internal/workerstaging"
@@ -772,8 +773,9 @@ func (c *Catalog) Request(retry bool) {
 	}
 }
 
-// ShownProject is a saved project as the API shows it: its remote URLs carry
-// no credentials and use their display spelling.
+// ShownProject formats the name and network sources for API responses.
+// Creation replies keep the exact bundle for the dashboard to match
+// against the runtime configuration (awaitingRuntime).
 func ShownProject(bundleID string, project core.ProjectBundleSnapshot) core.SavedProject {
 	sources := make(map[string]core.NetworkGitSource, len(project.NetworkSources))
 	for key, source := range project.NetworkSources {
@@ -782,7 +784,7 @@ func ShownProject(bundleID string, project core.ProjectBundleSnapshot) core.Save
 		sources[key] = source
 	}
 	project.NetworkSources = sources
-	return core.SavedProject{BundleID: bundleID, Name: project.Name(), Project: project}
+	return core.SavedProject{BundleID: bundleID, Name: project.DisplayName(), Project: project}
 }
 
 // View is the stored catalog with network URLs made displayable, and the
@@ -802,7 +804,17 @@ func (c *Catalog) View() (core.ProjectCatalogView, error) {
 		return core.ProjectCatalogView{}, err
 	}
 	for index := range view.Projects {
-		view.Projects[index] = ShownProject(view.Projects[index].BundleID, view.Projects[index].Project)
+		saved := &view.Projects[index]
+		*saved = ShownProject(saved.BundleID, saved.Project)
+		for i, repository := range saved.Project.Bundle.Repositories {
+			saved.Project.Bundle.Repositories[i].Github = repository.DisplayGithub()
+		}
+		for key, identity := range saved.Project.Identities {
+			saved.Project.Identities[key] = core.DisplayRepositoryIdentity(identity)
+		}
+	}
+	for i, location := range view.Locations {
+		view.Locations[i].Identity = core.DisplayRepositoryIdentity(location.Identity)
 	}
 	view.Status = status
 	return view, nil
@@ -810,8 +822,9 @@ func (c *Catalog) View() (core.ProjectCatalogView, error) {
 
 // refreshOutcome is one refresh's result as its goroutine reports it.
 type refreshOutcome struct {
-	errors []string
-	err    error
+	panicMessage string
+	errors       []string
+	err          error
 }
 
 // runRefresh runs one refresh on its own goroutine and reports its outcome,
@@ -820,8 +833,9 @@ func runRefresh(executor core.CommandExecutor, retry bool) <-chan refreshOutcome
 	done := make(chan refreshOutcome, 1)
 	go func() {
 		defer func() {
-			if recovered := recover(); recovered != nil {
-				done <- refreshOutcome{err: fmt.Errorf("project discovery task panicked: %v", recovered)}
+			if p := async.CapturePanic(recover()); p != nil {
+				slog.Error("project discovery task panicked", "panic", p.Error(), "stack", p.Stack)
+				done <- refreshOutcome{panicMessage: fmt.Sprintf("project discovery task panicked: %v", p)}
 			}
 		}()
 		errs, err := refresh(executor, retry)
@@ -885,12 +899,14 @@ func (c *Catalog) Run(ctx context.Context) {
 		}
 		status := core.ProjectCatalogStatus{State: core.ProjectCatalogStateReady}
 		switch {
+		case outcome.panicMessage != "":
+			status = core.ProjectCatalogStatus{State: core.ProjectCatalogStateFailed, Errors: []string{outcome.panicMessage}}
 		case outcome.err != nil:
 			status = core.ProjectCatalogStatus{State: core.ProjectCatalogStateFailed, Errors: []string{outcome.err.Error()}}
 		case len(outcome.errors) != 0:
 			status = core.ProjectCatalogStatus{State: core.ProjectCatalogStateFailed, Errors: outcome.errors}
 		}
-		if status.State == core.ProjectCatalogStateFailed {
+		if status.State == core.ProjectCatalogStateFailed && outcome.panicMessage == "" {
 			for _, message := range status.Errors {
 				slog.Warn("project discovery failed", "error", message)
 			}

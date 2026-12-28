@@ -15,6 +15,8 @@ import (
 	"io/fs"
 	"os"
 	"os/exec"
+	"runtime"
+	"runtime/debug"
 	"strconv"
 	"strings"
 	"syscall"
@@ -115,4 +117,50 @@ func TestReaperSurvivesFailedSpawnsAndReportsExitsAndOrphans(t *testing.T) {
 		time.Sleep(50 * time.Millisecond)
 	}
 	t.Fatalf("orphan %d was never reaped", orphan)
+}
+
+func TestGuestStalledDirectoryAllowsOtherExecs(t *testing.T) {
+	if !core.InAProcessOfItsOwn(t) {
+		return
+	}
+	debug.SetGCPercent(-1)
+	reaper, err := MicrovmStartReaper()
+	if err != nil {
+		t.Fatal(err)
+	}
+	agent := newMicrovmHarness().agent
+	agent.spawner = reaper
+	dir := t.TempDir()
+	run := func(cwd string) {
+		request := microvmExecRequest("/bin/true")
+		request.Cwd = &cwd
+		child, failure := agent.spawnProcess(request, nil, nil, nil)
+		if failure != nil {
+			t.Errorf("spawn in %q: %+v", cwd, failure)
+			return
+		}
+		if result := <-child.Exit; result.Err != nil || result.Status != 0 {
+			t.Errorf("exit in %q: %+v", cwd, result)
+		}
+	}
+	next, release := core.HoldCalls(t, unix.SYS_CHDIR)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		run(dir)
+	}()
+	select {
+	case <-done:
+		t.Fatal("guest never changed directory")
+	case held := <-next:
+		t.Log("guest stuck in chdir")
+		runtime.GC()
+		run("/")
+		agent.beginShutdown()
+		if _, failure := agent.spawnProcess(microvmExecRequest("/bin/true"), nil, nil, nil); failure == nil || failure.status != 125 {
+			t.Errorf("spawn during shutdown: %+v", failure)
+		}
+		release(held)
+	}
+	<-done
 }

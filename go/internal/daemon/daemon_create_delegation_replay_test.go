@@ -501,6 +501,15 @@ func TestReplayedSpawnDoesNotReprovisionAnExistingChild(t *testing.T) {
 		if !runtime.profileCatalog.Set(profilecatalog.NewProfileCatalog(t.Context())) {
 			t.Fatal("catalog already set")
 		}
+		backend := &ApiBackend{exports: delegationExports{runtime}}
+		miss, err := backend.ReplaySubagent(t.Context(), "parent", relation.Kind, "unknown")
+		if err != nil || miss != nil {
+			t.Fatalf("unknown registration = %+v, %v", miss, err)
+		}
+		existing, err := backend.ReplaySubagent(t.Context(), "parent", relation.Kind, relation.RequestKey)
+		if err != nil || !reflect.DeepEqual(existing, &relation) {
+			t.Fatalf("HTTP replay = %+v, %v, want %+v", existing, err, relation)
+		}
 		replayed, err := runtime.StartSubagentSession(t.Context(), sessiontypes.RegisterSubagentRequest{Kind: core.SubagentKindWorker, ParentSessionID: "parent", TaskName: "must reuse original", ProfileID: "missing-profile", InitialPrompt: "must not resend", RequestKey: relation.RequestKey, Category: "straightforward"})
 		if err != nil {
 			t.Fatal(err)

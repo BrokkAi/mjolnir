@@ -95,3 +95,14 @@ func TestRelayHealthNamesEachWayTheLiveViewCanBeUnusable(t *testing.T) {
 		t.Fatalf("RelayHealthFrom(store_failed) = %+v, want %+v", got, want)
 	}
 }
+
+func TestProjectDisplayLaunchOptions(t *testing.T) {
+	config, state := sampleConfigState()
+	url := "https://host/repo?access_token=secret"
+	config.Bundles = map[string]core.ProjectBundle{"app": {PrimaryRepo: "app", Repositories: []core.ProjectRepository{{ID: "app", Github: &url}}}}
+	snapshot := ViewerSnapshotFromConfigState(&config, &state, 1)
+	options := launchOptions(&snapshot, "")
+	if got := *options.Bundles[0].Repositories[0].Github; got != "https://host/repo" {
+		t.Fatalf("launch source = %q", got)
+	}
+}

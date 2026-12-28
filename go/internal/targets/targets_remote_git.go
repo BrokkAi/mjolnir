@@ -33,7 +33,7 @@ func (e *RemoteGitExecutor) remote(command *core.CommandSpec, sshRead bool) (cor
 	}
 	var arguments []string
 	if sshRead {
-		arguments = []string{"sh", "-c", `[ -n "${GIT_SSH_COMMAND+set}" ] && exit 0; exec "$@"`, "mj-ssh-command-read"}
+		arguments = []string{"sh", "-c", `[ -n "${GIT_SSH_COMMAND+set}${GIT_SSH+set}" ] && exit 0; exec "$@"`, "mj-ssh-command-read"}
 	}
 	arguments = append(arguments, "env")
 	for _, key := range command.EnvRemove {
@@ -82,7 +82,7 @@ func (e *RemoteGitExecutor) ExecuteToFile(command *core.CommandSpec, output *os.
 
 // ExecuteSSHCommandRead is core.RemoteHostGitExecutor's read: on a POSIX
 // host one SSH command, in which sh answers 0 when the host sets
-// GIT_SSH_COMMAND and otherwise execs the read under `env -u`; on Windows one
+// GIT_SSH_COMMAND or GIT_SSH and otherwise execs the read under `env -u`; on Windows one
 // helper request whose SkipWhenEnvSet does the same.
 func (e *RemoteGitExecutor) ExecuteSSHCommandRead(command *core.CommandSpec) (core.CommandOutput, error) {
 	if e.windowsHost() {

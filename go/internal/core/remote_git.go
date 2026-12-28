@@ -17,6 +17,7 @@ import (
 	"errors"
 	"fmt"
 	"net/netip"
+	"regexp"
 	"strconv"
 	"strings"
 	"unicode"
@@ -531,12 +532,25 @@ func withoutUserinfo(url string) string {
 	return url
 }
 
-// RedactGitDiagnostic is text from Git, or an error about running it, with
-// source shown as DisplayURL shows it. Git names a URL in its own messages
-// without the userinfo or the fragment and with `/` or `/info/refs`
-// appended, so the parts of an HTTP(S) URL's address, query and fragment are
-// each replaced wherever they appear.
-func RedactGitDiagnostic(text string, source string) string {
+// A fetch by remote name, a redirect or a submodule may name an HTTP URL
+// that the caller never saw. Only scan diagnostics, never raw command output.
+var diagnosticHTTPURL = regexp.MustCompile(`(?i)https?://[^\s"<>]*[?#@][^\s"<>]*`)
+
+// RedactGitDiagnostic strips credentials from URLs in command diagnostics.
+// Give it known sources too so it can remove detached queries and fragments.
+func RedactGitDiagnostic(text string, sources ...string) string {
+	for _, source := range sources {
+		text = redactGitSource(text, source)
+	}
+	return diagnosticHTTPURL.ReplaceAllStringFunc(text, func(match string) string {
+		// Git quotes URLs with apostrophes, which can also occur inside a URL.
+		url := strings.TrimRight(match, "':")
+		return DisplayURL(url) + match[len(url):]
+	})
+}
+
+// Git may omit the userinfo or fragment and append / or /info/refs.
+func redactGitSource(text, source string) string {
 	display := DisplayURL(source)
 	text = strings.ReplaceAll(text, source, display)
 	start := httpQueryStart(source)
@@ -964,6 +978,37 @@ func networkGitOutput(output *CommandOutput) (*string, *string, error) {
 	return branch, commit, nil
 }
 
+// AdvertisedGitTips maps each branch or peeled tag tip to a fetchable
+// name in ls-remote output. HEAD is separate because a fresh clone also
+// fetches a detached HEAD, while imports only rely on branches and tags.
+func AdvertisedGitTips(output string) (byID map[string]string, head string) {
+	refs := make(map[string]string)
+	for _, line := range rustLines(output) {
+		oid, ref, ok := strings.Cut(line, "\t")
+		if !ok || !IsObjectID(oid) {
+			continue
+		}
+		if ref == "HEAD" {
+			head = oid
+			continue
+		}
+		if !(strings.HasPrefix(ref, "refs/heads/") || strings.HasPrefix(ref, "refs/tags/")) {
+			continue
+		}
+		name, peeled := strings.CutSuffix(ref, "^{}")
+		if peeled || refs[name] == "" {
+			refs[name] = oid
+		}
+	}
+	byID = make(map[string]string)
+	for name, oid := range refs {
+		if prev := byID[oid]; prev == "" || name < prev {
+			byID[oid] = name
+		}
+	}
+	return byID, head
+}
+
 // rustLines is Rust's `str::lines`: lines split on `\n`, each without a
 // trailing `\r`, and no empty last line after a final newline.
 func rustLines(text string) []string {
@@ -1160,12 +1205,7 @@ func (u URL) Scheme() string { return u.parsed.scheme }
 // OriginContainsCredentials reports whether a Git origin carries a password
 // or an HTTP(S) user name. An SSH login alone is not a credential.
 func OriginContainsCredentials(origin string) bool {
-	u, ok := parseRustURL(origin)
-	if !ok {
-		return false
-	}
-	_, stripped := u.withoutCredentials()
-	return stripped
+	return RedactOriginCredentials(origin) != origin
 }
 
 // RedactOriginCredentials removes embedded credentials from a Git origin

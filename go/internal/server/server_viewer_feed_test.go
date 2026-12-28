@@ -676,3 +676,20 @@ func TestPriorityMetadataDelta(t *testing.T) {
 		t.Fatalf("removed activity: %v %v", value, ok)
 	}
 }
+
+func TestReviewReasonSurvivesSummaryAndDetail(t *testing.T) {
+	row := feedRow(t, "session", "suspended")
+	reason := core.PlainDirectoryReviewOff(core.PlainDirectoryNoRepository)
+	english := reason.English()
+	row.ReviewUnavailable, row.ReviewUnavailableWords = &english, &reason
+	l := l10n.For("fr")
+	for _, summary := range []bool{true, false} {
+		wire, err := projectRow(&row, summary, l)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got, _ := wire.Row.Get("review_unavailable"); got != reason.In(l) {
+			t.Errorf("summary=%t review_unavailable = %v, want %q", summary, got, reason.In(l))
+		}
+	}
+}

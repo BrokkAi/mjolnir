@@ -1622,8 +1622,9 @@ func runBridge(ctx context.Context, spec *LaunchSpec, requests *async.MpscReceiv
 	stderrDone := make(chan stderrTail, 1)
 	go func() {
 		defer func() {
-			if recovered := recover(); recovered != nil {
-				stderrDone <- stderrTail{err: fmt.Errorf("ACP stderr collector task failed: %v", recovered)}
+			if p := async.CapturePanic(recover()); p != nil {
+				slog.Error("ACP stderr collector task panicked", "panic", p.Error(), "stack", p.Stack)
+				stderrDone <- stderrTail{err: fmt.Errorf("ACP stderr collector task failed: %v", p)}
 			}
 		}()
 		tail, err := readStderrTail(stderr)

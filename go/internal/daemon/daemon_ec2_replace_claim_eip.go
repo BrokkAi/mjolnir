@@ -19,8 +19,7 @@ import (
 )
 
 type ec2ClaimEIPDeps struct {
-	preprovisionNoticed    func(string) bool
-	preprovisionNoticeTime func(string) (time.Time, bool)
+	preprovisionNoticeTime func(string) (time.Time, *ec2RetryEpisode)
 	recordsRoot            string
 	configPath             string
 	cloudFactory           func(context.Context, string, *string) *controller.Ec2Cloud
@@ -42,6 +41,9 @@ type ec2ClaimResult struct {
 }
 
 func ec2ClaimEIPDefaults(r *RuntimeState, d ec2ClaimEIPDeps) ec2ClaimEIPDeps {
+	if d.preprovisionNoticeTime == nil {
+		d.preprovisionNoticeTime = func(string) (time.Time, *ec2RetryEpisode) { return time.Time{}, nil }
+	}
 	if d.executorFactory == nil {
 		d.executorFactory = func(ctx context.Context) core.CommandExecutor {
 			return core.NewCancellableProcessExecutor(&atomic.Bool{}).WithCancellation(ctx)
@@ -217,10 +219,8 @@ func ec2ClaimEIPClaim(ctx context.Context, r *RuntimeState, operation string, hi
 		if err != nil {
 			return empty, err
 		}
-		_, pre := d.activePreprovisionNotice(rec.Operation)
-		if rec.InstanceTerminated {
-			pre = false
-		}
+		_, episode := d.preprovisionNoticeTime(rec.Operation)
+		pre := episode != nil && !rec.InstanceTerminated
 		if capped, _ := core.Ec2SpendCapPeek(lineage.ReapTimestamps, now); capped {
 			pre = false
 		}
@@ -244,12 +244,17 @@ func ec2ClaimEIPClaim(ctx context.Context, r *RuntimeState, operation string, hi
 		}
 		if pre && active {
 			result, err := claimEc2HostPreprovision(ctx, d, rec, cloud, now)
-			if result.Claimed || ec2ClaimEIPCancelled(ctx, err) {
+			if ec2ClaimEIPCancelled(ctx, err) {
+				return result, err
+			}
+			// Only the operation's serialized runner updates this notice's failure.
+			repeated := ec2FailureRepeats(&episode.failure, err)
+			if result.Claimed {
 				return result, err
 			}
 			// A placement lookup failure must not prevent confirmed losses from fencing.
 			if err != nil {
-				slog.Warn("EC2 pre-provision claim failed, checking for Spot termination", "target_id", target, "error", err)
+				slog.Log(ctx, ec2FailureLevel(repeated), "EC2 pre-provision claim failed, checking for Spot termination", "target_id", target, "error", err)
 			}
 		}
 		if !active && !hint {
@@ -261,8 +266,8 @@ func ec2ClaimEIPClaim(ctx context.Context, r *RuntimeState, operation string, hi
 		}
 		switch v := verdict.(type) {
 		case controller.NotTerminated:
-			_, stillPre := d.activePreprovisionNotice(rec.Operation)
-			if pre && stillPre && active && d.scheduleRecheck != nil {
+			_, stillPre := d.preprovisionNoticeTime(rec.Operation)
+			if pre && stillPre != nil && active && d.scheduleRecheck != nil {
 				d.scheduleRecheck(rec.Operation, 15*time.Second)
 			}
 			return empty, nil
@@ -322,16 +327,6 @@ func ec2ClaimEIPClaim(ctx context.Context, r *RuntimeState, operation string, hi
 	return ec2SaveClaim(d, current, now, core.Ec2ReplacementPhaseFencing, placements, lastErr)
 }
 
-func (d ec2ClaimEIPDeps) activePreprovisionNotice(op string) (time.Time, bool) {
-	if d.preprovisionNoticeTime != nil {
-		return d.preprovisionNoticeTime(op)
-	}
-	if d.preprovisionNoticed != nil && d.preprovisionNoticed(op) {
-		return d.nowFunc(), true
-	}
-	return time.Time{}, false
-}
-
 func claimEc2HostPreprovision(ctx context.Context, d ec2ClaimEIPDeps, rec *controller.Ec2Record, cloud *controller.Ec2Cloud, now string) (ec2ClaimResult, error) {
 	placements, err := controller.Ec2BuildReplacementPlacements(ctx, cloud, rec.LaunchSpec)
 	if err != nil {
@@ -345,8 +340,8 @@ func claimEc2HostPreprovision(ctx context.Context, d ec2ClaimEIPDeps, rec *contr
 	if current.InstanceTerminated {
 		return ec2ClaimResult{}, nil
 	}
-	noticeAt, fresh := d.activePreprovisionNotice(rec.Operation)
-	if !fresh {
+	noticeAt, fresh := d.preprovisionNoticeTime(rec.Operation)
+	if fresh == nil {
 		return ec2ClaimResult{}, nil
 	}
 	startedAt := noticeAt.UTC().Format(time.RFC3339Nano)

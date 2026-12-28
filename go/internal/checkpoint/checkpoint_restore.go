@@ -84,6 +84,27 @@ func (p *QueueRestorePolicy) UnmarshalJSON(data []byte) error {
 	return fmt.Errorf("unknown variant `%s`, expected one of `restore`, `discard`, `defer`, `discard_deferring_mail`", text)
 }
 
+// RestoredQueue selects the queue and delivery hold the worker starts with.
+// Deferred work is admitted later, except the held prompt must never be resent.
+func (p QueueRestorePolicy) RestoredQueue(canonical *core.CanonicalSessionSnapshot) ([]core.CanonicalQueuedPrompt, *core.CanonicalUncertainSteering) {
+	prompts := []core.CanonicalQueuedPrompt{}
+	var hold *core.CanonicalUncertainSteering
+	if p.keepsQueue() && canonical.UncertainSteering != nil {
+		steering := *canonical.UncertainSteering
+		hold = &steering
+	}
+	if p == QueueRestorePolicyRestore {
+		prompts = append(prompts, canonical.QueuedPrompts...)
+	} else if hold != nil {
+		for _, queued := range canonical.QueuedPrompts {
+			if queued.CommandID == hold.QueuedPromptID {
+				prompts = append(prompts, queued)
+			}
+		}
+	}
+	return prompts, hold
+}
+
 // RelaySeedForRestore is the relay metadata needed to continue a verified
 // canonical session. An in-place native Move already has its history and
 // attachments on the target.
@@ -91,7 +112,6 @@ func RelaySeedForRestore(canonical *core.CanonicalSessionSnapshot, harness core.
 	seed := core.RestoredRelaySeed{
 		EventFrontier:       canonical.EventFrontier,
 		EventFrontierDigest: canonical.EventFrontierDigest,
-		QueuedPrompts:       []core.CanonicalQueuedPrompt{},
 	}
 	accepted := core.AcceptedSessionConfigFromArchivedValues(harness, canonical.Session.Configuration.Values)
 	if nativeContinuity {
@@ -114,19 +134,7 @@ func RelaySeedForRestore(canonical *core.CanonicalSessionSnapshot, harness core.
 		// The destination must resolve its own Plan control before reporting a mode.
 		seed.AcceptedConfig = map[string]string{core.PlanRecoveryID: string(core.RestorePlan)}
 	}
-	if queuePolicy.keepsQueue() && canonical.UncertainSteering != nil {
-		steering := *canonical.UncertainSteering
-		seed.UncertainSteering = &steering
-	}
-	if queuePolicy == QueueRestorePolicyRestore {
-		seed.QueuedPrompts = append(seed.QueuedPrompts, canonical.QueuedPrompts...)
-	} else if queuePolicy == QueueRestorePolicyDefer {
-		for _, queued := range canonical.QueuedPrompts {
-			if canonical.UncertainSteering != nil && canonical.UncertainSteering.QueuedPromptID == queued.CommandID {
-				seed.QueuedPrompts = append(seed.QueuedPrompts, queued)
-			}
-		}
-	}
+	seed.QueuedPrompts, seed.UncertainSteering = queuePolicy.RestoredQueue(canonical)
 	seed.NativeSessionUnused = nativeContinuity && CurrentNativeSessionIsUnused(canonical, nil)
 	if archived := canonical.Mailbox; archived != nil {
 		mailbox := core.CanonicalMailbox{

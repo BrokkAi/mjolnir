@@ -881,32 +881,44 @@ func (d *DashboardState) NotificationReplyUnconfirmed(sessionID, commandID, erro
 
 // NotificationReplyFinished: a durable prompt outcome belongs to its
 // original session and command, even when another notification has
-// replaced the displayed card. A nil result is Rust's Ok(()); a non-nil one
+// replaced the displayed card. A nil result means acceptance. An error
 // carries the failure text. It reports whether the command belonged to a
 // pending detached reply and whether a live Priority card still owns that
 // exact draft key for in-pane recovery.
 func (d *DashboardState) NotificationReplyFinished(sessionID, commandID string, result error) (settled, recoverableInCard bool) {
+	return d.settleNotificationReply(sessionID, commandID, result, false)
+}
+
+// NotificationReplySaved retires a refused reply the daemon saved as a draft.
+// It needs neither a local retry copy nor an entry in sent history.
+func (d *DashboardState) NotificationReplySaved(sessionID, commandID string) bool {
+	settled, _ := d.settleNotificationReply(sessionID, commandID, nil, true)
+	return settled
+}
+
+func (d *DashboardState) settleNotificationReply(sessionID, commandID string, failure error, saved bool) (bool, bool) {
 	draftKey, reply, index := d.findPendingReply(sessionID, commandID)
 	if reply == nil {
 		return false, false
 	}
 	pending := reply.pending[index]
 	reply.pending = slices.Delete(reply.pending, index, index+1)
-	if result == nil {
+	reply.error = nil
+	if failure != nil {
+		message := failure.Error()
+		reply.keepUnsent(pending.text, &message)
+		d.revealNotificationReplyError(draftKey)
+	} else {
 		if reply.editor.SingleLinePromptText() == pending.text {
 			reply.editor.ClearDraft()
 		}
-		reply.editor.RecordPromptHistory(pending.text)
-		reply.editor.RequestSessionHistory()
 		reply.recoverable = slices.DeleteFunc(reply.recoverable, func(unsent RecoverableReply) bool {
 			return unsent.text == pending.text
 		})
-		reply.error = nil
-	} else {
-		message := result.Error()
-		reply.keepUnsent(pending.text, &message)
-		reply.error = nil
-		d.revealNotificationReplyError(draftKey)
+		if !saved {
+			reply.editor.RecordPromptHistory(pending.text)
+			reply.editor.RequestSessionHistory()
+		}
 	}
 	recoverable := d.hasQuickReplyDraft(draftKey)
 	d.pruneNotificationReplies()

@@ -945,9 +945,16 @@ func (v *WorkspaceLayouts) UnmarshalJSON(data []byte) error {
 	return wiretypes.DaemonDecodeStruct(data, (*plain)(v), true)
 }
 
+// StoreRevision orders committed snapshots across daemon restarts.
+// A zero generation means an older daemon supplied no revision.
+type StoreRevision struct {
+	Generation, Sequence uint64
+}
+
 // StoredSessionMetadata is the store-wide metadata the dashboard keeps beside
 // its session rows.
 type StoredSessionMetadata struct {
+	Revision       StoreRevision                                    `json:"-"`
 	MountHistory   core.SnapshotMap[string, []string]               `json:"mount_history"`
 	ContainerSizes core.SnapshotMap[string, core.HostContainerSize] `json:"container_sizes"`
 }

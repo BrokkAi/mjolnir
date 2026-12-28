@@ -131,7 +131,7 @@ func (c *Controller) prepareResumeRepositoryOrigin(ctx context.Context, sessionI
 			BundleID:         bundleID,
 			RepositoryID:     repositoryID,
 			MissingCommit:    missingCommit,
-			ArchivedOrigin:   archived.Metadata.Origin,
+			ArchivedOrigin:   core.DisplayURL(archived.Metadata.Origin),
 			ConfiguredOrigin: replacementSource.SourceLabel(),
 		}}, nil
 	}
@@ -310,7 +310,7 @@ func deferredMailCommandsFromMailboxBody(mailbox *core.CanonicalMailbox) []struc
 	return commands
 }
 
-func restoreArchiveProjectionBody(ctx context.Context, sessionID string, canonicalSession *core.CanonicalSessionSnapshot, projectionBuild *core.JoinHandle[async.Result[core.MaterializedSession]], discardQueuedPrompts bool, preserveMoveQueue bool, mirrorMailbox *struct {
+func restoreArchiveProjectionBody(ctx context.Context, sessionID string, canonicalSession *core.CanonicalSessionSnapshot, projectionBuild *core.JoinHandle[async.Result[core.MaterializedSession]], queuePolicy checkpoint.QueueRestorePolicy, preserveMoveQueue bool, mirrorMailbox *struct {
 	V0 core.CanonicalMailbox
 	V1 uint64
 }, mirrorResults mirrorProjectedResults) error {
@@ -320,21 +320,27 @@ func restoreArchiveProjectionBody(ctx context.Context, sessionID string, canonic
 	} else if canonicalSession.Mailbox != nil {
 		mirror = &store.MirrorMailboxSeed{Mailbox: canonicalSession.Mailbox, Ordinal: canonicalSession.EventFrontier}
 	}
+	prompts, hold := queuePolicy.RestoredQueue(canonicalSession)
+	var queue *[]core.MaterializedQueuedPrompt
+	if preserveMoveQueue {
+		// The Move keeps ownership of its full queue until admission.
+		if mirrorMailbox != nil {
+			full := transcript.MaterializedQueuedPromptsFromCanonical(canonicalSession.QueuedPrompts)
+			queue = &full
+		}
+	} else if queuePolicy != checkpoint.QueueRestorePolicyRestore || mirrorMailbox != nil || hold != nil {
+		selected := transcript.MaterializedQueuedPromptsFromCanonical(prompts)
+		queue = &selected
+	}
 	build := projectionBuild
 	if build == nil {
-		var queue *[]core.MaterializedQueuedPrompt
-		if discardQueuedPrompts && !preserveMoveQueue {
-			queue = &[]core.MaterializedQueuedPrompt{}
-		} else if mirrorMailbox != nil {
-			prompts := transcript.MaterializedQueuedPromptsFromCanonical(canonicalSession.QueuedPrompts)
-			queue = &prompts
-		}
 		advanced, err := store.AdvanceProjectionGenerationIfFrontierWithMirror(
 			sessionID,
 			canonicalSession.EventFrontier,
 			canonicalSession.EventFrontierDigest,
 			queue,
 			mirror,
+			hold.Operation(),
 		)
 		if err != nil {
 			return err
@@ -360,11 +366,11 @@ func restoreArchiveProjectionBody(ctx context.Context, sessionID string, canonic
 		return fmt.Errorf("rebuild the restored projection: %w", joined.Err)
 	}
 	restoredProjection := joined.Value
-	if discardQueuedPrompts && !preserveMoveQueue {
-		restoredProjection.QueuedPrompts = []core.MaterializedQueuedPrompt{}
+	if queue != nil {
+		restoredProjection.QueuedPrompts = *queue
 	}
 	preserveQueueInStore := preserveMoveQueue && mirrorMailbox == nil
-	return store.SaveRestoredMaterializedSession(&restoredProjection, preserveQueueInStore, mirror)
+	return store.SaveRestoredMaterializedSession(&restoredProjection, preserveQueueInStore, mirror, hold.Operation())
 }
 
 func rawConversionPreviewForBody(session *core.SessionRecord, checkout core.Checkout, config *core.Config, executor core.CommandExecutor) (core.RawConversionPreview, error) {
@@ -422,17 +428,22 @@ func checkpointSourceMissingCommitBody(configured *core.ProjectRepository, accep
 			slog.Warn("could not remove the repository source preflight", "path", staging, "error", err.Error())
 		}
 	}()
-	repository := filepath.Join(staging, "repository.git")
-	initialize := core.NewCommandSpec("git", []string{"init", "--bare", "--quiet", repository}).
-		WithPurpose("initialize repository source preflight")
-	if _, err := checkedPreflightGit(executor, initialize); err != nil {
-		return "", false, err
+	initialize := func(name string) (string, error) {
+		repository := filepath.Join(staging, name)
+		command := core.NewCommandSpec("git", []string{"init", "--bare", "--quiet", repository}).
+			WithPurpose("initialize repository source preflight")
+		_, err := checkedPreflightGit(executor, command)
+		return repository, err
 	}
-	missing, err := checkpoint.CheckpointBundlePrerequisites(archived)
+	repository, err := initialize("repository.git")
 	if err != nil {
 		return "", false, err
 	}
-	if len(missing) == 0 {
+	required, err := checkpoint.CheckpointBundlePrerequisites(archived)
+	if err != nil {
+		return "", false, err
+	}
+	if len(required) == 0 {
 		if archived.Metadata.HeadCommit == "" {
 			// The probe below fetches HEAD, which this branch does not have.
 			return "", false, nil
@@ -446,28 +457,47 @@ func checkpointSourceMissingCommitBody(configured *core.ProjectRepository, accep
 		}
 		return "", false, nil
 	}
-	// The restore clone will obtain the reachable ancestry. This probe only
-	// needs to establish that the source still serves each boundary object, so
-	// stop at that object instead of downloading and walking its whole graph.
-	fetch, err := prepareSourceCommitFetch(executor, repository, configured, acceptedSource, githubToken)
+	probe, err := prepareSourceProbe(executor, configured, acceptedSource, githubToken)
 	if err != nil {
 		return "", false, err
 	}
-	for _, commit := range missing {
-		output, err := fetchSourceCommit(executor, fetch, commit)
+	if err := probe.useScratch(repository); err != nil {
+		return "", false, err
+	}
+	out, err := probe.run("list checkpoint source refs", nil, "ls-remote", "--", probe.prepared.Address, "HEAD", "refs/heads/*", "refs/tags/*")
+	if err != nil {
+		return "", false, err
+	}
+	tips, head := core.AdvertisedGitTips(string(out))
+	if head != "" && tips[head] == "" {
+		tips[head] = "HEAD"
+	}
+	// Limit the transfer even on servers that ignore object filters.
+	if specs := tipRefspecs(required, tips); len(specs) > 0 {
+		_, missing, err := probe.fetchAndCheck(repository, required, specs, true)
+		if err == nil && !missing {
+			return "", false, nil
+		}
+		if err != nil && (errors.Is(err, core.ErrOperationCancelled) || errors.Is(err, context.Canceled) || executor.CancellationRequested()) {
+			return "", false, err
+		}
+		// A tip can move or disappear after the listing. Let a fresh
+		// wildcard fetch decide, without the depth-one shallow boundary.
+		repository, err = initialize("history.git")
 		if err != nil {
 			return "", false, err
 		}
-		if output.Status != 0 {
-			stderr := lossyText(output.Stderr)
-			if sourceDoesNotHaveCommit(stderr) {
-				return commit, true, nil
-			}
-			return "", false, fmt.Errorf("could not check configured source %s: %s", core.RustDebugString(configured.SourceLabel()), strings.TrimSpace(stderr))
+		if err := probe.useScratch(repository); err != nil {
+			return "", false, err
 		}
 	}
-	// Do not re-index the bundle against this deliberately shallow probe: the
-	// shallow marker would make Git report artificial connectivity failures.
-	// The real restore applies it to the full source clone.
-	return "", false, nil
+	// Fetch the clone's refs as they exist now. HEAD may have appeared
+	// or disappeared since the listing, so match it with a wildcard
+	// outside the namespace of branches such as HEAD/topic.
+	specs := []string{
+		"refs/heads/*:refs/mj-preflight/branches/*",
+		"refs/tags/*:refs/mj-preflight/tags/*",
+		"HEAD*:refs/mj-preflight/head*",
+	}
+	return probe.fetchAndCheck(repository, required, specs, false)
 }

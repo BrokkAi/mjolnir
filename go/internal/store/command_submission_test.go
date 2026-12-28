@@ -299,7 +299,7 @@ func TestAcceptedCommandRollbackAndReplay(t *testing.T) {
 	unchanged.Close()
 	cut.AppliedEventOrdinal = 1
 	cut.AppliedEventDigest = EventDigest(1)
-	if err := SaveRestoredMaterializedSession(cut, false, nil); err != nil {
+	if err := SaveRestoredMaterializedSession(cut, false, nil, nil); err != nil {
 		t.Fatal(err)
 	}
 	for _, tc := range []struct {
@@ -412,11 +412,11 @@ func TestRolledBackTurnStaysDiscardedUntilReplayed(t *testing.T) {
 	}
 	mailboxTestExec(t, db, `INSERT INTO session_turn_usage(session_id,command_id,completed_ordinal,body) VALUES ('tombstone','turn',30,'{"accepted_ordinal":25}'), ('tombstone','retained',30,'{"accepted_ordinal":19}')`)
 	db.Close()
-	if err := SaveRestoredMaterializedSession(cut, false, nil); err != nil {
+	if err := SaveRestoredMaterializedSession(cut, false, nil, nil); err != nil {
 		t.Fatal(err)
 	}
 	// A second restore at the same cut must retain discarded-command markers.
-	if err := SaveRestoredMaterializedSession(cut, false, nil); err != nil {
+	if err := SaveRestoredMaterializedSession(cut, false, nil, nil); err != nil {
 		t.Fatal(err)
 	}
 	for i := uint64(21); i <= 40; i++ {
@@ -494,7 +494,7 @@ func TestRestoredQueueWinsOverDiscardedUsage(t *testing.T) {
 	}
 	accepted := uint64(19)
 	cut.QueuedPrompts = []core.MaterializedQueuedPrompt{{CommandID: "Q", Content: []any{map[string]any{"type": "text", "text": "keep me"}}, QueuedAtMs: 1, AcceptedOrdinal: &accepted}}
-	if err := SaveRestoredMaterializedSession(&cut, false, nil); err != nil {
+	if err := SaveRestoredMaterializedSession(&cut, false, nil, nil); err != nil {
 		t.Fatal(err)
 	}
 	check := func(command core.RelayCommand, want CommandSubmissionState) {
@@ -611,7 +611,7 @@ func TestRestoredQueuedConfigsClearOnlyTheirResults(t *testing.T) {
 	for _, id := range []string{"queued-cfg-ok", "queued-cfg-err"} {
 		cut.QueuedPrompts = append(cut.QueuedPrompts, core.MaterializedQueuedPrompt{CommandID: id, Kind: core.QueuedCommandKindSetConfig{Key: "model", Value: "x"}, Content: []any{}, QueuedAtMs: 1})
 	}
-	if err := SaveRestoredMaterializedSession(&cut, true, nil); err != nil {
+	if err := SaveRestoredMaterializedSession(&cut, true, nil, nil); err != nil {
 		t.Fatal(err)
 	}
 	for _, id := range []string{"queued-cfg-ok", "queued-cfg-err"} {
@@ -619,7 +619,7 @@ func TestRestoredQueuedConfigsClearOnlyTheirResults(t *testing.T) {
 			t.Fatalf("preserved %s: %v %v", id, done, err)
 		}
 	}
-	if err := SaveRestoredMaterializedSession(&cut, false, nil); err != nil {
+	if err := SaveRestoredMaterializedSession(&cut, false, nil, nil); err != nil {
 		t.Fatal(err)
 	}
 	for _, id := range []string{"queued-cfg-ok", "queued-cfg-err"} {

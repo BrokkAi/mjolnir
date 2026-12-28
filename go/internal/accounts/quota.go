@@ -416,30 +416,26 @@ func (p *QuotaReportPublication) VerificationRefusalWords(profileID string) (l10
 
 type QuotaReportMap = map[string]QuotaReportPublication
 
-// ProbeResult is one finished check from QuotaManager.StartProbe. It still
-// owns the profile's cached client: hand it to QuotaManager.FinishProbe, or
-// Discard it when the check no longer applies.
+// ProbeResult owns a completed check's client until FinishProbe takes it.
 type ProbeResult struct {
-	outcome QuotaRefreshOutcome
+	Outcome QuotaRefreshOutcome
 	client  *CodexUsageClient
 }
 
-// Discard sets aside a result whose profile changed or left while it ran: it
-// stops the client it was made with and returns its outcome unrecorded.
-func (r ProbeResult) Discard(ctx context.Context) QuotaRefreshOutcome {
-	if r.client != nil {
-		r.client.Shutdown(ctx, slog.Default())
+// Discard stops any client not taken by FinishProbe.
+func (r *ProbeResult) Discard(ctx context.Context) {
+	if client := r.client; client != nil {
+		r.client = nil
+		client.Shutdown(ctx, slog.Default())
 	}
-	return r.outcome
 }
 
-// FailedCheck is the outcome of a check whose task ended without a result.
-func FailedCheck(request *QuotaRefreshRequest, failure string) QuotaRefreshOutcome {
-	return QuotaRefreshOutcome{
-		CacheIdentity:      request.CacheIdentity(),
-		Report:             failureReport(request.ProfileID, request.Harness, failure, core.EpochSeconds(), nil),
-		CredentialsChanged: false,
-	}
+// FailedCheck gives a task that ended without a result a report of its own.
+func FailedCheck(request *QuotaRefreshRequest, failure string) ProbeResult {
+	return ProbeResult{Outcome: QuotaRefreshOutcome{
+		CacheIdentity: request.CacheIdentity(),
+		Report:        failureReport(request.ProfileID, request.Harness, failure, core.EpochSeconds(), nil),
+	}}
 }
 
 // refusedSchedule is the hold and next check of a check the provider
@@ -534,41 +530,29 @@ func (m *QuotaManager) StartProbe(request QuotaRefreshRequest) func(ctx context.
 	return func(ctx context.Context) ProbeResult {
 		logger := slog.With("profile_id", quotaDisplay(request.ProfileID))
 		outcome, codexClient := refreshProfileWithCacheRoot(ctx, logger, request, codexClient, cacheRoot)
-		return ProbeResult{outcome: outcome, client: codexClient}
+		return ProbeResult{Outcome: outcome, client: codexClient}
 	}
 }
 
 // FinishProbe applies a check StartProbe started: it keeps its client, holds
 // a rate-limited profile at its last reading, and records the report.
-func (m *QuotaManager) FinishProbe(result ProbeResult) QuotaRefreshOutcome {
-	outcome := result.outcome
+func (m *QuotaManager) FinishProbe(result *ProbeResult) {
+	report := &result.Outcome.Report
+	previous := m.Report(report.ProfileID)
+	if report.RateLimitedUntilEpochSeconds != nil {
+		*report = HoldReport(previous, *report)
+	}
+	// Preserve the provider's hold even if logging panics. The caller
+	// still owns the client until we finish applying the result.
+	m.Seed(*report)
+	logQuotaChange(previous, report)
 	if result.client != nil {
 		if m.codexClients == nil {
 			m.codexClients = map[string]*CodexUsageClient{}
 		}
-		m.codexClients[outcome.Report.ProfileID] = result.client
+		m.codexClients[report.ProfileID] = result.client
+		result.client = nil
 	}
-	previous := m.Report(outcome.Report.ProfileID)
-	if outcome.Report.RateLimitedUntilEpochSeconds != nil {
-		outcome = QuotaRefreshOutcome{
-			CacheIdentity:      outcome.CacheIdentity,
-			Report:             HoldReport(previous, outcome.Report),
-			CredentialsChanged: outcome.CredentialsChanged,
-		}
-	}
-	logQuotaChange(previous, &outcome.Report)
-	m.Seed(outcome.Report)
-	return outcome
-}
-
-// FailProbe records a check whose task ended without a result, so its
-// profile shows the failure instead of a check that never ends. The client
-// it held is gone with the task.
-func (m *QuotaManager) FailProbe(request *QuotaRefreshRequest, failure string) QuotaRefreshOutcome {
-	outcome := FailedCheck(request, failure)
-	logQuotaChange(m.Report(request.ProfileID), &outcome.Report)
-	m.Seed(outcome.Report)
-	return outcome
 }
 
 // stopClientsOutsideBatch stops the cached clients whose profiles are not in
@@ -577,17 +561,11 @@ func (m *QuotaManager) FailProbe(request *QuotaRefreshRequest, failure string) Q
 // has. Each one owns a live `codex app-server` child that nothing would ever
 // hand back to a refresh again, so it would run until the controller exits.
 func (m *QuotaManager) stopClientsOutsideBatch(ctx context.Context, keep map[string]struct{}) {
-	var stranded []string
 	for profileID := range m.codexClients {
 		if _, kept := keep[profileID]; !kept {
-			stranded = append(stranded, profileID)
+			m.Forget(ctx, profileID)
+			slog.Info("stopped the quota client of a removed profile", "profile_id", profileID)
 		}
-	}
-	for _, profileID := range stranded {
-		client := m.codexClients[profileID]
-		delete(m.codexClients, profileID)
-		slog.Info("stopping the quota client of a removed profile", "profile_id", profileID)
-		client.Shutdown(ctx, slog.Default())
 	}
 }
 

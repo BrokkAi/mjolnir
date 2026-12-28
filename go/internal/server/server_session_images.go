@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"maps"
 	"os"
 	"slices"
@@ -18,6 +19,7 @@ import (
 	"sync/atomic"
 	"unicode/utf8"
 
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/harnessinstall"
@@ -113,7 +115,8 @@ func (b *ImageBuilds) Start(request client.ImageRequest, status bool, shutdown c
 		defer b.tasks.Done()
 		outcome := func() (outcome imageOutcome) {
 			defer func() {
-				if recovered := recover(); recovered != nil {
+				if p := async.CapturePanic(recover()); p != nil {
+					slog.Error("image build task panicked", "operation_id", operationID, "panic", p.Error(), "stack", p.Stack)
 					outcome = imageOutcome{failure: "image build task panicked; rerun mj image build"}
 				}
 			}()

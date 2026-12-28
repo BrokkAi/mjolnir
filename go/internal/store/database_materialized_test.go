@@ -267,7 +267,7 @@ func TestSettledCommandsAreReadAtTheProjectionFrontier(t *testing.T) {
 	}
 	// Acceptance order, then ID; a terminal after the frontier is not yet
 	// one, and no row without a kind, accepted after the frontier or discarded.
-	wantUnfinished := []UnfinishedCommand{
+	wantUnfinished := []CutCommand{
 		{CommandID: "after-frontier", Kind: core.RelayCommandKindSteer},
 		{CommandID: "unsettled", Kind: core.RelayCommandKindSteer},
 		{CommandID: "unsettled-b", Kind: core.RelayCommandKindClearContext},

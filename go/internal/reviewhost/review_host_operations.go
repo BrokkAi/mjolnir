@@ -159,8 +159,8 @@ func (s *HostState) SpawnOperation(sessionID string, reply *async.OneshotSender[
 	task := core.Spawn(func() struct{} {
 		held := func() (value any, err error) {
 			defer func() {
-				if recovered := recover(); recovered != nil {
-					slog.Error("push review operation task panicked", "session_id", owner, "operation", name, "panic", fmt.Sprint(recovered))
+				if p := async.CapturePanic(recover()); p != nil {
+					slog.Error("push review operation task panicked", "session_id", owner, "operation", name, "panic", p.Error(), "stack", p.Stack)
 					value, err = nil, StartRefusal(fmt.Sprintf("push review %s task panicked", name))
 				}
 			}()

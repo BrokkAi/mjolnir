@@ -645,6 +645,16 @@ func recoverWorkerWithAdmission(ctx context.Context, plan sessiontypes.WorkerRec
 	panic(fmt.Sprintf("unclassified worker restart recovery %d", core.WorkerRestartMachineRecoveryOf(liveness, restartPending, restartUnresponsive)))
 }
 
+// A failed dispatch can still have reached the target. Keep probing for
+// evidence while the actor backs off further starts.
+func workerStartFailure(err error) *workerstaging.StartCommandError {
+	var failure *workerstaging.StartCommandError
+	if errors.As(err, &failure) {
+		return failure
+	}
+	return nil
+}
+
 // resumeRecoveryLaunch continues a dispatch whose acknowledgement was lost
 // with the daemon. The target record, not the new permit's ID, owns the boot.
 //
@@ -791,7 +801,7 @@ func resumeRecoveryLaunch(ctx context.Context, plan *sessiontypes.WorkerRecovery
 			}
 			command := workerstaging.StartFencedWorkerCommand(&plan.LaunchLocator, plan.LaunchRoot, record.BootInputs, record.OperationID, record.Revision)
 			if _, err := targets.ExecuteChecked(executor, command); err != nil {
-				return nil, err
+				return nil, &workerstaging.StartCommandError{Err: err}
 			}
 			return &WorkerRecoveryOutcome{Kind: WorkerRecoveryOutcomeKindRedispatchedPending, ExitCause: pendingLaunchCause}, nil
 		case worker.LaunchAccepted:

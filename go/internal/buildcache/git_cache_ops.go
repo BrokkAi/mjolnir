@@ -227,11 +227,17 @@ func (p gitCachePrepare) refreshMirror(git cacheGit, entry, staging, observed st
 		// A plain clone, without -C: it takes the source's object format,
 		// records remote.origin.url, sets HEAD from the advertisement it
 		// fetched, and keeps the working directory, from which a relative
-		// path in an SSH command resolves. The core.sshCommand read before
-		// it cannot see configuration for the repository the clone creates,
-		// such as an includeIf gitdir rule (#3168).
+		// path in an SSH command resolves.
 		repository := filepath.Join(partial, "repo.git")
-		if _, err := git.remote("clone", "--mirror", "--", p.Source, repository); err != nil {
+		args := []string{"clone", "--mirror", "--", p.Source, repository}
+		command, err := git.remoteCommand(args)
+		if err != nil {
+			return err
+		}
+		if err := core.UnattendedGitClone(&command, git.executor, staging); err != nil {
+			return err
+		}
+		if _, err := git.execute(command, args); err != nil {
 			return err
 		}
 		if _, err := git.run("-C", repository, "config", "gc.auto", "0"); err != nil {
@@ -433,12 +439,23 @@ func (g cacheGit) execute(command core.CommandSpec, arguments []string) ([]byte,
 // remote runs Git against the source, answering GitHub's credential requests
 // with the token.
 func (g cacheGit) remote(arguments ...string) ([]byte, error) {
+	command, err := g.remoteCommand(arguments)
+	if err != nil {
+		return nil, err
+	}
+	if err := core.UnattendedNetworkGit(&command, g.executor); err != nil {
+		return nil, err
+	}
+	return g.execute(command, arguments)
+}
+
+func (g cacheGit) remoteCommand(arguments []string) (core.CommandSpec, error) {
 	var token *string
 	if g.token != nil {
 		var err error
 		token, err = g.token()
 		if err != nil {
-			return nil, err
+			return core.CommandSpec{}, err
 		}
 	}
 	if token != nil {
@@ -448,10 +465,7 @@ func (g cacheGit) remote(arguments ...string) ([]byte, error) {
 	if token != nil {
 		command = command.WithSensitiveEnv("GH_TOKEN", []byte(*token))
 	}
-	if err := core.UnattendedNetworkGit(&command, g.executor); err != nil {
-		return nil, err
-	}
-	return g.execute(command, arguments)
+	return command, nil
 }
 
 // has reports whether repository holds commit.

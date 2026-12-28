@@ -4,6 +4,7 @@ package store
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"reflect"
@@ -711,5 +712,44 @@ func TestPendingMailboxBatchesDoNotStarveOtherTargets(t *testing.T) {
 	delegationMust(t, err)
 	if len(all) != 601 {
 		t.Fatalf("all = %d", len(all))
+	}
+}
+
+func TestSubagentRegistrationReplaysBeforeWorkerCap(t *testing.T) {
+	if !delegationIsolated(t, "MJ_TEST_REGISTRATION_REPLAY", "registration-replay", t.Name()) {
+		return
+	}
+	writer := InstallIsolatedTestWriter()
+	defer writer.Shutdown()
+	parent := session("parent", "project")
+	parent.State = core.SessionStateRunning
+	delegationMust(t, SaveSession(&parent))
+	register := func(id, key string) (core.SubagentRecord, bool, error) {
+		child := session(id, "project")
+		child.State = core.SessionStateRunning
+		relation := testSubagent(parent.ID, id)
+		relation.RequestKey = key
+		limit := 1
+		return RegisterSubagentWithStartupAdmitted(&child, &relation, nil, nil, nil, false, &limit, "")
+	}
+	first, created, err := register("first", "request")
+	delegationMust(t, err)
+	if !created || first.ChildSessionID != "first" {
+		t.Fatalf("first registration = %+v, created=%v", first, created)
+	}
+	replay, created, err := register("retry", "request")
+	delegationMust(t, err)
+	if created || !reflect.DeepEqual(first, replay) {
+		t.Fatalf("replay = %+v, created=%v, want %+v", replay, created, first)
+	}
+	committed, err := WriterCommittedState()
+	delegationMust(t, err)
+	if committed.State.Sessions.GetShared("retry") != nil {
+		t.Fatal("replay inserted a second session")
+	}
+	_, _, err = register("other", "fresh")
+	var full SlotsFullRefusal
+	if !errors.As(err, &full) || len(full.Live) != 1 || full.Live[0].ChildSessionID != first.ChildSessionID {
+		t.Fatalf("fresh request should be refused because first occupies the only slot, got %v", err)
 	}
 }

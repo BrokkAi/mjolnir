@@ -50,7 +50,9 @@ func runGit(encoded string) int {
 		if err := core.ValidateInheritedEnvironmentName(request.SkipWhenEnvSet); err != nil {
 			return reportMainError(err)
 		}
-		if _, set := os.LookupEnv(request.SkipWhenEnvSet); set {
+		// The SSH config read names GIT_SSH_COMMAND on the wire. Git can
+		// also inherit an executable through GIT_SSH.
+		if _, set := os.LookupEnv(request.SkipWhenEnvSet); set || (request.SkipWhenEnvSet == "GIT_SSH_COMMAND" && core.GitSSHEnvironmentSet()) {
 			return 0
 		}
 	}

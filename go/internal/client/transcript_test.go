@@ -911,6 +911,26 @@ func TestAnAnsweredQuestionIsWordedInTheBrowserEntry(t *testing.T) {
 	}
 }
 
+func TestFailedCommandKeepsFullOutputForEachReader(t *testing.T) {
+	output := strings.Repeat("x", BrowserLineBytes+1) + "\nexited 1"
+	item := transcriptItem(1, core.TranscriptBodyTool{
+		Call: transcriptCall(t, `{"toolCallId":"fail","title":"Bash","kind":"execute","status":"failed","rawInput":{"command":"false"},"_meta":{"hel.dev/fallback-terminal":true}}`),
+		TerminalOutputs: []core.TerminalOutputRecord{
+			{TerminalID: "a", Output: core.PackedTextPlain(output), ExitCode: new(uint32(1))},
+			{TerminalID: "b", Signal: new("TERM")},
+		},
+	})
+	entry := MaterializedChatEntry(item, 1)
+	fr := l10n.For("fr")
+	want := "\n" + output + "\ncode de sortie 1\narrêté par TERM"
+	if got := EntryTextIn(&entry, TranscriptRenderModeRaw, fr); got != "Bash"+want {
+		t.Errorf("raw command lost its title, output or translated statuses: %q", got)
+	}
+	if got := EntryTextIn(&entry, TranscriptRenderModeRich, fr); got != "false"+want {
+		t.Errorf("Rich command lost its summary, output or translated statuses: %q", got)
+	}
+}
+
 func TestInlineToolProjectionKeepsThoughtsAndPreviewsOutput(t *testing.T) {
 	t.Run("terminal status", func(t *testing.T) {
 		session := core.MaterializedSessionEmpty("terminal")
