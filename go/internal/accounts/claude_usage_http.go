@@ -10,6 +10,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 
 	"golang.org/x/net/http/httpproxy"
@@ -35,14 +36,20 @@ func claudeUsageClient(environment map[string]string) (*http.Client, error) {
 		}
 		if !strings.Contains(proxy, "://") {
 			if _, _, err := net.SplitHostPort(proxy); err != nil || strings.ContainsAny(proxy, "/@") {
-				return nil, fmt.Errorf("invalid HTTP or HTTPS proxy in %s", name)
+				return nil, fmt.Errorf("invalid proxy in %s", name)
 			}
 			proxy = "http://" + proxy
 		}
 		// httpproxy silently ignores malformed URLs. Keep credentials out of errors.
 		u, err := url.Parse(proxy)
-		if err != nil || u.Hostname() == "" || (u.Scheme != "http" && u.Scheme != "https") {
-			return nil, fmt.Errorf("invalid HTTP or HTTPS proxy in %s", name)
+		if err != nil || u.Hostname() == "" {
+			return nil, fmt.Errorf("invalid proxy in %s", name)
+		}
+		switch u.Scheme {
+		case "http", "https", "socks5", "socks5h":
+			// All proxy schemes supported by net/http.Transport.
+		default:
+			return nil, fmt.Errorf("unsupported proxy scheme in %s", name)
 		}
 		config.HTTPSProxy = proxy
 		if name == "http_proxy" || name == "HTTP_PROXY" {
@@ -120,65 +127,103 @@ func claudeUsageRoots(profile map[string]string, get func(string) string) (*x509
 		return nil, nil
 	}
 	var roots *x509.CertPool
+	var err error
 	if file == "" && dirs == "" {
-		var err error
 		roots, err = x509.SystemCertPool()
 		if err != nil {
 			return nil, fmt.Errorf("load system trust store: %w", err)
 		}
 	} else {
-		roots = x509.NewCertPool()
-	}
-	add := func(name, path string) (bool, error) {
-		data, err := os.ReadFile(path)
+		// Go 1.27 crypto/x509/root_linux.go searches the file and directory
+		// lists independently. Darwin and Windows have no default disk paths.
+		var files, directories []string
+		if runtime.GOOS == "linux" {
+			files = []string{
+				"/etc/ssl/certs/ca-certificates.crt",
+				"/etc/pki/tls/certs/ca-bundle.crt",
+				"/etc/ssl/ca-bundle.pem",
+				"/etc/pki/tls/cacert.pem",
+				"/etc/pki/ca-trust/extracted/pem/tls-ca-bundle.pem",
+				"/etc/ssl/cert.pem",
+			}
+			directories = []string{"/etc/ssl/certs", "/etc/pki/tls/certs"}
+		}
+		roots, err = claudeDiskRoots(file, dirs, files, directories)
 		if err != nil {
-			return false, fmt.Errorf("%s: %w", name, err)
-		}
-		ok := roots.AppendCertsFromPEM(data)
-		if !ok && name != "SSL_CERT_DIR" {
-			return false, fmt.Errorf("%s: no valid PEM certificates in %s", name, path)
-		}
-		return ok, nil
-	}
-	if file != "" {
-		if _, err := add("SSL_CERT_FILE", file); err != nil {
 			return nil, err
 		}
 	}
+	if extra != "" {
+		if err := addClaudeCAFile(roots, "NODE_EXTRA_CA_CERTS", extra); err != nil {
+			return nil, err
+		}
+	}
+	return roots, nil
+}
+
+func addClaudeCAFile(roots *x509.CertPool, name, path string) error {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return fmt.Errorf("%s: %w", name, err)
+	}
+	if !roots.AppendCertsFromPEM(data) {
+		return fmt.Errorf("%s: no valid PEM certificates in %s", name, path)
+	}
+	return nil
+}
+
+// Match crypto/x509's best-effort search of default sources, but report
+// failures for paths explicitly selected by the profile.
+func claudeDiskRoots(file, dirs string, defaultFiles, defaultDirs []string) (*x509.CertPool, error) {
+	roots := x509.NewCertPool()
+	if file != "" {
+		if err := addClaudeCAFile(roots, "SSL_CERT_FILE", file); err != nil {
+			return nil, err
+		}
+	} else {
+		for _, path := range defaultFiles {
+			if data, err := os.ReadFile(path); err == nil {
+				roots.AppendCertsFromPEM(data)
+				break
+			}
+		}
+	}
+	directories := defaultDirs
+	if dirs != "" {
+		directories = filepath.SplitList(dirs)
+	}
 	hasDir := false
-	for _, dir := range filepath.SplitList(dirs) {
+	for _, dir := range directories {
 		if dir == "" {
 			continue
 		}
 		hasDir = true
 		entries, err := os.ReadDir(dir)
-		if err != nil {
+		if err != nil && dirs != "" {
 			return nil, fmt.Errorf("SSL_CERT_DIR: %w", err)
 		}
 		found := false
 		for _, entry := range entries {
-			// Certificate directories can also contain README files, CRLs
-			// and symlinks to other directories.
+			// Directories also contain README files, CRLs and symlinks.
 			path := filepath.Join(dir, entry.Name())
-			if info, err := os.Stat(path); err == nil && info.Mode().IsRegular() {
-				ok, err := add("SSL_CERT_DIR", path)
-				if err != nil {
-					return nil, err
-				}
-				found = found || ok
+			if info, err := os.Stat(path); err != nil || !info.Mode().IsRegular() {
+				continue
 			}
+			data, err := os.ReadFile(path)
+			if err != nil {
+				if dirs != "" {
+					return nil, fmt.Errorf("SSL_CERT_DIR: %w", err)
+				}
+				continue
+			}
+			found = roots.AppendCertsFromPEM(data) || found
 		}
-		if !found {
+		if dirs != "" && !found {
 			return nil, fmt.Errorf("SSL_CERT_DIR: no certificates in %s", dir)
 		}
 	}
 	if dirs != "" && !hasDir {
 		return nil, errors.New("SSL_CERT_DIR: no directory specified")
-	}
-	if extra != "" {
-		if _, err := add("NODE_EXTRA_CA_CERTS", extra); err != nil {
-			return nil, err
-		}
 	}
 	return roots, nil
 }

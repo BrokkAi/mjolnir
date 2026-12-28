@@ -96,6 +96,23 @@ func TestClaudeUsageProfileHTTPS(t *testing.T) {
 			t.Fatalf("%s ignored", key)
 		}
 	}
+	// Go's default transport supported both SOCKS spellings before the
+	// client started resolving proxy settings per profile.
+	for _, scheme := range []string{"socks5", "socks5h"} {
+		t.Run(scheme, func(t *testing.T) {
+			addr := scheme + "://127.0.0.1:1080"
+			t.Setenv("HTTPS_PROXY", addr)
+			client, err := claudeUsageClient(nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			req := httptest.NewRequest(http.MethodGet, usageURL, nil)
+			proxy, err := client.Transport.(*http.Transport).Proxy(req)
+			if err != nil || proxy == nil || proxy.String() != addr {
+				t.Fatalf("proxy = %v, %v, want %s", proxy, err, addr)
+			}
+		})
+	}
 	const proxyURL = "http://127.0.0.1:8080"
 	client, err := claudeUsageClient(map[string]string{"HTTPS_PROXY": proxyURL, "NO_PROXY": "usage.invalid"})
 	if err != nil {
