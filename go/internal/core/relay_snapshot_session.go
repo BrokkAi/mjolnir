@@ -36,6 +36,36 @@ func (o *RelayObservationSessionUpdate) quietText() bool {
 	return o.Quiet && o.Update.Kind == acpschema.SessionUpdateKindAgentMessageChunk
 }
 
+// PlanRecoveryID identifies the worker's recovery form and its durable
+// intent. It is separate from the selectors reporting the actual mode.
+const PlanRecoveryID = "mj-plan-recovery"
+
+// PlanRequirement is what the next bridge must do before dispatch.
+// Empty leaves the choice with the harness.
+type PlanRequirement string
+
+const (
+	RestorePlan PlanRequirement = "restore"
+	AskPlan     PlanRequirement = "pending"
+	// Plan was unavailable before this switch could reach the bridge.
+	// The same native session can continue without an exit RPC.
+	AskPlanUnavailable PlanRequirement = "pending-unavailable"
+)
+
+func (p PlanRequirement) DecisionPending() bool {
+	return p == AskPlan || p == AskPlanUnavailable
+}
+
+// PlanDecisionAccepted is shared by the relay and archive folds. The
+// worker only publishes this answer after a confirmed retry or a waiver.
+func PlanDecisionAccepted(id, action string) bool {
+	return action == "accept" && strings.HasPrefix(id, PlanRecoveryID+"-")
+}
+
+func (s *RelaySnapshot) PlanDecisionPending() bool {
+	return PlanRequirement(s.Config[PlanRecoveryID]).DecisionPending()
+}
+
 // SessionModeKeys are the configuration keys that hold the session's mode:
 // the Mode selector and Codex's collaboration mode.
 var SessionModeKeys = [...]string{"mode", "collaboration_mode"}
@@ -573,6 +603,9 @@ func (s *RelaySnapshot) ApplyElicitationResolved(elicitationID, action string, r
 	}
 	pendingRequest := snapshot.PendingElicitations[elicitationID]
 	delete(snapshot.PendingElicitations, elicitationID)
+	if pending && PlanDecisionAccepted(elicitationID, action) {
+		delete(snapshot.Config, PlanRecoveryID)
+	}
 	if input, ok := TrustedUserInputFromElicitation(
 		// Legacy bridges could reuse IDs. The ordinal distinguishes their
 		// answers.
