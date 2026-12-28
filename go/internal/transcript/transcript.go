@@ -1561,20 +1561,28 @@ func summarizeCall(call *syntax.CallExpr, source string, nesting int) (string, b
 	if !ok {
 		return "", false
 	}
+	return summarizeInvocationWithLiterals(executable, shellInvocationArguments(call, source), nesting)
+}
+
+func shellInvocationArguments(call *syntax.CallExpr, source string) []invocationArgument {
 	arguments := make([]invocationArgument, len(call.Args)-1)
 	for i, argument := range call.Args[1:] {
 		text := strings.TrimSpace(wordText(argument, source))
 		arguments[i] = invocationArgument{word: argument, source: source, value: stripMatchingQuotes(text), literal: text != "" && !isDynamicWord(argument)}
 	}
-	return summarizeInvocationWithLiterals(executable, arguments, nesting)
+	return arguments
 }
 
 func summarizeInvocation(executable string, arguments []string) (string, bool) {
+	return summarizeInvocationWithLiterals(executable, literalInvocationArguments(arguments), 0)
+}
+
+func literalInvocationArguments(arguments []string) []invocationArgument {
 	literals := make([]invocationArgument, len(arguments))
 	for i, value := range arguments {
 		literals[i] = invocationArgument{value: value, literal: true}
 	}
-	return summarizeInvocationWithLiterals(executable, literals, 0)
+	return literals
 }
 
 func summarizeInvocationWithLiterals(executable string, arguments []invocationArgument, nesting int) (string, bool) {
@@ -1720,7 +1728,13 @@ invocations:
 				}
 				words = append(words, argument.value)
 				if basename == "gh" && (firstVerb == "issue" || firstVerb == "pr") {
-					words = append(words, ghShellTargets(firstVerb, argument.value, arguments[index+2:])...)
+					if argument.value == "view" {
+						if target, _ := ghView(arguments); target != "" {
+							words = append(words, target)
+						}
+					} else {
+						words = append(words, ghShellTargets(firstVerb, argument.value, arguments[index+2:])...)
+					}
 				}
 			}
 		}

@@ -246,11 +246,11 @@ func ghShellTargets(group, verb string, args []invocationArgument) []string {
 		if arg.word != nil {
 			value, _ = shellLiteralText(arg.word, arg.source)
 		}
-		ref, ok := core.ParseGithubSubscribeTarget(value)
-		if !ok || (ref.Owner != nil && !strings.HasPrefix(value, "https://")) {
+		target := ghShellTarget(value)
+		if target == "" {
 			break
 		}
-		targets = append(targets, core.FormatGithubItemTitle(nil, ref.Number, "", 80))
+		targets = append(targets, target)
 		if group != "issue" || verb != "edit" {
 			break
 		}
@@ -258,69 +258,117 @@ func ghShellTargets(group, verb string, args []invocationArgument) []string {
 	return targets
 }
 
-// A summary drops formatting options. Check the original invocation before
-// treating view output as an item: --jq or --template can print arbitrary
-// body text that looks like a title or even a complete JSON record.
+func ghShellTarget(value string) string {
+	ref, ok := core.ParseGithubSubscribeTarget(value)
+	if !ok || (ref.Owner != nil && !strings.HasPrefix(value, "https://")) {
+		return ""
+	}
+	return core.FormatGithubItemTitle(nil, ref.Number, "", 80)
+}
+
+// ghView reads both the selector and the output format. A quoted scalar
+// can still be a filter like --jq=.body unless gh must consume it as a value.
+func ghView(args []invocationArgument) (target string, trusted bool) {
+	trusted = true
+	options, needValue := true, false
+	var positional int
+	for _, arg := range args {
+		word, literal := arg.value, arg.literal
+		if arg.word != nil {
+			word, literal = shellExecutable(arg.word, arg.source)
+			if !literal && ((options && !needValue) || !quotedScalar(arg.word)) {
+				return target, false
+			}
+		}
+		if needValue {
+			needValue = false
+			continue
+		}
+		if options && strings.HasPrefix(word, "-") {
+			if word == "--" {
+				options = false
+				continue
+			}
+			name, _, attached := strings.Cut(word, "=")
+			if len(word) > 2 && (word[:2] == "-R" || word[:2] == "-q" || word[:2] == "-t") {
+				name, attached = word[:2], true
+			}
+			switch name {
+			case "-R", "--repo", "--hostname", "--json":
+			case "-q", "--jq", "-t", "--template":
+				trusted = false
+			default:
+				return target, false
+			}
+			needValue = !attached
+			continue
+		}
+		switch positional {
+		case 0:
+			if word != "pr" && word != "issue" {
+				return "", false
+			}
+		case 1:
+			if word != "view" {
+				return "", false
+			}
+		case 2:
+			if literal {
+				target = ghShellTarget(word)
+			}
+		default:
+			return target, false
+		}
+		positional++
+	}
+	return target, trusted && !needValue && positional >= 2
+}
+
+// The summary omits formatting flags, so read the original invocation.
 func ghViewItemOutput(call *acp.ToolCall) bool {
 	source, _ := executeSource(call)
 	if source == nil {
 		source = toolSummarySourceShell{script: titleSource(call.Title)}
 	}
-	var words []string
+	var args []invocationArgument
 	switch display := displaySource(source).(type) {
 	case toolSummarySourceArgv:
-		words = display.words
+		if executableBasename(display.words[0]) != "gh" {
+			return false
+		}
+		args = literalInvocationArguments(display.words[1:])
 	case toolSummarySourceShell:
-		words = ghViewShellWords(display.script)
-		if len(words) > 0 && isShellInterpreter(words[0]) {
-			script, ok := shellScriptArgument(words[1:])
+		script := display.script
+		if len(script) > toolSummarySourceBytes {
+			return false
+		}
+		cmd := singleShellCall(script)
+		if cmd == nil {
+			return false
+		}
+		name, ok := shellExecutable(cmd.Args[0], script)
+		if ok && isShellInterpreter(name) {
+			// An outer expansion can change the inner script's syntax.
+			if slices.ContainsFunc(cmd.Args, isDynamicWord) {
+				return false
+			}
+			script, ok = wrappedShellScript(script)
 			if !ok {
 				return false
 			}
-			words = ghViewShellWords(script)
+			cmd = singleShellCall(script)
+			if cmd == nil {
+				return false
+			}
+			name, ok = shellExecutable(cmd.Args[0], script)
 		}
-	}
-	if len(words) < 3 || executableBasename(words[0]) != "gh" {
-		return false
-	}
-	// Only repository selection and unfiltered JSON preserve item records.
-	for _, word := range words[1:] {
-		if !strings.HasPrefix(word, "-") || strings.HasPrefix(word, "-R") {
-			continue
-		}
-		option, _, _ := strings.Cut(word, "=")
-		switch option {
-		case "--repo", "--hostname", "--json":
-		default:
+		if !ok || executableBasename(name) != "gh" {
 			return false
 		}
+		args = shellInvocationArguments(cmd, script)
 	}
-	return true
-}
-
-func ghViewShellWords(script string) []string {
-	if len(script) > toolSummarySourceBytes {
-		return nil
-	}
-	call := singleShellCall(script)
-	if call == nil {
-		return nil
-	}
-	words := make([]string, len(call.Args))
-	for i, arg := range call.Args {
-		word, ok := shellExecutable(arg, script)
-		if !ok {
-			// Only accept quoted scalar arguments after a literal gh view
-			// command. The result supplies the number, never the variable.
-			if i < 3 || executableBasename(words[0]) != "gh" ||
-				(words[1] != "issue" && words[1] != "pr") || words[2] != "view" || !quotedScalar(arg) {
-				return nil
-			}
-			word = wordText(arg, script)
-		}
-		words[i] = word
-	}
-	return words
+	_, trusted := ghView(args)
+	return trusted
 }
 
 // "$name" and "${name}" stay one argument. "$@", arrays and command
