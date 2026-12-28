@@ -1805,6 +1805,7 @@ func (r *RuntimeState) startDestroyIndexedTree(ctx context.Context, sessionID st
 				return nil, err
 			}
 			executor := newDaemonStageReportingExecutor(control.executor(), state, sessionID)
+			executor.requestedSessionID = requestedSessionID
 			var outcome controller.DestroyOutcome
 			if kind == lifecycleKindStopSubagent {
 				outcome, err = loaded.StopSubagent(teardownCtx, sessionID, &executor)
@@ -1815,10 +1816,9 @@ func (r *RuntimeState) startDestroyIndexedTree(ctx context.Context, sessionID st
 				return nil, err
 			}
 			for _, warning := range outcome.Warnings {
-				if requestedSessionID != sessionID {
-					state.pushPublicNotice(requestedSessionID, warning)
+				for _, id := range executor.cleanupNoticeSessions() {
+					state.pushPublicNotice(id, warning)
 				}
-				state.pushPublicNotice(sessionID, warning)
 			}
 			sessionruntime.ReleaseMoveQueueHold(sessionID)
 			return daemonLifecycleResultDone{}, nil

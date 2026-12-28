@@ -1584,19 +1584,29 @@ type CommandExecutor interface {
 	PauseDeadline() *DeadlinePause
 }
 
-// SessionNoticeReporter keeps notices available after an operation finishes.
+// SessionNotice survives the operation. Only public words may reach the
+// browser and the cleanup notices API. Diagnostics are private by default.
+type SessionNotice struct {
+	Words  l10n.Message
+	Public bool
+}
+
 type SessionNoticeReporter interface {
-	NotifySessionNotice(notice l10n.Message)
+	ReportSessionNotice(notice SessionNotice)
 }
 
 // NotifySessionNotice reports a lasting warning. Executors without a session
 // feed use their ordinary notice output.
 func NotifySessionNotice(executor CommandExecutor, notice l10n.Message) {
+	SessionNotice{Words: notice}.ReportTo(executor)
+}
+
+func (notice SessionNotice) ReportTo(executor CommandExecutor) {
 	if reporter, ok := executor.(SessionNoticeReporter); ok {
-		reporter.NotifySessionNotice(notice)
+		reporter.ReportSessionNotice(notice)
 		return
 	}
-	executor.NotifyNotice(notice)
+	executor.NotifyNotice(notice.Words)
 }
 
 // CommandExecutorContext shares the executor cancellation and deadline with context-based work.
@@ -1851,8 +1861,8 @@ func (w *WithoutDeadline) StageStarted(stage ProvisionStage)  { w.executor.Stage
 func (w *WithoutDeadline) StageFinished(stage ProvisionStage) { w.executor.StageFinished(stage) }
 func (w *WithoutDeadline) NotifyNotice(notice l10n.Message)   { w.executor.NotifyNotice(notice) }
 
-func (w *WithoutDeadline) NotifySessionNotice(notice l10n.Message) {
-	NotifySessionNotice(w.executor, notice)
+func (w *WithoutDeadline) ReportSessionNotice(notice SessionNotice) {
+	notice.ReportTo(w.executor)
 }
 
 func (w *WithoutDeadline) StopBorrowedWorkersBeforeQuiesce(context.Context) error { return nil }
@@ -1944,8 +1954,8 @@ func (v *ShutdownOnly) StageStarted(stage ProvisionStage)  { v.executor.StageSta
 func (v *ShutdownOnly) StageFinished(stage ProvisionStage) { v.executor.StageFinished(stage) }
 func (v *ShutdownOnly) NotifyNotice(notice l10n.Message)   { v.executor.NotifyNotice(notice) }
 
-func (v *ShutdownOnly) NotifySessionNotice(notice l10n.Message) {
-	NotifySessionNotice(v.executor, notice)
+func (v *ShutdownOnly) ReportSessionNotice(notice SessionNotice) {
+	notice.ReportTo(v.executor)
 }
 
 func (v *ShutdownOnly) StopBorrowedWorkersBeforeQuiesce(ctx context.Context) error {
@@ -2023,8 +2033,8 @@ func (v *CleanupTimeout) StageStarted(stage ProvisionStage)  { v.executor.StageS
 func (v *CleanupTimeout) StageFinished(stage ProvisionStage) { v.executor.StageFinished(stage) }
 func (v *CleanupTimeout) NotifyNotice(notice l10n.Message)   { v.executor.NotifyNotice(notice) }
 
-func (v *CleanupTimeout) NotifySessionNotice(notice l10n.Message) {
-	NotifySessionNotice(v.executor, notice)
+func (v *CleanupTimeout) ReportSessionNotice(notice SessionNotice) {
+	notice.ReportTo(v.executor)
 }
 
 func (v *CleanupTimeout) StopBorrowedWorkersBeforeQuiesce(ctx context.Context) error {
