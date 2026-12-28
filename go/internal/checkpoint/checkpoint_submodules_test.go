@@ -380,27 +380,58 @@ func TestBothReadersOfGitmodulesFindEverySubmoduleOrFail(t *testing.T) {
 	}
 }
 
-// Hard-won: #2386: Git cannot read conflict markers in .gitmodules, so the submodule check failed.
-func TestAConflictInGitmodulesKeepsTheSubmodulesOfBothSides(t *testing.T) {
-	t.Parallel()
+func submoduleGitArgs(args ...string) []string {
+	return append([]string{"-c", "user.name=Hel Test", "-c", "user.email=hel@example.test"}, args...)
+}
+
+func submoduleLibrary(t *testing.T) string {
+	t.Helper()
 	library := filepath.Join(t.TempDir(), "library")
 	initRepository(t, library)
 	checkpointWriteFile(t, filepath.Join(library, "lib.txt"), []byte("base\n"))
 	git(library, "add", ".")
-	git(library, "commit", "-q", "-m", "library")
+	git(library, submoduleGitArgs("commit", "-q", "-m", "library")...)
+	return library
+}
+
+// addSubmodulesOnBothSides makes two commits on the checkout's HEAD, each of
+// which adds one submodule of library, and leaves the checkout at ours.
+func addSubmodulesOnBothSides(t *testing.T, checkout, library string) (base, ours, theirs string) {
+	t.Helper()
+	base = gitLine(checkout, "rev-parse", "HEAD")
+	add := func(path string) string {
+		git(checkout, "checkout", "-q", "--detach", base)
+		git(checkout, "-c", "protocol.file.allow=always", "submodule", "add", "-q", library, path)
+		git(checkout, submoduleGitArgs("commit", "-qm", path)...)
+		return gitLine(checkout, "rev-parse", "HEAD")
+	}
+	theirs = add("theirs")
+	ours = add("ours")
+	return base, ours, theirs
+}
+
+// requireRestoredConflict requires that Git reads the restored checkout as it
+// reads the source, and that it can read the other side's .gitmodules.
+func requireRestoredConflict(t *testing.T, from, to string) {
+	t.Helper()
+	for _, arguments := range [][]string{{"status", "--porcelain=v1", "--untracked-files=no"}, {"ls-files", "--stage"}} {
+		want := string(git(from, arguments...))
+		if status, got := operationStep(t, to, arguments...); status != 0 || got != want {
+			t.Errorf("git %q in %s exits %d:\n%s\nwant exit 0:\n%s", arguments, to, status, got, want)
+		}
+	}
+	operationStepOK(t, to, "cat-file", "blob", ":3:.gitmodules")
+}
+
+// Hard-won: #2386: Git cannot read conflict markers in .gitmodules, so the submodule check failed.
+func TestAConflictInGitmodulesKeepsTheSubmodulesOfBothSides(t *testing.T) {
+	t.Parallel()
+	library := submoduleLibrary(t)
 	// Git keeps the directory of a submodule when it leaves the branch, so
 	// both are checked out.
 	lab := removedLab(t, map[string]string{"plain.txt": "plain\n"}, func(checkout string) {
-		base := gitLine(checkout, "rev-parse", "HEAD")
-		add := func(path string) string {
-			git(checkout, "checkout", "-q", "--detach", base)
-			git(checkout, "-c", "protocol.file.allow=always", "submodule", "add", "-q", library, path)
-			git(checkout, "commit", "-qm", path)
-			return gitLine(checkout, "rev-parse", "HEAD")
-		}
-		theirs := add("theirs")
-		add("ours")
-		operationStepStops(t, checkout, "merge", theirs)
+		_, _, theirs := addSubmodulesOnBothSides(t, checkout, library)
+		operationStepStops(t, checkout, submoduleGitArgs("merge", theirs)...)
 		archiveWriteFile(t, filepath.Join(checkout, "plain.txt"), []byte("changed\n"))
 	})
 
@@ -428,10 +459,7 @@ func TestAConflictInGitmodulesKeepsTheSubmodulesOfBothSides(t *testing.T) {
 		for _, name := range []string{".gitmodules", "plain.txt"} {
 			requireSameFile(t, from, to, name)
 		}
-		listed := []string{"ls-files", "--stage", "--", "ours", "theirs"}
-		if got, want := gitLine(to, listed...), gitLine(from, listed...); got != want {
-			t.Errorf("%q: gitlinks\n%s\nwant\n%s", relative, got, want)
-		}
+		requireRestoredConflict(t, from, to)
 	}
 
 	// A live copy taken during a merge restores .gitmodules with its conflict
@@ -454,15 +482,113 @@ func TestAConflictInGitmodulesKeepsTheSubmodulesOfBothSides(t *testing.T) {
 		if content := readOptional(filepath.Join(to, ".gitmodules")); !strings.Contains(string(content), "<<<<<<<") {
 			t.Errorf("live restore %q: .gitmodules has no conflict markers: %q", relative, content)
 		}
-		listed := []string{"ls-files", "--stage", "--", "ours", "theirs"}
-		if got, want := gitLine(to, listed...), gitLine(from, listed...); got != want {
-			t.Errorf("live restore %q: gitlinks\n%s\nwant\n%s", relative, got, want)
-		}
+		requireRestoredConflict(t, from, to)
 		if got, want := gitLine(filepath.Join(to, "ours"), "rev-parse", "HEAD"), gitLine(library, "rev-parse", "HEAD"); got != want {
 			t.Errorf("live restore %q: our submodule is at %s, want %s", relative, got, want)
 		}
 		requireSameFile(t, filepath.Join(from, "ours"), filepath.Join(to, "ours"), "lib.txt")
 	}
+}
+
+// Hard-won: #2475: git status and the next capture failed on restored .gitmodules conflict markers.
+func TestALiveRestoreKeepsAConflictedGitmodulesConflicted(t *testing.T) {
+	t.Parallel()
+	// Both sides add a submodule, so .gitmodules conflicts. The cherry-pick has
+	// a .gitmodules in the base too, so it conflicts at three stages, the others at two.
+	for _, command := range [][]string{{"cherry-pick", "-n"}, {"merge", "--squash"}, {"stash", "pop"}} {
+		t.Run(strings.Join(command, " "), func(t *testing.T) {
+			t.Parallel()
+			library := submoduleLibrary(t)
+			files := map[string]string{"tracked.txt": "tracked\n", "staged.txt": "staged\n", "removed.txt": "removed\n"}
+			if command[0] == "cherry-pick" {
+				files[".gitmodules"] = "[submodule \"base\"]\n\tpath = base\n\turl = ../base\n"
+			}
+			lab := removedLab(t, files, func(checkout string) {
+				base, ours, theirs := addSubmodulesOnBothSides(t, checkout, library)
+				arguments := submoduleGitArgs(command...)
+				if command[0] == "stash" {
+					// The stash holds theirs, added on top of the base.
+					git(checkout, "checkout", "-q", "--detach", theirs)
+					git(checkout, "reset", "-q", "--soft", base)
+					git(checkout, submoduleGitArgs("stash", "push", "-q")...)
+					git(checkout, "checkout", "-q", "--detach", ours)
+				} else {
+					arguments = append(arguments, theirs)
+				}
+				expectConflict(t, checkout, arguments...)
+				// Work that is not part of the conflict.
+				checkpointWriteFile(t, filepath.Join(checkout, "tracked.txt"), []byte("edited\r\nunstaged\n"))
+				checkpointWriteFile(t, filepath.Join(checkout, "staged.txt"), []byte("edited and staged\n"))
+				git(checkout, "add", "staged.txt")
+				// A file that is only out of the index is carried. One that was never
+				// tracked is not part of a live capture, but the capture must not touch it.
+				git(checkout, "rm", "-q", "--cached", "removed.txt")
+				checkpointWriteFile(t, filepath.Join(checkout, "untracked.txt"), []byte("untracked\n"))
+			})
+			// read is the index and the files the capture must leave as they are.
+			read := func(checkout string) [][]byte {
+				index := checkpointMust(gitPath(fileGit{}, checkout, "index"))(t)
+				files := [][]byte{checkpointMust(os.ReadFile(index))(t)}
+				for _, name := range []string{".gitmodules", "tracked.txt", "staged.txt", "removed.txt", "untracked.txt"} {
+					files = append(files, readOptional(filepath.Join(checkout, name)))
+				}
+				return files
+			}
+			trees := []string{"", "linked"}
+			before := map[string][][]byte{}
+			for _, relative := range trees {
+				before[relative] = read(filepath.Join(lab.source, relative))
+			}
+			snapshot := checkpointMust(CaptureLiveWorkspaceSnapshotWithCutoff(fileGit{}, lab.source, filepath.Join(lab.directory, "live"),
+				nil, nil, nil, false, true))(t)
+			for _, relative := range trees {
+				if after := read(filepath.Join(lab.source, relative)); !slices.EqualFunc(before[relative], after, bytes.Equal) {
+					t.Errorf("%q: the capture changed the checkout", relative)
+				}
+			}
+
+			restored := filepath.Join(lab.directory, "restored")
+			git(lab.directory, "clone", "-q", "--no-checkout", lab.origin, restored)
+			// The other side's submodule cannot be checked out, which is a notice.
+			checkpointMust(RestoreWorkspaceSnapshot(fileGit{}, snapshot, restored))(t)
+			for _, relative := range trees {
+				from, to := filepath.Join(lab.source, relative), filepath.Join(restored, relative)
+				requireRestoredConflict(t, from, to)
+				for _, name := range []string{".gitmodules", "tracked.txt", "staged.txt", "removed.txt", "ours/lib.txt"} {
+					requireSameFile(t, from, to, name)
+				}
+				if content := readOptional(filepath.Join(to, ".gitmodules")); !bytes.Contains(content, []byte("<<<<<<<")) {
+					t.Errorf("%q: .gitmodules has no conflict markers: %q", relative, content)
+				}
+			}
+			// The resumed session can be suspended or moved again.
+			checkpointMust(CaptureLiveWorkspaceSnapshotWithCutoff(fileGit{}, restored, filepath.Join(lab.directory, "second"),
+				nil, nil, nil, false, true))(t)
+		})
+	}
+}
+
+func TestLiveCaptureKeepsGitmodulesStagesWhenTheFileMatchesHEAD(t *testing.T) {
+	t.Parallel()
+	r := newSnapRepo(t)
+	snapMustDo(os.WriteFile(filepath.Join(r.checkout, ".gitmodules"), []byte("# no submodules\n"), 0o644))
+	snapGit(r.checkout, "add", ".gitmodules")
+	snapGit(r.checkout, submoduleGitArgs("commit", "-m", "modules")...)
+	snapGit(r.checkout, "push", "origin", "main")
+	// Our side is HEAD's file, so the file on disk adds nothing to HEAD. The
+	// other side is a blob that no reference reaches.
+	ours := snapGit(r.checkout, "rev-parse", "HEAD:.gitmodules")
+	theirs := gitWithInput(t, r.checkout, "# theirs\n", "hash-object", "-w", "--stdin")
+	recordIndexEntries(t, r.checkout, []stageEntry{
+		{path: ".gitmodules"}, {"100644", ours, 2, ".gitmodules"}, {"100644", theirs, 3, ".gitmodules"},
+	})
+
+	snapshot := checkpointMust(CaptureLiveWorkspaceSnapshotWithCutoff(fileGit{}, r.checkout, filepath.Join(r.temp, "live"),
+		nil, nil, nil, false, true))(t)
+	restored := r.provision("restored")
+	checkpointMust(RestoreWorkspaceSnapshot(fileGit{}, snapshot, restored))(t)
+	requireRestoredConflict(t, r.checkout, restored)
+	requireSameFile(t, r.checkout, restored, ".gitmodules")
 }
 
 // Git reports what a submodule's configuration tells it to, so a setting that
