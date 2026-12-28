@@ -763,3 +763,54 @@ func TestSessionInstructionsSystemPromptContractReplaysPinnedAdapters(t *testing
 		}
 	}
 }
+
+func TestClearReappliesPlanWhenBridgeReturnsPreviousCatalogue(t *testing.T) {
+	for _, harness := range []core.HarnessKind{core.HarnessKindCodex, core.HarnessKindKimi} {
+		t.Run(string(harness), func(t *testing.T) {
+			root := t.TempDir()
+			// Only the selector carries Plan, so session/set_mode cannot mask a failed restore.
+			source := strings.NewReplacer(
+				"__RESUME_PLAN__", "True", "__REFUSE_AUTO__", "False",
+				",'modes':modes()", "",
+				"elif method == 'session/load':", `elif method == 'session/load':
+        session = params['sessionId']`,
+				"elif method == 'session/prompt':", `elif method == 'session/prompt':
+        with open('prompt','w') as f: f.write(params['sessionId'] + ' ' + mode)`,
+			).Replace(sessionConfigClaudeModeSource)
+			if harness == core.HarnessKindCodex {
+				source = codexPlanSource(source)
+			}
+			script := sessionConfigScript(t, root, "clear_plan.py", stalePlanAnswerSource(source))
+			spec := sessionConfigLaunch(root, script, core.AcceptedSessionConfig{})
+			spec.Harness = harness
+			runtime := acpFeaturesStart(spec)
+			defer runtime.stop(t)
+			waitForRuntimeEvent(t, runtime.events, func(event core.RuntimeEvent) bool {
+				started, ok := event.(core.RuntimeEventSessionStarted)
+				return ok && started.Resumed && started.NativeSessionID == "native"
+			})
+			sessionConfigConfigured(t, runtime.events)
+			sendTestCommand(runtime.commands, CommandRequestClearContext{RequestID: "clear"})
+			for {
+				switch event := sessionConfigNext(t, runtime.events).(type) {
+				case core.RuntimeEventCommandRejected:
+					t.Fatal(event.Message)
+				case core.RuntimeEventContextCleared:
+					if event.NativeSessionID != "replacement" {
+						t.Fatalf("clear kept %q", event.NativeSessionID)
+					}
+					sessionConfigPrompt(runtime.commands, "after-clear")
+				case core.RuntimeEventPromptFinished:
+					got, err := os.ReadFile(filepath.Join(root, "prompt"))
+					if err != nil || string(got) != "replacement plan" {
+						t.Fatalf("prompt ran in %q, want replacement plan (read error %v)", got, err)
+					}
+					return
+				case core.RuntimeEventStopped:
+					t.Fatal("bridge stopped before the prompt completed")
+				default:
+				}
+			}
+		})
+	}
+}
