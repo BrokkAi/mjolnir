@@ -124,13 +124,19 @@ func TestSessionPatPrecedesAppAuthAndRotationNeverFallsBack(t *testing.T) {
 func TestGithubTokenSyncDistinguishesLogoutFromLookupFailure(t *testing.T) {
 	t.Setenv("GH_TOKEN", "")
 	t.Setenv("GITHUB_TOKEN", "")
-	t.Run("gh not installed", func(t *testing.T) {
-		t.Setenv("PATH", t.TempDir())
-		token, err := githubTokenForSync(t.Context(), "session", core.DefaultGithubConfig())
-		if token != nil || err != nil {
-			t.Fatalf("token present=%t, err=%v", token != nil, err)
-		}
-	})
+	dir := t.TempDir()
+	for _, tc := range []struct{ name, path string }{
+		{"empty directory", dir},
+		{"missing directory", filepath.Join(dir, "missing")},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("PATH", tc.path)
+			token, err := githubTokenForSync(t.Context(), "session", core.DefaultGithubConfig())
+			if token != nil || err != nil {
+				t.Fatalf("token present=%t, err=%v", token != nil, err)
+			}
+		})
+	}
 	const missing = `
 if [ "$*" = "auth token --hostname github.com" ]; then
     echo 'no oauth token found for github.com' >&2

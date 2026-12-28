@@ -13,6 +13,7 @@ import (
 	"os"
 	"os/exec"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/client"
@@ -113,7 +114,7 @@ func readGithubCredential(ctx context.Context) (*GithubCredential, error) {
 	defer cancel()
 	command := exec.Command("gh", "auth", "token", "--hostname", "github.com")
 	output, err := core.RunBounded(ctx, command, 64*1024, GhAuthTokenTimeout)
-	if errors.Is(err, exec.ErrNotFound) {
+	if errors.Is(err, exec.ErrNotFound) && githubCLIAbsent() {
 		return nil, nil
 	}
 	if err != nil {
@@ -121,7 +122,7 @@ func readGithubCredential(ctx context.Context) (*GithubCredential, error) {
 	}
 	if !output.Status.Success() {
 		if ghMissing(output, "no oauth token found for github.com") {
-			return nil, checkGithubLogout(ctx)
+			return nil, checkGithubLogout(ctx, command.Path)
 		}
 		return nil, fmt.Errorf("gh auth token: %s", client.ExitStatusDisplay(output.Status))
 	}
@@ -132,10 +133,22 @@ func readGithubCredential(ctx context.Context) (*GithubCredential, error) {
 	return &GithubCredential{Token: token, Source: GithubTokenSourceGhCli}, nil
 }
 
+// LookPath skips inaccessible and non-executable entries too. Only
+// confirmed absence permits withdrawal. Lstat keeps a broken link visible.
+func githubCLIAbsent() bool {
+	for candidate := range core.ProgramPathCandidates("gh", os.Getenv("PATH")) {
+		_, err := os.Lstat(candidate)
+		if !errors.Is(err, os.ErrNotExist) && !errors.Is(err, syscall.ENOTDIR) {
+			return false
+		}
+	}
+	return true
+}
+
 // gh auth token also reports no token when the keyring is inaccessible.
 // Only withdraw when gh confirms there is no configured account either.
-func checkGithubLogout(ctx context.Context) error {
-	command := exec.Command("gh", "config", "get", "user", "--host", "github.com")
+func checkGithubLogout(ctx context.Context, gh string) error {
+	command := exec.Command(gh, "config", "get", "user", "--host", "github.com")
 	output, err := core.RunBounded(ctx, command, 64*1024, GhAuthTokenTimeout)
 	if err != nil {
 		return fmt.Errorf("gh config get user: %w", err)
