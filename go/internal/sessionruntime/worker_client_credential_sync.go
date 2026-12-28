@@ -25,10 +25,11 @@ import (
 // DeliveryRegistry is the daemon's one owner of what is delivered to each
 // session: the registry of rejected logins a sync pass reads and writes
 // (Rust's `Arc<std::sync::Mutex<RejectedLogins>>`), and each session's
-// delivery turn. Mu guards Logins.
+// delivery turn. Mu guards Logins and githubFailures.
 type DeliveryRegistry struct {
-	Mu     sync.Mutex
-	Logins core.RejectedLogins
+	Mu             sync.Mutex
+	Logins         core.RejectedLogins
+	githubFailures map[string]string
 	// deliveries orders every delivery to one session: a sync pass of any
 	// profile and a branch push's GitHub token refresh each hold the
 	// session's turn from reading what to deliver to the end of delivering
@@ -1577,6 +1578,36 @@ func githubTokenForSync(ctx context.Context, sessionID string, github core.Githu
 	return token, err
 }
 
+// Sessions can share a source across profiles and passes. Report changes in
+// its failure here, independently of each session's delivery outcome.
+func (r *DeliveryRegistry) logGithubLookup(ctx context.Context, target *core.CredentialSyncTarget, err error) {
+	source := "gh-cli"
+	if path := target.Github.SessionTokenPath; path != nil {
+		source = "file:" + *path
+	} else if target.Github.App != nil {
+		// App coverage and permissions depend on the session's repositories.
+		source = "app:" + target.SessionID
+	}
+
+	r.Mu.Lock()
+	if err == nil {
+		delete(r.githubFailures, source)
+		r.Mu.Unlock()
+		return
+	}
+	if r.githubFailures == nil {
+		r.githubFailures = make(map[string]string)
+	}
+	level := slog.LevelWarn
+	if previous, failed := r.githubFailures[source]; failed && previous == err.Error() {
+		level = slog.LevelDebug
+	} else {
+		r.githubFailures[source] = err.Error()
+	}
+	r.Mu.Unlock()
+	slog.Log(ctx, level, "GitHub token lookup failed", "source", source, "error", err)
+}
+
 // GithubSync is the controller's GitHub token for a session, or why it could
 // not be read: a sealed interface over GithubSyncKnown and
 // GithubSyncUnavailable.
@@ -1684,9 +1715,12 @@ type targetResult struct {
 // joinedFailures is the failures of a session's sync steps, as one message
 // for a log. A lost connection fails every step the same way, so a message is
 // said once.
-func joinedFailures(failures []core.StepFailure) (string, bool) {
+func joinedFailures(failures []core.StepFailure, logged ...core.SyncStep) (string, bool) {
 	var unique []string
 	for _, failure := range failures {
+		if slices.Contains(logged, failure.Step) {
+			continue
+		}
 		if !slices.Contains(unique, failure.Detail) {
 			unique = append(unique, failure.Detail)
 		}
@@ -1762,10 +1796,13 @@ func reconcileTarget(ctx context.Context, pass *passContext, target *core.Creden
 	requested := pass.profile.fingerprint(target)
 	// A failed GitHub token lookup is that step's failure, not the session's:
 	// skills and logins are independent of it.
+	var logged []core.SyncStep
 	var github GithubSync = GithubSyncKnown{}
 	if target.SyncGithubToken {
 		token, err := githubTokenForSync(ctx, target.SessionID, target.Github)
+		pass.profile.rejected.logGithubLookup(ctx, target, err)
 		if err != nil {
+			logged = append(logged, core.SyncStepGithubToken)
 			github = GithubSyncUnavailable{Reason: err.Error()}
 		} else {
 			github = GithubSyncKnown{Token: token}
@@ -1834,7 +1871,7 @@ func reconcileTarget(ctx context.Context, pass *passContext, target *core.Creden
 			clean:        true,
 		}
 	}
-	if failure, ok := joinedFailures(sync.Failures); ok {
+	if failure, ok := joinedFailures(sync.Failures, logged...); ok {
 		slog.Warn("credential synchronization step failed for relay session",
 			"session_id", target.SessionID, "profile_id", target.ProfileID, "pass", passNumber+1, "error", failure)
 	}

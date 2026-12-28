@@ -8077,3 +8077,70 @@ waiting:
 		t.Errorf("final session token = %q (%v), want new", got, err)
 	}
 }
+
+func TestPeriodicGithubLookupWarnsOncePerHostFailure(t *testing.T) {
+	log := globalLogInIsolatedChild(t, t.Name())
+	if log == nil {
+		return
+	}
+	t.Setenv("GH_TOKEN", "")
+	t.Setenv("GITHUB_TOKEN", "")
+	dir := t.TempDir()
+	core.InstallFakeCommand(dir, "gh", `
+case "$MJ_TEST_GH" in
+	fail) exit 1 ;;
+	invalid) echo "two words" ;;
+	ok) echo refreshed ;;
+esac`)
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+
+	home := t.TempDir()
+	files := map[string]string{}
+	var targets []core.CredentialSyncTarget
+	for _, id := range []string{"first", "second"} {
+		root := t.TempDir()
+		target := AwsSyncSessionNamed(home, root, "", "", id, nil)
+		target.AwsCredentials = nil
+		target.Github.SessionTokenPath = nil
+		targets = append(targets, target)
+		files[id] = filepath.Join(root, "github")
+		if err := os.WriteFile(files[id], []byte("original"), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	registry := &DeliveryRegistry{}
+	pass := func(state, wantToken string, wantWarnings int) {
+		t.Helper()
+		t.Setenv("MJ_TEST_GH", state)
+		batch := passTargets{targets: targets, publication: core.TargetPublicationUnpublished(slices.Clone(targets))}
+		outcomes := reconcileProfileObserved(t.Context(), directAccess(), batch, nil, unknownSlopcopLogin, syncLog{}, NewProfileLogin(nil, registry), nil)
+		if len(outcomes) != len(targets) {
+			t.Fatalf("%s outcomes = %#v", state, outcomes)
+		}
+		for _, outcome := range outcomes {
+			failures := outcome.StepFailures
+			if state == "ok" {
+				if len(failures) != 0 || outcome.Failure != nil {
+					t.Fatalf("recovery failed: %#v", outcome)
+				}
+			} else if len(failures) != 1 || failures[0].Step != core.SyncStepGithubToken {
+				t.Fatalf("want GitHub step failure: %#v", outcome)
+			}
+			if token, err := os.ReadFile(files[outcome.SessionID]); err != nil || string(token) != wantToken {
+				t.Fatalf("%s token = %q, %v", outcome.SessionID, token, err)
+			}
+		}
+		warnings := slices.DeleteFunc(slices.Clone(log.At(slog.LevelWarn)), func(line string) bool {
+			return strings.Contains(line, "slopcop login")
+		})
+		if len(warnings) != wantWarnings {
+			t.Errorf("%s: want %d cumulative warnings, got %q", state, wantWarnings, warnings)
+		}
+	}
+	pass("fail", "original", 1)
+	pass("fail", "original", 1)
+	pass("invalid", "original", 2)
+	pass("ok", "refreshed", 2)
+	pass("invalid", "refreshed", 3)
+}
