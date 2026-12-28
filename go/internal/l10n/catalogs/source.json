@@ -3018,6 +3018,11 @@
         "internal/client/settings_machine_check.go"
       ]
     },
+    "%s answered. No usable runtime is configured. Check the settings and test again.": {
+      "in": [
+        "internal/client/settings_machine_check.go"
+      ]
+    },
     "%s asked to change settings, but %v": {
       "in": [
         "internal/tui/ui_requests.go"
@@ -6198,6 +6203,11 @@
     "Change the remembered setup for this folder": {
       "in": [
         "internal/cli/go.go"
+      ]
+    },
+    "Change the workspace directory in Settings › Machines.": {
+      "in": [
+        "internal/setup/doctor_ssh.go"
       ]
     },
     "Change what the person's dashboard shows: pane sizes, which session is open, or Settings with changes staged for them to save": {
@@ -21816,6 +21826,11 @@
         "internal/chat/chat_input_state.go"
       ]
     },
+    "This workspace directory cannot be used. Change it in Settings › Machines.": {
+      "in": [
+        "internal/daemon/daemon_availability.go"
+      ]
+    },
     "This workspace has no detached drafts.": {
       "in": [
         "internal/tui/workspaces.go"
@@ -22931,7 +22946,8 @@
     },
     "Workspace directory for bare runtimes": {
       "in": [
-        "internal/client/settings_schema.go"
+        "internal/client/settings_schema.go",
+        "internal/setup/doctor_ssh.go"
       ]
     },
     "Workspace id to create the session in. `--workspace NAME` names the same workspace by name": {

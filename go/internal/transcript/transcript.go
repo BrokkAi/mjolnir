@@ -19,6 +19,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"math"
 	"path"
@@ -92,6 +93,140 @@ const (
 	ToolErrorLineMaxRunes = 120
 )
 
+// Sanitize a freshly parsed diagnostic before JSON encoding can hide
+// terminal controls inside escapes. History also redacts keys and values.
+func sanitizeJSONValueStrings(value any, redact bool) (any, bool) {
+	changed := false
+	clean := func(text string) string {
+		s := core.SanitizeTerminalText(text)
+		if redact {
+			s = core.RedactHistorySecrets(s)
+		}
+		changed = changed || s != text
+		return s
+	}
+	var walk func(*any)
+	walk = func(node *any) {
+		switch v := (*node).(type) {
+		case string:
+			*node = clean(v)
+		case []any:
+			for i := range v {
+				walk(&v[i])
+			}
+		case jsonvalue.Object:
+			for i := range v {
+				v[i].Key = clean(v[i].Key)
+				if redact && core.IsHistoryCredentialField(v[i].Key) {
+					changed = changed || v[i].Value != credentialMarker
+					v[i].Value = credentialMarker
+				} else {
+					walk(&v[i].Value)
+				}
+			}
+		}
+	}
+	walk(&value)
+	return value, changed
+}
+
+// Only escaped backslashes in a clipped string are inert for terminal
+// sanitization and secret redaction. Other escapes can hide controls,
+// word boundaries, whitespace, slashes or quotes around arguments.
+func unsafeJSONTail(tail string) bool {
+	for i := 0; i+1 < len(tail); i++ {
+		if tail[i] == '\\' {
+			i++
+			if tail[i] != '\\' {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// unsafeTruncatedJSON checks a clipped diagnostic without treating ordinary
+// bracketed log prefixes or quoted paths as incomplete JSON.
+func unsafeTruncatedJSON(trimmed string) bool {
+	candidate := strings.TrimSuffix(trimmed, "…")
+	dec := json.NewDecoder(strings.NewReader(candidate))
+	dec.UseNumber()
+	var stack []json.Delim
+	var expectKey, credentialValue bool
+	var lastSafeOffset int64
+	for {
+		token, err := dec.Token()
+		if err != nil {
+			if err != io.ErrUnexpectedEOF && !(err == io.EOF && len(stack) != 0) {
+				return false
+			}
+			tail := candidate[lastSafeOffset:]
+			if credentialValue {
+				// The preview can end anywhere inside the quoted replacement.
+				const whitespace = " \t\r\n"
+				value := strings.TrimLeft(tail, whitespace)
+				value = strings.TrimLeft(strings.TrimPrefix(value, ":"), whitespace)
+				if !strings.HasPrefix(`"`+credentialMarker+`"`, value) {
+					return true
+				}
+			}
+			return unsafeJSONTail(tail)
+		}
+		lastSafeOffset = dec.InputOffset()
+		if credentialValue && token != credentialMarker {
+			return true
+		}
+		credentialValue = false
+		switch v := token.(type) {
+		case string:
+			// A retained line can start at a member of a pretty-printed
+			// object. Give the decoder object context for the value.
+			if len(stack) == 0 && candidate[0] == '"' && strings.HasPrefix(strings.TrimSpace(candidate[lastSafeOffset:]), ":") {
+				return unsafeTruncatedJSON("{" + candidate)
+			}
+			if core.SanitizeTerminalText(v) != v || core.RedactHistorySecrets(v) != v {
+				return true
+			}
+			if expectKey {
+				credentialValue = core.IsHistoryCredentialField(v)
+				expectKey = false
+				continue
+			}
+		case json.Delim:
+			switch v {
+			case '{', '[':
+				stack = append(stack, v)
+			case '}', ']':
+				stack = stack[:len(stack)-1]
+			}
+		}
+		expectKey = len(stack) > 0 && stack[len(stack)-1] == '{'
+	}
+}
+
+// safeToolDiagnostic protects both new and already clipped diagnostics.
+// Pass a freshly parsed value when available. Only re-encode changed JSON.
+func safeToolDiagnostic(text string, parsed any) string {
+	text = core.SanitizeTerminalText(text)
+	if parsed == nil {
+		trimmed := strings.TrimSpace(text)
+		if trimmed == "" || strings.IndexByte(`[{"`, trimmed[0]) < 0 {
+			return core.RedactHistorySecrets(text)
+		}
+		var err error
+		parsed, err = jsonvalue.Parse([]byte(trimmed))
+		if err != nil && unsafeTruncatedJSON(trimmed) {
+			return "[omitted]"
+		}
+	}
+	if parsed != nil {
+		if cleaned, changed := sanitizeJSONValueStrings(parsed, true); changed {
+			text = string(mustMarshalJSONValue(cleaned))
+		}
+	}
+	return core.RedactHistorySecrets(text)
+}
+
 // ToolErrorSnippet is the one-line error text a failed tool's output
 // contributes to a compact summary and to a trimmed tool presentation.
 // A JSON envelope (an object with a non-blank string message, else
@@ -105,38 +240,48 @@ func ToolErrorSnippet(output string) (string, bool) {
 	}
 	if value, err := jsonvalue.Parse([]byte(trimmed)); err == nil {
 		switch value.(type) {
-		case jsonvalue.Object:
+		case string:
+			return OneLine(safeToolDiagnostic(trimmed, value), ToolErrorLineMaxRunes), true
+		case jsonvalue.Object, []any:
 			for _, key := range []string{"message", "error"} {
 				text, ok := transcriptGetString(value, key)
 				if !ok {
 					continue
 				}
-				// Decoding restores escaped controls (ANSI, NUL) the
-				// raw output path sanitized before encoding them.
-				text = core.SanitizeTerminalText(core.RedactHistorySecrets(text))
+				text = safeToolDiagnostic(text, nil)
 				if strings.TrimSpace(text) != "" {
 					return OneLine(text, toolErrorMessageMaxRunes), true
 				}
 			}
-			return OneLine(core.RedactHistorySecrets(trimmed), toolErrorJSONMaxRunes), true
-		case []any:
-			return OneLine(core.RedactHistorySecrets(trimmed), toolErrorJSONMaxRunes), true
+			return OneLine(safeToolDiagnostic(trimmed, value), toolErrorJSONMaxRunes), true
 		}
 	}
 	for _, line := range rustLines(output) {
+		line = safeToolDiagnostic(line, nil)
 		if strings.TrimSpace(line) != "" {
-			return OneLine(core.RedactHistorySecrets(line), ToolErrorLineMaxRunes), true
+			return OneLine(line, ToolErrorLineMaxRunes), true
 		}
 	}
 	return "", false
 }
 
-// toolErrorSnippet is ToolErrorSnippet for a settled tool presentation:
-// nil when the tool did not fail or printed nothing.
-func toolErrorSnippet(output string, isError bool) *string {
+// Settlement and untrimmed rows written before ErrorSnippet use the same
+// diagnostic. A provider's explicit error takes precedence over progress
+// text or an exit status from a terminal.
+func settledToolErrorSnippet(call *acp.ToolCall, terminals []core.TerminalOutputRecord, isError bool) *string {
 	if !isError {
 		return nil
 	}
+	if _, protected := HistoryToolName(call); protected {
+		return nil
+	}
+	if diagnostic := ToolErrorDetail(call.RawOutput); diagnostic != nil && !core.VisibleTextBlank(*diagnostic) {
+		return toolErrorSnippet(*diagnostic)
+	}
+	return toolErrorSnippet(ToolOutput(call, terminals))
+}
+
+func toolErrorSnippet(output string) *string {
 	snippet, ok := ToolErrorSnippet(output)
 	if !ok {
 		return nil
@@ -223,7 +368,7 @@ func enrichSettledToolAt(body *core.TranscriptBody, createdAtMs, settledAtMs int
 	lineCount := uint64(len(rustLines(output)))
 	presentation.OutputLineCount = &lineCount
 	presentation.OutputIsError = &isError
-	presentation.ErrorSnippet = toolErrorSnippet(output, isError)
+	presentation.ErrorSnippet = settledToolErrorSnippet(&call, tool.TerminalOutputs, isError)
 	presentation.FirstErrorLine = nil
 	presentation.EditSnippets = nil
 	presentation.ExitCode = outcome.ExitCode
@@ -235,9 +380,7 @@ func enrichSettledToolAt(body *core.TranscriptBody, createdAtMs, settledAtMs int
 	}
 	presentation.CommandPreview = boundedCommandPreview(&call, tool.Presentation)
 	name, protected := HistoryToolName(&call)
-	if protected {
-		presentation.ErrorSnippet = nil
-	} else if presentation.ToolKind == acp.ToolKindExecute && strings.HasPrefix(presentation.Summary, "gh ") {
+	if !protected && presentation.ToolKind == acp.ToolKindExecute && strings.HasPrefix(presentation.Summary, "gh ") {
 		// A late terminal can replace a provisional result or report failure.
 		presentation.Summary = strings.TrimSuffix(presentation.Summary, presentation.GithubItemSuffix)
 		presentation.GithubItemSuffix = ""
@@ -2278,15 +2421,60 @@ func ToolContentDetails(content []acp.ToolCallContent, terminalOutputs []core.Te
 	return details
 }
 
-// toolTerminalDetails is what ToolContentDetails shows for the terminals a
-// call ran, without the call's text blocks and diffs: the flat text of a tool
-// row gives its summary instead of those, and must not drift from the tool
-// detail on what each terminal printed and how it ended.
-func toolTerminalDetails(call *acp.ToolCall, terminalOutputs []core.TerminalOutputRecord) []core.ToolDetail {
-	terminals := slices.DeleteFunc(slices.Clone(call.Content), func(item acp.ToolCallContent) bool {
+// Flat rows show the summary and terminal details. Use the same failure
+// snippet before and after retention, unless a terminal already shows it.
+func flatToolDetails(call *acp.ToolCall, terminals []core.TerminalOutputRecord, p *core.ToolCallPresentation) []core.ToolDetail {
+	content := slices.DeleteFunc(slices.Clone(call.Content), func(item acp.ToolCallContent) bool {
 		return item.Terminal == nil
 	})
-	return ToolContentDetails(terminals, terminalOutputs, call.RawOutput, core.ToolStatusOf(toolCallStatus(call)))
+	status := toolCallStatus(call)
+	details := ToolContentDetails(content, terminals, call.RawOutput, core.ToolStatusOf(status))
+	failed := status == acp.ToolCallStatusFailed || (p.OutputIsError != nil && *p.OutputIsError)
+	if !failed && p.OutputIsError == nil && !p.DetailTrimmed {
+		failed = ToolOutputIsError(call, terminals)
+	}
+	if !failed {
+		return details
+	}
+	if _, protected := HistoryToolName(call); protected {
+		return details
+	}
+	diagnostic := p.ErrorSnippet
+	if diagnostic == nil && !p.DetailTrimmed {
+		diagnostic = settledToolErrorSnippet(call, terminals, true)
+	}
+	if diagnostic == nil && p.FirstErrorLine != nil {
+		diagnostic = toolErrorSnippet(*p.FirstErrorLine)
+	}
+	if diagnostic == nil {
+		return details
+	}
+	display := safeToolDiagnostic(*diagnostic, nil)
+	if strings.TrimSpace(display) == "" {
+		return details
+	}
+
+	matches := func(text string) bool {
+		snippet, ok := ToolErrorSnippet(text)
+		return ok && snippet == display
+	}
+	for _, detail := range details {
+		source := detail.Text
+		if core.VisibleTextBlank(source) {
+			source = detail.English()
+		}
+		// Check a complete JSON envelope as well as diagnostics printed
+		// after progress lines. Keep the terminal's exit words intact.
+		if strings.Contains(source, "\n") && matches(source) {
+			return details
+		}
+		for line := range strings.Lines(source) {
+			if strings.TrimSpace(line) != "" && matches(line) {
+				return details
+			}
+		}
+	}
+	return append(details, core.ToolDetail{Text: display})
 }
 
 // ToolErrorDetail reads a textual diagnostic from an ACP provider-specific
@@ -2309,12 +2497,12 @@ func ToolErrorDetail(rawOutput json.RawMessage) *string {
 	if !ok || diagnostic == nil {
 		return nil
 	}
+	diagnostic, _ = sanitizeJSONValueStrings(diagnostic, false)
 	text := jsonValueText(diagnostic)
 	if text == "" {
 		return nil
 	}
-	sanitized := core.SanitizeTerminalText(text)
-	return &sanitized
+	return &text
 }
 
 // rawOutputTerminalDetail is the output codex reports for a terminal it ran
@@ -2810,11 +2998,12 @@ func transcriptItemText(item *core.TranscriptItem, outputs *core.TerminalOutputs
 			return InvalidToolCallWords.In(l)
 		}
 		terminals := outputs.ForTool(item.StableID)
-		text := MaterializedToolCallPresentationWithTerminals(body.Presentation, &call, terminals).Summary
+		presentation := MaterializedToolCallPresentationWithTerminals(body.Presentation, &call, terminals)
+		text := presentation.Summary
 		if core.VisibleTextBlank(text) {
 			text = call.Title
 		}
-		for _, detail := range toolTerminalDetails(&call, terminals) {
+		for _, detail := range flatToolDetails(&call, terminals, &presentation) {
 			if line := detail.Message().In(l); line != "" {
 				text += "\n" + line
 			}

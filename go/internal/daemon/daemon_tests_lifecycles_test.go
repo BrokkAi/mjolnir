@@ -320,7 +320,7 @@ func TestSessionAdmissionWaitPublishesPublicBlocker(t *testing.T) {
 			return err
 		}},
 		{"recovery destroy", func(ctx context.Context, state *RuntimeState) error {
-			_, err := state.DestroyRecovery(ctx, client.DestroyRecoveryRequest{SessionID: id, Confirmation: id})
+			_, err := state.destroyAdmittedRecovery(ctx, client.DestroyRecoveryRequest{SessionID: id, Confirmation: id})
 			return err
 		}},
 		{"review", func(ctx context.Context, state *RuntimeState) error {
