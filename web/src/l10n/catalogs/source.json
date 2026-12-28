@@ -2151,14 +2151,18 @@
     },
     "Container settings saved.": {
       "in": [
-        "web/src/features/lifecycle/ContainerSettingsDialog.tsx",
-        "web/src/features/move/MoveView.tsx"
+        "web/src/features/lifecycle/ContainerSettingsDialog.tsx"
       ]
     },
     "Container settings…": {
       "in": [
         "desktop/src/app/SessionMenu.tsx",
         "web/src/features/dashboard/SessionCard.tsx"
+      ]
+    },
+    "Container size change accepted": {
+      "in": [
+        "web/src/features/move/MoveView.tsx"
       ]
     },
     "Container size is committed on the host before the session starts.": {

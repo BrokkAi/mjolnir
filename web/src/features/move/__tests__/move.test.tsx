@@ -1996,7 +1996,7 @@ describe('move session', () => {
     expect(screen.getByText(/Container: 3.*without interrupting work/)).toBeInTheDocument();
     expect(screen.queryByText(/Transfer route|Discard queued work|active turn is interrupted/)).not.toBeInTheDocument();
     fireEvent.click(resize);
-    await waitFor(() => expect(useUiStore.getState().toasts.map(toast => toast.text)).toContain('Container settings saved.'));
+    await waitFor(() => expect(useUiStore.getState().toasts.map(toast => toast.text)).toContain('Container size change accepted'));
     expect(actions).toEqual([{ action: 'move', request: { preparation: prepared, queue: null, acknowledge_interruption: false } }]);
   });
 

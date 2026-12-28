@@ -18492,6 +18492,13 @@
         "internal/client/settings_schema.go"
       ]
     },
+    "Size saved for the next container.": {
+      "in": [
+        "internal/cli/main.go",
+        "internal/core/state_session_move.go",
+        "internal/daemon/daemon_session_move.go"
+      ]
+    },
     "Sizing: %s": {
       "in": [
         "internal/tui/wizards_render.go"
@@ -20694,6 +20701,13 @@
     "The repository this session's managed checkout was created from is missing or is no longer a Git repository. Restore it": {
       "in": [
         "internal/controller/controller_worktree.go"
+      ]
+    },
+    "The resize was accepted and will continue when the daemon resumes.": {
+      "in": [
+        "internal/cli/main.go",
+        "internal/core/state_session_move.go",
+        "internal/daemon/daemon_session_move.go"
       ]
     },
     "The restart of %s needs your confirmation. Choose Restart agent again.": {

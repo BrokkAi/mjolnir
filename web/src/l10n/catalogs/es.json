@@ -625,6 +625,7 @@
     "Container settings": "Configuración del contenedor",
     "Container settings saved.": "Configuración del contenedor guardada.",
     "Container settings…": "Configuración del contenedor…",
+    "Container size change accepted": "Cambio de tamaño del contenedor aceptado",
     "Container size is committed on the host before the session starts.": "El tamaño del contenedor se reserva en el host antes de que se inicie la sesión.",
     "Container upgrade cancellation requested.": "Cancelación de la actualización del contenedor solicitada.",
     "Container: %d CPU · %s GiB RAM": {

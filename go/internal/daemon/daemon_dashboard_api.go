@@ -517,18 +517,12 @@ func (r *RuntimeState) SetSessionWorkspace(ctx context.Context, sessionID string
 
 // Rust: `DashboardBackend::set_session_container_settings`.
 func (r *RuntimeState) SetSessionContainerSettings(ctx context.Context, sessionID string, settings client.ContainerSettingsRequest) (client.ContainerSettingsResponse, error) {
-	preview, found, err := r.setContainerSettings(ctx, sessionID, core.ContainerSettingsChange{
+	result, err := r.setContainerSettings(ctx, sessionID, core.ContainerSettingsChange{
 		ResourceAllocation:    settings.ResourceAllocation,
 		Mounts:                settings.Mounts,
 		ForgottenMountSources: settings.ForgottenMountSources,
 	}, nil)
-	if err != nil {
-		return client.ContainerSettingsResponse{}, err
-	}
-	if !found {
-		return client.ContainerSettingsResponse{}, nil
-	}
-	return client.ContainerSettingsResponse{Preview: &preview}, nil
+	return client.ContainerSettingsResponse{Preview: result.preview}, err
 }
 
 // dashboardBackend is the runtime as the server's `DashboardBackend`. Rust

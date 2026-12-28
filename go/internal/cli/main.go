@@ -1691,7 +1691,11 @@ func moveSession(ctx context.Context, args moveArgs) error {
 			if connectErr != nil {
 				return connectErr
 			}
-			outcome, err = applyPreparedResize(ctx, api, core.MoveSessionRequest{Preparation: preparation})
+			outcome, err = api.MoveSession(ctx, core.MoveSessionRequest{Preparation: preparation})
+			if err != nil && !client.IsConfirmedRefusal(err) {
+				// A lost reply leaves acceptance unknown.
+				return withDaemonHandoffMoveHint(err)
+			}
 		}
 		if args.json {
 			if err != nil {
@@ -1700,8 +1704,13 @@ func moveSession(ctx context.Context, args moveArgs) error {
 			if printErr := printMoveJSON(&outcome); printErr != nil {
 				return printErr
 			}
-		} else if err == nil {
-			fmt.Fprintln(os.Stderr, core.VisibleReport(l10n.F("Container settings saved for %s.", preparation.Selection.SessionID)))
+		}
+		if err != nil {
+			return err
+		}
+		notice, err := resizeNotice(outcome, preparation.Selection.SessionID)
+		if err == nil && !args.json {
+			fmt.Fprintln(os.Stderr, core.VisibleReport(notice))
 		}
 		return err
 	}
@@ -2332,12 +2341,17 @@ func formatMoveBlockers(blockers []core.SuspendBlocker) string {
 	return out.String()
 }
 
-func applyPreparedResize(ctx context.Context, api *client.HttpDaemonClient, request core.MoveSessionRequest) (core.MoveOutcome, error) {
-	outcome, err := api.MoveSession(ctx, request)
-	if err == nil && outcome.Outcome != "completed" {
-		err = moveOutcomeError(outcome, nil)
+func resizeNotice(outcome core.MoveOutcome, sessionName string) (string, error) {
+	switch outcome.Outcome {
+	case "completed":
+		return l10n.F("Container settings saved for %s.", sessionName), nil
+	case "interrupted":
+		return l10n.T(core.MoveResizeInterruptedNotice), nil
+	case core.MoveContainerResizeDeferred:
+		return l10n.T(core.MoveResizeDeferredNotice), nil
+	default:
+		return "", moveOutcomeError(outcome, nil)
 	}
-	return outcome, err
 }
 
 func formatContainerResize(preparation *core.MovePreparation) string {

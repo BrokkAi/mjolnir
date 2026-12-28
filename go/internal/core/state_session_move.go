@@ -693,6 +693,12 @@ func (r *MoveSessionRequest) UnmarshalJSON(data []byte) error {
 	return nil
 }
 
+const (
+	MoveContainerResizeDeferred           = "container-resize-deferred"
+	MoveResizeDeferredNotice    l10n.Text = "Size saved for the next container."
+	MoveResizeInterruptedNotice l10n.Text = "The resize was accepted and will continue when the daemon resumes."
+)
+
 type MoveOutcome struct {
 	OperationID      string  `json:"operation_id"`
 	SessionID        string  `json:"session_id"`

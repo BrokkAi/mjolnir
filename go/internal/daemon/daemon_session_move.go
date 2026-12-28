@@ -591,7 +591,8 @@ func (r *RuntimeState) admitMoveSession(ctx context.Context, request core.MoveSe
 			return startedLifecycle{}, err
 		}
 		change := core.ContainerSettingsChange{ResourceAllocation: selection.ResourceAllocation, Mounts: *selection.AdditionalMounts}
-		if _, _, err := r.setContainerSettings(ctx, selection.SessionID, change, &request); err != nil {
+		settings, err := r.setContainerSettings(ctx, selection.SessionID, change, &request)
+		if err != nil {
 			// A prepared size can fit once another session releases RAM.
 			// Report that conflict to both Move confirmation endpoints.
 			if refusal, ok := core.RefusalOf(err); ok {
@@ -602,8 +603,20 @@ func (r *RuntimeState) admitMoveSession(ctx context.Context, request core.MoveSe
 			return startedLifecycle{}, err
 		}
 		outcome := core.MoveOutcome{
-			OperationID: operationID, SessionID: selection.SessionID, Outcome: "completed",
+			OperationID: operationID, SessionID: selection.SessionID,
 			ProfileID: *selection.ProfileID, TargetTemplateID: *selection.TargetTemplateID,
+		}
+		switch settings.saved {
+		case containerResizeApplied:
+			outcome.Outcome = "completed"
+		case containerResizePending:
+			outcome.Outcome = "interrupted"
+			outcome.Recovery = new(string(core.MoveResizeInterruptedNotice))
+		case containerSettingsDeferred:
+			outcome.Outcome = core.MoveContainerResizeDeferred
+			outcome.Recovery = new(string(core.MoveResizeDeferredNotice))
+		default:
+			return startedLifecycle{}, controller.MoveConfirmationExpired()
 		}
 		receipt := client.LifecycleReceipt{SessionID: selection.SessionID, OperationID: reference}
 		result := settledLifecycleWatch[daemonLifecycleResult](daemonLifecycleResultMove{value: outcome})

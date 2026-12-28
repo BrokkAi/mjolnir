@@ -63,12 +63,12 @@ case "$MJ_TEST_MODE $*" in
         touch entered; hold unstall; exit ;;
     parked-resize-*" update --cpus 3 --memory 8589934592 source-container")
         case "$MJ_TEST_MODE" in
-            parked-resize-overlap|parked-resize-unsaved|parked-resize-drain|parked-resize-disconnect*|parked-resize-shutdown|parked-resize-shrink|parked-resize-unknown)
+            parked-resize-move-*-drain|parked-resize-overlap|parked-resize-unsaved|parked-resize-drain|parked-resize-disconnect*|parked-resize-shutdown|parked-resize-shrink|parked-resize-unknown)
                 touch entered; hold unstall ;;
         esac
         case "$MJ_TEST_MODE" in
             parked-resize-error|parked-resize-disconnect-error|parked-resize-recover-error) echo "lost update reply" >&2; exit 125 ;;
-            parked-resize-removed-on-update) touch retired; echo "update failed" >&2; exit 125 ;;
+            parked-resize-move-*-removed-on-update|parked-resize-removed-on-update) touch retired; echo "update failed" >&2; exit 125 ;;
             parked-resize-lost) echo "lost update reply" >&2; exit 1 ;;
         esac
         exit ;;
