@@ -31,6 +31,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/history"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/server"
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
@@ -447,7 +448,6 @@ func TestRemoteResumeBlamesTheWorkerOnlyWhenItIsUnreachable(t *testing.T) {
 	}
 	installIsolatedWriter(t)
 	bin := t.TempDir()
-	core.InstallFakeCommand(bin, "ssh", "exit 0\n")
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
 	var container core.ContainerTemplate
 	resumeMust(t, json.Unmarshal([]byte("{}"), &container))
@@ -460,6 +460,7 @@ func TestRemoteResumeBlamesTheWorkerOnlyWhenItIsUnreachable(t *testing.T) {
 	session.TargetTemplateID = "remote"
 	containerID, err := core.ResourceName(session.ID)
 	resumeMust(t, err)
+	core.InstallFakeCommand(bin, "ssh", "echo '"+string(podmanTestListing(containerID, session.ID, "running"))+"'\n")
 	session.Target = core.TargetLocatorSshPodman{Host: "builder.test", ContainerID: containerID, WorkspaceStorage: core.PodmanWorkspaceLocatorContainerLayer{}}
 	resumeSaveSession(t, &session)
 	state, manager := resumeStoreRuntimeWithManager(t, session.ID)
@@ -1798,32 +1799,48 @@ func TestRetiredHarnessChildIsDestroyedDuringParentDestructionRecovery(t *testin
 		return
 	}
 	installIsolatedWriter(t)
-	parent := store.CheckpointTestSession("supported-parent")
-	retiredChild := store.CheckpointTestSession("retired-child")
-	resumeSaveSession(t, &parent)
-	relation := runtimeTestSubagent(retiredChild.ID, parent.ID)
-	resumeMust(t, store.SaveSubagentSession(&retiredChild, &relation))
-	resumeMust(t, store.RetireTestHarness(retiredChild.ID))
-	destroying, err := store.BeginSessionDestroy(parent.ID)
-	resumeMust(t, err)
-	if !slices.Equal(destroying, []string{retiredChild.ID}) {
-		t.Fatalf("destroy began with children %v, want [%s]", destroying, retiredChild.ID)
-	}
+	for _, tc := range []struct {
+		name   string
+		marked bool
+	}{{"legacy", false}, {"interrupted", true}} {
+		t.Run(tc.name, func(t *testing.T) {
+			parent := store.CheckpointTestSession("supported-parent-" + tc.name)
+			parent.Target = core.TargetLocatorLocalBare{WorkerRoot: unstartedLocalBareRoot(parent.ID)}
+			retiredChild := store.CheckpointTestSession("retired-child-" + tc.name)
+			resumeSaveSession(t, &parent)
+			relation := runtimeTestSubagent(retiredChild.ID, parent.ID)
+			resumeMust(t, store.SaveSubagentSession(&retiredChild, &relation))
+			resumeMust(t, store.RetireTestHarness(retiredChild.ID))
+			if tc.marked {
+				destroying, err := store.BeginSessionDestroy(parent.ID)
+				resumeMust(t, err)
+				if !slices.Equal(destroying, []string{retiredChild.ID}) {
+					t.Fatalf("destroy began with children %v, want [%s]", destroying, retiredChild.ID)
+				}
+			} else {
+				parent.State = core.SessionStateError
+				parent.SetLastFailure(core.SessionFailureDestruction, "destroy failed")
+				resumeMust(t, store.SaveLifecycleSession(&parent))
+			}
 
-	state := testRuntimeStateLoadingTheStore(t)
-	skipped, err := state.recoverDestruction(t.Context(), parent.ID, nil)
-	resumeMust(t, err)
-	if skipped {
-		t.Fatal("recovery skipped a pending destroy")
-	}
-
-	if resumeDurableRecord(t, parent.ID) != nil {
-		t.Fatal("recovery left the parent")
-	}
-	retained, err := store.LoadRetiredHarnessSession(retiredChild.ID)
-	resumeMust(t, err)
-	if retained != nil {
-		t.Fatal("recovery left the retired child")
+			state := testRuntimeStateLoadingTheStore(t)
+			skipped, err := state.recoverDestruction(t.Context(), parent.ID, nil)
+			resumeMust(t, err)
+			if skipped != tc.marked {
+				t.Fatalf("recovery skipped = %v, want %v", skipped, tc.marked)
+			}
+			if skipped {
+				resumeMust(t, state.ForceDestroySession(t.Context(), parent.ID, controller.BranchDispositionKeep))
+			}
+			if resumeDurableRecord(t, parent.ID) != nil {
+				t.Fatal("destroy left the parent")
+			}
+			retained, err := store.LoadRetiredHarnessSession(retiredChild.ID)
+			resumeMust(t, err)
+			if retained != nil {
+				t.Fatal("destroy left the retired child")
+			}
+		})
 	}
 }
 
@@ -2400,10 +2417,11 @@ func TestQueuedResumeRechecksStateAfterSuspendBeforeReservingCapacity(t *testing
 		resumeMust(t, os.MkdirAll(bin, 0o777))
 		container, err := core.ResourceName("queued-resume")
 		resumeMust(t, err)
-		core.InstallFakeCommand(bin, "podman", strings.ReplaceAll(`
+		core.InstallFakeCommand(bin, "podman", strings.NewReplacer("CONTAINER_NAME", container, "CONTAINER_LISTING", string(podmanTestListing(container, "queued-resume", "exited"))).Replace(`
 printf '%s\n' "$*" >> "$MJ_TEST_QUEUED_RESUME_PODMAN_LOG"
 case "$*" in
     *".State.Running"*) printf 'false\n' ;;
+    "container ls "*"--format json") if [ -f "$MJ_TEST_QUEUED_RESUME_REMOVED" ]; then echo "[]"; else echo 'CONTAINER_LISTING'; fi ;;
     "container ls "*) [ -f "$MJ_TEST_QUEUED_RESUME_REMOVED" ] || printf 'fakeid CONTAINER_NAME|exited\n' ;;
     "volume ls "*) ;;
     "container inspect --format "*|"volume inspect --format "*) printf 'true|queued-resume\n' ;;
@@ -2412,7 +2430,7 @@ case "$*" in
     "stop "*|"volume rm "*|"info"|"exec "*) exit 0 ;;
     *) printf 'unexpected podman arguments: %s\n' "$*" >&2; exit 92 ;;
 esac
-`, "CONTAINER_NAME", container))
+`))
 		path := bin + string(os.PathListSeparator) + os.Getenv("PATH")
 		runIsolatedChild(t, targets.NewIsolatedTest(targets.TestName(daemonTestsModule, t.Name())).
 			IsolatedStore(directory).
@@ -2765,7 +2783,7 @@ case "$1 ${2-}" in
     'rm --force'|'info ') exit 0 ;;
     # Absence comes from successful listings: no container, and the volumes
     # whose state files exist.
-    'container ls') exit 0 ;;
+    'container ls') if [ "$6" = json ]; then echo '[]'; fi ;;
     'volume ls')
         [ ! -f "$MJ_DEFERRED_CLEANUP_TEST_ROOT/volume" ] || echo '{container}-workspace'
         [ ! -f "$MJ_DEFERRED_CLEANUP_TEST_ROOT/replacement-volume" ] || echo '{container}-replacement'
@@ -3492,5 +3510,74 @@ func TestEc2TerminatedResumeDespiteConnectedWorkers(t *testing.T) {
 	}
 	if got := resumeDurableRecord(t, legacyChild.ID); got == nil || got.State != core.SessionStateLost {
 		t.Fatalf("legacy borrower after commit: %+v", got)
+	}
+}
+
+func requirePrivateCacheWarning(t *testing.T, state *RuntimeState, sessionID, diagnostic string) {
+	t.Helper()
+	state.notices.With(func(entries *[]surfaceNotice) {
+		if len(*entries) != 1 {
+			t.Errorf("want one private cache warning, got %+v", *entries)
+			return
+		}
+		entry := (*entries)[0]
+		if entry.notice.SessionID != sessionID || !strings.Contains(entry.notice.Text, diagnostic) || entry.publicText != nil {
+			t.Errorf("want a private warning for %s containing %q, got %+v", sessionID, diagnostic, entry)
+		}
+	})
+}
+
+func TestDiscardLostSessionPreservesInterruptedDestroy(t *testing.T) {
+	if !isolatedTestStore(t, daemonTestsModule) {
+		return
+	}
+	const marked, ordinary = "interrupted", "ordinary"
+	identity := filepath.Join(core.Ec2RecordsDir(), "old", "id_ed25519")
+	resumeMust(t, store.RecordEc2Termination(store.Ec2TerminatedOperationRecord{Operation: "old", ReplacementFenced: true}))
+	for _, id := range []string{marked, ordinary} {
+		session := ec2PodmanTestSession(identity, id, id, core.SessionStateError, nil)
+		resumeSaveSession(t, &session)
+		if id == marked {
+			_, err := store.BeginSessionDestroy(id)
+			resumeMust(t, err)
+			// A failed destroy returns to Error with destroy_started still set.
+			resumeSaveSession(t, &session)
+		}
+		env, err := store.SessionEnvironment(id)
+		resumeMust(t, err)
+		workers, err := store.EnvironmentWorkers(env.ID)
+		resumeMust(t, err)
+		outcome, err := store.RetireGroupOnTerminatedEc2Host(store.Ec2HostFenceGroupCommit{
+			EnvironmentID: env.ID, Workers: workers,
+			IdentityPath: identity, Members: []core.SessionRecord{session}, FailureWords: l10n.Msg("Host terminated"),
+		})
+		resumeMust(t, err)
+		if outcome.Skipped || resumeDurableRecord(t, id).State != core.SessionStateLost {
+			t.Fatalf("expected fencing to leave %s lost", id)
+		}
+		blocked, err := store.LostSessionBlocksDiscard(id)
+		resumeMust(t, err)
+		if blocked != (id == marked) {
+			t.Errorf("LostSessionBlocksDiscard(%s) = %v", id, blocked)
+		}
+	}
+	loaded, err := controller.ControllerLoad()
+	resumeMust(t, err)
+	if ids := tombstoneSessionIDs(&loaded); !slices.Equal(ids, []string{ordinary}) {
+		t.Errorf("tombstones = %v, want only %s", ids, ordinary)
+	}
+	state, _ := resumeStoreRuntimeWithManager(t)
+	state.discardLostSession(t.Context(), marked)
+	state.discardLostSession(t.Context(), ordinary)
+	if resumeDurableRecord(t, ordinary) != nil {
+		t.Error("ordinary lost session retained")
+	}
+	if resumeDurableRecord(t, marked) == nil {
+		t.Error("interrupted destroy discarded")
+		return
+	}
+	resumeMust(t, state.TerminalDestroyStoppedSession(t.Context(), marked))
+	if resumeDurableRecord(t, marked) != nil {
+		t.Error("explicit destroy retained session")
 	}
 }

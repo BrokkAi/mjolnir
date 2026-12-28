@@ -6,6 +6,7 @@ package controller
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -52,6 +53,40 @@ func preflightReady(t *testing.T, preflight core.ResumeRepositorySourcePreflight
 		t.Fatalf("preflight = %#v, want ready", preflight)
 	}
 	return ready.Value
+}
+
+func TestResumePreflightUsesProvisioningImagePlatform(t *testing.T) {
+	if !preflightIsolatedRestoreSource(t) {
+		return
+	}
+	build := fmt.Sprintf("%s+%040x", core.PackageVersion, 0)
+	core.Install(core.BuildIdentity{BuildID: build, WorkerBuildID: build, ReleaseImageCarriesWorker: true})
+	t.Setenv("MJ_WORKER_BINARY", filepath.Join(t.TempDir(), "missing-worker"))
+	session := store.CheckpointTestSession(preflightSessionID)
+	session.State = core.SessionStateStopped
+	session.BundleID = "project"
+	config := ResumeCompatibilityConfig()
+	config.Bundles[session.BundleID] = store.LocalBundle(t.TempDir())
+	platform := "linux/ARM64"
+	target := config.Targets["podman"].(core.TargetTemplateLocalPodman)
+	target.ContainerTemplate.Platform = &platform
+	config.Targets["podman"] = target
+	config.Images.Bundles = map[string]map[string]string{session.BundleID: {"linux/arm64": core.ReleaseContainerImage}}
+
+	installed, err := SessionTarget(&config, session.BundleID, "podman", nil)
+	requireNoError(t, err)
+	if installed.Container().Image != core.ReleaseContainerImage {
+		t.Fatal("provisioning did not select the release image")
+	}
+	c := preflightController(config, session)
+	requireNoError(t, c.ValidateResumeLaunch(&session, session.LastProfile, "podman", nil))
+
+	// A release image for a different architecture cannot supply this worker.
+	delete(config.Images.Bundles[session.BundleID], "linux/arm64")
+	config.Images.Bundles[session.BundleID]["linux/amd64"] = core.ReleaseContainerImage
+	if err := c.ValidateResumeLaunch(&session, session.LastProfile, "podman", nil); err == nil {
+		t.Fatal("a worker from the wrong platform was accepted")
+	}
 }
 
 func TestRawInPlacePreflightDoesNotRequireItsSyntheticBundle(t *testing.T) {
@@ -143,7 +178,7 @@ func TestNetworkResumeIgnoresHostHistoryButAnExplicitRawMoveChecksIt(t *testing.
 		// Hard-won: 055d8a772 review: a stale locator hid source confirmation.
 		missingTarget := &ctlTestExecutor{execute: func(command *core.CommandSpec) (core.CommandOutput, error) {
 			if command.Purpose == "check for Mjolnir session container" {
-				return core.CommandOutput{Status: 1, Stdout: []byte{}, Stderr: []byte{}}, nil
+				return core.CommandOutput{Stdout: []byte("[]")}, nil
 			}
 			return core.ProcessExecutor{}.Execute(command)
 		}}

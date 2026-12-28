@@ -1060,12 +1060,13 @@ func renderReviewWizard(frame *chat.Frame, area uv.Rectangle, dashboard *Dashboa
 		for _, box := range consent.boxes() {
 			lines = append(append(lines, blank), consent.lossLines(box.id)...)
 			// The checkbox draws the first row of its label.
-			label := chat.WrapLines([]chat.Line{chat.RawLine(box.label)}, max(width-2, 1))
+			prefixWidth := chat.RawLine(chat.CheckboxMarker(box.checked) + " ").Width()
+			label := chat.WrapLines([]chat.Line{chat.RawLine(box.label)}, max(width-prefixWidth, 1))
 			box.label = label[0].String()
 			boxes, rows, heights = append(boxes, box), append(rows, len(lines)), append(heights, len(label))
 			lines = append(lines, blank)
 			for _, rest := range label[1:] {
-				lines = append(lines, chat.RawLine("  "+rest.String()))
+				lines = append(lines, chat.RawLine(strings.Repeat(" ", prefixWidth)+rest.String()))
 			}
 			lastConsentRow = len(lines)
 		}
@@ -1175,18 +1176,16 @@ func renderReviewWizard(frame *chat.Frame, area uv.Rectangle, dashboard *Dashboa
 		switch focused {
 		case WizardControlCreateManagedWorktree:
 			focusedRow = worktreeRow
-		case WizardControlWorkers, WizardControlOrchestrators, WizardControlOracle,
-			WizardControlDiscardUntracked, WizardControlAbortOperations:
-			for i, box := range boxes {
-				if box.id == focused {
-					focusedRow, focusedHeight = rows[i], heights[i]
-				}
-			}
 		case WizardControlReviewAttachments:
 			focusedRow = summaryHeight + min(mounts.selectedMount, max(len(mounts.mounts)-1, 0))
 		case WizardControlDiscardQueue:
 			focusedRow = summaryHeight + listHeight
 		default:
+			for i, box := range boxes {
+				if box.id == focused {
+					focusedRow, focusedHeight = rows[i], heights[i]
+				}
+			}
 		}
 	}
 	var focusedBlock *chat.RowRange

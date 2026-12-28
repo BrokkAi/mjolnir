@@ -50,6 +50,61 @@ func verdictOf(t *testing.T, capture *wiretypes.RuntimeProjection, id string) wi
 	return *verdict
 }
 
+func TestRetainedMoveDoesNotMaskDestroyRecovery(t *testing.T) {
+	const id = "interrupted"
+	record := runtimeTestSession(id, core.DefaultWorkspaceID, core.SessionStateError)
+	record.Target = core.TargetLocatorLocalBare{WorkerRoot: "/interrupted"}
+	record.SetLastFailure(core.SessionFailureDestruction, "destroy failed")
+	var capture wiretypes.RuntimeProjection
+	capture.Records.Insert(id, record)
+	capture.EnvironmentOwners.Insert(id, id)
+	verdProject(&capture, &wiretypes.RuntimeProjection{}, nil, nil)
+	if !verdictOf(t, &capture, id).PushBranch.Offered() {
+		t.Fatal("an Error session with a live checkout should allow Push without a worker")
+	}
+
+	before := capture
+	capture.Moves.Insert(id, retainedStartupTestMove(&record))
+	verdProject(&capture, &before, nil, nil)
+	if transition := verdictOf(t, &capture, id).Transition; transition == nil || *transition != core.SessionTransitionKindMoving {
+		t.Fatal("the active Move should supply the transition before Destroy")
+	}
+
+	before = capture
+	var committed store.CommittedState
+	committed.RecoveryHolds.Insert(id, core.RecoveryHoldFailedDestroy)
+	verdProject(&capture, &before, &committed, nil)
+	verdict := verdictOf(t, &capture, id)
+	if verdict.Transition != nil || verdict.Working || !verdict.RecoveryHold().DestroyOnly() || verdict.Resume.Offered() || verdict.MoveRetry {
+		t.Errorf("expected only Destroy recovery, got %+v", verdict)
+	}
+	if !verdict.LiveCheckout || verdict.PushBranch != wiretypes.SessionOfferHidden {
+		t.Errorf("retained Move checkout should hide Push, live=%v offer=%v", verdict.LiveCheckout, verdict.PushBranch)
+	}
+	for kind, want := range map[wiretypes.RuntimeLifecycleKind]core.SessionTransitionKind{
+		wiretypes.RuntimeLifecycleKindForceDestroy: core.SessionTransitionKindDestroying,
+		wiretypes.RuntimeLifecycleKindStopSubagent: core.SessionTransitionKindStopping,
+	} {
+		before = capture
+		capture.Metadata.Lifecycles = []wiretypes.RuntimeLifecycleView{{SessionID: id, Kind: kind}}
+		verdProject(&capture, &before, &committed, &committed)
+		verdict = verdictOf(t, &capture, id)
+		if verdict.Transition == nil || *verdict.Transition != want || verdict.PushBranch != wiretypes.SessionOfferTransitioning {
+			t.Errorf("%v should show %v", kind, want)
+		}
+	}
+	if move := capture.Moves.GetShared(id); move == nil || !move.IsActive() {
+		t.Fatal("lost the Move retained for Destroy")
+	}
+	before = capture
+	capture.Metadata.Lifecycles = nil
+	capture.Moves.Remove(id)
+	verdProject(&capture, &before, &committed, &committed)
+	if !verdictOf(t, &capture, id).PushBranch.Offered() {
+		t.Fatal("Destroy recovery alone should not block Push from a remaining checkout")
+	}
+}
+
 func verdInsertRunningSession(capture *wiretypes.RuntimeProjection, id string) {
 	capture.Records.Insert(id, runtimeTestSession(id, "default", core.SessionStateRunning))
 	live := runtimeTestOperational(id)

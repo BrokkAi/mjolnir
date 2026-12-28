@@ -30,6 +30,11 @@ func TestAManagedWorktreeOnAnSSHHostWhoseSubmoduleHoldsTheOnlyCopyOfWorkIsNotCle
 	onlyCopyInASubmoduleIsNotClean(t, SSHWorktreeTarget())
 }
 
+func TestMoveBackToADeletedSSHWorktree(t *testing.T) {
+	runSSHOnThisComputer(t)
+	checkMoveBackToADeletedWorktree(t, "ssh-bare")
+}
+
 func TestADeletedWorktreeOnAnSSHHostIsRecreatedWithoutTouchingOthers(t *testing.T) {
 	runSSHOnThisComputer(t)
 	checkRecreatingADeletedWorktree(t, SSHWorktreeTarget())
@@ -370,6 +375,11 @@ func TestRawConversionPermissionFailureStaysInternal(t *testing.T) {
 func TestDeletingAnSSHWorktreeRespectsBranchesHeldByGitOperations(t *testing.T) {
 	runSSHOnThisComputer(t)
 	checkDeletingAWorktreeRespectsBranchesHeldByGitOperations(t, SSHWorktreeTarget())
+}
+
+func TestManagedWorktreeBranchInUseThroughSymbolicRefsOnSSH(t *testing.T) {
+	runSSHOnThisComputer(t)
+	checkManagedWorktreeBranchInUseThroughSymbolicRefs(t, SSHWorktreeTarget())
 }
 
 func TestTheBranchInUseCheckOnAnSSHHostAgreesWithGitOnWorktreeStates(t *testing.T) {

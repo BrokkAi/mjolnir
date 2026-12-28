@@ -251,7 +251,7 @@ func (r *DurableRelay) parkQuestionBlocker(commandID string, inquiry *core.ParkI
 	// In Plan, a tool call to answer the park question may need approval.
 	key := r.verdictHarness.PlanSelectorKey()
 	// The fold owns the mode; a legacy mode list it dropped is stale (#3196).
-	if mode, ok := r.snapshot.Config[key]; ok && r.verdictHarness.IsPlanSelection(key, mode) {
+	if mode, ok := r.snapshot.ConfigInUse(key); ok && r.verdictHarness.IsPlanSelection(key, mode) {
 		return "the agent is in plan mode, in which a person may have to approve its answer"
 	}
 	return ""

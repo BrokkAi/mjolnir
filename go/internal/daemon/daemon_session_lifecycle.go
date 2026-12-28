@@ -85,10 +85,15 @@ func (r *RuntimeState) waitSessionLifecycle(ctx context.Context, receipt client.
 			return nil, err
 		}
 		active, ok := owner.lifecycle[receipt.SessionID]
-		if !ok || active.operationID != receipt.OperationID {
-			return nil, nil
+		if ok && active.operationID == receipt.OperationID {
+			return &observed{result: active.result.Clone(), kind: active.kind}, nil
 		}
-		return &observed{result: active.result.Clone(), kind: active.kind}, nil
+		for _, completed := range owner.completed {
+			if completed.receipt == receipt {
+				return &observed{result: completed.result.Clone(), kind: completed.kind}, nil
+			}
+		}
+		return nil, nil
 	})
 	if err != nil {
 		return nil, err
@@ -103,7 +108,11 @@ func (r *RuntimeState) waitSessionLifecycle(ctx context.Context, receipt client.
 			return nil, ctx.Err()
 		}
 		failure := lifecycleFailureOf(err)
-		return client.LifecycleCompletionLifecycleFailed{Detail: failure.publicMessage(found.kind.failurePrefix(), receipt.OperationID)}, nil
+		completion := client.LifecycleCompletionLifecycleFailed{Detail: failure.publicMessage(found.kind.failurePrefix(), receipt.OperationID)}
+		if failure.refusal != nil {
+			completion.Code, _ = failure.refusal.Code()
+		}
+		return completion, nil
 	}
 	switch result := result.(type) {
 	case daemonLifecycleResultDone, daemonLifecycleResultDeferredCleanup:

@@ -5,6 +5,7 @@ package cli
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
@@ -19,6 +20,7 @@ import (
 
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/targets"
 )
 
 // acceptedWaiterService is the accepted outcome of a waiter service launch,
@@ -977,5 +979,66 @@ func TestRejectedServiceWithFailedFallbackReportsExitPromptly(t *testing.T) {
 	}
 	if outcome.kind != startupOutcomeExited {
 		t.Fatalf("outcome = %+v", outcome)
+	}
+}
+
+func TestDoctorSmokeReportsImageWait(t *testing.T) {
+	const image = "example.invalid/doctor:1"
+	const want = "Waiting for image " + image + " to finish downloading"
+	const child = "MJ_TEST_DOCTOR_IMAGE_WAIT"
+	if os.Getenv(child) == "" {
+		root := t.TempDir()
+		check(t, os.WriteFile(filepath.Join(root, "docker"), []byte(`#!/bin/sh
+echo '{"ServerVersion":"28","OSType":"linux"}'
+`), 0755))
+		check(t, os.WriteFile(filepath.Join(root, "sh"), []byte("#!/bin/sh\nexit 0\n"), 0755))
+		targets.NewIsolatedTest(t.Name()).IsolatedStore(root).Env(child, "1").
+			Env("HOME", root).Env("TMPDIR", root).Env("PATH", root).Run(t)
+		return
+	}
+	check(t, os.MkdirAll(filepath.Dir(core.ConfigPath()), 0700))
+	check(t, os.WriteFile(core.ConfigPath(), []byte(fmt.Sprintf(`version = %d
+[targets.docker]
+kind = "docker"
+machine = "local"
+image = %q
+`, core.ConfigVersion, image)), 0600))
+	lock := targets.ImagePullMutex(&core.ImageHost{Kind: core.ImageHostLocalDocker}, image)
+	guard, err := targets.HoldImagePull(lock, func() bool { return false }, func() {})
+	check(t, err)
+	defer guard.Release()
+
+	report, err := os.CreateTemp(t.TempDir(), "report")
+	check(t, err)
+	defer report.Close()
+	stdout := os.Stdout
+	os.Stdout = report
+	defer func() { os.Stdout = stdout }()
+	captureNoticeStderr()
+	done := make(chan error, 1)
+	go func() { done <- doctor(t.Context(), doctorArgs{smoke: true, json: true}) }()
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		terminalNotices.mu.Lock()
+		waiting := slices.Contains(*terminalNotices.stderr, want)
+		terminalNotices.mu.Unlock()
+		if waiting {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Errorf("doctor did not report %q before release", want)
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	guard.Release()
+	result := <-done // Other prerequisites are intentionally missing.
+	output, err := os.ReadFile(report.Name())
+	check(t, err)
+	if notices := takeNoticeStderr(); !slices.Equal(notices, []string{want}) {
+		t.Errorf("stderr notices %q, want only %q", notices, want)
+	}
+	if !json.Valid(output) {
+		t.Fatalf("invalid JSON on stdout (doctor returned %v): %s", result, output)
 	}
 }

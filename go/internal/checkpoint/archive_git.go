@@ -86,6 +86,8 @@ type GitCommand struct {
 	// when this process ends, so a caller may stop waiting for it. A command
 	// with Stdin does not get this.
 	ReadOnly bool
+	// reviewRefTransaction marks the validated edits from UpdateReviewRefs.
+	reviewRefTransaction bool
 }
 
 // GitOutput is a finished Git command: its exit status (-1 when it has none,
@@ -122,10 +124,10 @@ var runnerGitEnv = [...][2]string{
 // SystemGit runs the host's `git` executable.
 //
 // With a Context, each command runs in its own process group. Ending the
-// Context stops that group (Git and any helper it started), with time for Git
-// to remove its lock files, and reaps Git before the call returns with the
-// Context's error. A zero SystemGit is not cancellable and leaves Git in the
-// caller's process group.
+// Context stops the command and reaps Git before returning the Context's
+// error. Review ref transactions abort through Git's own stdin protocol
+// so it can release its locks even after a filesystem stall. A zero SystemGit
+// is not cancellable and leaves Git in the caller's process group.
 type SystemGit struct {
 	Context context.Context
 }
@@ -137,6 +139,8 @@ func (g SystemGit) Run(repository string, command *GitCommand) (GitOutput, error
 	switch {
 	case g.Context == nil:
 		output, err = core.RunWithInput(process, command.Stdin)
+	case command.reviewRefTransaction:
+		output, err = core.CaptureGitRefTransaction(g.Context, process, command.Stdin)
 	case command.ReadOnly && len(command.Stdin) == 0:
 		output, err = core.CaptureUntilOwnerExits(g.Context, process, math.MaxInt)
 	default:
@@ -848,29 +852,14 @@ func collectGitIdentity(runner GitCommandRunner, repository string, originOverri
 // is configured, which would lose the distinction that lets a managed
 // workspace keep its host's default push destination after restore.
 func collectGitPushURLs(runner GitCommandRunner, repository string) ([]string, error) {
-	output, err := runGit(runner, repository, []string{"config", "--local", "--get-all", "remote.origin.pushurl"}, nil)
+	urls, err := configuredRemoteURLs(runner, repository, core.LocalOriginPushURLArgs())
 	if err != nil {
 		return nil, err
 	}
-	switch output.Status {
-	case 0:
-		text, err := gitDecodeUTF8(output.Stdout)
-		if err != nil {
-			return nil, fmt.Errorf("decode Git push URLs: %w", err)
-		}
-		var urls []string
-		for _, url := range gitLines(text) {
-			if strings.TrimSpace(url) == "" {
-				continue
-			}
-			urls = append(urls, core.RedactOriginCredentials(strings.TrimSpace(url)))
-		}
-		return urls, nil
-	case 1:
-		return nil, nil
-	default:
-		return nil, gitFailure("read Git push URLs", &output)
+	for i, url := range urls {
+		urls[i] = core.RedactOriginCredentials(url)
 	}
+	return urls, nil
 }
 
 // RemoteWorkspaceBase reads the immutable launch base recorded on a managed
@@ -1079,6 +1068,37 @@ func PushReviewBaseStackedRef(scope string, remoteID string) (string, error) {
 	return "refs/mj/push-base-stacked/" + remoteID + "/" + digestBytes([]byte(scope)), nil
 }
 
+// ReviewRefEdit names one create, update or conditional delete.
+type ReviewRefEdit struct {
+	Operation, Ref string
+}
+
+// UpdateReviewRefs applies all edits atomically. The object is the expected
+// old value for a delete and the new value for a create or update.
+func UpdateReviewRefs(runner GitCommandRunner, repository, action, object string, edits ...ReviewRefEdit) error {
+	if !core.IsObjectID(object) {
+		return fmt.Errorf("%s: invalid object ID %q", action, object)
+	}
+	var input bytes.Buffer
+	for _, edit := range edits {
+		switch edit.Operation {
+		case "create", "update", "delete":
+		default:
+			return fmt.Errorf("%s: invalid ref operation %q", action, edit.Operation)
+		}
+		if !strings.HasPrefix(edit.Ref, "refs/mj/") || strings.IndexFunc(edit.Ref, func(r rune) bool { return r <= ' ' || r == 127 }) >= 0 {
+			return fmt.Errorf("%s: invalid review ref %q", action, edit.Ref)
+		}
+		fmt.Fprintf(&input, "%s %s %s\n", edit.Operation, edit.Ref, object)
+	}
+	_, err := gitSuccess(runner, repository, &GitCommand{
+		Arguments:            []string{"update-ref", "--stdin"},
+		Stdin:                input.Bytes(),
+		reviewRefTransaction: true,
+	}, action)
+	return err
+}
+
 // MigrateReviewRef moves a legacy session-start ref without overwriting a
 // concurrent initializer or deleting a legacy value that changed after it
 // was read.
@@ -1103,10 +1123,8 @@ func MigrateReviewRef(runner GitCommandRunner, repository string, legacy string,
 	}
 	// One Git transaction publishes the new ref and removes the old one only
 	// if neither value changed. Failure is visible; no baseline is discarded.
-	transaction := fmt.Sprintf("create %s %s\ndelete %s %s\n", reference, object, legacy, object)
-	_, err = gitBytes(runner, repository, []string{"update-ref", "--stdin"}, []byte(transaction),
-		"migrate the legacy session-start ref")
-	return err
+	return UpdateReviewRefs(runner, repository, "migrate the legacy session-start ref", object,
+		ReviewRefEdit{"create", reference}, ReviewRefEdit{"delete", legacy})
 }
 
 // gitOutputPath is the one path Git printed in output, without the line
@@ -1561,8 +1579,7 @@ func TreeWithoutPaths(runner GitCommandRunner, repository string, tree string, p
 // A failure here is not fatal to a review -- the objects are still reachable
 // until the next gc -- so the caller logs it rather than losing the capture.
 func PinReviewTree(runner GitCommandRunner, repository string, reference string, tree string) error {
-	_, err := gitBytes(runner, repository, []string{"update-ref", reference, tree}, nil, "pin the review capture tree")
-	return err
+	return UpdateReviewRefs(runner, repository, "pin the review capture tree", tree, ReviewRefEdit{"update", reference})
 }
 
 // RecordReviewedTree records a clean review of `tree` at `commit`.
@@ -1667,7 +1684,7 @@ type gitHistorySelection struct {
 // from standard input: as arguments they outgrow the 32,767 characters
 // Windows allows a command line (#2296).
 type gitRevisions struct {
-	// tips are `HEAD` and full ref names. A bundle lists them by these names.
+	// tips are object IDs, `HEAD` or full ref names. Bundles require names.
 	tips []string
 	// branchesAndTags adds every local branch and tag to the tips.
 	branchesAndTags bool
@@ -2041,6 +2058,17 @@ func unstagedTrees(runner GitCommandRunner, repository string, head string, unme
 		return "", "", err
 	}
 	defer temporary.remove()
+	// Patches cannot carry index flags. Check the same index that will
+	// supply the trees, before reading a file Git may have left off disk.
+	indexEnv := append([][2]string{{"GIT_INDEX_FILE", temporary.path}}, env...)
+	hidden, err := hiddenTrackedPaths(runner, repository, indexEnv)
+	if err != nil {
+		return "", "", err
+	}
+	if len(hidden) > 0 {
+		key := CheckoutKey{CheckoutPath: filepath.ToSlash(repository)}
+		return "", "", SnapshotRefusedHiddenTrackedEdits(scopePaths(key, hidden))
+	}
 	if len(unmergedPaths) > 0 {
 		var paths []byte
 		for _, path := range unmergedPaths {
@@ -2049,7 +2077,7 @@ func unstagedTrees(runner GitCommandRunner, repository string, head string, unme
 		}
 		if _, err := gitSuccess(runner, repository, &GitCommand{
 			Arguments: []string{"update-index", "--force-remove", "-z", "--stdin"}, Stdin: paths,
-			Env: append([][2]string{{"GIT_INDEX_FILE", temporary.path}}, env...),
+			Env: indexEnv,
 		}, "leave the unmerged paths out of the index tree"); err != nil {
 			return "", "", err
 		}
@@ -4708,8 +4736,9 @@ func restoreGitSnapshotForSessionWithOptions(
 	// branch first leaves the old index and worktree staged against its new
 	// tip.
 	if cloneRefs {
-		// update-ref bypasses Git's worktree checks. Read holders after
-		// checkout so we discount the destination's new HEAD.
+		// update-ref bypasses Git's worktree checks. Count the destination
+		// too: the caller may have checked out the snapshot on a branch
+		// that the archive saved at a different commit.
 		var holders *branchHolders
 		for _, name := range gitSortedKeys(savedRefs) {
 			oid := savedRefs[name]
@@ -4740,12 +4769,12 @@ func restoreGitSnapshotForSessionWithOptions(
 			}
 			if branch, ok := strings.CutPrefix(name, "refs/heads/"); ok {
 				if holders == nil {
-					holders, err = readBranchHolders(runner, repository)
+					holders, err = readBranchHolders(runner, repository, false)
 					if err != nil {
 						return nil, err
 					}
 				}
-				held, err := holders.held(branch, true)
+				held, err := holders.held(branch)
 				if err != nil {
 					return nil, err
 				}
@@ -4765,11 +4794,11 @@ func restoreGitSnapshotForSessionWithOptions(
 						if err != nil {
 							return nil, err
 						}
-						notice := fmt.Sprintf("Did not restore branch '%s' at its saved commit %s (saved at %s) because it is checked out in another worktree.", branch, oid, recoveryRef)
+						notice := fmt.Sprintf("Did not restore branch '%s' at its saved commit %s (saved at %s) because it is in use by a worktree.", branch, oid, recoveryRef)
 						if tip != "" {
-							notice = fmt.Sprintf("Kept branch '%s' at %s instead of restoring its saved commit %s (saved at %s) because it is checked out in another worktree.", branch, tip, oid, recoveryRef)
+							notice = fmt.Sprintf("Kept branch '%s' at %s instead of restoring its saved commit %s (saved at %s) because it is in use by a worktree.", branch, tip, oid, recoveryRef)
 						}
-						slog.Warn("saved branch held by another worktree", "repository", repository, "branch", branch, "current_commit", tip, "saved_commit", oid, "recovery_ref", recoveryRef)
+						slog.Warn("saved branch held by a worktree", "repository", repository, "branch", branch, "current_commit", tip, "saved_commit", oid, "recovery_ref", recoveryRef)
 						notices = append(notices, notice)
 					}
 					continue
@@ -5068,11 +5097,11 @@ func restoreLinkedWorktree(runner GitCommandRunner, repository string, worktree 
 		// and the branch it held. Every other worktree counts, the checkout
 		// and the worktrees restored before this one included: Git adds a
 		// worktree on a symbolic ref's branch without checking that branch.
-		holders, err := readBranchHolders(runner, repository)
+		holders, err := readBranchHolders(runner, repository, false)
 		if err != nil {
 			return nil, err
 		}
-		held, err := holders.held(branch, false)
+		held, err := holders.held(branch)
 		if err != nil {
 			return nil, err
 		}
@@ -5364,11 +5393,11 @@ func restoreRemoteWorkspaceConfiguration(runner GitCommandRunner, repository str
 // attached to two worktrees. The restore path must detect that before it
 // fetches or changes the destination checkout.
 func ensureBranchAvailableForCheckout(runner GitCommandRunner, repository string, branch string) error {
-	holders, err := readBranchHolders(runner, repository)
+	holders, err := readBranchHolders(runner, repository, true)
 	if err != nil {
 		return err
 	}
-	held, err := holders.held(branch, true)
+	held, err := holders.held(branch)
 	if err != nil {
 		return err
 	}
@@ -5378,48 +5407,18 @@ func ensureBranchAvailableForCheckout(runner GitCommandRunner, repository string
 	return nil
 }
 
-// branchHolders is what tells whether a worktree holds a branch:
-// this checkout's HEAD, the branch lines of `git worktree list`, the
-// symbolic refs among the branches, and every worktree's Git directory with
-// its unfinished rebase or bisect.
 type branchHolders struct {
-	runner     GitCommandRunner
-	repository string
-	// head is the branch this checkout's HEAD resolves to, or "".
-	head   string
-	listed map[string]int
-	// branches are the branches that resolve to a commit, and symrefs the
-	// symbolic refs among them with what each names. Git leaves out a
-	// symbolic ref to a branch with no commit.
-	branches map[string]bool
-	symrefs  map[string]string
+	branches *core.WorktreeBranches
 	dirs     []core.WorktreeGitDir
-	gitDir   string
-	inMain   bool
 }
 
-// readBranchHolders reads the worktree state of repository once, so any
-// number of branches can be checked against it.
-func readBranchHolders(runner GitCommandRunner, repository string) (*branchHolders, error) {
-	// The full name: `--short` writes heads/<branch> when a tag has its name.
-	current, err := runGit(runner, repository, []string{"symbolic-ref", "--quiet", "HEAD"}, nil)
-	if err != nil {
-		return nil, err
-	}
-	if current.Status != 0 && current.Status != 1 {
-		return nil, gitFailure("read current restore branch", &current)
-	}
-	// Git 2.31 has no `worktree list -z`. A branch line holds a ref name,
-	// which cannot contain a newline.
-	worktrees, err := runGit(runner, repository, []string{"worktree", "list", "--porcelain"}, nil)
-	if err != nil {
-		return nil, err
-	}
-	if worktrees.Status != 0 {
-		return nil, gitFailure("list restore worktrees", &worktrees)
-	}
-	refs, err := gitBytes(runner, repository, []string{"for-each-ref", "--format=%(refname)%00%(symref)", "refs/heads/"}, nil,
-		"list restore branches")
+// Only the pre-checkout check can discount this checkout's HEAD and
+// operations. Saved refs and linked worktrees must respect every holder.
+func readBranchHolders(runner GitCommandRunner, repository string, excludeCurrent bool) (*branchHolders, error) {
+	branches, err := core.ReadWorktreeBranches(func(args []string, _ string) (core.CommandOutput, error) {
+		out, err := runGit(runner, repository, args, nil)
+		return core.CommandOutput(out), err
+	})
 	if err != nil {
 		return nil, err
 	}
@@ -5432,125 +5431,45 @@ func readBranchHolders(runner GitCommandRunner, repository string) (*branchHolde
 	if err != nil {
 		return nil, err
 	}
-	// Git can remove a holder's registration at any moment, so its own Git
-	// directory is told apart by name rather than by resolving the holder:
-	// the main worktree's is the common one, and a linked worktree's is the
-	// registration of that name in common/worktrees.
-	inMain, err := sameDirectory(gitDir, common)
-	if err != nil {
-		return nil, err
-	}
-	holders := &branchHolders{
-		runner: runner, repository: repository,
-		listed: map[string]int{}, branches: map[string]bool{}, symrefs: map[string]string{},
-		dirs: dirs, gitDir: gitDir, inMain: inMain,
-	}
-	for _, field := range bytes.Split(worktrees.Stdout, []byte("\n")) {
-		field = bytes.TrimSuffix(field, []byte("\r"))
-		if ref, ok := strings.CutPrefix(string(field), "branch "); ok {
-			holders.listed[ref]++
-		}
-	}
-	for _, line := range bytes.Split(refs, []byte("\n")) {
-		name, target, ok := bytes.Cut(bytes.TrimSuffix(line, []byte("\r")), []byte{0})
-		if !ok {
-			continue
-		}
-		holders.branches[string(name)] = true
-		if len(target) > 0 {
-			holders.symrefs[string(name)] = string(target)
-		}
-	}
-	if current.Status == 0 {
-		// Only line endings: a ref name can end in other white space.
-		if holders.head, err = holders.resolve(strings.TrimRight(string(current.Stdout), "\r\n")); err != nil {
+	if excludeCurrent {
+		current, err := runGit(runner, repository, []string{"symbolic-ref", "--quiet", "HEAD"}, nil)
+		if err != nil {
 			return nil, err
 		}
-	}
-	return holders, nil
-}
-
-// resolve is the ref that ref names through symbolic refs, ref itself when
-// it is not one. The worktree list names a worktree on a symbolic ref by the
-// branch it resolves to.
-func (h *branchHolders) resolve(ref string) (string, error) {
-	seen := map[string]bool{}
-	for !seen[ref] {
-		seen[ref] = true
-		target, ok := h.symrefs[ref]
-		if ok {
-			ref = target
-			continue
-		}
-		if h.branches[ref] {
-			return ref, nil
-		}
-		// A symbolic ref to a branch with no commit is not listed, so ask
-		// Git.
-		named, err := runGit(h.runner, h.repository, []string{"symbolic-ref", "--quiet", ref}, nil)
-		if err != nil {
-			return "", err
-		}
-		switch named.Status {
+		switch current.Status {
 		case 0:
-			return strings.TrimRight(string(named.Stdout), "\r\n"), nil
-		case 1:
-			return ref, nil
+			head, err := branches.Resolve(strings.TrimRight(string(current.Stdout), "\r\n"))
+			if err != nil {
+				return nil, err
+			}
+			branches.Checkouts[head]--
+		case 1: // detached
 		default:
-			return "", gitFailure("resolve a restore branch", &named)
+			return nil, gitFailure("read current restore branch", &current)
 		}
+		// Another registration may disappear during the read. Identify
+		// our own by name without resolving the other directories.
+		inMain, err := sameDirectory(gitDir, common)
+		if err != nil {
+			return nil, err
+		}
+		dirs = slices.DeleteFunc(dirs, func(dir core.WorktreeGitDir) bool {
+			if inMain {
+				return !dir.Linked
+			}
+			return dir.Linked && filepath.Base(dir.Path) == filepath.Base(gitDir)
+		})
 	}
-	return ref, nil
+	return &branchHolders{branches: branches, dirs: dirs}, nil
 }
 
-// held reports whether a worktree has branch, or the branch it names as a
-// symbolic ref, as its HEAD or in its unfinished rebase or bisect. With
-// elsewhere, this checkout's own HEAD, rebase and bisect do not count.
-func (h *branchHolders) held(branch string, elsewhere bool) (bool, error) {
-	// No other worktree.
-	if elsewhere && len(h.dirs) < 2 {
-		return false, nil
-	}
+func (h *branchHolders) held(branch string) (bool, error) {
 	ref := "refs/heads/" + branch
-	resolved, err := h.resolve(ref)
+	resolved, err := h.branches.Resolve(ref)
 	if err != nil {
 		return false, err
 	}
-	count := h.listed[resolved]
-	// The worktree list names the branch once for this checkout when its
-	// HEAD does.
-	if elsewhere && h.head == resolved {
-		count--
-	}
-	if count > 0 {
-		return true, nil
-	}
-	// An operation names the branch as it was given, which can be any
-	// symbolic ref that resolves to the same branch.
-	names := []string{ref, resolved}
-	for name := range h.symrefs {
-		target, err := h.resolve(name)
-		if err != nil {
-			return false, err
-		}
-		if target == resolved {
-			names = append(names, name)
-		}
-	}
-	for _, name := range names {
-		if slices.ContainsFunc(core.WorktreeGitDirsHolding(h.dirs, name), func(dir core.WorktreeGitDir) bool {
-			if !elsewhere {
-				return true
-			}
-			if h.inMain {
-				return dir.Linked
-			}
-			return !dir.Linked || filepath.Base(dir.Path) != filepath.Base(h.gitDir)
-		}) {
-			return true, nil
-		}
-	}
-	return false, nil
+	return h.branches.Checkouts[resolved] > 0 || len(h.branches.Holding(h.dirs, ref, resolved)) != 0, nil
 }
 
 // checkoutAdvice names the missing commit and how to make it reachable
@@ -6176,16 +6095,21 @@ func repositoryInPlaceOfFile(checkout string, path string, metadata fs.FileInfo)
 }
 
 // HiddenTrackedPaths lists the tracked paths whose index flags
-// (skip-worktree, assume-unchanged) can hide tracked edits from Git's stash
-// machinery.
+// (skip-worktree, assume-unchanged) can hide edits from Git's worktree scans.
 func HiddenTrackedPaths(runner GitCommandRunner, checkout string) ([]string, error) {
-	listed, err := gitBytes(runner, checkout, []string{"ls-files", "-v", "-z"}, nil, "inspect hidden tracked files")
+	return hiddenTrackedPaths(runner, checkout, nil)
+}
+
+func hiddenTrackedPaths(runner GitCommandRunner, checkout string, env [][2]string) ([]string, error) {
+	listed, err := gitSuccess(runner, checkout, &GitCommand{
+		Arguments: []string{"ls-files", "-v", "-z"}, Env: env,
+	}, "inspect hidden tracked files")
 	if err != nil {
 		return nil, err
 	}
 	paths := []string{}
-	for _, entry := range bytes.Split(listed, []byte{0}) {
-		if len(entry) == 0 || (entry[0] != 'S' && !(entry[0] >= 'a' && entry[0] <= 'z')) {
+	for entry := range bytes.SplitSeq(listed, []byte{0}) {
+		if len(entry) == 0 || !hiddenIndexTag(entry[:1]) {
 			continue
 		}
 		if len(entry) < 2 || entry[1] != ' ' {
@@ -7889,23 +7813,23 @@ func pushRemote(runner GitCommandRunner, repository string) (string, PushBranchE
 	if err != nil {
 		return "", PushBranchErrorFailed{Err: err}
 	}
-	if configured.Status == 0 {
-		name, err := trimOutput(configured.Stdout, "read the configured push remote")
-		if err != nil {
-			return "", PushBranchErrorFailed{Err: err}
-		}
-		if name != "" {
-			return name, nil
-		}
-	}
-	remotes, err := gitText(runner, repository, []string{"remote"})
+	name, err := core.ParseRemoteSetting("remote.pushDefault", (*core.CommandOutput)(&configured))
 	if err != nil {
-		return "", PushBranchErrorFailed{Err: fmt.Errorf("list the repository remotes: %w", err)}
+		return "", PushBranchErrorFailed{Err: err}
 	}
-	for _, remote := range gitLines(remotes) {
-		if strings.TrimSpace(remote) == "origin" {
-			return "origin", nil
-		}
+	if name != nil {
+		return *name, nil
+	}
+	listed, err := gitBytesOwned(runner, repository, []string{"remote"}, "list the repository remotes")
+	if err != nil {
+		return "", PushBranchErrorFailed{Err: err}
+	}
+	remotes, err := core.ParseRemoteNames(string(listed))
+	if err != nil {
+		return "", PushBranchErrorFailed{Err: err}
+	}
+	if slices.Contains(remotes, "origin") {
+		return "origin", nil
 	}
 	return "", PushBranchErrorNoRemote{}
 }

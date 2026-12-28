@@ -231,10 +231,13 @@ func moveKeepBlockers(keep core.MoveKeep) []core.SuspendBlocker {
 			// The agent is still running, so an entry can disappear.
 		case relative == "":
 			root.Paths = append(root.Paths, keep.Directory())
-		case failedRead:
-			unreadable.Paths = append(unreadable.Paths, gitJoin(keep.Directory(), relative))
 		default:
-			unsupported.Paths = append(unsupported.Paths, gitJoin(keep.Directory(), relative))
+			blocker := &unsupported
+			if failedRead {
+				blocker = &unreadable
+			}
+			blocker.Paths = append(blocker.Paths, gitJoin(keep.Directory(), relative))
+			blocker.SkipPaths = append(blocker.SkipPaths, filepath.ToSlash(relative))
 		}
 		return nil
 	}

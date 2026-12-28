@@ -131,7 +131,7 @@ func (c *Controller) executeParkedInPlaceMove(ctx context.Context, admission *co
 	wake := c.UnparkSession(ctx, admission, id, &struct {
 		V0 *core.SessionRecord
 		V1 core.ParkedMoveLaunch
-	}{V0: &destination, V1: parkedMove}, nil, executor, preparedWake)
+	}{V0: &destination, V1: parkedMove}, nil, executor, preparedWake, nil)
 	held := executor.EndResumableWork("finish parked Move")
 	if wake != nil {
 		return wake
@@ -232,7 +232,7 @@ func (c *Controller) executeMovePreAdmission(ctx context.Context, admission *cor
 		if err != nil {
 			return false, err
 		}
-		failure, err := c.RollbackFailedResume(ctx, id, previous, sourceEnvironment, false, cause, false)
+		failure, err := c.RollbackFailedResume(ctx, id, previous, sourceEnvironment, false, cause, false, func(notice string) { core.NotifySessionNotice(executor, notice) })
 		if err != nil {
 			return false, err
 		}
@@ -658,17 +658,7 @@ func (c *Controller) executeInPlacePostHold(ctx context.Context, operation *core
 				*state.reloadProgress = inPlaceReloadProgressStarted
 			case hold.ReloadPhase != nil && hold.ReloadPhase.Phase == core.InPlaceReloadPhaseFailedAfterCommit:
 				message := hold.ReloadPhase.Message
-				launch, found, err := c.committedInPlaceLaunch(operation, executor)
-				if err != nil {
-					return err
-				}
-				var awsProfile *string
-				if found {
-					if profile, ok := launch.Environment["AWS_PROFILE"]; ok {
-						awsProfile = &profile
-					}
-				}
-				if err := c.settleInPlaceReloadFailure(operation, committedReloadFailure{message: message, awsProfile: awsProfile}); err != nil {
+				if err := c.settleRecoveredReloadFailure(operation, executor, message); err != nil {
 					return err
 				}
 				*state.reloadProgress = inPlaceReloadProgressFailedAfterCommit
@@ -768,44 +758,20 @@ func (c *Controller) executeInPlacePostHold(ctx context.Context, operation *core
 				return err
 			}
 			if found {
-				var awsProfile *string
-				if profile, ok := launch.Environment["AWS_PROFILE"]; ok {
-					awsProfile = &profile
-				}
-				c.State.Sessions.IndexMut(id).StagedAwsProfile = awsProfile
+				workerAWSFromLaunch(&launch, sourceBackend.HostOS()).Apply(c.State.Sessions.IndexMut(id))
 			}
 		} else {
 			if err := c.executeInPlaceReload(ctx, operation, executor, conn, state, &previousSession, &sourceBackend, sourceWorkerRoot); err != nil {
 				return err
 			}
 		}
-		if err := store.SaveResumedSession(c.State.Sessions.Index(id), nil); err != nil {
+		if err := c.adoptInPlaceDestination(operation, &previousSession, nativeContinuity); err != nil {
 			return err
 		}
-		if utilityHandoff != nil && !operation.InPlaceState.DestinationCommitted() {
-			// The restart committed on disk; persist that
-			// before the cross-harness handoff so a crash
-			// cannot lose it.
-			core.MoveMachineStep(operation, core.MoveMachineEvent{Kind: core.MoveMachineEventKindReloadCommitted})
-			operation.UpdatedAt = now()
-			if err := store.SaveMoveOperation(operation); err != nil {
-				return err
-			}
-		}
-		// Install cross-harness handoff context BEFORE marking
-		// `in_place_harness_restarted = true`: if context
-		// installation fails or crashes, retry sees
-		// `AlreadyRestarted` from the worker and completes the
-		// context installation cleanly.
 		if utilityHandoff != nil {
-			if err := conn.Client.InstallPromptContext(ctx, *utilityHandoff); err != nil {
+			if err := installInPlaceHandoff(ctx, operation, conn, *utilityHandoff); err != nil {
 				return err
 			}
-		}
-		core.MoveMachineStep(operation, core.MoveMachineEvent{Kind: core.MoveMachineEventKindHandoffInstalled})
-		operation.UpdatedAt = now()
-		if err := store.SaveMoveOperation(operation); err != nil {
-			return err
 		}
 	}
 	switch operation.Queue {
@@ -935,6 +901,9 @@ func (c *Controller) executeInPlaceReload(ctx context.Context, operation *core.M
 		c.State.Sessions.Insert(id, *previousSession)
 		return err
 	}
+	aws := workerAWSFromLaunch(&launchConfig, sourceBackend.HostOS())
+	// Fresh staging knows whether an AWS_PROFILE actually names a staged identity.
+	aws.StagedAwsProfile = c.State.Sessions.Index(id).StagedAwsProfile
 	// The worker answers only once the replacement harness
 	// has opened its session, or has failed to, so the
 	// controller sets no deadline of its own: the worker
@@ -949,6 +918,7 @@ func (c *Controller) executeInPlaceReload(ctx context.Context, operation *core.M
 			HarnessKind:     previousSession.HarnessKind,
 			StoreID:         state.expectedStoreID,
 		}); err != nil {
+			c.State.Sessions.Insert(id, *previousSession)
 			return err
 		}
 	}
@@ -977,6 +947,7 @@ func (c *Controller) executeInPlaceReload(ctx context.Context, operation *core.M
 		return errors.New("in-place Move interrupted while its harness reload was in flight; the worker keeps its hold and a retry resumes it")
 	}
 	if restartErr == nil {
+		aws.Apply(c.State.Sessions.IndexMut(id))
 		*state.reloadProgress = inPlaceReloadProgressStarted
 		return resumed
 	}
@@ -1010,8 +981,8 @@ func (c *Controller) executeInPlaceReload(ctx context.Context, operation *core.M
 		// A failed database write cannot turn a worker commit
 		// into a pre-commit refusal or lift its store fence.
 		*state.reloadProgress = inPlaceReloadProgressUnknown
-		awsProfile := cloneExecuteOptionalString(c.State.Sessions.Index(id).StagedAwsProfile)
-		if err := c.settleInPlaceReloadFailure(operation, committedReloadFailure{message: *committedFailure, awsProfile: awsProfile}); err != nil {
+
+		if err := c.settleInPlaceReloadFailure(operation, committedReloadFailure{message: *committedFailure, aws: aws}); err != nil {
 			return err
 		}
 		*state.reloadProgress = inPlaceReloadProgressFailedAfterCommit

@@ -27,6 +27,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/profilecatalog"
@@ -1135,18 +1136,20 @@ func TestDormantCancelStartsRecoveryAndReportsDispatchCompletion(t *testing.T) {
 		fencedSaveFencedMove(t, core.MovePhaseRestoring, false)
 		state, _, _ := fencedFailingRuntime(t)
 		id := core.LatchRelaySession
-		// A finished wake is kept for its outcome. It is not an operation that
-		// a cancel can find instead of the Move.
-		wake, err := state.startOrJoinLifecycle(t.Context(), id, lifecycleKindUnpark, func(context.Context, *RuntimeState, string, LifecycleControl, core.SessionAdmission) (daemonLifecycleResult, error) {
-			return daemonLifecycleResultDone{}, nil
-		})
+		// The wake's receipt still answers after its waiter releases the
+		// session slot. Cancellation must find the dormant Move.
+		wake, err := state.admitPreparedLifecycle(t.Context(), id, lifecycleKindUnpark,
+			lifecycleStart{origin: core.LifecycleOriginAutomatic, phase: lifecyclePhaseExecuting{}}, nil, lifecycleDoneWork)
 		fencedMustNoError(t, "start the wake", err)
-		defer wake.Close()
-		_, err = runtimeStateWaitLifecycleResult(t.Context(), wake)
+		defer wake.acceptance.Close()
+		defer wake.result.Close()
+		_, err = runtimeStateWaitLifecycleResult(t.Context(), wake.result)
 		fencedMustNoError(t, "finish the wake", err)
-		state.removeCompletedLifecycle(wake)
-		if kind, kept := activeLifecycleKind(state, id); !kept || kind != lifecycleKindUnpark {
-			t.Fatalf("the finished wake was not kept: %v, %v", kind, kept)
+		state.removeCompletedLifecycle(wake.result)
+		completion, err := state.waitSessionLifecycle(t.Context(), wake.receipt)
+		fencedMustNoError(t, "observe the finished wake", err)
+		if _, done := completion.(client.LifecycleCompletionDone); !done {
+			t.Fatalf("wake completion = %#v, want Done", completion)
 		}
 		outcome, err := state.cancelLifecycleOrDormantMove(t.Context(), id)
 		fencedMustNoError(t, "cancel the dormant Move", err)
@@ -1772,4 +1775,69 @@ func TestMoveRecoveryReportsLegacyControllerErrorOnce(t *testing.T) {
 	_, err = state.recoverMoves(t.Context(), nil, nil, nil)
 	fencedMustNoError(t, "recover legacy Move", err)
 	checkMoveRecoveryFailure(t, state)
+}
+
+func TestDestroyStopsMoveRetry(t *testing.T) {
+	if !fencedIsolated(t) {
+		return
+	}
+	installFencedWriter(t)
+	id := core.LatchRelaySession
+	source := fencedRecordedSource(t)
+	session := *source.State.Sessions.GetShared(id)
+	session.State = core.SessionStateClosing
+	fencedSaveSession(t, &session)
+	operation := controller.SourceRecoveryOperation(&session)
+	fencedSaveMove(t, &operation)
+	if _, found, err := currentUnsettledMove(id); err != nil || !found {
+		t.Fatalf("before Destroy: unsettled=%v err=%v", found, err)
+	}
+	state, _, channels := fencedFailingRuntime(t)
+	entries := state.moveRetries.Lock()
+	(*entries)[id] = moveRetryState{operationID: operation.OperationID, generation: 1}
+	state.moveRetries.Unlock()
+	_, err := store.BeginSessionDestroy(id)
+	requireNoError(t, err)
+	// An older lifecycle saves Closing again. Destroy still owns teardown.
+	requireNoError(t, store.SaveLifecycleSession(&session))
+	admitted, err := state.retryUnsettledMove(t.Context(), id, operation.OperationID, false)
+	requireNoError(t, err)
+	entries = state.moveRetries.Lock()
+	entry, found := (*entries)[id]
+	delete(*entries, id)
+	state.moveRetries.Unlock()
+	if admitted || found {
+		t.Errorf("after Destroy: admitted=%v retry=%+v present=%v", admitted, entry, found)
+	}
+	if fencedMustLoadMove(t).OperationID != operation.OperationID {
+		t.Error("Destroy lost the original Move")
+	}
+	requireNoError(t, channels.Shutdown.Shutdown(t.Context()))
+}
+
+func TestDestroyStopsFencedMoveRecovery(t *testing.T) {
+	if !fencedIsolated(t) {
+		return
+	}
+	installFencedWriter(t)
+	id := core.LatchRelaySession
+	fencedSaveFencedMove(t, core.MovePhaseFailed, false)
+	state, _, channels := fencedFailingRuntime(t)
+	if !state.hasFencedInPlaceMove(id, 1) {
+		t.Fatal("expected fenced recovery before Destroy")
+	}
+	_, err := store.BeginSessionDestroy(id)
+	requireNoError(t, err)
+	if state.hasFencedInPlaceMove(id, 1) {
+		t.Error("fenced recovery eligible during Destroy")
+	}
+	session, err := store.ReadDurableSessionRecord(id)
+	requireNoError(t, err)
+	session.State = core.SessionStateError
+	session.SetLastFailure(core.SessionFailureDestruction, "retry failed")
+	requireNoError(t, store.SaveLifecycleSession(session))
+	if state.hasFencedInPlaceMove(id, 1) {
+		t.Error("fenced recovery eligible after failed Destroy")
+	}
+	requireNoError(t, channels.Shutdown.Shutdown(t.Context()))
 }

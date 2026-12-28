@@ -410,7 +410,11 @@ func (c *ControllerEnvironment) HoldBackgroundWork(ctx context.Context, sessionI
 	if c.Background == nil {
 		return nil
 	}
-	reservation, err := c.Background.ReserveWhenIdle(ctx, sessionID)
+	var waiting func(l10n.Message)
+	if state, ok := c.runtimeField.Get(); ok && state != nil {
+		waiting = state.sessionWait(sessionID)
+	}
+	reservation, err := c.Background.ReserveWhenIdle(ctx, sessionID, waiting)
 	if err != nil {
 		return nil
 	}

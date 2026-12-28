@@ -103,6 +103,7 @@ func (r *RuntimeState) sessionGate() *core.RecoveryGate {
 type acceptedLifecycleCancel struct {
 	restart bool
 	intent  *string
+	hold    *core.UpgradeWork
 	// pending is the result of the operation that ends the work: the cancelled
 	// one, or the retirement of an upgrade that had already failed.
 	pending lifecycleWatch
@@ -150,18 +151,29 @@ func (r *RuntimeState) requestLifecycleCancel(sessionID string, expectedKind *li
 			}
 			return &acceptedLifecycleCancel{restart: true, pending: started.result, retires: true}, nil
 		}
+		// A handoff must not close between cancelling a bound Restart in
+		// memory and recording the cancellation for the next daemon.
+		restart := active.kind == lifecycleKindRestart || active.kind == lifecycleKindUpgradeContainer
+		var hold *core.UpgradeWork
+		if restart && active.restartIntent != nil {
+			var err error
+			hold, err = core.UpgradeActivity("restart cancellation")
+			if err != nil {
+				return nil, err
+			}
+		}
 		// The control decides: a close that committed first refuses this.
 		if !active.requestCancel(sessionID, "person cancel from dashboard") {
+			hold.Release()
 			if active.control.isCommitted() && (active.kind == lifecycleKindSuspend || active.kind == lifecycleKindRestart) {
 				return nil, fmt.Errorf("stop of %s has begun closing and cannot be cancelled; wait for it to finish", sessionID)
 			}
 			return nil, errors.New("lifecycle operation is no longer cancellable")
 		}
-		restart := active.kind == lifecycleKindRestart || active.kind == lifecycleKindUpgradeContainer
 		if restart {
 			active.phase = lifecyclePhaseCancellingRestart{}
 		}
-		return &acceptedLifecycleCancel{restart: restart, intent: active.restartIntent, pending: active.result}, nil
+		return &acceptedLifecycleCancel{restart: restart, intent: active.restartIntent, hold: hold, pending: active.result}, nil
 	}()
 	if err != nil || result == nil {
 		return nil, err
@@ -171,6 +183,7 @@ func (r *RuntimeState) requestLifecycleCancel(sessionID string, expectedKind *li
 }
 
 func (r *RuntimeState) persistRestartCancellation(ctx context.Context, sessionID string, cancel *acceptedLifecycleCancel) error {
+	defer cancel.hold.Release()
 	if cancel.retires {
 		defer cancel.pending.Close()
 		_, err := runtimeStateWaitLifecycleResult(ctx, cancel.pending)
@@ -381,26 +394,36 @@ func (r *runtimeStateOwner) sessionState(sessionID string) (core.SessionState, b
 	return record.State, true
 }
 
-// SessionTransitioning reads the verdict's inputs under the owner lock
+// CheckPushLifecycle reads the verdict's inputs under the owner lock
 // without capturing the viewer feed.
-func (r *RuntimeState) SessionTransitioning(sessionID string) (bool, error) {
-	return withOwner2(r, func(owner *runtimeStateOwner) (bool, error) {
+func (r *RuntimeState) CheckPushLifecycle(sessionID string) error {
+	return withOwner(r, func(owner *runtimeStateOwner) error {
 		if err := owner.ensureAvailable(); err != nil {
-			return false, err
+			return err
 		}
 		record, found := owner.controller().State.Sessions.Get(sessionID)
 		if !found {
-			return false, core.RefusalPreconditionf("unknown session %s", sessionID)
+			return core.RefusalPreconditionf("unknown session %s", sessionID)
 		}
 		// Include a close admitted before the record itself changes.
 		record.State, _ = owner.sessionState(sessionID)
 		lifecycle, _ := owner.projectedLifecycleKind(sessionID)
 		var move *core.MoveOperation
+		var hold core.RecoveryHold
 		if committed := owner.committed(); committed != nil {
 			move = committed.Moves.GetShared(sessionID)
+			hold, _ = committed.RecoveryHolds.Get(sessionID)
 		}
-		_, transitioning := transitionKind(&record, lifecycle, move)
-		return transitioning, nil
+		_, transitioning := transitionKind(&record, lifecycle, move, hold)
+		switch pushLifecycleOffer(transitioning, move, hold) {
+		case wiretypes.SessionOfferTransitioning:
+			return core.RefusalPreconditionMsg(wiretypes.SessionTransitionReason())
+		case wiretypes.SessionOfferHidden:
+			refusal, _ := hold.Refusal(sessionID, nil)
+			return refusal
+		default:
+			return nil
+		}
 	})
 }
 
@@ -874,9 +897,28 @@ func (r *RuntimeState) pushNotice(sessionID string, text string) {
 	r.pushSurfaceNotice(sessionID, text, nil)
 }
 
+// Command diagnostics can include private paths and stderr.
+func (r *RuntimeState) sessionNotices(sessionID string) func(string) {
+	return func(text string) { r.pushNotice(sessionID, text) }
+}
+
+func (r *RuntimeState) cleanupExecutor(sessionID string) *core.ProcessExecutor {
+	executor := &core.ProcessExecutor{}
+	executor.OnNotice = r.sessionNotices(sessionID)
+	return executor
+}
+
 // Only safe, deliberately public text may cross the browser boundary.
 func (r *RuntimeState) pushPublicNotice(sessionID string, text string) {
 	r.pushSurfaceNotice(sessionID, text, &text)
+}
+
+// sessionWait reports gate blockers for requests without a lifecycle view.
+// Only operation labels from the gate are public.
+func (r *RuntimeState) sessionWait(sessionID string) func(l10n.Message) {
+	return func(blocker l10n.Message) {
+		r.pushPublicNoticef(sessionID, "Waiting for %s", blocker)
+	}
 }
 
 // pushNoticef is pushNotice for a notice each client's language words: format

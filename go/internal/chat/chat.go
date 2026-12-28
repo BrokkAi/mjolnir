@@ -705,6 +705,7 @@ type ChatState struct {
 	bundleID              *string
 	phase                 core.WorkerPhase
 	latestSeq             uint64
+	appliedTailRevision   uint64
 	lastCompactionSeq     uint64
 	entries               *client.EntryList
 	earlier               *EarlierMessages
@@ -1120,12 +1121,12 @@ func ChatStateFromTail(sessionID string, phase core.WorkerPhase, latestSeq uint6
 }
 
 func ChatStateFromMaterialized(session *core.MaterializedSession, configOptions []schema.SessionConfigOption, availableCommands []schema.AvailableCommand) *ChatState {
-	return chatStateFromPrepared(session, nil, configOptions, availableCommands)
+	return chatStateFromPrepared(session, 0, nil, configOptions, availableCommands)
 }
 
 // chatStateFromPrepared is ChatStateFromMaterialized with the entries that
 // were already converted from the session's transcript.
-func chatStateFromPrepared(session *core.MaterializedSession, entries []core.ChatEntry, configOptions []schema.SessionConfigOption, availableCommands []schema.AvailableCommand) *ChatState {
+func chatStateFromPrepared(session *core.MaterializedSession, tailRevision uint64, entries []core.ChatEntry, configOptions []schema.SessionConfigOption, availableCommands []schema.AvailableCommand) *ChatState {
 	snapshot := core.WorkerSnapshotSummary(session.SessionID, materializedPhase(session.Execution), session.AppliedEventOrdinal)
 	state := NewChatState(&snapshot, nil)
 	state.latestSeq = math.MaxUint64
@@ -1133,7 +1134,7 @@ func chatStateFromPrepared(session *core.MaterializedSession, entries []core.Cha
 	if session.Configuration.Goal != nil {
 		goal = *session.Configuration.Goal
 	}
-	state.applyPrepared(session, entries, configOptions, availableCommands, &goal)
+	state.applyPrepared(session, tailRevision, entries, configOptions, availableCommands, &goal)
 	return state
 }
 
@@ -1186,13 +1187,13 @@ func (s *ChatState) ApplyMaterialized(session *core.MaterializedSession, configO
 	if session.Configuration.Goal != nil {
 		goal = *session.Configuration.Goal
 	}
-	s.applyPrepared(session, nil, configOptions, availableCommands, &goal)
+	s.applyPrepared(session, 0, nil, configOptions, availableCommands, &goal)
 }
 
 // applyPrepared applies one projection of the session: its transcript, its
 // read position (latestSeq) and its queue together. entries are the
 // transcript already converted, which this takes over; nil converts it here.
-func (s *ChatState) applyPrepared(session *core.MaterializedSession, entries []core.ChatEntry, configOptions []schema.SessionConfigOption, availableCommands []schema.AvailableCommand, goal *core.GoalState) {
+func (s *ChatState) applyPrepared(session *core.MaterializedSession, tailRevision uint64, entries []core.ChatEntry, configOptions []schema.SessionConfigOption, availableCommands []schema.AvailableCommand, goal *core.GoalState) {
 	switchedSession := s.sessionID != session.SessionID
 	if switchedSession {
 		s.AdoptSessionID(session.SessionID)
@@ -1203,6 +1204,7 @@ func (s *ChatState) applyPrepared(session *core.MaterializedSession, entries []c
 	s.reconcileNotices(session)
 	rebuildProjection := switchedSession ||
 		session.AppliedEventOrdinal != s.latestSeq ||
+		tailRevision != s.appliedTailRevision ||
 		!elicitationRequestsEqual(session.PendingElicitations, s.pendingElicitations)
 	if phase := materializedPhase(session.Execution); s.phase != phase {
 		s.phase = phase
@@ -1212,6 +1214,7 @@ func (s *ChatState) applyPrepared(session *core.MaterializedSession, entries []c
 		s.turnStartedAtEpochSeconds = turnStartedAt
 	}
 	s.latestSeq = session.AppliedEventOrdinal
+	s.appliedTailRevision = tailRevision
 	s.syncElicitation(session.PendingElicitations)
 	if rebuildProjection {
 		// Entries can move when the canonical window slides or history is

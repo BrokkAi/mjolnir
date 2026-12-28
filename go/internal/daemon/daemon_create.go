@@ -1355,6 +1355,15 @@ func endAcceptanceWithLifecycle(what string, sessionID string, result lifecycleW
 	})
 }
 
+func failedLaunchRetryNotice(sessionID string, firstPromptUnsent bool) l10n.Message {
+	if !firstPromptUnsent {
+		return l10n.Msg("Relaunching the stored launch request. Prompts that failed with the previous launch are not resent.")
+	}
+	message := "message --session " + sessionID
+	return l10n.Msg("Relaunching the stored launch request. Your first prompt is still unsent. In the dashboard, type or paste it again. From the shell, resend your original prompt file with `%s` or pass your original prompt text as an argument to `%s`.",
+		core.MjCommand(message+" --prompt-file ORIGINAL_PROMPT_FILE"), core.MjCommand(message))
+}
+
 func (r *RuntimeState) startFailedLaunchRetry(ctx context.Context, record core.SessionRecord, requestKey string, control LifecycleControl, hosts windowsCreateHostInventory) (startedLifecycle, error) {
 	accepted, acceptance := async.NewWatch[*async.Result[struct{}]](nil)
 	scheduledAt := time.Now()
@@ -1385,14 +1394,6 @@ func (r *RuntimeState) startFailedLaunchRetry(ctx context.Context, record core.S
 				if err := core.ReachTestHook("failed_create_retry_after_capacity"); err != nil {
 					return nil, err
 				}
-			}
-			loadDestination := func() (controller.Controller, error) {
-				loaded, err := state.controllerLoader()
-				if err != nil {
-					return controller.Controller{}, err
-				}
-				preparedTargetForRecovery(prepared, sessionID, hosts).apply(&loaded.Config)
-				return loaded, nil
 			}
 			if err := func() error {
 				handoff, err := core.UpgradeActivityUnlessDraining("failed launch retry admission")
@@ -1427,16 +1428,19 @@ func (r *RuntimeState) startFailedLaunchRetry(ctx context.Context, record core.S
 							}
 						}
 					}
-					loaded, err := loadDestination()
+					loaded, err := state.controllerLoader()
 					if err != nil {
 						return retryBegun{}, err
 					}
 					if err := capacity.validateDestination(&loaded.Config, record.TargetTemplateID); err != nil {
 						return retryBegun{}, err
 					}
-					// The request asked too, but a hold may have been published
-					// while it prepared hosts or waited for capacity.
+					// Recheck the account and recorded placement after preparing
+					// hosts and waiting for capacity, before accepting the retry.
 					if err := state.accountHolds().Refusal(record.LastProfile); err != nil {
+						return retryBegun{}, err
+					}
+					if err := loaded.ValidateRetryLaunchPlacement(&record); err != nil {
 						return retryBegun{}, err
 					}
 					operationID, err := store.BeginFailedLaunchRetry(record)
@@ -1449,15 +1453,8 @@ func (r *RuntimeState) startFailedLaunchRetry(ctx context.Context, record core.S
 					return core.RefusalPreconditionf("This session changed while Retry launch was waiting. Check its current status.")
 				}
 				slog.Info("accepted retry of failed session launch", "session_id", sessionID, "operation_id", *begun.operationID)
-				if begun.firstPromptUnsent {
-					instance := ""
-					if name, ok := core.InstanceName(); ok {
-						instance = " --instance=" + name
-					}
-					state.pushPublicNoticef(sessionID, "Relaunching the stored launch request. Your first prompt is still unsent. In the dashboard, type or paste it again. From the shell, resend your original prompt file with `mj%s message --session %s --prompt-file ORIGINAL_PROMPT_FILE` or pass your original prompt text as an argument to `mj%s message --session %s`.", instance, sessionID, instance, sessionID)
-				} else {
-					state.pushPublicNoticef(sessionID, "Relaunching the stored launch request. Prompts that failed with the previous launch are not resent.")
-				}
+				notice := failedLaunchRetryNotice(sessionID, begun.firstPromptUnsent)
+				state.pushSurfaceNoticeWords(sessionID, notice, &notice)
 				accepted.SendReplace(&async.Result[struct{}]{})
 				return nil
 			}(); err != nil {
@@ -1466,10 +1463,12 @@ func (r *RuntimeState) startFailedLaunchRetry(ctx context.Context, record core.S
 			if err := state.ReloadController(ctx); err != nil {
 				return nil, err
 			}
-			loaded, err := blocking(ctx, loadDestination)
+			loaded, err := blocking(ctx, state.controllerLoader)
 			if err != nil {
 				return nil, err
 			}
+			// Only the accepted create may use the prepared Windows template.
+			preparedTargetForRecovery(prepared, sessionID, hosts).apply(&loaded.Config)
 			if err := capacity.validateDestination(&loaded.Config, record.TargetTemplateID); err != nil {
 				// Acceptance published a recoverable create. Settle it so a
 				// daemon restart cannot replay the refused launch.

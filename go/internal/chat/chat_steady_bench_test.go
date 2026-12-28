@@ -8,6 +8,7 @@ import (
 	tea "charm.land/bubbletea/v2"
 	uv "github.com/charmbracelet/ultraviolet"
 
+	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
 
@@ -74,6 +75,56 @@ func BenchmarkUnchangedConversation(b *testing.B) {
 			b.ReportAllocs()
 			for step := 0; b.Loop(); step++ {
 				scrollbarMouse(chat, tea.MouseMotionMsg{}, geometry.Track.Min.X, middle+step%3)
+			}
+		})
+	}
+}
+
+// BenchmarkCollapsedToolRun keeps the visible work fixed as the run grows.
+func BenchmarkCollapsedToolRun(b *testing.B) {
+	const width, height = 80, 24
+	for _, calls := range []int{2_000, 20_000} {
+		chat := newTranscriptChat()
+		for i := range calls {
+			chat.entries.Append(completedTool(uint64(i+1), "cat notes.md"))
+		}
+		chat.setAnchor(TranscriptAnchorBottom{})
+		chat.viewport(width, height)
+		checkRun := func() {
+			last := chat.renderCache.collapse[calls-1]
+			if last.Kind != client.EntryCollapseGroupMember || last.Head != 0 {
+				b.Fatalf("expected one collapsed run, last member = %#v", last)
+			}
+		}
+		checkRun()
+		b.Run(fmt.Sprintf("%d/tail", calls), func(b *testing.B) {
+			for b.Loop() {
+				chat.viewport(width, height)
+			}
+		})
+
+		// Cross the hidden members on the way to the following reply.
+		chat.entries.Append(core.ChatEntryPlain(uint64(calls+1), core.ChatRoleAgent, strings.Repeat("reply\n", 40)))
+		chat.viewport(width, height)
+		checkRun()
+		start := TranscriptAnchorRow{Entry: 0, Row: chat.entryRows(0) - 1}
+		chat.setAnchor(start)
+		view := chat.viewport(width, height)
+		b.Run(fmt.Sprintf("%d/forward", calls), func(b *testing.B) {
+			for b.Loop() {
+				chat.viewport(width, height)
+			}
+		})
+		b.Run(fmt.Sprintf("%d/click", calls), func(b *testing.B) {
+			inner := uv.Rect(0, 0, width, height)
+			for b.Loop() {
+				chat.rebuildTranscriptClickTargets(inner, view.top, height)
+			}
+		})
+		b.Run(fmt.Sprintf("%d/scroll", calls), func(b *testing.B) {
+			for b.Loop() {
+				chat.setAnchor(start)
+				chat.scrollHistoryDown(3)
 			}
 		})
 	}

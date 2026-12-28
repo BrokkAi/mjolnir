@@ -51,19 +51,13 @@ func viewerReviews(reviews []wiretypes.RuntimeReviewView) map[string][]wiretypes
 // Project the capacity service's readings and refresh status for the phone.
 func viewerCapacity(metadata *wiretypes.RuntimeMetadata, now uint64) []server.ViewerTargetCapacity {
 	hostCapacities := *metadata.HostCapacities.Get()
-	storageViews := *metadata.Storage.Get()
 	containerCapacities := *metadata.ContainerCapacities.Get()
 	result := make([]server.ViewerTargetCapacity, 0, len(hostCapacities))
 	for i := range hostCapacities {
 		capacity := &hostCapacities[i]
 		reading := &capacity.Reading
-		hosts := make([]string, 0, len(reading.Filesystems))
-		for _, filesystem := range reading.Filesystems {
-			hosts = append(hosts, filesystem.Host)
-		}
-		storage := core.HostStorageViews(storageViews, hosts)
 		row := server.ViewerTargetCapacity{
-			Storage:               server.ViewerTargetStorageList(storage, reading.Kind == core.DeploymentCapacityKindAwsFleet),
+			Storage:               server.ViewerTargetStorageList(reading.StorageViews, reading.Kind == core.DeploymentCapacityKindAwsFleet),
 			ID:                    reading.ID,
 			Label:                 reading.Host,
 			TargetIDs:             reading.TargetIDs,
@@ -133,6 +127,7 @@ func snapshotTargetContainerSizing(template core.TargetTemplate, metadata *wiret
 }
 
 // Turn one lifecycle operation into the projection a phone follows.
+// Leave out lifecycle notices, which can contain private paths and stderr.
 func viewerOperation(view *wiretypes.RuntimeLifecycleView) server.ViewerOperation {
 	var kind server.ViewerOperationKind
 	switch view.Kind {
@@ -171,7 +166,6 @@ func viewerOperation(view *wiretypes.RuntimeLifecycleView) server.ViewerOperatio
 		Kind:                  kind,
 		StartedAtEpochSeconds: view.StartedAtEpochSeconds,
 		Stages:                stages,
-		Notice:                clonedPointer(view.Notice),
 		Cancellable:           view.Cancellable,
 	}
 }
@@ -611,7 +605,7 @@ func viewerSnapshotSelected(controllerArg *controller.Controller, workspaces []c
 		if verdict := verdicts.GetShared(session.ID); verdict != nil {
 			session.Verdict = *verdict
 			session.ResumeSource = verdict.RecoveryAvailable
-			if verdict.ContainerUpgrade != core.ContainerUpgradeDispositionNone {
+			if verdict.RecoveryHold() != core.RecoveryHoldNone {
 				session.FailedLaunchRetry = false
 			}
 		}

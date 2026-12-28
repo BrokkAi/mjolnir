@@ -146,7 +146,7 @@ func TestMissingRemoteContainerMovePreparationUsesUnavailableSourcePath(t *testi
 		if err := os.Mkdir(bin, 0o777); err != nil {
 			t.Fatal(err)
 		}
-		core.InstallFakeCommand(bin, "ssh", "case \" $* \" in *' -O check '*|*' ControlMaster=yes '*) exit 0 ;; esac\nexit 1\n")
+		core.InstallFakeCommand(bin, "ssh", "case \" $* \" in *' -O check '*|*' ControlMaster=yes '*) exit 0 ;; esac\necho '[]'\n")
 		path := bin + string(os.PathListSeparator) + os.Getenv("PATH")
 		runIsolatedChild(t, targets.NewIsolatedTest(targets.TestName(admissionTestModule, t.Name())).
 			Env(child, "1").
@@ -430,7 +430,7 @@ func TestGoneSourceMoveGivesResumeHintWithoutTransition(t *testing.T) {
 		if resolved == nil {
 			t.Fatal("Resume deleted the Move row")
 		}
-		if refusal, refused := core.RefusalOf(resumeErr); refused && refusal.Equal(controller.UnfinishedMoveResumeRefusal()) {
+		if refusal, refused := core.RefusalOf(resumeErr); refused && refusal.Equal(core.MoveEnvironmentHeldRefusal()) {
 			t.Fatalf("the in-place Move refused Resume: %v", resumeErr)
 		}
 	})

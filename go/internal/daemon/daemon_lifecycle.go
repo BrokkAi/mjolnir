@@ -75,6 +75,8 @@ type lifecycleStart struct {
 	// to replace, and joins a wake that is running (#2340). The admission
 	// decides, under the owner lock, so that no park or wake can come between.
 	wakesParked bool
+	// A fresh wake must still match the placement Resume asked for after waiting.
+	parkedResume *client.ResumeSessionRequest
 }
 
 // automatic and holdingThroughDrain take Rust's `self` by value: they return
@@ -642,28 +644,25 @@ func (r *RuntimeState) waitLifecyclePreemption(ctx context.Context, yieldsToDrai
 	}
 }
 
-// refuseOverCommittedContainerUpgrade refuses a new lifecycle while the
-// session's recorded container upgrade keeps its source and storage. A held
-// upgrade, one whose teardown began, leaves only Destroy. A committed one that
-// no teardown holds may also be retried. The durable intent decides, not the
-// upgrade's lifecycle entry: a failed upgrade's entry is evicted once enough
-// later lifecycles complete, and a new daemon has none until recovery. The
-// caller holds the owner, which orders this read against the commit.
-func refuseOverCommittedContainerUpgrade(sessionID string, kind lifecycleKind) error {
-	switch kind {
-	case lifecycleKindUpgradeContainer, lifecycleKindForceDestroy, lifecycleKindDestroyStopped:
+// Check the durable decision under the owner lock. A preflight can predate
+// a failed Destroy, and a completed lifecycle can be evicted before a retry.
+func refuseRecoveryHold(sessionID string, kind lifecycleKind) error {
+	if kind == lifecycleKindForceDestroy || kind == lifecycleKindDestroyStopped {
 		return nil
-	default:
 	}
-	intent, held, err := store.ContainerUpgradeHold(sessionID)
-	if err != nil || intent == nil || intent.ContainerUpgrade == nil {
+	hold, err := store.SessionRecoveryHold(sessionID)
+	if err != nil {
 		return err
 	}
-	if held {
-		return core.HeldContainerUpgradeRefusal(sessionID)
+	if kind == lifecycleKindUpgradeContainer && !hold.DestroyOnly() {
+		return nil
 	}
-	if intent.IsCommittedContainerUpgrade() {
-		return core.CommittedContainerUpgradeRefusal(sessionID)
+	// StopSubagent also calls BeginSessionDestroy and must be retryable.
+	if kind == lifecycleKindStopSubagent && hold == core.RecoveryHoldFailedDestroy {
+		return nil
+	}
+	if refusal, ok := hold.Refusal(sessionID, nil); ok {
+		return refusal
 	}
 	return nil
 }
@@ -697,7 +696,7 @@ func (r *RuntimeState) admitLifecycleLocked(lifecycleOwner *runtimeStateOwner, s
 		}
 	}
 	if !core.LifecycleAllowedWithPendingMoveQueue(moveLifecycleRequest(kind)) && sessionruntime.MoveHasPendingQueue(sessionID) {
-		return startedLifecycle{}, errors.New("Move queue admission is incomplete; retry Move on the same destination before another lifecycle operation")
+		return startedLifecycle{}, core.MoveQueueHeldRefusal()
 	}
 	if kind == lifecycleKindMove {
 		if committed := lifecycleOwner.committed(); committed != nil {
@@ -752,7 +751,7 @@ func (r *RuntimeState) admitLifecycleLocked(lifecycleOwner *runtimeStateOwner, s
 				return startedLifecycle{}, err
 			}
 		}
-		if err := refuseOverCommittedContainerUpgrade(sessionID, kind); err != nil {
+		if err := refuseRecoveryHold(sessionID, kind); err != nil {
 			return startedLifecycle{}, err
 		}
 	}
@@ -1003,6 +1002,7 @@ func (r *RuntimeState) admitLifecycleLocked(lifecycleOwner *runtimeStateOwner, s
 	held.disarm()
 	task := &lifecycleTask{
 		state:                   r,
+		parkedResume:            start.parkedResume,
 		sessionID:               sessionID,
 		kind:                    kind,
 		origin:                  origin,
@@ -1151,6 +1151,7 @@ type lifecycleOutcome struct {
 // it, and publishes the result. It is owned by the daemon, not by whoever
 // requested the lifecycle, so the operation finishes if the requester leaves.
 type lifecycleTask struct {
+	parkedResume            *client.ResumeSessionRequest
 	state                   *RuntimeState
 	sessionID               string
 	kind                    lifecycleKind
@@ -1221,13 +1222,14 @@ func (t *lifecycleTask) run() {
 				}
 			}
 			if foregroundErr == nil {
-				label := kind.label()
+				label := kind.labelText()
 				if kind == lifecycleKindMove && t.origin == core.LifecycleOriginAutomatic {
 					label = "automatic Move"
 				}
 				if t.settling {
 					// Only admission ignores the cancel. The work retains its real control.
-					admission, foregroundErr = state.sessionGate().EnterForeground(ctx, sessionID, label, t.origin, new(atomic.Bool), core.ProcessExecutor{})
+					settlement := newDaemonStageReportingExecutor(core.ProcessExecutor{}, state, sessionID)
+					admission, foregroundErr = state.sessionGate().EnterForeground(ctx, sessionID, label, t.origin, new(atomic.Bool), &settlement)
 				} else {
 					admission, foregroundErr = state.sessionGate().EnterForeground(ctx, sessionID, label, t.origin, t.cancelled, &executor)
 				}
@@ -1433,8 +1435,12 @@ func (t *lifecycleTask) run() {
 			failure.refusal == nil && !cancelled && !cancelledForFailure && !stopped
 		// Every reader of the result gets this decision, not only this report.
 		failure.localStore = unsavedWake
+		// A policy refusal before BeginUnpark is returned to the caller.
+		// Only an actual wake failure also needs a conversation notice.
+		if kind == lifecycleKindUnpark && !failure.wakeRefused {
+			lifecycleWasAccepted = true
+		}
 	}
-	lifecycleWasAccepted = lifecycleWasAccepted || kind == lifecycleKindUnpark
 	failureRecorded := false
 	if failed && !handedOff && lifecycleWasAccepted {
 		switch kind {
@@ -1979,16 +1985,12 @@ func (r *RuntimeState) runHousekeepingPark(ctx context.Context, sessionID string
 	return outcome, outcomeErr
 }
 
+// Release the session slot so another unkeyed request can run. This does
+// not consume the outcome kept for callers holding a receipt.
 func (r *RuntimeState) removeCompletedLifecycle(channel lifecycleWatch) {
 	withOwner(r, func(owner *runtimeStateOwner) struct{} {
 		for id, active := range owner.lifecycle {
 			if !active.result.SameChannel(channel) || active.isVisible() {
-				continue
-			}
-			// A Restart or Resume that joined this wake asks for its outcome
-			// in a request of its own. The next operation replaces a wake, and
-			// completeLifecycle bounds how many finished ones are kept.
-			if active.kind == lifecycleKindUnpark {
 				continue
 			}
 			if completed, ok := active.phase.(lifecyclePhaseCompleted); ok && active.restartIntent != nil && completed.value.Err != nil {

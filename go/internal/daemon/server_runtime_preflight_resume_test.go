@@ -1,7 +1,9 @@
 package daemon
 
 import (
+	"errors"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -11,6 +13,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/server"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
+	"github.com/BrokkAi/mjolnir/go/internal/workerstaging"
 )
 
 // A target the session cannot use is a reason, in the reader's language, not
@@ -71,5 +74,89 @@ func TestAResumePreflightWordsAConversionItsRecoveryCopyCannotMake(t *testing.T)
 	}
 	if spanish := unavailable.Words.In(l10n.For("es")); spanish == "" || spanish == unavailable.Detail {
 		t.Errorf("the refusal is not worded for a Spanish reader: %q", spanish)
+	}
+}
+
+func TestResumePreflightsAgreeWithResumeForMissingWorkerBinary(t *testing.T) {
+	if !isolatedTestStore(t, daemonTestsModule) {
+		return
+	}
+	// The isolated child normally supplies its own worker. Exercise resolution
+	// with neither a worker override nor an inherited checksum.
+	for _, key := range []string{"MJ_WORKER_BINARY", "MJ_WORKER_DIR", "MJ_WORKER_SHA256"} {
+		resumeMust(t, os.Unsetenv(key))
+	}
+	t.Setenv("MJ_WORKER_URL", "https://private-worker.invalid/{target}")
+	session := runtimeTestSession("0123456789abcdef0123456789abcdef", core.DefaultWorkspaceID, core.SessionStateStopped)
+	session.TargetTemplateID = agreementChangedTarget
+	archive := controller.WriteNetworkCheckpointArchive(t.TempDir(), session.ID, 7)
+	session.Checkpoint = &archive
+	saveAgreementSessions(t, session)
+	f := startAgreementRuntime(t)
+	profile, target := session.LastProfile, session.TargetTemplateID
+	for _, tc := range []struct{ name, key, value, remedy string }{
+		{"missing checksum", "", "", "unset MJ_WORKER_URL"},
+		{"malformed checksum", "MJ_WORKER_SHA256", "private-digest", "unset MJ_WORKER_URL"},
+		{"missing binary", "MJ_WORKER_BINARY", filepath.Join(t.TempDir(), "private-binary"), "unset MJ_WORKER_BINARY"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if tc.key != "" {
+				t.Setenv(tc.key, tc.value)
+			}
+			web := f.web(session.ID, &profile, target)
+			tui := f.tui(session.ID, &profile, target)
+			resume := resumeAnswer(f.state.ResumeSession(t.Context(), request(session, profile, target)))
+			if resume.kind != "refused" || !strings.Contains(resume.words, tc.remedy) || strings.Contains(resume.words, "private-") {
+				t.Fatalf("Resume answered %s, want path-safe instructions to %s", resume, tc.remedy)
+			}
+			if tc.key != "MJ_WORKER_BINARY" && !strings.Contains(resume.words, "MJ_WORKER_SHA256") {
+				t.Errorf("the refusal omits the required checksum setting: %s", resume)
+			}
+			wantRefusal(t, "web preflight", web, resume.words)
+			wantRefusal(t, "terminal preflight", tui, resume.words)
+			wantRefusal(t, "launch", resumeAnswer(checkLaunchWorkerSource(target, session.BundleID)), resume.words)
+		})
+	}
+	// A valid local override precedes the still-unusable download settings.
+	local := filepath.Join(t.TempDir(), "worker")
+	resumeMust(t, os.WriteFile(local, workerstaging.StampedWorker([]byte("worker")), 0o700))
+	t.Setenv("MJ_WORKER_BINARY", local)
+	wantReady(t, "web preflight", f.web(session.ID, &profile, target))
+	wantReady(t, "terminal preflight", f.tui(session.ID, &profile, target))
+}
+
+func TestLaunchWorkerSourceSeparatesReplacedControllerFromPinIO(t *testing.T) {
+	if !isolatedTestStore(t, daemonTestsModule) {
+		return
+	}
+	for _, key := range []string{"MJ_WORKER_BINARY", "MJ_WORKER_DIR", "MJ_WORKER_URL"} {
+		resumeMust(t, os.Unsetenv(key))
+	}
+	const target = agreementChangedTarget
+	const req = workerstaging.WorkerBinaryRequirementPortableLinux
+	_, cause := workerstaging.WorkerBinaryPrerequisiteForCurrent("x86_64", req, "/private-controller/mj", func(string) bool { return false })
+	err := controller.WorkerSourceRefusal(target, cause)
+	refusal, ok := core.RefusalOf(err)
+	if !ok || !errors.Is(err, cause) || !strings.Contains(refusal.Message(), "Restart the Mjolnir daemon") || strings.Contains(refusal.Message(), "private-controller") {
+		t.Fatalf("expected path-safe restart guidance with the original cause, got %v", err)
+	}
+
+	saveAgreementSessions(t)
+	// The startup pin points at a directory. Its read error is private
+	// diagnostic context, never a caller refusal.
+	dir := t.TempDir()
+	entries := map[workerstaging.WorkerBinarySourceKey]workerstaging.WorkerBinarySourceResult{}
+	arches, err := workerstaging.PreflightArchitectures(controller.ResumeCompatibilityConfig().Targets[target])
+	resumeMust(t, err)
+	for _, arch := range arches {
+		entries[workerstaging.WorkerBinarySourceKey{Arch: arch, Requirement: req}] = workerstaging.WorkerBinarySourceResult{
+			Availability: workerstaging.WorkerBinaryAvailabilityLocal{Path: dir},
+		}
+	}
+	workerstaging.PinnedWorkerBinarySources.Set(&workerstaging.WorkerBinarySourceSnapshot{Entries: entries})
+	err = checkLaunchWorkerSource(target, "")
+	var pathErr *os.PathError
+	if _, refused := core.RefusalOf(err); refused || !errors.As(err, &pathErr) || pathErr.Path != dir {
+		t.Fatalf("expected a private pin read error, got %v", err)
 	}
 }

@@ -502,6 +502,8 @@ type ConfirmationSuspendInterrupt struct {
 }
 
 type ConfirmationSuspendSession struct {
+	// A late refusal can interrupt another dialog.
+	Previous  Mode
 	SessionID string
 	RequestID uint64
 	// ChildWarningTitles lists the titles (or IDs) for the unfinished
@@ -515,6 +517,8 @@ type ConfirmationSuspendSession struct {
 	CanPrompt bool
 	// ResolvingBlockers is set while Mjolnir fixes the safe blockers.
 	ResolvingBlockers bool
+	// Interrupt carries explicit consent from an earlier Suspend attempt.
+	Interrupt bool
 	// ConfirmingHistoryOnly is the second step of a history-only suspend.
 	ConfirmingHistoryOnly bool
 }
@@ -658,6 +662,11 @@ func (d *ConfirmDialog) updatePrevious(update func(Mode) Mode) {
 	case ConfirmationCloseFailed:
 		c.Previous = update(c.Previous)
 		d.confirmation = c
+	case ConfirmationSuspendSession:
+		if c.Previous != nil {
+			c.Previous = update(c.Previous)
+			d.confirmation = c
+		}
 	case ConfirmationSuspendInterrupt:
 		c.Previous = update(c.Previous)
 		d.confirmation = c
@@ -1440,6 +1449,18 @@ func (d *DashboardState) ShowCloseFailure(sessionID string, message string) {
 	d.mode = ModeConfirm{&dialog}
 }
 
+// ShowSuspendBlocker returns a blocker found during Suspend to the same
+// confirmation as the workspace check.
+func (d *DashboardState) ShowSuspendBlocker(sessionID string, blocker core.SuspendBlocker, interrupt bool) {
+	dialog := d.confirmDialog(ConfirmationSuspendSession{
+		SessionID: sessionID,
+		Previous:  d.mode,
+		Interrupt: interrupt,
+		Preflight: &core.SuspendPreflight{SessionID: sessionID, Blockers: []core.SuspendBlocker{blocker}},
+	})
+	d.mode = ModeConfirm{&dialog}
+}
+
 // ShowSuspendInterruptConfirmation offers to interrupt the running turn a
 // refused suspension ran into.
 func (d *DashboardState) ShowSuspendInterruptConfirmation(sessionID string, message string, consent core.SuspendConsent) {
@@ -1967,6 +1988,8 @@ func (d *DashboardState) handleConfirmationEvent(event tea.Msg, dialog ConfirmDi
 			d.restoreDismissedMode(confirmation.Previous)
 		case ConfirmationCloseFailed:
 			d.restoreDismissedMode(confirmation.Previous)
+		case ConfirmationSuspendSession:
+			d.restoreDismissedMode(confirmation.Previous)
 		case ConfirmationSuspendInterrupt:
 			d.restoreDismissedMode(confirmation.Previous)
 		case ConfirmationDestroyStopped:
@@ -2114,8 +2137,8 @@ func (d *DashboardState) activateConfirmationButton(confirmation Confirmation, i
 		if c.ConfirmingHistoryOnly {
 			switch index {
 			case 1:
-				d.CancelModal()
-				return DashboardActionSuspend{SessionID: c.SessionID, Consent: core.SuspendConsent{HistoryOnly: true}}
+				d.restoreDismissedMode(c.Previous)
+				return DashboardActionSuspend{SessionID: c.SessionID, Consent: core.SuspendConsent{HistoryOnly: true, Interrupt: c.Interrupt}}
 			case 0:
 				c.ConfirmingHistoryOnly = false
 				dialog := newConfirmDialog(c)
@@ -2123,7 +2146,10 @@ func (d *DashboardState) activateConfirmationButton(confirmation Confirmation, i
 				return DashboardActionNone{}
 			}
 		}
-		if preflight := c.Preflight; preflight != nil && preflight.HasBlockers() && index != 0 {
+		if index == 0 {
+			return d.restoreDismissedMode(c.Previous)
+		}
+		if preflight := c.Preflight; preflight != nil && preflight.HasBlockers() {
 			fixable := preflight.HasAutoFixableBlockers()
 			promptIndex := 1
 			if fixable {
@@ -2144,23 +2170,16 @@ func (d *DashboardState) activateConfirmationButton(confirmation Confirmation, i
 				d.mode = ModeConfirm{&dialog}
 				return DashboardActionResolveSuspendBlockers{SessionID: c.SessionID, RequestID: c.RequestID}
 			case c.CanPrompt && index == promptIndex:
-				d.CancelModal()
+				d.restoreDismissedMode(c.Previous)
 				return DashboardActionPromptSession{SessionID: c.SessionID, Text: core.FormatBlockerCleanupPrompt(preflight.Blockers)}
 			}
-			dialog := newConfirmDialog(ConfirmationSuspendSession{
-				SessionID:             c.SessionID,
-				RequestID:             c.RequestID,
-				Preflight:             preflight,
-				CanPrompt:             c.CanPrompt,
-				ChildWarningTitles:    c.ChildWarningTitles,
-				ConfirmingHistoryOnly: true,
-				keep:                  c.keep,
-			})
+			c.ConfirmingHistoryOnly = true
+			dialog := newConfirmDialog(c)
 			d.mode = ModeConfirm{&dialog}
 			return DashboardActionNone{}
 		}
 		if index == 1 && c.Preflight != nil && !c.Preflight.HasBlockers() {
-			d.CancelModal()
+			d.restoreDismissedMode(c.Previous)
 			consent := c.Preflight.ShownConsent()
 			return DashboardActionSuspend{SessionID: c.SessionID, Consent: consent}
 		}

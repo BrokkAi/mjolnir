@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime/debug"
 	"slices"
 	"sync"
 	"testing"
@@ -280,19 +281,27 @@ func testSuspendWorkerStartReadiness(t *testing.T, closeGate bool) {
 	})
 }
 
+func TestSuspendReattachDoesNotRetireRestartAfterHandoffCloses(t *testing.T) {
+	testReadinessHandoff(t, true, func(f readinessFixture) error {
+		backend, root, err := f.controller.workerPlacement(f.ctx, f.id)
+		requireNoError(t, err)
+		f.retainWorker(t, root)
+		launch, err := f.controller.currentWorkerLaunchConfig(f.id, &backend)
+		requireNoError(t, err)
+		requireNoError(t, launch.Write(filepath.Join(root, core.CurrentWorkerSettingsName(false))))
+		o := originDeltaSuspend{sessionID: f.id, backend: backend, root: root}
+		_, err = o.startWorker(f.ctx, f.controller, f.admission, f.id, f.executor, nil, core.WorkerRunModeHarness, true, false)(f.ctx)
+		return err
+	})
+}
+
 // Resume repair yields admission before observing a live retained worker and
 // readmits only to publish it.
 func TestResumeRepairDoesNotRetireRestartAfterHandoffCloses(t *testing.T) {
 	testReadinessHandoff(t, true, func(f readinessFixture) error {
 		_, root, err := f.controller.workerPlacement(f.ctx, f.id)
 		requireNoError(t, err)
-		// A live worker that a launch left awaiting readiness.
-		requireNoError(t, os.MkdirAll(root, 0o700))
-		requireNoError(t, os.WriteFile(filepath.Join(root, "hel"), []byte(f.script), 0o700))
-		requireNoError(t, f.owner.BeginRestart(f.ctx, f.before.Target, ""))
-		f.executor.operationID = f.owner.BootID()
-		requireNoError(t, store.AdvanceWorkerRestart(f.ctx, f.id, f.executor.operationID, store.WorkerRestartPhaseSwapping))
-		requireNoError(t, store.AdvanceWorkerRestart(f.ctx, f.id, f.executor.operationID, store.WorkerRestartPhaseAwaitingReadiness))
+		f.retainWorker(t, root)
 		_, err = f.controller.repairExistingEnvironment(f.ctx, f.id, retainedWorkerLive{}, false, f.executor, nil, LifecycleWorker{}, nil)
 		return err
 	})
@@ -310,6 +319,17 @@ type readinessFixture struct {
 	script     string
 }
 
+func (f readinessFixture) retainWorker(t *testing.T, root string) {
+	t.Helper()
+	// A live worker that a launch left awaiting readiness.
+	requireNoError(t, os.MkdirAll(root, 0o700))
+	requireNoError(t, os.WriteFile(filepath.Join(root, "hel"), []byte(f.script), 0o700))
+	requireNoError(t, f.owner.BeginRestart(f.ctx, f.before.Target, ""))
+	f.executor.operationID = f.owner.BootID()
+	requireNoError(t, store.AdvanceWorkerRestart(f.ctx, f.id, f.executor.operationID, store.WorkerRestartPhaseSwapping))
+	requireNoError(t, store.AdvanceWorkerRestart(f.ctx, f.id, f.executor.operationID, store.WorkerRestartPhaseAwaitingReadiness))
+}
+
 // testReadinessHandoff runs a worker start whose readiness wait holds no
 // admission. With closeGate, the executor closes the gate during that wait,
 // and the start must end interrupted for shutdown with its restart intent
@@ -319,6 +339,10 @@ func testReadinessHandoff(t *testing.T, closeGate bool, run func(readinessFixtur
 	if !checkpointTestsInCloseCutChild(t, core.LateHarnessNotification) {
 		return
 	}
+	// shutdownLatchSessionManager waits for every relay proxy to exit. GC
+	// could close a leaked connection before that check.
+	previous := debug.SetGCPercent(-1)
+	t.Cleanup(func() { debug.SetGCPercent(previous) })
 	controller, channels := suspendUpgradeFixture(t)
 	const id = core.LatchRelaySession
 	data := os.Getenv("MJ_DATA_DIR")

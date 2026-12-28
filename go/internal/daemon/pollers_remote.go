@@ -34,6 +34,7 @@ func SpawnRemoteDashboardWorkerPoller(workspaceID string, bootstrap wiretypes.Ru
 	if err != nil {
 		return daemonfeed.RemoteDashboardWorkerPoller{}, err
 	}
+	channels.Control.NameHistoryMessages = nameStoredMessages
 	metadata := &bootstrap.Projection.Metadata
 	alerts := async.NewUnbounded[daemonfeed.AlertBatch]()
 	if err := alerts.Send(daemonfeed.AlertBatch{Sequence: metadata.AlertHighSequence, Events: nil}); err != nil {
@@ -472,12 +473,8 @@ func (source *runtimeSource) loadTail(ctx context.Context, replica *async.Mutex[
 		return nil, ctx.Err()
 	}
 	if tail := held.Projection.Transcripts.GetShared(sessionID); tail != nil {
-		projection := &struct {
-			V0 core.MaterializedSession
-			V1 core.ProjectionWindow
-		}{V0: tail.Materialized(), V1: tail.Window}
 		replica.Unlock()
-		return projection, nil
+		return tail, nil
 	}
 	if held.Cursor == nil {
 		// Another reader invalidated the shared cursor. Retry both tails
@@ -502,16 +499,12 @@ func (source *runtimeSource) loadTail(ctx context.Context, replica *async.Mutex[
 			return nil, errors.New("a tail reply has no header")
 		}
 		tail := wiretypes.SessionTailFromParts(*reply.Header, reply.Window, reply.Items)
-		projection := &struct {
-			V0 core.MaterializedSession
-			V1 core.ProjectionWindow
-		}{V0: tail.Materialized(), V1: tail.Window}
 		// Only a tail for the cursor the replica still holds can follow
 		// its deltas.
 		if held.Cursor != nil && held.Cursor.Equal(cursor) {
 			held.Projection.Transcripts.Insert(sessionID, tail)
 		}
-		return projection, nil
+		return &tail, nil
 	case wiretypes.SessionTailReplyNoTail:
 		return nil, nil
 	default:

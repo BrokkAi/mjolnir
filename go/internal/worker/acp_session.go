@@ -1583,7 +1583,7 @@ func applyPlanControl(ctx context.Context, connection *acp.Connection, sessionID
 	case core.PlanControlSetConfig:
 		return selectConfirmed(ctx, connection, sessionID, harness, schema.SessionConfigId(plan.Key), "Plan mode", plan.Value, options)
 	case core.PlanControlSetSessionMode:
-		return plan.ModeID, applySessionMode(ctx, connection, sessionID, harness, modes, plan.ModeID)
+		return plan.ModeID, applySessionMode(ctx, connection, sessionID, harness, options, modes, plan.ModeID)
 	case core.PlanControlRestoreExecutionMode:
 		return "", errors.New("the harness offered no control that enters Plan")
 	}
@@ -1915,7 +1915,7 @@ func (s *servedSession) setConfig(request CommandRequestSetConfig) error {
 	return s.rejectSelection(request.RequestID, key, value, err, previousOptions)
 }
 
-func applySessionMode(ctx context.Context, connection *acp.Connection, sessionID schema.SessionId, harness core.HarnessKind, modes *schema.SessionModeState, modeID string) error {
+func applySessionMode(ctx context.Context, connection *acp.Connection, sessionID schema.SessionId, harness core.HarnessKind, options *[]schema.SessionConfigOption, modes *schema.SessionModeState, modeID string) error {
 	advertised := modes != nil && slices.ContainsFunc(modes.AvailableModes, func(mode schema.SessionMode) bool { return string(mode.ID) == modeID })
 	if !advertised && !core.GrokPermitsUnadvertisedPlanMode(harness, modeID) {
 		return &localSelectionRefusal{fmt.Errorf("%s is not an available session mode", sessionConfigDebugString(modeID))}
@@ -1924,9 +1924,7 @@ func applySessionMode(ctx context.Context, connection *acp.Connection, sessionID
 	if err := connection.Call(ctx, schema.SessionSetModeMethodName, schema.SetSessionModeRequest{SessionID: sessionID, ModeID: schema.SessionModeId(modeID)}, nil); err != nil {
 		return fmt.Errorf("set session mode to %s: %w", modeID, sessionConfigCallError(err))
 	}
-	if modes != nil {
-		modes.CurrentModeID = schema.SessionModeId(modeID)
-	}
+	recordSessionMode(options, modes, modeID)
 	return nil
 }
 
@@ -1935,7 +1933,7 @@ func (s *servedSession) setSessionMode(request CommandRequestSetSessionMode) err
 	if !policyPermits(s.spec.Harness, s.enforcement, s.configOptions, nil, modeID) {
 		return s.rejectSelection(request.RequestID, "mode", modeID, policyOwnedMode, s.configOptions)
 	}
-	if err := applySessionMode(context.WithoutCancel(s.ctx), s.connection, s.sessionID, s.spec.Harness, s.modes, modeID); err != nil {
+	if err := applySessionMode(context.WithoutCancel(s.ctx), s.connection, s.sessionID, s.spec.Harness, &s.configOptions, s.modes, modeID); err != nil {
 		return s.rejectSelection(request.RequestID, "mode", modeID, err, s.configOptions)
 	}
 	return s.emit(core.RuntimeEventSessionModeApplied{

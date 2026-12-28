@@ -174,6 +174,60 @@ func TestRetiredWorktreeCanBeRecreatedFromItsRetainedBranch(t *testing.T) {
 	}
 }
 
+func TestMoveBackToADeletedLocalWorktree(t *testing.T) {
+	checkMoveBackToADeletedWorktree(t, "local-bare")
+}
+
+func checkMoveBackToADeletedWorktree(t *testing.T, targetID string) {
+	t.Helper()
+	repo := CommittedRepository(t)
+	store.TestGit(repo, []string{"remote", "add", "origin", "https://example.invalid/test.git"})
+	// Force Git to pick a different registration name for the session.
+	other := filepath.Join(t.TempDir(), wtcSessionID)
+	store.TestGit(repo, []string{"worktree", "add", "-b", "other", other})
+	w := ManagedWorktreeSession(repo, wtcSessionID).ManagedWorktree
+	config := ResumeCompatibilityConfig()
+	config.Bundles["project"] = store.LocalBundle(repo)
+	session := store.CheckpointTestSession(wtcSessionID)
+	controller := Controller{Config: config, State: wtcStateWith(session.ID, session)}
+	executor := core.ProcessExecutor{}
+	plan := func() (workspaceToRawConversion, error) {
+		return controller.planWorkspaceToRaw(&session, targetID, false, executor)
+	}
+	_, err := plan()
+	requireErrorContains(t, err, "already exists")
+	requireNoError(t, os.RemoveAll(w.WorktreeRoot))
+	if runtime.GOOS != "windows" {
+		requireNoError(t, os.Symlink("missing", w.WorktreeRoot))
+		_, err = plan()
+		requireErrorContains(t, err, "already exists")
+		requireNoError(t, os.Remove(w.WorktreeRoot))
+	}
+
+	// Another holder still blocks the return, even if it too is missing.
+	store.TestGit(other, []string{"checkout", "--ignore-other-worktrees", w.Branch})
+	_, err = plan()
+	requireErrorContains(t, err, "still checked out")
+	requireNoError(t, os.RemoveAll(other))
+	_, err = plan()
+	requireErrorContains(t, err, "still checked out")
+	store.TestGit(repo, []string{"worktree", "remove", other})
+
+	list := func() string { return store.TestGit(repo, []string{"worktree", "list", "--porcelain"}) }
+	before := list()
+	refs := store.TestGit(repo, []string{"show-ref"})
+	conversion, err := plan()
+	requireNoError(t, err)
+	if !conversion.reuseExistingBranch || list() != before || store.TestGit(repo, []string{"show-ref"}) != refs {
+		t.Fatal("planning the move must reuse the branch and leave registrations and refs intact")
+	}
+	restored, err := restoreManagedWorktree(executor, session.ID, &conversion.worktree, nil)
+	requireNoError(t, err)
+	if !restored || store.TestGit(w.WorktreeRoot, []string{"symbolic-ref", "--short", "HEAD"}) != w.Branch {
+		t.Fatal("the move did not recreate the session worktree on its branch")
+	}
+}
+
 func TestADeletedLocalWorktreeIsRecreatedWithoutTouchingOthers(t *testing.T) {
 	checkRecreatingADeletedWorktree(t, core.ManagedWorktreeTargetLocal{})
 }
@@ -935,9 +989,9 @@ func TestCheckoutBranchIdentity(t *testing.T) {
 	config.Profiles[session.LastProfile] = core.NewHarnessProfile(session.HarnessKind, "/profile")
 	controller := worktreeTestsController(config, session)
 
-	checkPosition := func(full bool, want string) {
+	checkPosition := func(want string) {
 		t.Helper()
-		position, err := readCheckoutPosition(executor, target, repo, full)
+		position, err := readCheckoutPosition(executor, target, repo)
 		requireNoError(t, err)
 		if position.branch == nil {
 			if want != "" {
@@ -949,10 +1003,10 @@ func TestCheckoutBranchIdentity(t *testing.T) {
 	}
 	checkContext := func(want string) {
 		t.Helper()
-		_, branch, unread, err := controller.SessionWorkingContext(session.ID, executor)
+		working, unread, err := controller.SessionWorkingContext(session.ID, executor)
 		requireNoError(t, err)
-		if unread || branch != want {
-			t.Errorf("working context branch = %q, unread = %v, want %q", branch, unread, want)
+		if unread || working.Branch != want {
+			t.Errorf("working context branch = %q, unread = %v, want %q", working.Branch, unread, want)
 		}
 	}
 
@@ -961,11 +1015,11 @@ func TestCheckoutBranchIdentity(t *testing.T) {
 	if branch != "topic" || start != "refs/heads/topic" {
 		t.Errorf("clone branch = %q, start = %q", branch, start)
 	}
-	checkPosition(false, "topic")
+	checkPosition("topic")
 	checkContext("topic")
 
 	store.TestGit(repo, []string{"switch", "-c", "topic\u00a0"})
-	checkPosition(false, "topic\u00a0")
+	checkPosition("topic\u00a0")
 	worktree := &core.ManagedWorktree{WorktreeRoot: repo, Target: target, Branch: "topic\u00a0"}
 	found, err := archiveHasSessionCheckout(executor, worktree)
 	if err != nil || !found {
@@ -973,8 +1027,7 @@ func TestCheckoutBranchIdentity(t *testing.T) {
 	}
 
 	store.TestGit(repo, []string{"symbolic-ref", "HEAD", "refs/tags/topic"})
-	checkPosition(false, "")
-	checkPosition(true, "refs/tags/topic")
+	checkPosition("")
 	checkContext("detached HEAD")
 	if branch, start, err := managedCloneStartingBranch(executor, target, repo, nil, core.FixedGithubToken(nil)); err == nil {
 		t.Errorf("accepted tag as clone branch %q, start = %q", branch, start)
@@ -1486,7 +1539,7 @@ func checkTheBranchInUseCheckAgreesWithGitOnWorktreeStates(t *testing.T, target 
 				branch = state.branch(t, repository)
 			}
 			worktree := core.ManagedWorktree{SourceRepository: repository, Branch: branch, Target: target}
-			inUse, err := managedWorktreeBranchIsCheckedOut(core.ProcessExecutor{}, &worktree)
+			inUse, err := managedWorktreeBranchIsCheckedOut(core.ProcessExecutor{}, &worktree, false)
 			requireNoError(t, err)
 			deletion := exec.Command("git", "-C", repository, "branch", "-D", branch)
 			output, err := core.RunWithInput(deletion, nil)
@@ -1550,4 +1603,48 @@ func TestARawConversionRefusesAManagedCheckoutThatIsNotItsOwnCheckout(t *testing
 			})
 		}
 	}
+}
+
+func TestManagedWorktreeBranchInUseThroughSymbolicRefs(t *testing.T) {
+	checkManagedWorktreeBranchInUseThroughSymbolicRefs(t, core.ManagedWorktreeTargetLocal{})
+}
+
+func checkManagedWorktreeBranchInUseThroughSymbolicRefs(t *testing.T, target core.ManagedWorktreeTarget) {
+	check := func(t *testing.T, repository string) {
+		worktree := core.ManagedWorktree{
+			SourceRepository: repository, Branch: "mj/session", Target: target,
+			WorktreeRoot: filepath.Join(t.TempDir(), "missing"),
+		}
+		for _, returning := range []bool{true, false} {
+			used, err := managedWorktreeBranchIsCheckedOut(core.ProcessExecutor{}, &worktree, returning)
+			requireNoError(t, err)
+			if !used {
+				t.Errorf("mj/session reported free (returning=%v)", returning)
+			}
+		}
+	}
+	t.Run("managed alias to checked out main", func(t *testing.T) {
+		repository := CommittedRepository(t)
+		store.TestGit(repository, []string{"branch", "-m", "main"})
+		store.TestGit(repository, []string{"symbolic-ref", "refs/heads/alias", "refs/heads/main"})
+		store.TestGit(repository, []string{"symbolic-ref", "refs/heads/mj/session", "refs/heads/alias"})
+		check(t, repository)
+	})
+	t.Run("managed branch aliases an unborn checked out branch", func(t *testing.T) {
+		repository := CommittedRepository(t)
+		store.TestGit(repository, []string{"symbolic-ref", "refs/heads/mj/session", "refs/heads/unborn"})
+		store.TestGit(repository, []string{"symbolic-ref", "HEAD", "refs/heads/unborn"})
+		check(t, repository)
+	})
+	t.Run("detached rebase names alias to managed branch", func(t *testing.T) {
+		repository := CommittedRepository(t)
+		store.TestGit(repository, []string{"branch", "mj/session"})
+		store.TestGit(repository, []string{"symbolic-ref", "refs/heads/alias", "refs/heads/mj/session"})
+		other := filepath.Join(t.TempDir(), "other")
+		store.TestGit(repository, []string{"worktree", "add", "--detach", other, "HEAD"})
+		rebase := filepath.Join(store.TestGit(other, []string{"rev-parse", "--absolute-git-dir"}), "rebase-merge")
+		requireNoError(t, os.Mkdir(rebase, 0o755))
+		requireNoError(t, os.WriteFile(filepath.Join(rebase, "head-name"), []byte("refs/heads/alias\n"), 0o644))
+		check(t, repository)
+	})
 }

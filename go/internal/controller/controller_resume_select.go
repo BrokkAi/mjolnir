@@ -377,7 +377,15 @@ func selectRestoreSourceOf(session *core.SessionRecord, config *core.Config, sco
 		if best.mirror != nil {
 			retainRestoreRepositories(session, config, best.mirror, best.missing)
 		}
+		var historyOnlyFallback bool
+		if best.archive != nil && mirror != nil && slices.ContainsFunc(failures, func(f restoreFailure) bool {
+			return errors.Is(f.err, errHistoryOnlyMirrorHasNoGit)
+		}) {
+			published, ok := core.ParseChronoRFC3339(mirror.PublishedAt)
+			historyOnlyFallback = ok && !published.Before(best.time)
+		}
 		return restoreSelection{
+			HistoryOnlyFallback: historyOnlyFallback,
 			Source:              best.source,
 			MissingRepositories: best.missing,
 			Failures:            failures,
@@ -580,10 +588,7 @@ func mirrorGitParts(manifest *checkpoint.Manifest, primary string) (map[string]*
 	return parts, nil
 }
 
-func validateMirrorGitPreflightOf(sessionDir string, manifest *checkpoint.Manifest, worktree *core.ManagedWorktree, destination core.ManagedWorktreeTarget, retainedOwner *struct {
-	V0 core.ManagedWorktreeTarget
-	V1 string
-}, ownerName string, executor core.CommandExecutor) error {
+func validateMirrorGitPreflight(sessionDir string, manifest *checkpoint.Manifest, worktree *core.ManagedWorktree, destination core.ManagedWorktreeTarget, retainedOwner *mirrorCheckoutOwner, ownerName string, executor core.CommandExecutor) error {
 	primary := ""
 	if manifest.PrimaryRepository != nil {
 		primary = *manifest.PrimaryRepository
@@ -631,7 +636,13 @@ func validateMirrorGitPreflightOf(sessionDir string, manifest *checkpoint.Manife
 		}
 		if metadata.OriginURL != nil {
 			origin := *metadata.OriginURL
-			if err := validateSnapshotOrigin(snapshotOriginConfigured{value: origin, objectFormat: metadata.ObjectFormat}, metadata.Prerequisites, worktree, destination, executor); err != nil {
+			// An attached checkout on its own host supplies the files. Check
+			// the recorded URL, but we won't clone from it or replay a delta.
+			if worktree == nil && retainedOwner.on(destination) {
+				if _, err := checkpoint.ResolveRecordedOrigin(origin, retainedOwner.path); err != nil {
+					return err
+				}
+			} else if err := validateSnapshotOrigin(snapshotOriginConfigured{value: origin, objectFormat: metadata.ObjectFormat}, metadata.Prerequisites, worktree, destination, executor); err != nil {
 				return err
 			}
 			if core.OriginContainsCredentials(origin) {
@@ -676,52 +687,57 @@ func readPublishedFile(sessionDir string, file *checkpoint.ManifestFile) ([]byte
 	return io.ReadAll(reader)
 }
 
-func validateMirrorRestoreLocationOf(session *core.SessionRecord, config *core.Config, targetID string, manifest *checkpoint.Manifest, executor core.CommandExecutor) error {
-	managedTarget := func(id string) core.ManagedWorktreeTarget {
-		template, ok := config.Targets[id]
-		if !ok {
-			return nil
+type mirrorCheckoutOwner struct {
+	target core.ManagedWorktreeTarget
+	path   string
+}
+
+func (owner *mirrorCheckoutOwner) on(destination core.ManagedWorktreeTarget) bool {
+	return owner != nil && destination != nil && destination.SameLocation(owner.target)
+}
+
+// Only bare targets can retain a checkout.
+func mirrorTarget(config *core.Config, id string) core.ManagedWorktreeTarget {
+	target, _ := client.ManagedWorktreeTarget(config.Targets[id])
+	return target
+}
+
+// A template may have been repointed since Suspend. The session retains
+// its original connection even after the live locator has gone.
+func mirrorOwnerTarget(session *core.SessionRecord, config *core.Config) core.ManagedWorktreeTarget {
+	if runtime := session.TargetRuntime; runtime != nil {
+		switch runtime.Kind {
+		case core.TargetTemplateLocalBare{}.KindName():
+			return core.ManagedWorktreeTargetLocal{}
+		case core.TargetTemplateSshBare{}.KindName():
+			if conn, ok := runtime.Connection.(core.TargetConnectionSsh); ok {
+				target, _ := client.ManagedWorktreeTarget(core.TargetTemplateSshBare{SSH: conn.SSH})
+				return target
+			}
 		}
-		target, err := client.ManagedWorktreeTarget(template)
-		if err != nil {
-			return nil
-		}
-		return target
+		return nil
 	}
-	owner := managedTarget(session.TargetTemplateID)
-	destination := managedTarget(targetID)
-	worktree := session.ManagedWorktree
-	var checkout *string
-	switch {
-	case session.ProjectDirectory != nil:
-		checkout = session.ProjectDirectory
-	case worktree != nil:
-		checkout = &worktree.WorktreeRoot
+	return mirrorTarget(config, session.TargetTemplateID)
+}
+
+func validateMirrorLocation(session *core.SessionRecord, config *core.Config, checkout core.Checkout, destination core.ManagedWorktreeTarget, manifest *checkpoint.Manifest, executor core.CommandExecutor) error {
+	var owner *mirrorCheckoutOwner
+	if path, raw := checkout.ProjectDirectory(); raw {
+		if target := mirrorOwnerTarget(session, config); target != nil {
+			owner = &mirrorCheckoutOwner{target, path}
+		}
 	}
 	directory := core.CurrentDataLayout().SessionMirrorBuildDir(session.ID, "")
-	var retainedOwner *struct {
-		V0 core.ManagedWorktreeTarget
-		V1 string
-	}
-	if owner != nil && checkout != nil {
-		retainedOwner = &struct {
-			V0 core.ManagedWorktreeTarget
-			V1 string
-		}{owner, *checkout}
-	}
-	return validateMirrorGitPreflight(directory, manifest, worktree, destination, retainedOwner, session.TargetTemplateID, executor)
+	return validateMirrorGitPreflight(directory, manifest, checkout.Effective().ManagedWorktree(), destination, owner, session.TargetTemplateID, executor)
 }
 
 func validateSnapshotOriginOf(origin snapshotOrigin, prerequisites []string, worktree *core.ManagedWorktree, destination core.ManagedWorktreeTarget, executor core.CommandExecutor) error {
 	if retained, ok := origin.(snapshotOriginRetained); ok {
 		noRemote := core.RefusalPreconditionf("This repository has no remote. Resume on %s with the retained checkout.", retained.ownerName).Final()
-		if retained.owner == nil {
+		if !retained.owner.on(destination) {
 			return noRemote
 		}
-		if destination == nil || !destination.SameLocation(retained.owner.V0) {
-			return noRemote
-		}
-		if !core.PathStartsWith(retained.owner.V1, retained.checkout) {
+		if !core.PathStartsWith(retained.owner.path, retained.checkout) {
 			return noRemote
 		}
 		// Capture records the checkout's top level, so the checkout must
@@ -769,7 +785,7 @@ func validateSnapshotOriginOf(origin snapshotOrigin, prerequisites []string, wor
 	// with the same rules, so Git rewrites it once, as a fetch does. Both
 	// run in `/`, so no repository around the working directory adds rules
 	// of its own; the URL is absolute.
-	rules, seeds, err := restoreOriginRewriteRules(executor, destination, worktree.SourceRepository, configured.objectFormat, local.Origin.URL)
+	rules, err := restoreOriginRewriteRules(executor, destination, worktree.SourceRepository, configured.objectFormat, local.Origin.URL)
 	if err != nil {
 		return err
 	}
@@ -795,7 +811,7 @@ func validateSnapshotOriginOf(origin snapshotOrigin, prerequisites []string, wor
 	}
 	objects := local.Origin.Path
 	if effective != local.Origin.URL {
-		if err := checkRewrittenOrigin(executor, worktree, destination, local.Origin.URL, configured.value, effective, seeds); err != nil {
+		if err := checkRewrittenOrigin(executor, worktree, destination, local.Origin.URL, configured.value, effective); err != nil {
 			return err
 		}
 		objects = effective
@@ -886,18 +902,17 @@ func (g managedTargetGit) Run(repository string, command *checkpoint.GitCommand)
 
 // restoreOriginRewriteRules are the `-c` arguments that give a Git command on
 // target the url.*.insteadOf rules for url that a clone restored from a
-// snapshot of objectFormat copies from source, the project's checkout, and
-// whether the checkout seeds that clone at all (snapshotCloneSeedsFromSource).
+// snapshot of objectFormat copies from the project checkout.
 // The arguments follow the user's and the system's rules, as the clone's own
 // configuration file does, so Git reads all of them in the clone's order.
-func restoreOriginRewriteRules(executor core.CommandExecutor, target core.ManagedWorktreeTarget, source string, objectFormat string, url string) ([]string, bool, error) {
+func restoreOriginRewriteRules(executor core.CommandExecutor, target core.ManagedWorktreeTarget, source string, objectFormat string, url string) ([]string, error) {
 	seeds, err := snapshotCloneSeedsFromSource(executor, target, source, objectFormat)
 	if err != nil || !seeds {
-		return nil, false, err
+		return nil, err
 	}
 	preferences, err := cloneLocalPreferences(executor, target, source)
 	if err != nil {
-		return nil, false, err
+		return nil, err
 	}
 	// Git groups insteadOf values by the URL they stand for, in the order
 	// each URL first appears, and takes the first group with the longest
@@ -933,31 +948,25 @@ func restoreOriginRewriteRules(executor core.CommandExecutor, target core.Manage
 		// is kept off the command line, which other users of the host can
 		// read. Neither is printed.
 		if strings.Contains(base, "=") {
-			return nil, false, errors.New("a url.*.insteadOf rule of the project's checkout names a URL with '=', which this check cannot pass to Git; use --without-checkpoint or destroy")
+			return nil, errors.New("a url.*.insteadOf rule of the project's checkout names a URL with '=', which this check cannot pass to Git; use --without-checkpoint or destroy")
 		}
 		if core.OriginContainsCredentials(base) {
-			return nil, false, errors.New("a url.*.insteadOf rule of the project's checkout names a URL with credentials, which this check does not pass to Git; use --without-checkpoint or destroy")
+			return nil, errors.New("a url.*.insteadOf rule of the project's checkout names a URL with credentials, which this check does not pass to Git; use --without-checkpoint or destroy")
 		}
 		for _, value := range values[base] {
 			rules = append(rules, "-c", "url."+base+".insteadof="+value)
 		}
 	}
-	return rules, true, nil
+	return rules, nil
 }
 
 // checkRewrittenOrigin refuses a rewrite of a local checkpoint origin that
 // this check cannot follow the way the restore will. url is the recorded
 // origin as Git receives it, recorded as written, and effective what Git
-// rewrites url to; seeds is whether the project's checkout seeds the
-// restored clone. The rewritten URL is never named: it can hold credentials.
-func checkRewrittenOrigin(executor core.CommandExecutor, worktree *core.ManagedWorktree, destination core.ManagedWorktreeTarget, url string, recorded string, effective string, seeds bool) error {
+// rewrites url to. The rewritten URL is never named because it can hold credentials.
+func checkRewrittenOrigin(executor core.CommandExecutor, worktree *core.ManagedWorktree, destination core.ManagedWorktreeTarget, url string, recorded string, effective string) error {
 	notChecked := func(why string) error {
 		return fmt.Errorf("a url.*.insteadOf rule rewrites checkpoint source %s, and %s; use --without-checkpoint or destroy", url, why)
-	}
-	// Without a seed the restore runs `git clone` on the recorded path,
-	// which Git reads as written, before any rewrite, when it has no `:`.
-	if !seeds {
-		return notChecked("the restore clones it without the project's checkout")
 	}
 	// A relative legacy origin is anchored at the checkout, which a
 	// legacy worktree's restore moves, so a rule may match only one of

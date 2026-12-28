@@ -306,7 +306,7 @@ func TestRecoverAdoptsAMovedSessionsContainer(t *testing.T) {
 	adopt := []string{"adopt", "--session", sessionID, "--target", "box-a"}
 	destroy := []string{"destroy", "--session", sessionID, "--target", "box-a", "--confirm", sessionID}
 	destroyCommand := func(container string) string {
-		return "mj --instance 'upgrade-test' recover destroy --session '" + sessionID + "' --target 'box-a' --confirm '" + sessionID + "' --resource '" + container + "'"
+		return "mj --instance=upgrade-test recover destroy --session '" + sessionID + "' --target 'box-a' --confirm '" + sessionID + "' --resource '" + container + "'"
 	}
 	destroyRefusal := func(containers ...string) string {
 		commands := make([]string, len(containers))
@@ -419,7 +419,7 @@ func TestRecoverAdoptAdviceNamesTheContainerItChose(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			want := "mj --instance 'upgrade-test' recover destroy --session '" + sessionID + "' --target 'box-a' --confirm '" + sessionID + "'" + test.resource
+			want := "mj --instance=upgrade-test recover destroy --session '" + sessionID + "' --target 'box-a' --confirm '" + sessionID + "'" + test.resource
 
 			relay(core.RelayLiveBaselineProtocol - 1)
 			if stdout, stderr, ok := recover("adopt", "--session", sessionID, "--target", "box-a"); ok || !strings.HasSuffix(stderr, "it cannot be adopted. The agent's work continues on the worker, and its harness session files remain on the target. When you are done, run: "+want+"\n") {

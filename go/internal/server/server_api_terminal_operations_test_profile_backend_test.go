@@ -209,7 +209,7 @@ func (b *profileBackend) MachineValidateMountSource(ctx context.Context, request
 	panic("not implemented")
 }
 
-func (b *profileBackend) MachineValidateSessionMounts(ctx context.Context, request client.ValidateSessionMountsRequest) (client.SessionMountValidation, error) {
+func (b *profileBackend) MachineValidateSessionMounts(ctx context.Context, request client.ValidateSessionMountsRequest) (*wiretypes.DaemonPair[string, l10n.Message], error) {
 	panic("not implemented")
 }
 

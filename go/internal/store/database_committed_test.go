@@ -1299,15 +1299,9 @@ func TestCommittedContainerUpgrades(t *testing.T) {
 	dtOK(t, SaveSession(&record))
 	check := func() {
 		t.Helper()
-		intent, held, err := ContainerUpgradeHold(id)
+		intent, want, err := RestartWithRecoveryHold(id)
 		dtOK(t, err)
-		want := core.ContainerUpgradeDispositionNone
-		if held {
-			want = core.ContainerUpgradeDispositionHeld
-		} else if intent.IsCommittedContainerUpgrade() {
-			want = core.ContainerUpgradeDispositionCommitted
-		}
-		got, ok := committedSnapshot(t, w.writer).ContainerUpgrades.Get(id)
+		got, ok := committedSnapshot(t, w.writer).RecoveryHolds.Get(id)
 		if ok != (intent != nil && intent.ContainerUpgrade != nil) || got != want {
 			t.Fatalf("published %q (present %t), want %q (intent %t)", got, ok, want, intent != nil)
 		}
@@ -1349,8 +1343,21 @@ func TestCommittedContainerUpgrades(t *testing.T) {
 	c := dtMust(openReadOnlyConnection(DatabasePath()))
 	defer c.Close()
 	boot := dtMust(committedStateBootstrap(c, configuredSessionsRoot()))
-	if d, _ := boot.ContainerUpgrades.Get(id); d != core.ContainerUpgradeDispositionHeld {
+	if d, _ := boot.RecoveryHolds.Get(id); d != core.RecoveryHoldHeldUpgrade {
 		t.Fatalf("bootstrap = %q", d)
+	}
+	dtOK(t, DeleteSession(id))
+	check()
+
+	// A Destroy with no upgrade intent needs no failure message. The
+	// publication must change even if the session was already in Error.
+	dtOK(t, SaveSession(&record))
+	dtMust(BeginSessionDestroy(id))
+	dtOK(t, SaveLifecycleSession(&record))
+	for _, snapshot := range []*CommittedState{committedSnapshot(t, w.writer), dtMust(committedStateBootstrap(c, configuredSessionsRoot()))} {
+		if got, _ := snapshot.RecoveryHolds.Get(id); got != core.RecoveryHoldFailedDestroy {
+			t.Fatalf("failed Destroy hold = %q", got)
+		}
 	}
 	dtOK(t, DeleteSession(id))
 	check()

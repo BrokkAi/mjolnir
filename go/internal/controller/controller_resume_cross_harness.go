@@ -113,6 +113,10 @@ func (c *crossHarnessProvisionExecutor[E]) NotifyNotice(notice string) {
 	c.inner.NotifyNotice(notice)
 }
 
+func (c *crossHarnessProvisionExecutor[E]) NotifySessionNotice(notice string) {
+	core.NotifySessionNotice(c.inner, notice)
+}
+
 // Rust: `CommandExecutor::execute_with_stdin`.
 func (c *crossHarnessProvisionExecutor[E]) ExecuteWithStdin(command *core.CommandSpec, input io.Reader) (core.CommandOutput, error) {
 	if c.cancelled() {
@@ -457,7 +461,8 @@ func utilityHandoffWhileCancellable(ctx context.Context, sessionID string, confi
 	phase := newResumePhaseTimer(sessionID, "cross-harness handoff")
 	defer phase.Drop()
 	cancelledError := core.OperationCancelled("operation cancelled while compacting the cross-harness handoff")
-	if executor.CancellationRequested() {
+	cancelled := func() bool { return cancellation.Err() != nil || executor.CancellationRequested() }
+	if cancelled() {
 		return "", cancelledError
 	}
 	compacting := core.NewProvisionStageGuard(executor, core.ProvisionStage{Kind: core.ProvisionStageCompacting})
@@ -486,8 +491,8 @@ func utilityHandoffWhileCancellable(ctx context.Context, sessionID string, confi
 	for {
 		select {
 		case result := <-done:
-			if result.err != nil && cancellation.Err() != nil {
-				// The compaction stopped because this lane was cancelled.
+			// Both the result and cancellation can be ready at once.
+			if cancelled() {
 				return "", cancelledError
 			}
 			return result.context, result.err
