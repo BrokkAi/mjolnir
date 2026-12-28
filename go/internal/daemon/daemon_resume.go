@@ -746,7 +746,7 @@ func (r *RuntimeState) startResumeSessionInner(ctx context.Context, request clie
 			}
 			if route == resumeRestore && effectiveTarget != "" {
 				if _, err := blocking(ctx, func() (struct{}, error) {
-					return struct{}{}, store.Ec2DestroyRequestedRefusal(checked.Config.Ec2TargetOperation(effectiveTarget), effectiveTarget)
+					return struct{}{}, store.Ec2PlacementRefusal(checked.Config.Ec2TargetOperation(effectiveTarget), effectiveTarget)
 				}); err != nil {
 					return nil, err
 				}

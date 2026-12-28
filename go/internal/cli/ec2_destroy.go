@@ -453,7 +453,6 @@ func ec2DestroyLocatedContext(ctx context.Context, args ec2CommandDestroy, root 
 		return err
 	}
 	defer lock.Drop()
-	warnEc2RecordsOwner(root)
 	saved, err := ec2FindRecord(root, args.host)
 	if err != nil {
 		return err
@@ -463,6 +462,9 @@ func ec2DestroyLocatedContext(ctx context.Context, args ec2CommandDestroy, root 
 	}
 	if saved != nil && saved.Target != location.target {
 		return l10n.Errorf("EC2 selector changed targets while waiting for its lock")
+	}
+	if saved != nil && (args.forgetUncertain || saved.State != ec2RecordStateActive) {
+		warnEc2RecordsOwner(root)
 	}
 	if args.forgetUncertain {
 		if saved == nil {
@@ -553,13 +555,8 @@ func ec2DestroyLocatedContext(ctx context.Context, args ec2CommandDestroy, root 
 		record.InstanceID = instance.InstanceId
 		record.SpotRequestID = instance.SpotInstanceRequestId
 	}
-	if !record.InstanceTerminated && !(saved == nil && ec2InstanceTerminated(*location.instance)) {
-		if err := ec2ClaimDestroy(record, args.force); err != nil {
-			return err
-		}
-	}
-	record.DestroyRequested = true
-	if err := record.Save(root); err != nil {
+	terminated := record.InstanceTerminated || (saved == nil && ec2InstanceTerminated(*location.instance))
+	if err := ec2BeginDestroy(&record, root, terminated, args.force); err != nil {
 		return err
 	}
 	if err := controller.Ec2CleanupDestroyLocked(ctx, root, core.ConfigPath(), cloud, &record, args.force); err != nil {
@@ -669,10 +666,38 @@ func ec2InstanceTerminated(instance types.Instance) bool {
 	return instance.State != nil && instance.State.Name == types.InstanceStateNameTerminated
 }
 
-func ec2ClaimDestroy(record ec2Record, force bool) error {
+// Under the target lock, publish either a SQLite claim or a pre-startup
+// record before a first daemon can start accepting sessions.
+func ec2BeginDestroy(record *ec2Record, root string, terminated, force bool) error {
+	if _, err := record.Directory(root); err != nil {
+		return err
+	}
+	warnEc2RecordsOwner(root)
+	fence, err := controller.AcquireDaemonStoreFence()
+	if err != nil {
+		return err
+	}
+	defer fence.Drop()
+	if !terminated {
+		if err := ec2ClaimDestroy(record, force); err != nil {
+			return err
+		}
+	}
+	record.DestroyRequested = true
+	return record.Save(root)
+}
+
+func ec2ClaimDestroy(record *ec2Record, force bool) error {
 	blocking, err := store.ClaimEc2Destroy(record.Operation, record.InstanceID, record.Target, force)
 	if err != nil {
 		if force {
+			free, probeErr := controller.ControllerStoreGuardLockIsFree()
+			if probeErr != nil {
+				return probeErr
+			}
+			if !free {
+				return l10n.Errorf("Cannot block new sessions on %s (%s) while the daemon owns the store. Retry after the database is available. Error: %w", record.Target, record.Operation, err)
+			}
 			fmt.Fprintln(os.Stderr, core.VisibleReport(l10n.F("Warning: could not block new sessions on %s (%s). Continuing with --force: %s", record.Target, record.Operation, err)))
 			return nil
 		}

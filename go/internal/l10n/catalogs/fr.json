@@ -1520,6 +1520,7 @@
     "Cancelling the move for %s…": "Annulation du déplacement pour %s…",
     "Cancelling upload…": "Annulation du téléversement…",
     "Cannot %s: %s. %s": "Impossible de %s : %s. %s",
+    "Cannot block new sessions on %s (%s) while the daemon owns the store. Retry after the database is available. Error: %w": "Impossible de bloquer les nouvelles sessions sur %s (%s) tant que le démon détient le verrou du stockage. Réessayez lorsque la base de données sera disponible. Erreur : %w",
     "Cannot check sessions on %s (%s). Pass --force to destroy anyway. Error: %w": "Impossible de vérifier les sessions sur %s (%s). Utilisez --force pour détruire l’hôte malgré tout. Erreur : %w",
     "Cannot destroy %s (%s). Sessions still on this host: %d\n%s\nSuspend or move these sessions first, or pass --force to destroy anyway.": "Impossible de détruire %s (%s). Sessions encore présentes sur cet hôte : %d\n%s\nSuspendez ou déplacez d’abord ces sessions, ou utilisez --force pour détruire l’hôte malgré tout.",
     "Cannot destroy retired-harness session %s while supported-harness child %s depends on it.": "Impossible de détruire la session de harness retiré %s tant que la session enfant %s, d'un harness pris en charge, en dépend.",

@@ -6064,6 +6064,11 @@
         "internal/core/profile_capabilities.go"
       ]
     },
+    "Cannot block new sessions on %s (%s) while the daemon owns the store. Retry after the database is available. Error: %w": {
+      "in": [
+        "internal/cli/ec2_destroy.go"
+      ]
+    },
     "Cannot check sessions on %s (%s). Pass --force to destroy anyway. Error: %w": {
       "in": [
         "internal/cli/ec2_destroy.go"
@@ -30012,7 +30017,7 @@
     },
     "target %s EC2 Spot host was terminated or replaced; choose another target such as localhost": {
       "in": [
-        "internal/daemon/daemon_ec2_admission.go"
+        "internal/core/ec2_records.go"
       ]
     },
     "target %s has enabled = %s; write true or false": {

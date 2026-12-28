@@ -20,6 +20,7 @@ import (
 
 	"github.com/BrokkAi/acp-go/jsonvalue"
 
+	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 )
@@ -2039,6 +2040,9 @@ func TestEc2DestroySessionGuard(t *testing.T) {
 					t.Fatalf("expected missing database: %v", err)
 				}
 				check(t, ec2Destroy(args, root))
+				if _, err := os.Stat(store.DatabasePath()); !os.IsNotExist(err) {
+					t.Fatalf("destroy created store: %v", err)
+				}
 				return
 			}
 			operation := record.Operation
@@ -2119,7 +2123,9 @@ func TestEc2DestroyClaimSurvivesTerminationFailure(t *testing.T) {
 	}
 	ec2FixtureRemove(t, filepath.Join(bin, "fail-terminate"))
 	check(t, ec2TestDestroy(root, record.Operation, false))
-	check(t, store.Ec2DestroyRequestedRefusal(record.Operation, record.Target))
+	if err := store.Ec2PlacementRefusal(record.Operation, record.Target); err == nil || !strings.Contains(err.Error(), "terminated or replaced") {
+		t.Fatalf("placement after termination: %v", err)
+	}
 }
 
 func TestEc2DestroyForceWithDamagedStore(t *testing.T) {
@@ -2137,10 +2143,78 @@ func TestEc2DestroyForceWithDamagedStore(t *testing.T) {
 		t.Fatalf("damaged store: %v", err)
 	}
 	ec2TestExpectInstanceState(t, bin, "running")
-	check(t, ec2Destroy(ec2CommandDestroy{host: record.Operation, force: true}, root))
+	guard, err := controller.ControllerStoreGuardAcquire()
+	check(t, err)
+	defer guard.Drop()
+	forced := ec2CommandDestroy{host: record.Operation, force: true}
+	err = ec2TestMustFail(t, ec2Destroy(forced, root))
+	if !strings.Contains(err.Error(), "daemon owns the store") || ec2TestLatest(t, root).DestroyRequested {
+		t.Fatalf("force bypassed live controller: %v", err)
+	}
+	ec2TestExpectInstanceState(t, bin, "running")
+	guard.Drop()
+	check(t, ec2Destroy(forced, root))
 	ec2TestExpectInstanceState(t, bin, "terminated")
 	saved := ec2TestLatest(t, root)
 	if !saved.InstanceTerminated || saved.State != ec2RecordStateCleanedUp || ec2FixtureExists(filepath.Join(root, record.Operation, "id_ed25519")) {
 		t.Fatalf("expected only termination evidence: %+v", saved)
 	}
+}
+
+func TestEc2DestroyFirstBootFence(t *testing.T) {
+	for _, bootFirst := range []bool{false, true} {
+		name := "destroy-first"
+		if bootFirst {
+			name = "daemon-first"
+		}
+		t.Run(name, func(t *testing.T) {
+			t.Setenv("MJ_DATA_DIR", t.TempDir())
+			t.Setenv("MJ_CONFIG_DIR", t.TempDir())
+			root := core.Ec2RecordsDir()
+			record := ec2Record{Target: "box", Operation: strings.Repeat("e", 32), State: ec2RecordStateActive, Region: "region"}
+			if !bootFirst {
+				check(t, ec2BeginDestroy(&record, root, false, false))
+				if first, err := isFirstLaunch(); err != nil || !first {
+					t.Fatalf("destroy lost first launch: %v %v", first, err)
+				}
+			}
+			fence, err := controller.AcquireDaemonStoreFence()
+			check(t, err)
+			defer fence.Drop()
+			guard, err := controller.ControllerStoreGuardAcquire()
+			check(t, err)
+			defer guard.Drop()
+			done := make(chan error, 1)
+			if bootFirst {
+				go func() { done <- ec2BeginDestroy(&record, root, false, false) }()
+			}
+			writer, err := guard.StartDatabaseWriter()
+			check(t, err)
+			defer writer.Shutdown()
+			fence.Drop()
+			if bootFirst {
+				check(t, <-done)
+			} else {
+				saved := ec2TestLatest(t, root)
+				if !saved.DestroyRequested {
+					t.Fatal("missing destroy request at startup")
+				}
+				check(t, store.RecordEc2DestroyRequested(saved.Operation, saved.Target))
+			}
+			if err := store.Ec2PlacementRefusal(record.Operation, record.Target); err == nil || !strings.Contains(err.Error(), "being destroyed") {
+				t.Fatalf("placement after startup: %v", err)
+			}
+		})
+	}
+}
+
+func TestEc2DestroyValidatesDiscoveredOperationBeforeClaim(t *testing.T) {
+	t.Setenv("MJ_DATA_DIR", t.TempDir())
+	writer := store.InstallIsolatedTestWriter()
+	defer writer.Shutdown()
+	rec := ec2Record{Target: "box", Operation: "invalid", State: ec2RecordStateActive}
+	if err := ec2BeginDestroy(&rec, t.TempDir(), false, true); err == nil || rec.DestroyRequested {
+		t.Fatalf("invalid operation: %v", err)
+	}
+	check(t, store.Ec2PlacementRefusal(rec.Operation, rec.Target))
 }

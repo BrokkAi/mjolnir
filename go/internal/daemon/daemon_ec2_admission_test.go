@@ -127,6 +127,10 @@ func TestEc2ReplacementAdmissionBlockHydration(t *testing.T) {
 			if early == nil || errors.As(early, &permanent) || !strings.Contains(early.Error(), "in progress") {
 				t.Fatalf("fencing: %v", early)
 			}
+		} else if id == "tombstone" {
+			if r, ok := core.RefusalOf(early); !ok || !r.IsFinal() || !strings.Contains(r.Message(), "terminated or replaced") {
+				t.Fatalf("imported termination: %v", early)
+			}
 		} else if early != nil {
 			t.Fatalf("%s: %v", id, early)
 		}

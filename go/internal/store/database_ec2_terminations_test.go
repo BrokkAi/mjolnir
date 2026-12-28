@@ -179,10 +179,24 @@ func TestEc2DestroyClaimLifecycle(t *testing.T) {
 	if len(got) > 0 {
 		t.Fatal(got)
 	}
-	expectDestroyRefusal(t, Ec2DestroyRequestedRefusal("old", ""))
-	dtOK(t, Ec2LaunchBlockedRefusal("new", "spot"))
+	expectDestroyRefusal(t, Ec2PlacementRefusal("old", ""))
+	db := dtMust(openReader(DatabasePath()))
+	defer db.Close()
+	pending := func() bool {
+		return dtQuery[bool](t, db, "SELECT EXISTS(SELECT 1 FROM ec2_destroy_requests WHERE operation='old')")
+	}
+	if !pending() {
+		t.Fatal("destroy did not claim the host")
+	}
 	dtOK(t, RecordEc2Termination(Ec2TerminatedOperationRecord{Operation: "old"}))
-	dtOK(t, Ec2DestroyRequestedRefusal("old", "spot"))
+	if pending() {
+		t.Fatal("termination retained pending destroy request")
+	}
+	expectTerminatedRefusal(t, Ec2PlacementRefusal("old", "spot"))
 	dtOK(t, RecordEc2DestroyRequested("old", "spot"))
-	dtOK(t, Ec2DestroyRequestedRefusal("old", "spot"))
+	if pending() {
+		t.Fatal("startup resurrected a completed destroy")
+	}
+	expectTerminatedRefusal(t, Ec2LaunchBlockedRefusal("old", "spot"))
+	dtOK(t, Ec2LaunchBlockedRefusal("new", "spot"))
 }

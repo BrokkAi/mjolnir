@@ -1595,8 +1595,8 @@ func saveResumedSessionInEnvironmentTo(path string, session *core.SessionRecord,
 		return err
 	}
 	defer tx.Rollback()
-	if session.State == core.SessionStateProvisioning && session.Target == nil && environmentID == nil && closeMove == nil {
-		if err := ec2DestroyRequestedRefusalWith(tx, core.Ec2RuntimeOperation(session.TargetRuntime), session.TargetTemplateID); err != nil {
+	if requests != nil {
+		if err := ec2PlacementRefusalWith(tx, core.Ec2RuntimeOperation(session.TargetRuntime), session.TargetTemplateID); err != nil {
 			return err
 		}
 	}
@@ -1902,7 +1902,7 @@ func installAdoptedSessionWith(connection *Connection, expected core.SessionReco
 		if err := validateSessionRecord(&expected); err != nil {
 			return core.SessionRecord{}, err
 		}
-		if err := ec2DestroyRequestedRefusalWith(tx, core.Ec2RuntimeOperation(expected.TargetRuntime), expected.TargetTemplateID); err != nil {
+		if err := ec2PlacementRefusalWith(tx, core.Ec2RuntimeOperation(expected.TargetRuntime), expected.TargetTemplateID); err != nil {
 			return core.SessionRecord{}, err
 		}
 		if err := insertSession(tx, &expected, configuredSessionsRoot()); err != nil {

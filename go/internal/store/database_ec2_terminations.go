@@ -23,16 +23,23 @@ type Ec2TerminatedOperationRecord struct {
 }
 
 func RecordEc2Termination(record Ec2TerminatedOperationRecord) error {
+	_, err := RecordEc2TerminationIfStoreExists(record)
+	return err
+}
+
+// RecordEc2TerminationIfStoreExists reports whether the proof reached SQLite.
+// Before first startup the EC2 record is the only place to keep it.
+func RecordEc2TerminationIfStoreExists(record Ec2TerminatedOperationRecord) (bool, error) {
 	if record.Operation == "" {
-		return errors.New("EC2 termination requires an operation")
+		return false, errors.New("EC2 termination requires an operation")
 	}
 	if record.RecordedAt == "" {
 		record.RecordedAt = time.Now().UTC().Format(time.RFC3339Nano)
 	}
-	_, err := ec2StoreWrite("record ec2 termination", func(c *Connection) (struct{}, error) {
-		return struct{}{}, recordEc2TerminationWith(c, record)
+	return ec2StoreWrite("record ec2 termination", func(c *Connection) (bool, error) {
+		err := recordEc2TerminationWith(c, record)
+		return err == nil, err
 	})
-	return err
 }
 
 func ec2StoreWrite[T any](label string, write func(*Connection) (T, error)) (T, error) {
@@ -230,30 +237,34 @@ func listBlockingSessionsForEc2OperationWith(c Queryer, operation string, instan
 // transaction as seen by create, restore and adoption.
 func ClaimEc2Destroy(operation string, instanceID *string, targetName string, force bool) ([]Ec2BlockingSession, error) {
 	return ec2StoreWrite("claim ec2 destroy", func(c *Connection) ([]Ec2BlockingSession, error) {
-		tx, err := c.BeginWith(TransactionImmediate)
-		if err != nil {
+		return claimEc2DestroyWith(c, operation, instanceID, targetName, force)
+	})
+}
+
+func claimEc2DestroyWith(c *Connection, operation string, instanceID *string, targetName string, force bool) ([]Ec2BlockingSession, error) {
+	tx, err := c.BeginWith(TransactionImmediate)
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+	if operation != "" {
+		if _, terminated, err := loadEc2TerminatedOperationWith(tx, operation); err != nil || terminated {
 			return nil, err
 		}
-		defer tx.Rollback()
-		if operation != "" {
-			if _, terminated, err := loadEc2TerminatedOperationWith(tx, operation); err != nil || terminated {
-				return nil, err
-			}
+	}
+	if !force {
+		blocking, err := listBlockingSessionsForEc2OperationWith(tx, operation, instanceID)
+		if err != nil || len(blocking) > 0 {
+			return blocking, err
 		}
-		if !force {
-			blocking, err := listBlockingSessionsForEc2OperationWith(tx, operation, instanceID)
-			if err != nil || len(blocking) > 0 {
-				return blocking, err
-			}
-		}
-		if operation != "" {
-			if _, err := tx.Exec(`INSERT OR IGNORE INTO ec2_destroy_requests(operation,target_name,requested_at)
+	}
+	if operation != "" {
+		if _, err := tx.Exec(`INSERT OR IGNORE INTO ec2_destroy_requests(operation,target_name,requested_at)
  VALUES (?1,?2,?3)`, operation, targetName, core.FormatChronoRFC3339(time.Now())); err != nil {
-				return nil, err
-			}
+			return nil, err
 		}
-		return nil, tx.Commit()
-	})
+	}
+	return nil, tx.Commit()
 }
 
 func RecordEc2DestroyRequested(operation, targetName string) error {
@@ -264,12 +275,21 @@ func RecordEc2DestroyRequested(operation, targetName string) error {
 	return err
 }
 
-func ec2DestroyRequestedRefusalWith(q Queryer, operation, targetID string) error {
+func ec2PlacementRefusalWith(q Queryer, operation, targetID string) error {
 	if operation == "" {
 		return nil
 	}
+	// A termination replaces a pending request in one commit. Both states
+	// must bar a placement that passed preflight before that commit.
+	record, terminated, err := loadEc2TerminatedOperationWith(q, operation)
+	if err != nil {
+		return err
+	}
+	if terminated {
+		return core.Ec2TerminatedRefusal(cmp.Or(targetID, record.TargetName))
+	}
 	var name string
-	err := q.QueryRow("SELECT target_name FROM ec2_destroy_requests WHERE operation=?1", operation).Scan(&name)
+	err = q.QueryRow("SELECT target_name FROM ec2_destroy_requests WHERE operation=?1", operation).Scan(&name)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil
 	}
@@ -280,14 +300,14 @@ func ec2DestroyRequestedRefusalWith(q Queryer, operation, targetID string) error
 }
 
 func ec2LaunchBlockedRefusalWith(q Queryer, operation, targetID string) error {
-	if err := ec2DestroyRequestedRefusalWith(q, operation, targetID); err != nil {
+	if err := ec2PlacementRefusalWith(q, operation, targetID); err != nil {
 		return err
 	}
 	return ec2ReplacementInFlightRefusalWith(q, operation, targetID)
 }
 
-func Ec2DestroyRequestedRefusal(operation, targetID string) error {
-	return ec2CheckAdmission(operation, targetID, ec2DestroyRequestedRefusalWith)
+func Ec2PlacementRefusal(operation, targetID string) error {
+	return ec2CheckAdmission(operation, targetID, ec2PlacementRefusalWith)
 }
 
 func Ec2LaunchBlockedRefusal(operation, targetID string) error {

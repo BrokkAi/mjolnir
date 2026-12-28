@@ -358,3 +358,7 @@ func Ec2DestroyingRefusal(target string) error {
 	}
 	return RefusalPreconditionf("EC2 host %s is being destroyed; choose another target.", target).Final()
 }
+
+func Ec2TerminatedRefusal(target string) Refusal {
+	return RefusalPreconditionf("target %s EC2 Spot host was terminated or replaced; choose another target such as localhost", target).Final()
+}

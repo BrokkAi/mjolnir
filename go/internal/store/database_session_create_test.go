@@ -425,6 +425,13 @@ func expectDestroyRefusal(t *testing.T, err error) {
 	}
 }
 
+func expectTerminatedRefusal(t *testing.T, err error) {
+	t.Helper()
+	if r, ok := core.RefusalOf(err); !ok || !r.IsFinal() || !strings.Contains(r.Message(), "terminated or replaced") {
+		t.Fatalf("expected termination refusal, got %v", err)
+	}
+}
+
 func ec2ProvisioningSession(id string) core.SessionRecord {
 	identity := filepath.Join(core.Ec2RecordsDir(), id, "id_ed25519")
 	runtime := core.TargetRuntimeSettingsFromTemplate(core.TargetTemplateSshBare{SSH: core.SshConnection{Host: "host", IdentityFile: &identity}})
@@ -472,7 +479,7 @@ func TestEc2DestroyAdmission(t *testing.T) {
 				case "resume":
 					return AcceptResumedSession(&rec, &SessionResumeOptions{})
 				case "retry":
-					_, err := BeginFailedLaunchRetry(rec, kind)
+					_, err := BeginFailedLaunchRetry(rec, core.Ec2RuntimeOperation(rec.TargetRuntime))
 					return err
 				default:
 					_, err := SaveNewSessionWithPreferences(&rec, nil, NewSessionPreferences{})
@@ -488,7 +495,16 @@ func TestEc2DestroyAdmission(t *testing.T) {
 			dtOK(t, Ec2LaunchBlockedRefusal(kind, "spot"))
 			_, err = ClaimEc2Destroy(kind, nil, "spot", true)
 			dtOK(t, err)
-			expectDestroyRefusal(t, launch(prepare(kind+"-blocked")))
+			blocked := prepare(kind + "-blocked")
+			expectDestroyRefusal(t, launch(blocked))
+			for _, operation := range []string{kind, kind + "-direct"} {
+				dtOK(t, RecordEc2Termination(Ec2TerminatedOperationRecord{Operation: operation, TargetName: "spot"}))
+				blocked.TargetRuntime = ec2ProvisioningSession(operation).TargetRuntime
+				expectTerminatedRefusal(t, Ec2PlacementRefusal(operation, "spot"))
+				expectTerminatedRefusal(t, launch(blocked))
+			}
+			blocked.TargetRuntime = ec2ProvisioningSession(kind + "-new").TargetRuntime
+			dtOK(t, launch(blocked))
 		})
 	}
 	parent := ec2ProvisioningSession("parent")
@@ -505,8 +521,18 @@ func TestEc2DestroyAdmission(t *testing.T) {
 	adopted.ID = "adopted"
 	adopted.State = core.SessionStateDisconnected
 	adopted.Target = core.TargetLocatorSshBare{Host: "host", Workspace: "/srv/adopted"}
-	accepted := dtMust(EnqueueAdoptedSession(t.Context(), adopted, nil, nil, adopted.UpdatedAt, struct{}{}))
-	expectDestroyRefusal(t, dtMust(accepted.Finish()).Err)
+	adopt := func() error {
+		accepted := dtMust(EnqueueAdoptedSession(t.Context(), adopted, nil, nil, adopted.UpdatedAt, struct{}{}))
+		return dtMust(accepted.Finish()).Err
+	}
+	expectDestroyRefusal(t, adopt())
+	for _, operation := range []string{parent.ID, "adopt-direct"} {
+		dtOK(t, RecordEc2Termination(Ec2TerminatedOperationRecord{Operation: operation, TargetName: "spot"}))
+		adopted.TargetRuntime = ec2ProvisioningSession(operation).TargetRuntime
+		expectTerminatedRefusal(t, adopt())
+	}
+	adopted.TargetRuntime = ec2ProvisioningSession("adopt-new").TargetRuntime
+	dtOK(t, adopt())
 	env := dtMust(SessionEnvironment(parent.ID))
 	parent.State, parent.Target = core.SessionStateProvisioning, nil
 	dtOK(t, RestoreResumedSession(&parent, env.ID))
@@ -523,11 +549,14 @@ func TestEc2DestroyConcurrentResume(t *testing.T) {
 	old := s
 	old.State = core.SessionStateStopped
 	old.TargetRuntime = nil
-	path := DatabasePath()
-	schemaTestSaveSession(t, path, old)
+	writer := InstallIsolatedTestWriter()
+	defer writer.Shutdown()
+	dtOK(t, SaveSession(&old))
+	cli := dtMust(open(DatabasePath()))
+	defer cli.Close()
 	resumed := make(chan error, 1)
-	go func() { resumed <- saveResumedSessionTo(path, &s, nil) }()
-	blocking, err := ClaimEc2Destroy(s.ID, nil, "spot", false)
+	go func() { resumed <- AcceptResumedSession(&s, &SessionResumeOptions{}) }()
+	blocking, err := claimEc2DestroyWith(cli, s.ID, nil, "spot", false)
 	resumeErr := <-resumed
 	dtOK(t, err)
 	if len(blocking) == 0 {

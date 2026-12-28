@@ -391,7 +391,7 @@ func (r *RuntimeState) startOrchestratorSession(ctx context.Context, parentID st
 		if err != nil {
 			return core.SubagentRecord{}, err
 		}
-		if err := store.Ec2LaunchBlockedRefusal(loaded.Config.Ec2TargetOperation(targetID), targetID); err != nil {
+		if err := ec2LaunchRefusal(loaded.Config.Ec2TargetOperation(targetID), targetID); err != nil {
 			return core.SubagentRecord{}, err
 		}
 		if err := capacity.validateDestination(&loaded.Config, targetID); err != nil {
@@ -500,7 +500,7 @@ func childReportLocation(loaded *controller.Controller, request sessiontypes.Reg
 	}
 	// Remote Windows report preparation connects before registration.
 	if existing == nil {
-		if err := store.Ec2LaunchBlockedRefusal(core.Ec2RuntimeOperation(session.TargetRuntime), session.TargetTemplateID); err != nil {
+		if err := ec2LaunchRefusal(core.Ec2RuntimeOperation(session.TargetRuntime), session.TargetTemplateID); err != nil {
 			return childReportPreparation{}, err
 		}
 	}
@@ -1066,7 +1066,7 @@ prepareDestination:
 			return createRegistration{}, destinationChanged
 		}
 		preparedTarget.apply(&loaded.Config)
-		if err := store.Ec2LaunchBlockedRefusal(loaded.Config.Ec2TargetOperation(request.TargetTemplateID), request.TargetTemplateID); err != nil {
+		if err := ec2LaunchRefusal(loaded.Config.Ec2TargetOperation(request.TargetTemplateID), request.TargetTemplateID); err != nil {
 			return createRegistration{}, err
 		}
 		releaseEc2Admission, err := r.acquireEc2AdmissionGuard(&loaded.Config, request.TargetTemplateID)
@@ -2000,6 +2000,6 @@ func checkEc2Launch(ctx context.Context, operation, target string) error {
 	if operation == "" {
 		return nil
 	}
-	_, err := blocking(ctx, func() (struct{}, error) { return struct{}{}, store.Ec2LaunchBlockedRefusal(operation, target) })
+	_, err := blocking(ctx, func() (struct{}, error) { return struct{}{}, ec2LaunchRefusal(operation, target) })
 	return err
 }
