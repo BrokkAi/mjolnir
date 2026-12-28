@@ -2415,7 +2415,10 @@ func loadTranscriptHistoryFrom(path string, sessionID string, before *core.Trans
 	if hasMore {
 		items = items[1:]
 	}
-	page := &core.TranscriptHistoryPage{Items: items, Frontier: fields.appliedEventOrdinal}
+	page := &core.TranscriptHistoryPage{
+		Items: items, Frontier: fields.appliedEventOrdinal,
+		PendingElicitations: fields.pendingElicitations,
+	}
 	if hasMore {
 		cursor := core.TranscriptCursorOf(items[0])
 		page.Before = &cursor

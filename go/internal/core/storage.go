@@ -411,9 +411,11 @@ func TranscriptCursorOf(item *TranscriptItem) TranscriptCursor {
 // TranscriptHistoryPage is a bounded historical read, independent of the
 // live projection window.
 type TranscriptHistoryPage struct {
-	Items    []*TranscriptItem `json:"items"`
-	Before   *TranscriptCursor `json:"before"`
-	Frontier uint64            `json:"frontier"`
+	// The web reader uses the same snapshot to mark tools awaiting approval.
+	PendingElicitations []ElicitationRequest `json:"-"`
+	Items               []*TranscriptItem    `json:"items"`
+	Before              *TranscriptCursor    `json:"before"`
+	Frontier            uint64               `json:"frontier"`
 }
 
 func (p TranscriptHistoryPage) MarshalJSON() ([]byte, error) {

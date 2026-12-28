@@ -351,8 +351,12 @@ func TestGoldenDeliveredMessageBrowserHistory(t *testing.T) {
 	if !transcriptEntriesEqual(unchanged.Entries, browser.Entries) {
 		t.Fatal("a batch has independent publication cursors")
 	}
-	page := core.TranscriptHistoryPage{Items: slices.Clone(session.Transcript), Frontier: session.AppliedEventOrdinal}
-	history := HistoryEntries(&page, l10n.Localizer{})
+	page := core.TranscriptHistoryPage{
+		Items:               slices.Clone(session.Transcript),
+		Frontier:            session.AppliedEventOrdinal,
+		PendingElicitations: session.PendingElicitations,
+	}
+	history := BrowserHistoryEntries(&page, l10n.Localizer{}, DefaultBrowserToolDisplay())
 	combined := jsonvalue.Object{
 		{Key: "live", Value: json.RawMessage(transcriptEncode(t, browser))},
 		{Key: "earlier", Value: json.RawMessage(transcriptEncode(t, history))},

@@ -196,7 +196,8 @@ func TranscriptDisclosures(role core.ChatRole, lines []string, words *l10n.Messa
 // text interpretation on both surfaces, without the live feed's presentation
 // collapse or tail clipping.
 type HistoryEntry struct {
-	StableID string `json:"stable_id"`
+	Tool     *BrowserTranscriptEntry `json:"tool,omitempty"`
+	StableID string                  `json:"stable_id"`
 	// Position is the stored transcript position: the browser orders history
 	// by it and matches it against live rows, whose ids are these positions.
 	Position          uint64  `json:"position"`
@@ -250,6 +251,30 @@ func HistoryEntries(page *core.TranscriptHistoryPage, l l10n.Localizer) []Histor
 		entries = append(entries, entry)
 	}
 	return entries
+}
+
+// BrowserHistoryEntries adds the live tool presentation to each stored tool
+// without collapsing rows or replacing the historical reader's full text.
+func BrowserHistoryEntries(page *core.TranscriptHistoryPage, l l10n.Localizer, display BrowserToolDisplay) []HistoryEntry {
+	history := HistoryEntries(page, l)
+	diffstats := make(map[string][]string)
+	for _, item := range page.Items {
+		if stats, ok := transcript.MaterializedToolDiffstats(item); ok {
+			diffstats[item.StableID] = stats
+		}
+	}
+	entries := MaterializedChatEntriesWithDiffstats(&core.MaterializedSession{
+		Transcript:          page.Items,
+		AppliedEventOrdinal: page.Frontier,
+		PendingElicitations: page.PendingElicitations,
+	}, diffstats)
+	for i := range entries {
+		if entries[i].Role == core.ChatRoleTool {
+			tool := browserEntryWithDisplay(&entries[i], display, nil).WordedIn(l)
+			history[i].Tool = &tool
+		}
+	}
+	return history
 }
 
 // BrowserTranscript is Rust's browser_transcript. It keeps the name by the

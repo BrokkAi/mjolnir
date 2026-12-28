@@ -350,6 +350,7 @@ function ToolCardImpl({ entry, sessionId, onBeforeExpand, compact, expanded, onT
       className={compact ? undefined : `rounded-lg border [overflow-anchor:none] ${
         isApprovalTool(entry) ? 'border-warn/50 bg-warn/10' : 'border-line bg-surface'
       }`}
+      data-tool-card
       data-testid="tool-card"
       data-layout={inlineTools ? 'inline' : 'grouped'}
     >

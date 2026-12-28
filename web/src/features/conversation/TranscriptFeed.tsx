@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useState } from 'react';
+import { type ReactNode, useCallback, useMemo, useState } from 'react';
 import { ArrowDown, ChevronDown, Clock, LoaderCircle } from 'lucide-react';
 import { MarkdownContent } from '../../components/MarkdownContent';
 import type { BrowserTranscriptEntry, HistoryEntry } from '../../api/types';
@@ -179,19 +179,78 @@ function TranscriptFeedContent({ sessionId, cached, scroll, streamingKey, onLoad
       return changed ? next : prev;
     });
   }, []);
-  const rows: (BrowserTranscriptEntry | BrowserTranscriptEntry[])[] = [];
+  const earlier: ReactNode[] = [];
+  const live: ReactNode[] = [];
+  let group: BrowserTranscriptEntry[] = [];
+  let firstLive: BrowserTranscriptEntry | undefined;
+
+  function flushGroup() {
+    if (!group.length) return;
+    // Anchor at the page boundary so prepending history and appending live
+    // calls both preserve the list's expanded state. Mixed lists stay live.
+    const rows = firstLive ? live : earlier;
+    rows.push(
+      <ToolCallList
+        key={entryKey(firstLive ?? group[group.length - 1])}
+        items={group}
+        sessionId={sessionId}
+        onBeforeExpand={scroll.releaseFollow}
+        expandedTools={expandedTools}
+        onToggleTool={toggleTool}
+        onCloseTools={closeTools}
+      />,
+    );
+    group = [];
+    firstLive = undefined;
+  }
+
+  function appendRow(entry: BrowserTranscriptEntry | HistoryEntry, rows: ReactNode[]) {
+    if ('position' in entry) {
+      flushGroup();
+      rows.push(
+        <HistoryRow key={entry.stable_id} item={entry} sessionId={sessionId} onBeforeExpand={scroll.releaseFollow} />,
+      );
+      return;
+    }
+    if (!inlineTools && entry.role === 'tool' && !isApprovalTool(entry)) {
+      if (rows === live) firstLive ??= entry;
+      group.push(entry);
+      return;
+    }
+    flushGroup();
+    const key = entryKey(entry);
+    if (entry.role === 'tool') {
+      rows.push(
+        <ToolCard
+          key={key}
+          entry={entry}
+          sessionId={sessionId}
+          onBeforeExpand={scroll.releaseFollow}
+          expanded={expandedTools.has(key)}
+          onToggleExpanded={toggleTool}
+        />,
+      );
+      return;
+    }
+    const isStreaming = key === streamingKey;
+    rows.push(
+      <TranscriptRow
+        key={key}
+        entry={entry}
+        sessionId={sessionId}
+        isStreaming={isStreaming}
+        onBeforeExpand={scroll.releaseFollow}
+        streamingRef={isStreaming ? scroll.streamingRef : undefined}
+      />,
+    );
+  }
+
+  for (const item of visibleOlderItems(cached)) appendRow(item.tool ?? item, earlier);
   for (const id of cached.orderedIds) {
     const entry = cached.entriesById[id];
-    if (!entry) continue;
-    if (!inlineTools && entry.role === 'tool' && !isApprovalTool(entry)) {
-      const last = rows.at(-1);
-      if (Array.isArray(last)) last.push(entry);
-      else rows.push([entry]);
-    } else {
-      rows.push(entry);
-    }
+    if (entry) appendRow(entry, live);
   }
-  const older = useMemo(() => visibleOlderItems(cached), [cached]);
+  flushGroup();
   const pending = useMemo(() => pendingLocalPrompts(cached), [cached]);
   const earlierSlot = cached.hasMoreHistory || cached.loadingOlder;
 
@@ -224,63 +283,18 @@ function TranscriptFeedContent({ sessionId, cached, scroll, streamingKey, onLoad
               </button>
             </div>
           )}
-          {older.length > 0 && (
+          {earlier.length > 0 && (
             <section aria-label={t('Earlier messages')} className="mb-2 flex flex-col gap-2 border-b border-line/60 pb-2" data-feed-rows>
-              {older.map(item => (
-                <HistoryRow
-                  key={item.stable_id}
-                  item={item}
-                  sessionId={sessionId}
-                  onBeforeExpand={scroll.releaseFollow}
-                />
-              ))}
+              {earlier}
             </section>
           )}
           <div className="flex flex-col gap-2" data-testid="transcript-rows" data-feed-rows>
-            {rows.map(entry => {
-              if (Array.isArray(entry)) {
-                return (
-                  <ToolCallList
-                    key={entryKey(entry[0])}
-                    items={entry}
-                    sessionId={sessionId}
-                    onBeforeExpand={scroll.releaseFollow}
-                    expandedTools={expandedTools}
-                    onToggleTool={toggleTool}
-                    onCloseTools={closeTools}
-                  />
-                );
-              }
-              const key = entryKey(entry);
-              if (entry.role === 'tool') {
-                return (
-                  <ToolCard
-                    key={key}
-                    entry={entry}
-                    sessionId={sessionId}
-                    onBeforeExpand={scroll.releaseFollow}
-                    expanded={expandedTools.has(key)}
-                    onToggleExpanded={toggleTool}
-                  />
-                );
-              }
-              const isStreaming = key === streamingKey;
-              return (
-                <TranscriptRow
-                  key={key}
-                  entry={entry}
-                  sessionId={sessionId}
-                  isStreaming={isStreaming}
-                  onBeforeExpand={scroll.releaseFollow}
-                  streamingRef={isStreaming ? scroll.streamingRef : undefined}
-                />
-              );
-            })}
+            {live}
             {pending.map(prompt => (
               <PendingPromptRow key={prompt.commandId} prompt={prompt} />
             ))}
           </div>
-          {rows.length === 0 && pending.length === 0 && older.length === 0 && !cached.loading && <EmptyFeed />}
+          {live.length === 0 && pending.length === 0 && earlier.length === 0 && !cached.loading && <EmptyFeed />}
         </div>
       </div>
       {scroll.showJumpPill && (
