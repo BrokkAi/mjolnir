@@ -786,6 +786,53 @@ func TestInitialFifoCompletesACrashedPrefixAndKeepsMailAfterTheBrief(t *testing.
 	rtEqual(t, relay.snapshot.HandledCommands["initial-brief"].AcceptedOrdinal, briefOrdinal)
 }
 
+func TestRejectedLivePlanHoldsQueuedPrompt(t *testing.T) {
+	relay := rtMust(openRelayForHarness(t, t.TempDir(), session, "test", core.HarnessKindCodex, nil))
+	rtNoErr(relay.AdoptLaunch(&core.WorkerLaunchConfig{Harness: core.HarnessKindCodex}))
+	submitRelay(relay, "enable-plan", setConfig("collaboration_mode", "plan"))
+	claimed := rtMust(relay.ClaimPendingCommands(true))
+	rtEqual(t, len(claimed), 1)
+	rtEqual(t, claimed[0].CommandID, "enable-plan")
+	submitRelay(relay, "after-plan", prompt("review the proposed changes"))
+	rtEqual(t, queuedCommandIDs(relay), []string{"after-plan"})
+
+	rtMust(relay.RecordCommandRejected("enable-plan", core.OutcomeReasonCommandFailed, "Plan unavailable"))
+	if claimed := rtMust(relay.ClaimPendingCommands(true)); len(claimed) != 0 {
+		t.Fatalf("claimed work after Plan was rejected: %#v", claimed)
+	}
+	rtEqual(t, queuedCommandIDs(relay), []string{"after-plan"})
+}
+
+func TestPlanDecisionHoldsPendingPrompt(t *testing.T) {
+	relay := rtMust(openRelay(t, t.TempDir(), session, "test"))
+	submitRelay(relay, "pending-prompt", prompt("review"))
+	_, _, err := relay.promoteNextQueuedCommand()
+	rtNoErr(err)
+	rtEqual(t, relay.snapshot.Dispatches["pending-prompt"].State, core.RelayDispatchStatePending)
+
+	relay.snapshot.Config[core.PlanRecoveryID] = string(core.AskPlan)
+	rtEqual(t, len(rtMust(relay.ClaimPendingCommands(true))), 0)
+	delete(relay.snapshot.Config, core.PlanRecoveryID)
+	rtEqual(t, rtMust(relay.ClaimPendingCommands(true))[0].CommandID, "pending-prompt")
+}
+
+func TestPlanDecisionDefersMailboxWake(t *testing.T) {
+	relay := rtMust(openRelay(t, t.TempDir(), session, "test"))
+	rtMust(relay.RecordObservation(rtSessionConfigured()))
+	relay.snapshot.Config[core.PlanRecoveryID] = string(core.AskPlan)
+	submitRelay(relay, "deliver-wake", core.RelayCommandDeliverMailboxEvent{Event: mailboxFixtureEvent("wake", true)})
+	rtEqual(t, len(rtMust(relay.ClaimPendingCommands(true))), 0)
+	if relay.snapshot.ActivePrompt != nil || len(relay.snapshot.QueuedPrompts) != 0 {
+		t.Fatal("mailbox wake was promoted before the Plan decision")
+	}
+	delete(relay.snapshot.Config, core.PlanRecoveryID)
+	claimed := rtMust(relay.ClaimPendingCommands(true))
+	rtEqual(t, len(claimed), 1)
+	if _, ok := claimed[0].Command.(core.RelayCommandMailboxWake); !ok {
+		t.Fatalf("expected a mailbox wake, got %#v", claimed)
+	}
+}
+
 func TestInitialFifoDoesNotReleaseTheBriefAfterRequiredConfigurationFails(t *testing.T) {
 	temp := t.TempDir()
 	commands := initialFifoCommands()

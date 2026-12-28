@@ -289,10 +289,16 @@ func (r *DurableRelay) AdoptLaunch(launch *core.WorkerLaunchConfig) error {
 	if effort {
 		selectors = append(selectors, "effort")
 	}
-	if previous != nil && previous.Harness != launch.Harness {
+	changedHarness := previous != nil && previous.Harness != launch.Harness
+	if changedHarness {
 		selectors = append(selectors, core.SessionModeKeys[:]...)
 	}
 	if err := r.commitWithRetirement(selectors, func(next *core.RelaySnapshot) error {
+		// The old snapshot now includes any held catalogue updates. Carry
+		// Plan intent in the same commit that retires the source selector.
+		if changedHarness && parkedMoveDiscardNativeSessionID(launch) != nil && r.savedPlan(previous.Harness) == core.RestorePlan {
+			next.Config[core.PlanRecoveryID] = string(core.RestorePlan)
+		}
 		next.AcceptedLaunch = &adopted
 		return nil
 	}); err != nil {
@@ -2838,6 +2844,37 @@ func (r *DurableRelay) RecordCommandCompleted(commandID string, outcome core.Rel
 	return ordinal, nil
 }
 
+// Persist the hold before a failed attempt can release the FIFO. The
+// configuration observation also carries the decision into a later archive.
+func (r *DurableRelay) holdFailedPlan(commandID string) error {
+	d := r.snapshot.Dispatches[commandID]
+	if d.State != core.RelayDispatchStateInFlight || r.snapshot.AcceptedLaunch == nil {
+		return nil
+	}
+	h := r.snapshot.AcceptedLaunch.Harness
+	var key, value string
+	switch cmd := d.Command.(type) {
+	case core.RelayCommandSetConfig:
+		key, value = cmd.Key, cmd.Value
+	case core.RelayCommandSetSessionMode:
+		key, value = "mode", cmd.ModeID
+	default:
+		return nil
+	}
+	if !h.IsPlanSelection(key, value) {
+		return nil
+	}
+	return r.holdForPlanDecision()
+}
+
+func (r *DurableRelay) holdForPlanDecision() error {
+	if r.snapshot.PlanDecisionPending() {
+		return nil
+	}
+	_, err := r.appendRelayEvent(nil, core.RelayObservationConfigurationUpdated{Key: core.PlanRecoveryID, Value: string(core.AskPlan)})
+	return err
+}
+
 func (r *DurableRelay) RecordCommandRejected(commandID string, reason core.OutcomeReason, message string) (uint64, error) {
 	machine := core.DispatchMachineBorrowed(&r.snapshot)
 	rejected, ok := dispatchLastEffect(core.DispatchStep(&machine, core.DispatchEventReject{CommandID: commandID, Reason: reason, Message: message})).(core.DispatchEffectOutcome)
@@ -2848,6 +2885,9 @@ func (r *DurableRelay) RecordCommandRejected(commandID string, reason core.Outco
 		return 0, rejected.Err
 	}
 	command := core.RelayCommandKindOf(r.snapshot.Dispatches[commandID].Command)
+	if err := r.holdFailedPlan(commandID); err != nil {
+		return 0, err
+	}
 	ordinal, err := r.appendRelayEvent(&commandID, rejected.Observation)
 	if err != nil {
 		return 0, err
@@ -2940,6 +2980,9 @@ func (r *DurableRelay) recordInterruption(commandID string, reason core.OutcomeR
 	}
 	if terminal != nil {
 		return *terminal, nil
+	}
+	if err := r.holdFailedPlan(commandID); err != nil {
+		return 0, err
 	}
 	command := core.RelayCommandKindOf(r.snapshot.Dispatches[commandID].Command)
 	ordinal, err := func() (uint64, error) {

@@ -872,7 +872,7 @@ type AppliedReloadRuntime struct {
 // The coordinator answers every relay-backed restart in event order.
 // Only a reload can also carry a new runtime or a failure resolution.
 type reloadOutcome struct {
-	restorePlan bool
+	restorePlan core.PlanRequirement
 	runtime     *AppliedReloadRuntime
 	failure     *ReloadResolution
 }

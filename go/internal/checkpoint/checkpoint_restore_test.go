@@ -2137,3 +2137,24 @@ func TestAnInPlaceLinkedWorktreeRestoreReplacesTheStaleRegistrationsAtItsPaths(t
 		})
 	}
 }
+
+func TestRelaySeedPreservesPendingPlanDecision(t *testing.T) {
+	harness := core.HarnessKindCodex
+	var snapshot core.CanonicalSessionSnapshot
+	snapshot.EventFrontierDigest = core.RelayEventGenesisDigest
+	snapshot.Session.Configuration.Values = map[string]any{
+		core.PlanRecoveryID:       "pending",
+		harness.PlanSelectorKey(): harness.PlanModeID(),
+		"model":                   "saved",
+	}
+	for _, continuity := range []bool{true, false} {
+		seed := checkpointMust(RelaySeedForRestore(&snapshot, harness, continuity, QueueRestorePolicyRestore))(t)
+		want := map[string]string{core.PlanRecoveryID: "pending"}
+		if continuity {
+			want["model"] = "saved"
+		}
+		if !reflect.DeepEqual(seed.AcceptedConfig, want) {
+			t.Fatalf("continuity=%t: accepted config = %v, want %v", continuity, seed.AcceptedConfig, want)
+		}
+	}
+}

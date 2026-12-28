@@ -92,10 +92,9 @@ func mayRetryDispatchNow(snapshot *RelaySnapshot, facts ActivityFacts, kind Retr
 	panic(fmt.Sprintf("unknown retry kind %T", kind))
 }
 
-// QueuedDispatchHeld: an in-place move holds promotion of queued prompts and
-// configuration.
+// QueuedDispatchHeld reports whether promotion of the durable FIFO must wait.
 func QueuedDispatchHeld(snapshot *RelaySnapshot) bool {
-	return snapshot.InPlaceMoveHold != nil
+	return snapshot.InPlaceMoveHold != nil || snapshot.PlanDecisionPending()
 }
 
 // DispatchSnapshot is Rust's Cow<'a, RelaySnapshot>: a snapshot the machine
@@ -624,7 +623,12 @@ func DispatchStep(machine *DispatchMachine, event DispatchEvent) []DispatchEffec
 			if dispatch.State != RelayDispatchStatePending {
 				continue
 			}
-			if _, steer := dispatch.Command.(RelayCommandSteer); !event.SteeringUsesAcp && steer {
+			// A prompt may already have been promoted before Plan restoration failed.
+			_, steer := dispatch.Command.(RelayCommandSteer)
+			if snapshot.PlanDecisionPending() && (steer || RelayCommandIsQueueEntry(dispatch.Command)) {
+				continue
+			}
+			if !event.SteeringUsesAcp && steer {
 				continue
 			}
 			handled, ok := snapshot.HandledCommands[id]

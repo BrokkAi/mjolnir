@@ -486,6 +486,7 @@ type servedSession struct {
 	goalQuestion          *Question
 	goalControls          *PendingControls
 	configRecovery        *CommandLoopQuestion
+	planRecovery          *CommandLoopQuestion
 	// mcodeStaleTurnRestarted is the runtime's note that the last prompt's
 	// stale turn already replaced the bridge once.
 	mcodeStaleTurnRestarted *bool
@@ -960,29 +961,23 @@ func serveSession(ctx context.Context, connection *acp.Connection, spec *LaunchS
 	}
 	// Preserve Plan on the policy selector while still enforcing independent
 	// settings such as Muse's approval mode and auto-review.
-	planCarried := false
+	plan := spec.RestorePlan
 	sync := PolicySyncAlways
-	if !resumed && reset == nil && spec.RestorePlan {
+	if !resumed && reset == nil && plan == core.RestorePlan {
+		plan = core.AskPlan
 		facts := core.AcpSessionFactsFromOperational(harness, nil, configOptions, modes)
 		control, unavailable := facts.PlanControl(true)
 		if unavailable != nil {
-			if err := emit(core.RuntimeWarningOf(l10n.Msg("Could not restore Plan mode because this session does not offer it. Continuing without Plan mode."))); err != nil {
+			if err := emit(core.RuntimeWarningOf(l10n.Msg("Could not restore Plan mode because this session does not offer it. Queued prompts are on hold."))); err != nil {
 				return nil, err
 			}
 		} else {
-			switch plan := control.(type) {
-			case core.PlanControlSetConfig:
-				_, err = selectConfirmed(ctx, connection, sessionID, harness, schema.SessionConfigId(plan.Key), "Plan mode", plan.Value, &configOptions)
-			case core.PlanControlSetSessionMode:
-				err = applySessionMode(ctx, connection, sessionID, harness, modes, plan.ModeID)
-			case core.PlanControlRestoreExecutionMode:
-				err = errors.New("the harness offered no control that enters Plan")
-			}
+			err = applyPlanControl(ctx, connection, sessionID, harness, &configOptions, modes, control)
 			if ctx.Err() != nil {
 				return nil, ctx.Err()
 			}
 			if err == nil {
-				planCarried = true
+				plan = core.RestorePlan
 				sync = PolicySyncIfDrifted
 			} else {
 				reason, refused := modeRefusal(err)
@@ -993,13 +988,20 @@ func serveSession(ctx context.Context, connection *acp.Connection, spec *LaunchS
 				if !refused || connection.Err() != nil {
 					return nil, fmt.Errorf("restore Plan mode: %w", err)
 				}
-				if err := emit(core.RuntimeWarningOf(l10n.Msg("Could not restore Plan mode: %s. Continuing without Plan mode.", reason))); err != nil {
+				if err := emit(core.RuntimeWarningOf(l10n.Msg("Could not restore Plan mode: %s. Queued prompts are on hold.", reason))); err != nil {
 					return nil, err
 				}
 			}
 		}
-	} else if current := currentSessionMode(configOptions, modes); (resumed || reset != nil) && current != nil && *current == harness.PlanModeID() {
-		sync = PolicySyncIfDrifted
+	} else if resumed || reset != nil {
+		// A native load owns its own mode. Only an unanswered decision
+		// survives regardless of the native state.
+		if plan != core.AskPlan {
+			plan = ""
+		}
+		if current := currentSessionMode(configOptions, modes); current != nil && *current == harness.PlanModeID() {
+			sync = PolicySyncIfDrifted
+		}
 	}
 	refusal, err := reassertExecutionPolicy(ctx, connection, sessionID, harness, enforcement, &configOptions, modes, sync)
 	if err != nil {
@@ -1087,7 +1089,7 @@ func serveSession(ctx context.Context, connection *acp.Connection, spec *LaunchS
 			ExecutionMode:                 executionMode,
 			NativeContinuityLost:          nativeContinuityLost,
 			ReplacedUnusedNativeSessionID: replacedUnusedNativeSessionID,
-			PlanCarried:                   planCarried,
+			Plan:                          plan,
 			WorkLeftOpen:                  sessionOpen.kimiLeftOpen,
 		}); err != nil {
 			return nil, err
@@ -1128,6 +1130,9 @@ func serveSession(ctx context.Context, connection *acp.Connection, spec *LaunchS
 		// Startup can fail before serve runs; serve stops them too.
 		session.goalControls.stop()
 		// The open questions this loop owns end with it (Rust drops them).
+		if session.planRecovery != nil {
+			session.planRecovery.Close()
+		}
 		if session.configRecovery != nil {
 			session.configRecovery.Close()
 		}
@@ -1135,6 +1140,11 @@ func serveSession(ctx context.Context, connection *acp.Connection, spec *LaunchS
 			session.goalQuestion.request.Close()
 		}
 	}()
+	if plan == core.AskPlan {
+		if err := session.askPlanRecovery(); err != nil {
+			return nil, err
+		}
+	}
 	if err := session.sessionConfigured(); err != nil {
 		return nil, err
 	}
@@ -1179,7 +1189,7 @@ func serveSession(ctx context.Context, connection *acp.Connection, spec *LaunchS
 	}
 
 	goalQuestion, err := goalRecover(ctx, goalRecoverySupported, connection, sessionID, spec, events,
-		*pendingElicitations, session.configRecovery != nil)
+		*pendingElicitations, session.recoveringConfiguration())
 	if err != nil {
 		return nil, err
 	}
@@ -1202,7 +1212,7 @@ func (s *servedSession) serve() (SessionRestart, error) {
 	for {
 		// This task owns these; only the open questions change beside it.
 		mayReload := spec.ImportedLogins != nil && s.goalControls.isEmpty() &&
-			s.configRecovery == nil && s.goalQuestion == nil
+			!s.recoveringConfiguration() && s.goalQuestion == nil
 		var goalEvents <-chan core.RuntimeEvent
 		if !s.goalControls.isEmpty() {
 			goalEvents = s.goalControls.next()
@@ -1462,7 +1472,7 @@ func (s *servedSession) command(request CommandRequest) (restart SessionRestart,
 	case CommandRequestPrompt:
 		return s.prompt(request.RequestID, request.Prompt)
 	case CommandRequestGoalControl:
-		prepared, err := prepareControl(ctx, spec, s.events, &s.goalQuestion, s.configRecovery != nil, request.RequestID, request.Action)
+		prepared, err := prepareControl(ctx, spec, s.events, &s.goalQuestion, s.recoveringConfiguration(), request.RequestID, request.Action)
 		if err != nil {
 			return nil, true, err
 		}
@@ -1576,12 +1586,109 @@ func (s *servedSession) command(request CommandRequest) (restart SessionRestart,
 	panic(fmt.Sprintf("unknown command request %T", request))
 }
 
-// resolveIdle answers a question while no prompt runs: the goal question,
-// the config recovery question, or a form the harness is waiting on.
+func applyPlanControl(ctx context.Context, connection *acp.Connection, sessionID schema.SessionId, harness core.HarnessKind, options *[]schema.SessionConfigOption, modes *schema.SessionModeState, control core.PlanControl) error {
+	switch plan := control.(type) {
+	case core.PlanControlSetConfig:
+		_, err := selectConfirmed(ctx, connection, sessionID, harness, schema.SessionConfigId(plan.Key), "Plan mode", plan.Value, options)
+		return err
+	case core.PlanControlSetSessionMode:
+		return applySessionMode(ctx, connection, sessionID, harness, modes, plan.ModeID)
+	case core.PlanControlRestoreExecutionMode:
+		return errors.New("the harness offered no control that enters Plan")
+	}
+	panic("unknown Plan control")
+}
+
+func (s *servedSession) recoveringConfiguration() bool {
+	return s.configRecovery != nil || s.planRecovery != nil
+}
+
+func (s *servedSession) askPlanRecovery() error {
+	if s.planRecovery != nil {
+		return nil
+	}
+	id, err := relayRandomHex("Plan recovery")
+	if err != nil {
+		return err
+	}
+	message := l10n.Msg("Plan mode could not be enabled. Queued prompts are on hold.")
+	field := l10n.Msg("Choose how to continue")
+	retry := l10n.Msg("Retry Plan")
+	proceed := l10n.Msg("Run queued prompts without Plan")
+	preselected := "retry"
+	request := core.ElicitationRequest{
+		ID:      core.PlanRecoveryID + "-" + id,
+		Message: message.English(),
+		Fields: []core.ElicitationField{{
+			ID:       "action",
+			Title:    field.English(),
+			Required: true,
+			Kind: core.ElicitationFieldKindSingleSelect{
+				Options: []core.ElicitationOption{
+					{Value: "retry", Title: retry.English()},
+					{Value: "continue", Title: proceed.English()},
+				},
+				Default: &preselected,
+			},
+		}},
+	}
+	words := &core.ElicitationWords{
+		Message: &message,
+		Fields: map[string]core.ElicitationFieldWords{
+			"action": {Title: &field, Options: map[string]*l10n.Message{"retry": &retry, "continue": &proceed}},
+		},
+	}
+	s.planRecovery = s.pending.registerCommandLoop(request, words)
+	return s.emit(core.RuntimeEventElicitationRequested{Request: request, Words: words})
+}
+
+// resolveIdle answers a recovery question or a harness form while no prompt runs.
 func (s *servedSession) resolveIdle(request CommandRequestResolveElicitation) (error, error) {
+	if question := s.planRecovery; question != nil && question.ID == request.ElicitationID {
+		response := &request.Response
+		if err := question.ValidateResponse(response); err != nil {
+			return err, nil
+		}
+		if response.Action != core.ElicitationResponseAccept {
+			return errors.New(question.Message), nil
+		}
+		switch response.Content["action"] {
+		case core.ElicitationValueString("retry"):
+			harness := s.spec.Harness
+			facts := core.AcpSessionFactsFromOperational(harness, nil, s.configOptions, s.modes)
+			control, err := facts.PlanControl(true)
+			if err != nil {
+				return err, nil
+			}
+			if err := applyPlanControl(s.ctx, s.connection, s.sessionID, harness, &s.configOptions, s.modes, control); err != nil {
+				return err, nil
+			}
+			if _, changed := control.(core.PlanControlSetSessionMode); changed {
+				if err := s.sessionModesConfigured(); err != nil {
+					return nil, err
+				}
+			}
+			if err := s.emit(core.RuntimeEventConfigApplied{
+				Key:           harness.PlanSelectorKey(),
+				Value:         harness.PlanModeID(),
+				ConfigOptions: cloneConfigOptions(s.configOptions),
+			}); err != nil {
+				return nil, err
+			}
+		case core.ElicitationValueString("continue"):
+		default:
+			return errors.New(question.Message), nil
+		}
+		if err := emitElicitationResolution(s.ctx, s.events, s.spec.TurnContext, &question.ElicitationRequest, question.words, response.ActionName(), response, nil); err != nil {
+			return nil, err
+		}
+		question.Close()
+		s.planRecovery = nil
+		return nil, nil
+	}
 	spec := s.spec
 	answer, handled, err := resolve(s.ctx, s.connection, s.sessionID, spec, s.events, &s.goalQuestion,
-		s.configRecovery != nil, request.ElicitationID, &request.Response)
+		s.recoveringConfiguration(), request.ElicitationID, &request.Response)
 	if err != nil {
 		return nil, err
 	}
@@ -1615,11 +1722,21 @@ func (s *servedSession) resolveIdle(request CommandRequestResolveElicitation) (e
 	return s.pending.resolve(request.ElicitationID, request.Response), nil
 }
 
+func (s *servedSession) rejectSelection(id, key, value, message string) error {
+	if err := s.reject(core.OutcomeReasonCommandFailed, id, message); err != nil {
+		return err
+	}
+	if s.spec.Harness.IsPlanSelection(key, value) {
+		return s.askPlanRecovery()
+	}
+	return nil
+}
+
 func (s *servedSession) setConfig(request CommandRequestSetConfig) error {
 	spec := s.spec
 	key, value := request.Key, request.Value
 	if !policyPermits(s.spec.Harness, s.enforcement, s.configOptions, &key, value) {
-		return s.reject(core.OutcomeReasonCommandFailed, request.RequestID, policyOwnedMode)
+		return s.rejectSelection(request.RequestID, key, value, policyOwnedMode)
 	}
 	previousModel, hadModel := sessionModel(s.configOptions)
 	// A model change, even one the bridge then refuses and rolls back, can
@@ -1655,7 +1772,7 @@ func (s *servedSession) setConfig(request CommandRequestSetConfig) error {
 			return err
 		}
 	}
-	return s.reject(core.OutcomeReasonCommandFailed, request.RequestID, err.Error())
+	return s.rejectSelection(request.RequestID, key, value, err.Error())
 }
 
 func applySessionMode(ctx context.Context, connection *acp.Connection, sessionID schema.SessionId, harness core.HarnessKind, modes *schema.SessionModeState, modeID string) error {
@@ -1676,10 +1793,10 @@ func applySessionMode(ctx context.Context, connection *acp.Connection, sessionID
 func (s *servedSession) setSessionMode(request CommandRequestSetSessionMode) error {
 	modeID := request.ModeID
 	if !policyPermits(s.spec.Harness, s.enforcement, s.configOptions, nil, modeID) {
-		return s.reject(core.OutcomeReasonCommandFailed, request.RequestID, policyOwnedMode)
+		return s.rejectSelection(request.RequestID, "mode", modeID, policyOwnedMode)
 	}
 	if err := applySessionMode(context.WithoutCancel(s.ctx), s.connection, s.sessionID, s.spec.Harness, s.modes, modeID); err != nil {
-		return s.reject(core.OutcomeReasonCommandFailed, request.RequestID, err.Error())
+		return s.rejectSelection(request.RequestID, "mode", modeID, err.Error())
 	}
 	return s.emit(core.RuntimeEventSessionModeApplied{
 		RequestID:     request.RequestID,
@@ -2448,7 +2565,7 @@ func (s *servedSession) prompt(requestID string, prompt []schema.ContentBlock) (
 					return nil, true, err
 				}
 			case CommandRequestGoalControl:
-				prepared, err := prepareControl(ctx, spec, s.events, &s.goalQuestion, s.configRecovery != nil, command.RequestID, command.Action)
+				prepared, err := prepareControl(ctx, spec, s.events, &s.goalQuestion, s.recoveringConfiguration(), command.RequestID, command.Action)
 				if err != nil {
 					return nil, true, err
 				}
@@ -2539,7 +2656,7 @@ func (s *servedSession) prompt(requestID string, prompt []schema.ContentBlock) (
 // not cancel its turn.
 func (s *servedSession) resolveRunning(request CommandRequestResolveElicitation) (error, error) {
 	answer, handled, err := resolve(s.ctx, s.connection, s.sessionID, s.spec, s.events, &s.goalQuestion,
-		s.configRecovery != nil, request.ElicitationID, &request.Response)
+		s.recoveringConfiguration(), request.ElicitationID, &request.Response)
 	if err != nil {
 		return nil, err
 	}

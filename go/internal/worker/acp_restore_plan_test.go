@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 	"weak"
 
 	"github.com/BrokkAi/acp-go/schema"
@@ -14,6 +15,23 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/transcript"
 )
+
+func planRecoveryQuestionID(t *testing.T, request core.ElicitationRequest) string {
+	t.Helper()
+	if !strings.HasPrefix(request.ID, core.PlanRecoveryID) || len(request.Fields) != 1 {
+		t.Fatalf("unexpected Plan question: %+v", request)
+	}
+	field := request.Fields[0]
+	kind, ok := field.Kind.(core.ElicitationFieldKindSingleSelect)
+	if field.ID != "action" || !field.Required || !ok || len(kind.Options) != 2 || kind.Options[0].Value != "retry" || kind.Options[1].Value != "continue" {
+		t.Fatalf("unexpected Plan choice: %+v", field)
+	}
+	return request.ID
+}
+
+func planRecoveryChoice(choice string) core.ElicitationResponse {
+	return core.ElicitationResponse{Action: core.ElicitationResponseAccept, Content: map[string]core.ElicitationValue{"action": core.ElicitationValueString(choice)}}
+}
 
 func TestFreshNativeRestorePlanBeforeQueuedPrompt(t *testing.T) {
 	plan := core.RelayCommandSetConfig{Key: "mode", Value: "plan"}
@@ -211,9 +229,22 @@ def all_options():`).Replace(source)
 			freshOpen := func(bridge, wantWarning string) {
 				t.Helper()
 				start(bridge)
-				warning := ""
+				warning, question := "", ""
+				var wantPlan core.PlanRequirement
+				if tc.want == "plan" {
+					wantPlan = core.RestorePlan
+				}
+				if wantWarning != "" {
+					wantPlan = core.AskPlan
+				}
 				for {
 					switch e := next().(type) {
+					case core.RuntimeEventSessionStarted:
+						if e.Plan != wantPlan {
+							t.Errorf("started with Plan %q, want %q", e.Plan, wantPlan)
+						}
+					case core.RuntimeEventElicitationRequested:
+						question = planRecoveryQuestionID(t, e.Request)
 					case core.RuntimeEventWarning:
 						if e.Words != nil && strings.HasPrefix(e.Words.English(), "Could not restore Plan mode") {
 							warning = e.Words.English()
@@ -222,11 +253,47 @@ def all_options():`).Replace(source)
 						if (warning == "") != (wantWarning == "") || !strings.Contains(warning, wantWarning) {
 							t.Errorf("Plan warning before dispatch = %q, want %q", warning, wantWarning)
 						}
+						if (question != "") != (wantWarning != "") {
+							t.Fatalf("question %q for warning %q", question, warning)
+						}
+						if question != "" {
+							if got := acceptedConfigForBoot(&config, relay, nil).restorePlan; got != core.AskPlan {
+								t.Fatalf("unanswered Plan = %q", got)
+							}
+							if tc.name == "PlanRefused" {
+								for _, answer := range []core.ElicitationResponse{{Action: core.ElicitationResponseDecline}, planRecoveryChoice("retry")} {
+									resolved := make(chan error, 1)
+									sendTestCommand(runtime.commands, CommandRequestResolveElicitation{ElicitationID: question, Response: answer, Resolved: resolved})
+									select {
+									case err := <-resolved:
+										if err == nil {
+											t.Fatalf("unexpected success for %+v", answer)
+										}
+									case <-time.After(10 * time.Second):
+										t.Fatal("no recovery response")
+									}
+								}
+							}
+							claims, err := relay.ClaimPendingCommands(true)
+							runtimeRelayMust(t, err)
+							if len(claims) != 0 {
+								runtime.stop(t)
+								t.Fatalf("claimed %s outside Plan after %s", claims[0].CommandID, warning)
+							}
+							sessionConfigAnswerRecovery(t, runtime.commands, question, planRecoveryChoice("continue"))
+							continue
+						}
+						dispatch()
+					case core.RuntimeEventElicitationResolved:
+						if e.ElicitationID != question || e.Action != "accept" {
+							t.Fatalf("unexpected resolution %+v", e)
+						}
+						wantPlan = ""
 						dispatch()
 					case core.RuntimeEventPromptFinished:
 						runtime.stop(t)
-						if got := acceptedConfigForBoot(&config, relay, nil).restorePlan; got != (tc.want == "plan") {
-							t.Errorf("journal retained Plan = %t after prompt in %s", got, tc.want)
+						if got := acceptedConfigForBoot(&config, relay, nil).restorePlan; got != wantPlan {
+							t.Errorf("journal retained Plan = %q after prompt in %s", got, tc.want)
 						}
 						got, err := os.ReadFile(log)
 						runtimeRelayMust(t, err)
@@ -274,7 +341,7 @@ def all_options():`).Replace(source)
 					}
 				}
 				reopen()
-				if !acceptedConfigForBoot(&config, relay, nil).restorePlan {
+				if acceptedConfigForBoot(&config, relay, nil).restorePlan != core.RestorePlan {
 					t.Error("interrupted restore forgot Plan")
 				}
 			case "PlanUnavailable", "PlanRefused", "PlanNotApplied", "GrokJournal":
@@ -336,14 +403,14 @@ func TestRemovedPlanOptionDoesNotSurviveBoot(t *testing.T) {
 				sessionConfigObserve(t, relay, core.RelayObservationSessionModesConfigured{Modes: tc.modes})
 			}
 			sessionConfigObserve(t, relay, core.RelayObservationSessionConfigured{ConfigOptions: []schema.SessionConfigOption{planOption(tc.key)}})
-			if !acceptedConfigForBoot(&config, relay, nil).restorePlan {
+			if acceptedConfigForBoot(&config, relay, nil).restorePlan != core.RestorePlan {
 				t.Fatal("catalogue did not record Plan")
 			}
 			journalTestSessionUpdate(t, relay, schema.SessionUpdate{
 				Kind:               schema.SessionUpdateKindConfigOptionUpdate,
 				ConfigOptionUpdate: &schema.ConfigOptionUpdate{ConfigOptions: []schema.SessionConfigOption{}},
 			})
-			if _, ok := relay.snapshot.Config[tc.key]; ok || acceptedConfigForBoot(&config, relay, nil).restorePlan {
+			if _, ok := relay.snapshot.Config[tc.key]; ok || acceptedConfigForBoot(&config, relay, nil).restorePlan != "" {
 				t.Fatalf("removed %s still restores Plan", tc.key)
 			}
 			assertProjectedModes(t, relay, projectJournal(t, relay))
@@ -361,7 +428,7 @@ func TestModeOutsideTheCatalogueSurvivesOptionUpdate(t *testing.T) {
 		Kind:               schema.SessionUpdateKindConfigOptionUpdate,
 		ConfigOptionUpdate: &schema.ConfigOptionUpdate{ConfigOptions: []schema.SessionConfigOption{}},
 	})
-	if !acceptedConfigForBoot(&config, relay, nil).restorePlan {
+	if acceptedConfigForBoot(&config, relay, nil).restorePlan != core.RestorePlan {
 		t.Fatal("an option update dropped a mode the catalogue never carried")
 	}
 	assertProjectedModes(t, relay, projectJournal(t, relay))
@@ -430,7 +497,7 @@ func TestOldCodexJournalRestoresPlanFromItsCatalogue(t *testing.T) {
 			relay.snapshot.ConfigOptions = tc.options
 			relay.snapshot.Config["collaboration_mode"] = "plan"
 			config := core.WorkerLaunchConfig{Harness: core.HarnessKindCodex}
-			if got := acceptedConfigForBoot(&config, relay, nil).restorePlan; got != tc.want {
+			if got := acceptedConfigForBoot(&config, relay, nil).restorePlan; (got == core.RestorePlan) != tc.want {
 				t.Fatalf("restorePlan = %v, want %v", got, tc.want)
 			}
 		})
@@ -480,13 +547,13 @@ func TestFreshOpenForgetsThePreviousCataloguePlan(t *testing.T) {
 				relay.snapshot.Config["collaboration_mode"] = "plan"
 			}
 			config := core.WorkerLaunchConfig{Harness: core.HarnessKindCodex}
-			if !acceptedConfigForBoot(&config, relay, nil).restorePlan {
+			if acceptedConfigForBoot(&config, relay, nil).restorePlan != core.RestorePlan {
 				t.Fatal("fixture does not restore Plan")
 			}
 			runtimeRelayMust(t, recordRuntimeEventLocked(relay, map[string]core.RelayCommand{},
 				core.RuntimeEventSessionStarted{NativeSessionID: "fresh"}, &core.WorkFacts{}))
 			boot := acceptedConfigForBoot(&config, relay, nil)
-			if boot.restorePlan {
+			if boot.restorePlan != "" {
 				t.Fatal("a stop after a fresh open without Plan restores the previous catalogue's Plan")
 			}
 			if boot.Model == nil || *boot.Model != "m" || core.FindSessionConfigOption(relay.snapshot.ConfigOptions, "model") == nil {
@@ -527,6 +594,7 @@ func TestPlanAcrossBridgeRestart(t *testing.T) {
 		{name: "User", harness: core.HarnessKindCodex},
 		{name: "Boot", harness: core.HarnessKindCodex, boot: true},
 		{name: "Leave", harness: core.HarnessKindCodex, leave: true},
+		{name: "LiveRefused", harness: core.HarnessKindCodex, refuse: true},
 		{name: "Refused", harness: core.HarnessKindCodex, boot: true, refuse: true},
 		{name: "MissingClaude", harness: core.HarnessKindClaude},
 		{name: "Used", harness: core.HarnessKindCodex, used: true},
@@ -576,6 +644,7 @@ def options():`, exit, log),
 				relay.snapshot.Config[key] = "plan"
 			}
 			config := core.WorkerLaunchConfig{Harness: tc.harness}
+			runtimeRelayMust(t, relay.AdoptLaunch(&config))
 			boot := acceptedConfigForBoot(&config, relay, nil)
 			spec := sessionConfigLaunch(root, sessionConfigScript(t, root, "restart.py", source), boot.AcceptedSessionConfig)
 			spec.Harness = tc.harness
@@ -608,6 +677,7 @@ def options():`, exit, log),
 			}
 			opened := 0
 			warned := false
+			question := ""
 			wait := func(id string) {
 				t.Helper()
 				for {
@@ -617,9 +687,27 @@ def options():`, exit, log),
 					switch e := event.(type) {
 					case core.RuntimeEventSessionStarted:
 						opened++
-						if opened == 2 && (e.Resumed != tc.used || e.PlanCarried != (!tc.used && !tc.leave && !tc.refuse)) {
-							t.Errorf("replacement resumed=%v PlanCarried=%v", e.Resumed, e.PlanCarried)
+						if opened == 2 {
+							var want core.PlanRequirement
+							if tc.refuse {
+								want = core.AskPlan
+							} else if !tc.used && !tc.leave {
+								want = core.RestorePlan
+							}
+							if e.Resumed != tc.used || e.Plan != want {
+								t.Errorf("replacement resumed=%v Plan=%q, want resumed=%v Plan=%q", e.Resumed, e.Plan, tc.used, want)
+							}
 						}
+					case core.RuntimeEventElicitationRequested:
+						question = planRecoveryQuestionID(t, e.Request)
+						if id == "change-plan" && tc.refuse {
+							return
+						}
+					case core.RuntimeEventElicitationResolved:
+						if e.ElicitationID != id || e.Action != "accept" {
+							t.Fatalf("unexpected resolution %+v", e)
+						}
+						return
 					case core.RuntimeEventWarning:
 						if e.Words != nil && strings.HasPrefix(e.Words.English(), "Could not restore Plan mode") {
 							warned = true
@@ -636,14 +724,18 @@ def options():`, exit, log),
 						if e.RequestID == id {
 							return
 						}
-					case core.RuntimeEventStopped, core.RuntimeEventCommandRejected:
+					case core.RuntimeEventCommandRejected:
+						if !tc.refuse || id != "change-plan" || e.RequestID != id {
+							t.Fatalf("unexpected %+v", event)
+						}
+					case core.RuntimeEventStopped:
 						t.Fatalf("unexpected %+v", event)
 					default:
 					}
 				}
 			}
 			wait("")
-			if warned != tc.refuse {
+			if warned != (tc.refuse && tc.boot) {
 				t.Fatalf("restore warning = %v", warned)
 			}
 			change := func(value string) {
@@ -668,11 +760,26 @@ def options():`, exit, log),
 				wait("first-turn")
 				want += "original prompt plan\n"
 			}
+			if (question != "") != tc.refuse {
+				t.Fatalf("unexpected initial question %q", question)
+			}
+			question = ""
 			submit("queued-turn", prompt)
 			if !tc.immediate {
 				runtimeRelayMust(t, os.WriteFile(exit, nil, 0600))
 			}
 			wait("")
+			if (question != "") != tc.refuse {
+				t.Fatalf("unexpected replacement question %q", question)
+			}
+			if tc.refuse {
+				claimed, err := RelayWriteResult(cell, func(r *DurableRelay) ([]core.ClaimedRelayCommand, error) { return r.ClaimPendingCommands(true) })
+				if err != nil || len(claimed) != 0 {
+					t.Fatalf("claims before retry: %v: %v", claimed, err)
+				}
+				sessionConfigAnswerRecovery(t, runtime.commands, question, planRecoveryChoice("retry"))
+				wait(question)
+			}
 			dispatch()
 			wait("queued-turn")
 			if tc.used || tc.harness == core.HarnessKindClaude {
@@ -681,7 +788,7 @@ def options():`, exit, log),
 			switch {
 			case tc.used:
 				want += "original prompt plan\n"
-			case tc.leave || tc.refuse:
+			case tc.leave:
 				want += "replacement prompt default\n"
 			default:
 				want += "replacement plan\nreplacement prompt plan\n"
@@ -727,4 +834,55 @@ func TestHeldOptionUpdateRestatesTheModeWhenReplayed(t *testing.T) {
 		t.Fatalf("the replayed option update at %d is not followed by its restatement: %+v", update, events)
 	}
 	assertProjectedModes(t, relay, projectJournal(t, relay))
+}
+
+func TestPlanAtBootWithoutNativeContinuity(t *testing.T) {
+	for _, tc := range []struct {
+		name                string
+		source, destination core.HarnessKind
+	}{
+		{"SameHarness", core.HarnessKindCodex, core.HarnessKindCodex},
+		{"DifferentSelector", core.HarnessKindCopilot, core.HarnessKindCodex},
+		{"DifferentValue", core.HarnessKindCodex, core.HarnessKindCopilot},
+	} {
+		check := func(t *testing.T, relay *DurableRelay, launch core.WorkerLaunchConfig) {
+			t.Helper()
+			runtimeRelayMust(t, relay.AdoptLaunch(&launch))
+			boot := acceptedConfigForBoot(&launch, relay, nil)
+			if boot.restorePlan != core.RestorePlan || boot.Model != nil || boot.Effort != nil {
+				t.Fatalf("want only Plan at boot, got %+v", boot)
+			}
+		}
+		t.Run("Restore/"+tc.name, func(t *testing.T) {
+			var snapshot core.CanonicalSessionSnapshot
+			snapshot.EventFrontierDigest = core.RelayEventGenesisDigest
+			snapshot.Session.Configuration.Values = map[string]any{
+				tc.source.PlanSelectorKey(): tc.source.PlanModeID(),
+				"model":                     "old-model",
+				"effort":                    "high",
+			}
+			seed, err := checkpoint.RelaySeedForRestore(&snapshot, tc.source, false, checkpoint.QueueRestorePolicyDefer)
+			runtimeRelayMust(t, err)
+			root := t.TempDir()
+			runtimeRelayWriteSeed(t, root, seed)
+			relay := rtMust(openRelayForHarness(t, root, "0123456789abcdef0123456789abcdef", "test", tc.destination, nil))
+			check(t, relay, core.WorkerLaunchConfig{Harness: tc.destination})
+		})
+		t.Run("ParkedMove/"+tc.name, func(t *testing.T) {
+			relay := sessionConfigOpenRelay(t, t.TempDir())
+			runtimeRelayMust(t, relay.AdoptLaunch(&core.WorkerLaunchConfig{Harness: tc.source}))
+			runtimeRelaySessionOpened(t, relay, "previous", true)
+			sessionConfigObserve(t, relay, core.RelayObservationConfigurationUpdated{
+				Key: tc.source.PlanSelectorKey(), Value: tc.source.PlanModeID(),
+			})
+			launch := core.WorkerLaunchConfig{
+				Harness: tc.destination,
+				ParkedMove: &core.ParkedMoveLaunch{
+					OperationID:            "move",
+					DiscardNativeSessionID: runtimeRelayString("previous"),
+				},
+			}
+			check(t, relay, launch)
+		})
+	}
 }

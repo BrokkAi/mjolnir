@@ -93,12 +93,24 @@ func RelaySeedForRestore(canonical *core.CanonicalSessionSnapshot, harness core.
 		EventFrontierDigest: canonical.EventFrontierDigest,
 		QueuedPrompts:       []core.CanonicalQueuedPrompt{},
 	}
+	accepted := core.AcceptedSessionConfigFromArchivedValues(harness, canonical.Session.Configuration.Values)
 	if nativeContinuity {
 		if !jsonvalue.IsNull(canonical.AssessmentState) {
 			seed.AssessmentState = slices.Clone(canonical.AssessmentState)
 		}
 		seed.NotificationStack = canonical.NotificationStack
-		seed.AcceptedConfig = core.AcceptedSessionConfigFromArchivedValues(harness, canonical.Session.Configuration.Values)
+		seed.AcceptedConfig = accepted
+	}
+	if canonical.Session.Configuration.Values[core.PlanRecoveryID] == string(core.AskPlan) {
+		// Await the existing decision even if the archived mode still says Plan.
+		if !nativeContinuity {
+			seed.AcceptedConfig = make(map[string]string)
+		}
+		delete(seed.AcceptedConfig, harness.PlanSelectorKey())
+		seed.AcceptedConfig[core.PlanRecoveryID] = string(core.AskPlan)
+	} else if _, plan := accepted[harness.PlanSelectorKey()]; plan && !nativeContinuity {
+		// The destination must resolve its own Plan control before reporting a mode.
+		seed.AcceptedConfig = map[string]string{core.PlanRecoveryID: string(core.RestorePlan)}
 	}
 	if queuePolicy.keepsQueue() && canonical.UncertainSteering != nil {
 		steering := *canonical.UncertainSteering

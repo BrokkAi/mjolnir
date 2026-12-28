@@ -1176,7 +1176,7 @@ func runInner(ctx context.Context, spec LaunchSpec, requests *async.MpscReceiver
 				var outcome reloadOutcome
 				outcome, notification = awaitHarnessReloadApplied(reporting, events, restarting, applied)
 				if notification == nil {
-					spec.RestorePlan = spec.ResumeSession != nil && outcome.restorePlan
+					spec.RestorePlan = outcome.restorePlan
 					switch {
 					case outcome.failure != nil:
 						if resolved := takePendingReloadAck(&pendingReloadAck); resolved != nil {
@@ -1225,7 +1225,7 @@ func runInner(ctx context.Context, spec LaunchSpec, requests *async.MpscReceiver
 		unlock()
 		if openedSession != nil {
 			spec.ContextRestore = nil
-			spec.RestorePlan = false
+			spec.RestorePlan = ""
 			if !openedSession.resumed {
 				// session/new establishes the proof for this new identity,
 				// including when it just replaced another unused thread.
