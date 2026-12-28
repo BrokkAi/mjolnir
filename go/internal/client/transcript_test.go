@@ -451,6 +451,23 @@ func TestStandaloneTerminalOutputSanitizesAnsiAndOscInErrorAndOutput(t *testing.
 	}
 }
 
+func TestGhShellV19LabelUsesJoinedTerminal(t *testing.T) {
+	item := transcriptItem(1, core.TranscriptBodyTool{
+		Call:         transcriptCall(t, `{"toolCallId":"run","title":"shell","kind":"execute","status":"completed","rawInput":{"command":"gh pr view --json number,title"}}`),
+		TerminalRefs: []string{"term"},
+		Presentation: &core.ToolCallPresentation{SummaryVersion: 19, SourceKind: core.ToolSummarySourceKindRawInput},
+	})
+	parked := transcriptItem(2, core.TranscriptBodyTerminalOutput{
+		Record: core.TerminalOutputRecord{TerminalID: "term", Output: core.PackedTextPlain(`{"number":42,"title":"Repair widget"}`)},
+	})
+	outputs := core.TerminalOutputsOf([]core.TranscriptItem{*item, *parked})
+	entry := MaterializedChatEntryWithOutputs(item, outputs, 2, nil)
+	const want = "gh pr view #42 (Repair widget)"
+	if lines := BrowserEntry(&entry).Lines; len(lines) == 0 || lines[0] != want {
+		t.Fatalf("browser lines %q, want %q", lines, want)
+	}
+}
+
 func TestAFinishedToolCallEndsAtItsLastChange(t *testing.T) {
 	tool := func(status string) BrowserTranscriptEntry {
 		item := transcriptItem(2, core.TranscriptBodyTool{

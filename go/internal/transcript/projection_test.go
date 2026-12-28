@@ -5089,6 +5089,13 @@ func TestGhShellTargets(t *testing.T) {
 	}{
 		{[]string{"gh", "issue", "edit", "#23", "#24"}, "gh issue edit #23 #24"},
 		{"gh issue view 42", "gh issue view #42"},
+		{"gh issue view --repo owner/repo 42", "gh issue view #42"},
+		{"gh pr view -R owner/repo 42 --json title", "gh pr view #42"},
+		{"gh issue view --repo=owner/repo 42", "gh issue view #42"},
+		{"gh pr view -Rowner/repo 42", "gh pr view #42"},
+		{"gh issue edit --repo owner/repo 23 24 --title 55", "gh issue edit #23 #24"},
+		{"gh issue edit --repo owner/repo --title 55", "gh issue edit"},
+		{"gh pr view -R owner/repo fix/topic#42", "gh pr view"},
 		{"gh pr merge '#42'", "gh pr merge #42"},
 		{`gh issue edit \#23 '#24' --title 55`, "gh issue edit #23 #24"},
 		{"gh pr view #42", "gh pr view"}, // Bash comment, not an argument
@@ -5115,6 +5122,7 @@ func TestGhShellSettled(t *testing.T) {
 		raw     any
 		want    string
 	}{
+		{"gh pr view -R owner/repo 42 --json title", `{"title":"Repair widget"}`, "gh pr view #42 (Repair widget)"},
 		{"gh issue view 42 --json number,title", stdout, "gh issue view #42 (Repair widget)"},
 		{`bash -lc "gh pr view 42 --json title"`, map[string]any{"formatted_output": `{"title":"Repair widget"}`}, "gh pr view #42 (Repair widget)"},
 		{"gh pr view 42", "title:\tRepair widget\nstate:\tOPEN", "gh pr view #42 (Repair widget)"},
@@ -5147,13 +5155,28 @@ func TestGhShellSettled(t *testing.T) {
 }
 
 func TestGhShellTerminal(t *testing.T) {
-	call := projectionToolCall(schema.ToolCall{
+	for _, provisional := range []bool{false, true} {
+		t.Run(fmt.Sprintf("provisional=%t", provisional), func(t *testing.T) {
+			checkGhShellTerminal(t, provisional)
+		})
+	}
+}
+
+func checkGhShellTerminal(t *testing.T, provisional bool) {
+	spec := schema.ToolCall{
 		ToolCallID: "x", Title: "shell", Kind: new(schema.ToolKindExecute), Status: projectionStatus(schema.ToolCallStatusCompleted),
 		RawInput: transcriptTestJSON(map[string]any{"command": []string{"bash", "-lc", "gh pr view 42 --json number,title"}}),
 		Content:  []schema.ToolCallContent{{Kind: schema.ToolCallContentKindTerminal, Terminal: &schema.Terminal{TerminalID: "term"}}},
-	})
+	}
 	output := projectionTerminalOutput("term").(core.RelayObservationTerminalOutput)
 	output.Output = "{\"number\":42,\"title\":\"Repair widget\"}\n"
+	if provisional {
+		spec.Content = append([]schema.ToolCallContent{{
+			Kind:    schema.ToolCallContentKindContent,
+			Content: &schema.Content{Content: textBlock(`{"number":42,"title":"Early title"}`)},
+		}}, spec.Content...)
+	}
+	call := projectionToolCall(spec)
 	for _, order := range [][]core.RelayObservation{{output, call}, {call, output}} {
 		session := core.MaterializedSessionEmpty("session-1")
 		for _, event := range order {
@@ -5182,11 +5205,40 @@ func TestGhShellTerminal(t *testing.T) {
 				t.Fatal(err)
 			}
 			p := *tool.Presentation
-			if !compact {
+			var terminals []core.TerminalOutputRecord
+			if !compact && !provisional {
+				terminals = tool.TerminalOutputs
+				p.SummaryVersion = 19
+				p.Summary = ""
+				p.GithubItemSuffix = ""
+				tool.Presentation = &p
+				item := *session.Transcript[0]
+				item.Body = tool
+				if got, _, _ := strings.Cut(TranscriptItemText(&item), "\n"); got != want {
+					t.Errorf("%T first v19 text got %q want %q", order[0], got, want)
+				}
+				saved := session
+				saved.Transcript = []*core.TranscriptItem{&item}
+				snapshot, err := CanonicalSessionFromMaterialized(&saved)
+				if err != nil {
+					t.Fatal(err)
+				}
+				for source, summary := range map[string]TranscriptSummary{
+					"canonical":    TranscriptSummaryFromSnapshot(&snapshot),
+					"materialized": TranscriptSummaryFromMaterialized(&saved),
+				} {
+					if len(summary.Entries) != 1 {
+						t.Fatalf("%s got %d entries", source, len(summary.Entries))
+					}
+					if name, _ := transcriptGetString(summary.Entries[0].Tool, "name"); name != want {
+						t.Errorf("%s v19 tool name got %q want %q", source, name, want)
+					}
+				}
+			} else if !compact {
 				p.SummaryVersion--
 				p.Summary = "gh pr view"
 			}
-			if got := MaterializedToolCallPresentation(&p, &stored).Summary; got != want {
+			if got := MaterializedToolCallPresentationWithTerminals(&p, &stored, terminals).Summary; got != want {
 				t.Errorf("compact=%t got %q want %q", compact, got, want)
 			}
 		}

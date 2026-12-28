@@ -242,7 +242,7 @@ func enrichSettledToolAt(body *core.TranscriptBody, createdAtMs, settledAtMs int
 		presentation.Summary = strings.TrimSuffix(presentation.Summary, presentation.GithubItemSuffix)
 		presentation.GithubItemSuffix = ""
 		if !isError {
-			presentation.GithubItemSuffix = ghShellSuffix(presentation.Summary, output, call.RawOutput)
+			presentation.GithubItemSuffix = ghShellSuffix(presentation.Summary, &call, tool.TerminalOutputs)
 			presentation.Summary += presentation.GithubItemSuffix
 		}
 	}
@@ -637,6 +637,12 @@ func ToolCallPresentation(call *acp.ToolCall) core.ToolCallPresentation {
 // Retention keeps the title but drops a finished call's raw input and output,
 // so only title-derived summaries can be rebuilt after retention.
 func MaterializedToolCallPresentation(stored *core.ToolCallPresentation, call *acp.ToolCall) core.ToolCallPresentation {
+	return MaterializedToolCallPresentationWithTerminals(stored, call, nil)
+}
+
+// MaterializedToolCallPresentationWithTerminals uses already joined terminal
+// records to repair stale labels whose result was only captured by ACP.
+func MaterializedToolCallPresentationWithTerminals(stored *core.ToolCallPresentation, call *acp.ToolCall, terminals []core.TerminalOutputRecord) core.ToolCallPresentation {
 	if stored == nil {
 		return ToolCallPresentation(call)
 	}
@@ -667,8 +673,8 @@ func MaterializedToolCallPresentation(stored *core.ToolCallPresentation, call *a
 		strings.HasPrefix(rebuilt.Summary, "gh ") && toolCallStatus(call) == acp.ToolCallStatusCompleted {
 		outcome := ToolOutcome{ExitCode: stored.ExitCode, Signal: stored.Signal}
 		if _, protected := HistoryToolName(call); !protected && !outcome.IsError() &&
-			(stored.OutputIsError == nil || !*stored.OutputIsError) && !ToolOutputIsError(call, nil) {
-			presentation.GithubItemSuffix = ghShellSuffix(rebuilt.Summary, ToolOutput(call, nil), call.RawOutput)
+			(stored.OutputIsError == nil || !*stored.OutputIsError) && !ToolOutputIsError(call, terminals) {
+			presentation.GithubItemSuffix = ghShellSuffix(rebuilt.Summary, call, terminals)
 		}
 	}
 	presentation.Summary = rebuilt.Summary + presentation.GithubItemSuffix
@@ -2739,11 +2745,12 @@ func transcriptItemText(item *core.TranscriptItem, outputs *core.TerminalOutputs
 		if err != nil {
 			return InvalidToolCallWords.In(l)
 		}
-		text := MaterializedToolCallPresentation(body.Presentation, &call).Summary
+		terminals := outputs.ForTool(item.StableID)
+		text := MaterializedToolCallPresentationWithTerminals(body.Presentation, &call, terminals).Summary
 		if core.VisibleTextBlank(text) {
 			text = call.Title
 		}
-		for _, detail := range toolTerminalDetails(&call, outputs.ForTool(item.StableID)) {
+		for _, detail := range toolTerminalDetails(&call, terminals) {
 			if line := detail.Message().In(l); line != "" {
 				text += "\n" + line
 			}

@@ -229,6 +229,13 @@ func safeGitHubInputRepo(rawTarget string) (string, uint64, bool) {
 // ghShellTargets reads only leading operands. A flag's value can itself be
 // a number, and a PR selector like fix/topic#42 can be a branch name.
 func ghShellTargets(group, verb string, args []invocationArgument) []string {
+	for len(args) > 0 && args[0].literal && strings.HasPrefix(args[0].value, "-") {
+		consumed, ok := knownOptionArguments("gh", nil, args, 0)
+		if !ok {
+			return nil
+		}
+		args = args[consumed:]
+	}
 	var targets []string
 	for _, arg := range args {
 		if !arg.literal {
@@ -250,9 +257,32 @@ func ghShellTargets(group, verb string, args []invocationArgument) []string {
 	return targets
 }
 
+// ghShellResult prefers the terminal over provisional text content. If
+// several terminals produced output we cannot attribute one to the command.
+func ghShellResult(call *acp.ToolCall, terminals []core.TerminalOutputRecord) string {
+	var stdout string
+	for _, terminal := range terminals {
+		text := strings.TrimSpace(core.SanitizeTerminalText(terminal.Output.Text()))
+		if text == "" {
+			continue
+		}
+		if stdout != "" {
+			return ""
+		}
+		stdout = text
+	}
+	if stdout == "" {
+		stdout = strings.TrimSpace(core.SanitizeTerminalText(strings.Join(callContentTexts(call.Content), "\n")))
+	}
+	if stdout == "" {
+		stdout = strings.TrimSpace(ghRawStdout(call.RawOutput))
+	}
+	return stdout
+}
+
 // ghShellSuffix only attributes output to a single command. The shell
 // summarizer has already unwrapped bash -lc and retained any other steps.
-func ghShellSuffix(summary, output string, raw json.RawMessage) string {
+func ghShellSuffix(summary string, call *acp.ToolCall, terminals []core.TerminalOutputRecord) string {
 	command, target, explicit := strings.Cut(summary, " #")
 	switch command {
 	case "gh issue view", "gh pr view", "gh issue create", "gh pr create", "gh pr merge":
@@ -266,10 +296,7 @@ func ghShellSuffix(summary, output string, raw json.RawMessage) string {
 			return "" // multiple targets, pipeline, redirect or another command
 		}
 	}
-	if output == "" {
-		output = ghRawStdout(raw)
-	}
-	output = strings.TrimSpace(output)
+	output := ghShellResult(call, terminals)
 	line, rest, _ := strings.Cut(output, "\n")
 	var item struct {
 		Number uint64
@@ -293,7 +320,7 @@ func ghShellSuffix(summary, output string, raw json.RawMessage) string {
 		_, item.Number, _ = safeGitHubInputRepo(ref)
 		item.Title = strings.TrimSuffix(title, ")")
 	case strings.HasPrefix(line, "{"):
-		// --json title omits the number. ToolOutput can append an exit line.
+		// --json title omits the number.
 		item.Number = number
 		if json.NewDecoder(strings.NewReader(output)).Decode(&item) != nil {
 			return ""
