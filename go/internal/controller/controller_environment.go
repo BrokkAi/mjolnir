@@ -1140,18 +1140,35 @@ func resumeCheckoutAvailable(ctx context.Context, controller *Controller, sessio
 }
 
 func checkoutAvailableOnReachableTarget(controller *Controller, sessionID string, backend *core.TargetsTargetLocator, root string, executor core.CommandExecutor) (bool, error) {
-	recovery := workerstaging.WorkerRecoveryCommand(backend, root)
-	pending, err := executor.Execute(&recovery)
+	checkout, err := probeResumeCheckout(controller, sessionID, backend, root, executor)
+	return checkout.present, err
+}
+
+type resumeCheckoutEvidence struct {
+	present  bool
+	recovery string
+}
+
+func probeResumeCheckout(controller *Controller, sessionID string, backend *core.TargetsTargetLocator, root string, executor core.CommandExecutor) (resumeCheckoutEvidence, error) {
+	var checkout resumeCheckoutEvidence
+	present, err := resumeCheckoutsPresent(controller, sessionID, backend, executor)
 	if err != nil {
-		return false, err
+		return checkout, err
 	}
-	if pending.Status != 0 {
-		return false, errors.New("cannot inspect pending checkout recovery")
+	command := workerstaging.WorkerRecoveryCommand(backend, root)
+	output, err := executor.Execute(&command)
+	if err != nil {
+		return checkout, err
 	}
-	if strings.TrimSpace(core.LossyUTF8(pending.Stdout)) == "checkout-partial" {
-		return false, nil
+	if output.Status != 0 {
+		if len(output.Stderr) != 0 {
+			return checkout, fmt.Errorf("cannot inspect retained parent runtime: %s", core.LossyUTF8(output.Stderr))
+		}
+		return checkout, errors.New("cannot inspect pending checkout recovery")
 	}
-	return resumeCheckoutsPresent(controller, sessionID, backend, executor)
+	checkout.recovery = strings.TrimSpace(core.LossyUTF8(output.Stdout))
+	checkout.present = present && checkout.recovery != "checkout-partial"
+	return checkout, nil
 }
 
 func resumeCheckoutDirectories(controller *Controller, sessionID string, backend *core.TargetsTargetLocator) ([]string, error) {
@@ -1830,72 +1847,75 @@ func probeResumeEnvironment(ctx context.Context, controller *Controller, session
 		return nil, errors.New("the target engine is unreachable")
 	case targets.TargetAvailabilityReachable:
 	}
-	output, err := workerstaging.ProbeWorkerLiveness(executor, &backend, sessionID, root)
+	live, err := resumeWorkerLive(workerstaging.ProbeWorkerLiveness(executor, &backend, sessionID, root))
 	if err != nil {
 		return nil, err
 	}
-	if output.Status != 0 {
-		return nil, fmt.Errorf("worker liveness probe failed: %s", core.LossyUTF8(output.Stderr))
+	checkout, err := probeResumeCheckout(controller, sessionID, &backend, root, executor)
+	if err != nil {
+		return nil, err
 	}
-	var live bool
+	return checkout.classify(controller, sessionID, &backend, executor, live, nil)
+}
+
+func resumeWorkerLive(output core.CommandOutput, err error) (bool, error) {
+	if err != nil {
+		return false, err
+	}
+	if output.Status != 0 {
+		return false, fmt.Errorf("worker liveness probe failed: %s", core.LossyUTF8(output.Stderr))
+	}
 	switch value := strings.TrimSpace(core.LossyUTF8(output.Stdout)); value {
 	case "alive", "starting":
-		live = true
+		return true, nil
 	case "dead":
-		live = false
+		return false, nil
 	default:
-		return nil, fmt.Errorf("unexpected worker liveness response %s", core.RustDebugString(value))
+		return false, fmt.Errorf("unexpected worker liveness response %s", core.RustDebugString(value))
 	}
-	checkout, err := resumeCheckoutsPresent(controller, sessionID, &backend, executor)
-	if err != nil {
-		return nil, err
-	}
-	recoveryCommand := workerstaging.WorkerRecoveryCommand(&backend, root)
-	output, err = executor.Execute(&recoveryCommand)
-	if err != nil {
-		return nil, err
-	}
-	if output.Status != 0 {
-		return nil, fmt.Errorf("cannot inspect retained parent runtime: %s", core.LossyUTF8(output.Stderr))
-	}
-	recovery := strings.TrimSpace(core.LossyUTF8(output.Stdout))
-	if live && recovery != "checkout-partial" {
-		if checkout {
+}
+
+// classify decides repair versus restore for a reachable environment.
+// Preflight may lack liveness, but a retained runtime or native home still
+// proves a missing checkout needs Git-only repair. Only a known dead worker
+// can establish absence. Admission always supplies authoritative liveness.
+func (checkout resumeCheckoutEvidence) classify(controller *Controller, sessionID string, backend *core.TargetsTargetLocator, executor core.CommandExecutor, live bool, liveErr error) (resumeEnvironment, error) {
+	if live {
+		if checkout.present {
 			return resumeEnvironmentLiveWorker{}, nil
 		}
 		return resumeEnvironmentCheckoutMissing{}, nil
 	}
-	var runtime bool
-	switch recovery {
-	case "partial":
-		if checkout {
+	switch checkout.recovery {
+	case "partial", "checkout-partial":
+		if checkout.present {
 			return resumeEnvironmentParentDataMissing{}, nil
 		}
 		return resumeEnvironmentCheckoutMissing{}, nil
-	case "checkout-partial":
-		return resumeEnvironmentCheckoutMissing{}, nil
-	case "recoverable":
-		runtime = true
-	case "nothing", "absent":
-		runtime = false
+	case "recoverable", "nothing", "absent":
 	default:
-		return nil, fmt.Errorf("unexpected parent runtime response %s", core.RustDebugString(recovery))
+		return nil, fmt.Errorf("unexpected parent runtime response %s", core.RustDebugString(checkout.recovery))
 	}
 	session := controller.State.Sessions.Index(sessionID)
 	profile, err := controller.Config.NamedProfile(session.LastProfile)
 	if err != nil {
 		return nil, err
 	}
-	native, err := directoryAvailable(&backend, targets.TargetProfileHome(&backend, sessionID, &profile), executor)
+	native, err := directoryAvailable(backend, targets.TargetProfileHome(backend, sessionID, &profile), executor)
 	if err != nil {
 		return nil, err
 	}
-	_, hasEngine := backend.ContainerEngine()
-	switch {
-	case !checkout && !runtime && !native && !hasEngine:
+	runtime := checkout.recovery == "recoverable"
+	if !checkout.present {
+		if _, hasEngine := backend.ContainerEngine(); runtime || native || hasEngine {
+			return resumeEnvironmentCheckoutMissing{}, nil
+		}
+		if liveErr != nil {
+			return nil, liveErr
+		}
 		return resumeEnvironmentAbsent{}, nil
-	case !checkout:
-		return resumeEnvironmentCheckoutMissing{}, nil
+	}
+	switch {
 	case (!runtime || !native) && session.NativeSessionID != nil:
 		return resumeEnvironmentParentDataMissing{}, nil
 	case !runtime:

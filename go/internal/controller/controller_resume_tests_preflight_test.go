@@ -104,6 +104,7 @@ func TestNetworkResumeIgnoresHostHistoryButAnExplicitRawMoveChecksIt(t *testing.
 		checkpointMetadata := WriteNetworkCheckpointArchive(directory, preflightSessionID, 0)
 		session.Checkpoint = &checkpointMetadata
 		config := ResumeCompatibilityConfig()
+		config.Profiles[session.LastProfile] = core.NewHarnessProfile(core.HarnessKindCodex, t.TempDir())
 		config.Bundles["project"] = store.LocalBundle(repository)
 		controller := preflightController(config, session)
 		ctx := context.Background()
@@ -149,20 +150,36 @@ func TestNetworkResumeIgnoresHostHistoryButAnExplicitRawMoveChecksIt(t *testing.
 		row.TargetTemplateID = "local-bare"
 		row.Target = core.TargetLocatorLocalBare{WorkerRoot: filepath.Join(directory, preflightSessionID)}
 		probes := resumeMissingCheckoutExecutor()
-		missingCheckout := &ctlTestExecutor{execute: func(command *core.CommandSpec) (core.CommandOutput, error) {
-			if command.Program == "git" {
-				return core.ProcessExecutor{}.Execute(command)
+		for _, recovery := range []string{"checkout-partial", "recoverable", "partial"} {
+			missingCheckout := &ctlTestExecutor{execute: func(command *core.CommandSpec) (core.CommandOutput, error) {
+				if command.Program == "git" {
+					return core.ProcessExecutor{}.Execute(command)
+				}
+				switch command.Purpose {
+				case "probe Mjolnir worker daemon liveness":
+					return core.CommandOutput{Status: targets.WorkerControlUnstagedStatus}, nil
+				case "probe Mjolnir worker root":
+					return core.CommandOutput{Stdout: []byte(recovery)}, nil
+				}
+				output, err := probes.Execute(command)
+				if err != nil {
+					t.Error(err)
+				}
+				return output, err
+			}}
+			checkMoved := func(result core.ResumeRepositorySourcePreflight, err error) {
+				t.Helper()
+				requireNoError(t, err)
+				repair, ok := result.(core.ResumeRepositorySourcePreflightRepositoryMoved)
+				if !ok || repair.Value.MissingCommit != moved.Value.MissingCommit {
+					t.Fatalf("missing bare checkout (%s): got %#v, want replacement confirmation for %s", recovery, result, moved.Value.MissingCommit)
+				}
 			}
-			return probes.Execute(command)
-		}}
-		preflight, err = controller.PreflightResumeRepositorySources(ctx, preflightSessionID, nil, row.TargetTemplateID, missingCheckout)
-		requireNoError(t, err)
-		repair, ok := preflight.(core.ResumeRepositorySourcePreflightRepositoryMoved)
-		if !ok || repair.Value.MissingCommit != moved.Value.MissingCommit {
-			t.Fatalf("missing bare checkout: got %#v, want replacement confirmation for %s", preflight, moved.Value.MissingCommit)
+			checkMoved(controller.PreflightResumeRepositorySources(ctx, preflightSessionID, nil, row.TargetTemplateID, missingCheckout))
+			checkMoved(controller.PreflightResumeRepositorySourcesWithToken(ctx, preflightSessionID, nil, row.TargetTemplateID, nil, missingCheckout))
 		}
 		other := "other"
-		_, err = controller.PreflightResumeRepositorySources(ctx, preflightSessionID, &other, row.TargetTemplateID, missingCheckout)
+		_, err = controller.PreflightResumeRepositorySources(ctx, preflightSessionID, &other, row.TargetTemplateID, probes)
 		if refusal, ok := core.RefusalOf(err); !ok || !refusal.IsFinal() || !strings.HasPrefix(refusal.Message(), "Resume repairs the existing environment.") {
 			t.Fatalf("changed profile with missing bare checkout: %v", err)
 		}

@@ -162,6 +162,18 @@ func stageControlWorker(caller core.CommandExecutor, locator *core.TargetsTarget
 	return nil
 }
 
+// ProbeInstalledWorkerLiveness never installs a control worker. On POSIX
+// status 78 leaves liveness unknown until the lifecycle owner can stage one.
+func ProbeInstalledWorkerLiveness(executor core.CommandExecutor, locator *core.TargetsTargetLocator, sessionID, workerRoot string) (core.CommandOutput, error) {
+	if _, windows := targets.WindowsTargetOf(locator); windows {
+		// Windows already uses only installed controls and checks ownership
+		// before reporting a missing executable as a dead worker.
+		return ProbeWorkerLiveness(executor, locator, sessionID, workerRoot)
+	}
+	command := WorkerLivenessCommand(locator, workerRoot).UnstagedCommand()
+	return executor.Execute(&command)
+}
+
 // ProbeWorkerLiveness asks the installed control on Windows. POSIX may stage
 // a control worker if the root cannot serve the command.
 func ProbeWorkerLiveness(executor core.CommandExecutor, locator *core.TargetsTargetLocator, sessionID, workerRoot string) (core.CommandOutput, error) {
