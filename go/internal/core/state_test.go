@@ -2450,6 +2450,39 @@ func TestOperationOwnershipHidesIntermediateMoveStatesButNotOrdinaryLiveWork(t *
 	}
 }
 
+func TestStoredRecoveryAdviceStillTranslates(t *testing.T) {
+	// A session failure saved before the entire command became an argument.
+	const saved = "{\"format\":\"Destroy has already begun. Finish removing this session with `mj destroy --session %s`.\",\"args\":[{\"s\":\"session-1\"}]}"
+	var words l10n.Message
+	if err := json.Unmarshal([]byte(saved), &words); err != nil {
+		t.Fatal(err)
+	}
+	if got := words.In(l10n.For("es")); got != "La destrucción ya comenzó. Termina de eliminar esta sesión con `mj destroy --session session-1`." {
+		t.Errorf("stored failure in Spanish = %q", got)
+	}
+}
+
+func TestUndersizedContainerIsAUserFacingRefusal(t *testing.T) {
+	for _, size := range []SessionResourceAllocationContainer{
+		{Cpus: 1, MemoryBytes: 4 << 30},
+		{Cpus: 2, MemoryBytes: 3 << 30},
+	} {
+		// Older persisted allocations can still be loaded.
+		if err := size.Validate(); err != nil {
+			t.Fatal(err)
+		}
+		err := size.ValidateMinimumUsefulContainer()
+		refusal, ok := RefusalOf(err)
+		if !ok || refusal.Kind() != RefusalKindUnusable {
+			t.Errorf("%+v: expected unusable refusal, got %v", size, err)
+			continue
+		}
+		if code, _ := refusal.Code(); code != "container-size-too-small" {
+			t.Errorf("%+v: refusal code = %q", size, code)
+		}
+	}
+}
+
 func TestResolveDefaultContainerSizePreservesPrecedenceAndClamping(t *testing.T) {
 	size := func(cpus, memoryGiB uint64) HostContainerSize {
 		return HostContainerSize{Cpus: cpus, MemoryBytes: memoryGiB << 30}
@@ -3164,5 +3197,27 @@ func TestRefreshedSSHSettingsKeepTheRecordedDestination(t *testing.T) {
 		if got := compareSSHPlaces(c.a, c.b); got != c.want {
 			t.Errorf("%q and %q compare %v, want %v", c.a.ExtraArgs, c.b.ExtraArgs, got, c.want)
 		}
+	}
+}
+
+func TestPoolCountsPendingCPUsWithUnknownAppliedSize(t *testing.T) {
+	session := &SessionRecord{
+		ID: "podman", State: SessionStateRunning,
+		Target: TargetLocatorLocalPodman{ContainerID: "regular", WorkspaceStorage: PodmanWorkspaceLocatorContainerLayer{}},
+		TargetRuntime: &TargetRuntimeSettings{ContainerSettings: &ContainerSettings{
+			UnconfirmedResize: &SessionResourceAllocationContainer{Cpus: 6, MemoryBytes: 12 << 30},
+		}},
+	}
+	if got := CountedContainerAllocation(session); got != nil {
+		t.Errorf("unknown applied allocation counted as %+v", got)
+	}
+	total := HostContainerSize{Cpus: 16, MemoryBytes: 32 << 30}
+	sessions := []*SessionRecord{session}
+	if physical := ComputeHostContainerCapacity(total, false, LocalCapacityHostID, nil, nil, sessions, nil); physical.Complete {
+		t.Error("physical capacity is complete despite unknown applied size")
+	}
+	pool := ComputeHostContainerCapacity(total, true, LocalCapacityHostID, nil, nil, sessions, nil)
+	if !pool.Complete || pool.Committed != (HostContainerSize{Cpus: 6}) {
+		t.Errorf("pool should count only the pending CPUs: %+v", pool)
 	}
 }

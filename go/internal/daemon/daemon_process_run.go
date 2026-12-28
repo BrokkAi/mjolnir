@@ -673,6 +673,7 @@ func runDaemonRuntime(ctx context.Context, epilogue *epilogueClock, ownerExited 
 		sessionGate,
 		workerUpgrades.Observer(),
 	)
+	state.shutdown = cancellation
 	// Set as startup starts them; startupFailed awaits the ones that started.
 	var (
 		guardianClassifier    *githubrelevance.GuardianClassifier
@@ -870,6 +871,11 @@ func runDaemonRuntime(ctx context.Context, epilogue *epilogueClock, ownerExited 
 		}
 		if err := restorePendingSessionNotices(ctx, state); err != nil {
 			return startupOwnership{}, err
+		}
+		for session := range loaded.State.Sessions.Values() {
+			if session.PendingContainerResize() != nil {
+				state.resumeContainerResize(session.ID)
+			}
 		}
 		return startupOwnership{destroys: destroys, moveSessions: moveSessions, lifecycleOwned: lifecycleOwned, moveCloses: moveOwners.closes}, nil
 	}()

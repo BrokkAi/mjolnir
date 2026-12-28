@@ -514,3 +514,29 @@ func TestRefusedProfileLoginErrorsAreAuthenticatedAndProjectedIntoSessions(t *te
 		}
 	}
 }
+
+// A directory's project can override the target's missing custom worker with a release.
+func TestWorkerCheckWaitsForDirectoryBundle(t *testing.T) {
+	server := newTestServer(t, sampleSnapshot())
+	const missing = "missing custom worker"
+	server.options.SetWorkerSourceCheck(func(string, string) error { return core.RefusalUnusable(missing) })
+	state := newServerState(server.options)
+	dir := t.TempDir()
+	for name, action := range map[string]ControllerActionNew{
+		"unbound": {TargetID: "podman", DirectoryLaunch: true, ProjectDirectory: &dir},
+		"saved":   {TargetID: "podman", BundleID: "hel"},
+		"bare":    {TargetID: "raw", ProjectDirectory: &dir},
+	} {
+		t.Run(name, func(t *testing.T) {
+			action.ProfileID = "codex-1"
+			err := validateActionLive(t.Context(), state, action)
+			if name == "unbound" {
+				if err != nil {
+					t.Fatal(err)
+				}
+			} else if err == nil || !strings.Contains(err.Error(), missing) {
+				t.Fatalf("expected missing worker refusal, got %v", err)
+			}
+		})
+	}
+}

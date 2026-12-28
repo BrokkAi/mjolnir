@@ -120,7 +120,7 @@ type SubagentBackend interface {
 	LiveCheckpointPublishedAt(ctx context.Context, sessionID string) (*string, error)
 	// DashboardBackend is nil when the backend has none.
 	DashboardBackend() DashboardBackend
-	CreateBundle(ctx context.Context, source string, exactSources *[]string, discovered, includeProject bool, admission *core.UpgradeWork) (InnerResult[CreateBundleResponse, BundleFailure], error)
+	CreateBundle(ctx context.Context, source string, exactSources *[]string, includeProject bool, admission *core.UpgradeWork) (InnerResult[CreateBundleResponse, BundleFailure], error)
 	// CreateProject releases admission when it is done. A refusal is worded
 	// for the person who asked.
 	CreateProject(ctx context.Context, request core.CreateProjectRequest, admission *core.UpgradeWork) (InnerResult[core.CreatedProject, core.Refusal], error)
@@ -171,10 +171,6 @@ type SubagentBackend interface {
 	// Backends without a committed publication leave filtering to the
 	// detailed observation (nil).
 	WaitRevision(sessionID string) (*uint64, error)
-	// ValidateGithubBundle confirms before session admission that the
-	// configured bundle selects at most one GitHub App installation. The
-	// error is a *sessionruntime.GithubBundleSelectionError.
-	ValidateGithubBundle(ctx context.Context, bundleID string) error
 	// GithubToken returns one currently valid token for an owner installation
 	// or a set of repositories (owner, name pairs) that resolve to one
 	// installation.
@@ -392,7 +388,7 @@ func (SubagentBackendDefaults) EnsureSessionAwakeForInput(ctx context.Context, s
 	return func() {}, nil
 }
 
-func (SubagentBackendDefaults) CreateBundle(ctx context.Context, source string, exactSources *[]string, discovered, includeProject bool, admission *core.UpgradeWork) (InnerResult[CreateBundleResponse, BundleFailure], error) {
+func (SubagentBackendDefaults) CreateBundle(ctx context.Context, source string, exactSources *[]string, includeProject bool, admission *core.UpgradeWork) (InnerResult[CreateBundleResponse, BundleFailure], error) {
 	return InnerResult[CreateBundleResponse, BundleFailure]{}, controllerUnavailable()
 }
 
@@ -496,10 +492,6 @@ func (SubagentBackendDefaults) PowerRanking(ctx context.Context) (accounts.Power
 func (SubagentBackendDefaults) RecordPlacement(profileID, category string) {}
 
 func (SubagentBackendDefaults) WaitRevision(sessionID string) (*uint64, error) { return nil, nil }
-
-func (SubagentBackendDefaults) ValidateGithubBundle(ctx context.Context, bundleID string) error {
-	return nil
-}
 
 func (SubagentBackendDefaults) GithubToken(ctx context.Context, owner *string, repositories [][2]string) (string, error) {
 	return "", errors.New("GitHub App credentials are not configured; set [github.app] in config.toml")

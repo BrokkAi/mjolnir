@@ -286,6 +286,14 @@ func (s *ChatState) HandleKey(key tea.KeyMsg) ChatAction {
 		}
 	}
 
+	// Any modified Enter (Shift, Ctrl, Alt, or combinations, including
+	// keypad Enter normalized above) inserts a newline instead of
+	// submitting; legacy LF (Ctrl+J) and Ctrl+M also stay below.
+	if code == tea.KeyEnter && modifiers&(tea.ModShift|tea.ModCtrl|tea.ModAlt) != 0 {
+		s.insertCharacter('\n')
+		return ChatActionNone{}
+	}
+
 	if modifiers.Contains(tea.ModCtrl) {
 		switch code {
 		// Reverse-i-search stays on readline's key. The block above hands
@@ -386,17 +394,12 @@ func (s *ChatState) HandleKey(key tea.KeyMsg) ChatAction {
 		case code == tea.KeyBackspace:
 			start := PreviousWordStart(s.input, s.inputCursor)
 			s.killRange(ByteRange{Start: start, End: s.inputCursor})
-		case code == tea.KeyEnter:
-			s.insertCharacter('\n')
 		case code == tea.KeyUp && len(s.queuedPrompts) > 0:
 			return s.editLatestQueuedPrompt()
 		}
 		return ChatActionNone{}
 	}
 	switch {
-	case code == tea.KeyEnter && modifiers.Contains(tea.ModShift):
-		s.insertCharacter('\n')
-		return ChatActionNone{}
 	case code == tea.KeyEnter:
 		if s.acceptAutocomplete() {
 			return ChatActionNone{}

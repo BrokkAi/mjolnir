@@ -5,7 +5,9 @@ package store
 import (
 	"errors"
 	"os"
+	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
@@ -321,4 +323,96 @@ func TestSessionCreateEndReadsFailureBeforeCachePublication(t *testing.T) {
 	if err := owner.Shutdown(); err != nil {
 		t.Fatal(err)
 	}
+}
+
+func TestEc2ReplacementOnlyRefusesNewCreateIntents(t *testing.T) {
+	if !delegationIsolated(t, "MJ_TEST_EC2_INTENTS", "ec2-intents", t.Name()) {
+		return
+	}
+	writer := InstallIsolatedTestWriter()
+	defer writer.Shutdown()
+	op := strings.Repeat("a", 32)
+	identity := filepath.Join(core.Ec2RecordsDir(), op, "id_ed25519")
+	runtime := core.TargetRuntimeSettingsFromTemplate(core.TargetTemplateSshBare{SSH: core.SshConnection{Host: "host", IdentityFile: &identity}})
+	parent := session("parent", "project")
+	parent.State = core.SessionStateRunning
+	parent.TargetRuntime = &runtime
+	parent.Target = core.TargetLocatorSshPodman{Host: "host", ContainerID: "owner", WorkspaceStorage: core.PodmanWorkspaceLocatorContainerLayer{}}
+	runtime.Kind = core.LocatorKindName(parent.Target)
+	delegationMust(t, SaveSession(&parent))
+	create := func(id string) core.SessionRecord {
+		s := session(id, "project")
+		s.State = core.SessionStateProvisioning
+		s.Target, s.NativeSessionID, s.Checkpoint = nil, nil, nil
+		s.TargetTemplateID, s.TargetRuntime = "spot", &runtime
+		return s
+	}
+	retry := create("retry")
+	retry.State, retry.TargetRuntime = core.SessionStateError, nil
+	delegationMust(t, SaveSession(&retry))
+	delivery := startupTestDelivery("retry-start", new("retry-group"))
+	delivery.SessionID = retry.ID
+	_, err := EnqueueStartupDeliveries([]StartupDelivery{delivery})
+	delegationMust(t, err)
+	delegationMust(t, SetStartupDeliveryPhase(delivery.CommandID, "failed", new("launch failed")))
+	register := func(id, key string, own bool) (core.SubagentRecord, bool, error) {
+		child := create(id)
+		if !own {
+			child.TargetRuntime = nil
+		}
+		relation := testSubagent(parent.ID, id)
+		relation.RequestKey = key
+		return RegisterSubagentWithStartupAdmitted(&child, &relation, nil, nil, nil, own, nil, "")
+	}
+	_, _, err = register("accepted", "existing", false)
+	delegationMust(t, err)
+	before, err := LoadSessionCreateIntents()
+	delegationMust(t, err)
+	row := core.Ec2HostReplacementRecord{TargetName: "spot", ReplacementID: "r", OldOperation: op, Phase: core.Ec2ReplacementPhasePreprovisioning, StartedAt: parent.CreatedAt, UpdatedAt: parent.UpdatedAt}
+	if _, ok, err := ClaimEc2HostReplacement(row); err != nil || !ok {
+		t.Fatalf("claim %v %v", ok, err)
+	}
+	refused := func(err error) {
+		t.Helper()
+		r, ok := core.RefusalOf(err)
+		if !ok || r.Kind() != core.RefusalKindPrecondition || r.IsFinal() || !strings.Contains(r.Message(), "EC2 host replacement for target spot is in progress") {
+			t.Fatalf("unexpected refusal %v", err)
+		}
+	}
+	top := create("top")
+	_, err = SaveNewSessionWithPreferences(&top, nil, NewSessionPreferences{})
+	refused(err)
+	_, _, err = register("child", "new", false)
+	refused(err)
+	_, _, err = register("standalone", "own", true)
+	refused(err)
+	_, err = BeginFailedLaunchRetry(retry, op)
+	refused(err)
+	if step, err := LoadStartupDelivery(delivery.CommandID); err != nil || step == nil || step.Phase != "failed" {
+		t.Fatalf("retry group changed %v %v", step, err)
+	}
+	if failed, err := ReadFailedLaunchRecord(retry.ID); err != nil || failed == nil {
+		t.Fatalf("retry changed %v %v", failed, err)
+	}
+	if replay, created, err := register("duplicate", "existing", false); err != nil || created || replay.ChildSessionID != "accepted" {
+		t.Fatalf("replay %+v %v %v", replay, created, err)
+	}
+	for _, id := range []string{"top", "child", "standalone", "duplicate"} {
+		if child, err := LoadSubagent(id); err != nil || child != nil {
+			t.Fatalf("unexpected relation %v %v", child, err)
+		}
+		if rec, err := ReadDurableSessionRecord(id); err != nil || rec != nil {
+			t.Fatalf("unexpected %s: %v %v", id, rec, err)
+		}
+	}
+	if after, err := LoadSessionCreateIntents(); err != nil || len(before) != 1 || !reflect.DeepEqual(before, after) {
+		t.Fatalf("intents %v -> %v %v", before, after, err)
+	}
+	if _, ok, err := UpdateEc2HostReplacementCAS("spot", "r", row.Phase, func(row *core.Ec2HostReplacementRecord) error {
+		row.Phase = core.Ec2ReplacementPhasePreprovisionAborted
+		return nil
+	}); err != nil || !ok {
+		t.Fatalf("abort %v %v", ok, err)
+	}
+	delegationMust(t, SaveNewSession(&top, nil, nil, false))
 }

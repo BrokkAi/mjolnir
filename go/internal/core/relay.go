@@ -118,6 +118,9 @@ const RelayCommandByteBudget = 1024 * 1024
 // mailbox atomically.
 const RelayMailboxByteBudget = RelayCommandByteBudget
 
+// RelayMailboxKeyByteBudget is the longest event key the relay accepts.
+const RelayMailboxKeyByteBudget = 1024
+
 // RelayEventByteBudget: every event must fit by itself in a replay page.
 const RelayEventByteBudget = 2 * 1024 * 1024
 

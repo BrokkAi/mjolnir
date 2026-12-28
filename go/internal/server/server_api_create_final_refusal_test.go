@@ -120,3 +120,12 @@ func TestCreateAndRestoreRefusedBeforeRegistrationReachTheClientAlike(t *testing
 		t.Errorf("RefusalFromFailure dropped finality: %#v", again)
 	}
 }
+
+func TestEc2ReplacementRefusal(t *testing.T) {
+	words := l10n.Msg("EC2 host replacement for target %s is in progress; retry shortly or choose another target", "spot")
+	failure := ApiFailureFromError(t.Context(), core.RefusalPreconditionMsg(words).Wrap(errors.New("replacement")))
+	localized := failure.wordedIn(l10n.For(l10n.Language("fr")))
+	if localized.Status != http.StatusConflict || !strings.Contains(localized.Message, "cible spot") {
+		t.Fatalf("unexpected refusal: %d %s", localized.Status, localized.Message)
+	}
+}

@@ -753,10 +753,11 @@ func TestInterruptedParentSuspendRecoveryCascadesToOwnedChildrenAndKeepsResumeFl
 	}
 }
 
-func TestSpawnOrchestratorChecksDestinationAndPersistsOnlyExplicitRepositoryBundles(t *testing.T) {
+func TestSpawnOrchestratorChecksDestinationAndDoesNotSaveRejectedProjects(t *testing.T) {
 	if !inIsolatedParkedTest(t) {
 		return
 	}
+	supplyLaunchWorker(t)
 	installIsolatedWriter(t)
 	ctx, cancel := context.WithTimeout(t.Context(), suspendTestBound)
 	defer cancel()
@@ -806,8 +807,7 @@ func TestSpawnOrchestratorChecksDestinationAndPersistsOnlyExplicitRepositoryBund
 		{nil, repos(urls...), "use container target \"container\""},
 		{str("container"), nil, "no cloneable project bundle"},
 		{str("container"), repos(), "at least one repository URL"},
-		// Reaching selection with no attached backend proves both project
-		// creation and duplicate resolution ran on the explicit container.
+		// Reaching selection twice must leave even a valid project unsaved.
 		{str("container"), repos(urls...), "placement backend is unavailable"},
 		{str("container"), repos(urls...), "placement backend is unavailable"},
 	} {
@@ -835,8 +835,12 @@ func TestSpawnOrchestratorChecksDestinationAndPersistsOnlyExplicitRepositoryBund
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(catalog.Projects) != 1 {
-		t.Fatalf("project catalog = %+v, want exactly one project", catalog.Projects)
+	saved, err := core.ConfigLoad()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(catalog.Projects) != 0 || len(saved.Bundles) != 0 {
+		t.Fatalf("refused orchestrator saved projects: catalog %+v, config %+v", catalog.Projects, saved.Bundles)
 	}
 }
 
@@ -1166,8 +1170,8 @@ func TestOrchestratorRegistrationHoldsAdmissionUntilScheduled(t *testing.T) {
 	selection := &store.PreparedDelegation{Spawn: &store.PreparedSpawn{ProfileID: "codex", Model: "test", Prompt: "work"}}
 	go func() {
 		defer close(finished)
-		relation, err := state.startOrchestratorSession(ctx, parent.ID, request, selection)
-		done <- outcome{relation, err}
+		registered, err := state.startOrchestratorSession(ctx, parent.ID, request, selection)
+		done <- outcome{registered.Relation, err}
 	}()
 	select {
 	case <-reached:

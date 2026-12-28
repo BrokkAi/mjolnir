@@ -522,11 +522,8 @@ func (r *RuntimeState) WikiSession(ctx context.Context, wikiID string) (client.W
 	return *info, true, nil
 }
 
-// wikiRestoreCreateRequest is the new session a restore of archived asks for.
-// Its project is the one the request names, or else the one the archived
-// session ran in, as a bundle. Only a bare target also works in the directory
-// itself; admission refuses a directory for any other.
-func (r *RuntimeState) wikiRestoreCreateRequest(ctx context.Context, request client.WikiRestoreRequest, archived *history.ArchivedSession) (client.CreateSessionRequest, error) {
+// Admission resolves the directory for the chosen target and owns registration.
+func wikiRestoreCreateRequest(request client.WikiRestoreRequest, archived *history.ArchivedSession) (client.CreateSessionRequest, error) {
 	project := request.ProjectDirectory
 	if project == nil {
 		project = archived.ProjectDirectory
@@ -534,20 +531,10 @@ func (r *RuntimeState) wikiRestoreCreateRequest(ctx context.Context, request cli
 	if project == nil {
 		return client.CreateSessionRequest{}, core.RefusalUnusablef("name a project directory: the archived session's own project is no longer on this machine")
 	}
-	created, err := blocking(ctx, func() (controller.QuickBundleCreation, error) {
-		return r.CreateBundleFromSources(ctx, []string{*project}, false)
-	})
-	if err != nil {
-		return client.CreateSessionRequest{}, fmt.Errorf("find or create a bundle for the restored session's project: %w", err)
-	}
-	if !core.IsBareProjectTarget(created.Config.Targets[request.TargetTemplateID]) {
-		project = nil
-	}
 	title := archived.Title
 	return client.CreateSessionRequest{
 		WorkspaceID:        request.WorkspaceID,
 		ProfileID:          request.ProfileID,
-		BundleID:           created.BundleID,
 		ProjectDirectory:   project,
 		TargetTemplateID:   request.TargetTemplateID,
 		AdditionalMounts:   request.AdditionalMounts,
@@ -578,31 +565,17 @@ func (r *RuntimeState) RestoreWikiSession(ctx context.Context, request client.Wi
 	if archived == nil {
 		return client.RegisteredSession{}, false, nil
 	}
-	create, err := r.wikiRestoreCreateRequest(ctx, request, archived)
+	create, err := wikiRestoreCreateRequest(request, archived)
 	if err != nil {
 		return client.RegisteredSession{}, false, err
 	}
-	// Keep queued user prompts behind the archive context even if another
-	// client observes the newly registered session before this call returns.
-	r.startupEnqueue.Lock()
-	defer r.startupEnqueue.Unlock()
-	registered, err := r.startCreateSessionWithDefaults(ctx, create, createDefaultsHarness)
-	if err != nil {
-		return client.RegisteredSession{}, false, err
-	}
-	sessionID := registered.Session.ID
-	// The hand-off rides the session's startup queue so that a prompt
-	// typed while the session starts is submitted after the hand-off it
-	// is supposed to read, not before it.
 	commandID, err := core.NewCommandID("startup")
 	if err != nil {
 		return client.RegisteredSession{}, false, err
 	}
-	snapshot := archived.Snapshot
-	if err := r.queueStartupStepsAdmitted(ctx, sessionID, []struct {
-		V0 string
-		V1 store.StartupStep
-	}{{commandID, store.StartupStepInstallHandoff{Value: &snapshot}}}, nil); err != nil {
+	handoff := store.StartupStepEntry{CommandID: commandID, Step: store.StartupStepInstallHandoff{Value: &archived.Snapshot}}
+	registered, err := r.startCreateSessionWithDefaults(ctx, create, createDefaultsHarness, handoff)
+	if err != nil {
 		return client.RegisteredSession{}, false, err
 	}
 	return registered, true, nil
@@ -1058,10 +1031,6 @@ func (r *RuntimeState) WithController(read func(*controller.Controller) any) any
 	return withOwner(r, func(owner *runtimeStateOwner) any { return read(owner.controller()) })
 }
 
-func (r *RuntimeState) CreateQuickBundle(ctx context.Context, source string) (controller.QuickBundleCreation, error) {
-	return r.CreateBundleFromSources(ctx, []string{source}, false)
-}
-
 func (r *RuntimeState) CreateBundleFromSources(ctx context.Context, sources []string, discovered bool) (controller.QuickBundleCreation, error) {
 	var created controller.QuickBundleCreation
 	err := r.updateBundles(func() (core.Config, error) {
@@ -1110,20 +1079,19 @@ func (r *RuntimeState) RefreshWorkspaces() {
 	r.publishRevision()
 }
 
-func (r *RuntimeState) queueStartupStepsWithIDs(ctx context.Context, sessionID string, steps []struct {
+type startupStepWithID = struct {
 	V0 string
 	V1 store.StartupStep
-}, groupID *string) error {
+}
+
+func (r *RuntimeState) queueStartupStepsWithIDs(ctx context.Context, sessionID string, steps []startupStepWithID, groupID *string) error {
 	r.startupEnqueue.Lock()
 	defer r.startupEnqueue.Unlock()
 	return r.queueStartupStepsAdmitted(ctx, sessionID, steps, groupID)
 }
 
 // Caller holds startup_enqueue across durable insertion and drain registration.
-func (r *RuntimeState) queueStartupStepsAdmitted(ctx context.Context, sessionID string, steps []struct {
-	V0 string
-	V1 store.StartupStep
-}, groupID *string) error {
+func (r *RuntimeState) queueStartupStepsAdmitted(ctx context.Context, sessionID string, steps []startupStepWithID, groupID *string) error {
 	// A session that takes no steps will never become ready, so queueing
 	// would only lose the text later.
 	destination := r.startupDestination(sessionID)
@@ -1166,7 +1134,7 @@ func (r *RuntimeState) queueStartupStepsAdmitted(ctx context.Context, sessionID 
 		return err
 	}
 	for _, delivery := range inserted {
-		r.startPersistedStartupDelivery(delivery)
+		r.startPersistedStartupDelivery(delivery.SessionID)
 	}
 	return nil
 }
@@ -1191,7 +1159,7 @@ func (r *RuntimeState) restoreStartupDeliveries(ctx context.Context) error {
 		return err
 	}
 	for _, delivery := range deliveries {
-		r.startPersistedStartupDelivery(delivery)
+		r.startPersistedStartupDelivery(delivery.SessionID)
 	}
 	return nil
 }
@@ -1200,8 +1168,7 @@ func (r *RuntimeState) restoreStartupDeliveries(ctx context.Context) error {
 // running or the queues are stopped. A queue only ever runs under the queues'
 // stop: the check and the registration share the lock that stopStartupQueues
 // fires under, so no queue starts after it.
-func (r *RuntimeState) startPersistedStartupDelivery(delivery store.StartupDelivery) {
-	sessionID := delivery.SessionID
+func (r *RuntimeState) startPersistedStartupDelivery(sessionID string) {
 	// Read before the queues' lock, which is never held while taking the
 	// owner's: the queue keeps the profile for a record that is gone by the
 	// time a refusal settles.

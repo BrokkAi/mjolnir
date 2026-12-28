@@ -736,10 +736,12 @@ func (race *upgradeRetryRace) run(beforeAccept func()) {
 	if race.retryFromPreview {
 		preview, err := race.state.PreviewContainerUpgrade(ctx, race.id)
 		resumeMust(t, err)
-		if preview.Settings == nil || preview.Settings.ForgottenMountSources != nil || len(preview.Settings.Mounts) != 0 {
+		requested := race.request.Selection.Settings
+		if preview.Settings == nil || requested == nil ||
+			!reflect.DeepEqual(preview.Settings.ResourceAllocation, requested.ResourceAllocation) ||
+			!slices.Equal(preview.Settings.Mounts, requested.Mounts) || len(preview.Settings.ForgottenMountSources) != 0 {
 			t.Fatalf("unexpected retained settings: %+v", preview.Settings)
 		}
-		preview.Settings.Mounts = []core.AdditionalMount{}
 		retry.Selection = preview
 	}
 	go func() { bDone <- race.state.UpgradeContainer(ctx, retry) }()
@@ -912,6 +914,7 @@ func TestContainerUpgradeRetryAnswersAsAJoinWould(t *testing.T) {
 		state := testRuntimeStateLoadingTheStore(t)
 		selection, replaces, err := state.SetContainerSettings(t.Context(), id, core.ContainerSettingsChange{
 			ResourceAllocation:    core.SessionResourceAllocationContainer{Cpus: 3, MemoryBytes: 8 << 30},
+			Mounts:                []core.AdditionalMount{{Source: t.TempDir(), Destination: "/mnt/attached", Access: core.MountAccessRo}},
 			ForgottenMountSources: []string{t.TempDir()},
 		})
 		resumeMust(t, err)
@@ -1006,6 +1009,9 @@ func TestContainerUpgradeRetryAnswersAsAJoinWould(t *testing.T) {
 			}
 			history, err := store.LoadMountHistory()
 			resumeMust(t, err)
+			if !slices.Contains(history["local"], first.Selection.Settings.Mounts[0].Source) {
+				t.Errorf("attached source missing from %v", history)
+			}
 			if slices.Contains(history["local"], first.Selection.Settings.ForgottenMountSources[0]) {
 				t.Errorf("forgotten source still present in %v", history)
 			}
