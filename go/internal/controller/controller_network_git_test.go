@@ -1644,3 +1644,23 @@ func TestNetworkGitRedactsOriginDiagnostics(t *testing.T) {
 		t.Fatalf("fetch error = %v", err)
 	}
 }
+
+func TestCheckoutHistoryRemoteRedactsConfigFailure(t *testing.T) {
+	executor := &ctlTestExecutor{execute: func(command *core.CommandSpec) (core.CommandOutput, error) {
+		switch args := strings.Join(command.Args, " "); {
+		case strings.HasSuffix(args, " remote"):
+			return core.CommandOutput{Stdout: []byte("origin\n")}, nil
+		case strings.HasSuffix(args, " branch --show-current"):
+			return core.CommandOutput{Stdout: []byte("main\n")}, nil
+		case strings.HasSuffix(args, " config --default= --get branch.main.remote"):
+			return core.CommandOutput{Status: 128, Stderr: []byte("fatal: bad config for https://user:fake-secret@example.test/repo.git\n")}, nil
+		default:
+			return core.CommandOutput{}, fmt.Errorf("unexpected command: %s", args)
+		}
+	}}
+	checkout := core.ManagedWorktree{SourceRepository: t.TempDir(), Target: core.ManagedWorktreeTargetLocal{}}
+	_, _, err := checkoutHistoryRemote(executor, &checkout, "")
+	if err == nil || !strings.Contains(err.Error(), "bad config") || strings.Contains(err.Error(), "fake-secret") {
+		t.Fatalf("expected redacted config diagnostic, got %v", err)
+	}
+}

@@ -1074,24 +1074,44 @@ func managedGitCommand(class core.SshTrafficClass, target core.ManagedWorktreeTa
 	return targets.ManagedTargetCommand(class, target, "git", commandArgs).WithPurpose(purpose)
 }
 
-func commandStdout(output core.CommandOutput, purpose string) (string, error) {
+func checkedCommandBytes(output core.CommandOutput, purpose string) ([]byte, error) {
 	if output.Status != 0 {
-		return "", fmt.Errorf("%s failed with status %d: %s", purpose, output.Status, core.RedactGitDiagnostic(strings.TrimSpace(lossyText(output.Stderr))))
+		return nil, fmt.Errorf("%s failed with status %d: %s", purpose, output.Status, core.RedactGitDiagnostic(strings.TrimSpace(lossyText(output.Stderr))))
 	}
-	stdout, err := stringFromUTF8(output.Stdout)
+	return output.Stdout, nil
+}
+
+func trimmedCommandText(data []byte, purpose string) (string, error) {
+	stdout, err := stringFromUTF8(data)
 	if err != nil {
 		return "", fmt.Errorf("%s produced non-UTF-8 output: %w", purpose, err)
 	}
 	return strings.TrimRight(stdout, "\r\n"), nil
 }
 
-func managedGitStdout(executor core.CommandExecutor, target core.ManagedWorktreeTarget, directory string, args []string, purpose string) (string, error) {
-	command := managedGitCommand(core.SshTrafficClassControl, target, directory, args, purpose)
-	output, err := executor.Execute(&command)
+func commandStdout(output core.CommandOutput, purpose string) (string, error) {
+	data, err := checkedCommandBytes(output, purpose)
 	if err != nil {
 		return "", err
 	}
-	return commandStdout(output, purpose)
+	return trimmedCommandText(data, purpose)
+}
+
+func managedGitBytes(executor core.CommandExecutor, target core.ManagedWorktreeTarget, directory string, args []string, purpose string) ([]byte, error) {
+	command := managedGitCommand(core.SshTrafficClassControl, target, directory, args, purpose)
+	output, err := executor.Execute(&command)
+	if err != nil {
+		return nil, err
+	}
+	return checkedCommandBytes(output, purpose)
+}
+
+func managedGitStdout(executor core.CommandExecutor, target core.ManagedWorktreeTarget, directory string, args []string, purpose string) (string, error) {
+	data, err := managedGitBytes(executor, target, directory, args, purpose)
+	if err != nil {
+		return "", err
+	}
+	return trimmedCommandText(data, purpose)
 }
 
 // An absolute path Git printed on `target`: canonical on this machine, so it
@@ -2808,11 +2828,10 @@ func managedGitStatus(executor core.CommandExecutor, target core.ManagedWorktree
 	if err != nil {
 		return "", "", err
 	}
-	status, err := stringFromUTF8(stdout)
+	status, err := trimmedCommandText(stdout, purpose)
 	if err != nil {
-		return "", "", fmt.Errorf("%s produced non-UTF-8 output: %w", purpose, err)
+		return "", "", err
 	}
-	status = strings.TrimRight(status, "\r\n")
 	if status != "" || problems == "" {
 		return status, "", nil
 	}
@@ -3944,9 +3963,7 @@ func snapshotCloneSeedsFromSource(executor core.CommandExecutor, target core.Man
 func checkoutHistoryRemote(executor core.CommandExecutor, checkout *core.ManagedWorktree, promisor string) (string, bool, error) {
 	target, source := checkout.Target, checkout.SourceRepository
 	read := func(args ...string) ([]byte, error) {
-		command := managedGitCommand(core.SshTrafficClassControl, target, source, args, "read checkout remotes")
-		output, err := targets.ExecuteChecked(executor, command)
-		return output.Stdout, err
+		return managedGitBytes(executor, target, source, args, "read checkout remotes")
 	}
 	listed, err := read("remote")
 	if err != nil {
