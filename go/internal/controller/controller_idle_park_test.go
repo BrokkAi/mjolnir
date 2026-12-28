@@ -123,7 +123,7 @@ func (w *topLevelWakeTarget) Execute(command *core.CommandSpec) (core.CommandOut
 		w.started = true
 		return core.CommandOutput{}, nil
 	case "inspect stopped worker":
-		if w.failedBootJournal == nil {
+		if w.journal.Execution != "" {
 			w.recordPurpose(command.Purpose)
 			data, err := json.Marshal(map[string]any{"operational": w.journal, "worker_time_ms": time.Now().Add(w.skew).UnixMilli(), "unfinished_tool_requests": w.toolRequests})
 			return core.CommandOutput{Stdout: data}, err
