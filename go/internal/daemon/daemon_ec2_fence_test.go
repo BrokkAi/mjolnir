@@ -675,10 +675,7 @@ func TestEc2ReplacementFencingInterruptsCommittedBorrowers(t *testing.T) {
 		<-wait.Done()
 		err := wait.Err()
 		finish(&err)
-		if control.interruptedForDeadHost() {
-			return nil, &parkDeadEc2Host{}
-		}
-		return nil, err
+		return nil, parkDeadHostError(err, true, control)
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -732,6 +729,51 @@ func TestEc2ReplacementFencingInterruptsCommittedBorrowers(t *testing.T) {
 				t.Errorf("unexpected notice: %s", n.Text)
 			}
 		}
+	}
+}
+
+func TestDeadHostInterruptPreservesIndependentParkFailure(t *testing.T) {
+	if !inIsolatedParkedTest(t) {
+		return
+	}
+	installIsolatedWriter(t)
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	identity := "/ec2/old/id_ed25519"
+	parent := ec2PodmanTestSession(identity, "parent-owner", strings.Repeat("a", 64), core.SessionStateRunning, nil)
+	if err := store.SaveSession(&parent); err != nil {
+		t.Fatal(err)
+	}
+	child := ec2PodmanTestSession(identity, "failing-child", strings.Repeat("a", 64), core.SessionStateRunning, &parent.ID)
+	relation := runtimeTestSubagent(child.ID, parent.ID)
+	if err := store.SaveSubagentSession(&child, &relation); err != nil {
+		t.Fatal(err)
+	}
+	state := testRuntimeStateLoadingTheStore(t)
+	_, err := state.runHousekeepingPark(ctx, child.ID, func(_ context.Context, _ *RuntimeState, _ string, control LifecycleControl, _ core.SessionAdmission) (_ daemonLifecycleResult, err error) {
+		control.interruptForDeadHost("EC2 Spot host was terminated")
+		return nil, parkDeadHostError(errors.New("store write failed"), true, control)
+	})
+	if err == nil || strings.Contains(err.Error(), "terminated EC2 host") {
+		t.Fatalf("expected independent store error, got %v", err)
+	}
+	var dead *parkDeadEc2Host
+	if errors.As(err, &dead) || !strings.Contains(err.Error(), "store write failed") {
+		t.Fatalf("independent park failure was masked: %v", err)
+	}
+	notices, err := store.LoadSessionNotices(child.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	found := false
+	for _, n := range notices {
+		if strings.Contains(n.Text, "park failed") {
+			found = true
+			break
+		}
+	}
+	if !found {
+		t.Fatalf("expected park failure notice for independent store error, got %#v", notices)
 	}
 }
 

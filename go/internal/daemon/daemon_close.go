@@ -2102,7 +2102,7 @@ func (r *RuntimeState) startStartupCleanup(ctx context.Context, sessionID string
 				ctx, finish := core.CommandExecutorCancellationContext(ctx, &executor, "failed startup cleanup")
 				defer func() { finish(&err) }()
 				if err := loaded.CleanupFailedStartupControlled(ctx, sessionID, &executor, failures); err != nil {
-					reported.Store(control.interruptedForDeadHost() || errors.Is(err, core.ErrRetryScheduled))
+					reported.Store(errors.Is(err, core.ErrRetryScheduled))
 					return false, err
 				}
 				current := loaded.State.Sessions.GetShared(sessionID)

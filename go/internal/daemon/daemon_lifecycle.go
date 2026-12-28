@@ -1504,9 +1504,9 @@ func (t *lifecycleTask) run() {
 			slog.Debug("lifecycle operation failed", "session_id", sessionID, "kind", kind.logLabel(), "reference", t.operationReference, "cancel_cause", cancelCause, "error", outcomeFailure.detail)
 		case cancelledForFailure:
 			slog.Error("lifecycle operation failed", "session_id", sessionID, "kind", kind.logLabel(), "reference", t.operationReference, "cancel_cause", cancelCause, "error", outcomeFailure.detail)
-		case deadHostInterrupted:
+		case deadHostInterrupted && (outcomeFailure.deadHostPark != nil || outcomeFailure.cancellationOnly):
 			level := slog.LevelInfo
-			if outcomeFailure.cancellationOnly || outcomeFailure.retryScheduled {
+			if outcomeFailure.cancellationOnly {
 				level = slog.LevelDebug
 			}
 			slog.Log(ctx, level, "lifecycle operation cancelled", "session_id", sessionID, "kind", kind.logLabel(), "reference", t.operationReference, "cancel_cause", cancelCause, "error", outcomeFailure.detail)
@@ -1565,7 +1565,8 @@ func (t *lifecycleTask) run() {
 	}
 	// The retry owner reports the failure once across attempts.
 	var failureNotice *l10n.Message
-	if moved, isMove := result.Value.(daemonLifecycleResultMove); failed && !deadHostInterrupted && !failure.retryScheduled && !handedOff && lifecycleWasAccepted && !unsavedWake {
+	deadHostCancelled := deadHostInterrupted && (failure.deadHostPark != nil || failure.cancellationOnly)
+	if moved, isMove := result.Value.(daemonLifecycleResultMove); failed && !deadHostCancelled && !failure.retryScheduled && !handedOff && lifecycleWasAccepted && !unsavedWake {
 		notice := failure.publicWords(kind.failurePrefixWords(), t.operationReference)
 		failureNotice = &notice
 	} else if result.Err == nil && isMove {

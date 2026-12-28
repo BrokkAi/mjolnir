@@ -232,6 +232,13 @@ func parkOutcomeName(outcome core.ParkOutcome) string {
 	return fmt.Sprintf("ParkOutcome(%d)", int(outcome))
 }
 
+func parkDeadHostError(err error, housekeeping bool, control LifecycleControl) error {
+	if err != nil && housekeeping && control.interruptedForDeadHost() && lifecycleCancellationOnly(err) {
+		return &parkDeadEc2Host{}
+	}
+	return err
+}
+
 // The park lifecycle: stop an idle child's worker and record it
 // `Parked`, or `Error` with `failure`.
 func (r *RuntimeState) stopIdleSubagent(ctx context.Context, childSessionID string, failure *string, judgedOrdinal *uint64) (core.ParkOutcome, error) {
@@ -248,9 +255,7 @@ func (r *RuntimeState) stopIdleSubagent(ctx context.Context, childSessionID stri
 		ctx, finish := core.CommandExecutorCancellationContext(ctx, executor, "sub-agent park")
 		defer func() {
 			finish(&err)
-			if err != nil && housekeeping && control.interruptedForDeadHost() {
-				err = &parkDeadEc2Host{}
-			}
+			err = parkDeadHostError(err, housekeeping, control)
 		}()
 		// The parent may have answered the child while its turn was
 		// ending; the message is in the outbox before the worker has
