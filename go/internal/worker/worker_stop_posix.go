@@ -93,18 +93,6 @@ func stopWithin(root string, termGrace, killWait, recordWait time.Duration) erro
 				return false, nil
 			}
 		}
-		// Every process the stop knew of is gone, but one can have joined a
-		// group the stop follows since it last looked. Look once more before
-		// calling the stop finished, and wait for what that finds.
-		table, err := processTableList()
-		if err != nil {
-			return false, fmt.Errorf("list processes: %w", err)
-		}
-		fresh := tree.refreshed(table)
-		if slices.ContainsFunc(fresh.members, func(member processEntry) bool { return !member.zombie }) {
-			*tree = fresh
-			return false, nil
-		}
 		return true, nil
 	}
 	wait := func(tree *stopTree, limit time.Duration) (bool, error) {
@@ -200,16 +188,19 @@ func stopTreeSnapshot(table []processEntry, leader uint32) stopTree {
 }
 
 // refreshed is the members of this tree that are still the same processes,
-// the leader's group when it leads one, every live process in a group this
-// tree follows, and what stopTreeCollect reaches from them now. A group
-// stays followed after every member recorded in it has exited; a zombie
-// alone does not keep it followed.
+// the leader's group when it leads one, and what stopTreeCollect reaches
+// from them now. A helper's group is followed only from a member that is
+// still the same process: once every member of a group has exited, a
+// process carrying its number may be a late child or a new group the system
+// gave the freed number, and the two cannot be told apart, so it is not
+// taken in. A process started after the last look into a group whose
+// members have all exited is therefore missed, as a descendant started after
+// the last look is.
 func (t *stopTree) refreshed(table []processEntry) stopTree {
 	return stopTreeCollect(table, t.leader, t.leaderLeadsGroup, func(entry *processEntry) bool {
 		return slices.ContainsFunc(t.members, func(member processEntry) bool {
 			return entry.isLiveInstanceOf(&member)
-		}) || (t.leaderLeadsGroup && entry.pgid == t.leader) ||
-			(!entry.zombie && slices.Contains(t.groups, entry.pgid))
+		}) || (t.leaderLeadsGroup && entry.pgid == t.leader)
 	})
 }
 

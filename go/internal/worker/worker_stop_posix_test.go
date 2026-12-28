@@ -73,17 +73,17 @@ func TestAStopTreeTakesInEveryProcessOfItsMembersGroups(t *testing.T) {
 		t.Fatalf("refreshed members = %v, want %v", got, want)
 	}
 
-	// Every process recorded in the helper's group has exited and a live
-	// one is in it now: the group is still followed. A zombie left in a
-	// group does not keep it followed.
+	// Every process recorded in the helper's group has exited. A live
+	// process now carrying the group's number may be in a new group the
+	// system gave the freed number, so it is not taken in, and neither is a
+	// zombie left in the group.
 	emptied := slices.DeleteFunc(slices.Clone(later), func(entry processEntry) bool { return entry.pgid == leader+1 })
 	zombie := entry(leader+15, 1, leader+1)
 	zombie.zombie = true
-	want = []uint32{leader, leader + 3, leader + 4, leader + 5, leader + 7, leader + 9, leader + 14}
-	if got := pids(next.refreshed(append(slices.Clone(emptied), entry(leader+14, 1, leader+1)))); !slices.Equal(got, want) {
-		t.Fatalf("members after the group's recorded members exited = %v, want %v", got, want)
-	}
 	want = []uint32{leader, leader + 3, leader + 4, leader + 5, leader + 7, leader + 9}
+	if got := pids(next.refreshed(append(slices.Clone(emptied), entry(leader+14, 1, leader+1)))); !slices.Equal(got, want) {
+		t.Fatalf("members with a newcomer carrying the emptied group's number = %v, want %v", got, want)
+	}
 	if got := pids(next.refreshed(append(slices.Clone(emptied), zombie))); !slices.Equal(got, want) {
 		t.Fatalf("members with only a zombie left in the group = %v, want %v", got, want)
 	}
@@ -175,10 +175,8 @@ func startStopFixture(t *testing.T, script string) *stopFixture {
 		if helper, ok := f.recorded("helper"); ok {
 			_ = syscall.Kill(-int(helper), syscall.SIGKILL)
 		}
-		for _, name := range []string{"orphan", "late"} {
-			if pid, ok := f.recorded(name); ok {
-				_ = syscall.Kill(int(pid), syscall.SIGKILL)
-			}
+		if orphan, ok := f.recorded("orphan"); ok {
+			_ = syscall.Kill(int(orphan), syscall.SIGKILL)
 		}
 		<-f.exited
 	})
@@ -271,35 +269,5 @@ exec sleep 600`)
 	f.stop(t)
 	if now, found, err := processTableLookup(orphan.pid); err != nil || (found && now.isLiveInstanceOf(&orphan)) {
 		t.Fatalf("the stop returned while process %d, in the group of its member %d, still ran (lookup error %v)", orphan.pid, helper.pid, err)
-	}
-}
-
-// A helper the worker started answers TERM by starting a process in its own
-// group that ignores TERM, and exits. That process did not exist when the
-// stop last looked, and every process it recorded is gone. The stop must not
-// return while it runs.
-func TestAStopWaitsForAProcessThatJoinedASignalledGroupLate(t *testing.T) {
-	if runStopFixtureWorker(t) {
-		return
-	}
-	f := startStopFixture(t, `root=$1
-echo $$ > "$root/helper"
-late() {
-	sh -c 'trap "" TERM; echo $$ > "$1/late.tmp" && mv "$1/late.tmp" "$1/late" && exec sleep 600' late "$root" &
-	while [ ! -e "$root/late" ]; do sleep 0.1; done
-	exit 0
-}
-trap late TERM
-sleep 600 &
-: > "$root/ready"
-wait`)
-	helper := f.helper(t)
-	f.stop(t)
-	pid, ok := f.recorded("late")
-	if !ok {
-		t.Fatal("the helper did not start its late process on TERM")
-	}
-	if now, found, err := processTableLookup(pid); err != nil || (found && !now.zombie && now.pgid == helper.pid) {
-		t.Fatalf("the stop returned while process %d, which joined the group of its member %d late, still ran (lookup error %v)", pid, helper.pid, err)
 	}
 }
