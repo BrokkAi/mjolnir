@@ -188,4 +188,17 @@ func TestWebPushMutedLiveFormKeepsIdentityWithoutCard(t *testing.T) {
 	if !ok || len(entries) != 1 || !entry.PhoneEligible || !entry.SuppressAlert || entry.Text == nil || *entry.Text != "Allow?" {
 		t.Fatalf("live form: %+v", entries)
 	}
+	// An unmuted session relies on its representative notification card alone;
+	// extra live forms do not generate additional terminal alerts.
+	runtime.Records.GetMut("s").NotificationsIgnored = false
+	cards := core.NewSnapshotMap[string, wiretypes.NotificationCard]()
+	runtime.Metadata.NotificationCards = &cards
+	pushTestShow(&runtime, "s", nil)
+	runtime.Metadata.NotificationCards.GetMut("s").Form = &wiretypes.CardForm{Source: wiretypes.CardFormSourceElicitation, RequestID: "q", RaisedAtMs: 1, Message: "Allow?"}
+	second := "Second?"
+	runtime.ActivityForms = append(runtime.ActivityForms, core.ActivityFeedEntry{Kind: core.ActivityForm, SessionID: "s", Holder: "s", RequestID: "q2", CreatedAtMs: 2, FormMessage: &second})
+	entries, ok = CardEntries(&runtime)
+	if !ok || len(entries) != 1 || entries[identity].SuppressAlert {
+		t.Fatalf("unmuted session leaked extra form: %+v", entries)
+	}
 }

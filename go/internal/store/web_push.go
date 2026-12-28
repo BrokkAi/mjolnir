@@ -568,7 +568,7 @@ func CardEntries(runtime *wiretypes.RuntimeProjection) (map[string]PushEntry, bo
 			continue
 		}
 		record := runtime.Records.GetShared(form.SessionID)
-		if record == nil || !core.DecisionSessionVisible(record.State, record.Archived) {
+		if record == nil || !record.NotificationsIgnored || !core.DecisionSessionVisible(record.State, record.Archived) {
 			continue
 		}
 		identity, ok := wiretypes.FormIdentity(form.Holder, form.RequestID, form.CreatedAtMs)
@@ -583,7 +583,7 @@ func CardEntries(runtime *wiretypes.RuntimeProjection) (map[string]PushEntry, bo
 		entries[identity] = PushEntry{
 			Session: form.SessionID, Holder: form.Holder, Kind: core.NotificationKindNeedsInput,
 			Paused: unavailable(form.SessionID) || unavailable(form.Holder), PhoneEligible: true,
-			SuppressAlert: record.NotificationsIgnored, Text: text, Words: form.FormWords,
+			SuppressAlert: true, Text: text, Words: form.FormWords,
 		}
 	}
 	return entries, true

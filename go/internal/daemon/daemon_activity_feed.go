@@ -390,7 +390,11 @@ func reconcileActivity(s *store.ActivityState, p *wiretypes.RuntimeProjection, a
 			current.Seq = r.Seq
 			current.AnswerDismissed = current.AnswerDismissed || r.AnswerDismissed
 			if current.State != store.ActivitySuppressed {
-				current.State = r.State
+				if r.State != store.ActivitySuppressed || !current.ExemptFromMute() {
+					current.State = r.State
+				} else if r.Seq <= s.EvictedThroughSeq {
+					current.State = store.ActivityEvicted
+				}
 			}
 			if current.CreatedAtMs == 0 || current.Kind == core.ActivityFailure {
 				current.CreatedAtMs = r.CreatedAtMs
