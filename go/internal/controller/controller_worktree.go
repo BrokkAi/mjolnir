@@ -4881,24 +4881,12 @@ func restoreManagedWorktree(executor core.CommandExecutor, sessionID string, wor
 	if !sourceExists {
 		return false, fmt.Errorf("managed worktree source repository is unavailable: %s", worktree.SourceRepository)
 	}
-	branchRef := "refs/heads/" + worktree.Branch
-	check := managedGitCommand(
-		core.SshTrafficClassControl,
-		worktree.Target,
-		worktree.SourceRepository,
-		[]string{"show-ref", "--verify", "--quiet", branchRef},
-		"check retired managed worktree branch",
-	)
-	output, err := executor.Execute(&check)
+	present, err := managedWorktreeBranchExists(executor, worktree)
 	if err != nil {
 		return false, err
 	}
-	switch output.Status {
-	case 0:
-	case 1:
+	if !present {
 		return false, fmt.Errorf("managed worktree branch is unavailable: %s", worktree.Branch)
-	default:
-		return false, fmt.Errorf("check retired managed worktree branch failed with status %d: %s", output.Status, strings.TrimSpace(lossyText(output.Stderr)))
 	}
 	if err := unregisterMissingWorktree(executor, sessionID, worktree); err != nil {
 		return false, err
@@ -4960,45 +4948,30 @@ func ensureManagedWorktreeAvailable(executor core.CommandExecutor, worktree *cor
 // session-owned, but an active checkout elsewhere is still a collision: the
 // restore must not make one branch belong to two worktrees.
 func retainedManagedWorktreeBranchAvailable(executor core.CommandExecutor, worktree *core.ManagedWorktree) (bool, error) {
-	exists, err := targets.PathExistsOnManagedTarget(executor, worktree.Target, worktree.WorktreeRoot)
+	exists, err := targets.PathEntryExistsOnManagedTarget(executor, worktree.Target, worktree.WorktreeRoot)
 	if err != nil {
 		return false, err
 	}
 	if exists {
 		return false, fmt.Errorf("managed worktree path already exists: %s", worktree.WorktreeRoot)
 	}
-	branchRef := "refs/heads/" + worktree.Branch
-	check := managedGitCommand(
-		core.SshTrafficClassControl,
-		worktree.Target,
-		worktree.SourceRepository,
-		[]string{"show-ref", "--verify", "--quiet", branchRef},
-		"check retained managed worktree branch",
-	)
-	output, err := executor.Execute(&check)
+	present, err := managedWorktreeBranchExists(executor, worktree)
+	if err != nil || !present {
+		return false, err
+	}
+	used, err := managedWorktreeBranchIsCheckedOut(executor, worktree, true)
 	if err != nil {
 		return false, err
 	}
-	switch output.Status {
-	case 1:
-		return false, nil
-	case 0:
-		used, err := managedWorktreeBranchIsCheckedOut(executor, worktree)
-		if err != nil {
-			return false, err
-		}
-		if used {
-			return false, fmt.Errorf("managed worktree branch is still checked out: %s", worktree.Branch)
-		}
-		return true, nil
+	if used {
+		return false, fmt.Errorf("managed worktree branch is still checked out: %s", worktree.Branch)
 	}
-	return false, fmt.Errorf("check retained managed worktree branch failed with status %d: %s", output.Status, strings.TrimSpace(lossyText(output.Stderr)))
+	return true, nil
 }
 
-// Whether a worktree that Git has registered is on the session branch,
-// including one whose directory is gone, or is rebasing or bisecting it. Git
-// refuses to delete such a branch.
-func managedWorktreeBranchIsCheckedOut(executor core.CommandExecutor, worktree *core.ManagedWorktree) (bool, error) {
+// Only a return to a verified missing checkout can discount its own
+// registration. Deletion must count every registration, even a stale one.
+func managedWorktreeBranchIsCheckedOut(executor core.CommandExecutor, worktree *core.ManagedWorktree, returning bool) (bool, error) {
 	ref := "refs/heads/" + worktree.Branch
 	// Git 2.31 has no `worktree list -z`. A branch line holds a ref
 	// name, which cannot contain a newline. Git prints worktree paths and
@@ -5013,8 +4986,23 @@ func managedWorktreeBranchIsCheckedOut(executor core.CommandExecutor, worktree *
 	if err != nil {
 		return false, err
 	}
+	holders := 0
 	for _, line := range bytes.Split(listed.Stdout, []byte("\n")) {
 		if string(bytes.TrimSuffix(line, []byte("\r"))) == "branch "+ref {
+			holders++
+		}
+	}
+	if holders > 0 {
+		if !returning || holders > 1 {
+			return true, nil
+		}
+		// Ask the same registration lookup as unregisterMissingWorktree.
+		// A path in the line-oriented porcelain can itself contain newlines.
+		own, err := missingWorktreeHoldsBranch(executor, worktree, ref)
+		if err != nil {
+			return false, err
+		}
+		if !own {
 			return true, nil
 		}
 	}
@@ -5292,7 +5280,7 @@ func removeManagedWorktreeCheckout(executor core.CommandExecutor, worktree *core
 // A refusal names the SSH host but no path; `mj trace` on the daemon's
 // computer shows the session's log lines, which carry the paths.
 func unregisterMissingWorktree(executor core.CommandExecutor, sessionID string, worktree *core.ManagedWorktree) error {
-	exists, err := managedWorktreeCheckoutExists(executor, worktree)
+	exists, err := targets.PathEntryExistsOnManagedTarget(executor, worktree.Target, worktree.WorktreeRoot)
 	if err != nil {
 		return err
 	}
@@ -5391,6 +5379,89 @@ type missingWorktreeRemoval struct {
 	submodules string
 }
 
+// Locate the registration by the checkout its gitdir points to. Git can
+// suffix the registration name when several worktrees have the same name.
+func localMissingWorktreeAdmin(executor core.CommandExecutor, worktree *core.ManagedWorktree) (string, error) {
+	commonRaw, err := managedGitStdout(
+		executor,
+		worktree.Target,
+		worktree.SourceRepository,
+		[]string{"rev-parse", "--git-common-dir"},
+		"locate managed worktree git common directory",
+	)
+	if err != nil {
+		return "", err
+	}
+	commonDir := commonRaw
+	if !filepath.IsAbs(commonRaw) {
+		commonDir = core.Join(worktree.SourceRepository, commonRaw)
+	}
+	worktreesDir := core.Join(commonDir, "worktrees")
+	if info, err := os.Stat(worktreesDir); err != nil || !info.IsDir() {
+		return "", nil
+	}
+	targetRoot := canonicalizeMissingPath(worktree.WorktreeRoot)
+	entries, err := os.ReadDir(worktreesDir)
+	if err != nil {
+		return "", fmt.Errorf("read worktrees directory %s: %w", worktreesDir, err)
+	}
+	for _, entry := range entries {
+		adminDir := filepath.Join(worktreesDir, entry.Name())
+		if info, err := os.Stat(adminDir); err != nil || !info.IsDir() {
+			continue
+		}
+		content, err := os.ReadFile(filepath.Join(adminDir, "gitdir"))
+		if err != nil || !utf8.Valid(content) {
+			continue
+		}
+		trimmed := strings.TrimSpace(string(content))
+		if trimmed == "" {
+			continue
+		}
+		resolvedGitdir := trimmed
+		if !filepath.IsAbs(trimmed) {
+			resolvedGitdir = core.Join(adminDir, trimmed)
+		}
+		checkoutRoot, ok := core.HostPathParent(resolvedGitdir)
+		if !ok {
+			continue
+		}
+		if !core.HostPathEqual(canonicalizeMissingPath(checkoutRoot), targetRoot) {
+			continue
+		}
+		return adminDir, nil
+	}
+	return "", nil
+}
+
+func missingWorktreeHoldsBranch(executor core.CommandExecutor, worktree *core.ManagedWorktree, ref string) (bool, error) {
+	var admin string
+	if _, local := worktree.Target.(core.ManagedWorktreeTargetLocal); local {
+		dir, err := localMissingWorktreeAdmin(executor, worktree)
+		if err != nil || dir == "" {
+			return false, err
+		}
+		admin = filepath.Base(dir)
+	} else {
+		command := targets.ManagedTargetCommand(core.SshTrafficClassControl, worktree.Target, "sh",
+			[]string{"-c", findMissingLinkedWorktreeAdminScript + `printf '%s' "${admin##*/}"`, "--", worktree.SourceRepository, worktree.WorktreeRoot},
+		).WithPurpose("find missing managed worktree registration")
+		output, err := targets.ExecuteChecked(executor, command)
+		if err != nil || len(output.Stdout) == 0 {
+			return false, err
+		}
+		admin = string(output.Stdout)
+	}
+	head := managedGitCommand(core.SshTrafficClassControl, worktree.Target, worktree.SourceRepository,
+		[]string{"symbolic-ref", "--quiet", "worktrees/" + admin + "/HEAD"}, "check missing managed worktree branch")
+	output, err := executor.Execute(&head)
+	if err != nil || output.Status == 1 {
+		return false, err
+	}
+	branch, err := commandStdout(output, head.Purpose)
+	return branch == ref, err
+}
+
 // Remove only the single `<common_dir>/worktrees/<name>` admin directory whose
 // `gitdir` points at `worktree.worktree_root/.git`, without running
 // repository-wide `git worktree prune`. Keeps a locked registration untouched
@@ -5398,74 +5469,29 @@ type missingWorktreeRemoval struct {
 // repositories, and keeps the worktree's HEAD commit under that ref prefix.
 func removeMissingLinkedWorktreeAdmin(executor core.CommandExecutor, worktree *core.ManagedWorktree, recoveryRefs string) (missingWorktreeRemoval, error) {
 	if _, local := worktree.Target.(core.ManagedWorktreeTargetLocal); local {
-		commonRaw, err := managedGitStdout(
-			executor,
-			worktree.Target,
-			worktree.SourceRepository,
-			[]string{"rev-parse", "--git-common-dir"},
-			"locate managed worktree git common directory",
-		)
-		if err != nil {
+		adminDir, err := localMissingWorktreeAdmin(executor, worktree)
+		if err != nil || adminDir == "" {
 			return missingWorktreeRemoval{}, err
 		}
-		commonDir := commonRaw
-		if !filepath.IsAbs(commonRaw) {
-			commonDir = core.Join(worktree.SourceRepository, commonRaw)
+		if _, err := os.Stat(filepath.Join(adminDir, "locked")); err == nil {
+			slog.Warn("keeping locked managed worktree registration after checkout removal",
+				"worktree_root", worktree.WorktreeRoot, "admin_dir", adminDir)
+			return missingWorktreeRemoval{locked: true}, nil
 		}
-		worktreesDir := core.Join(commonDir, "worktrees")
-		if info, err := os.Stat(worktreesDir); err != nil || !info.IsDir() {
-			return missingWorktreeRemoval{}, nil
+		if recoveryRefs != "" {
+			// First, because the user can remove a registration that is refused.
+			if err := keepMissingWorktreeHead(executor, worktree, filepath.Base(adminDir), recoveryRefs); err != nil {
+				return missingWorktreeRemoval{}, err
+			}
+			submodules := filepath.Join(adminDir, "modules")
+			if _, err := os.Lstat(submodules); err == nil {
+				return missingWorktreeRemoval{submodules: submodules}, nil
+			} else if !errors.Is(err, os.ErrNotExist) {
+				return missingWorktreeRemoval{}, err
+			}
 		}
-		targetRoot := canonicalizeMissingPath(worktree.WorktreeRoot)
-		entries, err := os.ReadDir(worktreesDir)
-		if err != nil {
-			return missingWorktreeRemoval{}, fmt.Errorf("read worktrees directory %s: %w", worktreesDir, err)
-		}
-		for _, entry := range entries {
-			adminDir := filepath.Join(worktreesDir, entry.Name())
-			if info, err := os.Stat(adminDir); err != nil || !info.IsDir() {
-				continue
-			}
-			content, err := os.ReadFile(filepath.Join(adminDir, "gitdir"))
-			if err != nil || !utf8.Valid(content) {
-				continue
-			}
-			trimmed := strings.TrimSpace(string(content))
-			if trimmed == "" {
-				continue
-			}
-			resolvedGitdir := trimmed
-			if !filepath.IsAbs(trimmed) {
-				resolvedGitdir = core.Join(adminDir, trimmed)
-			}
-			checkoutRoot, ok := core.HostPathParent(resolvedGitdir)
-			if !ok {
-				continue
-			}
-			if !core.HostPathEqual(canonicalizeMissingPath(checkoutRoot), targetRoot) {
-				continue
-			}
-			if _, err := os.Stat(filepath.Join(adminDir, "locked")); err == nil {
-				slog.Warn("keeping locked managed worktree registration after checkout removal",
-					"worktree_root", worktree.WorktreeRoot, "admin_dir", adminDir)
-				return missingWorktreeRemoval{locked: true}, nil
-			}
-			if recoveryRefs != "" {
-				// First, because the user can remove a registration that is refused.
-				if err := keepMissingWorktreeHead(executor, worktree, entry.Name(), recoveryRefs); err != nil {
-					return missingWorktreeRemoval{}, err
-				}
-				submodules := filepath.Join(adminDir, "modules")
-				if _, err := os.Lstat(submodules); err == nil {
-					return missingWorktreeRemoval{submodules: submodules}, nil
-				} else if !errors.Is(err, os.ErrNotExist) {
-					return missingWorktreeRemoval{}, err
-				}
-			}
-			if err := core.RemoveDirAllChecked(adminDir); err != nil {
-				return missingWorktreeRemoval{}, fmt.Errorf("remove managed worktree admin directory %s: %w", adminDir, err)
-			}
-			return missingWorktreeRemoval{}, nil
+		if err := core.RemoveDirAllChecked(adminDir); err != nil {
+			return missingWorktreeRemoval{}, fmt.Errorf("remove managed worktree admin directory %s: %w", adminDir, err)
 		}
 		return missingWorktreeRemoval{}, nil
 	}
@@ -5514,11 +5540,9 @@ func keepMissingWorktreeHead(executor core.CommandExecutor, worktree *core.Manag
 	return err
 }
 
-// Nested in `remove_missing_linked_worktree_admin` in Rust.
-const removeMissingLinkedWorktreeAdminScript = `set -eu
+const findMissingLinkedWorktreeAdminScript = `set -eu
 src="$1"
 target="$2"
-recovery_refs="$3"
 common=$(git -C "$src" rev-parse --git-common-dir)
 case "$common" in
   /*) ;;
@@ -5543,33 +5567,39 @@ norm_path() {
   esac
 }
 norm_target=$(norm_path "$target")
-for admin in "$wt_dir"/*; do
-  [ -d "$admin" ] && [ -f "$admin/gitdir" ] || continue
-  IFS= read -r gd < "$admin/gitdir" || [ -n "$gd" ] || continue
+admin=
+for candidate in "$wt_dir"/*; do
+  [ -d "$candidate" ] && [ -f "$candidate/gitdir" ] || continue
+  IFS= read -r gd < "$candidate/gitdir" || [ -n "$gd" ] || continue
   [ -n "$gd" ] || continue
   case "$gd" in
     /*) ;;
-    *) gd="$admin/$gd" ;;
+    *) gd="$candidate/$gd" ;;
   esac
   parent=$(dirname "$gd")
-  if [ "$(norm_path "$parent")" = "$norm_target" ]; then
-    if [ -e "$admin/locked" ]; then
-      printf 'LOCKED\n'
-      exit 0
-    fi
-    if [ -n "$recovery_refs" ]; then
-      # Status 1: no commit yet.
-      head=$(git -C "$src" rev-parse --verify --quiet "worktrees/$(basename "$admin")/HEAD^{commit}") || [ $? -eq 1 ]
-      [ -z "$head" ] || git -C "$src" update-ref "$recovery_refs$head" "$head"
-      if [ -e "$admin/modules" ] || [ -L "$admin/modules" ]; then
-        printf 'SUBMODULES\n%s\n' "$admin/modules"
-        exit 0
-      fi
-    fi
-    rm -rf -- "$admin"
+  [ "$(norm_path "$parent")" = "$norm_target" ] || continue
+  admin=$candidate
+  break
+done
+[ -n "$admin" ] || exit 0
+`
+
+const removeMissingLinkedWorktreeAdminScript = findMissingLinkedWorktreeAdminScript + `recovery_refs="$3"
+if [ -e "$admin/locked" ]; then
+  printf 'LOCKED\n'
+  exit 0
+fi
+if [ -n "$recovery_refs" ]; then
+  # Status 1: no commit yet.
+  head=$(git -C "$src" rev-parse --verify --quiet "worktrees/$(basename "$admin")/HEAD^{commit}") || [ $? -eq 1 ]
+  [ -z "$head" ] || git -C "$src" update-ref "$recovery_refs$head" "$head"
+  if [ -e "$admin/modules" ] || [ -L "$admin/modules" ]; then
+    printf 'SUBMODULES\n%s\n' "$admin/modules"
     exit 0
   fi
-done
+fi
+rm -rf -- "$admin"
+exit 0
 `
 
 // Whether the session branch is contained in a branch that is not a Mjolnir
@@ -5704,7 +5734,7 @@ func cleanupManagedWorktreeBranch(executor core.CommandExecutor, worktree *core.
 		// Git refuses while a worktree it has registered is on the branch. That
 		// includes a deleted one whose registration was kept because it is
 		// locked or holds submodule repositories (#2733).
-		used, err := managedWorktreeBranchIsCheckedOut(executor, worktree)
+		used, err := managedWorktreeBranchIsCheckedOut(executor, worktree, false)
 		if err != nil {
 			return err
 		}
