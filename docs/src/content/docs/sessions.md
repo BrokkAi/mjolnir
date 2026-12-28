@@ -615,10 +615,15 @@ changes that are copied in, the untracked files that are not, and whether the
 checkout stays behind. `mj move` prints those lines
 before its prompt, and with `--yes` as well.
 
-The viewer keeps the source workspace's resource sizing and attached
-directories fixed. It offers one explicit confirmation to clear inherited
-resource sizing and use destination defaults; use the terminal Move wizard
-when you need to change attached resources.
+To change only CPU or memory, keep the same target, profile, attached
+directories and sub-agent settings in **Move**. The preview shows when
+Mjolnir can resize the existing Podman or Docker container. Confirming that
+resize keeps the current turn, sub-agents and queued work intact. A parked
+session stays parked.
+
+The viewer offers one explicit confirmation to clear inherited resource sizing
+and use destination defaults. Use the terminal Move wizard when you need to
+change attached directories.
 
 If destination launch fails, the session remains suspended with its verified
 checkpoint and the UI offers retry or resume with the previous settings. If

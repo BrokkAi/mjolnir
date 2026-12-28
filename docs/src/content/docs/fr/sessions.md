@@ -523,10 +523,17 @@ qui est cloné, la branche, les commits sans push, les fichiers non commités qu
 copiés, et si la copie de travail reste sur place. `mj move` affiche ces lignes
 avant sa demande de confirmation, et aussi avec `--yes`.
 
-La visionneuse conserve tels quels le dimensionnement des ressources et les répertoires attachés de l'espace de travail
-source. Elle propose une confirmation explicite pour effacer le dimensionnement des ressources
-hérité et utiliser les valeurs par défaut de la destination ; utilisez l'assistant de déplacement du terminal
-lorsque vous devez modifier les ressources attachées.
+Pour modifier uniquement le nombre de processeurs ou la mémoire, gardez
+la même cible, le même profil, les mêmes répertoires attachés et les mêmes
+réglages des sous-agents dans **Déplacer**. L'aperçu indique quand Mjolnir
+peut redimensionner le conteneur Podman ou Docker existant. La confirmation
+de ce changement préserve le tour en cours, les sous-agents et le travail
+en attente. Une session en veille reste en veille.
+
+La visionneuse propose une confirmation explicite pour effacer le
+dimensionnement des ressources hérité et utiliser les valeurs par défaut
+de la destination. Utilisez l'assistant de déplacement du terminal pour
+modifier les répertoires attachés.
 
 Si le lancement de la destination échoue, la session reste suspendue avec son point de contrôle
 vérifié, et l'interface propose de réessayer ou de reprendre avec les paramètres précédents. Si

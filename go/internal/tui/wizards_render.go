@@ -899,6 +899,7 @@ type ReviewWizardView struct {
 	// replaces only the harness and profile, so the review must not promise a
 	// fresh environment.
 	inPlaceMove              bool
+	containerResize          bool
 	destinationChecksPending bool
 	sourceUnavailable        bool
 	inventoryWarning         *core.SuspendPreflightFailure
@@ -1005,7 +1006,9 @@ func renderReviewWizard(frame *chat.Frame, area uv.Rectangle, dashboard *Dashboa
 	if moving && view.destinationChecksPending {
 		lines = append(lines, blank, chat.StyledLine(core.EC2MovePreparationNotice.T(), muted))
 	}
-	if moving && view.inPlaceMove {
+	if moving && view.containerResize {
+		lines = append(lines, blank, chat.StyledLine(l10n.T("Resize the container without restarting the session."), muted))
+	} else if moving && view.inPlaceMove {
 		lines = append(lines, blank, chat.StyledLine(
 			l10n.T("Only the harness and profile are replaced; the environment and workspace are kept."),
 			muted,
@@ -1773,6 +1776,7 @@ func renderResumeWizardReview(frame *chat.Frame, area uv.Rectangle, dashboard *D
 			destinationChecksPending: preparation != nil &&
 				preparation.DestinationChecks == core.DestinationChecksAfterProvisioning,
 			inPlaceMove:     preparation != nil && preparation.InPlace,
+			containerResize: preparation != nil && preparation.ContainerResize,
 			queue:           queue,
 			queuedEntries:   queuedEntries,
 			preparedEntries: preparedEntries,

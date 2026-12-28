@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/async"
+	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/l10n"
@@ -46,6 +47,15 @@ import (
 // container starts.
 func TestParkedContainerUpgrade(t *testing.T) {
 	for _, mode := range []string{"parked-running", "parked-stopped", "parked-broken", "parked-stale", "parked-stalled", "parked-fenced", "parked-launching", "parked-moving", "parked-uncached", "parked-borrowed",
+		"parked-resize-move-running", "parked-resize-move-parked", "parked-resize-move-stopped", "parked-resize-move-http",
+		"parked-resize-move-config-explicit", "parked-resize-move-config-auto",
+		"parked-resize-move-config-explicit-missing", "parked-resize-move-config-auto-missing",
+		"parked-resize-move-config-disabled", "parked-resize-move-config-auto-disabled-missing",
+		"parked-resize-move-web-cancel-foreground", "parked-resize-move-web-cancel-inspect", "parked-resize-move-web-cancel-missing",
+		"parked-resize-move-web-committed", "parked-resize-move-web-missing", "parked-resize-move-web-removed-on-update", "parked-resize-move-web-drain",
+		"parked-resize-move-direct-drain", "parked-resize-move-http-drain",
+		"parked-resize-move-direct-missing", "parked-resize-move-http-missing",
+		"parked-resize-move-direct-removed-on-update", "parked-resize-move-http-removed-on-update",
 		"parked-resize-sample-gone", "parked-resize-sample-late-gone", "parked-resize-recover-sample-gone",
 		"parked-resize-removed-on-update", "parked-resize-capacity", "parked-resize-sample-late", "parked-resize-recover-usage", "parked-resize-recover-ineligible",
 		"parked-resize-recover-missing", "parked-resize-recover-error", "parked-resize-sample", "parked-resize-sample-drain", "parked-resize-sample-disconnect", "parked-resize-running", "parked-resize-parked", "parked-resize-overlap", "parked-resize-unsaved", "parked-resize-stopped", "parked-resize-error", "parked-resize-lost", "parked-resize-stalled", "parked-resize-missing", "parked-resize-drain", "parked-resize-disconnect", "parked-resize-shutdown", "parked-resize-unknown", "parked-resize-grow", "parked-resize-shrink", "parked-resize-absent", "parked-resize-overcommitted", "parked-resize-cpu", "parked-resize-disconnect-error", "parked-resize-disconnect-unsaved",
@@ -127,14 +137,15 @@ func checkParkedContainerUpgrade(t *testing.T, mode string) {
 		old = container(3, 8<<30)
 	}
 	sample := strings.HasPrefix(mode, "parked-resize-sample")
-	if mode == "parked-resize-cpu" || mode == "parked-resize-disconnect-error" {
+	configEdit := strings.HasPrefix(mode, "parked-resize-move-config-")
+	if configEdit || mode == "parked-resize-cpu" || mode == "parked-resize-disconnect-error" {
 		old = container(4, 8<<30)
 	}
 	lateSample := strings.HasPrefix(mode, "parked-resize-sample-late")
 	if sample || mode == "parked-resize-recover-sample-gone" || mode == "parked-resize-recover-usage" || mode == "parked-resize-overcommitted" || mode == "parked-resize-shrink" {
 		old = container(3, 16<<30)
 	}
-	strict := mode == "parked-resize-removed-on-update" || mode == "parked-resize-capacity" || sample || strings.HasPrefix(mode, "parked-resize-recover-") || slices.Contains([]string{"parked-resize-drain", "parked-resize-disconnect", "parked-resize-shutdown", "parked-resize-error", "parked-resize-lost", "parked-resize-grow", "parked-resize-shrink", "parked-resize-absent", "parked-resize-overcommitted", "parked-resize-cpu", "parked-resize-disconnect-error"}, mode)
+	strict := strings.HasPrefix(mode, "parked-resize-move-") || mode == "parked-resize-removed-on-update" || mode == "parked-resize-capacity" || sample || strings.HasPrefix(mode, "parked-resize-recover-") || slices.Contains([]string{"parked-resize-drain", "parked-resize-disconnect", "parked-resize-shutdown", "parked-resize-error", "parked-resize-lost", "parked-resize-grow", "parked-resize-shrink", "parked-resize-absent", "parked-resize-overcommitted", "parked-resize-cpu", "parked-resize-disconnect-error"}, mode)
 	ctl, channels, handle := controller.CloseCutControllerPlaced(t, ctx, core.SessionStateParked, false, func(session *core.SessionRecord, config *core.Config) {
 		seedCodexLogin(t, config.Profiles["codex"].Home)
 		locator, template := upgradeTestTarget(t, id)
@@ -292,7 +303,7 @@ func checkParkedContainerUpgrade(t *testing.T, mode string) {
 		if mode == "parked-resize-grow" || mode == "parked-resize-capacity" {
 			settings.ResourceAllocation = container(3, 16<<30)
 		}
-		if (sample && !lateSample) || mode == "parked-resize-running" {
+		if (sample && !lateSample) || mode == "parked-resize-running" || mode == "parked-resize-move-running" {
 			saveState(core.SessionStateRunning)
 		}
 		// Exercise explicit controller reloads without a committed-state feed
@@ -353,7 +364,230 @@ func checkParkedContainerUpgrade(t *testing.T, mode string) {
 			pending := core.PendingContainerResize{ContainerID: "source-container", Change: settings}
 			must(store.BeginContainerResize(id, store.ContainerSettingsBaselineOf(before), size, pending))
 		}
-		switch mode {
+		scenario := mode
+		moveResize := strings.HasPrefix(mode, "parked-resize-move-")
+		drain := moveResize && strings.HasSuffix(mode, "-drain")
+		missing := moveResize && strings.HasSuffix(mode, "-missing")
+		if moveResize {
+			scenario = "move"
+		}
+		switch scenario {
+		case "move":
+			const childID = "22222222222222222222222222222222"
+			child := runtimeTestSession(childID, before.WorkspaceID, core.SessionStateParked)
+			resumeRegisterSubagent(t, &child, runtimeTestSubagent(childID, id), false)
+			prepared, err := state.PrepareMoveSession(ctx, core.MoveSelection{SessionID: id, ResourceAllocation: size})
+			must(err)
+			if !prepared.ContainerResize || prepared.ContainerUpgrade != nil || prepared.Active || prepared.StopsSubagents {
+				t.Fatalf("not a live resize: %+v", prepared)
+			}
+			encoded, err := json.Marshal(core.MoveSessionRequest{Preparation: prepared})
+			must(err)
+			var request core.MoveSessionRequest
+			must(json.Unmarshal(encoded, &request))
+			if configEdit {
+				// CPU-only edits do not need a growth reservation. The Move
+				// confirmation itself must still cover the reviewed target.
+				if strings.Contains(mode, "-auto") {
+					request.ExpectedProvider = ctl.Config.Profiles[before.LastProfile].QuotaProvider()
+				}
+				write("stall", "")
+				control := NewLifecycleControl()
+				done := make(chan error, 1)
+				go func() {
+					_, err := state.startMoveSession(ctx, request, control)
+					done <- err
+				}()
+				engineStalls()
+				disable := strings.Contains(mode, "-disabled")
+				_, _, err := core.ConfigUpdate(func(config *core.Config) (struct{}, error) {
+					if disable {
+						config.DisabledTargets = map[string]struct{}{"podman": {}}
+						return struct{}{}, nil
+					}
+					target := config.Targets["podman"].(core.TargetTemplateLocalPodman)
+					target.ContainerTemplate.MemoryHardLimit = ptrTo(false)
+					config.Targets["podman"] = target
+					return struct{}{}, nil
+				})
+				must(err)
+				if missing {
+					write("removed", "")
+				}
+				write("unstall", "")
+				want := controller.MoveConfirmationExpired().Message()
+				if disable {
+					want = `runtime "podman" is turned off; turn it on in Settings › Runtimes or choose another`
+				}
+				checkRefusal(<-done, want)
+				saved := resumeDurableRecord(t, id)
+				if !control.isCancellable() || exists("updated") || !reflect.DeepEqual(before.TargetRuntime, saved.TargetRuntime) ||
+					!reflect.DeepEqual(store.ContainerSettingsBaselineOf(before), store.ContainerSettingsBaselineOf(saved)) {
+					t.Errorf("stale Move committed: updated %t, desired %+v, applied %+v", exists("updated"), saved.ResourceAllocation, saved.TargetRuntime.ContainerSettings)
+				}
+				return
+			}
+			changed := request
+			changed.Preparation.Selection.ResourceAllocation = container(2, 6<<30)
+			if _, err := state.TerminalMoveSession(ctx, changed); err == nil || exists("updated") {
+				t.Fatal("accepted a different size without confirmation")
+			}
+			readings.SendReplace(capacityReadings{"local": capacityReadingOf(host, 9)})
+			_, err = state.TerminalMoveSession(ctx, request)
+			if refusal, ok := core.RefusalOf(err); !ok || exists("updated") {
+				t.Fatalf("growth bypassed RAM admission: %v", err)
+			} else if code, _ := refusal.Code(); code != "container-capacity-exceeded" {
+				t.Fatalf("wrong refusal: %v", err)
+			}
+			var result core.MoveOutcome
+			startResize := func(start func()) {
+				t.Helper()
+				readings.SendReplace(capacityReadings{"local": capacityReadingOf(host, 64)})
+				if missing {
+					write("removed", "")
+				}
+				if !drain {
+					start()
+					return
+				}
+				done := make(chan struct{})
+				go func() { defer close(done); start() }()
+				startupTestWaitUntil(t, daemonTestWait, "stalled Move resize", func() bool { return exists("entered") })
+				core.UpgradeGate().BeginDraining()
+				<-done
+			}
+			web := strings.HasPrefix(mode, "parked-resize-move-web-")
+			var accepted server.ActionOutcomeAccepted
+			if web {
+				action := server.ControllerActionMove{Request: &request}
+				spawn := phoneActionSpawn{action: action, control: phoneActionControlForAction(action), daemonRuntime: state, sessions: state.sessionManager}
+				reply, answer := async.NewOneshot[server.ActionOutcome]()
+				defer answer.Drop()
+				run := func() { err = runPhoneAction(ctx, &spawn, &reply) }
+				cancelling := strings.Contains(mode, "-cancel-")
+				if cancelling || mode == "parked-resize-move-web-committed" {
+					ready := func() bool { return exists("entered") }
+					release := func() { write("unstall", "") }
+					if mode == "parked-resize-move-web-cancel-foreground" {
+						holder, refusal := state.sessionGate().TryStart(id, core.BackgroundWorkWorkerPreparation)
+						if refusal != nil {
+							t.Fatal(refusal)
+						}
+						defer holder.Release()
+						ready, release = holder.Cancelled, holder.Release
+					} else if cancelling {
+						write("stall", "")
+						ready = func() bool { return exists("stalled") }
+					}
+					done := make(chan struct{})
+					startResize(func() { go func() { defer close(done); run() }() })
+					startupTestWaitUntil(t, daemonTestWait, "web Move to block", ready)
+					if !cancelling {
+						checkPending(resumeDurableRecord(t, id).TargetRuntime.ContainerSettings)
+					}
+					if got := spawn.control.requestCancel("phone cancellation"); got != cancelling {
+						t.Errorf("cancel accepted = %t, want %t", got, cancelling)
+					}
+					if cancelling {
+						select {
+						case <-done:
+						case <-time.After(2 * time.Second):
+							t.Error("cancelled web Move still blocked")
+						}
+					}
+					release()
+					<-done
+					if cancelling {
+						if _, ok := core.RefusalOf(err); !ok || reply == nil {
+							t.Errorf("expected refused Move before acknowledgement, got %v", err)
+						}
+						// The blocking probe may finish after the phone waiter.
+						startupTestWaitUntil(t, daemonTestWait, "resize to release foreground", func() bool {
+							return len(state.sessionGate().ForegroundReservationLabels(id)) == 0
+						})
+						saved := resumeDurableRecord(t, id)
+						move, readErr := store.LoadMoveOperation(id)
+						must(readErr)
+						if exists("updated") || move != nil || !reflect.DeepEqual(before.TargetRuntime, saved.TargetRuntime) ||
+							!reflect.DeepEqual(store.ContainerSettingsBaselineOf(before), store.ContainerSettingsBaselineOf(saved)) {
+							t.Errorf("cancelled Move changed settings or issued update: desired %+v, applied %+v, move %+v", saved.ResourceAllocation, saved.TargetRuntime.ContainerSettings, move)
+						}
+						return
+					}
+				} else {
+					startResize(run)
+				}
+				must(err)
+				if reply != nil {
+					t.Fatal("Move did not acknowledge admission")
+				}
+				outcome, readErr := answer.Recv(ctx)
+				must(readErr)
+				var ok bool
+				accepted, ok = outcome.(server.ActionOutcomeAccepted)
+				if !ok {
+					t.Fatalf("web Move: %+v", outcome)
+				}
+			} else if strings.HasPrefix(mode, "parked-resize-move-http") {
+				api := startTestDashboardHTTPAPI(t, state)
+				defer api.Stop(t)
+				_, err = api.HTTP.StartSessionLifecycle(ctx, client.SessionLifecycleRequestMove{Request: changed})
+				var apiErr *client.HttpApiError
+				if !errors.As(err, &apiErr) || apiErr.Status != http.StatusConflict || !strings.Contains(apiErr.Message, "Move confirmation expired") {
+					t.Errorf("HTTP start with a stale preparation: %v", err)
+				}
+				start := client.SessionLifecycleRequestMove{Request: request}
+				_, err = api.HTTP.StartSessionLifecycle(ctx, start)
+				if !errors.As(err, &apiErr) || apiErr.Status != http.StatusConflict || apiErr.Code == nil ||
+					*apiErr.Code != "container-capacity-exceeded" || exists("updated") {
+					t.Errorf("HTTP start under low capacity: %v", err)
+				}
+				var receipt client.LifecycleReceipt
+				startResize(func() { receipt, err = api.HTTP.StartSessionLifecycle(ctx, start) })
+				must(err)
+				completion, err := api.HTTP.WaitSessionLifecycle(ctx, receipt)
+				must(err)
+				finished, ok := completion.(client.LifecycleCompletionMoveOutcome)
+				if !ok || receipt.SessionID != id || receipt.OperationID == "" || receipt.OperationID == prepared.OperationID {
+					t.Fatalf("receipt %+v, completion %#v", receipt, completion)
+				}
+				must(finishPhoneLifecycle(finished))
+				result = finished.Outcome
+				if !drain && !missing && !exists("retired") {
+					checkRestartAdmission()
+				}
+			} else {
+				startResize(func() { result, err = state.TerminalMoveSession(ctx, request) })
+				must(err)
+			}
+			move, err := store.LoadMoveOperation(id)
+			must(err)
+			want := "completed"
+			var recovery *string
+			switch {
+			case drain:
+				desired, applied = old, old
+				want, recovery = "interrupted", ptrTo("The resize was accepted and will continue when the daemon resumes.")
+			case missing || strings.HasSuffix(mode, "-removed-on-update"):
+				applied = old
+				want, recovery = "container-resize-deferred", ptrTo("Size saved for the next container.")
+			}
+			if saved := resumeDurableRecord(t, childID); saved == nil || saved.State != child.State {
+				t.Errorf("child changed: %+v", saved)
+			}
+			if web {
+				var french *string
+				if drain {
+					french = ptrTo("Le redimensionnement a été accepté et se poursuivra au redémarrage du démon.")
+				} else if recovery != nil {
+					french = ptrTo("Taille enregistrée pour le prochain conteneur.")
+				}
+				if move != nil || !reflect.DeepEqual(accepted.NoticeIn(l10n.For("fr")), french) || !reflect.DeepEqual(accepted.NoticeIn(l10n.For("en")), recovery) {
+					t.Errorf("web notices %+v, Move operation %+v, want %s", accepted.Notices, move, want)
+				}
+			} else if result.OperationID != prepared.OperationID || result.Outcome != want || result.Error != nil || !reflect.DeepEqual(result.Recovery, recovery) || move != nil {
+				t.Errorf("outcome %+v, Move operation %+v, want %s", result, move, want)
+			}
 		case "parked-resize-capacity":
 			readings.SendReplace(capacityReadings{"local": capacityReadingOf(host, 20)})
 			other := containerLaunch{targetID: "podman", allocation: container(1, 4<<30)}
@@ -731,7 +965,7 @@ func checkParkedContainerUpgrade(t *testing.T, mode string) {
 		if len(record.AdditionalMounts) != 0 || len(runtime.AdditionalMounts) != 0 {
 			t.Error("resize left unexpected mounts")
 		}
-		if sample || mode == "parked-resize-stalled" || mode == "parked-resize-missing" || mode == "parked-resize-absent" {
+		if missing || sample || mode == "parked-resize-stalled" || mode == "parked-resize-missing" || mode == "parked-resize-absent" {
 			if exists("updated") {
 				t.Error("unexpected engine update")
 			}
@@ -744,7 +978,11 @@ func checkParkedContainerUpgrade(t *testing.T, mode string) {
 		}
 		countedWant := applied
 		var pendingWant *core.SessionResourceAllocationContainer
-		if runtime.PendingResize != nil {
+		if drain {
+			checkPending(runtime)
+			countedWant = container(4, 8<<30)
+			pendingWant = &size
+		} else if runtime.PendingResize != nil {
 			t.Errorf("resize still pending: %+v", runtime.PendingResize)
 		}
 		if mode == "parked-resize-error" || mode == "parked-resize-lost" || mode == "parked-resize-disconnect-error" {
@@ -1185,7 +1423,7 @@ func fakeUpgradeEngine(t *testing.T, sessionID, mode string) string {
 	podman, err := os.ReadFile("testdata/container-upgrade.sh")
 	resumeMust(t, err)
 	core.InstallScriptOnlyFake(dir, "podman", string(podman))
-	if mode == "parked-resize-stopped" || !strings.HasPrefix(mode, "parked-resize-") && !slices.Contains([]string{"parked-running", "parked-broken", "parked-fenced", "parked-launching", "parked-settings-late"}, mode) {
+	if mode == "parked-resize-stopped" || mode == "parked-resize-move-stopped" || !strings.HasPrefix(mode, "parked-resize-") && !slices.Contains([]string{"parked-running", "parked-broken", "parked-fenced", "parked-launching", "parked-settings-late"}, mode) {
 		resumeMust(t, os.WriteFile(filepath.Join(dir, "killed"), nil, 0600))
 	}
 	return dir
