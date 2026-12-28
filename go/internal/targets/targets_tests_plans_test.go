@@ -46,92 +46,69 @@ func newFakeExecutor(failAt int) *fakeExecutor {
 	return executor
 }
 
-func emptyRecoveryPlan() *core.TargetRecoveryPlan {
-	return &core.TargetRecoveryPlan{
-		Exists:    core.NewCommandSpec("exists", nil),
-		Inspect:   core.NewCommandSpec("inspect", nil),
-		Start:     core.NewCommandSpec("start", nil),
-		SessionID: testSession,
+func podmanRecoveryPlan(t *testing.T) *core.TargetRecoveryPlan {
+	t.Helper()
+	name := mustResourceName(t, testSession)
+	plan, err := TargetRecoveryPlan(localPodmanLocator(name, core.TargetsPodmanWorkspaceLocator{}), testSession)
+	if err != nil || plan == nil {
+		t.Fatalf("%v %v", plan, err)
 	}
+	return plan
+}
+
+const recoveryListedID = "84f944b60b4915baffae59f396d346335349024ae71327efa37ab6d395c540b1"
+
+func recoveryPodmanList(name, status, session, managed string) core.CommandOutput {
+	return podmanOutput(fmt.Sprintf(`[{"ID":%q,"Names":[%q],"State":%q,"Labels":{%q:%q,%q:%q}}]`,
+		recoveryListedID, name, status, core.SessionLabel, session, core.ManagedLabel, managed))
 }
 
 func TestPodmanTargetRecoveryUsesTheExactLocalOrRemoteContainer(t *testing.T) {
 	name := mustResourceName(t, testSession)
-	local, err := TargetRecoveryPlan(localPodmanLocator(name, core.TargetsPodmanWorkspaceLocator{}), testSession)
-	if err != nil || local == nil {
-		t.Fatalf("%v %v", local, err)
-	}
-	if local.Exists.Program != "sh" {
-		t.Fatal(local.Exists.Program)
-	}
-	if lastArg(&local.Exists) != name {
-		t.Fatalf("%q", local.Exists.Args)
-	}
-	if !strings.Contains(local.Exists.Args[1], "resource_exists podman container \"$1\"") {
-		t.Fatalf("%q", local.Exists.Args)
-	}
-	if !slices.Equal(local.Inspect.Args, []string{"container", "inspect", name}) {
-		t.Fatalf("%q", local.Inspect.Args)
-	}
-	probe := append([]string{"exec", "-i", name}, core.InContainerArgs([]string{"sh", "-c", ":"})...)
-	if local.Probe == nil || local.Probe.Program != "podman" || !slices.Equal(local.Probe.Args, probe) {
-		t.Fatalf("local probe: %+v", local.Probe)
-	}
-	if local.Stop == nil || local.Stop.Program != "podman" || !slices.Equal(local.Stop.Args, []string{"stop", "--time", "0", name}) {
-		t.Fatalf("local stop: %+v", local.Stop)
-	}
-	if !slices.Equal(local.Start.Args, []string{"start", name}) {
-		t.Fatalf("%q", local.Start.Args)
-	}
-
-	remote, err := TargetRecoveryPlan(sshPodmanLocator(name, core.TargetsPodmanWorkspaceLocator{}), testSession)
-	if err != nil || remote == nil {
-		t.Fatalf("%v %v", remote, err)
-	}
-	if remote.Exists.Program != "ssh" {
-		t.Fatal(remote.Exists.Program)
-	}
-	remoteExists := UnwrappedRemoteLine(lastArg(&remote.Exists))
-	if !strings.Contains(remoteExists, "resource_exists podman container") {
-		t.Fatal(remoteExists)
-	}
-	if !strings.HasSuffix(remoteExists, fmt.Sprintf("'mj-podman-exists' '%s'", name)) {
-		t.Fatal(remoteExists)
-	}
-	if remote.Inspect.Program != "ssh" {
-		t.Fatal(remote.Inspect.Program)
-	}
-	if got := UnwrappedRemoteLine(lastArg(&remote.Inspect)); got != fmt.Sprintf("'podman' 'container' 'inspect' '%s'", name) {
-		t.Fatal(got)
-	}
-	if remote.Probe == nil || remote.Probe.Program != "ssh" {
-		t.Fatalf("remote probe: %+v", remote.Probe)
-	}
-	if got := UnwrappedRemoteLine(lastArg(remote.Probe)); !strings.Contains(got, core.JoinRemoteCommand(append([]string{"podman"}, probe...))) {
-		t.Fatal(got)
-	}
-	if remote.Stop == nil || remote.Stop.Program != "ssh" {
-		t.Fatalf("remote stop: %+v", remote.Stop)
-	}
-	if got := UnwrappedRemoteLine(lastArg(remote.Stop)); got != fmt.Sprintf("'podman' 'stop' '--time' '0' '%s'", name) {
-		t.Fatal(got)
-	}
-	if got := UnwrappedRemoteLine(lastArg(&remote.Start)); got != fmt.Sprintf("'podman' 'start' '%s'", name) {
-		t.Fatal(got)
+	for _, locator := range []*core.TargetsTargetLocator{
+		localPodmanLocator(name, core.TargetsPodmanWorkspaceLocator{}),
+		sshPodmanLocator(name, core.TargetsPodmanWorkspaceLocator{}),
+	} {
+		plan, err := TargetRecoveryPlan(locator, testSession)
+		if err != nil || plan == nil || plan.Endpoint.ContainerID != name {
+			t.Fatalf("%v %v", plan, err)
+		}
+		host := func(command core.CommandSpec) core.CommandSpec {
+			if locator.SSH != nil {
+				return core.CommandOverSSH(core.SshTrafficClassControl, command, locator.SSH)
+			}
+			return command
+		}
+		args := []string{"sh", "-c", ":"}
+		probe := core.NewCommandSpec("podman", append([]string{"exec", "-i", recoveryListedID}, core.InContainerArgs(args)...))
+		if locator.SSH != nil {
+			probe = host(core.DrainedContainerExec("podman", recoveryListedID, args))
+		}
+		stop := host(core.NewCommandSpec("podman", []string{"stop", "--time", "0", recoveryListedID}))
+		inspect := host(core.NewCommandSpec("podman", []string{"container", "inspect", recoveryListedID}))
+		start := host(core.NewCommandSpec("podman", []string{"start", recoveryListedID}))
+		executor := listingExecutor(t,
+			listingStep{host(listingCommand("podman")), recoveryPodmanList(name, "running", testSession, "true")},
+			listingStep{probe, core.CommandOutput{Status: 255, Stderr: []byte("Error: OCI runtime error: crun: container not running")}},
+			listingStep{stop, podmanOutput("")},
+			listingStep{inspect, podmanInspection(name, "exited", testSession, "true")},
+			listingStep{start, podmanOutput("")},
+			listingStep{inspect, podmanInspection(name, "running", testSession, "true")},
+			listingStep{probe, podmanOutput("")},
+		)
+		outcome, err := EnsureRecoveryTargetRunning(executor, plan)
+		if err != nil || outcome != core.TargetRecoveryOutcomeStarted {
+			t.Fatalf("%v %v", outcome, err)
+		}
 	}
 }
 
 func TestStoppedOwnedPodmanTargetIsStartedAndReinspected(t *testing.T) {
-	name := mustResourceName(t, testSession)
-	plan, err := TargetRecoveryPlan(localPodmanLocator(name, core.TargetsPodmanWorkspaceLocator{}), testSession)
-	if err != nil {
-		t.Fatal(err)
-	}
+	plan := podmanRecoveryPlan(t)
 	executor := newPodmanPreflightExecutor(
-		podmanOutput(""),
-		podmanInspection("exited", testSession, "true"),
+		recoveryPodmanList(mustResourceName(t, testSession), "exited", testSession, "true"),
 		podmanOutput("container-id\n"),
-		podmanInspection("running", testSession, "true"),
+		podmanInspection(mustResourceName(t, testSession), "running", testSession, "true"),
 		podmanOutput(""),
 	)
 
@@ -139,12 +116,11 @@ func TestStoppedOwnedPodmanTargetIsStartedAndReinspected(t *testing.T) {
 	if err != nil || outcome != core.TargetRecoveryOutcomeStarted {
 		t.Fatalf("%v %v", outcome, err)
 	}
-	if len(executor.seen) != 5 {
+	if len(executor.seen) != 4 {
 		t.Fatalf("%d commands", len(executor.seen))
 	}
 	for index, purpose := range []string{
 		"check for Mjolnir session container",
-		"inspect Mjolnir session container",
 		"start stopped Mjolnir session container",
 		"inspect Mjolnir session container",
 		"probe running Mjolnir session container",
@@ -157,23 +133,23 @@ func TestStoppedOwnedPodmanTargetIsStartedAndReinspected(t *testing.T) {
 
 func TestRunningPodmanTargetIsNotStarted(t *testing.T) {
 	executor := newPodmanPreflightExecutor(
-		podmanOutput(""),
-		podmanInspection("running", testSession, "true"),
+		recoveryPodmanList(mustResourceName(t, testSession), "running", testSession, "true"),
 	)
 
-	outcome, err := EnsureRecoveryTargetRunning(executor, emptyRecoveryPlan())
-	if err != nil || outcome != core.TargetRecoveryOutcomeAlreadyRunning {
-		t.Fatalf("%v %v", outcome, err)
+	parked := parkedForListing(t, localPodmanLocator(mustResourceName(t, testSession), core.TargetsPodmanWorkspaceLocator{}), testSession)
+	state, err := parked.StateWithoutExec(executor)
+	if err != nil || state != ContainerStateRunning {
+		t.Fatalf("%v %v", state, err)
 	}
-	if len(executor.seen) != 2 {
+	if len(executor.seen) != 1 {
 		t.Fatalf("%d commands", len(executor.seen))
 	}
 }
 
 func TestMissingPodmanTargetIsReportedWithoutInspectionOrStart(t *testing.T) {
-	executor := newPodmanPreflightExecutor(core.CommandOutput{Status: 1, Stdout: []byte{}, Stderr: []byte{}})
+	executor := newPodmanPreflightExecutor(podmanOutput("[]"))
 
-	outcome, err := EnsureRecoveryTargetRunning(executor, emptyRecoveryPlan())
+	outcome, err := EnsureRecoveryTargetRunning(executor, podmanRecoveryPlan(t))
 	if err != nil || outcome != core.TargetRecoveryOutcomeMissing {
 		t.Fatalf("%v %v", outcome, err)
 	}
@@ -185,20 +161,19 @@ func TestMissingPodmanTargetIsReportedWithoutInspectionOrStart(t *testing.T) {
 func TestUnsafePodmanTargetStatesAndOwnershipNeverStart(t *testing.T) {
 	for _, testCase := range []struct{ status, session, managed, expected string }{
 		{"paused", testSession, "true", "paused"},
-		{"stopping", testSession, "true", "stopping"},
 		{"exited", "another-session", "true", "another session"},
 		{"exited", testSession, "false", "Mjolnir does not own"},
 	} {
 		executor := newPodmanPreflightExecutor(
-			podmanOutput(""),
-			podmanInspection(testCase.status, testCase.session, testCase.managed),
+			recoveryPodmanList(mustResourceName(t, testSession), testCase.status, testCase.session, testCase.managed),
 		)
 
-		_, err := EnsureRecoveryTargetRunning(executor, emptyRecoveryPlan())
+		plan := podmanRecoveryPlan(t)
+		_, err := EnsureRecoveryTargetRunning(executor, plan)
 		if err == nil || !strings.Contains(err.Error(), testCase.expected) {
 			t.Fatalf("%v", err)
 		}
-		if len(executor.seen) != 2 {
+		if len(executor.seen) != 1 {
 			t.Fatalf("%d commands", len(executor.seen))
 		}
 	}
@@ -206,60 +181,48 @@ func TestUnsafePodmanTargetStatesAndOwnershipNeverStart(t *testing.T) {
 
 func TestPodmanTargetMustStillBeRunningAfterStart(t *testing.T) {
 	executor := newPodmanPreflightExecutor(
-		podmanOutput(""),
-		podmanInspection("exited", testSession, "true"),
+		recoveryPodmanList(mustResourceName(t, testSession), "exited", testSession, "true"),
 		podmanOutput("container-id\n"),
-		podmanInspection("exited", testSession, "true"),
+		podmanInspection(mustResourceName(t, testSession), "exited", testSession, "true"),
 	)
 
-	_, err := EnsureRecoveryTargetRunning(executor, emptyRecoveryPlan())
+	_, err := EnsureRecoveryTargetRunning(executor, podmanRecoveryPlan(t))
 	if err == nil || !strings.Contains(err.Error(), "after start") {
 		t.Fatalf("%v", err)
 	}
 }
 
 func TestPodmanInspectOrStartFailuresStopRecovery(t *testing.T) {
-	plan := &core.TargetRecoveryPlan{
-		Exists:    core.NewCommandSpec("exists", nil).WithPurpose("check test target"),
-		Inspect:   core.NewCommandSpec("inspect", nil).WithPurpose("inspect test target"),
-		Start:     core.NewCommandSpec("start", nil).WithPurpose("start test target"),
-		SessionID: testSession,
-	}
+	plan := podmanRecoveryPlan(t)
 	inspectFailed := newPodmanPreflightExecutor(
-		podmanOutput(""),
-		core.CommandOutput{Status: 125, Stdout: []byte{}, Stderr: []byte("storage unavailable")},
+		recoveryPodmanList(mustResourceName(t, testSession), "exited", testSession, "true"),
+		podmanOutput("container-id\n"),
+		core.CommandOutput{Status: 125, Stderr: []byte("storage unavailable")},
 	)
 	_, err := EnsureRecoveryTargetRunning(inspectFailed, plan)
 	if err == nil || !strings.Contains(err.Error(), "inspect container session target") {
 		t.Fatalf("%v", err)
 	}
-	if len(inspectFailed.seen) != 2 {
+	if len(inspectFailed.seen) != 3 {
 		t.Fatalf("%d commands", len(inspectFailed.seen))
 	}
-
 	startFailed := newPodmanPreflightExecutor(
-		podmanOutput(""),
-		podmanInspection("exited", testSession, "true"),
+		recoveryPodmanList(mustResourceName(t, testSession), "exited", testSession, "true"),
 		core.CommandOutput{Status: 1, Stdout: []byte{}, Stderr: []byte("start refused")},
 	)
 	_, err = EnsureRecoveryTargetRunning(startFailed, plan)
 	if err == nil || !strings.Contains(err.Error(), "start confirmed stopped") {
 		t.Fatalf("%v", err)
 	}
-	if len(startFailed.seen) != 3 {
+	if len(startFailed.seen) != 2 {
 		t.Fatalf("%d commands", len(startFailed.seen))
 	}
 }
 
 func TestRunningPodmanTargetIsProbedBeforeReturningAlreadyRunning(t *testing.T) {
-	name := mustResourceName(t, testSession)
-	plan, err := TargetRecoveryPlan(localPodmanLocator(name, core.TargetsPodmanWorkspaceLocator{}), testSession)
-	if err != nil {
-		t.Fatal(err)
-	}
+	plan := podmanRecoveryPlan(t)
 	executor := newPodmanPreflightExecutor(
-		podmanOutput(""),
-		podmanInspection("running", testSession, "true"),
+		recoveryPodmanList(mustResourceName(t, testSession), "running", testSession, "true"),
 		podmanOutput(""),
 	)
 
@@ -267,12 +230,11 @@ func TestRunningPodmanTargetIsProbedBeforeReturningAlreadyRunning(t *testing.T) 
 	if err != nil || outcome != core.TargetRecoveryOutcomeAlreadyRunning {
 		t.Fatalf("%v %v", outcome, err)
 	}
-	if len(executor.seen) != 3 {
+	if len(executor.seen) != 2 {
 		t.Fatalf("%d commands", len(executor.seen))
 	}
 	for index, purpose := range []string{
 		"check for Mjolnir session container",
-		"inspect Mjolnir session container",
 		"probe running Mjolnir session container",
 	} {
 		if executor.seen[index].Purpose != purpose {
@@ -315,13 +277,12 @@ func TestStaleRunningPodmanTargetIsStoppedAndRestarted(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			executor := newPodmanPreflightExecutor(
-				podmanOutput(""),
-				podmanInspection("running", testSession, "true"),
+				recoveryPodmanList(name, "running", testSession, "true"),
 				core.CommandOutput{Status: 255, Stderr: []byte(tc.stderr)},
 				core.CommandOutput{Status: 255, Stderr: []byte("Error: container 84f944b6 conmon exited prematurely, exit code could not be retrieved: conmon process killed")},
-				podmanInspection("exited", testSession, "true"),
+				podmanInspection(name, "exited", testSession, "true"),
 				podmanOutput("container-id\n"),
-				podmanInspection("running", testSession, "true"),
+				podmanInspection(name, "running", testSession, "true"),
 				podmanOutput(""),
 			)
 
@@ -331,7 +292,6 @@ func TestStaleRunningPodmanTargetIsStoppedAndRestarted(t *testing.T) {
 			}
 			want := []string{
 				"check for Mjolnir session container",
-				"inspect Mjolnir session container",
 				"probe running Mjolnir session container",
 				"stop stale Mjolnir session container",
 				"inspect Mjolnir session container",
@@ -356,33 +316,31 @@ func TestStaleRunningPodmanTargetIsStoppedAndRestarted(t *testing.T) {
 			t.Fatalf("%v %v", parked, err)
 		}
 		stateExec := newPodmanPreflightExecutor(
-			podmanOutput(""),
-			podmanInspection("running", testSession, "true"),
+			recoveryPodmanList(name, "running", testSession, "true"),
 			core.CommandOutput{Status: 255, Stderr: []byte("Error: OCI runtime error: crun: the container `84f944b60b4915baffae59f396d346335349024ae71327efa37ab6d395c540b1` is not running")},
 		)
 		state, err := parked.State(stateExec)
 		if err != nil || state != ContainerStateStopped {
 			t.Fatalf("state=%v err=%v", state, err)
 		}
-		if len(stateExec.seen) != 3 {
-			t.Fatalf("State must be read-only (3 commands), got %d", len(stateExec.seen))
+		if len(stateExec.seen) != 2 {
+			t.Fatalf("State must be read-only (2 commands), got %d", len(stateExec.seen))
 		}
 
 		startExec := newPodmanPreflightExecutor(
-			podmanOutput(""),
-			podmanInspection("running", testSession, "true"),
+			recoveryPodmanList(name, "running", testSession, "true"),
 			core.CommandOutput{Status: 255, Stderr: []byte("Error: OCI runtime error: crun: the container `84f944b60b4915baffae59f396d346335349024ae71327efa37ab6d395c540b1` is not running")},
 			core.CommandOutput{Status: 255, Stderr: []byte("Error: container 84f944b6 conmon exited prematurely: conmon process killed")},
-			podmanInspection("stopped", testSession, "true"),
+			podmanInspection(name, "stopped", testSession, "true"),
 			podmanOutput("container-id\n"),
-			podmanInspection("running", testSession, "true"),
+			podmanInspection(name, "running", testSession, "true"),
 			podmanOutput(""),
 		)
 		if err := parked.Start(startExec); err != nil {
 			t.Fatalf("Start failed: %v", err)
 		}
-		if len(startExec.seen) != 8 {
-			t.Fatalf("got %d commands, want 8", len(startExec.seen))
+		if len(startExec.seen) != 7 {
+			t.Fatalf("got %d commands, want 7", len(startExec.seen))
 		}
 	})
 
@@ -405,21 +363,20 @@ func TestStaleRunningPodmanTargetIsStoppedAndRestarted(t *testing.T) {
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				executor := newPodmanPreflightExecutor(
-					podmanOutput(""),
-					podmanInspection("running", testSession, "true"),
+					recoveryPodmanList(name, "running", testSession, "true"),
 					core.CommandOutput{Status: 255, Stderr: []byte("Error: OCI runtime error: crun: the container `84f944b60b4915baffae59f396d346335349024ae71327efa37ab6d395c540b1` is not running")},
 					core.CommandOutput{Status: 255, Stderr: []byte("Error: container 84f944b6 conmon exited prematurely: conmon process killed")},
-					podmanInspection("exited", testSession, "true"),
+					podmanInspection(name, "exited", testSession, "true"),
 					podmanOutput("container-id\n"),
-					podmanInspection("running", testSession, "true"),
+					podmanInspection(name, "running", testSession, "true"),
 					tc.probe,
 				)
 				_, err := EnsureRecoveryTargetRunning(executor, plan)
 				if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
 					t.Fatalf("got %v, want substring %q", err, tc.wantErr)
 				}
-				if len(executor.seen) != 8 {
-					t.Fatalf("got %d commands, want 8", len(executor.seen))
+				if len(executor.seen) != 7 {
+					t.Fatalf("got %d commands, want 7", len(executor.seen))
 				}
 			})
 		}
@@ -427,11 +384,7 @@ func TestStaleRunningPodmanTargetIsStoppedAndRestarted(t *testing.T) {
 }
 
 func TestRunningPodmanProbeUnrelatedFailureNeverStopsContainer(t *testing.T) {
-	name := mustResourceName(t, testSession)
-	plan, err := TargetRecoveryPlan(localPodmanLocator(name, core.TargetsPodmanWorkspaceLocator{}), testSession)
-	if err != nil {
-		t.Fatal(err)
-	}
+	plan := podmanRecoveryPlan(t)
 	for _, stderr := range []string{
 		"ssh: connect to host example.test port 22: Connection refused",
 		"Warning: Identity file /home/user/container not running/id_ed25519 not accessible: No such file or directory.\nssh: connect to host example.test port 22: Permission denied",
@@ -449,26 +402,21 @@ func TestRunningPodmanProbeUnrelatedFailureNeverStopsContainer(t *testing.T) {
 		"Error: OCI runtime error: runc: cannot exec in a paused container (use --ignore-paused to override)",
 	} {
 		executor := newPodmanPreflightExecutor(
-			podmanOutput(""),
-			podmanInspection("running", testSession, "true"),
+			recoveryPodmanList(mustResourceName(t, testSession), "running", testSession, "true"),
 			core.CommandOutput{Status: 255, Stderr: []byte(stderr)},
 		)
 		_, err := EnsureRecoveryTargetRunning(executor, plan)
 		if err == nil || !strings.Contains(err.Error(), "probe running container session target") {
 			t.Fatalf("stderr=%q: expected probe error, got %v", stderr, err)
 		}
-		if len(executor.seen) != 3 {
+		if len(executor.seen) != 2 {
 			t.Fatalf("stderr=%q: must not stop or start after unrelated probe error, ran %d commands", stderr, len(executor.seen))
 		}
 	}
 }
 
 func TestStaleRunningPodmanStopFailureRefusesStart(t *testing.T) {
-	name := mustResourceName(t, testSession)
-	plan, err := TargetRecoveryPlan(localPodmanLocator(name, core.TargetsPodmanWorkspaceLocator{}), testSession)
-	if err != nil {
-		t.Fatal(err)
-	}
+	plan := podmanRecoveryPlan(t)
 	for _, tc := range []struct {
 		name      string
 		stopOut   core.CommandOutput
@@ -478,19 +426,19 @@ func TestStaleRunningPodmanStopFailureRefusesStart(t *testing.T) {
 		{
 			name:      "still running with stop error",
 			stopOut:   core.CommandOutput{Status: 125, Stderr: []byte("stop failed")},
-			afterStop: podmanInspection("running", testSession, "true"),
+			afterStop: podmanInspection(mustResourceName(t, testSession), "running", testSession, "true"),
 			wantErr:   "stop stale running container session target",
 		},
 		{
 			name:      "still running with zero stop exit",
 			stopOut:   podmanOutput(""),
-			afterStop: podmanInspection("running", testSession, "true"),
+			afterStop: podmanInspection(mustResourceName(t, testSession), "running", testSession, "true"),
 			wantErr:   "still reported",
 		},
 		{
 			name:      "transitional stopping state",
 			stopOut:   core.CommandOutput{Status: 125, Stderr: []byte("conmon dead")},
-			afterStop: podmanInspection("stopping", testSession, "true"),
+			afterStop: podmanInspection(mustResourceName(t, testSession), "stopping", testSession, "true"),
 			wantErr:   "stopping",
 		},
 		{
@@ -502,8 +450,7 @@ func TestStaleRunningPodmanStopFailureRefusesStart(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			executor := newPodmanPreflightExecutor(
-				podmanOutput(""),
-				podmanInspection("running", testSession, "true"),
+				recoveryPodmanList(mustResourceName(t, testSession), "running", testSession, "true"),
 				core.CommandOutput{Status: 255, Stderr: []byte("Error: OCI runtime error: crun: the container `84f944b60b4915baffae59f396d346335349024ae71327efa37ab6d395c540b1` is not running")},
 				tc.stopOut,
 				tc.afterStop,
@@ -512,7 +459,7 @@ func TestStaleRunningPodmanStopFailureRefusesStart(t *testing.T) {
 			if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
 				t.Fatalf("got %v, want substring %q", err, tc.wantErr)
 			}
-			if len(executor.seen) != 5 {
+			if len(executor.seen) != 4 {
 				t.Fatalf("must not run Start when reconcile fails, ran %d commands", len(executor.seen))
 			}
 		})
@@ -529,13 +476,28 @@ func TestDockerTargetRecoveryHasNoPodmanProbeOrStop(t *testing.T) {
 	if err != nil || plan == nil {
 		t.Fatalf("%v %v", plan, err)
 	}
-	if plan.Probe != nil || plan.Stop != nil {
-		t.Fatalf("Docker recovery plan should not set Probe/Stop: %+v", plan)
+	if plan.Exists.Program != "docker" || !slices.Equal(plan.Exists.Args, []string{"container", "ls", "--all", "--no-trunc", "--format", "{{.ID}} {{.Names}}"}) {
+		t.Fatalf("%s %q", plan.Exists.Program, plan.Exists.Args)
+	}
+	for _, state := range []string{"running", "stopping"} {
+		executor := listingExecutor(t,
+			listingStep{listingCommand("docker"), podmanOutput(recoveryListedID + " " + name + "\n")},
+			listingStep{core.EngineCommand("docker", []string{"container", "inspect", recoveryListedID}), podmanInspection(name, state, testSession, "true")},
+		)
+		outcome, err := EnsureRecoveryTargetRunning(executor, plan)
+		if state == "running" {
+			if err != nil || outcome != core.TargetRecoveryOutcomeAlreadyRunning {
+				t.Fatalf("%v %v", outcome, err)
+			}
+		} else if err == nil || !strings.Contains(err.Error(), "stopping") {
+			t.Fatalf("expected refusal to start stopping container, got %v", err)
+		}
 	}
 }
 
 type stalePodmanRaceEngine struct {
 	mu             sync.Mutex
+	containerName  string
 	ownerSession   string
 	dbStatus       string
 	alive          bool
@@ -552,9 +514,7 @@ func (e *stalePodmanRaceEngine) newExecutor() *testExecutor {
 	exec := &testExecutor{}
 	exec.execute = func(command *core.CommandSpec) (core.CommandOutput, error) {
 		switch command.Purpose {
-		case "check for Mjolnir session container":
-			return podmanOutput(""), nil
-		case "inspect Mjolnir session container":
+		case "check for Mjolnir session container", "inspect Mjolnir session container":
 			e.mu.Lock()
 			status := e.dbStatus
 			if status == "stopping" {
@@ -562,7 +522,10 @@ func (e *stalePodmanRaceEngine) newExecutor() *testExecutor {
 			}
 			owner := e.ownerSession
 			e.mu.Unlock()
-			return podmanInspection(status, owner, "true"), nil
+			if command.Purpose == "check for Mjolnir session container" {
+				return recoveryPodmanList(e.containerName, status, owner, "true"), nil
+			}
+			return podmanInspection(e.containerName, status, owner, "true"), nil
 		case "probe running Mjolnir session container":
 			e.mu.Lock()
 			alive := e.alive
@@ -640,11 +603,12 @@ func TestConcurrentStalePodmanRecoverySerializesAcrossSharedContainer(t *testing
 	}
 
 	engine := &stalePodmanRaceEngine{
-		ownerSession: ownerSession,
-		dbStatus:     "running",
-		alive:        false,
-		stopEntered:  make(chan struct{}),
-		releaseStop:  make(chan struct{}),
+		containerName: name,
+		ownerSession:  ownerSession,
+		dbStatus:      "running",
+		alive:         false,
+		stopEntered:   make(chan struct{}),
+		releaseStop:   make(chan struct{}),
 	}
 
 	// Start child A's recovery and pause it mid-stop.
@@ -772,11 +736,12 @@ func TestContainerRecoveryLockHonorsCancellationAndPausesDeadline(t *testing.T) 
 		t.Fatalf("%v %v", plan, err)
 	}
 	engine := &stalePodmanRaceEngine{
-		ownerSession: ownerSession,
-		dbStatus:     "running",
-		alive:        false,
-		stopEntered:  make(chan struct{}),
-		releaseStop:  make(chan struct{}),
+		containerName: name,
+		ownerSession:  ownerSession,
+		dbStatus:      "running",
+		alive:         false,
+		stopEntered:   make(chan struct{}),
+		releaseStop:   make(chan struct{}),
 	}
 
 	var releaseOnce sync.Once
@@ -1769,19 +1734,27 @@ func TestApplePullPolicyPreparesMutableAndPinnedImages(t *testing.T) {
 func TestAppleCleanupConfirmsAbsenceByTheExactProvisionedContainerID(t *testing.T) {
 	containerID := mustResourceName(t, testSession)
 	locator := &core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorAppleContainer, ContainerID: containerID}
-	stillLive := newPodmanPreflightExecutor(podmanOutput(fmt.Sprintf("unrelated-id\n%s\n", containerID)))
+	const row = `{"configuration":{"id":%q,"labels":{"dev.mj.managed":"true","dev.mj.session":%q}},"status":{"state":"running"}}`
+	unrelated := fmt.Sprintf(row, "unrelated-id", testSession)
+	owned := fmt.Sprintf(row, containerID, testSession)
+	stillLive := newPodmanPreflightExecutor(podmanOutput("[" + unrelated + "," + owned + "]"))
 
 	absent, err := CleanupTargetIsConfirmedAbsent(locator, testSession, stillLive)
 	if err != nil || absent {
 		t.Fatalf("%v %v", absent, err)
 	}
-	if !slices.Equal(stillLive.seen[0].Args, []string{"list", "--all", "--quiet"}) {
+	if !slices.Equal(stillLive.seen[0].Args, []string{"list", "--all", "--format", "json"}) {
 		t.Fatalf("%q", stillLive.seen[0].Args)
 	}
 
-	gone := newPodmanPreflightExecutor(podmanOutput("unrelated-id\n"))
+	gone := newPodmanPreflightExecutor(podmanOutput("[" + unrelated + "]"))
 	if absent, err := CleanupTargetIsConfirmedAbsent(locator, testSession, gone); err != nil || !absent {
 		t.Fatalf("%v %v", absent, err)
+	}
+
+	malformed := newPodmanPreflightExecutor(podmanOutput(fmt.Sprintf(`[{"id":%q}]`, containerID)))
+	if absent, err := CleanupTargetIsConfirmedAbsent(locator, testSession, malformed); err == nil || absent {
+		t.Fatalf("malformed listing: absent = %v, err = %v", absent, err)
 	}
 
 	failed := newPodmanPreflightExecutor(core.CommandOutput{Status: 1, Stdout: []byte{}, Stderr: []byte("service unavailable")})
@@ -2663,5 +2636,63 @@ func TestBareProjectPlanLeavesProjectValidationToDialogAndLaunch(t *testing.T) {
 	}
 	if strings.Contains(lastArg(&close.Scripts()[0]), "/srv/project") {
 		t.Fatal(lastArg(&close.Scripts()[0]))
+	}
+}
+
+func TestAppleParkedContainerRequiresOwnership(t *testing.T) {
+	id := mustResourceName(t, testSession)
+	owner := testSession
+	parked, err := ParkedContainerOf(&core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorAppleContainer, ContainerID: id, BorrowedFrom: &owner}, borrowedChild)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name   string
+		labels any
+		owned  bool
+	}{
+		{"owned", map[string]string{core.ManagedLabel: "true", core.SessionLabel: testSession}, true},
+		{"another session", map[string]string{core.ManagedLabel: "true", core.SessionLabel: borrowedChild}, false},
+		{"unmanaged", map[string]string{core.ManagedLabel: "false", core.SessionLabel: testSession}, false},
+		{"missing labels", nil, false},
+		{"unreadable session", map[string]any{core.ManagedLabel: "true", core.SessionLabel: 42}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			config := map[string]any{"id": id}
+			if tc.labels != nil {
+				config["labels"] = tc.labels
+			}
+			started := false
+			executor := &testExecutor{execute: func(cmd *core.CommandSpec) (core.CommandOutput, error) {
+				switch cmd.Args[0] {
+				case "start":
+					started = true
+					return core.CommandOutput{}, nil
+				case "list":
+					if slices.Contains(cmd.Args, "--quiet") {
+						if started || slices.Contains(cmd.Args, "--all") {
+							return podmanOutput(id + "\n"), nil
+						}
+						return podmanOutput(""), nil
+					}
+					status := "stopped"
+					if started {
+						status = "running"
+					}
+					data, err := json.Marshal([]any{map[string]any{"configuration": config, "status": status}})
+					return core.CommandOutput{Stdout: data}, err
+				default:
+					t.Fatalf("unexpected command %v", cmd)
+					return core.CommandOutput{}, nil
+				}
+			}}
+			state, err := parked.StateWithoutExec(executor)
+			if (err == nil) != tc.owned || (tc.owned && state != ContainerStateStopped) {
+				t.Errorf("StateWithoutExec = (%v, %v), owned = %v", state, err, tc.owned)
+			}
+			if err := parked.Start(executor); (err == nil) != tc.owned || started != tc.owned {
+				t.Errorf("Start = %v, issued start = %v, owned = %v", err, started, tc.owned)
+			}
+		})
 	}
 }

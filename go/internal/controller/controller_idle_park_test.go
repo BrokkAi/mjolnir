@@ -109,15 +109,14 @@ func (w *topLevelWakeTarget) Execute(command *core.CommandSpec) (core.CommandOut
 		}
 	case "check for Mjolnir Docker session container":
 		w.recordPurpose(command.Purpose)
-		return core.CommandOutput{}, nil
+		return dockerListing(w.t, core.LatchRelaySession), nil
 	case "inspect Mjolnir Docker session container":
 		w.recordPurpose(command.Purpose)
 		status := "exited"
 		if w.started {
 			status = "running"
 		}
-		data, err := json.Marshal([]any{map[string]any{"Config": map[string]any{"Labels": map[string]string{core.ManagedLabel: "true", core.SessionLabel: core.LatchRelaySession}}, "State": map[string]string{"Status": status}}})
-		return core.CommandOutput{Stdout: data}, err
+		return recoveryInspect(w.t, core.LatchRelaySession, core.LatchRelaySession, status), nil
 	case "start stopped Mjolnir Docker session container":
 		w.recordPurpose(command.Purpose)
 		w.started = true
@@ -286,6 +285,9 @@ func TestWakeOfATopLevelSessionWhoseContainerIsGoneOffersItsRecoveryCopy(t *test
 		{"removing", checkpoint, core.SessionStateError, "Resume the session"},
 	} {
 		record := parked
+		if test.container == "removing" {
+			parkDuringRemoval(&controller, &record)
+		}
 		record.Checkpoint = test.checkpoint
 		requireNoError(t, store.SaveSession(&record))
 		controller.State.Sessions.Insert(record.ID, record)

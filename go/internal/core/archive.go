@@ -1420,7 +1420,7 @@ func (p CanonicalQueuedPrompt) RelayCommand() (RelayCommand, error) {
 				return nil, fmt.Errorf("decode ACP content for restored queued command %s: %w", p.CommandID, err)
 			}
 		}
-		return RelayCommandPrompt{Prompt: blocks}, nil
+		return RelayCommandPrompt{Prompt: blocks, PreparedRestart: p.PreparedRestart}, nil
 	}
 	return nil, fmt.Errorf("unknown queue kind %q", p.Kind.Kind)
 }
@@ -1430,8 +1430,9 @@ type CanonicalQueuedPrompt struct {
 	Kind      CanonicalQueuedCommandKind `json:"kind"`
 	// Content holds ACP content blocks in their JSON representation. A
 	// queued configuration change carries the composer text that produced it.
-	Content    []json.RawMessage `json:"content"`
-	QueuedAtMs int64             `json:"queued_at_ms"`
+	Content         []json.RawMessage `json:"content"`
+	QueuedAtMs      int64             `json:"queued_at_ms"`
+	PreparedRestart bool              `json:"prepared_restart,omitempty" serde:"default"`
 }
 
 // MarshalJSON omits Kind for a prompt.
@@ -1443,15 +1444,19 @@ func (p CanonicalQueuedPrompt) MarshalJSON() ([]byte, error) {
 	members = append(members,
 		transcriptMember{"content", transcriptNonNilValues(p.Content)},
 		transcriptMember{"queued_at_ms", p.QueuedAtMs})
+	if p.PreparedRestart {
+		members = append(members, transcriptMember{"prepared_restart", true})
+	}
 	return transcriptMarshalMembers(members)
 }
 
 func (p *CanonicalQueuedPrompt) UnmarshalJSON(data []byte) error {
 	type plain struct {
-		CommandID  string                     `json:"command_id"`
-		Kind       CanonicalQueuedCommandKind `json:"kind" serde:"default"`
-		Content    []json.RawMessage          `json:"content"`
-		QueuedAtMs int64                      `json:"queued_at_ms"`
+		CommandID       string                     `json:"command_id"`
+		Kind            CanonicalQueuedCommandKind `json:"kind" serde:"default"`
+		Content         []json.RawMessage          `json:"content"`
+		QueuedAtMs      int64                      `json:"queued_at_ms"`
+		PreparedRestart bool                       `json:"prepared_restart,omitempty" serde:"default"`
 	}
 	var v plain
 	if err := transcriptStrictDecode(data, &v, true); err != nil {
@@ -1565,17 +1570,22 @@ func (m *CanonicalMailbox) IsEmpty() bool {
 		m.QuotaInput.IsEmpty()
 }
 
+// Blocks returns all retained input, including input that returns to
+// pending if a queued command is removed. It can span multiple messages.
+func (q CanonicalQuotaInput) Blocks() []json.RawMessage {
+	blocks := slices.Clone(q.Pending)
+	for _, byCommand := range []map[string][]json.RawMessage{q.Claimed, q.Steered} {
+		for _, id := range slices.Sorted(maps.Keys(byCommand)) {
+			blocks = append(blocks, byCommand[id]...)
+		}
+	}
+	return blocks
+}
+
 // Validate checks the shape the worker's own admission guarantees, again
 // before an archive or seed can become relay state.
 func (m *CanonicalMailbox) Validate() error {
-	blocks := slices.Clone(m.QuotaInput.Pending)
-	for _, commandID := range slices.Sorted(maps.Keys(m.QuotaInput.Claimed)) {
-		blocks = append(blocks, m.QuotaInput.Claimed[commandID]...)
-	}
-	for _, commandID := range slices.Sorted(maps.Keys(m.QuotaInput.Steered)) {
-		blocks = append(blocks, m.QuotaInput.Steered[commandID]...)
-	}
-	for _, block := range blocks {
+	for _, block := range m.QuotaInput.Blocks() {
 		var decoded acpschema.ContentBlock
 		if err := json.Unmarshal(block, &decoded); err != nil {
 			return fmt.Errorf("invalid archived quota input block: %w", err)

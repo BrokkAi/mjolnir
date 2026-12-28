@@ -1261,7 +1261,7 @@ func TestWakeStartsTheStoppedContainerOfAParkedChild(t *testing.T) {
 			controller.State.Sessions.Insert(core.LatchRelaySession, record)
 			executor := newWakeTarget(t)
 			executor.container.setStatus(status)
-			if record.Target.(core.TargetLocatorLocalDocker).BorrowedFrom == nil {
+			if docker, ok := record.Target.(core.TargetLocatorLocalDocker); ok && docker.BorrowedFrom == nil {
 				executor.container.owner = core.LatchRelaySession
 			}
 			return executor
@@ -1274,7 +1274,7 @@ func TestWakeStartsTheStoppedContainerOfAParkedChild(t *testing.T) {
 			if err == nil || !strings.Contains(err.Error(), want) {
 				t.Fatalf("%s: error = %v, want %q", name, err, want)
 			}
-			if slices.Contains(executor.recordedPurposes(), "start stopped Mjolnir Docker session container") {
+			if slices.Contains(executor.recordedPurposes(), "start stopped Mjolnir Docker session container") || slices.Contains(executor.recordedPurposes(), "start stopped Mjolnir session container") {
 				t.Fatalf("%s: the container was started", name)
 			}
 			record, err := store.LoadSessionRecord(core.LatchRelaySession)
@@ -1286,11 +1286,13 @@ func TestWakeStartsTheStoppedContainerOfAParkedChild(t *testing.T) {
 
 		executor := park(borrowed, "missing")
 		requireRefused("missing", executor, wake(executor), "no longer exists")
-		executor = park(borrowed, "removing")
+		removing := borrowed
+		parkDuringRemoval(&controller, &removing)
+		executor = park(removing, "removing")
 		requireRefused("removal interrupted", executor, wake(executor), "Close the sub-agent")
 
 		executor = park(borrowed, "exited")
-		executor.container.owner = "another-session"
+		executor.container.foreignLabel = true
 		requireRefused("foreign", executor, wake(executor), "owned by another session")
 
 		parent, err := store.ReadDurableSessionRecord(parkParentID)

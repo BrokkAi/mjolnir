@@ -121,6 +121,7 @@ func checkUpgradeConnection(t *testing.T, tc upgradeConnectionCase) {
 	requireNoError(t, err)
 	record := controller.State.Sessions.GetMut(id)
 	plan := targets.ContainerUpgradeTestPlan(id)
+	plan.SourceID = fixtureEngineID
 	_, err = store.BeginContainerUpgrade(id, plan.OperationID, new(atomic.Bool), plan, nil)
 	requireNoError(t, err)
 	backend, err := targets.BackendLocator(record.Target, record, &controller.Config)
@@ -155,14 +156,19 @@ func checkUpgradeConnection(t *testing.T, tc upgradeConnectionCase) {
 		if command.Purpose == "probe Mjolnir worker daemon liveness" {
 			return core.CommandOutput{Stdout: []byte("alive\n")}, nil
 		}
+		container := plan.SourceID
+		if replaced {
+			container = strings.Repeat("b", 64)
+		}
+		if command.Purpose == "check for Mjolnir session container" {
+			return podmanListingWithID(t, id, id, "running", container), nil
+		}
 		if !strings.HasPrefix(command.Purpose, "inspect ") {
 			return core.CommandOutput{}, nil
 		}
 		labels := map[string]string{"dev.mj.managed": "true", "dev.mj.session": id}
-		container := plan.SourceID
 		if replaced {
 			labels["dev.mj.container-upgrade"] = plan.OperationID
-			container = "replacement"
 		}
 		output, err := json.Marshal([]map[string]any{{
 			"Id": container, "Name": name, "Image": "sha256:source", "ImageName": "session-base",
