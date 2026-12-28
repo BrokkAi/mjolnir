@@ -112,6 +112,9 @@ func (r *RuntimeState) SelectProviderProfile(ctx context.Context, request client
 			ResourceAllocation:      request.ResourceAllocation,
 			ClearResourceAllocation: request.ClearResourceAllocation,
 		}
+		if _, err := config.EnsureTargetEnabled(current.targetID); err != nil {
+			return "", err
+		}
 		snapshot := controller.Controller{Config: config, State: current.state}
 		resolved, err := snapshot.ResolveMoveEnvironment(current.source, selection, current.previous, r.moveHostLimits(ctx, &config))
 		if err != nil {
@@ -119,9 +122,6 @@ func (r *RuntimeState) SelectProviderProfile(ctx context.Context, request client
 				return "", err
 			}
 			return "", core.RefusalPrecondition(err.Error())
-		}
-		if _, err := config.EnsureTargetEnabled(current.targetID); err != nil {
-			return "", err
 		}
 		executor := core.NewCancellableProcessExecutor(new(atomic.Bool))
 		defer executor.CancelOnDrop().Cancel()
