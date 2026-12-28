@@ -321,7 +321,7 @@ func terminalSuspendPreflight(ctx context.Context, state *serverState, r *http.R
 	if err != nil {
 		return nil, err
 	}
-	preflight.LocalizeKeepDirs(requestLocalizer(ctx))
+	preflight.Localize(requestLocalizer(ctx))
 	return JSONResponse(http.StatusOK, preflight), nil
 }
 

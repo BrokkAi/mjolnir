@@ -1749,7 +1749,7 @@ func TestInPlaceMoveDrainsTheQueueOfANativeSource(t *testing.T) { //nolint:tpara
 	gate := core.NewRecoveryGate()
 	// A worker-owned review can outlive a foreground Move; its compatible
 	// reservation must not exclude the completion work Move waits for.
-	review, err := gate.ReserveWhenIdle(ctx, core.LatchRelaySession)
+	review, err := gate.ReserveWhenIdle(ctx, core.LatchRelaySession, nil)
 	moveSessionMust(t, err)
 	acceptance, refusal := gate.TryStart(core.LatchRelaySession, core.BackgroundWorkDelegationDelivery)
 	if refusal != nil {
