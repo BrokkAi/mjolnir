@@ -966,3 +966,28 @@ func TestMigrationRewritesRetainedMovesLeasesAndHostHistory(t *testing.T) {
 		t.Fatal(seen)
 	}
 }
+
+func TestMigrationRewriteSharedSourceSSH(t *testing.T) {
+	_, _, spec := rewriteFixture(t)
+	spec.OldDataRoot = filepath.Join(spec.OldHome, "data")
+	for _, shared := range []bool{false, true} {
+		spec.SharedSourceRoot = shared
+		wire := rewriteTestJSON(t, spec)
+		if strings.Contains(wire, "shared_source_root") != shared {
+			t.Fatalf("unexpected source flag in %s", wire)
+		}
+		var decoded MigrationRewriteSpec
+		schemaTestMust(t, json.Unmarshal([]byte(wire), &decoded))
+		key := filepath.Join(spec.OldDataRoot, "id")
+		runtime := core.TargetRuntimeSettings{Connection: core.TargetConnectionSsh{SSH: core.SshConnection{Host: "remote", IdentityFile: &key, ExtraArgs: []string{"-i", "~/data/extra"}}}}
+		rewriteRuntime(&runtime, "", false, &decoded)
+		ssh := runtime.Connection.(core.TargetConnectionSsh).SSH
+		wantKey, wantArg := filepath.Join(spec.NewHome, "data/id"), "~/data/extra"
+		if shared {
+			wantKey, wantArg = filepath.Join(spec.NewConfigRoot, "id"), filepath.Join(spec.NewConfigRoot, "extra")
+		}
+		if *ssh.IdentityFile != wantKey || ssh.ExtraArgs[1] != wantArg {
+			t.Fatalf("shared=%v: got %q, %q; want %q, %q", shared, *ssh.IdentityFile, ssh.ExtraArgs, wantKey, wantArg)
+		}
+	}
+}

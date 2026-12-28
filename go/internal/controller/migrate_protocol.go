@@ -345,6 +345,8 @@ type HelloAck struct {
 	HomeDir                   string            `json:"home_dir"`
 	DataDir                   string            `json:"data_dir"`
 	ConfigDir                 string            `json:"config_dir"`
+	SharedRoots               bool              `json:"shared_roots"`
+	reportsSharedRoots        bool              // Older receivers cannot rewrite data aliases.
 	SessionwikiDb             string            `json:"sessionwiki_db"`
 	DestinationStatus         DestinationStatus `json:"destination_status"`
 	SessionwikiStatus         SessionWikiStatus `json:"sessionwiki_status"`
@@ -366,6 +368,7 @@ func (a *HelloAck) UnmarshalJSON(data []byte) error {
 		HomeDir                   string            `json:"home_dir"`
 		DataDir                   string            `json:"data_dir"`
 		ConfigDir                 string            `json:"config_dir"`
+		SharedRoots               *bool             `json:"shared_roots"`
 		SessionwikiDb             string            `json:"sessionwiki_db"`
 		DestinationStatus         json.RawMessage   `json:"destination_status"`
 		SessionwikiStatus         SessionWikiStatus `json:"sessionwiki_status"`
@@ -385,6 +388,8 @@ func (a *HelloAck) UnmarshalJSON(data []byte) error {
 		return err
 	}
 	*a = HelloAck{
+		SharedRoots:               decoded.SharedRoots != nil && *decoded.SharedRoots,
+		reportsSharedRoots:        decoded.SharedRoots != nil,
 		StageID:                   decoded.StageID,
 		MjVersion:                 decoded.MjVersion,
 		SchemaVersion:             decoded.SchemaVersion,

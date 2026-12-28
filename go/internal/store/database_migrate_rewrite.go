@@ -23,13 +23,14 @@ type SourceTemplateMap = map[string]map[string]string
 // MigrationRewriteSpec says how a fenced staged store is rewritten for its
 // new controller host. Serialized between hosts as serde writes it.
 type MigrationRewriteSpec struct {
-	ExpectedFence StoreFenceRecord `json:"expected_fence"`
-	OldDataRoot   string           `json:"old_data_root"`
-	NewDataRoot   string           `json:"new_data_root"`
-	OldConfigRoot string           `json:"old_config_root"`
-	NewConfigRoot string           `json:"new_config_root"`
-	OldHome       string           `json:"old_home"`
-	NewHome       string           `json:"new_home"`
+	SharedSourceRoot bool             `json:"shared_source_root,omitempty" serde:"default"`
+	ExpectedFence    StoreFenceRecord `json:"expected_fence"`
+	OldDataRoot      string           `json:"old_data_root"`
+	NewDataRoot      string           `json:"new_data_root"`
+	OldConfigRoot    string           `json:"old_config_root"`
+	NewConfigRoot    string           `json:"new_config_root"`
+	OldHome          string           `json:"old_home"`
+	NewHome          string           `json:"new_home"`
 	// RemoteTemplateIDs is a set (Rust's BTreeSet): sorted and unique when
 	// serialized.
 	RemoteTemplateIDs []string           `json:"remote_template_ids"`
@@ -40,6 +41,21 @@ type MigrationRewriteSpec struct {
 	SourceTemplates   SourceTemplateMap `json:"source_templates"`
 	PinnedMemoryKeys  map[string]string `json:"pinned_memory_keys"`
 	StagedSessionsDir string            `json:"staged_sessions_dir"`
+}
+
+// ConfigAlias is the other spelling of the configuration root on the source.
+func (s *MigrationRewriteSpec) ConfigAlias() string {
+	if s.SharedSourceRoot {
+		return s.OldDataRoot
+	}
+	return ""
+}
+
+func (s *MigrationRewriteSpec) migrationPaths() core.MigrationPaths {
+	return core.MigrationPaths{
+		OldConfig: s.OldConfigRoot, ConfigAlias: s.ConfigAlias(), NewConfig: s.NewConfigRoot,
+		OldHome: s.OldHome, NewHome: s.NewHome,
+	}
 }
 
 // MarshalJSON writes the maps as serde writes a BTreeMap: sorted, and {}
@@ -55,7 +71,7 @@ func (s *MigrationRewriteSpec) remoteTemplate(id string) bool {
 	return slices.Contains(s.RemoteTemplateIDs, id)
 }
 
-// UnmarshalJSON requires every field, as serde's derive does, and refuses a
+// UnmarshalJSON defaults the optional shared-root flag and refuses a
 // null map value where serde wants a string or a map.
 func (s *MigrationRewriteSpec) UnmarshalJSON(data []byte) error {
 	type plain MigrationRewriteSpec
@@ -226,25 +242,25 @@ func rewriteRuntime(runtime *core.TargetRuntimeSettings, localKind string, hasLo
 		ssh := cloneSSHConnection(connection.SSH)
 		if hasLocalKind {
 			if ssh.IdentityFile != nil {
-				core.RelocateEc2Path(ssh.IdentityFile, spec.OldConfigRoot, spec.NewConfigRoot)
+				spec.migrationPaths().RelocateEc2Path(ssh.IdentityFile)
 			}
-			core.RelocateEc2SSHArgs(ssh.ExtraArgs, spec.OldConfigRoot, spec.NewConfigRoot)
+			spec.migrationPaths().RelocateEc2SSHArgs(ssh.ExtraArgs)
 		} else {
 			if ssh.IdentityFile != nil {
-				core.RelocateSSHIdentityPath(ssh.IdentityFile, spec.OldConfigRoot, spec.NewConfigRoot, spec.OldHome, spec.NewHome)
+				spec.migrationPaths().RelocateSSHIdentityPath(ssh.IdentityFile)
 			}
-			core.RelocateSSHArgs(ssh.ExtraArgs, spec.OldConfigRoot, spec.NewConfigRoot, spec.OldHome, spec.NewHome)
+			spec.migrationPaths().RelocateSSHArgs(ssh.ExtraArgs)
 		}
 		connection.SSH = ssh
 		runtime.Connection = connection
 	case core.TargetConnectionAws:
 		if connection.IdentityFile != nil {
 			identity := *connection.IdentityFile
-			core.RelocateSSHIdentityPath(&identity, spec.OldConfigRoot, spec.NewConfigRoot, spec.OldHome, spec.NewHome)
+			spec.migrationPaths().RelocateSSHIdentityPath(&identity)
 			connection.IdentityFile = &identity
 		}
 		connection.SSHArgs = slices.Clone(connection.SSHArgs)
-		core.RelocateSSHArgs(connection.SSHArgs, spec.OldConfigRoot, spec.NewConfigRoot, spec.OldHome, spec.NewHome)
+		spec.migrationPaths().RelocateSSHArgs(connection.SSHArgs)
 		runtime.Connection = connection
 	case core.TargetConnectionLocal:
 	}
@@ -265,12 +281,12 @@ func rewriteWorktree(worktree *core.ManagedWorktree, spec *MigrationRewriteSpec)
 	case core.ManagedWorktreeTargetLocal:
 		ssh := core.SshTargetFromSshConnection(&spec.SourceSSH)
 		ssh.SSHArgs = slices.Clone(ssh.SSHArgs)
-		core.RelocateEc2SSHArgs(ssh.SSHArgs, spec.OldConfigRoot, spec.NewConfigRoot)
+		spec.migrationPaths().RelocateEc2SSHArgs(ssh.SSHArgs)
 		worktree.Target = core.ManagedWorktreeTargetSsh{Destination: ssh.Destination, SSHArgs: ssh.SSHArgs, Os: ssh.Os}
 		return true
 	case core.ManagedWorktreeTargetSsh:
 		target.SSHArgs = slices.Clone(target.SSHArgs)
-		core.RelocateSSHArgs(target.SSHArgs, spec.OldConfigRoot, spec.NewConfigRoot, spec.OldHome, spec.NewHome)
+		spec.migrationPaths().RelocateSSHArgs(target.SSHArgs)
 		worktree.Target = target
 	}
 	return false
@@ -444,7 +460,7 @@ func rewriteMove(op *core.MoveOperation, spec *MigrationRewriteSpec, kinds map[s
 		// SSH arguments used to reach that peer move with the daemon.
 		if grant.SSHTarget != nil {
 			grant.SSHTarget.SSHArgs = slices.Clone(grant.SSHTarget.SSHArgs)
-			core.RelocateSSHArgs(grant.SSHTarget.SSHArgs, spec.OldConfigRoot, spec.NewConfigRoot, spec.OldHome, spec.NewHome)
+			spec.migrationPaths().RelocateSSHArgs(grant.SSHTarget.SSHArgs)
 		}
 	}
 	return nil
@@ -930,7 +946,7 @@ func ApplyStoreMigration(path string, spec *MigrationRewriteSpec) (StoreRewriteS
 		if err := json.Unmarshal([]byte(encodedKey), &ssh); err != nil {
 			return summary, fmt.Errorf("decode SSH snapshot cache key %d: %w", row.id, err)
 		}
-		core.RelocateSSHArgs(ssh.SSHArgs, spec.OldConfigRoot, spec.NewConfigRoot, spec.OldHome, spec.NewHome)
+		spec.migrationPaths().RelocateSSHArgs(ssh.SSHArgs)
 		encoded, err := core.SerdeJSON(ssh)
 		if err != nil {
 			return summary, err

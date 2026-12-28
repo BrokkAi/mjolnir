@@ -383,3 +383,30 @@ func TestMalformedGoPreferencesAreLeftUntouched(t *testing.T) {
 		t.Fatalf("go.json = %q, want %q", goPreferences, "{")
 	}
 }
+
+func TestStagedConfigSharedSourceCredentials(t *testing.T) {
+	root := t.TempDir()
+	oldHome := filepath.Join(root, "old")
+	alias := filepath.Join(oldHome, "data")
+	newConfig := filepath.Join(root, "new-config")
+	spec := StagedConfigRewriteSpec{OldConfigRoot: filepath.Join(root, "config"), configAlias: alias, OldHome: oldHome, NewHome: filepath.Join(root, "new"), NewConfigRoot: newConfig, SourceMachineID: "source", SourceSSH: core.SshConnection{Host: "source-host"}}
+	config := core.DefaultConfig()
+	config.Github.SessionTokenPath = configMigrationString(filepath.Join(alias, "token"))
+	config.Github.App = &core.GithubAppConfig{AppID: 1, PrivateKeyPath: filepath.Join(alias, "app.pem")}
+	config.Machines["remote"] = core.MachineSsh{SSH: core.SshConnection{Host: "remote-host", IdentityFile: configMigrationString(filepath.Join(alias, "key"))}, WorkspacePrefix: ".local/share/mjolnir/workspaces"}
+	input := filepath.Join(root, "config.toml")
+	output := filepath.Join(root, "out.toml")
+	requireNoError(t, config.SaveTo(input))
+	_, err := RewriteStagedConfigAndFiles(input, output, &spec)
+	requireNoError(t, err)
+	loaded, err := core.ConfigLoadFrom(output)
+	requireNoError(t, err)
+	got := loaded.WithLocalTargets()
+	if got.Github.SessionTokenPath == nil || *got.Github.SessionTokenPath != filepath.Join(newConfig, "token") || got.Github.App == nil || got.Github.App.PrivateKeyPath != filepath.Join(newConfig, "app.pem") {
+		t.Fatalf("GitHub credentials = %+v", got.Github)
+	}
+	ssh := got.Machines["remote"].(core.MachineSsh).SSH
+	if ssh.IdentityFile == nil || *ssh.IdentityFile != filepath.Join(newConfig, "key") {
+		t.Fatalf("remote identity = %v", ssh.IdentityFile)
+	}
+}
