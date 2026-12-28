@@ -46,6 +46,13 @@ type syncTask struct {
 	memoryPreempted atomic.Bool
 }
 
+// Only the actor replies, after it has released the task's slot.
+type rootWriteTask struct {
+	task   *core.JoinHandle[error]
+	cancel context.CancelFunc
+	reply  *async.OneshotSender[error]
+}
+
 // lastSyncError tracks the actor's most recent live-sync failure.
 type lastSyncError struct {
 	mu    sync.Mutex
@@ -499,7 +506,7 @@ type sessionActor struct {
 	memorySlot         *core.ProjectMemorySyncSlot
 	// rootWrite owns an unreachable worker's root until the target command
 	// exits. The actor remains available to answer commands and retire.
-	rootWrite syncTask
+	rootWrite rootWriteTask
 	// memory is the project-memory or live sync task; its cancellation ends
 	// it when the actor does, and the task keeps the slot until all
 	// already-started blocking filesystem work has completed.
@@ -2347,6 +2354,9 @@ func (a *sessionActor) handleCommand(command ActorCommand) (stop bool) {
 // A lifecycle operation may still own the worker between relay leases.
 // Decide on the actor without waiting, then keep admission through cleanup.
 func (a *sessionActor) startRootWrite(job *syncGithubTokenJob) {
+	if job.started != nil && !job.started.Send(struct{}{}) {
+		return
+	}
 	admission, refusal := a.updates.SessionGate.TryEnterForeground(job.sessionID, "session GitHub token refresh", core.LifecycleOriginPerson)
 	if refusal != nil {
 		job.reply.Send(fmt.Errorf("session GitHub token refresh deferred: %v", refusal.Holders))
@@ -2354,15 +2364,11 @@ func (a *sessionActor) startRootWrite(job *syncGithubTokenJob) {
 	}
 	ctx, cancel := context.WithCancel(a.ctx)
 	a.rootWrite.cancel = cancel
-	a.rootWrite.task = core.Spawn(func() struct{} {
+	a.rootWrite.reply = job.reply
+	a.rootWrite.task = core.Spawn(func() error {
 		defer cancel()
-		defer job.reply.Drop()
-		err := func() error {
-			defer admission.Release()
-			return job.writeRoot(ctx, admission)
-		}()
-		job.reply.Send(err)
-		return struct{}{}
+		defer admission.Release()
+		return job.writeRoot(ctx, admission)
 	})
 }
 
@@ -2382,10 +2388,10 @@ func (a *sessionActor) rootWriteRunning() bool {
 }
 
 func (a *sessionActor) joinRootWrite() {
-	if _, err := a.rootWrite.task.Join(context.WithoutCancel(a.ctx)); err != nil {
-		slog.Error("session GitHub token refresh task failed", "session_id", a.target.SessionID, "error", err)
-	}
-	a.rootWrite = syncTask{}
+	err, joinErr := a.rootWrite.task.Join(context.WithoutCancel(a.ctx))
+	reply := a.rootWrite.reply
+	a.rootWrite = rootWriteTask{}
+	reply.Send(errors.Join(err, joinErr))
 	a.schedule.noLaterThan(0)
 }
 

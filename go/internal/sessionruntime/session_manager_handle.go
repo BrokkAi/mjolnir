@@ -522,9 +522,16 @@ func (h *ManagedSessionHandle) ClaimSubagentRequests(ctx context.Context, reques
 // The caller holds the session's delivery turn (DeliveryRegistry.DeliverGithubToken).
 func (h *ManagedSessionHandle) SyncGithubToken(ctx context.Context, token *string, writeRoot func(ctx context.Context, admission *core.ForegroundAdmission) error) error {
 	reply, response := async.NewOneshot[error]()
-	h.RunOnConnection(ctx, &syncGithubTokenJob{sessionID: h.SessionID, token: token, writeRoot: writeRoot, reply: reply})
+	startedTx, startedRx := async.NewOneshot[struct{}]()
+	h.RunOnConnection(ctx, &syncGithubTokenJob{sessionID: h.SessionID, token: token, writeRoot: writeRoot, started: startedTx, reply: reply})
 	installed, err := response.Recv(ctx)
 	if err != nil {
+		// Drop and Send decide whether we withdrew before the actor claimed
+		// the write. Once claimed, hold the delivery turn through cleanup.
+		startedRx.Drop()
+		if _, pending, startedErr := startedRx.TryRecv(); !pending && startedErr == nil {
+			_, _ = response.Recv(context.WithoutCancel(ctx))
+		}
 		return fmt.Errorf("GitHub token refresh did not receive a relay result: %w", err)
 	}
 	return installed
@@ -651,6 +658,7 @@ func (j *claimSubagentRequestsJob) WakeWhenUsable() bool { return false }
 
 // syncGithubTokenJob is the relay job behind SyncGithubToken.
 type syncGithubTokenJob struct {
+	started   *async.OneshotSender[struct{}]
 	writeRoot func(ctx context.Context, admission *core.ForegroundAdmission) error
 	sessionID string
 	token     *string
