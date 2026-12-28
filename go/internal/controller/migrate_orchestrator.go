@@ -146,6 +146,11 @@ func configFingerprintsEqual(left *[]byte, right []byte, rightPresent bool) bool
 	return bytes.Equal(*left, right)
 }
 
+func (l migrationSourceLayout) checkSourceSSHArgs(args []string, oldHome string, destination HelloAck) error {
+	paths := append(core.ExtractSSHIdentityArgPaths(args), core.ExtractSSHKnownHostsArgPaths(args)...)
+	return l.checkEC2SSHAliases(paths, oldHome, destination)
+}
+
 func copiedSSHCredentials(ssh *core.SshConnection, layout migrationSourceLayout, oldHome string) (bool, error) {
 	var identities []string
 	if ssh.IdentityFile != nil {
@@ -169,7 +174,7 @@ func copiedSSHCredentials(ssh *core.SshConnection, layout migrationSourceLayout,
 		if err != nil {
 			return false, err
 		}
-		if relative, ok := core.ConfigRelativeCredential(path, layout.configDir, layout.configAlias()); ok && core.PathStartsWith(relative, "ec2") {
+		if layout.managedEC2Path(path) {
 			return true, nil
 		}
 	}
@@ -572,6 +577,9 @@ wait:
 	if sourceName == "" || strings.HasPrefix(sourceName, "-") || strings.ContainsFunc(sourceName, unicode.IsSpace) ||
 		(sourceUser != nil && (*sourceUser == "" || strings.Contains(*sourceUser, "@"))) {
 		return errors.New("invalid --source-host SSH destination")
+	}
+	if err := preflight.checkSourceSSHArgs(args.SourceSSHArg, oldHome, hello); err != nil {
+		return err
 	}
 	sourceSSH := core.SshConnection{
 		Host:         sourceName,

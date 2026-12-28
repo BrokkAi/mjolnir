@@ -1366,11 +1366,12 @@ func TestMetadataOnlyEC2DirectoryIsOmittedFromMigration(t *testing.T) {
 
 func TestMigrationCoincidentRoots(t *testing.T) {
 	for _, tc := range []struct {
-		name                                              string
-		sourceShared, destShared                          bool
-		credential                                        string
-		refuse                                            bool
-		parentAlias, dataSpelling, linkedKeys, linkedTOML bool
+		name                                  string
+		sourceShared, destShared              bool
+		credential                            string
+		refuse                                bool
+		parentAlias, dataSpelling, linkedTOML bool
+		linkedKeysTarget                      string
 	}{
 		{name: "shared-to-shared", sourceShared: true, destShared: true, credential: "projects/token"},
 		{name: "alias-to-separate", sourceShared: true, credential: "keys/linked"},
@@ -1380,7 +1381,12 @@ func TestMigrationCoincidentRoots(t *testing.T) {
 		{name: "shared-to-shared-workers", sourceShared: true, destShared: true, credential: "workers/token", refuse: true},
 		{name: "missing-leaf", sourceShared: true, destShared: true, credential: "projects/token", parentAlias: true},
 		{name: "data-spelling", sourceShared: true, credential: "keys/linked", dataSpelling: true},
-		{name: "linked-keys", sourceShared: true, credential: "keys/token", linkedKeys: true, refuse: true},
+		{name: "linked-keys-projects-split", sourceShared: true, credential: "keys/token", linkedKeysTarget: "projects/keys"},
+		{name: "linked-keys-other-split", sourceShared: true, credential: "keys/token", linkedKeysTarget: "other-keys"},
+		{name: "linked-keys-other-shared", sourceShared: true, destShared: true, credential: "keys/token", linkedKeysTarget: "other-keys"},
+		{name: "linked-keys-absolute-refused", sourceShared: true, credential: "keys/token", linkedKeysTarget: "absolute", refuse: true},
+		{name: "linked-keys-skipped-refused", sourceShared: true, credential: "keys/attachments.lock", linkedKeysTarget: "sessions/sub", refuse: true},
+		{name: "linked-keys-root-cross-scope-refused", sourceShared: true, credential: "keys/projects/token", linkedKeysTarget: ".", refuse: true},
 		{name: "linked-toml", sourceShared: true, credential: "keys/linked", linkedTOML: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -1425,12 +1431,16 @@ func TestMigrationCoincidentRoots(t *testing.T) {
 			if tc.dataSpelling {
 				key = filepath.Join(w.aData, tc.credential)
 			}
-			if tc.linkedKeys {
+			if target := tc.linkedKeysTarget; target != "" {
 				keys := filepath.Join(w.aConfig, "keys")
-				requireNoError(t, os.Rename(keys, filepath.Join(w.aConfig, "projects/keys")))
-				requireNoError(t, os.Symlink("projects/keys", keys))
-				transferWrite(t, key, []byte("credential"))
-			} else if tc.destShared || tc.refuse {
+				requireNoError(t, os.RemoveAll(keys))
+				if target == "absolute" {
+					target = filepath.Join(w.aData, "other-keys")
+				}
+				requireNoError(t, os.MkdirAll(core.PathPush(w.aConfig, target), 0o700))
+				requireNoError(t, os.Symlink(target, keys))
+			}
+			if tc.linkedKeysTarget != "" || tc.destShared || tc.refuse {
 				requireNoError(t, os.MkdirAll(filepath.Dir(key), 0o700))
 				requireNoError(t, os.Symlink(filepath.Join(w.aHome, "secrets/actual"), key))
 			}
@@ -1544,6 +1554,9 @@ func TestMigrationCoincidentRoots(t *testing.T) {
 				t.Error("credential was not dereferenced")
 			}
 			transferRequireBytes(t, linked, []byte("credential"))
+			if tc.linkedKeysTarget != "" && info.Mode().Perm() != 0o600 {
+				t.Errorf("dereferenced credential mode = %04o, want 0600", info.Mode().Perm())
+			}
 			transferRequireBytes(t, filepath.Join(w.bConfig, "ec2/x/key"), []byte("ec2 key"))
 			for name, want := range map[string]string{"unknown-user-file": "mine", "config-extra": "extra"} {
 				path := filepath.Join(w.bData, name)

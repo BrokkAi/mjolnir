@@ -77,6 +77,8 @@ const mainWal = "mj.sqlite3-wal"
 
 const mainShm = "mj.sqlite3-shm"
 
+var reservedDataNames = append([]string{mainDb, mainWal, mainShm}, forbiddenDataNames...)
+
 const wikiDb = "index.db"
 
 const wikiWal = "index.db-wal"
@@ -261,7 +263,7 @@ func publishableNames(raw string, skip func(string) bool) ([]string, error) {
 }
 
 func skippedDataName(name string) bool {
-	return name == mainDb || name == mainWal || name == mainShm || slices.Contains(forbiddenDataNames, name)
+	return slices.Contains(reservedDataNames, name)
 }
 
 func skippedConfigName(name string) bool {
@@ -1594,6 +1596,43 @@ func (r *receiver) commit(ctx context.Context, request CommitPublication) (Commi
 	return CommitPublicationAckActivated{Summary: summary, DaemonStarted: daemonStarted}, nil
 }
 
+func claimDestinationName(dir, name string) error {
+	f, err := os.OpenFile(filepath.Join(dir, name), os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
+	if err != nil {
+		return err
+	}
+	return f.Close()
+}
+
+// Let the destination filesystem decide which spellings name the same entry.
+func checkSharedDestinationNameCollisions(probeParent string, reserved, dataNames, configNames []string, claim func(dir, name string) error) (failure error) {
+	dir, err := os.MkdirTemp(probeParent, ".name-check-*")
+	if err != nil {
+		return err
+	}
+	defer func() {
+		if err := os.RemoveAll(dir); err != nil {
+			failure = errors.Join(failure, err)
+		}
+	}()
+	for i, names := range [][]string{reserved, dataNames, configNames} {
+		for _, name := range names {
+			if i != 0 && skippedDataName(name) {
+				err = fs.ErrExist
+			} else {
+				err = claim(dir, name)
+			}
+			if errors.Is(err, fs.ErrExist) {
+				return fmt.Errorf("migration entries conflict at %q; choose separate destination directories", name)
+			}
+			if err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
 // Every step before the unfence commit runs while B's store is absent or
 // fenced, under B's start lock and controller lock, so no client can start a
 // daemon on a partial store. The last step is the commit.
@@ -1733,7 +1772,7 @@ func publish(config *ReceiverConfig, stage *stage, request *CommitPublication) (
 	if shared {
 		// Reserve generated outputs as well as both incoming trees before
 		// placing anything. A name alone does not identify its source.
-		claimed := map[string]bool{filepath.Base(layout.ConfigTOML()): true}
+		reserved := append([]string{filepath.Base(layout.ConfigTOML())}, reservedDataNames...)
 		if request.MigrateSessionwiki {
 			db := config.SessionwikiDb
 			same, err := sharedMigrationRoot(config.DataDir, filepath.Dir(db))
@@ -1742,17 +1781,12 @@ func publish(config *ReceiverConfig, stage *stage, request *CommitPublication) (
 			}
 			if same {
 				for _, path := range append(sessionwikiSidecarPaths(db), db, sessionwikiPendingPath(db)) {
-					claimed[filepath.Base(path)] = true
+					reserved = append(reserved, filepath.Base(path))
 				}
 			}
 		}
-		for _, names := range [][]string{dataNames, configNames} {
-			for _, name := range names {
-				if skippedDataName(name) || claimed[name] {
-					return published{}, fmt.Errorf("migration entries conflict at %q; choose separate destination directories", name)
-				}
-				claimed[name] = true
-			}
+		if err := checkSharedDestinationNameCollisions(stage.root, reserved, dataNames, configNames, claimDestinationName); err != nil {
+			return published{}, err
 		}
 	}
 	if !resuming {

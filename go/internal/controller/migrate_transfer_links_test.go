@@ -198,7 +198,7 @@ func TestMigrationLayoutLinks(t *testing.T) {
 	}
 }
 
-func TestMigrationLegacyProfileAlias(t *testing.T) {
+func TestMigrationLegacyConfigAliases(t *testing.T) {
 	w := newTransferWorld(t)
 	w.aConfig = filepath.Join(w.aHome, "config-alias")
 	requireNoError(t, os.Symlink(w.aData, w.aConfig))
@@ -221,5 +221,13 @@ func TestMigrationLegacyProfileAlias(t *testing.T) {
 	if err := inspect(legacy); err == nil || !strings.Contains(err.Error(), home) || !strings.Contains(err.Error(), "update") {
 		t.Errorf("expected refusal naming %s and advising destination update, got %v", home, err)
 	}
+	requireNoError(t, inspect(current))
+
+	config = core.DefaultConfig()
+	id, err := core.NewMachineID("ssh")
+	requireNoError(t, err)
+	hosts := filepath.Join(w.aData, "ec2/known_hosts")
+	config.Machines[id] = core.MachineSsh{SSH: core.SshConnection{Host: "remote", ExtraArgs: []string{"-o", "UserKnownHostsFile=" + hosts}}}
+	requireErrorContains(t, inspect(legacy), hosts)
 	requireNoError(t, inspect(current))
 }

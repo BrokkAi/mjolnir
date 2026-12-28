@@ -263,7 +263,9 @@ func InspectPreflight(connection *store.Connection, config *core.Config, oldData
 		configured bool
 	}
 	var identityPaths []identityPath
+	var knownHostsPaths []string
 	addConnection := func(identity *string, args []string, configured bool) {
+		knownHostsPaths = append(knownHostsPaths, core.ExtractSSHKnownHostsArgPaths(args)...)
 		if identity != nil {
 			identityPaths = append(identityPaths, identityPath{*identity, configured})
 		}
@@ -346,6 +348,9 @@ func InspectPreflight(connection *store.Connection, config *core.Config, oldData
 				addConnection(nil, target.SSHArgs, false)
 			}
 		}
+	}
+	if err := layout.checkEC2SSHAliases(knownHostsPaths, oldHome, destination); err != nil {
+		return failed(err)
 	}
 	for _, identity := range identityPaths {
 		configured := identity.configured

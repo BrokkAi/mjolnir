@@ -739,18 +739,10 @@ func (s *Sender[R, W]) sendWal(ctx context.Context, target DbTarget, dbPath stri
 // Rebuild a shared source's internal links from their published locations.
 // Only links between separate destination roots need an absolute target.
 func (l migrationSourceLayout) relocateLink(key scanKey, link FileKindSymlink, source map[scanKey]sourceEntry, destination HelloAck) (FileKindSymlink, error) {
-	if filepath.IsAbs(link.Target) || (key.V0 != TransferScopeData && key.V0 != TransferScopeConfig) {
+	if key.V0 != TransferScopeData && key.V0 != TransferScopeConfig {
 		return link, nil
 	}
-	parent := filepath.Dir(key.V1)
-	raw := core.PathPush(core.PathPush(l.root(key.V0), parent), link.Target)
-	// Cleaning ".." can hide a missing or non-directory path component.
-	rawInfo, err := os.Lstat(raw)
-	if err != nil {
-		return link, nil
-	}
-	path := core.ResolveParentSteps(raw)
-	suffix := l.sharedLinkSuffix(raw, path, rawInfo)
+	suffix := l.sharedLinkSuffix(key, link.Target)
 	if suffix == "" {
 		return link, nil
 	}
@@ -764,7 +756,7 @@ func (l migrationSourceLayout) relocateLink(key scanKey, link FileKindSymlink, s
 		}
 	}
 	if owner == key.V0 || destination.sharedRoots() {
-		relative, err := filepath.Rel(parent, suffix)
+		relative, err := filepath.Rel(filepath.Dir(key.V1), suffix)
 		if err != nil {
 			return link, fmt.Errorf("relocate migration link %s: %w", key.V1, err)
 		}
@@ -779,7 +771,17 @@ func (l migrationSourceLayout) relocateLink(key scanKey, link FileKindSymlink, s
 
 // Return "." for the root, or the suffix below its deepest alias. Keep a
 // named leaf intact even when it is itself a symlink to the root.
-func (l migrationSourceLayout) sharedLinkSuffix(raw, path string, rawInfo os.FileInfo) string {
+func (l migrationSourceLayout) sharedLinkSuffix(key scanKey, target string) string {
+	if filepath.IsAbs(target) {
+		return ""
+	}
+	// Cleaning ".." can hide a missing or non-directory path component.
+	parent := core.PathPush(l.root(key.V0), filepath.Dir(key.V1))
+	raw := core.PathPush(parent, target)
+	rawInfo, err := os.Lstat(raw)
+	if err != nil {
+		return ""
+	}
 	root, err := os.Stat(l.dataDir)
 	if err != nil {
 		return ""
@@ -787,6 +789,7 @@ func (l migrationSourceLayout) sharedLinkSuffix(raw, path string, rawInfo os.Fil
 	if os.SameFile(root, rawInfo) {
 		return "."
 	}
+	path := core.ResolveParentSteps(raw)
 	for dir, ok := core.HostPathParent(path); ok; dir, ok = core.HostPathParent(dir) {
 		if info, err := os.Stat(dir); err == nil && os.SameFile(root, info) {
 			suffix, _ := core.StripNormalPrefix(path, dir)

@@ -4,6 +4,7 @@ package controller
 
 import (
 	"math"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -92,5 +93,14 @@ func TestMigrationDestinationSpace(t *testing.T) {
 				t.Fatalf("checkSpace() error = %v, wantErr %t", err, tc.wantErr)
 			}
 		})
+	}
+}
+
+func TestSourceSSHArgAliases(t *testing.T) {
+	home := t.TempDir()
+	layout := migrationSourceLayout{dataDir: filepath.Join(home, "data"), configDir: filepath.Join(home, "config"), shared: true}
+	for _, args := range [][]string{{"-i", "~/data/ec2/key"}, {"-o", "UserKnownHostsFile=~/data/ec2/hosts"}} {
+		requireErrorContains(t, layout.checkSourceSSHArgs(args, home, HelloAck{}), "data directory alias")
+		requireNoError(t, layout.checkSourceSSHArgs(args, home, HelloAck{reportsSharedRoots: true}))
 	}
 }

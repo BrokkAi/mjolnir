@@ -166,6 +166,26 @@ func (l migrationSourceLayout) checkConfigAlias(source string, destination Hello
 	return nil
 }
 
+func (l migrationSourceLayout) managedEC2Path(path string) bool {
+	relative, ok := core.ConfigRelativeCredential(path, l.configDir, l.configAlias())
+	return ok && core.PathStartsWith(relative, "ec2")
+}
+
+func (l migrationSourceLayout) checkEC2SSHAliases(paths []string, oldHome string, destination HelloAck) error {
+	for _, path := range paths {
+		source, err := core.ExpandHome(path, &oldHome)
+		if err != nil {
+			return err
+		}
+		if l.managedEC2Path(source) {
+			if err := l.checkConfigAlias(source, destination); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
 func (l migrationSourceLayout) root(scope TransferScope) string {
 	if scope == TransferScopeData {
 		return l.dataDir
@@ -216,41 +236,66 @@ func (l migrationSourceLayout) includes(scope TransferScope, relative string) bo
 	return class.Action == core.MigrateActionCopy || class.Action == core.MigrateActionCopyOptional && l.includeLogs
 }
 
-// The walker preserves directory links instead of traversing them. Only a
-// leaf link can be dereferenced without replacing a directory at publication.
+// Follow only directory links the sender can relocate. Require the leaf at
+// its scanned location so a credential symlink there is still dereferenced.
 func (l migrationSourceLayout) requireCredential(source, relative string, destination HelloAck) error {
 	relative = pathSetKey(relative)
 	parts := core.PathComponents(relative)
 	scope := l.scope(parts[0])
-	_, direct, err := resolveInScope(l.root(scope), relative, false)
-	if err != nil {
-		return err
+	if scope == TransferScopeData && !destination.sharedRoots() {
+		return fmt.Errorf("credential %s belongs to the data directory and cannot move to a separate config directory; move it outside %s or migrate to a shared destination", source, parts[0])
 	}
-	if !direct {
-		// A separate config tree keeps its directory links and their
-		// targets together. The walker won't visit the leaf via the link.
-		if !l.shared {
-			return nil
+	if !l.shared {
+		// Separate config trees keep their existing links and targets together.
+		if _, direct, err := resolveInScope(l.configDir, relative, false); err != nil || !direct {
+			return err
 		}
-		parent, err := core.Canonicalize(filepath.Dir(source))
-		if err != nil {
-			return fmt.Errorf("resolve parent of credential %s: %w", source, err)
-		}
-		return fmt.Errorf("credential %s passes through a linked directory; use its direct path %s or move it to a copied directory", source, filepath.Join(parent, filepath.Base(source)))
 	}
 	prefix := ""
-	for _, part := range parts {
-		prefix = core.PathPush(prefix, part)
+	hops := 0
+	for len(parts) > 0 {
+		prefix = core.PathPush(prefix, parts[0])
+		parts = parts[1:]
 		if !l.includes(scope, prefix) {
 			return fmt.Errorf("migration skips %s containing credential %s; move the credential outside that path", prefix, source)
 		}
-	}
-	if scope == TransferScopeData && !destination.sharedRoots() {
-		return fmt.Errorf("credential %s belongs to the data directory and cannot move to a separate config directory; move it outside %s or migrate to a shared destination", source, parts[0])
+		if !l.shared || len(parts) == 0 {
+			continue
+		}
+		path := core.PathPush(l.root(scope), prefix)
+		info, err := os.Lstat(path)
+		if err != nil {
+			return fmt.Errorf("inspect parent of credential %s: %w", source, err)
+		}
+		if info.IsDir() {
+			continue
+		}
+		// Match Linux's limit on symlink traversals per pathname lookup.
+		hops++
+		if hops > 40 {
+			return fmt.Errorf("too many directory links for credential %s; use its direct path", source)
+		}
+		target, err := os.Readlink(path)
+		if err != nil {
+			return fmt.Errorf("read directory link for credential %s: %w", source, err)
+		}
+		suffix := l.sharedLinkSuffix(scanKey{scope, prefix}, target)
+		switch suffix {
+		case "":
+			return fmt.Errorf("cannot relocate directory link %s for credential %s; use a relative link inside the shared directory", path, source)
+		case ".":
+			if !destination.sharedRoots() && l.scope(parts[0]) != scope {
+				return fmt.Errorf("credential %s crosses separate destination directories through %s; use its direct path or migrate to a shared destination", source, path)
+			}
+		default:
+			parts = append(core.PathComponents(suffix), parts...)
+		}
+		scope = l.scope(parts[0])
+		prefix = ""
 	}
 	if err := l.checkConfigAlias(source, destination); err != nil {
 		return err
 	}
-	l.RequiredFiles[scanKey{scope, relative}] = struct{}{}
+	l.RequiredFiles[scanKey{scope, prefix}] = struct{}{}
 	return nil
 }
