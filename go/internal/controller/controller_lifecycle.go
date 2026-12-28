@@ -3478,9 +3478,7 @@ func (c *Controller) verifyExistingCheckpointForWithoutCheckpoint(sessionID stri
 	if err != nil {
 		return nil, cloneRetirementPrerequisiteNone, err
 	}
-	complete := len(selection.MissingRepositories) == 0
-	_, noSource := selection.Source.(restoreSourceNone)
-	hasVerifiedSource := complete && !noSource
+	hasVerifiedSource := workspaceRecoveryTimestamp(&selection) != nil
 	var verifiedCheckpoint *core.CheckpointMetadata
 	clonePrerequisite := cloneRetirementPrerequisiteNone
 	switch source := selection.Source.(type) {
@@ -3491,7 +3489,7 @@ func (c *Controller) verifyExistingCheckpointForWithoutCheckpoint(sessionID stri
 		}
 	case restoreSourceLegacyArchive:
 		checkpointCopy := source.value
-		if complete {
+		if hasVerifiedSource {
 			clonePrerequisite = cloneRetirementPrerequisiteForCheckpoint(&checkpointCopy)
 		}
 		verifiedCheckpoint = &checkpointCopy
@@ -5419,22 +5417,32 @@ func applyInterruptedCloseError(record *core.SessionRecord, errorArg error, upda
 	record.LastError = &text
 }
 
+// Conversation history alone cannot justify discarding workspace changes.
+func workspaceRecoveryTimestamp(selection *restoreSelection) *string {
+	if len(selection.MissingRepositories) != 0 {
+		return nil
+	}
+	switch source := selection.Source.(type) {
+	case restoreSourceMirror:
+		if selection.Mirror != nil && selection.Mirror.Manifest().HistoryOnly {
+			return nil
+		}
+		return &source.value.PublishedAt
+	case restoreSourceLegacyArchive:
+		return &source.value.CreatedAt
+	case restoreSourceNone:
+		return nil
+	}
+	panic(fmt.Sprintf("unknown restore source %T", selection.Source))
+}
+
 func existingCheckpointSummary(session *core.SessionRecord, config *core.Config) (*core.ExistingCheckpointSummary, error) {
 	selection, err := selectRestoreSource(session, config, restoreScopeFullRestore, nil)
 	if err != nil {
 		return nil, err
 	}
-	var summary core.ExistingCheckpointSummary
-	if len(selection.MissingRepositories) == 0 {
-		switch source := selection.Source.(type) {
-		case restoreSourceMirror:
-			summary.CreatedAt = &source.value.PublishedAt
-		case restoreSourceLegacyArchive:
-			summary.CreatedAt = &source.value.CreatedAt
-		case restoreSourceNone:
-		}
-		summary.Verified = summary.CreatedAt != nil
-	}
+	timestamp := workspaceRecoveryTimestamp(&selection)
+	summary := core.ExistingCheckpointSummary{CreatedAt: timestamp, Verified: timestamp != nil}
 	if !summary.Verified {
 		if session.Checkpoint == nil {
 			return nil, nil

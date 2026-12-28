@@ -644,10 +644,10 @@ func TestLifecycleRecoversPublishedSuspendAndSealsNewerDestroyingGeneration(t *t
 
 func TestInterruptedCloseTerminatedEc2(t *testing.T) {
 	for _, name := range []string{
-		"live", "matching", "newer", "old-zero", "archive", "history", "history-with-full", "before-failure",
+		"live", "matching", "newer", "old-zero", "archive", "history", "full-with-consent", "before-failure",
 		"missing", "unpublished-intent", "corrupt", "partial", "no-projection", "mismatch",
 		"conversation-only-over-legacy", "damaged-over-legacy", "retained-over-legacy", "broken-legacy",
-		"raw-lost", "raw-pinned", "without", "cancelled",
+		"raw-lost", "raw-pinned", "without", "cancelled", "local-delta",
 	} {
 		t.Run(name, func(t *testing.T) {
 			if !inIsolatedStore(t) {
@@ -666,7 +666,15 @@ func TestInterruptedCloseTerminatedEc2(t *testing.T) {
 			}
 			badPin := name == "unpublished-intent" || name == "corrupt"
 			fallback := name == "conversation-only-over-legacy" || name == "damaged-over-legacy" || name == "retained-over-legacy"
-			if name == "archive" || raw || badPin || fallback || name == "broken-legacy" {
+			if name == "local-delta" {
+				repo := purgeOriginDeltaRepository()
+				repo.Metadata.Origin = "/local/origin"
+				repo.Metadata.OriginDelta.OriginURL = &repo.Metadata.Origin
+				archive := writeCheckpointArchive(t.TempDir(), id, 7, []checkpoint.RepositorySnapshot{repo}, nil)
+				archive.CreatedAt = "2099-01-01T00:00:00Z"
+				s.Checkpoint = &archive
+				requireNoError(t, store.SaveSession(&s))
+			} else if name == "archive" || raw || badPin || fallback || name == "broken-legacy" {
 				archive := WriteNetworkCheckpointArchive(t.TempDir(), id, 7)
 				archive.CreatedAt = "2020-01-01T00:00:00Z"
 				if name == "broken-legacy" {
@@ -765,7 +773,18 @@ func TestInterruptedCloseTerminatedEc2(t *testing.T) {
 			pre, err := c.SuspendPreflight(id, false, true, false, executor)
 			requireNoError(t, err)
 			pending := name == "missing" || name == "partial" || raw || name == "no-projection"
-			if pending || without {
+			if name == "history" || name == "mismatch" {
+				if pre.ExistingCheckpoint != nil && pre.ExistingCheckpoint.Verified {
+					t.Fatal("history-only mirror counted as a workspace checkpoint")
+				}
+				_, _, err := c.verifyExistingCheckpointForWithoutCheckpoint(id, false, executor)
+				var refusal core.Refusal
+				if !errors.As(err, &refusal) || !refusal.IsFinal() {
+					t.Fatalf("expected refusal without --yes, got %v", err)
+				}
+				_, _, err = c.verifyExistingCheckpointForWithoutCheckpoint(id, true, executor)
+				requireNoError(t, err)
+			} else if pending || without {
 				if pre.ExistingCheckpoint != nil && (!raw || pre.ExistingCheckpoint.Verified) {
 					t.Fatalf("unexpected copy %+v", pre.ExistingCheckpoint)
 				}
@@ -777,6 +796,15 @@ func TestInterruptedCloseTerminatedEc2(t *testing.T) {
 					wantTime = s.Checkpoint.CreatedAt
 				} else {
 					wantTime = pub.PublishedAt
+					if name == "local-delta" {
+						cand, err := archiveRestoreCandidate(&s, &c.Config, s.Checkpoint)
+						requireNoError(t, err)
+						published, err := chronoRFC3339Error("mirror time", pub.PublishedAt)
+						requireNoError(t, err)
+						if len(cand.missing) != 0 || !cand.time.After(published) {
+							t.Fatal("fixture needs a newer complete local-origin archive")
+						}
+					}
 				}
 				if summary := pre.ExistingCheckpoint; summary == nil || !summary.Verified || summary.AgeSeconds == nil || *summary.CreatedAt != wantTime {
 					t.Fatalf("summary %+v", summary)
@@ -816,7 +844,7 @@ func TestInterruptedCloseTerminatedEc2(t *testing.T) {
 					})
 				}
 			}
-			deferred, err := c.RecoverInterruptedCloseManaged(ctx, &admission, id, executor, &manager.Control, &core.SuspendConsent{HistoryOnly: name == "history" || name == "history-with-full", WithoutCheckpoint: without, ConfirmNoCheckpoint: without}, before, SuspendSettlementSuspend)
+			deferred, err := c.RecoverInterruptedCloseManaged(ctx, &admission, id, executor, &manager.Control, &core.SuspendConsent{HistoryOnly: name == "history" || name == "full-with-consent", WithoutCheckpoint: without, ConfirmNoCheckpoint: without}, before, SuspendSettlementSuspend)
 			got := c.State.Sessions.Index(id)
 			if name == "before-failure" || name == "mismatch" {
 				intent, loadErr := store.LoadSuspendGeneration(id)

@@ -370,9 +370,15 @@ func portableRecoveryCopies(session *core.SessionRecord, config *core.Config, ca
 			}
 			failure.copy = "mirror " + candidate.source.(restoreSourceMirror).value.BuildDir
 			failure.err = validateRecoveryMirror(session, config, candidate.mirror.Manifest(), candidate.fields, projection, nil, nil)
-		} else if raw {
+		} else {
 			failure.copy = "archive " + candidate.source.(restoreSourceLegacyArchive).value.ArchivePath
-			_, failure.err = lostRawLegacyRepository(&candidate.archive.Manifest)
+			manifest := &candidate.archive.Manifest
+			if raw {
+				_, failure.err = lostRawLegacyRepository(manifest)
+			}
+			if failure.err == nil {
+				failure.err = validateArchiveOriginDeltas(manifest, session.RecordCheckout().ManagedWorktree(), nil, nil)
+			}
 		}
 		if failure.err != nil {
 			failures = append(failures, failure)
