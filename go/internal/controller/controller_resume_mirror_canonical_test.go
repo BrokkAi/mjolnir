@@ -2417,9 +2417,12 @@ func TestMirrorCanonicalReturnsUnsentTurnToQueue(t *testing.T) {
 		// activeAtCut is the capture of an older or live worker, which
 		// may have sent the prompt.
 		activeAtCut bool
-		returned    bool
+		// hostReplacement restores onto a replacement Spot host.
+		hostReplacement bool
+		returned        bool
 	}{
 		{name: "pending-at-cut", returned: true},
+		{name: "pending-host-replacement", hostReplacement: true, returned: true},
 		// A live worker reads its queue before it collects the native
 		// session, so a prompt started after the cut may be in it.
 		{name: "queued-at-cut", startedAfterCut: true},
@@ -2456,8 +2459,25 @@ func TestMirrorCanonicalReturnsUnsentTurnToQueue(t *testing.T) {
 			if selections, unfinished := selected(id); selections != 1 || unfinished != 1 {
 				t.Fatalf("start recorded %d selections, %d unfinished", selections, unfinished)
 			}
+			// The capture's assessment context holds the prompt's first
+			// start, as every capture taken while it was started does.
+			context := core.DefaultContextHistory()
+			context.User(earlier, []acpschema.ContentBlock{mirrorCanonicalText("earlier")})
+			context.User(prompt, []acpschema.ContentBlock{mirrorCanonicalText("work")})
+			assessment, err := core.SerdeJSON(core.Checkpoint{Version: 1, Context: &context})
+			requireNoError(t, err)
+			assessmentUsers := func(state json.RawMessage) []string {
+				t.Helper()
+				decoded, err := core.CheckpointDecode(state)
+				requireNoError(t, err)
+				var ids []string
+				for _, message := range decoded.Context.Messages {
+					ids = append(ids, message.ID)
+				}
+				return ids
+			}
 			queue := []core.CanonicalQueuedPrompt{}
-			fields := core.SyncWorkerFields{Ordinal: cut, QueuedPrompts: &queue}
+			fields := core.SyncWorkerFields{Ordinal: cut, QueuedPrompts: &queue, AssessmentState: assessment}
 			if tc.activeAtCut {
 				active := prompt
 				fields.ActivePromptID = &active
@@ -2472,7 +2492,7 @@ func TestMirrorCanonicalReturnsUnsentTurnToQueue(t *testing.T) {
 			preview, err := loadMirrorCut(id, &fields)
 			requireNoError(t, err)
 			previewQueue := preview.restoredQueue(&fields, &core.CanonicalMailbox{})
-			first, err := prepareMirrorCanonicalWithFields(id, fields, false)
+			first, err := prepareMirrorCanonicalWithFields(id, fields, tc.hostReplacement)
 			requireNoError(t, err)
 			requireNoError(t, first.Canonical.Validate())
 			if !slices.EqualFunc(previewQueue, first.Canonical.QueuedPrompts, func(a, b core.CanonicalQueuedPrompt) bool { return a.CommandID == b.CommandID }) {
@@ -2481,7 +2501,7 @@ func TestMirrorCanonicalReturnsUnsentTurnToQueue(t *testing.T) {
 			settled, _, err := store.LoadMaterializedSessionWithGeneration(id)
 			requireNoError(t, err)
 			// A retry finds the settlement and writes nothing more.
-			retry, err := prepareMirrorCanonicalWithFields(id, fields, false)
+			retry, err := prepareMirrorCanonicalWithFields(id, fields, tc.hostReplacement)
 			requireNoError(t, err)
 			again, _, err := store.LoadMaterializedSessionWithGeneration(id)
 			requireNoError(t, err)
@@ -2525,6 +2545,16 @@ func TestMirrorCanonicalReturnsUnsentTurnToQueue(t *testing.T) {
 			}
 			if selections, unfinished := selected(id); selections != 0 || unfinished != 0 {
 				t.Fatalf("requeued prompt kept %d selections, %d unfinished", selections, unfinished)
+			}
+			for _, restored := range []MirrorCanonical{first, retry} {
+				// The restored start records the prompt again.
+				if users := assessmentUsers(restored.Canonical.AssessmentState); !slices.Equal(users, []string{"user:" + earlier}) {
+					t.Fatalf("restored assessment context = %v", users)
+				}
+				notice := restored.Canonical.PendingPromptContext
+				if noticed := notice != nil && strings.Contains(*notice, hostReplacementRecoveryContext); noticed != tc.hostReplacement || restored.ContinuationID != "" {
+					t.Fatalf("host replacement %v: context = %v, continuation = %q", tc.hostReplacement, notice, restored.ContinuationID)
+				}
 			}
 			// The restored worker starts the prompt under its own ID, and
 			// the conversation shows it once.
