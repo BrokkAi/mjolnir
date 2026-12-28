@@ -1674,6 +1674,9 @@ func (s *ViewerSession) shownIn(l l10n.Localizer, summary bool) ViewerSession {
 		shown.LaunchError = &drawn
 	}
 	switch s.Verdict.PushBranch {
+	case wiretypes.SessionOfferTransitioning:
+		reason := wiretypes.SessionTransitionReason().In(l)
+		shown.PushUnavailable = &reason
 	case wiretypes.SessionOfferNoLiveCheckout:
 		reason := l.F("session %s has no live target; resume it first", s.ID)
 		shown.PushUnavailable = &reason

@@ -288,6 +288,12 @@ func (o *SessionOffer) UnmarshalText(text []byte) error {
 // Offered is whether the action is offered.
 func (o SessionOffer) Offered() bool { return o == SessionOfferReady }
 
+// SessionTransitionReason is shared by the review and branch push offers
+// and the push request's refusal.
+func SessionTransitionReason() l10n.Message {
+	return l10n.Msg("a session transition is in progress")
+}
+
 // ReviewReason words the daemon's offer. A plain directory has a more
 // specific reason on the project record.
 func (o SessionOffer) ReviewReason() *l10n.Message {
@@ -300,7 +306,7 @@ func (o SessionOffer) ReviewReason() *l10n.Message {
 	case SessionOfferWorkerUnavailable:
 		reason = l10n.Msg("the live session is unavailable")
 	case SessionOfferTransitioning:
-		reason = l10n.Msg("a session transition is in progress")
+		reason = SessionTransitionReason()
 	default:
 		return nil
 	}

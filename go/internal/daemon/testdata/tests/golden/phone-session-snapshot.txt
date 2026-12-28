@@ -1693,7 +1693,7 @@
       "interrupt_all": false,
       "interrupt_count": 0,
       "start_review": "transitioning",
-      "push_branch": "no_live_checkout",
+      "push_branch": "transitioning",
       "stop": "transitioning",
       "restart": "hidden",
       "move_session": "transitioning",

@@ -458,6 +458,27 @@ func startReviewOffer(runtime *wiretypes.RuntimeProjection, record *core.Session
 	return wiretypes.SessionOfferReady
 }
 
+func pushBranchOffer(runtime *wiretypes.RuntimeProjection, id string, liveCheckout, transitioning bool) wiretypes.SessionOffer {
+	if transitioning {
+		return wiretypes.SessionOfferTransitioning
+	}
+	if !liveCheckout {
+		return wiretypes.SessionOfferNoLiveCheckout
+	}
+	state := core.StateState{Sessions: runtime.Records, EnvironmentOwners: runtime.EnvironmentOwners}
+	if _, err := state.WorkspaceOwner(id); err != nil {
+		return wiretypes.SessionOfferNoLiveCheckout
+	}
+	// Without a worker snapshot, publishView can retain an old projection.
+	// The push request allows a push in that case.
+	view := runtime.Sessions.GetShared(id)
+	tail := runtime.Transcripts.GetShared(id)
+	if view != nil && view.Operational != nil && tail != nil && pushTurnActive(&tail.Header) {
+		return wiretypes.SessionOfferActive
+	}
+	return wiretypes.SessionOfferReady
+}
+
 func ownVerdict(runtimeArg *wiretypes.RuntimeProjection, id string, record *core.SessionRecord, lifecycle *wiretypes.RuntimeLifecycleKind, dashboard core.DashboardIdleResult, held bool, upgrade core.ContainerUpgradeDisposition) wiretypes.SessionVerdict {
 	moveOp := runtimeArg.Moves.GetShared(id)
 	var transition *core.SessionTransitionKind
@@ -601,7 +622,7 @@ func ownVerdict(runtimeArg *wiretypes.RuntimeProjection, id string, record *core
 	liveCheckout := record.HasLiveCheckout(runtimeArg.Metadata.Config.Get())
 	return wiretypes.SessionVerdict{
 		StartReview:           startReviewOffer(runtimeArg, record, transition != nil || transitionFailure != nil || queueHeld, view),
-		PushBranch:            pushBranchOffer(liveCheckout, view, runtimeArg.Transcripts.GetShared(id)),
+		PushBranch:            pushBranchOffer(runtimeArg, id, liveCheckout, transition != nil),
 		ContainerUpgrade:      upgrade,
 		ContainerUpgradeRetry: retry,
 		Transition:            transition,

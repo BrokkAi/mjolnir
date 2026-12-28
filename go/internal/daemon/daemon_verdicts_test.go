@@ -1451,9 +1451,11 @@ func TestReviewOfferTracksEffectiveReviewersAndWorker(t *testing.T) {
 func TestReviewOfferTracksBorrowerOwnerAvailability(t *testing.T) {
 	var capture, before wiretypes.RuntimeProjection
 	parent := runtimeTestSession("parent", "default", core.SessionStateRunning)
+	parent.Target = core.TargetLocatorLocalBare{WorkerRoot: "/parent"}
 	capture.Records.Insert("parent", parent)
 	capture.EnvironmentOwners.Insert("parent", "parent")
 	verdInsertManagedChild(&capture)
+	capture.Records.GetMut("child").Target = parent.Target
 	live := runtimeTestOperational("child")
 	protocol := core.RelayProtocolVersion
 	live.RelayProtocolVersion = &protocol
@@ -1462,22 +1464,26 @@ func TestReviewOfferTracksBorrowerOwnerAvailability(t *testing.T) {
 	capture.Sessions.Insert("child", view)
 	capture.Metadata.Config.Mut().Review = core.ReviewConfig{Reviewers: []core.SubagentChoice{{Model: "reviewer"}}}
 
-	check := func(want wiretypes.SessionOffer) {
+	check := func(want, push wiretypes.SessionOffer) {
 		t.Helper()
 		projectActivity(&capture, &before, nil, nil)
 		before = capture
-		if got := verdictOf(t, &capture, "child").StartReview; got != want {
+		verdict := verdictOf(t, &capture, "child")
+		if verdict.PushBranch != push {
+			t.Errorf("child push offer = %v, want %v", verdict.PushBranch, push)
+		}
+		if got := verdict.StartReview; got != want {
 			t.Errorf("child review offer = %v, want %v", got, want)
 		}
 	}
-	check(wiretypes.SessionOfferHidden)
+	check(wiretypes.SessionOfferHidden, wiretypes.SessionOfferNoLiveCheckout)
 	capture.EnvironmentOwners.Insert("child", "parent")
-	check(wiretypes.SessionOfferReady)
+	check(wiretypes.SessionOfferReady, wiretypes.SessionOfferReady)
 	capture.Records.Remove("parent")
-	check(wiretypes.SessionOfferHidden)
+	check(wiretypes.SessionOfferHidden, wiretypes.SessionOfferNoLiveCheckout)
 	capture.Records.Insert("parent", parent)
-	check(wiretypes.SessionOfferReady)
+	check(wiretypes.SessionOfferReady, wiretypes.SessionOfferReady)
 	var off core.SessionReview = core.SessionReviewOff{}
 	capture.Records.GetMut("parent").Review = &off
-	check(wiretypes.SessionOfferReady)
+	check(wiretypes.SessionOfferReady, wiretypes.SessionOfferReady)
 }

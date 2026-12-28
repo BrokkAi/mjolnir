@@ -3567,21 +3567,18 @@ func pushTurnActive(session *core.MaterializedSession) bool {
 	return running || session.ActiveTurn != nil
 }
 
-func pushBranchOffer(liveCheckout bool, view *wiretypes.RuntimeSessionView, tail *wiretypes.SessionTail) wiretypes.SessionOffer {
-	if !liveCheckout {
-		return wiretypes.SessionOfferNoLiveCheckout
+// Check the daemon's transition decision even before the worker or record
+// reflects it. The worker snapshot still owns the latest turn state.
+func (a *ApiBackend) requirePushReady(ctx context.Context, sessionID string) error {
+	projection, found, err := a.exports.RuntimeProjection()
+	if err != nil {
+		return err
 	}
-	// Without a worker snapshot, publishView can retain an old projection.
-	// requireIdleTurn allows a push in that case.
-	if view != nil && view.Operational != nil && tail != nil && pushTurnActive(&tail.Header) {
-		return wiretypes.SessionOfferActive
+	if found {
+		if verdict := projection.Verdicts.GetShared(sessionID); verdict != nil && verdict.Transition != nil {
+			return core.RefusalPreconditionMsg(wiretypes.SessionTransitionReason())
+		}
 	}
-	return wiretypes.SessionOfferReady
-}
-
-// Refuse a push while the agent is still working. A push mid-turn would
-// publish a tree the agent is in the middle of changing.
-func (a *ApiBackend) requireIdleTurn(ctx context.Context, sessionID string) error {
 	handle, err := a.sessions.Session(ctx, sessionID)
 	if err != nil {
 		return nil
@@ -6956,7 +6953,7 @@ func (a *ApiBackend) pushBranch(ctx context.Context, sessionID string, branch st
 	if err := requireLiveTarget(ctx, a.exports, sessionID); err != nil {
 		return server.PushedBranch{}, err
 	}
-	if err := a.requireIdleTurn(ctx, sessionID); err != nil {
+	if err := a.requirePushReady(ctx, sessionID); err != nil {
 		return server.PushedBranch{}, err
 	}
 	record, found := a.exports.SessionRecord(sessionID)

@@ -384,7 +384,14 @@ func TestARenewedExportTokenLandsInARetainedRootWithoutALiveActor(t *testing.T) 
 // an export runtime that knows one session record and takes no checkpoint.
 type stoppedExports struct {
 	ExportRuntime
-	record core.SessionRecord
+	record     core.SessionRecord
+	transition *core.SessionTransitionKind
+}
+
+func (s stoppedExports) RuntimeProjection() (wiretypes.RuntimeProjection, bool, error) {
+	var projection wiretypes.RuntimeProjection
+	projection.Verdicts.Insert(s.record.ID, wiretypes.SessionVerdict{Transition: s.transition})
+	return projection, true, nil
 }
 
 func (stoppedExports) ObserveFailedCheckoutRead(context.Context, string) bool { return false }
@@ -614,12 +621,22 @@ func TestPagedListingRetriesOlderWorkerUsageError(t *testing.T) {
 }
 
 func TestPushBranchOffer(t *testing.T) {
+	var runtime wiretypes.RuntimeProjection
+	const id = "session"
+	runtime.Records.Insert(id, runtimeTestSession(id, "default", core.SessionStateRunning))
+	runtime.EnvironmentOwners.Insert(id, id)
 	operational := core.NewSharedSnapshot(core.RelayOperationalState{})
 	view := &wiretypes.RuntimeSessionView{Operational: &operational}
 	tail := &wiretypes.SessionTail{}
 	check := func(live bool, view *wiretypes.RuntimeSessionView, want wiretypes.SessionOffer) {
 		t.Helper()
-		if got := pushBranchOffer(live, view, tail); got != want {
+		runtime.Transcripts.Insert(id, *tail)
+		if view == nil {
+			runtime.Sessions.Remove(id)
+		} else {
+			runtime.Sessions.Insert(id, *view)
+		}
+		if got := pushBranchOffer(&runtime, id, live, false); got != want {
 			t.Fatalf("push branch offer = %v, want %v", got, want)
 		}
 	}
