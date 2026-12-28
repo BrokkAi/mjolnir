@@ -23,13 +23,13 @@ func TestStartupSweepsDefaultAndDevStaging(t *testing.T) {
 	t.Setenv("MJ_INSTANCE", "")
 	layout := core.CurrentDataLayout()
 	normal, companion := layout.StagingDir(), layout.Root()+"-dev-staging"
-	checkInventory := func(want ...string) {
+	checkInventory := func(dead, legacy []string) {
 		t.Helper()
 		got, err := core.InspectSecretStaging()
 		slices.Sort(got.Dead)
-		slices.Sort(want)
-		if err != nil || !slices.Equal(got.Dead, want) || len(got.Failed) != 0 {
-			t.Errorf("inventory = %+v, %v; want only dead %v", got, err, want)
+		slices.Sort(dead)
+		if err != nil || !slices.Equal(got.Dead, dead) || !slices.Equal(got.Legacy, legacy) || len(got.Failed) != 0 {
+			t.Errorf("inventory = %+v, %v; want dead %v and legacy %v", got, err, dead, legacy)
 		}
 	}
 	checkAbsent := func(paths ...string) {
@@ -40,22 +40,24 @@ func TestStartupSweepsDefaultAndDevStaging(t *testing.T) {
 			}
 		}
 	}
-	checkInventory()
+	checkInventory(nil, nil)
 	checkAbsent(normal, companion)
 
 	stale := fmt.Sprintf("p%d-1-234", os.Getpid())
-	dead := []string{filepath.Join(normal, stale), filepath.Join(companion, stale), filepath.Join(normal, "123456789")}
-	for _, path := range dead {
+	dead := []string{filepath.Join(normal, stale), filepath.Join(companion, stale)}
+	legacy := []string{filepath.Join(normal, "123456789")}
+	unused := slices.Concat(dead, legacy)
+	for _, path := range unused {
 		if err := os.MkdirAll(path, 0o700); err != nil {
 			t.Fatal(err)
 		}
 	}
 	executor := core.NewBoundedProcessExecutor(15 * time.Second)
 	t.Setenv("MJ_INSTANCE", "other")
-	checkInventory()
+	checkInventory(nil, nil)
 	removeLeftoverStaging(t.Context(), executor)
 	t.Setenv("MJ_INSTANCE", "")
-	checkInventory(dead...)
+	checkInventory(dead, legacy)
 
 	live, err := core.CreateSecretStaging()
 	if err != nil {
@@ -67,7 +69,7 @@ func TestStartupSweepsDefaultAndDevStaging(t *testing.T) {
 		t.Fatal(err)
 	}
 	removeLeftoverStaging(t.Context(), executor)
-	checkAbsent(dead...)
+	checkAbsent(unused...)
 	for _, path := range []string{live.Path, decimal} {
 		if _, err := os.Stat(path); err != nil {
 			t.Error(err)

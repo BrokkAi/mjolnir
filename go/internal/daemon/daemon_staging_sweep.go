@@ -17,7 +17,9 @@ func removeLeftoverStaging(ctx context.Context, executor core.CommandExecutor) {
 	if err != nil {
 		slog.Warn("could not check all private staging; the next start tries again", "error", err)
 	}
-	paths := staging.Dead
+	// We own the store, so only a surviving child can still be using
+	// an older daemon's staging directory.
+	paths := append(staging.Dead, staging.Legacy...)
 	for delay := time.Second; ; delay = min(2*delay, time.Minute) {
 		unused, busy, err := workerlaunch.CheckStagingChildren(executor, paths)
 		if err != nil {

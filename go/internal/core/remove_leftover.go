@@ -124,11 +124,12 @@ func (s *SecretStaging) Drop() {
 	reportLeftover(filepath.Dir(s.Path), LeftoverSecret, s.Release())
 }
 
-// SecretStagingInventory is a read-only snapshot. Only Dead entries may be
-// swept, and only after checking for children in the process list.
+// SecretStagingInventory is a read-only snapshot. Only the daemon holding
+// the store knows that no older daemon is still using Legacy directories.
 type SecretStagingInventory struct {
 	Dead   []string
 	Failed []string
+	Legacy []string
 }
 
 func InspectSecretStaging() (SecretStagingInventory, error) {
@@ -155,10 +156,9 @@ func (result *SecretStagingInventory) inspect(directory string, legacy bool) err
 	entries, err := os.ReadDir(parent)
 	for _, entry := range entries {
 		path := filepath.Join(parent, entry.Name())
-		// Before process tags, only the daemon staged here, with
-		// MkdirTemp's decimal suffix alone. The sweep owns the store.
+		// Older daemons used MkdirTemp's decimal suffix alone.
 		if _, parseErr := strconv.ParseUint(entry.Name(), 10, 32); legacy && entry.IsDir() && parseErr == nil {
-			result.Dead = append(result.Dead, path)
+			result.Legacy = append(result.Legacy, path)
 			continue
 		}
 		live, probeErr := stagingOwnerAlive(entry)

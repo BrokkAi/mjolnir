@@ -5267,6 +5267,11 @@
         "internal/chat/chat_input_state.go"
       ]
     },
+    "An older daemon created this directory without recording its process ID. Run `%s` to restart the daemon and clean up unused directories.": {
+      "in": [
+        "internal/setup/doctor.go"
+      ]
+    },
     "Another Restart or upgrade already owns this environment.": {
       "in": [
         "internal/daemon/daemon_container_upgrade.go"
@@ -15019,6 +15024,11 @@
     "Private IP address": {
       "in": [
         "internal/client/settings_schema.go"
+      ]
+    },
+    "Private files may still be in use": {
+      "in": [
+        "internal/setup/doctor.go"
       ]
     },
     "Probe a managed worker and add it back to controller state": {

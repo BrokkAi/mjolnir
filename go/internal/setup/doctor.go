@@ -586,6 +586,14 @@ func secretStagingChecks(executor core.CommandExecutor) []DoctorCheck {
 			l10n.T("This path may contain sensitive data. Remove it only after confirming that no process still uses it."),
 		))
 	}
+	for _, path := range staging.Legacy {
+		checks = append(checks, doctorCheckWarning(
+			doctorCheckID("staging.legacy", path),
+			l10n.T("Private files may still be in use"),
+			path,
+			l10n.F("An older daemon created this directory without recording its process ID. Run `%s` to restart the daemon and clean up unused directories.", core.MjCommand("daemon restart")),
+		))
+	}
 	if err != nil {
 		checks = append(checks, DoctorCheck{
 			ID:     "staging.scan",
