@@ -298,7 +298,7 @@ func TestReservingWhenIdleWaitsForRunningWorkThenBlocksNewWork(t *testing.T) {
 		copy := recoveryStart(t, gate, "session-1", BackgroundWorkDelegationDelivery)
 		waiting := make(chan *RecoveryReservation, 1)
 		go func() {
-			reservation, err := gate.ReserveWhenIdle(context.Background(), "session-1")
+			reservation, err := gate.ReserveWhenIdle(context.Background(), "session-1", nil)
 			if err != nil {
 				t.Error(err)
 			}
@@ -474,7 +474,7 @@ func TestTryEnterForegroundRefusesWithoutWaitingOrPreempting(t *testing.T) {
 	}
 	admission.Release()
 
-	review, err := gate.ReserveWhenIdle(context.Background(), "session")
+	review, err := gate.ReserveWhenIdle(context.Background(), "session", nil)
 	if err != nil {
 		t.Fatal(err)
 	}

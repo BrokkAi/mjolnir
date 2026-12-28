@@ -1231,7 +1231,8 @@ func (t *lifecycleTask) run() {
 				}
 				if t.settling {
 					// Only admission ignores the cancel. The work retains its real control.
-					admission, foregroundErr = state.sessionGate().EnterForeground(ctx, sessionID, label, t.origin, new(atomic.Bool), core.ProcessExecutor{})
+					settlement := newDaemonStageReportingExecutor(core.ProcessExecutor{}, state, sessionID)
+					admission, foregroundErr = state.sessionGate().EnterForeground(ctx, sessionID, label, t.origin, new(atomic.Bool), &settlement)
 				} else {
 					admission, foregroundErr = state.sessionGate().EnterForeground(ctx, sessionID, label, t.origin, t.cancelled, &executor)
 				}

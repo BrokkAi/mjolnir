@@ -377,7 +377,15 @@ func selectRestoreSourceOf(session *core.SessionRecord, config *core.Config, sco
 		if best.mirror != nil {
 			retainRestoreRepositories(session, config, best.mirror, best.missing)
 		}
+		var historyOnlyFallback bool
+		if best.archive != nil && mirror != nil && slices.ContainsFunc(failures, func(f restoreFailure) bool {
+			return errors.Is(f.err, errHistoryOnlyMirrorHasNoGit)
+		}) {
+			published, ok := core.ParseChronoRFC3339(mirror.PublishedAt)
+			historyOnlyFallback = ok && !published.Before(best.time)
+		}
 		return restoreSelection{
+			HistoryOnlyFallback: historyOnlyFallback,
 			Source:              best.source,
 			MissingRepositories: best.missing,
 			Failures:            failures,

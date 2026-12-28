@@ -393,12 +393,17 @@ func stagedSubagentAdmissionOpen(t *testing.T, relayRoot string) bool {
 
 func stagedWriteCommittedLaunch(t *testing.T, workerRoot string, operationID string) {
 	t.Helper()
+	stagedWriteCommittedLaunchWithEnvironment(t, workerRoot, operationID, map[string]string{})
+}
+
+func stagedWriteCommittedLaunchWithEnvironment(t *testing.T, workerRoot string, operationID string, environment map[string]string) {
+	t.Helper()
 	encoded, err := json.Marshal(map[string]any{
 		"session_id":                   core.LatchRelaySession,
 		"harness":                      "claude",
 		"bridge_command":               "/usr/bin/false",
 		"bridge_args":                  []string{},
-		"environment":                  map[string]string{},
+		"environment":                  environment,
 		"cwd":                          "workspace",
 		"execution_policy":             true,
 		"accepted_reload_operation_id": operationID,
@@ -1289,7 +1294,7 @@ func TestActiveFencedMoveOnARecreatedStoreSettlesAsFailed(t *testing.T) {
 	operation := InPlaceOperation(&fixture.Controller, InPlaceDestinationProfile)
 	operation.Phase = core.MovePhaseCapturing
 	operation.InPlaceState.FenceDispatch("store-that-was-replaced")
-	stagedWriteCommittedLaunch(t, fixture.WorkerRoot, operation.OperationID)
+	stagedWriteCommittedLaunchWithEnvironment(t, fixture.WorkerRoot, operation.OperationID, map[string]string{"AWS_PROFILE": "accepted", "CLAUDE_CODE_USE_MANTLE": "1"})
 	requireNoError(t, os.WriteFile(filepath.Join(fixture.WorkerRoot, core.FencedWorkerSettingsFile), tbReadFile(t, filepath.Join(fixture.WorkerRoot, "launch.json")), 0o666))
 	requireNoError(t, store.SaveMoveOperation(&operation))
 	admission := store.SessionAdmission(core.LatchRelaySession)
@@ -1309,7 +1314,9 @@ func TestActiveFencedMoveOnARecreatedStoreSettlesAsFailed(t *testing.T) {
 	if settled.InPlaceState.IsFenced() {
 		t.Fatal("the settled Move must not be fenced")
 	}
-	if record := tcLoadSession(t); record.LastProfile != InPlaceDestinationProfile {
+	record := tcLoadSession(t)
+	requireMoveAWS(t, &fixture.Controller, &record, "accepted", "CLAUDE_CODE_USE_MANTLE")
+	if record.LastProfile != InPlaceDestinationProfile {
 		t.Fatalf("the committed launch proves the destination was applied: last profile = %q, want %q", record.LastProfile, InPlaceDestinationProfile)
 	}
 	requireInterruptedSwitchNotice(t, operation, "The Move failed, but the session kept the new profile.")
@@ -1461,6 +1468,15 @@ func TestAnEarlierReleasesInPlaceMoveSaysThatItSwitched(t *testing.T) {
 	}
 }
 
+func requireMoveAWS(t *testing.T, c *Controller, persisted *core.SessionRecord, profile, provider string) {
+	t.Helper()
+	for where, row := range map[string]*core.SessionRecord{"store": persisted, "controller": c.State.Sessions.Index(core.LatchRelaySession)} {
+		if stringOrEmpty(row.StagedAwsProfile) != profile || stringOrEmpty(row.LaunchedAwsProvider) != provider {
+			t.Fatalf("%s AWS profile=%q provider=%q, want %q and %q", where, stringOrEmpty(row.StagedAwsProfile), stringOrEmpty(row.LaunchedAwsProvider), profile, provider)
+		}
+	}
+}
+
 // A dead worker's launch proves the switch. A failed Move write must also
 // roll back the session that settleRepairFailure will persist.
 func TestCommittedReloadRepairIsAtomic(t *testing.T) {
@@ -1484,12 +1500,14 @@ func TestCommittedReloadRepairIsAtomic(t *testing.T) {
 			const id = core.LatchRelaySession
 			session := c.State.Sessions.GetMut(id)
 			session.NativeSessionID = ctlStr("native-session")
+			session.StagedAwsProfile = ctlStr("source")
+			session.LaunchedAwsProvider = ctlStr("CLAUDE_CODE_USE_BEDROCK")
 			requireNoError(t, store.SaveResumedSession(session, nil))
 			op := InPlaceOperation(c, InPlaceDestinationProfile)
 			op.Phase = core.MovePhaseFailed
 			op.InPlaceState.FenceDispatch("relay-store")
 			requireNoError(t, store.SaveMoveOperation(&op))
-			stagedWriteCommittedLaunch(t, fixture.WorkerRoot, op.OperationID)
+			stagedWriteCommittedLaunchWithEnvironment(t, fixture.WorkerRoot, op.OperationID, map[string]string{"AWS_PROFILE": "accepted", "CLAUDE_CODE_USE_MANTLE": "1"})
 			requireNoError(t, os.WriteFile(filepath.Join(fixture.WorkerRoot, core.FencedWorkerSettingsFile), tbReadFile(t, filepath.Join(fixture.WorkerRoot, "launch.json")), 0600))
 			db, err := sql.Open("sqlite", store.DatabasePath())
 			requireNoError(t, err)
@@ -1504,6 +1522,7 @@ func TestCommittedReloadRepairIsAtomic(t *testing.T) {
 				t.Fatalf("changed=%v, err=%v", changed, err)
 			}
 			persisted, live := tcLoadSession(t), c.State.Sessions.Index(id)
+			requireMoveAWS(t, c, &persisted, "source", "CLAUDE_CODE_USE_BEDROCK")
 			for _, row := range []*core.SessionRecord{&persisted, live} {
 				if row.LastProfile != InPlaceSourceProfile || stringOrEmpty(row.NativeSessionID) != "native-session" {
 					t.Fatalf("after %v: profile=%q native=%q, want the source", err, row.LastProfile, stringOrEmpty(row.NativeSessionID))
@@ -1519,6 +1538,7 @@ func TestCommittedReloadRepairIsAtomic(t *testing.T) {
 			changed, err = c.settleCommittedInPlaceReload(id, stagedMoveExecutor())
 			requireNoError(t, err)
 			persisted, fence := tcLoadSession(t), tcLoadMove(t).InPlaceState
+			requireMoveAWS(t, c, &persisted, "accepted", "CLAUDE_CODE_USE_MANTLE")
 			if !changed || persisted.LastProfile != InPlaceDestinationProfile || fence.Kind != tc.stage ||
 				stringOrEmpty(persisted.NativeSessionID) != tc.native || (tc.native == "" && persisted.NativeSessionID != nil) {
 				t.Fatalf("retry changed=%v profile=%q native=%q fence=%+v", changed, persisted.LastProfile, stringOrEmpty(persisted.NativeSessionID), fence)

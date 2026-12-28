@@ -3092,3 +3092,32 @@ func TestADiffPrintsThePatchAndWarnsApartFromItWhenHeadDoesNotDescendFromTheBase
 		})
 	}
 }
+
+func TestExportDecodesNoticesWithoutLosingTheDownload(t *testing.T) {
+	for _, tc := range []struct{ header, want string }{
+		{"=?utf-8?q?la_sesi=C3=B3n?=", "la sesión"},
+		{"=?unknown?q?notice?=", "=?unknown?q?notice?="},
+	} {
+		t.Run(tc.header, func(t *testing.T) {
+			api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set(server.APIVersionHeader, "1")
+				w.Header().Set(server.ExportNoticeHeader, tc.header)
+				w.Header().Set("Content-Type", "application/octet-stream")
+				_, _ = w.Write([]byte("bundle bytes"))
+			}))
+			defer api.Close()
+			client, err := newAPIClient(api.URL, "token")
+			if err != nil {
+				t.Fatal(err)
+			}
+			result, err := client.export(t.Context(), "s1", &server.ExportRequest{Kind: server.ExportKindBundle})
+			if err != nil {
+				t.Fatal(err)
+			}
+			got := result.(exportResultBytes)
+			if string(got.bytes) != "bundle bytes" || got.notice == nil || *got.notice != tc.want {
+				t.Fatalf("got %q, notice %v, want bundle bytes and %q", got.bytes, got.notice, tc.want)
+			}
+		})
+	}
+}

@@ -376,21 +376,27 @@ func (d *KeepDir) UnmarshalJSON(data []byte) error {
 	return err
 }
 
-// LocalizeKeepDirs words generated titles for the requesting client.
+// Localize renders generated titles and remedies for the requesting client.
 // Session titles and unknown directory names are left as entered.
-func (p *SuspendPreflight) LocalizeKeepDirs(loc l10n.Localizer) {
+func (p *SuspendPreflight) Localize(loc l10n.Localizer) {
 	for i, dir := range p.KeepDirs {
 		if dir.TitleMessage != nil {
 			p.KeepDirs[i].Title = dir.TitleMessage.In(loc)
+		}
+	}
+	for i, blocker := range p.Blockers {
+		if blocker.RemedyMessage != nil {
+			p.Blockers[i].Remedy = blocker.RemedyMessage.In(loc)
 		}
 	}
 }
 
 // SuspendBlocker is serialized with deny_unknown_fields.
 type SuspendBlocker struct {
-	Kind   string   `json:"kind"`
-	Paths  []string `json:"paths"`
-	Remedy string   `json:"remedy"`
+	Kind          string        `json:"kind"`
+	Paths         []string      `json:"paths"`
+	Remedy        string        `json:"remedy"`
+	RemedyMessage *l10n.Message `json:"-"`
 	// SkipPaths lists descendants the source permits Move to skip under this session's keep directory.
 	SkipPaths []string `json:"skip_paths,omitempty"`
 }
@@ -404,6 +410,10 @@ const SuspendBlockerUnsealedMoveSource = "unsealed_move_source"
 // SuspendBlockerUncopyableKeepFiles is the kind of the blocker for `.mj/keep/`
 // paths that a Move carries but cannot copy.
 const SuspendBlockerUncopyableKeepFiles = "uncopyable_keep_files"
+
+// SuspendBlockerMissingManagedCheckout is also the refusal code returned
+// after preflight; it names no paths.
+const SuspendBlockerMissingManagedCheckout = "missing_managed_checkout"
 
 // Title is the blocker's human title; an unknown (or legacy Debug) kind is
 // shown as it is. It is English: it goes into the prompt that asks the agent
@@ -423,6 +433,8 @@ func (b *SuspendBlocker) title(l l10n.Localizer) string {
 		return l.T("Dirty submodule")
 	case "missing_managed_origin":
 		return l.T("Missing Git origin")
+	case SuspendBlockerMissingManagedCheckout:
+		return l.T("Missing working directory")
 	case "origin_removed_by_teardown":
 		return l.T("Origin depends on clone")
 	case "unrepresented_git_state":

@@ -20,12 +20,15 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/mjimport"
+	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
 	"github.com/aws/aws-sdk-go-v2/service/ec2/types"
@@ -3140,6 +3143,37 @@ func TestAdoptionRefusesAProjectSavedAgainFromAMovedCheckoutBeforeInstall(t *tes
 			requireProjectAdoptionRefused(t, result)
 		})
 	}
+}
+
+// An HTTP reader may still be busy with an earlier worker wait when the
+// controller needs the session. Admission must not wait for that reader.
+func TestAdoptionAdmissionReplacesUnreadWorkerWait(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		progress, waiting := async.NewWatch(sessionruntime.AdoptionWait{
+			Blockers: []l10n.Message{l10n.Msg("%s", "busy worker")}, WorkerIdle: true,
+		})
+		defer waiting.Close()
+		control := AdoptionControl{LifecycleGate: core.NewRecoveryGate(), Progress: progress}
+		holder, refusal := control.LifecycleGate.TryStart("session", core.BackgroundWorkDelegationDelivery)
+		if refusal != nil {
+			t.Fatal(refusal)
+		}
+		done := make(chan error, 1)
+		go func() {
+			admission, err := control.enterForeground(t.Context(), "session", "adoption install", core.ProcessExecutor{})
+			admission.Release()
+			done <- err
+		}()
+		synctest.Wait()
+		holder.Release()
+		if err := <-done; err != nil {
+			t.Fatal(err)
+		}
+		wait := waiting.BorrowAndUpdate()
+		if wait.WorkerIdle || len(wait.Blockers) != 1 || wait.Blockers[0].English() != "delegation delivery to stop" {
+			t.Fatalf("expected only the admission blocker, got %+v", wait)
+		}
+	})
 }
 
 func TestRecoveryDestroyCommandLeadingDashInstance(t *testing.T) {
