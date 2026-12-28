@@ -14,6 +14,8 @@ import (
 	"testing"
 	"testing/synctest"
 	"time"
+
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 )
 
 func TestCloseHoldsUsePerOperationTokensAndPreserveDominantKind(t *testing.T) {
@@ -332,9 +334,10 @@ func TestReservingWhenIdleWaitsForRunningWorkThenBlocksNewWork(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		checkRelayBlockers(t, gate, "session-1", true, "Move")
 		reservation.Release()
 		refusal := recoveryRefused(t, gate, "session-1", BackgroundWorkDelegationDelivery)
-		if !reflect.DeepEqual(refusal.Holders, []string{"Move"}) {
+		if !reflect.DeepEqual(refusal.EnglishHolders(), []string{"Move"}) {
 			t.Fatalf("dropping the review must retain the foreground holder's identity: %q", refusal.Holders)
 		}
 		foreground.Release()
@@ -367,7 +370,7 @@ type recoveryEntered struct {
 	err       error
 }
 
-func recoveryEnterAsync(gate *RecoveryGate, label string, cancelled *atomic.Bool, notices recoveryNotices) <-chan recoveryEntered {
+func recoveryEnterAsync(gate *RecoveryGate, label l10n.Text, cancelled *atomic.Bool, notices recoveryNotices) <-chan recoveryEntered {
 	entered := make(chan recoveryEntered, 1)
 	go func() {
 		admission, err := gate.EnterForeground(context.Background(), "session", label, LifecycleOriginPerson, cancelled, notices)
@@ -383,14 +386,14 @@ func TestForegroundAdmissionNamesAndWaitsForAllHoldersAndReleasesCancelledIntent
 		copy := recoveryStart(t, gate, "session", BackgroundWorkDelegationDelivery)
 		cancelled := new(atomic.Bool)
 		cancelled.Store(true)
-		if _, err := gate.EnterForeground(context.Background(), "session", "Move", LifecycleOriginPerson, cancelled, notices); !errors.Is(err, ErrOperationCancelled) {
+		if _, err := gate.EnterForeground(context.Background(), "session", "move", LifecycleOriginPerson, cancelled, notices); !errors.Is(err, ErrOperationCancelled) {
 			t.Fatal("a cancelled intent was admitted")
 		}
 		if copy.Cancelled() {
 			t.Fatal("a cancelled intent preempted running work")
 		}
 		cancelled.Store(false)
-		waiting := recoveryEnterAsync(gate, "Move", cancelled, notices)
+		waiting := recoveryEnterAsync(gate, "move", cancelled, notices)
 		synctest.Wait()
 		if len(waiting) != 0 {
 			t.Fatal("the foreground did not wait for running work")
@@ -399,8 +402,11 @@ func TestForegroundAdmissionNamesAndWaitsForAllHoldersAndReleasesCancelledIntent
 		if got := notices.recorded(); !reflect.DeepEqual(got, []string{"Waiting for delegation delivery to stop"}) {
 			t.Fatalf("notices = %q", got)
 		}
-		if !reflect.DeepEqual(refusal.Holders, []string{"delegation delivery", "Move"}) {
+		if !reflect.DeepEqual(refusal.EnglishHolders(), []string{"delegation delivery", "move"}) {
 			t.Fatalf("holders = %q", refusal.Holders)
+		}
+		if got := refusal.HolderWords().In(l10n.For("fr")); got != "remise de la délégation et déplacement" {
+			t.Errorf("holders in French = %q", got)
 		}
 		if !copy.Cancelled() {
 			t.Fatal("the foreground did not preempt running work")
@@ -423,7 +429,7 @@ func TestForegroundAdmissionNamesAndWaitsForAllHoldersAndReleasesCancelledIntent
 		recoveryRefused(t, gate, "session", BackgroundWorkWorkerReplacement)
 		closing.admission.Release()
 		copy = recoveryStart(t, gate, "session", BackgroundWorkDelegationDelivery)
-		waiting = recoveryEnterAsync(gate, "Move", cancelled, notices)
+		waiting = recoveryEnterAsync(gate, "move", cancelled, notices)
 		synctest.Wait()
 		if len(waiting) != 0 {
 			t.Fatal("the foreground did not wait for running work")
@@ -555,11 +561,14 @@ func TestUpgradePreparationSharesTheSessionUntilItsSwapWidensIt(t *testing.T) {
 			t.Fatal("preparation never takes the relay")
 		}
 
+		checkRelayBlockers(t, gate, "session", false, "delegation delivery")
+
 		// The swap waits for the work beside it and cancels nothing. Once it
 		// waits, refusals name the swap it claims.
 		widening := recoveryWidenAsync(upgrade)
 		refusal = recoverySwapClaimed(t, gate)
-		if !reflect.DeepEqual(refusal.Holders, []string{"worker upgrade", "delegation delivery"}) {
+		checkRelayBlockers(t, gate, "session", false, "worker upgrade", "delegation delivery")
+		if !reflect.DeepEqual(refusal.EnglishHolders(), []string{"worker upgrade", "delegation delivery"}) {
 			t.Fatalf("holders = %q", refusal.Holders)
 		}
 		// A widening that returned may not have sent its result yet; once
@@ -581,7 +590,7 @@ func TestUpgradePreparationSharesTheSessionUntilItsSwapWidensIt(t *testing.T) {
 			newcomer.Release()
 			t.Fatal("a newcomer overtook the pending swap")
 		}
-		if !reflect.DeepEqual(refusal.Holders, []string{"worker upgrade"}) {
+		if !reflect.DeepEqual(refusal.EnglishHolders(), []string{"worker upgrade"}) {
 			t.Fatalf("holders = %q", refusal.Holders)
 		}
 		if widened := <-widening; widened.err != nil {
@@ -600,7 +609,7 @@ func TestUpgradePreparationSharesTheSessionUntilItsSwapWidensIt(t *testing.T) {
 			beside.Release()
 			t.Fatal("work was admitted beside a worker swap")
 		}
-		if !reflect.DeepEqual(refusal.Holders, []string{"worker upgrade"}) {
+		if !reflect.DeepEqual(refusal.EnglishHolders(), []string{"worker upgrade"}) {
 			t.Fatalf("holders = %q", refusal.Holders)
 		}
 		if !refusal.WorkerOwned {
@@ -630,4 +639,16 @@ func TestUpgradePreparationSharesTheSessionUntilItsSwapWidensIt(t *testing.T) {
 		}
 		entered.admission.Release()
 	})
+}
+
+func checkRelayBlockers(t *testing.T, gate *RecoveryGate, session string, owned bool, want ...string) {
+	t.Helper()
+	for api, refusal := range map[string]*RecoveryRefusal{
+		"TryStart":          recoveryRefused(t, gate, session, BackgroundWorkRelayRecovery),
+		"BackgroundRefusal": gate.BackgroundRefusal(session, BackgroundWorkRelayRecovery),
+	} {
+		if refusal == nil || !reflect.DeepEqual(refusal.EnglishHolders(), want) || refusal.WorkerOwned != owned {
+			t.Errorf("%s relay refusal = %+v, want holders %q and WorkerOwned=%v", api, refusal, want, owned)
+		}
+	}
 }

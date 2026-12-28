@@ -155,3 +155,20 @@ func TestFramesWordTheirCardsPriorityAndAlertsForEachClientWithoutChangingTheSha
 		}
 	}
 }
+
+func TestFramesWordViewErrorsWithoutChangingTheSharedFrame(t *testing.T) {
+	words := l10n.Msg("Settings")
+	view := &RuntimeSessionView{Error: &ViewError{Kind: ViewErrorKindUnreachable, Message: words.English(), Words: &words}}
+	snapshot := RuntimeFrame{Kind: RuntimeFrameSnapshot, Projection: &RuntimeProjection{}}
+	snapshot.Projection.Sessions.Insert("s", *view)
+	delta := RuntimeFrame{Kind: RuntimeFrameDelta, Changes: &RuntimeDelta{Sessions: KeyChanges[RuntimeSessionView]{{ID: "s", Value: view}}}}
+	french := l10n.For("fr")
+	full := snapshot.In(french).Projection.Sessions.GetShared("s")
+	update := delta.In(french).Changes.Sessions[0].Value
+	if full.Error.Detail() != "Paramètres" || update.Error.Detail() != "Paramètres" {
+		t.Fatalf("snapshot %q, delta %q", full.Error.Detail(), update.Error.Detail())
+	}
+	if snapshot.Projection.Sessions.GetShared("s").Error.Detail() != "Settings" || delta.Changes.Sessions[0].Value.Error.Detail() != "Settings" {
+		t.Fatal("localization changed the shared frame")
+	}
+}

@@ -23,7 +23,6 @@ import (
 	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/checkpoint"
-	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
@@ -4773,7 +4772,8 @@ func (c *Controller) loadSuspendPriorGit(sessionID string, missing *missingDirec
 	if err != nil {
 		return nil, refuse(err)
 	}
-	if err := validateSuspendManifest(sessionID, c.State.Sessions.Index(sessionID), &c.Config, verified, false, executor, projection); err != nil {
+	// A missing directory cannot supply the Git checkout. Require a portable copy.
+	if err := validateSuspendManifest(c.State.Sessions.Index(sessionID), &c.Config, verified, false, executor, projection, nil); err != nil {
 		return nil, refuse(err)
 	}
 	prior, err := sessionruntime.InheritableGit(manifest, repos, cutoff)
@@ -4792,10 +4792,10 @@ func verifyPublishedSuspendMirror(sessionID string, record *core.SessionRecord, 
 	if err != nil {
 		return err
 	}
-	return validateSuspendManifest(sessionID, record, config, verified, historyOnly, executor, projection)
+	return validateSuspendManifest(record, config, verified, historyOnly, executor, projection, mirrorOwnerTarget(record, config))
 }
 
-func validateSuspendManifest(sessionID string, record *core.SessionRecord, config *core.Config, verified *verifiedMirror, historyOnly bool, executor core.CommandExecutor, projection *core.MaterializedSession) error {
+func validateSuspendManifest(record *core.SessionRecord, config *core.Config, verified *verifiedMirror, historyOnly bool, executor core.CommandExecutor, projection *core.MaterializedSession, destination core.ManagedWorktreeTarget) error {
 	manifest := verified.Manifest()
 	if manifest.HistoryOnly != historyOnly {
 		return errors.New("mirror history-only intent does not match suspend")
@@ -4809,46 +4809,13 @@ func validateSuspendManifest(sessionID string, record *core.SessionRecord, confi
 			return errors.New("history-only mirror contains Git")
 		}
 	}
-	directory := core.CurrentDataLayout().SessionMirrorBuildDir(sessionID, "")
 	if projection == nil {
 		return errors.New("mirror session projection is missing")
 	}
 	if projection.AppliedEventOrdinal < verified.fields.Ordinal {
 		return errors.New("mirror projection does not cover worker fields")
 	}
-	worktree := record.ManagedWorktree
-	var destination core.ManagedWorktreeTarget
-	if template, ok := config.Targets[record.TargetTemplateID]; ok {
-		if target, err := client.ManagedWorktreeTarget(template); err == nil {
-			destination = target
-		}
-	}
-	var ownerCheckout *string
-	switch {
-	case record.ProjectDirectory != nil:
-		ownerCheckout = record.ProjectDirectory
-	case worktree != nil:
-		ownerCheckout = &worktree.WorktreeRoot
-	}
-	var retainedOwner *struct {
-		V0 core.ManagedWorktreeTarget
-		V1 string
-	}
-	if destination != nil && ownerCheckout != nil {
-		retainedOwner = &struct {
-			V0 core.ManagedWorktreeTarget
-			V1 string
-		}{destination, *ownerCheckout}
-	}
-	if err := validateMirrorGitPreflight(
-		directory,
-		manifest,
-		worktree,
-		destination,
-		retainedOwner,
-		record.TargetTemplateID,
-		executor,
-	); err != nil {
+	if err := validateMirrorLocation(record, config, record.RecordCheckout(), destination, manifest, executor); err != nil {
 		return err
 	}
 	if !historyOnly {

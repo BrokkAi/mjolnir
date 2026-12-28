@@ -1003,10 +1003,10 @@ func TestCheckoutBranchIdentity(t *testing.T) {
 	}
 	checkContext := func(want string) {
 		t.Helper()
-		_, branch, unread, err := controller.SessionWorkingContext(session.ID, executor)
+		working, unread, err := controller.SessionWorkingContext(session.ID, executor)
 		requireNoError(t, err)
-		if unread || branch != want {
-			t.Errorf("working context branch = %q, unread = %v, want %q", branch, unread, want)
+		if unread || working.Branch != want {
+			t.Errorf("working context branch = %q, unread = %v, want %q", working.Branch, unread, want)
 		}
 	}
 

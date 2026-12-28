@@ -258,7 +258,7 @@ func waitForTurn(ctx context.Context, state *serverState, sessionID string, requ
 			}
 			relay = nil
 			if live != nil {
-				health := RelayHealthFrom(live)
+				health := RelayHealthFrom(live, requestLocalizer(ctx))
 				relay = &health
 			}
 			var durable *TurnState

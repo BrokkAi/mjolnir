@@ -657,8 +657,7 @@ func TestRecoveryWakeupsKeepTheStoreOutageBackoff(t *testing.T) {
 		{
 			name: "owner of a refused recovery releases it",
 			hold: func(a *sessionActor) {
-				cause := core.RefusalCauseSessionHeld
-				a.recoveryWaiting = &cause
+				a.recoveryWaiting = &recoveryWait{kind: core.BackgroundWorkRelayRecovery, refusal: &core.RecoveryRefusal{Cause: core.RefusalCauseSessionHeld}}
 			},
 			held: func(a *sessionActor) bool { return a.recoveryWaiting != nil },
 			wake: func(a *sessionActor, _ *async.WatchSender[*sessiontypes.WorkerRecoveryPlan]) {
@@ -731,6 +730,77 @@ func TestRecoveryWakeupsKeepTheStoreOutageBackoff(t *testing.T) {
 				t.Errorf("after the store's failure the wakeup left the next sync %v away", wait)
 			}
 		})
+	}
+}
+
+func TestRecoveryWaitFollowsRefusedPreparation(t *testing.T) {
+	const child = "MJ_TEST_RECOVERY_WAIT_PREPARATION"
+	if !smIsChild(child) {
+		smRunInIsolatedChild(t, child, "TestRecoveryWaitFollowsRefusedPreparation")
+		return
+	}
+	writer := store.InstallIsolatedTestWriter()
+	defer writer.Shutdown()
+	RegisterLeasedRelaySession()
+	id := core.LeasedRelaySession
+	locator := &core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorSshBare, SSH: &core.SshTarget{Destination: "windows", Os: core.SshHostOsWindows}}
+	plan := &sessiontypes.WorkerRecoveryPlan{WindowsProbeLocator: locator, WindowsProbeRoot: "worker"}
+	target := sessiontypes.RelaySessionTarget{SessionID: id, WorkerRecovery: plan}
+	recovery, rx := async.NewWatch(plan)
+	_, commands := async.NewMpsc[ActorCommand](1)
+	_, retirement := async.NewWatch(false)
+	view := async.NewWatchCell(client.ManagedSessionView{})
+	updates, _ := CoalescedUpdateChannel()
+	a := newSessionActor(t.Context(), target, NewActorCommandQueue(commands, id), async.NewUnbounded[ReturnedConnection](), retirement, view, updates, rx)
+	defer a.stopStorage()
+	a.failures, a.unreachableWarned = unreachableFailureThreshold, true
+	a.reconnectInterval = time.Hour
+	gate := updates.SessionGate
+	holder, refusal := gate.TryStart(id, core.BackgroundWorkWorkerPreparation)
+	if refusal != nil {
+		t.Fatal(refusal)
+	}
+	release := sync.OnceFunc(holder.Release)
+	defer release()
+	if gate.BackgroundRefusal(id, core.BackgroundWorkRelayRecovery) != nil {
+		t.Fatal("fixture blocks relay recovery")
+	}
+	outcome, err := recoverWorkerForSession(t.Context(), gate, *plan, false, &id, func(e core.CancellableProcessExecutor) core.CommandExecutor {
+		return &missingWindowsRecoverySource{CancellableProcessExecutor: e}
+	})
+	if err != nil || outcome.Kind != WorkerRecoveryOutcomeKindAdmissionRefused {
+		t.Fatalf("recovery = %+v, %v", outcome, err)
+	}
+	a.recoveryWaiting = outcome.AdmissionRefused
+	if a.recoveryWaiting.kind != core.BackgroundWorkWorkerPreparation {
+		t.Fatalf("refused work = %v", a.recoveryWaiting.kind)
+	}
+	a.tickFailed(errors.New("relay connect failed"))
+	if failure := view.Borrow().Error; failure == nil || !strings.Contains(failure.Message, "Waiting for") {
+		t.Errorf("retry lost preparation holder: %+v", failure)
+	}
+	a.schedule.after(100 * time.Millisecond)
+	if event := a.nextEvent(); event != (evTick{}) {
+		t.Fatalf("unexpected wake before preparation released: %+v", event)
+	}
+	a.schedule.after(time.Second)
+	recovery.SendReplace(smRecoveryPlan())
+	if event := a.nextEvent(); event != (evRecovery{}) {
+		t.Fatalf("plan change did not wake blocked actor: %+v", event)
+	}
+	a.applyRecoveryUpdate()
+	if a.recoveryWaiting != nil || a.schedule.deadline.After(time.Now()) {
+		t.Error("replacement plan still deferred")
+	}
+	_, a.recoveryWaiting = tryRecovery(gate, id, core.BackgroundWorkWorkerPreparation)
+	if a.stillWanted(evOwnerChanged{ready: true, wait: outcome.AdmissionRefused}) {
+		t.Fatal("old wake would clear the new wait")
+	}
+	a.schedule.after(time.Second)
+	release()
+	event := a.nextEvent()
+	if _, ok := event.(evOwnerChanged); !ok || a.handle(event) || a.recoveryWaiting != nil {
+		t.Fatalf("release event = %+v", event)
 	}
 }
 

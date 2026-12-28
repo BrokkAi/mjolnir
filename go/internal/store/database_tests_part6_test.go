@@ -370,7 +370,7 @@ func TestResumePublicationMovesWorkspaceAtomicallyWithDetachedDrafts(t *testing.
 	dtEqual(t, dtMust(WorkspaceForSessionAt(database, stopped.ID)), dtPtr(source.ID))
 
 	requests := SessionResumeOptions{RebindWorkspaceID: &destination.ID}
-	dtOK(t, saveResumedSessionInEnvironmentTo(database, &stopped, nil, nil, &requests, nil, nil))
+	dtOK(t, saveResumedSessionInEnvironmentTo(database, &stopped, nil, nil, &requests, nil, nil, nil))
 	dtEqual(t, dtMust(WorkspaceForSessionAt(database, stopped.ID)), dtPtr(destination.ID))
 	moved := dtMust(listDetachedDraftsAt(database, destination.ID))
 	dtEqual(t, len(moved), 1)
@@ -386,7 +386,7 @@ func TestResumePublicationMovesWorkspaceAtomicallyWithDetachedDrafts(t *testing.
 		Text: "stays with the running session",
 	}))
 	refused := SessionResumeOptions{RebindWorkspaceID: &destination.ID}
-	dtTrue(t, saveResumedSessionInEnvironmentTo(database, &running, nil, nil, &refused, nil, nil) != nil)
+	dtTrue(t, saveResumedSessionInEnvironmentTo(database, &running, nil, nil, &refused, nil, nil, nil) != nil)
 	dtEqual(t, dtMust(WorkspaceForSessionAt(database, running.ID)), dtPtr(source.ID))
 	remaining := dtMust(listDetachedDraftsAt(database, source.ID))
 	dtEqual(t, len(remaining), 1)
