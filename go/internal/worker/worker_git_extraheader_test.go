@@ -35,67 +35,97 @@ func TestSessionGitHubExtraHeaders(t *testing.T) {
 		{"relative-include", "", nil, nil},
 		{"gitdir", "", nil, nil},
 		{"onbranch", "", nil, nil},
+		{"hasconfig", "", nil, nil},
 		{"explicit", scoped, []string{"-c", scoped + "=Authorization: explicit"}, []string{"explicit"}},
 		{"reset", scoped, []string{"-c", scoped + "=Authorization: explicit", "-c", scoped + "="}, nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				if r.Method != http.MethodConnect || r.Host != "github.com:443" {
-					t.Errorf("unexpected proxy request %s %s", r.Method, r.Host)
-					return
-				}
-				conn, _, err := w.(http.Hijacker).Hijack()
-				if err != nil {
-					t.Error(err)
-					return
-				}
-				defer conn.Close()
-				if _, err := fmt.Fprint(conn, "HTTP/1.1 200 Connection established\r\n\r\n"); err != nil {
-					t.Error(err)
-					return
-				}
-				secure := tls.Server(conn, cert.TLS)
-				defer secure.Close()
-				req, err := http.ReadRequest(bufio.NewReader(secure))
-				if err != nil {
-					t.Error(err)
-					return
-				}
-				defer req.Body.Close()
-				if got := req.Header.Values("Authorization"); !slices.Equal(got, tc.want) {
-					t.Errorf("Authorization = %q, want %q", got, tc.want)
-				}
-				if _, err := fmt.Fprint(secure, "HTTP/1.1 404 Local fixture\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"); err != nil {
-					t.Error(err)
-				}
-			}))
-			defer proxy.Close()
 			root := t.TempDir()
 			env := map[string]string{
 				"HOME": root, "PATH": os.Getenv("PATH"), "GIT_CONFIG_NOSYSTEM": "1", "GIT_SSL_NO_VERIFY": "1", "LC_ALL": "C",
 			}
 			dir := root
-			var directories []string
+			check := func(program, host string, want []string, later ...string) {
+				t.Helper()
+				proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					if r.Method != http.MethodConnect || r.Host != host+":443" {
+						t.Errorf("unexpected proxy request %s %s", r.Method, r.Host)
+						return
+					}
+					conn, _, err := w.(http.Hijacker).Hijack()
+					if err != nil {
+						t.Error(err)
+						return
+					}
+					defer conn.Close()
+					if _, err := fmt.Fprint(conn, "HTTP/1.1 200 Connection established\r\n\r\n"); err != nil {
+						t.Error(err)
+						return
+					}
+					secure := tls.Server(conn, cert.TLS)
+					defer secure.Close()
+					req, err := http.ReadRequest(bufio.NewReader(secure))
+					if err != nil {
+						t.Error(err)
+						return
+					}
+					defer req.Body.Close()
+					if got := req.Header.Values("Authorization"); !slices.Equal(got, want) {
+						t.Errorf("Authorization = %q, want %q", got, want)
+					}
+					if _, err := fmt.Fprint(secure, "HTTP/1.1 404 Local fixture\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"); err != nil {
+						t.Error(err)
+					}
+				}))
+				defer proxy.Close()
+
+				args := append([]string{"-C", dir, "-c", "http.proxy=" + proxy.URL}, later...)
+				cmd := exec.Command(program, append(args, "ls-remote", "https://"+host+"/org/repo")...)
+				cmd.Dir = root
+				cmd.Env = workerRuntimeEnvironmentList(env)
+				out, err := core.RunWithInput(cmd, nil)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if !strings.Contains(string(out.Stderr), "not found") {
+					t.Fatalf("%s: expected local 404, got %s", program, out.Stderr)
+				}
+			}
+			paths := newGithubCliPaths(root)
 			switch tc.name {
-			case "gitdir", "onbranch":
+			case "gitdir", "onbranch", "hasconfig":
 				dir = t.TempDir()
-				directories = []string{dir}
 				testSupportGit(dir, "init", "-q", "-b", "main")
-				section := fmt.Sprintf(`includeIf "gitdir:%s/"`, filepath.ToSlash(dir))
-				if tc.name == "onbranch" {
-					directories = []string{root, dir}
-					section = `includeIf "onbranch:main"`
+				included := filepath.Join(root, "included")
+				runtimeRelayWriteFile(t, included, []byte(`[http "https://github.com/org/repo"]
+extraHeader = Authorization: included
+[http "https://git.example.test/org/repo"]
+extraHeader = Authorization: unrelated
+`))
+				if tc.name == "hasconfig" {
+					env["GIT_CONFIG_COUNT"] = "1"
+					env["GIT_CONFIG_KEY_0"] = "includeIf.hasconfig:remote.*.url:" + repo + ".path"
+					env["GIT_CONFIG_VALUE_0"] = filepath.ToSlash(included)
+				} else {
+					condition := "gitdir/i:" + filepath.ToSlash(dir) + "/"
+					if tc.name == "onbranch" {
+						condition = "onbranch:feature"
+					}
+					runtimeRelayWriteFile(t, filepath.Join(root, ".gitconfig"), []byte(fmt.Sprintf("[includeIf %q]\npath = included\n", condition)))
 				}
-				runtimeRelayWriteFile(t, filepath.Join(root, ".gitconfig"), []byte("["+section+"]\npath = included\n"))
-				runtimeRelayWriteFile(t, filepath.Join(root, "included"), []byte("[http \""+repo+"\"]\nextraHeader = Authorization: included\n"))
-				// Prove the fixture activates before the session resets the header.
-				check := exec.Command("git", "config", "--get", scoped)
-				check.Dir = dir
-				check.Env = workerRuntimeEnvironmentList(env)
-				out, err := core.RunWithInput(check, nil)
-				if err != nil || !out.Status.Success() || strings.TrimSpace(string(out.Stdout)) != "Authorization: included" {
-					t.Fatalf("expected included header, got %q, stderr %q, err %v", out.Stdout, out.Stderr, err)
+				runtimeRelayMust(t, ConfigureGithubCLI(root, env, &root, nil, false))
+				switch tc.name {
+				case "onbranch":
+					testSupportGit(dir, "switch", "-q", "-c", "feature")
+				case "hasconfig":
+					testSupportGit(dir, "remote", "add", "origin", repo)
 				}
+				launcher := launcherPath(paths.bin, launcherGit)
+				check("git", "github.com", []string{"included"})
+				check(launcher, "github.com", nil)
+				check(launcher, "github.com", []string{"explicit"}, "-c", scoped+"=Authorization: explicit")
+				check(launcher, "git.example.test", []string{"unrelated"})
+				return
 			case "global-path":
 				runtimeRelayWriteFile(t, filepath.Join(root, ".gitconfig"), []byte("[http \""+repo+"\"]\nextraHeader = Authorization: global\n"))
 			case "include", "relative-include":
@@ -111,21 +141,8 @@ func TestSessionGitHubExtraHeaders(t *testing.T) {
 				env["GIT_CONFIG_VALUE_0"] = "Authorization: count"
 				env["GIT_CONFIG_PARAMETERS"] = "'" + tc.key + "'='Authorization: parameters'"
 			}
-			paths := newGithubCliPaths(root)
-			if err := configureGitConfigFile(t.Context(), root, env, &paths, nil, nil, directories...); err != nil {
-				t.Fatal(err)
-			}
-			args := append([]string{"-c", "http.proxy=" + proxy.URL}, tc.later...)
-			cmd := exec.Command("git", append(args, "ls-remote", repo)...)
-			cmd.Dir = dir
-			cmd.Env = workerRuntimeEnvironmentList(env)
-			out, err := core.RunWithInput(cmd, nil)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if !strings.Contains(string(out.Stderr), "not found") {
-				t.Fatalf("expected local 404, got %s", out.Stderr)
-			}
+			runtimeRelayMust(t, configureGitConfigFile(t.Context(), root, env, &paths, nil, nil))
+			check("git", "github.com", tc.want, tc.later...)
 		})
 	}
 }

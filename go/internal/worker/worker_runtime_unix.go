@@ -3029,14 +3029,10 @@ func initializeLaunchEnvironment(config *core.WorkerLaunchConfig, startupDirecto
 	}
 }
 
-func sessionGitRoots(config *core.WorkerLaunchConfig) []string {
-	return append([]string{config.Cwd}, config.AdditionalDirectories...)
-}
-
 // harnessGitSandboxRoots is the roots whose Git directories the harness's own
 // sandbox profile names.
 func harnessGitSandboxRoots(config *core.WorkerLaunchConfig) gitSandboxRoots {
-	gitRoots := sessionGitRoots(config)
+	gitRoots := append([]string{config.Cwd}, config.AdditionalDirectories...)
 	return gitSandboxRoots{
 		gitRoots:      gitRoots,
 		approvedRoots: append(slices.Clone(gitRoots), config.WritableDirectories...),
@@ -3688,7 +3684,6 @@ func prepareHarnessPrivateWith(
 	// closure): a cancelled preparation assigns sessionEnvironment while the
 	// step it stopped waiting for may still be reading it.
 	gitEnvironment := sessionEnvironment
-	gitRoots := sessionGitRoots(config)
 	sessionEnvironment, err = boundedBlockingPreparationStep(ctx, &loginBudget, func(stepCtx context.Context) (_ map[string]string, err error) {
 		if stepCtx.Err() != nil {
 			return nil, errors.New("preparation cancelled before resolving Git credentials")
@@ -3714,7 +3709,7 @@ func prepareHarnessPrivateWith(
 			}
 		}
 		tokenPath := filepath.Join(root, "github-token")
-		if err := configureGitSetupWithInstaller(stepCtx, setup.path, tokenPath, gitEnvironment, workerHome, gitConfigInclude, noGithubCredentials, install, gitRoots...); err != nil {
+		if err := configureGitSetupWithInstaller(stepCtx, setup.path, tokenPath, gitEnvironment, workerHome, gitConfigInclude, noGithubCredentials, install); err != nil {
 			return nil, err
 		}
 		if initialLaunch && noGithubCredentials {

@@ -162,6 +162,40 @@ func (f *launcherFixture) run(environment []string, directory, program string, i
 	return out.String(), errors.String(), status
 }
 
+func TestAuthenticatedGitLauncherResetsOnlyGithubHeaders(t *testing.T) {
+	f := newLauncherFixture(t)
+	if err := installLaunchers(f.bin, launcherGit); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeLauncherSettings(f.setup, ghLauncherSettingsFile, ghLauncherSettings{}); err != nil {
+		t.Fatal(err)
+	}
+	project := filepath.Join(f.setup, "project")
+	if err := os.Mkdir(project, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	testSupportGit(project, "init", "-q")
+	const header = "http.https://github.com/org/repo.extraheader"
+	const helper = "credential.https://github.com/org/repo.helper"
+	const other = "http.https://example.org.extraheader"
+	testSupportGit(project, "config", header, "Authorization: stale")
+	testSupportGit(project, "config", helper, "repo-helper")
+	testSupportGit(project, "config", other, "X-Test: retained")
+	env := append(f.environment(), "GIT_CONFIG_COUNT=1", "GIT_CONFIG_KEY_0=user.name", "GIT_CONFIG_VALUE_0=Session Author")
+	check := func(want string, args ...string) {
+		t.Helper()
+		out, stderr, status := f.run(env, f.setup, launcherGit, "", append([]string{"-C", project}, args...)...)
+		if status != 0 || strings.TrimSpace(out) != want {
+			t.Fatalf("git %v = %q, want %q (status %d, %s)", args, out, want, status, stderr)
+		}
+	}
+	check("", "config", "--get", header)
+	check("Authorization: explicit", "-c", header+"=Authorization: explicit", "config", "--get", header)
+	check("repo-helper", "config", "--get", helper)
+	check("X-Test: retained", "config", "--get", other)
+	check("Session Author", "config", "--get", "user.name")
+}
+
 // Hard-won: a4c6fe269: URL-specific repository auth outranked a host-level
 // reset; the Windows launcher is the same rules in Go (#1994: a Windows worker
 // had scripts that neither PowerShell nor cmd.exe ran).
