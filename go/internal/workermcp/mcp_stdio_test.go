@@ -4,6 +4,7 @@ package workermcp
 
 import (
 	"bufio"
+	"context"
 	"encoding/json"
 	"errors"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
@@ -14,6 +15,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/BrokkAi/acp-go/jsonvalue"
@@ -234,5 +236,127 @@ func TestOnlyAnObjectIsSentAsStructuredContent(t *testing.T) {
 		if len(content) != 1 || mcpField(content[0], "text") != check.text || sent != (check.structured != nil) || !reflect.DeepEqual(structured, check.structured) {
 			t.Errorf("%v is sent as %v", check.result, reply)
 		}
+	}
+}
+
+func TestSubagentCancellationReachesTheRightCall(t *testing.T) {
+	const input = `{"id":1,"method":"tools/call"}
+{"method":"notifications/cancelled","params":{"requestId":1}}
+`
+	// Hold the input open until the notification cancels both phases.
+	reader, writer := io.Pipe()
+	defer reader.Close()
+	err := Serve(io.MultiReader(strings.NewReader(input), reader), io.Discard, MCPServer{
+		Call: func(_ any, _ bool, progress *Progress) (any, bool, error) {
+			defer writer.Close()
+			for _, done := range []<-chan struct{}{progress.ctx.Done(), progress.retryCtx.Done()} {
+				select {
+				case <-done:
+				case <-time.After(5 * time.Second):
+					t.Error("call did not receive cancellation")
+				}
+			}
+			return nil, false, nil
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestSocketRequestUntilStalledSetup(t *testing.T) {
+	for _, want := range []error{context.Canceled, context.DeadlineExceeded} {
+		t.Run(want.Error(), func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				ctx, cancel := context.WithCancel(t.Context())
+				defer cancel()
+				stream, peer := net.Pipe()
+				defer peer.Close()
+				release := make(chan struct{})
+				started := make(chan struct{})
+				deadline := time.Now().Add(time.Second)
+				result := make(chan error, 1)
+				go func() {
+					_, err := socketRequestUntil[any](ctx, "socket", nil, "test", deadline, func(string, time.Time) (net.Conn, error) {
+						close(started)
+						<-release
+						return stream, nil
+					})
+					result <- err
+				}()
+				<-started
+				if want == context.Canceled {
+					cancel()
+				} else {
+					time.Sleep(time.Until(deadline))
+				}
+				synctest.Wait()
+				select {
+				case err := <-result:
+					var unsent requestNotSentError
+					if !errors.As(err, &unsent) || !errors.Is(err, want) {
+						t.Errorf("got %T %v, want requestNotSentError wrapping %v", err, err, want)
+					}
+				default:
+					t.Error("still waiting for setup")
+				}
+				close(release)
+				synctest.Wait()
+				if err := peer.SetReadDeadline(time.Now()); err != nil && !errors.Is(err, io.ErrClosedPipe) {
+					t.Fatal(err)
+				}
+				if _, err := peer.Read(make([]byte, 1)); err != io.EOF {
+					t.Errorf("late connection left open: read returned %v", err)
+				}
+			})
+		})
+	}
+}
+
+func TestSocketRequestTimeoutPolicies(t *testing.T) {
+	for _, policy := range []string{"per operation", "absolute"} {
+		t.Run(policy, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				const timeout = time.Second
+				start := time.Now()
+				var wg sync.WaitGroup
+				defer wg.Wait()
+				connect := func(_ string, by time.Time) (net.Conn, error) {
+					if policy == "per operation" && by.Sub(start) != ConnectTimeout {
+						t.Errorf("connect budget = %v, want %v", by.Sub(start), ConnectTimeout)
+					}
+					time.Sleep(400 * time.Millisecond)
+					client, server := net.Pipe()
+					wg.Go(func() {
+						defer server.Close()
+						if _, err := bufio.NewReader(server).ReadString('\n'); err != nil {
+							t.Errorf("read request: %v", err)
+							return
+						}
+						for _, part := range []string{"tr", "ue\n"} {
+							time.Sleep(800 * time.Millisecond)
+							if _, err := io.WriteString(server, part); err != nil {
+								if policy != "absolute" || !errors.Is(err, io.ErrClosedPipe) {
+									t.Errorf("write reply: %v", err)
+								}
+								return
+							}
+						}
+					})
+					return client, nil
+				}
+				if policy == "absolute" {
+					reply, err := socketRequestUntil[bool](context.Background(), "socket", nil, "test", start.Add(timeout), connect)
+					if reply != nil || err != nil || time.Since(start) != timeout {
+						t.Fatalf("expected timeout after %v, got %v, %v after %v", timeout, reply, err, time.Since(start))
+					}
+					return
+				}
+				reply, err := socketRequestWithTimeout[bool]("socket", nil, "test", timeout, connect)
+				if err != nil || reply == nil || !*reply {
+					t.Fatalf("expected true, got %v, %v after %v", reply, err, time.Since(start))
+				}
+			})
+		})
 	}
 }

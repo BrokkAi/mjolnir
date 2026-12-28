@@ -489,9 +489,9 @@ that physical host, else 4 CPUs and 8 GiB, never more than the host has. The
 terminal wizard shows this default until you type a size. Checking **Save as default sizing** on a new
 session makes that session's choice the remembered size for the host. The
 minimum accepted size is 2 CPUs and 4 GiB. A size you type overrides the
-default. Later **Container settings** edits the same allocation in whole CPUs and GiB.
-It takes effect when that session's container is next created. Host capacity counts
-the running container's applied size until recreation.
+default. Use **Container settings** to edit a session's size in whole CPUs and GiB.
+
+If you change only the size, Mjolnir can update the session's own Podman or Docker container without waking a parked worker. Clearing an override restores the target's default size. Removing limits entirely or changing attached directories may require you to confirm a replacement. If the session has no container, the settings apply on its next creation. Host capacity counts the applied size.
 
 The EC2 host instance type is chosen when the host is created. Bare targets
 use the host directly and have no Mjolnir resource limit.

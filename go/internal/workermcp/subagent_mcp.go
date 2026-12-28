@@ -14,6 +14,7 @@ package workermcp
 import (
 	"bytes"
 	"cmp"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -153,6 +154,10 @@ func pendingReply(requestID string, action core.SubagentToolAction, daemon *Daem
 // little sooner by itself, so it can say whether the daemon picked it up.
 const ReplyTimeout = 120 * time.Second
 
+// WorkerReplyMargin leaves time for the worker to report whether the
+// daemon picked up the request before the MCP caller gives up (#1197).
+const WorkerReplyMargin = 10 * time.Second
+
 // stillClosingReply is the answer to a close Mjolnir has not confirmed
 // within the call's budget.
 //
@@ -221,6 +226,26 @@ func unansweredReply(requestID string, action core.SubagentToolAction, waited ti
 		reply.Set("status", "confirmation_timed_out")
 	}
 	return reply, true
+}
+
+// A lost reply after a possible write cannot tell us whether the worker
+// acted. Keep the request ID with the guidance for reconciling this action.
+func lostReply(requestID string, action core.SubagentToolAction, cause error) (any, bool) {
+	var message string
+	switch a := action.(type) {
+	case core.SubagentToolActionCloseAgent:
+		if a.DryRun {
+			return dryRunUnansweredReply(requestID, a.ChildSessionID, fmt.Sprintf(
+				"Mjolnir could not return the close preview (%v).", cause)), true
+		}
+		return stillClosingReply(requestID, a.ChildSessionID, fmt.Sprintf(
+			"The outcome of this close is unknown (%v). The child may still be stopping.", cause)), false
+	case core.SubagentToolActionSendMessage:
+		message = "The exchange with Mjolnir failed, so whether this message went out is unknown; do not resend it automatically: " + cause.Error()
+	default:
+		message = fmt.Sprintf("The outcome of this request is unknown (%v). %s", cause, unansweredAdvice(action))
+	}
+	return subagentObject("request_id", requestID, "error", message), true
 }
 
 // modelFacing is what the model reads for one answer. The daemon and the
@@ -784,6 +809,8 @@ func subagentMCPExecute(socket string, action core.SubagentToolAction, progress 
 // subagentMCPExecuteNoting is subagentMCPExecute that also reports refused:
 // the worker's reply said it did not accept the request (`accepted: false`
 // on the reply, which the model-facing answer leaves out), so nothing ran.
+// Only failures before sending return a Go error. Single and batch callers
+// receive the same structured answer when the outcome is unknown.
 func subagentMCPExecuteNoting(socket string, action core.SubagentToolAction, progress *Progress, budget func(core.SubagentToolAction) time.Duration) (value any, isError, refused bool, err error) {
 	// Each call is its own request. The id keeps the worker's queue and the
 	// daemon from running one request twice; it is never the model's to
@@ -800,7 +827,12 @@ func subagentMCPExecuteNoting(socket string, action core.SubagentToolAction, pro
 	}
 	reply, answered, err := send(socket, &request, timeout, progress)
 	if err != nil {
-		return nil, false, false, err
+		var unsent requestNotSentError
+		if errors.As(err, &unsent) {
+			return nil, false, false, err
+		}
+		value, isError := lostReply(requestID, action, err)
+		return value, isError, false, nil
 	}
 	if !answered {
 		value, isError := unansweredReply(requestID, request.Action, timeout)
@@ -853,7 +885,8 @@ func sendMessageToEach(socket string, recipients []string, message string, progr
 	outcomes := make([]outcome, len(recipients))
 	// Progress goes out from this goroutine alone, so the client sees one
 	// rising count for the call rather than one per recipient.
-	quiet := ProgressSilent(progress.Interval())
+	quiet := *progress
+	quiet.hasToken = false
 	// The worker runs at most SubagentControlRequestSlots control requests
 	// at once and refuses the rest, so a larger batch waits here for its own
 	// earlier sends.
@@ -861,10 +894,15 @@ func sendMessageToEach(socket string, recipients []string, message string, progr
 	var sends sync.WaitGroup
 	for i, recipient := range recipients {
 		sends.Go(func() {
-			slots <- struct{}{}
+			select {
+			case slots <- struct{}{}:
+			case <-quiet.ctx.Done():
+				outcomes[i].err = requestNotSentError{quiet.ctx.Err()}
+				return
+			}
 			defer func() { <-slots }()
 			action := core.SubagentToolActionSendMessage{ChildSessionID: recipient, Message: message}
-			value, isError, refused, err := subagentMCPExecuteNoting(socket, action, quiet, budget)
+			value, isError, refused, err := subagentMCPExecuteNoting(socket, action, &quiet, budget)
 			outcomes[i] = outcome{value, isError, refused, err}
 		})
 	}
@@ -887,14 +925,10 @@ func sendMessageToEach(socket string, recipients []string, message string, progr
 	results := make([]any, 0, len(recipients))
 	for i, outcome := range outcomes {
 		entry := jsonvalue.Object{{Key: "recipient", Value: recipients[i]}}
-		var notSent requestNotSentError
-		if errors.As(outcome.err, &notSent) {
+		if outcome.err != nil {
 			entry = append(entry,
 				jsonvalue.Member{Key: "accepted", Value: false},
 				jsonvalue.Member{Key: "error", Value: "Mjolnir was not reached, so this message was not sent; it is safe to resend: " + outcome.err.Error()})
-		} else if outcome.err != nil {
-			// The exchange can fail after the worker delivered the message.
-			entry = append(entry, jsonvalue.Member{Key: "error", Value: "The exchange with Mjolnir failed, so whether this message went out is unknown; do not resend it automatically: " + outcome.err.Error()})
 		} else if answer, isObject := outcome.value.(jsonvalue.Object); isObject {
 			entry = append(entry, answer...)
 		} else {
@@ -973,7 +1007,7 @@ func send(socket string, request *core.SubagentToolRequest, timeout time.Duratio
 			}
 			finished <- result
 		}()
-		result = subagentExchangeRequest(socket, request, timeout)
+		result = exchangeUntilAdmitted(progress.ctx, progress.retryCtx, socket, *request, time.UnixMilli(request.CreatedAtMs).Add(timeout))
 	}()
 	for {
 		wait := time.NewTimer(progress.Interval())
@@ -995,9 +1029,53 @@ type subagentExchange struct {
 	err      error
 }
 
+// Wait on the caller side: waiting inside the worker would occupy a
+// socket task needed by spawns. Only an explicit refusal is safe to resend.
+func exchangeUntilAdmitted(ctx, retryCtx context.Context, socket string, request core.SubagentToolRequest, deadline time.Time) subagentExchange {
+	// Start with a short pause for bursts, then avoid hot polling during
+	// long calls while keeping slot handoff latency below a quarter second.
+	const maxPause = 250 * time.Millisecond
+	if err := ctx.Err(); err != nil {
+		return subagentExchange{err: requestNotSentError{err}}
+	}
+	var lastRefusal subagentExchange
+	for pause := 10 * time.Millisecond; ; pause = min(2*pause, maxPause) {
+		result := subagentExchangeRequest(ctx, socket, &request, deadline)
+		var unsent requestNotSentError
+		if lastRefusal.answered && errors.As(result.err, &unsent) {
+			return lastRefusal
+		}
+		accepted, _ := subagentMCPGet(result.reply, "accepted")
+		full, _ := subagentMCPGet(result.reply, "control_lane_full")
+		if accepted != false || full != true {
+			return result
+		}
+		lastRefusal = result
+		// From this refusal onward, both backoff and socket I/O depend
+		// on the MCP input still being open.
+		ctx = retryCtx
+		// Preserve the known refusal if there is no time left to try again.
+		if time.Until(deadline) <= WorkerReplyMargin+pause {
+			return result
+		}
+		select {
+		case <-ctx.Done():
+			return result
+		case <-time.After(pause):
+		}
+		if ctx.Err() != nil || time.Until(deadline) <= WorkerReplyMargin {
+			return result
+		}
+		// An old worker rejects unknown request fields. Only a worker
+		// advertising the marker can receive the explicit retry deadline.
+		ms := deadline.UnixMilli()
+		request.ReplyDeadlineMs = &ms
+	}
+}
+
 // subagentExchangeRequest is one request to the worker.
-func subagentExchangeRequest(socket string, request *core.SubagentToolRequest, timeout time.Duration) (result subagentExchange) {
-	raw, err := SocketRequest[json.RawMessage](socket, request, "sub-agent", timeout)
+func subagentExchangeRequest(ctx context.Context, socket string, request *core.SubagentToolRequest, deadline time.Time) (result subagentExchange) {
+	raw, err := socketRequestUntil[json.RawMessage](ctx, socket, request, "sub-agent", deadline, core.ConnectLocalStreamDeadline)
 	if err != nil {
 		result.err = err
 		return result

@@ -68,7 +68,7 @@ func TestDismissNotificationClearsTheServedQuestionAttention(t *testing.T) {
 	upgrades := WorkerUpgradeCoordinatorSpawn(manager.control, recovery)
 	state, _ := newRuntimeState(manager.control,
 		controller.Controller{Config: runtimeTestConfig(), State: core.NewStateState()},
-		recovery, upgrades.Observer(), nil)
+		recovery, upgrades.Observer())
 	insertTestSession(state, record)
 	withOwner(state, func(owner *runtimeStateOwner) struct{} {
 		owner.installRelaySessions(map[string]struct{}{"session-1": {}})

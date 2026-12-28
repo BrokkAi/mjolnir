@@ -1067,7 +1067,7 @@ func TestShutdownInterruptsAStopThatHangsAndLeavesItToTheNextDaemon(t *testing.T
 	}
 	recovery := channels.Control.SessionGate
 	upgrades := WorkerUpgradeCoordinatorSpawn(channels.Control, recovery)
-	state := runtimeStateNewWithControllerLoader(channels.Control, loaded, recovery, upgrades.Observer(), nil, controller.ControllerLoad)
+	state := runtimeStateNewWithControllerLoader(channels.Control, loaded, recovery, upgrades.Observer(), controller.ControllerLoad)
 
 	parks := make(chan error, 3)
 	go func() {
@@ -1254,7 +1254,7 @@ func TestShutdownInterruptsTheRollbackOfACreateAndTheNextDaemonFinishesIt(t *tes
 		}
 		recovery := channels.Control.SessionGate
 		upgrades := WorkerUpgradeCoordinatorSpawn(channels.Control, recovery)
-		return runtimeStateNewWithControllerLoader(channels.Control, loaded, recovery, upgrades.Observer(), nil, controller.ControllerLoad)
+		return runtimeStateNewWithControllerLoader(channels.Control, loaded, recovery, upgrades.Observer(), controller.ControllerLoad)
 	}
 	state := newDaemon()
 	for _, id := range []string{failed, cancelled} {

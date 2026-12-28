@@ -21,11 +21,15 @@ function reportsNothing(attention: SessionRow['attention'] | undefined): boolean
   return attention === 'unknown' || attention === 'unreachable' || attention === 'failed';
 }
 
+function suppressibleByMute(item: PriorityItem): boolean {
+  return item.kind === 'follow_up';
+}
+
 /** The items still waiting: those listed, and those whose session cannot report them now. */
 export function waitingItems(previous: AttentionBaseline | null, items: readonly PriorityItem[], rows: Rows): PriorityItem[] {
   const listed = new Set(items.map(item => item.id));
   const held = [...previous?.items.values() ?? []].filter(item => !listed.has(item.id) &&
-    rows[item.session_id]?.notifications_ignored !== true && reporters(item).some(id => reportsNothing(rows[id]?.attention)));
+    !(suppressibleByMute(item) && rows[item.session_id]?.notifications_ignored === true) && reporters(item).some(id => reportsNothing(rows[id]?.attention)));
   return [...items, ...held];
 }
 
@@ -49,7 +53,7 @@ export function advanceAttention(
   for (const item of listed) {
     const group = seen.get(item.id);
     // An item with no sequence is newer than any the daemon has recorded. One
-    // that moves to another group needs an alert that opens and mutes that group.
+    // that moves to another group needs an alert that opens that group.
     if (previous && group !== item.session_id && (group !== undefined || item.seq === undefined || item.seq > opened)) {
       const card = item.decision_id ? cards.get(item.decision_id) : undefined;
       // Wait for a new decision's card.

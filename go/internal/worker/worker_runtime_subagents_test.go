@@ -9,7 +9,9 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"net"
 	"os"
 	"os/exec"
@@ -18,6 +20,8 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -125,7 +129,7 @@ func (e *SubagentEndpoint) enqueueMarked(request core.SubagentToolRequest) (bool
 // enqueueMarkedAtOrigin is Rust's test-only enqueue_marked_at_origin:
 // enqueueMarkedAtOriginWith without a peer send.
 func (e *SubagentEndpoint) enqueueMarkedAtOrigin(request core.SubagentToolRequest, capturedOrigin *string) (bool, *core.SubagentToolResult, uint64, error) {
-	accepted, result, mark, _, err := e.enqueueMarkedAtOriginWith(request, capturedOrigin, nil)
+	accepted, result, mark, _, err := e.enqueueMarkedAtOriginWith(context.Background(), nil, request, capturedOrigin, nil)
 	return accepted, result, mark, err
 }
 
@@ -1897,9 +1901,6 @@ func TestAResultThatLandsAtOnceAnswersTheSocketCall(t *testing.T) {
 // Hard-won: #1866: a reply completed after the pending answer kept its
 // receipt forever, filling the 512-slot admission bound.
 func TestAnUnansweredRequestIsAnsweredHereWithWhetherTheDaemonPickedItUp(t *testing.T) {
-	budget := subagentsReplyBudget
-	subagentsReplyBudget = 300 * time.Millisecond
-	defer func() { subagentsReplyBudget = budget }()
 	for _, daemonReadsIt := range []bool{false, true} {
 		directory, err := os.MkdirTemp(testShortTempRoot(), "")
 		subagentsMust(t, err)
@@ -1919,17 +1920,15 @@ func TestAnUnansweredRequestIsAnsweredHereWithWhetherTheDaemonPickedItUp(t *test
 		}()
 		client, err := core.ConnectLocalStream(filepath.Join(directory, "test.sock"))
 		subagentsMust(t, err)
-		body, err := json.Marshal(subagentsTestRequest("r-list"))
+		request := subagentsTestRequest("r-list")
+		ms := time.Now().Add(workermcp.WorkerReplyMargin + 300*time.Millisecond).UnixMilli()
+		request.ReplyDeadlineMs = &ms
+		body, err := json.Marshal(request)
 		subagentsMust(t, err)
 		_, err = client.Write(append(body, '\n'))
 		subagentsMust(t, err)
 		started := time.Now()
-		for {
-			if queued, _ := endpoint.snapshot(); len(queued) != 0 {
-				break
-			}
-			time.Sleep(time.Millisecond)
-		}
+		localReportWaitForQueued(t, endpoint, request.RequestID)
 		if daemonReadsIt {
 			endpoint.recordCollection()
 		}
@@ -2847,3 +2846,317 @@ func TestConfigureAntigravityMailboxHookWritesAndProtectsPrivatePlugin(t *testin
 
 // subscribeTarget is the item a gh_subscribe test action follows.
 func subscribeTarget(target string) *string { return &target }
+
+// Run the real stdio server in a child so its stdin and stdout are private.
+func TestSubagentControlPressure(t *testing.T) {
+	if socket := os.Getenv("MJ_TEST_CONTROL_SOCKET"); socket != "" {
+		subagentsMust(t, workermcp.SubagentMCPRunMCPStdio(socket, nil, core.SubagentMcpRoleParent, workermcp.DefaultParentTools()))
+		return
+	}
+	for _, tc := range []struct {
+		name, params string
+		count        int
+	}{
+		{"single", `{"name":"list_agents","arguments":{}}`, 1},
+		{"batch", `{"name":"send_message","arguments":{"session_ids":["first-recipient","second-recipient"],"message":"hello"}}`, 2},
+		{"quiesce", `{"name":"list_agents","arguments":{}}`, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := core.ShortTempDir(t)
+			endpoint, err := SubagentEndpointOpen(root)
+			subagentsMust(t, err)
+			if tc.count == 0 {
+				endpoint.relay = utilMCPTestRelay(t, root)
+				defer endpoint.relay.Close()
+				endpoint.relay.mutationGate.quiesced = true
+			}
+			socket := filepath.Join(root, SubagentSocket)
+			listener, guard, err := core.BindOwnedLocalListener(socket)
+			subagentsMust(t, err)
+			defer guard.Drop()
+			ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+			defer cancel()
+			// Observe each distinct request's refusal before freeing the lane.
+			lane := endpoint.admission.control
+			for range cap(lane) {
+				lane <- struct{}{}
+			}
+			cmd := exec.Command(subagentsExecutable(t), "-test.run=^TestSubagentControlPressure$")
+			cmd.Env = append(os.Environ(), "MJ_TEST_CONTROL_SOCKET="+socket)
+			done := make(chan string, 1)
+			go func() {
+				// Stdin stays open until the response arrives: the server stops
+				// retrying a full lane once stdin closes. Stdout is read at once
+				// and the supervisor drains stderr, so no pipe can fill.
+				fail := func(format string, args ...any) { done <- "MCP failed: " + fmt.Sprintf(format, args...) }
+				child, err := core.SupervisedPipeChildSpawn(cmd)
+				if err != nil {
+					fail("%v", err)
+					return
+				}
+				stdin, stdout := child.TakeStdin(), child.TakeStdout()
+				defer stdout.Close()
+				defer stdin.Close()
+				// Kills the process group if the test ends before the reply.
+				closeChild := sync.OnceFunc(child.Close)
+				defer context.AfterFunc(ctx, closeChild)()
+				defer closeChild()
+				request := `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":` + tc.params + "}\n"
+				if _, err := io.WriteString(stdin, request); err != nil {
+					fail("write request: %v %s", err, child.Stderr())
+					return
+				}
+				reader := bufio.NewReader(stdout)
+				response, readErr := reader.ReadString('\n')
+				_ = stdin.Close()
+				rest, restErr := io.ReadAll(reader)
+				state, err := child.Wait(ctx)
+				if err != nil || !state.Success() || (readErr != nil && !errors.Is(readErr, io.EOF)) || restErr != nil {
+					fail("%v %v %v %s %s%s", err, readErr, restErr, child.Stderr(), response, rest)
+					return
+				}
+				done <- response + string(rest)
+			}()
+			seen := map[string]bool{}
+			// Keep the accept loop independent of an outstanding request.
+			arrived := make(chan core.SubagentToolRequest)
+			failures := make(chan error, 1)
+			var tasks sync.WaitGroup
+			var refused atomic.Int32
+			tasks.Go(func() {
+				for {
+					pending, err := listener.AcceptPending()
+					if err != nil {
+						return
+					}
+					tasks.Go(func() {
+						stream := finishMCPConnection(ctx, pending)
+						if stream == nil {
+							return
+						}
+						defer stream.Close()
+						var request core.SubagentToolRequest
+						err := json.NewDecoder(stream).Decode(&request)
+						if err == nil {
+							var reply socketReply
+							reply, err = subagentsExecuteRequest(ctx, request, endpoint)
+							if err == nil {
+								err = subagentsWriteReply(ctx, stream, reply)
+							}
+						}
+						if err != nil && tc.count == 0 && strings.Contains(err.Error(), "quiescing") {
+							refused.Add(1)
+							return
+						}
+						if err != nil {
+							select {
+							case failures <- err:
+							case <-ctx.Done():
+							}
+							return
+						}
+						select {
+						case arrived <- request:
+						case <-ctx.Done():
+						}
+					})
+				}
+			})
+			defer func() { cancel(); listener.Close(); tasks.Wait() }()
+			completed := 0
+			for {
+				changed := endpoint.generations().Changed()
+				queued, _ := endpoint.snapshot()
+				for _, request := range queued {
+					if request.ReplyDeadlineMs != nil {
+						t.Fatal("socket deadline leaked into the queue")
+					}
+					if !seen[request.RequestID] {
+						t.Fatalf("retry changed ID: %v", request)
+					}
+					result := subagentsTestDone(request.RequestID)
+					result.Message = `{"status":"accepted","child_session_id":"delivered"}`
+					_, err := endpoint.Complete(result)
+					subagentsMust(t, err)
+					completed++
+				}
+				select {
+				case <-changed:
+				case err := <-failures:
+					t.Fatal(err)
+				case <-ctx.Done():
+					t.Fatal(ctx.Err())
+				case request := <-arrived:
+					if tc.count == 0 {
+						t.Fatal("quiescing worker accepted a call")
+					}
+					if seen[request.RequestID] {
+						continue
+					}
+					seen[request.RequestID] = true
+					if len(seen) == tc.count {
+						checkSpawnUnderControlPressure(t, endpoint)
+						for range cap(lane) {
+							<-lane
+						}
+					}
+				case result := <-done:
+					if tc.count == 0 {
+						if refused.Load() != 1 || !strings.Contains(result, "closed without a reply") {
+							t.Fatalf("quiesce: %s", result)
+						}
+					} else {
+						var reply struct {
+							Result struct {
+								StructuredContent json.RawMessage
+								IsError           bool
+							}
+						}
+						subagentsMust(t, json.NewDecoder(strings.NewReader(result)).Decode(&reply))
+						if completed == tc.count && !reply.Result.IsError && strings.Count(string(reply.Result.StructuredContent), "delivered") == tc.count {
+							return
+						}
+						t.Fatalf("%d/%d completed: %s", completed, tc.count, result)
+					}
+					return
+				}
+			}
+		})
+	}
+}
+
+func checkSpawnUnderControlPressure(t *testing.T, endpoint *SubagentEndpoint) {
+	t.Helper()
+	req := subagentsTestRequest("spawn")
+	req.Action = core.SubagentToolActionSpawn{TaskName: "test", Instructions: "test"}
+	changed := endpoint.generations().Changed()
+	served, client := subagentsStartCall(t, endpoint, req)
+	select {
+	case <-changed:
+	case <-time.After(3 * time.Second):
+		t.Fatal("spawn blocked behind control calls")
+	}
+	_, err := endpoint.Complete(subagentsTestDone(req.RequestID))
+	subagentsMust(t, err)
+	if reply := subagentsReadReply(t, client, nil); reply["accepted"] != true {
+		t.Fatalf("spawn: %v", reply)
+	}
+	subagentsJoin(t, served)
+	subagentsMust(t, endpoint.acknowledgeReplies([]string{req.RequestID}))
+	if _, err := os.Stat(endpoint.resultPath(req.RequestID)); !os.IsNotExist(err) {
+		t.Fatalf("spawn reply not retired: %v", err)
+	}
+}
+
+// Only retries carry a deadline. A retry can age while the relay is busy,
+// after taking the lane but before durable admission.
+func TestSubagentAdmissionDeadline(t *testing.T) {
+	root := t.TempDir()
+	endpoint, err := SubagentEndpointOpen(root)
+	subagentsMust(t, err)
+	request := subagentsTestRequest("late")
+	request.Action = core.SubagentToolActionSendInput{ChildSessionID: "child", Message: "once"}
+	for _, remaining := range []time.Duration{-time.Second, workermcp.WorkerReplyMargin / 2} {
+		ms := time.Now().Add(remaining).UnixMilli()
+		request.ReplyDeadlineMs = &ms
+		served, client := subagentsStartCall(t, endpoint, request)
+		reply := subagentsReadReply(t, client, nil)
+		subagentsJoin(t, served)
+		if reply["accepted"] != false || reply["control_lane_full"] != nil || subagentsGet(reply, "result", "is_error") != true {
+			t.Fatalf("late retry: %v", reply)
+		}
+		accepted, result, _, err := endpoint.enqueueMarked(request)
+		subagentsMust(t, err)
+		if accepted || result == nil || !result.IsError {
+			t.Fatalf("expired during admission: %v %v", accepted, result)
+		}
+	}
+	if queued, _ := endpoint.snapshot(); len(queued) != 0 {
+		t.Fatalf("expired retries queued: %v", queued)
+	}
+	// The legacy first frame's creation timestamp is not a deadline.
+	request.ReplyDeadlineMs = nil
+	served, client := subagentsStartCall(t, endpoint, request)
+	reply := subagentsReadReply(t, client, nil)
+	subagentsJoin(t, served)
+	if queued, _ := endpoint.snapshot(); reply["accepted"] != true || !reflect.DeepEqual(queued, []core.SubagentToolRequest{request}) {
+		t.Fatalf("legacy request: reply %v queue %v", reply, queued)
+	}
+}
+
+func TestHandbackRefusesWithoutRetryOnFullControlLane(t *testing.T) {
+	endpoint, err := SubagentEndpointOpen(t.TempDir())
+	subagentsMust(t, err)
+	for range cap(endpoint.admission.control) {
+		endpoint.admission.control <- struct{}{}
+	}
+	reply := <-handbackCall(t, endpoint, handbackReport("busy"))
+	if reply["accepted"] != false || reply["control_lane_full"] != nil || subagentsGet(reply, "result", "is_error") != true {
+		t.Fatalf("handback refusal: %v", reply)
+	}
+}
+
+func TestSubagentRetryFrameBudget(t *testing.T) {
+	endpoint, err := SubagentEndpointOpen(t.TempDir())
+	subagentsMust(t, err)
+	request := subagentsTestRequest("boundary")
+	action := core.SubagentToolActionSendInput{ChildSessionID: "child", Message: "x"}
+	request.Action = action
+	body, err := json.Marshal(request)
+	subagentsMust(t, err)
+	action.Message += strings.Repeat("x", core.RelayCommandByteBudget-len(body))
+	request.Action = action
+	body, err = json.Marshal(request)
+	subagentsMust(t, err)
+	if len(body) != core.RelayCommandByteBudget {
+		t.Fatalf("first frame has %d bytes", len(body))
+	}
+	for range cap(endpoint.admission.control) {
+		endpoint.admission.control <- struct{}{}
+	}
+	served, client := subagentsStartCall(t, endpoint, request)
+	reply := subagentsReadReply(t, client, nil)
+	subagentsJoin(t, served)
+	if reply["accepted"] != false || reply["control_lane_full"] != true {
+		t.Fatalf("expected retryable refusal, got %v", reply)
+	}
+	<-endpoint.admission.control
+	ms := time.Now().Add(time.Minute).UnixMilli()
+	request.ReplyDeadlineMs = &ms
+	t.Run("retry", func(t *testing.T) {
+		served, client := subagentsStartCall(t, endpoint, request)
+		subagentsJoin(t, served)
+		if reply := subagentsReadReply(t, client, nil); reply["accepted"] != true {
+			t.Fatalf("retry: %v", reply)
+		}
+	})
+
+	// Only the live retry deadline is outside the command budget.
+	action.Message += "x"
+	request.Action = action
+	request.ReplyDeadlineMs = nil
+	over, err := json.Marshal(request)
+	subagentsMust(t, err)
+	for name, frame := range map[string]string{
+		"plain":      string(over),
+		"deadline":   fmt.Sprintf(`{"reply_deadline_ms":%d,%s`, ms, over[1:]),
+		"null":       `{"reply_deadline_ms":null,` + string(body[1:]),
+		"whitespace": fmt.Sprintf(`{"reply_deadline_ms": %d,%s`, ms, body[1:]),
+	} {
+		t.Run(name, func(t *testing.T) {
+			client, server := subagentsSocketPair(t)
+			defer client.Close()
+			served := subagentsServeOnce(server, endpoint.clone())
+			subagentsMust(t, client.SetWriteDeadline(time.Now().Add(ioTimeout)))
+			_, writeErr := io.WriteString(client, frame+"\n")
+			select {
+			case err := <-served:
+				if err == nil || err.Error() != "relay request frame is too large" {
+					t.Fatalf("oversized frame: %v (write: %v)", err, writeErr)
+				}
+			case <-time.After(ioTimeout):
+				t.Fatal("oversized frame did not finish")
+			}
+		})
+	}
+}

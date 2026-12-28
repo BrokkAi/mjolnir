@@ -721,7 +721,11 @@ func TestAPersistedSendMessageRequestRemainsReadable(t *testing.T) {
 	if !reflect.DeepEqual(old.Action, SubagentToolAction(SubagentToolActionSendMessage{ChildSessionID: "child", Message: "continue"})) {
 		t.Fatalf("got %#v", old.Action)
 	}
-	action, _ := transcriptGet(transcriptParse(subagentTestEncode(t, old)), "action")
+	encoded := transcriptParse(subagentTestEncode(t, old))
+	if _, ok := transcriptGet(encoded, "reply_deadline_ms"); old.ReplyDeadlineMs != nil || ok {
+		t.Fatal("legacy request gained a deadline")
+	}
+	action, _ := transcriptGet(encoded, "action")
 	encodedAction, _ := jsonvalue.Marshal(action)
 	subagentTestJSONEqual(t, encodedAction, `{"action":"send_message","params":{"child_session_id":"child","message":"continue"}}`)
 	var cachedAlias SubagentToolRequest

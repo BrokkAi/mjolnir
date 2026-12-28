@@ -852,7 +852,7 @@ func TestTheAcceptanceAndOriginChecksShareOneCommandAndStopAtAnAcceptedSuspend(t
 		repositories = append(repositories, path)
 	}
 	store.TestGit(repositories[0], []string{"remote", "add", "origin", "https://example.com/app.git"})
-	shell := &originRemoteShell{}
+	shell := &identityCommandCapture{}
 	backend := originDeltaBackend()
 
 	origins, notAccepted, err := readAcceptedAndOrigins(&backend, originDeltaSession, root, repositories, shell)
@@ -860,7 +860,11 @@ func TestTheAcceptanceAndOriginChecksShareOneCommandAndStopAtAnAcceptedSuspend(t
 	if !notAccepted || !reflect.DeepEqual(origins, []bool{true, false}) {
 		t.Fatalf("%v, %v", origins, notAccepted)
 	}
-	if got := shell.purposeCount(); got != 1 {
+	frames := targets.ParseFramedProbes(shell.stdout, targets.DefaultProbeFrames)
+	if string(frames["origin0"].Stdout) != "origin" {
+		t.Fatal("expected only the origin marker over SSH")
+	}
+	if got := shell.count("read suspend acceptance and checkout origins"); got != 1 {
 		t.Fatalf("commands = %d", got)
 	}
 
@@ -994,11 +998,14 @@ func TestAWorkerWithoutIdentityAliveFailsTheWaitWithItsOwnRefusal(t *testing.T) 
 type identityCommandCapture struct {
 	originRemoteShell
 	command core.CommandSpec
+	stdout  []byte
 }
 
 func (s *identityCommandCapture) Execute(command *core.CommandSpec) (core.CommandOutput, error) {
 	s.command = *command
-	return s.originRemoteShell.Execute(command)
+	out, err := s.originRemoteShell.Execute(command)
+	s.stdout = out.Stdout
+	return out, err
 }
 
 func TestSuspendIdentityPOSIXCommandUnchanged(t *testing.T) {
@@ -1058,11 +1065,6 @@ func TestSuspendRecordPOSIXCommandsUnchanged(t *testing.T) {
 		t.Fatal(err)
 	}
 	check([]string{"rm", "-f", "--", path, root + "/missing"}, "clear worker suspend records", nil)
-	if _, _, err := readAcceptedAndOrigins(&backend, originDeltaSession, root, []string{root}, executor); err != nil {
-		t.Fatal(err)
-	}
-	origins := targets.ProbeHelperSh + readFile + "root=$1; shift\nprobe accepted read_file \"$root/" + core.WorkerSuspendAccepted + "\" && exit 0\ni=0\nfor repository in \"$@\"; do probe \"origin$i\" git -C \"$repository\" config --get remote.origin.url; i=$((i + 1)); done\nexit 0\n"
-	check([]string{"sh", "-c", origins, "mj-read-suspend-origins", root, root}, "read suspend acceptance and checkout origins", nil)
 	o := originDeltaAttempt(root)
 	if _, err := o.pollWorker(core.WorkerIdentity{Pid: 123, Start: 456}, executor); err != nil {
 		t.Fatal(err)
