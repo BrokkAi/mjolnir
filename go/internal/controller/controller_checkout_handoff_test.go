@@ -321,25 +321,7 @@ func testReadinessHandoff(t *testing.T, closeGate bool, run func(readinessFixtur
 	}
 	controller, channels := suspendUpgradeFixture(t)
 	const id = core.LatchRelaySession
-	data := os.Getenv("MJ_DATA_DIR")
-	t.Setenv(core.LatchRelayMaxProtocol, fmt.Sprint(core.RelayProtocolVersion))
-	source := filepath.Join(data, "worker-source")
-	// The latch relay models an old worker and omits worker_build. Give its
-	// hello the installed identity while keeping the original journal.
-	script := fmt.Sprintf(`#!/bin/sh
-# %s
-case "$1 $2" in
-"worker proxy")
-    %s | {
-        IFS= read -r hello || exit 1
-        printf '%%s\n' "$hello" | sed 's/"relay_version":/"worker_build":"%s","relay_version":/'
-        cat
-    };;
-"worker liveness") echo alive;;
-esac
-`, core.WorkerBuildStamp(), LatchRelayProxyCommand(filepath.Join(data, "relay")), core.WorkerBuildID())
-	requireNoError(t, os.WriteFile(source, []byte(script), 0o700))
-	t.Setenv("MJ_WORKER_BINARY", source)
+	script := installLatchRestartWorker(t)
 	ctx := t.Context()
 	admission := store.SessionAdmission(id)
 	owner, err := store.WorkerPermitAcquire(ctx, id, &admission)
@@ -398,4 +380,28 @@ func (e *suspendHandoffExecutor) testHandoff(t *testing.T, run func(context.Cont
 	if !t.Failed() && !e.ShutdownInterrupted() {
 		t.Fatal("suspend was not interrupted for shutdown")
 	}
+}
+
+func installLatchRestartWorker(t *testing.T) string {
+	t.Helper()
+	data := os.Getenv("MJ_DATA_DIR")
+	t.Setenv(core.LatchRelayMaxProtocol, fmt.Sprint(core.RelayProtocolVersion))
+	source := filepath.Join(data, "worker-source")
+	// The latch relay models an old worker and omits worker_build. Give its
+	// hello the installed identity while keeping the original journal.
+	script := fmt.Sprintf(`#!/bin/sh
+# %s
+case "$1 $2" in
+"worker proxy")
+    %s | {
+        IFS= read -r hello || exit 1
+        printf '%%s\n' "$hello" | sed 's/"relay_version":/"worker_build":"%s","relay_version":/'
+        cat
+    };;
+"worker liveness") echo alive;;
+esac
+`, core.WorkerBuildStamp(), LatchRelayProxyCommand(filepath.Join(data, "relay")), core.WorkerBuildID())
+	requireNoError(t, os.WriteFile(source, []byte(script), 0o700))
+	t.Setenv("MJ_WORKER_BINARY", source)
+	return script
 }

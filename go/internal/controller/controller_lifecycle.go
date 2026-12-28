@@ -721,7 +721,9 @@ func (c *Controller) prepareCheckpointStop(ctx context.Context, admission *core.
 			}
 			observeOriginal = present && mode == core.WorkerRunModeHarness
 		}
-		if manageBorrowers && checkedStop && !observeOriginal {
+		// A recorded restart only needs to inspect the relay. An unsealed
+		// parent keeps its borrowers. A sealed one already ran beforeClose.
+		if manageBorrowers && checkedStop && attempt.restart == nil {
 			if err := stopBorrowers(); err != nil {
 				return false, false, err
 			}
