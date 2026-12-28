@@ -1032,7 +1032,7 @@ func DescribeMailboxEvent(event *MailboxEvent) MailboxEventDescription {
 						footer = "Fix the findings you agree with and commit the fixes. In your final message or report, list each finding you did not fix with your reason, and say that the user can start another review of the committed work. You cannot record declined findings or start that review yourself."
 					}
 					if evidence.ChainRound != nil && *evidence.ChainRound == 2 {
-						footer += "\nRound 2 non-clean: before making further changes, check whether rounds 1 and 2 hit the same mechanism, unswept sibling sites, or a fix-induced regression. If so and `ask_oracle` is available, consult it blind (neutral facts, user goal, diff size, file:line pointers, and R1–R2 findings—without pitching a preferred fix) before coding the round 3 fix."
+						footer += "\nRound 2 non-clean: before making further changes, check whether rounds 1 and 2 hit the same mechanism, unswept sibling sites, or a fix-induced regression. If so and `ask_oracle` is available, consult it blind before coding the round 3 fix."
 					}
 				} else {
 					var n uint32
@@ -1044,11 +1044,11 @@ func DescribeMailboxEvent(event *MailboxEvent) MailboxEventDescription {
 						paused = "reviews of " + b.Repository
 					}
 					prefix := fmt.Sprintf("STOP — Round %d of this review chain without a clean verdict. Repeated rounds usually signal a fragile design, not just isolated bugs. Further %s are paused until", n, paused)
-					options := "When you form options, look for: a structural change that removes the whole category of recurring findings by design, not one more patch per case; a simpler design that accepts a stated limitation in rare corner cases; paths that are almost the same and could become one shared path; and a clean subset that could be pushed first while the tricky pieces keep iterating. If `ask_oracle` is available, consult it blind first—before proposing options or naming your preferred fix—giving only the user's literal goal and explicit constraints, repo/base/HEAD and diff size, exact file:line pointers, and factual findings and attempts across rounds, and ask for its independent recommendation. " + reviewOracleSkip + " When you consult the oracle, fold any relevant oracle argument or dissent into the proposed options and trade-offs rather than reporting separately what individual oracles told you. After checking the code, explain why your recommendation beats the strongest feasible alternative and name what it gives up."
+					options := "When you form options, look for: a structural change that removes the whole category of recurring findings by design, not one more patch per case; a simpler design that accepts a stated limitation in rare corner cases; paths that are almost the same and could become one shared path; and a clean subset that could be pushed first while the tricky pieces keep iterating. If `ask_oracle` is available, consult it blind first. " + reviewOracleSkip + " When you consult the oracle, fold any relevant oracle argument or dissent into the proposed options and trade-offs rather than reporting separately what individual oracles told you."
 					if n >= 5 {
 						options += " At round 5 or later on this review chain: do not recommend \"fix these findings and run another round\" as the default unless the remaining diff is small and bounded—lead with splitting a clean subset, deleting or simplifying the recurring mechanism, or (for genuinely unrelated or shared limitations) declining them with a tracking issue."
 					}
-					cardFields := "start `summary` directly with the current open problem and its root cause (skipping opening status preambles like \"X works\"/\"tests pass\", what earlier rounds already fixed, commit SHAs, file:line lists, test results, and pause boilerplate), put concrete options with trade-offs in `options`, and your pick in `recommendation`; omit `evidence` unless a brief table or measurement directly informs the choice"
+					cardFields := "start `summary` directly with the current open problem and its root cause (skipping status preambles and earlier-round history), put concrete options with trade-offs in `options`, and your pick in `recommendation`; omit `evidence` unless a brief table or measurement directly informs the choice"
 					switch *evidence.Checkin {
 					case ReviewCheckinTargetUser:
 						if len(evidence.CheckinDecisionIDs) != 0 {

@@ -93,6 +93,10 @@ func TestGoldenMoveDryRunReportsSnapshotBlockers(t *testing.T) {
 		workingSubagents{unreadable: errors.New("HTTP 500 Internal Server Error: capture runtime:\n\x1b[2Jnotices unavailable")})
 	untracked.Raw = true
 	output += "\n=== untracked items in a raw checkout ===\n" + dryRun(nil, &untracked)
+	output += "\n=== live resize ===\n" + formatMoveDryRun(&core.MovePreparation{
+		ContainerResize: true,
+		Selection:       core.MoveSelection{SessionID: "session-1", ResourceAllocation: core.SessionResourceAllocationContainer{Cpus: 6, MemoryBytes: 12 << 30}},
+	}, workingSubagents{})
 	core.AssertGolden(t, "testdata", "move-dry-run", output)
 }
 

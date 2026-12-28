@@ -1273,7 +1273,11 @@ func snapshotIndexGitlinks(runner GitCommandRunner, checkout string) ([]Snapshot
 	if !conflicted {
 		return gitlinks, nil
 	}
-	conflicts, err := conflictEntries(runner, checkout, nil)
+	unmerged, err := unmergedEntries(runner, checkout)
+	if err != nil {
+		return nil, err
+	}
+	conflicts, err := conflictEntries(checkout, unmerged)
 	if err != nil {
 		return nil, err
 	}

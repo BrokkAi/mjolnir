@@ -78,6 +78,25 @@ else
     :
 fi
 
+== script: probe
+hel_root='<ROOT>'
+if [ -e "$hel_root/hel" ]; then
+    hel_bin=
+    for hel_candidate in "$hel_root/hel" "$hel_root"/hel-control*; do
+        if [ -f "$hel_candidate" ] && [ -x "$hel_candidate" ] \
+            && "$hel_candidate" worker probe --help >/dev/null 2>&1; then
+            hel_bin=$hel_candidate
+            break
+        fi
+    done
+    if [ -z "$hel_bin" ]; then
+        echo unserved; exit 0
+    fi
+    "$hel_bin" worker probe --startup-name 'worker-fenced-startup.json' --exit-name 'worker-fenced-exit.json' --root "$hel_root" || exit $?
+else
+    echo unserved; exit 0
+fi
+
 == run: hel worker liveness --help
 status: 0
 stdout: ""
@@ -87,6 +106,10 @@ status: 0
 stdout: ""
 stderr: "exit 0\n"
 == run: hel worker stop --help
+status: 0
+stdout: ""
+stderr: "exit 0\n"
+== run: hel worker probe --help
 status: 0
 stdout: ""
 stderr: "exit 0\n"
@@ -106,6 +129,10 @@ stderr: ""
 status: 0
 stdout: ""
 stderr: ""
+== run: no hel: probe
+status: 0
+stdout: "unserved\n"
+stderr: ""
 == run: current hel, dead: liveness
 status: 0
 stdout: "dead\n"
@@ -121,6 +148,10 @@ stderr: ""
 == run: current hel, dead: stop --kill
 status: 0
 stdout: ""
+stderr: ""
+== run: current hel, dead: probe
+status: 0
+stdout: "{\"startup\":null,\"exit\":null,\"pids\":[]}\n"
 stderr: ""
 == run: old hel: liveness
 status: 78
@@ -138,12 +169,19 @@ stderr: "no worker in <ROOT> serves 'worker stop'\n"
 status: 78
 stdout: ""
 stderr: "no worker in <ROOT> serves 'worker stop'\n"
+== run: old hel: probe
+status: 0
+stdout: "unserved\n"
+stderr: ""
 == run: held lock: liveness
 status: 0
 stdout: "starting"
 == run: held lock: holder
 status: 0
 stdout: "<PID>"
+== run: held lock: probe
+status: 0
+stdout: "{\"startup\":null,\"exit\":null,\"pids\":[<PID>]}"
 == run: held lock: stop
 status: 0
 stdout: ""

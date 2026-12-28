@@ -73,13 +73,38 @@ var ec2StoragePaths = [5]string{
 	core.TemporaryDirectory,
 }
 
+// Keep the OS identifier on the host. An unavailable ID or hash tool
+// leaves the fingerprint unknown without losing the resource sample.
+const machineFingerprintScript = `
+machine_fingerprint() {
+    case "$platform" in
+        Linux)
+            id=$(cat /etc/machine-id) || return
+            set -- sha256sum ;;
+        Darwin)
+            id=$(ioreg -rd1 -c IOPlatformExpertDevice | awk -F'"' '$2 == "IOPlatformUUID" {print $4}') || return
+            set -- shasum -a 256 ;;
+        *) return ;;
+    esac
+    id=$(printf '%s' "$id" | tr -d '-' | tr 'A-F' 'a-f') || return
+    case "$id" in
+        *[!0-9a-f]*|00000000000000000000000000000000|ffffffffffffffffffffffffffffffff) return ;;
+    esac
+    [ "${#id}" = 32 ] || return
+    digest=$(printf 'mjolnir:capacity:v1:%s:%s' "$platform" "$id" | "$@") || return
+    printf 'machine.fingerprint=%s\n' "${digest%% *}"
+}
+platform=$(uname -s)
+machine_fingerprint 2>/dev/null || :
+`
+
 // SSHHostCapacityCommand samples a host's CPU and memory. Its free space is
 // measured by SSHHostStorageCommand, a command of its own: `df` on a mount
 // that stops answering hangs until the probe's deadline, and that must not
 // cost the host its CPU and memory reading.
 func SSHHostCapacityCommand(ssh *core.SshTarget) core.CommandSpec {
-	script := fmt.Sprintf("set -eu\ncase $(uname -s) in\nDarwin)\n%s\n;;\nLinux)\n%s\n;;\n*) echo 'unsupported host operating system for capacity sampling' >&2; exit 1;;\nesac",
-		darwinHostResourceUsageScript, hostResourceUsageScript)
+	script := fmt.Sprintf("set -eu\n%s\ncase $platform in\nDarwin)\n%s\n;;\nLinux)\n%s\n;;\n*) echo 'unsupported host operating system for capacity sampling' >&2; exit 1;;\nesac",
+		machineFingerprintScript, darwinHostResourceUsageScript, hostResourceUsageScript)
 	return core.SSHCommand(core.SshTrafficClassControl, ssh, []string{"sh", "-c", script, "mj-capacity"}).WithPurpose("sample deployment host capacity")
 }
 
@@ -218,6 +243,10 @@ func ParseHostCapacity(output []byte) (core.DeploymentCapacityUsage, error) {
 		}
 		used = total - free
 	}
+	fingerprint := values["machine.fingerprint"]
+	if !core.IsLowerHexSha256(fingerprint) {
+		fingerprint = ""
+	}
 	var instanceType *string
 	if value, ok := values["ec2.instance_type"]; ok && value != "" {
 		instanceType = &value
@@ -235,14 +264,15 @@ func ParseHostCapacity(output []byte) (core.DeploymentCapacityUsage, error) {
 		return core.DeploymentCapacityUsage{}, err
 	}
 	return core.DeploymentCapacityUsage{
-		EC2InstanceType:  instanceType,
-		PhysicalMemory:   physicalMemory,
-		MemoryPool:       memoryPool,
-		CPUPercent:       &cpu,
-		MemoryUsedBytes:  used,
-		MemoryTotalBytes: total,
-		LogicalCores:     cores,
-		Storage:          []core.HostStorageSample{},
+		MachineFingerprint: fingerprint,
+		EC2InstanceType:    instanceType,
+		PhysicalMemory:     physicalMemory,
+		MemoryPool:         memoryPool,
+		CPUPercent:         &cpu,
+		MemoryUsedBytes:    used,
+		MemoryTotalBytes:   total,
+		LogicalCores:       cores,
+		Storage:            []core.HostStorageSample{},
 	}, nil
 }
 

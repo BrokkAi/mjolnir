@@ -296,9 +296,9 @@ func TestALocalCheckoutResumingIntoAContainerPreflightsItsConversion(t *testing.
 			}
 			gitOnly, err := selectRestoreSource(current, &controller.Config, restoreScopeGitOnly, nil)
 			requireNoError(t, err)
-			_, err = gitOnly.intoSource()
-			if err == nil || !strings.Contains(alternateErrorText(err), "history-only mirror has no captured Git") {
-				t.Fatalf("%v", err)
+			requireVerificationRefusal(t, gitOnly)
+			if detail := gitOnly.Failures.text(); !strings.Contains(detail, "history-only mirror has no captured Git") {
+				t.Fatal(detail)
 			}
 			missing := mirrorMissingRepositories(current, &controller.Config, selected.Mirror.Manifest())
 			if len(missing) == 0 {

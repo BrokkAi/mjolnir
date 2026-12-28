@@ -250,6 +250,7 @@ func InspectWorkerReceipts(executor core.CommandExecutor, locator *core.TargetsT
 // StoppedWorker is what a stopped worker left in its root.
 type StoppedWorker struct {
 	core.RelayOperationalState
+	NativeUseEvidence *core.NativeSessionUseEvidence
 	// UnfinishedToolRequests counts the tool requests with an effect that the
 	// daemon has not finished. The journal does not show them.
 	UnfinishedToolRequests int
@@ -267,7 +268,8 @@ func InspectStoppedWorker(executor core.CommandExecutor, locator *core.TargetsTa
 	}
 	receivedMs := core.EpochMillis()
 	var result struct {
-		Operational *core.RelayOperationalState `json:"operational"`
+		NativeUseEvidence *core.NativeSessionUseEvidence `json:"native_use_evidence"`
+		Operational       *core.RelayOperationalState    `json:"operational"`
 		// Only this daemon's own build answers, so it always sends its time.
 		WorkerTimeMs           int64 `json:"worker_time_ms"`
 		UnfinishedToolRequests int   `json:"unfinished_tool_requests"`
@@ -281,7 +283,27 @@ func InspectStoppedWorker(executor core.CommandExecutor, locator *core.TargetsTa
 	operational := result.Operational.OnThisClock(core.NewWorkerClock(sentMs, result.WorkerTimeMs, receivedMs))
 	// No harness of it can be waited for.
 	operational.CheckpointOnly = true
-	return &StoppedWorker{RelayOperationalState: operational, UnfinishedToolRequests: result.UnfinishedToolRequests}, nil
+	return &StoppedWorker{
+		RelayOperationalState:  operational,
+		NativeUseEvidence:      result.NativeUseEvidence,
+		UnfinishedToolRequests: result.UnfinishedToolRequests,
+	}, nil
+}
+
+// InspectStoppedWorkerEvents reads the retained journal while the caller holds
+// lifecycle ownership for the stopped worker.
+func InspectStoppedWorkerEvents(executor core.CommandExecutor, locator *core.TargetsTargetLocator, sessionID, workerRoot string) ([]core.RelayEvent, error) {
+	output, err := inspectWorkerRoot(executor, locator, sessionID, workerRoot, "export-events", nil)
+	if err != nil {
+		return nil, err
+	}
+	var result struct {
+		Events []core.RelayEvent `json:"events"`
+	}
+	if err := core.SerdeDecodeStruct(output, &result, false); err != nil {
+		return nil, fmt.Errorf("parse stopped worker events: %w", err)
+	}
+	return result.Events, nil
 }
 
 func inspectWorkerRoot(executor core.CommandExecutor, locator *core.TargetsTargetLocator, sessionID, workerRoot, mode string, commandIDs []string) ([]byte, error) {
@@ -1026,8 +1048,13 @@ func WorkerBinaryProbeFailure(executor core.CommandExecutor, locator *core.Targe
 // The probe script prints exactly this document: the worker's own startup
 // and exit records, inserted unchanged, and the live processes for its
 // root. All three facts come from one command, because on a container or
-// SSH target every probe costs a round trip. A second document holds the
-// records read again after the processes; parseWorkerProbe applies it.
+// SSH target every probe costs a round trip. `worker probe` takes them in
+// one look: with the root's lock free, the records read under it; with the
+// lock held, the holder's pid and records it had throughout the read; with
+// no lock file, records no worker taking the lock wrote (runProbe). A root
+// whose binaries predate `worker probe` is read without the lock: there a
+// second document holds the records read again after the processes, and
+// parseWorkerProbe applies it.
 type WorkerProbe struct {
 	// Startup is `worker-startup.json`, when the worker wrote one.
 	Startup *WorkerStartupRecord `json:"startup"`
@@ -1445,8 +1472,9 @@ func parseWorkerProbe(output *core.CommandOutput) (*WorkerProbe, error) {
 	if err := documents.Decode(&probe); err != nil {
 		return nil, fmt.Errorf("read the worker probe: %s: %w", strings.TrimSpace(lossyText(output.Stdout)), err)
 	}
-	// The second document only updates the first. It can be unreadable, because
-	// another launch may be replacing the records; the first then stands.
+	// Only the unlocked probe of an older root prints a second document. It
+	// only updates the first. It can be unreadable, because another launch
+	// may be replacing the records; the first then stands.
 	var last struct {
 		Startup *WorkerStartupRecord `json:"startup"`
 		Exit    *WorkerExitRecord    `json:"exit"`
@@ -1477,14 +1505,26 @@ func (p *WorkerProbe) takeLastRecords(startup *WorkerStartupRecord, exit *Worker
 	}
 }
 
-// workerProbeScript is the shell half of ProbeWorker and
-// DiagnoseWorkerReadOnly. The records are JSON the worker wrote, so they are
-// inserted as they are; everything else it prints is a number. The live pid
-// is the holder of the worker lock, the same fact the liveness probe
-// reports. A worker can write its last records and exit while the script
-// asks for the holder, so the script then reads them again. That read may
-// fail; it must not fail the probe.
+// workerProbeScriptWithRecords is the shell half of ProbeWorker and
+// DiagnoseWorkerReadOnly. It asks `worker probe` from the root (one look
+// under the root's lock), and only when no binary in the root serves it,
+// from a build that predates it, runs workerUnlockedProbeScript. Neither
+// installs anything.
 func workerProbeScriptWithRecords(workerRoot, startupFile, exitFile string) targets.ControlScript {
+	unlocked := workerUnlockedProbeScript(workerRoot, startupFile, exitFile)
+	return targets.WorkerDaemonProbeScript(workerRoot, startupFile, exitFile, "hel_probe_unlocked; exit $?").MapScript(func(probe string) string {
+		return "hel_probe_unlocked() {\n" + unlocked.UnstagedScript() + "}\n" + probe
+	})
+}
+
+// workerUnlockedProbeScript reads the records without the root's lock. The
+// records are JSON the worker wrote, so they are inserted as they are;
+// everything else it prints is a number. The live pid is the holder of the
+// worker lock, the same fact the liveness probe reports. A worker can write
+// its last records and exit while the script asks for the holder, so the
+// script then reads them again. That read may fail; it must not fail the
+// probe.
+func workerUnlockedProbeScript(workerRoot, startupFile, exitFile string) targets.ControlScript {
 	return targets.WorkerDaemonHolderScript(workerRoot).MapScript(func(holder string) string {
 		return "hel_root=" + core.PosixQuote(workerRoot) + "\n" +
 			"hel_record() {\n" +

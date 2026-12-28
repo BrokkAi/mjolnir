@@ -12,8 +12,9 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
 
-// The holder command is the only step between the probe's two record reads,
-// so a fake one places a worker's writes exactly there.
+// A root whose binaries predate `worker probe` is probed without the lock.
+// The holder command is the only step between that probe's two record
+// reads, so a fake one places a worker's writes exactly there.
 // Hard-won: #2306: a worker that recorded its refusal and exited during a probe was reported as dead without a reason
 func TestProbingAWorkerThatExitsDuringTheProbeReadsItsLastRecords(t *testing.T) {
 	const session = "0123456789abcdef0123456789abcdef"
@@ -71,7 +72,7 @@ func TestProbingAWorkerThatExitsDuringTheProbeReadsItsLastRecords(t *testing.T) 
 		t.Run(name, func(t *testing.T) {
 			root := filepath.Join(t.TempDir(), session)
 			writeFixture(t, filepath.Join(root, core.WorkerLaunchStateFile), []byte(`{}`))
-			script := "#!/bin/sh\n[ \"$2 $3\" = 'holder --root' ] || exit 0\n"
+			script := "#!/bin/sh\n[ \"$2\" = probe ] && exit 2\n[ \"$2 $3\" = 'holder --root' ] || exit 0\n"
 			for _, record := range []struct{ file, before, during string }{
 				{core.FencedWorkerStartupFile, test.startup, test.duringStartup},
 				{core.FencedWorkerExitFile, test.exit, test.duringExit},
@@ -157,9 +158,10 @@ func TestProbingAWorkerThatExitsDuringTheProbeReadsItsLastRecords(t *testing.T) 
 }
 
 // A launch that claims the root removes the records of the one before it and
-// writes its own. A fake cat does that between the script's check and its
-// read. The probe must still succeed, which needs the script to exit 0, and
-// report what it read before.
+// writes its own. A fake cat does that between the unlocked script's check
+// and its read, in a root whose binaries predate `worker probe`. The probe
+// must still succeed, which needs the script to exit 0, and report what it
+// read before.
 func TestProbingAWorkerWhoseRecordsAreRemovedDuringTheProbe(t *testing.T) {
 	const session = "0123456789abcdef0123456789abcdef"
 	realCat, err := exec.LookPath("cat")
@@ -181,7 +183,7 @@ func TestProbingAWorkerWhoseRecordsAreRemovedDuringTheProbe(t *testing.T) {
 			writeFixture(t, filepath.Join(root, core.FencedWorkerStartupFile), []byte(`{"launch_id":"a","step":"serving"}`))
 			writeFixture(t, filepath.Join(root, core.FencedWorkerExitFile), []byte(`{"launch_id":"a","reason":"stopped"}`))
 			writeStampedWorkerScript(t, filepath.Join(root, "hel"),
-				"#!/bin/sh\n[ \"$2 $3\" = 'holder --root' ] && : > "+answered+"\nexit 0\n")
+				"#!/bin/sh\n[ \"$2\" = probe ] && exit 2\n[ \"$2 $3\" = 'holder --root' ] && : > "+answered+"\nexit 0\n")
 			bin := filepath.Join(directory, "bin")
 			writeStampedWorkerScript(t, filepath.Join(bin, "cat"),
 				"#!/bin/sh\nif [ -e "+answered+" ]; then\n"+test.cat+"fi\nexec "+core.PosixQuote(realCat)+" \"$@\"\n")

@@ -3,6 +3,7 @@ package controller
 import (
 	"errors"
 	"fmt"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"strings"
@@ -11,6 +12,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/l10n"
+	"github.com/BrokkAi/mjolnir/go/internal/profilecatalog"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 )
 
@@ -28,11 +30,14 @@ func TestFailedMovePublishesOnlyARefusalsWords(t *testing.T) {
 	if !inIsolatedStore(t) {
 		return
 	}
+	t.Setenv(core.InstanceEnv, "-work")
 	installIsolatedWriter(t)
 	// One of the raw-to-workspace refusals, over the Git failure it explains.
 	refusal := core.RefusalPreconditionf("The repository this session's managed checkout was created from is missing or is no longer a Git repository. Restore it")
 	refused := refusal.Wrap(errors.New("git rev-parse: /srv/origin/.git: not a git repository"))
-	missingErr := (&Controller{}).missingCheckoutRefusal("move-missing", &missingDirectory{path: "/gone"}, true, nil)
+	ctl, _ := interruptedLocalSuspendFixture(t, t.TempDir(), "move-missing")
+	ctl.State.Sessions.IndexMut("move-missing").ProjectDirectory = ctlStr("/gone")
+	missingErr := ctl.missingCheckoutRefusal("move-missing", &missingDirectory{path: "/gone"}, true, nil)
 	missing, _ := core.RefusalOf(missingErr)
 	internal := fmt.Errorf("verify destination: %w", errors.New("git: /srv/secret/host-path: permission denied"))
 	for _, test := range []struct {
@@ -62,10 +67,10 @@ func TestFailedMovePublishesOnlyARefusalsWords(t *testing.T) {
 			id:        "refused-stopped",
 			source:    core.SessionStateStopped,
 			err:       fmt.Errorf("validate the Move checkpoint: %w", refused),
-			published: []string{refusal.Message(), "Source is stopped with a verified checkpoint."},
+			published: []string{refusal.Message(), "Source is stopped with a verified checkpoint.", "mj --instance=-work resume --session move-refused-stopped"},
 			hidden:    []string{"rev-parse"},
 			rewrite:   rewriteMissingArchive,
-			rewritten: []string{refusal.Message(), "Source is stopped with a verified checkpoint."},
+			rewritten: []string{refusal.Message(), "Source is stopped with a verified checkpoint.", "mj --instance=-work resume --session move-refused-stopped"},
 		},
 		{
 			name:      "missing checkout",
@@ -230,5 +235,79 @@ func TestFailedMovePublishesOnlyARefusalsWords(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestMissingMoveArchiveKeepsCheckoutPathPrivate(t *testing.T) {
+	state := core.NewStateState()
+	session := store.CheckpointTestSession("missing-archive")
+	checkout := filepath.Join(t.TempDir(), "private-checkout")
+	project := filepath.Join(checkout, "subdirectory")
+	session.ManagedWorktree = &core.ManagedWorktree{WorktreeRoot: checkout}
+	session.ProjectDirectory = &project
+	state.Sessions.Insert(session.ID, session)
+	state.EnvironmentOwners.Insert(session.ID, session.ID)
+	operation := SourceRecoveryOperation(&session)
+	operation.Phase = core.MovePhaseFailed
+	operation.RecoverySession = &session
+	operation.Checkpoint = &core.CheckpointMetadata{ArchivePath: filepath.Join(t.TempDir(), "missing.zip")}
+	logs := core.NewCapturedLog()
+	previous := slog.Default()
+	slog.SetDefault(slog.New(logs))
+	forgot := forgetMissingMoveArchives(&operation)
+	_, recovery := reportFailedMove(&operation, &state, false, nil, false)
+	slog.SetDefault(previous)
+	if !forgot {
+		t.Fatal("missing archive was not forgotten")
+	}
+	if warnings := strings.Join(logs.At(slog.LevelWarn), "\n"); strings.Count(warnings, fmt.Sprintf("checkout=%q", checkout)) != 1 {
+		t.Errorf("missing full worktree root in daemon log: %s", warnings)
+	}
+	words := recovery.English()
+	if strings.Contains(words, checkout) || !strings.Contains(words, "daemon log") || !strings.Contains(words, "copy out") {
+		t.Errorf("unexpected missing archive guidance: %s", words)
+	}
+	session.ManagedWorktree = nil
+	session.ProjectDirectory = nil
+	if words := reportMissingMoveCheckpoint(&operation).English(); strings.Contains(words, "daemon log") {
+		t.Errorf("bundle workspace has no recorded checkout path: %s", words)
+	}
+}
+
+func TestRetryMissingMoveArchiveLogsRetainedCheckout(t *testing.T) {
+	if !inIsolatedStore(t) {
+		return
+	}
+	installIsolatedWriter(t)
+	dir := t.TempDir()
+	checkout := filepath.Join(dir, "retained")
+	session := store.CheckpointTestSession("retry-missing-archive")
+	session.State = core.SessionStateError
+	session.ProjectDirectory = &checkout
+	session.TargetTemplateID = "local-bare"
+	session.Target = core.TargetLocatorLocalBare{WorkerRoot: filepath.Join(dir, "workers", session.ID)}
+	requireNoError(t, store.SaveSession(&session))
+	// An older daemon already cleared the archive without logging the checkout.
+	operation := SourceRecoveryOperation(&session)
+	operation.Phase = core.MovePhaseFailed
+	operation.RecoverySession = &session
+	requireNoError(t, store.SaveMoveOperation(&operation))
+	controller := Controller{Config: core.DefaultConfig(), State: core.NewStateState()}
+	controller.State.Sessions.Insert(session.ID, session)
+	catalog := profilecatalog.NewProfileCatalog(t.Context())
+	logs := core.NewCapturedLog()
+	previous := slog.Default()
+	slog.SetDefault(slog.New(logs))
+	t.Cleanup(func() { slog.SetDefault(previous) })
+	_, err := controller.PrepareMoveSessionControlled(t.Context(), catalog, operation.Selection, core.ProcessExecutor{}, nil, nil)
+	refusal, ok := core.RefusalOf(err)
+	if !ok || !refusal.IsFinal() || !strings.Contains(refusal.Message(), "daemon log") || strings.Contains(refusal.Message(), checkout) {
+		t.Fatalf("unexpected retry refusal: %v", err)
+	}
+	warnings := strings.Join(logs.At(slog.LevelWarn), "\n")
+	for key, value := range map[string]string{"session_id": session.ID, "reference": operation.OperationID, "checkout": checkout} {
+		if !strings.Contains(warnings, fmt.Sprintf("%s=%q", key, value)) {
+			t.Errorf("missing %s in warning: %s", key, warnings)
+		}
 	}
 }

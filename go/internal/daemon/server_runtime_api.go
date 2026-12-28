@@ -402,7 +402,11 @@ func (r *RuntimeState) PreviewContainerUpgrade2(ctx context.Context, sessionID s
 
 // Rust: `ExportRuntime::set_container_settings`.
 func (r *RuntimeState) SetContainerSettings(ctx context.Context, sessionID string, settings core.ContainerSettingsChange) (core.ContainerUpgradePreview, bool, error) {
-	return r.setContainerSettings(ctx, sessionID, settings)
+	result, err := r.setContainerSettings(ctx, sessionID, settings, nil)
+	if result.preview != nil {
+		return *result.preview, true, nil
+	}
+	return core.ContainerUpgradePreview{}, false, err
 }
 
 // Rust: `ExportRuntime::project_catalog`.
@@ -1025,7 +1029,7 @@ func (a *ApiBackend) filterEligibleProfiles(ctx context.Context, host server.Can
 		return nil, nil, err
 	}
 	if shared != nil {
-		return nil, nil, shared
+		return nil, unavailable, shared
 	}
 	return eligible, unavailable, nil
 }
@@ -1221,10 +1225,12 @@ func (a *ApiBackend) discoverProfileCandidates(ctx context.Context, host server.
 	// login file was removed would fail at launch, so exclude it before
 	// discovery or cached capability lookup.
 	eligible, unavailable, err := a.filterEligibleProfiles(ctx, host, candidateKind, ids)
-	if err != nil {
-		return accounts.SubagentCandidates{}, err
-	}
 	candidates := accounts.SubagentCandidates{Unavailable: unavailable}
+	if err != nil {
+		// A copied session can widen the pool. Keep each profile's reason
+		// even if this subset shares a single launch refusal.
+		return candidates, err
+	}
 	// One discovery per profile, so a profile whose harness cannot be
 	// discovered drops out on its own instead of failing the whole answer.
 	type discovered struct {
@@ -1745,7 +1751,13 @@ func subagentToolOutcomeResult(request *core.SubagentToolRequest, outcome any, o
 			Message:       errorChainText(outcomeErr),
 		}
 	}
-	message, err := core.SerdeJSONPretty(outcome)
+	// The parent's MCP server parses a listing and lays it out again, so
+	// indentation would only fill the relay frame (#1871).
+	encode := core.SerdeJSONPretty
+	if _, listing := request.Action.(core.SubagentToolActionListAgents); listing {
+		encode = core.SerdeJSON
+	}
+	message, err := encode(outcome)
 	if err != nil {
 		compact, compactErr := core.SerdeJSON(outcome)
 		if compactErr != nil {
@@ -1867,7 +1879,7 @@ func (a *ApiBackend) executeSubagentToolInner(ctx context.Context, parentSession
 		}
 		if action.DryRun {
 			// A dry-run close changes nothing and admits no lifecycle. It
-			// reports the route a real close takes (daemonCloseRoute on
+			// reports the route a real close takes (controller.CloseRouteFor on
 			// the durable record) and, for the graceful route, the
 			// suspend preflight `mj suspend --dry-run` prints. The other
 			// routes report only their name: interrupted-close recovery
@@ -1884,7 +1896,7 @@ func (a *ApiBackend) executeSubagentToolInner(ctx context.Context, parentSession
 			if record == nil {
 				return nil, fmt.Errorf("unknown session %s", childSessionID)
 			}
-			route := daemonCloseRoute(record, ownsEnvironment)
+			route := controller.CloseRouteFor(record, ownsEnvironment)
 			response := jsonvalue.Object{
 				{Key: "child_session_id", Value: childSessionID},
 				{Key: "closed", Value: false},
@@ -1892,13 +1904,13 @@ func (a *ApiBackend) executeSubagentToolInner(ctx context.Context, parentSession
 				{Key: "route", Value: route.String()},
 			}
 			switch route {
-			case closeRouteGraceful:
+			case controller.CloseRouteGraceful:
 				preflight, err := a.exports.SuspendPreflight(ctx, childSessionID, true, false, false)
 				if err != nil {
 					return nil, err
 				}
 				response.Set("preflight", *apiValueObject(preflight))
-			case closeRouteBorrower, closeRouteRecoverInterrupted, closeRouteSettleWithoutCheckpoint, closeRouteDeferredCleanup, closeRouteDone:
+			case controller.CloseRouteBorrower, controller.CloseRouteRecoverInterrupted, controller.CloseRouteSettleWithoutCheckpoint, controller.CloseRouteDeferredCleanup, controller.CloseRouteDone:
 			}
 			return response, nil
 		}
@@ -6439,13 +6451,14 @@ func (a *ApiBackend) ReviewerReadyCandidates(ctx context.Context, host server.Ca
 }
 
 // Rust: `SubagentBackend::session_profile_candidates`.
-func (a *ApiBackend) SessionProfileCandidates(ctx context.Context, host server.CandidateHost, harnesses []core.HarnessKind) (accounts.SubagentCandidates, error) {
+func (a *ApiBackend) SessionProfileCandidates(ctx context.Context, host server.CandidateHost, filter server.SessionProfileFilter) (accounts.SubagentCandidates, error) {
 	ids, err := a.profileCatalogField.ConfiguredCandidates()
 	if err != nil {
 		return accounts.SubagentCandidates{}, err
 	}
 	ids = slices.DeleteFunc(ids, func(candidate profilecatalog.ProfileCandidate) bool {
-		return len(harnesses) > 0 && !slices.Contains(harnesses, candidate.Kind)
+		_, included := filter.ProfileIDs[candidate.ID]
+		return (filter.ProfileIDs != nil && !included) || (len(filter.Harnesses) > 0 && !slices.Contains(filter.Harnesses, candidate.Kind))
 	})
 	return a.discoverProfileCandidates(ctx, host, profileKindPairs(ids), configuredPool)
 }

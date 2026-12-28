@@ -62,7 +62,7 @@ func TestWindowsMemorySeedInstallStreamsThroughSharedRunner(t *testing.T) {
 		return core.CommandOutput{Stderr: []byte("hel-run-start\nWARN stale stage blocked\n\nhel-run-exit: 0\n")}, nil
 	}
 	locator := &core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorSshBare, SSH: &core.SshTarget{Destination: "fixture", Os: core.SshHostOsWindows}}
-	if err := InstallWindowsMemorySeed(executor, locator, "session-test", source, seed, `.local\share\hel\profile\.hel-memory-seed`); err != nil {
+	if err := InstallWindowsMemorySeed(executor, locator, "session-test", source, seed, `.local\share\hel\profile\.hel-memory-seed`, core.MemorySeedAttempt{Boot: testMemorySeedBoot, Sequence: 1}); err != nil {
 		t.Fatal(err)
 	}
 	if got := strings.Join(events, ","); got != "ensure,stage,publish" {
@@ -76,9 +76,6 @@ func TestWindowsMemorySeedInstallStreamsThroughSharedRunner(t *testing.T) {
 }
 
 func TestWindowsMemorySeedInstallLocalUsesInProcessOperation(t *testing.T) {
-	if runtime.GOOS != "windows" {
-		t.Skip("local Windows target requires Windows")
-	}
 	root := t.TempDir()
 	seed := filepath.Join(root, "source")
 	if err := os.Mkdir(seed, 0o700); err != nil {
@@ -88,9 +85,22 @@ func TestWindowsMemorySeedInstallLocalUsesInProcessOperation(t *testing.T) {
 		t.Fatal(err)
 	}
 	destination := filepath.Join(root, "profile", ".hel-memory-seed")
-	locator := &core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorLocalBare}
-	if err := InstallWindowsMemorySeed(&workerTestExecutor{}, locator, "session-test", "", seed, destination); err != nil {
-		t.Fatal(err)
+	attempt := core.MemorySeedAttempt{Boot: testMemorySeedBoot, Sequence: 1}
+	if runtime.GOOS == "windows" {
+		locator := &core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorLocalBare}
+		if err := InstallWindowsMemorySeed(&workerTestExecutor{}, locator, "session-test", "", seed, destination, attempt); err != nil {
+			t.Fatal(err)
+		}
+	} else {
+		// A local locator always selects this host's OS. Exercise the same
+		// in-process installer directly when the test host is Unix.
+		stream, err := seedArchive(seed)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := installLocalWindowsMemorySeed("session-test", destination, stream, attempt); err != nil {
+			t.Fatal(err)
+		}
 	}
 	got, err := os.ReadFile(filepath.Join(destination, "MEMORY.md"))
 	if err != nil || string(got) != "local seed" {
@@ -120,7 +130,7 @@ func TestWindowsMemorySeedFailedStageCleansWithoutPublishing(t *testing.T) {
 		case strings.Contains(args, "windows-memory-seed") && strings.Contains(args, "discard"):
 			events = append(events, "discard")
 			// The helper disappeared; cleanup must not republish it.
-			return core.CommandOutput{Status: 1, Stderr: []byte("missing")}, nil
+			return core.CommandOutput{Status: 1, Stdout: []byte("hel-run-missing\r\n")}, nil
 		default:
 			t.Fatalf("unexpected command: %v", command.Args)
 			return core.CommandOutput{}, nil
@@ -136,7 +146,7 @@ func TestWindowsMemorySeedFailedStageCleansWithoutPublishing(t *testing.T) {
 		return core.CommandOutput{Status: 1, Stderr: []byte("hel-run-start\nstage failed\nhel-run-exit: 1\n")}, nil
 	}
 	locator := &core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorSshBare, SSH: &core.SshTarget{Destination: "fixture", Os: core.SshHostOsWindows}}
-	err := InstallWindowsMemorySeed(executor, locator, "session-test", source, seed, `.local\share\hel\profile\.hel-memory-seed`)
+	err := InstallWindowsMemorySeed(executor, locator, "session-test", source, seed, `.local\share\hel\profile\.hel-memory-seed`, core.MemorySeedAttempt{Boot: testMemorySeedBoot, Sequence: 1})
 	if err == nil || !strings.Contains(err.Error(), "stage failed") {
 		t.Fatalf("stage error lost: %v", err)
 	}
@@ -158,7 +168,7 @@ func TestPreparedWindowsMemorySeedNeverPublishesUnderPermit(t *testing.T) {
 		t.Fatal(err)
 	}
 	locator := &core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorSshBare, SSH: &core.SshTarget{Destination: "test", Os: core.SshHostOsWindows}}
-	if err := InstallPreparedWindowsMemorySeed(&workerTestExecutor{}, locator, "session", seed, `profile\.hel-memory-seed`, nil); !errors.Is(err, ErrWindowsWorkerNeedsPreparation) {
+	if err := InstallPreparedWindowsMemorySeed(&workerTestExecutor{}, locator, "session", seed, `profile\.hel-memory-seed`, nil, core.MemorySeedAttempt{Boot: testMemorySeedBoot, Sequence: 1}); !errors.Is(err, ErrWindowsWorkerNeedsPreparation) {
 		t.Fatalf("missing preparation: %v", err)
 	}
 	for _, missing := range []bool{false, true} {
@@ -175,7 +185,7 @@ func TestPreparedWindowsMemorySeedNeverPublishesUnderPermit(t *testing.T) {
 			}
 			calls = append(calls, "stage")
 			if missing {
-				return core.CommandOutput{Status: 1, Stderr: []byte("missing")}, nil
+				return core.CommandOutput{Status: 1, Stdout: []byte("hel-run-missing\r\n")}, nil
 			}
 			return core.CommandOutput{Stderr: []byte("hel-run-start\n\nhel-run-exit: 0\n")}, nil
 		}
@@ -194,7 +204,7 @@ func TestPreparedWindowsMemorySeedNeverPublishesUnderPermit(t *testing.T) {
 			return core.CommandOutput{Stderr: []byte("hel-run-start\n\nhel-run-exit: 0\n")}, nil
 		}
 		runner := &WindowsStoreRunner{executor: executor, locator: locator, executable: "prepared.exe", readOnly: true}
-		err := InstallPreparedWindowsMemorySeed(executor, locator, "session", seed, `profile\.hel-memory-seed`, runner)
+		err := InstallPreparedWindowsMemorySeed(executor, locator, "session", seed, `profile\.hel-memory-seed`, runner, core.MemorySeedAttempt{Boot: testMemorySeedBoot, Sequence: 1})
 		if missing {
 			if err == nil || !strings.Contains(err.Error(), "unavailable") {
 				t.Fatalf("missing helper: %v", err)

@@ -1224,7 +1224,7 @@ def main():
             wait_mailbox_acceptance(child, fourth_text)
             deadline = time.monotonic() + WAIT_SECONDS
             while time.monotonic() < deadline:
-                listed = tool(parent, "list_agents")
+                listed = tool(parent, "list_agents", {"child_session_id": child})
                 entry = next(agent for agent in listed["agents"] if agent["child_session_id"] == child)
                 deliveries = entry.get("message_deliveries", [])
                 observed = next((d for d in deliveries if d.get("event_key") == fourth_key), None)
@@ -2196,7 +2196,7 @@ def main():
         )
         deadline = time.monotonic() + WAIT_SECONDS
         while time.monotonic() < deadline:
-            listed = tool(parent, "list_agents")
+            listed = tool(parent, "list_agents", {"child_session_id": child})
             deliveries = listed["agents"][0].get("message_deliveries", [])
             if any(
                 delivery["event_key"] == message["event_key"]

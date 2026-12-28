@@ -167,7 +167,7 @@ func (c *Controller) ReconnectCommand(sessionID string) (core.CommandSpec, error
 }
 
 func (c *Controller) DeploymentCapacityTargets() []core.DeploymentCapacityTarget {
-	return targets.DeploymentCapacityTargets(&c.Config, &c.State, buildcache.LocalStoragePaths)
+	return targets.DeploymentCapacityRoutes(&c.Config, &c.State, buildcache.LocalStoragePaths)
 }
 
 func templateSSH(template core.TargetTemplate) core.SshConnection {

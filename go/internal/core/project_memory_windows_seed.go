@@ -2,7 +2,6 @@ package core
 
 import (
 	"archive/tar"
-	"bytes"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -59,34 +58,25 @@ func WindowsMemorySeedWithLogger(operation, destination, boot string, sequence u
 	if err := sweepWindowsMemorySeedTrash(parent); err != nil {
 		logger.Warn("could not remove previous project memory seed", "error", err)
 	}
-	file := lock.File()
-	if _, err := file.Seek(0, io.SeekStart); err != nil {
-		return err
-	}
-	previous, err := io.ReadAll(file)
-	if err != nil {
-		return err
-	}
-	// A torn final append is ignored; every complete prior record stays intact.
-	completeEnd := bytes.LastIndexByte(previous, '\n') + 1
-	var previousBoot string
-	var latest uint64
-	for _, line := range strings.Split(strings.TrimSuffix(string(previous[:completeEnd]), "\n"), "\n") {
-		if line == "" {
-			continue
+	// Only the latest stage owns publication, even if cleanup could not
+	// remove an older stage. Discard only touches its own attempt.
+	attempt := MemorySeedAttempt{Boot: boot, Sequence: sequence}
+	fence := filepath.Join(parent, MemorySeedFenceFile)
+	if operation != "discard" {
+		previous, err := os.ReadFile(fence)
+		if err != nil && !errors.Is(err, os.ErrNotExist) {
+			return err
 		}
-		fields := strings.Fields(line)
-		if len(fields) != 2 {
-			return errors.New("invalid project memory seed sequence record")
+		latest := strings.TrimSuffix(string(previous), "\n")
+		token := attempt.Fence()
+		if token < latest || operation == "publish" && token != latest {
+			return errors.New("project memory seed attempt was superseded")
 		}
-		previousBoot = fields[0]
-		latest, err = strconv.ParseUint(fields[1], 10, 64)
-		if err != nil {
-			return fmt.Errorf("invalid project memory seed sequence record: %w", err)
+		if operation == "stage" {
+			if err := AtomicWriteExisting(fence, []byte(token+"\n")); err != nil {
+				return err
+			}
 		}
-	}
-	if previousBoot == boot && sequence < latest && operation != "discard" {
-		return errors.New("project memory seed attempt was superseded by a newer publication")
 	}
 	prefix := fmt.Sprintf(".memory-seed-stage-%s-%d-", boot, sequence)
 	staging, stageNumber, err := latestWindowsMemoryStage(parent, prefix)
@@ -95,7 +85,7 @@ func WindowsMemorySeedWithLogger(operation, destination, boot string, sequence u
 	}
 	switch operation {
 	case "stage":
-		if err := sweepWindowsMemorySeedStages(parent, boot, sequence, false); err != nil {
+		if err := sweepWindowsMemorySeedStages(parent); err != nil {
 			logger.Warn("could not remove superseded project memory seed stages", "error", err)
 		}
 		// A retry gets a fresh stage even if an older one cannot be removed.
@@ -114,23 +104,6 @@ func WindowsMemorySeedWithLogger(operation, destination, boot string, sequence u
 		}
 		if !marker.Mode().IsRegular() {
 			return errors.New("project memory seed staging has an invalid completion marker")
-		}
-		if previousBoot != boot || latest != sequence {
-			if err := file.Truncate(int64(completeEnd)); err != nil {
-				return err
-			}
-			if _, err := file.Seek(0, io.SeekEnd); err != nil {
-				return err
-			}
-			if _, err := fmt.Fprintf(file, "%s %d\n", boot, sequence); err != nil {
-				return err
-			}
-		}
-		// A crash may leave the sequence ahead of the live seed, but cannot
-		// then admit an older attempt over a newer publication. Sync even an
-		// equal retry, in case a previous write's sync failed.
-		if err := file.Sync(); err != nil {
-			return err
 		}
 		if err := ReachTestHook("memory_seed_after_sequence"); err != nil {
 			return err
@@ -170,16 +143,11 @@ func WindowsMemorySeedWithLogger(operation, destination, boot string, sequence u
 				logger.Warn("could not remove previous project memory seed", "path", previousSeed, "error", err)
 			}
 		}
-		// This is garbage collection and best-effort invalidation, not the
-		// publication fence; cross-boot ordering is tracked by #1863.
-		if err := sweepWindowsMemorySeedStages(parent, boot, sequence, true); err != nil {
+		if err := sweepWindowsMemorySeedStages(parent); err != nil {
 			logger.Warn("could not remove superseded project memory seed stages", "error", err)
 		}
 		return nil
 	case "discard":
-		if err := sweepWindowsMemorySeedStages(parent, boot, sequence, false); err != nil {
-			logger.Warn("could not remove superseded project memory seed stages", "error", err)
-		}
 		if staging != "" {
 			if err := os.RemoveAll(staging); err != nil {
 				logger.Warn("could not discard project memory seed stage", "error", err)
@@ -242,7 +210,7 @@ func latestWindowsMemoryStage(parent, prefix string) (string, uint64, error) {
 	return latest, latestNumber, nil
 }
 
-func sweepWindowsMemorySeedStages(parent, boot string, sequence uint64, publish bool) error {
+func sweepWindowsMemorySeedStages(parent string) error {
 	var cleanupErr error
 	entries, err := os.ReadDir(parent)
 	if err != nil {
@@ -250,18 +218,7 @@ func sweepWindowsMemorySeedStages(parent, boot string, sequence uint64, publish 
 	}
 	for _, entry := range entries {
 		name := entry.Name()
-		rest, modern := strings.CutPrefix(name, ".memory-seed-stage-")
-		if !modern && !(publish && strings.HasPrefix(name, ".memory-seed-stage.")) {
-			continue
-		}
-		attemptBoot, attemptText, hasSequence := strings.Cut(rest, "-")
-		attemptText, _, _ = strings.Cut(attemptText, "-")
-		attempt, parseErr := strconv.ParseUint(attemptText, 10, 64)
-		if !publish {
-			if !modern || !hasSequence || parseErr != nil || attemptBoot != boot || attempt >= sequence {
-				continue
-			}
-		} else if modern && hasSequence && parseErr == nil && attemptBoot == boot && attempt > sequence {
+		if !strings.HasPrefix(name, ".memory-seed-stage-") && !strings.HasPrefix(name, ".memory-seed-stage.") {
 			continue
 		}
 		if err := os.RemoveAll(filepath.Join(parent, name)); err != nil {

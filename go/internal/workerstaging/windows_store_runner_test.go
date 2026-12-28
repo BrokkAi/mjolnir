@@ -9,6 +9,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -42,7 +43,82 @@ func TestWindowsStoreRunnerPassesReopenableInput(t *testing.T) {
 	}
 }
 
+func TestWindowsStoreRunnerUnknownOutcomeIsNeverReplayed(t *testing.T) {
+	source := filepath.Join(t.TempDir(), "worker.exe")
+	writeFixture(t, source, StampedWorker([]byte("worker")))
+	for _, tc := range []struct {
+		name   string
+		status int
+		stderr string
+	}{
+		{"lost reply", 255, "Connection to host closed by remote host.\r\n"},
+		{"empty disconnect", 255, ""},
+		{"empty success", 0, ""},
+		{"empty failure", 1, ""},
+		{"unframed 77", 77, ""},
+		{"partial start", 1, "hel-run-st"},
+		{"inline start", 1, "noisehel-run-start\n"},
+		{"exit only", 1, "hel-run-exit: 1\n"},
+		{"unrecognized diagnostic", 1, "not found"},
+		{"stderr is not proof", 1, "hel-run-missing\r\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			calls := 0
+			executor := &workerTestExecutor{execute: func(command *core.CommandSpec) (core.CommandOutput, error) {
+				calls++
+				if command.Purpose == "verify shared Mjolnir worker" {
+					return core.CommandOutput{Stderr: []byte("hel-run-start\n\nhel-run-exit: 0\n")}, nil
+				}
+				return core.CommandOutput{Status: tc.status, Stderr: []byte(tc.stderr)}, nil
+			}}
+			locator := windowsTestLocator()
+			runner := WindowsStoreRunner{executor: executor, locator: &locator, executable: "worker.exe", source: source}
+			output, err := runner.Run([]string{"ensure-directory", "--path", "target"})
+			if calls != 1 || output.Status != tc.status || err == nil || !strings.Contains(err.Error(), "outcome unknown") {
+				t.Fatalf("calls=%d status=%d err=%v", calls, output.Status, err)
+			}
+		})
+	}
+}
+
+func TestWindowsStoreRunnerRepairsMissingEntryAndPreservesExit(t *testing.T) {
+	for _, status := range []int{0, 1, 77, 255} {
+		t.Run(strconv.Itoa(status), func(t *testing.T) {
+			source := filepath.Join(t.TempDir(), "worker.exe")
+			writeFixture(t, source, StampedWorker([]byte("worker")))
+			host := newWindowsTestHost(nil, 77)
+			publisher := host.executor()
+			calls := 0
+			executor := &workerTestExecutor{executeWithStdin: publisher.ExecuteWithStdin}
+			executor.execute = func(command *core.CommandSpec) (core.CommandOutput, error) {
+				line := command.Args[len(command.Args)-1]
+				if !strings.Contains(line, "ensure-directory") {
+					return publisher.Execute(command)
+				}
+				calls++
+				if calls == 1 {
+					if !strings.Contains(line, `if not exist "worker.exe"`) || !strings.Contains(line, "(echo hel-run-missing& exit /b 1) else ") {
+						t.Errorf("missing launch guard in %q", line)
+					}
+					return core.CommandOutput{
+						Status: 1, Stdout: []byte("hel-run-missing\r\n"),
+						Stderr: []byte("Welcome to the test host\r\nWarning: Permanently added host\ndebug1: Exit status 1\n"),
+					}, nil
+				}
+				return core.CommandOutput{Status: status, Stdout: []byte("result"), Stderr: fmt.Appendf(nil, "hel-run-start\ndetail\nhel-run-exit: %d\n", status)}, nil
+			}
+			locator := windowsTestLocator()
+			runner := WindowsStoreRunner{executor: executor, locator: &locator, executable: "worker.exe", source: source}
+			out, err := runner.Run([]string{"ensure-directory", "--path", "target"})
+			if err != nil || calls != 2 || len(host.seen) != 4 || out.Status != status || string(out.Stdout) != "result" || string(out.Stderr) != "detail" {
+				t.Fatalf("calls=%d publish commands=%d output=%+v err=%v", calls, len(host.seen), out, err)
+			}
+		})
+	}
+}
+
 func TestWindowsStoreRunnerRetriesOnlyBeforeStart(t *testing.T) {
+	missing := core.CommandOutput{Status: 1, Stdout: []byte("hel-run-missing\r\n")}
 	for _, tc := range []struct {
 		name           string
 		responses      []core.CommandOutput
@@ -50,8 +126,11 @@ func TestWindowsStoreRunnerRetriesOnlyBeforeStart(t *testing.T) {
 		wantStatus     int
 		wantErr        string
 	}{
-		{"missing", []core.CommandOutput{{Status: 1, Stderr: []byte("not found")}, {Stdout: []byte("ok"), Stderr: []byte("hel-run-start\n\nhel-run-exit: 0\n")}}, 1, 2, 0, ""},
-		{"failed cd", []core.CommandOutput{{Status: 1, Stderr: []byte("bad directory")}, {Status: 1, Stderr: []byte("bad directory")}}, 1, 2, 1, "did not start"},
+		{"disconnect with refusal text", []core.CommandOutput{{Status: 255, Stdout: missing.Stdout}}, 0, 1, 255, "outcome unknown"},
+		{"command printed refusal text", []core.CommandOutput{{Status: 1, Stdout: missing.Stdout, Stderr: []byte("notice\nhel-run-start\n\nhel-run-exit: 1\n")}}, 0, 1, 1, ""},
+		{"worker lost exit after printing refusal text", []core.CommandOutput{{Status: 1, Stdout: missing.Stdout, Stderr: []byte("hel-run-start\n")}}, 0, 1, 1, "did not report completion"},
+		{"still missing", []core.CommandOutput{missing, missing}, 1, 2, 1, "executable missing"},
+		{"failed cd", []core.CommandOutput{{Status: 1, Stderr: []byte("bad directory")}}, 0, 1, 1, "outcome unknown"},
 		{"git status one", []core.CommandOutput{{Status: 1, Stderr: []byte("hel-run-start\n\nhel-run-exit: 1\n")}}, 0, 1, 1, ""},
 		{"killed after start", []core.CommandOutput{{Status: 1, Stderr: []byte("hel-run-start\nfailed")}}, 0, 1, 1, "did not report completion"},
 	} {
@@ -67,7 +146,7 @@ func TestWindowsStoreRunnerRetriesOnlyBeforeStart(t *testing.T) {
 		})
 	}
 	t.Run("ensure error", func(t *testing.T) {
-		_, err := runWindowsStoreOperation(false, func() (core.CommandOutput, error) { return core.CommandOutput{Status: 1}, nil }, func() error { return errors.New("offline") })
+		_, err := runWindowsStoreOperation(false, func() (core.CommandOutput, error) { return missing, nil }, func() error { return errors.New("offline") })
 		if err == nil || !strings.Contains(err.Error(), "offline") {
 			t.Fatal(err)
 		}
@@ -99,7 +178,7 @@ func TestWindowsReadOnlyRunnerDoesNotPublishMissingBuild(t *testing.T) {
 		if !strings.Contains(args, "--hel-run") || !strings.Contains(args, "windows-probe") {
 			t.Fatalf("unexpected command: %+v", command)
 		}
-		return core.CommandOutput{Status: 1, Stderr: []byte("missing")}, nil
+		return core.CommandOutput{Status: 1, Stdout: []byte("hel-run-missing\r\n")}, nil
 	}}
 	locator := &core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorSshBare, SSH: &core.SshTarget{Destination: "test", Os: core.SshHostOsWindows}}
 	runner, err := NewWindowsStoreRunnerReadOnly(executor, locator, source)
@@ -124,7 +203,8 @@ func TestWindowsRecoveryProbeDistinguishesMissingFromFailedHelper(t *testing.T) 
 		err              error
 		needsPreparation bool
 	}{
-		{name: "missing command", output: core.CommandOutput{Status: 1}, needsPreparation: true},
+		{name: "missing command", output: core.CommandOutput{Status: 1, Stdout: []byte("hel-run-missing\r\n")}, needsPreparation: true},
+		{name: "empty result", output: core.CommandOutput{Status: 1}},
 		{name: "ssh failure", output: core.CommandOutput{Status: 255}},
 		{name: "lost reply", err: errors.New("connection lost")},
 		{name: "access denied", output: core.CommandOutput{Status: 1, Stderr: []byte("hel-run-start\naccess denied\n\nhel-run-exit: 1\n")}},
@@ -159,7 +239,7 @@ func TestWindowsRecoveryLivenessPreservesPreparationError(t *testing.T) {
 		if command.Purpose == "detect target platform" {
 			return core.CommandOutput{Stdout: []byte("AMD64\n")}, nil
 		}
-		return core.CommandOutput{Status: 1}, nil
+		return core.CommandOutput{Status: 1, Stdout: []byte("hel-run-missing\r\n")}, nil
 	}}
 	_, err := ProbeWorkerLivenessForRecovery(executor, locator, "session", "root")
 	if !errors.Is(err, ErrWindowsWorkerNeedsPreparation) {

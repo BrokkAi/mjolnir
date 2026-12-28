@@ -8,6 +8,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"reflect"
 	"slices"
 	"strings"
@@ -104,6 +105,17 @@ type restoreFailure struct {
 
 type restoreFailures []restoreFailure
 
+// Portable selection can reject the mirror before Resume reaches the raw
+// conversion planner. Keep its refusal when there is no usable alternative.
+func (failures restoreFailures) historyOnlyOriginFailure() error {
+	for _, failure := range failures {
+		if errors.Is(failure.err, errHistoryOnlyOrigin) {
+			return failure.err
+		}
+	}
+	return nil
+}
+
 // text is every failure as "<copy>: <cause chain>", joined by "; ".
 func (failures restoreFailures) text() string {
 	parts := make([]string, len(failures))
@@ -111,6 +123,16 @@ func (failures restoreFailures) text() string {
 		parts[i] = f.copy + ": " + alternateErrorText(f.err)
 	}
 	return strings.Join(parts, "; ")
+}
+
+func (failures restoreFailures) refusal() core.Refusal {
+	// An archive that failed verification may still work on retry.
+	if len(failures) == 1 && failures.historyOnlyOriginFailure() != nil {
+		return lostHistoryOnlyCheckoutRefusal()
+	}
+	// Keep paths and underlying errors out of the public error chain.
+	slog.Error("no recovery copy verified", "failures", failures.text())
+	return core.RefusalPreconditionf("No recovery copy could be verified. Check the daemon log for details, then try again.")
 }
 
 // A verified recovery copy, its repository coverage, and rejected candidates.
@@ -122,10 +144,6 @@ type restoreSelection struct {
 	Archive             *verifiedResumeArchive
 	Mirror              *checkpoint.VerifiedPublishedMirror
 	MirrorFields        *core.SyncWorkerFields
-}
-
-func (r *restoreSelection) intoSource() (restoreSource, error) {
-	return r.intoSourceOf()
 }
 
 type restoreScope int
@@ -643,10 +661,10 @@ func (c *Controller) preflightRepositorySourcesWithSource(sessionID string, targ
 		}
 		selection = &owned
 	}
-	if _, none := selection.Source.(restoreSourceNone); none && len(selection.Failures) != 0 {
-		return nil, fmt.Errorf("no recovery copy verifies: %s", selection.Failures.text())
+	source, err := selection.intoSource()
+	if err != nil {
+		return nil, err
 	}
-	source := selection.Source
 	if err := c.ensureRecoveryCopyOwned(source, sessionID); err != nil {
 		return nil, err
 	}
@@ -1068,9 +1086,7 @@ func (c *Controller) repositorySourceReceiptIsCurrent(sessionID string, receipt 
 	if selected == nil {
 		selection, err := selectRestoreSource(session, &c.Config, restoreScopeFullRestore, nil)
 		if err == nil {
-			if source, err := selection.intoSource(); err == nil {
-				selected = source
-			}
+			selected = selection.Source
 		}
 	}
 	// A missing source, or one with no identity, never matches a receipt.

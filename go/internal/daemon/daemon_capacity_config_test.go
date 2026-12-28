@@ -1,6 +1,7 @@
 package daemon
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"reflect"
@@ -142,8 +143,8 @@ func (f *capacityConfigFixture) published(targetID string) string {
 
 	config := *projection.Metadata.Config.Get()
 	move := "-"
-	if _, usage, _ := f.state.containerHost(&config, targetID); usage != nil {
-		move = fmt.Sprint(usage.LogicalCores)
+	if machine, _ := f.state.containerHost(&config, targetID, nil); machine.reading.latest.Usage != nil {
+		move = fmt.Sprint(machine.reading.latest.Usage.LogicalCores)
 	}
 
 	listing, err := listTargets(&projection, "parent", 1_000)
@@ -292,7 +293,7 @@ func TestSameHostMoveChargesItsSourceBeforeTheFeedKnowsTheDestination(t *testing
 	}
 	defer capacity.Drop()
 	reservation := fixture.state.containerCapacityReservations()[source.ID]
-	if reservation.hostID != "ssh:shared" {
+	if reservation.placement.HostID != "ssh:shared" {
 		t.Fatalf("reservation = %+v", reservation)
 	}
 	projection, err := fixture.state.runtimePublication()
@@ -372,14 +373,14 @@ func TestReservationsStayOnTheirHostWhileItsTargetsChange(t *testing.T) {
 			t.Errorf("%s: %s", change.name, got)
 		}
 		input := inputFor(config, change.holder)
-		joined, found, err := fixture.state.joinedContainerCapacityLease(source.ID, containerCapacityReservation{hostID: input.hostID, allocation: allocation})
+		joined, found, err := fixture.state.joinedContainerCapacityLease(source.ID, containerCapacityReservation{placement: core.ContainerPlacement{HostID: input.hostID}, allocation: allocation})
 		if err != nil || !found {
 			t.Fatalf("%s: joined = %v, err = %v", change.name, found, err)
 		}
 		joined.Drop()
 		if change.holder != "launch" {
 			moved := inputFor(config, "launch")
-			if _, found, err := fixture.state.joinedContainerCapacityLease(source.ID, containerCapacityReservation{hostID: moved.hostID, allocation: allocation}); err == nil {
+			if _, found, err := fixture.state.joinedContainerCapacityLease(source.ID, containerCapacityReservation{placement: core.ContainerPlacement{HostID: moved.hostID}, allocation: allocation}); err == nil {
 				t.Errorf("%s: a launch on the new host joined the old host's reservation (%v)", change.name, found)
 			}
 		}
@@ -527,10 +528,16 @@ func TestAHostOfNitroSandboxesAndOtherContainersAdmitsAndPublishesEachBudgetBesi
 			if !found {
 				t.Fatal("the host is not probed")
 			}
-			fixture.readings.SendReplace(capacityReadings{host.ID: capacityReadingWith(host, core.DeploymentCapacityUsage{
-				CPUPercent: ptrTo(uint8(1)), LogicalCores: 16, MemoryTotalBytes: 8 * gib, MemoryPool: true,
-				PhysicalMemory: &core.HostMemoryUsage{UsedBytes: 10 * gib, TotalBytes: 64 * gib},
-			})})
+			states := capacityReadings{}
+			for _, route := range fixture.probes.Borrow().targets {
+				usage := core.DeploymentCapacityUsage{MachineFingerprint: strings.Repeat("a", 64), CPUPercent: ptrTo(uint8(1)), LogicalCores: 16, MemoryTotalBytes: 64 * gib}
+				if route.ID == host.ID {
+					usage.MemoryTotalBytes, usage.MemoryPool = 8*gib, true
+					usage.PhysicalMemory = &core.HostMemoryUsage{UsedBytes: 10 * gib, TotalBytes: 64 * gib}
+				}
+				states[route.ID] = capacityReadingWith(route, usage)
+			}
+			fixture.readings.SendReplace(states)
 			physicalLess := core.ReservedContainerCapacity(core.HostContainerSize{MemoryBytes: 64 * gib}).MemoryBytes
 
 			type budget struct {
@@ -823,4 +830,228 @@ func TestASwitchedOffRuntimesStorageIsMeasuredOnlyWhileASessionRunsThere(t *test
 	measured("a session running", true)
 	setSession(core.SessionStateStopped)
 	measured("the session stopped", false)
+}
+
+// The first SSH connection to answer supplied every machine behind a gateway.
+func TestSSHCapacityFollowsTheMachineBehindEachConnection(t *testing.T) {
+	isolateTestStore(t)
+	connection := func(user, port string) core.SshConnection {
+		return core.SshConnection{Host: "gateway", User: &user, ExtraArgs: []string{"-p", port}}
+	}
+	templates := map[string]core.TargetTemplate{}
+	output := map[string]string{}
+	var sessions []*core.SessionRecord
+	var disks []core.HostStorageSample
+	for _, route := range []struct {
+		name, user, port, machine string
+		cores, committed          uint64
+	}{
+		{"small", "alice", "2222", "a", 8, 1},
+		{"alias", "bob", "2223", "a", 8, 2},
+		{"large", "alice", "2224", "b", 32, 4},
+	} {
+		conn := connection(route.user, route.port)
+		templates[route.name] = sshPodman(conn)
+		ssh := core.SshTargetFromSshConnection(&conn)
+		key := core.StorageConnectionOf(&ssh)
+		fingerprint := strings.Repeat(route.machine, 64)
+		output[key] = fmt.Sprintf("machine.fingerprint=%s\ncpu.percent=5\nmemory.current=0\nmemory.max=%d\nlogical.cores=%d\n", fingerprint, route.cores<<30, route.cores)
+		disks = append(disks, boardSample("gateway", key, route.cores<<30))
+		session := podmanSource(route.name)
+		session.TargetTemplateID = route.name
+		session.Target = core.TargetLocatorSshPodman{Host: "gateway", ContainerID: route.name, WorkspaceStorage: core.PodmanWorkspaceLocatorContainerLayer{}}
+		session.TargetRuntime = &core.TargetRuntimeSettings{Kind: templates[route.name].KindName(), Connection: core.TargetConnectionSsh{SSH: conn}, MachineFingerprint: fingerprint}
+		session.ResourceAllocation = container(route.committed, route.committed<<30)
+		sessions = append(sessions, &session)
+	}
+	config := capacityConfig(templates)
+	f := newCapacityConfigFixture(t, config, nil)
+	targets.RecordSamples(disks, 1000)
+	states := capacityReadings{}
+	for _, probe := range f.probes.Borrow().targets {
+		if probe.Local {
+			continue
+		}
+		usage, ok, err := collectCapacityWith(t.Context(), &probe, func(_ context.Context, command *core.CommandSpec) (core.CommandOutput, error) {
+			return core.CommandOutput{Stdout: []byte(output[command.StorageConnection()])}, nil
+		})
+		if !ok || err != nil {
+			t.Fatalf("probe %s: %v", probe.ID, err)
+		}
+		states[probe.ID] = capacityReadingWith(probe, usage)
+	}
+	f.readings.SendReplace(states)
+	rows, err := f.state.HostCapacity(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rows) != 2 {
+		t.Errorf("got %d host rows, want one per machine", len(rows))
+	}
+	for _, row := range rows {
+		cores, committed, ids := uint64(8), uint64(3), []string{"alias", "small"}
+		if slices.Contains(row.TargetIDs, "large") {
+			cores, committed, ids = 32, 4, []string{"large"}
+		}
+		if !slices.Equal(row.TargetIDs, ids) || row.LogicalCores != cores || len(row.Filesystems) != 1 || row.Filesystems[0].AvailableBytes != cores<<30 {
+			t.Errorf("targets %v have %d cores and disks %+v, want %v with %d cores and GiB free", row.TargetIDs, row.LogicalCores, row.Filesystems, ids, cores)
+		}
+		for _, id := range ids {
+			input, ready, err := f.state.containerCapacityInput(t.Context(), &config, id)
+			if err != nil || !ready {
+				t.Fatalf("%s: ready=%v, err=%v", id, ready, err)
+			}
+			capacity := capacityWithReservationsAfter(&input, false, sessions, nil, nil, store.RetiredContainerAllocations{})
+			if capacity.Total.Cpus != cores || capacity.Committed.Cpus != committed {
+				t.Errorf("%s: %d cores, %d committed, want %d and %d", id, capacity.Total.Cpus, capacity.Committed.Cpus, cores, committed)
+			}
+		}
+	}
+}
+
+// The first launch can precede the poller. The second must count the
+// reservation even when neither route's reading has been published yet.
+func TestColdSSHAdmissionCountsOnlyProvenDistinctMachinesSeparately(t *testing.T) {
+	isolateTestStore(t)
+	config := capacityConfig(map[string]core.TargetTemplate{
+		"a": sshPodman(core.SshConnection{Host: "gateway", User: new("alice")}),
+		"b": sshPodman(core.SshConnection{Host: "gateway", User: new("bob")}),
+	})
+	f := newCapacityConfigFixture(t, config, nil)
+	for _, test := range []struct {
+		name, first, second string
+		want                uint64
+	}{
+		{"same machine", "x", "x", 8},
+		{"distinct machines", "x", "y", 0},
+		{"first unknown", "", "y", 8},
+		{"second unknown", "x", "", 8},
+		{"both unknown", "", "", 8},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			sample := func(id, fingerprint string) containerCapacityInput {
+				host, ok := f.state.containerHost(&config, id, &core.DeploymentCapacityUsage{LogicalCores: 8, MemoryTotalBytes: 16 << 30, MachineFingerprint: fingerprint})
+				if !ok || !slices.Equal(host.TargetIDs, []string{id}) {
+					t.Fatalf("the private sample for %s also supplied %v", id, host.TargetIDs)
+				}
+				return newContainerCapacityInput(&host)
+			}
+			first := sample("a", test.first)
+			second := sample("b", test.second)
+			reservation := containerCapacityReservation{placement: core.ContainerPlacement{HostID: "ssh:gateway", MachineFingerprint: first.fingerprint}, allocation: container(2, 8<<30)}
+			capacity := capacityWithReservations(&second, nil, map[string]containerCapacityReservation{"pending": reservation})
+			if got := capacity.Committed.MemoryBytes >> 30; got != test.want {
+				t.Errorf("reserved %d GiB, want %d", got, test.want)
+			}
+		})
+	}
+}
+
+func TestRetainedSSHLoginPreservesNitroPoolUntilItRunsAnotherContainerKind(t *testing.T) {
+	if !inIsolatedParkedTest(t) {
+		return
+	}
+	installIsolatedWriter(t)
+	const gib = 1 << 30
+	current := core.SshConnection{Host: "shared", User: ptrTo("alice")}
+	retained := core.SshConnection{Host: "shared", User: ptrTo("bob")}
+	nitro := core.TargetTemplateSshNitro{SSH: current, ContainerTemplate: core.ContainerTemplate{Image: "unused-test-image", MemoryHardLimit: ptrTo(true)}}
+	config := capacityConfig(map[string]core.TargetTemplate{"pool": nitro})
+	if err := config.Save(); err != nil {
+		t.Fatal(err)
+	}
+	machineA, machineB := strings.Repeat("a", 64), strings.Repeat("b", 64)
+	for _, tc := range []struct {
+		name                 string
+		mixed                bool
+		pin, retainedMachine string
+	}{
+		{"mixed=false", false, "", machineA},
+		{"mixed=true", true, "", machineA},
+		{"mixed-pinned-before-redirect", true, machineA, machineB},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newCapacityConfigFixture(t, config, nil)
+			followActiveTestStore(t, f.state)
+			add := func(id string, template core.TargetTemplate, target core.TargetLocator) {
+				session := store.CheckpointTestSession(id)
+				session.State = core.SessionStateRunning
+				session.TargetTemplateID = id
+				session.Target = target
+				session.TargetRuntime = &core.TargetRuntimeSettings{Kind: template.KindName(), Connection: core.TargetConnectionSsh{SSH: retained}, MachineFingerprint: tc.pin}
+				session.ResourceAllocation = container(2, 2*gib)
+				withOwner(f.state, func(owner *runtimeStateOwner) struct{} {
+					owner.controller().State.EnvironmentOwners.Insert(id, id)
+					owner.editSessions(func(sessions *core.SnapshotMap[string, core.SessionRecord]) any {
+						sessions.Insert(id, session)
+						return nil
+					})
+					return struct{}{}
+				})
+			}
+			add("old-nitro", nitro, core.TargetLocatorSshNitro{Host: "shared", ContainerID: "sandbox"})
+			if tc.mixed {
+				add("old-podman", sshPodman(retained), core.TargetLocatorSshPodman{Host: "shared", ContainerID: "regular", WorkspaceStorage: core.PodmanWorkspaceLocatorContainerLayer{}})
+			}
+			refreshProbeTargets(f.state, f.probes, f.readings, nil)
+			states := capacityReadings{}
+			for _, route := range f.probes.Borrow().targets {
+				if route.Host != "shared" {
+					continue
+				}
+				usage := core.DeploymentCapacityUsage{MachineFingerprint: tc.retainedMachine, CPUPercent: ptrTo(uint8(1)), LogicalCores: 16, MemoryTotalBytes: 9 * gib}
+				if slices.Contains(route.TargetIDs, "pool") {
+					usage.MachineFingerprint = machineA
+					usage.PhysicalMemory = &core.HostMemoryUsage{TotalBytes: usage.MemoryTotalBytes}
+					usage.MemoryTotalBytes, usage.MemoryPool = 8*gib, true
+				}
+				states[route.ID] = capacityReadingWith(route, usage)
+			}
+			if len(states) != 2 {
+				t.Fatalf("expected configured and retained probes, got %v", f.probes.Borrow().targets)
+			}
+			f.readings.SendReplace(states)
+
+			// The remaining 6 GiB fits the pool exactly, but would exceed
+			// physical RAM after reserving the host's share.
+			admission, err := f.state.admitContainerLaunch(t.Context(), containerLaunch{targetID: "pool", allocation: container(2, 6*gib)})
+			if err == nil {
+				admission.Drop()
+				if tc.mixed {
+					t.Error("admitted a sandbox exceeding the mixed host's physical budget")
+				}
+			} else if refusal, ok := core.RefusalOf(err); !tc.mixed || !ok || !strings.Contains(refusal.Message(), "memory pool the host reserved at boot") {
+				t.Errorf("unexpected admission error: %v", err)
+			}
+
+			projection, err := f.state.runtimePublication()
+			if err != nil {
+				t.Fatal(err)
+			}
+			budgets := *projection.Metadata.ContainerCapacities.Get()
+			row := hostCapacityForTarget(&projection.Metadata, "pool")
+			if row == nil || row.Reading.MemoryTotalBytes != budgets["ssh:shared"].Capacity.Total.MemoryBytes {
+				t.Errorf("host row disagrees with the primary budget: %+v", row)
+			}
+			key := "ssh:shared"
+			want := 1
+			remaining := uint64(6 * gib)
+			if tc.mixed {
+				physical := budgets[key].Capacity
+				if physical.Total.MemoryBytes != 9*gib || physical.Reserved.MemoryBytes != core.ReservedContainerCapacity(physical.Total).MemoryBytes || physical.Committed.MemoryBytes != 4*gib {
+					t.Errorf("wrong physical budget: %+v", physical)
+				}
+				key = nitroCapacityKey(key)
+				want = 2
+				remaining = 9*gib - core.ReservedContainerCapacity(physical.Total).MemoryBytes - 4*gib
+				if physical.Remaining.MemoryBytes != remaining {
+					t.Errorf("physical headroom = %d bytes, want %d", physical.Remaining.MemoryBytes, remaining)
+				}
+			}
+			pool := budgets[key].Capacity
+			if len(budgets) != want || pool.Total.MemoryBytes != 8*gib || pool.Reserved.MemoryBytes != 0 || pool.Committed.MemoryBytes != 2*gib || pool.Remaining.MemoryBytes != remaining {
+				t.Errorf("want %d budgets with %d bytes available for Nitro, got %+v", want, remaining, budgets)
+			}
+		})
+	}
 }

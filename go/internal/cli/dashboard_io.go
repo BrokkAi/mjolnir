@@ -345,6 +345,7 @@ type dashboardIoUpdateStartupPromptWithdrawn struct {
 // first.
 type dashboardIoUpdateContainerSettings struct {
 	progressNotice
+	resizeNotice   string
 	saveID         uint64
 	sessionID      string
 	upgradePreview *core.ContainerUpgradePreview
@@ -388,9 +389,10 @@ type dashboardIoUpdateConfigRename struct {
 // again after the daemon saved container settings saveID; the save is
 // reported once the read has ended.
 type dashboardIoUpdateContainerSettingsReloaded struct {
-	read      storedMetadataRead
-	saveID    uint64
-	sessionID string
+	read         storedMetadataRead
+	saveID       uint64
+	sessionID    string
+	resizeNotice string
 }
 
 // dashboardIoUpdateContainerHistory is the stored metadata the container
@@ -1680,9 +1682,9 @@ func (c *dashboardContext) applyDashboardIoUpdate(update dashboardIoUpdate) {
 			// The editor waits for the read, so a wizard opened once it
 			// closes copies the history the save left. The editor itself
 			// reads its own when it opens (dashboardIoUpdateContainerHistory).
-			saveID, sessionID := update.saveID, update.sessionID
+			saveID, sessionID, notice := update.saveID, update.sessionID, update.resizeNotice
 			c.spawnStoredMetadataRead("reload stored metadata after saving container settings", func(read storedMetadataRead) dashboardIoUpdate {
-				return dashboardIoUpdateContainerSettingsReloaded{read: read, saveID: saveID, sessionID: sessionID}
+				return dashboardIoUpdateContainerSettingsReloaded{read: read, saveID: saveID, sessionID: sessionID, resizeNotice: notice}
 			})
 		}
 	case dashboardIoUpdateProjectCatalog:
@@ -1739,10 +1741,11 @@ func (c *dashboardContext) applyDashboardIoUpdate(update dashboardIoUpdate) {
 		c.dashboard.ContainerSettingsSaved(update.saveID)
 		c.dashboard.SetConfig(c.controller.Config)
 		c.refreshChatContext()
-		c.dashboard.SetNotice(l10n.F(
-			"Container settings saved for %s.",
-			c.sessionNoticeName(update.sessionID),
-		))
+		notice := update.resizeNotice
+		if notice == "" {
+			notice = l10n.F("Container settings saved for %s.", c.sessionNoticeName(update.sessionID))
+		}
+		c.dashboard.SetNotice(notice)
 	case dashboardIoUpdateContainerHistory:
 		// The editor owns this read. A newer successful snapshot may have
 		// arrived while it waited, but a failed read must still report its error.

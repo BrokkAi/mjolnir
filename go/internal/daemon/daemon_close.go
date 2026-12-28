@@ -947,6 +947,16 @@ func (r *RuntimeState) suspendOriginWork(ctx context.Context, sessionID string, 
 			}
 		}
 	}
+	// History-only skips the live Git inventory. Reject it before recording
+	// Closing, but let an interrupted close choose among its existing copies.
+	if consent.HistoryOnly && controller.CloseRouteFor(record, ownsEnvironment) == controller.CloseRouteGraceful {
+		executor := newDaemonStageReportingExecutor(control.executor(), state, sessionID)
+		if err := resumableOffWorker(&executor, "check history-only suspend", func() error {
+			return controller.ValidateHistoryOnlySuspend(record, &loaded.Config, &executor)
+		}); err != nil {
+			return nil, err
+		}
+	}
 	// Closing durably records admission; recovery finishes teardown without
 	// re-running fresh idle admission.
 	freshAdmission := !consent.Interrupt && invocation != suspendInvocationRecovery &&
@@ -1163,6 +1173,9 @@ func (r *RuntimeState) suspendOriginWork(ctx context.Context, sessionID string, 
 	releaseStartupEnqueue()
 	runSuspendTestHook(ctx, &suspendAfterClosingTestHook)
 	acceptedRecord := intent.Previous
+	// The saved Closing intent accepts the Suspend: from here a handoff
+	// leaves it to the next daemon's recovery, so it cannot be "not started".
+	accepted.SendReplace(&async.Result[struct{}]{})
 	// Owners still in Error or Lost record acceptance during the close.
 	if inventoryOrigins && intent.EnteredClosing {
 		executor := newDaemonStageReportingExecutor(control.executor(), state, sessionID)
@@ -1200,7 +1213,6 @@ func (r *RuntimeState) suspendOriginWork(ctx context.Context, sessionID string, 
 			return nil, recorded
 		}
 	}
-	accepted.SendReplace(&async.Result[struct{}]{})
 	runSuspendTestHook(ctx, &suspendAfterAcceptanceTestHook)
 	outcome, outcomeErr := state.suspendAdmitted(ctx, sessionAdmission, sessionID, control, consent, &acceptedRecord,
 		cascadeOwned, heldReservation, closeKind, invocation.checkpointRetry())
@@ -1858,8 +1870,8 @@ func (r *RuntimeState) suspendWithLoadedControllerReserved(ctx context.Context, 
 	if !known {
 		return nil, errors.New("session has no environment binding")
 	}
-	route := daemonCloseRoute(session, ownsEnvironment)
-	if route == closeRouteDone || route == closeRouteDeferredCleanup {
+	route := controller.CloseRouteFor(session, ownsEnvironment)
+	if route == controller.CloseRouteDone || route == controller.CloseRouteDeferredCleanup {
 		if err := r.stopSubagentsBeforeClose(sessionID, commit, cascadeOwned)(ctx); err != nil {
 			return nil, err
 		}
@@ -1874,19 +1886,19 @@ func (r *RuntimeState) suspendWithLoadedControllerReserved(ctx context.Context, 
 			}
 			r.wakeKeepS3Cleanup()
 		}
-		if route == closeRouteDeferredCleanup {
+		if route == controller.CloseRouteDeferredCleanup {
 			return daemonLifecycleResultDeferredCleanup{}, nil
 		}
 		return daemonLifecycleResultDone{}, nil
 	}
 	var deferred bool
 	switch route {
-	case closeRouteBorrower:
+	case controller.CloseRouteBorrower:
 		deferred, err = controllerArg.SuspendSubagentControlledReserved(ctx, sessionAdmission, sessionID, executor, &r.sessionManager,
 			r.stopSubagentsBeforeClose(sessionID, commit, cascadeOwned), heldReservation, closeKind)
 	// `prepare_suspension` marks a live session `Closing`,
 	// so this is also the route of every live workspace-owning suspend.
-	case closeRouteRecoverInterrupted:
+	case controller.CloseRouteRecoverInterrupted:
 		deferred, err = controllerArg.RecoverInterruptedCloseManagedReserved(ctx, sessionAdmission, sessionID, executor, &r.sessionManager, consent,
 			r.stopSubagentsBeforeClose(sessionID, commit, cascadeOwned), settlement, retry, heldReservation)
 	// Nothing to archive and no relay to latch, so this
@@ -1894,7 +1906,7 @@ func (r *RuntimeState) suspendWithLoadedControllerReserved(ctx context.Context, 
 	// decided after `wait_before_close` let any live
 	// create or resume finish, so a session that is still
 	// genuinely provisioning is not caught here.
-	case closeRouteSettleWithoutCheckpoint:
+	case controller.CloseRouteSettleWithoutCheckpoint:
 		deferred, err = r.settleWithoutCheckpoint(ctx, sessionID, controllerArg, executor, commit, cascadeOwned, settlement, heldReservation)
 	default:
 		deferred, err = controllerArg.SuspendSessionManagedControlledReserved(ctx, sessionAdmission, sessionID, executor, &r.sessionManager, consent,
@@ -2078,6 +2090,15 @@ func (r *RuntimeState) resumeStartupCleanups(ctx, shutdown context.Context, imme
 	}
 }
 
+// Both automatic cleanup and Retry launch already own the session lifecycle.
+// Remote teardown runs without upgrade admission and can yield to shutdown.
+func (r *RuntimeState) cleanupFailedStartup(ctx context.Context, loaded *controller.Controller, sessionID string, control LifecycleControl, failures *core.FailureLog) (err error) {
+	executor := newDaemonStageReportingExecutor(control.executor(), r, sessionID)
+	ctx, finish := core.CommandExecutorCancellationContext(ctx, &executor, "failed startup cleanup")
+	defer finish(&err)
+	return loaded.CleanupFailedStartupControlled(ctx, sessionID, &executor, failures)
+}
+
 func (r *RuntimeState) startStartupCleanup(ctx context.Context, sessionID string, retry *cleanupRetry) error {
 	failures := &retry.failures
 	// The controller warns on a changed cause and queues one notice per pending cleanup.
@@ -2098,10 +2119,7 @@ func (r *RuntimeState) startStartupCleanup(ctx context.Context, sessionID string
 				if current := loaded.State.Sessions.GetShared(sessionID); current == nil || current.State != core.SessionStateStartupCleanup {
 					return false, nil
 				}
-				executor := newDaemonStageReportingExecutor(control.executor(), state, sessionID)
-				ctx, finish := core.CommandExecutorCancellationContext(ctx, &executor, "failed startup cleanup")
-				defer func() { finish(&err) }()
-				if err := loaded.CleanupFailedStartupControlled(ctx, sessionID, &executor, failures); err != nil {
+				if err := state.cleanupFailedStartup(ctx, &loaded, sessionID, control, failures); err != nil {
 					reported.Store(errors.Is(err, core.ErrRetryScheduled))
 					return false, err
 				}

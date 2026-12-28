@@ -294,9 +294,9 @@ func verifyMirrorContents(generation *store.SessionMirrorRecord, scope restoreSc
 	return result, nil
 }
 
-func (r *restoreSelection) intoSourceOf() (restoreSource, error) {
+func (r *restoreSelection) intoSource() (restoreSource, error) {
 	if _, none := r.Source.(restoreSourceNone); none && len(r.Failures) > 0 {
-		return nil, fmt.Errorf("no recovery copy verifies: %s", r.Failures.text())
+		return nil, r.Failures.refusal()
 	}
 	return r.Source, nil
 }
@@ -369,7 +369,7 @@ func portableRecoveryCopies(session *core.SessionRecord, config *core.Config, ca
 				return nil, nil, err
 			}
 			failure.copy = "mirror " + candidate.source.(restoreSourceMirror).value.BuildDir
-			failure.err = validateRecoveryMirror(session, config, candidate.mirror.Manifest(), candidate.fields, projection, nil, nil)
+			failure.err = validateRecoveryMirror(session, config, candidate.mirror.Manifest(), candidate.fields, projection, portableSuspendMirror, nil)
 		} else {
 			failure.copy = "archive " + candidate.source.(restoreSourceLegacyArchive).value.ArchivePath
 			manifest := &candidate.archive.Manifest
@@ -399,7 +399,13 @@ func selectRestoreSourceOf(session *core.SessionRecord, config *core.Config, sco
 	}
 	candidates, failures := verifiedRecoveryCopies(session, config, scope, mirror, exactGeneration == nil)
 	if exactGeneration != nil && len(candidates) == 0 {
-		return restoreSelection{}, fmt.Errorf("lifecycle checkpoint generation is missing or failed verification: %s", failures.text())
+		if len(failures) == 0 {
+			failures = append(failures, restoreFailure{
+				copy: fmt.Sprintf("session %s lifecycle checkpoint generation %d", session.ID, *exactGeneration),
+				err:  errors.New("generation is missing"),
+			})
+		}
+		return restoreSelection{}, failures.refusal()
 	}
 	terminated := false
 	if exactGeneration == nil && scope == restoreScopeFullRestore {

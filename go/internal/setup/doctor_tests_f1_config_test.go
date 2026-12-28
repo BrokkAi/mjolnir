@@ -427,3 +427,19 @@ func TestSetupInstructionsNameMjolnirAndTheLocalBarePrerequisites(t *testing.T) 
 		t.Fatal(macos)
 	}
 }
+
+func TestDoctorAdviceNamesInstance(t *testing.T) {
+	t.Setenv("MJ_INSTANCE", "-work")
+	if advice := configGapRemediation(configGapMissing{}); !strings.Contains(advice, "`mj --instance=-work`") || !strings.Contains(advice, "`mj --instance=-work doctor`") {
+		t.Fatal(advice)
+	}
+	for _, platform := range []InstructionsPlatform{InstructionsPlatformLinux, InstructionsPlatformMacos} {
+		instructions := SetupInstructions(platform)
+		if strings.Contains(instructions, "mj doctor") || !strings.Contains(instructions, "mj --instance=-work doctor --json --smoke") {
+			t.Errorf("wrong doctor command for platform %v", platform)
+		}
+		if platform == InstructionsPlatformLinux && (!strings.Contains(instructions, "\nmj --instance=-work upgrade-container") || !strings.Contains(instructions, "`mj --instance=-work recover scan`")) {
+			t.Error("embedded Linux guides should use the named instance in shell blocks and inline commands")
+		}
+	}
+}

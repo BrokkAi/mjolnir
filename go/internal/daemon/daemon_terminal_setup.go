@@ -209,12 +209,6 @@ func (r *RuntimeState) ProbeQuotaProfiles(ctx context.Context, request client.Pr
 
 // Rust: `SetupOperations::subagent_options`.
 func (r *RuntimeState) SubagentOptions(ctx context.Context, request client.SubagentOptionsRequest) (core.SubagentOptions, error) {
-	var config core.Config
-	if request.Config != nil {
-		config = *request.Config
-	} else {
-		config = r.workerControllerProjection().Config
-	}
 	catalog, found := r.profileCatalog.Get()
 	if !found {
 		return core.SubagentOptions{}, errors.New("profile catalogue unavailable")
@@ -226,6 +220,10 @@ func (r *RuntimeState) SubagentOptions(ctx context.Context, request client.Subag
 	if request.Model != nil {
 		selection.Model = *request.Model
 	}
+	if request.Config != nil {
+		return catalog.DraftOptionsFor(ctx, request.Config, request.Profile, selection)
+	}
+	config := r.workerControllerProjection().Config
 	return catalog.OptionsFor(ctx, &config, request.Profile, selection)
 }
 

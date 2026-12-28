@@ -3,6 +3,7 @@ package daemon
 import (
 	"context"
 	"path/filepath"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -89,17 +90,16 @@ func TestDeadHostRetirementContestedGroup(t *testing.T) {
 			resumeMust(t, store.SaveSubagentSession(&child, &rel))
 			state := testRuntimeStateLoadingTheStore(t)
 			s := retirementService(t, state, time.Hour) // Only notifications can advance this test.
-			start := func(id string, kind lifecycleKind) func() {
+			start := func(id string, kind lifecycleKind) (func(), *atomic.Bool) {
 				ready, release := make(chan struct{}), make(chan struct{})
-				w, err := state.startOrJoinLifecycle(ctx, id, kind, func(_ context.Context, _ *RuntimeState, _ string, control LifecycleControl, _ core.SessionAdmission) (daemonLifecycleResult, error) {
+				interrupted := new(atomic.Bool)
+				waitWork := lifecycleReleaseOrCancelledWork(release)
+				w, err := state.startOrJoinLifecycle(ctx, id, kind, func(workCtx context.Context, runtime *RuntimeState, sid string, control LifecycleControl, admission core.SessionAdmission) (daemonLifecycleResult, error) {
 					control.GrantCommit()
 					close(ready)
-					select {
-					case <-release:
-						return daemonLifecycleResultDone{}, nil
-					case <-ctx.Done():
-						return nil, ctx.Err()
-					}
+					res, err := waitWork(workCtx, runtime, sid, control, admission)
+					interrupted.Store(control.interruptedForDeadHost())
+					return res, err
 				})
 				resumeMust(t, err)
 				t.Cleanup(w.Close)
@@ -108,13 +108,17 @@ func TestDeadHostRetirementContestedGroup(t *testing.T) {
 					close(release)
 					_, err := runtimeStateWaitLifecycleResult(ctx, w)
 					resumeMust(t, err)
-				}
+				}, interrupted
 			}
-			first, second := start(owner.ID, tc.kind), start(child.ID, lifecycleKindCreate)
+			first, ownerInterrupted := start(owner.ID, tc.kind)
+			second, childInterrupted := start(child.ID, lifecycleKindCreate)
 			if tc.childFirst {
 				first, second = second, first
 			}
 			releaseTestFence(t, tc.name, state)
+			if ownerInterrupted.Load() != (tc.kind == lifecycleKindPark) {
+				t.Fatalf("owner dead-host interruption after fence = %v, want %v", ownerInterrupted.Load(), tc.kind == lifecycleKindPark)
+			}
 			s.runOperation(ctx, tc.name, false)
 			lifecycleRegistryWait(t, "contested group discovery", func() bool {
 				s.mu.Lock()
@@ -128,6 +132,12 @@ func TestDeadHostRetirementContestedGroup(t *testing.T) {
 			owner.UpdatedAt = "2026-12-01T00:00:00Z"
 			resumeMust(t, store.SaveLifecycleSession(&owner))
 			second()
+			if ownerInterrupted.Load() != (tc.kind == lifecycleKindPark) {
+				t.Fatalf("owner dead-host interruption = %v, want %v", ownerInterrupted.Load(), tc.kind == lifecycleKindPark)
+			}
+			if childInterrupted.Load() {
+				t.Fatal("committed borrowed create was interrupted by dead-host fence")
+			}
 			waitRetiredEnvironment(t, s, identity, owner)
 			if got := resumeDurableRecord(t, owner.ID); got.State != core.SessionStateError {
 				t.Fatalf("mirrored owner: %+v", got)

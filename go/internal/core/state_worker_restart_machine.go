@@ -39,6 +39,12 @@ func SnapshotReadiness(operational *RelayOperationalState) (ready, failed bool) 
 	return ready, failed
 }
 
+// WorkerRestartNativeReady requires a usable native session to complete a
+// parked Move. Preparation failure takes precedence over a ready snapshot.
+func WorkerRestartNativeReady(operational *RelayOperationalState) bool {
+	return operational != nil && !operational.HarnessPreparationFailed() && operational.NativeSessionIsReady()
+}
+
 // WorkerRestartMachineIsObservable: a snapshot can settle an intent only on
 // its target and after boot resolves.
 func WorkerRestartMachineIsObservable(targetMatches, ready, failed bool) bool {

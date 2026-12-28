@@ -1175,6 +1175,14 @@ func startPreparedMove(c *dashboardContext, action tui.DashboardActionMoveSessio
 		c.dashboard.SetFailureNotice(l10n.T("Move confirmation expired; prepare the move again."))
 		return
 	}
+	if preparation.ContainerResize {
+		progress := progressNotice{c.dashboard.SetNotice(l10n.T("Saving container size and mounts…"))}
+		spawnDashboardContainerSettings(progress, containerSettingsRequest{
+			sessionID: sessionID,
+			resize:    &core.MoveSessionRequest{Preparation: *preparation, ExpectedProvider: action.ExpectedProvider},
+		}, c.sessionNoticeName(sessionID), c.dashboardIoTx, c.criticalOperations)
+		return
+	}
 	c.dashboard.SetNotice(l10n.F("Moving %s…", c.sessionNoticeName(sessionID)))
 	operationID := preparation.OperationID
 	c.startupPrompts.beginMove(sessionID, &operationID)
