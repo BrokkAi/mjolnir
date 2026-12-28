@@ -251,12 +251,16 @@ func TestSealedMoveRetryKeepsItsConsentUnasked(t *testing.T) {
 func TestMoveReviewSkipsNamedKeepPaths(t *testing.T) {
 	d := dashboardWithSession(runningSession())
 	first := openMoveReview(t, d)
-	const root = "/work/.mj/keep/session-1/"
+	const root = "/work/.mj/keep/session-1/repo/.mj/keep/session-1/"
 	const name = "cache/notes\\draft\nbackup"
 	const pipe = "tmp/pipe"
 	p := movePreparation()
 	p.SuspendPreflight = &core.SuspendPreflight{SessionID: "session-1", Blockers: []core.SuspendBlocker{
-		{Kind: core.SuspendBlockerUncopyableKeepFiles, Paths: []string{root + name, `C:\work\.mj\keep\session-1/tmp\pipe`}},
+		{
+			Kind:      core.SuspendBlockerUncopyableKeepFiles,
+			Paths:     []string{root + name, `C:/work/.mj/keep/session-1\tmp\pipe`},
+			SkipPaths: []string{name, pipe},
+		},
 	}}
 	if !d.ApplyMovePreparation(first, p) {
 		t.Fatal("the blocked preparation must apply")

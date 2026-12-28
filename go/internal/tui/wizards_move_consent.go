@@ -3,7 +3,6 @@ package tui
 import (
 	"maps"
 	"slices"
-	"strings"
 
 	"github.com/BrokkAi/mjolnir/go/internal/chat"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
@@ -50,31 +49,10 @@ func (c *moveConsent) review(wizard *ResumeWizard, preparation *core.MovePrepara
 	if wizard.destinationLocked() {
 		return
 	}
-	// The source reports full target paths. Only descendants of this
-	// session's keep directory can be skipped, never the directory itself.
-	root, err := core.SnapshotKeepDir("/", &wizard.sessionID)
-	if err != nil {
-		return
-	}
-	windowsRoot := core.TextForSSH(core.SshHostOsWindows, root)
 	choices := make(map[string]bool)
 	for _, blocker := range c.found.Blockers {
-		if blocker.Kind != core.SuspendBlockerUncopyableKeepFiles {
-			continue
-		}
-		for _, path := range blocker.Paths {
-			_, relative, ok := strings.Cut("/"+path, root+"/")
-			if !ok {
-				// Windows sources can join a backslash root with either
-				// separator. On Unix a backslash belongs to the filename.
-				_, tail, found := strings.Cut(path, windowsRoot)
-				if found && len(tail) > 0 && (tail[0] == '/' || tail[0] == '\\') {
-					relative = strings.ReplaceAll(tail[1:], `\`, "/")
-				}
-			}
-			if relative != "" {
-				choices[relative] = false
-			}
+		for _, path := range blocker.SkipPaths {
+			choices[path] = false
 		}
 	}
 	// Once excluded, a path disappears from the blockers. Keep it available
