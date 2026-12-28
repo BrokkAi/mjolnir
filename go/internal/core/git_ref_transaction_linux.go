@@ -47,12 +47,31 @@ func (c *targetChild) refMembers() ([]WorkerIdentity, error) {
 func (c *targetChild) stopRefHelper(member WorkerIdentity) error {
 	fd, err := unix.PidfdOpen(int(member.Pid), 0)
 	if err != nil {
-		return refHelperError(err)
+		return c.retryRefHelperByPID(member, err)
 	}
 	defer unix.Close(fd) //nolint:errcheck // pidfd
-	stat, found, err := ReadProcStat(member.Pid)
-	if err != nil || !found || stat.Start != member.Start || stat.Pgrp != uint32(c.pid()) {
+	if match, err := c.matchesRefHelper(member); err != nil || !match {
 		return err
 	}
-	return refHelperError(unix.PidfdSendSignal(fd, unix.SIGKILL, nil, 0))
+	if err := unix.PidfdSendSignal(fd, unix.SIGKILL, nil, 0); err != nil {
+		return c.retryRefHelperByPID(member, err)
+	}
+	return nil
+}
+
+// An older kernel or a syscall filter may deny either pidfd operation.
+// Recheck birth and group immediately before the unpinned signal.
+func (c *targetChild) retryRefHelperByPID(member WorkerIdentity, cause error) error {
+	if cause != unix.ENOSYS && cause != unix.EPERM {
+		return refHelperError(cause)
+	}
+	if match, err := c.matchesRefHelper(member); err != nil || !match {
+		return err
+	}
+	return refHelperError(unix.Kill(int(member.Pid), unix.SIGKILL))
+}
+
+func (c *targetChild) matchesRefHelper(member WorkerIdentity) (bool, error) {
+	stat, found, err := ReadProcStat(member.Pid)
+	return found && stat.Start == member.Start && stat.Pgrp == uint32(c.pid()) && !stat.Zombie(), err
 }
