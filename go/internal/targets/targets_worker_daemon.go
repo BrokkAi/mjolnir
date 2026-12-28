@@ -53,6 +53,13 @@ const WorkerControlUnstagedStatus = 78
 // the same answer for a local Windows root without `hel.exe`. The contract
 // the subcommands keep is in `mj-worker/src/worker_stop.rs`.
 func installedWorkerScript(workerRoot string, subcommand string, args string, whenNoBinary string, withoutWorker string) ControlScript {
+	unserved := fmt.Sprintf("echo \"no worker in $hel_root serves 'worker %s'\" >&2\n        exit %d", subcommand, WorkerControlUnstagedStatus)
+	return servedWorkerScript(workerRoot, subcommand, args, whenNoBinary, unserved, withoutWorker)
+}
+
+// servedWorkerScript is installedWorkerScript with the shell that runs
+// instead when the root has a `hel` but nothing in it serves the subcommand.
+func servedWorkerScript(workerRoot, subcommand, args, whenNoBinary, unserved, withoutWorker string) ControlScript {
 	root := core.PosixQuote(workerRoot)
 	windows := &windowsControl{subcommand: subcommand, kill: strings.Contains(args, "--kill"), withoutWorker: withoutWorker}
 	return newControlScript(workerRoot, windows, fmt.Sprintf(`hel_root=%[1]s
@@ -66,14 +73,13 @@ if [ -e "$hel_root/hel" ]; then
         fi
     done
     if [ -z "$hel_bin" ]; then
-        echo "no worker in $hel_root serves 'worker %[3]s'" >&2
-        exit %[4]d
+        %[4]s
     fi
     "$hel_bin" worker %[3]s%[5]s --root "$hel_root" || exit $?
 else
     %[6]s
 fi
-`, root, ControlWorkerName, subcommand, WorkerControlUnstagedStatus, args, whenNoBinary))
+`, root, ControlWorkerName, subcommand, unserved, args, whenNoBinary))
 }
 
 // ControlWorkerStager installs the control worker into a worker root. The
@@ -574,6 +580,16 @@ func WorkerDaemonLivenessScript(workerRoot string) ControlScript {
 // root's lock, alone, or nothing.
 func WorkerDaemonHolderScript(workerRoot string) ControlScript {
 	return installedWorkerScript(workerRoot, "holder", "", ":", "")
+}
+
+// WorkerDaemonProbeScript prints the root's startup and exit records and the
+// pid of the worker holding its lock, as `worker probe` reads them in one
+// look under the lock. A root none of whose binaries serves `worker probe`
+// runs unserved instead, which must exit, and so does a root without a
+// `hel`.
+func WorkerDaemonProbeScript(workerRoot, startupFile, exitFile, unserved string) ControlScript {
+	args := " --startup-name " + core.PosixQuote(startupFile) + " --exit-name " + core.PosixQuote(exitFile)
+	return servedWorkerScript(workerRoot, "probe", args, unserved, unserved, "")
 }
 
 // StopWorkerDaemonScript stops the detached worker daemon rooted at

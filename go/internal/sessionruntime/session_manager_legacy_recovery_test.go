@@ -50,11 +50,11 @@ func TestLegacyRecoveryWait(t *testing.T) {
 	script := `#!/bin/sh
 root=$(dirname "$0")
 case "$2" in
-read-launch) echo 'unknown command' >&2; exit 2;;
+probe|read-launch) echo 'unknown command' >&2; exit 2;;
 holder) exit 0;;
 proxy)
   : > "$root/proxy-started"
-  while [ ! -f "$root/ready" ]; do sleep 0.05; done
+  ` + core.TestShellGate(t, `"$root/ready"`) + `
   IFS= read -r hello
   request=$(printf '%s' "$hello" | sed -n 's/.*"request_id":"\([^"]*\)".*/\1/p')
   printf '{"request_id":"%s","protocol_version":1,"result":"ok","payload":{"type":"hello","data":{"negotiated":1,"relay_version":"legacy-fixture","session_id":"SESSION_ID"}}}\n' "$request"

@@ -144,7 +144,7 @@ func hasCreateIntentWith(connection Queryer, sessionID string) (bool, error) {
 
 // insertCreateIntent writes session's create intent and returns its
 // operation ID; nil when the session is past creation or already has one.
-func insertCreateIntent(tx *Transaction, session *core.SessionRecord, rememberLaunchChoices bool) (*string, error) {
+func insertCreateIntent(tx *Transaction, session *core.SessionRecord, rememberLaunchChoices bool, fallbackEc2Op string) (*string, error) {
 	// Sessions registered already past creation (fixtures, imports) own none.
 	if !HoldsCreateIntent(session.State) {
 		return nil, nil
@@ -163,6 +163,14 @@ func insertCreateIntent(tx *Transaction, session *core.SessionRecord, rememberLa
 		return nil, nil
 	}
 	if err != nil {
+		return nil, err
+	}
+	// Only a new intent competes with a replacement or destroy claim on the serialized writer.
+	op := core.Ec2RuntimeOperation(session.TargetRuntime)
+	if op == "" {
+		op = fallbackEc2Op
+	}
+	if err := ec2LaunchBlockedRefusalWith(tx, op, session.TargetTemplateID); err != nil {
 		return nil, err
 	}
 	return &inserted, nil
@@ -297,10 +305,20 @@ func ReadFailedLaunchRecord(id string) (*core.SessionRecord, error) {
 	return failedLaunchRecordWith(snapshot, id)
 }
 
+// SameFailedLaunchRequest compares the stored choices checked before retiring
+// a failed attempt and again when accepting its replacement.
+func SameFailedLaunchRequest(record, expected *core.SessionRecord) bool {
+	return record != nil && record.WorkspaceID == expected.WorkspaceID &&
+		record.LastProfile == expected.LastProfile &&
+		record.TargetTemplateID == expected.TargetTemplateID &&
+		record.ResourceAllocation == expected.ResourceAllocation &&
+		slices.Equal(record.AdditionalMounts, expected.AdditionalMounts)
+}
+
 // BeginFailedLaunchRetry accepts the retry and publishes a recoverable
 // create in the same transaction. It returns the create's operation ID, or
 // nil when the session is no longer the failed launch expected describes.
-func BeginFailedLaunchRetry(expected core.SessionRecord) (*string, error) {
+func BeginFailedLaunchRetry(expected core.SessionRecord, fallbackEc2Op, machineFingerprint string) (*string, error) {
 	return submitDatabaseWrite("begin failed launch retry", func(connection *Connection) (*string, error) {
 		tx, err := connection.BeginWith(TransactionImmediate)
 		if err != nil {
@@ -311,12 +329,21 @@ func BeginFailedLaunchRetry(expected core.SessionRecord) (*string, error) {
 		if err != nil || record == nil {
 			return nil, err
 		}
-		if record.WorkspaceID != expected.WorkspaceID ||
-			record.LastProfile != expected.LastProfile ||
-			record.TargetTemplateID != expected.TargetTemplateID ||
-			record.ResourceAllocation != expected.ResourceAllocation ||
-			!slices.Equal(record.AdditionalMounts, expected.AdditionalMounts) {
+		// StartupCleanup may own an environment even before its locator
+		// is published. Keep its placement until retirement has settled.
+		if record.State != core.SessionStateError || record.Target != nil || !SameFailedLaunchRequest(record, &expected) {
 			return nil, nil
+		}
+		// A legacy launch may have no stored runtime. In that case use
+		// the template validated for this retry.
+		runtime := record.TargetRuntime
+		if runtime == nil {
+			runtime = expected.TargetRuntime
+		}
+		if runtime != nil {
+			placed := *runtime
+			placed.MachineFingerprint = machineFingerprint
+			record.TargetRuntime = &placed
 		}
 		record.State = core.SessionStateProvisioning
 		record.LastError = nil
@@ -324,7 +351,7 @@ func BeginFailedLaunchRetry(expected core.SessionRecord) (*string, error) {
 		if err := updateLifecycleFields(tx, record); err != nil {
 			return nil, err
 		}
-		operationID, err := insertCreateIntent(tx, record, false)
+		operationID, err := insertCreateIntent(tx, record, false, fallbackEc2Op)
 		if err != nil {
 			return nil, err
 		}

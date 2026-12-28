@@ -316,10 +316,11 @@ func (d *daemonStageReportingExecutor[E]) StopBorrowedWorkersBeforeQuiesce(ctx c
 }
 
 // Rust: `CommandExecutor::reserve_move_destination`.
-func (d *daemonStageReportingExecutor[E]) ReserveMoveDestination() {
-	if d.operationID != nil {
-		d.state.reserveMoveDestination(d.sessionID, *d.operationID)
+func (d *daemonStageReportingExecutor[E]) ReserveMoveDestination() string {
+	if d.operationID == nil {
+		return ""
 	}
+	return d.state.reserveMoveDestination(d.sessionID, *d.operationID)
 }
 
 // Rust: `CommandExecutor::notify_notice`.

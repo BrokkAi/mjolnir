@@ -610,9 +610,8 @@ func (c *Controller) CleanupFailedStartupControlled(ctx context.Context, session
 		} else {
 			outcome = stopBorrower(ctx, sessionID, &c.Config, executor)
 		}
-		if outcome != nil && executor.ShutdownInterrupted() {
-			// The cleanup did not fail; the daemon stopped it. The record
-			// still asks for it, so the next daemon runs it at once.
+		if outcome != nil && (executor.ShutdownInterrupted() || (executor.CancellationRequestedWithoutDeadline() && core.CancellationOnlyError(outcome))) {
+			// Leave the pending record for host fencing or daemon recovery.
 			return struct{}{}, core.RetryScheduled(outcome)
 		}
 		record := c.State.Sessions.GetMut(sessionID)
@@ -950,6 +949,7 @@ func validatedProvisioningTargetRuntime(config *core.Config, session *core.Sessi
 		if selected.Container() != nil {
 			runtime.ExecutionPolicy = recorded.ExecutionPolicy
 		}
+		runtime.MachineFingerprint = recorded.MachineFingerprint
 		runtime.ToolCache = recorded.ToolCache
 		runtime.ContainerSettings = recorded.ContainerSettings
 		if !sameTargetRuntimeSettings(recorded, &runtime) {
@@ -1156,7 +1156,7 @@ func (c *Controller) createProvisionedTarget(ctx context.Context, sessionID stri
 		var identity core.InstanceIdentity
 		identity, err = store.OwnershipIdentity()
 		if err == nil {
-			options := targets.ProvisionOptions{}
+			options := targets.ProvisionOptions{MachineFingerprint: placed.MachineFingerprint}
 			if session.NoGithubCredentials {
 				options.GithubToken = githubToken
 			}

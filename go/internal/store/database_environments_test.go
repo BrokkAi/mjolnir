@@ -85,6 +85,7 @@ func TestRegistrationAndPlacementKeepOwnedEnvironmentsSeparate(t *testing.T) {
 	parent := session("parent", "project")
 	owned := session("owned", "other-project")
 	borrowed := session("borrowed", "project")
+	borrowed.State = core.SessionStateRunning
 	target := func(placement, id string) core.TargetLocator {
 		return core.TargetLocatorLocalBare{WorkerRoot: core.LocalPathFixture(filepath.Join("/workers", placement, id))}
 	}
@@ -608,5 +609,102 @@ func TestRetirementWorkerOrderFollowsOnlyTheirAncestry(t *testing.T) {
 	err = orderRetirementWorkers(tx, "owner", []EnvironmentWorker{{SessionID: "unrelated-a"}})
 	if err == nil || !strings.Contains(err.Error(), "cyclic sub-agent ancestry during environment retirement: unrelated-a") {
 		t.Fatalf("retirement cycle error = %v", err)
+	}
+}
+
+func TestBorrowerSavesAfterParentMove(t *testing.T) {
+	if !mailboxIsolatedChild(t, t.Name(), "MJ_TEST_BORROWER_AFTER_MOVE") {
+		return
+	}
+	phases := []EnvironmentPhase{EnvironmentPhaseActive, EnvironmentPhaseRetiring, EnvironmentPhaseReclaimed}
+	for _, old := range phases {
+		for _, current := range phases {
+			prefix := string(old) + "-" + string(current)
+			t.Run(prefix, func(t *testing.T) {
+				must := func(err error) {
+					t.Helper()
+					if err != nil {
+						t.Fatal(err)
+					}
+				}
+				binding := func(id string) string { t.Helper(); env, err := SessionEnvironment(id); must(err); return env.ID }
+				retire := func(id string, phase EnvironmentPhase) {
+					if phase == EnvironmentPhaseActive {
+						return
+					}
+					_, _, err := BeginEnvironmentRetirement(id)
+					must(err)
+					if phase == EnvironmentPhaseReclaimed {
+						must(FinishEnvironmentRetirement(id))
+					}
+				}
+				parent := session(prefix, "project")
+				parent.State = core.SessionStateRunning
+				must(SaveSession(&parent))
+				a := binding(parent.ID)
+				parked := func(name string) core.SessionRecord {
+					child := session(prefix+"-"+name, "project")
+					child.State = core.SessionStateParked
+					rel := testSubagent(parent.ID, child.ID)
+					must(SaveSubagentSession(&child, &rel))
+					return child
+				}
+				child := parked("child")
+				suspend := parked("suspend")
+				closeChild := parked("close")
+				running := parked("running")
+				parent.Target = core.TargetLocatorLocalBare{WorkerRoot: core.LocalPathFixture(filepath.Join("/workers", prefix))}
+				must(SaveSession(&parent))
+				b := binding(parent.ID)
+				if a == b {
+					t.Fatal("parent did not move")
+				}
+				retire(a, old)
+				retire(b, current)
+				for _, state := range []core.SessionState{core.SessionStateClosing, core.SessionStateDestroying, core.SessionStateParked, core.SessionStateStartupCleanup, core.SessionStateStopped, core.SessionStateLost, core.SessionStateError, core.SessionStateDisconnected, core.SessionStateCheckpointing, core.SessionStateDestroyedWithDataLoss} {
+					child.State = state
+					if err := SaveSession(&child); err != nil {
+						t.Fatalf("%s: %v", state, err)
+					}
+					if binding(child.ID) != a {
+						t.Fatalf("%s moved borrower", state)
+					}
+				}
+				if old == EnvironmentPhaseRetiring {
+					foreign := child
+					foreign.Target = core.TargetLocatorLocalBare{WorkerRoot: core.LocalPathFixture(filepath.Join("/workers", child.ID))}
+					if err := SaveSession(&foreign); err == nil || !strings.Contains(err.Error(), "new worker admission is closed") {
+						t.Fatalf("foreign resource: %v", err)
+					}
+				}
+				if old == EnvironmentPhaseReclaimed && current == EnvironmentPhaseReclaimed {
+					must(SaveSuspensionIntentWithOrigins(&suspend, nil, nil, nil, false, nil, core.CloseKindSuspend))
+					must(RecordPermanentChildCloseIntent(closeChild.ID))
+					for _, id := range []string{suspend.ID, closeChild.ID} {
+						record, err := ReadDurableSessionRecord(id)
+						must(err)
+						if record.State != core.SessionStateDestroying || binding(id) != a {
+							t.Fatalf("unexpected close intent for %s: %+v", id, record)
+						}
+					}
+				}
+				for _, state := range []core.SessionState{core.SessionStateProvisioning, core.SessionStateRunning} {
+					live := child
+					if state == core.SessionStateRunning {
+						live = running
+					}
+					live.State = state
+					err := SaveSession(&live)
+					if current == EnvironmentPhaseActive {
+						must(err)
+						if binding(live.ID) != b {
+							t.Fatalf("%s did not follow parent", state)
+						}
+					} else if err == nil || !strings.Contains(err.Error(), "parent environment is retiring; worker admission is closed") || binding(live.ID) != a {
+						t.Fatalf("%s admission: %v", state, err)
+					}
+				}
+			})
+		}
 	}
 }

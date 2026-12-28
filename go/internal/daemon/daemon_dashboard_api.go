@@ -107,6 +107,7 @@ func (r *RuntimeState) SelectProviderProfile(ctx context.Context, request client
 	if request.MoveSessionID != nil {
 		selection := core.MoveSelection{
 			SessionID:               *request.MoveSessionID,
+			ProfileID:               request.ProfileID,
 			TargetTemplateID:        &current.targetID,
 			AdditionalMounts:        request.AdditionalMounts,
 			ResourceAllocation:      request.ResourceAllocation,
@@ -125,9 +126,15 @@ func (r *RuntimeState) SelectProviderProfile(ctx context.Context, request client
 		}
 		executor := core.NewCancellableProcessExecutor(new(atomic.Bool))
 		defer executor.CancelOnDrop().Cancel()
-		replacement, err := blockingTask(ctx, "plan Move container replacement", func() (*core.ContainerUpgradePreview, error) {
+		plan, err := blockingTask(ctx, "plan Move container settings", func() (controller.MoveContainerPlan, error) {
+			// Auto can keep the current account only within its provider.
+			id := current.source.LastProfile
+			if profile, ok := config.EnabledProfile(id); ok && request.ProfileID == nil &&
+				current.targetID == current.source.TargetTemplateID && !resolved.InPlace && profile.QuotaProvider() == request.Provider {
+				resolved.Selection.ProfileID = &id
+			}
 			// Preparation alone refuses a held account (#3078).
-			return snapshot.MoveContainerReplacement(current.source, resolved, controller.MoveRetries(current.previous, current.source), executor, nil)
+			return snapshot.PlanMoveContainer(current.source, resolved, controller.MoveRetries(current.previous, current.source), executor, nil)
 		})
 		if err != nil {
 			return "", err
@@ -137,27 +144,50 @@ func (r *RuntimeState) SelectProviderProfile(ctx context.Context, request client
 				return profile.QuotaProvider(), nil
 			})
 		}
-		// A replacement relaunches the session's current profile, and
-		// preparation refuses any other, so Auto resolves to it.
-		if replacement != nil {
-			id := current.source.LastProfile
-			if profile, ok := config.Profiles[id]; request.ProfileID == nil && ok {
-				provider, err := providerOf(profile)
-				if err != nil {
-					return "", err
-				}
-				if provider == request.Provider {
-					request.ProfileID = &id
-				}
-			}
-			if request.ProfileID == nil || *request.ProfileID != id {
+		// Resize keeps the current profile and replacement relaunches it.
+		if plan.Resize || plan.Upgrade != nil {
+			request.ProfileID = resolved.Selection.ProfileID
+			if request.ProfileID == nil || *request.ProfileID != current.source.LastProfile {
 				return "", controller.ContainerSettingsWithProfileMoveRefusal()
 			}
 		}
-		keeps := resolved.InPlace || replacement != nil
+		profiles := make(map[string]core.HarnessProfile)
+		for id, profile := range config.EnabledProfiles() {
+			if current.eligibility.Allows(profile.Kind) {
+				profiles[id] = profile
+			}
+		}
+		var pinned core.HarnessProfile
+		if request.ProfileID != nil {
+			var ok bool
+			pinned, ok = profiles[*request.ProfileID]
+			if !ok {
+				return "", core.RefusalPreconditionf("profile %s is not eligible for this Move", *request.ProfileID)
+			}
+			provider, err := providerOf(pinned)
+			if err != nil {
+				return "", err
+			}
+			if provider != request.Provider {
+				return "", core.RefusalPreconditionf("profile %s does not belong to the selected provider", *request.ProfileID)
+			}
+			if plan.Resize {
+				return *request.ProfileID, nil // No launch to check.
+			}
+		}
+		keeps := resolved.InPlace || plan.Upgrade != nil
 		site, err := snapshot.MoveLaunchSite(resolved.LaunchSource, current.targetID, keeps)
 		if err != nil {
 			return "", err
+		}
+		if request.ProfileID != nil {
+			if reason, refused := current.eligibility.WorkspaceRefusal(pinned.Kind, resolved.AttachesDirectories); refused {
+				return "", core.RefusalPreconditionMsg(reason).WithCode(core.WorkspaceLaunchRefusedCode)
+			}
+			if refusal, refused := core.TargetLaunchRefusal(pinned.Kind, site.OS); refused {
+				return "", core.RefusalPreconditionf("profile %s cannot launch on target %s: %s", *request.ProfileID, current.targetID, refusal)
+			}
+			return *request.ProfileID, nil
 		}
 		var bundle *core.ProjectBundle
 		host.HasAdditionalMounts = resolved.AttachesDirectories
@@ -165,33 +195,7 @@ func (r *RuntimeState) SelectProviderProfile(ctx context.Context, request client
 			bundle = current.bundle
 		}
 		host.Placed = &server.PlacedHost{Config: config, Site: site, Bundle: bundle, Attached: host.HasAdditionalMounts}
-		profiles := make(map[string]core.HarnessProfile)
-		for id, profile := range config.EnabledProfiles() {
-			if current.eligibility.Allows(profile.Kind) {
-				profiles[id] = profile
-			}
-		}
 		config.Profiles = profiles
-		if request.ProfileID != nil {
-			profile, ok := config.EnabledProfile(*request.ProfileID)
-			if !ok {
-				return "", core.RefusalPreconditionf("profile %s is not eligible for this Move", *request.ProfileID)
-			}
-			provider, err := providerOf(profile)
-			if err != nil {
-				return "", err
-			}
-			if provider != request.Provider {
-				return "", core.RefusalPreconditionf("profile %s does not belong to the selected provider", *request.ProfileID)
-			}
-			if reason, refused := current.eligibility.WorkspaceRefusal(profile.Kind, host.HasAdditionalMounts); refused {
-				return "", core.RefusalPreconditionMsg(reason).WithCode(core.WorkspaceLaunchRefusedCode)
-			}
-			if refusal, refused := core.TargetLaunchRefusal(profile.Kind, site.OS); refused {
-				return "", core.RefusalPreconditionf("profile %s cannot launch on target %s: %s", *request.ProfileID, current.targetID, refusal)
-			}
-			return *request.ProfileID, nil
-		}
 	}
 	apiBackend := r.quotaReportBackend()
 	if apiBackend == nil {
@@ -517,18 +521,12 @@ func (r *RuntimeState) SetSessionWorkspace(ctx context.Context, sessionID string
 
 // Rust: `DashboardBackend::set_session_container_settings`.
 func (r *RuntimeState) SetSessionContainerSettings(ctx context.Context, sessionID string, settings client.ContainerSettingsRequest) (client.ContainerSettingsResponse, error) {
-	preview, found, err := r.setContainerSettings(ctx, sessionID, core.ContainerSettingsChange{
+	result, err := r.setContainerSettings(ctx, sessionID, core.ContainerSettingsChange{
 		ResourceAllocation:    settings.ResourceAllocation,
 		Mounts:                settings.Mounts,
 		ForgottenMountSources: settings.ForgottenMountSources,
-	})
-	if err != nil {
-		return client.ContainerSettingsResponse{}, err
-	}
-	if !found {
-		return client.ContainerSettingsResponse{}, nil
-	}
-	return client.ContainerSettingsResponse{Preview: &preview}, nil
+	}, nil)
+	return client.ContainerSettingsResponse{Preview: result.preview}, err
 }
 
 // dashboardBackend is the runtime as the server's `DashboardBackend`. Rust

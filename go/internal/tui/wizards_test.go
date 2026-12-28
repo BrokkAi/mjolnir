@@ -504,7 +504,7 @@ func TestIsolatedCreationReviewChecksPrerequisitesBeforeEnablingCreate(t *testin
 
 	generation := dashboard.SessionPreflightGeneration()
 	dashboard.BeginRemoteSessionPreflight(generation)
-	dashboard.ApplyRemoteSessionPreflight(generation, wzRemoteHel(), nil)
+	dashboard.ApplyRemoteSessionPreflight(generation, wzRemoteHel(), nil, nil)
 	terminal.draw(dashboard)
 	action := readyKey(dashboard, key(tea.KeyEnter))
 	if _, ok := action.(DashboardActionCreateSession); !ok {
@@ -534,7 +534,7 @@ func TestPendingCreationPreflightKeepsBackAndCancelLiveAndIgnoresLateResults(t *
 		dashboard.BeginRemoteSessionPreflight(generation)
 		projectWizard(dashboard).form.Focus(control)
 		readyKey(dashboard, key(tea.KeyEnter))
-		dashboard.ApplyRemoteSessionPreflight(generation, nil, wzPtr("late failure"))
+		dashboard.ApplyRemoteSessionPreflight(generation, nil, nil, wzPtr("late failure"))
 		switch control {
 		case WizardControlBack:
 			wizard := projectWizard(dashboard)
@@ -576,7 +576,7 @@ func TestIsolatedCreationRunsOneCheckAtATimeAndRetriesAfterFailure(t *testing.T)
 	wzAction(t, readyKey(dashboard, key(tea.KeyEnter)), DashboardActionNone{})
 
 	generation := dashboard.SessionPreflightGeneration()
-	dashboard.ApplyRemoteSessionPreflight(generation, nil, wzPtr("remote unavailable"))
+	dashboard.ApplyRemoteSessionPreflight(generation, nil, nil, wzPtr("remote unavailable"))
 	if check, ok := dashboard.TakePrerequisiteCheck(); ok {
 		t.Fatalf("a failed check waits for Retry: %s", wzDebug(check))
 	}
@@ -633,7 +633,7 @@ func TestACreationCheckTheDaemonRefusedIsShownAsTheDaemonWroteIt(t *testing.T) {
 				t.Fatalf("the review did not ask for its creation check: %s", wzDebug(check))
 			}
 			failure := PrerequisiteFailure(answered)
-			dashboard.ApplyRemoteSessionPreflight(dashboard.SessionPreflightGeneration(), nil, &failure)
+			dashboard.ApplyRemoteSessionPreflight(dashboard.SessionPreflightGeneration(), nil, nil, &failure)
 			terminal := newWizardsTerminal(200, 30)
 			terminal.draw(dashboard)
 			review := wzModalText(terminal.lines(), "New session")
@@ -676,7 +676,7 @@ func TestSwitchingWorkspacesPreservesRemotePreflightInItsOriginalWorkspace(t *te
 		t.Fatalf("generation %d, want %d", generation, generationA)
 	}
 
-	dashboard.ApplyRemoteSessionPreflight(generationA, wzRemoteHel(), nil)
+	dashboard.ApplyRemoteSessionPreflight(generationA, wzRemoteHel(), nil, nil)
 	completed := readyKey(dashboard, key(tea.KeyEnter))
 	if create, ok := completed.(DashboardActionCreateSession); !ok || create.WorkspaceID != workspaceA {
 		t.Fatalf("completed %s, want a creation in %s", wzDebug(completed), workspaceA)
@@ -3313,6 +3313,25 @@ func wzModalText(lines []string, title string) string {
 // single spaces.
 func wzSpacedText(lines []string) string {
 	return strings.Join(strings.Fields(strings.Join(lines, " ")), " ")
+}
+
+func TestMoveReviewLiveResize(t *testing.T) {
+	dashboard, _ := dashboardWithOneSubagent()
+	requestID := openMoveReview(t, dashboard)
+	preparation := movePreparation()
+	preparation.ContainerResize = true
+	preparation.Active = false
+	preparation.StopsSubagents = false
+	preparation.Selection.ResourceAllocation = core.SessionResourceAllocationContainer{Cpus: 6, MemoryBytes: 12 << 30}
+	if !dashboard.ApplyMovePreparation(requestID, preparation) {
+		t.Fatal("the preparation applies")
+	}
+	terminal := newWizardsTerminal(200, 44)
+	terminal.draw(dashboard)
+	review := wzSpacedText(terminal.lines())
+	wzContains(t, review, "Resize the container without restarting the session.")
+	wzNotContains(t, review, "will be interrupted")
+	wzNotContains(t, review, "harness and profile are replaced")
 }
 
 // A Move stops the parent's sub-agents as a suspend does. The review counts

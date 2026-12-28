@@ -78,6 +78,7 @@ func controllerActionTags() []string {
 		"prompt", "run-shell", "cancel-shell", "suspend", "cancel",
 		"cancel-container-upgrade", "start-review", "remove-queued-prompt",
 		"respond-elicitation", "respond-decision", "ask-decision-question",
+		"dismiss-launch-failure",
 	}
 }
 
@@ -225,6 +226,7 @@ var controllerActionDecoders = map[string]func(members taggedMembers) (Controlle
 	"respond-elicitation":               decodeActionStruct[ControllerActionRespondElicitation],
 	"respond-decision":                  decodeActionStruct[ControllerActionRespondDecision],
 	"ask-decision-question":             decodeActionStruct[ControllerActionAskDecisionQuestion],
+	"dismiss-launch-failure":            decodeActionStruct[ControllerActionDismissLaunchFailure],
 	"dismiss-notification": func(members taggedMembers) (ControllerAction, error) {
 		var wire struct {
 			SessionID string          `json:"session_id"`
@@ -402,6 +404,10 @@ type ControllerActionTurnControl struct {
 
 // ControllerActionNew creates a session.
 type ControllerActionNew struct {
+	// DirectoryLaunch asks the daemon to bind ProjectDirectory at admission.
+	// An empty DiscoveredSource uses the local checkout as the source.
+	DirectoryLaunch  bool   `json:"-"`
+	DiscoveredSource string `json:"-"`
 	// GitURLCredentialsRemoved records removal during project discovery.
 	GitURLCredentialsRemoved bool              `json:"-"`
 	DelegationFallback       bool              `json:"-"`
@@ -643,6 +649,18 @@ func (ControllerActionAskDecisionQuestion) isControllerAction() {}
 func (v ControllerActionAskDecisionQuestion) MarshalJSON() ([]byte, error) {
 	type plain ControllerActionAskDecisionQuestion
 	return controllerActionJSON("ask-decision-question", plain(v))
+}
+
+// ControllerActionDismissLaunchFailure is a person's dismissal of one browser
+// launch-failure alert. ID is ViewerLaunchFailure.ID.
+type ControllerActionDismissLaunchFailure struct {
+	ID string `json:"id"`
+}
+
+func (ControllerActionDismissLaunchFailure) isControllerAction() {}
+func (v ControllerActionDismissLaunchFailure) MarshalJSON() ([]byte, error) {
+	type plain ControllerActionDismissLaunchFailure
+	return controllerActionJSON("dismiss-launch-failure", plain(v))
 }
 
 type ControllerActionRespondDecision struct {
@@ -897,9 +915,8 @@ type ActionOutcome interface {
 // happens next.
 //
 // A `new` action carries the published session id, which is the only way its
-// caller learns what it just created. Notices are what the caller should tell
-// the person about what was created, such as review being turned off for it;
-// the route that answers words them for its reader (NoticeIn).
+// caller learns what it just created. New and Move can include notices
+// about the accepted action, localized by the route (NoticeIn).
 type ActionOutcomeAccepted struct {
 	ID      *string
 	Notices []l10n.Message

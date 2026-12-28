@@ -1178,6 +1178,12 @@ func (v *LifecycleReceipt) UnmarshalJSON(data []byte) error {
 }
 
 type CreateSessionRequest struct {
+	// DirectoryLaunch binds a controller checkout to isolated placement.
+	// A target changed to bare must never interpret this path on another host.
+	DirectoryLaunch bool `json:"directory_launch,omitempty" serde:"default"`
+	// DiscoveredSource is the controller checkout's sanitized remote for
+	// HTTP directory launches. Terminal launches use the local checkout.
+	DiscoveredSource string `json:"-"`
 	// RememberLaunchChoices allows this interactive launch to seed later
 	// new-session forms.
 	RememberLaunchChoices bool `json:"remember_launch_choices,omitempty" serde:"default"`
@@ -1296,6 +1302,7 @@ func (v *CreateSessionRequest) UnmarshalJSON(data []byte) error {
 }
 
 type RegisteredSession struct {
+	ProjectNoticeWords      *l10n.Message                                         `json:"-"`
 	Session                 core.SessionRecord                                    `json:"session"`
 	RememberedContainerSize *wiretypes.DaemonPair[string, core.HostContainerSize] `json:"remembered_container_size"`
 }
@@ -2681,20 +2688,20 @@ func (c *DaemonClient) RunDoctor(ctx context.Context) ([]string, error) {
 	return api.RunDoctor(ctx)
 }
 
-func (c *DaemonClient) NewSessionRemoteRepairs(ctx context.Context, bundleID, targetID string) ([]core.LocalRemoteRepair, error) {
+func (c *DaemonClient) NewSessionRemoteRepairs(ctx context.Context, bundleID, targetID string, directory *string) ([]core.LocalRemoteRepair, error) {
 	api, err := c.HTTP(ctx)
 	if err != nil {
 		return nil, err
 	}
-	return api.NewSessionRemoteRepairs(ctx, bundleID, targetID)
+	return api.NewSessionRemoteRepairs(ctx, bundleID, targetID, directory)
 }
 
-func (c *DaemonClient) RepairRepositoryRemotes(ctx context.Context, bundleID string, repairs []core.LocalRemoteRepair) error {
+func (c *DaemonClient) RepairRepositoryRemotes(ctx context.Context, bundleID string, repairs []core.LocalRemoteRepair, directory *string) error {
 	api, err := c.HTTP(ctx)
 	if err != nil {
 		return err
 	}
-	return api.RepairRepositoryRemotes(ctx, bundleID, repairs)
+	return api.RepairRepositoryRemotes(ctx, bundleID, repairs, directory)
 }
 
 func (c *DaemonClient) SessionProjectSource(ctx context.Context, sessionID string) (core.ProjectSourceIdentity, error) {
@@ -3474,8 +3481,10 @@ const (
 	// A settings save names only forgotten directories instead of the whole
 	// list. Older daemons reject this field in their strict request reader.
 	forgottenMountSourcesProtocol = moveDrawSettingsProtocol + 1
-	ProtocolVersion               = forgottenMountSourcesProtocol
-	MaxFrameBytes                 = 8 * 1024 * 1024
+	// Older clients reject container_resize in a Move preparation.
+	moveResizeProtocol = forgottenMountSourcesProtocol + 1
+	ProtocolVersion    = moveResizeProtocol
+	MaxFrameBytes      = 8 * 1024 * 1024
 	// StopTimeout is how long a daemon is given to exit after it accepts a
 	// stop.
 	//
@@ -3520,6 +3529,7 @@ func (v *PreflightRepository) UnmarshalJSON(data []byte) error {
 // checkout directly; isolated targets set LocalChangesExcluded to make the
 // copy boundary explicit.
 type PreflightNew struct {
+	BundleSize           *core.HostContainerSize     `json:"bundle_size,omitempty" serde:"default"`
 	ProjectDirectory     *string                     `json:"project_directory,omitempty" serde:"default"`
 	ManagedWorktree      core.ManagedWorktreeOptions `json:"managed_worktree" serde:"default"`
 	RemoteRepairs        []core.LocalRemoteRepair    `json:"remote_repairs" serde:"default"`

@@ -1051,7 +1051,6 @@ export interface DecisionEvidenceTable { type: 'table'; title?: string; headers:
 export interface DecisionEvidenceMarkdown { type: 'markdown'; title?: string; text: string }
 export type DecisionEvidenceBlock = DecisionEvidenceTable | DecisionEvidenceMarkdown;
 export interface DecisionCard {
-  hidden_in_priority?: boolean;
   decision_id: string; session_id: string; status: DecisionCardStatus;
   created_at_ms: number; updated_at_ms: number; resolved_at_ms?: number;
   response_kind?: DecisionResponseKind; chosen_option_id?: string; response_note?: string;
@@ -1710,6 +1709,7 @@ export interface MoveSelection {
 }
 
 export interface MovePreparation {
+  container_resize?: boolean;
   recovery_hint?: string | null;
   container_upgrade?: ContainerUpgradePreview;
   destination_checks?: DestinationChecks;
@@ -2102,6 +2102,7 @@ export interface WikiRestoreBody {
 
 export interface WikiRestoreResponse {
   session_id: string;
+  notice?: string;
   registered?: JsonObject;
 }
 
@@ -2295,6 +2296,7 @@ export type ControllerAction =
   | { action: 'push-test'; endpoint: string }
   | { action: 'priority-action'; priority_action: PriorityActionRequest }
   | { action: 'dismiss-notification'; session_id: string; target: NotificationDismissal }
+  | { action: 'dismiss-launch-failure'; id: string }
   | { action: 'set-session-notifications-ignored'; work_complete_only?: boolean; session_id: string; ignored: boolean }
   | { action: 'record-operator-activity' }
   | { action: 'set-operator-away'; away: boolean }
@@ -2361,7 +2363,7 @@ export type ControllerAction =
       response: ElicitationResponse;
     };
 
-/** Accepted actions can carry a launch notice or a container preview. */
+/** Accepted actions can carry a notice or a container preview. */
 export interface ActionResult {
   accepted: true;
   notice?: string;

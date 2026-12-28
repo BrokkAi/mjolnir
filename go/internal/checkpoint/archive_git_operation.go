@@ -109,6 +109,9 @@ type collectedOperation[B repositoryPayloadBody] struct {
 // unmergedPaths are the unmerged paths, each once, in index order. The
 // staged and unstaged patches leave them out.
 func (o *collectedOperation[B]) unmergedPaths() []string {
+	if o == nil {
+		return nil
+	}
 	return uniquePaths(o.metadata.Unmerged)
 }
 
@@ -195,12 +198,9 @@ func uniquePaths(entries []core.SavedUnmergedEntry) []string {
 	return paths
 }
 
-// unmergedEntries lists the unmerged entries of repository's index, or of the
-// index env names, by path and then stage.
-func unmergedEntries(runner GitCommandRunner, repository string, env [][2]string) ([]core.SavedUnmergedEntry, error) {
-	listed, err := gitSuccess(runner, repository, &GitCommand{
-		Arguments: []string{"ls-files", "--unmerged", "-z"}, Env: env,
-	}, "inspect merge conflicts")
+// unmergedEntries lists unmerged entries by path and then stage.
+func unmergedEntries(runner GitCommandRunner, repository string) ([]core.SavedUnmergedEntry, error) {
+	listed, err := gitBytes(runner, repository, []string{"ls-files", "--unmerged", "-z"}, nil, "inspect merge conflicts")
 	if err != nil {
 		return nil, err
 	}
@@ -252,7 +252,7 @@ func unmergedEntries(runner GitCommandRunner, repository string, env [][2]string
 // leaves the snapshot exactly as it was before operations were captured.
 // (Rust: operation::collect.)
 func operationCollect[B repositoryPayloadBody](runner GitCommandRunner, repository string, payloads capturePayloads[B]) (*collectedOperation[B], error) {
-	unmerged, err := unmergedEntries(runner, repository, nil)
+	unmerged, err := unmergedEntries(runner, repository)
 	if err != nil {
 		return nil, err
 	}
@@ -289,15 +289,6 @@ func operationCollect[B repositoryPayloadBody](runner GitCommandRunner, reposito
 		return nil, fmt.Errorf("cannot checkpoint unmerged path '%s': the index also holds '%s' below it",
 			below[0].ancestor, below[0].path)
 	}
-	var missingWorktreePaths []string
-	conflictedWorktreeTar, err := payloads.write(func(output io.Writer) error {
-		missing, err := buildConflictedWorktreeTar(repository, unmerged, output)
-		missingWorktreePaths = missing
-		return err
-	})
-	if err != nil {
-		return nil, err
-	}
 	state, err := readState(locations)
 	if err != nil {
 		return nil, err
@@ -317,14 +308,8 @@ func operationCollect[B repositoryPayloadBody](runner GitCommandRunner, reposito
 	}
 	objects := gitSortedKeys(named)
 	operation := &collectedOperation[B]{
-		metadata: core.SavedGitOperation{
-			Unmerged:             unmerged,
-			MissingWorktreePaths: missingWorktreePaths,
-		},
-		payloads: GitOperationPayloadsOf[B]{
-			ConflictedWorktreeTar: conflictedWorktreeTar,
-			StateTar:              stateTar,
-		},
+		metadata: core.SavedGitOperation{Unmerged: unmerged},
+		payloads: GitOperationPayloadsOf[B]{StateTar: stateTar},
 	}
 	for _, object := range objects {
 		switch kind := named[object]; kind {
@@ -397,24 +382,31 @@ func gitPaths(runner GitCommandRunner, repository string, names []string) ([][2]
 	return located, nil
 }
 
-// indexEntryBelow is an index entry at path, below the unmerged path ancestor.
-type indexEntryBelow struct {
+// pathBelow is an entry at path, below the unmerged path ancestor.
+type pathBelow struct {
 	ancestor string
 	path     string
 }
 
 // indexEntriesBelow lists the index entries below an unmerged path, in index
 // order.
-func indexEntriesBelow(runner GitCommandRunner, repository string, unmerged []string) ([]indexEntryBelow, error) {
-	unmergedPaths := make(map[string]struct{}, len(unmerged))
-	for _, path := range unmerged {
-		unmergedPaths[gitComponentKey(path)] = struct{}{}
-	}
+func indexEntriesBelow(runner GitCommandRunner, repository string, unmerged []string) ([]pathBelow, error) {
 	listed, err := gitBytes(runner, repository, []string{"ls-files", "-z"}, nil, "list the clone's index")
 	if err != nil {
 		return nil, err
 	}
-	var below []indexEntryBelow
+	return pathsBelow(listed, unmerged)
+}
+
+func pathsBelow(listed []byte, unmerged []string) ([]pathBelow, error) {
+	if len(unmerged) == 0 {
+		return nil, nil
+	}
+	unmergedPaths := make(map[string]struct{}, len(unmerged))
+	for _, path := range unmerged {
+		unmergedPaths[gitComponentKey(path)] = struct{}{}
+	}
+	var below []pathBelow
 	for _, raw := range bytes.Split(listed, []byte{0}) {
 		if len(raw) == 0 {
 			continue
@@ -433,7 +425,7 @@ func indexEntriesBelow(runner GitCommandRunner, repository string, unmerged []st
 		for length := len(texts) - 1; length >= 1; length-- {
 			ancestor := strings.Join(texts[:length], "/")
 			if _, found := unmergedPaths[ancestor]; found {
-				below = append(below, indexEntryBelow{ancestor: ancestor, path: path})
+				below = append(below, pathBelow{ancestor: ancestor, path: path})
 				break
 			}
 		}
@@ -816,12 +808,8 @@ func todoCommit(line []byte) (string, bool) {
 	return strings.ToLower(word), true
 }
 
-// operationRestore preserves the working files of unmerged paths from a
-// legacy archive as ordinary unstaged edits, drops the saved in-progress Git
-// operation state (without recreating index conflict stages or
-// `.git/MERGE_HEAD` / `rebase-merge` / etc.), and returns a resume notice
-// describing what was dropped and which conflicted working files were
-// preserved. (Rust: operation::restore.)
+// operationRestore drops the Git operation but keeps its working files.
+// Only .gitmodules also needs its unmerged index entries.
 func operationRestore(
 	runner GitCommandRunner,
 	repository string,
@@ -861,13 +849,14 @@ func operationRestore(
 	if err != nil {
 		return "", err
 	}
-	if len(preserved) == 0 {
-		return fmt.Sprintf("Dropped saved in-progress %s state from this legacy archive.", kind), nil
+	if err := restoreGitmodulesConflict(runner, repository, gitmodulesStages(operation.Unmerged)); err != nil {
+		return "", err
 	}
-	list := slices.Sorted(maps.Keys(preserved))
-	return fmt.Sprintf(
-		"Dropped saved in-progress %s state from this legacy archive; preserved conflicted working files as unstaged edits: %s",
-		kind, strings.Join(list, ", ")), nil
+	notice := fmt.Sprintf("Dropped saved in-progress %s state from this legacy archive.", kind)
+	if len(preserved) > 0 {
+		notice += " Preserved conflicted working files: " + strings.Join(slices.Sorted(maps.Keys(preserved)), ", ")
+	}
+	return notice, nil
 }
 
 func mapsContains(set map[string]struct{}, key string) bool {

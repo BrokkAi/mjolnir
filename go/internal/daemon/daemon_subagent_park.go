@@ -239,8 +239,8 @@ func (r *RuntimeState) stopIdleSubagent(ctx context.Context, childSessionID stri
 	work := func(ctx context.Context, state *RuntimeState, sessionID string, control LifecycleControl, sessionAdmission core.SessionAdmission) (_ daemonLifecycleResult, err error) {
 		// A park is short and no person can cancel it: a close that asks
 		// for the child waits for it instead, so it never finds a worker
-		// stopped under a record that still says running. Only the
-		// daemon's shutdown stops one, in its commands and its waits. The
+		// stopped under a record that still says running. Host loss or
+		// daemon shutdown can stop its commands and waits. The
 		// record then still says running, so the next daemon reconnects
 		// the child, restarting its worker if the stop got that far, and
 		// parks it again.
@@ -409,7 +409,7 @@ func (t *lifecycleTask) prepareUnparkWorker(ctx context.Context, timeout time.Du
 			return nil, controller.WakeRefusal{Err: err}
 		}
 		// Start the command deadline after the wait. Transfers remain untimed (#1571).
-		return prepareWindowsBeforeAdmission(prepCtx, t.operationControl.shutdown, cancelled, timeout, false, func(ctx context.Context, inner core.CancellableProcessExecutor) (*controller.PreparedWorker, error) {
+		return prepareBeforeAdmission(prepCtx, t.operationControl.shutdown, cancelled, timeout, func(ctx context.Context, inner core.CancellableProcessExecutor) (*controller.PreparedWorker, error) {
 			executor := newDaemonStageReportingExecutor(inner, t.state, t.sessionID)
 			return loaded.PrepareWake(ctx, t.sessionID, &executor), nil
 		})
@@ -671,7 +671,7 @@ func (r *RuntimeState) ParkIdleSession(ctx context.Context, sessionID string, te
 func (r *RuntimeState) parkIdleSession(ctx context.Context, sessionID string, park controller.IdlePark, target core.TargetLocator) (string, error) {
 	started := time.Now()
 	result, err := r.runHousekeepingPark(ctx, sessionID, func(ctx context.Context, state *RuntimeState, sessionID string, control LifecycleControl, sessionAdmission core.SessionAdmission) (_ daemonLifecycleResult, err error) {
-		// Only the daemon's shutdown stops this park, as in stopIdleSubagent.
+		// Host loss or daemon shutdown can stop this park, as in stopIdleSubagent.
 		executor := control.executor()
 		ctx, finish := core.CommandExecutorCancellationContext(ctx, executor, "idle session park")
 		defer func() { finish(&err) }()

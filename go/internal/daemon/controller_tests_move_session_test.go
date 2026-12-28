@@ -83,7 +83,7 @@ func TestMoveProviderChangeIsRefusedBeforeEitherAdmission(t *testing.T) {
 			t.Error(err)
 		}
 	}()
-	state := runtimeStateNewWithControllerLoader(remote.Control, fixture.Controller, recovery, upgrades.Observer(), nil, controller.ControllerLoad)
+	state := runtimeStateNewWithControllerLoader(remote.Control, fixture.Controller, recovery, upgrades.Observer(), controller.ControllerLoad)
 	request := core.MoveSessionRequest{Preparation: prepared, ExpectedProvider: core.QuotaProviderOpenAI{}, AcknowledgeInterruption: true}
 
 	api := startTestHTTPAPI(t, state)

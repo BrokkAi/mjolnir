@@ -315,7 +315,7 @@ func (c *Controller) finishMoveResult(ctx context.Context, operation *core.MoveO
 		} else if refusal, refused := core.RefusalOf(resultErr); refused && !cancelled {
 			operation.Refusal = &core.MoveRefusal{Sentence: refusal.Sentence()}
 		}
-		message, recoveryWords := failedMoveSentence(operation, &c.State, generation != nil, &phase, cancelled)
+		message, recoveryWords := reportFailedMove(operation, &c.State, generation != nil, &phase, cancelled)
 		recoveryText := recoveryWords.English()
 		errorMessage := alternateErrorText(resultErr)
 		// The public error of a failed Move sends users to this operation

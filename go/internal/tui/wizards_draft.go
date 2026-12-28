@@ -105,9 +105,9 @@ type WizardDraft interface {
 	ResourceAllocation() core.SessionResourceAllocation
 	ResourceEditor() *ResourceEditor
 	ResourceEditorMut() *ResourceEditor
-	// SizingBundle is the project whose own default size the session gets
-	// when none is chosen; false until the draft has a project.
-	SizingBundle(dashboard *DashboardState) (string, bool)
+	// ProjectDefaultSize returns the project's own default, nil for none.
+	// The second result is false until the project is known.
+	ProjectDefaultSize(dashboard *DashboardState) (*core.HostContainerSize, bool)
 	// StartsNewSession is whether the launch creates a session, which the
 	// daemon holds to the minimum size and the RAM left. A restored archive
 	// is one; a resumed or moved session is not.
@@ -286,14 +286,18 @@ func (w *NewWizard) ResourceAllocation() core.SessionResourceAllocation {
 func (w *NewWizard) ResourceEditor() *ResourceEditor    { return &w.resourceEditor }
 func (w *NewWizard) ResourceEditorMut() *ResourceEditor { return &w.resourceEditor }
 
-// SizingBundle: the project is chosen after the target, so the target step
-// does not know it yet.
-func (w *NewWizard) SizingBundle(dashboard *DashboardState) (string, bool) {
+func (w *NewWizard) ProjectDefaultSize(dashboard *DashboardState) (*core.HostContainerSize, bool) {
 	config := dashboard.config.Get()
 	if w.step != WizardStepReview || core.IsBareProjectTarget(config.Targets[w.target]) {
-		return "", false
+		return nil, false
 	}
-	return w.bundle, true
+	if w.goDirectory != "" {
+		if w.checkedPlan == nil {
+			return nil, false
+		}
+		return w.checkedPlan.bundleSize, true
+	}
+	return config.BundleContainerSize(w.bundle), true
 }
 
 func (w *NewWizard) StartsNewSession() bool { return true }
@@ -332,11 +336,13 @@ func (w *NewWizard) ReenterReview(dashboard *DashboardState) DashboardAction {
 	return dashboard.keep(w)
 }
 
-// ReviewBackStep: a bare project target reviews a directory; every other
-// target reviews a bundle.
+// A fast-start folder skips the project picker.
 func (w *NewWizard) ReviewBackStep(dashboard *DashboardState) WizardStep {
 	if target, ok := dashboard.config.Get().Targets[w.target]; ok && core.IsBareProjectTarget(target) {
 		return WizardStepProjectDirectory
+	}
+	if w.goDirectory != "" {
+		return WizardStepTarget
 	}
 	return WizardStepBundle
 }
@@ -960,12 +966,11 @@ func (w *ResumeWizard) ResourceAllocation() core.SessionResourceAllocation {
 func (w *ResumeWizard) ResourceEditor() *ResourceEditor    { return &w.resourceEditor }
 func (w *ResumeWizard) ResourceEditorMut() *ResourceEditor { return &w.resourceEditor }
 
-// SizingBundle: a session keeps the project it was created with.
-func (w *ResumeWizard) SizingBundle(dashboard *DashboardState) (string, bool) {
+func (w *ResumeWizard) ProjectDefaultSize(dashboard *DashboardState) (*core.HostContainerSize, bool) {
 	if session := dashboard.SessionRecord(w.sessionID); session != nil {
-		return session.BundleID, true
+		return dashboard.config.Get().BundleContainerSize(session.BundleID), true
 	}
-	return "", false
+	return nil, false
 }
 
 func (w *ResumeWizard) StartsNewSession() bool { return w.source == ResumeSourceArchive }

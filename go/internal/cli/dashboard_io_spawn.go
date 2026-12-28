@@ -104,7 +104,7 @@ const (
 )
 
 func jobWasCancelled(err error) bool {
-	return errors.Is(err, context.Canceled) || errors.Is(err, core.ErrOperationCancelled)
+	return errors.Is(err, context.Canceled) || errors.Is(err, core.ErrOperationCancelled) || core.IsRuntimeShuttingDown(err)
 }
 
 // logJobFailure is the one rule for the level of a dashboard job's failure
@@ -1696,6 +1696,7 @@ func spawnQuotaProbeRequest(progress progressNotice, profileID string, request *
 // containerSettingsRequest is what the container editor asks the
 // controller to persist.
 type containerSettingsRequest struct {
+	resize                *core.MoveSessionRequest
 	saveID                uint64
 	sessionID             string
 	resourceAllocation    *core.SessionResourceAllocation
@@ -1710,27 +1711,40 @@ func spawnDashboardContainerSettings(
 	updates *async.Unbounded[dashboardIoUpdate],
 	tracker client.CriticalOperationTracker,
 ) {
-	sessionID := request.sessionID
+	type result struct {
+		preview *core.ContainerUpgradePreview
+		notice  string
+	}
 	spawnCriticalAsync(
 		tracker,
 		l10n.F("saving container settings for %s", sessionName),
 		updates,
 		saveAckTimeout,
-		func(ctx context.Context) (*core.ContainerUpgradePreview, error) {
+		func(ctx context.Context) (result, error) {
 			var allocation core.SessionResourceAllocation
 			if request.resourceAllocation != nil {
 				allocation = *request.resourceAllocation
 			}
-			return actionHTTPRequest(ctx, ConnectOrStart, func(api *client.HttpDaemonClient) (*core.ContainerUpgradePreview, error) {
-				return api.SetSessionContainerSettings(ctx, request.sessionID, allocation, request.additionalMounts, request.forgottenMountSources)
+			return actionHTTPRequest(ctx, ConnectOrStart, func(api *client.HttpDaemonClient) (result, error) {
+				if request.resize != nil {
+					outcome, err := api.MoveSession(ctx, *request.resize)
+					if err != nil {
+						return result{}, err
+					}
+					notice, err := resizeNotice(outcome, sessionName)
+					return result{notice: notice}, err
+				}
+				preview, err := api.SetSessionContainerSettings(ctx, request.sessionID, allocation, request.additionalMounts, request.forgottenMountSources)
+				return result{preview: preview}, err
 			})
 		},
-		func(upgradePreview *core.ContainerUpgradePreview, err error) dashboardIoUpdate {
+		func(saved result, err error) dashboardIoUpdate {
 			return dashboardIoUpdateContainerSettings{
 				progressNotice: progress,
 				saveID:         request.saveID,
-				sessionID:      sessionID,
-				upgradePreview: upgradePreview,
+				sessionID:      request.sessionID,
+				resizeNotice:   saved.notice,
+				upgradePreview: saved.preview,
 				err:            err,
 			}
 		},
@@ -2094,6 +2108,7 @@ func dashboardCreateRequest(create tui.DashboardActionCreateSession) client.Crea
 		Provider:              provider,
 		BundleID:              create.BundleID,
 		ProjectDirectory:      create.ProjectDirectory,
+		DirectoryLaunch:       create.BundleID == "" && create.ProjectDirectory != nil,
 		TargetTemplateID:      create.TargetTemplateID,
 		AdditionalMounts:      create.AdditionalMounts,
 		// Local changes are never part of isolated creation;
@@ -2139,10 +2154,10 @@ func spawnDashboardCreateSession(
 			// The new-session preflight reads configuration and runs git in
 			// the environment that owns the project paths. A client in
 			// another placement cannot do that itself.
-			if create.ProjectDirectory == nil {
+			if create.ProjectDirectory == nil || create.BundleID == "" {
 				repairs, err := blockOnResult(func(ctx context.Context) ([]core.LocalRemoteRepair, error) {
 					return actionDaemonRequest(ctx, ConnectOrStart, func(daemonClient *client.DaemonClient) ([]core.LocalRemoteRepair, error) {
-						return daemonClient.NewSessionRemoteRepairs(ctx, create.BundleID, create.TargetTemplateID)
+						return daemonClient.NewSessionRemoteRepairs(ctx, create.BundleID, create.TargetTemplateID, create.ProjectDirectory)
 					})
 				})
 				if err != nil {

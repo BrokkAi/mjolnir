@@ -95,7 +95,7 @@ func TestAFailureAfterASubAgentRegistersMovesItToError(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	state := runtimeStateNewWithControllerLoader(remote.Control, loaded, recovery, upgrades.Observer(), nil, failingControllerLoader)
+	state := runtimeStateNewWithControllerLoader(remote.Control, loaded, recovery, upgrades.Observer(), failingControllerLoader)
 	request := func(kind core.SubagentKind, requestKey string) sessiontypes.RegisterSubagentRequest {
 		model := "model"
 		category := map[core.SubagentKind]string{

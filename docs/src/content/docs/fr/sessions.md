@@ -80,7 +80,9 @@ proposent tous deux ce choix. Ouvrir un espace de travail vide ne crée pas de s
 
 Le provisionnement s'exécute en arrière-plan. La nouvelle ligne apparaît immédiatement dans Sessions, son état change à mesure que chaque étape du lancement se termine, et un échec reste visible avec des diagnostics utiles. `prefix+shift+c` annule un lancement en cours sans bloquer le reste du tableau de bord.
 
-Les choix de CPU, de mémoire et de répertoires attachés propres à chaque session sont conservés dans la base de données d'état de Mjolnir, et non dans `config.toml`. Les paramètres du conteneur utilisent la même allocation que la création, la reprise et le déplacement : des CPU entiers et une mémoire en GiB. L'enregistrement valide la taille ; l'admission sur l'hôte a lieu lorsque le prochain conteneur est créé. D'ici là, un conteneur en cours d'exécution continue d'être compté à la taille qui lui a été appliquée. Les modifications du conteneur faites plus tard depuis la palette de commandes (`prefix+:`) → **Paramètres du conteneur** prennent effet à la prochaine création de ce conteneur.
+Mjolnir enregistre les CPU, la mémoire et les répertoires attachés de chaque session dans sa base de données d'état. Pour les modifier, ouvrez la palette de commandes (`prefix+:`) et choisissez **Paramètres du conteneur**. Indiquez un nombre entier de CPU et la mémoire en GiB.
+
+Si vous modifiez uniquement la taille, Mjolnir peut mettre à jour le conteneur Podman ou Docker de la session sans réveiller le worker en pause. Effacer la taille personnalisée rétablit la taille par défaut de la cible. La suppression de toutes les limites ou la modification des répertoires attachés peut nécessiter la confirmation du remplacement du conteneur. Si la session n'a pas de conteneur, les paramètres s'appliquent à la prochaine création. La capacité de l'hôte tient compte de la taille appliquée.
 
 ## Travailler, mettre en file d'attente et annuler
 
@@ -521,10 +523,17 @@ qui est cloné, la branche, les commits sans push, les fichiers non commités qu
 copiés, et si la copie de travail reste sur place. `mj move` affiche ces lignes
 avant sa demande de confirmation, et aussi avec `--yes`.
 
-La visionneuse conserve tels quels le dimensionnement des ressources et les répertoires attachés de l'espace de travail
-source. Elle propose une confirmation explicite pour effacer le dimensionnement des ressources
-hérité et utiliser les valeurs par défaut de la destination ; utilisez l'assistant de déplacement du terminal
-lorsque vous devez modifier les ressources attachées.
+Pour modifier uniquement le nombre de processeurs ou la mémoire, gardez
+la même cible, le même profil, les mêmes répertoires attachés et les mêmes
+réglages des sous-agents dans **Déplacer**. L'aperçu indique quand Mjolnir
+peut redimensionner le conteneur Podman ou Docker existant. La confirmation
+de ce changement préserve le tour en cours, les sous-agents et le travail
+en attente. Une session en veille reste en veille.
+
+La visionneuse propose une confirmation explicite pour effacer le
+dimensionnement des ressources hérité et utiliser les valeurs par défaut
+de la destination. Utilisez l'assistant de déplacement du terminal pour
+modifier les répertoires attachés.
 
 Si le lancement de la destination échoue, la session reste suspendue avec son point de contrôle
 vérifié, et l'interface propose de réessayer ou de reprendre avec les paramètres précédents. Si

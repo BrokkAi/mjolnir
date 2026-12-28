@@ -12,16 +12,6 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 )
 
-// Reject a new bundle before admitting its session when its repositories
-// resolve to more than one App installation.
-func (c *Controller) ValidateGithubBundleInstallations(ctx context.Context, bundleID string) error {
-	// A typed nil pointer must not become a non-nil error.
-	if selection := sessionruntime.ValidateBundleInstallations(ctx, &c.Config, bundleID); selection != nil {
-		return selection
-	}
-	return nil
-}
-
 // Resolve this session's GitHub credential, using the App installation
 // selected by its accepted repository bundle.
 func (c *Controller) GithubTokenForSession(ctx context.Context, sessionID string) (string, bool, error) {

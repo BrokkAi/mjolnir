@@ -15,6 +15,7 @@ import (
 // Exercise publication through archive selection and the session deletion
 // trigger. A broken fourth copy must not hold up the three published clones.
 func TestArchivePublishedCloneRecoveryCopies(t *testing.T) {
+	t.Setenv("MJ_WORKER_BINARY", core.TestWorkerExecutable())
 	if !resumeInIsolatedLiveParentTest(t) {
 		return
 	}
@@ -182,6 +183,7 @@ func checkSessionArchived(t *testing.T, state *RuntimeState, id string) {
 // that the remote has never seen. Only their shared HEAD was pushed.
 func saveCloneWithSourceTag(t *testing.T) core.SessionRecord {
 	t.Helper()
+	t.Setenv("MJ_WORKER_BINARY", core.TestWorkerExecutable())
 	source, origin := controller.CommittedRepository(t), t.TempDir()
 	store.TestGit(origin, []string{"init", "--bare", "--initial-branch=master"})
 	store.TestGit(source, []string{"remote", "add", "origin", origin})

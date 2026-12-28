@@ -495,3 +495,98 @@ func TestAnInstalledConfigurationThatGainsAMachineAsksWhatItRuns(t *testing.T) {
 		t.Fatal("a machine the configuration refresher installed was not asked what it runs")
 	}
 }
+
+func TestLegacyWorkspacePrefixAvailability(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.toml")
+	body := fmt.Sprintf(`version = %d
+[machines.builder]
+kind = "ssh"
+host = "builder.example.test"
+workspace_prefix = "~/."
+[targets.raw]
+machine = "builder"
+kind = "bare"
+permissions = "guardian"
+[targets.box]
+machine = "builder"
+kind = "docker"
+image = "example.invalid/agent:latest"
+`, core.ConfigVersion)
+	if err := os.WriteFile(path, []byte(body), 0600); err != nil {
+		t.Fatal(err)
+	}
+	config, err := core.ConfigLoadFrom(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	report := setup.AvailabilityReport{
+		Targets: config.Targets,
+		Machines: []setup.MachineProbe{{
+			MachineID: "builder",
+			Machine:   config.Machines["builder"],
+			Outcome: setup.MachineProbeOutcomeAnswered{Value: []setup.RuntimeProbe{
+				{Kind: setup.RuntimeKindBare, Status: setup.CheckStatusReady},
+				{Kind: setup.RuntimeKindDocker, Status: setup.CheckStatusReady},
+			}},
+		}},
+	}
+	verdicts := project(&report, &config, &installedEngines{})
+	raw := verdicts.Targets["raw"]
+	if reason, missing := raw.MissingReason(); !missing || !strings.Contains(reason, "workspace_prefix") {
+		t.Errorf("expected missing bare runtime with prefix diagnosis, got %+v", raw)
+	}
+	if box := verdicts.Targets["box"]; box.Kind != wiretypes.AvailabilityVerdictAvailable {
+		t.Errorf("expected Docker to remain available, got %+v", box)
+	}
+	checkBrowser := func(field, text string) {
+		t.Helper()
+		if !strings.Contains(text, "Settings › Machines") || !strings.Contains(strings.ToLower(text), "workspace directory") || strings.Contains(text, "Runtimes") {
+			t.Errorf("%s should direct workspace directory repairs to Machines, got %q", field, text)
+		}
+		for _, private := range []string{"~/.", filepath.Dir(path), "builder.example.test"} {
+			if strings.Contains(text, private) {
+				t.Errorf("%s discloses %q in %q", field, private, text)
+			}
+		}
+	}
+	checkBrowser("browser reason", verdicts.Browser.Targets["raw"])
+	if notes := verdicts.Browser.TargetNotes; len(notes) != 1 {
+		t.Errorf("expected one browser note for raw, got %+v", notes)
+	} else {
+		checkBrowser("browser note", notes[0].Text)
+		checkBrowser("full browser note", notes[0].Full)
+	}
+
+	// A host that supports only Bare stays without a runtime after discovery.
+	config.Targets = nil
+	report.Targets = nil
+	mixed := report.Machines[0].Outcome
+	report.Machines[0].Outcome = setup.MachineProbeOutcomeAnswered{Value: []setup.RuntimeProbe{
+		{Kind: setup.RuntimeKindBare, Status: setup.CheckStatusReady},
+		{Kind: setup.RuntimeKindDocker, Status: setup.CheckStatusFixable, Detail: "private Docker failure"},
+	}}
+	without := project(&report, &config, &installedEngines{})
+	if reason := without.MachinesWithoutRuntime["builder"]; !strings.Contains(reason, "workspace_prefix") || !strings.Contains(reason, "private Docker failure") {
+		t.Errorf("missing runtime diagnoses for machine without runtimes: %q", reason)
+	}
+	if notes := without.Browser.TargetNotes; len(notes) != 1 {
+		t.Errorf("expected one browser note for builder, got %+v", notes)
+	} else {
+		checkBrowser("machine note", notes[0].Text)
+		checkBrowser("full machine note", notes[0].Full)
+		if notes[0].Routine || !strings.Contains(notes[0].Text, "builder") || strings.Contains(notes[0].Full, "private Docker failure") {
+			t.Errorf("expected a public repair note for builder, got %+v", notes[0])
+		}
+	}
+	for _, outcome := range []setup.MachineProbeOutcome{
+		mixed,
+		setup.MachineProbeOutcomeAnswered{Value: []setup.RuntimeProbe{{Kind: setup.RuntimeKindBare, Status: setup.CheckStatusUnsupported}}},
+		setup.MachineProbeOutcomeUnreachable{AnsweredNothing: true},
+	} {
+		report.Machines[0].Outcome = outcome
+		notes := project(&report, &config, &installedEngines{}).Browser.TargetNotes
+		if len(notes) != 1 || !strings.Contains(notes[0].Full, "Settings › Runtimes") {
+			t.Errorf("workspace repair is not the next step for %+v: %+v", outcome, notes)
+		}
+	}
+}

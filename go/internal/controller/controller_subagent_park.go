@@ -1339,7 +1339,10 @@ func (c *Controller) UnparkSession(ctx context.Context, admission *core.SessionA
 		if moveDestination != nil {
 			staging.State.Sessions.Insert(sessionID, *moveDestination.V0)
 		}
-		files := workerstaging.WorkerFilePreparation{Kind: workerstaging.WorkerFilePreparationRefreshProfile}
+		files := workerstaging.WorkerFilePreparation{
+			Kind:               workerstaging.WorkerFilePreparationRefreshProfile,
+			CheckMemoryReplica: moveDestination == nil,
+		}
 		if err := preparedWake.install(owner, executor, &files); err != nil {
 			return struct{}{}, fmt.Errorf("%s: %w", restartFromParked.Replace, err)
 		}

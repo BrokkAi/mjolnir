@@ -14,6 +14,7 @@ package workermcp
 import (
 	"bytes"
 	"cmp"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -153,6 +154,10 @@ func pendingReply(requestID string, action core.SubagentToolAction, daemon *Daem
 // little sooner by itself, so it can say whether the daemon picked it up.
 const ReplyTimeout = 120 * time.Second
 
+// WorkerReplyMargin leaves time for the worker to report whether the
+// daemon picked up the request before the MCP caller gives up (#1197).
+const WorkerReplyMargin = 10 * time.Second
+
 // stillClosingReply is the answer to a close Mjolnir has not confirmed
 // within the call's budget.
 //
@@ -221,6 +226,26 @@ func unansweredReply(requestID string, action core.SubagentToolAction, waited ti
 		reply.Set("status", "confirmation_timed_out")
 	}
 	return reply, true
+}
+
+// A lost reply after a possible write cannot tell us whether the worker
+// acted. Keep the request ID with the guidance for reconciling this action.
+func lostReply(requestID string, action core.SubagentToolAction, cause error) (any, bool) {
+	var message string
+	switch a := action.(type) {
+	case core.SubagentToolActionCloseAgent:
+		if a.DryRun {
+			return dryRunUnansweredReply(requestID, a.ChildSessionID, fmt.Sprintf(
+				"Mjolnir could not return the close preview (%v).", cause)), true
+		}
+		return stillClosingReply(requestID, a.ChildSessionID, fmt.Sprintf(
+			"The outcome of this close is unknown (%v). The child may still be stopping.", cause)), false
+	case core.SubagentToolActionSendMessage:
+		message = "The exchange with Mjolnir failed, so whether this message went out is unknown; do not resend it automatically: " + cause.Error()
+	default:
+		message = fmt.Sprintf("The outcome of this request is unknown (%v). %s", cause, unansweredAdvice(action))
+	}
+	return subagentObject("request_id", requestID, "error", message), true
 }
 
 // modelFacing is what the model reads for one answer. The daemon and the
@@ -784,6 +809,8 @@ func subagentMCPExecute(socket string, action core.SubagentToolAction, progress 
 // subagentMCPExecuteNoting is subagentMCPExecute that also reports refused:
 // the worker's reply said it did not accept the request (`accepted: false`
 // on the reply, which the model-facing answer leaves out), so nothing ran.
+// Only failures before sending return a Go error. Single and batch callers
+// receive the same structured answer when the outcome is unknown.
 func subagentMCPExecuteNoting(socket string, action core.SubagentToolAction, progress *Progress, budget func(core.SubagentToolAction) time.Duration) (value any, isError, refused bool, err error) {
 	// Each call is its own request. The id keeps the worker's queue and the
 	// daemon from running one request twice; it is never the model's to
@@ -800,7 +827,12 @@ func subagentMCPExecuteNoting(socket string, action core.SubagentToolAction, pro
 	}
 	reply, answered, err := send(socket, &request, timeout, progress)
 	if err != nil {
-		return nil, false, false, err
+		var unsent requestNotSentError
+		if errors.As(err, &unsent) {
+			return nil, false, false, err
+		}
+		value, isError := lostReply(requestID, action, err)
+		return value, isError, false, nil
 	}
 	if !answered {
 		value, isError := unansweredReply(requestID, request.Action, timeout)
@@ -853,7 +885,8 @@ func sendMessageToEach(socket string, recipients []string, message string, progr
 	outcomes := make([]outcome, len(recipients))
 	// Progress goes out from this goroutine alone, so the client sees one
 	// rising count for the call rather than one per recipient.
-	quiet := ProgressSilent(progress.Interval())
+	quiet := *progress
+	quiet.hasToken = false
 	// The worker runs at most SubagentControlRequestSlots control requests
 	// at once and refuses the rest, so a larger batch waits here for its own
 	// earlier sends.
@@ -861,10 +894,15 @@ func sendMessageToEach(socket string, recipients []string, message string, progr
 	var sends sync.WaitGroup
 	for i, recipient := range recipients {
 		sends.Go(func() {
-			slots <- struct{}{}
+			select {
+			case slots <- struct{}{}:
+			case <-quiet.ctx.Done():
+				outcomes[i].err = requestNotSentError{quiet.ctx.Err()}
+				return
+			}
 			defer func() { <-slots }()
 			action := core.SubagentToolActionSendMessage{ChildSessionID: recipient, Message: message}
-			value, isError, refused, err := subagentMCPExecuteNoting(socket, action, quiet, budget)
+			value, isError, refused, err := subagentMCPExecuteNoting(socket, action, &quiet, budget)
 			outcomes[i] = outcome{value, isError, refused, err}
 		})
 	}
@@ -887,14 +925,10 @@ func sendMessageToEach(socket string, recipients []string, message string, progr
 	results := make([]any, 0, len(recipients))
 	for i, outcome := range outcomes {
 		entry := jsonvalue.Object{{Key: "recipient", Value: recipients[i]}}
-		var notSent requestNotSentError
-		if errors.As(outcome.err, &notSent) {
+		if outcome.err != nil {
 			entry = append(entry,
 				jsonvalue.Member{Key: "accepted", Value: false},
 				jsonvalue.Member{Key: "error", Value: "Mjolnir was not reached, so this message was not sent; it is safe to resend: " + outcome.err.Error()})
-		} else if outcome.err != nil {
-			// The exchange can fail after the worker delivered the message.
-			entry = append(entry, jsonvalue.Member{Key: "error", Value: "The exchange with Mjolnir failed, so whether this message went out is unknown; do not resend it automatically: " + outcome.err.Error()})
 		} else if answer, isObject := outcome.value.(jsonvalue.Object); isObject {
 			entry = append(entry, answer...)
 		} else {
@@ -973,7 +1007,7 @@ func send(socket string, request *core.SubagentToolRequest, timeout time.Duratio
 			}
 			finished <- result
 		}()
-		result = subagentExchangeRequest(socket, request, timeout)
+		result = exchangeUntilAdmitted(progress.ctx, progress.retryCtx, socket, *request, time.UnixMilli(request.CreatedAtMs).Add(timeout))
 	}()
 	for {
 		wait := time.NewTimer(progress.Interval())
@@ -995,9 +1029,53 @@ type subagentExchange struct {
 	err      error
 }
 
+// Wait on the caller side: waiting inside the worker would occupy a
+// socket task needed by spawns. Only an explicit refusal is safe to resend.
+func exchangeUntilAdmitted(ctx, retryCtx context.Context, socket string, request core.SubagentToolRequest, deadline time.Time) subagentExchange {
+	// Start with a short pause for bursts, then avoid hot polling during
+	// long calls while keeping slot handoff latency below a quarter second.
+	const maxPause = 250 * time.Millisecond
+	if err := ctx.Err(); err != nil {
+		return subagentExchange{err: requestNotSentError{err}}
+	}
+	var lastRefusal subagentExchange
+	for pause := 10 * time.Millisecond; ; pause = min(2*pause, maxPause) {
+		result := subagentExchangeRequest(ctx, socket, &request, deadline)
+		var unsent requestNotSentError
+		if lastRefusal.answered && errors.As(result.err, &unsent) {
+			return lastRefusal
+		}
+		accepted, _ := subagentMCPGet(result.reply, "accepted")
+		full, _ := subagentMCPGet(result.reply, "control_lane_full")
+		if accepted != false || full != true {
+			return result
+		}
+		lastRefusal = result
+		// From this refusal onward, both backoff and socket I/O depend
+		// on the MCP input still being open.
+		ctx = retryCtx
+		// Preserve the known refusal if there is no time left to try again.
+		if time.Until(deadline) <= WorkerReplyMargin+pause {
+			return result
+		}
+		select {
+		case <-ctx.Done():
+			return result
+		case <-time.After(pause):
+		}
+		if ctx.Err() != nil || time.Until(deadline) <= WorkerReplyMargin {
+			return result
+		}
+		// An old worker rejects unknown request fields. Only a worker
+		// advertising the marker can receive the explicit retry deadline.
+		ms := deadline.UnixMilli()
+		request.ReplyDeadlineMs = &ms
+	}
+}
+
 // subagentExchangeRequest is one request to the worker.
-func subagentExchangeRequest(socket string, request *core.SubagentToolRequest, timeout time.Duration) (result subagentExchange) {
-	raw, err := SocketRequest[json.RawMessage](socket, request, "sub-agent", timeout)
+func subagentExchangeRequest(ctx context.Context, socket string, request *core.SubagentToolRequest, deadline time.Time) (result subagentExchange) {
+	raw, err := socketRequestUntil[json.RawMessage](ctx, socket, request, "sub-agent", deadline, core.ConnectLocalStreamDeadline)
 	if err != nil {
 		result.err = err
 		return result
@@ -1095,7 +1173,7 @@ func roleToolDefinitions(role core.SubagentMcpRole, options ParentTools) []jsonv
 		case "list_agents":
 			definition = readOnly(tool(
 				"list_agents",
-				"List this parent's Mjolnir child sessions and status, including resolved effort, pending_messages, and recent message_deliveries (older delivered and acknowledged entries are omitted and counted; mailbox or turn routing; a failed delivery does not change the child's state). By default, closed (stopped) children are omitted and counted in `omitted`; pass include_stopped true to list them, or a `state` filter (for example state [\"stopped\"]), a child_session_id, or a spawn_request_id to select a specific closed child. `target` filters by the entry's target id, and `limit` keeps only the most recently started matching children. `child_session_id` and `spawn_request_id` each look up one child on their own, including a stopped one the default listing omits; neither can be combined with `state`, `target`, `limit`, `include_stopped` or each other. Wait for an error child with auto_resume_pending: true instead of closing it because it is queued for automatic resume on a replacement EC2 Spot host. A child whose last turn failed with promptable true can be resumed with send_message. A finished child has parked true when its worker was stopped (stopping its harness and child processes; a detached process may keep running). facts.finish lists worker-observed running processes and working tree at turn end (Mjolnir's observation, not the child's claim).",
+				"List this parent's Mjolnir child sessions and status, including resolved effort, pending_messages, and message_deliveries by mailbox or turn. A failed delivery does not change the child's state. General listings omit delivered and acknowledged messages and count them in omitted_delivered_count. A child_session_id or spawn_request_id lookup keeps the three most recent successful deliveries. By default, closed (stopped) children are omitted and counted in `omitted`; pass include_stopped true to list them, or a `state` filter (for example state [\"stopped\"]), a child_session_id, or a spawn_request_id to select a specific closed child. `target` filters by the entry's target id, and `limit` keeps only the most recently started matching children. `child_session_id` and `spawn_request_id` each look up one child on their own, including a stopped one the default listing omits; neither can be combined with `state`, `target`, `limit`, `include_stopped` or each other. Wait for an error child with auto_resume_pending: true instead of closing it because it is queued for automatic resume on a replacement EC2 Spot host. A child whose last turn failed with promptable true can be resumed with send_message. A finished child has parked true when its worker was stopped (stopping its harness and child processes; a detached process may keep running). facts.finish lists worker-observed running processes and working tree at turn end (Mjolnir's observation, not the child's claim).",
 				subagentObject(
 					"type", "object",
 					"properties", subagentObject(
@@ -1506,7 +1584,7 @@ func decisionContextProperties() (jsonvalue.Object, jsonvalue.Object) {
 	table := subagentObject("type", "object", "properties", subagentObject("type", subagentObject("const", "table", "description", "Evidence block type."), "title", str("Optional table title."), "headers", subagentObject("type", "array", "items", str("A column heading."), "description", "Table column headings."), "rows", subagentObject("type", "array", "items", stringsArray, "description", "Table rows."), "note", str("Optional table note.")), "required", []any{"type", "headers", "rows"}, "additionalProperties", false)
 	markdown := subagentObject("type", "object", "properties", subagentObject("type", subagentObject("const", "markdown", "description", "Evidence block type."), "title", str("Optional evidence title."), "text", str("Markdown evidence.")), "required", []any{"type", "text"}, "additionalProperties", false)
 	evidence := subagentObject("type", "array", "description", "Omit when proposing a card unless a brief table or concrete measurement directly informs the choice—evidence renders expanded inline (above options in the TUI). Never dump prior-round changelogs, oracle summaries, file:line lists, or text already in summary or options.", "items", subagentObject("oneOf", []any{table, markdown}))
-	qa := subagentObject("type", "array", "description", "Optional collapsed Q&A entries (hidden until expanded) for answers to user questions or optional background the reader might ask about, such as prior-round history or why an alternative was rejected.", "items", subagentObject("type", "object", "properties", subagentObject("id", str("Optional stable question ID."), "question", str("The anticipated question."), "answer", str("The answer."), "citation", str("Optional supporting citation.")), "required", []any{"question", "answer"}, "additionalProperties", false))
+	qa := subagentObject("type", "array", "description", "Optional collapsed Q&A entries (hidden until expanded) for answers to user questions or concrete technical follow-ups the reader is likely to ask (such as edge-case scope or why an alternative doesn't work). Omit when none are genuinely useful; do not add review-process or oracle-meta FAQs.", "items", subagentObject("type", "object", "properties", subagentObject("id", str("Optional stable question ID."), "question", str("The anticipated question."), "answer", str("The answer."), "citation", str("Optional supporting citation.")), "required", []any{"question", "answer"}, "additionalProperties", false))
 	return evidence, qa
 }
 func proposeDecisionTool() jsonvalue.Object {
@@ -1515,8 +1593,8 @@ func proposeDecisionTool() jsonvalue.Object {
 	}
 	evidence, qa := decisionContextProperties()
 	options := subagentObject("type", "array", "description", "One to nine concrete, mutually exclusive choices tailored to this situation.", "minItems", 1, "maxItems", 9, "items", subagentObject("type", "object", "properties", subagentObject("id", str("Short alphanumeric slug ([a-zA-Z0-9]+(?:[-_][a-zA-Z0-9]+)*), for example ship_v1 or drop_cache."), "label", str("Short button label naming the concrete choice."), "consequence", str("Concrete impact, scope, or trade-off if chosen (fold any relevant oracle argument or dissent into the option it supports rather than narrating individual oracles)."), "recommended", subagentObject("type", "boolean", "description", "Mark true on your recommended option.")), "required", []any{"id", "label"}, "additionalProperties", false))
-	description := "Non-blocking: returns immediately while the user decides in Priority (Notifications); the answer arrives via mailbox. Use only for genuine decisions you will not make yourself. Always include a concise plain-language summary stating the current open problem and its root cause—omit what earlier rounds already fixed, commit SHAs, file:line lists, test results, and separate per-oracle narration. Write concrete, situation-specific options with explicit trade-offs in consequence, avoiding generic labels when concrete paths exist, mark your preferred choice recommended, and omit evidence unless a brief table or measurement directly informs the choice. Set review_checkin: true for a Round-3/5/7 review design check-in, and review_root when multiple roots are paused, so the answer unlocks the gate. Headline, summary, options, and recommendation are immutable: use append_decision_context only for concise late evidence or Q&A, or withdraw_decision and propose a new card if the problem, root cause, options, or recommendation change."
-	return readOnly(tool("propose_decision", description, subagentObject("type", "object", "properties", subagentObject("headline", str("Short, specific title naming the exact question or choice (omit round prefixes, issue numbers, and full option menus)."), "recommendation", str("Preferred option, why it beats the strongest alternative, and what it gives up (concise, plain language)."), "summary", str("State up front in plain language for someone new to the session: (1) what the current open problem or decision is, and (2) what is causing it. Omit what earlier rounds already fixed, commit SHAs, file:line lists, test results, and review-pause boilerplate (the UI already shows the round). Define unfamiliar terms. Put proposed solutions in options and your pick in recommendation."), "options", options, "evidence", evidence, "context_qa", qa, "review_checkin", subagentObject("type", "boolean", "description", "Bind this card to a paused review design check-in so the user's answer unlocks request_review and override_review."), "review_root", str("Worktree root of the paused review gate; optional when exactly one root is paused. Setting this implies review_checkin.")), "required", []any{"headline", "options"}, "additionalProperties", false)))
+	description := "Non-blocking: returns immediately while the user decides in Priority (Notifications); the answer arrives via mailbox. Use only for genuine decisions you will not make yourself. Always include summary, mark your preferred option recommended, and follow the field descriptions below. Set review_checkin: true for a Round-3/5/7 review design check-in, and review_root when multiple roots are paused, so the answer unlocks the gate. Headline, summary, options, and recommendation are immutable: use append_decision_context only for concise late evidence or Q&A, or withdraw_decision and propose a new card if the problem, root cause, options, or recommendation change."
+	return readOnly(tool("propose_decision", description, subagentObject("type", "object", "properties", subagentObject("headline", str("Short, specific title naming the exact question or choice (omit round prefixes, issue numbers, and full option menus)."), "recommendation", str("Preferred option and its main trade-off (concise, plain language; do not restate option details)."), "summary", str("Start directly, in plain language for someone new to the session, with (1) what the current open problem or decision is and (2) what is causing it. Omit opening status preambles (\"X works\", \"tests pass\", \"reviewed N times\"), what earlier rounds already fixed, commit SHAs, file:line lists, test results, separate per-oracle narration, and review-pause boilerplate (the UI already shows the round). Define unfamiliar terms. Put proposed solutions in options and your pick in recommendation."), "options", options, "evidence", evidence, "context_qa", qa, "review_checkin", subagentObject("type", "boolean", "description", "Bind this card to a paused review design check-in so the user's answer unlocks request_review and override_review."), "review_root", str("Worktree root of the paused review gate; optional when exactly one root is paused. Setting this implies review_checkin.")), "required", []any{"headline", "options"}, "additionalProperties", false)))
 }
 func appendDecisionContextTool() jsonvalue.Object {
 	evidence, qa := decisionContextProperties()

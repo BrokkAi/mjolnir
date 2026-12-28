@@ -80,7 +80,9 @@ esta opción. Abrir un espacio de trabajo vacío no crea ninguna sesión.
 
 El aprovisionamiento se ejecuta en segundo plano. La nueva fila aparece de inmediato en Sesiones, su estado cambia a medida que se completa cada etapa del inicio, y un fallo sigue visible con diagnósticos útiles. `prefix+shift+c` cancela un inicio en curso sin bloquear el resto del tablero.
 
-Las elecciones de CPU, memoria y directorios adjuntos de cada sesión se guardan en la base de datos de estado de Mjolnir, no en `config.toml`. La configuración del contenedor usa la misma asignación que Nueva sesión, Reanudar y Mover: CPU enteras y memoria en GiB. Al guardar se valida el tamaño; la admisión en el host se ejecuta cuando se crea el siguiente contenedor. Hasta entonces, un contenedor en ejecución sigue contando con el tamaño aplicado. Los cambios del contenedor hechos más tarde mediante la paleta de comandos (`prefix+:`) → **Configuración del contenedor** surten efecto la próxima vez que se cree ese contenedor.
+Mjolnir guarda las CPU, la memoria y los directorios adjuntos de cada sesión en su base de datos de estado. Para editarlos, abre la paleta de comandos (`prefix+:`) y elige **Configuración del contenedor**. Indica un número entero de CPU y la memoria en GiB.
+
+Si solo cambias el tamaño, Mjolnir puede actualizar el contenedor Podman o Docker propio de la sesión sin despertar al worker en reposo. Al borrar el tamaño personalizado, se restaura el predeterminado del destino. Quitar los límites por completo o cambiar los directorios adjuntos puede requerir que confirmes el reemplazo del contenedor. Si la sesión no tiene contenedor, se aplicará la configuración al crear el siguiente. La capacidad del host se calcula según el tamaño aplicado.
 
 ## Trabajar, poner en cola y cancelar
 
@@ -520,10 +522,16 @@ que se clona, la rama, los commits sin push, los archivos sin commit que se
 copian y si la copia de trabajo se queda atrás. `mj move` muestra esas líneas
 antes de su pregunta, y también con `--yes`.
 
-El visor mantiene fijos el tamaño de los recursos y los directorios adjuntos del espacio de trabajo
-de origen. Ofrece una única confirmación explícita para borrar el tamaño de recursos
-heredado y usar los valores predeterminados del destino; usa el asistente de traslado del terminal
-cuando necesites cambiar el tamaño del contenedor o los directorios adjuntos.
+Para cambiar solo la CPU o la memoria, conserva el destino, el perfil,
+los directorios adjuntos y los ajustes de los subagentes en **Mover**.
+La vista previa indica cuándo Mjolnir puede cambiar el tamaño del contenedor
+Podman o Docker actual. Al confirmar ese cambio, se conservan el turno
+actual, los subagentes y el trabajo en cola. Si la sesión estaba en reposo,
+sigue en reposo.
+
+El visor ofrece una única confirmación explícita para borrar el tamaño de
+recursos heredado y usar los valores predeterminados del destino. Usa el
+asistente de traslado del terminal para cambiar los directorios adjuntos.
 
 Si el inicio en el destino falla, la sesión sigue suspendida con su punto de control
 verificado y la interfaz ofrece reintentar o reanudar con la configuración anterior. Si la

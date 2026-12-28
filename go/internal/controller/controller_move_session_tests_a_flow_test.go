@@ -329,9 +329,8 @@ func TestMoveOntoABareTargetDropsDirectoriesOnlyWithoutAList(t *testing.T) {
 	})
 }
 
-// Resizing a running container by Move requires a usable current profile.
-// A held account or profile change rules out replacement. A parked session
-// moves as it is because replacement would wake it with the profile it leaves.
+// A live resize needs no login. Replacement still relaunches the current
+// profile, which would wake a parked session with the profile it leaves.
 func TestAParkedSessionResizesByMoveWithoutBeingWoken(t *testing.T) {
 	if !taInChild(t, "MJ_PARKED_RESIZE_CHILD", core.TestWorkerExecutable()) {
 		return
@@ -373,6 +372,23 @@ func TestAParkedSessionResizesByMoveWithoutBeingWoken(t *testing.T) {
 		}
 		return core.CommandOutput{}, fmt.Errorf("the SSH host of this test does not answer %q", command.Purpose)
 	}}
+	t.Run("clear unconfirmed resize on unlimited target", func(t *testing.T) {
+		live := session
+		live.State = core.SessionStateRunning
+		recorded := runtime
+		recorded.ContainerSettings = &core.ContainerSettings{
+			UnconfirmedResize: &core.SessionResourceAllocationContainer{Cpus: 3, MemoryBytes: 8 << 30},
+		}
+		live.TargetRuntime = &recorded
+		controller := Controller{Config: config, State: core.NewStateState()}
+		controller.State.EnvironmentOwners.Insert(live.ID, live.ID)
+		controller.State.Sessions.Insert(live.ID, live)
+		_, replace, err := controller.PlanContainerSettingsReplacement(live.ID, "op", &core.ContainerSettingsChange{}, executor, nil)
+		requireNoError(t, err)
+		if !replace {
+			t.Fatal("clearing a possibly applied limit requires replacing the container")
+		}
+	})
 	// The replacement relaunches the current profile in the retained runtime,
 	// and the planner refuses it when that profile cannot log in there: its
 	// key is set in neither the retained runtime nor the host.
@@ -380,57 +396,86 @@ func TestAParkedSessionResizesByMoveWithoutBeingWoken(t *testing.T) {
 	keylessHome := t.TempDir()
 	requireNoError(t, os.WriteFile(filepath.Join(keylessHome, "config.toml"), []byte("model_provider = 'proxy'\n[model_providers.proxy]\nname = 'Proxy'\nbase_url = 'https://example.com/v1'\nwire_api = 'responses'\nenv_key = 'RESIZE_KEY'\n"), 0o600))
 	config.Profiles["keyless"] = core.NewHarnessProfile(core.HarnessKindCodex, keylessHome)
-	for _, state := range []core.SessionState{core.SessionStateRunning, core.SessionStateParked} {
-		for _, profile := range []string{"source", "other"} {
-			session.State = state
-			requireNoError(t, store.SaveSession(&session))
-			controller := Controller{Config: config, State: core.NewStateState()}
-			controller.State.EnvironmentOwners.Insert(session.ID, session.ID)
-			controller.State.Sessions.Insert(session.ID, session)
-			selection := core.MoveSelection{
-				SessionID:          session.ID,
-				ProfileID:          &profile,
-				ResourceAllocation: core.SessionResourceAllocationContainer{Cpus: 3, MemoryBytes: 8 << 30},
-				SkipKeepPaths:      []string{},
-			}
-			if state == core.SessionStateRunning && profile == session.LastProfile {
-				reason := l10n.Msg("%s", "verification required")
-				holds := func(id string) (l10n.Message, bool) { return reason, id == profile }
-				_, err := controller.PrepareMoveSessionControlled(t.Context(), catalog, selection, executor, nil, holds)
-				if want := AccountHolds(holds).Refusal(profile).Error(); err == nil || !strings.Contains(err.Error(), want) {
-					t.Errorf("resize with held profile: %v, want %q", err, want)
-				}
-			}
-			prepared, err := controller.PrepareMoveSessionControlled(context.Background(), catalog, selection, executor, nil, nil)
-			if state == core.SessionStateRunning && profile == "other" {
-				if refusal, _ := core.RefusalOf(err); err == nil || !strings.Contains(refusal.Error(), "then Move to change the profile") {
-					t.Errorf("a running session resized and changed its profile: %v", err)
-				}
-				continue
-			}
-			if err != nil {
-				t.Errorf("%s with profile %s: %s", state, profile, alternateErrorText(err))
-				continue
-			}
-			if replaces := prepared.ContainerUpgrade != nil; replaces != (state == core.SessionStateRunning) || prepared.InPlace {
-				t.Errorf("%s with profile %s: replaces its container %v, in place %v", state, profile, replaces, prepared.InPlace)
-			}
-		}
+	prepare := func(source core.SessionRecord, selection core.MoveSelection, holds AccountHolds) (core.MovePreparation, error) {
+		t.Helper()
+		requireNoError(t, store.SaveSession(&source))
+		controller := Controller{Config: config, State: core.NewStateState()}
+		controller.State.EnvironmentOwners.Insert(source.ID, source.ID)
+		controller.State.Sessions.Insert(source.ID, source)
+		return controller.PrepareMoveSessionControlled(t.Context(), catalog, selection, executor, nil, holds)
 	}
-	session.State, session.LastProfile = core.SessionStateRunning, "keyless"
-	requireNoError(t, store.SaveSession(&session))
-	controller := Controller{Config: config, State: core.NewStateState()}
-	controller.State.EnvironmentOwners.Insert(session.ID, session.ID)
-	controller.State.Sessions.Insert(session.ID, session)
-	keyless := "keyless"
-	_, err = controller.PrepareMoveSessionControlled(context.Background(), catalog, core.MoveSelection{
+	resize := core.MoveSelection{
 		SessionID:          session.ID,
-		ProfileID:          &keyless,
 		ResourceAllocation: core.SessionResourceAllocationContainer{Cpus: 3, MemoryBytes: 8 << 30},
 		SkipKeepPaths:      []string{},
-	}, executor, nil, nil)
+	}
+	holds := AccountHolds(func(id string) (l10n.Message, bool) {
+		return l10n.Msg("%s", "verification required"), id == "source"
+	})
+	checkMixedRefusal := func(err error) {
+		t.Helper()
+		refusal, _ := core.RefusalOf(err)
+		if code, _ := refusal.Code(); code != "container-settings-with-profile-move" {
+			t.Errorf("%s session should refuse combined resize and profile or policy change, got %v", session.State, err)
+		}
+	}
+	for _, state := range []core.SessionState{core.SessionStateRunning, core.SessionStateDisconnected, core.SessionStateParked} {
+		session.State = state
+		small := resize
+		small.ResourceAllocation = core.SessionResourceAllocationContainer{Cpus: 1, MemoryBytes: 4 << 30}
+		if _, err := prepare(session, small, nil); err == nil {
+			t.Errorf("%s Move offered an undersized resize", state)
+		} else if refusal, ok := core.RefusalOf(err); !ok {
+			t.Errorf("%s expected a size refusal, got %v", state, err)
+		} else if code, _ := refusal.Code(); code != "container-size-too-small" {
+			t.Errorf("%s unexpected resize refusal: %v", state, err)
+		}
+		for _, profile := range []string{"source", "keyless"} {
+			session.LastProfile = profile
+			selection := resize
+			selection.ProfileID = &profile
+			prepared, err := prepare(session, selection, holds)
+			if err != nil {
+				t.Errorf("%s size-only Move with %s: %s", state, profile, alternateErrorText(err))
+				continue
+			}
+			if !prepared.ContainerResize || prepared.ContainerUpgrade != nil || prepared.StopsSubagents || prepared.RoutePreview != nil ||
+				prepared.Active || len(prepared.QueuedCommands) != 0 || prepared.SuspendPreflight != nil ||
+				prepared.SuspendPreflightFailure != nil || prepared.Conversion != nil {
+				t.Errorf("%s size-only Move with %s would disrupt the session: %+v", state, profile, prepared)
+			}
+		}
+
+		session.LastProfile = "source"
+		other := "other"
+		mixed := resize
+		mixed.ProfileID = &other
+		prepared, err := prepare(session, mixed, nil)
+		if state == core.SessionStateParked {
+			requireNoError(t, err)
+			if prepared.ContainerResize || prepared.ContainerUpgrade != nil || prepared.InPlace {
+				t.Errorf("parked profile change should move without waking the old profile: %+v", prepared)
+			}
+		} else {
+			checkMixedRefusal(err)
+		}
+	}
+	session.State = core.SessionStateRunning
+	mixed := resize
+	mixed.Subagents = &core.SubagentPolicy{Mode: core.SubagentPolicyNone}
+	_, err = prepare(session, mixed, nil)
+	checkMixedRefusal(err)
+
+	// An earlier resize could still land, so these changes require replacement.
+	runtime.ContainerSettings.UnconfirmedResize = &core.SessionResourceAllocationContainer{Cpus: 2, MemoryBytes: 4 << 30}
+	_, err = prepare(session, resize, holds)
+	if want := holds.Refusal(session.LastProfile).Error(); err == nil || !strings.Contains(err.Error(), want) {
+		t.Errorf("replacement with held profile: %v, want %q", err, want)
+	}
+	session.LastProfile = "keyless"
+	_, err = prepare(session, resize, nil)
 	if err == nil || !strings.Contains(err.Error(), "The variable named by `env_key`") || strings.Contains(err.Error(), "RESIZE_KEY") {
-		t.Errorf("a running session resized with a current profile that cannot log in at the retained runtime: %v", err)
+		t.Errorf("replacement with a profile that cannot log in at the retained runtime: %v", err)
 	}
 }
 
@@ -658,12 +703,7 @@ func TestMoveClearingSizeOntoBelowMinimumHostIsRefused(t *testing.T) {
 	} {
 		lookup := func(string) (*core.HostContainerSize, error) { return limits.size, nil }
 		_, err := controller.PrepareMoveSessionControlled(context.Background(), catalog, selection, core.ProcessExecutor{}, lookup, nil)
-		if err == nil {
-			t.Fatalf("clearing onto a host with totals %+v must be refused", limits.size)
-		}
-		if !strings.Contains(alternateErrorText(err), limits.want) {
-			t.Fatalf("totals %+v: %s", limits.size, alternateErrorText(err))
-		}
+		requireUnusableRefusal(t, err, limits.want)
 	}
 }
 

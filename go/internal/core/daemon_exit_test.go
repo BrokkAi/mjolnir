@@ -99,7 +99,7 @@ func TestDaemonExitRecordReplacesAtomicallyAndFormatsWaitStatus(t *testing.T) {
 	// Held as ReadDaemonExitRecord holds it: on Windows that shares the file
 	// for deletion, as Rust's File::open did, where os.Open would refuse the
 	// replacement below.
-	originalFile, err := openForReading(path)
+	originalFile, err := OpenForReading(path)
 	if err != nil {
 		t.Fatal(err)
 	}

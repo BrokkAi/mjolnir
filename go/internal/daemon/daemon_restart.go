@@ -95,7 +95,9 @@ func (r *RuntimeState) startRestartSession(ctx context.Context, sessionID string
 				return nil, err
 			}
 			executor := newDaemonStageReportingExecutor(control.executor(), state, sessionID)
-			if err := loaded.RestartSessionWorker(ctx, &sessionAdmission, sessionID, &executor, &state.sessionManager, true, func() {
+			if err := loaded.RestartSessionWorker(ctx, &sessionAdmission, sessionID, &executor, &state.sessionManager, true, func() bool {
+				return control.GrantCommit() || control.isCommitted()
+			}, func() {
 				accepted.SendReplace(&async.Result[struct{}]{})
 			}, state.restartWorker(&loaded, sessionID, control, prepared), state.accountHolds()); err != nil {
 				return nil, err
@@ -126,7 +128,7 @@ func (r *RuntimeState) startRestartSession(ctx context.Context, sessionID string
 // Every pass can ask again if a settings edit invalidates the prepared launch.
 func (r *RuntimeState) restartWorker(loaded *controller.Controller, id string, control LifecycleControl, prepared *controller.PreparedWorker) controller.LifecycleWorker {
 	prepare := func(ctx context.Context, cancelled *atomic.Bool) (*controller.PreparedWorker, error) {
-		return prepareWindowsBeforeAdmission(ctx, control.shutdown, cancelled, 0, false, func(ctx context.Context, inner core.CancellableProcessExecutor) (*controller.PreparedWorker, error) {
+		return prepareBeforeAdmission(ctx, control.shutdown, cancelled, 0, func(ctx context.Context, inner core.CancellableProcessExecutor) (*controller.PreparedWorker, error) {
 			executor := newDaemonStageReportingExecutor(inner, r, id)
 			return loaded.PrepareRestartWorker(ctx, id, &executor), nil
 		})
@@ -444,7 +446,9 @@ func (r *RuntimeState) restartAdmittedInner(ctx context.Context, sessionAdmissio
 				return nil, err
 			}
 		}
-		if err := loaded.RestartSessionWorker(ctx, sessionAdmission, sessionID, &executor, &r.sessionManager, !intent.Automatic, func() {}, r.restartWorker(&loaded, sessionID, control, prepared), nil); err != nil {
+		if err := loaded.RestartSessionWorker(ctx, sessionAdmission, sessionID, &executor, &r.sessionManager, !intent.Automatic, func() bool {
+			return control.GrantCommit() || control.isCommitted()
+		}, func() {}, r.restartWorker(&loaded, sessionID, control, prepared), nil); err != nil {
 			return nil, err
 		}
 		if err := r.releaseRestartIntent(ctx, sessionID, intent.OperationID); err != nil {
@@ -613,7 +617,7 @@ func (r *RuntimeState) upgradeContainerAdmitted(ctx context.Context, sessionAdmi
 	operationID := intent.OperationID
 	worker := controller.LifecycleWorker{Prepared: prepared, Request: &lifecyclePreparation{
 		prepare: func(ctx context.Context, cancelled *atomic.Bool) (*controller.PreparedWorker, error) {
-			return prepareWindowsBeforeAdmission(ctx, control.shutdown, cancelled, 0, false, func(ctx context.Context, inner core.CancellableProcessExecutor) (*controller.PreparedWorker, error) {
+			return prepareBeforeAdmission(ctx, control.shutdown, cancelled, 0, func(ctx context.Context, inner core.CancellableProcessExecutor) (*controller.PreparedWorker, error) {
 				executor := newDaemonStageReportingExecutor(inner, r, sessionID)
 				return loaded.PrepareContainerWorker(ctx, sessionID, plan, &executor), nil
 			})

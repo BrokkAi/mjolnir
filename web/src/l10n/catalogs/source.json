@@ -2149,7 +2149,7 @@
         "web/src/features/lifecycle/SessionActionModal.tsx"
       ]
     },
-    "Container settings saved for the next creation.": {
+    "Container settings saved.": {
       "in": [
         "web/src/features/lifecycle/ContainerSettingsDialog.tsx"
       ]
@@ -2158,6 +2158,11 @@
       "in": [
         "desktop/src/app/SessionMenu.tsx",
         "web/src/features/dashboard/SessionCard.tsx"
+      ]
+    },
+    "Container size change accepted": {
+      "in": [
+        "web/src/features/move/MoveView.tsx"
       ]
     },
     "Container size is committed on the host before the session starts.": {
@@ -2305,6 +2310,11 @@
     "Could not create project: %s": {
       "in": [
         "web/src/features/new-session/NewSessionView.tsx"
+      ]
+    },
+    "Could not dismiss launch failure: %s": {
+      "in": [
+        "web/src/stores/useSessionStore.ts"
       ]
     },
     "Could not dismiss the notification: %s": {
@@ -4615,11 +4625,6 @@
         "web/src/features/quota/QuotaView.tsx"
       ]
     },
-    "No recovery copy is saved; only the session history can be resumed.": {
-      "in": [
-        "web/src/features/lifecycle/SuspendDialog.tsx"
-      ]
-    },
     "No results": {
       "in": [
         "desktop/src/app/FindBar.tsx"
@@ -5482,6 +5487,7 @@
         "desktop/src/app/SessionMenu.tsx",
         "web/src/features/conversation/ConversationHeader.tsx",
         "web/src/features/conversation/SessionDiffSheet.tsx",
+        "web/src/features/move/MoveView.tsx",
         "web/src/features/quota/QuotaView.tsx",
         "web/src/features/settings/GuardianStatsCard.tsx",
         "web/src/features/usage/UsageView.tsx"
@@ -5677,9 +5683,19 @@
         "web/src/features/quota/QuotaView.tsx"
       ]
     },
+    "Resize container": {
+      "in": [
+        "web/src/features/move/MoveView.tsx"
+      ]
+    },
     "Resize conversations": {
       "in": [
         "desktop/src/app/App.tsx"
+      ]
+    },
+    "Resize without interrupting work or stopping sub-agents.": {
+      "in": [
+        "web/src/features/move/MoveView.tsx"
       ]
     },
     "Resource overrides": {
@@ -6423,6 +6439,11 @@
     "Signing in…": {
       "in": [
         "desktop/src/app/App.tsx"
+      ]
+    },
+    "Size changes can take effect immediately. Changing mounts or removing limits may require your confirmation to replace the container. Some changes apply the next time a container is created.": {
+      "in": [
+        "web/src/features/lifecycle/ContainerSettingsDialog.tsx"
       ]
     },
     "Skip": {
@@ -7840,11 +7861,6 @@
         "desktop/src/app/Chrome.tsx"
       ]
     },
-    "When the workspace can be retained, applying changed settings requires replacing the container. Otherwise the settings apply the next time a new environment is created.": {
-      "in": [
-        "web/src/features/lifecycle/ContainerSettingsDialog.tsx"
-      ]
-    },
     "When this session delegates work, its children appear here.": {
       "in": [
         "web/src/features/dashboard/DashboardView.tsx"
@@ -7873,6 +7889,11 @@
     "Withhold GitHub credentials": {
       "in": [
         "web/src/features/new-session/NewSessionView.tsx"
+      ]
+    },
+    "Without a checkpoint, work stored only in the deleted environment is lost forever.": {
+      "in": [
+        "web/src/features/lifecycle/SuspendDialog.tsx"
       ]
     },
     "Work complete": {

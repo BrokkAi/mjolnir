@@ -5287,3 +5287,405 @@ func checkGhShellTerminal(t *testing.T, provisional bool) {
 		}
 	}
 }
+
+func TestProjectedEditFailureDrawnOnceThroughRetention(t *testing.T) {
+	const failure = "apply_patch verification failed: Failed to find expected lines in demo.go"
+	const secret = "sk-abcdef012345678901234567890123"
+	const diagnostic = failure + " " + secret
+	redacted := core.RedactHistorySecrets(diagnostic)
+	// Color escapes interrupt the token until terminal text is sanitized.
+	colored := strings.Replace(diagnostic, "abcdef", "abc\x1b[31mdef", 1) + "\x1b[0m"
+	for _, test := range []struct {
+		name     string
+		content  *string
+		rawError string
+	}{
+		{"content", new(diagnostic), ""},
+		{"rawOutput.error", nil, diagnostic},
+		{"empty content", new(""), diagnostic},
+		{"both", new(diagnostic), diagnostic},
+		{"already redacted content", new(redacted), diagnostic},
+		{"ANSI-split content", new(colored), ""},
+		{"ANSI-split rawOutput.error", nil, colored},
+		{"ANSI-split both", new(colored), colored},
+		{"ANSI-only first line", new("\x1b[31m\x1b[0m\n" + colored), ""},
+		{"decoded JSON content", new(string(transcriptTestJSON(map[string]string{"error": colored}))), ""},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			session := core.MaterializedSessionEmpty("session-1")
+			projectionApplyObservation(t, &session, projectionToolCall(schema.ToolCall{
+				ToolCallID: "patch", Title: "apply_patch", Kind: new(schema.ToolKindEdit),
+				Status: projectionStatus(schema.ToolCallStatusInProgress),
+			}))
+			update := schema.ToolCallUpdate{ToolCallID: "patch", Status: projectionStatus(schema.ToolCallStatusFailed)}
+			if test.content != nil {
+				update.Content = []schema.ToolCallContent{{
+					Kind:    schema.ToolCallContentKindContent,
+					Content: &schema.Content{Content: textBlock(*test.content)},
+				}}
+			}
+			if test.rawError != "" {
+				update.RawOutput = transcriptTestJSON(map[string]string{"error": test.rawError})
+			}
+			projectionApplyObservation(t, &session, projectionToolCallUpdate(update))
+			if len(session.Transcript) != 1 {
+				t.Fatalf("got %d items, want one patch call", len(session.Transcript))
+			}
+			item := session.Transcript[0]
+			for _, compact := range []bool{false, true} {
+				if compact && !CompactToolCallForRetention(&item.Body) {
+					t.Fatal("patch call was not compacted")
+				}
+				tool, ok := item.Body.(core.TranscriptBodyTool)
+				if !ok || tool.Call.TypedStatus() != acp.ToolCallStatusFailed {
+					t.Fatalf("compact=%t expected a failed tool, got %#v", compact, item.Body)
+				}
+				if compact && (tool.Presentation == nil || tool.Presentation.ErrorSnippet == nil || *tool.Presentation.ErrorSnippet != redacted) {
+					t.Errorf("missing retained failure in %#v", tool.Presentation)
+				}
+				if text := TranscriptItemDrawnText(item); strings.Contains(text, secret) || !strings.Contains(text, redacted) || strings.Count(text, failure) != 1 {
+					t.Errorf("compact=%t expected one patch failure in %q", compact, text)
+				}
+			}
+		})
+	}
+	for _, test := range []struct{ name, output, diagnostic string }{
+		{"silent terminal", "", failure},
+		{"exit only", "", ""},
+		{"distinct terminal", "applying patch " + secret, failure},
+		{"identical terminal", failure + "\n", failure},
+		{"multiline terminal", failure + "\nmore context", " "},
+		{"one-line raw error printed by terminal with stack", failure + "\nmore context\n at demo.go:42", failure},
+		{"error after progress lines with stack", "checking patch\nlocating lines to replace\n" + failure + "\n at demo.go:42", failure},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			session := core.MaterializedSessionEmpty("session-1")
+			output := projectionTerminalOutput("term").(core.RelayObservationTerminalOutput)
+			output.Output = test.output
+			output.ExitCode = new(uint32(7))
+			projectionApplyObservation(t, &session, projectionToolCall(schema.ToolCall{
+				ToolCallID: "patch", Title: "apply_patch", Kind: new(schema.ToolKindEdit), Status: projectionStatus(schema.ToolCallStatusFailed),
+				Content:   []schema.ToolCallContent{{Kind: schema.ToolCallContentKindTerminal, Terminal: &schema.Terminal{TerminalID: "term"}}},
+				RawOutput: transcriptTestJSON(map[string]string{"error": test.diagnostic}),
+			}))
+			projectionApplyObservation(t, &session, output)
+			item := session.Transcript[0]
+			terminals := projectionAttachedTerminalOutputs(t, item)
+			want := failure
+			if test.diagnostic == "" {
+				want = "exited 7"
+			}
+			check := func(stage string) {
+				text := TranscriptItemDrawnText(item)
+				if strings.Count(text, want) != 1 || strings.Count(text, "exited 7") != 1 || !strings.Contains(text, strings.TrimSpace(test.output)) {
+					t.Errorf("%s: missing output, exit or unique error in %q", stage, text)
+				}
+			}
+			check("full")
+			if !CompactToolCallForRetention(&item.Body) {
+				t.Fatal("expected compaction")
+			}
+			if text := TranscriptItemDrawnText(item); strings.Count(text, want) != 1 {
+				t.Errorf("missing compacted diagnostic in %q", text)
+			}
+			body := item.Body.(core.TranscriptBodyTool)
+			body.TerminalOutputs = terminals
+			item.Body = body
+			check("rejoined")
+		})
+	}
+}
+
+func TestOlderStoredToolRowWithoutErrorSnippetDrawsFailureOnce(t *testing.T) {
+	const secret = "sk-abcdef012345678901234567890123"
+	const failure = "apply_patch verification failed"
+	colored := failure + " " + strings.Replace(secret, "abc", "abc\x1b[31m", 1) + "\x1b[0m"
+	redacted := core.RedactHistorySecrets(failure + " " + secret)
+	raw := transcriptTestJSON(map[string]any{"error": colored})
+	rawExit := transcriptTestJSON(map[string]any{"error": colored, "exit_code": 7})
+	legacy := core.ToolCallPresentation{DetailTrimmed: true, FirstErrorLine: &colored}
+	stored := legacy
+	stored.ErrorSnippet = new("stored diagnostic")
+	for _, test := range []struct {
+		name                                    string
+		presentation                            core.ToolCallPresentation
+		rawOutput                               json.RawMessage
+		protected, content, terminal, completed bool
+		want                                    string
+	}{
+		{name: "compacted first error line", presentation: legacy, want: redacted},
+		{name: "compacted protected tool", presentation: legacy, protected: true},
+		{name: "untrimmed raw error", rawOutput: raw, want: redacted},
+		{name: "untrimmed edit content", content: true, want: redacted},
+		{name: "untrimmed protected tool", content: true, protected: true},
+		{name: "completed failing terminal", completed: true, terminal: true, rawOutput: raw, want: redacted},
+		{name: "completed raw exit code", completed: true, rawOutput: rawExit, want: redacted},
+		{name: "stored snippet wins", presentation: stored, want: *stored.ErrorSnippet},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			call := schema.ToolCall{
+				ToolCallID: "patch", Title: "apply_patch", Kind: new(schema.ToolKindEdit),
+				Status: projectionStatus(schema.ToolCallStatusFailed), RawOutput: test.rawOutput,
+			}
+			if test.protected {
+				call.Title = "mj-agents.send_message"
+			}
+			if test.completed {
+				call.Status = projectionStatus(schema.ToolCallStatusCompleted)
+			}
+			if test.content {
+				call.Content = []schema.ToolCallContent{{
+					Kind:    schema.ToolCallContentKindContent,
+					Content: &schema.Content{Content: textBlock(colored)},
+				}}
+			}
+			body := core.TranscriptBodyTool{
+				Call:         core.OpaqueToolCallFromValue(transcriptTestJSON(call)),
+				Presentation: &test.presentation,
+			}
+			if test.terminal {
+				body.TerminalOutputs = []core.TerminalOutputRecord{{TerminalID: "term", ExitCode: new(uint32(7))}}
+			}
+			text := TranscriptItemDrawnText(&core.TranscriptItem{StableID: "patch", Body: body})
+			if strings.Contains(text, secret) || (test.want != redacted && strings.Contains(text, failure)) {
+				t.Errorf("unexpected diagnostic in %q", text)
+			}
+			if test.want != "" && strings.Count(text, test.want) != 1 {
+				t.Errorf("want one %q in %q", test.want, text)
+			}
+			if test.terminal && strings.Count(text, "exited 7") != 1 {
+				t.Errorf("missing exit in %q", text)
+			}
+		})
+	}
+}
+
+func TestFlatRowsRedactStoredErrorSnippetWithoutRecutting(t *testing.T) {
+	const secret = "sk-abcdef012345678901234567890123"
+	const diagnostic = "patch rejected: " + secret
+	const redacted = "apply_patch\npatch rejected: [redacted:openai]"
+	// A decoded JSON message can be longer than the plain first-line cap.
+	long := strings.Repeat("context ", 20) + "missing line"
+	for _, test := range []struct{ name, stored, want string }{
+		{"plain credential", diagnostic, redacted},
+		{"colored credential", strings.Replace(diagnostic, "abc", "abc\x1b[31m", 1) + "\x1b[0m", redacted},
+		{"decoded JSON message", long, "apply_patch\n" + long},
+		{"controls only", "\x1b[31m \x1b[0m", "apply_patch"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			p := core.ToolCallPresentation{DetailTrimmed: true, ErrorSnippet: new(test.stored)}
+			item := core.TranscriptItem{Body: core.TranscriptBodyTool{
+				Call: core.OpaqueToolCallFromValue(transcriptTestJSON(schema.ToolCall{
+					ToolCallID: "patch", Title: "apply_patch", Status: projectionStatus(schema.ToolCallStatusFailed),
+				})),
+				Presentation: &p,
+			}}
+			if got := TranscriptItemDrawnText(&item); got != test.want {
+				t.Errorf("got %q, want %q", got, test.want)
+			}
+			if p.ErrorSnippet == nil || *p.ErrorSnippet != test.stored {
+				t.Error("rendering changed the stored snippet")
+			}
+		})
+	}
+}
+
+func TestFlatRowsOmitSuccessfulEditAndPrivateToolText(t *testing.T) {
+	for _, test := range []struct {
+		title  string
+		status schema.ToolCallStatus
+	}{
+		{"Editing files", schema.ToolCallStatusCompleted},
+		{"mj-agents.send_message", schema.ToolCallStatusFailed},
+	} {
+		session := core.MaterializedSessionEmpty("session-1")
+		projectionApplyObservation(t, &session, projectionToolCall(schema.ToolCall{
+			ToolCallID: "edit", Title: test.title, Kind: new(schema.ToolKindEdit),
+			Status: projectionStatus(test.status),
+			Content: []schema.ToolCallContent{{
+				Kind:    schema.ToolCallContentKindContent,
+				Content: &schema.Content{Content: textBlock("private output")},
+			}},
+			RawOutput: transcriptTestJSON(map[string]string{"error": "private diagnostic"}),
+		}))
+		item := session.Transcript[0]
+		for _, compact := range []bool{false, true} {
+			if compact && !CompactToolCallForRetention(&item.Body) {
+				t.Fatal("expected compaction")
+			}
+			if text := TranscriptItemDrawnText(item); strings.Contains(text, "private") {
+				t.Fatalf("unexpected detail in %q", text)
+			}
+		}
+	}
+}
+
+func TestNestedToolErrorJSONRedaction(t *testing.T) {
+	const secret = "sk-abcdef012345678901234567890123"
+	colored := strings.Replace(secret, "abc", "abc\x1b[31m", 1) + "\x1b[0m"
+	for _, test := range []struct {
+		name  string
+		value any
+	}{
+		{"object", map[string]any{"cause": colored}},
+		{"array", []any{"rejected", colored, map[string]any{"cause": colored}}},
+		{"key", map[string]any{colored: "rejected"}},
+		{"non-string error", map[string]any{"message": "\x1b[0m", "error": []any{colored}}},
+		{"controls-only error", map[string]any{"error": "\x1b[0m", "cause": colored}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			original := transcriptTestJSON(test.value)
+			raw := transcriptTestJSON(map[string]any{"error": test.value})
+			// Detail keeps the provider's words. The flat row and stored
+			// snippet must additionally redact every occurrence of the token.
+			detail := ToolErrorDetail(raw)
+			if detail == nil || !strings.Contains(*detail, secret) || strings.Contains(*detail, `\u001b`) {
+				t.Errorf("expected sanitized detail for %s", original)
+			}
+			snippet, ok := ToolErrorSnippet(string(original))
+			if !ok {
+				t.Fatal("missing JSON snippet")
+			}
+			item := &core.TranscriptItem{Body: core.TranscriptBodyTool{
+				Call: core.OpaqueToolCallFromValue(transcriptTestJSON(schema.ToolCall{
+					ToolCallID: "patch", Title: "apply_patch", Status: projectionStatus(schema.ToolCallStatusFailed), RawOutput: raw,
+				})),
+			}}
+			drawn := strings.TrimPrefix(TranscriptItemDrawnText(item), "apply_patch\n")
+			body := item.Body.(core.TranscriptBodyTool)
+			body.Presentation = &core.ToolCallPresentation{DetailTrimmed: true, ErrorSnippet: new(string(original))}
+			item.Body = body
+			stored := strings.TrimPrefix(TranscriptItemDrawnText(item), "apply_patch\n")
+			want := strings.ReplaceAll(string(original), projectionJSONText(t, colored), `"[redacted:openai]"`)
+			want = strings.ReplaceAll(want, `\u001b[0m`, "")
+			for _, got := range []string{snippet, drawn, stored} {
+				projectionAssertJSONEqual(t, json.RawMessage(got), json.RawMessage(want), "redacted diagnostic")
+			}
+		})
+	}
+}
+
+func TestLegacyDiagnosticProtectedTool(t *testing.T) {
+	item := core.TranscriptItem{Body: core.TranscriptBodyTool{
+		Call: core.OpaqueToolCallFromValue(transcriptTestJSON(schema.ToolCall{
+			ToolCallID: "send", Title: "mj-agents.send_message", Status: projectionStatus(schema.ToolCallStatusFailed),
+		})),
+		Presentation:    &core.ToolCallPresentation{DetailTrimmed: true, ErrorSnippet: new("private message")},
+		TerminalOutputs: []core.TerminalOutputRecord{{TerminalID: "term", Output: core.NewPackedText("terminal output"), ExitCode: new(uint32(7))}},
+	}}
+	if got := TranscriptItemDrawnText(&item); strings.Contains(got, "private") || !strings.Contains(got, "terminal output") || !strings.Contains(got, "exited 7") {
+		t.Errorf("expected only terminal details in %q", got)
+	}
+}
+
+func TestEscapedDiagnostic(t *testing.T) {
+	const token = "sk-abc\x1b[31mdef012345678901234567890123\x1b[0m"
+	scalar := projectionJSONText(t, token)
+	pad := strings.Repeat("界", 150)
+	long := strings.Repeat("x", 8192)
+	object := `{"cause":` + scalar + `,"tail":"` + long + `"}`
+	array := `["` + long[:8130] + `",` + scalar + `,"` + long + `"]`
+	quoted := projectionJSONText(t, token+long)
+	const path = `"C:\Users\dev\foo.go": syntax error`
+	const plain = `{"cause":"missing line…`
+	const build = `[1/4] C:\build\file.go: failed`
+	const denied = `[ERROR] C:\project\file.go: access denied`
+	const quotedPath = `"C:\project\file.go": access denied`
+	const partialPath = `{"path":"C:\\u001b\\file.go…`
+	const newPath = `{"path":"C:\\Users\\new\\file…`
+	report := `{"path":"C:\\build\\file.go","cause":"first\nsecond","tail":"` + long + `"}`
+	for _, tc := range []struct{ name, input, want, source string }{
+		{"scalar", scalar, `"[redacted:openai]"`, "output"},
+		{"long scalar", projectionJSONText(t, token+pad), OneLine(`"[redacted:openai]`+pad+`"`, 120), "output"},
+		{"object ellipsis", OneLine(object, toolErrorJSONMaxRunes), "[omitted]", "stored"},
+		{"quoted ellipsis", OneLine(quoted, ToolErrorLineMaxRunes), "[omitted]", "stored"},
+		{"first error line", *firstErrorLine(object, true), "[omitted]", "legacy"},
+		{"array near cut", array[:8192], "[omitted]", "output"},
+		{"quoted native cut", quoted[:8192], "[omitted]", "output"},
+		{"escape in partial line", `"cause":` + scalar + ",", "[omitted]", "stored"},
+		{"escaped final quote", `"unfinished \"`, "[omitted]", "stored"},
+		{"Windows path", path, path, "stored"},
+		{"clipped report", report, OneLine(report, toolErrorJSONMaxRunes), "clipped"},
+		{"password", `{"password":"winter-example"}`, `{"password":"[redacted:credential]"}`, "stored"},
+		{"authorization", `{"Authorization":"Custom opaque-value"}`, `{"Authorization":"[redacted:credential]"}`, "stored"},
+		{"nested key", `{"cause":{"api_key":"opaque-secret"}}`, `{"cause":{"api_key":"[redacted:credential]"}}`, "stored"},
+		{"colored key", `{"pass\u001b[31mword":"winter-example"}`, `{"password":"[redacted:credential]"}`, "stored"},
+		{"credential object", `{"password":{"value":"winter-example"}}`, `{"password":"[redacted:credential]"}`, "stored"},
+		{"partial password", `{"password":"winter-example","tail":"…`, "[omitted]", "stored"},
+		{"error prefix", denied, denied, "stored"},
+		{"build prefix", build, build, "stored"},
+		{"quoted path", quotedPath, quotedPath, "stored"},
+		{"partial path", partialPath, partialPath, "stored"},
+		{"partial new path", newPath, newPath, "stored"},
+		{"partial newline", `{"cause":"first\nsecond…`, "[omitted]", "stored"},
+		{"newline before Basic", `{"cause":"first\nBasic dGVzdDphYmM=…`, "[omitted]", "stored"},
+		{"carriage return before Basic", `{"cause":"first\rBasic dGVzdDphYmM=…`, "[omitted]", "stored"},
+		{"tab before Basic", `{"cause":"first\tBasic dGVzdDphYmM=…`, "[omitted]", "stored"},
+		{"escaped quoted token", `{"cause":"--token \"secret with spaces\"…`, "[omitted]", "stored"},
+		{"early unicode", `{"cause":"\u001b[31mfailed","tail":"…`, "[omitted]", "stored"},
+		{"cut after unicode", `{"cause":"failed\u001b`, "[omitted]", "stored"},
+		{"cut inside unicode", `{"cause":"failed\u00`, "[omitted]", "stored"},
+		{"escaped slash", `{"cause":"failed\/…`, "[omitted]", "stored"},
+		{"safe password preview", `{"password":"[redacted:credential]","text":"x…`, `{"password":"[redacted:credential]","text":"x…`, "stored"},
+		{"nested pending value", `{"items":[1,{"api-key":"opaque…`, "[omitted]", "stored"},
+		{"credential after array", `{"items":[{"id":1}],"password":…`, `{"items":[{"id":1}],"password":…`, "stored"},
+		{"syntax error after JSON", `{"message":"x"} trailing`, `{"message":"x"} trailing`, "stored"},
+		{"plain truncated", plain, plain, "stored"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			snippet, ok := ToolErrorSnippet(tc.input)
+			if !ok || snippet != tc.want {
+				t.Errorf("snippet %.150q, want %.150q", snippet, tc.want)
+			}
+			call := schema.ToolCall{ToolCallID: "patch", Title: "apply_patch", Status: projectionStatus(schema.ToolCallStatusFailed)}
+			p := core.ToolCallPresentation{DetailTrimmed: tc.source != "output"}
+			switch tc.source {
+			case "clipped":
+				p.ErrorSnippet = &snippet
+			case "stored":
+				p.ErrorSnippet = &tc.input
+			case "legacy":
+				p.FirstErrorLine = &tc.input
+			case "output":
+				call.Content = []schema.ToolCallContent{{Kind: schema.ToolCallContentKindContent, Content: &schema.Content{Content: textBlock(tc.input)}}}
+			}
+			item := core.TranscriptItem{Body: core.TranscriptBodyTool{Call: core.OpaqueToolCallFromValue(transcriptTestJSON(call)), Presentation: &p}}
+			if got := TranscriptItemDrawnText(&item); got != "apply_patch\n"+tc.want {
+				t.Errorf("row %.150q, want diagnostic %.150q", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestCredentialMarkerCuts(t *testing.T) {
+	const prefix = `{"message":"context","password"`
+	const safe = prefix + `:"[redacted:credential]"}`
+	call := core.OpaqueToolCallFromValue(transcriptTestJSON(schema.ToolCall{
+		ToolCallID: "patch", Title: "apply_patch", Status: projectionStatus(schema.ToolCallStatusFailed),
+	}))
+	check := func(fragment, want string) {
+		t.Helper()
+		p := &core.ToolCallPresentation{DetailTrimmed: true, ErrorSnippet: &fragment}
+		item := core.TranscriptItem{Body: core.TranscriptBodyTool{Call: call, Presentation: p}}
+		if got := TranscriptItemDrawnText(&item); got != "apply_patch\n"+want {
+			t.Errorf("stored %q drew %q, want %q", fragment, got, want)
+		}
+	}
+	for cut := 1; cut < len(safe); cut++ {
+		fragment := safe[:cut] + "…"
+		check(fragment, fragment)
+	}
+	for _, tail := range []string{`"w`, `"[redacted:credential]x`, "tr", "12", `"\\`, "{", "["} {
+		check(prefix+":"+tail+"…", "[omitted]")
+	}
+	// Exercise a real retention cut inside the replacement, after a public field.
+	const start = `{"context":"`
+	const end = `","password":"[redacted`
+	pad := strings.Repeat("x", toolErrorJSONMaxRunes-len(start)-len(end)-1)
+	want := start + pad + end + "…"
+	got, ok := ToolErrorSnippet(start + pad + `","password":"private"}`)
+	if !ok || got != want {
+		t.Fatalf("expected a sanitized snippet ending in %q", end+"…")
+	}
+	check(got, want)
+}

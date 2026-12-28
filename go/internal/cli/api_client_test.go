@@ -976,3 +976,11 @@ func TestMessageReceiptReadsRecipientTitleOutsideStrictJSON(t *testing.T) {
 		t.Fatalf("JSON receipt = %s, %v", got, err)
 	}
 }
+
+func TestProbeAPIStatusAdviceNamesInstance(t *testing.T) {
+	t.Setenv("MJ_INSTANCE", "-work")
+	err := probeAPI(t.Context(), http.DefaultClient, "://invalid")
+	if err == nil || !strings.Contains(err.Error(), "`mj --instance=-work daemon status`") {
+		t.Fatalf("unexpected probe error: %v", err)
+	}
+}

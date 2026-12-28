@@ -1034,10 +1034,8 @@ func action(ctx context.Context, state *serverState, r *http.Request) (*Response
 				autoPrimarySelection.ProfileID, model, err.Error()))
 		}
 	}
-	if _, created := decoded.(ControllerActionNew); created {
-		if notice := accepted.NoticeIn(requestLocalizer(ctx)); notice != nil {
-			return JSONResponse(http.StatusAccepted, map[string]string{"notice": *notice}), nil
-		}
+	if notice := accepted.NoticeIn(requestLocalizer(ctx)); notice != nil {
+		return JSONResponse(http.StatusAccepted, map[string]string{"notice": *notice}), nil
 	}
 	return StatusResponse(http.StatusAccepted), nil
 }
@@ -1047,7 +1045,7 @@ func action(ctx context.Context, state *serverState, r *http.Request) (*Response
 // the selected host.
 func identifyRawProject(action *ControllerAction) {
 	created, ok := (*action).(ControllerActionNew)
-	if !ok || created.ProjectDirectory == nil || created.BundleID != "" {
+	if !ok || created.DirectoryLaunch || created.ProjectDirectory == nil || created.BundleID != "" {
 		return
 	}
 	created.BundleID = core.RawProjectContextID(*created.ProjectDirectory)
@@ -1101,7 +1099,7 @@ func createBundle(ctx context.Context, state *serverState, r *http.Request) (*Re
 	default:
 		return nil, apiErrorBadRequestf("provide either source or sources, but not both")
 	}
-	created, err := createBundleResponse(ctx, state, source, exactSources, false, request.IncludeProject)
+	created, err := createBundleResponse(ctx, state, source, exactSources, request.IncludeProject)
 	if err != nil {
 		return nil, err
 	}
@@ -1119,14 +1117,6 @@ func validateBundleSource(source string) error {
 	return nil
 }
 
-func requestBundle(ctx context.Context, state *serverState, source string, exactSources *[]string, discovered bool) (string, error) {
-	created, err := createBundleResponse(ctx, state, source, exactSources, discovered, false)
-	if err != nil {
-		return "", err
-	}
-	return created.BundleID, nil
-}
-
 func mutationAdmission(state *serverState, label string) (*core.UpgradeWork, error) {
 	admission, err := state.upgradeGate.EnterUnlessDraining(label)
 	if err != nil {
@@ -1137,7 +1127,7 @@ func mutationAdmission(state *serverState, label string) (*core.UpgradeWork, err
 
 // createBundleResponse hands the admission to the backend, which releases it
 // when the bundle is created or refused.
-func createBundleResponse(ctx context.Context, state *serverState, source string, exactSources *[]string, discovered, includeProject bool) (CreateBundleResponse, error) {
+func createBundleResponse(ctx context.Context, state *serverState, source string, exactSources *[]string, includeProject bool) (CreateBundleResponse, error) {
 	admission, err := mutationAdmission(state, "bundle creation")
 	if err != nil {
 		return CreateBundleResponse{}, err
@@ -1147,7 +1137,7 @@ func createBundleResponse(ctx context.Context, state *serverState, source string
 		admission.Release()
 		return CreateBundleResponse{}, err
 	}
-	result, err := backend.CreateBundle(ctx, source, exactSources, discovered, includeProject, admission)
+	result, err := backend.CreateBundle(ctx, source, exactSources, includeProject, admission)
 	if err != nil {
 		return CreateBundleResponse{}, err
 	}
@@ -2130,6 +2120,16 @@ func ValidateResumePreflight(sessionID string, profileID *string, targetID strin
 // ValidateNewPreflight validates a new-session preflight request against a
 // snapshot, as the action itself would.
 func ValidateNewPreflight(request *client.NewSessionPreflightRequest, snapshot *ViewerSnapshot) error {
+	return validateNewPreflight(request, snapshot, false)
+}
+
+// ValidateNewPreflightBeforeDiscovery checks an isolated directory launch
+// before Git resolves the bundle to validate.
+func ValidateNewPreflightBeforeDiscovery(request *client.NewSessionPreflightRequest, snapshot *ViewerSnapshot) error {
+	return validateNewPreflight(request, snapshot, true)
+}
+
+func validateNewPreflight(request *client.NewSessionPreflightRequest, snapshot *ViewerSnapshot, directoryLaunch bool) error {
 	// Auto (Primary) and provider load-balancing submit an empty profile_id;
 	// preflight only validates target, bundle, and mounts, while actual
 	// profile resolution runs when session creation starts.
@@ -2146,6 +2146,7 @@ func ValidateNewPreflight(request *client.NewSessionPreflightRequest, snapshot *
 		BundleID:         request.BundleID,
 		TargetID:         request.TargetID,
 		ProjectDirectory: request.ProjectDirectory,
+		DirectoryLaunch:  directoryLaunch,
 		AdditionalMounts: request.AdditionalMounts,
 	}
 	return validateNewAction(action, snapshot)

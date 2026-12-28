@@ -118,7 +118,7 @@ func (c *Controller) ResumeSessionWithConfirmedLoss(ctx context.Context, session
 	)
 }
 
-func (c *Controller) resumeSessionForCrossTargetMove(ctx context.Context, operation *core.MoveOperation, executor core.CommandExecutor) (core.MaterializedSession, error) {
+func (c *Controller) resumeSessionForCrossTargetMove(ctx context.Context, operation *core.MoveOperation, machineFingerprint string, executor core.CommandExecutor) (core.MaterializedSession, error) {
 	sessionID := operation.Selection.SessionID
 	if operation.Selection.ProfileID == nil {
 		return core.MaterializedSession{}, errors.New("move profile is unresolved")
@@ -137,8 +137,7 @@ func (c *Controller) resumeSessionForCrossTargetMove(ctx context.Context, operat
 		profileID,
 		targetID,
 		store.SessionResumeOptions{
-			AdditionalMounts:   nil,
-			ResourceAllocation: nil,
+			MachineFingerprint: machineFingerprint,
 			DiscardQueue:       true,
 		},
 		nil,
@@ -443,8 +442,8 @@ func (c *Controller) resumeSessionWithOriginUnderPermit(ctx context.Context, ses
 				alternateErrorText(environment.value),
 			)
 		case resumeEnvironmentAbsent:
-			if _, noSource := selection.Source.(restoreSourceNone); noSource && len(selection.Failures) > 0 {
-				return none, fmt.Errorf("no recovery copy verifies: %s", selection.Failures.text())
+			if _, err := selection.intoSource(); err != nil {
+				return none, err
 			}
 			if _, mirror := selectedSource.(restoreSourceMirror); mirror {
 				// A published mirror is a recovery copy even when no legacy
@@ -459,7 +458,7 @@ func (c *Controller) resumeSessionWithOriginUnderPermit(ctx context.Context, ses
 				record.Target = nil
 				record.State = core.SessionStateLost
 				record.UpdatedAt = now()
-				refusal := core.RefusalPreconditionf("The target is confirmed absent and this session has no checkpoint to restore. Run `mj destroy --session %s` to clean up its remaining resources.", sessionID).Final()
+				refusal := core.RefusalPreconditionf("The target is confirmed absent and this session has no checkpoint to restore. Run `%s` to clean up its remaining resources.", core.MjCommand("destroy --session "+sessionID)).Final()
 				reason := refusal.Message()
 				record.LastError = &reason
 				saved, err := store.SaveLostIfNoCheckpoint(record)
@@ -480,8 +479,10 @@ func (c *Controller) resumeSessionWithOriginUnderPermit(ctx context.Context, ses
 			}
 		}
 	}
-	if _, noSource := selection.Source.(restoreSourceNone); (moveOperation == nil || moveOperation.SourceSnapshot == nil) && noSource && len(selection.Failures) > 0 {
-		return none, fmt.Errorf("no recovery copy verifies: %s", selection.Failures.text())
+	if moveOperation == nil || moveOperation.SourceSnapshot == nil {
+		if _, err := selection.intoSource(); err != nil {
+			return none, err
+		}
 	}
 	if err := c.ensureRecoveryCopyOwned(selectedSource, sessionID); err != nil {
 		return none, err
@@ -1124,6 +1125,7 @@ func (c *Controller) resumeSessionWithOriginUnderPermit(ctx context.Context, ses
 		return none, errors.New("resume target disappeared")
 	}
 	runtimeSettings := core.TargetRuntimeSettingsFromTemplateWithGuardian(resumeTemplate, c.Config.Guardian)
+	runtimeSettings.MachineFingerprint = options.MachineFingerprint
 	record.TargetRuntime = &runtimeSettings
 	if machineID, ok := c.Config.TemplateMachineID(targetID); ok {
 		record.MachineID = &machineID
@@ -1186,6 +1188,7 @@ func (c *Controller) resumeSessionWithOriginUnderPermit(ctx context.Context, ses
 	// "remember this size" choice does, and a resumed size is often
 	// inherited or a default.
 	if err := store.AcceptResumedSession(c.State.Sessions.GetShared(sessionID), &requests); err != nil {
+		*c.State.Sessions.GetMut(sessionID) = previous
 		return none, err
 	}
 	if requests.RebindWorkspaceID != nil {
@@ -2108,7 +2111,15 @@ func (c *Controller) resumeDirectoryMissing(previous *core.SessionRecord, target
 
 // An attached Resume uses the files already in the directory.
 func attachedGitGuidance(sessionID string) l10n.Message {
-	return l10n.Msg("Resume does not restore these Git changes. Before resuming, export uncommitted edits with `mj export --session %s --kind patch --out edits.patch` and unpushed commits with `mj export --session %s --kind bundle --out edits.bundle`.", sessionID, sessionID)
+	return l10n.Msg("Resume does not restore these Git changes. Before resuming, export uncommitted edits with `%s` and unpushed commits with `%s`.",
+		core.MjCommand("export --session "+sessionID+" --kind patch --out edits.patch"),
+		core.MjCommand("export --session "+sessionID+" --kind bundle --out edits.bundle"))
+}
+
+// Keep translations for stored guidance from before instance-aware commands.
+var _ = []l10n.Message{
+	l10n.Msg("Resume does not restore these Git changes. Before resuming, export uncommitted edits with `mj export --session %s --kind patch --out edits.patch` and unpushed commits with `mj export --session %s --kind bundle --out edits.bundle`.", "", ""),
+	l10n.Msg("The target is confirmed absent and this session has no checkpoint to restore. Run `mj destroy --session %s` to clean up its remaining resources.", ""),
 }
 
 // A failed replacement must not offer the synthetic prompt to a later manual resume.

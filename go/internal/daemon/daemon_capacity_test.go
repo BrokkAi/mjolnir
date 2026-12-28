@@ -42,7 +42,7 @@ func (r *RuntimeState) containerCapacityReservations() map[string]containerCapac
 // reserveContainerCapacity joins or installs a session's reservation.
 func (r *RuntimeState) reserveContainerCapacity(t *testing.T, sessionID string, input *containerCapacityInput, allocation core.SessionResourceAllocation) containerCapacityLease {
 	t.Helper()
-	wanted := containerCapacityReservation{hostID: input.hostID, allocation: allocation}
+	wanted := containerCapacityReservation{placement: core.ContainerPlacement{HostID: input.hostID}, allocation: allocation}
 	lease, joined, err := r.joinedContainerCapacityLease(sessionID, wanted)
 	if err != nil {
 		t.Fatal(err)
@@ -545,7 +545,7 @@ func TestReservationReplacesTheSameSessionsActiveCommitment(t *testing.T) {
 		active.ID: {
 			leases:     1,
 			hardMemory: false,
-			hostID:     "local",
+			placement:  core.ContainerPlacement{HostID: "local"},
 			allocation: container(4, 8<<30),
 		},
 	}
@@ -580,7 +580,7 @@ func TestSameHostMoveTracksTheSourceUntilItsDurableStop(t *testing.T) {
 		source.ID: {
 			leases:     1,
 			hardMemory: false,
-			hostID:     "local",
+			placement:  core.ContainerPlacement{HostID: "local"},
 			allocation: container(2, 4<<30),
 		},
 	}
@@ -625,7 +625,7 @@ func TestCrossHostMoveChargesEachDeploymentHostOnce(t *testing.T) {
 		source.ID: {
 			leases:     1,
 			hardMemory: false,
-			hostID:     "ssh:docker",
+			placement:  core.ContainerPlacement{HostID: "ssh:docker"},
 			allocation: container(4, 8<<30),
 		},
 	}
@@ -830,7 +830,12 @@ func TestRuntimeCapacityProjectionIncludesTheMoveReservation(t *testing.T) {
 		}
 		var publisher containerCapacityProjection
 		retired := store.RetiredContainerAllocations{}
-		projection := publisher.project(state, hosts, &sessions.Sessions, state.containerCapacityReservations(), retired)
+		hostProjection := newHostCapacityProjection(state.capacityFeed())
+		publish := func() core.SharedSnapshot[map[string]wiretypes.RuntimeContainerCapacity] {
+			hostProjection.project(hosts)
+			return publisher.project(hostProjection.inputs, &sessions.Sessions, state.containerCapacityReservations(), retired)
+		}
+		projection := publish()
 
 		if got, want := (*projection.Get())["local"].Capacity.Committed, (core.HostContainerSize{Cpus: 9, MemoryBytes: 18 << 30}); got != want {
 			t.Fatalf("committed = %+v, want %+v", got, want)
@@ -844,12 +849,12 @@ func TestRuntimeCapacityProjectionIncludesTheMoveReservation(t *testing.T) {
 		for index := 0; index < 20; index++ {
 			sessions.Sessions.GetMut("history-000001").Title = fmt.Sprintf("history %d", index)
 			sessions.Sessions.GetMut(source.ID).Title = fmt.Sprintf("live %d", index)
-			if !projection.PtrEq(publisher.project(state, hosts, &sessions.Sessions, state.containerCapacityReservations(), retired)) {
+			if !projection.PtrEq(publish()) {
 				t.Fatalf("title edit %d republished the capacity", index)
 			}
 		}
 		lease.Drop()
-		released := publisher.project(state, hosts, &sessions.Sessions, state.containerCapacityReservations(), retired)
+		released := publish()
 		if got := (*released.Get())["local"].Capacity.Committed.Cpus; got != 8 {
 			t.Fatalf("committed cpus after the release = %d, want 8", got)
 		}
@@ -857,7 +862,7 @@ func TestRuntimeCapacityProjectionIncludesTheMoveReservation(t *testing.T) {
 			t.Fatalf("held publication stays immutable: committed cpus = %d, want 9", got)
 		}
 		sessions.Sessions.GetMut(source.ID).State = core.SessionStateStopped
-		stopped := publisher.project(state, hosts, &sessions.Sessions, state.containerCapacityReservations(), retired)
+		stopped := publish()
 		if got := (*stopped.Get())["local"].Capacity.Committed.Cpus; got != 0 {
 			t.Fatalf("committed cpus after the stop = %d, want 0", got)
 		}
@@ -866,11 +871,26 @@ func TestRuntimeCapacityProjectionIncludesTheMoveReservation(t *testing.T) {
 			resized.LogicalCores = 12
 			reading.latest.Usage = &resized
 		})
-		resized := publisher.project(state, hosts, &sessions.Sessions, state.containerCapacityReservations(), retired)
+		resized := publish()
 		if got := (*resized.Get())["local"].Capacity.Remaining.Cpus; got != 12 {
 			t.Fatalf("remaining cpus after the resize = %d, want 12", got)
 		}
-		if got := *publisher.project(state, nil, &sessions.Sessions, state.containerCapacityReservations(), retired).Get(); len(got) != 0 {
+		editReading(func(reading *capacityReading) {
+			pool := *reading.latest.Usage
+			pool.MemoryPool = true
+			reading.latest.Usage = &pool
+		})
+		for _, cpus := range []uint64{4, 6} {
+			source.TargetRuntime = &core.TargetRuntimeSettings{ContainerSettings: &core.ContainerSettings{
+				UnconfirmedResize: &core.SessionResourceAllocationContainer{Cpus: cpus, MemoryBytes: 12 << 30},
+			}}
+			sessions.Sessions.Insert(source.ID, source)
+			pending := publish()
+			if got := (*pending.Get())["local"].Capacity.Committed.Cpus; got != cpus {
+				t.Errorf("projected CPUs = %d, want pending %d", got, cpus)
+			}
+		}
+		if got := *publisher.project(nil, &sessions.Sessions, state.containerCapacityReservations(), retired).Get(); len(got) != 0 {
 			t.Fatalf("a configuration with no targets published %d hosts", len(got))
 		}
 	})
@@ -1297,7 +1317,7 @@ func TestContainersStayChargedToTheHostTheyWereCreatedOn(t *testing.T) {
 		})
 	}
 	reservedOn := func(host string, size core.SessionResourceAllocation) map[string]containerCapacityReservation {
-		return map[string]containerCapacityReservation{"session": {leases: 1, hostID: "ssh:" + host, allocation: size}}
+		return map[string]containerCapacityReservation{"session": {leases: 1, placement: core.ContainerPlacement{HostID: "ssh:" + host}, allocation: size}}
 	}
 	retired := func(charges ...core.ContainerCharge) store.RetiredContainerAllocations {
 		allocations := core.NewSnapshotMap[string, []core.ContainerCharge]()
@@ -1380,4 +1400,63 @@ func TestAnOwnerViewKeepsAReservationWhoseRecordItHasNotSeen(t *testing.T) {
 	if after := withOwner(state, committed); during != 8 || after != 8 {
 		t.Fatalf("committed cpus = %d during the release and %d after it, want 8", during, after)
 	}
+}
+
+func TestNitroBudgetsFollowChargesWithoutAnotherProbe(t *testing.T) {
+	const gib = 1 << 30
+	var hosts []containerCapacityInput
+	for _, id := range []string{"a", "b"} {
+		target := core.DeploymentCapacityTarget{
+			ID: "ssh:" + id, TargetIDs: []string{id},
+			StableIdentity: &core.HostCapacityIdentity{NitroPool: true, NitroTargetIDs: []string{id}},
+		}
+		hosts = append(hosts, newContainerCapacityInput(&capacityMachine{
+			DeploymentCapacityTarget: target,
+			machineMembership:        machineMembership{fingerprint: id, byConnection: map[string]string{"old": "b"}},
+			reading: capacityReadingWith(target, core.DeploymentCapacityUsage{
+				LogicalCores: 16, MemoryPool: true, MemoryTotalBytes: 8 * gib,
+				PhysicalMemory: &core.HostMemoryUsage{TotalBytes: 9 * gib},
+			}),
+		}))
+	}
+
+	var publisher containerCapacityProjection
+	records := core.NewSnapshotMap[string, core.SessionRecord]()
+	reservations := map[string]containerCapacityReservation{}
+	retired := core.NewSnapshotMap[string, []core.ContainerCharge]()
+	check := func(mixed, complete bool) {
+		t.Helper()
+		published := *publisher.project(hosts, &records, reservations, retired).Get()
+		key := "ssh:a"
+		want := len(hosts)
+		if mixed {
+			want++
+			if published[key].Capacity.Total.MemoryBytes != 9*gib {
+				t.Fatalf("missing physical budget on A: %+v", published)
+			}
+			key = nitroCapacityKey(key)
+		}
+		if len(published) != want {
+			t.Fatalf("unexpected budgets: %+v", published)
+		}
+		if b := published["ssh:b"].Capacity; b.Total.MemoryBytes != 8*gib || b.Remaining.MemoryBytes != 8*gib {
+			t.Fatalf("old login now points to B but its container belongs to A: %+v", b)
+		}
+		pool := published[key].Capacity
+		admitted := capacityWithReservationsAfter(&hosts[0], true, nil, reservations, nil, retired)
+		if pool != admitted || pool.Total.MemoryBytes != 8*gib || pool.Complete != complete || pool.Refuses(container(2, 8*gib), true) != mixed {
+			t.Fatalf("mixed=%t complete=%t: published %+v, admission %+v", mixed, complete, published, admitted)
+		}
+	}
+
+	placement := core.ContainerPlacement{HostID: "ssh:b", Connection: "old", MachineFingerprint: "a"}
+	check(false, true)
+	reservations["moving"] = containerCapacityReservation{placement: placement, allocation: container(2, 4*gib)}
+	check(true, true)
+	delete(reservations, "moving")
+	check(false, true)
+	retired.Insert("old", []core.ContainerCharge{{ContainerPlacement: placement}})
+	check(true, false)
+	retired.Remove("old")
+	check(false, true)
 }

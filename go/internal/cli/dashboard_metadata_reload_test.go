@@ -54,7 +54,7 @@ func TestAFailedMetadataReadStillReportsTheSavedChange(t *testing.T) {
 			name:     "container settings",
 			mutation: "PUT /api/v1/sessions/session-1/container-settings",
 			response: `{"preview":null}`,
-			want:     "Container settings saved for session-; applies when it is next recreated.",
+			want:     "Container settings saved for session-.",
 			rereads:  true,
 		},
 		{
@@ -462,7 +462,7 @@ func TestContainerMetadataAfterChange(t *testing.T) {
 				c.applyDashboardIoUpdate(nextUpdate(ctx, t, c))
 			} else {
 				save(1, heldMetadataRead.fail)
-				if notice, _ := c.dashboard.Notice(); notice != "Container settings saved for session-; applies when it is next recreated." {
+				if notice, _ := c.dashboard.Notice(); notice != "Container settings saved for session-." {
 					t.Errorf("notice %q", notice)
 				}
 			}
@@ -851,5 +851,72 @@ func TestContainerEditorUsesNewerHistoryReceivedWhileLoading(t *testing.T) {
 	save := saveMetadataEditor(t, c.dashboard).(tui.DashboardActionSaveContainerSettings)
 	if !slices.Equal(save.ForgottenMountSources, []string{"/snapshot/2"}) {
 		t.Fatalf("forgot %v, want the newer suggestion", save.ForgottenMountSources)
+	}
+}
+
+func TestMoveResizeJSONAndDashboardNotice(t *testing.T) {
+	if rerunInIsolatedChild(t, "MJ_TEST_MOVE_RESIZE") {
+		return
+	}
+	daemon := newMetadataStandIn(t)
+	const prepare = `{"container_resize":true,"selection":{"session_id":"session-1"}}`
+	var preparation core.MovePreparation
+	check(t, json.Unmarshal([]byte(prepare), &preparation))
+	for _, tc := range []struct {
+		outcome, notice string
+	}{
+		{"completed", "Container settings saved for build."},
+		{"interrupted", "The resize was accepted and will continue when the daemon resumes."},
+		{"container-resize-deferred", "Size saved for the next container."},
+		{"failed", ""},
+		{"lost reply", ""},
+	} {
+		t.Run(tc.outcome, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+			defer cancel()
+			reply := `{"operation_id":"op","session_id":"session-1","outcome":"` + tc.outcome + `"}`
+			if tc.outcome == "lost reply" {
+				reply = "{" // Response cut off before the outcome.
+			}
+			daemon.mutations = map[string]string{
+				"POST /api/v1/moves/prepare":                     prepare,
+				"POST /api/v1/sessions/session-1/lifecycle/move": reply,
+			}
+			cpus, memory := uint64(6), uint64(12)
+			var moveErr error
+			output := captureStdout(t, func() error {
+				moveErr = moveSession(ctx, moveArgs{session: "session-1", yes: true, json: true, cpus: &cpus, memoryGiB: &memory})
+				return nil
+			})
+			if (moveErr == nil) != (tc.notice != "") {
+				t.Fatalf("move error %v, output %q", moveErr, output)
+			}
+			if tc.outcome == "lost reply" {
+				if output != "" {
+					t.Errorf("unknown outcome printed %q", output)
+				}
+				return
+			}
+			var got core.MoveOutcome
+			check(t, json.Unmarshal([]byte(output), &got))
+			if got.Outcome != tc.outcome || got.OperationID != "op" {
+				t.Errorf("move rewrote the daemon reply: %s", output)
+			}
+			if tc.notice == "" {
+				return
+			}
+			c := noticeOperations()
+			spawnDashboardContainerSettings(progressNotice{}, containerSettingsRequest{
+				sessionID: "session-1", resize: &core.MoveSessionRequest{Preparation: preparation},
+			}, "build", c.dashboardIoTx, c.criticalOperations)
+			update := nextUpdate(ctx, t, c).(dashboardIoUpdateContainerSettings)
+			check(t, update.err)
+			c.applyDashboardIoUpdate(update)
+			daemon.nextRead(ctx, t).fail()
+			c.applyDashboardIoUpdate(nextUpdate(ctx, t, c))
+			if got, _ := c.dashboard.Notice(); got != tc.notice {
+				t.Errorf("notice %q, want %q", got, tc.notice)
+			}
+		})
 	}
 }

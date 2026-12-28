@@ -10,7 +10,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -97,7 +96,6 @@ func checkWorkerUpload(t *testing.T, mode string, data []byte) {
 	write(root+"/hel", []byte("stale"))
 	t.Setenv("MJ_TEST_REMOTE", dir)
 	t.Setenv("MJ_TEST_ID", id)
-	t.Setenv("MJ_TEST_OWNER_PID", strconv.Itoa(os.Getpid()))
 	core.InstallScriptOnlyFake(dir, "uname", "#!/bin/sh\necho Linux x86_64\n")
 	installWindowsOrderingSSH(t, dir, `#!/bin/sh
 export HOME="$MJ_TEST_REMOTE"
@@ -119,11 +117,7 @@ case "$command" in
  *) exec sh -c "$command";;
 esac
 echo x >> "$step"
-# A held step also ends once its directory or the test process is gone.
-while [ ! -f "$step.release" ]; do
- [ -d "$HOME" ] && kill -0 "$MJ_TEST_OWNER_PID" 2>/dev/null || exit 1
- sleep .02
-done
+`+core.TestShellGate(t, `"$HOME/$step.release"`)+`
 if [ -f teardown ]; then echo MJOLNIR-SSH-SESSION-STARTED; exit 1; fi
 if [ "$step" = upload ]; then
  # The first upload of a failing preparation breaks on the target.

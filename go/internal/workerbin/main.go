@@ -22,10 +22,13 @@ import (
 	"iter"
 	"log/slog"
 	"os"
+	"os/signal"
 	"path/filepath"
 	"runtime"
 	"strconv"
 	"strings"
+	"sync/atomic"
+	"syscall"
 	"time"
 	"unicode/utf8"
 
@@ -185,6 +188,10 @@ type workerCommandHolder struct {
 	root string
 }
 
+// workerCommandProbe prints a root's startup and exit records and the pid of
+// the worker holding its lock as one observation (hidden).
+type workerCommandProbe struct{ root, startupName, exitName string }
+
 // workerCommandStop stops the worker that owns a root and every process it
 // started, and returns only when its lock is free and none of them is left
 // (hidden).
@@ -214,6 +221,10 @@ type workerCommandIdentityAlive struct {
 // workerCommandGitCache runs one operation on this host's Git clone cache,
 // read from stdin (hidden).
 type workerCommandGitCache struct{}
+
+// workerCommandPublicationRefs verifies a repository's origin and returns
+// its publication refs (hidden).
+type workerCommandPublicationRefs struct{ core.PublicationProbe }
 
 // workerCommandBuildID prints this worker's compatibility identity. The
 // controller asks an image's worker this before linking a session to it
@@ -251,6 +262,7 @@ type workerCommandPublishLaunch struct {
 	root, operationID, revision, state, buildID, settingsDigest string
 }
 type workerCommandRevokeLaunch struct{ root, operationID, revision, state string }
+type workerCommandCheckMemoryReplica struct{}
 type workerCommandReadLaunch struct{ root string }
 type workerCommandFinishCutover struct{ root string }
 type workerCommandResetRoot struct{ root, mode, profile, revision, state string }
@@ -546,6 +558,7 @@ func (workerCommandClearSuspendRecords) isWorkerCommand()    {}
 func (workerCommandReadSuspendRecords) isWorkerCommand()     {}
 func (workerCommandWindowsProbe) isWorkerCommand()           {}
 func (workerCommandHolder) isWorkerCommand()                 {}
+func (workerCommandProbe) isWorkerCommand()                  {}
 func (workerCommandStop) isWorkerCommand()                   {}
 func (workerCommandQuiesce) isWorkerCommand()                {}
 func (workerCommandIdentityAlive) isWorkerCommand()          {}
@@ -555,6 +568,7 @@ func (workerCommandRun) isWorkerCommand()                    {}
 func (workerCommandPrepareHarness) isWorkerCommand()         {}
 func (workerCommandPublishLaunch) isWorkerCommand()          {}
 func (workerCommandFinishCutover) isWorkerCommand()          {}
+func (workerCommandCheckMemoryReplica) isWorkerCommand()     {}
 func (workerCommandReadLaunch) isWorkerCommand()             {}
 func (workerCommandResetRoot) isWorkerCommand()              {}
 func (workerCommandRevokeLaunch) isWorkerCommand()           {}
@@ -589,6 +603,7 @@ func (workerCommandStoreFetch) isWorkerCommand()             {}
 func (workerCommandWriteFile) isWorkerCommand()              {}
 func (workerCommandPushBranch) isWorkerCommand()             {}
 func (workerCommandGitCache) isWorkerCommand()               {}
+func (workerCommandPublicationRefs) isWorkerCommand()        {}
 
 // mailboxHookEvents are the values `mailbox-hook --event` accepts (clap's
 // value_parser list).
@@ -1008,6 +1023,9 @@ func workerMain(argv []string) int {
 		recordWorkerExit(owner, err)
 	}
 	shutdownWorkerRuntime()
+	if refusal, ok := err.(core.PublicationRefusal); ok {
+		return int(refusal)
+	}
 	if _, discovery := args.command.(workerCommandDiscoverConfig); discovery && err != nil {
 		// The caller reads stdout for the reason it may show; the log on
 		// stderr stays diagnostics. Discovery leaves with this reason alone,
@@ -1218,6 +1236,15 @@ func runCommand(ctx context.Context, parsed command, owner *worker.WorkerRootOwn
 			return nil
 		}
 		return os.MkdirAll(command.path, 0700)
+	case workerCommandCheckMemoryReplica:
+		var check worker.MemoryReplicaCheck
+		if err := json.NewDecoder(os.Stdin).Decode(&check); err != nil {
+			return err
+		}
+		if check.Intact() {
+			return writeStdout([]byte("intact\n"))
+		}
+		return nil
 	case workerCommandReadLaunch:
 		record, err := worker.ReadLaunchRecord(command.root)
 		if err != nil {
@@ -1347,6 +1374,8 @@ func runCommand(ctx context.Context, parsed command, owner *worker.WorkerRootOwn
 			return writeStdout([]byte(strconv.FormatUint(uint64(pid), 10) + "\n"))
 		}
 		return nil
+	case workerCommandProbe:
+		return runProbe(command)
 	case workerCommandStop:
 		grace := worker.TermGrace
 		if command.kill {
@@ -1442,6 +1471,31 @@ func runCommand(ctx context.Context, parsed command, owner *worker.WorkerRootOwn
 		return writeStdout([]byte(core.WorkerBuildID() + "\n"))
 	case workerCommandGitCache:
 		return buildcache.RunGitCacheHelper(os.Stdin)
+	case workerCommandPublicationRefs:
+		const failure = "publication refs failed"
+		reader := bufio.NewReader(os.Stdin)
+		input, err := reader.ReadString(0)
+		if err != nil {
+			return errors.New(failure)
+		}
+		// After the origin, EOF means the controller stopped waiting.
+		ctx, stopInput := core.ContextUntilInputCloses(ctx, reader)
+		defer stopInput()
+		ctx, stopSignals := signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM)
+		defer stopSignals()
+		executor := core.NewCancellableProcessExecutor(new(atomic.Bool)).WithCancellation(ctx)
+		refs, err := command.Run(executor, strings.TrimSuffix(input, "\x00"))
+		if err != nil {
+			var refusal core.PublicationRefusal
+			if errors.As(err, &refusal) {
+				return refusal
+			}
+			return errors.New(failure)
+		}
+		if err := writeStdout(refs); err != nil {
+			return errors.New(failure)
+		}
+		return nil
 	case workerCommandResolveSuspendBlockers:
 		result, err := worker.ResolveSuspendBlockersFromSpecFile(command.spec)
 		if err != nil {

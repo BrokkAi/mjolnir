@@ -47,7 +47,7 @@ func moveTestRuntime(t *testing.T, controllerArg controller.Controller, manager 
 	recovery := manager.SessionGate
 	upgrades := WorkerUpgradeCoordinatorSpawn(manager, recovery)
 	state := runtimeStateNewWithControllerLoader(
-		manager, controllerArg, recovery, upgrades.Observer(), nil, controller.ControllerLoad,
+		manager, controllerArg, recovery, upgrades.Observer(), controller.ControllerLoad,
 	)
 	if _, installed := state.profileCatalog.Get(); !installed {
 		state.profileCatalog.Set(profilecatalog.NewProfileCatalog(t.Context()))
@@ -120,7 +120,7 @@ func fencedFailingRuntime(t *testing.T) (*RuntimeState, *WorkerUpgradeCoordinato
 	state := runtimeStateNewWithControllerLoader(
 		channels.Control,
 		controller.Controller{Config: core.DefaultConfig(), State: core.NewStateState()},
-		recovery, upgrades.Observer(), nil,
+		recovery, upgrades.Observer(),
 		func() (controller.Controller, error) {
 			return controller.Controller{}, errors.New("injected controller load failure")
 		},
@@ -1621,7 +1621,7 @@ func TestDormantFencedFailedMoveCancelSettlesCancelled(t *testing.T) {
 		loaded, err := controller.ControllerLoad()
 		fencedMustNoError(t, "load the controller", err)
 		state := runtimeStateNewWithControllerLoader(
-			channels.Control, loaded, recovery, upgrades.Observer(), nil, controller.ControllerLoad,
+			channels.Control, loaded, recovery, upgrades.Observer(), controller.ControllerLoad,
 		)
 		committed, err := store.SubscribeCommittedState()
 		fencedMustNoError(t, "subscribe to the committed state", err)

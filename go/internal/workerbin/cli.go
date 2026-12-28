@@ -608,6 +608,7 @@ func newCliCommand(parsed *cli) *cobra.Command {
 	var receiveMove workerCommandReceiveMoveStream
 	var liveness workerCommandLiveness
 	var holder workerCommandHolder
+	var probe workerCommandProbe
 	var windowsProbe workerCommandWindowsProbe
 	var suspendRecords workerCommandReadSuspendRecords
 	var clearSuspendRecords workerCommandClearSuspendRecords
@@ -615,6 +616,7 @@ func newCliCommand(parsed *cli) *cobra.Command {
 	var suspendOrigins workerCommandSuspendOrigins
 	var pollSuspendWorker workerCommandPollSuspendWorker
 	var windowsGit workerCommandWindowsGit
+	var publicationRefs workerCommandPublicationRefs
 	var windowsMemorySeed workerCommandWindowsMemorySeed
 	var stop workerCommandStop
 	var quiesce workerCommandQuiesce
@@ -700,6 +702,13 @@ func newCliCommand(parsed *cli) *cobra.Command {
 		leaf("holder", "Print the pid of the worker holding a root's lock, or nothing", true,
 			func(flags *pflag.FlagSet) { path(flags, &holder.root, "root", "") },
 			func() workerCommand { return holder }),
+		leaf("probe", "Print a root's startup and exit records and the pid of the worker holding its lock, as one look at the root", true,
+			func(flags *pflag.FlagSet) {
+				path(flags, &probe.root, "root", "")
+				text(flags, &probe.startupName, "startup_name", "")
+				text(flags, &probe.exitName, "exit_name", "")
+			},
+			func() workerCommand { return probe }),
 		leaf("stop", "Stop the worker that owns a root and every process it started, and return only when its lock is free and none of them is left", true,
 			func(flags *pflag.FlagSet) {
 				path(flags, &stop.root, "root", "")
@@ -747,6 +756,12 @@ func newCliCommand(parsed *cli) *cobra.Command {
 			nil, func() workerCommand { return workerCommandBuildID{} }),
 		leaf("git-cache", "Run one operation on this host's Git clone cache, read as JSON from standard input", true,
 			nil, func() workerCommand { return workerCommandGitCache{} }),
+		leaf("publication-refs", "Verify a repository origin and return publication refs", true,
+			func(flags *pflag.FlagSet) {
+				path(flags, &publicationRefs.Repository, "repository", "")
+				flag(flags, &publicationRefs.HostSSH, "host_ssh", "Use host SSH configuration", false)
+				flag(flags, &publicationRefs.VerifyOnly, "verify_only", "Check origin without contacting it", false)
+			}, func() workerCommand { return publicationRefs }),
 		leaf("discover-config", "Discover profile model choices without submitting a prompt", false,
 			func(flags *pflag.FlagSet) { path(flags, &discoverConfig.spec, "spec", "") },
 			func() workerCommand { return discoverConfig }),
@@ -767,6 +782,8 @@ func newCliCommand(parsed *cli) *cobra.Command {
 				repeated(flags, &clearProfile.clear, "clear", "clear", "", false)
 				repeated(flags, &clearProfile.protected, "protected", "protected", "", false)
 			}, func() workerCommand { return clearProfile }),
+		leaf("check-memory-replica", "Check a parked worker's project memory against the staged seed", true,
+			nil, func() workerCommand { return workerCommandCheckMemoryReplica{} }),
 		leaf("read-launch", "Read the current worker launch", true, func(flags *pflag.FlagSet) {
 			path(flags, &readLaunch.root, "root", "")
 		}, func() workerCommand { return readLaunch }),

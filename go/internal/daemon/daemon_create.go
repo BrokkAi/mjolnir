@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"log/slog"
 	"reflect"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -63,7 +64,7 @@ func copiedDrawPolicy(config *core.Config, requested *core.SubagentPolicy) *core
 	return requested
 }
 
-func (r *RuntimeState) startCreateSessionWithDefaults(ctx context.Context, request client.CreateSessionRequest, defaults createDefaults) (client.RegisteredSession, error) {
+func (r *RuntimeState) startCreateSessionWithDefaults(ctx context.Context, request client.CreateSessionRequest, defaults createDefaults, initial ...store.StartupStepEntry) (client.RegisteredSession, error) {
 	var primary *primarySelection
 	var providerReservation server.ReservationSlot
 	var placementNotices []l10n.Message
@@ -157,7 +158,7 @@ func (r *RuntimeState) startCreateSessionWithDefaults(ctx context.Context, reque
 		expectedHarness = core.CloneHarness(&primary.selected.SelectedHarness)
 	}
 	allowFallback := request.ProviderOfProfile != nil || (primary != nil && primary.selected.DelegationFallback)
-	registered, _, createNotices, err := r.startCreateSessionInner(ctx, request, NewLifecycleControl(), nil, defaults, allowFallback, expectedHarness, core.ContainerSizeOverride{}, false)
+	registered, _, createNotices, err := r.startCreateSessionInner(ctx, request, NewLifecycleControl(), nil, defaults, allowFallback, expectedHarness, core.ContainerSizeOverride{}, false, initial...)
 	if err != nil {
 		return client.RegisteredSession{}, err
 	}
@@ -188,10 +189,10 @@ func (r *RuntimeState) startCreateSessionWithDefaults(ctx context.Context, reque
 	return registered, nil
 }
 
-func (r *RuntimeState) startOrchestratorSession(ctx context.Context, parentID string, request core.SubagentToolRequest, prepared *store.PreparedDelegation) (core.SubagentRecord, error) {
+func (r *RuntimeState) startOrchestratorSession(ctx context.Context, parentID string, request core.SubagentToolRequest, prepared *store.PreparedDelegation) (controller.OrchestratorRegistration, error) {
 	spawn, isSpawn := request.Action.(core.SubagentToolActionSpawnOrchestrator)
 	if !isSpawn {
-		return core.SubagentRecord{}, errors.New("expected an orchestrator spawn")
+		return controller.OrchestratorRegistration{}, errors.New("expected an orchestrator spawn")
 	}
 	taskName, instructions, target, repos := spawn.TaskName, spawn.Instructions, spawn.Target, spawn.Repos
 	requestID := request.RequestID
@@ -199,39 +200,35 @@ func (r *RuntimeState) startOrchestratorSession(ctx context.Context, parentID st
 		return store.LookupSubagentRequest(parentID, core.SubagentKindWorker.RequestKey(requestID))
 	})
 	if err != nil {
-		return core.SubagentRecord{}, err
+		return controller.OrchestratorRegistration{}, err
 	}
 	if existing != nil {
-		session, found := r.SessionRecord(existing.ChildSessionID)
-		if err := r.finishSubagentRegistration(ctx, existing, !found || session.State == core.SessionStateProvisioning, false); err != nil {
-			return core.SubagentRecord{}, err
-		}
-		return *existing, nil
+		return r.finishOrchestratorRegistration(ctx, controller.OrchestratorRegistration{Relation: *existing})
 	}
 
 	projection, err := r.runtimePublication()
 	if err != nil {
-		return core.SubagentRecord{}, err
+		return controller.OrchestratorRegistration{}, err
 	}
 	parent := projection.Records.GetShared(parentID)
 	if parent == nil {
-		return core.SubagentRecord{}, errors.New("unknown parent session")
+		return controller.OrchestratorRegistration{}, errors.New("unknown parent session")
 	}
 	if parent.Subagents == nil || !parent.Subagents.OrchestratorsEnabled() {
-		return core.SubagentRecord{}, errors.New("orchestrators are not enabled for this session")
+		return controller.OrchestratorRegistration{}, errors.New("orchestrators are not enabled for this session")
 	}
 	policy := parent.Subagents
 	if projection.Subagents.ContainsKey(parentID) {
-		return core.SubagentRecord{}, errors.New("only top-level sessions can spawn orchestrators")
+		return controller.OrchestratorRegistration{}, errors.New("only top-level sessions can spawn orchestrators")
 	}
 	if !parent.State.CanReceiveChildWork() {
-		return core.SubagentRecord{}, errors.New("parent is no longer accepting child work")
+		return controller.OrchestratorRegistration{}, errors.New("parent is no longer accepting child work")
 	}
 	if strings.TrimSpace(taskName) == "" {
-		return core.SubagentRecord{}, errors.New("sub-agent task name cannot be empty")
+		return controller.OrchestratorRegistration{}, errors.New("sub-agent task name cannot be empty")
 	}
 	if strings.TrimSpace(instructions) == "" {
-		return core.SubagentRecord{}, errors.New("sub-agent instructions cannot be empty")
+		return controller.OrchestratorRegistration{}, errors.New("sub-agent instructions cannot be empty")
 	}
 
 	targetID := parent.TargetTemplateID
@@ -241,10 +238,13 @@ func (r *RuntimeState) startOrchestratorSession(ctx context.Context, parentID st
 	config := *projection.Metadata.Config.Get()
 	template, err := config.EnsureTargetEnabled(targetID)
 	if err != nil {
-		return core.SubagentRecord{}, err
+		return controller.OrchestratorRegistration{}, err
+	}
+	if err := checkEc2Launch(ctx, config.Ec2TargetOperation(targetID), targetID); err != nil {
+		return controller.OrchestratorRegistration{}, err
 	}
 	if err := controller.RequireManagedCloneTarget(template); err != nil {
-		return core.SubagentRecord{}, err
+		return controller.OrchestratorRegistration{}, err
 	}
 	bare := core.IsBareProjectTarget(template)
 	bareError := func() error {
@@ -259,11 +259,11 @@ func (r *RuntimeState) startOrchestratorSession(ctx context.Context, parentID st
 	}
 	if repos != nil {
 		if len(*repos) == 0 {
-			return core.SubagentRecord{}, errors.New("repos must contain at least one repository URL")
+			return controller.OrchestratorRegistration{}, errors.New("repos must contain at least one repository URL")
 		}
 		for _, url := range *repos {
 			if err := core.ValidateNetworkURL(url); err != nil {
-				return core.SubagentRecord{}, fmt.Errorf("invalid repository URL: %w", err)
+				return controller.OrchestratorRegistration{}, fmt.Errorf("invalid repository URL: %w", err)
 			}
 		}
 	}
@@ -271,39 +271,36 @@ func (r *RuntimeState) startOrchestratorSession(ctx context.Context, parentID st
 	var directory *string
 	if bare {
 		if repos != nil {
-			return core.SubagentRecord{}, bareError()
+			return controller.OrchestratorRegistration{}, bareError()
 		}
 		if parent.ProjectDirectory == nil || targetID != parent.TargetTemplateID {
-			return core.SubagentRecord{}, bareError()
+			return controller.OrchestratorRegistration{}, bareError()
 		}
 		inherited := *parent.ProjectDirectory
 		directory = &inherited
 	}
 	var bundleID string
 	var project *core.ProjectBundleSnapshot
-	// BundleSize is read once the bundle is final: on the repos path that
-	// is the config CreateBundleFromSources produced and installed (it may
-	// have consolidated a sized alias into the canonical bundle), not the
-	// config captured before the call.
 	var bundleSize *core.HostContainerSize
-	var bundle *core.ProjectBundle
+	var launchProject *controller.LaunchProject
+	noGithubCredentials := parent.NoGithubCredentials || spawn.NoGithubCredentials
 	if repos != nil {
-		created, err := r.CreateBundleFromSources(ctx, *repos, false)
+		launchProject, err = prepareBeforeAdmission(ctx, nil, nil, 0, func(_ context.Context, executor core.CancellableProcessExecutor) (*controller.LaunchProject, error) {
+			return prepareLaunchProject(config, targetID, *repos, false, executor)
+		})
 		if err != nil {
-			return core.SubagentRecord{}, err
+			return controller.OrchestratorRegistration{}, err
 		}
-		bundleID = created.BundleID
-		saved, ok := created.Config.Bundles[bundleID]
-		if !ok {
-			return core.SubagentRecord{}, errors.New("created project is missing")
+		bundleID = launchProject.BundleID
+		bundleSize = launchProject.Config.BundleContainerSize(bundleID)
+		project = &launchProject.Project
+		if err := validateLaunchGithub(ctx, &launchProject.Config, bundleID, noGithubCredentials); err != nil {
+			return controller.OrchestratorRegistration{}, err
 		}
-		bundle = &saved
-		bundleSize = created.Config.BundleContainerSize(bundleID)
-		project = &created.Project
 	} else {
 		inherited := parent.Project
 		if inherited == nil || inherited.PrimaryIsPlainDirectory() {
-			return core.SubagentRecord{}, errors.New("parent has no cloneable project bundle. Supply repos with repository URLs on a container target")
+			return controller.OrchestratorRegistration{}, errors.New("parent has no cloneable project bundle. Supply repos with repository URLs on a container target")
 		}
 		cloneable := bare
 		if !cloneable {
@@ -316,7 +313,7 @@ func (r *RuntimeState) startOrchestratorSession(ctx context.Context, parentID st
 			}
 		}
 		if !cloneable {
-			return core.SubagentRecord{}, errors.New("parent has no cloneable project bundle. Supply repos with repository URLs")
+			return controller.OrchestratorRegistration{}, errors.New("parent has no cloneable project bundle. Supply repos with repository URLs")
 		}
 		bundleID, project = parent.BundleID, inherited
 		bundleSize = config.BundleContainerSize(bundleID)
@@ -327,8 +324,8 @@ func (r *RuntimeState) startOrchestratorSession(ctx context.Context, parentID st
 		// selection; admission re-resolves against its own capacity sample
 		// and re-checks the clamped result there.
 		published := core.SessionResourceAllocationContainer{Cpus: sizing.def.Cpus, MemoryBytes: sizing.def.MemoryBytes}
-		if err := validateMinimumContainerAllocation(published); err != nil {
-			return core.SubagentRecord{}, err
+		if err := published.ValidateMinimumUsefulContainer(); err != nil {
+			return controller.OrchestratorRegistration{}, err
 		}
 	}
 	durable := prepared != nil
@@ -342,15 +339,15 @@ func (r *RuntimeState) startOrchestratorSession(ctx context.Context, parentID st
 	if selection == nil {
 		apiBackend := r.quotaReportBackend()
 		if apiBackend == nil {
-			return core.SubagentRecord{}, errors.New("orchestrator placement backend is unavailable")
+			return controller.OrchestratorRegistration{}, errors.New("orchestrator placement backend is unavailable")
 		}
 		backend, err := subagentBackendOf(apiBackend)
 		if err != nil {
-			return core.SubagentRecord{}, err
+			return controller.OrchestratorRegistration{}, err
 		}
-		selected, err := server.ResolveSubagentPolicySelection(ctx, server.CandidateHost{TargetTemplateID: targetID, NoGithubCredentials: parent.NoGithubCredentials || spawn.NoGithubCredentials}, backend, parent.LastProfile, policy, core.SubagentTaskTypeOrchestrator)
+		selected, err := server.ResolveSubagentPolicySelection(ctx, server.CandidateHost{TargetTemplateID: targetID, NoGithubCredentials: noGithubCredentials}, backend, parent.LastProfile, policy, core.SubagentTaskTypeOrchestrator)
 		if err != nil {
-			return core.SubagentRecord{}, server.RefusalFromFailure(err, l10n.Message{})
+			return controller.OrchestratorRegistration{}, server.RefusalFromFailure(err, l10n.Message{})
 		}
 		reservation = selected.Reservation
 		chosen := store.PreparedSpawn{
@@ -366,37 +363,45 @@ func (r *RuntimeState) startOrchestratorSession(ctx context.Context, parentID st
 				return store.PrepareDelegationSpawn(parentID, requestID, chosen)
 			})
 			if err != nil {
-				return core.SubagentRecord{}, err
+				return controller.OrchestratorRegistration{}, err
 			}
 		}
 		selection = &chosen
 	}
 	// Admission resolves the child's default from its own capacity sample; the
 	// allocation it returns is the one the placement below stores on the child.
-	capacity, err := r.admitContainerLaunch(ctx, containerLaunch{targetID: targetID, defaultForBundle: &bundleID})
+	capacity, err := r.admitContainerLaunch(ctx, containerLaunch{targetID: targetID, defaultForBundle: &bundleID, launchProject: launchProject})
 	if err != nil {
-		return core.SubagentRecord{}, err
+		return controller.OrchestratorRegistration{}, err
 	}
 	defer capacity.Drop()
 	upgradeWork, err := core.UpgradeActivity("orchestrator admission")
 	if err != nil {
-		return core.SubagentRecord{}, err
+		return controller.OrchestratorRegistration{}, err
 	}
 	defer upgradeWork.Release()
-	relation, err := blocking(ctx, func() (core.SubagentRecord, error) {
+	registered, err := blocking(context.WithoutCancel(ctx), func() (controller.OrchestratorRegistration, error) {
 		loaded, err := r.controllerLoader()
 		if err != nil {
-			return core.SubagentRecord{}, err
+			return controller.OrchestratorRegistration{}, err
+		}
+		if err := ec2LaunchRefusal(loaded.Config.Ec2TargetOperation(targetID), targetID); err != nil {
+			return controller.OrchestratorRegistration{}, err
 		}
 		if err := capacity.validateDestination(&loaded.Config, targetID); err != nil {
-			return core.SubagentRecord{}, err
+			return controller.OrchestratorRegistration{}, err
+		}
+		if launchProject != nil {
+			if _, err := launchProject.Apply(&loaded.Config); err != nil {
+				return controller.OrchestratorRegistration{}, err
+			}
 		}
 		var resolved *string
 		if directory != nil {
 			executor := core.CancellableProcessExecutorWithTimeout(reportRootTimeout)
 			path, err := loaded.ResolveProjectDirectory(targetID, *directory, &executor)
 			if err != nil {
-				return core.SubagentRecord{}, err
+				return controller.OrchestratorRegistration{}, err
 			}
 			resolved = &path
 		}
@@ -420,24 +425,39 @@ func (r *RuntimeState) startOrchestratorSession(ctx context.Context, parentID st
 			Category:            core.SubagentTaskTypeOrchestrator.ID(),
 			NoGithubCredentials: spawn.NoGithubCredentials,
 		}, controller.OrchestratorPlacement{
-			TargetID:   targetID,
-			BundleID:   bundleID,
-			Bundle:     bundle,
-			Project:    project,
-			Directory:  resolved,
-			Allocation: capacity.allocation,
+			TargetID:           targetID,
+			BundleID:           bundleID,
+			LaunchProject:      launchProject,
+			Project:            project,
+			Directory:          resolved,
+			Allocation:         capacity.allocation,
+			MachineFingerprint: capacity.machineFingerprint,
 		}, &r.sessionManager)
 	})
 	if err != nil {
-		return core.SubagentRecord{}, err
+		return controller.OrchestratorRegistration{}, err
 	}
-	reservation.CommitSession(&relation.ChildSessionID)
+	if registered.Created {
+		reservation.CommitSession(&registered.Relation.ChildSessionID)
+	}
 	capacity.Drop()
-	runSuspendTestHook(ctx, &orchestratorRegisteredTestHook)
-	if err := r.finishSubagentRegistration(ctx, &relation, true, true); err != nil {
-		return core.SubagentRecord{}, err
+	return r.finishOrchestratorRegistration(ctx, registered)
+}
+
+// The initial lookup and a concurrent winner at the writer are both replays.
+// Only the request that registered the child can fail it on a scheduling error.
+func (r *RuntimeState) finishOrchestratorRegistration(ctx context.Context, registered controller.OrchestratorRegistration) (controller.OrchestratorRegistration, error) {
+	needsProvisioning := registered.Created
+	if registered.Created {
+		runSuspendTestHook(ctx, &orchestratorRegisteredTestHook)
+	} else {
+		session, found := r.SessionRecord(registered.Relation.ChildSessionID)
+		needsProvisioning = !found || session.State == core.SessionStateProvisioning
 	}
-	return relation, nil
+	if err := r.finishSubagentRegistration(ctx, &registered.Relation, needsProvisioning, registered.Created); err != nil {
+		return controller.OrchestratorRegistration{}, err
+	}
+	return registered, nil
 }
 
 // Register and start a child worker on its parent's existing target.
@@ -492,6 +512,12 @@ func childReportLocation(loaded *controller.Controller, request sessiontypes.Reg
 	if !ok || windows.Local() {
 		return childReportPreparation{sessionID: id}, nil
 	}
+	// Remote Windows report preparation connects before registration.
+	if existing == nil {
+		if err := ec2LaunchRefusal(core.Ec2RuntimeOperation(session.TargetRuntime), session.TargetTemplateID); err != nil {
+			return childReportPreparation{}, err
+		}
+	}
 	return childReportPreparation{sessionID: id, locator: &backend}, nil
 }
 
@@ -518,7 +544,7 @@ func prepareChildReportHost(ctx context.Context, request sessiontypes.RegisterSu
 			return childReportPreparation{}, err
 		}
 		if location.locator != nil {
-			_, err = prepareWindowsBeforeAdmission(ctx, nil, nil, 0, false, func(ctx context.Context, executor core.CancellableProcessExecutor) (struct{}, error) {
+			_, err = prepareBeforeAdmission(ctx, nil, nil, 0, func(ctx context.Context, executor core.CancellableProcessExecutor) (struct{}, error) {
 				return struct{}{}, workerstaging.PrepareWindowsCleanupWorker(ctx, executor, location.locator)
 			})
 		}
@@ -612,10 +638,14 @@ func (r *RuntimeState) startSubagentSessionPrepared(ctx context.Context, request
 			defer gate.RUnlock()
 		}
 	}
-	if !request.Orchestrator && existing == nil {
+	if existing == nil {
 		identity, targetID := withOwner2(r, func(owner *runtimeStateOwner) (string, string) {
 			return recordedCreateIdentity(owner.controller().State.Sessions.GetShared(request.ParentSessionID))
 		})
+		op, _ := core.Ec2IdentityOperation(identity, core.Ec2RecordsDir())
+		if err := checkEc2Launch(ctx, op, targetID); err != nil {
+			return nil, err
+		}
 		releaseRecordedEc2, err := r.acquireRecordedEc2AdmissionGuard(identity, targetID)
 		if err != nil {
 			return nil, err
@@ -705,7 +735,7 @@ func (r *RuntimeState) finishSubagentRegistration(ctx context.Context, relation 
 		}
 		return err
 	}
-	return r.ReloadController(ctx)
+	return nil
 }
 
 // Everything a registered child needs before its own lifecycle owns it:
@@ -722,7 +752,7 @@ func (r *RuntimeState) startRegisteredSubagent(ctx context.Context, relation *co
 		return err
 	}
 	if delivery != nil {
-		r.startPersistedStartupDelivery(*delivery)
+		r.startPersistedStartupDelivery(childID)
 	}
 	if !needsProvisioning {
 		if launch := relation.ReviewerLaunch; launch != nil {
@@ -839,7 +869,64 @@ type createRegistration struct {
 	reviewNotice       *l10n.Message
 }
 
-func (r *RuntimeState) startCreateSessionInner(ctx context.Context, request client.CreateSessionRequest, control LifecycleControl, publication *async.OneshotReceiver[async.Result[struct{}]], defaults createDefaults, downgradeDelegation bool, expectedHarness *core.HarnessKind, sizeOverride core.ContainerSizeOverride, discoveryRemovedCredentials bool) (client.RegisteredSession, *l10n.Message, []l10n.Message, error) {
+func (registration *createRegistration) notices(launchProject *controller.LaunchProject, discoveryRemovedCredentials bool, delegationNotice, capacityNotice *l10n.Message) []l10n.Message {
+	var notices []l10n.Message
+	if launchProject != nil {
+		notices = slices.Clone(launchProject.Notices)
+	}
+	if registration.credentialsRemoved || discoveryRemovedCredentials {
+		removed := core.GitURLCredentialsRemoved()
+		if !slices.ContainsFunc(notices, func(n l10n.Message) bool { return reflect.DeepEqual(n, removed) }) {
+			notices = append(notices, removed)
+		}
+	}
+	for _, notice := range []*l10n.Message{registration.registered.ProjectNoticeWords, delegationNotice, capacityNotice} {
+		if notice != nil {
+			notices = append(notices, *notice)
+		}
+	}
+	return notices
+}
+
+// A project's image can supply its own worker or require a host binary.
+// Check the resolved candidate while preparation is still cancellable.
+func prepareLaunchProject(config core.Config, targetID string, sources []string, discovered bool, executor core.CancellableProcessExecutor) (*controller.LaunchProject, error) {
+	project, err := controller.PrepareLaunchProjectForAdmission(config, sources, discovered, executor)
+	if err != nil {
+		return nil, err
+	}
+	c := controller.ConfigOnlyController(project.Config)
+	err = c.CheckLaunchWorkerSource(targetID, project.BundleID, executor)
+	if executor.CancellationRequested() {
+		return nil, core.ErrOperationCancelled
+	}
+	if err != nil {
+		return nil, err
+	}
+	return project, nil
+}
+
+// Validate the same project the controller will register, including
+// projects that are still private to this launch.
+func validateLaunchGithub(ctx context.Context, config *core.Config, bundleID string, noGithubCredentials bool) error {
+	if config.Github.WithholdsCredentials(noGithubCredentials) {
+		return nil
+	}
+	failure := sessionruntime.ValidateBundleInstallations(ctx, config, bundleID)
+	if failure == nil {
+		return nil
+	}
+	switch failure.Kind {
+	case sessionruntime.GithubBundleSelectionErrorKindMultipleInstallations:
+		return core.RefusalPrecondition(failure.Message)
+	case sessionruntime.GithubBundleSelectionErrorKindProvider:
+		return l10n.NewError("could not resolve GitHub App installation for bundle %s: %v", core.RustDebugString(bundleID), failure)
+	default:
+		return core.RefusalUnusable(failure.Message)
+	}
+}
+
+func (r *RuntimeState) startCreateSessionInner(ctx context.Context, request client.CreateSessionRequest, control LifecycleControl, publication *async.OneshotReceiver[async.Result[struct{}]], defaults createDefaults, downgradeDelegation bool, expectedHarness *core.HarnessKind, sizeOverride core.ContainerSizeOverride, discoveryRemovedCredentials bool, initial ...store.StartupStepEntry) (client.RegisteredSession, *l10n.Message, []l10n.Message, error) {
 	// The registration step is the one the publication's owner waits on: an
 	// admission refused before a create owns the receiver drops it here, as
 	// Rust drops it with the failed future.
@@ -885,6 +972,9 @@ func (r *RuntimeState) startCreateSessionInner(ctx context.Context, request clie
 		return client.RegisteredSession{}, nil, nil, err
 	}
 	config, kind, providerKey, remembered := inputs.config, inputs.kind, inputs.providerKey, inputs.remembered
+	if err := checkEc2Launch(ctx, config.Ec2TargetOperation(request.TargetTemplateID), request.TargetTemplateID); err != nil {
+		return client.RegisteredSession{}, nil, nil, err
+	}
 	validationRelease, err := r.acquireEc2AdmissionGuard(&config, request.TargetTemplateID)
 	if err != nil {
 		return client.RegisteredSession{}, nil, nil, err
@@ -935,23 +1025,54 @@ func (r *RuntimeState) startCreateSessionInner(ctx context.Context, request clie
 		}
 	}
 	if request.ResourceAllocation != nil {
-		if err := validateMinimumContainerAllocation(request.ResourceAllocation); err != nil {
-			return client.RegisteredSession{}, nil, nil, err
-		}
-	}
-	if request.BundleID != "" {
-		configOnly := controller.ConfigOnlyController(config)
-		if err := configOnly.ValidateGithubBundleInstallations(ctx, request.BundleID); err != nil {
-			var selection *sessionruntime.GithubBundleSelectionError
-			if errors.As(err, &selection) {
-				err = selection.IntoError()
-			}
+		if err := request.ResourceAllocation.ValidateMinimumUsefulContainer(); err != nil {
 			return client.RegisteredSession{}, nil, nil, err
 		}
 	}
 	// Reject invalid input before destination preparation contacts the host.
 	if request.ProjectDirectory != nil {
 		if err := core.ValidateAbsoluteInput(*request.ProjectDirectory); err != nil {
+			return client.RegisteredSession{}, nil, nil, err
+		}
+	}
+	// Empty bundle plus a directory is an unbound launch. Prepare a
+	// candidate without saving it. Registration checks this configuration
+	// under the config lock after the slow Git and provider work.
+	var launchProject *controller.LaunchProject
+	if request.BundleID == "" && request.ProjectDirectory != nil {
+		target, err := config.EnsureTargetEnabled(request.TargetTemplateID)
+		if err != nil {
+			return client.RegisteredSession{}, nil, nil, err
+		}
+		if core.IsBareProjectTarget(target) {
+			if request.DirectoryLaunch || request.DiscoveredSource != "" {
+				return client.RegisteredSession{}, nil, nil, core.RefusalPreconditionf("Target %s configuration changed during launch admission", request.TargetTemplateID)
+			}
+		} else {
+			source := request.DiscoveredSource
+			discovered := source != ""
+			if !discovered {
+				source = *request.ProjectDirectory
+			}
+			launchProject, err = prepareBeforeAdmission(ctx, control.shutdown, control.Cancelled, 0, func(_ context.Context, executor core.CancellableProcessExecutor) (*controller.LaunchProject, error) {
+				return prepareLaunchProject(config, request.TargetTemplateID, []string{source}, discovered, executor)
+			})
+			if err != nil {
+				return client.RegisteredSession{}, nil, nil, err
+			}
+			config = launchProject.Config
+			request.BundleID = launchProject.BundleID
+			if request.SessionTitleOverride == nil && request.Title == core.DefaultSessionTitle(request.ProjectDirectory, "", request.ProfileID) {
+				request.Title = core.DefaultSessionTitle(nil, request.BundleID, request.ProfileID)
+			}
+			request.ProjectDirectory = nil
+		}
+	}
+	if request.ProjectDirectory == nil && request.BundleID != "" {
+		// A config reload during capacity admission or a destination retry
+		// must not enable credentials after we skipped installation validation.
+		request.NoGithubCredentials = config.Github.WithholdsCredentials(request.NoGithubCredentials)
+		if err := validateLaunchGithub(ctx, &config, request.BundleID, request.NoGithubCredentials); err != nil {
 			return client.RegisteredSession{}, nil, nil, err
 		}
 	}
@@ -990,6 +1111,7 @@ prepareDestination:
 		targetID:         request.TargetTemplateID,
 		allocation:       request.ResourceAllocation,
 		defaultForBundle: &request.BundleID,
+		launchProject:    launchProject,
 		override:         sizeOverride,
 	})
 	if err != nil {
@@ -1019,10 +1141,38 @@ prepareDestination:
 		subagentPreference = store.SubagentPreferenceWriteIfAbsent
 	}
 	var retryConfig core.Config
-	registration, err := blocking(ctx, func() (createRegistration, error) {
+	// Once admission starts, hold capacity until the writer answers even
+	// if the caller disconnects.
+	registration, err := blocking(context.WithoutCancel(ctx), func() (createRegistration, error) {
 		loaded, err := controller.ControllerLoad()
 		if err != nil {
 			return createRegistration{}, err
+		}
+		if launchProject != nil {
+			// A candidate is bound to its validated container placement.
+			// Refuse a change instead of retrying it on another target.
+			// The config lock checks the placement again at commit.
+			if err := containerAdmission.validateDestination(&loaded.Config, request.TargetTemplateID); err != nil {
+				return createRegistration{}, err
+			}
+			if _, err := launchProject.Apply(&loaded.Config); err != nil {
+				return createRegistration{}, err
+			}
+		} else {
+			// Registration uses the prepared Windows target if there is one, else
+			// the target as configured now, which must not need preparing.
+			destination, found := loaded.Config.Targets[request.TargetTemplateID]
+			unprepared := false
+			if preparedTarget != nil {
+				destination, found = preparedTarget.template, true
+			} else if template, ok := destination.(core.TargetTemplateSshBare); ok {
+				unprepared = template.SSH.Os.IsWindows()
+			}
+			if unprepared || (found && !containerAdmission.holdsFor(destination)) {
+				retryConfig = loaded.Config
+				return createRegistration{}, destinationChanged
+			}
+			preparedTarget.apply(&loaded.Config)
 		}
 		if expectedHarness != nil {
 			profile, err := loaded.Config.NamedProfile(request.ProfileID)
@@ -1033,20 +1183,9 @@ prepareDestination:
 				return createRegistration{}, fmt.Errorf("profile %s harness changed from %s to %s", request.ProfileID, *expectedHarness, profile.Kind)
 			}
 		}
-		// Registration uses the prepared Windows target if there is one, else
-		// the target as configured now, which must not need preparing.
-		destination, found := loaded.Config.Targets[request.TargetTemplateID]
-		unprepared := false
-		if preparedTarget != nil {
-			destination, found = preparedTarget.template, true
-		} else if template, ok := destination.(core.TargetTemplateSshBare); ok {
-			unprepared = template.SSH.Os.IsWindows()
+		if err := ec2LaunchRefusal(loaded.Config.Ec2TargetOperation(request.TargetTemplateID), request.TargetTemplateID); err != nil {
+			return createRegistration{}, err
 		}
-		if unprepared || (found && !containerAdmission.holdsFor(destination)) {
-			retryConfig = loaded.Config
-			return createRegistration{}, destinationChanged
-		}
-		preparedTarget.apply(&loaded.Config)
 		releaseEc2Admission, err := r.acquireEc2AdmissionGuard(&loaded.Config, request.TargetTemplateID)
 		if err != nil {
 			return createRegistration{}, err
@@ -1062,6 +1201,8 @@ prepareDestination:
 			projectDirectory = &resolved
 		}
 		registration, err := loaded.RegisterSessionReportingReview(request.ProfileID, request.BundleID, request.TargetTemplateID, request.Title, controller.SessionLaunchOptions{
+			LaunchProject:         launchProject,
+			InitialStartup:        initial,
 			ProviderKey:           providerKey,
 			RememberLaunchChoices: request.RememberLaunchChoices,
 			SubagentPreference:    subagentPreference,
@@ -1083,6 +1224,7 @@ prepareDestination:
 			WorkspaceID:           request.WorkspaceID,
 			AdditionalMounts:      request.AdditionalMounts,
 			ResourceAllocation:    containerAdmission.allocation,
+			MachineFingerprint:    containerAdmission.machineFingerprint,
 			ProjectDirectory:      projectDirectory,
 			SessionTitleOverride:  request.SessionTitleOverride,
 
@@ -1125,7 +1267,11 @@ prepareDestination:
 			}
 		}
 		return createRegistration{
-			registered:         client.RegisteredSession{Session: *created, RememberedContainerSize: rememberedSize},
+			registered: client.RegisteredSession{
+				Session:                 *created,
+				RememberedContainerSize: rememberedSize,
+				ProjectNoticeWords:      registration.ProjectNoticeWords,
+			},
 			reviewNotice:       registration.ReviewNotice,
 			credentialsRemoved: registration.GitURLCredentialsRemoved,
 		}, nil
@@ -1149,15 +1295,7 @@ prepareDestination:
 	registered := registration.registered
 	admissionTiming.SetSessionID(registered.Session.ID)
 	endAdmissionTiming()
-	var notices []l10n.Message
-	if registration.credentialsRemoved || discoveryRemovedCredentials {
-		notices = append(notices, core.GitURLCredentialsRemoved())
-	}
-	for _, notice := range []*l10n.Message{delegationNotice, containerAdmission.warning} {
-		if notice != nil {
-			notices = append(notices, *notice)
-		}
-	}
+	notices := registration.notices(launchProject, discoveryRemovedCredentials, delegationNotice, containerAdmission.warning)
 	if !policy.UsesMjolnir() && (request.OracleChoice != nil || delegationNotice != nil) {
 		notices = append(notices, l10n.Msg("The oracle (ask_oracle) requires Mjolnir delegation and is inactive for this session."))
 	}
@@ -1175,10 +1313,15 @@ prepareDestination:
 		return client.RegisteredSession{}, nil, nil, err
 	}
 	publishing := workerlaunch.NewLaunchPhaseTimer(sessionID, "publish registered session view")
-	err = r.ReloadController(ctx)
+	// Registration and lifecycle admission succeeded. The lifecycle
+	// reports any provisioning failure on the session.
+	if err := r.ReloadController(ctx); err != nil {
+		slog.Warn("could not reload the controller after registering a session",
+			"session_id", sessionID, "error", errorChainText(err))
+	}
 	publishing.End()
-	if err != nil {
-		return client.RegisteredSession{}, nil, nil, err
+	if len(initial) != 0 {
+		r.startPersistedStartupDelivery(sessionID)
 	}
 	return registered, registration.reviewNotice, notices, nil
 }
@@ -1379,6 +1522,13 @@ func (r *RuntimeState) startFailedLaunchRetry(ctx context.Context, record core.S
 			if err != nil {
 				return nil, err
 			}
+			op := core.Ec2RuntimeOperation(record.TargetRuntime)
+			if op == "" {
+				op = prepared.Config.Ec2TargetOperation(record.TargetTemplateID)
+			}
+			if err := checkEc2Launch(ctx, op, record.TargetTemplateID); err != nil {
+				return nil, err
+			}
 			cancelled := control.Cancelled
 			capacity, err := state.admitContainerLaunch(ctx, containerLaunch{
 				targetID:   record.TargetTemplateID,
@@ -1395,15 +1545,61 @@ func (r *RuntimeState) startFailedLaunchRetry(ctx context.Context, record core.S
 					return nil, err
 				}
 			}
+			// Check the same launch before retiring its old environment and
+			// again before committing the retry. Cleanup can take arbitrarily long.
+			changed := func() error {
+				return core.RefusalPreconditionf("This session changed while Retry launch was waiting. Check its current status.")
+			}
+			validate := func() (*controller.Controller, error) {
+				loaded, err := state.controllerLoader()
+				if err != nil {
+					return nil, err
+				}
+				if err := capacity.validateDestination(&loaded.Config, record.TargetTemplateID); err != nil {
+					return nil, err
+				}
+				move, err := store.LoadMoveOperation(sessionID)
+				if err != nil {
+					return nil, err
+				}
+				current := loaded.State.Sessions.GetShared(sessionID)
+				if !store.SameFailedLaunchRequest(current, &record) || !store.FailedFirstLaunch(current, loaded.State.Subagents.ContainsKey(sessionID), move) {
+					return nil, changed()
+				}
+				if err := state.accountHolds().Refusal(current.LastProfile); err != nil {
+					return nil, err
+				}
+				if err := loaded.ValidateRetryLaunchPlacement(current); err != nil {
+					return nil, err
+				}
+				destination := windowsCreateHostInventory{prospective: windowsCreateDestination(&loaded, sessionID)}
+				if !sameWindowsCreateDestination(hosts, destination) {
+					return nil, errWindowsCreateDestinationChanged
+				}
+				if cancelled.Load() {
+					return nil, core.OperationCancelled("launch retry cancelled before admission")
+				}
+				return &loaded, nil
+			}
 			if err := func() error {
+				// The old session and the new reservation each charge their
+				// own machine until the old environment is gone.
+				if record.State == core.SessionStateStartupCleanup {
+					pending, err := blocking(ctx, validate)
+					if err != nil {
+						return err
+					}
+					if pending.State.Sessions.GetShared(sessionID).State == core.SessionStateStartupCleanup {
+						if err := state.cleanupFailedStartup(ctx, pending, sessionID, control, &core.FailureLog{}); err != nil {
+							return err
+						}
+					}
+				}
 				handoff, err := core.UpgradeActivityUnlessDraining("failed launch retry admission")
 				if err != nil {
 					return err
 				}
 				defer handoff.Release()
-				if cancelled.Load() {
-					return core.OperationCancelled("launch retry cancelled before admission")
-				}
 				type retryBegun struct {
 					operationID       *string
 					firstPromptUnsent bool
@@ -1428,36 +1624,33 @@ func (r *RuntimeState) startFailedLaunchRetry(ctx context.Context, record core.S
 							}
 						}
 					}
-					loaded, err := state.controllerLoader()
+					loaded, err := validate()
 					if err != nil {
 						return retryBegun{}, err
 					}
-					if err := capacity.validateDestination(&loaded.Config, record.TargetTemplateID); err != nil {
-						return retryBegun{}, err
+					expected := *loaded.State.Sessions.GetShared(sessionID)
+					if expected.TargetRuntime == nil {
+						runtime := core.TargetRuntimeSettingsFromTemplateWithGuardian(loaded.Config.Targets[record.TargetTemplateID], loaded.Config.Guardian)
+						expected.TargetRuntime = &runtime
 					}
-					// Recheck the account and recorded placement after preparing
-					// hosts and waiting for capacity, before accepting the retry.
-					if err := state.accountHolds().Refusal(record.LastProfile); err != nil {
-						return retryBegun{}, err
-					}
-					if err := loaded.ValidateRetryLaunchPlacement(&record); err != nil {
-						return retryBegun{}, err
-					}
-					operationID, err := store.BeginFailedLaunchRetry(record)
+					operationID, err := store.BeginFailedLaunchRetry(expected, loaded.Config.Ec2TargetOperation(record.TargetTemplateID), capacity.machineFingerprint)
 					return retryBegun{operationID: operationID, firstPromptUnsent: firstPromptUnsent}, err
 				})
 				if err != nil {
 					return err
 				}
 				if begun.operationID == nil {
-					return core.RefusalPreconditionf("This session changed while Retry launch was waiting. Check its current status.")
+					return changed()
 				}
 				slog.Info("accepted retry of failed session launch", "session_id", sessionID, "operation_id", *begun.operationID)
 				notice := failedLaunchRetryNotice(sessionID, begun.firstPromptUnsent)
 				state.pushSurfaceNoticeWords(sessionID, notice, &notice)
 				accepted.SendReplace(&async.Result[struct{}]{})
 				return nil
-			}(); err != nil {
+			}(); errors.Is(err, errWindowsCreateDestinationChanged) {
+				accepted.SendReplace(&async.Result[struct{}]{Err: err})
+				return daemonLifecycleResultDone{}, nil
+			} else if err != nil {
 				return nil, err
 			}
 			if err := state.ReloadController(ctx); err != nil {
@@ -1948,13 +2141,6 @@ type createWaitFailed struct {
 func (createWaitFinished) isCreateWait() {}
 func (createWaitFailed) isCreateWait()   {}
 
-func validateMinimumContainerAllocation(allocation core.SessionResourceAllocation) error {
-	if err := allocation.ValidateMinimumUsefulContainer(); err != nil {
-		return core.RefusalUnusable(err.Error()).WithCode("container-size-too-small")
-	}
-	return nil
-}
-
 func plainDirectoryNotice(reason core.PlainDirectoryReason) l10n.Message {
 	switch reason {
 	case core.PlainDirectoryNoRepository:
@@ -1968,4 +2154,12 @@ func plainDirectoryNotice(reason core.PlainDirectoryReason) l10n.Message {
 	default:
 		return l10n.Msg("No Git commit found: this conversation edits the folder directly.")
 	}
+}
+
+func checkEc2Launch(ctx context.Context, operation, target string) error {
+	if operation == "" {
+		return nil
+	}
+	_, err := blocking(ctx, func() (struct{}, error) { return struct{}{}, ec2LaunchRefusal(operation, target) })
+	return err
 }

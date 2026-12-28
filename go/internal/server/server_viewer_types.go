@@ -386,22 +386,30 @@ type ViewerLaunchFailure struct {
 	SessionID *string `json:"session_id,omitempty" serde:"default"`
 	// Error is why the launch failed, when the action recorded a reason.
 	Error *string `json:"error,omitempty" serde:"default"`
+	// Dismissed is set when a person dismissed the alert in a browser. The
+	// entry stays so `mj wait` still reports the failure; browsers omit it.
+	Dismissed bool `json:"-"`
 }
 
 // launchFailuresDrawn is a copy of failures as a browser draws them: each
 // error, which a provisioning tool may have written, has its controls escaped
-// in place (core.VisibleReport). failures itself stays raw, because `mj wait`
-// reports the error as written. A nil list stays nil.
+// in place (core.VisibleReport), and the dismissed ones left out. failures
+// itself stays raw, because `mj wait` reports the error as written and a
+// dismissed failure is still a failure. A nil list stays nil.
 func launchFailuresDrawn(failures []ViewerLaunchFailure) []ViewerLaunchFailure {
 	if failures == nil {
 		return nil
 	}
-	drawn := slices.Clone(failures)
-	for i := range drawn {
-		if text := drawn[i].Error; text != nil {
-			escaped := core.VisibleReport(*text)
-			drawn[i].Error = &escaped
+	drawn := make([]ViewerLaunchFailure, 0, len(failures))
+	for _, failure := range failures {
+		if failure.Dismissed {
+			continue
 		}
+		if text := failure.Error; text != nil {
+			escaped := core.VisibleReport(*text)
+			failure.Error = &escaped
+		}
+		drawn = append(drawn, failure)
 	}
 	return drawn
 }

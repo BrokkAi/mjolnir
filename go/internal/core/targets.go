@@ -1022,15 +1022,12 @@ func (c HostCapacityConnection) sameSource(other HostCapacityConnection) bool {
 // periodic, manual and disk-full samples.
 type HostCapacityIdentity struct {
 	Connections []HostCapacityConnection
-	// NitroTargetIDs are the host's targets that run Nitro sandboxes, sorted.
-	// A host with any reads the Nitro sandbox pool through every
-	// connection, besides its physical memory.
+	// NitroTargetIDs are the sorted targets running Nitro sandboxes.
+	// A route with any of them measures the pool and physical memory.
 	NitroTargetIDs []string
-	// NitroPool is whether the Nitro pool is the host's only memory budget:
-	// every target on it that draws on memory, through any login, is a Nitro
-	// sandbox (targets.CapacityHosts decides). Otherwise the host's physical
-	// memory is its budget for its other containers, and a sandbox must fit
-	// both.
+	// NitroPool says the configured targets can use the pool as their
+	// only budget. A regular container still charged to this machine
+	// requires a physical memory budget too, even if its route moved.
 	NitroPool bool
 	// StorageConnections are the connections (StorageConnectionOf) the host's
 	// storage probes measure through, configured ones then those only a live
@@ -1083,10 +1080,9 @@ type DeploymentCapacityTarget struct {
 	TargetIDs      []string
 	Kind           DeploymentCapacityKind
 	Local          bool
-	// Probes are alternative commands for a host, or one command per live
-	// AWS instance. The local host has none: the host's own statistics give
-	// its CPU and memory, and its storage is measured over
-	// LocalStoragePaths.
+	// Probes holds one command per SSH connection or live AWS instance.
+	// The daemon schedules each SSH connection separately. The local host
+	// uses its own statistics and LocalStoragePaths.
 	Probes []CommandSpec
 	// StorageProbes measure free space per SSH connection or fleet instance,
 	// separately from CPU and memory so a stalled mount costs only storage.
@@ -1141,7 +1137,9 @@ func (u *HostMemoryUsage) UnmarshalJSON(data []byte) error {
 
 // DeploymentCapacityUsage is one capacity reading.
 type DeploymentCapacityUsage struct {
-	EC2InstanceType *string `json:"ec2_instance_type,omitempty"`
+	// MachineFingerprint groups SSH connections to the same host when known.
+	MachineFingerprint string  `json:"-"`
+	EC2InstanceType    *string `json:"ec2_instance_type,omitempty"`
 	// PhysicalMemory is physical RAM when the measured allocation budget is
 	// a separate pool.
 	PhysicalMemory *HostMemoryUsage `json:"physical_memory,omitempty"`
@@ -1529,10 +1527,10 @@ type CommandExecutor interface {
 	// before its owner quiesces.
 	StopBorrowedWorkersBeforeQuiesce(ctx context.Context) error
 
-	// ReserveMoveDestination: the Move source has been sealed; its
-	// destination belongs exclusively to the lifecycle until queue admission
-	// completes.
-	ReserveMoveDestination()
+	// ReserveMoveDestination takes ownership after sealing the source and
+	// returns the SSH fingerprint from the active capacity reservation,
+	// or an empty string when there is no admission for this attempt.
+	ReserveMoveDestination() string
 
 	// BeginResumableWork yields daemon admission for interruptible work
 	// recoverable after handoff.
@@ -1730,7 +1728,7 @@ func (CommandExecutorDefaults) CancellationRequested() bool                     
 func (CommandExecutorDefaults) StageStarted(ProvisionStage)                            {}
 func (CommandExecutorDefaults) StageFinished(ProvisionStage)                           {}
 func (CommandExecutorDefaults) StopBorrowedWorkersBeforeQuiesce(context.Context) error { return nil }
-func (CommandExecutorDefaults) ReserveMoveDestination()                                {}
+func (CommandExecutorDefaults) ReserveMoveDestination() string                         { return "" }
 func (CommandExecutorDefaults) BeginResumableWork() error                              { return nil }
 func (CommandExecutorDefaults) YieldAdmissionIfResumable() bool                        { return false }
 func (CommandExecutorDefaults) ShutdownInterrupted() bool                              { return false }
@@ -1866,7 +1864,7 @@ func (w *WithoutDeadline) ReportSessionNotice(notice SessionNotice) {
 }
 
 func (w *WithoutDeadline) StopBorrowedWorkersBeforeQuiesce(context.Context) error { return nil }
-func (w *WithoutDeadline) ReserveMoveDestination()                                {}
+func (w *WithoutDeadline) ReserveMoveDestination() string                         { return "" }
 
 func (w *WithoutDeadline) BeginResumableWork() error { return w.executor.BeginResumableWork() }
 
@@ -1962,7 +1960,7 @@ func (v *ShutdownOnly) StopBorrowedWorkersBeforeQuiesce(ctx context.Context) err
 	return v.executor.StopBorrowedWorkersBeforeQuiesce(ctx)
 }
 
-func (v *ShutdownOnly) ReserveMoveDestination() { v.executor.ReserveMoveDestination() }
+func (v *ShutdownOnly) ReserveMoveDestination() string { return v.executor.ReserveMoveDestination() }
 
 func (v *ShutdownOnly) BeginResumableWork() error { return v.executor.BeginResumableWork() }
 
@@ -2041,7 +2039,7 @@ func (v *CleanupTimeout) StopBorrowedWorkersBeforeQuiesce(ctx context.Context) e
 	return v.executor.StopBorrowedWorkersBeforeQuiesce(ctx)
 }
 
-func (v *CleanupTimeout) ReserveMoveDestination() { v.executor.ReserveMoveDestination() }
+func (v *CleanupTimeout) ReserveMoveDestination() string { return v.executor.ReserveMoveDestination() }
 
 func (v *CleanupTimeout) BeginResumableWork() error { return v.executor.BeginResumableWork() }
 
@@ -2947,6 +2945,32 @@ func targetsSeconds(duration time.Duration) string {
 
 // ErrOperationCancelled identifies an operation stopped by cancellation.
 var ErrOperationCancelled = errors.New("operation cancelled")
+
+// CancellationOnlyError reports whether err consists solely of cancellation
+// errors (context.Canceled or ErrOperationCancelled). A joined error is
+// cancellation-only only if every constituent is cancellation.
+func CancellationOnlyError(err error) bool {
+	if err == nil {
+		return false
+	}
+	if joined, ok := err.(interface{ Unwrap() []error }); ok {
+		children := joined.Unwrap()
+		if len(children) != 0 {
+			for _, child := range children {
+				if !CancellationOnlyError(child) {
+					return false
+				}
+			}
+			return true
+		}
+	}
+	if wrapped, ok := err.(interface{ Unwrap() error }); ok {
+		if child := wrapped.Unwrap(); child != nil {
+			return CancellationOnlyError(child)
+		}
+	}
+	return errors.Is(err, ErrOperationCancelled) || errors.Is(err, context.Canceled)
+}
 
 // OperationCancelled retains an existing cancellation message and its identity.
 func OperationCancelled(message string) error {

@@ -1108,7 +1108,7 @@ func (c *Controller) executeCrossTargetMove(ctx context.Context, admission *core
 	if err := store.SaveMoveOperation(operation); err != nil {
 		return err
 	}
-	executor.ReserveMoveDestination()
+	machineFingerprint := executor.ReserveMoveDestination()
 	executor.NotifyNotice(l10n.Msg("Preparing destination"))
 	// Provision from this attempt's admitted choices, not settings
 	// edited while the source was checkpointing or rolling back.
@@ -1136,7 +1136,7 @@ func (c *Controller) executeCrossTargetMove(ctx context.Context, admission *core
 	if err := executor.BeginResumableWork(); err != nil {
 		return err
 	}
-	_, restoreErr := c.resumeSessionForCrossTargetMove(ctx, operation, executor)
+	_, restoreErr := c.resumeSessionForCrossTargetMove(ctx, operation, machineFingerprint, executor)
 	if err := executor.EndResumableWork("commit Move destination ownership"); err != nil {
 		return err
 	}

@@ -320,10 +320,6 @@ func applyDashboardAction(ctx context.Context, c *dashboardContext, action tui.D
 	case tui.DashboardActionToggleDictation:
 		dashboard, visible := c.dashboardAndVisibleChat()
 		applyChatToggle(dashboard, visible, chatToggleDictation)
-	case tui.DashboardActionGoPrepareProject:
-		if mode := c.dashboard.GoMode(); mode != nil {
-			spawnCreateBundle(progressNotice{}, action.RequestID, []string{mode.Directory}, c.dashboardIoTx, c.criticalOperations)
-		}
 	case tui.DashboardActionGoLaunch:
 		// The launch carries the workspace and folder it began in.
 		launch := action
@@ -971,11 +967,12 @@ func applyDashboardAction(ctx context.Context, c *dashboardContext, action tui.D
 			c.dashboard.BeginRemoteSessionPreflight(*generation)
 		}
 		bundleID, repairs, retry := action.BundleID, action.Repairs, action.Retry
+		directory := repairProjectDirectory(retry)
 		cancelled, _ := spawnCancellableIOWithToken(jobSaves, c.criticalOperations, l10n.T("repairing Git tracking"), c.dashboardIoTx,
 			func(*atomic.Bool) (struct{}, error) {
 				ctx := context.Background()
 				return actionDaemonRequest(ctx, ConnectOrStart, func(daemonClient *client.DaemonClient) (struct{}, error) {
-					return struct{}{}, daemonClient.RepairRepositoryRemotes(ctx, bundleID, repairs)
+					return struct{}{}, daemonClient.RepairRepositoryRemotes(ctx, bundleID, repairs, directory)
 				})
 			},
 			func(_ struct{}, err error) dashboardIoUpdate {
@@ -1176,6 +1173,14 @@ func startPreparedMove(c *dashboardContext, action tui.DashboardActionMoveSessio
 	preparation := c.dashboard.TakeMovePreparation(sessionID, action.PreparedMove)
 	if preparation == nil {
 		c.dashboard.SetFailureNotice(l10n.T("Move confirmation expired; prepare the move again."))
+		return
+	}
+	if preparation.ContainerResize {
+		progress := progressNotice{c.dashboard.SetNotice(l10n.T("Saving container size and mounts…"))}
+		spawnDashboardContainerSettings(progress, containerSettingsRequest{
+			sessionID: sessionID,
+			resize:    &core.MoveSessionRequest{Preparation: *preparation, ExpectedProvider: action.ExpectedProvider},
+		}, c.sessionNoticeName(sessionID), c.dashboardIoTx, c.criticalOperations)
 		return
 	}
 	c.dashboard.SetNotice(l10n.F("Moving %s…", c.sessionNoticeName(sessionID)))
@@ -1437,6 +1442,18 @@ func startResumeRepositoryPreflight(c *dashboardContext, launch tui.DashboardAct
 	return nil
 }
 
+// A repair can come from the open wizard or from launch registration.
+// Both retries retain the original folder even if the workspace changed.
+func repairProjectDirectory(retry tui.DashboardAction) *string {
+	if preflight, ok := retry.(tui.DashboardActionPreflightCreateSession); ok {
+		retry = preflight.Launch
+	}
+	if create, ok := retry.(tui.DashboardActionCreateSession); ok && create.BundleID == "" {
+		return create.ProjectDirectory
+	}
+	return nil
+}
+
 // startCreateSessionPreflight resolves the network plan for an isolated
 // creation while the wizard remains visible. Every Git and network
 // operation is supervised by the cancellable blocking worker; the terminal
@@ -1464,7 +1481,7 @@ func startCreateSessionPreflight(c *dashboardContext, launch tui.DashboardAction
 		WorkspaceID:      create.WorkspaceID,
 		BundleID:         create.BundleID,
 		TargetID:         create.TargetTemplateID,
-		ProjectDirectory: nil,
+		ProjectDirectory: create.ProjectDirectory,
 		AdditionalMounts: create.AdditionalMounts,
 		RemoteRepairs:    []core.LocalRemoteRepair{},
 	}
@@ -1493,7 +1510,7 @@ func startCreateSessionPreflight(c *dashboardContext, launch tui.DashboardAction
 func failCreateSessionPreflight(c *dashboardContext, failure string) {
 	generation := c.dashboard.SessionPreflightGeneration()
 	worded := tui.PrerequisiteFailure(errors.New(failure))
-	c.dashboard.ApplyRemoteSessionPreflight(generation, nil, &worded)
+	c.dashboard.ApplyRemoteSessionPreflight(generation, nil, nil, &worded)
 	c.dashboard.SetFailureNotice(failure)
 }
 

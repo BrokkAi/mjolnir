@@ -1548,7 +1548,7 @@ func (s SessionState) AdmitsRestart() bool {
 // teardown began under a kept container upgrade (store.SessionRecoveryHold):
 // only Destroy can go on.
 func HeldContainerUpgradeRefusal(sessionID string) Refusal {
-	return RefusalPreconditionf("Cleanup of this session has begun with its container upgrade kept, so the session cannot be resumed, restarted, moved or upgraded. Finish removing it with `mj destroy --session %s`.", sessionID).Final()
+	return RefusalPreconditionf("Cleanup of this session has begun with its container upgrade kept, so the session cannot be resumed, restarted, moved or upgraded. Finish removing it with `%s`.", MjCommand("destroy --session "+sessionID)).Final()
 }
 
 // ContainerUpgradeInProgressRefusal is the answer while a committed container
@@ -1561,7 +1561,7 @@ func ContainerUpgradeInProgressRefusal() Refusal {
 // the upgrade's retry and Destroy on a session whose container upgrade
 // committed and stopped and that no teardown holds.
 func CommittedContainerUpgradeRefusal(sessionID string) Refusal {
-	return RefusalPreconditionf("This session's container upgrade stopped after it committed, and its source and storage are kept. Retry the upgrade, or remove the session with `mj destroy --session %s`.", sessionID).Final()
+	return RefusalPreconditionf("This session's container upgrade stopped after it committed, and its source and storage are kept. Retry the upgrade, or remove the session with `%s`.", MjCommand("destroy --session "+sessionID)).Final()
 }
 
 // RecoveryHold determines which actions remain after a container upgrade
@@ -1583,7 +1583,7 @@ func (d RecoveryHold) DestroyOnly() bool {
 func (d RecoveryHold) Refusal(id string, transition *SessionTransitionKind) (Refusal, bool) {
 	switch d {
 	case RecoveryHoldFailedDestroy:
-		return RefusalPreconditionf("Destroy has already begun. Finish removing this session with `mj destroy --session %s`.", id).Final(), true
+		return RefusalPreconditionf("Destroy has already begun. Finish removing this session with `%s`.", MjCommand("destroy --session "+id)).Final(), true
 	case RecoveryHoldNone:
 	case RecoveryHoldHeldUpgrade:
 		return HeldContainerUpgradeRefusal(id), true
@@ -1610,15 +1610,27 @@ func RestartRefusal(sessionID string, state SessionState, failedLaunch, hasResum
 	case state == SessionStateStartupCleanup && !failedLaunch:
 		return RefusalPreconditionf("This session failed to start, and Mjolnir is still cleaning up after it, so it has no agent to restart. Wait for the cleanup to finish, then try again.")
 	case canResume && (state == SessionStateError || state == SessionStateStartupCleanup):
-		return RefusalPreconditionf("This session failed, so it has no running agent to restart. Resume it with `mj resume --session %s`.", sessionID).Final()
+		return RefusalPreconditionf("This session failed, so it has no running agent to restart. Resume it with `%s`.", MjCommand("resume --session "+sessionID)).Final()
 	case canResume && state == SessionStateStopped:
-		return RefusalPreconditionf("This session is suspended, so it has no running agent to restart. Resume it with `mj resume --session %s`.", sessionID).Final()
+		return RefusalPreconditionf("This session is suspended, so it has no running agent to restart. Resume it with `%s`.", MjCommand("resume --session "+sessionID)).Final()
 	case canResume && state == SessionStateLost:
-		return RefusalPreconditionf("This session was lost, so it has no running agent to restart. Resume it with `mj resume --session %s`.", sessionID).Final()
+		return RefusalPreconditionf("This session was lost, so it has no running agent to restart. Resume it with `%s`.", MjCommand("resume --session "+sessionID)).Final()
 	default:
-		return RefusalPreconditionf("This session is not running and cannot be resumed, so it has no agent to restart. Remove it with `mj destroy --session %s`.", sessionID).Final()
+		return RefusalPreconditionf("This session is not running and cannot be resumed, so it has no agent to restart. Remove it with `%s`.", MjCommand("destroy --session "+sessionID)).Final()
 	}
 }
+
+// Older session failures and notices store the recovery command inside the
+// format. Keep their translations when the reader opens that history.
+var (
+	_ = l10n.Msg("Cleanup of this session has begun with its container upgrade kept, so the session cannot be resumed, restarted, moved or upgraded. Finish removing it with `mj destroy --session %s`.", "")
+	_ = l10n.Msg("This session's container upgrade stopped after it committed, and its source and storage are kept. Retry the upgrade, or remove the session with `mj destroy --session %s`.", "")
+	_ = l10n.Msg("Destroy has already begun. Finish removing this session with `mj destroy --session %s`.", "")
+	_ = l10n.Msg("This session failed, so it has no running agent to restart. Resume it with `mj resume --session %s`.", "")
+	_ = l10n.Msg("This session is suspended, so it has no running agent to restart. Resume it with `mj resume --session %s`.", "")
+	_ = l10n.Msg("This session was lost, so it has no running agent to restart. Resume it with `mj resume --session %s`.", "")
+	_ = l10n.Msg("This session is not running and cannot be resumed, so it has no agent to restart. Remove it with `mj destroy --session %s`.", "")
+)
 
 // CanReceiveChildWork reports whether a managed child in this state can
 // still be given work: not failed, lost, stopped or on its way out. A
@@ -2716,6 +2728,11 @@ type SessionResourceAllocationAwsEc2 struct {
 func (SessionResourceAllocationContainer) isSessionResourceAllocation() {}
 func (SessionResourceAllocationAwsEc2) isSessionResourceAllocation()    {}
 
+// Max returns the larger commitment for each resource.
+func (v SessionResourceAllocationContainer) Max(other SessionResourceAllocationContainer) SessionResourceAllocationContainer {
+	return SessionResourceAllocationContainer{Cpus: max(v.Cpus, other.Cpus), MemoryBytes: max(v.MemoryBytes, other.MemoryBytes)}
+}
+
 func (v SessionResourceAllocationContainer) Validate() error {
 	if v.Cpus == 0 || v.MemoryBytes == 0 {
 		return fmt.Errorf("container resource allocation must have non-zero CPU and memory")
@@ -2731,13 +2748,16 @@ func (v SessionResourceAllocationAwsEc2) Validate() error {
 }
 
 func (v SessionResourceAllocationContainer) ValidateMinimumUsefulContainer() error {
-	if v.Cpus < MinimumContainerCpus {
-		return fmt.Errorf("container sessions need at least %d CPUs", MinimumContainerCpus)
+	var refusal Refusal
+	switch {
+	case v.Cpus < MinimumContainerCpus:
+		refusal = RefusalUnusablef("container sessions need at least %d CPUs", MinimumContainerCpus)
+	case v.MemoryBytes < MinimumContainerMemoryBytes:
+		refusal = RefusalUnusablef("container sessions need at least %d GiB of RAM", MinimumContainerMemoryBytes/gibBytes)
+	default:
+		return nil
 	}
-	if v.MemoryBytes < MinimumContainerMemoryBytes {
-		return fmt.Errorf("container sessions need at least %d GiB of RAM", MinimumContainerMemoryBytes/(1024*1024*1024))
-	}
-	return nil
+	return refusal.WithCode("container-size-too-small")
 }
 
 func (SessionResourceAllocationAwsEc2) ValidateMinimumUsefulContainer() error { return nil }
@@ -3306,9 +3326,10 @@ type SessionRecord struct {
 	// Archived is a legacy visibility preference, retained for record
 	// compatibility. Current surfaces do not hide sessions based on this flag.
 	Archived bool `json:"archived,omitempty"`
-	// NotificationsIgnored: the session raises no notifications: no bell,
-	// desktop, or push episode. Its attention and unread state still render
-	// normally.
+	// NotificationsIgnored hides Activity updates, answers, work completions and
+	// failures and silences terminal alerts. Decision Cards and blocking input
+	// prompts remain visible in Notifications and Activity and eligible for
+	// desktop alerts and Web Push.
 	NotificationsIgnored bool `json:"notifications_ignored,omitempty"`
 	// WorkCompleteIgnored hides answers and work completions only in Decisions.
 	WorkCompleteIgnored              bool          `json:"work_complete_ignored,omitempty"`
@@ -3715,11 +3736,37 @@ func AppliedContainerSettingsOf(session *SessionRecord) AppliedContainerSettings
 // CountedContainerAllocation is the size a session's container is charged
 // at, including unknown sizes (nil).
 func CountedContainerAllocation(session *SessionRecord) SessionResourceAllocation {
+	counted, _ := containerCapacityAllocation(session)
+	return counted
+}
+
+// SameContainerCapacityAllocation compares the inputs to both physical and pool accounting.
+func SameContainerCapacityAllocation(a, b *SessionRecord) bool {
+	left, leftCPUs := containerCapacityAllocation(a)
+	right, rightCPUs := containerCapacityAllocation(b)
+	return leftCPUs == rightCPUs && reflect.DeepEqual(left, right)
+}
+
+// When the applied size is unknown, only the pending CPU count can be
+// charged to a pool that does not supply this container's RAM.
+func containerCapacityAllocation(session *SessionRecord) (SessionResourceAllocation, uint64) {
 	if session.Target == nil {
 		// Provisioning reserves the next creation, even if a prior snapshot remains.
-		return session.ResourceAllocation
+		return session.ResourceAllocation, 0
 	}
-	return AppliedContainerSettingsOf(session).ResourceAllocation
+	applied, known := AppliedContainerSettingsOf(session).ResourceAllocation.(SessionResourceAllocationContainer)
+	if runtime := session.TargetRuntime; runtime != nil && runtime.ContainerSettings != nil {
+		if pending := runtime.ContainerSettings.UnconfirmedResize; pending != nil {
+			if !known {
+				return nil, pending.Cpus
+			}
+			return applied.Max(*pending), 0
+		}
+	}
+	if !known {
+		return nil, 0
+	}
+	return applied, 0
 }
 
 // LocalCapacityHostID is the capacity host of this machine.
@@ -3732,6 +3779,10 @@ func SSHCapacityHostID(host string) string { return "ssh:" + host }
 type ContainerPlacement struct {
 	// HostID is the capacity host the container was created on.
 	HostID string
+	// Connection is the StorageConnectionOf digest when SSH access is recorded.
+	Connection string
+	// MachineFingerprint pins a container or reservation to the admitting machine.
+	MachineFingerprint string
 	// Nitro is whether it is a Nitro sandbox, whose RAM comes from the pool
 	// its host set aside at boot. Every other container uses the rest.
 	Nitro bool
@@ -3759,24 +3810,32 @@ func ContainerPlacementOf(target TargetLocator) (ContainerPlacement, bool) {
 // target access reaches. A target that keeps its ID can be configured on
 // another host since. False when the session has recorded neither.
 func SessionContainerPlacement(session *SessionRecord) (ContainerPlacement, bool) {
-	if session.Target != nil {
-		return ContainerPlacementOf(session.Target)
-	}
+	placement, recorded := ContainerPlacementOf(session.Target)
 	runtime := session.TargetRuntime
-	if runtime == nil || !runtime.runsContainer() {
-		return ContainerPlacement{}, false
+	if runtime == nil {
+		return placement, recorded
 	}
-	if connection, ssh := runtime.Connection.(TargetConnectionSsh); ssh {
-		return ContainerPlacement{
-			HostID: SSHCapacityHostID(connection.SSH.Host),
-			Nitro:  runtime.Kind == TargetTemplateSshNitro{}.KindName(),
-		}, true
+	connection, ssh := runtime.Connection.(TargetConnectionSsh)
+	if session.Target == nil {
+		if !runtime.runsContainer() {
+			return ContainerPlacement{}, false
+		}
+		if !ssh {
+			return ContainerPlacement{HostID: LocalCapacityHostID}, true
+		}
+		placement.HostID = SSHCapacityHostID(connection.SSH.Host)
+		placement.Nitro = runtime.Kind == TargetTemplateSshNitro{}.KindName()
+		recorded = true
 	}
-	return ContainerPlacement{HostID: LocalCapacityHostID}, true
+	if ssh && placement.HostID == SSHCapacityHostID(connection.SSH.Host) {
+		target := SshTargetFromSshConnection(&connection.SSH)
+		placement.Connection = StorageConnectionOf(&target)
+		placement.MachineFingerprint = runtime.MachineFingerprint
+	}
+	return placement, recorded
 }
 
-// ContainerCharge is a container that ComputeHostContainerCapacity counts
-// besides those of the session records.
+// ContainerCharge is one live, reserved or retired container.
 type ContainerCharge struct {
 	ContainerPlacement
 	// SessionID is the session whose own container this one replaces. Until the
@@ -3786,28 +3845,52 @@ type ContainerCharge struct {
 	SessionID string
 	// Allocation is the size it is charged at, nil when unknown.
 	Allocation SessionResourceAllocation
+	// Pending CPUs still count against shared CPU capacity when RAM is unknown.
+	pendingCPUs uint64
 }
 
-// ComputeHostContainerCapacity is state.rs host_container_capacity (renamed:
-// the function and its result type share a name). It sums the owning
-// container allocations for one physical host.
-//
-// A new or resuming owner has no target locator while provisioning, so
-// those states reserve their requested size. Once a target exists, a
-// container child whose locator names a parent is skipped because it
-// already consumes the parent's allocation. Charges account for containers
-// that no session record in sessions stands for.
-//
-// targetIDs are the targets configured on the host now, and nitroTargetIDs
-// those of them that run Nitro sandboxes. They decide only for a session that
-// has recorded no placement: provisioning will use its target as configured
-// now.
-//
+// ContainerChargeForSession counts applied limits and any unconfirmed resize.
+func ContainerChargeForSession(placement ContainerPlacement, session *SessionRecord) ContainerCharge {
+	allocation, pending := containerCapacityAllocation(session)
+	return ContainerCharge{ContainerPlacement: placement, SessionID: session.ID, Allocation: allocation, pendingCPUs: pending}
+}
+
+// HostContainerCharges selects the owners, reservations and retired containers
+// on one machine. Only owners with no recorded placement use the current
+// target configuration to decide where and under which runtime they run.
+func HostContainerCharges(matches func(ContainerPlacement) bool, targetIDs, nitroTargetIDs []string, sessions []*SessionRecord, charges []ContainerCharge) []ContainerCharge {
+	var matched []ContainerCharge
+	for _, session := range sessions {
+		if !SessionOwnsContainer(session) {
+			continue
+		}
+		placement, recorded := SessionContainerPlacement(session)
+		if recorded {
+			if !matches(placement) {
+				continue
+			}
+		} else {
+			if !slices.Contains(targetIDs, session.TargetTemplateID) {
+				continue
+			}
+			placement.Nitro = slices.Contains(nitroTargetIDs, session.TargetTemplateID)
+		}
+		matched = append(matched, ContainerChargeForSession(placement, session))
+	}
+	for _, other := range charges {
+		if matches(other.ContainerPlacement) {
+			matched = append(matched, other)
+		}
+	}
+	return matched
+}
+
+// ComputeHostContainerCapacity counts the selected charges against one budget.
 // When the total is a Nitro pool, other containers on the host take CPU but
 // none of its RAM, so an unknown size of theirs does not hide what is left.
 // When it is physical memory, every container takes from it, a Nitro sandbox
 // too: the pool is reserved out of the host's RAM.
-func ComputeHostContainerCapacity(total HostContainerSize, memoryIsPool bool, hostID string, targetIDs, nitroTargetIDs []string, sessions []*SessionRecord, charges []ContainerCharge) HostContainerCapacity {
+func ComputeHostContainerCapacity(total HostContainerSize, memoryIsPool bool, charges []ContainerCharge) HostContainerCapacity {
 	// A pool set aside at boot is already net of the host's own needs.
 	reserved := HostContainerSize{}
 	if !memoryIsPool {
@@ -3832,13 +3915,15 @@ func ComputeHostContainerCapacity(total HostContainerSize, memoryIsPool bool, ho
 	var committed HostContainerSize
 	complete := true
 	bySession := map[string]HostContainerSize{}
-	charge := func(sessionID string, nitro bool, allocation SessionResourceAllocation) {
-		container, known := allocation.(SessionResourceAllocationContainer)
-		if memoryIsPool && !nitro {
+	for _, charge := range charges {
+		sessionID := charge.SessionID
+		container, known := charge.Allocation.(SessionResourceAllocationContainer)
+		if memoryIsPool && !charge.Nitro {
+			container.Cpus = max(container.Cpus, charge.pendingCPUs)
 			container.MemoryBytes = 0
 		} else if !known {
 			complete = false
-			return
+			break
 		}
 		held := bySession[sessionID]
 		if sessionID != "" {
@@ -3847,23 +3932,6 @@ func ComputeHostContainerCapacity(total HostContainerSize, memoryIsPool bool, ho
 		// Only what this container adds to the session's earlier one.
 		committed.Cpus = saturatingAdd(committed.Cpus, saturatingSub(container.Cpus, held.Cpus))
 		committed.MemoryBytes = saturatingAdd(committed.MemoryBytes, saturatingSub(container.MemoryBytes, held.MemoryBytes))
-	}
-	for _, session := range sessions {
-		if !SessionOwnsContainer(session) {
-			continue
-		}
-		placement, recorded := SessionContainerPlacement(session)
-		if !recorded && slices.Contains(targetIDs, session.TargetTemplateID) {
-			placement = ContainerPlacement{HostID: hostID, Nitro: slices.Contains(nitroTargetIDs, session.TargetTemplateID)}
-		}
-		if placement.HostID == hostID {
-			charge(session.ID, placement.Nitro, CountedContainerAllocation(session))
-		}
-	}
-	for _, other := range charges {
-		if other.HostID == hostID {
-			charge(other.SessionID, other.Nitro, other.Allocation)
-		}
 	}
 	if !complete {
 		committed = usable
@@ -4083,7 +4151,11 @@ func defaultSessionWorkspaceID() string { return DefaultWorkspaceID }
 // were stored.
 const DestructionFailurePrefix = "the destruction did not finish"
 
-const CloseFailurePrefix = "the suspension did not finish"
+const CloseFailurePrefix = "stopping the session did not finish"
+
+// The migration for rows without a failure kind still recognizes this
+// prefix. Older failures also store it as a translatable message.
+var _ = l10n.Msg("the suspension did not finish")
 
 const RestartFailurePrefix = "Restart failed"
 

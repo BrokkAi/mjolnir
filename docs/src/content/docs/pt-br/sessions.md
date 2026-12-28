@@ -83,7 +83,9 @@ oferecem essa escolha. Abrir um espaço de trabalho vazio não cria uma sessão.
 
 O provisionamento é executado em segundo plano. A nova linha aparece imediatamente em Sessões, o status dela muda à medida que cada etapa da inicialização termina, e uma falha continua visível com diagnósticos úteis. `prefix+shift+c` cancela uma inicialização em andamento sem bloquear o restante do dashboard.
 
-As escolhas de CPU, memória e diretórios anexados de cada sessão ficam no banco de dados de estado do Mjolnir, e não em `config.toml`. As configurações do contêiner usam a mesma alocação que Nova sessão, Retomar e Mover: CPUs inteiras e memória em GiB. Salvar valida o tamanho; a admissão no host é feita quando o próximo contêiner é criado. Até lá, um contêiner em execução continua contando com o tamanho aplicado. As edições do contêiner feitas depois pela paleta de comandos (`prefix+:`) → **Configurações do contêiner** entram em vigor na próxima vez que esse contêiner for criado.
+O Mjolnir salva as CPUs, a memória e os diretórios anexados de cada sessão no banco de dados de estado. Para alterá-los, abra a paleta de comandos (`prefix+:`) e escolha **Configurações do contêiner**. Informe um número inteiro de CPUs e a memória em GiB.
+
+Se você alterar apenas o tamanho, o Mjolnir pode atualizar o contêiner Podman ou Docker da própria sessão sem despertar o worker estacionado. Limpar o tamanho personalizado restaura o padrão do destino. Remover todos os limites ou alterar os diretórios anexados pode exigir a confirmação da substituição do contêiner. Se a sessão não tiver contêiner, as configurações serão aplicadas na próxima criação. A capacidade do host considera o tamanho aplicado.
 
 ## Trabalhar, enfileirar e cancelar
 
@@ -550,11 +552,15 @@ clonado, a branch, os commits sem push, os arquivos sem commit que são copiados
 e se a cópia de trabalho fica para trás. `mj move` exibe essas linhas antes da
 pergunta dele, e também com `--yes`.
 
-O visualizador mantém fixos o dimensionamento de recursos e os diretórios
-anexados do espaço de trabalho de origem. Ele oferece uma confirmação explícita
-para limpar o dimensionamento de recursos herdado e usar os padrões do destino;
-use o assistente de Mover no terminal quando precisar alterar os recursos
-anexados.
+Para alterar apenas a CPU ou a memória, mantenha o mesmo destino, perfil,
+diretórios anexados e configurações dos subagentes em **Mover**. A prévia
+indica quando o Mjolnir pode redimensionar o contêiner Podman ou Docker
+atual. A confirmação dessa alteração preserva o turno atual, os subagentes
+e o trabalho na fila. Uma sessão estacionada continua estacionada.
+
+O visualizador oferece uma confirmação explícita para limpar o dimensionamento
+de recursos herdado e usar os padrões do destino. Use o assistente de Mover
+no terminal quando precisar alterar os diretórios anexados.
 
 Se a inicialização no destino falhar, a sessão continua suspensa com o ponto de
 controle verificado dela, e a interface oferece tentar novamente ou retomar com

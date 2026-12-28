@@ -1331,7 +1331,7 @@ func (r *DurableRelay) submitCommandInner(commandID string, command core.RelayCo
 		}
 		event := delivery.Event
 		if strings.TrimSpace(event.Key) == "" ||
-			len(event.Key) > 1024 ||
+			len(event.Key) > core.RelayMailboxKeyByteBudget ||
 			strings.TrimSpace(event.Source) == "" ||
 			!event.HasRenderableContent() {
 			return invalidRequest("mailbox event key, source, and content are required")
@@ -2188,24 +2188,23 @@ func (r *DurableRelay) automaticSteerTarget() (activePromptID, queuedPromptID st
 func (r *DurableRelay) ClaimPendingMailboxSteer(acpSessionConfigured bool) (*ClaimedMailboxSteer, error) {
 	if r.checkpointOnly || !acpSessionConfigured || r.snapshot.InPlaceMoveHold != nil ||
 		r.snapshot.CheckpointBarrier != nil || r.pendingCheckpointBarrier() || r.closeRequested() ||
-		r.snapshot.ActivePrompt == nil || len(r.snapshot.QueuedPrompts) != 0 || r.activeMailboxSteer != nil ||
+		r.snapshot.ActivePrompt == nil || r.activeMailboxSteer != nil ||
 		r.mailboxSteerBlockedPromptID == r.snapshot.ActivePrompt.CommandID {
 		return nil, nil
 	}
 	if err := r.expireMailboxHookLeaseAt(core.EpochMillis()); err != nil {
 		return nil, err
 	}
-	var partition *bool
+	var steers func(*core.MailboxEvent) bool
 	switch {
 	// DSH takes the entire batch.
 	case r.acpCanSteerMailboxWake() && r.snapshot.MailboxHookLease == nil && r.activeHookLease == nil:
-	case r.codexParentSteering() && r.automaticSteerActivePrompt():
-		parent := true
-		partition = &parent
+	case r.codexSteering() && r.automaticSteerActivePrompt():
+		steers = r.codexSteersMailboxEvent
 	default:
 		return nil, nil
 	}
-	events := r.pendingMailboxPartition(partition)
+	events := r.pendingMailboxEventsWhere(steers)
 	if !slices.ContainsFunc(events, func(e core.MailboxEvent) bool { return e.Wake }) {
 		return nil, nil
 	}
@@ -3353,10 +3352,31 @@ func (r *DurableRelay) isCodex() bool {
 	return r.verdictHarness != nil && *r.verdictHarness == core.HarnessKindCodex
 }
 
+// codexSteering is whether Codex's bridge accepts steers, the way a typed
+// follow-up reaches a running turn.
+func (r *DurableRelay) codexSteering() bool {
+	return r.isCodex() && r.steeringSupported != nil && *r.steeringSupported
+}
+
+// codexParentSteering is whether parent messages steer a running Codex turn.
+// They then wait for a steer or their own wake turn, and the PostToolUse hook
+// never takes them. Where the session publishes turn-boundary delivery,
+// parent messages wait for the turn to end, as their senders were told.
 func (r *DurableRelay) codexParentSteering() bool {
-	return r.isCodex() &&
-		r.mailboxDeliveryMode != nil && *r.mailboxDeliveryMode == core.MailboxDeliveryModeToolBoundary &&
-		r.steeringSupported != nil && *r.steeringSupported
+	return r.codexSteering() &&
+		r.mailboxDeliveryMode != nil && *r.mailboxDeliveryMode == core.MailboxDeliveryModeToolBoundary
+}
+
+// codexSteersMailboxEvent is whether a Codex mailbox steer carries event. A
+// steer reaches the agent as user input, so it carries the user's own mail
+// in either delivery mode, even past queued input that cannot steer, and
+// parent messages where codexParentSteering allows and nothing is queued.
+// Peer mail never steers. Only parent messages are reserved for the steer:
+// the hook, the next prompt and a wake still take the user's mail when no
+// steer does, and whichever lease claims an event first owns it.
+func (r *DurableRelay) codexSteersMailboxEvent(event *core.MailboxEvent) bool {
+	return event.IsFromUser() ||
+		(event.IsParentMessage() && r.codexParentSteering() && len(r.snapshot.QueuedPrompts) == 0)
 }
 
 func (r *DurableRelay) mailboxCommandCanSteer(id string, _ core.RelayCommand) bool {
@@ -3367,9 +3387,20 @@ func (r *DurableRelay) mailboxCommandCanSteer(id string, _ core.RelayCommand) bo
 // parent messages (parentPartition true) or only the others (false); nil
 // selects them all.
 func (r *DurableRelay) pendingMailboxPartition(parentPartition *bool) []core.MailboxEvent {
+	if parentPartition == nil {
+		return r.pendingMailboxEventsWhere(nil)
+	}
+	return r.pendingMailboxEventsWhere(func(event *core.MailboxEvent) bool {
+		return event.IsParentMessage() == *parentPartition
+	})
+}
+
+// pendingMailboxEventsWhere is a copy of the unleased pending mailbox events
+// that keep selects; nil selects them all.
+func (r *DurableRelay) pendingMailboxEventsWhere(keep func(*core.MailboxEvent) bool) []core.MailboxEvent {
 	var events []core.MailboxEvent
 	for _, event := range r.unleasedPendingMailboxEvents() {
-		if parentPartition == nil || event.IsParentMessage() == *parentPartition {
+		if keep == nil || keep(&event) {
 			events = append(events, core.DeepClone(event))
 		}
 	}
@@ -3502,8 +3533,9 @@ func (r *DurableRelay) pendingHookSteering(hookEvent string) (core.MailboxHookSt
 // core.MailboxDeliveryModeForCodexProvider. Otherwise it answers empty and
 // leaves events for turn-boundary delivery (wake turns and prompt context),
 // so an unresolved or unsafe provider never receives a developer message
-// between a tool call and its output (#1277). PostToolBatch drains are
-// unaffected.
+// between a tool call and its output (#1277); the user's own mail can still
+// reach the turn as a steer (codexSteersMailboxEvent). PostToolBatch drains
+// are unaffected.
 func (r *DurableRelay) DrainMailbox(hookEvent string, conversationID *string) (core.RelayResponsePayload, error) {
 	return r.drainMailboxWithInitialSteps(hookEvent, conversationID, nil)
 }

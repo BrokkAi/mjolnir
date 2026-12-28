@@ -85,7 +85,7 @@ func admissionRuntimeLoadingTheStore(t *testing.T) (*RuntimeState, *WorkerUpgrad
 	upgrades := WorkerUpgradeCoordinatorSpawn(remote.Control, recovery)
 	loaded, err := controller.ControllerLoad()
 	admissionUnwrap(t, err)
-	return runtimeStateNewWithControllerLoader(remote.Control, loaded, recovery, upgrades.Observer(), nil, controller.ControllerLoad), upgrades
+	return runtimeStateNewWithControllerLoader(remote.Control, loaded, recovery, upgrades.Observer(), controller.ControllerLoad), upgrades
 }
 
 // admissionMoveSelection is the selection the preparation tests share.
@@ -804,8 +804,10 @@ func TestMoveDefaultClampsToAdmissionSample(t *testing.T) {
 		t.Fatal("profile catalog already installed")
 	}
 	_, states := async.NewWatch(capacityReadings{})
+	_, probes := async.NewWatch(capacityProbeSet{})
 	if !state.capacity.Set(capacityFeed{
-		states: states,
+		targets: probes,
+		states:  states,
 		collect: func(context.Context, core.DeploymentCapacityTarget) (core.DeploymentCapacityUsage, bool, error) {
 			// A synthetic pool has no host reserve, so the entire sample fits.
 			return core.DeploymentCapacityUsage{MemoryTotalBytes: 40 << 30, MemoryPool: true, LogicalCores: 4}, true, nil

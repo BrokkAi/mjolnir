@@ -246,7 +246,7 @@ func TestAReviewerCreateFailureSettlesItsOpenReview(t *testing.T) {
 		if rejecting.Phase != "rejecting" {
 			t.Fatalf("phase = %q, want rejecting", rejecting.Phase)
 		}
-		state.startPersistedStartupDelivery(*rejecting)
+		state.startPersistedStartupDelivery(rejecting.SessionID)
 		// A pre-upgrade `rejecting` row must still confirm worker exit before
 		// settling the open review.
 		time.Sleep(250 * time.Millisecond)
@@ -317,7 +317,7 @@ func TestAReviewerCreateFailureSettlesItsOpenReview(t *testing.T) {
 			}); err != nil {
 				t.Fatal(err)
 			}
-			state.startPersistedStartupDelivery(*configure)
+			state.startPersistedStartupDelivery(configure.SessionID)
 			// While the reviewer worker is disconnected and not confirmed stopped,
 			// startup rejection stays pending instead of settling the open review.
 			time.Sleep(250 * time.Millisecond)

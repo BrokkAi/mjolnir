@@ -539,7 +539,7 @@ func atomicSuspendStandInCase(t *testing.T, scenario string) {
 	if err != nil {
 		t.Fatalf("load the controller: %v", err)
 	}
-	state := runtimeStateNewWithControllerLoader(channels.Control, loaded, gate, upgrades.Observer(), nil, controller.ControllerLoad)
+	state := runtimeStateNewWithControllerLoader(channels.Control, loaded, gate, upgrades.Observer(), controller.ControllerLoad)
 	shutdown := func() {
 		t.Helper()
 		ctx, cancel := context.WithTimeout(t.Context(), atomicSuspendWait)

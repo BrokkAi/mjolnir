@@ -6,6 +6,7 @@ package store
 
 import (
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -294,8 +295,8 @@ func retiredRemoveSessionWith(connection *Connection, path string, id string) (b
 }
 
 // retiredContainerAllocations is Rust's ContainerAllocations: each
-// unreclaimed container environment's placement, charged at the session's
-// recorded allocation.
+// unreclaimed container environment's placement, charged at its own applied
+// and pending limits.
 type retiredContainerAllocations = []core.ContainerCharge
 
 // RetiredContainerAllocations holds every retired session, including those
@@ -319,7 +320,7 @@ func retiredContainerAllocationsWith(connection Queryer, sessionID string) (*ret
 		return nil, err
 	}
 	rows, err := connection.Query(`SELECT w.worker_session_id, w.kind, w.host, w.resource_id, w.address, w.workspace,
-                w.worker_id, w.workspace_storage, w.borrowed_from, `+extra+`
+                w.worker_id, w.workspace_storage, w.borrowed_from, `+extra+`, e.placement_json
          FROM environments e JOIN environment_workers w ON w.lease_id=e.target_lease_id
          WHERE e.owner_session_id=?1 AND e.phase<>'reclaimed' ORDER BY e.environment_id`, sessionID)
 	if err != nil {
@@ -328,7 +329,7 @@ func retiredContainerAllocationsWith(connection Queryer, sessionID string) (*ret
 	defer rows.Close()
 	containers := retiredContainerAllocations{}
 	for rows.Next() {
-		row, err := scanSQLRow(rows, 10)
+		row, err := scanSQLRow(rows, 11)
 		if err != nil {
 			return nil, err
 		}
@@ -340,8 +341,25 @@ func retiredContainerAllocationsWith(connection Queryer, sessionID string) (*ret
 		if err != nil {
 			return nil, err
 		}
-		if placement, held := core.ContainerPlacementOf(target); held && target.OwnsContainer() {
-			containers = append(containers, core.ContainerCharge{ContainerPlacement: placement, Allocation: allocation})
+		if !target.OwnsContainer() {
+			continue
+		}
+		// The placement tracks resizes. The worker lease retains its initial runtime.
+		raw, err := sqlRowText(row, 10)
+		if err != nil {
+			return nil, err
+		}
+		var environment EnvironmentPlacement
+		// Leave ID empty so each unreclaimed environment counts independently.
+		session := core.SessionRecord{Target: target}
+		if err := json.Unmarshal([]byte(raw), &environment); err != nil {
+			slog.Warn("retired container placement is unreadable, counting size as unknown", "session_id", sessionID, "error", err)
+		} else {
+			session.TargetRuntime = environment.Runtime
+			session.ResourceAllocation = allocation
+		}
+		if placement, held := core.SessionContainerPlacement(&session); held {
+			containers = append(containers, core.ContainerChargeForSession(placement, &session))
 		}
 	}
 	if err := rows.Err(); err != nil {

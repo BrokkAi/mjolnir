@@ -307,7 +307,7 @@ func TestDirectoryDiscoveryKeepsTheSavedTransportForAnExistingIdentity(t *testin
 	saved, err := CreateQuickBundleInConfig(&config, "ssh://git@github.com/BrokkAi/hel.git")
 	requireNoError(t, err)
 	before := cloneConfigForTest(config)
-	discovered, _, err := addProjectSources(&config, []string{"https://github.com/BrokkAi/hel.git"}, true)
+	discovered, _, err := addProjectSources(&config, []string{"https://github.com/BrokkAi/hel.git"}, true, &core.ProcessExecutor{})
 	requireNoError(t, err)
 	if discovered != saved {
 		t.Fatalf("discovered %q, saved %q", discovered, saved)
@@ -324,7 +324,7 @@ func TestProjectSelectionRefusesADifferentSSHLoginOnTheSameIdentity(t *testing.T
 	requireNoError(t, err)
 	before := cloneConfigForTest(config)
 	for _, discovered := range []bool{false, true} {
-		_, _, err := addProjectSources(&config, []string{"bob@git.example:hel.git"}, discovered)
+		_, _, err := addProjectSources(&config, []string{"bob@git.example:hel.git"}, discovered, &core.ProcessExecutor{})
 		if err == nil {
 			t.Fatal("a different login was accepted")
 		}
@@ -1524,5 +1524,34 @@ func TestPersistProjectSourcesCredentialNotice(t *testing.T) {
 				t.Errorf("repository %d did not store the sanitized URL", i)
 			}
 		}
+	}
+}
+
+func TestRegistrationPersistsAdmittedMachineThroughProvisioningValidation(t *testing.T) {
+	if !inRegistrationChild(t, "MJ_TEST_REGISTRATION_MACHINE") {
+		return
+	}
+	installIsolatedWriter(t)
+	config := registrationConfig()
+	template := core.TargetTemplateSshPodman{SSH: core.SshConnection{Host: "builder"}, ContainerTemplate: containerTarget("image", core.ImagePullPolicyAuto)}
+	config.Targets["remote"] = template
+	c := launchController(t, config)
+	options := launchOptions(nil)
+	options.MachineFingerprint = "first-machine"
+	id, err := c.RegisterSessionWithResources("codex", "project", "remote", "saved", options)
+	requireNoError(t, err)
+	session, err := store.ReadDurableSessionRecord(id)
+	requireNoError(t, err)
+	if session == nil || session.TargetRuntime == nil || session.TargetRuntime.MachineFingerprint != options.MachineFingerprint {
+		t.Fatal("registration lost the admitted machine")
+	}
+	runtime, err := validatedProvisioningTargetRuntime(&c.Config, session, template)
+	requireNoError(t, err)
+	if runtime.MachineFingerprint != options.MachineFingerprint {
+		t.Fatal("provisioning lost the admitted machine")
+	}
+	template.SSH.Host = "other"
+	if _, err := validatedProvisioningTargetRuntime(&c.Config, session, template); err == nil {
+		t.Fatal("provisioning accepted a changed SSH destination")
 	}
 }

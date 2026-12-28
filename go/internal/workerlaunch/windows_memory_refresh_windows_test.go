@@ -91,11 +91,11 @@ func TestWindowsRefreshAndCandidateStageProjectMemory(t *testing.T) {
 		if info, err := os.Stat(seed); err != nil || !info.IsDir() {
 			t.Fatalf("seed %s: %v", seed, err)
 		}
-		sequence, err := os.ReadFile(filepath.Join(filepath.Dir(seed), ".memory-seed.lock"))
+		sequence, err := os.ReadFile(filepath.Join(filepath.Dir(seed), core.MemorySeedFenceFile))
 		if err != nil {
 			t.Fatal(err)
 		}
-		if string(sequence) == previousSequence {
+		if string(sequence) <= previousSequence {
 			t.Fatalf("seed sequence did not advance: %q", sequence)
 		}
 		previousSequence = string(sequence)

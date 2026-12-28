@@ -345,6 +345,7 @@ type dashboardIoUpdateStartupPromptWithdrawn struct {
 // first.
 type dashboardIoUpdateContainerSettings struct {
 	progressNotice
+	resizeNotice   string
 	saveID         uint64
 	sessionID      string
 	upgradePreview *core.ContainerUpgradePreview
@@ -388,9 +389,10 @@ type dashboardIoUpdateConfigRename struct {
 // again after the daemon saved container settings saveID; the save is
 // reported once the read has ended.
 type dashboardIoUpdateContainerSettingsReloaded struct {
-	read      storedMetadataRead
-	saveID    uint64
-	sessionID string
+	read         storedMetadataRead
+	saveID       uint64
+	sessionID    string
+	resizeNotice string
 }
 
 // dashboardIoUpdateContainerHistory is the stored metadata the container
@@ -1029,6 +1031,7 @@ func (dashboardCreateSessionUpdateFailed) isDashboardCreateSessionUpdate()      
 type remotePreflightOutcome interface{ isRemotePreflightOutcome() }
 
 type remotePreflightOutcomeReady struct {
+	bundleSize   *core.HostContainerSize
 	repositories []tui.RemoteRepositoryPreview
 }
 
@@ -1091,7 +1094,7 @@ func remotePreflightOutcomeFrom(result client.PreflightNew) remotePreflightOutco
 			PushURLs:      repository.PushURLs,
 		})
 	}
-	return remotePreflightOutcomeReady{repositories: repositories}
+	return remotePreflightOutcomeReady{bundleSize: result.BundleSize, repositories: repositories}
 }
 
 func storedSessionMetadata(ctx context.Context) (client.StoredSessionMetadata, error) {
@@ -1459,7 +1462,8 @@ func (c *dashboardContext) applyDashboardIoUpdate(update dashboardIoUpdate) {
 	case dashboardIoUpdateGoPrepared:
 		launch := update.launch
 		if update.err == nil {
-			action := c.dashboard.GoLaunchAction(launch.WorkspaceID, update.recipe, launch.Simple)
+			launch.Recipe = update.recipe
+			action := c.dashboard.GoLaunchAction(launch)
 			startSessionLaunch(c, action)
 			return
 		}
@@ -1482,13 +1486,13 @@ func (c *dashboardContext) applyDashboardIoUpdate(update dashboardIoUpdate) {
 		}
 		if update.err != nil {
 			failure := tui.PrerequisiteFailure(update.err)
-			c.dashboard.ApplyRemoteSessionPreflight(update.generation, nil, &failure)
+			c.dashboard.ApplyRemoteSessionPreflight(update.generation, nil, nil, &failure)
 			return
 		}
 		switch outcome := update.outcome.(type) {
 		case remotePreflightOutcomeRepair:
 			failure := tui.PrerequisiteFailure(l10n.Errorf("Git tracking needs repair"))
-			c.dashboard.ApplyRemoteSessionPreflight(update.generation, nil, &failure)
+			c.dashboard.ApplyRemoteSessionPreflight(update.generation, nil, nil, &failure)
 			if create, ok := update.launch.(tui.DashboardActionCreateSession); ok {
 				c.dashboard.ShowRemoteRepairConfirmation(
 					create.BundleID,
@@ -1497,7 +1501,7 @@ func (c *dashboardContext) applyDashboardIoUpdate(update dashboardIoUpdate) {
 				)
 			}
 		case remotePreflightOutcomeReady:
-			c.dashboard.ApplyRemoteSessionPreflight(update.generation, outcome.repositories, nil)
+			c.dashboard.ApplyRemoteSessionPreflight(update.generation, outcome.repositories, outcome.bundleSize, nil)
 		}
 	case dashboardIoUpdateRepositoryRemotesRepaired:
 		if update.generation != nil && !c.dashboard.LaunchCheckCurrent(*update.generation) {
@@ -1513,7 +1517,7 @@ func (c *dashboardContext) applyDashboardIoUpdate(update dashboardIoUpdate) {
 		if update.err != nil {
 			if update.generation != nil {
 				failure := tui.PrerequisiteFailure(update.err)
-				c.dashboard.ApplyRemoteSessionPreflight(*update.generation, nil, &failure)
+				c.dashboard.ApplyRemoteSessionPreflight(*update.generation, nil, nil, &failure)
 			}
 			c.dashboard.ShowRemoteRepairFailure(client.FailureText(update.err), update.retry)
 			return
@@ -1628,9 +1632,9 @@ func (c *dashboardContext) applyDashboardIoUpdate(update dashboardIoUpdate) {
 			// The editor waits for the read, so a wizard opened once it
 			// closes copies the history the save left. The editor itself
 			// reads its own when it opens (dashboardIoUpdateContainerHistory).
-			saveID, sessionID := update.saveID, update.sessionID
+			saveID, sessionID, notice := update.saveID, update.sessionID, update.resizeNotice
 			c.spawnStoredMetadataRead("reload stored metadata after saving container settings", func(read storedMetadataRead) dashboardIoUpdate {
-				return dashboardIoUpdateContainerSettingsReloaded{read: read, saveID: saveID, sessionID: sessionID}
+				return dashboardIoUpdateContainerSettingsReloaded{read: read, saveID: saveID, sessionID: sessionID, resizeNotice: notice}
 			})
 		}
 	case dashboardIoUpdateProjectCatalog:
@@ -1687,10 +1691,11 @@ func (c *dashboardContext) applyDashboardIoUpdate(update dashboardIoUpdate) {
 		c.dashboard.ContainerSettingsSaved(update.saveID)
 		c.dashboard.SetConfig(c.controller.Config)
 		c.refreshChatContext()
-		c.dashboard.SetNotice(l10n.F(
-			"Container settings saved for %s; applies when it is next recreated.",
-			c.sessionNoticeName(update.sessionID),
-		))
+		notice := update.resizeNotice
+		if notice == "" {
+			notice = l10n.F("Container settings saved for %s.", c.sessionNoticeName(update.sessionID))
+		}
+		c.dashboard.SetNotice(notice)
 	case dashboardIoUpdateContainerHistory:
 		// The editor owns this read. A newer successful snapshot may have
 		// arrived while it waited, but a failed read must still report its error.
@@ -2109,7 +2114,7 @@ func (c *dashboardContext) applyDashboardIoUpdate(update dashboardIoUpdate) {
 			if !refused {
 				failure = l10n.F("Could not check attached directories: %s", update.err.Error())
 			}
-			c.dashboard.ApplyRemoteSessionPreflight(update.generation, nil, &failure)
+			c.dashboard.ApplyRemoteSessionPreflight(update.generation, nil, nil, &failure)
 			c.dashboard.FailResumePreflight(failure)
 		case update.failure != nil:
 			c.dashboard.ApplySessionMountPreflightFailure(update.failure.First, update.failure.Second)
