@@ -293,7 +293,7 @@ func TestStagingACustomProviderProfileWritesACatalogTheSessionCanPickFrom(t *tes
 	var asked [][2]string
 
 	// The one staging call every session, reviewer and probe makes.
-	if err := StageProfileWithCatalog("glm", &profile, core.SkillSourcesForHome(profile.Home), staged, core.ProfileOnlySite(core.ThisMachineOS()), func(url, key string) ([]byte, error) {
+	if _, err := StageProfileWithCatalog("glm", &profile, core.SkillSourcesForHome(profile.Home), staged, core.ProfileOnlySite(core.ThisMachineOS()), func(url, key string) ([]byte, error) {
 		asked = append(asked, [2]string{url, key})
 		return []byte(zaiCatalog), nil
 	}, cache); err != nil {
@@ -949,7 +949,7 @@ func TestClaudeLoginDeliveryAtLaunchSite(t *testing.T) {
 			t.Fatal(err)
 		}
 		stage := t.TempDir()
-		if err := StageProfileWithCatalog("claude", &profile, core.SkillSources{}, stage, site, nil, nil); err != nil {
+		if _, err := StageProfileWithCatalog("claude", &profile, core.SkillSources{}, stage, site, nil, nil); err != nil {
 			t.Fatal(err)
 		}
 		if _, err := os.Stat(filepath.Join(stage, ".claude.json")); err != nil {

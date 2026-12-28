@@ -265,7 +265,11 @@ func resolveSelectorValue(options []schema.SessionConfigOption, harness core.Har
 	if harness == core.HarnessKindClaude && key == "model" && wanted != "" {
 		return "", false, nil
 	}
-	return "", false, fmt.Errorf("%s is not an available %s value; %s",
+	return "", false, unavailableSelectorValue(options, key, value)
+}
+
+func unavailableSelectorValue(options []schema.SessionConfigOption, key, value string) error {
+	return fmt.Errorf("%s is not an available %s value; %s",
 		sessionConfigDebugString(value), key, acceptedValuesSentence(options, key))
 }
 
@@ -306,15 +310,30 @@ func setSessionConfig(
 	key string,
 	value string,
 ) (string, error) {
-	resolved, isResolved, err := resolveSelectorValue(*options, harness, key, value)
-	if err != nil {
-		return "", err
-	}
 	option := core.FindSessionConfigOption(*options, key)
 	if option == nil {
-		return "", errors.New(core.MissingConfigSelectorRefusal(&harness, key))
+		return "", &localSelectionRefusal{errors.New(core.MissingConfigSelectorRefusal(&harness, key))}
 	}
 	optionID := option.ID
+	// The claim already resolved the Plan selector. A changed catalogue
+	// may invalidate that target, never reinterpret a label as Plan.
+	resolved, isResolved := value, true
+	if string(optionID) == harness.PlanSelectorKey() {
+		if key != string(optionID) || !core.SelectContains(option, value) {
+			return "", &localSelectionRefusal{unavailableSelectorValue(*options, key, value)}
+		}
+	} else {
+		var err error
+		resolved, isResolved, err = resolveSelectorValue(*options, harness, key, value)
+		if err != nil {
+			return "", &localSelectionRefusal{err}
+		}
+	}
+	if harness.IsPlanSelection(key, value) {
+		// A generic selector may accept a substitute. Entering Plan must
+		// meet the same confirmation rules as restoring it at startup.
+		return selectConfirmed(ctx, connection, sessionID, harness, optionID, "Plan mode", value, options)
+	}
 	previous, hasPrevious := selectorCurrentValue(option)
 	sent := value
 	if isResolved {
@@ -362,8 +381,7 @@ func setSessionConfig(
 			fallback := defaultModelValue
 			adoptRequestedValue(*options, optionID, &fallback, previous)
 		}
-		return "", fmt.Errorf("%s is not an available %s value; %s",
-			sessionConfigDebugString(value), key, acceptedValuesSentence(*options, key))
+		return "", unavailableSelectorValue(*options, key, value)
 	}
 	var previousValue *string
 	if hasPrevious {
@@ -572,10 +590,10 @@ func selectConfirmed(
 	if err := normalizeConfigOptions(harness, configOptions); err != nil {
 		return "", err
 	}
-	// Codex and Kimi answer with the configuration they held before the
-	// change (see adoptRequestedValue). Every other harness must confirm the
-	// value it now runs, since acknowledging one mode while running in
-	// another is unsafe.
+	// Codex and Kimi return the pre-change catalogue until the next turn.
+	// ACP has no config readback, so rejecting that echo would break Plan
+	// switches and /clear. Other harnesses and third values reported by
+	// either bridge still go through confirmation without this correction.
 	if harness == core.HarnessKindCodex || harness == core.HarnessKindKimi {
 		adoptRequestedValue(*configOptions, optionID, previous, desired)
 	}
@@ -592,6 +610,9 @@ func selectConfirmed(
 	}
 	return "", &unconfirmedSelection{fmt.Errorf("the harness acknowledged %s %s but reports %s", label, desired, reported)}
 }
+
+// localSelectionRefusal means validation stopped the change before any ACP call.
+type localSelectionRefusal struct{ error }
 
 type unconfirmedSelection struct{ error }
 
@@ -982,7 +1003,7 @@ func policyPermits(harness core.HarnessKind, enforcement *core.ExecutionEnforcem
 }
 
 // policyOwnedMode is the refusal for a mode change policyPermits turns down.
-const policyOwnedMode = "The target's permission policy sets this setting. Use plan mode to enter or leave Plan."
+var policyOwnedMode = &localSelectionRefusal{errors.New("The target's permission policy sets this setting. Use plan mode to enter or leave Plan.")}
 
 // sessionConfigDebugString renders text as Rust's {:?} does for a str.
 func sessionConfigDebugString(text string) string {

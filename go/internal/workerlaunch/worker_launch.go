@@ -344,7 +344,7 @@ func StageWorkerFilesFor(ctx context.Context, config *core.Config, state *core.S
 	// is always installed there.
 	profileStage := filepath.Join(staging, "profile")
 	stagingTiming := NewLaunchPhaseTimer(sessionID, "stage harness profile")
-	err = workerstaging.StageProfileWithCatalog(
+	profileFiles, err := workerstaging.StageProfileWithCatalog(
 		session.LastProfile,
 		&profile,
 		core.CanonicalSkillSources(profile.Kind),
@@ -357,7 +357,7 @@ func StageWorkerFilesFor(ctx context.Context, config *core.Config, state *core.S
 	if err != nil {
 		return fail(err)
 	}
-	removed, err := workerstaging.OmitProfilePathGrants(profile.Kind, profileStage, backend)
+	removed, err := profileFiles.OmitProfilePathGrants(backend)
 	if err != nil {
 		return fail(err)
 	}

@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"sync"
 
 	"github.com/BrokkAi/mjolnir/go/internal/accounts"
@@ -154,6 +155,7 @@ const (
 	inheritedDirectory
 	personalInstructions
 	layeredSkills
+	dshProfile
 )
 
 type profileConfigurationEntry struct {
@@ -226,9 +228,8 @@ func profileConfigurationEntries(harness core.HarnessKind) []profileConfiguratio
 			{"config/projects/default-cli-project.json", profileOnly},
 		}
 	case core.HarnessKindDsh:
-		// Stage only the SDK composition patch, never sessions or credentials.
-		// Mjolnir owns the separate home-level patch for subagent policy.
-		entries = []profileConfigurationEntry{{core.DshSdkPatchFile, profileOnly}}
+		// Build the private SDK directory from the selected patches and plugins.
+		entries = []profileConfigurationEntry{{core.DshSdkDirectory, dshProfile}}
 	case core.HarnessKindMcode:
 	case core.HarnessKindVibe:
 		entries = []profileConfigurationEntry{{"config.toml", profileOnly}}
@@ -256,7 +257,16 @@ func ProfileConfigurationPaths(harness core.HarnessKind) []string {
 	entries := profileConfigurationEntries(harness)
 	paths := make([]string, 0, len(entries))
 	for _, entry := range entries {
-		paths = append(paths, entry.stagedPath(harness))
+		staged := entry.stagedPath(harness)
+		paths = append(paths, staged)
+		if entry.kind == dshProfile {
+			// The SDK directory covers its own modules. Refresh also clears
+			// ancestor modules up to the private stage root (legacy layout).
+			sdk := filepath.FromSlash(staged)
+			for _, root := range dshModuleRoots(sdk, sdk)[1:] {
+				paths = append(paths, filepath.ToSlash(root.target))
+			}
+		}
 	}
 	return paths
 }
@@ -284,10 +294,23 @@ func SharedProfilePaths(harness core.HarnessKind) []string {
 	return paths
 }
 
+// StagedProfile tracks the files selected while staging one harness home.
+type StagedProfile struct {
+	harness     core.HarnessKind
+	home        string
+	extraGrants []profileGrantFile
+}
+
 // StageProfile stages the selected profile with user instructions and skills.
 // Use StageProfileWithCatalog when the harness needs its model catalog.
 func StageProfile(profile *core.HarnessProfile, site core.LaunchSite, skillSources core.SkillSources, destination string) error {
+	var staged StagedProfile
+	return staged.stage(profile, site, skillSources, destination)
+}
+
+func (s *StagedProfile) stage(profile *core.HarnessProfile, site core.LaunchSite, skillSources core.SkillSources, destination string) error {
 	harness := profile.Kind
+	*s = StagedProfile{harness: harness, home: destination}
 	source := profile.Home
 	if err := os.MkdirAll(destination, 0o777); err != nil {
 		return rustIOError(err)
@@ -304,11 +327,12 @@ func StageProfile(profile *core.HarnessProfile, site core.LaunchSite, skillSourc
 			continue
 		}
 		group.Go(func() {
+			if entry.kind == dshProfile {
+				s.extraGrants, failures[index] = stageDshProfile(source, destination, entry.stagedPath(harness))
+				return
+			}
 			name := entry.path
 			from := pathJoin(source, name)
-			if name == core.DshSdkPatchFile {
-				from = core.DshSdkPatchSource(source)
-			}
 			if entry.kind == profileOnly {
 				if _, err := os.Stat(from); err != nil {
 					return
@@ -452,9 +476,10 @@ func StripStagedRefreshToken(harness core.HarnessKind, destination string) error
 // capability probe all offer the same models: a reviewer staged without the
 // catalog offered OpenAI's built-in model names on a DeepSeek profile
 // (#1320).
-func StageProfileWithCatalog(profileID string, profile *core.HarnessProfile, skillSources core.SkillSources, destination string, site core.LaunchSite, fetch CatalogFetch, cache CatalogCache) error {
-	if err := StageProfile(profile, site, skillSources, destination); err != nil {
-		return err
+func StageProfileWithCatalog(profileID string, profile *core.HarnessProfile, skillSources core.SkillSources, destination string, site core.LaunchSite, fetch CatalogFetch, cache CatalogCache) (StagedProfile, error) {
+	var staged StagedProfile
+	if err := staged.stage(profile, site, skillSources, destination); err != nil {
+		return StagedProfile{}, err
 	}
-	return StageCodexCatalog(profileID, profile, destination, site, fetch, cache)
+	return staged, StageCodexCatalog(profileID, profile, destination, site, fetch, cache)
 }

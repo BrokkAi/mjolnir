@@ -5359,3 +5359,61 @@ func TestCheckpointNetworkGitDiagnostics(t *testing.T) {
 		}
 	}
 }
+
+func TestCheckpointRestoresUnbornBranchAlongsideCommittedHistory(t *testing.T) {
+	t.Parallel()
+	origin := filepath.Join(t.TempDir(), "origin")
+	initializeRepository(t, origin)
+	commitFile(t, origin, "base", []byte("base"), "base")
+	base := gitLine(origin, "rev-parse", "HEAD")
+
+	for _, test := range []struct {
+		name string
+		mode GitHistoryMode
+	}{
+		{"clone", GitHistoryModeCloneFrom(base)},
+		{"session", GitHistoryModeSessionDelta{}},
+		{"delta", GitHistoryModeDeltaFrom(base)},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			dir := t.TempDir()
+			source := cloneRepository(t, dir, origin, "source")
+			git(source, "switch", "-qc", "other")
+			commitFile(t, source, "local", []byte("local"), "local")
+			git(source, "switch", "-q", "--orphan", "pages")
+			archiveWriteFile(t, filepath.Join(source, "index.html"), []byte("page"))
+			git(source, "add", "index.html")
+
+			snapshot, err := CollectGitSnapshot(SystemGit{}, source, &GitCollectionSpec{
+				ID: "repo", RelativeDestination: "repo", History: test.mode,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			dest := cloneRepository(t, dir, origin, test.name)
+			wantOther := base
+			if _, clone := test.mode.(GitHistoryModeCloneFrom); clone {
+				wantOther = gitLine(source, "rev-parse", "refs/heads/other")
+			} else {
+				// Deltas leave the destination's other branches alone.
+				git(dest, "branch", "other", base)
+			}
+			if err := RestoreGitSnapshot(SystemGit{}, dest, &snapshot); err != nil {
+				t.Fatal(err)
+			}
+			if head := gitLine(dest, "symbolic-ref", "HEAD"); head != "refs/heads/pages" || gitSucceeds(t, dest, "rev-parse", "--verify", "HEAD") {
+				t.Fatalf("expected unborn pages, HEAD points to %s", head)
+			}
+			if got := gitLine(dest, "rev-parse", "refs/heads/other"); got != wantOther {
+				t.Fatalf("other = %s, want %s", got, wantOther)
+			}
+			if got := gitLine(dest, "status", "--porcelain"); got != "A  index.html" {
+				t.Fatalf("status = %q", got)
+			}
+			if got := gitLine(dest, "show", ":index.html"); got != "page" {
+				t.Fatalf("staged page = %q", got)
+			}
+		})
+	}
+}

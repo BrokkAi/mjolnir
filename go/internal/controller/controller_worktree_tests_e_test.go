@@ -520,7 +520,7 @@ func TestManagedCloneResolvesCredentialsOnlyForGithubHTTPS(t *testing.T) {
 				}
 				var stdout string
 				switch cmd.Purpose {
-				case "check retained project directory", "check whether retained project is a Git checkout":
+				case "check retained project directory":
 				case inspectRawProjectOverSSHPurpose:
 					return core.CommandOutput{Stdout: targets.SSHPodmanProbeFixture([]targets.ProbeFixture{
 						{Name: "toplevel", Stdout: "/repo"}, {Name: "prefix"}, {Name: "git_dir", Stdout: "/repo/.git"}, {Name: "common_git_dir", Stdout: "/repo/.git"}, {Name: "branch", Stdout: "refs/heads/main"}, {Name: "upstream"},
