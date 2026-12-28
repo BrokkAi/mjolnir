@@ -18,6 +18,9 @@ import (
 	"golang.org/x/sys/unix"
 )
 
+// Unix socket paths carry no process identity.
+func legacyControlOwnerExited(string) bool { return false }
+
 func legacyControlSocketStale(err error) bool {
 	// Long socket paths require a directory switch that can itself fail with ENOENT.
 	var op *net.OpError

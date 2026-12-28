@@ -10,8 +10,24 @@ import (
 	"errors"
 	"os"
 
+	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"golang.org/x/sys/windows"
 )
+
+// An unrelated listener can reuse a dead worker's loopback port. Only
+// conclusive evidence of exit lets us skip the authenticated probe.
+func legacyControlOwnerExited(path string) bool {
+	pid, birth, ok := core.DescriptorOwner(path)
+	if !ok {
+		return false
+	}
+	identity, err := core.WindowsWorkerIdentity(pid, birth)
+	if err != nil {
+		return false
+	}
+	alive, err := identity.IsAlive()
+	return err == nil && !alive
+}
 
 func legacyControlSocketStale(err error) bool {
 	var pathErr *os.PathError

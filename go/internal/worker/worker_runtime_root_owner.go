@@ -232,25 +232,33 @@ func acquireWorkerRoot(root string, create bool) (rootOwnerAcquisition, error) {
 	// Legacy workers do not hold worker.lock. Never take their files away
 	// during the first upgrade to a worker that enforces root ownership.
 	// As before, only a successful connection blocks ordinary acquisition.
-	if live, _ := LegacyControlSocketLive(root); live {
+	if probeLegacyControlSocket(filepath.Join(root, "control.sock")) == nil {
 		owner.Release()
 		return rootOwnerAcquisition{root: root, status: rootOwnerLegacy}, nil
 	}
 	return rootOwnerAcquisition{root: root, owner: owner, status: rootOwnerAcquired}, nil
 }
 
-// LegacyControlSocketLive probes workers that predate worker.lock. Only an
-// absent socket or a refused connection establishes that no listener is live.
-func LegacyControlSocketLive(root string) (bool, error) {
-	conn, err := core.ConnectLocalStream(filepath.Join(root, "control.sock"))
-	if err != nil {
-		if legacyControlSocketStale(err) {
-			return false, nil
-		}
-		return false, err
+func probeLegacyControlSocket(path string) error {
+	conn, err := core.ConnectLocalStream(path)
+	if err == nil {
+		_ = conn.Close()
 	}
-	_ = conn.Close()
-	return true, nil
+	return err
+}
+
+// LegacyControlSocketLive checks for workers that predate worker.lock.
+// Dormant cleanup must skip the instance if liveness is uncertain.
+func LegacyControlSocketLive(root string) (bool, error) {
+	path := filepath.Join(root, "control.sock")
+	if legacyControlOwnerExited(path) {
+		return false, nil
+	}
+	err := probeLegacyControlSocket(path)
+	if legacyControlSocketStale(err) {
+		return false, nil
+	}
+	return err == nil, err
 }
 
 // Root is the canonical worker root.
