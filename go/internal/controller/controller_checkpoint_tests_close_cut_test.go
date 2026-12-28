@@ -380,7 +380,7 @@ func TestRestartRetainsAnErrorSessionWhenWorkerIsUnavailable(t *testing.T) {
 			time.Sleep(10 * time.Millisecond)
 		}
 		executor := newRestartCheckpointExecutor()
-		if err := controller.RestartSessionWorker(ctx, &admission, core.LatchRelaySession, executor, &channels.Control, false, func() {}, preparedRestart(t, ctx, &controller, executor), nil); err == nil {
+		if err := controller.RestartSessionWorker(ctx, &admission, core.LatchRelaySession, executor, &channels.Control, false, grantTestRestart, func() {}, preparedRestart(t, ctx, &controller, executor), nil); err == nil {
 			t.Fatal("an unavailable worker must not be replaced")
 		}
 		shutdownLatchSessionManager(ctx, t, channels)
