@@ -399,7 +399,7 @@ func (r *RuntimeState) prepareMoveSessionFor(ctx context.Context, selection core
 	if err != nil {
 		return core.MovePreparation{}, err
 	}
-	if preparation.ContainerUpgrade != nil {
+	if preparation.ContainerUpgrade != nil || preparation.ContainerResize {
 		return preparation, nil
 	}
 	preparation.SourceUnavailable = facts.active &&
@@ -522,6 +522,9 @@ func (r *RuntimeState) startQuotaMove(ctx context.Context, request core.MoveSess
 
 // Reserve lifecycle ownership before a web request is acknowledged.
 func (r *RuntimeState) startMoveSession(ctx context.Context, request core.MoveSessionRequest, control LifecycleControl) (startedLifecycle, error) {
+	if request.Preparation.ContainerResize {
+		return startedLifecycle{}, controller.MoveConfirmationExpired()
+	}
 	return r.admitMoveSession(ctx, request, &control, nil)
 }
 
@@ -766,6 +769,22 @@ func (r *RuntimeState) MoveSession(ctx context.Context, request core.MoveSession
 	selection := request.Preparation.Selection
 	operationID := request.Preparation.OperationID
 	sessionID := selection.SessionID
+	if request.Preparation.ContainerResize {
+		// No Move registration, relay lease, queue admission or launch. The
+		// settings save owns admission, capacity and durable reconciliation.
+		if selection.ProfileID == nil || selection.TargetTemplateID == nil ||
+			selection.AdditionalMounts == nil || selection.ResourceAllocation == nil || request.Queue != nil {
+			return core.MoveOutcome{}, controller.MoveConfirmationExpired()
+		}
+		change := core.ContainerSettingsChange{ResourceAllocation: selection.ResourceAllocation, Mounts: *selection.AdditionalMounts}
+		if _, _, err := r.setContainerSettings(ctx, sessionID, change, &request); err != nil {
+			return core.MoveOutcome{}, err
+		}
+		return core.MoveOutcome{
+			OperationID: operationID, SessionID: sessionID, Outcome: "completed",
+			ProfileID: *selection.ProfileID, TargetTemplateID: *selection.TargetTemplateID,
+		}, nil
+	}
 	started, err := r.admitMoveSession(ctx, request, nil, nil)
 	if err != nil {
 		return core.MoveOutcome{}, err

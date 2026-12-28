@@ -1659,6 +1659,9 @@ func moveSession(ctx context.Context, args moveArgs) error {
 		}
 		return errors.New(hint)
 	}
+	if preparation.ContainerResize && args.queue != nil {
+		fmt.Fprintln(os.Stderr, l10n.T("Resizing ignores --queue and leaves queued work unchanged."))
+	}
 	if args.dryRun {
 		if args.json {
 			encoded, err := core.SerdeJSONPretty(preparation)
@@ -1670,6 +1673,37 @@ func moveSession(ctx context.Context, args moveArgs) error {
 			fmt.Print(formatMoveDryRun(&preparation, readWorkingSubagents(ctx, daemon, &preparation)))
 		}
 		return nil
+	}
+	if preparation.ContainerResize {
+		fmt.Fprint(os.Stderr, formatContainerResize(&preparation))
+		var outcome core.MoveOutcome
+		if !args.yes {
+			confirmed, promptErr := confirmMovePrompt(ctx)
+			if promptErr != nil {
+				return promptErr
+			}
+			if !confirmed {
+				err = l10n.Errorf("operation cancelled")
+			}
+		}
+		if err == nil {
+			api, connectErr := daemon.HTTP(ctx)
+			if connectErr != nil {
+				return connectErr
+			}
+			outcome, err = applyPreparedResize(ctx, api, core.MoveSessionRequest{Preparation: preparation})
+		}
+		if args.json {
+			if err != nil {
+				outcome = moveErrorOutcome(&preparation, err.Error())
+			}
+			if printErr := printMoveJSON(&outcome); printErr != nil {
+				return printErr
+			}
+		} else if err == nil {
+			fmt.Fprintln(os.Stderr, core.VisibleReport(l10n.F("Container settings saved for %s.", preparation.Selection.SessionID)))
+		}
+		return err
 	}
 	if preview := preparation.ContainerUpgrade; preview != nil {
 		if args.queue != nil {
@@ -2298,9 +2332,28 @@ func formatMoveBlockers(blockers []core.SuspendBlocker) string {
 	return out.String()
 }
 
+func applyPreparedResize(ctx context.Context, api *client.HttpDaemonClient, request core.MoveSessionRequest) (core.MoveOutcome, error) {
+	outcome, err := api.MoveSession(ctx, request)
+	if err == nil && outcome.Outcome != "completed" {
+		err = moveOutcomeError(outcome, nil)
+	}
+	return outcome, err
+}
+
+func formatContainerResize(preparation *core.MovePreparation) string {
+	text := preparation.Selection.SessionID + ": " + l10n.T("Resize the container without restarting the session.") + "\n"
+	if size, ok := preparation.Selection.ResourceAllocation.(core.SessionResourceAllocationContainer); ok {
+		text += l10n.F("Destination container size: %d CPUs, %s GiB.", size.Cpus, core.FloorGibTenths(size.MemoryBytes)) + "\n"
+	}
+	return core.VisibleReport(text)
+}
+
 // formatMoveDryRun is what `mj move --dry-run` prints without `--json`.
 func formatMoveDryRun(preparation *core.MovePreparation, subagents workingSubagents) string {
 	var out strings.Builder
+	if preparation.ContainerResize {
+		return formatContainerResize(preparation)
+	}
 	route, skipKeepSizes, preflight := preparation.RoutePreview, preparation.SkipKeepSizes, preparation.SuspendPreflight
 	if route != nil {
 		out.WriteString(l10n.F("Route: %s", route.Label()) + "\n")

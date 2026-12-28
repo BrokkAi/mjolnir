@@ -991,6 +991,10 @@ func runPhoneAction(ctx context.Context, spawn *phoneActionSpawn, admissionReply
 		_, err = waitStartedLifecycle(ctx, started)
 		return err
 	case server.ControllerActionMove:
+		if action.Request.Preparation.ContainerResize {
+			_, err := spawn.daemonRuntime.MoveSession(ctx, *action.Request)
+			return err
+		}
 		if control.lifecycle == nil {
 			panic("Move has a lifecycle control")
 		}

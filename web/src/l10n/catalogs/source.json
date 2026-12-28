@@ -2151,7 +2151,8 @@
     },
     "Container settings saved.": {
       "in": [
-        "web/src/features/lifecycle/ContainerSettingsDialog.tsx"
+        "web/src/features/lifecycle/ContainerSettingsDialog.tsx",
+        "web/src/features/move/MoveView.tsx"
       ]
     },
     "Container settings…": {
@@ -5477,6 +5478,7 @@
         "desktop/src/app/SessionMenu.tsx",
         "web/src/features/conversation/ConversationHeader.tsx",
         "web/src/features/conversation/SessionDiffSheet.tsx",
+        "web/src/features/move/MoveView.tsx",
         "web/src/features/quota/QuotaView.tsx",
         "web/src/features/settings/GuardianStatsCard.tsx",
         "web/src/features/usage/UsageView.tsx"
@@ -5672,9 +5674,19 @@
         "web/src/features/quota/QuotaView.tsx"
       ]
     },
+    "Resize container": {
+      "in": [
+        "web/src/features/move/MoveView.tsx"
+      ]
+    },
     "Resize conversations": {
       "in": [
         "desktop/src/app/App.tsx"
+      ]
+    },
+    "Resize without interrupting work or stopping sub-agents.": {
+      "in": [
+        "web/src/features/move/MoveView.tsx"
       ]
     },
     "Resource overrides": {

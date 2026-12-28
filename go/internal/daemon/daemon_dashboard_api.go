@@ -107,6 +107,7 @@ func (r *RuntimeState) SelectProviderProfile(ctx context.Context, request client
 	if request.MoveSessionID != nil {
 		selection := core.MoveSelection{
 			SessionID:               *request.MoveSessionID,
+			ProfileID:               request.ProfileID,
 			TargetTemplateID:        &current.targetID,
 			AdditionalMounts:        request.AdditionalMounts,
 			ResourceAllocation:      request.ResourceAllocation,
@@ -125,9 +126,15 @@ func (r *RuntimeState) SelectProviderProfile(ctx context.Context, request client
 		}
 		executor := core.NewCancellableProcessExecutor(new(atomic.Bool))
 		defer executor.CancelOnDrop().Cancel()
-		replacement, err := blockingTask(ctx, "plan Move container replacement", func() (*core.ContainerUpgradePreview, error) {
+		plan, err := blockingTask(ctx, "plan Move container settings", func() (controller.MoveContainerPlan, error) {
+			// Auto can keep the current account only within its provider.
+			id := current.source.LastProfile
+			if profile, ok := config.EnabledProfile(id); ok && request.ProfileID == nil &&
+				current.targetID == current.source.TargetTemplateID && !resolved.InPlace && profile.QuotaProvider() == request.Provider {
+				resolved.Selection.ProfileID = &id
+			}
 			// Preparation alone refuses a held account (#3078).
-			return snapshot.MoveContainerReplacement(current.source, resolved, controller.MoveRetries(current.previous, current.source), executor, nil)
+			return snapshot.PlanMoveContainer(current.source, resolved, controller.MoveRetries(current.previous, current.source), executor, nil)
 		})
 		if err != nil {
 			return "", err
@@ -137,24 +144,14 @@ func (r *RuntimeState) SelectProviderProfile(ctx context.Context, request client
 				return profile.QuotaProvider(), nil
 			})
 		}
-		// A replacement relaunches the session's current profile, and
-		// preparation refuses any other, so Auto resolves to it.
-		if replacement != nil {
-			id := current.source.LastProfile
-			if profile, ok := config.Profiles[id]; request.ProfileID == nil && ok {
-				provider, err := providerOf(profile)
-				if err != nil {
-					return "", err
-				}
-				if provider == request.Provider {
-					request.ProfileID = &id
-				}
-			}
-			if request.ProfileID == nil || *request.ProfileID != id {
+		// Resize keeps the current profile and replacement relaunches it.
+		if plan.Resize || plan.Upgrade != nil {
+			request.ProfileID = resolved.Selection.ProfileID
+			if request.ProfileID == nil || *request.ProfileID != current.source.LastProfile {
 				return "", controller.ContainerSettingsWithProfileMoveRefusal()
 			}
 		}
-		keeps := resolved.InPlace || replacement != nil
+		keeps := resolved.InPlace || plan.Resize || plan.Upgrade != nil
 		site, err := snapshot.MoveLaunchSite(resolved.LaunchSource, current.targetID, keeps)
 		if err != nil {
 			return "", err
@@ -183,6 +180,9 @@ func (r *RuntimeState) SelectProviderProfile(ctx context.Context, request client
 			}
 			if provider != request.Provider {
 				return "", core.RefusalPreconditionf("profile %s does not belong to the selected provider", *request.ProfileID)
+			}
+			if plan.Resize {
+				return *request.ProfileID, nil // No launch to check.
 			}
 			if reason, refused := current.eligibility.WorkspaceRefusal(profile.Kind, host.HasAdditionalMounts); refused {
 				return "", core.RefusalPreconditionMsg(reason).WithCode(core.WorkspaceLaunchRefusedCode)
@@ -521,7 +521,7 @@ func (r *RuntimeState) SetSessionContainerSettings(ctx context.Context, sessionI
 		ResourceAllocation:    settings.ResourceAllocation,
 		Mounts:                settings.Mounts,
 		ForgottenMountSources: settings.ForgottenMountSources,
-	})
+	}, nil)
 	if err != nil {
 		return client.ContainerSettingsResponse{}, err
 	}

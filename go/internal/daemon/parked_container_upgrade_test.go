@@ -46,6 +46,7 @@ import (
 // container starts.
 func TestParkedContainerUpgrade(t *testing.T) {
 	for _, mode := range []string{"parked-running", "parked-stopped", "parked-broken", "parked-stale", "parked-stalled", "parked-fenced", "parked-launching", "parked-moving", "parked-uncached", "parked-borrowed",
+		"parked-resize-move-running", "parked-resize-move-parked", "parked-resize-move-stopped",
 		"parked-resize-sample-gone", "parked-resize-sample-late-gone", "parked-resize-recover-sample-gone",
 		"parked-resize-removed-on-update", "parked-resize-capacity", "parked-resize-sample-late", "parked-resize-recover-usage", "parked-resize-recover-ineligible",
 		"parked-resize-recover-missing", "parked-resize-recover-error", "parked-resize-sample", "parked-resize-sample-drain", "parked-resize-sample-disconnect", "parked-resize-running", "parked-resize-parked", "parked-resize-overlap", "parked-resize-unsaved", "parked-resize-stopped", "parked-resize-error", "parked-resize-lost", "parked-resize-stalled", "parked-resize-missing", "parked-resize-drain", "parked-resize-disconnect", "parked-resize-shutdown", "parked-resize-unknown", "parked-resize-grow", "parked-resize-shrink", "parked-resize-absent", "parked-resize-overcommitted", "parked-resize-cpu", "parked-resize-disconnect-error", "parked-resize-disconnect-unsaved",
@@ -134,7 +135,7 @@ func checkParkedContainerUpgrade(t *testing.T, mode string) {
 	if sample || mode == "parked-resize-recover-sample-gone" || mode == "parked-resize-recover-usage" || mode == "parked-resize-overcommitted" || mode == "parked-resize-shrink" {
 		old = container(3, 16<<30)
 	}
-	strict := mode == "parked-resize-removed-on-update" || mode == "parked-resize-capacity" || sample || strings.HasPrefix(mode, "parked-resize-recover-") || slices.Contains([]string{"parked-resize-drain", "parked-resize-disconnect", "parked-resize-shutdown", "parked-resize-error", "parked-resize-lost", "parked-resize-grow", "parked-resize-shrink", "parked-resize-absent", "parked-resize-overcommitted", "parked-resize-cpu", "parked-resize-disconnect-error"}, mode)
+	strict := strings.HasPrefix(mode, "parked-resize-move-") || mode == "parked-resize-removed-on-update" || mode == "parked-resize-capacity" || sample || strings.HasPrefix(mode, "parked-resize-recover-") || slices.Contains([]string{"parked-resize-drain", "parked-resize-disconnect", "parked-resize-shutdown", "parked-resize-error", "parked-resize-lost", "parked-resize-grow", "parked-resize-shrink", "parked-resize-absent", "parked-resize-overcommitted", "parked-resize-cpu", "parked-resize-disconnect-error"}, mode)
 	ctl, channels, handle := controller.CloseCutControllerPlaced(t, ctx, core.SessionStateParked, false, func(session *core.SessionRecord, config *core.Config) {
 		seedCodexLogin(t, config.Profiles["codex"].Home)
 		locator, template := upgradeTestTarget(t, id)
@@ -292,7 +293,7 @@ func checkParkedContainerUpgrade(t *testing.T, mode string) {
 		if mode == "parked-resize-grow" || mode == "parked-resize-capacity" {
 			settings.ResourceAllocation = container(3, 16<<30)
 		}
-		if (sample && !lateSample) || mode == "parked-resize-running" {
+		if (sample && !lateSample) || mode == "parked-resize-running" || mode == "parked-resize-move-running" {
 			saveState(core.SessionStateRunning)
 		}
 		// Exercise explicit controller reloads without a committed-state feed
@@ -354,6 +355,36 @@ func checkParkedContainerUpgrade(t *testing.T, mode string) {
 			must(store.BeginContainerResize(id, store.ContainerSettingsBaselineOf(before), size, pending))
 		}
 		switch mode {
+		case "parked-resize-move-running", "parked-resize-move-parked", "parked-resize-move-stopped":
+			prepared, err := state.PrepareMoveSession(ctx, core.MoveSelection{SessionID: id, ResourceAllocation: size})
+			must(err)
+			if !prepared.ContainerResize || prepared.ContainerUpgrade != nil || prepared.Active || prepared.StopsSubagents {
+				t.Fatalf("not a live resize: %+v", prepared)
+			}
+			encoded, err := json.Marshal(core.MoveSessionRequest{Preparation: prepared})
+			must(err)
+			var request core.MoveSessionRequest
+			must(json.Unmarshal(encoded, &request))
+			changed := request
+			changed.Preparation.Selection.ResourceAllocation = container(2, 6<<30)
+			if _, err := state.TerminalMoveSession(ctx, changed); err == nil || exists("updated") {
+				t.Fatal("accepted a different size without confirmation")
+			}
+			readings.SendReplace(capacityReadings{"local": capacityReadingOf(host, 9)})
+			_, err = state.TerminalMoveSession(ctx, request)
+			if refusal, ok := core.RefusalOf(err); !ok || exists("updated") {
+				t.Fatalf("growth bypassed RAM admission: %v", err)
+			} else if code, _ := refusal.Code(); code != "container-capacity-exceeded" {
+				t.Fatalf("wrong refusal: %v", err)
+			}
+			readings.SendReplace(capacityReadings{"local": capacityReadingOf(host, 64)})
+			result, err := state.TerminalMoveSession(ctx, request)
+			must(err)
+			move, err := store.LoadMoveOperation(id)
+			must(err)
+			if result.Outcome != "completed" || move != nil {
+				t.Fatalf("outcome %+v, Move operation %+v", result, move)
+			}
 		case "parked-resize-capacity":
 			readings.SendReplace(capacityReadings{"local": capacityReadingOf(host, 20)})
 			other := containerLaunch{targetID: "podman", allocation: container(1, 4<<30)}
@@ -1185,7 +1216,7 @@ func fakeUpgradeEngine(t *testing.T, sessionID, mode string) string {
 	podman, err := os.ReadFile("testdata/container-upgrade.sh")
 	resumeMust(t, err)
 	core.InstallScriptOnlyFake(dir, "podman", string(podman))
-	if mode == "parked-resize-stopped" || !strings.HasPrefix(mode, "parked-resize-") && !slices.Contains([]string{"parked-running", "parked-broken", "parked-fenced", "parked-launching", "parked-settings-late"}, mode) {
+	if mode == "parked-resize-stopped" || mode == "parked-resize-move-stopped" || !strings.HasPrefix(mode, "parked-resize-") && !slices.Contains([]string{"parked-running", "parked-broken", "parked-fenced", "parked-launching", "parked-settings-late"}, mode) {
 		resumeMust(t, os.WriteFile(filepath.Join(dir, "killed"), nil, 0600))
 	}
 	return dir

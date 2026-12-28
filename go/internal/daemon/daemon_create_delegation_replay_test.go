@@ -1341,7 +1341,12 @@ func TestMoveDrawIsCheckedWhereTheMoveLaunches(t *testing.T) {
 	}
 	both := map[string]string{"MY_KEY": "key", "SECOND_KEY": "key"}
 	lost, alternate, keyless := resize("lost-key", "box", both), resize("alternate", "second", both), resize("keyless-runtime", "second", map[string]string{"SECOND_KEY": "key"})
-	for _, session := range []*core.SessionRecord{&lost, &alternate, &keyless, &oldWindows, &onWindows, &running, &stopped, &turnedOff, &recordedKey, &templateKey} {
+	// An earlier unconfirmed update requires replacement. A fresh resize
+	// needs neither a replacement probe nor a new login.
+	alternate.TargetRuntime.ContainerSettings.UnconfirmedResize = &size
+	keyless.TargetRuntime.ContainerSettings.UnconfirmedResize = &size
+	live := resize("resize-keyless", "second", map[string]string{"SECOND_KEY": "key"})
+	for _, session := range []*core.SessionRecord{&live, &lost, &alternate, &keyless, &oldWindows, &onWindows, &running, &stopped, &turnedOff, &recordedKey, &templateKey} {
 		if err := store.SaveSession(session); err != nil {
 			t.Fatal(err)
 		}
@@ -1395,6 +1400,8 @@ esac
 			// The current account has no quota headroom.
 			exhausted bool
 		}{
+			{"live resize without a login", &live, "codex-proxy", "no replacement probe", "codex-proxy", "", false, false},
+			{"pinned live resize", &live, "codex-proxy", "no replacement probe", "codex-proxy", "", true, false},
 			{"lost key", &lost, "codex-proxy", "", "codex-proxy", "", false, false},
 			{"another account", &alternate, "codex-proxy", "", "codex-proxy", "", false, false},
 			{"another provider", &alternate, "dsh", "", "", "", false, false},

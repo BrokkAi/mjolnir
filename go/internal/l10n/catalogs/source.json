@@ -7114,7 +7114,8 @@
     },
     "Container settings saved for %s.": {
       "in": [
-        "internal/cli/dashboard_io.go"
+        "internal/cli/dashboard_io.go",
+        "internal/cli/main.go"
       ]
     },
     "Container size and mounts apply to container targets only.": {
@@ -12715,7 +12716,8 @@
     },
     "Move confirmation expired; prepare the move again.": {
       "in": [
-        "internal/cli/dashboard_actions.go"
+        "internal/cli/dashboard_actions.go",
+        "internal/controller/controller_move_session_prepare.go"
       ]
     },
     "Move each value into %s as `%s = \"...\"` (mode 600) and refer to it as `%s = { from_secret = \"%s\" }`, or use `{ from_env = \"%s\" }` to read the daemon's environment.": {
@@ -16266,6 +16268,17 @@
     "Resize panes": {
       "in": [
         "internal/tui/actions.go"
+      ]
+    },
+    "Resize the container without restarting the session.": {
+      "in": [
+        "internal/cli/main.go",
+        "internal/tui/wizards_render.go"
+      ]
+    },
+    "Resizing ignores --queue and leaves queued work unchanged.": {
+      "in": [
+        "internal/cli/main.go"
       ]
     },
     "Resolve the problem below, then Retry launch with the same settings.": {
@@ -27656,7 +27669,8 @@
     },
     "operation cancelled": {
       "in": [
-        "internal/cli/dashboard_io_spawn.go"
+        "internal/cli/dashboard_io_spawn.go",
+        "internal/cli/main.go"
       ]
     },
     "operation observation is unavailable; check session status": {

@@ -1709,6 +1709,7 @@ export interface MoveSelection {
 }
 
 export interface MovePreparation {
+  container_resize?: boolean;
   recovery_hint?: string | null;
   container_upgrade?: ContainerUpgradePreview;
   destination_checks?: DestinationChecks;

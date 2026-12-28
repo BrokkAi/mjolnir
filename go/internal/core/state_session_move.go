@@ -518,6 +518,9 @@ func (f *SuspendPreflightFailure) DisplayNotice() string {
 }
 
 type MovePreparation struct {
+	// ContainerResize saves the selected size without a Move lifecycle.
+	// It never interrupts the harness, transfers files or touches the queue.
+	ContainerResize   bool                     `json:"container_resize,omitempty"`
 	ContainerUpgrade  *ContainerUpgradePreview `json:"container_upgrade,omitempty"`
 	DestinationChecks DestinationChecks        `json:"destination_checks"`
 	RoutePreview      *RoutePreview            `json:"route_preview,omitempty"`

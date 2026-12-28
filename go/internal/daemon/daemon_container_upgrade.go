@@ -52,7 +52,7 @@ func containerUpgradePreviewsEqual(a, b *core.ContainerUpgradePreview) bool {
 }
 
 // Apply a resize, save deferred settings or return a replacement preview.
-func (r *RuntimeState) setContainerSettings(ctx context.Context, sessionID string, settings core.ContainerSettingsChange) (core.ContainerUpgradePreview, bool, error) {
+func (r *RuntimeState) setContainerSettings(ctx context.Context, sessionID string, settings core.ContainerSettingsChange, move *core.MoveSessionRequest) (core.ContainerUpgradePreview, bool, error) {
 	if err := r.validateContainerSettingsSize(ctx, sessionID, settings.ResourceAllocation); err != nil {
 		return core.ContainerUpgradePreview{}, false, err
 	}
@@ -71,6 +71,9 @@ func (r *RuntimeState) setContainerSettings(ctx context.Context, sessionID strin
 			return nil, err
 		}
 		if resize == nil {
+			if move != nil {
+				return nil, controller.MoveConfirmationExpired()
+			}
 			plan, replaces, err := loaded.PlanContainerSettingsReplacement(sessionID, "preview", &settings, executor, r.accountHolds())
 			if err != nil {
 				return nil, err
@@ -84,7 +87,7 @@ func (r *RuntimeState) setContainerSettings(ctx context.Context, sessionID strin
 		if err != nil {
 			return nil, err
 		}
-		return nil, r.saveContainerSettings(ctx, sessionID, store.ValidatedContainerSettings{Baseline: baseline, Change: settings}, resize)
+		return nil, r.saveContainerSettings(ctx, sessionID, store.ValidatedContainerSettings{Baseline: baseline, Change: settings}, resize, move)
 	})
 	if preview != nil {
 		return *preview, true, nil
@@ -92,7 +95,7 @@ func (r *RuntimeState) setContainerSettings(ctx context.Context, sessionID strin
 	return core.ContainerUpgradePreview{}, false, err
 }
 
-func (r *RuntimeState) saveContainerSettings(ctx context.Context, sessionID string, save store.ValidatedContainerSettings, resize *controller.ContainerResize) error {
+func (r *RuntimeState) saveContainerSettings(ctx context.Context, sessionID string, save store.ValidatedContainerSettings, resize *controller.ContainerResize, move *core.MoveSessionRequest) error {
 	if resize != nil {
 		foreground, err := r.sessionGate().EnterForegroundWithProgress(ctx, sessionID, "Container settings", nil, r.sessionWait(sessionID))
 		if err != nil {
@@ -114,6 +117,11 @@ func (r *RuntimeState) saveContainerSettings(ctx context.Context, sessionID stri
 	loaded, err := controller.ControllerLoad()
 	if err != nil {
 		return err
+	}
+	if move != nil {
+		if err := loaded.ConfirmMoveResize(move); err != nil {
+			return err
+		}
 	}
 	current, err := loaded.PlanContainerResize(sessionID, &save.Change)
 	if err != nil {
@@ -157,7 +165,9 @@ func (r *RuntimeState) saveContainerSettings(ctx context.Context, sessionID stri
 			return err
 		}
 		defer admission.Release()
-		if err := loaded.SaveValidatedSessionContainerSettings(sessionID, save); err != nil {
+		if err := loaded.AcceptMoveWithExpectedProvider(move, func() error {
+			return loaded.SaveValidatedSessionContainerSettings(sessionID, save)
+		}); err != nil {
 			return err
 		}
 		return r.ReloadController(context.Background())
@@ -186,7 +196,9 @@ func (r *RuntimeState) saveContainerSettings(ctx context.Context, sessionID stri
 	if err != nil {
 		return err
 	}
-	err = store.BeginContainerResize(sessionID, save.Baseline, resize.Size, pending)
+	err = loaded.AcceptMoveWithExpectedProvider(move, func() error {
+		return store.BeginContainerResize(sessionID, save.Baseline, resize.Size, pending)
+	})
 	admission.Release()
 	if err != nil {
 		return err

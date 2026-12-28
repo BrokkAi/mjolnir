@@ -3588,6 +3588,8 @@
     "Resize pane right": "Redimensionar o painel para a direita",
     "Resize pane up": "Redimensionar o painel para cima",
     "Resize panes": "Redimensionar os painéis",
+    "Resize the container without restarting the session.": "Redimensione o contêiner sem reiniciar a sessão.",
+    "Resizing ignores --queue and leaves queued work unchanged.": "O redimensionamento ignora --queue e mantém o trabalho na fila sem alterações.",
     "Resolve the problem below, then Retry launch with the same settings.": "Resolva o problema abaixo e depois use Tentar iniciar novamente com as mesmas configurações.",
     "Resolve the problem below, then import the session again.": "Resolva o problema abaixo e depois importe a sessão novamente.",
     "Resolving attached directory…": "Resolvendo o diretório anexado…",

@@ -402,7 +402,7 @@ func (r *RuntimeState) PreviewContainerUpgrade2(ctx context.Context, sessionID s
 
 // Rust: `ExportRuntime::set_container_settings`.
 func (r *RuntimeState) SetContainerSettings(ctx context.Context, sessionID string, settings core.ContainerSettingsChange) (core.ContainerUpgradePreview, bool, error) {
-	return r.setContainerSettings(ctx, sessionID, settings)
+	return r.setContainerSettings(ctx, sessionID, settings, nil)
 }
 
 // Rust: `ExportRuntime::project_catalog`.

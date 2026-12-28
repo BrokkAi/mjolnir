@@ -1978,6 +1978,28 @@ describe('move session', () => {
     if (warning) expect(screen.getByText(warning)).toBeInTheDocument();
     else expect(screen.queryByText(/sub-agents? (are|will be) stopped/)).not.toBeInTheDocument();
   });
+  it('resizes a running container without interrupting work or changing the queue', async () => {
+    const prepared = { ...settingsReplacement(), container_upgrade: undefined, container_resize: true, stops_subagents: false };
+    const actions: unknown[] = [];
+    mockFetch({
+      '/api/v1/moves/prepare': () => jsonResponse(prepared),
+      '/api/v1/actions': (_url, init) => {
+        actions.push(JSON.parse(String(init?.body)));
+        return new Response('', { status: 202 });
+      },
+    });
+    render(<MoveView workspaceId="w1" sessionId="s1" />);
+    fireEvent.change(screen.getByLabelText('Target'), { target: { value: 't1' } });
+    fireEvent.change(screen.getByLabelText('CPU cores'), { target: { value: '3' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Prepare move' }));
+    const resize = await screen.findByRole('button', { name: 'Resize container' });
+    expect(screen.getByText(/Container: 3.*without interrupting work/)).toBeInTheDocument();
+    expect(screen.queryByText(/Transfer route|Discard queued work|active turn is interrupted/)).not.toBeInTheDocument();
+    fireEvent.click(resize);
+    await waitFor(() => expect(useUiStore.getState().toasts.map(toast => toast.text)).toContain('Container settings saved.'));
+    expect(actions).toEqual([{ action: 'move', request: { preparation: prepared, queue: null, acknowledge_interruption: false } }]);
+  });
+
   it('confirms a container settings replacement with the upgrade action instead of a Move', async () => {
     // A working sub-agent, so the hidden Move warning below is hidden by the replacement, not by the count.
     const row = liveRow('s1', { ...SESSION, verdict: { ...SESSION.verdict, unfinished_children: 2 } });
