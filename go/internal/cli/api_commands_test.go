@@ -2617,7 +2617,7 @@ func TestGoldenSuspendRefusalAndDryRunOutput(t *testing.T) {
 			Checkout: core.DefaultCheckoutKey(),
 			Path:     "scratch.txt",
 		}},
-		KeepDirs: []core.KeepDir{{Title: "This session"}}, KeepDirBytes: 2048,
+		KeepDirs: []core.KeepDir{{Title: "workspace: This session"}}, KeepDirBytes: 2048,
 		DryRun: &core.DryRunEstimate{
 			GitDeltaBytes:     &delta,
 			SessionStateBytes: &state,
@@ -2637,7 +2637,7 @@ func TestGoldenSuspendRefusalAndDryRunOutput(t *testing.T) {
 	dryRunRawRebase := formatSuspendDryRun(&rebase)
 	unreadableKeep := func(bytes uint64) string {
 		return formatSuspendDryRun(&core.SuspendPreflight{
-			SessionID: "session-3", KeepDirs: []core.KeepDir{{Title: "This session"}}, KeepDirBytes: bytes,
+			SessionID: "session-3", KeepDirs: []core.KeepDir{{Title: "workspace: This session"}}, KeepDirBytes: bytes,
 			KeepSizeGaps: core.KeepSizeGaps{KeepDirBytesIncomplete: true},
 			DryRun:       &core.DryRunEstimate{GitDeltaBytes: &delta, KeepDirBytes: bytes},
 		})

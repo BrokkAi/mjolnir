@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"log/slog"
 	"maps"
 	"math"
 	"net"
@@ -624,10 +625,19 @@ func inventoryError(action string, path string, errorArg error) error {
 	return fmt.Errorf("%s %s: %w", action, path, errorArg)
 }
 
-func treeSize(path string) (uint64, error) {
+// Conversion measures what stays behind. Migration must read everything it copies.
+func skipTreeSizeError(err error, ignorePermission bool) bool {
+	if ignorePermission && errors.Is(err, fs.ErrPermission) {
+		slog.Debug("untracked size excludes an unreadable path", "error", err)
+		return true
+	}
+	return errors.Is(err, fs.ErrNotExist)
+}
+
+func treeSize(path string, ignorePermission bool) (uint64, error) {
 	metadata, err := os.Lstat(path)
 	if err != nil {
-		if errors.Is(err, fs.ErrNotExist) {
+		if skipTreeSizeError(err, ignorePermission) {
 			return 0, nil
 		}
 		return 0, inventoryError("inspect", path, err)
@@ -638,13 +648,13 @@ func treeSize(path string) (uint64, error) {
 	var total uint64
 	entries, err := os.ReadDir(path)
 	if err != nil {
-		if errors.Is(err, fs.ErrNotExist) {
+		if skipTreeSizeError(err, ignorePermission) {
 			return 0, nil
 		}
 		return 0, inventoryError("read directory", path, err)
 	}
 	for _, entry := range entries {
-		size, err := treeSize(core.PathPush(path, entry.Name()))
+		size, err := treeSize(core.PathPush(path, entry.Name()), ignorePermission)
 		if err != nil {
 			return 0, err
 		}
@@ -721,7 +731,7 @@ func inventoryLayoutVisit(root string, path string, data bool, output *[]Classif
 	case class.Kind == core.ClassificationNestedStore:
 	case class.Kind == core.ClassificationKnown && (class.Action == core.MigrateActionKeepWithLocalWorkers || class.Action == core.MigrateActionSkip || class.Action == core.MigrateActionRecreate):
 	default:
-		size, err = treeSize(path)
+		size, err = treeSize(path, false)
 		if err != nil {
 			return err
 		}

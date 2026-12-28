@@ -479,6 +479,7 @@ func TestResumeActionRefusesATargetTheSessionCannotUse(t *testing.T) {
 // offers it leads to that refusal, so the projection lists it as
 // incompatible, with the refusal's words for the reader's language.
 func TestTurnedOffAndLaunchRefusedTargetsAreIncompatibleResumeTargets(t *testing.T) {
+	t.Setenv(core.InstanceEnv, "")
 	config, state := sampleConfigState()
 	config.Targets["off"] = config.Targets["podman"]
 	config.DisabledTargets = map[string]struct{}{"off": {}}
@@ -494,7 +495,7 @@ func TestTurnedOffAndLaunchRefusedTargetsAreIncompatibleResumeTargets(t *testing
 	for _, tc := range []struct{ target, language, want string }{
 		{"off", "en", `runtime "off" is turned off; turn it on in Settings › Runtimes or choose another`},
 		{"off", "fr", `l'environnement d'exécution "off" est désactivé ; activez-le dans Paramètres › Environnements d'exécution ou choisissez-en un autre`},
-		{"legacy-ec2", "en", core.LegacyEC2TargetNotice},
+		{"legacy-ec2", "en", core.LegacyEC2TargetRefusal().Message()},
 		{"legacy-ec2", "fr", "Les cibles EC2 par session ont été supprimées. Choisissez une cible Podman persistante ou créez-en une avec `mj ec2 create <instance-type> --zone <zone> --cpus <count> --memory-gib <GiB>`."},
 	} {
 		words, ok := session.ResumeRefusals[tc.target]
@@ -514,10 +515,10 @@ func TestTurnedOffAndLaunchRefusedTargetsAreIncompatibleResumeTargets(t *testing
 // that answer stays for an id nothing configures.
 func TestMoveAndResumeRefuseATargetThatTakesNoWorkWithItsReason(t *testing.T) {
 	const (
-		offEnglish    = `this session cannot resume on target "off": runtime "off" is turned off; turn it on in Settings › Runtimes or choose another`
-		offFrench     = `cette session ne peut pas reprendre sur la cible « off » : l'environnement d'exécution "off" est désactivé ; activez-le dans Paramètres › Environnements d'exécution ou choisissez-en un autre`
-		legacyEnglish = `this session cannot resume on target "legacy-ec2": ` + core.LegacyEC2TargetNotice
+		offEnglish = `this session cannot resume on target "off": runtime "off" is turned off; turn it on in Settings › Runtimes or choose another`
+		offFrench  = `cette session ne peut pas reprendre sur la cible « off » : l'environnement d'exécution "off" est désactivé ; activez-le dans Paramètres › Environnements d'exécution ou choisissez-en un autre`
 	)
+	legacyEnglish := `this session cannot resume on target "legacy-ec2": ` + core.LegacyEC2TargetRefusal().Message()
 	for _, sessionState := range []core.SessionState{
 		core.SessionStateStopped, core.SessionStateError, core.SessionStateParked,
 		core.SessionStateRunning, core.SessionStateDisconnected,
@@ -775,7 +776,7 @@ func TestNewSessionAndRestoreRefuseATargetThatTakesNoWorkWithItsReason(t *testin
 		saved answer
 	}{
 		{"off", answer{http.StatusConflict, offEnglish, offFrench, false}, answer{http.StatusConflict, offEnglish, offFrench, false}},
-		{"legacy-ec2", answer{http.StatusBadRequest, core.LegacyEC2TargetNotice, "Les cibles EC2 par session ont été supprimées.", true}, answer{http.StatusBadRequest, core.LegacyEC2TargetNotice, "Les cibles EC2 par session ont été supprimées.", true}},
+		{"legacy-ec2", answer{http.StatusBadRequest, core.LegacyEC2TargetRefusal().Message(), "Les cibles EC2 par session ont été supprimées.", true}, answer{http.StatusBadRequest, core.LegacyEC2TargetRefusal().Message(), "Les cibles EC2 par session ont été supprimées.", true}},
 		{"nowhere", answer{http.StatusBadRequest, "unknown target", "cible inconnue", false}, answer{http.StatusBadRequest, `the saved default names an unknown target "nowhere"; name a ` + "`target_id`", "", false}},
 	} {
 		snapshot := sampleSnapshot()

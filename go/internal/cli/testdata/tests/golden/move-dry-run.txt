@@ -1,6 +1,6 @@
 Route: direct host-to-host (or daemon stream fallback)
 Keep directory contents to discard (8 B):
-  - This session
+  - workspace: This session
 Blockers:
   External worktrees & Git state
     - /workspace/outside
@@ -20,7 +20,7 @@ Skipped .mj/keep/ paths (deleted when managed source is retired; kept on raw che
   open (2.0 KB)
   sealed (size unknown)
 Keep directory contents to discard (at least 12.0 MB):
-  - This session
+  - workspace: This session
 
 === the Move cannot copy a keep file ===
 Route: direct host-to-host (or daemon stream fallback)
@@ -32,21 +32,21 @@ Blockers:
 === Git operations in progress ===
 Route: direct host-to-host (or daemon stream fallback)
 in-progress operations (would not be kept):
-  - rebase (workspace)
-  - linked: merge (workspace)
+  - workspace: rebase
+  - workspace:linked: merge
 
 === Git operations in progress in a raw checkout ===
 Route: direct host-to-host (or daemon stream fallback)
-In-progress Git operation (rebase, linked: merge) stays in the raw checkout and does not travel with the session.
+In-progress Git operation (workspace: rebase, workspace:linked: merge) stays in the raw checkout and does not travel with the session.
 
 === untracked items, and two working sub-agents ===
 Route: direct host-to-host (or daemon stream fallback)
 2 working sub-agents will be stopped; the session is told which when it resumes.
 would be lost (ignored files are never kept):
-  - notes  draft.txt
-  - "a\x1b[2Jb\r\n\t\u009b\u202e"
-  - vendor/tool (nested repository)
-  - stash 01234567 (WIP)
+  - workspace:notes  draft.txt
+  - "workspace:a\x1b[2Jb\r\n\t\u009b\u202e"
+  - workspace:vendor/tool (nested repository)
+  - workspace: stash 01234567 (WIP)
 
 === the count of working sub-agents cannot be read ===
 Route: direct host-to-host (or daemon stream fallback)
@@ -55,7 +55,7 @@ This Move stops the session's sub-agents, but how many of them are working could
 === untracked items in a raw checkout ===
 Route: direct host-to-host (or daemon stream fallback)
 untracked items staying in the raw checkout:
-  - notes  draft.txt
-  - "a\x1b[2Jb\r\n\t\u009b\u202e"
-  - vendor/tool (nested repository)
-  - stash 01234567 (WIP)
+  - workspace:notes  draft.txt
+  - "workspace:a\x1b[2Jb\r\n\t\u009b\u202e"
+  - workspace:vendor/tool (nested repository)
+  - workspace: stash 01234567 (WIP)

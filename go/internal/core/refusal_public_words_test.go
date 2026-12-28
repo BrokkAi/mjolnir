@@ -260,3 +260,45 @@ func TestTargetAndProfileRefusalsKeepHostDetailInTheirCause(t *testing.T) {
 		}
 	}
 }
+
+func TestTargetRefusalsKeepInvalidIDsPrivateAndUseCurrentInstance(t *testing.T) {
+	t.Setenv("MJ_INSTANCE", "-work")
+	path := filepath.Join(t.TempDir(), "config.toml")
+	configTestWrite(t, path, configTestVersionTenConfig)
+	config := configTestLoad(t, path)
+
+	_, err := config.EnsureTargetEnabled("aws")
+	refusal, ok := RefusalOf(err)
+	if !ok {
+		t.Fatalf("legacy EC2 target did not return a refusal: %v", err)
+	}
+	french := refusal.Words().In(l10n.For("fr"))
+	if !strings.Contains(french, "mj --instance=-work") {
+		t.Errorf("French legacy EC2 advice omits the named instance: %s", french)
+	}
+	if !strings.Contains(french, "cibles EC2 par session") {
+		t.Errorf("legacy EC2 refusal was not worded in French: %s", french)
+	}
+
+	for _, id := range []string{"not-configured", "/private/host/path"} {
+		_, ensureErr := config.EnsureTargetEnabled(id)
+		_, sessionErr := config.SessionTarget(nil, id, "linux")
+		ensure, ok := RefusalOf(ensureErr)
+		session, typed := RefusalOf(sessionErr)
+		if !ok || !typed || !ensure.Equal(session) || ensure.Kind() != RefusalKindUnusable {
+			t.Errorf("runtime %q: mismatched refusals: %v, %v", id, ensureErr, sessionErr)
+		}
+		if id == "not-configured" {
+			continue
+		}
+		for _, err := range []error{ensureErr, sessionErr} {
+			got, ok := RefusalOf(err)
+			if !ok || got.Words().IsZero() || strings.Contains(got.MessageIn(l10n.For("fr")), id) {
+				t.Errorf("expected a translated refusal without the path, got %v", err)
+			}
+			if !strings.Contains(strings.Join(ErrorChain(err), ": "), id) {
+				t.Errorf("the diagnostic lost the invalid identifier: %v", err)
+			}
+		}
+	}
+}

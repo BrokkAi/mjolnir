@@ -1740,6 +1740,75 @@ func TestParkedWindowsSSHChildInPlaceMoveIsRefusedBeforeMutation(t *testing.T) {
 	}
 }
 
+type moveInventoryExecutor struct {
+	core.ProcessExecutor
+	inventory core.WorkerSuspendPreflightResult
+}
+
+func (e *moveInventoryExecutor) Execute(cmd *core.CommandSpec) (core.CommandOutput, error) {
+	if cmd.Program == "podman" {
+		if slices.Contains(cmd.Args, "mj-read-suspend-origins") {
+			return core.CommandOutput{Stdout: []byte(teProbeFrame("accepted", "", 44) + teProbeFrame("origin0", "https://example.org/project", 0))}, nil
+		}
+		if strings.Contains(strings.Join(cmd.Args, " "), "present") {
+			return core.CommandOutput{Stdout: []byte("present")}, nil
+		}
+		return core.CommandOutput{Stdout: []byte(core.WorkerBuildID())}, nil
+	}
+	return e.ProcessExecutor.Execute(cmd)
+}
+
+func (e *moveInventoryExecutor) ExecuteWithStdin(cmd *core.CommandSpec, input io.Reader) (core.CommandOutput, error) {
+	var spec core.WorkerSuspendPreflightSpec
+	if err := json.NewDecoder(input).Decode(&spec); err != nil {
+		return core.CommandOutput{}, err
+	}
+	e.inventory.AcceptedOrigins = map[string]*string{}
+	for _, repo := range spec.Repositories {
+		e.inventory.AcceptedOrigins[repo.ID] = nil
+	}
+	data, err := json.Marshal(e.inventory)
+	return core.CommandOutput{Stdout: data}, err
+}
+
+func TestMoveRefusesLateUntrackedBeforeAcceptance(t *testing.T) {
+	if !taInChild(t, "MJ_MOVE_LATE_CHILD", core.TestWorkerExecutable()) {
+		return
+	}
+	executor := &moveInventoryExecutor{}
+	controller, session, prepare := bareMoveFixture(t, t.TempDir(), executor)
+	session.State = core.SessionStateParked
+	session.Target = core.TargetLocatorLocalPodman{ContainerID: strings.Repeat("a", 64), WorkspaceStorage: core.PodmanWorkspaceLocatorContainerLayer{}}
+	controller.State.Sessions.Insert(session.ID, session)
+	requireNoError(t, store.SaveSession(&session))
+	prepared, err := prepare(nil)
+	requireNoError(t, err)
+	if prepared.SuspendPreflight == nil || prepared.SuspendPreflight.UntrackedDiscardCount() != 0 {
+		t.Fatalf("expected clean inventory: %+v", prepared.SuspendPreflightFailure)
+	}
+	executor.inventory.Untracked = []core.UntrackedPath{{Checkout: core.CheckoutKey{RepositoryID: "project"}, Path: "late.txt"}}
+	admission := store.SessionAdmission(session.ID)
+	defer admission.Release()
+	catalog := profilecatalog.NewProfileCatalogWithProbe(profilecatalog.CountingProbe(new(atomic.Int64)))
+	_, err = controller.MoveSessionManagedControlledWithAdmission(context.Background(), &admission, catalog, core.MoveSessionRequest{Preparation: prepared, AcknowledgeInterruption: true}, nil, executor, nil, func() { t.Fatal("Move accepted without discard consent") }, LifecycleWorker{}, nil)
+	refusal, ok := core.RefusalOf(err)
+	if code, _ := refusal.Code(); !ok || code != "move_consent_required" || !strings.Contains(refusal.Error(), "late.txt") {
+		t.Fatalf("missing late file refusal: %v", err)
+	}
+
+	// Capture still checks for files arriving after acceptance, but one yes
+	// covers even those files the refreshed preview didn't name.
+	keep := &core.MoveKeepSpec{}
+	_, err = controller.checkOriginDeltaPreflight(session.ID, &core.SuspendConsent{}, keep, nil, executor)
+	refusal, ok = core.RefusalOf(err)
+	if _, coded := refusal.Code(); !ok || coded || !strings.Contains(refusal.Error(), "late.txt") {
+		t.Fatalf("unexpected capture refusal: %v", err)
+	}
+	executor.inventory.Untracked = append(executor.inventory.Untracked, core.UntrackedPath{Checkout: core.CheckoutKey{RepositoryID: "project"}, Path: "later.txt"})
+	_, err = controller.checkOriginDeltaPreflight(session.ID, &core.SuspendConsent{DiscardUntracked: true}, keep, nil, executor)
+	requireNoError(t, err)
+}
+
 func TestMoveConfirmationPreservesConversionDestinations(t *testing.T) {
 	if !stagedIsolated(t) {
 		return

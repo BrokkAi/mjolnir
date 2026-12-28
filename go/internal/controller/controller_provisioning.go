@@ -840,9 +840,9 @@ func (c *Controller) provisionSessionTargetWithFailureDisposition(ctx context.Co
 // and profile, records the runtime, runs the binary and harness preflights
 // and plans the managed checkout.
 func (c *Controller) prepareProvisioningPlan(sessionID string, session *core.SessionRecord, executor core.CommandExecutor, githubToken core.GithubTokenSource) (*preparedManagedCheckout, error) {
-	selected, ok := c.Config.Targets[session.TargetTemplateID]
-	if !ok {
-		return nil, errors.New("target template disappeared before provisioning")
+	selected, err := c.Config.ConfiguredTarget(session.TargetTemplateID)
+	if err != nil {
+		return nil, err
 	}
 	// Before the runtime is recorded, so a container never starts
 	// without an entry whose secret is missing.

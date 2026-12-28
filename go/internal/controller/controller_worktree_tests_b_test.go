@@ -6,6 +6,7 @@ package controller
 import (
 	"errors"
 	"fmt"
+	"io/fs"
 	"maps"
 	"os"
 	"path/filepath"
@@ -109,24 +110,33 @@ func TestARawCheckoutThatStayedPutGetsNoConversationLine(t *testing.T) {
 	}
 }
 
-func TestARawCheckoutComparesFullBranchRefsForOriginDeltaCheckpoints(t *testing.T) {
+func TestARawCheckoutComparesBranchNamesForOriginDeltaCheckpoints(t *testing.T) {
 	config := ResumeCompatibilityConfig()
 	session := ManagedRawSession(core.ManagedWorktreeTargetLocal{})
 	directory := *session.ProjectDirectory
-	checkout := session.RecordCheckout()
 	headCommit := strings.Repeat("a", 40)
 	executor := checkoutPositionExecutor(headCommit, ctlStr("refs/heads/main"))
-	live, err := rawCheckoutPositionWithCheckout(&session, checkout, &config, directory, true, executor)
+	live, err := rawCheckoutPosition(&session, &config, directory, executor)
 	requireNoError(t, err)
 
-	recorded := recordedRepository(headCommit, ctlStr("refs/heads/main"))
-	if notice, ok := rawCheckoutDivergenceNotice(directory, recorded, &live); ok {
-		t.Fatalf("the same full branch ref was reported: %q", notice)
+	for _, branch := range []string{"refs/heads/main", "main"} {
+		recorded := recordedRepository(headCommit, &branch)
+		recorded.OriginDelta = &core.WorkspaceSnapshotMetadata{
+			Head: core.SnapshotHead{Kind: core.SnapshotHeadBranch, Name: "refs/heads/main"},
+		}
+		if notice, ok := rawCheckoutDivergenceNotice(directory, recorded, &live); ok {
+			t.Errorf("unchanged %q reported: %s", branch, notice.English())
+		}
+		moved := checkoutPosition{headCommit: headCommit, branch: ctlStr("other")}
+		if notice, ok := rawCheckoutDivergenceNotice(directory, recorded, &moved); !ok || !strings.Contains(notice.English(), "(main) to aaaaaaaaaaaa (other)") {
+			t.Errorf("branch change from %q: %s", branch, notice.English())
+		}
 	}
 
-	recorded = recordedRepository(headCommit, ctlStr("refs/heads/other"))
-	if _, ok := rawCheckoutDivergenceNotice(directory, recorded, &live); !ok {
-		t.Fatal("a different full branch ref is reported")
+	// Without a delta, refs/heads/ can be part of the branch name itself.
+	legacy := recordedRepository(headCommit, ctlStr("refs/heads/main"))
+	if notice, ok := rawCheckoutDivergenceNotice(directory, legacy, &live); !ok || !strings.Contains(notice.English(), "(refs/heads/main)") {
+		t.Fatalf("legacy branch name lost: %s", notice.English())
 	}
 }
 
@@ -327,8 +337,10 @@ func TestARawCheckoutSnapshotRestoresIntoAFreshCloneOfItsRemote(t *testing.T) {
 	if captured.repository.Metadata.HeadCommit != head {
 		t.Fatalf("head commit = %q, want %q", captured.repository.Metadata.HeadCommit, head)
 	}
-	if branch := captured.repository.Metadata.Branch; branch == nil || *branch != "refs/heads/master" {
-		t.Fatalf("branch = %v, want refs/heads/master", branch)
+	if branch := captured.repository.Metadata.Branch; branch == nil {
+		t.Fatal("missing branch")
+	} else if *branch != "master" {
+		t.Errorf("branch = %q, want master", *branch)
 	}
 	if !slices.Equal(captured.untrackedPaths, []string{"untracked.txt"}) {
 		t.Fatalf("untracked paths = %v, want [untracked.txt]", captured.untrackedPaths)
@@ -344,6 +356,9 @@ func TestARawCheckoutSnapshotRestoresIntoAFreshCloneOfItsRemote(t *testing.T) {
 	originDelta := captured.repository.Metadata.OriginDelta
 	if originDelta == nil {
 		t.Fatal("the captured snapshot has no origin delta")
+	}
+	if originDelta.Head.Name != "refs/heads/master" {
+		t.Fatalf("delta head = %q, want refs/heads/master", originDelta.Head.Name)
 	}
 	wsSnapshot := checkpoint.WorkspaceSnapshot{
 		Metadata: *originDelta,
@@ -563,6 +578,70 @@ func TestAConversionPreviewRefusesADirtySubmoduleButNotAnUnregisteredGitlink(t *
 	store.TestGit(filepath.Join(checkout, "sub"), []string{"checkout", "--", "nested/file.txt"})
 	if _, err := rawConversionPreview(&session, &conversion, &FixtureRemoteExecutor{remote: remote}); err != nil {
 		t.Fatalf("an unregistered gitlink never blocks the move: %v", err)
+	}
+}
+
+func TestTreeSizeSkipsOnlyMissingPathsAndPreviewPermissionErrors(t *testing.T) {
+	for _, tc := range []struct {
+		err                error
+		preview, migration bool
+	}{
+		{fs.ErrPermission, true, false},
+		{fs.ErrNotExist, true, true},
+		{errors.New("I/O failure"), false, false},
+	} {
+		err := &fs.PathError{Op: "open", Path: "inner", Err: tc.err}
+		if preview, migration := skipTreeSizeError(err, true), skipTreeSizeError(err, false); preview != tc.preview || migration != tc.migration {
+			t.Errorf("%v skipped in preview=%t migration=%t, want %t and %t", err, preview, migration, tc.preview, tc.migration)
+		}
+	}
+}
+
+func TestRawConversionPreviewIncludesNestedRepositoryBytes(t *testing.T) {
+	checkout, _, remote := CheckoutWithNetworkRemote(t)
+	store.TestGit(checkout, []string{"init", "inner"})
+	inner := filepath.Join(checkout, "inner")
+	target := filepath.Join(inner, "files")
+	requireNoError(t, os.Mkdir(target, 0o755))
+	requireNoError(t, core.InstallDirectoryLink(target, filepath.Join(inner, "link")))
+	data := filepath.Join(target, "data")
+	session := RawSessionOn("local-bare", checkout)
+	executor := &FixtureRemoteExecutor{remote: remote}
+	conversion, err := planRawToWorkspace(&session, executor)
+	requireNoError(t, err)
+
+	// The initial size includes Git's own files and the link. Growing its
+	// target should add the payload exactly once.
+	before, err := rawConversionPreview(&session, &conversion, executor)
+	requireNoError(t, err)
+	// This subtree sorts before files. A denied read must still leave the
+	// readable sibling in the total. Privileged users may read both.
+	blocked := filepath.Join(inner, "blocked")
+	requireNoError(t, os.Mkdir(blocked, 0o755))
+	hidden := []byte("hidden")
+	requireNoError(t, os.WriteFile(filepath.Join(blocked, "data"), hidden, 0o644))
+	requireNoError(t, os.Chmod(blocked, 0))
+	t.Cleanup(func() { requireNoError(t, os.Chmod(blocked, 0o755)) })
+	_, readErr := os.ReadDir(blocked)
+	_, migrationErr := treeSize(inner, false)
+	if errors.Is(readErr, fs.ErrPermission) {
+		if !errors.Is(migrationErr, fs.ErrPermission) {
+			t.Fatalf("migration size error = %v, want permission denied", migrationErr)
+		}
+	} else {
+		requireNoError(t, readErr)
+		requireNoError(t, migrationErr)
+	}
+	payload := make([]byte, 5_000_000)
+	requireNoError(t, os.WriteFile(data, payload, 0o644))
+	after, err := rawConversionPreview(&session, &conversion, executor)
+	requireNoError(t, err)
+	want := before.UntrackedBytes + uint64(len(payload))
+	if readErr == nil {
+		want += uint64(len(hidden))
+	}
+	if after.UntrackedFiles != 1 || after.UntrackedBytes != want {
+		t.Fatalf("got %d items with %d bytes, want one nested repository with %d bytes", after.UntrackedFiles, after.UntrackedBytes, want)
 	}
 }
 

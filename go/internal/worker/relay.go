@@ -267,6 +267,9 @@ type RelayCell struct {
 	// once by the daemon body before it accepts a connection. Nil where no
 	// daemon body runs, which then hosts no terminal.
 	terminals *SessionTerminals
+	// Monitor processes can outlast their service. All services stop
+	// admitting monitors before the worker waits for the final reapers.
+	monitorReapers sync.WaitGroup
 }
 
 func NewRelayCell(relay *DurableRelay) *RelayCell {

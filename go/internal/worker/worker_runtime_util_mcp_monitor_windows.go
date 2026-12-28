@@ -16,6 +16,17 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
 
+// monitorProcess uses the job handle even if the leader exits first.
+// Explicit termination preserves the nonzero status and timeout diagnostics.
+func monitorProcess(command *exec.Cmd, group userShellTree) (wait func() error, closeGroup func(stopping bool)) {
+	return command.Wait, func(stopping bool) {
+		if stopping {
+			group.Kill()
+		}
+		group.Close()
+	}
+}
+
 // utilMCPMonitorCommand uses the Git for Windows bash that runs agent shell
 // commands, found beside the Git for Windows sh used by our fixtures.
 func utilMCPMonitorCommand(ctx context.Context, environment map[string]string, text string) (*exec.Cmd, error) {

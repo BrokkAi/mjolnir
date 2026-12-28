@@ -1404,7 +1404,7 @@ func TestRestoreCheckpointWithNoticesUsesPrimaryRepositoryRootForOriginDelta(t *
 	// reach the person who resumes. The restore itself adds none.
 	manifest := checkpointMust(ReadCheckpointManifest(spec.OutputPath))(t)
 	if captured := manifest.Repositories[0].Metadata.OriginDelta.Notices; !slices.Equal(notices, captured) ||
-		!slices.ContainsFunc(notices, func(notice string) bool { return strings.Contains(notice, "(bisect) was not saved") }) {
+		!slices.ContainsFunc(notices, func(notice string) bool { return strings.Contains(notice, "(project: bisect) was not saved") }) {
 		t.Fatalf("notices %q, want those of the capture %q", notices, captured)
 	}
 	if branch := gitLine(primaryRoot, "symbolic-ref", "--short", "HEAD"); branch != "feature/cross-target" {

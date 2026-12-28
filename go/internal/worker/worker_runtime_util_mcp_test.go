@@ -330,17 +330,22 @@ func TestUtilMcpMonitorStopAndDropKillDescendants(t *testing.T) {
 			utilMCPTestWaitGone(t, guard, id.(string), 3*time.Second)
 		}
 		guard.Shutdown()
-		for deadline := time.Now().Add(3 * time.Second); ; {
-			// Linux may retain an orphan zombie until PID 1 reaps it: it is
-			// no longer running.
-			if !client.ProcessIsAlive(uint32(pid)) {
-				break
-			}
-			if time.Now().After(deadline) {
-				t.Fatalf("descendant %d survived", pid)
-			}
-			time.Sleep(10 * time.Millisecond)
+		awaitMonitorDescendantExit(t, pid)
+	}
+}
+
+func awaitMonitorDescendantExit(t *testing.T, pid int) {
+	t.Helper()
+	for deadline := time.Now().Add(3 * time.Second); ; {
+		// Linux may retain an orphan zombie until PID 1 reaps it: it is
+		// no longer running.
+		if !client.ProcessIsAlive(uint32(pid)) {
+			break
 		}
+		if time.Now().After(deadline) {
+			t.Fatalf("descendant %d survived", pid)
+		}
+		time.Sleep(10 * time.Millisecond)
 	}
 }
 
