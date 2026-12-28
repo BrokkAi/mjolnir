@@ -347,9 +347,9 @@ func loadWorkerRestartWith(conn Queryer, sessionID string) (*WorkerRestartIntent
 
 // ParkedMoveOwnsBoot reports whether Move recovery owns the session's pending
 // boot: the active Move woke a parked session, and the boot intent holds the
-// settings to return to. Until Move recovery settles that boot, nothing else
-// may retire or replace the intent, start the worker or fail the session;
-// each of those would lose the settings (#2280). An intent whose Move is over
+// settings to return to. While that environment exists, only Move recovery
+// may retire or replace the intent, start the worker or fail the session
+// without losing those settings (#2280). An intent whose Move is over
 // has no such owner. Hold the session's worker permit, or read inside the
 // transaction that acts on the answer.
 func ParkedMoveOwnsBoot(sessionID string) (bool, error) {
@@ -395,7 +395,7 @@ func settleParkedMoveWith(tx *Transaction, sessionID string, failure *string) er
 	operation.Error = failure
 	if failure != nil {
 		// A missing target can end recovery before the actor retires its boot.
-		if _, err := tx.Exec("DELETE FROM worker_restart_intents WHERE session_id=?1 AND parked_source_json IS NULL", sessionID); err != nil {
+		if _, err := tx.Exec("DELETE FROM worker_restart_intents WHERE session_id=?1", sessionID); err != nil {
 			return err
 		}
 		core.MoveMachineStep(operation, core.MoveMachineEventFailed(false))

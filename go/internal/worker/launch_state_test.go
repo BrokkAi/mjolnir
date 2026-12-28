@@ -1019,3 +1019,55 @@ func TestPublicationPreservesOnlyStartedParkedMove(t *testing.T) {
 		})
 	}
 }
+
+func TestLegacyFirstPublicationPreservesStartedParkedMove(t *testing.T) {
+	root := t.TempDir()
+	fresh := launchTestSettings(runtimeRelayTestsSessionID)
+	initial := []byte(strings.Replace(string(fresh), `"cwd":"/workspace"`, `"cwd":"/old","parked_move":{"operation_id":"move-a","prompt_context":"handoff"}`, 1))
+	var config core.WorkerLaunchConfig
+	if err := json.Unmarshal(initial, &config); err != nil || config.ParkedMove == nil {
+		t.Fatalf("initial settings: %v", err)
+	}
+	legacy := filepath.Join(root, "launch.json")
+	if err := os.WriteFile(legacy, initial, 0600); err != nil {
+		t.Fatal(err)
+	}
+	relay, err := openRelayForHarnessWithParkedMove(t, root, runtimeRelayTestsSessionID, "1.0.0", core.HarnessKindCodex, nil, config.ParkedMove)
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = relay.BeginPendingParkedMove()
+	relay.Shutdown()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result, err := publishFixture(root, 0, "", "worker-owner-first", "build", fresh); err != nil || result != LaunchPublished {
+		t.Fatalf("first publication: %s %v", result, err)
+	}
+	if _, err := os.Stat(legacy); !os.IsNotExist(err) {
+		t.Fatalf("legacy settings remain: %v", err)
+	}
+	record, err := ReadLaunchRecord(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{filepath.Join(root, core.FencedWorkerSettingsFile), record.BootInputs} {
+		body, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var got core.WorkerLaunchConfig
+		if err := json.Unmarshal(body, &got); err != nil || !reflect.DeepEqual(got.ParkedMove, config.ParkedMove) || !strings.Contains(string(body), `"cwd":"/workspace"`) {
+			t.Fatalf("first publication settings %s: %v", body, err)
+		}
+	}
+	relay, err = openRelayForHarnessWithParkedMove(t, root, runtimeRelayTestsSessionID, "1.0.0", core.HarnessKindCodex, nil, config.ParkedMove)
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = relay.CompletePendingParkedMove()
+	relay.Shutdown()
+	if err != nil {
+		t.Fatal(err)
+	}
+}

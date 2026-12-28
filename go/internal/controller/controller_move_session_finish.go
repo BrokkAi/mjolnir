@@ -107,6 +107,13 @@ func (c *Controller) finishMoveResult(ctx context.Context, operation *core.MoveO
 		return core.MoveOutcome{}, err
 	}
 	if saved != nil && saved.OperationID == operation.OperationID {
+		// The store settles the boot before changing Running to Error or Lost.
+		if saved.Phase == core.MovePhaseFailed && operation.StartsParkedSession(core.SessionStateRunning) {
+			*operation = *saved
+			record.LastError, record.LastFailure = latest.LastError, latest.LastFailure
+			record.UpdatedAt = latest.UpdatedAt
+			return finishedMoveOutcome(operation, record, "failed", operation.Error, nil), nil
+		}
 		// A reload error after activation cannot undo a committed wake.
 		if committedParkedBoot && saved.Phase == core.MovePhaseCompleted {
 			*operation = *saved
@@ -350,12 +357,6 @@ func (c *Controller) finishMoveResult(ctx context.Context, operation *core.MoveO
 			slog.Warn("could not clear worker suspend records", "session_id", sessionID, "failure", err)
 		}
 	}
-	// Every terminal result releases the process-local queue hold before
-	// `MoveMutationGuard::drop` can turn it back into a pending hold.
-	RestoreMoveQueueHold(operation)
-	if !operation.IsActive() && len(operation.GrantedKeys) > 0 {
-		SpawnMoveKeyCleanupBackground()
-	}
 	// The record no longer names these files, so nothing can restore them.
 	for _, path := range releasedHandoffs {
 		if err := os.Remove(path); err != nil && !errors.Is(err, fs.ErrNotExist) {
@@ -375,6 +376,16 @@ func (c *Controller) finishMoveResult(ctx context.Context, operation *core.MoveO
 	if failedClosingSource {
 		record.State = core.SessionStateError
 	}
+	return finishedMoveOutcome(operation, record, status, errorText, recovery), nil
+}
+
+func finishedMoveOutcome(operation *core.MoveOperation, record *core.SessionRecord, status string, errorText, recovery *string) core.MoveOutcome {
+	// Every terminal result releases the process-local queue hold before
+	// `MoveMutationGuard::drop` can turn it back into a pending hold.
+	RestoreMoveQueueHold(operation)
+	if !operation.IsActive() && len(operation.GrantedKeys) > 0 {
+		SpawnMoveKeyCleanupBackground()
+	}
 	var publicError *string
 	if message, ok := record.PublicError(); ok {
 		publicError = &message
@@ -388,7 +399,7 @@ func (c *Controller) finishMoveResult(ctx context.Context, operation *core.MoveO
 	if publicError != nil {
 		finished.PublicWords = record.LastErrorWords()
 	}
-	return finished, nil
+	return finished
 }
 
 // Whether the session's worker exposes the durable sub-agent request

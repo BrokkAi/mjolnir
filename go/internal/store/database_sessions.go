@@ -3613,7 +3613,9 @@ func markSessionMissingWordedWith(connection *Connection, sessionID, detail stri
 		// the session failed.
 		recorded = *previousError + "\n" + detail
 	}
-	if allowed, err := allowWorkerFailureWith(tx, sessionID, recorded); err != nil || !allowed {
+	// A parked Move starts in place. Once this target or workspace is
+	// confirmed gone, the source settings cannot restore it either.
+	if err := settleParkedMoveWith(tx, sessionID, &recorded); err != nil {
 		return "", "", false, err
 	}
 	// Only a confirmed missing target is stored as a placement loss. A

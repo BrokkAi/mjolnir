@@ -17,6 +17,7 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/profilecatalog"
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
@@ -595,6 +596,36 @@ func TestSessionActorRestartsADestinationThatTookTheMove(t *testing.T) {
 		for _, path := range []string{settings, actor.BootInputs} {
 			if got := publishedMove(path); !reflect.DeepEqual(got, want) {
 				t.Errorf("actor published parked Move %+v in %s, want %+v", got, filepath.Base(path), want)
+			}
+		}
+	})
+}
+
+func TestParkedMoveFailureSettlementPreservesConfirmedTargetLoss(t *testing.T) {
+	eachParkedRole(t, func(t *testing.T, topLevel bool) {
+		move := interruptParkedMove(t, topLevel, wakeCommitted, failedBootMarkerAbsent)
+		id := move.source.ID
+		const detail = "destination target disappeared during boot"
+		state, marked, err := store.MarkSessionTargetMissingIfCurrent(id, detail, now(), move.controller.State.Sessions.Index(id).UpdatedAt)
+		requireNoError(t, err)
+		saved, err := store.LoadMoveOperation(id)
+		requireNoError(t, err)
+		if !marked || saved == nil || saved.Phase != core.MovePhaseFailed || optionalString(saved.Error) != detail {
+			t.Fatalf("target loss marked=%t, Move=%+v", marked, saved)
+		}
+		for _, cancelled := range []bool{false, true} {
+			stale := move.operation
+			stale.CancellationRequested = cancelled
+			result := async.Result[struct{}]{Err: errors.New("temporary readiness disconnect")}
+			got, err := move.controller.FinishMoveResult(&stale, result, move.executor)
+			requireNoError(t, err)
+			if got.Outcome != "failed" || optionalString(got.Error) != detail || move.controller.State.Sessions.Index(id).State != state {
+				t.Fatalf("cancelled=%t, got %+v", cancelled, got)
+			}
+			after, err := store.LoadMoveOperation(id)
+			requireNoError(t, err)
+			if !reflect.DeepEqual(&stale, saved) || !reflect.DeepEqual(after, saved) {
+				t.Fatalf("cancelled=%t, want %+v, adopted %+v, stored %+v", cancelled, saved, stale, after)
 			}
 		}
 	})

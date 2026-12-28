@@ -1845,7 +1845,7 @@ func TestDestroyStopsFencedMoveRecovery(t *testing.T) {
 // Hard-won: #2324: after the destination took over, the actor could retire
 // its boot intent and leave the parked Move in destination_starting forever.
 func TestParkedMoveAfterActorRecovery(t *testing.T) {
-	for _, scenario := range []string{"relaunch", "completion-save", "startup-failure", "restart", "target-missing", "checkpoint-only"} {
+	for _, scenario := range []string{"relaunch", "completion-save", "startup-failure", "restart", "target-missing", "original-target-missing", "checkpoint-only"} {
 		t.Run(scenario, func(t *testing.T) {
 			if !fencedIsolated(t) {
 				return
@@ -1866,9 +1866,6 @@ func TestParkedMoveAfterActorRecovery(t *testing.T) {
 			destination := *record
 			destination.LastProfile = controller.InPlaceDestinationProfile
 			fencedMustNoError(t, "wake destination", owner.BeginUnpark(ctx, record.Target, &destination, nil))
-			// The worker has recorded the started receipt. Move recovery retires
-			// the original boot before attempting to launch the destination again.
-			fencedMustNoError(t, "retire wake", owner.SettleDeadRestart(ctx, record.Target))
 			startReplacement := func() {
 				t.Helper()
 				fencedMustNoError(t, "start replacement", owner.BeginRestart(ctx, record.Target, core.WorkerBuildID()))
@@ -1876,12 +1873,23 @@ func TestParkedMoveAfterActorRecovery(t *testing.T) {
 					fencedMustNoError(t, "advance boot", store.AdvanceWorkerRestart(ctx, id, owner.BootID(), phase))
 				}
 			}
-			startReplacement()
+			if scenario == "original-target-missing" {
+				owned, err := store.ParkedMoveOwnsBoot(id)
+				fencedMustNoError(t, "check source ownership", err)
+				if !owned {
+					t.Fatal("the original wake must still hold its source")
+				}
+			} else {
+				// After the started receipt, Move recovery retires the original
+				// boot before attempting to launch the destination again.
+				fencedMustNoError(t, "retire wake", owner.SettleDeadRestart(ctx, record.Target))
+				startReplacement()
+			}
 			current, err := store.ReadDurableSessionRecord(id)
 			fencedMustNoError(t, "read destination", err)
 			wantState, wantPhase := core.SessionStateRunning, core.MovePhaseCompleted
 			switch scenario {
-			case "target-missing":
+			case "target-missing", "original-target-missing":
 				state, changed, err := store.MarkSessionTargetMissingIfCurrent(id, "gone", core.FormatChronoRFC3339(time.Now()), current.UpdatedAt)
 				fencedMustNoError(t, "record lost target", err)
 				if !changed || (state != core.SessionStateLost && state != core.SessionStateError) {

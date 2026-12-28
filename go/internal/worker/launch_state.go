@@ -99,11 +99,9 @@ func PublishSettingsLaunch(root string, expectedRevision uint64, expectedState L
 			}
 			record.IncludedReloadID = pending.OperationID
 		} else {
-			if record.OperationID != "" {
-				input, err = preserveStartedMove(o.root, settings, launch, input)
-				if err != nil {
-					return "", fmt.Errorf("preserve parked Move: %w", err)
-				}
+			input, err = preserveStartedMove(o.root, settings, launch, input)
+			if err != nil {
+				return "", fmt.Errorf("preserve parked Move: %w", err)
 			}
 			if err := atomicPrivateWrite(settings, input); err != nil {
 				return "", fmt.Errorf("apply worker settings: %w", err)
