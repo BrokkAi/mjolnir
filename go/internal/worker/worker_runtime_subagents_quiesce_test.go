@@ -10,10 +10,15 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
+	"net"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
+	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
@@ -249,4 +254,271 @@ func TestQuiescenceLocalFinishHoldsAdmissionThroughPeerAndReceipt(t *testing.T) 
 	endpoint.spawnLocalFinish(localReportReportable())
 	parent.noAttempt(t)
 	parent.shutdown()
+}
+
+// The server closes its socket on context cancellation. Waiting for that
+// close, rather than the client's, orders cancellation before admission.
+type disconnectServerConn struct {
+	net.Conn
+	closed chan struct{}
+	once   sync.Once
+}
+
+func (c *disconnectServerConn) Close() error {
+	c.once.Do(func() { close(c.closed) })
+	return c.Conn.Close()
+}
+
+func TestSubagentDisconnectBeforeAdmission(t *testing.T) {
+	for _, request := range []core.SubagentToolRequest{
+		peerSendRequest("send_message", peerTestChildID, "hello"),
+		{RequestID: "close", Action: core.SubagentToolActionCloseAgent{ChildSessionID: peerTestChildID}},
+	} {
+		t.Run(request.RequestID, func(t *testing.T) {
+			root := t.TempDir()
+			endpoint, err := SubagentEndpointOpen(root)
+			subagentsMust(t, err)
+			relay := NewRelayCell(rtMust(openRelay(t, root, peerTestParentID, "test")))
+			defer relay.Close()
+			endpoint.relay = relay
+
+			block := make(chan struct{})
+			started := make(chan struct{})
+			relay.WriteDetached(func(*DurableRelay) { close(started); <-block })
+			<-started
+			release := sync.OnceFunc(func() { close(block) })
+			q := relay.writer.queue
+			waiting := func() bool { q.mu.Lock(); defer q.mu.Unlock(); return len(q.items) > 0 }
+			defer release()
+			client, server := subagentsSocketPair(t)
+			conn := &disconnectServerConn{Conn: server, closed: make(chan struct{})}
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			served := make(chan error, 1)
+			go func() { served <- subagentsServeOne(ctx, conn, endpoint) }()
+			subagentsMust(t, json.NewEncoder(client).Encode(request))
+			timeout := time.After(10 * time.Second)
+			for !waiting() {
+				select {
+				case err := <-served:
+					t.Fatalf("returned before admission wait: %v", err)
+				case <-timeout:
+					t.Fatal("never reached admission wait")
+				default:
+					runtime.Gosched()
+				}
+			}
+			subagentsMust(t, client.Close())
+			select {
+			case <-conn.closed:
+			case <-timeout:
+				t.Error("server did not observe disconnect while blocked")
+			}
+			release()
+			select {
+			case err := <-served:
+				if !errors.Is(err, context.Canceled) {
+					t.Fatalf("disconnected request returned %v", err)
+				}
+			case <-timeout:
+				t.Fatal("disconnected request did not finish")
+			}
+			if endpoint.requestKnown(request.RequestID) {
+				t.Fatal("admitted a disconnected caller")
+			}
+		})
+	}
+}
+
+func TestSubagentLaneRefusalPreservesCheckpoint(t *testing.T) {
+	root := t.TempDir()
+	endpoint, err := SubagentEndpointOpen(root)
+	subagentsMust(t, err)
+	relay := NewRelayCell(rtMust(openRelay(t, root, peerTestParentID, "test")))
+	defer relay.Close()
+	endpoint.relay = relay
+	lane := endpoint.admission.control
+	for range cap(lane) {
+		lane <- struct{}{}
+	}
+	cut := RelayWriteValue(relay, func(guard *DurableRelay) core.RelayCursor {
+		return readyCheckpoint(guard, "barrier-1")
+	})
+	reply, err := subagentsExecuteRequest(t.Context(), core.SubagentToolRequest{
+		RequestID: "list", CreatedAtMs: core.EpochMillis(), Action: core.SubagentToolActionListAgents{},
+	}, endpoint)
+	subagentsMust(t, err)
+	if reply.Accepted || !reply.ControlLaneFull {
+		t.Fatalf("expected full control lane refusal, got %+v", reply)
+	}
+	relay.Write(func(guard *DurableRelay) {
+		if !guard.hasLiveCheckpointCut() || !guard.atCheckpointCut("barrier-1", &cut) {
+			t.Error("refused request spoiled the ready checkpoint")
+		}
+	})
+	gate := relay.mutationGate
+	gate.mu.Lock()
+	defer gate.mu.Unlock()
+	if gate.inFlight != 0 {
+		t.Errorf("%d mutations still in flight", gate.inFlight)
+	}
+}
+
+func TestSubagentRefusalWhileWaitingForWriterPreservesCheckpoint(t *testing.T) {
+	for _, reason := range []string{"deadline", "cancel"} {
+		t.Run(reason, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				root := t.TempDir()
+				endpoint, err := SubagentEndpointOpen(root)
+				subagentsMust(t, err)
+				relay := newTestRelayCell(t, rtMust(openRelay(t, root, peerTestParentID, "test")))
+				endpoint.relay = relay
+				cut := RelayWriteValue(relay, func(guard *DurableRelay) core.RelayCursor {
+					return readyCheckpoint(guard, "barrier-1")
+				})
+				block := make(chan struct{})
+				relay.WriteDetached(func(*DurableRelay) { <-block })
+				ctx, cancel := context.WithCancel(t.Context())
+				defer cancel()
+				ms := time.Now().Add(time.Minute).UnixMilli()
+				request := core.SubagentToolRequest{
+					RequestID: "retry", CreatedAtMs: core.EpochMillis(), ReplyDeadlineMs: &ms,
+					Action: core.SubagentToolActionListAgents{},
+				}
+				done := make(chan struct{})
+				var reply socketReply
+				var callErr error
+				go func() {
+					defer close(done)
+					reply, callErr = subagentsExecuteRequest(ctx, request, endpoint)
+				}()
+				synctest.Wait()
+				if len(endpoint.admission.control) != 1 {
+					t.Error("retry did not hold a control slot while waiting for the writer")
+				}
+				if reason == "deadline" {
+					time.Sleep(time.Minute)
+				} else {
+					cancel()
+				}
+				close(block)
+				<-done
+				if reason == "deadline" {
+					subagentsMust(t, callErr)
+					if reply.Accepted || reply.ControlLaneFull || reply.Result == nil || !reply.Result.IsError {
+						t.Fatalf("expired retry: %+v", reply)
+					}
+				} else if !errors.Is(callErr, context.Canceled) {
+					t.Fatalf("canceled retry returned %v", callErr)
+				}
+				if endpoint.requestKnown(request.RequestID) {
+					t.Fatal("enqueued a refused retry")
+				}
+				relay.Write(func(guard *DurableRelay) {
+					if !guard.hasLiveCheckpointCut() || !guard.atCheckpointCut("barrier-1", &cut) {
+						t.Error("refused retry spoiled the ready checkpoint")
+					}
+				})
+			})
+		})
+	}
+}
+
+func TestSubagentDisconnectAfterEnqueue(t *testing.T) {
+	for _, request := range []core.SubagentToolRequest{
+		{RequestID: "control", Action: core.SubagentToolActionListAgents{}},
+		subagentsSpawnRequest("spawn"),
+	} {
+		t.Run(request.RequestID, func(t *testing.T) {
+			root := t.TempDir()
+			endpoint, err := SubagentEndpointOpen(root)
+			subagentsMust(t, err)
+			lane := endpoint.admission.control
+			if request.RequestID == "spawn" {
+				lane = endpoint.admission.long
+			}
+			// Leave exactly one slot for two successive callers.
+			for range cap(lane) - 1 {
+				lane <- struct{}{}
+			}
+			for _, id := range []string{"first", "next"} {
+				request.RequestID = id
+				request.CreatedAtMs = core.EpochMillis()
+				changed := endpoint.generations().Changed()
+				client, server := subagentsSocketPair(t)
+				served := make(chan error, 1)
+				go func() { served <- subagentsServeOne(t.Context(), server, endpoint) }()
+				subagentsMust(t, json.NewEncoder(client).Encode(request))
+				select {
+				case <-changed:
+				case err := <-served:
+					t.Fatalf("%s returned before enqueue: %v", id, err)
+				case <-time.After(5 * time.Second):
+					t.Fatalf("%s never enqueued", id)
+				}
+				subagentsMust(t, client.Close())
+				select {
+				case err := <-served:
+					if !errors.Is(err, context.Canceled) {
+						t.Fatalf("disconnect returned %v", err)
+					}
+				case <-time.After(5 * time.Second):
+					t.Fatalf("%s still waiting for daemon after disconnect (%d/%d slots occupied)", id, len(lane), cap(lane))
+				}
+				endpoint.state.mu.Lock()
+				_, left := endpoint.state.state.answeredWithoutAck[id]
+				endpoint.state.mu.Unlock()
+				if !left {
+					t.Fatalf("missing caller departure for %s", id)
+				}
+			}
+			reopened, err := SubagentEndpointOpen(root)
+			subagentsMust(t, err)
+			ids := []string{"first", "next"}
+			pickup, err := reopened.claimRequests(ids)
+			subagentsMust(t, err)
+			if !slices.Equal(pickup.claimed, ids) {
+				t.Fatalf("daemon claimed %v", pickup.claimed)
+			}
+		})
+	}
+}
+
+func TestSubagentHandbackSurvivesDisconnectAfterEnqueue(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		endpoint, err := SubagentEndpointOpen(t.TempDir())
+		subagentsMust(t, err)
+		client, server := net.Pipe()
+		served := make(chan error, 1)
+		go func() { served <- subagentsServeOne(t.Context(), server, endpoint) }()
+		request := core.SubagentToolRequest{
+			RequestID: "report", CreatedAtMs: core.EpochMillis(),
+			Action: core.SubagentToolActionHandback{Message: "finished"},
+		}
+		subagentsMust(t, json.NewEncoder(client).Encode(request))
+		synctest.Wait()
+		claimed, err := endpoint.claimRequests([]string{request.RequestID})
+		subagentsMust(t, err)
+		if len(claimed.claimed) != 1 {
+			t.Fatal("handback never enqueued")
+		}
+		subagentsMust(t, client.Close())
+		// Drain any cancellation triggered by EOF before the daemon answers.
+		synctest.Wait()
+		waiting, err := endpoint.Complete(core.SubagentToolResult{
+			RequestID: request.RequestID, CompletedAtMs: core.EpochMillis(), Message: "ok",
+		})
+		subagentsMust(t, err)
+		if !waiting {
+			t.Fatal("worker abandoned handback after disconnect")
+		}
+		select {
+		case err := <-served:
+			if errors.Is(err, context.Canceled) {
+				t.Fatal("disconnect canceled handback")
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatal("handback still waiting after completion")
+		}
+	})
 }

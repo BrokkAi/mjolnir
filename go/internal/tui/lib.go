@@ -328,12 +328,6 @@ type DashboardActionGoLaunch struct {
 	Recipe      core.GoRecipe
 }
 
-type DashboardActionGoPrepareProject struct {
-	TargetID string
-	// RequestID is as for DashboardActionCreateBundle.
-	RequestID uint64
-}
-
 type DashboardActionOpen struct {
 	SessionID string
 }
@@ -1004,7 +998,6 @@ func (DashboardActionNone) isDashboardAction()                           {}
 func (DashboardActionCheckGitIdentity) isDashboardAction()               {}
 func (DashboardActionSaveGitIdentity) isDashboardAction()                {}
 func (DashboardActionGoLaunch) isDashboardAction()                       {}
-func (DashboardActionGoPrepareProject) isDashboardAction()               {}
 func (DashboardActionOpen) isDashboardAction()                           {}
 func (DashboardActionNotificationReply) isDashboardAction()              {}
 func (DashboardActionNotificationSkip) isDashboardAction()               {}

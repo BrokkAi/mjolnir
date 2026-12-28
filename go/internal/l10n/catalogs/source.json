@@ -12951,6 +12951,11 @@
         "internal/workerlaunch/worker_launch.go"
       ]
     },
+    "Mute Activity updates, answers, work completions, and terminal alerts. Decisions and input prompts still show in Notifications.": {
+      "in": [
+        "internal/tui/actions.go"
+      ]
+    },
     "NAME": {
       "in": [
         "internal/cli/api_commands.go"
@@ -15095,7 +15100,8 @@
     },
     "Project %s changed while the session was starting, so no session was created. Start the session again.": {
       "in": [
-        "internal/controller/controller.go"
+        "internal/controller/controller.go",
+        "internal/controller/project_launch.go"
       ]
     },
     "Project %s is no longer configured.": {
@@ -17837,6 +17843,11 @@
         "internal/server/server_handlers.go"
       ]
     },
+    "Session created. Mjolnir couldn't confirm that project %s was saved to settings. Check your saved projects before the next launch.": {
+      "in": [
+        "internal/controller/project_launch.go"
+      ]
+    },
     "Session environment": {
       "in": [
         "internal/setup/doctor.go"
@@ -19499,6 +19510,11 @@
         "internal/tui/session_usage_report.go"
       ]
     },
+    "Target %s changed where the project directory is resolved. Check the target and retry the request.": {
+      "in": [
+        "internal/server/server_api_sessions.go"
+      ]
+    },
     "Target %s clones the repository itself and takes no project directory.": {
       "in": [
         "internal/controller/controller_create_project.go"
@@ -19506,7 +19522,9 @@
     },
     "Target %s configuration changed during launch admission": {
       "in": [
-        "internal/daemon/daemon_capacity.go"
+        "internal/controller/project_launch.go",
+        "internal/daemon/daemon_capacity.go",
+        "internal/daemon/daemon_create.go"
       ]
     },
     "Target %s environment": {
@@ -21783,11 +21801,6 @@
         "internal/tui/actions.go"
       ]
     },
-    "Toggle whether this session raises bell, desktop, and push notifications. Its attention state still renders.": {
-      "in": [
-        "internal/tui/actions.go"
-      ]
-    },
     "Tokens": {
       "in": [
         "internal/tui/session_usage_report.go"
@@ -23327,6 +23340,11 @@
         "internal/core/config_harness.go"
       ]
     },
+    "`local_project` requires `project_directory` without `bundle_id`": {
+      "in": [
+        "internal/server/server_api_sessions.go"
+      ]
+    },
     "`loginctl` exited with status %d: %s": {
       "in": [
         "internal/targets/targets_preflight.go"
@@ -24789,7 +24807,7 @@
     },
     "could not resolve GitHub App installation for bundle %s: %v": {
       "in": [
-        "internal/server/server_api_sessions.go"
+        "internal/daemon/daemon_create.go"
       ]
     },
     "could not resolve the network repository; check its remote URL, authentication, connectivity, and default branch. Repositories without network remotes require a raw local session": {

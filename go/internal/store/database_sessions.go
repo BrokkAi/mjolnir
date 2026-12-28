@@ -120,7 +120,13 @@ const (
 	SubagentPreferenceWriteReplace
 )
 
+// RegisterProject records the launch project and sets the session's canonical
+// BundleID inside the session transaction. It must use the supplied transaction.
+type RegisterProject func(*Transaction, *core.SessionRecord) error
+
 type NewSessionPreferences struct {
+	Startup               []StartupDelivery
+	RegisterProject       RegisterProject
 	RememberLaunchChoices bool
 	RememberContainerSize bool
 	SubagentPolicy        SubagentPreferenceWrite
@@ -136,9 +142,13 @@ type SavedLaunchPreferences struct {
 
 func SaveNewSessionWithPreferences(session *core.SessionRecord, containerSize *HostContainerSizeChoice, preferences NewSessionPreferences) (SavedLaunchPreferences, error) {
 	sessionCopy := *session
-	return submitDatabaseWrite("save_new_session", func(*Connection) (SavedLaunchPreferences, error) {
+	saved, err := submitDatabaseWrite("save_new_session", func(*Connection) (SavedLaunchPreferences, error) {
 		return saveNewSessionWithPreferencesTo(DatabasePath(), &sessionCopy, containerSize, preferences)
 	})
+	if err == nil && preferences.RegisterProject != nil {
+		session.BundleID = sessionCopy.BundleID
+	}
+	return saved, err
 }
 
 // saveNewSessionTo is test-only in Rust.
@@ -169,6 +179,11 @@ func saveNewSessionWithPreferencesTo(path string, session *core.SessionRecord, c
 		return saved, err
 	}
 	defer tx.Rollback()
+	if preferences.RegisterProject != nil {
+		if err := preferences.RegisterProject(tx, session); err != nil {
+			return saved, err
+		}
+	}
 	if err := validateSessionRecord(session); err != nil {
 		return saved, err
 	}
@@ -179,6 +194,10 @@ func saveNewSessionWithPreferencesTo(path string, session *core.SessionRecord, c
 		return saved, err
 	}
 	if _, err := insertCreateIntent(tx, session, preferences.RememberLaunchChoices, ""); err != nil {
+		return saved, err
+	}
+	// Publish initial work with the session so no later prompt can precede it.
+	if _, err := enqueueStartupDeliveriesWith(tx, preferences.Startup); err != nil {
 		return saved, err
 	}
 	// Seed a dismissed ordinal-0 baseline in the top-level registration
@@ -329,6 +348,10 @@ func RegisterSubagentWithStartup(session *core.SessionRecord, subagent *core.Sub
 // liveWorkerCap is the most live workers the parent's workspace may have; nil
 // means no cap. A replay returns the original relation with created=false.
 func RegisterSubagentWithStartupAdmitted(session *core.SessionRecord, subagent *core.SubagentRecord, startup []StartupDelivery, reportDir *string, category *string, ownEnvironment bool, liveWorkerCap *int, replacesOracle string) (core.SubagentRecord, bool, error) {
+	return RegisterSubagentWithProject(session, subagent, startup, reportDir, category, ownEnvironment, liveWorkerCap, replacesOracle, nil)
+}
+
+func RegisterSubagentWithProject(session *core.SessionRecord, subagent *core.SubagentRecord, startup []StartupDelivery, reportDir *string, category *string, ownEnvironment bool, liveWorkerCap *int, replacesOracle string, registerProject RegisterProject) (core.SubagentRecord, bool, error) {
 	var existing *core.SubagentRecord
 	sessionCopy := *session
 	subagentCopy := *subagent
@@ -420,6 +443,11 @@ func RegisterSubagentWithStartupAdmitted(session *core.SessionRecord, subagent *
 			parentID := subagentCopy.ParentSessionID
 			parent = &parentID
 		}
+		if registerProject != nil {
+			if err := registerProject(tx, &sessionCopy); err != nil {
+				return unitResult{}, err
+			}
+		}
 		if err := insertSessionWithParent(tx, &sessionCopy, parent, configuredSessionsRoot()); err != nil {
 			return unitResult{}, err
 		}
@@ -471,6 +499,9 @@ func RegisterSubagentWithStartupAdmitted(session *core.SessionRecord, subagent *
 	}
 	if existing != nil {
 		return *existing, false, nil
+	}
+	if registerProject != nil {
+		session.BundleID = sessionCopy.BundleID
 	}
 	return subagentCopy, true, nil
 }

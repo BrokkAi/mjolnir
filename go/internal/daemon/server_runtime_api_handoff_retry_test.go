@@ -158,3 +158,59 @@ func TestDurablePeerWakeHandoffRemainsQueued(t *testing.T) {
 		t.Fatalf("messages = %v, %v", pending, err)
 	}
 }
+
+func TestDurableOrchestratorHandoffInterruptsConfiguredGit(t *testing.T) {
+	if !inIsolatedParkedTest(t) {
+		return
+	}
+	root, err := core.Canonicalize(t.TempDir())
+	resumeMust(t, err)
+	store.TestGit(root, []string{"init", "--quiet"})
+	f := configuredCapacityCommitFixture(t, core.SessionStateRunning, func(config *core.Config, _ *core.SessionRecord) {
+		config.Profiles["codex"] = loggedInCodexProfile(t, t.TempDir())
+		config.ReplaceBundle("saved", core.ProjectBundle{PrimaryRepo: "saved", Repositories: []core.ProjectRepository{{ID: "saved", Destination: "saved", Local: &root}}})
+	})
+	before := restoreConfigContents(t)
+	parent := f.session.ID
+	backend := NewApiBackend(f.state.sessionManager.Client(), f.state.SessionState, delegationExports{f.state})
+	request := core.SubagentToolRequest{RequestID: "spawn", Action: core.SubagentToolActionSpawnOrchestrator{
+		TaskName: "orchestrate", Instructions: "coordinate", Target: ptrTo("podman"),
+		Repos: &[]string{"https://github.com/example/p1.git"},
+	}}
+	_, err = store.PrepareDelegation(parent, store.PreparedDelegation{Request: request, Spawn: &store.PreparedSpawn{ProfileID: "codex", Model: "test", Prompt: "work"}})
+	resumeMust(t, err)
+	execute := func() (delegationResult, error) {
+		return backend.executeSubagentToolDurableWithPeer(t.Context(), parent, request, core.PeerEvidenceFromMailbox(false), nil)
+	}
+	err = drainDuringGit(t, root, func() error {
+		_, err := execute()
+		return err
+	})
+	var retry *retryableDelegationError
+	if !errors.As(err, &retry) {
+		t.Fatalf("expected retryable handoff, got %v", err)
+	}
+	prepared, result, err := store.LoadDelegation(parent, request.RequestID)
+	resumeMust(t, err)
+	if prepared == nil || result != nil {
+		t.Fatalf("expected queued spawn, got %v, %v", prepared, result)
+	}
+	catalog, err := store.ReadProjectCatalog()
+	resumeMust(t, err)
+	state, err := store.LoadState()
+	resumeMust(t, err)
+	if state.Sessions.Len() != 1 || len(catalog.Projects) != 0 || len(catalog.Locations) != 0 || restoreConfigContents(t) != before {
+		t.Fatalf("interrupted spawn changed settings or left %d sessions and catalog %+v", state.Sessions.Len(), catalog)
+	}
+	for range 2 {
+		response, err := execute()
+		if err != nil || response.result.IsError || !response.persisted {
+			t.Fatalf("replay = %v, %v", response, err)
+		}
+	}
+	children, err := store.ListSubagents(parent)
+	resumeMust(t, err)
+	if len(children) != 1 {
+		t.Fatalf("replay registered %d children", len(children))
+	}
+}

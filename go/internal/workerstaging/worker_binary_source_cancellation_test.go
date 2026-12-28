@@ -47,6 +47,10 @@ func TestPinnedFallbackResolutionCancelsCacheLockWait(t *testing.T) {
 			run:  WorkerTarget{Template: core.TargetTemplateLocalBare{}}.Preflight,
 		},
 		{
+			name: "WorkerTarget.CheckSource",
+			run:  WorkerTarget{Template: core.TargetTemplateLocalBare{}}.CheckSource,
+		},
+		{
 			name: "PrestageHostContainerWorker",
 			run: func(executor core.CommandExecutor) error {
 				return PrestageHostContainerWorker(executor, &core.SshTarget{Destination: "prestage.invalid"},

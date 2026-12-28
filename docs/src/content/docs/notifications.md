@@ -17,7 +17,7 @@ On an answer or work completion, **Dismiss** clears just that item. **Ignore** h
 
 **Go to Session** in the terminal and **Open Session** in the Web UI or desktop app dismiss the Work Complete notice you opened. The event stays in Activity.
 
-Muting a session removes its updates from Activity. Unmuting it shows only new updates. Review check-ins remain visible.
+Muting a session hides Activity updates, answers, work completions and failures, and silences terminal alerts. Decision Cards and input requests stay visible in **Notifications** and **Activity**. Unmuting shows only new updates.
 
 ## Decision Cards
 
@@ -73,7 +73,7 @@ A push notification opens the matching session in the Web UI. If the Web UI is a
 
 ## Suppression, privacy, and troubleshooting
 
-`[notify]` controls alerts from the terminal client. It does not turn Web Push on or off. Web Push enablement and browser permission are per device. Sessions created with `mj new` start with answers and work completions ignored in Decisions while keeping explicit requests, failures, and Activity visible (undo from the session menu with **Show answers and work completions in Notifications**). `mj new --ignore-notifications` (also available as **Start with notifications ignored** when creating a session) suppresses all notifications for that session; it does not suspend the session or prevent it from asking for input.
+`[notify]` controls alerts from the terminal client. It does not turn Web Push on or off. Web Push enablement and browser permission are per device. Sessions created with `mj new` start with answers and work completions ignored in Decisions while keeping explicit requests, failures, and Activity visible (undo from the session menu with **Show answers and work completions in Notifications**). `mj new --ignore-notifications` (also available as **Start with notifications ignored** when creating a session) mutes Activity updates, answers, work completions, failures and terminal alerts. Decision Cards and input requests still appear in **Notifications** and trigger desktop notifications; Decision Cards also remain eligible for Web Push (input requests stay off Web Push while muted).
 
 The daemon creates and stores its VAPID signing private key in its local data directory. It stores each browser's Web Push endpoint and encryption keys in its local database so it can deliver encrypted push messages. The encrypted payload contains a title, a short message body, a link to the session in the Web UI, and identifiers used to update the corresponding notification. The browser push service sees the destination endpoint and delivery metadata; the Web Push payload is encrypted for the browser subscription. Treat the daemon database and browser subscription as sensitive. The full trust boundaries and data flows are described in [Security](/security/).
 

@@ -1827,34 +1827,6 @@ func sessionReview(trigger *string, choices []string) (core.SessionReview, error
 	return nil, l10n.Errorf("unknown --review value %s; use off or push", core.RustDebugString(*trigger))
 }
 
-// quickBundleForDirectory makes the quick bundle for a checkout on this
-// computer (go.rs's quick_bundle_for_directory, which `mj new` reaches only
-// through this).
-func quickBundleForDirectory(ctx context.Context, directory string) (string, error) {
-	if !utf8.ValidString(directory) {
-		return "", l10n.Errorf("project directory must be valid UTF-8")
-	}
-	daemon, err := ConnectOrStart(ctx)
-	if err != nil {
-		return "", err
-	}
-	defer daemon.Close()
-	api, err := daemon.HTTP(ctx)
-	if err != nil {
-		return "", err
-	}
-	created, notice, err := api.CreateProject(ctx, []string{directory})
-	if err != nil {
-		return "", err
-	}
-	if notice != nil && *notice != "" {
-		if err := writeStartNotice(os.Stderr, *notice); err != nil {
-			return "", err
-		}
-	}
-	return created.BundleID, nil
-}
-
 // newSession creates a session and delivers its optional first prompt.
 func newSession(ctx context.Context, args newArgs, requestedWorkspace *string) error {
 	if args.json {
@@ -1872,13 +1844,12 @@ func newSession(ctx context.Context, args newArgs, requestedWorkspace *string) e
 	if err != nil {
 		return err
 	}
-	api, workspaceID, targetID, projectDirectory, options, err := inferNewSessionInputs(ctx, &args, requestedWorkspace)
+	api, workspaceID, targetID, projectDirectory, err := inferNewSessionInputs(ctx, &args, requestedWorkspace)
 	if err != nil {
 		return err
 	}
-	bundleID, projectDirectory, err := resolveNewSessionProjectTarget(ctx, api, args.bundle, projectDirectory, targetID, options, quickBundleForDirectory)
-	if err != nil {
-		return err
+	if projectDirectory != nil && !utf8.ValidString(*projectDirectory) {
+		return l10n.Errorf("project directory must be valid UTF-8")
 	}
 	review, err := newSessionReview(&args)
 	if err != nil {
@@ -1896,7 +1867,7 @@ func newSession(ctx context.Context, args newArgs, requestedWorkspace *string) e
 		args,
 		workspaceID,
 		targetID,
-		bundleID,
+		args.bundle,
 		projectDirectory,
 		prompt,
 		harness,
@@ -1957,6 +1928,7 @@ func newSessionStartRequest(
 		TargetID:              targetID,
 		BundleID:              bundleID,
 		ProjectDirectory:      projectDirectory,
+		LocalProject:          bundleID == nil && projectDirectory != nil,
 		Title:                 args.title,
 		Model:                 args.model,
 		Harness:               harness,
@@ -1967,43 +1939,6 @@ func newSessionStartRequest(
 	}
 }
 
-// resolveNewSessionProjectTarget turns a project directory on a target that
-// runs isolated projects into a quick bundle; it answers the bundle and the
-// project directory the session starts with.
-func resolveNewSessionProjectTarget(
-	ctx context.Context,
-	api *apiClient,
-	bundleID *string,
-	projectDirectory *string,
-	targetID *string,
-	options *server.LaunchOptions,
-	createQuickBundle func(ctx context.Context, directory string) (string, error),
-) (bundle *string, directory *string, err error) {
-	if bundleID == nil && projectDirectory != nil && targetID != nil {
-		if options == nil {
-			launch, err := api.launchOptions(ctx)
-			if err != nil {
-				return nil, nil, err
-			}
-			options = &launch
-		}
-		for _, target := range options.Targets {
-			if target.ID == *targetID && !target.RequiresProjectDirectory {
-				created, err := createQuickBundle(ctx, *projectDirectory)
-				if err != nil {
-					return nil, nil, err
-				}
-				return &created, nil, nil
-			}
-		}
-	}
-	return bundleID, projectDirectory, nil
-}
-
-// inferNewSessionInputs settles what `mj new` was not told: the workspace,
-// the target, and the project directory, reading the daemon's launch options
-// and the current folder. It refuses, naming every missing flag at once,
-// when it cannot settle them.
 // refuseUnknownTarget refuses a --target that names none of the daemon's
 // targets with its own sentence, naming the targets there are, instead of
 // asking for a project directory or bundle the named target would not have
@@ -2027,18 +1962,17 @@ func inferNewSessionInputs(ctx context.Context, args *newArgs, requestedWorkspac
 	workspaceID string,
 	targetID *string,
 	projectDirectory *string,
-	options *server.LaunchOptions,
 	err error,
 ) {
 	var open []string
 	chosenWorkspace := args.workspaceID
 	if chosenWorkspace == nil && requestedWorkspace != nil {
 		if err := refuseUnknownWorkspace(ctx, *requestedWorkspace); err != nil {
-			return nil, "", nil, nil, nil, err
+			return nil, "", nil, nil, err
 		}
 		id, err := resolveStoreWorkspace(ctx, requestedWorkspace)
 		if err != nil {
-			return nil, "", nil, nil, nil, err
+			return nil, "", nil, nil, err
 		}
 		chosenWorkspace = &id
 	}
@@ -2046,14 +1980,14 @@ func inferNewSessionInputs(ctx context.Context, args *newArgs, requestedWorkspac
 		(args.projectDirectory != nil || args.bundle != nil) {
 		connector, err := client.DaemonConnectorShared(ctx)
 		if err != nil {
-			return nil, "", nil, nil, nil, err
+			return nil, "", nil, nil, err
 		}
 		if args.projectDirectory == nil || newSessionProjectPathIsAbsolute(*args.projectDirectory, connector.IsSSH()) {
 			connected, err := apiClientConnect(ctx)
 			if err != nil {
-				return nil, "", nil, nil, nil, err
+				return nil, "", nil, nil, err
 			}
-			return connected, *chosenWorkspace, args.target, args.projectDirectory, nil, nil
+			return connected, *chosenWorkspace, args.target, args.projectDirectory, nil
 		}
 	}
 	var listed []core.WorkspaceRecord
@@ -2068,7 +2002,7 @@ func inferNewSessionInputs(ctx context.Context, args *newArgs, requestedWorkspac
 			connected = running
 		}
 	} else if connected, err = apiClientConnect(ctx); err != nil {
-		return nil, "", nil, nil, nil, err
+		return nil, "", nil, nil, err
 	}
 	if chosenWorkspace == nil && !listedOK {
 		listed, listedOK = listedWorkspacesWithoutStarting(ctx)
@@ -2078,13 +2012,13 @@ func inferNewSessionInputs(ctx context.Context, args *newArgs, requestedWorkspac
 	if connected != nil {
 		read, err := connected.launchOptions(ctx)
 		if err != nil {
-			return nil, "", nil, nil, nil, err
+			return nil, "", nil, nil, err
 		}
 		launch = &read
 	}
 	if launch != nil && args.target != nil {
 		if err := refuseUnknownTarget(*args.target, launch.Targets); err != nil {
-			return nil, "", nil, nil, nil, err
+			return nil, "", nil, nil, err
 		}
 	}
 	var selectedTarget *server.LaunchTarget
@@ -2169,7 +2103,7 @@ func inferNewSessionInputs(ctx context.Context, args *newArgs, requestedWorkspac
 			if directory, folderErr := folder(); folderErr == nil {
 				inferred, err := inferredWorkspace(ctx, listed, directory)
 				if err != nil {
-					return nil, "", nil, nil, nil, err
+					return nil, "", nil, nil, err
 				}
 				chosenWorkspace = inferred
 			}
@@ -2212,12 +2146,12 @@ func inferNewSessionInputs(ctx context.Context, args *newArgs, requestedWorkspac
 		}
 	}
 	if len(open) > 0 {
-		return nil, "", nil, nil, nil, l10n.Errorf("mj new needs more than it was given. Pass:\n  %s", strings.Join(open, "\n  "))
+		return nil, "", nil, nil, l10n.Errorf("mj new needs more than it was given. Pass:\n  %s", strings.Join(open, "\n  "))
 	}
 	if local && args.projectDirectory != nil {
 		path, err := folder()
 		if err != nil {
-			return nil, "", nil, nil, nil, err
+			return nil, "", nil, nil, err
 		}
 		chosenDirectory = &path
 	}
@@ -2229,12 +2163,12 @@ func inferNewSessionInputs(ctx context.Context, args *newArgs, requestedWorkspac
 		pinnedTarget = &id
 	}
 	if connected == nil {
-		return nil, "", nil, nil, nil, l10n.Errorf("launch options are unavailable")
+		return nil, "", nil, nil, l10n.Errorf("launch options are unavailable")
 	}
 	if chosenWorkspace == nil {
-		return nil, "", nil, nil, nil, l10n.Errorf("no workspace was selected")
+		return nil, "", nil, nil, l10n.Errorf("no workspace was selected")
 	}
-	return connected, *chosenWorkspace, pinnedTarget, chosenDirectory, launch, nil
+	return connected, *chosenWorkspace, pinnedTarget, chosenDirectory, nil
 }
 
 // newSessionProjectPathIsAbsolute judges a project path as the daemon will:
