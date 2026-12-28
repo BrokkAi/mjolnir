@@ -463,6 +463,18 @@ esac
 			}
 			check(0, 1)
 			check(time.Minute, 2)
+			step := "automatic relay worker recovery failed:"
+			if stage == "launch" {
+				step = "the relay worker start command failed:"
+			}
+			prior := a.viewTx.Borrow().Error.Message
+			if !strings.Contains(prior, step) || !strings.Contains(prior, "next automatic recovery retry 2 minutes after the last attempt") {
+				t.Fatalf("missing failed step or retry interval: %q", prior)
+			}
+			check(30*time.Second, 2)
+			if got := a.viewTx.Borrow().Error.Message; got != prior {
+				t.Fatalf("failure during backoff changed from %q to %q", prior, got)
+			}
 			check(time.Minute, 2)
 			if stage == "launch" {
 				message := a.viewTx.Borrow().Error.Message
@@ -474,7 +486,18 @@ esac
 
 			a.connection = minimalConnection(&RelayClient{protocolVersion: core.RelayProtocolVersion}, core.RelayOperationalState{})
 			a.connection.connectionGeneration = nextConnectionGeneration()
+			due := a.restartDueAt()
 			a.tickSucceeded(tickSync{})
+			if stage == "launch" {
+				if a.restartStreak != 3 || !a.restartDueAt().Equal(due) {
+					t.Fatalf("first sync changed launch streak or deadline: %d, %v (was %v)", a.restartStreak, a.restartDueAt(), due)
+				}
+				a.reachableSince = a.reachableSince.Add(-4 * time.Minute)
+				a.tickSucceeded(tickSync{})
+			}
+			if a.probeErrorStreak != 0 || a.restartStreak != 0 {
+				t.Fatalf("after recovery: probe streak %d, restart streak %d", a.probeErrorStreak, a.restartStreak)
+			}
 			check(time.Minute, 4)
 			check(time.Minute, 5)
 
@@ -483,6 +506,9 @@ esac
 			next.LivenessProbe = smControlPlan(core.NewCommandSpec("sh", []string{"-c", `echo changed >> "$MJ_ATTEMPTS"; exit 1`}))
 			tx.SendReplace(&next)
 			a.applyRecoveryUpdate()
+			if a.probeErrorStreak != 0 || a.restartStreak != 0 || !a.restartedAt.IsZero() {
+				t.Fatalf("new plan kept probe streak %d or restart streak %d at %v", a.probeErrorStreak, a.restartStreak, a.restartedAt)
+			}
 			a.failures = unreachableFailureThreshold - 1
 			a.tickFailed(NewRelayTransportDead("relay proxy exited"))
 			if data, err := os.ReadFile(attempts); err != nil || !strings.HasSuffix(string(data), "changed\n") {
@@ -660,13 +686,13 @@ func TestAWorkerThatKeepsDyingBacksOffAndNamesItsExit(t *testing.T) {
 	probeError := func(elapsed time.Duration, wait string) {
 		t.Helper()
 		a.lastRecoveryProbe = time.Now().Add(-elapsed)
-		expect("probe error between restarts", false, []string{"retrying in " + wait}, "it stopped")
+		expect("probe error between restarts", false, []string{"next automatic recovery retry " + wait + " after the last attempt"}, "it stopped")
 		checkDeadline()
 	}
 	probeError(time.Minute, "1 minute")
 	probeError(time.Minute, "2 minutes")
 	a.lastRecoveryProbe = time.Now().Add(-time.Minute)
-	expect("probe skipped during backoff", false, []string{"relay proxy exited"}, "retrying", "it stopped")
+	expect("probe skipped during backoff", false, []string{"next automatic recovery retry 2 minutes after the last attempt"}, "it stopped")
 	checkDeadline()
 	probeError(2*time.Minute, "4 minutes")
 	connect()
