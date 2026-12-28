@@ -1919,6 +1919,19 @@ func captureLegacyRawCheckoutSnapshotIn(packDir string, checkoutPath string, rep
 }
 
 func rawConversionPreviewWithCheckout(session *core.SessionRecord, conversion *rawToWorkspaceConversion, executor core.CommandExecutor) (core.RawConversionPreview, error) {
+	ownership := checkpoint.CheckoutOwnershipManaged()
+	if conversion.retire == nil {
+		git := executorGitLocal(executor)
+		launch, err := checkpoint.ReadLaunchRecord(&git, conversion.checkout, session.ID)
+		if err != nil {
+			return core.RawConversionPreview{}, err
+		}
+		ownership = checkpoint.CheckoutOwnershipRaw(launch)
+	}
+	return previewConversion(session, conversion, executor, ownership)
+}
+
+func previewConversion(session *core.SessionRecord, conversion *rawToWorkspaceConversion, executor core.CommandExecutor, ownership checkpoint.CheckoutOwnership) (core.RawConversionPreview, error) {
 	checkoutPath := conversion.checkout
 	// A dirty submodule cannot be captured, so say so now rather than failing
 	// after the session has been stopped.
@@ -1933,15 +1946,9 @@ func rawConversionPreviewWithCheckout(session *core.SessionRecord, conversion *r
 	if err != nil {
 		return core.RawConversionPreview{}, err
 	}
-	position, err := readCheckoutPosition(executor, core.ManagedWorktreeTargetLocal{}, checkoutPath)
+	head, unpushedCommits, err := previewCheckoutHistory(executor, checkoutPath, ownership)
 	if err != nil {
 		return core.RawConversionPreview{}, err
-	}
-	var unpushedCommits uint64
-	if position.headCommit != "" {
-		if unpushedCommits, err = unpushedCommitCount(executor, checkoutPath); err != nil {
-			return core.RawConversionPreview{}, err
-		}
 	}
 	dirty, err := worktreeDirtyFileCounts(executor, checkoutPath)
 	if err != nil {
@@ -1968,7 +1975,7 @@ func rawConversionPreviewWithCheckout(session *core.SessionRecord, conversion *r
 	return core.RawConversionPreview{
 		Checkout:             checkoutPath,
 		Destination:          core.Join(containerWorkspace, conversion.destination),
-		Branch:               position.branch,
+		Branch:               head.BranchName(),
 		FetchURL:             conversion.source.Network.FetchURL,
 		PushURLs:             slices.Clone(conversion.source.Network.PushURLs),
 		DefaultBranch:        defaultBranch,
@@ -2079,13 +2086,10 @@ func (e *executorGit[E]) Run(repository string, command *checkpoint.GitCommand) 
 	return checkpoint.GitOutput{Status: output.Status, Stdout: output.Stdout, Stderr: output.Stderr}, nil
 }
 
-// Commits the conversion archive has to carry. A checkout whose origin refs
-// are missing even after a repair fetch reports nothing rather than counting
-// its entire history as unpushed.
-func unpushedCommitCount(executor core.CommandExecutor, checkoutPath string) (uint64, error) {
+func previewCheckoutHistory(executor core.CommandExecutor, checkoutPath string, ownership checkpoint.CheckoutOwnership) (core.SnapshotHead, uint64, error) {
 	origin, err := readSourceOriginBranches(executor, core.ManagedWorktreeTargetLocal{}, checkoutPath)
 	if err != nil {
-		return 0, err
+		return core.SnapshotHead{}, 0, err
 	}
 	if len(origin.ByBranch) == 0 {
 		// A checkout that has never fetched has no origin refs yet. Try
@@ -2100,41 +2104,22 @@ func unpushedCommitCount(executor core.CommandExecutor, checkoutPath string) (ui
 			"fetch origin refs",
 		)
 		if err != nil {
-			return 0, err
+			return core.SnapshotHead{}, 0, err
 		}
 		if _, err := executor.Execute(&fetch); err != nil {
-			return 0, err
+			return core.SnapshotHead{}, 0, err
 		}
 		if origin, err = readSourceOriginBranches(executor, core.ManagedWorktreeTargetLocal{}, checkoutPath); err != nil {
-			return 0, err
-		}
-		if len(origin.ByBranch) == 0 {
-			return 0, nil
+			return core.SnapshotHead{}, 0, err
 		}
 	}
-	// Thousands of branches can exceed the command-line limit, so the
-	// revisions go on standard input.
-	var revisions strings.Builder
-	revisions.WriteString("HEAD\n")
 	// Use the listed commit for each selected ref since a fetch can prune it.
+	exclusions := make([]string, 0, len(origin.ByBranch))
 	for _, reference := range origin.ByBranch {
-		revisions.WriteString("^" + reference.Commit + "\n")
+		exclusions = append(exclusions, reference.Commit)
 	}
-	command := managedGitCommand(core.SshTrafficClassControl, core.ManagedWorktreeTargetLocal{}, checkoutPath,
-		[]string{"rev-list", "--count", "--stdin"}, "count commits outside origin")
-	output, err := executor.ExecuteWithStdin(&command, strings.NewReader(revisions.String()))
-	if err != nil {
-		return 0, err
-	}
-	counted, err := commandStdout(output, command.Purpose)
-	if err != nil {
-		return 0, err
-	}
-	count, err := strconv.ParseUint(strings.TrimSpace(counted), 10, 64)
-	if err != nil {
-		return 0, fmt.Errorf("parse the commit count %s: %w", core.RustDebugString(counted), err)
-	}
-	return count, nil
+	git := executorGitLocal(executor)
+	return checkpoint.PreviewSnapshotHistory(&git, checkoutPath, ownership, exclusions)
 }
 
 // Rust derives: Debug, Default, Clone, Copy, PartialEq, Eq

@@ -1652,7 +1652,7 @@ type gitHistorySelection struct {
 // from standard input: as arguments they outgrow the 32,767 characters
 // Windows allows a command line (#2296).
 type gitRevisions struct {
-	// tips are `HEAD` and full ref names. A bundle lists them by these names.
+	// tips are object IDs, `HEAD` or full ref names. Bundles require names.
 	tips []string
 	// branchesAndTags adds every local branch and tag to the tips.
 	branchesAndTags bool
