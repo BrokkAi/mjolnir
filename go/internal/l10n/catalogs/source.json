@@ -6217,6 +6217,11 @@
         "internal/setup/doctor_ssh.go"
       ]
     },
+    "Check that the target filesystem is responding.": {
+      "in": [
+        "internal/controller/controller_lifecycle_origin_delta.go"
+      ]
+    },
     "Check the variable named above in the profile's `environment` and, for a container target, in the target's; the profile's entry wins. Only Windows ignores the case of a variable's name, so write each name exactly as the harness does, and only once.": {
       "in": [
         "internal/setup/doctor_harness.go"
@@ -15133,6 +15138,11 @@
         "internal/controller/controller_resume_repair.go"
       ]
     },
+    "Queued prompt %s is missing its interrupted task. Please send the task again.": {
+      "in": [
+        "internal/controller/controller_resume_repair.go"
+      ]
+    },
     "Queued prompt for session %s returned to the draft: %s": {
       "in": [
         "internal/cli/dashboard_startup_prompts.go"
@@ -17571,6 +17581,7 @@
     },
     "Session mode: %s": {
       "in": [
+        "internal/transcript/projection_observation.go",
         "internal/worker/relay_commands.go"
       ]
     },
@@ -18205,6 +18216,11 @@
     "Skipped: config.toml was written by a newer Mjolnir (config version %d; this build supports %d). Update Mjolnir to that build or newer.": {
       "in": [
         "internal/setup/doctor.go"
+      ]
+    },
+    "Some attachments from an interrupted turn could not be recovered. Please send them again.": {
+      "in": [
+        "internal/controller/controller_resume_repair.go"
       ]
     },
     "Some child sessions could not resume. %s": {
@@ -20447,6 +20463,11 @@
         "internal/chat/chat_input_state.go"
       ]
     },
+    "The worker is waiting for writes to finish.": {
+      "in": [
+        "internal/controller/controller_lifecycle_origin_delta.go"
+      ]
+    },
     "The working directory %s no longer exists, so Suspend is saving the conversation and the Git changes captured at %s.": {
       "in": [
         "internal/controller/controller_lifecycle.go"
@@ -21442,6 +21463,11 @@
         "internal/worker/acp_drive.go"
       ]
     },
+    "Uninterruptible kernel wait on the target (PIDs %s).": {
+      "in": [
+        "internal/controller/controller_lifecycle_origin_delta.go"
+      ]
+    },
     "Unknown": {
       "in": [
         "internal/client/settings_schema.go",
@@ -21909,6 +21935,11 @@
     "Waiting for the daemon: all of its actions are in use (sessions still starting). Retrying until one frees up.": {
       "in": [
         "internal/cli/api_client.go"
+      ]
+    },
+    "Waiting for the mise installation in %s to stop.": {
+      "in": [
+        "internal/controller/controller_lifecycle_origin_delta.go"
       ]
     },
     "Waiting for the session's form update…": {

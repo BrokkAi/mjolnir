@@ -10,7 +10,6 @@ import (
 	"compress/gzip"
 	"context"
 	"crypto/sha256"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -998,20 +997,9 @@ func TestCheckpointWorkerStopRestoresAStoppedPodmanTargetFirst(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	inspection := func(status string) core.CommandOutput {
-		document, err := json.Marshal([]any{map[string]any{
-			"Config": map[string]any{"Labels": map[string]any{
-				core.ManagedLabel: "true",
-				core.SessionLabel: session,
-			}},
-			"State": map[string]any{"Status": status},
-		}})
-		if err != nil {
-			t.Fatal(err)
-		}
-		return core.CommandOutput{Stdout: document}
-	}
-	outputs := []core.CommandOutput{{}, inspection("exited"), {}, inspection("running"), {}, {}, {}}
+	listing := fmt.Appendf(nil, `[{"ID":"%064x","Names":[%q],"Labels":{"dev.mj.managed":"true","dev.mj.session":%q},"State":"exited"}]`, 1, containerID, session)
+	running := fmt.Appendf(nil, `[{"Id":"%064x","Name":%q,"Config":{"Labels":{"dev.mj.managed":"true","dev.mj.session":%q}},"State":{"Status":"running"}}]`, 1, containerID, session)
+	outputs := []core.CommandOutput{{Stdout: listing}, {}, {Stdout: running}, {}, {}}
 	var recorder commandRecorder
 	executor := &workerTestExecutor{execute: func(command *core.CommandSpec) (core.CommandOutput, error) {
 		recorder.record(command)
@@ -1035,7 +1023,6 @@ func TestCheckpointWorkerStopRestoresAStoppedPodmanTargetFirst(t *testing.T) {
 	}
 	want := []string{
 		"check for Mjolnir session container",
-		"inspect Mjolnir session container",
 		"start stopped Mjolnir session container",
 		"inspect Mjolnir session container",
 		"probe running Mjolnir session container",

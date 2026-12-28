@@ -487,6 +487,13 @@ func announcedModeSubstitute(harness core.HarnessKind, desired string) (string, 
 	return "", false
 }
 
+func recordSessionMode(options *[]schema.SessionConfigOption, modes *schema.SessionModeState, modeID string) {
+	if modes != nil {
+		modes.CurrentModeID = schema.SessionModeId(modeID)
+	}
+	core.UpdateSessionModeOption(options, modeID)
+}
+
 // enforceExecutionMode selects desired and returns the mode the harness
 // confirmed. A nil selector is the policy's default selector; a nil
 // legacyModes is a bridge without legacy session modes.
@@ -527,7 +534,7 @@ func enforceExecutionMode(
 		// acknowledgement this path can check is that the request succeeded.
 		// Harnesses that report an effective value expose the mode as a
 		// config option, which the branch above verifies.
-		legacyModes.CurrentModeID = schema.SessionModeId(desired)
+		recordSessionMode(configOptions, legacyModes, desired)
 		return desired, nil
 	}
 	return "", fmt.Errorf("ACP bridge does not expose required execution mode %s", desired)

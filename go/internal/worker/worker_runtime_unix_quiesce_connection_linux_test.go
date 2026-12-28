@@ -398,9 +398,12 @@ func TestQuiescenceSignalShutdownWaitsForReplyAndFinishesAcceptedStop(t *testing
 		t.Fatal(err)
 	}
 	relay := preparationTestRelay(t, root)
+	relay.suspendProgress = newSuspendProgressPublisher(root, nil)
+	defer relay.suspendProgress.close()
 	accepted := mode == "accepted"
 	var guard *quiesceReplyGuard
 	if accepted {
+		relay.monitorReapers.Add(1)
 		guard = relay.quiesceShutdown.tryBeginReply()
 		if guard == nil {
 			t.Fatal("a fresh shutdown refused a reply")
@@ -434,6 +437,21 @@ func TestQuiescenceSignalShutdownWaitsForReplyAndFinishesAcceptedStop(t *testing
 		case <-time.After(50 * time.Millisecond):
 		}
 		guard.release()
+		// An unresolved monitor writer must be visible without granting
+		// permission to checkpoint.
+		select {
+		case <-shutdown.Done():
+			t.Fatal("shutdown overtook a monitor writer")
+		case <-time.After(workerStopKillWait + time.Second):
+		}
+		progress, found, err := core.WorkerSuspendRead[core.SuspendProgress](root, core.WorkerSuspendProgress)
+		if err != nil || !found || progress.Operation != "signal-stop" || !progress.WaitingForWriters {
+			t.Errorf("pending writer progress: %+v found=%v err=%v", progress, found, err)
+		}
+		if _, found, err := core.WorkerSuspendRead[core.SuspendReceipt](root, core.WorkerSuspendReceipt); err != nil || found {
+			t.Errorf("receipt while writer still active: found=%v err=%v", found, err)
+		}
+		relay.monitorReapers.Done()
 	}
 	select {
 	case <-shutdown.Done():

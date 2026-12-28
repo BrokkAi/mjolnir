@@ -5369,37 +5369,21 @@ func (l *TargetsTargetLocator) ContainerEngine() (string, bool) {
 	}
 }
 
-// TargetRecoveryPlan is the commands and identity needed to bring a stopped
-// managed target back online. Only runtimes whose stopped resources retain
-// their durable files provide one; callers leave every other target kind
-// alone.
+// TargetRecoveryPlan describes the recorded target. Each recovery resolves
+// it under the shared lock before building actions for the verified runtime ID.
 //
-// Probe and Stop are optional (populated for Podman). When conmon dies without
-// writing its exit file, Podman's inspect still reports State.Status="running"
-// even though OCI exec fails and `podman start` is a no-op; Probe verifies a
-// reported-running container accepts exec, and Stop reconciles a proven-dead
-// container back to a startable stopped state before Start runs.
-//
-// Exists ends with status 0 when the container is there, 1 when it is not, 125
-// when the engine cannot say, and ContainerExistsRemovalInterrupted.
+// Exists lists containers directly for Podman and Docker. Only Nitro has
+// a native exists command whose status 1 proves absence.
 //
 // ContainerKey uniquely identifies the container across every session sharing
 // it (owner and borrowed sub-agents) so recovery transitions serialize on one
 // decision point per container.
 type TargetRecoveryPlan struct {
+	Endpoint     ContainerEndpoint
 	Exists       CommandSpec
-	Inspect      CommandSpec
-	Probe        *CommandSpec
-	Stop         *CommandSpec
-	Start        CommandSpec
 	SessionID    string
 	ContainerKey string
 }
-
-// ContainerExistsRemovalInterrupted is the exit status of an existence check
-// that finds a Podman container whose removal was interrupted. Podman lists it
-// and keeps its name, but its files may be gone.
-const ContainerExistsRemovalInterrupted = 3
 
 // TargetRecoveryOutcome is what recovering a target did.
 type TargetRecoveryOutcome int
@@ -5571,17 +5555,26 @@ func LocatorCommand(class SshTrafficClass, locator *TargetsTargetLocator, args [
 			panic("target command must not be empty")
 		}
 		return NewCommandSpec(args[0], args[1:])
-	case TargetsTargetLocatorLocalPodman, TargetsTargetLocatorLocalDocker, TargetsTargetLocatorAppleContainer:
-		engine, _ := locator.ContainerEngine()
-		return ContainerExec(engine, locator.ContainerID, args)
 	case TargetsTargetLocatorAwsEc2, TargetsTargetLocatorSshBare, TargetsTargetLocatorSshHostBare:
 		return SSHCommandOwned(class, locator.SSH, args)
 	default:
-		engine, _ := locator.ContainerEngine()
-		remote := DrainedContainerExec(engine, locator.ContainerID, args)
-		argv := append([]string{remote.Program}, remote.Args...)
-		return SSHCommandOwned(class, locator.SSH, argv).InContainer()
+		endpoint, ok := locator.ContainerEndpoint()
+		if !ok {
+			panic("unknown target locator")
+		}
+		return endpoint.ExecCommand(class, args)
 	}
+}
+
+// ExecCommand runs args inside this container, draining remote output on
+// the engine host if the SSH client disconnects.
+func (e ContainerEndpoint) ExecCommand(class SshTrafficClass, args []string) CommandSpec {
+	if e.SSH == nil {
+		return ContainerExec(e.Engine, e.ContainerID, args)
+	}
+	remote := DrainedContainerExec(e.Engine, e.ContainerID, args)
+	argv := append([]string{remote.Program}, remote.Args...)
+	return SSHCommandOwned(class, e.SSH, argv).InContainer()
 }
 
 // WindowsWorkerDataRoot is the home-relative root for Windows SSH workers.
