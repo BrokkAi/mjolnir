@@ -91,13 +91,20 @@ func TestRepairingAnAcceptedSourcePreservesRepositoryIdsAndLayoutAcrossReload(t 
 	state.EnvironmentOwners.Insert(id, id)
 	state.Sessions.Insert(id, session)
 	controller := &Controller{Config: config, State: state}
-	skipWhenUnported(t, func() {
-		preflight, err := controller.ReplaceResumeRepositoryOrigin(t.Context(), id, "project", "acme/moved", sourceExists)
-		requireNoError(t, err)
-		if _, ready := preflight.(core.ResumeRepositorySourcePreflightReady); !ready {
-			t.Fatalf("preflight = %#v", preflight)
-		}
-	})
+	preflight, err := controller.ReplaceResumeRepositoryOrigin(t.Context(), id, "project", "acme/moved", sourceExists)
+	requireNoError(t, err)
+	ready, ok := preflight.(core.ResumeRepositorySourcePreflightReady)
+	if !ok {
+		t.Fatalf("preflight = %#v", preflight)
+	}
+	if !controller.repositorySourceReceiptIsCurrent(id, &ready.Value, nil) {
+		t.Fatalf("replacement receipt rejected for current archive: %q", ready.Value.CheckpointSha256)
+	}
+	newer := archive
+	newer.CreatedAt = "2099-01-01T00:00:00Z"
+	if controller.repositorySourceReceiptIsCurrent(id, &ready.Value, restoreSourceLegacyArchive{value: newer}) {
+		t.Fatal("replacement receipt accepted for a different archive with the same digest")
+	}
 	reloaded, err := store.LoadSessionRecord(id)
 	requireNoError(t, err)
 	if reloaded == nil || reloaded.Project == nil {

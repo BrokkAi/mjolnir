@@ -894,10 +894,7 @@ func (c *Controller) preflightRepositorySourcesWithSource(sessionID string, targ
 	}
 	checkpointMetadata := legacy.value
 
-	legacyKey := restoreSourceIdReceiptKey(restoreSourceIdLegacyArchive{
-		sha256:    checkpointMetadata.Sha256,
-		createdAt: checkpointMetadata.CreatedAt,
-	})
+	legacyKey := restoreSourceIdReceiptKey(resumeRestoreSourceId(source))
 	if _, raw := checkout.ProjectDirectory(); raw {
 		// A raw session resumes from its live checkout. Its accepted
 		// snapshot can outlive its configuration entry, so raw preflight
