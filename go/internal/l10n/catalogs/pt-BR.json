@@ -2749,6 +2749,7 @@
     "Meta account through the muse-acp bridge; container use is supported": "Conta Meta pela ponte muse-acp; o uso em contêiner é compatível",
     "MiniMax API key": "Chave de API da MiniMax",
     "Missing Git origin": "Origem do Git ausente",
+    "Missing working directory": "Diretório de trabalho ausente",
     "Mistral API key": "Chave de API da Mistral",
     "Mistral did not complete sign-in (%s).": "A Mistral não concluiu a entrada (%s).",
     "Mistral did not complete sign-in. Check the browser and run `%s` to try again.": "A Mistral não concluiu a entrada. Confira o navegador e execute `%s` para tentar novamente.",

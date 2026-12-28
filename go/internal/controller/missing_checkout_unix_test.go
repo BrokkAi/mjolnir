@@ -135,6 +135,9 @@ func TestCancelSuspendMissingCheckout(t *testing.T) {
 				// ahead, so that refusal leaves the retry advice to the
 				// caller. A lost managed checkout's refusal names each way
 				// on and is final.
+				if code, _ := refusal.Code(); (code == core.SuspendBlockerMissingManagedCheckout) != (record.ManagedWorktree != nil) {
+					t.Fatalf("unexpected refusal code %q for %s", code, source)
+				}
 				if refusal.IsFinal() != (record.ManagedWorktree != nil) {
 					t.Fatalf("finality %v for %s: %v", refusal.IsFinal(), source, refusal)
 				}
@@ -953,5 +956,55 @@ func TestMoveConfirmationRefusesFailedInventoryOnOneTerminalLine(t *testing.T) {
 		if err == nil || err.Error() != tc.want {
 			t.Errorf("refusal for %q = %v, want %q", tc.failure, err, tc.want)
 		}
+	}
+}
+
+// #2502: the check passed even though Suspend refused the missing directory.
+func TestSuspendPreflightMissingManagedDirectory(t *testing.T) {
+	if !inIsolatedStore(t) {
+		return
+	}
+	installIsolatedWriter(t)
+	for _, name := range []string{"primary", "subdirectory"} {
+		t.Run(name, func(t *testing.T) {
+			id := "missing-" + name
+			dir := t.TempDir()
+			ctl, root := interruptedLocalSuspendFixture(t, dir, id)
+			ctl.State.EnvironmentOwners.Insert(id, id)
+			session := ctl.State.Sessions.IndexMut(id)
+			session.State = core.SessionStateRunning
+			var surviving string
+			switch name {
+			case "primary":
+				session.Project = &core.ProjectBundleSnapshot{Bundle: core.ProjectBundle{
+					PrimaryRepo: "app",
+					Repositories: []core.ProjectRepository{
+						{ID: "docs", Destination: "docs"},
+						{ID: "app", Destination: "app"},
+					},
+				}}
+				surviving = filepath.Join(root, "docs")
+				lifecycleBGit(t, root, nil, "init", "docs")
+			case "subdirectory":
+				origin, checkout := initManagedCloneWithOrigin(t, dir, id)
+				attachLocalManagedClone(session, checkout, origin)
+				session.ManagedWorktree.SourceProjectDirectory = filepath.Join(origin, "removed")
+				session.ProjectDirectory = ctlStr(filepath.Join(checkout, "removed"))
+				surviving = checkout
+			}
+			requireNoError(t, os.WriteFile(filepath.Join(surviving, "unsaved"), []byte("keep me"), 0600))
+			for _, dryRun := range []bool{false, true} {
+				preflight, err := ctl.SuspendPreflight(id, dryRun, false, false, core.ProcessExecutor{})
+				requireNoError(t, err)
+				if len(preflight.Blockers) != 1 || preflight.Blockers[0].Kind != core.SuspendBlockerMissingManagedCheckout || !strings.Contains(preflight.Blockers[0].Remedy, "--history-only") {
+					t.Errorf("dryRun=%v: want missing working directory blocker with history-only advice, got %+v", dryRun, preflight.Blockers)
+				}
+			}
+			history, err := ctl.SuspendPreflight(id, false, false, true, core.ProcessExecutor{})
+			requireNoError(t, err)
+			if history.HasBlockers() {
+				t.Fatalf("history-only blocked: %+v", history.Blockers)
+			}
+		})
 	}
 }

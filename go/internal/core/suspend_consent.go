@@ -405,6 +405,10 @@ const SuspendBlockerUnsealedMoveSource = "unsealed_move_source"
 // paths that a Move carries but cannot copy.
 const SuspendBlockerUncopyableKeepFiles = "uncopyable_keep_files"
 
+// SuspendBlockerMissingManagedCheckout is also the refusal code returned
+// after preflight; it names no paths.
+const SuspendBlockerMissingManagedCheckout = "missing_managed_checkout"
+
 // Title is the blocker's human title; an unknown (or legacy Debug) kind is
 // shown as it is. It is English: it goes into the prompt that asks the agent
 // to clear the blockers and into the daemon's refusal.
@@ -423,6 +427,8 @@ func (b *SuspendBlocker) title(l l10n.Localizer) string {
 		return l.T("Dirty submodule")
 	case "missing_managed_origin":
 		return l.T("Missing Git origin")
+	case SuspendBlockerMissingManagedCheckout:
+		return l.T("Missing working directory")
 	case "origin_removed_by_teardown":
 		return l.T("Origin depends on clone")
 	case "unrepresented_git_state":
