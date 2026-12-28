@@ -247,20 +247,6 @@ func probeLegacyControlSocket(path string) error {
 	return err
 }
 
-// LegacyControlSocketLive checks for workers that predate worker.lock.
-// Dormant cleanup must skip the instance if liveness is uncertain.
-func LegacyControlSocketLive(root string) (bool, error) {
-	path := filepath.Join(root, "control.sock")
-	if legacyControlOwnerExited(path) {
-		return false, nil
-	}
-	err := probeLegacyControlSocket(path)
-	if legacyControlSocketStale(err) {
-		return false, nil
-	}
-	return err == nil, err
-}
-
 // Root is the canonical worker root.
 func (o *WorkerRootOwner) Root() string { return o.root }
 

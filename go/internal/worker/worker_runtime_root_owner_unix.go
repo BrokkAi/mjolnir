@@ -18,14 +18,40 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-// Unix socket paths carry no process identity.
-func legacyControlOwnerExited(string) bool { return false }
+// LegacyControlSocketLive checks for workers that predate worker.lock.
+// The daemon must never switch its working directory to reach a long socket.
+func LegacyControlSocketLive(root string) (bool, error) {
+	path := filepath.Join(root, "control.sock")
+	info, err := os.Lstat(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	if info.Mode()&os.ModeSocket == 0 {
+		return false, fmt.Errorf("expected a control socket at %s", path)
+	}
+	if len(path) > core.UnixSocketPathLimit() {
+		return probeLongControlSocket(path)
+	}
+	return dialLegacyControlSocket(path)
+}
+
+func dialLegacyControlSocket(path string) (bool, error) {
+	conn, err := net.DialUnix("unix", nil, &net.UnixAddr{Name: path, Net: "unix"})
+	if err != nil {
+		if legacyControlSocketStale(err) {
+			return false, nil
+		}
+		return false, err
+	}
+	_ = conn.Close()
+	return true, nil
+}
 
 func legacyControlSocketStale(err error) bool {
-	// Long socket paths require a directory switch that can itself fail with ENOENT.
-	var op *net.OpError
-	return errors.As(err, &op) && op.Op == "dial" &&
-		(errors.Is(err, os.ErrNotExist) || errors.Is(err, unix.ECONNREFUSED))
+	return errors.Is(err, os.ErrNotExist) || errors.Is(err, unix.ECONNREFUSED)
 }
 
 // rootOwnerTryLock takes file's lock without waiting; false when another
