@@ -2,10 +2,10 @@ import { useState } from 'react';
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { BrowserTranscriptEntry, ToolCallDetailResponse } from '../../../api/types';
-import { entry, jsonResponse, metadata, mockFetch } from '../../../test-utils';
+import { entry, jsonResponse, liveRow, snapshot, metadata, mockFetch } from '../../../test-utils';
 import { configureLanguage } from '../../../l10n';
 import { useSessionStore } from '../../../stores/useSessionStore';
-import { emptyTranscript, entryKey } from '../../../stores/useTranscriptStore';
+import { emptyTranscript, entryKey, startTranscriptSync, useTranscriptStore } from '../../../stores/useTranscriptStore';
 import { TranscriptFeed } from '../TranscriptFeed';
 import type { ConversationScroll } from '../useConversationScroll';
 import { DEFAULT_VISIBLE_TOOL_GROUP_SIZE, resetToolDetailCache, ToolCard } from '../ToolCard';
@@ -346,6 +346,51 @@ describe('grouped tools', () => {
     const scroll = { releaseFollow } as unknown as ConversationScroll;
     return <TranscriptFeed cached={cached} sessionId="s1" scroll={scroll} streamingKey={null} onLoadEarlier={vi.fn()} />;
   }
+
+  it('refreshes stored previews in place without losing open groups or sibling details', async ({ onTestFinished }) => {
+    const row = liveRow('s1');
+    row.capabilities = { ...row.capabilities, read_history: true, open: false };
+    useSessionStore.getState().applySnapshot(snapshot([row], { sequence: 1 }));
+    const stop = startTranscriptSync();
+    onTestFinished(() => {
+      stop();
+      useTranscriptStore.getState().clearAll();
+    });
+    mockFetch({
+      [DETAIL_PATH]: () => jsonResponse(detailPayload()),
+      '/api/v1/sessions/s1/history': () => {
+        const meta = useSessionStore.getState().meta!;
+        const lines = meta.tool_output === 'inline' ? meta.tool_output_lines : 0;
+        const items = tools.map((item, i) => ({
+          stable_id: item.stable_id, position: item.id, role: 'tool', text: '',
+          tool: {
+            ...item, tool_detail_trimmed: false,
+            tool_title: i === 1 && meta.tool_output === 'inline' ? 'cargo test' : undefined,
+            tool_preview: i === 1 && lines ? { head: [{ text: 'lines ' + lines }], tail: [], omitted: 0 } : undefined,
+          },
+        }));
+        return jsonResponse({ items, before: null, frontier: tools.length });
+      },
+    });
+    await useTranscriptStore.getState().openConversation('s1');
+    function StoredFeed() {
+      const cached = useTranscriptStore(state => state.entries.s1);
+      const scroll = { releaseFollow: vi.fn() } as unknown as ConversationScroll;
+      return <TranscriptFeed cached={cached} sessionId="s1" scroll={scroll} streamingKey={null} onLoadEarlier={vi.fn()} />;
+    }
+    render(<StoredFeed />);
+    fireEvent.click(screen.getByTestId('tool-group-toggle'));
+    fireEvent.click(screen.getByRole('button', { name: 'Read file1, expand' }));
+    for (const lines of [5, 0, 1, 5]) {
+      act(() => useSessionStore.setState({ meta: metadata({ tool_output: 'inline', tool_output_lines: lines }) }));
+      await waitFor(() => expect(screen.queryByTestId('tool-preview')?.textContent).toBe(lines ? 'lines ' + lines : undefined));
+      expect(screen.getByText('cargo test')).toBeInTheDocument();
+      expect(screen.getByRole('button', { name: 'Read file1, collapse' })).toBeInTheDocument();
+    }
+    act(() => useSessionStore.setState({ meta: metadata() }));
+    await waitFor(() => expect(useTranscriptStore.getState().entries.s1.displayStale).toBe(false));
+    expect(screen.getByTestId('tool-group-toggle')).toHaveAttribute('aria-expanded', 'true');
+  });
 
   it('rolls stored pages and live calls together and opens each stored detail on demand', async () => {
     const fetchMock = mockFetch({

@@ -2423,22 +2423,74 @@ func loadTranscriptHistoryFrom(path string, sessionID string, before *core.Trans
 		cursor := core.TranscriptCursorOf(items[0])
 		page.Before = &cursor
 	}
-	if len(items) != 0 {
-		// Seed the browser's backward scan from the first relevant row beyond
-		// the page. Like MarkToolsEndedAfterInterrupt, count every user row
-		// as a boundary, including elicitation replies excluded by turnStartSQL.
-		last := items[len(items)-1]
-		err := connection.QueryRow(`SELECT CASE WHEN item_kind='system' AND stable_id GLOB ?4 THEN created_at_ms END
-			FROM materialized_transcript_items
-			WHERE session_id=?1 AND (position,stable_id)>(?2,?3)
-			  AND (item_kind='user' OR (item_kind='system' AND (stable_id GLOB ?4 OR stable_id GLOB ?5)))
-			ORDER BY position,stable_id LIMIT 1`, sessionID, last.Position, last.StableID,
-			core.TurnInterruptedItemPrefix+"*", core.HarnessTurnItemPrefix+"*").Scan(&page.TailTurnInterruptedAtMs)
-		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+	if before != nil {
+		page.TailTurnInterruptedAtMs, err = historyTailInterrupt(connection, sessionID, items)
+		if err != nil {
 			return nil, err
 		}
 	}
 	return page, nil
+}
+
+// Materialize the stable ID range so SQLite cannot scan the entire position
+// suffix for each older page of an uninterrupted turn.
+const nextInterruptSQL = `WITH interrupts AS MATERIALIZED (
+	SELECT position,stable_id,created_at_ms FROM materialized_transcript_items
+	WHERE session_id=?1 AND stable_id>=?2 AND stable_id<?3 AND item_kind='system'
+)
+SELECT position,stable_id,created_at_ms FROM interrupts
+WHERE (position,stable_id)>(?4,?5) ORDER BY position,stable_id LIMIT 1`
+
+// MarkToolsEndedAfterInterrupt treats every user item as a boundary,
+// including the elicitation replies excluded by turnStartSQL.
+const interruptBoundarySQL = `SELECT EXISTS (
+	SELECT 1 FROM materialized_transcript_items INDEXED BY materialized_transcript_position
+	WHERE session_id=?1 AND (position,stable_id)>(?2,?3) AND (position,stable_id)<(?4,?5)
+	AND (item_kind='user' OR (item_kind='system' AND stable_id>=?6 AND stable_id<?7))
+)`
+
+// Transcript marker prefixes end in an ASCII colon.
+func prefixUpperBound(prefix string) string {
+	last := len(prefix) - 1
+	return prefix[:last] + string(prefix[last]+1)
+}
+
+func historyTailInterrupt(connection Queryer, sessionID string, items []*core.TranscriptItem) (*int64, error) {
+	var maxToolLastChanged int64
+	hasTool := false
+	for _, item := range items {
+		if _, ok := item.Body.(core.TranscriptBodyTool); ok {
+			if !hasTool || item.LastChangedAtMs > maxToolLastChanged {
+				maxToolLastChanged = item.LastChangedAtMs
+			}
+			hasTool = true
+		}
+	}
+	if !hasTool {
+		return nil, nil
+	}
+	last := items[len(items)-1]
+	var marker core.TranscriptCursor
+	var at int64
+	err := connection.QueryRow(nextInterruptSQL, sessionID, core.TurnInterruptedItemPrefix, prefixUpperBound(core.TurnInterruptedItemPrefix),
+		last.Position, last.StableID).Scan(&marker.Position, &marker.StableID, &at)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	// The nearest interruption wins even if a later one has an earlier timestamp.
+	if at >= maxToolLastChanged {
+		return nil, nil
+	}
+	var boundary bool
+	err = connection.QueryRow(interruptBoundarySQL, sessionID, last.Position, last.StableID, marker.Position, marker.StableID,
+		core.HarnessTurnItemPrefix, prefixUpperBound(core.HarnessTurnItemPrefix)).Scan(&boundary)
+	if err != nil || boundary {
+		return nil, err
+	}
+	return &at, nil
 }
 
 func readTranscriptRange(connection Queryer, sessionID string, start uint64, before *core.TranscriptCursor, limit *int) ([]*core.TranscriptItem, error) {

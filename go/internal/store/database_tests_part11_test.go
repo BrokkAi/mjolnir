@@ -2842,13 +2842,22 @@ func TestChildProjectionSummariesAndMailboxMetadata(t *testing.T) {
 }
 
 func TestBrowserHistoryInterruptAcrossPages(t *testing.T) {
-	for _, kind := range []string{"user", "harness"} {
+	for _, kind := range []string{"user", "harness", "reply", "message", "uninterrupted", "nearest"} {
 		t.Run(kind, func(t *testing.T) {
 			path := dtDatabase(t, "history.sqlite3")
 			full := MaterializedSession("session-1")
 			boundary, agent, tool := full.Transcript[0], full.Transcript[1], full.Transcript[2]
 			agent.LatestContentEventOrdinal = dtPtr(uint64(4))
-			if kind == "harness" {
+			switch kind {
+			case "reply":
+				boundary.StableID = core.ElicitationReplyItemPrefix + "2"
+			case "message":
+				event := core.MailboxEvent{Key: "report", Source: "session_message", Body: core.MailboxEventBodySessionMessage{
+					From: core.Sender{Type: core.SenderSession, ID: "child", Title: "Child"}, Text: "report",
+				}}
+				boundary.StableID = core.MessageItemID(event.Key)
+				boundary.Body = core.TranscriptBodyMessage{Event: &event}
+			case "harness":
 				boundary.StableID = core.HarnessTurnItemPrefix + "2"
 				boundary.Body = core.TranscriptBodySystem{Text: core.HarnessTurnText}
 			}
@@ -2859,6 +2868,11 @@ func TestBrowserHistoryInterruptAcrossPages(t *testing.T) {
 			}
 			// Both tools finished at 1400, between the two interruptions.
 			full.Transcript = []*core.TranscriptItem{&early, boundary, tool, agent, interrupt("1", 1300), interrupt("2", 1500)}
+			if kind == "uninterrupted" {
+				full.Transcript = full.Transcript[:4]
+			} else if kind == "nearest" {
+				full.Transcript[4], full.Transcript[5] = interrupt("2", 1400), interrupt("1", 1300)
+			}
 			for i, item := range full.Transcript {
 				item.Position = uint64(i + 1)
 			}
@@ -2866,10 +2880,20 @@ func TestBrowserHistoryInterruptAcrossPages(t *testing.T) {
 			dtOK(t, SaveSessionTo(path, &record))
 			dtOK(t, SaveMaterializedSessionTo(path, &full))
 			live := client.MaterializedChatEntries(&full)
-			dtTrue(t, !live[0].EndedAfterInterrupt && live[2].EndedAfterInterrupt)
+			if kind == "message" {
+				// The page immediately before the marker holds only an agent item.
+				before := core.TranscriptCursorOf(full.Transcript[4])
+				page := dtMust(loadTranscriptHistoryFrom(path, full.SessionID, &before, 1))
+				dtTrue(t, page.TailTurnInterruptedAtMs == nil)
+			}
+			dtEqual(t, live[0].EndedAfterInterrupt, kind == "message")
+			dtEqual(t, live[2].EndedAfterInterrupt, kind != "uninterrupted" && kind != "nearest")
 			for _, size := range []int{1, 3} {
 				before := core.TranscriptCursorOf(full.Transcript[size])
 				page := dtMust(loadTranscriptHistoryFrom(path, full.SessionID, &before, size))
+				if kind == "nearest" || kind == "uninterrupted" {
+					dtTrue(t, page.TailTurnInterruptedAtMs == nil)
+				}
 				history := client.BrowserHistoryEntries(page, l10n.Localizer{}, client.DefaultBrowserToolDisplay())
 				dtEqual(t, len(history), size)
 				for i := 0; i < size; i += 2 {
