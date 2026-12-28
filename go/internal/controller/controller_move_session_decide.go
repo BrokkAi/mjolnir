@@ -501,7 +501,7 @@ type MoveEnvironment struct {
 // the Move's account asks it the same question, so no second reader can
 // disagree about which environment the Move launches in. A Move that does not
 // keep the environment may still replace the container with its storage
-// kept; MoveContainerReplacement answers that. Previous is the session's
+// kept; PlanMoveContainer answers that. Previous is the session's
 // stored Move operation. Limits are the destination host's latest totals, as
 // for PrepareMoveSessionControlled.
 func (c *Controller) ResolveMoveEnvironment(source *core.SessionRecord, selection core.MoveSelection, previous *core.MoveOperation, limits MoveHostLimits) (MoveEnvironment, error) {

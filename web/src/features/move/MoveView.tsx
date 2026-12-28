@@ -207,7 +207,8 @@ export default function MoveView({ workspaceId, sessionId }: MoveViewProps) {
 
   const [preview, setPreview] = useState<{ preparation: MovePreparation; key: string; superseded?: boolean } | null>(null);
   const preparation = preview?.preparation;
-  // Keeping the target and changing only the container's size or mounts replaces the container instead of moving.
+  // The daemon decides whether the existing container can keep running.
+  const resize = preparation?.container_resize;
   const upgrade = preparation?.container_upgrade;
   const [preparing, setPreparing] = useState(false);
   // The person's answer. The daemon binds consent into the preparation, so an answer prepares again.
@@ -449,7 +450,7 @@ export default function MoveView({ workspaceId, sessionId }: MoveViewProps) {
 
   const confirm = useCallback(async () => {
     if (!preparation || submitting.current || preparing || reviewStale || !profileValid) return;
-    if (upgrade ? !upgrade.available || !acknowledgeUpgrade : preparation.active && !acknowledge) return;
+    if (upgrade ? !upgrade.available || !acknowledgeUpgrade : !resize && preparation.active && !acknowledge) return;
     submitting.current = true;
     setMoving(true);
     setMoveError('');
@@ -466,22 +467,22 @@ export default function MoveView({ workspaceId, sessionId }: MoveViewProps) {
       }
       return;
     }
-    const queue: ResumeQueueDisposition | null =
+    const queue: ResumeQueueDisposition | null = resize ? null :
       preparation.locked_queue ??
       (preparation.queued_commands.length ? queueChoice : null);
     const reviewed = prepareController.current?.signal;
     let refusal: string | undefined;
     try {
-      await dispatchAction({
+      const { notice } = await dispatchAction({
         action: 'move',
         request: {
           preparation,
           queue,
-          acknowledge_interruption: preparation.active ? acknowledge : false,
+          acknowledge_interruption: !resize && preparation.active ? acknowledge : false,
           ...(autoProvider ? { expected_provider: autoProvider } : {}),
         },
       });
-      pushToast('success', tf('Moving %s.', detail?.title || sessionId));
+      pushToast('success', notice ?? (resize ? t('Container size change accepted') : tf('Moving %s.', detail?.title || sessionId)));
       navigate({ name: 'conversation', sessionId });
     } catch (error) {
       if (error instanceof ApiError && error.status === 409 && error.code === 'move_consent_required' &&
@@ -502,7 +503,7 @@ export default function MoveView({ workspaceId, sessionId }: MoveViewProps) {
     if (refusal !== undefined) void runPrepare(skipKeepPaths, consent, refusal);
   }, [
     choiceKey, runPrepare, skipKeepPaths, consent,
-    preparation, upgrade, preparing, profileValid, reviewStale, acknowledge, acknowledgeUpgrade, queueChoice, autoProvider,
+    preparation, resize, upgrade, preparing, profileValid, reviewStale, acknowledge, acknowledgeUpgrade, queueChoice, autoProvider,
     picker.rejectSelection, dispatchAction, pushToast, detail, sessionId, navigate,
   ]);
 
@@ -530,7 +531,7 @@ export default function MoveView({ workspaceId, sessionId }: MoveViewProps) {
   const failure = preparation?.suspend_preflight_failure;
   const blocked = (!!failure || !!suspend?.blockers.length) && !preparation?.source_unavailable;
   const canConfirm = !!preview && !preview.superseded && profileValid && !reviewStale && !preparing && !moving &&
-    (upgrade ? upgrade.available && acknowledgeUpgrade : !preparation?.active || acknowledge) && !blocked &&
+    (upgrade ? upgrade.available && acknowledgeUpgrade : resize || !preparation?.active || acknowledge) && !blocked &&
     (!asksDiscard || discardAgreed) && (!asksAbort || abortAgreed);
 
   const compatibleTargets = useMemo(() => {
@@ -544,10 +545,10 @@ export default function MoveView({ workspaceId, sessionId }: MoveViewProps) {
   return (
     <section className="mx-auto flex w-full max-w-3xl flex-col gap-3 p-4">
       <div>
-        <h1 className="text-lg font-semibold tracking-tight text-fg">{t('Move session')}</h1>
-        <p className="mt-0.5 text-xs text-muted">
+        <h1 className="text-lg font-semibold tracking-tight text-fg">{resize ? t('Resize container') : t('Move session')}</h1>
+        {!resize && <p className="mt-0.5 text-xs text-muted">
           {t('Preparing is read-only. Nothing is stopped or provisioned until you confirm.')}
-        </p>
+        </p>}
       </div>
 
       {(loading || (!detail && !detailError)) && (
@@ -779,7 +780,7 @@ export default function MoveView({ workspaceId, sessionId }: MoveViewProps) {
               className="inline-flex min-h-10 w-full items-center justify-center gap-2 rounded-lg bg-accent px-4 text-sm font-semibold text-accent-fg disabled:opacity-50"
             >
               {preparing && <LoaderCircle className="size-4 animate-spin" aria-hidden />}
-              {t('Prepare move')}
+              {resize ? t('Refresh') : t('Prepare move')}
             </button>
           </fieldset>
 
@@ -795,6 +796,12 @@ export default function MoveView({ workspaceId, sessionId }: MoveViewProps) {
               {preparation.source_recovery ? (
                 <p className="rounded-lg border border-warn/40 bg-warn/10 p-3 text-sm text-warn">
                   {preparation.recovery_hint}
+                </p>
+              ) : <>
+              {resize ? (
+                <p className="text-sm text-fg">
+                  {allocationSummary(preparation.selection.resource_allocation)}<br />
+                  {t('Resize without interrupting work or stopping sub-agents.')}
                 </p>
               ) : <>
               <p className="text-sm text-fg">
@@ -1089,6 +1096,7 @@ export default function MoveView({ workspaceId, sessionId }: MoveViewProps) {
                   {t('I understand the active turn is interrupted and the session is checkpointed before it moves.')}
                 </label>
               )}
+              </>}
 
               <button
                 type="button"
@@ -1097,13 +1105,13 @@ export default function MoveView({ workspaceId, sessionId }: MoveViewProps) {
                 className="inline-flex min-h-10 w-full items-center justify-center gap-2 rounded-lg bg-accent px-4 text-sm font-semibold text-accent-fg disabled:opacity-50"
               >
                 {moving && <LoaderCircle className="size-4 animate-spin" aria-hidden />}
-                {upgrade ? t('Upgrade container') : t('Confirm move')}
+                {resize ? t('Resize container') : upgrade ? t('Upgrade container') : t('Confirm move')}
               </button>
               </>}
             </fieldset>
           )}
 
-          <p className="text-xs text-muted">
+          {!resize && <p className="text-xs text-muted">
             {workspaceId === detail.workspace_id
               ? t(
                   'Moving to another target keeps the session id and transcript. Installed packages and files outside the declared workspace are not migrated when the environment is rebuilt.',
@@ -1111,7 +1119,7 @@ export default function MoveView({ workspaceId, sessionId }: MoveViewProps) {
               : t(
                   'Moving to another workspace keeps the session id and transcript. Installed packages and files outside the declared workspace are not migrated when the environment is rebuilt.',
                 )}
-          </p>
+          </p>}
         </>
       )}
     </section>

@@ -249,12 +249,6 @@ func NewHostCapacityRow(target *DeploymentCapacityTarget, state *TargetCapacityS
 		row.MemoryUsedBytes = usage.MemoryUsedBytes
 		row.MemoryTotalBytes = usage.MemoryTotalBytes
 		row.LogicalCores = usage.LogicalCores
-		// A host whose other containers draw on its physical memory shows
-		// that, as it did before its Nitro pool was sampled.
-		if usage.PhysicalMemory != nil && (target.StableIdentity == nil || !target.StableIdentity.NitroPool) {
-			row.PhysicalMemory = nil
-			row.MemoryUsedBytes, row.MemoryTotalBytes = usage.PhysicalMemory.UsedBytes, usage.PhysicalMemory.TotalBytes
-		}
 	}
 	return row
 }
