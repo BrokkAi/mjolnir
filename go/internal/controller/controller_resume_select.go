@@ -768,7 +768,7 @@ func validateSnapshotOriginOf(origin snapshotOrigin, prerequisites []string, wor
 	// repository a fetch reaches, and `ls-remote` gets the recorded URL
 	// with the same rules, so Git rewrites it once, as a fetch does. Both
 	// run in `/`, so no repository around the working directory adds rules
-	// of its own; the URL is absolute.
+	// of its own. The URL is absolute or relative to a home directory.
 	rules, err := restoreOriginRewriteRules(executor, destination, worktree.SourceRepository, configured.objectFormat, local.Origin.URL)
 	if err != nil {
 		return err
@@ -958,7 +958,7 @@ func checkRewrittenOrigin(executor core.CommandExecutor, worktree *core.ManagedW
 	if url != recorded {
 		return notChecked("the origin was recorded as a relative path")
 	}
-	if !absoluteOnManagedTarget(destination, effective) {
+	if !absoluteOnManagedTarget(destination, effective) && !core.HomeRelativeGitURL(effective) {
 		return notChecked("the rewritten URL is not an absolute path on the target")
 	}
 	// Capture checked that the session's checkout does not depend on the

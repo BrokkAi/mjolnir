@@ -3383,11 +3383,10 @@ func captureOrigin(runner GitCommandRunner, checkout string, override *string, p
 		return &recorded, remote, nil
 	}
 
-	output, err := gitBytes(runner, checkout, []string{"ls-remote", "--get-url", "origin"}, nil, "resolve checkpoint origin")
+	effective, err := resolveExclusionOrigin(runner, checkout, "origin")
 	if err != nil {
 		return nil, "", err
 	}
-	effective := core.GitOutputLine(string(output))
 	destination, err := relocateOrigin(checkout, effective)
 	if err != nil {
 		return nil, "", err
@@ -3418,6 +3417,14 @@ func captureOrigin(runner GitCommandRunner, checkout string, override *string, p
 		return nil, "", core.RefusalUnusablef("Git rewrites the checkpoint origin after relocation. Adjust the matching `url.*.insteadOf` rule or set the remote URL directly, then retry.")
 	}
 	return &recorded, "origin", nil
+}
+
+func resolveExclusionOrigin(runner GitCommandRunner, checkout, remote string) (string, error) {
+	if remote != "origin" {
+		return resolveSnapshotURL(runner, checkout, remote)
+	}
+	output, err := gitBytes(runner, checkout, []string{"ls-remote", "--get-url", "origin"}, nil, "resolve checkpoint origin")
+	return core.GitOutputLine(string(output)), err
 }
 
 // Even after userinfo redaction a URL can carry a sensitive query. Give
@@ -5453,12 +5460,6 @@ func inspectLocalOriginProviders(runner GitCommandRunner, context string, marker
 	return localOriginProviders{locations: locations, providers: providers, shallow: shallow}, nil
 }
 
-type originRepository struct {
-	path     string
-	key      CheckoutKey
-	recorded *string
-}
-
 type originCandidate struct {
 	key          CheckoutKey
 	moduleURLKey *string
@@ -5485,18 +5486,9 @@ func inventoryOriginDependencies(runner GitCommandRunner, checkout string, inven
 	if inventory.Raw {
 		return nil
 	}
-	var repositories []originRepository
-	if inventory.ObservedOrigin != nil {
-		repositories = append(repositories, originRepository{checkout, inventory.Checkout, inventory.ObservedOrigin})
-	}
-	for _, entry := range snapshotTreesWithPaths(inventory) {
-		for _, module := range entry.tree.InitializedSubmodules {
-			key := nestedCheckoutKey(entry.tree.Checkout, module.Value.Path)
-			repositories = append(repositories, originRepository{gitJoin(entry.tree.sourceDirectory, module.Value.Path), key, nil})
-		}
-	}
+	trees := snapshotTreesWithPaths(inventory)
 	var candidates []originCandidate
-	for _, entry := range snapshotTreesWithPaths(inventory) {
+	for _, entry := range trees {
 		for _, origin := range entry.tree.uninitializedOrigins {
 			configKey := origin.configKey
 			candidates = append(candidates, originCandidate{
@@ -5506,31 +5498,51 @@ func inventoryOriginDependencies(runner GitCommandRunner, checkout string, inven
 			})
 		}
 	}
-	for _, repository := range repositories {
-		var effective string
-		if repository.recorded != nil {
-			resolved, err := resolveSnapshotURL(runner, repository.path, *repository.recorded)
-			if err != nil {
+	addOrigin := func(path string, key CheckoutKey, effective string) error {
+		local, ok, err := localOriginRoute(path, effective)
+		if ok {
+			candidates = append(candidates, originCandidate{key: key, route: local})
+		}
+		return err
+	}
+	if inventory.ObservedOrigin != nil {
+		// Redaction can change which insteadOf rule matches. Teardown must
+		// preserve both the pack's object source and the restore destination.
+		source, err := resolveExclusionOrigin(runner, checkout, inventory.originRemote)
+		if err != nil {
+			return err
+		}
+		source, err = relocateOrigin(checkout, source)
+		if err != nil {
+			return err
+		}
+		if err := addOrigin(checkout, inventory.Checkout, source); err != nil {
+			return err
+		}
+		restore, err := resolveSnapshotURL(runner, checkout, *inventory.ObservedOrigin)
+		if err != nil {
+			return err
+		}
+		if restore != source {
+			if err := addOrigin(checkout, inventory.Checkout, restore); err != nil {
 				return err
 			}
-			effective = resolved
-		} else {
-			// Submodules retain their own URL semantics.
-			output, err := runGit(runner, repository.path, []string{"remote", "get-url", "origin"}, nil)
+		}
+	}
+	for _, entry := range trees {
+		for _, module := range entry.tree.InitializedSubmodules {
+			path := gitJoin(entry.tree.sourceDirectory, module.Value.Path)
+			output, err := runGit(runner, path, []string{"remote", "get-url", "origin"}, nil)
 			if err != nil {
 				return err
 			}
 			if output.Status != 0 {
 				continue
 			}
-			effective = core.GitOutputLine(string(output.Stdout))
-		}
-		local, ok, err := localOriginRoute(repository.path, effective)
-		if err != nil {
-			return err
-		}
-		if ok {
-			candidates = append(candidates, originCandidate{key: repository.key, route: local})
+			key := nestedCheckoutKey(entry.tree.Checkout, module.Value.Path)
+			if err := addOrigin(path, key, core.GitOutputLine(string(output.Stdout))); err != nil {
+				return err
+			}
 		}
 	}
 	providerCache := map[string]localOriginProviders{}

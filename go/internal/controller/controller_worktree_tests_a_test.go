@@ -521,6 +521,29 @@ func tryCloneWithOrigin(t *testing.T, source string, target core.ManagedWorktree
 	return checkout.WorktreeRoot, createManagedClone(core.ProcessExecutor{}, &checkout, nil)
 }
 
+func TestManagedCloneRefusesPushRewriteAtPublishedPath(t *testing.T) {
+	configDir := t.TempDir()
+	t.Setenv("GIT_CONFIG_GLOBAL", filepath.Join(configDir, "gitconfig"))
+	source := worktreeTestsCanonical(t, CommittedRepository(t))
+	store.TestGit(source, []string{"config", "remote.origin.url", "fetch.git"})
+	store.TestGit(source, []string{"config", "remote.origin.pushurl", "push.git"})
+	anchored := core.AnchorGitURL(core.ThisMachineOS(), source, "push.git")
+	included := filepath.Join(configDir, "redirect")
+	store.TestGit(source, []string{"config", "--file", included, "url.https://example.invalid/redirect.insteadOf", anchored})
+	// The exact Git directory excludes the sibling .provisioning checkout.
+	gitDir := filepath.ToSlash(filepath.Join(source, ".mj/clones/several-urls/.git"))
+	store.TestGit(source, []string{"config", "--global", "includeIf.gitdir:" + gitDir + ".path", filepath.ToSlash(included)})
+
+	clone, err := tryCloneWithOrigin(t, source, core.ManagedWorktreeTargetLocal{})
+	refusal, ok := core.RefusalOf(err)
+	if !ok || refusal.Kind() != core.RefusalKindUnusable || !strings.Contains(refusal.Message(), "rewrites") {
+		t.Errorf("expected actionable refusal for Git URL rewrites, got %v", err)
+	}
+	if _, err := os.Lstat(clone); !os.IsNotExist(err) {
+		t.Errorf("expected published clone to be removed, lstat returned %v", err)
+	}
+}
+
 func TestManagedCloneRefusesRewrittenRelocatedOrigin(t *testing.T) {
 	for _, scope := range []string{"--local", "--global"} {
 		for _, scenario := range []string{"aliasFetch", "implicitPush", "explicitPush"} {

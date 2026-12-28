@@ -49,6 +49,12 @@ func newRewriteWorld(t *testing.T, global bool, shape originShape) *rewriteWorld
 	world.project = CommittedRepository(t)
 	var destination string
 	switch shape {
+	case ruleToHomeRepository:
+		t.Setenv("HOME", base)
+		t.Setenv("USERPROFILE", base)
+		world.alias = "~/alias.git"
+		world.real = filepath.Join(base, "mirror.git")
+		destination = "~/mirror.git"
 	case ruleToRepository:
 		destination = world.real
 	case ruleToRelativeRepository:
@@ -92,6 +98,7 @@ type originShape int
 const (
 	// A rule sends the origin, `alias`, to `real`.
 	ruleToRepository originShape = iota
+	ruleToHomeRepository
 	// The project names the same repository relative to its own checkout.
 	ruleToRelativeRepository
 	// A rule sends `alias` to `real` without its .git suffix, which Git's
@@ -401,6 +408,14 @@ func TestLocalOriginPreflightAgreesWithTheRestoreItGuards(t *testing.T) {
 			refusal:       "unavailable or lacks required Git objects",
 		},
 		{
+			name:          "global rule between home paths",
+			global:        true,
+			shape:         ruleToHomeRepository,
+			arrange:       func(*testing.T, *world) {},
+			wantPreflight: true,
+			wantRestore:   true,
+		},
+		{
 			name:          "global rule reaches the origin that holds the base",
 			global:        true,
 			arrange:       func(t *testing.T, w *world) {},
@@ -525,7 +540,7 @@ func TestLocalOriginPreflightAgreesWithTheRestoreItGuards(t *testing.T) {
 		{
 			name: "checkout rule to a relative path",
 			arrange: func(t *testing.T, w *world) {
-				w.sendOriginTo(t, "../real.git")
+				w.sendOriginTo(t, "../mirror.git")
 			},
 			wantPreflight: false,
 			wantRestore:   false,
@@ -619,7 +634,7 @@ func TestLocalOriginPreflightAgreesWithTheRestoreItGuards(t *testing.T) {
 				}
 				if tc.wantPreflight {
 					if err != nil {
-						t.Fatalf("%s preflight refused: %s", shape, alternateErrorText(err))
+						t.Errorf("%s preflight refused: %s", shape, alternateErrorText(err))
 					}
 					return
 				}

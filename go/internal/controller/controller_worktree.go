@@ -3326,8 +3326,9 @@ func createManagedCloneWithSnapshot(executor core.CommandExecutor, checkout *cor
 			}
 			start = *checkout.BaseCommit
 		}
+		var relocated relocatedCloneOrigin
 		if fromRemote {
-			if err := seedCloneFromRemote(executor, checkout, staging, objectFormat, seedFromSource, originURLs, historyURL, recorded, start, cloneSeedModeSnapshotPrerequisites(mode), githubToken); err != nil {
+			if err := seedCloneFromRemote(executor, checkout, staging, objectFormat, seedFromSource, originURLs, historyURL, recorded, start, cloneSeedModeSnapshotPrerequisites(mode), githubToken, &relocated); err != nil {
 				return nil, err
 			}
 		} else {
@@ -3335,7 +3336,7 @@ func createManagedCloneWithSnapshot(executor core.CommandExecutor, checkout *cor
 			if freshHead {
 				lent = ""
 			}
-			if err := seedCloneFromCheckout(executor, checkout, staging, originURLs, recorded, lent); err != nil {
+			if err := seedCloneFromCheckout(executor, checkout, staging, originURLs, recorded, lent, &relocated); err != nil {
 				return nil, err
 			}
 		}
@@ -3400,6 +3401,10 @@ func createManagedCloneWithSnapshot(executor core.CommandExecutor, checkout *cor
 			return nil, err
 		}
 		published = true
+		// Moving the checkout can activate different includeIf.gitdir rules.
+		if err := relocated.verify(executor, checkout.Target, checkout.WorktreeRoot); err != nil {
+			return nil, err
+		}
 		if local {
 			if err := checkpoint.RepairWorkspaceSnapshot(git, *snapshot, staging, checkout.WorktreeRoot); err != nil {
 				return nil, err
@@ -3424,7 +3429,7 @@ func createManagedCloneWithSnapshot(executor core.CommandExecutor, checkout *cor
 // seedCloneFromCheckout makes staging a copy of the checkout's repository,
 // with the checkout's origin, its cached origin branches and its local
 // preferences, and the commit start when given (seedCloneFromSource).
-func seedCloneFromCheckout(executor core.CommandExecutor, checkout *core.ManagedWorktree, staging string, originURLs core.RemoteURLs, recorded checkpoint.RecordedOrigin, start string) error {
+func seedCloneFromCheckout(executor core.CommandExecutor, checkout *core.ManagedWorktree, staging string, originURLs core.RemoteURLs, recorded checkpoint.RecordedOrigin, start string, relocated *relocatedCloneOrigin) error {
 	clone := targets.ManagedTargetCommand(
 		core.SshTrafficClassBulk,
 		checkout.Target,
@@ -3449,10 +3454,9 @@ func seedCloneFromCheckout(executor core.CommandExecutor, checkout *core.Managed
 	if err := discardSeedRemote(executor, checkout, staging); err != nil {
 		return err
 	}
-	var relocated relocatedCloneOrigin
 	if len(originURLs) != 0 {
 		var err error
-		if relocated, err = writeCloneOrigin(executor, checkout, staging, originURLs); err != nil {
+		if *relocated, err = writeCloneOrigin(executor, checkout, staging, originURLs); err != nil {
 			return err
 		}
 	}
@@ -3462,7 +3466,7 @@ func seedCloneFromCheckout(executor core.CommandExecutor, checkout *core.Managed
 	if err := copyCloneLocalGitPreferences(executor, checkout, staging); err != nil {
 		return err
 	}
-	if relocated != (relocatedCloneOrigin{}) {
+	if *relocated != (relocatedCloneOrigin{}) {
 		_, err := relocated.settle(executor, checkout.Target, staging, recorded)
 		return err
 	}
@@ -3491,7 +3495,7 @@ func (e cloneFetchError) Unwrap() error { return e.cause }
 // seedCloneFromRemote takes complete history first, then asks the checkout
 // only for missing objects. The remote is the snapshot's recorded origin,
 // the checkout's origin or, without either, a temporary source of objects.
-func seedCloneFromRemote(executor core.CommandExecutor, checkout *core.ManagedWorktree, staging, objectFormat string, seedFromSource bool, originURLs core.RemoteURLs, historyURL string, recorded checkpoint.RecordedOrigin, start string, prerequisites []string, githubToken core.GithubTokenSource) error {
+func seedCloneFromRemote(executor core.CommandExecutor, checkout *core.ManagedWorktree, staging, objectFormat string, seedFromSource bool, originURLs core.RemoteURLs, historyURL string, recorded checkpoint.RecordedOrigin, start string, prerequisites []string, githubToken core.GithubTokenSource, relocated *relocatedCloneOrigin) error {
 	if githubToken == nil {
 		githubToken = core.FixedGithubToken(nil)
 	} else {
@@ -3508,10 +3512,9 @@ func seedCloneFromRemote(executor core.CommandExecutor, checkout *core.ManagedWo
 		return err
 	}
 	hasOrigin := len(originURLs) != 0
-	var relocated relocatedCloneOrigin
 	if hasOrigin {
 		var err error
-		if relocated, err = writeCloneOrigin(executor, checkout, staging, originURLs); err != nil {
+		if *relocated, err = writeCloneOrigin(executor, checkout, staging, originURLs); err != nil {
 			return err
 		}
 	} else {
@@ -4268,26 +4271,33 @@ type relocatedCloneOrigin struct {
 
 // After copying the source's rules, ask Git where the clone will fetch
 // and push. A snapshot that replaces the seed discards both destinations.
-func (r relocatedCloneOrigin) settle(executor core.CommandExecutor, target core.ManagedWorktreeTarget, staging string, recorded checkpoint.RecordedOrigin) (bool, error) {
+func (r *relocatedCloneOrigin) settle(executor core.CommandExecutor, target core.ManagedWorktreeTarget, staging string, recorded checkpoint.RecordedOrigin) (bool, error) {
 	if recorded != nil {
 		replaced, err := checkpoint.SettleRecordedOrigin(managedTargetGit{executor: executor, target: target}, staging, recorded)
+		if replaced {
+			*r = relocatedCloneOrigin{}
+		}
 		if err != nil || replaced {
 			return replaced, err
 		}
 	}
+	return false, r.verify(executor, target, staging)
+}
+
+func (r relocatedCloneOrigin) verify(executor core.CommandExecutor, target core.ManagedWorktreeTarget, root string) error {
 	for i, want := range []string{r.fetch, r.push} {
 		if want == "" {
 			continue
 		}
-		got, err := cloneOriginURL(executor, target, staging, i == 1)
+		got, err := cloneOriginURL(executor, target, root, i == 1)
 		if err != nil {
-			return false, err
+			return err
 		}
 		if got != want {
-			return false, core.RefusalUnusablef("Git rewrites the managed clone's origin after relocation. Adjust the matching `url.*.insteadOf` or `url.*.pushInsteadOf` rule or set the remote URL directly, then retry.")
+			return core.RefusalUnusablef("Git rewrites the managed clone's origin after relocation. Adjust the matching `url.*.insteadOf` or `url.*.pushInsteadOf` rule or set the remote URL directly, then retry.")
 		}
 	}
-	return false, nil
+	return nil
 }
 
 func writeCloneOrigin(executor core.CommandExecutor, checkout *core.ManagedWorktree, staging string, originURLs core.RemoteURLs) (relocatedCloneOrigin, error) {

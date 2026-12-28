@@ -3339,6 +3339,36 @@ func TestInactiveSubmoduleWorkRefusesManagedCaptureAndWarnsRaw(t *testing.T) {
 	snapMust(capture(CheckoutOwnershipManaged()))
 }
 
+func TestOriginDependenciesFollowBothSidesOfCredentialRedaction(t *testing.T) {
+	const configured = "http://token:secret@127.0.0.1:1/repo.git"
+	const recorded = "http://127.0.0.1:1/repo.git"
+	for _, tc := range []struct{ name, match string }{
+		{"exclusion origin", configured},
+		{"recorded origin", recorded},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newSnapRepo(t)
+			mirror := filepath.Join(r.checkout, "hidden.git")
+			snapMustDo(os.WriteFile(filepath.Join(r.checkout, ".git/info/exclude"), []byte("hidden.git\n"), 0o644))
+			snapGit(r.temp, "clone", "-q", "--bare", r.origin, mirror)
+			snapGit(r.checkout, "config", "--unset", "remote.origin.url")
+			config := filepath.Join(r.temp, "private.config")
+			data := fmt.Sprintf("[remote \"origin\"]\nurl = %s\n[url %q]\ninsteadOf = %s\n", configured, mirror, tc.match)
+			snapMustDo(os.WriteFile(config, []byte(data), 0o600))
+			snapGit(r.checkout, "config", "include.path", config)
+
+			origins := snapMust(WorkspaceInventoryOf(fileGit{}, r.checkout, CheckoutOwnershipManaged())).OriginsRemovedByTeardown
+			if len(origins) != 1 || origins[0].Value.ObjectProvider != nil {
+				t.Error("inventory missed the mirror inside the checkout")
+			}
+			_, err := captureRecordedOrigin(r, false)
+			if _, ok := refusedAs[SnapshotRefusedOriginRemovedByTeardown](err); !ok {
+				t.Errorf("expected teardown refusal, got %T", err)
+			}
+		})
+	}
+}
+
 func TestOriginDependenciesFollowHomeRelativeMirror(t *testing.T) {
 	r := newSnapRepo(t)
 	t.Setenv("HOME", r.temp)
