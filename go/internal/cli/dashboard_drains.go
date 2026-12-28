@@ -937,14 +937,21 @@ func (c *dashboardContext) drainDashboardIo() bool {
 	pending := c.pendingRuntimeUpdates
 	c.pendingRuntimeUpdates = nil
 	for _, waiting := range pending {
-		if !awaitingRuntime(waiting.update, &c.controller.Config, &c.controller.State) {
+		if !c.awaitingRuntime(waiting.update) {
 			completed = true
 			c.dashboard.ClearNotice(waiting.notice)
 			c.applyDashboardIoUpdate(waiting.update)
 		} else if !time.Now().Before(waiting.deadline) {
 			completed = true
 			c.dashboard.ClearNotice(waiting.notice)
-			c.applyDashboardIoUpdate(runtimeWaitExpired(waiting.update))
+			if saved, ok := waiting.update.(dashboardIoUpdateSetupSaved); ok {
+				// The save succeeded, but the wizard still has obsolete choices.
+				c.dashboard.FinishLaunchCheck()
+				c.applyDashboardIoUpdate(saved)
+				c.dashboard.SetNotice(l10n.T(runtimeConfirmationMissing))
+			} else {
+				c.applyDashboardIoUpdate(runtimeWaitExpired(waiting.update))
+			}
 		} else {
 			c.pendingRuntimeUpdates = append(c.pendingRuntimeUpdates, waiting)
 		}

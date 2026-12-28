@@ -403,15 +403,17 @@ func (d *WebDialog) resetForm() {
 // RepositoryOriginDialog asks for a replacement origin when the configured
 // source lacks a checkpoint's base commit.
 type RepositoryOriginDialog struct {
-	sessionID        string
-	repositoryID     string
-	missingCommit    string
-	archivedOrigin   string
-	configuredOrigin string
-	replacement      chat.PathInput
-	error            *string
-	form             chat.Dialog[DialogControl]
-	launch           DashboardAction
+	previous            Mode
+	preflightGeneration uint64
+	sessionID           string
+	repositoryID        string
+	missingCommit       string
+	archivedOrigin      string
+	configuredOrigin    string
+	replacement         chat.PathInput
+	error               *string
+	form                chat.Dialog[DialogControl]
+	launch              DashboardAction
 }
 
 // Clone is Rust's derived Clone: the form is copied, not shared.
@@ -641,7 +643,8 @@ type ConfirmDialog struct {
 
 // updatePrevious replaces the mode the confirmation returns to, if it has one,
 // with what update makes of it.
-func (d *ConfirmDialog) updatePrevious(update func(Mode) Mode) {
+func (d *ConfirmDialog) updatePrevious(visit modeUpdate) {
+	update := func(previous Mode) Mode { return visit(previous, d.preflightGeneration) }
 	switch c := d.confirmation.(type) {
 	case ConfirmationDismiss:
 		c.Mode = update(c.Mode)
@@ -1325,6 +1328,10 @@ func (d *DashboardState) ApplyTargetTest(run uint64, warnings []string, err erro
 	syncTargetActionsForm(dialog)
 }
 
+func (d *RepositoryOriginDialog) updatePrevious(update modeUpdate) {
+	d.previous = update(d.previous, &d.preflightGeneration)
+}
+
 func (d *DashboardState) ShowRepositoryOriginDialog(sessionID string, repositoryID string, missingCommit string, archivedOrigin string, configuredOrigin string, launch DashboardAction) {
 	d.underOverlays(func() {
 		// This dialog is a result of the resume check. Moving the generation on
@@ -1332,12 +1339,14 @@ func (d *DashboardState) ShowRepositoryOriginDialog(sessionID string, repository
 		// replacing this dialog or launching behind it.
 		d.invalidateSessionPreflight()
 		d.mode = ModeRepositoryOrigin{&RepositoryOriginDialog{
-			sessionID:        sessionID,
-			repositoryID:     repositoryID,
-			missingCommit:    missingCommit,
-			archivedOrigin:   archivedOrigin,
-			replacement:      chat.NewPathInput(),
-			configuredOrigin: configuredOrigin,
+			previous:            d.mode,
+			preflightGeneration: d.SessionPreflightGeneration(),
+			sessionID:           sessionID,
+			repositoryID:        repositoryID,
+			missingCommit:       missingCommit,
+			archivedOrigin:      archivedOrigin,
+			replacement:         chat.NewPathInput(),
+			configuredOrigin:    configuredOrigin,
 			form: dialogForm(
 				[]DialogControl{DialogControlField, DialogControlCancel, DialogControlPrimary},
 				DialogControlField,
@@ -1348,13 +1357,11 @@ func (d *DashboardState) ShowRepositoryOriginDialog(sessionID string, repository
 }
 
 func (d *DashboardState) ApplyRepositoryOriginFailure(repositoryID string, message string) {
-	d.underOverlays(func() {
-		if mode, ok := d.mode.(ModeRepositoryOrigin); ok && mode.repositoryID == repositoryID {
-			mode.error = &message
-			mode.form.Focus(DialogControlField)
-			mode.form.RevealTop()
-		}
-	})
+	if mode, ok := openMode[ModeRepositoryOrigin](d.mode); ok && mode.repositoryID == repositoryID {
+		mode.error = &message
+		mode.form.Focus(DialogControlField)
+		mode.form.RevealTop()
+	}
 }
 
 func (d *DashboardState) handleRepositoryOriginEvent(event tea.Msg, dialog RepositoryOriginDialog) DashboardAction {

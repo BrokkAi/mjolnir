@@ -244,3 +244,70 @@ func TestLaunchCheckUnderSettings(t *testing.T) {
 		}
 	}
 }
+
+func resumeOrigin(t *testing.T, duringSettings bool) (*DashboardState, *ResumeWizard) {
+	t.Helper()
+	d := dashboardWithSession(stoppedSession())
+	launch := resumeLaunch(t, pressResume(t, d))
+	draft := resumeWizard(d)
+	if duringSettings {
+		openSettingsFromLaunchFailure(t, d)
+	}
+	d.ShowRepositoryOriginDialog("session-1", "hel", "b41dc78", "old", "configured", launch)
+	return d, draft
+}
+
+func TestResumeOriginDestinationChanged(t *testing.T) {
+	for _, change := range []string{"host", "target", "profile", "no targets", "no profiles", "submitted"} {
+		for _, when := range []string{"before", "during"} {
+			if change == "submitted" && when == "during" {
+				continue
+			}
+			t.Run(change+"/"+when, func(t *testing.T) {
+				d, draft := resumeOrigin(t, when == "during")
+				if when == "before" {
+					if change == "submitted" {
+						d.HandlePaste("owner/repo")
+						if _, ok := d.HandleKey(key(tea.KeyEnter)).(DashboardActionReplaceResumeRepositoryOrigin); !ok {
+							t.Fatal("replacement not submitted")
+						}
+					}
+					openSettingsFromLaunchFailure(t, d)
+				}
+				generation := d.SessionPreflightGeneration()
+				changed := config()
+				switch change {
+				case "host", "submitted":
+					changed.Targets["podman"] = containerTarget("elsewhere", "image")
+				case "target":
+					delete(changed.Targets, "podman")
+					changed.Targets["spare"] = containerTarget("", "image")
+				case "profile":
+					delete(changed.Profiles, draft.destinationProfile())
+				case "no targets":
+					clear(changed.Targets)
+				case "no profiles":
+					clear(changed.Profiles)
+				}
+				d.SetupSaved(d.mode.(ModeSetup).generation, changed, false, nil)
+				if d.LaunchCheckCurrent(generation) {
+					t.Error("old origin check can still launch")
+				}
+				if change == "no targets" || change == "no profiles" {
+					wzInDashboard(t, d)
+					return
+				}
+				if mode, ok := d.mode.(ModeResume); !ok || mode.ResumeWizard != draft {
+					t.Fatalf("want original Resume, got %T", d.mode)
+				}
+				if change == "profile" {
+					if draft.step != WizardStepProfile || !d.profileOffered(draft.destinationProfile()) {
+						t.Fatalf("step %v profile %q", draft.step, draft.destinationProfile())
+					}
+				} else if draft.step != WizardStepTarget || (change == "target" && draft.TargetID(d) != "spare") {
+					t.Fatalf("step %v target %q", draft.step, draft.TargetID(d))
+				}
+			})
+		}
+	}
+}

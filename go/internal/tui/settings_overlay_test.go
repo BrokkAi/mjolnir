@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"errors"
 	"testing"
 
 	tea "charm.land/bubbletea/v2"
@@ -106,6 +107,9 @@ func TestRemoteRepairUnderSettings(t *testing.T) {
 					changed.Bundles = config().Bundles
 					changed.Bundles["hel"].Repositories[0].Github = new("someone/else")
 				}
+				if d.WizardConfigPending(d.mode.(ModeSetup).generation, changed) != (change != "unchanged") {
+					t.Fatal("unexpected wait for the saved launch inputs")
+				}
 				d.SetConfig(changed)
 				if !isMode[ModeSetup](d.mode) {
 					t.Fatalf("lost Settings, got %T", d.mode)
@@ -169,5 +173,46 @@ func TestRawConversionUnderSettings(t *testing.T) {
 	d.SetupSaved(d.mode.(ModeSetup).generation, changed, false, nil)
 	if mode, ok := d.mode.(ModeResume); !ok || mode.ResumeWizard != draft || draft.step != WizardStepTarget {
 		t.Fatalf("stale conversion after target change: got %T at step %v", d.mode, draft.step)
+	}
+}
+
+func TestResumeOriginSettings(t *testing.T) {
+	for _, exit := range []string{"Save", "Discard", "failed Save"} {
+		t.Run(exit, func(t *testing.T) {
+			d, draft := resumeOrigin(t, false)
+			d.HandlePaste("/srv/b")
+			d.HandleKey(dialogsControlKey(' '))
+			context := d.PathInputContext()
+			openSettingsFromLaunchFailure(t, d)
+			d.ApplyPathCompletions(context, "/srv/b", core.PathCompletion{Candidates: []string{"/srv/bifrost/", "/srv/bridge/"}}, nil)
+			setupChoose(t, d, "phone")
+			setupChoose(t, d, "enabled")
+			d.HandleKey(key(tea.KeyEscape))
+			if exit != "Discard" {
+				save, saved := setupSave(t, d, "Save and Close")
+				if exit == "Save" {
+					d.SetupSaved(save.Generation, saved, false, nil)
+				} else {
+					d.SetupSaved(save.Generation, saved, false, errors.New("offline"))
+					if !isMode[ModeSetup](d.mode) {
+						t.Fatal("failed Save closed Settings")
+					}
+				}
+			}
+			if exit != "Save" {
+				d.HandleKey(key(tea.KeyEscape))
+				d.HandleKey(key(tea.KeyRight))
+				d.HandleKey(key(tea.KeyEnter))
+			}
+			origin := dialogsRepositoryOrigin(t, d)
+			if origin.replacement.Value() != "/srv/b" || !origin.replacement.IsCompleting() {
+				t.Fatal("lost typed path or its completion")
+			}
+			d.underOverlays(func() {
+				if d.openWizard() != draft {
+					t.Errorf("expected Resume under origin, got %T", d.mode)
+				}
+			})
+		})
 	}
 }

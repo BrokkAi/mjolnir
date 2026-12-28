@@ -1115,10 +1115,13 @@ type pendingRuntimeUpdate struct {
 // reason an imported session could not be opened.
 const runtimeConfirmationMissing = "The operation was saved, but the runtime feed has not confirmed it. Reconnect to refresh the view before retrying"
 
-// awaitingRuntime is Rust's `DashboardIoUpdate::awaiting_runtime`: whether
-// update refers to objects the runtime feed has not delivered yet.
-func awaitingRuntime(update dashboardIoUpdate, config *core.Config, state *core.StateState) bool {
+// awaitingRuntime reports whether the operation needs a change to the
+// runtime view before the dashboard can act on its result.
+func (c *dashboardContext) awaitingRuntime(update dashboardIoUpdate) bool {
+	config := &c.controller.Config
 	switch update := update.(type) {
+	case dashboardIoUpdateSetupSaved:
+		return update.err == nil && c.dashboard.WizardConfigPending(update.generation, update.config)
 	case dashboardIoUpdateCreatedBundle:
 		if update.err != nil {
 			return false
@@ -1140,7 +1143,7 @@ func awaitingRuntime(update dashboardIoUpdate, config *core.Config, state *core.
 		// An ended launch has nothing left to show in the session list, and
 		// a session whose launch failed may never reach the feed.
 		registered, ok := update.update.(dashboardCreateSessionUpdateRegistered)
-		return ok && !registered.registered.ended && !state.Sessions.ContainsKey(registered.registered.session.ID)
+		return ok && !registered.registered.ended && !c.controller.State.Sessions.ContainsKey(registered.registered.session.ID)
 	default:
 		return false
 	}
@@ -1245,7 +1248,10 @@ func (c *dashboardContext) applyDashboardIoUpdate(update dashboardIoUpdate) {
 			return
 		}
 	}
-	if awaitingRuntime(update, &c.controller.Config, &c.controller.State) {
+	if c.awaitingRuntime(update) {
+		if _, saved := update.(dashboardIoUpdateSetupSaved); saved {
+			c.dashboard.PauseWizardLaunch()
+		}
 		c.pendingRuntimeUpdates = append(c.pendingRuntimeUpdates, pendingRuntimeUpdate{
 			notice:   c.dashboard.SetNotice(l10n.T("Saved; waiting for the runtime view…")),
 			update:   update,

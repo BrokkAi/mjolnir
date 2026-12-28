@@ -715,21 +715,12 @@ func (d *DashboardState) applySessionMountPreflightFailure(source string, messag
 	}
 }
 
-// LaunchCheckCurrent reports whether what asked for the launch check of
-// generation still waits for it: the wizard, or the dialog that asked for a
-// moved origin in its place, on screen or under overlays. Opening a wizard
-// starts a new generation, so the wizard found is the one that asked.
+// LaunchCheckCurrent reports whether the wizard that requested this check
+// is still waiting for it, on screen or under overlays.
 func (d *DashboardState) LaunchCheckCurrent(generation uint64) (current bool) {
-	if generation != d.sessionPreflightGeneration {
-		return false
+	if generation == d.sessionPreflightGeneration {
+		d.underOverlays(func() { current = d.openWizard() != nil })
 	}
-	d.underOverlays(func() {
-		switch d.mode.(type) {
-		case ModeNew, ModeResume, ModeRepositoryOrigin:
-			current = true
-		default:
-		}
-	})
 	return current
 }
 

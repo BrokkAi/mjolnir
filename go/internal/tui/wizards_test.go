@@ -11522,3 +11522,49 @@ func TestProjectDisplayWizardSource(t *testing.T) {
 		t.Fatalf("wizard source = %q", got)
 	}
 }
+
+func TestResumeOriginReplacement(t *testing.T) {
+	for _, result := range []string{"failure", "next", "ready"} {
+		t.Run(result, func(t *testing.T) {
+			d, _ := resumeOrigin(t, false)
+			d.HandlePaste("owner/repo")
+			check := d.HandleKey(key(tea.KeyEnter)).(DashboardActionReplaceResumeRepositoryOrigin)
+			generation := d.SessionPreflightGeneration()
+			d.ShowImportFailure("unrelated")
+			if !d.LaunchCheckCurrent(generation) {
+				t.Fatal("lost replacement check")
+			}
+			switch result {
+			case "failure":
+				d.ApplyRepositoryOriginFailure("hel", "absent")
+			case "next":
+				d.ShowRepositoryOriginDialog("session-1", "other", "abcdef", "old", "configured", check.Launch)
+			case "ready":
+				d.FinishLaunchCheck()
+			}
+			if !isMode[ModeConfirm](d.mode) {
+				t.Fatal("lost import confirmation")
+			}
+			d.HandleKey(key(tea.KeyEscape))
+			if result == "ready" {
+				wzInDashboard(t, d)
+				if d.LaunchCheckCurrent(generation) {
+					t.Fatal("duplicate Ready accepted")
+				}
+				return
+			}
+			origin := dialogsRepositoryOrigin(t, d)
+			if result == "failure" {
+				if origin.error == nil || *origin.error != "absent" || origin.replacement.Value() != "owner/repo" {
+					t.Fatal("missing inline error or typed replacement")
+				}
+				return
+			}
+			if origin.repositoryID != "other" || origin.replacement.Value() != "" {
+				t.Fatal("expected fresh prompt for next repository")
+			}
+			d.HandleKey(key(tea.KeyEscape))
+			wzInDashboard(t, d)
+		})
+	}
+}

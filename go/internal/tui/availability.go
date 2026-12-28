@@ -556,17 +556,72 @@ func (d *DashboardState) openWizardChoices() (choices wizardChoices) {
 	return choices
 }
 
+// WizardConfigPending reports whether a Settings acknowledgement got ahead
+// of the runtime feed for a choice this wizard holds. Compare only the
+// selected inputs. The feed alone installs configuration and reconciles them.
+func (d *DashboardState) WizardConfigPending(generation uint64, saved core.Config) (pending bool) {
+	if dialog := setupDialogMut(d.mode); dialog == nil || dialog.generation != generation {
+		return false
+	}
+	d.underOverlays(func() {
+		wizard := d.openWizard()
+		if wizard == nil {
+			return
+		}
+		current := d.config.Get()
+		targetID := wizard.TargetID(d)
+		var profileID string
+		switch mode := d.mode.(type) {
+		case ModeResume:
+			if mode.destinationLocked() || mode.launchSubmitted() {
+				return
+			}
+			profileID = mode.destinationProfile()
+		case ModeNew:
+			profileID, _ = mode.selectedProfileID(d)
+			pending = mode.profile.AutoPrimary && d.newWizardHasAutoPrimary() && !saved.Subagents.PrimaryConfigured()
+			if mode.goDirectory == "" && !core.IsBareProjectTarget(current.Targets[targetID]) {
+				pending = pending || !reflect.DeepEqual(current.Bundles[mode.bundle], saved.Bundles[mode.bundle])
+			}
+		default:
+		}
+		before, enabled := current.EnabledTarget(targetID)
+		if _, explicit := saved.Targets[targetID]; !explicit {
+			saved = saved.WithLocalTargets()
+		}
+		after, available := saved.EnabledTarget(targetID)
+		_, hadProfile := current.EnabledProfile(profileID)
+		_, hasProfile := saved.EnabledProfile(profileID)
+		pending = pending || enabled && (!available || !core.SameTargetMachine(before, after)) ||
+			hadProfile && !hasProfile
+	})
+	return pending
+}
+
+// PauseWizardLaunch expires preflight results and prompts as soon as a
+// successful save changes their inputs, even if the feed is still catching up.
+func (d *DashboardState) PauseWizardLaunch() {
+	d.underOverlays(func() {
+		if wizard := d.openWizard(); wizard != nil {
+			wizard.NoteDraftChange(d, DraftChangeTargetSelected)
+		}
+	})
+}
+
+// A non-nil generation ties the overlay to a particular launch draft.
+type modeUpdate func(previous Mode, generation *uint64) Mode
+
 // A modeOverlay owns the mode it will return to. A result may change that
 // mode, including replacing or closing it, without disturbing the overlay.
 //
 //sumtype:decl
 type modeOverlay interface {
 	Mode
-	updatePrevious(func(Mode) Mode)
+	updatePrevious(modeUpdate)
 }
 
-func (s *SetupDialog) updatePrevious(update func(Mode) Mode) {
-	s.previous = update(s.previous)
+func (s *SetupDialog) updatePrevious(update modeUpdate) {
+	s.previous = update(s.previous, nil)
 }
 
 // visitModes walks from the screen down until visit accepts a mode. The
@@ -577,12 +632,11 @@ func visitModes(mode Mode, dashboard *DashboardState, visit func(Mode) (Mode, bo
 		return next
 	}
 	if overlay, ok := mode.(modeOverlay); ok {
-		overlay.updatePrevious(func(previous Mode) Mode {
+		overlay.updatePrevious(func(previous Mode, generation *uint64) Mode {
 			next := visitModes(previous, dashboard, visit)
 			// A prompt about one launch cannot follow a changed draft.
 			// Unwind past it, retaining any unrelated dialogs above it.
-			if c, ok := overlay.(ModeConfirm); ok && dashboard != nil && c.preflightGeneration != nil &&
-				*c.preflightGeneration != dashboard.SessionPreflightGeneration() {
+			if dashboard != nil && generation != nil && *generation != dashboard.SessionPreflightGeneration() {
 				mode = next
 			}
 			return next
