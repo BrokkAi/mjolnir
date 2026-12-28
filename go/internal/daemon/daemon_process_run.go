@@ -219,6 +219,9 @@ func RunDaemonProcess(ctx context.Context, launchID *string, logFile *string) er
 	default:
 		panic("admitted launch decision")
 	}
+	if err := controller.RecoverDestinationExportOnStartup(); err != nil {
+		return err
+	}
 	// A destroy that finds no database must publish its record before this open.
 	databaseWriter, err := guard.StartDatabaseWriter()
 	fence.Drop()

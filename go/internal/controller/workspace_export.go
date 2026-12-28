@@ -205,7 +205,7 @@ func ExportWorkspace(ctx context.Context, o WorkspaceExportOptions, daemon Migra
 	if err = lockStore(dst, true); err != nil {
 		return nil, err
 	}
-	if err = recoverInterruptedDestinationPublish(dst); err != nil {
+	if _, err = recoverInterruptedDestinationPublish(dst); err != nil {
 		return nil, err
 	}
 	if err = checkExportDestination(dst); err != nil {
@@ -531,58 +531,72 @@ func preflightExportDestination(dst core.DataLayout) error {
 	return nil
 }
 
-func recoverInterruptedDestinationPublish(dst core.DataLayout) error {
+// RecoverDestinationExportOnStartup shares publication recovery with
+// ExportWorkspace so daemon startup never initializes an empty database
+// over an interrupted workspace export.
+func RecoverDestinationExportOnStartup() error {
+	incomplete, err := recoverInterruptedDestinationPublish(core.CurrentDataLayout())
+	if err != nil {
+		return err
+	}
+	if incomplete {
+		return errors.New("cleaned up an interrupted workspace export for this instance; retry mj workspaces export to populate it, or start the instance again to create an empty store")
+	}
+	return nil
+}
+
+func recoverInterruptedDestinationPublish(dst core.DataLayout) (recoveredIncomplete bool, err error) {
 	markers, err := exportPublishMarkers(dst)
 	if err != nil || len(markers) == 0 {
-		return err
+		return false, err
 	}
 	_, err = os.Lstat(dst.Database())
 	if err != nil && !os.IsNotExist(err) {
-		return err
+		return false, err
 	}
 	published := err == nil
 	if !published {
 		if err = checkExportMetadata(dst); err != nil {
-			return err
+			return false, err
 		}
 	}
 	for _, marker := range markers {
 		data, e := os.ReadFile(marker)
 		if e != nil {
-			return e
+			return false, e
 		}
 		var m exportPublishManifest
 		if e = json.Unmarshal(data, &m); e != nil {
-			return fmt.Errorf("read %s: %w", marker, e)
+			return false, fmt.Errorf("read %s: %w", marker, e)
 		}
 		if !strings.HasPrefix(m.StageDir, exportStagePrefix) || core.ValidateWorkerRootFileName(m.StageDir) != nil {
-			return fmt.Errorf("invalid export stage %q", m.StageDir)
+			return false, fmt.Errorf("invalid export stage %q", m.StageDir)
 		}
 		if e = core.RejectSymlinks(dst.Root(), m.StageDir, true); e != nil {
-			return e
+			return false, e
 		}
 		if !published {
 			for _, rel := range m.OwnedPaths {
 				top, _, _ := strings.Cut(rel, string(filepath.Separator))
 				if !filepath.IsLocal(rel) || filepath.Clean(rel) != rel || (top != "sessions" && top != "tool-details" && top != "session-mirrors") {
-					return fmt.Errorf("invalid export path %q", rel)
+					return false, fmt.Errorf("invalid export path %q", rel)
 				}
 				if e = core.RejectSymlinks(dst.Root(), rel, true); e != nil {
-					return e
+					return false, e
 				}
 			}
 			if e = rollbackExportPaths(dst, m.OwnedPaths); e != nil {
-				return e
+				return false, e
 			}
 		}
 		if e = os.RemoveAll(filepath.Join(dst.Root(), m.StageDir)); e != nil {
-			return e
+			return false, e
 		}
 		if e = finishExportPublish(marker, dst.Root()); e != nil {
-			return e
+			return false, e
 		}
 	}
-	return nil
+	return !published, nil
 }
 
 func rollbackExportPaths(dst core.DataLayout, owned []string) error {

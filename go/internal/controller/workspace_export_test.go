@@ -314,31 +314,80 @@ func TestExportWorkspaceKeepS3(t *testing.T) {
 	}
 }
 
+func simulateInterruptedExport(t *testing.T, dst core.DataLayout, state string) (marker, stage string) {
+	t.Helper()
+	stage = exportStagePrefix + "test"
+	marker = filepath.Join(dst.Root(), exportPublishPrefix+"test.json")
+	m := exportPublishManifest{StageDir: stage}
+	for _, root := range []string{"tool-details", "sessions", "session-mirrors"} {
+		rel := filepath.Join(root, "sample")
+		m.OwnedPaths = append(m.OwnedPaths, root, rel)
+		staged := filepath.Join(dst.Root(), stage, rel)
+		exportTestCheck(t, core.AtomicWrite(staged, []byte("sample")))
+		exportTestCheck(t, os.Mkdir(filepath.Join(dst.Root(), root), 0700))
+		exportTestCheck(t, os.Link(staged, filepath.Join(dst.Root(), rel)))
+	}
+	switch state {
+	case "published":
+		exportTestCheck(t, store.InitializeEmptyStoreAt(dst.Database()))
+	case "invalid path":
+		m.OwnedPaths = append(m.OwnedPaths, "sessions"+string(filepath.Separator)+".."+string(filepath.Separator)+"other")
+	}
+	data, err := json.Marshal(m)
+	exportTestCheck(t, err)
+	exportTestCheck(t, core.AtomicWrite(marker, data))
+	return marker, stage
+}
+
+func TestExportWorkspaceStartupRecovery(t *testing.T) {
+	for _, state := range []string{"partial", "published"} {
+		t.Run(state, func(t *testing.T) {
+			src, o := exportTestSetup(t)
+			dst := core.DataLayoutAt(*o.DestDataDir)
+			marker, stage := simulateInterruptedExport(t, dst, state)
+			t.Setenv("MJ_DATA_DIR", dst.Root())
+			err := RecoverDestinationExportOnStartup()
+			if state == "partial" {
+				if err == nil || !strings.Contains(err.Error(), "retry mj workspaces export") {
+					t.Fatalf("expected retry notice: %v", err)
+				}
+			} else {
+				exportTestCheck(t, err)
+			}
+			exportTestCheck(t, exportAbsent(marker))
+			exportTestCheck(t, exportAbsent(filepath.Join(dst.Root(), stage)))
+			for _, path := range []string{dst.ToolDetailsDir(), dst.SessionsDir(), dst.SessionMirrorBuildDir("", "")} {
+				if state == "partial" {
+					exportTestCheck(t, exportAbsent(path))
+					continue
+				}
+				got, e := os.ReadFile(filepath.Join(path, "sample"))
+				exportTestCheck(t, e)
+				if string(got) != "sample" {
+					t.Fatalf("changed published payload in %s", path)
+				}
+			}
+			if state == "published" {
+				_, err = store.ReadSchemaStateAt(dst.Database())
+				exportTestCheck(t, err)
+				return
+			}
+			exportTestCheck(t, exportAbsent(dst.Database()))
+			// A deliberate second launch may now create a new store.
+			exportTestCheck(t, RecoverDestinationExportOnStartup())
+			t.Setenv("MJ_DATA_DIR", src.Root())
+			_, err = ExportWorkspace(t.Context(), o, &exportTestDaemon{})
+			exportTestCheck(t, err)
+		})
+	}
+}
+
 func TestExportWorkspaceRecoverPublication(t *testing.T) {
 	for _, state := range []string{"partial", "published", "invalid path"} {
 		t.Run(state, func(t *testing.T) {
 			_, o := exportTestSetup(t)
 			dst := core.DataLayoutAt(*o.DestDataDir)
-			stage := exportStagePrefix + "test"
-			marker := filepath.Join(dst.Root(), exportPublishPrefix+"test.json")
-			m := exportPublishManifest{StageDir: stage}
-			for _, root := range []string{"tool-details", "sessions", "session-mirrors"} {
-				rel := filepath.Join(root, "sample")
-				m.OwnedPaths = append(m.OwnedPaths, root, rel)
-				staged := filepath.Join(dst.Root(), stage, rel)
-				exportTestCheck(t, core.AtomicWrite(staged, []byte("sample")))
-				exportTestCheck(t, os.Mkdir(filepath.Join(dst.Root(), root), 0700))
-				exportTestCheck(t, os.Link(staged, filepath.Join(dst.Root(), rel)))
-			}
-			switch state {
-			case "published":
-				exportTestCheck(t, store.InitializeEmptyStoreAt(dst.Database()))
-			case "invalid path":
-				m.OwnedPaths = append(m.OwnedPaths, "sessions"+string(filepath.Separator)+".."+string(filepath.Separator)+"other")
-			}
-			data, err := json.Marshal(m)
-			exportTestCheck(t, err)
-			exportTestCheck(t, core.AtomicWrite(marker, data))
+			marker, stage := simulateInterruptedExport(t, dst, state)
 			d := &exportTestDaemon{}
 			r, err := ExportWorkspace(t.Context(), o, d)
 			if state == "partial" {

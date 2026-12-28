@@ -95,6 +95,28 @@ INSERT INTO history_messages(id,session_id,item_key,sort_pos,role,text) VALUES(7
 	check(err)
 	check(c.Close())
 	run("src", "workspaces", "list", "--json")
+	// Simulate a crash between hard-linking a payload and publishing the database.
+	stage := ".mj-workspace-export-stage.interrupted"
+	rel := filepath.Join("sessions", archive)
+	staged := filepath.Join(dst.Root(), stage, rel)
+	marker := filepath.Join(dst.Root(), ".mj-export-publish.interrupted.json")
+	manifest, err := json.Marshal(map[string]any{"StageDir": stage, "OwnedPaths": []string{"sessions", rel}})
+	check(err)
+	check(core.AtomicWrite(staged, data))
+	check(core.AtomicWrite(marker, manifest))
+	check(os.Mkdir(dst.SessionsDir(), 0700))
+	check(os.Link(staged, filepath.Join(dst.Root(), rel)))
+	cmd := ownTestDaemons(mjCommand(t, "--instance", "dst", "workspaces", "list"))
+	out, err := core.RunWithInput(cmd, nil)
+	check(err)
+	if out.Status.Success() || !strings.Contains(string(out.Stderr), "interrupted workspace export") {
+		t.Fatalf("startup after interrupted export: %s %s", out.Stderr, out.Stdout)
+	}
+	for _, path := range []string{dst.Database(), dst.SessionsDir(), filepath.Join(dst.Root(), stage), marker} {
+		if _, err := os.Lstat(path); !os.IsNotExist(err) {
+			t.Fatalf("expected %s to be absent: %v", path, err)
+		}
+	}
 	output := run("src", "workspaces", "export", "move-ws", "--dest-instance", "dst", "--remove", "--json")
 	var r controller.WorkspaceExportResult
 	check(json.Unmarshal([]byte(output), &r))

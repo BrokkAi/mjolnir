@@ -264,7 +264,7 @@ func (p *WorkspaceExportPlan) checkRelations(q Queryer) error {
 			return fmt.Errorf("%s: %w", label, err)
 		}
 		if label == "session_keep_s3" {
-			return fmt.Errorf("session %s still has EC2 keep data or cleanup in S3; recover any needed keep files on the source instance, suspend the session, wait for S3 cleanup to finish, and retry export", id)
+			return fmt.Errorf("session %s still has EC2 keep data or cleanup in S3; resume it on the source instance if needed to save keep files, then suspend or destroy it, wait for S3 cleanup to finish, and retry export", id)
 		}
 		return fmt.Errorf("cannot export workspace %s: %s (%s)", w, label, id)
 	}
