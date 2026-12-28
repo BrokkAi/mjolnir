@@ -2872,14 +2872,14 @@ func (r *DurableRelay) holdFailedPlan(commandID string) error {
 	if d.State != core.RelayDispatchStateInFlight || !d.EnteringPlan {
 		return nil
 	}
-	return r.holdForPlanDecision()
+	return r.holdForPlanDecision(core.AskPlan)
 }
 
-func (r *DurableRelay) holdForPlanDecision() error {
-	if r.snapshot.PlanDecisionPending() {
+func (r *DurableRelay) holdForPlanDecision(pending core.PlanRequirement) error {
+	if r.snapshot.Config[core.PlanRecoveryID] == string(pending) {
 		return nil
 	}
-	_, err := r.appendRelayEvent(nil, core.RelayObservationConfigurationUpdated{Key: core.PlanRecoveryID, Value: string(core.AskPlan)})
+	_, err := r.appendRelayEvent(nil, core.RelayObservationConfigurationUpdated{Key: core.PlanRecoveryID, Value: string(pending)})
 	return err
 }
 

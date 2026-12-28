@@ -2142,19 +2142,22 @@ func TestRelaySeedPreservesPendingPlanDecision(t *testing.T) {
 	harness := core.HarnessKindCodex
 	var snapshot core.CanonicalSessionSnapshot
 	snapshot.EventFrontierDigest = core.RelayEventGenesisDigest
-	snapshot.Session.Configuration.Values = map[string]any{
-		core.PlanRecoveryID:       "pending",
-		harness.PlanSelectorKey(): harness.PlanModeID(),
-		"model":                   "saved",
-	}
-	for _, continuity := range []bool{true, false} {
-		seed := checkpointMust(RelaySeedForRestore(&snapshot, harness, continuity, QueueRestorePolicyRestore))(t)
-		want := map[string]string{core.PlanRecoveryID: "pending"}
-		if continuity {
-			want["model"] = "saved"
+	for _, pending := range []core.PlanRequirement{core.AskPlan, core.AskPlanUnavailable} {
+		snapshot.Session.Configuration.Values = map[string]any{
+			core.PlanRecoveryID:       string(pending),
+			harness.PlanSelectorKey(): harness.PlanModeID(),
+			"model":                   "saved",
 		}
-		if !reflect.DeepEqual(seed.AcceptedConfig, want) {
-			t.Fatalf("continuity=%t: accepted config = %v, want %v", continuity, seed.AcceptedConfig, want)
+		for _, continuity := range []bool{true, false} {
+			seed := checkpointMust(RelaySeedForRestore(&snapshot, harness, continuity, QueueRestorePolicyRestore))(t)
+			want := map[string]string{core.PlanRecoveryID: string(core.AskPlan)}
+			if continuity {
+				want[core.PlanRecoveryID] = string(pending)
+				want["model"] = "saved"
+			}
+			if !reflect.DeepEqual(seed.AcceptedConfig, want) {
+				t.Fatalf("pending=%s continuity=%t: accepted config = %v, want %v", pending, continuity, seed.AcceptedConfig, want)
+			}
 		}
 	}
 }

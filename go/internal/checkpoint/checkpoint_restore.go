@@ -101,13 +101,15 @@ func RelaySeedForRestore(canonical *core.CanonicalSessionSnapshot, harness core.
 		seed.NotificationStack = canonical.NotificationStack
 		seed.AcceptedConfig = accepted
 	}
-	if canonical.Session.Configuration.Values[core.PlanRecoveryID] == string(core.AskPlan) {
+	saved, _ := canonical.Session.Configuration.Values[core.PlanRecoveryID].(string)
+	if pending := core.PlanRequirement(saved); pending.DecisionPending() {
 		// Await the existing decision even if the archived mode still says Plan.
 		if !nativeContinuity {
 			seed.AcceptedConfig = make(map[string]string)
+			pending = core.AskPlan // capabilities belong to the old native session
 		}
 		delete(seed.AcceptedConfig, harness.PlanSelectorKey())
-		seed.AcceptedConfig[core.PlanRecoveryID] = string(core.AskPlan)
+		seed.AcceptedConfig[core.PlanRecoveryID] = string(pending)
 	} else if _, plan := accepted[harness.PlanSelectorKey()]; plan && !nativeContinuity {
 		// The destination must resolve its own Plan control before reporting a mode.
 		seed.AcceptedConfig = map[string]string{core.PlanRecoveryID: string(core.RestorePlan)}

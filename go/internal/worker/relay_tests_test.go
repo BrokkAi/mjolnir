@@ -790,10 +790,11 @@ func TestRejectedLivePlanHoldsQueuedPrompt(t *testing.T) {
 	relay := rtMust(openRelayForHarness(t, t.TempDir(), session, "test", core.HarnessKindCodex, nil))
 	rtNoErr(relay.AdoptLaunch(&core.WorkerLaunchConfig{Harness: core.HarnessKindCodex}))
 	submitRelay(relay, "enable-plan", setConfig("collaboration_mode", "plan"))
+	submitRelay(relay, "after-plan", prompt("review the proposed changes"))
 	claimed := rtMust(relay.ClaimPendingCommands(true))
 	rtEqual(t, len(claimed), 1)
 	rtEqual(t, claimed[0].CommandID, "enable-plan")
-	submitRelay(relay, "after-plan", prompt("review the proposed changes"))
+	rtNoClaims(t, relay)
 	rtEqual(t, queuedCommandIDs(relay), []string{"after-plan"})
 
 	rtMust(relay.RecordCommandRejected("enable-plan", core.OutcomeReasonCommandFailed, "Plan unavailable"))

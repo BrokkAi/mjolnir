@@ -50,6 +50,8 @@ func TestFreshNativeRestorePlanBeforeQueuedPrompt(t *testing.T) {
 		// to case, and the archive must keep that value.
 		{"CodexOtherCase", []core.RelayCommand{core.RelayCommandSetConfig{Key: "collaboration_mode", Value: "PLAN"}}, "plan"},
 		{"PlanUnavailable", []core.RelayCommand{codexPlan}, "default"},
+		{"PlanUnavailableResume", []core.RelayCommand{codexPlan}, "default"},
+		{"CodexUnchanged", []core.RelayCommand{codexPlan}, "default"},
 		{"PlanRefused", []core.RelayCommand{plan}, "auto"},
 		{"PlanNotApplied", []core.RelayCommand{plan}, "auto"},
 		{"TransportLost", []core.RelayCommand{plan}, "plan"},
@@ -112,7 +114,7 @@ func TestFreshNativeRestorePlanBeforeQueuedPrompt(t *testing.T) {
 				"DroppedSelector": "", "CodexDroppedSelector": "",
 				"DroppedSelectorAnnounced": "", "CodexDroppedSelectorAnnounced": "",
 				"Substitute": "acceptEdits", "CodexSubstitute": "acceptEdits", "CodexSubstituteCanonical": "acceptEdits",
-				"ClaudeUnchanged": "auto",
+				"ClaudeUnchanged": "auto", "CodexUnchanged": "default",
 			}[tc.name]
 			set := fmt.Sprintf("elif key == '%s':\n            mode = value", key)
 			switch strings.TrimPrefix(tc.name, "Codex") {
@@ -131,7 +133,7 @@ func TestFreshNativeRestorePlanBeforeQueuedPrompt(t *testing.T) {
 def options():
     return [o for o in all_options() if o['id'] != DROP]
 def all_options():`).Replace(source)
-			case "ClaudeUnchanged":
+			case "ClaudeUnchanged", "Unchanged":
 				source = strings.Replace(source, set, set+" if value != 'plan' else mode", 1)
 			case "Substitute", "SubstituteAlias", "SubstituteCanonical":
 				if tc.name == "CodexSubstituteAlias" {
@@ -322,7 +324,7 @@ def all_options():`).Replace(source)
 			relay = sessionConfigOpenRelay(t, journal)
 			start := func(bridge string) {
 				t.Helper()
-				boot := acceptedConfigForBoot(&config, relay, nil)
+				boot := acceptedConfigForBoot(&config, relay, spec.ResumeSession)
 				spec.AcceptedConfig = NewShared(boot.AcceptedSessionConfig)
 				spec.RestorePlan = boot.restorePlan
 				spec.Args = []string{sessionConfigScript(t, root, "restored.py", bridge)}
@@ -338,10 +340,16 @@ def all_options():`).Replace(source)
 				}
 				if wantWarning != "" {
 					wantPlan = core.AskPlan
+					if strings.HasPrefix(tc.name, "PlanUnavailable") {
+						wantPlan = core.AskPlanUnavailable
+					}
 				}
 				for {
 					switch e := next().(type) {
 					case core.RuntimeEventSessionStarted:
+						if e.Resumed != (spec.ResumeSession != nil) || e.Resumed && e.NativeSessionID != *spec.ResumeSession {
+							t.Fatalf("unexpected native open: %+v", e)
+						}
 						if e.Plan != wantPlan {
 							t.Errorf("started with Plan %q, want %q", e.Plan, wantPlan)
 						}
@@ -355,12 +363,22 @@ def all_options():`).Replace(source)
 						if (warning == "") != (wantWarning == "") || !strings.Contains(warning, wantWarning) {
 							t.Errorf("Plan warning before dispatch = %q, want %q", warning, wantWarning)
 						}
-						if (question != "") != (wantWarning != "") {
+						if (question != "") != (wantWarning != "" || spec.ResumeSession != nil) {
 							t.Fatalf("question %q for warning %q", question, warning)
 						}
 						if question != "" {
-							if got := acceptedConfigForBoot(&config, relay, nil).restorePlan; got != core.AskPlan {
+							if got := acceptedConfigForBoot(&config, relay, spec.ResumeSession).restorePlan; got != wantPlan {
 								t.Fatalf("unanswered Plan = %q", got)
+							}
+							if tc.name == "PlanUnavailableResume" && spec.ResumeSession == nil {
+								assertHeld()
+								runtime.stop(t)
+								relay.Shutdown()
+								relay = sessionConfigOpenRelay(t, journal)
+								spec.ResumeSession = sessionConfigString("replacement")
+								warning, wantWarning, question = "", "", ""
+								start(bridge)
+								continue
 							}
 							if tc.name == "PlanRefused" {
 								for _, answer := range []core.ElicitationResponse{{Action: core.ElicitationResponseDecline}, planRecoveryChoice("retry")} {
@@ -440,13 +458,14 @@ def all_options():`).Replace(source)
 				if acceptedConfigForBoot(&config, relay, nil).restorePlan != core.RestorePlan {
 					t.Error("interrupted restore forgot Plan")
 				}
-			case "PlanUnavailable", "PlanRefused", "PlanNotApplied", "GrokJournal":
+			case "PlanUnavailable", "PlanUnavailableResume", "PlanRefused", "PlanNotApplied", "GrokJournal":
 				bridge, warning := source, ""
 				switch tc.name {
-				case "PlanUnavailable":
+				case "PlanUnavailable", "PlanUnavailableResume":
 					// Permission mode remains available, but Codex no longer exposes collaboration_mode.
 					bridge = strings.ReplaceAll(source, "'configOptions':options()", "'configOptions':[o for o in options() if o['id'] != 'collaboration_mode']")
 					bridge = strings.ReplaceAll(bridge, "'plan',", "")
+					bridge = strings.NewReplacer("RESUME_PLAN = False", "RESUME_PLAN = True", "mode = 'plan'", "assert params['sessionId'] == session").Replace(bridge)
 					warning = "this session does not offer it"
 				case "PlanRefused":
 					bridge = strings.NewReplacer("value == 'auto' and REFUSE_AUTO", "value == 'plan'", "Cannot set permission mode to auto: this bridge refuses it", "Plan requires another model").Replace(source)
@@ -456,6 +475,7 @@ def all_options():`).Replace(source)
 					warning = "acknowledged"
 				}
 				freshOpen(bridge, warning)
+				spec.ResumeSession = nil
 				if tc.name == "PlanUnavailable" {
 					project()
 					if _, ok := m.Configuration.Values["collaboration_mode"]; ok {
@@ -985,17 +1005,24 @@ func TestPlanAtBootWithoutNativeContinuity(t *testing.T) {
 
 func TestPlanRecoveryContinueAfterNativeResumeInPlan(t *testing.T) {
 	for _, tc := range []struct {
-		harness core.HarnessKind
-		want    string
+		harness   core.HarnessKind
+		want      string
+		unchanged bool
 	}{
-		{core.HarnessKindClaude, "auto"},
-		{core.HarnessKindCodex, "default"},
-		{core.HarnessKindCodex, ""}, // native load omits the selector
+		{core.HarnessKindClaude, "auto", false},
+		{core.HarnessKindCodex, "default", false},
+		{core.HarnessKindCodex, "default", true},
+		{core.HarnessKindKimi, "default", true},
+		{core.HarnessKindCodex, "", false}, // native load omits the selector
 	} {
-		t.Run(string(tc.harness)+"/"+tc.want, func(t *testing.T) {
+		name := string(tc.harness) + "/" + tc.want
+		if tc.unchanged {
+			name += "/Unchanged"
+		}
+		t.Run(name, func(t *testing.T) {
 			root := t.TempDir()
 			log := filepath.Join(root, "prompt-mode")
-			// Refuse the first exit so the same question must remain answerable.
+			// The first exit is refused or acknowledged without leaving Plan.
 			source := strings.NewReplacer(
 				"__RESUME_PLAN__", "True", "__REFUSE_AUTO__", "True",
 				"value == 'auto' and REFUSE_AUTO:", "value != 'plan' and REFUSE_AUTO:\n            REFUSE_AUTO = value != 'default'",
@@ -1003,6 +1030,11 @@ func TestPlanRecoveryContinueAfterNativeResumeInPlan(t *testing.T) {
 				"elif method == 'session/prompt':", fmt.Sprintf(`elif method == 'session/prompt':
         with open(%q,'a') as f: print(mode,file=f)`, log),
 			).Replace(sessionConfigClaudeModeSource)
+			if tc.unchanged {
+				source = strings.Replace(source, "REFUSE_AUTO = True", "REFUSE_AUTO = False", 1)
+				source = strings.Replace(source, "mode = value", "if first_exit: first_exit = False\n            else: mode = value", 1)
+				source = "first_exit = True\n" + source
+			}
 			if tc.harness == core.HarnessKindCodex {
 				source = codexPlanSource(source)
 				if tc.want == "" {
@@ -1012,7 +1044,13 @@ func TestPlanRecoveryContinueAfterNativeResumeInPlan(t *testing.T) {
 			relay := sessionConfigOpenRelay(t, t.TempDir())
 			config := core.WorkerLaunchConfig{Harness: tc.harness}
 			runtimeRelayMust(t, relay.AdoptLaunch(&config))
-			sessionConfigObserve(t, relay, core.RelayObservationConfigurationUpdated{Key: core.PlanRecoveryID, Value: string(core.AskPlan)})
+			pending := core.AskPlan
+			if tc.harness == core.HarnessKindClaude {
+				// When a native load regains support the old no-attempt
+				// evidence must be retired before the question is answerable.
+				pending = core.AskPlanUnavailable
+			}
+			sessionConfigObserve(t, relay, core.RelayObservationConfigurationUpdated{Key: core.PlanRecoveryID, Value: string(pending)})
 			boot := acceptedConfigForBoot(&config, relay, sessionConfigString("native"))
 			spec := sessionConfigLaunch(root, sessionConfigScript(t, root, "continue.py", source), boot.AcceptedSessionConfig)
 			spec.Harness, spec.RestorePlan = tc.harness, boot.restorePlan
@@ -1023,28 +1061,36 @@ func TestPlanRecoveryContinueAfterNativeResumeInPlan(t *testing.T) {
 			defer runtime.stop(t)
 			inFlight := map[string]core.RelayCommand{}
 			question := ""
+			attempted := false
 			key := tc.harness.PlanSelectorKey()
 			for {
 				event := sessionConfigNext(t, runtime.events)
 				runtimeRelayMust(t, recordRuntimeEventLocked(relay, inFlight, event, &core.WorkFacts{}))
 				switch e := event.(type) {
 				case core.RuntimeEventSessionStarted:
-					if !e.Resumed || e.Plan != core.AskPlan {
+					if !e.Resumed || e.Plan != core.AskPlan || relay.savedPlan(tc.harness) != core.AskPlan {
 						t.Fatalf("unexpected open: %+v", e)
 					}
 				case core.RuntimeEventElicitationRequested:
+					if question != "" {
+						t.Fatal("replaced the recovery question")
+					}
 					question = planRecoveryQuestionID(t, e.Request)
 				case core.RuntimeEventSessionConfigured:
 					if question == "" || tc.want != "" && relay.snapshot.Config[key] != "plan" {
 						t.Fatalf("expected recovery in Plan, got %q %+v", question, relay.snapshot.Config)
 					}
+					if attempted {
+						continue
+					}
+					attempted = true
 					answer := planRecoveryChoice("continue")
 					resolved := make(chan error, 1)
 					sendTestCommand(runtime.commands, CommandRequestResolveElicitation{ElicitationID: question, Response: answer, Resolved: resolved})
 					select {
 					case err := <-resolved:
 						if err == nil {
-							t.Fatal("accepted Continue despite bridge refusal")
+							t.Fatal("accepted Continue without confirming exit from Plan")
 						}
 					case <-time.After(10 * time.Second):
 						t.Fatal("no recovery response")
@@ -1052,7 +1098,7 @@ func TestPlanRecoveryContinueAfterNativeResumeInPlan(t *testing.T) {
 					claims, err := relay.ClaimPendingCommands(true)
 					runtimeRelayMust(t, err)
 					if len(claims) != 0 || relay.savedPlan(tc.harness) != core.AskPlan {
-						t.Fatalf("refusal released recovery: %+v", claims)
+						t.Fatalf("unconfirmed exit released recovery: %+v", claims)
 					}
 					if tc.want == "" {
 						return

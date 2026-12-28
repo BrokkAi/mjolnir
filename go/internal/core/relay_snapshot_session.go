@@ -47,7 +47,14 @@ type PlanRequirement string
 const (
 	RestorePlan PlanRequirement = "restore"
 	AskPlan     PlanRequirement = "pending"
+	// This native session never offered a Plan control, so no switch
+	// could have taken effect before the worker stopped.
+	AskPlanUnavailable PlanRequirement = "pending-unavailable"
 )
+
+func (p PlanRequirement) DecisionPending() bool {
+	return p == AskPlan || p == AskPlanUnavailable
+}
 
 // PlanDecisionAccepted is shared by the relay and archive folds. The
 // worker only publishes this answer after a confirmed retry or a waiver.
@@ -56,7 +63,7 @@ func PlanDecisionAccepted(id, action string) bool {
 }
 
 func (s *RelaySnapshot) PlanDecisionPending() bool {
-	return s.Config[PlanRecoveryID] == string(AskPlan)
+	return PlanRequirement(s.Config[PlanRecoveryID]).DecisionPending()
 }
 
 // SessionModeKeys are the configuration keys that hold the session's mode:

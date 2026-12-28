@@ -2173,8 +2173,8 @@ func recordRuntimeEventLocked(relay *DurableRelay, inFlight map[string]core.Rela
 			return err
 		}
 		// A carried Plan must survive a stop before the catalogue arrives.
-		if event.Plan == core.AskPlan {
-			if err := relay.holdForPlanDecision(); err != nil {
+		if event.Plan.DecisionPending() {
+			if err := relay.holdForPlanDecision(event.Plan); err != nil {
 				return err
 			}
 		}
@@ -2888,11 +2888,8 @@ func acceptedConfigForBoot(config *core.WorkerLaunchConfig, relay *DurableRelay,
 
 func (r *DurableRelay) savedPlan(harness core.HarnessKind) core.PlanRequirement {
 	state := &r.snapshot
-	if state.PlanDecisionPending() {
-		return core.AskPlan
-	}
-	if state.Config[core.PlanRecoveryID] == string(core.RestorePlan) {
-		return core.RestorePlan
+	if plan := core.PlanRequirement(state.Config[core.PlanRecoveryID]); plan.DecisionPending() || plan == core.RestorePlan {
+		return plan
 	}
 	key := harness.PlanSelectorKey()
 	selection := state.Config[key]
