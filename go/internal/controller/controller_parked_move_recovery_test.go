@@ -983,6 +983,9 @@ func TestUnclaimedParkedMoveKeepsCompletedDestinationTurn(t *testing.T) {
 				relay.Shutdown()
 
 				m.target.deadBeforeStart.Store(state == "dead")
+				// The completed turn advanced the journal, but the stopped
+				// snapshot alone proves the destination must be kept.
+				m.target.refuseEventExport.Store(state == "dead")
 				m.requireFailedOnDestination(t, destinationThread, false)
 				// The dead worker's events are projected only when the actor returns.
 				if state == "dead" {

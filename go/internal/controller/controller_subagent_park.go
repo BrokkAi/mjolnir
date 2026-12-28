@@ -1626,10 +1626,10 @@ func stoppedMoveDestinationUnused(sessionID string, boot failedWakeBoot, executo
 	}
 	// Tool requests survive outside the relay journal. The destination
 	// must deliver them under the profile that accepted them.
-	if stopped.UnfinishedToolRequests > 0 {
+	if stopped.UnfinishedToolRequests > 0 || !intent.ParkedAt.MayBeUnused(&stopped.RelayOperationalState) {
 		return false, stopped.NativeSessionID, nil
 	}
-	if intent.ParkedAt != nil && stopped.LatestOrdinal > intent.ParkedAt.Cursor.Ordinal {
+	if stopped.LatestOrdinal > intent.ParkedAt.Cursor.Ordinal {
 		events, err := workerstaging.InspectStoppedWorkerEvents(executor, backend, sessionID, workerRoot)
 		if err != nil {
 			return false, nil, err

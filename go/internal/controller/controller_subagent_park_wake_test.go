@@ -80,6 +80,7 @@ type wakeTarget struct {
 	container         *parkContainer
 	cancelled         atomic.Bool
 	deadBeforeStart   atomic.Bool
+	refuseEventExport atomic.Bool
 	failNoticeRemoval bool
 	noticePath        string
 	relayRoot         string // stand-in relay journal, separate from the staged worker root
@@ -342,6 +343,10 @@ func (w *wakeTarget) Execute(command *core.CommandSpec) (core.CommandOutput, err
 		if !strings.Contains(args, "receipt-check") {
 			mode := "summary"
 			if strings.Contains(args, "export-events") {
+				if w.refuseEventExport.Load() {
+					w.t.Error("stopped snapshot already rules out rollback, unexpected export-events")
+					return core.CommandOutput{}, errors.New("journal event export refused")
+				}
 				mode = "export-events"
 			}
 			data, err := worker.InspectRoot(w.relayRoot, mode, nil)
