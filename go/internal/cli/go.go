@@ -209,9 +209,6 @@ func savedWorkspaceModes() ([]tui.GoMode, error) {
 	return modes, nil
 }
 
-// resolveGoRecipe is go.rs's resolve_recipe: a saved fast-start recipe made
-// ready to launch from directory. Blocking: a container target asks the
-// daemon for the directory's quick bundle.
 func resolveGoRecipe(config *core.Config, directory string, recipe core.GoRecipe) (core.GoRecipe, error) {
 	// The settings key is whatever `[keys]` says it is, so the advice names
 	// the binding in force rather than a key that may have been rebound.
@@ -239,16 +236,6 @@ func resolveGoRecipe(config *core.Config, directory string, recipe core.GoRecipe
 		}
 	default:
 		recipe.ProjectDirectory = nil
-		if recipe.BundleID == nil {
-			// The daemon owns the configuration, and project creation is a
-			// configuration write plus a catalog write. Ask it, rather than
-			// creating the bundle in this client.
-			bundleID, err := quickBundleForDirectory(context.Background(), directory)
-			if err != nil {
-				return core.GoRecipe{}, err
-			}
-			recipe.BundleID = &bundleID
-		}
 		createManagedWorktree := false
 		recipe.CreateManagedWorktree = &createManagedWorktree
 	}

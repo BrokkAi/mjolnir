@@ -388,6 +388,9 @@ func (r *RuntimeState) prepareMoveSessionFor(ctx context.Context, selection core
 		if err != nil {
 			return core.MovePreparation{}, err
 		}
+		if err := store.Ec2PlacementRefusal(loaded.Config.Ec2TargetOperation(destinationTarget), destinationTarget); err != nil {
+			return core.MovePreparation{}, err
+		}
 		release, err := r.acquireEc2PreviewGuard(&loaded.Config, destinationTarget)
 		if err != nil {
 			return core.MovePreparation{}, err
@@ -533,7 +536,7 @@ func (r *RuntimeState) startMoveSession(ctx context.Context, request core.MoveSe
 func (r *RuntimeState) moveWorker(loaded *controller.Controller, id, operationID string, control LifecycleControl, source *core.SessionRecord, release func()) controller.LifecycleWorker {
 	return controller.LifecycleWorker{Request: &lifecyclePreparation{
 		prepare: func(ctx context.Context, cancelled *atomic.Bool) (*controller.PreparedWorker, error) {
-			return prepareWindowsBeforeAdmission(ctx, control.shutdown, cancelled, 0, false, func(ctx context.Context, inner core.CancellableProcessExecutor) (*controller.PreparedWorker, error) {
+			return prepareBeforeAdmission(ctx, control.shutdown, cancelled, 0, func(ctx context.Context, inner core.CancellableProcessExecutor) (*controller.PreparedWorker, error) {
 				executor := newDaemonStageReportingExecutor(inner, r, id)
 				return loaded.PrepareWake(ctx, id, &executor), nil
 			})
@@ -669,6 +672,9 @@ func (r *RuntimeState) admitMoveSession(ctx context.Context, request core.MoveSe
 						if err := capacity.validateDestination(&loaded.Config, targetID); err != nil {
 							return core.MoveOutcome{}, err
 						}
+					}
+					if err := store.Ec2PlacementRefusal(loaded.Config.Ec2TargetOperation(targetID), targetID); err != nil {
+						return core.MoveOutcome{}, err
 					}
 					release, err := state.acquireEc2AdmissionGuard(&loaded.Config, targetID)
 					if err != nil {

@@ -526,6 +526,10 @@ func decidesOnConfiguration(action ControllerAction) bool {
 // only the host can say, so the check may contact it; it runs off the request
 // goroutine. A server built without a check (tests, the viewer alone) admits.
 func requireWorkerSource(ctx context.Context, state *serverState, action ControllerActionNew) error {
+	if action.unboundDirectory() {
+		// The daemon checks the worker once it knows the project image.
+		return nil
+	}
 	check := state.workerSourceCheck
 	if check == nil {
 		return nil
@@ -920,6 +924,10 @@ func validateResumeOnto(snapshot *ViewerSnapshot, session *ViewerSession, profil
 	return nil
 }
 
+func (action ControllerActionNew) unboundDirectory() bool {
+	return action.DirectoryLaunch && action.BundleID == "" && action.ProjectDirectory != nil
+}
+
 func validateNewAction(action ControllerActionNew, snapshot *ViewerSnapshot) error {
 	if action.Review != nil {
 		var reviewers []core.SubagentChoice
@@ -1003,14 +1011,11 @@ func validateNewAction(action ControllerActionNew, snapshot *ViewerSnapshot) err
 		}))
 	}
 	if err := targets.ValidateResourceAllocation(target.ResourceAllocationKind, allocation); err != nil {
-		if refusal, ok := core.RefusalOf(err); ok {
-			return apiErrorFromRefusal(http.StatusBadRequest, refusal)
-		}
-		return apiErrorBadRequest(err.Error())
+		return err
 	}
 	if allocation != nil {
 		if err := allocation.ValidateMinimumUsefulContainer(); err != nil {
-			return apiErrorBadRequest(err.Error())
+			return err
 		}
 	}
 	if allocation != nil && target.ContainerCapacity != nil && target.ContainerMemoryHardLimitReason != nil &&
@@ -1022,6 +1027,9 @@ func validateNewAction(action ControllerActionNew, snapshot *ViewerSnapshot) err
 		if container.Cpus > limits.Cpus || container.MemoryBytes > limits.MemoryBytes {
 			return apiErrorBadRequestf("container resource allocation exceeds this host's reported CPU or memory limit")
 		}
+	}
+	if action.unboundDirectory() {
+		return core.ValidateAbsoluteInput(*action.ProjectDirectory)
 	}
 	// Bare sessions open the selected directory; the browser has no bundle
 	// selection to supply for that flow.

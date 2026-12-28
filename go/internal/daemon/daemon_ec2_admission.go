@@ -18,11 +18,35 @@ import (
 
 type ec2AdmissionError struct{ target, message string }
 
-func (e *ec2AdmissionError) Error() string {
-	if e.message != "" {
-		return e.message
+func (e *ec2AdmissionError) Error() string { return e.message }
+func ec2AdmissionRefusal(target string, words l10n.Message) error {
+	return wrapEc2AdmissionRefusal(target, core.RefusalPreconditionMsg(words))
+}
+
+func wrapEc2AdmissionRefusal(target string, refusal core.Refusal) error {
+	return refusal.Wrap(&ec2AdmissionError{target: target, message: refusal.Message()})
+}
+
+// Keep the daemon's admission error on permanent placement failures even
+// when the early store check runs before the in-memory admission guard.
+func ec2LaunchRefusal(operation, target string) error {
+	err := store.Ec2LaunchBlockedRefusal(operation, target)
+	if refusal, ok := core.RefusalOf(err); ok && refusal.IsFinal() {
+		return wrapEc2AdmissionRefusal(target, refusal)
 	}
-	return fmt.Sprintf("target %s EC2 Spot host was terminated or replaced; choose another target such as localhost", e.target)
+	return err
+}
+
+func ec2TerminatedRefusal(target string) error {
+	// Recovery of an already accepted create must still settle as a failed
+	// first launch. Only new placements receive the final refusal.
+	return ec2AdmissionRefusal(target, core.Ec2TerminatedRefusal(target).Words())
+}
+func ec2UnreadableRecordRefusal(target, operation string, err error) error {
+	return ec2AdmissionRefusal(target, l10n.Msg("EC2 host %s record %s could not be read: %s", target, operation, err.Error()))
+}
+func ec2MissingRecordRefusal(target, operation string) error {
+	return ec2AdmissionRefusal(target, l10n.Msg("EC2 host %s record %s is missing; restore the record before using this target", target, operation))
 }
 
 type deadEc2OperationInfo struct {
@@ -186,7 +210,7 @@ func (r *RuntimeState) acquireEc2IdentityGuard(selected, targetID string, record
 		return decision{allowed: admitLocked(o, false)}
 	})
 	if !result.allowed && result.recheck == nil {
-		return nil, &ec2AdmissionError{target: targetID}
+		return nil, ec2TerminatedRefusal(targetID)
 	}
 	if selected != "" {
 		// A preview reads what the marker hid but acts on nothing.
@@ -195,7 +219,7 @@ func (r *RuntimeState) acquireEc2IdentityGuard(selected, targetID string, record
 			return nil, err
 		}
 		if terminated {
-			return nil, &ec2AdmissionError{target: targetID}
+			return nil, ec2TerminatedRefusal(targetID)
 		}
 		unblocked := false
 		allowed := withOwner(r, func(o *runtimeStateOwner) bool {
@@ -213,7 +237,7 @@ func (r *RuntimeState) acquireEc2IdentityGuard(selected, targetID string, record
 			r.ec2ImdsReconcile.NotifyOne()
 		}
 		if !allowed {
-			return nil, &ec2AdmissionError{target: targetID}
+			return nil, ec2TerminatedRefusal(targetID)
 		}
 	}
 	var once sync.Once
@@ -249,10 +273,10 @@ func (r *RuntimeState) ec2OperationTerminated(selected, targetID string, unreada
 	if !terminated {
 		record, found, err := controller.LoadEc2Record(core.Ec2RecordsDir(), unreadable.OldOperation)
 		if err != nil {
-			return false, &ec2AdmissionError{target: targetID, message: fmt.Sprintf("EC2 host %s record %s could not be read: %v", targetID, unreadable.OldOperation, err)}
+			return false, ec2UnreadableRecordRefusal(targetID, unreadable.OldOperation, err)
 		}
 		if !found {
-			return false, &ec2AdmissionError{target: targetID, message: fmt.Sprintf("EC2 host %s record %s is missing; restore the record before using this target", targetID, unreadable.OldOperation)}
+			return false, ec2MissingRecordRefusal(targetID, unreadable.OldOperation)
 		}
 		if !record.InstanceTerminated {
 			return false, nil
@@ -429,6 +453,11 @@ func (r *RuntimeState) hydrateDeadConfiguredEc2Operations(ctx context.Context) e
 	for i := range records {
 		if err := ctx.Err(); err != nil {
 			return err
+		}
+		if record := &records[i]; record.State == controller.Ec2RecordStateActive && record.DestroyRequested && !record.InstanceTerminated {
+			if err := store.RecordEc2DestroyRequested(record.Operation, record.Target); err != nil {
+				return fmt.Errorf("import EC2 destroy request %s: %w", record.Operation, err)
+			}
 		}
 		if err := controller.RecordEc2HostTermination(&records[i]); err != nil {
 			if errors.Is(err, store.ErrEc2TerminationConflict) {

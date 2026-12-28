@@ -8,6 +8,7 @@ cd "$MJ_TEST_REMOTE"
 hold() { while [ ! -f "$1" ]; do [ -d "$MJ_TEST_REMOTE" ] && kill -0 $PPID 2>/dev/null || exit 1; sleep .02; done; }
 printf '%s\n' "$*" | tr '\n' ' ' | cut -c1-135 >>log
 case "$*" in
+    "update "*) echo x >>updated ;;
     exec*) if [ -f killed ] && [ ! -f replaced ]; then exit 1; fi ;;
 esac
 # Run the script of an image check as an image with only these commands would.
@@ -35,12 +36,65 @@ esac
 # A parked session's container has no worker until a start launches one. Unlike
 # the other modes, a launch here succeeds and the test's relay then answers.
 case "$MJ_TEST_MODE $*" in
+    parked-resize-*" info --format {{json .Host}}")
+        echo '{"cgroupVersion":"v2","cgroupControllers":["cpu","memory"]}'
+        exit ;;
+    parked-resize-*sample*" exec source-container sh -c "*memory.current*)
+        if [ "${MJ_TEST_MODE%-gone}" = parked-resize-sample-late ] && [ ! -f preflight ]; then
+            touch preflight
+            echo 1048576
+            exit
+        fi
+        if [ "$MJ_TEST_MODE" != parked-resize-recover-sample-gone ]; then
+            touch sampling; hold unstall
+        fi
+        case "$MJ_TEST_MODE" in
+            *-gone) touch retired other; echo "exec failed" >&2; exit 125 ;;
+        esac
+        echo 9663676416
+        exit ;;
+    parked-resize-recover-usage" exec source-container sh -c "*memory.current*)
+        echo 9663676416
+        exit ;;
+    parked-resize-*" exec source-container sh -c "*memory.current*)
+        echo 1048576
+        exit ;;
+    parked-resize-grow" update --cpus 3 --memory 17179869184 source-container")
+        touch entered; hold unstall; exit ;;
+    parked-resize-*" update --cpus 3 --memory 8589934592 source-container")
+        case "$MJ_TEST_MODE" in
+            parked-resize-overlap|parked-resize-unsaved|parked-resize-drain|parked-resize-disconnect*|parked-resize-shutdown|parked-resize-shrink|parked-resize-unknown)
+                touch entered; hold unstall ;;
+        esac
+        case "$MJ_TEST_MODE" in
+            parked-resize-error|parked-resize-disconnect-error|parked-resize-recover-error) echo "lost update reply" >&2; exit 125 ;;
+            parked-resize-removed-on-update) touch retired; echo "update failed" >&2; exit 125 ;;
+            parked-resize-lost) echo "lost update reply" >&2; exit 1 ;;
+        esac
+        exit ;;
     parked*" container inspect --format {{json .Mounts}} "*)
         echo '[{"Type":"volume","Name":"workspace","Source":"/volume","Destination":"/workspace","RW":true}]'
         exit ;;
     parked*" container inspect "*)
         if [ -f stall ]; then echo $$ >stalling; mv stalling stalled; hold unstall; fi
         if [ -f removed ]; then echo "Error: no such container" >&2; exit 125; fi
+        limits='{}'
+        case "$MJ_TEST_MODE" in
+            parked-running) limits='{"NanoCpus":3000000000,"Memory":6442450944}' ;;
+            parked-resize-*)
+                cpu=4000000000 memory=4294967296
+                case "$MJ_TEST_MODE" in
+                    parked-resize-grow) cpu=3000000000 memory=8589934592 ;;
+                    parked-resize-cpu|parked-resize-disconnect-error) memory=8589934592 ;;
+                    parked-resize-overcommitted|parked-resize-shrink|parked-resize-recover-usage|parked-resize-*sample*) cpu=3000000000 memory=17179869184 ;;
+                esac
+                if [ -f entered ] || [ -f updated ]; then
+                    touch readback
+                    # A lost reply can leave the old limits visible until after the inspection.
+                    if [ "$MJ_TEST_MODE" != parked-resize-lost ]; then cpu=3000000000 memory=8589934592; fi
+                fi
+                limits='{"NanoCpus":'"$cpu"',"Memory":'"$memory"'}' ;;
+        esac
         current=source-container label= running=true status=running
         if [ -f other ]; then current=other-container; fi
         if [ -f killed ]; then running=false status=exited; fi
@@ -50,7 +104,7 @@ case "$MJ_TEST_MODE $*" in
                 if [ -f retired ]; then echo "Error: no such container" >&2; exit 125; fi ;;
             *) if [ -f replaced ]; then current=new label=$(cat replaced) running=true status=running; fi ;;
         esac
-        echo '[{"Name":"'"$MJ_TEST_NAME"'","Image":"sha256:source","ImageName":"source","HostConfig":{},"Mounts":[{"Type":"volume","Name":"workspace","Source":"/volume","Destination":"/workspace","RW":true}],"Id":"'"$current"'","Config":{"Image":"source","Cmd":["sleep","infinity"],"Labels":{"dev.mj.managed":"true","dev.mj.session":"'"$MJ_TEST_ID"'","dev.mj.container-upgrade":"'"$label"'"}},"State":{"Running":'"$running"',"Status":"'"$status"'"}}]'
+        echo '[{"Name":"'"$MJ_TEST_NAME"'","Image":"sha256:source","ImageName":"source","HostConfig":'"$limits"',"Mounts":[{"Type":"volume","Name":"workspace","Source":"/volume","Destination":"/workspace","RW":true}],"Id":"'"$current"'","Config":{"Image":"source","Cmd":["sleep","infinity"],"Labels":{"dev.mj.managed":"true","dev.mj.session":"'"$MJ_TEST_ID"'","dev.mj.container-upgrade":"'"$label"'"}},"State":{"Running":'"$running"',"Status":"'"$status"'"}}]'
         exit ;;
     parked-uncached*" image inspect "*) echo "Error: no such image" >&2; exit 125 ;;
     parked*" image inspect "*) echo sha256:target; exit ;;

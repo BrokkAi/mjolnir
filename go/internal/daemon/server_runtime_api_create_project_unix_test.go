@@ -29,7 +29,7 @@ func (failingSaveExports) RuntimeProjection() (wiretypes.RuntimeProjection, bool
 	return wiretypes.RuntimeProjection{}, true, nil
 }
 
-func (e failingSaveExports) CreateViewerBundle(context.Context, string, *[]string, bool) (controller.QuickBundleCreation, error) {
+func (e failingSaveExports) CreateBundleFromSources(context.Context, []string, bool) (controller.QuickBundleCreation, error) {
 	return controller.QuickBundleCreation{}, e.err
 }
 

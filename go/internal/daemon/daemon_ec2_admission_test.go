@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/async"
+	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/l10n"
@@ -120,14 +121,27 @@ func TestEc2ReplacementAdmissionBlockHydration(t *testing.T) {
 		t.Fatalf("legacy termination import: %v", err)
 	}
 	for _, id := range []string{"row", "tombstone", "paused", "failed"} {
-		if _, err := r.acquireEc2AdmissionGuard(&cfg, id); err == nil {
+		early := checkEc2Launch(t.Context(), cfg.Ec2TargetOperation(id), id)
+		if id == "row" {
+			var permanent *ec2AdmissionError
+			if early == nil || errors.As(early, &permanent) || !strings.Contains(early.Error(), "in progress") {
+				t.Fatalf("fencing: %v", early)
+			}
+		} else if id == "tombstone" {
+			if r, ok := core.RefusalOf(early); !ok || !r.IsFinal() || !strings.Contains(r.Message(), "terminated or replaced") {
+				t.Fatalf("imported termination: %v", early)
+			}
+		} else if early != nil {
+			t.Fatalf("%s: %v", id, early)
+		}
+		if _, err := r.acquireEc2AdmissionGuard(&cfg, id); err == nil || !strings.Contains(err.Error(), "terminated or replaced") {
 			t.Errorf("%s admitted", id)
 		}
 	}
 }
 
 func TestEc2ReplacementAdmissionBlockRecoveredCreate(t *testing.T) {
-	for _, kind := range []string{"row", "tombstone", "unreadable"} {
+	for _, kind := range []string{"row", "tombstone", "unreadable", "preprovision"} {
 		t.Run(kind, func(t *testing.T) {
 			if !isolatedTestStore(t, daemonTestsModule) {
 				return
@@ -154,7 +168,7 @@ func TestEc2ReplacementAdmissionBlockRecoveredCreate(t *testing.T) {
 				if err := os.WriteFile(filepath.Join(dir, "resources.json"), []byte("bad json"), 0600); err != nil {
 					t.Fatal(err)
 				}
-			} else {
+			} else if kind == "tombstone" {
 				record := controller.Ec2Record{Operation: operation, Target: "spot", Region: "region", Account: "account", State: controller.Ec2RecordStateCleanedUp, InstanceTerminated: true}
 				if err := os.MkdirAll(filepath.Join(core.Ec2RecordsDir(), operation), 0700); err != nil {
 					t.Fatal(err)
@@ -176,6 +190,12 @@ func TestEc2ReplacementAdmissionBlockRecoveredCreate(t *testing.T) {
 			if err != nil || len(intents) != 1 {
 				t.Fatalf("intents %v: %v", intents, err)
 			}
+			if kind == "preprovision" {
+				row := core.Ec2HostReplacementRecord{TargetName: "spot", ReplacementID: "r", OldOperation: operation, Phase: core.Ec2ReplacementPhasePreprovisioning, StartedAt: "2026-01-01T00:00:00Z", UpdatedAt: "2026-01-01T00:00:00Z"}
+				if _, ok, err := store.ClaimEc2HostReplacement(row); err != nil || !ok {
+					t.Fatalf("claim %v %v", ok, err)
+				}
+			}
 			state := testRuntimeStateLoadingTheStore(t)
 			startup, err := core.UpgradeStartupRecovery()
 			if err != nil {
@@ -184,6 +204,26 @@ func TestEc2ReplacementAdmissionBlockRecoveredCreate(t *testing.T) {
 			defer startup.Release()
 			if err := state.hydrateDeadConfiguredEc2Operations(t.Context()); err != nil {
 				t.Fatal(err)
+			}
+			if kind == "preprovision" {
+				loaded := withOwner(state, func(o *runtimeStateOwner) controller.Controller { return *o.controller() })
+				if withOwner(state, func(o *runtimeStateOwner) bool { return o.sessionOnDeadEc2Host(session.ID) }) {
+					t.Fatal("preprovision marked host dead")
+				}
+				release, err := state.acquireSessionCreateEc2AdmissionGuard(&loaded, session.ID)
+				resumeMust(t, err)
+				release()
+				// Stop after recovery preparation, before dispatching a real SSH launch.
+				control := NewLifecycleControl()
+				control.Cancelled.Store(true)
+				inputs := createInputs{releasePreparation: func() { t.Fatal("unexpected admission") }}
+				if err := state.startCreateLifecycle(t.Context(), session.ID, control, inputs, &intents[0].OperationID); !errors.Is(err, context.Canceled) {
+					t.Fatalf("recovery: %v", err)
+				}
+				if present, err := store.HasSessionCreateIntent(session.ID); err != nil || !present {
+					t.Fatalf("accepted intent lost %v", err)
+				}
+				return
 			}
 			if _, err := state.recoverCreates(t.Context(), t.Context(), intents); err != nil {
 				t.Fatalf("startup failed: %v", err)
@@ -216,6 +256,12 @@ func TestEc2ReplacementAdmissionUnreadableRecordDoesNotBlockStartup(t *testing.T
 		cfg.Machines[core.MachineID(name)] = core.MachineSsh{SSH: ssh}
 		cfg.Targets[name] = core.TargetTemplateSshBare{SSH: ssh}
 	}
+	for name, op := range map[string]string{"broken": brokenOp, "healthy": healthyOp} {
+		row := core.Ec2HostReplacementRecord{TargetName: name, ReplacementID: name, OldOperation: op, Phase: core.Ec2ReplacementPhasePreprovisioning, StartedAt: "2026-01-01T00:00:00Z", UpdatedAt: "2026-01-01T00:00:00Z"}
+		if _, ok, err := store.ClaimEc2HostReplacement(row); err != nil || !ok {
+			t.Fatalf("claim %v %v", ok, err)
+		}
+	}
 	dir := filepath.Join(core.Ec2RecordsDir(), brokenOp)
 	if err := os.MkdirAll(dir, 0700); err != nil {
 		t.Fatal(err)
@@ -232,13 +278,19 @@ func TestEc2ReplacementAdmissionUnreadableRecordDoesNotBlockStartup(t *testing.T
 	if err := r.hydrateDeadConfiguredEc2Operations(t.Context()); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := r.acquireEc2AdmissionGuard(&cfg, "broken"); err == nil {
+	if _, err := r.acquireEc2AdmissionGuard(&cfg, "broken"); err == nil || !strings.Contains(err.Error(), "could not be read") {
 		t.Fatal("broken target admitted")
 	}
 	release, err := r.acquireEc2AdmissionGuard(&cfg, "healthy")
 	if err != nil {
 		t.Fatalf("healthy target blocked: %v", err)
 	}
+	release()
+	release, err = r.acquireEc2PreviewGuard(&cfg, "healthy")
+	resumeMust(t, err)
+	release()
+	release, err = r.acquireRecordedEc2AdmissionGuard(filepath.Join(core.Ec2RecordsDir(), healthyOp, "id_ed25519"), "healthy")
+	resumeMust(t, err)
 	release()
 	path := filepath.Join(brokenOp, "resources.json")
 	notices := r.notices.Lock()
@@ -1082,4 +1134,54 @@ func TestRepairedLiveEc2RecordUnblocksTheTargetWithoutAnAdmission(t *testing.T) 
 		t.Errorf("a live repair woke replacement: %+v", wake)
 	case <-time.After(100 * time.Millisecond):
 	}
+}
+
+func TestEc2DestroyAdmissionOnStartup(t *testing.T) {
+	if !isolatedTestStore(t, daemonTestsModule) {
+		return
+	}
+	d := newUnreadableEc2Destination(t)
+	record := controller.Ec2Record{Target: "ec2", Operation: d.operation, Region: "region", State: controller.Ec2RecordStateActive, DestroyRequested: true}
+	resumeMust(t, record.Save(d.root))
+	resumeMust(t, d.r.hydrateDeadConfiguredEc2Operations(t.Context()))
+	refused := func(err error) {
+		t.Helper()
+		if r, ok := core.RefusalOf(err); !ok || !r.IsFinal() || !strings.Contains(r.Message(), "being destroyed") {
+			t.Fatalf("expected destroy refusal, got %v", err)
+		}
+	}
+	dest := "ec2"
+	d.cfg.Profiles["codex"] = core.NewHarnessProfile(core.HarnessKindCodex, t.TempDir())
+	resumeMust(t, d.cfg.Save())
+	_, err := d.r.startCreateSession(t.Context(), client.CreateSessionRequest{ProfileID: "codex", TargetTemplateID: dest, WorkspaceID: d.session.WorkspaceID})
+	refused(err)
+	_, err = d.r.PrepareMoveSession(t.Context(), core.MoveSelection{SessionID: d.session.ID, TargetTemplateID: &dest})
+	refused(err)
+	refused(d.r.ResumeSession(t.Context(), resumeRequest(d.session.ID, d.session.WorkspaceID, d.session.LastProfile, dest)))
+}
+
+func TestEc2DestroyAllowsConnectedResume(t *testing.T) {
+	if !resumeInIsolatedParkedTest(t) {
+		return
+	}
+	installIsolatedWriter(t)
+	op := strings.Repeat("a", 32)
+	identity := filepath.Join(core.Ec2RecordsDir(), op, "id_ed25519")
+	owner := ec2PodmanTestSession(identity, strings.Repeat("1", 32), "box", core.SessionStateRunning, nil)
+	owner.TargetTemplateID = "spot"
+	cfg := core.DefaultConfig()
+	ssh := core.SshConnection{Host: "host", IdentityFile: &identity}
+	cfg.Machines["spot"] = core.MachineSsh{SSH: ssh, WorkspacePrefix: "work"}
+	cfg.Targets["spot"] = core.TargetTemplateSshBare{SSH: ssh, Permissions: core.PermissionModeYolo, WorkspacePrefix: "work"}
+	resumeMust(t, cfg.Save())
+	resumeSaveSession(t, &owner)
+	state, manager := resumeStoreRuntimeWithManager(t, owner.ID)
+	resumeMust(t, manager.publisher.Publish(t.Context(), owner.ID, client.ManagedSessionView{Connected: true}))
+	resumeWaitConnected(t, manager, owner.ID)
+	resumeMust(t, store.RecordEc2DestroyRequested(op, "spot"))
+	request := sessiontypes.RegisterSubagentRequest{Kind: core.SubagentKindWorker, ParentSessionID: owner.ID, RequestKey: "start", TaskName: "task", ProfileID: "codex", InitialPrompt: "work"}
+	if _, err := state.StartSubagentSession(t.Context(), request); err == nil || !strings.Contains(err.Error(), "being destroyed") {
+		t.Fatalf("borrowed spawn: %v", err)
+	}
+	resumeMust(t, state.ResumeSession(t.Context(), resumeRequest(owner.ID, owner.WorkspaceID, owner.LastProfile, owner.TargetTemplateID)))
 }

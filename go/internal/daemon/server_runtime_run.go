@@ -114,11 +114,12 @@ func cloneUpgradeWork(work *core.UpgradeWork) *core.UpgradeWork {
 }
 
 func checkLaunchWorkerSource(targetID, bundleID string) error {
-	loaded, err := controller.ControllerLoad()
+	config, err := core.ConfigLoad()
 	if err != nil {
-		return err
+		return core.RefusalPrecondition(err.Error()).Wrap(err)
 	}
-	return loaded.CheckLaunchWorkerSource(targetID, bundleID, core.ProcessExecutor{})
+	c := controller.ConfigOnlyController(config)
+	return c.CheckLaunchWorkerSource(targetID, bundleID, core.ProcessExecutor{})
 }
 
 func startAPI(ctx context.Context, listener net.Listener, loopbackToken string, termination context.Context, workerCommandsTx sessionruntime.SessionManagerControl, daemonRuntime *RuntimeState, services services, revisions runtimeRevisions) (options server.ServerOptions, task *core.JoinHandle[async.Result[struct{}]], err error) {

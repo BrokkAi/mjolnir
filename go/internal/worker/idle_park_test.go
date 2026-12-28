@@ -222,7 +222,7 @@ func parkTestQueue(relay *RelayCell, root string) *SubagentEndpoint {
 func parkTestRequest(t *testing.T, queue *SubagentEndpoint, id string, action core.SubagentToolAction) {
 	t.Helper()
 	request := core.SubagentToolRequest{RequestID: id, CreatedAtMs: core.EpochMillis(), Action: action}
-	if accepted, _, _, _, err := queue.enqueueMarkedAtOriginWith(request, nil, nil); err != nil || !accepted {
+	if accepted, _, _, _, err := queue.enqueueMarkedAtOriginWith(t.Context(), nil, request, nil, nil); err != nil || !accepted {
 		t.Fatalf("request %s: accepted %v, error %v", id, accepted, err)
 	}
 }

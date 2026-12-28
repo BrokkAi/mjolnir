@@ -116,7 +116,7 @@ func TestKeptCheckoutCleanupRecordsABlockUntilARecoveryCopyExists(t *testing.T) 
 	_, err := lifecycleAScope(t, id, func(ctx context.Context) (struct{}, error) {
 		return struct{}{}, controller.cleanupStoppedTargetWith(ctx, id, &recordingTargets{}, func(*core.SessionRecord) error { return nil })
 	})
-	if err == nil || !strings.Contains(alternateErrorText(err), "kept the checkout") {
+	if err == nil || err.Error() != controller.State.Sessions.Index(id).KeptCheckoutRefusal().Error() {
 		t.Fatalf("cleanup without a recovery copy: %v", err)
 	}
 	if !controller.DeferredCleanupFailureUnchanged(id) {
@@ -155,7 +155,7 @@ func TestAStoppedCheckoutStaysKeptWhateverTheLastCleanupFailureSays(t *testing.T
 	_, err := lifecycleAScope(t, id, func(ctx context.Context) (struct{}, error) {
 		return struct{}{}, c.cleanupStoppedTargetWith(ctx, id, &recordingTargets{}, func(*core.SessionRecord) error { return nil })
 	})
-	if err == nil || !strings.Contains(alternateErrorText(err), checkoutKeptFailure) {
+	if err == nil || err.Error() != c.State.Sessions.Index(id).KeptCheckoutRefusal().Error() {
 		t.Fatalf("cleanup without a recovery copy: %v", err)
 	}
 	if kind := c.State.Sessions.Index(id).FailureKind(); kind != core.SessionFailureDeferredCleanupKeptCheckout {
@@ -313,8 +313,9 @@ func TestDeferredCleanupKeepsCheckoutForVerifiedPartialMirror(t *testing.T) {
 	if failure == nil {
 		t.Fatal("called `Result::unwrap_err()` on an `Ok` value")
 	}
-	if !strings.Contains(alternateErrorText(failure), "missing repositories: second") {
-		t.Fatalf("%s", alternateErrorText(failure))
+	record := controller.State.Sessions.Index(sessionID)
+	if failure.Error() != record.KeptCheckoutRefusal().Error() || record.LastError == nil || !strings.Contains(*record.LastError, "missing repositories: second") {
+		t.Fatalf("cleanup returned %v, recorded %v", failure, record.LastError)
 	}
 	if controller.State.Sessions.Index(sessionID).Target == nil {
 		t.Fatal("the target was dropped")
@@ -861,5 +862,58 @@ func TestClosingAFailedSubagentTearsDownItsTargetWithoutACheckpoint(t *testing.T
 	}
 	if !lifecycleAIsDir(filepath.Join(reports, "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb")) {
 		t.Fatal("close removed an unrelated report directory")
+	}
+}
+
+// Hard-won: #3182: deferred cleanup forgot the confirmed discard after Suspend.
+func TestConfirmedDiscardSurvivesDeferredCleanupRetry(t *testing.T) {
+	if !inIsolatedStore(t) {
+		return
+	}
+	installIsolatedWriter(t)
+	id := "0123456789abcdef0123456789abcdef"
+	c := StoppedPodmanCleanupController(id)
+	c.State.Sessions.IndexMut(id).State = core.SessionStateRunning
+	PersistControllerFixture(&c)
+	consent := lifecycleCWithoutCheckpointConsent(true)
+	session := c.State.Sessions.IndexMut(id)
+	session.State = core.SessionStateClosing
+	requireNoError(t, store.SaveSuspensionIntent(session, nil, &consent))
+	outcome, err := lifecycleAScope(t, id, func(ctx context.Context) (SuspendWithoutCheckpointOutcome, error) {
+		return c.SuspendWithoutCheckpoint(ctx, id, consent.ConfirmNoCheckpoint, newPodmanCloseRecordingExecutor(), nil)
+	})
+	requireNoError(t, err)
+	if !outcome.Deferred {
+		t.Fatal("Podman cleanup was not deferred")
+	}
+	cleanup := func(executor core.CommandExecutor) error {
+		t.Helper()
+		state, err := store.LoadState()
+		requireNoError(t, err)
+		c.State = state
+		kept, err := c.StoppedCheckoutKept(c.State.Sessions.Index(id))
+		requireNoError(t, err)
+		if kept {
+			t.Error("confirmed discard classified as a kept checkout")
+		}
+		_, err = lifecycleAScope(t, id, func(ctx context.Context) (struct{}, error) {
+			return struct{}{}, c.CleanupStoppedTarget(ctx, id, executor, nil)
+		})
+		return err
+	}
+	if err := cleanup(lifecycleADeferredCleanupStatuses(1, 1)); err == nil || !strings.Contains(err.Error(), "cleanup failed") {
+		t.Fatalf("expected target cleanup failure, got %v", err)
+	}
+	executor := newPodmanCloseRecordingExecutor()
+	requireNoError(t, cleanup(executor))
+	if commands := executor.recorded(); len(commands) < 3 || !lifecycleAStageIs(&commands[2], core.ProvisionStageRemovingStorage) {
+		t.Fatalf("workspace was not deleted: %v", commands)
+	}
+	stopped, err := store.ReadDurableSessionRecord(id)
+	requireNoError(t, err)
+	saved, err := store.LoadClosingConsent(id)
+	requireNoError(t, err)
+	if stopped.Target != nil || saved != nil {
+		t.Fatal("target or discard consent survived cleanup")
 	}
 }

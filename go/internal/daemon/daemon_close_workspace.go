@@ -97,5 +97,6 @@ func (r *RuntimeState) CloseWorkspace(ctx context.Context, workspaceID string) e
 		}
 		return core.RefusalPreconditionf("This workspace still has open sessions:\n%s\nSuspend or close them first, then delete the workspace.", strings.Join(names, "\n"))
 	}
-	return refreshRuntimeWorkspaces(ctx, r)
+	r.RefreshWorkspaces()
+	return nil
 }

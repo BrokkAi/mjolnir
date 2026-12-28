@@ -127,9 +127,7 @@ func renameWorkspace(ctx context.Context, state *serverState, r *http.Request) (
 			}
 			return nil, err
 		}
-		if err := backend.RefreshWorkspaces(ctx); err != nil {
-			return nil, err
-		}
+		backend.RefreshWorkspaces()
 		return StatusResponse(http.StatusNoContent), nil
 	})
 }
@@ -145,9 +143,7 @@ func touchWorkspace(ctx context.Context, state *serverState, r *http.Request) (*
 		if err := store.TouchWorkspace(id); err != nil {
 			return nil, err
 		}
-		if err := backend.RefreshWorkspaces(ctx); err != nil {
-			return nil, err
-		}
+		backend.RefreshWorkspaces()
 		return StatusResponse(http.StatusNoContent), nil
 	})
 }

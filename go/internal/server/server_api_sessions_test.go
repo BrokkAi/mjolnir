@@ -738,6 +738,7 @@ func TestAResumeRefusedForAMoveHeldEnvironmentNamesTheMove(t *testing.T) {
 // with that reason, the way it refuses every other resume that cannot work.
 // Hard-won: 78245c3a: resume without a checkpoint was accepted and then failed silently.
 func TestResumingAFailedSessionWithoutACheckpointIsRefusedAtOnce(t *testing.T) {
+	t.Setenv(core.InstanceEnv, "")
 	for _, priorUse := range []string{"native session", "archived", "sub-agent"} {
 		app, server := apiApp(t, backendHoldingTheSessionWorkspace(), func(snapshot *ViewerSnapshot) {
 			config, state := sampleConfigState()
@@ -1144,5 +1145,37 @@ func TestCheckoutProbeFailures(t *testing.T) {
 			}
 			check(fmt.Errorf("%s: %w", diagnostic, refusal), http.StatusConflict, map[string]any{"error": refusal.MessageIn(french), "code": "checkout_busy"})
 		})
+	}
+}
+
+func TestWikiRestoreLocalizesProjectNotice(t *testing.T) {
+	words := core.NoReviewersReviewOff()
+	server := apiOptionsWithClientState(t, &FakeBackend{wikiProjectNotice: &words}, nil, absentPreferencesPath(t), nil)
+	server.options.SetLoopbackToken("restore-test-token")
+	app := serve(server.options)
+	restore := func(auth, body string) map[string]any {
+		t.Helper()
+		headers := map[string]string{"Authorization": auth, "Accept-Language": "fr", "Content-Type": "application/json"}
+		response := request(app, http.MethodPost, "/api/v1/wiki/sessions/archive%2Fsession/restore", headers, body)
+		if response.Code != http.StatusCreated {
+			t.Fatalf("status = %d: %s", response.Code, response.Body.String())
+		}
+		var restored WikiRestoreResponse
+		if err := json.Unmarshal(response.Body.Bytes(), &restored); err != nil {
+			t.Fatal(err)
+		}
+		if want := words.In(l10n.For("fr")); restored.Notice == nil || *restored.Notice != want {
+			t.Fatalf("want notice %q in %s", want, response.Body.String())
+		}
+		return jsonBody(t, response)
+	}
+	public := restore(apiBearer["Authorization"], `{"profile_id":"codex-1","target_id":"raw"}`)
+	if len(public) != 2 || public["session_id"] != "session-1" {
+		t.Fatalf("unexpected public response: %v", public)
+	}
+	terminal := restore("Bearer restore-test-token", `{"profile_id":"codex-1","target_id":"raw","include_registration":true}`)
+	registration, _ := terminal["registered"].(map[string]any)
+	if len(registration) != 2 || registration["session"] == nil || registration["remembered_container_size"] == nil {
+		t.Fatalf("unexpected registration fields: %v", registration)
 	}
 }

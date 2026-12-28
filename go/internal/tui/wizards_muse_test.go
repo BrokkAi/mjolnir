@@ -166,7 +166,7 @@ func TestNewSessionReviewRefusesMuseCodeACPASecondWorkspaceRoot(t *testing.T) {
 		}
 		dashboard.ApplyProviderProfileSelection(recheck.Generation, "muse-native-1", nil)
 		assertMuseAllowed(t, dashboard)
-		dashboard.ApplyRemoteSessionPreflight(dashboard.SessionPreflightGeneration(), wzRemoteHel(), nil)
+		dashboard.ApplyRemoteSessionPreflight(dashboard.SessionPreflightGeneration(), wzRemoteHel(), nil, nil)
 		create := dashboard.preflightCreateSessionAction(wizard).(DashboardActionCreateSession)
 		if create.ProfileID != "muse-native-1" || len(create.AdditionalMounts) != 1 {
 			t.Fatalf("wrong launch %#v", create)
@@ -274,10 +274,10 @@ func TestNewSessionMuseCodeConflictAfterTheCheckBlocksCreate(t *testing.T) {
 		assertMuseAllowed(t, dashboard)
 		generation := dashboard.SessionPreflightGeneration()
 		if failed {
-			dashboard.ApplyRemoteSessionPreflight(generation, nil, wzPtr("remote unavailable"))
+			dashboard.ApplyRemoteSessionPreflight(generation, nil, nil, wzPtr("remote unavailable"))
 			wzContains(t, museReviewText(dashboard), "Retry")
 		} else {
-			dashboard.ApplyRemoteSessionPreflight(generation, wzRemoteHel(), nil)
+			dashboard.ApplyRemoteSessionPreflight(generation, wzRemoteHel(), nil, nil)
 		}
 
 		configuration := *dashboard.config.Get()
@@ -377,7 +377,7 @@ func TestMuseAutoReviewMountChanges(t *testing.T) {
 		if a, ok := d.TakePrerequisiteCheck(); !ok || newWizard(d).SelectionPending() {
 			t.Fatalf("expected ordinary check, got %#v", a)
 		}
-		d.ApplyRemoteSessionPreflight(d.SessionPreflightGeneration(), wzRemoteHel(), nil)
+		d.ApplyRemoteSessionPreflight(d.SessionPreflightGeneration(), wzRemoteHel(), nil, nil)
 		w := newWizard(d)
 		if w.profile.ID != "muse-1" || !w.reviewSubmitEnabled(d, nil) {
 			t.Fatal("confirmed account unavailable")

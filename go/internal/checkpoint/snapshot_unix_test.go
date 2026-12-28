@@ -1171,3 +1171,32 @@ func TestLiveCaptureAcceptedTransport(t *testing.T) {
 		})
 	}
 }
+
+func TestManagedCapturesWithReadOnlySubmoduleGitDirectory(t *testing.T) {
+	if rerunUnprivileged(t) {
+		return
+	}
+	r := newSnapRepo(t)
+	sub := addSubmodule(r, newSnapRepo(t))
+	want := []SnapshotSubmodule{{Path: "sub", Commit: snapGit(sub, "rev-parse", "HEAD")}}
+	dir := filepath.Join(r.checkout, ".git", "modules", "sub")
+	t.Cleanup(func() { snapMustDo(os.Chmod(dir, 0755)) })
+	snapMustDo(os.Chmod(dir, 0555))
+	check := func(t *testing.T, s WorkspaceSnapshot, err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if s.Metadata.HasUncommittedState || !slices.Equal(s.Metadata.InitializedSubmodules, want) {
+			t.Fatalf("dirty=%t modules=%v, want clean with %v", s.Metadata.HasUncommittedState, s.Metadata.InitializedSubmodules, want)
+		}
+	}
+	t.Run("live", func(t *testing.T) {
+		s, err := CaptureLiveWorkspaceSnapshotWithCutoff(fileGit{}, r.checkout, filepath.Join(r.temp, "live"), nil, nil, nil, false, true)
+		check(t, s, err)
+	})
+	t.Run("prepared", func(t *testing.T) {
+		s, err := CaptureWorkspaceSnapshot(fileGit{}, r.checkout, CheckoutOwnershipManaged(), filepath.Join(r.temp, "pack"), CaptureConsent{}, nil)
+		check(t, s, err)
+	})
+}

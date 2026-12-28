@@ -978,9 +978,6 @@ func projectStates(runtimeArg *wiretypes.RuntimeProjection, ids map[string]struc
 	}
 	// Decision cards lift attention only after notification and dismissal projection.
 	for _, card := range runtimeArg.DecisionCards.All() {
-		if card.HiddenInPriority {
-			continue
-		}
 		id := card.SessionID
 		if _, included := ids[id]; !included {
 			continue

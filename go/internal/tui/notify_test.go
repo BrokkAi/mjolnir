@@ -131,7 +131,12 @@ func TestUnmutedSubagentNotificationsFollowTheChildAtEitherDepth(t *testing.T) {
 			}
 			notifyRequireTitle(t, dashboard, "mj · 1 waiting")
 			entries := dashboard.priorityDeck()
-			if len(entries) != 1 || entries[0].item.SessionID != owner {
+			if cards == nil {
+				if len(entries) != 1 || entries[0].item.SessionID != owner {
+					t.Fatalf("entries = %+v", entries)
+				}
+			} else if len(entries) != 3 {
+				// Live input forms remain visible in Priority even on muted sessions.
 				t.Fatalf("entries = %+v", entries)
 			}
 		}

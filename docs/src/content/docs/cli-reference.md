@@ -76,7 +76,7 @@ mj image status [--path <path>] [--bundle <id>] [--target <id>]
 ```text
 mj ec2 create <instance-type> --cpus <n> --memory-gib <gib> --region <region>
 mj ec2 list [--region <region>] [--aws-profile <profile>] [--json]
-mj ec2 destroy <host> [--region <region>] [--aws-profile <profile>]
+mj ec2 destroy <host> [--region <region>] [--aws-profile <profile>] [--force]
 mj ec2 tune <host>
 mj migrate <destination> [--dry-run]
 ```
@@ -458,7 +458,9 @@ mj new --workspace eval --bundle product --target builder \
 - `mj new` delivers session notifications by default, starting with answers and
   work completions ignored in Decisions (re-enable them from the session menu
   with **Show answers and work completions in Notifications**). Pass
-  `--ignore-notifications` to suppress all notifications for that session.
+  `--ignore-notifications` to hide Activity updates, answers, work completions
+  and failures and silence terminal alerts. Decision Cards and input requests
+  still appear in **Notifications**.
 - `mj new --model <name>` chooses the enabled, usable profile offering that
   exact model with the strongest quota headroom relative to its reset times,
   then starts the session on it. `--harness` restricts the selection to that

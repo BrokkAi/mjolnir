@@ -18,10 +18,15 @@ import (
 
 // RecordEc2HostTermination keeps confirmed VM loss after local cleanup.
 func RecordEc2HostTermination(record *Ec2Record) error {
+	_, err := recordEc2HostTermination(record)
+	return err
+}
+
+func recordEc2HostTermination(record *Ec2Record) (bool, error) {
 	if record == nil || record.Operation == "" || !record.InstanceTerminated {
-		return nil
+		return false, nil
 	}
-	return store.RecordEc2Termination(store.Ec2TerminatedOperationRecord{
+	return store.RecordEc2TerminationIfStoreExists(store.Ec2TerminatedOperationRecord{
 		Operation: record.Operation, InstanceID: aws.ToString(record.InstanceID), Region: record.Region, Account: record.Account, TargetName: record.Target,
 	})
 }
@@ -29,6 +34,12 @@ func RecordEc2HostTermination(record *Ec2Record) error {
 // Ec2CleanupReplacedRecordLocked deletes everything the record owns. The caller owns the
 // target lock. Keys and configuration disappear only after cloud cleanup.
 func Ec2CleanupReplacedRecordLocked(ctx context.Context, root, configPath string, cloud *Ec2Cloud, record *Ec2Record) error {
+	return Ec2CleanupDestroyLocked(ctx, root, configPath, cloud, record, false)
+}
+
+// Ec2CleanupDestroyLocked permits an explicit forced destroy to finish cloud
+// cleanup even if the daemon must import termination evidence later.
+func Ec2CleanupDestroyLocked(ctx context.Context, root, configPath string, cloud *Ec2Cloud, record *Ec2Record, force bool) error {
 	cloud = cloud.withContext(ctx)
 	directory, err := record.Directory(root)
 	if err != nil {
@@ -191,7 +202,8 @@ func Ec2CleanupReplacedRecordLocked(ctx context.Context, root, configPath string
 			}
 		}
 	}
-	if err := RecordEc2HostTermination(&progress); err != nil {
+	recorded, err := recordEc2HostTermination(&progress)
+	if err != nil && (!force || errors.Is(err, store.ErrEc2TerminationConflict)) {
 		return err
 	}
 	if progress.SpotRequestID != nil {
@@ -245,7 +257,47 @@ func Ec2CleanupReplacedRecordLocked(ctx context.Context, root, configPath string
 	if err := ec2RemoveConfiguration(ctx, record, root, configPath); err != nil {
 		return err
 	}
-	return os.RemoveAll(directory)
+	if recorded || !progress.InstanceTerminated {
+		return os.RemoveAll(directory)
+	}
+	// A first daemon could have opened the database during cloud cleanup.
+	// After config removal, a later first boot cannot select this host.
+	fence, err := AcquireDaemonStoreFence()
+	if err != nil {
+		return err
+	}
+	defer fence.Drop()
+	err = RecordEc2HostTermination(&progress)
+	if err == nil {
+		return os.RemoveAll(directory)
+	}
+	if !force || errors.Is(err, store.ErrEc2TerminationConflict) {
+		return err
+	}
+	free, probeErr := ControllerStoreGuardLockIsFree()
+	if probeErr != nil {
+		return probeErr
+	}
+	if !free {
+		return err
+	}
+	fmt.Fprintln(os.Stderr, l10n.F("Warning: could not record EC2 termination in the database. Keeping the local record for startup recovery: %s", err))
+	progress.State = Ec2RecordStateCleanedUp
+	if err := progress.Save(root); err != nil {
+		return err
+	}
+	entries, err := os.ReadDir(directory)
+	if err != nil {
+		return err
+	}
+	for _, entry := range entries {
+		if entry.Name() != "resources.json" {
+			if err := os.RemoveAll(filepath.Join(directory, entry.Name())); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
 }
 
 // Ec2DestroyInactiveLocked disarms a local operation with no cloud cleanup left.

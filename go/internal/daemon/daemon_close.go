@@ -2088,7 +2088,7 @@ func (r *RuntimeState) startStartupCleanup(ctx context.Context, sessionID string
 			// The durable record remains until cleanup succeeds and is retried.
 			// Nothing here may take upgrade admission: a command can hang, and
 			// a handoff must not wait for it.
-			archived, err := func() (bool, error) {
+			archived, err := func() (_ bool, err error) {
 				loaded, err := controller.ControllerLoad()
 				if err != nil {
 					return false, err
@@ -2099,7 +2099,9 @@ func (r *RuntimeState) startStartupCleanup(ctx context.Context, sessionID string
 					return false, nil
 				}
 				executor := newDaemonStageReportingExecutor(control.executor(), state, sessionID)
-				if err := loaded.CleanupFailedStartupControlled(ctx, sessionID, core.NewShutdownOnly(&executor), failures); err != nil {
+				ctx, finish := core.CommandExecutorCancellationContext(ctx, &executor, "failed startup cleanup")
+				defer func() { finish(&err) }()
+				if err := loaded.CleanupFailedStartupControlled(ctx, sessionID, &executor, failures); err != nil {
 					reported.Store(errors.Is(err, core.ErrRetryScheduled))
 					return false, err
 				}

@@ -1177,13 +1177,14 @@ func TestRuntimeRefusals(t *testing.T) {
 	}
 	for _, id := range []string{session.ID, "missing"} {
 		_, upgrade := c.PlanContainerUpgrade(id, "op", executor, nil)
+		_, resize := c.PlanContainerResize(id, &core.ContainerSettingsChange{})
 		_, _, settings := c.PlanContainerSettingsReplacement(id, "op", &core.ContainerSettingsChange{}, executor, nil)
 		_, validate := c.ValidateSessionContainerSettings(id, nil, nil, executor)
 		for _, tc := range []struct {
 			name string
 			err  error
 		}{
-			{"upgrade", upgrade}, {"settings", settings}, {"validate", validate},
+			{"upgrade", upgrade}, {"resize", resize}, {"settings", settings}, {"validate", validate},
 		} {
 			name := tc.name + "/" + id
 			if id == session.ID {
@@ -1251,5 +1252,107 @@ func TestSessionGitStatusOmitsHostPath(t *testing.T) {
 			requireNoError(t, err)
 			check(context, context.Cwd, context.Problem, unread)
 		})
+	}
+}
+
+func TestPlanContainerResize(t *testing.T) {
+	unlimited := lifecycleDPodmanTemplate()
+	sized := unlimited
+	cpus, memory := "6", "12g"
+	sized.ContainerTemplate.CPUs, sized.ContainerTemplate.Memory = &cpus, &memory
+	defaultSize := core.SessionResourceAllocationContainer{Cpus: 6, MemoryBytes: 12 << 30}
+	small := core.SessionResourceAllocationContainer{Cpus: 2, MemoryBytes: 4 << 30}
+	applied := &core.ContainerSettings{ResourceAllocation: small}
+	cow := []core.AdditionalMount{{Source: "/src", Destination: "/src", Access: core.MountAccessCow}}
+	parent := "owner"
+	for _, tc := range []struct {
+		name     string
+		template core.TargetTemplateLocalPodman
+		applied  *core.ContainerSettings
+		owner    *string
+		change   core.ContainerSettingsChange
+		want     core.SessionResourceAllocation
+	}{
+		{name: "clear to target default", template: sized, applied: applied, want: defaultSize},
+		{name: "retry conservative charge", template: unlimited, applied: applied, change: core.ContainerSettingsChange{ResourceAllocation: small}, want: small},
+		{name: "restore after interrupted shrink requires replacement", template: sized, applied: &core.ContainerSettings{ResourceAllocation: defaultSize, UnconfirmedResize: &small}},
+		{name: "default already applied", template: sized, applied: &core.ContainerSettings{ResourceAllocation: defaultSize}},
+		{name: "clear to unlimited requires replacement", template: unlimited, applied: applied},
+		{name: "mount edit", template: sized, applied: applied, change: core.ContainerSettingsChange{Mounts: cow}},
+		{name: "borrowed container", template: sized, applied: applied, owner: &parent},
+		{name: "unknown applied settings", template: sized},
+		{name: "unchanged COW mount", template: unlimited, applied: &core.ContainerSettings{AdditionalMounts: cow}, change: core.ContainerSettingsChange{Mounts: cow, ResourceAllocation: small}, want: small},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := Controller{Config: core.DefaultConfig(), State: core.NewStateState()}
+			c.Config.Targets["podman"] = tc.template
+			recorded := core.TargetRuntimeSettingsFromTemplate(unlimited)
+			recorded.ContainerSettings = tc.applied
+			session := core.SessionRecord{ID: "session", State: core.SessionStateRunning, TargetTemplateID: "podman", TargetRuntime: &recorded,
+				Target: core.TargetLocatorLocalPodman{ContainerID: "live", WorkspaceStorage: core.PodmanWorkspaceLocatorContainerLayer{}, BorrowedFrom: tc.owner}}
+			c.State.Sessions.Insert(session.ID, session)
+			plan, err := c.PlanContainerResize(session.ID, &tc.change)
+			requireNoError(t, err)
+			if tc.want == nil {
+				if plan != nil {
+					t.Fatalf("unexpected resize %+v", plan)
+				}
+				return
+			}
+			if plan == nil || plan.Backend.ContainerID != "live" || plan.Size != tc.want {
+				t.Fatalf("resize %+v, want live container at %+v", plan, tc.want)
+			}
+			if tc.change.ResourceAllocation == nil {
+				recorded.ContainerSettings = &core.ContainerSettings{ResourceAllocation: plan.Size}
+				c.State.Sessions.Insert(session.ID, session)
+				_, replace, err := c.PlanContainerSettingsReplacement(session.ID, "op", &tc.change, noDockerExecutor(), nil)
+				requireNoError(t, err)
+				if replace {
+					t.Fatal("clearing an applied default should not replace the container")
+				}
+			}
+		})
+	}
+}
+
+func TestSettingsReplacementChargesTheTargetDefault(t *testing.T) {
+	if !taInChild(t, "MJ_REPLACEMENT_DEFAULT_CHILD", core.TestWorkerExecutable()) {
+		return
+	}
+	installIsolatedWriter(t)
+	template := lifecycleDPodmanTemplate()
+	template.ContainerTemplate.CPUs = backendStr("6")
+	template.ContainerTemplate.Memory = backendStr("12g")
+	want := core.SessionResourceAllocationContainer{Cpus: 6, MemoryBytes: 12 << 30}
+	session := store.CheckpointTestSession("replace-default")
+	session.Target = core.TargetLocatorLocalPodman{ContainerID: "live", WorkspaceStorage: core.PodmanWorkspaceLocatorContainerLayer{}}
+	recorded := core.TargetRuntimeSettingsFromTemplate(template)
+	recorded.ContainerSettings = &core.ContainerSettings{ResourceAllocation: core.SessionResourceAllocationContainer{Cpus: 2, MemoryBytes: 4 << 30}}
+	session.TargetRuntime = &recorded
+	session.AdditionalMounts = []core.AdditionalMount{{Source: "/src", Destination: "/src", Access: core.MountAccessRw}}
+	change := core.ContainerSettingsChange{Mounts: session.AdditionalMounts}
+	var plan targets.RetainedContainer
+	requireNoError(t, plan.ApplySettings(nil, &change, "/workspace", &template.ContainerTemplate))
+	if !plan.ReplacesSettings() || plan.ReplacementSize() != want {
+		t.Fatalf("replacement did not select target defaults: %v", plan.ReplacementSize())
+	}
+	requireNoError(t, store.SaveSession(&session))
+	c := Controller{Config: core.DefaultConfig(), State: core.NewStateState()}
+	c.Config.Targets[session.TargetTemplateID] = template
+	c.State.Sessions.Insert(session.ID, session)
+	requireNoError(t, c.RecordContainerUpgrade(session.ID, &plan))
+	saved, err := store.LoadSessionRecord(session.ID)
+	requireNoError(t, err)
+	if saved.ResourceAllocation != nil || saved.TargetRuntime.ContainerSettings.ResourceAllocation != want {
+		t.Errorf("override = %v, applied = %v, want nil and %v", saved.ResourceAllocation, saved.TargetRuntime.ContainerSettings.ResourceAllocation, want)
+	}
+	capacity := core.ComputeHostContainerCapacity(core.HostContainerSize{Cpus: 16, MemoryBytes: 32 << 30}, false, core.LocalCapacityHostID, nil, nil, []*core.SessionRecord{saved}, nil)
+	if !capacity.Complete || capacity.Committed != core.HostContainerSize(want) {
+		t.Errorf("capacity after replacement = %+v", capacity)
+	}
+	resize, err := c.PlanContainerResize(session.ID, &change)
+	requireNoError(t, err)
+	if resize != nil {
+		t.Fatal("saving the same settings would resize the replacement again")
 	}
 }

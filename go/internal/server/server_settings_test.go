@@ -1137,3 +1137,45 @@ func TestDiscoverWarmsWithResolvedEnvironment(t *testing.T) {
 		t.Fatalf("autoconfigure missed warmed efforts: %s", response.Draft)
 	}
 }
+
+func TestSettingsMachineShowsUnusableWorkspacePrefixOnOpen(t *testing.T) {
+	if !inIsolatedStore(t, "TestSettingsMachineShowsUnusableWorkspacePrefixOnOpen") {
+		return
+	}
+	writeConfig(t, core.ConfigPath(), fmt.Sprintf(`version = %d
+[machines.old]
+kind = "ssh"
+host = "old.test"
+workspace_prefix = "./"
+[machines.box]
+kind = "ssh"
+host = "box.test"
+workspace_prefix = "~/work"
+`, core.ConfigVersion))
+	app := serve(newTestServer(t, anySnapshot()).options)
+	cookie := loginCookie(t, app)
+	status, body := settingsRequest(app, cookie, "/api/v1/settings", nil)
+	if status != http.StatusOK {
+		t.Fatalf("%d %s", status, body)
+	}
+	draft := valueMember(mustParse(t, body), "draft")
+	for _, machine := range []string{"old", "box"} {
+		request := mustMarshal(t, jsonvalue.Object{
+			{Key: "path", Value: []any{"machines", machine}},
+			{Key: "draft", Value: draft},
+			{Key: "language", Value: "fr"},
+		})
+		status, body := settingsRequest(app, cookie, "/api/v1/settings/page", &request)
+		if status != http.StatusOK {
+			t.Fatalf("%d %s", status, body)
+		}
+		help, _ := valueMember(valueMember(mustParse(t, body), "page"), "help").(string)
+		if machine == "old" {
+			if !strings.Contains(help, `workspace_prefix "./" doit nommer un répertoire`) || !strings.Contains(help, "~/workspaces") {
+				t.Errorf("missing localized explanation and replacement for the saved prefix in %q", help)
+			}
+		} else if strings.Contains(help, "doit nommer un répertoire") {
+			t.Errorf("unexpected warning for a usable prefix in %q", help)
+		}
+	}
+}
