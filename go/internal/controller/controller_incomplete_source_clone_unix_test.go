@@ -471,6 +471,78 @@ func TestManagedCloneFromAnIncompleteCheckoutKeepsLocalRefsAndHistory(t *testing
 	}
 }
 
+func TestManagedCloneWithURLLessPromisor(t *testing.T) {
+	t.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
+	t.Setenv("GIT_CONFIG_SYSTEM", os.DevNull)
+	t.Setenv("LC_ALL", "C")
+
+	for _, tc := range []struct {
+		name          string
+		detached      bool
+		secondRemote  bool
+		wantAmbiguous bool
+	}{
+		{name: "detached with two active URLs", detached: true, secondRemote: true, wantAmbiguous: true},
+		{name: "main tracks upstream with unreachable second remote", secondRemote: true},
+		{name: "detached with sole active URL", detached: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, originURL := incompleteSourceOrigin(t)
+			temp := t.TempDir()
+			source := filepath.Join(temp, "source")
+			store.TestGit(temp, []string{"clone", "--filter=blob:none", "--origin=upstream", "--", originURL, source})
+			// Keep upstream as a fetch remote. Only the URL-less source
+			// should be marked as a promisor, regardless of Git version.
+			if got := runGitForTest(t, source, "config", "--get", "extensions.partialClone"); got.status == 0 {
+				store.TestGit(source, []string{"config", "--unset", "extensions.partialClone"})
+			} else if got.status != 1 {
+				t.Fatalf("read extensions.partialClone: %s", got.output)
+			}
+			store.TestGit(source, []string{"config", "remote.upstream.promisor", "false"})
+			store.TestGit(source, []string{"config", "remote.source.promisor", "true"})
+			if tc.secondRemote {
+				store.TestGit(source, []string{"remote", "add", "unreachable", filepath.Join(temp, "unreachable.git")})
+			}
+			if tc.detached {
+				store.TestGit(source, []string{"switch", "--detach", "main"})
+			} else if got := store.TestGit(source, []string{"config", "branch.main.remote"}); got != "upstream" {
+				t.Fatalf("main tracks %q, want upstream", got)
+			}
+
+			base := store.TestGit(source, []string{"rev-parse", "HEAD"})
+			checkout := core.ManagedWorktree{
+				Kind:                   core.ManagedCheckoutKindClone,
+				SourceProjectDirectory: source,
+				SourceRepository:       source,
+				WorktreeRoot:           filepath.Join(temp, "managed", "clone"),
+				Branch:                 "session",
+				Target:                 core.ManagedWorktreeTargetLocal{},
+				BaseCommit:             &base,
+			}
+			err := createManagedClone(core.ProcessExecutor{}, &checkout, nil)
+			if tc.wantAmbiguous {
+				if _, refused := core.RefusalOf(err); !refused {
+					t.Fatalf("createManagedClone error = %v, want an ambiguity refusal", err)
+				}
+				return
+			}
+			requireNoError(t, err)
+			if got := store.TestGit(checkout.WorktreeRoot, []string{"remote"}); got != "" {
+				t.Errorf("managed clone retained remotes: %q", got)
+			}
+			if got := store.TestGit(checkout.WorktreeRoot, []string{"rev-parse", "--is-shallow-repository"}); got != "false" {
+				t.Errorf("managed clone is shallow: %q", got)
+			}
+			if got := runGitForTest(t, checkout.WorktreeRoot, "show", "HEAD~2:file.txt"); got.status != 0 || got.output != "one\n" {
+				t.Errorf("oldest blob = %q (status %d), want one", got.output, got.status)
+			}
+			if got := runGitForTest(t, checkout.WorktreeRoot, "fsck", "--connectivity-only", "--no-dangling"); got.status != 0 {
+				t.Errorf("managed clone is incomplete: %s", got.output)
+			}
+		})
+	}
+}
+
 type failingCheckoutRefExecutor struct {
 	core.ProcessExecutor
 	operation, message string

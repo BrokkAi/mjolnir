@@ -4157,7 +4157,8 @@ func snapshotCloneSeedsFromSource(executor core.CommandExecutor, target core.Man
 
 // checkoutHistoryRemote runs only for a fresh, incomplete checkout without
 // origin. Prefer its promisor, then the current branch's remote, then an
-// unambiguous single remote. A remote name is never used as a URL.
+// unambiguous single remote with a fetch URL. Git still lists a remote
+// after its URL is unset if other settings such as promisor remain.
 func checkoutHistoryRemote(executor core.CommandExecutor, checkout *core.ManagedWorktree, promisor string) (string, bool, error) {
 	target, source := checkout.Target, checkout.SourceRepository
 	listed, err := managedGitStdout(executor, target, source, []string{"remote"}, "list checkout remotes")
@@ -4165,22 +4166,44 @@ func checkoutHistoryRemote(executor core.CommandExecutor, checkout *core.Managed
 		return "", false, err
 	}
 	remotes := rustLines(listed)
-	remote := promisor
-	if !slices.Contains(remotes, remote) {
-		if len(remotes) == 1 {
-			remote = remotes[0]
-		} else {
-			branch, err := managedGitStdout(executor, target, source, []string{"branch", "--show-current"}, "read current checkout branch")
-			if err != nil || branch == "" {
-				return "", false, err
-			}
-			remote, err = managedGitStdout(executor, target, source, []string{"config", "--default=", "--get", "branch." + branch + ".remote"}, "read checkout tracking remote")
-			if err != nil || !slices.Contains(remotes, remote) {
-				return "", false, err
-			}
+	preferred := func(name string) (string, bool, error) {
+		index := slices.Index(remotes, name)
+		if index < 0 {
+			return "", false, nil
+		}
+		remotes = slices.Delete(remotes, index, index+1)
+		return configuredRemoteURL(executor, target, source, name)
+	}
+	if url, ok, err := preferred(promisor); ok || err != nil {
+		return url, ok, err
+	}
+	branch, err := managedGitStdout(executor, target, source, []string{"branch", "--show-current"}, "read current checkout branch")
+	if err != nil {
+		return "", false, err
+	}
+	if branch != "" {
+		tracked, err := managedGitStdout(executor, target, source, []string{"config", "--default=", "--get", "branch." + branch + ".remote"}, "read checkout tracking remote")
+		if err != nil {
+			return "", false, err
+		}
+		if url, ok, err := preferred(tracked); ok || err != nil {
+			return url, ok, err
 		}
 	}
-	return configuredRemoteURL(executor, target, source, remote)
+	var sole string
+	for _, remote := range remotes {
+		url, ok, err := configuredRemoteURL(executor, target, source, remote)
+		if err != nil {
+			return "", false, err
+		}
+		if ok {
+			if sole != "" {
+				return "", false, nil
+			}
+			sole = url
+		}
+	}
+	return sole, sole != "", nil
 }
 
 // configuredRemoteURL is the URL `repository` fetches remote from, as
