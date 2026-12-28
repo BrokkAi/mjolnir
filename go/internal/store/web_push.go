@@ -585,11 +585,7 @@ func CardEntries(runtime *wiretypes.RuntimeProjection) (map[string]PushEntry, bo
 	// here with SuppressAlert: true so phone delivery stays invariant across
 	// mute toggles without changing unmuted terminal alert scope.
 	for _, form := range runtime.ActivityForms {
-		if form.Native || !runtime.LiveFormSessions.ContainsKey(form.SessionID) || !runtime.LiveFormSessions.ContainsKey(form.Holder) {
-			continue
-		}
-		displayRecord := runtime.Records.GetShared(form.SessionID)
-		if displayRecord == nil || !core.DecisionSessionVisible(displayRecord.State, displayRecord.Archived) {
+		if form.Native || !runtime.LiveFormSessions.ContainsKey(form.Holder) {
 			continue
 		}
 		holderRecord := runtime.Records.GetShared(form.Holder)
@@ -604,7 +600,16 @@ func CardEntries(runtime *wiretypes.RuntimeProjection) (map[string]PushEntry, bo
 			mutedCard.Form.RequestID != form.RequestID || mutedCard.Form.RaisedAtMs != form.CreatedAtMs {
 			continue
 		}
-		addForm(form.SessionID, form.Holder, mutedCard, true)
+		// When an active unmuted ancestor is unavailable (for example
+		// disconnected or checkpointing), fall back to the live holder so a
+		// connected muted child keeps Web Push with terminal alerts muted.
+		displaySession := form.SessionID
+		displayRecord := runtime.Records.GetShared(displaySession)
+		if !runtime.LiveFormSessions.ContainsKey(displaySession) || unavailable(displaySession) ||
+			displayRecord == nil || !core.DecisionSessionVisible(displayRecord.State, displayRecord.Archived) {
+			displaySession = form.Holder
+		}
+		addForm(displaySession, form.Holder, mutedCard, true)
 	}
 	return entries, true
 }

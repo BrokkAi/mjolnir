@@ -1866,4 +1866,54 @@ func TestMutedInputFormsKeepStablePushIdentityWithoutExpandingAlerts(t *testing.
 	if len(phone) != 2 || alertCount(entries) != 1 {
 		t.Fatalf("re-unmuted tree entries = %+v, want 2 phone-eligible and 1 alert", entries)
 	}
+
+	// Disconnecting or checkpointing an unmuted parent must not drop live
+	// muted children's Web Push: fall back to the live holder with alerts off.
+	for _, unavailableParent := range []struct {
+		name  string
+		apply func(*wiretypes.RuntimeProjection)
+	}{
+		{
+			name: "disconnected parent",
+			apply: func(p *wiretypes.RuntimeProjection) {
+				v := p.Sessions.GetMut("parent")
+				v.Connected = false
+				v.Error = &wiretypes.ViewError{Kind: wiretypes.ViewErrorKindUnreachable, Message: "offline"}
+			},
+		},
+		{
+			name: "checkpointing parent",
+			apply: func(p *wiretypes.RuntimeProjection) {
+				v := p.Sessions.GetMut("parent")
+				v.Connected = true
+				v.Error = nil
+				p.Records.GetMut("parent").State = core.SessionStateCheckpointing
+			},
+		},
+	} {
+		prevTree = tree
+		unavailableParent.apply(&tree)
+		publish(&prevTree, &tree, treeCommitted)
+		entries, _ = store.CardEntries(&tree)
+		phone = phoneIDs(entries)
+		if len(phone) != 2 || alertCount(entries) != 0 {
+			t.Fatalf("%s entries = %+v, want 2 phone-eligible and 0 alerts", unavailableParent.name, entries)
+		}
+		for id, wantHolder := range map[string]string{wantP1: "c1", wantP2: "c2"} {
+			got, exists := phone[id]
+			if !exists || got.Session != wantHolder || got.Holder != wantHolder || got.Paused || !got.SuppressAlert {
+				t.Fatalf("%s %s = %+v", unavailableParent.name, id, got)
+			}
+		}
+	}
+
+	// Restoring the parent returns both to Session=="parent" with 1 representative alert.
+	prevTree = tree
+	tree.Records.GetMut("parent").State = core.SessionStateRunning
+	publish(&prevTree, &tree, treeCommitted)
+	entries, _ = store.CardEntries(&tree)
+	phone = phoneIDs(entries)
+	if len(phone) != 2 || alertCount(entries) != 1 || phone[wantP1].Session != "parent" || phone[wantP2].Session != "parent" {
+		t.Fatalf("restored parent entries = %+v", entries)
+	}
 }
