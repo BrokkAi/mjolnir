@@ -949,7 +949,7 @@ func (r *RuntimeState) suspendOriginWork(ctx context.Context, sessionID string, 
 	}
 	// History-only skips the live Git inventory. Reject it before recording
 	// Closing, but let an interrupted close choose among its existing copies.
-	if consent.HistoryOnly && daemonCloseRoute(record, ownsEnvironment) == closeRouteGraceful {
+	if consent.HistoryOnly && controller.CloseRouteFor(record, ownsEnvironment) == controller.CloseRouteGraceful {
 		executor := newDaemonStageReportingExecutor(control.executor(), state, sessionID)
 		if err := resumableOffWorker(&executor, "check history-only suspend", func() error {
 			return controller.ValidateHistoryOnlySuspend(record, &loaded.Config, &executor)
@@ -1868,8 +1868,8 @@ func (r *RuntimeState) suspendWithLoadedControllerReserved(ctx context.Context, 
 	if !known {
 		return nil, errors.New("session has no environment binding")
 	}
-	route := daemonCloseRoute(session, ownsEnvironment)
-	if route == closeRouteDone || route == closeRouteDeferredCleanup {
+	route := controller.CloseRouteFor(session, ownsEnvironment)
+	if route == controller.CloseRouteDone || route == controller.CloseRouteDeferredCleanup {
 		if err := r.stopSubagentsBeforeClose(sessionID, commit, cascadeOwned)(ctx); err != nil {
 			return nil, err
 		}
@@ -1884,19 +1884,19 @@ func (r *RuntimeState) suspendWithLoadedControllerReserved(ctx context.Context, 
 			}
 			r.wakeKeepS3Cleanup()
 		}
-		if route == closeRouteDeferredCleanup {
+		if route == controller.CloseRouteDeferredCleanup {
 			return daemonLifecycleResultDeferredCleanup{}, nil
 		}
 		return daemonLifecycleResultDone{}, nil
 	}
 	var deferred bool
 	switch route {
-	case closeRouteBorrower:
+	case controller.CloseRouteBorrower:
 		deferred, err = controllerArg.SuspendSubagentControlledReserved(ctx, sessionAdmission, sessionID, executor, &r.sessionManager,
 			r.stopSubagentsBeforeClose(sessionID, commit, cascadeOwned), heldReservation, closeKind)
 	// `prepare_suspension` marks a live session `Closing`,
 	// so this is also the route of every live workspace-owning suspend.
-	case closeRouteRecoverInterrupted:
+	case controller.CloseRouteRecoverInterrupted:
 		deferred, err = controllerArg.RecoverInterruptedCloseManagedReserved(ctx, sessionAdmission, sessionID, executor, &r.sessionManager, consent,
 			r.stopSubagentsBeforeClose(sessionID, commit, cascadeOwned), settlement, retry, heldReservation)
 	// Nothing to archive and no relay to latch, so this
@@ -1904,7 +1904,7 @@ func (r *RuntimeState) suspendWithLoadedControllerReserved(ctx context.Context, 
 	// decided after `wait_before_close` let any live
 	// create or resume finish, so a session that is still
 	// genuinely provisioning is not caught here.
-	case closeRouteSettleWithoutCheckpoint:
+	case controller.CloseRouteSettleWithoutCheckpoint:
 		deferred, err = r.settleWithoutCheckpoint(ctx, sessionID, controllerArg, executor, commit, cascadeOwned, settlement, heldReservation)
 	default:
 		deferred, err = controllerArg.SuspendSessionManagedControlledReserved(ctx, sessionAdmission, sessionID, executor, &r.sessionManager, consent,

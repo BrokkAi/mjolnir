@@ -794,8 +794,9 @@ func TestInterruptedCloseTerminatedEc2(t *testing.T) {
 					t.Fatalf("expected portable checkout refusal, got %v", err)
 				}
 			}
-			if name == "raw-copy-pinned-missing" {
-				if _, err := c.SuspendPreflight(id, true, false, true, executor); !errors.Is(err, errHistoryOnlyOrigin) {
+			if rawHistory {
+				_, err := c.SuspendPreflight(id, true, false, true, executor)
+				if missingOrigin && !errors.Is(err, errHistoryOnlyOrigin) || !missingOrigin && err != nil {
 					t.Fatalf("history-only dry run after host loss: %v", err)
 				}
 			}

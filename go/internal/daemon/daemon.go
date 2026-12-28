@@ -696,64 +696,6 @@ func lifecycleStartsCommitted(kind lifecycleKind, state *core.SessionState) bool
 	return core.LifecycleStartsCommitted(commitKind, state != nil && *state == core.SessionStateDestroying)
 }
 
-// How a stop request has to be carried out, given the durable record.
-type closeRoute int
-
-const (
-	// Stop only the borrowed worker, keeping its conversation in the store.
-	closeRouteBorrower closeRoute = iota
-	// Run the graceful close from the start.
-	closeRouteGraceful
-	// A previous close stopped partway; finish it from its checkpoint.
-	closeRouteRecoverInterrupted
-	// Nothing to checkpoint: tear down whatever target is left and settle.
-	closeRouteSettleWithoutCheckpoint
-	// Already stopped, but the target still has to be removed.
-	closeRouteDeferredCleanup
-	// Already stopped with nothing left to do.
-	closeRouteDone
-)
-
-// An owning session mid-close with a live target cannot be closed again from the start:
-// its worker socket is gone, so a fresh checkpoint attempt only fails on
-// connect. Recovery finishes it from the checkpoint the first close verified.
-func daemonCloseRoute(session *core.SessionRecord, ownsEnvironment bool) closeRoute {
-	switch {
-	case !ownsEnvironment:
-		return closeRouteBorrower
-	case controller.IsInterruptedClose(session):
-		return closeRouteRecoverInterrupted
-	case session.State == core.SessionStateStopped:
-		if session.Target != nil {
-			return closeRouteDeferredCleanup
-		}
-		return closeRouteDone
-	case controller.HasNothingToCheckpoint(session):
-		return closeRouteSettleWithoutCheckpoint
-	default:
-		return closeRouteGraceful
-	}
-}
-
-// String names the route the way a close preview reports it.
-func (r closeRoute) String() string { //l10n:ignore debug form for logs and test failures
-	switch r {
-	case closeRouteBorrower:
-		return "borrowed"
-	case closeRouteGraceful:
-		return "standalone_orchestrator"
-	case closeRouteRecoverInterrupted:
-		return "recover_interrupted"
-	case closeRouteSettleWithoutCheckpoint:
-		return "settle_without_checkpoint"
-	case closeRouteDeferredCleanup:
-		return "deferred_cleanup"
-	case closeRouteDone:
-		return "done"
-	}
-	panic(fmt.Sprintf("unclassified close route %d", r))
-}
-
 // The durable state of one record as the locked controller holds it.
 func durableSessionState(controllerArg *controller.Controller, sessionID string) (core.SessionState, bool) {
 	session, ok := controllerArg.State.Sessions.Get(sessionID)

@@ -335,30 +335,27 @@ func checkFailedSuspend(t *testing.T, l localSession, filesystem bool) {
 	}
 	for range 2 {
 		l.succeed("workspaces", "list", "--json")
-		deadline := time.Now().Add(localSessionWait)
-		for {
+		waitUntil(t, time.Now().Add(localSessionWait), 100*time.Millisecond, func() bool {
 			var view struct {
-				State string
-				Error string
+				State     string
+				Error     string
+				Operation *json.RawMessage
 			}
 			data := l.succeed("sessions", "--session", l.session, "--json")
 			if err := json.Unmarshal(data, &view); err != nil {
 				t.Fatal(err)
 			}
-			if view.State != "suspending" || time.Now().After(deadline) {
-				// The published failure names no path and points to the
-				// trace. Recreating the directory lets the same Suspend go
-				// ahead, so the saved-Git refusal ends with the retry advice.
-				if view.State != "error" || strings.Contains(view.Error, l.project) || !strings.Contains(view.Error, "trace --session "+l.session) || filesystem && (!strings.Contains(view.Error, "--history-only cannot rebuild") || strings.Count(view.Error, "retry the action") != 1) {
-					t.Fatalf("expected path-free error pointing to the trace: %s", data)
-				}
-				// The session's trace, which reads the daemon log, has it.
-				if traced := string(l.succeed("trace", "--session", l.session)); !strings.Contains(traced, l.project) {
-					t.Fatalf("the session's trace does not name %s:\n%s", l.project, traced)
-				}
-				break
+			// Rollback can expose Error before the operation publishes retry advice.
+			if view.State == "suspending" || view.Operation != nil {
+				return false
 			}
-			time.Sleep(100 * time.Millisecond)
+			if view.State != "error" || strings.Contains(view.Error, l.project) || !strings.Contains(view.Error, "trace --session "+l.session) || filesystem && (!strings.Contains(view.Error, "--history-only cannot rebuild") || strings.Count(view.Error, "retry the action") != 1) {
+				t.Fatalf("expected path-free error pointing to the trace: %s", data)
+			}
+			return true
+		}, "Suspend did not finish publishing the failure")
+		if traced := string(l.succeed("trace", "--session", l.session)); !strings.Contains(traced, l.project) {
+			t.Fatalf("the session's trace does not name %s:\n%s", l.project, traced)
 		}
 		if filesystem {
 			launch, err := core.WorkerLaunchConfigRead(filepath.Join(l.workerRoot, core.FencedWorkerSettingsFile))

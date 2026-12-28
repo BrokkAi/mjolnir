@@ -1506,6 +1506,62 @@ func (c *Controller) ResolveSuspendBlockers(sessionID string, executor core.Comm
 	}, nil
 }
 
+// CloseRoute describes how to stop a session given its durable record.
+type CloseRoute int
+
+const (
+	// Stop only the borrowed worker, keeping its conversation in the store.
+	CloseRouteBorrower CloseRoute = iota
+	// Run the graceful close from the start.
+	CloseRouteGraceful
+	// A previous close stopped partway; finish it from its checkpoint.
+	CloseRouteRecoverInterrupted
+	// Nothing to checkpoint: tear down whatever target is left and settle.
+	CloseRouteSettleWithoutCheckpoint
+	// Already stopped, but the target still has to be removed.
+	CloseRouteDeferredCleanup
+	// Already stopped with nothing left to do.
+	CloseRouteDone
+)
+
+// CloseRouteFor selects the same route for close admission, execution and preview.
+func CloseRouteFor(session *core.SessionRecord, ownsEnvironment bool) CloseRoute {
+	switch {
+	case !ownsEnvironment:
+		return CloseRouteBorrower
+	case IsInterruptedClose(session):
+		return CloseRouteRecoverInterrupted
+	case session.State == core.SessionStateStopped:
+		if session.Target != nil {
+			return CloseRouteDeferredCleanup
+		}
+		return CloseRouteDone
+	case HasNothingToCheckpoint(session):
+		return CloseRouteSettleWithoutCheckpoint
+	default:
+		return CloseRouteGraceful
+	}
+}
+
+// String names the route the way a close preview reports it.
+func (r CloseRoute) String() string { //l10n:ignore debug form for logs and test failures
+	switch r {
+	case CloseRouteBorrower:
+		return "borrowed"
+	case CloseRouteGraceful:
+		return "standalone_orchestrator"
+	case CloseRouteRecoverInterrupted:
+		return "recover_interrupted"
+	case CloseRouteSettleWithoutCheckpoint:
+		return "settle_without_checkpoint"
+	case CloseRouteDeferredCleanup:
+		return "deferred_cleanup"
+	case CloseRouteDone:
+		return "done"
+	}
+	panic(fmt.Sprintf("unclassified close route %d", r))
+}
+
 // Whether a close stopped partway and left the record mid-close with its
 // target still present. Such a record cannot be closed again from the start:
 // its worker is gone, so only recovery can finish it.
@@ -1514,26 +1570,41 @@ func IsInterruptedClose(session *core.SessionRecord) bool {
 		session.Target != nil
 }
 
-// Preview the same pinned publication that an interrupted close would use.
-// Only recovery can advance the pin or start teardown.
-func (c *Controller) preflightHistoryOnlySuspend(session *core.SessionRecord, executor core.CommandExecutor) error {
-	owns, _ := c.State.OwnsEnvironment(session.ID)
-	if _, attached := session.RecordCheckout().(core.CheckoutAttached); attached && owns && IsInterruptedClose(session) {
+// Only a fresh capture needs a new origin decision. Preview a pinned
+// publication without advancing the pin or starting teardown.
+func (c *Controller) preflightHistoryOnlySuspend(session *core.SessionRecord, selection *restoreSelection, executor core.CommandExecutor) error {
+	owns, known := c.State.OwnsEnvironment(session.ID)
+	if !known {
+		return errors.New("session has no environment binding")
+	}
+	switch CloseRouteFor(session, owns) {
+	case CloseRouteBorrower, CloseRouteSettleWithoutCheckpoint, CloseRouteDeferredCleanup, CloseRouteDone:
+		return nil
+	case CloseRouteRecoverInterrupted:
+		terminated, err := SessionConfirmedTerminatedEc2(session)
+		if err != nil {
+			return err
+		}
 		intent, err := store.LoadSuspendGeneration(session.ID)
 		if err != nil {
 			return err
 		}
-		if intent != nil && intent.HistoryOnly {
+		if intent != nil {
 			current, err := store.LoadPublishedGeneration(session.ID)
-			if err != nil {
-				return err
-			}
-			terminated, err := SessionConfirmedTerminatedEc2(session)
 			if err != nil {
 				return err
 			}
 			return c.verifyPinnedClose(session, intent, current, terminated, executor)
 		}
+		if session.State == core.SessionStateDestroying {
+			return nil // Cleanup uses the already verified archive.
+		}
+		if terminated {
+			_, err := verifyUnpinnedClose(session.ID, selection, true)
+			return err
+		}
+		// A live Closing session without a publication can repeat capture.
+	case CloseRouteGraceful:
 	}
 	return ValidateHistoryOnlySuspend(session, &c.Config, executor)
 }
@@ -1576,7 +1647,7 @@ func (c *Controller) checkpointPreflight(sessionID string, dryRun bool, withoutC
 		return core.SuspendPreflight{}, nil, fmt.Errorf("unknown session %s", sessionID)
 	}
 	session := *current
-	existingCheckpoint, err := existingCheckpointSummary(&session, &c.Config)
+	selection, err := selectRestoreSource(&session, &c.Config, restoreScopeFullRestore, nil)
 	if err != nil {
 		return core.SuspendPreflight{}, nil, err
 	}
@@ -1585,11 +1656,11 @@ func (c *Controller) checkpointPreflight(sessionID string, dryRun bool, withoutC
 		AcceptedOrigins:         map[string]core.AcceptedOrigin{},
 		SessionID:               sessionID,
 		OwningChildrenToSuspend: uint64(len(c.State.SuspendableOwnedChildIDs(sessionID))),
-		ExistingCheckpoint:      existingCheckpoint,
+		ExistingCheckpoint:      existingCheckpointSummary(&session, &selection),
 	}
 
 	if historyOnly {
-		return preflight, nil, c.preflightHistoryOnlySuspend(&session, executor)
+		return preflight, nil, c.preflightHistoryOnlySuspend(&session, &selection, executor)
 	}
 	if withoutCheckpoint {
 		return preflight, nil, nil
@@ -2911,22 +2982,9 @@ func (c *Controller) recoverUnpinnedClose(ctx context.Context, session *core.Ses
 	if err != nil {
 		return false, err
 	}
-	if len(selection.MissingRepositories) > 0 {
-		return false, terminatedSuspendPending(nil)
-	}
-	prerequisite := cloneRetirementPrerequisiteNone
-	switch source := selection.Source.(type) {
-	case restoreSourceNone:
-		return false, terminatedSuspendPending(selection.Failures.historyOnlyOriginFailure())
-	case restoreSourceLegacyArchive:
-		if err := verifyInstalledCheckpointGate(id, &source.value); err != nil {
-			return false, terminatedSuspendPending(err)
-		}
-		prerequisite = cloneRetirementPrerequisiteForCheckpoint(&source.value)
-	case restoreSourceMirror:
-		if selection.Mirror.Manifest().HistoryOnly && (consent == nil || !consent.HistoryOnly) {
-			return false, terminatedSuspendPending(errors.New("mirror history-only intent does not match suspend"))
-		}
+	prerequisite, err := verifyUnpinnedClose(id, &selection, consent != nil && consent.HistoryOnly)
+	if err != nil {
+		return false, err
 	}
 	if beforeClose != nil {
 		if err := beforeClose(ctx); err != nil {
@@ -2937,6 +2995,26 @@ func (c *Controller) recoverUnpinnedClose(ctx context.Context, session *core.Ses
 		return c.teardownAndPersistStopped(ctx, *c.State.Sessions.Index(id), executor, prerequisite, settlement.withCheckpoint)
 	})
 	return c.suspendTeardownResult(id, deferred, err)
+}
+
+func verifyUnpinnedClose(id string, selection *restoreSelection, historyOnly bool) (cloneRetirementPrerequisite, error) {
+	if len(selection.MissingRepositories) > 0 {
+		return cloneRetirementPrerequisiteNone, terminatedSuspendPending(nil)
+	}
+	switch source := selection.Source.(type) {
+	case restoreSourceNone:
+		return cloneRetirementPrerequisiteNone, terminatedSuspendPending(selection.Failures.historyOnlyOriginFailure())
+	case restoreSourceLegacyArchive:
+		if err := verifyInstalledCheckpointGate(id, &source.value); err != nil {
+			return cloneRetirementPrerequisiteNone, terminatedSuspendPending(err)
+		}
+		return cloneRetirementPrerequisiteForCheckpoint(&source.value), nil
+	case restoreSourceMirror:
+		if selection.Mirror.Manifest().HistoryOnly && !historyOnly {
+			return cloneRetirementPrerequisiteNone, terminatedSuspendPending(errors.New("mirror history-only intent does not match suspend"))
+		}
+	}
+	return cloneRetirementPrerequisiteNone, nil
 }
 
 func terminatedSuspendPending(cause error) error {
@@ -5565,16 +5643,12 @@ func workspaceRecoveryTimestamp(selection *restoreSelection) *string {
 	panic(fmt.Sprintf("unknown restore source %T", selection.Source))
 }
 
-func existingCheckpointSummary(session *core.SessionRecord, config *core.Config) (*core.ExistingCheckpointSummary, error) {
-	selection, err := selectRestoreSource(session, config, restoreScopeFullRestore, nil)
-	if err != nil {
-		return nil, err
-	}
-	timestamp := workspaceRecoveryTimestamp(&selection)
+func existingCheckpointSummary(session *core.SessionRecord, selection *restoreSelection) *core.ExistingCheckpointSummary {
+	timestamp := workspaceRecoveryTimestamp(selection)
 	summary := core.ExistingCheckpointSummary{CreatedAt: timestamp, Verified: timestamp != nil}
 	if !summary.Verified {
 		if session.Checkpoint == nil {
-			return nil, nil
+			return nil
 		}
 		summary.CreatedAt = &session.Checkpoint.CreatedAt
 	}
@@ -5582,5 +5656,5 @@ func existingCheckpointSummary(session *core.SessionRecord, config *core.Config)
 		age := uint64(max(0, time.Since(created)/time.Second))
 		summary.AgeSeconds = &age
 	}
-	return &summary, nil
+	return &summary
 }

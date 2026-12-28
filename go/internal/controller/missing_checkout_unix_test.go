@@ -1174,3 +1174,61 @@ func TestSuspendMissingCheckoutWithoutOriginOrCheckpoint(t *testing.T) {
 		t.Errorf("got %d session warnings naming the directory, want 1:\n%s", got, logs.text())
 	}
 }
+
+// #3464: only a session capturing its own checkout needs a recorded origin.
+func TestHistoryOnlyPreflightAttachedOwnership(t *testing.T) {
+	if !inIsolatedStore(t) {
+		return
+	}
+	installIsolatedWriter(t)
+	path := CommittedRepository(t)
+	for _, kind := range []string{"running", "borrower", "stopped", "stopped-targetless", "failed-targetless", "unbound"} {
+		t.Run(kind, func(t *testing.T) {
+			id := "history-" + kind
+			ctl, _ := interruptedLocalSuspendFixture(t, t.TempDir(), id)
+			record := ctl.State.Sessions.IndexMut(id)
+			record.ProjectDirectory = &path
+			record.Project = nil
+			record.State = core.SessionStateRunning
+			switch kind {
+			case "stopped", "stopped-targetless":
+				record.State = core.SessionStateStopped
+			case "failed-targetless":
+				record.State = core.SessionStateError
+			}
+			if strings.HasSuffix(kind, "-targetless") {
+				record.Target = nil
+			}
+			PersistControllerFixture(&ctl)
+			switch kind {
+			case "borrower":
+				// Migration 157 retained paths copied from the owner by older daemons.
+				owner := *record
+				owner.ID = "history-parent"
+				ctl.State.Sessions.Insert(owner.ID, owner)
+				ctl.State.EnvironmentOwners.Insert(owner.ID, owner.ID)
+				ctl.State.EnvironmentOwners.Insert(id, owner.ID)
+			case "unbound":
+				ctl.State.EnvironmentOwners.Remove(id)
+			}
+			_, attached := ctl.State.Sessions.Index(id).RecordCheckout().(core.CheckoutAttached)
+			owns, known := ctl.State.OwnsEnvironment(id)
+			if !attached || known != (kind != "unbound") || owns != (known && kind != "borrower") {
+				t.Fatalf("attached=%t owns=%t known=%t", attached, owns, known)
+			}
+			_, err := ctl.SuspendPreflight(id, true, false, true, core.ProcessExecutor{})
+			switch kind {
+			case "running":
+				if !errors.Is(err, errHistoryOnlyOrigin) {
+					t.Fatalf("expected origin refusal, got %v", err)
+				}
+			case "unbound":
+				if err == nil || err.Error() != "session has no environment binding" {
+					t.Fatalf("expected missing binding, got %v", err)
+				}
+			default:
+				requireNoError(t, err)
+			}
+		})
+	}
+}

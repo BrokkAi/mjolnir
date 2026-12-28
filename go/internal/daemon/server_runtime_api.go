@@ -1872,7 +1872,7 @@ func (a *ApiBackend) executeSubagentToolInner(ctx context.Context, parentSession
 		}
 		if action.DryRun {
 			// A dry-run close changes nothing and admits no lifecycle. It
-			// reports the route a real close takes (daemonCloseRoute on
+			// reports the route a real close takes (controller.CloseRouteFor on
 			// the durable record) and, for the graceful route, the
 			// suspend preflight `mj suspend --dry-run` prints. The other
 			// routes report only their name: interrupted-close recovery
@@ -1889,7 +1889,7 @@ func (a *ApiBackend) executeSubagentToolInner(ctx context.Context, parentSession
 			if record == nil {
 				return nil, fmt.Errorf("unknown session %s", childSessionID)
 			}
-			route := daemonCloseRoute(record, ownsEnvironment)
+			route := controller.CloseRouteFor(record, ownsEnvironment)
 			response := jsonvalue.Object{
 				{Key: "child_session_id", Value: childSessionID},
 				{Key: "closed", Value: false},
@@ -1897,13 +1897,13 @@ func (a *ApiBackend) executeSubagentToolInner(ctx context.Context, parentSession
 				{Key: "route", Value: route.String()},
 			}
 			switch route {
-			case closeRouteGraceful:
+			case controller.CloseRouteGraceful:
 				preflight, err := a.exports.SuspendPreflight(ctx, childSessionID, true, false, false)
 				if err != nil {
 					return nil, err
 				}
 				response.Set("preflight", *apiValueObject(preflight))
-			case closeRouteBorrower, closeRouteRecoverInterrupted, closeRouteSettleWithoutCheckpoint, closeRouteDeferredCleanup, closeRouteDone:
+			case controller.CloseRouteBorrower, controller.CloseRouteRecoverInterrupted, controller.CloseRouteSettleWithoutCheckpoint, controller.CloseRouteDeferredCleanup, controller.CloseRouteDone:
 			}
 			return response, nil
 		}
