@@ -2271,17 +2271,7 @@ func applyWorkingState(runner GitCommandRunner, checkout string, state string) e
 }
 
 func relativeLocalRemote(remote string) bool {
-	// A colon before the first slash denotes Git's scp or transport syntax.
-	// Native drive letters are handled first by Path::is_absolute.
-	if snapshotIsAbsolute(remote) {
-		return false
-	}
-	colon := strings.IndexByte(remote, ':')
-	if colon < 0 {
-		return true
-	}
-	slash := strings.IndexByte(remote, '/')
-	return !(slash < 0 || colon < slash)
+	return core.RelativeGitURL(core.ThisMachineOS(), remote)
 }
 
 // transportURL splits Git's explicit helper syntax, which wraps an
@@ -2389,12 +2379,9 @@ func absoluteConfigURL(checkout string, value string) (string, error) {
 		}
 		anchor = absolute
 	}
-	stored := gitJoin(anchor, value)
+	stored := core.AnchorGitURL(core.ThisMachineOS(), anchor, value)
 	if !snapshotValidUTF8(stored) {
 		return "", errors.New("Git config path is not UTF-8")
-	}
-	if strings.HasSuffix(value, "/") && !strings.HasSuffix(stored, "/") {
-		stored += "/"
 	}
 	return stored, nil
 }
@@ -2425,7 +2412,18 @@ func recordedOrigin(checkout string, value string) (string, error) {
 			}
 		}
 		if checkpointPathStartsWith(resolved, anchor) {
-			if canonical, err := core.Canonicalize(resolved); err == nil {
+			// Resolve only through the last parent. Git appends suffixes
+			// to the remaining text: mirror/. and mirror need not open
+			// the same repository.
+			prefix, tail := resolved, ""
+			if i := strings.LastIndex(filepath.ToSlash(resolved)+"/", "/../"); i >= 0 {
+				prefix, tail = resolved[:i+3], resolved[i+3:]
+			}
+			if canonical, err := core.Canonicalize(prefix); err == nil {
+				if tail != "" && checkpointIsSeparator(canonical[len(canonical)-1]) {
+					tail = tail[1:]
+				}
+				canonical += tail
 				if !snapshotValidUTF8(canonical) {
 					return "", errors.New("Git origin is not UTF-8")
 				}
@@ -3326,6 +3324,25 @@ func configuredOrigin(runner GitCommandRunner, checkout string) (*string, error)
 	return urls.FetchURL(), err
 }
 
+// captureOrigin keeps portable configured aliases. When either spelling
+// depends on the checkout, record the destination Git actually fetches
+// from before the checkout and its local rewrite rules disappear.
+func captureOrigin(runner GitCommandRunner, checkout string) (*string, error) {
+	configured, err := configuredOrigin(runner, checkout)
+	if err != nil || configured == nil {
+		return configured, err
+	}
+	output, err := gitBytes(runner, checkout, []string{"ls-remote", "--get-url", "origin"}, nil, "resolve checkpoint origin")
+	if err != nil {
+		return nil, err
+	}
+	effective := core.GitOutputLine(string(output))
+	if relativeLocalRemote(effective) || relativeLocalRemote(*configured) {
+		return &effective, nil
+	}
+	return configured, nil
+}
+
 // LiveCheckoutHasOrigin reports whether the checkout has a configured fetch URL.
 func LiveCheckoutHasOrigin(runner GitCommandRunner, checkout string) (bool, error) {
 	origin, err := configuredOrigin(runner, checkout)
@@ -4092,13 +4109,12 @@ func CaptureLiveWorkspaceSnapshotWithCutoff(inner GitCommandRunner, checkout str
 		}
 	}
 	ownership := CheckoutOwnershipRaw(launch)
-	configured, err := configuredOrigin(runner, checkout)
-	if err != nil {
-		return WorkspaceSnapshot{}, err
-	}
 	historyCutoff := cutoff != nil
-	var origin *string
+	var configured, origin *string
 	if !historyCutoff {
+		if configured, err = captureOrigin(runner, checkout); err != nil {
+			return WorkspaceSnapshot{}, err
+		}
 		origin = snapshotOrigin(configured, originOverride, acceptedOrigin)
 		if origin == nil {
 			return WorkspaceSnapshot{}, errors.New("live capture requires an origin")
@@ -4535,7 +4551,7 @@ func capturePreparedWorkspace(runner GitCommandRunner, repository RepositoryInpu
 		}
 		originURL, remote = &redacted, absolute
 	default:
-		origin, err := configuredOrigin(runner, checkout)
+		origin, err := captureOrigin(runner, checkout)
 		if err != nil {
 			return WorkspaceSnapshot{}, err
 		}
@@ -5465,7 +5481,17 @@ func inventoryOriginDependencies(runner GitCommandRunner, checkout string, inven
 		if output.Status != 0 {
 			return gitFailure("resolve effective origin", &output)
 		}
-		local, ok, err := localOriginRoute(repository.path, string(bytes.TrimSuffix(output.Stdout, []byte("\n"))))
+		effective := core.GitOutputLine(string(output.Stdout))
+		// The primary checkout records a relative destination independently
+		// of the checkout. Check the route restore will use, including its
+		// object providers. Submodules retain their own URL semantics.
+		if repository.path == checkout && relativeLocalRemote(effective) {
+			effective, err = recordedOrigin(checkout, effective)
+			if err != nil {
+				return err
+			}
+		}
+		local, ok, err := localOriginRoute(repository.path, effective)
 		if err != nil {
 			return err
 		}
@@ -5799,7 +5825,7 @@ func workspaceInventoryScoped(runner GitCommandRunner, checkout string, ownershi
 	// worktrees, even when their source config contains a relative URL.
 	var restoreOrigin *string
 	if !historyCutoff {
-		configured, err := configuredOrigin(runner, checkout)
+		configured, err := captureOrigin(runner, checkout)
 		if err != nil {
 			return WorkspaceInventory{}, err
 		}

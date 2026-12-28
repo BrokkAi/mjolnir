@@ -1226,6 +1226,32 @@ func TestLiveCaptureOriginExclusionsAndOfflineNotice(t *testing.T) {
 	snapMust(RestoreWorkspaceSnapshot(fileGit{}, snap, relativeRestored))
 }
 
+func TestCaptureRecordsAbsoluteOriginForRelativeInsteadOf(t *testing.T) {
+	t.Parallel()
+	r := newSnapRepo(t)
+	snapGit(r.checkout, "remote", "set-url", "origin", "mirror:origin.git")
+	snapGit(r.checkout, "config", "url.../.insteadOf", "mirror:")
+	if got := snapGit(r.checkout, "remote", "get-url", "origin"); got != "../origin.git" {
+		t.Fatalf("Git resolved origin to %q", got)
+	}
+	want := snapMust(core.Canonicalize(r.origin))
+	check := func(name string, snapshot WorkspaceSnapshot, err error) {
+		if err != nil {
+			t.Errorf("%s capture: %v", name, err)
+			return
+		}
+		if got := snapshot.Metadata.OriginURL; got == nil {
+			t.Errorf("%s capture omitted origin", name)
+		} else if *got != want {
+			t.Errorf("%s capture recorded %q, want %q", name, *got, want)
+		}
+	}
+	live, err := CaptureLiveWorkspaceSnapshot(fileGit{}, r.checkout, filepath.Join(r.temp, "live"), nil, nil)
+	check("live", live, err)
+	full, err := CaptureWorkspaceSnapshot(fileGit{}, r.checkout, CheckoutOwnershipManaged(), filepath.Join(r.temp, "full"), anyConsent(), nil)
+	check("full", full, err)
+}
+
 func TestRecordedOriginResolutionKeepsNetworkURLsVerbatim(t *testing.T) {
 	t.Parallel()
 	checkout := "/srv/session/checkout"
@@ -3212,6 +3238,10 @@ func TestOriginDependenciesFollowTheOriginAsSpelled(t *testing.T) {
 	snapGit(root.checkout, "remote", "set-url", "origin", mirror+"/.")
 	if origins := snapMust(WorkspaceInventoryOf(fileGit{}, root.checkout, CheckoutOwnershipManaged())).OriginsRemovedByTeardown; !borrows(origins) {
 		t.Fatalf("origin %s/.: %+v", mirror, origins)
+	}
+	snapGit(root.checkout, "remote", "set-url", "origin", "../mirror/.")
+	if origins := snapMust(WorkspaceInventoryOf(fileGit{}, root.checkout, CheckoutOwnershipManaged())).OriginsRemovedByTeardown; !borrows(origins) {
+		t.Fatalf("relative mirror/.: %+v", origins)
 	}
 	// The checkout's origin names the independent repository and is
 	// inspected first; a submodule's names the borrowing one.

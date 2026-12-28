@@ -496,6 +496,11 @@ func TestIndependentClonesShareAStartingBranchAndPushNormally(t *testing.T) {
 
 func cloneWithConfiguredOrigin(t *testing.T, source string) string {
 	t.Helper()
+	return cloneWithOriginOnTarget(t, source, core.ManagedWorktreeTargetLocal{})
+}
+
+func cloneWithOriginOnTarget(t *testing.T, source string, target core.ManagedWorktreeTarget) string {
+	t.Helper()
 	base := store.TestGit(source, []string{"rev-parse", "HEAD"})
 	checkout := core.ManagedWorktree{
 		Kind:                   core.ManagedCheckoutKindClone,
@@ -503,12 +508,101 @@ func cloneWithConfiguredOrigin(t *testing.T, source string) string {
 		SourceRepository:       source,
 		WorktreeRoot:           filepath.Join(source, ".mj/clones/several-urls"),
 		Branch:                 "master",
-		Target:                 core.ManagedWorktreeTargetLocal{},
+		Target:                 target,
 		BaseCommit:             &base,
 	}
 	requireNoError(t, createManagedClone(core.ProcessExecutor{}, &checkout, nil))
 
 	return checkout.WorktreeRoot
+}
+
+func TestManagedClonePreservesRewriteFragments(t *testing.T) {
+	source := CommittedRepository(t)
+	store.TestGit(source, []string{"remote", "add", "origin", "git://example.invalid/project"})
+	store.TestGit(source, []string{"config", "url.ssh.insteadOf", "git"})
+	clone := cloneWithConfiguredOrigin(t, source)
+	if got := store.TestGit(clone, []string{"remote", "get-url", "origin"}); got != "ssh://example.invalid/project" {
+		t.Fatalf("rewritten URL = %q", got)
+	}
+}
+
+func TestManagedCloneRelativeOrigin(t *testing.T) {
+	checkManagedCloneRelativeOrigin(t, core.ManagedWorktreeTargetLocal{})
+}
+
+func checkManagedCloneRelativeOrigin(t *testing.T, target core.ManagedWorktreeTarget) {
+	t.Helper()
+	for _, scenario := range []string{"fetch", "pushurl", "pushInsteadOf", "alias", "shallow", "globalPushInsteadOf", "globalAlias", "absolute"} {
+		t.Run(scenario, func(t *testing.T) {
+			root := t.TempDir()
+			t.Setenv("GIT_CONFIG_GLOBAL", filepath.Join(root, "gitconfig"))
+			upstream := CommittedRepository(t)
+			parent := store.TestGit(upstream, []string{"rev-parse", "HEAD"})
+			store.TestGit(upstream, []string{"commit", "--allow-empty", "-m", "tip"})
+			fetch := filepath.Join(root, "fetch.git")
+			store.TestGit(root, []string{"clone", "--bare", upstream, fetch})
+			source := filepath.Join(root, "source")
+			args := []string{"clone", "--no-local"}
+			if scenario == "shallow" {
+				args = append(args, "--depth=1")
+			}
+			store.TestGit(root, append(args, fetch, source))
+
+			origin, push := "../fetch.git", fetch
+			switch scenario {
+			case "pushurl", "pushInsteadOf", "globalPushInsteadOf", "alias":
+				push = filepath.Join(root, "push.git")
+				store.TestGit(root, []string{"init", "--bare", push})
+			}
+			switch scenario {
+			case "pushurl":
+				origin = fetch
+				store.TestGit(source, []string{"config", "remote.origin.pushurl", "../push.git"})
+			case "pushInsteadOf":
+				store.TestGit(source, []string{"config", "url." + push + ".pushInsteadOf", origin})
+			case "globalPushInsteadOf":
+				store.TestGit(source, []string{"config", "--global", "url." + push + ".pushInsteadOf", origin})
+			case "globalAlias":
+				origin = "team:repo.git"
+				store.TestGit(source, []string{"config", "--global", "url.../fetch.git.insteadOf", origin})
+			case "absolute":
+				origin = filepath.ToSlash(source) + "/../fetch.git"
+				store.TestGit(source, []string{"config", "url.../wrong.git.insteadOf", "../fetch.git"})
+			case "alias":
+				origin = "team:repo.git"
+				store.TestGit(source, []string{"config", "url.../fetch.git.insteadOf", origin})
+				store.TestGit(source, []string{"config", "url.../push.git.pushInsteadOf", origin})
+			}
+			store.TestGit(source, []string{"remote", "set-url", "origin", origin})
+			clone := cloneWithOriginOnTarget(t, source, target)
+			if scenario == "shallow" {
+				if got := store.TestGit(clone, []string{"rev-parse", "HEAD^"}); got != parent {
+					t.Fatalf("seeded parent = %q, want %q", got, parent)
+				}
+			}
+
+			// Publish a new ref after seeding so only the fetch endpoint has it.
+			store.TestGit(fetch, []string{"branch", "later", parent})
+			if out := worktreeTestsCapture(t, clone, "fetch", "origin", "refs/heads/later"); !out.Status.Success() {
+				t.Fatalf("fetch origin: %s", out.Stderr)
+			}
+			if got := store.TestGit(clone, []string{"rev-parse", "FETCH_HEAD"}); got != parent {
+				t.Fatalf("fetched %q, want %q", got, parent)
+			}
+			if out := worktreeTestsCapture(t, clone, "push", "origin", "HEAD:refs/heads/published"); !out.Status.Success() {
+				t.Fatalf("push origin: %s", out.Stderr)
+			}
+			if !branchExists(push, "published") {
+				t.Fatalf("push did not reach %s", push)
+			}
+			if got, want := store.TestGit(push, []string{"rev-parse", "refs/heads/published"}), store.TestGit(clone, []string{"rev-parse", "HEAD"}); got != want {
+				t.Fatalf("published %q, want %q", got, want)
+			}
+			if push != fetch && branchExists(fetch, "published") {
+				t.Fatal("push also updated the fetch repository")
+			}
+		})
+	}
 }
 
 // Git fetches from the first of origin's URLs, while `git config --get`

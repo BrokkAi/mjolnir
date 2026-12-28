@@ -718,6 +718,26 @@ func gitDirectoryIsBare(directory, gitDir string, git func(directory string, arg
 	return false, fmt.Errorf("Git did not say whether the repository at %s is bare: %s", gitDir, debugString(output))
 }
 
+// RelativeGitURL follows Git's local path syntax. A colon before the
+// first slash names a transport or an scp-style remote.
+func RelativeGitURL(os SshHostOs, url string) bool {
+	if url == "" || IsAbsoluteIncludingUNCForSSH(os, url) {
+		return false
+	}
+	first, _, _ := strings.Cut(url, "/")
+	return !strings.Contains(first, ":")
+}
+
+// AnchorGitURL moves a Git configuration value out of its owning repository.
+// Keep symlink/.. traversal and trailing separators exactly as written:
+// Git concatenates rewrite bases and suffixes without inserting a slash.
+func AnchorGitURL(os SshHostOs, repository, url string) string {
+	if !RelativeGitURL(os, url) {
+		return url
+	}
+	return PathPushForSSH(os, repository, url)
+}
+
 // RemoteURLs holds the active URLs in configuration order, before Git's rewrites.
 type RemoteURLs []string
 
@@ -747,8 +767,18 @@ func ParseRemoteURLs(output *CommandOutput) (RemoteURLs, error) {
 	if output.Status != 0 {
 		return nil, fmt.Errorf("read remote URLs failed with status %d", output.Status)
 	}
+	return parseRemoteURLList(string(output.Stdout), "\x00")
+}
+
+// ParseEffectiveRemoteURLs reads git remote get-url --all. Older Git also
+// prints entries before the last reset, just as config --get-all does.
+func ParseEffectiveRemoteURLs(output []byte) (RemoteURLs, error) {
+	return parseRemoteURLList(string(output), "\n")
+}
+
+func parseRemoteURLList(text, separator string) (RemoteURLs, error) {
 	var urls RemoteURLs
-	for url := range strings.SplitSeq(strings.TrimSuffix(string(output.Stdout), "\x00"), "\x00") {
+	for url := range strings.SplitSeq(strings.TrimSuffix(text, separator), separator) {
 		if url == "" {
 			urls = nil
 		} else {

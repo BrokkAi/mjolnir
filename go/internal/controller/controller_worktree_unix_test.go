@@ -462,3 +462,8 @@ func TestTheWorktreeStateScanOnAnSSHHostSkipsWhatGitRemovesAndRefusesWhatItCanno
 		})
 	}
 }
+
+func TestManagedCloneRelativeOriginOnSSH(t *testing.T) {
+	runSSHOnThisComputer(t)
+	checkManagedCloneRelativeOrigin(t, SSHWorktreeTarget())
+}
