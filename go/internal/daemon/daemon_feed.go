@@ -666,7 +666,10 @@ type ownerCapture struct {
 	committed    *store.CommittedState
 	// capacityHosts is the grouping of full.Metadata.Config, which every
 	// capacity row published with that configuration follows.
-	capacityHosts []core.DeploymentCapacityTarget
+	capacityHosts   []core.DeploymentCapacityTarget
+	capacityRecords core.SnapshotMap[string, core.SessionRecord]
+	reservations    map[string]containerCapacityReservation
+	retired         store.RetiredContainerAllocations
 }
 
 // runtimeCaptureInputs holds the immutable handles and small values read before
@@ -763,19 +766,15 @@ func (r *RuntimeState) captureRuntime() (wiretypes.RuntimeCursor, error) {
 					LaunchPreferences:     controllerView.State.LaunchPreferences(),
 					Lifecycles:            lifecycles,
 					WakingSessions:        waking,
-					ContainerCapacities: history.capacity.project(
-						r,
-						capacityHosts,
-						&controllerView.State.Sessions,
-						owner.containerReservations,
-						retired,
-					),
 				},
 			},
-			browser:       browser,
-			nativeOwners:  native,
-			committed:     owner.committedSnapshot(),
-			capacityHosts: capacityHosts,
+			browser:         browser,
+			nativeOwners:    native,
+			committed:       owner.committedSnapshot(),
+			capacityHosts:   capacityHosts,
+			capacityRecords: controllerView.State.Sessions,
+			reservations:    maps.Clone(owner.containerReservations),
+			retired:         retired,
 		}, nil
 	})
 	if err != nil {
@@ -857,6 +856,7 @@ func (r *RuntimeState) captureRuntime() (wiretypes.RuntimeCursor, error) {
 			history.hostCapacity = &projection
 		}
 		full.Metadata.HostCapacities, full.Metadata.Storage = history.hostCapacity.project(captured.capacityHosts)
+		full.Metadata.ContainerCapacities = history.capacity.project(history.hostCapacity.inputs, &captured.capacityRecords, captured.reservations, captured.retired)
 	} else {
 		full.Metadata.Storage = targets.ViewsSnapshot()
 	}

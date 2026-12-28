@@ -3749,6 +3749,10 @@ func SSHCapacityHostID(host string) string { return "ssh:" + host }
 type ContainerPlacement struct {
 	// HostID is the capacity host the container was created on.
 	HostID string
+	// Connection is the StorageConnectionOf digest when SSH access is recorded.
+	Connection string
+	// MachineFingerprint pins a reservation to the machine that admitted it.
+	MachineFingerprint string
 	// Nitro is whether it is a Nitro sandbox, whose RAM comes from the pool
 	// its host set aside at boot. Every other container uses the rest.
 	Nitro bool
@@ -3776,20 +3780,28 @@ func ContainerPlacementOf(target TargetLocator) (ContainerPlacement, bool) {
 // target access reaches. A target that keeps its ID can be configured on
 // another host since. False when the session has recorded neither.
 func SessionContainerPlacement(session *SessionRecord) (ContainerPlacement, bool) {
-	if session.Target != nil {
-		return ContainerPlacementOf(session.Target)
-	}
+	placement, recorded := ContainerPlacementOf(session.Target)
 	runtime := session.TargetRuntime
-	if runtime == nil || !runtime.runsContainer() {
-		return ContainerPlacement{}, false
+	if runtime == nil {
+		return placement, recorded
 	}
-	if connection, ssh := runtime.Connection.(TargetConnectionSsh); ssh {
-		return ContainerPlacement{
-			HostID: SSHCapacityHostID(connection.SSH.Host),
-			Nitro:  runtime.Kind == TargetTemplateSshNitro{}.KindName(),
-		}, true
+	connection, ssh := runtime.Connection.(TargetConnectionSsh)
+	if session.Target == nil {
+		if !runtime.runsContainer() {
+			return ContainerPlacement{}, false
+		}
+		if !ssh {
+			return ContainerPlacement{HostID: LocalCapacityHostID}, true
+		}
+		placement.HostID = SSHCapacityHostID(connection.SSH.Host)
+		placement.Nitro = runtime.Kind == TargetTemplateSshNitro{}.KindName()
+		recorded = true
 	}
-	return ContainerPlacement{HostID: LocalCapacityHostID}, true
+	if ssh && placement.HostID == SSHCapacityHostID(connection.SSH.Host) {
+		target := SshTargetFromSshConnection(&connection.SSH)
+		placement.Connection = StorageConnectionOf(&target)
+	}
+	return placement, recorded
 }
 
 // ContainerCharge is a container that ComputeHostContainerCapacity counts
@@ -3824,7 +3836,7 @@ type ContainerCharge struct {
 // none of its RAM, so an unknown size of theirs does not hide what is left.
 // When it is physical memory, every container takes from it, a Nitro sandbox
 // too: the pool is reserved out of the host's RAM.
-func ComputeHostContainerCapacity(total HostContainerSize, memoryIsPool bool, hostID string, targetIDs, nitroTargetIDs []string, sessions []*SessionRecord, charges []ContainerCharge) HostContainerCapacity {
+func ComputeHostContainerCapacity(total HostContainerSize, memoryIsPool bool, matches func(ContainerPlacement) bool, targetIDs, nitroTargetIDs []string, sessions []*SessionRecord, charges []ContainerCharge) HostContainerCapacity {
 	// A pool set aside at boot is already net of the host's own needs.
 	reserved := HostContainerSize{}
 	if !memoryIsPool {
@@ -3870,15 +3882,20 @@ func ComputeHostContainerCapacity(total HostContainerSize, memoryIsPool bool, ho
 			continue
 		}
 		placement, recorded := SessionContainerPlacement(session)
-		if !recorded && slices.Contains(targetIDs, session.TargetTemplateID) {
-			placement = ContainerPlacement{HostID: hostID, Nitro: slices.Contains(nitroTargetIDs, session.TargetTemplateID)}
+		if recorded {
+			if !matches(placement) {
+				continue
+			}
+		} else {
+			if !slices.Contains(targetIDs, session.TargetTemplateID) {
+				continue
+			}
+			placement.Nitro = slices.Contains(nitroTargetIDs, session.TargetTemplateID)
 		}
-		if placement.HostID == hostID {
-			charge(session.ID, placement.Nitro, CountedContainerAllocation(session))
-		}
+		charge(session.ID, placement.Nitro, CountedContainerAllocation(session))
 	}
 	for _, other := range charges {
-		if other.HostID == hostID {
+		if matches(other.ContainerPlacement) {
 			charge(other.SessionID, other.Nitro, other.Allocation)
 		}
 	}

@@ -1022,15 +1022,12 @@ func (c HostCapacityConnection) sameSource(other HostCapacityConnection) bool {
 // periodic, manual and disk-full samples.
 type HostCapacityIdentity struct {
 	Connections []HostCapacityConnection
-	// NitroTargetIDs are the host's targets that run Nitro sandboxes, sorted.
-	// A host with any reads the Nitro sandbox pool through every
-	// connection, besides its physical memory.
+	// NitroTargetIDs are the sorted targets running Nitro sandboxes.
+	// A route with any of them measures the pool and physical memory.
 	NitroTargetIDs []string
-	// NitroPool is whether the Nitro pool is the host's only memory budget:
-	// every target on it that draws on memory, through any login, is a Nitro
-	// sandbox (targets.CapacityHosts decides). Otherwise the host's physical
-	// memory is its budget for its other containers, and a sandbox must fit
-	// both.
+	// NitroPool says that no non-Nitro container draws on this route's
+	// memory. It must hold across the machine's routes for the pool to
+	// be its only budget. Otherwise a sandbox must fit both budgets.
 	NitroPool bool
 	// StorageConnections are the connections (StorageConnectionOf) the host's
 	// storage probes measure through, configured ones then those only a live
@@ -1083,10 +1080,9 @@ type DeploymentCapacityTarget struct {
 	TargetIDs      []string
 	Kind           DeploymentCapacityKind
 	Local          bool
-	// Probes are alternative commands for a host, or one command per live
-	// AWS instance. The local host has none: the host's own statistics give
-	// its CPU and memory, and its storage is measured over
-	// LocalStoragePaths.
+	// Probes holds one command per SSH connection or live AWS instance.
+	// The daemon schedules each SSH connection separately. The local host
+	// uses its own statistics and LocalStoragePaths.
 	Probes []CommandSpec
 	// StorageProbes measure free space per SSH connection or fleet instance,
 	// separately from CPU and memory so a stalled mount costs only storage.
@@ -1141,7 +1137,9 @@ func (u *HostMemoryUsage) UnmarshalJSON(data []byte) error {
 
 // DeploymentCapacityUsage is one capacity reading.
 type DeploymentCapacityUsage struct {
-	EC2InstanceType *string `json:"ec2_instance_type,omitempty"`
+	// MachineFingerprint groups SSH connections to the same host when known.
+	MachineFingerprint string  `json:"-"`
+	EC2InstanceType    *string `json:"ec2_instance_type,omitempty"`
 	// PhysicalMemory is physical RAM when the measured allocation budget is
 	// a separate pool.
 	PhysicalMemory *HostMemoryUsage `json:"physical_memory,omitempty"`

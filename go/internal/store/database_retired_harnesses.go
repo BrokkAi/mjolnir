@@ -319,7 +319,7 @@ func retiredContainerAllocationsWith(connection Queryer, sessionID string) (*ret
 		return nil, err
 	}
 	rows, err := connection.Query(`SELECT w.worker_session_id, w.kind, w.host, w.resource_id, w.address, w.workspace,
-                w.worker_id, w.workspace_storage, w.borrowed_from, `+extra+`
+                w.worker_id, w.workspace_storage, w.borrowed_from, `+extra+`, w.runtime_json
          FROM environments e JOIN environment_workers w ON w.lease_id=e.target_lease_id
          WHERE e.owner_session_id=?1 AND e.phase<>'reclaimed' ORDER BY e.environment_id`, sessionID)
 	if err != nil {
@@ -328,7 +328,7 @@ func retiredContainerAllocationsWith(connection Queryer, sessionID string) (*ret
 	defer rows.Close()
 	containers := retiredContainerAllocations{}
 	for rows.Next() {
-		row, err := scanSQLRow(rows, 10)
+		row, err := scanSQLRow(rows, 11)
 		if err != nil {
 			return nil, err
 		}
@@ -340,7 +340,16 @@ func retiredContainerAllocationsWith(connection Queryer, sessionID string) (*ret
 		if err != nil {
 			return nil, err
 		}
-		if placement, held := core.ContainerPlacementOf(target); held && target.OwnsContainer() {
+		if !target.OwnsContainer() {
+			continue
+		}
+		runtime, err := decodeWorkerRuntime(row, 10)
+		if err != nil {
+			// A retired worker's access settings can outlive their format.
+			slog.Warn("retired-harness worker access is unreadable, charging by host", "session_id", workerSessionID, "error", err.Error())
+		}
+		session := core.SessionRecord{Target: target, TargetRuntime: runtime}
+		if placement, held := core.SessionContainerPlacement(&session); held {
 			containers = append(containers, core.ContainerCharge{ContainerPlacement: placement, Allocation: allocation})
 		}
 	}

@@ -5,6 +5,7 @@ package targets
 import (
 	"fmt"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
@@ -77,5 +78,47 @@ func TestHostCapacityAcceptsOptionalEc2InstanceType(t *testing.T) {
 	}
 	if sampled.HostMemory() != legacy.HostMemory() {
 		t.Fatalf("host memory %+v != %+v", sampled.HostMemory(), legacy.HostMemory())
+	}
+}
+
+func TestSSHCapacityMachineFingerprint(t *testing.T) {
+	const sample = "memory.max=1024\nmemory.current=512\ncpu.percent=5\nlogical.cores=4\n"
+	digest := strings.Repeat("b", 64)
+	for _, platform := range []string{"Linux", "Darwin"} {
+		// Check the exact hash input without requiring both platforms' utilities.
+		fixture := `
+uname() { echo "$test_platform"; }
+cat() { [ "$available" = yes ] && echo 0123456789abcdef0123456789abcdef; }
+ioreg() { [ "$available" = yes ] && echo '    "IOPlatformUUID" = "01234567-89AB-CDEF-0123-456789ABCDEF"'; }
+sha256sum() {
+    read -r input || :
+    [ "$input" = "mjolnir:capacity:v1:$test_platform:0123456789abcdef0123456789abcdef" ] || exit 1
+    echo "` + digest + `  -"
+}
+shasum() { [ "$*" = "-a 256" ] && sha256sum; }
+`
+		for _, want := range []string{digest, ""} {
+			available, prefix := "no", ""
+			if want != "" {
+				available = "yes"
+				prefix = "machine.fingerprint=" + digest + "\n"
+			}
+			script := "set -eu\n" + fixture + machineFingerprintScript + "printf '%s' '" + sample + "'"
+			command := core.NewCommandSpec("sh", []string{"-c", script})
+			command.Env["test_platform"] = platform
+			command.Env["available"] = available
+			output, err := core.ProcessExecutor{}.Execute(&command)
+			if err != nil || output.Status != 0 || string(output.Stdout) != prefix+sample || len(output.Stderr) != 0 {
+				t.Fatalf("%s probe output = %+v, error = %v", platform, output, err)
+			}
+			usage, err := ParseHostCapacity(output.Stdout)
+			if err != nil || usage.MachineFingerprint != want {
+				t.Fatalf("%s fingerprint = %q, want %q, error = %v", platform, usage.MachineFingerprint, want, err)
+			}
+		}
+	}
+	usage, err := ParseHostCapacity([]byte(sample + "machine.fingerprint=invalid\n"))
+	if err != nil || usage.MachineFingerprint != "" {
+		t.Fatalf("invalid fingerprint = %q, error = %v", usage.MachineFingerprint, err)
 	}
 }

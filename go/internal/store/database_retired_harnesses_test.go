@@ -108,6 +108,15 @@ func TestRetiredContainersAreChargedToTheHostTheyWereCreatedOn(t *testing.T) {
 	defer connection.Close()
 	dtExec(t, connection, "UPDATE sessions SET harness_kind='retired-harness'")
 
+	// #2366: only the lease for a records SSH access. The older lease
+	// for b must still be charged by host alone.
+	ssh := core.SshConnection{Host: "a"}
+	settings := core.TargetRuntimeSettingsFromTemplate(core.TargetTemplateSshPodman{SSH: ssh})
+	runtime := dtMust(workerRuntimeJSON(&settings))
+	dtExec(t, connection, "UPDATE environment_workers SET runtime_json=? WHERE host='a'", *runtime)
+	target := core.SshTargetFromSshConnection(&ssh)
+	want["11111111111111111111111111111111"][0].Connection = core.StorageConnectionOf(&target)
+
 	got := map[string][]core.ContainerCharge{}
 	allocations := dtMust(loadRetiredContainerAllocationsWith(connection))
 	for id := range want {

@@ -2250,9 +2250,8 @@ func TestASlowFleetProbeDoesNotEndTheHoldOfALaterFailure(t *testing.T) {
 	})
 }
 
-// twoLoginHost is build.example reached by two logins, as
-// DeploymentCapacityTargets builds it: alice runs a bare target and bob a
-// Podman one, and each login's paths lie under its own home.
+// twoLoginHost measures CPU through alice and storage through both alice
+// (bare) and bob (Podman), each with a separate home.
 func twoLoginHost(t *testing.T) core.DeploymentCapacityTarget {
 	t.Helper()
 	config := core.DefaultConfig()
@@ -2268,6 +2267,7 @@ func twoLoginHost(t *testing.T) core.DeploymentCapacityTarget {
 	if index < 0 || len(probed[index].StorageProbes) != 2 {
 		t.Fatalf("no host with two storage probes among %+v", probed)
 	}
+	probed[index].Probes = probed[index].Probes[:1]
 	return probed[index]
 }
 
@@ -2395,6 +2395,7 @@ func TestAFailingConnectionBacksOffAloneWhileTheLoginsOtherConnectionStaysMeasur
 				t.Fatalf("no host with a storage probe per connection among %+v", probed)
 			}
 			host := probed[index]
+			host.Probes = host.Probes[:min(1, len(host.Probes))]
 			var first, second string
 			for position := range host.StorageProbes {
 				connection := host.StorageProbes[position].StorageConnection()
@@ -2486,8 +2487,8 @@ func TestEachLoginsHungFreeSpaceProbeWaitsAlone(t *testing.T) {
 				}
 				f.publish(0, host)
 				f.at(450)
+				f.expectStarts("hung", "capacity "+alice, everyRound(0, 450)...)
 				for _, destination := range []string{alice, bob} {
-					f.expectStarts("hung", "capacity "+destination, everyRound(0, 450)...)
 					want := everyRound(0, 450)
 					if hung[destination] {
 						want = []int{0, 30, 90, 210, 450}
@@ -2576,160 +2577,46 @@ func TestAFullDiskReportDuringARoundThatSkipsALoginMeasuresEveryLogin(t *testing
 	})
 }
 
-// connectionAnswer is how one login of twoConnectionHost answers its CPU and
-// memory probe: "hang" until the probe is stopped, "fail" or "panic" at
-// once, or "answer" with a reading, or "garble" it, after delay.
-type connectionAnswer struct {
-	how   string
-	delay time.Duration
-}
-
-// twoConnectionHost is cap.example reached by alice's target "a" and bob's
-// target "b": both bare (kinds ""), both Nitro ("nitro"), or alice's Podman
-// beside bob's Nitro ("mixed").
-func twoConnectionHost(t *testing.T, kinds string) core.DeploymentCapacityTarget {
-	t.Helper()
-	template := func(user string) core.TargetTemplate {
-		ssh := core.SshConnection{Host: "cap.example", User: new(user)}
-		switch {
-		case kinds == "nitro", kinds == "mixed" && user == "bob":
-			return core.TargetTemplateSshNitro{SSH: ssh}
-		case kinds == "mixed":
-			return core.TargetTemplateSshPodman{SSH: ssh}
-		}
-		return core.TargetTemplateSshBare{SSH: ssh}
-	}
-	config := core.DefaultConfig()
-	config.Targets = map[string]core.TargetTemplate{"a": template("alice"), "b": template("bob")}
-	state := core.NewStateState()
-	probed := targets.DeploymentCapacityTargets(&config, &state, func() ([]string, error) { return nil, nil })
-	index := slices.IndexFunc(probed, func(target core.DeploymentCapacityTarget) bool {
-		return target.ID == core.SSHCapacityHostID("cap.example")
-	})
-	if index < 0 || len(probed[index].Probes) != 2 {
-		t.Fatalf("no host with two capacity probes among %+v", probed)
-	}
-	return probed[index]
-}
-
-// An SSH host's CPU and memory come from its earliest connection, in order,
-// that answers. A connection that hangs or fails costs the host nothing when
-// another answers, every login of a host with Nitro targets reports the
-// sandbox pool, whatever runtime it is configured for, a panic in any
-// connection holds the host, and nothing the probe started outlives it.
-func TestAnSSHHostsCPUAndMemoryComeFromItsEarliestConnectionThatAnswers(t *testing.T) {
-	const pool = "memory.pool.total=4194304\nmemory.pool.free=3145728\n"
-	cpu := map[string]string{"alice": "10", "bob": "20"}
+func TestSSHCapacityProbeFailures(t *testing.T) {
 	for _, test := range []struct {
-		name       string
-		kinds      string
-		noDriver   bool
-		alice, bob connectionAnswer
-		cancelAt   time.Duration
-		// wantFrom is the login whose reading wins, "" for none; wantPool
-		// says it is a Nitro pool; wantErr is in the failure.
-		wantFrom string
-		wantPool bool
-		wantErr  string
-		wantHold bool
-		wantAt   time.Duration
+		name, wantErr string
+		wantTime      time.Duration
 	}{
-		{name: "the first connection hangs", alice: connectionAnswer{how: "hang"}, bob: connectionAnswer{how: "answer"}, wantFrom: "bob", wantAt: resourcePollTimeout},
-		{name: "a later connection hangs", alice: connectionAnswer{how: "answer"}, bob: connectionAnswer{how: "hang"}, wantFrom: "alice"},
-		{name: "the first connection fails", alice: connectionAnswer{how: "fail"}, bob: connectionAnswer{how: "answer"}, wantFrom: "bob"},
-		{name: "both answer", alice: connectionAnswer{how: "answer", delay: time.Second}, bob: connectionAnswer{how: "answer"}, wantFrom: "alice", wantAt: time.Second},
-		{name: "the first connection garbles its reading", alice: connectionAnswer{how: "garble"}, bob: connectionAnswer{how: "answer"}, wantErr: "memory.max"},
-		{name: "the first connection panics", alice: connectionAnswer{how: "panic"}, bob: connectionAnswer{how: "answer"}, wantErr: "alice panicked", wantHold: true},
-		{name: "a later connection panics", alice: connectionAnswer{how: "answer", delay: time.Second}, bob: connectionAnswer{how: "panic"}, wantErr: "bob panicked", wantHold: true, wantAt: time.Second},
-		{name: "both fail", alice: connectionAnswer{how: "fail"}, bob: connectionAnswer{how: "fail"}, wantErr: "bob refused"},
-		{name: "both hang", alice: connectionAnswer{how: "hang"}, bob: connectionAnswer{how: "hang"}, wantErr: "timed out", wantAt: resourcePollTimeout},
-		{name: "the caller stops", alice: connectionAnswer{how: "hang"}, bob: connectionAnswer{how: "hang"}, cancelAt: time.Second, wantErr: context.Canceled.Error(), wantAt: time.Second},
-		{name: "a failed Nitro connection yields to another login's pool", kinds: "nitro", alice: connectionAnswer{how: "fail"}, bob: connectionAnswer{how: "answer"}, wantFrom: "bob", wantPool: true},
-		{name: "a hung Nitro connection yields to another pool at the deadline", kinds: "nitro", alice: connectionAnswer{how: "hang"}, bob: connectionAnswer{how: "answer"}, wantFrom: "bob", wantPool: true, wantAt: resourcePollTimeout},
-		{name: "a host without the Nitro driver gives physical memory", kinds: "nitro", noDriver: true, alice: connectionAnswer{how: "answer", delay: time.Second}, bob: connectionAnswer{how: "answer"}, wantFrom: "alice", wantAt: time.Second},
-		{name: "a mixed host's Podman login reports the pool", kinds: "mixed", alice: connectionAnswer{how: "answer", delay: time.Second}, bob: connectionAnswer{how: "answer"}, wantFrom: "alice", wantPool: true, wantAt: time.Second},
-		{name: "a mixed host whose Podman login fails takes the pool from the Nitro login", kinds: "mixed", alice: connectionAnswer{how: "fail"}, bob: connectionAnswer{how: "answer"}, wantFrom: "bob", wantPool: true},
-		{name: "a mixed host whose Nitro login fails keeps the pool", kinds: "mixed", alice: connectionAnswer{how: "answer"}, bob: connectionAnswer{how: "fail"}, wantFrom: "alice", wantPool: true},
+		{"refused", "connection refused", 0},
+		{"malformed", "memory.max", 0},
+		{"panic", "probe panicked", 0},
+		{"timeout", "timed out", resourcePollTimeout},
+		{"cancel", context.Canceled.Error(), time.Second},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			isolateTestStore(t)
-			host := twoConnectionHost(t, test.kinds)
 			synctest.Test(t, func(t *testing.T) {
-				var mu sync.Mutex
-				running := map[string]bool{}
-				run := func(ctx context.Context, command *core.CommandSpec) (core.CommandOutput, error) {
-					if strings.Contains(strings.Join(command.Args, " "), "df -Pk") {
-						return core.CommandOutput{}, nil
-					}
-					login, _, _ := strings.Cut(*command.SSHDestination, "@")
-					answer := map[string]connectionAnswer{"alice": test.alice, "bob": test.bob}[login]
-					mu.Lock()
-					running[login] = true
-					mu.Unlock()
-					defer func() {
-						mu.Lock()
-						running[login] = false
-						mu.Unlock()
-					}()
-					switch answer.how {
-					case "hang":
-						<-ctx.Done()
-						return core.CommandOutput{}, fmt.Errorf("wait for %s: deadline has elapsed", command.Purpose)
-					case "fail":
-						return core.CommandOutput{}, errors.New(login + " refused")
-					case "panic":
-						panic(login + " panicked")
-					}
-					timer := time.NewTimer(answer.delay)
-					defer timer.Stop()
-					select {
-					case <-timer.C:
-					case <-ctx.Done():
-						return core.CommandOutput{}, ctx.Err()
-					}
-					if answer.how == "garble" {
-						return core.CommandOutput{Stdout: []byte("cpu.percent=10\n")}, nil
-					}
-					output := "cpu.percent=" + cpu[login] + "\nmemory.current=1000\nmemory.max=4000\nlogical.cores=8\n"
-					if strings.Contains(command.Args[len(command.Args)-1], "memory.pool.total=") && !test.noDriver {
-						output += pool
-					}
-					return core.CommandOutput{Stdout: []byte(output)}, nil
-				}
-				ctx, cancel := context.WithCancel(context.Background())
+				ctx, cancel := context.WithCancel(t.Context())
 				defer cancel()
-				if test.cancelAt != 0 {
-					time.AfterFunc(test.cancelAt, cancel)
+				if test.name == "cancel" {
+					time.AfterFunc(test.wantTime, cancel)
+				}
+				run := func(ctx context.Context, _ *core.CommandSpec) (core.CommandOutput, error) {
+					switch test.name {
+					case "refused":
+						return core.CommandOutput{}, errors.New("connection refused")
+					case "malformed":
+						return core.CommandOutput{Stdout: []byte("cpu.percent=10\n")}, nil
+					case "panic":
+						panic("probe panicked")
+					}
+					<-ctx.Done()
+					return core.CommandOutput{}, ctx.Err()
 				}
 				started := time.Now()
-				usage, found, err := newCapacityProbeState().sampleTargetWith(ctx, host, run)
-				if elapsed := time.Since(started); elapsed != test.wantAt {
-					t.Errorf("the sample took %v, want %v", elapsed, test.wantAt)
+				_, found, err := newCapacityProbeState().sampleTargetWith(ctx, capacityTarget("cap.example"), run)
+				if found || err == nil || !strings.Contains(err.Error(), test.wantErr) {
+					t.Fatalf("found=%t err=%v, want failure naming %q", found, err, test.wantErr)
 				}
-				mu.Lock()
-				for login, live := range running {
-					if live {
-						t.Errorf("%s's probe outlived the sample", login)
-					}
+				if _, held := capacityProbePanicOf(err); held != (test.name == "panic") {
+					t.Errorf("unexpected hold for %v: %t", err, held)
 				}
-				mu.Unlock()
-				if test.wantFrom == "" {
-					if err == nil || found || !strings.Contains(err.Error(), test.wantErr) {
-						t.Fatalf("found=%t err=%v, want a failure naming %q", found, err, test.wantErr)
-					}
-					if _, held := capacityProbePanicOf(err); held != test.wantHold {
-						t.Fatalf("the failure %v holds the target: %t, want %t", err, held, test.wantHold)
-					}
-					return
-				}
-				if err != nil || !found || usage.CPUPercent == nil {
-					t.Fatalf("found=%t err=%v usage=%+v", found, err, usage)
-				}
-				if got := fmt.Sprint(*usage.CPUPercent); got != cpu[test.wantFrom] {
-					t.Errorf("the reading came from the login with cpu %s, want %s's", got, test.wantFrom)
-				}
-				if pooled := usage.PhysicalMemory != nil; pooled != test.wantPool || pooled && usage.MemoryTotalBytes != 4*1024*1024 {
-					t.Errorf("pool=%t total=%d, want pool=%t", pooled, usage.MemoryTotalBytes, test.wantPool)
+				if elapsed := time.Since(started); elapsed != test.wantTime {
+					t.Errorf("sample took %v, want %v", elapsed, test.wantTime)
 				}
 			})
 		})

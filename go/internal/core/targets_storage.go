@@ -1134,7 +1134,18 @@ func CapacityStorageViews(target *DeploymentCapacityTarget, usage *DeploymentCap
 		return nil
 	}
 	if target.Kind == DeploymentCapacityKindHost {
-		return HostStorageViews(views, []string{target.Host})
+		var members []*TargetStorageView
+		for i := range views {
+			if target.Local && views[i].Host == target.Host && views[i].Connection == "" ||
+				!target.Local && target.StableIdentity != nil && slices.Contains(target.StableIdentity.StorageConnections, views[i].Connection) {
+				members = append(members, &views[i])
+			}
+		}
+		if len(members) > 1 {
+			merged := mergeConnectionViews(members)
+			return []*TargetStorageView{&merged}
+		}
+		return members
 	}
 	type key struct{ host, connection string }
 	planned := make(map[key]bool, len(target.StorageProbes))
