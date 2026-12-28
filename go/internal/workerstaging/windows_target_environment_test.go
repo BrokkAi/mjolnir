@@ -1,6 +1,7 @@
 package workerstaging
 
 import (
+	"encoding/json"
 	"maps"
 	"path/filepath"
 	"strings"
@@ -11,7 +12,6 @@ import (
 )
 
 func TestStagedTargetEnvironmentRespectsTargetKeyCase(t *testing.T) {
-	const sessionID = "0123456789abcdef0123456789abcdef"
 	for _, tc := range []struct {
 		name                  string
 		targetOS              core.SshHostOs
@@ -23,21 +23,9 @@ func TestStagedTargetEnvironmentRespectsTargetKeyCase(t *testing.T) {
 		{"posix distinct", core.SshHostOsPosix, "Path", "PATH", 2},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			dir := t.TempDir()
-			profile := codexLoginProfile(t, filepath.Join(dir, "profile"), "chatgpt")
-			profile.Environment = core.EnvironmentFromMap(map[string]string{tc.profileKey: "profile-bin"})
-			settings := core.TargetRuntimeSettingsFromTemplate(core.TargetTemplateLocalBare{})
-			settings.Environment = map[string]string{tc.targetKey: "target-bin"}
-			locator := core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorSshBare, SSH: &core.SshTarget{Destination: "test", Os: tc.targetOS}, Workspace: "workspace/" + sessionID}
-			project := "/repo"
-			session := store.CheckpointTestSession(sessionID)
-			session.ProjectDirectory = &project
-			session.Target = core.TargetLocatorSshBare{Host: "test", Workspace: "workspace/" + sessionID}
-			config := core.DefaultConfig()
-			launch, _, _, err := WorkerLaunchConfig(&session, &profile, nil, &locator, localBareLaunchWorkspace(sessionID), &settings, &config)
-			if err != nil {
-				t.Fatal(err)
-			}
+			launch := stagedEnvironmentLaunch(t, tc.targetOS,
+				map[string]string{tc.targetKey: "target-bin"},
+				map[string]string{tc.profileKey: "profile-bin"})
 			count := 0
 			for name := range launch.Environment {
 				if strings.EqualFold(name, "PATH") {
@@ -77,13 +65,14 @@ func TestEnvironmentLayersChooseLookupWinner(t *testing.T) {
 	}
 }
 
-func TestWindowsStagedProfileSelectsOnePathFromDuplicateSpellings(t *testing.T) {
+func stagedEnvironmentLaunch(t *testing.T, targetOS core.SshHostOs, targetEnv, profileEnv map[string]string) core.WorkerLaunchConfig {
+	t.Helper()
 	const sessionID = "0123456789abcdef0123456789abcdef"
 	profile := codexLoginProfile(t, filepath.Join(t.TempDir(), "profile"), "chatgpt")
-	profile.Environment = core.EnvironmentFromMap(map[string]string{"PATH": "profile-upper", "Path": "profile-mixed"})
+	profile.Environment = core.EnvironmentFromMap(profileEnv)
 	settings := core.TargetRuntimeSettingsFromTemplate(core.TargetTemplateLocalBare{})
-	settings.Environment = map[string]string{"PATH": "target-upper", "Path": "target-mixed"}
-	locator := core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorSshBare, SSH: &core.SshTarget{Destination: "test", Os: core.SshHostOsWindows}, Workspace: "workspace/" + sessionID}
+	settings.Environment = targetEnv
+	locator := core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorSshBare, SSH: &core.SshTarget{Destination: "test", Os: targetOS}, Workspace: "workspace/" + sessionID}
 	project := "/repo"
 	session := store.CheckpointTestSession(sessionID)
 	session.ProjectDirectory = &project
@@ -93,6 +82,62 @@ func TestWindowsStagedProfileSelectsOnePathFromDuplicateSpellings(t *testing.T) 
 	if err != nil {
 		t.Fatal(err)
 	}
+	return launch
+}
+
+func TestStagedMiseConfigDirRoundTrip(t *testing.T) {
+	const key = "MISE_CONFIG_DIR"
+	for _, platform := range []struct {
+		name      string
+		os        core.SshHostOs
+		targetKey string
+	}{
+		{"posix", core.SshHostOsPosix, key},
+		{"windows", core.SshHostOsWindows, "Mise_Config_Dir"},
+	} {
+		for _, tc := range []struct {
+			name, target string
+			profile      map[string]string
+		}{
+			{"absent profile", "", nil},
+			{"empty profile", "", map[string]string{key: ""}},
+			{"custom profile", "", map[string]string{key: "profile-dir"}},
+			{"custom target empty profile", "target-dir", map[string]string{key: ""}},
+		} {
+			t.Run(platform.name+"/"+tc.name, func(t *testing.T) {
+				target := map[string]string{platform.targetKey: tc.target}
+				launch := stagedEnvironmentLaunch(t, platform.os, target, tc.profile)
+				data, err := EncodeWorkerLaunchSettings(&launch)
+				if err != nil {
+					t.Fatal(err)
+				}
+				var got core.WorkerLaunchConfig
+				if err := json.Unmarshal(data, &got); err != nil {
+					t.Fatal(err)
+				}
+				check := func(layer string, env, want map[string]string) {
+					t.Helper()
+					entries := map[string]string{}
+					for k, v := range env {
+						if strings.EqualFold(k, key) {
+							entries[k] = v
+						}
+					}
+					if !maps.Equal(entries, want) {
+						t.Errorf("%s MISE_CONFIG_DIR entries = %q, want %q", layer, entries, want)
+					}
+				}
+				check("target_environment", got.TargetEnvironment, target)
+				check("environment", got.Environment, tc.profile)
+			})
+		}
+	}
+}
+
+func TestWindowsStagedProfileSelectsOnePathFromDuplicateSpellings(t *testing.T) {
+	launch := stagedEnvironmentLaunch(t, core.SshHostOsWindows,
+		map[string]string{"PATH": "target-upper", "Path": "target-mixed"},
+		map[string]string{"PATH": "profile-upper", "Path": "profile-mixed"})
 	count := 0
 	for key := range launch.Environment {
 		if strings.EqualFold(key, "PATH") {

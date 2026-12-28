@@ -72,6 +72,8 @@ type daemonStageReportingExecutor[E core.CommandExecutor] struct {
 	state       *RuntimeState
 	sessionID   string
 	operationID *string
+	// A parent Delete also reports cleanup warnings from its children.
+	requestedSessionID string
 }
 
 // Rust: `DaemonStageReportingExecutor::new`.
@@ -329,7 +331,7 @@ func (d *daemonStageReportingExecutor[E]) NotifyNotice(notice l10n.Message) {
 
 // Keep cleanup warnings after completion, but reject callbacks from an
 // operation that has already finished or been replaced.
-func (d *daemonStageReportingExecutor[E]) NotifySessionNotice(notice l10n.Message) {
+func (d *daemonStageReportingExecutor[E]) ReportSessionNotice(notice core.SessionNotice) {
 	withOwner(d.state, func(owner *runtimeStateOwner) struct{} {
 		if d.operationID != nil {
 			active := owner.lifecycle[d.sessionID]
@@ -337,9 +339,22 @@ func (d *daemonStageReportingExecutor[E]) NotifySessionNotice(notice l10n.Messag
 				return struct{}{}
 			}
 		}
-		d.state.pushNoticeMsg(d.sessionID, notice)
+		if notice.Public {
+			for _, id := range d.cleanupNoticeSessions() {
+				d.state.pushSurfaceNoticeWords(id, notice.Words, &notice.Words)
+			}
+		} else {
+			d.state.pushNoticeMsg(d.sessionID, notice.Words)
+		}
 		return struct{}{}
 	})
+}
+
+func (d *daemonStageReportingExecutor[E]) cleanupNoticeSessions() []string {
+	if d.requestedSessionID != "" && d.requestedSessionID != d.sessionID {
+		return []string{d.requestedSessionID, d.sessionID}
+	}
+	return []string{d.sessionID}
 }
 
 func epochSeconds() uint64 {

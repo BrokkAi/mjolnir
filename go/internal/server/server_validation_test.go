@@ -329,6 +329,30 @@ func TestContainerTargetMissingOrInvalidBundleIdNamesField(t *testing.T) {
 	}
 }
 
+func TestMinimumContainerSizeRefusalsReachBothAPIs(t *testing.T) {
+	snapshot := sampleSnapshot()
+	for _, tc := range []struct {
+		size core.SessionResourceAllocationContainer
+		want string
+	}{
+		{core.SessionResourceAllocationContainer{Cpus: 1, MemoryBytes: 4 << 30}, "au moins 2 CPU"},
+		{core.SessionResourceAllocationContainer{Cpus: 2, MemoryBytes: 3 << 30}, "au moins 4 Gio de RAM"},
+	} {
+		for path, err := range map[string]error{
+			"controller": tc.size.ValidateMinimumUsefulContainer(),
+			"new action": validateAction(newAction("podman", "hel", nil, tc.size), &snapshot),
+		} {
+			if err == nil {
+				t.Fatalf("%s accepted %+v", path, tc.size)
+			}
+			answer := ApiFailureFromError(t.Context(), err).wordedIn(l10n.For("fr"))
+			if answer.Status != http.StatusBadRequest || answer.Code == nil || *answer.Code != "container-size-too-small" || !strings.Contains(answer.Message, tc.want) {
+				t.Errorf("%s: got %v, want 400 with container-size-too-small and %q", path, answer, tc.want)
+			}
+		}
+	}
+}
+
 // Hard-won: #1375: the HTTP pre-check refused cgroup ceilings and CPU overcommit.
 func TestNewActionValidatesAllocationKindAndReportedContainerLimits(t *testing.T) {
 	snapshot := sampleSnapshot()

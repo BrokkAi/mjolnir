@@ -1454,7 +1454,7 @@ func TestVisibleDecisionCardLiftsAttentionWithoutNotification(t *testing.T) {
 		}
 		entries, _ := store.CardEntries(&runtime)
 		expected := 0
-		if card := runtime.DecisionCards.GetShared("decision"); card != nil && !card.HiddenInPriority {
+		if runtime.DecisionCards.ContainsKey("decision") {
 			expected = 1
 		}
 		if len(entries) != expected {
@@ -1473,11 +1473,10 @@ func TestVisibleDecisionCardLiftsAttentionWithoutNotification(t *testing.T) {
 	expect(core.SessionAttentionIdle, false)
 	previous = runtime
 	runtime.Records.GetMut("parent").NotificationsIgnored = true
-	runtime.DecisionCards.Insert("decision", core.DecisionCard{DecisionID: "decision", SessionID: "parent", HiddenInPriority: true})
+	runtime.DecisionCards.Insert("decision", core.DecisionCard{DecisionID: "decision", SessionID: "parent"})
 	publish()
-	expect(core.SessionAttentionIdle, false)
+	expect(core.SessionAttentionNeedsInput, true)
 	previous = runtime
-	runtime.DecisionCards.GetMut("decision").HiddenInPriority = false
 	runtime.DecisionCards.GetMut("decision").Kind = core.DecisionCardKindReviewCheckin
 	live.Activity = core.ActivityState{Kind: core.ActivityStateTurn}
 	live.HarnessTurn = &core.HarnessTurn{StartedAtMs: 1}

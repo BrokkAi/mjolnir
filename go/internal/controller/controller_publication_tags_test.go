@@ -1,10 +1,13 @@
 package controller
 
 import (
+	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"runtime"
 	"testing"
+	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
@@ -34,33 +37,33 @@ func TestPublicationSourceTagsRequireAnExactIndependentCopy(t *testing.T) {
 	capture()
 	checked := checkPublication(t, &session, core.PublicationStateUnknown)
 	session.Publication = &checked
-	if !RevalidateSourceTags(&session) || checked.SourceTags.Tags["refs/tags/keep"] != tag {
+	if !RevalidateSourceTags(t.Context(), &session) || checked.SourceTags.Tags["refs/tags/keep"] != tag {
 		t.Fatalf("no conditional proof for inherited annotated tag: %+v (%v)", checked, *checked.Reason)
 	}
 	store.TestGit(source, []string{"tag", "-a", "nested", "keep", "-m", "tag of a tag"})
 	nested := store.TestGit(source, []string{"rev-parse", "refs/tags/nested"})
 	checked.SourceTags.Tags["refs/tags/nested"] = nested
-	if RevalidateSourceTags(&session) {
+	if RevalidateSourceTags(t.Context(), &session) {
 		t.Fatal("nested annotated tag authorized removal without verifying its final target")
 	}
 	delete(checked.SourceTags.Tags, "refs/tags/nested")
 
 	store.TestGit(source, []string{"tag", "-f", "-a", "keep", "-m", "other annotation, same commit"})
-	if RevalidateSourceTags(&session) {
+	if RevalidateSourceTags(t.Context(), &session) {
 		t.Fatal("a different annotation on the same commit authorized removal")
 	}
 	store.TestGit(source, []string{"tag", "-d", "keep"})
-	if RevalidateSourceTags(&session) || checkPublication(t, &session, core.PublicationStateUnknown).SourceTags != nil {
+	if RevalidateSourceTags(t.Context(), &session) || checkPublication(t, &session, core.PublicationStateUnknown).SourceTags != nil {
 		t.Fatal("a tag surviving only in the clone authorized removal")
 	}
 	store.TestGit(source, []string{"update-ref", "refs/tags/keep", tag})
 	store.TestGit(source, []string{"pack-refs", "--all"})
-	if !RevalidateSourceTags(&session) {
+	if !RevalidateSourceTags(t.Context(), &session) {
 		t.Fatal("an independently packed tag was missed")
 	}
 	origin := store.TestGit(source, []string{"remote", "get-url", "origin"})
 	store.TestGit(source, []string{"remote", "set-url", "origin", clone})
-	if RevalidateSourceTags(&session) {
+	if RevalidateSourceTags(t.Context(), &session) {
 		t.Fatal("a changed source origin authorized removal")
 	}
 	store.TestGit(source, []string{"remote", "set-url", "origin", origin})
@@ -125,4 +128,55 @@ func TestPublicationSourceTagsRejectBorrowedStorage(t *testing.T) {
 			t.Fatal("a tag file inside the clone authorized removal")
 		}
 	}
+}
+
+type publicationStagingExecutor struct {
+	core.CancellableProcessExecutor
+	duringProbe     func()
+	withoutDeadline bool
+}
+
+func (e *publicationStagingExecutor) Execute(*core.CommandSpec) (core.CommandOutput, error) {
+	e.duringProbe()
+	if e.IsCancelled() {
+		return core.CommandOutput{}, context.Canceled
+	}
+	return core.CommandOutput{}, errors.New("platform probe stopped")
+}
+
+func (e *publicationStagingExecutor) ExecuteWithoutDeadline(*core.CommandSpec) (core.CommandOutput, error) {
+	e.withoutDeadline = true
+	e.duringProbe()
+	if e.IsCancelledWithoutDeadline() {
+		return core.CommandOutput{}, context.Canceled
+	}
+	return core.CommandOutput{}, errors.New("platform probe stopped")
+}
+
+func TestPublicationStaging(t *testing.T) {
+	clone := &core.ManagedWorktree{Target: core.ManagedWorktreeTargetSsh{Destination: "builder"}}
+	evidence := []publicationEvidence{{origin: "https://example.org/repo.git"}}
+	t.Run("preserves ref check budget", func(t *testing.T) {
+		const budget = 100 * time.Millisecond
+		executor := &publicationStagingExecutor{
+			CancellableProcessExecutor: core.CancellableProcessExecutorWithTimeout(budget),
+			duringProbe:                func() { time.Sleep(2 * budget) },
+		}
+		err := checkClonePublication(executor, clone, evidence, &core.PublicationAssessment{})
+		if !executor.withoutDeadline || executor.IsCancelled() {
+			t.Fatalf("platform probe without deadline = %v, budget expired = %v, err = %v", executor.withoutDeadline, executor.IsCancelled(), err)
+		}
+	})
+	t.Run("honors parent cancellation", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		executor := &publicationStagingExecutor{
+			CancellableProcessExecutor: core.CancellableProcessExecutorWithTimeout(time.Minute).WithCancellation(ctx),
+			duringProbe:                cancel,
+		}
+		err := checkClonePublication(executor, clone, evidence, &core.PublicationAssessment{})
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("cancel during platform probe returned %v", err)
+		}
+	})
 }

@@ -110,9 +110,8 @@ test("a decision alert's button works while cards sync and does nothing once the
   });
   const first = decision('dec_1', 'Ship it?');
   const second = decision('dec_2', 'Ship the other?');
-  // The app holds both cards while their session is muted.
+  // The decision cards arrive before the notification list.
   publish(2, [], [session], [], [first.card, second.card]);
-  // Unmuting lists the decisions before the card stream catches up.
   publish(3, [first.item, second.item]);
   await waitFor(async () => (await alerts()).shown.length === 2, 'decision alerts did not show');
   await press(0);

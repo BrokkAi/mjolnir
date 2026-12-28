@@ -1475,7 +1475,7 @@ func commandTable() []CommandSpec {
 		{
 			id:          CommandIdIgnoreNotifications,
 			label:       "Ignore notifications",
-			description: "Toggle whether this session raises bell, desktop, and push notifications. Its attention state still renders.",
+			description: "Mute Activity updates, answers, work completions, and terminal alerts. Decisions and input prompts still show in Notifications.",
 			scope:       ScopeSession,
 			paneKeys:    nil,
 			footer:      noFooter,
