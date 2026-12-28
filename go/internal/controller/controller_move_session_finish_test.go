@@ -3,6 +3,7 @@ package controller
 import (
 	"errors"
 	"fmt"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"strings"
@@ -238,14 +239,33 @@ func TestMissingMoveArchiveKeepsCheckoutPathPrivate(t *testing.T) {
 	state := core.NewStateState()
 	session := store.CheckpointTestSession("missing-archive")
 	checkout := filepath.Join(t.TempDir(), "private-checkout")
-	session.ProjectDirectory = &checkout
+	project := filepath.Join(checkout, "subdirectory")
+	session.ManagedWorktree = &core.ManagedWorktree{WorktreeRoot: checkout}
+	session.ProjectDirectory = &project
 	state.Sessions.Insert(session.ID, session)
 	state.EnvironmentOwners.Insert(session.ID, session.ID)
 	operation := SourceRecoveryOperation(&session)
 	operation.Phase = core.MovePhaseFailed
 	operation.RecoverySession = &session
+	operation.Checkpoint = &core.CheckpointMetadata{ArchivePath: filepath.Join(t.TempDir(), "missing.zip")}
+	logs := core.NewCapturedLog()
+	previous := slog.Default()
+	slog.SetDefault(slog.New(logs))
+	forgot := forgetMissingMoveArchives(&operation)
+	slog.SetDefault(previous)
+	if !forgot {
+		t.Fatal("missing archive was not forgotten")
+	}
+	if warnings := strings.Join(logs.At(slog.LevelWarn), "\n"); !strings.Contains(warnings, fmt.Sprintf("checkout=%q", checkout)) {
+		t.Errorf("missing full worktree root in daemon log: %s", warnings)
+	}
 	words := failedMoveRecovery(&operation, &state, false).English()
-	if strings.Contains(words, checkout) || !strings.Contains(words, "checkout") || !strings.Contains(words, "copy out") {
+	if strings.Contains(words, checkout) || !strings.Contains(words, "daemon log") || !strings.Contains(words, "copy out") {
 		t.Errorf("unexpected missing archive guidance: %s", words)
+	}
+	session.ManagedWorktree = nil
+	session.ProjectDirectory = nil
+	if words := missingMoveCheckpointRecovery(&operation).English(); strings.Contains(words, "daemon log") {
+		t.Errorf("bundle workspace has no recorded checkout path: %s", words)
 	}
 }

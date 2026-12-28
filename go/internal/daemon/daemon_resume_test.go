@@ -953,8 +953,13 @@ func TestDiscardingALostSessionRemovesItsRecordButKeepsADirtyCheckout(t *testing
 	}
 	dirtyCheckout := filepath.Join(repository, ".mj/worktrees", dirtyID)
 	resumeMust(t, os.WriteFile(filepath.Join(dirtyCheckout, "unsaved.txt"), []byte("work in progress\n"), 0o666))
+	clone := controller.ManagedCloneSession(repository, "abc123abc123abc123abc123abc123ff")
+	clone.State = core.SessionStateLost
+	clone.Checkpoint = nil
+	resumeSaveSession(t, &clone)
+	lost = append(lost, clone)
 
-	state, _ := resumeStoreRuntimeWithManager(t, cleanID, dirtyID)
+	state, _ := resumeStoreRuntimeWithManager(t, cleanID, dirtyID, clone.ID)
 	logs := captureLifecycleLogs(t)
 	for _, session := range lost {
 		state.discardLostSession(t.Context(), session.ID)
@@ -990,13 +995,18 @@ func TestDiscardingALostSessionRemovesItsRecordButKeepsADirtyCheckout(t *testing
 			t.Fatalf("each discard reports itself exactly once (%d): %v", count, notices)
 		}
 	}
-	if strings.Contains(strings.Join(notices, "\n"), dirtyCheckout) || !strings.Contains(logs.String(), dirtyCheckout) {
-		t.Errorf("retained checkout path belongs only in logs: notices %v, logs %s", notices, logs.String())
+	if !stored.Sessions.ContainsKey(clone.ID) {
+		t.Error("the owned clone must keep its record for inspection")
 	}
-	if !slices.ContainsFunc(notices, func(notice string) bool {
-		return strings.Contains(notice, core.ShortID(dirtyID)) && strings.Contains(notice, "checkout") && strings.Contains(notice, "kept")
-	}) {
-		t.Errorf("no notice about the kept checkout: %v", notices)
+	for id, path := range map[string]string{dirtyID: dirtyCheckout, clone.ID: clone.ManagedWorktree.WorktreeRoot} {
+		if strings.Contains(strings.Join(notices, "\n"), path) || !strings.Contains(logs.String(), path) {
+			t.Errorf("retained path belongs only in logs: notices %v, logs %s", notices, logs.String())
+		}
+		if !slices.ContainsFunc(notices, func(notice string) bool {
+			return strings.Contains(notice, core.ShortID(id)) && strings.Contains(notice, "kept") && strings.Contains(notice, "daemon log")
+		}) {
+			t.Errorf("no guidance to locate retained files for %s: %v", id, notices)
+		}
 	}
 }
 

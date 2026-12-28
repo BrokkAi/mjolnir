@@ -11425,7 +11425,7 @@
         "internal/client/settings_page.go"
       ]
     },
-    "Its checkout was kept because it has uncommitted changes or a submodule has commits or stashes that are nowhere else.": {
+    "Its checkout was kept because it has uncommitted changes or a submodule has commits or stashes that are nowhere else. Check the daemon log for its location.": {
       "in": [
         "internal/daemon/daemon_resume.go"
       ]
@@ -11435,7 +11435,7 @@
         "internal/cli/ui_command.go"
       ]
     },
-    "Its owned clone still exists, so the session record was kept for inspection.": {
+    "Its owned clone still exists, so the session record was kept for inspection. Check the daemon log for the clone's location.": {
       "in": [
         "internal/daemon/daemon_resume.go"
       ]
@@ -19900,6 +19900,11 @@
     "The Mjolnir daemon still owns its store and did not acknowledge the stop. Run `mj daemon stop --force` to stop it: %w": {
       "in": [
         "internal/cli/daemon.go"
+      ]
+    },
+    "The Move's checkpoint archive is missing, so the Move cannot be retried and Resume cannot restore the session. The environment and checkout are retained. Check the daemon log for the checkout location and copy out anything you need before destroying the session.": {
+      "in": [
+        "internal/controller/controller_move_session.go"
       ]
     },
     "The Move's checkpoint archive is missing, so the Move cannot be retried and Resume cannot restore the session. The environment and checkout are retained; copy out anything you need, then destroy the session.": {

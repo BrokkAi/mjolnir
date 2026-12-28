@@ -1097,7 +1097,7 @@ func (r *RuntimeState) discardLostSession(ctx context.Context, sessionID string)
 	loss := l10n.Msg("Session %s was lost because its target or working directory no longer exists.", short)
 	if owned.found {
 		slog.Info("kept the lost session's owned clone and record for inspection", "session_id", sessionID, "path", owned.path)
-		r.pushNoticeMsg(sessionID, joinNotices([]l10n.Message{loss, l10n.Msg("Its owned clone still exists, so the session record was kept for inspection.")}))
+		r.pushNoticeMsg(sessionID, joinNotices([]l10n.Message{loss, l10n.Msg("Its owned clone still exists, so the session record was kept for inspection. Check the daemon log for the clone's location.")}))
 		return
 	}
 	retained, kept, err := r.tearDownStoppedSession(ctx, sessionID, lifecycleKindDestroyStopped, controller.BranchDispositionKeep, controller.CheckoutDispositionKeepWhenDirty, nil, nil)
@@ -1112,7 +1112,7 @@ func (r *RuntimeState) discardLostSession(ctx context.Context, sessionID string)
 	notice := []l10n.Message{loss, l10n.Msg("Its record was removed.")}
 	if kept {
 		slog.Info("kept the lost session's checkout after removing its record", "session_id", sessionID, "path", retained)
-		notice = append(notice, l10n.Msg("Its checkout was kept because it has uncommitted changes or a submodule has commits or stashes that are nowhere else."))
+		notice = append(notice, l10n.Msg("Its checkout was kept because it has uncommitted changes or a submodule has commits or stashes that are nowhere else. Check the daemon log for its location."))
 	}
 	r.pushNoticeMsg(sessionID, joinNotices(notice))
 }

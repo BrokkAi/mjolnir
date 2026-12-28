@@ -329,7 +329,7 @@ func failedMoveRecovery(operation *core.MoveOperation, state *core.StateState, h
 	sourceLive := record != nil &&
 		(record.State == core.SessionStateRunning || record.State == core.SessionStateDisconnected)
 	if operation.HoldsSourceEnvironment() && !operation.CheckpointRetained() && !hasGeneration {
-		return missingMoveCheckpointRecovery()
+		return missingMoveCheckpointRecovery(operation)
 	}
 	if operation.InPlace && record != nil && record.Target != nil {
 		switch {
@@ -355,7 +355,24 @@ func failedMoveRecovery(operation *core.MoveOperation, state *core.StateState, h
 // Keep the translation of older stored Move guidance that named the checkout.
 var _ = l10n.Msg("The Move's checkpoint archive is missing, so the Move cannot be retried and Resume cannot restore the session. The environment and checkout in %s are retained; copy out anything you need, then destroy the session.", "")
 
-func missingMoveCheckpointRecovery() l10n.Message {
+// Destroy removes the entire managed worktree, even if the session ran
+// below its root. A bundle workspace has no checkout path in the record.
+func retainedMoveCheckoutRoot(operation *core.MoveOperation) string {
+	if operation.RecoverySession == nil {
+		return ""
+	}
+	checkout := operation.RecoverySession.RecordCheckout()
+	if worktree := checkout.ManagedWorktree(); worktree != nil {
+		return worktree.WorktreeRoot
+	}
+	path, _ := checkout.ProjectDirectory()
+	return path
+}
+
+func missingMoveCheckpointRecovery(operation *core.MoveOperation) l10n.Message {
+	if retainedMoveCheckoutRoot(operation) != "" {
+		return l10n.Msg("The Move's checkpoint archive is missing, so the Move cannot be retried and Resume cannot restore the session. The environment and checkout are retained. Check the daemon log for the checkout location and copy out anything you need before destroying the session.")
+	}
 	return l10n.Msg("The Move's checkpoint archive is missing, so the Move cannot be retried and Resume cannot restore the session. The environment and checkout are retained; copy out anything you need, then destroy the session.")
 }
 
@@ -395,14 +412,10 @@ func forgetMissingMoveArchives(operation *core.MoveOperation) bool {
 	}
 	lost := operation.Checkpoint
 	operation.Checkpoint = nil
-	var checkout string
-	if source := operation.RecoverySession; source != nil {
-		checkout, _ = source.RecordCheckout().ProjectDirectory()
-	}
 	slog.Warn("a Move's checkpoint archive is missing; recording that the Move cannot restore it",
 		"session_id", operation.Selection.SessionID,
 		"reference", operation.OperationID,
-		"path", lost.ArchivePath, "checkout", checkout)
+		"path", lost.ArchivePath, "checkout", retainedMoveCheckoutRoot(operation))
 	return true
 }
 

@@ -1209,7 +1209,7 @@ func TestFailedParkedMoveLeavesTheChildParkedAndMovable(t *testing.T) {
 			stuck.RecoverySession = &previous
 			published := core.SessionRecord{}
 			published.SetLastFailureWords(core.SessionFailureMove, failedMoveMessage(nil, false,
-				missingMoveCheckpointRecovery(), stuck.OperationID))
+				missingMoveCheckpointRecovery(&stuck), stuck.OperationID))
 			_, err := store.SaveMoveOutcome(&stuck, published.LastError, published.LastFailureFact(), false, core.NoInPlaceMoveNotice)
 			requireNoError(t, err)
 			_, err = ReconcileManagedCheckpointArchives()
