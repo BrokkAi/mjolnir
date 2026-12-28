@@ -1223,6 +1223,7 @@ func (r *RuntimeState) acquireSessionCreateEc2AdmissionGuard(loaded *controller.
 // under its own request key, so a replayed spawn joins it instead of
 // starting a second one.
 func (r *RuntimeState) startCreateLifecycle(ctx context.Context, sessionID string, control LifecycleControl, inputs createInputs, recoveryOperation *string) error {
+	deferred := inputs.releasePreparation != nil
 	if recoveryOperation != nil {
 		snapshot, err := controller.ControllerLoad()
 		if err != nil {
@@ -1262,7 +1263,7 @@ func (r *RuntimeState) startCreateLifecycle(ctx context.Context, sessionID strin
 		}
 		inputs.preparedWindowsHosts = &hosts
 		inputs.preparedTarget = preparedTargetForRecovery(loaded, sessionID, hosts)
-		if inputs.releasePreparation != nil {
+		if deferred {
 			if control.Cancelled.Load() {
 				return context.Canceled
 			}
@@ -1290,6 +1291,9 @@ func (r *RuntimeState) startCreateLifecycle(ctx context.Context, sessionID strin
 	}
 	start := lifecycleStartRequest("", nil, &control)
 	start.requestKey = requestKey
+	if deferred {
+		start.deferrableAdmission = new("interrupted create replay")
+	}
 	if automatic {
 		start = start.automatic()
 	}
@@ -1740,6 +1744,7 @@ func (r *RuntimeState) recoverWindowsCreate(ctx, shutdown context.Context, id, o
 			}
 			settlement := lifecycleStartRequest("", nil, nil).automatic()
 			settlement.queueAutomatic = true
+			settlement.deferrableAdmission = new("interrupted create settlement")
 			started, err := r.admitLifecycleMode(recoveryCtx, id, lifecycleKindCreate, settlement, nil, admissionModeFreshRequest, false,
 				boxedLifecycleWork(func(ctx context.Context, state *RuntimeState, sessionID string, control LifecycleControl, _ core.SessionAdmission) (daemonLifecycleResult, error) {
 					found, err := matchesCreateIntent(sessionID, operationID)

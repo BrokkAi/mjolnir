@@ -456,7 +456,7 @@ func TestInterruptedWindowsCreatePreparesAfterStartupAndCleansUp(t *testing.T) {
 }
 
 func TestInterruptedWindowsCreatePreparationHandoff(t *testing.T) {
-	for _, outcome := range []string{"lapse", "gate_close", "shutdown", "starter_refusal"} {
+	for _, outcome := range []string{"lapse", "gate_close", "shutdown", "starter_refusal", "settlement_close", "settlement_retry"} {
 		t.Run(outcome, func(t *testing.T) {
 			if !isolatedTestStore(t, daemonTestsModule) {
 				return
@@ -479,10 +479,37 @@ func TestInterruptedWindowsCreatePreparationHandoff(t *testing.T) {
 			state := testRuntimeStateLoadingTheStore(t)
 			shutdown, stop := context.WithCancel(t.Context())
 			defer stop()
+			gate := core.UpgradeGate()
+			root := t.TempDir()
+			if strings.HasPrefix(outcome, "settlement_") {
+				core.InstallScriptOnlyFake(root, "ssh", "#!/bin/sh\nexit 1\n")
+				t.Setenv("PATH", root+string(os.PathListSeparator)+os.Getenv("PATH"))
+			}
+			admission := make(chan struct{})
+			resume := make(chan struct{})
+			switch outcome {
+			case "settlement_close":
+				core.EnableTestHooks()
+				t.Setenv("MJ_CHAOS_ISOLATED", "1")
+				t.Setenv("MJ_TEST_HOOK", "windows_create_settle_before_admission")
+				t.Setenv("MJ_TEST_HOOK_DIR", root)
+			case "settlement_retry":
+				lifecycleAdmissionPassStarted = func(id string) {
+					if id == session.ID {
+						gate.BeginDraining()
+						close(admission)
+						<-resume
+					}
+				}
+				defer func() { lifecycleAdmissionPassStarted = nil }()
+			}
 			entered, cancelled := make(chan struct{}), make(chan struct{})
 			var calls atomic.Int32
 			start := func(ctx context.Context, id string, _ LifecycleControl, _ createInputs, operationID *string) error {
 				if calls.Add(1) == 1 {
+					if strings.HasPrefix(outcome, "settlement_") {
+						return errors.New("preparation failed")
+					}
 					if outcome == "starter_refusal" {
 						// The drain has already lapsed by the time the caller sees the refusal.
 						return fmt.Errorf("admit create: %w", core.UpgradeHandoffWaitingRefusal())
@@ -515,13 +542,45 @@ func TestInterruptedWindowsCreatePreparationHandoff(t *testing.T) {
 					t.Fatalf("create settled during handoff: %+v", record)
 				}
 			}
-			if outcome != "starter_refusal" {
+			switch outcome {
+			case "settlement_close":
+				pollDaemonTest(t, daemonTestWait, "settlement admission hook", func() bool {
+					_, err := os.Stat(filepath.Join(root, "windows_create_settle_before_admission.reached"))
+					return err == nil
+				})
+				gate.BeginDraining()
+				if !gate.TryClose() {
+					t.Errorf("settlement blocked handoff: %v", gate.ActiveLabels())
+				}
+				if err := os.WriteFile(filepath.Join(root, "windows_create_settle_before_admission.continue"), nil, 0600); err != nil {
+					t.Fatal(err)
+				}
+			case "settlement_retry":
+				select {
+				case <-admission:
+				case <-time.After(daemonTestWait):
+					t.Fatal("settlement did not reach admission")
+				}
+				// Dropping the admission ticket publishes a revision after the decision.
+				revisions := state.revisions.subscribe()
+				defer revisions.Close()
+				close(resume)
+				ctx, cancel := context.WithTimeout(t.Context(), daemonTestWait)
+				defer cancel()
+				if err := revisions.Changed(ctx); err != nil {
+					t.Fatal(err)
+				}
+				if withOwner(state, func(owner *runtimeStateOwner) bool { return owner.lifecycle[session.ID] != nil }) {
+					t.Error("settlement admitted during drain")
+				}
+				gate.ExpireDrainForTest()
+			case "starter_refusal":
+			default:
 				select {
 				case <-entered:
 				case <-time.After(daemonTestWait):
 					t.Fatal("preparation did not start")
 				}
-				gate := core.UpgradeGate()
 				gate.BeginDraining()
 				select {
 				case <-cancelled:
@@ -545,7 +604,7 @@ func TestInterruptedWindowsCreatePreparationHandoff(t *testing.T) {
 			if err := state.joinStartupCreateRecovery(ctx); err != nil {
 				t.Fatal(err)
 			}
-			if outcome == "gate_close" || outcome == "shutdown" {
+			if outcome == "gate_close" || outcome == "shutdown" || outcome == "settlement_close" {
 				checkIntent()
 				if n := calls.Load(); n != 1 {
 					t.Fatalf("preparation ran %d times, want no retry", n)
@@ -1085,4 +1144,57 @@ func TestWindowsSuspendPreparationUsesAdmittedParticipants(t *testing.T) {
 	if err := checkSuspendPreparation(ctx, parent.ID, true); !errors.Is(err, errWindowsCreateDestinationChanged) {
 		t.Fatalf("new participant was not rechecked: %v", err)
 	}
+}
+
+func TestDeferredCreateReplayAdmissionDrainLapse(t *testing.T) {
+	if !isolatedTestStore(t, daemonTestsModule) {
+		return
+	}
+	workspace, err := store.CreateWorkspace("Deferred replay admission")
+	if err != nil {
+		t.Fatal(err)
+	}
+	session := runtimeTestSession("deferred-replay", workspace.ID, core.SessionStateProvisioning)
+	if err := store.SaveNewSession(&session, nil, nil, false); err != nil {
+		t.Fatal(err)
+	}
+	intents, err := store.LoadSessionCreateIntents()
+	if err != nil || len(intents) != 1 {
+		t.Fatalf("intents=%v err=%v", intents, err)
+	}
+	state := testRuntimeStateLoadingTheStore(t)
+	operation := intents[0].OperationID
+	// A superseded replay exits after registration without contacting a target.
+	if err := store.DiscardSessionCreateIntent(session.ID, operation); err != nil {
+		t.Fatal(err)
+	}
+	gate := core.UpgradeGate()
+	passes := 0
+	lifecycleAdmissionPassStarted = func(id string) {
+		if id == session.ID {
+			passes++
+			if passes == 1 {
+				gate.BeginDraining()
+			}
+		}
+	}
+	defer func() { lifecycleAdmissionPassStarted = nil }()
+	report, err := runStartupRecovery(t.Context(), t.Context(), true, nil, func(ctx context.Context, _ *core.UpgradeWork) error {
+		inputs := createInputs{releasePreparation: func() {}}
+		err := state.startCreateLifecycle(ctx, session.ID, NewLifecycleControl(), inputs, &operation)
+		if passes == 1 {
+			if !isUpgradeHandoffRefusal(err) {
+				t.Errorf("first replay admission = %v, want drain refusal", err)
+			}
+			gate.ExpireDrainForTest()
+		}
+		return err
+	})
+	if !report || err != nil || passes != 2 {
+		t.Fatalf("replay report=%v err=%v passes=%d, want successful retry", report, err, passes)
+	}
+	result := withOwner(state, func(owner *runtimeStateOwner) lifecycleWatch {
+		return owner.lifecycle[session.ID].result.Clone()
+	})
+	waitLifecycleDone(t, t.Context(), result)
 }

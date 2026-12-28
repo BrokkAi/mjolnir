@@ -823,14 +823,17 @@ func (r *RuntimeState) admitLifecycleLocked(lifecycleOwner *runtimeStateOwner, s
 		}
 		return core.UpgradeActivityDescribed(label, describer)
 	}
-	if kind == lifecycleKindCreate && queued {
-		queuedCreate, err := core.UpgradeActivityUnlessDraining("queued create admission")
+	if kind == lifecycleKindCreate && (queued || deferrableAdmission != nil) {
+		label := "queued create admission"
+		if deferrableAdmission != nil {
+			label = *deferrableAdmission
+		}
+		createAdmission, err := core.UpgradeActivityUnlessDraining(label)
 		if err != nil {
 			return startedLifecycle{}, err
 		}
-		// Held only while this lifecycle registers, as a Rust guard held to
-		// the end of the block.
-		defer queuedCreate.Release()
+		// A resumable create holds admission only through registration.
+		defer createAdmission.Release()
 	}
 	// The registry lock and the admission decision together serialize Park
 	// against lifecycle operations and worker replacement. A park never
