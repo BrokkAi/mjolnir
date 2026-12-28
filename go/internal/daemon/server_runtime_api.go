@@ -1747,7 +1747,13 @@ func subagentToolOutcomeResult(request *core.SubagentToolRequest, outcome any, o
 			Message:       errorChainText(outcomeErr),
 		}
 	}
-	message, err := core.SerdeJSONPretty(outcome)
+	// The parent's MCP server parses a listing and lays it out again, so
+	// indentation would only fill the relay frame (#1871).
+	encode := core.SerdeJSONPretty
+	if _, listing := request.Action.(core.SubagentToolActionListAgents); listing {
+		encode = core.SerdeJSON
+	}
+	message, err := encode(outcome)
 	if err != nil {
 		compact, compactErr := core.SerdeJSON(outcome)
 		if compactErr != nil {
