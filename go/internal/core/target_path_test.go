@@ -408,3 +408,19 @@ func TestNestedHomeForSSHFollowsSymlinkBeforeParent(t *testing.T) {
 		t.Fatalf("config parent %q resolved to %q, want %q: %v", environment["XDG_CONFIG_HOME"], resolved, want, err)
 	}
 }
+
+func TestWindowsVerbatimFilesystemVolumes(t *testing.T) {
+	for _, tc := range []struct{ path, volume, ordinary string }{
+		{`\\?\C:\cache`, `\\?\C:`, `C:`},
+		{`\\?\UNC\host\share\cache`, `\\?\UNC\host\share`, `\\host\share`},
+		{`\\?\unc\host\share`, `\\?\unc\host\share`, `\\host\share`},
+		{`\\?\UNC\host`, `\\?\UNC\host`, `\\?\UNC\host`},
+		{`\\?\PIPE\mbx`, `\\?\PIPE`, `\\?\PIPE`},
+		{`\\?\Volume{abc}\cache`, `\\?\Volume{abc}`, `\\?\Volume{abc}`},
+	} {
+		volume := tc.path[:windowsVolumeNameLen(tc.path)]
+		if got := WindowsPathWithoutVerbatimPrefix(volume); volume != tc.volume || got != tc.ordinary {
+			t.Errorf("%q has volume %q, ordinary spelling %q, want %q and %q", tc.path, volume, got, tc.volume, tc.ordinary)
+		}
+	}
+}

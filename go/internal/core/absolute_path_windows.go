@@ -7,6 +7,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 )
@@ -51,20 +52,28 @@ func ResolveWindowsLinks(path string, follow func(link string)) (string, error) 
 	if err != nil {
 		return "", err
 	}
-	if strings.HasPrefix(absolute, `\\?\`) {
-		if follow != nil {
-			// EvalSymlinks does not expose its lookups on verbatim paths.
-			return "", &fs.PathError{Op: "canonicalize", Path: absolute, Err: fs.ErrInvalid}
-		}
-		return filepath.EvalSymlinks(absolute)
-	}
 	// The bound filepath.EvalSymlinks itself puts on a chain of links.
 	const maxLinks = 255
 	links := 0
 	path = absolute
 restart:
 	volume := filepath.VolumeName(path)
-	names := strings.FieldsFunc(path[len(volume):], func(r rune) bool { return r == '\\' || r == '/' })
+	verbatim := strings.HasPrefix(path, `\\?\`)
+	ordinaryVolume := WindowsPathWithoutVerbatimPrefix(volume)
+	if verbatim && ordinaryVolume == volume {
+		// There is no drive or share to walk in other device namespaces.
+		if follow != nil {
+			return "", &fs.PathError{Op: "canonicalize", Path: path, Err: fs.ErrInvalid}
+		}
+		return filepath.EvalSymlinks(path)
+	}
+	names := strings.FieldsFunc(path[len(volume):], func(r rune) bool { return r == '\\' || !verbatim && r == '/' })
+	// Verbatim names do not accept slash separators or dot steps. Reject
+	// them before Join or EvalSymlinks can silently choose a different path.
+	if verbatim && (len(ordinaryVolume) == 2 && path == volume || strings.Contains(path, "/") ||
+		slices.Contains(names, ".") || slices.Contains(names, "..")) {
+		return "", &fs.PathError{Op: "canonicalize", Path: path, Err: fs.ErrInvalid}
+	}
 	resolved := volume + `\`
 	mounted := false
 	for index, name := range names {
@@ -96,7 +105,7 @@ restart:
 		if !filepath.IsAbs(target) {
 			target = filepath.Join(resolved, target)
 		}
-		if drive := filepath.VolumeName(target); info.Mode()&fs.ModeSymlink == 0 && (len(drive) != 2 || drive[1] != ':') {
+		if info.Mode()&fs.ModeSymlink == 0 && !IsWindowsAbsolute(WindowsPathWithoutVerbatimPrefix(target)) {
 			resolved, mounted = candidate, true
 			continue
 		}
@@ -106,7 +115,10 @@ restart:
 		if follow != nil {
 			follow(candidate)
 		}
-		path = filepath.Join(append([]string{target}, names[index+1:]...)...)
+		path = target
+		if index+1 < len(names) {
+			path = strings.TrimSuffix(target, `\`) + `\` + strings.Join(names[index+1:], `\`)
+		}
 		goto restart
 	}
 	if mounted {

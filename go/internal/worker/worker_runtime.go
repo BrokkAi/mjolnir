@@ -763,7 +763,7 @@ func workerRuntimeComponentCompare(a, b string, index int) int {
 					}
 				}
 				return minimum
-			}, filepath.FromSlash(value))
+			}, core.WindowsPathWithoutVerbatimPrefix(filepath.FromSlash(value)))
 		}
 		a, b = fold(a), fold(b)
 	}

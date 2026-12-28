@@ -40,6 +40,8 @@ func TestWorkerRuntimeWindowsPaths(t *testing.T) {
 		{`//server/share/Dir`, `\\SERVER\share\Dir`},
 		{`\\σ\share\Dir`, `\\ς\SHARE\Dir`},
 		{`//?/C:/Dir`, `\\?\c:\Dir`},
+		{`C:\Dir`, `\\?\c:\Dir`},
+		{`\\?\UNC\server\share\Dir`, `\\SERVER\SHARE\Dir`},
 		{`//?/UNC/Server/Share/Dir`, `\\?\UNC\server\share\Dir`},
 		{`//./C:/Dir`, `\\.\c:\Dir`},
 	} {
@@ -117,6 +119,12 @@ func TestWindowsMbxRootVolumes(t *testing.T) {
 	}{
 		{`C:\cache`, `c:/cache/targets`, true},
 		{`C:\cache`, `D:\cache\targets`, false},
+		{`C:\cache`, `\\?\c:\cache\targets`, true},
+		{`\\?\C:\cache`, `c:\cache\targets`, true},
+		{`\\?\C:\cache`, `C:\Cache\targets`, false},
+		{`\\host\share\cache`, `\\?\UNC\host\share\cache\targets`, true},
+		{`\\?\UNC\host\share\cache`, `\\host\share\cache\targets`, true},
+		{`\\host\share\cache`, `\\?\UNC\host\other\cache\targets`, false},
 		{`\\host\share\cache`, `//host/share/cache/targets`, true},
 		{`\\host\share\cache`, `\\host\other\cache\targets`, false},
 	} {

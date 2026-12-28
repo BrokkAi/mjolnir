@@ -116,6 +116,11 @@ func pathJoin(base, part string) string {
 		if filepath.IsAbs(part) || filepath.VolumeName(part) != "" {
 			return part
 		}
+		// Windows takes verbatim paths literally, including slashes in
+		// mbx/config.toml and relative target roots.
+		if strings.HasPrefix(base, `\\?\`) {
+			part = filepath.FromSlash(part)
+		}
 		if part != "" && isPathSeparator(part[0]) {
 			return filepath.VolumeName(base) + part
 		}
