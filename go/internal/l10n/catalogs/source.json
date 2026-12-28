@@ -6217,6 +6217,11 @@
         "internal/setup/doctor_ssh.go"
       ]
     },
+    "Check that the target filesystem is responding.": {
+      "in": [
+        "internal/controller/controller_lifecycle_origin_delta.go"
+      ]
+    },
     "Check the variable named above in the profile's `environment` and, for a container target, in the target's; the profile's entry wins. Only Windows ignores the case of a variable's name, so write each name exactly as the harness does, and only once.": {
       "in": [
         "internal/setup/doctor_harness.go"
@@ -7371,6 +7376,11 @@
     "Could not delete %s: %v. Mjolnir will try again when the daemon restarts.": {
       "in": [
         "internal/daemon/daemon_tree_removals.go"
+      ]
+    },
+    "Could not detect the image architecture for %s. Check that the runtime is installed on its host and start it if needed. Try again or choose another runtime.": {
+      "in": [
+        "internal/targets/targets_platform.go"
       ]
     },
     "Could not determine the Git version from %s; Git %s or newer is required.": {
@@ -15133,6 +15143,11 @@
         "internal/controller/controller_resume_repair.go"
       ]
     },
+    "Queued prompt %s is missing its interrupted task. Please send the task again.": {
+      "in": [
+        "internal/controller/controller_resume_repair.go"
+      ]
+    },
     "Queued prompt for session %s returned to the draft: %s": {
       "in": [
         "internal/cli/dashboard_startup_prompts.go"
@@ -18208,6 +18223,11 @@
         "internal/setup/doctor.go"
       ]
     },
+    "Some attachments from an interrupted turn could not be recovered. Please send them again.": {
+      "in": [
+        "internal/controller/controller_resume_repair.go"
+      ]
+    },
     "Some child sessions could not resume. %s": {
       "in": [
         "internal/daemon/daemon_resume.go"
@@ -20448,6 +20468,11 @@
         "internal/chat/chat_input_state.go"
       ]
     },
+    "The worker is waiting for writes to finish.": {
+      "in": [
+        "internal/controller/controller_lifecycle_origin_delta.go"
+      ]
+    },
     "The working directory %s no longer exists, so Suspend is saving the conversation and the Git changes captured at %s.": {
       "in": [
         "internal/controller/controller_lifecycle.go"
@@ -21443,6 +21468,11 @@
         "internal/worker/acp_drive.go"
       ]
     },
+    "Uninterruptible kernel wait on the target (PIDs %s).": {
+      "in": [
+        "internal/controller/controller_lifecycle_origin_delta.go"
+      ]
+    },
     "Unknown": {
       "in": [
         "internal/client/settings_schema.go",
@@ -21910,6 +21940,11 @@
     "Waiting for the daemon: all of its actions are in use (sessions still starting). Retrying until one frees up.": {
       "in": [
         "internal/cli/api_client.go"
+      ]
+    },
+    "Waiting for the mise installation in %s to stop.": {
+      "in": [
+        "internal/controller/controller_lifecycle_origin_delta.go"
       ]
     },
     "Waiting for the session's form update…": {
@@ -26433,6 +26468,11 @@
         "internal/chat/chat_history.go"
       ]
     },
+    "no matching worker is available": {
+      "in": [
+        "internal/controller/controller_backend.go"
+      ]
+    },
     "no material findings": {
       "in": [
         "internal/review/driver.go"
@@ -29058,12 +29098,27 @@
     },
     "target \"%s\" cannot run sessions: %s. Build the worker for that platform, install it beside `mj`, or set MJ_WORKER_BINARY, MJ_WORKER_DIR, or MJ_WORKER_URL with MJ_WORKER_SHA256.": {
       "in": [
-        "internal/server/server_validation.go"
+        "internal/controller/controller_backend.go"
       ]
     },
     "target \"%s\" cannot run sessions: %s. Install it or choose another target.": {
       "in": [
         "internal/server/server_validation.go"
+      ]
+    },
+    "target \"%s\" cannot run sessions: MJ_WORKER_BINARY does not point to a compatible worker. Fix or unset MJ_WORKER_BINARY and retry.": {
+      "in": [
+        "internal/controller/controller_backend.go"
+      ]
+    },
+    "target \"%s\" cannot run sessions: MJ_WORKER_URL requires MJ_WORKER_SHA256 to be the worker's 64-character hexadecimal SHA-256 digest. Set the correct digest or unset MJ_WORKER_URL, then retry.": {
+      "in": [
+        "internal/controller/controller_backend.go"
+      ]
+    },
+    "target \"%s\" cannot run sessions: the running mj binary was replaced or removed on disk. Restart the Mjolnir daemon so it runs the current build, then retry.": {
+      "in": [
+        "internal/controller/controller_backend.go"
       ]
     },
     "target \"%s\" is not a container target; `cpus` and `memory_bytes` size container sessions only": {
@@ -29569,7 +29624,8 @@
     },
     "the controller could not start this action": {
       "in": [
-        "internal/server/server_actions.go"
+        "internal/server/server_actions.go",
+        "internal/server/server_validation.go"
       ]
     },
     "the controller could not write that file": {

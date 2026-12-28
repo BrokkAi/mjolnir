@@ -911,6 +911,11 @@ SSH, EC2, local container, remote container, and sub-agent sessions. Every
 start, restart, and resume reads the latest file contents. Ordinary credential
 sync can also update running sessions, normally within 60 seconds. Containers
 continue receiving the selected credential as `GH_TOKEN` at creation.
+
+Delete the file to withdraw the delivered token at the next sync. A missing
+configured file still reports an error at launch. Other lookup failures,
+including an empty file, leave the running session's copy in place and
+report a warning. A bare target may use its own login after withdrawal.
 Removing the setting restores the previous App/host credential selection.
 The host's GitHub CLI login and explicit `mj github-token` App tokens are
 unchanged.

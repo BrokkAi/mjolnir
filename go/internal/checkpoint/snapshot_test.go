@@ -5247,3 +5247,46 @@ func TestCheckpointSSHCommandIgnoresGitConfig(t *testing.T) {
 		})
 	}
 }
+
+func TestInventoryAndRestoreUseFirstOriginURL(t *testing.T) {
+	t.Parallel()
+	r := newSnapRepo(t)
+	snapGit(r.checkout, "config", "--add", "remote.origin.url", "mirror:project.git")
+	snapGit(r.checkout, "config", "remote.origin.pushurl", "publish:project.git")
+	input := snapMust(ManagedCloneSnapshotInput("project", r.checkout, nil, "", nil))
+	inventory := snapMust(SessionInventory(fileGit{}, []RepositoryInput{input}))
+	if got := inventory["project"].ObservedOrigin; got == nil {
+		t.Error("inventory missed origin")
+	} else if *got != r.origin {
+		t.Errorf("inventory observed origin %q, want %q", *got, r.origin)
+	}
+
+	recorded := snapMust(ResolveRecordedOrigin(r.origin, r.checkout))
+	if snapMust(SettleRecordedOrigin(fileGit{}, r.checkout, recorded)) {
+		t.Error("restore treated the same fetch origin as changed")
+	}
+	if !snapMust(HasOriginRefs(fileGit{}, r.checkout)) {
+		t.Error("restore removed origin tracking refs")
+	}
+	if got := snapMust(collectGitPushURLs(fileGit{}, r.checkout)); !slices.Equal(got, []string{"publish:project.git"}) {
+		t.Errorf("restore changed push URLs to %q", got)
+	}
+}
+
+func TestLiveCheckoutOriginAndPushURLResets(t *testing.T) {
+	t.Parallel()
+	r := newSnapRepo(t)
+	snapGit(r.checkout, "config", "--add", "remote.origin.url", "")
+	if snapMust(LiveCheckoutHasOrigin(fileGit{}, r.checkout)) {
+		t.Error("origin still present after final empty URL")
+	}
+	if !snapMust(WorkspaceInventoryOf(fileGit{}, r.checkout, CheckoutOwnershipRaw(nil))).InPlaceOnly {
+		t.Error("raw checkout still uses origin after a final URL reset")
+	}
+	for _, url := range []string{"old:project.git", "", "first:project.git", "second:project.git"} {
+		snapGit(r.checkout, "config", "--add", "remote.origin.pushurl", url)
+	}
+	if got := snapMust(collectGitPushURLs(fileGit{}, r.checkout)); !slices.Equal(got, []string{"first:project.git", "second:project.git"}) {
+		t.Errorf("push URLs after reset = %q", got)
+	}
+}

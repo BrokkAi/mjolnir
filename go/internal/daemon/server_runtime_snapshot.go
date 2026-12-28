@@ -51,19 +51,13 @@ func viewerReviews(reviews []wiretypes.RuntimeReviewView) map[string][]wiretypes
 // Project the capacity service's readings and refresh status for the phone.
 func viewerCapacity(metadata *wiretypes.RuntimeMetadata, now uint64) []server.ViewerTargetCapacity {
 	hostCapacities := *metadata.HostCapacities.Get()
-	storageViews := *metadata.Storage.Get()
 	containerCapacities := *metadata.ContainerCapacities.Get()
 	result := make([]server.ViewerTargetCapacity, 0, len(hostCapacities))
 	for i := range hostCapacities {
 		capacity := &hostCapacities[i]
 		reading := &capacity.Reading
-		hosts := make([]string, 0, len(reading.Filesystems))
-		for _, filesystem := range reading.Filesystems {
-			hosts = append(hosts, filesystem.Host)
-		}
-		storage := core.HostStorageViews(storageViews, hosts)
 		row := server.ViewerTargetCapacity{
-			Storage:               server.ViewerTargetStorageList(storage, reading.Kind == core.DeploymentCapacityKindAwsFleet),
+			Storage:               server.ViewerTargetStorageList(reading.StorageViews, reading.Kind == core.DeploymentCapacityKindAwsFleet),
 			ID:                    reading.ID,
 			Label:                 reading.Host,
 			TargetIDs:             reading.TargetIDs,

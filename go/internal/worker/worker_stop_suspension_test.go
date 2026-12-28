@@ -372,7 +372,7 @@ func TestMismatchedCaptureRefusalKeepsUnrelatedMarkedProcessAlive(t *testing.T) 
 	child := spawnMarkedChild(t, unrelated)
 	wrong := accepted
 	wrong.ChildSessions = []string{unrelated}
-	result := terminateSessionProcesses(root, "test-parent", &wrong, drainCheckpoint)
+	result := terminateSessionProcesses(root, "test-parent", &wrong, drainCheckpoint, nil)
 	alive := processAlive(child)
 	if result == nil {
 		t.Fatal("a mismatched capture was not refused")
@@ -417,7 +417,7 @@ func TestFinishRefusesMismatchedScopeAndPreservesChild(t *testing.T) {
 		ChildSessions: []string{unrelated},
 	}
 	flushFailed := "flush failed"
-	if err := finishSuspend(context.Background(), root, "test-parent", request, &flushFailed); err != nil {
+	if err := finishSuspend(context.Background(), root, "test-parent", request, &flushFailed, nil); err != nil {
 		t.Fatal(err)
 	}
 	alive := processAlive(child)
@@ -468,7 +468,7 @@ func TestIdleSuspendDrainsBorrowersOnlyAtCheckpoint(t *testing.T) {
 		if err != nil || !found {
 			t.Fatalf("read idle request: %v", err)
 		}
-		if err := finishSuspend(t.Context(), root, "test-parent", request, nil); err != nil {
+		if err := finishSuspend(t.Context(), root, "test-parent", request, nil, nil); err != nil {
 			t.Fatal(err)
 		}
 		return
@@ -520,5 +520,47 @@ func TestIdleSuspendDrainsBorrowersOnlyAtCheckpoint(t *testing.T) {
 	}
 	if alive() {
 		t.Fatal("checkpoint did not drain the borrower")
+	}
+}
+
+func TestSuspendProgressClearsAfterVisibleWriteFailure(t *testing.T) {
+	for _, phase := range []string{"writer", "drain"} {
+		t.Run(phase, func(t *testing.T) {
+			root := t.TempDir()
+			clear := core.SuspendProgress{Operation: "op"}
+			var last core.SuspendProgress
+			var reported bool
+			write := func(next core.SuspendProgress) error {
+				return core.WorkerSuspendWrite(root, core.WorkerSuspendProgress, next)
+			}
+			next := clear
+			if phase == "drain" {
+				// A previous writer report makes this clear a real cached value.
+				reported = true
+				if err := publishSuspendProgress(&last, &reported, clear, write); err != nil {
+					t.Fatal(err)
+				}
+				next.RemainingPids = []uint32{42}
+			} else {
+				next.WaitingForWriters = true
+			}
+			syncErr := errors.New("injected directory sync failure")
+			err := publishSuspendProgress(&last, &reported, next, func(progress core.SuspendProgress) error {
+				if err := write(progress); err != nil {
+					return err
+				}
+				return syncErr
+			})
+			if !errors.Is(err, syncErr) {
+				t.Fatalf("wanted visible write followed by sync failure, got %v", err)
+			}
+			if err := publishSuspendProgress(&last, &reported, clear, write); err != nil {
+				t.Fatal(err)
+			}
+			got, found, err := core.WorkerSuspendRead[core.SuspendProgress](root, core.WorkerSuspendProgress)
+			if err != nil || !found || got.Operation != clear.Operation || got.WaitingForWriters || len(got.RemainingPids) != 0 {
+				t.Fatalf("stale progress after clear: %+v, found=%v, err=%v", got, found, err)
+			}
+		})
 	}
 }

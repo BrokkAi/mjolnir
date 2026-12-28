@@ -35,9 +35,11 @@ func projectToolsTakeRoots(environment map[string]string) (*[]string, error) {
 func projectToolsApplyEnvironment(map[string]string, []string, *string) error { return nil }
 
 // backgroundInstallSpawn starts nothing.
-func backgroundInstallSpawn(projectToolsInstall, string, *RelayCell) *backgroundInstall {
+func backgroundInstallSpawn(*projectToolsInstall, string, *RelayCell) *backgroundInstall {
 	return &backgroundInstall{}
 }
+
+func (*backgroundInstall) progress() core.SuspendProgress { return core.SuspendProgress{} }
 
 // stop has nothing to stop.
 func (*backgroundInstall) stop(context.Context) {}

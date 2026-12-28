@@ -35,7 +35,7 @@ func checkTheBranchInUseCheckReadsOtherWorktreesNonUTF8Names(t *testing.T, targe
 			store.TestGit(repository, []string{"worktree", "add", filepath.Join(t.TempDir(), "session"), "mj/session"})
 		}
 		worktree := core.ManagedWorktree{SourceRepository: repository, Branch: "mj/session", Target: target}
-		used, err := managedWorktreeBranchIsCheckedOut(core.ProcessExecutor{}, &worktree)
+		used, err := managedWorktreeBranchIsCheckedOut(core.ProcessExecutor{}, &worktree, false)
 		if err != nil {
 			t.Errorf("checked out %v: %v", checkedOut, err)
 		} else if used != checkedOut {

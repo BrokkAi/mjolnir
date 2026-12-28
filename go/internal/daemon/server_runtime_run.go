@@ -26,7 +26,6 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
 	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
-	"github.com/BrokkAi/mjolnir/go/internal/workerstaging"
 )
 
 // Logs how long each web viewer startup step took, and the total so far.
@@ -112,6 +111,14 @@ func cloneUpgradeWork(work *core.UpgradeWork) *core.UpgradeWork {
 		return nil
 	}
 	return work.Clone()
+}
+
+func checkLaunchWorkerSource(targetID, bundleID string) error {
+	loaded, err := controller.ControllerLoad()
+	if err != nil {
+		return err
+	}
+	return loaded.CheckLaunchWorkerSource(targetID, bundleID, core.ProcessExecutor{})
 }
 
 func startAPI(ctx context.Context, listener net.Listener, loopbackToken string, termination context.Context, workerCommandsTx sessionruntime.SessionManagerControl, daemonRuntime *RuntimeState, services services, revisions runtimeRevisions) (options server.ServerOptions, task *core.JoinHandle[async.Result[struct{}]], err error) {
@@ -206,25 +213,7 @@ func startAPI(ctx context.Context, listener net.Listener, loopbackToken string, 
 	options.SetSubagentBackend(subagentBackend)
 	// A launch onto a target the daemon has no worker binary for is refused at
 	// admission, from the configuration as it is on disk right now.
-	options.SetWorkerSourceCheck(func(targetID string, bundleID *string) *string {
-		loaded, err := controller.ControllerLoad()
-		if err != nil {
-			return nil
-		}
-		bundle := ""
-		if bundleID != nil {
-			bundle = *bundleID
-		}
-		template, err := controller.SessionTarget(&loaded.Config, bundle, targetID, core.ProcessExecutor{})
-		if err != nil {
-			return nil
-		}
-		problem, found := workerstaging.WorkerSourceProblem(template, core.ProcessExecutor{})
-		if !found {
-			return nil
-		}
-		return &problem
-	})
+	options.SetWorkerSourceCheck(checkLaunchWorkerSource)
 	imageBuilds := options.ImageBuilds
 	loopbackOptions := options
 	loopbackOptions.SecureCookie = false

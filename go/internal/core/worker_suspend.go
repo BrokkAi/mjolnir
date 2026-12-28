@@ -276,8 +276,12 @@ type SuspendReceipt struct {
 }
 
 type SuspendProgress struct {
-	Operation     string   `json:"operation"`
-	RemainingPids []uint32 `json:"remaining_pids"`
+	Operation         string   `json:"operation"`
+	RemainingPids     []uint32 `json:"remaining_pids"`
+	WaitingForWriters bool     `json:"waiting_for_writers,omitempty"`
+	InstallRoot       string   `json:"install_root,omitempty"`
+	// Linux thread-group leaders observed in uninterruptible sleep.
+	KernelWaitPids []uint32 `json:"kernel_wait_pids,omitempty"`
 }
 
 // MarshalJSON writes a nil RemainingPids as an empty list, as serde writes a

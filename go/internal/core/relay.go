@@ -31,6 +31,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/BrokkAi/acp-go/jsonvalue"
+	"github.com/BrokkAi/acp-go/schema"
 
 	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/serdejson"
@@ -608,6 +609,18 @@ const NativeSessionIdentityFile = "native-session.json"
 // `{uri}\n<context ref="{uri}">\n{text}\n</context>`, and Codex keeps that
 // text in its own history of the prompt.
 const HiddenPromptContextURI = "mj://prompt-context"
+
+// HiddenPromptContextBlock embeds context separately from user text.
+func HiddenPromptContextBlock(text string) schema.ContentBlock {
+	return schema.ContentBlock{
+		Kind: schema.ContentBlockKindResource,
+		Resource: &schema.EmbeddedResource{
+			Resource: schema.EmbeddedResourceResource{
+				TextResourceContents: &schema.TextResourceContents{Text: text, URI: HiddenPromptContextURI},
+			},
+		},
+	}
+}
 
 // StripHiddenPromptContext removes controller-only context that an ACP
 // harness copied into a user-facing prompt or title. Hidden context is
