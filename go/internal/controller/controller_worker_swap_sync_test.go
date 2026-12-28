@@ -379,32 +379,7 @@ func TestSuspendWaitsForSyncBeforeReplacingUnscopedWorker(t *testing.T) {
 	})
 }
 
-type suspendSyncRefusal struct {
-	core.CommandExecutor
-	root     string
-	refusal  error
-	shutdown atomic.Bool
-	veto     core.SuspendReceipt
-	readErr  error
-}
-
-func (e *suspendSyncRefusal) ShutdownInterrupted() bool { return e.shutdown.Load() }
-
-func (e *suspendSyncRefusal) EndResumableWork(string) error {
-	e.veto, _, e.readErr = core.WorkerSuspendRead[core.SuspendReceipt](e.root, core.WorkerSuspendRestart)
-	e.shutdown.Store(true)
-	return e.refusal
-}
-
 func TestSuspendRecordsCancellationWhileJoiningSync(t *testing.T) {
-	checkSuspendSyncCancellation(t, false)
-}
-
-func TestSuspendRecordsCancellationWhileJoiningSyncBeforeHandoff(t *testing.T) {
-	checkSuspendSyncCancellation(t, true)
-}
-
-func checkSuspendSyncCancellation(t *testing.T, handoff bool) {
 	if !inIsolatedStore(t) {
 		return
 	}
@@ -431,16 +406,9 @@ func checkSuspendSyncCancellation(t *testing.T, handoff bool) {
 	admission := store.SessionAdmission(id)
 	defer admission.Release()
 	var cancelled atomic.Bool
-	var executor core.CommandExecutor = core.NewCancellableProcessExecutor(&cancelled)
-	probe := &suspendSyncRefusal{CommandExecutor: executor, root: root, refusal: errors.New("daemon draining")}
-	if handoff {
-		executor = probe
-	}
-	var teardown bool
 	done := make(chan error, 1)
 	go func() {
-		_, err := controller.RecoverInterruptedCloseManaged(ctx, &admission, id, executor, &manager, &consent, func(context.Context) error {
-			teardown = true
+		_, err := controller.RecoverInterruptedCloseManaged(ctx, &admission, id, core.NewCancellableProcessExecutor(&cancelled), &manager, &consent, func(context.Context) error {
 			return errors.New("cancelled Suspend entered teardown")
 		}, SuspendSettlementSuspend)
 		done <- err
@@ -453,21 +421,6 @@ func checkSuspendSyncCancellation(t *testing.T, handoff bool) {
 	case <-ctx.Done():
 		t.Fatal(ctx.Err())
 	}
-	if handoff {
-		// Keep the sync running through readmission. The next daemon must
-		// see the veto even if this one exits immediately on refusal.
-		err = <-done
-		requireNoError(t, probe.readErr)
-		if probe.veto.Operation != attempt.operation || probe.veto.Error == nil || *probe.veto.Error == "" {
-			t.Errorf("restart veto at readmission = %+v, want cancellation for %s", probe.veto, attempt.operation)
-		}
-		state := controller.State.Sessions.Index(id).State
-		if !errors.Is(err, probe.refusal) || teardown || state != core.SessionStateClosing {
-			t.Fatalf("handoff recovery = %v, teardown=%v state=%v", err, teardown, state)
-		}
-		return
-	}
-	// The next daemon must see the veto even if handoff interrupts the join.
 	recorded := originDeltaMarkerReached(ctx.Done(), filepath.Join(root, core.WorkerSuspendRestart))
 	running.Release()
 	err = <-done
@@ -475,4 +428,85 @@ func checkSuspendSyncCancellation(t *testing.T, handoff bool) {
 		t.Fatalf("recorded cancellation before sync ended = %v, recovery = %v", recorded, err)
 	}
 	requireNoError(t, slot.WaitAvailable(ctx))
+}
+
+func TestSuspendRecoveryHonorsClosingCancellationForParkedSession(t *testing.T) {
+	checkParkedCancellation(t, false)
+}
+
+func TestRepeatedSuspendWithoutCheckpointHonorsClosingCancellation(t *testing.T) {
+	checkParkedCancellation(t, true)
+}
+
+func checkParkedCancellation(t *testing.T, repeat bool) {
+	if !inIsolatedStore(t) {
+		return
+	}
+	installIsolatedWriter(t)
+	const id = "parked-cancel-after-handoff"
+	controller, _ := interruptedLocalSuspendFixture(t, t.TempDir(), id)
+	checkout := t.TempDir()
+	controller.State.Sessions.IndexMut(id).ProjectDirectory = &checkout
+	PersistControllerFixture(&controller)
+	executor := core.ProcessExecutor{}
+	attempt, err := originDeltaSuspendLoad(&controller, id, executor)
+	requireNoError(t, err)
+	requireNoError(t, attempt.accept(executor, true, true))
+	consent := core.SuspendConsent{}
+	session := controller.State.Sessions.Index(id)
+	requireNoError(t, store.SaveSuspensionIntent(session, nil, &consent))
+	requireNoError(t, store.RecordClosingCancelRequested(session))
+	if repeat {
+		consent.WithoutCheckpoint = true
+		consent.ConfirmNoCheckpoint = true
+		requireNoError(t, store.SaveSuspensionIntent(session, nil, &consent))
+	}
+	manager := sessionruntime.SessionManagerControl{SessionGate: core.NewRecoveryGate()}
+	admission := store.SessionAdmission(id)
+	defer admission.Release()
+	_, err = controller.RecoverInterruptedCloseManaged(t.Context(), &admission, id, executor, &manager, &consent, func(context.Context) error {
+		t.Fatal("cancelled Suspend entered teardown")
+		return nil
+	}, SuspendSettlementSuspend)
+	if err == nil || controller.State.Sessions.Index(id).State != core.SessionStateParked {
+		t.Fatalf("recovery = %v, state = %v", err, controller.State.Sessions.Index(id).State)
+	}
+}
+
+func TestChildCloseHonorsClosingCancellation(t *testing.T) {
+	checkUnsealedCancellation(t, true)
+}
+
+func TestSuspendWithoutCheckpointHonorsClosingCancellation(t *testing.T) {
+	checkUnsealedCancellation(t, false)
+}
+
+func checkUnsealedCancellation(t *testing.T, child bool) {
+	if !checkpointTestsInCloseCutChild(t, core.LateHarnessNotification) {
+		return
+	}
+	controller, channels := suspendUpgradeFixture(t)
+	const id = core.LatchRelaySession
+	session := controller.State.Sessions.IndexMut(id)
+	session.State = core.SessionStateClosing
+	consent := core.SuspendConsent{WithoutCheckpoint: !child, ConfirmNoCheckpoint: !child}
+	requireNoError(t, store.SaveLifecycleSession(session))
+	requireNoError(t, store.SaveSuspensionIntent(session, nil, &consent))
+	requireNoError(t, store.RecordClosingCancelRequested(session))
+	admission := store.SessionAdmission(id)
+	defer admission.Release()
+	before := func(context.Context) error {
+		return errors.New("cancelled close entered teardown")
+	}
+	var err error
+	if child {
+		relation := failedSubagentRelation(id)
+		controller.State.Subagents.Insert(id, core.SubagentMetadataFrom(&relation))
+		_, err = controller.SuspendSubagentControlled(t.Context(), &admission, id, newRestartCheckpointExecutor(), &channels.Control, before)
+	} else {
+		_, err = controller.RecoverInterruptedCloseManaged(t.Context(), &admission, id, newRestartCheckpointExecutor(), &channels.Control, &consent, before, SuspendSettlementSuspend)
+	}
+	if !errors.Is(err, ErrCloseCancelledBeforeCommit) || controller.State.Sessions.Index(id).State != core.SessionStateRunning {
+		t.Fatalf("recovery = %v, state = %v", err, controller.State.Sessions.Index(id).State)
+	}
 }

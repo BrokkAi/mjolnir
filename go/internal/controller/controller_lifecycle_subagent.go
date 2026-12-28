@@ -96,6 +96,7 @@ func (c *Controller) closeSubagentAdmitted(ctx context.Context, admission *core.
 	// Every exit that has not released the relay drops it, as Rust's
 	// destructors do.
 	var relay controllerRelayLease
+	var cancelled bool
 	defer func() {
 		if relay != nil {
 			dropSubagentCloseRelay(relay)
@@ -152,6 +153,12 @@ func (c *Controller) closeSubagentAdmitted(ctx context.Context, admission *core.
 		switch {
 		case connectErr == nil:
 			relay = connected
+			// Only a live child can return to Running. Recovery of a dead
+			// child's journal starts a worker without its harness.
+			cancelled, err = store.LoadClosingCancelRequested(sessionID)
+			if err != nil {
+				return false, err
+			}
 		case sessionruntime.WorkerConnectNeedsRestart(connectErr) || isSuspendActorUnavailable(connectErr):
 			recovered, err := c.recoverDeadChildRelay(ctx, admission, sessionID, &previous, executor, manager, &reconnect, connectErr)
 			if err != nil {
@@ -170,6 +177,9 @@ func (c *Controller) closeSubagentAdmitted(ctx context.Context, admission *core.
 		}
 		execution := snapshot.Operational.Get().Execution
 		if execution != core.RelayExecutionStateClosing && execution != core.RelayExecutionStateClosed {
+			if cancelled {
+				return false, c.rejectChildClose(ctx, admission, sessionID, &previous, &relay, executor, ErrCloseCancelledBeforeCommit)
+			}
 			barrier, err = c.openChildCloseBarrier(ctx, admission, sessionID, &previous, executor, &relay, &preHeldBarrierID, &beforeClose)
 			if err != nil {
 				return false, err

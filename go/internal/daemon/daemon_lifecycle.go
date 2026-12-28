@@ -1164,6 +1164,18 @@ func failedLifecycleResult(failure lifecycleFailure) lifecycleResult {
 	return lifecycleResult{Err: &failure}
 }
 
+// Called under the lifecycle owner lock. Both callers run the write outside
+// the lock. Completion joins it before releasing the session, even if the
+// Cancel request disconnected or shutdown interrupted target cleanup.
+func (a *activeLifecycle) suspendCancellation(record *core.SessionRecord) func() error {
+	if a.recordSuspendCancel == nil && record != nil && record.State == core.SessionStateClosing {
+		a.recordSuspendCancel = sync.OnceValue(func() error {
+			return store.RecordClosingCancelRequested(record)
+		})
+	}
+	return a.recordSuspendCancel
+}
+
 func (t *lifecycleTask) run() {
 	ctx := context.Background()
 	state := t.state
@@ -1297,10 +1309,20 @@ func (t *lifecycleTask) run() {
 	// One read of the control: which cancel won, and whether shutdown has
 	// stopped the work's commands.
 	var cancelCause any
+	var recordSuspendCancel func() error
 	var cancelled, cancelledForFailure, shutdownCancel, stopped bool
 	withOwner(state, func(owner *runtimeStateOwner) struct{} {
 		if active, ok := owner.lifecycle[sessionID]; ok {
+			if kind == lifecycleKindSuspend {
+				// Finish the race with direct phone cancellation too. The
+				// control retains the winning cause even if shutdown later
+				// interrupts a person's rollback.
+				active.control.GrantCommit()
+			}
 			cancelled, cancelledForFailure, shutdownCancel = active.control.cancelState()
+			if kind == lifecycleKindSuspend && cancelled && !shutdownCancel {
+				recordSuspendCancel = active.suspendCancellation(owner.controller().State.Sessions.GetShared(sessionID))
+			}
 			stopped = active.control.StoppedForShutdown()
 			if shutdownCancel {
 				cancelled = false
@@ -1311,6 +1333,12 @@ func (t *lifecycleTask) run() {
 		}
 		return struct{}{}
 	})
+	var suspendCancelErr error
+	if recordSuspendCancel != nil {
+		if suspendCancelErr = recordSuspendCancel(); suspendCancelErr != nil {
+			result = failedLifecycleResult(lifecycleFailureOf(fmt.Errorf("record Suspend cancellation: %w", suspendCancelErr)))
+		}
+	}
 	var handedOff bool
 	stoppedForShutdown := func() bool {
 		return withOwner(state, func(owner *runtimeStateOwner) bool {
@@ -1320,7 +1348,7 @@ func (t *lifecycleTask) run() {
 	}
 	switch kind {
 	case lifecycleKindSuspend, lifecycleKindRestart, lifecycleKindUpgradeContainer, lifecycleKindCleanup, lifecycleKindArchiveStopped:
-		handedOff = stoppedForShutdown()
+		handedOff = suspendCancelErr == nil && stoppedForShutdown()
 	case lifecycleKindCreate:
 		// A create a person cancelled ends here, even when shutdown stopped
 		// its cleanup.
@@ -1482,7 +1510,7 @@ func (t *lifecycleTask) run() {
 			// The archive batch reports errors, including those
 			// raised before a lifecycle operation is started.
 			slog.Debug("lifecycle operation failed", "session_id", sessionID, "kind", kind.logLabel(), "reference", t.operationReference, "cancel_cause", cancelCause, "error", outcomeFailure.detail)
-		case cancelledForFailure:
+		case cancelledForFailure || suspendCancelErr != nil:
 			slog.Error("lifecycle operation failed", "session_id", sessionID, "kind", kind.logLabel(), "reference", t.operationReference, "cancel_cause", cancelCause, "error", outcomeFailure.detail)
 		case outcomeFailure.retryScheduled:
 			slog.Debug("lifecycle cleanup will retry", "session_id", sessionID, "kind", kind.logLabel(), "reference", t.operationReference, "error", outcomeFailure.detail)

@@ -31,7 +31,7 @@ import (
 // minimumCompatibleVersion is the expected compatibility floor shared by
 // migration regressions. Compatible migrations advance the revision without
 // changing this contract.
-const minimumCompatibleVersion int64 = moveRefusalRevision
+const minimumCompatibleVersion int64 = closingCancelRevision
 
 // forgetVerifiedSchema forgets that this process verified a database's
 // schema. Only tests need it: they simulate a store written by an older
@@ -2840,7 +2840,9 @@ func rewindSchemaMetadata(t testing.TB, connection Queryer, version int64) {
 	t.Helper()
 	schemaTestExec(t, connection, fmt.Sprintf("PRAGMA user_version = %d;", version))
 	schemaTestExec(t, connection, "DELETE FROM schema_migrations WHERE version > ?1", version)
-	if version >= mirrorManifestRevision && version < moveRefusalRevision {
+	if version >= moveRefusalRevision && version < closingCancelRevision {
+		schemaTestExec(t, connection, "UPDATE schema_compatibility SET minimum_compatible_version=?1", moveRefusalRevision)
+	} else if version >= mirrorManifestRevision && version < moveRefusalRevision {
 		schemaTestExec(t, connection, "UPDATE schema_compatibility SET minimum_compatible_version=?1", mirrorManifestRevision)
 	} else if version >= compatibilityMetadataVersion {
 		schemaTestExec(t, connection, `UPDATE schema_compatibility SET minimum_compatible_version=min(minimum_compatible_version, ?1)`, version)
@@ -6391,8 +6393,8 @@ func TestMoveRefusalForwardMigration(t *testing.T) {
 	db = schemaTestWriter(t, path)
 	defer db.Close()
 	state := schemaTestState(t, db)
-	schemaTestExpectState(t, state, schemaVersion, moveRefusalRevision)
-	schemaTestIncompatible(t, state.ensureSupportedBy(moveRefusalRevision-1), moveRefusalRevision)
+	schemaTestExpectState(t, state, schemaVersion, minimumCompatibleVersion)
+	schemaTestIncompatible(t, state.ensureSupportedBy(moveRefusalRevision-1), minimumCompatibleVersion)
 	if !reflect.DeepEqual(fresh, schemaTestObjects(t, db)) {
 		t.Fatal("migrated store differs from fresh schema")
 	}
@@ -6593,4 +6595,15 @@ func TestMirrorCaptureFollowsTheGenerationItWasRecordedAt(t *testing.T) {
 	// An older daemon publishes without naming the new table.
 	schemaTestExec(t, db, "UPDATE session_mirrors SET generation=3, build_dir='three' WHERE session_id='kept'")
 	expect("a generation an older daemon published", nil)
+}
+
+func TestClosingCancelForwardMigration(t *testing.T) {
+	path := dtDatabase(t, "store.sqlite3")
+	dtOK(t, schemaTestWriter(t, path).Close())
+	stampSchemaVersion(t, path, closingCancelRevision-1)
+	db := schemaTestWriter(t, path)
+	defer db.Close()
+	state := schemaTestState(t, db)
+	schemaTestExpectState(t, state, schemaVersion, minimumCompatibleVersion)
+	schemaTestIncompatible(t, state.ensureSupportedBy(closingCancelRevision-1), minimumCompatibleVersion)
 }

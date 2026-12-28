@@ -231,10 +231,6 @@ func (capture *suspendCapture) release() {
 }
 
 func (capture *suspendCapture) hold(ctx context.Context, executor core.CommandExecutor, sessionID string) error {
-	return capture.holdAndRecordCancellation(ctx, executor, sessionID, nil)
-}
-
-func (capture *suspendCapture) holdAndRecordCancellation(ctx context.Context, executor core.CommandExecutor, sessionID string, recordCancellation func() error) error {
 	manager := capture.manager
 	if manager == nil || capture.selection.Exclusion != nil {
 		return nil
@@ -242,13 +238,6 @@ func (capture *suspendCapture) holdAndRecordCancellation(ctx context.Context, ex
 	return suspendResumableWork(executor, "continue suspend capture after live sync", func() error {
 		var err error
 		capture.selection.Exclusion, err = holdLiveSyncForWorkerStop(ctx, executor, manager, sessionID)
-		// Handoff can refuse readmission and mask the cancellation. Save
-		// the veto here, including when the slot became free as we cancelled.
-		if recordCancellation != nil && (err == nil || errors.Is(err, core.ErrOperationCancelled)) {
-			if recordErr := recordCancellation(); recordErr != nil {
-				return recordErr
-			}
-		}
 		return err
 	})
 }
@@ -366,11 +355,7 @@ func (c *Controller) prepareCheckpointStop(ctx context.Context, admission *core.
 		if !owningSuspend || !userCancelled() {
 			return nil
 		}
-		text := "suspend was cancelled"
-		if attempt.alreadyQuiescent() {
-			text = "operation cancelled before parked capture"
-		}
-		return attempt.recordRestart(errors.New(text), cleanup)
+		return attempt.recordRestart(errors.New(attempt.cancellationReason()), cleanup)
 	}
 	liveWorkerMode := func(attempt *originDeltaSuspend) (core.WorkerRunMode, bool, error) {
 		if userCancelled() {
@@ -380,6 +365,11 @@ func (c *Controller) prepareCheckpointStop(ctx context.Context, admission *core.
 	}
 
 	if attempt := originDelta; attempt != nil {
+		if owningSuspend && previous.State == core.SessionStateClosing {
+			if err := attempt.loadClosingCancellation(); err != nil {
+				return false, false, err
+			}
+		}
 		if core.TestHooksEnabled() {
 			if err := core.ReachTestHook("origin_delta_after_preflight"); err != nil {
 				return false, false, err
@@ -407,11 +397,15 @@ func (c *Controller) prepareCheckpointStop(ctx context.Context, admission *core.
 		if attempt.restart != nil {
 			wait = cleanup
 		}
-		err := capture.holdAndRecordCancellation(ctx, wait, sessionID, func() error {
-			return recordCancellation(attempt)
-		})
+		err := capture.hold(ctx, wait, sessionID)
+		if err != nil && !errors.Is(err, core.ErrOperationCancelled) {
+			return false, false, err
+		}
+		if recordErr := recordCancellation(attempt); recordErr != nil {
+			return false, false, recordErr
+		}
 		if err != nil {
-			if attempt.restart == nil || executor.ShutdownInterrupted() || !errors.Is(err, core.ErrOperationCancelled) {
+			if attempt.restart == nil || executor.ShutdownInterrupted() {
 				return false, false, err
 			}
 			if err := capture.hold(ctx, cleanup, sessionID); err != nil {
@@ -1943,6 +1937,17 @@ func (c *Controller) settleWithoutCheckpointAdmitted(ctx context.Context, admiss
 		if heldReservation != nil {
 			defer heldReservation.Close()
 		}
+		// A repeated Suspend can change consent while a cancelled checkpoint
+		// stop still owns REQUEST. Recover that close before any teardown.
+		if session := c.State.Sessions.GetShared(sessionID); session != nil && session.State == core.SessionStateClosing {
+			cancelled, err := store.LoadClosingCancelRequested(sessionID)
+			if err != nil {
+				return false, err
+			}
+			if cancelled {
+				return c.recoverInterruptedCloseAdmitted(ctx, admission, sessionID, executor, manager, consent, beforeClose, settlement, CheckpointRetryAfterRepair, heldReservation)
+			}
+		}
 		if err := func() error {
 			syncExclusion, err := manager.HoldLiveSync(ctx, sessionID)
 			if err != nil {
@@ -2774,7 +2779,15 @@ func (c *Controller) recoverInterruptedCloseAdmitted(ctx context.Context, admiss
 			if err != nil {
 				return false, err
 			}
+			if err := attempt.loadClosingCancellation(); err != nil {
+				return false, err
+			}
 			if attempt.restart != nil {
+				if attempt.requestRecorded() {
+					if err := attempt.waitForStop(ctx, executor); err != nil {
+						return false, err
+					}
+				}
 				reason := *attempt.restart
 				previous := *c.State.Sessions.Index(sessionID)
 				restarted := c.restartAfterRefusedOriginDelta(ctx, admission, sessionID, executor, capture, &attempt, &previous, errors.New(reason))
@@ -2912,7 +2925,7 @@ func (c *Controller) recoverInterruptedCloseAdmitted(ctx context.Context, admiss
 	cleanup := core.NewShutdownOnly(executor)
 	// A durable acceptance identifies a final sync. Older Closing intents
 	// may have sealed the relay without one and must first ask its state.
-	if (consent.HistoryOnly || beforeClose != nil) && session.Target != nil {
+	if (consent.HistoryOnly || consent.WithoutCheckpoint || beforeClose != nil) && session.Target != nil {
 		reader := executor
 		if cancelled {
 			reader = cleanup
@@ -3021,6 +3034,11 @@ func (c *Controller) recoverInterruptedCloseAdmitted(ctx context.Context, admiss
 				return false, wait
 			}
 		case core.RelayExecutionStateIdle, core.RelayExecutionStateRunning:
+			if consent.WithoutCheckpoint {
+				previous := *session
+				applyCloseCheckpointFailure(c.State.Sessions.GetMut(sessionID), &previous, ErrCloseCancelledBeforeCommit, now(), capture.harnessFailure)
+				return false, c.persistFailedCheckpointStateOrRestore(sessionID, &previous, ErrCloseCancelledBeforeCommit)
+			}
 			moved := relay
 			relay = nil
 			return c.suspendSessionControlledWithManager(

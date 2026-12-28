@@ -1279,6 +1279,7 @@ func insertSessionWithParent(tx *Transaction, session *core.SessionRecord, paren
              last_profile = excluded.last_profile,
              target_template_id = excluded.target_template_id,
              state = excluded.state,
+             closing_consent = CASE WHEN excluded.state = 'closing' THEN sessions.closing_consent ELSE NULL END,
              close_kind = CASE WHEN excluded.state IN ('destroying', 'stopped') THEN sessions.close_kind ELSE NULL END,
              native_session_id = excluded.native_session_id,
              acp_session_title = excluded.acp_session_title,

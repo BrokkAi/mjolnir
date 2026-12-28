@@ -649,6 +649,30 @@ func (o *originDeltaSuspend) captureScope() core.SuspendCapture {
 	}
 }
 
+func (o *originDeltaSuspend) cancellationReason() string {
+	if o.alreadyQuiescent() {
+		return "operation cancelled before parked capture"
+	}
+	return "suspend was cancelled"
+}
+
+// Handoff can interrupt the target write. The local Closing intent then
+// carries the same veto, without replacing an earlier restart reason.
+func (o *originDeltaSuspend) loadClosingCancellation() error {
+	if o.restart != nil {
+		return nil
+	}
+	cancelled, err := store.LoadClosingCancelRequested(o.sessionID)
+	if err != nil {
+		return err
+	}
+	if cancelled {
+		reason := o.cancellationReason()
+		o.restart = &reason
+	}
+	return nil
+}
+
 func (o *originDeltaSuspend) recordRestart(errorArg error, executor core.CommandExecutor) error {
 	// The first rollback decision belongs to the operation, even across handoff.
 	if o.restart != nil {

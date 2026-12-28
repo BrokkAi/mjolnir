@@ -467,6 +467,11 @@ func TestRetryHistoryOnlyRefusedForABlockerSettlesTheStop(t *testing.T) {
 
 func captureOwningChild(t *testing.T, retryHistoryOnly func(context.Context, *RuntimeState, string) error, untracked bool) {
 	t.Helper()
+	withOwningChild(t, retryHistoryOnly, untracked, nil)
+}
+
+func withOwningChild(t *testing.T, retryHistoryOnly func(context.Context, *RuntimeState, string) error, untracked bool, exercise func(*RuntimeState, string)) {
+	t.Helper()
 	workerBinary := core.TestWorkerExecutable()
 	const child = "MJ_TEST_NO_REMOTE_OWNER"
 	if _, isChild := os.LookupEnv(child); !isChild {
@@ -616,6 +621,10 @@ func captureOwningChild(t *testing.T, retryHistoryOnly func(context.Context, *Ru
 	recovery := channels.Control.SessionGate
 	upgrades := WorkerUpgradeCoordinatorSpawn(channels.Control, recovery)
 	state := runtimeStateNewWithControllerLoader(channels.Control, loaded, recovery, upgrades.Observer(), nil, controller.ControllerLoad)
+	if exercise != nil {
+		exercise(state, session.ID)
+		return
+	}
 	closeCtx, cancel := context.WithTimeout(ctx, 90*time.Second)
 	defer cancel()
 	if retryHistoryOnly != nil {

@@ -101,8 +101,9 @@ func (r *RuntimeState) sessionGate() *core.RecoveryGate {
 
 // acceptedLifecycleCancel is a cancel that the lifecycle registry took.
 type acceptedLifecycleCancel struct {
-	restart bool
-	intent  *string
+	recordSuspendCancel func() error
+	restart             bool
+	intent              *string
 	// pending is the result of the operation that ends the work: the cancelled
 	// one, or the retirement of an upgrade that had already failed.
 	pending lifecycleWatch
@@ -157,6 +158,10 @@ func (r *RuntimeState) requestLifecycleCancel(sessionID string, expectedKind *li
 			}
 			return nil, errors.New("lifecycle operation is no longer cancellable")
 		}
+		if active.kind == lifecycleKindSuspend {
+			record := owner.controller().State.Sessions.GetShared(sessionID)
+			return &acceptedLifecycleCancel{recordSuspendCancel: active.suspendCancellation(record)}, nil
+		}
 		restart := active.kind == lifecycleKindRestart || active.kind == lifecycleKindUpgradeContainer
 		if restart {
 			active.phase = lifecyclePhaseCancellingRestart{}
@@ -170,7 +175,16 @@ func (r *RuntimeState) requestLifecycleCancel(sessionID string, expectedKind *li
 	return result, nil
 }
 
-func (r *RuntimeState) persistRestartCancellation(ctx context.Context, sessionID string, cancel *acceptedLifecycleCancel) error {
+func (r *RuntimeState) persistLifecycleCancellation(ctx context.Context, sessionID string, cancel *acceptedLifecycleCancel) error {
+	if cancel.recordSuspendCancel != nil {
+		_, err := blocking(ctx, func() (struct{}, error) {
+			return struct{}{}, cancel.recordSuspendCancel()
+		})
+		return err
+	}
+	if !cancel.restart {
+		return nil
+	}
 	if cancel.retires {
 		defer cancel.pending.Close()
 		_, err := runtimeStateWaitLifecycleResult(ctx, cancel.pending)
@@ -212,10 +226,7 @@ func (r *RuntimeState) cancelSelectedLifecycle(ctx context.Context, sessionID st
 	if cancel == nil {
 		return fmt.Errorf("no lifecycle operation is running for session %s", sessionID)
 	}
-	if cancel.restart {
-		return r.persistRestartCancellation(ctx, sessionID, cancel)
-	}
-	return nil
+	return r.persistLifecycleCancellation(ctx, sessionID, cancel)
 }
 
 func (r *RuntimeState) CancelLifecycleIfActive(ctx context.Context, sessionID string) (bool, error) {
@@ -226,10 +237,8 @@ func (r *RuntimeState) CancelLifecycleIfActive(ctx context.Context, sessionID st
 	if cancel == nil {
 		return false, nil
 	}
-	if cancel.restart {
-		if err := r.persistRestartCancellation(ctx, sessionID, cancel); err != nil {
-			return false, err
-		}
+	if err := r.persistLifecycleCancellation(ctx, sessionID, cancel); err != nil {
+		return false, err
 	}
 	return true, nil
 }
