@@ -190,6 +190,13 @@ func cleanMoveCaptureFixture(t *testing.T) (Controller, string, core.MoveOperati
 	requireNoError(t, err)
 	requireNoError(t, os.WriteFile(filepath.Join(root, core.WorkerSuspendReceipt), receipt, 0o666))
 	core.InstallFakeWorker(root, "hel", "exit 0")
+	pinHistoryOnlySuspend(t, id)
+	operation := SourceRecoveryOperation(controller.State.Sessions.Index(id))
+	return controller, id, operation
+}
+
+func pinHistoryOnlySuspend(t *testing.T, id string) {
+	t.Helper()
 	fields, fieldsFile := lifecycleBFieldsFile(t)
 	manifest := checkpoint.Manifest{
 		Files:               []checkpoint.ManifestFile{fieldsFile},
@@ -215,8 +222,6 @@ func cleanMoveCaptureFixture(t *testing.T) (Controller, string, core.MoveOperati
 	_, err = store.PublishTestGeneration(id, 1, 0, "one", string(manifestJSON), false)
 	requireNoError(t, err)
 	requireNoError(t, store.RecordSuspendGeneration(id, 1, true))
-	operation := SourceRecoveryOperation(controller.State.Sessions.Index(id))
-	return controller, id, operation
 }
 
 func TestRecoverMoveFinalCaptureCleanReceiptWithoutRequest(t *testing.T) {
