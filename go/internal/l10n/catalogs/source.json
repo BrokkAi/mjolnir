@@ -28890,6 +28890,11 @@
         "internal/server/server_api_subagents.go"
       ]
     },
+    "session GitHub token refresh": {
+      "in": [
+        "internal/sessionruntime/session_manager_actor.go"
+      ]
+    },
     "session ID must be 8-128 ASCII letters, digits, '-' or '_'": {
       "in": [
         "internal/core/targets_ssh.go"

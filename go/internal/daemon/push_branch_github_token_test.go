@@ -242,9 +242,9 @@ esac
 type pushActorBackend struct {
 	noActorBackend
 	client.SessionHandleBackend
-	path string
-	// fails makes every delivery fail and leave the copy as it is.
-	fails bool
+	path          string
+	fails         bool
+	unreachableID string
 }
 
 func (a pushActorBackend) FindSession(context.Context, string) (*client.SessionHandle, error) {
@@ -252,7 +252,15 @@ func (a pushActorBackend) FindSession(context.Context, string) (*client.SessionH
 	return &handle, nil
 }
 
-func (a pushActorBackend) SyncGithubToken(_ context.Context, token *string) error {
+func (a pushActorBackend) SyncGithubToken(ctx context.Context, token *string, writeRoot func(ctx context.Context, admission *core.ForegroundAdmission) error) error {
+	if a.unreachableID != "" {
+		admission, refusal := core.NewRecoveryGate().TryEnterForeground(a.unreachableID, "test push", core.LifecycleOriginPerson)
+		if refusal != nil {
+			return errors.New("test admission refused")
+		}
+		defer admission.Release()
+		return writeRoot(ctx, admission)
+	}
 	if a.fails {
 		return errors.New("permission denied")
 	}
@@ -302,7 +310,7 @@ func TestALocalBareBranchPushRenewsTheTokenItUses(t *testing.T) {
 		// file that is not there.
 		configured string
 		gh         string
-		// token is the file's text when the worker pushes.
+		// token is the credential the push command observes.
 		token string
 		// refusal is the whole refusal, and failure the parts of a failure,
 		// that a push which does not succeed reports.
@@ -409,7 +417,7 @@ exit 1`,
 			if test.token == "target login" {
 				modes = append(modes, "staged", "unremovable")
 			}
-			for _, mode := range modes {
+			for _, mode := range append(modes, "unreachable") {
 				t.Run(mode, func(t *testing.T) {
 					calls := filepath.Join(directory, "gh-calls-"+mode)
 					if test.gh != "" {
@@ -450,6 +458,10 @@ esac
 					switch mode {
 					case "live":
 						actors = pushActorBackend{path: tokenPath}
+					case "unreachable":
+						session.State = core.SessionStateRunning
+						liveMust(t, store.SaveSession(&session))
+						actors = pushActorBackend{unreachableID: id}
 					case "live undeliverable":
 						actors = pushActorBackend{path: tokenPath, fails: true}
 					}
@@ -485,6 +497,21 @@ esac
 					if string(token) != test.token {
 						t.Errorf("the push used %q, want %q", token, test.token)
 					}
+					// The push uses stdin even when delivery fails. Check the
+					// session's copy separately, including withdrawal (#2784).
+					stored, err := os.ReadFile(tokenPath)
+					switch {
+					case test.credentialFree || test.token == "no credential" || mode == "live undeliverable" || mode == "unremovable":
+						if err != nil || string(stored) != expired {
+							t.Errorf("expected unchanged worker token, read %q (%v)", stored, err)
+						}
+					case test.token == "target login":
+						if !errors.Is(err, os.ErrNotExist) {
+							t.Errorf("expected worker token removal, read error = %v", err)
+						}
+					case err != nil || string(stored) != test.token+"\n":
+						t.Errorf("push used %q, worker root holds %q (%v)", token, stored, err)
+					}
 					if test.gh != "" {
 						want := "auth token --hostname github.com\n"
 						if test.token == "target login" {
@@ -494,14 +521,6 @@ esac
 						liveMust(t, err)
 						if string(got) != want {
 							t.Errorf("gh calls = %q, want %q", got, want)
-						}
-						stored, err := os.ReadFile(tokenPath)
-						if test.token == "target login" && mode != "live undeliverable" && mode != "unremovable" {
-							if !errors.Is(err, os.ErrNotExist) {
-								t.Errorf("expected worker token removal, read error = %v", err)
-							}
-						} else if err != nil || string(stored) != expired {
-							t.Errorf("expected unchanged worker token, read %q (%v)", stored, err)
 						}
 					}
 					if (test.credentialFree || test.configured != "" || test.gh != "") && github.minted != 0 {
