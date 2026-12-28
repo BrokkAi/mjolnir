@@ -519,19 +519,25 @@ func AdvisoryResumeRepositoryReceipt(session *core.SessionRecord) core.ResumeRep
 	}
 }
 
-// ValidateResumeWorker checks only launches that can be decided locally.
-// Retained environments may reattach without installing anything. Provisioning
-// resolves the actual host platform and worker before paid compaction.
-func (c *Controller) ValidateResumeWorker(sessionID, targetID string) error {
-	session := c.State.Sessions.GetShared(sessionID)
+// ValidateResumeLaunch checks local prerequisites before any preparation.
+// Retained environments may reattach without launching a profile or installing
+// a worker. Provisioning still resolves the actual platform and worker.
+func (c *Controller) ValidateResumeLaunch(session *core.SessionRecord, profileID *string, targetID string, holds AccountHolds) error {
 	if session == nil || resumeClassifiesEnvironment(session) {
 		return nil
+	}
+	if err := holds.Refusal(RequestedResumeProfile(session, profileID)); err != nil {
+		return err
 	}
 	template, err := c.Config.EnsureTargetEnabled(targetID)
 	if err != nil {
 		// Destination validation owns unavailable runtimes.
 		return nil
 	}
+	return c.validateResumeWorker(session, targetID, template)
+}
+
+func (c *Controller) validateResumeWorker(session *core.SessionRecord, targetID string, template core.TargetTemplate) error {
 	if template.Container() != nil && core.ReleaseImageCarriesWorker() && len(c.Config.Images.Bundles[session.BundleID]) != 0 {
 		arches, err := workerstaging.PreflightArchitectures(template)
 		if err != nil {

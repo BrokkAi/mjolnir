@@ -9,6 +9,7 @@ import (
 
 	"github.com/BrokkAi/mjolnir/go/internal/accounts"
 	"github.com/BrokkAi/mjolnir/go/internal/async"
+	"github.com/BrokkAi/mjolnir/go/internal/checkpoint"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
@@ -377,6 +378,38 @@ func TestResumePreflightsAgreeWithResumeForAFailedFirstLaunch(t *testing.T) {
 		wantReady(t, "terminal preflight", tui)
 		wantAdvisoryReceipt(t, "terminal preflight", tui, failed.ID)
 	})
+	t.Run("kept placement with unusable worker override", func(t *testing.T) {
+		f.t = t
+		target := failed.TargetTemplateID
+		t.Setenv("MJ_WORKER_BINARY", filepath.Join(t.TempDir(), "private-worker"))
+		want := resumeAnswer(checkLaunchWorkerSource(target, failed.BundleID))
+		if want.kind != "refused" || !strings.Contains(want.words, "unset MJ_WORKER_BINARY") || strings.Contains(want.words, "private-worker") {
+			t.Fatalf("expected actionable worker guidance without the private path, got %s", want)
+		}
+		wantRefusal(t, "web preflight", f.web(failed.ID, &kept, target), want.words)
+		wantRefusal(t, "terminal preflight", f.tui(failed.ID, &kept, target), want.words)
+		control := NewLifecycleControl()
+		started, err := f.state.startResumeSession(t.Context(), request(failed, kept, target), control)
+		if err == nil {
+			defer func() {
+				control.RequestCancel("test complete")
+				if _, err := waitStartedLifecycle(t.Context(), started); err != nil {
+					t.Log(err)
+				}
+			}()
+		}
+		wantRefusal(t, "Resume", resumeAnswer(err), want.words)
+		record, err := store.ReadFailedLaunchRecord(failed.ID)
+		resumeMust(t, err)
+		if record == nil {
+			t.Error("retry consumed the failed launch")
+		}
+		intents, err := store.LoadSessionCreateIntents()
+		resumeMust(t, err)
+		if len(intents) != 0 {
+			t.Errorf("retry created %d launch intents", len(intents))
+		}
+	})
 }
 
 // Retry Launch compares the target's access settings with the ones the failed
@@ -679,4 +712,37 @@ func TestResumeSurfacesAgreeOnTheTargetAndProfileOfAParkedWakeOrAFailedLaunch(t 
 			})
 		}
 	}
+}
+
+func TestResumePreflightsAgreeWithResumeForSelectedHeldProfile(t *testing.T) {
+	if !isolatedTestStore(t, daemonTestsModule) {
+		return
+	}
+	session := agreementSession("a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a6", core.SessionStateStopped)
+	session.Target = nil
+	source := controller.CommittedRepository(t)
+	head := store.TestGit(source, []string{"rev-parse", "HEAD"})
+	repo := controller.NetworkCheckpointRepository(session.ID)
+	repo.Metadata.BaseCommit, repo.Metadata.HeadCommit = head, head
+	input := controller.CheckpointArchiveInput(session.ID, 7, []checkpoint.RepositorySnapshot{repo}, nil)
+	archive := controller.WriteCheckpointArchiveInput(t.TempDir(), session.ID, input)
+	session.Checkpoint = &archive
+	saveAgreementSessionsIn(t, func(config *core.Config) {
+		config.Bundles["project"] = store.LocalBundle(source)
+	}, session)
+	f := startAgreementRuntime(t)
+	profile, target := agreementOtherProfile, session.TargetTemplateID
+	held := f.holdAccount(profile)
+
+	wantReady(t, "web with stored profile", f.web(session.ID, nil, target))
+	wantReady(t, "terminal with stored profile", f.tui(session.ID, nil, target))
+	wantRefusal(t, "web preflight", f.web(session.ID, &profile, target), held)
+	wantRefusal(t, "terminal preflight", f.tui(session.ID, &profile, target), held)
+	wantRefusal(t, "Resume", resumeAnswer(f.state.ResumeSession(t.Context(), request(session, profile, target))), held)
+
+	held = f.holdAccount(session.LastProfile)
+	blank := "  "
+	wantRefusal(t, "web with omitted profile", f.web(session.ID, nil, target), held)
+	wantRefusal(t, "terminal with blank profile", f.tui(session.ID, &blank, target), held)
+	wantRefusal(t, "Resume with blank profile", resumeAnswer(f.state.ResumeSession(t.Context(), request(session, blank, target))), held)
 }

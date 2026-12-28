@@ -1074,10 +1074,18 @@ func recoveringCreateFreshConfig(t *testing.T, replay, removeProfile bool) {
 	if err != nil || len(intents) != 1 {
 		t.Fatalf("create intent: %+v, %v", intents, err)
 	}
+	var failed *core.SessionRecord
 	if !replay {
+		core.InstallScriptOnlyFake(root, "ssh", "#!/bin/sh\nexit 1\n")
+		t.Setenv("PATH", root+string(os.PathListSeparator)+os.Getenv("PATH"))
+		session.Target = core.TargetLocatorSshBare{Host: template.SSH.Host, Workspace: template.WorkspacePrefix + "/" + session.ID}
 		session.State = core.SessionStateStartupCleanup
 		if err := store.SaveLifecycleSession(&session); err != nil {
 			t.Fatal(err)
+		}
+		failed, err = store.ReadFailedLaunchRecord(session.ID)
+		if err != nil || failed == nil || failed.Target == nil {
+			t.Fatalf("failed launch fixture: %+v, %v", failed, err)
 		}
 	}
 	state := testRuntimeStateLoadingTheStore(t)
@@ -1107,6 +1115,10 @@ func recoveringCreateFreshConfig(t *testing.T, replay, removeProfile bool) {
 	if removeProfile {
 		delete(config.Profiles, "codex")
 	} else {
+		if !replay {
+			// Changed access must take precedence over a missing worker.
+			t.Setenv("MJ_WORKER_BINARY", filepath.Join(root, "missing-worker"))
+		}
 		template.SSH.Host = "new.test"
 		config.Targets["box"] = template
 	}
@@ -1118,7 +1130,21 @@ func recoveringCreateFreshConfig(t *testing.T, replay, removeProfile bool) {
 	}
 	select {
 	case startErr := <-done:
-		if replay && startErr != nil {
+		if !replay {
+			want := "Target access settings changed before provisioning"
+			if removeProfile {
+				want = `unknown profile "codex"`
+			}
+			if refusal, ok := core.RefusalOf(startErr); !ok || !strings.Contains(refusal.Message(), want) {
+				t.Errorf("retry admission: got %v, want refusal containing %q", startErr, want)
+			}
+			record, err := store.ReadFailedLaunchRecord(session.ID)
+			if err != nil || !reflect.DeepEqual(record, failed) {
+				t.Fatalf("retry changed failed launch: got %+v, %v, want %+v", record, err, failed)
+			}
+			return
+		}
+		if startErr != nil {
 			t.Fatalf("replay admission: %v", startErr)
 		}
 	case <-ctx.Done():

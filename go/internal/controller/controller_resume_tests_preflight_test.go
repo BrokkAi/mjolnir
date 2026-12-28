@@ -79,12 +79,12 @@ func TestResumePreflightUsesProvisioningImagePlatform(t *testing.T) {
 		t.Fatal("provisioning did not select the release image")
 	}
 	c := preflightController(config, session)
-	requireNoError(t, c.ValidateResumeWorker(session.ID, "podman"))
+	requireNoError(t, c.ValidateResumeLaunch(&session, nil, "podman", nil))
 
 	// A release image for a different architecture cannot supply this worker.
 	delete(config.Images.Bundles[session.BundleID], "linux/arm64")
 	config.Images.Bundles[session.BundleID]["linux/amd64"] = core.ReleaseContainerImage
-	if err := c.ValidateResumeWorker(session.ID, "podman"); err == nil {
+	if err := c.ValidateResumeLaunch(&session, nil, "podman", nil); err == nil {
 		t.Fatal("a worker from the wrong platform was accepted")
 	}
 }
