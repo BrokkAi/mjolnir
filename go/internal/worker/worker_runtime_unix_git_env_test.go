@@ -2,6 +2,7 @@ package worker
 
 import (
 	"context"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -235,7 +236,45 @@ func TestCredentialFreeGitIdentityScope(t *testing.T) {
 
 func TestSessionGitProbeUsesSessionPath(t *testing.T) {
 	root := t.TempDir()
-	env := map[string]string{"HOME": root, "PATH": os.Getenv("PATH"), "GIT_CONFIG_NOSYSTEM": "1"}
+	git, err := exec.LookPath("git")
+	runtimeRelayMust(t, err)
+	const header = "http.https://github.com/org/repo.extraheader"
+	runtimeRelayWriteFile(t, filepath.Join(root, ".gitconfig"), []byte("[http \"https://github.com/org/repo\"]\nextraheader = Authorization: stale\n"))
+	override := filepath.Join(root, "missing")
+	env := map[string]string{
+		"HOME": root, "PATH": os.Getenv("PATH"), "GIT_CONFIG_NOSYSTEM": "1",
+		"GIT_CONFIG": override,
+	}
 	t.Setenv("PATH", t.TempDir())
 	runtimeRelayMust(t, ConfigureGithubCLI(root, env, &root, nil, false))
+	if env["GIT_CONFIG"] != override {
+		t.Fatal("setup removed the session's git config override")
+	}
+	// Inspect from outside the launcher and without the config-only override,
+	// so only the reset written by the setup probe can clear this header.
+	delete(env, "GIT_CONFIG")
+	command := childCommand(git, []string{"config", "--get", header}, env)
+	command.Dir = root
+	out := runtimeRelayRun(t, command, nil)
+	if !out.Status.Success() || strings.TrimSpace(string(out.Stdout)) != "" {
+		t.Fatalf("expected a static header reset, got %q, stderr %q", out.Stdout, out.Stderr)
+	}
+}
+
+func TestSessionGitProbeWithoutGit(t *testing.T) {
+	for _, credentialFree := range []bool{false, true} {
+		root := t.TempDir()
+		env := map[string]string{
+			"HOME": root, "PATH": t.TempDir(),
+			"GIT_CONFIG_PARAMETERS": "'user.name=Author'",
+		}
+		err := ConfigureGithubCLI(root, env, &root, nil, credentialFree)
+		if credentialFree {
+			if !errors.Is(err, exec.ErrNotFound) {
+				t.Fatalf("credential-free setup without git: %v", err)
+			}
+		} else if err != nil {
+			t.Fatal(err)
+		}
+	}
 }

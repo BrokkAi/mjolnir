@@ -12,6 +12,7 @@ import (
 	"io/fs"
 	"log/slog"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"slices"
@@ -371,9 +372,9 @@ exec slopcop "$@"
 // instead (core.BranchPushGithubCredentialEnv); with none, it refuses as the
 // credential-free wrapper does.
 var githubCLITokenWrapper = `case "${` + core.BranchPushGithubCredentialEnv + `-}" in
-    none) ;;
-    token) unset GITHUB_TOKEN; exec gh "$@" ;;
-    target-login) unset GH_TOKEN GITHUB_TOKEN; exec gh "$@" ;;
+    none) ` + githubCLICredentialFreeWrapper + `    ;;
+    token) unset GITHUB_TOKEN ;;
+    target-login) unset GH_TOKEN GITHUB_TOKEN ;;
     *)
         if [ -f "$token_file" ]; then
             IFS= read -r GH_TOKEN < "$token_file"
@@ -382,9 +383,17 @@ var githubCLITokenWrapper = `case "${` + core.BranchPushGithubCredentialEnv + `-
         else
             unset GH_TOKEN GITHUB_TOKEN
         fi
-        exec gh "$@" ;;
+        ;;
 esac
-` + githubCLICredentialFreeWrapper
+# Find the real gh before restoring this session's launchers for its children.
+real_gh=$(command -v gh) || {
+    echo "mj: gh is not installed where this session runs" >&2
+    exit 127
+}
+PATH=$script_dir:$PATH
+export PATH
+exec "$real_gh" "$@"
+`
 
 // githubCLICredentialFreeWrapper is the `gh` wrapper body of a session
 // without GitHub credentials: it refuses every command and does not run gh.
@@ -556,6 +565,8 @@ func readGitSettings(ctx context.Context, root string, environment map[string]st
 		}
 	}
 	applyEnvOverrides(probeEnv, environment)
+	// GIT_CONFIG redirects only git config, not fetch or push.
+	probeEnv.unset("GIT_CONFIG")
 	if savedHome != nil {
 		probeEnv.set("HOME", *savedHome)
 	}
@@ -919,8 +930,16 @@ func configureGitConfigFile(ctx context.Context, root string, environment map[st
 	}
 	// Keep unconditional resets for callers that invoke Git directly.
 	// The launcher discovers repository-dependent keys at command time.
+	readHeaders := func(include *string, inherited []gitConfigEntry) ([]gitConfigEntry, error) {
+		headers, err := readGitSettings(ctx, root, environment, savedHome, include, inherited, gitHeaderPattern)
+		if errors.Is(err, exec.ErrNotFound) {
+			// A target without Git can still start an authenticated session.
+			return nil, nil
+		}
+		return headers, err
+	}
 	if inherited := takeEnvironmentGitConfig(environment); len(inherited) > 0 {
-		headers, err := readGitSettings(ctx, root, environment, savedHome, nil, inherited, gitHeaderPattern)
+		headers, err := readHeaders(nil, inherited)
 		if err != nil {
 			return err
 		}
@@ -936,7 +955,7 @@ func configureGitConfigFile(ctx context.Context, root string, environment map[st
 	// Git runs the helper through its own shell, which takes a Windows path
 	// with forward slashes.
 	helper := "!" + core.PosixQuote(filepath.ToSlash(paths.wrapper)) + " auth git-credential"
-	headers, err := readGitSettings(ctx, root, environment, savedHome, extraGlobalInclude, nil, gitHeaderPattern)
+	headers, err := readHeaders(extraGlobalInclude, nil)
 	if err != nil {
 		return err
 	}

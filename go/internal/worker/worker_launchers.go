@@ -262,7 +262,8 @@ func (l *launcher) runGh(args []string) int {
 	if err != nil {
 		return l.notFound("gh")
 	}
-	if err := l.setPath(l.cleanPath()); err != nil {
+	// The absolute gh runs directly. Its Git children need our launcher.
+	if err := l.setPath(append([]string{l.bin}, l.cleanPath()...)); err != nil {
 		return l.fail(err)
 	}
 	return l.exec(real, args)

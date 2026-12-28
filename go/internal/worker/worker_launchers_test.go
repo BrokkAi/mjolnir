@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"testing"
@@ -278,6 +279,48 @@ func TestGitLauncherStopsWhenTheGitOnPathRunsItAgain(t *testing.T) {
 	_, stderr, status = f.run(probing, f.setup, launcherGit, "", "--version")
 	if status != 2 || !strings.Contains(stderr, "runs the session git wrapper again") {
 		t.Fatalf("under the probe marker: status %d, stderr %q", status, stderr)
+	}
+}
+
+func TestGhInvokesGitThroughSessionLauncher(t *testing.T) {
+	check := func(t *testing.T, program bool) {
+		f := newLauncherFixture(t)
+		project := t.TempDir()
+		fakes := t.TempDir()
+		testSupportGit(project, "init", "-q")
+		const header = "http.https://github.com/org/repo.extraheader"
+		testSupportGit(project, "config", header, "Authorization: stale")
+
+		args := []string{"git", "config", "--get", header}
+		if runtime.GOOS == "windows" {
+			// InstallFakeCommand starts Git for Windows' bin/sh.exe, which
+			// prepends its own Git to PATH. cmd uses gh's inherited PATH.
+			cmd, err := os.ReadFile(filepath.Join(os.Getenv("SystemRoot"), "System32", "cmd.exe"))
+			runtimeRelayMust(t, err)
+			runtimeRelayMust(t, os.WriteFile(launcherPath(fakes, launcherGh), cmd, 0o755))
+			args = append([]string{"/d", "/c"}, args...)
+		} else {
+			core.InstallFakeCommand(fakes, "gh", `#!/bin/sh
+exec "$@"
+`)
+		}
+
+		path := fakes + string(os.PathListSeparator) + os.Getenv("PATH")
+		if program {
+			runtimeRelayMust(t, installLaunchers(f.bin, launcherGh, launcherGit))
+			runtimeRelayMust(t, writeLauncherSettings(f.setup, ghLauncherSettingsFile, ghLauncherSettings{}))
+		} else {
+			env := map[string]string{"PATH": path, "HOME": f.setup}
+			runtimeRelayMust(t, ConfigureGithubCLI(f.setup, env, &f.setup, nil, false))
+		}
+		out, stderr, status := f.run(f.environment(f.bin, path), project, launcherGh, "", args...)
+		if status != 0 || (out != "\n" && out != "\r\n") {
+			t.Fatalf("git invoked by gh returned header %q (status %d, %s)", out, status, stderr)
+		}
+	}
+	t.Run("program", func(t *testing.T) { check(t, true) })
+	if !sessionLaunchersArePrograms {
+		t.Run("shell", func(t *testing.T) { check(t, false) })
 	}
 }
 
