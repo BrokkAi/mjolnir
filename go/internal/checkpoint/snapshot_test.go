@@ -1254,13 +1254,6 @@ func TestCaptureRecordsAbsoluteOriginForRelativeInsteadOf(t *testing.T) {
 				} else {
 					snapshot, err = CaptureWorkspaceSnapshot(fileGit{}, r.checkout, CheckoutOwnershipManaged(), dir, anyConsent(), nil)
 				}
-				if rewrite == "redirect" {
-					const reason = "Git rewrites the relocated origin to a different destination"
-					if err == nil || !strings.Contains(err.Error(), reason) {
-						t.Fatalf("capture error %v, want %q", err, reason)
-					}
-					return
-				}
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -4739,6 +4732,38 @@ func TestLiveCaptureUsesAcceptedOriginAfterRemoteIsRemoved(t *testing.T) {
 	if changed.Metadata.OriginURL == nil || *changed.Metadata.OriginURL != r.origin {
 		t.Fatalf("changed origin %v, want %q", changed.Metadata.OriginURL, r.origin)
 	}
+}
+
+func TestLiveCaptureUsesAcceptedOriginDespiteRelativeRewrite(t *testing.T) {
+	r := newSnapRepo(t)
+	accepted := r.origin
+	other := filepath.Join(snapMust(core.Canonicalize(r.temp)), "other.git")
+	snapGit(r.checkout, "remote", "set-url", "origin", "mirror:other.git")
+	snapGit(r.checkout, "config", "url.../.insteadOf", "mirror:")
+	snapGit(r.checkout, "config", "url."+other+".redirect.insteadOf", other)
+	if got := snapGit(r.checkout, "remote", "get-url", "origin"); got != "../other.git" {
+		t.Fatalf("Git resolved origin to %q", got)
+	}
+	t.Run("inventory", func(t *testing.T) {
+		input := snapMust(ManagedCloneSnapshotInput("project", r.checkout, nil, "", &accepted))
+		inventory, err := SessionInventoryWithAcceptedOrigin(fileGit{}, []RepositoryInput{input}, true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := inventory["project"].ObservedOrigin; got == nil || *got != accepted {
+			t.Fatalf("inventory origin %v, want %q", got, accepted)
+		}
+	})
+	t.Run("capture", func(t *testing.T) {
+		snapshot, err := CaptureLiveWorkspaceSnapshotWithCutoff(fileGit{}, r.checkout, filepath.Join(r.temp, "accepted.pack"),
+			&accepted, nil, nil, true, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := snapshot.Metadata.OriginURL; got == nil || *got != accepted {
+			t.Fatalf("capture origin %v, want %q", got, accepted)
+		}
+	})
 }
 
 func TestLiveCaptureAcceptedOriginHandlesOfflineRepointAndUnfetchedTips(t *testing.T) {

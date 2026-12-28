@@ -233,6 +233,18 @@ func TestLocalOriginPreflightAgreesWithTheRestoreItGuards(t *testing.T) {
 			wantRestore:   true,
 		},
 		{
+			name: "project origin repointed after capture",
+			arrange: func(t *testing.T, w *world) {
+				// Anchoring the new origin would trigger another rewrite.
+				// Resume only needs the recorded alias and its original rule.
+				store.TestGit(w.project, []string{"remote", "set-url", "origin", "mirror:other.git"})
+				store.TestGit(w.project, []string{"config", "url.other.git.insteadOf", "mirror:other.git"})
+				store.TestGit(w.project, []string{"config", "url.decoy.git.insteadOf", filepath.Join(w.project, "other.git")})
+			},
+			wantPreflight: true,
+			wantRestore:   true,
+		},
+		{
 			name:              "session alias rewritten to a relative path at capture",
 			relativeAtCapture: true,
 			arrange:           func(*testing.T, *world) {},

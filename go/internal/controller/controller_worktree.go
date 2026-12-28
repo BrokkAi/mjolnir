@@ -3449,16 +3449,15 @@ func seedCloneFromCheckout(executor core.CommandExecutor, checkout *core.Managed
 	if err := discardSeedRemote(executor, checkout, staging); err != nil {
 		return err
 	}
+	if len(originURLs) != 0 {
+		if err := writeCloneOrigin(executor, checkout, staging, originURLs); err != nil {
+			return err
+		}
+	}
 	if err := seedCloneFromSource(executor, checkout, staging, len(originURLs) != 0, start); err != nil {
 		return err
 	}
-	if err := copyCloneLocalGitPreferences(executor, checkout, staging); err != nil {
-		return err
-	}
-	if len(originURLs) != 0 {
-		return writeCloneOrigin(executor, checkout, staging, originURLs)
-	}
-	return nil
+	return copyCloneLocalGitPreferences(executor, checkout, staging)
 }
 
 // discardSeedRemote removes both the temporary URL and its tracking refs
@@ -3499,11 +3498,6 @@ func seedCloneFromRemote(executor core.CommandExecutor, checkout *core.ManagedWo
 	if _, err := targets.ExecuteChecked(executor, initialize); err != nil {
 		return err
 	}
-	if seedFromSource {
-		if err := copyCloneLocalGitPreferences(executor, checkout, staging); err != nil {
-			return err
-		}
-	}
 	hasOrigin := len(originURLs) != 0
 	replaced := !hasOrigin
 	if hasOrigin {
@@ -3515,6 +3509,11 @@ func seedCloneFromRemote(executor core.CommandExecutor, checkout *core.ManagedWo
 			historyURL = recorded.URL()
 		}
 		if err := appendCloneGitConfig(executor, checkout.Target, staging, cloneOriginConfig(core.RemoteURLs{historyURL})); err != nil {
+			return err
+		}
+	}
+	if seedFromSource {
+		if err := copyCloneLocalGitPreferences(executor, checkout, staging); err != nil {
 			return err
 		}
 	}
@@ -4228,51 +4227,27 @@ func anchoredCloneURL(target core.ManagedWorktreeTarget, source, url string) str
 	return core.AnchorGitURL(os, source, url)
 }
 
-// cloneOriginURLs asks Git which destinations need relocation. Rewriting
-// the configured URL before this step loses pushInsteadOf matches, including
-// rules from the user's global configuration.
-func cloneOriginURLs(executor core.CommandExecutor, target core.ManagedWorktreeTarget, repository string, push bool) (core.RemoteURLs, error) {
-	read := func(all bool) (core.CommandOutput, error) {
-		args := []string{"remote", "get-url"}
-		if all {
-			args = append(args, "--all")
-		}
-		if push {
-			args = append(args, "--push")
-		}
-		command := managedGitCommand(core.SshTrafficClassControl, target, repository, append(args, "origin"), "resolve clone destinations")
-		command.SensitiveOutput = true
-		return executor.Execute(&command)
+// Ask Git about one URL at a time. The final line feed is Git's, but
+// any others belong to the URL itself.
+func cloneOriginURL(executor core.CommandExecutor, target core.ManagedWorktreeTarget, source string, push bool) (string, error) {
+	args := []string{"remote", "get-url"}
+	if push {
+		args = append(args, "--push")
 	}
-	output, err := read(true)
+	command := managedGitCommand(core.SshTrafficClassControl, target, source, append(args, "origin"), "resolve clone destination")
+	command.SensitiveOutput = true
+	output, err := executor.Execute(&command)
 	if err != nil {
-		return nil, err
+		return "", err
 	}
 	if output.Status == 2 { // No repository-local remote for get-url.
-		return nil, nil
+		return "", nil
 	}
 	if output.Status != 0 {
-		return nil, errors.New("cannot resolve the source checkout's origin URLs")
+		return "", errors.New("cannot resolve the source checkout's origin URL")
 	}
-	// Git prints embedded line feeds verbatim. Only the first URL alone
-	// can tell us whether an apparent list is really one path.
-	if bytes.Count(output.Stdout, []byte("\n")) > 1 {
-		first, err := read(false)
-		if err != nil {
-			return nil, err
-		}
-		if first.Status != 0 {
-			return nil, errors.New("cannot resolve the source checkout's first origin URL")
-		}
-		if bytes.Equal(first.Stdout, output.Stdout) {
-			url, err := stringFromUTF8(first.Stdout)
-			if err != nil {
-				return nil, err
-			}
-			return core.RemoteURLs{core.GitOutputLine(url)}, nil
-		}
-	}
-	return core.ParseEffectiveRemoteURLs(output.Stdout)
+	url, err := stringFromUTF8(output.Stdout)
+	return core.GitOutputLine(url), err
 }
 
 func writeCloneOrigin(executor core.CommandExecutor, checkout *core.ManagedWorktree, staging string, originURLs core.RemoteURLs) error {
@@ -4281,70 +4256,36 @@ func writeCloneOrigin(executor core.CommandExecutor, checkout *core.ManagedWorkt
 	if err != nil {
 		return err
 	}
-	fetch, err := cloneOriginURLs(executor, target, source, false)
-	if err != nil {
-		return err
-	}
-	push, err := cloneOriginURLs(executor, target, source, true)
-	if err != nil {
-		return err
-	}
-	// Keep the configured spelling wherever Git already reaches a portable
-	// URL. Only pair lists when a relative destination needs replacing.
-	relocate := func(configured, effective core.RemoteURLs) (bool, error) {
-		moved := false
-		for i, url := range effective {
-			anchored := anchoredCloneURL(target, source, url)
-			if anchored == url {
-				continue
-			}
-			if len(configured) != len(effective) {
-				return false, errors.New("cannot pair relative origin URLs with their Git destinations")
-			}
-			configured[i], effective[i] = anchored, anchored
-			moved = true
+	// Git's --all output cannot distinguish a line feed in a path from
+	// the next URL. Keep multi-destination lists exactly as configured.
+	if len(originURLs) == 1 && len(pushURLs) <= 1 {
+		fetch, err := cloneOriginURL(executor, target, source, false)
+		if err != nil {
+			return err
 		}
-		return moved, nil
-	}
-	originURLs = slices.Clone(originURLs)
-	moved, err := relocate(originURLs, fetch)
-	if err != nil {
-		return err
-	}
-	// Git can select a subset of origin URLs for pushInsteadOf. Keep
-	// that list intact when a relocated URL no longer matches the rule.
-	implicit := len(pushURLs) == 0
-	if implicit {
-		pushURLs = slices.Clone(push)
-	}
-	movedPush, err := relocate(pushURLs, push)
-	if err != nil {
-		return err
-	}
-	if implicit && ((!moved && !movedPush) || slices.Equal(fetch, push)) {
-		pushURLs = nil
+		push, err := cloneOriginURL(executor, target, source, true)
+		if err != nil {
+			return err
+		}
+		anchoredFetch := anchoredCloneURL(target, source, fetch)
+		anchoredPush := anchoredCloneURL(target, source, push)
+		if anchoredFetch != fetch {
+			originURLs = core.RemoteURLs{anchoredFetch}
+		}
+		// Changing the fetch spelling can lose a pushInsteadOf match.
+		if len(pushURLs) == 1 {
+			if anchoredPush != push {
+				pushURLs = core.RemoteURLs{anchoredPush}
+			}
+		} else if fetch != push && (anchoredFetch != fetch || anchoredPush != push) {
+			pushURLs = core.RemoteURLs{anchoredPush}
+		}
 	}
 	entries := cloneOriginConfig(originURLs)
 	for _, url := range pushURLs {
 		entries = append(entries, gitConfigEntry{key: "remote.origin.pushurl", value: url})
 	}
-	if err := appendCloneGitConfig(executor, target, staging, entries); err != nil {
-		return err
-	}
-	// A newly absolute path can itself match a different insteadOf rule.
-	// Never publish a clone that would fetch from or push to that repository.
-	if moved || movedPush {
-		for index, want := range []core.RemoteURLs{fetch, push} {
-			got, err := cloneOriginURLs(executor, target, staging, index == 1)
-			if err != nil {
-				return err
-			}
-			if !slices.Equal(got, want) {
-				return errors.New("Git rewrites a relocated origin to a different destination in the managed clone")
-			}
-		}
-	}
-	return nil
+	return appendCloneGitConfig(executor, target, staging, entries)
 }
 
 // seedCloneFromSource fetches from the source into the clone the commit the

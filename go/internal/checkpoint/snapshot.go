@@ -2271,7 +2271,17 @@ func applyWorkingState(runner GitCommandRunner, checkout string, state string) e
 }
 
 func relativeLocalRemote(remote string) bool {
-	return core.RelativeGitURL(core.ThisMachineOS(), remote)
+	// A colon before the first slash denotes Git's scp or transport syntax.
+	// Native drive letters are handled first by Path::is_absolute.
+	if snapshotIsAbsolute(remote) {
+		return false
+	}
+	colon := strings.IndexByte(remote, ':')
+	if colon < 0 {
+		return true
+	}
+	slash := strings.IndexByte(remote, '/')
+	return !(slash < 0 || colon < slash)
 }
 
 // transportURL splits Git's explicit helper syntax, which wraps an
@@ -2379,9 +2389,12 @@ func absoluteConfigURL(checkout string, value string) (string, error) {
 		}
 		anchor = absolute
 	}
-	stored := core.AnchorGitURL(core.ThisMachineOS(), anchor, value)
+	stored := gitJoin(anchor, value)
 	if !snapshotValidUTF8(stored) {
 		return "", errors.New("Git config path is not UTF-8")
+	}
+	if strings.HasSuffix(value, "/") && !strings.HasSuffix(stored, "/") {
+		stored += "/"
 	}
 	return stored, nil
 }
@@ -2390,15 +2403,6 @@ func absoluteConfigURL(checkout string, value string) (string, error) {
 // configured spelling, redacted, except that a local path with `..` resolves
 // as Git resolves it.
 func recordedOrigin(checkout string, value string) (string, error) {
-	resolved, err := resolvedSnapshotOrigin(checkout, value)
-	if err != nil {
-		return "", err
-	}
-	return redactSnapshotURL(resolved)
-}
-
-// resolvedSnapshotOrigin is the spelling restore will use before redaction.
-func resolvedSnapshotOrigin(checkout, value string) (string, error) {
 	resolved, err := absoluteConfigURL(checkout, value)
 	if err != nil {
 		return "", err
@@ -2436,11 +2440,11 @@ func resolvedSnapshotOrigin(checkout, value string) (string, error) {
 				if !snapshotValidUTF8(canonical) {
 					return "", errors.New("Git origin is not UTF-8")
 				}
-				return canonical, nil
+				return redactSnapshotURL(canonical)
 			}
 		}
 	}
-	return resolved, nil
+	return redactSnapshotURL(resolved)
 }
 
 // RecordedOrigin is a recorded snapshot origin after resolving which kind of
@@ -3346,34 +3350,10 @@ func captureOrigin(runner GitCommandRunner, checkout string) (*string, error) {
 		return nil, err
 	}
 	effective := core.GitOutputLine(string(output))
-	value := *configured
-	relocated := relativeLocalRemote(effective) || relativeLocalRemote(value)
-	if relocated {
-		value = effective
+	if relativeLocalRemote(effective) || relativeLocalRemote(*configured) {
+		return &effective, nil
 	}
-	resolved, err := resolvedSnapshotOrigin(checkout, value)
-	if err != nil {
-		return nil, err
-	}
-	if relocated || resolved != *configured {
-		// Git rewrites once per input. The new spelling can match a second
-		// rule, invalidating the pack exclusions. Check before redaction and
-		// keep any credentials off the command line.
-		probe, err := runner.Run(checkout, &GitCommand{
-			Arguments: []string{"--config-env=remote.mj-snapshot-origin.url=MJ_SNAPSHOT_ORIGIN", "ls-remote", "--get-url", "mj-snapshot-origin"},
-			Env:       [][2]string{{"MJ_SNAPSHOT_ORIGIN", resolved}},
-		})
-		if err != nil {
-			return nil, err
-		}
-		if probe.Status != 0 {
-			return nil, errors.New("cannot verify the relocated checkpoint origin")
-		}
-		if core.GitOutputLine(string(probe.Stdout)) != resolved {
-			return nil, errors.New("Git rewrites the relocated origin to a different destination")
-		}
-	}
-	return &resolved, nil
+	return configured, nil
 }
 
 // LiveCheckoutHasOrigin reports whether the checkout has a configured fetch URL.
