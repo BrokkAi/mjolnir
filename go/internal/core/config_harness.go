@@ -2867,23 +2867,11 @@ func (h HarnessProfile) AuthSchemeAt(resolver *CodexProviderResolver, site Launc
 	if h.Kind.KeepsLoginsInDatabase() {
 		return AuthSchemeNativeLoginStore{}
 	}
-	if envKey, ok := h.Kind.APIKeyVariable(); ok {
-		return AuthSchemeApiKey{EnvKey: envKey}
-	}
-	if envKey, ok := h.optionalTokenKey(site); ok {
+	if envKey, ok := h.harnessKey(site); ok {
 		return AuthSchemeApiKey{EnvKey: envKey}
 	}
 	if h.Kind == HarnessKindClaude {
-		if auth, ok := ClaudeEnvironmentAuthFromForTarget(h.EnvironmentAt(site), site.OS); ok {
-			switch auth.Kind {
-			case ClaudeEnvironmentAuthAWS:
-				return auth.AWS
-			case ClaudeEnvironmentAuthExternalProvider:
-				return AuthSchemeCloudProvider{Provider: auth.Provider}
-			case ClaudeEnvironmentAuthToken:
-				// A token stands in for the login (accounts.ClaudeTokenSupplied).
-			}
-		}
+		return claudeLaunchAuth(h.EnvironmentAt(site), site.OS)
 	}
 	provider, err := h.CodexProviderWithResolver(resolver)
 	// An unreadable or malformed home is reported where it is read
@@ -2915,14 +2903,33 @@ func (h HarnessProfile) AuthSchemeAt(resolver *CodexProviderResolver, site Launc
 	return AuthSchemeNativeLogin{}
 }
 
-// optionalTokenKey is the token variable this profile supplies, when its
-// harness accepts one in place of its login
-// (HarnessKind.OptionalTokenVariable): an entry in its `environment`, or the
-// variable inherited from the environment Mjolnir started with
-// (InheritProviderKey), or one the site's own environment gives a non-blank
-// value. An entry as written counts, so a secret reference that did not
-// resolve still selects the token scheme and EnsureReadyAt reports it.
-func (h HarnessProfile) optionalTokenKey(site LaunchSite) (string, bool) {
+func claudeLaunchAuth(environment map[string]string, targetOS SshHostOs) AuthScheme {
+	if auth, ok := ClaudeEnvironmentAuthFromForTarget(environment, targetOS); ok {
+		switch auth.Kind {
+		case ClaudeEnvironmentAuthAWS:
+			return auth.AWS
+		case ClaudeEnvironmentAuthExternalProvider:
+			return AuthSchemeCloudProvider{Provider: auth.Provider}
+		case ClaudeEnvironmentAuthToken:
+			// A token stands in for the login (accounts.ClaudeTokenSupplied).
+		}
+	}
+	return AuthSchemeNativeLogin{}
+}
+
+// ClaudeLaunchSkipsLogin uses the final launch environment, including the
+// profile's overrides of any target provider switches.
+func ClaudeLaunchSkipsLogin(environment map[string]string, targetOS SshHostOs) bool {
+	return !claudeLaunchAuth(environment, targetOS).SyncsLogin()
+}
+
+// harnessKey is the harness-defined variable used at this site. An explicit
+// entry selects an optional token even if it failed to resolve. Readiness
+// then reports that failure instead of falling back to the stored login.
+func (h HarnessProfile) harnessKey(site LaunchSite) (string, bool) {
+	if key, ok := h.Kind.APIKeyVariable(); ok {
+		return key, true
+	}
 	envKey, ok := h.Kind.OptionalTokenVariable()
 	if !ok {
 		return "", false
@@ -3292,14 +3299,15 @@ func (h HarnessProfile) EnsureReadyAt(id string, site LaunchSite) error {
 	return nil
 }
 
-// Refusals recorded before they stopped naming the file, its I/O error and
-// the YAML parser's text are still in session_notices and conversation
-// history with these formats, and each reader words them from the catalogs,
-// so their translations must stay.
+// Keep formats from notices that recorded file names, parser errors or
+// environment keys so each reader can still translate them.
 var (
 	_ = l10n.Msg("read DSH profile patch %s: %s; fix the file's permissions or contents", "", "")
 	_ = l10n.Msg("read %s: %s", "", "")
 	_ = l10n.Msg("DSH profile patch %s is not valid YAML at line %d, column %d: %s; fix the profile configuration", "", 0, 0, "")
+	_ = l10n.Msg("%[1]s uses %[2]s as the model provider's key, but this session withholds GitHub credentials, so Mjolnir does not give %[2]s to its harness. Set `env_key` in %[1]s to another name and supply the provider's own key under that name in [profiles.%[3]s.environment]", "", "", "")
+	_ = l10n.Msg("%[1]s uses %[2]s as the model provider's key, but Mjolnir never gives %[2]s to a harness because it holds GitHub credentials. Set `env_key` in %[1]s to another name and supply the provider's own key under that name in [profiles.%[3]s.environment]", "", "", "")
+	_ = l10n.Msg("In [profiles.%[1]s.environment], rename %[2]s to %[3]s so the harness can read it", "", "", "")
 )
 
 func (h HarnessProfile) ready(id string, site LaunchSite) (Refusal, bool) {
@@ -3313,44 +3321,9 @@ func (h HarnessProfile) ready(id string, site LaunchSite) (Refusal, bool) {
 		// cannot use; `mj doctor` prints which.
 		return RefusalPreconditionf("Codex configuration in %s cannot be used; run `%s` to see what to change", h.DescribeCodexConfigName(), MjCommand("doctor")).withCause(err), true
 	}
-	var source, sourceDetail, envKey string
-	needsKey := false
-	if key, ok := h.Kind.APIKeyVariable(); ok {
-		source, envKey, needsKey = h.Kind.DisplayName(), key, true
-	} else if key, ok := h.optionalTokenKey(site); ok {
-		source, envKey, needsKey = h.Kind.DisplayName(), key, true
-	} else if provider != nil {
-		if custom := provider.Custom(); custom != nil && custom.EnvKey != nil {
-			source, sourceDetail, envKey, needsKey = h.DescribeCodexConfigName(), h.DescribeCodexConfig(), *custom.EnvKey, true
-		}
-	}
-	if needsKey && HarnessWithholds(envKey, site) {
-		// Only a custom provider's env_key can name one; the harnesses' own
-		// key variables never do.
-		if !withholdsAmong(HarnessWithheldGithubEnvironment[:], envKey, site.OS) {
-			// A GitHub Enterprise token, which only a session that withholds
-			// GitHub credentials removes.
-			return RefusalPreconditionf(
-				"%[1]s uses %[2]s as the model provider's key, but this session withholds GitHub credentials, so Mjolnir does not give %[2]s to its harness. Set `env_key` in %[1]s to another name and supply the provider's own key under that name in [profiles.%[3]s.environment]",
-				source, envKey, id).
-				withCause(fmt.Errorf("%s names a custom model provider whose key %s the worker removes from a session that withholds GitHub credentials", sourceDetail, envKey)), true
-		}
-		return RefusalPreconditionf(
-			"%[1]s uses %[2]s as the model provider's key, but Mjolnir never gives %[2]s to a harness because it holds GitHub credentials. Set `env_key` in %[1]s to another name and supply the provider's own key under that name in [profiles.%[3]s.environment]",
-			source, envKey, id).
-			withCause(fmt.Errorf("%s names a custom model provider whose key %s the worker removes from every harness", sourceDetail, envKey)), true
-	}
-	if needsKey && !h.SuppliesAPIKey(envKey, site) {
-		if !site.OS.IsWindows() {
-			var found string
-			for name, value := range h.Environment.Resolved(site.OS) {
-				if name != envKey && strings.EqualFold(name, envKey) && strings.TrimSpace(value) != "" {
-					found = max(found, name)
-				}
-			}
-			if found != "" {
-				return RefusalPreconditionf("In [profiles.%[1]s.environment], rename %[2]s to %[3]s so the harness can read it", id, found, envKey), true
-			}
+	if envKey, ok := h.harnessKey(site); ok && !h.SuppliesAPIKey(envKey, site) {
+		if refusal, refused := h.keyCapitalizationRefusal(id, site, envKey, envKey); refused {
+			return refusal, true
 		}
 		if h.Kind == HarnessKindVibe {
 			return RefusalPreconditionf("Vibe needs %[1]s. Run `%[3]s` to sign in to Mistral, or supply the key under [profiles.%[2]s.environment]", envKey, id, MjCommand("login --profile "+id)), true
@@ -3362,15 +3335,20 @@ func (h HarnessProfile) ready(id string, site LaunchSite) (Refusal, bool) {
 				envKey, dshCredentialsFile, dshDotenvFile, id, MjCommand("daemon restart")).
 				withCause(fmt.Errorf("no %s in DSH's credentials %s, or in %s", envKey, credentials, dotenv)), true
 		}
-		refusal := RefusalPreconditionf(
+		return RefusalPreconditionf(
 			"%[1]s authenticates with %[2]s, which is set neither in the environment Mjolnir started with nor under [profiles.%[3]s.environment]; export %[2]s and run `%[4]s`, or put it in secrets.toml and add `%[2]s = { from_secret = \"%[2]s\" }` under [profiles.%[3]s.environment]",
-			source, envKey, id, MjCommand("daemon restart"))
-		if sourceDetail != "" {
-			refusal = refusal.withCause(fmt.Errorf("%s names a custom model provider whose key %s has no value", sourceDetail, envKey))
-		}
-		return refusal, true
+			h.Kind.DisplayName(), envKey, id, MjCommand("daemon restart")), true
 	}
-	if h.GuardianReviewModel != nil && (provider == nil || provider.Custom() == nil) {
+	var custom *CustomCodexProvider
+	if provider != nil {
+		custom = provider.Custom()
+	}
+	if custom != nil && custom.EnvKey != nil {
+		if refusal, refused := h.providerKeyRefusal(id, *custom.EnvKey, site); refused {
+			return refusal, true
+		}
+	}
+	if h.GuardianReviewModel != nil && custom == nil {
 		return RefusalPreconditionf(
 			"`guardian_review_model` applies only to a Codex profile whose %s names a custom model provider, because Mjolnir generates the model catalog only for those",
 			h.DescribeCodexConfigName()).
@@ -3380,6 +3358,45 @@ func (h HarnessProfile) ready(id string, site LaunchSite) (Refusal, bool) {
 		return refusal, true
 	}
 	return h.ensureDshProfilePatchValid()
+}
+
+// A Codex env_key can itself be a credential pasted into the wrong field.
+// Identify it by the config field and keep its spelling in the cause.
+func (h HarnessProfile) providerKeyRefusal(id, key string, site LaunchSite) (Refusal, bool) {
+	config := h.DescribeCodexConfigName()
+	if HarnessWithholds(key, site) {
+		if !withholdsAmong(HarnessWithheldGithubEnvironment[:], key, site.OS) {
+			return RefusalPreconditionf("The provider's `env_key` in %[1]s names a GitHub token, but this session withholds GitHub credentials. Choose another variable name in %[1]s and supply the provider's own key under that name in [profiles.%[2]s.environment]", config, id).
+				withCause(fmt.Errorf("%s names a custom model provider whose key %s the worker removes from a session that withholds GitHub credentials", h.DescribeCodexConfig(), key)), true
+		}
+		return RefusalPreconditionf("The provider's `env_key` in %[1]s names a GitHub token that Mjolnir never gives to a harness. Choose another variable name in %[1]s and supply the provider's own key under that name in [profiles.%[2]s.environment]", config, id).
+			withCause(fmt.Errorf("%s names a custom model provider whose key %s the worker removes from every harness", h.DescribeCodexConfig(), key)), true
+	}
+	if h.SuppliesAPIKey(key, site) {
+		return Refusal{}, false
+	}
+	label := l10n.Msg("the variable named by `env_key` in %s", config)
+	if refusal, refused := h.keyCapitalizationRefusal(id, site, key, label); refused {
+		return refusal, true
+	}
+	return RefusalPreconditionf("The variable named by `env_key` in %[1]s has no value. Export it and run `%[3]s`, or supply it under [profiles.%[2]s.environment] using `from_secret` and secrets.toml", config, id, MjCommand("daemon restart")).
+		withCause(fmt.Errorf("%s names a custom model provider whose key %s has no value", h.DescribeCodexConfig(), key)), true
+}
+
+func (h HarnessProfile) keyCapitalizationRefusal(id string, site LaunchSite, key string, label any) (Refusal, bool) {
+	var found string
+	if !site.OS.IsWindows() {
+		for name, value := range h.Environment.Resolved(site.OS) {
+			if name != key && strings.EqualFold(name, key) && strings.TrimSpace(value) != "" {
+				found = max(found, name)
+			}
+		}
+	}
+	if found == "" {
+		return Refusal{}, false
+	}
+	return RefusalPreconditionf("In [profiles.%[1]s.environment], match the capitalization of %[2]s so the harness can read it", id, label).
+		withCause(fmt.Errorf("rename %s to %s", found, key)), true
 }
 
 // ensureDshProfilePatchValid: dsh-acp aborts startup on a profile or home patch

@@ -501,6 +501,7 @@ func TestAnInterruptWithdrawsAPromptHeldUntilItsSessionIsReady(t *testing.T) {
 // out.
 // Hard-won: 109d508d: failed sessions told prompt callers to try again without a remedy.
 func TestAPromptToAFailedSessionSaysItFailedAndHowToGoOn(t *testing.T) {
+	t.Setenv(core.InstanceEnv, "")
 	backend := &FakeBackend{}
 	app, _ := apiApp(t, backend, func(snapshot *ViewerSnapshot) {
 		session := firstSession(snapshot)
@@ -547,6 +548,7 @@ func TestAPromptToAFailedSessionSaysItFailedAndHowToGoOn(t *testing.T) {
 // can work: destroying the session.
 // Hard-won: 78245c3a: resume advice accepted a session with no checkpoint and then failed silently.
 func TestAPromptToASessionThatFailedBeforeItsFirstCheckpointOffersOnlyDestroy(t *testing.T) {
+	t.Setenv(core.InstanceEnv, "")
 	backend := &FakeBackend{}
 	app, _ := apiApp(t, backend, func(snapshot *ViewerSnapshot) {
 		// The fixture record has no checkpoint, like a launch that failed

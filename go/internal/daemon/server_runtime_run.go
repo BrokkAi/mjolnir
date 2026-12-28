@@ -114,11 +114,12 @@ func cloneUpgradeWork(work *core.UpgradeWork) *core.UpgradeWork {
 }
 
 func checkLaunchWorkerSource(targetID, bundleID string) error {
-	loaded, err := controller.ControllerLoad()
+	config, err := core.ConfigLoad()
 	if err != nil {
-		return err
+		return core.RefusalPrecondition(err.Error()).Wrap(err)
 	}
-	return loaded.CheckLaunchWorkerSource(targetID, bundleID, core.ProcessExecutor{})
+	c := controller.ConfigOnlyController(config)
+	return c.CheckLaunchWorkerSource(targetID, bundleID, core.ProcessExecutor{})
 }
 
 func startAPI(ctx context.Context, listener net.Listener, loopbackToken string, termination context.Context, workerCommandsTx sessionruntime.SessionManagerControl, daemonRuntime *RuntimeState, services services, revisions runtimeRevisions) (options server.ServerOptions, task *core.JoinHandle[async.Result[struct{}]], err error) {
@@ -350,11 +351,12 @@ func startAPI(ctx context.Context, listener net.Listener, loopbackToken string, 
 					}
 					for id, tail := range transcripts.Changes(published.Transcripts, wiretypes.SessionTailEqual) {
 						if record := published.Records.GetShared(id); tail != nil && record != nil && record.State.IsActive() {
-							conversationProjections.enqueue(tail)
+							conversationProjections.enqueuePublication(transcripts.GetShared(id), tail)
 						} else {
 							conversationProjections.forget(id)
 						}
 					}
+					conversationProjections.resumeRejected(&published)
 				}
 				transcripts = published.Transcripts
 				installCapturedRecords(&controllerArg, &published)
@@ -393,8 +395,8 @@ func startAPI(ctx context.Context, listener net.Listener, loopbackToken string, 
 					conversationProjections.forget(projected.sessionID)
 				}
 				if sessionID, key, transcript, finished := conversationProjections.finish(projected, sessionActive && activeDemandGen != 0 && projected.demandGeneration == activeDemandGen); finished {
-					if retryTail := daemonRuntime.installBrowserConversation(sessionID, key, transcript, projected.demandGeneration); retryTail != nil {
-						conversationProjections.retryAfterRejection(sessionID, key, retryTail)
+					if daemonRuntime.installBrowserConversation(sessionID, key, transcript, projected.demandGeneration) {
+						conversationProjections.retryAfterRejection(sessionID, key, transcripts.GetShared(sessionID))
 					}
 				}
 				// SessionManagerUpdates has a synchronous pending fast

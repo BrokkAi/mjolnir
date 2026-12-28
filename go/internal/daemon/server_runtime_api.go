@@ -142,7 +142,7 @@ type ExportRuntime interface {
 	// (Rust provides a default body.)
 	PrepareMove(ctx context.Context, selection core.MoveSelection) (core.MovePreparation, error)
 	// (Rust provides a default body.)
-	CreateViewerBundle(ctx context.Context, source string, exactSources *[]string, discovered bool) (controller.QuickBundleCreation, error)
+	CreateBundleFromSources(ctx context.Context, sources []string, discovered bool) (controller.QuickBundleCreation, error)
 	// (Rust provides a default body.)
 	PushNotice(sessionID string, message l10n.Message)
 	// PushNoticef is PushNotice for a notice each client's language words:
@@ -196,7 +196,7 @@ type ExportRuntime interface {
 	// checkout (core.SessionRecord.HasLiveCheckout), decided under the
 	// configuration held in the same snapshot.
 	CheckoutRecord(sessionID string) (record core.SessionRecord, live, found bool)
-	SessionTransitioning(sessionID string) (bool, error)
+	CheckPushLifecycle(sessionID string) error
 	// ObserveFailedCheckoutRead looks for a failed session's managed target
 	// after a read of its checkout failed, and reports whether it recorded the
 	// target as missing, so the session no longer has a live checkout.
@@ -222,7 +222,7 @@ type ExportRuntime interface {
 	SpawnSubagent(ctx context.Context, request sessiontypes.RegisterSubagentRequest) (core.SubagentRecord, error)
 	ReplaySubagent(ctx context.Context, parent string, kind core.SubagentKind, key string) (*core.SubagentRecord, error)
 	// (Rust provides a default body.)
-	SpawnOrchestrator(ctx context.Context, parent string, request core.SubagentToolRequest, prepared *store.PreparedDelegation) (core.SubagentRecord, error)
+	SpawnOrchestrator(ctx context.Context, parent string, request core.SubagentToolRequest, prepared *store.PreparedDelegation) (controller.OrchestratorRegistration, error)
 	// (Rust provides a default body.)
 	CloseOrchestrator(ctx context.Context, sessionID string) (any, error)
 	// (Rust provides a default body.)
@@ -417,18 +417,6 @@ func (r *RuntimeState) PrepareMove(ctx context.Context, selection core.MoveSelec
 	return r.PrepareMoveSession(ctx, selection)
 }
 
-// Rust: `ExportRuntime::create_viewer_bundle`.
-func (r *RuntimeState) CreateViewerBundle(ctx context.Context, source string, exactSources *[]string, discovered bool) (controller.QuickBundleCreation, error) {
-	switch {
-	case exactSources != nil:
-		return r.CreateBundleFromSources(ctx, *exactSources, false)
-	case discovered:
-		return r.CreateBundleFromSources(ctx, []string{source}, true)
-	default:
-		return r.CreateQuickBundle(ctx, source)
-	}
-}
-
 // Rust: `ExportRuntime::push_notice`.
 func (r *RuntimeState) PushNotice(sessionID string, message l10n.Message) {
 	r.pushNoticeMsg(sessionID, message)
@@ -618,7 +606,7 @@ func (r *RuntimeState) SpawnSubagent(ctx context.Context, request sessiontypes.R
 }
 
 // Rust: `ExportRuntime::spawn_orchestrator`.
-func (r *RuntimeState) SpawnOrchestrator(ctx context.Context, parent string, request core.SubagentToolRequest, prepared *store.PreparedDelegation) (core.SubagentRecord, error) {
+func (r *RuntimeState) SpawnOrchestrator(ctx context.Context, parent string, request core.SubagentToolRequest, prepared *store.PreparedDelegation) (controller.OrchestratorRegistration, error) {
 	return r.startOrchestratorSession(ctx, parent, request, prepared)
 }
 
@@ -1820,18 +1808,23 @@ func (a *ApiBackend) executeSubagentToolInner(ctx context.Context, parentSession
 	case core.SubagentToolActionSpawn:
 		return a.executeSpawn(ctx, parentSessionID, request, prepared, &action)
 	case core.SubagentToolActionSpawnOrchestrator:
-		relation, err := a.exports.SpawnOrchestrator(ctx, parentSessionID, *request, prepared)
+		registered, err := a.exports.SpawnOrchestrator(ctx, parentSessionID, *request, prepared)
 		if err != nil {
-			return nil, err
+			return nil, retryDelegationAfterHandoff(err)
 		}
-		return jsonvalue.Object{
+		relation := registered.Relation
+		reply := jsonvalue.Object{
 			{Key: "child_session_id", Value: relation.ChildSessionID},
 			{Key: "task_name", Value: relation.TaskName},
 			{Key: "name", Value: relation.TaskName},
 			{Key: "profile_id", Value: relation.ProfileID},
 			{Key: "model", Value: optionalValue(relation.Model)},
 			{Key: "effort", Value: optionalValue(relation.Effort)},
-		}, nil
+		}
+		if notice := registered.ProjectNoticeWords; notice != nil {
+			reply.Set("notice", notice.English())
+		}
+		return reply, nil
 	case core.SubagentToolActionListTargets:
 		projection, found, err := a.exports.RuntimeProjection()
 		if err != nil {
@@ -3549,15 +3542,14 @@ func pushTurnActive(session *core.MaterializedSession) bool {
 	return running || session.ActiveTurn != nil
 }
 
-// Check the daemon's transition decision even before the worker or record
+// Check the daemon's lifecycle decision even before the worker or record
 // reflects it. The worker snapshot still owns the latest turn state.
 func (a *ApiBackend) requirePushReady(ctx context.Context, sessionID string) error {
-	transitioning, err := a.exports.SessionTransitioning(sessionID)
-	if err != nil {
+	if err := a.exports.CheckPushLifecycle(sessionID); err != nil {
 		return err
 	}
-	if transitioning {
-		return core.RefusalPreconditionMsg(wiretypes.SessionTransitionReason())
+	if err := requireLiveTarget(ctx, a.exports, sessionID); err != nil {
+		return err
 	}
 	handle, err := a.sessions.Session(ctx, sessionID)
 	if err != nil {
@@ -5073,8 +5065,8 @@ func shouldStageControlWorker(executor core.CommandExecutor, locator *core.Targe
 }
 
 // Make a session hold token, or no token when it is nil, through its live
-// actor when one is attached and directly in its worker root otherwise. The
-// caller holds the session's delivery turn.
+// actor when attached. An unreachable worker's actor uses the same root
+// operation as a retained checkout. The caller holds the delivery turn.
 //
 // A session in `Error` keeps its target and worker root; an export such as a
 // branch push must still be able to authenticate there. A failure is the
@@ -5085,15 +5077,46 @@ func deliverSessionGithubToken(ctx context.Context, sessions *client.SessionCont
 	if err != nil {
 		return server.ExportErrorFailed{Err: err}
 	}
-	if handle != nil {
-		if err := handle.SyncGithubToken(ctx, token); err != nil {
-			return server.ExportErrorFailed{Err: err}
+	writeRoot := func(actorCtx context.Context, admission *core.ForegroundAdmission) error {
+		runCtx := ctx
+		if actorCtx != nil && actorCtx != ctx {
+			var cancel context.CancelFunc
+			runCtx, cancel = context.WithCancel(ctx)
+			defer cancel()
+			stop := context.AfterFunc(actorCtx, cancel)
+			defer stop()
 		}
-		return nil
+		// On cancellation, keep ownership until the target command exits.
+		var work sync.WaitGroup
+		defer work.Wait()
+		return core.TrackBlockingWork(runCtx, &work, func(ctx context.Context) error {
+			return writeSessionGithubToken(ctx, sessionID, layout, token, stager, admission)
+		})
 	}
+	if handle == nil {
+		return writeRoot(ctx, nil)
+	}
+	if err := handle.SyncGithubToken(ctx, token, writeRoot); err != nil {
+		return server.ExportErrorFailed{Err: err}
+	}
+	return nil
+}
+
+func writeSessionGithubToken(ctx context.Context, sessionID string, layout *controller.SessionExportLayout, token *string, stager targets.ControlWorkerStager, admission *core.ForegroundAdmission) error {
 	root, err := core.WorkerRoot(&layout.Backend, sessionID)
 	if err != nil {
 		return server.ExportErrorFailed{Err: err}
+	}
+	if admission != nil {
+		owner, err := store.WorkerPermitAcquire(ctx, sessionID, admission)
+		if err != nil {
+			return err
+		}
+		defer owner.Release()
+		ctx = owner.Scope(ctx)
+		if err := workerstaging.VerifyLaunchPlacement(ctx, owner, &layout.Backend, root); err != nil {
+			return err
+		}
 	}
 	if token == nil {
 		// The worker that runs the push removes the copy, so the removal
@@ -5424,7 +5447,7 @@ func (a *ApiBackend) UsageReport(ctx context.Context, query core.SessionUsageQue
 
 // Rust: `SubagentBackend::create_bundle`.
 // Rust: `SubagentBackend::create_bundle`.
-func (a *ApiBackend) CreateBundle(ctx context.Context, source string, exactSources *[]string, discovered bool, includeProject bool, admission *core.UpgradeWork) (server.InnerResult[server.CreateBundleResponse, server.BundleFailure], error) {
+func (a *ApiBackend) CreateBundle(ctx context.Context, source string, exactSources *[]string, includeProject bool, admission *core.UpgradeWork) (server.InnerResult[server.CreateBundleResponse, server.BundleFailure], error) {
 	exports := a.exports
 	slots := a.bundleSlots
 	// Once accepted, publication finishes even if the HTTP client disconnects.
@@ -5436,7 +5459,11 @@ func (a *ApiBackend) CreateBundle(ctx context.Context, source string, exactSourc
 			panic(fmt.Sprintf("bundle semaphore stays open: %v", err))
 		}
 		defer slot.Release()
-		created, err := exports.CreateViewerBundle(detached, source, exactSources, discovered)
+		sources := []string{source}
+		if exactSources != nil {
+			sources = *exactSources
+		}
+		created, err := exports.CreateBundleFromSources(detached, sources, false)
 		if err != nil {
 			return server.InnerErr[server.CreateBundleResponse, server.BundleFailure](bundleFailure(err))
 		}
@@ -5492,7 +5519,7 @@ func (a *ApiBackend) createProject(ctx context.Context, configured controller.Co
 	}
 	// As a URL, because a folder on this computer can have the same
 	// relative path as `owner/name`.
-	bundle, err := a.exports.CreateViewerBundle(ctx, "https://github.com/"+created.Repository, nil, true)
+	bundle, err := a.exports.CreateBundleFromSources(ctx, []string{"https://github.com/" + created.Repository}, true)
 	if err != nil {
 		// bundleFailure logs the save's own error, which can name host paths.
 		var words l10n.Message
@@ -5632,9 +5659,9 @@ func (a *ApiBackend) PreflightResume(ctx context.Context, sessionID string, prof
 		EnvironmentOwners: publication.EnvironmentOwners,
 	}
 	resume, err := cancellableBlocking(ctx, slot, func(cancelled *atomic.Bool) resumePreflightResult {
-		// A held container upgrade leaves only Destroy; say so before any
+		// Once teardown begins, only Destroy can continue; say so before any
 		// host is probed, as Resume itself does.
-		if err := refuseHeldContainerUpgrade(sessionID); err != nil {
+		if err := refuseAfterTeardown(sessionID); err != nil {
 			return resumePreflightFailure(sessionID, err)
 		}
 		decided, err := a.exports.ResumeWithoutRestore(sessionID, profileID, targetID, &publication)
@@ -6063,18 +6090,6 @@ func (a *ApiBackend) WaitRevision(sessionID string) (*uint64, error) {
 		revision = found
 	}
 	return &revision, nil
-}
-
-// Rust: `SubagentBackend::validate_github_bundle`.
-func (a *ApiBackend) ValidateGithubBundle(ctx context.Context, bundleID string) error {
-	// Rust names only a failed task "configuration load task failed"; the
-	// load's own error is the provider failure as it is.
-	loaded, err := blockingTask(ctx, "configuration load task failed", core.ConfigLoad)
-	if err != nil {
-		return &sessionruntime.GithubBundleSelectionError{Kind: sessionruntime.GithubBundleSelectionErrorKindProvider, Err: err}
-	}
-	configOnly := controller.ConfigOnlyController(loaded)
-	return configOnly.ValidateGithubBundleInstallations(ctx, bundleID)
 }
 
 // Rust: `SubagentBackend::github_token`.
@@ -6737,11 +6752,22 @@ func (a *ApiBackend) StartStatus(ctx context.Context, sessionID string) (session
 	return a.exports.StartupStatus(ctx, sessionID)
 }
 
-// Rust: `SubagentBackend::transcript`.
+func (a *ApiBackend) TranscriptHistory(ctx context.Context, sessionID string, before *core.TranscriptCursor) (core.TranscriptHistoryPage, error) {
+	page, err := a.SubagentBackendDefaults.TranscriptHistory(ctx, sessionID, before)
+	if err == nil {
+		err = nameStoredMessages(page.Items)
+	}
+	return page, err
+}
+
 // Rust: `SubagentBackend::transcript`.
 func (a *ApiBackend) Transcript(ctx context.Context, sessionID string, afterSeq uint64, limit int, roles []core.TranscriptRole, finishedOnly bool) (*core.TranscriptPage, error) {
 	return apiBlocking(ctx, "load transcript page", func() (*core.TranscriptPage, error) {
-		return store.LoadMaterializedTranscriptFiltered(sessionID, afterSeq, limit, roles, finishedOnly)
+		page, err := store.LoadMaterializedTranscriptFiltered(sessionID, afterSeq, limit, roles, finishedOnly)
+		if err == nil && page != nil {
+			err = nameStoredMessages(page.Items)
+		}
+		return page, err
 	})
 }
 
@@ -6950,9 +6976,6 @@ func (a *ApiBackend) PushBranch(ctx context.Context, sessionID string, branch st
 // pushBranch is PushBranch with the stager that installs the current build's
 // worker when the root's own cannot serve the push.
 func (a *ApiBackend) pushBranch(ctx context.Context, sessionID string, branch string, stager targets.ControlWorkerStager) (server.PushedBranch, error) {
-	if err := requireLiveTarget(ctx, a.exports, sessionID); err != nil {
-		return server.PushedBranch{}, err
-	}
 	if err := a.requirePushReady(ctx, sessionID); err != nil {
 		return server.PushedBranch{}, err
 	}

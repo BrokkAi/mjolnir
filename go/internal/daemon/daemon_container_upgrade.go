@@ -133,7 +133,7 @@ func (r *RuntimeState) saveContainerSettings(ctx context.Context, sessionID stri
 		if err := store.RequireContainerSettingsBaseline(loaded.State.Sessions.Index(sessionID), save.Baseline); err != nil {
 			return err
 		}
-		update, err = prepareWindowsBeforeAdmission(ctx, r.shutdown, nil, 0, false, func(_ context.Context, executor core.CancellableProcessExecutor) (*targets.ContainerResize, error) {
+		update, err = prepareBeforeAdmission(ctx, r.shutdown, nil, 0, func(_ context.Context, executor core.CancellableProcessExecutor) (*targets.ContainerResize, error) {
 			plan, err := targets.PrepareContainerResize(&resize.Backend, sessionID, resize.Size, executor)
 			if err != nil {
 				return nil, err
@@ -350,10 +350,10 @@ func (r *RuntimeState) PreviewContainerUpgrade(ctx context.Context, sessionID st
 		if err != nil {
 			return core.ContainerUpgradePreview{}, err
 		}
+		if err := refuseAfterTeardown(sessionID); err != nil {
+			return core.ContainerUpgradePreview{}, err
+		}
 		if found && intent.ContainerUpgrade != nil {
-			if err := refuseHeldContainerUpgrade(sessionID); err != nil {
-				return core.ContainerUpgradePreview{}, err
-			}
 			return retainedUpgradePreview(intent.ContainerUpgrade, session), nil
 		}
 		loaded, err := controller.ControllerLoad()
@@ -397,15 +397,15 @@ func planConfirmedUpgrade(loaded *controller.Controller, operationID string, sel
 	return plan, nil
 }
 
-// refuseHeldContainerUpgrade refuses a person's action on a session whose
-// teardown began under a kept container upgrade, because only Destroy can go on
-// from there.
-func refuseHeldContainerUpgrade(sessionID string) error {
-	held, err := store.HeldContainerUpgrade(sessionID)
-	if err != nil || !held {
+// Only Destroy can continue after teardown. A committed upgrade that
+// has not begun teardown can still be retried.
+func refuseAfterTeardown(sessionID string) error {
+	hold, err := store.SessionRecoveryHold(sessionID)
+	if err != nil || !hold.DestroyOnly() {
 		return err
 	}
-	return core.HeldContainerUpgradeRefusal(sessionID)
+	refusal, _ := hold.Refusal(sessionID, nil)
+	return refusal
 }
 
 // selectionForRetainedPreview is the selection without the settings dialog's
@@ -442,12 +442,8 @@ func (r *RuntimeState) UpgradeContainer(ctx context.Context, request core.Contai
 		if err != nil {
 			return loadedRestart{}, err
 		}
-		// A held upgrade is answered with its Destroy refusal whatever
-		// selection the request names.
-		if found && intent.ContainerUpgrade != nil {
-			if err := refuseHeldContainerUpgrade(sessionID); err != nil {
-				return loadedRestart{}, err
-			}
+		if err := refuseAfterTeardown(sessionID); err != nil {
+			return loadedRestart{}, err
 		}
 		return loadedRestart{intent: intent, session: session, found: found}, nil
 	})
@@ -490,7 +486,7 @@ func (r *RuntimeState) UpgradeContainer(ctx context.Context, request core.Contai
 		// This request holds handoff admission until it answers, so a handoff
 		// stops all of it that comes before acceptance. A wake it leaves behind
 		// goes on by itself.
-		if _, err := prepareWindowsBeforeAdmission(ctx, nil, nil, 0, false, func(ctx context.Context, executor core.CancellableProcessExecutor) (struct{}, error) {
+		if _, err := prepareBeforeAdmission(ctx, nil, nil, 0, func(ctx context.Context, executor core.CancellableProcessExecutor) (struct{}, error) {
 			if _, waking, err := r.settleBeforeWake(ctx, sessionID); err != nil || !waking {
 				return struct{}{}, err
 			}
@@ -548,12 +544,13 @@ func (r *RuntimeState) UpgradeContainer(ctx context.Context, request core.Contai
 			recorded := existing
 			if existing != nil {
 				current, err := blocking(ctx, func() (*store.SessionRestartIntent, error) {
-					current, held, err := store.ContainerUpgradeHold(sessionID)
+					current, hold, err := store.RestartWithRecoveryHold(sessionID)
 					if err != nil {
 						return nil, err
 					}
-					if held {
-						return nil, core.HeldContainerUpgradeRefusal(sessionID)
+					if hold.DestroyOnly() {
+						refusal, _ := hold.Refusal(sessionID, nil)
+						return nil, refusal
 					}
 					if current == nil || current.ContainerUpgrade == nil || current.OperationID != existing.OperationID || current.Phase != existing.Phase {
 						return nil, core.RefusalPreconditionf("The container upgrade changed while this request waited. Retry the upgrade.")

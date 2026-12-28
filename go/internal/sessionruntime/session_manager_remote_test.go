@@ -330,3 +330,69 @@ func TestWaitForSessionReadyWakesOnRegistrationAndFailsOnRemovalOrShutdown(t *te
 		t.Fatal("shutdown must fail parked waiters promptly")
 	}
 }
+
+func TestRemoteSessionHistoryNamesFollowClonedHandles(t *testing.T) {
+	const child = "MJ_TEST_REMOTE_HISTORY_NAMES"
+	if !smIsChild(child) {
+		smRunInIsolatedChild(t, child, t.Name())
+		return
+	}
+	path := store.DatabasePath()
+	target := reconcileTestTarget("relay")
+	record := store.TestSession(target.SessionID, "project")
+	if err := store.SaveSessionTo(path, &record); err != nil {
+		t.Fatal(err)
+	}
+	view := smViewAtOrdinal(200)
+	if err := store.SaveMaterializedSessionTo(path, &view.Snapshot.Materialized); err != nil {
+		t.Fatal(err)
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	channels, err := SpawnRemoteSessionManager(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		if err := channels.Shutdown.Shutdown(ctx); err != nil {
+			t.Error(err)
+		}
+	}()
+	if err := channels.Targets.Send([]sessiontypes.RelaySessionTarget{target}); err != nil {
+		t.Fatal(err)
+	}
+	if err := channels.Publisher.Publish(ctx, target.SessionID, view); err != nil {
+		t.Fatal(err)
+	}
+
+	control := channels.Control
+	named := &core.TranscriptItem{Body: core.TranscriptBodySystem{Text: "named"}}
+	control.NameHistoryMessages = func(items []*core.TranscriptItem) error {
+		if len(items) == 0 {
+			return errors.New("empty history page")
+		}
+		items[0] = named
+		return nil
+	}
+	ready, err := control.WaitForSessionReady(ctx, target.SessionID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	failure := errors.New("history name lookup failed")
+	control.NameHistoryMessages = func([]*core.TranscriptItem) error { return failure }
+	found, err := control.FindSession(ctx, target.SessionID)
+	if err != nil || found == nil {
+		t.Fatalf("find session: %v, %v", found, err)
+	}
+	page, err := ready.Client().Clone().TranscriptHistory(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(page.Items) == 0 || page.Items[0] != named {
+		t.Fatal("cloned handle lost history naming")
+	}
+	if _, err := found.Client().Clone().TranscriptHistory(ctx, page.Before); !errors.Is(err, failure) {
+		t.Fatalf("history naming error = %v, want %v", err, failure)
+	}
+}

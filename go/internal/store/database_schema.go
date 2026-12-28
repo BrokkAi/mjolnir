@@ -6934,6 +6934,53 @@ PRAGMA user_version=%[1]d;`, unplacedWorkersIndexRevision)); err != nil {
 		}
 	}
 
+	// Compatible: older writers omit the column. Only BeginSessionDestroy
+	// records intent, since existing session state cannot establish it.
+	if version < destroyStartedRevision {
+		tx, err := connection.BeginWith(TransactionImmediate)
+		if err != nil {
+			return err
+		}
+		defer tx.Rollback()
+		present, err := tableHasColumn(tx, "sessions", "destroy_started")
+		if err != nil {
+			return err
+		}
+		if !present {
+			if _, err := tx.Exec("ALTER TABLE sessions ADD COLUMN destroy_started INTEGER NOT NULL DEFAULT 0"); err != nil {
+				return err
+			}
+		}
+		if _, err := tx.Exec(fmt.Sprintf(`INSERT INTO schema_migrations(version, applied_at)
+             VALUES (%[1]d, strftime('%%Y-%%m-%%dT%%H:%%M:%%fZ', 'now'));
+        PRAGMA user_version=%[1]d;`, destroyStartedRevision)); err != nil {
+			return err
+		}
+		if err := tx.Commit(); err != nil {
+			return err
+		}
+	}
+
+	// Breaking, O(1): an older daemon would ignore a durable cancellation
+	// and continue the suspend during recovery.
+	if version < closingCancelRevision {
+		if err := func() error {
+			transaction, err := connection.BeginWith(TransactionImmediate)
+			if err != nil {
+				return err
+			}
+			defer transaction.Rollback()
+			if _, err := transaction.Exec(fmt.Sprintf(`UPDATE schema_compatibility SET minimum_compatible_version = %[1]d WHERE singleton = 1;
+             INSERT INTO schema_migrations(version, applied_at) VALUES (%[1]d, strftime('%%Y-%%m-%%dT%%H:%%M:%%fZ', 'now'));
+             PRAGMA user_version=%[1]d;`, closingCancelRevision)); err != nil {
+				return err
+			}
+			return transaction.Commit()
+		}(); err != nil {
+			return err
+		}
+	}
+
 	// Breaking: older writers drop unconfirmed_resize when rewriting
 	// target_runtime_json, losing track of an unresolved container resize.
 	if version < unconfirmedResizeRevision {

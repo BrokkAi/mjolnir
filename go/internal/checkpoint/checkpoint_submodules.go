@@ -120,7 +120,7 @@ func inspectCheckout(runner GitCommandRunner, checkout string, prefix string, in
 	}
 	var registered registeredSubmodules
 	if !conflicted {
-		version, err := currentGitmodules(runner, checkout)
+		version, err := currentGitmodules(runner, checkout, nil)
 		if err != nil {
 			return err
 		}
@@ -450,7 +450,7 @@ func readGitmodules(runner GitCommandRunner, checkout string, version []string) 
 // Git reads while the file is not in conflict: the one in the working tree, or
 // when that is missing the one in the index, then in HEAD. It is nil when there
 // is none.
-func currentGitmodules(runner GitCommandRunner, checkout string) ([]string, error) {
+func currentGitmodules(runner GitCommandRunner, checkout string, pin *string) ([]string, error) {
 	// Anything at this path counts, even a broken symbolic link: Git does not
 	// fall back to the index for one, and readGitmodules refuses it.
 	if _, err := os.Lstat(core.Join(checkout, ".gitmodules")); err == nil {
@@ -465,20 +465,21 @@ func currentGitmodules(runner GitCommandRunner, checkout string) ([]string, erro
 	if len(indexed) != 0 {
 		return []string{"--blob", ":.gitmodules"}, nil
 	}
-	return committedGitmodules(runner, checkout)
+	return committedGitmodules(runner, checkout, pin)
 }
 
 // committedGitmodules names the `.gitmodules` in HEAD as currentGitmodules
 // does.
-func committedGitmodules(runner GitCommandRunner, checkout string) ([]string, error) {
-	if head, err := headOID(runner, checkout); err != nil || head == "" {
+func committedGitmodules(runner GitCommandRunner, checkout string, pin *string) ([]string, error) {
+	head, err := submoduleParentHead(runner, checkout, pin)
+	if err != nil || head == "" {
 		return nil, err
 	}
-	committed, err := submoduleGit(runner, checkout, []string{"ls-tree", "HEAD", "--", ".gitmodules"})
+	committed, err := submoduleGit(runner, checkout, []string{"ls-tree", head, "--", ".gitmodules"})
 	if err != nil || len(committed) == 0 {
 		return nil, err
 	}
-	return []string{"--blob", "HEAD:.gitmodules"}, nil
+	return []string{"--blob", head + ":.gitmodules"}, nil
 }
 
 // gitmodulesUnmerged is whether .gitmodules is in conflict in the index.
@@ -552,7 +553,11 @@ func (i *snapshotSubmoduleInspection) recordUnreadable(err error) error {
 // checkout that key names in refusals.
 func inspectSnapshotSubmodules(runner GitCommandRunner, repository string, key CheckoutKey, originOverride *string, managed bool) (snapshotSubmoduleInspection, error) {
 	inspection := snapshotSubmoduleInspection{repository: repository}
-	if err := inspectSnapshotCheckout(runner, repository, "", originOverride, managed, &inspection); err != nil {
+	var pin *string
+	if f, ok := runner.(*frozenCheckout); ok && f.directory == repository {
+		pin = &f.head.Commit
+	}
+	if err := inspectSnapshotCheckout(runner, repository, "", pin, originOverride, managed, &inspection); err != nil {
 		return snapshotSubmoduleInspection{}, err
 	}
 	if len(inspection.unborn) != 0 {
@@ -579,7 +584,26 @@ func unbornSubmodulesRefusal(key CheckoutKey, paths []string) error {
 		"commit in each or switch each back to a commit, then try again", strings.Join(named, ", "))
 }
 
-func inspectSnapshotCheckout(runner GitCommandRunner, checkout string, prefix string, originOverride *string, managed bool, inspection *snapshotSubmoduleInspection) error {
+func submoduleParentHead(runner GitCommandRunner, checkout string, pin *string) (string, error) {
+	if pin != nil {
+		return *pin, nil
+	}
+	return headOID(runner, checkout)
+}
+
+func stagedGitlinkDiff(runner GitCommandRunner, checkout string, pin *string) ([]byte, error) {
+	args := []string{"diff", "--cached", "--ignore-submodules=none", "--raw", "--no-renames", "--no-ext-diff", "-z"}
+	if pin != nil {
+		base, err := headTree(runner, checkout, *pin)
+		if err != nil {
+			return nil, err
+		}
+		args = append(args, base, "--")
+	}
+	return submoduleGit(runner, checkout, args)
+}
+
+func inspectSnapshotCheckout(runner GitCommandRunner, checkout string, prefix string, pin, originOverride *string, managed bool, inspection *snapshotSubmoduleInspection) error {
 	var indexed []SnapshotGitlink
 	if prefix == "" {
 		links, err := snapshotIndexGitlinks(runner, checkout)
@@ -592,9 +616,7 @@ func inspectSnapshotCheckout(runner GitCommandRunner, checkout string, prefix st
 	if err != nil {
 		return err
 	}
-	changed, err := submoduleGit(runner, checkout, []string{
-		"diff", "--cached", "--ignore-submodules=none", "--raw", "--no-renames", "--no-ext-diff", "-z",
-	})
+	changed, err := stagedGitlinkDiff(runner, checkout, pin)
 	if err != nil {
 		return err
 	}
@@ -623,7 +645,7 @@ func inspectSnapshotCheckout(runner GitCommandRunner, checkout string, prefix st
 	if conflicted {
 		version = committedGitmodules
 	}
-	source, err := version(runner, checkout)
+	source, err := version(runner, checkout, pin)
 	if err != nil {
 		return err
 	}
@@ -727,65 +749,74 @@ func inspectSnapshotCheckout(runner GitCommandRunner, checkout string, prefix st
 			}
 			continue
 		}
-		head, err := headOID(runner, directory)
+		if err := inspectInitializedSubmodule(runner, checkout, directory, path, named, pin, managed, inspection); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func inspectInitializedSubmodule(runner GitCommandRunner, checkout, directory, path, named string, pin *string, managed bool, inspection *snapshotSubmoduleInspection) error {
+	// Only the commit is captured. Inspect the child's live index without
+	// creating a temporary index in its Git directory.
+	head, err := headOID(runner, directory)
+	if err != nil {
+		return fmt.Errorf("failed to inspect submodule %s: %w", named, err)
+	}
+	if head == "" {
+		// Its index can stage a submodule of its own, which may be on a
+		// branch with no commit too; the refusal names that one as well.
+		inspection.unborn = append(inspection.unborn, named)
+		if err := inspectSnapshotCheckout(runner, directory, named, &head, nil, managed, inspection); err != nil {
+			return inNestedCheckout(path, err)
+		}
+		return nil
+	}
+	inspection.initialized = append(inspection.initialized, SnapshotSubmodule{Path: named, Commit: head})
+	files, err := untrackedPaths(runner, directory, nil)
+	if err := inspection.recordUnreadable(err); err != nil {
+		return err
+	}
+	for _, file := range files {
+		inspection.untracked = append(inspection.untracked, untrackedIn(named, file))
+	}
+	if managed {
+		hidden, err := HiddenTrackedPaths(runner, directory)
 		if err != nil {
-			return fmt.Errorf("failed to inspect submodule %s: %w", named, err)
+			return inNestedCheckout(path, err)
 		}
-		if head == "" {
-			// Its index can stage a submodule of its own, which may be on a
-			// branch with no commit too; the refusal names that one as well.
-			inspection.unborn = append(inspection.unborn, named)
-			if err := inspectSnapshotCheckout(runner, directory, named, nil, managed, inspection); err != nil {
-				return inNestedCheckout(path, err)
-			}
-			continue
+		for _, file := range hidden {
+			inspection.hiddenTrackedEdits = append(inspection.hiddenTrackedEdits, gitJoin(named, file))
 		}
-		inspection.initialized = append(inspection.initialized, SnapshotSubmodule{Path: named, Commit: head})
-		files, err := untrackedPaths(runner, directory, nil)
+		intent, err := intentToAddPaths(runner, directory)
+		if err != nil {
+			return inNestedCheckout(path, err)
+		}
+		for _, file := range intent {
+			inspection.intentToAdd = append(inspection.intentToAdd, [2]string{named, file})
+		}
+		dirty, err := statusDirty(runner, directory, []string{
+			"--no-optional-locks", "status", "--porcelain", "--untracked-files=no", "--ignore-submodules=none",
+		}, false, "inspect submodules")
 		if err := inspection.recordUnreadable(err); err != nil {
 			return err
 		}
-		for _, file := range files {
-			inspection.untracked = append(inspection.untracked, untrackedIn(named, file))
+		tips, err := snapshotGitlinkCommits(runner, checkout, path, pin)
+		if err != nil {
+			return err
 		}
-		if managed {
-			hidden, err := HiddenTrackedPaths(runner, directory)
-			if err != nil {
-				return inNestedCheckout(path, err)
-			}
-			for _, file := range hidden {
-				inspection.hiddenTrackedEdits = append(inspection.hiddenTrackedEdits, gitJoin(named, file))
-			}
-			intent, err := intentToAddPaths(runner, directory)
-			if err != nil {
-				return inNestedCheckout(path, err)
-			}
-			for _, file := range intent {
-				inspection.intentToAdd = append(inspection.intentToAdd, [2]string{named, file})
-			}
-			dirty, err := statusDirty(runner, directory, []string{
-				"status", "--porcelain", "--untracked-files=no", "--ignore-submodules=none",
-			}, false, "inspect submodules")
-			if err := inspection.recordUnreadable(err); err != nil {
-				return err
-			}
-			tips, err := snapshotGitlinkCommits(runner, checkout, path)
-			if err != nil {
-				return err
-			}
-			tips = append(tips, head)
-			delta, stale, err := submoduleSelectionHasDelta(runner, directory, tips)
-			if err != nil {
-				return inNestedCheckout(path, err)
-			}
-			inspection.remoteRefsStale = inspection.remoteRefsStale || stale
-			if dirty || delta {
-				inspection.dirty = append(inspection.dirty, named)
-			}
-		}
-		if err := inspectSnapshotCheckout(runner, directory, named, nil, managed, inspection); err != nil {
+		tips = append(tips, head)
+		delta, stale, err := submoduleSelectionHasDelta(runner, directory, tips)
+		if err != nil {
 			return inNestedCheckout(path, err)
 		}
+		inspection.remoteRefsStale = inspection.remoteRefsStale || stale
+		if dirty || delta {
+			inspection.dirty = append(inspection.dirty, named)
+		}
+	}
+	if err := inspectSnapshotCheckout(runner, directory, named, &head, nil, managed, inspection); err != nil {
+		return inNestedCheckout(path, err)
 	}
 	return nil
 }
@@ -793,18 +824,18 @@ func inspectSnapshotCheckout(runner GitCommandRunner, checkout string, prefix st
 // snapshotGitlinkCommits are the objects needed from this submodule:
 // committed and staged gitlinks. HEAD may have no entry for a newly added
 // submodule; conflicted stages all count.
-func snapshotGitlinkCommits(runner GitCommandRunner, checkout string, path string) ([]string, error) {
+func snapshotGitlinkCommits(runner GitCommandRunner, checkout string, path string, pin *string) ([]string, error) {
 	type gitlinkQuery struct {
 		arguments []string
 		oidIndex  int
 	}
 	queries := []gitlinkQuery{{[]string{"ls-files", "--stage", "-z", "--"}, 1}}
-	head, err := headOID(runner, checkout)
+	head, err := submoduleParentHead(runner, checkout, pin)
 	if err != nil {
 		return nil, err
 	}
 	if head != "" {
-		queries = append(queries, gitlinkQuery{[]string{"ls-tree", "-z", "HEAD", "--"}, 2})
+		queries = append(queries, gitlinkQuery{[]string{"ls-tree", "-z", head, "--"}, 2})
 	}
 	commits := []string{}
 	for _, query := range queries {
@@ -873,6 +904,7 @@ func inventoryUninitializedFiles(runner GitCommandRunner, checkout string, prefi
 	if len(directories) == 0 {
 		return nil
 	}
+	// --git-path index respects GIT_INDEX_FILE on a frozen checkout.
 	index, err := privateIndex(runner, checkout)
 	if err != nil {
 		return err

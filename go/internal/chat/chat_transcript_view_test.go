@@ -2382,8 +2382,8 @@ func TestScrollingPastFoldedToolsKeepsTheMiddleCallClickable(t *testing.T) {
 	chat.HandleMouse(leftClick(target.Rect.Min.X, 2))
 	chat.anchor = TranscriptAnchorBottom{}
 	assertStrings(t, lineText(chat.viewport(60, 100).rows),
-		"○ Thinking", "│ latest", "", "▸ 5 earlier tool calls",
-		"✓ edit", "✓ build", "✓ test", "✓ lint", "✓ format", "✓ check", "",
+		"○ Thinking", "│ latest", "", "▸ 7 earlier tool calls",
+		"✓ test", "✓ lint", "✓ format", "✓ check", "",
 		"❯ You", "│ continue", "",
 		"○ Thinking", "│ next step", "", "✓ verify", "",
 	)

@@ -66,12 +66,14 @@ const forceDestroyPreemptTimeout time.Duration = 8 * time.Second
 // is the one owner of whether the operation itself can still be cancelled,
 // and the operation's executor reads [`Self::cancelled`], which is set only
 // when a cancel is accepted, so a committed operation never sees its
-// commands fail as cancelled (#1218). Daemon shutdown is the one exception
-// ([`Self::interrupt`]).
+// commands fail as cancelled (#1218). Daemon shutdown ([`Self::interrupt`])
+// and confirmed EC2 host loss ([`Self::interruptForDeadHost`]) are the
+// exceptions.
 //
 // Rust derives: Clone, Default
 type LifecycleControl struct {
 	state            *atomic.Uint32
+	hostLost         *atomic.Bool
 	Cancelled        *atomic.Bool
 	cancelCauseField *async.Mutex[*string]
 	// Cancelled once, and never reset, when daemon shutdown stops the
@@ -92,6 +94,7 @@ func NewLifecycleControl() LifecycleControl {
 	shutdown, cancel := context.WithCancel(context.Background())
 	return LifecycleControl{
 		state:            new(atomic.Uint32),
+		hostLost:         new(atomic.Bool),
 		Cancelled:        new(atomic.Bool),
 		cancelCauseField: async.NewMutex[*string](nil),
 		shutdown:         shutdown,
@@ -109,6 +112,25 @@ const lifecycleCommitted uint8 = 2
 const lifecycleCancelledForShutdown uint8 = 3
 
 const lifecycleCancelledForFailure uint8 = 4
+
+// A confirmed host loss stops commands without changing commit admission
+// or transferring cleanup to a replacement daemon.
+func (l *LifecycleControl) interruptForDeadHost(cause string) bool {
+	causeSlot := l.cancelCauseField.Lock()
+	defer l.cancelCauseField.Unlock()
+	if l.hostLost == nil || !l.hostLost.CompareAndSwap(false, true) {
+		return false
+	}
+	if *causeSlot == nil {
+		*causeSlot = &cause
+	}
+	l.Cancelled.Store(true)
+	return true
+}
+
+func (l *LifecycleControl) interruptedForDeadHost() bool {
+	return l.hostLost != nil && l.hostLost.Load()
+}
 
 func (l *LifecycleControl) RequestCancel(cause string) bool {
 	return l.cancelAs(lifecycleCancelled, cause)
@@ -231,8 +253,8 @@ func (l *LifecycleControl) interruptCancelledCleanup() {
 
 // Whether daemon shutdown is what stopped the operation's commands, so a
 // failure can say so instead of only that an operation was cancelled
-// (#1321). A committed operation's commands are stopped only by
-// [`Self::interrupt`].
+// (#1321). Only [`Self::interrupt`] and [`Self::interruptForDeadHost`] stop a
+// committed operation's commands.
 func (l *LifecycleControl) StoppedForShutdown() bool {
 	return l.shutdown.Err() != nil
 }
@@ -789,6 +811,9 @@ type activeLifecycle struct {
 	closeHold       *core.CloseKindGuard
 	origin          core.LifecycleOrigin
 	moveOperationID *string
+	// Shared by Cancel acknowledgement and completion while this lifecycle
+	// still owns the session. A later Suspend can reuse the same target.
+	recordSuspendCancel func() error
 	// Durable intent bound by Restart admission; cleanup names this exact owner.
 	restartIntent *string
 	// The bound intent is a legacy Restart fallback that a final refusal
@@ -810,7 +835,7 @@ type activeLifecycle struct {
 	// Workspace deletion consults this so it cannot race the claim.
 	resumeWorkspaceID *string
 	resumeDestination *[2]string
-	notice            *string
+	notice            *l10n.Message
 	requestKey        *string
 	upgradeRetryKey   *string
 	moveGuard         *sessionruntime.MoveMutationGuard
@@ -908,6 +933,14 @@ func (a *activeLifecycle) isVisible() bool {
 	}
 	_, deferred := completed.value.Value.(daemonLifecycleResultDeferredCleanup)
 	return deferred
+}
+
+func (a *activeLifecycle) interruptForDeadHost(sessionID, cause string) bool {
+	if !a.isRunning() || !a.control.interruptForDeadHost(cause) {
+		return false
+	}
+	slog.Info("lifecycle interrupted by dead host", "session_id", sessionID, "kind", a.kind.logLabel(), "reference", a.operationID, "cause", cause)
+	return true
 }
 
 func (a *activeLifecycle) requestCancel(sessionID string, cause string) bool {
@@ -1072,30 +1105,6 @@ type startedLifecycle struct {
 	destroyAdmission *core.UpgradeWork
 }
 
-// A joined error is cancellation-only only if every constituent is cancellation.
-func lifecycleCancellationOnly(err error) bool {
-	if err == nil {
-		return false
-	}
-	if joined, ok := err.(interface{ Unwrap() []error }); ok {
-		children := joined.Unwrap()
-		if len(children) != 0 {
-			for _, child := range children {
-				if !lifecycleCancellationOnly(child) {
-					return false
-				}
-			}
-			return true
-		}
-	}
-	if wrapped, ok := err.(interface{ Unwrap() error }); ok {
-		if child := wrapped.Unwrap(); child != nil {
-			return lifecycleCancellationOnly(child)
-		}
-	}
-	return errors.Is(err, core.ErrOperationCancelled) || errors.Is(err, context.Canceled)
-}
-
 // Rust: `LifecycleFailure::of`.
 func lifecycleFailureOf(errorArg error) lifecycleFailure {
 	// Protocol errors can contain caller-provided IDs and other data. Only
@@ -1120,7 +1129,7 @@ func lifecycleFailureOf(errorArg error) lifecycleFailure {
 		wakeRefused:                wakeRefused,
 		cause:                      core.FailureCause(errorArg),
 		detail:                     strings.Join(core.ErrorChain(errorArg), ": "),
-		cancellationOnly:           lifecycleCancellationOnly(errorArg),
+		cancellationOnly:           core.CancellationOnlyError(errorArg),
 		retryScheduled:             errors.Is(errorArg, core.ErrRetryScheduled),
 		replacementResumeHandedOff: errors.Is(errorArg, controller.ErrReplacementResumeHandedOff),
 		wakeBootPending:            errors.Is(errorArg, controller.ErrWakeBootPending),

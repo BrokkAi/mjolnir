@@ -48,6 +48,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/checkpoint"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 	"github.com/BrokkAi/mjolnir/go/internal/sessiontypes"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
@@ -141,9 +142,8 @@ func captureViewerCall[T, E, R any](
 
 // BundleCall is a bundle creation a test answers through Reply.
 type BundleCall struct {
-	Source     string
-	Discovered bool
-	Reply      *oneshotSender[InnerResult[CreateBundleResponse, BundleFailure]]
+	Source string
+	Reply  *oneshotSender[InnerResult[CreateBundleResponse, BundleFailure]]
 }
 
 // PurgeCall is a purge a test answers through Reply.
@@ -405,6 +405,7 @@ type FakeBackend struct {
 	bundleCalls          *async.MpscSender[BundleCall]
 	purgeCalls           *async.MpscSender[PurgeCall]
 	wikiRestoreRequests  recorder[client.WikiRestoreRequest]
+	wikiProjectNotice    *l10n.Message
 	nativeHistoryCursors recorder[*NativeAgentHistoryCursor]
 	// nativeHistory is the native agent history page's items; nil is none.
 	nativeHistory []*core.TranscriptItem
@@ -424,6 +425,7 @@ type FakeBackend struct {
 	promptOrdinal  uint64
 	promptRefusal  *core.Refusal
 	prompts        recorder[fakePrompt]
+	messageTitle   *string
 	messageRequest recorder[capturedSessionMessageRequest]
 	submissions    recorder[fakeSubmission]
 	summary        *core.TurnSummary
@@ -638,7 +640,7 @@ func (b *FakeBackend) NativeAgentHistory(ctx context.Context, owner, child strin
 	return core.NativeAgentHistoryPage{GenerationOrdinal: 7, Items: items, HasMore: true}, nil
 }
 
-func (b *FakeBackend) CreateBundle(ctx context.Context, source string, exactSources *[]string, discovered, includeProject bool, admission *core.UpgradeWork) (InnerResult[CreateBundleResponse, BundleFailure], error) {
+func (b *FakeBackend) CreateBundle(ctx context.Context, source string, exactSources *[]string, includeProject bool, admission *core.UpgradeWork) (InnerResult[CreateBundleResponse, BundleFailure], error) {
 	b.mu.Lock()
 	calls := b.bundleCalls
 	b.mu.Unlock()
@@ -649,7 +651,7 @@ func (b *FakeBackend) CreateBundle(ctx context.Context, source string, exactSour
 		return InnerResult[CreateBundleResponse, BundleFailure]{}, controllerUnavailable()
 	}
 	return captureViewerCall(ctx, *calls, func(reply *oneshotSender[InnerResult[CreateBundleResponse, BundleFailure]]) BundleCall {
-		return BundleCall{Source: source, Discovered: discovered, Reply: reply}
+		return BundleCall{Source: source, Reply: reply}
 	})
 }
 
@@ -678,7 +680,8 @@ func (b *FakeBackend) WikiRestore(ctx context.Context, request client.WikiRestor
 		return nil, errors.New("the sample state has no session-1")
 	}
 	return &client.RegisteredSession{
-		Session: session,
+		Session:            session,
+		ProjectNoticeWords: b.wikiProjectNotice,
 		RememberedContainerSize: &wiretypes.DaemonPair[string, core.HostContainerSize]{
 			First:  "host-1",
 			Second: core.HostContainerSize{Cpus: 4, MemoryBytes: 8192},
@@ -902,7 +905,7 @@ func (b *FakeBackend) DeliverMessage(ctx context.Context, senderSessionID, targe
 		RequestID:       requestID,
 		CreatedAtMs:     createdAtMs,
 	})
-	return SessionMessageResponse{SessionID: targetSessionID, Via: "mailbox"}, nil
+	return SessionMessageResponse{SessionID: targetSessionID, Via: "mailbox", SessionTitle: b.messageTitle}, nil
 }
 
 func (b *FakeBackend) TurnState(ctx context.Context, sessionID string) (*TurnState, error) {

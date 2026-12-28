@@ -126,10 +126,11 @@ func TestPriorityFormsMuteAndCheckin(t *testing.T) {
 	if d.Count != 4 || d.Items[0].Kind != PriorityKindNative || !d.Items[0].Actions.QuickReply || d.Items[1].Kind != PriorityKindElicitation || d.Items[1].ID != PriorityFormItemID(PriorityKindElicitation, "reviewer", false, "q", 0)+":t:3" || d.Items[2].Kind != PriorityKindDecision || d.Items[2].Actions.Dismiss || d.Items[3].Kind != PriorityKindFollowUp {
 		t.Fatalf("forms: %+v", d)
 	}
+	in.Cards = append(in.Cards, DecisionCard{SessionID: "s", DecisionID: "ordinary", CreatedAtMs: 1})
 	s.Record.NotificationsIgnored = true
 	in.Sessions["s"] = s
 	d, _ = ProjectPriority(in)
-	if d.Count != 1 || !d.Items[0].ReviewCheckin {
+	if d.Count != 4 || d.Items[0].Kind != PriorityKindNative || d.Items[1].Kind != PriorityKindElicitation || !d.Items[2].ReviewCheckin || d.Items[3].DecisionID != "ordinary" {
 		t.Fatalf("muted checkin: %+v", d)
 	}
 }
@@ -265,7 +266,7 @@ func TestPriorityActivitySessionVisibility(t *testing.T) {
 	s.Record.NotificationsIgnored = true
 	in.Sessions["s"] = s
 	_, a = ProjectPriority(in)
-	if len(a.Items) != 3 || a.UnreadCount != 2 || a.Items[0].ID != "decision:check" || a.Items[1].ID != "response:check" || a.Items[2].ID != "launch:orphan" {
+	if len(a.Items) != 6 || a.UnreadCount != 5 || a.Items[0].Kind != PriorityKindForm || a.Items[1].ID != "decision:d" || a.Items[2].ID != "response:d" || a.Items[3].ID != "decision:check" || a.Items[4].ID != "response:check" || a.Items[5].ID != "launch:orphan" {
 		t.Fatalf("muted: %+v", a)
 	}
 	s.Record.Archived = true

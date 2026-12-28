@@ -84,17 +84,9 @@ func updateAttention(previous, next *wiretypes.RuntimeProjection, committed *sto
 			changedKeys(previous.Sessions.Changes(next.Sessions, wiretypes.RuntimeSessionViewEqual)),
 			changedKeys(previous.Transcripts.Changes(next.Transcripts, sessionTailsEqual)),
 			changedKeys(previous.NativeAgents.Changes(next.NativeAgents, deepEqualValues[core.NativeAgentSummary])),
-			changedKeys(previous.Moves.Changes(next.Moves, deepEqualValues[core.MoveOperation])),
 		} {
 			for id := range changes {
 				ids[id] = struct{}{}
-			}
-		}
-		if !reflect.DeepEqual(previous.Metadata.Lifecycles, next.Metadata.Lifecycles) {
-			for _, operations := range [][]wiretypes.RuntimeLifecycleView{previous.Metadata.Lifecycles, next.Metadata.Lifecycles} {
-				for _, operation := range operations {
-					ids[operation.SessionID] = struct{}{}
-				}
 			}
 		}
 		if !reflect.DeepEqual(previous.Metadata.Reviews, next.Metadata.Reviews) {
@@ -123,6 +115,7 @@ func updateAttention(previous, next *wiretypes.RuntimeProjection, committed *sto
 			}
 		}
 		type busy struct {
+			transitioning      bool
 			working            bool
 			idle               bool
 			subtreeIdle        bool
@@ -134,7 +127,7 @@ func updateAttention(previous, next *wiretypes.RuntimeProjection, committed *sto
 			if verdict == nil {
 				return busy{}, false
 			}
-			return busy{verdict.Working, verdict.OwnIdle, verdict.SubtreeIdle, verdict.DescendantsBusy, verdict.WorkingDescendants, verdict.ReviewWorking}, true
+			return busy{verdict.Transition != nil, verdict.Working, verdict.OwnIdle, verdict.SubtreeIdle, verdict.DescendantsBusy, verdict.WorkingDescendants, verdict.ReviewWorking}, true
 		}
 		for id, nextVerdict := range previous.Verdicts.Changes(next.Verdicts, sessionVerdictsEqual) {
 			beforeBusy, beforeOK := busyOf(previous.Verdicts.GetShared(id))
@@ -643,11 +636,6 @@ func projectStates(runtimeArg *wiretypes.RuntimeProjection, ids map[string]struc
 		}
 		reviews[sessionID] = review
 	}
-	lifecycles := map[string]wiretypes.RuntimeLifecycleKind{}
-	for i := range runtimeArg.Metadata.Lifecycles {
-		operation := &runtimeArg.Metadata.Lifecycles[i]
-		lifecycles[operation.SessionID] = operation.Kind
-	}
 	questions := map[string]struct{}{}
 	// Each pending request is an independent Activity event. Only the
 	// session summary chooses a single representative request.
@@ -814,11 +802,7 @@ func projectStates(runtimeArg *wiretypes.RuntimeProjection, ids map[string]struc
 		review := reviews[id]
 		verdict := runtimeArg.Verdicts.GetShared(id)
 		verdictWorking := verdict != nil && verdict.Working
-		var lifecycle *wiretypes.RuntimeLifecycleKind
-		if kind, ok := lifecycles[id]; ok {
-			lifecycle = &kind
-		}
-		_, transitioning := transitionKind(record, lifecycle, runtimeArg.Moves.GetShared(id))
+		transitioning := verdict != nil && verdict.Transition != nil
 		failure := core.FailureIdentityOf(record)
 		dismissed := failure != nil && failureIdentitiesEqual(record.DismissedFailure, failure)
 		// Archiving removes the session from the dashboard; nothing about
@@ -994,9 +978,6 @@ func projectStates(runtimeArg *wiretypes.RuntimeProjection, ids map[string]struc
 	}
 	// Decision cards lift attention only after notification and dismissal projection.
 	for _, card := range runtimeArg.DecisionCards.All() {
-		if card.HiddenInPriority {
-			continue
-		}
 		id := card.SessionID
 		if _, included := ids[id]; !included {
 			continue

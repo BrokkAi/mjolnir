@@ -311,6 +311,50 @@ func cancelOnDrain(ctx context.Context, cancel context.CancelFunc) (<-chan struc
 	return draining, stop
 }
 
+// waitPreparation keeps the blocking task owned until its work
+// has stopped and reaped its subprocesses, even if the caller cancels.
+func waitPreparation[T any](ctx context.Context, work func() T) (T, error) {
+	return core.SpawnBlockingIn(ctx, work).Join(context.WithoutCancel(ctx))
+}
+
+// prepareBeforeAdmission owns restartable work until its subprocesses exit.
+func prepareBeforeAdmission[T any](ctx context.Context, shutdown context.Context, cancelled *atomic.Bool, timeout time.Duration, step func(context.Context, core.CancellableProcessExecutor) (T, error)) (T, error) {
+	prepCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	if shutdown != nil {
+		defer context.AfterFunc(shutdown, cancel)()
+	}
+	draining, stop := cancelOnDrain(prepCtx, cancel)
+	defer stop()
+	if cancelled == nil {
+		cancelled = new(atomic.Bool)
+	}
+	executor := core.NewCancellableProcessExecutor(cancelled).WithCancellation(prepCtx).WithShutdownCancellation(shutdown)
+	if timeout > 0 {
+		executor = executor.WithDeadline(timeout)
+	}
+	result, joinErr := waitPreparation(prepCtx, func() async.Result[T] {
+		value, err := step(prepCtx, executor)
+		return async.Result[T]{Value: value, Err: err}
+	})
+	handoff := core.UpgradeIsDraining()
+	select {
+	case <-draining:
+		handoff = true
+	default:
+	}
+	if handoff {
+		return result.Value, core.UpgradeHandoffWaitingRefusal()
+	}
+	if joinErr != nil {
+		return result.Value, joinErr
+	}
+	if prepCtx.Err() != nil {
+		return result.Value, prepCtx.Err()
+	}
+	return result.Value, result.Err
+}
+
 // watchCancelled reports on the returned channel once the control's cancel
 // flag is set. No control means no cancellation: the channel is nil. The
 // flag is a plain atomic its setters do not signal, so the watcher polls it.
@@ -644,28 +688,25 @@ func (r *RuntimeState) waitLifecyclePreemption(ctx context.Context, yieldsToDrai
 	}
 }
 
-// refuseOverCommittedContainerUpgrade refuses a new lifecycle while the
-// session's recorded container upgrade keeps its source and storage. A held
-// upgrade, one whose teardown began, leaves only Destroy. A committed one that
-// no teardown holds may also be retried. The durable intent decides, not the
-// upgrade's lifecycle entry: a failed upgrade's entry is evicted once enough
-// later lifecycles complete, and a new daemon has none until recovery. The
-// caller holds the owner, which orders this read against the commit.
-func refuseOverCommittedContainerUpgrade(sessionID string, kind lifecycleKind) error {
-	switch kind {
-	case lifecycleKindUpgradeContainer, lifecycleKindForceDestroy, lifecycleKindDestroyStopped:
+// Check the durable decision under the owner lock. A preflight can predate
+// a failed Destroy, and a completed lifecycle can be evicted before a retry.
+func refuseRecoveryHold(sessionID string, kind lifecycleKind) error {
+	if kind == lifecycleKindForceDestroy || kind == lifecycleKindDestroyStopped {
 		return nil
-	default:
 	}
-	intent, held, err := store.ContainerUpgradeHold(sessionID)
-	if err != nil || intent == nil || intent.ContainerUpgrade == nil {
+	hold, err := store.SessionRecoveryHold(sessionID)
+	if err != nil {
 		return err
 	}
-	if held {
-		return core.HeldContainerUpgradeRefusal(sessionID)
+	if kind == lifecycleKindUpgradeContainer && !hold.DestroyOnly() {
+		return nil
 	}
-	if intent.IsCommittedContainerUpgrade() {
-		return core.CommittedContainerUpgradeRefusal(sessionID)
+	// StopSubagent also calls BeginSessionDestroy and must be retryable.
+	if kind == lifecycleKindStopSubagent && hold == core.RecoveryHoldFailedDestroy {
+		return nil
+	}
+	if refusal, ok := hold.Refusal(sessionID, nil); ok {
+		return refusal
 	}
 	return nil
 }
@@ -761,7 +802,7 @@ func (r *RuntimeState) admitLifecycleLocked(lifecycleOwner *runtimeStateOwner, s
 				return startedLifecycle{}, err
 			}
 		}
-		if err := refuseOverCommittedContainerUpgrade(sessionID, kind); err != nil {
+		if err := refuseRecoveryHold(sessionID, kind); err != nil {
 			return startedLifecycle{}, err
 		}
 	}
@@ -1188,6 +1229,18 @@ func failedLifecycleResult(failure lifecycleFailure) lifecycleResult {
 	return lifecycleResult{Err: &failure}
 }
 
+// Called under the lifecycle owner lock. Both callers run the write outside
+// the lock. Completion joins it before releasing the session, even if the
+// Cancel request disconnected or shutdown interrupted target cleanup.
+func (a *activeLifecycle) suspendCancellation(record *core.SessionRecord) func() error {
+	if a.recordSuspendCancel == nil && record != nil && record.State == core.SessionStateClosing {
+		a.recordSuspendCancel = sync.OnceValue(func() error {
+			return store.RecordClosingCancelRequested(record)
+		})
+	}
+	return a.recordSuspendCancel
+}
+
 func (t *lifecycleTask) run() {
 	ctx := context.Background()
 	state := t.state
@@ -1322,11 +1375,22 @@ func (t *lifecycleTask) run() {
 	// One read of the control: which cancel won, and whether shutdown has
 	// stopped the work's commands.
 	var cancelCause any
-	var cancelled, cancelledForFailure, shutdownCancel, stopped bool
+	var recordSuspendCancel func() error
+	var cancelled, cancelledForFailure, shutdownCancel, stopped, deadHostInterrupted bool
 	withOwner(state, func(owner *runtimeStateOwner) struct{} {
 		if active, ok := owner.lifecycle[sessionID]; ok {
+			if kind == lifecycleKindSuspend {
+				// Finish the race with direct phone cancellation too. The
+				// control retains the winning cause even if shutdown later
+				// interrupts a person's rollback.
+				active.control.GrantCommit()
+			}
 			cancelled, cancelledForFailure, shutdownCancel = active.control.cancelState()
+			if kind == lifecycleKindSuspend && cancelled && !shutdownCancel {
+				recordSuspendCancel = active.suspendCancellation(owner.controller().State.Sessions.GetShared(sessionID))
+			}
 			stopped = active.control.StoppedForShutdown()
+			deadHostInterrupted = active.control.interruptedForDeadHost()
 			if shutdownCancel {
 				cancelled = false
 			}
@@ -1336,6 +1400,12 @@ func (t *lifecycleTask) run() {
 		}
 		return struct{}{}
 	})
+	var suspendCancelErr error
+	if recordSuspendCancel != nil {
+		if suspendCancelErr = recordSuspendCancel(); suspendCancelErr != nil {
+			result = failedLifecycleResult(lifecycleFailureOf(fmt.Errorf("record Suspend cancellation: %w", suspendCancelErr)))
+		}
+	}
 	var handedOff bool
 	stoppedForShutdown := func() bool {
 		return withOwner(state, func(owner *runtimeStateOwner) bool {
@@ -1345,7 +1415,7 @@ func (t *lifecycleTask) run() {
 	}
 	switch kind {
 	case lifecycleKindSuspend, lifecycleKindRestart, lifecycleKindUpgradeContainer, lifecycleKindCleanup, lifecycleKindArchiveStopped:
-		handedOff = stoppedForShutdown()
+		handedOff = suspendCancelErr == nil && stoppedForShutdown()
 	case lifecycleKindCreate:
 		// A create a person cancelled ends here, even when shutdown stopped
 		// its cleanup.
@@ -1357,7 +1427,7 @@ func (t *lifecycleTask) run() {
 		handedOff = failed && failure.replacementResumeHandedOff
 	case lifecycleKindPark, lifecycleKindStartupCleanup:
 		// One that finished anyway left nothing for the replacement.
-		handedOff = result.Err != nil && stoppedForShutdown()
+		handedOff = result.Err != nil && stopped
 	case lifecycleKindMove:
 		// A Move that failed once shutdown stopped it left its durable row
 		// unsettled, and the next daemon's recovery resumes it. One that a
@@ -1511,8 +1581,10 @@ func (t *lifecycleTask) run() {
 			// The archive batch reports errors, including those
 			// raised before a lifecycle operation is started.
 			slog.Debug("lifecycle operation failed", "session_id", sessionID, "kind", kind.logLabel(), "reference", t.operationReference, "cancel_cause", cancelCause, "error", outcomeFailure.detail)
-		case cancelledForFailure:
+		case cancelledForFailure || suspendCancelErr != nil:
 			slog.Error("lifecycle operation failed", "session_id", sessionID, "kind", kind.logLabel(), "reference", t.operationReference, "cancel_cause", cancelCause, "error", outcomeFailure.detail)
+		case deadHostInterrupted && outcomeFailure.cancellationOnly:
+			slog.Debug("lifecycle operation cancelled", "session_id", sessionID, "kind", kind.logLabel(), "reference", t.operationReference, "cancel_cause", cancelCause, "error", outcomeFailure.detail)
 		case outcomeFailure.retryScheduled:
 			slog.Debug("lifecycle cleanup will retry", "session_id", sessionID, "kind", kind.logLabel(), "reference", t.operationReference, "error", outcomeFailure.detail)
 		case outcomeFailure.reason != nil && *outcomeFailure.reason == sessiontypes.LifecycleFailureReasonSuspendPending:
@@ -1568,7 +1640,8 @@ func (t *lifecycleTask) run() {
 	}
 	// The retry owner reports the failure once across attempts.
 	var failureNotice *l10n.Message
-	if moved, isMove := result.Value.(daemonLifecycleResultMove); failed && !failure.retryScheduled && !handedOff && lifecycleWasAccepted && !unsavedWake {
+	deadHostCancelled := failed && deadHostInterrupted && failure.cancellationOnly
+	if moved, isMove := result.Value.(daemonLifecycleResultMove); failed && !deadHostCancelled && !failure.retryScheduled && !handedOff && lifecycleWasAccepted && !unsavedWake {
 		notice := failure.publicWords(kind.failurePrefixWords(), t.operationReference)
 		failureNotice = &notice
 	} else if result.Err == nil && isMove {
@@ -1984,7 +2057,14 @@ func (r *RuntimeState) runHousekeepingPark(ctx context.Context, sessionID string
 	start := lifecycleStartRequest("", nil, nil)
 	start.requestKey = nil
 	start.origin = core.LifecycleOriginAutomatic
-	started, err := r.admitLifecycleMode(ctx, sessionID, lifecycleKindPark, start, nil, admissionModeHousekeepingPark, false, boxedLifecycleWork(work))
+	wrapped := func(ctx context.Context, state *RuntimeState, sessionID string, control LifecycleControl, sessionAdmission core.SessionAdmission) (daemonLifecycleResult, error) {
+		outcome, err := work(ctx, state, sessionID, control, sessionAdmission)
+		if err != nil && control.interruptedForDeadHost() && core.CancellationOnlyError(err) {
+			return daemonLifecycleResultPark{value: core.ParkOutcomeNotRunning, refused: idleParkNotRunning}, nil
+		}
+		return outcome, err
+	}
+	started, err := r.admitLifecycleMode(ctx, sessionID, lifecycleKindPark, start, nil, admissionModeHousekeepingPark, false, boxedLifecycleWork(wrapped))
 	if err != nil {
 		return nil, err
 	}

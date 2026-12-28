@@ -260,9 +260,11 @@ offers a one-time rejection, and cancels the request when it does not.
 A request the guardian flags now waits for a person on every session kind,
 including sub-agents, before-push reviewers, oracle sessions, and goal turns.
 With Operator Away on (manual or automatic), each distinct flagged request is
-skipped once and an identical retry waits for the person. Two setups stay quiet
-while waiting: a session created with `--ignore-notifications`, and `mj wait`
-invoked without `--return-on-input` or `--timeout`.
+skipped once and an identical retry waits for the person. Starting a session
+with `--ignore-notifications` silences terminal alerts and Web Push while you
+wait; the permission form still appears in **Notifications** and triggers
+desktop notifications. The `mj wait` command itself stays silent while waiting
+unless you pass `--return-on-input` or `--timeout`.
 
 If a review fails or reaches its 90-second deadline, the ordinary permission
 form opens and explains why the guardian could not decide. The relay review's
@@ -533,35 +535,26 @@ use Mjolnir's first-use trust policy. Both the initial cache clone and
 refreshes read the mirror's own configuration, including `includeIf` rules.
 Submodule initialization inherits the parent repository's SSH command.
 
-A checkout can set `core.sshCommand` to use its own key or a jump host. Default
-branch lookups and managed worktree checks run in the checkout, so the
-checkout's own setting applies there. So does the rest of the checkout's
-configuration for the source check of `mj import`, checkpoint base checks and
-workspace publication checks (#3131). The publication check runs in the
-checkout with a copy of the configuration Git reads there, taken once: the
-check of where Git sends the source and the listing of the source's branches
-both read that copy, so an edit of the checkout's remotes or `insteadOf` rules
-between the two cannot make the listing come from another repository (#3190).
-The copy is in a temporary directory only you can read, and is removed when the
-check ends. The other two fetch into a temporary repository whose configuration
-includes the checkout's, so that nothing is written into the checkout. The
-temporary repository's `HEAD` names the checkout's branch, so an `includeIf`
-rule that tests `onbranch:` holds as it does in the checkout, and each file
-that an `includeIf` rule testing `gitdir:` adds in the checkout, in your own
-configuration or the checkout's, is included directly (#3189). Git reads such
-a file at the end of the configuration it belongs to: yours, the checkout's or
-the worktree's. If a later setting there changes what one of the file's
-settings decides, such as another value for the same variable or any
-`credential` or `remote` setting, Git cannot read the file where the checkout
-reads it; your commit identity (`user`, `author` and `committer`), which a
-fetch does not read, does not count. Mjolnir then logs a warning that names the
-checkout, and the fetch reads the checkout's own configuration files as it did
-before #3189: Git tests their `includeIf` rules against the temporary
-repository, with that repository's own `HEAD`, so a setting such a rule adds
-can be missing, or can apply where the checkout overrides it. When none of the
-checkout's remotes leads to the source, the fetch runs without the checkout's
-configuration. The command runs as given, without the default's options, so a
-host key it has never seen is refused unless your own SSH settings accept it.
+A checkout can set `core.sshCommand` to use its own key or a jump host.
+Default branch lookups and managed worktree checks run in the checkout and
+use that setting. Mjolnir runs an explicit SSH command as given, without
+adding its default options. A host key the command has never seen is refused
+unless your own SSH settings accept it.
+
+Workspace publication checks use a private copy of the Git configuration
+(#3190). The source check for `mj import` and checkpoint base checks also use
+a private copy when a checkout remote matches the source (#3131, #3303).
+Git evaluates conditional includes such as `gitdir:` and `onbranch:` in the
+checkout, in the order they appear (#3189). The copy can contain credentials.
+Mjolnir removes it when the check ends.
+
+Import and checkpoint fetches write to temporary repositories initialized
+without Git templates. For a matching remote, Git uses its name and the same
+configuration for the initial branch listing, the fetch and any retries.
+Editing the checkout's remote or an `insteadOf` rule during the check cannot
+redirect that fetch. Without a matching checkout remote, Git reads the
+system and user configuration afresh for each command. A local repository
+serving the fetch evaluates its own conditional includes.
 
 Mjolnir disables interactive Git Credential Manager sign-in with
 `GCM_INTERACTIVE=never`. It runs unattended Git commands

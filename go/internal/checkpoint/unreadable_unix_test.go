@@ -357,8 +357,7 @@ func TestCheckpointUnreadableFolders(t *testing.T) {
 					t.Fatal("captured without consent")
 				}
 				if tc.extra == "root" || tc.extra == "replaced" {
-					noProgress := func(GitSnapshotProgress) error { return nil }
-					_, err := collectUntrackedTar[[]byte](fileGit{}, r.checkout, UntrackedFilesInclude, nil, noProgress, inlinePayloads{})
+					err := checkUntrackedTar(r.checkout)
 					if problem, ok := errors.AsType[*unreadableCheckoutError](err); !ok || !slices.Equal(problem.Folders, []string{"./"}) {
 						t.Fatalf("untracked tar error = %v", err)
 					}
@@ -385,8 +384,7 @@ func TestCheckpointUnreadableFolders(t *testing.T) {
 				if len(inv.Blockers) != 0 || !slices.Equal(got, want) {
 					t.Fatalf("blockers %v, untracked %q, want %q", inv.Blockers, got, want)
 				}
-				noProgress := func(GitSnapshotProgress) error { return nil }
-				_, err := collectUntrackedTar[[]byte](fileGit{}, r.checkout, UntrackedFilesInclude, nil, noProgress, inlinePayloads{})
+				err := checkUntrackedTar(r.checkout)
 				if folders == nil && err != nil {
 					t.Fatalf("untracked tar: %v", err)
 				}
@@ -438,7 +436,7 @@ func TestCheckpointUnreadableFolders(t *testing.T) {
 				}
 			}
 			if tc.folder == "u" && tc.extra == "" {
-				_, err := collectUntrackedTar[[]byte](fileGit{}, r.checkout, UntrackedFilesInclude, nil, nil, inlinePayloads{})
+				err := checkUntrackedTar(r.checkout)
 				if problem, ok := errors.AsType[*unreadableCheckoutError](err); !ok || !slices.Equal(problem.Folders, []string{"./"}) {
 					t.Fatalf("untracked tar error = %v", err)
 				}
@@ -3406,4 +3404,11 @@ func requireGitFailure(t *testing.T, err error) {
 	if !plainGitFailure(err) {
 		t.Fatalf("want Git failure, got %v", err)
 	}
+}
+
+func checkUntrackedTar(checkout string) error {
+	frozen := snapMust(freezeCheckout(fileGit{}, checkout))
+	defer frozen.index.remove()
+	_, err := collectUntrackedTar(frozen, frozen.head.Commit, nil, UntrackedFilesInclude, nil, func(GitSnapshotProgress) error { return nil }, inlinePayloads{})
+	return err
 }

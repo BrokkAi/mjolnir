@@ -6,6 +6,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -14,6 +17,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
+	"github.com/BrokkAi/mjolnir/go/internal/worker"
 )
 
 // syncSwapExecutor looks at the session's sync slot when the swap stops the
@@ -117,7 +121,7 @@ func TestWorkerSwapWaitsForTheRunningSyncBeforeItStopsTheWorker(t *testing.T) {
 		{"suspend upgrade", true, func(_ *testing.T, admission *core.SessionAdmission, executor core.CommandExecutor) func() error {
 			return func() error {
 				_, err := store.RunAdmitted(ctx, admission, id, func(ctx context.Context) (struct{}, error) {
-					return struct{}{}, controller.upgradeSessionWorkerForSuspend(ctx, admission, id, executor, &channels.Control, false, func() {})(ctx)
+					return struct{}{}, controller.upgradeSessionWorkerForSuspend(ctx, admission, id, executor, &channels.Control, nil, false, func() {})(ctx)
 				})
 				return err
 			}
@@ -231,7 +235,7 @@ func TestWorkerSwapWaitsForTheRunningSyncBeforeItStopsTheWorker(t *testing.T) {
 			admission := store.SessionAdmission(id)
 			defer admission.Release()
 			_, err := store.RunAdmitted(ctx, &admission, id, func(ctx context.Context) (struct{}, error) {
-				return struct{}{}, controller.upgradeSessionWorkerForSuspend(ctx, &admission, id, executor, &channels.Control, interrupt, func() { t.Error("accepted a cancelled worker upgrade") })(ctx)
+				return struct{}{}, controller.upgradeSessionWorkerForSuspend(ctx, &admission, id, executor, &channels.Control, nil, interrupt, func() { t.Error("accepted a cancelled worker upgrade") })(ctx)
 			})
 			pending, loadErr := store.LoadWorkerRestart(id)
 			requireNoError(t, loadErr)
@@ -283,11 +287,14 @@ func checkSyncBeforeStop(t *testing.T, slot *core.ProjectMemorySyncSlot, base co
 	case <-ctx.Done():
 		t.Fatal("timed out waiting for sync cancellation")
 	case err := <-done:
-		t.Fatalf("operation ended without cancelling sync (%d stops): %v", executor.stops, err)
+		t.Fatalf("operation ended with live sync still holding the slot: stops=%d before sync ended=%v: %v", executor.stops, executor.tooEarly, err)
 	case <-turn.Done():
 	}
-	if labels := core.UpgradeActiveLabels(); len(labels) != 0 {
-		t.Errorf("waiting under handoff admission: %v", labels)
+	// The actor can hold separate admission for a pending session update.
+	// Cancellation signals that the lifecycle has yielded. It cannot take
+	// admission back until we release the running turn below.
+	if executor.slot != nil {
+		t.Error("the lifecycle waited for sync under handoff admission")
 	}
 	executor.ended.Store(true)
 	running.Release()
@@ -311,7 +318,7 @@ func TestMoveWaitsForSyncBeforeReplacingSource(t *testing.T) {
 	var relay MoveSourceRelay
 	defer relay.Drop()
 	checkSyncBeforeStop(t, channels.Control.SessionGate.ProjectMemorySyncSlot(id), newRestartCheckpointExecutor(), func(ctx context.Context, e *syncSwapExecutor) error {
-		return controller.prepareMoveSourceCheckpoint(ctx, &admission, id, e, &channels.Control, &operation, &relay, nil)
+		return controller.prepareMoveSourceCheckpoint(ctx, &admission, id, e, &channels.Control, &operation, &relay, nil, nil)
 	})
 }
 
@@ -352,4 +359,288 @@ func TestMoveRecoveryWaitsForSyncBeforeStop(t *testing.T) {
 		})
 		return err
 	})
+}
+
+// #3353: Suspend replaces an unsealed checkpoint worker whose launch lacks
+// the requested capture scope. The actor's relay lease cannot stop a live
+// sync that already owns a separate connection.
+func TestSuspendWaitsForSyncBeforeReplacingUnscopedWorker(t *testing.T) {
+	if !checkpointTestsInCloseCutChild(t, core.LateHarnessNotification) {
+		return
+	}
+	installIsolatedWriter(t)
+	controller, channels, _ := unscopedCheckpointWorker(t, t.Context())
+	defer shutdownLatchSessionManager(context.Background(), t, channels)
+	const id = core.LatchRelaySession
+	admission := store.SessionAdmission(id)
+	defer admission.Release()
+	base := newFenceFixtureExecutor(t, core.ProcessExecutor{})
+	base.publishFiles = true
+	checkSyncBeforeStop(t, channels.Control.SessionGate.ProjectMemorySyncSlot(id), base, func(ctx context.Context, e *syncSwapExecutor) error {
+		_, err := controller.SuspendSessionManagedControlled(ctx, &admission, id, e, &channels.Control, &core.SuspendConsent{}, nil, SuspendSettlementSuspend, CheckpointRetryWithoutCheckpoint)
+		return err
+	})
+}
+
+func TestSuspendRecordsCancellationWhileJoiningSync(t *testing.T) {
+	if !inIsolatedStore(t) {
+		return
+	}
+	installIsolatedWriter(t)
+	const id = "cancel-while-joining-sync"
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	controller, root := interruptedLocalSuspendFixture(t, t.TempDir(), id)
+	checkout := t.TempDir()
+	controller.State.Sessions.IndexMut(id).ProjectDirectory = &checkout
+	PersistControllerFixture(&controller)
+	attempt, err := originDeltaSuspendLoad(&controller, id, core.ProcessExecutor{})
+	requireNoError(t, err)
+	requireNoError(t, attempt.accept(core.ProcessExecutor{}, true, true))
+	consent := core.SuspendConsent{}
+	requireNoError(t, store.SaveSuspensionIntent(controller.State.Sessions.Index(id), nil, &consent))
+	manager := sessionruntime.SessionManagerControl{SessionGate: core.NewRecoveryGate()}
+	slot := manager.SessionGate.ProjectMemorySyncSlot(id)
+	running, turn, ok := slot.StartTurn()
+	if !ok {
+		t.Fatal("could not start ordinary sync")
+	}
+	defer running.Release()
+	admission := store.SessionAdmission(id)
+	defer admission.Release()
+	var cancelled atomic.Bool
+	done := make(chan error, 1)
+	go func() {
+		_, err := controller.RecoverInterruptedCloseManaged(ctx, &admission, id, core.NewCancellableProcessExecutor(&cancelled), &manager, &consent, func(context.Context) error {
+			return errors.New("cancelled Suspend entered teardown")
+		}, SuspendSettlementSuspend)
+		done <- err
+	}()
+	select {
+	case <-turn.Done():
+		cancelled.Store(true)
+	case err := <-done:
+		t.Fatalf("recovery ended before joining sync: %v", err)
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+	recorded := originDeltaMarkerReached(ctx.Done(), filepath.Join(root, core.WorkerSuspendRestart))
+	running.Release()
+	err = <-done
+	if !recorded || err == nil || controller.State.Sessions.Index(id).State != core.SessionStateParked {
+		t.Fatalf("recorded cancellation before sync ended = %v, recovery = %v", recorded, err)
+	}
+	requireNoError(t, slot.WaitAvailable(ctx))
+}
+
+func TestSuspendRecoveryHonorsClosingCancellationForParkedSession(t *testing.T) {
+	checkParkedCancellation(t, false)
+}
+
+func TestRepeatedSuspendWithoutCheckpointHonorsClosingCancellation(t *testing.T) {
+	checkParkedCancellation(t, true)
+}
+
+func checkParkedCancellation(t *testing.T, repeat bool) {
+	if !inIsolatedStore(t) {
+		return
+	}
+	installIsolatedWriter(t)
+	const id = "parked-cancel-after-handoff"
+	controller, _ := interruptedLocalSuspendFixture(t, t.TempDir(), id)
+	checkout := t.TempDir()
+	controller.State.Sessions.IndexMut(id).ProjectDirectory = &checkout
+	PersistControllerFixture(&controller)
+	executor := core.ProcessExecutor{}
+	attempt, err := originDeltaSuspendLoad(&controller, id, executor)
+	requireNoError(t, err)
+	requireNoError(t, attempt.accept(executor, true, true))
+	consent := core.SuspendConsent{}
+	session := controller.State.Sessions.Index(id)
+	requireNoError(t, store.SaveSuspensionIntent(session, nil, &consent))
+	requireNoError(t, store.RecordClosingCancelRequested(session))
+	if repeat {
+		consent.WithoutCheckpoint = true
+		consent.ConfirmNoCheckpoint = true
+		requireNoError(t, store.SaveSuspensionIntent(session, nil, &consent))
+	}
+	manager := sessionruntime.SessionManagerControl{SessionGate: core.NewRecoveryGate()}
+	admission := store.SessionAdmission(id)
+	defer admission.Release()
+	_, err = controller.RecoverInterruptedCloseManaged(t.Context(), &admission, id, executor, &manager, &consent, func(context.Context) error {
+		t.Fatal("cancelled Suspend entered teardown")
+		return nil
+	}, SuspendSettlementSuspend)
+	if err == nil || controller.State.Sessions.Index(id).State != core.SessionStateParked {
+		t.Fatalf("recovery = %v, state = %v", err, controller.State.Sessions.Index(id).State)
+	}
+}
+
+func TestChildCloseHonorsClosingCancellation(t *testing.T) {
+	checkUnsealedCancellation(t, true)
+}
+
+func TestSuspendWithoutCheckpointHonorsClosingCancellation(t *testing.T) {
+	checkUnsealedCancellation(t, false)
+}
+
+func checkUnsealedCancellation(t *testing.T, child bool) {
+	if !checkpointTestsInCloseCutChild(t, core.LateHarnessNotification) {
+		return
+	}
+	controller, channels := suspendUpgradeFixture(t)
+	const id = core.LatchRelaySession
+	session := controller.State.Sessions.IndexMut(id)
+	session.State = core.SessionStateClosing
+	consent := core.SuspendConsent{WithoutCheckpoint: !child, ConfirmNoCheckpoint: !child}
+	requireNoError(t, store.SaveLifecycleSession(session))
+	requireNoError(t, store.SaveSuspensionIntent(session, nil, &consent))
+	requireNoError(t, store.RecordClosingCancelRequested(session))
+	admission := store.SessionAdmission(id)
+	defer admission.Release()
+	before := func(context.Context) error {
+		return errors.New("cancelled close entered teardown")
+	}
+	var err error
+	if child {
+		relation := failedSubagentRelation(id)
+		controller.State.Subagents.Insert(id, core.SubagentMetadataFrom(&relation))
+		_, err = controller.SuspendSubagentControlled(t.Context(), &admission, id, newRestartCheckpointExecutor(), &channels.Control, before)
+	} else {
+		_, err = controller.RecoverInterruptedCloseManaged(t.Context(), &admission, id, newRestartCheckpointExecutor(), &channels.Control, &consent, before, SuspendSettlementSuspend)
+	}
+	if !errors.Is(err, ErrCloseCancelledBeforeCommit) || controller.State.Sessions.Index(id).State != core.SessionStateRunning {
+		t.Fatalf("recovery = %v, state = %v", err, controller.State.Sessions.Index(id).State)
+	}
+}
+
+func TestChildCloseFailedCheckpointWorkerStopRetainsError(t *testing.T) {
+	if !checkpointTestsInCloseCutChild(t, core.LateHarnessNotification) {
+		return
+	}
+	const id = core.LatchRelaySession
+	controller, channels := checkpointOnlyCancellationFixture(t)
+	relation := failedSubagentRelation(id)
+	controller.State.Subagents.Insert(id, core.SubagentMetadataFrom(&relation))
+	session := controller.State.Sessions.IndexMut(id)
+	session.State = core.SessionStateClosing
+	requireNoError(t, store.SaveLifecycleSession(session))
+	requireNoError(t, store.RecordClosingCancelRequested(session))
+	admission := store.SessionAdmission(id)
+	defer admission.Release()
+	var failure error
+	checkSyncBeforeStop(t, channels.Control.SessionGate.ProjectMemorySyncSlot(id), newRestartCheckpointExecutor(), func(ctx context.Context, e *syncSwapExecutor) error {
+		_, failure = controller.SuspendSubagentControlled(ctx, &admission, id, e, &channels.Control, nil)
+		return failure
+	})
+	checkCancelledCheckpointResult(t, controller, failure, true)
+}
+
+func checkCancelledCheckpointRecord(t *testing.T) {
+	t.Helper()
+	const id = core.LatchRelaySession
+	durable, err := store.ReadDurableSessionRecord(id)
+	requireNoError(t, err)
+	cancelled, err := store.LoadClosingCancelRequested(id)
+	requireNoError(t, err)
+	if durable.State != core.SessionStateError || durable.Target == nil || cancelled {
+		t.Errorf("state = %v, target = %v, cancelled = %v", durable.State, durable.Target, cancelled)
+	}
+}
+
+func checkCancelledCheckpointResult(t *testing.T, controller *Controller, failure error, failStop bool) {
+	t.Helper()
+	const id = core.LatchRelaySession
+	if failure == nil || (failStop && !strings.Contains(failure.Error(), "stop the checkpoint worker")) {
+		t.Errorf("failed stop = %v, recovery = %v", failStop, failure)
+	}
+	checkCancelledCheckpointRecord(t)
+	reloaded, err := store.LoadState()
+	requireNoError(t, err)
+	for _, session := range []*core.SessionRecord{controller.State.Sessions.Index(id), reloaded.Sessions.Index(id)} {
+		if session.State != core.SessionStateError || session.Target == nil {
+			t.Errorf("state = %v, target = %v", session.State, session.Target)
+		}
+	}
+}
+
+func checkpointOnlyCancellationFixture(t *testing.T) (*Controller, *sessionruntime.SessionManagerChannels) {
+	t.Helper()
+	const id = core.LatchRelaySession
+	// A checkpoint worker only opens an existing journal.
+	root := filepath.Join(os.Getenv("MJ_DATA_DIR"), "relay")
+	requireNoError(t, os.MkdirAll(root, 0o700))
+	journal, err := worker.DurableRelayOpen(root, id, "1.0.0")
+	requireNoError(t, err)
+	journal.Shutdown()
+	t.Setenv(core.LatchCheckpointOnly, "1")
+	return suspendUpgradeFixture(t)
+}
+
+func TestCancelledLegacySuspendWithoutCheckpointStopsCheckpointWorker(t *testing.T) {
+	checkLegacyCheckpointCancellation(t, false, false)
+}
+
+func TestCancelledLegacySuspendWithoutCheckpointFailedStopRetainsError(t *testing.T) {
+	checkLegacyCheckpointCancellation(t, true, false)
+}
+
+func TestCancelledLegacySuspendWithoutCheckpointHandoffAfterStop(t *testing.T) {
+	checkLegacyCheckpointCancellation(t, false, true)
+}
+
+func checkLegacyCheckpointCancellation(t *testing.T, failStop, handoff bool) {
+	if !checkpointTestsInCloseCutChild(t, core.LateHarnessNotification) {
+		return
+	}
+	const id = core.LatchRelaySession
+	controller, channels := checkpointOnlyCancellationFixture(t)
+	session := controller.State.Sessions.IndexMut(id)
+	session.State = core.SessionStateClosing
+	requireNoError(t, store.SaveLifecycleSession(session))
+	// Legacy recovery has a durable intent but no ACCEPTED marker.
+	consent := core.SuspendConsent{WithoutCheckpoint: true, ConfirmNoCheckpoint: true}
+	requireNoError(t, store.SaveSuspensionIntent(session, nil, &consent))
+	requireNoError(t, store.RecordClosingCancelRequested(session))
+	executor := newRestartCheckpointExecutor()
+	execute := executor.execute
+	stops := 0
+	refused := false
+	if handoff {
+		executor.endResumable = func(string) error {
+			if stops == 0 {
+				return nil
+			}
+			refused = true
+			checkCancelledCheckpointRecord(t)
+			return core.UpgradeHandoffWaitingRefusal()
+		}
+	}
+	executor.execute = func(command *core.CommandSpec) (core.CommandOutput, error) {
+		if command.Purpose == "stop Mjolnir worker daemon" {
+			stops++
+			checkCancelledCheckpointRecord(t)
+			if failStop {
+				return core.CommandOutput{Status: 1}, nil
+			}
+			return core.CommandOutput{Status: 0}, nil
+		}
+		return execute(command)
+	}
+	admission := store.SessionAdmission(id)
+	defer admission.Release()
+	_, failure := controller.RecoverInterruptedCloseManaged(t.Context(), &admission, id, executor, &channels.Control, &consent, func(context.Context) error {
+		t.Error("cancelled Suspend entered teardown")
+		return errors.New("unexpected teardown")
+	}, SuspendSettlementSuspend)
+	if stops != 1 || refused != handoff {
+		t.Errorf("stops = %d, refused = %v, recovery = %v", stops, refused, failure)
+	}
+	if handoff {
+		reason, _ := core.RefusalOf(failure)
+		if code, _ := reason.Code(); code != core.HandoffRefusalCode {
+			t.Errorf("expected handoff refusal, got %v", failure)
+		}
+	}
+	checkCancelledCheckpointResult(t, controller, failure, failStop)
 }

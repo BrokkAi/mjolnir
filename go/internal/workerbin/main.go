@@ -22,10 +22,13 @@ import (
 	"iter"
 	"log/slog"
 	"os"
+	"os/signal"
 	"path/filepath"
 	"runtime"
 	"strconv"
 	"strings"
+	"sync/atomic"
+	"syscall"
 	"time"
 	"unicode/utf8"
 
@@ -215,6 +218,10 @@ type workerCommandIdentityAlive struct {
 // read from stdin (hidden).
 type workerCommandGitCache struct{}
 
+// workerCommandPublicationRefs verifies a repository's origin and returns
+// its publication refs (hidden).
+type workerCommandPublicationRefs struct{ core.PublicationProbe }
+
 // workerCommandBuildID prints this worker's compatibility identity. The
 // controller asks an image's worker this before linking a session to it
 // (hidden).
@@ -251,6 +258,7 @@ type workerCommandPublishLaunch struct {
 	root, operationID, revision, state, buildID, settingsDigest string
 }
 type workerCommandRevokeLaunch struct{ root, operationID, revision, state string }
+type workerCommandCheckMemoryReplica struct{}
 type workerCommandReadLaunch struct{ root string }
 type workerCommandFinishCutover struct{ root string }
 type workerCommandResetRoot struct{ root, mode, profile, revision, state string }
@@ -555,6 +563,7 @@ func (workerCommandRun) isWorkerCommand()                    {}
 func (workerCommandPrepareHarness) isWorkerCommand()         {}
 func (workerCommandPublishLaunch) isWorkerCommand()          {}
 func (workerCommandFinishCutover) isWorkerCommand()          {}
+func (workerCommandCheckMemoryReplica) isWorkerCommand()     {}
 func (workerCommandReadLaunch) isWorkerCommand()             {}
 func (workerCommandResetRoot) isWorkerCommand()              {}
 func (workerCommandRevokeLaunch) isWorkerCommand()           {}
@@ -589,6 +598,7 @@ func (workerCommandStoreFetch) isWorkerCommand()             {}
 func (workerCommandWriteFile) isWorkerCommand()              {}
 func (workerCommandPushBranch) isWorkerCommand()             {}
 func (workerCommandGitCache) isWorkerCommand()               {}
+func (workerCommandPublicationRefs) isWorkerCommand()        {}
 
 // mailboxHookEvents are the values `mailbox-hook --event` accepts (clap's
 // value_parser list).
@@ -922,6 +932,7 @@ func workerMain(argv []string) int {
 	if inspect, ok := args.command.(workerCommandInspectRoot); ok {
 		return runInspectRoot(inspect)
 	}
+	ctx := context.Background()
 	var owner *worker.WorkerRootOwner
 	if run, ok := args.command.(workerCommandRun); ok {
 		// Exit 75 identifies a launch rejected before startup preparation.
@@ -936,6 +947,19 @@ func workerMain(argv []string) int {
 		}
 		if err != nil {
 			return reportMainError(err)
+		}
+		var stopWatching context.CancelFunc
+		ctx, stopWatching, err = core.ContextUntilFixtureOwnerExits(owner.StopFixtureTree)
+		if err != nil {
+			owner.Release()
+			return reportMainError(err)
+		}
+		defer stopWatching()
+		if parsed.loginEnvironmentReady || runtime.GOOS == "windows" {
+			if err := os.Unsetenv(core.FixtureOwnerEnv); err != nil {
+				owner.Release()
+				return reportMainError(err)
+			}
 		}
 		if parsed.workerRootLockFD == nil {
 			result, acceptErr := owner.AcceptLaunch(revision, run.launchID, core.WorkerBuildID(), run.config)
@@ -980,7 +1004,7 @@ func workerMain(argv []string) int {
 			}
 			worker.RecordStartupStep(exitRoot, "start")
 		}
-		return runWorker(parsed, exitRoot, owner)
+		return runWorker(ctx, parsed, exitRoot, owner)
 	}()
 	// The exit record is written before the runtime shuts down, and the
 	// runtime's blocking work is joined before the root is released (Rust:
@@ -994,6 +1018,9 @@ func workerMain(argv []string) int {
 		recordWorkerExit(owner, err)
 	}
 	shutdownWorkerRuntime()
+	if refusal, ok := err.(core.PublicationRefusal); ok {
+		return int(refusal)
+	}
 	if _, discovery := args.command.(workerCommandDiscoverConfig); discovery && err != nil {
 		// The caller reads stdout for the reason it may show; the log on
 		// stderr stays diagnostics. Discovery leaves with this reason alone,
@@ -1122,12 +1149,11 @@ const workerRuntimeThreads = 4
 // runWorker bootstraps the login environment and runs the command.
 // exitRoot is the worker root whose exit record covers startup, or empty
 // when the command is not `worker run`.
-func runWorker(parsed *cli, exitRoot string, owner *worker.WorkerRootOwner) error {
+func runWorker(ctx context.Context, parsed *cli, exitRoot string, owner *worker.WorkerRootOwner) error {
 	// Rust records this step and recovers a committed reload only on Unix.
 	if exitRoot != "" && runtime.GOOS != "windows" {
 		worker.RecordStartupStep(exitRoot, core.WorkerStartupStepLoginEnvironment)
 	}
-	ctx := context.Background()
 	switch parsed.command.(commandWorker).command.(type) {
 	case workerCommandDiscoverConfig, workerCommandPrepareHarness:
 		// The daemon closes stdin when it stops waiting for this command.
@@ -1205,6 +1231,15 @@ func runCommand(ctx context.Context, parsed command, owner *worker.WorkerRootOwn
 			return nil
 		}
 		return os.MkdirAll(command.path, 0700)
+	case workerCommandCheckMemoryReplica:
+		var check worker.MemoryReplicaCheck
+		if err := json.NewDecoder(os.Stdin).Decode(&check); err != nil {
+			return err
+		}
+		if check.Intact() {
+			return writeStdout([]byte("intact\n"))
+		}
+		return nil
 	case workerCommandReadLaunch:
 		record, err := worker.ReadLaunchRecord(command.root)
 		if err != nil {
@@ -1429,6 +1464,31 @@ func runCommand(ctx context.Context, parsed command, owner *worker.WorkerRootOwn
 		return writeStdout([]byte(core.WorkerBuildID() + "\n"))
 	case workerCommandGitCache:
 		return buildcache.RunGitCacheHelper(os.Stdin)
+	case workerCommandPublicationRefs:
+		const failure = "publication refs failed"
+		reader := bufio.NewReader(os.Stdin)
+		input, err := reader.ReadString(0)
+		if err != nil {
+			return errors.New(failure)
+		}
+		// After the origin, EOF means the controller stopped waiting.
+		ctx, stopInput := core.ContextUntilInputCloses(ctx, reader)
+		defer stopInput()
+		ctx, stopSignals := signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM)
+		defer stopSignals()
+		executor := core.NewCancellableProcessExecutor(new(atomic.Bool)).WithCancellation(ctx)
+		refs, err := command.Run(executor, strings.TrimSuffix(input, "\x00"))
+		if err != nil {
+			var refusal core.PublicationRefusal
+			if errors.As(err, &refusal) {
+				return refusal
+			}
+			return errors.New(failure)
+		}
+		if err := writeStdout(refs); err != nil {
+			return errors.New(failure)
+		}
+		return nil
 	case workerCommandResolveSuspendBlockers:
 		result, err := worker.ResolveSuspendBlockersFromSpecFile(command.spec)
 		if err != nil {

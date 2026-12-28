@@ -1279,6 +1279,7 @@ func insertSessionWithParent(tx *Transaction, session *core.SessionRecord, paren
              last_profile = excluded.last_profile,
              target_template_id = excluded.target_template_id,
              state = excluded.state,
+             closing_consent = CASE WHEN excluded.state = 'closing' THEN sessions.closing_consent ELSE NULL END,
              close_kind = CASE WHEN excluded.state IN ('destroying', 'stopped') THEN sessions.close_kind ELSE NULL END,
              native_session_id = excluded.native_session_id,
              acp_session_title = excluded.acp_session_title,
@@ -2458,13 +2459,13 @@ const sessionQuery = `SELECT s.session_id, s.title, s.harness_kind, s.last_profi
                 (SELECT f.kind FROM session_failure_facts f WHERE f.session_id=s.session_id AND f.text IS s.last_error) AS last_error_kind,
                 (SELECT f.words FROM session_failure_facts f WHERE f.session_id=s.session_id AND f.text IS s.last_error) AS last_error_words, s.work_complete_ignored,
                 m.generation, m.build_dir, seal.generation IS NOT NULL, s.decisions_discarded_through_ordinal, s.decisions_epoch,
-                s.adopted_workspace_guess, s.placement_loss, s.launched_aws_provider
+                s.adopted_workspace_guess, s.placement_loss, s.launched_aws_provider, s.destroy_started
          FROM sessions s JOIN session_contexts c USING(session_id)
          LEFT JOIN session_mirrors m ON m.session_id=s.session_id
          LEFT JOIN session_mirror_seals seal ON seal.session_id=m.session_id AND seal.generation=m.generation`
 
 // sessionQueryColumns is the number of columns sessionQuery selects.
-const sessionQueryColumns = 53
+const sessionQueryColumns = 54
 
 // saveFailureFact stores the kind of the record's failure beside the text it
 // belongs to. A record whose failure has no kind writes nothing: a fact
@@ -2705,6 +2706,9 @@ func decodeSession(row []any, interns *sessionInterns) (*core.SessionRecord, err
 		return nil, err
 	}
 	if record.LastCheckpointError, err = sqlRowOptText(row, 15); err != nil {
+		return nil, err
+	}
+	if record.DestroyStarted, err = sqlRowBool(row, 53); err != nil {
 		return nil, err
 	}
 	loss, err := sqlRowOptText(row, 51)

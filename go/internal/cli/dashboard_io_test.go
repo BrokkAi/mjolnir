@@ -533,7 +533,7 @@ func TestSetupSaveResolvesAPIKeyReferencesAndRejectsMissingKeysBeforeWriting(t *
 
 		value["profiles"].(map[string]any)["deepseek"].(map[string]any)["environment"] = map[string]any{}
 		_, err = client.SaveAt(path, originalJSON, setupTestText(t, value), &state)
-		if err == nil || !strings.Contains(err.Error(), "authenticates with MJ_TEST_SETUP_PROVIDER_KEY") {
+		if err == nil || !strings.Contains(err.Error(), "The variable named by `env_key`") || strings.Contains(err.Error(), "MJ_TEST_SETUP_PROVIDER_KEY") {
 			t.Fatalf("missing key error %v", err)
 		}
 		if after := setupTestRead(t, path); after != before {
@@ -1074,6 +1074,12 @@ func TestDashboardJobFailureLogsAsSaveOrRead(t *testing.T) {
 		cancelled
 		handedOff
 	)
+	shutdownState := core.NewShutdownState()
+	shutdownState.ShutdownWith(core.NewRuntime(), core.BlockingWorkAbandon{}, time.Second)
+	_, shutdownErr := core.BlockOnWith(shutdownState, func(context.Context) struct{} { return struct{}{} })
+	if shutdownErr == nil {
+		t.Fatal("expected isolated runtime shutdown error")
+	}
 	for _, test := range []struct {
 		failure error
 		outcome outcome
@@ -1095,6 +1101,7 @@ func TestDashboardJobFailureLogsAsSaveOrRead(t *testing.T) {
 		{nil, lost},
 		{core.OperationCancelled("machine request cancelled"), cancelled},
 		{fmt.Errorf("checking the directory: %w", context.Canceled), cancelled},
+		{fmt.Errorf("waiting for dashboard work: %w", shutdownErr), cancelled},
 	} {
 		failure := test.failure
 		work := func(ctx context.Context) (struct{}, error) {

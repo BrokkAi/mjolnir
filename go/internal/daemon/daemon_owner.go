@@ -255,6 +255,7 @@ type runtimeStateOwner struct {
 	deadConfiguredEc2Operations map[string]deadEc2OperationInfo
 	preSwapAdmissions           map[string]int
 	controllerField             controller.Controller
+	messageNamesRevision        uint64
 	roleSync                    *async.Unbounded[roleSyncRequest]
 	// The snapshot last handed to the persistence task. `None` after a write
 	// failed, so the next install retries the transition it swallowed.
@@ -824,8 +825,14 @@ func (r *runtimeStateOwner) observeCommitted(committed *store.CommittedState) {
 }
 
 func (r *runtimeStateOwner) recordsChanged(before *core.StateState) {
-	r.indexes.apply(before, &r.controllerField.State)
-	for id, record := range before.Sessions.Changes(r.controllerField.State.Sessions, deepEqualValues[core.SessionRecord]) {
+	// One-shot browser reads can share a render across transcript ticks,
+	// but only while recipient resolution has the same inputs.
+	state := &r.controllerField.State
+	if !before.Sessions.Equal(state.Sessions, sameMessageName) || !before.Subagents.Equal(state.Subagents, sameMessageVisibility) {
+		r.messageNamesRevision++
+	}
+	r.indexes.apply(before, state)
+	for id, record := range before.Sessions.Changes(state.Sessions, deepEqualValues[core.SessionRecord]) {
 		// The one place every committed session-record change passes, so
 		// it is the one place a reviewer child's end is seen.
 		if reason, ended := reviewerChildEnd(before, id, record); ended {

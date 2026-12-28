@@ -229,6 +229,8 @@ export interface SessionVerdict {
    * destroy the session.
    */
   container_upgrade?: ContainerUpgradeDisposition;
+  /** Destroy has begun without a retained upgrade. The transition shows whether it is still running. */
+  failed_destroy?: boolean;
   /** Whether the committed upgrade can be retried now; omitted when hidden. */
   container_upgrade_retry?: SessionOffer;
   resume: SessionOffer;
@@ -815,9 +817,9 @@ export type SessionSummary = Pick<ViewerSession, SummaryField> & {
 
 export type SessionRow = ViewerSession | SessionSummary;
 
-/** Whether a recorded container upgrade keeps this session from resuming. */
-export function blockedByContainerUpgrade(row: Pick<SessionRow, 'verdict'>): boolean {
-  return row.verdict?.container_upgrade !== undefined;
+/** Whether recovery keeps this session from resuming. */
+export function hasRecoveryHold(row: Pick<SessionRow, 'verdict'>): boolean {
+  return row.verdict?.failed_destroy === true || row.verdict?.container_upgrade !== undefined;
 }
 
 // Mirrors viewerSuspendedRow / viewerStoppedRoot in go/internal/server/server_viewer_wire.go.
@@ -825,7 +827,8 @@ export function isSuspendedCatalogRow(row: SessionRow): boolean {
   return !row.subagent_parent_id && (
     row.lifecycle === 'suspended' ||
     row.capabilities.resume === true ||
-    (row.state === 'error' && blockedByContainerUpgrade(row))
+    (row.state === 'lost' && row.verdict?.failed_destroy === true) ||
+    (row.state === 'error' && hasRecoveryHold(row))
   );
 }
 
@@ -1048,7 +1051,6 @@ export interface DecisionEvidenceTable { type: 'table'; title?: string; headers:
 export interface DecisionEvidenceMarkdown { type: 'markdown'; title?: string; text: string }
 export type DecisionEvidenceBlock = DecisionEvidenceTable | DecisionEvidenceMarkdown;
 export interface DecisionCard {
-  hidden_in_priority?: boolean;
   decision_id: string; session_id: string; status: DecisionCardStatus;
   created_at_ms: number; updated_at_ms: number; resolved_at_ms?: number;
   response_kind?: DecisionResponseKind; chosen_option_id?: string; response_note?: string;
@@ -2099,6 +2101,7 @@ export interface WikiRestoreBody {
 
 export interface WikiRestoreResponse {
   session_id: string;
+  notice?: string;
   registered?: JsonObject;
 }
 

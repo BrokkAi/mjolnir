@@ -300,7 +300,8 @@ func scriptArgv(body string, args []string) []string {
 	return append(argv, args...)
 }
 
-// collectScript is Rust's COLLECT.
+// collectScript takes STORE, a digest to keep, and optionally
+// "bytes" to count reclaimed published binaries for a dormant store.
 //
 // Rename an old entry out of the published namespace before deciding
 // whether it is unreferenced. A concurrent installer either pins it first,
@@ -312,18 +313,27 @@ store=$1; keep=${2-}
 # Timed-out transfers may not be able to run their cleanup command. All live
 # transfers in this daemon share the owner held by collection.
 for upload in "$store"/.upload-* "$store"/.transport-*; do
-    [ -d "$upload" ] || continue
+    [ -d "$upload" ] && [ ! -L "$upload" ] || continue
     [ -n "$(find "$upload" -prune -mmin +1440 -print)" ] || continue
     rm -rf -- "$upload"
 done
+remove_retired_worker() {
+    if [ "$2" = bytes ]; then size=$(wc -c < "$1") || size=0; fi
+    rm -f -- "$1" || return 1
+    if [ "$2" = bytes ]; then freed=$((freed + size)); fi
+}
 for retired in "$store"/.gc-*; do
-    [ -f "$retired/hel" ] || continue
+    [ -d "$retired" ] && [ ! -L "$retired" ] || continue
+    if [ ! -e "$retired/hel" ]; then
+        rmdir -- "$retired" 2>/dev/null || true
+        continue
+    fi
     [ -n "$(find "$retired/hel" -type f -mmin +1440 -links 1 -print)" ] || continue
-    rm -f -- "$retired/hel"
+    remove_retired_worker "$retired/hel" "${3-}"
     rmdir -- "$retired"
 done
 for file in "$store"/*/hel; do
-    [ -f "$file" ] || continue
+    [ -f "$file" ] && [ ! -L "${file%/hel}" ] || continue
     [ -n "$(find "$file" -type f -mmin +1440 -links 1 -print)" ] || continue
     dir=${file%/hel}; name=${dir##*/}
     case $name in *[!0123456789abcdef]*|'') continue;; esac
@@ -332,7 +342,7 @@ for file in "$store"/*/hel; do
     retired="$store/.gc-$name-$$"
     mv -- "$dir" "$retired" 2>/dev/null || continue
     if [ -n "$(find "$retired/hel" -type f -links 1 -print)" ]; then
-        rm -f -- "$retired/hel"
+        remove_retired_worker "$retired/hel" "${3-}"
     else
         mkdir -p -- "$dir"
         if [ ! -e "$dir/hel" ]; then

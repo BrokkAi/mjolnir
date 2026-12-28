@@ -1343,7 +1343,15 @@ func runCommand(ctx context.Context, parsed command, requestedWorkspace *string,
 			return err
 		}
 		defer daemon.Close()
+		var warnings *sessionWarnings
+		if parsed.cleanup != nil {
+			warnings = newSessionWarnings(ctx)
+			defer warnings.close()
+		}
 		sources, err := daemon.MoveSources(ctx, parsed.session, parsed.cleanup)
+		if warnings != nil {
+			warnings.report(ctx, parsed.session)
+		}
 		if err != nil {
 			return err
 		}
@@ -1777,7 +1785,7 @@ func moveSession(ctx context.Context, args moveArgs) error {
 		fmt.Fprintln(os.Stderr, core.VisibleReport(l10n.F("Moving %s to %s/%s (operation %s)…", preparation.Selection.SessionID, profile, target, preparation.OperationID)))
 	}
 	request := core.MoveSessionRequest{Preparation: preparation, Queue: queue, AcknowledgeInterruption: preparation.Active}
-	warnings := newLaunchWarnings(ctx)
+	warnings := newSessionWarnings(ctx)
 	defer warnings.close()
 
 	interrupted, stopInterrupt := signal.NotifyContext(ctx, os.Interrupt)
@@ -1938,9 +1946,8 @@ func queuedCommandsNeedChoice(pending int) string {
 		pending)
 }
 
-// launchWarnings reads daemon-produced launch notices without changing the
-// daemon protocol.
-type launchWarnings struct {
+// sessionWarnings reports new notices for one session on stderr.
+type sessionWarnings struct {
 	daemon  *client.DaemonClient
 	cursor  *wiretypes.RuntimeCursor
 	notices wiretypes.RuntimeNoticeCursor
@@ -1949,20 +1956,19 @@ type launchWarnings struct {
 	mu sync.Mutex
 }
 
-// newLaunchWarnings connects for launch notices, or reports why it could
-// not and reads none.
-func newLaunchWarnings(ctx context.Context) *launchWarnings {
-	warnings, err := launchWarningsConnect(ctx)
+// newSessionWarnings reports connection failures and lets the command continue.
+func newSessionWarnings(ctx context.Context) *sessionWarnings {
+	warnings, err := sessionWarningsConnect(ctx)
 	if err != nil {
-		fmt.Fprintln(os.Stderr, core.VisibleReport(l10n.F("Could not read launch notices: %s", err)))
-		return &launchWarnings{}
+		fmt.Fprintln(os.Stderr, core.VisibleReport(l10n.F("Could not read session notices: %s", err)))
+		return &sessionWarnings{}
 	}
 	return warnings
 }
 
-// launchWarningsConnect connects and starts after the newest notice the
+// sessionWarningsConnect connects and starts after the newest notice the
 // daemon already holds.
-func launchWarningsConnect(ctx context.Context) (*launchWarnings, error) {
+func sessionWarningsConnect(ctx context.Context) (*sessionWarnings, error) {
 	daemon, err := ConnectOrStart(ctx)
 	if err != nil {
 		return nil, err
@@ -1978,26 +1984,25 @@ func launchWarningsConnect(ctx context.Context) (*launchWarnings, error) {
 	}
 	cursor := frame.Cursor
 	notices := wiretypes.RuntimeNoticeCursorAfter(cursor.Incarnation, frame.Projection.Metadata.Notices)
-	return &launchWarnings{daemon: daemon, cursor: &cursor, notices: notices}, nil
+	return &sessionWarnings{daemon: daemon, cursor: &cursor, notices: notices}, nil
 }
 
 // close releases the notice connection.
-func (w *launchWarnings) close() {
+func (w *sessionWarnings) close() {
 	if w.daemon != nil {
 		w.daemon.Close()
 	}
 }
 
-// report prints the session's new launch notices, or why they could not be
-// read.
-func (w *launchWarnings) report(ctx context.Context, sessionID string) {
+// report prints the session's new notices or explains why they could not be read.
+func (w *sessionWarnings) report(ctx context.Context, sessionID string) {
 	if err := w.read(ctx, sessionID); err != nil && ctx.Err() == nil {
-		fmt.Fprintln(os.Stderr, core.VisibleReport(l10n.F("Could not read launch notices: %s", err)))
+		fmt.Fprintln(os.Stderr, core.VisibleReport(l10n.F("Could not read session notices: %s", err)))
 	}
 }
 
 // read prints the session's notices newer than the last one seen.
-func (w *launchWarnings) read(ctx context.Context, sessionID string) error {
+func (w *sessionWarnings) read(ctx context.Context, sessionID string) error {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	if w.daemon == nil {
@@ -2015,7 +2020,7 @@ func (w *launchWarnings) read(ctx context.Context, sessionID string) error {
 
 // take is the session's notices in frame that were not reported yet,
 // advancing past every notice in it.
-func (w *launchWarnings) take(frame wiretypes.RuntimeFrame, sessionID string) []wiretypes.RuntimeNotice {
+func (w *sessionWarnings) take(frame wiretypes.RuntimeFrame, sessionID string) []wiretypes.RuntimeNotice {
 	var metadata *wiretypes.RuntimeMetadata
 	switch frame.Kind {
 	case wiretypes.RuntimeFrameSnapshot:
@@ -3343,7 +3348,10 @@ func runRecover(ctx context.Context, args recoverArgs) error {
 		printReportLine(l10n.F("adopted worker %s", command.session))
 		return nil
 	case recoverCommandDestroy:
+		warnings := newSessionWarnings(ctx)
+		defer warnings.close()
 		outcome, err := daemon.DestroyRecovery(ctx, command.session, command.target, command.resource, command.confirm, command.allInstances)
+		warnings.report(ctx, command.session)
 		if err != nil {
 			return err
 		}
@@ -3433,12 +3441,6 @@ func doctorCatalogs(ctx context.Context, config *core.Config) setup.Catalogs {
 	return setup.CatalogsRead{Value: catalogs}
 }
 
-type doctorSmokeExecutor struct{ core.ProcessExecutor }
-
-func (doctorSmokeExecutor) NotifyNotice(notice string) {
-	emitTerminalNotice(notice)
-}
-
 // doctor runs `mj doctor`'s prerequisite checks and reports them.
 func doctor(ctx context.Context, args doctorArgs) error {
 	if args.json {
@@ -3447,7 +3449,9 @@ func doctor(ctx context.Context, args doctorArgs) error {
 	var executor core.CommandExecutor
 	if args.smoke {
 		// A multi-gigabyte image pull can legitimately outlast the probe timeout.
-		executor = doctorSmokeExecutor{}
+		smoke := core.ProcessExecutor{}
+		smoke.OnNotice = func(words l10n.Message) { emitTerminalNotice(words.In(l10n.Current())) }
+		executor = smoke
 	} else {
 		executor = setup.ProbeExecutor()
 	}

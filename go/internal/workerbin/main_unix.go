@@ -132,6 +132,12 @@ func bootstrapLoginEnvironmentReexec(ctx context.Context, command workerCommand,
 		}
 	}
 	if run, ok := command.(workerCommandRun); ok {
+		// Only the launching fixture can supply an owner. Ignore login or
+		// target settings, and consume the value before starting the harness.
+		delete(environment, core.FixtureOwnerEnv)
+		if pid, ok := os.LookupEnv(core.FixtureOwnerEnv); ok {
+			environment[core.FixtureOwnerEnv] = pid
+		}
 		worker.RecordStartupStep(run.root, "re-exec")
 	}
 	if len(os.Args) == 0 {

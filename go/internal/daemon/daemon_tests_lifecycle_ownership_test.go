@@ -16,6 +16,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
@@ -33,6 +34,7 @@ func TestLateStageCallbacksCannotChangeAReplacementLifecycle(t *testing.T) {
 	if _, err := runtimeStateWaitLifecycleResult(ctx, first); err != nil {
 		t.Fatal(err)
 	}
+	core.NotifySessionNotice(&old, l10n.Msg("already completed"))
 	secondRelease := make(chan struct{})
 	second, err := state.startOrJoinLifecycle(ctx, "same-session", lifecycleKindResume, closeTestWaiter(secondRelease))
 	if err != nil {
@@ -41,7 +43,11 @@ func TestLateStageCallbacksCannotChangeAReplacementLifecycle(t *testing.T) {
 	current := newDaemonStageReportingExecutor(&controller.RefusingExecutor{Value: "stage-only test"}, state, "same-session")
 	cloning := core.ProvisionStage{Kind: core.ProvisionStageCloning}
 	old.StageStarted(cloning)
-	old.NotifyNotice("obsolete operation")
+	old.NotifyNotice(l10n.Msg("obsolete operation"))
+	core.NotifySessionNotice(&old, l10n.Msg("obsolete cleanup"))
+	if notices := resumeNoticeTexts(state); len(notices) != 0 {
+		t.Fatalf("a late callback published a session notice: %q", notices)
+	}
 	active := state.ActiveLifecycles()
 	if len(active) == 0 {
 		t.Fatal("the replacement lifecycle is not listed")
@@ -53,6 +59,24 @@ func TestLateStageCallbacksCannotChangeAReplacementLifecycle(t *testing.T) {
 		t.Fatalf("a late notice changed the replacement: %q", *active[0].Notice)
 	}
 	current.StageStarted(cloning)
+	current.NotifyNotice(l10n.Msg("Waiting for %s", "worker-1"))
+	metadata := wiretypes.RuntimeMetadata{Lifecycles: state.ActiveLifecycles()}
+	frame := wiretypes.RuntimeFrame{Kind: wiretypes.RuntimeFrameDelta, Changes: &wiretypes.RuntimeDelta{Metadata: &metadata}}
+	for _, tc := range []struct {
+		language l10n.Language
+		want     string
+	}{{"fr", "En attente de worker-1"}, {"es", "Esperando worker-1"}, {"en", "Waiting for worker-1"}} {
+		got := frame.In(l10n.For(tc.language)).Changes.Metadata.Lifecycles[0].Notice
+		if got == nil {
+			t.Fatal("missing lifecycle notice")
+		}
+		if *got != tc.want {
+			t.Errorf("%s: lifecycle notice = %q, want %q", tc.language, *got, tc.want)
+		}
+		if *metadata.Lifecycles[0].Notice != "Waiting for worker-1" {
+			t.Fatal("localization changed the shared publication")
+		}
+	}
 	old.StageFinished(cloning)
 	active = state.ActiveLifecycles()
 	if len(active) == 0 {
@@ -272,7 +296,7 @@ func TestMoveDestinationOwnershipIsTypedAndSurvivesCancellation(t *testing.T) {
 	owned := func() bool {
 		return withOwner(state, func(owner *runtimeStateOwner) bool { return owner.workerIsOwned("moving") })
 	}
-	state.setLifecycleNotice("moving", "current", "Preparing destination")
+	state.setLifecycleNotice("moving", "current", l10n.Msg("Preparing destination"))
 	if owned() {
 		t.Fatal("the worker is owned before a destination is reserved")
 	}

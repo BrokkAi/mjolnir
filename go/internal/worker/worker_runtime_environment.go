@@ -38,6 +38,18 @@ func applyEnvOverrides(environment map[string]string, overrides map[string]strin
 	core.ApplyEnvironmentForTarget(environment, overrides, target)
 }
 
+// launchOverrides layers explicit settings over the worker's login environment.
+// ApplyTargetSettings already resolved an empty target MISE_CONFIG_DIR to
+// the account or container directory. Only a profile can clear that choice.
+func launchOverrides(config *core.WorkerLaunchConfig) map[string]string {
+	environment := core.LayerEnvironmentForTarget(nil, core.ThisMachineOS(), config.TargetEnvironment)
+	if key, value, ok := core.LookupEnvironmentKey(environment, "MISE_CONFIG_DIR"); ok && value == "" {
+		delete(environment, key)
+	}
+	applyEnvOverrides(environment, config.Environment)
+	return environment
+}
+
 func supervisorEnvironment(spec *AcpSupervisorSpec, inherited map[string]string) map[string]string {
 	environment := make(map[string]string, len(inherited)+len(spec.Environment))
 	applyEnvOverrides(environment, inherited)

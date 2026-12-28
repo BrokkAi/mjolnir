@@ -6,6 +6,7 @@ package workermcp
 import (
 	"bufio"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -1135,5 +1136,307 @@ func TestACloseAnswersOnlyOnceMjolnirConfirmsTheChildIsGone(t *testing.T) {
 	}
 	if err := <-worker; err != nil && err != io.EOF {
 		t.Fatal(err)
+	}
+}
+
+// Only an explicit control-lane refusal makes replay safe.
+func TestSubagentRetryRequiresExplicitControlLaneRefusal(t *testing.T) {
+	const refusal = `"result":{"is_error":true,"message":"Sub-agent request was not accepted: this operation's queue is full; retry later."}`
+	for _, tc := range []struct {
+		name  string
+		reply string
+		retry bool
+	}{
+		{"full", `{"accepted":false,"control_lane_full":true,` + refusal + `}`, true},
+		{"margin exhausted", `{"accepted":false,"control_lane_full":true,` + refusal + `}`, false},
+		{"same message", `{"accepted":false,` + refusal + `}`, false},
+		{"other refusal", `{"accepted":false,"control_lane_full":false}`, false},
+		{"nested", `{"accepted":false,"result":{"control_lane_full":true}}`, false},
+		{"string marker", `{"accepted":false,"control_lane_full":"true"}`, false},
+		{"missing acceptance", `{"control_lane_full":true}`, false},
+		{"string acceptance", `{"accepted":"false","control_lane_full":true}`, false},
+		{"accepted", `{"accepted":true,"control_lane_full":true}`, false},
+		{"lost answer", "", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			socket := subagentSocket(t)
+			listener := subagentListen(t, socket)
+			var first, second core.SubagentToolRequest
+			var retry <-chan error
+			worker := subagentServeOne(listener, func(conn net.Conn, _ *bufio.Reader, line []byte) error {
+				if err := json.Unmarshal(line, &first); err != nil {
+					return err
+				}
+				// Answer even an unexpected replay so the test never waits out ReplyTimeout.
+				retry = subagentServeOne(listener, func(conn net.Conn, _ *bufio.Reader, line []byte) error {
+					if err := json.Unmarshal(line, &second); err != nil {
+						return err
+					}
+					_, err := io.WriteString(conn, `{"accepted":true,"result":"retried"}`+"\n")
+					return err
+				})
+				if tc.reply == "" {
+					return nil
+				}
+				_, err := io.WriteString(conn, tc.reply+"\n")
+				return err
+			})
+			created := core.EpochMillis()
+			request := core.SubagentToolRequest{
+				RequestID:   "original",
+				CreatedAtMs: created,
+				Action:      core.SubagentToolActionSetReviewBaseline{Commit: "abc1234"},
+			}
+			timeout := ReplyTimeout
+			if tc.name == "margin exhausted" {
+				timeout = WorkerReplyMargin
+			}
+			deadline := created + timeout.Milliseconds()
+			reply, answered, err := send(socket, &request, timeout, ProgressSilent(time.Second))
+			if workerErr := <-worker; workerErr != nil {
+				t.Fatal(workerErr)
+			}
+			_ = listener.listener.Close()
+			retryErr := <-retry
+			if !tc.retry {
+				if retryErr == nil || second.RequestID != "" {
+					t.Fatalf("unexpected replay: %+v", second)
+				}
+				if tc.reply == "" {
+					if err == nil || answered {
+						t.Fatalf("lost answer: reply=%v err=%v", reply, err)
+					}
+				} else if err != nil || !answered {
+					t.Fatalf("reply=%v answered=%v err=%v", reply, answered, err)
+				}
+				return
+			}
+			if retryErr != nil || err != nil || !answered || subagentText(reply, "result") != "retried" {
+				t.Fatalf("retry=%v reply=%v answered=%v err=%v", retryErr, reply, answered, err)
+			}
+			if first.RequestID != "original" || first.CreatedAtMs != created || first.ReplyDeadlineMs != nil ||
+				second.RequestID != first.RequestID || second.CreatedAtMs != first.CreatedAtMs ||
+				second.ReplyDeadlineMs == nil || *second.ReplyDeadlineMs != deadline {
+				t.Fatalf("first=%+v retry=%+v want deadline=%d", first, second, deadline)
+			}
+		})
+	}
+}
+
+type subagentEOFReader struct {
+	*io.PipeReader
+	closed chan struct{}
+}
+
+func (r subagentEOFReader) Close() error {
+	close(r.closed)
+	return r.PipeReader.Close()
+}
+
+func TestSendMessageEOFDrainsFirstAttemptsAndClosesWrittenRetries(t *testing.T) {
+	t.Run("single", func(t *testing.T) { testSendMessageEOF(t, false) })
+	t.Run("batch", func(t *testing.T) { testSendMessageEOF(t, true) })
+}
+
+func testSendMessageEOF(t *testing.T, batch bool) {
+	socket := subagentSocket(t)
+	listener := subagentListen(t, socket)
+	deadline := time.Now().Add(10 * time.Second)
+	if err := listener.SetDeadline(deadline); err != nil {
+		t.Fatal(err)
+	}
+	reader, input := io.Pipe()
+	defer input.Close()
+	stdin := subagentEOFReader{reader, make(chan struct{})}
+	var output subagentContractWriter
+	done := make(chan error, 1)
+	go func() {
+		done <- subagentRun(stdin, &output, socket, nil, core.SubagentMcpRoleParent)
+	}()
+	recipient := `"session_id":"retry"`
+	frames := 2
+	if batch {
+		recipient = `"session_ids":["first","retry"]`
+		frames++
+	}
+	if _, err := fmt.Fprintf(input, `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"send_message","arguments":{%s,"message":"hello"}}}`+"\n", recipient); err != nil {
+		t.Fatal(err)
+	}
+
+	// In the batch, hold one first attempt open while the other recipient retries.
+	const full = `{"accepted":false,"control_lane_full":true,"result":{"is_error":true,"message":"queue full"}}`
+	var first net.Conn
+	var retry *bufio.Reader
+	var requestID string
+	for range frames {
+		conn, err := listener.Accept()
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer conn.Close()
+		if err := conn.SetDeadline(deadline); err != nil {
+			t.Fatal(err)
+		}
+		r := bufio.NewReader(conn)
+		line, err := r.ReadBytes('\n')
+		if err != nil {
+			t.Fatal(err)
+		}
+		var request core.SubagentToolRequest
+		if err := json.Unmarshal(line, &request); err != nil {
+			t.Fatal(err)
+		}
+		switch request.Action.(core.SubagentToolActionSendMessage).ChildSessionID {
+		case "first":
+			first = conn
+		case "retry":
+			if request.ReplyDeadlineMs != nil {
+				if requestID == "" || request.RequestID != requestID {
+					t.Fatalf("retry request id %q, original %q", request.RequestID, requestID)
+				}
+				retry = r
+			} else {
+				requestID = request.RequestID
+				if _, err := fmt.Fprintln(conn, full); err != nil {
+					t.Fatal(err)
+				}
+			}
+		}
+	}
+	if (batch && first == nil) || retry == nil {
+		t.Fatal("expected a first attempt and a written retry")
+	}
+	if err := input.Close(); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-stdin.closed:
+	case <-time.After(time.Until(deadline)):
+		t.Fatal("Serve did not close stdin on EOF")
+	}
+	replay := subagentServeOne(listener, func(net.Conn, *bufio.Reader, []byte) error {
+		return nil
+	})
+	if batch {
+		if _, err := fmt.Fprintln(first, full); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := retry.ReadByte(); err != io.EOF {
+		t.Fatalf("expected the unanswered retry to close on EOF, got %v", err)
+	}
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(time.Until(deadline)):
+		t.Fatal("send_message did not finish on EOF")
+	}
+	_ = listener.listener.Close()
+	if <-replay == nil {
+		t.Fatal("replayed a refused message after EOF")
+	}
+	reply := subagentReplyByID(t, subagentReplies(t, output.String()), 1)
+	result := subagentValue(reply, "result", "structuredContent")
+	if batch {
+		results, _ := subagentValue(result, "results").([]any)
+		if len(results) != 2 || subagentValue(results[0], "accepted") != false || subagentText(results[0], "error") != "queue full" {
+			t.Fatalf("lost the known refusal: %s", output.String())
+		}
+		result = results[1]
+	} else if subagentValue(reply, "result", "isError") != true {
+		t.Fatalf("expected a tool error: %s", output.String())
+	}
+	message := subagentText(result, "error")
+	if subagentHas(result, "accepted") || subagentText(result, "request_id") != requestID ||
+		!strings.Contains(message, "unknown") || !strings.Contains(strings.ToLower(message), "do not resend") ||
+		(!strings.Contains(message, "read the sub-agent reply:") && !strings.Contains(message, "sub-agent socket closed without a reply")) {
+		t.Fatalf("expected unknown delivery, warning and socket cause for %q: %s", requestID, output.String())
+	}
+}
+
+func TestSubagentRetryPreservesLastRefusalOnlyBeforeWrite(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		replies []string
+	}{
+		{"unsent", []string{"first"}},
+		{"unsent after two refusals", []string{"first", "latest"}},
+		{"lost after write", []string{"first", ""}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			socket := subagentSocket(t)
+			listener := subagentListen(t, socket)
+			done := make(chan error, 1)
+			go func() {
+				for i, message := range tc.replies {
+					err := <-subagentServeOne(listener, func(conn net.Conn, _ *bufio.Reader, _ []byte) error {
+						// Close before answering so the next dial must fail.
+						if i == len(tc.replies)-1 {
+							if err := listener.listener.Close(); err != nil {
+								return err
+							}
+						}
+						if message == "" {
+							return nil
+						}
+						_, err := fmt.Fprintf(conn, `{"accepted":false,"control_lane_full":true,"result":%q}`+"\n", message)
+						return err
+					})
+					if err != nil {
+						done <- err
+						return
+					}
+				}
+				done <- nil
+			}()
+			request := core.SubagentToolRequest{RequestID: "original", CreatedAtMs: core.EpochMillis(), Action: core.SubagentToolActionSetReviewBaseline{Commit: "abc1234"}}
+			reply, answered, err := send(socket, &request, WorkerReplyMargin+5*time.Second, ProgressSilent(time.Second))
+			_ = listener.listener.Close()
+			if workerErr := <-done; workerErr != nil {
+				t.Fatal(workerErr)
+			}
+			want := tc.replies[len(tc.replies)-1]
+			if want == "" {
+				var unsent requestNotSentError
+				if answered || err == nil || errors.As(err, &unsent) {
+					t.Fatalf("expected unknown outcome, reply=%v err=%v", reply, err)
+				}
+			} else if err != nil || !answered || subagentText(reply, "result") != want {
+				t.Fatalf("want %q refusal, reply=%v answered=%v err=%v", want, reply, answered, err)
+			}
+		})
+	}
+}
+
+func TestSubagentLostReplyGuidance(t *testing.T) {
+	for _, tc := range []struct {
+		name, field, advice string
+		action              core.SubagentToolAction
+		isError             bool
+	}{
+		{"close", "next_action", "list_agents", core.SubagentToolActionCloseAgent{ChildSessionID: "child"}, false},
+		{"preview", "note", "dry_run again", core.SubagentToolActionCloseAgent{ChildSessionID: "child", DryRun: true}, true},
+		{"handback", "error", "same report", core.SubagentToolActionHandback{Message: "done"}, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			socket := subagentSocket(t)
+			var request core.SubagentToolRequest
+			worker := subagentServeOne(subagentListen(t, socket), func(_ net.Conn, _ *bufio.Reader, line []byte) error {
+				return json.Unmarshal(line, &request)
+			})
+			reply, isError, refused, err := subagentMCPExecuteNoting(socket, tc.action, ProgressSilent(time.Second), func(core.SubagentToolAction) time.Duration { return 5 * time.Second })
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := <-worker; err != nil {
+				t.Fatal(err)
+			}
+			if refused || isError != tc.isError || subagentHas(reply, "accepted") ||
+				subagentText(reply, "request_id") != request.RequestID || !strings.Contains(subagentText(reply, tc.field), tc.advice) {
+				t.Fatalf("lost reply: %#v, isError=%v refused=%v", reply, isError, refused)
+			}
+		})
 	}
 }

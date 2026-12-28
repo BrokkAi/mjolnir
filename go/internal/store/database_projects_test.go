@@ -241,3 +241,24 @@ func TestConsolidationRebindsHistoryAndFreezesLegacySessionDefinitionAcrossResta
 		t.Fatalf("legacy project changed: %+v", reloaded.Project)
 	}
 }
+
+func TestFailedSessionInsertRollsBackProject(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "projects.sqlite")
+	record := session("duplicate", "existing")
+	projectsTestSave(t, path, record)
+	project := projectsTestSnapshot("app")
+	_, err := saveNewSessionWithPreferencesTo(path, &record, nil, NewSessionPreferences{RegisterProject: func(tx *Transaction, s *core.SessionRecord) error {
+		id, err := tx.StoreCatalogProject("new", &project, true)
+		if err != nil {
+			return err
+		}
+		s.BundleID = id
+		return nil
+	}})
+	if err == nil || err.Error() != "session duplicate belongs to bundle existing, not new" {
+		t.Fatalf("expected a conflicting project for the existing session, got %v", err)
+	}
+	if n := projectsTestCatalogSize(t, path); n != 0 {
+		t.Fatalf("failed session left %d catalog projects", n)
+	}
+}

@@ -627,7 +627,7 @@ func TestActivityTransitionsBetweenWriterPasses(t *testing.T) {
 	}
 }
 
-func TestActivityMutedSessionKeepsReviewCheckinAndAnswer(t *testing.T) {
+func TestActivityMutedSessionKeepsDecisionsResponsesAndForms(t *testing.T) {
 	p := attnRuntime()
 	p.Records.GetMut("child").NotificationsIgnored = true
 	s := store.ActivityState{Rows: map[string]store.ActivityRow{}}
@@ -639,13 +639,45 @@ func TestActivityMutedSessionKeepsReviewCheckinAndAnswer(t *testing.T) {
 		e.Response = &core.ActivityResponseContent{Choice: "Continue"}
 		events = append(events, e)
 	}
+	p.ActivityForms = []core.ActivityFeedEntry{{Kind: core.ActivityForm, SessionID: "child", Holder: "child", RequestID: "permission", CreatedAtMs: 1}}
+	events = append(events, core.ActivityFeedEntry{Kind: core.ActivityLaunch, SessionID: "child", LaunchID: "l"}, core.ActivityFeedEntry{Kind: core.ActivityFailure, SessionID: "child"}, core.ActivityFeedEntry{Kind: core.ActivityWorkComplete, SessionID: "child", EpisodeID: "ep"}, core.ActivityFeedEntry{Kind: core.ActivityCompletion, SessionID: "child", Completion: &core.NotificationStackEntry{CompletedOrdinal: 1, Message: core.EntryMessageNone{}}})
 	reconcileActivity(&s, &p, events...)
 	reconcileActivity(&s, &p)
 	var o activityOwner
 	o.publish(&s)
 	entries := o.current.Load().feed.Entries
-	if len(entries) != 2 || !entries[0].ReviewCheckin || !entries[1].ReviewCheckin || entries[1].Response == nil {
+	if len(entries) != 5 || entries[4].Kind != core.ActivityForm || entries[2].ReviewCheckin || entries[3].ReviewCheckin || entries[3].Response == nil || !entries[0].ReviewCheckin || !entries[1].ReviewCheckin || entries[1].Response == nil {
 		t.Fatalf("muted Activity: %+v", entries)
+	}
+
+	// Pre-upgrade suppressed rows for still-open exempt requests promote back
+	// to retained inside the window and stay evicted behind the eviction floor.
+	upgraded := store.ActivityState{EvictedThroughSeq: 10, HighWaterSeq: 13, Rows: map[string]store.ActivityRow{}}
+	stale := core.ActivityFeedEntry{Seq: 5, Kind: core.ActivityDecision, SessionID: "child", DecisionID: "stale"}
+	openDec := core.ActivityFeedEntry{Seq: 11, Kind: core.ActivityDecision, SessionID: "child", DecisionID: "open"}
+	openForm := core.ActivityFeedEntry{Seq: 12, Kind: core.ActivityForm, SessionID: "child", Holder: "child", RequestID: "perm", CreatedAtMs: 2}
+	for _, entry := range []core.ActivityFeedEntry{stale, openDec, openForm} {
+		upgraded.Rows[activityKey(entry)] = store.ActivityRow{ActivityFeedEntry: entry, State: store.ActivitySuppressed}
+	}
+	p.DecisionCards.Insert("stale", core.DecisionCard{DecisionID: "stale", SessionID: "child"})
+	p.DecisionCards.Insert("open", core.DecisionCard{DecisionID: "open", SessionID: "child"})
+	p.ActivityForms = []core.ActivityFeedEntry{openForm}
+	reconcileActivity(&upgraded, &p)
+	o.publish(&upgraded)
+	entries = o.current.Load().feed.Entries
+	if len(entries) != 2 || entries[0].DecisionID != "open" || entries[0].Seq != 11 || entries[1].RequestID != "perm" || entries[1].Seq != 12 {
+		t.Fatalf("upgraded suppressed requests: %+v", entries)
+	}
+	if upgraded.Rows[activityKey(stale)].State != store.ActivityEvicted {
+		t.Fatalf("stale suppressed decision backfilled: %+v", upgraded.Rows[activityKey(stale)])
+	}
+	// Resolving the promoted form keeps its historical row in Activity.
+	p.ActivityForms = nil
+	reconcileActivity(&upgraded, &p)
+	o.publish(&upgraded)
+	entries = o.current.Load().feed.Entries
+	if len(entries) != 2 || entries[1].RequestID != "perm" || !entries[1].Historical {
+		t.Fatalf("resolved promoted form lost history: %+v", entries)
 	}
 }
 

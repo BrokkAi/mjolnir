@@ -379,26 +379,30 @@ func TestStartupContainerUpgradePartition(t *testing.T) {
 	)
 	type recovery struct{ replay, hold, destroy bool }
 	cases := []struct {
-		id                string
-		state             core.SessionState
-		kind              core.CloseKind
-		intent            string
-		stamped, retiring bool
-		want              recovery
+		id       string
+		state    core.SessionState
+		kind     core.CloseKind
+		intent   string
+		stamped  bool
+		teardown string
+		want     recovery
 	}{
-		{"test-refused", failed, "", "committed", true, false, recovery{replay: true}},
-		{"accepted", failed, "", "committed", true, true, recovery{hold: true}},
-		{"unstamped", failed, "", "committed", false, false, recovery{replay: true}},
-		{"before-stamp", failed, "", "committed", false, true, recovery{hold: true}},
-		{"targetless", failed, "", "pending", true, true, recovery{hold: true}},
-		{"test-close", destroying, closeKind, "committed", false, false, recovery{replay: true}},
-		{"test-destroy", destroying, closeKind, "committed", false, true, recovery{hold: true}},
-		{"test-suspend", destroying, core.CloseKindSuspend, "committed", false, true, recovery{replay: true}},
-		{"missing-kind", destroying, "", "committed", false, true, recovery{replay: true}},
-		{"test-pending", destroying, closeKind, "pending", false, true, recovery{replay: true}},
-		{"test-running", core.SessionStateRunning, "", "committed", false, false, recovery{replay: true}},
-		{"test-plain", failed, "", "restart", true, true, recovery{replay: true, destroy: true}},
-		{"no-intent", failed, "", "", true, true, recovery{destroy: true}},
+		{"test-refused", failed, "", "committed", true, "", recovery{replay: true}},
+		{"accepted", failed, "", "committed", true, "destroy", recovery{hold: true}},
+		{"unstamped", failed, "", "committed", false, "", recovery{replay: true}},
+		{"before-stamp", failed, "", "committed", false, "destroy", recovery{hold: true}},
+		{"targetless", failed, "", "pending", true, "destroy", recovery{hold: true}},
+		{"test-close", destroying, closeKind, "committed", false, "", recovery{replay: true}},
+		{"test-destroy", destroying, closeKind, "committed", false, "destroy", recovery{hold: true}},
+		{"test-suspend", destroying, core.CloseKindSuspend, "committed", false, "retire", recovery{replay: true}},
+		{"missing-kind", destroying, "", "committed", false, "retire", recovery{replay: true}},
+		{"marked-pending", destroying, closeKind, "pending", false, "destroy", recovery{hold: true}},
+		{"test-pending", destroying, closeKind, "pending", false, "retire", recovery{replay: true}},
+		{"test-running", core.SessionStateRunning, "", "committed", false, "", recovery{replay: true}},
+		{"test-plain", failed, "", "restart", true, "destroy", recovery{}},
+		{"legacy-plain", failed, "", "restart", true, "retire", recovery{replay: true, destroy: true}},
+		{"legacy-no-intent", failed, "", "", true, "retire", recovery{destroy: true}},
+		{"no-intent", failed, "", "", true, "destroy", recovery{}},
 	}
 	for _, tc := range cases {
 		session := runtimeTestSession(tc.id, core.DefaultWorkspaceID, core.SessionStateRunning)
@@ -424,12 +428,13 @@ func TestStartupContainerUpgradePartition(t *testing.T) {
 				}
 			}
 		}
-		if tc.retiring && tc.state == destroying && tc.kind != closeKind {
+		switch tc.teardown {
+		case "retire":
 			env, err := store.SessionEnvironment(tc.id)
 			resumeMust(t, err)
 			_, _, err = store.BeginEnvironmentRetirement(env.ID)
 			resumeMust(t, err)
-		} else if tc.retiring {
+		case "destroy":
 			_, err := store.BeginSessionDestroy(tc.id)
 			resumeMust(t, err)
 		}
@@ -449,9 +454,10 @@ func TestStartupContainerUpgradePartition(t *testing.T) {
 		resumeMust(t, err)
 		intents, err := store.LoadSessionRestarts()
 		resumeMust(t, err)
-		state := testRuntimeStateLoadingTheStore(t)
-		replay, destroys, err := state.partitionRestarts(t.Context(), saved.Sessions.Values(), intents)
+		skipReplay, err := prepareFailedDestroys()
 		resumeMust(t, err)
+		state := testRuntimeStateLoadingTheStore(t)
+		replay, destroys := state.partitionRestarts(withOwner(state, (*runtimeStateOwner).activeRecords), intents, skipReplay)
 		notices := strings.Join(resumeNoticeTexts(state), "\n")
 		for _, tc := range cases {
 			t.Run(tc.id, func(t *testing.T) {
@@ -1173,11 +1179,11 @@ func TestUpgradeRecoveryOffers(t *testing.T) {
 	resumeMust(t, err)
 	_, err = store.TryCommitContainerUpgrade(id, "upgrade-test", nil)
 	resumeMust(t, err)
-	check := func(label core.ContainerUpgradeDisposition) {
+	check := func(label core.RecoveryHold) {
 		t.Helper()
 		v := read()
 		caps := viewerCapabilities(&server.ViewerSession{Verdict: v}, nil, nil, nil)
-		if v.ContainerUpgrade != label || caps.RetryContainerUpgrade != (label == core.ContainerUpgradeDispositionCommitted) || !caps.Destroy || caps.Restart || caps.MoveSession || caps.Suspend || caps.ContainerSettings {
+		if v.ContainerUpgrade != label || caps.RetryContainerUpgrade != (label == core.RecoveryHoldCommittedUpgrade) || !caps.Destroy || caps.Restart || caps.MoveSession || caps.Suspend || caps.ContainerSettings {
 			t.Errorf("%s: got disposition %s, capabilities %+v", label, v.ContainerUpgrade, caps)
 		}
 		if v.Resume.Offered() || v.RecoveryAvailable {
@@ -1199,4 +1205,80 @@ func TestUpgradeRecoveryOffers(t *testing.T) {
 	_, _, err = store.BeginEnvironmentRetirement(env.ID)
 	resumeMust(t, err)
 	check("held")
+}
+
+// #3281: teardown can fail after Destroy took ownership even without an upgrade.
+func TestFailedDestroyBlocksRecovery(t *testing.T) {
+	if !startupPromptTestStore(t) {
+		return
+	}
+	const id = "failed-destroy"
+	var capture wiretypes.RuntimeProjection
+	for _, key := range []string{id, "refused-destroy", "retiring"} {
+		session := runtimeTestSession(key, core.DefaultWorkspaceID, core.SessionStateError)
+		session.Target = core.TargetLocatorLocalPodman{ContainerID: targets.ContainerUpgradeTestPlan(key).Name, WorkspaceStorage: core.PodmanWorkspaceLocatorContainerLayer{}}
+		resumeMust(t, store.SaveSession(&session))
+		switch key {
+		case id:
+			_, err := store.BeginSessionDestroy(key)
+			resumeMust(t, err)
+		case "retiring":
+			env, err := store.SessionEnvironment(key)
+			resumeMust(t, err)
+			_, _, err = store.BeginEnvironmentRetirement(env.ID)
+			resumeMust(t, err)
+		}
+		if key != "retiring" {
+			loaded, err := controller.ControllerLoad()
+			resumeMust(t, err)
+			if key == id {
+				loaded.SettleFailedDestroy(key)
+			}
+			_, err = loaded.RecordFailedClose(key, core.SessionFailureDestruction, core.SessionFailureDestruction.PrefixWords(), nil)
+			resumeMust(t, err)
+		}
+		record := resumeDurableRecord(t, key)
+		if record.State != core.SessionStateError {
+			t.Fatalf("%s state = %v, want Error", key, record.State)
+		}
+		capture.Records.Insert(key, *record)
+	}
+	state := testRuntimeStateLoadingTheStore(t)
+	state.profileCatalog.Set(profilecatalog.NewProfileCatalog(t.Context()))
+	committed, err := store.SubscribeCommittedState()
+	resumeMust(t, err)
+	projectActivity(&capture, &wiretypes.RuntimeProjection{}, committed.Borrow().State, nil)
+	for _, key := range []string{"refused-destroy", "retiring"} {
+		if !verdictOf(t, &capture, key).Resume.Offered() {
+			t.Errorf("%s should still offer Resume", key)
+		}
+	}
+	v := verdictOf(t, &capture, id)
+	caps := viewerCapabilities(&server.ViewerSession{Verdict: v}, nil, nil, nil)
+	if !v.FailedDestroy || v.ContainerUpgrade != core.RecoveryHoldNone || v.Resume.Offered() || v.RecoveryAvailable || caps.Resume || caps.Restart || caps.Suspend || caps.MoveSession || caps.RetryContainerUpgrade || !caps.Destroy {
+		t.Errorf("failed destroy offers Resume=%v recovery=%v capabilities=%+v", v.Resume, v.RecoveryAvailable, caps)
+	}
+	const command = "mj destroy --session " + id
+	before := resumeDurableRecord(t, id)
+	backend := NewApiBackend(state.sessionManager.Client(), noSessionStates, delegationExports{state})
+	preflight, err := backend.PreflightResume(t.Context(), id, nil, before.TargetTemplateID)
+	if unavailable, ok := preflight.Value.(server.PreflightResumeUnavailable); err != nil || preflight.Failed || !ok || !strings.Contains(unavailable.Detail, command) {
+		t.Errorf("resume preflight = %+v, error %v, want unavailable with %q", preflight, err, command)
+	}
+	_, repoErr := state.ResumeRepositoryPreflight(t.Context(), client.ResumeRepositoryPreflightRequest{SessionID: id, TargetID: before.TargetTemplateID})
+	_, previewErr := state.PreviewContainerUpgrade(t.Context(), id)
+	for op, err := range map[string]error{
+		"upgrade preview": previewErr,
+		"upgrade": state.UpgradeContainer(t.Context(), core.ContainerUpgradeRequest{
+			Selection:                    core.ContainerUpgradePreview{SessionID: id, Available: true},
+			AcknowledgeWritableLayerLoss: true,
+		}),
+		"repository preflight": repoErr,
+		"resume":               state.ResumeSession(t.Context(), client.ResumeSessionRequest{SessionID: id, WorkspaceID: before.WorkspaceID, ProfileID: before.LastProfile, TargetTemplateID: before.TargetTemplateID}),
+		"restart":              state.RestartSession(t.Context(), id, false),
+	} {
+		if refusal, ok := core.RefusalOf(err); !ok || !refusal.IsFinal() || refusal.Kind() != core.RefusalKindPrecondition || !strings.Contains(refusal.Message(), command) {
+			t.Errorf("%s = %v, want final precondition refusal with %q", op, err, command)
+		}
+	}
 }

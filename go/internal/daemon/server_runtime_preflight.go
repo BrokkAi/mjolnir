@@ -154,17 +154,15 @@ func (r *RuntimeState) ResumeWithoutRestore(sessionID string, profileID *string,
 	checked := controller.Controller{Config: projection.Metadata.InstalledConfig(), State: core.StateState{
 		Sessions: projection.Records, EnvironmentOwners: projection.EnvironmentOwners, Subagents: projection.Subagents,
 	}}
-	route, err := decideOrdinaryResume(&checked, session, projection.Moves.GetShared(sessionID), targetID, view != nil && view.Connected)
+	route, err := r.decideOrdinaryResume(&checked, session, projection.Moves.GetShared(sessionID),
+		controller.RequestedResumeProfile(session, profileID), targetID, view != nil && view.Connected)
 	if err != nil {
 		return nil, err
 	}
 	if route == resumeAlreadyRunning {
 		return session, nil
 	}
-	if route == resumeInspectLoss {
-		return nil, nil
-	}
-	return nil, checked.ValidateResumeWorker(sessionID, targetID)
+	return nil, nil
 }
 
 func resumeUnavailable(words l10n.Message) resumePreflightResult {
@@ -229,9 +227,25 @@ func runNewPreflightWithExecutor(config core.Config, bundleID string, targetID s
 }
 
 // Full launch interpretation for HTTP and authenticated control requests.
-func preflightNewRequest(config core.Config, request client.NewSessionPreflightRequest, executor core.CancellableProcessExecutor) (client.PreflightNew, error) {
+func preflightNewRequest(config core.Config, request client.NewSessionPreflightRequest, executor core.CommandExecutor) (client.PreflightNew, error) {
 	state := core.NewStateState()
 	snapshot := server.ViewerSnapshotFromConfigState(&config, &state, 0)
+	var bundleSize *core.HostContainerSize
+	// Go mode previews the same unsaved checkout that registration will
+	// resolve. A bare directory always belongs to its target.
+	if target, ok := config.Targets[request.TargetID]; ok && !core.IsBareProjectTarget(target) && request.BundleID == "" && request.ProjectDirectory != nil {
+		if err := server.ValidateNewPreflightBeforeDiscovery(&request, &snapshot); err != nil {
+			return client.PreflightNew{}, err
+		}
+		c := controller.ConfigOnlyController(config)
+		id, err := preflightProject(&c, "", request.ProjectDirectory, executor)
+		if err != nil {
+			return client.PreflightNew{}, err
+		}
+		bundleSize = c.Config.BundleContainerSize(id)
+		config, request.BundleID, request.ProjectDirectory = c.Config, id, nil
+		snapshot = server.ViewerSnapshotFromConfigState(&config, &state, 0)
+	}
 	if err := server.ValidateNewPreflight(&request, &snapshot); err != nil {
 		return client.PreflightNew{}, err
 	}
@@ -254,7 +268,11 @@ func preflightNewRequest(config core.Config, request client.NewSessionPreflightR
 			return client.PreflightNew{}, err
 		}
 	}
-	return runNewPreflightWithExecutor(config, request.BundleID, request.TargetID, request.ProjectDirectory, executor)
+	result, err := runNewPreflightWithExecutor(config, request.BundleID, request.TargetID, request.ProjectDirectory, executor)
+	if err == nil {
+		result.BundleSize = bundleSize
+	}
+	return result, err
 }
 
 func validateNewMounts(config *core.Config, targetID string, mounts []core.AdditionalMount, executor core.CommandExecutor) error {

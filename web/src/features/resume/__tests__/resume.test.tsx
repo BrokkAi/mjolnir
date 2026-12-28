@@ -11,6 +11,7 @@ import type {
   WikiSearchPage,
   WikiSessionInfo,
 } from '../../../api/types';
+import { isSuspendedCatalogRow } from '../../../api/types';
 import { configureLanguage } from '../../../l10n';
 import { useSessionStore } from '../../../stores/useSessionStore';
 import { useUiStore } from '../../../stores/useUiStore';
@@ -340,22 +341,40 @@ describe('resume and session history', () => {
     expect(screen.queryByText(refusal)).not.toBeInTheDocument();
   });
 
+  it('excludes Lost roots held for a container upgrade from the suspended catalog', () => {
+    const row = suspendedDetail();
+    expect(isSuspendedCatalogRow({
+      ...row,
+      state: 'lost',
+      lifecycle: 'failed',
+      capabilities: { ...row.capabilities, resume: false },
+      verdict: { ...row.verdict, container_upgrade: 'held' },
+    })).toBe(false);
+  });
+
   it.each([
-    ['held', /Only Destroy can go on/, false, undefined],
-    ['committed', /Retry the upgrade or destroy the session/, true, null],
-    ['committed', /A container upgrade is in progress/, false, 'moving'],
-  ] as const)('says why a %s container upgrade cannot be resumed and offers only what can go on', async (disposition, text, retry, transition) => {
+    [{ failed_destroy: true }, /Destroy failed.*Choose Destroy to finish cleanup/, false, 'catalog-only'],
+    [{ failed_destroy: true }, /Destroy failed.*Choose Destroy to finish cleanup/, false, 'cached'],
+    [{ failed_destroy: true }, /Destroy failed.*Choose Destroy to finish cleanup/, false],
+    [{ failed_destroy: true, transition_failure: 'destroying' }, /Destroy failed.*Choose Destroy to finish cleanup/, false],
+    [{ failed_destroy: true, transition: 'destroying' }, /Destroying/, false],
+    [{ failed_destroy: true, transition: 'stopping' }, /Stopping/, false],
+    [{ container_upgrade: 'held', transition: 'destroying' }, /Destroying/, false],
+    [{ container_upgrade: 'held' }, /Only Destroy can go on/, false],
+    [{ container_upgrade: 'committed', transition: null }, /Retry the upgrade or destroy the session/, true],
+    [{ container_upgrade: 'committed', transition: 'moving' }, /A container upgrade is in progress/, false],
+  ] as const)('explains the hold %# %j and offers only available actions', async (verdict, text, retry, lostSource = undefined) => {
     const held = (): ViewerSession => {
       const row = suspendedDetail();
       return {
         ...row,
-        state: 'error',
+        state: lostSource ? 'lost' : 'error',
         lifecycle: 'failed',
         capabilities: { ...row.capabilities, resume: false, retry_container_upgrade: retry || undefined },
-        verdict: { ...row.verdict, container_upgrade: disposition, transition },
+        verdict: { ...row.verdict, ...verdict },
       };
     };
-    seedStore([held()]);
+    seedStore(lostSource === 'catalog-only' ? [] : [held()]);
     const fetchMock = mockFetch({
       '/api/v1/viewer/sessions': () => jsonResponse({ sessions: [held()], total: 1, has_more: false }),
       '/api/v1/sessions/s1/row': () => jsonResponse({ revision: 1, row: held() } as SessionRowResponse),
@@ -367,6 +386,7 @@ describe('resume and session history', () => {
 
     const notice = await screen.findByTestId('container-upgrade-hold');
     expect(notice).toHaveTextContent(text);
+    expect(isSuspendedCatalogRow(held())).toBe(true);
     expect(fetchMock.calls.some(call => call.url.includes('/preflight/resume'))).toBe(false);
     expect(screen.queryByText(/Use the terminal to finish recovery/)).toBeNull();
     expect(screen.queryByRole('button', { name: 'Resume session' })).toBeNull();
@@ -376,7 +396,8 @@ describe('resume and session history', () => {
       fireEvent.click(retryButton);
       expect(useLifecycleModal.getState().modal).toEqual({ kind: 'retry-container-upgrade', sessionId: 's1' });
     }
-    if (transition) {
+    if ('transition' in verdict && verdict.transition) {
+      expect(notice).not.toHaveTextContent(/failed|Choose Destroy|Only Destroy|Retry the upgrade/i);
       expect(screen.queryByRole('button', { name: 'Destroy…' })).toBeNull();
       return;
     }
@@ -758,7 +779,10 @@ describe('resume and session history', () => {
     expect(signal?.aborted).toBe(true);
   });
 
-  it('searches the wiki, renders the brief and highlighted hits, and restores a session', async () => {
+  it.each([
+    { notice: undefined, kind: 'success' },
+    { notice: 'Session created. Check your saved projects before the next launch.', kind: 'info' },
+  ])('searches the wiki, renders the brief and hits, and restores with toast kind $kind', async ({ notice, kind }) => {
     seedStore([]);
     const restoreBodies: Record<string, unknown>[] = [];
     const searches: string[] = [];
@@ -774,7 +798,7 @@ describe('resume and session history', () => {
       '/api/v1/wiki/sessions/wiki-1/hits': () => jsonResponse(WIKI_HITS),
       '/api/v1/wiki/sessions/wiki-1/restore': (_url, init) => {
         restoreBodies.push(JSON.parse(String(init?.body)) as Record<string, unknown>);
-        return jsonResponse({ session_id: 'restored-1' });
+        return jsonResponse({ session_id: 'restored-1', notice });
       },
     });
 
@@ -807,6 +831,9 @@ describe('resume and session history', () => {
       target_id: 't1',
     });
     expect(useUiStore.getState().route).toEqual({ name: 'conversation', sessionId: 'restored-1' });
+    expect(useUiStore.getState().toasts).toMatchObject([
+      { kind, text: notice ?? 'Restored the archived session.' },
+    ]);
   });
 
   it('opens the wiki tab directly when the route carries a wiki id', async () => {

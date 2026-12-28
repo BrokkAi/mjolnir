@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/checkpoint"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
@@ -176,23 +177,58 @@ func (e *publicationConfigEditor) Execute(cmd *core.CommandSpec) (core.CommandOu
 	return e.ProcessExecutor.Execute(cmd)
 }
 
-// Editing the checkout after Git verifies the URL must never let another
-// repository's refs count as proof of publication (#3190).
+func TestClonePublicationUsesVerifiedOrigin(t *testing.T) {
+	testPublicationEndpoint(t, true)
+}
+
+func TestClonePublicationTimeoutRemovesWorkerConfig(t *testing.T) {
+	checkout, origin, _, _ := transportOnlyCheckout(t, "local")
+	cmd := publicationProbeCommand(core.ManagedWorktreeTargetLocal{}, core.TestWorkerExecutable(), checkout, origin, false)
+	tmp := t.TempDir()
+	t.Setenv("TMPDIR", tmp)
+	// Even if the worker is killed without stopping Git, release the
+	// transport when the test removes its marker.
+	requireNoError(t, os.WriteFile(filepath.Join(checkout, ".git", "fake-ssh"), []byte(`#!/bin/sh
+marker="$TMPDIR/started"
+: > "$marker" || exit 1
+for i in 1 2 3 4 5 6 7 8 9 10; do
+    test -f "$marker" || exit 1
+    sleep 1
+done
+exit 1
+`), 0o755))
+	out, err := core.CancellableProcessExecutorWithTimeout(2 * time.Second).Execute(&cmd)
+	if err == nil || !strings.Contains(err.Error(), "timed out") {
+		t.Fatalf("expected timeout, got %v, stderr %q", err, out.Stderr)
+	}
+	if _, err := os.Stat(filepath.Join(tmp, "started")); err != nil {
+		t.Fatalf("transport never started: %v", err)
+	}
+	entries, err := os.ReadDir(tmp)
+	requireNoError(t, err)
+	for _, entry := range entries {
+		if strings.HasPrefix(entry.Name(), "publication-config-") {
+			t.Errorf("worker left %s after timeout", entry.Name())
+		}
+	}
+}
+
 func TestWorkspacePublicationReadsIdentityAndRefsFromOneConfiguration(t *testing.T) {
+	testPublicationEndpoint(t, false)
+}
+
+// Editing the checkout after Git verifies the URL must never let another
+// repository's refs count as proof of publication (#3190, #3303).
+func testPublicationEndpoint(t *testing.T, clone bool) {
 	for _, mode := range []string{"remote-url", "insteadof"} {
 		t.Run(mode, func(t *testing.T) {
-			checkout, accepted, _, _ := transportOnlyCheckout(t, "local")
+			checkout, accepted, published, _ := transportOnlyCheckout(t, "local")
 			evil := filepath.Join(filepath.Dir(checkout), "evil.git")
 			store.TestGit(checkout, []string{"init", "-q", "--bare", evil})
 			store.TestGit(checkout, []string{"-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "only on evil"})
 			head := strings.TrimSpace(store.TestGit(checkout, []string{"rev-parse", "HEAD"}))
 			store.TestGit(checkout, []string{"push", "-q", evil, "HEAD:refs/heads/main"})
 
-			project := core.ProjectBundleSnapshot{
-				Bundle:         core.ProjectBundle{Repositories: []core.ProjectRepository{{ID: "app", Local: &checkout}}},
-				NetworkSources: map[string]core.NetworkGitSource{"app": {FetchURL: accepted}},
-			}
-			evidence := map[string][]publicationEvidence{"app": {{origin: accepted, heads: []string{head}}}}
 			executor := &publicationConfigEditor{edit: func() {
 				if mode == "remote-url" {
 					store.TestGit(checkout, []string{"config", "remote.origin.url", "fakehost:evil.git"})
@@ -203,6 +239,19 @@ func TestWorkspacePublicationReadsIdentityAndRefsFromOneConfiguration(t *testing
 					t.Fatalf("edited origin resolves to %q, want fakehost:%s", got, evil)
 				}
 			}}
+			if clone {
+				refs, err := core.PublicationProbe{Repository: checkout}.Run(executor, accepted)
+				requireNoError(t, err)
+				if executor.edit != nil || !strings.Contains(string(refs), published+"\trefs/heads/main") || strings.Contains(string(refs), head) {
+					t.Fatalf("expected only the verified origin's refs, got %q", refs)
+				}
+				return
+			}
+			project := core.ProjectBundleSnapshot{
+				Bundle:         core.ProjectBundle{Repositories: []core.ProjectRepository{{ID: "app", Local: &checkout}}},
+				NetworkSources: map[string]core.NetworkGitSource{"app": {FetchURL: accepted}},
+			}
+			evidence := map[string][]publicationEvidence{"app": {{origin: accepted, heads: []string{head}}}}
 			err := checkWorkspacePublication(executor, &project, evidence)
 			if executor.edit != nil {
 				t.Fatal("publication check never read the advertisement")
@@ -252,4 +301,72 @@ func TestWorkspacePublicationReachesALegacyRemoteByItsURL(t *testing.T) {
 	}
 	evidence := map[string][]publicationEvidence{"app": {{origin: accepted, heads: []string{head}}}}
 	requireNoError(t, checkWorkspacePublication(core.ProcessExecutor{}, &project, evidence))
+}
+
+type checkpointConfigEditor struct {
+	core.ProcessExecutor
+	edit          func()
+	listed        string
+	shallowFailed bool
+}
+
+func (e *checkpointConfigEditor) Execute(cmd *core.CommandSpec) (core.CommandOutput, error) {
+	out, err := e.ProcessExecutor.Execute(cmd)
+	if cmd.Purpose == "list checkpoint source refs" && err == nil && out.Status == 0 {
+		e.listed = string(out.Stdout)
+		if e.edit != nil {
+			e.edit()
+			e.edit = nil
+		}
+	}
+	if slices.Contains(cmd.Args, "--depth=1") && out.Status != 0 {
+		e.shallowFailed = true
+	}
+	return out, err
+}
+
+// The history retry must still contact the source that advertised the tips,
+// even if the checkout's origin changes in between (#3303).
+func TestCheckpointHistoryRetryKeepsAdvertisedSource(t *testing.T) {
+	for _, mode := range []string{"GIT_TEMPLATE_DIR", "init.templateDir"} {
+		t.Run(mode, func(t *testing.T) {
+			checkout, accepted, head, next := transportOnlyCheckout(t, "local")
+			t.Setenv("GIT_SSH", "false") // Never use real SSH if the retry loses core.sshCommand.
+			root := filepath.Dir(checkout)
+			store.TestGit(root, []string{"init", "-q", "--bare", "other.git"})
+			template := filepath.Join(root, "template")
+			requireNoError(t, os.MkdirAll(template, 0o755))
+			requireNoError(t, os.WriteFile(filepath.Join(template, "config"), []byte("[remote \"origin\"]\n\turl = fakehost:other.git\n"), 0o644))
+			if mode == "GIT_TEMPLATE_DIR" {
+				t.Setenv("GIT_TEMPLATE_DIR", template)
+			}
+			executor := &checkpointConfigEditor{edit: func() {
+				store.TestGit(checkout, []string{"remote", "set-url", "origin", "fakehost:other.git"})
+				if mode == "init.templateDir" {
+					store.TestGit(checkout, []string{"config", "--global", "init.templateDir", template})
+				}
+				// Force the shallow fetch to fail. Both commits remain reachable via topic.
+				store.TestGit(filepath.Join(root, "remote.git"), []string{"update-ref", "-d", "refs/heads/main"})
+			}}
+			tip := strings.Repeat("a", 40)
+			archived := checkpoint.CheckpointRepositoryBundle{
+				Metadata:        core.RepositoryMetadata{HeadCommit: tip},
+				CommittedBundle: []byte("# v2 git bundle\n-" + head + " main\n-" + next + " topic\n" + tip + " HEAD\n\nPACKnot-read"),
+			}
+			missing, found, err := checkpointSourceMissingCommit(&core.ProjectRepository{Local: &checkout}, &core.NetworkGitSource{FetchURL: accepted}, &archived, executor, core.FixedGithubToken(nil))
+			if executor.edit != nil {
+				t.Fatalf("source listing did not trigger the origin mutation, got %v", err)
+			}
+			if !strings.Contains(executor.listed, next) {
+				t.Fatalf("source listing from the advertised repository omitted %s: %q", next, executor.listed)
+			}
+			if !executor.shallowFailed {
+				t.Fatalf("expected the shallow fetch to fail before the history retry, got %v", err)
+			}
+			requireNoError(t, err)
+			if found {
+				t.Fatalf("missing commit %s", missing)
+			}
+		})
+	}
 }

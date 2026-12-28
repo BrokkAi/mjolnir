@@ -79,6 +79,7 @@ func DetachCodexAuthSymlink(workerRoot string) (bool, error) {
 //
 // Rust derives: Debug, Clone, Serialize, Deserialize
 type StagedConfigRewriteSpec struct {
+	configAlias     string             // Derived from the store rewrite spec on the receiver.
 	OldConfigRoot   string             `json:"old_config_root"`
 	NewConfigRoot   string             `json:"new_config_root"`
 	OldHome         string             `json:"old_home"`
@@ -87,6 +88,13 @@ type StagedConfigRewriteSpec struct {
 	SourceSSH       core.SshConnection `json:"source_ssh"`
 	// Every old template ID and local kind recorded by the store inventory.
 	HistoricalLocalTemplates map[string]map[string]struct{} `json:"historical_local_templates"`
+}
+
+func (s *StagedConfigRewriteSpec) migrationPaths() core.MigrationPaths {
+	return core.MigrationPaths{
+		OldConfig: s.OldConfigRoot, ConfigAlias: s.configAlias, NewConfig: s.NewConfigRoot,
+		OldHome: s.OldHome, NewHome: s.NewHome,
+	}
 }
 
 // stagedConfigRewriteSpecWire is the spec as serde writes it: the kinds of
@@ -176,10 +184,10 @@ func ownedSSHConnection(ssh core.SshConnection) core.SshConnection {
 func relocateSSHPaths(identityFile **string, args []string, spec *StagedConfigRewriteSpec) {
 	if *identityFile != nil {
 		identity := **identityFile
-		core.RelocateSSHIdentityPath(&identity, spec.OldConfigRoot, spec.NewConfigRoot, spec.OldHome, spec.NewHome)
+		spec.migrationPaths().RelocateSSHIdentityPath(&identity)
 		*identityFile = &identity
 	}
-	core.RelocateSSHArgs(args, spec.OldConfigRoot, spec.NewConfigRoot, spec.OldHome, spec.NewHome)
+	spec.migrationPaths().RelocateSSHArgs(args)
 }
 
 // Add a machine for the source and equivalent SSH templates while keeping
@@ -198,9 +206,9 @@ func RewriteStagedConfigAndFiles(sourceConfigPath string, outputConfigPath strin
 	config := loaded.WithLocalTargets()
 	sourceSSH := ownedSSHConnection(spec.SourceSSH)
 	if sourceSSH.IdentityFile != nil {
-		core.RelocateEc2Path(sourceSSH.IdentityFile, spec.OldConfigRoot, spec.NewConfigRoot)
+		spec.migrationPaths().RelocateEc2Path(sourceSSH.IdentityFile)
 	}
-	core.RelocateEc2SSHArgs(sourceSSH.ExtraArgs, spec.OldConfigRoot, spec.NewConfigRoot)
+	spec.migrationPaths().RelocateEc2SSHArgs(sourceSSH.ExtraArgs)
 	if spec.SourceMachineID.IsLocal() {
 		return nil, errors.New("source machine ID must differ from local")
 	}
@@ -364,12 +372,11 @@ func RewriteStagedConfigAndFiles(sourceConfigPath string, outputConfigPath strin
 		}
 	}
 	for id, profile := range config.Profiles {
-		managed := profile.Kind.ManagedProfileHomeIn(spec.OldConfigRoot, id)
 		expandedHome, err := core.ExpandHome(profile.Home, &spec.OldHome)
 		if err != nil {
 			return nil, err
 		}
-		if core.PathEqual(expandedHome, managed) {
+		if managedProfileHome(profile.Kind, id, expandedHome, spec.OldConfigRoot, spec.configAlias) {
 			profile.Home = profile.Kind.ManagedProfileHomeIn(spec.NewConfigRoot, id)
 		} else if relative, ok := core.StripNormalPrefix(expandedHome, spec.OldHome); ok {
 			profile.Home = core.PathPush(spec.NewHome, relative)
@@ -382,7 +389,7 @@ func RewriteStagedConfigAndFiles(sourceConfigPath string, outputConfigPath strin
 			return err
 		}
 		*path = expanded
-		core.RelocateSSHIdentityPath(path, spec.OldConfigRoot, spec.NewConfigRoot, spec.OldHome, spec.NewHome)
+		spec.migrationPaths().RelocateSSHIdentityPath(path)
 		return nil
 	}
 	if config.Github.SessionTokenPath != nil {

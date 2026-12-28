@@ -2,6 +2,8 @@ package daemon
 
 import (
 	"context"
+	"errors"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -627,6 +629,247 @@ func TestEc2ReplacementFencingDrainsUnparkAndBorrowedCreate(t *testing.T) {
 		if err != nil || s == nil || s.State != want || s.Target != nil {
 			t.Fatalf("%s: %#v %v", id, s, err)
 		}
+	}
+}
+
+func TestEc2ReplacementFencingInterruptsCommittedBorrowers(t *testing.T) {
+	if !inIsolatedParkedTest(t) {
+		return
+	}
+	installIsolatedWriter(t)
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	row := core.Ec2HostReplacementRecord{TargetName: "host", ReplacementID: "replacement", OldOperation: "old", Phase: core.Ec2ReplacementPhaseFencing, StartedAt: "2026-01-01T00:00:00Z", UpdatedAt: "2026-01-01T00:00:00Z"}
+	if _, _, err := store.ClaimEc2HostReplacement(row); err != nil {
+		t.Fatal(err)
+	}
+	identity := "/ec2/old/id_ed25519"
+	parent := ec2PodmanTestSession(identity, "parent-owner", strings.Repeat("a", 64), core.SessionStateRunning, nil)
+
+	if err := store.SaveSession(&parent); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.PublishGeneration(parent.ID, 1, 1, "build", store.MirrorManifestSHA256([]byte("{}")), false); err != nil {
+		t.Fatal(err)
+	}
+	for id, status := range map[string]core.SessionState{"parking-child": core.SessionStateRunning, "cleaning-child": core.SessionStateStartupCleanup} {
+		child := ec2PodmanTestSession(identity, id, strings.Repeat("a", 64), status, &parent.ID)
+		relation := runtimeTestSubagent(id, parent.ID)
+		if err := store.SaveSubagentSession(&child, &relation); err != nil {
+			t.Fatal(err)
+		}
+	}
+	state := testRuntimeStateLoadingTheStore(t)
+	bin := t.TempDir()
+	stopping := filepath.Join(bin, "stopping")
+	core.InstallScriptOnlyFake(bin, "ssh", "#!/bin/sh\ntouch "+core.PosixQuote(filepath.ToSlash(stopping))+"\nexec sleep 600\n")
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	if err := state.startStartupCleanup(ctx, "cleaning-child", &cleanupRetry{}); err != nil {
+		t.Fatal(err)
+	}
+	pollDaemonTest(t, parkTestTimeout, "cleanup stop", func() bool { _, err := os.Stat(stopping); return err == nil })
+	started := make(chan struct{})
+	type parkResult struct {
+		outcome daemonLifecycleResult
+		err     error
+	}
+	parkDone := make(chan parkResult, 1)
+	go func() {
+		res, err := state.runHousekeepingPark(ctx, "parking-child", func(_ context.Context, _ *RuntimeState, _ string, control LifecycleControl, _ core.SessionAdmission) (daemonLifecycleResult, error) {
+			wait, finish := core.CommandExecutorCancellationContext(ctx, control.executor(), "park")
+			close(started)
+			<-wait.Done()
+			err := wait.Err()
+			finish(&err)
+			return nil, err
+		})
+		parkDone <- parkResult{outcome: res, err: err}
+	}()
+	select {
+	case <-started:
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+	for _, id := range []string{"parking-child", "cleaning-child"} {
+		control := withOwner(state, func(owner *runtimeStateOwner) LifecycleControl {
+			active := owner.lifecycle[id]
+			if active.requestCancel(id, "person") {
+				t.Errorf("%s accepted person cancellation", id)
+			}
+			return active.control
+		})
+		if !control.isCommitted() || control.Cancelled.Load() {
+			t.Fatalf("%s allowed person cancellation", id)
+		}
+		defer func() {
+			if !control.interruptedForDeadHost() {
+				t.Errorf("%s not interrupted", id)
+			}
+		}()
+	}
+	summary, err := state.fenceConfirmedDeadEc2Host(ctx, row, identity)
+	if err != nil || len(summary.FencedSessions) != 3 || len(summary.SkippedSessions) != 0 {
+		t.Fatalf("summary: %#v %v", summary, err)
+	}
+	pr := <-parkDone
+	parked, ok := pr.outcome.(daemonLifecycleResultPark)
+	if pr.err != nil || !ok || parked.value != core.ParkOutcomeNotRunning || parked.refused != idleParkNotRunning {
+		t.Fatalf("housekeeping park outcome: %#v %v", pr.outcome, pr.err)
+	}
+	replacement, err := store.LoadEc2HostReplacement(row.TargetName)
+	if err != nil || len(replacement.SessionsToResume) != 1 || replacement.SessionsToResume[0].SessionID != parent.ID {
+		t.Fatalf("resume: %#v %v", replacement, err)
+	}
+	for id, want := range map[string]core.SessionState{parent.ID: core.SessionStateError, "parking-child": core.SessionStateLost, "cleaning-child": core.SessionStateLost} {
+		s, err := store.ReadDurableSessionRecord(id)
+		if err != nil || s == nil || s.State != want || s.Target != nil || (s.LastError != nil && strings.Contains(*s.LastError, "startup cleanup failed")) {
+			t.Fatalf("%s: %#v %v", id, s, err)
+		}
+		notices, err := store.LoadSessionNotices(id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, n := range notices {
+			if strings.Contains(n.Text, "park failed") || strings.Contains(n.Text, "Cleanup after the failed launch did not finish") {
+				t.Errorf("unexpected notice: %s", n.Text)
+			}
+		}
+	}
+}
+
+type deadHostCleanupTestExecutor struct {
+	core.CancellableProcessExecutor
+	err error
+}
+
+func (e *deadHostCleanupTestExecutor) Execute(*core.CommandSpec) (core.CommandOutput, error) {
+	return core.CommandOutput{}, e.err
+}
+
+func TestDeadHostInterruptPreservesIndependentParkAndCleanupFailures(t *testing.T) {
+	if !inIsolatedParkedTest(t) {
+		return
+	}
+	installIsolatedWriter(t)
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	identity := "/ec2/old/id_ed25519"
+	parent := ec2PodmanTestSession(identity, "parent-owner", strings.Repeat("a", 64), core.SessionStateRunning, nil)
+	if err := store.SaveSession(&parent); err != nil {
+		t.Fatal(err)
+	}
+	child := ec2PodmanTestSession(identity, "failing-child", strings.Repeat("a", 64), core.SessionStateRunning, &parent.ID)
+	relation := runtimeTestSubagent(child.ID, parent.ID)
+	if err := store.SaveSubagentSession(&child, &relation); err != nil {
+		t.Fatal(err)
+	}
+	state := testRuntimeStateLoadingTheStore(t)
+
+	// Pure dead-host cancellation normalizes both child and top-level housekeeping parks.
+	res, err := state.runHousekeepingPark(ctx, parent.ID, func(_ context.Context, _ *RuntimeState, _ string, control LifecycleControl, _ core.SessionAdmission) (daemonLifecycleResult, error) {
+		control.interruptForDeadHost("EC2 Spot host was terminated")
+		return nil, context.Canceled
+	})
+	parked, ok := res.(daemonLifecycleResultPark)
+	if err != nil || !ok || parked.value != core.ParkOutcomeNotRunning || parked.refused != idleParkNotRunning {
+		t.Fatalf("top-level dead-host housekeeping park: %#v %v", res, err)
+	}
+
+	// Independent and mixed errors survive dead-host interruption with their notice.
+	for name, injected := range map[string]error{
+		"independent": errors.New("store write failed"),
+		"mixed":       errors.Join(context.Canceled, errors.New("store write failed")),
+	} {
+		t.Run("park-"+name, func(t *testing.T) {
+			_, err := state.runHousekeepingPark(ctx, child.ID, func(_ context.Context, _ *RuntimeState, _ string, control LifecycleControl, _ core.SessionAdmission) (daemonLifecycleResult, error) {
+				control.interruptForDeadHost("EC2 Spot host was terminated")
+				return nil, injected
+			})
+			var dead *parkDeadEc2Host
+			if err == nil || errors.As(err, &dead) || !strings.Contains(err.Error(), "store write failed") {
+				t.Fatalf("park failure masked: %v", err)
+			}
+			notices, err := store.LoadSessionNotices(child.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			found := false
+			for _, n := range notices {
+				if strings.Contains(n.Text, "park failed") {
+					found = true
+					break
+				}
+			}
+			if !found {
+				t.Fatalf("expected park failure notice, got %#v", notices)
+			}
+		})
+	}
+
+	// Borrowed startup cleanup keeps independent and mixed failures visible even
+	// when dead-host cancellation is set, while pure cancellation and shutdown
+	// leave the pending record untouched.
+	for _, tc := range []struct {
+		id           string
+		err          error
+		shutdown     bool
+		expectRecord bool
+	}{
+		{"cleanup-independent", errors.New("ssh exit 255"), false, true},
+		{"cleanup-mixed", errors.Join(context.Canceled, errors.New("ssh exit 255")), false, true},
+		{"cleanup-cancelled", core.OperationCancelled("stopped"), false, false},
+		{"cleanup-shutdown", errors.New("shutdown rollback text"), true, false},
+	} {
+		t.Run(tc.id, func(t *testing.T) {
+			c := ec2PodmanTestSession(identity, tc.id, strings.Repeat("a", 64), core.SessionStateStartupCleanup, &parent.ID)
+			rel := runtimeTestSubagent(c.ID, parent.ID)
+			if err := store.SaveSubagentSession(&c, &rel); err != nil {
+				t.Fatal(err)
+			}
+			if err := state.ReloadController(ctx); err != nil {
+				t.Fatal(err)
+			}
+			var cleanupErr error
+			_, _ = state.runLifecycle(ctx, c.ID, lifecycleKindStartupCleanup, func(ctx context.Context, _ *RuntimeState, sessionID string, control LifecycleControl, _ core.SessionAdmission) (daemonLifecycleResult, error) {
+				loaded, err := controller.ControllerLoad()
+				if err != nil {
+					return nil, err
+				}
+				if tc.shutdown {
+					control.interrupt()
+				} else {
+					control.interruptForDeadHost("EC2 Spot host was terminated")
+				}
+				exec := &deadHostCleanupTestExecutor{CancellableProcessExecutor: control.executor(), err: tc.err}
+				cleanupErr = loaded.CleanupFailedStartupControlled(ctx, sessionID, exec, nil)
+				return daemonLifecycleResultDone{}, cleanupErr
+			})
+			if !errors.Is(cleanupErr, core.ErrRetryScheduled) {
+				t.Fatalf("expected retry scheduled, got %v", cleanupErr)
+			}
+			got, err := store.ReadDurableSessionRecord(c.ID)
+			if err != nil || got == nil {
+				t.Fatalf("load session: %#v %v", got, err)
+			}
+			hasFailed := got.LastError != nil && strings.Contains(*got.LastError, "startup cleanup failed")
+			if hasFailed != tc.expectRecord {
+				t.Fatalf("last_error=%v, expectRecord=%v", got.LastError, tc.expectRecord)
+			}
+			notices, err := store.LoadSessionNotices(c.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			hasNotice := false
+			for _, n := range notices {
+				if strings.Contains(n.Text, "Cleanup after the failed launch did not finish") {
+					hasNotice = true
+					break
+				}
+			}
+			if hasNotice != tc.expectRecord {
+				t.Fatalf("cleanup notice=%v, expectRecord=%v (notices=%#v)", hasNotice, tc.expectRecord, notices)
+			}
+		})
 	}
 }
 
