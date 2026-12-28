@@ -1335,33 +1335,61 @@ func (r *RuntimeState) runtimeChangesForSubagentParents(ctx context.Context, cur
 	}
 }
 
-// Read a send against the same immutable records that name sessions in the
-// dashboard. Delivery owns exact ID, prefix and hidden-session semantics.
-func messageNames(state *core.StateState) func(string) string {
-	return func(requested string) string {
-		id, err := resolveSessionTarget(state, targetResolutionScopeAgentPeer{}, strings.TrimSpace(requested))
+// A page shares one snapshot. Stored reads load it only if a send needs
+// a name. LoadState uses the committed writer in the daemon and the local
+// database in the terminal, whose runtime feed omits out-of-scope children.
+type messageNames struct {
+	state *core.StateState
+	err   error
+}
+
+func (m *messageNames) name(item *core.TranscriptItem) *core.TranscriptItem {
+	return transcript.WithMessageNames(item, func(requested string) string {
+		if m.state == nil {
+			var state core.StateState
+			state, m.err = store.LoadState()
+			m.state = &state
+		}
+		if m.err != nil {
+			return ""
+		}
+		// Delivery owns exact ID, prefix and hidden-session semantics.
+		requested = strings.TrimSpace(requested)
+		id, err := resolveSessionTarget(m.state, targetResolutionScopeAgentPeer{}, requested)
 		if err != nil {
 			return ""
 		}
-		record := state.Sessions.Index(id)
+		record := m.state.Sessions.Index(id)
 		if record.IsNamedByID() {
 			return ""
 		}
+		// A legacy prefix may now identify a different, newer session.
+		if len(requested) < len(id) && item.CreatedAtMs > 0 {
+			created, ok := core.ParseChronoRFC3339(record.CreatedAt)
+			if !ok || created.UnixMilli() > item.CreatedAtMs {
+				return ""
+			}
+		}
 		return record.MessageName()
+	})
+}
+
+func (m *messageNames) apply(items []*core.TranscriptItem) {
+	for i, item := range items {
+		items[i] = m.name(item)
 	}
 }
 
-func nameMessageItems(items []*core.TranscriptItem, state *core.StateState) {
-	resolve := messageNames(state)
-	for i, item := range items {
-		items[i] = transcript.WithMessageNames(item, resolve)
-	}
+func nameStoredMessages(items []*core.TranscriptItem) error {
+	var names messageNames
+	names.apply(items)
+	return names.err
 }
 
 func namedTail(tail wiretypes.SessionTail, state *core.StateState) wiretypes.SessionTail {
-	resolve := messageNames(state)
+	names := messageNames{state: state}
 	for key, row := range tail.Items.All() {
-		if named := transcript.WithMessageNames(*row, resolve); named != *row {
+		if named := names.name(*row); named != *row {
 			tail.Items.Insert(key, named)
 		}
 	}
@@ -1379,7 +1407,7 @@ func (h *runtimeHistory) nameMessages(full *wiretypes.RuntimeProjection) {
 	state := core.StateState{Sessions: full.Records, Subagents: full.Subagents}
 	named := h.full.Transcripts
 	sameName := func(a, b *core.SessionRecord) bool {
-		return a.IsNamedByID() == b.IsNamedByID() && a.MessageName() == b.MessageName()
+		return a.CreatedAt == b.CreatedAt && a.IsNamedByID() == b.IsNamedByID() && a.MessageName() == b.MessageName()
 	}
 	sameVisibility := func(a, b *core.SubagentMetadata) bool {
 		return a.Kind.IsHiddenFromAgents() == b.Kind.IsHiddenFromAgents()

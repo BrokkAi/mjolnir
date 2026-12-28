@@ -34,6 +34,7 @@ func SpawnRemoteDashboardWorkerPoller(workspaceID string, bootstrap wiretypes.Ru
 	if err != nil {
 		return daemonfeed.RemoteDashboardWorkerPoller{}, err
 	}
+	channels.Control.NameHistoryMessages = nameStoredMessages
 	metadata := &bootstrap.Projection.Metadata
 	alerts := async.NewUnbounded[daemonfeed.AlertBatch]()
 	if err := alerts.Send(daemonfeed.AlertBatch{Sequence: metadata.AlertHighSequence, Events: nil}); err != nil {

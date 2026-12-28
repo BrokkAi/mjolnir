@@ -195,7 +195,8 @@ func mjolnirOutputTargetFor(rawOutput json.RawMessage, content []acp.ToolCallCon
 	objects := core.UnwrapMCPResultObjects(rawOutput, callContentTexts(content))
 	switch tool.CanonicalTitle() {
 	case "mj-agents.send_message":
-		target, _, _ := sendMessageOutputTarget(objects, nil, nil)
+		recipients := messageRecipients(objects, nil, false)
+		target, _ := formatMessageRecipients(recipients, nil)
 		return target
 	case "mj-util.gh_subscribe":
 		return ghSubscribeOutputTarget(objects)
@@ -273,9 +274,13 @@ func WithMessageNames(item *core.TranscriptItem, resolve func(string) string) *c
 		return item
 	}
 
-	args := mjolnirRawArgs(call.RawInput)
-	objects := core.UnwrapMCPResultObjects(call.RawOutput, callContentTexts(call.Content))
-	target, live, fromOutput := sendMessageOutputTarget(objects, args, resolve)
+	var recipients core.MessageRecipients
+	if p := body.Presentation; p != nil && p.MessageRecipients != nil {
+		recipients = *p.MessageRecipients
+	} else {
+		recipients = callMessageRecipients(&call)
+	}
+	target, live := formatMessageRecipients(recipients, resolve)
 	if !live || target == "" {
 		return item
 	}
@@ -285,7 +290,7 @@ func WithMessageNames(item *core.TranscriptItem, resolve func(string) string) *c
 	}
 	p.Summary = verb
 	p.SummaryVersion = ToolSummaryVersion
-	p = finishMjSummary(p, verb, target, "", fromOutput)
+	p = finishMjSummary(p, verb, target, "", recipients.FromOutput)
 	if p.Summary == verb {
 		return item
 	}
@@ -308,72 +313,91 @@ func messageRecipientID(entry map[string]any) string {
 	return ""
 }
 
-func sendMessageOutputTarget(objects []map[string]any, args map[string]any, resolve func(string) string) (target string, live, fromOutput bool) {
+func callMessageRecipients(call *acp.ToolCall) core.MessageRecipients {
+	objects := core.UnwrapMCPResultObjects(call.RawOutput, callContentTexts(call.Content))
+	return messageRecipients(objects, mjolnirRawArgs(call.RawInput), true)
+}
+
+// Recorded summaries prefer titled output and otherwise use the input.
+// For live names an output ID alone is authoritative, even without a title.
+func messageRecipients(objects []map[string]any, args map[string]any, live bool) core.MessageRecipients {
 	for _, object := range objects {
 		results, _ := object["results"].([]any)
 		title, _ := object["session_title"].(string)
-		if len(results) == 0 && title == "" && (resolve == nil || messageRecipientID(object) == "") {
+		if len(results) == 0 && title == "" && (!live || messageRecipientID(object) == "") {
 			continue
 		}
-		target, live, fromOutput = sendMessageNames(object, results, args, resolve)
-		if target != "" || (resolve != nil && fromOutput) {
-			return target, live, fromOutput
+		r, titled := collectRecipients(object, results, args)
+		if titled || (live && r.FromOutput) {
+			return r
 		}
 	}
-	return sendMessageNames(nil, nil, args, resolve)
+	r, _ := collectRecipients(nil, nil, args)
+	return r
 }
 
-func sendMessageNames(object map[string]any, results []any, args map[string]any, resolve func(string) string) (target string, live, fromOutput bool) {
+func recipientLabelLimit(batch bool) int {
+	if batch {
+		return 48
+	}
+	return 64
+}
+
+func collectRecipients(object map[string]any, results []any, args map[string]any) (r core.MessageRecipients, titled bool) {
 	ids, _ := args["session_ids"].([]any)
-	limit := 48
-	if len(ids) == 0 && len(results) == 0 {
-		limit = 64
+	r.Batch = len(ids) != 0 || len(results) != 0
+	if !r.Batch {
 		results = []any{object}
 		ids = []any{args["session_id"]}
 	}
-	var names []string
-	titled := false
-	for i := 0; i < max(len(results), len(ids)); i++ {
+	r.Count = max(len(results), len(ids))
+	for i := range r.Count {
 		var entry map[string]any
 		if i < len(results) {
 			entry, _ = results[i].(map[string]any)
 		}
 		id := messageRecipientID(entry)
-		fromOutput = fromOutput || id != ""
+		r.FromOutput = r.FromOutput || id != ""
 		if id == "" && i < len(ids) {
 			id, _ = ids[i].(string)
 		}
-		var name string
-		if id != "" && resolve != nil {
-			name = safeLabel(resolve(id), limit)
-			live = live || name != ""
-		}
-		if name == "" {
-			title, _ := entry["session_title"].(string)
-			name = safeLabel(title, limit)
-			fromOutput = fromOutput || name != ""
-		}
-		if name != "" {
-			titled = true
+		fallback, _ := shortSessionID(id)
+		if accepted, ok := entry["accepted"].(bool); ok && !accepted {
+			r.FromOutput = true
+			id = ""
 		} else {
-			name, _ = shortSessionID(id)
+			id = safeShortToken(id, 128)
+			title, _ := entry["session_title"].(string)
+			if name := safeLabel(title, recipientLabelLimit(r.Batch)); name != "" {
+				titled, r.FromOutput = true, true
+				fallback = name
+			}
+		}
+		if i < len(r.First) {
+			r.First[i] = core.MessageRecipient{ID: id, Fallback: fallback}
+		}
+	}
+	return r, titled
+}
+
+func formatMessageRecipients(r core.MessageRecipients, resolve func(string) string) (target string, live bool) {
+	var names []string
+	for _, recipient := range r.First {
+		name := recipient.Fallback
+		if recipient.ID != "" && resolve != nil {
+			if current := safeLabel(resolve(recipient.ID), recipientLabelLimit(r.Batch)); current != "" {
+				name, live = current, true
+			}
 		}
 		if name != "" {
 			names = append(names, name)
 		}
 	}
-	if titled {
-		target = formatRecipientList(names)
+	target = strings.Join(names, ", ")
+	if r.Count > len(r.First) && target != "" {
+		target += fmt.Sprintf(" +%d", r.Count-len(r.First))
 	}
-	return target, live, fromOutput
-}
-
-// formatRecipientList shows the first two names and counts the rest.
-func formatRecipientList(names []string) string {
-	if len(names) <= 2 {
-		return strings.Join(names, ", ")
-	}
-	return strings.Join(names[:2], ", ") + fmt.Sprintf(" +%d", len(names)-2)
+	return target, live
 }
 
 // SafeSessionTitle is a session title fit for a summary: one line of at

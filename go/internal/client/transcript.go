@@ -1188,14 +1188,6 @@ func RichPresentationKeyWithDisplay(entries []core.ChatEntry, collapse []EntryCo
 		binary.LittleEndian.PutUint64(encoded[:], seq)
 		digest.Write(encoded[:])
 	}
-	// A live recipient rename changes an existing row without advancing
-	// the sender's update cursor. Ask browsers to replace that rendering.
-	for i := range entries {
-		if summary := entries[i].ToolSummary; summary != nil && strings.HasPrefix(*summary, "mj_send_message ") {
-			writeSeq(entries[i].StartSeq)
-			digest.Write([]byte(*summary))
-		}
-	}
 	index := 0
 	for index < len(entries) {
 		if entries[index].AwaitingApproval && entries[index].StartSeq > lastCompactionSeq && display.Layout == core.ToolOutputGrouped {

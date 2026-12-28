@@ -350,12 +350,7 @@ func startAPI(ctx context.Context, listener net.Listener, loopbackToken string, 
 					}
 					for id, tail := range transcripts.Changes(published.Transcripts, wiretypes.SessionTailEqual) {
 						if record := published.Records.GetShared(id); tail != nil && record != nil && record.State.IsActive() {
-							// A recipient rename can change the sender's display
-							// without advancing its journal. Retire any old render.
-							if old := transcripts.GetShared(id); old != nil && conversationProjectionKeyOf(&old.Header) == conversationProjectionKeyOf(&tail.Header) {
-								conversationProjections.forget(id)
-							}
-							conversationProjections.enqueue(tail)
+							conversationProjections.enqueuePublication(transcripts.GetShared(id), tail)
 						} else {
 							conversationProjections.forget(id)
 						}
@@ -408,7 +403,7 @@ func startAPI(ctx context.Context, listener net.Listener, loopbackToken string, 
 							break loop
 						}
 						tail := published.Transcripts.GetShared(sessionID)
-						if conversationProjections.retryAfterRejection(sessionID, key, tail) {
+						if conversationProjections.retryAfterRejection(sessionID, key, transcripts.GetShared(sessionID), tail) {
 							transcripts.Insert(sessionID, *tail)
 						}
 					}

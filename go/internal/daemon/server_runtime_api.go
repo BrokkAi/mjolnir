@@ -6728,16 +6728,6 @@ func (a *ApiBackend) StartStatus(ctx context.Context, sessionID string) (session
 	return a.exports.StartupStatus(ctx, sessionID)
 }
 
-// Stored pages are separate from the runtime tail. The daemon writer already
-// publishes an immutable copy of the same session records for these reads.
-func nameStoredMessages(items []*core.TranscriptItem) error {
-	committed, err := store.WriterCommittedState()
-	if err == nil && committed != nil {
-		nameMessageItems(items, &committed.State)
-	}
-	return err
-}
-
 func (a *ApiBackend) TranscriptHistory(ctx context.Context, sessionID string, before *core.TranscriptCursor) (core.TranscriptHistoryPage, error) {
 	page, err := a.SubagentBackendDefaults.TranscriptHistory(ctx, sessionID, before)
 	if err == nil {

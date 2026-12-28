@@ -5,6 +5,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/l10n"
@@ -142,5 +143,69 @@ func TestASessionPreviewClipsALongLineBeforeTrimmingIt(t *testing.T) {
 	}
 	if spanish[3] != preview.lines[3] {
 		t.Errorf("Spanish message preview %q", spanish[3])
+	}
+}
+
+func TestBrowserSendPresentationKey(t *testing.T) {
+	if isolateRuntimeFeedTest(t, daemonTestsModule) {
+		return
+	}
+	const id = "session"
+	records := core.NewStateState()
+	records.EnvironmentOwners.Insert(id, id)
+	records.Sessions.Insert(id, feedRecord(id, core.SessionStateRunning))
+	state := testRuntimeStateHolding(t, records)
+	gen, release := state.acquireBrowserConversations()
+	defer release()
+	results, completed := async.NewMpsc[conversationProjectionResult](1)
+	dispatcher := newConversationProjectionDispatcher(results, projectionShutdown(t))
+	dispatcher.clear(gen)
+	var previous *wiretypes.SessionTail
+	project := func(ordinal uint64, status, name string) string {
+		t.Helper()
+		m := core.MaterializedSessionEmpty(id)
+		m.AppliedEventOrdinal = ordinal
+		if name != "" {
+			output := "null"
+			if status == "completed" {
+				output = `{"session_id":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","status":"accepted","via":"mailbox"}`
+			}
+			call := core.OpaqueToolCallFromValue(json.RawMessage(`{"toolCallId":"send","title":"mj-agents.send_message","status":"` + status + `","rawInput":{"session_id":"bbbbbbbb"},"rawOutput":` + output + `}`))
+			p := &core.ToolCallPresentation{Summary: "mj_send_message bbbbbbbb", SummaryVersion: 18, SourceKind: core.ToolSummarySourceKindRawInput}
+			m.Transcript = []*core.TranscriptItem{{StableID: "tool:send", Position: 1, LastChangedAtMs: int64(ordinal), Body: core.TranscriptBodyTool{Call: call, Presentation: p}}}
+		}
+		tail := sessionTailForTest(m)
+		feedWithOwner(state, func(owner *runtimeStateOwner) { owner.transcripts.Insert(id, *tail) })
+		recipient := feedRecord("bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", core.SessionStateRunning)
+		recipient.SessionTitleOverride = new(name)
+		records.Sessions.Insert(recipient.ID, recipient)
+		published := namedTail(*tail, &records)
+		dispatcher.enqueuePublication(previous, &published)
+		previous = &published
+		_, key, view, ok := dispatcher.finish(nextConversationProjection(t, completed, status), true)
+		if !ok || state.installBrowserConversation(id, key, view, gen) != nil {
+			t.Fatal("projection rejected")
+		}
+		got, err := state.projectBrowserConversation(t.Context(), t.Context(), id)
+		if err != nil || got == nil {
+			t.Fatalf("browser read: %v %v", got, err)
+		}
+		if name != "" && len(got.Entries) != 1 {
+			t.Fatalf("got %d rows, want one send", len(got.Entries))
+		}
+		if name != "" && (len(got.Entries[0].Lines) == 0 || got.Entries[0].Lines[0] != "mj_send_message "+name) {
+			t.Fatalf("want current recipient %q, got %+v", name, got.Entries[0].Lines)
+		}
+		return got.PresentationKey
+	}
+	before := project(1, "", "")
+	send := project(2, "in_progress", "bbbbbbbb")
+	result := project(3, "completed", "Investigate CI")
+	if send != before || result != send {
+		t.Errorf("ordinary send and result changed presentation key: %q -> %q -> %q", before, send, result)
+	}
+
+	if project(3, "completed", "Fix CI") == result {
+		t.Error("same-ordinal rename retained presentation key")
 	}
 }

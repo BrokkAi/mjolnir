@@ -195,7 +195,7 @@ func TestProjectionRetryAfterRejectionRequeuesWithoutWatchDiff(t *testing.T) {
 	if _, _, _, ok := d.finish(first, true); !ok {
 		t.Fatal("initial projection A was discarded")
 	}
-	d.retryAfterRejection(mA.SessionID, first.key, tailB)
+	d.retryAfterRejection(mA.SessionID, first.key, tailA, tailB)
 	if _, exists := d.completed[mA.SessionID]; exists {
 		t.Fatal("retryAfterRejection retained rejected completed key")
 	}
@@ -210,7 +210,7 @@ func TestProjectionRetryAfterRejectionRequeuesWithoutWatchDiff(t *testing.T) {
 		t.Fatal("retried projection B was discarded")
 	}
 	d.enqueue(tailA)
-	d.retryAfterRejection(mA.SessionID, second.key, tailB)
+	d.retryAfterRejection(mA.SessionID, second.key, tailA, tailB)
 	if len(d.pending) != 0 {
 		t.Fatalf("retryAfterRejection queued %+v while a newer render was in flight", d.pending)
 	}

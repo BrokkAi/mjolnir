@@ -210,6 +210,15 @@ func (c *conversationProjectionDispatcher) setDisplay(display client.BrowserTool
 	c.displayRevision = revision
 }
 
+// A recipient rename can change an existing row without advancing the
+// sender's journal. Retire the old projector and any outstanding render.
+func (c *conversationProjectionDispatcher) enqueuePublication(old, tail *wiretypes.SessionTail) {
+	if old != nil && conversationProjectionKeyOf(&old.Header) == conversationProjectionKeyOf(&tail.Header) && !wiretypes.SessionTailEqual(old, tail) {
+		c.forget(tail.Header.SessionID)
+	}
+	c.enqueue(tail)
+}
+
 // Queue a session's newest durable tail without materializing its items on the
 // control loop. At most one request is running and one newer request is
 // retained for any given session.
@@ -274,6 +283,9 @@ func (c *conversationProjectionDispatcher) finish(result conversationProjectionR
 	case result.result.Err == nil && sessionActive && current:
 		c.completed[sessionID] = key
 		projected, projectedOK = result.result.Value, true
+		// Keep incremental cursors valid across ordinary sends and results,
+		// but reset them when a rename retired this session's projector.
+		projected.PresentationKey = fmt.Sprintf("s%d:%s", result.generation, projected.PresentationKey)
 	case result.result.Err == nil:
 		// An inactive session, or a result from an earlier lifecycle
 		// generation, must not resurrect a conversation. Its next
@@ -302,14 +314,14 @@ func (c *conversationProjectionDispatcher) finish(result conversationProjectionR
 // retryAfterRejection clears a completed marker for a projection that
 // installBrowserConversation declined (for example due to a newer one-shot
 // floor) and reports whether it queued the latest published tail.
-func (c *conversationProjectionDispatcher) retryAfterRejection(sessionID string, rejected conversationProjectionKey, latest *wiretypes.SessionTail) bool {
+func (c *conversationProjectionDispatcher) retryAfterRejection(sessionID string, rejected conversationProjectionKey, old, latest *wiretypes.SessionTail) bool {
 	if completed, ok := c.completed[sessionID]; ok && completed == rejected {
 		delete(c.completed, sessionID)
 	}
 	if _, running := c.inFlight[sessionID]; running || latest == nil {
 		return false
 	}
-	c.enqueue(latest)
+	c.enqueuePublication(old, latest)
 	return true
 }
 

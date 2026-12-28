@@ -586,7 +586,8 @@ func (r *RuntimeState) projectBrowserConversation(ctx context.Context, shutdown 
 			}
 			job := core.SpawnBlockingIn(flightCtx, func() client.WebBrowserTranscript {
 				materialized := capture.tail.Materialized()
-				nameMessageItems(materialized.Transcript, &capture.state)
+				names := messageNames{state: &capture.state}
+				names.apply(materialized.Transcript)
 				var p client.BrowserTranscriptProjector
 				return p.ProjectWithDisplay(&materialized, display, browserToolDetailLoader(materialized.SessionID))
 			})

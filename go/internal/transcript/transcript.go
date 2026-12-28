@@ -311,6 +311,12 @@ func CompactToolCallForRetention(body *core.TranscriptBody) bool {
 	presentation := *tool.Presentation
 	presentation.Source = core.PackedText{}
 	presentation.DetailTrimmed = true
+	if protected && identity.CanonicalTitle() == "mj-agents.send_message" && toolCallStatus(call) != acp.ToolCallStatusFailed {
+		recipients := callMessageRecipients(call)
+		if recipients.First[0].ID != "" || recipients.First[1].ID != "" {
+			presentation.MessageRecipients = &recipients
+		}
+	}
 	tool.Presentation = &presentation
 	refs := slices.Clone(tool.TerminalRefs)
 	ids := slices.Clone(tool.Call.TerminalIDs())
