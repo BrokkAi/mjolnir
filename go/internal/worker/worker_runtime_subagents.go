@@ -4202,7 +4202,7 @@ func subagentsExecuteRequest(ctx context.Context, request core.SubagentToolReque
 			{Key: "request_id", Value: requestID},
 			{Key: "child_session_id", Value: input.ChildSessionID},
 			{Key: "status", Value: "queued"},
-			{Key: "next_action", Value: "Input is stored, not yet confirmed delivered. Use list_agents to check delivery; do not resend it."},
+			{Key: "next_action", Value: "Input is stored, not yet confirmed delivered. Use list_agents with child_session_id to check delivery. Do not resend it."},
 		})
 		if err != nil {
 			return socketReply{}, err

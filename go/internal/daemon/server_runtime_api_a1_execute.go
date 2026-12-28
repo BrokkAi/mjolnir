@@ -9,6 +9,7 @@
 package daemon
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -439,7 +440,9 @@ func (a *ApiBackend) executeSpawn(ctx context.Context, parentSessionID string, r
 // profile with the projection's older live selection would
 // attribute one profile's model to another. Child relations are
 // read first so the filters and limit run before the category and
-// turn-selection reads.
+// turn-selection reads. General listings omit successful deliveries and
+// replace finish lines already accepted in a report with an in_report
+// marker. Identity lookups show the lines and the latest three successes.
 func (a *ApiBackend) executeListAgents(ctx context.Context, parentSessionID string, action core.SubagentToolActionListAgents) (any, error) {
 	if err := action.Validate(); err != nil {
 		return nil, err
@@ -665,6 +668,8 @@ func (a *ApiBackend) executeListAgents(ctx context.Context, parentSessionID stri
 		omittedLimit += len(prepared) - *action.Limit
 		prepared = prepared[len(prepared)-*action.Limit:]
 	}
+	var reportFacts map[string][]core.WorkFacts
+	reportChildren := map[string]string{}
 	versions := map[string]string{}
 	detailsByChild := map[string]store.SubagentListingDetails{}
 	if len(prepared) > 0 {
@@ -686,6 +691,24 @@ func (a *ApiBackend) executeListAgents(ctx context.Context, parentSessionID stri
 			detailsByChild[detail.Relation.ChildSessionID] = detail
 		}
 	}
+	if !identityFilter {
+		for _, item := range prepared {
+			id := item.relation.ChildSessionID
+			finish := detailsByChild[id].Relation.ReportedFinish
+			if finish != nil && item.progress.Answer != nil && item.progress.Answer.WorkFacts != nil {
+				reportChildren[core.SubagentUnansweredCorrectionKey(parentSessionID, id, finish)] = id
+				reportChildren[core.SubagentReportKey(parentSessionID, id, finish)] = id
+			}
+		}
+	}
+	if len(reportChildren) > 0 {
+		reportFacts, err = apiBlocking(ctx, "load accepted child report facts", func() (map[string][]core.WorkFacts, error) {
+			return store.AcceptedReportFacts(parentSessionID, reportChildren)
+		})
+		if err != nil {
+			return nil, err
+		}
+	}
 	var pendingAutoResume map[string]bool
 	if len(versions) > 0 {
 		pendingAutoResume, err = apiBlocking(ctx, "check child EC2 auto-resumes", func() (map[string]bool, error) {
@@ -694,6 +717,11 @@ func (a *ApiBackend) executeListAgents(ctx context.Context, parentSessionID stri
 		if err != nil {
 			return nil, err
 		}
+	}
+	const recentSuccesses = 3
+	keepSuccesses := 0
+	if identityFilter {
+		keepSuccesses = recentSuccesses
 	}
 	agents := make([]any, 0, len(prepared))
 	for index := range prepared {
@@ -741,7 +769,7 @@ func (a *ApiBackend) executeListAgents(ctx context.Context, parentSessionID stri
 		entry.Set("model", selection.Model)
 		entry.Set("effort", optionalValue(selection.Effort))
 		inputs.Annotate(relation.ChildSessionID, entry)
-		compactDeliveredEntries(entry)
+		compactDeliveredEntries(entry, keepSuccesses)
 		if progress.accountHeld() && output != nil {
 			entry.Set("error", *output)
 		} else if state == "error" {
@@ -777,7 +805,19 @@ func (a *ApiBackend) executeListAgents(ctx context.Context, parentSessionID stri
 			})
 		}
 		if progress.Answer != nil && progress.Answer.WorkFacts != nil {
-			entry.Set("facts", workFactsEntry(progress.Answer.WorkFacts, nowMs))
+			facts := progress.Answer.WorkFacts
+			// The report proves the parent has these facts only when it
+			// carries this very observation; serde form ignores nil versus
+			// empty collections.
+			listed, err := core.SerdeJSON(facts)
+			if err != nil {
+				return nil, err
+			}
+			inReport := slices.ContainsFunc(reportFacts[relation.ChildSessionID], func(reported core.WorkFacts) bool {
+				encoded, err := core.SerdeJSON(reported)
+				return err == nil && bytes.Equal(encoded, listed)
+			})
+			entry.Set("facts", workFactsEntry(facts, nowMs, inReport))
 		}
 		if worktree, found := listedWorktree(progress); found {
 			entry.Set("worktree", worktree)
