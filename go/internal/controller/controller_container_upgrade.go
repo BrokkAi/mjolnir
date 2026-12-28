@@ -666,12 +666,12 @@ func (c *Controller) editableContainer(sessionID string) (*core.ContainerSetting
 	return applied, template.Container(), nil
 }
 
-// ContainerResize is a change to an existing container. Size is the effective
-// charge, even when the request clears an override back to a target default.
+// ContainerResize is a change to an existing container. Size is the requested
+// limit, even when the request clears an override back to a target default.
 type ContainerResize struct {
-	Backend core.TargetsTargetLocator
-	Size    core.SessionResourceAllocationContainer
-	Applied core.SessionResourceAllocation
+	Backend           core.TargetsTargetLocator
+	Size              core.SessionResourceAllocationContainer
+	UnconfirmedResize *core.SessionResourceAllocationContainer
 }
 
 // PlanContainerResize does not inspect, start or change the container.
@@ -685,17 +685,16 @@ func (c *Controller) PlanContainerResize(sessionID string, settings *core.Contai
 		return nil, nil
 	}
 	record := c.State.Sessions.GetShared(sessionID)
-	// A lost update response can leave a conservative capacity charge.
-	// Trust it without inspecting only if the saved size agrees too.
-	previous := applied.ResourceAllocation
-	if previous == size && effectiveContainerSize(template, record.ResourceAllocation) == size {
+	// An earlier resize can still land after its reply was lost, even if
+	// the last confirmed size and the saved settings agree.
+	if applied.UnconfirmedResize == nil && applied.ResourceAllocation == size && effectiveContainerSize(template, record.ResourceAllocation) == size {
 		return nil, nil
 	}
 	backend, err := targets.BackendLocator(record.Target, record, &c.Config)
 	if err != nil {
 		return nil, err
 	}
-	return &ContainerResize{Backend: backend, Size: size, Applied: previous}, nil
+	return &ContainerResize{Backend: backend, Size: size, UnconfirmedResize: cloneOptional(applied.UnconfirmedResize)}, nil
 }
 
 // Neither engine removes a limit on update with a zero value.
@@ -877,13 +876,17 @@ func (c *Controller) RecordContainerUpgrade(sessionID string, plan *targets.Reta
 	if record == nil {
 		return errors.New("session disappeared during container upgrade")
 	}
-	if record.TargetRuntime != nil && record.TargetRuntime.ContainerSettings != nil && plan.ReplacesSettings() {
-		// The runtime settings are shared with earlier snapshots of this
-		// record, so they are copied before the edit (Rust: Arc::make_mut).
+	if record.TargetRuntime != nil && record.TargetRuntime.ContainerSettings != nil {
 		runtime := *record.TargetRuntime
 		settings := *runtime.ContainerSettings
-		settings.ResourceAllocation = record.ResourceAllocation
-		settings.AdditionalMounts = slices.Clone(record.AdditionalMounts)
+		if plan.ReplacesSettings() {
+			settings = core.ContainerSettingsRequested(record)
+		} else if settings.UnconfirmedResize != nil {
+			// The new container inherits the inspected limits. A delayed
+			// resize can only affect the old container's immutable ID.
+			settings.ResourceAllocation = plan.ReplacementSize()
+			settings.UnconfirmedResize = nil
+		}
 		runtime.ContainerSettings = &settings
 		record.TargetRuntime = &runtime
 	}

@@ -153,8 +153,11 @@ func (s *TargetRuntimeSettings) runsContainer() bool {
 // ContainerSettings: desired settings and the applied creation snapshot
 // share one representation.
 type ContainerSettings struct {
-	AdditionalMounts   []AdditionalMount         `json:"additional_mounts"`
-	ResourceAllocation SessionResourceAllocation `json:"resource_allocation"`
+	// Only on the applied snapshot. A lost engine reply can leave a resize
+	// outstanding for the lifetime of this container.
+	UnconfirmedResize  *SessionResourceAllocationContainer `json:"unconfirmed_resize,omitempty"`
+	AdditionalMounts   []AdditionalMount                   `json:"additional_mounts"`
+	ResourceAllocation SessionResourceAllocation           `json:"resource_allocation"`
 }
 
 func (s ContainerSettings) MarshalJSON() ([]byte, error) {

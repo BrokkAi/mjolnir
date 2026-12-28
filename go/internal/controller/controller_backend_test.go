@@ -1275,6 +1275,7 @@ func TestPlanContainerResize(t *testing.T) {
 	}{
 		{name: "clear to target default", template: sized, applied: applied, want: defaultSize},
 		{name: "retry conservative charge", template: unlimited, applied: applied, change: core.ContainerSettingsChange{ResourceAllocation: small}, want: small},
+		{name: "restore after interrupted shrink", template: sized, applied: &core.ContainerSettings{ResourceAllocation: defaultSize, UnconfirmedResize: &small}, want: defaultSize},
 		{name: "default already applied", template: sized, applied: &core.ContainerSettings{ResourceAllocation: defaultSize}},
 		{name: "clear to unlimited requires replacement", template: unlimited, applied: applied},
 		{name: "mount edit", template: sized, applied: applied, change: core.ContainerSettingsChange{Mounts: cow}},

@@ -41,10 +41,16 @@ case "$MJ_TEST_MODE $*" in
     parked-resize-*" exec source-container sh -c "*memory.current*)
         echo 1048576
         exit ;;
+    parked-resize-shrink" update --cpus 4 --memory 12884901888 source-container")
+        echo "cannot lower memory" >&2; exit 125 ;;
+    parked-resize-grow" update --cpus 3 --memory 17179869184 source-container")
+        touch entered; hold unstall; exit ;;
+    parked-resize-grow" update --cpus 3 --memory 4294967296 source-container"|parked-resize-shrink" update --cpus 3 --memory 17179869184 source-container")
+        touch restored; exit ;;
     parked-resize-*" update --cpus 3 --memory 8589934592 source-container")
         if [ -f retry ]; then touch restored; exit; fi
         case "$MJ_TEST_MODE" in
-            parked-resize-overlap|parked-resize-unsaved|parked-resize-drain|parked-resize-shutdown|parked-resize-unknown|parked-resize-retry)
+            parked-resize-overlap|parked-resize-unsaved|parked-resize-drain|parked-resize-shutdown|parked-resize-shrink|parked-resize-unknown|parked-resize-retry)
                 touch entered; hold unstall ;;
         esac
         echo x >>updated
@@ -61,9 +67,14 @@ case "$MJ_TEST_MODE $*" in
         if [ -f removed ]; then echo "Error: no such container" >&2; exit 125; fi
         limits='{}'
         case "$MJ_TEST_MODE" in
+            parked-running) limits='{"NanoCpus":3000000000,"Memory":6442450944}' ;;
             parked-resize-*)
                 cpu=4000000000 memory=4294967296
                 if [ "$MJ_TEST_MODE" = parked-resize-retry ]; then cpu=2000000000; fi
+                case "$MJ_TEST_MODE" in
+                    parked-resize-grow) cpu=3000000000 memory=8589934592 ;;
+                    parked-resize-shrink) cpu=3000000000 memory=17179869184 ;;
+                esac
                 if [ -f retry ]; then
                     touch rechecked
                 elif [ -f entered ] || [ -f updated ]; then
@@ -71,6 +82,7 @@ case "$MJ_TEST_MODE $*" in
                     if [ "$*" = "container inspect source-container" ]; then touch verified; fi
                 fi
                 if [ -f entered ]; then cpu=3000000000 memory=8589934592; fi
+                if [ -f restored ]; then memory=17179869184; fi
                 if [ -f updated ]; then
                     case "$MJ_TEST_MODE" in
                         parked-resize-unreadable) exit 125 ;;

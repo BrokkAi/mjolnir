@@ -132,14 +132,20 @@ func InspectContainerSize(plan *ContainerResize, executor core.CommandExecutor) 
 }
 
 // With the host cgroup namespace the mount can expose the whole hierarchy.
-const containerMemorySample = `while IFS=: read -r hierarchy controllers rel; do
-    case "$hierarchy:$controllers" in
-        0:) mount=/sys/fs/cgroup; charge=memory.current ;;
-        *:memory) mount=/sys/fs/cgroup/memory; charge=memory.usage_in_bytes ;;
-        *) continue ;;
+const containerMemorySample = `v2_charge=
+while IFS=: read -r hierarchy controllers rel; do
+    if [ "$hierarchy" = 0 ] && [ -z "$controllers" ]; then
+        v2_charge="/sys/fs/cgroup$rel/memory.current"
+    fi
+    case ",$controllers," in
+        *,memory,*)
+            # A v1 shrink can fail with EBUSY. Only v2 can trigger an OOM kill here.
+            printf '0\n'
+            exit 0
+            ;;
     esac
-    file="$mount$rel/$charge"
-    if [ -f "$file" ]; then exec cat "$file"; fi
-    if [ -f "$mount/$charge" ]; then exec cat "$mount/$charge"; fi
 done < /proc/self/cgroup
+if [ -z "$v2_charge" ]; then exit 1; fi
+if [ -f "$v2_charge" ]; then exec cat "$v2_charge"; fi
+if [ -f /sys/fs/cgroup/memory.current ]; then exec cat /sys/fs/cgroup/memory.current; fi
 exit 1`

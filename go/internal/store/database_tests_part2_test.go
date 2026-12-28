@@ -72,6 +72,18 @@ func TestAppliedContainerSizePreservesPendingSettings(t *testing.T) {
 		MountHistoryHost: &host,
 		Change:           core.ContainerSettingsChange{ForgottenMountSources: []string{"/host/cache"}},
 	}
+	// Reload between dispatch and settlement. Reserving a growth cannot
+	// publish the edit or erase the last confirmed limits.
+	reservation := ValidatedContainerSettings{
+		Baseline:          settings.Baseline,
+		UnconfirmedResize: &core.SessionResourceAllocationContainer{Cpus: 1, MemoryBytes: 12 << 30},
+	}
+	dtMust(updateSessionContainerSettingsTo(database, record.ID, &reservation, nil))
+	pending := dtSessionOf(dtMust(LoadStateFrom(database)), record.ID)
+	dtEqual(t, pending.TargetRuntime.ContainerSettings.ResourceAllocation, runtime.ContainerSettings.ResourceAllocation)
+	dtEqual(t, core.CountedContainerAllocation(&pending), dtContainerAllocation(2, 12<<30))
+	dtEqual(t, ContainerSettingsBaselineOf(&pending), settings.Baseline)
+
 	dtMust(updateSessionContainerSettingsTo(database, record.ID, &settings, nil))
 	settings.Baseline.Mounts = nil
 	settings.AppliedSize = dtContainerAllocation(1, 2<<30)
@@ -84,6 +96,9 @@ func TestAppliedContainerSizePreservesPendingSettings(t *testing.T) {
 	dtEqual(t, loaded.UpdatedAt, record.UpdatedAt)
 	dtEqual(t, *state.MountHistory.Index(host), []string{"/host/cache"})
 	dtEqual(t, core.CountedContainerAllocation(&loaded), dtContainerAllocation(8, 16<<30))
+	if loaded.TargetRuntime.ContainerSettings.UnconfirmedResize != nil {
+		t.Fatal("confirmed resize retained its reservation")
+	}
 	conn := dtOpen(t, database)
 	id := dtQuery[string](t, conn, "SELECT environment_id FROM environment_bindings WHERE session_id=?1", record.ID)
 	env := dtMust(readEnvironment(conn, id))

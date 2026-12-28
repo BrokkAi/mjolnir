@@ -117,6 +117,13 @@ func (r *RuntimeState) saveContainerSettings(ctx context.Context, sessionID stri
 	if err != nil {
 		return err
 	}
+	current, err := loaded.PlanContainerResize(sessionID, &save.Change)
+	if err != nil {
+		return err
+	}
+	if !reflect.DeepEqual(resize, current) {
+		return core.RefusalPreconditionf("container settings changed while saving; review them and save again")
+	}
 	var update *targets.ContainerResize
 	if resize != nil {
 		if err := refuseRestartDuringMove(sessionID); err != nil {
@@ -124,13 +131,6 @@ func (r *RuntimeState) saveContainerSettings(ctx context.Context, sessionID stri
 		}
 		if err := store.RequireNoContainerSettingsRestart(sessionID); err != nil {
 			return err
-		}
-		current, err := loaded.PlanContainerResize(sessionID, &save.Change)
-		if err != nil {
-			return err
-		}
-		if !reflect.DeepEqual(resize, current) {
-			return core.RefusalPreconditionf("container settings changed while saving; review them and save again")
 		}
 		if err := store.RequireContainerSettingsBaseline(loaded.State.Sessions.Index(sessionID), save.Baseline); err != nil {
 			return err
@@ -169,22 +169,20 @@ func (r *RuntimeState) saveContainerSettings(ctx context.Context, sessionID stri
 	}
 	defer admission.Release()
 	if update != nil {
-		// Charge growth before dispatch. An unknown size already consumes
-		// the whole budget, and a shrink cannot release capacity yet.
-		if old, known := resize.Applied.(core.SessionResourceAllocationContainer); known {
-			charge := core.SessionResourceAllocationContainer{
-				Cpus:        max(old.Cpus, resize.Size.Cpus),
-				MemoryBytes: max(old.MemoryBytes, resize.Size.MemoryBytes),
-			}
-			if charge != old {
-				if err := store.SetAppliedContainerSize(sessionID, save.Baseline, charge); err != nil {
-					return err
-				}
-			}
+		// Every dispatch can lose its reply, including a shrink. A later
+		// success cannot prove an older command has finished.
+		prior := resize.UnconfirmedResize
+		high := resize.Size
+		if prior != nil {
+			high = high.Max(*prior)
+			save.UnconfirmedResize = &high
+		}
+		if err := store.RecordContainerResize(sessionID, save.Baseline, nil, &high); err != nil {
+			return err
 		}
 		// Drop observes the committed charge under the capacity owner's lock.
 		capacity.Drop()
-		if err := r.applyContainerResize(ctx, executor, update, sessionID, save.Baseline); err != nil {
+		if err := r.applyContainerResize(ctx, executor, update, sessionID, save.Baseline, prior); err != nil {
 			return err
 		}
 		save.AppliedSize = resize.Size
@@ -198,7 +196,7 @@ func (r *RuntimeState) saveContainerSettings(ctx context.Context, sessionID stri
 	return r.ReloadController(context.Background())
 }
 
-func (r *RuntimeState) applyContainerResize(ctx context.Context, executor *core.CancellableProcessExecutor, update *targets.ContainerResize, sessionID string, baseline store.ContainerSettingsBaseline) error {
+func (r *RuntimeState) applyContainerResize(ctx context.Context, executor *core.CancellableProcessExecutor, update *targets.ContainerResize, sessionID string, baseline store.ContainerSettingsBaseline, prior *core.SessionResourceAllocationContainer) error {
 	run, cancel := context.WithCancel(ctx)
 	defer cancel()
 	_, stop := cancelOnDrain(run, cancel)
@@ -214,7 +212,7 @@ func (r *RuntimeState) applyContainerResize(ctx context.Context, executor *core.
 			return targets.InspectContainerSize(update, probe)
 		})
 		if inspectErr == nil {
-			if writeErr := store.SetAppliedContainerSize(sessionID, baseline, observed); writeErr != nil {
+			if writeErr := store.RecordContainerResize(sessionID, baseline, observed, prior); writeErr != nil {
 				return core.RefusalPreconditionf("The container limits changed, but the new size could not be saved. Save the settings again.").Wrap(errors.Join(err, writeErr))
 			}
 			return core.RefusalPreconditionf("The container engine rejected the size change. Check the limits and save again.").Wrap(err)

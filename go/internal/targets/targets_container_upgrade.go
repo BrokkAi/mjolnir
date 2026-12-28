@@ -894,6 +894,16 @@ func trimSha256Prefixes(id string) string {
 	return id
 }
 
+// ReplacementSize is the allocation copied from the inspected container
+// for an image upgrade. Partial or fractional limits have no recorded size.
+func (r *RetainedContainer) ReplacementSize() core.SessionResourceAllocation {
+	limits := inspectHost{NanoCpus: r.nanoCpus, Memory: r.memory}
+	if size, known := limits.containerSize(); known {
+		return size
+	}
+	return nil
+}
+
 // ReplacesSettings reports whether this is a settings change on the same
 // image: explicit image upgrades only accept a different immutable image.
 func (r *RetainedContainer) ReplacesSettings() bool {

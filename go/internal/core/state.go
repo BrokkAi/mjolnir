@@ -2713,6 +2713,11 @@ type SessionResourceAllocationAwsEc2 struct {
 func (SessionResourceAllocationContainer) isSessionResourceAllocation() {}
 func (SessionResourceAllocationAwsEc2) isSessionResourceAllocation()    {}
 
+// Max returns the larger commitment for each resource.
+func (v SessionResourceAllocationContainer) Max(other SessionResourceAllocationContainer) SessionResourceAllocationContainer {
+	return SessionResourceAllocationContainer{Cpus: max(v.Cpus, other.Cpus), MemoryBytes: max(v.MemoryBytes, other.MemoryBytes)}
+}
+
 func (v SessionResourceAllocationContainer) Validate() error {
 	if v.Cpus == 0 || v.MemoryBytes == 0 {
 		return fmt.Errorf("container resource allocation must have non-zero CPU and memory")
@@ -3712,7 +3717,16 @@ func CountedContainerAllocation(session *SessionRecord) SessionResourceAllocatio
 		// Provisioning reserves the next creation, even if a prior snapshot remains.
 		return session.ResourceAllocation
 	}
-	return AppliedContainerSettingsOf(session).ResourceAllocation
+	applied, known := AppliedContainerSettingsOf(session).ResourceAllocation.(SessionResourceAllocationContainer)
+	if !known {
+		return nil
+	}
+	if runtime := session.TargetRuntime; runtime != nil && runtime.ContainerSettings != nil {
+		if pending := runtime.ContainerSettings.UnconfirmedResize; pending != nil {
+			return applied.Max(*pending)
+		}
+	}
+	return applied
 }
 
 // LocalCapacityHostID is the capacity host of this machine.

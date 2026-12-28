@@ -46,7 +46,7 @@ import (
 // container starts.
 func TestParkedContainerUpgrade(t *testing.T) {
 	for _, mode := range []string{"parked-running", "parked-stopped", "parked-broken", "parked-stale", "parked-stalled", "parked-fenced", "parked-launching", "parked-moving", "parked-uncached", "parked-borrowed",
-		"parked-resize-running", "parked-resize-parked", "parked-resize-overlap", "parked-resize-unsaved", "parked-resize-stopped", "parked-resize-error", "parked-resize-partial", "parked-resize-unreadable", "parked-resize-stalled", "parked-resize-missing", "parked-resize-drain", "parked-resize-shutdown", "parked-resize-unknown", "parked-resize-retry", "parked-resize-absent",
+		"parked-resize-running", "parked-resize-parked", "parked-resize-overlap", "parked-resize-unsaved", "parked-resize-stopped", "parked-resize-error", "parked-resize-partial", "parked-resize-unreadable", "parked-resize-stalled", "parked-resize-missing", "parked-resize-drain", "parked-resize-shutdown", "parked-resize-unknown", "parked-resize-grow", "parked-resize-shrink", "parked-resize-retry", "parked-resize-absent",
 		"parked-settings", "parked-settings-late", "parked-settings-replaced", "parked-settings-gone", "parked-settings-oversized", "parked-settings-moving",
 		"parked-settings-missing", "parked-settings-removed", "parked-settings-overlapped",
 		"parked-resume-held", "parked-restart-held", "parked-held", "parked-settings-held", "parked-confirm-held", "parked-settings-confirm-held", "parked-held-after-recording"} {
@@ -88,7 +88,13 @@ func checkParkedContainerUpgrade(t *testing.T, mode string) {
 	if mode == "parked-resize-retry" {
 		old = container(2, 4<<30)
 	}
-	strict := slices.Contains([]string{"parked-resize-drain", "parked-resize-shutdown", "parked-resize-error", "parked-resize-partial", "parked-resize-unreadable", "parked-resize-retry", "parked-resize-absent"}, mode)
+	if mode == "parked-resize-grow" {
+		old = container(3, 8<<30)
+	}
+	if mode == "parked-resize-shrink" {
+		old = container(3, 16<<30)
+	}
+	strict := slices.Contains([]string{"parked-resize-drain", "parked-resize-shutdown", "parked-resize-error", "parked-resize-partial", "parked-resize-unreadable", "parked-resize-grow", "parked-resize-shrink", "parked-resize-retry", "parked-resize-absent"}, mode)
 	ctl, channels, handle := controller.CloseCutControllerPlaced(t, ctx, core.SessionStateParked, false, func(session *core.SessionRecord, config *core.Config) {
 		seedCodexLogin(t, config.Profiles["codex"].Home)
 		locator, template := upgradeTestTarget(t, id)
@@ -110,6 +116,9 @@ func checkParkedContainerUpgrade(t *testing.T, mode string) {
 		session.TargetTemplateID = "podman"
 		runtime := core.TargetRuntimeSettingsFromTemplate(template)
 		runtime.ContainerSettings = &core.ContainerSettings{AdditionalMounts: []core.AdditionalMount{}}
+		if mode == "parked-settings" || mode == "parked-running" {
+			runtime.ContainerSettings.UnconfirmedResize = &core.SessionResourceAllocationContainer{Cpus: 5, MemoryBytes: 10 << 30}
+		}
 		if strict {
 			podman := template.(core.TargetTemplateLocalPodman)
 			podman.ContainerTemplate.MemoryHardLimit = ptrTo(true)
@@ -240,6 +249,9 @@ func checkParkedContainerUpgrade(t *testing.T, mode string) {
 	}
 	if strings.HasPrefix(mode, "parked-resize-") {
 		settings.Mounts = nil
+		if mode == "parked-resize-grow" {
+			settings.ResourceAllocation = container(3, 16<<30)
+		}
 		if mode == "parked-resize-running" {
 			saveState(core.SessionStateRunning)
 		}
@@ -268,7 +280,7 @@ func checkParkedContainerUpgrade(t *testing.T, mode string) {
 			write("removed", "")
 			must(resize(ctx))
 			applied = old
-		case "parked-resize-drain", "parked-resize-shutdown", "parked-resize-unknown", "parked-resize-retry":
+		case "parked-resize-drain", "parked-resize-shutdown", "parked-resize-unknown", "parked-resize-grow", "parked-resize-shrink", "parked-resize-retry":
 			readings.SendReplace(capacityReadings{"local": capacityReadingOf(host, 20)})
 			var stop context.CancelFunc
 			state.shutdown, stop = context.WithCancel(ctx)
@@ -285,15 +297,27 @@ func checkParkedContainerUpgrade(t *testing.T, mode string) {
 			switch mode {
 			case "parked-resize-unknown":
 				desired, applied = nil, nil
+			case "parked-resize-grow", "parked-resize-shrink":
+				applied = container(3, 16<<30)
 			case "parked-resize-retry":
 				applied = settings.ResourceAllocation
 			}
+			confirmed := desired
+			unconfirmed := settings.ResourceAllocation.(core.SessionResourceAllocationContainer)
 			checkCharge := func() {
 				t.Helper()
-				record, err := store.ReadDurableSessionRecord(id)
+				loaded, err := controller.ControllerLoad()
 				must(err)
-				if !reflect.DeepEqual(record.ResourceAllocation, desired) || !reflect.DeepEqual(core.CountedContainerAllocation(record), applied) {
-					t.Errorf("desired %+v, counted %+v, want %+v and %+v", record.ResourceAllocation, core.CountedContainerAllocation(record), desired, applied)
+				record, ok := loaded.State.Sessions.Get(id)
+				if !ok {
+					t.Fatal("missing session after reload")
+				}
+				snapshot := record.TargetRuntime.ContainerSettings
+				if !reflect.DeepEqual(snapshot.UnconfirmedResize, &unconfirmed) || !reflect.DeepEqual(snapshot.ResourceAllocation, confirmed) {
+					t.Errorf("confirmed %+v, unconfirmed %+v, want %+v and %+v", snapshot.ResourceAllocation, snapshot.UnconfirmedResize, confirmed, unconfirmed)
+				}
+				if !reflect.DeepEqual(record.ResourceAllocation, desired) || !reflect.DeepEqual(core.CountedContainerAllocation(&record), applied) {
+					t.Errorf("desired %+v, counted %+v, want %+v and %+v", record.ResourceAllocation, core.CountedContainerAllocation(&record), desired, applied)
 				}
 			}
 			checkCharge()
@@ -341,15 +365,42 @@ func checkParkedContainerUpgrade(t *testing.T, mode string) {
 			if mode == "parked-resize-drain" && !core.UpgradeGate().TryClose() {
 				t.Errorf("handoff still blocked by %v", core.UpgradeActiveLabels())
 			}
-			if mode != "parked-resize-retry" {
+			if mode == "parked-resize-grow" || mode == "parked-resize-shrink" {
+				write("retry", "")
+				if mode == "parked-resize-shrink" {
+					unconfirmed = old.(core.SessionResourceAllocationContainer)
+					applied = old
+				}
+				settings.ResourceAllocation = old
+				if mode == "parked-resize-grow" {
+					settings.ResourceAllocation = container(3, 4<<30)
+				}
+				must(resize(ctx))
+				if !exists("restored") {
+					t.Error("skipped update")
+				}
+				desired, confirmed = settings.ResourceAllocation, settings.ResourceAllocation
+				checkCharge()
+				if mode == "parked-resize-shrink" {
+					// A definite failure rolls back the CPU precharge while
+					// retaining the earlier unconfirmed resize.
+					settings.ResourceAllocation = container(4, 12<<30)
+					checkRefusal(resize(ctx), "The container engine rejected the size change. Check the limits and save again.")
+					checkCharge()
+					return
+				}
+			} else if mode != "parked-resize-retry" {
 				return
 			}
 			admission, err := state.admitContainerLaunch(ctx, containerLaunch{targetID: "podman", allocation: container(1, 12<<30)})
 			if err == nil {
 				admission.Drop()
-				t.Error("allowed 12 GiB launch alongside 8 GiB on 16 GiB usable host")
+				t.Error("allowed 12 GiB launch alongside an interrupted resize on 16 GiB usable host")
 			} else if !strings.Contains(err.Error(), "enforce RAM limits") {
 				t.Error(err)
+			}
+			if mode == "parked-resize-grow" {
+				return
 			}
 			// The precharge and the live inspection both match the request.
 			// A retry still needs a successful update before publishing desired.
@@ -358,7 +409,7 @@ func checkParkedContainerUpgrade(t *testing.T, mode string) {
 			if !exists("rechecked") || !exists("restored") {
 				t.Error("retry skipped inspection or update")
 			}
-			desired = settings.ResourceAllocation
+			desired, confirmed = settings.ResourceAllocation, settings.ResourceAllocation
 			checkCharge()
 			return
 		case "parked-resize-stalled":
@@ -411,7 +462,10 @@ func checkParkedContainerUpgrade(t *testing.T, mode string) {
 			write("unstall", "")
 			must(<-done)
 			must(readErr)
-			if pending.ResourceAllocation != nil || len(pending.AdditionalMounts) != 0 || !reflect.DeepEqual(core.AppliedContainerSettingsOf(pending), core.AppliedContainerSettingsOf(before)) {
+			wantPending := *before.TargetRuntime.ContainerSettings
+			request := settings.ResourceAllocation.(core.SessionResourceAllocationContainer)
+			wantPending.UnconfirmedResize = &request
+			if pending.ResourceAllocation != nil || len(pending.AdditionalMounts) != 0 || !reflect.DeepEqual(*pending.TargetRuntime.ContainerSettings, wantPending) {
 				t.Errorf("settings changed before resize succeeded: desired %+v, mounts %+v, applied %+v", pending.ResourceAllocation, pending.AdditionalMounts, core.AppliedContainerSettingsOf(pending))
 			}
 		default:
@@ -444,8 +498,18 @@ func checkParkedContainerUpgrade(t *testing.T, mode string) {
 				t.Errorf("engine updates %q, want one", updates)
 			}
 		}
-		if counted := core.CountedContainerAllocation(record); !reflect.DeepEqual(counted, applied) {
-			t.Errorf("counted %+v, want %+v", counted, applied)
+		countedWant := applied
+		var pendingWant *core.SessionResourceAllocationContainer
+		if mode == "parked-resize-unreadable" {
+			applied = old
+			request := settings.ResourceAllocation.(core.SessionResourceAllocationContainer)
+			pendingWant = &request
+		}
+		if !reflect.DeepEqual(runtime.UnconfirmedResize, pendingWant) {
+			t.Errorf("unconfirmed %+v, want %+v", runtime.UnconfirmedResize, pendingWant)
+		}
+		if counted := core.CountedContainerAllocation(record); !reflect.DeepEqual(counted, countedWant) {
+			t.Errorf("counted %+v, want %+v", counted, countedWant)
 		}
 		if !reflect.DeepEqual(record.ResourceAllocation, desired) || !reflect.DeepEqual(runtime.ResourceAllocation, applied) {
 			t.Errorf("desired %+v, applied %+v, want %+v and %+v", record.ResourceAllocation, runtime.ResourceAllocation, desired, applied)
@@ -715,6 +779,12 @@ func checkParkedContainerUpgrade(t *testing.T, mode string) {
 	must(err)
 	if starts, _ := os.ReadFile(path("start")); record.State != core.SessionStateRunning || !exists("replaced") || string(starts) != "x\nx\n" {
 		t.Fatalf("session %s, replaced %v, worker starts %q", record.State, exists("replaced"), starts)
+	}
+	if runtime := record.TargetRuntime.ContainerSettings; runtime.UnconfirmedResize != nil {
+		t.Errorf("replacement inherited an unconfirmed resize: %+v", runtime.UnconfirmedResize)
+	}
+	if mode == "parked-running" && core.CountedContainerAllocation(record) != container(3, 6<<30) {
+		t.Errorf("image upgrade lost the copied limits: %+v", record.TargetRuntime.ContainerSettings)
 	}
 	if changesSettings {
 		applied := core.AppliedContainerSettingsOf(record)

@@ -3927,15 +3927,20 @@ func ContainerSettingsBaselineOf(record *core.SessionRecord) ContainerSettingsBa
 type ValidatedContainerSettings struct {
 	// AppliedSize is set only after a live resize. Clearing the override
 	// can still apply a concrete target default.
-	AppliedSize      core.SessionResourceAllocation
-	Change           core.ContainerSettingsChange
-	Baseline         ContainerSettingsBaseline
-	MountHistoryHost *string
+	AppliedSize       core.SessionResourceAllocation
+	UnconfirmedResize *core.SessionResourceAllocationContainer
+	Change            core.ContainerSettingsChange
+	Baseline          ContainerSettingsBaseline
+	MountHistoryHost  *string
 }
 
 // clone copies what the writer goroutine reads, so the caller's slices can
 // change once the write is submitted.
 func (s ValidatedContainerSettings) clone() ValidatedContainerSettings {
+	if s.UnconfirmedResize != nil {
+		size := *s.UnconfirmedResize
+		s.UnconfirmedResize = &size
+	}
 	s.Change.Mounts = slices.Clone(s.Change.Mounts)
 	s.Change.ForgottenMountSources = slices.Clone(s.Change.ForgottenMountSources)
 	s.Baseline.Mounts = slices.Clone(s.Baseline.Mounts)
@@ -4009,12 +4014,12 @@ func SetSessionContainerSettings(sessionID string, settings ValidatedContainerSe
 	})
 }
 
-// SetAppliedContainerSize records a live capacity charge without accepting
-// any edits to the requested settings or directory suggestions.
-func SetAppliedContainerSize(sessionID string, baseline ContainerSettingsBaseline, size core.SessionResourceAllocationContainer) error {
-	settings := ValidatedContainerSettings{Baseline: baseline, AppliedSize: size}
+// RecordContainerResize reserves a resize or records a rejected update's
+// observed limits without accepting edits to the saved settings.
+func RecordContainerResize(sessionID string, baseline ContainerSettingsBaseline, observed core.SessionResourceAllocation, unconfirmed *core.SessionResourceAllocationContainer) error {
+	settings := ValidatedContainerSettings{Baseline: baseline, AppliedSize: observed, UnconfirmedResize: unconfirmed}
 	settings = settings.clone()
-	_, err := submitDatabaseWrite("set_applied_container_size", func(*Connection) ([]string, error) {
+	_, err := submitDatabaseWrite("record_container_resize", func(*Connection) ([]string, error) {
 		return updateSessionContainerSettingsTo(DatabasePath(), sessionID, &settings, nil)
 	})
 	return err
@@ -4027,7 +4032,7 @@ func setSessionContainerSettingsTo(path string, sessionID string, settings *Vali
 	return updateSessionContainerSettingsTo(path, sessionID, settings, &updatedAt)
 }
 
-// A nil updatedAt records only the applied size.
+// A nil updatedAt records only the resize state.
 func updateSessionContainerSettingsTo(path string, sessionID string, settings *ValidatedContainerSettings, updatedAt *string) ([]string, error) {
 	connection, err := open(path)
 	if err != nil {
@@ -4058,12 +4063,16 @@ func updateSessionContainerSettingsTo(path string, sessionID string, settings *V
 	if err != nil {
 		return nil, err
 	}
-	if settings.AppliedSize != nil {
+	if settings.AppliedSize != nil || settings.UnconfirmedResize != nil {
 		if record.TargetRuntime == nil || record.TargetRuntime.ContainerSettings == nil {
 			return nil, errors.New("the container no longer has recorded settings")
 		}
 		// loadSessionWith decodes this row into a private record.
-		record.TargetRuntime.ContainerSettings.ResourceAllocation = settings.AppliedSize
+		applied := record.TargetRuntime.ContainerSettings
+		if settings.AppliedSize != nil {
+			applied.ResourceAllocation = settings.AppliedSize
+		}
+		applied.UnconfirmedResize = settings.UnconfirmedResize
 		encoded, err := optionalJSONColumn(record.TargetRuntime)
 		if err != nil {
 			return nil, err

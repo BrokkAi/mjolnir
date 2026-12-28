@@ -31,7 +31,7 @@ import (
 // minimumCompatibleVersion is the expected compatibility floor shared by
 // migration regressions. Compatible migrations advance the revision without
 // changing this contract.
-const minimumCompatibleVersion int64 = launchedAwsProviderRevision
+const minimumCompatibleVersion int64 = unconfirmedResizeRevision
 
 // forgetVerifiedSchema forgets that this process verified a database's
 // schema. Only tests need it: they simulate a store written by an older
@@ -6649,4 +6649,42 @@ func TestLaunchedAwsProviderForwardMigration(t *testing.T) {
 	schemaTestExec(t, db, "UPDATE sessions SET launched_aws_provider='unknown'")
 	_, err := loadSessionWith(db, record.ID, configuredSessionsRoot())
 	schemaTestMustFail(t, err, "unknown launch provider")
+}
+
+func TestUnconfirmedResizeForwardMigration(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "store.sqlite3")
+	record := session("resizing", "project")
+	runtime := core.TargetRuntimeSettingsFromTemplate(core.TargetTemplateLocalPodman{})
+	applied := dtContainerAllocation(2, 4<<30)
+	runtime.ContainerSettings = &core.ContainerSettings{ResourceAllocation: applied}
+	record.TargetRuntime = &runtime
+	schemaTestSaveSession(t, path, record)
+	stampSchemaVersion(t, path, launchedAwsProviderRevision)
+	db := schemaTestWriter(t, path)
+	defer db.Close()
+	state := schemaTestState(t, db)
+	schemaTestExpectState(t, state, schemaVersion, minimumCompatibleVersion)
+	schemaTestIncompatible(t, state.ensureSupportedBy(unconfirmedResizeRevision-1), minimumCompatibleVersion)
+
+	load := func() *core.SessionRecord {
+		t.Helper()
+		got, err := loadSessionWith(db, record.ID, configuredSessionsRoot())
+		schemaTestMust(t, err)
+		if got == nil || got.TargetRuntime == nil || got.TargetRuntime.ContainerSettings == nil {
+			t.Fatal("missing applied container settings")
+		}
+		return got
+	}
+	got := load()
+	settings := got.TargetRuntime.ContainerSettings
+	if settings.ResourceAllocation != applied || settings.UnconfirmedResize != nil {
+		t.Fatalf("unexpected migrated settings: %+v", settings)
+	}
+	pending := core.SessionResourceAllocationContainer{Cpus: 4, MemoryBytes: 8 << 30}
+	settings.UnconfirmedResize = &pending
+	schemaTestSaveSession(t, path, *got)
+	settings = load().TargetRuntime.ContainerSettings
+	if settings.ResourceAllocation != applied || settings.UnconfirmedResize == nil || *settings.UnconfirmedResize != pending {
+		t.Fatalf("resize did not round-trip: %+v", settings)
+	}
 }
