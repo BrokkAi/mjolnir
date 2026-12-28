@@ -262,7 +262,7 @@ func TestResumeRunningRemoteMissingContainerEntersRetainedCheckoutRepair(t *test
 	missingContainer := &ctlTestExecutor{execute: func(command *core.CommandSpec) (core.CommandOutput, error) {
 		switch command.Purpose {
 		case "check for Mjolnir session container":
-			return core.CommandOutput{Status: 1, Stdout: []byte{}, Stderr: []byte{}}, nil
+			return core.CommandOutput{Stdout: []byte("[]")}, nil
 		case "probe retained environment directory":
 			return core.CommandOutput{Status: 0, Stdout: []byte("present\n"), Stderr: []byte{}}, nil
 		default:

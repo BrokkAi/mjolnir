@@ -143,7 +143,7 @@ func TestNetworkResumeIgnoresHostHistoryButAnExplicitRawMoveChecksIt(t *testing.
 		// Hard-won: 055d8a772 review: a stale locator hid source confirmation.
 		missingTarget := &ctlTestExecutor{execute: func(command *core.CommandSpec) (core.CommandOutput, error) {
 			if command.Purpose == "check for Mjolnir session container" {
-				return core.CommandOutput{Status: 1, Stdout: []byte{}, Stderr: []byte{}}, nil
+				return core.CommandOutput{Stdout: []byte("[]")}, nil
 			}
 			return core.ProcessExecutor{}.Execute(command)
 		}}
