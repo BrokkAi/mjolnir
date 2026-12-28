@@ -469,7 +469,7 @@ func TestAPromptQueuedDuringAParkIsDeliveredOnce(t *testing.T) {
 
 // A session that cannot be started gives a queued prompt back to the person. A
 // daemon handoff is not such a failure: the next daemon delivers the prompt.
-func TestAQueuedPromptReturnsToTheDraftWhenTheSessionCannotStart(t *testing.T) {
+func TestAQueuedPromptBecomesADetachedDraftWhenTheSessionCannotStart(t *testing.T) {
 	if !isolatedTestStore(t, daemonTestsModule) {
 		return
 	}
@@ -486,14 +486,18 @@ func TestAQueuedPromptReturnsToTheDraftWhenTheSessionCannotStart(t *testing.T) {
 	}
 	t.Run("failure", func(t *testing.T) {
 		_, request := queue(t, "cannot-start")
-		pollDaemonTest(t, daemonTestWait, "the prompt returns to the draft", func() bool {
+		pollDaemonTest(t, daemonTestWait, "the prompt to become a detached draft", func() bool {
 			outcomes, err := store.StartupPromptOutcomes("cannot-start", []string{request.CommandID})
 			if err != nil {
 				t.Fatal(err)
 			}
-			_, refused := outcomes[request.CommandID].(wiretypes.StartupPromptOutcomeRefused)
+			receipt, refused := outcomes[request.CommandID].(wiretypes.StartupPromptOutcomeRefused)
+			if refused && (receipt.EncodedDraft != "" || receipt.Reason == "") {
+				t.Fatalf("unexpected refusal receipt: %+v", receipt)
+			}
 			return refused
 		})
+		checkDetachedStartupDrafts(t, "cannot-start", request.EncodedDraft)
 	})
 	t.Run("handoff", func(t *testing.T) {
 		logs := startupRetryLogs(t)

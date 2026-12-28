@@ -139,32 +139,29 @@ func TestWatchedPlanIsAppliedOnceEvenWhenTheWakeWasMarkedSeen(t *testing.T) {
 	}
 	sender, receiver := async.NewWatch(clone(plan))
 	host := "host"
-	storageWait := &host
 	probe := time.Now()
-	lastRecoveryProbe := probe
-	schedule := syncScheduleImmediately()
-	schedule.after(60 * time.Second)
-	deadline := schedule.deadline
-	viewTx := async.NewWatchCell(client.ManagedSessionView{})
 	updates, _ := CoalescedUpdateChannel()
-	apply := func() bool {
-		return applyWorkerRecoveryUpdate(receiver, &target, &storageWait, &lastRecoveryProbe, &schedule, viewTx, updates)
+	a := sessionActor{
+		target: target, workerRecovery: receiver, storageWait: &host, lastRecoveryProbe: probe,
+		schedule: syncScheduleImmediately(), viewTx: async.NewWatchCell(client.ManagedSessionView{}), updates: updates,
 	}
+	a.schedule.after(60 * time.Second)
+	deadline := a.schedule.deadline
 
 	sender.SendReplace(clone(plan))
 	if err := receiver.Changed(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if apply() {
+	if a.applyRecoveryUpdate() {
 		t.Fatal("an identical plan is not an update")
 	}
-	if storageWait == nil || *storageWait != "host" {
-		t.Fatalf("storage wait = %v, want host", storageWait)
+	if a.storageWait == nil || *a.storageWait != "host" {
+		t.Fatalf("storage wait = %v, want host", a.storageWait)
 	}
-	if !lastRecoveryProbe.Equal(probe) {
+	if !a.lastRecoveryProbe.Equal(probe) {
 		t.Fatal("the recovery probe was cleared")
 	}
-	if !schedule.deadline.Equal(deadline) {
+	if !a.schedule.deadline.Equal(deadline) {
 		t.Fatal("the schedule moved")
 	}
 
@@ -177,50 +174,50 @@ func TestWatchedPlanIsAppliedOnceEvenWhenTheWakeWasMarkedSeen(t *testing.T) {
 	if changed, err := receiver.HasChanged(); err != nil || changed {
 		t.Fatalf("the wake marked the plan seen: changed=%v err=%v", changed, err)
 	}
-	if !apply() {
+	if !a.applyRecoveryUpdate() {
 		t.Fatal("a revised plan is an update")
 	}
-	if !core.ValueEqual(target.WorkerRecovery, revised) {
+	if !core.ValueEqual(a.target.WorkerRecovery, revised) {
 		t.Fatal("the target did not take the revised plan")
 	}
-	if storageWait != nil {
+	if a.storageWait != nil {
 		t.Fatal("storage wait survived a new plan")
 	}
-	if !lastRecoveryProbe.IsZero() {
+	if !a.lastRecoveryProbe.IsZero() {
 		t.Fatal("the recovery probe survived a new plan")
 	}
-	if !schedule.deadline.Before(deadline) {
+	if !a.schedule.deadline.Before(deadline) {
 		t.Fatal("the schedule did not come forward")
 	}
 
-	lastRecoveryProbe = probe
-	schedule.after(60 * time.Second)
-	deadline = schedule.deadline
-	corrected := clone(target.WorkerRecovery)
+	a.lastRecoveryProbe = probe
+	a.schedule.after(60 * time.Second)
+	deadline = a.schedule.deadline
+	corrected := clone(a.target.WorkerRecovery)
 	corrected.LivenessProbe = smControlPlan(core.NewCommandSpec("printf", []string{"alive"}))
 	sender.SendReplace(corrected)
-	if !apply() {
+	if !a.applyRecoveryUpdate() {
 		t.Fatal("a corrected plan is an update")
 	}
-	if storageWait != nil {
+	if a.storageWait != nil {
 		t.Fatal("storage wait survived a corrected plan")
 	}
-	if !lastRecoveryProbe.IsZero() {
+	if !a.lastRecoveryProbe.IsZero() {
 		t.Fatal("the recovery probe survived a corrected plan")
 	}
-	if !schedule.deadline.Before(deadline) {
+	if !a.schedule.deadline.Before(deadline) {
 		t.Fatal("the schedule did not come forward")
 	}
 
-	schedule.after(60 * time.Second)
-	deadline = schedule.deadline
-	healthy := clone(target.WorkerRecovery)
+	a.schedule.after(60 * time.Second)
+	deadline = a.schedule.deadline
+	healthy := clone(a.target.WorkerRecovery)
 	healthy.LivenessProbe = smControlPlan(core.NewCommandSpec("printf", []string{"dead"}))
 	sender.SendReplace(healthy)
-	if !apply() {
+	if !a.applyRecoveryUpdate() {
 		t.Fatal("a healthy plan is an update")
 	}
-	if !schedule.deadline.Equal(deadline) {
+	if !a.schedule.deadline.Equal(deadline) {
 		t.Fatal("an update with nothing waiting moved the schedule")
 	}
 }

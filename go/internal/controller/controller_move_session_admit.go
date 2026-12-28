@@ -701,7 +701,7 @@ func (c *Controller) validateMoveCheckpoint(operation *core.MoveOperation, prepa
 }
 
 func (c *Controller) preflightMoveRepositorySources(session *core.SessionRecord, targetID string, githubToken core.GithubTokenSource, executor core.CommandExecutor) (core.ResumeRepositorySourcePreflight, error) {
-	_, missing := c.resumeRetainedEnvironment(context.Background(), session, targetID, nil, executor).(resumeEnvironmentCheckoutMissing)
+	environment := c.resumeRetainedEnvironment(context.Background(), session, targetID, nil, executor)
 	// Move checks the checkout after selecting a recovery copy. Only
 	// confirmed absence requires verifying repository sources.
 	observeCheckout := func() resumeObservation {
@@ -710,5 +710,5 @@ func (c *Controller) preflightMoveRepositorySources(session *core.SessionRecord,
 		}
 		return observationUnknown
 	}
-	return c.preflightRepositorySources(session.ID, targetID, githubToken, missing, observeCheckout, executor)
+	return c.preflightRepositorySources(session.ID, targetID, githubToken, resumeObservationOf(environment).restoreScope(), observeCheckout, executor)
 }

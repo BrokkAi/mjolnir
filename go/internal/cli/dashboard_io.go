@@ -1580,7 +1580,7 @@ func (c *dashboardContext) applyDashboardIoUpdate(update dashboardIoUpdate) {
 		failure := client.FailureText(update.err)
 		if update.definitelyUnaccepted {
 			// The daemon did not take the prompt, so it has no record of it.
-			c.startupPrompts.refuse(sessionID, waiting, failure, false, c.dashboard, c.chats)
+			c.startupPrompts.refuse(sessionID, waiting, failure, c.dashboard, c.chats)
 			if c.shutdownRequestedAt != nil {
 				// The receipt saved for a waiting prompt would queue it again.
 				c.startupPrompts.retainUnconfirmed(c.dashboard, c.chats)

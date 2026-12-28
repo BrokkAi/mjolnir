@@ -103,6 +103,10 @@ const (
 	jobRepeatedRead
 )
 
+func jobWasCancelled(err error) bool {
+	return errors.Is(err, context.Canceled) || errors.Is(err, core.ErrOperationCancelled)
+}
+
 // logJobFailure is the one rule for the level of a dashboard job's failure
 // (AGENTS.md, Logging). A cancellation and a daemon handoff are expected, so
 // neither is ever a WARN or an ERROR; a cancelled save may still have been
@@ -113,7 +117,7 @@ const (
 // nothing retries it, so it is an ERROR. attrs name what the operation acts
 // on, such as its session.
 func logJobFailure(operation string, effect jobEffect, err error, attrs ...slog.Attr) {
-	cancelled := errors.Is(err, context.Canceled) || errors.Is(err, core.ErrOperationCancelled)
+	cancelled := jobWasCancelled(err)
 	logger := slog.Default()
 	if len(attrs) > 0 {
 		logger = slog.New(logger.Handler().WithAttrs(attrs))
