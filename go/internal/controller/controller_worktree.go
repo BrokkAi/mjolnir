@@ -1212,7 +1212,7 @@ func managedGitCommand(class core.SshTrafficClass, target core.ManagedWorktreeTa
 
 func commandStdout(output core.CommandOutput, purpose string) (string, error) {
 	if output.Status != 0 {
-		return "", fmt.Errorf("%s failed with status %d: %s", purpose, output.Status, strings.TrimSpace(lossyText(output.Stderr)))
+		return "", fmt.Errorf("%s failed with status %d: %s", purpose, output.Status, core.RedactGitDiagnostic(strings.TrimSpace(lossyText(output.Stderr))))
 	}
 	stdout, err := stringFromUTF8(output.Stdout)
 	if err != nil {
@@ -2158,21 +2158,12 @@ func (e *executorGit[E]) Run(repository string, command *checkpoint.GitCommand) 
 	if !local && (len(command.Stdin) != 0 || len(command.Env) != 0) {
 		return checkpoint.GitOutput{}, errors.New("a target Git command takes no standard input or extra environment")
 	}
-	environment := make([][2]string, 0, len(checkpoint.RunnerGitEnv)+1)
-	for _, entry := range checkpoint.RunnerGitEnv {
-		environment = append(environment, entry)
-	}
-	if sshCommand, ok := core.LocalGitSSHCommand(false); ok {
-		environment = append(environment, [2]string{"GIT_SSH_COMMAND", sshCommand})
-	}
 	args := append([]string{"git", "-C", repository}, command.Arguments...)
 	var spec core.CommandSpec
 	switch location := e.location.(type) {
 	case executorGitLocationLocal:
 		spec = core.NewCommandSpec("git", args[1:]).WithPurpose("inspect local Git checkout")
-		for _, entry := range environment {
-			spec.Env[entry[0]] = entry[1]
-		}
+		checkpoint.PrepareRunnerGit(&spec)
 		for _, entry := range command.Env {
 			if !utf8.ValidString(entry[0]) {
 				return checkpoint.GitOutput{}, errors.New("Git environment name is not UTF-8")
@@ -2199,12 +2190,7 @@ func (e *executorGit[E]) Run(repository string, command *checkpoint.GitCommand) 
 		if err != nil {
 			return checkpoint.GitOutput{}, err
 		}
-		if built.Env == nil {
-			built.Env = map[string]string{}
-		}
-		for _, entry := range environment {
-			built.Env[entry[0]] = entry[1]
-		}
+		checkpoint.PrepareRunnerGit(&built)
 		spec = built
 	}
 	output, err := e.executor.Execute(&spec)

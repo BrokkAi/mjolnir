@@ -114,10 +114,7 @@ func runResumePreflightWithExecutor(config core.Config, state core.StateState, s
 	if !ok {
 		return server.InnerOk[server.PreflightResume, server.PreflightFailure](server.PreflightResumeReady{})
 	}
-	preview := *converting.Preview
-	preview.FetchURL = core.DisplayNetworkURL(preview.FetchURL)
-	preview.PushURLs = core.DisplayNetworkURLs(preview.PushURLs)
-	return server.InnerOk[server.PreflightResume, server.PreflightFailure](server.PreflightResumeConvertingRawCheckout{Preview: &preview})
+	return server.InnerOk[server.PreflightResume, server.PreflightFailure](server.PreflightResumeConvertingRawCheckout{Preview: converting.Preview})
 }
 
 // ResumeWithoutRestore is what Resume decides from the session's records and

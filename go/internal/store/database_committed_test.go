@@ -1355,3 +1355,32 @@ func TestCommittedContainerUpgrades(t *testing.T) {
 	dtOK(t, DeleteSession(id))
 	check()
 }
+
+func TestWriterGenerationAcrossMigrationAndRestart(t *testing.T) {
+	path := dtDatabase(t, "store.sqlite3")
+	dtOK(t, schemaTestWriter(t, path).Close())
+	stampSchemaVersion(t, path, writerGenerationRevision-1)
+
+	owner := committedTestWriter(t, path)
+	initial := dtMust(owner.writer.CommittedState())
+	if initial.Generation != 1 || initial.Sequence != 0 {
+		t.Fatalf("first publication after migration = (%d, %d)", initial.Generation, initial.Sequence)
+	}
+	sources := []string{"/work"}
+	dtOK(t, dtWrite(owner.writer, "remember_mount_sources", func(*Connection) error {
+		return rememberSources(path, "local", sources)
+	}))
+	updated := dtMust(owner.writer.CommittedState())
+	if updated.Generation != initial.Generation || updated.Sequence <= initial.Sequence {
+		t.Fatalf("publication after mutation = (%d, %d)", updated.Generation, updated.Sequence)
+	}
+	dtOK(t, owner.Shutdown())
+
+	restarted := dtMust(committedTestWriter(t, path).writer.CommittedState())
+	if restarted.Generation != updated.Generation+1 || restarted.Sequence != 0 {
+		t.Fatalf("publication after restart = (%d, %d)", restarted.Generation, restarted.Sequence)
+	}
+	if got, ok := restarted.State.MountHistory.Get("local"); !ok || !reflect.DeepEqual(got, sources) {
+		t.Fatalf("mount history after restart = %v, want %v", got, sources)
+	}
+}

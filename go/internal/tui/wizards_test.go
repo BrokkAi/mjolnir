@@ -11490,3 +11490,10 @@ func TestNewSessionLikeWizardFallbackKeepsCarriedSettings(t *testing.T) {
 		}
 	}
 }
+
+func TestProjectDisplayWizardSource(t *testing.T) {
+	url := "https://host/repo?access_token=secret"
+	if got := repositorySource(&core.ProjectRepository{Github: &url}); got != "https://host/repo" {
+		t.Fatalf("wizard source = %q", got)
+	}
+}
