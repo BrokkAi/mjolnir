@@ -212,7 +212,7 @@ func TestSuspendAttachedLocalOrigin(t *testing.T) {
 	publishTestGeneration(t, id, 1, "first", mustMarshalManifest(t, &manifest))
 	requireNoError(t, store.RecordSuspendGeneration(id, 1, false))
 	executor := core.ProcessExecutor{}
-	requireNoError(t, ctl.verifySuspendGeneration(id, 1, executor))
+	requireNoError(t, ctl.verifySuspendGeneration(id, 1, freshSuspendMirror, executor))
 	mirror, err := store.LoadPublishedGeneration(id)
 	requireNoError(t, err)
 	config := ResumeCompatibilityConfig()
@@ -221,7 +221,7 @@ func TestSuspendAttachedLocalOrigin(t *testing.T) {
 	record.Target = core.TargetLocatorSshBare{Host: "builder"}
 	settings := core.TargetRuntimeSettingsFromTemplate(config.Targets["ssh-bare"])
 	record.TargetRuntime = &settings
-	requireNoError(t, verifyPublishedSuspendMirror(id, &record, &config, mirror, false, executor))
+	requireNoError(t, verifyPublishedSuspendMirror(id, &record, &config, mirror, false, freshSuspendMirror, executor))
 	record.Target = nil
 	record.State = core.SessionStateStopped
 	config.Profiles[record.LastProfile] = core.NewHarnessProfile(record.HarnessKind, t.TempDir())
@@ -245,7 +245,7 @@ func TestSuspendAttachedLocalOrigin(t *testing.T) {
 		t.Fatalf("Resume on a different host: %v", err)
 	}
 	container := store.CheckpointTestSession(id)
-	if err := verifyPublishedSuspendMirror(id, &container, &config, mirror, false, executor); err == nil || !strings.Contains(err.Error(), "no network remote") {
+	if err := verifyPublishedSuspendMirror(id, &container, &config, mirror, false, freshSuspendMirror, executor); err == nil || !strings.Contains(err.Error(), "no network remote") {
 		t.Fatalf("Suspend before workspace teardown: %v", err)
 	}
 }
@@ -1021,4 +1021,71 @@ func TestSuspendPreflightMissingManagedDirectory(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestLegacyAttachedHistoryOnlyPreflight(t *testing.T) {
+	if !inIsolatedStore(t) {
+		return
+	}
+	installIsolatedWriter(t)
+	for _, kind := range []string{"plain", "git"} {
+		t.Run(kind, func(t *testing.T) {
+			id := "legacy-" + kind
+			ctl, _ := interruptedLocalSuspendFixture(t, t.TempDir(), id)
+			record := ctl.State.Sessions.IndexMut(id)
+			path := t.TempDir()
+			if kind == "git" {
+				path = CommittedRepository(t)
+			}
+			record.ProjectDirectory = &path
+			record.Project = nil
+			record.State = core.SessionStateRunning
+			PersistControllerFixture(&ctl)
+			ctl.State.EnvironmentOwners.Insert(id, id)
+			executor := core.ProcessExecutor{}
+			pre, publicErr := ctl.SuspendPreflight(id, false, false, true, executor)
+			_, actualErr := ctl.checkOriginDeltaPreflight(id, &core.SuspendConsent{HistoryOnly: true}, nil, nil, executor)
+			for stage, err := range map[string]error{"public": publicErr, "actual": actualErr} {
+				if kind == "git" {
+					if reason, ok := core.RefusalOf(err); !ok || !strings.Contains(reason.Message(), "no recorded network origin") {
+						t.Errorf("%s: expected missing origin refusal, got %v", stage, err)
+					}
+				} else if err != nil {
+					t.Errorf("%s: plain directory refused: %v", stage, err)
+				}
+			}
+			if kind == "plain" && len(pre.Blockers) > 0 {
+				t.Errorf("plain directory blocked: %+v", pre.Blockers)
+			}
+		})
+	}
+}
+
+func TestInterruptedClosePinnedHistoryOnlyLiveCheckout(t *testing.T) {
+	if !inIsolatedStore(t) {
+		return
+	}
+	installIsolatedWriter(t)
+	path := CommittedRepository(t)
+	ctl, id := pinnedHistoryFixture(t, "live-history", path, acceptedRawSession(t, path).Project)
+	// The same generation would be refused for a fresh capture.
+	if err := ctl.verifySuspendGeneration(id, 1, freshSuspendMirror, core.ProcessExecutor{}); !errors.Is(err, errHistoryOnlyOrigin) {
+		t.Fatalf("fresh capture without a recorded origin: %v", err)
+	}
+	ctx := t.Context()
+	manager, err := sessionruntime.SpawnSessionManager(ctx)
+	requireNoError(t, err)
+	defer shutdownLatchSessionManager(ctx, t, manager)
+	admission := store.SessionAdmission(id)
+	deferred, err := ctl.RecoverInterruptedCloseManaged(ctx, &admission, id, core.ProcessExecutor{}, &manager.Control, &core.SuspendConsent{HistoryOnly: true}, nil, SuspendSettlementSuspend)
+	record, readErr := store.ReadDurableSessionRecord(id)
+	requireNoError(t, readErr)
+	if err != nil || deferred || record.State != core.SessionStateStopped || record.Target != nil {
+		if record.LastCheckpointError != nil {
+			t.Logf("checkpoint error: %s", *record.LastCheckpointError)
+		}
+		t.Fatalf("pinned history-only recovery: deferred %v state %v target %v error %v", deferred, record.State, record.Target, err)
+	}
+	_, err = os.Stat(filepath.Join(path, "nested", "file.txt"))
+	requireNoError(t, err)
 }

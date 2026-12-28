@@ -950,7 +950,10 @@ func (r *RuntimeState) suspendOriginWork(ctx context.Context, sessionID string, 
 	// History-only skips the live Git inventory. Reject it before recording
 	// Closing, but let an interrupted close choose among its existing copies.
 	if consent.HistoryOnly && daemonCloseRoute(record, ownsEnvironment) == closeRouteGraceful {
-		if err := controller.ValidateHistoryOnlySuspend(record, &loaded.Config); err != nil {
+		executor := newDaemonStageReportingExecutor(control.executor(), state, sessionID)
+		if err := resumableOffWorker(&executor, "check history-only suspend", func() error {
+			return controller.ValidateHistoryOnlySuspend(record, &loaded.Config, &executor)
+		}); err != nil {
 			return nil, err
 		}
 	}

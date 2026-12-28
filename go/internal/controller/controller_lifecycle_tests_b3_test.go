@@ -51,7 +51,7 @@ func TestLifecycleRefusesToDestroyFromReplacedSuspendGeneration(t *testing.T) {
 		guard, err := holdLiveSyncOnBlockingThread(ctx, owner)
 		requireNoError(t, err)
 		defer guard.Release()
-		err = controller.verifySuspendGeneration(id, 1, core.ProcessExecutor{})
+		err = controller.verifySuspendGeneration(id, 1, freshSuspendMirror, core.ProcessExecutor{})
 		if err == nil {
 			t.Fatal("a replaced generation was verified")
 		}
@@ -176,12 +176,17 @@ func lifecycleBFieldsFile(t *testing.T) ([]byte, checkpoint.ManifestFile) {
 
 func cleanMoveCaptureFixture(t *testing.T) (Controller, string, core.MoveOperation) {
 	t.Helper()
+	controller, id := pinnedHistoryFixture(t, "move-clean-receipt", t.TempDir(), nil)
+	return controller, id, SourceRecoveryOperation(controller.State.Sessions.Index(id))
+}
+
+func pinnedHistoryFixture(t *testing.T, id, checkout string, project *core.ProjectBundleSnapshot) (Controller, string) {
+	t.Helper()
 	directory := t.TempDir()
-	id := "move-clean-receipt"
 	controller, root := interruptedLocalSuspendFixture(t, directory, id)
-	checkout := filepath.Join(directory, "checkout")
-	requireNoError(t, os.MkdirAll(checkout, 0o777))
-	controller.State.Sessions.GetMut(id).ProjectDirectory = &checkout
+	record := controller.State.Sessions.GetMut(id)
+	record.ProjectDirectory = &checkout
+	record.Project = project
 	PersistControllerFixture(&controller)
 	controller.State.EnvironmentOwners.Insert(id, id)
 	attempt, err := originDeltaSuspendLoad(&controller, id, core.ProcessExecutor{})
@@ -216,8 +221,7 @@ func cleanMoveCaptureFixture(t *testing.T) (Controller, string, core.MoveOperati
 	_, err = store.PublishTestGeneration(id, 1, 0, "one", string(manifestJSON), false)
 	requireNoError(t, err)
 	requireNoError(t, store.RecordSuspendGeneration(id, 1, true))
-	operation := SourceRecoveryOperation(controller.State.Sessions.Index(id))
-	return controller, id, operation
+	return controller, id
 }
 
 func TestRecoverMoveFinalCaptureCleanReceiptWithoutRequest(t *testing.T) {
@@ -543,9 +547,9 @@ func TestLifecycleRecoversPublishedSuspendAndSealsNewerDestroyingGeneration(t *t
 			if mirror == nil {
 				t.Fatalf("%s: no generation is published", id)
 			}
-			requireNoError(t, verifyPublishedSuspendMirror(id, controller.State.Sessions.Index(id), &controller.Config, mirror, historyOnly, core.ProcessExecutor{}))
+			requireNoError(t, verifyPublishedSuspendMirror(id, controller.State.Sessions.Index(id), &controller.Config, mirror, historyOnly, freshSuspendMirror, core.ProcessExecutor{}))
 			if historyOnly {
-				if verifyPublishedSuspendMirror(id, controller.State.Sessions.Index(id), &controller.Config, mirror, false, core.ProcessExecutor{}) == nil {
+				if verifyPublishedSuspendMirror(id, controller.State.Sessions.Index(id), &controller.Config, mirror, false, freshSuspendMirror, core.ProcessExecutor{}) == nil {
 					t.Fatalf("%s: a full suspend must reject a history-only generation", id)
 				}
 			}
@@ -559,7 +563,7 @@ func TestLifecycleRecoversPublishedSuspendAndSealsNewerDestroyingGeneration(t *t
 					return false, err
 				}
 				defer guard.Release()
-				if err := controller.verifySuspendGeneration(id, 1, core.ProcessExecutor{}); err != nil {
+				if err := controller.verifySuspendGeneration(id, 1, freshSuspendMirror, core.ProcessExecutor{}); err != nil {
 					return false, err
 				}
 				if lateDelete {
@@ -652,7 +656,7 @@ func TestInterruptedCloseTerminatedEc2(t *testing.T) {
 		"live", "matching", "newer", "old-zero", "archive", "history", "full-with-consent", "before-failure",
 		"missing", "unpublished-intent", "corrupt", "partial", "no-projection", "mismatch",
 		"conversation-only-over-legacy", "damaged-over-legacy", "retained-over-legacy", "broken-legacy",
-		"raw-lost", "raw-pinned", "raw-copy-missing", "raw-copy-local", "raw-copy-network", "without", "cancelled", "local-delta",
+		"raw-lost", "raw-pinned", "raw-copy-missing", "raw-copy-pinned-missing", "raw-copy-local", "raw-copy-network", "without", "cancelled", "local-delta",
 	} {
 		t.Run(name, func(t *testing.T) {
 			if !inIsolatedStore(t) {
@@ -662,7 +666,7 @@ func TestInterruptedCloseTerminatedEc2(t *testing.T) {
 			s := terminatedEc2ParkSession(t, core.SessionStateClosing)
 			id := s.ID
 			rawHistory := strings.HasPrefix(name, "raw-copy-")
-			missingOrigin := name == "raw-copy-missing" || name == "raw-copy-local"
+			missingOrigin := name == "raw-copy-pinned-missing" || name == "raw-copy-missing" || name == "raw-copy-local"
 			raw := name == "raw-lost" || name == "raw-pinned"
 			if raw || rawHistory {
 				workspace := "/lost/checkout"
@@ -756,7 +760,7 @@ func TestInterruptedCloseTerminatedEc2(t *testing.T) {
 					requireNoError(t, os.Remove(path))
 				}
 			}
-			if name == "raw-copy-local" {
+			if name == "raw-copy-local" || name == "raw-copy-pinned-missing" {
 				requireNoError(t, store.RecordSuspendGeneration(id, 1, true))
 			}
 			if name == "matching" || name == "newer" || badPin || name == "raw-pinned" {
@@ -784,7 +788,7 @@ func TestInterruptedCloseTerminatedEc2(t *testing.T) {
 				current, err := store.LoadPublishedGeneration(id)
 				requireNoError(t, err)
 				// A nil executor makes any attempt to probe the lost checkout fail the test.
-				err = verifyPublishedSuspendMirror(id, &s, &c.Config, current, false, nil)
+				err = verifyPublishedSuspendMirror(id, &s, &c.Config, current, false, freshSuspendMirror, nil)
 				var refusal core.Refusal
 				if !errors.As(err, &refusal) {
 					t.Fatalf("expected portable checkout refusal, got %v", err)

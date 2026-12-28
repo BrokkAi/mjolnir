@@ -976,7 +976,7 @@ func (c *Controller) takeFinalCheckpoint(ctx context.Context, admission *core.Se
 		if missing != nil {
 			selection.Prior, err = c.loadSuspendPriorGit(sessionID, missing, live, executor)
 			if err == nil && selection.Prior == nil {
-				if err := ValidateHistoryOnlySuspend(previous, &c.Config); err != nil {
+				if err := ValidateHistoryOnlySuspend(previous, &c.Config, nil); err != nil {
 					return err
 				}
 				historyOnly = true
@@ -1125,7 +1125,7 @@ seal:
 			if !hasReceipt {
 				return nil, errors.New("final sync receipt is missing")
 			}
-			if err := c.verifySuspendGeneration(sessionID, receipt.Generation, executor); err != nil {
+			if err := c.verifySuspendGeneration(sessionID, receipt.Generation, freshSuspendMirror, executor); err != nil {
 				failure = err
 				effect = core.SourceCutMachineAfter(core.SourceCutMachineStageVerify, false)
 			} else {
@@ -1554,7 +1554,7 @@ func (c *Controller) checkpointPreflight(sessionID string, dryRun bool, withoutC
 	}
 
 	if historyOnly {
-		return preflight, nil, ValidateHistoryOnlySuspend(&session, &c.Config)
+		return preflight, nil, ValidateHistoryOnlySuspend(&session, &c.Config, executor)
 	}
 	if withoutCheckpoint {
 		return preflight, nil, nil
@@ -1724,7 +1724,7 @@ func (c *Controller) PreflightOriginDeltaSuspension(ctx context.Context, admissi
 
 func (c *Controller) checkOriginDeltaPreflight(sessionID string, consent *core.SuspendConsent, moveKeep *core.MoveKeepSpec, acceptedOrigins *map[string]core.AcceptedOrigin, executor core.CommandExecutor) (map[string]core.AcceptedOrigin, error) {
 	if consent.HistoryOnly {
-		return map[string]core.AcceptedOrigin{}, ValidateHistoryOnlySuspend(c.State.Sessions.Index(sessionID), &c.Config)
+		return map[string]core.AcceptedOrigin{}, ValidateHistoryOnlySuspend(c.State.Sessions.Index(sessionID), &c.Config, executor)
 	}
 	if consent.WithoutCheckpoint {
 		return map[string]core.AcceptedOrigin{}, nil
@@ -2522,7 +2522,7 @@ func (c *Controller) missingManagedCheckoutAdvice(sessionID string, missing *mis
 // Do not offer a history-only retry without a recorded origin.
 // Keep the missing path in the trace as usual.
 func (c *Controller) missingRawOriginRefusal(sessionID string, missing *missingDirectory) *core.Refusal {
-	if !errors.Is(ValidateHistoryOnlySuspend(c.State.Sessions.Index(sessionID), &c.Config), errHistoryOnlyOrigin) {
+	if !errors.Is(ValidateHistoryOnlySuspend(c.State.Sessions.Index(sessionID), &c.Config, nil), errHistoryOnlyOrigin) {
 		return nil
 	}
 	trace := missing.traceCommand(sessionID)
@@ -2671,7 +2671,7 @@ func (c *Controller) restartAfterRefusedOriginDelta(ctx context.Context, admissi
 		if reattachOnly || executor.ShutdownInterrupted() {
 			return failure
 		}
-		if ValidateHistoryOnlySuspend(previous, &c.Config) != nil {
+		if ValidateHistoryOnlySuspend(previous, &c.Config, executor) != nil {
 			// The retained target is a Resume source in Error.
 			return settle(core.RestartRefusal(sessionID, core.SessionStateError, false, true).Wrap(failure))
 		}
@@ -2953,7 +2953,7 @@ func (c *Controller) recoverInterruptedCloseAdmitted(ctx context.Context, admiss
 		if current == nil || current.Generation < intent.Generation {
 			return false, terminatedSuspendPending(nil)
 		}
-		if err := verifyPublishedSuspendMirror(sessionID, session, &c.Config, current, intent.HistoryOnly, executor); err != nil {
+		if err := verifyPublishedSuspendMirror(sessionID, session, &c.Config, current, intent.HistoryOnly, portableSuspendMirror, executor); err != nil {
 			return false, terminatedSuspendPending(err)
 		}
 		if beforeClose != nil {
@@ -3018,7 +3018,7 @@ func (c *Controller) recoverInterruptedCloseAdmitted(ctx context.Context, admiss
 				return false, errors.New(recoveryMessage())
 			}
 			if err := verifyPublishedSuspendMirror(
-				sessionID, c.State.Sessions.Index(sessionID), &c.Config, current, historyOnly, executor,
+				sessionID, c.State.Sessions.Index(sessionID), &c.Config, current, historyOnly, acceptedSuspendMirror, executor,
 			); err != nil {
 				return false, fmt.Errorf("%s: %w", recoveryMessage(), err)
 			}
@@ -3030,7 +3030,7 @@ func (c *Controller) recoverInterruptedCloseAdmitted(ctx context.Context, admiss
 			}
 		} else if current != nil && current.Generation == generation {
 			if err := verifyPublishedSuspendMirror(
-				sessionID, c.State.Sessions.Index(sessionID), &c.Config, current, historyOnly, executor,
+				sessionID, c.State.Sessions.Index(sessionID), &c.Config, current, historyOnly, acceptedSuspendMirror, executor,
 			); err != nil {
 				earlyError = fmt.Errorf("suspend recovery copy failed verification: %s", alternateErrorText(err))
 			}
@@ -3637,7 +3637,7 @@ func (c *Controller) destroyAfterVerifiedCheckpoint(ctx context.Context, session
 	return c.destroyAfterVerifiedSourceWith(ctx, sessionID, verifiedSuspendSourceArchive{value: verified}, executor, settlement.withCheckpoint, settlement.IsSuspendLike())
 }
 
-func (c *Controller) verifySuspendGeneration(sessionID string, generation int64, executor core.CommandExecutor) error {
+func (c *Controller) verifySuspendGeneration(sessionID string, generation int64, use suspendMirrorUse, executor core.CommandExecutor) error {
 	session := c.State.Sessions.GetShared(sessionID)
 	if session == nil {
 		return fmt.Errorf("unknown session %s", sessionID)
@@ -3656,7 +3656,7 @@ func (c *Controller) verifySuspendGeneration(sessionID string, generation int64,
 	if mirror == nil || mirror.Generation != generation || intent.Generation != generation {
 		return errors.New("refusing to destroy session: suspend generation is stale or no longer published")
 	}
-	if err := verifyPublishedSuspendMirror(sessionID, session, &c.Config, mirror, intent.HistoryOnly, executor); err != nil {
+	if err := verifyPublishedSuspendMirror(sessionID, session, &c.Config, mirror, intent.HistoryOnly, use, executor); err != nil {
 		return fmt.Errorf("suspend mirror failed verification before teardown: %w", err)
 	}
 	return nil
@@ -3693,7 +3693,7 @@ func (c *Controller) recoverMoveFinalCapture(ctx context.Context, admission *cor
 	if err := capture.hold(ctx, executor, sessionID); err != nil {
 		return err
 	}
-	if err := c.verifySuspendGeneration(sessionID, generation, executor); err != nil {
+	if err := c.verifySuspendGeneration(sessionID, generation, acceptedSuspendMirror, executor); err != nil {
 		return err
 	}
 	parked := attempt.alreadyQuiescent()
@@ -3762,7 +3762,7 @@ func (c *Controller) destroyAfterVerifiedSourceWith(ctx context.Context, session
 			}
 		case verifiedSuspendSourceMirror:
 			cleanup := core.SourceCutMachineCleanupOf(
-				c.verifySuspendGeneration(sessionID, verified.value, executor),
+				c.verifySuspendGeneration(sessionID, verified.value, acceptedSuspendMirror, executor),
 				func(err error) error { return err },
 			)
 			if cleanup.Refuse {
@@ -5114,7 +5114,7 @@ func (c *Controller) loadSuspendPriorGit(sessionID string, missing *missingDirec
 		return nil, refuse(err)
 	}
 	// A missing directory cannot supply the Git checkout. Require a portable copy.
-	if err := validateSuspendManifest(c.State.Sessions.Index(sessionID), &c.Config, verified, false, executor, projection, nil); err != nil {
+	if err := validateSuspendManifest(c.State.Sessions.Index(sessionID), &c.Config, verified, false, executor, projection, portableSuspendMirror); err != nil {
 		return nil, refuse(err)
 	}
 	prior, err := sessionruntime.InheritableGit(manifest, repos, cutoff)
@@ -5124,7 +5124,18 @@ func (c *Controller) loadSuspendPriorGit(sessionID string, missing *missingDirec
 	return prior, nil
 }
 
-func verifyPublishedSuspendMirror(sessionID string, record *core.SessionRecord, config *core.Config, mirror *store.SessionMirrorRecord, historyOnly bool, executor core.CommandExecutor) error {
+// A daemon upgrade can leave a published close that was accepted before
+// history-only required a recorded origin. Finish it on the original host.
+// A new capture or a copy needed after host loss must be restorable.
+type suspendMirrorUse uint8
+
+const (
+	freshSuspendMirror suspendMirrorUse = iota
+	acceptedSuspendMirror
+	portableSuspendMirror
+)
+
+func verifyPublishedSuspendMirror(sessionID string, record *core.SessionRecord, config *core.Config, mirror *store.SessionMirrorRecord, historyOnly bool, use suspendMirrorUse, executor core.CommandExecutor) error {
 	projection, err := store.LoadMaterializedSession(sessionID)
 	if err != nil {
 		return err
@@ -5137,14 +5148,19 @@ func verifyPublishedSuspendMirror(sessionID string, record *core.SessionRecord, 
 	if err != nil {
 		return err
 	}
-	var destination core.ManagedWorktreeTarget
-	if !terminated {
-		destination = mirrorOwnerTarget(record, config)
+	if terminated {
+		use = portableSuspendMirror
 	}
-	return validateSuspendManifest(record, config, verified, historyOnly, executor, projection, destination)
+	return validateSuspendManifest(record, config, verified, historyOnly, executor, projection, use)
 }
 
-func validateRecoveryMirror(record *core.SessionRecord, config *core.Config, manifest *checkpoint.Manifest, fields *core.SyncWorkerFields, projection *core.MaterializedSession, destination core.ManagedWorktreeTarget, executor core.CommandExecutor) error {
+func validateRecoveryMirror(record *core.SessionRecord, config *core.Config, manifest *checkpoint.Manifest, fields *core.SyncWorkerFields, projection *core.MaterializedSession, use suspendMirrorUse, executor core.CommandExecutor) error {
+	var destination core.ManagedWorktreeTarget
+	var live core.CommandExecutor
+	if use != portableSuspendMirror {
+		destination = mirrorOwnerTarget(record, config)
+		live = executor
+	}
 	if manifest.HistoryOnly {
 		if len(manifest.RepositoriesCovered) != 0 ||
 			len(manifest.GitOrdinals) != 0 ||
@@ -5153,8 +5169,10 @@ func validateRecoveryMirror(record *core.SessionRecord, config *core.Config, man
 			holdsCopiedGit(manifest) {
 			return errors.New("history-only mirror contains Git")
 		}
-		if err := ValidateHistoryOnlySuspend(record, config); err != nil {
-			return err
+		if use != acceptedSuspendMirror {
+			if err := ValidateHistoryOnlySuspend(record, config, live); err != nil {
+				return err
+			}
 		}
 	}
 	if projection == nil {
@@ -5166,12 +5184,12 @@ func validateRecoveryMirror(record *core.SessionRecord, config *core.Config, man
 	return validateMirrorLocation(record, config, record.RecordCheckout(), destination, manifest, executor)
 }
 
-func validateSuspendManifest(record *core.SessionRecord, config *core.Config, verified *verifiedMirror, historyOnly bool, executor core.CommandExecutor, projection *core.MaterializedSession, destination core.ManagedWorktreeTarget) error {
+func validateSuspendManifest(record *core.SessionRecord, config *core.Config, verified *verifiedMirror, historyOnly bool, executor core.CommandExecutor, projection *core.MaterializedSession, use suspendMirrorUse) error {
 	manifest := verified.Manifest()
 	if manifest.HistoryOnly != historyOnly {
 		return errors.New("mirror history-only intent does not match suspend")
 	}
-	if err := validateRecoveryMirror(record, config, manifest, verified.fields, projection, destination, executor); err != nil {
+	if err := validateRecoveryMirror(record, config, manifest, verified.fields, projection, use, executor); err != nil {
 		return err
 	}
 	if !historyOnly {

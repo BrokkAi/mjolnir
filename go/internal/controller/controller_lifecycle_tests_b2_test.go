@@ -416,7 +416,7 @@ func TestRawGitSessionUsesOriginDeltaRawPolicyAndRemovesLaunchRecordOnDestroy(t 
 	}
 	sshController := Controller{Config: sshConfig, State: sshState}
 	for _, live := range []*Controller{&sshController, &controller} {
-		_, err := live.checkOriginDeltaPreflight(rawSession.ID, &core.SuspendConsent{HistoryOnly: true}, nil, nil, newPreflightHereExecutor())
+		_, err := live.checkOriginDeltaPreflight(rawSession.ID, &core.SuspendConsent{HistoryOnly: true}, nil, nil, core.ProcessExecutor{})
 		got := live.State.Sessions.Index(rawSession.ID)
 		if refusal, ok := core.RefusalOf(err); !ok || !strings.Contains(refusal.Message(), "no recorded network origin") || got.State != core.SessionStateRunning || got.Target == nil {
 			t.Errorf("%s history-only without an origin: expected refusal before closing, state %v, error %v", got.TargetTemplateID, got.State, err)

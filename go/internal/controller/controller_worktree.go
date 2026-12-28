@@ -1584,18 +1584,39 @@ func rawHistoryOnlyMirrorMetadata(session *core.SessionRecord, config *core.Conf
 	}, nil
 }
 
-// ValidateHistoryOnlySuspend checks attached Git checkouts only. A managed
-// worktree can also have a project directory, and a plain directory has no Git.
-func ValidateHistoryOnlySuspend(session *core.SessionRecord, config *core.Config) error {
-	if _, attached := session.RecordCheckout().(core.CheckoutAttached); !attached ||
-		(session.Project != nil && session.Project.PrimaryIsPlainDirectory()) {
+// ValidateHistoryOnlySuspend checks attached Git checkouts only. A nil
+// executor limits the decision to recorded evidence.
+func ValidateHistoryOnlySuspend(session *core.SessionRecord, config *core.Config, executor core.CommandExecutor) error {
+	checkout, attached := session.RecordCheckout().(core.CheckoutAttached)
+	if !attached || session.Project.PrimaryIsPlainDirectory() {
 		return nil
 	}
 	_, err := rawHistoryOnlyMirrorMetadata(session, config)
 	if errors.Is(err, errHistoryOnlyOrigin) {
+		// Older sessions did not record plain folders. Only a local bare
+		// target accepts one, and a missing folder proves nothing.
+		if session.Project == nil && executor != nil && localAttachedCheckout(session, config) {
+			resolved, probeErr := core.ResolveLocalDirectory(checkout.Path, executor)
+			var missing core.RepositoryUnavailableDirectory
+			if probeErr != nil && !errors.As(probeErr, &missing) && !core.PathAbsent(probeErr) {
+				return probeErr
+			}
+			if probeErr == nil && resolved.Plain == core.PlainDirectoryNoRepository {
+				return nil
+			}
+		}
 		return core.RefusalPreconditionf("This checkout has no recorded network origin, so --history-only cannot rebuild it. If the checkout is available, suspend without --history-only. If the host is lost, use mj suspend --without-checkpoint --yes or mj destroy.").Final().Wrap(err)
 	}
 	return err
+}
+
+func localAttachedCheckout(session *core.SessionRecord, config *core.Config) bool {
+	if session.Target != nil {
+		_, local := session.Target.(core.TargetLocatorLocalBare)
+		return local
+	}
+	_, local := mirrorOwnerTarget(session, config).(core.ManagedWorktreeTargetLocal)
+	return local
 }
 
 func lostHistoryOnlyCheckoutRefusal() core.Refusal {
