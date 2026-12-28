@@ -195,7 +195,7 @@ func TestCheckoutRejectsWhitespaceRemoteNames(t *testing.T) {
 			runTestGit(t, path, "remote", "add", "origin", url)
 			runTestGit(t, path, "config", setting, value)
 			scratch := t.TempDir()
-			runTestGit(t, scratch, "init", "--bare", "-q")
+			runTestGit(t, scratch, ScratchCheckoutInitArgs("-q")...)
 			source, err := ScratchCheckoutSource(ProcessExecutor{}, path, scratch, url)
 			if _, ok := RefusalOf(err); !ok {
 				t.Errorf("scratch address = %q, %v, want refusal", source.Address, err)
@@ -220,86 +220,23 @@ func TestScratchCheckoutSourceKeepsAdvertisedEndpoint(t *testing.T) {
 	}
 	first, second := endpoint("first"), endpoint("second")
 	want := strings.TrimSpace(readTestGit(t, first, "rev-parse", "HEAD"))
-	for _, scope := range []string{"origin", "unmatched"} {
-		t.Run(scope, func(t *testing.T) {
-			path, scratch := initializedTestRepository(t), t.TempDir()
-			runTestGit(t, scratch, "init", "--bare", "-q")
-			if scope == "origin" {
-				runTestGit(t, path, "remote", "add", "origin", first)
-			} else {
-				runTestGit(t, path, "remote", "add", "origin", second)
-			}
-			source, err := ScratchCheckoutSource(ProcessExecutor{}, path, scratch, first)
-			if err != nil {
-				t.Fatal(err)
-			}
-			const ref = "refs/heads/main"
-			advertised, err := runCheckoutGit(ProcessExecutor{}, "advertise", source.Git("ls-remote", "--", source.Address, ref))
-			if err != nil || strings.TrimSpace(string(advertised)) != want+"\t"+ref {
-				t.Fatalf("ls-remote: %q, %v", advertised, err)
-			}
-			if scope == "origin" {
-				runTestGit(t, path, "remote", "set-url", "origin", second)
-			} else {
-				runTestGit(t, path, "config", "--global", "url."+second+".insteadOf", first)
-			}
-			if _, err := runCheckoutGit(ProcessExecutor{}, "fetch", source.Git("fetch", "--", source.Address, ref)); err != nil {
-				t.Fatal(err)
-			}
-			if got := strings.TrimSpace(readTestGit(t, scratch, "rev-parse", "FETCH_HEAD")); got != want {
-				t.Fatalf("fetched %s, advertised %s", got, want)
-			}
-		})
+	path, scratch := initializedTestRepository(t), t.TempDir()
+	runTestGit(t, scratch, ScratchCheckoutInitArgs("-q")...)
+	runTestGit(t, path, "remote", "add", "origin", first)
+	source, err := ScratchCheckoutSource(ProcessExecutor{}, path, scratch, first)
+	if err != nil {
+		t.Fatal(err)
 	}
-}
-
-func TestScratchCheckoutSourceFallback(t *testing.T) {
-	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
-	for _, scenario := range []string{"unmatched remote", "inherited GIT_CONFIG"} {
-		t.Run(scenario, func(t *testing.T) {
-			first, retry := t.TempDir(), t.TempDir()
-			runTestGit(t, first, "init", "-q", "--bare", "-b", "main")
-			runTestGit(t, retry, "init", "-q", "--bare", "-b", "retry")
-			runTestGit(t, first, "config", "url.first:.insteadOf", "local:")
-			global := filepath.Join(t.TempDir(), "global")
-			t.Setenv("GIT_CONFIG_GLOBAL", global)
-			var checkout string
-			const rewrite = "url.https://example.org/.insteadOf"
-			if scenario == "unmatched remote" {
-				checkout = initializedTestRepository(t)
-				runTestGit(t, checkout, "symbolic-ref", "HEAD", "refs/heads/other")
-				runTestGit(t, checkout, "remote", "add", "origin", "other:repo")
-				runTestGit(t, first, "config", "--global", "includeIf.onbranch:main.path", "included")
-				runTestGit(t, first, "config", "--file", filepath.Join(filepath.Dir(global), "included"), rewrite, "source:")
-			} else {
-				runTestGit(t, first, "config", "--global", rewrite, "source:")
-				conflict := filepath.Join(t.TempDir(), "conflict")
-				runTestGit(t, first, "config", "--file", conflict, "url.other:.insteadOf", "source:")
-				t.Setenv("GIT_CONFIG", conflict)
-			}
-			const address = "source:repo"
-			want := readTestGit(t, first, "ls-remote", "--get-url", "--", address)
-			if GitOutputLine(want) != "https://example.org/repo" {
-				t.Fatalf("direct Git resolved %q", want)
-			}
-			source, err := ScratchCheckoutSource(ProcessExecutor{}, checkout, first, address)
-			if err != nil {
-				t.Fatal(err)
-			}
-			check := func(url, expected string) {
-				t.Helper()
-				got, err := runCheckoutGit(ProcessExecutor{}, "resolve endpoint", source.Git("ls-remote", "--get-url", "--", url))
-				if err != nil || GitOutputLine(string(got)) != expected {
-					t.Fatalf("resolved %q to %q, %v, want %q", url, got, err, expected)
-				}
-			}
-			check(source.Address, GitOutputLine(want))
-			source, err = source.InScratch(retry)
-			if err != nil {
-				t.Fatal(err)
-			}
-			check(source.Address, GitOutputLine(want))
-			check("local:repo", "local:repo")
-		})
+	const ref = "refs/heads/main"
+	advertised, err := runCheckoutGit(ProcessExecutor{}, "advertise", source.Git("ls-remote", "--", source.Address, ref))
+	if err != nil || strings.TrimSpace(string(advertised)) != want+"\t"+ref {
+		t.Fatalf("ls-remote: %q, %v", advertised, err)
+	}
+	runTestGit(t, path, "remote", "set-url", "origin", second)
+	if _, err := runCheckoutGit(ProcessExecutor{}, "fetch", source.Git("fetch", "--", source.Address, ref)); err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.TrimSpace(readTestGit(t, scratch, "rev-parse", "FETCH_HEAD")); got != want {
+		t.Fatalf("fetched %s, advertised %s", got, want)
 	}
 }

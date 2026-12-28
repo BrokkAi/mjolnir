@@ -287,16 +287,16 @@ func TestRepositoryPreflightChecksDeclaredBoundaryWithoutImportingDeltaBundle(t 
 			t.Fatalf("missing commit %s", missing)
 		}
 
-		var purposes []string
-		for _, command := range commands {
-			purposes = append(purposes, command.Purpose)
+		if len(commands) != 4 {
+			t.Fatalf("commands: %#v", commands)
 		}
-		if !slices.Equal(purposes, []string{"initialize repository source preflight", "read the checkout's Git configuration", "list checkpoint source refs", "check checkpoint base commit", "list checkpoint source commits"}) {
+		purposes := []string{commands[0].Purpose, commands[1].Purpose, commands[2].Purpose, commands[3].Purpose}
+		if !reflect.DeepEqual(purposes, []string{"initialize repository source preflight", "list checkpoint source refs", "check checkpoint base commit", "list checkpoint source commits"}) {
 			t.Fatalf("purposes = %q", purposes)
 		}
-		listing, sourceCheck := &commands[2], &commands[3]
-		if listing.Env["GIT_CONFIG_GLOBAL"] == "" || !reflect.DeepEqual(listing.Env, sourceCheck.Env) || !slices.Equal(listing.EnvRemove, sourceCheck.EnvRemove) {
-			t.Fatal("listing and fetch do not share the frozen configuration")
+		listing, sourceCheck := &commands[1], &commands[2]
+		if !reflect.DeepEqual(listing.Env, sourceCheck.Env) {
+			t.Fatal("listing and fetch environments differ")
 		}
 		if args := listing.Args; len(args) < 6 || !slices.Equal(args[len(args)-6:], []string{"ls-remote", "--", sourceCheck.Args[len(sourceCheck.Args)-1], "HEAD", "refs/heads/*", "refs/tags/*"}) {
 			t.Fatalf("listing arguments = %q", args)
@@ -355,7 +355,7 @@ func TestRepositoryPreflightChecksDeclaredBoundaryWithoutImportingDeltaBundle(t 
 		if !ok || !slices.Contains(sourceCheck.Args, "--stdin") || !slices.Contains(sourceCheck.Args, "--depth=1") || string(input) != "refs/heads/main:refs/mj-preflight/tips/0\n" {
 			t.Fatalf("fetch arguments = %q, input = %q", sourceCheck.Args, input)
 		}
-		if args := commands[4].Args; !slices.Equal(args[len(args)-2:], []string{"rev-list", "--all"}) {
+		if args := commands[3].Args; !slices.Equal(args[len(args)-2:], []string{"rev-list", "--all"}) {
 			t.Fatalf("list arguments = %q", args)
 		}
 		for _, argument := range sourceCheck.Args {
@@ -591,6 +591,7 @@ func TestRepositoryPreflightMatchesDeltaRestore(t *testing.T) {
 		{"pull", "2", true},
 		{"shallow", "2", true},
 		{"shallow tip", "2", false},
+		{"local bare hidden private branch", "2", true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Setenv("GIT_CONFIG_COUNT", "1")
@@ -672,6 +673,22 @@ func TestRepositoryPreflightMatchesDeltaRestore(t *testing.T) {
 				repairGit(t, root, "clone", "--depth=1", fileURL(source), shallow)
 				source = shallow
 				git("config", "uploadpack.allowFilter", "true")
+			case "local bare hidden private branch":
+				git("branch", "private", base)
+				git("checkout", "--orphan", "public-main")
+				git("commit", "--allow-empty", "-qm", "unrelated public root")
+				git("branch", "-M", "main")
+				bare := filepath.Join(root, "private-source.git")
+				repairGit(t, root, "clone", "--bare", source, bare)
+				source = bare
+				resolvedBare, err := filepath.EvalSymlinks(bare)
+				requireNoError(t, err)
+				global := filepath.Join(root, "gitconfig")
+				hidden := filepath.Join(root, "hidden-config")
+				condition := filepath.ToSlash(resolvedBare) + "/"
+				requireNoError(t, os.WriteFile(global, []byte("[includeIf \"gitdir:"+condition+"\"]\n\tpath = "+filepath.ToSlash(hidden)+"\n"), 0600))
+				requireNoError(t, os.WriteFile(hidden, []byte("[uploadpack]\n\thideRefs = refs/heads/private\n"), 0600))
+				t.Setenv("GIT_CONFIG_GLOBAL", global)
 			default:
 				switch tc.name {
 				case "branch":

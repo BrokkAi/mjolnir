@@ -430,13 +430,10 @@ func checkpointSourceMissingCommitBody(configured *core.ProjectRepository, accep
 		}
 	}()
 	initialize := func(name string) (string, error) {
-		repository, err := os.MkdirTemp(staging, name+"-")
-		if err != nil {
-			return "", err
-		}
-		command := core.NewCommandSpec("git", []string{"init", "--bare", "--quiet", repository}).
+		repository := filepath.Join(staging, name)
+		command := core.NewCommandSpec("git", core.ScratchCheckoutInitArgs("--quiet", repository)).
 			WithPurpose("initialize repository source preflight")
-		_, err = checkedPreflightGit(executor, command)
+		_, err := checkedPreflightGit(executor, command)
 		return repository, err
 	}
 	repository, err := initialize("repository.git")

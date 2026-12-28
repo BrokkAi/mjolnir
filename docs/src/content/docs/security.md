@@ -539,18 +539,20 @@ use that setting. Mjolnir runs an explicit SSH command as given, without
 adding its default options. A host key the command has never seen is refused
 unless your own SSH settings accept it.
 
-The source check for `mj import`, checkpoint base checks and workspace
-publication checks use a private copy of the Git configuration for each
-check (#3131, #3190, #3303). Git evaluates conditional includes such as
-`gitdir:` and `onbranch:` in the checkout, in the order they appear (#3189).
-The copy can contain credentials. Mjolnir removes it when the check ends.
+Workspace publication checks use a private copy of the Git configuration
+(#3190). The source check for `mj import` and checkpoint base checks also use
+a private copy when a checkout remote matches the source (#3131, #3303).
+Git evaluates conditional includes such as `gitdir:` and `onbranch:` in the
+checkout, in the order they appear (#3189). The copy can contain credentials.
+Mjolnir removes it when the check ends.
 
-When a checkout remote matches the source, Git contacts it by name using
-that copy. If no remote matches, import and checkpoint fetches use only the
-system and user configuration. These fetches write to a temporary repository
-and use the same settings as the initial branch listing, even when a retry
-needs a fresh repository. Editing a remote or an `insteadOf` rule during
-the check cannot redirect the fetch to another repository.
+Import and checkpoint fetches write to temporary repositories initialized
+without Git templates. For a matching remote, Git uses its name and the same
+configuration for the initial branch listing, the fetch and any retries.
+Editing the checkout's remote or an `insteadOf` rule during the check cannot
+redirect that fetch. Without a matching checkout remote, Git reads the
+system and user configuration afresh for each command. A local repository
+serving the fetch evaluates its own conditional includes.
 
 Mjolnir disables interactive Git Credential Manager sign-in with
 `GCM_INTERACTIVE=never`. It runs unattended Git commands

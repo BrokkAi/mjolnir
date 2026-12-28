@@ -87,10 +87,10 @@ func (source CheckoutSource) Git(args ...string) CommandSpec {
 // .git/branches gives is not in the copy, resolves to its own name, and is
 // not chosen.
 func ReadCheckoutSource(executor CommandExecutor, path, fetchURL, dir string) (CheckoutSource, error) {
-	return readCheckoutSource(executor, path, fetchURL, dir, "")
+	return readCheckoutSource(executor, path, fetchURL, dir, false)
 }
 
-func readCheckoutSource(executor CommandExecutor, path, fetchURL, dir, scratch string) (CheckoutSource, error) {
+func readCheckoutSource(executor CommandExecutor, path, fetchURL, dir string, forFetch bool) (CheckoutSource, error) {
 	// Git reads an include from the environment only by an absolute path.
 	dir, err := filepath.Abs(dir)
 	if err != nil {
@@ -114,7 +114,11 @@ func readCheckoutSource(executor CommandExecutor, path, fetchURL, dir, scratch s
 		if err != nil {
 			return CheckoutSource{}, err
 		}
-		if scratch != "" {
+		if forFetch {
+			dir, err = os.MkdirTemp(dir, "source-config-")
+			if err != nil {
+				return CheckoutSource{}, err
+			}
 			// The checkout's repository format and worktree layout do not
 			// describe the bare repository that receives the fetch.
 			entries = slices.DeleteFunc(entries, func(entry configEntry) bool {
@@ -127,24 +131,19 @@ func readCheckoutSource(executor CommandExecutor, path, fetchURL, dir, scratch s
 			return CheckoutSource{}, err
 		}
 		source, matched, err := checkoutSourceIn(executor, source, remotes, branch)
-		if err != nil || matched || scratch == "" {
+		if err != nil || matched || !forFetch {
 			return source, err
 		}
 	}
-	// A checkout that has no matching remote must not redirect a fetch.
-	// Evaluate conditional includes where Git will run. Each scratch
-	// repository supplies its own local settings, including on retry.
-	args := []string{"--git-dir=" + dir}
-	if scratch != "" {
-		args = []string{"-C", scratch}
+	if forFetch {
+		// Direct probes use Git's own environment so a local upload-pack
+		// evaluates conditional includes in the repository it serves.
+		return CheckoutSource{Address: fetchURL}, nil
 	}
-	entries, err := listCheckoutConfig(executor, scratch, args)
+	entries, err := listCheckoutConfig(executor, "", []string{"--git-dir=" + dir})
 	if err != nil {
 		return CheckoutSource{}, err
 	}
-	entries = slices.DeleteFunc(entries, func(entry configEntry) bool {
-		return entry.scope == "local" || entry.scope == "worktree"
-	})
 	return freezeCheckoutConfig(entries, "", fetchURL, dir)
 }
 
@@ -230,25 +229,26 @@ func protectedGitConfig(section, key string) bool {
 	return section == "trace2" || section == "safe" || key == "uploadpack.packobjectshook"
 }
 
-// ScratchCheckoutSource freezes the checkout's configuration once for the
-// advertisement and all fetches, with the same limits on local upload-pack
-// and file-only remotes as ReadCheckoutSource. Keep the first private bare
-// repository alive through every InScratch retry, then remove it along with
-// the configuration copy it holds, which can contain credentials.
+// ScratchCheckoutInitArgs initializes a bare probe without templates.
+// A template could add a remote or URL rewrite after endpoint selection.
+func ScratchCheckoutInitArgs(args ...string) []string {
+	return append([]string{"init", "--bare", "--template="}, args...)
+}
+
+// ScratchCheckoutSource freezes a matching checkout remote's configuration
+// for the listing and all fetches. Without a match Git runs directly in scratch.
+// Initialize scratch with ScratchCheckoutInitArgs and keep it alive through
+// every retry, then remove it along with any copy of credentials it holds.
 func ScratchCheckoutSource(executor CommandExecutor, path, scratch, fetchURL string) (CheckoutSource, error) {
-	dir, err := os.MkdirTemp(scratch, "source-config-")
-	if err != nil {
-		return CheckoutSource{}, err
-	}
-	source, err := readCheckoutSource(executor, path, fetchURL, dir, scratch)
+	source, err := readCheckoutSource(executor, path, fetchURL, scratch, true)
 	if err != nil {
 		return CheckoutSource{}, err
 	}
 	return source.InScratch(scratch)
 }
 
-// InScratch changes only the receiving repository. A retry in a fresh
-// object store still uses the original source's address and configuration.
+// InScratch changes only the receiving repository, which must also be
+// initialized without templates using ScratchCheckoutInitArgs.
 func (source CheckoutSource) InScratch(scratch string) (CheckoutSource, error) {
 	if source.Checkout == "" {
 		source.Args = []string{"-C", scratch}

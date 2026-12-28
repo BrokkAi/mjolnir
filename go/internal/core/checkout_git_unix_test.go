@@ -95,7 +95,7 @@ func TestCheckoutSourceReachesTheSourceWithTheCheckoutsConfiguration(t *testing.
 				t.Fatalf("ls-remote exited with %d: %s%s", output.Status, output.Stdout, output.Stderr)
 			}
 			scratch := filepath.Join(t.TempDir(), "scratch.git")
-			git(root, "init", "-q", "--bare", scratch)
+			git(root, ScratchCheckoutInitArgs("-q", scratch)...)
 			write, err := ScratchCheckoutSource(executor, tc.path, scratch, accepted)
 			if err != nil || write.Address != "origin" {
 				t.Fatalf("ScratchCheckoutSource = %+v, %v; want the remote origin", write, err)
@@ -243,7 +243,7 @@ func TestScratchCheckoutSourceConditionalIncludes(t *testing.T) {
 				t.Fatalf("origin = %s", got)
 			}
 			scratch := filepath.Join(t.TempDir(), "scratch.git")
-			git(root, "init", "-q", "--bare", scratch)
+			git(root, ScratchCheckoutInitArgs("-q", scratch)...)
 			before := treeDigest(t, root)
 			source, err := ScratchCheckoutSource(ProcessExecutor{}, checkout, scratch, accepted)
 			if err != nil || source.Address != "origin" || source.Checkout != git(checkout, "rev-parse", "--show-toplevel") {
@@ -283,7 +283,7 @@ func TestScratchCheckoutSourceFreezesConditionalOrder(t *testing.T) {
 	included := filepath.Join(root, "included")
 	const accepted = "https://example.invalid/app.git"
 	worktreeObservationGit(t, root, "init", "-q", "-b", "feature", checkout)
-	worktreeObservationGit(t, root, "init", "-q", "--bare", "-b", "scratch", scratch)
+	worktreeObservationGit(t, root, ScratchCheckoutInitArgs("-q", "-b", "scratch", scratch)...)
 	git := func(args ...string) string {
 		t.Helper()
 		return worktreeObservationGit(t, checkout, args...)
@@ -338,7 +338,7 @@ func TestScratchCheckoutSourceLeavesAnUnmatchedURLWhereGitWouldSendIt(t *testing
 	scratchFor := func(t *testing.T, checkout, accepted string) CheckoutSource {
 		t.Helper()
 		scratch := filepath.Join(t.TempDir(), "scratch.git")
-		git(root, "init", "-q", "--bare", scratch)
+		git(root, ScratchCheckoutInitArgs("-q", scratch)...)
 		originalHead := git(scratch, "symbolic-ref", "HEAD")
 		own, err := os.ReadFile(filepath.Join(scratch, "config"))
 		if err != nil {
