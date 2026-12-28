@@ -3326,8 +3326,9 @@ func createManagedCloneWithSnapshot(executor core.CommandExecutor, checkout *cor
 			}
 			start = *checkout.BaseCommit
 		}
+		var relocated relocatedCloneOrigin
 		if fromRemote {
-			if err := seedCloneFromRemote(executor, checkout, staging, objectFormat, seedFromSource, originURLs, historyURL, recorded, start, cloneSeedModeSnapshotPrerequisites(mode), githubToken); err != nil {
+			if err := seedCloneFromRemote(executor, checkout, staging, objectFormat, seedFromSource, originURLs, historyURL, recorded, start, cloneSeedModeSnapshotPrerequisites(mode), githubToken, &relocated); err != nil {
 				return nil, err
 			}
 		} else {
@@ -3335,7 +3336,7 @@ func createManagedCloneWithSnapshot(executor core.CommandExecutor, checkout *cor
 			if freshHead {
 				lent = ""
 			}
-			if err := seedCloneFromCheckout(executor, checkout, staging, originURLs, lent); err != nil {
+			if err := seedCloneFromCheckout(executor, checkout, staging, originURLs, recorded, lent, &relocated); err != nil {
 				return nil, err
 			}
 		}
@@ -3400,6 +3401,10 @@ func createManagedCloneWithSnapshot(executor core.CommandExecutor, checkout *cor
 			return nil, err
 		}
 		published = true
+		// Moving the checkout can activate different includeIf.gitdir rules.
+		if err := relocated.verify(executor, checkout.Target, checkout.WorktreeRoot); err != nil {
+			return nil, err
+		}
 		if local {
 			if err := checkpoint.RepairWorkspaceSnapshot(git, *snapshot, staging, checkout.WorktreeRoot); err != nil {
 				return nil, err
@@ -3424,7 +3429,7 @@ func createManagedCloneWithSnapshot(executor core.CommandExecutor, checkout *cor
 // seedCloneFromCheckout makes staging a copy of the checkout's repository,
 // with the checkout's origin, its cached origin branches and its local
 // preferences, and the commit start when given (seedCloneFromSource).
-func seedCloneFromCheckout(executor core.CommandExecutor, checkout *core.ManagedWorktree, staging string, originURLs core.RemoteURLs, start string) error {
+func seedCloneFromCheckout(executor core.CommandExecutor, checkout *core.ManagedWorktree, staging string, originURLs core.RemoteURLs, recorded checkpoint.RecordedOrigin, start string, relocated *relocatedCloneOrigin) error {
 	clone := targets.ManagedTargetCommand(
 		core.SshTrafficClassBulk,
 		checkout.Target,
@@ -3450,14 +3455,22 @@ func seedCloneFromCheckout(executor core.CommandExecutor, checkout *core.Managed
 		return err
 	}
 	if len(originURLs) != 0 {
-		if err := writeCloneOrigin(executor, checkout, staging, originURLs); err != nil {
+		var err error
+		if *relocated, err = writeCloneOrigin(executor, checkout, staging, originURLs); err != nil {
 			return err
 		}
 	}
 	if err := seedCloneFromSource(executor, checkout, staging, len(originURLs) != 0, start); err != nil {
 		return err
 	}
-	return copyCloneLocalGitPreferences(executor, checkout, staging)
+	if err := copyCloneLocalGitPreferences(executor, checkout, staging); err != nil {
+		return err
+	}
+	if *relocated != (relocatedCloneOrigin{}) {
+		_, err := relocated.settle(executor, checkout.Target, staging, recorded)
+		return err
+	}
+	return nil
 }
 
 // discardSeedRemote removes both the temporary URL and its tracking refs
@@ -3482,7 +3495,7 @@ func (e cloneFetchError) Unwrap() error { return e.cause }
 // seedCloneFromRemote takes complete history first, then asks the checkout
 // only for missing objects. The remote is the snapshot's recorded origin,
 // the checkout's origin or, without either, a temporary source of objects.
-func seedCloneFromRemote(executor core.CommandExecutor, checkout *core.ManagedWorktree, staging, objectFormat string, seedFromSource bool, originURLs core.RemoteURLs, historyURL string, recorded checkpoint.RecordedOrigin, start string, prerequisites []string, githubToken core.GithubTokenSource) error {
+func seedCloneFromRemote(executor core.CommandExecutor, checkout *core.ManagedWorktree, staging, objectFormat string, seedFromSource bool, originURLs core.RemoteURLs, historyURL string, recorded checkpoint.RecordedOrigin, start string, prerequisites []string, githubToken core.GithubTokenSource, relocated *relocatedCloneOrigin) error {
 	if githubToken == nil {
 		githubToken = core.FixedGithubToken(nil)
 	} else {
@@ -3499,9 +3512,9 @@ func seedCloneFromRemote(executor core.CommandExecutor, checkout *core.ManagedWo
 		return err
 	}
 	hasOrigin := len(originURLs) != 0
-	replaced := !hasOrigin
 	if hasOrigin {
-		if err := writeCloneOrigin(executor, checkout, staging, originURLs); err != nil {
+		var err error
+		if *relocated, err = writeCloneOrigin(executor, checkout, staging, originURLs); err != nil {
 			return err
 		}
 	} else {
@@ -3519,9 +3532,10 @@ func seedCloneFromRemote(executor core.CommandExecutor, checkout *core.ManagedWo
 	}
 	// A snapshot's clone fetches the origin the snapshot recorded, which the
 	// restore would give it anyway, rather than the checkout's current one.
-	if hasOrigin && recorded != nil {
+	replaced := !hasOrigin
+	if hasOrigin {
 		var err error
-		if replaced, err = checkpoint.SettleRecordedOrigin(managedTargetGit{executor: executor, target: checkout.Target}, staging, recorded); err != nil {
+		if replaced, err = relocated.settle(executor, checkout.Target, staging, recorded); err != nil {
 			return err
 		}
 	}
@@ -4219,16 +4233,111 @@ func cloneOriginConfig(urls core.RemoteURLs) []gitConfigEntry {
 	return append(entries, gitConfigEntry{key: "remote.origin.fetch", value: "+refs/heads/*:refs/remotes/origin/*"})
 }
 
-func writeCloneOrigin(executor core.CommandExecutor, checkout *core.ManagedWorktree, staging string, originURLs core.RemoteURLs) error {
-	pushURLs, err := managedRemoteURLs(executor, checkout.Target, checkout.SourceRepository, core.LocalOriginPushURLArgs(), "read source push destinations")
+func anchoredCloneURL(target core.ManagedWorktreeTarget, source, url string) string {
+	os := core.ThisMachineOS()
+	if ssh, ok := target.(core.ManagedWorktreeTargetSsh); ok {
+		os = ssh.Os
+	}
+	return core.AnchorGitURL(os, source, url)
+}
+
+// Ask Git about one URL at a time. The final line feed is Git's, but
+// any others belong to the URL itself.
+func cloneOriginURL(executor core.CommandExecutor, target core.ManagedWorktreeTarget, source string, push bool) (string, error) {
+	args := []string{"remote", "get-url"}
+	if push {
+		args = append(args, "--push")
+	}
+	command := managedGitCommand(core.SshTrafficClassControl, target, source, append(args, "origin"), "resolve clone destination")
+	command.SensitiveOutput = true
+	output, err := executor.Execute(&command)
 	if err != nil {
-		return err
+		return "", err
+	}
+	if output.Status == 2 { // No repository-local remote for get-url.
+		return "", nil
+	}
+	if output.Status != 0 {
+		return "", errors.New("cannot resolve the source checkout's origin URL")
+	}
+	url, err := stringFromUTF8(output.Stdout)
+	return core.GitOutputLine(url), err
+}
+
+// Only destinations whose spelling changed can acquire a second rewrite.
+type relocatedCloneOrigin struct {
+	fetch, push string
+}
+
+// After copying the source's rules, ask Git where the clone will fetch
+// and push. A snapshot that replaces the seed discards both destinations.
+func (r *relocatedCloneOrigin) settle(executor core.CommandExecutor, target core.ManagedWorktreeTarget, staging string, recorded checkpoint.RecordedOrigin) (bool, error) {
+	if recorded != nil {
+		replaced, err := checkpoint.SettleRecordedOrigin(managedTargetGit{executor: executor, target: target}, staging, recorded)
+		if replaced {
+			*r = relocatedCloneOrigin{}
+		}
+		if err != nil || replaced {
+			return replaced, err
+		}
+	}
+	return false, r.verify(executor, target, staging)
+}
+
+func (r relocatedCloneOrigin) verify(executor core.CommandExecutor, target core.ManagedWorktreeTarget, root string) error {
+	for i, want := range []string{r.fetch, r.push} {
+		if want == "" {
+			continue
+		}
+		got, err := cloneOriginURL(executor, target, root, i == 1)
+		if err != nil {
+			return err
+		}
+		if got != want {
+			return core.RefusalUnusablef("Git rewrites the managed clone's origin after relocation. Adjust the matching `url.*.insteadOf` or `url.*.pushInsteadOf` rule or set the remote URL directly, then retry.")
+		}
+	}
+	return nil
+}
+
+func writeCloneOrigin(executor core.CommandExecutor, checkout *core.ManagedWorktree, staging string, originURLs core.RemoteURLs) (relocatedCloneOrigin, error) {
+	var relocated relocatedCloneOrigin
+	target, source := checkout.Target, checkout.SourceRepository
+	pushURLs, err := managedRemoteURLs(executor, target, source, core.LocalOriginPushURLArgs(), "read source push destinations")
+	if err != nil {
+		return relocated, err
+	}
+	// Git's --all output cannot distinguish a line feed in a path from
+	// the next URL. Keep multi-destination lists exactly as configured.
+	if len(originURLs) == 1 && len(pushURLs) <= 1 {
+		fetch, err := cloneOriginURL(executor, target, source, false)
+		if err != nil {
+			return relocated, err
+		}
+		push, err := cloneOriginURL(executor, target, source, true)
+		if err != nil {
+			return relocated, err
+		}
+		anchoredFetch := anchoredCloneURL(target, source, fetch)
+		anchoredPush := anchoredCloneURL(target, source, push)
+		if anchoredFetch != fetch {
+			originURLs = core.RemoteURLs{anchoredFetch}
+			relocated.fetch = anchoredFetch
+		}
+		// Changing the fetch spelling can lose or introduce a pushInsteadOf
+		// match. Keep an implicit push implicit when it follows fetch.
+		if anchoredPush != push || (len(pushURLs) == 0 && anchoredFetch != fetch) {
+			relocated.push = anchoredPush
+			if len(pushURLs) != 0 || fetch != push {
+				pushURLs = core.RemoteURLs{anchoredPush}
+			}
+		}
 	}
 	entries := cloneOriginConfig(originURLs)
 	for _, url := range pushURLs {
 		entries = append(entries, gitConfigEntry{key: "remote.origin.pushurl", value: url})
 	}
-	return appendCloneGitConfig(executor, checkout.Target, staging, entries)
+	return relocated, appendCloneGitConfig(executor, target, staging, entries)
 }
 
 // seedCloneFromSource fetches from the source into the clone the commit the
@@ -4402,6 +4511,7 @@ func cloneLocalPreferences(executor core.CommandExecutor, target core.ManagedWor
 		[]string{"config", "--local", "--null", "--list"},
 		"read source Git preferences",
 	)
+	listCommand.SensitiveOutput = true
 	config, err := executor.Execute(&listCommand)
 	if err != nil {
 		return nil, err
@@ -5402,11 +5512,37 @@ func removeManagedWorktreeCheckout(executor core.CommandExecutor, worktree *core
 	if err != nil {
 		return false, err
 	}
-	if removal.submodules != "" {
-		slog.Warn("keeping the submodule repositories of a deleted managed worktree",
-			"worktree_root", worktree.WorktreeRoot, "submodules", removal.submodules)
+	if removal.adminDir != "" {
+		words := removal.keptNotice(worktree)
+		core.SessionNotice{Words: words, Public: true}.ReportTo(executor)
 	}
 	return true, nil
+}
+
+// The cleanup API and browser see these words too. As for Resume, name the
+// registration relative to Git's common directory and leave host paths in
+// the daemon log, where trace can find them even after session deletion.
+func (removal missingWorktreeRemoval) keptNotice(worktree *core.ManagedWorktree) l10n.Message {
+	name, _ := core.ProjectFileName(worktree.WorktreeRoot)
+	registration, _ := core.ProjectFileName(removal.adminDir)
+	sessionID := strings.TrimPrefix(worktree.Branch, "mj/")
+	slog.Warn("keeping a deleted managed worktree's Git registration",
+		"session_id", sessionID, "repository", worktree.SourceRepository,
+		"worktree_root", worktree.WorktreeRoot, "admin_dir", removal.adminDir, "locked", removal.locked)
+	relative := ".mj/worktrees/" + name
+	trace := core.MjCommand("trace --session " + sessionID)
+	var cleanup l10n.Message
+	if removal.locked {
+		cleanup = l10n.Msg("When you no longer need the data, run `git worktree unlock %s` and then `git worktree remove %s`.", relative, relative)
+	} else {
+		cleanup = l10n.Msg("When you no longer need the submodule repositories in `modules/`, run `git worktree remove %s`.", relative)
+	}
+	if ssh := targets.ManagedTargetSSH(worktree.Target); ssh != nil {
+		return l10n.Msg("Git kept the deleted worktree's registration. It can hold unpushed commits or stashes. On %s, in the source repository, look in `worktrees/%s` inside the directory that `git rev-parse --git-common-dir` prints. %s Run `%s` on the computer that runs Mjolnir to identify the repository.",
+			core.SSHHostName(ssh.Destination), registration, cleanup, trace)
+	}
+	return l10n.Msg("Git kept the deleted worktree's registration. It can hold unpushed commits or stashes. In the source repository, look in `worktrees/%s` inside the directory that `git rev-parse --git-common-dir` prints. %s Run `%s` on the computer that runs Mjolnir to identify the repository.",
+		registration, cleanup, trace)
 }
 
 // unregisterMissingWorktree makes the branch of a worktree whose directory is
@@ -5437,7 +5573,7 @@ func unregisterMissingWorktree(executor core.CommandExecutor, sessionID string, 
 	if err != nil {
 		return err
 	}
-	if !removal.locked && removal.submodules == "" {
+	if removal.adminDir == "" {
 		return nil
 	}
 	// Every managed worktree is at this path in its repository. Unlike the full
@@ -5467,12 +5603,11 @@ func unregisterMissingWorktree(executor core.CommandExecutor, sessionID string, 
 			relative, trace).Wrap(cause)
 	}
 	// Git names the registration, which need not match the worktree's name.
-	parent, _ := core.ProjectParent(removal.submodules)
-	registration, ok := core.ProjectFileName(parent)
+	registration, ok := core.ProjectFileName(removal.adminDir)
 	if !ok {
-		return fmt.Errorf("submodule repositories of missing worktree %s have no registration name: %s", worktree.WorktreeRoot, removal.submodules)
+		return fmt.Errorf("submodule repositories of missing worktree %s have no registration name: %s", worktree.WorktreeRoot, removal.adminDir)
 	}
-	cause := fmt.Errorf("submodule repositories of missing worktree %s in repository %s %s: %s", worktree.WorktreeRoot, worktree.SourceRepository, place, removal.submodules)
+	cause := fmt.Errorf("submodule repositories of missing worktree %s in repository %s %s: %s", worktree.WorktreeRoot, worktree.SourceRepository, place, core.Join(removal.adminDir, "modules"))
 	if ssh != nil {
 		return core.RefusalPreconditionf("This session's worktree was deleted, but the Git repositories of its submodules are still in its Git registration and can hold unpushed commits or stashes. On %s, in the repository the worktree was created from, they are in `worktrees/%s/modules` inside the directory that `git rev-parse --git-common-dir` prints. To open one, run Git there with `--git-dir=<repository> --work-tree=.`. When you no longer need them, run `git worktree remove %s` in that repository. Run `%s` on the computer that runs Mjolnir to see which repository that is.",
 			core.SSHHostName(ssh.Destination), registration, relative, trace).Wrap(cause)
@@ -5514,10 +5649,9 @@ func canonicalizeMissingPath(path string) string {
 // missingWorktreeRemoval says why a missing worktree's registration is still
 // there. It is empty when nothing is registered anymore.
 type missingWorktreeRemoval struct {
-	// locked: the registration is locked in Git.
+	adminDir string
+	// An unlocked registration is kept only when it holds submodules.
 	locked bool
-	// submodules is the directory with the repositories of its submodules.
-	submodules string
 }
 
 // Locate the registration by the checkout its gitdir points to. Git can
@@ -5615,9 +5749,7 @@ func removeMissingLinkedWorktreeAdmin(executor core.CommandExecutor, worktree *c
 			return missingWorktreeRemoval{}, err
 		}
 		if _, err := os.Stat(filepath.Join(adminDir, "locked")); err == nil {
-			slog.Warn("keeping locked managed worktree registration after checkout removal",
-				"worktree_root", worktree.WorktreeRoot, "admin_dir", adminDir)
-			return missingWorktreeRemoval{locked: true}, nil
+			return missingWorktreeRemoval{adminDir: adminDir, locked: true}, nil
 		}
 		if recoveryRefs != "" {
 			// First, because the user can remove a registration that is refused.
@@ -5626,7 +5758,7 @@ func removeMissingLinkedWorktreeAdmin(executor core.CommandExecutor, worktree *c
 			}
 			submodules := filepath.Join(adminDir, "modules")
 			if _, err := os.Lstat(submodules); err == nil {
-				return missingWorktreeRemoval{submodules: submodules}, nil
+				return missingWorktreeRemoval{adminDir: adminDir}, nil
 			} else if !errors.Is(err, os.ErrNotExist) {
 				return missingWorktreeRemoval{}, err
 			}
@@ -5646,13 +5778,8 @@ func removeMissingLinkedWorktreeAdmin(executor core.CommandExecutor, worktree *c
 	if err != nil {
 		return missingWorktreeRemoval{}, err
 	}
-	if strings.TrimSpace(lossyText(output.Stdout)) == "LOCKED" {
-		slog.Warn("keeping locked remote managed worktree registration after checkout removal",
-			"worktree_root", worktree.WorktreeRoot)
-		return missingWorktreeRemoval{locked: true}, nil
-	}
-	if submodules, ok := strings.CutPrefix(lossyText(output.Stdout), "SUBMODULES\n"); ok {
-		return missingWorktreeRemoval{submodules: strings.TrimSuffix(submodules, "\n")}, nil
+	if reason, admin, ok := strings.Cut(lossyText(output.Stdout), "\n"); ok && (reason == "LOCKED" || reason == "SUBMODULES") {
+		return missingWorktreeRemoval{adminDir: strings.TrimSuffix(admin, "\n"), locked: reason == "LOCKED"}, nil
 	}
 	return missingWorktreeRemoval{}, nil
 }
@@ -5727,7 +5854,7 @@ done
 
 const removeMissingLinkedWorktreeAdminScript = findMissingLinkedWorktreeAdminScript + `recovery_refs="$3"
 if [ -e "$admin/locked" ]; then
-  printf 'LOCKED\n'
+  printf 'LOCKED\n%s\n' "$admin"
   exit 0
 fi
 if [ -n "$recovery_refs" ]; then
@@ -5735,7 +5862,7 @@ if [ -n "$recovery_refs" ]; then
   head=$(git -C "$src" rev-parse --verify --quiet "worktrees/$(basename "$admin")/HEAD^{commit}") || [ $? -eq 1 ]
   [ -z "$head" ] || git -C "$src" update-ref "$recovery_refs$head" "$head"
   if [ -e "$admin/modules" ] || [ -L "$admin/modules" ]; then
-    printf 'SUBMODULES\n%s\n' "$admin/modules"
+    printf 'SUBMODULES\n%s\n' "$admin"
     exit 0
   fi
 fi

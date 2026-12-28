@@ -202,6 +202,8 @@ func TestEc2ReplacementAdmissionBlockRecoveredCreate(t *testing.T) {
 }
 
 func TestEc2ReplacementAdmissionUnreadableRecordDoesNotBlockStartup(t *testing.T) {
+	defer l10n.Configure(string(l10n.Active()))
+	l10n.Configure("en")
 	isolateTestStore(t)
 	installIsolatedWriter(t)
 	t.Setenv("MJ_CONFIG_DIR", t.TempDir())
@@ -238,17 +240,24 @@ func TestEc2ReplacementAdmissionUnreadableRecordDoesNotBlockStartup(t *testing.T
 		t.Fatalf("healthy target blocked: %v", err)
 	}
 	release()
+	path := filepath.Join(brokenOp, "resources.json")
 	notices := r.notices.Lock()
-	found := false
+	defer r.notices.Unlock()
 	for _, n := range *notices {
-		if strings.Contains(n.notice.Text, "broken") && strings.Contains(n.notice.Text, brokenOp) {
-			found = true
+		if !strings.Contains(n.notice.Text, brokenOp) {
+			continue
 		}
+		for lang, want := range map[l10n.Language]string{
+			"en": "EC2 host broken record " + brokenOp + " could not be read: read " + path,
+			"fr": "Impossible de lire le registre " + brokenOp + " de l’hôte EC2 broken : lecture de " + path,
+		} {
+			if got := n.notice.In(l10n.For(lang)).Text; !strings.HasPrefix(got, want) {
+				t.Errorf("%s startup notice = %q, want prefix %q", lang, got, want)
+			}
+		}
+		return
 	}
-	r.notices.Unlock()
-	if !found {
-		t.Fatal("missing broken-target notice")
-	}
+	t.Fatal("missing broken-target notice")
 }
 
 func TestEc2AdmissionUnreadableRevalidation(t *testing.T) {

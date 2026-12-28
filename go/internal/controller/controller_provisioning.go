@@ -992,7 +992,7 @@ func (c *Controller) createProvisionedTarget(ctx context.Context, sessionID stri
 		executor.NotifyNotice(notice)
 	}
 	if _, guestLocal := nitroCache.(nitroBuildCacheGuestLocal); guestLocal {
-		executor.NotifyNotice("This Nitro sandbox keeps its mbx build cache inside the VM, so its first build starts cold. Set `build_cache.remote` on the host to share CI's cache (see Project environments).")
+		executor.NotifyNotice(l10n.Msg("This Nitro sandbox keeps its mbx build cache inside the VM, so its first build starts cold. Set `build_cache.remote` on the host to share CI's cache (see Project environments)."))
 	}
 	var bundle *core.ProjectBundleSpec
 	if !hasProjectDirectory {
@@ -1215,7 +1215,7 @@ func (c *Controller) createProvisionedTarget(ctx context.Context, sessionID stri
 					}
 				}
 				if found {
-					executor.NotifyNotice(fmt.Sprintf("This Nitro sandbox started without the shared mbx build cache: %s. Builds use the cache inside the VM.", reason))
+					executor.NotifyNotice(l10n.Msg("This Nitro sandbox started without the shared mbx build cache: %s. Builds use the cache inside the VM.", reason))
 				}
 			}
 			var first *core.CommandOutput
@@ -1957,18 +1957,18 @@ func provisioningNitroBuildCache(template core.TargetTemplate, bundle *core.Proj
 }
 
 // Drop host directories from the runtime mounts for a Firecracker guest.
-func dropNitroHostDirectories(target *core.TargetsTargetTemplate, mounts *[]core.AdditionalMount) []string {
+func dropNitroHostDirectories(target *core.TargetsTargetTemplate, mounts *[]core.AdditionalMount) []l10n.Message {
 	if target.Kind != core.TargetsTargetTemplateSshNitro {
-		return []string{}
+		return []l10n.Message{}
 	}
-	notices := []string{}
+	notices := []l10n.Message{}
 	if len(*mounts) != 0 {
 		sources := make([]string, len(*mounts))
 		for index, mount := range *mounts {
 			sources[index] = mount.Source
 		}
 		*mounts = nil
-		notices = append(notices, fmt.Sprintf("Nitro sandboxes cannot attach host directories, so this session starts without %s. Copy what it needs into the workspace, or use a Podman target.", strings.Join(sources, ", ")))
+		notices = append(notices, l10n.Msg("Nitro sandboxes cannot attach host directories, so this session starts without %s. Copy what it needs into the workspace, or use a Podman target.", strings.Join(sources, ", ")))
 	}
 	return notices
 }
@@ -1980,7 +1980,7 @@ func dropNitroHostDirectories(target *core.TargetsTargetTemplate, mounts *[]core
 // is where the overlay would be built. A probe that cannot answer leaves the
 // overlay alone: a failed probe is no evidence of an unsupported filesystem,
 // and refusing to provision over one would cost the user their session.
-func enforceOverlayCapableMounts(target *core.TargetsTargetTemplate, mounts []core.AdditionalMount, executor core.CommandExecutor) []string {
+func enforceOverlayCapableMounts(target *core.TargetsTargetTemplate, mounts []core.AdditionalMount, executor core.CommandExecutor) []l10n.Message {
 	var overlaid []string
 	for _, mount := range mounts {
 		if mount.Access == core.MountAccessCow {
@@ -1990,9 +1990,9 @@ func enforceOverlayCapableMounts(target *core.TargetsTargetTemplate, mounts []co
 	reasons, err := targets.OverlayReadOnlyReasons(target, overlaid, executor)
 	if err != nil {
 		slog.Warn("could not determine attachment overlay support; preserving overlay mounts", "error", alternateErrorText(err))
-		return []string{fmt.Sprintf("Could not determine overlay support for the attached directories, so they keep the copy-on-write overlay: %s", alternateErrorText(err))}
+		return []l10n.Message{l10n.Msg("Could not determine overlay support for the attached directories, so they keep the copy-on-write overlay: %s", alternateErrorText(err))}
 	}
-	notices := []string{}
+	notices := []l10n.Message{}
 	position := 0
 	for index := range mounts {
 		mount := &mounts[index]
@@ -2008,7 +2008,7 @@ func enforceOverlayCapableMounts(target *core.TargetsTargetTemplate, mounts []co
 			continue
 		}
 		mount.Access = mount.Access.WithoutOverlay()
-		notices = append(notices, fmt.Sprintf("Mounted %s read-only: %s.", mount.Source, *reason))
+		notices = append(notices, l10n.Msg("Mounted %s read-only: %s.", mount.Source, *reason))
 	}
 	return notices
 }
@@ -2135,12 +2135,12 @@ func (s *stagedExecutor[E]) StageFinished(stage core.ProvisionStage) {
 }
 
 // Rust: `CommandExecutor::notify_notice`.
-func (s *stagedExecutor[E]) NotifyNotice(notice string) {
+func (s *stagedExecutor[E]) NotifyNotice(notice l10n.Message) {
 	s.inner.NotifyNotice(notice)
 }
 
-func (s *stagedExecutor[E]) NotifySessionNotice(notice string) {
-	core.NotifySessionNotice(s.inner, notice)
+func (s *stagedExecutor[E]) ReportSessionNotice(notice core.SessionNotice) {
+	notice.ReportTo(s.inner)
 }
 
 // Rust: `CommandExecutor::execute_with_stdin`.

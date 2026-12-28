@@ -202,7 +202,9 @@ type noticeRecorder struct {
 	notices []string
 }
 
-func (r *noticeRecorder) NotifyNotice(notice string) { r.notices = append(r.notices, notice) }
+func (r *noticeRecorder) NotifyNotice(notice l10n.Message) {
+	r.notices = append(r.notices, notice.English())
+}
 
 func bareMoveFixture(t *testing.T, dir string, executor core.CommandExecutor) (*Controller, core.SessionRecord, func(*[]core.AdditionalMount) (core.MovePreparation, error)) {
 	t.Helper()
@@ -427,7 +429,7 @@ func TestAParkedSessionResizesByMoveWithoutBeingWoken(t *testing.T) {
 		ResourceAllocation: core.SessionResourceAllocationContainer{Cpus: 3, MemoryBytes: 8 << 30},
 		SkipKeepPaths:      []string{},
 	}, executor, nil, nil)
-	if err == nil || !strings.Contains(err.Error(), "RESIZE_KEY") {
+	if err == nil || !strings.Contains(err.Error(), "The variable named by `env_key`") || strings.Contains(err.Error(), "RESIZE_KEY") {
 		t.Errorf("a running session resized with a current profile that cannot log in at the retained runtime: %v", err)
 	}
 }
@@ -654,7 +656,8 @@ func TestMoveClearingSizeOntoBelowMinimumHostIsRefused(t *testing.T) {
 		{&core.HostContainerSize{Cpus: 1, MemoryBytes: 8 * 1024 * 1024 * 1024}, "need at least 2 CPUs"},
 		{&core.HostContainerSize{Cpus: 8, MemoryBytes: 3 * 1024 * 1024 * 1024}, "need at least 4 GiB of RAM"},
 	} {
-		_, err := controller.PrepareMoveSessionControlled(context.Background(), catalog, selection, core.ProcessExecutor{}, limits.size, nil)
+		lookup := func(string) (*core.HostContainerSize, error) { return limits.size, nil }
+		_, err := controller.PrepareMoveSessionControlled(context.Background(), catalog, selection, core.ProcessExecutor{}, lookup, nil)
 		if err == nil {
 			t.Fatalf("clearing onto a host with totals %+v must be refused", limits.size)
 		}

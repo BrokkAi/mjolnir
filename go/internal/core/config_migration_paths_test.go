@@ -32,7 +32,8 @@ func TestSSHPathsRelocateIdentitiesWithoutMovingUnrelatedKnownHosts(t *testing.T
 	}; !slices.Equal(got, want) {
 		t.Fatalf("%q, want %q", got, want)
 	}
-	RelocateSSHArgs(args, "/old/config", "/new/config", "/old", "/new")
+	paths := MigrationPaths{OldConfig: "/old/config", NewConfig: "/new/config", OldHome: "/old", NewHome: "/new"}
+	paths.RelocateSSHArgs(args)
 	if want := []string{
 		"-i",
 		"/new/.ssh/key",
@@ -49,8 +50,21 @@ func TestSSHPathsRelocateIdentitiesWithoutMovingUnrelatedKnownHosts(t *testing.T
 		t.Fatalf("%q, want %q", args, want)
 	}
 	configKey := "/old/config/private/key"
-	RelocateSSHIdentityPath(&configKey, "/old/config", "/new/config", "/old", "/new")
+	paths.RelocateSSHIdentityPath(&configKey)
 	if !PathEqual(configKey, "/new/config/private/key") {
 		t.Fatal(configKey)
+	}
+}
+
+func TestSharedMigrationPathsRespectScopes(t *testing.T) {
+	paths := MigrationPaths{OldConfig: "/config", ConfigAlias: "/old/data", NewConfig: "/dest", OldHome: "/old", NewHome: "/new"}
+	args := []string{"-i/old/data/key", "IdentityFile=/config/key", "-i/old/database/key", "-i/old/data/instances/other/key", "UserKnownHostsFile=/old/data/hosts", "-oUserKnownHostsFile=/old/data/ec2/hosts"}
+	paths.RelocateSSHArgs(args)
+	want := []string{"-i/dest/key", "IdentityFile=/dest/key", "-i/new/database/key", "-i/new/data/instances/other/key", "UserKnownHostsFile=/old/data/hosts", "-oUserKnownHostsFile=/dest/ec2/hosts"}
+	if !slices.Equal(args, want) {
+		t.Fatalf("got %q, want %q", args, want)
+	}
+	if _, ok := ConfigRelativeCredential("/old/data/../key", paths.OldConfig, paths.ConfigAlias); ok {
+		t.Fatal("accepted path outside shared root")
 	}
 }

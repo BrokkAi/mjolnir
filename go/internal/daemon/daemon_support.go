@@ -18,6 +18,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 )
 
 // takeUpgradeWork empties a lifecycle's admission slot and returns what it
@@ -71,6 +72,8 @@ type daemonStageReportingExecutor[E core.CommandExecutor] struct {
 	state       *RuntimeState
 	sessionID   string
 	operationID *string
+	// A parent Delete also reports cleanup warnings from its children.
+	requestedSessionID string
 }
 
 // Rust: `DaemonStageReportingExecutor::new`.
@@ -320,7 +323,7 @@ func (d *daemonStageReportingExecutor[E]) ReserveMoveDestination() {
 }
 
 // Rust: `CommandExecutor::notify_notice`.
-func (d *daemonStageReportingExecutor[E]) NotifyNotice(notice string) {
+func (d *daemonStageReportingExecutor[E]) NotifyNotice(notice l10n.Message) {
 	if d.operationID != nil {
 		d.state.setLifecycleNotice(d.sessionID, *d.operationID, notice)
 	}
@@ -328,7 +331,7 @@ func (d *daemonStageReportingExecutor[E]) NotifyNotice(notice string) {
 
 // Keep cleanup warnings after completion, but reject callbacks from an
 // operation that has already finished or been replaced.
-func (d *daemonStageReportingExecutor[E]) NotifySessionNotice(notice string) {
+func (d *daemonStageReportingExecutor[E]) ReportSessionNotice(notice core.SessionNotice) {
 	withOwner(d.state, func(owner *runtimeStateOwner) struct{} {
 		if d.operationID != nil {
 			active := owner.lifecycle[d.sessionID]
@@ -336,9 +339,22 @@ func (d *daemonStageReportingExecutor[E]) NotifySessionNotice(notice string) {
 				return struct{}{}
 			}
 		}
-		d.state.pushNotice(d.sessionID, notice)
+		if notice.Public {
+			for _, id := range d.cleanupNoticeSessions() {
+				d.state.pushSurfaceNoticeWords(id, notice.Words, &notice.Words)
+			}
+		} else {
+			d.state.pushNoticeMsg(d.sessionID, notice.Words)
+		}
 		return struct{}{}
 	})
+}
+
+func (d *daemonStageReportingExecutor[E]) cleanupNoticeSessions() []string {
+	if d.requestedSessionID != "" && d.requestedSessionID != d.sessionID {
+		return []string{d.requestedSessionID, d.sessionID}
+	}
+	return []string{d.sessionID}
 }
 
 func epochSeconds() uint64 {

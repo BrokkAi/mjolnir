@@ -18,6 +18,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/accounts"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
+	"github.com/BrokkAi/mjolnir/go/internal/targets"
 )
 
 func TestIsolatedProfileStagingRemovesTheHostCliSkillAndMatchesSync(t *testing.T) {
@@ -714,6 +715,68 @@ func TestABedrockCodexLaunchPassesAWSSettingsToEveryTarget(t *testing.T) {
 				t.Fatalf("%v %s: AWS_CONFIG_FILE %q", kind, entry.target, configFile)
 			}
 		}
+	}
+}
+
+func TestAWSRefreshUsesTheLaunchedCredentialSource(t *testing.T) {
+	const id = "0123456789abcdef0123456789abcdef"
+	workspace, err := core.NewContainerWorkspace(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	session := store.CheckpointTestSession(id)
+	session.ProjectDirectory = nil
+	session.ContainerWorkspace = &workspace
+	bundle := store.LocalBundle("/src/project")
+	backend := &core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorLocalPodman, ContainerID: id}
+	config := core.DefaultConfig()
+	settings := core.TargetRuntimeSettingsFromTemplate(core.TargetTemplateLocalPodman{ContainerTemplate: ubuntuContainerTemplate()})
+	settings.Environment = map[string]string{"ANTHROPIC_AWS_WORKSPACE_ID": "workspace"}
+	const ref = "MJ_TEST_SKIP_AUTH"
+	settings.EnvironmentReferences = map[string]core.EnvironmentValue{
+		"CLAUDE_CODE_SKIP_ANTHROPIC_AWS_AUTH": core.EnvironmentValueFromEnv{Value: ref},
+	}
+	const provider = "CLAUDE_CODE_USE_ANTHROPIC_AWS"
+	for _, tc := range []struct {
+		name, skip, edited string
+		aws, mint          bool
+	}{
+		{"managed", "0", "1", true, true},
+		{"withheld", "1", "0", true, false},
+		{"native", "0", "0", false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			profile := core.NewHarnessProfile(core.HarnessKindClaude, t.TempDir())
+			if tc.aws {
+				profile.Environment.Insert(provider, "1")
+			}
+			t.Setenv(ref, tc.skip)
+			launch, _, _, err := WorkerLaunchConfig(&session, &profile, &bundle, backend, LaunchWorkspace{SessionID: id, Container: &workspace}, &settings, &config)
+			if err != nil {
+				t.Fatal(err)
+			}
+			worker := core.WorkerAWS{LaunchedAwsProvider: new(launch.LaunchCredentials(backend.HostOS()))}
+
+			t.Setenv(ref, tc.edited)
+			target, err := settings.LaunchEnvironment()
+			if err != nil {
+				t.Fatal(err)
+			}
+			profile.Environment.Insert(provider, "1")
+			profile.AWS = &core.AwsRoleConfig{RoleARN: "arn:aws:iam::123456789012:role/edited", SessionPolicy: new(`{"Version":"2012-10-17","Statement":[]}`)}
+			// Sync can also run without the target-only workspace ID.
+			for _, env := range []map[string]string{target, nil} {
+				source, err := targets.SyncSource(&profile, backend, env, worker)
+				if err != nil || source == nil || source.Mints != tc.mint || !reflect.DeepEqual(source.Role, profile.AWS) {
+					t.Fatalf("sync after edits (target available: %t) = %+v, %v", env != nil, source, err)
+				}
+			}
+			profile.Environment.Remove(provider)
+			source, err := targets.SyncSource(&profile, backend, nil, worker)
+			if err != nil || source == nil || source.Mints || source.Role == nil {
+				t.Fatalf("expected role withdrawal, got %+v, %v", source, err)
+			}
+		})
 	}
 }
 

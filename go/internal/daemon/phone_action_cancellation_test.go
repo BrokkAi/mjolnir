@@ -2,10 +2,12 @@ package daemon
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
@@ -135,5 +137,55 @@ func TestCancelledPhoneActionsStopBeforeDispatch(t *testing.T) {
 		if err := runPhoneAction(t.Context(), &spawn, &reply); err == nil || err.Error() != "phone action cancelled" {
 			t.Fatalf("%T: %v", action, err)
 		}
+	}
+}
+
+// A cancelled phone Resume must stop waiting while the park or host fence continues.
+func TestCancelledPhoneResumeStopsWaitingForParkOrFence(t *testing.T) {
+	for name, kind := range map[string]lifecycleKind{"park": lifecycleKindPark, "fence": lifecycleKindFence} {
+		t.Run(name, func(t *testing.T) {
+			isolateTestStore(t)
+			state := testRuntimeState(t)
+			action := server.ControllerActionResume{SessionID: "waiting-resume", WorkspaceID: "workspace", ProfileID: "profile", TargetID: "target"}
+			finish, result := async.NewWatch[*lifecycleResult](nil)
+			defer finish.Close()
+			defer result.Close()
+			holder := &activeLifecycle{kind: kind, phase: lifecyclePhaseExecuting{}, control: NewLifecycleControl(), result: result}
+			withOwner(state, func(owner *runtimeStateOwner) struct{} {
+				owner.lifecycle[action.SessionID] = holder
+				return struct{}{}
+			})
+
+			spawn := phoneActionSpawn{action: action, control: phoneActionControlForAction(action), daemonRuntime: state}
+			done := make(chan error, 1)
+			go func() {
+				var reply *async.OneshotSender[server.ActionOutcome]
+				done <- runPhoneAction(t.Context(), &spawn, &reply)
+			}()
+			pollDaemonTest(t, daemonTestWait, "Resume to subscribe to the "+name, func() bool {
+				return finish.ReceiverCount() > 1 || len(done) != 0
+			})
+			if len(done) != 0 {
+				t.Fatalf("Resume ended before cancellation: %v", <-done)
+			}
+			if !spawn.control.requestCancel("phone cancellation") {
+				t.Fatal("phone cancellation was refused")
+			}
+			select {
+			case err := <-done:
+				if !errors.Is(err, core.ErrOperationCancelled) {
+					t.Fatalf("Resume returned %v, want cancellation", err)
+				}
+			case <-time.After(5 * time.Second):
+				finish.SendReplace(&lifecycleResult{Value: daemonLifecycleResultDone{}})
+				t.Fatalf("cancelled Resume still waiting after 5s, returned after %s finished: %v", name, waitForResult(t, done, "Resume"))
+			}
+			active := withOwner(state, func(owner *runtimeStateOwner) bool {
+				return owner.lifecycle[action.SessionID] == holder && holder.isRunning() && !holder.control.Cancelled.Load()
+			})
+			if !active || finish.ReceiverCount() != 1 {
+				t.Fatalf("after cancellation: %s active = %t, receivers = %d", name, active, finish.ReceiverCount())
+			}
+		})
 	}
 }

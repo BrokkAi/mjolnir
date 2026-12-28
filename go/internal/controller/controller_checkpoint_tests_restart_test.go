@@ -175,7 +175,7 @@ func TestRestartSessionWorkerUsesRestartAdmissionAndBusyRefusal(t *testing.T) {
 			t.Fatalf("%v", deferred)
 		}
 
-		upgrade := controller.upgradeSessionWorkerForSuspend(ctx, &admission, core.LatchRelaySession, executor, &channels.Control, true,
+		upgrade := controller.upgradeSessionWorkerForSuspend(ctx, &admission, core.LatchRelaySession, executor, &channels.Control, nil, true,
 			func() { panic("busy worker must not accept suspend upgrade") })
 		_, suspendError := store.RunAdmitted(ctx, &admission, core.LatchRelaySession, func(ctx context.Context) (struct{}, error) {
 			return struct{}{}, upgrade(ctx)
@@ -200,6 +200,39 @@ func TestRestartSessionWorkerUsesRestartAdmissionAndBusyRefusal(t *testing.T) {
 	})
 }
 
+func unscopedCheckpointWorker(t *testing.T, ctx context.Context) (Controller, *sessionruntime.SessionManagerChannels, *sessionruntime.ManagedSessionHandle) {
+	t.Helper()
+	data := os.Getenv("MJ_DATA_DIR")
+	repository := CommittedRepository(t)
+	controller, channels, handle := CloseCutController(t, ctx, core.SessionStateRunning)
+	channels.Control.InstallSyncRepositoryProvider(func(string, *[]core.SyncRepository) (sessionruntime.SyncInputs, error) {
+		return sessionruntime.SyncInputs{}, errors.New("injected final sync provider failure")
+	})
+	controller.Config.Targets["local"] = core.TargetTemplateLocalBare{}
+	session := controller.State.Sessions.GetMut(core.LatchRelaySession)
+	session.TargetTemplateID = "local"
+	session.ProjectDirectory = &repository
+	local, isLocal := session.Target.(core.TargetLocatorLocalBare)
+	if !isLocal {
+		t.Fatal("expected local worker")
+	}
+	workerRoot := local.WorkerRoot
+	requireNoError(t, os.MkdirAll(workerRoot, 0o777))
+	requireNoError(t, store.SaveSession(session))
+	backend, _, err := controller.workerPlacement(ctx, core.LatchRelaySession)
+	requireNoError(t, err)
+	launch, err := controller.currentWorkerLaunchConfig(core.LatchRelaySession, &backend)
+	requireNoError(t, err)
+	launch.RunMode = core.WorkerRunModeCheckpointOnly
+	requireNoError(t, launch.Write(filepath.Join(workerRoot, "launch.json")))
+	proxy := LatchRelayProxyCommand(filepath.Join(data, "relay"))
+	core.InstallFakeWorker(workerRoot, "hel", fmt.Sprintf(
+		"case \"$1 $2\" in\n'worker liveness') echo alive;;\n'worker stop') exit 0;;\n'worker proxy') if grep -Eq '\"run_mode\"[[:space:]]*:[[:space:]]*\"checkpoint_only\"' '%s/worker-settings.json'; then export MJ_TEST_LATCH_CHECKPOINT_ONLY=1; else unset MJ_TEST_LATCH_CHECKPOINT_ONLY; fi; %s;;\n*) exit 1;;\nesac\n",
+		workerRoot, proxy,
+	))
+	return controller, channels, handle
+}
+
 // A failed final sync must give the running session its connection and sync slot back.
 func TestAFailedFinalSyncReturnsTheSessionToRunningAndReleasesItsBarrier(t *testing.T) {
 	skipLocalBareOnWindows(t)
@@ -209,41 +242,32 @@ func TestAFailedFinalSyncReturnsTheSessionToRunningAndReleasesItsBarrier(t *test
 	installIsolatedWriter(t)
 	skipWhenUnported(t, func() {
 		ctx := context.Background()
-		data := os.Getenv("MJ_DATA_DIR")
-		repository := CommittedRepository(t)
-		controller, channels, handle := CloseCutController(t, ctx, core.SessionStateRunning)
-		channels.Control.InstallSyncRepositoryProvider(func(string, *[]core.SyncRepository) (sessionruntime.SyncInputs, error) {
-			return sessionruntime.SyncInputs{}, errors.New("injected final sync provider failure")
-		})
-		controller.Config.Targets["local"] = core.TargetTemplateLocalBare{}
-		session := controller.State.Sessions.GetMut(core.LatchRelaySession)
-		session.TargetTemplateID = "local"
-		session.ProjectDirectory = &repository
-		local, isLocal := session.Target.(core.TargetLocatorLocalBare)
-		if !isLocal {
-			t.Fatal("expected local worker")
-		}
-		workerRoot := local.WorkerRoot
-		requireNoError(t, os.MkdirAll(workerRoot, 0o777))
-		requireNoError(t, store.SaveSession(session))
-		backend, _, err := controller.workerPlacement(ctx, core.LatchRelaySession)
-		requireNoError(t, err)
-		launch, err := controller.currentWorkerLaunchConfig(core.LatchRelaySession, &backend)
-		requireNoError(t, err)
-		launch.RunMode = core.WorkerRunModeCheckpointOnly
-		requireNoError(t, launch.Write(filepath.Join(workerRoot, "launch.json")))
-		proxy := LatchRelayProxyCommand(filepath.Join(data, "relay"))
-		core.InstallFakeWorker(workerRoot, "hel", fmt.Sprintf(
-			"case \"$1 $2\" in\n'worker liveness') echo alive;;\n'worker stop') exit 0;;\n'worker proxy') if grep -Eq '\"run_mode\"[[:space:]]*:[[:space:]]*\"checkpoint_only\"' '%s/worker-settings.json'; then export MJ_TEST_LATCH_CHECKPOINT_ONLY=1; else unset MJ_TEST_LATCH_CHECKPOINT_ONLY; fi; %s;;\n*) exit 1;;\nesac\n",
-			workerRoot, proxy,
-		))
+		controller, channels, handle := unscopedCheckpointWorker(t, ctx)
 		admission := store.SessionAdmission(core.LatchRelaySession)
-		executor := newFenceFixtureExecutor(t, core.ProcessExecutor{})
+		slot := channels.Control.SessionGate.ProjectMemorySyncSlot(core.LatchRelaySession)
+		stops := 0
+		process := core.ProcessExecutor{}
+		executor := newFenceFixtureExecutor(t, &checkpointTestsExecutor{
+			executeWithStdin: process.ExecuteWithStdin,
+			execute: func(command *core.CommandSpec) (core.CommandOutput, error) {
+				if command.Purpose == "stop Mjolnir worker daemon" {
+					stops++
+					if guard, free := slot.TryExclusive(); free {
+						guard.Release()
+						t.Errorf("worker stop %d left the live sync slot free", stops)
+					}
+				}
+				return process.Execute(command)
+			},
+		})
 		executor.publishFiles = true
-		_, err = controller.SuspendSessionManagedControlled(ctx, &admission, core.LatchRelaySession, executor, &channels.Control,
+		_, err := controller.SuspendSessionManagedControlled(ctx, &admission, core.LatchRelaySession, executor, &channels.Control,
 			&core.SuspendConsent{}, nil, SuspendSettlementSuspend, CheckpointRetryWithoutCheckpoint)
 		if err == nil || !strings.Contains(err.Error(), "injected final sync provider failure") {
 			t.Fatalf("the suspend did not report the provider failure: %v", err)
+		}
+		if stops != 2 {
+			t.Errorf("got %d worker stops, want one for capture scope replacement and one for rollback", stops)
 		}
 		if state := controller.State.Sessions.GetShared(core.LatchRelaySession).State; state != core.SessionStateRunning {
 			t.Fatalf("in-memory state = %v", state)

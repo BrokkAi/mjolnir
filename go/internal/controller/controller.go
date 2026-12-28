@@ -1244,7 +1244,7 @@ func (c *Controller) forcedReadOnlyReason(target core.TargetTemplate, source str
 	if len(reasons) == 0 || reasons[len(reasons)-1] == nil {
 		return "", false
 	}
-	return *reasons[len(reasons)-1], true
+	return reasons[len(reasons)-1].English(), true
 }
 
 func (c *Controller) RegisterSessionWithResources(profileID string, bundleID string, targetID string, title string, options SessionLaunchOptions) (string, error) {

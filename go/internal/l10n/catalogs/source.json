@@ -2221,6 +2221,12 @@
       ],
       "other": "%d queued commands require an explicit --queue discard|start with --yes"
     },
+    "%d queued message turn could not be recovered: only the stopped worker held their prompts. Its messages stay in the transcript, but the agent will not receive them.": {
+      "in": [
+        "internal/controller/controller_checkpoint_latched.go"
+      ],
+      "other": "%d queued message turns could not be recovered: only the stopped worker held their prompts. Their messages stay in the transcript, but the agent will not receive them."
+    },
     "%d reported an unknown scope": {
       "in": [
         "internal/cli/api_commands.go"
@@ -2635,6 +2641,7 @@
     "%s %s": {
       "in": [
         "internal/controller/controller_lifecycle.go",
+        "internal/controller/controller_lifecycle_origin_delta.go",
         "internal/controller/controller_move_session.go",
         "internal/controller/controller_recovery_scan.go",
         "internal/controller/controller_resume_session.go",
@@ -2681,6 +2688,11 @@
     "%s (%s, target %s, %s)": {
       "in": [
         "internal/setup/doctor.go"
+      ]
+    },
+    "%s (PIDs %s)": {
+      "in": [
+        "internal/controller/controller_lifecycle_origin_delta.go"
       ]
     },
     "%s (built-in `%s` target; the dashboard downloads its image when it starts)": {
@@ -3754,6 +3766,11 @@
         "internal/tui/dashboard_sessions.go"
       ]
     },
+    "%s takes effect when this session's environment is next recreated": {
+      "in": [
+        "internal/controller/controller_move_session_in_place.go"
+      ]
+    },
     "%s target: %s": {
       "in": [
         "internal/cli/ec2_create.go"
@@ -3908,6 +3925,7 @@
         "internal/core/elicitation.go",
         "internal/core/recovery_gate.go",
         "internal/core/state.go",
+        "internal/daemon/daemon_restart.go",
         "internal/profilecatalog/profile_catalog.go"
       ]
     },
@@ -3954,6 +3972,11 @@
     "%s.": {
       "in": [
         "internal/core/refusal.go"
+      ]
+    },
+    "%s. %s Check that the target filesystem is responding.": {
+      "in": [
+        "internal/controller/controller_lifecycle_origin_delta.go"
       ]
     },
     "%s. %s The daemon log records the reason under reference %s": {
@@ -4003,6 +4026,7 @@
     },
     "%s: %s": {
       "in": [
+        "internal/buildcache/git_cache.go",
         "internal/chat/chat_config_picker.go",
         "internal/chat/chat_input_state.go",
         "internal/cli/main.go",
@@ -5306,6 +5330,11 @@
         "internal/setup/doctor.go"
       ]
     },
+    "Apple container does not support copy-on-write directory overlays": {
+      "in": [
+        "internal/targets/targets_preflight.go"
+      ]
+    },
     "Apple container is installed, but its service is stopped. Mjolnir starts it automatically when launching a session.": {
       "in": [
         "internal/setup/doctor.go"
@@ -6252,11 +6281,6 @@
         "internal/setup/doctor_ssh.go"
       ]
     },
-    "Check that the target filesystem is responding.": {
-      "in": [
-        "internal/controller/controller_lifecycle_origin_delta.go"
-      ]
-    },
     "Check the AWS settings for profile %s and target %s.": {
       "in": [
         "internal/setup/doctor_harness.go"
@@ -6290,6 +6314,11 @@
     "Checking container upgrade…": {
       "in": [
         "internal/cli/dashboard_actions.go"
+      ]
+    },
+    "Checking destination": {
+      "in": [
+        "internal/controller/controller_move_session_prepare.go"
       ]
     },
     "Checking move destination…": {
@@ -6378,6 +6407,11 @@
     "Checkout recovery completed using the recovery copy taken at %s; any current files and parent history were kept. The recovery copy did not restore these repositories: %s.": {
       "in": [
         "internal/controller/controller_resume_repair.go"
+      ]
+    },
+    "Checkout restored. Waiting to restart the parent: active prompt %s, queued prompts: %d, tools: %d, terminals: %d, shells: %d; accepted work and children are kept.": {
+      "in": [
+        "internal/controller/controller_worker_restart.go"
       ]
     },
     "Checkpoint each session and release its worker and target, leaving a session a person can resume": {
@@ -6510,6 +6544,11 @@
         "internal/client/settings_profiles.go"
       ]
     },
+    "Claude is configured to skip AWS authentication": {
+      "in": [
+        "internal/targets/aws_credentials.go"
+      ]
+    },
     "Claude per-model usage could not be recorded; turn accounting is incomplete: %s": {
       "in": [
         "internal/worker/acp_session.go"
@@ -6561,6 +6600,11 @@
       ]
     },
     "Cleanup of retired-harness session %s is incomplete. Retry with `mj destroy --session %s`.": {
+      "in": [
+        "internal/controller/controller_lifecycle.go"
+      ]
+    },
+    "Cleanup of the environment on target %s failed during suspend without checkpoint for session %s. Resources may remain; details are in the daemon logs.": {
       "in": [
         "internal/controller/controller_lifecycle.go"
       ]
@@ -6658,6 +6702,21 @@
     "Clone %s (default branch %s) into %s on branch %s; push to %s.": {
       "in": [
         "internal/core/state_session_move.go"
+      ]
+    },
+    "Clone cache disabled because an attached directory overlaps /run/hel/git-cache.": {
+      "in": [
+        "internal/buildcache/git_cache.go"
+      ]
+    },
+    "Clone cache preparation failed: %s; using a direct checkout for that repository.": {
+      "in": [
+        "internal/buildcache/git_cache.go"
+      ]
+    },
+    "Clone cache unavailable on the container host: %s; using direct clones.": {
+      "in": [
+        "internal/buildcache/git_cache.go"
       ]
     },
     "Clone of %s": {
@@ -7072,6 +7131,11 @@
         "internal/cli/dashboard_io.go"
       ]
     },
+    "Container upgrade waiting for %s": {
+      "in": [
+        "internal/daemon/daemon_restart.go"
+      ]
+    },
     "Container upgrade was not accepted: %s": {
       "in": [
         "internal/cli/dashboard_io.go"
@@ -7423,6 +7487,11 @@
         "internal/targets/targets_platform.go"
       ]
     },
+    "Could not determine overlay support for the attached directories, so they keep the copy-on-write overlay: %s": {
+      "in": [
+        "internal/controller/controller_provisioning.go"
+      ]
+    },
     "Could not determine the Git version from %s; Git %s or newer is required.": {
       "in": [
         "internal/setup/doctor.go"
@@ -7659,6 +7728,11 @@
         "internal/daemon/daemon_ec2_replace_imds.go"
       ]
     },
+    "Could not read cgroup capabilities for %s, so the session keeps its CPU and memory limits: %s": {
+      "in": [
+        "internal/targets/targets_preflight.go"
+      ]
+    },
     "Could not read checkpoint archive sizes: %s. Use Refresh to retry.": {
       "in": [
         "internal/cli/dashboard_io.go"
@@ -7747,6 +7821,11 @@
     "Could not remove project: %s": {
       "in": [
         "internal/tui/wizards_dashboard_new_session.go"
+      ]
+    },
+    "Could not remove the failed Git checkout snapshot: %s": {
+      "in": [
+        "internal/buildcache/git_cache.go"
       ]
     },
     "Could not rename %s: %s": {
@@ -8996,6 +9075,11 @@
         "internal/setup/doctor_harness.go"
       ]
     },
+    "Docker runs in a VM that reaches host directories through a file share, which cannot back the copy-on-write overlay": {
+      "in": [
+        "internal/targets/targets_preflight.go"
+      ]
+    },
     "Docker uses session-owned OverlayFS volumes on the Docker host; read-only skips the overlay.": {
       "in": [
         "internal/tui/wizards_render.go"
@@ -9151,6 +9235,11 @@
     "EC2 selector changed targets while waiting for its lock": {
       "in": [
         "internal/cli/ec2_destroy.go"
+      ]
+    },
+    "EC2 sessions use the instance's own role, which a role here cannot limit": {
+      "in": [
+        "internal/targets/aws_credentials.go"
       ]
     },
     "EC2 still lists instance %s; run destroy without --forget-uncertain": {
@@ -9718,6 +9807,13 @@
         "internal/client/settings_schema.go"
       ]
     },
+    "FUSE filesystem": {
+      "in": [
+        "internal/buildcache/mbx.go",
+        "internal/buildcache/tool_cache.go",
+        "internal/core/targets.go"
+      ]
+    },
     "Fable reset due, awaiting reading": {
       "in": [
         "internal/tui/render_quotas.go"
@@ -10195,6 +10291,16 @@
         "internal/tui/dialogs_git_identity.go"
       ]
     },
+    "Git kept the deleted worktree's registration. It can hold unpushed commits or stashes. In the source repository, look in `worktrees/%s` inside the directory that `git rev-parse --git-common-dir` prints. %s Run `%s` on the computer that runs Mjolnir to identify the repository.": {
+      "in": [
+        "internal/controller/controller_worktree.go"
+      ]
+    },
+    "Git kept the deleted worktree's registration. It can hold unpushed commits or stashes. On %s, in the source repository, look in `worktrees/%s` inside the directory that `git rev-parse --git-common-dir` prints. %s Run `%s` on the computer that runs Mjolnir to identify the repository.": {
+      "in": [
+        "internal/controller/controller_worktree.go"
+      ]
+    },
     "Git not found: this conversation edits the folder directly.": {
       "in": [
         "internal/daemon/daemon_create.go"
@@ -10228,6 +10334,16 @@
     "Git operation in progress": {
       "in": [
         "internal/core/suspend_consent.go"
+      ]
+    },
+    "Git rewrites the checkpoint origin after relocation. Adjust the matching `url.*.insteadOf` rule or set the remote URL directly, then retry.": {
+      "in": [
+        "internal/checkpoint/snapshot.go"
+      ]
+    },
+    "Git rewrites the managed clone's origin after relocation. Adjust the matching `url.*.insteadOf` or `url.*.pushInsteadOf` rule or set the remote URL directly, then retry.": {
+      "in": [
+        "internal/controller/controller_worktree.go"
       ]
     },
     "Git setting %s must name a network remote. Choose an existing remote or unset this setting.": {
@@ -10463,7 +10579,7 @@
         "internal/client/settings_schema.go"
       ]
     },
-    "Grouped shows the latest 6 calls in order. Expand the list to see earlier calls. Inline shows each call with its command and output, like Codex.": {
+    "Grouped shows the latest 4 calls in order. Expand the list to see earlier calls. Inline shows each call with its command and output, like Codex.": {
       "in": [
         "internal/client/settings_schema.go"
       ]
@@ -10896,6 +11012,11 @@
     "Importing session · progress %d/%s": {
       "in": [
         "internal/tui/dialogs_render.go"
+      ]
+    },
+    "In [profiles.%[1]s.environment], match the capitalization of %[2]s so the harness can read it": {
+      "in": [
+        "internal/core/config_harness.go"
       ]
     },
     "In [profiles.%[1]s.environment], rename %[2]s to %[3]s so the harness can read it": {
@@ -12515,6 +12636,11 @@
         "internal/cli/history_commands.go"
       ]
     },
+    "Mounted %s read-only: %s.": {
+      "in": [
+        "internal/controller/controller_provisioning.go"
+      ]
+    },
     "Move": {
       "in": [
         "internal/tui/wizards_render.go"
@@ -12845,6 +12971,11 @@
         "internal/tui/actions.go"
       ]
     },
+    "Native build caches are unavailable: %s. This session will start without them.": {
+      "in": [
+        "internal/buildcache/tool_cache.go"
+      ]
+    },
     "Native history was restored from the recovery copy taken at %s where it was missing; files are current, existing native files and live children were kept.": {
       "in": [
         "internal/controller/controller_resume_repair.go"
@@ -13008,6 +13139,11 @@
     "Nitro sandbox": {
       "in": [
         "internal/cli/ec2_create.go"
+      ]
+    },
+    "Nitro sandboxes cannot attach host directories, so this session starts without %s. Copy what it needs into the workspace, or use a Podman target.": {
+      "in": [
+        "internal/controller/controller_provisioning.go"
       ]
     },
     "Nitro sandboxes cannot attach host directories; these are dropped when the session starts.": {
@@ -14495,6 +14631,11 @@
         "internal/cli/dashboard.go"
       ]
     },
+    "Preparing destination": {
+      "in": [
+        "internal/controller/controller_move_session_execute.go"
+      ]
+    },
     "Preparing file %d/%d: %s": {
       "in": [
         "internal/cli/import_dashboard.go"
@@ -15534,6 +15675,11 @@
         "internal/tui/workspaces.go"
       ]
     },
+    "Recovering source data without starting its old harness": {
+      "in": [
+        "internal/controller/controller_checkpoint_relay.go"
+      ]
+    },
     "Recovery copy": {
       "in": [
         "internal/core/targets.go"
@@ -16165,6 +16311,11 @@
         "internal/tui/actions.go"
       ]
     },
+    "Restarting after the previous agent exits": {
+      "in": [
+        "internal/controller/controller_lifecycle_origin_delta.go"
+      ]
+    },
     "Restarting ends that turn; the workspace and the conversation so far are kept.": {
       "in": [
         "internal/tui/dialogs_render.go"
@@ -16183,6 +16334,16 @@
     "Restarting the Mjolnir daemon...": {
       "in": [
         "internal/cli/dashboard_actions.go"
+      ]
+    },
+    "Restarting the agent in the retained checkout": {
+      "in": [
+        "internal/controller/controller_lifecycle.go"
+      ]
+    },
+    "Restarting the source agent in place after failed Move": {
+      "in": [
+        "internal/controller/controller_lifecycle.go"
       ]
     },
     "Restore": {
@@ -16301,6 +16462,11 @@
         "internal/worker/acp_goal.go"
       ]
     },
+    "Resume keeps the existing container resources and attached directories. Use Move after repair to change them.": {
+      "in": [
+        "internal/controller/controller_resume_session.go"
+      ]
+    },
     "Resume needs a profile and a target template.": {
       "in": [
         "internal/tui/wizards_dashboard_begin.go"
@@ -16381,6 +16547,11 @@
         "internal/cli/import.go"
       ]
     },
+    "Resuming in the existing environment; current files and sub-agents are kept.": {
+      "in": [
+        "internal/controller/controller_resume_repair.go"
+      ]
+    },
     "Resuming will start from a fresh checkout with your conversation history intact.": {
       "in": [
         "internal/tui/dialogs_render.go"
@@ -16404,6 +16575,11 @@
     "Retired; use the four per-type sub-agent flags": {
       "in": [
         "internal/cli/api_commands.go"
+      ]
+    },
+    "Retiring source environment": {
+      "in": [
+        "internal/controller/controller_move_session_admit.go"
       ]
     },
     "Retry": {
@@ -16459,6 +16635,11 @@
     "Retrying move for %s…": {
       "in": [
         "internal/cli/dashboard_actions.go"
+      ]
+    },
+    "Retrying the sealed Move with the updated destination sub-agent policy.": {
+      "in": [
+        "internal/controller/controller_move_session_prepare.go"
       ]
     },
     "Return entries after this sequence number (one session only)": {
@@ -17109,6 +17290,11 @@
     "Saving settings…": {
       "in": [
         "internal/tui/setup_draft.go"
+      ]
+    },
+    "Saving the session without starting its harness, which failed to open: %s": {
+      "in": [
+        "internal/controller/controller_lifecycle.go"
       ]
     },
     "Saving…": {
@@ -18571,6 +18757,11 @@
         "internal/chat/chat_active_dispatch.go"
       ]
     },
+    "Starting queued work": {
+      "in": [
+        "internal/controller/controller_move_session_admit.go"
+      ]
+    },
     "Starting web viewer": {
       "in": [
         "internal/tui/dialogs_render.go"
@@ -18795,6 +18986,21 @@
     "Stopping": {
       "in": [
         "internal/tui/lib.go"
+      ]
+    },
+    "Stopping source": {
+      "in": [
+        "internal/controller/controller_move_session_execute.go"
+      ]
+    },
+    "Stopping sub-agents before suspend without checkpoint failed for session %s: %s. Continuing best-effort teardown.": {
+      "in": [
+        "internal/controller/controller_lifecycle.go"
+      ]
+    },
+    "Stopping the unresponsive worker and saving the session without starting its harness": {
+      "in": [
+        "internal/controller/controller_checkpoint_latched.go"
       ]
     },
     "Storage directory": {
@@ -19641,6 +19847,21 @@
         "internal/controller/controller_move_session.go"
       ]
     },
+    "The Rust build cache is unavailable in this container: %s. Mjolnir could not remove its marked launchers: %s. The session will start without it.": {
+      "in": [
+        "internal/workerstaging/worker_binary_launch.go"
+      ]
+    },
+    "The Rust build cache is unavailable in this container: %s. The session will start without it.": {
+      "in": [
+        "internal/workerstaging/worker_binary_launch.go"
+      ]
+    },
+    "The Rust build cache on %s still holds build output for %s: %s. `mj doctor` shows how to remove it.": {
+      "in": [
+        "internal/buildcache/mbx_release.go"
+      ]
+    },
     "The URL of Git remote %s is not a network URL (https://, ssh://, git:// or user@host:path). Git fetches from the first value of remote.%s.url, which a url.<base>.insteadOf rule can rewrite. `git remote -v` shows the URLs Git uses, and `git config --show-origin --get-regexp url` lists these settings and the file that sets each one. Change the one that gives this URL.": {
       "in": [
         "internal/core/local_git.go"
@@ -19990,6 +20211,16 @@
         "internal/cli/dashboard_startup_prompts.go"
       ]
     },
+    "The existing worker only serves checkpoints. Restarting it with the harness.": {
+      "in": [
+        "internal/controller/controller_resume_repair.go"
+      ]
+    },
+    "The existing worker's harness preparation failed: %s. Restarting that worker in the same environment.": {
+      "in": [
+        "internal/controller/controller_resume_repair.go"
+      ]
+    },
     "The first prompt. `-` reads it from standard input": {
       "in": [
         "internal/cli/api_commands.go"
@@ -20256,6 +20487,16 @@
         "internal/server/server_api_subagents.go"
       ]
     },
+    "The provider's `env_key` in %[1]s names a GitHub token that Mjolnir never gives to a harness. Choose another variable name in %[1]s and supply the provider's own key under that name in [profiles.%[2]s.environment]": {
+      "in": [
+        "internal/core/config_harness.go"
+      ]
+    },
+    "The provider's `env_key` in %[1]s names a GitHub token, but this session withholds GitHub credentials. Choose another variable name in %[1]s and supply the provider's own key under that name in [profiles.%[2]s.environment]": {
+      "in": [
+        "internal/core/config_harness.go"
+      ]
+    },
     "The push URL of Git remote %s is not a network URL. Git takes push URLs from remote.%s.pushurl, or from remote.%s.url when there are none, and url.<base>.insteadOf and url.<base>.pushInsteadOf rules can rewrite them. `git remote -v` shows the URLs Git uses, and `git config --show-origin --get-regexp url` lists these settings and the file that sets each one. Change the one that gives this URL, or choose another push remote.": {
       "in": [
         "internal/core/local_git.go"
@@ -20370,6 +20611,11 @@
     "The restart of %s needs your confirmation. Choose Restart agent again.": {
       "in": [
         "internal/tui/dialogs.go"
+      ]
+    },
+    "The retained branch tip is kept at %s while the missing checkout is recovered.": {
+      "in": [
+        "internal/controller/controller_resume_repair.go"
       ]
     },
     "The reviewer for this question is no longer available": {
@@ -20596,6 +20842,11 @@
         "internal/cli/dashboard_startup_prompts.go"
       ]
     },
+    "The variable named by `env_key` in %[1]s has no value. Export it and run `%[3]s`, or supply it under [profiles.%[2]s.environment] using `from_secret` and secrets.toml": {
+      "in": [
+        "internal/core/config_harness.go"
+      ]
+    },
     "The worker had not accepted its launch, so Mjolnir started it again.": {
       "in": [
         "internal/sessionruntime/session_manager_actor.go"
@@ -20776,6 +21027,16 @@
     "This Move stops the session's sub-agents, but how many of them are working could not be read: %s": {
       "in": [
         "internal/cli/main.go"
+      ]
+    },
+    "This Nitro sandbox keeps its mbx build cache inside the VM, so its first build starts cold. Set `build_cache.remote` on the host to share CI's cache (see Project environments).": {
+      "in": [
+        "internal/controller/controller_provisioning.go"
+      ]
+    },
+    "This Nitro sandbox started without the shared mbx build cache: %s. Builds use the cache inside the VM.": {
+      "in": [
+        "internal/controller/controller_provisioning.go"
       ]
     },
     "This Windows session runs directly in the selected checkout, not in a managed clone. Mjolnir tools and project memory are available for supported harnesses. Codex receives mailbox messages at the end of a turn. The Git sandbox and gh approval rules are not yet available. Codex Git sandbox enforcement on Windows has not been verified.": {
@@ -21547,6 +21808,16 @@
         "internal/tui/resume.go"
       ]
     },
+    "Transferred snapshot via %s": {
+      "in": [
+        "internal/controller/controller_move_session_direct.go"
+      ]
+    },
+    "Transferred snapshot via %s (.mj/keep/: %s)": {
+      "in": [
+        "internal/controller/controller_move_session_direct.go"
+      ]
+    },
     "Transition · %s": {
       "in": [
         "internal/tui/combined.go"
@@ -22083,6 +22354,11 @@
         "internal/core/targets.go"
       ]
     },
+    "Waiting for image %s to finish downloading": {
+      "in": [
+        "internal/targets/image_pull_gate.go"
+      ]
+    },
     "Waiting for session index sync…": {
       "in": [
         "internal/tui/wiki_sync.go"
@@ -22091,6 +22367,16 @@
     "Waiting for shared target content": {
       "in": [
         "internal/core/targets.go"
+      ]
+    },
+    "Waiting for subagent requests to finish": {
+      "in": [
+        "internal/controller/controller_move_session_source_relay.go"
+      ]
+    },
+    "Waiting for subagent requests to synchronize: %s": {
+      "in": [
+        "internal/controller/controller_move_session_source_relay.go"
       ]
     },
     "Waiting for target readings.": {
@@ -22121,6 +22407,11 @@
     "Waiting for the session's form update…": {
       "in": [
         "internal/tui/priority_cards.go"
+      ]
+    },
+    "Waiting for the session's processes to stop": {
+      "in": [
+        "internal/controller/controller_lifecycle_origin_delta.go"
       ]
     },
     "Waiting for you:": {
@@ -22157,6 +22448,11 @@
     "Warning: Nitro engine preparation failed: %s. The host is registered.": {
       "in": [
         "internal/cli/ec2_create.go"
+      ]
+    },
+    "Warning: Project memory index %s unavailable: %s": {
+      "in": [
+        "internal/workerlaunch/worker_launch.go"
       ]
     },
     "Warning: could not forget the destroyed host's snapshot cache copies: %s": {
@@ -22259,6 +22555,16 @@
     "When this subscription profile has used up its quota for a model, let load balancing still pick it and spend its paid credits. Off: it is skipped until the quota resets. Does not affect a session you pin to this profile.": {
       "in": [
         "internal/client/settings_schema.go"
+      ]
+    },
+    "When you no longer need the data, run `git worktree unlock %s` and then `git worktree remove %s`.": {
+      "in": [
+        "internal/controller/controller_worktree.go"
+      ]
+    },
+    "When you no longer need the submodule repositories in `modules/`, run `git worktree remove %s`.": {
+      "in": [
+        "internal/controller/controller_worktree.go"
       ]
     },
     "Where it runs is chosen when you create a session. Use a local Podman, Docker, or Apple container when you want the agent isolated from your normal host account.": {
@@ -22760,6 +23066,11 @@
         "internal/cli/clapstyle.go"
       ]
     },
+    "[profiles.%s.aws] has no effect on this session: %s. Mjolnir mints no role-scoped credentials for it.": {
+      "in": [
+        "internal/targets/aws_credentials.go"
+      ]
+    },
     "[profiles.%s.aws] names %s, but %s, so it has no effect. Sessions run without role-scoped credentials.": {
       "in": [
         "internal/setup/doctor_harness.go"
@@ -23084,6 +23395,16 @@
         "internal/controller/controller.go"
       ]
     },
+    "a `from_env` reference in `environment` names a variable with no value where Mjolnir starts. Check the name, set the variable and run `%s`": {
+      "in": [
+        "internal/core/config_secrets.go"
+      ]
+    },
+    "a `from_secret` reference in `environment` names a secret that secrets.toml does not supply. Run `%s` to see why": {
+      "in": [
+        "internal/core/config_secrets.go"
+      ]
+    },
     "a borrowed container must be upgraded through its owning session": {
       "in": [
         "internal/targets/targets_container_upgrade.go"
@@ -23215,6 +23536,11 @@
       "in": [
         "internal/chat/chat_autocomplete.go",
         "internal/chat/chat_history.go"
+      ]
+    },
+    "accepted delegation requests": {
+      "in": [
+        "internal/store/database_session_restart.go"
       ]
     },
     "accounting retained after cleanup": {
@@ -23426,6 +23752,16 @@
     "already queued event %s for session %s": {
       "in": [
         "internal/cli/api_commands.go"
+      ]
+    },
+    "among the `from_env` entries in `environment` sorted by key, entries %s of %d name variables with no value where Mjolnir starts. Check the names, set the variables and run `%s`": {
+      "in": [
+        "internal/core/config_secrets.go"
+      ]
+    },
+    "among the `from_env` entries in `environment` sorted by key, entry %d of %d names a variable with no value where Mjolnir starts. Check the name, set the variable and run `%s`": {
+      "in": [
+        "internal/core/config_secrets.go"
       ]
     },
     "an EC2 resource allocation needs an instance type, a CPU count and a memory size": {
@@ -24030,6 +24366,11 @@
     "checking project directory %s": {
       "in": [
         "internal/cli/dashboard_actions.go"
+      ]
+    },
+    "child session %s (%s)": {
+      "in": [
+        "internal/store/database_session_restart.go"
       ]
     },
     "child session is closing or stopped; queued message was not delivered": {
@@ -26357,6 +26698,11 @@
         "internal/cli/dashboard_command.go"
       ]
     },
+    "mj stopped waiting for mbx clean on %s; it may still be running. `mj doctor` shows how to retry it for %s.": {
+      "in": [
+        "internal/buildcache/mbx_release.go"
+      ]
+    },
     "mj stopped waiting for the harness": {
       "in": [
         "internal/worker/acp_drive.go"
@@ -26471,6 +26817,11 @@
         "internal/cli/dashboard_actions.go"
       ]
     },
+    "moving session %s": {
+      "in": [
+        "internal/store/database_session_restart.go"
+      ]
+    },
     "moving session %s to a workspace": {
       "in": [
         "internal/cli/dashboard_io_spawn.go"
@@ -26556,6 +26907,13 @@
         "internal/core/config_harness.go"
       ]
     },
+    "network filesystem": {
+      "in": [
+        "internal/buildcache/mbx.go",
+        "internal/buildcache/tool_cache.go",
+        "internal/core/targets.go"
+      ]
+    },
     "newline": {
       "in": [
         "internal/chat/chat_active_render.go"
@@ -26594,6 +26952,11 @@
     "no MCP server named %s is configured; none are configured": {
       "in": [
         "internal/cli/mcp.go"
+      ]
+    },
+    "no POSIX metadata": {
+      "in": [
+        "internal/core/targets.go"
       ]
     },
     "no accounting identity exists for that session": {
@@ -26989,6 +27352,11 @@
         "internal/cli/main.go"
       ]
     },
+    "none": {
+      "in": [
+        "internal/controller/controller_worker_restart.go"
+      ]
+    },
     "none for this session": {
       "in": [
         "internal/tui/dialogs_container.go"
@@ -27175,6 +27543,11 @@
         "internal/cli/pollers.go"
       ]
     },
+    "oracle session %s (%s)": {
+      "in": [
+        "internal/store/database_session_restart.go"
+      ]
+    },
     "orphan has no ownership marker; pass --bundle": {
       "in": [
         "internal/controller/controller_recovery_scan.go"
@@ -27203,6 +27576,11 @@
     "over pace": {
       "in": [
         "internal/tui/session_usage_report.go"
+      ]
+    },
+    "overlay stacking limit": {
+      "in": [
+        "internal/core/targets.go"
       ]
     },
     "own unmeasured": {
@@ -27907,6 +28285,11 @@
         "internal/wiretypes/quota.go"
       ]
     },
+    "raw local sessions read the host's own AWS files directly, so a role cannot limit them": {
+      "in": [
+        "internal/targets/aws_credentials.go"
+      ]
+    },
     "raw source": {
       "in": [
         "internal/chat/chat_transcript_render.go"
@@ -27929,6 +28312,7 @@
     },
     "read %s: %s": {
       "in": [
+        "internal/controller/ec2_record.go",
         "internal/core/config_harness.go"
       ]
     },
@@ -28575,6 +28959,11 @@
     "reviewer model must not be empty": {
       "in": [
         "internal/cli/api_commands.go"
+      ]
+    },
+    "reviewer session %s (%s)": {
+      "in": [
+        "internal/store/database_session_restart.go"
       ]
     },
     "reviewer sessions cannot move to a different harness": {
@@ -29831,6 +30220,11 @@
         "internal/core/config_keys.go"
       ]
     },
+    "the AWS provider requires a workspace ID": {
+      "in": [
+        "internal/targets/aws_credentials.go"
+      ]
+    },
     "the Mjolnir API answered %s": {
       "in": [
         "internal/cli/api_client.go"
@@ -30255,6 +30649,11 @@
         "internal/core/state.go"
       ]
     },
+    "the overlay is unreliable on %s (%s)": {
+      "in": [
+        "internal/targets/targets_preflight.go"
+      ]
+    },
     "the ownership marker is not valid: %s": {
       "in": [
         "internal/controller/controller_recovery_scan.go"
@@ -30305,9 +30704,19 @@
         "internal/cli/daemon_container.go"
       ]
     },
+    "the profile does not authenticate with the AWS credential chain": {
+      "in": [
+        "internal/targets/aws_credentials.go"
+      ]
+    },
     "the profile's %s": {
       "in": [
         "internal/core/config_harness.go"
+      ]
+    },
+    "the profile's environment sets its own AWS credentials, which take precedence": {
+      "in": [
+        "internal/targets/aws_credentials.go"
       ]
     },
     "the project's Git repository has no remote; SSH and container targets clone the project from a network remote. Add one, for example `git remote add origin https://github.com/owner/repository.git`": {
@@ -30470,9 +30879,19 @@
         "internal/core/state.go"
       ]
     },
+    "the target changes which provider Claude uses": {
+      "in": [
+        "internal/targets/aws_credentials.go"
+      ]
+    },
     "the target refused this request": {
       "in": [
         "internal/daemon/server_runtime_api.go"
+      ]
+    },
+    "the target's environment sets its own AWS profile or credentials, which take precedence": {
+      "in": [
+        "internal/targets/aws_credentials.go"
       ]
     },
     "the target's permission mode decides it": {
@@ -30493,6 +30912,11 @@
     "the turn ended as %s": {
       "in": [
         "internal/cli/api_commands.go"
+      ]
+    },
+    "the variable named by `env_key` in %s": {
+      "in": [
+        "internal/core/config_harness.go"
       ]
     },
     "the worker": {
@@ -31787,6 +32211,11 @@
     "worker restarted with a retired cancel command": {
       "in": [
         "internal/worker/relay_journal.go"
+      ]
+    },
+    "worker session %s (%s)": {
+      "in": [
+        "internal/store/database_session_restart.go"
       ]
     },
     "worker upgrade": {

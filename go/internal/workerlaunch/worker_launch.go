@@ -40,27 +40,34 @@ import (
 // AwsCredentialSource is where this session's AWS credentials come from;
 // nil when it receives none.
 func AwsCredentialSource(config *core.Config, state *core.StateState, sessionID string) (*core.AwsCredentialSource, error) {
-	profile, backend, environment, err := AwsSessionInputs(config, state, sessionID)
+	profile, backend, environment, err := awsSessionInputs(config, state, sessionID, false)
 	if err != nil {
 		return nil, err
 	}
 	return targets.Source(profile, &backend, environment)
 }
 
-// AwsCredentialSyncSource is AwsCredentialSource for the credential sync:
-// the same for a profile without a role, and for one with a role every
-// session that may hold Mjolnir's credentials stays managed (see
-// targets.SyncSource). It also returns the launch site it resolved, the
-// same one a launch builds, so the sync reads the target's environment once.
+// AwsCredentialSyncSource uses the accepted launch. Only workers whose launch
+// predates credential tracking need their provider reconstructed.
 func AwsCredentialSyncSource(config *core.Config, state *core.StateState, sessionID string) (*core.AwsCredentialSource, core.LaunchSite, error) {
-	profile, backend, environment, err := AwsSessionInputs(config, state, sessionID)
-	if err != nil {
+	profile, backend, environment, err := awsSessionInputs(config, state, sessionID, true)
+	if profile == nil {
 		return nil, core.LaunchSite{}, err
 	}
 	session := state.Sessions.Index(sessionID)
 	site := core.LaunchSite{OS: backend.HostOS(), Environment: environment, NoGithubCredentials: session.NoGithubCredentials}
-	source, err := targets.SyncSource(profile, &backend, environment, session.WorkerAWS())
-	return source, site, err
+	if err != nil && profile.AWS == nil {
+		return nil, site, err
+	}
+	source, selectionErr := targets.SyncSource(profile, &backend, environment, session.WorkerAWS())
+	if err != nil {
+		// A role still governs withdrawal when a legacy reference fails.
+		if source != nil {
+			source.Mints = false
+		}
+		return source, site, err
+	}
+	return source, site, selectionErr
 }
 
 // AwsRoleNotice is a notice for the person when the profile's
@@ -68,18 +75,18 @@ func AwsCredentialSyncSource(config *core.Config, state *core.StateState, sessio
 // target is raw local or EC2, or sets its own AWS credentials, or the profile
 // is not a Bedrock one. ok is false when there is nothing to say.
 func AwsRoleNotice(config *core.Config, state *core.StateState, sessionID string) (notice string, ok bool, err error) {
-	profile, backend, environment, err := AwsSessionInputs(config, state, sessionID)
+	profile, backend, environment, err := awsSessionInputs(config, state, sessionID, false)
 	if err != nil {
 		return "", false, err
 	}
 	profileID := state.Sessions.Index(sessionID).LastProfile
-	notice, ok = targets.UnusedRoleNotice(profileID, profile, targets.SessionHostFromTargetLocator(&backend), backend.HostOS(), environment)
-	return notice, ok, nil
+	words, ok := targets.UnusedRoleNotice(profileID, profile, targets.SessionHostFromTargetLocator(&backend), backend.HostOS(), environment)
+	return words.English(), ok, nil
 }
 
-// AwsSessionInputs is what decides whether this session receives synced AWS
-// credentials: its profile, its backend locator and its target environment.
-func AwsSessionInputs(config *core.Config, state *core.StateState, sessionID string) (*core.HarnessProfile, core.TargetsTargetLocator, map[string]string, error) {
+// Only a launch needs every environment reference. A legacy sync can still
+// use the login environment when an AWS-only reference fails.
+func awsSessionInputs(config *core.Config, state *core.StateState, sessionID string, sync bool) (*core.HarnessProfile, core.TargetsTargetLocator, map[string]string, error) {
 	fail := func(err error) (*core.HarnessProfile, core.TargetsTargetLocator, map[string]string, error) {
 		return nil, core.TargetsTargetLocator{}, nil, err
 	}
@@ -98,15 +105,19 @@ func AwsSessionInputs(config *core.Config, state *core.StateState, sessionID str
 	if err != nil {
 		return fail(err)
 	}
+	if sync && session.WorkerAWS().KnownCredentialLaunch() {
+		return &profile, backend, nil, nil
+	}
 	runtime, err := session.TargetRuntimeSettings(config)
 	if err != nil {
 		return fail(err)
 	}
-	environment, err := runtime.LaunchEnvironment()
-	if err != nil {
-		return fail(err)
+	if sync {
+		environment, err := targets.LegacySyncEnvironment(&profile, runtime)
+		return &profile, backend, environment, err
 	}
-	return &profile, backend, environment, nil
+	environment, err := runtime.LaunchEnvironment()
+	return &profile, backend, environment, err
 }
 
 // WorkerPlacement is where this session's worker lives: its backend locator
@@ -365,11 +376,11 @@ func StageWorkerFilesFor(ctx context.Context, config *core.Config, state *core.S
 		slog.Info("omitted the profile's path rules, which are written for this machine", "session_id", sessionID, "paths", removed)
 		// An unconstrained session is not limited by path rules.
 		if launch.ExecutionPolicy == core.ExecutionPolicyConfiguredApprovals {
-			remedy := l10n.T("If the agent supports extra directories, you can allow writing to one there: add it to the runtime's writable directories in Settings.")
+			remedy := l10n.Msg("If the agent supports extra directories, you can allow writing to one there: add it to the runtime's writable directories in Settings.")
 			if _, container := backend.ContainerEndpoint(); container {
-				remedy = l10n.T("To give a container a directory, attach it to the session.")
+				remedy = l10n.Msg("To give a container a directory, attach it to the session.")
 			}
-			executor.NotifyNotice(l10n.Count(len(removed),
+			executor.NotifyNotice(l10n.CountMsg(len(removed),
 				"%d path rule in the %s profile was left out, because it is written for this machine and does not apply to this session's runtime: %s. %s",
 				"%d path rules in the %s profile were left out, because they are written for this machine and do not apply to this session's runtime: %s. %s",
 				len(removed), profile.Kind.DisplayName(), strings.Join(removed, ", "), remedy))
@@ -383,7 +394,7 @@ func StageWorkerFilesFor(ctx context.Context, config *core.Config, state *core.S
 		slog.Info("omitted the profile's folder trust, which is given to folders of this machine", "session_id", sessionID, "entries", trusted)
 	}
 	if paths := workerstaging.ConfiguredWritablePaths(config, session, backend, launch.ExecutionPolicy); len(paths) > 0 && profile.Kind == core.HarnessKindMuse {
-		executor.NotifyNotice(l10n.F("Muse works in one directory, so it cannot use the runtime's writable directories: %s", strings.Join(paths, ", ")))
+		executor.NotifyNotice(l10n.Msg("Muse works in one directory, so it cannot use the runtime's writable directories: %s", strings.Join(paths, ", ")))
 	}
 	stagedProfile := StagedWorkerProfile{Settings: settings}
 	if awsSource != nil {
@@ -483,7 +494,7 @@ func StageWorkerFilesFor(ctx context.Context, config *core.Config, state *core.S
 			contents, _, err := workerstaging.StagedMemoryIndex(seedStage)
 			if err != nil {
 				index, indexFailed = err.Error(), true
-				executor.NotifyNotice(fmt.Sprintf(
+				executor.NotifyNotice(l10n.Msg(
 					"Warning: Project memory index %s unavailable: %s",
 					core.PathPush(projectMemory.Root, core.MemoryIndex),
 					index,

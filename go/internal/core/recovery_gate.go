@@ -573,7 +573,7 @@ func (h *backgroundHolder) claim() BackgroundWork {
 // Every CommandExecutor provides both.
 type recoveryNotices interface {
 	CancellationRequested() bool
-	NotifyNotice(notice string)
+	NotifyNotice(notice l10n.Message)
 }
 
 // RecoveryRunBackground runs disposable background work under the session's
@@ -671,7 +671,7 @@ func (g *RecoveryGate) EnterForeground(ctx context.Context, sessionID string, la
 	return g.EnterForegroundWithProgress(ctx, sessionID, label, func() bool {
 		return cancelled.Load() || notices.CancellationRequested()
 	}, func(blocker l10n.Message) {
-		notices.NotifyNotice(l10n.Msg("Waiting for %s", blocker).English())
+		notices.NotifyNotice(l10n.Msg("Waiting for %s", blocker))
 	})
 }
 

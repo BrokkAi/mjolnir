@@ -76,10 +76,10 @@ func (e scopeExecutor) EndResumableWork(string) error {
 
 // A worker started while Move probes its source has no capture scope, so it
 // never checked who holds the checkout. The next daemon must not capture from
-// it, but must still let it finish a close it already accepted.
+// it, but can inspect it for rollback or finish a close it already accepted.
 func TestCaptureNeverReusesAWorkerThatDidNotCheckItsScope(t *testing.T) { //nolint:tparallel // the child runs serially with process-global state; only its parent runs subtests in parallel
 	skipLocalBareOnWindows(t)
-	runCaptureScopeModes(t, []string{"outside_holder", "no_holder", "unsettled_restart", "sealed"}, nil)
+	runCaptureScopeModes(t, []string{"outside_holder", "no_holder", "unsettled_restart", "sealed", "rollback_probe"}, nil)
 }
 
 // runCaptureScopeModes runs each mode in its own process. holdBoot, when set,
@@ -193,7 +193,7 @@ func runCaptureScopeModes(t *testing.T, modes []string, holdBoot func(t *testing
 		probe.interrupt = interrupt
 	}
 	var relay MoveSourceRelay
-	err = controller.prepareMoveSourceCheckpoint(probeCtx, &admission, id, probe, &first.Control, &operation, &relay, nil)
+	err = controller.prepareMoveSourceCheckpoint(probeCtx, &admission, id, probe, &first.Control, &operation, &relay, nil, nil)
 	pending, loadErr := store.LoadWorkerRestart(id)
 	requireNoError(t, loadErr)
 	if unsettled {
@@ -224,10 +224,17 @@ func runCaptureScopeModes(t *testing.T, modes []string, holdBoot func(t *testing
 	admission.Release()
 	requireNoError(t, first.Shutdown.Shutdown(ctx))
 
-	// An unrelated process with no session marker.
+	// Rollback must leave a borrower's process in the checkout. Other
+	// cases use an unrelated process with no session marker.
 	holder := exec.Command("sleep", "300")
 	holder.Env = []string{"PATH=" + os.Getenv("PATH")}
-	if mode == "outside_holder" || mode == "sealed" {
+	var borrower string
+	if mode == "rollback_probe" {
+		borrower, err = core.NewSessionID()
+		requireNoError(t, err)
+		holder.Env = append(holder.Env, "MJ_SESSION_ID="+borrower)
+		holder.Dir = checkout
+	} else if mode == "outside_holder" || mode == "sealed" {
 		holder.Dir = checkout
 	}
 	requireNoError(t, core.SpawnChild(holder))
@@ -239,22 +246,35 @@ func runCaptureScopeModes(t *testing.T, modes []string, holdBoot func(t *testing
 	second := daemon()
 	admission = store.SessionAdmission(id)
 	executor := scopeExecutor{root: root}
-	if mode == "sealed" {
+	if mode == "sealed" || mode == "rollback_probe" {
 		probed, _ := liveWorker()
 		attempt, err := loadMoveSuspend(&controller, id, executor)
 		requireNoError(t, err)
+		if borrower != "" {
+			attempt.childSessions = []string{borrower}
+		}
 		requireNoError(t, attempt.accept(executor, false, false))
+		if mode == "rollback_probe" {
+			requireNoError(t, attempt.recordRestart(ErrCloseCancelledBeforeCommit, executor))
+		}
 		_, err = store.RunAdmitted(ctx, &admission, id, func(ctx context.Context) (struct{}, error) {
-			lease, err := attempt.startWorker(ctx, &controller, &admission, id, executor, &second.Control, core.WorkerRunModeCheckpointOnly, false, false)(ctx)
+			lease, err := attempt.startWorker(ctx, &controller, &admission, id, executor.teProcessBase, &second.Control, core.WorkerRunModeCheckpointOnly, false, false)(ctx)
 			if err != nil {
 				return struct{}{}, err
 			}
 			defer controllerRelayLeaseRelease(lease)
+			if mode == "rollback_probe" {
+				_, err := controllerRelayLeaseSyncSnapshot(ctx, &lease)
+				return struct{}{}, err
+			}
 			return struct{}{}, waitForRelayClosed(ctx, controllerRelayLeaseConnectionMut(&lease))
 		})
 		requireNoError(t, err)
 		if pid, scope := liveWorker(); pid != probed || scope != nil {
-			t.Fatalf("the sealed worker %s was replaced by %s with %+v", probed, pid, scope)
+			t.Fatalf("the probe worker %s was replaced by %s with %+v", probed, pid, scope)
+		}
+		if err := holder.Process.Signal(syscall.Signal(0)); err != nil {
+			t.Fatalf("inspecting the relay stopped a checkout process: %v", err)
 		}
 		requireNoError(t, second.Shutdown.Shutdown(ctx))
 		return

@@ -11,6 +11,7 @@ import (
 
 	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/mjimport"
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
@@ -406,7 +407,7 @@ func (c *Controller) recoverMoveManagedBody(ctx context.Context, admission *core
 		if err != nil {
 			return err
 		}
-		rollbackErr, err := c.RollbackFailedResume(ctx, id, &previous, sourceEnvironment, false, cause, false, func(notice string) { core.NotifySessionNotice(executor, notice) })
+		rollbackErr, err := c.RollbackFailedResume(ctx, id, &previous, sourceEnvironment, false, cause, false, func(notice l10n.Message) { core.NotifySessionNotice(executor, notice) })
 		if err != nil {
 			return err
 		}
@@ -621,6 +622,7 @@ func (c *Controller) recoverMoveSourceStop(ctx context.Context, admission *core.
 				manager,
 				operation,
 				&sourceRelay,
+				nil,
 				nil,
 			); err != nil {
 				return err

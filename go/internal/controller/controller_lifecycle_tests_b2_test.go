@@ -27,6 +27,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/checkpoint"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
@@ -91,8 +92,8 @@ func (e *closingChildClosingExecutor) ExecuteWithStdin(command *core.CommandSpec
 	return e.Execute(command)
 }
 
-func (e *closingChildClosingExecutor) NotifyNotice(message string) {
-	e.notices.With(func(recorded *[]string) { *recorded = append(*recorded, message) })
+func (e *closingChildClosingExecutor) NotifyNotice(message l10n.Message) {
+	e.notices.With(func(recorded *[]string) { *recorded = append(*recorded, message.English()) })
 }
 
 // Hard-won: #1565: a sub-agent whose turn never settled after cancellation could not be suspended and was left in error with its worker running

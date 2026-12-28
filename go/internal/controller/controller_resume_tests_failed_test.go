@@ -611,8 +611,8 @@ type rollbackNoticeRecorder struct {
 	retained []string
 }
 
-func (r *rollbackNoticeRecorder) NotifySessionNotice(notice string) {
-	r.retained = append(r.retained, notice)
+func (r *rollbackNoticeRecorder) ReportSessionNotice(notice core.SessionNotice) {
+	r.retained = append(r.retained, notice.Words.English())
 }
 
 func TestRollbackNoticesThroughExecutorViews(t *testing.T) {
@@ -624,9 +624,9 @@ func TestRollbackNoticesThroughExecutorViews(t *testing.T) {
 	staged := newStagedExecutor(cross, core.ProvisionStage{Kind: core.ProvisionStageCloning})
 	defer staged.End()
 
-	core.NotifySessionNotice(&staged, "cleanup warning")
-	staged.NotifyNotice("progress")
-	core.NotifySessionNotice(&progress, "plain executor warning")
+	core.NotifySessionNotice(&staged, l10n.Msg("cleanup warning"))
+	staged.NotifyNotice(l10n.Msg("progress"))
+	core.NotifySessionNotice(&progress, l10n.Msg("plain executor warning"))
 	if !slices.Equal(recorder.retained, []string{"cleanup warning"}) || !slices.Equal(progress.notices, []string{"progress", "plain executor warning"}) {
 		t.Fatalf("retained=%q progress=%q", recorder.retained, progress.notices)
 	}
@@ -706,7 +706,7 @@ func TestFailedResumeRetiresACheckoutItRecreated(t *testing.T) {
 
 	// The local mbx release runs through a POSIX shell.
 	var progress noticeRecorder
-	executor.notice = progress.NotifyNotice
+	executor.notice = func(notice string) { progress.notices = append(progress.notices, notice) }
 	recorder := rollbackNoticeRecorder{CommandExecutor: executor}
 	if runtime.GOOS != "windows" {
 		bin := t.TempDir()

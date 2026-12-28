@@ -52,19 +52,15 @@ type MigrationPreflight struct {
 	ConfigEntries []ClassifiedEntry
 	HomeCopies    []HomeCopy
 	Warnings      []string
-	SessionwikiDb string
-	EC2Resources  []Ec2Resource
-	// Credential files inside the configuration directory (relative to it)
-	// that are symlinks on the source. The transfer sends their dereferenced
-	// contents as regular mode-0600 files, so no link dangles on the destination.
-	DereferenceConfigPaths map[string]struct{}
+	migrationSourceLayout
+	EC2Resources []Ec2Resource
 }
 
 // `destination_exists` runs on B (for example over the already established
 // SSH connection). It must check the path itself, including dangling symlinks.
 // The caller must run this filesystem scan and remote probes in a supervised
 // background task, away from UI event and render loops.
-func InspectPreflight(connection *store.Connection, config *core.Config, oldDataRoot string, oldConfigRoot string, oldHome string, newHome string, newDataRoot string, newConfigRoot string, sourceHost string, destinationExists func(string) (bool, error)) (MigrationPreflight, error) {
+func InspectPreflight(connection *store.Connection, config *core.Config, oldDataRoot string, oldConfigRoot string, oldHome string, newHome string, destination HelloAck, sourceHost string, includeLogs bool, destinationExists func(string) (bool, error)) (MigrationPreflight, error) {
 	data := core.DataLayoutAt(oldDataRoot)
 	configLayout := core.ConfigLayoutAt(oldConfigRoot)
 	failed := func(err error) (MigrationPreflight, error) { return MigrationPreflight{}, err }
@@ -88,14 +84,14 @@ func InspectPreflight(connection *store.Connection, config *core.Config, oldData
 	if sourceHost[strings.LastIndex(sourceHost, "@")+1:] == "local" {
 		return failed(errors.New("source host alias 'local' is reserved; choose another --source-host alias for host A"))
 	}
-	present, err := destinationExists(core.DataLayoutAt(newDataRoot).Database())
+	present, err := destinationExists(core.DataLayoutAt(destination.DataDir).Database())
 	if err != nil {
 		return failed(err)
 	}
 	if present {
 		return failed(errors.New("destination already has an mj.sqlite3; clean it manually or choose --dest-instance"))
 	}
-	present, err = destinationExists(core.ConfigLayoutAt(newConfigRoot).ConfigTOML())
+	present, err = destinationExists(core.ConfigLayoutAt(destination.ConfigDir).ConfigTOML())
 	if err != nil {
 		return failed(err)
 	}
@@ -130,7 +126,14 @@ func InspectPreflight(connection *store.Connection, config *core.Config, oldData
 		return failed(err)
 	}
 	var homeCopies []HomeCopy
-	dereferenceConfigPaths := map[string]struct{}{}
+	sessionwikiDb, err := core.SessionIndexDBPath()
+	if err != nil {
+		return failed(err)
+	}
+	layout, err := newMigrationSourceLayout(oldDataRoot, oldConfigRoot, sessionwikiDb, includeLogs)
+	if err != nil {
+		return failed(err)
+	}
 	warnings := ec2Warnings
 	checkedDestinations := map[string]struct{}{}
 	for _, id := range sortedKeys(config.Profiles) {
@@ -156,8 +159,11 @@ func InspectPreflight(connection *store.Connection, config *core.Config, oldData
 		if err != nil {
 			return failed(err)
 		}
-		managed := profile.Kind.ManagedProfileHomeIn(oldConfigRoot, id)
-		if core.PathEqual(home, managed) {
+		if managedProfileHome(profile.Kind, id, home, oldConfigRoot, layout.configAlias()) {
+			if err := layout.checkConfigAlias(home, destination); err != nil {
+				return failed(err)
+			}
+			layout.managedProfiles = append(layout.managedProfiles, id)
 			continue
 		}
 		relative, inside := core.StripNormalPrefix(home, oldHome)
@@ -193,6 +199,9 @@ func InspectPreflight(connection *store.Connection, config *core.Config, oldData
 			}
 		}
 	}
+	if err := layout.setLocalWorkers(preconditions.LocalBareWorkerIDs); err != nil {
+		return failed(err)
+	}
 	var app *string
 	if config.Github.App != nil {
 		app = &config.Github.App.PrivateKeyPath
@@ -212,7 +221,7 @@ func InspectPreflight(connection *store.Connection, config *core.Config, oldData
 		if err != nil {
 			return failed(err)
 		}
-		if relative, copied := configRelativeCredential(source, oldConfigRoot); copied {
+		if relative, copied := core.ConfigRelativeCredential(source, oldConfigRoot, layout.configAlias()); copied {
 			regular, err := credentialFileExists(source)
 			if err != nil {
 				return failed(err)
@@ -220,7 +229,7 @@ func InspectPreflight(connection *store.Connection, config *core.Config, oldData
 			if !regular {
 				return failed(fmt.Errorf("%s does not exist or is not a regular file on source: %s", label, source))
 			}
-			if err := noteSymlinkedConfigCredential(source, relative, dereferenceConfigPaths); err != nil {
+			if err := layout.requireCredential(source, relative, destination); err != nil {
 				return failed(err)
 			}
 			continue
@@ -254,7 +263,9 @@ func InspectPreflight(connection *store.Connection, config *core.Config, oldData
 		configured bool
 	}
 	var identityPaths []identityPath
+	var knownHostsPaths []string
 	addConnection := func(identity *string, args []string, configured bool) {
+		knownHostsPaths = append(knownHostsPaths, core.ExtractSSHKnownHostsArgPaths(args)...)
 		if identity != nil {
 			identityPaths = append(identityPaths, identityPath{*identity, configured})
 		}
@@ -338,13 +349,16 @@ func InspectPreflight(connection *store.Connection, config *core.Config, oldData
 			}
 		}
 	}
+	if err := layout.checkEC2SSHAliases(knownHostsPaths, oldHome, destination); err != nil {
+		return failed(err)
+	}
 	for _, identity := range identityPaths {
 		configured := identity.configured
 		source, err := core.ExpandHome(identity.path, &oldHome)
 		if err != nil {
 			return failed(err)
 		}
-		configRelative, configCopied := configRelativeCredential(source, oldConfigRoot)
+		configRelative, configCopied := core.ConfigRelativeCredential(source, oldConfigRoot, layout.configAlias())
 		_, insideHome := core.StripNormalPrefix(source, oldHome)
 		if configCopied || insideHome {
 			regular, err := credentialFileExists(source)
@@ -360,7 +374,7 @@ func InspectPreflight(connection *store.Connection, config *core.Config, oldData
 			}
 		}
 		if configCopied {
-			if err := noteSymlinkedConfigCredential(source, configRelative, dereferenceConfigPaths); err != nil {
+			if err := layout.requireCredential(source, configRelative, destination); err != nil {
 				return failed(err)
 			}
 			continue
@@ -481,28 +495,28 @@ func InspectPreflight(connection *store.Connection, config *core.Config, oldData
 		}
 		deduplicated = append(deduplicated, copy)
 	}
-	dataEntries, err := inventoryLayout(oldDataRoot, true)
+	var dataEntries, configEntries []ClassifiedEntry
+	err = layout.visit(func(scope TransferScope, name string) error {
+		if scope == TransferScopeData {
+			return layout.inventoryLayoutVisit(scope, name, &dataEntries)
+		}
+		return layout.inventoryLayoutVisit(scope, name, &configEntries)
+	})
 	if err != nil {
 		return failed(err)
 	}
-	configEntries, err := inventoryLayout(oldConfigRoot, false)
-	if err != nil {
-		return failed(err)
-	}
-	sessionwikiDb, err := core.SessionIndexDBPath()
-	if err != nil {
-		return failed(err)
-	}
+	compare := func(a, b ClassifiedEntry) int { return core.ComparePaths(a.Path, b.Path) }
+	slices.SortFunc(dataEntries, compare)
+	slices.SortFunc(configEntries, compare)
 	return MigrationPreflight{
-		Preconditions:          preconditions,
-		Inventory:              inventory,
-		DataEntries:            dataEntries,
-		ConfigEntries:          configEntries,
-		HomeCopies:             deduplicated,
-		Warnings:               warnings,
-		SessionwikiDb:          sessionwikiDb,
-		EC2Resources:           ec2Resources,
-		DereferenceConfigPaths: dereferenceConfigPaths,
+		Preconditions:         preconditions,
+		Inventory:             inventory,
+		DataEntries:           dataEntries,
+		ConfigEntries:         configEntries,
+		HomeCopies:            deduplicated,
+		Warnings:              warnings,
+		migrationSourceLayout: layout,
+		EC2Resources:          ec2Resources,
 	}, nil
 }
 
@@ -540,17 +554,6 @@ func inspectPreflightCollectGoPaths(value any, paths map[string]struct{}) {
 			inspectPreflightCollectGoPaths(element, paths)
 		}
 	}
-}
-
-func noteSymlinkedConfigCredential(source string, relative string, paths map[string]struct{}) error {
-	metadata, err := os.Lstat(source)
-	if err != nil {
-		return fmt.Errorf("inspect credential %s: %w", source, err)
-	}
-	if metadata.Mode()&fs.ModeSymlink != 0 {
-		paths[pathSetKey(relative)] = struct{}{}
-	}
-	return nil
 }
 
 func exists(path string) (bool, error) {
@@ -666,33 +669,9 @@ func treeSize(path string, ignorePermission bool) (uint64, error) {
 	return total, nil
 }
 
-func inventoryLayout(root string, data bool) ([]ClassifiedEntry, error) {
-	var result []ClassifiedEntry
-	entries, err := os.ReadDir(root)
-	if err != nil && !errors.Is(err, fs.ErrNotExist) {
-		return nil, inventoryError("read directory", root, err)
-	}
-	for _, entry := range entries {
-		if err := inventoryLayoutVisit(root, core.PathPush(root, entry.Name()), data, &result); err != nil {
-			return nil, err
-		}
-	}
-	slices.SortFunc(result, func(a, b ClassifiedEntry) int { return core.ComparePaths(a.Path, b.Path) })
-	return result, nil
-}
-
-// Nested in `inventory_layout` in Rust.
-func inventoryLayoutVisit(root string, path string, data bool, output *[]ClassifiedEntry) error {
-	relative, ok := core.PathStripPrefix(path, root)
-	if !ok {
-		return errors.New("prefix not found")
-	}
-	var class core.Classification
-	if data {
-		class = core.ClassifyDataEntry(relative)
-	} else {
-		class = core.ClassifyConfigEntry(relative)
-	}
+func (l migrationSourceLayout) inventoryLayoutVisit(scope TransferScope, relative string, output *[]ClassifiedEntry) error {
+	path := core.PathPush(l.root(scope), relative)
+	class := l.classify(scope, relative)
 	metadata, err := os.Lstat(path)
 	if err != nil {
 		if errors.Is(err, fs.ErrNotExist) {
@@ -702,11 +681,12 @@ func inventoryLayoutVisit(root string, path string, data bool, output *[]Classif
 	}
 	// Mixed directories need their individual children classified.
 	depth := len(core.PathComponents(relative))
+	data := scope == TransferScopeData
 	copyClass := core.Classification{Kind: core.ClassificationKnown, Action: core.MigrateActionCopy}
 	mixed := metadata.IsDir() && (data &&
 		(((core.PathEqual(relative, "sessions") || (core.PathStartsWith(relative, "sessions") && depth == 2)) && class == copyClass) ||
 			core.PathEqual(relative, "workers")) ||
-		!data && core.PathEqual(relative, "ec2") && class == copyClass)
+		!data && class == copyClass && (core.PathEqual(relative, "ec2") || l.shared && core.PathEqual(relative, "profiles")))
 	if mixed {
 		entries, err := os.ReadDir(path)
 		if err != nil {
@@ -720,7 +700,7 @@ func inventoryLayoutVisit(root string, path string, data bool, output *[]Classif
 			return nil
 		}
 		for _, entry := range entries {
-			if err := inventoryLayoutVisit(root, core.PathPush(path, entry.Name()), data, output); err != nil {
+			if err := l.inventoryLayoutVisit(scope, core.PathPush(relative, entry.Name()), output); err != nil {
 				return err
 			}
 		}
@@ -1049,17 +1029,6 @@ func localRuntimeTemplate(target core.TargetTemplate) bool {
 	default:
 		return false
 	}
-}
-
-// configRelativeCredential is where a credential sits under the source
-// configuration directory, outside its nested stores: a place the transfer
-// copies with the configuration.
-func configRelativeCredential(source string, oldConfigRoot string) (string, bool) {
-	relative, ok := core.StripNormalPrefix(source, oldConfigRoot)
-	if !ok || core.PathStartsWith(relative, "instances") {
-		return "", false
-	}
-	return relative, true
 }
 
 // pathSetKey is the key two paths share in a set exactly when Rust's
