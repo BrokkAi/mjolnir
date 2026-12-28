@@ -192,7 +192,7 @@ func TestSuspendUpgradeControlInstallYieldsToHandoff(t *testing.T) {
 	const id = core.LatchRelaySession
 	executor := &suspendHandoffExecutor{CommandExecutor: newRestartCheckpointExecutor(), label: workerSwapPurposeSuspendUpgrade.swapAdmissionLabel()}
 	executor.testHandoff(t, func(ctx context.Context, admission *core.SessionAdmission) error {
-		return controller.upgradeSessionWorkerForSuspend(ctx, admission, id, executor, &channels.Control, false, func() {})(ctx)
+		return controller.upgradeSessionWorkerForSuspend(ctx, admission, id, executor, &channels.Control, nil, false, func() {})(ctx)
 	})
 }
 
@@ -245,7 +245,7 @@ func (e *readinessHandoffExecutor) CancellationRequested() bool {
 func TestSuspendUpgradeDoesNotPublishAfterHandoffCloses(t *testing.T) {
 	testReadinessHandoff(t, true, func(f readinessFixture) error {
 		f.executor.swapLabel = workerSwapPurposeSuspendUpgrade.swapAdmissionLabel()
-		return f.controller.upgradeSessionWorkerForSuspend(f.ctx, f.admission, f.id, f.executor, &f.channels.Control, false, func() {
+		return f.controller.upgradeSessionWorkerForSuspend(f.ctx, f.admission, f.id, f.executor, &f.channels.Control, nil, false, func() {
 			f.executor.operationID = f.owner.BootID()
 		})(f.ctx)
 	})

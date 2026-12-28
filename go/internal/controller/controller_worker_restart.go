@@ -38,6 +38,7 @@ const workerRestartTimeout time.Duration = 300 * time.Second
 const upgradeLeaseTimeout time.Duration = 5 * time.Second
 
 type workerSwap struct {
+	heldSync  *core.ProjectMemorySyncGuard
 	worker    LifecycleWorker
 	purpose   workerSwapPurpose
 	interrupt bool
@@ -743,9 +744,10 @@ func (c *Controller) projectMemoryTargetAfterRestart(sessionID string, message s
 // Upgrade an older worker in place before an OriginDelta suspend instead
 // of falling back to version-2 capture. Unlike `upgrade_session_worker`,
 // Explicit closes may interrupt a turn; automatic closes defer if busy.
-func (c *Controller) upgradeSessionWorkerForSuspend(ctx context.Context, admission *core.SessionAdmission, sessionID string, executor core.CommandExecutor, manager *sessionruntime.SessionManagerControl, interrupt bool, onAccepted func()) func(ctx context.Context) error {
+func (c *Controller) upgradeSessionWorkerForSuspend(ctx context.Context, admission *core.SessionAdmission, sessionID string, executor core.CommandExecutor, manager *sessionruntime.SessionManagerControl, heldSync *core.ProjectMemorySyncGuard, interrupt bool, onAccepted func()) func(ctx context.Context) error {
 	return c.replaceSessionWorkerFor(ctx, admission, sessionID, executor, manager, workerSwap{
 		purpose:   workerSwapPurposeSuspendUpgrade,
+		heldSync:  heldSync,
 		interrupt: interrupt,
 	}, onAccepted)
 }
@@ -855,20 +857,22 @@ func (c *Controller) replaceSessionWorkerFor(_ context.Context, admission *core.
 		if err != nil {
 			return err
 		}
-		// How long the cancelled sync takes to end is not known here, and a
-		// daemon handoff must not wait for it. This swap has changed nothing
-		// yet, so a handoff that closes meanwhile refuses it as it does during
-		// preparation.
-		if err := executor.BeginResumableWork(); err != nil {
-			return err
-		}
-		syncExclusion, holdErr := holdLiveSyncForWorkerStop(ctx, executor, manager, sessionID)
-		defer syncExclusion.Release()
-		if err := executor.EndResumableWork(syncHeldAdmissionLabel); err != nil {
-			return err
-		}
-		if holdErr != nil {
-			return holdErr
+		if swapOptions.heldSync == nil {
+			// How long the cancelled sync takes to end is not known here, and a
+			// daemon handoff must not wait for it. This swap has changed nothing
+			// yet, so a handoff that closes meanwhile refuses it as it does during
+			// preparation.
+			if err := executor.BeginResumableWork(); err != nil {
+				return err
+			}
+			syncExclusion, holdErr := holdLiveSyncForWorkerStop(ctx, executor, manager, sessionID)
+			defer syncExclusion.Release()
+			if err := executor.EndResumableWork(syncHeldAdmissionLabel); err != nil {
+				return err
+			}
+			if holdErr != nil {
+				return holdErr
+			}
 		}
 		// The slot can become free just as the user cancels, and the wait then
 		// succeeds. Stop here before interrupting or waiting for swap admission.

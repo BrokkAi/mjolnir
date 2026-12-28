@@ -99,7 +99,7 @@ type BeforeClose = func(ctx context.Context) error
 type finalCheckpointOutcome interface{ isFinalCheckpointOutcome() }
 
 type finalCheckpointOutcomeCaptured struct {
-	value finalCheckpoint
+	generation int64
 }
 
 type finalCheckpointOutcomeLegacySealed struct {
@@ -217,9 +217,29 @@ func classifyPostStopError(errorArg error, shutdownOrCancelled bool, moveUnreque
 	return errorArg, decision, nil
 }
 
-type finalCheckpoint struct {
-	generation    int64
-	syncExclusion *core.ProjectMemorySyncGuard
+// The outermost close owns the slot, including any recovery after capture.
+// FinalLiveSync takes the guard when queued and returns one on success.
+type suspendCapture struct {
+	manager        *sessionruntime.SessionManagerControl
+	selection      sessionruntime.FinalSyncSelection
+	harnessFailure *core.WorkerHarnessStartupFailure
+	relaySealed    bool
+}
+
+func (capture *suspendCapture) release() {
+	capture.selection.Exclusion.Release()
+}
+
+func (capture *suspendCapture) hold(ctx context.Context, executor core.CommandExecutor, sessionID string) error {
+	manager := capture.manager
+	if manager == nil || capture.selection.Exclusion != nil {
+		return nil
+	}
+	return suspendResumableWork(executor, "continue suspend capture after live sync", func() error {
+		var err error
+		capture.selection.Exclusion, err = holdLiveSyncForWorkerStop(ctx, executor, manager, sessionID)
+		return err
+	})
 }
 
 // Take the relay out of its slot, leaving the slot empty (Rust's
@@ -309,7 +329,8 @@ func deferBusySuspend(err error) error {
 
 // The result is the legacy sealed close's outcome when the close was already
 // sealed (second result true), and `Ok(None)` otherwise.
-func (c *Controller) prepareCheckpointStop(ctx context.Context, admission *core.SessionAdmission, sessionID string, executor core.CommandExecutor, manager *sessionruntime.SessionManagerControl, originDelta *originDeltaSuspend, previous *core.SessionRecord, heldRelay *controllerRelayLease, hasBeforeClose bool, harnessFailure *core.WorkerHarnessStartupFailure, owningSuspend, interrupt bool, settlement SuspendSettlement, retry CheckpointRetry, mirrorSuspend bool, idleMove core.MovePurpose, relaySealed *bool) (bool, bool, error) {
+func (c *Controller) prepareCheckpointStop(ctx context.Context, admission *core.SessionAdmission, sessionID string, executor core.CommandExecutor, originDelta *originDeltaSuspend, previous *core.SessionRecord, heldRelay *controllerRelayLease, hasBeforeClose bool, capture *suspendCapture, owningSuspend, interrupt bool, settlement SuspendSettlement, retry CheckpointRetry, mirrorSuspend bool, idleMove core.MovePurpose) (bool, bool, error) {
+	manager := capture.manager
 	userCancelled := func() bool {
 		return executor.CancellationRequested() && !executor.ShutdownInterrupted()
 	}
@@ -366,7 +387,25 @@ func (c *Controller) prepareCheckpointStop(ctx context.Context, admission *core.
 			if !owningSuspend && attempt.restart != nil {
 				reason := *attempt.restart
 				dropHeldRelay(heldRelay)
-				return false, false, c.restartAfterRefusedOriginDelta(ctx, admission, sessionID, executor, manager, attempt, previous, errors.New(reason))
+				return false, false, c.restartAfterRefusedOriginDelta(ctx, admission, sessionID, executor, capture, attempt, previous, errors.New(reason))
+			}
+		}
+		// A cancelled Suspend still has to settle its accepted stop. Record
+		// the veto before waiting through a personal cancellation, even
+		// when the cancellation itself interrupted the wait.
+		wait := executor
+		if attempt.restart != nil {
+			wait = cleanup
+		}
+		if err := capture.hold(ctx, wait, sessionID); err != nil {
+			if !owningSuspend || !userCancelled() || !errors.Is(err, core.ErrOperationCancelled) {
+				return false, false, err
+			}
+			if err := recordCancellation(attempt); err != nil {
+				return false, false, err
+			}
+			if err := capture.hold(ctx, cleanup, sessionID); err != nil {
+				return false, false, err
 			}
 		}
 		// A refused idle cut must leave borrowers running. The live parent
@@ -388,10 +427,10 @@ func (c *Controller) prepareCheckpointStop(ctx context.Context, admission *core.
 			}
 			if checkedStop || attempt.alreadyQuiescent() {
 				dropHeldRelay(heldRelay)
-				return c.restartAfterRefusedOriginDelta(ctx, admission, sessionID, executor, manager, attempt, previous, children)
+				return c.restartAfterRefusedOriginDelta(ctx, admission, sessionID, executor, capture, attempt, previous, children)
 			}
 			record := c.State.Sessions.GetMut(sessionID)
-			applyCloseCheckpointFailure(record, previous, children, now(), harnessFailure)
+			applyCloseCheckpointFailure(record, previous, children, now(), capture.harnessFailure)
 			return c.persistFailedCheckpointStateOrRestore(sessionID, previous, children)
 		}
 		if !attempt.requestRecorded() && attempt.restart == nil {
@@ -480,7 +519,7 @@ func (c *Controller) prepareCheckpointStop(ctx context.Context, admission *core.
 								controllerRelayLeaseRelease(relay)
 							}
 							if needsUpgrade {
-								if err := c.upgradeSessionWorkerForSuspend(ctx, admission, sessionID, executor, manager, !checkedStop, func() {})(ctx); err != nil {
+								if err := c.upgradeSessionWorkerForSuspend(ctx, admission, sessionID, executor, manager, capture.selection.Exclusion, !checkedStop, func() {})(ctx); err != nil {
 									return err
 								}
 								capable, err := attempt.workerCapable(executor)
@@ -507,13 +546,6 @@ func (c *Controller) prepareCheckpointStop(ctx context.Context, admission *core.
 						if probe := takeHeldRelay(heldRelay); probe != nil {
 							controllerRelayLeaseRelease(probe)
 						}
-						// Reconnect schedules a project-memory transfer that
-						// would invalidate the barrier while we confirm it.
-						guard, err := manager.HoldLiveSync(ctx, sessionID)
-						if err != nil {
-							return err
-						}
-						defer guard.Release()
 						renewed, err := ReserveSuspendIdle(ctx, admission, manager, sessionID, false)
 						if err != nil {
 							return deferBusySuspend(err)
@@ -612,7 +644,7 @@ func (c *Controller) prepareCheckpointStop(ctx context.Context, admission *core.
 				}
 				switch decision {
 				case core.PostStopErrorDecisionRestartRefusedOriginDelta:
-					return c.rollbackFinalCapture(ctx, admission, sessionID, executor, manager, attempt, previous, heldRelay, classified)
+					return c.rollbackFinalCapture(ctx, admission, sessionID, executor, capture, attempt, previous, heldRelay, classified)
 				case core.PostStopErrorDecisionAlreadyStopped:
 					return nil
 				case core.PostStopErrorDecisionClearAndRollbackDeferred, core.PostStopErrorDecisionClearAndFailCheckpoint:
@@ -629,10 +661,10 @@ func (c *Controller) prepareCheckpointStop(ctx context.Context, admission *core.
 						if managed, ok := (*heldRelay).(controllerRelayLeaseManaged); ok && managed.lease == nil {
 							takeHeldRelay(heldRelay)
 						}
-						return c.rollbackFinalCapture(ctx, admission, sessionID, executor, manager, nil, previous, heldRelay, classified)
+						return c.rollbackFinalCapture(ctx, admission, sessionID, executor, capture, nil, previous, heldRelay, classified)
 					}
 					record := c.State.Sessions.GetMut(sessionID)
-					applyCloseCheckpointFailure(record, previous, classified, now(), harnessFailure)
+					applyCloseCheckpointFailure(record, previous, classified, now(), capture.harnessFailure)
 					return c.persistFailedCheckpointStateOrRestore(sessionID, previous, classified)
 				case core.PostStopErrorDecisionReturnError, core.PostStopErrorDecisionProbeWorker, core.PostStopErrorDecisionProbeFailed:
 					panic("classification resolved the stop error")
@@ -674,7 +706,7 @@ func (c *Controller) prepareCheckpointStop(ctx context.Context, admission *core.
 		}
 		if rollback != nil {
 			dropHeldRelay(heldRelay)
-			return false, false, c.restartAfterRefusedOriginDelta(ctx, admission, sessionID, executor, manager, attempt, previous, rollback)
+			return false, false, c.restartAfterRefusedOriginDelta(ctx, admission, sessionID, executor, capture, attempt, previous, rollback)
 		}
 
 		observeOriginal := false
@@ -715,9 +747,9 @@ func (c *Controller) prepareCheckpointStop(ctx context.Context, admission *core.
 				case executor.ShutdownInterrupted():
 					return false, false, startErr
 				case errors.As(startErr, &unsealed):
-					return false, false, c.restartAfterRefusedOriginDelta(ctx, admission, sessionID, executor, manager, attempt, previous, startErr)
+					return false, false, c.restartAfterRefusedOriginDelta(ctx, admission, sessionID, executor, capture, attempt, previous, startErr)
 				case attempt.alreadyQuiescent() && !userCancelled():
-					return false, false, c.restartAfterRefusedOriginDelta(ctx, admission, sessionID, executor, manager, attempt, previous, startErr)
+					return false, false, c.restartAfterRefusedOriginDelta(ctx, admission, sessionID, executor, capture, attempt, previous, startErr)
 				case owningSuspend:
 					if userCancelled() {
 						if err := recordCancellation(attempt); err != nil {
@@ -742,7 +774,7 @@ func (c *Controller) prepareCheckpointStop(ctx context.Context, admission *core.
 		}
 		execution := snapshot.Operational.Get().Execution
 		if execution == core.RelayExecutionStateClosing || execution == core.RelayExecutionStateClosed {
-			*relaySealed = true
+			capture.relaySealed = true
 			if execution == core.RelayExecutionStateClosing {
 				if err := waitForRelayClosed(ctx, controllerRelayLeaseConnectionMut(heldRelay)); err != nil {
 					return false, false, err
@@ -758,14 +790,14 @@ func (c *Controller) prepareCheckpointStop(ctx context.Context, admission *core.
 		if attempt.restart != nil {
 			reason := *attempt.restart
 			dropHeldRelay(heldRelay)
-			return false, false, c.restartAfterRefusedOriginDelta(ctx, admission, sessionID, executor, manager, attempt, previous, errors.New(reason))
+			return false, false, c.restartAfterRefusedOriginDelta(ctx, admission, sessionID, executor, capture, attempt, previous, errors.New(reason))
 		}
 	}
 
 	return false, false, nil
 }
 
-func (c *Controller) rollbackFinalCapture(ctx context.Context, admission *core.SessionAdmission, sessionID string, executor core.CommandExecutor, manager *sessionruntime.SessionManagerControl, attempt *originDeltaSuspend, previous *core.SessionRecord, heldRelay *controllerRelayLease, errorArg error) error {
+func (c *Controller) rollbackFinalCapture(ctx context.Context, admission *core.SessionAdmission, sessionID string, executor core.CommandExecutor, capture *suspendCapture, attempt *originDeltaSuspend, previous *core.SessionRecord, heldRelay *controllerRelayLease, errorArg error) error {
 	if relay := takeHeldRelay(heldRelay); relay != nil {
 		if cancel := controllerRelayLeaseCancelAbandonedBarrier(ctx, &relay, admission); cancel != nil {
 			slog.Warn("could not release final checkpoint barrier", "session_id", sessionID, "cancel", alternateErrorText(cancel))
@@ -773,7 +805,7 @@ func (c *Controller) rollbackFinalCapture(ctx context.Context, admission *core.S
 		dropSubagentCloseRelay(relay)
 	}
 	if attempt != nil {
-		return c.restartAfterRefusedOriginDelta(ctx, admission, sessionID, executor, manager, attempt, previous, errorArg)
+		return c.restartAfterRefusedOriginDelta(ctx, admission, sessionID, executor, capture, attempt, previous, errorArg)
 	}
 	// A nil attempt restores the original, still-running worker. There
 	// is no harness launch or pending restart in this branch.
@@ -858,26 +890,25 @@ func labelAcceptedOrigins(live []core.SyncRepository, accepted map[string]core.A
 	return nil
 }
 
-func (c *Controller) takeFinalCheckpoint(ctx context.Context, admission *core.SessionAdmission, sessionID string, operation string, repositories *[]core.SyncRepository, historyOnly bool, consent *core.SuspendConsent, moveKeep *core.MoveKeepSpec, acceptedOrigins map[string]core.AcceptedOrigin, executor core.CommandExecutor, manager *sessionruntime.SessionManagerControl, originDelta *originDeltaSuspend, previous *core.SessionRecord, heldRelay *controllerRelayLease, beforeClose BeforeClose, harnessFailure *core.WorkerHarnessStartupFailure, owningSuspend bool, settlement SuspendSettlement, retry CheckpointRetry, idleMove core.MovePurpose, relaySealed *bool) (finalCheckpointOutcome, error) {
+func (c *Controller) takeFinalCheckpoint(ctx context.Context, admission *core.SessionAdmission, sessionID string, operation string, repositories *[]core.SyncRepository, historyOnly bool, consent *core.SuspendConsent, moveKeep *core.MoveKeepSpec, acceptedOrigins map[string]core.AcceptedOrigin, executor core.CommandExecutor, originDelta *originDeltaSuspend, previous *core.SessionRecord, heldRelay *controllerRelayLease, beforeClose BeforeClose, capture *suspendCapture, owningSuspend bool, settlement SuspendSettlement, retry CheckpointRetry, idleMove core.MovePurpose) (finalCheckpointOutcome, error) {
+	manager := capture.manager
 	move := operation == "move"
 	legacy, sealed, err := c.prepareCheckpointStop(
 		ctx,
 		admission,
 		sessionID,
 		executor,
-		manager,
 		originDelta,
 		previous,
 		heldRelay,
 		beforeClose != nil,
-		harnessFailure,
+		capture,
 		owningSuspend,
 		consent.Interrupt,
 		settlement,
 		retry,
 		true,
 		idleMove,
-		relaySealed,
 	)
 	if err != nil {
 		return nil, err
@@ -892,7 +923,7 @@ func (c *Controller) takeFinalCheckpoint(ctx context.Context, admission *core.Se
 	if manager == nil {
 		err := errors.New("final suspend sync requires a session manager")
 		return nil, withLifecycleFailureReason(
-			c.rollbackFinalCapture(ctx, admission, sessionID, executor, nil, attempt, previous, heldRelay, err),
+			c.rollbackFinalCapture(ctx, admission, sessionID, executor, capture, attempt, previous, heldRelay, err),
 			sessiontypes.LifecycleFailureReasonCheckpoint,
 		)
 	}
@@ -900,12 +931,12 @@ func (c *Controller) takeFinalCheckpoint(ctx context.Context, admission *core.Se
 	// local mirror and any recorded source can all block.
 	var missing *missingDirectory
 	var operationInProgress bool
-	var selection sessionruntime.FinalSyncSelection
+	selection := &capture.selection
 	// The origins a passing preflight observed for repositories labelled
 	// without recorded origins.
 	var unrecorded map[string]core.AcceptedOrigin
 	var observed map[string]core.AcceptedOrigin
-	defer func() { selection.Exclusion.Release() }()
+
 	err = suspendResumableWork(executor, "prepare final suspend sync", func() error {
 		if historyOnly {
 			return nil
@@ -940,7 +971,7 @@ func (c *Controller) takeFinalCheckpoint(ctx context.Context, admission *core.Se
 		}
 		repositories = &live
 		if missing != nil {
-			selection, err = c.selectSuspendGit(ctx, manager, sessionID, missing, live, executor)
+			selection.Prior, err = c.loadSuspendPriorGit(sessionID, missing, live, executor)
 			if err == nil && selection.Prior == nil {
 				historyOnly = true
 				live = nil
@@ -981,7 +1012,7 @@ func (c *Controller) takeFinalCheckpoint(ctx context.Context, admission *core.Se
 		}
 	}
 	if err != nil {
-		return nil, c.rollbackFinalCapture(ctx, admission, sessionID, executor, manager, attempt, previous, heldRelay, err)
+		return nil, c.rollbackFinalCapture(ctx, admission, sessionID, executor, capture, attempt, previous, heldRelay, err)
 	}
 	// A standalone capture relay was not registered with the actor and
 	// therefore cannot serve its final sync.
@@ -989,7 +1020,7 @@ func (c *Controller) takeFinalCheckpoint(ctx context.Context, admission *core.Se
 		dropHeldRelay(heldRelay)
 		err := errors.New("final suspend worker could not be registered with its session actor")
 		return nil, withLifecycleFailureReason(
-			c.rollbackFinalCapture(ctx, admission, sessionID, executor, manager, attempt, previous, heldRelay, err),
+			c.rollbackFinalCapture(ctx, admission, sessionID, executor, capture, attempt, previous, heldRelay, err),
 			sessiontypes.LifecycleFailureReasonCheckpoint,
 		)
 	}
@@ -997,20 +1028,6 @@ func (c *Controller) takeFinalCheckpoint(ctx context.Context, admission *core.Se
 	// with the current build before asking the actor for its final sync.
 	requiredProtocol := c.finalCheckpointWorkerProtocol(sessionID, repositories, historyOnly, operationInProgress)
 	if *heldRelay != nil && controllerRelayLeaseConnectionMut(heldRelay).ProtocolVersion() < requiredProtocol {
-		// Once the actor has its connection back it could start a live sync
-		// that the replacement would break. Hold syncs off until the final
-		// sync request takes the hold over, as a missing checkout already
-		// does.
-		if selection.Exclusion == nil {
-			err := suspendResumableWork(executor, "wait for live sync before replacing the suspend worker", func() error {
-				var err error
-				selection.Exclusion, err = holdLiveSyncForWorkerStop(ctx, executor, manager, sessionID)
-				return err
-			})
-			if err != nil {
-				return nil, c.rollbackFinalCapture(ctx, admission, sessionID, executor, manager, attempt, previous, heldRelay, err)
-			}
-		}
 		if relay := takeHeldRelay(heldRelay); relay != nil {
 			controllerRelayLeaseRelease(relay)
 		}
@@ -1028,7 +1045,7 @@ func (c *Controller) takeFinalCheckpoint(ctx context.Context, admission *core.Se
 		if err != nil {
 			err = checkpointWorkerUpgradeError(err, true, retry)
 			return nil, withLifecycleFailureReason(
-				c.rollbackFinalCapture(ctx, admission, sessionID, executor, manager, attempt, previous, heldRelay, err),
+				c.rollbackFinalCapture(ctx, admission, sessionID, executor, capture, attempt, previous, heldRelay, err),
 				sessiontypes.LifecycleFailureReasonCheckpoint,
 			)
 		}
@@ -1036,7 +1053,7 @@ func (c *Controller) takeFinalCheckpoint(ctx context.Context, admission *core.Se
 			controllerRelayLeaseRelease(relay)
 			err := checkpointWorkerUpgradeError(errors.New("upgraded worker does not support final live sync"), true, retry)
 			return nil, withLifecycleFailureReason(
-				c.rollbackFinalCapture(ctx, admission, sessionID, executor, manager, attempt, previous, heldRelay, err),
+				c.rollbackFinalCapture(ctx, admission, sessionID, executor, capture, attempt, previous, heldRelay, err),
 				sessiontypes.LifecycleFailureReasonCheckpoint,
 			)
 		}
@@ -1059,7 +1076,7 @@ func (c *Controller) takeFinalCheckpoint(ctx context.Context, admission *core.Se
 			_, err := controllerRelayLeaseSubmit(ctx, heldRelay, attempt.operation+"-missing-checkout", core.RecordNoticeOf(words))
 			return err
 		}); err != nil {
-			return nil, c.rollbackFinalCapture(ctx, admission, sessionID, executor, manager, attempt, previous, heldRelay, err)
+			return nil, c.rollbackFinalCapture(ctx, admission, sessionID, executor, capture, attempt, previous, heldRelay, err)
 		}
 		executor.NotifyNotice(words.English())
 	}
@@ -1068,19 +1085,14 @@ func (c *Controller) takeFinalCheckpoint(ctx context.Context, admission *core.Se
 		controllerRelayLeaseRelease(relay)
 	}
 	if err := executor.BeginResumableWork(); err != nil {
-		return nil, c.rollbackFinalCapture(ctx, admission, sessionID, executor, manager, attempt, previous, heldRelay, err)
+		return nil, c.rollbackFinalCapture(ctx, admission, sessionID, executor, capture, attempt, previous, heldRelay, err)
 	}
-	receipt, syncErr := manager.FinalLiveSync(ctx, sessionID, operation, repositories, historyOnly, &selection)
-	// The receipt's sync exclusion is released on every path that does not
-	// hand it to the caller, as Rust's drop of the receipt does.
-	keepExclusion := false
-	defer func() {
-		if syncErr == nil && !keepExclusion {
-			receipt.SyncExclusion.Release()
-		}
-	}()
+	receipt, syncErr := manager.FinalLiveSync(ctx, sessionID, operation, repositories, historyOnly, selection)
+	if syncErr == nil {
+		selection.Exclusion = receipt.SyncExclusion
+	}
 	if err := executor.EndResumableWork("record final suspend sync"); err != nil {
-		return nil, c.rollbackFinalCapture(ctx, admission, sessionID, executor, manager, attempt, previous, heldRelay, err)
+		return nil, c.rollbackFinalCapture(ctx, admission, sessionID, executor, capture, attempt, previous, heldRelay, err)
 	}
 	var failure error
 	checkpointFailure := true
@@ -1139,7 +1151,7 @@ seal:
 			if failure == nil {
 				return nil, errors.New("source-cut rollback has no failure")
 			}
-			rolledBack := c.rollbackFinalCapture(ctx, admission, sessionID, executor, manager, attempt, previous, heldRelay, failure)
+			rolledBack := c.rollbackFinalCapture(ctx, admission, sessionID, executor, capture, attempt, previous, heldRelay, failure)
 			if checkpointFailure {
 				rolledBack = withLifecycleFailureReason(rolledBack, sessiontypes.LifecycleFailureReasonCheckpoint)
 			}
@@ -1149,7 +1161,7 @@ seal:
 	if !hasReceipt {
 		return nil, errors.New("final sync receipt is missing")
 	}
-	*relaySealed = true
+	capture.relaySealed = true
 	backend, root, err := c.workerPlacement(ctx, sessionID)
 	if err != nil {
 		return nil, err
@@ -1174,11 +1186,7 @@ seal:
 	if err := core.ReachTestHook("live_suspend_worker_stopped"); err != nil {
 		return nil, err
 	}
-	keepExclusion = true
-	return finalCheckpointOutcomeCaptured{value: finalCheckpoint{
-		generation:    receipt.Generation,
-		syncExclusion: receipt.SyncExclusion,
-	}}, nil
+	return finalCheckpointOutcomeCaptured{generation: receipt.Generation}, nil
 }
 
 // Whether an interrupted suspend of this session is an accepted
@@ -2040,7 +2048,7 @@ type moveSourceCapture struct {
 	relay     *MoveSourceRelay
 }
 
-func (c *Controller) suspendSessionControlledWithManager(ctx context.Context, admission *core.SessionAdmission, sessionID string, executor core.CommandExecutor, manager *sessionruntime.SessionManagerControl, moveIntent *moveSourceCapture, disposition SourceTargetDisposition, consent *core.SuspendConsent, beforeClose BeforeClose, heldRelayArg controllerRelayLease, harnessFailure *core.WorkerHarnessStartupFailure, settlement SuspendSettlement, retry CheckpointRetry) (bool, error) {
+func (c *Controller) suspendSessionControlledWithManager(ctx context.Context, admission *core.SessionAdmission, sessionID string, executor core.CommandExecutor, manager *sessionruntime.SessionManagerControl, moveIntent *moveSourceCapture, disposition SourceTargetDisposition, consent *core.SuspendConsent, beforeClose BeforeClose, heldRelayArg controllerRelayLease, capture *suspendCapture, settlement SuspendSettlement, retry CheckpointRetry) (bool, error) {
 	// Move can acquire or replace its source connection after preflight.
 	// Keep one slot so refusal recovery also releases an existing lease.
 	heldRelay := &heldRelayArg
@@ -2048,6 +2056,10 @@ func (c *Controller) suspendSessionControlledWithManager(ctx context.Context, ad
 		heldRelay = &moveIntent.relay.v0
 	}
 	defer dropHeldRelay(heldRelay)
+	if capture == nil {
+		capture = &suspendCapture{manager: manager}
+		defer capture.release()
+	}
 	owningSuspend := settlement.IsSuspendLike() && moveIntent == nil && disposition == SourceTargetDispositionDestroy
 	plainDirectory := false
 	if owningSuspend {
@@ -2131,7 +2143,7 @@ func (c *Controller) suspendSessionControlledWithManager(ctx context.Context, ad
 		originDelta := &loaded
 		if !owningSuspend && originDelta.alreadyQuiescent() && userCancelled() {
 			return false, c.restartAfterRefusedOriginDelta(
-				ctx, admission, sessionID, executor, manager, originDelta, &previous,
+				ctx, admission, sessionID, executor, capture, originDelta, &previous,
 				core.OperationCancelled("operation cancelled before parked capture"),
 			)
 		}
@@ -2150,7 +2162,7 @@ func (c *Controller) suspendSessionControlledWithManager(ctx context.Context, ad
 					}
 				}
 				dropHeldRelay(heldRelay)
-				return false, c.restartAfterRefusedOriginDelta(ctx, admission, sessionID, executor, manager, originDelta, &previous, preflightErr)
+				return false, c.restartAfterRefusedOriginDelta(ctx, admission, sessionID, executor, capture, originDelta, &previous, preflightErr)
 			}
 			failure := preflightErr
 			if legacyClosingIntent {
@@ -2160,7 +2172,7 @@ func (c *Controller) suspendSessionControlledWithManager(ctx context.Context, ad
 			}
 			if previous.State == core.SessionStateClosing {
 				record := c.State.Sessions.GetMut(sessionID)
-				applyCloseCheckpointFailure(record, &previous, failure, now(), harnessFailure)
+				applyCloseCheckpointFailure(record, &previous, failure, now(), capture.harnessFailure)
 				return false, c.persistFailedCheckpointStateOrRestore(sessionID, &previous, failure)
 			}
 			return false, failure
@@ -2170,7 +2182,7 @@ func (c *Controller) suspendSessionControlledWithManager(ctx context.Context, ad
 				return false, err
 			}
 		}
-		var relaySealed bool
+
 		var acceptedOrigins map[string]core.AcceptedOrigin
 		var idleMove core.MovePurpose
 		if moveIntent != nil {
@@ -2179,13 +2191,16 @@ func (c *Controller) suspendSessionControlledWithManager(ctx context.Context, ad
 			// the parent stop. An idle Move uses Suspend's live/dead decision
 			// and starts the checkpoint worker after the borrowers stop.
 			if source := moveIntent.relay; idleMove == "" && source != nil && previous.State != core.SessionStateParked && !originDelta.requestRecorded() {
-				capture := originDelta.captureScope()
-				if err := c.prepareMoveSourceCheckpoint(ctx, admission, sessionID, executor, manager, moveIntent.operation, source, &capture); err != nil {
+				if err := capture.hold(ctx, executor, sessionID); err != nil {
+					return false, err
+				}
+				scope := originDelta.captureScope()
+				if err := c.prepareMoveSourceCheckpoint(ctx, admission, sessionID, executor, manager, moveIntent.operation, source, &scope, capture.selection.Exclusion); err != nil {
 					// The old harness has already stopped if its replacement
 					// refused checkout quiescence before sealing the relay.
 					var unsealed sessionruntime.UnsealedSuspendRefusal
 					if errors.As(err, &unsealed) {
-						return false, c.rollbackFinalCapture(ctx, admission, sessionID, executor, manager, originDelta, &previous, heldRelay, err)
+						return false, c.rollbackFinalCapture(ctx, admission, sessionID, executor, capture, originDelta, &previous, heldRelay, err)
 					}
 					return false, err
 				}
@@ -2218,29 +2233,27 @@ func (c *Controller) suspendSessionControlledWithManager(ctx context.Context, ad
 				captureConsent.MoveKeep,
 				acceptedOrigins,
 				executor,
-				manager,
 				originDelta,
 				&previous,
 				heldRelay,
 				beforeClose,
-				harnessFailure,
+				capture,
 				owningSuspend,
 				settlement,
 				retry,
 				idleMove,
-				&relaySealed,
 			)
 			if err != nil {
 				return false, err
 			}
-			var checkpoint finalCheckpoint
+			var generation int64
 			switch outcome := outcome.(type) {
 			case finalCheckpointOutcomeCaptured:
-				checkpoint = outcome.value
+				generation = outcome.generation
 			case finalCheckpointOutcomeLegacySealed:
 				return outcome.value, nil
 			}
-			defer checkpoint.syncExclusion.Release()
+
 			if moveIntent != nil {
 				operation := moveIntent.operation
 				sealed := previous
@@ -2252,13 +2265,13 @@ func (c *Controller) suspendSessionControlledWithManager(ctx context.Context, ad
 				operation.SourceSnapshot = nil
 				operation.UpdatedAt = now()
 				if saved := store.SaveMoveSourceCut(operation); saved != nil {
-					return false, c.restartAfterRefusedOriginDelta(ctx, admission, sessionID, executor, manager, originDelta, &previous, saved)
+					return false, c.restartAfterRefusedOriginDelta(ctx, admission, sessionID, executor, capture, originDelta, &previous, saved)
 				}
 				return false, nil
 			}
-			deferred, err := c.settleFinalGeneration(ctx, sessionID, checkpoint.generation, executor, settlement, checkpoint.syncExclusion)
+			deferred, err := c.settleFinalGeneration(ctx, sessionID, generation, executor, settlement, capture.selection.Exclusion)
 			if err != nil && c.State.Sessions.Index(sessionID).State == core.SessionStateClosing {
-				err = c.restartAfterRefusedOriginDelta(ctx, admission, sessionID, executor, manager, originDelta, &previous, err)
+				err = c.restartAfterRefusedOriginDelta(ctx, admission, sessionID, executor, capture, originDelta, &previous, err)
 				if c.State.Sessions.Index(sessionID).State == core.SessionStateClosing {
 					if recorded := c.recordInterruptedClose(sessionID, err); recorded != nil {
 						return false, recorded
@@ -2271,11 +2284,11 @@ func (c *Controller) suspendSessionControlledWithManager(ctx context.Context, ad
 			}
 			return deferred, nil
 		}()
-		if closeErr != nil && !owningSuspend && !relaySealed &&
+		if closeErr != nil && !owningSuspend && !capture.relaySealed &&
 			!hasLifecycleFailureReason(closeErr, sessiontypes.LifecycleFailureReasonSuspendPending) &&
 			c.State.Sessions.Index(sessionID).State == core.SessionStateClosing {
 			if originDelta.alreadyQuiescent() {
-				return false, c.restartAfterRefusedOriginDelta(ctx, admission, sessionID, executor, manager, originDelta, &previous, closeErr)
+				return false, c.restartAfterRefusedOriginDelta(ctx, admission, sessionID, executor, capture, originDelta, &previous, closeErr)
 			}
 			return false, closeErr
 		}
@@ -2427,7 +2440,7 @@ func (m *missingMoveSource) Error() string { return m.refusal.Error() }
 
 func (m *missingMoveSource) Unwrap() error { return m.refusal }
 
-func (c *Controller) restartAfterRefusedOriginDelta(ctx context.Context, admission *core.SessionAdmission, sessionID string, executor core.CommandExecutor, manager *sessionruntime.SessionManagerControl, attempt *originDeltaSuspend, previous *core.SessionRecord, errorArg error) error {
+func (c *Controller) restartAfterRefusedOriginDelta(ctx context.Context, admission *core.SessionAdmission, sessionID string, executor core.CommandExecutor, capture *suspendCapture, attempt *originDeltaSuspend, previous *core.SessionRecord, errorArg error) error {
 	if executor.ShutdownInterrupted() {
 		return errorArg
 	}
@@ -2437,6 +2450,11 @@ func (c *Controller) restartAfterRefusedOriginDelta(ctx context.Context, admissi
 		if err := attempt.recordRestart(errorArg, cleanup); err != nil {
 			return fmt.Errorf("record retained session restart: %s: %w", alternateErrorText(err), errorArg)
 		}
+	}
+	// A queued final sync consumed our hold. Record the veto above
+	// before yielding to join any sync the actor started after failure.
+	if err := capture.hold(ctx, cleanup, sessionID); err != nil {
+		return fmt.Errorf("wait for live sync before rollback: %w: %w", err, errorArg)
 	}
 	move, err := store.LoadMoveOperation(sessionID)
 	if err != nil {
@@ -2509,7 +2527,7 @@ func (c *Controller) restartAfterRefusedOriginDelta(ctx context.Context, admissi
 		exec = cleanup
 	}
 	executor.NotifyNotice("Restarting the agent in the retained checkout")
-	relay, startErr := attempt.startWorker(ctx, c, admission, sessionID, exec, manager, core.WorkerRunModeHarness, reattachOnly, false)(ctx)
+	relay, startErr := attempt.startWorker(ctx, c, admission, sessionID, exec, capture.manager, core.WorkerRunModeHarness, reattachOnly, false)(ctx)
 	if startErr != nil {
 		failure := fmt.Errorf("restart the retained session: %s: %w", alternateErrorText(startErr), errorArg)
 		reason, _ := core.RefusalOf(startErr)
@@ -2732,13 +2750,15 @@ func (c *Controller) recoverInterruptedCloseAdmitted(ctx context.Context, admiss
 	if err != nil {
 		return false, err
 	}
-	if intent != nil {
-		generation, historyOnly := intent.Generation, intent.HistoryOnly
-		syncExclusion, err := manager.HoldLiveSync(ctx, sessionID)
-		if err != nil {
+	capture := &suspendCapture{manager: manager}
+	defer capture.release()
+	if intent != nil || state == core.SessionStateDestroying {
+		if err := capture.hold(ctx, core.NewShutdownOnly(executor), sessionID); err != nil {
 			return false, err
 		}
-		defer syncExclusion.Release()
+	}
+	if intent != nil {
+		generation, historyOnly := intent.Generation, intent.HistoryOnly
 		if state == core.SessionStateClosing && c.State.Sessions.Index(sessionID).Target != nil {
 			attempt, err := originDeltaSuspendLoad(c, sessionID, executor)
 			if err != nil {
@@ -2747,7 +2767,7 @@ func (c *Controller) recoverInterruptedCloseAdmitted(ctx context.Context, admiss
 			if attempt.restart != nil {
 				reason := *attempt.restart
 				previous := *c.State.Sessions.Index(sessionID)
-				restarted := c.restartAfterRefusedOriginDelta(ctx, admission, sessionID, executor, manager, &attempt, &previous, errors.New(reason))
+				restarted := c.restartAfterRefusedOriginDelta(ctx, admission, sessionID, executor, capture, &attempt, &previous, errors.New(reason))
 				if c.State.Sessions.Index(sessionID).State == core.SessionStateClosing {
 					restarted = withLifecycleFailureReason(restarted, sessiontypes.LifecycleFailureReasonSuspendPending)
 				}
@@ -2807,7 +2827,7 @@ func (c *Controller) recoverInterruptedCloseAdmitted(ctx context.Context, admiss
 					return false, err
 				}
 			}
-			deferred, settled = c.settleFinalGeneration(ctx, sessionID, generation, executor, settlement, syncExclusion)
+			deferred, settled = c.settleFinalGeneration(ctx, sessionID, generation, executor, settlement, capture.selection.Exclusion)
 		}
 		if settled != nil && state == core.SessionStateClosing && c.State.Sessions.Index(sessionID).State == core.SessionStateClosing {
 			previous := *c.State.Sessions.Index(sessionID)
@@ -2843,7 +2863,7 @@ func (c *Controller) recoverInterruptedCloseAdmitted(ctx context.Context, admiss
 				applyCloseCheckpointFailure(record, &previous, settled, now(), nil)
 				return false, c.persistFailedCheckpointStateOrRestore(sessionID, &previous, settled)
 			}
-			restarted := c.restartAfterRefusedOriginDelta(ctx, admission, sessionID, executor, manager, &attempt, &previous, settled)
+			restarted := c.restartAfterRefusedOriginDelta(ctx, admission, sessionID, executor, capture, &attempt, &previous, settled)
 			reason := sessiontypes.LifecycleFailureReasonCleanup
 			if c.State.Sessions.Index(sessionID).State == core.SessionStateClosing {
 				reason = sessiontypes.LifecycleFailureReasonSuspendPending
@@ -2895,8 +2915,13 @@ func (c *Controller) recoverInterruptedCloseAdmitted(ctx context.Context, admiss
 			return false, err
 		}
 		if attempt.alreadyQuiescent() || attempt.accepted() {
-			return c.suspendSessionControlledWithManager(ctx, admission, sessionID, executor, manager, nil, SourceTargetDispositionDestroy, consent, beforeClose, takeReservationLease(heldReservation), nil, settlement, retry)
+			return c.suspendSessionControlledWithManager(ctx, admission, sessionID, executor, manager, nil, SourceTargetDispositionDestroy, consent, beforeClose, takeReservationLease(heldReservation), capture, settlement, retry)
 		}
+	}
+	// Legacy recovery can reopen a relay or tear down a sealed target
+	// without entering the regular capture.
+	if err := capture.hold(ctx, cleanup, sessionID); err != nil {
+		return false, err
 	}
 	started := time.Now()
 	phase := "wait for session actor"
@@ -2927,7 +2952,6 @@ func (c *Controller) recoverInterruptedCloseAdmitted(ctx context.Context, admiss
 			dropSubagentCloseRelay(relay)
 		}
 	}()
-	var harnessFailure *core.WorkerHarnessStartupFailure
 	if connectErr != nil {
 		slog.Warn("suspension could not query its worker",
 			"session_id", sessionID, "phase", phase, "elapsed_ms", time.Since(started).Milliseconds(),
@@ -2964,7 +2988,7 @@ func (c *Controller) recoverInterruptedCloseAdmitted(ctx context.Context, admiss
 				sessiontypes.LifecycleFailureReasonWorkerContact,
 			)
 		}
-		relay, execution, harnessFailure = reopened, reopenedExecution, failure
+		relay, execution, capture.harnessFailure = reopened, reopenedExecution, failure
 	}
 	slog.Info("suspension recovery read the worker's execution state",
 		"session_id", sessionID, "execution", execution, "elapsed_ms", time.Since(started).Milliseconds())
@@ -2992,7 +3016,7 @@ func (c *Controller) recoverInterruptedCloseAdmitted(ctx context.Context, admiss
 			return c.suspendSessionControlledWithManager(
 				ctx, admission, sessionID, executor, manager, nil,
 				SourceTargetDispositionDestroy, consent, beforeClose, moved,
-				harnessFailure, settlement, retry,
+				capture, settlement, retry,
 			)
 		}
 		controllerRelayLeaseRelease(relay)
@@ -3015,7 +3039,10 @@ func (c *Controller) recoverInterruptedCloseAdmitted(ctx context.Context, admiss
 		}
 		return deferred, nil
 	}()
-	if closeErr != nil && harnessFailure != nil {
+	if closeErr != nil && capture.harnessFailure != nil {
+		if err := capture.hold(ctx, cleanup, sessionID); err != nil {
+			return false, fmt.Errorf("wait for live sync before cleanup: %w: %w", err, closeErr)
+		}
 		// The worker started without its harness existed only to finish
 		// this close. Left running, a Resume would adopt it instead of
 		// starting the harness again, and a running record would point at
@@ -3420,13 +3447,18 @@ func (c *Controller) recoverMoveFinalCapture(ctx context.Context, admission *cor
 	if err != nil {
 		return err
 	}
+	capture := &suspendCapture{manager: manager}
+	defer capture.release()
 	rollbackReason := attempt.restart
 	if rollbackReason == nil && present {
 		rollbackReason = receipt.Error
 	}
 	if recovery := core.SourceCutMachineRecoveryOf(rollbackReason); recovery.Rollback {
 		previous := *c.State.Sessions.Index(sessionID)
-		return c.restartAfterRefusedOriginDelta(ctx, admission, sessionID, executor, manager, &attempt, &previous, errors.New(recovery.Reason))
+		return c.restartAfterRefusedOriginDelta(ctx, admission, sessionID, executor, capture, &attempt, &previous, errors.New(recovery.Reason))
+	}
+	if err := capture.hold(ctx, executor, sessionID); err != nil {
+		return err
 	}
 	if err := c.verifySuspendGeneration(sessionID, generation, executor); err != nil {
 		return err
@@ -3447,14 +3479,7 @@ func (c *Controller) recoverMoveFinalCapture(ctx context.Context, admission *cor
 	if err := executor.BeginResumableWork(); err != nil {
 		return err
 	}
-	var guard *core.ProjectMemorySyncGuard
-	if manager != nil {
-		guard, err = holdLiveSyncForWorkerStop(ctx, executor, manager, sessionID)
-	}
-	if err == nil {
-		err = workerstaging.StopWorker(owner, executor, &backend, root)
-	}
-	guard.Release()
+	err = workerstaging.StopWorker(owner, executor, &backend, root)
 	if err := executor.EndResumableWork("record recovered Move worker stop"); err != nil {
 		return err
 	}
@@ -4682,19 +4707,6 @@ func (c *Controller) removeRawLaunchRecord(session *core.SessionRecord, executor
 	default:
 	}
 	return nil
-}
-
-// Drain any publish already in progress before deciding whether it is safe
-// to replace the mirror. The caller releases the slot or sends it to the actor.
-func (c *Controller) selectSuspendGit(ctx context.Context, manager *sessionruntime.SessionManagerControl, sessionID string, missing *missingDirectory, repos []core.SyncRepository, executor core.CommandExecutor) (sessionruntime.FinalSyncSelection, error) {
-	wait, finish := core.CommandExecutorCancellationContext(ctx, executor, "wait for live sync")
-	guard, err := manager.HoldLiveSync(wait, sessionID)
-	finish(&err)
-	selection := sessionruntime.FinalSyncSelection{Exclusion: guard}
-	if err == nil {
-		selection.Prior, err = c.loadSuspendPriorGit(sessionID, missing, repos, executor)
-	}
-	return selection, err
 }
 
 // Suspend notices stored before #3290 named the missing directory. Their

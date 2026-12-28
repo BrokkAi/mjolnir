@@ -193,7 +193,7 @@ func runCaptureScopeModes(t *testing.T, modes []string, holdBoot func(t *testing
 		probe.interrupt = interrupt
 	}
 	var relay MoveSourceRelay
-	err = controller.prepareMoveSourceCheckpoint(probeCtx, &admission, id, probe, &first.Control, &operation, &relay, nil)
+	err = controller.prepareMoveSourceCheckpoint(probeCtx, &admission, id, probe, &first.Control, &operation, &relay, nil, nil)
 	pending, loadErr := store.LoadWorkerRestart(id)
 	requireNoError(t, loadErr)
 	if unsettled {

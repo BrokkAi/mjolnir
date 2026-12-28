@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"path/filepath"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -117,7 +118,7 @@ func TestWorkerSwapWaitsForTheRunningSyncBeforeItStopsTheWorker(t *testing.T) {
 		{"suspend upgrade", true, func(_ *testing.T, admission *core.SessionAdmission, executor core.CommandExecutor) func() error {
 			return func() error {
 				_, err := store.RunAdmitted(ctx, admission, id, func(ctx context.Context) (struct{}, error) {
-					return struct{}{}, controller.upgradeSessionWorkerForSuspend(ctx, admission, id, executor, &channels.Control, false, func() {})(ctx)
+					return struct{}{}, controller.upgradeSessionWorkerForSuspend(ctx, admission, id, executor, &channels.Control, nil, false, func() {})(ctx)
 				})
 				return err
 			}
@@ -231,7 +232,7 @@ func TestWorkerSwapWaitsForTheRunningSyncBeforeItStopsTheWorker(t *testing.T) {
 			admission := store.SessionAdmission(id)
 			defer admission.Release()
 			_, err := store.RunAdmitted(ctx, &admission, id, func(ctx context.Context) (struct{}, error) {
-				return struct{}{}, controller.upgradeSessionWorkerForSuspend(ctx, &admission, id, executor, &channels.Control, interrupt, func() { t.Error("accepted a cancelled worker upgrade") })(ctx)
+				return struct{}{}, controller.upgradeSessionWorkerForSuspend(ctx, &admission, id, executor, &channels.Control, nil, interrupt, func() { t.Error("accepted a cancelled worker upgrade") })(ctx)
 			})
 			pending, loadErr := store.LoadWorkerRestart(id)
 			requireNoError(t, loadErr)
@@ -283,11 +284,14 @@ func checkSyncBeforeStop(t *testing.T, slot *core.ProjectMemorySyncSlot, base co
 	case <-ctx.Done():
 		t.Fatal("timed out waiting for sync cancellation")
 	case err := <-done:
-		t.Fatalf("operation ended without cancelling sync (%d stops): %v", executor.stops, err)
+		t.Fatalf("operation ended with live sync still holding the slot: stops=%d before sync ended=%v: %v", executor.stops, executor.tooEarly, err)
 	case <-turn.Done():
 	}
-	if labels := core.UpgradeActiveLabels(); len(labels) != 0 {
-		t.Errorf("waiting under handoff admission: %v", labels)
+	// The actor can hold separate admission for a pending session update.
+	// Cancellation signals that the lifecycle has yielded. It cannot take
+	// admission back until we release the running turn below.
+	if executor.slot != nil {
+		t.Error("the lifecycle waited for sync under handoff admission")
 	}
 	executor.ended.Store(true)
 	running.Release()
@@ -311,7 +315,7 @@ func TestMoveWaitsForSyncBeforeReplacingSource(t *testing.T) {
 	var relay MoveSourceRelay
 	defer relay.Drop()
 	checkSyncBeforeStop(t, channels.Control.SessionGate.ProjectMemorySyncSlot(id), newRestartCheckpointExecutor(), func(ctx context.Context, e *syncSwapExecutor) error {
-		return controller.prepareMoveSourceCheckpoint(ctx, &admission, id, e, &channels.Control, &operation, &relay, nil)
+		return controller.prepareMoveSourceCheckpoint(ctx, &admission, id, e, &channels.Control, &operation, &relay, nil, nil)
 	})
 }
 
@@ -352,4 +356,77 @@ func TestMoveRecoveryWaitsForSyncBeforeStop(t *testing.T) {
 		})
 		return err
 	})
+}
+
+// #3353: Suspend replaces an unsealed checkpoint worker whose launch lacks
+// the requested capture scope. The actor's relay lease cannot stop a live
+// sync that already owns a separate connection.
+func TestSuspendWaitsForSyncBeforeReplacingUnscopedWorker(t *testing.T) {
+	if !checkpointTestsInCloseCutChild(t, core.LateHarnessNotification) {
+		return
+	}
+	installIsolatedWriter(t)
+	controller, channels, _ := unscopedCheckpointWorker(t, t.Context())
+	defer shutdownLatchSessionManager(context.Background(), t, channels)
+	const id = core.LatchRelaySession
+	admission := store.SessionAdmission(id)
+	defer admission.Release()
+	base := newFenceFixtureExecutor(t, core.ProcessExecutor{})
+	base.publishFiles = true
+	checkSyncBeforeStop(t, channels.Control.SessionGate.ProjectMemorySyncSlot(id), base, func(ctx context.Context, e *syncSwapExecutor) error {
+		_, err := controller.SuspendSessionManagedControlled(ctx, &admission, id, e, &channels.Control, &core.SuspendConsent{}, nil, SuspendSettlementSuspend, CheckpointRetryWithoutCheckpoint)
+		return err
+	})
+}
+
+func TestSuspendRecordsCancellationWhileJoiningSync(t *testing.T) {
+	if !inIsolatedStore(t) {
+		return
+	}
+	installIsolatedWriter(t)
+	const id = "cancel-while-joining-sync"
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	controller, root := interruptedLocalSuspendFixture(t, t.TempDir(), id)
+	checkout := t.TempDir()
+	controller.State.Sessions.IndexMut(id).ProjectDirectory = &checkout
+	PersistControllerFixture(&controller)
+	attempt, err := originDeltaSuspendLoad(&controller, id, core.ProcessExecutor{})
+	requireNoError(t, err)
+	requireNoError(t, attempt.accept(core.ProcessExecutor{}, true, true))
+	consent := core.SuspendConsent{}
+	requireNoError(t, store.SaveSuspensionIntent(controller.State.Sessions.Index(id), nil, &consent))
+	manager := sessionruntime.SessionManagerControl{SessionGate: core.NewRecoveryGate()}
+	slot := manager.SessionGate.ProjectMemorySyncSlot(id)
+	running, turn, ok := slot.StartTurn()
+	if !ok {
+		t.Fatal("could not start ordinary sync")
+	}
+	defer running.Release()
+	admission := store.SessionAdmission(id)
+	defer admission.Release()
+	var cancelled atomic.Bool
+	done := make(chan error, 1)
+	go func() {
+		_, err := controller.RecoverInterruptedCloseManaged(ctx, &admission, id, core.NewCancellableProcessExecutor(&cancelled), &manager, &consent, func(context.Context) error {
+			return errors.New("cancelled Suspend entered teardown")
+		}, SuspendSettlementSuspend)
+		done <- err
+	}()
+	select {
+	case <-turn.Done():
+		cancelled.Store(true)
+	case err := <-done:
+		t.Fatalf("recovery ended before joining sync: %v", err)
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+	// The next daemon must see the veto even if handoff interrupts the join.
+	recorded := originDeltaMarkerReached(ctx.Done(), filepath.Join(root, core.WorkerSuspendRestart))
+	running.Release()
+	err = <-done
+	if !recorded || err == nil || controller.State.Sessions.Index(id).State != core.SessionStateParked {
+		t.Fatalf("recorded cancellation before sync ended = %v, recovery = %v", recorded, err)
+	}
+	requireNoError(t, slot.WaitAvailable(ctx))
 }
