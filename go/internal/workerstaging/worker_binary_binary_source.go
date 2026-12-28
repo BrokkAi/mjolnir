@@ -1342,7 +1342,12 @@ func resolveWorkerSource(ctx context.Context, arch string, requirement WorkerBin
 	if empty {
 		winner, published := PinnedWorkerBinarySources.fill(key, resolved)
 		if !published {
-			return winner, nil
+			// The winner is now a populated pin: like any other, an
+			// unusable one gets this call's replacement.
+			if PinnedSourceIsUsable(winner, nil, probe.isFile) {
+				return winner, nil
+			}
+			return resolved, nil
 		}
 		slog.Info("pinned a worker source the daemon could not use at startup",
 			"arch", arch, "requirement", string(requirement))

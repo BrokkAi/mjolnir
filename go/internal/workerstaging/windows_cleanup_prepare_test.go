@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -680,5 +681,62 @@ func checkWindowsHostPin(t *testing.T, launch bool, setup func(path, replacement
 	}
 	if pin := PinnedWorkerBinarySources.Get().Entries[key].Availability; pin != (WorkerBinaryAvailabilityLocal{Path: path}) {
 		t.Fatalf("expected original pin %s, got %v", path, pin)
+	}
+}
+
+type cacheWaitContext struct {
+	context.Context
+	onWait func()
+}
+
+func (c cacheWaitContext) Done() <-chan struct{} {
+	c.onWait()
+	return c.Context.Done()
+}
+
+func TestWorkerPinLaunchLosesFillToMissingFile(t *testing.T) {
+	const isolated = "MJ_TEST_LAUNCH_FILL_LOSER"
+	if os.Getenv(isolated) == "" {
+		targets.NewIsolatedTest(targets.TestName("worker::tests", t.Name())).Env(isolated, "1").IsolatedStore(t.TempDir()).Run(t)
+		return
+	}
+	root := core.CurrentDataLayout().PinnedWorkersDir()
+	key := WorkerBinarySourceKey{"x86_64", WorkerBinaryRequirementWindows}
+	initial := &WorkerBinarySourceSnapshot{cacheRoot: root, Entries: map[WorkerBinarySourceKey]WorkerBinarySourceResult{key: {Error: "missing at startup"}}}
+	PinnedWorkerBinarySources.Set(initial)
+	candidate := filepath.Join(t.TempDir(), "candidate")
+	if err := os.WriteFile(candidate, []byte(core.WorkerBuildStamp()), 0600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("MJ_WORKER_BINARY", candidate)
+	hold, err := pinnedCacheUseExclusive(root)
+	if err != nil || hold == nil {
+		t.Fatalf("exclusive cache lock: %v", err)
+	}
+	release := sync.OnceFunc(hold.drop)
+	defer release()
+	// Waiting for the shared cache lock puts the launch between reading
+	// the empty snapshot and filling it. Publish a pin whose copy is gone.
+	winner := WorkerBinaryAvailabilityLocal{Path: filepath.Join(root, strings.Repeat("a", 64), pinnedWorkerFileName())}
+	ctx := cacheWaitContext{t.Context(), sync.OnceFunc(func() {
+		if _, published := PinnedWorkerBinarySources.fill(key, winner); !published {
+			t.Fatal("expected concurrent fill to win")
+		}
+		release()
+	})}
+	got, err := resolveWorkerSource(ctx, key.Arch, key.Requirement, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	digest, err := core.WorkerExecutableDigest(candidate)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := filepath.Join(root, digest, pinnedWorkerFileName())
+	if local, ok := got.(WorkerBinaryAvailabilityLocal); !ok || local.Path != want {
+		t.Fatalf("expected cached launch replacement %s, got %v", want, got)
+	}
+	if pin := PinnedWorkerBinarySources.Get().Entries[key].Availability; pin != winner {
+		t.Fatalf("expected published pin %v, got %v", winner, pin)
 	}
 }
