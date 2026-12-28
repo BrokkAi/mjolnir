@@ -1525,6 +1525,7 @@ const (
 	InPlaceMoveFailedAfterSwitch
 	InPlaceMoveReloadFailed
 	InPlaceMoveEnvironmentLost
+	InPlaceMoveHandoffMissing
 )
 
 // SwitchedInPlaceNotice uses whole sentences so a translation can reorder them.
@@ -1539,7 +1540,7 @@ func (o *MoveOperation) SwitchedInPlaceNotice(notice InPlaceMoveNotice) *l10n.Me
 	if o.Selection.TargetTemplateID != nil {
 		target = *o.Selection.TargetTemplateID
 	}
-	if notice != InPlaceMoveFinished && profile == o.SourceProfileID {
+	if notice != InPlaceMoveFinished && notice != InPlaceMoveHandoffMissing && profile == o.SourceProfileID {
 		return nil
 	}
 	var words l10n.Message
@@ -1558,6 +1559,8 @@ func (o *MoveOperation) SwitchedInPlaceNotice(notice InPlaceMoveNotice) *l10n.Me
 	case InPlaceMoveEnvironmentLost:
 		words = l10n.Msg("Switched from %s / %s to %s / %s in place. The environment was lost before the Move finished.",
 			o.SourceProfileID, o.SourceTargetTemplateID, profile, target)
+	case InPlaceMoveHandoffMissing:
+		words = l10n.Msg("The Move failed because the destination did not confirm the handoff. The session is running. Check queued work before resending anything.")
 	case InPlaceMoveFinished:
 		switch {
 		case o.Queue == ResumeQueueDispositionDiscard:

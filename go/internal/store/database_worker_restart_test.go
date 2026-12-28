@@ -155,7 +155,7 @@ func TestWorkerRestartAndSessionRestartGateOnlySameEnvironmentPeers(t *testing.T
 		} else if err := BeginWorkerRestart(ctx, record.ID, &intent); err != nil {
 			return err
 		}
-		_, err = ActivateWorkerRestart(ctx, record.ID, intent.OperationID)
+		_, err = ActivateWorkerRestart(ctx, record.ID, intent.OperationID, &core.RelayOperationalState{NativeSessionID: new("destination-thread")}, nil)
 		return err
 	}
 	mustRestart := func(record *core.SessionRecord, unpark bool) {
@@ -515,11 +515,11 @@ func TestParkedMoveStartIgnoresActorReportsWhileTheMoveIsActive(t *testing.T) {
 		make func(owner *WorkerPermit, record *core.SessionRecord) error
 	}{
 		{"ready", func(owner *WorkerPermit, record *core.SessionRecord) error {
-			_, err := ObserveWorkerRestartOutcome(owner, record.Target, &core.ManagedSessionSnapshot{Operational: core.NewSharedSnapshot(ready)})
+			_, err := ObserveWorkerRestartOutcome(owner, record.Target, &core.ManagedSessionSnapshot{Operational: core.NewSharedSnapshot(ready)}, nil)
 			return err
 		}},
 		{"preparation-failed", func(owner *WorkerPermit, record *core.SessionRecord) error {
-			_, err := ObserveWorkerRestartOutcome(owner, record.Target, &core.ManagedSessionSnapshot{Operational: core.NewSharedSnapshot(failed)})
+			_, err := ObserveWorkerRestartOutcome(owner, record.Target, &core.ManagedSessionSnapshot{Operational: core.NewSharedSnapshot(failed)}, nil)
 			return err
 		}},
 		{"startup-failed", func(_ *WorkerPermit, record *core.SessionRecord) error {
@@ -821,7 +821,7 @@ func TestWorkerRestartAWSActivation(t *testing.T) {
 	}
 	activate := func(want core.WorkerAWS) {
 		t.Helper()
-		got, err := ActivateWorkerRestart(ctx, id, op)
+		got, err := ActivateWorkerRestart(ctx, id, op, &core.RelayOperationalState{NativeSessionID: new("destination-thread")}, nil)
 		must(err)
 		if !reflect.DeepEqual(got, want) {
 			t.Fatalf("activation = %+v, want %+v", got, want)
