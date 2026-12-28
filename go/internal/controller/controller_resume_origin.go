@@ -466,9 +466,6 @@ func checkpointSourceMissingCommitBody(configured *core.ProjectRepository, accep
 	if head != "" && tips[head] == "" {
 		tips[head] = "HEAD"
 	}
-	if len(tips) == 0 {
-		return required[0], true, nil
-	}
 	// Limit the transfer even on servers that ignore object filters.
 	if specs := tipRefspecs(required, tips); len(specs) > 0 {
 		_, missing, err := probe.fetchAndCheck(repository, required, specs, true)
@@ -488,13 +485,13 @@ func checkpointSourceMissingCommitBody(configured *core.ProjectRepository, accep
 			return "", false, err
 		}
 	}
-	// A clone also gets an advertised HEAD when detached or hidden.
-	// Keep it outside the namespace of branches such as HEAD/topic.
-	specs := []string{"refs/heads/*:refs/mj-preflight/branches/*", "refs/tags/*:refs/mj-preflight/tags/*"}
-	if head != "" {
-		// HEAD can become unborn after the listing. A wildcard matches
-		// the advertised HEAD but permits it to be absent at fetch time.
-		specs = append(specs, "HEAD*:refs/mj-preflight/head*")
+	// Fetch the clone's refs as they exist now. HEAD may have appeared
+	// or disappeared since the listing, so match it with a wildcard
+	// outside the namespace of branches such as HEAD/topic.
+	specs := []string{
+		"refs/heads/*:refs/mj-preflight/branches/*",
+		"refs/tags/*:refs/mj-preflight/tags/*",
+		"HEAD*:refs/mj-preflight/head*",
 	}
 	return probe.fetchAndCheck(repository, required, specs, false)
 }

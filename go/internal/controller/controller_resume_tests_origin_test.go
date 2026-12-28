@@ -575,6 +575,8 @@ func TestRepositoryPreflightMatchesDeltaRestore(t *testing.T) {
 		{"detached with HEAD topic", "2", false},
 		{"deleted blob", "2", false},
 		{"moving tip", "2", false},
+		{"appearing HEAD", "2", false},
+		{"empty", "2", true},
 		{"deleted default", "2", false},
 		{"renamed default", "2", false},
 		{"tree filter denied", "2", false},
@@ -619,6 +621,12 @@ func TestRepositoryPreflightMatchesDeltaRestore(t *testing.T) {
 			git("reset", "--hard", base)
 			fileURL := func(path string) string { return "file:///" + strings.TrimPrefix(filepath.ToSlash(path), "/") }
 			switch tc.name {
+			case "empty":
+				source = filepath.Join(root, "empty")
+				repairGit(t, root, "init", "--bare", "-q", source)
+			case "appearing HEAD":
+				git("branch", "other")
+				git("update-ref", "-d", "refs/heads/main")
 			case "deleted default", "renamed default":
 				git("branch", "other")
 			case "deleted blob", "moving tip":
@@ -679,6 +687,11 @@ func TestRepositoryPreflightMatchesDeltaRestore(t *testing.T) {
 					switch tc.name {
 					case "moving tip":
 						git("commit", "--allow-empty", "-qm", "upstream")
+					case "appearing HEAD":
+						// Keep base reachable throughout the handoff from other to HEAD.
+						git("update-ref", "--no-deref", "HEAD", base)
+						git("commit", "--allow-empty", "-qm", "detached upstream")
+						git("update-ref", "refs/heads/other", base+"^")
 					case "deleted default":
 						git("update-ref", "-d", "refs/heads/main")
 					case "renamed default":
@@ -722,9 +735,9 @@ func TestRepositoryPreflightMatchesDeltaRestore(t *testing.T) {
 			if (tc.name == "deleted default" || tc.name == "renamed default") && !moved {
 				t.Fatal("expected default branch change after ls-remote")
 			}
-			if tc.name == "moving tip" {
+			if tc.name == "moving tip" || tc.name == "appearing HEAD" {
 				if !moved || shallow == "" || full == "" || shallow == full {
-					t.Errorf("expected isolated shallow and full probes after tip advance, moved=%v shallow=%q full=%q", moved, shallow, full)
+					t.Errorf("expected isolated shallow and full probes after ref change, moved=%v shallow=%q full=%q", moved, shallow, full)
 				}
 			} else if blob != "" || strings.HasPrefix(tc.name, "annotated tag only") {
 				if shallow == "" || full != "" {
