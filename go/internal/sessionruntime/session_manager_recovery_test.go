@@ -776,8 +776,9 @@ func checkWindowsRecoveryGuidance(t *testing.T, err error) {
 }
 
 func TestRecoveryFailureKeepsDiagnosticsPrivate(t *testing.T) {
+	checkWindowsRecoveryGuidance(t, core.RefusalPrecondition("private config path").Wrap(workerstaging.ErrWindowsWorkerLivenessUnknown))
 	var actor sessionActor
-	wait := actor.recordRecoveryFailure(errors.New("Windows worker liveness is unknown. Private details"))
+	wait := actor.recordRecoveryFailure(core.RefusalPrecondition("Windows worker liveness is unknown. Private details"))
 	want := "The relay worker is unreachable (automatic relay worker recovery failed). Mjolnir will try again " + restartWaitText(wait).English() + " after the last attempt."
 	if got := actor.recoveryDetail.English(); got != want {
 		t.Fatalf("detail %q", got)

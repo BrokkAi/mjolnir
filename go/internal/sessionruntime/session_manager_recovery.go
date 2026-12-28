@@ -381,10 +381,9 @@ func recoverWithPark(ctx context.Context, gate *core.RecoveryGate, plan sessiont
 			}
 			if err != nil {
 				if probeFailed {
-					preparationError = fmt.Errorf("%w %w", workerstaging.ErrWindowsWorkerLivenessUnknown, err)
-				} else {
-					preparationError = err
+					err = fmt.Errorf("%w %w", workerstaging.ErrWindowsWorkerLivenessUnknown, err)
 				}
+				preparationError = fmt.Errorf("prepare Windows recovery worker: %w", err)
 			}
 		}
 		retriedPreparation := false
@@ -417,28 +416,29 @@ func recoverWithPark(ctx context.Context, gate *core.RecoveryGate, plan sessiont
 			if !(errors.Is(err, workerstaging.ErrWindowsWorkerNeedsPreparation) || errors.Is(err, errRecoveryWorkerNeedsPreparation) || errors.As(err, &needsInstall)) || retriedPreparation {
 				return outcome, err
 			}
-			if preparationError != nil {
-				// The admitted probe can explain how to fix a missing worker
-				// pin even when preparation returned only a diagnostic.
-				if _, ok := core.RefusalOf(err); ok {
-					preparationError = errors.Join(preparationError, err)
+			if preparationError == nil {
+				cancelled := new(atomic.Bool)
+				stop := context.AfterFunc(ctx, func() { cancelled.Store(true) })
+				full, blocked, prepareErr := prepare(wrap(core.NewCancellableProcessExecutor(cancelled)), needsInstall != nil)
+				stop()
+				if err := ctx.Err(); err != nil {
+					return WorkerRecoveryOutcome{}, err
 				}
-				return WorkerRecoveryOutcome{}, fmt.Errorf("prepare Windows recovery worker: %w", preparationError)
+				if blocked {
+					return full, nil
+				}
+				if prepareErr == nil {
+					retriedPreparation = true
+					continue
+				}
+				preparationError = fmt.Errorf("prepare recovery worker: %w", prepareErr)
 			}
-			cancelled := new(atomic.Bool)
-			stop := context.AfterFunc(ctx, func() { cancelled.Store(true) })
-			full, blocked, prepareErr := prepare(wrap(core.NewCancellableProcessExecutor(cancelled)), needsInstall != nil)
-			stop()
-			if err := ctx.Err(); err != nil {
-				return WorkerRecoveryOutcome{}, err
+			// The admitted probe can identify a missing pin whether
+			// preparation failed before or after the probe.
+			if _, ok := workerstaging.WindowsWorkerPinRefusal(err); ok {
+				preparationError = errors.Join(preparationError, err)
 			}
-			if blocked {
-				return full, nil
-			}
-			if prepareErr != nil {
-				return WorkerRecoveryOutcome{}, fmt.Errorf("prepare recovery worker: %w", prepareErr)
-			}
-			retriedPreparation = true
+			return WorkerRecoveryOutcome{}, preparationError
 		}
 	})
 }
