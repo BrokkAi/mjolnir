@@ -1545,7 +1545,7 @@ func (s SessionState) AdmitsRestart() bool {
 // teardown began under a kept container upgrade (store.SessionRecoveryHold):
 // only Destroy can go on.
 func HeldContainerUpgradeRefusal(sessionID string) Refusal {
-	return RefusalPreconditionf("Cleanup of this session has begun with its container upgrade kept, so the session cannot be resumed, restarted, moved or upgraded. Finish removing it with `mj destroy --session %s`.", sessionID).Final()
+	return RefusalPreconditionf("Cleanup of this session has begun with its container upgrade kept, so the session cannot be resumed, restarted, moved or upgraded. Finish removing it with `%s`.", MjCommand("destroy --session "+sessionID)).Final()
 }
 
 // ContainerUpgradeInProgressRefusal is the answer while a committed container
@@ -1558,7 +1558,7 @@ func ContainerUpgradeInProgressRefusal() Refusal {
 // the upgrade's retry and Destroy on a session whose container upgrade
 // committed and stopped and that no teardown holds.
 func CommittedContainerUpgradeRefusal(sessionID string) Refusal {
-	return RefusalPreconditionf("This session's container upgrade stopped after it committed, and its source and storage are kept. Retry the upgrade, or remove the session with `mj destroy --session %s`.", sessionID).Final()
+	return RefusalPreconditionf("This session's container upgrade stopped after it committed, and its source and storage are kept. Retry the upgrade, or remove the session with `%s`.", MjCommand("destroy --session "+sessionID)).Final()
 }
 
 // RecoveryHold determines which actions remain after a container upgrade
@@ -1580,7 +1580,7 @@ func (d RecoveryHold) DestroyOnly() bool {
 func (d RecoveryHold) Refusal(id string, transition *SessionTransitionKind) (Refusal, bool) {
 	switch d {
 	case RecoveryHoldFailedDestroy:
-		return RefusalPreconditionf("Destroy has already begun. Finish removing this session with `mj destroy --session %s`.", id).Final(), true
+		return RefusalPreconditionf("Destroy has already begun. Finish removing this session with `%s`.", MjCommand("destroy --session "+id)).Final(), true
 	case RecoveryHoldNone:
 	case RecoveryHoldHeldUpgrade:
 		return HeldContainerUpgradeRefusal(id), true
@@ -1607,15 +1607,27 @@ func RestartRefusal(sessionID string, state SessionState, failedLaunch, hasResum
 	case state == SessionStateStartupCleanup && !failedLaunch:
 		return RefusalPreconditionf("This session failed to start, and Mjolnir is still cleaning up after it, so it has no agent to restart. Wait for the cleanup to finish, then try again.")
 	case canResume && (state == SessionStateError || state == SessionStateStartupCleanup):
-		return RefusalPreconditionf("This session failed, so it has no running agent to restart. Resume it with `mj resume --session %s`.", sessionID).Final()
+		return RefusalPreconditionf("This session failed, so it has no running agent to restart. Resume it with `%s`.", MjCommand("resume --session "+sessionID)).Final()
 	case canResume && state == SessionStateStopped:
-		return RefusalPreconditionf("This session is suspended, so it has no running agent to restart. Resume it with `mj resume --session %s`.", sessionID).Final()
+		return RefusalPreconditionf("This session is suspended, so it has no running agent to restart. Resume it with `%s`.", MjCommand("resume --session "+sessionID)).Final()
 	case canResume && state == SessionStateLost:
-		return RefusalPreconditionf("This session was lost, so it has no running agent to restart. Resume it with `mj resume --session %s`.", sessionID).Final()
+		return RefusalPreconditionf("This session was lost, so it has no running agent to restart. Resume it with `%s`.", MjCommand("resume --session "+sessionID)).Final()
 	default:
-		return RefusalPreconditionf("This session is not running and cannot be resumed, so it has no agent to restart. Remove it with `mj destroy --session %s`.", sessionID).Final()
+		return RefusalPreconditionf("This session is not running and cannot be resumed, so it has no agent to restart. Remove it with `%s`.", MjCommand("destroy --session "+sessionID)).Final()
 	}
 }
+
+// Older session failures and notices store the recovery command inside the
+// format. Keep their translations when the reader opens that history.
+var (
+	_ = l10n.Msg("Cleanup of this session has begun with its container upgrade kept, so the session cannot be resumed, restarted, moved or upgraded. Finish removing it with `mj destroy --session %s`.", "")
+	_ = l10n.Msg("This session's container upgrade stopped after it committed, and its source and storage are kept. Retry the upgrade, or remove the session with `mj destroy --session %s`.", "")
+	_ = l10n.Msg("Destroy has already begun. Finish removing this session with `mj destroy --session %s`.", "")
+	_ = l10n.Msg("This session failed, so it has no running agent to restart. Resume it with `mj resume --session %s`.", "")
+	_ = l10n.Msg("This session is suspended, so it has no running agent to restart. Resume it with `mj resume --session %s`.", "")
+	_ = l10n.Msg("This session was lost, so it has no running agent to restart. Resume it with `mj resume --session %s`.", "")
+	_ = l10n.Msg("This session is not running and cannot be resumed, so it has no agent to restart. Remove it with `mj destroy --session %s`.", "")
+)
 
 // CanReceiveChildWork reports whether a managed child in this state can
 // still be given work: not failed, lost, stopped or on its way out. A
@@ -2728,13 +2740,16 @@ func (v SessionResourceAllocationAwsEc2) Validate() error {
 }
 
 func (v SessionResourceAllocationContainer) ValidateMinimumUsefulContainer() error {
-	if v.Cpus < MinimumContainerCpus {
-		return fmt.Errorf("container sessions need at least %d CPUs", MinimumContainerCpus)
+	var refusal Refusal
+	switch {
+	case v.Cpus < MinimumContainerCpus:
+		refusal = RefusalUnusablef("container sessions need at least %d CPUs", MinimumContainerCpus)
+	case v.MemoryBytes < MinimumContainerMemoryBytes:
+		refusal = RefusalUnusablef("container sessions need at least %d GiB of RAM", MinimumContainerMemoryBytes/gibBytes)
+	default:
+		return nil
 	}
-	if v.MemoryBytes < MinimumContainerMemoryBytes {
-		return fmt.Errorf("container sessions need at least %d GiB of RAM", MinimumContainerMemoryBytes/(1024*1024*1024))
-	}
-	return nil
+	return refusal.WithCode("container-size-too-small")
 }
 
 func (SessionResourceAllocationAwsEc2) ValidateMinimumUsefulContainer() error { return nil }

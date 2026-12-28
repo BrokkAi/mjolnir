@@ -19,6 +19,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/history"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 )
@@ -878,29 +879,30 @@ func missingResumeSource(session *ViewerSession) *ApiFailure {
 	if session.BorrowedWorkspace && session.HasCheckpoint {
 		return NewApiFailureMsg(http.StatusConflict, core.BorrowedRecoveryRefusal().Words())
 	}
-	id, destroy := session.ID, session.Capabilities.Destroy
+	destroy := core.MjCommand("destroy --session " + session.ID)
 	if session.Lifecycle != sessionruntime.ViewerLifecycleCategoryFailed {
-		if destroy {
-			return ApiFailureConflictf("this session has no checkpoint to resume from. Remove it with `mj destroy --session %s`.", id)
+		if session.Capabilities.Destroy {
+			return ApiFailureConflictf("this session has no checkpoint to resume from. Remove it with `%s`.", destroy)
 		}
 		return ApiFailureConflictf("this session has no checkpoint to resume from.")
 	}
-	if session.LaunchError == nil {
-		if destroy {
-			return ApiFailureConflictf("this session has no checkpoint to resume from, because it failed before it saved one. Remove it with `mj destroy --session %s`.", id)
+	if session.Capabilities.Destroy {
+		return failedSessionConflict(session, l10n.Msg("this session has no checkpoint to resume from, because it failed before it saved one. Remove it with `%s`.", destroy))
+	}
+	return failedSessionConflict(session, l10n.Msg("this session has no checkpoint to resume from, because it failed before it saved one."))
+}
+
+// Prompt and Resume include the launch failure in the reader's language
+// when the recorded words still match the failure.
+func failedSessionConflict(session *ViewerSession, reason l10n.Message) *ApiFailure {
+	if session.LaunchError != nil {
+		var detail any = *session.LaunchError
+		if words := session.LaunchErrorWords; words != nil && words.English() == *session.LaunchError {
+			detail = *words
 		}
-		return ApiFailureConflictf("this session has no checkpoint to resume from, because it failed before it saved one.")
+		reason = l10n.Msg("%s It failed with: %s", reason, detail)
 	}
-	// The launch error is worded for the reader too when it was made in
-	// pieces, and its words still say it.
-	var launchError any = *session.LaunchError
-	if session.LaunchErrorWords != nil && session.LaunchErrorWords.English() == *session.LaunchError {
-		launchError = *session.LaunchErrorWords
-	}
-	if destroy {
-		return ApiFailureConflictf("this session has no checkpoint to resume from, because it failed before it saved one. Remove it with `mj destroy --session %s`. It failed with: %s", id, launchError)
-	}
-	return ApiFailureConflictf("this session has no checkpoint to resume from, because it failed before it saved one. It failed with: %s", launchError)
+	return NewApiFailureMsg(http.StatusConflict, reason)
 }
 
 // SessionWiki.

@@ -2875,6 +2875,11 @@
         "internal/setup/doctor_ssh.go"
       ]
     },
+    "%s It failed with: %s": {
+      "in": [
+        "internal/server/server_api_sessions.go"
+      ]
+    },
     "%s It was rebuilt after daemon %d started, which froze the copy it serves.": {
       "in": [
         "internal/setup/doctor.go"
@@ -3166,6 +3171,11 @@
     "%s does not offer the %s mode here": {
       "in": [
         "internal/worker/acp_session_config.go"
+      ]
+    },
+    "%s does not support Mjolnir delegation. Choose an orchestrator profile that supports delegation.": {
+      "in": [
+        "internal/controller/controller_subagents.go"
       ]
     },
     "%s does not support Nitro Enclaves": {
@@ -6565,6 +6575,11 @@
         "internal/controller/controller_lifecycle.go"
       ]
     },
+    "Cleanup of this session has begun with its container upgrade kept, so the session cannot be resumed, restarted, moved or upgraded. Finish removing it with `%s`.": {
+      "in": [
+        "internal/core/state.go"
+      ]
+    },
     "Cleanup of this session has begun with its container upgrade kept, so the session cannot be resumed, restarted, moved or upgraded. Finish removing it with `mj destroy --session %s`.": {
       "in": [
         "internal/core/state.go"
@@ -8557,6 +8572,11 @@
     "Destroy each session once its turn has stopped, for a scheduler that takes its answer from the turn and wants nothing left behind": {
       "in": [
         "internal/cli/acp.go"
+      ]
+    },
+    "Destroy has already begun. Finish removing this session with `%s`.": {
+      "in": [
+        "internal/core/state.go"
       ]
     },
     "Destroy has already begun. Finish removing this session with `mj destroy --session %s`.": {
@@ -21079,6 +21099,11 @@
         "internal/tui/dialogs_render.go"
       ]
     },
+    "This session failed, so it has no running agent to restart. Resume it with `%s`.": {
+      "in": [
+        "internal/core/state.go"
+      ]
+    },
     "This session failed, so it has no running agent to restart. Resume it with `mj resume --session %s`.": {
       "in": [
         "internal/core/state.go"
@@ -21114,6 +21139,11 @@
         "internal/tui/wizards_dashboard_new_session.go"
       ]
     },
+    "This session is not running and cannot be resumed, so it has no agent to restart. Remove it with `%s`.": {
+      "in": [
+        "internal/core/state.go"
+      ]
+    },
     "This session is not running and cannot be resumed, so it has no agent to restart. Remove it with `mj destroy --session %s`.": {
       "in": [
         "internal/core/state.go"
@@ -21137,6 +21167,11 @@
     "This session is suspended, so Restart cannot continue. Resume the session to continue from its latest recovery copy.": {
       "in": [
         "internal/controller/controller_subagent_park.go"
+      ]
+    },
+    "This session is suspended, so it has no running agent to restart. Resume it with `%s`.": {
+      "in": [
+        "internal/core/state.go"
       ]
     },
     "This session is suspended, so it has no running agent to restart. Resume it with `mj resume --session %s`.": {
@@ -21214,6 +21249,11 @@
         "internal/tui/resume.go"
       ]
     },
+    "This session was lost, so it has no running agent to restart. Resume it with `%s`.": {
+      "in": [
+        "internal/core/state.go"
+      ]
+    },
     "This session was lost, so it has no running agent to restart. Resume it with `mj resume --session %s`.": {
       "in": [
         "internal/core/state.go"
@@ -21235,6 +21275,11 @@
       ]
     },
     "This session's container upgrade is in progress. Wait for it to finish.": {
+      "in": [
+        "internal/core/state.go"
+      ]
+    },
+    "This session's container upgrade stopped after it committed, and its source and storage are kept. Retry the upgrade, or remove the session with `%s`.": {
       "in": [
         "internal/core/state.go"
       ]
@@ -24253,6 +24298,16 @@
       "in": [
         "internal/daemon/daemon_capacity.go",
         "internal/server/server_validation.go"
+      ]
+    },
+    "container sessions need at least %d CPUs": {
+      "in": [
+        "internal/core/state.go"
+      ]
+    },
+    "container sessions need at least %d GiB of RAM": {
+      "in": [
+        "internal/core/state.go"
       ]
     },
     "container sessions require an explicit CPU and RAM allocation; choose a size before continuing": {
@@ -30844,17 +30899,7 @@
         "internal/server/server_api_turns.go"
       ]
     },
-    "this session failed before it saved a checkpoint, so it cannot take a prompt or be resumed. It failed with: %s": {
-      "in": [
-        "internal/server/server_api_turns.go"
-      ]
-    },
-    "this session failed before it saved a checkpoint, so it cannot take a prompt or be resumed; remove it with `mj destroy --session %s`.": {
-      "in": [
-        "internal/server/server_api_turns.go"
-      ]
-    },
-    "this session failed before it saved a checkpoint, so it cannot take a prompt or be resumed; remove it with `mj destroy --session %s`. It failed with: %s": {
+    "this session failed before it saved a checkpoint, so it cannot take a prompt or be resumed; remove it with `%s`.": {
       "in": [
         "internal/server/server_api_turns.go"
       ]
@@ -30864,37 +30909,17 @@
         "internal/server/server_api_turns.go"
       ]
     },
-    "this session failed, so it cannot take a prompt. It failed with: %s": {
+    "this session failed, so it cannot take a prompt; remove it with `%s`.": {
       "in": [
         "internal/server/server_api_turns.go"
       ]
     },
-    "this session failed, so it cannot take a prompt; remove it with `mj destroy --session %s`.": {
+    "this session failed, so it cannot take a prompt; resume it with `%s` or remove it with `%s`.": {
       "in": [
         "internal/server/server_api_turns.go"
       ]
     },
-    "this session failed, so it cannot take a prompt; remove it with `mj destroy --session %s`. It failed with: %s": {
-      "in": [
-        "internal/server/server_api_turns.go"
-      ]
-    },
-    "this session failed, so it cannot take a prompt; resume it with `mj resume --session %s` or remove it with `mj destroy --session %s`.": {
-      "in": [
-        "internal/server/server_api_turns.go"
-      ]
-    },
-    "this session failed, so it cannot take a prompt; resume it with `mj resume --session %s` or remove it with `mj destroy --session %s`. It failed with: %s": {
-      "in": [
-        "internal/server/server_api_turns.go"
-      ]
-    },
-    "this session failed, so it cannot take a prompt; resume it with `mj resume --session %s`.": {
-      "in": [
-        "internal/server/server_api_turns.go"
-      ]
-    },
-    "this session failed, so it cannot take a prompt; resume it with `mj resume --session %s`. It failed with: %s": {
+    "this session failed, so it cannot take a prompt; resume it with `%s`.": {
       "in": [
         "internal/server/server_api_turns.go"
       ]
@@ -30904,17 +30929,7 @@
         "internal/server/server_api_sessions.go"
       ]
     },
-    "this session has no checkpoint to resume from, because it failed before it saved one. It failed with: %s": {
-      "in": [
-        "internal/server/server_api_sessions.go"
-      ]
-    },
-    "this session has no checkpoint to resume from, because it failed before it saved one. Remove it with `mj destroy --session %s`.": {
-      "in": [
-        "internal/server/server_api_sessions.go"
-      ]
-    },
-    "this session has no checkpoint to resume from, because it failed before it saved one. Remove it with `mj destroy --session %s`. It failed with: %s": {
+    "this session has no checkpoint to resume from, because it failed before it saved one. Remove it with `%s`.": {
       "in": [
         "internal/server/server_api_sessions.go"
       ]
@@ -30924,7 +30939,7 @@
         "internal/server/server_api_sessions.go"
       ]
     },
-    "this session has no checkpoint to resume from. Remove it with `mj destroy --session %s`.": {
+    "this session has no checkpoint to resume from. Remove it with `%s`.": {
       "in": [
         "internal/server/server_api_sessions.go"
       ]
