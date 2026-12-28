@@ -68,7 +68,7 @@ func TestDoctorReportsAProfileOrTargetThatCannotStartWithTheFix(t *testing.T) {
 	if profile.Status != CheckStatusFixable {
 		t.Fatalf("status %v", profile.Status)
 	}
-	if !strings.Contains(profile.Detail, "export MJ_TEST_UNSET_PROVIDER_KEY and run `mj daemon restart`") {
+	if !strings.Contains(profile.Detail, "Export it and run `mj daemon restart`") || !strings.Contains(profile.Detail, "MJ_TEST_UNSET_PROVIDER_KEY") {
 		t.Fatal(profile.Detail)
 	}
 	// Hard-won: DSH campaign 2026-10-23: doctor reported a DSH profile ready while its AGENTS.md could not be loaded

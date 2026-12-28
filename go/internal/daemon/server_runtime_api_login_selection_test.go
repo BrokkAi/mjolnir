@@ -247,7 +247,8 @@ func TestCodexCandidatesReadKeyNamesByThePlacingRuntimesRules(t *testing.T) {
 		t.Fatalf("Windows candidates = %+v, %v", candidates, err)
 	}
 	_, err = backend.SubagentCandidates(t.Context(), server.CandidateHost{TargetTemplateID: "pos"}, nil)
-	if err == nil || !strings.Contains(err.Error(), "auth.json") || !strings.Contains(err.Error(), "rename my_key to MY_KEY") {
+	if err == nil || !strings.Contains(err.Error(), "auth.json") || !strings.Contains(err.Error(), "match the capitalization of the variable named by `env_key`") ||
+		strings.Contains(strings.ToLower(err.Error()), "my_key") {
 		t.Errorf("POSIX refusal = %v", err)
 	}
 	unplaced, err := backend.SubagentCandidates(t.Context(), server.CandidateHost{}, nil)
