@@ -2867,12 +2867,20 @@ func (r *DurableRelay) RecordCommandCompleted(commandID string, outcome core.Rel
 
 // Persist the hold before a failed attempt can release the FIFO. The
 // configuration observation also carries the decision into a later archive.
-func (r *DurableRelay) holdFailedPlan(commandID string) error {
+func (r *DurableRelay) holdFailedPlan(commandID string, pending core.PlanRequirement) error {
 	d := r.snapshot.Dispatches[commandID]
 	if d.State != core.RelayDispatchStateInFlight || !d.EnteringPlan {
 		return nil
 	}
-	return r.holdForPlanDecision(core.AskPlan)
+	// A restart can interrupt the command after its refusal was recorded
+	// but before the terminal event. Preserve that decision.
+	if r.snapshot.PlanDecisionPending() {
+		return nil
+	}
+	if !pending.DecisionPending() {
+		pending = core.AskPlan
+	}
+	return r.holdForPlanDecision(pending)
 }
 
 func (r *DurableRelay) holdForPlanDecision(pending core.PlanRequirement) error {
@@ -2884,6 +2892,10 @@ func (r *DurableRelay) holdForPlanDecision(pending core.PlanRequirement) error {
 }
 
 func (r *DurableRelay) RecordCommandRejected(commandID string, reason core.OutcomeReason, message string) (uint64, error) {
+	return r.recordCommandRejected(commandID, reason, message, "")
+}
+
+func (r *DurableRelay) recordCommandRejected(commandID string, reason core.OutcomeReason, message string, plan core.PlanRequirement) (uint64, error) {
 	machine := core.DispatchMachineBorrowed(&r.snapshot)
 	rejected, ok := dispatchLastEffect(core.DispatchStep(&machine, core.DispatchEventReject{CommandID: commandID, Reason: reason, Message: message})).(core.DispatchEffectOutcome)
 	if !ok {
@@ -2893,7 +2905,7 @@ func (r *DurableRelay) RecordCommandRejected(commandID string, reason core.Outco
 		return 0, rejected.Err
 	}
 	command := core.RelayCommandKindOf(r.snapshot.Dispatches[commandID].Command)
-	if err := r.holdFailedPlan(commandID); err != nil {
+	if err := r.holdFailedPlan(commandID, plan); err != nil {
 		return 0, err
 	}
 	ordinal, err := r.appendRelayEvent(&commandID, rejected.Observation)
@@ -2989,7 +3001,7 @@ func (r *DurableRelay) recordInterruption(commandID string, reason core.OutcomeR
 	if terminal != nil {
 		return *terminal, nil
 	}
-	if err := r.holdFailedPlan(commandID); err != nil {
+	if err := r.holdFailedPlan(commandID, ""); err != nil {
 		return 0, err
 	}
 	command := core.RelayCommandKindOf(r.snapshot.Dispatches[commandID].Command)

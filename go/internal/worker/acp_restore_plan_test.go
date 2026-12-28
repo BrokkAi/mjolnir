@@ -1154,3 +1154,182 @@ func TestPlanRecoveryContinueAfterNativeResumeInPlan(t *testing.T) {
 		})
 	}
 }
+
+func TestPlanRecoveryWithoutExitControl(t *testing.T) {
+	for _, tc := range []struct {
+		name             string
+		harness          core.HarnessKind
+		restart, applied bool
+		wantLog          string
+	}{
+		{"MissingSelector", core.HarnessKindCodex, false, false, "prompt default\n"},
+		{"MissingSelectorResume", core.HarnessKindCodex, true, false, "load replacement\nprompt default\n"},
+		{"LegacyDefault", core.HarnessKindKimi, false, false, "load native\nprompt default\n"},
+		{"AppliedThenOmitted", core.HarnessKindCodex, false, true, "set plan\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root, journal := t.TempDir(), t.TempDir()
+			log := filepath.Join(root, "requests")
+			source := strings.NewReplacer(
+				"__REFUSE_AUTO__", "False", "__RESUME_PLAN__", "True",
+				"mode = 'plan'", "mode = 'default'",
+				"if method == 'initialize':", fmt.Sprintf(`def record(message):
+        with open(%q,'a',newline='') as f: print(message,file=f)
+    if method == 'session/load': record('load ' + params['sessionId'])
+    if method == 'session/set_mode': record('set ' + params['modeId'])
+    if method == 'session/set_config_option' and params["configId"] in ("mode","collaboration_mode") and params["value"] != "agent":
+        record('set ' + params['value'])
+    if method == 'session/prompt': record('prompt ' + mode)
+    if method == 'initialize':`, log),
+			).Replace(sessionConfigClaudeModeSource)
+			config := core.WorkerLaunchConfig{Harness: tc.harness}
+			relay := sessionConfigOpenRelay(t, journal)
+			if tc.harness == core.HarnessKindKimi {
+				source = strings.ReplaceAll(source, "'configOptions':options(),'modes':modes()", "'modes':{'currentModeId':mode,'availableModes':[]}")
+				config.NativeSessionID = sessionConfigString("native")
+			} else {
+				source = codexPlanSource(strings.ReplaceAll(source, ",'modes':modes()", ""))
+				// Only the negative control offers entry. Its successful RPC
+				// changes the live mode but omits the selector from the reply.
+				condition := "False"
+				if tc.applied {
+					condition = "mode != 'plan'"
+					source = strings.Replace(source, "['default','acceptEdits','plan','auto']", "['other','plan']", 1)
+					source = strings.Replace(source, "model, mode = 'default', 'default'", "model, mode = 'default', 'other'", 1)
+				}
+				source = strings.ReplaceAll(source, "'configOptions':options()", "'configOptions':[o for o in options() if o['id'] != 'collaboration_mode' or "+condition+"]")
+			}
+			runtimeRelayMust(t, relay.AdoptLaunch(&config))
+			if tc.harness == core.HarnessKindKimi {
+				sessionConfigObserve(t, relay, core.RelayObservationConfigurationUpdated{Key: core.PlanRecoveryID, Value: string(core.AskPlan)})
+			}
+			script := sessionConfigScript(t, root, "no-exit.py", source)
+			submit := func(id string, command core.RelayCommand) {
+				t.Helper()
+				if _, refusal, err := relay.submitCommand(id, command); err != nil || refusal != nil {
+					t.Fatalf("submit %s: %v %v", id, err, refusal)
+				}
+			}
+			prompt := core.RelayCommandPrompt{Prompt: []schema.ContentBlock{acpFeaturesText("queued-turn")}}
+			if tc.harness == core.HarnessKindKimi {
+				submit("queued-turn", prompt)
+			}
+			run := func(stopAtQuestion bool) {
+				t.Helper()
+				resume := selectResumeSession(&config, relay)
+				boot := acceptedConfigForBoot(&config, relay, resume)
+				spec := sessionConfigLaunch(root, script, boot.AcceptedSessionConfig)
+				spec.Harness, spec.ResumeSession, spec.RestorePlan = tc.harness, resume, boot.restorePlan
+				runtime := acpFeaturesStart(spec)
+				defer runtime.stop(t)
+				inFlight := map[string]core.RelayCommand{}
+				claim := func(id string) {
+					t.Helper()
+					claims, err := relay.ClaimPendingCommands(true)
+					runtimeRelayMust(t, err)
+					if id == "" && len(claims) == 0 {
+						return
+					}
+					if id == "" || len(claims) != 1 || claims[0].CommandID != id {
+						t.Fatalf("expected claim %q, got %+v", id, claims)
+					}
+					inFlight[id] = claims[0].Command
+					sendTestCommand(runtime.commands, acpCommand(&claims[0]))
+				}
+				question := ""
+				initial := true
+				for {
+					event := sessionConfigNext(t, runtime.events)
+					runtimeRelayMust(t, recordRuntimeEventLocked(relay, inFlight, event, &core.WorkFacts{}))
+					switch e := event.(type) {
+					case core.RuntimeEventSessionStarted:
+						if e.Resumed != (resume != nil) || e.Resumed && e.NativeSessionID != *resume {
+							t.Fatalf("unexpected open %+v", e)
+						}
+						continue
+					case core.RuntimeEventSessionConfigured:
+						if !initial { // A failed switch may publish a new catalogue.
+							continue
+						}
+						initial = false
+						if resume == nil {
+							submit("enter-plan", core.RelayCommandSetConfig{Key: "collaboration_mode", Value: "plan"})
+							claim("enter-plan")
+							submit("queued-turn", prompt)
+							continue
+						}
+						if question == "" {
+							t.Fatal("missing recovery on load")
+						}
+					case core.RuntimeEventElicitationRequested:
+						question = planRecoveryQuestionID(t, e.Request)
+						if resume != nil { // Wait for load configuration.
+							continue
+						}
+					case core.RuntimeEventCommandRejected:
+						if e.RequestID != "enter-plan" {
+							t.Fatalf("unexpected rejection %+v", e)
+						}
+						continue
+					case core.RuntimeEventElicitationResolved:
+						if e.ElicitationID != question || relay.savedPlan(tc.harness) != "" {
+							t.Fatalf("unexpected resolution %+v", e)
+						}
+						claim("queued-turn")
+						continue
+					case core.RuntimeEventPromptFinished:
+						if e.RequestID != "queued-turn" {
+							t.Fatalf("unexpected prompt %+v", e)
+						}
+						claim("")
+						return
+					case core.RuntimeEventStopped:
+						t.Fatal("bridge stopped")
+					default:
+						continue
+					}
+					claim("")
+					want := core.AskPlanUnavailable
+					if tc.applied || tc.harness == core.HarnessKindKimi {
+						want = core.AskPlan
+					}
+					if got := relay.savedPlan(tc.harness); got != want {
+						t.Errorf("pending Plan = %q, want %q", got, want)
+					}
+					if stopAtQuestion {
+						return
+					}
+					if tc.applied {
+						resolved := make(chan error, 1)
+						sendTestCommand(runtime.commands, CommandRequestResolveElicitation{ElicitationID: question, Response: planRecoveryChoice("continue"), Resolved: resolved})
+						select {
+						case err := <-resolved:
+							if err == nil || relay.savedPlan(tc.harness) != core.AskPlan {
+								t.Fatalf("unconfirmed exit cleared recovery: %v", err)
+							}
+						case <-time.After(10 * time.Second):
+							t.Fatal("no recovery response")
+						}
+						claim("")
+						return
+					}
+					sessionConfigAnswerRecovery(t, runtime.commands, question, planRecoveryChoice("continue"))
+				}
+			}
+			if tc.restart {
+				run(true)
+				relay.Shutdown()
+				relay = sessionConfigOpenRelay(t, journal)
+				if relay.savedPlan(tc.harness) != core.AskPlanUnavailable {
+					t.Error("journal lost no-attempt evidence")
+				}
+			}
+			run(false)
+			got, err := os.ReadFile(log)
+			runtimeRelayMust(t, err)
+			if string(got) != tc.wantLog {
+				t.Fatalf("bridge requests %q, want %q", got, tc.wantLog)
+			}
+		})
+	}
+}

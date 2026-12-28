@@ -312,7 +312,7 @@ func setSessionConfig(
 ) (string, error) {
 	option := core.FindSessionConfigOption(*options, key)
 	if option == nil {
-		return "", errors.New(core.MissingConfigSelectorRefusal(&harness, key))
+		return "", &localSelectionRefusal{errors.New(core.MissingConfigSelectorRefusal(&harness, key))}
 	}
 	optionID := option.ID
 	// The claim already resolved the Plan selector. A changed catalogue
@@ -320,13 +320,13 @@ func setSessionConfig(
 	resolved, isResolved := value, true
 	if string(optionID) == harness.PlanSelectorKey() {
 		if key != string(optionID) || !core.SelectContains(option, value) {
-			return "", unavailableSelectorValue(*options, key, value)
+			return "", &localSelectionRefusal{unavailableSelectorValue(*options, key, value)}
 		}
 	} else {
 		var err error
 		resolved, isResolved, err = resolveSelectorValue(*options, harness, key, value)
 		if err != nil {
-			return "", err
+			return "", &localSelectionRefusal{err}
 		}
 	}
 	if harness.IsPlanSelection(key, value) {
@@ -610,6 +610,9 @@ func selectConfirmed(
 	}
 	return "", &unconfirmedSelection{fmt.Errorf("the harness acknowledged %s %s but reports %s", label, desired, reported)}
 }
+
+// localSelectionRefusal means validation stopped the change before any ACP call.
+type localSelectionRefusal struct{ error }
 
 type unconfirmedSelection struct{ error }
 
@@ -1000,7 +1003,7 @@ func policyPermits(harness core.HarnessKind, enforcement *core.ExecutionEnforcem
 }
 
 // policyOwnedMode is the refusal for a mode change policyPermits turns down.
-const policyOwnedMode = "The target's permission policy sets this setting. Use plan mode to enter or leave Plan."
+var policyOwnedMode = &localSelectionRefusal{errors.New("The target's permission policy sets this setting. Use plan mode to enter or leave Plan.")}
 
 // sessionConfigDebugString renders text as Rust's {:?} does for a str.
 func sessionConfigDebugString(text string) string {

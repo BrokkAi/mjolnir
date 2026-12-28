@@ -47,8 +47,8 @@ type PlanRequirement string
 const (
 	RestorePlan PlanRequirement = "restore"
 	AskPlan     PlanRequirement = "pending"
-	// This native session never offered a Plan control, so no switch
-	// could have taken effect before the worker stopped.
+	// Plan was unavailable before this switch could reach the bridge.
+	// The same native session can continue without an exit RPC.
 	AskPlanUnavailable PlanRequirement = "pending-unavailable"
 )
 

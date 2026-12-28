@@ -1076,9 +1076,11 @@ type RuntimeEventSessionModeApplied struct {
 }
 
 type RuntimeEventCommandRejected struct {
-	Reason    OutcomeReason `json:"reason"`
-	RequestID string        `json:"request_id"`
-	Message   string        `json:"message"`
+	// Plan carries the local refusal decision to the worker's relay.
+	Plan      PlanRequirement `json:"-"`
+	Reason    OutcomeReason   `json:"reason"`
+	RequestID string          `json:"request_id"`
+	Message   string          `json:"message"`
 }
 
 type RuntimeEventCommandInterrupted struct {

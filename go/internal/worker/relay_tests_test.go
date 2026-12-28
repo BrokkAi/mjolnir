@@ -804,6 +804,25 @@ func TestRejectedLivePlanHoldsQueuedPrompt(t *testing.T) {
 	rtEqual(t, queuedCommandIDs(relay), []string{"after-plan"})
 }
 
+func TestInterruptedPlanRejectionKeepsLocalRefusal(t *testing.T) {
+	root := t.TempDir()
+	open := func() *DurableRelay {
+		return rtMust(openRelayForHarness(t, root, session, "test", core.HarnessKindCodex, nil))
+	}
+	relay := open()
+	rtNoErr(relay.AdoptLaunch(&core.WorkerLaunchConfig{Harness: core.HarnessKindCodex}))
+	submitRelay(relay, "enable-plan", setConfig("collaboration_mode", "plan"))
+	submitRelay(relay, "after-plan", prompt("review"))
+	rtEqual(t, rtMust(relay.ClaimPendingCommands(true))[0].CommandID, "enable-plan")
+
+	// Stop between persisting the local refusal and recording its terminal event.
+	rtNoErr(relay.holdForPlanDecision(core.AskPlanUnavailable))
+	relay.Shutdown()
+	relay = open()
+	rtEqual(t, relay.savedPlan(core.HarnessKindCodex), core.AskPlanUnavailable)
+	rtNoClaims(t, relay)
+}
+
 func TestInterruptedPlanClaimSurvivesCatalogueLoss(t *testing.T) {
 	for _, tc := range []struct{ name, value string }{
 		{"WhitespaceAndCase", " PLAN "},

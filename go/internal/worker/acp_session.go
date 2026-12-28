@@ -1033,7 +1033,7 @@ func serveSession(ctx context.Context, connection *acp.Connection, spec *LaunchS
 		// No switch on this open. A native load may hide a switch made
 		// before interruption unless we know Plan was unavailable.
 		fresh := !resumed && reset == nil
-		plan, exit = openedPlanDecision(harness, configOptions, modes, fresh || plan == core.AskPlanUnavailable)
+		plan, exit = planDecisionBeforeSwitch(harness, configOptions, modes, fresh || plan == core.AskPlanUnavailable)
 	}
 	// Startup failures must retain their cause rather than being classified
 	// as a dead running bridge and retried with the same invalid settings.
@@ -1596,7 +1596,7 @@ func (s *servedSession) recoveringConfiguration() bool {
 
 type planRecoveryQuestion struct {
 	*CommandLoopQuestion
-	exit *planRecoveryExit // nil when startup needs no exit
+	exit *planRecoveryExit // nil when Continue needs no exit
 }
 
 // A switch can take effect even when its reply drops the selector. Keep
@@ -1621,22 +1621,26 @@ func offeredPlanExit(harness core.HarnessKind, options []schema.SessionConfigOpt
 	return exit
 }
 
-// SessionStarted records this decision before the question is published.
-// An open that regains a Plan control must retire the no-attempt evidence
-// before Retry can issue a switch.
-func openedPlanDecision(harness core.HarnessKind, options []schema.SessionConfigOption, modes *schema.SessionModeState, neverAttempted bool) (core.PlanRequirement, *planRecoveryExit) {
+// Only a new open or a local refusal can use the reported mode as
+// evidence. After an attempted switch even the legacy mode can be stale.
+func planDecisionBeforeSwitch(harness core.HarnessKind, options []schema.SessionConfigOption, modes *schema.SessionModeState, neverAttempted bool) (core.PlanRequirement, *planRecoveryExit) {
 	exit := offeredPlanExit(harness, options, modes)
 	if exit.control != nil {
+		// SessionStarted must retire any no-attempt evidence before Retry.
 		return core.AskPlan, exit
 	}
-	current := core.ConfigCurrentValue(options, harness.PlanSelectorKey())
-	if current != nil && *current == harness.PlanModeID() {
+	var surface core.AcpSessionSurface
+	surface.SetHarnessKind(harness)
+	surface.SetConfigOptions(options)
+	surface.SetSessionModes(modes)
+	current, _ := surface.CurrentMode()
+	if current == harness.PlanModeID() {
 		return core.AskPlan, exit
 	}
-	if neverAttempted && (modes == nil || string(modes.CurrentModeID) != harness.PlanModeID()) {
+	if neverAttempted {
 		return core.AskPlanUnavailable, nil
 	}
-	if current != nil && *current != "" {
+	if strings.TrimSpace(current) != "" {
 		return core.AskPlan, nil
 	}
 	return core.AskPlan, exit
@@ -1826,14 +1830,25 @@ func (s *servedSession) resolveIdle(request CommandRequestResolveElicitation) (e
 	return s.pending.resolve(request.ElicitationID, request.Response), nil
 }
 
-func (s *servedSession) rejectSelection(id, key, value, message string, options []schema.SessionConfigOption) error {
-	if err := s.reject(core.OutcomeReasonCommandFailed, id, message); err != nil {
+func (s *servedSession) rejectSelection(id, key, value string, refusal error, options []schema.SessionConfigOption) error {
+	harness := s.spec.Harness
+	if !harness.IsPlanSelection(key, value) {
+		return s.reject(core.OutcomeReasonCommandFailed, id, refusal.Error())
+	}
+	var exit *planRecoveryExit
+	plan := core.AskPlan
+	var local *localSelectionRefusal
+	if errors.As(refusal, &local) {
+		plan, exit = planDecisionBeforeSwitch(harness, options, s.modes, true)
+	} else {
+		exit = offeredPlanExit(harness, options, s.modes)
+	}
+	if err := s.emit(core.RuntimeEventCommandRejected{
+		Reason: core.OutcomeReasonCommandFailed, RequestID: id, Message: refusal.Error(), Plan: plan,
+	}); err != nil {
 		return err
 	}
-	if s.spec.Harness.IsPlanSelection(key, value) {
-		return s.askPlanRecovery(offeredPlanExit(s.spec.Harness, options, s.modes))
-	}
-	return nil
+	return s.askPlanRecovery(exit)
 }
 
 func (s *servedSession) setConfig(request CommandRequestSetConfig) error {
@@ -1883,13 +1898,13 @@ func (s *servedSession) setConfig(request CommandRequestSetConfig) error {
 			return err
 		}
 	}
-	return s.rejectSelection(request.RequestID, key, value, err.Error(), previousOptions)
+	return s.rejectSelection(request.RequestID, key, value, err, previousOptions)
 }
 
 func applySessionMode(ctx context.Context, connection *acp.Connection, sessionID schema.SessionId, harness core.HarnessKind, modes *schema.SessionModeState, modeID string) error {
 	advertised := modes != nil && slices.ContainsFunc(modes.AvailableModes, func(mode schema.SessionMode) bool { return string(mode.ID) == modeID })
 	if !advertised && !core.GrokPermitsUnadvertisedPlanMode(harness, modeID) {
-		return fmt.Errorf("%s is not an available session mode", sessionConfigDebugString(modeID))
+		return &localSelectionRefusal{fmt.Errorf("%s is not an available session mode", sessionConfigDebugString(modeID))}
 	}
 	// Keep transport errors distinct from RPC refusals during restore.
 	if err := connection.Call(ctx, schema.SessionSetModeMethodName, schema.SetSessionModeRequest{SessionID: sessionID, ModeID: schema.SessionModeId(modeID)}, nil); err != nil {
@@ -1907,7 +1922,7 @@ func (s *servedSession) setSessionMode(request CommandRequestSetSessionMode) err
 		return s.rejectSelection(request.RequestID, "mode", modeID, policyOwnedMode, s.configOptions)
 	}
 	if err := applySessionMode(context.WithoutCancel(s.ctx), s.connection, s.sessionID, s.spec.Harness, s.modes, modeID); err != nil {
-		return s.rejectSelection(request.RequestID, "mode", modeID, err.Error(), s.configOptions)
+		return s.rejectSelection(request.RequestID, "mode", modeID, err, s.configOptions)
 	}
 	return s.emit(core.RuntimeEventSessionModeApplied{
 		RequestID:     request.RequestID,
