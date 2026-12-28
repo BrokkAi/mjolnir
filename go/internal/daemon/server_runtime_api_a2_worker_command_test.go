@@ -27,6 +27,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
+	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 	"github.com/BrokkAi/mjolnir/go/internal/workerstaging"
 )
 
@@ -610,4 +611,25 @@ func TestPagedListingRetriesOlderWorkerUsageError(t *testing.T) {
 	if fetched.Kind != checkpoint.FetchedKindListing || stager.staged.Load() != 1 {
 		t.Fatalf("kind %s, staged %d", fetched.Kind, stager.staged.Load())
 	}
+}
+
+func TestPushBranchOffer(t *testing.T) {
+	operational := core.NewSharedSnapshot(core.RelayOperationalState{})
+	view := &wiretypes.RuntimeSessionView{Operational: &operational}
+	tail := &wiretypes.SessionTail{}
+	check := func(live bool, view *wiretypes.RuntimeSessionView, want wiretypes.SessionOffer) {
+		t.Helper()
+		if got := pushBranchOffer(live, view, tail); got != want {
+			t.Fatalf("push branch offer = %v, want %v", got, want)
+		}
+	}
+	tail.Header.Execution = core.MaterializedExecutionStateRunning{}
+	check(false, view, wiretypes.SessionOfferNoLiveCheckout)
+	check(true, nil, wiretypes.SessionOfferReady)
+	check(true, &wiretypes.RuntimeSessionView{}, wiretypes.SessionOfferReady)
+	check(true, view, wiretypes.SessionOfferActive)
+	tail.Header.Execution = core.MaterializedExecutionStateIdle{}
+	check(true, view, wiretypes.SessionOfferReady)
+	tail.Header.ActiveTurn = &core.MaterializedTurn{}
+	check(true, view, wiretypes.SessionOfferActive)
 }

@@ -422,6 +422,38 @@ func ownDashboardIdle(runtimeArg *wiretypes.RuntimeProjection, id string, record
 	return core.DashboardIdleResult{State: core.DashboardIdleUnknown}
 }
 
+// A manual workspace review can run alongside primary prompts and other
+// reviews. Only capture can tell whether their repository roots overlap.
+func startReviewOffer(runtime *wiretypes.RuntimeProjection, record *core.SessionRecord, transitioning bool, view *wiretypes.RuntimeSessionView) wiretypes.SessionOffer {
+	if _, plain := record.ReviewUnavailable(); plain {
+		return wiretypes.SessionOfferPlainDirectory
+	}
+	if transitioning {
+		return wiretypes.SessionOfferTransitioning
+	}
+	// A parked primary wakes on request. A stored conversation never counts
+	// as an attached worker.
+	parked := record.State == core.SessionStateParked && !runtime.Subagents.ContainsKey(record.ID)
+	if record.Archived || (!parked && !record.State.HasRelayActor()) {
+		return wiretypes.SessionOfferWorkerUnavailable
+	}
+	if !parked {
+		if view == nil || client.RelayConnectivityOf(view.Connected, view.Operational != nil, view.Error) != client.RelayConnected {
+			return wiretypes.SessionOfferWorkerUnavailable
+		}
+		if _, supported := view.Operational.Get().ReviewProtocol(); !supported {
+			return wiretypes.SessionOfferWorkerTooOld
+		}
+	}
+	state := core.StateState{Sessions: runtime.Records, Subagents: runtime.Subagents, EnvironmentOwners: runtime.EnvironmentOwners}
+	config := state.EffectiveReviewConfig(&runtime.Metadata.Config.Get().Review, record.ID)
+	// Disabled controls automatic review only. Legacy chooses reviewers at capture.
+	if !config.IsLegacy() && len(config.Reviewers) == 0 {
+		return wiretypes.SessionOfferNoReviewers
+	}
+	return wiretypes.SessionOfferReady
+}
+
 func ownVerdict(runtimeArg *wiretypes.RuntimeProjection, id string, record *core.SessionRecord, lifecycle *wiretypes.RuntimeLifecycleKind, dashboard core.DashboardIdleResult, held bool, upgrade core.ContainerUpgradeDisposition) wiretypes.SessionVerdict {
 	moveOp := runtimeArg.Moves.GetShared(id)
 	var transition *core.SessionTransitionKind
@@ -562,13 +594,16 @@ func ownVerdict(runtimeArg *wiretypes.RuntimeProjection, id string, record *core
 	if upgrade == core.ContainerUpgradeDispositionCommitted {
 		retry = operation
 	}
+	liveCheckout := record.HasLiveCheckout(runtimeArg.Metadata.Config.Get())
 	return wiretypes.SessionVerdict{
+		StartReview:           startReviewOffer(runtimeArg, record, transition != nil || transitionFailure != nil || queueHeld, view),
+		PushBranch:            pushBranchOffer(liveCheckout, view, runtimeArg.Transcripts.GetShared(id)),
 		ContainerUpgrade:      upgrade,
 		ContainerUpgradeRetry: retry,
 		Transition:            transition,
 		TransitionFailure:     transitionFailure,
 		RecoveryAvailable:     recoveryAvailable,
-		LiveCheckout:          record.HasLiveCheckout(runtimeArg.Metadata.Config.Get()),
+		LiveCheckout:          liveCheckout,
 		PublishedMirrorAtMs:   record.PublishedMirrorAtMs,
 		MoveRetry:             moveRetry,
 		LiveDashboard:         !record.Archived && (state.IsActive() || transition != nil),
@@ -663,7 +698,29 @@ func projectActivityWithChildren(runtimeArg *wiretypes.RuntimeProjection, previo
 		}
 	}
 	addChanged(changedKeys(previous.EnvironmentOwners.Changes(runtimeArg.EnvironmentOwners, deepEqualValues[string])))
-	addChanged(changedKeys(previous.Records.Changes(runtimeArg.Records, deepEqualValues[core.SessionRecord])))
+	// A borrowed checkout follows its owner's reviewer choice. Visit the
+	// ownership ledger once only when that choice changes.
+	reviewChoice := func(record *core.SessionRecord) *core.SessionReview {
+		if record == nil {
+			return nil
+		}
+		return record.Review
+	}
+	reviewChanges := map[string]struct{}{}
+	for id := range changedKeys(previous.Records.Changes(runtimeArg.Records, deepEqualValues[core.SessionRecord])) {
+		changed[id] = struct{}{}
+		before, after := previous.Records.GetShared(id), runtimeArg.Records.GetShared(id)
+		if !reflect.DeepEqual(reviewChoice(before), reviewChoice(after)) {
+			reviewChanges[id] = struct{}{}
+		}
+	}
+	if len(reviewChanges) > 0 {
+		for child, owner := range runtimeArg.EnvironmentOwners.All() {
+			if _, changedOwner := reviewChanges[*owner]; changedOwner {
+				changed[child] = struct{}{}
+			}
+		}
+	}
 	addChanged(changedKeys(previous.Sessions.Changes(runtimeArg.Sessions, wiretypes.RuntimeSessionViewEqual)))
 	addChanged(changedKeys(previous.Moves.Changes(runtimeArg.Moves, deepEqualValues[core.MoveOperation])))
 	addChanged(changedKeys(previous.Subagents.Changes(runtimeArg.Subagents, deepEqualValues[core.SubagentMetadata])))
@@ -683,8 +740,9 @@ func projectActivityWithChildren(runtimeArg *wiretypes.RuntimeProjection, previo
 			changed[operation.SessionID] = struct{}{}
 		}
 	}
-	// A verdict reads the targets and, for a live checkout, the machines.
-	if !targetsEqual(previous.Metadata.Config.Get().Targets, runtimeArg.Metadata.Config.Get().Targets) ||
+	// Reviewers and placement can change without a session record changing.
+	if !reflect.DeepEqual(previous.Metadata.Config.Get().Review, runtimeArg.Metadata.Config.Get().Review) ||
+		!targetsEqual(previous.Metadata.Config.Get().Targets, runtimeArg.Metadata.Config.Get().Targets) ||
 		!core.MachinesEqual(previous.Metadata.Config.Get().Machines, runtimeArg.Metadata.Config.Get().Machines) ||
 		len(previous.Metadata.Workspaces) != len(runtimeArg.Metadata.Workspaces) {
 		for id := range runtimeArg.Records.Keys() {

@@ -3562,6 +3562,23 @@ func (a *ApiBackend) checkoutLost(ctx context.Context, sessionID string, err err
 	return checkoutReadFailed(ctx, err, false) && a.exports.ObserveFailedCheckoutRead(ctx, sessionID)
 }
 
+func pushTurnActive(session *core.MaterializedSession) bool {
+	_, running := session.Execution.(core.MaterializedExecutionStateRunning)
+	return running || session.ActiveTurn != nil
+}
+
+func pushBranchOffer(liveCheckout bool, view *wiretypes.RuntimeSessionView, tail *wiretypes.SessionTail) wiretypes.SessionOffer {
+	if !liveCheckout {
+		return wiretypes.SessionOfferNoLiveCheckout
+	}
+	// Without a worker snapshot, publishView can retain an old projection.
+	// requireIdleTurn allows a push in that case.
+	if view != nil && view.Operational != nil && tail != nil && pushTurnActive(&tail.Header) {
+		return wiretypes.SessionOfferActive
+	}
+	return wiretypes.SessionOfferReady
+}
+
 // Refuse a push while the agent is still working. A push mid-turn would
 // publish a tree the agent is in the middle of changing.
 func (a *ApiBackend) requireIdleTurn(ctx context.Context, sessionID string) error {
@@ -3573,8 +3590,7 @@ func (a *ApiBackend) requireIdleTurn(ctx context.Context, sessionID string) erro
 	if snapshot == nil {
 		return nil
 	}
-	_, running := snapshot.Materialized.Execution.(core.MaterializedExecutionStateRunning)
-	if running || snapshot.Materialized.ActiveTurn != nil {
+	if pushTurnActive(&snapshot.Materialized) {
 		return core.RefusalPreconditionf("this session is running a turn; cancel or wait for it before pushing")
 	}
 	return nil

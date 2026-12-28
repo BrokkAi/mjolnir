@@ -549,6 +549,19 @@ describe('ConversationView', () => {
     expect(rowReads).toBe(2);
   });
 
+  it.each([true, false, undefined])('gates Start review on the review capability (%s)', offered => {
+    const row = liveRow('s1');
+    row.capabilities.start_review = offered;
+    useSessionStore.getState().applySnapshot(snapshot([row]));
+    mockFetch({
+      '/api/v1/sessions/s1/client-state': () => jsonResponse({ draft: '', through_event_ordinal: 0 }),
+    });
+    render(<ConversationView sessionId="s1" />);
+
+    fireEvent.click(screen.getByRole('button', { name: 'More actions' }));
+    expect(Boolean(screen.queryByRole('menuitem', { name: 'Start review' }))).toBe(offered === true);
+  });
+
   it.each([true, false])('gates Retry move on the Move capability (%s)', offered => {
     const row = liveRow('s1');
     row.capabilities.move_session = offered;

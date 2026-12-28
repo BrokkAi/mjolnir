@@ -203,6 +203,8 @@ func viewerCapabilities(session *server.ViewerSession, operational *core.RelayOp
 		}
 	}
 	return server.ViewerSessionCapabilities{
+		StartReview:  verdict.StartReview.Offered(),
+		PushBranch:   verdict.PushBranch.Offered(),
 		ClearContext: live && !mutationBusy && operational != nil && operational.ClearContext,
 		Open: session.ConversationAvailable &&
 			!session.Transitioning &&
@@ -303,7 +305,7 @@ func phoneCommands(session *server.ViewerSession, operational *core.RelayOperati
 			command("plan", "toggle plan mode", argument("message")),
 			command("implement", "leave plan mode and implement", argument("instruction")))
 	}
-	if session.Capabilities.Prompt || session.TurnReview != nil {
+	if session.Capabilities.StartReview || session.TurnReview != nil {
 		commands = append(commands, command("review", "review the finished turn now, or report how review is configured", argument("status")))
 	}
 	// These names are handled by Mjolnir even when the corresponding control

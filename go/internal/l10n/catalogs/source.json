@@ -18453,6 +18453,7 @@
     },
     "Status": {
       "in": [
+        "internal/chat/chat_autocomplete.go",
         "internal/tui/combined.go"
       ]
     },
@@ -20279,6 +20280,11 @@
     "The session's worker is no longer running.": {
       "in": [
         "internal/tui/dashboard_standby.go"
+      ]
+    },
+    "The session's worker is too old for review. Restart the session.": {
+      "in": [
+        "internal/wiretypes/runtime_feed.go"
       ]
     },
     "The session's workspace no longer exists, so this session starts in %s.": {
@@ -22913,7 +22919,8 @@
     },
     "a session transition is in progress": {
       "in": [
-        "internal/tui/actions.go"
+        "internal/tui/actions.go",
+        "internal/wiretypes/runtime_feed.go"
       ]
     },
     "a settings draft is incomplete": {
@@ -28415,7 +28422,8 @@
     },
     "session %s has no live target; resume it first": {
       "in": [
-        "internal/daemon/server_runtime_api.go"
+        "internal/daemon/server_runtime_api.go",
+        "internal/server/server_viewer_types.go"
       ]
     },
     "session %s has no stored projection": {
@@ -29758,7 +29766,8 @@
     },
     "the live session is unavailable": {
       "in": [
-        "internal/server/server_api_sessions.go"
+        "internal/server/server_api_sessions.go",
+        "internal/wiretypes/runtime_feed.go"
       ]
     },
     "the local machine": {
@@ -30416,7 +30425,8 @@
     },
     "this session is running a turn; cancel or wait for it before pushing": {
       "in": [
-        "internal/daemon/server_runtime_api.go"
+        "internal/daemon/server_runtime_api.go",
+        "internal/server/server_viewer_types.go"
       ]
     },
     "this session opens %s on %s; resume it on a bare target on that host": {

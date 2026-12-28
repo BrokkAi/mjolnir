@@ -195,6 +195,8 @@ type SessionVerdict struct {
 	InterruptMember   bool         `json:"interrupt_member"`
 	InterruptAll      bool         `json:"interrupt_all"`
 	InterruptCount    int          `json:"interrupt_count"`
+	StartReview       SessionOffer `json:"start_review,omitempty"`
+	PushBranch        SessionOffer `json:"push_branch,omitempty"`
 	Stop              SessionOffer `json:"stop"`
 	Restart           SessionOffer `json:"restart"`
 	MoveSession       SessionOffer `json:"move_session"`
@@ -250,12 +252,17 @@ const (
 	SessionOfferNoOtherWorkspace
 	SessionOfferActive
 	SessionOfferMoveEnvironmentRetained
+	SessionOfferPlainDirectory
+	SessionOfferNoReviewers
+	SessionOfferWorkerUnavailable
+	SessionOfferWorkerTooOld
+	SessionOfferNoLiveCheckout
 )
 
 var sessionOfferNames = [...]string{
 	"hidden", "ready", "move_queue_held", "transitioning", "transition_failed",
 	"operation_in_progress", "no_recovery_copy", "no_other_workspace", "active",
-	"move_environment_retained",
+	"move_environment_retained", "plain_directory", "no_reviewers", "worker_unavailable", "worker_too_old", "no_live_checkout",
 }
 
 func (o SessionOffer) MarshalText() ([]byte, error) {
@@ -280,6 +287,25 @@ func (o *SessionOffer) UnmarshalText(text []byte) error {
 
 // Offered is whether the action is offered.
 func (o SessionOffer) Offered() bool { return o == SessionOfferReady }
+
+// ReviewReason words the daemon's offer. A plain directory has a more
+// specific reason on the project record.
+func (o SessionOffer) ReviewReason() *l10n.Message {
+	var reason l10n.Message
+	switch o {
+	case SessionOfferNoReviewers:
+		reason = core.NoReviewersReviewOff()
+	case SessionOfferWorkerTooOld:
+		reason = l10n.Msg("The session's worker is too old for review. Restart the session.")
+	case SessionOfferWorkerUnavailable:
+		reason = l10n.Msg("the live session is unavailable")
+	case SessionOfferTransitioning:
+		reason = l10n.Msg("a session transition is in progress")
+	default:
+		return nil
+	}
+	return &reason
+}
 
 // RuntimeProjection is the daemon's runtime publication.
 type DashboardIdleSnapshot struct {

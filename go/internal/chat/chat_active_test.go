@@ -1208,6 +1208,11 @@ func TestReviewStatusConfigurationIsAppliedOnOpenAndRefresh(t *testing.T) {
 		PlainDirectories:      []string{"repo"},
 		PlainDirectoryReasons: map[string]core.PlainDirectoryReason{"repo": core.PlainDirectoryNoRepository},
 	}})
+	chat.SetStartReviewOffer(wiretypes.SessionOfferReady)
+	if reason := chat.startReviewReason(); reason != nil {
+		t.Fatal("a ready offer must supersede the recorded directory type")
+	}
+	chat.SetStartReviewOffer(wiretypes.SessionOfferPlainDirectory)
 	notice := core.PlainDirectoryReviewOff(core.PlainDirectoryNoRepository)
 	for _, lang := range []l10n.Language{"en", "fr", "es", "pt-BR"} {
 		want := notice.In(l10n.For(lang))
@@ -2835,6 +2840,7 @@ func TestGoldenActiveChatRender(t *testing.T) {
 		[]string{activeGoldenRect(chat, SurfaceIdPromptInput{})})
 
 	chat = activeTestSnapshotChat()
+	chat.SetStartReviewOffer(wiretypes.SessionOfferReady)
 	chat.setInput("/")
 	buffer = activeGoldenBuffer(chat, 80, 24)
 	popup := chat.FrameSurfaces().Surface(SurfaceIdAutocompletePopup{})

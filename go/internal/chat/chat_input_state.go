@@ -1027,8 +1027,8 @@ func (c *ChatState) submitLocalCommand(command localCommand, args string, prompt
 			c.SetNotice(l10n.T("review runs before push when reviewers are set in Settings › Code Review"))
 			return ChatActionNone{}
 		case "status":
-			if c.reviewUnavailable != nil {
-				c.SetNotice(c.reviewUnavailable.In(l10n.Current()))
+			if reason := c.startReviewReason(); reason != nil {
+				c.SetNotice(reason.In(l10n.Current()))
 			} else {
 				c.SetNotice(ReviewStatusLine(&review, c.hasTurnReview()))
 			}

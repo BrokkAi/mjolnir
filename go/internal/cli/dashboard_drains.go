@@ -1006,6 +1006,7 @@ func refreshSubagentCounts(chats map[string]*chat.ActiveChat, dashboard *tui.Das
 		session := conversation.SessionID()
 		conversation.SetSubagentCount(dashboard.SubagentCountFor(session))
 		conversation.SetReviewerCounts(dashboard.ReviewerCountsFor(session))
+		conversation.SetStartReviewOffer(dashboard.StartReviewOffer(session))
 		conversation.SetSubagentWorkingCount(dashboard.WorkingSubagentCountFor(session))
 	}
 }

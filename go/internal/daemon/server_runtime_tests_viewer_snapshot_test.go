@@ -135,6 +135,7 @@ func TestOnlyAStoppedSubAgentCanReadItsHistory(t *testing.T) {
 
 func TestPhoneSnapshotProjectsActivityAndCapabilityGatedCommandsWithProvenance(t *testing.T) {
 	controllerArg := controllerWithProfiles("claude")
+	controllerArg.Config.Review.Reviewers = []core.SubagentChoice{{Model: "reviewer"}}
 	record := phoneSessionS1("session-1", 0)
 	record.HarnessKind = core.HarnessKindClaude
 	record.LastProfile = "claude"
@@ -578,5 +579,18 @@ func TestViewerRelayStateTellsConnectingFromUnreachable(t *testing.T) {
 		if got := relayState(); got != c.want {
 			t.Errorf("%s: relay state = %q, want %q", c.name, got, c.want)
 		}
+	}
+}
+
+func TestReadableSuspendedSessionOffersNeitherReviewNorPush(t *testing.T) {
+	ctrl := controllerWithProfiles("codex")
+	record := phoneSessionS1("suspended", 0)
+	record.State = core.SessionStateStopped
+	insertSessionFixtureS1(&ctrl, record, nil)
+	views := viewerTestViews()
+	views.conversations.Insert(record.ID, conversationPreview{lines: []string{"last reply"}})
+	row := firstViewerRow(t, viewerSnapshot(&ctrl, nil, nil, &views, 1))
+	if !row.Capabilities.Open || row.Capabilities.StartReview || row.Capabilities.PushBranch {
+		t.Fatalf("suspended session with history: %+v", row.Capabilities)
 	}
 }
