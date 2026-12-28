@@ -3371,6 +3371,9 @@ type SessionRecord struct {
 	// Database-owned and omitted from portable formats. The store clears it
 	// when the session releases that target or a worker returns.
 	PlacementLoss SessionFailureKind `json:"-"`
+	// DestroyStarted is set by BeginSessionDestroy. Only an explicit retry
+	// may finish the teardown, even if the target is subsequently lost.
+	DestroyStarted bool `json:"-"`
 	// DecisionsEpoch fences snapshots from before a decision discard.
 	DecisionsEpoch uint64 `json:"-"`
 	// DismissedFailure is the database-owned dismissal receipt.
