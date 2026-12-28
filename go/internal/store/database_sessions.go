@@ -120,7 +120,13 @@ const (
 	SubagentPreferenceWriteReplace
 )
 
+// RegisterProject records the launch project and sets the session's canonical
+// BundleID inside the session transaction. It must use the supplied transaction.
+type RegisterProject func(*Transaction, *core.SessionRecord) error
+
 type NewSessionPreferences struct {
+	Startup               []StartupDelivery
+	RegisterProject       RegisterProject
 	RememberLaunchChoices bool
 	RememberContainerSize bool
 	SubagentPolicy        SubagentPreferenceWrite
@@ -136,9 +142,13 @@ type SavedLaunchPreferences struct {
 
 func SaveNewSessionWithPreferences(session *core.SessionRecord, containerSize *HostContainerSizeChoice, preferences NewSessionPreferences) (SavedLaunchPreferences, error) {
 	sessionCopy := *session
-	return submitDatabaseWrite("save_new_session", func(*Connection) (SavedLaunchPreferences, error) {
+	saved, err := submitDatabaseWrite("save_new_session", func(*Connection) (SavedLaunchPreferences, error) {
 		return saveNewSessionWithPreferencesTo(DatabasePath(), &sessionCopy, containerSize, preferences)
 	})
+	if err == nil && preferences.RegisterProject != nil {
+		session.BundleID = sessionCopy.BundleID
+	}
+	return saved, err
 }
 
 // saveNewSessionTo is test-only in Rust.
@@ -169,6 +179,11 @@ func saveNewSessionWithPreferencesTo(path string, session *core.SessionRecord, c
 		return saved, err
 	}
 	defer tx.Rollback()
+	if preferences.RegisterProject != nil {
+		if err := preferences.RegisterProject(tx, session); err != nil {
+			return saved, err
+		}
+	}
 	if err := validateSessionRecord(session); err != nil {
 		return saved, err
 	}
@@ -178,7 +193,11 @@ func saveNewSessionWithPreferencesTo(path string, session *core.SessionRecord, c
 	if err := insertSession(tx, session, sessionsRootFor(path)); err != nil {
 		return saved, err
 	}
-	if _, err := insertCreateIntent(tx, session, preferences.RememberLaunchChoices); err != nil {
+	if _, err := insertCreateIntent(tx, session, preferences.RememberLaunchChoices, ""); err != nil {
+		return saved, err
+	}
+	// Publish initial work with the session so no later prompt can precede it.
+	if _, err := enqueueStartupDeliveriesWith(tx, preferences.Startup); err != nil {
 		return saved, err
 	}
 	// Seed a dismissed ordinal-0 baseline in the top-level registration
@@ -329,6 +348,10 @@ func RegisterSubagentWithStartup(session *core.SessionRecord, subagent *core.Sub
 // liveWorkerCap is the most live workers the parent's workspace may have; nil
 // means no cap. A replay returns the original relation with created=false.
 func RegisterSubagentWithStartupAdmitted(session *core.SessionRecord, subagent *core.SubagentRecord, startup []StartupDelivery, reportDir *string, category *string, ownEnvironment bool, liveWorkerCap *int, replacesOracle string) (core.SubagentRecord, bool, error) {
+	return RegisterSubagentWithProject(session, subagent, startup, reportDir, category, ownEnvironment, liveWorkerCap, replacesOracle, nil)
+}
+
+func RegisterSubagentWithProject(session *core.SessionRecord, subagent *core.SubagentRecord, startup []StartupDelivery, reportDir *string, category *string, ownEnvironment bool, liveWorkerCap *int, replacesOracle string, registerProject RegisterProject) (core.SubagentRecord, bool, error) {
 	var existing *core.SubagentRecord
 	sessionCopy := *session
 	subagentCopy := *subagent
@@ -420,10 +443,29 @@ func RegisterSubagentWithStartupAdmitted(session *core.SessionRecord, subagent *
 			parentID := subagentCopy.ParentSessionID
 			parent = &parentID
 		}
+		if registerProject != nil {
+			if err := registerProject(tx, &sessionCopy); err != nil {
+				return unitResult{}, err
+			}
+		}
 		if err := insertSessionWithParent(tx, &sessionCopy, parent, configuredSessionsRoot()); err != nil {
 			return unitResult{}, err
 		}
-		if _, err := insertCreateIntent(tx, &sessionCopy, false); err != nil {
+		var fallbackEc2Op string
+		if parent != nil && core.Ec2RuntimeOperation(sessionCopy.TargetRuntime) == "" {
+			var raw *string
+			if err := tx.QueryRow("SELECT target_runtime_json FROM sessions WHERE session_id=?1", *parent).Scan(&raw); err != nil {
+				return unitResult{}, err
+			}
+			if raw != nil {
+				var runtime core.TargetRuntimeSettings
+				if err := json.Unmarshal([]byte(*raw), &runtime); err != nil {
+					return unitResult{}, err
+				}
+				fallbackEc2Op = core.Ec2RuntimeOperation(&runtime)
+			}
+		}
+		if _, err := insertCreateIntent(tx, &sessionCopy, false, fallbackEc2Op); err != nil {
 			return unitResult{}, err
 		}
 		if err := recordChildAccounting(tx, &subagentCopy, category); err != nil {
@@ -457,6 +499,9 @@ func RegisterSubagentWithStartupAdmitted(session *core.SessionRecord, subagent *
 	}
 	if existing != nil {
 		return *existing, false, nil
+	}
+	if registerProject != nil {
+		session.BundleID = sessionCopy.BundleID
 	}
 	return subagentCopy, true, nil
 }
@@ -3990,18 +4035,32 @@ func ContainerSettingsBaselineOf(record *core.SessionRecord) ContainerSettingsBa
 // suggestions are written in the transaction that accepts the settings, so a
 // refused save leaves them as they were.
 type ValidatedContainerSettings struct {
-	Change           core.ContainerSettingsChange
-	Baseline         ContainerSettingsBaseline
-	MountHistoryHost *string
+	// AppliedSize is set only after a live resize. Clearing the override
+	// can still apply a concrete target default.
+	AppliedSize           core.SessionResourceAllocation
+	CompletingContainerID string
+	UnconfirmedResize     *core.SessionResourceAllocationContainer
+	Change                core.ContainerSettingsChange
+	Baseline              ContainerSettingsBaseline
+	MountHistoryHost      *string
 }
 
 // clone copies what the writer goroutine reads, so the caller's slices can
 // change once the write is submitted.
 func (s ValidatedContainerSettings) clone() ValidatedContainerSettings {
-	s.Change.Mounts = slices.Clone(s.Change.Mounts)
-	s.Change.ForgottenMountSources = slices.Clone(s.Change.ForgottenMountSources)
+	if s.UnconfirmedResize != nil {
+		size := *s.UnconfirmedResize
+		s.UnconfirmedResize = &size
+	}
+	s.Change = cloneSettingsChange(s.Change)
 	s.Baseline.Mounts = slices.Clone(s.Baseline.Mounts)
 	return s
+}
+
+func cloneSettingsChange(change core.ContainerSettingsChange) core.ContainerSettingsChange {
+	change.Mounts = slices.Clone(change.Mounts)
+	change.ForgottenMountSources = slices.Clone(change.ForgottenMountSources)
+	return change
 }
 
 // writeValidatedContainerSettings writes settings and their directory
@@ -4009,7 +4068,10 @@ func (s ValidatedContainerSettings) clone() ValidatedContainerSettings {
 // validated against. It is the one write of validated settings, for a save
 // and for an upgrade that applies them.
 func writeValidatedContainerSettings(tx *Transaction, record *core.SessionRecord, settings *ValidatedContainerSettings, updatedAt string) ([]string, error) {
-	if err := requireContainerSettingsBaseline(record, settings.Baseline); err != nil {
+	if record.PendingContainerResize() != nil {
+		return nil, containerSettingsChanged()
+	}
+	if err := RequireContainerSettingsBaseline(record, settings.Baseline); err != nil {
 		return nil, err
 	}
 	if err := writeContainerSettings(tx, record.ID, settings.Change.ResourceAllocation, settings.Change.Mounts, updatedAt); err != nil {
@@ -4026,24 +4088,47 @@ func writeValidatedContainerSettings(tx *Transaction, record *core.SessionRecord
 	return rememberSourcesIn(tx, host, sources, settings.Change.ForgottenMountSources)
 }
 
-// requireContainerSettingsBaseline refuses a write whose validation read a
+func containerSettingsChanged() error {
+	return core.RefusalPreconditionf("container settings changed while saving; review them and save again")
+}
+
+// RequireContainerSettingsBaseline refuses a write whose validation read a
 // record that has changed since. An absent directory list equals an empty
 // one; the order of directories counts, because the write stores it.
-func requireContainerSettingsBaseline(record *core.SessionRecord, baseline ContainerSettingsBaseline) error {
+func RequireContainerSettingsBaseline(record *core.SessionRecord, baseline ContainerSettingsBaseline) error {
 	if record.TargetTemplateID != baseline.TargetTemplateID ||
 		!reflect.DeepEqual(record.ResourceAllocation, baseline.ResourceAllocation) ||
 		!slices.Equal(record.AdditionalMounts, baseline.Mounts) {
-		return core.RefusalPreconditionf("container settings changed while saving; review them and save again")
+		return containerSettingsChanged()
 	}
 	return nil
 }
 
-// SetSessionContainerSettings changes only the per-session container
-// provisioning inputs: the size overrides and the attached directories, and
-// the host's directory suggestions with them. Everything else the session
-// row owns is left to its own writer. A nil allocation clears the size
-// override. It refuses when the record no longer matches the baseline the
-// settings were validated against.
+// RequireNoContainerSettingsRestart checks for a pending Restart before a
+// live resize. The settings transaction repeats the check before saving.
+func RequireNoContainerSettingsRestart(sessionID string) error {
+	connection, err := openReader(DatabasePath())
+	if err != nil {
+		return err
+	}
+	defer connection.Close()
+	return requireNoContainerSettingsRestart(connection, sessionID)
+}
+
+func requireNoContainerSettingsRestart(connection Queryer, sessionID string) error {
+	var restarting bool
+	if err := connection.QueryRow("SELECT EXISTS(SELECT 1 FROM session_restart_intents WHERE session_id = ?1)", sessionID).Scan(&restarting); err != nil {
+		return err
+	}
+	if restarting {
+		return core.RefusalPreconditionf("finish Restart or suspend the session before changing container settings")
+	}
+	return nil
+}
+
+// SetSessionContainerSettings saves the provisioning inputs and directory
+// suggestions against the validated baseline. A live resize also updates the
+// applied size in the same transaction.
 // It returns the written mount history, or nil when history was untouched.
 func SetSessionContainerSettings(sessionID string, settings ValidatedContainerSettings, updatedAt string) ([]string, error) {
 	settings = settings.clone()
@@ -4052,10 +4137,123 @@ func SetSessionContainerSettings(sessionID string, settings ValidatedContainerSe
 	})
 }
 
+// BeginContainerResize reserves capacity and records the edit before dispatch.
+func BeginContainerResize(sessionID string, baseline ContainerSettingsBaseline, size core.SessionResourceAllocationContainer, pending core.PendingContainerResize) error {
+	baseline.Mounts = slices.Clone(baseline.Mounts)
+	pending.Change = cloneSettingsChange(pending.Change)
+	_, err := submitDatabaseWrite("begin_container_resize", func(*Connection) ([]string, error) {
+		return nil, beginContainerResizeTo(DatabasePath(), sessionID, baseline, size, pending)
+	})
+	return err
+}
+
+func beginContainerResizeTo(path, sessionID string, baseline ContainerSettingsBaseline, size core.SessionResourceAllocationContainer, pending core.PendingContainerResize) error {
+	_, err := updateSessionContainerSettingsTo(path, sessionID, func(tx *Transaction, record *core.SessionRecord) ([]string, error) {
+		if err := requireNoContainerSettingsRestart(tx, sessionID); err != nil {
+			return nil, err
+		}
+
+		if err := RequireContainerSettingsBaseline(record, baseline); err != nil {
+			return nil, err
+		}
+		applied, err := resizeSnapshot(record, nil)
+		if err != nil {
+			return nil, err
+		}
+		if applied.UnconfirmedResize != nil {
+			return nil, containerSettingsChanged()
+		}
+		applied.PendingResize = &pending
+		applied.UnconfirmedResize = &size
+		return nil, nil
+	}, true)
+	return err
+}
+
+// ContainerResizeFailure keeps the charge only when an engine update
+// could still affect this container.
+type ContainerResizeFailure struct {
+	Notice      core.Refusal
+	Unconfirmed bool
+}
+
+// EndContainerResize stops retries and records a failure notice together.
+func EndContainerResize(sessionID string, pending core.PendingContainerResize, failure ContainerResizeFailure) error {
+	pending.Change = cloneSettingsChange(pending.Change)
+	_, err := submitDatabaseWrite("end_container_resize", func(*Connection) ([]string, error) {
+		return nil, endContainerResizeTo(DatabasePath(), sessionID, pending, failure)
+	})
+	return err
+}
+
+func endContainerResizeTo(path, sessionID string, pending core.PendingContainerResize, failure ContainerResizeFailure) error {
+	_, err := updateSessionContainerSettingsTo(path, sessionID, func(tx *Transaction, record *core.SessionRecord) ([]string, error) {
+		applied, err := resizeSnapshot(record, &pending)
+		if err != nil {
+			return nil, err
+		}
+		applied.PendingResize = nil
+		if !failure.Unconfirmed {
+			applied.UnconfirmedResize = nil
+		}
+		words := failure.Notice.Words()
+		_, err = insertSessionNotice(tx, sessionID, words.English(), &words)
+		return nil, err
+	}, true)
+	return err
+}
+
+func resizeSnapshot(record *core.SessionRecord, expected *core.PendingContainerResize) (*core.ContainerSettings, error) {
+	if record.TargetRuntime == nil || record.TargetRuntime.ContainerSettings == nil {
+		return nil, errors.New("the container no longer has recorded settings")
+	}
+	applied := record.TargetRuntime.ContainerSettings
+	actual := applied.PendingResize
+	if actual == nil && expected == nil {
+		return applied, nil
+	}
+	if actual != nil && expected != nil && applied.UnconfirmedResize != nil &&
+		actual.ContainerID == expected.ContainerID && actual.Change.Equal(expected.Change) {
+		return applied, nil
+	}
+	return nil, containerSettingsChanged()
+}
+
 func setSessionContainerSettingsTo(path string, sessionID string, settings *ValidatedContainerSettings, updatedAt string) ([]string, error) {
 	if isRustBlank(updatedAt) {
 		return nil, errors.New("session update timestamp is empty")
 	}
+	var pending *core.PendingContainerResize
+	if settings.CompletingContainerID != "" {
+		pending = &core.PendingContainerResize{ContainerID: settings.CompletingContainerID, Change: settings.Change}
+	}
+	// A pending edit whose container disappeared becomes a deferred save.
+	// Clear its charge and commit the desired settings in one transaction.
+	writeRuntime := settings.AppliedSize != nil || pending != nil
+	return updateSessionContainerSettingsTo(path, sessionID, func(tx *Transaction, record *core.SessionRecord) ([]string, error) {
+		if err := requireNoContainerSettingsRestart(tx, sessionID); err != nil {
+			return nil, err
+		}
+
+		if writeRuntime {
+			applied, err := resizeSnapshot(record, pending)
+			if err != nil {
+				return nil, err
+			}
+			if settings.AppliedSize != nil {
+				if pending != nil && settings.AppliedSize != *applied.UnconfirmedResize {
+					return nil, containerSettingsChanged()
+				}
+				applied.ResourceAllocation = settings.AppliedSize
+			}
+			applied.PendingResize = nil
+			applied.UnconfirmedResize = settings.UnconfirmedResize
+		}
+		return writeValidatedContainerSettings(tx, record, settings, updatedAt)
+	}, writeRuntime)
+}
+
+func updateSessionContainerSettingsTo(path, sessionID string, edit func(*Transaction, *core.SessionRecord) ([]string, error), writeRuntime bool) ([]string, error) {
 	connection, err := open(path)
 	if err != nil {
 		return nil, err
@@ -4066,13 +4264,6 @@ func setSessionContainerSettingsTo(path string, sessionID string, settings *Vali
 		return nil, err
 	}
 	defer tx.Rollback()
-	var restarting bool
-	if err := tx.QueryRow("SELECT EXISTS(SELECT 1 FROM session_restart_intents WHERE session_id = ?1)", sessionID).Scan(&restarting); err != nil {
-		return nil, err
-	}
-	if restarting {
-		return nil, core.RefusalPreconditionf("finish Restart or suspend the session before changing container settings")
-	}
 	record, err := loadSessionWith(tx, sessionID, sessionsRootFor(path))
 	if err != nil {
 		return nil, err
@@ -4080,9 +4271,21 @@ func setSessionContainerSettingsTo(path string, sessionID string, settings *Vali
 	if record == nil {
 		return nil, fmt.Errorf("unknown session %s", sessionID)
 	}
-	history, err := writeValidatedContainerSettings(tx, record, settings, updatedAt)
+	history, err := edit(tx, record)
 	if err != nil {
 		return nil, err
+	}
+	if writeRuntime {
+		encoded, err := optionalJSONColumn(record.TargetRuntime)
+		if err != nil {
+			return nil, err
+		}
+		if err := updateOneSession(tx, sessionID, "UPDATE sessions SET target_runtime_json=?2 WHERE session_id=?1", sessionID, encoded); err != nil {
+			return nil, err
+		}
+		if err := captureSessionEnvironment(tx, record, nil); err != nil {
+			return nil, err
+		}
 	}
 	return history, tx.Commit()
 }

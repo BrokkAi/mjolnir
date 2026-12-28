@@ -1331,7 +1331,7 @@ func (r *DurableRelay) submitCommandInner(commandID string, command core.RelayCo
 		}
 		event := delivery.Event
 		if strings.TrimSpace(event.Key) == "" ||
-			len(event.Key) > 1024 ||
+			len(event.Key) > core.RelayMailboxKeyByteBudget ||
 			strings.TrimSpace(event.Source) == "" ||
 			!event.HasRenderableContent() {
 			return invalidRequest("mailbox event key, source, and content are required")

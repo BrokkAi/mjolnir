@@ -2,7 +2,6 @@ package worker
 
 import (
 	"context"
-	"maps"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
@@ -14,15 +13,9 @@ import (
 // The preparation owns the runtime lease for the whole call, so preparation
 // and the supervisor that later uses the same runtime never overlap.
 func PrepareManagedHarness(ctx context.Context, config core.WorkerLaunchConfig) error {
-	environment := maps.Clone(config.TargetEnvironment)
-	if environment == nil {
-		environment = map[string]string{}
-	}
-	removeEnvKey(environment, core.SessionNitroMbxEnv)
-	removeEnvKey(environment, core.SessionGitConfigIncludePath)
-	applyEnvOverrides(environment, config.Environment)
-	removeEnvKey(environment, core.SessionGitConfigIncludePath)
-	config.Environment = environment
+	config.Environment = launchOverrides(&config)
+	removeEnvKey(config.Environment, core.SessionNitroMbxEnv)
+	removeEnvKey(config.Environment, core.SessionGitConfigIncludePath)
 	if config.RequiresHarnessPreparation() {
 		prepared, err := PrepareHarnessLaunch(ctx, config.Harness, config.HarnessRuntime, config.ExecutionPolicy, primarySupervisorSpec(&config))
 		if err != nil {

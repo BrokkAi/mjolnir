@@ -37,7 +37,17 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
 	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
+	"github.com/BrokkAi/mjolnir/go/internal/workerbin"
 )
+
+func TestMain(m *testing.M) {
+	// Fixtures install this test binary as a session's worker, so it runs
+	// worker commands as the worker does and never runs its suite for one.
+	if len(os.Args) >= 2 && os.Args[1] == "worker" {
+		os.Exit(workerbin.Main())
+	}
+	os.Exit(sessionruntime.RunWithAWSHelperFixture(m.Run))
+}
 
 // preemptActiveLifecycle is `RuntimeState::preempt_active_lifecycle`, a
 // `cfg(test)` item of resume.rs: cancel any in-flight lifecycle for the

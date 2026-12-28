@@ -118,3 +118,95 @@ func TestRetiredContainersAreChargedToTheHostTheyWereCreatedOn(t *testing.T) {
 		t.Fatalf("charges = %+v, want %+v", got, want)
 	}
 }
+
+func TestRetiredContainerKeepsPendingResizeUntilReclaimed(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		applied core.SessionResourceAllocation
+	}{
+		{"known", dtContainerAllocation(6, 4<<30)},
+		{"unknown", nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "controller.sqlite")
+			record := CheckpointTestSession("11111111111111111111111111111111")
+			record.Target = core.TargetLocatorLocalPodman{ContainerID: "one", WorkspaceStorage: core.PodmanWorkspaceLocatorContainerLayer{}}
+			record.ResourceAllocation = dtContainerAllocation(2, 4<<30)
+			runtime := core.TargetRuntimeSettingsFromTemplate(core.TargetTemplateLocalPodman{})
+			runtime.ContainerSettings = &core.ContainerSettings{ResourceAllocation: tc.applied}
+			record.TargetRuntime = &runtime
+			dtOK(t, SaveSessionTo(path, &record))
+			pending := core.PendingContainerResize{ContainerID: "one", Change: core.ContainerSettingsChange{ResourceAllocation: record.ResourceAllocation}}
+			dtOK(t, beginContainerResizeTo(path, record.ID, ContainerSettingsBaselineOf(&record), core.SessionResourceAllocationContainer{Cpus: 4, MemoryBytes: 12 << 30}, pending))
+			failure := core.RefusalPreconditionf("resize failed")
+			dtOK(t, endContainerResizeTo(path, record.ID, pending, ContainerResizeFailure{Notice: failure, Unconfirmed: true}))
+			loaded := dtSessionOf(dtMust(LoadStateFrom(path)), record.ID)
+			if loaded.TargetRuntime.ContainerSettings.PendingResize != nil {
+				t.Fatal("ambiguous resize left retry enabled")
+			}
+
+			connection := dtMust(open(path))
+			defer connection.Close()
+			dtExec(t, connection, "UPDATE sessions SET harness_kind='retired-harness'")
+			charges := *dtMust(retiredContainerAllocationsWith(connection, record.ID))
+			if len(charges) != 1 {
+				t.Fatalf("retired charges = %+v", charges)
+			}
+			if tc.applied != nil {
+				dtEqual(t, charges[0].Allocation, dtContainerAllocation(6, 12<<30))
+			} else {
+				total := core.HostContainerSize{Cpus: 32, MemoryBytes: 64 << 30}
+				pool := core.ComputeHostContainerCapacity(total, true, core.LocalCapacityHostID, nil, nil, nil, charges)
+				if !pool.Complete || pool.Committed != (core.HostContainerSize{Cpus: 4}) {
+					t.Errorf("pool capacity = %+v, want only 4 pending CPUs charged", pool)
+				}
+				if core.ComputeHostContainerCapacity(total, false, core.LocalCapacityHostID, nil, nil, nil, charges).Complete {
+					t.Error("unknown applied RAM was counted as known")
+				}
+			}
+			dtExec(t, connection, "UPDATE environments SET phase='reclaimed'")
+			if remaining := *dtMust(retiredContainerAllocationsWith(connection, record.ID)); len(remaining) != 0 {
+				t.Fatalf("charges after reclaim = %+v", remaining)
+			}
+		})
+	}
+}
+
+// An interrupted move can leave two containers owned by one retired session.
+func TestRetiredContainersUseTheirOwnEnvironmentSettings(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "controller.sqlite")
+	record := CheckpointTestSession("11111111111111111111111111111111")
+	storage := core.PodmanWorkspaceLocatorContainerLayer{}
+	record.Target = core.TargetLocatorLocalPodman{ContainerID: "one", WorkspaceStorage: storage}
+	record.ResourceAllocation = dtContainerAllocation(2, 4<<30)
+	dtOK(t, SaveSessionTo(path, &record))
+
+	connection := dtMust(open(path))
+	defer connection.Close()
+	tx := dtMust(connection.BeginWith(TransactionImmediate))
+	defer tx.Rollback()
+	runtime := core.TargetRuntimeSettingsFromTemplate(core.TargetTemplateLocalPodman{})
+	runtime.ContainerSettings = &core.ContainerSettings{
+		ResourceAllocation: dtContainerAllocation(3, 6<<30),
+		UnconfirmedResize:  &core.SessionResourceAllocationContainer{Cpus: 1, MemoryBytes: 10 << 30},
+	}
+	record.TargetRuntime = &runtime
+	record.Target = core.TargetLocatorLocalPodman{ContainerID: "two", WorkspaceStorage: storage}
+	placement := EnvironmentPlacementFromSession(&record)
+	dtOK(t, insertEnvironment(tx, "second", record.ID, &placement))
+	dtMust(storeWorker(tx, "second", record.ID, record.TargetTemplateID, &runtime, record.Target, nil))
+	dtOK(t, tx.Commit())
+	dtExec(t, connection, "UPDATE sessions SET harness_kind='retired-harness'")
+	capacity := func() core.HostContainerCapacity {
+		charges := *dtMust(retiredContainerAllocationsWith(connection, record.ID))
+		total := core.HostContainerSize{Cpus: 32, MemoryBytes: 64 << 30}
+		return core.ComputeHostContainerCapacity(total, false, core.LocalCapacityHostID, nil, nil, nil, charges)
+	}
+	if got := capacity(); !got.Complete || got.Committed != (core.HostContainerSize{Cpus: 5, MemoryBytes: 14 << 30}) {
+		t.Fatalf("capacity across environments = %+v", got)
+	}
+	dtExec(t, connection, "UPDATE environments SET placement_json=json_set(placement_json, '$.runtime', 42) WHERE environment_id='second'")
+	if capacity().Complete {
+		t.Fatal("unreadable environment runtime was counted as a known size")
+	}
+}

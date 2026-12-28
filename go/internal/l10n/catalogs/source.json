@@ -2887,6 +2887,11 @@
         "internal/setup/doctor_ssh.go"
       ]
     },
+    "%s It failed with: %s": {
+      "in": [
+        "internal/server/server_api_sessions.go"
+      ]
+    },
     "%s It was rebuilt after daemon %d started, which froze the copy it serves.": {
       "in": [
         "internal/setup/doctor.go"
@@ -3178,6 +3183,11 @@
     "%s does not offer the %s mode here": {
       "in": [
         "internal/worker/acp_session_config.go"
+      ]
+    },
+    "%s does not support Mjolnir delegation. Choose an orchestrator profile that supports delegation.": {
+      "in": [
+        "internal/controller/controller_subagents.go"
       ]
     },
     "%s does not support Nitro Enclaves": {
@@ -4542,6 +4552,11 @@
     "A checkpoint does not preserve the whole environment.": {
       "in": [
         "internal/tui/dialogs_render.go"
+      ]
+    },
+    "A container resize is in progress. Wait for it to finish before changing the container.": {
+      "in": [
+        "internal/core/state_target_runtime.go"
       ]
     },
     "A container upgrade needs your acknowledgment that state in the container's writable layer may be lost.": {
@@ -6609,6 +6624,11 @@
         "internal/controller/controller_lifecycle.go"
       ]
     },
+    "Cleanup of this session has begun with its container upgrade kept, so the session cannot be resumed, restarted, moved or upgraded. Finish removing it with `%s`.": {
+      "in": [
+        "internal/core/state.go"
+      ]
+    },
     "Cleanup of this session has begun with its container upgrade kept, so the session cannot be resumed, restarted, moved or upgraded. Finish removing it with `mj destroy --session %s`.": {
       "in": [
         "internal/core/state.go"
@@ -7068,6 +7088,7 @@
     },
     "Container settings": {
       "in": [
+        "internal/daemon/daemon_container_upgrade.go",
         "internal/tui/actions.go"
       ]
     },
@@ -7091,7 +7112,7 @@
         "internal/cli/main.go"
       ]
     },
-    "Container settings saved for %s; applies when it is next recreated.": {
+    "Container settings saved for %s.": {
       "in": [
         "internal/cli/dashboard_io.go"
       ]
@@ -8638,6 +8659,11 @@
         "internal/cli/acp.go"
       ]
     },
+    "Destroy has already begun. Finish removing this session with `%s`.": {
+      "in": [
+        "internal/core/state.go"
+      ]
+    },
     "Destroy has already begun. Finish removing this session with `mj destroy --session %s`.": {
       "in": [
         "internal/core/state.go"
@@ -9161,6 +9187,11 @@
         "internal/daemon/daemon_ec2_admission.go"
       ]
     },
+    "EC2 host %s record %s is missing; restore the record before using this target": {
+      "in": [
+        "internal/daemon/daemon_ec2_admission.go"
+      ]
+    },
     "EC2 host fencing skipped because another operation owns these sessions: %s": {
       "in": [
         "internal/daemon/daemon_ec2_fence.go"
@@ -9169,6 +9200,11 @@
     "EC2 host record %s conflicts with recorded termination metadata: %s": {
       "in": [
         "internal/daemon/daemon_ec2_admission.go"
+      ]
+    },
+    "EC2 host replacement for target %s is in progress; retry shortly or choose another target": {
+      "in": [
+        "internal/core/ec2_records.go"
       ]
     },
     "EC2 is waiting for IAM instance profile %s to propagate. Retrying in %s.": {
@@ -10579,7 +10615,7 @@
         "internal/client/settings_schema.go"
       ]
     },
-    "Grouped shows the latest 6 calls in order. Expand the list to see earlier calls. Inline shows each call with its command and output, like Codex.": {
+    "Grouped shows the latest 4 calls in order. Expand the list to see earlier calls. Inline shows each call with its command and output, like Codex.": {
       "in": [
         "internal/client/settings_schema.go"
       ]
@@ -10686,6 +10722,7 @@
     },
     "Have systemd delegate the controllers to user sessions: create `/etc/systemd/system/user@.service.d/80-delegate.conf` containing `[Service]` and `Delegate=pids memory cpu`, run `sudo systemctl daemon-reload`, then log in again.": {
       "in": [
+        "internal/targets/targets_container_resize.go",
         "internal/targets/targets_preflight.go"
       ]
     },
@@ -12921,6 +12958,11 @@
         "internal/workerlaunch/worker_launch.go"
       ]
     },
+    "Mute Activity updates, answers, work completions, and terminal alerts. Decisions and input prompts still show in Notifications.": {
+      "in": [
+        "internal/tui/actions.go"
+      ]
+    },
     "NAME": {
       "in": [
         "internal/cli/api_commands.go"
@@ -15065,7 +15107,8 @@
     },
     "Project %s changed while the session was starting, so no session was created. Start the session again.": {
       "in": [
-        "internal/controller/controller.go"
+        "internal/controller/controller.go",
+        "internal/controller/project_launch.go"
       ]
     },
     "Project %s is no longer configured.": {
@@ -16088,11 +16131,6 @@
     "Repairing Git tracking…": {
       "in": [
         "internal/cli/dashboard_actions.go"
-      ]
-    },
-    "Replace the container where supported, or save for its next creation.": {
-      "in": [
-        "internal/tui/dialogs_container.go"
       ]
     },
     "Replace the file if it already exists": {
@@ -17807,6 +17845,11 @@
         "internal/server/server_handlers.go"
       ]
     },
+    "Session created. Mjolnir couldn't confirm that project %s was saved to settings. Check your saved projects before the next launch.": {
+      "in": [
+        "internal/controller/project_launch.go"
+      ]
+    },
     "Session environment": {
       "in": [
         "internal/setup/doctor.go"
@@ -18424,6 +18467,11 @@
     "Simple mode has no launch recipe; run `mj simple` again.": {
       "in": [
         "internal/tui/go.go"
+      ]
+    },
+    "Size changes can apply live. Changing mounts or removing limits may replace the container. Other changes may wait until recreation.": {
+      "in": [
+        "internal/tui/dialogs_container.go"
       ]
     },
     "Size of /dev/shm inside the container (for example \"16g\" or \"2048m\"). Useful for multi-GPU PyTorch/NCCL workloads; leave blank for the engine default.": {
@@ -19469,6 +19517,11 @@
         "internal/tui/session_usage_report.go"
       ]
     },
+    "Target %s changed where the project directory is resolved. Check the target and retry the request.": {
+      "in": [
+        "internal/server/server_api_sessions.go"
+      ]
+    },
     "Target %s clones the repository itself and takes no project directory.": {
       "in": [
         "internal/controller/controller_create_project.go"
@@ -19476,7 +19529,9 @@
     },
     "Target %s configuration changed during launch admission": {
       "in": [
-        "internal/daemon/daemon_capacity.go"
+        "internal/controller/project_launch.go",
+        "internal/daemon/daemon_capacity.go",
+        "internal/daemon/daemon_create.go"
       ]
     },
     "Target %s environment": {
@@ -20015,6 +20070,21 @@
         "internal/tui/dialogs_render.go"
       ]
     },
+    "The container is gone and the new size could not be saved. Save the settings again.": {
+      "in": [
+        "internal/daemon/daemon_container_upgrade.go"
+      ]
+    },
+    "The container is using %d bytes. Free memory or choose a higher limit.": {
+      "in": [
+        "internal/targets/targets_container_resize.go"
+      ]
+    },
+    "The container limits changed, but the new size could not be saved. Save the settings again.": {
+      "in": [
+        "internal/daemon/daemon_container_upgrade.go"
+      ]
+    },
     "The container of this session no longer exists, and there is no recovery copy to resume from. Start a new session to continue the work.": {
       "in": [
         "internal/controller/controller_subagent_park.go"
@@ -20061,6 +20131,11 @@
       ]
     },
     "The container settings or their preservation check changed since you confirmed them. Review the settings again.": {
+      "in": [
+        "internal/daemon/daemon_container_upgrade.go"
+      ]
+    },
+    "The container size change could not be confirmed. Save the settings again.": {
       "in": [
         "internal/daemon/daemon_container_upgrade.go"
       ]
@@ -20693,6 +20768,11 @@
         "internal/controller/controller_recovery_scan.go"
       ]
     },
+    "The session no longer owns a supported container. The pending size change was discarded.": {
+      "in": [
+        "internal/daemon/daemon_container_upgrade.go"
+      ]
+    },
     "The session placement changed during suspension preparation; retry the suspension.": {
       "in": [
         "internal/daemon/daemon_close.go"
@@ -21320,6 +21400,11 @@
         "internal/tui/dialogs_render.go"
       ]
     },
+    "This session failed, so it has no running agent to restart. Resume it with `%s`.": {
+      "in": [
+        "internal/core/state.go"
+      ]
+    },
     "This session failed, so it has no running agent to restart. Resume it with `mj resume --session %s`.": {
       "in": [
         "internal/core/state.go"
@@ -21355,6 +21440,11 @@
         "internal/tui/wizards_dashboard_new_session.go"
       ]
     },
+    "This session is not running and cannot be resumed, so it has no agent to restart. Remove it with `%s`.": {
+      "in": [
+        "internal/core/state.go"
+      ]
+    },
     "This session is not running and cannot be resumed, so it has no agent to restart. Remove it with `mj destroy --session %s`.": {
       "in": [
         "internal/core/state.go"
@@ -21378,6 +21468,11 @@
     "This session is suspended, so Restart cannot continue. Resume the session to continue from its latest recovery copy.": {
       "in": [
         "internal/controller/controller_subagent_park.go"
+      ]
+    },
+    "This session is suspended, so it has no running agent to restart. Resume it with `%s`.": {
+      "in": [
+        "internal/core/state.go"
       ]
     },
     "This session is suspended, so it has no running agent to restart. Resume it with `mj resume --session %s`.": {
@@ -21455,6 +21550,11 @@
         "internal/tui/resume.go"
       ]
     },
+    "This session was lost, so it has no running agent to restart. Resume it with `%s`.": {
+      "in": [
+        "internal/core/state.go"
+      ]
+    },
     "This session was lost, so it has no running agent to restart. Resume it with `mj resume --session %s`.": {
       "in": [
         "internal/core/state.go"
@@ -21476,6 +21576,11 @@
       ]
     },
     "This session's container upgrade is in progress. Wait for it to finish.": {
+      "in": [
+        "internal/core/state.go"
+      ]
+    },
+    "This session's container upgrade stopped after it committed, and its source and storage are kept. Retry the upgrade, or remove the session with `%s`.": {
       "in": [
         "internal/core/state.go"
       ]
@@ -21724,11 +21829,6 @@
       ]
     },
     "Toggle transcript rendering": {
-      "in": [
-        "internal/tui/actions.go"
-      ]
-    },
-    "Toggle whether this session raises bell, desktop, and push notifications. Its attention state still renders.": {
       "in": [
         "internal/tui/actions.go"
       ]
@@ -23277,6 +23377,11 @@
         "internal/core/config_harness.go"
       ]
     },
+    "`local_project` requires `project_directory` without `bundle_id`": {
+      "in": [
+        "internal/server/server_api_sessions.go"
+      ]
+    },
     "`loginctl` exited with status %d: %s": {
       "in": [
         "internal/targets/targets_preflight.go"
@@ -24561,6 +24666,16 @@
         "internal/server/server_validation.go"
       ]
     },
+    "container sessions need at least %d CPUs": {
+      "in": [
+        "internal/core/state.go"
+      ]
+    },
+    "container sessions need at least %d GiB of RAM": {
+      "in": [
+        "internal/core/state.go"
+      ]
+    },
     "container sessions require an explicit CPU and RAM allocation; choose a size before continuing": {
       "in": [
         "internal/daemon/daemon_capacity.go"
@@ -24568,6 +24683,7 @@
     },
     "container settings changed while saving; review them and save again": {
       "in": [
+        "internal/daemon/daemon_container_upgrade.go",
         "internal/store/database_sessions.go"
       ]
     },
@@ -24729,7 +24845,7 @@
     },
     "could not resolve GitHub App installation for bundle %s: %v": {
       "in": [
-        "internal/server/server_api_sessions.go"
+        "internal/daemon/daemon_create.go"
       ]
     },
     "could not resolve the network repository; check its remote URL, authentication, connectivity, and default branch. Repositories without network remotes require a raw local session": {
@@ -29910,6 +30026,11 @@
         "internal/core/config.go"
       ]
     },
+    "target %s EC2 Spot host was terminated or replaced; choose another target such as localhost": {
+      "in": [
+        "internal/daemon/daemon_ec2_admission.go"
+      ]
+    },
     "target %s has enabled = %s; write true or false": {
       "in": [
         "internal/core/config.go"
@@ -31227,17 +31348,7 @@
         "internal/server/server_api_turns.go"
       ]
     },
-    "this session failed before it saved a checkpoint, so it cannot take a prompt or be resumed. It failed with: %s": {
-      "in": [
-        "internal/server/server_api_turns.go"
-      ]
-    },
-    "this session failed before it saved a checkpoint, so it cannot take a prompt or be resumed; remove it with `mj destroy --session %s`.": {
-      "in": [
-        "internal/server/server_api_turns.go"
-      ]
-    },
-    "this session failed before it saved a checkpoint, so it cannot take a prompt or be resumed; remove it with `mj destroy --session %s`. It failed with: %s": {
+    "this session failed before it saved a checkpoint, so it cannot take a prompt or be resumed; remove it with `%s`.": {
       "in": [
         "internal/server/server_api_turns.go"
       ]
@@ -31247,37 +31358,17 @@
         "internal/server/server_api_turns.go"
       ]
     },
-    "this session failed, so it cannot take a prompt. It failed with: %s": {
+    "this session failed, so it cannot take a prompt; remove it with `%s`.": {
       "in": [
         "internal/server/server_api_turns.go"
       ]
     },
-    "this session failed, so it cannot take a prompt; remove it with `mj destroy --session %s`.": {
+    "this session failed, so it cannot take a prompt; resume it with `%s` or remove it with `%s`.": {
       "in": [
         "internal/server/server_api_turns.go"
       ]
     },
-    "this session failed, so it cannot take a prompt; remove it with `mj destroy --session %s`. It failed with: %s": {
-      "in": [
-        "internal/server/server_api_turns.go"
-      ]
-    },
-    "this session failed, so it cannot take a prompt; resume it with `mj resume --session %s` or remove it with `mj destroy --session %s`.": {
-      "in": [
-        "internal/server/server_api_turns.go"
-      ]
-    },
-    "this session failed, so it cannot take a prompt; resume it with `mj resume --session %s` or remove it with `mj destroy --session %s`. It failed with: %s": {
-      "in": [
-        "internal/server/server_api_turns.go"
-      ]
-    },
-    "this session failed, so it cannot take a prompt; resume it with `mj resume --session %s`.": {
-      "in": [
-        "internal/server/server_api_turns.go"
-      ]
-    },
-    "this session failed, so it cannot take a prompt; resume it with `mj resume --session %s`. It failed with: %s": {
+    "this session failed, so it cannot take a prompt; resume it with `%s`.": {
       "in": [
         "internal/server/server_api_turns.go"
       ]
@@ -31287,17 +31378,7 @@
         "internal/server/server_api_sessions.go"
       ]
     },
-    "this session has no checkpoint to resume from, because it failed before it saved one. It failed with: %s": {
-      "in": [
-        "internal/server/server_api_sessions.go"
-      ]
-    },
-    "this session has no checkpoint to resume from, because it failed before it saved one. Remove it with `mj destroy --session %s`.": {
-      "in": [
-        "internal/server/server_api_sessions.go"
-      ]
-    },
-    "this session has no checkpoint to resume from, because it failed before it saved one. Remove it with `mj destroy --session %s`. It failed with: %s": {
+    "this session has no checkpoint to resume from, because it failed before it saved one. Remove it with `%s`.": {
       "in": [
         "internal/server/server_api_sessions.go"
       ]
@@ -31307,7 +31388,7 @@
         "internal/server/server_api_sessions.go"
       ]
     },
-    "this session has no checkpoint to resume from. Remove it with `mj destroy --session %s`.": {
+    "this session has no checkpoint to resume from. Remove it with `%s`.": {
       "in": [
         "internal/server/server_api_sessions.go"
       ]

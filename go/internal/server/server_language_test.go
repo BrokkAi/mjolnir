@@ -23,6 +23,7 @@ import (
 // and in English for no language or one no catalog serves, which is what
 // every older client reads.
 func TestRefusalsAreWordedInTheLanguageOfEachRequest(t *testing.T) {
+	t.Setenv(core.InstanceEnv, "")
 	refuse := func(context.Context, *serverState, *http.Request) (*Response, error) {
 		return nil, core.RefusalPreconditionf("Settings").WithCode("test_refusal")
 	}
@@ -359,5 +360,49 @@ func TestUpgradeRecoveryRefusal(t *testing.T) {
 		if got.Message != core.ContainerUpgradeInProgressRefusal().Message() {
 			t.Errorf("transition: %q", got.Message)
 		}
+	}
+}
+
+func TestFrenchRefusalAdviceUsesNamedInstance(t *testing.T) {
+	t.Setenv(core.InstanceEnv, "-work")
+	fr := l10n.For("fr")
+	const resume = "`mj --instance=-work resume --session session-1`"
+	const destroy = "`mj --instance=-work destroy --session session-1`"
+	check := func(got, want string) {
+		t.Helper()
+		if got != want {
+			t.Errorf("got %q, want %q", got, want)
+		}
+	}
+
+	hold, ok := core.RecoveryHoldFailedDestroy.Refusal("session-1", nil)
+	if !ok {
+		t.Fatal("expected failed destroy to refuse recovery")
+	}
+	check(hold.MessageIn(fr), "L'opération de destruction a déjà commencé. Terminez de supprimer cette session avec "+destroy+".")
+	check(core.RestartRefusal("session-1", core.SessionStateError, false, true).MessageIn(fr),
+		"Cette session a échoué et n'a donc aucun agent en cours d'exécution à redémarrer. Reprenez-la avec "+resume+".")
+	check(core.RestartRefusal("session-1", core.SessionStateError, false, false).MessageIn(fr),
+		"Cette session n'est pas en cours d'exécution et ne peut pas être reprise ; elle n'a donc aucun agent à redémarrer. Supprimez-la avec "+destroy+".")
+
+	for _, detail := range []string{"", " Elle a échoué avec l'erreur : Paramètres"} {
+		s := &ViewerSession{ID: "session-1", Lifecycle: sessionruntime.ViewerLifecycleCategoryFailed}
+		if detail != "" {
+			words := l10n.Msg("Settings")
+			s.LaunchError, s.LaunchErrorWords = ptr(words.English()), &words
+		}
+		s.Capabilities.Destroy = true
+		check(missingResumeSource(s).wordedIn(fr).Message,
+			"cette session n'a aucun point de contrôle à partir duquel reprendre, car elle a échoué avant d'en enregistrer un. Supprimez-la avec "+destroy+"."+detail)
+		check(promptRefusal(s).wordedIn(fr).Message,
+			"cette session a échoué avant d'enregistrer un point de contrôle, elle ne peut donc ni recevoir de prompt ni être reprise ; supprimez-la avec "+destroy+"."+detail)
+
+		const failed = "cette session a échoué, elle ne peut donc pas recevoir de prompt ; "
+		s.HasCheckpoint, s.ResumeSource = true, true
+		check(promptRefusal(s).wordedIn(fr).Message, failed+"supprimez-la avec "+destroy+"."+detail)
+		s.Capabilities.Resume = true
+		check(promptRefusal(s).wordedIn(fr).Message, failed+"reprenez-la avec "+resume+" ou supprimez-la avec "+destroy+"."+detail)
+		s.Capabilities.Destroy = false
+		check(promptRefusal(s).wordedIn(fr).Message, failed+"reprenez-la avec "+resume+"."+detail)
 	}
 }

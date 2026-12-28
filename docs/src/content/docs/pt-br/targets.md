@@ -493,9 +493,8 @@ memorizado para aquele host físico ou com uma base de 4 CPUs e 8 GiB. Marcar
 sessão o tamanho memorizado para o host. O tamanho mínimo aceito é de 2 CPUs e
 4 GiB. A escolha por sessão substitui o valor alternativo. Depois,
 **Configurações do contêiner** edita a mesma alocação em CPUs e GiB inteiros.
-Ela entra em vigor na próxima vez que o contêiner dessa sessão for criado. A
-capacidade do host conta o tamanho aplicado do contêiner em execução até a
-recriação.
+
+Se você alterar apenas o tamanho, o Mjolnir pode atualizar o contêiner Podman ou Docker da própria sessão sem despertar o worker estacionado. Limpar o tamanho personalizado restaura o padrão do destino. Remover todos os limites ou alterar os diretórios anexados pode exigir a confirmação da substituição do contêiner. Se a sessão não tiver contêiner, as configurações serão aplicadas na próxima criação. A capacidade do host considera o tamanho aplicado.
 
 O tipo de instância do host EC2 é escolhido quando o host é criado. Os destinos
 bare usam o host diretamente e não têm limite de recursos do Mjolnir.

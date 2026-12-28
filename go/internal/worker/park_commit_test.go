@@ -167,7 +167,7 @@ func TestAToolRequestAndAParkNeverBothSucceed(t *testing.T) {
 		go func() {
 			<-start
 			request := core.SubagentToolRequest{RequestID: "decision", CreatedAtMs: core.EpochMillis(), Action: core.SubagentToolActionProposeDecision{}}
-			took, _, _, _, err := queue.enqueueMarkedAtOriginWith(request, nil, nil)
+			took, _, _, _, err := queue.enqueueMarkedAtOriginWith(t.Context(), nil, request, nil, nil)
 			accepted <- took && err == nil
 		}()
 		close(start)

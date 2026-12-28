@@ -3110,8 +3110,7 @@ func initializeLaunchEnvironment(config *core.WorkerLaunchConfig, startupDirecto
 	config.TargetEnvironment = targetEnvironment
 	config.Environment = maps.Clone(config.Environment)
 	ConsumeWorkerTelemetry(config)
-	environment := maps.Clone(config.TargetEnvironment)
-	applyEnvOverrides(environment, config.Environment)
+	environment := launchOverrides(config)
 	for _, directive := range append([]string{core.SessionNitroMbxEnv, core.SessionGitConfigIncludePath}, core.JevPrivateEnvironment...) {
 		removeEnvKey(environment, directive)
 	}

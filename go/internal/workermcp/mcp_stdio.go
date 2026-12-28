@@ -14,6 +14,7 @@ package workermcp
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -67,6 +68,9 @@ type MCPServer struct {
 // handle does nothing, so a client that never asked is never sent anything it
 // did not expect.
 type Progress struct {
+	// Explicit cancellation ends both contexts. Input closure ends only
+	// retryCtx so a caller can finish writing and still read its answers.
+	ctx, retryCtx context.Context
 	// token is the request's progress token; hasToken is false when it asked
 	// for none.
 	token    any
@@ -81,7 +85,7 @@ func (p *Progress) Interval() time.Duration { return p.interval }
 // ProgressSilent is a handle that reports nothing, for tests that call a
 // handler directly with no client behind it.
 func ProgressSilent(interval time.Duration) *Progress {
-	return &Progress{interval: interval, emit: func(any) {}}
+	return &Progress{ctx: context.Background(), retryCtx: context.Background(), interval: interval, emit: func(any) {}}
 }
 
 // Notify sends one `notifications/progress`. elapsed is how long the call
@@ -119,6 +123,10 @@ type mcpOutput struct {
 func Serve(reader io.Reader, writer io.Writer, server MCPServer) error {
 	output := &mcpOutput{writer: writer}
 	var calls sync.WaitGroup
+	// Register before the reader takes the next line. A cancellation can
+	// arrive before the call goroutine starts, including during a batch.
+	type callHandle struct{ cancel context.CancelFunc }
+	var active sync.Map
 	lines := bufio.NewReader(reader)
 	err := func() error {
 		// Closing the reader is Rust's drop of the line iterator, which ends
@@ -126,6 +134,10 @@ func Serve(reader io.Reader, writer io.Writer, server MCPServer) error {
 		if closer, ok := reader.(io.Closer); ok {
 			defer closer.Close() //nolint:errcheck // read-only handle
 		}
+		// Stop retries as soon as input ends, before closing the reader
+		// and joining calls that may still be on their first exchange.
+		retryCtx, stopRetries := context.WithCancel(context.Background())
+		defer stopRetries()
 		for {
 			line, ok, err := mcpReadLine(lines)
 			if err != nil {
@@ -145,13 +157,20 @@ func Serve(reader io.Reader, writer io.Writer, server MCPServer) error {
 				continue
 			}
 			request, _ := parsed.(jsonvalue.Object)
-			id, ok := request.Get("id")
-			if !ok {
-				continue
-			}
 			method := ""
 			if value, ok := request.Get("method"); ok {
 				method, _ = value.(string)
+			}
+			id, ok := request.Get("id")
+			if !ok {
+				if method == "notifications/cancelled" {
+					if target, ok := mcpJSONPointer(request, "params", "requestId"); ok {
+						if handle, ok := active.Load(fmt.Sprintf("%T:%v", target, target)); ok {
+							handle.(*callHandle).cancel()
+						}
+					}
+				}
+				continue
 			}
 			var response any
 			switch method {
@@ -186,15 +205,25 @@ func Serve(reader io.Reader, writer io.Writer, server MCPServer) error {
 				params, present := request.Get("params")
 				token, hasToken := mcpJSONPointer(params, "_meta", "progressToken")
 				interval := server.ProgressInterval
+				ctx, cancelCall := context.WithCancel(context.Background())
+				callRetryCtx, cancelRetry := context.WithCancel(retryCtx)
+				key := fmt.Sprintf("%T:%v", id, id)
+				handle := &callHandle{cancel: func() {
+					cancelRetry()
+					cancelCall()
+				}}
+				active.Store(key, handle)
 				calls.Add(1)
 				go func() {
 					defer calls.Done()
+					defer handle.cancel()
+					defer active.CompareAndDelete(key, handle)
 					defer func() {
 						if p := async.CapturePanic(recover()); p != nil {
 							slog.Error("an MCP tool call thread panicked", "panic", p.Error(), "stack", p.Stack)
 						}
 					}()
-					progress := mcpProgressHandle(output, token, hasToken, interval)
+					progress := mcpProgressHandle(ctx, callRetryCtx, output, token, hasToken, interval)
 					structured, isError, err := server.Call(params, present, progress)
 					response := mcpToolResponse(id, structured, isError, err)
 					if err := mcpWriteLine(output, response); err != nil {
@@ -286,8 +315,10 @@ func mcpDebugString(text string) string {
 // mcpProgressHandle binds a progress handle to this server's output stream.
 // Every notification it writes goes through the same lock as a response, so
 // lines never interleave.
-func mcpProgressHandle(output *mcpOutput, token any, hasToken bool, interval time.Duration) *Progress {
+func mcpProgressHandle(ctx, retryCtx context.Context, output *mcpOutput, token any, hasToken bool, interval time.Duration) *Progress {
 	return &Progress{
+		ctx:      ctx,
+		retryCtx: retryCtx,
 		token:    token,
 		hasToken: hasToken,
 		interval: interval,
@@ -376,24 +407,101 @@ func (e requestNotSentError) Unwrap() error { return e.err }
 
 // SocketRequest sends one JSON request line over a worker Unix socket and
 // reads one JSON reply line. what names the exchange in errors. The connect
-// is bounded by ConnectTimeout; the reply must arrive within replyTimeout,
-// and a nil reply with no error reports that it did not, so a worker that
-// never answers turns into a bounded failure instead of an indefinite hang.
+// has its own ConnectTimeout. Each write and read gets replyTimeout.
+// A read timeout returns a nil reply and no error.
 func SocketRequest[A any](socket string, request any, what string, replyTimeout time.Duration) (*A, error) {
-	body, err := jsonvalue.Marshal(request)
+	return socketRequestWithTimeout[A](socket, request, what, replyTimeout, core.ConnectLocalStreamDeadline)
+}
+
+func socketRequestWithTimeout[A any](socket string, request any, what string, replyTimeout time.Duration, connect socketConnector) (*A, error) {
+	stream, body, err := connect.prepare(context.Background(), socket, request, what, time.Time{})
 	if err != nil {
-		return nil, requestNotSentError{err}
-	}
-	stream, err := mcpConnectWithTimeout(socket)
-	if err != nil {
-		return nil, requestNotSentError{fmt.Errorf("connect to the %s socket %s: %w", what, socket, err)}
+		return nil, err
 	}
 	defer stream.Close()
 	connection := timeoutConn{conn: stream, read: replyTimeout, write: replyTimeout}
-	if _, err := connection.Write(append(body, '\n')); err != nil {
+	return exchangeJSONLine[A](connection, body, what)
+}
+
+type socketConnector func(string, time.Time) (net.Conn, error)
+
+// The dial deadline cannot interrupt setup such as reading a Windows socket
+// descriptor. Only an unbuffered handoff transfers ownership to the caller.
+func (connect socketConnector) until(ctx context.Context, socket string, connectBy time.Time) (net.Conn, error) {
+	type result struct {
+		stream net.Conn
+		err    error
+	}
+	ready := make(chan result)
+	done := make(chan struct{})
+	defer close(done)
+	timer := time.NewTimer(time.Until(connectBy))
+	defer timer.Stop()
+	go func() {
+		stream, err := connect(socket, connectBy)
+		select {
+		case ready <- result{stream, err}:
+		case <-done:
+			if stream != nil {
+				stream.Close()
+			}
+		}
+	}()
+	select {
+	case r := <-ready:
+		return r.stream, r.err
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	case <-timer.C:
+		return nil, context.DeadlineExceeded
+	}
+}
+
+func (connect socketConnector) prepare(ctx context.Context, socket string, request any, what string, deadline time.Time) (net.Conn, []byte, error) {
+	body, err := jsonvalue.Marshal(request)
+	if err != nil {
+		return nil, nil, requestNotSentError{err}
+	}
+	connectBy := time.Now().Add(ConnectTimeout)
+	if !deadline.IsZero() && deadline.Before(connectBy) {
+		connectBy = deadline
+	}
+	stream, err := connect.until(ctx, socket, connectBy)
+	if err != nil {
+		return nil, nil, requestNotSentError{fmt.Errorf("connect to the %s socket %s: %w", what, socket, err)}
+	}
+	// The stream and timer can become ready together.
+	if !time.Now().Before(connectBy) {
+		stream.Close()
+		return nil, nil, requestNotSentError{context.DeadlineExceeded}
+	}
+	return stream, body, nil
+}
+
+// One deadline covers connection, write and all reads, including a reply
+// that arrives in pieces. A retry never restarts the caller's clock.
+func socketRequestUntil[A any](ctx context.Context, socket string, request any, what string, deadline time.Time, connect socketConnector) (*A, error) {
+	stream, body, err := connect.prepare(ctx, socket, request, what, deadline)
+	if err != nil {
+		return nil, err
+	}
+	defer stream.Close()
+	if err := ctx.Err(); err != nil {
+		return nil, requestNotSentError{err}
+	}
+	stop := context.AfterFunc(ctx, func() { stream.Close() })
+	defer stop()
+	if err := stream.SetDeadline(deadline); err != nil {
+		return nil, requestNotSentError{err}
+	}
+	return exchangeJSONLine[A](stream, body, what)
+}
+
+func exchangeJSONLine[A any](stream io.ReadWriter, body []byte, what string) (*A, error) {
+	if _, err := stream.Write(append(body, '\n')); err != nil {
 		return nil, fmt.Errorf("send the %s request: %w", what, err)
 	}
-	line, err := bufio.NewReader(connection).ReadString('\n')
+	line, err := bufio.NewReader(stream).ReadString('\n')
 	switch {
 	case errors.Is(err, os.ErrDeadlineExceeded):
 		return nil, nil
@@ -410,35 +518,6 @@ func SocketRequest[A any](socket string, request any, what string, replyTimeout 
 		return nil, fmt.Errorf("parse the %s reply: %w", what, err)
 	}
 	return &reply, nil
-}
-
-// mcpConnectWithTimeout connects on a helper goroutine so the wait is
-// bounded. A goroutine still blocked in connect after the timeout is
-// abandoned; it exits once the connect resolves.
-func mcpConnectWithTimeout(socket string) (net.Conn, error) {
-	type connected struct {
-		conn net.Conn
-		err  error
-	}
-	result := make(chan connected, 1)
-	go func() {
-		conn, err := core.ConnectLocalStream(socket)
-		result <- connected{conn: conn, err: err}
-	}()
-	timeout := time.NewTimer(ConnectTimeout)
-	defer timeout.Stop()
-	select {
-	case outcome := <-result:
-		return outcome.conn, outcome.err
-	case <-timeout.C:
-		// The abandoned connect closes its stream if it ever succeeds.
-		go func() {
-			if outcome := <-result; outcome.conn != nil {
-				outcome.conn.Close()
-			}
-		}()
-		return nil, fmt.Errorf("no accept within %ds", int(ConnectTimeout/time.Second))
-	}
 }
 
 // mcpWriteLine serializes first and takes the lock for one write, so
