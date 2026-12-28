@@ -886,7 +886,7 @@ func TestNoLaterHistoryNeedsAt(t *testing.T) {
 }
 
 // Hard-won: #1615: mj new --project-directory on a container target creates a quick bundle and allows --at/--no-later-history
-func TestNewProjectDirectoryOnContainerTargetResolvesQuickBundleAndAllowsAt(t *testing.T) {
+func TestNewProjectDirectoryDefersResolutionAndAllowsAt(t *testing.T) {
 	sha := "0123456789abcdef0123456789abcdef01234567"
 	created, ok := mustParse(t, "new", "--project-directory", "/work/repo", "--target", "podman", "--at", sha, "--no-later-history").(commandNew)
 	if !ok {
@@ -899,54 +899,13 @@ func TestNewProjectDirectoryOnContainerTargetResolvesQuickBundleAndAllowsAt(t *t
 		t.Errorf("project directory = %v", created.args.projectDirectory)
 	}
 
-	options := server.LaunchOptions{
-		Revision:          1,
-		PrimaryConfigured: false,
-		Profiles:          []server.LaunchProfile{},
-		Targets: []server.LaunchTarget{
-			{ID: "podman", Kind: "podman", RequiresProjectDirectory: false, Availability: server.LaunchAvailabilityReady},
-			{ID: "localhost", Kind: "local-bare", RequiresProjectDirectory: true, Availability: server.LaunchAvailabilityReady},
-		},
-		Bundles: []server.LaunchBundle{},
-		Hosts:   []server.LaunchHost{},
-	}
-	api, err := newAPIClient("http://127.0.0.1:1", "test-token")
-	if err != nil {
-		t.Fatal(err)
-	}
-	ctx := context.Background()
-	containerOptions := options
-	bundle, directory, err := resolveNewSessionProjectTarget(ctx, api, nil, stringPointer("/work/repo"), stringPointer("podman"), &containerOptions,
-		func(_ context.Context, dir string) (string, error) {
-			if dir != "/work/repo" {
-				t.Errorf("directory = %q", dir)
-			}
-			return "quick-bundle", nil
-		})
-	if err != nil {
-		t.Fatalf("container target should resolve quick bundle: %v", err)
-	}
-	if bundle == nil || *bundle != "quick-bundle" {
-		t.Errorf("bundle = %v", bundle)
-	}
-	if directory != nil {
-		t.Errorf("directory = %q", *directory)
+	for _, target := range []string{"podman", "localhost"} {
+		request := newSessionStartRequest(created.args, "ws", &target, nil, created.args.projectDirectory, nil, nil, nil, nil, nil, nil)
+		if !request.LocalProject || request.BundleID != nil || request.ProjectDirectory == nil || *request.ProjectDirectory != "/work/repo" || request.At == nil || *request.At != sha || !request.NoLaterHistory {
+			t.Fatalf("start on %s = %+v", target, request)
+		}
 	}
 
-	bareBundle, bareDirectory, err := resolveNewSessionProjectTarget(ctx, api, nil, stringPointer("/work/repo"), stringPointer("localhost"), &options,
-		func(context.Context, string) (string, error) {
-			t.Fatal("bare target must not create a quick bundle")
-			return "", nil
-		})
-	if err != nil {
-		t.Fatalf("bare target should keep project_directory: %v", err)
-	}
-	if bareBundle != nil {
-		t.Errorf("bundle = %q", *bareBundle)
-	}
-	if bareDirectory == nil || *bareDirectory != "/work/repo" {
-		t.Errorf("directory = %v", bareDirectory)
-	}
 }
 
 // Hard-won: 06cfc1cfe: reviewer-only flags preserve the global trigger.

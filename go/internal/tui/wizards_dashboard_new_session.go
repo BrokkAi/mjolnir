@@ -89,13 +89,17 @@ func (d *DashboardState) advanceNewWizardStep(wizard *NewWizard) DashboardAction
 			d.mode = ModeNew{wizard}
 			return DashboardActionNone{}
 		}
+		wizard.goDirectory = ""
 		_, localBare := target.(core.TargetTemplateLocalBare)
 		if goMode := d.goMode; goMode != nil {
 			if !core.IsBareProjectTarget(target) {
-				wizard.step = WizardStepBundle
-				id := d.askProject(wizard, false)
+				d.invalidateNewRemotePreflight(wizard)
+				wizard.goDirectory = goMode.Directory
+				wizard.bundle = localProjectPreview(config, goMode.Directory)
+				wizard.step = WizardStepReview
+				wizard.form.Focus(WizardControlSubmit)
 				d.mode = ModeNew{wizard}
-				return DashboardActionGoPrepareProject{TargetID: targetTemplateID, RequestID: id}
+				return DashboardActionNone{}
 			}
 			if localBare {
 				wizard.projectDirectory = chat.PathInputFromValue(goMode.Directory)
@@ -662,6 +666,9 @@ func (d *DashboardState) createSessionActionWithoutClosing(wizard *NewWizard) Da
 	if rawProject {
 		bundleID = core.RawProjectContextID(wizard.projectDirectory.Value())
 		directory := strings.TrimSpace(wizard.projectDirectory.Value())
+		projectDirectory = &directory
+	} else if wizard.goDirectory != "" {
+		directory := wizard.goDirectory
 		projectDirectory = &directory
 	} else {
 		bundleID = wizard.bundle

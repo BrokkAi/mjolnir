@@ -332,11 +332,13 @@ func (w *NewWizard) ReenterReview(dashboard *DashboardState) DashboardAction {
 	return dashboard.keep(w)
 }
 
-// ReviewBackStep: a bare project target reviews a directory; every other
-// target reviews a bundle.
+// A fast-start folder skips the project picker.
 func (w *NewWizard) ReviewBackStep(dashboard *DashboardState) WizardStep {
 	if target, ok := dashboard.config.Get().Targets[w.target]; ok && core.IsBareProjectTarget(target) {
 		return WizardStepProjectDirectory
+	}
+	if w.goDirectory != "" {
+		return WizardStepTarget
 	}
 	return WizardStepBundle
 }

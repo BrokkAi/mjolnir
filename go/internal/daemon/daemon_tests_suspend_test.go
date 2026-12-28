@@ -753,7 +753,7 @@ func TestInterruptedParentSuspendRecoveryCascadesToOwnedChildrenAndKeepsResumeFl
 	}
 }
 
-func TestSpawnOrchestratorChecksDestinationAndPersistsOnlyExplicitRepositoryBundles(t *testing.T) {
+func TestSpawnOrchestratorChecksDestinationAndDoesNotSaveRejectedProjects(t *testing.T) {
 	if !inIsolatedParkedTest(t) {
 		return
 	}
@@ -806,8 +806,7 @@ func TestSpawnOrchestratorChecksDestinationAndPersistsOnlyExplicitRepositoryBund
 		{nil, repos(urls...), "use container target \"container\""},
 		{str("container"), nil, "no cloneable project bundle"},
 		{str("container"), repos(), "at least one repository URL"},
-		// Reaching selection with no attached backend proves both project
-		// creation and duplicate resolution ran on the explicit container.
+		// Reaching selection twice must leave even a valid project unsaved.
 		{str("container"), repos(urls...), "placement backend is unavailable"},
 		{str("container"), repos(urls...), "placement backend is unavailable"},
 	} {
@@ -835,8 +834,12 @@ func TestSpawnOrchestratorChecksDestinationAndPersistsOnlyExplicitRepositoryBund
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(catalog.Projects) != 1 {
-		t.Fatalf("project catalog = %+v, want exactly one project", catalog.Projects)
+	saved, err := core.ConfigLoad()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(catalog.Projects) != 0 || len(saved.Bundles) != 0 {
+		t.Fatalf("refused orchestrator saved projects: catalog %+v, config %+v", catalog.Projects, saved.Bundles)
 	}
 }
 

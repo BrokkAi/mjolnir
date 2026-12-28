@@ -533,11 +533,8 @@ func (r *RuntimeState) WikiSession(ctx context.Context, wikiID string) (client.W
 	return *info, true, nil
 }
 
-// wikiRestoreCreateRequest is the new session a restore of archived asks for.
-// Its project is the one the request names, or else the one the archived
-// session ran in, as a bundle. Only a bare target also works in the directory
-// itself; admission refuses a directory for any other.
-func (r *RuntimeState) wikiRestoreCreateRequest(ctx context.Context, request client.WikiRestoreRequest, archived *history.ArchivedSession) (client.CreateSessionRequest, error) {
+// Admission resolves the directory for the chosen target and owns registration.
+func wikiRestoreCreateRequest(request client.WikiRestoreRequest, archived *history.ArchivedSession) (client.CreateSessionRequest, error) {
 	project := request.ProjectDirectory
 	if project == nil {
 		project = archived.ProjectDirectory
@@ -545,20 +542,10 @@ func (r *RuntimeState) wikiRestoreCreateRequest(ctx context.Context, request cli
 	if project == nil {
 		return client.CreateSessionRequest{}, core.RefusalUnusablef("name a project directory: the archived session's own project is no longer on this machine")
 	}
-	created, err := blocking(ctx, func() (controller.QuickBundleCreation, error) {
-		return r.CreateBundleFromSources(ctx, []string{*project}, false)
-	})
-	if err != nil {
-		return client.CreateSessionRequest{}, fmt.Errorf("find or create a bundle for the restored session's project: %w", err)
-	}
-	if !core.IsBareProjectTarget(created.Config.Targets[request.TargetTemplateID]) {
-		project = nil
-	}
 	title := archived.Title
 	return client.CreateSessionRequest{
 		WorkspaceID:        request.WorkspaceID,
 		ProfileID:          request.ProfileID,
-		BundleID:           created.BundleID,
 		ProjectDirectory:   project,
 		TargetTemplateID:   request.TargetTemplateID,
 		AdditionalMounts:   request.AdditionalMounts,
@@ -589,7 +576,7 @@ func (r *RuntimeState) RestoreWikiSession(ctx context.Context, request client.Wi
 	if archived == nil {
 		return client.RegisteredSession{}, false, nil
 	}
-	create, err := r.wikiRestoreCreateRequest(ctx, request, archived)
+	create, err := wikiRestoreCreateRequest(request, archived)
 	if err != nil {
 		return client.RegisteredSession{}, false, err
 	}
@@ -1071,10 +1058,6 @@ func (r *RuntimeState) WithConfig(read func(*core.Config) any) any {
 
 func (r *RuntimeState) WithController(read func(*controller.Controller) any) any {
 	return withOwner(r, func(owner *runtimeStateOwner) any { return read(owner.controller()) })
-}
-
-func (r *RuntimeState) CreateQuickBundle(ctx context.Context, source string) (controller.QuickBundleCreation, error) {
-	return r.CreateBundleFromSources(ctx, []string{source}, false)
 }
 
 func (r *RuntimeState) CreateBundleFromSources(ctx context.Context, sources []string, discovered bool) (controller.QuickBundleCreation, error) {

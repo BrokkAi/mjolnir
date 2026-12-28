@@ -115,7 +115,7 @@ func TestSwitchingWorkspacesChangesNewAndContextWithoutRebindingTheLaunchDirecto
 	preparedBundle := "prepared-a"
 	prepared.BundleID = &preparedBundle
 	prepared.Subagents = nil
-	action := dashboard.GoLaunchAction(firstID, prepared, false)
+	action := dashboard.GoLaunchAction(DashboardActionGoLaunch{WorkspaceID: firstID, Directory: first.Directory, Recipe: prepared})
 	create, ok := action.(DashboardActionCreateSession)
 	if !ok || create.Subagents != nil {
 		t.Fatalf("action = %#v, want a launch with no sub-agent policy", action)
@@ -206,7 +206,7 @@ func TestSimpleModeLaunchesTheFixedLocalRecipeWithReviewOffAndNoWizard(t *testin
 		t.Fatalf("action = %#v, want the simple recipe's launch", action)
 	}
 
-	action := dashboard.GoLaunchAction(*simple.WorkspaceID, expected, true)
+	action := dashboard.GoLaunchAction(DashboardActionGoLaunch{WorkspaceID: *simple.WorkspaceID, Directory: simple.Directory, Recipe: expected, Simple: true})
 	create, ok := action.(DashboardActionCreateSession)
 	if !ok {
 		t.Fatalf("simple mode should create a session directly: %#v", action)
@@ -330,7 +330,7 @@ func TestASimpleLaunchKeepsItsModeAcrossAWorkspaceSwitch(t *testing.T) {
 		launches = append(launches, launch)
 	}
 	// The simple launch is prepared while a saved workspace is selected.
-	create := dashboard.GoLaunchAction(began.WorkspaceID, began.Recipe, began.Simple).(DashboardActionCreateSession)
+	create := dashboard.GoLaunchAction(began).(DashboardActionCreateSession)
 	if !create.ManagedWorktreeWhenAvailable || create.CreateManagedWorktree != nil || create.WorkspaceID != simpleID {
 		t.Fatalf("create = %#v, want a worktree when available in %q", create, simpleID)
 	}
@@ -345,7 +345,7 @@ func TestASimpleLaunchKeepsItsModeAcrossAWorkspaceSwitch(t *testing.T) {
 	dashboard.SetActiveWorkspace(&simpleID)
 	for i, launch := range launches {
 		mode := saved[i]
-		create := dashboard.GoLaunchAction(launch.WorkspaceID, launch.Recipe, launch.Simple).(DashboardActionCreateSession)
+		create := dashboard.GoLaunchAction(launch).(DashboardActionCreateSession)
 		if create.ManagedWorktreeWhenAvailable || !reflect.DeepEqual(create.CreateManagedWorktree, mode.Recipe.CreateManagedWorktree) {
 			t.Fatalf("%s: create = %#v, want the saved worktree choice", *mode.WorkspaceID, create)
 		}
@@ -355,6 +355,41 @@ func TestASimpleLaunchKeepsItsModeAcrossAWorkspaceSwitch(t *testing.T) {
 		remembered := dashboard.RememberGoLaunch(create)
 		if remembered == nil || remembered.Directory != mode.Directory || !reflect.DeepEqual(remembered.Recipe, *mode.Recipe) {
 			t.Fatalf("%s: remembered = %#v, want the launch remembered for %q", *mode.WorkspaceID, remembered, mode.Directory)
+		}
+	}
+}
+
+func TestGoFolderLaunchKeepsProjectPendingThroughReview(t *testing.T) {
+	for _, preview := range []string{"", "saved"} {
+		mode := goTestMode()
+		mode.Recipe.BundleID = nil
+		cfg := config()
+		if preview != "" {
+			cfg.Bundles[preview] = goTestFolderProject(false).Bundle
+		}
+		dashboard := wzNewDashboard(cfg, core.NewStateState())
+		dashboard.goMode = &mode
+		dashboard.changeGoSetup()
+		wizard := newWizard(dashboard)
+		wizard.step = WizardStepTarget
+		if action := dashboard.advanceNewWizardStep(wizard); !wizardActionIsNone(action) || wizard.step != WizardStepReview {
+			t.Fatalf("expected review without saving a project, got %T at %v", action, wizard.step)
+		}
+		if id, _ := wizard.SizingBundle(dashboard); id != preview {
+			t.Fatalf("sizing project = %q, want %q", id, preview)
+		}
+		setup := dashboard.createSessionActionWithoutClosing(wizard)
+		dashboard.CancelModal()
+		fast := dashboard.GoLaunchAction(DashboardActionGoLaunch{WorkspaceID: *mode.WorkspaceID, Directory: mode.Directory, Recipe: *mode.Recipe})
+		for _, action := range []DashboardAction{setup, fast} {
+			create := action.(DashboardActionCreateSession)
+			if create.BundleID != "" || create.ProjectDirectory == nil || *create.ProjectDirectory != mode.Directory {
+				t.Fatalf("launch with preview %q = %+v", preview, create)
+			}
+			saved := dashboard.RememberGoLaunch(action)
+			if saved == nil || saved.Recipe.BundleID != nil || saved.Recipe.ProjectDirectory != nil {
+				t.Fatalf("saved implicit folder recipe = %+v", saved)
+			}
 		}
 	}
 }

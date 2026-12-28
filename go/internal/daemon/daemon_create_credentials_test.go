@@ -12,6 +12,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/profilecatalog"
+	"github.com/BrokkAi/mjolnir/go/internal/server"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 )
 
@@ -105,4 +106,60 @@ func TestLocalBundleLaunchReportsRemovedCredentialsOnce(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestDirectoryLaunchPublishesProjectAndPreparationNotice(t *testing.T) {
+	if !inIsolatedParkedTest(t) {
+		return
+	}
+	project, workspace, state := restoreFixture(t, func(*core.Config, string) {})
+	publisher, publication := async.NewOneshot[async.Result[struct{}]]()
+	control := NewLifecycleControl()
+	registered, _, notices, err := state.StartCreateSessionControlled(t.Context(), client.CreateSessionRequest{
+		WorkspaceID: workspace, ProfileID: "codex", TargetTemplateID: "podman", Title: "discovered",
+		ProjectDirectory: &project, DiscoveredSource: "https://user:secret@github.com/example/p1.git",
+		Subagents: &core.SubagentPolicy{Mode: core.SubagentPolicyNone},
+	}, control, publication, nil, false, core.ContainerSizeOverride{}, false)
+	if err != nil {
+		publisher.Drop()
+		t.Fatal(err)
+	}
+	// Check the daemon view while provisioning is still waiting for publication.
+	visible := WithConfigOf(state, func(config *core.Config) bool {
+		_, found := config.Bundles[registered.Session.BundleID]
+		return found
+	})
+	control.RequestCancel("the registration is recorded")
+	publisher.Drop()
+	state.waitCreateOutcome(t.Context(), registered.Session.ID)
+	if !visible {
+		t.Fatal("registered project missing from the daemon configuration")
+	}
+	if len(notices) != 1 || notices[0].English() != core.GitURLCredentialsRemoved().English() {
+		t.Fatalf("want one project preparation notice, got %v", notices)
+	}
+}
+
+// The App cannot sign an installation lookup without its key. This refuses
+// a real discovered source without contacting GitHub.
+func TestDirectoryLaunchGithubFailureDoesNotSaveProject(t *testing.T) {
+	if !inIsolatedParkedTest(t) {
+		return
+	}
+	project, workspace, state := restoreFixture(t, func(config *core.Config, _ string) {
+		config.Github.App = &core.GithubAppConfig{AppID: 1, PrivateKeyPath: filepath.Join(t.TempDir(), "missing.pem")}
+	})
+	before := restoreConfigContents(t)
+	_, err := admitRestore(t, state, client.CreateSessionRequest{
+		WorkspaceID: workspace, ProfileID: "codex", TargetTemplateID: "podman",
+		Title: "discovered", ProjectDirectory: &project, DiscoveredSource: "https://github.com/example/p1.git",
+	})
+	if err == nil {
+		t.Fatal("accepted directory without checking the GitHub installation")
+	}
+	failure := phoneActionFailureOf(err)
+	if unavailable, ok := failure.outcome("test").(server.ActionOutcomeUnavailable); !ok || !strings.Contains(unavailable.Words.English(), "GitHub App installation") {
+		t.Fatalf("expected an unavailable installation response, got %v", err)
+	}
+	assertNoRestoreRegistration(t, before)
 }

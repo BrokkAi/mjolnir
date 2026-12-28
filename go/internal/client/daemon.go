@@ -1171,6 +1171,9 @@ func (v *LifecycleReceipt) UnmarshalJSON(data []byte) error {
 }
 
 type CreateSessionRequest struct {
+	// DiscoveredSource is the controller checkout's sanitized remote for
+	// HTTP directory launches. Terminal launches use the local checkout.
+	DiscoveredSource string `json:"-"`
 	// RememberLaunchChoices allows this interactive launch to seed later
 	// new-session forms.
 	RememberLaunchChoices bool `json:"remember_launch_choices,omitempty" serde:"default"`
@@ -2674,20 +2677,20 @@ func (c *DaemonClient) RunDoctor(ctx context.Context) ([]string, error) {
 	return api.RunDoctor(ctx)
 }
 
-func (c *DaemonClient) NewSessionRemoteRepairs(ctx context.Context, bundleID, targetID string) ([]core.LocalRemoteRepair, error) {
+func (c *DaemonClient) NewSessionRemoteRepairs(ctx context.Context, bundleID, targetID string, directory *string) ([]core.LocalRemoteRepair, error) {
 	api, err := c.HTTP(ctx)
 	if err != nil {
 		return nil, err
 	}
-	return api.NewSessionRemoteRepairs(ctx, bundleID, targetID)
+	return api.NewSessionRemoteRepairs(ctx, bundleID, targetID, directory)
 }
 
-func (c *DaemonClient) RepairRepositoryRemotes(ctx context.Context, bundleID string, repairs []core.LocalRemoteRepair) error {
+func (c *DaemonClient) RepairRepositoryRemotes(ctx context.Context, bundleID string, repairs []core.LocalRemoteRepair, directory *string) error {
 	api, err := c.HTTP(ctx)
 	if err != nil {
 		return err
 	}
-	return api.RepairRepositoryRemotes(ctx, bundleID, repairs)
+	return api.RepairRepositoryRemotes(ctx, bundleID, repairs, directory)
 }
 
 func (c *DaemonClient) SessionProjectSource(ctx context.Context, sessionID string) (core.ProjectSourceIdentity, error) {

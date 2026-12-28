@@ -21,8 +21,8 @@ type afterSaveExports struct {
 	afterSave func() error
 }
 
-func (e afterSaveExports) CreateViewerBundle(ctx context.Context, source string, exactSources *[]string, discovered bool) (controller.QuickBundleCreation, error) {
-	created, err := e.delegationExports.CreateViewerBundle(ctx, source, exactSources, discovered)
+func (e afterSaveExports) CreateBundleFromSources(ctx context.Context, sources []string, discovered bool) (controller.QuickBundleCreation, error) {
+	created, err := e.delegationExports.CreateBundleFromSources(ctx, sources, discovered)
 	if err != nil {
 		return created, err
 	}
@@ -67,9 +67,9 @@ func TestCreatedBundleAnswersWithTheSavedProjectAfterTheCheckoutMoves(t *testing
 		}
 		return move()
 	}})
-	create := func(source string, discovered bool) (string, json.RawMessage, *core.SavedProject) {
+	create := func(source string) (string, json.RawMessage) {
 		t.Helper()
-		result, err := backend.CreateBundle(t.Context(), source, nil, discovered, true, nil)
+		result, err := backend.CreateBundle(t.Context(), source, nil, true, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -83,7 +83,7 @@ func TestCreatedBundleAnswersWithTheSavedProjectAfterTheCheckoutMoves(t *testing
 		if err != nil {
 			t.Fatal(err)
 		}
-		return result.Value.BundleID, answer, result.Value.Project
+		return result.Value.BundleID, answer
 	}
 	movedAway := func(directory string) func() error {
 		return func() error { return os.Rename(directory, directory+"-moved") }
@@ -110,7 +110,7 @@ func TestCreatedBundleAnswersWithTheSavedProjectAfterTheCheckoutMoves(t *testing
 	// A new bundle.
 	fresh := checkout("fresh")
 	move = movedAway(fresh)
-	id, answer, _ := create(fresh, false)
+	id, answer := create(fresh)
 	if want := shown(id); string(answer) != string(want) {
 		t.Fatalf("new bundle answer =\n%s\nwant\n%s", answer, want)
 	}
@@ -118,9 +118,9 @@ func TestCreatedBundleAnswersWithTheSavedProjectAfterTheCheckoutMoves(t *testing
 	// The same source again reuses the bundle.
 	reused := checkout("reused")
 	move = nil
-	first, _, _ := create(reused, false)
+	first, _ := create(reused)
 	move = movedAway(reused)
-	id, answer, _ = create(reused, false)
+	id, answer = create(reused)
 	if id != first {
 		t.Fatalf("reused bundle = %q, want %q", id, first)
 	}
@@ -140,7 +140,7 @@ func TestCreatedBundleAnswersWithTheSavedProjectAfterTheCheckoutMoves(t *testing
 		t.Fatal(err)
 	}
 	move = movedAway(known)
-	id, answer, _ = create(known, false)
+	id, answer = create(known)
 	if id != "seeded" {
 		t.Fatalf("canonical bundle = %q, want seeded", id)
 	}
@@ -153,9 +153,18 @@ func TestCreatedBundleAnswersWithTheSavedProjectAfterTheCheckoutMoves(t *testing
 	// its catalog row as they are.
 	twin := checkout("twin")
 	move = movedAway(twin)
-	first, _, _ = create(twin, false)
+	first, _ = create(twin)
 	move = nil
-	id, answer, project := create("https://github.com/example/twin.git", true)
+	created, err := state.CreateBundleFromSources(t.Context(), []string{"https://github.com/example/twin.git"}, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	id = created.BundleID
+	project := mjimport.ShownProject(id, created.Project)
+	answer, err = json.Marshal(project)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if id != first {
 		t.Fatalf("discovered bundle = %q, want %q", id, first)
 	}

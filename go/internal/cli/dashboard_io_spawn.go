@@ -2139,10 +2139,10 @@ func spawnDashboardCreateSession(
 			// The new-session preflight reads configuration and runs git in
 			// the environment that owns the project paths. A client in
 			// another placement cannot do that itself.
-			if create.ProjectDirectory == nil {
+			if create.ProjectDirectory == nil || create.BundleID == "" {
 				repairs, err := blockOnResult(func(ctx context.Context) ([]core.LocalRemoteRepair, error) {
 					return actionDaemonRequest(ctx, ConnectOrStart, func(daemonClient *client.DaemonClient) ([]core.LocalRemoteRepair, error) {
-						return daemonClient.NewSessionRemoteRepairs(ctx, create.BundleID, create.TargetTemplateID)
+						return daemonClient.NewSessionRemoteRepairs(ctx, create.BundleID, create.TargetTemplateID, create.ProjectDirectory)
 					})
 				})
 				if err != nil {

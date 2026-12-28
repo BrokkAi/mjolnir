@@ -194,6 +194,8 @@ type NewWizard struct {
 	profilePicker
 	// bundle is the chosen project, by id; empty while none is configured.
 	bundle string
+	// goDirectory is the folder to resolve at registration. While set, bundle is only a preview.
+	goDirectory string
 	// target is the chosen target template, by id.
 	target string
 	// targetStepSkipped says the draft passed the target step without
@@ -727,7 +729,7 @@ func (w *NewWizard) equal(other *NewWizard) bool {
 		w.focusedProvider == other.focusedProvider &&
 		wizardProviderSelectionsEqual(w.profileSelectionRequest, other.profileSelectionRequest) &&
 		wizardResolvedProfilesEqual(w.resolvedProfile, other.resolvedProfile) &&
-		w.bundle == other.bundle &&
+		w.bundle == other.bundle && w.goDirectory == other.goDirectory &&
 		w.target == other.target &&
 		w.profileStepSkipped == other.profileStepSkipped &&
 		w.targetStepSkipped == other.targetStepSkipped &&

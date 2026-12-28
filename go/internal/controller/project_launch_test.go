@@ -1,0 +1,152 @@
+package controller
+
+import (
+	"strings"
+	"testing"
+
+	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/store"
+)
+
+func TestPrepareLaunchProjectKeepsHiddenCanonicalUntilRegistration(t *testing.T) {
+	if !inRegistrationChild(t, "MJ_TEST_PREPARE_LAUNCH_PROJECT") {
+		return
+	}
+	installIsolatedWriter(t)
+	config, err := core.ConfigLoad()
+	requireNoError(t, err)
+	sources := []string{"https://github.com/org/repo.git"}
+	initial, err := PrepareLaunchProject(config, sources, true)
+	requireNoError(t, err)
+	alias := initial.BundleID
+	if _, ok := config.Bundles[alias]; ok {
+		t.Fatal("preparation edited the caller's bundles")
+	}
+	key, err := initial.Project.Key()
+	requireNoError(t, err)
+	_, _, found, err := store.CatalogProjectByKey(key)
+	requireNoError(t, err)
+	if found {
+		t.Fatal("preparation registered the project")
+	}
+
+	const canonical = "original"
+	_, err = store.StoreCatalogProject(canonical, &initial.Project, true)
+	requireNoError(t, err)
+	requireNoError(t, store.HideCatalogProject(canonical))
+	config = initial.Config
+	config.Images.Bundles = map[string]map[string]string{alias: {"linux/amd64": "example/image"}}
+	prepared, err := PrepareLaunchProject(config, sources, true)
+	requireNoError(t, err)
+	if prepared.BundleID != canonical || prepared.Config.Images.Bundles[canonical]["linux/amd64"] != "example/image" {
+		t.Fatal("did not prepare consolidation into the hidden canonical project")
+	}
+	if _, ok := config.Bundles[alias]; !ok || config.Images.Bundles[alias]["linux/amd64"] != "example/image" {
+		t.Fatal("preparation consolidated the input in place")
+	}
+	if _, visible := catalogShows(t, canonical); visible {
+		t.Fatal("preparation unhid the project")
+	}
+	fresh := cloneProjectConfig(config)
+	fresh.Advanced.AutoAfkMinutes++
+	changed, err := prepared.apply(&fresh)
+	requireNoError(t, err)
+	if !changed {
+		t.Fatal("expected an edit to install the canonical project")
+	}
+	changed, err = prepared.apply(&fresh)
+	requireNoError(t, err)
+	if changed {
+		t.Fatal("repeated discovery should not rewrite the config")
+	}
+	if fresh.Advanced.AutoAfkMinutes == config.Advanced.AutoAfkMinutes || fresh.Images.Bundles[canonical]["linux/amd64"] != "example/image" {
+		t.Fatal("applying the candidate lost settings")
+	}
+	config.Images.Bundles[alias]["linux/amd64"] = "other/image"
+	if _, err := prepared.apply(&config); err == nil || config.Images.Bundles[alias]["linux/amd64"] != "other/image" {
+		t.Fatal("concurrent image edit was lost")
+	}
+}
+
+// Both launches prepare before either acquires the config lock. Interleave
+// settings saves at that boundary without relying on goroutine scheduling.
+func TestLaunchProjectAdmissionRechecksTargetAndReusesDiscovery(t *testing.T) {
+	if !inRegistrationChild(t, "MJ_TEST_LAUNCH_PROJECT_ADMISSION") {
+		return
+	}
+	installIsolatedWriter(t)
+	const targetID = "launch-container"
+	config := registrationConfig()
+	delete(config.Bundles, "project")
+	container := config.Targets["podman"]
+	config.Targets[targetID] = container
+	delete(config.Targets, "podman")
+	requireNoError(t, config.SaveTo(core.ConfigPath()))
+	original, err := core.ConfigLoad()
+	requireNoError(t, err)
+	controller := launchController(t, original)
+	prepare := func() *LaunchProject {
+		p, err := PrepareLaunchProject(original, []string{"https://github.com/org/discovered.git"}, true)
+		requireNoError(t, err)
+		return p
+	}
+	first, second := prepare(), prepare()
+	key, err := first.Project.Key()
+	requireNoError(t, err)
+	launch := func(p *LaunchProject, title string) (string, error) {
+		controller.Config = p.Config
+		options := launchOptions(nil)
+		options.LaunchProject = p
+		return controller.RegisterSessionWithResources("codex", p.BundleID, targetID, title, options)
+	}
+	changeTarget := func(target core.TargetTemplate) {
+		_, _, err := core.ConfigUpdate(func(config *core.Config) (struct{}, error) {
+			if target == nil {
+				delete(config.Targets, targetID)
+			} else {
+				config.Targets[targetID] = target
+			}
+			return struct{}{}, nil
+		})
+		requireNoError(t, err)
+	}
+	for _, tc := range []struct {
+		target core.TargetTemplate
+		want   string
+	}{
+		{nil, "unknown runtime"},
+		{core.TargetTemplateLocalBare{}, "configuration changed"},
+	} {
+		changeTarget(tc.target)
+		_, err := launch(first, "refused")
+		if _, ok := core.RefusalOf(err); !ok || !strings.Contains(err.Error(), tc.want) {
+			t.Fatalf("expected refusal containing %q, got %v", tc.want, err)
+		}
+		fresh, err := core.ConfigLoad()
+		requireNoError(t, err)
+		_, _, found, err := store.CatalogProjectByKey(key)
+		requireNoError(t, err)
+		durable, err := store.LoadState()
+		requireNoError(t, err)
+		if len(fresh.Bundles) != 0 || found || durable.Sessions.Len() != 0 || controller.State.Sessions.Len() != 0 {
+			t.Fatalf("after %q refusal: bundles %v, cataloged %v, sessions durable %d in memory %d", tc.want, fresh.Bundles, found, durable.Sessions.Len(), controller.State.Sessions.Len())
+		}
+	}
+	changeTarget(container)
+	for i, p := range []*LaunchProject{first, second} {
+		id, err := launch(p, []string{"first", "second"}[i])
+		requireNoError(t, err)
+		fresh, err := core.ConfigLoad()
+		requireNoError(t, err)
+		saved, shown := catalogShows(t, first.BundleID)
+		if len(fresh.Bundles) != 1 || !shown || !saved.Bundle.SameRepositoryDefinition(first.Project.Bundle) || !fresh.Bundles[first.BundleID].SameRepositoryDefinition(saved.Bundle) {
+			t.Fatalf("launch %d: config %v, catalog %v, visible %v", i, fresh.Bundles, saved.Bundle, shown)
+		}
+		durable, err := store.LoadState()
+		requireNoError(t, err)
+		session, ok := durable.Sessions.Get(id)
+		if !ok || session.BundleID != first.BundleID || durable.Sessions.Len() != i+1 {
+			t.Fatalf("launch %d failed to reuse project %s for session %s", i, first.BundleID, id)
+		}
+	}
+}

@@ -238,6 +238,16 @@ func runNewPreflightWithExecutor(config core.Config, bundleID string, targetID s
 
 // Full launch interpretation for HTTP and authenticated control requests.
 func preflightNewRequest(config core.Config, request client.NewSessionPreflightRequest, executor core.CancellableProcessExecutor) (client.PreflightNew, error) {
+	// Go mode previews the same unsaved checkout that registration will
+	// resolve. A bare directory always belongs to its target.
+	if target, ok := config.Targets[request.TargetID]; ok && !core.IsBareProjectTarget(target) && request.BundleID == "" && request.ProjectDirectory != nil {
+		c := controller.ConfigOnlyController(config)
+		id, err := preflightProject(&c, "", request.ProjectDirectory)
+		if err != nil {
+			return client.PreflightNew{}, err
+		}
+		config, request.BundleID, request.ProjectDirectory = c.Config, id, nil
+	}
 	state := core.NewStateState()
 	snapshot := server.ViewerSnapshotFromConfigState(&config, &state, 0)
 	if err := server.ValidateNewPreflight(&request, &snapshot); err != nil {

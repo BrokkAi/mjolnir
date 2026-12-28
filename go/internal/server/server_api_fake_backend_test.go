@@ -141,9 +141,8 @@ func captureViewerCall[T, E, R any](
 
 // BundleCall is a bundle creation a test answers through Reply.
 type BundleCall struct {
-	Source     string
-	Discovered bool
-	Reply      *oneshotSender[InnerResult[CreateBundleResponse, BundleFailure]]
+	Source string
+	Reply  *oneshotSender[InnerResult[CreateBundleResponse, BundleFailure]]
 }
 
 // PurgeCall is a purge a test answers through Reply.
@@ -638,7 +637,7 @@ func (b *FakeBackend) NativeAgentHistory(ctx context.Context, owner, child strin
 	return core.NativeAgentHistoryPage{GenerationOrdinal: 7, Items: items, HasMore: true}, nil
 }
 
-func (b *FakeBackend) CreateBundle(ctx context.Context, source string, exactSources *[]string, discovered, includeProject bool, admission *core.UpgradeWork) (InnerResult[CreateBundleResponse, BundleFailure], error) {
+func (b *FakeBackend) CreateBundle(ctx context.Context, source string, exactSources *[]string, includeProject bool, admission *core.UpgradeWork) (InnerResult[CreateBundleResponse, BundleFailure], error) {
 	b.mu.Lock()
 	calls := b.bundleCalls
 	b.mu.Unlock()
@@ -649,7 +648,7 @@ func (b *FakeBackend) CreateBundle(ctx context.Context, source string, exactSour
 		return InnerResult[CreateBundleResponse, BundleFailure]{}, controllerUnavailable()
 	}
 	return captureViewerCall(ctx, *calls, func(reply *oneshotSender[InnerResult[CreateBundleResponse, BundleFailure]]) BundleCall {
-		return BundleCall{Source: source, Discovered: discovered, Reply: reply}
+		return BundleCall{Source: source, Reply: reply}
 	})
 }
 

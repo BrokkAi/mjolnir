@@ -375,6 +375,9 @@ func renderNewWizard(frame *chat.Frame, area uv.Rectangle, dashboard *DashboardS
 			}
 		}
 		projectLabel, project, projectNote := l10n.T("Project:"), bundleID, ""
+		if !rawProject && wizard.goDirectory != "" {
+			project = wizard.goDirectory
+		}
 		if rawProject {
 			projectLabel = l10n.T("Project directory:")
 			project = strings.TrimSpace(wizard.projectDirectory.Value())

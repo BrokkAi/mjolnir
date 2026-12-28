@@ -505,6 +505,14 @@ func (d *DashboardState) reconcileNewWizard(projects []string) {
 // directory instead.
 func (d *DashboardState) reseatMissingProject(wizard *NewWizard, projects []string) bool {
 	config := d.config.Get()
+	if wizard.goDirectory != "" {
+		previous := wizard.bundle
+		wizard.bundle = localProjectPreview(config, wizard.goDirectory)
+		if previous != wizard.bundle {
+			d.invalidateNewRemotePreflight(wizard)
+		}
+		return false
+	}
 	gone := wizard.bundle
 	if _, ok := config.Bundles[gone]; ok {
 		return false

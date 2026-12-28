@@ -269,98 +269,22 @@ func CreateBundleFromSources(sources []string) (QuickBundleCreation, error) {
 }
 
 func PersistProjectSources(sources []string, discovered bool) (QuickBundleCreation, error) {
-	var notices []l10n.Message
-	var committed core.ProjectBundleSnapshot
-	config, bundleID, err := core.ConfigUpdate(func(config *core.Config) (string, error) {
-		previous := cloneBundles(config.Bundles)
-		id, messages, err := addProjectSources(config, sources, discovered)
-		notices = messages
+	config, created, err := core.ConfigUpdate(func(config *core.Config) (QuickBundleCreation, error) {
+		p, err := PrepareLaunchProject(*config, sources, discovered)
 		if err != nil {
-			return "", err
+			return QuickBundleCreation{}, err
 		}
-		if old, ok := previous[id]; ok {
-			if current, found := config.Bundles[id]; !found || !current.SameRepositoryDefinition(old) {
-				accepted, err := mjimport.Snapshot(&old, projectCatalogExecutor(), true)
-				if err != nil {
-					return "", err
-				}
-				if _, err := store.StoreCatalogProject(id, &accepted, true); err != nil {
-					return "", err
-				}
-			}
+		if err := p.storeProjects(store.StoreCatalogProject, nil); err != nil {
+			return QuickBundleCreation{}, err
 		}
-		bundle, ok := config.Bundles[id]
-		if !ok {
-			return "", errors.New("created project is missing")
-		}
-		project, err := mjimport.Snapshot(&bundle, projectCatalogExecutor(), false)
-		if err != nil {
-			return "", err
-		}
-		canonical, err := store.StoreCatalogProject(id, &project, true)
-		if err != nil {
-			return "", err
-		}
-		committed = project
-		if canonical != id {
-			catalog, err := store.ReadProjectCatalog()
-			if err != nil {
-				return "", err
-			}
-			var saved *core.ProjectBundleSnapshot
-			for i := range catalog.Projects {
-				if catalog.Projects[i].BundleID == canonical {
-					saved = &catalog.Projects[i].Project
-					break
-				}
-			}
-			if saved == nil {
-				return "", errors.New("canonical project is missing")
-			}
-			configured, isConfigured := config.Bundles[canonical]
-			if isConfigured {
-				if err := checkBundleSSHLogins(canonical, &configured, &project.Bundle); err != nil {
-					return "", err
-				}
-			}
-			// A discovered source leaves a configured project and its catalog
-			// row as they are; otherwise the row takes the new sources.
-			replacement := configured
-			if !discovered || !isConfigured {
-				saved.Bundle = cloneBundle(saved.Bundle)
-				for i := range saved.Bundle.Repositories {
-					repository := &saved.Bundle.Repositories[i]
-					identity, ok := saved.Identities[repository.ID]
-					if !ok {
-						return "", errors.New("canonical repository identity is missing")
-					}
-					for j := range project.Bundle.Repositories {
-						source := &project.Bundle.Repositories[j]
-						sourceIdentity, known := project.Identities[source.ID]
-						if known && repositoryIdentityKey(sourceIdentity) == repositoryIdentityKey(identity) &&
-							source.Destination == repository.Destination {
-							repository.Local = source.Local
-							repository.Github = source.Github
-							break
-						}
-					}
-				}
-				if _, err := store.StoreCatalogProject(canonical, saved, true); err != nil {
-					return "", err
-				}
-				replacement = saved.Bundle
-			}
-			committed = *saved
-			config.ReplaceBundle(canonical, cloneBundle(replacement), id)
-			delete(config.Bundles, id)
-			config.Images.ConsolidateBundle(id, canonical)
-		}
-		return canonical, nil
+		*config = p.Config
+		return p.QuickBundleCreation, nil
 	})
 	if err != nil {
 		return QuickBundleCreation{}, err
 	}
-	return QuickBundleCreation{Notices: notices, Config: config, BundleID: bundleID, Project: committed}, nil
+	created.Config = config
+	return created, nil
 }
 
 // projectCatalogExecutor is `CancellableProcessExecutor::with_timeout(15s)`.
@@ -845,6 +769,7 @@ type SessionRegistration struct {
 }
 
 type SessionLaunchOptions struct {
+	LaunchProject *LaunchProject
 	// The provider preference key resolved alongside the admitted profile.
 	ProviderKey *string
 	// Allow this interactive launch to seed later new-session forms.
@@ -1410,6 +1335,7 @@ func (c *Controller) registerSessionWithExecutor(profileID string, bundleID stri
 	}
 	var plainDirectory core.PlainDirectoryReason
 	primaryCheckout := false
+	var registerProject store.RegisterProject
 	var project *core.ProjectBundleSnapshot
 	var credentialsRemoved bool
 	if bundle != nil {
@@ -1445,12 +1371,17 @@ func (c *Controller) registerSessionWithExecutor(profileID string, bundleID stri
 			}
 		}
 		primaryCheckout = !resolved.IsPlain() && core.HostPathEqual(resolved.CheckoutRoot, resolved.RepositoryRoot)
-		id, snapshot, err := mjimport.AcceptResolvedDirectory(host, directory, resolved)
-		if err != nil {
-			return SessionRegistration{}, err
-		}
-		bundleID = id
+		snapshot := mjimport.DirectorySnapshot(&resolved)
 		project = &snapshot
+		location := mjimport.DirectoryLocation(host, directory, resolved)
+		registerProject = func(tx *store.Transaction, session *core.SessionRecord) error {
+			id, err := tx.StoreDirectoryProject(project)
+			if err != nil {
+				return err
+			}
+			session.BundleID = id
+			return tx.StoreProjectLocation(&location)
+		}
 	}
 	// The choice is stored as requested. The automatic rules apply at
 	// every launch; this reports what they do to this one.
@@ -1559,14 +1490,26 @@ func (c *Controller) registerSessionWithExecutor(profileID string, bundleID stri
 	if options.RememberLaunchChoices {
 		preferenceKey = providerKey
 	}
-	saved, err := recordLaunch(bundle, project, &record, func() (store.SavedLaunchPreferences, error) {
-		return store.SaveNewSessionWithPreferences(&record, selectedContainerSize, store.NewSessionPreferences{
+	var saved store.SavedLaunchPreferences
+	save := func(register store.RegisterProject) (bool, error) {
+		var err error
+		saved, err = store.SaveNewSessionWithPreferences(&record, selectedContainerSize, store.NewSessionPreferences{
+			RegisterProject:       register,
 			RememberLaunchChoices: options.RememberLaunchChoices,
 			RememberContainerSize: options.RememberContainerSize,
 			SubagentPolicy:        options.SubagentPreference,
 			PreferenceKey:         preferenceKey,
 		})
-	})
+		return err == nil, err
+	}
+	switch {
+	case options.LaunchProject != nil:
+		err = admitLaunchProject(options.LaunchProject, &record, save)
+	case bundle != nil:
+		err = recordLaunch(*bundle, &record, save)
+	default:
+		_, err = save(registerProject)
+	}
 	if err != nil {
 		return SessionRegistration{}, err
 	}
@@ -1603,30 +1546,20 @@ func (c *Controller) registerSessionWithExecutor(profileID string, bundleID stri
 	}, nil
 }
 
-// recordLaunch records a new session through save. A session on a
-// configured bundle also stores the bundle's catalog row, and both writes
-// happen under the config lock, after checking that the config still defines
-// record.BundleID as LaunchSnapshot read it. RemoveBundle reads the sessions
-// and hides the row under the same lock, so a removal or replacement that
-// committed while the launch did its Git work refuses the launch, and one
-// that comes later sees the session. The lock covers only the check and the
-// two writes. Lock order is config lock, then the SQLite writer, as in
-// RemoveBundle.
-func recordLaunch(bundle *core.ProjectBundle, project *core.ProjectBundleSnapshot, record *core.SessionRecord, save func() (store.SavedLaunchPreferences, error)) (store.SavedLaunchPreferences, error) {
-	if bundle == nil {
-		return save()
-	}
-	guard, err := lockSavedBundle(record.BundleID, *bundle)
+// recordLaunch checks a previously saved project under the same lock as
+// RemoveBundle, then records its catalog row and session together.
+func recordLaunch(bundle core.ProjectBundle, record *core.SessionRecord, save func(store.RegisterProject) (bool, error)) error {
+	guard, err := lockSavedBundle(record.BundleID, bundle)
 	if err != nil {
-		return store.SavedLaunchPreferences{}, err
+		return err
 	}
-	defer guard.Close() //nolint:errcheck // lock file: closing releases the lock; nothing is written
-	canonical, err := store.StoreCatalogProject(record.BundleID, project, true)
-	if err != nil {
-		return store.SavedLaunchPreferences{}, err
-	}
-	record.BundleID = canonical
-	return save()
+	defer guard.Close() //nolint:errcheck // Closing releases the file lock.
+	_, err = save(func(tx *store.Transaction, session *core.SessionRecord) error {
+		canonical, err := tx.StoreCatalogProject(session.BundleID, session.Project, true)
+		session.BundleID = canonical
+		return err
+	})
+	return err
 }
 
 // lockSavedBundle takes the config lock for recording a new session on

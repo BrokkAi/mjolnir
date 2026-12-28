@@ -1491,7 +1491,8 @@ func (c *dashboardContext) applyDashboardIoUpdate(update dashboardIoUpdate) {
 	case dashboardIoUpdateGoPrepared:
 		launch := update.launch
 		if update.err == nil {
-			action := c.dashboard.GoLaunchAction(launch.WorkspaceID, update.recipe, launch.Simple)
+			launch.Recipe = update.recipe
+			action := c.dashboard.GoLaunchAction(launch)
 			startSessionLaunch(c, action)
 			return
 		}

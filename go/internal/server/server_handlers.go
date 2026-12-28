@@ -1047,7 +1047,7 @@ func action(ctx context.Context, state *serverState, r *http.Request) (*Response
 // the selected host.
 func identifyRawProject(action *ControllerAction) {
 	created, ok := (*action).(ControllerActionNew)
-	if !ok || created.ProjectDirectory == nil || created.BundleID != "" {
+	if !ok || created.DirectoryLaunch || created.ProjectDirectory == nil || created.BundleID != "" {
 		return
 	}
 	created.BundleID = core.RawProjectContextID(*created.ProjectDirectory)
@@ -1101,7 +1101,7 @@ func createBundle(ctx context.Context, state *serverState, r *http.Request) (*Re
 	default:
 		return nil, apiErrorBadRequestf("provide either source or sources, but not both")
 	}
-	created, err := createBundleResponse(ctx, state, source, exactSources, false, request.IncludeProject)
+	created, err := createBundleResponse(ctx, state, source, exactSources, request.IncludeProject)
 	if err != nil {
 		return nil, err
 	}
@@ -1119,14 +1119,6 @@ func validateBundleSource(source string) error {
 	return nil
 }
 
-func requestBundle(ctx context.Context, state *serverState, source string, exactSources *[]string, discovered bool) (string, error) {
-	created, err := createBundleResponse(ctx, state, source, exactSources, discovered, false)
-	if err != nil {
-		return "", err
-	}
-	return created.BundleID, nil
-}
-
 func mutationAdmission(state *serverState, label string) (*core.UpgradeWork, error) {
 	admission, err := state.upgradeGate.EnterUnlessDraining(label)
 	if err != nil {
@@ -1137,7 +1129,7 @@ func mutationAdmission(state *serverState, label string) (*core.UpgradeWork, err
 
 // createBundleResponse hands the admission to the backend, which releases it
 // when the bundle is created or refused.
-func createBundleResponse(ctx context.Context, state *serverState, source string, exactSources *[]string, discovered, includeProject bool) (CreateBundleResponse, error) {
+func createBundleResponse(ctx context.Context, state *serverState, source string, exactSources *[]string, includeProject bool) (CreateBundleResponse, error) {
 	admission, err := mutationAdmission(state, "bundle creation")
 	if err != nil {
 		return CreateBundleResponse{}, err
@@ -1147,7 +1139,7 @@ func createBundleResponse(ctx context.Context, state *serverState, source string
 		admission.Release()
 		return CreateBundleResponse{}, err
 	}
-	result, err := backend.CreateBundle(ctx, source, exactSources, discovered, includeProject, admission)
+	result, err := backend.CreateBundle(ctx, source, exactSources, includeProject, admission)
 	if err != nil {
 		return CreateBundleResponse{}, err
 	}

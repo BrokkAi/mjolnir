@@ -314,6 +314,9 @@ func startSession(ctx context.Context, state *serverState, r *http.Request) (*Re
 	if err != nil {
 		return nil, err
 	}
+	if request.LocalProject && (request.ProjectDirectory == nil || request.BundleID != nil) {
+		return nil, ApiFailureBadRequestf("`local_project` requires `project_directory` without `bundle_id`")
+	}
 	if request.Harness != nil {
 		if request.ProfileID != nil {
 			return nil, ApiFailureBadRequestf("harness conflicts with `profile_id`")
@@ -417,7 +420,7 @@ func startSession(ctx context.Context, state *serverState, r *http.Request) (*Re
 	{
 		// Profile and model discovery can take seconds, and a settings save
 		// meanwhile can remove the target or make it bare. Read the target
-		// again here, where it decides whether a project bundle is saved.
+		// again before looking for a checkout on the controller host.
 		view, err := currentViewerSnapshot(state)
 		if err != nil {
 			return nil, err
@@ -432,61 +435,39 @@ func startSession(ctx context.Context, state *serverState, r *http.Request) (*Re
 		}
 		bare = target.RequiresProjectDirectory
 	}
-	projectDirectory := request.ProjectDirectory
+	var bundleID, source string
 	stripped := false
-	var bundleID string
+	// An initially bare directory belongs to the target, possibly over SSH.
+	directoryLaunch := request.BundleID == nil && request.ProjectDirectory != nil && !bare
 	switch {
 	case request.BundleID != nil:
 		bundleID = *request.BundleID
-	case request.ProjectDirectory != nil && bare:
-		// Bare directories belong to the selected target. The daemon validates
-		// them there; a controller-local bundle lookup cannot resolve SSH paths.
-		bundleID = ""
-	case request.ProjectDirectory != nil:
+	case directoryLaunch:
 		if request.CreateManagedWorktree != nil && *request.CreateManagedWorktree {
 			return nil, ApiFailureBadRequestf("managed worktree creation requires a bare Git project")
 		}
-		if err := requireListedWorkspace(ctx, state, workspaceID); err != nil {
-			return nil, err
+		if !request.LocalProject {
+			if err := requireListedWorkspace(ctx, state, workspaceID); err != nil {
+				return nil, err
+			}
+			source, stripped, err = discoverProject(ctx, *request.ProjectDirectory, targetID)
+			if err != nil {
+				return nil, err
+			}
 		}
-		source, removed, err := discoverProject(ctx, *request.ProjectDirectory, targetID)
-		if err != nil {
-			return nil, err
-		}
-		stripped = removed
-		projectDirectory = nil
-		bundleID, err = requestBundle(ctx, state, source, nil, true)
-		if err != nil {
-			return nil, err
-		}
-	case !bare:
+	case request.ProjectDirectory == nil && !bare:
 		return nil, ApiFailureBadRequestf("supply `bundle_id` or a `project_directory` on the controller host containing a Git checkout with a network remote")
-	default:
+	case request.ProjectDirectory == nil:
 		return nil, ApiFailureBadRequestf("supply `bundle_id`, `project_directory`, or both")
 	}
 	// `at` checks out the bundle's primary repository, so it needs a bundle.
-	if request.At != nil && bundleID == "" {
+	if request.At != nil && bundleID == "" && !directoryLaunch {
 		return nil, ApiFailureBadRequestf("`at` requires `bundle_id`: it checks out the bundle's primary repository")
 	}
 	resourceAllocation, sizeOverride := requestedContainerSize(request.Cpus, request.MemoryBytes)
-	if bundleID != "" {
-		if failure := backend.ValidateGithubBundle(ctx, bundleID); failure != nil {
-			var selection *sessionruntime.GithubBundleSelectionError
-			if !errors.As(failure, &selection) {
-				return nil, ApiFailureFromError(ctx, failure)
-			}
-			switch selection.Kind {
-			case sessionruntime.GithubBundleSelectionErrorKindUnknownBundle:
-				return nil, ApiFailureBadRequest(selection.Message)
-			case sessionruntime.GithubBundleSelectionErrorKindMultipleInstallations:
-				return nil, ApiFailureConflict(selection.Message)
-			default:
-				return nil, ApiFailureUnavailablef(
-					"could not resolve GitHub App installation for bundle %s: %v", core.RustDebugString(bundleID), selection.Err)
-			}
-		}
-	}
 	var action ControllerAction = ControllerActionNew{
+		DirectoryLaunch:          directoryLaunch,
+		DiscoveredSource:         source,
 		GitURLCredentialsRemoved: stripped,
 		RememberLaunchChoices:    false,
 		RememberContainerSize:    request.RememberContainerSize,
@@ -510,7 +491,7 @@ func startSession(ctx context.Context, state *serverState, r *http.Request) (*Re
 		ResourceAllocation:       resourceAllocation,
 		ContainerSizeOverride:    sizeOverride,
 		Title:                    request.Title,
-		ProjectDirectory:         projectDirectory,
+		ProjectDirectory:         request.ProjectDirectory,
 		AdditionalMounts:         nil,
 		DirtyAck:                 nil,
 	}

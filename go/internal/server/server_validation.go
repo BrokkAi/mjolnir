@@ -1075,6 +1075,10 @@ func validateNewAction(action ControllerActionNew, snapshot *ViewerSnapshot) err
 			return apiErrorBadRequestf("container resource allocation exceeds this host's reported CPU or memory limit")
 		}
 	}
+	if action.DirectoryLaunch && action.ProjectDirectory != nil && action.BundleID == "" {
+		// The daemon chooses bare or container against its admission config.
+		return core.ValidateAbsoluteInput(*action.ProjectDirectory)
+	}
 	// Bare sessions open the selected directory; the browser has no bundle
 	// selection to supply for that flow.
 	if !target.RequiresProjectDirectory && action.BundleID == "" {

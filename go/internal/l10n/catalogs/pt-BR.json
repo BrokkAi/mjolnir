@@ -4907,6 +4907,7 @@
     "`git --version` failed (exit %d): %s": "`git --version` falhou (saída %d): %s",
     "`git credential fill` did not answer in time; a credential helper may be waiting for input": "`git credential fill` não respondeu a tempo; um auxiliar de credenciais pode estar esperando entrada",
     "`guardian_review_model` applies only to a Codex profile whose %s names a custom model provider, because Mjolnir generates the model catalog only for those": "`guardian_review_model` só se aplica a um perfil do Codex cujo %s indica um provedor de modelos personalizado, porque o Mjolnir só gera o catálogo de modelos para esses",
+    "`local_project` requires `project_directory` without `bundle_id`": "`local_project` exige `project_directory` sem `bundle_id`",
     "`loginctl` exited with status %d: %s": "`loginctl` terminou com o status %d: %s",
     "`loginctl` returned an unrecognized Linger value %s": "`loginctl` retornou um valor Linger não reconhecido %s",
     "`loginctl` was not found; this host may not use systemd": "`loginctl` não foi encontrado; talvez este host não use systemd",

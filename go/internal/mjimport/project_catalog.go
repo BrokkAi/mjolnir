@@ -167,17 +167,23 @@ func AcceptResolvedDirectory(host string, directory string, resolved core.Resolv
 	if err != nil {
 		return "", core.ProjectBundleSnapshot{}, err
 	}
-	if err := store.StoreProjectLocation(&core.ProjectLocation{
+	location := DirectoryLocation(host, directory, resolved)
+	if err := store.StoreProjectLocation(&location); err != nil {
+		return "", core.ProjectBundleSnapshot{}, err
+	}
+	return id, project, nil
+}
+
+// DirectoryLocation records where a resolved checkout was observed.
+func DirectoryLocation(host, directory string, resolved core.ResolvedDirectory) core.ProjectLocation {
+	return core.ProjectLocation{
 		Host:           host,
 		Directory:      directory,
 		CheckoutRoot:   resolved.CheckoutRoot,
 		RepositoryRoot: resolved.RepositoryRoot,
 		Identity:       resolved.Identity,
 		SeenAt:         core.FormatChronoRFC3339(time.Now()),
-	}); err != nil {
-		return "", core.ProjectBundleSnapshot{}, err
 	}
-	return id, project, nil
 }
 
 var errProjectDiscoveryCancelled = errors.New("project discovery cancelled")
