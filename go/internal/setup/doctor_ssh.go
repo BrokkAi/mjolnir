@@ -934,12 +934,12 @@ func machineRuntimeChecks(config configStatus, executor core.CommandExecutor) []
 		if !ok {
 			continue
 		}
-		found = append(found, machineRuntimeCheck(&probe))
+		found = append(found, machineRuntimeCheck(probe.WithMachineSettings()))
 	}
 	return found
 }
 
-func machineRuntimeCheck(probe *MachineProbe) DoctorCheck {
+func machineRuntimeCheck(probe MachineProbe) DoctorCheck {
 	id := probe.MachineID
 	checkID := doctorCheckID("machine", string(id))
 	title := l10n.F("Runtimes for machine %s", id)

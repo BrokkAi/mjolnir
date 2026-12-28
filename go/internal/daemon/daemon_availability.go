@@ -300,7 +300,8 @@ func isLocalBare(target core.TargetTemplate) bool {
 type targetFinding interface{ isTargetFinding() }
 
 type targetFindingVerdict struct {
-	value wiretypes.AvailabilityVerdict
+	value         wiretypes.AvailabilityVerdict
+	browserReason string
 }
 
 type targetFindingUnreachable struct {
@@ -314,7 +315,7 @@ func (targetFindingVerdict) isTargetFinding()     {}
 func (targetFindingUnreachable) isTargetFinding() {}
 
 // Rust: `TargetFinding::reason`.
-func targetFindingReason(reason string) targetFinding {
+func targetFindingReason(reason string) targetFindingVerdict {
 	return targetFindingVerdict{value: wiretypes.AvailabilityVerdict{Kind: wiretypes.AvailabilityVerdictMissing, Reason: reason}}
 }
 
@@ -417,6 +418,8 @@ func project(report *setup.AvailabilityReport, config *core.Config, engines *ins
 				text = fmt.Sprintf("%s. Check the connection in Settings › Runtimes.", sshFailure(&finding.machine, finding.answeredNothing))
 			case targetFindingVerdict:
 				switch {
+				case finding.browserReason != "":
+					text = finding.browserReason
 				case installedMissing && enabled:
 					text = reason
 				case engine != nil:
@@ -495,7 +498,7 @@ func project(report *setup.AvailabilityReport, config *core.Config, engines *ins
 		if !found {
 			continue
 		}
-		reason := findingReason(probe)
+		reason := findingReason(probe.WithMachineSettings())
 		var note wiretypes.AvailabilityNote
 		if unreachableOutcome, ok := probe.Outcome.(setup.MachineProbeOutcomeUnreachable); ok && unreachableOutcome.AnsweredNothing {
 			note = wiretypes.AvailabilityNote{
@@ -543,7 +546,10 @@ func availabilityTargetFinding(config *core.Config, id string, target core.Targe
 			machineID = core.MachineID(id)
 		}
 		if err := machine.WorkspacePrefixError(machineID); err != nil {
-			return targetFindingReason(err.Error())
+			finding := targetFindingReason(err.Error())
+			// Keep the configured path out of the browser's availability feed.
+			finding.browserReason = l10n.T("This workspace directory cannot be used. Change it in Settings › Machines.")
+			return finding
 		}
 	}
 	if report == nil {
@@ -626,7 +632,7 @@ func sshFailure(machine *string, answeredNothing bool) string {
 // Why a machine has no runtime, from what probing it found: the reason it
 // did not answer, or each runtime it cannot run. A finding with usable
 // runtimes only arises when they could not be added.
-func findingReason(probe *setup.MachineProbe) string {
+func findingReason(probe setup.MachineProbe) string {
 	switch outcome := probe.Outcome.(type) {
 	case setup.MachineProbeOutcomeUnreachable:
 		return sentence(

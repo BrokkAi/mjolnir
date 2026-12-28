@@ -502,7 +502,7 @@ func TestLegacyWorkspacePrefixAvailability(t *testing.T) {
 [machines.builder]
 kind = "ssh"
 host = "builder.example.test"
-workspace_prefix = "./"
+workspace_prefix = "~/."
 [targets.raw]
 machine = "builder"
 kind = "bare"
@@ -537,5 +537,23 @@ image = "example.invalid/agent:latest"
 	}
 	if box := verdicts.Targets["box"]; box.Kind != wiretypes.AvailabilityVerdictAvailable {
 		t.Errorf("expected Docker to remain available, got %+v", box)
+	}
+	checkBrowser := func(field, text string) {
+		t.Helper()
+		if !strings.Contains(text, "Settings › Machines") || !strings.Contains(strings.ToLower(text), "workspace directory") || strings.Contains(text, "Runtimes") {
+			t.Errorf("%s should direct workspace directory repairs to Machines, got %q", field, text)
+		}
+		for _, private := range []string{"~/.", filepath.Dir(path), "builder.example.test"} {
+			if strings.Contains(text, private) {
+				t.Errorf("%s discloses %q in %q", field, private, text)
+			}
+		}
+	}
+	checkBrowser("browser reason", verdicts.Browser.Targets["raw"])
+	if notes := verdicts.Browser.TargetNotes; len(notes) != 1 {
+		t.Errorf("expected one browser note for raw, got %+v", notes)
+	} else {
+		checkBrowser("browser note", notes[0].Text)
+		checkBrowser("full browser note", notes[0].Full)
 	}
 }

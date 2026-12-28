@@ -445,14 +445,18 @@ permissions = "guardian"
 	if !ok {
 		t.Fatal("builder was not probed")
 	}
-	runtimes := probe.Runtimes()
+	configured := probe.WithMachineSettings()
+	if raw := probe.Runtimes(); len(raw) != 2 || raw[0].ID != "builder" || raw[1].ID != "builder-docker" {
+		t.Fatalf("expected host to support Bare and Docker, got %+v", probe.Outcome)
+	}
+	runtimes := configured.Runtimes()
 	if len(runtimes) != 1 || core.RuntimeKindName(runtimes[0].Target) != RuntimeKindDocker.Name() {
 		t.Errorf("expected only Docker to be offered, got %+v", runtimes)
 	}
-	if !slices.ContainsFunc(probe.found(), func(r RuntimeProbe) bool {
+	if !slices.ContainsFunc(configured.found(), func(r RuntimeProbe) bool {
 		return r.Kind == RuntimeKindBare && r.Status == CheckStatusFixable && strings.Contains(r.Detail, "workspace_prefix")
 	}) {
-		t.Errorf("expected fixable bare runtime with prefix diagnosis, got %+v", probe.Outcome)
+		t.Errorf("expected fixable bare runtime with prefix diagnosis, got %+v", configured.Outcome)
 	}
 	checks := machineRuntimeChecks(configStatus{Value: &config}, executor)
 	for id, want := range map[string]string{
@@ -472,5 +476,18 @@ permissions = "guardian"
 		if id == "machine:builder" && strings.Contains(check.Detail, RuntimeKindBare.Label()) {
 			t.Errorf("doctor recommended bare: %s", check.Detail)
 		}
+	}
+
+	added, err := AddMachineRuntimes(path, []MachineProbe{probe}, func() bool { return false })
+	if err != nil {
+		t.Fatal(err)
+	}
+	saved, err := core.ConfigLoadFrom(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(added["builder"]) != 1 || added["builder"]["builder-docker"] == nil ||
+		len(saved.Targets) != 2 || saved.Targets["builder-docker"] == nil || saved.Targets["winbox"] == nil {
+		t.Errorf("expected only Docker to be added, got %+v, saved %+v", added, saved.Targets)
 	}
 }

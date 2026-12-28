@@ -4712,6 +4712,7 @@
     "This target kind cannot share a build cache.": "Este tipo de destino no puede compartir una caché de compilación.",
     "This transition is owned by the daemon; select another session.": "Esta transición pertenece al daemon; selecciona otra sesión.",
     "This worker does not support /clear; update the worker or start a new session": "Este worker no admite /clear; actualiza el worker o inicia una sesión nueva",
+    "This workspace directory cannot be used. Change it in Settings › Machines.": "No se puede usar este directorio de espacios de trabajo. Cámbialo en Configuración › Máquinas.",
     "This workspace has no detached drafts.": "Este espacio de trabajo no tiene borradores desconectados.",
     "This workspace no longer exists. Close this dialog or refresh the workspace list.": "Este espacio de trabajo ya no existe. Cierra este diálogo o actualiza la lista de espacios de trabajo.",
     "This workspace still has open sessions:\n%s\nSuspend or close them first, then delete the workspace.": "Este espacio de trabajo todavía tiene sesiones abiertas:\n%s\nPrimero suspéndelas o ciérralas y luego elimina el espacio de trabajo.",

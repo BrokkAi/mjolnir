@@ -21736,6 +21736,11 @@
         "internal/chat/chat_input_state.go"
       ]
     },
+    "This workspace directory cannot be used. Change it in Settings › Machines.": {
+      "in": [
+        "internal/daemon/daemon_availability.go"
+      ]
+    },
     "This workspace has no detached drafts.": {
       "in": [
         "internal/tui/workspaces.go"

@@ -64,6 +64,28 @@ type MachineRuntime struct {
 	Target core.TargetTemplate
 }
 
+// WithMachineSettings applies the saved machine settings to host capabilities.
+// Use it only while the configuration still matches the probed machine.
+func (p MachineProbe) WithMachineSettings() MachineProbe {
+	machine, ssh := p.Machine.(core.MachineSsh)
+	answered, ok := p.Outcome.(MachineProbeOutcomeAnswered)
+	if !ssh || !ok {
+		return p
+	}
+	for i, runtime := range answered.Value {
+		if runtime.Kind != RuntimeKindBare || !runtime.Usable() {
+			continue
+		}
+		if check, invalid := workspacePrefixCheck(p.MachineID, machine); invalid {
+			answered.Value = slices.Clone(answered.Value)
+			answered.Value[i] = runtimeProbeFromCheck(RuntimeKindBare, check)
+			p.Outcome = answered
+		}
+		break
+	}
+	return p
+}
+
 // The usable runtimes, as configuration entries under the ids they
 // would like.
 func (m *MachineProbe) Runtimes() []MachineRuntime {
@@ -123,7 +145,7 @@ func ProbeMachine(machineID core.MachineID, machine core.Machine, executor core.
 		if machine.SSH.Os.IsWindows() {
 			return MachineProbe{}, false
 		}
-		outcome = probeSSHMachine(machineID, machine, executor)
+		outcome = probeSSHMachine(&machine.SSH, executor)
 	default:
 		panic(fmt.Sprintf("unknown machine %T", machine))
 	}
@@ -344,8 +366,8 @@ func recordMachine(target *core.SshTarget, executor core.CommandExecutor) *recor
 
 // Connectivity first: a runtime probe on a host that does not answer would
 // report a runtime problem the user does not have.
-func probeSSHMachine(id core.MachineID, machine core.MachineSsh, executor core.CommandExecutor) MachineProbeOutcome {
-	target := core.SshTargetFromSshConnection(&machine.SSH)
+func probeSSHMachine(ssh *core.SshConnection, executor core.CommandExecutor) MachineProbeOutcome {
+	target := core.SshTargetFromSshConnection(ssh)
 	recorded := recordMachine(&target, executor)
 	// The batch's deadline expiring says only that the check did not finish:
 	// SSH may still have been connecting (a configured `ConnectTimeout` beats
@@ -378,9 +400,7 @@ func probeSSHMachine(id core.MachineID, machine core.MachineSsh, executor core.C
 	destination := target.Destination
 	platform, platformErr := machinesProbePlatform(&target, recorded)
 	var bare RuntimeProbe
-	if check, invalid := workspacePrefixCheck(id, machine); invalid {
-		bare = runtimeProbeFromCheck(RuntimeKindBare, check)
-	} else if platformErr == nil {
+	if platformErr == nil {
 		var system string
 		switch platform.Os {
 		case targets.TargetOsLinux:
@@ -564,9 +584,9 @@ func AddMachineRuntimes(configPath string, probes []MachineProbe, cancelled func
 	additions := func(config *core.Config) map[core.MachineID]map[string]core.TargetTemplate {
 		result := map[core.MachineID]map[string]core.TargetTemplate{}
 		for _, probe := range probes {
-			runtimes := probe.Runtimes()
 			found := func(yield func(string, core.TargetTemplate) bool) {
-				for _, runtime := range runtimes {
+				configured := probe.WithMachineSettings()
+				for _, runtime := range configured.Runtimes() {
 					if !yield(runtime.ID, runtime.Target) {
 						return
 					}
