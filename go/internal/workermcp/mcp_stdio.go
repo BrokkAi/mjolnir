@@ -67,7 +67,9 @@ type MCPServer struct {
 // handle does nothing, so a client that never asked is never sent anything it
 // did not expect.
 type Progress struct {
-	ctx context.Context
+	// Explicit cancellation ends both contexts. Input closure ends only
+	// retryCtx so a caller can finish writing and still read its answers.
+	ctx, retryCtx context.Context
 	// token is the request's progress token; hasToken is false when it asked
 	// for none.
 	token    any
@@ -82,7 +84,7 @@ func (p *Progress) Interval() time.Duration { return p.interval }
 // ProgressSilent is a handle that reports nothing, for tests that call a
 // handler directly with no client behind it.
 func ProgressSilent(interval time.Duration) *Progress {
-	return &Progress{ctx: context.Background(), interval: interval, emit: func(any) {}}
+	return &Progress{ctx: context.Background(), retryCtx: context.Background(), interval: interval, emit: func(any) {}}
 }
 
 // Notify sends one `notifications/progress`. elapsed is how long the call
@@ -131,6 +133,10 @@ func Serve(reader io.Reader, writer io.Writer, server MCPServer) error {
 		if closer, ok := reader.(io.Closer); ok {
 			defer closer.Close() //nolint:errcheck // read-only handle
 		}
+		// Stop retries as soon as input ends, before closing the reader
+		// and joining calls that may still be on their first exchange.
+		retryCtx, stopRetries := context.WithCancel(context.Background())
+		defer stopRetries()
 		for {
 			line, ok, err := mcpReadLine(lines)
 			if err != nil {
@@ -198,21 +204,25 @@ func Serve(reader io.Reader, writer io.Writer, server MCPServer) error {
 				params, present := request.Get("params")
 				token, hasToken := mcpJSONPointer(params, "_meta", "progressToken")
 				interval := server.ProgressInterval
-				ctx, cancel := context.WithCancel(context.Background())
+				ctx, cancelCall := context.WithCancel(context.Background())
+				callRetryCtx, cancelRetry := context.WithCancel(retryCtx)
 				key := fmt.Sprintf("%T:%v", id, id)
-				handle := &callHandle{cancel}
+				handle := &callHandle{cancel: func() {
+					cancelRetry()
+					cancelCall()
+				}}
 				active.Store(key, handle)
 				calls.Add(1)
 				go func() {
 					defer calls.Done()
-					defer cancel()
+					defer handle.cancel()
 					defer active.CompareAndDelete(key, handle)
 					defer func() {
 						if p := async.CapturePanic(recover()); p != nil {
 							slog.Error("an MCP tool call thread panicked", "panic", p.Error(), "stack", p.Stack)
 						}
 					}()
-					progress := mcpProgressHandle(ctx, output, token, hasToken, interval)
+					progress := mcpProgressHandle(ctx, callRetryCtx, output, token, hasToken, interval)
 					structured, isError, err := server.Call(params, present, progress)
 					response := mcpToolResponse(id, structured, isError, err)
 					if err := mcpWriteLine(output, response); err != nil {
@@ -304,9 +314,10 @@ func mcpDebugString(text string) string {
 // mcpProgressHandle binds a progress handle to this server's output stream.
 // Every notification it writes goes through the same lock as a response, so
 // lines never interleave.
-func mcpProgressHandle(ctx context.Context, output *mcpOutput, token any, hasToken bool, interval time.Duration) *Progress {
+func mcpProgressHandle(ctx, retryCtx context.Context, output *mcpOutput, token any, hasToken bool, interval time.Duration) *Progress {
 	return &Progress{
 		ctx:      ctx,
+		retryCtx: retryCtx,
 		token:    token,
 		hasToken: hasToken,
 		interval: interval,

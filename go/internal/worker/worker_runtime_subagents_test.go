@@ -9,7 +9,9 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"net"
 	"os"
 	"os/exec"
@@ -2879,16 +2881,41 @@ func TestSubagentControlPressure(t *testing.T) {
 			for range cap(lane) {
 				lane <- struct{}{}
 			}
-			cmd := exec.CommandContext(ctx, subagentsExecutable(t), "-test.run=^TestSubagentControlPressure$")
+			cmd := exec.Command(subagentsExecutable(t), "-test.run=^TestSubagentControlPressure$")
 			cmd.Env = append(os.Environ(), "MJ_TEST_CONTROL_SOCKET="+socket)
 			done := make(chan string, 1)
 			go func() {
-				output, err := core.RunWithInput(cmd, []byte(`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":`+tc.params+"}\n"))
-				if err != nil || !output.Status.Success() {
-					done <- fmt.Sprintf("MCP failed: %v %s %s", err, output.Stderr, output.Stdout)
+				// Stdin stays open until the response arrives: the server stops
+				// retrying a full lane once stdin closes. Stdout is read at once
+				// and the supervisor drains stderr, so no pipe can fill.
+				fail := func(format string, args ...any) { done <- "MCP failed: " + fmt.Sprintf(format, args...) }
+				child, err := core.SupervisedPipeChildSpawn(cmd)
+				if err != nil {
+					fail("%v", err)
 					return
 				}
-				done <- string(output.Stdout)
+				stdin, stdout := child.TakeStdin(), child.TakeStdout()
+				defer stdout.Close()
+				defer stdin.Close()
+				// Kills the process group if the test ends before the reply.
+				closeChild := sync.OnceFunc(child.Close)
+				defer context.AfterFunc(ctx, closeChild)()
+				defer closeChild()
+				request := `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":` + tc.params + "}\n"
+				if _, err := io.WriteString(stdin, request); err != nil {
+					fail("write request: %v %s", err, child.Stderr())
+					return
+				}
+				reader := bufio.NewReader(stdout)
+				response, readErr := reader.ReadString('\n')
+				_ = stdin.Close()
+				rest, restErr := io.ReadAll(reader)
+				state, err := child.Wait(ctx)
+				if err != nil || !state.Success() || (readErr != nil && !errors.Is(readErr, io.EOF)) || restErr != nil {
+					fail("%v %v %v %s %s%s", err, readErr, restErr, child.Stderr(), response, rest)
+					return
+				}
+				done <- response + string(rest)
 			}()
 			seen := map[string]bool{}
 			// Keep the accept loop independent of an outstanding request.

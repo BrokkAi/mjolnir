@@ -1221,3 +1221,107 @@ func TestSubagentRetryRequiresExplicitControlLaneRefusal(t *testing.T) {
 		})
 	}
 }
+
+type subagentEOFReader struct {
+	*io.PipeReader
+	closed chan struct{}
+}
+
+func (r subagentEOFReader) Close() error {
+	close(r.closed)
+	return r.PipeReader.Close()
+}
+
+func TestSendMessageEOFDrainsFirstAttemptsAndClosesWrittenRetries(t *testing.T) {
+	socket := subagentSocket(t)
+	listener := subagentListen(t, socket)
+	deadline := time.Now().Add(10 * time.Second)
+	if err := listener.SetDeadline(deadline); err != nil {
+		t.Fatal(err)
+	}
+	reader, input := io.Pipe()
+	defer input.Close()
+	stdin := subagentEOFReader{reader, make(chan struct{})}
+	var output subagentContractWriter
+	done := make(chan error, 1)
+	go func() {
+		done <- subagentRun(stdin, &output, socket, nil, core.SubagentMcpRoleParent)
+	}()
+	if _, err := fmt.Fprintln(input, `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"send_message","arguments":{"session_ids":["first","retry"],"message":"hello"}}}`); err != nil {
+		t.Fatal(err)
+	}
+
+	// Hold one first attempt open while the other recipient retries.
+	const full = `{"accepted":false,"control_lane_full":true,"result":{"is_error":true,"message":"queue full"}}`
+	var first net.Conn
+	var retry *bufio.Reader
+	for range 3 {
+		conn, err := listener.Accept()
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer conn.Close()
+		if err := conn.SetDeadline(deadline); err != nil {
+			t.Fatal(err)
+		}
+		r := bufio.NewReader(conn)
+		line, err := r.ReadBytes('\n')
+		if err != nil {
+			t.Fatal(err)
+		}
+		var request core.SubagentToolRequest
+		if err := json.Unmarshal(line, &request); err != nil {
+			t.Fatal(err)
+		}
+		switch request.Action.(core.SubagentToolActionSendMessage).ChildSessionID {
+		case "first":
+			first = conn
+		case "retry":
+			if request.ReplyDeadlineMs != nil {
+				retry = r
+			} else if _, err := fmt.Fprintln(conn, full); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	if first == nil || retry == nil {
+		t.Fatal("expected a first attempt and a written retry")
+	}
+	if err := input.Close(); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-stdin.closed:
+	case <-time.After(time.Until(deadline)):
+		t.Fatal("Serve did not close stdin on EOF")
+	}
+	replay := subagentServeOne(listener, func(net.Conn, *bufio.Reader, []byte) error {
+		return nil
+	})
+	if _, err := fmt.Fprintln(first, full); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := retry.ReadByte(); err != io.EOF {
+		t.Fatalf("expected the unanswered retry to close on EOF, got %v", err)
+	}
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(time.Until(deadline)):
+		t.Fatal("send_message did not finish on EOF")
+	}
+	_ = listener.listener.Close()
+	if <-replay == nil {
+		t.Fatal("replayed a refused message after EOF")
+	}
+	reply := subagentReplyByID(t, subagentReplies(t, output.String()), 1)
+	results, _ := subagentValue(reply, "result", "structuredContent", "results").([]any)
+	if len(results) != 2 || subagentValue(results[0], "accepted") != false || subagentText(results[0], "error") != "queue full" {
+		t.Fatalf("lost the known refusal: %s", output.String())
+	}
+	if subagentHas(results[1], "accepted") || !strings.Contains(subagentText(results[1], "error"), "unknown") {
+		t.Fatalf("a written retry may have delivered: %#v", results[1])
+	}
+}

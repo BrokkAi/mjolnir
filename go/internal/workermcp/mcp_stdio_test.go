@@ -241,12 +241,18 @@ func TestSubagentCancellationReachesTheRightCall(t *testing.T) {
 	const input = `{"id":1,"method":"tools/call"}
 {"method":"notifications/cancelled","params":{"requestId":1}}
 `
-	err := Serve(strings.NewReader(input), io.Discard, MCPServer{
+	// Hold the input open until the notification cancels both phases.
+	reader, writer := io.Pipe()
+	defer reader.Close()
+	err := Serve(io.MultiReader(strings.NewReader(input), reader), io.Discard, MCPServer{
 		Call: func(_ any, _ bool, progress *Progress) (any, bool, error) {
-			select {
-			case <-progress.ctx.Done():
-			case <-time.After(5 * time.Second):
-				t.Error("call did not receive cancellation")
+			defer writer.Close()
+			for _, done := range []<-chan struct{}{progress.ctx.Done(), progress.retryCtx.Done()} {
+				select {
+				case <-done:
+				case <-time.After(5 * time.Second):
+					t.Error("call did not receive cancellation")
+				}
 			}
 			return nil, false, nil
 		},

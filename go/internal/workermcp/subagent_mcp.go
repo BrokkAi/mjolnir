@@ -858,8 +858,8 @@ func sendMessageToEach(socket string, recipients []string, message string, progr
 	outcomes := make([]outcome, len(recipients))
 	// Progress goes out from this goroutine alone, so the client sees one
 	// rising count for the call rather than one per recipient.
-	quiet := ProgressSilent(progress.Interval())
-	quiet.ctx = progress.ctx
+	quiet := *progress
+	quiet.hasToken = false
 	// The worker runs at most SubagentControlRequestSlots control requests
 	// at once and refuses the rest, so a larger batch waits here for its own
 	// earlier sends.
@@ -875,7 +875,7 @@ func sendMessageToEach(socket string, recipients []string, message string, progr
 			}
 			defer func() { <-slots }()
 			action := core.SubagentToolActionSendMessage{ChildSessionID: recipient, Message: message}
-			value, isError, refused, err := subagentMCPExecuteNoting(socket, action, quiet, budget)
+			value, isError, refused, err := subagentMCPExecuteNoting(socket, action, &quiet, budget)
 			outcomes[i] = outcome{value, isError, refused, err}
 		})
 	}
@@ -984,7 +984,7 @@ func send(socket string, request *core.SubagentToolRequest, timeout time.Duratio
 			}
 			finished <- result
 		}()
-		result = exchangeUntilAdmitted(progress.ctx, socket, *request, time.UnixMilli(request.CreatedAtMs).Add(timeout))
+		result = exchangeUntilAdmitted(progress.ctx, progress.retryCtx, socket, *request, time.UnixMilli(request.CreatedAtMs).Add(timeout))
 	}()
 	for {
 		wait := time.NewTimer(progress.Interval())
@@ -1008,20 +1008,23 @@ type subagentExchange struct {
 
 // Wait on the caller side: waiting inside the worker would occupy a
 // socket task needed by spawns. Only an explicit refusal is safe to resend.
-func exchangeUntilAdmitted(ctx context.Context, socket string, request core.SubagentToolRequest, deadline time.Time) subagentExchange {
+func exchangeUntilAdmitted(ctx, retryCtx context.Context, socket string, request core.SubagentToolRequest, deadline time.Time) subagentExchange {
 	// Start with a short pause for bursts, then avoid hot polling during
 	// long calls while keeping slot handoff latency below a quarter second.
 	const maxPause = 250 * time.Millisecond
+	if err := ctx.Err(); err != nil {
+		return subagentExchange{err: requestNotSentError{err}}
+	}
 	for pause := 10 * time.Millisecond; ; pause = min(2*pause, maxPause) {
-		if err := ctx.Err(); err != nil {
-			return subagentExchange{err: requestNotSentError{err}}
-		}
 		result := subagentExchangeRequest(ctx, socket, &request, deadline)
 		accepted, _ := subagentMCPGet(result.reply, "accepted")
 		full, _ := subagentMCPGet(result.reply, "control_lane_full")
 		if accepted != false || full != true {
 			return result
 		}
+		// From this refusal onward, both backoff and socket I/O depend
+		// on the MCP input still being open.
+		ctx = retryCtx
 		// Preserve the known refusal if there is no time left to try again.
 		if time.Until(deadline) <= WorkerReplyMargin+pause {
 			return result
@@ -1031,7 +1034,7 @@ func exchangeUntilAdmitted(ctx context.Context, socket string, request core.Suba
 			return result
 		case <-time.After(pause):
 		}
-		if time.Until(deadline) <= WorkerReplyMargin {
+		if ctx.Err() != nil || time.Until(deadline) <= WorkerReplyMargin {
 			return result
 		}
 		// An old worker rejects unknown request fields. Only a worker
