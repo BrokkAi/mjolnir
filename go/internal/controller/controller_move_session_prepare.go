@@ -53,11 +53,9 @@ func isAccountHold(err error) bool {
 	return ok && code == accountHeldCode
 }
 
-// Limits are the destination host's latest totals when a reading is
-// available, so a destination-default size is clamped exactly as a new
-// launch on that target is; nil leaves it unclamped. A Move that launches a
-// profile whose account is held (accountHolds) is refused.
-func (c *Controller) PrepareMoveSessionControlled(ctx context.Context, catalog *profilecatalog.ProfileCatalog, selection core.MoveSelection, executor core.CommandExecutor, limits *core.HostContainerSize, accountHolds AccountHolds) (core.MovePreparation, error) {
+// PrepareMoveSessionControlled consults limits when sealing a destination
+// default and refuses launches on held accounts.
+func (c *Controller) PrepareMoveSessionControlled(ctx context.Context, catalog *profilecatalog.ProfileCatalog, selection core.MoveSelection, executor core.CommandExecutor, limits MoveHostLimits, accountHolds AccountHolds) (core.MovePreparation, error) {
 	none := core.MovePreparation{}
 	if err := c.EnsureSupportedOnWindowsTarget(selection.SessionID, selection.TargetTemplateID, "move"); err != nil {
 		return none, err

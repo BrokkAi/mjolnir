@@ -113,8 +113,11 @@ func (r *RuntimeState) SelectProviderProfile(ctx context.Context, request client
 			ClearResourceAllocation: request.ClearResourceAllocation,
 		}
 		snapshot := controller.Controller{Config: config, State: current.state}
-		resolved, err := snapshot.ResolveMoveEnvironment(current.source, selection, current.previous, r.containerHostLimits(&config, current.targetID))
+		resolved, err := snapshot.ResolveMoveEnvironment(current.source, selection, current.previous, r.moveHostLimits(ctx, &config))
 		if err != nil {
+			if _, refused := core.RefusalOf(err); refused || ctx.Err() != nil {
+				return "", err
+			}
 			return "", core.RefusalPrecondition(err.Error())
 		}
 		if _, err := config.EnsureTargetEnabled(current.targetID); err != nil {
