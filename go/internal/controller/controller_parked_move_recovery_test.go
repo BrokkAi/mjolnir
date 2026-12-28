@@ -789,6 +789,7 @@ func TestNativeReadyParkedMoveWithoutReceipts(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			eachParkedRole(t, func(t *testing.T, topLevel bool) {
 				m := unclaimedParkedMove(t, topLevel, tc.stage, tc.marker)
+				m.target.checkMoveAdmission = true
 				if tc.stage == beforeWake {
 					ctx := context.Background()
 					prepared := prepareTestWake(t, &m.controller, ctx, m.executor)
@@ -820,6 +821,9 @@ func TestNativeReadyParkedMoveWithoutReceipts(t *testing.T) {
 				saved, err := store.LoadMoveOperation(m.source.ID)
 				requireNoError(t, err)
 				if tc.marker == failedBootMarkerAbsent {
+					if m.target.moveExports.Load() == 0 {
+						t.Error("missing stopped journal export")
+					}
 					record := m.requireParkedOnSource(t)
 					failure := record.LastFailureFact()
 					if saved.Phase != core.MovePhaseFailed || failure == nil || failure.Kind != core.SessionFailureMove ||
@@ -865,6 +869,7 @@ func TestUnclaimedParkedMoveRecoveryAfterUnreadableJournal(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			eachParkedRole(t, func(t *testing.T, topLevel bool) {
 				m := unclaimedParkedMove(t, topLevel, launchPublished, failedBootMarkerUnreadable)
+				m.target.checkMoveAdmission = true
 				first := m.recoverMove(t)
 				if first.Outcome != "interrupted" || !m.target.deadBeforeStart.Load() || !slices.Contains(m.target.recordedPurposes(), "inspect stopped worker") {
 					t.Fatalf("expected interrupted inspection after stop, got %+v, %v", first, m.target.recordedPurposes())
@@ -874,15 +879,30 @@ func TestUnclaimedParkedMoveRecoveryAfterUnreadableJournal(t *testing.T) {
 				if intent == nil || optionalString(intent.UnclaimedMoveID) != m.operation.OperationID {
 					t.Fatalf("missing rollback decision on boot: %+v", intent)
 				}
-				// A new daemon can read the journal. Any subsequent launch gets its full settings.
-				state, err := store.LoadState()
-				requireNoError(t, err)
-				m.controller.State = state
-				saved, err := store.LoadMoveOperation(m.source.ID)
-				requireNoError(t, err)
-				m.operation = *saved
-				stageRelayWorkerRoot(t, *m.source.ProjectDirectory, &m.controller)
+				// Each new daemon starts recovery with fresh admission.
+				restart := func() {
+					requireNoError(t, m.executor.EndResumableWork("recover parked Move"))
+					state, err := store.LoadState()
+					requireNoError(t, err)
+					m.controller.State = state
+					saved, err := store.LoadMoveOperation(m.source.ID)
+					requireNoError(t, err)
+					m.operation = *saved
+				}
+				requireNoError(t, m.executor.BeginResumableWork())
+				restart()
 				m.target.failedBootJournal.marker = tc.marker
+				if tc.marker == failedBootMarkerAbsent {
+					m.target.refuseSettlement.Store(true)
+					interrupted := m.recoverMove(t)
+					pending, err := store.LoadWorkerRestart(m.source.ID)
+					requireNoError(t, err)
+					if interrupted.Outcome != "interrupted" || m.target.refuseSettlement.Load() || pending == nil || pending.OperationID != intent.OperationID || !pending.HasParkedSource || optionalString(pending.UnclaimedMoveID) != m.operation.OperationID {
+						t.Fatalf("handoff after export lost pending boot %s: %+v, %+v", intent.OperationID, interrupted, pending)
+					}
+					restart()
+				}
+				stageRelayWorkerRoot(t, *m.source.ProjectDirectory, &m.controller)
 				outcome := m.recoverMove(t)
 				if tc.marker != failedBootMarkerAbsent {
 					requireAwake(t, "late Move receipt", "destination")
@@ -890,6 +910,9 @@ func TestUnclaimedParkedMoveRecoveryAfterUnreadableJournal(t *testing.T) {
 						t.Fatalf("expected one destination restart after a late receipt, got %d", m.workerStarts())
 					}
 					return
+				}
+				if stops := m.target.moveStops.Load(); stops != 1 {
+					t.Errorf("got %d stops, want one", stops)
 				}
 				if m.workerStarts() != 0 || outcome.Outcome != "failed" || !strings.Contains(optionalString(outcome.Error), "without the Move handoff") {
 					t.Fatalf("after journal recovery got %d starts and %s (%s), want no starts and missing handoff failure", m.workerStarts(), outcome.Outcome, optionalString(outcome.Error))

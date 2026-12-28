@@ -81,6 +81,12 @@ type wakeTarget struct {
 	cancelled         atomic.Bool
 	deadBeforeStart   atomic.Bool
 	refuseEventExport atomic.Bool
+
+	checkMoveAdmission bool
+	moveStops          atomic.Int32
+	moveExports        atomic.Int32
+	refuseSettlement   atomic.Bool
+
 	failNoticeRemoval bool
 	noticePath        string
 	relayRoot         string // stand-in relay journal, separate from the staged worker root
@@ -200,6 +206,12 @@ func (w *wakeTarget) Execute(command *core.CommandSpec) (core.CommandOutput, err
 
 	w.recordPurpose(command.Purpose)
 	if command.Purpose == "stop Mjolnir worker daemon" {
+		if w.checkMoveAdmission {
+			w.moveStops.Add(1)
+			if labels := core.UpgradeActiveLabels(); !slices.Contains(labels, "stop unclaimed parked Move worker") {
+				w.t.Errorf("stop without global guard: %v", labels)
+			}
+		}
 		w.deadBeforeStart.Store(true)
 		return core.CommandOutput{}, nil
 	}
@@ -340,6 +352,14 @@ func (w *wakeTarget) Execute(command *core.CommandSpec) (core.CommandOutput, err
 	switch {
 	case command.Purpose == "inspect stopped worker":
 		args := strings.Join(command.Args, " ")
+		if w.moveStops.Load() > 0 {
+			if global, local := core.UpgradeActiveLabels(), w.gate.ActiveLabels(); len(global)+len(local) != 0 {
+				w.t.Errorf("post-stop inspection (export=%t) held global %v and executor %v", strings.Contains(args, "export-events"), global, local)
+			}
+			if strings.Contains(args, "export-events") {
+				w.moveExports.Add(1)
+			}
+		}
 		if !strings.Contains(args, "receipt-check") {
 			mode := "summary"
 			if strings.Contains(args, "export-events") {
@@ -434,6 +454,17 @@ func (w *wakeTarget) BeginResumableWork() error {
 
 // Rust: `CommandExecutor::end_resumable_work`.
 func (w *wakeTarget) EndResumableWork(label string) error {
+	if w.checkMoveAdmission {
+		if prior := w.gate.ActiveLabels(); len(prior) != 0 {
+			w.t.Errorf("readmission %q while holding %v", label, prior)
+		}
+		if label == "settle parked Move evidence" && w.refuseSettlement.Swap(false) {
+			if w.moveExports.Load() == 0 {
+				w.t.Error("settlement attempted before journal export")
+			}
+			return errors.New("handoff during journal export")
+		}
+	}
 	work, err := w.gate.Enter(label)
 	if err != nil {
 		return err
@@ -1111,6 +1142,7 @@ func failedParkedBootCase(t *testing.T, marker failedBootMarker) {
 		operation.Phase = core.MovePhaseDestinationStarting
 		requireNoError(t, store.SaveMoveOperation(&operation))
 		executor := newWakeTarget(t)
+		executor.checkMoveAdmission = true
 		executor.deadBeforeStart.Store(true)
 		executor.failedBootJournal = &failedBootJournal{
 			path:   filepath.Join(parkWorkerRootOnHost(t, &controller), core.RelayStateFile),
@@ -1121,6 +1153,9 @@ func failedParkedBootCase(t *testing.T, marker failedBootMarker) {
 			V0 *core.SessionRecord
 			V1 core.ParkedMoveLaunch
 		}{&destination, parked}, nil, executor, prepareTestWake(t, &controller, ctx, executor), nil)
+		if prior := executor.gate.ActiveLabels(); len(prior) != 0 {
+			t.Fatalf("failed launch returned to the foreground Move holding %v", prior)
+		}
 		if unparkErr == nil {
 			t.Fatal("the failed boot was reported as a success")
 		}
