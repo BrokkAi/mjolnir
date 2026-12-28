@@ -249,12 +249,10 @@ type ExportRuntime interface {
 	// Both of the above, for input that goes straight to the worker.
 	EnsureSessionAwakeForInput(ctx context.Context, sessionID string) (release func(), err error)
 	CancelOrWaitIdleAutoSuspend(ctx context.Context, sessionID string)
-	// Refresh the daemon's shared workspace feed before a new workspace is
-	// returned to callers. Test backends without a daemon have no feed.
+	// Refresh the daemon's shared workspace feed after a successful write.
+	RefreshWorkspaces()
 	// (Rust provides a default body.)
-	RefreshWorkspaces(ctx context.Context) error
-	// (Rust provides a default body.)
-	CloseWorkspace(ctx context.Context, id string, admission *core.UpgradeWork) error
+	CloseWorkspace(ctx context.Context, id string) error
 	// (Rust provides a default body.)
 	// (Rust provides a default body.)
 	ListWorkspaceDrafts(ctx context.Context) ([]client.WorkspaceDrafts, error)
@@ -628,16 +626,6 @@ func (r *RuntimeState) CloseSubagent(ctx context.Context, sessionID string) erro
 // Rust: `ExportRuntime::park_subagent`.
 func (r *RuntimeState) ParkSubagent2(ctx context.Context, sessionID string, completedOrdinal uint64) (core.ParkOutcome, error) {
 	return r.ParkSubagent(ctx, sessionID, completedOrdinal)
-}
-
-// Rust: `ExportRuntime::refresh_workspaces`.
-func (r *RuntimeState) RefreshWorkspaces(ctx context.Context) error {
-	return r.refreshWorkspaces(ctx)
-}
-
-// Rust: `ExportRuntime::close_workspace`.
-func (r *RuntimeState) CloseWorkspace2(ctx context.Context, id string, admission *core.UpgradeWork) error {
-	return r.CloseWorkspaceWithAdmission(ctx, id, admission)
 }
 
 // Rust: `ExportRuntime::list_workspace_drafts`.
@@ -1037,7 +1025,7 @@ func (a *ApiBackend) filterEligibleProfiles(ctx context.Context, host server.Can
 		return nil, nil, err
 	}
 	if shared != nil {
-		return nil, nil, shared
+		return nil, unavailable, shared
 	}
 	return eligible, unavailable, nil
 }
@@ -1233,10 +1221,12 @@ func (a *ApiBackend) discoverProfileCandidates(ctx context.Context, host server.
 	// login file was removed would fail at launch, so exclude it before
 	// discovery or cached capability lookup.
 	eligible, unavailable, err := a.filterEligibleProfiles(ctx, host, candidateKind, ids)
-	if err != nil {
-		return accounts.SubagentCandidates{}, err
-	}
 	candidates := accounts.SubagentCandidates{Unavailable: unavailable}
+	if err != nil {
+		// A copied session can widen the pool. Keep each profile's reason
+		// even if this subset shares a single launch refusal.
+		return candidates, err
+	}
 	// One discovery per profile, so a profile whose harness cannot be
 	// discovered drops out on its own instead of failing the whole answer.
 	type discovered struct {
@@ -6155,8 +6145,7 @@ func (a *ApiBackend) SubagentReport(ctx context.Context, sessionID string) (*ser
 	})
 }
 
-// Create the workspace, then republish the list so the terminal tabs and
-// the viewer see it without waiting for the next daemon action.
+// Wake terminal and browser subscribers after the writer publishes the list.
 // Rust: `SubagentBackend::create_workspace`.
 func (a *ApiBackend) CreateWorkspace(ctx context.Context, name string) (core.WorkspaceRecord, error) {
 	workspace, err := joinBlocking(ctx, func() (core.WorkspaceRecord, error) {
@@ -6165,23 +6154,18 @@ func (a *ApiBackend) CreateWorkspace(ctx context.Context, name string) (core.Wor
 	if err != nil {
 		return core.WorkspaceRecord{}, err
 	}
-	if err := a.exports.RefreshWorkspaces(ctx); err != nil {
-		return core.WorkspaceRecord{}, err
-	}
+	a.RefreshWorkspaces()
 	return workspace, nil
 }
 
 // Rust: `SubagentBackend::refresh_workspaces`.
-func (a *ApiBackend) RefreshWorkspaces(ctx context.Context) error {
-	return a.exports.RefreshWorkspaces(ctx)
+func (a *ApiBackend) RefreshWorkspaces() {
+	a.exports.RefreshWorkspaces()
 }
 
 // Rust: `SubagentBackend::close_workspace`.
-func (a *ApiBackend) CloseWorkspace(ctx context.Context, id string, admission *core.UpgradeWork) error {
-	if err := a.exports.CloseWorkspace(ctx, id, admission); err != nil {
-		return err
-	}
-	return nil
+func (a *ApiBackend) CloseWorkspace(ctx context.Context, id string) error {
+	return a.exports.CloseWorkspace(ctx, id)
 }
 
 // Rust: `SubagentBackend::list_workspace_drafts`.
@@ -6457,13 +6441,14 @@ func (a *ApiBackend) ReviewerReadyCandidates(ctx context.Context, host server.Ca
 }
 
 // Rust: `SubagentBackend::session_profile_candidates`.
-func (a *ApiBackend) SessionProfileCandidates(ctx context.Context, host server.CandidateHost, harnesses []core.HarnessKind) (accounts.SubagentCandidates, error) {
+func (a *ApiBackend) SessionProfileCandidates(ctx context.Context, host server.CandidateHost, filter server.SessionProfileFilter) (accounts.SubagentCandidates, error) {
 	ids, err := a.profileCatalogField.ConfiguredCandidates()
 	if err != nil {
 		return accounts.SubagentCandidates{}, err
 	}
 	ids = slices.DeleteFunc(ids, func(candidate profilecatalog.ProfileCandidate) bool {
-		return len(harnesses) > 0 && !slices.Contains(harnesses, candidate.Kind)
+		_, included := filter.ProfileIDs[candidate.ID]
+		return (filter.ProfileIDs != nil && !included) || (len(filter.Harnesses) > 0 && !slices.Contains(filter.Harnesses, candidate.Kind))
 	})
 	return a.discoverProfileCandidates(ctx, host, profileKindPairs(ids), configuredPool)
 }

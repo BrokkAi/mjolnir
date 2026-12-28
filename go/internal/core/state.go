@@ -3327,10 +3327,9 @@ type SessionRecord struct {
 	// compatibility. Current surfaces do not hide sessions based on this flag.
 	Archived bool `json:"archived,omitempty"`
 	// NotificationsIgnored hides Activity updates, answers, work completions and
-	// failures and silences terminal alerts. Decision Cards remain visible in
-	// Notifications and Activity and eligible for desktop alerts and Web Push;
-	// blocking input prompts remain visible in Notifications and Activity and
-	// trigger desktop alerts (Web Push stays muted for prompts).
+	// failures and silences terminal alerts. Decision Cards and blocking input
+	// prompts remain visible in Notifications and Activity and eligible for
+	// desktop alerts and Web Push.
 	NotificationsIgnored bool `json:"notifications_ignored,omitempty"`
 	// WorkCompleteIgnored hides answers and work completions only in Decisions.
 	WorkCompleteIgnored              bool          `json:"work_complete_ignored,omitempty"`

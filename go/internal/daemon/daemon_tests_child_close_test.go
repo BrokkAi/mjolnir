@@ -402,7 +402,7 @@ func TestChildCloseYieldsHandoffAndReplaysItsDurableRequestWithTheFinalJournal(t
 		upgrades := WorkerUpgradeCoordinatorSpawn(channels.Control, recovery)
 		loaded, err := controller.ControllerLoad()
 		parkedMust(t, err)
-		state := runtimeStateNewWithControllerLoader(channels.Control, loaded, recovery, upgrades.Observer(), nil, controller.ControllerLoad)
+		state := runtimeStateNewWithControllerLoader(channels.Control, loaded, recovery, upgrades.Observer(), controller.ControllerLoad)
 		backendValue := NewApiBackend(channels.Control.Client(), func(id string) (core.SessionState, bool) {
 			return state.SessionState(id)
 		}, delegationExports{state})

@@ -127,9 +127,7 @@ func renameWorkspace(ctx context.Context, state *serverState, r *http.Request) (
 			}
 			return nil, err
 		}
-		if err := backend.RefreshWorkspaces(ctx); err != nil {
-			return nil, err
-		}
+		backend.RefreshWorkspaces()
 		return StatusResponse(http.StatusNoContent), nil
 	})
 }
@@ -145,9 +143,7 @@ func touchWorkspace(ctx context.Context, state *serverState, r *http.Request) (*
 		if err := store.TouchWorkspace(id); err != nil {
 			return nil, err
 		}
-		if err := backend.RefreshWorkspaces(ctx); err != nil {
-			return nil, err
-		}
+		backend.RefreshWorkspaces()
 		return StatusResponse(http.StatusNoContent), nil
 	})
 }
@@ -159,17 +155,12 @@ func closeWorkspace(ctx context.Context, state *serverState, r *http.Request) (*
 	if err != nil {
 		return nil, err
 	}
-	admission, err := state.upgradeGate.EnterUnlessDraining("workspace close")
-	if err != nil {
-		return nil, ApiFailureHandoff()
-	}
-	// CloseWorkspace owns the admission guard until the transaction finishes.
-	if _, err := runDetached(ctx, "workspace close", func(ctx context.Context) (unit, error) {
-		return unit{}, backend.CloseWorkspace(ctx, id, admission)
-	}); err != nil {
-		return nil, err
-	}
-	return StatusResponse(http.StatusNoContent), nil
+	return runAdmittedMutation(ctx, state, "workspace close", func(ctx context.Context) (*Response, error) {
+		if err := backend.CloseWorkspace(ctx, id); err != nil {
+			return nil, err
+		}
+		return StatusResponse(http.StatusNoContent), nil
+	})
 }
 
 // removeProject is `DELETE /api/v1/bundles/{bundle_id}`.

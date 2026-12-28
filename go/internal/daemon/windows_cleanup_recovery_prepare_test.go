@@ -69,17 +69,17 @@ esac
 	request := client.DestroyRecoveryRequest{SessionID: sessionID, TargetID: "winbox", Confirmation: sessionID}
 	invalid := request
 	invalid.Confirmation = "wrong"
-	if err := state.PrepareDestroyRecovery(t.Context(), invalid); err == nil || !strings.Contains(err.Error(), "--confirm must exactly match") {
+	if _, err := state.DestroyRecovery(t.Context(), invalid); err == nil || !strings.Contains(err.Error(), "--confirm must exactly match") {
 		t.Fatalf("invalid confirmation: %v", err)
 	}
 	if _, err := os.Stat(commands); !os.IsNotExist(err) {
 		t.Fatalf("invalid confirmation contacted the host: %v", err)
 	}
-	if err := state.PrepareDestroyRecovery(t.Context(), request); err != nil {
-		t.Fatal(err)
+	if _, err := state.DestroyRecovery(t.Context(), request); err == nil {
+		t.Fatal("destroy accepted an orphan without an instance marker")
 	}
 	if labels := core.UpgradeGate().ActiveLabels(); len(labels) != 0 {
-		t.Fatalf("preparation held admission: %v", labels)
+		t.Fatalf("destroy leaked admission: %v", labels)
 	}
 	data, err := os.ReadFile(commands)
 	if err != nil {

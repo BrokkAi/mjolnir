@@ -5,6 +5,9 @@ package targets
 import (
 	"encoding/json"
 	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
 	"testing"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
@@ -87,4 +90,54 @@ func TestManagedCopyOntoAFullForeignLanguageDiskIsRecorded(t *testing.T) {
 	target := core.ManagedWorktreeTargetSsh{Destination: host.SSH.Destination}
 	err := CopyFileOnManagedTarget(core.ProcessExecutor{}, target, host.Home+"/from", host.Home+"/to", "copy a file")
 	host.CheckRecorded(t, err, host.Home)
+}
+
+// An empty URL resets the list. Whitespace is part of the URL.
+func TestSuspendOriginsUseActiveURLs(t *testing.T) {
+	t.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
+	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
+	git := func(directory string, args ...string) {
+		t.Helper()
+		args = append([]string{"-C", directory, "-c", "user.name=T", "-c", "user.email=t@example.test"}, args...)
+		output, err := core.RunWithInput(exec.Command("git", args...), nil)
+		if err != nil || !output.Status.Success() {
+			t.Fatalf("%q: %v %s", args, err, output.Stderr)
+		}
+	}
+	const real = "https://example.test/repo.git"
+	var repos []string
+	var want []bool
+	for _, tc := range []struct {
+		urls    []string
+		present bool
+	}{
+		{nil, false},
+		// A later URL with non-UTF-8 bytes must not abort the batch
+		// when a missing origin already calls for archive capture.
+		{[]string{"repo-\xff"}, true},
+		{[]string{real, ""}, false},
+		{[]string{"", real}, true},
+		{[]string{real, "  "}, true},
+		{[]string{"  "}, true},
+		{[]string{real, "\n"}, true},
+		{[]string{real, "", real}, true},
+	} {
+		repo := t.TempDir()
+		git(repo, "init", "-q")
+		for _, url := range tc.urls {
+			git(repo, "config", "--add", "remote.origin.url", url)
+		}
+		repos = append(repos, repo)
+		want = append(want, tc.present)
+	}
+	root := filepath.Join(t.TempDir(), testSession)
+	locator := &core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorLocalBare, WorkerRoot: root}
+	local, err := core.ReadSuspendOrigins(root, repos)
+	if err != nil || !local.NotAccepted || !slices.Equal(local.Origins, want) {
+		t.Errorf("worker origins = %+v, err %v, want %v", local, err, want)
+	}
+	origins, notAccepted, err := OperationsFor(locator, nil).ReadSuspendOrigins(core.ProcessExecutor{}, testSession, root, repos)
+	if err != nil || !notAccepted || !slices.Equal(origins, want) {
+		t.Errorf("POSIX origins = %v, notAccepted %v, err %v, want %v", origins, notAccepted, err, want)
+	}
 }

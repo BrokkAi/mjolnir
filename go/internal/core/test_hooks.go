@@ -529,3 +529,101 @@ const (
 	// line and exits without answering it.
 	StandInRelayServesWhile = "MJ_TEST_STAND_IN_RELAY_SERVES_WHILE"
 )
+
+// TestHelper is the part of testing.T used by held command fixtures.
+type TestHelper interface {
+	Helper()
+	Fatal(...any)
+	Error(...any)
+	Cleanup(func())
+}
+
+// testGateOwner supplies the owner check for held fake commands. Check the
+// test that wrote the script, even if a daemon starts it after the test dies.
+// Git's shell may not see Windows PIDs, and Python's os.kill(pid, 0) would
+// terminate the process on Windows. There the kernel removes our marker on
+// last close, including when the test process is killed.
+func testGateOwner(t TestHelper) (shell, python string) {
+	t.Helper()
+	if runtime.GOOS != "windows" {
+		return testGateUnixOwner(os.Getpid())
+	}
+	file, err := subprocessAnonymousFile()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := file.Close(); err != nil {
+			t.Error(err)
+		}
+	})
+	return "[ -f " + PosixQuote(filepath.ToSlash(file.Name())) + " ]", fmt.Sprintf("os.stat(%+q)", file.Name())
+}
+
+// A signal-zero probe alone also succeeds for an unreaped zombie. Read
+// field 3 after the last ") " in Linux stat (comm may contain parentheses).
+// The Linux shell probe uses only builtins, even with an empty PATH.
+func testGateUnixOwner(pid int) (shell, python string) {
+	if runtime.GOOS == "linux" {
+		shell = fmt.Sprintf(`{
+    IFS= read -r mj_stat < /proc/%d/stat &&
+    case "${mj_stat##*) }" in Z*|X*|x*) false ;; *) true ;; esac
+} 2>/dev/null`, pid)
+		python = fmt.Sprintf(`with open("/proc/%d/stat", "rb") as stat:
+    if stat.read().rpartition(b") ")[2][:1] in (b"", b"Z", b"X", b"x"):
+        raise SystemExit(1)`, pid)
+		return shell, python
+	}
+	shell = fmt.Sprintf(`{
+    mj_ps=ps
+    if [ -x /bin/ps ]; then mj_ps=/bin/ps; fi
+    kill -0 %[1]d && mj_stat=$("$mj_ps" -o stat= -p %[1]d) &&
+    case "$mj_stat" in ""|*Z*) false ;; *) true ;; esac
+} 2>/dev/null`, pid)
+	python = fmt.Sprintf(`os.kill(%[1]d, 0)
+import subprocess
+ps = "/bin/ps" if os.access("/bin/ps", os.X_OK) else "ps"
+result = subprocess.run([ps, "-o", "stat=", "-p", "%[1]d"], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+state = result.stdout.strip()
+if result.returncode or not state or b"Z" in state:
+    raise SystemExit(1)`, pid)
+	return shell, python
+}
+
+// TestShellWait holds a fake command while the shell condition is true.
+// Losing the test must abort the command, never act as a successful release.
+// Exit 1 ends only the shell running the loop, so callers that use a
+// subshell must propagate its status.
+func TestShellWait(t TestHelper, condition string) string {
+	t.Helper()
+	owner, _ := testGateOwner(t)
+	return "while " + condition + "; do " + owner + " || exit 1; " +
+		"if [ -x /bin/sleep ]; then /bin/sleep 0.01; else sleep 0.01; fi; done"
+}
+
+// TestShellGate waits for the shell-quoted release path to appear.
+func TestShellGate(t TestHelper, release string) string {
+	t.Helper()
+	return "mj_release=" + release + `; case "$mj_release" in
+  */*) mj_dir=${mj_release%/*}; [ -n "$mj_dir" ] || mj_dir=/ ;;
+  *) mj_dir=. ;;
+esac; ` +
+		TestShellWait(t, `[ ! -e "$mj_release" ] && { [ -d "$mj_dir" ] || exit 1; }`)
+}
+
+// TestPythonGate defines wait_for_file(path) for a Python fake command.
+func TestPythonGate(t TestHelper) string {
+	t.Helper()
+	_, owner := testGateOwner(t)
+	owner = strings.ReplaceAll(owner, "\n", "\n            ")
+	return `def wait_for_file(path):
+    import os, time
+    while not os.path.exists(path):
+        try:
+            ` + owner + `
+            os.stat(os.path.dirname(path) or ".")
+        except OSError:
+            raise SystemExit(1)
+        time.sleep(0.01)
+`
+}

@@ -2097,9 +2097,9 @@ func TestAFastSessionIsInstalledWhileASlowOneIsStillMinting(t *testing.T) {
 	// The helper fixture answers at once, except for a session that names a
 	// file to wait for: its call finishes only after that file exists. The
 	// test's own deadline bounds a regression that runs sessions serially.
-	StandInProgram(bin, "aws", "wait_for = os.environ.get(\"MJ_AWS_WAIT_FOR\", \"\")\n"+
-		"while wait_for and not os.path.exists(wait_for):\n"+
-		"    time.sleep(0.05)\n"+
+	StandInProgram(bin, "aws", core.TestPythonGate(t)+"wait_for = os.environ.get(\"MJ_AWS_WAIT_FOR\", \"\")\n"+
+		"if wait_for:\n"+
+		"    wait_for_file(wait_for)\n"+
 		"emit(os.environ[\"MJ_AWS_ASSUME_FIXTURE\"])\n")
 	fixture := filepath.Join(scratch, "assumed.json")
 	if err := os.WriteFile(fixture, recordedAssumeRole(t), 0o644); err != nil {
@@ -3295,13 +3295,13 @@ func releaseOnCleanup(t *testing.T, path string) {
 	t.Cleanup(func() { _ = os.WriteFile(path, nil, 0o644) })
 }
 
-// stallingAwsCli makes the granting `aws` of cli wait for release to exist
-// (or its directory to go), after touching started.
+// stallingAwsCli makes the granting `aws` of cli wait for release to exist,
+// after touching started.
 func stallingAwsCli(t *testing.T, cli string, scratch string, started string, release string) {
 	t.Helper()
-	StandInProgram(cli, "aws", fmt.Sprintf(
-		"open(%+q, \"a\").close()\nwhile not os.path.exists(%+q) and os.path.isdir(%+q):\n    time.sleep(0.05)\nemit(%+q)\n",
-		started, release, scratch, filepath.Join(scratch, "granted.json")))
+	StandInProgram(cli, "aws", core.TestPythonGate(t)+fmt.Sprintf(
+		"open(%+q, \"a\").close()\nwait_for_file(%+q)\nemit(%+q)\n",
+		started, release, filepath.Join(scratch, "granted.json")))
 }
 
 func authFailureCause(sessionID string) *core.CredentialSyncCause {
@@ -3693,9 +3693,9 @@ func TestUnscopedAwsHelperCancelsWithoutHoldingUpProfileSync(t *testing.T) {
 	exported := filepath.Join(scratch, "exported.json")
 	mustWrite(t, exported, `{"Version":1,"AccessKeyId":"key","SecretAccessKey":"secret"}`)
 	pids, release := filepath.Join(scratch, "helper-pids"), filepath.Join(scratch, "helper-release")
-	StandInProgram(cli, "aws", fmt.Sprintf(
-		"note(%+q, str(os.getpid()))\nwhile not os.path.exists(%+q) and os.path.isdir(%+q):\n    time.sleep(0.05)\nemit(%+q)\n",
-		pids, release, scratch, exported))
+	StandInProgram(cli, "aws", core.TestPythonGate(t)+fmt.Sprintf(
+		"note(%+q, str(os.getpid()))\nwait_for_file(%+q)\nemit(%+q)\n",
+		pids, release, exported))
 	releaseOnCleanup(t, release)
 	root := filepath.Join(scratch, "session")
 	if err := os.Mkdir(root, 0o755); err != nil {
@@ -5869,6 +5869,7 @@ func TestCredentialFanoutPushesToAPeerBeforeTheBlockedWorkerReplies(t *testing.T
 		t.Fatal(err)
 	}
 	slow := codexSyncTarget(t, home, "a-slow", old, slowCopy)
+	slow.Spec.Args[1] = core.TestPythonGate(t) + credentialRelay
 	slow.Spec.Env = map[string]string{
 		"MJ_TEST_CREDENTIAL_WAITING": waiting,
 		"MJ_TEST_CREDENTIAL_RELEASE": release,
@@ -7949,8 +7950,8 @@ func TestOrdinaryLiveSyncRendezvousBeforePublish(t *testing.T) {
 // after a branch push resolved and delivered the new one (#2783): both take
 // the session's delivery turn, so the push resolves after the pass delivers.
 func TestCredentialSyncCannotOverwriteAPushWithAnOlderGithubToken(t *testing.T) {
-	const script = `
-import base64, hashlib, json, pathlib, sys, time
+	script := core.TestPythonGate(t) + `
+import base64, hashlib, json, pathlib, sys
 session, directory, skills = sys.argv[1:]
 root = pathlib.Path(directory)
 copy = root / "github-token"
@@ -7958,8 +7959,7 @@ for line in sys.stdin:
     request = json.loads(line)
     method = request["request"]["method"]
     (root / "ready").touch()
-    while not (root / "release").exists():
-        time.sleep(.005)
+    wait_for_file(root / "release")
     if method == "hello":
         payload = {"type":"hello", "data":{"negotiated":1,"relay_version":"github-test","session_id":session}}
     elif method == "skills_state":

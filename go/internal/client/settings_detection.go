@@ -35,7 +35,7 @@ type DetectionMerge struct {
 // section: a profiles run cannot add machines and a runtimes run cannot add
 // projects. Entries the draft already has are kept as they are, including
 // edits made while the run was out. answered, when set, is told what each
-// machine probe added (nothing when the machine did not answer).
+// machine probe added and receives the original answer for reuse after edits.
 func MergeDetection(
 	draft *any,
 	current core.Config,
@@ -89,21 +89,25 @@ func (s SettingsText) MergeDetection(
 		// Each machine's runtimes are decided against the draft as it is
 		// now, the same way a probe at startup decides against the file: a
 		// kind the machine already runs is not added twice, and a machine
-		// edited while it was probed gets nothing.
+		// whose connection changed while it was probed gets nothing.
 		if current.Targets == nil {
 			current.Targets = map[string]core.TargetTemplate{}
 		}
 		maps.Copy(current.Targets, additions.Targets)
 		for index := range detection.Machines {
 			probe := &detection.Machines[index]
-			finding, isAnswered := probe.Finding.(wiretypes.MachineFindingAnswered)
+			projected, ok := s.probeForDraft(&current, *probe)
+			if !ok {
+				continue
+			}
+			finding, isAnswered := projected.Finding.(wiretypes.MachineFindingAnswered)
 			if !isAnswered {
 				if answered != nil {
 					answered(probe, nil)
 				}
 				// The machine's own reason and fix stay separate fields:
 				// each surface shows them apart.
-				if unreachable, ok := probe.Finding.(wiretypes.MachineFindingUnreachable); ok {
+				if unreachable, ok := projected.Finding.(wiretypes.MachineFindingUnreachable); ok {
 					remediation := unreachable.Remediation
 					merge.Rejected = append(merge.Rejected, wiretypes.RejectedRuntime{
 						Label:       probe.MachineID.String(),
@@ -118,7 +122,7 @@ func (s SettingsText) MergeDetection(
 				runtime.Label = s.loc.F("%s on %s", runtime.Label, probe.MachineID)
 				merge.Rejected = append(merge.Rejected, runtime)
 			}
-			added, err := AddProbedRuntimes(draft, &current, probe)
+			added, err := addProjectedRuntimes(draft, &current, projected)
 			if err != nil {
 				return DetectionMerge{}, err
 			}

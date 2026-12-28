@@ -3018,6 +3018,11 @@
         "internal/client/settings_machine_check.go"
       ]
     },
+    "%s answered. No usable runtime is configured. Check the settings and test again.": {
+      "in": [
+        "internal/client/settings_machine_check.go"
+      ]
+    },
     "%s asked to change settings, but %v": {
       "in": [
         "internal/tui/ui_requests.go"
@@ -6069,6 +6074,21 @@
         "internal/core/profile_capabilities.go"
       ]
     },
+    "Cannot block new sessions on %s (%s) while the daemon owns the store. Retry after the database is available. Error: %w": {
+      "in": [
+        "internal/cli/ec2_destroy.go"
+      ]
+    },
+    "Cannot check sessions on %s (%s). Pass --force to destroy anyway. Error: %w": {
+      "in": [
+        "internal/cli/ec2_destroy.go"
+      ]
+    },
+    "Cannot destroy %s (%s). Sessions still on this host: %d\n%s\nSuspend or move these sessions first, or pass --force to destroy anyway.": {
+      "in": [
+        "internal/cli/ec2_destroy.go"
+      ]
+    },
     "Cannot destroy retired-harness session %s while supported-harness child %s depends on it.": {
       "in": [
         "internal/store/database_retired_harnesses.go"
@@ -6183,6 +6203,11 @@
     "Change the remembered setup for this folder": {
       "in": [
         "internal/cli/go.go"
+      ]
+    },
+    "Change the workspace directory in Settings › Machines.": {
+      "in": [
+        "internal/setup/doctor_ssh.go"
       ]
     },
     "Change what the person's dashboard shows: pane sizes, which session is open, or Settings with changes staged for them to save": {
@@ -9167,6 +9192,11 @@
         "internal/tui/wizards_render.go"
       ]
     },
+    "EC2 host %s is being destroyed; choose another target.": {
+      "in": [
+        "internal/core/ec2_records.go"
+      ]
+    },
     "EC2 host %s is not terminated but is unreachable. Restore access to it, or terminate it in AWS if it is no longer needed": {
       "in": [
         "internal/controller/controller_environment.go"
@@ -9195,6 +9225,11 @@
     "EC2 host fencing skipped because another operation owns these sessions: %s": {
       "in": [
         "internal/daemon/daemon_ec2_fence.go"
+      ]
+    },
+    "EC2 host is being destroyed; choose another target.": {
+      "in": [
+        "internal/core/ec2_records.go"
       ]
     },
     "EC2 host record %s conflicts with recorded termination metadata: %s": {
@@ -19701,6 +19736,11 @@
         "internal/cli/ec2.go"
       ]
     },
+    "Terminate the host even if sessions are still active, parked, or suspending on it": {
+      "in": [
+        "internal/cli/ec2.go"
+      ]
+    },
     "Test": {
       "in": [
         "internal/client/settings_view.go",
@@ -19807,6 +19847,11 @@
     "The EC2 host was interrupted. Automatic resume was skipped because host bind mounts do not carry over to a new EC2 VM. For manual Podman Resume, provide replacement mounts or clear the mounts.": {
       "in": [
         "internal/daemon/daemon_ec2_fence.go"
+      ]
+    },
+    "The EC2 host was terminated and no verified recovery copy is available for this suspend. Use mj suspend --without-checkpoint --yes or mj destroy.": {
+      "in": [
+        "internal/controller/controller_lifecycle.go"
       ]
     },
     "The EC2 instance will be created and checked after you confirm Move.": {
@@ -21781,6 +21826,11 @@
         "internal/chat/chat_input_state.go"
       ]
     },
+    "This workspace directory cannot be used. Change it in Settings › Machines.": {
+      "in": [
+        "internal/daemon/daemon_availability.go"
+      ]
+    },
     "This workspace has no detached drafts.": {
       "in": [
         "internal/tui/workspaces.go"
@@ -22555,6 +22605,11 @@
         "internal/workerlaunch/worker_launch.go"
       ]
     },
+    "Warning: could not block new sessions on %s (%s). Continuing with --force: %s": {
+      "in": [
+        "internal/cli/ec2_destroy.go"
+      ]
+    },
     "Warning: could not forget the destroyed host's snapshot cache copies: %s": {
       "in": [
         "internal/controller/ec2_destroy.go"
@@ -22563,6 +22618,11 @@
     "Warning: could not plan EC2 image warming: %s\nThe host is registered; the background image refresher can retry.": {
       "in": [
         "internal/cli/ec2_create.go"
+      ]
+    },
+    "Warning: could not record EC2 termination in the database. Keeping the local record for startup recovery: %s": {
+      "in": [
+        "internal/controller/ec2_destroy.go"
       ]
     },
     "Warning: dev image predownload failed for %s: %s. The host is registered; the background image refresher can retry.": {
@@ -22886,7 +22946,8 @@
     },
     "Workspace directory for bare runtimes": {
       "in": [
-        "internal/client/settings_schema.go"
+        "internal/client/settings_schema.go",
+        "internal/setup/doctor_ssh.go"
       ]
     },
     "Workspace id to create the session in. `--workspace NAME` names the same workspace by name": {
@@ -29974,6 +30035,11 @@
         "internal/controller/controller_lifecycle.go"
       ]
     },
+    "suspending": {
+      "in": [
+        "internal/cli/ec2_destroy.go"
+      ]
+    },
     "suspension accepted for %s": {
       "in": [
         "internal/cli/api_commands.go"
@@ -30028,7 +30094,7 @@
     },
     "target %s EC2 Spot host was terminated or replaced; choose another target such as localhost": {
       "in": [
-        "internal/daemon/daemon_ec2_admission.go"
+        "internal/core/ec2_records.go"
       ]
     },
     "target %s has enabled = %s; write true or false": {

@@ -174,10 +174,7 @@ func RunDaemonProcess(ctx context.Context, launchID *string, logFile *string) er
 	cancellation := newCancellationToken(targets.CoordinatorInstall(nil, nil).Token())
 	opening := time.Now()
 	layout := core.CurrentDataLayout()
-	if err := core.CreateOwnerOnlyDirectory(layout.Root()); err != nil {
-		return err
-	}
-	fence, err := core.AcquireFileLockBlocking(layout.DaemonStoreFenceLock())
+	fence, err := controller.AcquireDaemonStoreFence()
 	if err != nil {
 		return fmt.Errorf("acquire daemon store fence: %w", err)
 	}
@@ -222,8 +219,9 @@ func RunDaemonProcess(ctx context.Context, launchID *string, logFile *string) er
 	default:
 		panic("admitted launch decision")
 	}
-	fence.Drop()
+	// A destroy that finds no database must publish its record before this open.
 	databaseWriter, err := guard.StartDatabaseWriter()
+	fence.Drop()
 	if err != nil {
 		return err
 	}
@@ -627,10 +625,6 @@ func runDaemonRuntime(ctx context.Context, epilogue *epilogueClock, ownerExited 
 		InstanceID:      metadata.InstanceID,
 		ProtocolVersion: metadata.ProtocolVersion,
 	}
-	workspaces, err := blockingTask(ctx, "daemon workspace load task panicked", store.ListWorkspacesListing)
-	if err != nil {
-		return err
-	}
 	materializedSeed, err := blockingTask(ctx, "daemon materialized session seed task panicked", loadMaterializedSeed)
 	if err != nil {
 		return err
@@ -671,12 +665,11 @@ func runDaemonRuntime(ctx context.Context, epilogue *epilogueClock, ownerExited 
 	sessionGate := managerControl.SessionGate
 	// Worker upgrades share admission with foreground lifecycle operations.
 	workerUpgrades := WorkerUpgradeCoordinatorSpawn(managerControl, sessionGate)
-	state, startupActive := newRuntimeStateWithWorkspaceListing(
+	state, startupActive := newRuntimeState(
 		managerControl,
 		controller.Controller{Config: core.DeepClone(loaded.Config), State: loaded.State},
 		sessionGate,
 		workerUpgrades.Observer(),
-		workspaces,
 	)
 	state.shutdown = cancellation
 	// Set as startup starts them; startupFailed awaits the ones that started.
