@@ -1323,7 +1323,6 @@ func PersistenceLoop(ctx context.Context, environment ReviewEnvironment, events 
 			if item.done.err == nil {
 				_ = events.Send(HostEventStep{SessionID: owner.sessionID, Epoch: owner.epoch, Step: item.done.step})
 			} else {
-				slog.Error("push review verdict task stopped", "error", item.done.err)
 				reason := fmt.Sprintf("push review verdict task stopped: %s", item.done.err)
 				_ = events.Send(HostEventStep{
 					SessionID: owner.sessionID,
@@ -1434,8 +1433,9 @@ func PersistenceLoop(ctx context.Context, environment ReviewEnvironment, events 
 			go func() {
 				done := deliveryDone{id: id}
 				defer func() {
-					if recovered := recover(); recovered != nil {
-						done.err = fmt.Errorf("task panicked: %v", recovered)
+					if p := async.CapturePanic(recover()); p != nil {
+						slog.Error("push review verdict task stopped", "session_id", completion.SessionID, "panic", p.Error(), "stack", p.Stack)
+						done.err = fmt.Errorf("task panicked: %v", p)
 					}
 					_ = lane.Send(laneItem{done: &done})
 				}()

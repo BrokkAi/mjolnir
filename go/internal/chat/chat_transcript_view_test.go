@@ -24,6 +24,7 @@ import (
 
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/transcript"
 )
 
@@ -269,6 +270,131 @@ func TestACleanlyExitedStandaloneTerminalItemRendersOnlyInRawMode(t *testing.T) 
 	}
 	if !shows(raw, "exited 0") {
 		t.Fatalf("raw rows keep how the terminal ended: %#v", raw)
+	}
+}
+
+func TestConversationRowsFollowLanguageChanges(t *testing.T) {
+	defer l10n.Configure(string(l10n.Active()))
+	l10n.Configure("en")
+	session := fallbackTerminalSession(t, terminalRecord(transcriptPtr(uint32(3)), nil))
+	notice := l10n.Msg("Settings")
+	event := core.DecisionResponseMailboxEvent(core.DecisionCard{DecisionID: "ship", Headline: "Publish?"}, core.DecisionResponseKindDismiss, "", "", 900)
+	session.Transcript = append(session.Transcript,
+		terminalOutputItem(2, terminalRecord(transcriptPtr(uint32(7)), nil)),
+		&core.TranscriptItem{Position: 3, StableID: "system:3", Body: core.TranscriptBodySystem{Text: notice.English(), Words: &notice}},
+		&core.TranscriptItem{Position: 4, StableID: "user:4", Body: core.TranscriptBodyUser{
+			Content: []json.RawMessage{json.RawMessage(`{"type":"text","text":"Settings"}`)}, Words: &notice,
+		}},
+		&core.TranscriptItem{Position: 5, StableID: core.MessageItemID(event.Key), Body: core.TranscriptBodyMessage{Event: &event}},
+	)
+	chat := ChatStateFromMaterialized(session, nil, nil)
+	for _, mode := range []client.TranscriptRenderMode{client.TranscriptRenderModeRich, client.TranscriptRenderModeRaw} {
+		chat.renderMode = mode
+		for _, lang := range []string{"en", "fr", "en"} {
+			l10n.Configure(lang)
+			rows := strings.Join(transcriptText(chat, 100), "\n")
+			for _, want := range []string{l10n.F("exited %d", 3), l10n.F("exited %d", 7), strings.SplitN(core.FormatDecisionResponseTranscriptText(&event, l10n.Current()), "\n", 2)[0]} {
+				if !strings.Contains(rows, want) {
+					t.Errorf("%v in %s missing %q in %q", mode, lang, want, rows)
+				}
+			}
+			if strings.Count(rows, notice.In(l10n.Current())) != 2 {
+				t.Errorf("%v in %s should word both the reply and notice in %q", mode, lang, rows)
+			}
+		}
+	}
+}
+
+func TestConversationHelpAndInvalidCallFollowLanguageChanges(t *testing.T) {
+	defer l10n.Configure(string(l10n.Active()))
+	l10n.Configure("en")
+	session := core.MaterializedSessionEmpty("invalid")
+	session.Transcript = []*core.TranscriptItem{{
+		StableID: "tool:bad", Position: 1,
+		Body: core.TranscriptBodyTool{Call: core.OpaqueToolCallFromValue(json.RawMessage(`{"title":123}`))},
+	}}
+	chat := ChatStateFromMaterialized(&session, nil, nil)
+	chat.showHelp()
+	for _, layout := range []core.ToolOutput{core.ToolOutputGrouped, core.ToolOutputInline} {
+		chat.toolDisplay.Layout = layout
+		for _, test := range []struct{ language, title, heading string }{
+			{"fr", "[appel d'outil invalide]", "Commandes disponibles"},
+			{"en", "[invalid tool call]", "Available commands"},
+		} {
+			l10n.Configure(test.language)
+			rows := strings.Join(transcriptText(chat, 120), "\n")
+			for _, want := range []string{test.title, test.heading, l10n.T("show available Mjolnir and agent commands")} {
+				if !strings.Contains(rows, want) {
+					t.Errorf("%s in %s missing %q in %q", layout, test.language, want, rows)
+				}
+			}
+		}
+	}
+}
+
+func TestLargeTerminalOutputKeepsItsRowsAcrossLanguageChanges(t *testing.T) {
+	defer l10n.Configure(string(l10n.Active()))
+	l10n.Configure("en")
+	const line = "compiling dependency 123456789"
+	const count = 2300 // Over 64 KiB even after removing color.
+	failed := terminalRecord(transcriptPtr(uint32(3)), nil)
+	failed.Output = core.NewPackedText(strings.Repeat("\x1b[31m"+line+"\x1b[0m\n", count) + "build stopped")
+	session := fallbackTerminalSession(t, failed)
+	tool := session.Transcript[0].Body.(core.TranscriptBodyTool)
+	tool.TerminalOutputs = append(tool.TerminalOutputs, core.TerminalOutputRecord{
+		TerminalID: "term-2", Signal: transcriptPtr("TERM"),
+	})
+	session.Transcript[0].Body = tool
+	standalone := terminalRecord(transcriptPtr(uint32(7)), nil)
+	standalone.TerminalID = "term-3"
+	standalone.Output = core.NewPackedText(strings.Repeat("\x1b[32m"+line+"\x1b[0m\n", count) + standaloneOutput)
+	session.Transcript = append(session.Transcript, terminalOutputItem(2, standalone))
+	entries := client.MaterializedChatEntries(session)
+	clean := strings.Repeat(line+"\n", count)
+	if output := entries[0].TerminalOutput; len(output) != 3 || output[0].Text != clean+"build stopped" {
+		t.Fatal("the failed command should be prepared as sanitized output and two statuses")
+	}
+	en := []string{"exited 3", "killed by TERM", "exited 7"}
+	fr := []string{"code de sortie 3", "arrêté par TERM", "code de sortie 7"}
+	for _, mode := range []client.TranscriptRenderMode{client.TranscriptRenderModeRaw, client.TranscriptRenderModeRich} {
+		for _, lang := range []string{"en", "fr", "en"} {
+			l10n.Configure(lang)
+			want, stale := en, fr
+			if lang == "fr" {
+				want, stale = fr, en
+			}
+			for _, width := range []int{40, 80} {
+				var rows []string
+				for i := range entries {
+					entry := &entries[i]
+					parts := entryBodyParts(entry, mode)
+					if i == 0 && (len(parts) < 4 || parts[1] != entries[0].TerminalOutput[0].Text) ||
+						i == 1 && (len(parts) != 2 || parts[0] != clean+standaloneOutput) {
+						t.Fatalf("entry %d merged its output with a title or status", i)
+					}
+					estimated := estimatedEntryRows(entry, width, mode, ToolViewSummary{})
+					drawn := renderTranscriptEntryWithOptions(entry, width, mode, ToolViewSummary{})
+					if delta := estimated - len(drawn); delta < -1 || delta > 1 {
+						t.Errorf("%v %s width %d entry %d estimated %d rows, drew %d", mode, lang, width, i, estimated, len(drawn))
+					}
+					rows = append(rows, lineText(drawn)...)
+				}
+				text := strings.Join(rows, "\n")
+				for _, token := range append([]string{"build stopped", standaloneOutput}, want...) {
+					if got := strings.Count(text, token); got != 1 {
+						t.Errorf("%v %s width %d rendered %q %d times", mode, lang, width, token, got)
+					}
+				}
+				if got := strings.Count(text, line); got != 2*count {
+					t.Errorf("%v %s width %d rendered %d of %d output lines", mode, lang, width, got, 2*count)
+				}
+				for _, token := range append([]string{"\x1b"}, stale...) {
+					if strings.Contains(text, token) {
+						t.Errorf("%v %s width %d retained %q", mode, lang, width, token)
+					}
+				}
+			}
+		}
 	}
 }
 

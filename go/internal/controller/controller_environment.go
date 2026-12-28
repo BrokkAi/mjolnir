@@ -31,6 +31,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/buildcache"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
@@ -327,6 +328,8 @@ func reclamationAcquireWithLoss(ctx context.Context, admission *core.SessionAdmi
 			defer group.Done()
 			defer func() {
 				if payload := recover(); payload != nil {
+					p := async.CapturePanic(payload)
+					slog.Error("worker stop thread panicked", "session_id", worker.SessionID, "panic", p.Error(), "stack", p.Stack)
 					results[n] = fmt.Errorf("worker stop thread panicked: %s", core.CommandThreadPanicMessage(payload))
 				}
 			}()

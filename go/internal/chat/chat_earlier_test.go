@@ -158,8 +158,8 @@ func TestEarlierMessagesAreHeadedInTheInterfacesLanguage(t *testing.T) {
 		if label := entryVisual(&answer).label; label != rows[3].want[language] {
 			t.Errorf("%s: the live label is %q, want %q", code, label, rows[3].want[language])
 		}
-		if want := receipt[language] + "\n\ndecision body"; answer.Text != want {
-			t.Errorf("%s: the live answer is %q, want %q", code, answer.Text, want)
+		if got, want := entryBodySource(&answer, client.TranscriptRenderModeRich), receipt[language]+"\n\ndecision body"; got != want {
+			t.Errorf("%s: the live answer is %q, want %q", code, got, want)
 		}
 		chat.earlierKey(tea.KeyEscape)
 		chat.dispatchEarlierHistory()
