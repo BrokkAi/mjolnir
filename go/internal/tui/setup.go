@@ -364,6 +364,7 @@ func obviouslyNoInteractiveLogin(config *core.Config, profile *core.HarnessProfi
 
 // SetupDialog is the Settings dialog.
 type SetupDialog struct {
+	previous Mode
 	// guardianStats is the Guardian page's review statistics: not asked for
 	// until the page opens, then loading, then loaded or failed.
 	guardianStats GuardianStatsState

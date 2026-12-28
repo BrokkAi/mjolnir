@@ -318,15 +318,13 @@ func TestArchiveRestoreRequestCarriesTheWizardsSizeAndDirectories(t *testing.T) 
 	}
 }
 
-// openSettingsFromLaunchFailure opens Settings from a dialog, which leaves
-// what the dialog covered.
 func openSettingsFromLaunchFailure(dashboard *tui.DashboardState) {
 	dashboard.ShowLaunchFailure("failed", nil)
 	dashboard.HandleKey(tea.KeyPressMsg{Code: tea.KeyRight})
 	dashboard.HandleKey(tea.KeyPressMsg{Code: tea.KeyEnter})
 }
 
-// A repair of Git tracking that ends after Settings replaced its wizard has no
+// A repair of Git tracking that ends after cancelling its wizard has no
 // wizard or dialog to report in, so the footer reports how it ended.
 func TestARepairIsReportedAfterItsWizardIsGone(t *testing.T) {
 	for _, c := range []struct {
@@ -341,6 +339,7 @@ func TestARepairIsReportedAfterItsWizardIsGone(t *testing.T) {
 		context := dashboardContext{dashboard: dashboard}
 		dashboard.BeginGo(tui.GoMode{}, true, nil)
 		generation := dashboard.SessionPreflightGeneration()
+		dashboard.CancelModal()
 		openSettingsFromLaunchFailure(dashboard)
 		emptyBar(dashboard)
 		notice := dashboard.SetNotice("Repairing Git tracking…")
@@ -370,8 +369,7 @@ func TestARepairOfGitTrackingChangesOnlyItsOwnNotice(t *testing.T) {
 	}
 	const repairing, repaired = "Repairing Git tracking…", "Git tracking repaired."
 	for _, test := range []struct {
-		name string
-		// wizardGone is whether Settings replaced the wizard meanwhile.
+		name       string
 		wizardGone bool
 		// other is a notice that something else sets while the repairs run.
 		other string
@@ -384,8 +382,7 @@ func TestARepairOfGitTrackingChangesOnlyItsOwnNotice(t *testing.T) {
 		{name: "the wizard is gone, other notice", wizardGone: true, other: "Copied.", afterFirst: "Copied.", afterSecond: "Copied."},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			now := time.Now()
-			notices := chat.NewNoticesWithClock(func() time.Time { return now })
+			notices := chat.NewNotices()
 			dashboard := actionsPopulatedDashboard()
 			dashboard.ShareNotices(notices)
 			updates := async.NewUnbounded[dashboardIoUpdate]()
@@ -394,11 +391,6 @@ func TestARepairOfGitTrackingChangesOnlyItsOwnNotice(t *testing.T) {
 			c.controller.Config = core.DefaultConfig()
 			c.controller.Config.Targets["podman"] = core.TargetTemplateLocalPodman{}
 			dashboard.BeginGo(tui.GoMode{}, true, nil)
-			if test.wizardGone {
-				openSettingsFromLaunchFailure(dashboard)
-				// The dialog's own failure notice has been read.
-				now = now.Add(chat.NoticeMinimumDisplay)
-			}
 			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 			defer cancel()
 			var ended []dashboardIoUpdateRepositoryRemotesRepaired
@@ -436,57 +428,62 @@ func TestARepairOfGitTrackingChangesOnlyItsOwnNotice(t *testing.T) {
 // A restore whose attached directories passed their check starts. No daemon
 // can start, so the attempt reports back with the restore for Retry.
 //
-// Hard-won: #2442: a passing check closed the dialog over the wizard, and
-// launched after Settings had replaced the wizard
+// Hard-won: #2442, #2620: a passing check must leave the overlay open
+// and close only the wizard that requested it.
 func TestACheckedArchiveRestoreStarts(t *testing.T) {
 	if rerunWithoutDaemon(t, "MJ_TEST_CHECKED_RESTORE_CHILD") {
 		return
 	}
-	updates := async.NewUnbounded[dashboardIoUpdate]()
-	tracker, _ := client.NewCriticalOperationTracker()
-	c := dashboardContext{dashboard: actionsPopulatedDashboard(), dashboardIoTx: updates, criticalOperations: tracker}
-	checked := func() {
-		c.applyDashboardIoUpdate(dashboardIoUpdateSessionMountValidation{
-			generation: c.dashboard.SessionPreflightGeneration(),
-			launch:     tui.DashboardActionRestoreArchivedSession{WikiID: "wiki-1"},
+	for name, cover := range map[string]func(*tui.DashboardState){
+		"Settings": openSettingsFromLaunchFailure,
+		"dialog":   func(d *tui.DashboardState) { d.ShowLaunchFailure("failed", nil) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			updates := async.NewUnbounded[dashboardIoUpdate]()
+			tracker, _ := client.NewCriticalOperationTracker()
+			c := dashboardContext{dashboard: actionsPopulatedDashboard(), dashboardIoTx: updates, criticalOperations: tracker}
+			openWizard := func() {
+				c.dashboard.BeginGo(tui.GoMode{}, true, nil)
+				if !c.dashboard.ModalOpen() {
+					t.Fatal("no wizard")
+				}
+			}
+			openWizard()
+			stale := c.dashboard.SessionPreflightGeneration()
+			c.dashboard.CancelModal()
+			openWizard()
+			generation := c.dashboard.SessionPreflightGeneration()
+			cover(c.dashboard)
+			c.applyDashboardIoUpdate(dashboardIoUpdateSessionMountValidation{
+				generation: stale,
+				launch:     tui.DashboardActionRestoreArchivedSession{WikiID: "cancelled"},
+			})
+			if !c.dashboard.LaunchCheckCurrent(generation) {
+				t.Fatal("the cancelled check closed the new wizard")
+			}
+			c.applyDashboardIoUpdate(dashboardIoUpdateSessionMountValidation{
+				generation: generation,
+				launch:     tui.DashboardActionRestoreArchivedSession{WikiID: "wiki-1"},
+			})
+			if !c.dashboard.ModalOpen() {
+				t.Fatal("the answer closed the overlay")
+			}
+			c.dashboard.HandleKey(tea.KeyPressMsg{Code: tea.KeyEscape})
+			if c.dashboard.ModalOpen() {
+				t.Fatal("the wizard outlived its launch")
+			}
+			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+			defer cancel()
+			update, ok := updates.Recv(ctx)
+			if !ok {
+				t.Fatal("the restore was not sent")
+			}
+			created, _ := update.(dashboardIoUpdateCreateSession)
+			failed, _ := created.update.(dashboardCreateSessionUpdateFailed)
+			if restore, ok := failed.retryLaunch.(tui.DashboardActionRestoreArchivedSession); !ok || restore.WikiID != "wiki-1" {
+				t.Fatalf("update %#v, want the restore's failure", update)
+			}
 		})
-	}
-	openWizard := func() {
-		c.dashboard.BeginGo(tui.GoMode{}, true, nil)
-		if !c.dashboard.ModalOpen() {
-			t.Fatal("no wizard")
-		}
-	}
-	// Settings, opened from a dialog over the wizard, stay open and nothing
-	// starts.
-	openWizard()
-	openSettingsFromLaunchFailure(c.dashboard)
-	checked()
-	if !c.dashboard.ModalOpen() {
-		t.Fatal("the answer closed Settings")
-	}
-	c.dashboard.CancelModal()
-
-	openWizard()
-	c.dashboard.ShowLaunchFailure("failed", nil)
-	checked()
-	if !c.dashboard.ModalOpen() {
-		t.Fatal("the answer closed the dialog")
-	}
-	c.dashboard.HandleKey(tea.KeyPressMsg{Code: tea.KeyEscape})
-	if c.dashboard.ModalOpen() {
-		t.Fatal("the wizard outlived its launch")
-	}
-	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
-	defer cancel()
-	update, ok := updates.Recv(ctx)
-	if !ok {
-		t.Fatal("the restore was not sent")
-	}
-	created, _ := update.(dashboardIoUpdateCreateSession)
-	failed, _ := created.update.(dashboardCreateSessionUpdateFailed)
-	if restore, ok := failed.retryLaunch.(tui.DashboardActionRestoreArchivedSession); !ok || restore.WikiID != "wiki-1" {
-		t.Fatalf("update %#v, want the restore's failure", update)
 	}
 }
 
@@ -606,16 +603,16 @@ func TestOnlyTheCurrentPathCompletionAnswers(t *testing.T) {
 	complete("/b")
 	superseded := answer()
 	complete("/bc")
-	current := c.completionJob
+	current := c.completions[c.dashboard.PathInputContext()]
 	c.applyDashboardIoUpdate(superseded)
 	if reported() {
 		t.Fatal("a superseded completion reported its failure")
 	}
-	if c.completionJob != current {
+	if c.completions[c.dashboard.PathInputContext()] != current {
 		t.Fatal("a superseded answer ended the request in flight")
 	}
 	c.applyDashboardIoUpdate(answer())
-	if c.completionJob != nil {
+	if len(c.completions) != 0 {
 		t.Fatal("the answered completion is still tracked")
 	}
 }
@@ -645,6 +642,33 @@ func dashboardAtGithubSearch(t *testing.T) *tui.DashboardState {
 	return dashboard
 }
 
+func TestSettingsPathJobsLeaveWizardRequestsRunning(t *testing.T) {
+	c := dashboardContext{dashboard: dashboardAtGithubSearch(t)}
+	start := func() (*atomic.Bool, *pathInputJob) {
+		cancelled := new(atomic.Bool)
+		c.trackPathInput(cancelled)
+		job := &pathInputJob{draft: c.dashboard.PathInputContext(), cancelled: new(atomic.Bool)}
+		c.completions.track(job)
+		return cancelled, job
+	}
+	check, complete := start()
+	c.dashboard.BeginSetup()
+	c.cancelStalePathInput()
+	settingsCheck, settingsComplete := start()
+	c.cancelStalePathInput()
+	if check.Load() || complete.cancelled.Load() || settingsCheck.Load() || settingsComplete.cancelled.Load() {
+		t.Fatal("Settings and the wizard should each keep both requests")
+	}
+	c.dashboard.HandleKey(tea.KeyPressMsg{Code: tea.KeyEscape})
+	c.cancelStalePathInput()
+	if !settingsCheck.Load() || !settingsComplete.cancelled.Load() || c.completions.finish(settingsComplete) {
+		t.Fatal("closing Settings left its path requests live")
+	}
+	if check.Load() || complete.cancelled.Load() || !c.completions.finish(complete) {
+		t.Fatal("closing Settings cancelled a wizard request")
+	}
+}
+
 // Path completion and project discovery serve different controls, so neither
 // cancels the other. A newer discovery cancels the last, whose late answer
 // leaves the newer one waiting; each discovery's own answer ends its handle.
@@ -661,7 +685,7 @@ func TestPathCompletionAndProjectDiscoveryKeepTheirOwnRequests(t *testing.T) {
 		check(t, applyDashboardAction(t.Context(), &c, tui.DashboardActionCompletePath{
 			Host: core.CompletionHostLocal{}, Kind: core.CompletionKindDirectories, Prefix: "/a",
 		}))
-		return c.completionJob
+		return c.completions[c.dashboard.PathInputContext()]
 	}
 	discover := func() *pathInputJob {
 		action, ok := c.dashboard.TakeProjectDiscovery().(tui.DashboardActionDiscoverProjects)

@@ -77,6 +77,8 @@ func (p QuotaPublication) Cycles() QuotaCycles {
 // RuntimeLaunchConfig is the configuration and launch verdicts from the
 // same capture.
 type RuntimeLaunchConfig struct {
+	Incarnation           string
+	Revision              uint64
 	ProfileCapabilityKeys map[string]string
 	Config                core.Config
 	Availability          core.SharedSnapshot[wiretypes.RuntimeAvailability]

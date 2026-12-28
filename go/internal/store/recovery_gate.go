@@ -17,7 +17,7 @@ import (
 // lifecycle may have finished between the observation and this attempt, so
 // the old target cannot be used. Nil means the placement no longer applies.
 func CurrentBackgroundSession(observed *core.SessionRecord, unverified bool) (*core.SessionRecord, error) {
-	owned, err := ContainerUpgradeOwnsTarget(observed.ID)
+	owned, err := ContainerUpgradeRecorded(observed.ID)
 	if err != nil || owned {
 		return nil, err
 	}

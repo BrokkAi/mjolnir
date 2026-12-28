@@ -596,7 +596,7 @@ func TestForceStopClearsOnlyTheUnreachableLegacyContainerRecord(t *testing.T) {
 	if output.Status.Success() {
 		t.Fatal("a plain stop cleared an unreachable record")
 	}
-	if !strings.Contains(string(output.Stderr), "mj daemon stop --force") {
+	if !strings.Contains(string(output.Stderr), "`mj --instance=upgrade-test daemon stop --force`") {
 		t.Fatalf("%s", output.Stderr)
 	}
 	if !exists(path) {

@@ -1012,8 +1012,8 @@ func (d *DashboardState) FinishWorkspaceManagement(generation uint64, entries []
 	if closeWithoutConfirmation {
 		action = d.workspaceManagerMutation(WorkspaceMutationClose)
 	}
-	if _, open := d.mode.(ModeWorkspaceManager); returnToDashboard && open {
-		d.CancelModal()
+	if returnToDashboard {
+		d.inMode(isMode[ModeWorkspaceManager], d.CancelModal)
 	}
 	return WorkspaceManagementOutcome{Foreground: foreground, Action: action}
 }
@@ -1149,8 +1149,8 @@ func (d *DashboardState) handleWorkspaceManagerEvent(event tea.Msg) DashboardAct
 }
 
 func (d *DashboardState) workspaceManagerMutation(mutation WorkspaceMutation) DashboardAction {
-	manager := workspaceManagerRef(d.mode)
-	if manager == nil || !manager.canMutate() {
+	manager, open := openMode[ModeWorkspaceManager](d.mode)
+	if !open || !manager.canMutate() {
 		return DashboardActionNone{}
 	}
 	generation := manager.generation

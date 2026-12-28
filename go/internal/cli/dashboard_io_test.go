@@ -306,16 +306,14 @@ func TestSavedBundleWaitsForRuntimeIdentityWithoutInstallingOldConfig(t *testing
 		bundleID: "created",
 		bundle:   core.ProjectBundle{PrimaryRepo: "created", Repositories: []core.ProjectRepository{}},
 	}}
-	ctrl := controller.Controller{Config: core.DefaultConfig(), State: core.NewStateState()}
-	if ctrl.Config.Bundles == nil {
-		ctrl.Config.Bundles = map[string]core.ProjectBundle{}
-	}
-	if !awaitingRuntime(completion, &ctrl.Config, &ctrl.State) {
+	c := dashboardContext{controller: controller.Controller{Config: core.DefaultConfig(), State: core.NewStateState()}}
+	ctrl := &c.controller
+	if !c.awaitingRuntime(completion) {
 		t.Fatal("a bundle the feed has not delivered must wait")
 	}
 	ctrl.Config.Theme = core.ThemeChoiceFixed{Value: core.UiThemeLight}
 	ctrl.Config.Bundles["created"] = core.ProjectBundle{PrimaryRepo: "created", Repositories: []core.ProjectRepository{}}
-	if awaitingRuntime(completion, &ctrl.Config, &ctrl.State) {
+	if c.awaitingRuntime(completion) {
 		t.Fatal("the delivered bundle must end the wait")
 	}
 	if ctrl.Config.Theme != core.ThemeChoice(core.ThemeChoiceFixed{Value: core.UiThemeLight}) {
@@ -324,7 +322,7 @@ func TestSavedBundleWaitsForRuntimeIdentityWithoutInstallingOldConfig(t *testing
 	replaced := ctrl.Config.Bundles["created"]
 	replaced.PrimaryRepo = "replaced"
 	ctrl.Config.Bundles["created"] = replaced
-	if !awaitingRuntime(completion, &ctrl.Config, &ctrl.State) {
+	if !c.awaitingRuntime(completion) {
 		t.Fatal("the same id cannot authorize a different saved project")
 	}
 }
@@ -338,21 +336,19 @@ func TestImportedSessionFollowupWaitsForBothRuntimeRecordAndBundle(t *testing.T)
 		session:         session,
 		bundle:          core.ProjectBundle{PrimaryRepo: "project", Repositories: []core.ProjectRepository{}},
 	}}
-	ctrl := controller.Controller{Config: core.DefaultConfig(), State: core.NewStateState()}
-	if ctrl.Config.Bundles == nil {
-		ctrl.Config.Bundles = map[string]core.ProjectBundle{}
-	}
-	if !awaitingRuntime(completion, &ctrl.Config, &ctrl.State) {
+	c := dashboardContext{controller: controller.Controller{Config: core.DefaultConfig(), State: core.NewStateState()}}
+	ctrl := &c.controller
+	if !c.awaitingRuntime(completion) {
 		t.Fatal("an import the feed has not delivered must wait")
 	}
 	newer := session
 	newer.SessionTitleOverride = pointer("newer runtime title")
 	ctrl.State.Sessions.Insert(newer.ID, newer)
-	if !awaitingRuntime(completion, &ctrl.Config, &ctrl.State) {
+	if !c.awaitingRuntime(completion) {
 		t.Fatal("the record alone must not end the wait")
 	}
 	ctrl.Config.Bundles[session.BundleID] = core.ProjectBundle{PrimaryRepo: "project", Repositories: []core.ProjectRepository{}}
-	if awaitingRuntime(completion, &ctrl.Config, &ctrl.State) {
+	if c.awaitingRuntime(completion) {
 		t.Fatal("the delivered bundle must end the wait")
 	}
 	if title := ctrl.State.Sessions.Index("imported").ListedTitle(); title != "newer runtime title" {

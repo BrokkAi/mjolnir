@@ -2411,6 +2411,72 @@ func TestAFailedProfileScanIsReportedInTheDialog(t *testing.T) {
 	}
 }
 
+func TestResumeProfileRefreshUnderSettingsRejectsOldScansAndRows(t *testing.T) {
+	for _, change := range []string{"removed", "disabled", "home changed"} {
+		t.Run(change, func(t *testing.T) {
+			before := config()
+			d := resumeNewDashboard(before, resumeStateWith(nil))
+			old := resumeCodexProfile([]ImportSessionOption{resumeNative("old", "Old", 1)})
+			openResumeDialog(d, 1, ResumeScanProfiles(before))
+			d.ApplyResumeProfile(1, old)
+			resumeSwitchToImport(t, d)
+			if row := d.selectedResumeRow(); row == nil || row.key.ID != "old" {
+				t.Fatal("expected the scanned session before opening Settings")
+			}
+			openSettingsFromLaunchFailure(t, d)
+			if d.RefreshResumeProfiles(2, before) {
+				t.Fatal("unchanged sources restarted the native scan")
+			}
+			d.resumeBuildAuto = false
+			d.RebuildResumeRows()
+			build := d.TakeResumeRowsBuild()
+			if build == nil {
+				t.Fatal("expected a pending build under Settings")
+			}
+			after := core.DeepClone(before)
+			profile := after.Profiles[old.ProfileID]
+			switch change {
+			case "removed":
+				delete(after.Profiles, old.ProfileID)
+			case "disabled":
+				profile.Enabled = false
+				after.Profiles[old.ProfileID] = profile
+			case "home changed":
+				profile.Home += "-new"
+				after.Profiles[old.ProfileID] = profile
+			}
+			d.SetConfig(after)
+			if !d.RefreshResumeProfiles(2, before) {
+				t.Fatal("changed sources did not refresh")
+			}
+			d.ApplyResumeProfile(1, old)
+			d.ApplyResumeRowsBuild(build.generation, build.Build(), nil)
+			if d.selectedResumeRow() != nil {
+				t.Fatal("could still import from the old scan")
+			}
+			if !d.ApplyResumeCandidates(1, resumeCandidatesFor(&after, d.state.Get()), nil) {
+				t.Fatal("lost the original history request")
+			}
+			d.finishResumeRowsForTest()
+			if len(d.ResumeImportable()) != 0 || len(d.resumeRows()) != 0 {
+				t.Fatal("old scan remained in Import")
+			}
+			fresh := resumeCodexProfile([]ImportSessionOption{resumeNative("new", "New", 2)})
+			fresh.ProfileID = "codex-2"
+			d.ApplyResumeProfile(2, fresh)
+			d.finishResumeRowsForTest()
+			d.HandleKey(key(tea.KeyEscape))
+			dialog := resumeOpenDialog(t, d)
+			if dialog.tab != ResumeTabImport || dialog.sync.ID != 1 {
+				t.Fatal("native refresh replaced the browser")
+			}
+			if row := d.selectedResumeRow(); row == nil || row.key.ID != "new" {
+				t.Fatal("new scan was not selectable after closing Settings")
+			}
+		})
+	}
+}
+
 // The rows are derived state, rebuilt where their inputs change. A state
 // reload and a checkpoint size that arrives from the background reach the
 // open dialog straight away.
