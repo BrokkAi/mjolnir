@@ -20001,6 +20001,11 @@
         "internal/setup/doctor_ssh.go"
       ]
     },
+    "The latest checkpoint contains only session history. This export uses an older recovery copy from %s. Later work may be missing.": {
+      "in": [
+        "internal/controller/controller_checkpoint_mirror_source.go"
+      ]
+    },
     "The lifecycle operation could not finish. Retry the action; if the runtime is unavailable, Resume the session to repair it first.": {
       "in": [
         "internal/server/server_actions.go"
@@ -20775,6 +20780,11 @@
     "This entry cannot be removed.": {
       "in": [
         "internal/client/settings_view.go"
+      ]
+    },
+    "This export uses the recovery copy from %s. Later work may be missing.": {
+      "in": [
+        "internal/controller/controller_checkpoint_mirror_source.go"
       ]
     },
     "This folder is not in a Git repository, so the session cannot have a managed worktree, `branch` or `base`. Run `git init` and make a first commit, then retry, or turn the managed worktree off and omit `branch` and `base` to work in the folder directly.": {

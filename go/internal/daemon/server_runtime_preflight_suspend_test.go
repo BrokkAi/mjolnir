@@ -14,7 +14,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/BrokkAi/mjolnir/go/internal/checkpoint"
+	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/server"
@@ -56,8 +56,8 @@ func (e controllerAnswerExports) CheckoutRecord(sessionID string) (core.SessionR
 
 func (controllerAnswerExports) ObserveFailedCheckoutRead(context.Context, string) bool { return false }
 
-func (e controllerAnswerExports) CheckpointForExport(context.Context, core.SessionRecord) (core.SessionRecord, *checkpoint.TransientArchive, error) {
-	return core.SessionRecord{}, nil, e.err
+func (e controllerAnswerExports) CheckpointForExport(context.Context, string) (controller.ExportCheckpoint, error) {
+	return controller.ExportCheckpoint{}, e.err
 }
 
 // A suspend preflight, a fix of suspend blockers, a container upgrade

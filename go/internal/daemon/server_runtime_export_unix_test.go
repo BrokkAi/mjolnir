@@ -3,8 +3,10 @@
 package daemon
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"io"
 	"net"
 	"net/http"
 	"net/netip"
@@ -15,6 +17,7 @@ import (
 	"testing"
 
 	"github.com/BrokkAi/mjolnir/go/internal/checkpoint"
+	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/server"
@@ -56,23 +59,7 @@ exec "$REAL_GIT" "$@"
 		t.Fatal(err)
 	}
 	t.Setenv("PATH", dir+":"+os.Getenv("PATH"))
-	listener, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	address := netip.MustParseAddrPort(listener.Addr().String())
-	options := viewerTestOptions(t, address)
-	options.SetSubagentBackend(&ApiBackend{exports: stoppedExports{record: record}})
-	options.SetLoopbackToken("direct")
-	options.SetAPIToken("public")
-	done := make(chan error, 1)
-	go func() { done <- server.RunServerOnListener(context.Background(), options, listener) }()
-	defer func() {
-		options.ShutdownCancel()
-		if err := <-done; err != nil {
-			t.Error(err)
-		}
-	}()
+	address := exportTestServer(t, &ApiBackend{exports: stoppedExports{record: record}})
 
 	for _, token := range []string{"direct", "public"} {
 		for lang, advice := range map[string]string{"en": "choose one with", "fr": "Choisissez-en une avec"} {
@@ -98,5 +85,126 @@ exec "$REAL_GIT" "$@"
 				}
 			})
 		}
+	}
+}
+
+func exportTestServer(t *testing.T, backend *ApiBackend) netip.AddrPort {
+	t.Helper()
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	address := netip.MustParseAddrPort(listener.Addr().String())
+	options := viewerTestOptions(t, address)
+	options.SetSubagentBackend(backend)
+	options.SetLoopbackToken("direct")
+	options.SetAPIToken("public")
+	done := make(chan error, 1)
+	go func() { done <- server.RunServerOnListener(context.Background(), options, listener) }()
+	t.Cleanup(func() {
+		options.ShutdownCancel()
+		if err := <-done; err != nil {
+			t.Error(err)
+		}
+	})
+	return address
+}
+
+func TestCheckpointExportNotices(t *testing.T) {
+	if !isolatedTestStore(t, daemonTestsModule) {
+		return
+	}
+	workspace, err := store.CreateWorkspace("checkpoint exports")
+	liveMust(t, err)
+	machine, err := core.NewMachineID("removed")
+	liveMust(t, err)
+	config := core.DefaultConfig()
+	config.Profiles["codex"] = core.NewHarnessProfile(core.HarnessKindCodex, filepath.Join(t.TempDir(), "profile"))
+	liveMust(t, config.Save())
+	const recovery = "This export uses the recovery copy from "
+	const history = "The latest checkpoint contains only session history. This export uses an older recovery copy from "
+	const newerArchive = "2100-01-01T00:00:00Z"
+	idFor := func(digit string) string { return strings.Repeat(digit, 32) }
+	for _, tc := range []struct {
+		id, name    string
+		state       core.SessionState
+		target      core.TargetLocator
+		archiveTime string
+		notice      string
+	}{
+		{idFor("1"), "lost", core.SessionStateLost, nil, "", recovery},
+		{idFor("2"), "target missing", core.SessionStateRunning, core.TargetLocatorLocalBare{WorkerRoot: "/missing/" + idFor("2")}, "", recovery},
+		{idFor("3"), "removed machine", core.SessionStateError, core.TargetLocatorSshBare{Host: "removed.test", Workspace: "work/" + idFor("3")}, "", recovery},
+		{idFor("4"), "history before cleanup", core.SessionStateStopped, core.TargetLocatorLocalBare{WorkerRoot: "/retained/" + idFor("4")}, "", history},
+		{idFor("5"), "history after cleanup", core.SessionStateStopped, nil, "", history},
+		{idFor("6"), "clean suspend", core.SessionStateStopped, nil, "", ""},
+		{idFor("7"), "archive newer than history", core.SessionStateStopped, nil, newerArchive, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			id := tc.id
+			session := store.CheckpointTestSession(id)
+			session.WorkspaceID = workspace.ID
+			session.NoGithubCredentials = true
+			session.State = tc.state
+			session.Target = tc.target
+			if tc.state == core.SessionStateError {
+				session.MachineID = &machine
+			}
+			archive := localGitCheckpointArchive(t, id)
+			if tc.archiveTime != "" {
+				archive.CreatedAt = tc.archiveTime
+			}
+			session.Checkpoint = &archive
+			liveMust(t, store.SaveSession(&session))
+			if tc.state == core.SessionStateRunning {
+				state, changed, err := store.MarkSessionTargetMissingIfCurrent(id, "managed target is missing", "2026-12-26T00:00:01Z", session.UpdatedAt)
+				liveMust(t, err)
+				if !changed || state != core.SessionStateError {
+					t.Fatalf("mark missing: %v changed %v", state, changed)
+				}
+			}
+			if tc.notice == history || tc.archiveTime == newerArchive {
+				manifest, err := core.SerdeJSON(checkpoint.Manifest{
+					Files:       controller.MirrorGitParts(id, nil),
+					HistoryOnly: true,
+					Git:         core.GitCaptureBorrowed{},
+				})
+				liveMust(t, err)
+				_, err = store.PublishTestGeneration(id, 1, 0, "history", string(manifest), true)
+				liveMust(t, err)
+			}
+			backend := NewApiBackend(client.NewSessionControl(noActorBackend{}), nil, delegationExports{testRuntimeStateLoadingTheStore(t)})
+			address := exportTestServer(t, &backend)
+			for _, kind := range []string{"patch", "bundle"} {
+				t.Run(kind, func(t *testing.T) {
+					req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, "http://"+address.String()+"/api/v1/sessions/"+id+"/export", strings.NewReader(`{"kind":"`+kind+`"}`))
+					liveMust(t, err)
+					req.Header.Set("Authorization", "Bearer direct")
+					req.Header.Set("Content-Type", "application/json")
+					req.Header.Set("Accept-Language", "en")
+					resp, err := http.DefaultClient.Do(req)
+					liveMust(t, err)
+					defer resp.Body.Close()
+					body, err := io.ReadAll(resp.Body)
+					liveMust(t, err)
+					if resp.StatusCode != http.StatusOK {
+						t.Fatalf("%s: %.200q", resp.Status, body)
+					}
+					if kind == "patch" && !bytes.Contains(body, []byte("+edited after the commit")) {
+						t.Fatalf("missing checkpoint edit: %.200q", body)
+					}
+					if kind == "bundle" && !bytes.HasPrefix(body, []byte("# v2 git bundle")) {
+						t.Fatalf("%s: %.200q", resp.Status, body)
+					}
+					want := tc.notice
+					if want != "" {
+						want += archive.CreatedAt + ". Later work may be missing."
+					}
+					if got := resp.Header.Get(server.ExportNoticeHeader); got != want {
+						t.Errorf("notice = %q, want %q", got, want)
+					}
+				})
+			}
+		})
 	}
 }

@@ -115,6 +115,7 @@ func (failures restoreFailures) text() string {
 
 // A verified recovery copy, its repository coverage, and rejected candidates.
 type restoreSelection struct {
+	HistoryOnlyFallback bool
 	Source              restoreSource
 	MissingRepositories []string
 	Failures            restoreFailures

@@ -12,6 +12,7 @@ import (
 
 	"github.com/BrokkAi/mjolnir/go/internal/checkpoint"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 )
 
 type preparedMirrorArchive struct {
@@ -363,47 +364,61 @@ func (c *Controller) mirrorRepairArchiveSelected(record *core.SessionRecord, gen
 	return *archive, nil
 }
 
-// Select the stored source while publication is excluded and stage a mirror
+type ExportCheckpoint struct {
+	Record  core.SessionRecord
+	Archive *checkpoint.TransientArchive
+	Notice  l10n.Message
+}
+
+// CheckpointForExport selects the stored source while publication is excluded and stages a mirror
 // as the existing archive format. The returned archive owns its temp files.
 // A stopped session whose target may still hold a checkout no verified
 // recovery copy covers is refused (StoppedCheckoutKept): its checkpoint may
 // lack work that only that checkout holds.
-func (c *Controller) CheckpointForExport(record *core.SessionRecord, syncExclusion *core.ProjectMemorySyncGuard) (core.SessionRecord, *checkpoint.TransientArchive, error) {
+func (c *Controller) CheckpointForExport(record *core.SessionRecord, syncExclusion *core.ProjectMemorySyncGuard) (ExportCheckpoint, error) {
 	kept, err := c.StoppedCheckoutKept(record)
 	if err != nil {
-		return core.SessionRecord{}, nil, err
+		return ExportCheckpoint{}, err
 	}
 	if kept {
-		return core.SessionRecord{}, nil, record.KeptCheckoutRefusal()
+		return ExportCheckpoint{}, record.KeptCheckoutRefusal()
 	}
-	exported := *record
-	selection, err := selectRestoreSource(&exported, &c.Config, restoreScopeGitOnly, nil)
+	exported := ExportCheckpoint{Record: *record}
+	selection, err := selectRestoreSource(&exported.Record, &c.Config, restoreScopeGitOnly, nil)
 	if err != nil {
-		return core.SessionRecord{}, nil, err
+		return ExportCheckpoint{}, err
 	}
-	if _, none := selection.Source.(restoreSourceNone); none && len(selection.Failures) > 0 {
-		return core.SessionRecord{}, nil, fmt.Errorf("no recovery copy verifies: %s", selection.Failures.text())
+	source, err := selection.intoSource()
+	if err != nil {
+		return ExportCheckpoint{}, err
 	}
-	switch source := selection.Source.(type) {
+	switch source := source.(type) {
 	case restoreSourceMirror:
 		generation := source.value
-		archive, err := c.mirrorRepairArchiveSelected(&exported, &generation, true, &selection)
+		archive, err := c.mirrorRepairArchiveSelected(&exported.Record, &generation, true, &selection)
 		if err != nil {
-			return core.SessionRecord{}, nil, err
+			return ExportCheckpoint{}, err
 		}
-		exported.Checkpoint = &core.CheckpointMetadata{
+		exported.Archive = &archive
+		exported.Record.Checkpoint = &core.CheckpointMetadata{
 			ArchivePath:   archive.Path,
 			Sha256:        archive.Sha256,
 			CreatedAt:     generation.PublishedAt,
 			EventFrontier: 0,
 		}
-		return exported, &archive, nil
 	case restoreSourceLegacyArchive:
 		checkpointMetadata := source.value
-		exported.Checkpoint = &checkpointMetadata
-		return exported, nil, nil
-	default:
-		exported.Checkpoint = nil
-		return exported, nil, nil
+		exported.Record.Checkpoint = &checkpointMetadata
+	case restoreSourceNone:
+		exported.Record.Checkpoint = nil
+		return exported, nil
 	}
+	createdAt := exported.Record.Checkpoint.CreatedAt
+	switch {
+	case selection.HistoryOnlyFallback:
+		exported.Notice = l10n.Msg("The latest checkpoint contains only session history. This export uses an older recovery copy from %s. Later work may be missing.", createdAt)
+	case record.State == core.SessionStateLost || (record.State.IsActive() && record.Target != nil && !record.HasLiveCheckout(&c.Config)):
+		exported.Notice = l10n.Msg("This export uses the recovery copy from %s. Later work may be missing.", createdAt)
+	}
+	return exported, nil
 }
