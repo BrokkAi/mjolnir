@@ -7,10 +7,48 @@ import (
 
 	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
+	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
+
+func TestBrowserRejectedWarmupReturnsNamedRetryTail(t *testing.T) {
+	const sender = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	const recipient = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+	records := core.NewStateState()
+	records.EnvironmentOwners.Insert(sender, sender)
+	records.Sessions.Insert(sender, feedRecord(sender, core.SessionStateRunning))
+	recipientRecord := feedRecord(recipient, core.SessionStateRunning)
+	recipientRecord.Title = "Live recipient"
+	records.Sessions.Insert(recipient, recipientRecord)
+	// A retry needs only the owner and browser, without a feed or store.
+	owner := newRuntimeStateOwner(controller.Controller{Config: core.DefaultConfig(), State: records}, nil)
+	tail := messageTailForTest(sender, `{"session_id":"`+recipient+`"}`)
+	owner.transcripts.Insert(sender, tail)
+	state := &RuntimeState{ownerField: async.NewMutex(owner)}
+	initLocked(&state.browser, defaultBrowserState())
+	gen, release := state.acquireBrowserConversations()
+	defer release()
+
+	key := conversationProjectionKeyOf(&tail.Header)
+	key.digest = "stale"
+	retry := state.installBrowserConversation(sender, key, client.WebBrowserTranscript{}, gen)
+	if retry == nil {
+		t.Fatal("rejected warmup returned no retry tail")
+	}
+	summary := func(tail *wiretypes.SessionTail) string {
+		return tail.Materialized().Transcript[0].Body.(core.TranscriptBodyTool).Presentation.Summary
+	}
+	if got := summary(retry); got != "mj_send_message Live recipient" {
+		t.Errorf("retry summary = %q, want live recipient name", got)
+	}
+	feedWithOwner(state, func(owner *runtimeStateOwner) {
+		if got := summary(owner.transcripts.Index(sender)); got != "mj_send_message recorded" {
+			t.Errorf("retry changed the raw actor summary to %q", got)
+		}
+	})
+}
 
 func TestBrowserToolDisplayControlsProjection(t *testing.T) {
 	id := "session"

@@ -410,7 +410,12 @@ func (r *RuntimeState) installBrowserConversation(id string, key conversationPro
 			}
 			r.publishRevision()
 		})
-		return retryTail
+		if retryTail != nil {
+			// Resolve against the same owner snapshot without recapturing the feed.
+			named := namedTail(*retryTail, &owner.controller().State)
+			return &named
+		}
+		return nil
 	})
 }
 

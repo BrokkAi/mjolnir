@@ -393,18 +393,9 @@ func startAPI(ctx context.Context, listener net.Listener, loopbackToken string, 
 					conversationProjections.forget(projected.sessionID)
 				}
 				if sessionID, key, transcript, finished := conversationProjections.finish(projected, sessionActive && activeDemandGen != 0 && projected.demandGeneration == activeDemandGen); finished {
-					if daemonRuntime.installBrowserConversation(sessionID, key, transcript, projected.demandGeneration) != nil {
-						// The owner holds raw actor rows. Retry from the same named
-						// publication as ordinary warmups and compare subsequent
-						// renames against the exact tail the retry took.
-						published, err := daemonRuntime.runtimePublication()
-						if err != nil {
-							failure = err
-							break loop
-						}
-						tail := published.Transcripts.GetShared(sessionID)
-						if conversationProjections.retryAfterRejection(sessionID, key, transcripts.GetShared(sessionID), tail) {
-							transcripts.Insert(sessionID, *tail)
+					if retryTail := daemonRuntime.installBrowserConversation(sessionID, key, transcript, projected.demandGeneration); retryTail != nil {
+						if conversationProjections.retryAfterRejection(sessionID, key, transcripts.GetShared(sessionID), retryTail) {
+							transcripts.Insert(sessionID, *retryTail)
 						}
 					}
 				}
