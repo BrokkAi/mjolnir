@@ -1799,36 +1799,58 @@ func TestMutedInputFormsKeepStablePushIdentityWithoutExpandingAlerts(t *testing.
 	const wantP1 = `["form","c1","p1",300]`
 	const wantP2 = `["form","c2","p2",400]`
 
-	var prevTree wiretypes.RuntimeProjection
-	publish(&prevTree, &tree, treeCommitted)
-	entries, ok = store.CardEntries(&tree)
-	if !ok {
-		t.Fatal("tree CardEntries returned ok=false")
-	}
-	phone := phoneIDs(entries)
-	if len(phone) != 2 || len(entries) != 2 {
-		t.Fatalf("unmuted tree entries = %+v, want p1 and p2 only", entries)
-	}
-	if alertCount(entries) != 1 {
-		t.Fatalf("unmuted tree terminal alerts = %d, want 1 representative: %+v", alertCount(entries), entries)
-	}
-	for id, wantHolder := range map[string]string{wantP1: "c1", wantP2: "c2"} {
-		got, exists := phone[id]
-		if !exists || got.Session != "parent" || got.Holder != wantHolder {
-			t.Fatalf("unmuted tree %s = %+v", id, got)
+	assertUnmutedTree := func(label string, p *wiretypes.RuntimeProjection) {
+		t.Helper()
+		entries, ok := store.CardEntries(p)
+		if !ok {
+			t.Fatalf("%s: CardEntries returned ok=false", label)
 		}
-		if url := got.Notice(&tree, id, got.Text).URL; url != "/#conversation/"+wantHolder {
-			t.Fatalf("unmuted tree %s url = %s", id, url)
+		phone := phoneIDs(entries)
+		if len(phone) != 2 || len(entries) != 2 {
+			t.Fatalf("%s: entries = %+v, want p1 and p2 only", label, entries)
+		}
+		if alertCount(entries) != 1 {
+			t.Fatalf("%s: terminal alerts = %d, want 1 representative: %+v", label, alertCount(entries), entries)
+		}
+		parentCard := p.Metadata.NotificationCards.GetShared("parent")
+		if parentCard == nil || parentCard.Holder == nil {
+			t.Fatalf("%s: missing parent card: %+v", label, parentCard)
+		}
+		repHolder := *parentCard.Holder
+		tags := map[string]bool{}
+		for id, wantHolder := range map[string]string{wantP1: "c1", wantP2: "c2"} {
+			got, exists := phone[id]
+			wantSession := wantHolder
+			wantSuppress := true
+			if wantHolder == repHolder {
+				wantSession = "parent"
+				wantSuppress = false
+			}
+			if !exists || got.Session != wantSession || got.Holder != wantHolder || got.SuppressAlert != wantSuppress {
+				t.Fatalf("%s: %s = %+v (repHolder=%s)", label, id, got, repHolder)
+			}
+			notice := got.Notice(p, id, got.Text)
+			if notice.URL != "/#conversation/"+wantHolder || notice.Tag != wantSession {
+				t.Fatalf("%s: %s notice = %+v", label, id, notice)
+			}
+			tags[notice.Tag] = true
+		}
+		if len(tags) != 2 {
+			t.Fatalf("%s: sibling notifications collided on tag: %+v", label, tags)
 		}
 	}
 
+	var prevTree wiretypes.RuntimeProjection
+	publish(&prevTree, &tree, treeCommitted)
+	assertUnmutedTree("unmuted tree", &tree)
+
 	// Muting only the parent exercises incremental updateAttention: the exact
-	// same two phone identities remain, now routed to each child with alerts off.
+	// same two phone identities remain, each under its own holder/tag with alerts off.
 	prevTree = tree
 	tree.Records.GetMut("parent").NotificationsIgnored = true
 	publish(&prevTree, &tree, treeCommitted)
 	entries, _ = store.CardEntries(&tree)
-	phone = phoneIDs(entries)
+	phone := phoneIDs(entries)
 	if len(phone) != 2 || alertCount(entries) != 0 {
 		t.Fatalf("muted tree entries = %+v, want 2 phone-eligible and 0 alerts", entries)
 	}
@@ -1837,8 +1859,9 @@ func TestMutedInputFormsKeepStablePushIdentityWithoutExpandingAlerts(t *testing.
 		if !exists || got.Session != wantHolder || got.Holder != wantHolder || !got.SuppressAlert {
 			t.Fatalf("muted tree %s = %+v", id, got)
 		}
-		if url := got.Notice(&tree, id, got.Text).URL; url != "/#conversation/"+wantHolder {
-			t.Fatalf("muted tree %s url = %s", id, url)
+		notice := got.Notice(&tree, id, got.Text)
+		if notice.URL != "/#conversation/"+wantHolder || notice.Tag != wantHolder {
+			t.Fatalf("muted tree %s notice = %+v", id, notice)
 		}
 	}
 
@@ -1854,21 +1877,17 @@ func TestMutedInputFormsKeepStablePushIdentityWithoutExpandingAlerts(t *testing.
 		t.Fatalf("disconnected c1 entries = %+v, want only p2", entries)
 	}
 
-	// Reconnecting c1 and unmuting the parent restores both under parent with 1 alert.
+	// Reconnecting c1 and unmuting the parent restores distinct tags with 1 alert.
 	prevTree = tree
 	c1View = tree.Sessions.GetMut("c1")
 	c1View.Connected = true
 	c1View.Error = nil
 	tree.Records.GetMut("parent").NotificationsIgnored = false
 	publish(&prevTree, &tree, treeCommitted)
-	entries, _ = store.CardEntries(&tree)
-	phone = phoneIDs(entries)
-	if len(phone) != 2 || alertCount(entries) != 1 {
-		t.Fatalf("re-unmuted tree entries = %+v, want 2 phone-eligible and 1 alert", entries)
-	}
+	assertUnmutedTree("re-unmuted tree", &tree)
 
 	// Disconnecting or checkpointing an unmuted parent must not drop live
-	// muted children's Web Push: fall back to the live holder with alerts off.
+	// muted children's Web Push: each keeps its own holder/tag with alerts off.
 	for _, unavailableParent := range []struct {
 		name  string
 		apply func(*wiretypes.RuntimeProjection)
@@ -1907,13 +1926,34 @@ func TestMutedInputFormsKeepStablePushIdentityWithoutExpandingAlerts(t *testing.
 		}
 	}
 
-	// Restoring the parent returns both to Session=="parent" with 1 representative alert.
+	// Restoring the parent returns the promoted child to parent's tag/alert and
+	// keeps the second child under its own tag without collision.
 	prevTree = tree
 	tree.Records.GetMut("parent").State = core.SessionStateRunning
 	publish(&prevTree, &tree, treeCommitted)
+	assertUnmutedTree("restored parent", &tree)
+
+	// Adding a direct form on the unmuted parent gives parent its own tag/alert
+	// while both muted children remain independently tagged and phone-eligible.
+	prevTree = tree
+	mp := core.MaterializedSessionEmpty("parent")
+	mp.PendingElicitations = []core.ElicitationRequest{attnRequest("qp", "Parent prompt?")}
+	tree.Transcripts.Insert("parent", attnTail(&mp, 0))
+	treeCommitted.Turns.Insert("parent", store.CommittedTurn{PendingFormTimes: map[string]int64{"qp": 500}})
+	publish(&prevTree, &tree, treeCommitted)
 	entries, _ = store.CardEntries(&tree)
 	phone = phoneIDs(entries)
-	if len(phone) != 2 || alertCount(entries) != 1 || phone[wantP1].Session != "parent" || phone[wantP2].Session != "parent" {
-		t.Fatalf("restored parent entries = %+v", entries)
+	const wantQP = `["form","parent","qp",500]`
+	if len(phone) != 3 || alertCount(entries) != 1 {
+		t.Fatalf("parent+children entries = %+v, want 3 phone-eligible and 1 alert", entries)
+	}
+	if got := phone[wantQP]; got.Session != "parent" || got.Holder != "parent" || got.SuppressAlert {
+		t.Fatalf("parent form = %+v", got)
+	}
+	for id, wantHolder := range map[string]string{wantP1: "c1", wantP2: "c2"} {
+		got := phone[id]
+		if got.Session != wantHolder || got.Holder != wantHolder || !got.SuppressAlert {
+			t.Fatalf("child under parent form %s = %+v", id, got)
+		}
 	}
 }
