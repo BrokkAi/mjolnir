@@ -610,7 +610,7 @@ func (c *Controller) CleanupFailedStartupControlled(ctx context.Context, session
 		} else {
 			outcome = stopBorrower(ctx, sessionID, &c.Config, executor)
 		}
-		if outcome != nil && executor.CancellationRequestedWithoutDeadline() {
+		if outcome != nil && (executor.ShutdownInterrupted() || (executor.CancellationRequestedWithoutDeadline() && core.CancellationOnlyError(outcome))) {
 			// Leave the pending record for host fencing or daemon recovery.
 			return struct{}{}, core.RetryScheduled(outcome)
 		}

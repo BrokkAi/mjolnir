@@ -232,13 +232,6 @@ func parkOutcomeName(outcome core.ParkOutcome) string {
 	return fmt.Sprintf("ParkOutcome(%d)", int(outcome))
 }
 
-func parkDeadHostError(err error, housekeeping bool, control LifecycleControl) error {
-	if err != nil && housekeeping && control.interruptedForDeadHost() && lifecycleCancellationOnly(err) {
-		return &parkDeadEc2Host{}
-	}
-	return err
-}
-
 // The park lifecycle: stop an idle child's worker and record it
 // `Parked`, or `Error` with `failure`.
 func (r *RuntimeState) stopIdleSubagent(ctx context.Context, childSessionID string, failure *string, judgedOrdinal *uint64) (core.ParkOutcome, error) {
@@ -253,10 +246,7 @@ func (r *RuntimeState) stopIdleSubagent(ctx context.Context, childSessionID stri
 		// parks it again.
 		executor := control.executor()
 		ctx, finish := core.CommandExecutorCancellationContext(ctx, executor, "sub-agent park")
-		defer func() {
-			finish(&err)
-			err = parkDeadHostError(err, housekeeping, control)
-		}()
+		defer func() { finish(&err) }()
 		// The parent may have answered the child while its turn was
 		// ending; the message is in the outbox before the worker has
 		// it, so the park decision, serialized here, sees it. A
@@ -681,7 +671,7 @@ func (r *RuntimeState) ParkIdleSession(ctx context.Context, sessionID string, te
 func (r *RuntimeState) parkIdleSession(ctx context.Context, sessionID string, park controller.IdlePark, target core.TargetLocator) (string, error) {
 	started := time.Now()
 	result, err := r.runHousekeepingPark(ctx, sessionID, func(ctx context.Context, state *RuntimeState, sessionID string, control LifecycleControl, sessionAdmission core.SessionAdmission) (_ daemonLifecycleResult, err error) {
-		// Only the daemon's shutdown stops this park, as in stopIdleSubagent.
+		// Host loss or daemon shutdown can stop this park, as in stopIdleSubagent.
 		executor := control.executor()
 		ctx, finish := core.CommandExecutorCancellationContext(ctx, executor, "idle session park")
 		defer func() { finish(&err) }()

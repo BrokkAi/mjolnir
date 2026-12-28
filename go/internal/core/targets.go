@@ -2938,6 +2938,32 @@ func targetsSeconds(duration time.Duration) string {
 // ErrOperationCancelled identifies an operation stopped by cancellation.
 var ErrOperationCancelled = errors.New("operation cancelled")
 
+// CancellationOnlyError reports whether err consists solely of cancellation
+// errors (context.Canceled or ErrOperationCancelled). A joined error is
+// cancellation-only only if every constituent is cancellation.
+func CancellationOnlyError(err error) bool {
+	if err == nil {
+		return false
+	}
+	if joined, ok := err.(interface{ Unwrap() []error }); ok {
+		children := joined.Unwrap()
+		if len(children) != 0 {
+			for _, child := range children {
+				if !CancellationOnlyError(child) {
+					return false
+				}
+			}
+			return true
+		}
+	}
+	if wrapped, ok := err.(interface{ Unwrap() error }); ok {
+		if child := wrapped.Unwrap(); child != nil {
+			return CancellationOnlyError(child)
+		}
+	}
+	return errors.Is(err, ErrOperationCancelled) || errors.Is(err, context.Canceled)
+}
+
 // OperationCancelled retains an existing cancellation message and its identity.
 func OperationCancelled(message string) error {
 	return &cancelledOperationError{message: message}

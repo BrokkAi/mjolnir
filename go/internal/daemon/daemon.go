@@ -66,8 +66,9 @@ const forceDestroyPreemptTimeout time.Duration = 8 * time.Second
 // is the one owner of whether the operation itself can still be cancelled,
 // and the operation's executor reads [`Self::cancelled`], which is set only
 // when a cancel is accepted, so a committed operation never sees its
-// commands fail as cancelled (#1218). Daemon shutdown is the one exception
-// ([`Self::interrupt`]).
+// commands fail as cancelled (#1218). Daemon shutdown ([`Self::interrupt`])
+// and confirmed EC2 host loss ([`Self::interruptForDeadHost`]) are the
+// exceptions.
 //
 // Rust derives: Clone, Default
 type LifecycleControl struct {
@@ -252,8 +253,8 @@ func (l *LifecycleControl) interruptCancelledCleanup() {
 
 // Whether daemon shutdown is what stopped the operation's commands, so a
 // failure can say so instead of only that an operation was cancelled
-// (#1321). A committed operation's commands are stopped only by
-// [`Self::interrupt`].
+// (#1321). Only [`Self::interrupt`] and [`Self::interruptForDeadHost`] stop a
+// committed operation's commands.
 func (l *LifecycleControl) StoppedForShutdown() bool {
 	return l.shutdown.Err() != nil
 }
@@ -1061,7 +1062,6 @@ func (daemonLifecycleResultPark) isDaemonLifecycleResult()            {}
 // text is what lets a reason written for the caller survive the crossing; a
 // failure rebuilt from a string alone would arrive as an internal fault.
 type lifecycleFailure struct {
-	deadHostPark               *parkDeadEc2Host
 	cancellationOnly           bool
 	retryScheduled             bool
 	replacementResumeHandedOff bool
@@ -1098,30 +1098,6 @@ type startedLifecycle struct {
 	destroyAdmission *core.UpgradeWork
 }
 
-// A joined error is cancellation-only only if every constituent is cancellation.
-func lifecycleCancellationOnly(err error) bool {
-	if err == nil {
-		return false
-	}
-	if joined, ok := err.(interface{ Unwrap() []error }); ok {
-		children := joined.Unwrap()
-		if len(children) != 0 {
-			for _, child := range children {
-				if !lifecycleCancellationOnly(child) {
-					return false
-				}
-			}
-			return true
-		}
-	}
-	if wrapped, ok := err.(interface{ Unwrap() error }); ok {
-		if child := wrapped.Unwrap(); child != nil {
-			return lifecycleCancellationOnly(child)
-		}
-	}
-	return errors.Is(err, core.ErrOperationCancelled) || errors.Is(err, context.Canceled)
-}
-
 // Rust: `LifecycleFailure::of`.
 func lifecycleFailureOf(errorArg error) lifecycleFailure {
 	// Protocol errors can contain caller-provided IDs and other data. Only
@@ -1142,13 +1118,11 @@ func lifecycleFailureOf(errorArg error) lifecycleFailure {
 		relayRefusal = &refusal
 	}
 	_, wakeRefused := errors.AsType[controller.WakeRefusal](errorArg)
-	deadHostPark, _ := errors.AsType[*parkDeadEc2Host](errorArg)
 	failure := lifecycleFailure{
-		deadHostPark:               deadHostPark,
 		wakeRefused:                wakeRefused,
 		cause:                      core.FailureCause(errorArg),
 		detail:                     strings.Join(core.ErrorChain(errorArg), ": "),
-		cancellationOnly:           lifecycleCancellationOnly(errorArg),
+		cancellationOnly:           core.CancellationOnlyError(errorArg),
 		retryScheduled:             errors.Is(errorArg, core.ErrRetryScheduled),
 		replacementResumeHandedOff: errors.Is(errorArg, controller.ErrReplacementResumeHandedOff),
 		wakeBootPending:            errors.Is(errorArg, controller.ErrWakeBootPending),
@@ -1177,9 +1151,6 @@ func lifecycleFailureInternal(detail string) lifecycleFailure {
 // Rebuild the error a waiter sees, with the refusal and reason still
 // attached.
 func (l *lifecycleFailure) intoError() error {
-	if l.deadHostPark != nil {
-		return l.deadHostPark
-	}
 	if l.replacementResumeHandedOff {
 		return controller.ErrReplacementResumeHandedOff
 	}
