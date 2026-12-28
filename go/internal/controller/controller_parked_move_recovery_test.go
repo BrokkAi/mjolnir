@@ -1127,10 +1127,26 @@ func TestUnclaimedParkedMoveLeavesDetachedJobRunning(t *testing.T) {
 	})
 }
 
-func TestUnclaimedParkedMoveLeavesOlderWorkerRunning(t *testing.T) {
-	eachParkedRole(t, func(t *testing.T, topLevel bool) {
-		t.Setenv(core.LatchRelayMaxProtocol, strconv.Itoa(int(core.RelayIdleParkProtocol)-1))
-		m := unclaimedParkedMove(t, topLevel, launchPublished, failedBootMarkerAbsent)
-		m.requireFailedOnDestination(t, *m.source.NativeSessionID, false)
-	})
+func TestUnclaimedParkedMoveRequiresAtomicParkCommit(t *testing.T) {
+	for _, protocol := range []uint32{129, 130, 131, 132, 133} {
+		version := strconv.FormatUint(uint64(protocol), 10)
+		t.Run(version, func(t *testing.T) {
+			eachParkedRole(t, func(t *testing.T, topLevel bool) {
+				t.Setenv(core.LatchRelayMaxProtocol, version)
+				m := unclaimedParkedMove(t, topLevel, launchPublished, failedBootMarkerAbsent)
+				if protocol >= core.RelayParkCommitProtocol {
+					outcome := m.recoverMove(t)
+					if outcome.Outcome != "failed" {
+						t.Fatalf("outcome = %+v, error %s, purposes %v", outcome, optionalString(outcome.Error), m.target.recordedPurposes())
+					}
+					if !slices.Contains(m.target.recordedPurposes(), "stop Mjolnir worker daemon") {
+						t.Fatalf("worker was not stopped: %v", m.target.recordedPurposes())
+					}
+					m.requireParkedOnSource(t)
+					return
+				}
+				m.requireFailedOnDestination(t, *m.source.NativeSessionID, false)
+			})
+		})
+	}
 }

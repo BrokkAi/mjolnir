@@ -458,7 +458,7 @@ func (c *Controller) stopIdleWorker(ctx context.Context, admission *core.Session
 			}
 		}
 		// Nothing may come between the worker's agreement and its stop.
-		if refused, err = commitPark(ctx, lease.lease.ConnectionMut(), lease.commandID, lease.readyCursor); err != nil {
+		if refused, err = commitPark(ctx, lease.lease.ConnectionMut(), lease.commandID, lease.readyCursor, true); err != nil {
 			return ParkOutcomeNotRunning, err
 		}
 		if refused != "" {
@@ -1579,7 +1579,10 @@ func (c *Controller) stopUnusedMoveWorker(ctx context.Context, owner *store.Work
 	if !unused {
 		return false, keepRunning(nil)
 	}
-	refused, err = commitPark(ctx, connection, commandID, cursor)
+	refused, err = commitPark(ctx, connection, commandID, cursor, false)
+	if errors.Is(err, sessionruntime.ErrParkCommitUnsupported) {
+		return false, keepRunning(err)
+	}
 	if err != nil {
 		return false, err
 	}
