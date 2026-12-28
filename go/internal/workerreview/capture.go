@@ -165,7 +165,8 @@ func CapturePushableCommitsWithMode(runner checkpoint.GitCommandRunner, root str
 }
 
 func capturePushableCommits(runner checkpoint.GitCommandRunner, root string, sessionStartHead string, mode ReviewBaseMode) (PushCapture, error) {
-	status, err := CheckedGit(runner, root, []string{"status", "--porcelain", "--untracked-files=no", "-z"})
+	// Inspecting the worktree must not take the real index lock.
+	status, err := CheckedGit(runner, root, []string{"--no-optional-locks", "status", "--porcelain", "--untracked-files=no", "-z"})
 	if err != nil {
 		return PushCapture{}, err
 	}
@@ -203,13 +204,13 @@ func capturePushableCommits(runner checkpoint.GitCommandRunner, root string, ses
 	if err != nil {
 		return PushCapture{}, err
 	}
-	defaultRef, err := origin.defaultBranch(runner, root)
+	defaultRef, err := defaultBranch(origin, runner, root)
 	if err != nil {
 		return PushCapture{}, err
 	}
 	var def *string
 	if defaultRef != nil {
-		def = &defaultRef.ref
+		def = &defaultRef.Ref
 	}
 	headRef, err := captureRun(runner, root, []string{"symbolic-ref", "-q", "HEAD"})
 	if err != nil {
@@ -226,12 +227,12 @@ func capturePushableCommits(runner checkpoint.GitCommandRunner, root string, ses
 			branch = &name
 		}
 	}
-	onDefault := branch != nil && (*branch == "main" || *branch == "master" || (defaultRef != nil && defaultRef.branch == *branch))
+	onDefault := branch != nil && (*branch == "main" || *branch == "master" || (defaultRef != nil && defaultRef.Branch == *branch))
 	originID, err := originURLID(runner, root)
 	if err != nil {
 		return PushCapture{}, err
 	}
-	allowStacked := originID != nil && mode.isAuto() && !onDefault && origin.head != nil && branchUTF8
+	allowStacked := originID != nil && mode.isAuto() && !onDefault && origin.Head != nil && branchUTF8
 	var reviewScope *string
 	if allowStacked {
 		reviewScope = originID
@@ -526,96 +527,22 @@ func treeEntries(runner checkpoint.GitCommandRunner, root, treeIsh string, paths
 	return entries, nil
 }
 
-// originBranches are the refs of a checkout that hold origin's branches.
-// Origin's fetch refspecs decide which remote-tracking refs those are
-// (core.TrackedBranch), not the path `refs/remotes/origin/`: a checkout can
-// fetch origin elsewhere under `refs/remotes/`, leaving stale refs at that
-// path (#3013).
-type originBranches struct {
-	// tracked are the refs that hold one of origin's branches and a commit,
-	// in Git's order by name.
-	tracked []branchRef
-	// head is the one of tracked that origin's cached HEAD names
-	// (core.CachedRemoteHead), when the name is UTF-8 text; nil otherwise.
-	head *branchRef
-}
-
-// branchRef is a ref that holds a branch, with the commit it held when listed.
-type branchRef struct {
-	ref, branch, commit string
-}
-
-func readOriginBranches(runner checkpoint.GitCommandRunner, root string) (originBranches, error) {
-	specs, err := checkpoint.ReadFetchRefspecs(runner, root)
-	if err != nil {
-		return originBranches{}, err
-	}
-	if len(specs["origin"]) == 0 {
-		return originBranches{}, nil
-	}
-	// A broken symref is left out, with a warning on standard error.
-	listed, err := CheckedGit(runner, root, []string{
-		"for-each-ref", "--format=%(refname)%00%(symref)%00%(objecttype)%00%(objectname)", "refs/remotes/",
+func readOriginBranches(runner checkpoint.GitCommandRunner, root string) (core.OriginBranches, error) {
+	return core.ReadOriginBranches(func(args []string, _ string) (core.CommandOutput, error) {
+		output, err := captureRun(runner, root, args)
+		return core.CommandOutput(output), err
 	})
-	if err != nil {
-		return originBranches{}, err
-	}
-	var branches originBranches
-	var headTarget string
-	for _, line := range bytes.Split(listed, []byte{'\n'}) {
-		fields := strings.Split(string(line), "\x00")
-		if len(fields) != 4 {
-			continue
-		}
-		name, symref, kind, commit := fields[0], fields[1], fields[2], fields[3]
-		if symref != "" {
-			if _, ok := core.CachedRemoteHead(specs["origin"], "origin", symref); ok && name == "refs/remotes/origin/HEAD" && utf8.ValidString(symref) {
-				headTarget = symref
-			}
-			continue
-		}
-		if kind != "commit" {
-			continue
-		}
-		if tracked, ok := core.TrackedBranch(specs["origin"], name); ok {
-			branches.tracked = append(branches.tracked, branchRef{ref: name, branch: tracked, commit: commit})
-		}
-	}
-	if index := slices.IndexFunc(branches.tracked, func(r branchRef) bool { return r.ref == headTarget }); index >= 0 {
-		branches.head = &branches.tracked[index]
-	}
-	return branches, nil
-}
-
-// holding is the ref that holds origin's branch: Git's own name for it,
-// `refs/remotes/origin/<branch>`, when two refspecs write the branch to two
-// refs, else the first by name; nil when none does.
-func (o originBranches) holding(branch string) *branchRef {
-	var found *branchRef
-	for index := range o.tracked {
-		candidate := &o.tracked[index]
-		if candidate.branch != branch {
-			continue
-		}
-		if candidate.ref == "refs/remotes/origin/"+branch {
-			return candidate
-		}
-		if found == nil {
-			found = candidate
-		}
-	}
-	return found
 }
 
 // defaultBranch is origin's default branch, or the first of the usual
 // default branches that exists, origin's before the local ones; nil when
 // there is none.
-func (o originBranches) defaultBranch(runner checkpoint.GitCommandRunner, root string) (*branchRef, error) {
-	if o.head != nil {
-		return o.head, nil
+func defaultBranch(o core.OriginBranches, runner checkpoint.GitCommandRunner, root string) (*core.BranchRef, error) {
+	if o.Head != nil {
+		return o.Head, nil
 	}
 	for _, branch := range []string{"main", "master"} {
-		if held := o.holding(branch); held != nil {
+		if held := o.ByBranch[branch]; held != nil {
 			return held, nil
 		}
 	}
@@ -625,14 +552,14 @@ func (o originBranches) defaultBranch(runner checkpoint.GitCommandRunner, root s
 			return nil, err
 		}
 		if commit != nil {
-			return &branchRef{ref: "refs/heads/" + branch, branch: branch, commit: *commit}, nil
+			return &core.BranchRef{Ref: "refs/heads/" + branch, Branch: branch, Commit: *commit}, nil
 		}
 	}
 	return nil, nil
 }
 
 // CommitLandedOnRemoteDefault reports whether revision is part of origin's
-// confirmed default branch (originBranches.head) as last fetched locally
+// confirmed default branch (core.OriginBranches.Head) as last fetched locally
 // and is already excluded from capture's diff range. It reads only local refs
 // and does not fetch; without a confirmed default branch it returns (false, nil)
 // rather than guessing between origin/main and origin/master, and an empty,
@@ -642,14 +569,14 @@ func CommitLandedOnRemoteDefault(runner checkpoint.GitCommandRunner, root, revis
 		return false, nil
 	}
 	origin, err := readOriginBranches(runner, root)
-	if err != nil || origin.head == nil {
+	if err != nil || origin.Head == nil {
 		return false, err
 	}
 	resolved, err := resolveCommit(runner, root, revision)
 	if err != nil || resolved == nil {
 		return false, err
 	}
-	landed, err := isAncestor(runner, root, *resolved, origin.head.ref)
+	landed, err := isAncestor(runner, root, *resolved, origin.Head.Ref)
 	if err != nil || !landed {
 		return false, err
 	}
@@ -882,7 +809,7 @@ type stackedBoundaryResult struct {
 
 // stackedBoundary finds the published prerequisite of head, if one bounds
 // its work; found is false when none does.
-func stackedBoundary(runner checkpoint.GitCommandRunner, root, head string, branch, def, defaultMB *string, remoteID string, origin originBranches) (stackedBoundaryResult, bool, error) {
+func stackedBoundary(runner checkpoint.GitCommandRunner, root, head string, branch, def, defaultMB *string, remoteID string, origin core.OriginBranches) (stackedBoundaryResult, bool, error) {
 	none := stackedBoundaryResult{}
 	overrides, err := checkedGitText(runner, root, []string{
 		"for-each-ref", "--merged=" + head, "--format=%(objectname)",
@@ -936,12 +863,12 @@ func stackedBoundary(runner checkpoint.GitCommandRunner, root, head string, bran
 	}
 	type remoteRef struct{ name, oid string }
 	var remote []remoteRef
-	for _, tracked := range origin.tracked {
-		if branch != nil && tracked.branch == *branch {
+	for _, tracked := range origin.Tracked {
+		if branch != nil && tracked.Branch == *branch {
 			continue
 		}
-		if _, skip := excluded[tracked.ref]; !skip {
-			remote = append(remote, remoteRef{name: tracked.ref, oid: tracked.commit})
+		if _, skip := excluded[tracked.Ref]; !skip {
+			remote = append(remote, remoteRef{name: tracked.Ref, oid: tracked.Commit})
 		}
 	}
 	if len(remote) == 0 {
@@ -1248,17 +1175,9 @@ func RecordReviewBaseWithScope(runner checkpoint.GitCommandRunner, root, tree, c
 	if err != nil {
 		return err
 	}
-	output, err := runner.Run(root, &checkpoint.GitCommand{
-		Arguments: []string{"update-ref", "--stdin"},
-		Stdin:     []byte(fmt.Sprintf("update refs/mj/%s/%s %s\nupdate %s %s\n", tier, tree, commit, selected, commit)),
-	})
-	if err != nil {
-		return err
-	}
-	if output.Status != 0 {
-		return fmt.Errorf("set the review base: %s", captureLossy(output.Stderr))
-	}
-	return nil
+	return checkpoint.UpdateReviewRefs(runner, root, "set the review base", commit,
+		checkpoint.ReviewRefEdit{Operation: "update", Ref: "refs/mj/" + tier + "/" + tree},
+		checkpoint.ReviewRefEdit{Operation: "update", Ref: selected})
 }
 
 func worktreeReviewBaseRef(runner checkpoint.GitCommandRunner, root string, remoteID *string) (string, error) {
@@ -1601,12 +1520,12 @@ func ReviewStartHead(runner checkpoint.GitCommandRunner, root, session string) (
 	if err != nil {
 		return nil, err
 	}
-	branch, err := origin.defaultBranch(runner, root)
+	branch, err := defaultBranch(origin, runner, root)
 	if err != nil {
 		return nil, err
 	}
 	if branch != nil {
-		base, err := mergeBase(runner, root, *head, branch.ref)
+		base, err := mergeBase(runner, root, *head, branch.Ref)
 		if err != nil {
 			return nil, err
 		}
@@ -1644,7 +1563,8 @@ func EnsureSessionStartHead(runner checkpoint.GitCommandRunner, root, session st
 		return nil, err
 	}
 	// An empty old value creates the ref only if it does not exist.
-	if _, err := CheckedGit(runner, root, []string{"update-ref", reference, *head, ""}); err != nil {
+	if err := checkpoint.UpdateReviewRefs(runner, root, "record the session-start ref", *head,
+		checkpoint.ReviewRefEdit{Operation: "create", Ref: reference}); err != nil {
 		// A concurrent initializer may have published the start first.
 		start, startErr := SessionStartHead(runner, root, session)
 		if startErr != nil || start != nil {

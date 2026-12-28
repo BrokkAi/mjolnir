@@ -380,32 +380,21 @@ func (r *RuntimeState) startResumeSession(ctx context.Context, request client.Re
 	if err := ctx.Err(); err != nil {
 		return startedLifecycle{}, err
 	}
-	parked := withOwner(r, func(owner *runtimeStateOwner) *core.SessionRecord {
-		return owner.parkedForResume(request.SessionID)
-	})
+	parked, err := r.parkedForResume(request.SessionID, func(*core.SessionRecord) client.ResumeSessionRequest { return request })
+	if err != nil {
+		return startedLifecycle{}, err
+	}
 	if parked != nil {
-		// Everything a resume would restore is still in place, and a parked
-		// worker had nothing queued, so starting the worker is the whole resume.
-		if err := validateParkedResumeRequest(request, parked); err != nil {
-			return startedLifecycle{}, err
-		}
-		// The wake starts the parked target before it holds the session, so
-		// a held account is refused here, before anything starts.
-		if err := r.refuseHeldAccount(ctx, parked.LastProfile); err != nil {
-			return startedLifecycle{}, err
-		}
 		return r.admitLifecycleMode(ctx, request.SessionID, lifecycleKindUnpark, lifecycleStart{
-			origin:  core.LifecycleOriginAutomatic,
-			control: &control,
-			phase:   lifecyclePhaseExecuting{},
+			origin:       core.LifecycleOriginAutomatic,
+			control:      &control,
+			phase:        lifecyclePhaseExecuting{},
+			parkedResume: &request,
 		}, nil, admissionModeReplay, false, unparkWork)
 	}
 	return r.startResumeSessionWithParent(ctx, request, control, false)
 }
 
-// refuseHeldAccount refuses a request that would launch profileID while its
-// account is held (controller.AccountHolds). Only a request a person makes
-// asks: recovery of accepted work and automatic wakes do not come here.
 func (r *RuntimeState) refuseHeldAccount(ctx context.Context, profileID string) error {
 	_, err := blocking(ctx, func() (struct{}, error) {
 		return struct{}{}, r.accountHolds().Refusal(profileID)
@@ -413,24 +402,43 @@ func (r *RuntimeState) refuseHeldAccount(ctx context.Context, profileID string) 
 	return err
 }
 
-// parkedForResume is the record of a top-level session that Resume wakes
-// where it is instead of restoring it, or nil. A parked sub-agent, or a parked
-// session whose close is in flight, takes the ordinary Resume.
-func (r *runtimeStateOwner) parkedForResume(sessionID string) *core.SessionRecord {
-	record, _, waking := r.unparkable(sessionID)
-	if !waking || r.controller().State.Subagents.ContainsKey(sessionID) {
-		return nil
+// parkedForResume takes the top-level wake and Move from one publication.
+// A close or a parked sub-agent takes ordinary Resume. Joining an existing
+// wake does not decide whether to launch again.
+func (r *RuntimeState) parkedForResume(sessionID string, asked func(*core.SessionRecord) client.ResumeSessionRequest) (*core.SessionRecord, error) {
+	var move *core.MoveOperation
+	var joining bool
+	record := withOwner(r, func(owner *runtimeStateOwner) *core.SessionRecord {
+		record, _, waking := owner.unparkable(sessionID)
+		if !waking || owner.controller().State.Subagents.ContainsKey(sessionID) {
+			return nil
+		}
+		if current := owner.committed(); current != nil {
+			move = current.Moves.GetShared(sessionID)
+		}
+		active := owner.lifecycle[sessionID]
+		joining = active != nil && active.kind == lifecycleKindUnpark && active.isJoinable()
+		return &record
+	})
+	if record == nil {
+		return nil, nil
 	}
-	return &record
+	if joining {
+		return record, validateParkedResumeRequest(asked(record), record, nil, nil)
+	}
+	return record, validateParkedResumeRequest(asked(record), record, move, r.accountHolds())
 }
 
-// validateParkedResumeRequest refuses a request that would move a session
-// Resume only wakes (parkedForResume).
-func validateParkedResumeRequest(request client.ResumeSessionRequest, record *core.SessionRecord) error {
+// A new parked Resume preserves a failed Move's source for retry. Input
+// can still put it back into service and release the old capture (#2353).
+func validateParkedResumeRequest(request client.ResumeSessionRequest, record *core.SessionRecord, move *core.MoveOperation, holds controller.AccountHolds) error {
 	if !keepsPlacement(request, record) {
 		return core.RefusalPreconditionf("This session is parked, and Resume starts it where it is. Use `mj move` to change its profile, target, mounts or size, or change its workspace once it runs.").Final()
 	}
-	return nil
+	if err := controller.ValidateResumeMove(move); err != nil {
+		return err
+	}
+	return holds.Refusal(record.LastProfile)
 }
 
 // keepsPlacement is whether the request leaves the session where record has it.
@@ -503,6 +511,57 @@ func resumeOptions(request client.ResumeSessionRequest, rebindWorkspaceID *strin
 		DiscardQueue:          request.DiscardQueue,
 		RebindWorkspaceID:     rebindWorkspaceID,
 	}
+}
+
+type resumeRoute int
+
+const (
+	resumeRestore resumeRoute = iota
+	resumeAlreadyRunning
+	resumeInspectLoss
+)
+
+// decideOrdinaryResume runs after the parked and failed-launch decisions.
+// Preflight supplies published attachment evidence. Admission asks the live
+// manager on every pass under the permit, including after preparation.
+func decideOrdinaryResume(c *controller.Controller, session *core.SessionRecord, move *core.MoveOperation, targetID string, connected bool) (resumeRoute, error) {
+	remote := core.LocatorNeedsConnection(session.Target)
+	running := session.State == core.SessionStateRunning && (!remote || connected)
+	if running && remote {
+		// A relay can still publish Connected after AWS confirmed termination.
+		terminated, err := sessionConfirmedTerminatedEc2(session)
+		if err != nil {
+			return 0, err
+		}
+		running = !terminated
+	}
+	if !running {
+		// A held source must not be cleaned up or marked lost by Resume.
+		if err := controller.ValidateResumeMove(move); err != nil {
+			return 0, err
+		}
+	}
+	if err := c.EnsureSupportedOnWindowsTarget(session.ID, &targetID, "resume"); err != nil {
+		return 0, err
+	}
+	if running {
+		return resumeAlreadyRunning, nil
+	}
+	if remote && (session.State == core.SessionStateRunning || session.State == core.SessionStateDisconnected || session.State == core.SessionStateError) {
+		return resumeInspectLoss, nil
+	}
+	// Only a mirror-backed conversion needs its retained host classified.
+	if session.State == core.SessionStateStopped && session.Target == nil {
+		checkout, err := c.State.Checkout(session.ID)
+		if err != nil {
+			return 0, err
+		}
+		plan, err := client.ResumeCompatibilityWithCheckout(session, checkout, &c.Config, targetID)
+		if err == nil && plan == client.ResumePlanNeedsDaemonDecision {
+			return resumeInspectLoss, nil
+		}
+	}
+	return resumeRestore, nil
 }
 
 func (r *RuntimeState) startResumeSessionInner(ctx context.Context, request client.ResumeSessionRequest, control LifecycleControl, fromParent, fromAutoSuspended bool, hosts *windowsCreateHostInventory, replacement *hostReplacementResume) (startedLifecycle, error) {
@@ -648,11 +707,6 @@ func (r *RuntimeState) startResumeSessionInner(ctx context.Context, request clie
 			if err != nil {
 				return nil, err
 			}
-			if replacement == nil {
-				if err := checked.EnsureSupportedOnWindowsTarget(sessionID, &request.TargetTemplateID, "resume"); err != nil {
-					return nil, err
-				}
-			}
 			effectiveTarget := request.TargetTemplateID
 			if effectiveTarget == "" {
 				if current := checked.State.Sessions.GetShared(sessionID); current != nil {
@@ -666,34 +720,28 @@ func (r *RuntimeState) startResumeSessionInner(ctx context.Context, request clie
 				}
 				defer releaseEc2Guard()
 			}
-			attached := false
-			if session != nil && session.State == core.SessionStateRunning {
-				terminatedEc2, err := blocking(ctx, func() (bool, error) { return sessionConfirmedTerminatedEc2(session) })
-				if err != nil {
-					return nil, err
-				}
-				if !terminatedEc2 {
+			route := resumeRestore
+			if replacement == nil && session != nil {
+				var connected bool
+				if session.State == core.SessionStateRunning && core.LocatorNeedsConnection(session.Target) {
 					handle, err := state.sessionManager.FindSession(ctx, sessionID)
 					if err != nil {
 						return nil, err
 					}
-					attached = handle != nil && handle.CurrentView().Connected
+					connected = handle != nil && handle.CurrentView().Connected
 				}
-			}
-			// Only a mirror-backed conversion needs its retained host classified.
-			stoppedConversion := false
-			if session != nil && session.State == core.SessionStateStopped && session.Target == nil {
-				if current := checked.State.Sessions.GetShared(sessionID); current != nil {
-					checkout, err := checked.State.Checkout(sessionID)
+				route, err = blocking(ctx, func() (resumeRoute, error) {
+					move, err := store.LoadMoveOperation(sessionID)
 					if err != nil {
-						return nil, err
+						return 0, err
 					}
-					plan, err := client.ResumeCompatibilityWithCheckout(current, checkout, &checked.Config, effectiveTarget)
-					stoppedConversion = err == nil && plan == client.ResumePlanNeedsDaemonDecision
+					return decideOrdinaryResume(&checked, session, move, effectiveTarget, connected)
+				})
+				if err != nil {
+					return nil, err
 				}
 			}
-			if session != nil && session.State == core.SessionStateRunning &&
-				(attached || !core.LocatorNeedsConnection(session.Target)) {
+			if route == resumeAlreadyRunning {
 				accept()
 				if !fromAutoSuspended {
 					if err := state.resumeOwnedChildren(ctx, sessionID, &control); err != nil {
@@ -714,9 +762,7 @@ func (r *RuntimeState) startResumeSessionInner(ctx context.Context, request clie
 				}}
 			}
 			var loss controller.TargetLossClassification
-			if session != nil && !attached &&
-				(((session.State == core.SessionStateRunning || session.State == core.SessionStateDisconnected || session.State == core.SessionStateError) &&
-					core.LocatorNeedsConnection(session.Target)) || stoppedConversion) {
+			if route == resumeInspectLoss {
 				admitted, err := state.admitDisconnectedTargetLoss(ctx, session, &control)
 				if err != nil {
 					return nil, err
@@ -777,6 +823,11 @@ func (r *RuntimeState) startResumeSessionInner(ctx context.Context, request clie
 			}
 			if replacement == nil {
 				if err := loaded.EnsureSupportedOnWindowsTarget(sessionID, &request.TargetTemplateID, "resume"); err != nil {
+					return nil, err
+				}
+				if _, err := blocking(ctx, func() (struct{}, error) {
+					return struct{}{}, loaded.ValidateResumeWorker(sessionID, effectiveTarget)
+				}); err != nil {
 					return nil, err
 				}
 			}

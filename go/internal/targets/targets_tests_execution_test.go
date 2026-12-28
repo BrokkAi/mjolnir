@@ -502,7 +502,7 @@ func TestSSHAppleContainerClosesTheContainerAndSnapshotOverSSH(t *testing.T) {
 
 func TestSSHAppleContainerAbsenceIsConfirmedOnTheRemoteHost(t *testing.T) {
 	locator := sshAppleContainerLocator(t)
-	executor := newPodmanPreflightExecutor(podmanOutput(""))
+	executor := newPodmanPreflightExecutor(podmanOutput("[]"))
 	absent, err := CleanupTargetIsConfirmedAbsent(locator, testSession, executor)
 	if err != nil || !absent {
 		t.Fatalf("no listed container means the target is absent: %v %v", absent, err)
@@ -510,11 +510,11 @@ func TestSSHAppleContainerAbsenceIsConfirmedOnTheRemoteHost(t *testing.T) {
 	if executor.seen[0].Program != "ssh" {
 		t.Fatal(executor.seen[0].Program)
 	}
-	if got := lastArg(&executor.seen[0]); got != core.RemoteCommandLine([]string{"container", "list", "--all", "--quiet"}) {
+	if got := lastArg(&executor.seen[0]); got != core.RemoteCommandLine([]string{"container", "list", "--all", "--format", "json"}) {
 		t.Fatal(got)
 	}
 
-	executor = newPodmanPreflightExecutor(podmanOutput(mustResourceName(t, testSession) + "\n"))
+	executor = newPodmanPreflightExecutor(podmanOutput(fmt.Sprintf(`[{"configuration":{"id":%q,"labels":{"dev.mj.managed":"true","dev.mj.session":%q}},"status":{"state":"running"}}]`, locator.ContainerID, testSession)))
 	absent, err = CleanupTargetIsConfirmedAbsent(locator, testSession, executor)
 	if err != nil || absent {
 		t.Fatalf("a listed container means the target is still present: %v %v", absent, err)

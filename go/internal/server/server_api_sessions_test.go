@@ -663,7 +663,7 @@ func TestResumeResponseWaitsUntilAStaleStoppedSnapshotShowsTheOperation(t *testi
 
 func TestResumeDefersRunningAndFailedSessionsToDaemon(t *testing.T) {
 	for _, state := range []string{"running", "disconnected", "error"} {
-		app, server := apiApp(t, backendHoldingTheSessionWorkspace(), func(snapshot *ViewerSnapshot) {
+		app, server := apiAppWithWorkerCheck(t, backendHoldingTheSessionWorkspace(), func(snapshot *ViewerSnapshot) {
 			session := firstSession(snapshot)
 			session.State = state
 			session.Capabilities.Resume = false
@@ -671,6 +671,9 @@ func TestResumeDefersRunningAndFailedSessionsToDaemon(t *testing.T) {
 				session.Lifecycle = sessionruntime.ViewerLifecycleCategoryFailed
 				session.MoveRecovery = sessionsFailedMove()
 			}
+		}, "", func(target, _ string) error {
+			t.Errorf("server checked worker on %s before the daemon chose how to resume", target)
+			return nil
 		})
 		response := startViewerRequest(app, http.MethodPost, "/api/v1/sessions/session-1/resume", apiBearer, "")
 		action := receiveAction(t, server.actions)

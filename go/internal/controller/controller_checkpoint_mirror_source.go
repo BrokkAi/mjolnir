@@ -304,13 +304,28 @@ func (c *Controller) openMirrorRepairArchive(record *core.SessionRecord, generat
 	if err != nil {
 		return nil, verifiedResumeArchive{}, err
 	}
-	archive, err := verifyResumeCheckpoint(record.ID, &core.CheckpointMetadata{
-		ArchivePath:   generated.Path,
-		Sha256:        generated.Sha256,
-		CreatedAt:     generation.PublishedAt,
-		EventFrontier: 0,
+	return verifyRepairArchive(record.ID, &generated)
+}
+
+func verifyRepairArchive(sessionID string, generated *checkpoint.TransientArchive) (*checkpoint.TransientArchive, verifiedResumeArchive, error) {
+	archive, err := verifyResumeCheckpoint(sessionID, &core.CheckpointMetadata{
+		ArchivePath: generated.Path,
+		Sha256:      generated.Sha256,
 	})
-	return &generated, archive, err
+	return generated, archive, err
+}
+
+// Partial repair consumes files only. Never include a conversation or queue
+// in its required canonical session payload.
+func emptyRepairSnapshot() core.CanonicalSessionSnapshot {
+	return core.CanonicalSessionSnapshot{
+		EventFrontierDigest: core.EventFrontierGenesisDigest,
+		Session: core.CanonicalSessionState{
+			Execution: core.CanonicalExecutionState{State: core.CanonicalExecutionStateIdle},
+		},
+		Transcript:    []core.CanonicalTranscriptItem{},
+		QueuedPrompts: []core.CanonicalQueuedPrompt{},
+	}
 }
 
 func (c *Controller) mirrorRepairArchiveSelected(record *core.SessionRecord, generation *selectedMirror, repositoryOnly bool, selection *restoreSelection) (checkpoint.TransientArchive, error) {
@@ -320,25 +335,6 @@ func (c *Controller) mirrorRepairArchiveSelected(record *core.SessionRecord, gen
 		return checkpoint.TransientArchive{}, err
 	}
 	verified := selection.Mirror.Clone()
-	canonical := core.CanonicalSessionSnapshot{
-		CommandLedger:       nil,
-		AssessmentState:     nil,
-		NotificationStack:   nil,
-		EventFrontier:       0,
-		EventFrontierDigest: core.EventFrontierGenesisDigest,
-		Session: core.CanonicalSessionState{
-			Execution:        core.CanonicalExecutionState{State: core.CanonicalExecutionStateIdle},
-			LastActivityAtMs: nil,
-			SessionTitle:     nil,
-			Configuration:    core.SessionConfiguration{},
-		},
-		Transcript:           []core.CanonicalTranscriptItem{},
-		QueuedPrompts:        []core.CanonicalQueuedPrompt{},
-		Mailbox:              nil,
-		NativeUseEvidence:    nil,
-		PendingPromptContext: nil,
-		UncertainSteering:    nil,
-	}
 	session, err := mirrorArchiveSession(record, generation, selection.MirrorFields, !repositoryOnly)
 	if err != nil {
 		return checkpoint.TransientArchive{}, err
@@ -349,8 +345,6 @@ func (c *Controller) mirrorRepairArchiveSelected(record *core.SessionRecord, gen
 		Details:    map[string]string{},
 	}
 	bundle := core.BundleManifest{ID: record.BundleID, PrimaryRepository: primary}
-	// The inert canonical is never imported or seeded by partial repair;
-	// the worker consumes only the selected repository or native payload.
 	verified.RetainFiles(func(file *checkpoint.ManifestFile) bool {
 		if repositoryOnly {
 			return strings.HasPrefix(file.Path, "git/")
@@ -361,7 +355,7 @@ func (c *Controller) mirrorRepairArchiveSelected(record *core.SessionRecord, gen
 	if repositoryOnly {
 		templates = repositories
 	}
-	archive, err := checkpoint.SynthesizeVerifiedMirrorArchive(verified, canonical, session, target, bundle,
+	archive, err := checkpoint.SynthesizeVerifiedMirrorArchive(verified, emptyRepairSnapshot(), session, target, bundle,
 		templates, nil, layout.MirrorArchiveTempDir())
 	if err != nil {
 		return checkpoint.TransientArchive{}, err

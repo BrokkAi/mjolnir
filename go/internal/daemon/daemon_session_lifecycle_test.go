@@ -135,8 +135,8 @@ func TestLifecycleAcceptanceWaitsForPreparationButNotExecution(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, unavailable := completion.(client.LifecycleCompletionLifecycleObservationUnavailable); !unavailable {
-		t.Fatalf("completion = %#v, want an unavailable observation", completion)
+	if _, done := completion.(client.LifecycleCompletionDone); !done {
+		t.Fatalf("completion = %#v, want original Done", completion)
 	}
 	if _, err := runtimeStateWaitLifecycleResult(ctx, newer.result); err != nil {
 		t.Fatal(err)
@@ -167,7 +167,7 @@ func TestUnavailableLifecycleObservationCrossesTheWireAsATypedError(t *testing.T
 		t.Fatal("the failing lifecycle reported success")
 	}
 	api := startTestDashboardHTTPAPI(t, state)
-	receipt := client.LifecycleReceipt{SessionID: "session-observation", OperationID: "superseded"}
+	receipt := client.LifecycleReceipt{SessionID: "session-observation", OperationID: failedReceipt.OperationID}
 	unavailable, err := api.HTTP.WaitSessionLifecycle(ctx, receipt)
 	if err != nil {
 		t.Fatal(err)

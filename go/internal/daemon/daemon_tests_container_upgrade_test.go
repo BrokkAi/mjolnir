@@ -584,6 +584,9 @@ func TestACommittedContainerUpgradeRefusesStopsAfterItsLifecycleIsForgotten(t *t
 	if _, err := runtimeStateWaitLifecycleResult(ctx, result); err == nil {
 		t.Fatal("the failed upgrade reported success")
 	}
+	receipt := withOwner(state, func(owner *runtimeStateOwner) client.LifecycleReceipt {
+		return client.LifecycleReceipt{SessionID: record.ID, OperationID: owner.lifecycle[record.ID].operationID}
+	})
 	state.removeCompletedLifecycle(result)
 	done := func(context.Context, *RuntimeState, string, LifecycleControl, core.SessionAdmission) (daemonLifecycleResult, error) {
 		return daemonLifecycleResultDone{}, nil
@@ -595,6 +598,11 @@ func TestACommittedContainerUpgradeRefusesStopsAfterItsLifecycleIsForgotten(t *t
 	}
 	if forgotten := withOwner(state, func(owner *runtimeStateOwner) bool { return owner.lifecycle["session-1"] == nil }); !forgotten {
 		t.Fatal("the failed upgrade's lifecycle entry was not evicted; the fixture no longer reaches the condition")
+	}
+
+	completion, err := state.waitSessionLifecycle(ctx, receipt)
+	if unavailable, ok := completion.(client.LifecycleCompletionLifecycleObservationUnavailable); err != nil || !ok || unavailable.Receipt != receipt {
+		t.Fatalf("evicted receipt = %#v, %v, want unavailable", completion, err)
 	}
 
 	refusesStops := func(state *RuntimeState) {

@@ -5,6 +5,7 @@ import (
 	"maps"
 	"slices"
 	"strings"
+	"unicode/utf8"
 )
 
 // FetchRefspecSources are the source refs that a remote's fetch refspecs,
@@ -182,4 +183,82 @@ func fetchDestination(pattern string) string {
 		return "refs/" + pattern
 	}
 	return "refs/heads/" + pattern
+}
+
+// BranchRef records a branch and the commit its ref held when listed.
+type BranchRef struct {
+	Ref, Branch, Commit string
+}
+
+// GitNamed reports whether the ref uses Git's conventional name for an origin branch.
+func (r BranchRef) GitNamed() bool {
+	return r.Ref == "refs/remotes/origin/"+r.Branch
+}
+
+// OriginBranches lists the checkout's direct refs holding branches from origin.
+// ByBranch and Head point into Tracked, which retains Git's order.
+type OriginBranches struct {
+	Specs    []string
+	Tracked  []BranchRef
+	ByBranch map[string]*BranchRef
+	Head     *BranchRef
+}
+
+// ReadOriginBranches follows origin's fetch refspecs, which may place its
+// branches elsewhere under refs/remotes/ (#2894).
+func ReadOriginBranches(run func(args []string, purpose string) (CommandOutput, error)) (OriginBranches, error) {
+	output, err := run(FetchRefspecsArgs(), "read origin fetch refspecs")
+	if err != nil {
+		return OriginBranches{}, err
+	}
+	byRemote, err := ParseFetchRefspecs(&output)
+	if err != nil {
+		return OriginBranches{}, err
+	}
+	specs := byRemote["origin"]
+	if len(specs) == 0 {
+		return OriginBranches{Specs: specs}, nil
+	}
+	// A broken symref is left out, with a warning on standard error.
+	listed, err := run(
+		[]string{"for-each-ref", "--format=%(refname)%00%(symref)%00%(objecttype)%00%(objectname)", "--", "refs/remotes/"},
+		"read cached origin branches")
+	if err != nil {
+		return OriginBranches{}, err
+	}
+	if listed.Status != 0 {
+		return OriginBranches{}, fmt.Errorf("read cached origin branches failed with status %d: %s", listed.Status, strings.TrimSpace(fromUTF8Lossy(listed.Stderr)))
+	}
+	branches := OriginBranches{ByBranch: make(map[string]*BranchRef), Specs: specs}
+	var headTarget string
+	for line := range strings.SplitSeq(string(listed.Stdout), "\n") {
+		fields := strings.Split(line, "\x00")
+		if len(fields) != 4 {
+			continue
+		}
+		name, symref, kind, commit := fields[0], fields[1], fields[2], fields[3]
+		if name == "refs/remotes/origin/HEAD" && symref != "" {
+			if head, ok := CachedRemoteHead(specs, "origin", symref); ok && utf8.ValidString(head) {
+				headTarget = symref
+			}
+		}
+		if symref != "" || kind != "commit" {
+			continue
+		}
+		if branch, ok := TrackedBranch(specs, name); ok {
+			branches.Tracked = append(branches.Tracked, BranchRef{Ref: name, Branch: branch, Commit: commit})
+		}
+	}
+	// Prefer Git's conventional name when multiple refs hold a branch.
+	// Otherwise keep the first by name. Only a listed direct target proves HEAD.
+	for i := range branches.Tracked {
+		r := &branches.Tracked[i]
+		if branches.ByBranch[r.Branch] == nil || r.GitNamed() {
+			branches.ByBranch[r.Branch] = r
+		}
+		if r.Ref == headTarget {
+			branches.Head = r
+		}
+	}
+	return branches, nil
 }

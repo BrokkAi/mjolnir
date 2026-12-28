@@ -9,11 +9,12 @@ package worker
 // processEntry is what a stop needs to know about a process. start is an
 // opaque start-time stamp: a pid whose stamp changed is a different process.
 type processEntry struct {
-	pid    uint32
-	ppid   uint32
-	pgid   uint32
-	start  uint64
-	zombie bool
+	pid        uint32
+	ppid       uint32
+	pgid       uint32
+	start      uint64
+	zombie     bool
+	kernelWait bool // Linux thread-group leader in uninterruptible sleep
 }
 
 // isLiveInstanceOf reports whether e is the process earlier described, still

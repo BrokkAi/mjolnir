@@ -43,9 +43,8 @@ type serverState struct {
 	// a handler can report the saved default without reading the process
 	// environment.
 	preferencesPath string
-	// workerSourceCheck is why a target has no installable worker binary, if
-	// it has none (local container engine checks for the launch options
-	// route).
+	// workerSourceCheck is why a target has no installable worker binary for a
+	// New action (local container engine checks for the launch options route).
 	workerSourceCheck WorkerSourceCheck
 	// heldPrompts are the prompts held until startup or lifecycle work lets
 	// their session take them.

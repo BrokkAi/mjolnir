@@ -131,7 +131,7 @@ func (c *Controller) executeParkedInPlaceMove(ctx context.Context, admission *co
 	wake := c.UnparkSession(ctx, admission, id, &struct {
 		V0 *core.SessionRecord
 		V1 core.ParkedMoveLaunch
-	}{V0: &destination, V1: parkedMove}, nil, executor, preparedWake)
+	}{V0: &destination, V1: parkedMove}, nil, executor, preparedWake, nil)
 	held := executor.EndResumableWork("finish parked Move")
 	if wake != nil {
 		return wake
@@ -779,33 +779,13 @@ func (c *Controller) executeInPlacePostHold(ctx context.Context, operation *core
 				return err
 			}
 		}
-		if err := store.SaveResumedSession(c.State.Sessions.Index(id), nil); err != nil {
+		if err := c.adoptInPlaceDestination(operation, &previousSession, nativeContinuity); err != nil {
 			return err
 		}
-		if utilityHandoff != nil && !operation.InPlaceState.DestinationCommitted() {
-			// The restart committed on disk; persist that
-			// before the cross-harness handoff so a crash
-			// cannot lose it.
-			core.MoveMachineStep(operation, core.MoveMachineEvent{Kind: core.MoveMachineEventKindReloadCommitted})
-			operation.UpdatedAt = now()
-			if err := store.SaveMoveOperation(operation); err != nil {
-				return err
-			}
-		}
-		// Install cross-harness handoff context BEFORE marking
-		// `in_place_harness_restarted = true`: if context
-		// installation fails or crashes, retry sees
-		// `AlreadyRestarted` from the worker and completes the
-		// context installation cleanly.
 		if utilityHandoff != nil {
-			if err := conn.Client.InstallPromptContext(ctx, *utilityHandoff); err != nil {
+			if err := installInPlaceHandoff(ctx, operation, conn, *utilityHandoff); err != nil {
 				return err
 			}
-		}
-		core.MoveMachineStep(operation, core.MoveMachineEvent{Kind: core.MoveMachineEventKindHandoffInstalled})
-		operation.UpdatedAt = now()
-		if err := store.SaveMoveOperation(operation); err != nil {
-			return err
 		}
 	}
 	switch operation.Queue {

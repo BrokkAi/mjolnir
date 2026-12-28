@@ -727,7 +727,7 @@ func (c *Controller) provisionSessionTargetWithFailureDisposition(ctx context.Co
 		if session.State != core.SessionStateProvisioning {
 			return repositorySetup{}, fmt.Errorf("session %s is not provisioning", sessionID)
 		}
-		managedCheckout, err := c.prepareProvisioningPlan(sessionID, &session, executor, githubToken)
+		prepared, err := c.prepareProvisioningPlan(sessionID, &session, executor, githubToken)
 		if err != nil {
 			if failureDisposition == provisioningFailureDispositionDiscard {
 				return repositorySetup{}, c.failCreate(ctx, sessionID, err, core.NewShutdownOnly(executor), interrupted)
@@ -746,7 +746,7 @@ func (c *Controller) provisionSessionTargetWithFailureDisposition(ctx context.Co
 		projectDirectory, hasProjectDirectory := checkout.ProjectDirectory()
 		// Keep planning, preflight, creation, and locator discovery in one
 		// result so the caller's failure disposition applies to every error.
-		created, resultErr := c.createProvisionedTarget(ctx, sessionID, &session, executor, githubToken, repositorySeed, projectDirectory, hasProjectDirectory)
+		created, resultErr := c.createProvisionedTarget(ctx, sessionID, &session, prepared.template, executor, githubToken, repositorySeed, projectDirectory, hasProjectDirectory)
 		var plan core.CommandPlan
 		var createdContainer *targets.CreationObservation
 		switch {
@@ -831,15 +831,21 @@ func (c *Controller) provisionSessionTargetWithFailureDisposition(ctx context.Co
 		if resultErr != nil {
 			return repositorySetup{}, resultErr
 		}
-		return repositorySetup{plan: plan, managedCheckout: managedCheckout, createdContainer: createdContainer}, nil
+		return repositorySetup{plan: plan, managedCheckout: prepared.managedCheckout, createdContainer: createdContainer}, nil
 	})
+}
+
+// Creation must use the image whose platform passed worker preflight.
+type provisioningPlan struct {
+	template        core.TargetTemplate
+	managedCheckout *preparedManagedCheckout
 }
 
 // prepareProvisioningPlan is the `preparation` closure of
 // `provision_session_target_with_failure_disposition`: validates the target
 // and profile, records the runtime, runs the binary and harness preflights
 // and plans the managed checkout.
-func (c *Controller) prepareProvisioningPlan(sessionID string, session *core.SessionRecord, executor core.CommandExecutor, githubToken core.GithubTokenSource) (*preparedManagedCheckout, error) {
+func (c *Controller) prepareProvisioningPlan(sessionID string, session *core.SessionRecord, executor core.CommandExecutor, githubToken core.GithubTokenSource) (*provisioningPlan, error) {
 	selected, err := c.Config.ConfiguredTarget(session.TargetTemplateID)
 	if err != nil {
 		return nil, err
@@ -880,7 +886,7 @@ func (c *Controller) prepareProvisioningPlan(sessionID string, session *core.Ses
 			return nil, err
 		}
 	}
-	resolved, err := SessionTarget(&c.Config, session.BundleID, session.TargetTemplateID, executor)
+	resolved, err := sessionWorkerTarget(&c.Config, session.BundleID, session.TargetTemplateID, executor)
 	if err != nil {
 		return nil, err
 	}
@@ -891,7 +897,7 @@ func (c *Controller) prepareProvisioningPlan(sessionID string, session *core.Ses
 	func() {
 		timing := workerlaunch.NewLaunchPhaseTimer(sessionID, "preflight worker binary")
 		defer timing.End()
-		err = workerstaging.PreflightWorkerBinary(resolved, executor)
+		err = resolved.Preflight(executor)
 	}()
 	if err != nil {
 		return nil, err
@@ -899,7 +905,7 @@ func (c *Controller) prepareProvisioningPlan(sessionID string, session *core.Ses
 	func() {
 		timing := workerlaunch.NewLaunchPhaseTimer(sessionID, "preflight harness")
 		defer timing.End()
-		err = workerstaging.PreflightHarness(resolved, &profile, executor)
+		err = workerstaging.PreflightHarness(resolved.Template, &profile, executor)
 	}()
 	if err != nil {
 		return nil, err
@@ -910,10 +916,11 @@ func (c *Controller) prepareProvisioningPlan(sessionID string, session *core.Ses
 	if err != nil {
 		return nil, err
 	}
-	if !planned {
-		return nil, nil
+	plan := &provisioningPlan{template: resolved.Template}
+	if planned {
+		plan.managedCheckout = &managed
 	}
-	return &managed, nil
+	return plan, nil
 }
 
 // ValidateRetryLaunchPlacement is whether a failed first launch can run its
@@ -962,11 +969,7 @@ func sameTargetRuntimeSettings(left, right *core.TargetRuntimeSettings) bool {
 // createProvisionedTarget is the `result` closure of
 // `provision_session_target_with_failure_disposition`: plans the creation,
 // reserves the target, prepares the caches and runs the creation plan.
-func (c *Controller) createProvisionedTarget(ctx context.Context, sessionID string, session *core.SessionRecord, executor core.CommandExecutor, source core.GithubTokenSource, repositorySeed repositorySeed, projectDirectory string, hasProjectDirectory bool) (provisionedTarget, error) {
-	resolvedTemplate, err := SessionTarget(&c.Config, session.BundleID, session.TargetTemplateID, executor)
-	if err != nil {
-		return provisionedTarget{}, err
-	}
+func (c *Controller) createProvisionedTarget(ctx context.Context, sessionID string, session *core.SessionRecord, resolvedTemplate core.TargetTemplate, executor core.CommandExecutor, source core.GithubTokenSource, repositorySeed repositorySeed, projectDirectory string, hasProjectDirectory bool) (provisionedTarget, error) {
 	target, err := backendTarget(resolvedTemplate, session.ResourceAllocation, containerOverridesForSession(session))
 	if err != nil {
 		return provisionedTarget{}, err

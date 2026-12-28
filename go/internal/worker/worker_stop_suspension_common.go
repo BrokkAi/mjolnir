@@ -10,7 +10,9 @@ import (
 	"fmt"
 	"log/slog"
 	"slices"
+	"time"
 
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
 
@@ -213,6 +215,136 @@ func publishRequest(root string, request *core.SuspendRequest, durableRequest **
 	return nil
 }
 
+// One publisher owns the progress file for the live worker. A slow write
+// cannot hold up a writer join, the process drain, or the relay flush.
+// Only the latest snapshot matters, including the final clear.
+type suspendProgressPublisher struct {
+	signal *SuspendSignal
+	latest *async.WatchCell[core.SuspendProgress]
+	done   chan struct{}
+}
+
+func newSuspendProgressPublisher(root string, signal *SuspendSignal) *suspendProgressPublisher {
+	p := &suspendProgressPublisher{signal: signal, latest: async.NewWatchCell(core.SuspendProgress{}), done: make(chan struct{})}
+	reader := p.latest.Reader()
+	go func() {
+		defer close(p.done)
+		var last core.SuspendProgress
+		var reported, warned bool
+		write := func(next core.SuspendProgress) error {
+			return core.WorkerSuspendWrite(root, core.WorkerSuspendProgress, next)
+		}
+		for reader.Changed(context.Background()) == nil {
+			err := publishSuspendProgress(&last, &reported, reader.BorrowAndUpdate(), write)
+			if err != nil && !warned {
+				slog.Warn("could not report suspend progress", "error", err)
+			}
+			warned = err != nil
+		}
+	}()
+	return p
+}
+
+func (p *suspendProgressPublisher) close() {
+	p.latest.Close()
+	<-p.done
+}
+
+// The checkpoint-only drain has no live worker progress to publish.
+func (p *suspendProgressPublisher) send(next core.SuspendProgress) {
+	if p != nil {
+		p.latest.SendReplace(next)
+	}
+}
+
+// A writer can outlast the normal post-stop allowance. Use it only as
+// the reporting interval. Stop the sampler before the next phase starts.
+func (p *suspendProgressPublisher) watchWriters(snapshot func(context.Context) (core.SuspendProgress, error)) func() {
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		tick := time.NewTicker(workerStopKillWait)
+		defer tick.Stop()
+		var operation string
+		defer func() {
+			if operation != "" {
+				p.send(core.SuspendProgress{Operation: operation})
+			}
+		}()
+		var warned bool
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-tick.C:
+			}
+			progress, err := snapshot(ctx)
+			if ctx.Err() != nil {
+				return
+			}
+			if err != nil && !warned {
+				slog.Warn("could not read suspend request, will retry", "error", err)
+			}
+			warned = err != nil
+			if err == nil && progress.Operation != "" {
+				operation = progress.Operation
+				progress.WaitingForWriters = true
+				p.send(progress)
+			}
+		}
+	}()
+	return func() { cancel(); <-done }
+}
+
+// Both signal and relay requests are durable. A request can arrive while
+// ordinary teardown is already blocked. A late read owns only its private
+// poller and cannot publish into a subsequent phase.
+func (p *suspendProgressPublisher) watchHarness(install *backgroundInstall) func() {
+	poller := SuspendSignal{root: p.signal.root, worker: p.signal.worker}
+	return p.watchWriters(func(ctx context.Context) (core.SuspendProgress, error) {
+		return core.FileReadOffRuntime(ctx, "suspend writer progress", func() (core.SuspendProgress, error) {
+			request, err := poller.pollRequest()
+			if request == nil {
+				return core.SuspendProgress{}, err
+			}
+			progress := install.progress()
+			progress.Operation = request.Operation
+			return progress, nil
+		})
+	})
+}
+
+func suspendProgressActive(p core.SuspendProgress) bool {
+	return p.WaitingForWriters || len(p.RemainingPids) != 0 || len(p.KernelWaitPids) != 0 || p.InstallRoot != ""
+}
+
+// Do not rewrite the file on every poll of the same processes.
+func publishSuspendProgress(last *core.SuspendProgress, reported *bool, next core.SuspendProgress, write func(core.SuspendProgress) error) error {
+	// A quick drain has nothing to clear. Once a report is attempted,
+	// even a failed write may have made it visible.
+	if !*reported {
+		if !suspendProgressActive(next) {
+			return nil
+		}
+		*reported = true
+	}
+	slices.Sort(next.RemainingPids)
+	slices.Sort(next.KernelWaitPids)
+	if last.Operation == next.Operation && last.WaitingForWriters == next.WaitingForWriters && last.InstallRoot == next.InstallRoot &&
+		slices.Equal(last.RemainingPids, next.RemainingPids) && slices.Equal(last.KernelWaitPids, next.KernelWaitPids) {
+		return nil
+	}
+	if err := write(next); err != nil {
+		// The rename may have succeeded before directory sync failed.
+		// Neither the old nor the new value is safe to suppress.
+		*last = core.SuspendProgress{}
+		return err
+	}
+	*last = next
+	return nil
+}
+
 type suspendDrain uint8
 
 const (
@@ -227,7 +359,7 @@ const (
 func quiesceCheckpointCheckout(root string, sessionID string, capture *core.SuspendCapture) error {
 	RecordStartupStep(root, "checkout-quiescence")
 	quiesced, err := core.SpawnBlocking(func() error {
-		return terminateSessionProcesses(root, sessionID, capture, drainCheckpoint)
+		return terminateSessionProcesses(root, sessionID, capture, drainCheckpoint, nil)
 	}).Join(context.Background())
 	if err != nil {
 		return fmt.Errorf("join checkpoint checkout quiescence: %w", err)
@@ -249,7 +381,7 @@ func waitForSuspend(ctx context.Context, signal *SuspendSignal) (core.SuspendReq
 // then publishes the receipt. relayFlushError is the failure to journal the
 // relay's in-memory state first, which the receipt reports with any failure
 // to stop the processes.
-func finishSuspend(ctx context.Context, root string, sessionID string, request core.SuspendRequest, relayFlushError *string) error {
+func finishSuspend(ctx context.Context, root string, sessionID string, request core.SuspendRequest, relayFlushError *string, publisher *suspendProgressPublisher) error {
 	sealSuspendSpawns()
 	written, joinErr := core.SpawnBlocking(func() error {
 		capture := core.SuspendCapture{
@@ -268,7 +400,7 @@ func finishSuspend(ctx context.Context, root string, sessionID string, request c
 				mode = drainLiveParent
 				capture.ChildSessions = nil
 			}
-			outcome = terminateSessionProcesses(root, sessionID, &capture, mode)
+			outcome = terminateSessionProcesses(root, sessionID, &capture, mode, publisher)
 		}
 		receipt := core.SuspendReceipt{Operation: capture.Operation}
 		var terminate *string

@@ -586,7 +586,7 @@ func TestUnparkAcceptsNativeReadinessWhileDurableWorkIsRunning(t *testing.T) {
 		bounded, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
 		admission := store.SessionAdmission(core.LatchRelaySession)
-		err = controller.UnparkSession(bounded, &admission, core.LatchRelaySession, nil, nil, executor, prepareTestWake(t, &controller, bounded, executor))
+		err = controller.UnparkSession(bounded, &admission, core.LatchRelaySession, nil, nil, executor, prepareTestWake(t, &controller, bounded, executor), nil)
 		if bounded.Err() != nil {
 			t.Fatal("a running turn must not delay readiness")
 		}
@@ -1084,7 +1084,7 @@ func failedParkedBootCase(t *testing.T, marker failedBootMarker) {
 		unparkErr := controller.UnparkSession(ctx, &admission, core.LatchRelaySession, &struct {
 			V0 *core.SessionRecord
 			V1 core.ParkedMoveLaunch
-		}{&destination, parked}, nil, executor, prepareTestWake(t, &controller, ctx, executor))
+		}{&destination, parked}, nil, executor, prepareTestWake(t, &controller, ctx, executor), nil)
 		if unparkErr == nil {
 			t.Fatal("the failed boot was reported as a success")
 		}
@@ -1212,7 +1212,7 @@ func TestFailedParkedMoveLeavesTheChildParkedAndMovable(t *testing.T) {
 			published := core.SessionRecord{}
 			published.SetLastFailureWords(core.SessionFailureMove, failedMoveMessage(nil, false,
 				missingMoveCheckpointRecovery(&controller.State, core.LatchRelaySession), stuck.OperationID))
-			_, err := store.SaveMoveOutcome(&stuck, published.LastError, published.LastFailureFact(), false)
+			_, err := store.SaveMoveOutcome(&stuck, published.LastError, published.LastFailureFact(), false, core.NoInPlaceMoveNotice)
 			requireNoError(t, err)
 			_, err = ReconcileManagedCheckpointArchives()
 			requireNoError(t, err)
@@ -1261,20 +1261,20 @@ func TestWakeStartsTheStoppedContainerOfAParkedChild(t *testing.T) {
 			controller.State.Sessions.Insert(core.LatchRelaySession, record)
 			executor := newWakeTarget(t)
 			executor.container.setStatus(status)
-			if record.Target.(core.TargetLocatorLocalDocker).BorrowedFrom == nil {
+			if docker, ok := record.Target.(core.TargetLocatorLocalDocker); ok && docker.BorrowedFrom == nil {
 				executor.container.owner = core.LatchRelaySession
 			}
 			return executor
 		}
 		wake := func(executor *wakeTarget) error {
-			return controller.UnparkSession(ctx, &admission, core.LatchRelaySession, nil, nil, executor, prepareTestWake(t, &controller, ctx, executor))
+			return controller.UnparkSession(ctx, &admission, core.LatchRelaySession, nil, nil, executor, prepareTestWake(t, &controller, ctx, executor), nil)
 		}
 		requireRefused := func(name string, executor *wakeTarget, err error, want string) {
 			t.Helper()
 			if err == nil || !strings.Contains(err.Error(), want) {
 				t.Fatalf("%s: error = %v, want %q", name, err, want)
 			}
-			if slices.Contains(executor.recordedPurposes(), "start stopped Mjolnir Docker session container") {
+			if slices.Contains(executor.recordedPurposes(), "start stopped Mjolnir Docker session container") || slices.Contains(executor.recordedPurposes(), "start stopped Mjolnir session container") {
 				t.Fatalf("%s: the container was started", name)
 			}
 			record, err := store.LoadSessionRecord(core.LatchRelaySession)
@@ -1286,11 +1286,13 @@ func TestWakeStartsTheStoppedContainerOfAParkedChild(t *testing.T) {
 
 		executor := park(borrowed, "missing")
 		requireRefused("missing", executor, wake(executor), "no longer exists")
-		executor = park(borrowed, "removing")
+		removing := borrowed
+		parkDuringRemoval(&controller, &removing)
+		executor = park(removing, "removing")
 		requireRefused("removal interrupted", executor, wake(executor), "Close the sub-agent")
 
 		executor = park(borrowed, "exited")
-		executor.container.owner = "another-session"
+		executor.container.foreignLabel = true
 		requireRefused("foreign", executor, wake(executor), "owned by another session")
 
 		parent, err := store.ReadDurableSessionRecord(parkParentID)
@@ -1455,7 +1457,7 @@ func TestUnparkStartsTheWorkerWithTheProfilesCurrentLogin(t *testing.T) {
 		requireNoError(t, os.WriteFile(profile.AuthenticationMarker(), []byte(`{"login":"renewed while it was parked"}`), 0o666))
 		admission := store.SessionAdmission(core.LatchRelaySession)
 		executor := newWakeTarget(t)
-		requireNoError(t, controller.UnparkSession(context.Background(), &admission, core.LatchRelaySession, nil, nil, executor, prepareTestWake(t, &controller, context.Background(), executor)))
+		requireNoError(t, controller.UnparkSession(context.Background(), &admission, core.LatchRelaySession, nil, nil, executor, prepareTestWake(t, &controller, context.Background(), executor), nil))
 		// An upgraded daemon's settings must not land beside the worker the
 		// session parked with (#2185).
 		purposes := executor.recordedPurposes()
@@ -1501,7 +1503,7 @@ func TestSlowUnparkReleasesHandoffAndItsNextActorPreservesTheLiveBoot(t *testing
 				results <- result
 			}()
 			admission := store.SessionAdmission(core.LatchRelaySession)
-			result.err = controller.UnparkSession(ctx, &admission, core.LatchRelaySession, nil, nil, executor, prepareTestWake(t, &controller, ctx, executor))
+			result.err = controller.UnparkSession(ctx, &admission, core.LatchRelaySession, nil, nil, executor, prepareTestWake(t, &controller, ctx, executor), nil)
 		}()
 		waiting, cancelWaiting := context.WithTimeout(ctx, 10*time.Second)
 		defer cancelWaiting()
@@ -1678,7 +1680,7 @@ func TestUnparkNoticeRemovalFailureStopsWake(t *testing.T) {
 		executor.failNoticeRemoval = true
 		admission := store.SessionAdmission(core.LatchRelaySession)
 		defer admission.Release()
-		err := controller.UnparkSession(context.Background(), &admission, core.LatchRelaySession, nil, nil, executor, prepareTestWake(t, &controller, context.Background(), executor))
+		err := controller.UnparkSession(context.Background(), &admission, core.LatchRelaySession, nil, nil, executor, prepareTestWake(t, &controller, context.Background(), executor), nil)
 		if err == nil || !strings.Contains(err.Error(), "notice removal failed") {
 			t.Fatalf("wake error: %v", err)
 		}

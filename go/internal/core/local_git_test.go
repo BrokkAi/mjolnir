@@ -456,11 +456,7 @@ func TestStaleTrackingRepairIsReviewableAndPreservesFetchAndPushIntent(t *testin
 			t.Fatalf("push URLs = %q", repairs[0].PushURLs)
 		}
 		configured := func(key string) string {
-			value, err := gitConfig(path, key, ProcessExecutor{})
-			if err != nil || value == nil {
-				t.Fatalf("%s = %v, %v", key, value, err)
-			}
-			return *value
+			return GitOutputLine(readTestGit(t, path, "config", "--get", key))
 		}
 		if got := configured("branch.main.remote"); got != "missing" {
 			t.Fatalf("branch remote = %q before repair", got)
@@ -506,7 +502,7 @@ func TestTrackingRepairRejectsChangedDestinationsAndUnrelatedRepositories(t *tes
 	if ApplyRepositoryRemoteRepairs(&bundle, repairs, ProcessExecutor{}) == nil {
 		t.Fatal("applied a repair whose destination changed")
 	}
-	value, err := gitConfig(path, "branch.main.remote", ProcessExecutor{})
+	value, err := configuredRemoteName(path, "branch.main.remote", ProcessExecutor{})
 	if err != nil || value == nil || *value != "missing" {
 		t.Fatalf("branch remote = %v, %v", value, err)
 	}
@@ -1162,6 +1158,43 @@ func TestLocalGitRepositoryAbsenceStopsWaitingForAStalledSearch(t *testing.T) {
 	case <-started:
 		t.Fatal("a canceled caller started the search")
 	default:
+	}
+}
+
+func TestRemoteURLListResets(t *testing.T) {
+	for _, tc := range []struct {
+		configured string
+		want       []string
+	}{
+		{"first\x00second\x00", []string{"first", "second"}},
+		{"first\x00\x00second\x00third\x00", []string{"second", "third"}},
+		{"first\x00\x00", nil},
+		{"\x00", nil},
+		{"line\nbreak\x00second\x00", []string{"line\nbreak", "second"}},
+		{"first\x00\x00line\nbreak\x00", []string{"line\nbreak"}},
+		{"", nil},
+	} {
+		got, err := ParseRemoteURLs(&CommandOutput{Stdout: []byte(tc.configured)})
+		if err != nil || !slices.Equal(got, tc.want) {
+			t.Errorf("ParseRemoteURLs(%q) = %q, %v, want %q", tc.configured, got, err, tc.want)
+		}
+	}
+}
+
+func TestLocalTrackingPreservesBranchWhitespace(t *testing.T) {
+	const branch = "main\u00a0"
+	const upstream = "https://github.com/acme/canonical.git"
+	path := initializedTestRepository(t)
+	runTestGit(t, path, "symbolic-ref", "HEAD", "refs/heads/"+branch)
+	runTestGit(t, path, "remote", "add", "origin", "https://github.com/acme/app.git")
+	runTestGit(t, path, "remote", "add", "upstream", upstream)
+	runTestGit(t, path, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/"+branch)
+	runTestGit(t, path, "config", "branch."+branch+".remote", "upstream")
+	if source, err := ResolveLocalRepository(path, ProcessExecutor{}); err != nil || source.Remote != "upstream" {
+		t.Errorf("current branch remote = %q, %v, want upstream", source.Remote, err)
+	}
+	if identity, err := IdentityFetchURL(path, ProcessExecutor{}); err != nil || identity == nil || *identity != upstream {
+		t.Errorf("cached default branch did not select %q: %v", upstream, err)
 	}
 }
 

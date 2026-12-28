@@ -69,11 +69,12 @@ func processTableParse(pid uint32, text string) (processEntry, bool, error) {
 		return processEntry{}, false, err
 	}
 	return processEntry{
-		pid:    pid,
-		ppid:   stat.Ppid,
-		pgid:   stat.Pgrp,
-		start:  stat.Start,
-		zombie: stat.Zombie(),
+		pid:        pid,
+		ppid:       stat.Ppid,
+		pgid:       stat.Pgrp,
+		start:      stat.Start,
+		zombie:     stat.Zombie(),
+		kernelWait: stat.State == 'D',
 	}, true, nil
 }
 

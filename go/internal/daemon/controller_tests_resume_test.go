@@ -20,9 +20,13 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
 )
 
+func podmanTestListing(name, owner, state string) []byte {
+	return fmt.Appendf(nil, `[{"ID":"%064x","Names":[%q],"Labels":{%q:"true",%q:%q},"State":%q}]`, 1, name, core.ManagedLabel, core.SessionLabel, owner, state)
+}
+
 type resumePresentEngine struct {
 	core.CommandExecutorDefaults
-	status   int
+	listing  core.CommandOutput
 	mu       sync.Mutex
 	commands []string
 }
@@ -34,9 +38,7 @@ func (e *resumePresentEngine) Execute(c *core.CommandSpec) (core.CommandOutput, 
 	out := core.CommandOutput{}
 	switch c.Purpose {
 	case "check for Mjolnir session container":
-		out.Status = e.status
-	case "inspect Mjolnir session container":
-		out.Stdout = []byte(`[{"Config":{"Labels":{"dev.mj.managed":"true","dev.mj.session":"0123456789abcdef0123456789abcdef"}},"State":{"Status":"running"}}]`)
+		return e.listing, nil
 	case "probe running Mjolnir session container":
 	case "probe Mjolnir worker daemon liveness":
 		out.Stdout = []byte("dead\n")
@@ -101,8 +103,11 @@ func TestFailedResumeKeepsPresentAndUnknownEnvironmentsWithoutAnArchive(t *testi
 	}
 	c.State.Sessions.Insert(id, core.DeepClone(parent))
 	requireNoError(t, store.SaveSession(&parent))
-	for _, status := range []int{0, 125, 1} {
-		e := &resumePresentEngine{status: status}
+	for _, listing := range []core.CommandOutput{
+		{Stdout: podmanTestListing(name, id, "running")}, {Status: 125}, {Status: 1}, {Stdout: []byte("[]")},
+	} {
+		missing := string(listing.Stdout) == "[]"
+		e := &resumePresentEngine{listing: listing}
 		err := store.WorkerTestScopeAsync(context.Background(), id, func(ctx context.Context) error {
 			_, err := c.ResumeSessionControlled(ctx, id, "codex", "podman", store.SessionResumeOptions{}, e)
 			return err
@@ -111,11 +116,11 @@ func TestFailedResumeKeepsPresentAndUnknownEnvironmentsWithoutAnArchive(t *testi
 			t.Fatal("resume succeeded")
 		}
 		message := fmt.Sprintf("%+v", err)
-		if status == 125 && !strings.Contains(message, "Retry Resume") || status == 1 && !strings.Contains(message, "no checkpoint") || status == 0 && strings.Contains(message, "no checkpoint") {
-			t.Fatalf("status %d: %s", status, message)
+		if listing.Status != 0 && !strings.Contains(message, "Retry Resume") || missing && !strings.Contains(message, "no checkpoint") || !missing && strings.Contains(message, "no checkpoint") {
+			t.Fatalf("listing %+v: %s", listing, message)
 		}
 		current := c.State.Sessions.Index(id)
-		if status == 1 {
+		if missing {
 			if current.Target != nil || current.State != core.SessionStateLost {
 				t.Fatalf("lost session: %+v", current)
 			}

@@ -6247,6 +6247,11 @@
         "internal/setup/doctor_ssh.go"
       ]
     },
+    "Check that the target filesystem is responding.": {
+      "in": [
+        "internal/controller/controller_lifecycle_origin_delta.go"
+      ]
+    },
     "Check the variable named above in the profile's `environment` and, for a container target, in the target's; the profile's entry wins. Only Windows ignores the case of a variable's name, so write each name exactly as the harness does, and only once.": {
       "in": [
         "internal/setup/doctor_harness.go"
@@ -7401,6 +7406,11 @@
     "Could not delete %s: %v. Mjolnir will try again when the daemon restarts.": {
       "in": [
         "internal/daemon/daemon_tree_removals.go"
+      ]
+    },
+    "Could not detect the image architecture for %s. Check that the runtime is installed on its host and start it if needed. Try again or choose another runtime.": {
+      "in": [
+        "internal/targets/targets_platform.go"
       ]
     },
     "Could not determine the Git version from %s; Git %s or newer is required.": {
@@ -15183,6 +15193,11 @@
         "internal/controller/controller_resume_repair.go"
       ]
     },
+    "Queued prompt %s is missing its interrupted task. Please send the task again.": {
+      "in": [
+        "internal/controller/controller_resume_repair.go"
+      ]
+    },
     "Queued prompt for session %s returned to the draft: %s": {
       "in": [
         "internal/cli/dashboard_startup_prompts.go"
@@ -17621,6 +17636,7 @@
     },
     "Session mode: %s": {
       "in": [
+        "internal/transcript/projection_observation.go",
         "internal/worker/relay_commands.go"
       ]
     },
@@ -18227,6 +18243,11 @@
         "internal/tui/priority_cards.go"
       ]
     },
+    "Skip %s": {
+      "in": [
+        "internal/tui/wizards_move_consent.go"
+      ]
+    },
     "Skip a relative path under `.mj/keep/<session-id>/` during cross-target Move (repeatable). Skipped paths are deleted when a managed source is retired, or kept on a raw checkout": {
       "in": [
         "internal/cli/main.go"
@@ -18247,6 +18268,11 @@
         "internal/cli/trace_logs.go"
       ]
     },
+    "Skipped paths are deleted when a managed source is retired, or kept on a raw checkout.": {
+      "in": [
+        "internal/tui/wizards_move_consent.go"
+      ]
+    },
     "Skipped worker logs because the worker restarted during the trace.": {
       "in": [
         "internal/cli/trace_logs.go"
@@ -18255,6 +18281,11 @@
     "Skipped: config.toml was written by a newer Mjolnir (config version %d; this build supports %d). Update Mjolnir to that build or newer.": {
       "in": [
         "internal/setup/doctor.go"
+      ]
+    },
+    "Some attachments from an interrupted turn could not be recovered. Please send them again.": {
+      "in": [
+        "internal/controller/controller_resume_repair.go"
       ]
     },
     "Some child sessions could not resume. %s": {
@@ -19060,6 +19091,26 @@
     "Switch to workspace by number": {
       "in": [
         "internal/tui/actions.go"
+      ]
+    },
+    "Switched from %s / %s to %s / %s in place. The Move failed, but the session kept the new profile.": {
+      "in": [
+        "internal/core/state_session_move.go"
+      ]
+    },
+    "Switched from %s / %s to %s / %s in place. The Move was cancelled, but the session kept the new profile.": {
+      "in": [
+        "internal/core/state_session_move.go"
+      ]
+    },
+    "Switched from %s / %s to %s / %s in place. The environment was lost before the Move finished.": {
+      "in": [
+        "internal/core/state_session_move.go"
+      ]
+    },
+    "Switched from %s / %s to %s / %s in place. The reload failed, but the session kept the new profile.": {
+      "in": [
+        "internal/core/state_session_move.go"
       ]
     },
     "Switched from %s / %s to %s / %s in place; the workspace and environment were kept. Queued work was accepted. The interrupted prompt was not replayed.": {
@@ -20547,6 +20598,11 @@
         "internal/chat/chat_input_state.go"
       ]
     },
+    "The worker is waiting for writes to finish.": {
+      "in": [
+        "internal/controller/controller_lifecycle_origin_delta.go"
+      ]
+    },
     "The working directory %s no longer exists, so Suspend is saving the conversation and the Git changes captured at %s.": {
       "in": [
         "internal/controller/controller_lifecycle.go"
@@ -21542,6 +21598,11 @@
         "internal/worker/acp_drive.go"
       ]
     },
+    "Uninterruptible kernel wait on the target (PIDs %s).": {
+      "in": [
+        "internal/controller/controller_lifecycle_origin_delta.go"
+      ]
+    },
     "Unknown": {
       "in": [
         "internal/client/settings_schema.go",
@@ -21749,6 +21810,11 @@
     "Use GPU for local classifier": {
       "in": [
         "internal/client/settings_schema.go"
+      ]
+    },
+    "Use Tab to select a .mj/keep path and Space to skip or include it.": {
+      "in": [
+        "internal/tui/wizards_move_consent.go"
       ]
     },
     "Use `%[1]s` without --cli or --method to create a %[2]s key through Mistral sign-in.": {
@@ -22009,6 +22075,11 @@
     "Waiting for the daemon: all of its actions are in use (sessions still starting). Retrying until one frees up.": {
       "in": [
         "internal/cli/api_client.go"
+      ]
+    },
+    "Waiting for the mise installation in %s to stop.": {
+      "in": [
+        "internal/controller/controller_lifecycle_origin_delta.go"
       ]
     },
     "Waiting for the session's form update…": {
@@ -26673,6 +26744,11 @@
         "internal/chat/chat_history.go"
       ]
     },
+    "no matching worker is available": {
+      "in": [
+        "internal/controller/controller_backend.go"
+      ]
+    },
     "no material findings": {
       "in": [
         "internal/review/driver.go"
@@ -29359,12 +29435,27 @@
     },
     "target \"%s\" cannot run sessions: %s. Build the worker for that platform, install it beside `mj`, or set MJ_WORKER_BINARY, MJ_WORKER_DIR, or MJ_WORKER_URL with MJ_WORKER_SHA256.": {
       "in": [
-        "internal/server/server_validation.go"
+        "internal/controller/controller_backend.go"
       ]
     },
     "target \"%s\" cannot run sessions: %s. Install it or choose another target.": {
       "in": [
         "internal/server/server_validation.go"
+      ]
+    },
+    "target \"%s\" cannot run sessions: MJ_WORKER_BINARY does not point to a compatible worker. Fix or unset MJ_WORKER_BINARY and retry.": {
+      "in": [
+        "internal/controller/controller_backend.go"
+      ]
+    },
+    "target \"%s\" cannot run sessions: MJ_WORKER_URL requires MJ_WORKER_SHA256 to be the worker's 64-character hexadecimal SHA-256 digest. Set the correct digest or unset MJ_WORKER_URL, then retry.": {
+      "in": [
+        "internal/controller/controller_backend.go"
+      ]
+    },
+    "target \"%s\" cannot run sessions: the running mj binary was replaced or removed on disk. Restart the Mjolnir daemon so it runs the current build, then retry.": {
+      "in": [
+        "internal/controller/controller_backend.go"
       ]
     },
     "target \"%s\" is not a container target; `cpus` and `memory_bytes` size container sessions only": {
@@ -29875,7 +29966,8 @@
     },
     "the controller could not start this action": {
       "in": [
-        "internal/server/server_actions.go"
+        "internal/server/server_actions.go",
+        "internal/server/server_validation.go"
       ]
     },
     "the controller could not write that file": {

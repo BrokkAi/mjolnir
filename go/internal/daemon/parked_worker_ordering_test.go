@@ -27,7 +27,7 @@ import (
 // Hard-won: #1991: uploading a parked worker held foreground admission.
 // Hard-won: #2340: Restart of a parked session waited for a worker it does not have.
 func TestParkedWorkerUpload(t *testing.T) {
-	checkWorkerUploads(t, []string{"wake", "preempt", "drain", "restart", "restart-drain"})
+	checkWorkerUploads(t, []string{"wake", "wake-held", "preempt", "drain", "restart", "restart-drain"})
 }
 
 // Hard-won: #1991: Restart held foreground admission and the worker permit during upload.
@@ -377,6 +377,18 @@ fi
 		t.Fatalf("upload held foreground %v", labels)
 	}
 	waitForUploadWithoutHandoffAdmission(t)
+	if mode == "wake-held" {
+		holdForVerification(state, s.LastProfile)
+		write("upload.release", nil)
+		err := waitForResult(t, done, "wake after a hold")
+		if err == nil || !strings.Contains(err.Error(), "mj quota --profile "+s.LastProfile) {
+			t.Fatalf("wake after private upload returned %v", err)
+		}
+		if len(read("promote")) != 0 || len(resumePublicNotices(state)) != 0 {
+			t.Fatal("a refused wake installed the candidate or reported an accepted failure")
+		}
+		return
+	}
 	if move {
 		op := fencedMustLoadMove(t)
 		if acceptance != nil {

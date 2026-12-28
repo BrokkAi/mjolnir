@@ -75,6 +75,8 @@ type lifecycleStart struct {
 	// to replace, and joins a wake that is running (#2340). The admission
 	// decides, under the owner lock, so that no park or wake can come between.
 	wakesParked bool
+	// A fresh wake must still match the placement Resume asked for after waiting.
+	parkedResume *client.ResumeSessionRequest
 }
 
 // automatic and holdingThroughDrain take Rust's `self` by value: they return
@@ -1003,6 +1005,7 @@ func (r *RuntimeState) admitLifecycleLocked(lifecycleOwner *runtimeStateOwner, s
 	held.disarm()
 	task := &lifecycleTask{
 		state:                   r,
+		parkedResume:            start.parkedResume,
 		sessionID:               sessionID,
 		kind:                    kind,
 		origin:                  origin,
@@ -1151,6 +1154,7 @@ type lifecycleOutcome struct {
 // it, and publishes the result. It is owned by the daemon, not by whoever
 // requested the lifecycle, so the operation finishes if the requester leaves.
 type lifecycleTask struct {
+	parkedResume            *client.ResumeSessionRequest
 	state                   *RuntimeState
 	sessionID               string
 	kind                    lifecycleKind
@@ -1433,8 +1437,12 @@ func (t *lifecycleTask) run() {
 			failure.refusal == nil && !cancelled && !cancelledForFailure && !stopped
 		// Every reader of the result gets this decision, not only this report.
 		failure.localStore = unsavedWake
+		// A policy refusal before BeginUnpark is returned to the caller.
+		// Only an actual wake failure also needs a conversation notice.
+		if kind == lifecycleKindUnpark && !failure.wakeRefused {
+			lifecycleWasAccepted = true
+		}
 	}
-	lifecycleWasAccepted = lifecycleWasAccepted || kind == lifecycleKindUnpark
 	failureRecorded := false
 	if failed && !handedOff && lifecycleWasAccepted {
 		switch kind {
@@ -1979,16 +1987,12 @@ func (r *RuntimeState) runHousekeepingPark(ctx context.Context, sessionID string
 	return outcome, outcomeErr
 }
 
+// Release the session slot so another unkeyed request can run. This does
+// not consume the outcome kept for callers holding a receipt.
 func (r *RuntimeState) removeCompletedLifecycle(channel lifecycleWatch) {
 	withOwner(r, func(owner *runtimeStateOwner) struct{} {
 		for id, active := range owner.lifecycle {
 			if !active.result.SameChannel(channel) || active.isVisible() {
-				continue
-			}
-			// A Restart or Resume that joined this wake asks for its outcome
-			// in a request of its own. The next operation replaces a wake, and
-			// completeLifecycle bounds how many finished ones are kept.
-			if active.kind == lifecycleKindUnpark {
 				continue
 			}
 			if completed, ok := active.phase.(lifecyclePhaseCompleted); ok && active.restartIntent != nil && completed.value.Err != nil {

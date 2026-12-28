@@ -18,6 +18,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/profilecatalog"
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
@@ -1549,4 +1550,33 @@ func TestALiveClaudeProfileHasOneRequestUntilTheScan(t *testing.T) {
 	renewed("enabled and edited before the scan", requestB)
 	quotaExtraScan(t, p)
 	renewed("enabled after the scan", requestC)
+}
+
+func TestVerificationTransitionsInvalidateUncheckedParentReports(t *testing.T) {
+	tx, rx := async.NewWatch(accounts.QuotaReportMap{})
+	defer rx.Close()
+	p := policy{state: &RuntimeState{}, quotasTx: tx, catalogReports: new(profilecatalog.QuotaReports)}
+	reports := accounts.QuotaReportMap{"p": {}}
+	check := func(want bool, changed ...string) {
+		t.Helper()
+		p.publishReports(reports, changed...)
+		if _, got, _, _ := p.state.mailboxWake.drainScopes(time.Now()); got != want {
+			t.Fatalf("unchecked wake = %v, want %v", got, want)
+		}
+	}
+	probe := func(err, url *string) string {
+		t.Helper()
+		if !publishQuotaOutcome(&reports, &accounts.QuotaRefreshOutcome{Report: wiretypes.ProfileQuota{
+			ProfileID: "p", Error: err, AccountVerificationURL: url,
+		}}) {
+			t.Fatal("probe result discarded")
+		}
+		return "p"
+	}
+	check(false, probe(nil, nil))
+	check(true, probe(policyTestPtr("verify"), policyTestPtr("https://example.org")))
+	check(false, probe(policyTestPtr("timeout"), nil))
+	check(true, probe(nil, nil))
+	check(true, probe(policyTestPtr("verify"), policyTestPtr("https://example.org")))
+	check(true, reconcileQuotaPublications(&reports, nil)...)
 }
