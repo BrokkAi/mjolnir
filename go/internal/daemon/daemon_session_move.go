@@ -379,11 +379,6 @@ func (r *RuntimeState) prepareMoveSessionFor(ctx context.Context, selection core
 	if !installed {
 		panic("catalog installed before serving")
 	}
-	// The destination default is clamped to the destination host's latest
-	// totals. An omitted target keeps the source target, matching
-	// prepare's own resolution. Prepare never samples the host on demand:
-	// most Moves already carry a size, and capacity admission checks the
-	// sealed size against a real sample before provisioning.
 	destinationTarget := facts.sourceTarget
 	if selection.TargetTemplateID != nil {
 		destinationTarget = *selection.TargetTemplateID
@@ -398,7 +393,7 @@ func (r *RuntimeState) prepareMoveSessionFor(ctx context.Context, selection core
 			return core.MovePreparation{}, err
 		}
 		defer release()
-		limits := r.containerHostLimits(&loaded.Config, destinationTarget)
+		limits := r.moveHostLimits(ctx, &loaded.Config)
 		return loaded.PrepareMoveSessionControlled(ctx, catalog, selection, core.ProcessExecutor{}, limits, r.accountHolds())
 	})
 	if err != nil {

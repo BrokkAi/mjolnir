@@ -47,6 +47,8 @@ type GrokUsageReport struct {
 	UsedPercent float64
 	// ResetsAt is epoch seconds when the current period ends.
 	ResetsAt *int64
+	// AccountIdentityHash identifies the agent's selected login when available.
+	AccountIdentityHash *string
 }
 
 // RemainingPercent is the share of the allowance still available, rounded
@@ -120,15 +122,28 @@ func GrokUsageQuery(ctx context.Context, logger *slog.Logger, cwd string, env ma
 		err    error
 	}
 	exchanged := make(chan outcome, 1)
+	identity := make(chan *string, 1)
 	go func() {
-		report, err := session.exchange(ctx)
+		report, err := session.billing()
 		exchanged <- outcome{report: report, err: err}
+		if err == nil {
+			identity <- session.accountIdentityHash()
+		}
 	}()
 	timer := time.NewTimer(grokUsageRequestTimeout)
 	defer timer.Stop()
 	var result outcome
 	select {
 	case result = <-exchanged:
+		// A stalled optional lookup must not discard a successful reading.
+		if result.err == nil {
+			select {
+			case result.report.AccountIdentityHash = <-identity:
+			case <-timer.C:
+			case <-ctx.Done():
+				result.err = ctx.Err()
+			}
+		}
 	case <-timer.C:
 		result = outcome{err: GrokUsageError{Kind: GrokUsageErrorTimedOut}}
 	case <-ctx.Done():
@@ -185,31 +200,37 @@ func spawnGrokUsageSession(ctx context.Context, cwd string, env map[string]strin
 	}, nil
 }
 
-func (s *grokUsageSession) exchange(ctx context.Context) (GrokUsageReport, error) {
-	if err := s.writeMessage(map[string]any{
-		"jsonrpc": "2.0",
-		"id":      1,
-		"method":  "initialize",
-		"params":  map[string]any{"protocolVersion": 1, "clientCapabilities": map[string]any{}},
-	}); err != nil {
+func (s *grokUsageSession) billing() (GrokUsageReport, error) {
+	if _, err := s.request(1, "initialize", map[string]any{"protocolVersion": 1, "clientCapabilities": map[string]any{}}); err != nil {
 		return GrokUsageReport{}, err
 	}
-	if _, err := s.readResult(1); err != nil {
-		return GrokUsageReport{}, err
-	}
-	if err := s.writeMessage(map[string]any{
-		"jsonrpc": "2.0",
-		"id":      2,
-		"method":  grokBillingMethod,
-		"params":  map[string]any{},
-	}); err != nil {
-		return GrokUsageReport{}, err
-	}
-	billing, err := s.readResult(2)
+	billing, err := s.request(2, grokBillingMethod, map[string]any{})
 	if err != nil {
 		return GrokUsageReport{}, err
 	}
 	return GrokUsageParse(billing)
+}
+
+// Billing omits the principal. Ask the same agent which login it selected
+// instead of guessing from the grants in auth.json.
+func (s *grokUsageSession) accountIdentityHash() *string {
+	info, err := s.request(3, "_x.ai/auth/info", map[string]any{})
+	if err != nil {
+		return nil
+	}
+	return accountIdentityHashAt(info, core.HarnessKindGrok, "/principalId", "/email")
+}
+
+func (s *grokUsageSession) request(id uint64, method string, params any) (any, error) {
+	if err := s.writeMessage(map[string]any{
+		"jsonrpc": "2.0",
+		"id":      id,
+		"method":  method,
+		"params":  params,
+	}); err != nil {
+		return nil, err
+	}
+	return s.readResult(id)
 }
 
 func (s *grokUsageSession) writeMessage(message any) error {

@@ -2295,8 +2295,8 @@ func TestReserveResumeContainerCapacityClampsToTheAdmissionSample(t *testing.T) 
 	resumeSaveSession(t, &session)
 	state := testRuntimeStateFollowingStore(t)
 
-	if limits := state.containerHostLimits(&config, "podman"); limits != nil {
-		t.Fatalf("published limits = %+v, want none before the feed is set", limits)
+	if _, usage, _ := state.containerHost(&config, "podman"); usage != nil {
+		t.Fatalf("published usage = %+v, want none before the feed is set", usage)
 	}
 	target := core.DeploymentCapacityTarget{
 		ID:        "local",
