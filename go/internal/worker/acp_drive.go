@@ -267,9 +267,7 @@ func driveWithTerminals(ctx context.Context, transport ByteStreams, spec LaunchS
 	}
 	done := make(chan driven, 1)
 	go func() {
-		restart, err := driveConnection(bridgeCtx, connection, &spec, requests, events, driver.terminals, driver.pending,
-			driver.planSlot, opened, driver.agentOutputCount, driver.lastAgentMessage, driver.liveHistoryEnabled,
-			driver.nativeSessionUsed, sessionOpen, driver.grokUsage, boundary)
+		restart, err := driver.driveConnection(connection, requests, opened, sessionOpen, boundary)
 		done <- driven{restart: restart, err: err}
 	}()
 	var outcome driven
@@ -1371,6 +1369,10 @@ func (d *bridgeDriver) sessionUpdate(notification RawSessionNotification) error 
 	}
 	spec.StepClock.Observe(&update)
 	d.toolContent.observe(sessionID, &update)
+	return d.relayUpdate(update, sessionID)
+}
+
+func (d *bridgeDriver) relayUpdate(update schema.SessionUpdate, sessionID string) error {
 	if !sessionUpdateIsRelayVisible(&update, d.liveToolCalls, sessionID) {
 		return nil
 	}
@@ -2180,15 +2182,13 @@ func promptReturnedWithoutUpdates(stopReason schema.StopReason, updatesBefore, u
 	return stopReason == schema.StopReasonEndTurn && updatesBefore == updatesAfter
 }
 
-func driveConnection(ctx context.Context, connection *acp.Connection, spec *LaunchSpec, requests *async.MpscReceiver[CommandRequest], events *RuntimeEventSender, terminals *TerminalRegistry, pendingElicitations *PendingElicitations, planImplementationSlot *PlanImplementationSlot, opened *Shared[*OpenedSession], agentOutputCount *AgentOutputCount, lastAgentMessage *LastAgentMessage, liveHistoryEnabled *atomic.Bool, nativeSessionUsed *atomic.Bool, sessionOpen BridgeSessionOpen, grokUsage *Collector, boundary *responseTap) (SessionRestart, error) {
+func (d *bridgeDriver) driveConnection(connection *acp.Connection, requests *async.MpscReceiver[CommandRequest], opened *Shared[*OpenedSession], sessionOpen BridgeSessionOpen, boundary *responseTap) (SessionRestart, error) {
 	// Terminals belong to the connection. However the session ends —
 	// closed, failed, or with its command channel dropped — their process
 	// groups must not outlive it.
-	restart, err := serveSession(ctx, connection, spec, requests, events, terminals, pendingElicitations,
-		planImplementationSlot, opened, agentOutputCount, lastAgentMessage, liveHistoryEnabled,
-		nativeSessionUsed, sessionOpen, grokUsage, boundary)
-	pendingElicitations.close()
-	terminals.Shutdown(context.WithoutCancel(ctx))
+	restart, err := d.serveSession(connection, requests, opened, sessionOpen, boundary)
+	d.pending.close()
+	d.terminals.Shutdown(context.WithoutCancel(d.bridgeCtx))
 	return restart, err
 }
 

@@ -18483,6 +18483,11 @@
         "internal/setup/doctor.go"
       ]
     },
+    "Some Codex tool results could not be read from the session rollout.": {
+      "in": [
+        "internal/worker/acp_session.go"
+      ]
+    },
     "Some attachments from an interrupted turn could not be recovered. Please send them again.": {
       "in": [
         "internal/controller/controller_resume_repair.go"

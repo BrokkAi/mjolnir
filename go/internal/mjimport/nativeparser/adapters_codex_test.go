@@ -11,6 +11,8 @@ import (
 	"testing"
 
 	"github.com/BrokkAi/acp-go/jsonvalue"
+
+	"github.com/BrokkAi/mjolnir/go/internal/transcript"
 )
 
 // codexObj is a JSON object literal. Rust's `json!` builds a serde_json Map
@@ -696,5 +698,154 @@ func TestACompressedRolloutKeepsTheConversationInBetween(t *testing.T) {
 	}
 	if got := text(RoleAssistant); !reflect.DeepEqual(got, answers) {
 		t.Fatalf("got %q", got)
+	}
+}
+
+// A completed response item can still report a failed patch. Results arrive
+// as siblings and may be interleaved with other tools.
+func TestCodexCustomPatchResultsInImportedHistory(t *testing.T) {
+	const rejected = "patch rejected by user"
+	const failure = "apply_patch verification failed: missing context in a.go"
+	const success = "Success. Updated the following files:\nM b.go\n"
+	call := func(id, path string) codexObj {
+		return codexObj{"type": "response_item", "payload": codexObj{
+			"type": "custom_tool_call", "name": "apply_patch", "status": "completed",
+			"id": "item-" + id, "call_id": id,
+			"input": "*** Begin Patch\n*** Update File: " + path + "\n@@\n-old\n+new\n*** End Patch",
+		}}
+	}
+	file := filepath.Join(t.TempDir(), "rollout-2026-10-01T00-00-00-abc.jsonl")
+	codexWriteRollout(t, file, []codexObj{
+		call("first", "a.go"),
+		{"type": "response_item", "payload": codexObj{"type": "function_call", "name": "shell", "call_id": "log", "arguments": `{"cmd":"cat log"}`}},
+		call("second", "b.go"),
+		{"type": "response_item", "payload": codexObj{"type": "custom_tool_call_output", "call_id": "second", "output": codexJSON(t, codexObj{"output": success, "metadata": codexObj{"exit_code": 0}})}},
+		{"type": "response_item", "payload": codexObj{"type": "function_call_output", "call_id": "log", "output": failure}},
+		{"type": "response_item", "payload": codexObj{"type": "custom_tool_call_output", "call_id": "first", "output": failure + "\nold"}},
+		{"type": "response_item", "payload": codexObj{"type": "custom_tool_call", "name": "apply_patch", "call_id": "reject", "input": "*** Begin Patch"}},
+		{"type": "response_item", "payload": codexObj{"type": "custom_tool_call_output", "call_id": "reject", "output": rejected}},
+		{"type": "response_item", "payload": codexObj{"type": "custom_tool_call", "name": "mj-agents.send_message", "call_id": "private", "input": "{}"}},
+		{"type": "response_item", "payload": codexObj{"type": "custom_tool_call_output", "call_id": "private", "output": "private result"}},
+	})
+	session := codexParse(t, file)
+	FoldToolParts(session)
+	want := []struct {
+		name, output, status, snippet string
+	}{
+		{"apply_patch", failure + "\nold", "failed", failure},
+		{"shell", failure, "completed", ""},
+		{"apply_patch", success, "completed", ""},
+		{"apply_patch", rejected, "failed", rejected},
+		{"mj-agents.send_message", "private result", "completed", ""},
+	}
+	if len(session.Messages) != len(want) {
+		t.Fatalf("expected one message per call, got %v", session.Messages)
+	}
+	for i, expected := range want {
+		event, ok := session.Messages[i].Tool.(*ToolEventSummary)
+		if !ok || event.Summary.Name != expected.name || event.Summary.Output == nil || *event.Summary.Output != expected.output {
+			t.Fatalf("call %d: got %+v, want %s output %q", i, event, expected.name, expected.output)
+		}
+		tool, err := event.Summary.CompactNativeTool(i)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !tool.Presentation.DetailTrimmed {
+			t.Errorf("call %d: omitted input must remain marked trimmed", i)
+		}
+		decoded, err := tool.Call.Decode()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if expected.name == "apply_patch" {
+			if transcript.ToolOutput(&decoded, nil) != expected.output {
+				t.Errorf("call %d: expected exact patch output in %s", i, tool.Call.Value())
+			}
+		} else if len(decoded.RawOutput) != 0 || len(decoded.Content) != 0 {
+			t.Errorf("call %d: unexpected content in %s", i, tool.Call.Value())
+		}
+		if status, _ := tool.Call.RawStatus(); status != expected.status {
+			t.Errorf("call %d: status %q, want %q", i, status, expected.status)
+		}
+		if snippet := tool.Presentation.ErrorSnippet; codexDeref(snippet) != expected.snippet {
+			t.Errorf("call %d: snippet %q, want %q", i, codexDeref(snippet), expected.snippet)
+		}
+	}
+}
+
+func TestCodexRollout(t *testing.T) {
+	home := t.TempDir()
+	dir := filepath.Join(home, "sessions")
+	if err := os.Mkdir(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, "rollout-date-thread_rolloutid.jsonl")
+	const header = `{"type":"session_meta","payload":{"id":"thread"}}` + "\n"
+	const pair = `{"type":"response_item","payload":{"type":"custom_tool_call","name":"exec","call_id":"abc","input":"await tools.exec_command({cmd:\"pwd\"})"}}
+{"type":"response_item","payload":{"type":"custom_tool_call_output","call_id":"abc","output":"Exit code: 1\nOutput:\nfailed"}}
+`
+	write := func(data string) {
+		t.Helper()
+		if err := os.WriteFile(path, []byte(data), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var r CodexRollout
+	begin := func() {
+		t.Helper()
+		if err := r.Begin(home, "thread"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	check := func(id string) {
+		t.Helper()
+		calls, err := r.Results(t.Context())
+		if err != nil || len(calls) != 1 || calls[0].Title != "exec" || string(calls[0].ToolCallID) != id || *calls[0].Status != "failed" || string(calls[0].RawOutput) != `{"output":"failed","type":"custom_tool_call_output"}` {
+			t.Fatalf("got %+v, %v", calls, err)
+		}
+	}
+	begin()
+	if calls, err := r.Results(t.Context()); err != nil || len(calls) != 0 {
+		t.Fatalf("no rollout yet: expected no results or warning, got %+v %v", calls, err)
+	}
+	begin()
+	write(header + pair)
+	check("abc")
+	begin()
+	history := header + pair + strings.ReplaceAll(pair, "abc", "next") + strings.ReplaceAll(pair, "custom_tool_call", "function_call")
+	write(history)
+	check("next")
+	if r.before.Size() != int64(len(history)) {
+		t.Fatalf("cursor at %d, want %d", r.before.Size(), len(history))
+	}
+	begin()
+	history += `{"type":"response_item","payload":{"type":"custom_tool_call_output","output":[{"type":"input_text","text":"Script failed\nWall time 0s\nOutput:\nverification failed"}]}}
+`
+	write(history)
+	if calls, err := r.Results(t.Context()); err != nil || len(calls) != 1 || calls[0].ToolCallID == "" || *calls[0].Status != "failed" || !strings.Contains(string(calls[0].RawOutput), "verification failed") {
+		t.Fatalf("lost anonymous script failure: %+v %v", calls, err)
+	}
+	begin()
+	write(history +
+		strings.ReplaceAll(pair, "failed", strings.Repeat("x", maxToolOutputBytes+1)) + "{broken}\n")
+	if calls, err := r.Results(t.Context()); err == nil || len(calls) != 1 || !strings.Contains(string(calls[0].RawOutput), "output bytes omitted") {
+		t.Fatalf("expected a marked partial result and a damaged-record warning, got %d results, %v", len(calls), err)
+	}
+	begin()
+	write(header)
+	if calls, err := r.Results(t.Context()); err == nil || len(calls) != 0 {
+		t.Fatalf("truncated: %+v %v", calls, err)
+	}
+	begin()
+	if err := os.Rename(path, path+".old"); err != nil {
+		t.Fatal(err)
+	}
+	write(header + pair)
+	if calls, err := r.Results(t.Context()); err == nil || len(calls) != 0 {
+		t.Fatalf("replaced: %+v %v", calls, err)
+	}
+	write(strings.Replace(header, "thread", "other", 1) + pair)
+	if err := r.Begin(home, "thread"); err == nil {
+		t.Fatal("accepted another thread")
 	}
 }

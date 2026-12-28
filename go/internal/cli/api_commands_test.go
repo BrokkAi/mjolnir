@@ -27,6 +27,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/checkpoint"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/mjimport/nativeparser"
 	"github.com/BrokkAi/mjolnir/go/internal/server"
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 	"github.com/BrokkAi/mjolnir/go/internal/setup"
@@ -3119,5 +3120,63 @@ func TestExportDecodesNoticesWithoutLosingTheDownload(t *testing.T) {
 				t.Fatalf("got %q, notice %v, want bundle bytes and %q", got.bytes, got.notice, tc.want)
 			}
 		})
+	}
+}
+
+func TestTranscriptRoleToolPrintsImportedCodexPatchFailure(t *testing.T) {
+	const failure = "apply_patch verification failed: Failed to find expected lines in demo.go"
+	path := filepath.Join(t.TempDir(), "rollout.jsonl")
+	rollout := `{"type":"session_meta","payload":{"id":"sample","cwd":"/repo"}}
+{"type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"fix demo"}]}}
+{"type":"response_item","payload":{"type":"custom_tool_call","name":"apply_patch","call_id":"patch","input":"*** Begin Patch\n*** Update File: demo.go\n@@\n-old\n+new\n*** End Patch"}}
+{"type":"response_item","payload":{"type":"custom_tool_call_output","call_id":"patch","output":"` + failure + `"}}
+`
+	if err := os.WriteFile(path, []byte(rollout), 0600); err != nil {
+		t.Fatal(err)
+	}
+	session, err := nativeparser.ParseHistory(t.Context(), nativeparser.CodexDefault(), path, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if session == nil || len(session.Messages) != 2 {
+		t.Fatalf("expected a prompt and a folded tool call, got %+v", session)
+	}
+	event, ok := session.Messages[1].Tool.(*nativeparser.ToolEventSummary)
+	if !ok {
+		t.Fatalf("expected tool summary, got %T", session.Messages[1].Tool)
+	}
+	body, err := event.Summary.CompactNativeTool(1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	page := server.TranscriptResponse{SessionID: "s1", Execution: core.MaterializedExecutionStateIdle{}, Items: []server.TranscriptItemView{
+		{StableID: "tool:import-1", Seq: 2, Role: "tool", Body: body, ToolDetailTrimmed: core.TranscriptBodyDetailTrimmed(body)},
+	}}
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /api/v1/sessions/s1/transcript", func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.RawQuery != "role=tool" {
+			t.Errorf("unexpected transcript query %q", r.URL.RawQuery)
+		}
+		w.Header().Set("content-type", "application/json")
+		if err := json.NewEncoder(w).Encode(page); err != nil {
+			t.Error(err)
+		}
+	})
+	daemon := httptest.NewServer(withAPIVersion(mux))
+	defer daemon.Close()
+	api, err := newAPIClient(daemon.URL, "test-token")
+	if err != nil {
+		t.Fatal(err)
+	}
+	args := mustParse(t, "transcript", "--session", "s1", "--role", "tool").(commandTranscript).args
+	roles, err := requestedTranscriptRoles(&args)
+	if err != nil {
+		t.Fatal(err)
+	}
+	printed := captureStdout(t, func() error {
+		return printTranscript(t.Context(), api, args, roles)
+	})
+	if !strings.Contains(printed, "[2] tool") || !strings.Contains(printed, failure) {
+		t.Fatalf("missing patch failure in transcript: %q", printed)
 	}
 }

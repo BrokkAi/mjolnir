@@ -5287,3 +5287,68 @@ func checkGhShellTerminal(t *testing.T, provisional bool) {
 		}
 	}
 }
+
+func TestProjectedCodexPatchFailureDrawnOnceThroughRetention(t *testing.T) {
+	const failure = "apply_patch verification failed: Failed to find expected lines in demo.go"
+	for _, source := range []string{"content", "rawOutput.error"} {
+		t.Run(source, func(t *testing.T) {
+			session := core.MaterializedSessionEmpty("session-1")
+			projectionApplyObservation(t, &session, projectionToolCall(schema.ToolCall{
+				ToolCallID: "patch", Title: "apply_patch", Kind: new(schema.ToolKindEdit),
+				Status: projectionStatus(schema.ToolCallStatusInProgress),
+			}))
+			update := schema.ToolCallUpdate{ToolCallID: "patch", Status: projectionStatus(schema.ToolCallStatusFailed)}
+			if source == "content" {
+				update.Content = []schema.ToolCallContent{{
+					Kind:    schema.ToolCallContentKindContent,
+					Content: &schema.Content{Content: textBlock(failure)},
+				}}
+			} else {
+				update.RawOutput = transcriptTestJSON(map[string]string{"error": failure})
+			}
+			projectionApplyObservation(t, &session, projectionToolCallUpdate(update))
+			if len(session.Transcript) != 1 {
+				t.Fatalf("got %d items, want one patch call", len(session.Transcript))
+			}
+			item := session.Transcript[0]
+			for _, compact := range []bool{false, true} {
+				if compact && !CompactToolCallForRetention(&item.Body) {
+					t.Fatal("patch call was not compacted")
+				}
+				tool, ok := item.Body.(core.TranscriptBodyTool)
+				if !ok || tool.Call.TypedStatus() != acp.ToolCallStatusFailed {
+					t.Fatalf("compact=%t expected a failed tool, got %#v", compact, item.Body)
+				}
+				if compact && (tool.Presentation == nil || tool.Presentation.ErrorSnippet == nil || *tool.Presentation.ErrorSnippet != failure) {
+					t.Errorf("missing retained failure in %#v", tool.Presentation)
+				}
+				if text := TranscriptItemDrawnText(item); strings.Count(text, failure) != 1 {
+					t.Errorf("compact=%t expected one patch failure in %q", compact, text)
+				}
+			}
+		})
+	}
+}
+
+func TestCodexPatchResultPreservesDiffAndOutput(t *testing.T) {
+	session := core.MaterializedSessionEmpty("session-1")
+	const success = "Success. Updated the following files:\nM demo.go"
+	projectionApplyObservation(t, &session, projectionToolCall(schema.ToolCall{
+		ToolCallID: "edit", Title: "Editing files", Kind: new(schema.ToolKindEdit),
+		Status:  projectionStatus(schema.ToolCallStatusCompleted),
+		Content: []schema.ToolCallContent{{Kind: schema.ToolCallContentKindDiff, Diff: &schema.Diff{Path: "demo.go", NewText: "new"}}},
+	}))
+	projectionApplyObservation(t, &session, projectionToolCallUpdate(schema.ToolCallUpdate{
+		ToolCallID: "edit", RawOutput: transcriptTestJSON(map[string]string{"type": "custom_tool_call_output", "output": success}),
+	}))
+	item := session.Transcript[0]
+	for _, compact := range []bool{false, true} {
+		if compact && !CompactToolCallForRetention(&item.Body) {
+			t.Fatal("expected compaction")
+		}
+		call, err := item.Body.(core.TranscriptBodyTool).Call.Decode()
+		if err != nil || len(call.Content) == 0 || call.Content[0].Diff == nil || strings.Count(TranscriptItemDrawnText(item), success) != 1 {
+			t.Fatalf("compact=%t: lost diff or result: %+v %v, %q", compact, call, err, TranscriptItemDrawnText(item))
+		}
+	}
+}

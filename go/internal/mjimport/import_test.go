@@ -23,6 +23,7 @@ import (
 
 	"github.com/BrokkAi/mjolnir/go/internal/checkpoint"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/transcript"
 )
 
 func importTestContainerTemplate() core.ContainerTemplate {
@@ -2160,5 +2161,36 @@ func TestHistoryAdoptionPreservesCompactNativeTools(t *testing.T) {
 	raw, err := json.Marshal(tools)
 	if err != nil || strings.Contains(string(raw), "never-save") || strings.Contains(string(raw), "unwanted raw body") || !strings.Contains(string(tools[1].Presentation.RetainedParams), brief) || tools[0].Presentation.CommandPreview == nil || *tools[0].Presentation.CommandPreview != "cargo test" {
 		t.Fatalf("unexpected tools %s: %v", raw, err)
+	}
+}
+
+func TestCodexCustomOutputsSurviveAdoption(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "rollout.jsonl")
+	importTestWrite(t, path, fmt.Sprintf(`{"type":"session_meta","payload":{"id":"sample","history_mode":"paginated","cwd":%q}}
+{"type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"fix demo"}]}}
+{"type":"response_item","payload":{"type":"custom_tool_call","name":"apply_patch","call_id":"bad","input":"*** Begin Patch\n*** Update File: demo.go\n@@\n-old\n+new\n*** End Patch"}}
+{"type":"response_item","payload":{"type":"custom_tool_call_output","call_id":"bad","output":"apply_patch verification failed: could not find\nold"}}
+{"type":"response_item","payload":{"type":"custom_tool_call","name":"apply_patch","call_id":"good","input":"*** Begin Patch\n*** Add File: a.go\n+new\n*** End Patch"}}
+{"type":"response_item","payload":{"type":"custom_tool_call_output","call_id":"good","output":[{"type":"input_text","text":"Success. Updated the following files:\nA a.go"}]}}
+{"type":"response_item","payload":{"type":"custom_tool_call_output","call_id":"missing","output":"orphan result"}}
+`, t.TempDir()))
+	imported, err := ReadCodexTranscript(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var rows []string
+	for _, item := range imported.items {
+		if _, ok := item.Body.(core.TranscriptBodyTool); ok {
+			rows = append(rows, transcript.TranscriptItemDrawnText(item))
+		}
+	}
+	want := []string{"apply_patch verification failed: could not find\nold", "Success. Updated the following files:\nA a.go", "orphan result"}
+	if len(rows) != len(want) {
+		t.Fatalf("want one tool per result, got %q", rows)
+	}
+	for i, output := range want {
+		if strings.Count(rows[i], output) != 1 {
+			t.Errorf("row %d: want %q once, got %q", i, output, rows[i])
+		}
 	}
 }

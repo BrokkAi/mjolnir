@@ -224,6 +224,11 @@ func enrichSettledToolAt(body *core.TranscriptBody, createdAtMs, settledAtMs int
 	presentation.OutputLineCount = &lineCount
 	presentation.OutputIsError = &isError
 	presentation.ErrorSnippet = toolErrorSnippet(output, isError)
+	if isError && presentation.ErrorSnippet == nil {
+		if diagnostic := ToolErrorDetail(call.RawOutput); diagnostic != nil {
+			presentation.ErrorSnippet = toolErrorSnippet(*diagnostic, true)
+		}
+	}
 	presentation.FirstErrorLine = nil
 	presentation.EditSnippets = nil
 	presentation.ExitCode = outcome.ExitCode
@@ -355,9 +360,12 @@ func CompactToolCallForRetention(body *core.TranscriptBody) bool {
 			}
 		}
 		// serde_json's Map::remove under preserve_order is swap_remove.
-		for _, field := range []string{"rawInput", "rawOutput", "_meta"} {
-			object.SwapDelete(field)
+		object.SwapDelete("rawInput")
+		// A bounded native result may be the only record of a rejected patch.
+		if protected || jsonMember(jsonMember(object, "rawOutput"), "type") != "custom_tool_call_output" {
+			object.SwapDelete("rawOutput")
 		}
+		object.SwapDelete("_meta")
 		*value = object
 		member, ok := object.Get("content")
 		if !ok {
@@ -2169,6 +2177,13 @@ func ToolContentDetails(content []acp.ToolCallContent, terminalOutputs []core.Te
 		return d
 	}
 	details := []core.ToolDetail{}
+	if bytes.Contains(rawOutput, []byte(`"custom_tool_call_output"`)) {
+		if raw, err := jsonvalue.Parse(rawOutput); err == nil && jsonMember(raw, "type") == "custom_tool_call_output" {
+			if text, ok := transcriptGetString(raw, "output"); ok {
+				details = append(details, core.ToolDetail{Text: text})
+			}
+		}
+	}
 	var referenced []string
 	for _, item := range content {
 		var detail core.ToolDetail
@@ -2225,15 +2240,21 @@ func ToolContentDetails(content []acp.ToolCallContent, terminalOutputs []core.Te
 	return details
 }
 
-// toolTerminalDetails is what ToolContentDetails shows for the terminals a
-// call ran, without the call's text blocks and diffs: the flat text of a tool
-// row gives its summary instead of those, and must not drift from the tool
-// detail on what each terminal printed and how it ended.
-func toolTerminalDetails(call *acp.ToolCall, terminalOutputs []core.TerminalOutputRecord) []core.ToolDetail {
-	terminals := slices.DeleteFunc(slices.Clone(call.Content), func(item acp.ToolCallContent) bool {
-		return item.Terminal == nil
-	})
-	return ToolContentDetails(terminals, terminalOutputs, call.RawOutput, core.ToolStatusOf(toolCallStatus(call)))
+// Flat rows normally show the summary and terminals. An edit can report
+// its result as text alongside the diff. Native imports retain only bounded,
+// redacted results in their already trimmed calls.
+func flatToolDetails(call *acp.ToolCall, terminals []core.TerminalOutputRecord, p *core.ToolCallPresentation) []core.ToolDetail {
+	content := call.Content
+	if toolCallKind(call) != acp.ToolKindEdit {
+		content = slices.DeleteFunc(slices.Clone(content), func(item acp.ToolCallContent) bool {
+			return item.Terminal == nil
+		})
+	}
+	details := ToolContentDetails(content, terminals, call.RawOutput, core.ToolStatusOf(toolCallStatus(call)))
+	if len(details) == 0 && p.ErrorSnippet != nil {
+		return []core.ToolDetail{{Text: *p.ErrorSnippet}}
+	}
+	return details
 }
 
 // ToolErrorDetail reads a textual diagnostic from an ACP provider-specific
@@ -2757,11 +2778,12 @@ func transcriptItemText(item *core.TranscriptItem, outputs *core.TerminalOutputs
 			return InvalidToolCallWords.In(l)
 		}
 		terminals := outputs.ForTool(item.StableID)
-		text := MaterializedToolCallPresentationWithTerminals(body.Presentation, &call, terminals).Summary
+		presentation := MaterializedToolCallPresentationWithTerminals(body.Presentation, &call, terminals)
+		text := presentation.Summary
 		if core.VisibleTextBlank(text) {
 			text = call.Title
 		}
-		for _, detail := range toolTerminalDetails(&call, terminals) {
+		for _, detail := range flatToolDetails(&call, terminals, &presentation) {
 			if line := detail.Message().In(l); line != "" {
 				text += "\n" + line
 			}

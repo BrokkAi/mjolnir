@@ -3,8 +3,12 @@
 package nativeparser
 
 import (
+	"bufio"
 	"context"
 	"crypto/sha256"
+	"errors"
+	"fmt"
+	"io"
 	"io/fs"
 	"iter"
 	"os"
@@ -17,6 +21,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/BrokkAi/acp-go/jsonvalue"
+	"github.com/BrokkAi/acp-go/schema"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
@@ -423,10 +428,187 @@ func (a *Codex) Parse(path string) (*Session, error) {
 	return parseFile(context.Background(), a, path)
 }
 
+// CodexRollout tracks one worker's prompt at a time. Results consumes Begin.
+type CodexRollout struct {
+	home, thread, path string
+	before             fs.FileInfo
+	active             bool
+}
+
+func (r *CodexRollout) discover() error {
+	found := CodexInHome(r.home).Discover()
+	if found.HadError {
+		return errors.New("incomplete Codex rollout discovery")
+	}
+	for _, path := range found.Files {
+		stem, ok := strings.CutSuffix(filepath.Base(path), ".jsonl")
+		if !ok {
+			continue
+		}
+		base, _, _ := strings.Cut(stem, "_")
+		if !strings.HasSuffix(base, "-"+r.thread) {
+			continue
+		}
+		if r.path != "" {
+			return errors.New("ambiguous Codex rollout")
+		}
+		r.path = path
+	}
+	return nil
+}
+
+func (r *CodexRollout) validate(f *os.File) error {
+	line, err := bufio.NewReader(f).ReadString('\n')
+	if err != nil && err != io.EOF {
+		return err
+	}
+	v, _ := jsParse(line)
+	if id, ok := codexHeaderID(v); !ok || id != r.thread {
+		return errors.New("Codex rollout session_meta mismatch")
+	}
+	return nil
+}
+
+// Begin snapshots EOF. Codex may create the file during the first prompt.
+func (r *CodexRollout) Begin(home, threadID string) error {
+	path, previous := r.path, r.before
+	if home != r.home || threadID != r.thread {
+		path, previous = "", nil
+	}
+	*r = CodexRollout{home: home, thread: threadID, path: path}
+	if home == "" || threadID == "" {
+		return errors.New("missing Codex home or thread ID")
+	}
+	if path == "" {
+		if err := r.discover(); err != nil {
+			r.path = ""
+			return err
+		}
+	}
+	if r.path != "" {
+		f, err := os.Open(r.path)
+		if err != nil {
+			r.path = ""
+			return err
+		}
+		defer f.Close() //nolint:errcheck // read-only
+		if r.before, err = f.Stat(); err != nil {
+			return err
+		}
+		if r.before.Size() > 0 && (previous == nil || previous.Size() == 0 || !os.SameFile(previous, r.before)) {
+			if err := r.validate(f); err != nil {
+				r.before = nil
+				return err
+			}
+		}
+	}
+	r.active = true
+	return nil
+}
+
+// Results reads only the prompt's byte range through the importer's decoder.
+// Ephemeral threads may never create a rollout. Once discovered, a missing
+// file is a read error.
+func (r *CodexRollout) Results(ctx context.Context) ([]schema.ToolCall, error) {
+	if !r.active {
+		return nil, nil
+	}
+	r.active = false
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if r.path == "" {
+		if err := r.discover(); err != nil {
+			r.path = ""
+			return nil, err
+		}
+		if r.path == "" {
+			return nil, nil
+		}
+	}
+	f, err := os.Open(r.path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close() //nolint:errcheck // read-only
+	now, err := f.Stat()
+	if err != nil {
+		return nil, err
+	}
+	var start int64
+	if r.before != nil {
+		start = r.before.Size()
+		if !os.SameFile(r.before, now) || now.Size() < start {
+			r.before = nil
+			return nil, errors.New("Codex rollout replaced or truncated")
+		}
+	}
+	if start == 0 {
+		if err := r.validate(f); err != nil {
+			return nil, err
+		}
+	}
+	lines := func(yield func(string) bool) {
+		reader := bufio.NewReader(io.NewSectionReader(f, start, now.Size()-start))
+		for err == nil {
+			if err = ctx.Err(); err != nil {
+				return
+			}
+			line, readErr := reader.ReadString('\n')
+			if readErr != nil && readErr != io.EOF {
+				err = readErr
+				return
+			}
+			if len(line) > 0 && !yield(line) {
+				return
+			}
+			if readErr == io.EOF {
+				return
+			}
+		}
+	}
+	session := CodexInHome(r.home).readLines(r.path, lines, true)
+	if err != nil {
+		return nil, err
+	}
+	r.before = now
+	FoldToolParts(session)
+	var calls []schema.ToolCall
+	for i, m := range session.Messages {
+		event, ok := m.Tool.(*ToolEventSummary)
+		if !ok {
+			continue
+		}
+		s := &event.Summary
+		if !s.retainOutput {
+			continue
+		}
+		id := codexDeref(s.resultID)
+		if id == "" {
+			id = fmt.Sprintf("codex-result-%d-%d", start, i)
+		}
+		call, _, err := s.compactCall(schema.ToolCallId(id))
+		if err != nil {
+			return nil, err
+		}
+		if call.RawOutput != nil {
+			calls = append(calls, call)
+		}
+	}
+	if session.Incomplete {
+		return calls, errors.New("unreadable record in Codex rollout")
+	}
+	return calls, nil
+}
+
 func (a *Codex) readTranscript(path string, input *transcriptInput) (*Session, error) {
+	return a.readLines(path, input.stream(path), false), nil
+}
+
+func (a *Codex) readLines(path string, lines iter.Seq[string], customOnly bool) *Session {
 	var messages []Message
 	evidence := &codexEvidence{patches: newCodexPatches()}
-	lines := input.stream(path)
+
 	mirrors := newCodexMirrors()
 	// An MCP call's failure is stated only in its `mcp_tool_call_end` event;
 	// the `function_call_output` carries the text alone.
@@ -443,7 +625,12 @@ func (a *Codex) readTranscript(path string, input *transcriptInput) (*Session, e
 	// Some rollouts record an MCP call only as its end event. Those are
 	// indexed from the event, unless a `function_call` already stands for
 	// the same call - by id, or by identical arguments under another id.
-	functionCallIDs, functionCallArgs, mcpServerByCallID := codexFunctionCalls(lines)
+	var functionCallIDs map[string]bool
+	var functionCallArgs map[[32]byte]bool
+	var mcpServerByCallID map[string]string
+	if !customOnly {
+		functionCallIDs, functionCallArgs, mcpServerByCallID = codexFunctionCalls(lines)
+	}
 
 	for line := range lines {
 		v, ok := evidence.readRecord(line)
@@ -451,6 +638,14 @@ func (a *Codex) readTranscript(path string, input *transcriptInput) (*Session, e
 			continue
 		}
 
+		if customOnly {
+			// ACP already owns dialogue and ordinary tools. Keep only the
+			// enclosing script result, distinct from any nested commands.
+			kind := jsStrOr(jsPath(v, "payload", "type"))
+			if kind != "custom_tool_call" && kind != "custom_tool_call_output" {
+				continue
+			}
+		}
 		var ts *time.Time
 		if text, ok := jsStr(jsIndex(v, "timestamp")); ok {
 			if parsed, ok := parseTS(text); ok {
@@ -487,7 +682,7 @@ func (a *Codex) readTranscript(path string, input *transcriptInput) (*Session, e
 		switch jsStrOr(jsIndex(v, "type")) {
 		case "response_item":
 			payload := jsIndex(v, "payload")
-			switch jsStrOr(jsIndex(payload, "type")) {
+			switch kind := jsStrOr(jsIndex(payload, "type")); kind {
 			case "function_call":
 				var args any
 				if rawArgs, ok := jsStr(jsIndex(payload, "arguments")); ok {
@@ -521,7 +716,9 @@ func (a *Codex) readTranscript(path string, input *transcriptInput) (*Session, e
 				input := jsStrOr(jsIndex(payload, "input"))
 				var name string
 				var args any
-				if strings.Contains(input, "*** Begin Patch") {
+				if customOnly {
+					name = jsStrOr(jsIndex(payload, "name"))
+				} else if strings.Contains(input, "*** Begin Patch") {
 					_, after, _ := strings.Cut(input, "*** Begin Patch")
 					patch := strings.ReplaceAll("*** Begin Patch"+after, "\\n", "\n")
 					name, args = "apply_patch", jsonvalue.Object{{Key: "patch", Value: patch}}
@@ -547,10 +744,21 @@ func (a *Codex) readTranscript(path string, input *transcriptInput) (*Session, e
 				if value, ok := jsGet(payload, "output"); ok {
 					output, isError = codexUnwrapOutputValue(value)
 				}
+				custom := kind == "custom_tool_call_output"
+				if custom {
+					// Live and adopted transcripts show this text directly.
+					output = capBytes(Redact(output), maxToolOutputBytes)
+					if output == "" {
+						output = "[no text in Codex tool result]"
+					}
+				} else {
+					output = boundedRedactedOutput(output)
+				}
 				messages = append(messages, NewToolResultMessage(ts, ToolResult{
-					CallID:  codexCallID(payload),
-					Text:    boundedRedactedOutput(output),
-					IsError: isError,
+					retainOutput: custom,
+					CallID:       codexCallID(payload),
+					Text:         output,
+					IsError:      isError,
 				}))
 			default:
 				// Reasoning and other rollout bookkeeping are not user
@@ -608,13 +816,13 @@ func (a *Codex) readTranscript(path string, input *transcriptInput) (*Session, e
 	}
 
 	for i := range messages {
-		part, ok := messages[i].Tool.(*ToolEventPart)
-		if !ok {
+		result, ok := toolPartResult(&messages[i])
+		if !ok || result.CallID == nil {
 			continue
 		}
-		if result, ok := part.Part.(ToolPartResult); ok && result.Result.CallID != nil && failedMCPCalls[*result.Result.CallID] {
-			result.Result.IsError = true
-			messages[i].Tool = &ToolEventPart{Part: result}
+		if failedMCPCalls[*result.CallID] || evidence.patches.failed[*result.CallID] {
+			result.IsError = true
+			messages[i].Tool = &ToolEventPart{Part: ToolPartResult{Result: result}}
 		}
 	}
 	title := titleFromMessages(messages)
@@ -639,7 +847,7 @@ func (a *Codex) readTranscript(path string, input *transcriptInput) (*Session, e
 		RawCwd:                 evidence.cwd,
 		OperationalEditedPaths: operationalEditedPaths,
 		CompactedPrefix:        evidence.compactedPrefix,
-	}, nil
+	}
 }
 
 func codexDeref(text *string) string {
@@ -1220,20 +1428,28 @@ func newCodexPatches() *codexPatches {
 func (p *codexPatches) call(payload any) {
 	var paths []string
 	codexTouchedBy(payload, &paths)
+	id := codexCallID(payload)
+	// A malformed direct patch can fail before it names any files.
+	direct := codexEqStr(jsIndex(payload, "name"), "apply_patch")
+	if id != nil && direct {
+		p.single[*id] = true
+	}
 	if len(paths) == 0 {
 		return
 	}
-	id := codexCallID(payload)
+	p.calls = append(p.calls, codexPatchCall{id: id, paths: paths})
+	if id == nil || direct {
+		return
+	}
 	text := ""
 	if value, ok := jsGet(payload, "input"); ok {
 		text, _ = jsStr(value)
 	} else if value, ok := jsGet(payload, "arguments"); ok {
 		text, _ = jsStr(value)
 	}
-	if id != nil && strings.Count(text, "*** Begin Patch") == 1 {
-		p.single[*id] = codexEqStr(jsIndex(payload, "name"), "apply_patch")
+	if strings.Count(text, "*** Begin Patch") == 1 {
+		p.single[*id] = false
 	}
-	p.calls = append(p.calls, codexPatchCall{id: id, paths: paths})
 }
 
 // result: a script or shell command can fail after its patch applied, or
@@ -1384,7 +1600,9 @@ func codexUnwrapOutputValue(output any) (string, bool) {
 			}
 			if strings.HasPrefix(text, "Script completed\n") || strings.HasPrefix(text, "Script failed") {
 				isError = isError || strings.HasPrefix(text, "Script failed")
-				continue
+				if _, rest, found := strings.Cut(text, "\nOutput:\n"); found {
+					text = rest
+				}
 			}
 			chunk, chunkError := codexUnwrapOutput(text)
 			isError = isError || chunkError

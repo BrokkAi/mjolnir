@@ -24,6 +24,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/l10n"
+	"github.com/BrokkAi/mjolnir/go/internal/mjimport/nativeparser"
 )
 
 // promptAnswer is a `session/prompt` response as the unstable schema reads
@@ -456,6 +457,8 @@ func stopReasonDebug(reason schema.StopReason) string {
 
 // servedSession is the state serveSession's command loop owns.
 type servedSession struct {
+	driver            *bridgeDriver
+	rollout           nativeparser.CodexRollout
 	ctx               context.Context
 	connection        *acp.Connection
 	boundary          *responseTap
@@ -508,7 +511,10 @@ func (s *servedSession) sessionModesConfigured() error {
 	return s.emit(core.RuntimeEventSessionModesConfigured{Modes: cloneModes(s.modes)})
 }
 
-func serveSession(ctx context.Context, connection *acp.Connection, spec *LaunchSpec, requests *async.MpscReceiver[CommandRequest], events *RuntimeEventSender, terminals *TerminalRegistry, pendingElicitations *PendingElicitations, planImplementationSlot *PlanImplementationSlot, opened *Shared[*OpenedSession], agentOutputCount *AgentOutputCount, lastAgentMessage *LastAgentMessage, liveHistoryEnabled *atomic.Bool, nativeSessionUsed *atomic.Bool, sessionOpen BridgeSessionOpen, grokUsage *Collector, boundary *responseTap) (SessionRestart, error) {
+func (d *bridgeDriver) serveSession(connection *acp.Connection, requests *async.MpscReceiver[CommandRequest], opened *Shared[*OpenedSession], sessionOpen BridgeSessionOpen, boundary *responseTap) (SessionRestart, error) {
+	ctx, spec, events := d.bridgeCtx, d.spec, d.events
+	terminals, pendingElicitations, planImplementationSlot := d.terminals, d.pending, d.planSlot
+	liveHistoryEnabled, nativeSessionUsed := d.liveHistoryEnabled, d.nativeSessionUsed
 	emit := func(event core.RuntimeEvent) error { return emitRuntimeEvent(ctx, events, event) }
 	harness := spec.Harness
 	meta := jsonvalue.Object{
@@ -1109,6 +1115,7 @@ func serveSession(ctx context.Context, connection *acp.Connection, spec *LaunchS
 		unlock()
 	}
 	session := &servedSession{
+		driver:                  d,
 		ctx:                     ctx,
 		connection:              connection,
 		boundary:                boundary,
@@ -1119,9 +1126,9 @@ func serveSession(ctx context.Context, connection *acp.Connection, spec *LaunchS
 		pending:                 pendingElicitations,
 		planSlot:                planImplementationSlot,
 		opened:                  opened,
-		agentOutputCount:        agentOutputCount,
-		lastAgentMessage:        lastAgentMessage,
-		grokUsage:               grokUsage,
+		agentOutputCount:        d.agentOutputCount,
+		lastAgentMessage:        d.lastAgentMessage,
+		grokUsage:               d.grokUsage,
 		sessionID:               sessionID,
 		configOptions:           configOptions,
 		modes:                   modes,
@@ -2025,6 +2032,15 @@ func (s *servedSession) prompt(requestID string, prompt []schema.ContentBlock) (
 	if err := recordPromptUse(ctx, s.opened, s.events); err != nil {
 		return nil, true, err
 	}
+	if harness == core.HarnessKindCodex {
+		if home := spec.Environment[harness.HomeEnv()]; home != "" {
+			if err := s.rollout.Begin(home, string(s.sessionID)); err != nil {
+				if err := s.codexOutputWarning(err); err != nil {
+					return nil, true, err
+				}
+			}
+		}
+	}
 	promptStartedAt := time.Now()
 	// Publish the handoff before starting the prompt: the bridge may request
 	// plan approval as soon as the prompt is sent.
@@ -2443,6 +2459,11 @@ func (s *servedSession) prompt(requestID string, prompt []schema.ContentBlock) (
 			// still serve later prompts. A JSON-RPC error stays on this
 			// connection; a dead transport is recovered by runBridge via child
 			// exit or a protocol error after the session is open.
+			if harness == core.HarnessKindCodex {
+				if err := s.relayCodexResults(); err != nil {
+					return nil, true, err
+				}
+			}
 			finished, err := s.promptFinished(requestID, answer, askedToCompact, updatesBefore, bannersBefore, loginFingerprint, &accumulatedUsage)
 			if err != nil {
 				return nil, true, err
@@ -2810,6 +2831,38 @@ func (s *servedSession) resolveRunning(request CommandRequestResolveElicitation)
 		return answer, nil
 	}
 	return s.pending.resolve(request.ElicitationID, request.Response), nil
+}
+
+func (s *servedSession) codexOutputWarning(err error) error {
+	slog.Warn("Codex rollout tool results may be incomplete", "error", err)
+	return s.emit(core.RuntimeWarningOf(l10n.Msg("Some Codex tool results could not be read from the session rollout.")))
+}
+
+// codex-acp 1.16.0 drops raw response items. Verification can fail before
+// fileChange starts. For an announced edit, attach the result to its ID
+// without replacing its diff or promoting a failed status to completed.
+func (s *servedSession) relayCodexResults() error {
+	calls, readErr := s.rollout.Results(s.ctx)
+	for _, call := range calls {
+		live, unlock := s.driver.liveToolCalls.Lock()
+		_, exists := (*live)[string(call.ToolCallID)]
+		unlock()
+		update := schema.SessionUpdate{Kind: schema.SessionUpdateKindToolCall, ToolCall: &call}
+		if exists {
+			fields := &schema.ToolCallUpdate{ToolCallID: call.ToolCallID, RawOutput: call.RawOutput}
+			if *call.Status == schema.ToolCallStatusFailed {
+				fields.Status = call.Status
+			}
+			update = schema.SessionUpdate{Kind: schema.SessionUpdateKindToolCallUpdate, ToolCallUpdate: fields}
+		}
+		if err := s.driver.relayUpdate(update, string(s.sessionID)); err != nil {
+			return err
+		}
+	}
+	if readErr != nil {
+		return s.codexOutputWarning(readErr)
+	}
+	return nil
 }
 
 // promptFinished is the PromptFinished event of a prompt the harness

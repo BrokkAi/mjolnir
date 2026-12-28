@@ -96,16 +96,19 @@ type ToolCall struct {
 }
 
 type ToolResult struct {
-	CallID  *string
-	Text    string
-	IsError bool
+	retainOutput bool // Keep bounded, redacted Codex custom output in compact history.
+	CallID       *string
+	Text         string
+	IsError      bool
 }
 
 // ToolSummary is paired tool data retained in memory after its compact line
 // is rendered.
 type ToolSummary struct {
-	input *historyInput
-	Name  string
+	resultID     *string
+	retainOutput bool
+	input        *historyInput
+	Name         string
 	// Args is a JSON value in acp-go's jsonvalue representation.
 	Args   any
 	Output *string
