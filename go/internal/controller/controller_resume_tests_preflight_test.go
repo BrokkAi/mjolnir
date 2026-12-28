@@ -297,6 +297,9 @@ func TestRepositoryPreflightChecksIndependentSourcesConcurrentlyAndReceiptsAreSc
 			if command.Purpose == "check checkpoint base commit" {
 				barrier.wait()
 			}
+			if command.Purpose == "list checkpoint source commits" {
+				return core.CommandOutput{Stdout: []byte(strings.Repeat("a", 40) + "\n" + strings.Repeat("b", 40) + "\n")}, nil
+			}
 			return core.CommandOutput{Status: 0, Stdout: []byte{}, Stderr: []byte{}}, nil
 		}}
 
@@ -398,6 +401,9 @@ func TestRepositoryPreflightTokenFollowsActualFetch(t *testing.T) {
 				return ctlStr("test-token"), nil
 			}).Once()
 			executor := &ctlTestExecutor{execute: func(cmd *core.CommandSpec) (core.CommandOutput, error) {
+				if cmd.Purpose == "list checkpoint source commits" {
+					return core.CommandOutput{Stdout: []byte(strings.Repeat("a", 40) + "\n")}, nil
+				}
 				if cmd.Purpose == "check checkpoint base commit" {
 					fetches.Add(1)
 					url := tc.accepted
@@ -436,5 +442,30 @@ func TestRepositoryPreflightTokenFollowsActualFetch(t *testing.T) {
 				t.Fatalf("fetches %d, lookups %d, want %d and %d", fetches.Load(), lookups.Load(), tc.wantFetches, tc.wantLookups)
 			}
 		})
+	}
+}
+
+func TestRepositoryPreflightReportsRedactedFetchFailure(t *testing.T) {
+	token := "secret-token"
+	source := core.NetworkGitSource{FetchURL: "https://github.com/acme/widgets.git?key=secret-query"}
+	repo := core.ProjectRepository{ID: "widgets", Github: ctlStr("acme/widgets")}
+	archived := checkpoint.CheckpointRepositoryBundle{Metadata: preflightMetadata(repo, strings.Repeat("a", 40))}
+	stderr := "fatal: remote error: upload-pack: not our ref " + archived.Metadata.HeadCommit + "\n" + source.FetchURL + " " + token
+	executor := &ctlTestExecutor{execute: func(cmd *core.CommandSpec) (core.CommandOutput, error) {
+		if cmd.Purpose == "check checkpoint base commit" {
+			return core.CommandOutput{Status: 128, Stderr: []byte(stderr)}, nil
+		}
+		return core.CommandOutput{}, nil
+	}}
+	_, missing, err := checkpointSourceMissingCommit(&repo, &source, &archived, executor, core.FixedGithubToken(&token))
+	if missing || err == nil {
+		t.Fatalf("missing = %v, error = %v, want fetch failure", missing, err)
+	}
+	if msg := alternateErrorText(err); !strings.Contains(msg, "not our ref") || strings.Contains(msg, "secret-query") || strings.Contains(msg, token) {
+		t.Fatalf("expected redacted fetch diagnostic, got %q", msg)
+	}
+	stderr = ""
+	if err := fetchSourceHistory(executor, t.TempDir(), &repo, &source, core.FixedGithubToken(&token)); err == nil || !strings.Contains(err.Error(), "git exited with status 128") {
+		t.Fatalf("expected fetch exit status for empty stderr, got %v", err)
 	}
 }

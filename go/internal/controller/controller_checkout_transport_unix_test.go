@@ -78,11 +78,8 @@ func checkoutDigest(t *testing.T, dir string) string {
 	return digest.String()
 }
 
-// The checkpoint base check fetches each missing commit into its own
-// preflight repository with the configuration of the project's local
-// checkout (#3131), and leaves the checkout as it was: a depth-1, filtered
-// fetch into it would change its shallow and promisor state. Unix only: the
-// SSH command is a shell script.
+// Fetch source history with the local checkout's transport configuration
+// (#3131) without changing that checkout. The SSH command is a shell script.
 func TestCheckpointBaseCheckUsesTheCheckoutsTransportConfiguration(t *testing.T) {
 	for _, mode := range []string{"local", "gitdir", "onbranch"} {
 		t.Run(mode, func(t *testing.T) {
@@ -90,14 +87,9 @@ func TestCheckpointBaseCheckUsesTheCheckoutsTransportConfiguration(t *testing.T)
 			preflight := filepath.Join(t.TempDir(), "repository.git")
 			store.TestGit(filepath.Dir(preflight), []string{"init", "-q", "--bare", preflight})
 			before := checkoutDigest(t, checkout)
-			fetch, err := prepareSourceCommitFetch(core.ProcessExecutor{}, preflight, &core.ProjectRepository{Local: &checkout}, &core.NetworkGitSource{FetchURL: accepted}, nil)
+			err := fetchSourceHistory(core.ProcessExecutor{}, preflight, &core.ProjectRepository{Local: &checkout}, &core.NetworkGitSource{FetchURL: accepted}, nil)
 			requireNoError(t, err)
 			for _, commit := range []string{head, next} {
-				output, err := fetchSourceCommit(core.ProcessExecutor{}, fetch, commit)
-				requireNoError(t, err)
-				if output.Status != 0 {
-					t.Fatalf("fetch exited with %d: %s", output.Status, output.Stderr)
-				}
 				store.TestGit(preflight, []string{"cat-file", "-e", commit + "^{commit}"})
 			}
 			if checkoutDigest(t, checkout) != before {

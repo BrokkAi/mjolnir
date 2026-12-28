@@ -8,6 +8,7 @@
 package controller
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -428,11 +429,11 @@ func checkpointSourceMissingCommitBody(configured *core.ProjectRepository, accep
 	if _, err := checkedPreflightGit(executor, initialize); err != nil {
 		return "", false, err
 	}
-	missing, err := checkpoint.CheckpointBundlePrerequisites(archived)
+	required, err := checkpoint.CheckpointBundlePrerequisites(archived)
 	if err != nil {
 		return "", false, err
 	}
-	if len(missing) == 0 {
+	if len(required) == 0 {
 		if archived.Metadata.HeadCommit == "" {
 			// The probe below fetches HEAD, which this branch does not have.
 			return "", false, nil
@@ -446,28 +447,29 @@ func checkpointSourceMissingCommitBody(configured *core.ProjectRepository, accep
 		}
 		return "", false, nil
 	}
-	// The restore clone will obtain the reachable ancestry. This probe only
-	// needs to establish that the source still serves each boundary object, so
-	// stop at that object instead of downloading and walking its whole graph.
-	fetch, err := prepareSourceCommitFetch(executor, repository, configured, acceptedSource, githubToken)
+	// A bundle restore needs the prerequisites in the clone's history.
+	// A direct fetch by ID can reject an ancestor or serve an object
+	// left behind by a force-push. Walk only the refs we just fetched.
+	if err := fetchSourceHistory(executor, repository, configured, acceptedSource, githubToken); err != nil {
+		return "", false, err
+	}
+	list := storedObjectsGit(core.ManagedWorktreeTargetLocal{}, repository,
+		[]string{"rev-list", "--all"}, "list checkpoint source commits")
+	history, err := checkedPreflightGit(executor, list)
 	if err != nil {
 		return "", false, err
 	}
-	for _, commit := range missing {
-		output, err := fetchSourceCommit(executor, fetch, commit)
-		if err != nil {
-			return "", false, err
-		}
-		if output.Status != 0 {
-			stderr := lossyText(output.Stderr)
-			if sourceDoesNotHaveCommit(stderr) {
-				return commit, true, nil
-			}
-			return "", false, fmt.Errorf("could not check configured source %s: %s", core.RustDebugString(configured.SourceLabel()), strings.TrimSpace(stderr))
+	missing := make(map[string]bool, len(required))
+	for _, commit := range required {
+		missing[commit] = true
+	}
+	for line := range bytes.Lines(history.Stdout) {
+		delete(missing, string(bytes.TrimSpace(line)))
+	}
+	for _, commit := range required {
+		if missing[commit] {
+			return commit, true, nil
 		}
 	}
-	// Do not re-index the bundle against this deliberately shallow probe: the
-	// shallow marker would make Git report artificial connectivity failures.
-	// The real restore applies it to the full source clone.
 	return "", false, nil
 }

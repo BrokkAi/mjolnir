@@ -36,14 +36,6 @@ func resumeOriginTestsInChild(t *testing.T, marker string) bool {
 	})
 }
 
-// resumeOriginSourceExists is the `SourceExists` executor of the Rust tests:
-// every command succeeds and prints nothing.
-func resumeOriginSourceExists() *ctlTestExecutor {
-	return &ctlTestExecutor{execute: func(*core.CommandSpec) (core.CommandOutput, error) {
-		return core.CommandOutput{Status: 0, Stdout: []byte{}, Stderr: []byte{}}, nil
-	}}
-}
-
 func resumeOriginGit(t *testing.T, repository string, arguments ...string) {
 	t.Helper()
 	output, err := checkpoint.SystemGit{}.Run(repository, &checkpoint.GitCommand{Arguments: arguments})
@@ -58,12 +50,17 @@ func TestRepairingAnAcceptedSourcePreservesRepositoryIdsAndLayoutAcrossReload(t 
 	if !resumeOriginTestsInChild(t, child) {
 		return
 	}
-	sourceExists := resumeOriginSourceExists()
 	installIsolatedWriter(t)
 	directory := t.TempDir()
 	id := "0123456789abcdef0123456789abcdef"
 	session := store.CheckpointTestSession(id)
 	session.State = core.SessionStateStopped
+	sourceExists := &ctlTestExecutor{execute: func(cmd *core.CommandSpec) (core.CommandOutput, error) {
+		if cmd.Purpose == "list checkpoint source commits" {
+			return core.CommandOutput{Stdout: []byte(NetworkCheckpointRepository(id).Metadata.HeadCommit + "\n")}, nil
+		}
+		return core.CommandOutput{}, nil
+	}}
 	archive := WriteNetworkCheckpointArchive(directory, id, 0)
 	session.Checkpoint = &archive
 	bundle := core.ProjectBundle{
@@ -264,6 +261,9 @@ func TestRepositoryPreflightChecksDeclaredBoundaryWithoutImportingDeltaBundle(t 
 				return output, nil
 			}
 			commands = append(commands, *command)
+			if command.Purpose == "list checkpoint source commits" {
+				return core.CommandOutput{Stdout: []byte(prerequisite + "\n")}, nil
+			}
 			return core.CommandOutput{Status: 0, Stdout: []byte{}, Stderr: []byte{}}, nil
 		}}
 
@@ -274,11 +274,11 @@ func TestRepositoryPreflightChecksDeclaredBoundaryWithoutImportingDeltaBundle(t 
 			t.Fatalf("missing commit %s", missing)
 		}
 
-		if len(commands) != 2 {
+		if len(commands) != 3 {
 			t.Fatalf("commands: %#v", commands)
 		}
-		purposes := []string{commands[0].Purpose, commands[1].Purpose}
-		if !reflect.DeepEqual(purposes, []string{"initialize repository source preflight", "check checkpoint base commit"}) {
+		purposes := []string{commands[0].Purpose, commands[1].Purpose, commands[2].Purpose}
+		if !reflect.DeepEqual(purposes, []string{"initialize repository source preflight", "check checkpoint base commit", "list checkpoint source commits"}) {
 			t.Fatalf("purposes = %q", purposes)
 		}
 		sourceCheck := &commands[1]
@@ -332,8 +332,11 @@ func TestRepositoryPreflightChecksDeclaredBoundaryWithoutImportingDeltaBundle(t 
 		if got := sourceCheck.Env["GIT_TERMINAL_PROMPT"]; got != "0" {
 			t.Fatalf("GIT_TERMINAL_PROMPT = %q", got)
 		}
-		if got := sourceCheck.Args[len(sourceCheck.Args)-1]; got != prerequisite {
-			t.Fatalf("last argument = %q", got)
+		if !slices.Equal(sourceCheck.Args[len(sourceCheck.Args)-2:], []string{"refs/heads/*:refs/remotes/origin/*", "refs/tags/*:refs/tags/*"}) {
+			t.Fatalf("fetch arguments = %q", sourceCheck.Args)
+		}
+		if args := commands[2].Args; !slices.Equal(args[len(args)-2:], []string{"rev-list", "--all"}) {
+			t.Fatalf("list arguments = %q", args)
 		}
 		for _, argument := range sourceCheck.Args {
 			if strings.Contains(argument, "archived") {
@@ -492,6 +495,8 @@ func TestResumeOriginRepairOmitsCredentials(t *testing.T) {
 		inCheckout := len(cmd.Args) >= 2 && cmd.Args[0] == "-C" && cmd.Args[1] == dir
 		getURL := slices.Contains(cmd.Args, "--get-url")
 		switch {
+		case cmd.Purpose == "list checkpoint source commits":
+			return core.CommandOutput{Stdout: []byte(NetworkCheckpointRepository(session.ID).Metadata.HeadCommit + "\n")}, nil
 		case slices.Contains(cmd.Args, "fetch") || slices.Contains(cmd.Args, "ls-remote") && !getURL:
 			return core.CommandOutput{}, nil
 		case getURL && !inCheckout:
@@ -531,6 +536,90 @@ func TestResumeOriginRepairOmitsCredentials(t *testing.T) {
 				}
 			}
 			requireNoError(t, checkWorkspacePublication(executor, project, nil))
+		})
+	}
+}
+
+// A delta must apply to the history a fresh restore clone actually gets.
+// A server may reject direct wants for ancestors (#2727), or serve objects
+// that no cloned ref reaches (#2822).
+func TestRepositoryPreflightMatchesDeltaRestore(t *testing.T) {
+	for _, tc := range []struct {
+		name, protocol string
+		missing        bool
+	}{
+		{"interior", "0", false},
+		{"branch", "2", false},
+		{"tag", "2", false},
+		{"reset", "2", true},
+		{"pull", "2", true},
+		{"shallow", "2", true},
+		{"shallow tip", "2", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("GIT_CONFIG_COUNT", "1")
+			t.Setenv("GIT_CONFIG_KEY_0", "protocol.version")
+			t.Setenv("GIT_CONFIG_VALUE_0", tc.protocol)
+			root := t.TempDir()
+			source := filepath.Join(root, "source")
+			repairGit(t, root, "init", "-q", "-b", "main", source)
+			git := func(args ...string) string { return repairGit(t, source, args...) }
+			git("config", "user.name", "Test")
+			git("config", "user.email", "test@example.test")
+			git("commit", "--allow-empty", "-qm", "root")
+			git("commit", "--allow-empty", "-qm", "base")
+			base := git("rev-parse", "HEAD")
+			git("commit", "--allow-empty", "-qm", "session")
+			head := git("rev-parse", "HEAD")
+			bundle := filepath.Join(root, "delta.bundle")
+			git("bundle", "create", bundle, "HEAD", "^"+base)
+			data, err := os.ReadFile(bundle)
+			requireNoError(t, err)
+			archived := checkpoint.CheckpointRepositoryBundle{
+				Metadata:        core.RepositoryMetadata{ID: "project", BaseCommit: base, HeadCommit: head},
+				CommittedBundle: data,
+			}
+			git("reset", "--hard", base)
+			fileURL := func(path string) string { return "file:///" + strings.TrimPrefix(filepath.ToSlash(path), "/") }
+			switch tc.name {
+			case "interior":
+				git("config", "uploadpack.allowAnySHA1InWant", "false")
+				git("config", "uploadpack.allowReachableSHA1InWant", "false")
+				git("commit", "--allow-empty", "-qm", "upstream")
+			case "shallow", "shallow tip":
+				if tc.missing {
+					git("commit", "--allow-empty", "-qm", "upstream")
+				}
+				shallow := filepath.Join(root, "shallow")
+				repairGit(t, root, "clone", "--depth=1", fileURL(source), shallow)
+				source = shallow
+				git("config", "uploadpack.allowFilter", "true")
+			default:
+				switch tc.name {
+				case "branch":
+					git("branch", "other")
+				case "tag":
+					git("tag", "saved")
+				case "pull":
+					git("update-ref", "refs/pull/1/head", base)
+				}
+				git("reset", "--hard", "HEAD^")
+				git("cat-file", "-e", base)
+			}
+
+			clone := filepath.Join(root, "restore")
+			repairGit(t, root, "clone", fileURL(source), clone)
+			restoreErr := checkpoint.RestoreGitSnapshot(checkpoint.SystemGit{}, clone, &checkpoint.RepositorySnapshot{
+				Metadata: archived.Metadata, CommittedBundle: data,
+			})
+			if (restoreErr != nil) != tc.missing || (tc.missing && !strings.Contains(restoreErr.Error(), base)) {
+				t.Fatalf("unexpected restore result for base %s: %v", base, restoreErr)
+			}
+			configured := core.ProjectRepository{ID: "project", Local: &source}
+			missing, found, err := checkpointSourceMissingCommit(&configured, nil, &archived, core.ProcessExecutor{}, core.FixedGithubToken(nil))
+			if err != nil || found != tc.missing || (found && missing != base) {
+				t.Fatalf("restore error=%v for base %s, preflight missing=%q found=%v err=%v", restoreErr, base, missing, found, err)
+			}
 		})
 	}
 }
