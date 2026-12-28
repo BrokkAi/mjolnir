@@ -60,7 +60,9 @@ home = %q
 environment = { XDG_CACHE_HOME = %q }
 `, home, environment["XDG_CACHE_HOME"]), 0o666)
 
-	staging := core.DataLayoutAt(filepath.Join(root, "data")).StagingDir()
+	layout := core.DataLayoutAt(filepath.Join(root, "data"))
+	staging := layout.StagingDir()
+	legacyStaging := layout.LegacyStagingDir()
 	// probed waits until a daemon's probe runs its harness and returns the
 	// staged directories that hold the login.
 	probed := func() []string {
@@ -77,12 +79,16 @@ environment = { XDG_CACHE_HOME = %q }
 	if len(crashed) == 0 {
 		t.Fatal("the running probe has no staged login")
 	}
-	// It sorts first, so the sweep has passed it once the others are gone.
-	held := filepath.Join(staging, "1000000000")
+	// Held sorts before sentinel within the legacy root, so the sweep has
+	// passed it once the sentinel is gone, whatever root it visits first.
+	held := filepath.Join(legacyStaging, "1000000000")
+	sentinel := filepath.Join(legacyStaging, "2000000000")
 	// An unknown owner must not interrupt retries for the held entry.
 	unknown := filepath.Join(staging, fmt.Sprintf("p%d-0-456", os.Getpid()))
-	mustMkdirAll(t, unknown)
-	mustMkdirAll(t, held)
+	if err := os.MkdirAll(legacyStaging, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	mustMkdirAll(t, sentinel, held, unknown)
 	mustWrite(t, filepath.Join(held, "login"), []byte(login), 0o600)
 	// The holder names it through a link, as a process of a daemon that was
 	// started with another spelling of the data directory does.
@@ -90,7 +96,7 @@ environment = { XDG_CACHE_HOME = %q }
 	if err := os.Symlink(filepath.Join(root, "data"), link); err != nil {
 		t.Fatal(err)
 	}
-	holder := spawn(t, exec.Command("tail", "-f", filepath.Join(link, "staging", "1000000000", "login")))
+	holder := spawn(t, exec.Command("tail", "-f", filepath.Join(link, filepath.Base(legacyStaging), "1000000000", "login")))
 
 	sendSignal(t, int(first.Pid), syscall.SIGKILL)
 	waitForDaemonExit(t, func() bool { return !client.ProcessIsAlive(first.Pid) }, "the killed daemon did not exit")
@@ -102,6 +108,9 @@ environment = { XDG_CACHE_HOME = %q }
 
 	startHostDaemon(t, storage)
 	waitForManualDaemonReady(t, func() bool {
+		if exists(sentinel) {
+			return false
+		}
 		for _, path := range crashed {
 			if exists(path) {
 				return false
@@ -120,7 +129,7 @@ environment = { XDG_CACHE_HOME = %q }
 		t.Fatal("swept staging with unknown start time")
 	}
 	for _, path := range own {
-		if path != held && !exists(path) {
+		if !exists(path) {
 			t.Fatalf("the daemon removed %s, which its own probe uses", path)
 		}
 	}

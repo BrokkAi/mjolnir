@@ -41,11 +41,11 @@ func TestStartupSweepsDefaultAndDevStaging(t *testing.T) {
 		}
 	}
 	checkInventory(nil, nil)
-	checkAbsent(normal, companion)
+	checkAbsent(normal, companion, layout.LegacyStagingDir())
 
 	stale := fmt.Sprintf("p%d-1-234", os.Getpid())
 	dead := []string{filepath.Join(normal, stale), filepath.Join(companion, stale)}
-	legacy := []string{filepath.Join(normal, "123456789")}
+	legacy := []string{filepath.Join(layout.LegacyStagingDir(), "123456789")}
 	unused := slices.Concat(dead, legacy)
 	for _, path := range unused {
 		if err := os.MkdirAll(path, 0o700); err != nil {
@@ -64,13 +64,20 @@ func TestStartupSweepsDefaultAndDevStaging(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer live.Drop()
-	decimal := filepath.Join(companion, "123456789")
-	if err := os.Mkdir(decimal, 0o700); err != nil {
-		t.Fatal(err)
+	// A valid name in the wrong directory gives no authority to delete it.
+	unknown := []string{
+		filepath.Join(normal, "123456789"),
+		filepath.Join(companion, "123456789"),
+		filepath.Join(layout.LegacyStagingDir(), stale),
+	}
+	for _, path := range unknown {
+		if err := os.Mkdir(path, 0o700); err != nil {
+			t.Fatal(err)
+		}
 	}
 	removeLeftoverStaging(t.Context(), executor)
 	checkAbsent(unused...)
-	for _, path := range []string{live.Path, decimal} {
+	for _, path := range append(unknown, live.Path) {
 		if _, err := os.Stat(path); err != nil {
 			t.Error(err)
 		}

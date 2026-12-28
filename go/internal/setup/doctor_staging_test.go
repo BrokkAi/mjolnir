@@ -57,7 +57,7 @@ func TestDoctorCannotVerifyWhoUsesLegacyStaging(t *testing.T) {
 	t.Setenv("MJ_DATA_DIR", t.TempDir())
 	t.Setenv(core.InstanceEnv, "other")
 	// Older daemons write settings in-process without naming the path in argv.
-	path := filepath.Join(core.CurrentDataLayout().StagingDir(), "123456789")
+	path := filepath.Join(core.CurrentDataLayout().LegacyStagingDir(), "123456789")
 	if err := os.MkdirAll(path, 0o700); err != nil {
 		t.Fatal(err)
 	}

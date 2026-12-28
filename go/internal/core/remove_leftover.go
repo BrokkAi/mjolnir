@@ -135,7 +135,10 @@ type SecretStagingInventory struct {
 func InspectSecretStaging() (SecretStagingInventory, error) {
 	var result SecretStagingInventory
 	layout := CurrentDataLayout()
-	err := result.inspect(layout.StagingDir(), true)
+	err := errors.Join(
+		result.inspect(layout.StagingDir(), false),
+		result.inspect(layout.LegacyStagingDir(), true),
+	)
 	if sameStore(layout.Root(), defaultDataDir()) {
 		err = errors.Join(err, result.inspect(developmentStagingDir(), false))
 	}
@@ -156,9 +159,13 @@ func (result *SecretStagingInventory) inspect(directory string, legacy bool) err
 	entries, err := os.ReadDir(parent)
 	for _, entry := range entries {
 		path := filepath.Join(parent, entry.Name())
-		// Older daemons used MkdirTemp's decimal suffix alone.
-		if _, parseErr := strconv.ParseUint(entry.Name(), 10, 32); legacy && entry.IsDir() && parseErr == nil {
-			result.Legacy = append(result.Legacy, path)
+		if legacy {
+			// Older daemons used MkdirTemp's decimal suffix alone.
+			if _, parseErr := strconv.ParseUint(entry.Name(), 10, 32); entry.IsDir() && parseErr == nil {
+				result.Legacy = append(result.Legacy, path)
+			} else {
+				err = errors.Join(err, fmt.Errorf("inspect %s: unknown legacy staging entry", path))
+			}
 			continue
 		}
 		live, probeErr := stagingOwnerAlive(entry)
