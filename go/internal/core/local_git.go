@@ -1478,18 +1478,18 @@ func unattendedGitEnvironment(command *CommandSpec, inheritOperatorAskpass bool)
 	if command.Env == nil {
 		command.Env = map[string]string{}
 	}
-	command.Env["GIT_TERMINAL_PROMPT"] = "0"
-	command.Env["GCM_INTERACTIVE"] = "never"
-	command.Env["GIT_NO_LAZY_FETCH"] = "1"
+	SetEnvironmentForTarget(command.Env, "GIT_TERMINAL_PROMPT", "0", ThisMachineOS())
+	SetEnvironmentForTarget(command.Env, "GCM_INTERACTIVE", "never", ThisMachineOS())
+	SetEnvironmentForTarget(command.Env, "GIT_NO_LAZY_FETCH", "1", ThisMachineOS())
 	operator := false
-	if inheritOperatorAskpass {
+	if inheritOperatorAskpass && !command.ClearEnv {
 		_, operator = os.LookupEnv("SSH_ASKPASS_REQUIRE")
 	}
-	if _, caller := command.Env["SSH_ASKPASS_REQUIRE"]; !operator && !caller {
-		command.Env["SSH_ASKPASS_REQUIRE"] = "force"
+	if _, caller := LookupEnvironmentForTarget(command.Env, "SSH_ASKPASS_REQUIRE", ThisMachineOS()); !operator && !caller {
+		SetEnvironmentForTarget(command.Env, "SSH_ASKPASS_REQUIRE", "force", ThisMachineOS())
 		// Found on PATH like any askpass program. Where it is missing, SSH
 		// fails to start it, which refuses the question all the same.
-		command.Env["SSH_ASKPASS"] = "false"
+		SetEnvironmentForTarget(command.Env, "SSH_ASKPASS", "false", ThisMachineOS())
 	}
 	*command = command.WithoutControllingTerminal()
 }
@@ -1676,9 +1676,21 @@ const NonInteractiveGitSSHCommand = "ssh -o BatchMode=yes -o StrictHostKeyChecki
 // Unlike UnattendedNetworkGit we need the value even if GIT_SSH is set,
 // because core.sshCommand takes precedence over that executable.
 func ForwardGitSSHCommand(env [][2]string, lookup func() (*string, error)) ([][2]string, error) {
+	return ForwardGitSSHCommandIn(nil, env, lookup)
+}
+
+// ForwardGitSSHCommandIn uses the Git runner's environment, inheriting the
+// process environment only when base is nil.
+func ForwardGitSSHCommandIn(base map[string]string, env [][2]string, lookup func() (*string, error)) ([][2]string, error) {
 	has := func(key string) bool {
-		_, inherited := os.LookupEnv(key)
-		return inherited || slices.ContainsFunc(env, func(pair [2]string) bool { return pair[0] == key })
+		var inherited bool
+		if base == nil {
+			_, inherited = os.LookupEnv(key)
+		} else {
+			_, inherited = LookupEnvironmentForTarget(base, key, ThisMachineOS())
+		}
+		matches := gitEnvKey(key)
+		return inherited || slices.ContainsFunc(env, func(pair [2]string) bool { return matches(pair[0]) })
 	}
 	if has("GIT_SSH_COMMAND") {
 		return env, nil
@@ -1724,6 +1736,8 @@ func GitSSHEnvironmentSet() bool {
 	return gitSSHProvided(&CommandSpec{}, true)
 }
 
+// Keep Git's exit status with its diagnostic. Execution errors and cancellation
+// return no output, so callers can recognize command-specific exit codes.
 func gitOutput(path string, args []string, executor CommandExecutor, purpose string) (CommandOutput, error) {
 	if executor.CancellationRequested() {
 		return CommandOutput{}, fmt.Errorf("%w while %s", ErrOperationCancelled, purpose)
@@ -1738,13 +1752,13 @@ func gitOutput(path string, args []string, executor CommandExecutor, purpose str
 	}
 	if output.Status != 0 {
 		if ReadGitRepositoryAbsence(output.Status, output.Stderr) == GitRepositoryNone {
-			return CommandOutput{}, RepositoryUnavailableNotRepository{Path: path}
+			return output, RepositoryUnavailableNotRepository{Path: path}
 		}
 		detail := strings.TrimSpace(fromUTF8Lossy(output.Stderr))
 		if detail == "" {
-			return CommandOutput{}, fmt.Errorf("%s in %s failed with status %d", purpose, path, output.Status)
+			return output, fmt.Errorf("%s in %s failed with status %d", purpose, path, output.Status)
 		}
-		return CommandOutput{}, fmt.Errorf("%s in %s failed: %s", purpose, path, detail)
+		return output, fmt.Errorf("%s in %s failed: %s", purpose, path, detail)
 	}
 	return output, nil
 }
@@ -1886,6 +1900,9 @@ func remoteURLs(path string, remote string, push bool, executor CommandExecutor)
 		purpose, kind, role = "read Git push URL", "Git push URLs", "push"
 	}
 	output, err := gitOutput(path, args, executor, purpose)
+	if output.Status == 2 { // get-url cannot find a remote with a URL.
+		return nil, missingRemoteURL(push, err)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -1893,14 +1910,47 @@ func remoteURLs(path string, remote string, push bool, executor CommandExecutor)
 	if err != nil {
 		return nil, err
 	}
-	// Git prints each URL as it is set, even an empty one or one holding a
-	// space, and fetches and pushes with it unchanged. The network URL
-	// checks refuse such a URL in words the caller can act on.
 	urls := rustLines(text)
-	if len(urls) == 0 {
-		return nil, fmt.Errorf("Git remote %s has no %s URL", debugString(remote), role)
+	// Older Git echoes the remote name when no URL is set. That can also
+	// be a real relative URL, so consult configuration only in this case.
+	if len(urls) == 1 && urls[0] == remote {
+		configured, err := hasRemoteURL(path, remote, push, executor)
+		if err != nil {
+			return nil, err
+		}
+		if !configured {
+			urls = nil
+		}
+	}
+	if len(urls) == 0 || len(urls) == 1 && urls[0] == "" {
+		return nil, missingRemoteURL(push, fmt.Errorf("Git remote %s has no %s URL", debugString(remote), role))
 	}
 	return urls, nil
+}
+
+func hasRemoteURL(path, remote string, push bool, executor CommandExecutor) (bool, error) {
+	// A push can use either pushurl or the ordinary fetch URL.
+	keys := []string{"remote." + remote + ".url"}
+	if push {
+		keys = append(keys, "remote."+remote+".pushurl")
+	}
+	for _, key := range keys {
+		value, err := gitText(path, []string{"config", "--default=", "--get", key}, executor, "check Git remote URL")
+		if err != nil {
+			return false, err
+		}
+		if GitOutputLine(value) != "" {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+func missingRemoteURL(push bool, detail error) error {
+	if push {
+		return RefusalUnusablef("A Git remote has no push URL. Check `git remote -v` and set a network URL for pushing.").Wrap(detail)
+	}
+	return RefusalUnusablef("A Git remote has no fetch URL. Check `git remote -v` and set a network URL for fetching.").Wrap(detail)
 }
 
 // MinimumGitVersion is the oldest Git Mjolnir supports: Debian 12's. It has

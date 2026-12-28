@@ -668,13 +668,10 @@ func prepareWindowsHarnessForUpgrade(executor core.CommandExecutor, locator *cor
 		[]string{"--hel-run", "write-private-file", "--path", config, "--size", strconv.Itoa(len(body))}).
 		WithSensitiveStdin(body).WithPurpose("stage managed harness launch configuration")
 	runCandidate := func(command *core.CommandSpec) (core.CommandOutput, error) {
-		var raw core.CommandOutput
-		var executeErr error
 		output, err := runWindowsStoreOperation(false, func() (core.CommandOutput, error) {
-			raw, executeErr = executor.Execute(command)
-			return raw, executeErr
-		}, func() error { return errors.New("staged worker did not start") })
-		if err != nil && (executeErr != nil || !windowsStoreDidNotStart(raw)) {
+			return executor.Execute(command)
+		}, nil)
+		if err != nil && !errors.Is(err, errWindowsWorkerMissing) {
 			cleanup = false
 			return output, fmt.Errorf("completion unknown; staging retained: %w", err)
 		}

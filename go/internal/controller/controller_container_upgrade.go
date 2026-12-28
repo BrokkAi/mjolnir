@@ -310,7 +310,11 @@ func (c *Controller) upgradeContainerWorkerAttempt(ctx context.Context, admissio
 	if _, err := sessionruntime.WaitForNativeSession(ctx, connection, executor, record.HarnessKind); err != nil {
 		return false, err
 	}
-	if err := c.settleWorkerRestart(owner, connection.Snapshot()); err != nil {
+	receipt, err := connection.ParkedMoveReceipt(ctx, sessionID)
+	if err != nil {
+		return false, err
+	}
+	if err := c.settleWorkerRestart(owner, connection.Snapshot(), receipt); err != nil {
 		return false, err
 	}
 	if lease != nil {
@@ -579,11 +583,11 @@ func (c *Controller) recoverRemovedContainerWithMode(ctx context.Context, sessio
 	}
 	// Only the recreated container can show which account the Move committed.
 	if _, err := c.settleCommittedInPlaceReload(sessionID, executor); err != nil {
-		return c.settleRepairFailure(sessionID, err)
+		return c.settleRepairFailure(sessionID, executor, err)
 	}
 	record = *c.State.Sessions.GetShared(sessionID)
 	if err := accountHolds.Refusal(record.LastProfile); err != nil {
-		return c.settleRepairFailure(sessionID, err)
+		return c.settleRepairFailure(sessionID, executor, err)
 	}
 	environment := classifyResumeEnvironment(ctx, c, sessionID, executor)
 	switch environment := environment.(type) {

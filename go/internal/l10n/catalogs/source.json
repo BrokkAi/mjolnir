@@ -4544,6 +4544,16 @@
         "internal/setup/doctor_github.go"
       ]
     },
+    "A Git remote has no fetch URL. Check `git remote -v` and set a network URL for fetching.": {
+      "in": [
+        "internal/core/local_git.go"
+      ]
+    },
+    "A Git remote has no push URL. Check `git remote -v` and set a network URL for pushing.": {
+      "in": [
+        "internal/core/local_git.go"
+      ]
+    },
     "A Jev API key must use printable ASCII without spaces.": {
       "in": [
         "internal/core/jev_provider.go"
@@ -16275,6 +16285,11 @@
         "internal/controller/controller_worktree.go"
       ]
     },
+    "Repository %s: %s": {
+      "in": [
+        "internal/controller/controller_new_session_preflight.go"
+      ]
+    },
     "Repository destinations must be safe relative paths; ~ is not supported.": {
       "in": [
         "internal/client/settings_edit.go"
@@ -19931,6 +19946,11 @@
         "internal/tui/wizards_render.go"
       ]
     },
+    "The Git remote cannot identify this project. Check `git remote -v` and set a valid network fetch URL.": {
+      "in": [
+        "internal/core/repository.go"
+      ]
+    },
     "The GitHub CLI (gh) is not installed on the computer that runs Mjolnir. Install it, run gh auth login, and retry.": {
       "in": [
         "internal/mjimport/project_create.go"
@@ -20005,6 +20025,11 @@
     "The Mjolnir daemon still owns its store and did not acknowledge the stop. Run `mj daemon stop --force` to stop it: %w": {
       "in": [
         "internal/cli/daemon.go"
+      ]
+    },
+    "The Move failed because the destination did not confirm the handoff. The session is running. Check queued work before resending anything.": {
+      "in": [
+        "internal/core/state_session_move.go"
       ]
     },
     "The Move's checkpoint archive is missing, so the Move cannot be retried and Resume cannot restore the session. The environment and checkout are retained. Check the daemon log for the checkout location and copy out anything you need before destroying the session.": {
@@ -20113,6 +20138,11 @@
         "internal/client/settings_schema.go"
       ]
     },
+    "The archived origin cannot identify the project, so this checkout cannot move to another target.": {
+      "in": [
+        "internal/controller/controller_worktree.go"
+      ]
+    },
     "The archived origin is not a network Git URL, so this session's checkout cannot move to another target.": {
       "in": [
         "internal/controller/controller_worktree.go"
@@ -20161,6 +20191,11 @@
     "The cancel key to cancel %s": {
       "in": [
         "internal/tui/combined.go"
+      ]
+    },
+    "The checkout has a broken HEAD. Check out a branch with a commit or choose another checkout.": {
+      "in": [
+        "internal/controller/controller_worktree.go"
       ]
     },
     "The configuration of %s changed. Check your choices before you continue.": {
@@ -20354,6 +20389,11 @@
     "The dashboard remains responsive while the import runs.": {
       "in": [
         "internal/tui/dialogs_render.go"
+      ]
+    },
+    "The destination worker started without the Move handoff. The session is still parked on its previous profile. Try Move again.": {
+      "in": [
+        "internal/store/database_worker_restart.go"
       ]
     },
     "The directory cannot be read. Check its permissions or choose another directory.": {
@@ -20761,6 +20801,11 @@
     "The relay worker was running but unresponsive, so Mjolnir restarted it.": {
       "in": [
         "internal/sessionruntime/session_manager_actor.go"
+      ]
+    },
+    "The remote has no usable default branch. Set its default branch to a valid branch with at least one commit.": {
+      "in": [
+        "internal/core/remote_git.go"
       ]
     },
     "The removal of the container of this sub-agent was interrupted, so its worker cannot start. Close the sub-agent and start a new one if you still need it.": {

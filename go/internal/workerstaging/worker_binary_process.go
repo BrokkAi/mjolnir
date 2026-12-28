@@ -250,6 +250,7 @@ func InspectWorkerReceipts(executor core.CommandExecutor, locator *core.TargetsT
 // StoppedWorker is what a stopped worker left in its root.
 type StoppedWorker struct {
 	core.RelayOperationalState
+	NativeUseEvidence *core.NativeSessionUseEvidence
 	// UnfinishedToolRequests counts the tool requests with an effect that the
 	// daemon has not finished. The journal does not show them.
 	UnfinishedToolRequests int
@@ -267,7 +268,8 @@ func InspectStoppedWorker(executor core.CommandExecutor, locator *core.TargetsTa
 	}
 	receivedMs := core.EpochMillis()
 	var result struct {
-		Operational *core.RelayOperationalState `json:"operational"`
+		NativeUseEvidence *core.NativeSessionUseEvidence `json:"native_use_evidence"`
+		Operational       *core.RelayOperationalState    `json:"operational"`
 		// Only this daemon's own build answers, so it always sends its time.
 		WorkerTimeMs           int64 `json:"worker_time_ms"`
 		UnfinishedToolRequests int   `json:"unfinished_tool_requests"`
@@ -281,7 +283,27 @@ func InspectStoppedWorker(executor core.CommandExecutor, locator *core.TargetsTa
 	operational := result.Operational.OnThisClock(core.NewWorkerClock(sentMs, result.WorkerTimeMs, receivedMs))
 	// No harness of it can be waited for.
 	operational.CheckpointOnly = true
-	return &StoppedWorker{RelayOperationalState: operational, UnfinishedToolRequests: result.UnfinishedToolRequests}, nil
+	return &StoppedWorker{
+		RelayOperationalState:  operational,
+		NativeUseEvidence:      result.NativeUseEvidence,
+		UnfinishedToolRequests: result.UnfinishedToolRequests,
+	}, nil
+}
+
+// InspectStoppedWorkerEvents reads the retained journal while the caller holds
+// lifecycle ownership for the stopped worker.
+func InspectStoppedWorkerEvents(executor core.CommandExecutor, locator *core.TargetsTargetLocator, sessionID, workerRoot string) ([]core.RelayEvent, error) {
+	output, err := inspectWorkerRoot(executor, locator, sessionID, workerRoot, "export-events", nil)
+	if err != nil {
+		return nil, err
+	}
+	var result struct {
+		Events []core.RelayEvent `json:"events"`
+	}
+	if err := core.SerdeDecodeStruct(output, &result, false); err != nil {
+		return nil, fmt.Errorf("parse stopped worker events: %w", err)
+	}
+	return result.Events, nil
 }
 
 func inspectWorkerRoot(executor core.CommandExecutor, locator *core.TargetsTargetLocator, sessionID, workerRoot, mode string, commandIDs []string) ([]byte, error) {

@@ -30,6 +30,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/BrokkAi/mjolnir/go/internal/accounts"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/workerstaging"
@@ -711,6 +712,13 @@ func DiscoveryIsUnsupported(err error) bool {
 }
 
 func probeProfile(profileID string, profile *core.HarnessProfile, environment map[string]string, model *string, cancelled *atomic.Bool) (core.ProfileConfig, error) {
+	executor := core.NewCancellableProcessExecutor(cancelled)
+	return probeProfileOn(profileID, profile, environment, model, core.HarnessHostCurrent(), func(timeout time.Duration) core.CommandExecutor {
+		return executor.WithDeadline(timeout)
+	})
+}
+
+func probeProfileOn(profileID string, profile *core.HarnessProfile, environment map[string]string, model *string, host core.HarnessHost, withDeadline func(time.Duration) core.CommandExecutor) (core.ProfileConfig, error) {
 	// The probe starts the harness here, so this machine's rules decide what it
 	// reads, whatever system the profile's sessions run on.
 	if err := profile.EnsureReadyAt(profileID, core.ProfileOnlySite(core.ThisMachineOS())); err != nil {
@@ -731,11 +739,16 @@ func probeProfile(profileID string, profile *core.HarnessProfile, environment ma
 	if _, err := workerstaging.StageProfileWithCatalog(profileID, profile, core.CanonicalSkillSources(profile.Kind), home, core.ProfileOnlySite(core.ThisMachineOS()), workerstaging.FetchCatalogOverHTTPS, workerstaging.SharedCatalogCache{}); err != nil {
 		return core.ProfileConfig{}, err
 	}
+	// Claude looks up a different Keychain item under the temporary config
+	// directory. Give it the host login just as a session launch does.
+	if err := workerstaging.StageClaudeKeychainLogin(profile, host, home, environment, withDeadline(accounts.KeychainReadTimeout)); err != nil {
+		return core.ProfileConfig{}, err
+	}
 	cwd := filepath.Join(root, "workspace")
 	if err := os.Mkdir(cwd, 0o777); err != nil {
 		return core.ProfileConfig{}, err
 	}
-	executor := core.NewCancellableProcessExecutor(cancelled).WithDeadline(300 * time.Second)
+	executor := withDeadline(300 * time.Second)
 	worker, err := workerstaging.WorkerBinaryFor(&core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorLocalBare, WorkerRoot: root}, executor)
 	if err != nil {
 		return core.ProfileConfig{}, err

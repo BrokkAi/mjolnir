@@ -1496,7 +1496,7 @@ func requireWorkspaceRefusal(t *testing.T, err error, kind core.RefusalKind, fin
 }
 
 func TestRawToWorkspaceRefusals(t *testing.T) {
-	for _, name := range []string{"subdirectory", "two repositories", "changed origin", "missing source", "non-Git source", "damaged source"} {
+	for _, name := range []string{"subdirectory", "two repositories", "changed origin", "invalid identity", "missing source", "non-Git source", "damaged source"} {
 		t.Run(name, func(t *testing.T) {
 			repo, _, _ := CheckoutWithNetworkRemote(t)
 			project, err := mjimport.Snapshot(&core.ProjectBundle{PrimaryRepo: "project", Repositories: []core.ProjectRepository{{ID: "project", Local: &repo, Destination: "project"}}}, core.ProcessExecutor{}, false)
@@ -1515,6 +1515,10 @@ func TestRawToWorkspaceRefusals(t *testing.T) {
 				other := CommittedRepository(t)
 				project.Bundle.Repositories = append(project.Bundle.Repositories, core.ProjectRepository{ID: "other", Local: &other, Destination: "other"})
 				want = "This session's project bundle has more than one repository, and only a single-repository bundle can move into an isolated workspace. Choose a local bare target."
+			case "invalid identity":
+				store.TestGit(repo, []string{"remote", "set-url", "origin", "git@file:private.git"})
+				final = false
+				want = "The Git remote cannot identify this project. Check `git remote -v` and set a valid network fetch URL."
 			case "changed origin":
 				store.TestGit(repo, []string{"remote", "set-url", "origin", "https://different.example.test/project.git"})
 				kind = core.RefusalKindPrecondition
@@ -1720,6 +1724,11 @@ func TestRawConversionRefusalsFromRecordedDataNameNoTarget(t *testing.T) {
 			requireRawRefusal(t, err)
 		})
 	}
+	t.Run("invalid archived identity", func(t *testing.T) {
+		recorded := core.RepositoryMetadata{ID: "a", Origin: "git@file:private.git", ReviewRefsMetadataOnly: true}
+		_, err := planRawToWorkspaceFromMetadata(&legacy, &recorded, &core.Config{}, executor)
+		requireRawRefusal(t, err)
+	})
 	t.Run("config", func(t *testing.T) {
 		_, err := planRawToWorkspaceFromMetadata(&legacy, &metadata, &cfg, executor)
 		requireRawRefusal(t, err)

@@ -31,13 +31,20 @@ func TestWakeExitMatchesLaunch(t *testing.T) {
 	}
 }
 
-type fencedWakeExecutor struct{ core.ProcessExecutor }
+type fencedWakeExecutor struct {
+	core.ProcessExecutor
+	root string
+}
 
-func (fencedWakeExecutor) Execute(command *core.CommandSpec) (core.CommandOutput, error) {
+func (f fencedWakeExecutor) Execute(command *core.CommandSpec) (core.CommandOutput, error) {
 	if command.Purpose == "probe Mjolnir worker daemon liveness" {
 		return core.CommandOutput{Stdout: []byte("dead\n")}, nil
 	}
 	if command.Purpose == "inspect stopped worker" {
+		if strings.Contains(strings.Join(command.Args, " "), "summary") {
+			data, err := worker.InspectRoot(f.root, "summary", nil)
+			return core.CommandOutput{Stdout: data}, err
+		}
 		return core.CommandOutput{Stdout: []byte(`{"handled_commands":{"parked-move:missing-directory-move":false,"parked-move-started:missing-directory-move":false}}`)}, nil
 	}
 	return core.CommandOutput{}, fmt.Errorf("unexpected command %q", command.Purpose)
@@ -76,7 +83,7 @@ func testFailedWakeFencedExit(t *testing.T, matching, moving bool) {
 		destination = &moved
 		boot.MoveOperationID = "missing-directory-move"
 	}
-	requireNoError(t, store.BeginSessionUnpark(ctx, core.LatchRelaySession, &store.WorkerRestartIntent{OperationID: owner.OperationID(), Target: target}, destination, nil))
+	requireNoError(t, store.BeginSessionUnpark(ctx, core.LatchRelaySession, &store.WorkerRestartIntent{OperationID: owner.OperationID(), Target: target, ParkedAt: emptyParkedMoveCut()}, destination, nil))
 	launchID := "previous-launch"
 	if matching {
 		launchID = owner.OperationID()
@@ -84,7 +91,7 @@ func testFailedWakeFencedExit(t *testing.T, matching, moving bool) {
 	data, err := json.Marshal(map[string]any{"launch_id": launchID, "reason": "startup failed", "harness_startup_failure": map[string]string{"message": "workspace disappeared", "kind": "working_directory_unavailable"}})
 	requireNoError(t, err)
 	requireNoError(t, os.WriteFile(filepath.Join(workerRoot, core.FencedWorkerExitFile), data, 0600))
-	executor := newFenceFixtureExecutor(t, fencedWakeExecutor{})
+	executor := newFenceFixtureExecutor(t, fencedWakeExecutor{root: root})
 	pending := worker.LaunchRecord{Revision: 1, OperationID: owner.OperationID(), State: worker.LaunchPending}
 	stateBytes, err := json.Marshal(pending)
 	requireNoError(t, err)
@@ -213,5 +220,239 @@ func TestFailedWakeLegacyExit(t *testing.T) {
 	requireNoError(t, err)
 	if !known || state != core.SessionStateError {
 		t.Fatalf("state = %v (known %v), want error", state, known)
+	}
+}
+
+func TestLegacyParkedMoveFencedExit(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		marker failedBootMarker
+	}{
+		{"matching", 0}, {"stale", 0}, {"untagged", 0}, {"missing", 0}, {"untyped", 0}, {"unclaimed", 0},
+		{"started", failedBootMarkerStarted}, {"applied", failedBootMarkerPresent},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if !subagentParkInChild(t, parkOnLocalBare) {
+				return
+			}
+			installIsolatedWriter(t)
+			m := interruptParkedMove(t, false, launchWithoutCut, tc.marker)
+			id := m.source.ID
+			intent, err := store.LoadWorkerRestart(id)
+			requireNoError(t, err)
+			moveID, err := store.StartingParkedMoveID(id)
+			requireNoError(t, err)
+			if moveID != m.operation.OperationID || intent == nil || intent.OperationID == "" || !intent.HasParkedSource || intent.ParkedAt != nil {
+				t.Fatalf("expected active legacy Move, got %q %+v", moveID, intent)
+			}
+			owner, err := store.WorkerTestPermit(context.Background(), id, "legacy Move settlement")
+			requireNoError(t, err)
+			defer owner.Release()
+			ctx := owner.ScopeBlocking(context.Background())
+			backend, root, err := m.controller.workerPlacement(ctx, id)
+			requireNoError(t, err)
+			boot := failedWakeBoot{ID: intent.OperationID, MoveOperationID: moveID, Unclaimed: tc.name == "unclaimed"}
+			launch := boot.ID
+			failure := map[string]string{"message": "workspace disappeared", "kind": "working_directory_unavailable"}
+			switch tc.name {
+			case "stale":
+				launch = "old"
+			case "untagged":
+				launch = ""
+			case "untyped":
+				delete(failure, "kind")
+			}
+			if tc.name != "missing" {
+				data, err := json.Marshal(map[string]any{"launch_id": launch, "reason": "startup failed", "harness_startup_failure": failure})
+				requireNoError(t, err)
+				requireNoError(t, os.WriteFile(filepath.Join(root, core.FencedWorkerExitFile), data, 0600))
+			}
+			outcome, settled := m.controller.settleFailedUnpark(ctx, owner, id, boot, errors.New("connection failed"), m.executor, &backend, root)
+			m.target.launchAtReceiptCheck.With(func(first **worker.LaunchRecord) {
+				if *first == nil || (*first).State != worker.LaunchRevoked {
+					t.Fatalf("expected fence before receipts, got %+v (%v)", *first, settled)
+				}
+			})
+			if tc.name == "matching" {
+				if outcome != failedWakeSettled || settled == nil || !strings.Contains(settled.Error(), "workspace disappeared") {
+					t.Errorf("want missing directory rollback, got %v %v", outcome, settled)
+				}
+				m.requireParkedOnSource(t)
+				return
+			}
+			record, err := store.LoadSessionRecord(id)
+			requireNoError(t, err)
+			saved, err := store.LoadMoveOperation(id)
+			requireNoError(t, err)
+			if record.LastProfile != "destination" {
+				t.Fatalf("lost destination: %q", record.LastProfile)
+			}
+			if tc.marker != failedBootMarkerAbsent {
+				if outcome != failedWakeMoveTookEffect || saved.Phase != core.MovePhaseDestinationStarting {
+					t.Fatalf("receipt ignored: %v %v %+v", outcome, settled, saved)
+				}
+				return
+			}
+			if outcome != failedWakeMoveFailed || saved.Phase != core.MovePhaseFailed || optionalString(saved.Error) == "" {
+				t.Fatalf("want visible Move failure, got %v %v %+v", outcome, settled, saved)
+			}
+		})
+	}
+}
+
+// An older worker reports the parked native thread but no use evidence.
+type noNativeEvidenceExecutor struct{ core.CommandExecutor }
+
+func (e noNativeEvidenceExecutor) Execute(cmd *core.CommandSpec) (core.CommandOutput, error) {
+	out, err := e.CommandExecutor.Execute(cmd)
+	if err != nil || cmd.Purpose != "inspect stopped worker" || !strings.Contains(strings.Join(cmd.Args, " "), "summary") {
+		return out, err
+	}
+	var summary map[string]json.RawMessage
+	if err := json.Unmarshal(out.Stdout, &summary); err != nil {
+		return out, err
+	}
+	delete(summary, "native_use_evidence")
+	out.Stdout, err = json.Marshal(summary)
+	return out, err
+}
+
+func TestCrossHarnessParkedMoveFencedExit(t *testing.T) {
+	for _, name := range []string{"missing-directory", "other-failure"} {
+		t.Run(name, func(t *testing.T) {
+			if !subagentParkInChild(t, parkOnLocalBare) {
+				return
+			}
+			installIsolatedWriter(t)
+			m := interruptParkedMove(t, false, beforeWake, failedBootMarkerAbsent)
+			id := m.source.ID
+			relay := openUnusedParkedRelay(t, m.target.relayRoot, *m.source.NativeSessionID)
+			saveParkedRelayHistory(t, relay)
+			relay.Shutdown()
+			cut := parkedRelayCut(t, m.target.relayRoot)
+			cut.NativeUseEvidence = nil
+			profile := m.controller.Config.Profiles["destination"]
+			profile.Kind = core.HarnessKindClaude
+			m.controller.Config.Profiles["destination"] = profile
+			requireNoError(t, m.controller.applyInPlaceDestination(&m.operation))
+			dest := m.controller.State.Sessions.Index(id)
+			owner, err := store.WorkerTestPermit(context.Background(), id, "cross-harness parked Move")
+			requireNoError(t, err)
+			defer owner.Release()
+			ctx := owner.ScopeBlocking(context.Background())
+			backend, root, err := m.controller.workerPlacement(ctx, id)
+			requireNoError(t, err)
+			boot := failedWakeBoot{ID: owner.OperationID(), MoveOperationID: m.operation.OperationID}
+			requireNoError(t, store.BeginSessionUnpark(ctx, id, &store.WorkerRestartIntent{OperationID: boot.ID, Target: m.source.Target, ParkedAt: cut}, dest, nil))
+			intent, err := store.LoadWorkerRestart(id)
+			requireNoError(t, err)
+			record, err := store.LoadSessionRecord(id)
+			requireNoError(t, err)
+			if !intent.HasParkedSource || intent.ParkedAt == nil || optionalString(intent.ParkedAt.NativeSessionID) != *m.source.NativeSessionID || record.HarnessKind == m.source.HarnessKind || record.NativeSessionID != nil {
+				t.Fatalf("invalid cross-harness fixture: %v -> %v, native %q, intent %+v", m.source.HarnessKind, record.HarnessKind, optionalString(record.NativeSessionID), intent)
+			}
+			pending := worker.LaunchRecord{Revision: 1, OperationID: boot.ID, State: worker.LaunchPending}
+			m.target.launch.With(func(record *worker.LaunchRecord) { *record = pending })
+			exit := map[string]any{"launch_id": boot.ID, "reason": "startup failed"}
+			if name == "missing-directory" {
+				exit["harness_startup_failure"] = map[string]string{"message": "workspace disappeared", "kind": "working_directory_unavailable"}
+			}
+			for file, value := range map[string]any{core.WorkerLaunchStateFile: pending, core.FencedWorkerExitFile: exit} {
+				data, err := json.Marshal(value)
+				requireNoError(t, err)
+				requireNoError(t, os.WriteFile(filepath.Join(root, file), data, 0600))
+			}
+			outcome, settled := m.controller.settleFailedUnpark(ctx, owner, id, boot, errors.New("connection failed"), noNativeEvidenceExecutor{m.executor}, &backend, root)
+			if name == "missing-directory" {
+				if outcome != failedWakeSettled || settled == nil || !strings.Contains(settled.Error(), "workspace disappeared") {
+					t.Errorf("want missing directory rollback, got %v %v", outcome, settled)
+				}
+				m.requireParkedOnSource(t)
+				return
+			}
+			saved, err := store.LoadMoveOperation(id)
+			requireNoError(t, err)
+			record, err = store.LoadSessionRecord(id)
+			requireNoError(t, err)
+			if outcome != failedWakeMoveFailed || saved.Phase != core.MovePhaseFailed || optionalString(saved.Error) == "" || record.HarnessKind != dest.HarnessKind || record.LastProfile != "destination" {
+				t.Fatalf("expected visible failure on destination, got %v %v %+v", outcome, settled, saved)
+			}
+			if record.NativeSessionID != nil {
+				t.Fatalf("destination %v inherited %v thread %q", record.HarnessKind, m.source.HarnessKind, *record.NativeSessionID)
+			}
+		})
+	}
+}
+
+func TestParkedMoveUnreadableExit(t *testing.T) {
+	for _, malformed := range []struct{ name, data string }{{"truncated", `{"reason":`}, {"missing-reason", `{}`}} {
+		for _, journal := range []string{"clean", "used", "no-cut"} {
+			t.Run(malformed.name+"/"+journal, func(t *testing.T) {
+				testParkedMoveUnreadableExit(t, journal, malformed.data)
+			})
+		}
+	}
+	t.Run("retry", func(t *testing.T) { testParkedMoveUnreadableExit(t, "no-cut", "") })
+}
+
+func testParkedMoveUnreadableExit(t *testing.T, journal, data string) {
+	t.Helper()
+	if !subagentParkInChild(t, parkOnLocalBare) {
+		return
+	}
+	installIsolatedWriter(t)
+	stage := launchWithUnusedNative
+	if journal == "no-cut" {
+		stage = launchWithoutCut
+	}
+	m := interruptParkedMove(t, false, stage, failedBootMarkerAbsent)
+	id := m.source.ID
+	if journal == "used" {
+		relay, err := worker.DurableRelayOpen(m.target.relayRoot, id, "1.0.0")
+		requireNoError(t, err)
+		requireNoError(t, relay.MarkNativeSessionUsed())
+		relay.Shutdown()
+	}
+	intent, err := store.LoadWorkerRestart(id)
+	requireNoError(t, err)
+	owner, err := store.WorkerTestPermit(context.Background(), id, "unreadable Move exit")
+	requireNoError(t, err)
+	defer owner.Release()
+	ctx := owner.ScopeBlocking(context.Background())
+	backend, root, err := m.controller.workerPlacement(ctx, id)
+	requireNoError(t, err)
+	boot := failedWakeBoot{ID: intent.OperationID, MoveOperationID: m.operation.OperationID}
+	settle := func() (failedWakeOutcome, error) {
+		return m.controller.settleFailedUnpark(ctx, owner, id, boot, errors.New("connection failed"), m.executor, &backend, root)
+	}
+	path := filepath.Join(root, core.FencedWorkerExitFile)
+	retry := data == ""
+	if retry {
+		// A directory at the exit path causes a read error even as root.
+		requireNoError(t, os.Mkdir(path, 0700))
+		outcome, err := settle()
+		if outcome != failedWakePending || err == nil {
+			t.Fatalf("expected retryable read failure, got %v %v", outcome, err)
+		}
+		requireNoError(t, os.Remove(path))
+		data = fmt.Sprintf(`{"launch_id":%q,"reason":"startup failed","harness_startup_failure":{"message":"workspace disappeared","kind":"working_directory_unavailable"}}`, boot.ID)
+	}
+	requireNoError(t, os.WriteFile(path, []byte(data), 0600))
+	outcome, settled := settle()
+	if journal == "clean" || retry {
+		if outcome != failedWakeSettled || settled == nil || retry && !strings.Contains(settled.Error(), "workspace disappeared") {
+			t.Fatalf("want rollback, got %v %v", outcome, settled)
+		}
+		m.requireParkedOnSource(t)
+		return
+	}
+	saved, err := store.LoadMoveOperation(id)
+	requireNoError(t, err)
+	record, err := store.LoadSessionRecord(id)
+	requireNoError(t, err)
+	pending, err := store.LoadWorkerRestart(id)
+	requireNoError(t, err)
+	if outcome != failedWakeMoveFailed || saved.Phase != core.MovePhaseFailed || optionalString(saved.Error) == "" || record.LastProfile != "destination" || pending != nil {
+		t.Fatalf("want visible failure on destination with intent retired, got %v %v (phase %v, profile %q, pending %t)", outcome, settled, saved.Phase, record.LastProfile, pending != nil)
 	}
 }
