@@ -1120,7 +1120,7 @@ func honorSSHCommand(
 func configuredSSHCommand(runner GitCommandRunner, repository string, env [][2]string) (*string, error) {
 	configured, err := runner.Run(repository, &GitCommand{
 		Arguments: []string{"config", "--get", "core.sshCommand"},
-		Env:       slices.Clone(env),
+		Env:       slices.DeleteFunc(slices.Clone(env), func(pair [2]string) bool { return pair[0] == "GIT_CONFIG" }),
 	})
 	if err != nil {
 		return nil, err

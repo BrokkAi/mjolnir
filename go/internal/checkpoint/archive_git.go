@@ -216,6 +216,8 @@ func (g SystemGit) prepareGitCommand(repository string, command *GitCommand) *ex
 // PrepareRunnerGit applies the common environment before per-command
 // overrides such as allowing a snapshot to hydrate promised objects.
 func PrepareRunnerGit(spec *core.CommandSpec) {
+	// git config must see the same repository configuration as push and fetch.
+	spec.EnvRemove = append(spec.EnvRemove, "GIT_CONFIG")
 	core.UnattendedGitEnvironment(spec)
 	for _, pair := range runnerGitEnv {
 		spec.Env[pair[0]] = pair[1]

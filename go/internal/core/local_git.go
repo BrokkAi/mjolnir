@@ -1420,27 +1420,28 @@ func unattendedGitEnvironment(command *CommandSpec, inheritOperatorAskpass bool)
 	*command = command.WithoutControllingTerminal()
 }
 
-// UnattendedGitClone lets Git read core.sshCommand in the repository it
-// creates, including destination-specific includeIf rules. Only GIT_SSH
-// ranks below that setting. It takes an executable, without arguments.
-// staging is private to the caller on the machine running Git.
-func UnattendedGitClone(command *CommandSpec, staging string) error {
+// UnattendedGitClone probes the configuration at the exact destination of
+// a mirror clone. The caller owns its private parent directory. Remove the
+// probe before Git negotiates the real repository's object format and HEAD.
+func UnattendedGitClone(command *CommandSpec, executor CommandExecutor, source, destination string) (err error) {
 	UnattendedGitEnvironment(command)
 	if gitSSHProvided(command, true) {
 		return nil
 	}
-	ssh, err := filepath.Abs(filepath.Join(staging, "ssh"))
-	if err != nil {
+	if err := os.Mkdir(destination, 0o700); err != nil {
 		return err
 	}
-	if err := os.WriteFile(ssh, []byte("#!/bin/sh\nexec "+NonInteractiveGitSSHCommand+" \"$@\"\n"), 0o700); err != nil {
+	defer func() { err = errors.Join(err, os.RemoveAll(destination)) }()
+	for _, name := range []string{"objects", "refs"} {
+		if err := os.Mkdir(filepath.Join(destination, name), 0o700); err != nil {
+			return err
+		}
+	}
+	if err := os.WriteFile(filepath.Join(destination, "HEAD"), []byte("ref: refs/heads/main\n"), 0o600); err != nil {
 		return err
 	}
-	// Git for Windows resolves #!/bin/sh through its own interpreter lookup
-	// (compat/mingw.c, mingw_spawnvpe). It passes the script path to sh
-	// directly, without cmd.exe to interpret a batch file.
-	command.Env["GIT_SSH"] = filepath.ToSlash(ssh)
-	return nil
+	// gitdir and hasconfig:remote.*.url rules both apply to the new mirror.
+	return applyGitSSHDefault(command, executor.Execute, "--git-dir="+destination, "-c", "remote.origin.url="+source)
 }
 
 // UnattendedNetworkGit prepares command, a Git command that may reach a
@@ -1464,7 +1465,11 @@ func UnattendedNetworkGit(command *CommandSpec, executor CommandExecutor) error 
 	if isRemote {
 		execute = remote.ExecuteSSHCommandRead
 	}
-	configured, err := gitSSHCommandConfigured(command, execute)
+	return applyGitSSHDefault(command, execute)
+}
+
+func applyGitSSHDefault(command *CommandSpec, execute func(*CommandSpec) (CommandOutput, error), global ...string) error {
+	configured, err := gitSSHCommandConfigured(command, execute, global...)
 	if err != nil {
 		return err
 	}
@@ -1490,8 +1495,7 @@ type RemoteHostGitExecutor interface {
 // system's configuration. An empty value counts: Git runs it and fails.
 // GIT_CONFIG is left out: `git config` reads only the file it names, which
 // the Git that reaches the remote never reads.
-func gitSSHCommandConfigured(command *CommandSpec, execute func(*CommandSpec) (CommandOutput, error)) (bool, error) {
-	var global []string
+func gitSSHCommandConfigured(command *CommandSpec, execute func(*CommandSpec) (CommandOutput, error), global ...string) (bool, error) {
 	for index := 0; index < len(command.Args); {
 		option := command.Args[index]
 		if strings.HasPrefix(option, "--git-dir=") {

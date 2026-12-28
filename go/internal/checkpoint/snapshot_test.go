@@ -5204,3 +5204,42 @@ func TestRestoreSubmoduleUsesParentSSHCommand(t *testing.T) {
 		t.Fatal("wrong submodule HEAD")
 	}
 }
+
+func TestCheckpointSSHCommandIgnoresGitConfig(t *testing.T) {
+	for _, key := range []string{"GIT_SSH_COMMAND", "GIT_SSH"} {
+		t.Setenv(key, "")
+		snapMustDo(os.Unsetenv(key))
+	}
+	root := newSnapRepo(t)
+	snapGit(root.checkout, "remote", "set-url", "origin", "ssh://snapshot.invalid/repo")
+	t.Setenv("CHECKPOINT_ORIGIN", root.origin)
+	ssh := `sh -c 'exec "$CHECKPOINT_SERVICE" "$CHECKPOINT_ORIGIN"'`
+	snapGit(root.checkout, "config", "core.sshCommand", ssh)
+	for _, name := range []string{"missing", "different"} {
+		t.Run(name, func(t *testing.T) {
+			config := filepath.Join(root.temp, name)
+			snapMustDo(os.WriteFile(config, nil, 0o600))
+			if name == "different" {
+				snapGit(root.checkout, "config", "--file", config, "core.sshCommand", "false")
+			}
+			t.Setenv("GIT_CONFIG", config)
+			t.Run("push", func(t *testing.T) {
+				t.Setenv("CHECKPOINT_SERVICE", "git-receive-pack")
+				if _, err := PushBranch(SystemGit{}, root.checkout, "main"); err != nil {
+					t.Fatal(err)
+				}
+			})
+			t.Run("repair", func(t *testing.T) {
+				snapGit(root.checkout, "update-ref", "-d", "refs/remotes/origin/main")
+				t.Setenv("CHECKPOINT_SERVICE", "git-upload-pack")
+				if err := RepairOriginRefs(SystemGit{}, root.checkout, "app"); err != nil {
+					t.Fatal(err)
+				}
+			})
+			got := snapMust(configuredSSHCommand(SystemGit{}, root.checkout, [][2]string{{"GIT_CONFIG", config}}))
+			if got == nil || *got != ssh {
+				t.Fatal("explicit GIT_CONFIG changed SSH lookup")
+			}
+		})
+	}
+}
