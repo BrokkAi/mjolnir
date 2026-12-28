@@ -2215,7 +2215,7 @@ func missingContainerOwnerReason(err error) string {
 	if err != nil {
 		record = l10n.F("daemon.json records a container daemon (pid: 0) without a matching daemon-container.json owner record (%s).", err)
 	}
-	return record + " " + l10n.T("Mjolnir cannot verify whether it exited. Verify that no container daemon is running, then run `mj daemon stop --force` to clear the stale record.")
+	return record + " " + l10n.F("Mjolnir cannot verify whether it exited. Verify that no container daemon is running, then run `%s` to clear the stale record.", core.MjCommand("daemon stop --force"))
 }
 
 func probeDaemonRelease(ctx context.Context, metadata *client.DaemonMetadata) (daemonRelease, error) {
@@ -2266,7 +2266,7 @@ func probeDaemonRelease(ctx context.Context, metadata *client.DaemonMetadata) (d
 // unreadableContainerOwnerError is the refusal to go on past a
 // daemon-container.json that cannot be read, with what to do about it.
 func unreadableContainerOwnerError(cause error) error {
-	return l10n.Errorf("Verify that no container daemon is running, then run `mj daemon stop --force` to clear the unreadable daemon-container.json: %w", cause)
+	return l10n.Errorf("Verify that no container daemon is running, then run `%s` to clear the unreadable daemon-container.json: %w", core.MjCommand("daemon stop --force"), cause)
 }
 
 func unpublishedContainer(ctx context.Context) (existingDaemon, error) {
@@ -2447,8 +2447,8 @@ func decideExistingDaemon(ctx context.Context) (existingDaemon, error) {
 			l10n.T("The daemon's build is newer, so it keeps running and this client uses it.")))
 	case client.DaemonBuildOrderUnknown:
 		keptDaemonNotice(daemonBuildNotice(&metadata,
-			l10n.T("Mjolnir cannot tell which build is newer, so the daemon keeps running and this "+
-				"client uses it. Run `mj daemon restart` to replace it with this build.")))
+			l10n.F("Mjolnir cannot tell which build is newer, so the daemon keeps running and this "+
+				"client uses it. Run `%s` to replace it with this build.", core.MjCommand("daemon restart"))))
 	}
 	return existingDaemonUse{daemon: daemon}, nil
 }
@@ -3128,9 +3128,8 @@ func restartDaemonCancellableWith(ctx context.Context, cancelled *atomic.Bool, d
 			}
 			if build.daemonIsNewer() {
 				return RestartedDaemon{}, errors.New(daemonBuildNotice(&metadata,
-					l10n.T("The daemon's build is newer, so it was not restarted. Run `mj daemon "+
-						"restart` from the daemon's build, or run `mj daemon stop` first to "+
-						"start this older build instead.")))
+					l10n.F("The daemon's build is newer, so it was not restarted. Run `%s` from the daemon's build, or run `%s` first to "+
+						"start this older build instead.", core.MjCommand("daemon restart"), core.MjCommand("daemon stop"))))
 			}
 			if err := runCancellableStep(ctx, cancelled, func(ctx context.Context) error {
 				return ensureContainerOwnerRecorded(ctx, held, &metadata, &identity.Placement)
@@ -3191,8 +3190,8 @@ func restartVerdict(pid uint32, identity *client.DaemonIdentity, runsThisBuild *
 		}
 		return RestartedDaemon{}, l10n.Errorf("Mjolnir daemon %d runs build %s, not this build (%s). "+
 			"Another attached client started it. Close clients from the "+
-			"previous build, then run `mj daemon restart` again.",
-			pid, daemon, client.ThisBuild().Describe())
+			"previous build, then run `%s` again.",
+			pid, daemon, client.ThisBuild().Describe(), core.MjCommand("daemon restart"))
 	}
 	return RestartedDaemon{Pid: pid, RunsThisBuild: runsThisBuild}, nil
 }
@@ -4550,7 +4549,7 @@ func stopDaemonInner(ctx context.Context, startup startLockHeld, metadata *clien
 			}
 			return true, nil
 		}
-		return false, l10n.Errorf("The Mjolnir daemon still owns its store and did not acknowledge the stop. Run `mj daemon stop --force` to stop it: %w", err)
+		return false, l10n.Errorf("The Mjolnir daemon still owns its store and did not acknowledge the stop. Run `%s` to stop it: %w", core.MjCommand("daemon stop --force"), err)
 	case daemonReleaseUnknown:
 		if fallback == stopFallbackForce && metadata.Pid == 0 && !answering {
 			cleared, clearErr := clearUnreachableContainerRecord(ctx, metadata)

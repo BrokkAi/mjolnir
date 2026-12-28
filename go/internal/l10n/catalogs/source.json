@@ -12400,7 +12400,7 @@
         "internal/accounts/harness_login_vibe.go"
       ]
     },
-    "Mjolnir cannot tell which build is newer, so the daemon keeps running and this client uses it. Run `mj daemon restart` to replace it with this build.": {
+    "Mjolnir cannot tell which build is newer, so the daemon keeps running and this client uses it. Run `%s` to replace it with this build.": {
       "in": [
         "internal/cli/daemon.go"
       ]
@@ -12416,7 +12416,7 @@
         "internal/daemon/daemon_state.go"
       ]
     },
-    "Mjolnir cannot verify whether it exited. Verify that no container daemon is running, then run `mj daemon stop --force` to clear the stale record.": {
+    "Mjolnir cannot verify whether it exited. Verify that no container daemon is running, then run `%s` to clear the stale record.": {
       "in": [
         "internal/cli/daemon.go"
       ]
@@ -12481,7 +12481,7 @@
         "internal/cli/daemon.go"
       ]
     },
-    "Mjolnir daemon %d runs build %s, not this build (%s). Another attached client started it. Close clients from the previous build, then run `mj daemon restart` again.": {
+    "Mjolnir daemon %d runs build %s, not this build (%s). Another attached client started it. Close clients from the previous build, then run `%s` again.": {
       "in": [
         "internal/cli/daemon.go"
       ]
@@ -20038,7 +20038,7 @@
         "internal/cli/dashboard_actions.go"
       ]
     },
-    "The Mjolnir daemon still owns its store and did not acknowledge the stop. Run `mj daemon stop --force` to stop it: %w": {
+    "The Mjolnir daemon still owns its store and did not acknowledge the stop. Run `%s` to stop it: %w": {
       "in": [
         "internal/cli/daemon.go"
       ]
@@ -20402,7 +20402,7 @@
         "internal/cli/daemon.go"
       ]
     },
-    "The daemon's build is newer, so it was not restarted. Run `mj daemon restart` from the daemon's build, or run `mj daemon stop` first to start this older build instead.": {
+    "The daemon's build is newer, so it was not restarted. Run `%s` from the daemon's build, or run `%s` first to start this older build instead.": {
       "in": [
         "internal/cli/daemon.go"
       ]
@@ -21430,7 +21430,7 @@
         "internal/workerstaging/windows_cleanup_prepare.go"
       ]
     },
-    "This daemon runs build %s, not this client's build (%s); commands work, but code you rebuilt is not running. Run `mj daemon restart` from this build.": {
+    "This daemon runs build %s, not this client's build (%s); commands work, but code you rebuilt is not running. Run `%s` from this build.": {
       "in": [
         "internal/cli/main.go"
       ]
@@ -22615,7 +22615,7 @@
         "internal/tui/actions.go"
       ]
     },
-    "Verify that no container daemon is running, then run `mj daemon stop --force` to clear the unreadable daemon-container.json: %w": {
+    "Verify that no container daemon is running, then run `%s` to clear the unreadable daemon-container.json: %w": {
       "in": [
         "internal/cli/daemon.go"
       ]
