@@ -251,6 +251,20 @@ const (
 	ToolSummarySourceKindTitle     ToolSummarySourceKind = "title"
 )
 
+// MessageRecipients preserves only the visible recipients of a trimmed send.
+type MessageRecipients struct {
+	First      [2]MessageRecipient `json:"first"`
+	Count      int                 `json:"count"`
+	Batch      bool                `json:"batch,omitempty"`
+	FromOutput bool                `json:"from_output,omitempty"`
+}
+
+type MessageRecipient struct {
+	// Refused recipients have only a short ID as their fallback, never a lookup ID.
+	ID       string `json:"id,omitempty"`
+	Fallback string `json:"fallback,omitempty"`
+}
+
 // ToolCallPresentation is bounded presentation metadata derived from an ACP
 // tool call.
 type ToolCallPresentation struct {
@@ -265,7 +279,8 @@ type ToolCallPresentation struct {
 	// before parser versioning.
 	SummaryVersion uint8 `json:"summary_version" serde:"default"`
 	// What a trimmed tool row still says about its call.
-	OutputLineCount *uint64 `json:"output_line_count,omitempty"`
+	MessageRecipients *MessageRecipients `json:"message_recipients,omitempty"`
+	OutputLineCount   *uint64            `json:"output_line_count,omitempty"`
 	// FirstErrorLine is a failed tool's first output line, trimmed to
 	// 256 bytes with whitespace intact. Rows written before
 	// ErrorSnippet existed carry it; new rows leave it nil.

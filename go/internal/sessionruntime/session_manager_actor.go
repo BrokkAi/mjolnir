@@ -48,6 +48,13 @@ type syncTask struct {
 	memoryPreempted atomic.Bool
 }
 
+// Only the actor replies, after it has released the task's slot.
+type rootWriteTask struct {
+	task   *core.JoinHandle[error]
+	cancel context.CancelFunc
+	reply  *async.OneshotSender[error]
+}
+
 // lastSyncError tracks the actor's most recent live-sync failure.
 type lastSyncError struct {
 	mu    sync.Mutex
@@ -370,9 +377,10 @@ func RunSessionActor(ctx context.Context, target sessiontypes.RelaySessionTarget
 type actorEvent interface{ isActorEvent() }
 
 type (
-	evReturned struct{ returned *ReturnedConnection }
-	evReviewer struct{ result async.JoinResult[struct{}] }
-	evMemory   struct{ err error }
+	evReturned      struct{ returned *ReturnedConnection }
+	evReviewer      struct{ result async.JoinResult[struct{}] }
+	evMemory        struct{ err error }
+	evRootWriteDone struct{}
 	// evMemoryReady wakes the loop to schedule a sync the slot now allows.
 	evMemoryReady struct{}
 	evProjection  struct{ request ProjectionRequest }
@@ -398,6 +406,7 @@ type (
 
 func (evReturned) isActorEvent()      {}
 func (evReviewer) isActorEvent()      {}
+func (evRootWriteDone) isActorEvent() {}
 func (evMemory) isActorEvent()        {}
 func (evMemoryReady) isActorEvent()   {}
 func (evProjection) isActorEvent()    {}
@@ -500,6 +509,9 @@ type sessionActor struct {
 	repairWaiting      *core.RefusalCause
 	repairOwnerChanges *core.RecoveryBusyReceiver
 	memorySlot         *core.ProjectMemorySyncSlot
+	// rootWrite owns an unreachable worker's root until the target command
+	// exits. The actor remains available to answer commands and retire.
+	rootWrite rootWriteTask
 	// memory is the project-memory or live sync task; its cancellation ends
 	// it when the actor does, and the task keeps the slot until all
 	// already-started blocking filesystem work has completed.
@@ -968,7 +980,7 @@ func (a *sessionActor) nextEvent() actorEvent {
 	}
 	var tickTimer <-chan time.Time
 	// A sync that the store ended can already have read that the worker closed.
-	if a.tickWanted() && !a.targetMissing() && (a.connection == nil || a.storeFailures > 0 || a.connection.OperationalState().Execution != core.RelayExecutionStateClosed) {
+	if a.rootWrite.task == nil && a.tickWanted() && !a.targetMissing() && (a.connection == nil || a.storeFailures > 0 || a.connection.OperationalState().Execution != core.RelayExecutionStateClosed) {
 		// A deadline already past still takes a turn of the timer (tokio's
 		// wheel ticks in milliseconds), so a command that is ready now is
 		// chosen over the tick that is due now.
@@ -976,7 +988,10 @@ func (a *sessionActor) nextEvent() actorEvent {
 		defer timer.Stop()
 		tickTimer = timer.C
 	}
-	var reviewerReady, memoryTaskDone <-chan struct{}
+	var reviewerReady, memoryTaskDone, rootWriteDone <-chan struct{}
+	if a.rootWrite.task != nil {
+		rootWriteDone = a.rootWrite.task.Done()
+	}
 	if !a.reviewerTasks.IsEmpty() {
 		reviewerReady = a.reviewerTasks.Ready()
 	}
@@ -1003,6 +1018,8 @@ func (a *sessionActor) nextEvent() actorEvent {
 		} else {
 			event = evReviewer{result: joined}
 		}
+	case <-rootWriteDone:
+		event = evRootWriteDone{}
 	case <-memoryTaskDone:
 		_, err := a.memory.task.Join(a.ctx)
 		event = evMemory{err: err}
@@ -1174,6 +1191,8 @@ func (a *sessionActor) handle(event actorEvent) (stop bool) {
 		if event.result.Err != nil && !errors.Is(event.result.Err, async.ErrAborted) {
 			slog.Error("reviewer operation task failed", "session_id", a.target.SessionID, "error", event.result.Err)
 		}
+	case evRootWriteDone:
+		a.joinRootWrite()
 	case evMemory:
 		a.handleMemoryDone(event.err)
 	case evMemoryReady:
@@ -1500,7 +1519,7 @@ func (a *sessionActor) handleTick() (stop bool) {
 		return true
 	}
 	// The gate may have closed while the timer was armed.
-	if a.lifecycle.IsLeased() || !a.tickWanted() {
+	if a.lifecycle.IsLeased() || !a.tickWanted() || a.rootWriteRunning() {
 		return false
 	}
 	var tick tickSync
@@ -1684,6 +1703,9 @@ func harnessFailureWriteStopped(err error) bool {
 // syncConnection connects the actor's session or syncs it completely, for a
 // command. An outage of the store has begun or ended when it returns.
 func (a *sessionActor) syncConnection(ctx context.Context) (*core.ManagedSessionSnapshot, error) {
+	if a.rootWriteRunning() {
+		return nil, &RelayJobDeferred{Reason: RelayJobReconnecting}
+	}
 	snapshot, err := syncActorConnectionWithRepair(ctx, a.updates.SessionGate, &a.target, &a.connection, &a.repairWaiting)
 	if err != nil {
 		a.syncFailed(err)
@@ -2307,6 +2329,12 @@ func (a *sessionActor) handleCommand(command ActorCommand) (stop bool) {
 			return false
 		}
 		if a.connection == nil {
+			if job, ok := command.Job.(*syncGithubTokenJob); ok && job.writeRoot != nil && !a.rootWriteRunning() {
+				if failure := a.viewTx.Borrow().Error; failure != nil && failure.Kind == wiretypes.ViewErrorKindUnreachable {
+					a.startRootWrite(job)
+					return false
+				}
+			}
 			a.credentialsOwed = a.credentialsOwed || command.Job.WakeWhenUsable()
 			command.Job.Refuse(&RelayJobDeferred{Reason: RelayJobReconnecting})
 			return false
@@ -2320,6 +2348,60 @@ func (a *sessionActor) handleCommand(command ActorCommand) (stop bool) {
 		a.handleLease(command)
 	}
 	return false
+}
+
+// A lifecycle operation may still own the worker between relay leases.
+// Decide on the actor without waiting, then keep admission through cleanup.
+func (a *sessionActor) startRootWrite(job *syncGithubTokenJob) {
+	if job.started != nil && !job.started.Send(struct{}{}) {
+		return
+	}
+	const label = "session GitHub token refresh"
+	admission, refusal := a.updates.SessionGate.TryEnterForeground(job.sessionID, label, core.LifecycleOriginPerson)
+	if refusal != nil {
+		job.reply.Send(fmt.Errorf("%s deferred: %v", label, refusal.Holders))
+		return
+	}
+	// The session reservation excludes recovery. Only the daemon gate can
+	// keep a handoff from interrupting a write the next daemon cannot replay.
+	upgradeHold, err := core.UpgradeActivityUnlessDraining(label)
+	if err != nil {
+		admission.Release()
+		job.reply.Send(err)
+		return
+	}
+	ctx, cancel := context.WithCancel(a.ctx)
+	a.rootWrite.cancel = cancel
+	a.rootWrite.reply = job.reply
+	a.rootWrite.task = core.Spawn(func() error {
+		defer upgradeHold.Release()
+		defer cancel()
+		defer admission.Release()
+		return job.writeRoot(ctx, admission)
+	})
+}
+
+// A command can win selection over a completed task. Reap it before
+// deciding whether the connection may be used again.
+func (a *sessionActor) rootWriteRunning() bool {
+	if a.rootWrite.task == nil {
+		return false
+	}
+	select {
+	case <-a.rootWrite.task.Done():
+		a.joinRootWrite()
+		return false
+	default:
+		return true
+	}
+}
+
+func (a *sessionActor) joinRootWrite() {
+	err, joinErr := a.rootWrite.task.Join(context.WithoutCancel(a.ctx))
+	reply := a.rootWrite.reply
+	a.rootWrite = rootWriteTask{}
+	reply.Send(errors.Join(err, joinErr))
+	a.schedule.noLaterThan(0)
 }
 
 func (a *sessionActor) handleSubmit(command ActorCommandSubmit) {
@@ -2556,6 +2638,10 @@ func (a *sessionActor) handleLease(command ActorCommandLease) {
 	// Cancelled callers must not create relay work behind the request that is
 	// currently holding the actor.
 	if reply.IsClosed() {
+		return
+	}
+	if a.rootWriteRunning() {
+		reply.Send(async.Result[*ManagedSessionLease]{Err: &RelayJobDeferred{Reason: RelayJobReconnecting}})
 		return
 	}
 	_, normal := mode.(LeaseModeNormal)
@@ -3026,6 +3112,10 @@ func (c *cachedRelayClient) closeWhenIdle() {
 // shutdown ends the actor: its sync tasks, reviewers and connection, and
 // every request it will never answer.
 func (a *sessionActor) shutdown() {
+	if a.rootWrite.task != nil {
+		a.rootWrite.cancel()
+		a.joinRootWrite()
+	}
 	id := a.target.SessionID
 	a.crashReports.stop()
 	a.updates.CredentialWakes.InvalidateProfile(id)
@@ -3993,13 +4083,11 @@ func observeWorkerReadiness(ctx context.Context, target *sessiontypes.RelaySessi
 
 // ViewIsUnchanged is cheap equivalence for published views.
 //
-// The materialized projection is a function of the relay event chain, so its
-// transcript can only differ when the applied event frontier differs. Every
-// sync tick would otherwise walk the whole conversation to prove nothing
-// changed. The remaining scalars are compared directly because they are small
-// and bound the projection's non-transcript state.
+// Relay actors use the event frontier. The terminal feed also tracks changes
+// to published rows independent of that frontier, such as recipient renames.
+// Neither path needs to walk the transcript on each sync tick.
 func ViewIsUnchanged(current *client.ManagedSessionView, next *client.ManagedSessionView) bool {
-	if current.Connected != next.Connected || !core.ValueEqual(current.Error, next.Error) {
+	if current.TailRevision != next.TailRevision || current.Connected != next.Connected || !core.ValueEqual(current.Error, next.Error) {
 		return false
 	}
 	switch {

@@ -591,6 +591,7 @@ func TestRepositoryPreflightMatchesDeltaRestore(t *testing.T) {
 		{"pull", "2", true},
 		{"shallow", "2", true},
 		{"shallow tip", "2", false},
+		{"local bare hidden private branch", "2", true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Setenv("GIT_CONFIG_COUNT", "1")
@@ -672,6 +673,22 @@ func TestRepositoryPreflightMatchesDeltaRestore(t *testing.T) {
 				repairGit(t, root, "clone", "--depth=1", fileURL(source), shallow)
 				source = shallow
 				git("config", "uploadpack.allowFilter", "true")
+			case "local bare hidden private branch":
+				git("branch", "private", base)
+				git("checkout", "--orphan", "public-main")
+				git("commit", "--allow-empty", "-qm", "unrelated public root")
+				git("branch", "-M", "main")
+				bare := filepath.Join(root, "private-source.git")
+				repairGit(t, root, "clone", "--bare", source, bare)
+				source = bare
+				resolvedBare, err := filepath.EvalSymlinks(bare)
+				requireNoError(t, err)
+				global := filepath.Join(root, "gitconfig")
+				hidden := filepath.Join(root, "hidden-config")
+				condition := filepath.ToSlash(resolvedBare) + "/"
+				requireNoError(t, os.WriteFile(global, []byte("[includeIf \"gitdir:"+condition+"\"]\n\tpath = "+filepath.ToSlash(hidden)+"\n"), 0600))
+				requireNoError(t, os.WriteFile(hidden, []byte("[uploadpack]\n\thideRefs = refs/heads/private\n"), 0600))
+				t.Setenv("GIT_CONFIG_GLOBAL", global)
 			default:
 				switch tc.name {
 				case "branch":

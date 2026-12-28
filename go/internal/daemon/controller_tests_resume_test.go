@@ -94,7 +94,7 @@ func TestFailedResumeKeepsPresentAndUnknownEnvironmentsWithoutAnArchive(t *testi
 	state.Sessions.Insert(id, core.DeepClone(parent))
 	state.EnvironmentOwners.Insert(id, id)
 	c := controller.Controller{Config: controller.ResumeCompatibilityConfig(), State: state}
-	_, err = c.RollbackFailedResume(context.Background(), id, &parent, original, false, errors.New("failure before creating a destination"), false)
+	_, err = c.RollbackFailedResume(context.Background(), id, &parent, original, false, errors.New("failure before creating a destination"), false, nil)
 	requireNoError(t, err)
 	env, err := store.SessionEnvironment(id)
 	requireNoError(t, err)
@@ -158,7 +158,7 @@ func TestFailedResumeKeepsPresentAndUnknownEnvironmentsWithoutAnArchive(t *testi
 	previous := parent
 	previous.State = core.SessionStateError
 	previous.Target = nil
-	_, err = c.RollbackFailedResume(ctx, id, &previous, nil, false, errors.New("lost startup acknowledgement"), true)
+	_, err = c.RollbackFailedResume(ctx, id, &previous, nil, false, errors.New("lost startup acknowledgement"), true, nil)
 	requireNoError(t, err)
 	current := c.State.Sessions.Index(id)
 	if current.State != core.SessionStateError || !reflect.DeepEqual(current.Target, parent.Target) {

@@ -225,7 +225,7 @@ with socket.socket(socket.AF_UNIX) as peer:
         self.wait(lambda: "live harness terminal" in (self.root / "terminal-only.stderr").read_text(), "terminal blocker notice")
         notice = (self.root / "terminal-only.stderr").read_text()
         assert "only way forward" in notice
-        assert f"mj --instance '{self.instance}' recover destroy --session '{session}' --target 'podman' --confirm '{session}' --resource '{self.container_of(session)}'" in notice
+        assert f"mj --instance={self.instance} recover destroy --session '{session}' --target 'podman' --confirm '{session}' --resource '{self.container_of(session)}'" in notice
         assert waiting.poll() is None
         (self.hooks / f"{terminal_hook}.continue").touch()
         (self.runtime_root / "releases" / "terminal-exit").touch()

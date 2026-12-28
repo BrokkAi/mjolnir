@@ -36,8 +36,6 @@ func liveImportBase(path, url, local string, network core.CommandExecutor) (stri
 	if err := initImportScratch(path, scratch); err != nil {
 		return "", err
 	}
-	// Both network commands read the same configuration, so the fetch
-	// reaches the source the listing read.
 	source, err := core.ScratchCheckoutSource(network, path, scratch, url)
 	if network.CancellationRequested() {
 		return "", errImportCancelled
@@ -153,7 +151,7 @@ func initImportScratch(path, scratch string) error {
 		return err
 	}
 	common = strings.TrimSuffix(common, "\n")
-	if _, err := gitText(scratch, nil, "init", "--bare", "--object-format="+format); err != nil {
+	if _, err := gitText(scratch, nil, core.ScratchCheckoutInitArgs("--object-format="+format)...); err != nil {
 		return err
 	}
 	objects := filepath.ToSlash(filepath.Join(common, "objects"))

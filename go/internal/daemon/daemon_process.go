@@ -450,7 +450,7 @@ func logStartupPhase(phase string, started time.Time) {
 
 // DestroyedWithDataLoss only ever comes from an older build.
 func isTombstone(session *core.SessionRecord) bool {
-	if session == nil {
+	if session == nil || session.DestroyStarted {
 		return false
 	}
 	if session.State != core.SessionStateLost {

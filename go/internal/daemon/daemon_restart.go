@@ -143,7 +143,7 @@ func refuseRestartDuringMove(sessionID string) error {
 		return err
 	}
 	if core.WorkerRestartMachineAdmission(operation != nil && operation.HoldsSourceEnvironment(), false) != core.WorkerRestartMachineEffectWriteIntent {
-		return errors.New("a Move still owns this environment; retry Move on its recorded destination")
+		return core.MoveEnvironmentHeldRefusal()
 	}
 	return nil
 }
@@ -324,12 +324,8 @@ func (r *RuntimeState) restartAdmitted(ctx context.Context, sessionAdmission *co
 
 func (r *RuntimeState) restartAdmittedInner(ctx context.Context, sessionAdmission *core.SessionAdmission, sessionID string, control LifecycleControl, intent store.SessionRestartIntent, prepared *controller.PreparedWorker) (daemonLifecycleResult, error) {
 	cancelled := control.Cancelled
-	moveOperation, err := store.LoadMoveOperation(sessionID)
-	if err != nil {
+	if err := refuseRestartDuringMove(sessionID); err != nil {
 		return nil, err
-	}
-	if moveOperation != nil && moveOperation.HoldsSourceEnvironment() {
-		return nil, errors.New("a Move still owns this environment; retry Move on its recorded destination")
 	}
 	if intent.SessionID != sessionID {
 		return nil, errors.New("Restart intent belongs to another session")

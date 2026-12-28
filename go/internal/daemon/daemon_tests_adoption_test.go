@@ -196,7 +196,7 @@ func TestAdoptionDestroyAdviceFollowsDurableWorkerOwnership(t *testing.T) {
 		}
 		return command
 	}
-	if got, want := advice(nil), "mj --instance 'adoption-advice-test' destroy --session 'owned-adoption'"; got != want {
+	if got, want := advice(nil), "mj --instance=adoption-advice-test destroy --session 'owned-adoption'"; got != want {
 		t.Fatalf("advice for an owned session = %q, want %q", got, want)
 	}
 	// The row alone is not ownership: a lost session without a locator remains an orphan.
@@ -205,7 +205,7 @@ func TestAdoptionDestroyAdviceFollowsDurableWorkerOwnership(t *testing.T) {
 	if err := store.SaveSession(&record); err != nil {
 		t.Fatal(err)
 	}
-	if got, want := advice(nil), "mj --instance 'adoption-advice-test' recover destroy --session 'owned-adoption' --target 'bare' --confirm 'owned-adoption' --all-instances"; got != want {
+	if got, want := advice(nil), "mj --instance=adoption-advice-test recover destroy --session 'owned-adoption' --target 'bare' --confirm 'owned-adoption' --all-instances"; got != want {
 		t.Fatalf("advice for an orphan = %q, want %q", got, want)
 	}
 	// The session owns only the container it names. While one container's
@@ -216,10 +216,10 @@ func TestAdoptionDestroyAdviceFollowsDurableWorkerOwnership(t *testing.T) {
 	if err := store.SaveSession(&record); err != nil {
 		t.Fatal(err)
 	}
-	if got, want := advice(&waiting), "mj --instance 'adoption-advice-test' recover destroy --session 'owned-adoption' --target 'bare' --confirm 'owned-adoption' --resource 'mj-waiting' --all-instances"; got != want {
+	if got, want := advice(&waiting), "mj --instance=adoption-advice-test recover destroy --session 'owned-adoption' --target 'bare' --confirm 'owned-adoption' --resource 'mj-waiting' --all-instances"; got != want {
 		t.Fatalf("advice for the container the session does not name = %q, want %q", got, want)
 	}
-	if got, want := advice(&adopted), "mj --instance 'adoption-advice-test' destroy --session 'owned-adoption'"; got != want {
+	if got, want := advice(&adopted), "mj --instance=adoption-advice-test destroy --session 'owned-adoption'"; got != want {
 		t.Fatalf("advice for the container the session names = %q, want %q", got, want)
 	}
 }

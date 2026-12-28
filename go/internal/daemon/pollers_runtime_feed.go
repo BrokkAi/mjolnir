@@ -36,6 +36,8 @@ func RuntimeLaunchConfigFrom(metadata *wiretypes.RuntimeMetadata) daemonfeed.Run
 // digest, and the operational state is bounded by the relay's own command and
 // configuration surface.
 type publishedView struct {
+	// The actual loaded tail can precede its first appearance in a poll.
+	tail              *wiretypes.SessionTail
 	attention         core.SessionAttention
 	projectionOrdinal uint64
 	projectionDigest  string
@@ -193,10 +195,7 @@ func (r *RuntimeFeed) Drop() {
 	r.stop()
 }
 
-type storedProjection = *struct {
-	V0 core.MaterializedSession
-	V1 core.ProjectionWindow
-}
+type storedProjection = *wiretypes.SessionTail
 
 var projectionReaders = async.NewSemaphore(4)
 
@@ -253,6 +252,7 @@ func runRuntimeFeed(ctx context.Context, workspaceID string, poll func(context.C
 	revision := uint64(0)
 	var convergence projectionConvergence
 	published := map[string]publishedView{}
+	tailRevisions := map[string]uint64{}
 	var previousSessions core.SnapshotMap[string, wiretypes.RuntimeSessionView]
 	var previousTranscripts core.SnapshotMap[string, wiretypes.SessionTail]
 	pendingIDs := map[string]struct{}{}
@@ -280,15 +280,15 @@ func runRuntimeFeed(ctx context.Context, workspaceID string, poll func(context.C
 				continue
 			}
 			delete(published, id)
+			delete(tailRevisions, id)
 			delete(pendingIDs, id)
 			delete(convergence.attempts, id)
 		}
 		previousSessions = sessions
-		// A tail can change without its session's ordinal moving: a relay
-		// actor reloaded from the store reports compacted content this way.
-		for id, tail := range previousTranscripts.Changes(snapshot.Transcripts, wiretypes.SessionTailEqual) {
-			if tail != nil && sessions.ContainsKey(id) {
-				delete(published, id)
+		// Renames and compaction can change rows at the same ordinal.
+		// A dropped tail for a live session needs a fresh read too.
+		for id := range previousTranscripts.Changes(snapshot.Transcripts, wiretypes.SessionTailEqual) {
+			if sessions.ContainsKey(id) {
 				pendingIDs[id] = struct{}{}
 			}
 		}
@@ -335,6 +335,16 @@ func runRuntimeFeed(ctx context.Context, workspaceID string, poll func(context.C
 					retry = true
 					continue
 				}
+				if view.Snapshot != nil {
+					// Compare what actually reached the watch, including lazily
+					// fetched tails. A queue-only update must carry the last
+					// revision even if it overtakes a rename before the next read.
+					fingerprint.tail = read.stored.Value
+					if old := published[sessionID].tail; old == nil || !wiretypes.SessionTailItemsEqual(*old, *fingerprint.tail) {
+						tailRevisions[sessionID]++
+					}
+					view.TailRevision = tailRevisions[sessionID]
+				}
 				if view.Snapshot != nil || !expectsProjection {
 					published[sessionID] = fingerprint
 					delete(pendingIDs, sessionID)
@@ -376,7 +386,7 @@ func runtimeProjectionView(runtimeArg wiretypes.RuntimeSessionView, stored async
 	var detail string
 	switch {
 	case stored.Err == nil && stored.Value != nil:
-		materialized, window := stored.Value.V0, stored.Value.V1
+		materialized := &stored.Value.Header
 		if materialized.AppliedEventOrdinal > runtimeArg.ProjectionOrdinal ||
 			(materialized.AppliedEventOrdinal == runtimeArg.ProjectionOrdinal &&
 				materialized.AppliedEventDigest == runtimeArg.ProjectionDigest) {
@@ -384,8 +394,8 @@ func runtimeProjectionView(runtimeArg wiretypes.RuntimeSessionView, stored async
 			return client.ManagedSessionView{
 				Attention: runtimeArg.Attention,
 				Snapshot: &core.ManagedSessionSnapshot{
-					Materialized:               materialized,
-					Window:                     window,
+					Materialized:               stored.Value.Materialized(),
+					Window:                     stored.Value.Window,
 					Operational:                *runtimeArg.Operational,
 					LatestCredentialSyncSignal: runtimeArg.LatestCredentialSyncSignal,
 					WorkerBuild:                nil,

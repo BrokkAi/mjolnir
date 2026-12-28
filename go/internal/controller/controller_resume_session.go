@@ -1690,6 +1690,7 @@ func (c *Controller) resumeSessionWithOriginUnderPermit(ctx context.Context, ses
 		recreatedManagedWorktree,
 		resultErr,
 		preserveSourceOnShutdown,
+		func(notice string) { core.NotifySessionNotice(executor, notice) },
 	)
 	if err != nil {
 		return none, err
@@ -1781,7 +1782,7 @@ func (c *Controller) keepStartedResumeAfterFailure(sessionID string, errorArg er
 // Go: ctx carries the worker permit that Rust reads from its task-local
 // owner; the target teardown below requires it. The first result is Rust's
 // `Ok(error)`, the second its `Err`.
-func (c *Controller) RollbackFailedResume(ctx context.Context, sessionID string, previous *core.SessionRecord, sourceEnvironment *store.EnvironmentRecord, recreatedManagedWorktree bool, errorArg error, preserveSourceOnShutdown bool) (error, error) {
+func (c *Controller) RollbackFailedResume(ctx context.Context, sessionID string, previous *core.SessionRecord, sourceEnvironment *store.EnvironmentRecord, recreatedManagedWorktree bool, errorArg error, preserveSourceOnShutdown bool, notify func(string)) (error, error) {
 	hasBootOwner, err := c.resumeRuntimeHasBootOwner(sessionID)
 	if err != nil {
 		return nil, err
@@ -1794,6 +1795,11 @@ func (c *Controller) RollbackFailedResume(ctx context.Context, sessionID string,
 		return nil, fmt.Errorf("unknown session %s", sessionID)
 	}
 	current := *shared
+	cleanupExecutor := func() core.CancellableProcessExecutor {
+		e := core.CancellableProcessExecutorWithTimeout(15 * time.Second)
+		e.OnNotice = notify
+		return e
+	}
 	// An environment that still has its original runtime is not owned by
 	// this attempt. A new generation or a previously empty placement is.
 	var cleanup error
@@ -1814,7 +1820,7 @@ func (c *Controller) RollbackFailedResume(ctx context.Context, sessionID string,
 				ctx,
 				&current,
 				&c.Config,
-				core.CancellableProcessExecutorWithTimeout(15*time.Second),
+				cleanupExecutor(),
 			)
 		}
 	}
@@ -1859,7 +1865,7 @@ func (c *Controller) RollbackFailedResume(ctx context.Context, sessionID string,
 				ctx,
 				owners[0],
 				&c.Config,
-				core.CancellableProcessExecutorWithTimeout(15*time.Second),
+				cleanupExecutor(),
 				branch,
 				CheckoutDispositionRemove,
 			)
