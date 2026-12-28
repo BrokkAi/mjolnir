@@ -22,6 +22,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/sessiontypes"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 	"github.com/BrokkAi/mjolnir/go/internal/workerstaging"
@@ -465,6 +466,39 @@ func TestRecoveryPlanKeepsConfirmedLaunchDeadline(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestFailedReconnectShowsCurrentRecoveryHolder(t *testing.T) {
+	if !isolatedProjectionChild(t, "MJ_RECOVERY_HOLDER_CHILD") {
+		return
+	}
+	writer := store.InstallIsolatedTestWriter()
+	defer writer.Shutdown()
+	smRegisterWithRecoveryTarget(t)
+	a, _, _ := smRecoveryActor(t)
+	a.failures = unreachableFailureThreshold - 1
+	check := func(want string) {
+		t.Helper()
+		if a.tickFailed(NewRelayTransportDead("SSH failed on private-host")) {
+			t.Fatal("the actor stopped")
+		}
+		view := a.viewTx.Borrow()
+		if view.Error == nil || view.Error.Detail() != want {
+			t.Errorf("after %d failures: got %v, want %q", a.failures, view.Error, want)
+		}
+	}
+	// A new operation can take the session before the actor sees a release.
+	for _, label := range []l10n.Text{"move", "suspend"} {
+		owner, refusal := a.updates.SessionGate.TryEnterForeground(a.target.SessionID, label, core.LifecycleOriginPerson)
+		if refusal != nil {
+			t.Fatalf("%s refused: %v", label, refusal)
+		}
+		want := "The relay worker is unreachable. Waiting for " + string(label) + " to finish before recovery."
+		check(want)
+		check(want)
+		owner.Release()
+	}
+	check("The relay worker is unreachable. Retrying the connection.")
 }
 
 // Count the actual failing commands. Recovery may still probe a dead worker

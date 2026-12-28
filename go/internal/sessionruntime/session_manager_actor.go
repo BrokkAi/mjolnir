@@ -730,6 +730,10 @@ func (a *sessionActor) publishUnreachable(words l10n.Message) {
 	a.publishFailure(failure)
 }
 
+func (a *sessionActor) publishRecoveryWait(refusal *core.RecoveryRefusal) {
+	a.publishUnreachable(l10n.Msg("The relay worker is unreachable. Waiting for %s to finish before recovery.", refusal.HolderWords()))
+}
+
 func (a *sessionActor) targetMissing() bool {
 	current := a.viewTx.Borrow()
 	return current.Error != nil && current.Error.Kind == wiretypes.ViewErrorKindTargetMissing
@@ -1821,9 +1825,17 @@ func (a *sessionActor) tickFailed(err error) (stop bool) {
 	} else if integrity {
 		a.publishFailure(&wiretypes.ViewError{Kind: wiretypes.ViewErrorKindProjectionIntegrity, Message: err.Error()})
 	} else if a.failures >= unreachableFailureThreshold {
+		// Holders can change without admission opening. Observe them only for
+		// display; the gate wake still decides when recovery can try again.
+		var waiting *core.RecoveryRefusal
+		if a.recoveryWaiting != nil && a.target.WorkerRecovery != nil && !storageFull {
+			waiting = a.updates.SessionGate.BackgroundRefusal(id, core.BackgroundWorkRelayRecovery)
+		}
 		switch {
 		case storageFull:
 			a.publishFailure(viewUnreachable(storageWaitDetail(problem)))
+		case waiting != nil:
+			a.publishRecoveryWait(waiting)
 		case recoveryEligible && a.target.WorkerRecovery != nil && !a.recoveryDetail.IsZero():
 			a.publishUnreachable(a.recoveryDetail)
 		case recoveryDue:
@@ -2117,7 +2129,7 @@ func (a *sessionActor) recoverWorker(cause error) {
 		waiting := refusal.Cause
 		a.recoveryWaiting = &waiting
 		slog.Debug("worker recovery waiting for admission", "session_id", id, "holders", refusal.Holders)
-		a.publishUnreachable(l10n.Msg("The relay worker is unreachable. Waiting for %s to finish before recovery.", refusal.HolderWords()))
+		a.publishRecoveryWait(refusal)
 		a.lastRecoveryProbe = time.Time{}
 		a.schedule.after(reconnectDelay(a.reconnectDelayBase(), a.failures))
 	case WorkerRecoveryOutcomeKindSuppressed:
