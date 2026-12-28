@@ -18218,6 +18218,11 @@
         "internal/cli/trace_logs.go"
       ]
     },
+    "Skipped paths are deleted when a managed source is retired, or kept on a raw checkout.": {
+      "in": [
+        "internal/tui/wizards_move_consent.go"
+      ]
+    },
     "Skipped worker logs because the worker restarted during the trace.": {
       "in": [
         "internal/cli/trace_logs.go"

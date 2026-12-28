@@ -267,9 +267,12 @@ func TestMoveReviewSkipsNamedKeepPaths(t *testing.T) {
 	}
 	lines := drawn(d, 100, 44)
 	label := "Skip " + core.VisiblePath(name)
-	if !strings.Contains(strings.Join(lines, "\n"), label) {
+	before, _, found := strings.Cut(wzModalText(lines, "Move ·"), label)
+	if !found {
 		t.Fatalf("no way to skip the named file:\n%s", strings.Join(lines, "\n"))
 	}
+	wzContains(t, before, "Skipped paths are deleted")
+	wzContains(t, before, "kept on a raw checkout")
 	wzClick(d, point(lines, label))
 	prepare := func(paths ...string) DashboardActionMoveSession {
 		t.Helper()

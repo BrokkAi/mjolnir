@@ -126,7 +126,10 @@ func (c *moveConsent) missing() bool {
 // lossLines are what the question id is about.
 func (c *moveConsent) lossLines(id WizardControl) []chat.Line {
 	if id == skipKeepControl(0) {
-		return []chat.Line{chat.RawLine(l10n.T("Use Tab to select a .mj/keep path and Space to skip or include it."))}
+		return []chat.Line{
+			chat.RawLine(l10n.T("Use Tab to select a .mj/keep path and Space to skip or include it.")),
+			chat.StyledLine(l10n.T("Skipped paths are deleted when a managed source is retired, or kept on a raw checkout."), dialogsWarningStyle()),
+		}
 	}
 	if id == WizardControlAbortOperations {
 		operations := c.found.OperationsToAbort()
