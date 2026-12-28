@@ -467,11 +467,12 @@ func TestSuspendDrainSurvivesProgressWriteFailure(t *testing.T) {
 			}
 			path := filepath.Join(root, core.WorkerSuspendProgress)
 			publisher := newSuspendProgressPublisher(root, nil)
+			// Start the PID write before the drain can coalesce it with
+			// the final empty snapshot. Hold either this write or its clear.
+			publisher.send(core.SuspendProgress{Operation: capture.Operation, RemainingPids: []uint32{uint32(child.Process.Pid)}})
+			call := <-renames
 			if phase == "clear" {
-				// Make a PID visible before the drain can coalesce it with
-				// the final empty snapshot.
-				publisher.send(core.SuspendProgress{Operation: capture.Operation, RemainingPids: []uint32{uint32(child.Process.Pid)}})
-				release(<-renames)
+				release(call)
 				waitUntil(t, func() bool {
 					progress, ok, err := core.WorkerSuspendRead[core.SuspendProgress](root, core.WorkerSuspendProgress)
 					return err == nil && ok && slices.Equal(progress.RemainingPids, []uint32{uint32(child.Process.Pid)})
@@ -484,9 +485,8 @@ func TestSuspendDrainSurvivesProgressWriteFailure(t *testing.T) {
 			if err := child.Wait(); err == nil {
 				t.Fatal("child finished without being stopped")
 			}
-			// Block replacement of the progress file, including the final clear.
-			call := <-renames
 			if phase == "clear" {
+				call = <-renames
 				if err := os.Remove(path); err != nil {
 					t.Fatal(err)
 				}
@@ -555,5 +555,25 @@ func TestSuspendProgressDoesNotDelayCheckoutHolders(t *testing.T) {
 	got, found, err := core.WorkerSuspendRead[core.SuspendProgress](root, core.WorkerSuspendProgress)
 	if err != nil || !found || got.Operation != capture.Operation || got.WaitingForWriters || len(got.RemainingPids) != 0 {
 		t.Fatalf("stale writer after publisher shutdown: %+v, found=%v, err=%v", got, found, err)
+	}
+}
+
+func TestQuickSuspendDrainWritesNoProgress(t *testing.T) {
+	if !core.InAProcessOfItsOwn(t) {
+		return
+	}
+	if err := core.OrphansBecomeSubreaper(); err != nil {
+		t.Fatal(err)
+	}
+	root := t.TempDir()
+	capture := core.SuspendCapture{Operation: "quick", Checkout: t.TempDir()}
+	publisher := newSuspendProgressPublisher(root, nil)
+	err := terminateSessionProcesses(root, "test-progress", &capture, drainLiveCheckout, publisher)
+	publisher.close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(root, core.WorkerSuspendProgress)); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("quick drain should leave the progress file absent, got %v", err)
 	}
 }

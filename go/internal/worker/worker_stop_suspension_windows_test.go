@@ -165,7 +165,13 @@ func testWindowsSuspendJobWorker(t *testing.T, exe, root string) {
 	}
 	var second core.WorkerIdentity
 	windowsSuspendAfterListing = func() error {
-		windowsSuspendAfterListing = nil
+		if second.Pid != 0 {
+			// Let the first PID report reach disk before the final scan
+			// can coalesce it with the clear.
+			windowsSuspendAfterListing = nil
+			_, err := waitSuspendTestFile(filepath.Join(root, core.WorkerSuspendProgress))
+			return err
+		}
 		if err := os.WriteFile(filepath.Join(root, "trigger"), nil, 0600); err != nil {
 			return err
 		}

@@ -230,12 +230,12 @@ func newSuspendProgressPublisher(root string, signal *SuspendSignal) *suspendPro
 	go func() {
 		defer close(p.done)
 		var last core.SuspendProgress
-		var warned bool
+		var reported, warned bool
 		write := func(next core.SuspendProgress) error {
 			return core.WorkerSuspendWrite(root, core.WorkerSuspendProgress, next)
 		}
 		for reader.Changed(context.Background()) == nil {
-			err := publishSuspendProgress(&last, reader.BorrowAndUpdate(), write)
+			err := publishSuspendProgress(&last, &reported, reader.BorrowAndUpdate(), write)
 			if err != nil && !warned {
 				slog.Warn("could not report suspend progress", "error", err)
 			}
@@ -315,8 +315,20 @@ func (p *suspendProgressPublisher) watchHarness(install *backgroundInstall) func
 	})
 }
 
+func suspendProgressActive(p core.SuspendProgress) bool {
+	return p.WaitingForWriters || len(p.RemainingPids) != 0 || len(p.KernelWaitPids) != 0 || p.InstallRoot != ""
+}
+
 // Do not rewrite the file on every poll of the same processes.
-func publishSuspendProgress(last *core.SuspendProgress, next core.SuspendProgress, write func(core.SuspendProgress) error) error {
+func publishSuspendProgress(last *core.SuspendProgress, reported *bool, next core.SuspendProgress, write func(core.SuspendProgress) error) error {
+	// A quick drain has nothing to clear. Once a report is attempted,
+	// even a failed write may have made it visible.
+	if !*reported {
+		if !suspendProgressActive(next) {
+			return nil
+		}
+		*reported = true
+	}
 	slices.Sort(next.RemainingPids)
 	slices.Sort(next.KernelWaitPids)
 	if last.Operation == next.Operation && last.WaitingForWriters == next.WaitingForWriters && last.InstallRoot == next.InstallRoot &&

@@ -529,12 +529,15 @@ func TestSuspendProgressClearsAfterVisibleWriteFailure(t *testing.T) {
 			root := t.TempDir()
 			clear := core.SuspendProgress{Operation: "op"}
 			var last core.SuspendProgress
+			var reported bool
 			write := func(next core.SuspendProgress) error {
 				return core.WorkerSuspendWrite(root, core.WorkerSuspendProgress, next)
 			}
 			next := clear
 			if phase == "drain" {
-				if err := publishSuspendProgress(&last, clear, write); err != nil {
+				// A previous writer report makes this clear a real cached value.
+				reported = true
+				if err := publishSuspendProgress(&last, &reported, clear, write); err != nil {
 					t.Fatal(err)
 				}
 				next.RemainingPids = []uint32{42}
@@ -542,7 +545,7 @@ func TestSuspendProgressClearsAfterVisibleWriteFailure(t *testing.T) {
 				next.WaitingForWriters = true
 			}
 			syncErr := errors.New("injected directory sync failure")
-			err := publishSuspendProgress(&last, next, func(progress core.SuspendProgress) error {
+			err := publishSuspendProgress(&last, &reported, next, func(progress core.SuspendProgress) error {
 				if err := write(progress); err != nil {
 					return err
 				}
@@ -551,7 +554,7 @@ func TestSuspendProgressClearsAfterVisibleWriteFailure(t *testing.T) {
 			if !errors.Is(err, syncErr) {
 				t.Fatalf("wanted visible write followed by sync failure, got %v", err)
 			}
-			if err := publishSuspendProgress(&last, clear, write); err != nil {
+			if err := publishSuspendProgress(&last, &reported, clear, write); err != nil {
 				t.Fatal(err)
 			}
 			got, found, err := core.WorkerSuspendRead[core.SuspendProgress](root, core.WorkerSuspendProgress)
