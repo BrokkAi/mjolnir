@@ -113,6 +113,23 @@ func cloneUpgradeWork(work *core.UpgradeWork) *core.UpgradeWork {
 	return work.Clone()
 }
 
+// Only New provisions through RunCreate. Move and Resume resolve the
+// configured image directly, without applying pending catalog edits.
+func configuredWorkerSource(targetID, bundleID string, creating bool) (*string, error) {
+	var config core.Config
+	var err error
+	if creating && bundleID != "" {
+		config, err = controller.LoadCreateProjectConfig(bundleID, nil)
+	} else {
+		config, err = core.ConfigLoad()
+	}
+	if err != nil {
+		return nil, err
+	}
+	c := controller.ConfigOnlyController(config)
+	return c.CheckLaunchWorkerSource(targetID, bundleID, core.ProcessExecutor{}), nil
+}
+
 func startAPI(ctx context.Context, listener net.Listener, loopbackToken string, termination context.Context, workerCommandsTx sessionruntime.SessionManagerControl, daemonRuntime *RuntimeState, services services, revisions runtimeRevisions) (options server.ServerOptions, task *core.JoinHandle[async.Result[struct{}]], err error) {
 	tcp, ok := listener.Addr().(*net.TCPAddr)
 	if !ok {
@@ -205,17 +222,7 @@ func startAPI(ctx context.Context, listener net.Listener, loopbackToken string, 
 	options.SetSubagentBackend(subagentBackend)
 	// A launch onto a target the daemon has no worker binary for is refused at
 	// admission, from the configuration as it is on disk right now.
-	options.SetWorkerSourceCheck(func(targetID string, bundleID *string) *string {
-		loaded, err := controller.ControllerLoad()
-		if err != nil {
-			return nil
-		}
-		bundle := ""
-		if bundleID != nil {
-			bundle = *bundleID
-		}
-		return loaded.CheckLaunchWorkerSource(targetID, bundle, core.ProcessExecutor{})
-	})
+	options.SetWorkerSourceCheck(configuredWorkerSource)
 	imageBuilds := options.ImageBuilds
 	loopbackOptions := options
 	loopbackOptions.SecureCookie = false

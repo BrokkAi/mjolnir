@@ -544,13 +544,13 @@ func requireWorkerSource(ctx context.Context, state *serverState, snapshot *View
 	if check == nil || targetID == nil {
 		return nil
 	}
-	var bundleID *string
-	bundleOf := func(sessionID string) *string {
+	var bundleID string
+	var creating bool
+	bundleOf := func(sessionID string) string {
 		if session := snapshot.Sessions.Rows.GetShared(sessionID); session != nil {
-			id := session.BundleID
-			return &id
+			return session.BundleID
 		}
-		return nil
+		return ""
 	}
 	switch typed := action.(type) {
 	case ControllerActionNew:
@@ -558,8 +558,8 @@ func requireWorkerSource(ctx context.Context, state *serverState, snapshot *View
 			// The daemon checks the worker once it knows the project's image.
 			return nil
 		}
-		id := typed.BundleID
-		bundleID = &id
+		bundleID = typed.BundleID
+		creating = true
 	case ControllerActionResume:
 		bundleID = bundleOf(typed.SessionID)
 	case ControllerActionMove:
@@ -567,12 +567,22 @@ func requireWorkerSource(ctx context.Context, state *serverState, snapshot *View
 	default:
 	}
 	target := *targetID
-	type answer struct{ problem *string }
+	type answer struct {
+		problem *string
+		err     error
+	}
 	answered := make(chan answer, 1)
-	go func() { answered <- answer{problem: check(target, bundleID)} }()
+	go func() {
+		problem, err := check(target, bundleID, creating)
+		answered <- answer{problem, err}
+	}()
 	var problem *string
 	select {
 	case result := <-answered:
+		if result.err != nil {
+			slog.Error("could not check the launch worker", "target", target, "error", result.err)
+			return apiErrorControllerUnavailable()
+		}
 		problem = result.problem
 	case <-ctx.Done():
 		return apiErrorControllerUnavailable()

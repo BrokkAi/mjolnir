@@ -220,12 +220,12 @@ func TestNamingATargetWithNoWorkerBinaryIsRefusedWithTheReason(t *testing.T) {
 	snapshot := sampleSnapshot()
 	server := newTestServer(t, snapshot)
 	server.options.SetSubagentBackend(&FakeBackend{})
-	server.options.SetWorkerSourceCheck(func(target string, _ *string) *string {
+	server.options.SetWorkerSourceCheck(func(target, _ string, _ bool) (*string, error) {
 		if target != "podman" {
-			return nil
+			return nil, nil
 		}
 		reason := "worker source for aarch64 (Darwin) was unavailable when the daemon started: not built"
-		return &reason
+		return &reason, nil
 	})
 	app := serve(server.options)
 	response := startRequest(app, `{"profile_id":"codex-1","target_id":"podman","bundle_id":"hel"}`)
@@ -260,10 +260,10 @@ func TestARetryNamingAnotherTargetReachesTheDaemonBeforeAnyHostIsAsked(t *testin
 		if !firstSession(snapshot).FailedLaunchRetry {
 			t.Fatal("the failed launch is not retryable")
 		}
-	}, "", func(target string, _ *string) *string {
+	}, "", func(target, _ string, _ bool) (*string, error) {
 		probed <- target
 		reason := "the requested host has no worker"
-		return &reason
+		return &reason, nil
 	})
 	headers := map[string]string{"Content-Type": "application/json"}
 	for name, value := range apiBearer {
@@ -436,7 +436,7 @@ func TestRefusedProfileLoginErrorsAreAuthenticatedAndProjectedIntoSessions(t *te
 func TestWorkerCheckWaitsForDirectoryBundle(t *testing.T) {
 	server := newTestServer(t, sampleSnapshot())
 	const missing = "missing custom worker"
-	server.options.SetWorkerSourceCheck(func(string, *string) *string { return ptr(missing) })
+	server.options.SetWorkerSourceCheck(func(string, string, bool) (*string, error) { return ptr(missing), nil })
 	state := newServerState(server.options)
 	dir := t.TempDir()
 	for name, action := range map[string]ControllerActionNew{

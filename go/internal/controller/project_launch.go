@@ -134,39 +134,58 @@ func (p *LaunchProject) changed() error {
 	return core.RefusalPreconditionf("Project %s changed while the session was starting, so no session was created. Start the session again.", core.RustDebugString(p.BundleID))
 }
 
-// applyPendingProjectImages gives fresh and recovered creates the same image
-// while the catalog's canonical ID is still an alias in settings.
+// WithPendingProjectImages resolves the same assignments catalog refresh
+// would publish. Keep them private to the check: a launch must only save
+// its own project edits, never the other pending aliases.
+func WithPendingProjectImages(config core.Config, canonicalID string, fallback *core.ProjectBundle) (core.Config, error) {
+	if canonicalID == "" || len(config.Images.Bundles) == 0 {
+		return config, nil
+	}
+	aliases, err := store.PendingProjectAliases()
+	if err != nil {
+		return core.Config{}, err
+	}
+	cloned := false
+	for _, alias := range aliases {
+		if alias.CanonicalID != canonicalID {
+			continue
+		}
+		current, ok := config.Bundles[alias.BundleID]
+		if !ok || !current.SameRepositoryDefinition(alias.Project.Bundle) {
+			continue
+		}
+		if !cloned {
+			config = cloneProjectConfig(config)
+			cloned = true
+		}
+		// SessionImage ignores assignments for unknown projects.
+		if _, known := config.Bundles[canonicalID]; !known && fallback != nil {
+			config.ReplaceBundle(canonicalID, cloneBundle(*fallback))
+		}
+		config.Images.ConsolidateBundle(alias.BundleID, canonicalID)
+	}
+	return config, nil
+}
+
+// LoadCreateProjectConfig reads settings and pending aliases under the
+// same lock so a refresh cannot finish consolidation between those reads.
+func LoadCreateProjectConfig(bundleID string, fallback *core.ProjectBundle) (core.Config, error) {
+	fresh, guard, err := core.ConfigLoadLocked()
+	if err != nil {
+		return core.Config{}, err
+	}
+	defer guard.Close() //nolint:errcheck // Closing releases the file lock.
+	return WithPendingProjectImages(fresh, bundleID, fallback)
+}
+
 func (c *Controller) applyPendingProjectImages(sessionID string) error {
 	session := c.State.Sessions.GetShared(sessionID)
 	if session == nil || session.Project == nil || len(c.Config.Images.Bundles) == 0 || session.ProjectDirectory != nil {
 		return nil
 	}
-	// A refresh can finish consolidation after ControllerLoad. Read the
-	// assignments and pending aliases together under the settings lock.
-	// This read owns both maps, including each platform map.
-	fresh, guard, err := core.ConfigLoadLocked()
+	fresh, err := LoadCreateProjectConfig(session.BundleID, &session.Project.Bundle)
 	if err != nil {
 		return err
-	}
-	defer guard.Close() //nolint:errcheck // Closing releases the file lock.
-	aliases, err := store.PendingProjectAliases()
-	if err != nil {
-		return err
-	}
-	id := session.BundleID
-	for _, alias := range aliases {
-		if alias.CanonicalID != id {
-			continue
-		}
-		current, ok := fresh.Bundles[alias.BundleID]
-		if !ok || !current.SameRepositoryDefinition(alias.Project.Bundle) {
-			continue
-		}
-		// SessionImage ignores assignments for unknown projects.
-		if _, known := fresh.Bundles[id]; !known {
-			fresh.ReplaceBundle(id, session.Project.Bundle)
-		}
-		fresh.Images.ConsolidateBundle(alias.BundleID, id)
 	}
 	c.Config.Bundles, c.Config.Images.Bundles = fresh.Bundles, fresh.Images.Bundles
 	return nil

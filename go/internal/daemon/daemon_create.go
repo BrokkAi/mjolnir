@@ -878,7 +878,11 @@ func prepareLaunchProject(config core.Config, targetID string, sources []string,
 	if err != nil {
 		return nil, err
 	}
-	c := controller.ConfigOnlyController(project.Config)
+	checkConfig, err := controller.WithPendingProjectImages(project.Config, project.BundleID, &project.Project.Bundle)
+	if err != nil {
+		return nil, err
+	}
+	c := controller.ConfigOnlyController(checkConfig)
 	problem := c.CheckLaunchWorkerSource(targetID, project.BundleID, executor)
 	if executor.CancellationRequested() {
 		return nil, core.ErrOperationCancelled
