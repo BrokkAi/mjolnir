@@ -6961,6 +6961,26 @@ PRAGMA user_version=%[1]d;`, unplacedWorkersIndexRevision)); err != nil {
 		}
 	}
 
+	// Breaking, O(1): an older daemon would ignore a durable cancellation
+	// and continue the suspend during recovery.
+	if version < closingCancelRevision {
+		if err := func() error {
+			transaction, err := connection.BeginWith(TransactionImmediate)
+			if err != nil {
+				return err
+			}
+			defer transaction.Rollback()
+			if _, err := transaction.Exec(fmt.Sprintf(`UPDATE schema_compatibility SET minimum_compatible_version = %[1]d WHERE singleton = 1;
+             INSERT INTO schema_migrations(version, applied_at) VALUES (%[1]d, strftime('%%Y-%%m-%%dT%%H:%%M:%%fZ', 'now'));
+             PRAGMA user_version=%[1]d;`, closingCancelRevision)); err != nil {
+				return err
+			}
+			return transaction.Commit()
+		}(); err != nil {
+			return err
+		}
+	}
+
 	var recorded sql.NullInt64
 	if err := connection.QueryRow("SELECT max(version) FROM schema_migrations").Scan(&recorded); err != nil {
 		return err

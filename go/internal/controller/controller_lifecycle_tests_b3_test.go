@@ -72,6 +72,15 @@ func TestLifecycleRefusesToDestroyFromReplacedSuspendGeneration(t *testing.T) {
 }
 
 func TestLifecycleRecoversRecordedRollbackAfterPublication(t *testing.T) {
+	checkRollbackAfterPublication(t, false)
+}
+
+func TestSuspendRecoversClosingCancellationAfterPublication(t *testing.T) {
+	checkRollbackAfterPublication(t, true)
+}
+
+func checkRollbackAfterPublication(t *testing.T, localCancel bool) {
+	t.Helper()
 	skipLocalBareOnWindows(t)
 	if !inIsolatedStore(t) {
 		return
@@ -88,7 +97,11 @@ func TestLifecycleRecoversRecordedRollbackAfterPublication(t *testing.T) {
 	attempt, err := originDeltaSuspendLoad(&controller, id, core.ProcessExecutor{})
 	requireNoError(t, err)
 	requireNoError(t, attempt.accept(core.ProcessExecutor{}, true, false))
-	requireNoError(t, attempt.recordRestart(errors.New("cancelled"), core.ProcessExecutor{}))
+	if localCancel {
+		requireNoError(t, store.RecordClosingCancelRequested(controller.State.Sessions.Index(id)))
+	} else {
+		requireNoError(t, attempt.recordRestart(errors.New("cancelled"), core.ProcessExecutor{}))
+	}
 	_, err = store.PublishGeneration(id, 1, 0, "one", store.MirrorManifestSHA256([]byte("{}")), false)
 	requireNoError(t, err)
 	requireNoError(t, store.RecordSuspendGeneration(id, 1, false))
