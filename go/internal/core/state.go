@@ -3751,7 +3751,7 @@ type ContainerPlacement struct {
 	HostID string
 	// Connection is the StorageConnectionOf digest when SSH access is recorded.
 	Connection string
-	// MachineFingerprint pins a reservation to the machine that admitted it.
+	// MachineFingerprint pins a container or reservation to the admitting machine.
 	MachineFingerprint string
 	// Nitro is whether it is a Nitro sandbox, whose RAM comes from the pool
 	// its host set aside at boot. Every other container uses the rest.
@@ -3800,6 +3800,7 @@ func SessionContainerPlacement(session *SessionRecord) (ContainerPlacement, bool
 	if ssh && placement.HostID == SSHCapacityHostID(connection.SSH.Host) {
 		target := SshTargetFromSshConnection(&connection.SSH)
 		placement.Connection = StorageConnectionOf(&target)
+		placement.MachineFingerprint = runtime.MachineFingerprint
 	}
 	return placement, recorded
 }

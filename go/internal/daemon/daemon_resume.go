@@ -863,12 +863,14 @@ func (r *RuntimeState) startResumeSessionInner(ctx context.Context, request clie
 					})
 				}}
 			}
+			options := resumeOptions(request, rebindWorkspaceID, replacement)
+			options.MachineFingerprint = capacity.machineFingerprint
 			if _, err := loaded.ResumeSessionWithConfirmedLoss(
 				ctx,
 				sessionID,
 				request.ProfileID,
 				request.TargetTemplateID,
-				resumeOptions(request, rebindWorkspaceID, replacement),
+				options,
 				request.RepositoryPreflight,
 				loss,
 				&executor,

@@ -112,11 +112,12 @@ func TestRetiredContainersAreChargedToTheHostTheyWereCreatedOn(t *testing.T) {
 	// for b must still be charged by host alone.
 	ssh := core.SshConnection{Host: "a"}
 	settings := core.TargetRuntimeSettingsFromTemplate(core.TargetTemplateSshPodman{SSH: ssh})
+	settings.MachineFingerprint = strings.Repeat("a", 64)
 	runtime := dtMust(workerRuntimeJSON(&settings))
 	dtExec(t, connection, "UPDATE environment_workers SET runtime_json=? WHERE host='a'", *runtime)
 	target := core.SshTargetFromSshConnection(&ssh)
 	want["11111111111111111111111111111111"][0].Connection = core.StorageConnectionOf(&target)
-
+	want["11111111111111111111111111111111"][0].MachineFingerprint = settings.MachineFingerprint
 	got := map[string][]core.ContainerCharge{}
 	allocations := dtMust(loadRetiredContainerAllocationsWith(connection))
 	for id := range want {

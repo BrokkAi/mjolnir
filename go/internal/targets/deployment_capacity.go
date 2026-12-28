@@ -390,6 +390,7 @@ func (l liveStorage) uncoveredHosts(hosts []core.DeploymentCapacityTarget, byRou
 			for _, route := range routes.routes {
 				if !routeCovered[core.StorageConnectionOf(&route.ssh)] {
 					host := untargeted(routeCapacityID(&route.ssh), name)
+					host.StableIdentity.NitroPool = !route.hasNonNitro
 					host.StableIdentity.Connections = append(host.StableIdentity.Connections, core.HostCapacityConnection{SSH: route.ssh})
 					extra = append(extra, host)
 				}
@@ -427,8 +428,9 @@ func (l liveStorage) uncoveredHosts(hosts []core.DeploymentCapacityTarget, byRou
 // storageRoute is one connection an SSH host's storage is measured through and
 // the paths to measure through it.
 type storageRoute struct {
-	ssh   core.SshTarget
-	paths []string
+	ssh         core.SshTarget
+	paths       []string
+	hasNonNitro bool
 	// owner is the index of the capacity entry that probes the route. A route
 	// is probed once however many entries reach its host.
 	owner int
@@ -478,6 +480,9 @@ func (l liveStorage) routesTo(name string) liveRoutes {
 				at = len(out.routes) - 1
 			}
 			out.routes[at].paths = append(out.routes[at].paths, live.paths...)
+			if _, nitro := session.Target.(core.TargetLocatorSshNitro); !nitro {
+				out.routes[at].hasNonNitro = true
+			}
 		}
 	}
 	return out

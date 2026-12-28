@@ -425,12 +425,13 @@ func (r *RuntimeState) startOrchestratorSession(ctx context.Context, parentID st
 			Category:            core.SubagentTaskTypeOrchestrator.ID(),
 			NoGithubCredentials: spawn.NoGithubCredentials,
 		}, controller.OrchestratorPlacement{
-			TargetID:      targetID,
-			BundleID:      bundleID,
-			LaunchProject: launchProject,
-			Project:       project,
-			Directory:     resolved,
-			Allocation:    capacity.allocation,
+			TargetID:           targetID,
+			BundleID:           bundleID,
+			LaunchProject:      launchProject,
+			Project:            project,
+			Directory:          resolved,
+			Allocation:         capacity.allocation,
+			MachineFingerprint: capacity.machineFingerprint,
 		}, &r.sessionManager)
 	})
 	if err != nil {
@@ -1223,6 +1224,7 @@ prepareDestination:
 			WorkspaceID:           request.WorkspaceID,
 			AdditionalMounts:      request.AdditionalMounts,
 			ResourceAllocation:    containerAdmission.allocation,
+			MachineFingerprint:    containerAdmission.machineFingerprint,
 			ProjectDirectory:      projectDirectory,
 			SessionTitleOverride:  request.SessionTitleOverride,
 
@@ -1589,7 +1591,12 @@ func (r *RuntimeState) startFailedLaunchRetry(ctx context.Context, record core.S
 					if err := loaded.ValidateRetryLaunchPlacement(&record); err != nil {
 						return retryBegun{}, err
 					}
-					operationID, err := store.BeginFailedLaunchRetry(record, loaded.Config.Ec2TargetOperation(record.TargetTemplateID))
+					expected := record
+					if expected.TargetRuntime == nil && capacity.machineFingerprint != "" {
+						runtime := core.TargetRuntimeSettingsFromTemplateWithGuardian(capacity.target, loaded.Config.Guardian)
+						expected.TargetRuntime = &runtime
+					}
+					operationID, err := store.BeginFailedLaunchRetry(expected, loaded.Config.Ec2TargetOperation(record.TargetTemplateID), capacity.machineFingerprint)
 					return retryBegun{operationID: operationID, firstPromptUnsent: firstPromptUnsent}, err
 				})
 				if err != nil {

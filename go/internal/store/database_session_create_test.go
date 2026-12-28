@@ -386,7 +386,7 @@ func TestEc2ReplacementOnlyRefusesNewCreateIntents(t *testing.T) {
 	refused(err)
 	_, _, err = register("standalone", "own", true)
 	refused(err)
-	_, err = BeginFailedLaunchRetry(retry, op)
+	_, err = BeginFailedLaunchRetry(retry, op, "")
 	refused(err)
 	if step, err := LoadStartupDelivery(delivery.CommandID); err != nil || step == nil || step.Phase != "failed" {
 		t.Fatalf("retry group changed %v %v", step, err)
@@ -415,4 +415,35 @@ func TestEc2ReplacementOnlyRefusesNewCreateIntents(t *testing.T) {
 		t.Fatalf("abort %v %v", ok, err)
 	}
 	delegationMust(t, SaveNewSession(&top, nil, nil, false))
+}
+
+func TestFailedLaunchRetryReplacesAdmittedMachine(t *testing.T) {
+	if !delegationIsolated(t, "MJ_TEST_RETRY_MACHINE", "retry-machine", t.Name()) {
+		return
+	}
+	writer := InstallIsolatedTestWriter()
+	defer writer.Shutdown()
+	for id, fingerprint := range map[string]string{"changed": "new-machine", "unknown": ""} {
+		record := session(id, "project")
+		record.State = core.SessionStateError
+		record.Target, record.NativeSessionID, record.Checkpoint = nil, nil, nil
+		record.TargetTemplateID = "remote"
+		runtime := core.TargetRuntimeSettingsFromTemplate(core.TargetTemplateSshPodman{SSH: core.SshConnection{Host: "builder"}})
+		runtime.MachineFingerprint = "old-machine"
+		record.TargetRuntime = &runtime
+		delegationMust(t, SaveSession(&record))
+		op, err := BeginFailedLaunchRetry(record, "", fingerprint)
+		delegationMust(t, err)
+		if op == nil {
+			t.Fatal("retry was not accepted")
+		}
+		saved, err := ReadDurableSessionRecord(id)
+		delegationMust(t, err)
+		if saved == nil || saved.TargetRuntime == nil || saved.TargetRuntime.MachineFingerprint != fingerprint {
+			t.Fatalf("retry %s did not persist fingerprint %q", id, fingerprint)
+		}
+		if runtime.MachineFingerprint != "old-machine" {
+			t.Fatal("retry modified the original settings")
+		}
+	}
 }

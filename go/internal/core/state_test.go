@@ -2678,6 +2678,33 @@ func TestAManagedCheckoutDirectoryKeepsPosixSeparators(t *testing.T) {
 	}
 }
 
+func TestWithCurrentSSHOptionsKeepsRecordedMachineFingerprint(t *testing.T) {
+	settings := func(key string) TargetRuntimeSettings {
+		return TargetRuntimeSettingsFromTemplate(TargetTemplateSshPodman{SSH: SshConnection{Host: "builder", IdentityFile: &key}})
+	}
+	current := settings("new")
+	current.MachineFingerprint = strings.Repeat("b", 64)
+	for _, fingerprint := range []string{"", strings.Repeat("a", 64)} {
+		recorded := settings("old")
+		recorded.MachineFingerprint = fingerprint
+		data, err := json.Marshal(recorded)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if fingerprint == "" && strings.Contains(string(data), "machine_fingerprint") {
+			t.Fatalf("legacy settings wrote a fingerprint: %s", data)
+		}
+		var restored TargetRuntimeSettings
+		if err := json.Unmarshal(data, &restored); err != nil {
+			t.Fatal(err)
+		}
+		refreshed := restored.WithCurrentSSHOptions(&current)
+		if refreshed == nil || refreshed.MachineFingerprint != fingerprint {
+			t.Fatalf("refresh with recorded fingerprint %q gave %+v", fingerprint, refreshed)
+		}
+	}
+}
+
 func TestTargetRuntimeFollowsTheRecordedMachineWhenItsTemplateIsGone(t *testing.T) {
 	machineID, err := NewMachineID("builder")
 	if err != nil {

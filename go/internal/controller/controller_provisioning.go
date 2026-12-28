@@ -949,6 +949,7 @@ func validatedProvisioningTargetRuntime(config *core.Config, session *core.Sessi
 		if selected.Container() != nil {
 			runtime.ExecutionPolicy = recorded.ExecutionPolicy
 		}
+		runtime.MachineFingerprint = recorded.MachineFingerprint
 		runtime.ToolCache = recorded.ToolCache
 		runtime.ContainerSettings = recorded.ContainerSettings
 		if !sameTargetRuntimeSettings(recorded, &runtime) {

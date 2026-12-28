@@ -143,6 +143,9 @@ type containerAdmission struct {
 	// default resolved from this admission's capacity sample. The caller
 	// provisions exactly this size.
 	allocation core.SessionResourceAllocation
+	// machineFingerprint stays with the container after registration or
+	// lease release, even if the same SSH route later points elsewhere.
+	machineFingerprint string
 	// target is the configuration this admission was decided for.
 	target core.TargetTemplate
 }
@@ -840,11 +843,14 @@ func (r *RuntimeState) admitContainerLaunch(ctx context.Context, launch containe
 			guard.release()
 		}
 	}()
+	admission := containerAdmission{target: template.template, allocation: allocation}
 	reservation := containerCapacityReservation{
 		hardMemory: hardMemory, allocation: allocation,
-		placement: core.ContainerPlacement{HostID: input.hostID, MachineFingerprint: input.fingerprint, Nitro: nitro},
+		placement: core.ContainerPlacement{HostID: input.hostID, Nitro: nitro},
 	}
 	if ssh := template.template.SSHConnection(); ssh != nil {
+		admission.machineFingerprint = input.fingerprint
+		reservation.placement.MachineFingerprint = admission.machineFingerprint
 		reservation.placement.HostID = core.SSHCapacityHostID(ssh.Host)
 		route := core.SshTargetFromSshConnection(ssh)
 		reservation.placement.Connection = core.StorageConnectionOf(&route)
@@ -855,7 +861,8 @@ func (r *RuntimeState) admitContainerLaunch(ctx context.Context, launch containe
 			return containerAdmission{}, err
 		}
 		if joined {
-			return containerAdmission{target: template.template, lease: &lease, allocation: allocation}, nil
+			admission.lease = &lease
+			return admission, nil
 		}
 	}
 	capacity, err := blocking(ctx, func() (core.HostContainerCapacity, error) {
@@ -882,9 +889,8 @@ func (r *RuntimeState) admitContainerLaunch(ctx context.Context, launch containe
 	if template.hardLimit && capacity.Refuses(allocation, true) {
 		return containerAdmission{}, capacityRefusal(capacity, allocation, template.reason)
 	}
-	var warning *l10n.Message
 	if words, overcommitted := capacity.OvercommitWords(allocation); overcommitted {
-		warning = &words
+		admission.warning = &words
 		attributes := []any{"target_id", targetID}
 		if sessionID != nil {
 			attributes = append(attributes, "session_id", *sessionID)
@@ -896,12 +902,12 @@ func (r *RuntimeState) admitContainerLaunch(ctx context.Context, launch containe
 	}
 	if sessionID != nil {
 		lease := r.installContainerCapacityReservation(*sessionID, reservation)
-		return containerAdmission{target: template.template, lease: &lease, warning: warning, allocation: allocation}, nil
+		admission.lease = &lease
+		return admission, nil
 	}
 	// Only a hard limit needs the check and the durable record to be one
 	// decision; a warning may be computed concurrently, so batches of
 	// other launches do not wait on each other's registration.
-	admission := containerAdmission{target: template.template, warning: warning, allocation: allocation}
 	if hardMemory {
 		admission.held = guard
 		retained = true

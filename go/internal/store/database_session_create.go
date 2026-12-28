@@ -308,7 +308,7 @@ func ReadFailedLaunchRecord(id string) (*core.SessionRecord, error) {
 // BeginFailedLaunchRetry accepts the retry and publishes a recoverable
 // create in the same transaction. It returns the create's operation ID, or
 // nil when the session is no longer the failed launch expected describes.
-func BeginFailedLaunchRetry(expected core.SessionRecord, fallbackEc2Op string) (*string, error) {
+func BeginFailedLaunchRetry(expected core.SessionRecord, fallbackEc2Op, machineFingerprint string) (*string, error) {
 	return submitDatabaseWrite("begin failed launch retry", func(connection *Connection) (*string, error) {
 		tx, err := connection.BeginWith(TransactionImmediate)
 		if err != nil {
@@ -325,6 +325,17 @@ func BeginFailedLaunchRetry(expected core.SessionRecord, fallbackEc2Op string) (
 			record.ResourceAllocation != expected.ResourceAllocation ||
 			!slices.Equal(record.AdditionalMounts, expected.AdditionalMounts) {
 			return nil, nil
+		}
+		// A legacy launch may have no stored runtime. In that case use
+		// the template validated for this retry.
+		runtime := record.TargetRuntime
+		if runtime == nil {
+			runtime = expected.TargetRuntime
+		}
+		if runtime != nil {
+			placed := *runtime
+			placed.MachineFingerprint = machineFingerprint
+			record.TargetRuntime = &placed
 		}
 		record.State = core.SessionStateProvisioning
 		record.LastError = nil

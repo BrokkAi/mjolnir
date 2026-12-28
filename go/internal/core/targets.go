@@ -1527,10 +1527,10 @@ type CommandExecutor interface {
 	// before its owner quiesces.
 	StopBorrowedWorkersBeforeQuiesce(ctx context.Context) error
 
-	// ReserveMoveDestination: the Move source has been sealed; its
-	// destination belongs exclusively to the lifecycle until queue admission
-	// completes.
-	ReserveMoveDestination()
+	// ReserveMoveDestination takes ownership after sealing the source and
+	// returns the SSH fingerprint from the active capacity reservation,
+	// or an empty string when there is no admission for this attempt.
+	ReserveMoveDestination() string
 
 	// BeginResumableWork yields daemon admission for interruptible work
 	// recoverable after handoff.
@@ -1728,7 +1728,7 @@ func (CommandExecutorDefaults) CancellationRequested() bool                     
 func (CommandExecutorDefaults) StageStarted(ProvisionStage)                            {}
 func (CommandExecutorDefaults) StageFinished(ProvisionStage)                           {}
 func (CommandExecutorDefaults) StopBorrowedWorkersBeforeQuiesce(context.Context) error { return nil }
-func (CommandExecutorDefaults) ReserveMoveDestination()                                {}
+func (CommandExecutorDefaults) ReserveMoveDestination() string                         { return "" }
 func (CommandExecutorDefaults) BeginResumableWork() error                              { return nil }
 func (CommandExecutorDefaults) YieldAdmissionIfResumable() bool                        { return false }
 func (CommandExecutorDefaults) ShutdownInterrupted() bool                              { return false }
@@ -1864,7 +1864,7 @@ func (w *WithoutDeadline) ReportSessionNotice(notice SessionNotice) {
 }
 
 func (w *WithoutDeadline) StopBorrowedWorkersBeforeQuiesce(context.Context) error { return nil }
-func (w *WithoutDeadline) ReserveMoveDestination()                                {}
+func (w *WithoutDeadline) ReserveMoveDestination() string                         { return "" }
 
 func (w *WithoutDeadline) BeginResumableWork() error { return w.executor.BeginResumableWork() }
 
@@ -1960,7 +1960,7 @@ func (v *ShutdownOnly) StopBorrowedWorkersBeforeQuiesce(ctx context.Context) err
 	return v.executor.StopBorrowedWorkersBeforeQuiesce(ctx)
 }
 
-func (v *ShutdownOnly) ReserveMoveDestination() { v.executor.ReserveMoveDestination() }
+func (v *ShutdownOnly) ReserveMoveDestination() string { return v.executor.ReserveMoveDestination() }
 
 func (v *ShutdownOnly) BeginResumableWork() error { return v.executor.BeginResumableWork() }
 
@@ -2039,7 +2039,7 @@ func (v *CleanupTimeout) StopBorrowedWorkersBeforeQuiesce(ctx context.Context) e
 	return v.executor.StopBorrowedWorkersBeforeQuiesce(ctx)
 }
 
-func (v *CleanupTimeout) ReserveMoveDestination() { v.executor.ReserveMoveDestination() }
+func (v *CleanupTimeout) ReserveMoveDestination() string { return v.executor.ReserveMoveDestination() }
 
 func (v *CleanupTimeout) BeginResumableWork() error { return v.executor.BeginResumableWork() }
 

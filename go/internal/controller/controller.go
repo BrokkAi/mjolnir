@@ -821,6 +821,7 @@ type SessionLaunchOptions struct {
 	WorkspaceID          string
 	AdditionalMounts     []core.AdditionalMount
 	ResourceAllocation   core.SessionResourceAllocation
+	MachineFingerprint   string
 	ProjectDirectory     *string
 	SessionTitleOverride *string
 }
@@ -1432,6 +1433,7 @@ func (c *Controller) registerSessionWithExecutor(profileID string, bundleID stri
 		return SessionRegistration{}, err
 	}
 	targetRuntime := core.TargetRuntimeSettingsFromTemplateWithGuardian(template, c.Config.Guardian)
+	targetRuntime.MachineFingerprint = options.MachineFingerprint
 	var draftInput string
 	if options.InitialPrompt != nil {
 		draftInput = *options.InitialPrompt
