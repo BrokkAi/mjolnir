@@ -216,3 +216,32 @@ func TestConfigLoadFromMissingAndUnreadable(t *testing.T) {
 		t.Fatalf("read error missing path: %v", err)
 	}
 }
+
+func TestSameOrOverlappingStoreDirs(t *testing.T) {
+	root := t.TempDir()
+	src := filepath.Join(root, "store")
+	if err := os.MkdirAll(filepath.Join(src, "sessions"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := SameOrOverlappingStoreDirs(src, filepath.Join(src, "instances", "other")); err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{root, src, filepath.Join(src, "tool-details", "missing"), filepath.Join(src, "sessions")} {
+		if SameOrOverlappingStoreDirs(src, path) == nil {
+			t.Error(path)
+		}
+	}
+	alias := filepath.Join(root, "alias")
+	if err := os.Symlink(filepath.Join(src, "sessions"), alias); err == nil && SameOrOverlappingStoreDirs(src, filepath.Join(alias, "missing", "new")) == nil {
+		t.Fatal("accepted symlink into source")
+	}
+}
+
+func TestNamedInstanceDataLayout(t *testing.T) {
+	t.Setenv("MJ_INSTANCE", "source")
+	t.Setenv("MJ_DATA_DIR", t.TempDir())
+	dst, err := NamedInstanceDataLayout("dst")
+	if err != nil || dst.Root() != filepath.Join(defaultDataDir(), "instances", "dst") {
+		t.Fatal(dst, err)
+	}
+}

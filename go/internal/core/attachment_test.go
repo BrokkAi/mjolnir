@@ -350,3 +350,42 @@ func TestFileAttachmentURIsWithALineBreakAreInvalid(t *testing.T) {
 		t.Fatalf("the intact URI = %+v, %v", decoded, err)
 	}
 }
+
+func TestAttachmentStoreCopyArtifacts(t *testing.T) {
+	s, err := AttachmentStoreControllerAt(DataLayoutAt(t.TempDir()), "test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	dst := filepath.Join(t.TempDir(), "attachments")
+	if n, d, e := s.CopyArtifactsTo(dst); n != 0 || d || e != nil {
+		t.Fatal(n, d, e)
+	}
+	if err := os.MkdirAll(s.Root(), 0700); err != nil {
+		t.Fatal(err)
+	}
+	data := bytes.Repeat([]byte("photo"), 20000)
+	name := LowerHex(attachmentDigest(data))
+	for _, file := range []string{name, ".temp"} {
+		if err := os.WriteFile(filepath.Join(s.Root(), file), data, 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if n, d, e := s.CopyArtifactsTo(dst); n != 1 || d || e != nil {
+		t.Fatal(n, d, e)
+	}
+	if got, err := os.ReadFile(filepath.Join(dst, name)); err != nil || !bytes.Equal(got, data) {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(s.Root(), name), nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := s.CopyArtifactsTo(t.TempDir()); err == nil {
+		t.Fatal("accepted corruption")
+	}
+	if err := s.RemoveSessionData(); err != nil {
+		t.Fatal(err)
+	}
+	if n, d, e := s.CopyArtifactsTo(dst); n != 0 || !d || e != nil {
+		t.Fatal(n, d, e)
+	}
+}

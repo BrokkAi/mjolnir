@@ -945,3 +945,60 @@ func decodeTOMLDocument(text string) (map[string]any, error) {
 	}
 	return document, nil
 }
+
+func NamedInstanceDataLayout(name string) (DataLayout, error) {
+	if err := ValidateID("instance", name); err != nil {
+		return DataLayout{}, err
+	}
+	return DataLayoutAt(filepath.Join(defaultDataDir(), instanceDir, name)), nil
+}
+
+func canonicalStorePrefix(path string) (string, error) {
+	path, err := filepath.Abs(ResolveParentSteps(path))
+	if err != nil {
+		return "", err
+	}
+	tail := ""
+	for {
+		resolved, err := filepath.EvalSymlinks(path)
+		if err == nil {
+			resolved = filepath.Join(resolved, tail)
+			if runtime.GOOS == "windows" || runtime.GOOS == "darwin" {
+				resolved = strings.ToLower(resolved)
+			}
+			return resolved, nil
+		}
+		if !os.IsNotExist(err) || filepath.Dir(path) == path {
+			return "", err
+		}
+		if _, e := os.Lstat(path); !os.IsNotExist(e) {
+			return "", err
+		}
+		tail = filepath.Join(filepath.Base(path), tail)
+		path = filepath.Dir(path)
+	}
+}
+
+func SameOrOverlappingStoreDirs(sourceRoot, destRoot string) error {
+	src, err := canonicalStorePrefix(sourceRoot)
+	if err != nil {
+		return err
+	}
+	dst, err := canonicalStorePrefix(destRoot)
+	if err != nil {
+		return err
+	}
+	if IsWithin(src, dst) {
+		return fmt.Errorf("destination %s contains the source store", destRoot)
+	}
+	for _, name := range []string{"sessions", "tool-details", "session-mirrors", "workers", "profiles"} {
+		payload, err := canonicalStorePrefix(filepath.Join(src, name))
+		if err != nil {
+			return err
+		}
+		if IsWithin(dst, payload) {
+			return fmt.Errorf("destination %s overlaps source %s", destRoot, name)
+		}
+	}
+	return nil
+}

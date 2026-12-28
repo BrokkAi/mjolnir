@@ -430,10 +430,14 @@ func NewAttachmentStore(root string) AttachmentStore {
 }
 
 func AttachmentStoreController(sessionID string) (AttachmentStore, error) {
+	return AttachmentStoreControllerAt(CurrentDataLayout(), sessionID)
+}
+
+func AttachmentStoreControllerAt(layout DataLayout, sessionID string) (AttachmentStore, error) {
 	if err := ValidateID("session", sessionID); err != nil {
 		return AttachmentStore{}, err
 	}
-	return NewAttachmentStore(CurrentDataLayout().SessionAttachmentsDir(sessionID)), nil
+	return NewAttachmentStore(layout.SessionAttachmentsDir(sessionID)), nil
 }
 
 func AttachmentStoreWorker(root string) AttachmentStore {
@@ -476,7 +480,7 @@ func attachmentWithExtension(path, extension string) string {
 func (s *AttachmentStore) ensureOpen() error {
 	_, err := os.Lstat(attachmentWithExtension(s.root, "deleted"))
 	if err == nil {
-		return errors.New("this session was deleted; the attachment was not saved")
+		return errAttachmentDeleted
 	}
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil
@@ -991,4 +995,42 @@ func formatByteSize(size int) string {
 	default:
 		return fmt.Sprintf("%.1f MiB", float64(size)/(1024.0*1024.0))
 	}
+}
+
+var errAttachmentDeleted = errors.New("this session was deleted; the attachment was not saved")
+
+func (s *AttachmentStore) CopyArtifactsTo(destRoot string) (int, bool, error) {
+	lock, err := s.lock()
+	if err != nil {
+		return 0, false, err
+	}
+	defer lock.Drop()
+	if err := s.ensureOpen(); err != nil {
+		if errors.Is(err, errAttachmentDeleted) {
+			return 0, true, nil
+		}
+		return 0, false, err
+	}
+	if err := RejectSymlinks(filepath.Dir(s.root), filepath.Base(s.root), true); err != nil {
+		return 0, false, err
+	}
+	files, err := s.ArchiveArtifacts()
+	if err != nil || len(files) == 0 {
+		return 0, false, err
+	}
+	dst, err := ConfinedDirCreateRoot(destRoot)
+	if err != nil {
+		return 0, false, err
+	}
+	defer dst.Close() //nolint:errcheck // WriteAtomically syncs the directory.
+	for i, f := range files {
+		data, err := NativeArtifactDataBytesOf(f.Data)
+		if err != nil {
+			return i, false, err
+		}
+		if err := dst.WriteAtomically(filepath.Base(f.RelativePath), data, PublishCreateNew); err != nil {
+			return i, false, err
+		}
+	}
+	return len(files), false, nil
 }
