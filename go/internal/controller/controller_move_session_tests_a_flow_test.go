@@ -427,7 +427,7 @@ func TestAParkedSessionResizesByMoveWithoutBeingWoken(t *testing.T) {
 		ResourceAllocation: core.SessionResourceAllocationContainer{Cpus: 3, MemoryBytes: 8 << 30},
 		SkipKeepPaths:      []string{},
 	}, executor, nil, nil)
-	if err == nil || !strings.Contains(err.Error(), "RESIZE_KEY") {
+	if err == nil || !strings.Contains(err.Error(), "The variable named by `env_key`") || strings.Contains(err.Error(), "RESIZE_KEY") {
 		t.Errorf("a running session resized with a current profile that cannot log in at the retained runtime: %v", err)
 	}
 }
