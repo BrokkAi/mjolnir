@@ -25,7 +25,7 @@ type windowsTestHost struct {
 	mu           sync.Mutex
 	linkStatuses []int
 	// checkStatuses is what the check of the published entry answers, in
-	// order; a build nobody published meanwhile (75) after that.
+	// order. Later checks report a missing executable.
 	checkStatuses []int
 	seen          []windowsSeen
 }
@@ -61,7 +61,7 @@ func (h *windowsTestHost) executor() core.CommandExecutor {
 		status := 0
 		if strings.Contains(script, `"verify"`) || strings.Contains(script, `"ensure"`) {
 			if len(h.checkStatuses) == 0 {
-				status = 75
+				status = 1
 			} else {
 				status = h.checkStatuses[0]
 				h.checkStatuses = h.checkStatuses[1:]
@@ -72,6 +72,8 @@ func (h *windowsTestHost) executor() core.CommandExecutor {
 		if strings.Contains(script, `"verify"`) || strings.Contains(script, `"ensure"`) {
 			if status == 0 || status == 77 || status == 2 {
 				stderr = []byte(fmt.Sprintf("hel-run-start\ncheck detail\n\nhel-run-exit: %d\n", status))
+			} else if status == 1 {
+				stderr = []byte("hel-run-missing\r\n")
 			} else if status == 255 {
 				stderr = []byte("connection failed")
 			}
@@ -368,7 +370,7 @@ func TestWindowsStoreCheckUploadsOnlyRepairableResults(t *testing.T) {
 		wantUpload bool
 		wantError  string
 	}{
-		{"not started", 1, true, ""}, {"unverifiable", 77, true, ""}, {"transport", 255, false, "255"}, {"ensure denied", 2, false, "check detail"},
+		{"not started", 1, true, ""}, {"unverifiable", 77, true, ""}, {"transport", 255, false, "Windows worker outcome unknown (status 255)"}, {"ensure denied", 2, false, "check detail"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			host := newWindowsTestHost(nil, tc.status)

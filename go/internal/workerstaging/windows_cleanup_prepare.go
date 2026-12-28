@@ -7,7 +7,6 @@ import (
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
-	"github.com/BrokkAi/mjolnir/go/internal/workerstore"
 )
 
 // PrepareWindowsCleanupWorker ensures the daemon's build is available for
@@ -30,18 +29,9 @@ func PrepareWindowsCleanupWorker(ctx context.Context, executor core.CommandExecu
 	entry := windowsJoin(windowsJoin(store, digest), "hel.exe")
 	command := targets.WindowsWorkerSubcommand(core.SshTrafficClassControl, ssh, entry,
 		[]string{"--hel-run", "windows-store", "--operation", "ensure", "--expected-digest", digest, "--store", store}).WithPurpose("verify shared Mjolnir worker")
-	missing := errors.New("worker did not start")
-	output, err := runWindowsStoreOperation(false, func() (core.CommandOutput, error) {
-		return executor.Execute(&command)
-	}, func() error { return missing })
-	if err != nil && !errors.Is(err, missing) {
+	missing, err := windowsStoreNeedsUpload(executor, &command)
+	if err != nil || !missing {
 		return err
-	}
-	if err == nil && output.Status == 0 {
-		return nil
-	}
-	if err == nil && output.Status != workerstore.WindowsStoreDigestMismatchExitCode {
-		return fmt.Errorf("verify shared Windows worker exited with status %d: %s", output.Status, output.Stderr)
 	}
 	path, err := materializeWorkerSource(ctx, source)
 	if err != nil {

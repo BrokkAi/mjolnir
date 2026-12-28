@@ -268,6 +268,28 @@ func SSHWindowsDirectCommandInHome(class SshTrafficClass, ssh *SshTarget, args [
 	return windowsSSHCommand(class, ssh, windowsDirect(line, err))
 }
 
+const windowsMissingProgram = "hel-run-missing"
+const windowsMissingBranch = " (echo " + windowsMissingProgram + ">&2& exit /b 1) else "
+
+// SSHWindowsDirectCommandInHomeReportingMissing reports a missing executable
+// from the branch that skips dispatch. A later lookup cannot prove whether
+// an earlier command ran. The program must be a path, not a PATH lookup.
+func SSHWindowsDirectCommandInHomeReportingMissing(class SshTrafficClass, ssh *SshTarget, args []string) CommandSpec {
+	var guard strings.Builder
+	if len(args) != 0 {
+		guard.WriteString("if not exist ")
+		writeWindowsArgument(&guard, args[0])
+		guard.WriteString(windowsMissingBranch)
+	}
+	line, err := windowsDirectCommandLineInHome(args, guard.String())
+	return windowsSSHCommand(class, ssh, windowsDirect(line, err))
+}
+
+// WindowsProgramMissing recognizes only the complete cmd.exe refusal.
+func WindowsProgramMissing(output CommandOutput) bool {
+	return output.Status == 1 && len(output.Stdout) == 0 && string(output.Stderr) == windowsMissingProgram+"\r\n"
+}
+
 // WindowsHomeEntered is the line SSHWindowsDirectCommandInHomeReportingEntry
 // prints once the `cd` into the profile directory has succeeded.
 const WindowsHomeEntered = "home-entered"

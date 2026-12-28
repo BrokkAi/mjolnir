@@ -541,7 +541,7 @@ func (e blockedWindowsRecoveryUpload) Execute(command *core.CommandSpec) (core.C
 	case "detect target platform":
 		return core.CommandOutput{Stdout: []byte("AMD64\n")}, nil
 	case "verify shared Mjolnir worker":
-		return core.CommandOutput{Status: 1}, nil
+		return core.CommandOutput{Status: 1, Stderr: []byte("hel-run-missing\r\n")}, nil
 	default:
 		return core.CommandOutput{}, fmt.Errorf("unexpected command %s", command.Purpose)
 	}
@@ -841,7 +841,7 @@ func (e missingWindowsControlExecutor) Execute(command *core.CommandSpec) (core.
 	case "detect target platform":
 		return core.CommandOutput{Stdout: []byte("AMD64\n")}, nil
 	case "verify shared Mjolnir worker":
-		return core.CommandOutput{Status: 1}, nil
+		return core.CommandOutput{Status: 1, Stderr: []byte("hel-run-missing\r\n")}, nil
 	case "publish and link Mjolnir worker":
 		*e.published = true
 		return core.CommandOutput{}, nil
@@ -852,7 +852,7 @@ func (e missingWindowsControlExecutor) Execute(command *core.CommandSpec) (core.
 		return core.CommandOutput{}, nil
 	case "":
 		if !*e.published {
-			return core.CommandOutput{Status: 1, Stderr: []byte("missing helper")}, nil
+			return core.CommandOutput{Status: 1, Stderr: []byte("hel-run-missing\r\n")}, nil
 		}
 		args := strings.Join(command.Args, " ")
 		if strings.Contains(args, "missing-control") {

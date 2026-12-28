@@ -155,7 +155,7 @@ func TestWindowsPublishedWorkerSurvivesUploadCleanupFailure(t *testing.T) {
 				execute: func(command *core.CommandSpec) (core.CommandOutput, error) {
 					switch command.Purpose {
 					case "verify shared Mjolnir worker":
-						return core.CommandOutput{Status: 1}, nil
+						return core.CommandOutput{Status: 1, Stderr: []byte("hel-run-missing\r\n")}, nil
 					case "publish and link Mjolnir worker":
 						published = true
 					case "remove completed worker upload":
@@ -209,7 +209,7 @@ func TestWindowsCleanupPreparationCancelsColdDownload(t *testing.T) {
 		if command.Purpose == "detect target platform" {
 			return core.CommandOutput{Stdout: []byte("AMD64\n")}, nil
 		}
-		return core.CommandOutput{Status: 1}, nil
+		return core.CommandOutput{Status: 1, Stderr: []byte("hel-run-missing\r\n")}, nil
 	}}
 	locator := &core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorSshBare, SSH: &core.SshTarget{Destination: "test", Os: core.SshHostOsWindows}}
 	ctx, cancel := context.WithCancel(t.Context())
@@ -260,7 +260,7 @@ func TestWindowsCleanupPreparationCancelsPinnedCacheLockWait(t *testing.T) {
 			return core.CommandOutput{Stdout: []byte("AMD64\n")}, nil
 		}
 		close(verified)
-		return core.CommandOutput{Status: 1}, nil
+		return core.CommandOutput{Status: 1, Stderr: []byte("hel-run-missing\r\n")}, nil
 	}}
 	locator := &core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorSshBare, SSH: &core.SshTarget{Destination: "test", Os: core.SshHostOsWindows}}
 	ctx, cancel := context.WithCancel(t.Context())
@@ -372,7 +372,7 @@ func TestWindowsCleanupPreparationUsesStartupPin(t *testing.T) {
 				if present {
 					return core.CommandOutput{Stderr: []byte("hel-run-start\n\nhel-run-exit: 0\n")}, nil
 				}
-				return core.CommandOutput{Status: 1}, nil
+				return core.CommandOutput{Status: 1, Stderr: []byte("hel-run-missing\r\n")}, nil
 			case "publish and link Mjolnir worker":
 				published++
 			}
@@ -449,6 +449,7 @@ func TestWindowsCleanupPreparationDoesNotPublishWithoutConfirmedMiss(t *testing.
 		wantErr bool
 	}{
 		{name: "present", output: core.CommandOutput{Stderr: []byte("hel-run-start\n\nhel-run-exit: 0\n")}},
+		{name: "unframed status 1", output: core.CommandOutput{Status: 1}, wantErr: true},
 		{name: "started then stopped", output: core.CommandOutput{Status: 1, Stderr: []byte("hel-run-start\n")}, wantErr: true},
 		{name: "transport failure", output: core.CommandOutput{Status: 255}, wantErr: true},
 	} {

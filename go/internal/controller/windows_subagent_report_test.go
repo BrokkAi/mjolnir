@@ -40,7 +40,7 @@ func TestWindowsReportDirectoryUsesPinnedReadOnlyHelper(t *testing.T) {
 			t.Fatalf("wrong command: %s", line)
 		}
 		if missing {
-			return core.CommandOutput{Status: 1}, nil
+			return core.CommandOutput{Status: 1, Stderr: []byte("hel-run-missing\r\n")}, nil
 		}
 		return core.CommandOutput{Stdout: []byte("C:\\repo\\.mj\\agents\r\n"), Stderr: []byte("hel-run-start\n\nhel-run-exit: 0\n")}, nil
 	}}

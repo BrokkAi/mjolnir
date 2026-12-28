@@ -12,6 +12,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
@@ -27,6 +28,7 @@ func TestWindowsStoreRunnerNativeHelper(t *testing.T) {
 		fmt.Fprintln(os.Stderr, "hel-run-start")
 		os.Exit(9)
 	case "missing-input":
+		fmt.Fprint(os.Stderr, "hel-run-missing\r\n")
 		os.Exit(1)
 	case "stream-input":
 		fmt.Fprintln(os.Stderr, "hel-run-start")
@@ -128,7 +130,7 @@ func TestWindowsStoreRunnerNativeStartAndRetry(t *testing.T) {
 		wantErr                string
 	}{
 		{"missing build", "exit1", true, false, 2, 1, ""},
-		{"failed cd", "exit1", false, true, 2, 1, "did not start"},
+		{"failed cd", "exit1", false, true, 1, 0, "outcome unknown"},
 		{"git status one", "exit1", false, false, 1, 0, ""},
 		{"killed after start", "killed", false, false, 1, 0, "did not report completion"},
 	} {
@@ -136,15 +138,19 @@ func TestWindowsStoreRunnerNativeStartAndRetry(t *testing.T) {
 			calls, ensures := 0, 0
 			run := func() (core.CommandOutput, error) {
 				calls++
-				var c *exec.Cmd
-				switch {
-				case tc.failCD:
-					c = exec.Command("cmd", "/d", "/c", `cd /d Z:\missing-dir && nowhere.exe`)
-				case tc.firstMissing && calls == 1:
-					c = exec.Command("cmd", "/d", "/c", `Z:\missing-worker\hel.exe`)
-				default:
-					c = exec.Command(exe, "-test.run=^TestWindowsStoreRunnerNativeHelper$")
-					c.Env = append(os.Environ(), "MJ_TEST_STORE_RUNNER="+tc.mode)
+				program := exe
+				if tc.firstMissing && calls == 1 {
+					program = filepath.Join(t.TempDir(), "missing worker.exe")
+				}
+				locator := windowsTestLocator()
+				command := core.SSHWindowsDirectCommandInHomeReportingMissing(core.SshTrafficClassControl, locator.SSH,
+					[]string{program, "-test.run=^TestWindowsStoreRunnerNativeHelper$"})
+				line := command.Args[len(command.Args)-1]
+				c := exec.Command("cmd.exe")
+				c.SysProcAttr = &syscall.SysProcAttr{CmdLine: `cmd.exe /d /c "` + line + `"`}
+				c.Env = append(os.Environ(), "MJ_TEST_STORE_RUNNER="+tc.mode)
+				if tc.failCD {
+					c.Env = append(c.Env, "USERPROFILE="+filepath.Join(t.TempDir(), "missing"))
 				}
 				out, err := core.RunWithInput(c, nil)
 				if err != nil {

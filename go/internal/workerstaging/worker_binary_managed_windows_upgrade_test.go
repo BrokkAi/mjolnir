@@ -80,7 +80,7 @@ func TestWindowsResumeRepairSkipsHarnessPreparation(t *testing.T) {
 
 func TestWindowsHarnessPreparationCleansOnlyDefiniteNonStarts(t *testing.T) {
 	for _, stage := range []string{"stage managed harness launch configuration", "prepare exact managed harness"} {
-		for _, failure := range []string{"not started", "transport status", "transport error", "started without completion"} {
+		for _, failure := range []string{"not started", "unframed status 1", "transport status", "transport error", "started without completion"} {
 			t.Run(stage+"/"+failure, func(t *testing.T) {
 				source := filepath.Join(t.TempDir(), "worker")
 				writeFixture(t, source, StampedWorker([]byte("new worker")))
@@ -102,6 +102,8 @@ func TestWindowsHarnessPreparationCleansOnlyDefiniteNonStarts(t *testing.T) {
 					if command.Purpose == stage {
 						switch failure {
 						case "not started":
+							return core.CommandOutput{Status: 1, Stderr: []byte("hel-run-missing\r\n")}, nil
+						case "unframed status 1":
 							return core.CommandOutput{Status: 1, Stderr: []byte("cannot start")}, nil
 						case "transport status":
 							return core.CommandOutput{Status: 255}, nil

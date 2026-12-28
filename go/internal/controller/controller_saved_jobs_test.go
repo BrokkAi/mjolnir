@@ -68,7 +68,7 @@ func TestSavedClaudeJobsUseTheHelperThatPreparationPutOnWindows(t *testing.T) {
 			case command.Purpose == "publish and link Mjolnir worker":
 				published = true
 			case strings.Contains(line, "--hel-run") && !(published && strings.Contains(line, digest)):
-				return core.CommandOutput{Status: 1}, nil
+				return core.CommandOutput{Status: 1, Stderr: []byte("hel-run-missing\r\n")}, nil
 			case strings.Contains(line, "claude-jobs"):
 				return core.CommandOutput{Stdout: []byte(schedule), Stderr: []byte(completed)}, nil
 			}

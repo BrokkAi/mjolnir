@@ -86,7 +86,7 @@ case "$*" in
  *PROCESSOR_ARCHITECTURE*) printf 'AMD64\n'; exit 0;;
  *tar.exe*) trap ': > "$MJ_TEST_CHILD_EXITED"' 0; printf '%s' "$$" > "$MJ_TEST_FAKE_SSH_PID"; : > "$MJ_TEST_CHILD_UPLOAD"; cat >/dev/null; ` + core.TestShellGate(t, `"$MJ_TEST_CHILD_RELEASE"`) + `
  exit 1;;
- *--hel-run*) exit 1;;
+ *--hel-run*) printf 'hel-run-missing\r\n' >&2; exit 1;;
  *) exit 0;;
 esac
 `
@@ -302,7 +302,7 @@ case "$*" in
  *PROCESSOR_ARCHITECTURE*) printf 'AMD64\n'; exit 0;;
  *tar.exe*) trap ': > "$MJ_TEST_WAKE_EXITED"' 0; printf '%s' "$$" > "$MJ_TEST_FAKE_SSH_PID"; printf x >> "$MJ_TEST_WAKE_UPLOAD"; cat >/dev/null; ` + core.TestShellGate(t, `"$MJ_TEST_WAKE_RELEASE"`) + `
  exit 1;;
- *--hel-run*) exit 1;;
+ *--hel-run*) printf 'hel-run-missing\r\n' >&2; exit 1;;
  *) exit 0;;
 esac
 `
@@ -459,7 +459,7 @@ case "$*" in
     *) exit 7;;
    esac;;
  *ensure-directory*) : > "$MJ_ORDER_REPORT"; exit 8;;
- *--hel-run*) exit 1;;
+ *--hel-run*) printf 'hel-run-missing\r\n' >&2; exit 1;;
  *) exit 0;;
 esac
 `
@@ -742,7 +742,7 @@ case "$*" in
  *tar.exe*) trap ': > "$MJ_JOIN_EXITED"' 0; printf '%s' "$$" > "$MJ_JOIN_PID"; printf x >> "$MJ_JOIN_UPLOAD"; cat >/dev/null; ` + core.TestShellGate(t, `"$MJ_JOIN_RELEASE"`) + `
  : > "$MJ_JOIN_PUBLISHED"; exit 0;;
  *windows-store*'"--operation" "digest"'*) printf '%s\n' "$MJ_JOIN_DIGEST"; exit 0;;
- *windows-store*'"--operation" "ensure"'*) if [ ! -e "$MJ_JOIN_PUBLISHED" ]; then exit 1; fi; printf 'hel-run-start\n\nhel-run-exit: 0\n' >&2; exit 0;;
+ *windows-store*'"--operation" "ensure"'*) if [ ! -e "$MJ_JOIN_PUBLISHED" ]; then printf 'hel-run-missing\r\n' >&2; exit 1; fi; printf 'hel-run-start\n\nhel-run-exit: 0\n' >&2; exit 0;;
  *) exit 0;;
 esac
 `
@@ -984,7 +984,7 @@ printf 'MJOLNIR-SSH-SESSION-STARTED\n'
 case "$*" in
  *PROCESSOR_ARCHITECTURE*) printf 'AMD64\n'; exit 0;;
  *tar.exe*) cat >/dev/null; printf '%s' "$$" > "$MJ_START_DRAIN_PID"; : > "$MJ_START_DRAIN_MARKER"; exec sleep 60;;
- *--hel-run*) exit 1;;
+ *--hel-run*) printf 'hel-run-missing\r\n' >&2; exit 1;;
  *) exit 0;;
 esac
 `
@@ -1093,7 +1093,7 @@ printf 'MJOLNIR-SSH-SESSION-STARTED\n'
 case "$*" in
  *PROCESSOR_ARCHITECTURE*) printf 'AMD64\n'; exit 0;;
  *tar.exe*) cat >/dev/null; printf '%s' "$$" > "$MJ_CLOSE_DRAIN_PID"; : > "$MJ_CLOSE_DRAIN_MARKER"; exec sleep 60;;
- *--hel-run*) exit 1;;
+ *--hel-run*) printf 'hel-run-missing\r\n' >&2; exit 1;;
  *) exit 0;;
 esac
 `

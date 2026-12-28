@@ -90,6 +90,7 @@ func TestAPercentInAWindowsArgumentReachesTheProgramUnexpanded(t *testing.T) {
 		}{
 			{SSHWindowsDirectCommand(SshTrafficClassControl, &ssh, args), [][]string{args}},
 			{SSHWindowsDirectCommandInHome(SshTrafficClassControl, &ssh, args), [][]string{{"cd", "/d", `C:\Users\dev`}, args}},
+			{SSHWindowsDirectCommandInHomeReportingMissing(SshTrafficClassControl, &ssh, args), [][]string{{"cd", "/d", `C:\Users\dev`}, args}},
 			{SSHWindowsSystemTarCommandInHome(SshTrafficClassBulk, &ssh, args), [][]string{{"cd", "/d", `C:\Users\dev`}, append([]string{`C:\Windows\System32\tar.exe`}, args...)}},
 		} {
 			if err := built.command.RefuseUnsupportedHost(SshHostOsWindows); err != nil {

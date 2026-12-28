@@ -130,7 +130,7 @@ func TestWindowsMemorySeedFailedStageCleansWithoutPublishing(t *testing.T) {
 		case strings.Contains(args, "windows-memory-seed") && strings.Contains(args, "discard"):
 			events = append(events, "discard")
 			// The helper disappeared; cleanup must not republish it.
-			return core.CommandOutput{Status: 1, Stderr: []byte("missing")}, nil
+			return core.CommandOutput{Status: 1, Stderr: []byte("hel-run-missing\r\n")}, nil
 		default:
 			t.Fatalf("unexpected command: %v", command.Args)
 			return core.CommandOutput{}, nil
@@ -185,7 +185,7 @@ func TestPreparedWindowsMemorySeedNeverPublishesUnderPermit(t *testing.T) {
 			}
 			calls = append(calls, "stage")
 			if missing {
-				return core.CommandOutput{Status: 1, Stderr: []byte("missing")}, nil
+				return core.CommandOutput{Status: 1, Stderr: []byte("hel-run-missing\r\n")}, nil
 			}
 			return core.CommandOutput{Stderr: []byte("hel-run-start\n\nhel-run-exit: 0\n")}, nil
 		}

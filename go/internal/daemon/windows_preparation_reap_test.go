@@ -52,7 +52,7 @@ func TestWindowsPreparationReapsCancelledUpload(t *testing.T) {
 printf 'MJOLNIR-SSH-SESSION-STARTED\n'
 case "$*" in
  *PROCESSOR_ARCHITECTURE*) printf 'AMD64\n'; exit 0;;
- *--hel-run*) exit 1;;
+ *--hel-run*) printf 'hel-run-missing\r\n' >&2; exit 1;;
  *tar.exe*) cat >/dev/null; printf '%s' "$$" > "$MJ_TEST_UPLOAD_PID.tmp"; mv "$MJ_TEST_UPLOAD_PID.tmp" "$MJ_TEST_UPLOAD_PID"; ` + core.TestShellGate(t, `"$MJ_TEST_UPLOAD_RELEASE"`) + `
  exit 0;;
  *) exit 0;;
