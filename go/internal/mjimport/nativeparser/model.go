@@ -96,10 +96,11 @@ type ToolCall struct {
 }
 
 type ToolResult struct {
-	orphanName string // Tool label when the call falls outside the history window.
-	CallID     *string
-	Text       string
-	IsError    bool
+	errorSnippet *string
+	orphanName   string // Tool label when the call falls outside the history window.
+	CallID       *string
+	Text         string
+	IsError      bool
 }
 
 // ToolSummary is paired tool data retained in memory after its compact line
@@ -117,11 +118,7 @@ type ToolSummary struct {
 	Outcome string
 	IsError *bool
 	Lines   *int
-	// ErrorSnippet, when set, is rendered as-is after
-	// "⇒ error · N lines — ". It carries an already-unwrapped snippet
-	// (transcript.ToolErrorSnippet) that Output itself holds, which
-	// RenderSummary would otherwise recut. In-memory only; the compact
-	// line is what persists.
+	// Already bounded. A script exception can fall beyond the retained output.
 	ErrorSnippet *string
 }
 

@@ -5333,6 +5333,49 @@ func TestProjectedEditFailureDrawnOnceThroughRetention(t *testing.T) {
 			}
 		})
 	}
+	for _, test := range []struct{ name, output, diagnostic string }{
+		{"silent terminal", "", failure},
+		{"exit only", "", ""},
+		{"distinct terminal", "applying patch", failure},
+		{"identical terminal", failure + "\n", failure},
+		{"multiline terminal", failure + "\nmore context", " "},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			session := core.MaterializedSessionEmpty("session-1")
+			output := projectionTerminalOutput("term").(core.RelayObservationTerminalOutput)
+			output.Output = test.output
+			output.ExitCode = new(uint32(7))
+			projectionApplyObservation(t, &session, projectionToolCall(schema.ToolCall{
+				ToolCallID: "patch", Title: "apply_patch", Kind: new(schema.ToolKindEdit), Status: projectionStatus(schema.ToolCallStatusFailed),
+				Content:   []schema.ToolCallContent{{Kind: schema.ToolCallContentKindTerminal, Terminal: &schema.Terminal{TerminalID: "term"}}},
+				RawOutput: transcriptTestJSON(map[string]string{"error": test.diagnostic}),
+			}))
+			projectionApplyObservation(t, &session, output)
+			item := session.Transcript[0]
+			terminals := projectionAttachedTerminalOutputs(t, item)
+			want := failure
+			if test.diagnostic == "" {
+				want = "exited 7"
+			}
+			check := func(stage string) {
+				text := TranscriptItemDrawnText(item)
+				if strings.Count(text, want) != 1 || strings.Count(text, "exited 7") != 1 || !strings.Contains(text, strings.TrimSpace(test.output)) {
+					t.Errorf("%s: missing output, exit or unique error in %q", stage, text)
+				}
+			}
+			check("full")
+			if !CompactToolCallForRetention(&item.Body) {
+				t.Fatal("expected compaction")
+			}
+			if text := TranscriptItemDrawnText(item); strings.Count(text, want) != 1 {
+				t.Errorf("missing compacted diagnostic in %q", text)
+			}
+			body := item.Body.(core.TranscriptBodyTool)
+			body.TerminalOutputs = terminals
+			item.Body = body
+			check("rejoined")
+		})
+	}
 }
 
 func TestFlatRowsOmitSuccessfulEditAndPrivateToolText(t *testing.T) {
@@ -5353,8 +5396,14 @@ func TestFlatRowsOmitSuccessfulEditAndPrivateToolText(t *testing.T) {
 			}},
 			RawOutput: transcriptTestJSON(map[string]string{"error": "private diagnostic"}),
 		}))
-		if text := TranscriptItemDrawnText(session.Transcript[0]); strings.Contains(text, "private") {
-			t.Fatalf("unexpected detail in %q", text)
+		item := session.Transcript[0]
+		for _, compact := range []bool{false, true} {
+			if compact && !CompactToolCallForRetention(&item.Body) {
+				t.Fatal("expected compaction")
+			}
+			if text := TranscriptItemDrawnText(item); strings.Contains(text, "private") {
+				t.Fatalf("unexpected detail in %q", text)
+			}
 		}
 	}
 }

@@ -712,6 +712,14 @@ func TestCodexCustomPatchResultsInImportedHistory(t *testing.T) {
 			"input": "*** Begin Patch\n*** Update File: " + path + "\n@@\n-old\n+new\n*** End Patch",
 		}}
 	}
+	long := strings.Repeat("ok ", maxToolOutputBytes)
+	failedScript := func(id, prelude string) codexObj {
+		return codexObj{"type": "response_item", "payload": codexObj{"type": "custom_tool_call_output", "call_id": id, "output": []any{
+			codexObj{"text": "Script failed\nOutput:\n"},
+			codexObj{"text": codexJSON(t, codexObj{"exit_code": 0, "output": prelude})},
+			codexObj{"text": "Script error:\nError: AKIAIOSFODNN7EXAMPLE\n at exec_main.mjs:1:21"},
+		}}}
+	}
 	file := filepath.Join(t.TempDir(), "rollout-2026-10-01T00-00-00-abc.jsonl")
 	codexWriteRollout(t, file, []codexObj{
 		call("first", "a.go"),
@@ -728,6 +736,12 @@ func TestCodexCustomPatchResultsInImportedHistory(t *testing.T) {
 		{"type": "response_item", "payload": codexObj{"type": "custom_tool_call_output", "call_id": "script", "output": []any{codexObj{"type": "input_text", "text": "Script failed\nWall time 0.3 seconds\nOutput:\n"}, codexObj{"type": "input_text", "text": "Script error:\nTypeError: missing value\n at exec_main.mjs:1:21"}}}},
 		{"type": "response_item", "payload": codexObj{"type": "custom_tool_call_output", "call_id": "inline", "output": []any{codexObj{"text": "Script failed\nOutput:\nScript error:\nSyntaxError: unexpected token"}}}},
 		{"type": "response_item", "payload": codexObj{"type": "custom_tool_call_output", "call_id": "orphan", "output": codexJSON(t, codexObj{"output": "lost", "metadata": codexObj{"exit_code": 1}})}},
+		{"type": "response_item", "payload": codexObj{"type": "custom_tool_call", "name": "exec", "call_id": "short", "input": "text('hello'); throw Error()"}},
+		failedScript("short", "hello"),
+		{"type": "response_item", "payload": codexObj{"type": "custom_tool_call", "name": "exec", "call_id": "long", "input": "text('ok '.repeat(8192)); throw Error()"}},
+		failedScript("long", long),
+		{"type": "response_item", "payload": codexObj{"type": "custom_tool_call", "name": "mj-agents.send_message", "call_id": "protected", "input": "{}"}},
+		failedScript("protected", "hello"),
 	})
 	session := codexParse(t, file)
 	FoldToolParts(session)
@@ -742,6 +756,9 @@ func TestCodexCustomPatchResultsInImportedHistory(t *testing.T) {
 		{"exec", "TypeError: missing value\n at exec_main.mjs:1:21", "failed", "TypeError: missing value"},
 		{"custom_tool_call_output", "SyntaxError: unexpected token", "failed", "SyntaxError: unexpected token"},
 		{"custom_tool_call_output", "lost", "failed", "lost"},
+		{"exec", "hello\nError: [redacted:aws]\n at exec_main.mjs:1:21", "failed", "Error: [redacted:aws]"},
+		{"exec", long[:maxToolOutputBytes], "failed", "Error: [redacted:aws]"},
+		{"mj-agents.send_message", "hello\nError: [redacted:aws]\n at exec_main.mjs:1:21", "failed", ""},
 	}
 	if len(session.Messages) != len(want) {
 		t.Fatalf("expected one message per call, got %v", session.Messages)
@@ -750,6 +767,9 @@ func TestCodexCustomPatchResultsInImportedHistory(t *testing.T) {
 		event, ok := session.Messages[i].Tool.(*ToolEventSummary)
 		if !ok || event.Summary.Name != expected.name || event.Summary.Output == nil || *event.Summary.Output != expected.output {
 			t.Fatalf("call %d: got %+v, want %s output %q", i, event, expected.name, expected.output)
+		}
+		if _, snippet, _ := strings.Cut(session.Messages[i].Text, " — "); snippet != expected.snippet {
+			t.Errorf("call %d: rendered %q, want snippet %q", i, session.Messages[i].Text, expected.snippet)
 		}
 		tool, err := event.Summary.CompactNativeTool(i)
 		if err != nil {

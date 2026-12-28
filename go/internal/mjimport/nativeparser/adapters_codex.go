@@ -20,6 +20,7 @@ import (
 	"github.com/BrokkAi/acp-go/jsonvalue"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/transcript"
 )
 
 // Codex reads Codex rollouts, live or archived.
@@ -549,20 +550,23 @@ func (a *Codex) readTranscript(path string, input *transcriptInput) (*Session, e
 				}
 				messages = append(messages, NewToolCallMessage(ts, ToolCall{ID: codexCallID(payload), Name: toolName, Args: args}))
 			case "function_call_output", "custom_tool_call_output":
-				var output string
-				var isError bool
-				if value, ok := jsGet(payload, "output"); ok {
-					output, isError = codexUnwrapOutputValue(value)
+				output, isError, exception := codexUnwrapOutputValue(jsIndex(payload, "output"))
+				var snippet *string
+				if exception != "" {
+					if text, ok := transcript.ToolErrorSnippet(boundedRedactedOutput(exception)); ok {
+						snippet = &text
+					}
 				}
 				var orphanName string
 				if kind == "custom_tool_call_output" {
 					orphanName = kind
 				}
 				messages = append(messages, NewToolResultMessage(ts, ToolResult{
-					orphanName: orphanName,
-					CallID:     codexCallID(payload),
-					Text:       boundedRedactedOutput(output),
-					IsError:    isError,
+					orphanName:   orphanName,
+					errorSnippet: snippet,
+					CallID:       codexCallID(payload),
+					Text:         boundedRedactedOutput(output),
+					IsError:      isError,
 				}))
 			default:
 				// Reasoning and other rollout bookkeeping are not user
@@ -1091,11 +1095,7 @@ func (e *codexEvidence) observe(record any) {
 		if _, single := e.patches.single[id]; !single {
 			return
 		}
-		var output string
-		var isError bool
-		if value, ok := jsGet(payload, "output"); ok {
-			output, isError = codexUnwrapOutputValue(value)
-		}
+		output, isError, _ := codexUnwrapOutputValue(jsIndex(payload, "output"))
 		e.patches.result(payload, output, isError)
 	}
 }
@@ -1389,13 +1389,16 @@ func codexMCPResultText(result any, present bool) string {
 // one JSON chunk per `exec_command` the script ran, each with its own
 // `exit_code`, sometimes with other text blocks between. The preamble is
 // dropped, every chunk is unwrapped, and any nonzero exit code or a failed
-// script marks the result.
-func codexUnwrapOutputValue(output any) (string, bool) {
+// script marks the result. The third return value is the explicit script
+// exception, if present, before output truncation.
+func codexUnwrapOutputValue(output any) (string, bool, string) {
 	switch value := output.(type) {
 	case string:
-		return codexUnwrapOutput(value)
+		text, failed := codexUnwrapOutput(value)
+		return text, failed, ""
 	case []any:
 		var parts []string
+		var exception string
 		var scriptFailed, isError bool
 		for _, block := range value {
 			text, ok := jsStr(jsIndex(block, "text"))
@@ -1411,9 +1414,10 @@ func codexUnwrapOutputValue(output any) (string, bool) {
 				}
 				text = body
 			}
-			// Keep the diagnostic on the first line for ToolErrorSnippet.
+			// Earlier command output can fill the entire retained output.
 			if scriptFailed {
 				if diagnostic, ok := strings.CutPrefix(text, "Script error:\n"); ok && strings.TrimSpace(diagnostic) != "" {
+					exception = diagnostic
 					text = diagnostic
 				}
 			}
@@ -1423,9 +1427,9 @@ func codexUnwrapOutputValue(output any) (string, bool) {
 				parts = append(parts, chunk)
 			}
 		}
-		return strings.Join(parts, "\n"), isError
+		return strings.Join(parts, "\n"), isError, exception
 	}
-	return "", false
+	return "", false, ""
 }
 
 // codexUnwrapOutput unwraps Codex's JSON-encoded command result while

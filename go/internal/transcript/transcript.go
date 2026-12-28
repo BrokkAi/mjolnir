@@ -223,12 +223,13 @@ func enrichSettledToolAt(body *core.TranscriptBody, createdAtMs, settledAtMs int
 	lineCount := uint64(len(rustLines(output)))
 	presentation.OutputLineCount = &lineCount
 	presentation.OutputIsError = &isError
-	presentation.ErrorSnippet = toolErrorSnippet(output, isError)
-	if isError && presentation.ErrorSnippet == nil {
-		if diagnostic := ToolErrorDetail(call.RawOutput); diagnostic != nil {
-			presentation.ErrorSnippet = toolErrorSnippet(*diagnostic, true)
+	snippetSource := output
+	if isError {
+		if diagnostic := explicitToolError(call.RawOutput); diagnostic != nil {
+			snippetSource = *diagnostic
 		}
 	}
+	presentation.ErrorSnippet = toolErrorSnippet(snippetSource, isError)
 	presentation.FirstErrorLine = nil
 	presentation.EditSnippets = nil
 	presentation.ExitCode = outcome.ExitCode
@@ -2250,18 +2251,39 @@ func flatToolDetails(call *acp.ToolCall, terminals []core.TerminalOutputRecord, 
 	if !showFailure {
 		return details
 	}
+	diagnostic := explicitToolError(call.RawOutput)
+	fromSnippet := diagnostic == nil
+	if fromSnippet {
+		diagnostic = p.ErrorSnippet
+	}
+	if diagnostic == nil {
+		return details
+	}
 	for _, detail := range details {
-		if !detail.Words.IsZero() || !core.VisibleTextBlank(detail.Text) {
+		if strings.TrimSpace(detail.Text) == strings.TrimSpace(*diagnostic) {
 			return details
 		}
+		// Rejoined terminals can bring back the full text that produced
+		// a retained first-line snippet. Keep their exit words intact.
+		if fromSnippet {
+			source := detail.Text
+			if core.VisibleTextBlank(source) {
+				source = detail.English()
+			}
+			if snippet, ok := ToolErrorSnippet(source); ok && snippet == *diagnostic {
+				return details
+			}
+		}
 	}
-	if diagnostic := ToolErrorDetail(call.RawOutput); diagnostic != nil {
-		return []core.ToolDetail{{Text: *diagnostic}}
+	return append(details, core.ToolDetail{Text: *diagnostic})
+}
+
+func explicitToolError(rawOutput json.RawMessage) *string {
+	diagnostic := ToolErrorDetail(rawOutput)
+	if diagnostic == nil || core.VisibleTextBlank(*diagnostic) {
+		return nil
 	}
-	if p.ErrorSnippet != nil {
-		return []core.ToolDetail{{Text: *p.ErrorSnippet}}
-	}
-	return details
+	return diagnostic
 }
 
 // ToolErrorDetail reads a textual diagnostic from an ACP provider-specific

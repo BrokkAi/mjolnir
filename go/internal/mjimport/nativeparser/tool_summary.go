@@ -162,7 +162,7 @@ func summaryForCall(call ToolCall, result *ToolResult) ToolSummary {
 	lines := lineCount(result.Text)
 	output := result.Text
 	isError := result.IsError
-	return ToolSummary{input: call.input, Name: call.Name, Args: call.Args, Output: &output, IsError: &isError, Lines: &lines}
+	return ToolSummary{input: call.input, Name: call.Name, Args: call.Args, Output: &output, IsError: &isError, Lines: &lines, ErrorSnippet: result.errorSnippet}
 }
 
 func summaryForOrphan(result ToolResult) ToolSummary {
@@ -208,20 +208,24 @@ func RenderSummary(summary *ToolSummary) string {
 	if !*summary.IsError {
 		return fmt.Sprintf("%s ⇒ ok · %s", head, count)
 	}
-	first := ""
-	switch {
-	case protected:
-	case summary.ErrorSnippet != nil:
-		first = *summary.ErrorSnippet
-	case summary.Output != nil:
-		if snippet, ok := transcript.ToolErrorSnippet(*summary.Output); ok {
-			first = snippet
+	if !protected {
+		if snippet := summary.failureSnippet(); snippet != nil && *snippet != "" {
+			return fmt.Sprintf("%s ⇒ error · %s — %s", head, count, *snippet)
 		}
 	}
-	if first == "" {
-		return fmt.Sprintf("%s ⇒ error · %s", head, count)
+	return fmt.Sprintf("%s ⇒ error · %s", head, count)
+}
+
+func (summary *ToolSummary) failureSnippet() *string {
+	if summary.ErrorSnippet != nil {
+		return summary.ErrorSnippet
 	}
-	return fmt.Sprintf("%s ⇒ error · %s — %s", head, count, first)
+	if summary.Output != nil {
+		if snippet, ok := transcript.ToolErrorSnippet(*summary.Output); ok {
+			return &snippet
+		}
+	}
+	return nil
 }
 
 func primaryArg(name string, args any) string {
@@ -555,10 +559,8 @@ func (summary *ToolSummary) CompactNativeTool(index int) (core.TranscriptBodyToo
 	status := "completed"
 	if summary.IsError != nil && *summary.IsError {
 		status = "failed"
-		if !input.protected && summary.Output != nil {
-			if snippet, ok := transcript.ToolErrorSnippet(*summary.Output); ok {
-				p.ErrorSnippet = &snippet
-			}
+		if !input.protected {
+			p.ErrorSnippet = summary.failureSnippet()
 		}
 	}
 	raw, err := json.Marshal(map[string]string{"toolCallId": fmt.Sprintf("import-%d", index), "title": input.title, "status": status})
