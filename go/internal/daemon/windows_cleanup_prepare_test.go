@@ -455,69 +455,110 @@ func TestInterruptedWindowsCreatePreparesAfterStartupAndCleansUp(t *testing.T) {
 	}
 }
 
-func TestInterruptedWindowsCreatePreparationRestartsAfterHandoff(t *testing.T) {
-	if !isolatedTestStore(t, daemonTestsModule) {
-		return
-	}
-	workspace, err := store.CreateWorkspace("Interrupted Windows create handoff")
-	if err != nil {
-		t.Fatal(err)
-	}
-	session := runtimeTestSession("interrupted-windows-handoff", workspace.ID, core.SessionStateProvisioning)
-	session.Target = core.TargetLocatorSshBare{Host: "win.test", Workspace: `.local\share\hel\workspaces\` + session.ID}
-	settings := core.TargetRuntimeSettingsFromTemplate(core.TargetTemplateSshBare{SSH: core.SshConnection{Host: "win.test", Os: core.SshHostOsWindows}, WorkspacePrefix: `.local\share\hel\workspaces`})
-	session.TargetRuntime = &settings
-	if err := store.SaveNewSession(&session, nil, nil, false); err != nil {
-		t.Fatal(err)
-	}
-	intents, err := store.LoadSessionCreateIntents()
-	if err != nil || len(intents) != 1 {
-		t.Fatalf("intents=%v err=%v", intents, err)
-	}
-	state := testRuntimeStateLoadingTheStore(t)
-	entered, cancelled := make(chan struct{}), make(chan struct{})
-	first := func(ctx context.Context, _ string, _ LifecycleControl, _ createInputs, _ *string) error {
-		close(entered)
-		<-ctx.Done()
-		close(cancelled)
-		return ctx.Err()
-	}
-	if _, err := state.recoverCreatesUsing(t.Context(), t.Context(), intents, first); err != nil {
-		t.Fatal(err)
-	}
-	select {
-	case <-entered:
-	case <-time.After(daemonTestWait):
-		t.Fatal("preparation did not start")
-	}
-	core.UpgradeGate().BeginDraining()
-	defer core.UpgradeGate().ExpireDrainForTest()
-	select {
-	case <-cancelled:
-	case <-time.After(daemonTestWait):
-		t.Fatal("handoff did not cancel preparation")
-	}
-	remaining, err := store.LoadSessionCreateIntents()
-	if err != nil || len(remaining) != 1 || remaining[0].OperationID != intents[0].OperationID {
-		t.Fatalf("intent lost during handoff: %v, %v", remaining, err)
-	}
-	core.UpgradeGate().ExpireDrainForTest()
-	done := make(chan error, 1)
-	next := func(_ context.Context, id string, _ LifecycleControl, _ createInputs, operationID *string) error {
-		err := store.DiscardSessionCreateIntent(id, *operationID)
-		done <- err
-		return err
-	}
-	if _, err := state.recoverCreatesUsing(t.Context(), t.Context(), remaining, next); err != nil {
-		t.Fatal(err)
-	}
-	select {
-	case err := <-done:
-		if err != nil {
-			t.Fatal(err)
-		}
-	case <-time.After(daemonTestWait):
-		t.Fatal("next daemon did not recover intent")
+func TestInterruptedWindowsCreatePreparationHandoff(t *testing.T) {
+	for _, outcome := range []string{"lapse", "gate_close", "shutdown", "starter_refusal"} {
+		t.Run(outcome, func(t *testing.T) {
+			if !isolatedTestStore(t, daemonTestsModule) {
+				return
+			}
+			workspace, err := store.CreateWorkspace("Interrupted Windows create handoff")
+			if err != nil {
+				t.Fatal(err)
+			}
+			session := runtimeTestSession("interrupted-windows-handoff", workspace.ID, core.SessionStateProvisioning)
+			session.Target = core.TargetLocatorSshBare{Host: "win.test", Workspace: `.local\share\hel\workspaces\` + session.ID}
+			settings := core.TargetRuntimeSettingsFromTemplate(core.TargetTemplateSshBare{SSH: core.SshConnection{Host: "win.test", Os: core.SshHostOsWindows}, WorkspacePrefix: `.local\share\hel\workspaces`})
+			session.TargetRuntime = &settings
+			if err := store.SaveNewSession(&session, nil, nil, false); err != nil {
+				t.Fatal(err)
+			}
+			intents, err := store.LoadSessionCreateIntents()
+			if err != nil || len(intents) != 1 {
+				t.Fatalf("intents=%v err=%v", intents, err)
+			}
+			state := testRuntimeStateLoadingTheStore(t)
+			shutdown, stop := context.WithCancel(t.Context())
+			defer stop()
+			entered, cancelled := make(chan struct{}), make(chan struct{})
+			var calls atomic.Int32
+			start := func(ctx context.Context, id string, _ LifecycleControl, _ createInputs, operationID *string) error {
+				if calls.Add(1) == 1 {
+					if outcome == "starter_refusal" {
+						// The drain has already lapsed by the time the caller sees the refusal.
+						return fmt.Errorf("admit create: %w", core.UpgradeHandoffWaitingRefusal())
+					}
+					close(entered)
+					<-ctx.Done()
+					close(cancelled)
+					return ctx.Err()
+				}
+				if ctx.Err() != nil || core.UpgradeIsDraining() || id != session.ID || operationID == nil || *operationID != intents[0].OperationID {
+					t.Errorf("invalid retry: ctx=%v draining=%v session=%s operation=%v", ctx.Err(), core.UpgradeIsDraining(), id, operationID)
+					return errors.New("invalid retry")
+				}
+				if found, err := matchesCreateIntent(id, *operationID); err != nil || !found {
+					t.Errorf("intent missing before retry: %v", err)
+					return errors.New("missing create intent")
+				}
+				return store.DiscardSessionCreateIntent(id, *operationID)
+			}
+			if _, err := state.recoverCreatesUsing(t.Context(), shutdown, intents, start); err != nil {
+				t.Fatal(err)
+			}
+			checkIntent := func() {
+				t.Helper()
+				remaining, err := store.LoadSessionCreateIntents()
+				if err != nil || len(remaining) != 1 || remaining[0].OperationID != intents[0].OperationID {
+					t.Fatalf("intent lost during handoff: %v, %v", remaining, err)
+				}
+				if record := resumeDurableRecord(t, session.ID); record == nil || record.State != core.SessionStateProvisioning {
+					t.Fatalf("create settled during handoff: %+v", record)
+				}
+			}
+			if outcome != "starter_refusal" {
+				select {
+				case <-entered:
+				case <-time.After(daemonTestWait):
+					t.Fatal("preparation did not start")
+				}
+				gate := core.UpgradeGate()
+				gate.BeginDraining()
+				select {
+				case <-cancelled:
+				case <-time.After(daemonTestWait):
+					t.Fatal("handoff did not cancel preparation")
+				}
+				checkIntent()
+				switch outcome {
+				case "lapse":
+					gate.ExpireDrainForTest()
+				case "gate_close":
+					if !gate.TryClose() {
+						t.Fatalf("recovery blocked handoff: %v", gate.ActiveLabels())
+					}
+				case "shutdown":
+					stop()
+				}
+			}
+			ctx, cancel := context.WithTimeout(t.Context(), daemonTestWait)
+			defer cancel()
+			if err := state.joinStartupCreateRecovery(ctx); err != nil {
+				t.Fatal(err)
+			}
+			if outcome == "gate_close" || outcome == "shutdown" {
+				checkIntent()
+				if n := calls.Load(); n != 1 {
+					t.Fatalf("preparation ran %d times, want no retry", n)
+				}
+				return
+			}
+			if n := calls.Load(); n != 2 {
+				t.Fatalf("preparation ran %d times, want one same-daemon retry", n)
+			}
+			if present, err := store.HasSessionCreateIntent(session.ID); err != nil || present {
+				t.Fatalf("intent after retry: %v, %v", present, err)
+			}
+		})
 	}
 }
 

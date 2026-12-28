@@ -1462,7 +1462,12 @@ func (r *RuntimeState) ForceDestroySession(ctx context.Context, sessionID string
 // core.DestroyWaitBound, so a startup hold kept for the rest of the destroy
 // would make the handoff wait for all of it (#3374).
 func (r *RuntimeState) recoverDestruction(ctx context.Context, sessionID string, startupHold *core.UpgradeWork) error {
-	started, err := r.startDestroySession(ctx, sessionID, controller.BranchDispositionKeep, lifecycleKindForceDestroy, destroyRequestRecovery)
+	var started startedLifecycle
+	err := startRecoveryUnlessDraining(ctx, func(ctx context.Context) error {
+		var err error
+		started, err = r.startDestroySession(ctx, sessionID, controller.BranchDispositionKeep, lifecycleKindForceDestroy, destroyRequestRecovery)
+		return err
+	})
 	if err != nil {
 		return err
 	}
@@ -1613,32 +1618,26 @@ func (r *RuntimeState) startDestroyIndexedTree(ctx context.Context, sessionID st
 			defer acceptedWork.Release()
 			loss := inheritedLoss
 			if inheritedLoss == nil && kind == lifecycleKindForceDestroy && requestedSessionID == sessionID {
-				candidate, err := blocking(ctx, func() (*controller.ConfirmedTargetLoss, error) {
-					loaded, err := controller.ControllerLoad()
-					if err != nil {
-						return nil, err
-					}
-					session := loaded.State.Sessions.GetShared(sessionID)
-					if session == nil {
-						return nil, nil
-					}
-					removed, found := controller.RemovedPlacementLoss(session, &loaded.Config)
-					if !found {
-						return nil, nil
-					}
-					return &removed, nil
-				})
+				loaded, err := blocking(ctx, controller.ControllerLoad)
 				if err != nil {
 					return nil, err
 				}
-				loss = candidate
-				if candidate != nil {
-					attached, err := state.lossAffectedWorkerIsAttached(ctx, sessionID)
-					if err != nil {
-						return nil, err
-					}
-					if attached {
-						loss = nil
+				session := loaded.State.Sessions.GetShared(sessionID)
+				// A person can settle the destroy while recovery waits for a
+				// drain. Check again under lifecycle ownership before teardown.
+				if request == destroyRequestRecovery && (session == nil || (session.State != core.SessionStateDestroying && !isInterruptedDestroy(session))) {
+					accepted.SendReplace(&async.Result[struct{}]{})
+					return daemonLifecycleResultDone{}, nil
+				}
+				if session != nil {
+					if removed, found := controller.RemovedPlacementLoss(session, &loaded.Config); found {
+						attached, err := state.lossAffectedWorkerIsAttached(ctx, sessionID)
+						if err != nil {
+							return nil, err
+						}
+						if !attached {
+							loss = &removed
+						}
 					}
 				}
 			}

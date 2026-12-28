@@ -85,18 +85,18 @@ func TestStartupSuspendRecoveryLetsAHandoffClose(t *testing.T) {
 	}
 }
 
-type startupSuspendRecovery struct {
+type startupRecoveryOutcome struct {
 	report bool
 	err    error
 }
 
 // startStartupSuspendRecovery runs the startup task's recovery of the
 // fixture's interrupted suspend.
-func startStartupSuspendRecovery(fixture windowsRecoveryFixture, shutdown context.Context, deferred bool, hold *core.UpgradeWork) <-chan startupSuspendRecovery {
-	done := make(chan startupSuspendRecovery, 1)
+func startStartupSuspendRecovery(fixture windowsRecoveryFixture, shutdown context.Context, deferred bool, hold *core.UpgradeWork) <-chan startupRecoveryOutcome {
+	done := make(chan startupRecoveryOutcome, 1)
 	go func() {
 		report, err := fixture.state.recoverInterruptedSuspend(context.Background(), shutdown, fixture.childID, deferred, hold)
-		done <- startupSuspendRecovery{report: report, err: err}
+		done <- startupRecoveryOutcome{report: report, err: err}
 	}()
 	return done
 }
@@ -262,10 +262,10 @@ func TestStartupSuspendRecoverySkipsSessionResumedBeforeAdmission(t *testing.T) 
 	reached, resume, remove := hookPair(&suspendPreparedTestHook)
 	defer remove()
 	defer close(resume)
-	done := make(chan startupSuspendRecovery, 1)
+	done := make(chan startupRecoveryOutcome, 1)
 	go func() {
 		report, err := state.recoverInterruptedSuspend(ctx, ctx, id, false, nil)
-		done <- startupSuspendRecovery{report, err}
+		done <- startupRecoveryOutcome{report, err}
 	}()
 	waitHook(t, reached, "startup preparation")
 	stopped := *original
@@ -313,6 +313,7 @@ func startRecoveredDestroyInTeardown(t *testing.T, ctx context.Context) recovere
 	parkedMust(t, err)
 	const sessionID = "0123456789abcdef0123456789abcdef"
 	session := runtimeTestSession(sessionID, workspace.ID, core.SessionStateError)
+	session.SetLastFailure(core.SessionFailureDestruction, "destroy failed")
 	session.Target = core.TargetLocatorLocalBare{WorkerRoot: unstartedLocalBareRoot(sessionID)}
 	resumeSaveSession(t, &session)
 	syncTurn, turn, started := recovery.ProjectMemorySyncSlot(sessionID).StartTurn()
@@ -454,10 +455,10 @@ func TestStartupSuspendRecoveryRefusesJoinedSuspendAfterSettledClose(t *testing.
 	reached, resume, remove := hookPair(&suspendPreparedTestHook)
 	defer remove()
 	defer close(resume)
-	recovered := make(chan startupSuspendRecovery, 1)
+	recovered := make(chan startupRecoveryOutcome, 1)
 	go func() {
 		skipped, err := state.recoverSuspension(ctx, id, nil)
-		recovered <- startupSuspendRecovery{report: !skipped, err: err}
+		recovered <- startupRecoveryOutcome{report: !skipped, err: err}
 	}()
 	waitHook(t, reached, "startup preparation")
 	stopped := *original
@@ -499,5 +500,89 @@ func TestStartupSuspendRecoveryRefusesJoinedSuspendAfterSettledClose(t *testing.
 		}
 	case <-ctx.Done():
 		t.Fatal(ctx.Err())
+	}
+}
+
+func TestStartupWindowsDestroyRecoveryAfterDrainLapses(t *testing.T) {
+	testStartupWindowsDestroyDrain(t, "lapse")
+}
+
+func TestStartupWindowsDestroyRecoveryOnGateClose(t *testing.T) {
+	testStartupWindowsDestroyDrain(t, "close")
+}
+
+func TestStartupWindowsDestroyRecoverySkipsSettledDestroy(t *testing.T) {
+	testStartupWindowsDestroyDrain(t, "settled")
+}
+
+func TestStartupWindowsDestroyRecoveryOnShutdown(t *testing.T) {
+	testStartupWindowsDestroyDrain(t, "shutdown")
+}
+
+func testStartupWindowsDestroyDrain(t *testing.T, outcome string) {
+	t.Helper()
+	if !isolatedTestStore(t, daemonTestsModule) {
+		return
+	}
+	fixture := installWindowsRecoverySSH(t)
+	workspace, err := store.CreateWorkspace("Windows destroy handoff")
+	parkedMust(t, err)
+	const id = "11111111111111111111111111111111"
+	session := runtimeTestSession(id, workspace.ID, core.SessionStateError)
+	session.SetLastFailure(core.SessionFailureDestruction, "destroy failed")
+	session.Target = core.TargetLocatorSshBare{Host: "win.test", Workspace: `.local\share\hel\workspaces\` + id}
+	settings := core.TargetRuntimeSettingsFromTemplate(core.TargetTemplateSshBare{SSH: core.SshConnection{Host: "win.test", Os: core.SshHostOsWindows}, WorkspacePrefix: `.local\share\hel\workspaces`})
+	session.TargetRuntime = &settings
+	resumeSaveSession(t, &session)
+	state := testRuntimeStateLoadingTheStore(t)
+	shutdown, stop := context.WithCancel(t.Context())
+	defer stop()
+	done := make(chan startupRecoveryOutcome, 1)
+	go func() {
+		report, err := state.recoverInterruptedDestroy(t.Context(), shutdown, id, true, nil)
+		done <- startupRecoveryOutcome{report, err}
+	}()
+	gate := core.UpgradeGate()
+	defer gate.ExpireDrainForTest()
+	drainDuringWindowsPreparation(t, fixture)
+	switch outcome {
+	case "lapse":
+		gate.ExpireDrainForTest()
+		pollDaemonTest(t, daemonTestWait, "destroy to prepare Windows again after the lapse", func() bool {
+			select {
+			case result := <-done:
+				t.Fatalf("destroy recovery ended without retrying: %+v", result)
+			default:
+			}
+			_, err := os.Stat(fixture.entered)
+			return err == nil
+		})
+		stop()
+	case "settled":
+		session.State = core.SessionStateRunning
+		session.LastError, session.LastFailure = nil, nil
+		resumeSaveSession(t, &session)
+		// Let the retry finish preparation and recheck the session under admission.
+		parkedMust(t, os.WriteFile(os.Getenv("MJ_TEST_CLOSE_RELEASE"), nil, 0600))
+		gate.ExpireDrainForTest()
+	case "close":
+		if !gate.TryClose() {
+			t.Fatalf("destroy held admission while waiting: %v", gate.ActiveLabels())
+		}
+	case "shutdown":
+		stop()
+	}
+	select {
+	case result := <-done:
+		if result.err != nil || result.report != (outcome == "settled") {
+			t.Fatalf("recovery result = %+v for %s", result, outcome)
+		}
+	case <-time.After(daemonTestWait):
+		t.Fatal("destroy recovery kept waiting")
+	}
+	record, err := store.ReadDurableSessionRecord(id)
+	parkedMust(t, err)
+	if record == nil || record.State != session.State || record.Target != session.Target || (outcome != "settled" && !isInterruptedDestroy(record)) {
+		t.Fatalf("interrupted destroy changed: %+v", record)
 	}
 }
