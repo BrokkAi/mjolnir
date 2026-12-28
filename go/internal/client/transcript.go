@@ -1524,7 +1524,7 @@ func EntryCollapseStates(entries []core.ChatEntry, mode TranscriptRenderMode, to
 	return states
 }
 
-const DefaultVisibleToolGroupSize = 6
+const DefaultVisibleToolGroupSize = 4
 
 // StreakGroupInfo identifies the newest thought and chronological tools by
 // source index. The first tool owns the fold even when a thought moves.

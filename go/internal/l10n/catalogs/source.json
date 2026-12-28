@@ -10216,7 +10216,7 @@
         "internal/client/settings_schema.go"
       ]
     },
-    "Grouped shows the latest 6 calls in order. Expand the list to see earlier calls. Inline shows each call with its command and output, like Codex.": {
+    "Grouped shows the latest 4 calls in order. Expand the list to see earlier calls. Inline shows each call with its command and output, like Codex.": {
       "in": [
         "internal/client/settings_schema.go"
       ]

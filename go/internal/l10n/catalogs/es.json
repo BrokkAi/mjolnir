@@ -2362,7 +2362,7 @@
     "Group actions by this field": "Agrupar acciones por este campo",
     "Group sessions by project, or list the ones that need you first without project headings.": "Agrupar las sesiones por proyecto o listar primero las que te necesitan, sin encabezados de proyecto.",
     "Grouped": "Agrupadas",
-    "Grouped shows the latest 6 calls in order. Expand the list to see earlier calls. Inline shows each call with its command and output, like Codex.": "Agrupadas muestra las últimas 6 llamadas en orden. Amplía la lista para ver las anteriores. Con su salida muestra cada llamada con su comando y su salida, como Codex.",
+    "Grouped shows the latest 4 calls in order. Expand the list to see earlier calls. Inline shows each call with its command and output, like Codex.": "Agrupadas muestra las últimas 4 llamadas en orden. Amplía la lista para ver las anteriores. Con su salida muestra cada llamada con su comando y su salida, como Codex.",
     "Guardian": "Guardián",
     "Guardian (native + Wolf)": "Guardián (nativo + Wolf)",
     "Guardian review model": "Modelo de revisión del guardián",
