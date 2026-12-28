@@ -7,11 +7,13 @@ package workerstaging
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"syscall"
 	"testing"
@@ -641,5 +643,76 @@ func TestUnreadableWorkerPinKeepsOriginalSource(t *testing.T) {
 	}
 	if pin := PinnedWorkerBinarySources.Get().Entries[key].Availability; pin != original {
 		t.Fatalf("read failure replaced %v with %v", original, pin)
+	}
+}
+
+func TestWindowsCleanupUnreadableLocalPin(t *testing.T) {
+	checkWindowsHostPin(t, func(path, _ string) {
+		dir := filepath.Dir(path)
+		if err := os.Remove(dir); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(dir, nil, 0600); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := os.Stat(path); !errors.Is(err, syscall.ENOTDIR) {
+			t.Fatalf("expected ENOTDIR, got %v", err)
+		}
+	})
+}
+
+type cacheWaitContext struct {
+	context.Context
+	onWait func()
+}
+
+func (c cacheWaitContext) Done() <-chan struct{} {
+	c.onWait()
+	return c.Context.Done()
+}
+
+func TestWindowsCleanupConcurrentRepairLoser(t *testing.T) {
+	const isolated = "MJ_TEST_WINDOWS_REPAIR_LOSER"
+	if os.Getenv(isolated) == "" {
+		targets.NewIsolatedTest(targets.TestName("worker::tests", t.Name())).Env(isolated, "1").IsolatedStore(t.TempDir()).Run(t)
+		return
+	}
+	root := core.CurrentDataLayout().PinnedWorkersDir()
+	key := WorkerBinarySourceKey{"x86_64", WorkerBinaryRequirementWindows}
+	initial := &WorkerBinarySourceSnapshot{cacheRoot: root, Entries: map[WorkerBinarySourceKey]WorkerBinarySourceResult{key: {Error: "missing at startup"}}}
+	PinnedWorkerBinarySources.Set(initial)
+	candidate := filepath.Join(t.TempDir(), "candidate")
+	if err := os.WriteFile(candidate, []byte(core.WorkerBuildStamp()), 0600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("MJ_WORKER_BINARY", candidate)
+	hold, err := pinnedCacheUseExclusive(root)
+	if err != nil || hold == nil {
+		t.Fatalf("exclusive cache lock: %v", err)
+	}
+	release := sync.OnceFunc(hold.drop)
+	defer release()
+	want := strings.Repeat("a", 64)
+	dir := filepath.Join(root, want)
+	winner := WorkerBinaryAvailabilityLocal{Path: filepath.Join(dir, pinnedWorkerFileName())}
+	// The resolver already holds the old snapshot when it waits for the
+	// shared lock. Publish another repair and make its path unreadable
+	// before the loser can compare and swap, forcing a per-call candidate.
+	ctx := cacheWaitContext{t.Context(), sync.OnceFunc(func() {
+		if _, ok := PinnedWorkerBinarySources.repair(initial, key, winner); !ok {
+			t.Fatal("repair lost")
+		}
+		if err := os.WriteFile(dir, nil, 0600); err != nil {
+			t.Fatal(err)
+		}
+		release()
+	})}
+	locator := &core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorSshBare, SSH: &core.SshTarget{Destination: "test", Os: core.SshHostOsWindows}}
+	executor := &workerTestExecutor{execute: func(*core.CommandSpec) (core.CommandOutput, error) {
+		return core.CommandOutput{Stdout: []byte("AMD64\n")}, nil
+	}}
+	source, digest, err := windowsPinnedSource(ctx, executor, locator, true)
+	if err != nil || source != winner || digest != want || PinnedWorkerBinarySources.Get().Entries[key].Availability != winner {
+		t.Fatalf("expected published %v, got %v digest=%s err=%v", winner, source, digest, err)
 	}
 }

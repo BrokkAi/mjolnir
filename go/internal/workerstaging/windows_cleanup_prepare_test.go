@@ -599,3 +599,61 @@ func TestWorkerPinConcurrentRepairs(t *testing.T) {
 		t.Fatalf("winners %v %v, initial %v, final %v", a, b, initial, final)
 	}
 }
+
+func TestWindowsCleanupMissingLocalPin(t *testing.T) {
+	checkWindowsHostPin(t, func(path, replacement string) {
+		if err := os.Remove(replacement); err != nil {
+			t.Fatal(err)
+		}
+	})
+}
+
+// Leave the host helper intact after removing its local cache copy.
+func checkWindowsHostPin(t *testing.T, setup func(path, replacement string)) {
+	t.Helper()
+	const isolated = "MJ_TEST_WINDOWS_HOST_PIN"
+	if os.Getenv(isolated) == "" {
+		targets.NewIsolatedTest(targets.TestName("worker::tests", t.Name())).Env(isolated, "1").IsolatedStore(t.TempDir()).Run(t)
+		return
+	}
+	root := core.CurrentDataLayout().PinnedWorkersDir()
+	replacement := filepath.Join(t.TempDir(), "worker")
+	data := []byte(core.WorkerBuildStamp())
+	if err := os.WriteFile(replacement, data, 0600); err != nil {
+		t.Fatal(err)
+	}
+	path, err := CopyWorkerSourceToCache(replacement, root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := fmt.Sprintf("%x", sha256.Sum256(data))
+	key := WorkerBinarySourceKey{"x86_64", WorkerBinaryRequirementWindows}
+	PinnedWorkerBinarySources.Set(&WorkerBinarySourceSnapshot{cacheRoot: root, Entries: map[WorkerBinarySourceKey]WorkerBinarySourceResult{key: {Availability: WorkerBinaryAvailabilityLocal{Path: path}}}})
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(replacement, append(data, 'B'), 0600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("MJ_WORKER_BINARY", replacement)
+	setup(path, replacement)
+	locator := &core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorSshBare, SSH: &core.SshTarget{Destination: "test", Os: core.SshHostOsWindows}}
+	verified := false
+	executor := &workerTestExecutor{execute: func(command *core.CommandSpec) (core.CommandOutput, error) {
+		if command.Purpose == "detect target platform" {
+			return core.CommandOutput{Stdout: []byte("AMD64\n")}, nil
+		}
+		if command.Purpose != "verify shared Mjolnir worker" || !strings.Contains(strings.Join(command.Args, " "), want) {
+			t.Fatalf("expected verification of %s, got %s %v", want, command.Purpose, command.Args)
+		}
+		verified = true
+		return core.CommandOutput{Stderr: []byte("hel-run-start\n\nhel-run-exit: 0\n")}, nil
+	}}
+	if err := PrepareWindowsCleanupWorker(t.Context(), executor, locator); err != nil || !verified {
+		t.Fatalf("verified=%v err=%v", verified, err)
+	}
+	runner, err := NewPinnedWindowsStoreRunnerReadOnly(executor, locator)
+	if err != nil || !strings.Contains(runner.executable, want) {
+		t.Fatalf("runner=%v err=%v", runner, err)
+	}
+}
