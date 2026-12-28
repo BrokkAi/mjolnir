@@ -2234,12 +2234,12 @@ func TestAFailingMintDoesNotStopTheSessionsOtherSyncSteps(t *testing.T) {
 func TestAFailedGithubLookupDoesNotStopTheAwsStep(t *testing.T) {
 	defer skipWhenUnported(t)
 	home := t.TempDir()
-	missingToken := filepath.Join(home, "no-such-token-file")
+	invalidToken := t.TempDir() // A directory is unreadable as a token. A missing file withdraws it.
 
 	// Scoped credentials are installed although the token cannot be read...
 	grantedRoot := t.TempDir()
 	cli := GrantingAwsCli(grantedRoot)
-	target := AwsSyncSession(home, grantedRoot, missingToken, cli)
+	target := AwsSyncSession(home, grantedRoot, invalidToken, cli)
 	outcomes := reconcileProfile(context.Background(), []core.CredentialSyncTarget{target}, nil)
 	if !exists(filepath.Join(grantedRoot, "aws")) {
 		t.Fatalf("%#v", outcomes)
@@ -2254,7 +2254,7 @@ func TestAFailedGithubLookupDoesNotStopTheAwsStep(t *testing.T) {
 		t.Fatal(err)
 	}
 	cli = refusingAwsCli(t, refusedRoot)
-	target = AwsSyncSession(home, refusedRoot, missingToken, cli)
+	target = AwsSyncSession(home, refusedRoot, invalidToken, cli)
 	outcomes = reconcileProfile(context.Background(), []core.CredentialSyncTarget{target}, nil)
 	if exists(filepath.Join(refusedRoot, "aws")) {
 		t.Fatalf("%#v", outcomes)

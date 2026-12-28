@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"os"
 	"slices"
 	"sort"
 	"strings"
@@ -1565,6 +1566,17 @@ func (AwsSyncInstall) isAwsSync()     {}
 func (AwsSyncPending) isAwsSync()     {}
 func (AwsSyncUnavailable) isAwsSync() {}
 
+// Removing the configured file withdraws the session copy. Only periodic sync
+// interprets a missing file this way. Launch, push and checkout still require it,
+// and a missing App key is a lookup failure.
+func githubTokenForSync(ctx context.Context, sessionID string, github core.GithubConfig) (*string, error) {
+	token, err := GithubTokenForSession(ctx, sessionID, github)
+	if github.SessionTokenPath != nil && errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	return token, err
+}
+
 // GithubSync is the controller's GitHub token for a session, or why it could
 // not be read: a sealed interface over GithubSyncKnown and
 // GithubSyncUnavailable.
@@ -1752,7 +1764,7 @@ func reconcileTarget(ctx context.Context, pass *passContext, target *core.Creden
 	// skills and logins are independent of it.
 	var github GithubSync = GithubSyncKnown{}
 	if target.SyncGithubToken {
-		token, err := GithubTokenForSession(ctx, target.SessionID, target.Github)
+		token, err := githubTokenForSync(ctx, target.SessionID, target.Github)
 		if err != nil {
 			github = GithubSyncUnavailable{Reason: err.Error()}
 		} else {

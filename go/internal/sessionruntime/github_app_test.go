@@ -97,6 +97,9 @@ func TestSessionPatPrecedesAppAuthAndRotationNeverFallsBack(t *testing.T) {
 		[]byte(strings.Repeat("a", core.MaxGithubTokenBytes+1)),
 	} {
 		githubAppMustWrite(t, path, invalid)
+		if _, err := githubTokenForSync(ctx, "absent", controller.config.Github); err == nil {
+			t.Fatal("invalid configured token caused no delivery failure")
+		}
 		_, err := TokenForSession(ctx, &controller.config, &controller.state, "absent")
 		if err == nil || !strings.Contains(err.Error(), "session_token_path") {
 			t.Fatalf("error = %v", err)
@@ -108,6 +111,57 @@ func TestSessionPatPrecedesAppAuthAndRotationNeverFallsBack(t *testing.T) {
 	_, err := TokenForSession(ctx, &controller.config, &controller.state, "absent")
 	if err == nil || !strings.Contains(err.Error(), "session_token_path") {
 		t.Fatalf("error = %v", err)
+	}
+	if token, err := githubTokenForSync(ctx, "absent", controller.config.Github); err != nil || token != nil {
+		t.Fatalf("removed file should withdraw the session token, got present=%t, err=%v", token != nil, err)
+	}
+	controller.config.Github.SessionTokenPath = &directory
+	if _, err := githubTokenForSync(ctx, "absent", controller.config.Github); err == nil {
+		t.Fatal("directory treated as withdrawal")
+	}
+}
+
+func TestGithubTokenSyncDistinguishesLogoutFromLookupFailure(t *testing.T) {
+	t.Setenv("GH_TOKEN", "")
+	t.Setenv("GITHUB_TOKEN", "")
+	t.Run("gh not installed", func(t *testing.T) {
+		t.Setenv("PATH", t.TempDir())
+		token, err := githubTokenForSync(t.Context(), "session", core.DefaultGithubConfig())
+		if token != nil || err != nil {
+			t.Fatalf("token present=%t, err=%v", token != nil, err)
+		}
+	})
+	const missing = `
+if [ "$*" = "auth token --hostname github.com" ]; then
+    echo 'no oauth token found for github.com' >&2
+    exit 1
+fi
+[ "$*" = "config get user --host github.com" ] || exit 2
+`
+	for _, test := range []struct {
+		name, script         string
+		wantToken, wantError bool
+	}{
+		{"signed in", "echo synthetic", true, false},
+		{"signed out", missing + `echo 'could not find key "user"' >&2; exit 1`, false, false},
+		{"unavailable keyring", missing + "echo account", false, true},
+		{"config error", missing + "exit 1", false, true},
+		{"auth error", "echo sensitive >&2; exit 1", false, true},
+		{"unexpected status", "echo 'no oauth token found for github.com' >&2; exit 2", false, true},
+		{"invalid output", "echo 'two words'", false, true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			dir := t.TempDir()
+			core.InstallFakeCommand(dir, "gh", test.script)
+			t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+			token, err := githubTokenForSync(t.Context(), "session", core.DefaultGithubConfig())
+			if (err != nil) != test.wantError || (token != nil) != test.wantToken || (token != nil && *token != "synthetic") {
+				t.Fatalf("token present=%t, err=%v", token != nil, err)
+			}
+			if err != nil && strings.Contains(err.Error(), "sensitive") {
+				t.Fatal("error exposed gh output")
+			}
+		})
 	}
 }
 

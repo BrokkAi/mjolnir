@@ -7,13 +7,13 @@ package sessionruntime
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"os"
 	"os/exec"
 	"strings"
 	"time"
-	"unicode/utf8"
 
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
@@ -70,15 +70,18 @@ func (c GithubCredential) GoString() string { return c.String() }
 // kills it on expiry.
 const GhAuthTokenTimeout = 5 * time.Second
 
-func ControllerGithubToken(ctx context.Context) (string, bool) {
-	credential, ok := ControllerGithubCredential(ctx)
-	if !ok {
-		return "", false
+// ControllerGithubCredential is for optional authentication, including
+// anonymous requests that can retry with a login. Delivery needs the error
+// from lookupGithubCredential so a failed lookup cannot remove a token.
+func ControllerGithubCredential(ctx context.Context) (*GithubCredential, bool) {
+	credential, err := lookupGithubCredential(ctx)
+	if err != nil {
+		slog.Warn("could not look up the GitHub credential", "error", err)
 	}
-	return credential.Token, true
+	return credential, credential != nil
 }
 
-func ControllerGithubCredential(ctx context.Context) (*GithubCredential, bool) {
+func lookupGithubCredential(ctx context.Context) (*GithubCredential, error) {
 	for _, candidate := range []struct {
 		name   string
 		source GithubTokenSource
@@ -88,30 +91,53 @@ func ControllerGithubCredential(ctx context.Context) (*GithubCredential, bool) {
 	} {
 		if value, present := os.LookupEnv(candidate.name); present {
 			if token, usable := UsableGithubToken(value); usable {
-				return &GithubCredential{Token: token, Source: candidate.source}, true
+				return &GithubCredential{Token: token, Source: candidate.source}, nil
 			}
 		}
 	}
+	// A missing token may need a second local query. Bound both together.
+	ctx, cancel := context.WithTimeout(ctx, GhAuthTokenTimeout)
+	defer cancel()
 	command := exec.Command("gh", "auth", "token", "--hostname", "github.com")
 	output, err := core.RunBounded(ctx, command, 64*1024, GhAuthTokenTimeout)
+	if errors.Is(err, exec.ErrNotFound) {
+		return nil, nil
+	}
 	if err != nil {
-		slog.Debug("could not query the GitHub CLI for a token", "error", err.Error())
-		return nil, false
+		return nil, fmt.Errorf("gh auth token: %w", err)
 	}
 	if !output.Status.Success() {
-		slog.Debug("GitHub CLI did not return an authenticated token", "status", client.ExitStatusDisplay(output.Status))
-		return nil, false
-	}
-	if !utf8.Valid(output.Stdout) {
-		slog.Debug("GitHub CLI returned a non-UTF-8 token", "error", "invalid utf-8 sequence")
-		return nil, false
+		if ghMissing(output, "no oauth token found for github.com") {
+			return nil, checkGithubLogout(ctx)
+		}
+		return nil, fmt.Errorf("gh auth token: %s", client.ExitStatusDisplay(output.Status))
 	}
 	token, usable := UsableGithubToken(string(output.Stdout))
 	if !usable {
-		slog.Debug("GitHub CLI returned an empty or invalid token")
-		return nil, false
+		return nil, fmt.Errorf("gh auth token returned an empty or invalid token")
 	}
-	return &GithubCredential{Token: token, Source: GithubTokenSourceGhCli}, true
+	return &GithubCredential{Token: token, Source: GithubTokenSourceGhCli}, nil
+}
+
+// gh auth token also reports no token when the keyring is inaccessible.
+// Only withdraw when gh confirms there is no configured account either.
+func checkGithubLogout(ctx context.Context) error {
+	command := exec.Command("gh", "config", "get", "user", "--host", "github.com")
+	output, err := core.RunBounded(ctx, command, 64*1024, GhAuthTokenTimeout)
+	if err != nil {
+		return fmt.Errorf("gh config get user: %w", err)
+	}
+	if ghMissing(output, `could not find key "user"`) {
+		return nil
+	}
+	if !output.Status.Success() {
+		return fmt.Errorf("gh config get user: %s", client.ExitStatusDisplay(output.Status))
+	}
+	return fmt.Errorf("gh auth token returned no token for the configured github.com account")
+}
+
+func ghMissing(output core.ProcessOutput, diagnostic string) bool {
+	return output.Status.ExitCode() == 1 && len(output.Stdout) == 0 && strings.TrimSpace(string(output.Stderr)) == diagnostic
 }
 
 // UsableGithubToken: a token travels in an HTTP header and a git credential
