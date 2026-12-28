@@ -515,26 +515,23 @@ By default, Mjolnir's own SSH connections accept a host key they have never
 seen, record it in `known_hosts`, and refuse a key that later changes
 (`StrictHostKeyChecking=accept-new`). That covers its connections to SSH
 machines and EC2 instances, whose key is always new at first contact, and the
-Git fetches it runs for its clone cache and checkpoint checks, whether those run
-on the controller or on an SSH machine that hosts a target's containers. Someone
+Git fetches that refresh its clone cache or check a checkpoint base. Someone
 who can intercept a first connection can present their own key, and it is
 trusted from then on. Other Git commands that run on a target follow that
 target's own SSH settings. A `StrictHostKeyChecking` option in a machine's
 `extra_args` (or an EC2 machine's `ssh_args`) changes the checking for
 Mjolnir's connections to that machine.
 
-For the clone cache and checks against a project's Git remote, Mjolnir uses
-`GIT_SSH_COMMAND` from the machine where Git runs. If it is unset, Git uses
-`core.sshCommand` from its configuration there, then Mjolnir's default if
-neither is set. Mjolnir does not forward the controller's command to SSH
-hosts. To require strict host key checking for a cache on an SSH host, set
-the command on that host. Refreshes read `core.sshCommand` in the cache's
-repository, so an `includeIf` rule for it applies there. The first clone of
-a source cannot see such a rule yet (#3168).
+For the clone cache and checks against a project's Git remote, Git uses
+`GIT_SSH_COMMAND`, then `core.sshCommand`, then `GIT_SSH` on the machine
+where it runs. Mjolnir does not forward the controller's settings to SSH
+hosts. Set them on each host that runs Git. Only the first two accept
+arguments. Git treats `GIT_SSH` as an executable name.
 
-Git that a session's worker runs on its target, such as a branch push or a
-checkpoint export, uses the same default unless `GIT_SSH_COMMAND` is set in
-that worker's own environment.
+When none is set, the clone cache, checkpoint checks and branch pushes
+use Mjolnir's first-use trust policy. Both the initial cache clone and
+refreshes read the mirror's own configuration, including `includeIf` rules.
+Submodule initialization inherits the parent repository's SSH command.
 
 A checkout can set `core.sshCommand` to use its own key or a jump host. Default
 branch lookups and managed worktree checks run in the checkout, so the
@@ -566,11 +563,14 @@ checkout's remotes leads to the source, the fetch runs without the checkout's
 configuration. The command runs as given, without the default's options, so a
 host key it has never seen is refused unless your own SSH settings accept it.
 
-No one is present to answer SSH for these commands, so Mjolnir runs them
+Mjolnir disables interactive Git Credential Manager sign-in with
+`GCM_INTERACTIVE=never`. It runs unattended Git commands
 with `SSH_ASKPASS_REQUIRE=force` and `SSH_ASKPASS=false`, and on Linux and
-macOS without a controlling terminal: a host key or passphrase question that OpenSSH would ask
-fails at once instead of waiting, whichever SSH command runs. If you set
-`SSH_ASKPASS_REQUIRE` yourself, Mjolnir leaves both variables as you set them.
+macOS normally without a controlling terminal. Checkpoint commands that
+share their worker's process group retain its terminal. With OpenSSH 8.4
+or newer, a host key or passphrase question fails at once. For local Git,
+if you set `SSH_ASKPASS_REQUIRE` yourself, Mjolnir leaves both variables
+as you set them.
 A command that is not OpenSSH, such as PuTTY's `plink`, or a wrapper that asks
 in its own way, is not covered by this; give it its own non-interactive
 options.

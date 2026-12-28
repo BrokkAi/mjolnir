@@ -481,10 +481,10 @@ func (p *ProjectRepository) stripURLCredentials() {
 }
 
 func (p ProjectRepository) SourceLabel() string {
-	switch {
-	case p.Github != nil:
-		return *p.Github
-	case p.Local != nil:
+	if source := p.DisplayGithub(); source != nil {
+		return *source
+	}
+	if p.Local != nil {
 		return *p.Local
 	}
 	return "invalid repository source"

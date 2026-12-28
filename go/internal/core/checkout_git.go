@@ -352,13 +352,23 @@ func writeScratchIncludes(config string, own []byte, files []string) error {
 	var include strings.Builder
 	include.WriteString("[include]\n")
 	for _, file := range files {
-		if strings.ContainsAny(file, "\r\n\x00") {
-			return errors.New("the checkout's configuration path cannot be included")
+		if err := writeGitInclude(&include, file); err != nil {
+			return err
 		}
-		quoted := strings.NewReplacer(`\`, `\\`, `"`, `\"`).Replace(filepath.ToSlash(file))
-		include.WriteString("\tpath = \"" + quoted + "\"\n")
 	}
 	return os.WriteFile(config, append([]byte(include.String()), own...), 0o600)
+}
+
+func quoteGitConfig(value string) string {
+	return `"` + strings.NewReplacer(`\`, `\\`, `"`, `\"`).Replace(value) + `"`
+}
+
+func writeGitInclude(config *strings.Builder, file string) error {
+	if strings.ContainsAny(file, "\r\n\x00") {
+		return errors.New("the checkout's configuration path cannot be included")
+	}
+	config.WriteString("\tpath = " + quoteGitConfig(filepath.ToSlash(file)) + "\n")
+	return nil
 }
 
 // configEntry is one setting `git config --list` reads: the scope Git names,
@@ -375,6 +385,10 @@ func listCheckoutConfig(executor CommandExecutor, dir string, args []string) ([]
 	if err != nil {
 		return nil, err
 	}
+	return parseGitConfigList(dir, output)
+}
+
+func parseGitConfigList(dir string, output []byte) ([]configEntry, error) {
 	fields := strings.Split(string(output), "\x00")
 	if len(fields)%3 != 1 || fields[len(fields)-1] != "" {
 		return nil, errors.New(readCheckoutConfig + ": Git printed an unexpected list")

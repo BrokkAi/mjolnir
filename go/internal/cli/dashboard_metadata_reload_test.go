@@ -279,14 +279,23 @@ type metadataStandIn struct {
 
 // heldMetadataRead is one read of the stored metadata waiting for its answer:
 // a body, or nil for a failure.
-type heldMetadataRead chan []byte
+type heldMetadataRead chan metadataResponse
 
-func (r heldMetadataRead) fail() { r <- nil }
+type metadataResponse struct {
+	body     []byte
+	revision string
+}
+
+func (r heldMetadataRead) fail() { r <- metadataResponse{} }
 
 func (r heldMetadataRead) answer(t *testing.T, metadata client.StoredSessionMetadata) {
+	r.answerAt(t, metadata, "")
+}
+
+func (r heldMetadataRead) answerAt(t *testing.T, metadata client.StoredSessionMetadata, revision string) {
 	encoded, err := json.Marshal(metadata)
 	check(t, err)
-	r <- encoded
+	r <- metadataResponse{encoded, revision}
 }
 
 func newMetadataStandIn(t *testing.T) *metadataStandIn {
@@ -326,18 +335,21 @@ func newMetadataStandIn(t *testing.T) *metadataStandIn {
 		case <-r.Context().Done():
 			return
 		}
-		var body []byte
+		var response metadataResponse
 		select {
-		case body = <-held:
+		case response = <-held:
 		case <-r.Context().Done():
 			return
 		}
-		if body == nil {
+		if response.revision != "" {
+			w.Header().Set("Mjolnir-Store-Revision", response.revision)
+		}
+		if response.body == nil {
 			http.Error(w, "read unavailable", http.StatusInternalServerError)
 			return
 		}
 		w.Header().Set("Content-Type", "application/json")
-		if _, err := w.Write(body); err != nil {
+		if _, err := w.Write(response.body); err != nil {
 			t.Error(err)
 		}
 	}))
@@ -428,13 +440,7 @@ func TestContainerMetadataAfterChange(t *testing.T) {
 				check(t, applyDashboardAction(ctx, c, openMetadataEditor(c.dashboard)))
 				daemon.nextRead(ctx, t).answer(t, metadataSnapshot(n))
 				c.applyDashboardIoUpdate(nextUpdate(ctx, t, c))
-				// Tab past CPU, memory, source, destination and access to forget the suggestion.
-				for range 5 {
-					c.dashboard.HandleKey(tea.KeyPressMsg{Code: tea.KeyTab})
-				}
-				c.dashboard.HandleKey(tea.KeyPressMsg{Code: tea.KeyDelete})
-				// Removing the last suggestion focuses Source. Return to Memory to save.
-				c.dashboard.HandleKey(tea.KeyPressMsg{Code: tea.KeyTab, Mod: tea.ModShift})
+				forgetOnlySuggestion(c.dashboard)
 				check(t, applyDashboardAction(ctx, c, saveMetadataEditor(t, c.dashboard)))
 				c.applyDashboardIoUpdate(nextUpdate(ctx, t, c))
 				reloaded(daemon.nextRead(ctx, t))
@@ -725,4 +731,125 @@ func wizardSizeRow(d *tui.DashboardState) string {
 		}
 	}
 	return ""
+}
+
+// The suspension stays current throughout. Its read starts first,
+// but either read can have taken the newer snapshot.
+func TestOverlappingMetadataReads(t *testing.T) {
+	if rerunInIsolatedChild(t, "MJ_TEST_OVERLAPPING_METADATA") {
+		return
+	}
+	daemon := newMetadataStandIn(t)
+	catalog, err := json.Marshal(core.ProjectCatalogView{Status: core.ProjectCatalogStatus{State: core.ProjectCatalogStateReady}})
+	check(t, err)
+	daemon.mutations = map[string]string{"PUT /api/v1/sessions/session-1/container-settings": `{"preview":null}`, "POST /api/v1/projects": string(catalog)}
+	for _, tc := range []struct {
+		name, lifecycle, other string
+		picker, lifecycleFirst bool
+		want                   int
+	}{
+		{"settings", "1:9", "1:12", false, false, 2},
+		{"earlier request took newer snapshot", "1:13", "1:12", false, false, 1},
+		{"late settings", "1:13", "1:12", false, true, 1},
+		{"late picker", "1:13", "1:12", true, true, 1},
+		{"picker", "1:11", "1:12", true, false, 2},
+		{"daemon replacement", "1:99", "2:0", true, false, 2},
+		{"legacy handoff", "", "2:0", true, false, 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+			defer cancel()
+			c := noticeOperations()
+			assertHistory := func(n int) {
+				t.Helper()
+				want, _ := metadataSnapshot(n).MountHistory.Get("project:local")
+				if got, _ := c.controller.State.MountHistory.Get("project:local"); !slices.Equal(got, want) {
+					t.Errorf("project history %v, want %v", got, want)
+				}
+			}
+			if tc.lifecycle == "1:99" {
+				check(t, applyDashboardAction(ctx, c, tui.DashboardActionRefreshProjects{}))
+				daemon.nextRead(ctx, t).answerAt(t, metadataSnapshot(3), "1:98")
+				applyUntilProjectCatalog(ctx, t, c)
+				assertHistory(3)
+			}
+			op := c.beginLifecycleOperation("session-1", tui.SessionOperationKindSuspending)
+			reload, _ := c.takeLifecycleUpdate(dashboardLifecycleUpdate{sessionID: "session-1", operation: op.cancelled, success: daemonfeed.LifecycleSuccessClosed{}})
+			c.spawnLifecycleReload(reload)
+			first := daemon.nextRead(ctx, t)
+			if tc.picker {
+				check(t, applyDashboardAction(ctx, c, tui.DashboardActionRefreshProjects{}))
+			} else {
+				check(t, applyDashboardAction(ctx, c, openContainerEditorAndSave(t, c.dashboard)))
+				c.applyDashboardIoUpdate(nextUpdate(ctx, t, c))
+				<-daemon.puts
+			}
+			second := daemon.nextRead(ctx, t)
+			finishLifecycle := func() {
+				first.answerAt(t, metadataSnapshot(1), tc.lifecycle)
+				c.applyDashboardIoUpdate(nextUpdate(ctx, t, c))
+			}
+			if tc.lifecycleFirst {
+				finishLifecycle()
+				assertHistory(1)
+			}
+			second.answerAt(t, metadataSnapshot(2), tc.other)
+			if tc.picker {
+				applyUntilProjectCatalog(ctx, t, c)
+			} else {
+				c.applyDashboardIoUpdate(nextUpdate(ctx, t, c))
+			}
+			if !tc.lifecycleFirst {
+				assertHistory(2)
+				finishLifecycle()
+			}
+			assertHistory(tc.want)
+		})
+	}
+}
+
+// An equal reply must preserve locations the picker added after startup.
+func TestStartupRevisionProtectsDiscoveredProjects(t *testing.T) {
+	metadata := metadataSnapshot(1)
+	metadata.Revision = client.StoreRevision{Generation: 3, Sequence: 12}
+	loaded := loadedDashboardFromDaemon("default", "client", client.DashboardStartup{Metadata: metadata})
+	c := noticeOperations()
+	c.controller.State = loaded.controller.State
+	c.storeRevision = loaded.storeRevision
+	c.applyDashboardIoUpdate(dashboardIoUpdateProjectCatalog{catalog: core.ProjectCatalogView{
+		Locations: []core.ProjectLocation{{Host: "local", CheckoutRoot: "/discovered"}},
+		Status:    core.ProjectCatalogStatus{State: core.ProjectCatalogStateReady},
+	}})
+	c.applyDashboardIoUpdate(dashboardIoUpdateMountHistory{metadata: metadata})
+	if got, _ := c.controller.State.MountHistory.Get("project:local"); !slices.Equal(got, []string{"/snapshot/1", "/discovered"}) {
+		t.Fatalf("duplicate startup snapshot replaced discovered projects: %v", got)
+	}
+}
+
+func forgetOnlySuggestion(d *tui.DashboardState) {
+	// Tab past CPU, memory, source, destination and access to forget the suggestion.
+	for range 5 {
+		d.HandleKey(tea.KeyPressMsg{Code: tea.KeyTab})
+	}
+	d.HandleKey(tea.KeyPressMsg{Code: tea.KeyDelete})
+	// Removing the last suggestion focuses Source. Return to Memory to save.
+	d.HandleKey(tea.KeyPressMsg{Code: tea.KeyTab, Mod: tea.ModShift})
+}
+
+func TestContainerEditorUsesNewerHistoryReceivedWhileLoading(t *testing.T) {
+	c := noticeOperations()
+	load, ok := openMetadataEditor(c.dashboard).(tui.DashboardActionLoadContainerHistory)
+	if !ok {
+		t.Fatal("expected the editor to read mount history")
+	}
+	older, newer := metadataSnapshot(1), metadataSnapshot(2)
+	older.Revision = client.StoreRevision{Generation: 1, Sequence: 99}
+	newer.Revision = client.StoreRevision{Generation: 2}
+	c.applyStoredMetadataRead(storedMetadataRead{metadata: newer})
+	c.applyDashboardIoUpdate(dashboardIoUpdateContainerHistory{loadID: load.LoadID, read: storedMetadataRead{metadata: older}})
+	forgetOnlySuggestion(c.dashboard)
+	save := saveMetadataEditor(t, c.dashboard).(tui.DashboardActionSaveContainerSettings)
+	if !slices.Equal(save.ForgottenMountSources, []string{"/snapshot/2"}) {
+		t.Fatalf("forgot %v, want the newer suggestion", save.ForgottenMountSources)
+	}
 }

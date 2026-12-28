@@ -1208,6 +1208,11 @@ func TestReviewStatusConfigurationIsAppliedOnOpenAndRefresh(t *testing.T) {
 		PlainDirectories:      []string{"repo"},
 		PlainDirectoryReasons: map[string]core.PlainDirectoryReason{"repo": core.PlainDirectoryNoRepository},
 	}})
+	chat.SetStartReviewOffer(wiretypes.SessionOfferReady)
+	if reason := chat.startReviewReason(); reason != nil {
+		t.Fatal("a ready offer must supersede the recorded directory type")
+	}
+	chat.SetStartReviewOffer(wiretypes.SessionOfferPlainDirectory)
 	notice := core.PlainDirectoryReviewOff(core.PlainDirectoryNoRepository)
 	for _, lang := range []l10n.Language{"en", "fr", "es", "pt-BR"} {
 		want := notice.In(l10n.For(lang))
@@ -1220,6 +1225,40 @@ func TestReviewStatusConfigurationIsAppliedOnOpenAndRefresh(t *testing.T) {
 		if got, _ := chat.Notice(); got != want {
 			t.Errorf("%s /review status = %q, want %q", lang, got, want)
 		}
+	}
+}
+
+func TestReviewStatusKeepsOpenReviewAlongsideStartRefusal(t *testing.T) {
+	fixture := client.NewReplacementSessionTestFixture("session-review-refusal", 89)
+	review := core.ReviewConfig{Reviewers: []core.SubagentChoice{
+		{Model: "gpt-6-terra"},
+		{Model: "gpt-6-sol"},
+	}}
+	sessionContext := chatContext("session-review-refusal", nil)
+	sessionContext.Config.Review = review
+	active := activeOpenChat(t, fixture.Stopped, sessionContext, fixture.Control, SessionHeaderIdentity{}, "")
+	active.setTurnReviews([]wiretypes.RuntimeReviewView{
+		activeLaunchingReview("review-1", []string{"/workspace/repo"}, "reviewers are starting"),
+	})
+
+	for _, offer := range []wiretypes.SessionOffer{
+		wiretypes.SessionOfferTransitioning,
+		wiretypes.SessionOfferWorkerUnavailable,
+	} {
+		active.SetStartReviewOffer(offer)
+		active.restoreDraft("/review status")
+		active.submitDraft()
+		want := ReviewStatusLine(&review, true) + FooterSeparator() + offer.ReviewReason().In(l10n.Current())
+		if got, _ := active.Notice(); got != want {
+			t.Errorf("/review status with offer %v = %q, want localized reason %q", offer, got, want)
+		}
+	}
+
+	active.SetStartReviewOffer(wiretypes.SessionOfferReady)
+	active.restoreDraft("/review status")
+	active.submitDraft()
+	if got, _ := active.Notice(); got != ReviewStatusLine(&review, true) {
+		t.Fatalf("/review status when ready = %q, want review status %q", got, ReviewStatusLine(&review, true))
 	}
 }
 
@@ -2835,6 +2874,7 @@ func TestGoldenActiveChatRender(t *testing.T) {
 		[]string{activeGoldenRect(chat, SurfaceIdPromptInput{})})
 
 	chat = activeTestSnapshotChat()
+	chat.SetStartReviewOffer(wiretypes.SessionOfferReady)
 	chat.setInput("/")
 	buffer = activeGoldenBuffer(chat, 80, 24)
 	popup := chat.FrameSurfaces().Surface(SurfaceIdAutocompletePopup{})

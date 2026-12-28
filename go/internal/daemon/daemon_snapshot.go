@@ -336,14 +336,10 @@ func (r *RuntimeState) persistMissingTarget(ctx context.Context, sessionID strin
 	r.persistMissingTargetInner(ctx, sessionID, detail, nil, observedUpdatedAt, false)
 }
 
-// persistMissingWorkspace is persistMissingTarget for a worker whose working
-// directory is missing. The store words the session's error from the
-// facts that choose Error or Lost: whether the session has a recovery copy and
-// whether Resume may restore it from a copy of its own. The notice repeats
-// what it recorded.
+// Repeat the remedy the store recorded with the missing working directory.
 func (r *RuntimeState) persistMissingWorkspace(ctx context.Context, sessionID string, observedUpdatedAt string) {
-	r.persistMissingTargetInner(ctx, sessionID, "", func(hasRecoveryCopy, restoresFromCopy bool) string {
-		return sessionruntime.RecordedWorkspaceMissingDetail(sessionID, hasRecoveryCopy, restoresFromCopy)
+	r.persistMissingTargetInner(ctx, sessionID, "", func(recovery store.WorkspaceRecovery) string {
+		return sessionruntime.RecordedWorkspaceMissingDetail(sessionID, recovery)
 	}, observedUpdatedAt, false)
 }
 
@@ -358,8 +354,8 @@ func (r *RuntimeState) persistRemovedHost(ctx context.Context, sessionID string,
 }
 
 // persistMissingTargetInner records detail, or, when wordDetail is set, the
-// detail the store words with it from the session's recovery copy.
-func (r *RuntimeState) persistMissingTargetInner(ctx context.Context, sessionID string, detail string, wordDetail func(hasRecoveryCopy, restoresFromCopy bool) string, observedUpdatedAt string, checkRemoved bool) {
+// detail the store words with it from the workspace recovery decision.
+func (r *RuntimeState) persistMissingTargetInner(ctx context.Context, sessionID string, detail string, wordDetail func(recovery store.WorkspaceRecovery) string, observedUpdatedAt string, checkRemoved bool) {
 	var admission *core.ForegroundAdmission
 	if checkRemoved {
 		held, refusal := r.sessionGateField.TryEnterForeground(sessionID, "removed host observation", core.LifecycleOriginAutomatic)

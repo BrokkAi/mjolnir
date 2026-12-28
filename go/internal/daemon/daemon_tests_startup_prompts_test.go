@@ -10,6 +10,7 @@ package daemon
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"reflect"
 	"strings"
 	"testing"
@@ -451,10 +452,122 @@ func TestASessionMessageWhileStartingIsReturnedWhenStartupFails(t *testing.T) {
 	}
 }
 
+func groupedAPIPrompt(t *testing.T) (*RuntimeState, *testRemoteManager, store.StartupDelivery) {
+	t.Helper()
+	const id = "session-1"
+	manager := newTestRemoteManager(t, id)
+	state := testRuntimeStateWithManager(t, manager)
+	insertStartingSession(t, state, "")
+	startupTestPublish(t, manager, id, readyStartupView())
+
+	group := "api-brief"
+	payload, err := core.SerdeJSON(store.StartupStepApiPrompt{Text: "open the brief"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	steps, err := store.EnqueueStartupDeliveries([]store.StartupDelivery{{
+		SessionID: id, GroupID: &group, CommandID: group, StepJSON: string(payload), Phase: "pending",
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return state, manager, steps[0]
+}
+
+// The remote test manager's client reply drops relay codes. Keep its ready
+// view but answer the actor directly so PendingRelaySubmit.Wait sees the code.
+func groupedAPIDrain(t *testing.T) (string, func(sessionruntime.SubmitReply) error) {
+	t.Helper()
+	state, manager, delivery := groupedAPIPrompt(t)
+	handle, err := manager.control.Session(t.Context(), delivery.SessionID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sessions, lookups := async.NewMpsc[sessionruntime.ManagerCommand](1)
+	commands, actor := async.NewMpsc[sessionruntime.ActorCommand](1)
+	state.sessionManager.Commands = sessions
+	handle.Commands = commands
+	var retry startupRetry
+	return delivery.CommandID, func(answer sessionruntime.SubmitReply) error {
+		t.Helper()
+		ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+		defer cancel()
+		drained := make(chan error, 1)
+		go func() { drained <- state.drainStartupStep(ctx, delivery.SessionID, "", ctx, &delivery, &retry) }()
+		lookup, ok := lookups.Recv(ctx)
+		if !ok {
+			t.Fatal("missing session lookup")
+		}
+		lookup.(sessionruntime.ManagerCommandSession).Reply.Send(handle.Clone())
+		command, ok := actor.Recv(ctx)
+		if !ok {
+			t.Fatal("missing prompt submit")
+		}
+		submit := command.(sessionruntime.ActorCommandSubmit)
+		if submit.CommandID != delivery.CommandID {
+			t.Errorf("command ID = %q, want %q", submit.CommandID, delivery.CommandID)
+		}
+		if !submit.Reply.Send(answer) {
+			t.Fatal("submit abandoned")
+		}
+		return <-drained
+	}
+}
+
+func TestGroupedAPIPromptRetriesInvalidStateWithSameID(t *testing.T) {
+	if !startupPromptTestStore(t) {
+		return
+	}
+	id, drain := groupedAPIDrain(t)
+	code := core.RelayErrorCodeInvalidState
+	err := drain(sessionruntime.SubmitReply{Failure: &sessionruntime.SubmitFailure{Failure: refused("/clear is in progress"), Code: &code}})
+	if !errors.Is(err, client.Refused{}) || !errors.Is(err, sessionruntime.SubmitRefusalCode{Code: code}) {
+		t.Fatalf("first drain = %v, want invalid state refusal for retry", err)
+	}
+	if err := drain(sessionruntime.SubmitReply{Ordinal: 1}); err != nil {
+		t.Fatal(err)
+	}
+	step, err := store.LoadStartupDelivery(id)
+	if err != nil || step == nil || step.Phase != "done" || step.AcceptedOrdinal == nil || *step.AcceptedOrdinal != 1 {
+		t.Fatalf("delivery = %+v, %v, want done with ordinal 1", step, err)
+	}
+}
+
+func TestGroupedAPIPromptFailsOnFirstWorkerRefusal(t *testing.T) {
+	if !startupPromptTestStore(t) {
+		return
+	}
+	id, drain := groupedAPIDrain(t)
+	const reason = "the harness refused the brief"
+	code := core.RelayErrorCodeInvalidRequest
+	err := drain(sessionruntime.SubmitReply{Failure: &sessionruntime.SubmitFailure{Failure: refused(reason), Code: &code}})
+	if err != nil {
+		t.Fatalf("worker refusal returned for retry: %v", err)
+	}
+	step, err := store.LoadStartupDelivery(id)
+	if err != nil || step == nil || step.Phase != "failed" || step.Error == nil || !strings.Contains(*step.Error, reason) {
+		t.Fatalf("delivery = %+v, %v, want failed with %q", step, err, reason)
+	}
+}
+
+func TestGroupedAPIPromptRetriesUnconfirmedDeliveryWithSameID(t *testing.T) {
+	if !startupPromptTestStore(t) {
+		return
+	}
+	state, manager, delivery := groupedAPIPrompt(t)
+	state.startPersistedStartupDelivery(delivery)
+	defer startupTestCancelAndJoin(t, state)
+	submit := nextRawSubmit(t, manager)
+	answerStartupSubmit(t, submit.Reply, replyFailed(unconfirmed("lost reply")))
+	retry := nextRawSubmit(t, manager)
+	if submit.CommandID != delivery.CommandID || retry.CommandID != delivery.CommandID {
+		t.Fatalf("command IDs = %q then %q, want %q both times", submit.CommandID, retry.CommandID, delivery.CommandID)
+	}
+	answerStartupSubmit(t, retry.Reply, replyAccepted(1))
+}
+
 // A restored session's hand-off is queued ahead of any prompt, so the prompt
-// is never submitted before the context it is meant to read. Here the
-// hand-off cannot be installed, so the prompt behind it remains durable
-// without going out before its context.
+// is never submitted before the context it is meant to read.
 func TestAQueuedHandOffRunsBeforeThePromptBehindIt(t *testing.T) {
 	if !startupPromptTestStore(t) {
 		return
@@ -473,20 +586,27 @@ func TestAQueuedHandOffRunsBeforeThePromptBehindIt(t *testing.T) {
 	publishStartupView(t, manager, readyStartupView())
 
 	submit := nextRawSubmit(t, manager)
-	if _, isHandoff := submit.Command.(core.RelayCommandInstallPromptContext); !isHandoff {
+	handoff, ok := submit.Command.(core.RelayCommandInstallPromptContext)
+	if !ok {
 		t.Fatalf("expected the hand-off command, got %T", submit.Command)
 	}
-	answerStartupSubmit(t, submit.Reply, replyFailed(client.SubmitFailureFrom("handoff rejected")))
-	waitForStartupPause(t, state)
+	answerStartupSubmit(t, submit.Reply, replyFailed(refused("cannot replace prompt context while its prompt is active")))
+	retry := nextRawSubmit(t, manager)
+	if retry.CommandID != submit.CommandID || retry.Command != handoff {
+		t.Fatalf("retry = %q %#v, want %q %#v", retry.CommandID, retry.Command, submit.CommandID, handoff)
+	}
 	if draft := sessionDraftInput(t, state); draft != "" {
 		t.Fatalf("draft = %q, want empty", draft)
 	}
 	if rows := loadedStartupDeliveries(t); len(rows) != 2 {
 		t.Fatalf("the startup queue holds %d rows, want 2: %+v", len(rows), rows)
 	}
-	if !manager.noRequestWithin(200 * time.Millisecond) {
-		t.Fatal("the prompt went out before its hand-off was installed")
+	answerStartupSubmit(t, retry.Reply, replyAccepted(1))
+	text, reply := nextSubmit(t, manager)
+	if text != "after the hand-off" {
+		t.Fatalf("prompt after installing context = %q", text)
 	}
+	answerStartupSubmit(t, reply, replyAccepted(2))
 }
 
 // A session that stops while its prompt waits ends the wait at once, and the
@@ -634,10 +754,7 @@ func TestStartupRestartReusesTheDurableCommandIdentityAfterALostReply(t *testing
 	})
 }
 
-// A prompt the worker refuses outright was never accepted, so it goes back
-// to the composer with a notice and the queue moves on, instead of retrying
-// something that will be refused again.
-func TestADefinitelyRefusedStartupPromptReturnsToTheDraft(t *testing.T) {
+func TestADefinitelyRefusedStartupPromptBecomesADetachedDraft(t *testing.T) {
 	if !startupPromptTestStore(t) {
 		return
 	}
@@ -670,7 +787,7 @@ func TestADefinitelyRefusedStartupPromptReturnsToTheDraft(t *testing.T) {
 		}
 		answerStartupSubmit(t, notice.Reply, replyAccepted(10))
 	}
-	if len(recorded) != 1 || !strings.Contains(recorded[0], "returned to your draft") {
+	if len(recorded) != 1 || recorded[0] != detachedStartupNotice {
 		t.Fatalf("recorded notices %q, want the refusal's", recorded)
 	}
 
@@ -678,12 +795,13 @@ func TestADefinitelyRefusedStartupPromptReturnsToTheDraft(t *testing.T) {
 		return len(loadedStartupDeliveries(t)) == 0
 	})
 	waitForSessionDraftToMatchStore(t, state, "session-1")
-	if draft := sessionDraftInput(t, state); draft != "refused prompt" {
-		t.Fatalf("draft = %q, want %q", draft, "refused prompt")
+	checkDetachedStartupDrafts(t, "session-1", "refused prompt")
+	if draft := sessionDraftInput(t, state); draft != "" {
+		t.Fatalf("session draft = %q, want empty", draft)
 	}
 	explained := false
 	for _, notice := range noticeTexts(state) {
-		if strings.Contains(notice, "returned to your draft") {
+		if strings.Contains(notice, "choose Drafts") && strings.Contains(notice, "the harness refused the prompt") {
 			explained = true
 		}
 	}

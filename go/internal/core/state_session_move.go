@@ -235,6 +235,23 @@ type RawConversionPreview struct {
 	CaptureDescription *string `json:"capture_description,omitempty"`
 }
 
+// Keep the real destinations for move confirmation. Only the rendered and
+// serialized previews use display URLs.
+func (p RawConversionPreview) display() RawConversionPreview {
+	p.FetchURL = DisplayURL(p.FetchURL)
+	push := make([]string, len(p.PushURLs))
+	for i, url := range p.PushURLs {
+		push[i] = DisplayURL(url)
+	}
+	p.PushURLs = push
+	return p
+}
+
+func (p RawConversionPreview) MarshalJSON() ([]byte, error) {
+	type plain RawConversionPreview
+	return json.Marshal(plain(p.display()))
+}
+
 func (p *RawConversionPreview) UnmarshalJSON(data []byte) error {
 	type plain RawConversionPreview
 	return stateDecodeStrict(data, (*plain)(p))
@@ -243,7 +260,8 @@ func (p *RawConversionPreview) UnmarshalJSON(data []byte) error {
 // SummaryLine is the one line every surface shows: what is cloned, where it
 // lands, which branch the session continues on, and where git push goes. It
 // is in the interface's language; the terminal and the command line show it.
-func (p *RawConversionPreview) SummaryLine() string {
+func (p RawConversionPreview) SummaryLine() string {
+	p = p.display()
 	push := p.FetchURL
 	if len(p.PushURLs) > 0 {
 		push = strings.Join(p.PushURLs, ", ")
@@ -292,7 +310,7 @@ func (p *RawConversionPreview) WarningLines() []string {
 	}
 	if p.UnpushedCommits > 0 {
 		line := l10n.Count(p.UnpushedCommits, "%d commit not on %s travels in the checkpoint.",
-			"%d commits not on %s travel in the checkpoint.", p.UnpushedCommits, p.FetchURL)
+			"%d commits not on %s travel in the checkpoint.", p.UnpushedCommits, DisplayURL(p.FetchURL))
 		if p.UnpushedCommits > 200 {
 			line += l10n.T(" That is a large history; consider pushing first.")
 		}
