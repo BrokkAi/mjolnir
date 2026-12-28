@@ -161,7 +161,7 @@ func TestBrowserSendPresentationKey(t *testing.T) {
 	dispatcher := newConversationProjectionDispatcher(results, projectionShutdown(t))
 	dispatcher.clear(gen)
 	var previous *wiretypes.SessionTail
-	project := func(ordinal uint64, status, name string) string {
+	project := func(ordinal uint64, status, name string, wantResetThrough uint64) string {
 		t.Helper()
 		m := core.MaterializedSessionEmpty(id)
 		m.AppliedEventOrdinal = ordinal
@@ -196,16 +196,19 @@ func TestBrowserSendPresentationKey(t *testing.T) {
 		if name != "" && (len(got.Entries[0].Lines) == 0 || got.Entries[0].Lines[0] != "mj_send_message "+name) {
 			t.Fatalf("want current recipient %q, got %+v", name, got.Entries[0].Lines)
 		}
+		if got.ResetThroughSeq != wantResetThrough {
+			t.Errorf("ordinal %d (%q): ResetThroughSeq = %d, want %d", ordinal, name, got.ResetThroughSeq, wantResetThrough)
+		}
 		return got.PresentationKey
 	}
-	before := project(1, "", "")
-	send := project(2, "in_progress", "bbbbbbbb")
-	result := project(3, "completed", "Investigate CI")
+	before := project(1, "", "", 1)
+	send := project(2, "in_progress", "bbbbbbbb", 1)
+	result := project(3, "completed", "Investigate CI", 1)
 	if send != before || result != send {
 		t.Errorf("ordinary send and result changed presentation key: %q -> %q -> %q", before, send, result)
 	}
 
-	renamed := project(3, "completed", "Fix CI")
+	renamed := project(3, "completed", "Fix CI", 3)
 	if renamed == result {
 		t.Error("same-ordinal rename retained presentation key")
 	}
@@ -219,4 +222,8 @@ func TestBrowserSendPresentationKey(t *testing.T) {
 	if err != nil || got == nil || got.PresentationKey != renamed {
 		t.Fatalf("queue-only update did not preserve the renamed presentation: %v %v", got, err)
 	}
+	if got.ResetThroughSeq != 3 {
+		t.Errorf("queue-only update: ResetThroughSeq = %d, want 3", got.ResetThroughSeq)
+	}
+	project(4, "completed", "Fix CI", 3)
 }

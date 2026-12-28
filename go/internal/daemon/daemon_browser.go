@@ -21,8 +21,7 @@ import (
 )
 
 type conversationPreview struct {
-	key             conversationProjectionKey
-	resetThroughSeq uint64
+	key conversationProjectionKey
 	// lines is the preview in English; entries are what each reader's
 	// preview is worded from (client.PreviewLines).
 	lines   []string
@@ -388,20 +387,20 @@ func (r *RuntimeState) installBrowserConversation(id string, key conversationPro
 				return
 			}
 			browser.clearOneShotFloor(id)
-			preview := conversationPreviewOf(key, &transcriptArg)
-			if previous != nil {
-				preview.resetThroughSeq = previous.resetThroughSeq
-			} else {
-				preview.resetThroughSeq = transcriptArg.LatestSeq
-			}
 			// Scope the opaque presentation key to this daemon incarnation and
 			// demand generation so clients carrying cursors across a restart or
 			// projector clear reset instead of filtering against discarded
 			// per-entry UpdatedSeq state.
 			transcriptArg.PresentationKey = fmt.Sprintf("%s:g%d:%s", browser.incarnation, demandGen, transcriptArg.PresentationKey)
-			transcriptArg.ResetThroughSeq = preview.resetThroughSeq
-			browser.inputs.conversations.Insert(id, preview)
+			browser.inputs.conversations.Insert(id, conversationPreviewOf(key, &transcriptArg))
 			browser.transcripts.SendModify(func(transcripts *core.SnapshotMap[string, client.WebBrowserTranscript]) {
+				// A keyless poll can miss rewritten rows from an earlier presentation.
+				prior := transcripts.GetShared(id)
+				if prior != nil && prior.PresentationKey == transcriptArg.PresentationKey {
+					transcriptArg.ResetThroughSeq = prior.ResetThroughSeq
+				} else {
+					transcriptArg.ResetThroughSeq = transcriptArg.LatestSeq
+				}
 				transcripts.InsertShared(id, transcriptArg)
 			})
 			for flightKey, flight := range browser.oneShots {

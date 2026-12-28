@@ -32,9 +32,9 @@ type WebBrowserTranscript struct {
 	// by a newer entry.
 	WindowStartSeq uint64 `json:"window_start_seq"`
 	Reset          bool   `json:"reset"`
-	// ResetThroughSeq records the LatestSeq at which the current projector
-	// instance started caching this session so delta requests that omit
-	// presentation_key reset instead of missing earlier in-place entry updates.
+	// ResetThroughSeq is the first LatestSeq published with the current
+	// presentation key. Keyless polls at or before it need the full window
+	// to recover rows rewritten without advancing the event sequence.
 	ResetThroughSeq uint64 `json:"-"`
 	// Entries are shared with the projector so publication retains one copy
 	// of each row.
