@@ -10,52 +10,10 @@
 │hel ───────────                                                                                                       │
 │› · ACP pretty   ╭ × Edit container size and mounts ────────────────────────────────────────────────╮                 │
 │  Idle  podman   │Session: ACP pretty name                                                          │                 │
-│  │ No messages  │Replace the container where supported, or save for its next creation.             │                 │
-│  │              │                                                                                  │                 │
+│  │ No messages  │Size changes can apply live. Changing mounts or removing limits may replace the   │                 │
+│  │              │container. Other changes may wait until recreation.                               │                 │
+│                 │                                                                                  │                 │
 │                 │CPUs: 4                                                                           │                 │
-│                 │Memory (GiB): 8                                                                   │                 │
-│                 │Empty keeps the target's value.                                                   │                 │
-│                 │                                                                                  │                 │
-│                 │Attached directories                                                              │                 │
-│                 │  none                                                                            │                 │
-│                 │                                                                                  │                 │
-│                 │Attach host directory:                                                            │                 │
-│                 │Container destination:                                                            │                 │
-│                 │Access: ro · read-only ▾                                                          │                 │
-│                 │                                                                                  │                 │
-│                 │Build cache                                                                       │                 │
-│                 │  /mnt/nvme/mbx                                                                   │  ───────────────╯
-│                 │                                                                                  │  ───────────────╮
-│                 │Enter attaches/accepts · Space edits · d removes · Tab moves                      │                 │
-│                 │  Cancel     Save                                                                 │                 │
-│                 ╰──────────────────────────────────────────────────────────────────────────────────╯  ───────────────╯
-│                                                                                                       ──────── ▁   ▄ ╮
-│                                                                                                          Add machine │
-│                                      │╰──────────────────────────────────────────────────────────────────────────────╯
-│                                      │╭ Profiles ▾ (not refreshed)──────────────────────────────────────────── ▁   ▄ ╮
-│                                      ││ANTHROPIC                                                                     │
-│                                      ││ + refreshing…                                                                │
-│                                      ││OPENAI                                                                        │
-│                                      ││ + 2 refreshing…                                                              │
-╰──────────────────────────────────────╯╰──────────────────────────────────────────────────────────────────────────────╯
-Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b then c create · g sessions · : / ? palette
-
-=== invalid fractional CPUs (120x40) ===
-╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Conversation ────────────────────────────────────────────────────────────────╮
-│ default                            ≡ ││                                                                              │
-╰──────────────────────────────────────╯│                                                                              │
-╭ Sessions ───────────────── ▁   ▄   □ ╮│                                                                              │
-│ Create   Open   Filter: _____________││                                                                              │
-│                                      ││                                                                              │
-│  Priority — no                                                                                                       │
-│                                                                                                                      │
-│hel ───────────  ╭ × Edit container size and mounts ────────────────────────────────────────────────╮                 │
-│› · ACP pretty   │CPU must be a positive whole number.                                              │                 │
-│  Idle  podman   │                                                                                  │                 │
-│  │ No messages  │Session: ACP pretty name                                                          │                 │
-│  │              │Replace the container where supported, or save for its next creation.             │                 │
-│                 │                                                                                  │                 │
-│                 │CPUs: 1.5                                                                         │                 │
 │                 │Memory (GiB): 8                                                                   │                 │
 │                 │Empty keeps the target's value.                                                   │                 │
 │                 │                                                                                  │                 │
@@ -82,6 +40,48 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 ╰──────────────────────────────────────╯╰──────────────────────────────────────────────────────────────────────────────╯
 Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b then c create · g sessions · : / ? palette
 
+=== invalid fractional CPUs (120x40) ===
+╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Conversation ────────────────────────────────────────────────────────────────╮
+│ default                            ≡ ││                                                                              │
+╰──────────────────────────────────────╯│                                                                              │
+╭ Sessions ───────────────── ▁   ▄   □ ╮│                                                                              │
+│ Create   Open   Filter: _____________││                                                                              │
+│                                      ││                                                                              │
+│  Priority — no                                                                                                       │
+│                                                                                                                      │
+│hel ───────────  ╭ × Edit container size and mounts ────────────────────────────────────────────────╮                 │
+│› · ACP pretty   │CPU must be a positive whole number.                                              │                 │
+│  Idle  podman   │                                                                                  │                 │
+│  │ No messages  │Session: ACP pretty name                                                          │                 │
+│  │              │Size changes can apply live. Changing mounts or removing limits may replace the   │                 │
+│                 │container. Other changes may wait until recreation.                               │                 │
+│                 │                                                                                  │                 │
+│                 │CPUs: 1.5                                                                         │                 │
+│                 │Memory (GiB): 8                                                                   │                 │
+│                 │Empty keeps the target's value.                                                   │                 │
+│                 │                                                                                  │                 │
+│                 │Attached directories                                                              │                 │
+│                 │  none                                                                            │                 │
+│                 │                                                                                  │                 │
+│                 │Attach host directory:                                                            │                 │
+│                 │Container destination:                                                            │                 │
+│                 │Access: ro · read-only ▾                                                          │                 │
+│                 │                                                                                  │  ───────────────╯
+│                 │Build cache                                                                       │  ───────────────╮
+│                 │  /mnt/nvme/mbx                                                                   │                 │
+│                 │                                                                                  │                 │
+│                 │Enter attaches/accepts · Space edits · d removes · Tab moves                      │  ───────────────╯
+│                 │  Cancel     Save                                                                 │  ──────── ▁   ▄ ╮
+│                 ╰──────────────────────────────────────────────────────────────────────────────────╯     Add machine │
+│                                                                                                       ───────────────╯
+│                                                                                                       ──────── ▁   ▄ ╮
+│                                      ││ANTHROPIC                                                                     │
+│                                      ││ + refreshing…                                                                │
+│                                      ││OPENAI                                                                        │
+│                                      ││ + 2 refreshing…                                                              │
+╰──────────────────────────────────────╯╰──────────────────────────────────────────────────────────────────────────────╯
+Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b then c create · g sessions · : / ? palette
+
 === session without build cache (120x40) ===
 ╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Conversation ────────────────────────────────────────────────────────────────╮
 │ default                            ≡ ││                                                                              │
@@ -94,8 +94,9 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 │hel ───────────                                                                                                       │
 │› · ACP pretty   ╭ × Edit container size and mounts ────────────────────────────────────────────────╮                 │
 │  Idle  podman   │Session: ACP pretty name                                                          │                 │
-│  │ No messages  │Replace the container where supported, or save for its next creation.             │                 │
-│  │              │                                                                                  │                 │
+│  │ No messages  │Size changes can apply live. Changing mounts or removing limits may replace the   │                 │
+│  │              │container. Other changes may wait until recreation.                               │                 │
+│                 │                                                                                  │                 │
 │                 │CPUs:                                                                             │                 │
 │                 │Memory (GiB):                                                                     │                 │
 │                 │Empty keeps the target's value.                                                   │                 │
@@ -107,15 +108,14 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 │                 │Container destination:                                                            │                 │
 │                 │Access: ro · read-only ▾                                                          │                 │
 │                 │                                                                                  │                 │
-│                 │Build cache                                                                       │                 │
-│                 │  none for this session                                                           │  ───────────────╯
-│                 │                                                                                  │  ───────────────╮
+│                 │Build cache                                                                       │  ───────────────╯
+│                 │  none for this session                                                           │  ───────────────╮
+│                 │                                                                                  │                 │
 │                 │Enter attaches/accepts · Space edits · d removes · Tab moves                      │                 │
-│                 │  Cancel     Save                                                                 │                 │
-│                 ╰──────────────────────────────────────────────────────────────────────────────────╯  ───────────────╯
-│                                                                                                       ──────── ▁   ▄ ╮
+│                 │  Cancel     Save                                                                 │  ───────────────╯
+│                 ╰──────────────────────────────────────────────────────────────────────────────────╯  ──────── ▁   ▄ ╮
 │                                                                                                          Add machine │
-│                                      │╰──────────────────────────────────────────────────────────────────────────────╯
+│                                                                                                       ───────────────╯
 │                                      │╭ Profiles ▾ (not refreshed)──────────────────────────────────────────── ▁   ▄ ╮
 │                                      ││ANTHROPIC                                                                     │
 │                                      ││ + refreshing…                                                                │
@@ -134,8 +134,8 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 │  Priority —                                                                                      │
 │              ╭ × Edit container size and mounts ──────────────────────────────────╮              │
 │hel ────────  │Session: ACP pretty name                                            │              │
-│› · ACP pret  │Replace the container where supported, or save for its next         │              │
-│  Idle  podm  │creation.                                                           │              │
+│› · ACP pret  │Size changes can apply live. Changing mounts or removing limits may │              │
+│  Idle  podm  │replace the container. Other changes may wait until recreation.     │              │
 │  │ No messa  │                                                                    │              │
 │  │           │CPUs:                                                               │  ion.        │
 │              │Memory (GiB):                                                       │              │

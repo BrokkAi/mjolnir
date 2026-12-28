@@ -213,15 +213,14 @@ func (g *requestMutationGuard) release() {
 	})
 }
 
-// enterArchivedMutation admits a non-relay archived-state mutation under the
-// mutation gate and invalidates any live checkpoint cut on its last release
-// before it releases the gate; nil once quiesced.
-func (c *RelayCell) enterArchivedMutation() *requestMutationGuard {
-	guard := c.mutationGate.tryEnter()
-	if guard == nil {
-		return nil
+// spoilOnRelease marks a reservation as an archived-state mutation.
+func (g *requestMutationGuard) spoilOnRelease(c *RelayCell) {
+	if g == nil {
+		return
 	}
-	return &requestMutationGuard{refs: 1, guard: guard, spoilOnDrop: c}
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.spoilOnDrop = c
 }
 
 // admitRequestMutation admits a mutation under the gate. With spoilCut it

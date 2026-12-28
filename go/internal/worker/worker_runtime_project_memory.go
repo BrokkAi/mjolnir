@@ -62,15 +62,85 @@ func (r *memoryRecord) UnmarshalJSON(data []byte) error {
 	return core.SerdeDecodeStruct(data, (*plain)(r), false)
 }
 
+// MemoryReplicaCheck describes the seed a parked worker would receive.
+// The record stores the base tree, but only the previous launch and ownership
+// marker can identify its project, session and profile.
+type MemoryReplicaCheck struct {
+	WorkerRoot, SessionID, ProfileID string
+	Harness                          core.HarnessKind
+	HarnessHome                      string
+	ProjectKey, Root, BaselineRoot   string
+	Version                          core.TreeVersion
+}
+
+// Intact is read-only. Unlike startup it must neither migrate a legacy
+// baseline nor recover an interrupted delivery. A pending seed needs to be
+// replaced by normal publication, even if the replica itself is current.
+func (c MemoryReplicaCheck) Intact() bool {
+	var owner core.WorkerOwnership
+	data, err := os.ReadFile(filepath.Join(c.WorkerRoot, peerOwnershipFile))
+	if err != nil || json.Unmarshal(data, &owner) != nil || owner.Version != core.WorkerOwnershipVersion ||
+		owner.SessionID != c.SessionID || owner.ProfileID != c.ProfileID {
+		return false
+	}
+	path, err := core.CurrentLocalWorkerSettingsPath(c.WorkerRoot)
+	if err != nil {
+		return false
+	}
+	launch, err := core.WorkerLaunchConfigRead(path)
+	memory := launch.ProjectMemory
+	if err != nil || launch.SessionID != c.SessionID || launch.Harness != c.Harness ||
+		launch.HarnessHome != c.HarnessHome || memory == nil ||
+		memory.ProjectKey != c.ProjectKey || memory.Root != c.Root || memory.BaselineRoot != c.BaselineRoot {
+		return false
+	}
+	if _, err := os.Lstat(core.ProjectMemorySeedRoot(memory.BaselineRoot)); !errors.Is(err, fs.ErrNotExist) {
+		return false
+	}
+	for _, root := range []string{launch.HarnessHome, memory.Root, memory.BaselineRoot} {
+		if info, err := os.Lstat(root); err != nil || !info.IsDir() {
+			return false
+		}
+	}
+	recordPath := filepath.Join(memory.BaselineRoot, projectMemoryRecordFile)
+	if info, err := os.Lstat(recordPath); err != nil || !info.Mode().IsRegular() {
+		return false
+	}
+	record, err := readMemoryRecord(recordPath)
+	if err != nil || record.Handout != nil || record.Incoming != nil || record.Base.Files == nil ||
+		record.Base.Version() != c.Version {
+		return false
+	}
+	replica, err := snapshotMemoryDocuments(memory.Root)
+	// Legacy and recovered records may lack the optional cached version.
+	// The digest of the complete base was verified above.
+	if record.BaseVersion == nil {
+		record.BaseVersion = &c.Version
+	}
+	return err == nil && record.inSync(replica, c.Version)
+}
+
+func (r *memoryRecord) inSync(replica core.ProjectMemorySnapshot, version core.TreeVersion) bool {
+	return r.BaseVersion != nil && *r.BaseVersion == version && maps.Equal(replica.Files, r.Base.Files)
+}
+
+func readMemoryRecord(path string) (memoryRecord, error) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return memoryRecord{}, err
+	}
+	var record memoryRecord
+	if err := json.Unmarshal(data, &record); err != nil {
+		return memoryRecord{}, fmt.Errorf("decode project memory record: %w", err)
+	}
+	return record, nil
+}
+
 func loadMemoryRecord(memory *core.ProjectMemoryLaunchConfig) (memoryRecord, error) {
 	path := filepath.Join(memory.BaselineRoot, projectMemoryRecordFile)
-	data, err := os.ReadFile(path)
+	record, err := readMemoryRecord(path)
 	switch {
 	case err == nil:
-		var record memoryRecord
-		if err := json.Unmarshal(data, &record); err != nil {
-			return memoryRecord{}, fmt.Errorf("decode project memory record: %w", err)
-		}
 		retainMemoryDocuments(&record.Base)
 		if record.Handout != nil {
 			retainMemoryDocuments(&record.Handout.Tree)
@@ -211,7 +281,7 @@ func projectMemorySnapshot(memory *core.ProjectMemoryLaunchConfig, absorbed *str
 	if err != nil {
 		return nil, err
 	}
-	if maps.Equal(replica.Files, record.Base.Files) && record.BaseVersion != nil && *record.BaseVersion == headVersion {
+	if record.inSync(replica, headVersion) {
 		return nil, nil
 	}
 	var nonce [16]byte

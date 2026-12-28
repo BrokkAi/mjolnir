@@ -19,6 +19,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/server"
+	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 	"github.com/BrokkAi/mjolnir/go/internal/sessiontypes"
 )
 
@@ -32,14 +33,20 @@ const maxConcurrentPreflights int = 4
 // and `reason` are written for the caller at the failure boundary. They may
 // be published on the session; failures without either use generic guidance.
 type phoneActionFailure struct {
-	detail  string
-	refusal *core.Refusal
-	reason  *sessiontypes.LifecycleFailureReason
+	unavailable *l10n.Message
+	detail      string
+	refusal     *core.Refusal
+	reason      *sessiontypes.LifecycleFailureReason
 }
 
 // Rust: `PhoneActionFailure::of`.
 func phoneActionFailureOf(errorArg error) phoneActionFailure {
 	failure := phoneActionFailure{detail: errorChainText(errorArg)}
+	var selection *sessionruntime.GithubBundleSelectionError
+	if worded, ok := errorArg.(l10n.Worded); ok && errors.As(errorArg, &selection) && selection.Kind == sessionruntime.GithubBundleSelectionErrorKindProvider {
+		words := worded.Words()
+		failure.unavailable = &words
+	}
 	if refusal, ok := core.RefusalOf(errorArg); ok {
 		failure.refusal = &refusal
 	}
@@ -118,6 +125,9 @@ func (p *phoneActionFailure) conversationNotice(action phoneNoticeAction, action
 // The answer this failure owes the caller. `reference` identifies the log
 // entry that carries `detail`, and is used only when there is no refusal.
 func (p *phoneActionFailure) outcome(reference string) server.ActionOutcome {
+	if p.unavailable != nil {
+		return server.ActionOutcomeUnavailable{Words: *p.unavailable}
+	}
 	if p.refusal != nil {
 		return server.ActionOutcomeRefused{Refusal: *p.refusal}
 	}

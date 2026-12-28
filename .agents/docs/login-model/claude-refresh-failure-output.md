@@ -60,6 +60,6 @@ answers alike. 5xx, DNS and connection refused keep the interval retry.
 
 The expiry check of the same build is `function iM(e,n=Date.now()){if(e===null)return!1;return n+300000>=e}`:
 a login is refreshed once it is within five minutes of `expiresAt` (inclusive), and
-never when `expiresAt` is null. The macOS usage query still runs `claude -p /usage` on
-the Keychain login with no check of the slot's renewal owner, so inside this window the
-CLI can refresh a login, even a refused one, by itself: a second refresher (#1861).
+never when `expiresAt` is null. This made the old macOS `claude -p /usage`
+probe a second refresher that could retry a refused grant (#1861). Quota
+polling now uses the renewal owner's access token over HTTP on every host.

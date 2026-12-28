@@ -22,6 +22,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/BrokkAi/mjolnir/go/internal/core"
+
 	"golang.org/x/sys/unix"
 )
 
@@ -717,14 +719,7 @@ func TestStartAndStopWithoutDockerd(t *testing.T) {
 	release := filepath.Join(work, "release")
 	start := time.Now()
 	if _, err := harness.client(t).Start(MicrovmStartRequest{
-		Argv: []string{
-			"sh",
-			"-c",
-			`while [ -d "$1" ] && [ ! -f "$2" ]; do sleep 0.05; done`,
-			"main",
-			work,
-			release,
-		},
+		Argv: []string{"sh", "-c", core.TestShellGate(t, core.PosixQuote(release))},
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -763,6 +758,7 @@ func TestDockerdListensBeforeMainAndExitsBeforeQuiesce(t *testing.T) {
 		config := microvmTestDockerdConfig(work)
 		config.searchPath = sbin
 		microvmExecutableFile(t, filepath.Join(sbin, "dockerd"), `#!/usr/bin/env python3
+`+core.TestPythonGate(t)+`
 import os
 import signal
 import socket
@@ -785,8 +781,7 @@ server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
 server.bind(args[args.index("--host") + 1].removeprefix("unix://"))
 time.sleep(0.1)
 server.listen()
-while pidfile.parent.is_dir():
-    time.sleep(0.05)
+wait_for_file(pidfile.with_name("sigterm"))
 `)
 		socket := config.socket
 		pidfile := config.pidfile
@@ -799,18 +794,16 @@ while pidfile.parent.is_dir():
 			Argv: []string{
 				"python3",
 				"-c",
-				`
+				core.TestPythonGate(t) + `
 import socket
 import sys
-import time
 from pathlib import Path
 
 with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as client:
     client.connect(sys.argv[1])
 ready, release = map(Path, sys.argv[2:])
 ready.touch()
-while ready.exists() and not release.exists():
-    time.sleep(0.05)
+wait_for_file(release)
 `,
 				socket,
 				ready,

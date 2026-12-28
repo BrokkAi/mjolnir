@@ -144,7 +144,7 @@ func hasCreateIntentWith(connection Queryer, sessionID string) (bool, error) {
 
 // insertCreateIntent writes session's create intent and returns its
 // operation ID; nil when the session is past creation or already has one.
-func insertCreateIntent(tx *Transaction, session *core.SessionRecord, rememberLaunchChoices bool) (*string, error) {
+func insertCreateIntent(tx *Transaction, session *core.SessionRecord, rememberLaunchChoices bool, fallbackEc2Op string) (*string, error) {
 	// Sessions registered already past creation (fixtures, imports) own none.
 	if !HoldsCreateIntent(session.State) {
 		return nil, nil
@@ -163,6 +163,14 @@ func insertCreateIntent(tx *Transaction, session *core.SessionRecord, rememberLa
 		return nil, nil
 	}
 	if err != nil {
+		return nil, err
+	}
+	// Only a new intent competes with a replacement or destroy claim on the serialized writer.
+	op := core.Ec2RuntimeOperation(session.TargetRuntime)
+	if op == "" {
+		op = fallbackEc2Op
+	}
+	if err := ec2LaunchBlockedRefusalWith(tx, op, session.TargetTemplateID); err != nil {
 		return nil, err
 	}
 	return &inserted, nil
@@ -300,7 +308,7 @@ func ReadFailedLaunchRecord(id string) (*core.SessionRecord, error) {
 // BeginFailedLaunchRetry accepts the retry and publishes a recoverable
 // create in the same transaction. It returns the create's operation ID, or
 // nil when the session is no longer the failed launch expected describes.
-func BeginFailedLaunchRetry(expected core.SessionRecord) (*string, error) {
+func BeginFailedLaunchRetry(expected core.SessionRecord, fallbackEc2Op string) (*string, error) {
 	return submitDatabaseWrite("begin failed launch retry", func(connection *Connection) (*string, error) {
 		tx, err := connection.BeginWith(TransactionImmediate)
 		if err != nil {
@@ -318,13 +326,16 @@ func BeginFailedLaunchRetry(expected core.SessionRecord) (*string, error) {
 			!slices.Equal(record.AdditionalMounts, expected.AdditionalMounts) {
 			return nil, nil
 		}
+		if record.TargetRuntime == nil {
+			record.TargetRuntime = expected.TargetRuntime
+		}
 		record.State = core.SessionStateProvisioning
 		record.LastError = nil
 		record.UpdatedAt = core.FormatChronoRFC3339(time.Now())
 		if err := updateLifecycleFields(tx, record); err != nil {
 			return nil, err
 		}
-		operationID, err := insertCreateIntent(tx, record, false)
+		operationID, err := insertCreateIntent(tx, record, false, fallbackEc2Op)
 		if err != nil {
 			return nil, err
 		}

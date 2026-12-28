@@ -105,7 +105,7 @@ func TestSlowQuotaSourceReadDoesNotBlockRuntimeRevisionHandling(t *testing.T) {
 		initialConfig.Profiles["claude"] = core.NewHarnessProfile(core.HarnessKindClaude, sourceHome)
 		initial := controller.Controller{Config: initialConfig, State: core.NewStateState()}
 		state := runtimeStateNewWithControllerLoader(
-			manager.Control, initial, recovery, upgrades.Observer(), nil,
+			manager.Control, initial, recovery, upgrades.Observer(),
 			func() (controller.Controller, error) {
 				return controller.Controller{Config: core.DefaultConfig(), State: core.NewStateState()}, nil
 			})
@@ -214,7 +214,7 @@ func TestARequestedQuotaRefreshRunsWhenItsSourceScanFails(t *testing.T) {
 	config := core.DefaultConfig()
 	config.Profiles["claude"] = core.NewHarnessProfile(core.HarnessKindClaude, t.TempDir())
 	state := runtimeStateNewWithControllerLoader(
-		manager.Control, controller.Controller{Config: config, State: core.NewStateState()}, recovery, upgrades.Observer(), nil,
+		manager.Control, controller.Controller{Config: config, State: core.NewStateState()}, recovery, upgrades.Observer(),
 		func() (controller.Controller, error) {
 			return controller.Controller{Config: core.DefaultConfig(), State: core.NewStateState()}, nil
 		})
@@ -337,7 +337,7 @@ func TestAFailedBackgroundQuotaSourceScanRunsAgain(t *testing.T) {
 	config := core.DefaultConfig()
 	config.Profiles["claude"] = core.NewHarnessProfile(core.HarnessKindClaude, t.TempDir())
 	state := runtimeStateNewWithControllerLoader(
-		manager.Control, controller.Controller{Config: config, State: core.NewStateState()}, recovery, upgrades.Observer(), nil,
+		manager.Control, controller.Controller{Config: config, State: core.NewStateState()}, recovery, upgrades.Observer(),
 		func() (controller.Controller, error) {
 			return controller.Controller{Config: core.DefaultConfig(), State: core.NewStateState()}, nil
 		})
@@ -505,7 +505,7 @@ func (delegationTestExports) CancelStartup(context.Context, string) error { retu
 func (delegationTestExports) RuntimeProjection() (wiretypes.RuntimeProjection, bool, error) {
 	return wiretypes.RuntimeProjection{}, false, nil
 }
-func (delegationTestExports) RefreshWorkspaces(context.Context) error { return nil }
+func (delegationTestExports) RefreshWorkspaces() {}
 
 func (e delegationTestExports) ChildParkSnapshot(sessionID string) (core.SessionRecord, core.ChildLife, bool, bool) {
 	record, found := e.record(sessionID)

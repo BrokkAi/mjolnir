@@ -138,7 +138,7 @@ const (
 	ContainerEditFocusSave
 )
 
-const containerEditScope l10n.Text = "Replace the container where supported, or save for its next creation."
+const containerEditScope l10n.Text = "Size changes can apply live. Changing mounts or removing limits may replace the container. Other changes may wait until recreation."
 
 // containerRow is one drawn row of the container editor (Rust's private
 // `Row`, renamed for setup/search.rs's `Row` in the same package).

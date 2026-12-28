@@ -12,6 +12,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"maps"
 	"net"
 	"os"
@@ -228,6 +229,21 @@ func TestAStalledWorkingDirectoryEndsTheWorkerStart(t *testing.T) {
 			// A worker that was told to stop did not fail to start.
 			if recorded := strings.Contains(string(record), "did not respond within"); recorded != (ends == "timeout") {
 				t.Fatalf("startup record = %s", record)
+			}
+			logs := newRuntimeRelayCapturedLog()
+			t.Cleanup(testSupportUseSlog(slog.New(slog.NewTextHandler(logs, &slog.HandlerOptions{Level: slog.LevelDebug}))))
+			RecordWorkerError(root, err)
+			want := slog.LevelError
+			if ends == "cancellation" {
+				want = slog.LevelDebug
+			}
+			output, _ := logs.current()
+			if !strings.Contains(output, "level="+want.String()+` msg="Mjolnir worker exited with an error"`) {
+				t.Errorf("want worker exit at %s, got %s", want, output)
+			}
+			exit, readErr := os.ReadFile(filepath.Join(root, exitEvidenceFile()))
+			if readErr != nil || !strings.Contains(string(exit), WorkerExitReason(err)) {
+				t.Fatalf("exit record = %s, read error = %v", exit, readErr)
 			}
 		})
 	}

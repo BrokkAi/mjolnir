@@ -5,17 +5,14 @@ package workerstaging
 import (
 	"archive/tar"
 	"bytes"
-	"crypto/rand"
 	"errors"
 	"fmt"
 	"log/slog"
 	"os"
-	"strconv"
-	"sync"
-	"sync/atomic"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
+	"github.com/BrokkAi/mjolnir/go/internal/worker"
 )
 
 // ClaudeDisableAutoMemoryEnv is Claude Code's switch for its auto-memory
@@ -95,16 +92,45 @@ func CanonicalMemoryRoot(projectKey string) string {
 
 // StageMemorySeed writes the canonical memory's snapshot to seed, which
 // InstallMemorySeed transfers to the worker.
-func StageMemorySeed(memory *core.ProjectMemoryLaunchConfig, seed string) error {
-	snapshot, err := core.ReadCanonical(CanonicalMemoryRoot(memory.ProjectKey))
+func StageMemorySeed(memory *core.ProjectMemoryLaunchConfig, seed string) (core.TreeVersion, error) {
+	state, err := core.ReadCanonicalState(CanonicalMemoryRoot(memory.ProjectKey))
 	if err != nil {
-		return err
+		return "", err
 	}
 	// An empty snapshot still needs a directory to transfer to the worker.
 	if err := os.MkdirAll(seed, 0o777); err != nil {
-		return rustIOError(err)
+		return "", rustIOError(err)
 	}
-	return core.RenderMemoryTree(seed, &snapshot, false)
+	return state.Version, core.RenderMemoryTree(seed, &state.Tree, false)
+}
+
+// MemoryReplicaIntact requires a positive answer from the target. An
+// unavailable probe costs one ordinary seed transfer.
+func MemoryReplicaIntact(executor core.CommandExecutor, locator *core.TargetsTargetLocator, workerRoot, profileID string, launch *core.WorkerLaunchConfig, version core.TreeVersion) bool {
+	sessionID, memory := launch.SessionID, launch.ProjectMemory
+	check := worker.MemoryReplicaCheck{
+		WorkerRoot: workerRoot, SessionID: sessionID, ProfileID: profileID,
+		Harness: launch.Harness, HarnessHome: launch.HarnessHome,
+		ProjectKey: memory.ProjectKey, Root: memory.Root, BaselineRoot: memory.BaselineRoot,
+		Version: version,
+	}
+	if locator.Kind == core.TargetsTargetLocatorLocalBare {
+		return check.Intact()
+	}
+	command, err := targets.OperationsFor(locator, nil).InstalledWorkerCommand(sessionID, []string{"check-memory-replica"}, "check parked project memory")
+	if err != nil {
+		return false
+	}
+	body, err := core.SerdeJSON(check)
+	if err != nil {
+		return false
+	}
+	output, err := targets.ExecuteChecked(executor, command.WithSensitiveStdin(body))
+	if err != nil {
+		slog.Debug("could not verify parked project memory, uploading seed", "session_id", sessionID, "error", err)
+		return false
+	}
+	return string(output.Stdout) == "intact\n"
 }
 
 // StagedMemoryIndex reads the canonical-memory snapshot already copied into
@@ -117,10 +143,6 @@ func StagedMemoryIndex(seed string) (string, bool, error) {
 	}
 	return *index, true, nil
 }
-
-// memorySeedStagingCounter orders this process's install attempts; the
-// scripts compare the sequence numbers it hands out.
-var memorySeedStagingCounter atomic.Uint64
 
 // seedCompleteMarker is the final entry of a complete seed stream. The target
 // scripts name the same file.
@@ -151,40 +173,30 @@ else
 fi
 `
 
-// seedAttemptGuard refuses an attempt that a newer publication of this daemon
-// already overtook. `.memory-seed.lock` holds `<boot> <seq>` of the last
-// publication, written in place (never unlinked). `$3` is this daemon's boot
-// id and `$4` the attempt's sequence number: ordering needs no clock, only
-// that a daemon's attempts count up. A lock file that is empty or malformed
-// overtakes nothing.
-const seedAttemptGuard = `prev_boot=
-prev_seq=
-read -r prev_boot prev_seq < "$lock" || true
-case "$prev_seq" in ''|*[!0-9]*) prev_boot=; prev_seq= ;; esac
-if [ "$prev_boot" = "$3" ] && [ "$4" -lt "$prev_seq" ]; then
-    echo "project memory seed attempt was superseded by a newer publication" >&2
-    exit 1
+// The lock serializes every command, including those still finishing after
+// an SSH disconnect. Never replace its inode. The separate fence survives a
+// killed publisher and ignores the lock's legacy random boot ID.
+const seedAttemptGuard = seedLockPrelude + `fence="${parent%/}/` + core.MemorySeedFenceFile + `"
+tmp="${parent%/}/.memory-seed-stage-$2"
+latest=
+if [ -e "$fence" ]; then
+    read -r latest < "$fence"
 fi
+superseded() {
+    echo "project memory seed attempt was superseded" >&2
+    exit 1
+}
 `
 
-// seedStageScript is step 1, with the tar on stdin: extract into `$2` and
-// check the stream was whole. It sweeps only this daemon's older attempts
-// (`$3` boot, `$4` sequence), so a delayed stage of an overtaken or
-// earlier-daemon attempt can never delete the staged tree of the attempt that
-// is about to publish. It never touches `$1`.
-const seedStageScript = seedLockPrelude + seedAttemptGuard + `for stale in "${parent%/}"/.memory-seed-stage-*; do
+// Claim the fence before sweeping. No older command can touch this stage,
+// even if it still has a complete tree of its own.
+const seedStageScript = seedAttemptGuard + `[ "$2" \> "$latest" ] || [ "$2" = "$latest" ] || superseded
+printf '%s\n' "$2" > "$fence.tmp"
+mv -f -- "$fence.tmp" "$fence"
+for stale in "${parent%/}"/.memory-seed-stage-* "${parent%/}"/.memory-seed-stage.*; do
     [ -e "$stale" ] || [ -L "$stale" ] || continue
-    rest=${stale##*/}
-    rest=${rest#.memory-seed-stage-}
-    case "$rest" in *-*) ;; *) continue ;; esac
-    eb=${rest%-*}
-    es=${rest##*-}
-    case "$es" in ''|*[!0-9]*) continue ;; esac
-    if [ "$eb" = "$3" ] && [ "$es" -lt "$4" ]; then
-        rm -rf -- "$stale"
-    fi
+    rm -rf -- "$stale"
 done
-tmp="${parent%/}/$2"
 mkdir -- "$tmp"
 trap 'rm -rf -- "$tmp"' EXIT
 trap 'exit 1' HUP INT TERM
@@ -195,43 +207,16 @@ if [ ! -f "$tmp/.memory-seed-complete" ]; then
 fi
 trap - EXIT HUP INT TERM`
 
-// seedPublishScript is step 2: replace `$1` with the staged `$2`, if it is
-// still the staged, complete tree and no newer attempt of this daemon
-// published. It records the publication and sweeps staging directories that
-// are not a newer attempt's.
-const seedPublishScript = seedLockPrelude + seedAttemptGuard + `tmp="${parent%/}/$2"
+const seedPublishScript = seedAttemptGuard + `[ "$2" = "$latest" ] || superseded
 if [ ! -d "$tmp" ] || [ ! -f "$tmp/.memory-seed-complete" ]; then
     echo "project memory seed staging was superseded or removed before publication" >&2
     exit 1
 fi
 rm -f -- "$tmp/.memory-seed-complete"
 rm -rf -- "$1"
-mv -- "$tmp" "$1"
-printf '%s %s\n' "$3" "$4" > "$lock"
-for stale in "${parent%/}"/.memory-seed-stage-* "${parent%/}"/.memory-seed-stage.*; do
-    [ -e "$stale" ] || [ -L "$stale" ] || continue
-    name=${stale##*/}
-    case "$name" in
-        .memory-seed-stage-*)
-            rest=${name#.memory-seed-stage-}
-            case "$rest" in
-                *-*)
-                    eb=${rest%-*}
-                    es=${rest##*-}
-                    case "$es" in
-                        ''|*[!0-9]*) ;;
-                        *) if [ "$eb" = "$3" ] && [ "$es" -gt "$4" ]; then continue; fi ;;
-                    esac
-                    ;;
-            esac
-            ;;
-    esac
-    rm -rf -- "$stale"
-done`
+mv -- "$tmp" "$1"`
 
-// seedDiscardScript discards this attempt's own staging directory, whatever
-// its state.
-const seedDiscardScript = seedLockPrelude + `rm -rf -- "${parent%/}/$2"`
+const seedDiscardScript = seedLockPrelude + `rm -rf -- "${parent%/}/.memory-seed-stage-$2"`
 
 // seedArchive is the seed as a tar stream whose last entry proves it is
 // whole. `tar -x` accepts a stream that ends between entries, so a cut stream
@@ -251,29 +236,14 @@ func seedArchive(seed string) ([]byte, error) {
 	return buffer.Bytes(), nil
 }
 
-// seedBootID is the random identity of this process for the target's attempt
-// ordering. It has no `-`, which the scripts use to split a staging name.
-var seedBootID = sync.OnceValues(func() (string, error) {
-	var random [8]byte
-	if _, err := rand.Read(random[:]); err != nil {
-		return "", fmt.Errorf("generate the project memory seed boot id: %w", err)
-	}
-	return core.LowerHex(random[:]), nil
-})
-
 // InstallMemorySeed transfers the seed independently of the profile overlay.
 //
 // Two target commands, each under the target's `.memory-seed.lock`. Stage
 // extracts the stream into a private directory and reports success only after
 // the whole stream, including the gzip trailer an SSH link adds, was
 // accepted. Publish then swaps that directory in, and refuses unless it is
-// still the complete staged tree. Attempts are ordered by `(boot, sequence)`,
-// not by time: a stage removes only this daemon's earlier attempts and
-// refuses to run after a newer one published, so a delayed command of an
-// abandoned attempt can never delete the directory its retry is about to
-// publish, and publish never installs an overtaken attempt. A failed attempt
-// discards its own directory.
-func InstallMemorySeed(executor core.CommandExecutor, locator *core.TargetsTargetLocator, sessionID, seed, destination string) error {
+// still the complete staged tree owned by this attempt.
+func InstallMemorySeed(executor core.CommandExecutor, locator *core.TargetsTargetLocator, sessionID, seed, destination string, attempt core.MemorySeedAttempt) error {
 	if _, windows := targets.WindowsTargetOf(locator); windows {
 		return errors.New("Windows project memory seed is not available for this preparation path")
 	}
@@ -281,12 +251,6 @@ func InstallMemorySeed(executor core.CommandExecutor, locator *core.TargetsTarge
 	if err != nil {
 		return err
 	}
-	boot, err := seedBootID()
-	if err != nil {
-		return err
-	}
-	sequence := memorySeedStagingCounter.Add(1)
-	stagingName := fmt.Sprintf(".memory-seed-stage-%s-%d", boot, sequence)
 	// The lock serializes stage, publish and discard. The local
 	// worker_lifecycle owner does not cover a cancelled or disconnected SSH
 	// command that is still finishing on the target: a retry could otherwise
@@ -302,9 +266,7 @@ func InstallMemorySeed(executor core.CommandExecutor, locator *core.TargetsTarge
 			script,
 			"mj-memory-seed",
 			destination,
-			stagingName,
-			boot,
-			strconv.FormatUint(sequence, 10),
+			attempt.Fence(),
 		}, purpose)
 		// The scripts write only beside the destination.
 		return spec.WithWritesPathAt(locator, destination), err

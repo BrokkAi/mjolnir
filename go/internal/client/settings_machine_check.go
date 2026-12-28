@@ -45,12 +45,18 @@ func MachineOfPage(draft any, path []string) (core.MachineID, core.MachineSsh, b
 	return id, ssh, ok && ssh.SSH.Host != ""
 }
 
-// MachineRuntimeIDs is the runtimes the draft has on machineID, in id order.
+// MachineRuntimeIDs lists the draft's runtimes to report for this machine.
+// A saved Bare entry may still be waiting for a usable workspace directory.
 func MachineRuntimeIDs(draft any, machineID string) []string {
+	id, ssh, ok := MachineOfPage(draft, []string{"machines", machineID})
+	blockedBare := ok && ssh.WorkspacePrefixError(id) != nil
 	var ids []string
 	if targets, ok := settingsObject(settingsGet(draft, "targets")); ok {
 		for _, member := range targets {
 			if machine, _ := settingsString(settingsGet(member.Value, "machine")); machine == machineID {
+				if blockedBare && settingsGet(member.Value, "kind") == "bare" {
+					continue
+				}
 				ids = append(ids, member.Key)
 			}
 		}
@@ -70,20 +76,57 @@ func MachineRuntimeIDs(draft any, machineID string) []string {
 // the machine answers; the runtimes are stored as running on the machine and
 // take those from it, so the answer still applies.
 func AddProbedRuntimes(draft *any, current *core.Config, probe *wiretypes.MachineRuntimeProbe) ([]string, error) {
+	projected, ok := settingsHere().probeForDraft(current, *probe)
+	if !ok {
+		return nil, nil
+	}
+	return addProjectedRuntimes(draft, current, projected)
+}
+
+// Keep the host answer reusable across edits. Only the copy for this draft
+// knows whether Bare can use the current workspace directory.
+func (s SettingsText) probeForDraft(current *core.Config, probe wiretypes.MachineRuntimeProbe) (wiretypes.MachineRuntimeProbe, bool) {
+	asked, ssh := probe.Machine.(core.MachineSsh)
+	if !ssh {
+		return probe, true
+	}
+	now, ok := current.Machines[probe.MachineID].(core.MachineSsh)
+	if !ok || !core.SSHConnectionEqual(now.SSH, asked.SSH) {
+		return wiretypes.MachineRuntimeProbe{}, false
+	}
+	probe.Machine = now
+	answer, ok := probe.Finding.(wiretypes.MachineFindingAnswered)
+	if !ok {
+		return probe, true
+	}
+	candidates := answer.Runtimes
+	answer.Runtimes = nil
+	answer.Rejected = slices.Clip(answer.Rejected)
+	for _, candidate := range candidates {
+		if bare, ok := candidate.Second.(core.TargetTemplateSshBare); ok {
+			if err := now.WorkspacePrefixError(probe.MachineID); err != nil {
+				answer.Rejected = append(answer.Rejected, wiretypes.RejectedRuntime{
+					Kind: "bare", Label: "Bare", Detail: s.loc.Reason(err),
+				})
+				continue
+			}
+			bare.WorkspacePrefix = now.WorkspacePrefix
+			candidate.Second = bare
+		}
+		answer.Runtimes = append(answer.Runtimes, candidate)
+	}
+	probe.Finding = answer
+	return probe, true
+}
+
+func addProjectedRuntimes(draft *any, current *core.Config, probe wiretypes.MachineRuntimeProbe) ([]string, error) {
 	answered, ok := probe.Finding.(wiretypes.MachineFindingAnswered)
 	if !ok {
 		return nil, nil
 	}
-	probed := probe.Machine
-	if now, ok := current.Machines[probe.MachineID].(core.MachineSsh); ok {
-		if asked, ok := probed.(core.MachineSsh); ok && core.SSHConnectionEqual(now.SSH, asked.SSH) {
-			probed = now
-		}
-	}
-	runtimes := answered.Runtimes
-	additions := current.MachineRuntimeAdditions(probe.MachineID, probed,
+	additions := current.MachineRuntimeAdditions(probe.MachineID, probe.Machine,
 		func(yield func(string, core.TargetTemplate) bool) {
-			for _, runtime := range runtimes {
+			for _, runtime := range answered.Runtimes {
 				if !yield(runtime.First, runtime.Second) {
 					return
 				}
@@ -156,6 +199,8 @@ func (s SettingsText) DescribeMachineAnswer(name string, finding wiretypes.Machi
 		var answer MachineAnswer
 		list := strings.Join(runtimes, ", ")
 		switch {
+		case list == "" && len(finding.Runtimes) != 0:
+			answer = MachineAnswer{Headline: s.loc.F("%s answered. No usable runtime is configured. Check the settings and test again.", name), Warning: true}
 		case list == "":
 			answer = MachineAnswer{Headline: s.loc.F("%s answered, but nothing on it can run a session.", name), Warning: true}
 		case added:

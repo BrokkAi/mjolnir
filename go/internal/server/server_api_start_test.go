@@ -925,8 +925,7 @@ func TestDirectoryStartRefusesOnlyADirectoryTheCallerCanChange(t *testing.T) {
 	}
 }
 
-// Integration: the API chooses the controller-side fetch remote, then uses
-// the canonical project identifier returned by the controller.
+// The API passes the sanitized remote with the directory for admission.
 func TestIsolatedDirectoryStartUsesTheDiscoveredProjectAndReportsRemovedCredentials(t *testing.T) {
 	repository := t.TempDir()
 	git := func(args ...string) {
@@ -985,24 +984,13 @@ func TestIsolatedDirectoryStartUsesTheDiscoveredProjectAndReportsRemovedCredenti
 			headers := map[string]string{"Authorization": apiBearer["Authorization"], "Accept-Language": language}
 			return postJSON(app, "/api/v1/sessions", headers, string(encoded))
 		})
-		bundle := receiveCall(t, server.bundles, "the bundle request")
-		if !bundle.Discovered {
-			t.Fatal("the project was not discovered")
-		}
-		if bundle.Source != "https://gitlab.example/team/hel.git" {
-			t.Fatalf("source = %q", bundle.Source)
-		}
-		bundle.Reply.Send(InnerOk[CreateBundleResponse, BundleFailure](CreateBundleResponse{BundleID: "hel"}))
 		forwarded := receiveAction(t, server.actions)
 		action := requireNewAction(t, forwarded)
-		if !action.GitURLCredentialsRemoved {
-			t.Fatal("missing credential removal from discovery")
+		if !action.GitURLCredentialsRemoved || action.DiscoveredSource != "https://gitlab.example/team/hel.git" {
+			t.Fatalf("discovery = %q, removed = %v", action.DiscoveredSource, action.GitURLCredentialsRemoved)
 		}
-		if action.BundleID != "hel" {
-			t.Fatalf("bundle = %q, want hel", action.BundleID)
-		}
-		if action.ProjectDirectory != nil {
-			t.Fatalf("project_directory = %q, want none", *action.ProjectDirectory)
+		if !action.DirectoryLaunch || action.BundleID != "" || action.ProjectDirectory == nil || *action.ProjectDirectory != repository {
+			t.Fatal("discovery must forward the original directory without saving a bundle")
 		}
 		forwarded.Reply.Send(ActionOutcomeAccepted{ID: ptr("s1"), Notices: []l10n.Message{core.NoReviewersReviewOff(), core.GitURLCredentialsRemoved()}})
 		answered := response.Await(t)

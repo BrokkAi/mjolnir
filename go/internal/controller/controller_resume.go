@@ -921,6 +921,20 @@ func (c *Controller) preflightRepositorySourcesWithSource(sessionID string, targ
 	if err != nil {
 		return nil, err
 	}
+	if err := validateArchiveOriginDeltas(&manifest, checkout.ManagedWorktree(), mirrorTarget(&c.Config, targetID), executor); err != nil {
+		return nil, err
+	}
+	return c.preflightVerifiedRepositorySources(
+		sessionID,
+		resumeRepositoryBundles{checkpointSHA256: legacyKey, repositories: repositories},
+		nil,
+		plan != client.ResumePlanWorkspaceToRaw,
+		githubToken,
+		executor,
+	)
+}
+
+func validateArchiveOriginDeltas(manifest *core.ArchiveManifest, worktree *core.ManagedWorktree, destination core.ManagedWorktreeTarget, executor core.CommandExecutor) error {
 	// The destination checks the delta's prerequisites after cloning the
 	// archived origin, which may only be reachable from that target.
 	for index := range manifest.Repositories {
@@ -931,21 +945,14 @@ func (c *Controller) preflightRepositorySourcesWithSource(sessionID string, targ
 		if err := validateSnapshotOrigin(
 			snapshotOriginConfigured{value: *delta.OriginURL, objectFormat: delta.ObjectFormat},
 			delta.Prerequisites,
-			checkout.ManagedWorktree(),
-			mirrorTarget(&c.Config, targetID),
+			worktree,
+			destination,
 			executor,
 		); err != nil {
-			return nil, err
+			return err
 		}
 	}
-	return c.preflightVerifiedRepositorySources(
-		sessionID,
-		resumeRepositoryBundles{checkpointSHA256: legacyKey, repositories: repositories},
-		nil,
-		plan != client.ResumePlanWorkspaceToRaw,
-		githubToken,
-		executor,
-	)
+	return nil
 }
 
 // Nested in `preflight_repository_sources_with_source` in Rust.

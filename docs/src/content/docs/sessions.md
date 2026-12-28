@@ -79,7 +79,9 @@ offer this choice. Opening an empty workspace does not create a session.
 
 Provisioning runs in the background. The new row appears immediately in Sessions, its status changes as each launch stage completes, and a failure remains visible with useful diagnostics. `prefix+shift+c` cancels an in-flight launch without blocking the rest of the dashboard.
 
-Per-session CPU, memory, and attachment choices live in Mjolnir's state database, not `config.toml`. Container settings use the same allocation as New, Resume, and Move: whole CPUs and memory in GiB. Saving validates the size; host admission runs when the next container is created. A running container continues to count at its applied size until then. To edit them later, open the command palette (`prefix+:`) → **Container settings**. For a running or parked session whose workspace can be kept, Mjolnir offers to replace the container now, and saves the edits when you confirm. Otherwise it saves the edits for the next container.
+Mjolnir saves each session's CPU, memory, and attached directories in its state database. To edit them, open the command palette (`prefix+:`) and choose **Container settings**. Enter whole CPUs and memory in GiB.
+
+If you change only the size, Mjolnir can update the session's own Podman or Docker container without waking a parked worker. Clearing an override restores the target's default size. Removing limits entirely or changing attached directories may require you to confirm a replacement. If the session has no container, the settings apply on its next creation. Host capacity counts the applied size.
 
 ## Work, queue, and cancel
 

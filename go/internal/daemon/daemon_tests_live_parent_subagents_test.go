@@ -769,7 +769,7 @@ func TestDiscardIntentRecoversWithoutCheckpointingAndReconcilesChildren(t *testi
 	}
 	recovery := parent.channels.Control.SessionGate
 	upgrades := WorkerUpgradeCoordinatorSpawn(parent.channels.Control, recovery)
-	restarted := runtimeStateNewWithControllerLoader(parent.channels.Control, durable, recovery, upgrades.Observer(), nil, controller.ControllerLoad)
+	restarted := runtimeStateNewWithControllerLoader(parent.channels.Control, durable, recovery, upgrades.Observer(), controller.ControllerLoad)
 	_, recoveryErr := restarted.recoverSuspension(liveTimeout(t, 60*time.Second), core.LatchRelaySession, nil)
 	liveMust(t, recoveryErr)
 	restoredState := liveStoredState(t)

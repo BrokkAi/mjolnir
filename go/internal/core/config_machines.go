@@ -304,6 +304,21 @@ func validateMachines(machines map[MachineID]Machine) error {
 	return nil
 }
 
+// WorkspacePrefixError explains why bare sessions cannot use this machine's
+// workspace directory. A saved machine can still have such a prefix.
+func (m MachineSsh) WorkspacePrefixError(id MachineID) error {
+	os, prefix := m.SSH.Os, m.WorkspacePrefix
+	if _, ok := WorkspacePrefixForSSH(os, prefix); ok {
+		return nil
+	}
+	if os.IsWindows() {
+		return l10n.NewError(`machine %s: workspace_prefix %s must name a directory below the login's home, such as ~/workspaces, or below the root of a drive, such as C:\workspaces, without ..`,
+			debugString(string(id)), debugString(prefix))
+	}
+	return l10n.NewError("machine %s: workspace_prefix %s must name a directory below the login's home, such as ~/workspaces, or an absolute path below the root, such as /srv/workspaces, without ..",
+		debugString(string(id)), debugString(prefix))
+}
+
 // ValidateEditFrom refuses an edit that turned previous into c when it gives
 // an SSH machine a workspace_prefix no session can use, by the rule that
 // creates sessions. Validate cannot apply that rule, because it also runs on
@@ -314,23 +329,18 @@ func (c Config) ValidateEditFrom(previous Config) error {
 	before, after := storedSSHMachines(previous), storedSSHMachines(c)
 	for _, id := range sortedKeys(after) {
 		now := after[id]
-		os, prefix := now.SSH.Os, now.WorkspacePrefix
-		if _, ok := WorkspacePrefixForSSH(os, prefix); ok {
+		err := now.WorkspacePrefixError(id)
+		if err == nil {
 			continue
 		}
 		was, existed := before[id]
 		if !existed {
 			was, existed = renamedSSHMachine(now.SSH, before, after)
 		}
-		if existed && was.SSH.Os == os && was.WorkspacePrefix == prefix {
+		if existed && was.SSH.Os == now.SSH.Os && was.WorkspacePrefix == now.WorkspacePrefix {
 			continue
 		}
-		if os.IsWindows() {
-			return l10n.NewError(`machine %s: workspace_prefix %s must name a directory below the login's home, such as ~/workspaces, or below the root of a drive, such as C:\workspaces, without ..`,
-				debugString(string(id)), debugString(prefix))
-		}
-		return l10n.NewError("machine %s: workspace_prefix %s must name a directory below the login's home, such as ~/workspaces, or an absolute path below the root, such as /srv/workspaces, without ..",
-			debugString(string(id)), debugString(prefix))
+		return err
 	}
 	return nil
 }

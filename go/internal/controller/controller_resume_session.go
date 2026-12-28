@@ -1188,6 +1188,7 @@ func (c *Controller) resumeSessionWithOriginUnderPermit(ctx context.Context, ses
 	// "remember this size" choice does, and a resumed size is often
 	// inherited or a default.
 	if err := store.AcceptResumedSession(c.State.Sessions.GetShared(sessionID), &requests); err != nil {
+		*c.State.Sessions.GetMut(sessionID) = previous
 		return none, err
 	}
 	if requests.RebindWorkspaceID != nil {

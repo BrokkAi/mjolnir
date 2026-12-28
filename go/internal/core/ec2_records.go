@@ -18,6 +18,8 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 )
 
 // Ec2RecordsDir is the directory holding one `<operation>/resources.json`
@@ -324,4 +326,39 @@ func ec2ComponentsPath(components []string) string {
 		return "/" + strings.Join(components[1:], string(filepath.Separator))
 	}
 	return strings.Join(components, string(filepath.Separator))
+}
+
+func Ec2RuntimeOperation(runtime *TargetRuntimeSettings) string {
+	if runtime != nil {
+		if ssh, ok := runtime.Connection.(TargetConnectionSsh); ok {
+			op, _ := Ec2OperationOf(ssh.SSH)
+			return op
+		}
+	}
+	return ""
+}
+
+func (c *Config) Ec2TargetOperation(targetTemplateID string) string {
+	if t := c.Targets[targetTemplateID]; t != nil {
+		if ssh := t.SSHConnection(); ssh != nil {
+			op, _ := Ec2OperationOf(*ssh)
+			return op
+		}
+	}
+	return ""
+}
+
+func Ec2ReplacingRefusal(target string) error {
+	return RefusalPreconditionMsg(l10n.Msg("EC2 host replacement for target %s is in progress; retry shortly or choose another target", target))
+}
+
+func Ec2DestroyingRefusal(target string) error {
+	if target == "" {
+		return RefusalPreconditionf("EC2 host is being destroyed; choose another target.").Final()
+	}
+	return RefusalPreconditionf("EC2 host %s is being destroyed; choose another target.", target).Final()
+}
+
+func Ec2TerminatedRefusal(target string) Refusal {
+	return RefusalPreconditionf("target %s EC2 Spot host was terminated or replaced; choose another target such as localhost", target).Final()
 }

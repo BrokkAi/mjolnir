@@ -61,7 +61,7 @@ func bubbleRuntimeStateLoading(t *testing.T, loaded controller.Controller, loade
 	t.Cleanup(remote.Shutdown.Close)
 	recovery := remote.Control.SessionGate
 	upgrades := WorkerUpgradeCoordinatorSpawn(remote.Control, recovery)
-	state := runtimeStateNewWithControllerLoader(remote.Control, loaded, recovery, upgrades.Observer(), nil, loader)
+	state := runtimeStateNewWithControllerLoader(remote.Control, loaded, recovery, upgrades.Observer(), loader)
 	t.Cleanup(func() {
 		ctx, cancel := context.WithTimeout(context.Background(), watchdogTestBound)
 		defer cancel()

@@ -43,7 +43,7 @@ func TestDelegationCompletesWithWebDisabledAndDashboardUnconsumed(t *testing.T) 
 	requireNoError(t, err)
 	ctl.Config.Phone.Enabled = false
 	clear(ctl.Config.Profiles)
-	state := runtimeStateNewWithControllerLoader(manager.Control, ctl, recovery, upgrades.Observer(), nil, controller.ControllerLoad)
+	state := runtimeStateNewWithControllerLoader(manager.Control, ctl, recovery, upgrades.Observer(), controller.ControllerLoad)
 	stop, cancel := context.WithCancel(ctx)
 	defer cancel()
 	_, task := delegationSpawn(state, manager.Control, *observations, stop)

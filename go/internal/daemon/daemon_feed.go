@@ -774,7 +774,7 @@ func (r *RuntimeState) captureRuntime() (wiretypes.RuntimeCursor, error) {
 			},
 			browser:       browser,
 			nativeOwners:  native,
-			committed:     owner.committedSnapshot(),
+			committed:     committed,
 			capacityHosts: capacityHosts,
 		}, nil
 	})
@@ -817,9 +817,10 @@ func (r *RuntimeState) captureRuntime() (wiretypes.RuntimeCursor, error) {
 	}
 	var availabilityReport *setup.AvailabilityReport
 	r.availabilityField.With(func(state *availability) { availabilityReport = state.report })
-	workspaces := r.workspaces().Borrow()
-	full.Metadata.Workspaces = workspaces.Workspaces
-	full.Metadata.DefaultWorkspaceExists = workspaces.DefaultWorkspaceExists
+	if committed != nil {
+		full.Metadata.Workspaces = committed.Workspaces.Workspaces
+		full.Metadata.DefaultWorkspaceExists = committed.Workspaces.DefaultWorkspaceExists
+	}
 	full.Metadata.Reviews = reviews
 	r.notices.With(func(notices *[]surfaceNotice) {
 		full.Metadata.Notices = make([]wiretypes.RuntimeNotice, 0, len(*notices))
@@ -1068,12 +1069,12 @@ func filterDismissedWorkComplete(open map[string]core.WorkCompleteNotice, activi
 }
 
 // sessionDecisionVisibilityChanges is the sessions that were added or
-// removed or changed state, archival, or mute settings: what decides whether
+// removed or changed state or archival status: what decides whether
 // their open cards are shown.
 func sessionDecisionVisibilityChanges(before, after core.SnapshotMap[string, core.SessionRecord]) []string {
 	var changed []string
 	for id := range before.Changes(after, func(a, b *core.SessionRecord) bool {
-		return a.State == b.State && a.Archived == b.Archived && a.NotificationsIgnored == b.NotificationsIgnored
+		return a.State == b.State && a.Archived == b.Archived
 	}) {
 		changed = append(changed, id)
 	}
@@ -1132,10 +1133,8 @@ func (i *decisionCardIndex) reconcile(raw *core.DecisionCard, records core.Snaps
 		i.visible.Remove(raw.DecisionID)
 		return
 	}
-	card := *raw
-	card.HiddenInPriority = record.NotificationsIgnored && !card.IsReviewCheckin()
-	if held := i.visible.GetShared(card.DecisionID); held == nil || !server.DecisionCardWireEqual(held, &card) {
-		i.visible.Insert(card.DecisionID, card)
+	if held := i.visible.GetShared(raw.DecisionID); held == nil || !server.DecisionCardWireEqual(held, raw) {
+		i.visible.Insert(raw.DecisionID, *raw)
 	}
 }
 
