@@ -96,7 +96,7 @@ func (r *RuntimeState) DestroyRecovery(ctx context.Context, request client.Destr
 	if err := ensureNoActiveLifecycle(r); err != nil {
 		return core.RecoveryDestroyOutcome{}, err
 	}
-	admission, err := r.sessionGateField.EnterForeground(ctx, request.SessionID, "destroy recovered environment", core.LifecycleOriginPerson, new(atomic.Bool), &core.ProcessExecutor{})
+	admission, err := r.sessionGateField.EnterForegroundWithProgress(ctx, request.SessionID, "destroy recovered environment", nil, r.sessionWait(request.SessionID))
 	if err != nil {
 		return core.RecoveryDestroyOutcome{}, err
 	}

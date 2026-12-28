@@ -3433,12 +3433,25 @@ func doctorCatalogs(ctx context.Context, config *core.Config) setup.Catalogs {
 	return setup.CatalogsRead{Value: catalogs}
 }
 
+type doctorSmokeExecutor struct{ core.ProcessExecutor }
+
+func (doctorSmokeExecutor) NotifyNotice(notice string) {
+	emitTerminalNotice(notice)
+}
+
 // doctor runs `mj doctor`'s prerequisite checks and reports them.
 func doctor(ctx context.Context, args doctorArgs) error {
 	if args.json {
 		speakEnglish()
 	}
-	checks := setup.RunCurrent(setup.DoctorOptions{Smoke: args.smoke})
+	var executor core.CommandExecutor
+	if args.smoke {
+		// A multi-gigabyte image pull can legitimately outlast the probe timeout.
+		executor = doctorSmokeExecutor{}
+	} else {
+		executor = setup.ProbeExecutor()
+	}
+	checks := setup.RunWith(executor, targets.CurrentApplePlatform(executor), setup.DoctorOptions{Smoke: args.smoke})
 	// An unreadable configuration is already reported by the checks above.
 	if config, err := core.ConfigLoadFrom(core.ConfigPath()); err == nil {
 		catalogs := doctorCatalogs(ctx, &config)

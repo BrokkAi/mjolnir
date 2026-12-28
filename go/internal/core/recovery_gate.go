@@ -17,7 +17,6 @@ import (
 	"fmt"
 	"log/slog"
 	"slices"
-	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -213,9 +212,13 @@ func (r *RecoveryRefusal) EnglishHolders() []string {
 
 // HolderWords names the operations present when admission was refused.
 func (r *RecoveryRefusal) HolderWords() l10n.Message {
+	return holderWords(r.Holders)
+}
+
+func holderWords(holders []l10n.Text) l10n.Message {
 	var first []any
 	var last l10n.Message
-	for _, label := range r.Holders {
+	for _, label := range holders {
 		if label == "" {
 			continue
 		}
@@ -665,7 +668,17 @@ func (g *RecoveryGate) reserveLocked(sessionID string, label l10n.Text, kind res
 // EnterForeground waits for the session's background holders to stop,
 // preempting them, and holds the session for a foreground lifecycle.
 func (g *RecoveryGate) EnterForeground(ctx context.Context, sessionID string, label l10n.Text, _ LifecycleOrigin, cancelled *atomic.Bool, notices recoveryNotices) (*ForegroundAdmission, error) {
-	return g.enter(ctx, sessionID, label, cancelled, notices, reservationForeground)
+	return g.EnterForegroundWithProgress(ctx, sessionID, label, func() bool {
+		return cancelled.Load() || notices.CancellationRequested()
+	}, func(blocker l10n.Message) {
+		notices.NotifyNotice(l10n.Msg("Waiting for %s", blocker).English())
+	})
+}
+
+// EnterForegroundWithProgress reports the blocker separately for surfaces
+// that supply their own waiting message.
+func (g *RecoveryGate) EnterForegroundWithProgress(ctx context.Context, sessionID string, label l10n.Text, cancelled func() bool, waiting func(l10n.Message)) (*ForegroundAdmission, error) {
+	return g.enter(ctx, sessionID, label, cancelled, waiting, reservationForeground)
 }
 
 // TryEnterForeground claims a foreground admission without waiting or
@@ -691,21 +704,21 @@ func (g *RecoveryGate) TryEnterForeground(sessionID string, label l10n.Text, _ L
 // share the session with foreground lifecycles, whose worker actions already
 // cancel or refuse overlapping review capture/selection requests. Fails
 // only when ctx ends.
-func (g *RecoveryGate) ReserveWhenIdle(ctx context.Context, sessionID string) (*RecoveryReservation, error) {
-	admission, err := g.enter(ctx, sessionID, "turn review", new(atomic.Bool), ProcessExecutor{}, reservationReview)
+func (g *RecoveryGate) ReserveWhenIdle(ctx context.Context, sessionID string, waiting func(l10n.Message)) (*RecoveryReservation, error) {
+	admission, err := g.enter(ctx, sessionID, "turn review", nil, waiting, reservationReview)
 	if err != nil {
 		return nil, err
 	}
 	return &RecoveryReservation{admission: admission}, nil
 }
 
-func (g *RecoveryGate) enter(ctx context.Context, sessionID string, label l10n.Text, cancelled *atomic.Bool, notices recoveryNotices, kind reservationKind) (*ForegroundAdmission, error) {
+func (g *RecoveryGate) enter(ctx context.Context, sessionID string, label l10n.Text, cancelled func() bool, waiting func(l10n.Message), kind reservationKind) (*ForegroundAdmission, error) {
 	var admission *ForegroundAdmission
-	var previous []string
+	var previous []l10n.Text
 	ticker := time.NewTicker(recoveryCancellationPoll)
 	defer ticker.Stop()
 	for {
-		if cancelled.Load() || notices.CancellationRequested() {
+		if cancelled != nil && cancelled() {
 			admission.Release()
 			return nil, fmt.Errorf("%w while waiting for session admission", ErrOperationCancelled)
 		}
@@ -731,14 +744,14 @@ func (g *RecoveryGate) enter(ctx context.Context, sessionID string, label l10n.T
 				}
 			}
 		}
-		holders := []string{}
+		var holders []l10n.Text
 		for _, holder := range state.busy[sessionID] {
-			holders = append(holders, holder.claim().Label())
+			holders = append(holders, holder.claim().labelText())
 		}
 		if admission == nil {
 			for _, holder := range state.reservations[sessionID] {
 				if !kind.runsBeside(holder.kind) {
-					holders = append(holders, string(holder.identity.label))
+					holders = append(holders, holder.identity.label)
 				}
 			}
 		}
@@ -746,8 +759,8 @@ func (g *RecoveryGate) enter(ctx context.Context, sessionID string, label l10n.T
 		if len(holders) == 0 && admission != nil {
 			return admission, nil
 		}
-		if !slices.Equal(holders, previous) {
-			notices.NotifyNotice(fmt.Sprintf("Waiting for %s to stop", strings.Join(holders, " and ")))
+		if waiting != nil && !slices.Equal(holders, previous) {
+			waiting(l10n.Msg("%s to stop", holderWords(holders)))
 			previous = holders
 		}
 		select {

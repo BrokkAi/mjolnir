@@ -562,16 +562,9 @@ func (c *Controller) validateResumeWorker(session *core.SessionRecord, targetID 
 // the Move's own transfer may resume into its destination while held.
 func ValidateResumeMove(move *core.MoveOperation) error {
 	if move != nil && move.HoldsSourceEnvironment() {
-		return UnfinishedMoveResumeRefusal()
+		return core.MoveEnvironmentHeldRefusal()
 	}
 	return nil
-}
-
-// UnfinishedMoveResumeRefusal is the answer for a session whose cross-target
-// Move has not finished and still holds its environment: only a retry of
-// that Move recovers it (core.MoveOperation.HoldsSourceEnvironment).
-func UnfinishedMoveResumeRefusal() core.Refusal {
-	return core.RefusalPreconditionf("Retry Move to recover this session.").Final()
 }
 
 func (c *Controller) preflightRepositorySources(sessionID string, targetID string, githubToken core.GithubTokenSource, scope restoreScope, observeCheckout func() resumeObservation, executor core.CommandExecutor) (core.ResumeRepositorySourcePreflight, error) {

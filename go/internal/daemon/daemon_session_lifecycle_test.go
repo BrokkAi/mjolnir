@@ -185,3 +185,27 @@ func TestUnavailableLifecycleObservationCrossesTheWireAsATypedError(t *testing.T
 	}
 	api.Stop(t)
 }
+
+func TestSuspendRefusalCodeSurvivesLifecycleWaitOverHTTP(t *testing.T) {
+	ctx := t.Context()
+	state := lifecycleTestState(t)
+	const message = "Managed checkout is missing"
+	started, err := state.admitPreparedLifecycle(ctx, "failed-suspend", lifecycleKindSuspend,
+		lifecycleStartRequest("selected-checkpoint", nil, nil), nil,
+		func(context.Context, *RuntimeState, string, LifecycleControl, core.SessionAdmission) (daemonLifecycleResult, error) {
+			return nil, core.RefusalPrecondition(message).WithCode(core.SuspendBlockerMissingManagedCheckout).Final()
+		})
+	if err != nil {
+		t.Fatal(err)
+	}
+	api := startTestDashboardHTTPAPI(t, state)
+	defer api.Stop(t)
+	completion, err := api.HTTP.WaitSessionLifecycle(ctx, started.receipt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	failure, ok := completion.(client.LifecycleCompletionLifecycleFailed)
+	if !ok || failure.Code != core.SuspendBlockerMissingManagedCheckout || !strings.Contains(failure.Detail, message) {
+		t.Fatalf("completion = %#v, want the missing checkout refusal and its public detail", completion)
+	}
+}
