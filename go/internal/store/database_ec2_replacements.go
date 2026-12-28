@@ -576,7 +576,7 @@ func commitEc2FenceGroup(tx *Transaction, input Ec2HostFenceGroupCommit, replace
 		if err != nil || (move != nil && !move.IsResolved()) {
 			return skip, err
 		}
-		upgrade, err := containerUpgradeOwnsTargetWith(tx, session.ID)
+		upgrade, err := containerUpgradeRecordedWith(tx, session.ID)
 		if err != nil || upgrade {
 			return skip, err
 		}

@@ -474,11 +474,14 @@ func recoverWorkerWithAdmission(ctx context.Context, plan sessiontypes.WorkerRec
 		if !eligible || MoveOwnsSession(id) {
 			return WorkerRecoveryOutcome{Kind: WorkerRecoveryOutcomeKindSuppressed}, nil
 		}
-		upgradeOwns, err := store.ContainerUpgradeOwnsTarget(id)
+		// A committed container upgrade owns the container and the worker it
+		// starts. One that has not committed has touched neither, so this
+		// worker's exit is recovery's, and the commit waits for this session.
+		replacing, err := store.ContainerReplacementCommitted(id)
 		if err != nil {
 			return WorkerRecoveryOutcome{}, err
 		}
-		if upgradeOwns {
+		if replacing {
 			return WorkerRecoveryOutcome{Kind: WorkerRecoveryOutcomeKindSuppressed}, nil
 		}
 		state := session.State

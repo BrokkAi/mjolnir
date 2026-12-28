@@ -217,10 +217,18 @@ func (r *RuntimeState) missingTargetRecord(sessionID string, view *client.Manage
 
 // lifecycleOwnsPlacement is whether a running lifecycle operation, or a
 // container upgrade that will restart the session, owns the session's
-// placement, so no observation may record its loss.
+// placement, so no observation may record its loss. A container upgrade owns
+// it only once it has committed: before that it has not touched the
+// container, and a pending upgrade can wait for a long time.
 func (r *runtimeStateOwner) lifecycleOwnsPlacement(sessionID string) bool {
 	active, ok := r.lifecycle[sessionID]
-	return ok && (active.isRunning() || (active.kind == lifecycleKindUpgradeContainer && active.restartIntent != nil))
+	if !ok {
+		return false
+	}
+	if active.kind == lifecycleKindUpgradeContainer {
+		return (active.isRunning() || active.restartIntent != nil) && active.control.isCommitted()
+	}
+	return active.isRunning()
 }
 
 // checkoutReadFailed is whether a read of a session's checkout ran into its

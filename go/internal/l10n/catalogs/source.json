@@ -20154,6 +20154,11 @@
         "internal/client/settings_schema.go"
       ]
     },
+    "The agent's worker is not running, so the container was not upgraded. Cancel this upgrade and wait for Mjolnir to reconnect the agent, or Resume the session if it failed. Then upgrade the container again.": {
+      "in": [
+        "internal/controller/controller_container_upgrade.go"
+      ]
+    },
     "The archived origin cannot identify the project, so this checkout cannot move to another target.": {
       "in": [
         "internal/controller/controller_worktree.go"
@@ -20309,6 +20314,11 @@
     "The container size change could not be confirmed. Save the settings again.": {
       "in": [
         "internal/daemon/daemon_container_upgrade.go"
+      ]
+    },
+    "The container this session shares with session %s is being upgraded. Retry when that upgrade finishes. If it failed, retry it from session %s, or destroy that session.": {
+      "in": [
+        "internal/store/database_session_restart.go"
       ]
     },
     "The container upgrade changed while this request waited. Retry the upgrade.": {
@@ -20651,6 +20661,11 @@
     "The original checkout was lost with its host. Restored captured Git, including any captured tracked edits; untracked files and submodule changes were not captured.": {
       "in": [
         "internal/controller/controller_resume_session.go"
+      ]
+    },
+    "The original container or its workspace is unavailable, so Mjolnir could not upgrade it. Cancel this upgrade.": {
+      "in": [
+        "internal/store/database_session_restart.go"
       ]
     },
     "The pane to resize": {
