@@ -85,6 +85,14 @@ func scoped[T any](checkout CheckoutKey, value T) Scoped[T] {
 	return Scoped[T]{Checkout: checkout, Value: value}
 }
 
+func scopePaths(key CheckoutKey, paths []string) []Scoped[string] {
+	result := make([]Scoped[string], len(paths))
+	for i, path := range paths {
+		result[i] = scoped(key, path)
+	}
+	return result
+}
+
 // nestedCheckoutKey names the checkout at path inside parent. A checkout path
 // is a wire value with forward slashes on every host: a controller on another
 // system reads it, and CheckoutKey.DisplayPath joins it with a slash.
@@ -772,7 +780,12 @@ func (r SnapshotRefusedIntentToAdd) Error() string {
 
 func (r SnapshotRefusedHiddenTrackedEdits) Error() string {
 	return snapshotGroupedPathsError(r, func(names, directory, args string) string {
-		return fmt.Sprintf("%s have skip-worktree or assume-unchanged flags; run `git%s update-index --no-skip-worktree -- %s` then `git%s update-index --no-assume-unchanged -- %s`", names, directory, args, directory, args)
+		return fmt.Sprintf("Git flags (skip-worktree or assume-unchanged) can hide changes to %[1]s. "+
+			"If using sparse checkout, first run `git%[2]s sparse-checkout disable` to populate omitted files. "+
+			"For each listed file still missing that you want to keep, run `git%[2]s checkout-index --ignore-skip-worktree-bits -- FILE` to restore it from the index. "+
+			"Stop if a wanted file is still missing. Remaining missing files will count as deletions. "+
+			"Run `git%[2]s update-index --no-skip-worktree -- %[3]s` then `git%[2]s update-index --no-assume-unchanged -- %[3]s`. "+
+			"Check `git%[2]s status --short` before retrying.", names, directory, args)
 	})
 }
 
@@ -3786,10 +3799,6 @@ func inPlaceOnlyInventory(runner GitCommandRunner, checkout string, key Checkout
 	if err != nil {
 		return WorkspaceInventory{}, err
 	}
-	hiddenEdits := make([]Scoped[string], 0, len(hidden))
-	for _, path := range hidden {
-		hiddenEdits = append(hiddenEdits, scoped(key, path))
-	}
 	return WorkspaceInventory{
 		Notices:            []string{rawNotice},
 		sourceDirectory:    checkout,
@@ -3799,7 +3808,7 @@ func inPlaceOnlyInventory(runner GitCommandRunner, checkout string, key Checkout
 		ObservedOrigin:     nil,
 		Operation:          operation,
 		Raw:                true,
-		HiddenTrackedEdits: hiddenEdits,
+		HiddenTrackedEdits: scopePaths(key, hidden),
 	}, nil
 }
 
@@ -5719,10 +5728,6 @@ func inventoryCollect(runner GitCommandRunner, checkout string, raw bool, nested
 		}
 		originMissing = output.Status != 0
 	}
-	hiddenEdits := []Scoped[string]{}
-	for _, path := range hidden {
-		hiddenEdits = append(hiddenEdits, scoped(key, path))
-	}
 	var observedOrigin *string
 	if originOverride != nil {
 		recorded, err := recordedOrigin(checkout, *originOverride)
@@ -5751,7 +5756,7 @@ func inventoryCollect(runner GitCommandRunner, checkout string, raw bool, nested
 		OriginMissing:                  originMissing,
 		ObservedOrigin:                 observedOrigin,
 		IntentToAdd:                    intent,
-		HiddenTrackedEdits:             hiddenEdits,
+		HiddenTrackedEdits:             scopePaths(key, hidden),
 		Operation:                      operation,
 		Raw:                            raw,
 		RemoteRefsStale:                submodules.remoteRefsStale,
