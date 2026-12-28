@@ -634,10 +634,7 @@ func TestStartupRestartReusesTheDurableCommandIdentityAfterALostReply(t *testing
 	})
 }
 
-// A prompt the worker refuses outright was never accepted, so it goes back
-// to the composer with a notice and the queue moves on, instead of retrying
-// something that will be refused again.
-func TestADefinitelyRefusedStartupPromptReturnsToTheDraft(t *testing.T) {
+func TestADefinitelyRefusedStartupPromptBecomesADetachedDraft(t *testing.T) {
 	if !startupPromptTestStore(t) {
 		return
 	}
@@ -670,7 +667,7 @@ func TestADefinitelyRefusedStartupPromptReturnsToTheDraft(t *testing.T) {
 		}
 		answerStartupSubmit(t, notice.Reply, replyAccepted(10))
 	}
-	if len(recorded) != 1 || !strings.Contains(recorded[0], "returned to your draft") {
+	if len(recorded) != 1 || recorded[0] != detachedStartupNotice {
 		t.Fatalf("recorded notices %q, want the refusal's", recorded)
 	}
 
@@ -678,12 +675,13 @@ func TestADefinitelyRefusedStartupPromptReturnsToTheDraft(t *testing.T) {
 		return len(loadedStartupDeliveries(t)) == 0
 	})
 	waitForSessionDraftToMatchStore(t, state, "session-1")
-	if draft := sessionDraftInput(t, state); draft != "refused prompt" {
-		t.Fatalf("draft = %q, want %q", draft, "refused prompt")
+	checkDetachedStartupDrafts(t, "session-1", "refused prompt")
+	if draft := sessionDraftInput(t, state); draft != "" {
+		t.Fatalf("session draft = %q, want empty", draft)
 	}
 	explained := false
 	for _, notice := range noticeTexts(state) {
-		if strings.Contains(notice, "returned to your draft") {
+		if strings.Contains(notice, "choose Drafts") && strings.Contains(notice, "the harness refused the prompt") {
 			explained = true
 		}
 	}

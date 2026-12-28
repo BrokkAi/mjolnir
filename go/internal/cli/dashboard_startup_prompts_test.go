@@ -118,7 +118,7 @@ func standbyDraft(t *testing.T, dashboard *tui.DashboardState, sessionID string)
 	return draft
 }
 
-func TestDurableRefusalsRestoreImagesOnceWithoutDuplicatingRecalledInput(t *testing.T) {
+func TestDurableStartupReceiptsSettleWithoutRestoringLocalCopies(t *testing.T) {
 	config := core.DefaultConfig()
 	dashboard := tui.NewDashboardState(config, core.NewStateState(), map[string]wiretypes.ProfileQuota{})
 	reference, err := core.NewAttachmentRef([]byte("\x89PNG\r\n\x1a\ninstalled"), "image/png", 2, 2)
@@ -203,7 +203,7 @@ func TestDurableRefusalsRestoreImagesOnceWithoutDuplicatingRecalledInput(t *test
 		t.Fatal("the accepted prompt must settle")
 	}
 
-	// Reopen the actual backend recovery representation: receipt
+	// Reopen the historical merged draft: receipt
 	// consumption and payload merge happen atomically, so terminal polling
 	// cannot append A twice.
 	withoutReceipt, err := core.RemoveStartupReceipt(saved, prompt.CommandID)
@@ -278,15 +278,8 @@ func TestDurableRefusalsRestoreImagesOnceWithoutDuplicatingRecalledInput(t *test
 	if got := standbyDraft(t, dashboard, "session"); got != recovered {
 		t.Fatalf("second refusal changed the draft to %q", got)
 	}
-	decoded, err := chat.PromptPayloadDecodeDraft(recovered)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if decoded.Text != "newer text\n\noriginal [image 1]" {
-		t.Fatalf("recovered text = %q", decoded.Text)
-	}
-	if len(decoded.Images) != 1 {
-		t.Fatalf("recovered images = %d", len(decoded.Images))
+	if recovered != "newer text" {
+		t.Fatalf("historical refusal changed the local draft to %q", recovered)
 	}
 	if previews := dashboard.StandbyStartupPrompts("session"); len(previews) != 0 {
 		t.Fatalf("startup previews = %#v", previews)
@@ -322,111 +315,149 @@ func TestDurableRefusalsRestoreImagesOnceWithoutDuplicatingRecalledInput(t *test
 	if !promptSettled(&pending, "recalled", recalledPrompt.CommandID) {
 		t.Fatal("the recalled prompt must settle")
 	}
-	// A quick-reply receipt must settle its own line, never restore into or
-	// clear the real conversation's independent composer draft.
-	for _, refused := range []bool{false, true} {
-		for _, cardGone := range []bool{false, true} {
-			for _, occupied := range []bool{false, true} {
-				dashboard := populatedDashboard()
-				dashboard.SetSessionAttentionFor("session-1", core.SessionAttentionImportant)
-				dashboard.SetPriority(nil, &core.PriorityActivity{
-					Incarnation:  "test",
-					Revision:     1,
-					HighWaterSeq: 1,
-					UnreadCount:  1,
-					Items: []core.PriorityItem{{
-						ID:        "reply:session-1:m1",
-						Seq:       1,
-						UnreadSeq: 1,
-						SessionID: "session-1",
-						Kind:      core.PriorityKindFollowUp,
-						Reasons:   []core.PriorityReason{core.PriorityReasonWorkComplete},
-						Actions:   core.PriorityActions{QuickReply: true, Suspend: true, OpenSession: true},
-					}},
-				})
-				notices := chat.NewNotices()
-				dashboard.ShareNotices(notices)
-				if occupied {
-					dashboard.SeedStandbyPrompt("session-1", "Keep the real composer")
-				}
-				dashboard.FocusSessions()
-				// Tab visits the deck after Sessions while Priority is shown.
-				dashboard.ShowPriority()
-				dashboard.HandleKey(pressKey(tea.KeyTab))
-				for _, ch := range "Quick response" {
-					dashboard.HandleKey(tea.KeyPressMsg{Code: ch, Text: string(ch)})
-				}
-				reply, ok := dashboard.HandleKey(pressKey(tea.KeyEnter)).(tui.DashboardActionNotificationReply)
-				if !ok {
-					t.Fatal("quick reply submission")
-				}
-				sessionID, prompt := reply.SessionID, reply.Prompt
-				var pending startupPrompts
-				pending.insertPending(sessionID, prompt.CommandID, waitingPrompt(prompt, nil, false, 0))
-				var outcome wiretypes.StartupPromptOutcome = wiretypes.StartupPromptOutcomeAccepted{}
-				if refused {
-					outcome = wiretypes.StartupPromptOutcomeRefused{
-						EncodedDraft: prompt.Payload.EncodeDraft(),
-						Reason:       "reply rejected",
+}
+
+func TestQuickReplySettlement(t *testing.T) {
+	for _, result := range []string{"accepted", "detached", "merged", "unadmitted"} {
+		t.Run(result, func(t *testing.T) {
+			for _, cardGone := range []bool{false, true} {
+				for _, occupied := range []bool{false, true} {
+					dashboard := populatedDashboard()
+					dashboard.SetSessionAttentionFor("session-1", core.SessionAttentionImportant)
+					dashboard.SetPriority(nil, &core.PriorityActivity{
+						Incarnation:  "test",
+						Revision:     1,
+						HighWaterSeq: 1,
+						UnreadCount:  1,
+						Items: []core.PriorityItem{{
+							ID:        "reply:session-1:m1",
+							Seq:       1,
+							UnreadSeq: 1,
+							SessionID: "session-1",
+							Kind:      core.PriorityKindFollowUp,
+							Reasons:   []core.PriorityReason{core.PriorityReasonWorkComplete},
+							Actions:   core.PriorityActions{QuickReply: true, Suspend: true, OpenSession: true},
+						}},
+					})
+					notices := chat.NewNotices()
+					dashboard.ShareNotices(notices)
+					if occupied {
+						dashboard.SeedStandbyPrompt("session-1", "Keep the real composer")
 					}
-				}
-				if cardGone {
-					dashboard.SetSessionAttentionFor(sessionID, core.SessionAttentionWorking)
-					dashboard.SetPriority(nil, &core.PriorityActivity{Incarnation: "test", Revision: 2, HighWaterSeq: 1})
-				}
-				pending.applyOutcomes(sessionID, map[string]wiretypes.StartupPromptOutcome{prompt.CommandID: outcome}, dashboard, map[string]*chat.ActiveChat{})
-				if !promptSettled(&pending, sessionID, prompt.CommandID) {
-					t.Fatal("the quick reply must settle")
-				}
-				saved, _ := dashboard.StandbyPromptDraft(sessionID)
-				decoded, err := chat.PromptPayloadDecodeDraft(saved)
-				if err != nil {
-					t.Fatal(err)
-				}
-				want := ""
-				switch {
-				case occupied:
-					want = "Keep the real composer"
-				case refused && cardGone:
-					want = "Quick response"
-				}
-				if decoded.Text != want {
-					t.Fatalf("refused=%v cardGone=%v occupied=%v: draft %q, want %q", refused, cardGone, occupied, decoded.Text, want)
-				}
-				if refused {
-					found := false
-					for _, notice := range notices.History() {
-						if notice.Failure && strings.Contains(notice.Text, "Quick reply to ") &&
-							strings.Contains(notice.Text, "reply rejected") && strings.Contains(notice.Text, "Quick response") {
-							found = true
+					dashboard.FocusSessions()
+					// Tab visits the deck after Sessions while Priority is shown.
+					dashboard.ShowPriority()
+					dashboard.HandleKey(pressKey(tea.KeyTab))
+					for _, ch := range "Quick response" {
+						dashboard.HandleKey(tea.KeyPressMsg{Code: ch, Text: string(ch)})
+					}
+					reply, ok := dashboard.HandleKey(pressKey(tea.KeyEnter)).(tui.DashboardActionNotificationReply)
+					if !ok {
+						t.Fatal("quick reply submission")
+					}
+					sessionID, prompt := reply.SessionID, reply.Prompt
+					var pending startupPrompts
+					pending.insertPending(sessionID, prompt.CommandID, waitingPrompt(prompt, nil, false, 0))
+					if cardGone {
+						dashboard.SetSessionAttentionFor(sessionID, core.SessionAttentionWorking)
+						dashboard.SetPriority(nil, &core.PriorityActivity{Incarnation: "test", Revision: 2, HighWaterSeq: 1})
+					}
+					const reason = "reply rejected"
+					var wantNotice string
+					if result == "unadmitted" {
+						answerAdmission(&pending, dashboard, sessionID, prompt, client.DaemonRefusal{Message: reason})
+					} else {
+						var outcome wiretypes.StartupPromptOutcome = wiretypes.StartupPromptOutcomeAccepted{}
+						switch result {
+						case "detached":
+							outcome = wiretypes.StartupPromptOutcomeRefused{Reason: reason}
+							wantNotice = "Queued prompt not sent. To recover it, open Workspaces and choose Drafts: " + reason
+						case "merged":
+							outcome = wiretypes.StartupPromptOutcomeRefused{Reason: reason, EncodedDraft: prompt.Payload.EncodeDraft()}
+							wantNotice = "Queued prompt for session " + dashboard.SessionNoticeTitle(sessionID) + " returned to the draft: " + reason
+						}
+						pending.applyOutcomes(sessionID, map[string]wiretypes.StartupPromptOutcome{prompt.CommandID: outcome}, dashboard, nil)
+					}
+					if !promptSettled(&pending, sessionID, prompt.CommandID) {
+						t.Fatal("the quick reply must settle")
+					}
+					saved, _ := dashboard.StandbyPromptDraft(sessionID)
+					decoded, err := chat.PromptPayloadDecodeDraft(saved)
+					if err != nil {
+						t.Fatal(err)
+					}
+					want := ""
+					switch {
+					case occupied:
+						want = "Keep the real composer"
+					case result == "unadmitted" && cardGone:
+						want = "Quick response"
+					}
+					if decoded.Text != want {
+						t.Fatalf("cardGone=%v occupied=%v: draft %q, want %q", cardGone, occupied, decoded.Text, want)
+					}
+					history := notices.History()
+					if result == "unadmitted" {
+						if len(history) == 0 || !history[0].Failure || !strings.Contains(history[0].Text, reason) || !strings.Contains(history[0].Text, "Quick response") {
+							t.Fatalf("missing unsent reply in failure notice: %#v", history)
+						}
+					} else if wantNotice != "" {
+						if len(history) == 0 || !history[0].Failure || history[0].Text != wantNotice {
+							t.Fatalf("want failure %q, got %#v", wantNotice, history)
 						}
 					}
-					if !found {
-						t.Fatalf("refused=%v cardGone=%v occupied=%v: the refusal must be reported with the unsent text: %#v",
-							refused, cardGone, occupied, notices.History())
+					if cardGone {
+						continue
+					}
+					next := dashboard.HandleKey(pressKey(tea.KeyEnter))
+					if result == "unadmitted" {
+						again, ok := next.(tui.DashboardActionNotificationReply)
+						if !ok || again.Prompt.Payload.Text != "Quick response" {
+							t.Fatalf("expected retryable quick reply, got %#v", next)
+						}
+					} else if _, ok := next.(tui.DashboardActionOpen); !ok {
+						t.Fatalf("settled quick reply still available to send: %#v", next)
 					}
 				}
-				if cardGone {
-					continue
-				}
-				next := dashboard.HandleKey(pressKey(tea.KeyEnter))
-				if refused {
-					again, ok := next.(tui.DashboardActionNotificationReply)
-					if !ok {
-						t.Fatalf("refused reply stays available to retry: got %#v", next)
-					}
-					if again.Prompt.Payload.Text != "Quick response" {
-						t.Fatalf("retried text = %q", again.Prompt.Payload.Text)
-					}
-				} else if _, ok := next.(tui.DashboardActionOpen); !ok {
-					t.Fatalf("success cleared the quick-reply line: got %#v", next)
-				}
+			}
+		})
+	}
+}
+
+func TestRecalledStartupPromptDurableRefusalKeepsOnlyNewEdits(t *testing.T) {
+	config := core.DefaultConfig()
+	for _, encoded := range []string{"", "edit me"} {
+		for _, edit := range []string{"", " now"} {
+			dashboard := tui.NewDashboardState(config, core.NewStateState(), map[string]wiretypes.ProfileQuota{})
+			composer := standbyComposer("session", &config)
+			composer.SetDraft("edit me")
+			composer.HandleKey(pressKey(tea.KeyEnter))
+			prompt, ok := composer.LatestStartupPrompt()
+			if !ok {
+				t.Fatal("Enter queued no startup prompt")
+			}
+			composer.HandleKey(pressKey(tea.KeyUp))
+			if edit != "" {
+				composer.Paste(edit)
+			}
+			dashboard.AdoptStandbyComposer("session", composer.TakeLiveComposer())
+			var pending startupPrompts
+			pending.insertPending("session", prompt.CommandID, waitingPrompt(prompt, nil, true, 1))
+			pending.applyOutcomes("session", map[string]wiretypes.StartupPromptOutcome{
+				prompt.CommandID: wiretypes.StartupPromptOutcomeRefused{EncodedDraft: encoded, Reason: "not sent"},
+			}, dashboard, nil)
+			want := ""
+			if edit != "" {
+				want = "edit me" + edit
+			}
+			if got := standbyDraft(t, dashboard, "session"); got != want {
+				t.Fatalf("after refusal, recalled draft = %q, want %q", got, want)
 			}
 		}
 	}
 }
 
-func TestFailedNativeQuickReplyRestoresComposerWhenReplacedByAnotherNotification(t *testing.T) {
+func TestUnadmittedNativeQuickReplyRestoresComposerWhenReplacedByAnotherNotification(t *testing.T) {
 	for _, replacement := range []struct {
 		name string
 		item core.PriorityItem
@@ -491,11 +522,7 @@ func TestFailedNativeQuickReplyRestoresComposerWhenReplacedByAnotherNotification
 			}, nil)
 			var pending startupPrompts
 			pending.insertPending(reply.SessionID, reply.Prompt.CommandID, waitingPrompt(reply.Prompt, nil, false, 0))
-			outcome := wiretypes.StartupPromptOutcomeRefused{
-				EncodedDraft: reply.Prompt.Payload.EncodeDraft(),
-				Reason:       "prompt expired",
-			}
-			pending.applyOutcomes(reply.SessionID, map[string]wiretypes.StartupPromptOutcome{reply.Prompt.CommandID: outcome}, dashboard, map[string]*chat.ActiveChat{})
+			answerAdmission(&pending, dashboard, reply.SessionID, reply.Prompt, client.DaemonRefusal{Message: "prompt expired"})
 			saved, ok := dashboard.StandbyPromptDraft("session-1")
 			if !ok {
 				t.Fatal("failed native reply was not restored to session composer")
@@ -910,9 +937,7 @@ func TestARefusedPromptThatDoesNotFitWaitsForTheComposerToChange(t *testing.T) {
 		pending := &startupPrompts{}
 		pending.insertPending("session", "refused", waitingPrompt(prompt("refused", nil), nil, false, 0))
 		pending.insertPending("session", "waiting", waitingPrompt(prompt("waiting", nil), nil, false, 1))
-		pending.applyOutcomes("session", map[string]wiretypes.StartupPromptOutcome{
-			"refused": wiretypes.StartupPromptOutcomeRefused{EncodedDraft: payload.EncodeDraft(), Reason: "not taken"},
-		}, dashboard, nil)
+		answerAdmission(pending, dashboard, "session", prompt("refused", nil), client.DaemonRefusal{Message: "not taken"})
 		if got := notice(); !strings.HasPrefix(got, "Could not restore the queued prompt for session session yet") {
 			t.Fatalf("notice = %q", got)
 		}
@@ -1021,13 +1046,13 @@ func TestARefusedPromptThatDoesNotFitWaitsForTheComposerToChange(t *testing.T) {
 		pending, dashboard, _ := newRefused(t)
 		pending.beginMove("session", &move)
 		pending.enqueue(named, prompt("held", &move), nil, updates, tracker)
-		pending.retainUnconfirmed(dashboard, nil)
 		for _, recalled := range []chat.StartupPrompt{prompt("refused", nil), prompt("held", &move)} {
 			pending.withdraw(named, recalled, dashboard, nil, updates, tracker)
 			if received, sent, _ := updates.TryRecv(); sent || !promptSettled(pending, "session", recalled.CommandID) {
 				t.Fatalf("the recalled prompt %q must settle here, got %#v", recalled.CommandID, received)
 			}
 		}
+		pending.retainUnconfirmed(dashboard, nil)
 		before := standbyDraft(t, dashboard, "session")
 		if ids := keptReceipts(before); !slices.Equal(ids, []string{"waiting"}) {
 			t.Fatalf("receipts after the recall = %q, want only the unanswered prompt", ids)
@@ -1040,8 +1065,12 @@ func TestARefusedPromptThatDoesNotFitWaitsForTheComposerToChange(t *testing.T) {
 	t.Run("kept when the terminal closes", func(t *testing.T) {
 		pending, dashboard, _ := newRefused(t)
 		pending.retainUnconfirmed(dashboard, nil)
-		ids := keptReceipts(standbyDraft(t, dashboard, "session"))
-		if !slices.Equal(ids, []string{"refused", "waiting"}) {
+		saved := standbyDraft(t, dashboard, "session")
+		if !strings.Contains(saved, "Not sent: not taken") {
+			t.Fatalf("lost unsent prompt: %q", saved)
+		}
+		ids := keptReceipts(saved)
+		if !slices.Equal(ids, []string{"waiting"}) {
 			t.Fatalf("kept receipts = %q", ids)
 		}
 	})
@@ -1102,11 +1131,10 @@ func TestARefusedPromptThatDoesNotFitWaitsForTheComposerToChange(t *testing.T) {
 			t.Fatal(err)
 		}
 		pending, dashboard, notice := newRefused(t)
-		pending.insertPending("session", "both", waitingPrompt(chat.StartupPrompt{CommandID: "both", Payload: bothPayload}, nil, false, 2))
+		bothPrompt := chat.StartupPrompt{CommandID: "both", Payload: bothPayload}
+		pending.insertPending("session", "both", waitingPrompt(bothPrompt, nil, false, 2))
 		pending.settle("session", "refused")
-		pending.applyOutcomes("session", map[string]wiretypes.StartupPromptOutcome{
-			"both": wiretypes.StartupPromptOutcomeRefused{EncodedDraft: both, Reason: "not taken"},
-		}, dashboard, nil)
+		answerAdmission(pending, dashboard, "session", bothPrompt, client.DaemonRefusal{Message: "not taken"})
 		said := []string{notice()}
 		for _, draft := range []string{fullOfFiles, withImages(core.MaxImages), fullOfFiles} {
 			dashboard.SeedStandbyPrompt("session", draft)

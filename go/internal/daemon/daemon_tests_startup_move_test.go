@@ -412,7 +412,29 @@ func TestOversizedStartupPromptIsRefusedBeforePersistence(t *testing.T) {
 	}
 }
 
-func TestStartupImageRefusalRecoversCompleteDraftsAndInvalidMergesStayDurable(t *testing.T) {
+const detachedStartupNotice = "A queued prompt was refused and saved as a detached draft. To recover it, open Workspaces in the terminal dashboard, select this workspace, and choose Drafts."
+
+func checkDetachedStartupDrafts(t *testing.T, sessionID string, want ...string) {
+	t.Helper()
+	drafts, err := store.ListAllDetachedDrafts()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for _, draft := range drafts {
+		if draft.SessionID == nil || *draft.SessionID != sessionID {
+			t.Fatalf("unexpected detached draft: %+v", draft)
+		}
+		got = append(got, draft.Text)
+	}
+	slices.Sort(got)
+	slices.Sort(want)
+	if !slices.Equal(got, want) {
+		t.Fatalf("detached drafts = %q, want %q", got, want)
+	}
+}
+
+func TestStartupImageRefusalPreservesDetachedDraftAndReceipts(t *testing.T) {
 	if !startupPromptTestStore(t) {
 		return
 	}
@@ -469,11 +491,7 @@ func TestStartupImageRefusalRecoversCompleteDraftsAndInvalidMergesStayDurable(t 
 	startupTestWaitUntil(t, 10*time.Second, "the refused startup row to settle", func() bool {
 		return len(startupTestDeliveries(t)) == 0
 	})
-	// The store row is gone once the refusal's draft merge commits in SQLite;
-	// the daemon's own copy of the draft follows when the writer publishes that
-	// commit. Compare against ReadDurableSessionRecord (SQLite), not
-	// LoadSessionRecord (which reads the same in-memory committed snapshot as
-	// sessionDraftInput).
+	// Removing the settled receipt changes the session draft.
 	waitForSessionDraftToMatchStore(t, state, "session-1")
 	beforeRetry := sessionDraftInput(t, state)
 	startupTestQueue(t, state, action)
@@ -498,18 +516,19 @@ func TestStartupImageRefusalRecoversCompleteDraftsAndInvalidMergesStayDurable(t 
 		t.Fatalf("outcomes = %v, want only the one for image-startup", outcomes)
 	}
 	refusal, isRefused := outcomes["image-startup"].(wiretypes.StartupPromptOutcomeRefused)
-	if !isRefused || refusal.EncodedDraft != recovered || !strings.Contains(refusal.Reason, "does not support image prompts") {
-		t.Fatalf("outcome of image-startup = %#v, want a refusal carrying the recovered draft and the image reason", outcomes["image-startup"])
+	if !isRefused || refusal.EncodedDraft != "" || !strings.Contains(refusal.Reason, "does not support image prompts") {
+		t.Fatalf("outcome of image-startup = %#v, want only the image refusal reason", outcomes["image-startup"])
 	}
+	checkDetachedStartupDrafts(t, "session-1", recovered)
 	draft := sessionDraftInput(t, state)
 	envelope := startupTestDraftEnvelope(t, draft)
-	if envelope["text"] != "existing 🐈 [image 1]\n\nqueued [image 2]" {
+	if envelope["text"] != "existing 🐈 [image 1]" {
 		t.Fatalf("envelope text = %q", envelope["text"])
 	}
 	envelopeText, _ := envelope["text"].(string)
 	images, _ := envelope["images"].([]any)
-	if len(images) == 0 {
-		t.Fatal("the recovered draft holds no images")
+	if len(images) != 1 {
+		t.Fatalf("session draft images = %v, want just the original", images)
 	}
 	wantReference := startupTestJSONValue(t, reference)
 	for _, entry := range images {
@@ -539,21 +558,21 @@ func TestStartupImageRefusalRecoversCompleteDraftsAndInvalidMergesStayDurable(t 
 		pendingIDs = append(pendingIDs, id)
 	}
 	if want := []string{"unrelated-native", "unrelated-startup"}; !reflect.DeepEqual(pendingIDs, want) {
-		t.Fatalf("reopening a recovered draft must not retry its already restored startup payload: pending = %v, want %v", pendingIDs, want)
+		t.Fatalf("reopening the session draft must not retry the detached prompt: pending = %v, want %v", pendingIDs, want)
 	}
+	// The conversation records a fixed sentence without the private reason.
+	recorded := startupTestRecvSubmit(t, manager, 10*time.Second, "the refused image prompt's notice")
+	if notice, isNotice := recorded.Command.(core.RelayCommandRecordNotice); !isNotice || notice.Text != detachedStartupNotice {
+		t.Fatalf("submitted %#v, want the refused image prompt's notice", recorded.Command)
+	}
+	startupTestAccept(recorded.Reply, 1)
 	refusedNotice := false
 	for _, notice := range noticeTexts(state) {
-		refusedNotice = refusedNotice || strings.Contains(notice, "does not support image prompts")
+		refusedNotice = refusedNotice || (strings.Contains(notice, "choose Drafts") && strings.Contains(notice, "does not support image prompts"))
 	}
 	if !refusedNotice {
 		t.Fatalf("no notice names the refused image prompt: %v", noticeTexts(state))
 	}
-	// The conversation records a fixed sentence that names no refusal.
-	recorded := startupTestRecvSubmit(t, manager, 10*time.Second, "the refused image prompt's notice")
-	if notice, isNotice := recorded.Command.(core.RelayCommandRecordNotice); !isNotice || notice.Text != "A queued prompt was refused and returned to your draft." {
-		t.Fatalf("submitted %#v, want the refused image prompt's notice", recorded.Command)
-	}
-	startupTestAccept(recorded.Reply, 1)
 	if !manager.noRequestWithin(100 * time.Millisecond) {
 		t.Fatal("unsupported image reached the worker")
 	}
@@ -625,6 +644,7 @@ func TestStartupImageRefusalRecoversCompleteDraftsAndInvalidMergesStayDurable(t 
 	if got := sessionDraftInput(t, state); got != recoveredBeforeConflict {
 		t.Fatalf("a conflicting replay changed the draft: %q, was %q", got, recoveredBeforeConflict)
 	}
+	checkDetachedStartupDrafts(t, "session-1", recovered)
 	startupTestSeedDraft(t, "session-1", "mjolnir-chat-draft-v1:broken")
 	stepJSON, err := json.Marshal(store.StartupStepPrompt{
 		MoveOperationID: nil,
@@ -647,35 +667,29 @@ func TestStartupImageRefusalRecoversCompleteDraftsAndInvalidMergesStayDurable(t 
 	}}); err != nil {
 		t.Fatal(err)
 	}
-	unmerged, err := store.RefuseStartupPrompt("recover-invalid", "unsupported image", l10n.Msg("%s", "unsupported image"))
+	refusedInput, err := store.RefuseStartupPrompt("recover-invalid", "unsupported image", l10n.Msg("%s", "unsupported image"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if unmerged == nil || unmerged.Notice == nil {
-		t.Fatalf("an invalid draft merge was not reported: %+v", unmerged)
+	if refusedInput == nil || refusedInput.Notice == nil {
+		t.Fatalf("the detached draft was not reported: %+v", refusedInput)
 	}
 	if rows := startupTestDeliveries(t); len(rows) != 0 {
 		t.Fatalf("a refused startup row is still unfinished: %+v", rows)
 	}
-	detached, err := store.ListAllDetachedDrafts()
-	if err != nil {
-		t.Fatal(err)
-	}
+	checkDetachedStartupDrafts(t, "session-1", recovered, recovered)
 	// The detached draft owns the prompt from here on. Its receipt says so
 	// however often it is read, also once that draft is gone.
 	checkReceipt := func() {
 		t.Helper()
 		receipt, isRefused := startupTestFirstOutcome(t, "session-1", "recover-invalid").(wiretypes.StartupPromptOutcomeRefused)
-		if !isRefused || receipt.EncodedDraft != "" || !strings.Contains(receipt.Reason, "saved as a detached draft") {
+		if !isRefused || receipt.EncodedDraft != "" || !strings.Contains(receipt.Reason, "unsupported image") || !strings.Contains(receipt.Reason, "saved as a detached draft") {
 			t.Fatalf("receipt = %#v, want a refusal without a second copy", receipt)
 		}
 	}
 	checkReceipt()
-	if len(detached) != 1 || detached[0].Text != recovered || detached[0].SessionID == nil || *detached[0].SessionID != "session-1" {
-		t.Fatalf("detached drafts = %+v, want the complete refused draft", detached)
-	}
 	if got := sessionDraftInput(t, state); got != "mjolnir-chat-draft-v1:broken" {
-		t.Fatalf("an invalid merge changed the draft: %q", got)
+		t.Fatalf("the refusal changed the unreadable draft: %q", got)
 	}
 	if _, err := store.DiscardDetachedDrafts(core.DefaultWorkspaceID, nil); err != nil {
 		t.Fatal(err)
@@ -753,8 +767,9 @@ func TestStartupDeliveryReservationWaitDoesNotPreventMoveCancellation(t *testing
 	if enteredSource.Load() {
 		t.Fatal("cancelled Move started source work")
 	}
-	if got := sessionDraftInput(t, state); got != "cancelled before source" {
-		t.Fatalf("draft = %q, want %q", got, "cancelled before source")
+	checkDetachedStartupDrafts(t, sessionID, "cancelled before source")
+	if got := sessionDraftInput(t, state); got != "" {
+		t.Fatalf("session draft = %q, want empty", got)
 	}
 	if _, refused := startupTestFirstOutcome(t, sessionID, "startup-cancelled before source").(wiretypes.StartupPromptOutcomeRefused); !refused {
 		t.Fatal("the cancelled Move's input was not refused")
@@ -777,8 +792,9 @@ func TestStartupDeliveryReservationWaitDoesNotPreventMoveCancellation(t *testing
 		return refused
 	})
 	waitForSessionDraftToMatchStore(t, state, sessionID)
-	if got := sessionDraftInput(t, state); !strings.Contains(got, "late destination draft") {
-		t.Fatalf("draft = %q, want it to hold the late destination draft", got)
+	checkDetachedStartupDrafts(t, sessionID, "cancelled before source", "late destination draft")
+	if got := sessionDraftInput(t, state); got != "" {
+		t.Fatalf("session draft = %q, want empty", got)
 	}
 	// The ready source records the cancelled Move's notice about the prompt it
 	// returned and the drain's notice about the late one, and nothing else.
@@ -796,8 +812,8 @@ func TestStartupDeliveryReservationWaitDoesNotPreventMoveCancellation(t *testing
 	}
 	texts := slices.Sorted(maps.Values(recorded))
 	if want := []string{
-		"A Move did not deliver your queued prompts; they were returned to your draft.",
-		"A queued prompt was refused and returned to your draft.",
+		detachedStartupNotice,
+		detachedStartupNotice,
 	}; !slices.Equal(texts, want) {
 		t.Fatalf("recorded notices %q, want %q", texts, want)
 	}
@@ -847,6 +863,7 @@ func TestStartupDeliveryReservationWaitDoesNotPreventMoveCancellation(t *testing
 	for _, step := range startupTestDeliveries(t) {
 		pendingStep = pendingStep || (step.CommandID == "startup-keep through handoff" && step.Phase == "pending")
 	}
+	checkDetachedStartupDrafts(t, sessionID, "cancelled before source", "late destination draft")
 	if !pendingStep {
 		t.Fatal("the prompt kept through the handoff is not pending")
 	}
@@ -896,12 +913,13 @@ func TestStartupFailedAndCancelledMovesRestoreImagesInsteadOfUsingRetainedSource
 		failure := "test destination failure"
 		operation.Error = &failure
 		startupTestSaveMove(t, &operation)
-		if got := sessionDraftInput(t, state); got != draft {
-			t.Fatalf("round %d: draft = %q, want the destination draft %q", index, got, draft)
+		checkDetachedStartupDrafts(t, "session-1", slices.Repeat([]string{draft}, index+1)...)
+		if got := sessionDraftInput(t, state); got != "" {
+			t.Fatalf("round %d: session draft = %q, want empty", index, got)
 		}
 		refusal, isRefused := startupTestFirstOutcome(t, "session-1", commandID).(wiretypes.StartupPromptOutcomeRefused)
-		if !isRefused || refusal.EncodedDraft != draft || !strings.Contains(refusal.Reason, "test destination failure") {
-			t.Fatalf("round %d: outcome = %#v, want a refusal carrying the draft and the Move's failure", index, refusal)
+		if !isRefused || refusal.EncodedDraft != "" || !strings.Contains(refusal.Reason, "test destination failure") {
+			t.Fatalf("round %d: outcome = %#v, want only the Move's failure", index, refusal)
 		}
 		if !manager.noRequestWithin(300 * time.Millisecond) {
 			t.Fatalf("round %d: failed Move delivered destination input to source", index)
@@ -942,6 +960,7 @@ func TestStartupRetryExhaustionPreservesUncertainCommandIdentity(t *testing.T) {
 	if got := sessionDraftInput(t, state); got != "" {
 		t.Fatalf("draft = %q, want it empty", got)
 	}
+	checkDetachedStartupDrafts(t, "session-1")
 	// It is reported when it first pauses and when its attempts run out,
 	// however long it lasts and however its reason changes.
 	paused := 0
@@ -1056,8 +1075,9 @@ func TestStartupWithoutMoveOriginIgnoresHistoricalFailedMoveAfterResume(t *testi
 		t.Fatalf("submitted command = %T, want the failure notice", submit.Command)
 	}
 	startupTestAccept(submit.Reply, 92)
-	if got := sessionDraftInput(t, state); got != "matching active retry" {
-		t.Fatalf("draft = %q, want %q", got, "matching active retry")
+	checkDetachedStartupDrafts(t, "session-1", "matching active retry")
+	if got := sessionDraftInput(t, state); got != "" {
+		t.Fatalf("session draft = %q, want empty", got)
 	}
 	startupTestCancelAndJoin(t, state)
 }
@@ -1250,7 +1270,7 @@ func TestStartupRefusalNoticeLanguages(t *testing.T) {
 				}
 			}
 			saved, err := store.LoadStartupDelivery(action.CommandID)
-			if err != nil || saved == nil || saved.Error == nil || *saved.Error != reason {
+			if err != nil || saved == nil || saved.Phase != "dismissed" || saved.Error == nil || *saved.Error != reason {
 				t.Fatalf("saved step = %+v (%v), want reason %q", saved, err, reason)
 			}
 			// An attached terminal is told why a prompt returned; the
@@ -1259,13 +1279,12 @@ func TestStartupRefusalNoticeLanguages(t *testing.T) {
 			for _, lang := range []l10n.Language{"fr", "es", "pt-BR"} {
 				l := l10n.For(lang)
 				words := refusal.Words().In(l)
-				want := l.T("A Move did not deliver your queued prompts; they were returned to your draft.")
+				want := l.T(detachedStartupNotice)
 				if strings.HasPrefix(path, "wake") {
-					live := l.F("A queued prompt was refused and returned to your draft: %s", words)
+					live := l.F("Queued prompt not sent. To recover it, open Workspaces and choose Drafts: %s", words)
 					if got := noticeTextsIn(state, l); !slices.Contains(got, live) || (path == "wake" && strings.Contains(live, refusal.Message())) {
 						t.Errorf("%s notices = %q, want %q", lang, got, live)
 					}
-					want = l.T("A queued prompt was refused and returned to your draft.")
 				}
 				got := storedNoticeTextsIn(t, id, l)
 				if told := slices.Index(got, want); told < 0 || slices.Contains(got[told+1:], want) {
@@ -1293,7 +1312,7 @@ func TestStartupRefusalNoticeLanguages(t *testing.T) {
 				t.Fatal(err)
 			}
 			refused, ok := decoded.(wiretypes.StartupPromptOutcomeRefused)
-			if !ok || refused.Reason != reason {
+			if !ok || refused.EncodedDraft != "" || refused.Reason != reason {
 				t.Fatalf("outcome = %#v, want reason %q", decoded, reason)
 			}
 			for _, lang := range []l10n.Language{"fr", "es", "pt-BR"} {

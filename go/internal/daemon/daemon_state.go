@@ -677,7 +677,7 @@ func (r *RuntimeState) startupCanSubmit(sessionID string, moveOrigin *string, op
 		err    error
 	}
 	refuse := func(reason string) error {
-		return &errorContext{message: fmt.Sprintf("the prompt's Move %s; input returned to your draft", reason), cause: client.Refused{}}
+		return &errorContext{message: fmt.Sprintf("the prompt's Move %s", reason), cause: client.Refused{}}
 	}
 	answer := withOwner(r, func(owner *runtimeStateOwner) verdict {
 		active := owner.lifecycle[sessionID]
@@ -1857,6 +1857,11 @@ func startupRefused(step *store.StartupDelivery, decoded store.StartupStep, err 
 	if store.IsLocalFailure(err) {
 		return false
 	}
+	// A worker refusal is definitive for any submitted command, including
+	// a grouped prompt or a handoff. The group only decides how it settles.
+	if errors.Is(err, client.Refused{}) {
+		return true
+	}
 	if step.GroupID != nil {
 		var rejected *startupRejected
 		return errors.As(err, &rejected)
@@ -1864,12 +1869,10 @@ func startupRefused(step *store.StartupDelivery, decoded store.StartupStep, err 
 	if _, isPrompt := decoded.(store.StartupStepPrompt); !isPrompt {
 		return false
 	}
-	var refused client.Refused
 	var wake *startupWakeFailure
 	// A handoff or a cancelled wake is tried again; any other failure to start
 	// the session gives the prompt back to the person.
-	wakeFailed := errors.As(err, &wake) && !isUpgradeHandoffRefusal(err) && !errors.Is(err, core.ErrOperationCancelled)
-	return wakeFailed || errors.As(err, &refused)
+	return errors.As(err, &wake) && !isUpgradeHandoffRefusal(err) && !errors.Is(err, core.ErrOperationCancelled)
 }
 
 // Keep the full diagnostic for the store and the refusal for each reader.
@@ -1918,8 +1921,8 @@ func (r *RuntimeState) settleRefusedStartupStep(ctx context.Context, sessionID s
 		// The stored notice is a fixed sentence that the conversation records
 		// once a worker can. Attached terminals are told now; a terminal may
 		// be told why, so the prompt's return names the refusal.
-		if refusal.InDraft && !words.IsZero() {
-			r.pushNoticef(sessionID, "A queued prompt was refused and returned to your draft: %s", words)
+		if !words.IsZero() {
+			r.pushNoticef(sessionID, "Queued prompt not sent. To recover it, open Workspaces and choose Drafts: %s", words)
 		} else {
 			r.pushNoticeMsg(sessionID, *refusal.Notice.Words)
 		}

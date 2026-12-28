@@ -220,11 +220,11 @@ func TestAStartupStepThatCannotBeSettledReportsOnceAndSettlesLater(t *testing.T)
 	}
 	waitForSessionDraftToMatchStore(t, state, "session-1")
 	if got := sessionDraftInput(t, state); got != unreadableDraft {
-		t.Fatalf("the draft that could not be merged changed: %q", got)
+		t.Fatalf("the unreadable session draft changed: %q", got)
 	}
 	explained := false
 	for _, notice := range noticeTexts(state) {
-		explained = explained || strings.Contains(notice, "saved as a detached draft")
+		explained = explained || (strings.Contains(notice, "choose Drafts") && strings.Contains(notice, "the harness refused the prompt"))
 	}
 	if !explained {
 		t.Fatalf("nobody was told where the prompt went: %q", noticeTexts(state))
@@ -436,6 +436,42 @@ func TestOnlyFailedDeliveriesUseUpAStartupStep(t *testing.T) {
 		}
 	})
 	startupTestCancelAndJoin(t, state)
+}
+
+func TestGroupedAPIPromptFailsOnFirstWorkerRefusal(t *testing.T) {
+	if !startupPromptTestStore(t) {
+		return
+	}
+	const id, reason = "session-1", "the harness refused the brief"
+	manager := newTestRemoteManager(t, id)
+	state := testRuntimeStateWithManager(t, manager)
+	insertStartingSession(t, state, "")
+	startupTestPublish(t, manager, id, readyStartupView())
+
+	// Drain exactly once so a retry cannot stand in for the worker's answer.
+	group := "api-brief"
+	payload, err := core.SerdeJSON(store.StartupStepApiPrompt{Text: "open the brief"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	steps, err := store.EnqueueStartupDeliveries([]store.StartupDelivery{{
+		SessionID: id, GroupID: &group, CommandID: group, StepJSON: string(payload), Phase: "pending",
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := t.Context()
+	drained := make(chan error, 1)
+	go func() { drained <- state.drainStartupStep(ctx, id, "", ctx, &steps[0], &startupRetry{}) }()
+	submit := startupTestRecvSubmit(t, manager, 5*time.Second, group)
+	answerStartupSubmit(t, submit.Reply, replyFailed(refused(reason)))
+	if err := <-drained; err != nil {
+		t.Fatalf("worker refusal returned for retry: %v", err)
+	}
+	step, err := store.LoadStartupDelivery(group)
+	if err != nil || step == nil || step.Phase != "failed" || step.Error == nil || !strings.Contains(*step.Error, reason) {
+		t.Fatalf("delivery = %+v, %v, want failed with %q", step, err, reason)
+	}
 }
 
 // What follows from an accepted step is saved with the acceptance: a failed
