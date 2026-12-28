@@ -1226,57 +1226,101 @@ func TestLiveCaptureOriginExclusionsAndOfflineNotice(t *testing.T) {
 	snapMust(RestoreWorkspaceSnapshot(fileGit{}, snap, relativeRestored))
 }
 
+func captureRecordedOrigin(r *snapRepo, live bool) (WorkspaceSnapshot, error) {
+	dir := filepath.Join(r.temp, "snapshot")
+	if live {
+		return CaptureLiveWorkspaceSnapshot(fileGit{}, r.checkout, dir, nil, nil)
+	}
+	return CaptureWorkspaceSnapshot(fileGit{}, r.checkout, CheckoutOwnershipManaged(), dir, anyConsent(), nil)
+}
+
 func TestCaptureRecordsAliasForGlobalHomeRelativeInsteadOf(t *testing.T) {
-	home := t.TempDir()
-	t.Setenv("HOME", home)
-	t.Setenv("GIT_CONFIG_GLOBAL", filepath.Join(home, ".gitconfig"))
-	r := newSnapRepoIn(home, "sha1")
-	snapMustDo(os.Rename(r.origin, filepath.Join(home, "mirror.git")))
-	const alias = "mirror:mirror.git"
-	snapGit(r.checkout, "remote", "set-url", "origin", alias)
-	snapGit(r.checkout, "config", "--global", "url.~/.insteadOf", "mirror:")
-	if got := snapGit(r.checkout, "remote", "get-url", "origin"); got != "~/mirror.git" {
-		t.Fatalf("Git resolved origin to %q", got)
-	}
-	snapGit(r.checkout, "ls-remote", "--exit-code", "origin", "refs/heads/main")
-	snapshot, err := CaptureLiveWorkspaceSnapshot(fileGit{}, r.checkout, filepath.Join(home, "snapshot"), nil, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got := snapshot.Metadata.OriginURL; got == nil {
-		t.Fatal("capture omitted origin")
-	} else if *got != alias {
-		t.Fatalf("capture recorded %q, want %q", *got, alias)
+	t.Run("literal tilde directory", func(t *testing.T) {
+		// Only live capture can keep a mirror inside the checkout.
+		r := newSnapRepo(t)
+		mirror := filepath.Join(r.checkout, "~", "mirror.git")
+		snapMustDo(os.Mkdir(filepath.Dir(mirror), 0o755))
+		snapMustDo(os.Rename(r.origin, mirror))
+		snapGit(r.checkout, "remote", "set-url", "origin", "./~/mirror.git")
+		snapshot, err := captureRecordedOrigin(r, true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := snapshot.Metadata.OriginURL; got == nil || !filepath.IsAbs(*got) || snapMust(core.Canonicalize(*got)) != snapMust(core.Canonicalize(mirror)) {
+			t.Fatalf("origin %v should point to %q", got, mirror)
+		}
+	})
+	for _, alias := range []string{"mirror:mirror.git", "mirror"} {
+		for _, live := range []bool{true, false} {
+			t.Run(fmt.Sprintf("%s/live=%t", alias, live), func(t *testing.T) {
+				home := t.TempDir()
+				t.Setenv("HOME", home)
+				t.Setenv("GIT_CONFIG_GLOBAL", filepath.Join(home, ".gitconfig"))
+				r := newSnapRepoIn(home, "sha1")
+				mirror := filepath.Join(home, "mirror.git")
+				snapMustDo(os.Rename(r.origin, mirror))
+				r.origin = mirror
+				want := alias
+				const resolved = "~/mirror.git"
+				if alias == "mirror" {
+					snapGit(r.checkout, "config", "--global", "url.~/mirror.git.insteadOf", alias)
+					want = resolved
+				} else {
+					snapGit(r.checkout, "config", "--global", "url.~/.insteadOf", "mirror:")
+				}
+				snapGit(r.checkout, "remote", "set-url", "origin", alias)
+				if got := snapGit(r.checkout, "remote", "get-url", "origin"); got != resolved {
+					t.Fatalf("Git resolved origin to %q, want %q", got, resolved)
+				}
+				main := snapGit(r.checkout, "ls-remote", "--exit-code", "origin", "refs/heads/main")
+				snapshot, err := captureRecordedOrigin(r, live)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if got := snapshot.Metadata.OriginURL; got == nil {
+					t.Fatal("capture omitted origin")
+				} else if *got != want {
+					t.Fatalf("capture recorded %q, want %q", *got, want)
+				}
+				restored := r.restore(snapshot)
+				if got := snapGit(restored, "ls-remote", "--exit-code", "origin", "refs/heads/main"); got != main {
+					t.Fatalf("restored origin main %q, want %q", got, main)
+				}
+			})
+		}
 	}
 }
 
 func TestCaptureRecordsAbsoluteOriginForRelativeInsteadOf(t *testing.T) {
-	t.Parallel()
-	for _, rewrite := range []string{"relative", "self", "redirect"} {
+	for _, rewrite := range []string{"relative", "self", "local redirect", "global redirect"} {
 		for _, live := range []bool{true, false} {
 			t.Run(fmt.Sprintf("%s/live=%t", rewrite, live), func(t *testing.T) {
-				t.Parallel()
+				t.Setenv("GIT_CONFIG_GLOBAL", filepath.Join(t.TempDir(), ".gitconfig"))
 				r := newSnapRepo(t)
 				origin := snapMust(core.Canonicalize(r.origin))
 				snapGit(r.checkout, "remote", "set-url", "origin", "mirror:origin.git")
-				snapGit(r.checkout, "config", "url.../.insteadOf", "mirror:")
+				scope := "--local"
+				if rewrite == "global redirect" {
+					scope = "--global"
+				}
+				snapGit(r.checkout, "config", scope, "url.../.insteadOf", "mirror:")
 				if rewrite != "relative" {
 					destination := origin
-					if rewrite == "redirect" {
+					if rewrite != "self" {
 						destination = origin + ".other"
 					}
-					snapGit(r.checkout, "config", "url."+destination+".insteadOf", origin)
+					snapGit(r.checkout, "config", scope, "url."+destination+".insteadOf", origin)
 				}
 				if got := snapGit(r.checkout, "remote", "get-url", "origin"); got != "../origin.git" {
 					t.Fatalf("Git resolved origin to %q", got)
 				}
-				dir := filepath.Join(r.temp, "snapshot")
-				var snapshot WorkspaceSnapshot
-				var err error
-				if live {
-					snapshot, err = CaptureLiveWorkspaceSnapshot(fileGit{}, r.checkout, dir, nil, nil)
-				} else {
-					snapshot, err = CaptureWorkspaceSnapshot(fileGit{}, r.checkout, CheckoutOwnershipManaged(), dir, anyConsent(), nil)
+				snapshot, err := captureRecordedOrigin(r, live)
+				if rewrite == "local redirect" || rewrite == "global redirect" {
+					var refusal core.Refusal
+					if !errors.As(err, &refusal) || refusal.Kind() != core.RefusalKindUnusable || !strings.Contains(err.Error(), "rewrites") {
+						t.Fatalf("want unusable origin refusal naming rewrites, got %v", err)
+					}
+					return
 				}
 				if err != nil {
 					t.Fatal(err)
@@ -3259,6 +3303,19 @@ func TestInactiveSubmoduleWorkRefusesManagedCaptureAndWarnsRaw(t *testing.T) {
 	}
 	snapGit(directory, "stash", "drop")
 	snapMust(capture(CheckoutOwnershipManaged()))
+}
+
+func TestOriginDependenciesFollowHomeRelativeMirror(t *testing.T) {
+	r := newSnapRepo(t)
+	t.Setenv("HOME", r.temp)
+	snapGit(r.temp, "clone", "--shared", "--bare", r.checkout, "borrow.git")
+	snapGit(r.checkout, "remote", "set-url", "origin", "~/borrow.git")
+	origins := snapMust(WorkspaceInventoryOf(fileGit{}, r.checkout, CheckoutOwnershipManaged())).OriginsRemovedByTeardown
+	if !slices.ContainsFunc(origins, func(origin Scoped[OriginDependency]) bool {
+		return origin.Value.ObjectProvider != nil && checkpointPathStartsWith(*origin.Value.ObjectProvider, r.checkout)
+	}) {
+		t.Fatalf("home mirror's dependency on the checkout was missed: %+v", origins)
+	}
 }
 
 // Git adds the .git suffixes to the origin as spelled: for `mirror/.` it

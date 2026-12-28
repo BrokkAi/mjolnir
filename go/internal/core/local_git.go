@@ -725,6 +725,16 @@ func RelativeGitURL(os SshHostOs, url string) bool {
 	if url == "" || strings.HasPrefix(url, "~") || IsAbsoluteIncludingUNCForSSH(os, url) {
 		return false
 	}
+	return gitPathSpelling(url)
+}
+
+// HomeRelativeGitURL distinguishes a local tilde path from an scp-style
+// remote such as ~host:repo.
+func HomeRelativeGitURL(url string) bool {
+	return strings.HasPrefix(url, "~") && gitPathSpelling(url)
+}
+
+func gitPathSpelling(url string) bool {
 	first, _, _ := strings.Cut(url, "/")
 	return !strings.Contains(first, ":")
 }
