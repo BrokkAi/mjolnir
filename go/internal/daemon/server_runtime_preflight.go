@@ -241,22 +241,20 @@ func preflightNewRequest(config core.Config, request client.NewSessionPreflightR
 	state := core.NewStateState()
 	snapshot := server.ViewerSnapshotFromConfigState(&config, &state, 0)
 	var bundleSize *core.HostContainerSize
-	if request.BundleID == "" && request.ProjectDirectory != nil {
+	// Go mode previews the same unsaved checkout that registration will
+	// resolve. A bare directory always belongs to its target.
+	if target, ok := config.Targets[request.TargetID]; ok && !core.IsBareProjectTarget(target) && request.BundleID == "" && request.ProjectDirectory != nil {
 		if err := server.ValidateNewPreflightBeforeDiscovery(&request, &snapshot); err != nil {
 			return client.PreflightNew{}, err
 		}
-		// Go mode previews the same unsaved checkout that registration will
-		// resolve. A bare directory always belongs to its target.
-		if target, ok := config.Targets[request.TargetID]; ok && !core.IsBareProjectTarget(target) {
-			c := controller.ConfigOnlyController(config)
-			id, err := preflightProject(&c, "", request.ProjectDirectory, executor)
-			if err != nil {
-				return client.PreflightNew{}, err
-			}
-			bundleSize = c.Config.BundleContainerSize(id)
-			config, request.BundleID, request.ProjectDirectory = c.Config, id, nil
-			snapshot = server.ViewerSnapshotFromConfigState(&config, &state, 0)
+		c := controller.ConfigOnlyController(config)
+		id, err := preflightProject(&c, "", request.ProjectDirectory, executor)
+		if err != nil {
+			return client.PreflightNew{}, err
 		}
+		bundleSize = c.Config.BundleContainerSize(id)
+		config, request.BundleID, request.ProjectDirectory = c.Config, id, nil
+		snapshot = server.ViewerSnapshotFromConfigState(&config, &state, 0)
 	}
 	if err := server.ValidateNewPreflight(&request, &snapshot); err != nil {
 		return client.PreflightNew{}, err

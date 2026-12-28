@@ -2125,13 +2125,10 @@ func ValidateNewPreflight(request *client.NewSessionPreflightRequest, snapshot *
 	return validateNewPreflight(request, snapshot, false)
 }
 
-// ValidateNewPreflightBeforeDiscovery checks the dashboard selection before
-// Git resolves its directory. A picker choice must still be enabled, even
-// though an explicitly named launch can use a disabled profile.
+// ValidateNewPreflightBeforeDiscovery checks an isolated directory launch
+// before Git resolves the bundle to validate.
 func ValidateNewPreflightBeforeDiscovery(request *client.NewSessionPreflightRequest, snapshot *ViewerSnapshot) error {
-	choices := *snapshot
-	choices.DisabledProfileIDs = nil
-	return validateNewPreflight(request, &choices, true)
+	return validateNewPreflight(request, snapshot, true)
 }
 
 func validateNewPreflight(request *client.NewSessionPreflightRequest, snapshot *ViewerSnapshot, directoryLaunch bool) error {
