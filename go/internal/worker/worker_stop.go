@@ -74,6 +74,10 @@ const TermGrace = supervisorShutdownWait + supervisorExitMargin
 // bridge's group after TERM.
 const stopDescendantTermGrace = bridgeGraceWait
 
+// workerStopKillWait is how long a stop waits for the tree to disappear after
+// KILL. The former stop script waited three one-second rounds.
+const workerStopKillWait = 3 * time.Second
+
 // workerStopRecordWait is how long the holder of the lock may take to write
 // the startup record that names it. The worker writes it as its first act
 // after taking the lock.

@@ -349,6 +349,7 @@ func (c *RelayCell) Close() {
 	if c.writer == nil {
 		return
 	}
+	c.monitorReapers.Wait()
 	c.writer.queue.closeSender()
 	<-c.writer.exited
 }

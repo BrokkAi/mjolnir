@@ -21,10 +21,6 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
 
-// workerStopKillWait is how long a stop waits for the tree to disappear after
-// KILL. The former stop script waited three one-second rounds.
-const workerStopKillWait = 3 * time.Second
-
 // WorkerStopStop is worker_stop::stop: stop the worker for root and
 // everything it started, then return. termGrace is how long a TERM may take
 // before KILL; zero kills at once. A root with no worker returns at once.

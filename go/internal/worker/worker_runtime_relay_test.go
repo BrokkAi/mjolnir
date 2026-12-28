@@ -5339,7 +5339,7 @@ func runtimeRelayNotified(t *testing.T, signal <-chan struct{}, description stri
 
 // runtimeRelaySerializedIO is a finished runSerializedProjectMemoryIO.
 type runtimeRelaySerializedIO struct {
-	outcome  projectMemoryIOOutcome[struct{}]
+	outcome  requestIOOutcome[struct{}]
 	admitted bool
 }
 
