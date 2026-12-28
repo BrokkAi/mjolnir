@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 	"github.com/BrokkAi/mjolnir/go/internal/sessiontypes"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
@@ -421,11 +422,11 @@ func (c *Controller) restartParentAfterCheckoutRecoveryAttempt(ctx context.Conte
 		return false, core.MaterializedSession{}, err
 	}
 	operational := snapshot.Operational.Get()
-	activePrompt := "none"
+	var activePrompt any = l10n.Msg("none")
 	if operational.ActivePrompt != nil {
 		activePrompt = operational.ActivePrompt.CommandID
 	}
-	executor.NotifyNotice(fmt.Sprintf("Checkout restored. Waiting to restart the parent: active prompt %s, %d queued prompts, %d tools, %d terminals and %d shells; accepted work and children are kept.",
+	executor.NotifyNotice(l10n.Msg("Checkout restored. Waiting to restart the parent: active prompt %s, queued prompts: %d, tools: %d, terminals: %d, shells: %d; accepted work and children are kept.",
 		activePrompt, len(operational.QueuedPrompts), len(operational.ToolsInFlight),
 		len(operational.ActiveAgentTerminals), len(operational.ActiveUserShells)))
 	return false, core.MaterializedSession{}, nil

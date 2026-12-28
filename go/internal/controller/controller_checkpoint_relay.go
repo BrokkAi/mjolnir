@@ -7,6 +7,7 @@ import (
 	"errors"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
@@ -92,7 +93,7 @@ func (c *Controller) prepareMoveSourceCheckpoint(ctx context.Context, admission 
 			if err := store.SaveMoveOperation(operation); err != nil {
 				return struct{}{}, err
 			}
-			executor.NotifyNotice("Recovering source data without starting its old harness")
+			executor.NotifyNotice(l10n.Msg("Recovering source data without starting its old harness"))
 			launch, err := c.currentWorkerLaunchConfig(sessionID, &backend)
 			if err != nil {
 				return struct{}{}, err

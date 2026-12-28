@@ -17,6 +17,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 )
 
@@ -370,7 +371,7 @@ func TestRollbackRetainsPrivateCacheWarning(t *testing.T) {
 				previous := *current
 				current.State = core.SessionStateProvisioning
 				executor := newDaemonStageReportingExecutor(control.executor(), state, id)
-				executor.NotifyNotice("restoring checkout")
+				executor.NotifyNotice(l10n.Msg("restoring checkout"))
 				if kind == lifecycleKindMove {
 					if err := state.CancelLifecycleWithIntent(ctx, id); err != nil {
 						return nil, err

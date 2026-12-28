@@ -968,9 +968,9 @@ func (o *originDeltaSuspend) waitForStopOutcome(ctx context.Context, executor co
 			return pollErr
 		}
 		notice := o.stopNotice(progress)
-		if displayedNotice != notice {
+		if text := notice.English(); displayedNotice != text {
 			executor.NotifyNotice(notice)
-			displayedNotice = notice
+			displayedNotice = text
 		}
 		select {
 		case <-ctx.Done():
@@ -980,32 +980,36 @@ func (o *originDeltaSuspend) waitForStopOutcome(ctx context.Context, executor co
 	}
 }
 
-func (o *originDeltaSuspend) stopNotice(progress *core.SuspendProgress) string {
-	notice := "Waiting for the session's processes to stop"
+func (o *originDeltaSuspend) stopNotice(progress *core.SuspendProgress) l10n.Message {
+	notice := l10n.Msg("Waiting for the session's processes to stop")
 	if o.restart != nil {
-		notice = "Restarting after the previous agent exits"
+		notice = l10n.Msg("Restarting after the previous agent exits")
 	}
 	if progress == nil || progress.Operation != o.operation {
 		return notice
 	}
 	if len(progress.RemainingPids) != 0 {
-		notice += fmt.Sprintf(" (PIDs %s)", suspendPIDList(progress.RemainingPids))
+		notice = l10n.Msg("%s (PIDs %s)", notice, suspendPIDList(progress.RemainingPids))
 	}
-	var details []string
+	var details l10n.Message
 	switch {
 	case progress.InstallRoot != "":
-		details = append(details, l10n.Msg("Waiting for the mise installation in %s to stop.", progress.InstallRoot).English())
+		details = l10n.Msg("Waiting for the mise installation in %s to stop.", progress.InstallRoot)
 	case progress.WaitingForWriters:
-		details = append(details, l10n.Msg("The worker is waiting for writes to finish.").English())
+		details = l10n.Msg("The worker is waiting for writes to finish.")
 	}
 	if len(progress.KernelWaitPids) != 0 {
-		details = append(details, l10n.Msg("Uninterruptible kernel wait on the target (PIDs %s).", suspendPIDList(progress.KernelWaitPids)).English())
+		wait := l10n.Msg("Uninterruptible kernel wait on the target (PIDs %s).", suspendPIDList(progress.KernelWaitPids))
+		if details.IsZero() {
+			details = wait
+		} else {
+			details = l10n.Msg("%s %s", details, wait)
+		}
 	}
-	if len(details) == 0 {
+	if details.IsZero() {
 		return notice
 	}
-	details = append(details, l10n.Msg("Check that the target filesystem is responding.").English())
-	return notice + ". " + strings.Join(details, " ")
+	return l10n.Msg("%s. %s Check that the target filesystem is responding.", notice, details)
 }
 
 func suspendPIDList(pids []uint32) string {
