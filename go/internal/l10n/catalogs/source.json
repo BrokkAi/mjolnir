@@ -12921,6 +12921,11 @@
         "internal/workerlaunch/worker_launch.go"
       ]
     },
+    "Mute Activity updates, answers, work completions, and terminal alerts. Decisions and input prompts still show in Notifications.": {
+      "in": [
+        "internal/tui/actions.go"
+      ]
+    },
     "NAME": {
       "in": [
         "internal/cli/api_commands.go"
@@ -21724,11 +21729,6 @@
       ]
     },
     "Toggle transcript rendering": {
-      "in": [
-        "internal/tui/actions.go"
-      ]
-    },
-    "Toggle whether this session raises bell, desktop, and push notifications. Its attention state still renders.": {
       "in": [
         "internal/tui/actions.go"
       ]

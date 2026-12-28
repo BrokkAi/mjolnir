@@ -627,7 +627,7 @@ func TestActivityTransitionsBetweenWriterPasses(t *testing.T) {
 	}
 }
 
-func TestActivityMutedSessionKeepsReviewCheckinAndAnswer(t *testing.T) {
+func TestActivityMutedSessionKeepsDecisionsResponsesAndForms(t *testing.T) {
 	p := attnRuntime()
 	p.Records.GetMut("child").NotificationsIgnored = true
 	s := store.ActivityState{Rows: map[string]store.ActivityRow{}}
@@ -639,12 +639,14 @@ func TestActivityMutedSessionKeepsReviewCheckinAndAnswer(t *testing.T) {
 		e.Response = &core.ActivityResponseContent{Choice: "Continue"}
 		events = append(events, e)
 	}
+	p.ActivityForms = []core.ActivityFeedEntry{{Kind: core.ActivityForm, SessionID: "child", Holder: "child", RequestID: "permission", CreatedAtMs: 1}}
+	events = append(events, core.ActivityFeedEntry{Kind: core.ActivityLaunch, SessionID: "child", LaunchID: "l"}, core.ActivityFeedEntry{Kind: core.ActivityFailure, SessionID: "child"}, core.ActivityFeedEntry{Kind: core.ActivityWorkComplete, SessionID: "child", EpisodeID: "ep"}, core.ActivityFeedEntry{Kind: core.ActivityCompletion, SessionID: "child", Completion: &core.NotificationStackEntry{CompletedOrdinal: 1, Message: core.EntryMessageNone{}}})
 	reconcileActivity(&s, &p, events...)
 	reconcileActivity(&s, &p)
 	var o activityOwner
 	o.publish(&s)
 	entries := o.current.Load().feed.Entries
-	if len(entries) != 2 || !entries[0].ReviewCheckin || !entries[1].ReviewCheckin || entries[1].Response == nil {
+	if len(entries) != 5 || entries[4].Kind != core.ActivityForm || entries[2].ReviewCheckin || entries[3].ReviewCheckin || entries[3].Response == nil || !entries[0].ReviewCheckin || !entries[1].ReviewCheckin || entries[1].Response == nil {
 		t.Fatalf("muted Activity: %+v", entries)
 	}
 }

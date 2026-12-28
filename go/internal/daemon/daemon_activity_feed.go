@@ -217,16 +217,11 @@ func activityCandidates(s *store.ActivityState, p *wiretypes.RuntimeProjection, 
 			return
 		}
 		state := store.ActivityRetained
-		if record != nil && record.NotificationsIgnored && !event.ReviewCheckin {
+		if record != nil && record.NotificationsIgnored && !event.ExemptFromMute() {
 			if event.Kind == core.ActivityLaunch || event.Historical {
 				return
 			}
 			state = store.ActivitySuppressed
-		}
-		if event.Kind == core.ActivityDecision {
-			if card := p.DecisionCards.GetShared(event.DecisionID); card != nil && card.HiddenInPriority {
-				state = store.ActivitySuppressed
-			}
 		}
 		if record.CompletionDiscarded(event.Completion) {
 			event.AnswerDismissed = true
@@ -296,9 +291,7 @@ func activityResolved(p *wiretypes.RuntimeProjection, r store.ActivityRow) bool 
 		return r.State != store.ActivityRetained && !p.ActivityOpenCards.ContainsKey(r.DecisionID)
 	case core.ActivityWorkComplete:
 		return p.ActivityWork[id].EpisodeID != r.EpisodeID
-	case core.ActivityResponse:
-		return record.NotificationsIgnored
-	case core.ActivityCompletion:
+	case core.ActivityResponse, core.ActivityCompletion:
 		return false
 	case core.ActivityFailure:
 		if r.FailureGen != 0 {
@@ -350,7 +343,7 @@ func finishActivity(s *store.ActivityState, p *wiretypes.RuntimeProjection, key 
 		return
 	}
 	record := p.Records.GetShared(r.SessionID)
-	if record == nil || record.Archived || (record.NotificationsIgnored && !r.ReviewCheckin) {
+	if record == nil || record.Archived || (record.NotificationsIgnored && !r.ExemptFromMute()) {
 		return
 	}
 	r.Historical = true
@@ -376,7 +369,7 @@ func reconcileActivity(s *store.ActivityState, p *wiretypes.RuntimeProjection, a
 			continue
 		}
 		if r.Historical {
-			if record := p.Records.GetShared(r.SessionID); record == nil || record.Archived || (record.NotificationsIgnored && !r.ReviewCheckin) {
+			if record := p.Records.GetShared(r.SessionID); record == nil || record.Archived || (record.NotificationsIgnored && !r.ExemptFromMute()) {
 				delete(s.Rows, key)
 			}
 			continue
@@ -441,13 +434,9 @@ func reconcileActivity(s *store.ActivityState, p *wiretypes.RuntimeProjection, a
 			s.Rows[key] = r
 		} else if activityResolved(p, r) {
 			finishActivity(s, p, key, r)
-		} else if r.Kind != core.ActivityForm {
-			// Only a current form publication knows its route. During
-			// reconnect the old display session may already be muted.
-			if record := p.Records.GetShared(r.SessionID); record.NotificationsIgnored && !r.ReviewCheckin {
-				r.State = store.ActivitySuppressed
-				s.Rows[key] = r
-			}
+		} else if record := p.Records.GetShared(r.SessionID); record != nil && record.NotificationsIgnored && !r.ExemptFromMute() {
+			r.State = store.ActivitySuppressed
+			s.Rows[key] = r
 		}
 	}
 	// Sort per-session completions by ordinal before merging by timestamp.

@@ -269,11 +269,11 @@ func TestPromotedQuestionPushUsesTheCardOwnerMutePreference(t *testing.T) {
 	for _, c := range []struct {
 		parentMuted, childMuted bool
 		owner                   string
-		expected                *string
+		wantAlert               bool
 	}{
-		{false, true, "parent", pushTestPointer("parent")},
-		{true, true, "parent", nil},
-		{false, false, "child", pushTestPointer("child")},
+		{false, true, "parent", true},
+		{true, true, "parent", false},
+		{false, false, "child", true},
 	} {
 		db := pushTestOpen(t, filepath.Join(t.TempDir(), "push.sqlite3"))
 		if err := pushSubscribeWith(db, pushTestSubscription(), l10n.English); err != nil {
@@ -302,33 +302,23 @@ func TestPromotedQuestionPushUsesTheCardOwnerMutePreference(t *testing.T) {
 			Message:    "Approve?",
 		}
 		due := pushTestClaim(t, db, &runtime, 1)
-		expectedDue := 0
-		if c.expected != nil {
-			expectedDue = 1
-		}
-		if len(due) != expectedDue {
+		if len(due) != 1 {
 			t.Fatalf("%+v: due = %d", c, len(due))
 		}
-		_, events := pushTestAlerts(t, db, pushTestZero())
-		if len(events) != len(due) {
-			t.Fatalf("%+v: alerts = %d", c, len(events))
+		notice := pushTestNotice(t, &due[0])
+		if notice.SessionID == nil || *notice.SessionID != c.owner || notice.URL != "/#conversation/child" {
+			t.Fatalf("%+v: notice = %+v", c, notice)
 		}
-		if c.expected != nil {
-			notice := pushTestNotice(t, &due[0])
-			if notice.SessionID == nil || *notice.SessionID != *c.expected {
-				t.Fatalf("%+v: notice session = %v", c, notice.SessionID)
+		_, events := pushTestAlerts(t, db, pushTestZero())
+		if c.wantAlert {
+			if len(events) != 1 || events[0].Destination != "child" {
+				t.Fatalf("%+v: alerts = %+v", c, events)
 			}
-			if events[0].Destination != "child" {
-				t.Fatalf("%+v: alert destination = %s", c, events[0].Destination)
-			}
-			if notice.URL != "/#conversation/child" {
-				t.Fatalf("%+v: url = %s", c, notice.URL)
-			}
+		} else if len(events) != 0 {
+			t.Fatalf("muted alerts = %+v", events)
 		}
 	}
 }
-
-func pushTestPointer[T any](value T) *T { return &value }
 
 func TestAlertDecisionIsIndependentOfPresenceDevicesAndReusedFormIDs(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "alerts.sqlite3")
@@ -526,17 +516,18 @@ func TestPushUpgradeLeavesActivityRetriesOutOfDecisionsDelivery(t *testing.T) {
 	runtime.Metadata.NotificationCards.GetMut("native").Form = &native
 	runtime.DecisionCards.Insert("d1", core.DecisionCard{DecisionID: "d1", SessionID: "decision-session", Headline: "Decide"})
 	runtime.Records.Insert("muted", core.SessionRecord{NotificationsIgnored: true})
-	runtime.DecisionCards.Insert("hidden", core.DecisionCard{DecisionID: "hidden", SessionID: "muted", HiddenInPriority: true})
+	runtime.Records.Insert("muted-ordinary", core.SessionRecord{NotificationsIgnored: true})
+	runtime.DecisionCards.Insert("ordinary", core.DecisionCard{DecisionID: "ordinary", SessionID: "muted-ordinary", Headline: "Ordinary"})
 	runtime.DecisionCards.Insert("checkin", core.DecisionCard{
 		DecisionID: "checkin", SessionID: "muted", Kind: core.DecisionCardKindReviewCheckin, Headline: "Review check-in",
 	})
 
 	due, next, err := pushReconcileWith(db, &runtime, 2, true)
 	schemaTestMust(t, err)
-	if len(due) != 3 || next != nil {
+	if len(due) != 4 || next != nil {
 		t.Fatalf("Decisions should send immediately, without scheduling an Activity retry: due=%+v next=%v", due, next)
 	}
-	expected := map[string]string{`["form","s","question",2]`: "Choose?", "decision:d1": "Decide", "decision:checkin": "Review check-in"}
+	expected := map[string]string{`["form","s","question",2]`: "Choose?", "decision:ordinary": "Ordinary", "decision:d1": "Decide", "decision:checkin": "Review check-in"}
 	for _, delivery := range due {
 		notice := pushTestNotice(t, &delivery)
 		if body, ok := expected[delivery.Identity]; !ok || notice.Body != body || notice.ObservedRevision != runtime.Revision {

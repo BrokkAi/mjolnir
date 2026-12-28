@@ -3306,9 +3306,9 @@ type SessionRecord struct {
 	// Archived is a legacy visibility preference, retained for record
 	// compatibility. Current surfaces do not hide sessions based on this flag.
 	Archived bool `json:"archived,omitempty"`
-	// NotificationsIgnored: the session raises no notifications: no bell,
-	// desktop, or push episode. Its attention and unread state still render
-	// normally.
+	// NotificationsIgnored hides Activity updates, answers, work completions and
+	// failures and silences terminal alerts. Decisions and blocking input prompts
+	// remain visible in Notifications and eligible for desktop alerts and Web Push.
 	NotificationsIgnored bool `json:"notifications_ignored,omitempty"`
 	// WorkCompleteIgnored hides answers and work completions only in Decisions.
 	WorkCompleteIgnored              bool          `json:"work_complete_ignored,omitempty"`

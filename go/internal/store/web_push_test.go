@@ -158,9 +158,34 @@ func TestWebPushDecisionCardsStableAcrossContext(t *testing.T) {
 	if _, ok := after["decision:dec_a"]; !ok || len(after) != len(before) {
 		t.Fatalf("identity changed: %#v", after)
 	}
-	runtime.DecisionCards.GetMut("dec_a").HiddenInPriority = true
+	runtime.Records.Insert("session", core.SessionRecord{NotificationsIgnored: true})
 	after, _ = CardEntries(&runtime)
-	if len(after) != 0 {
-		t.Fatalf("ignored card emitted: %#v", after)
+	if entry, ok := after["decision:dec_a"]; !ok || !entry.PhoneEligible || !entry.SuppressAlert {
+		t.Fatalf("muted decision: %#v", after)
+	}
+}
+
+func TestWebPushMutedLiveFormKeepsIdentityWithoutCard(t *testing.T) {
+	runtime := pushTestRuntime(true)
+	runtime.Records.Insert("s", core.SessionRecord{ID: "s", State: core.SessionStateRunning})
+	pushTestShow(&runtime, "s", []core.NotificationStackEntry{pushTestCompletion(1, core.EntryMessageNone{})})
+	card := runtime.Metadata.NotificationCards.GetMut("s")
+	card.Form = &wiretypes.CardForm{Source: wiretypes.CardFormSourceElicitation, RequestID: "q", RaisedAtMs: 1, Message: "Allow?"}
+	identity, ok := card.ItemIdentity("s", len(card.Entries))
+	if !ok {
+		t.Fatal("missing identity")
+	}
+	runtime.Records.GetMut("s").NotificationsIgnored = true
+	entries, _ := CardEntries(&runtime)
+	if len(entries) != 1 || !entries[identity].SuppressAlert || !entries[identity].PhoneEligible {
+		t.Fatalf("muted card: %+v", entries)
+	}
+	runtime.Metadata.NotificationCards = nil
+	runtime.LiveFormSessions.Insert("s", struct{}{})
+	runtime.ActivityForms = []core.ActivityFeedEntry{{Kind: core.ActivityForm, SessionID: "s", Holder: "s", RequestID: "q", CreatedAtMs: 1, FormMessage: &card.Form.Message}}
+	entries, ok = CardEntries(&runtime)
+	entry := entries[identity]
+	if !ok || len(entries) != 1 || !entry.PhoneEligible || !entry.SuppressAlert || entry.Text == nil || *entry.Text != "Allow?" {
+		t.Fatalf("live form: %+v", entries)
 	}
 }

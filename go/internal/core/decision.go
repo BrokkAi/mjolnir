@@ -134,10 +134,6 @@ type DecisionCard struct {
 	Options        []DecisionOption        `json:"options"`
 	Evidence       []DecisionEvidenceBlock `json:"evidence,omitempty"`
 	ContextQA      []DecisionQA            `json:"context_qa,omitempty"`
-
-	// HiddenInPriority is derived from the session in the runtime publication.
-	// Hidden cards stay published so clients retain drafts while muted.
-	HiddenInPriority bool `json:"hidden_in_priority,omitempty"`
 }
 
 // Drawn is the card as a terminal draws it: SanitizeTerminalText removes
