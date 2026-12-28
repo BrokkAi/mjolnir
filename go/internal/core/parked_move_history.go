@@ -6,6 +6,9 @@ type ParkedMoveCut struct {
 	StoreID           *string                   `json:"store_id,omitempty"`
 	NativeSessionID   *string                   `json:"native_session_id,omitempty"`
 	NativeUseEvidence *NativeSessionUseEvidence `json:"native_use_evidence,omitempty"`
+	// Loaded from the saved source settings, independently of what the
+	// worker journal recorded before wake. Never persist a second copy.
+	SourceNativeSessionID *string `json:"-"`
 }
 
 // ParkedMoveHistory checks the journal suffix without retaining its pages.
@@ -100,6 +103,11 @@ func (cut *ParkedMoveCut) MayBeUnused(state *RelayOperationalState) bool {
 	}
 	if state == nil {
 		return cut.Cursor.Ordinal == 0 && cut.StoreID == nil && cut.NativeSessionID == nil && cut.NativeUseEvidence == nil
+	}
+	// On the next wake the worker prefers its journal over the launch ID.
+	// Even an unused new thread would defeat a return to the source.
+	if state.NativeSessionID != nil && (cut.SourceNativeSessionID == nil || *state.NativeSessionID != *cut.SourceNativeSessionID) {
+		return false
 	}
 	at := cut.Cursor.Ordinal
 	return (cut.StoreID == nil || state.StoreID != nil && *state.StoreID == *cut.StoreID) &&

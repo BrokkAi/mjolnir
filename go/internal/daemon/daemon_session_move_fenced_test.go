@@ -1857,6 +1857,9 @@ func TestParkedMoveAfterActorRecovery(t *testing.T) {
 			loaded := fencedRecordedSource(t)
 			record := loaded.State.Sessions.GetMut(id)
 			record.State = core.SessionStateParked
+			if scenario == "original-source-no-receipt" {
+				record.NativeSessionID = new("source-thread")
+			}
 			fencedSaveSession(t, record)
 			operation := controller.InPlaceOperation(&loaded, controller.InPlaceDestinationProfile)
 			operation.Phase = core.MovePhaseDestinationStarting
@@ -1962,8 +1965,8 @@ func TestParkedMoveAfterActorRecovery(t *testing.T) {
 				fencedMustNoError(t, "activate original boot with started receipt only", err)
 				wantPhase, handoffMissing = core.MovePhaseFailed, true
 			case "original-source-no-receipt":
-				// Neither receipt exists, so the source can still be restored:
-				// the boot stays pending for Move recovery.
+				// The journal still names the source and neither receipt exists.
+				ready.NativeSessionID = record.NativeSessionID
 				refused, refusalMove = pendingBoot(t, id), fencedMustLoadMove(t)
 				_, err := store.ActivateWorkerRestart(ctx, id, owner.BootID(), ready, missing(owner.BootID()))
 				if !errors.Is(err, store.ErrParkedMoveUnclaimed) {

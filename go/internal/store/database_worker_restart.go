@@ -355,18 +355,22 @@ func LoadWorkerRestart(sessionID string) (*WorkerRestartIntent, error) {
 func loadWorkerRestartWith(conn Queryer, sessionID string) (*WorkerRestartIntent, error) {
 	var intent WorkerRestartIntent
 	var target string
-	var cut *string
+	var cut, sourceNativeID *string
 	found, err := valuesOptional(conn.QueryRow(`SELECT operation_id, target_json, desired_build,
-         parked_source_json IS NOT NULL, json_extract(parked_source_json, '$.unclaimed_move_id'), json_extract(parked_source_json, '$.parked_at')
+         parked_source_json IS NOT NULL, json_extract(parked_source_json, '$.unclaimed_move_id'),
+         json_extract(parked_source_json, '$.parked_at'), json_extract(parked_source_json, '$.native_session_id')
          FROM worker_restart_intents WHERE session_id=?1`, sessionID).
-		Scan(&intent.OperationID, &target, &intent.DesiredBuild, &intent.HasParkedSource, &intent.UnclaimedMoveID, &cut))
+		Scan(&intent.OperationID, &target, &intent.DesiredBuild, &intent.HasParkedSource, &intent.UnclaimedMoveID, &cut, &sourceNativeID))
 	if err != nil || !found {
 		return nil, err
 	}
 	if cut != nil {
-		if err := json.Unmarshal([]byte(*cut), &intent.ParkedAt); err != nil {
+		var parkedAt core.ParkedMoveCut
+		if err := json.Unmarshal([]byte(*cut), &parkedAt); err != nil {
 			return nil, fmt.Errorf("decode the parked Move journal cut: %w", err)
 		}
+		parkedAt.SourceNativeSessionID = sourceNativeID
+		intent.ParkedAt = &parkedAt
 	}
 	intent.Target, err = core.UnmarshalTargetLocator([]byte(target))
 	if err != nil {

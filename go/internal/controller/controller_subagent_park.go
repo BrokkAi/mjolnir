@@ -1570,13 +1570,23 @@ func keepMoveDestination(ctx context.Context, sessionID string, boot failedWakeB
 
 // A worker may die before any daemon observes it, or after doing work
 // during recovery. Check the final journal even after a live idle check.
-func stoppedMoveDestinationUnused(sessionID string, boot failedWakeBoot, executor core.CommandExecutor, backend *core.TargetsTargetLocator, workerRoot string) (bool, *string, error) {
+func stoppedMoveDestinationUnused(sessionID string, boot failedWakeBoot, executor core.CommandExecutor, backend *core.TargetsTargetLocator, workerRoot string, failedBeforeOpen bool, exitErr error) (bool, *string, error) {
 	intent, err := store.LoadWorkerRestart(sessionID)
 	if err != nil {
 		return false, nil, err
 	}
 	if intent == nil || intent.OperationID != boot.ID || !intent.HasParkedSource {
 		return false, nil, errors.New("parked Move boot changed before inspecting destination history")
+	}
+	if intent.ParkedAt == nil && !boot.Unclaimed && intent.UnclaimedMoveID == nil {
+		// Older wakes have no journal cut. A launch-scoped working-directory
+		// failure proves this worker never opened the relay.
+		if exitErr != nil {
+			return false, nil, exitErr
+		}
+		if failedBeforeOpen {
+			return true, nil, nil
+		}
 	}
 	stopped, err := workerstaging.InspectStoppedWorker(executor, backend, sessionID, workerRoot)
 	if err != nil {
@@ -1718,22 +1728,6 @@ func (c *Controller) settleFailedUnpark(ctx context.Context, owner *store.Worker
 		case receipts[marker] || receipts[started]:
 			return failedWakeMoveTookEffect, observeErr
 		}
-		unused, nativeID, err := stoppedMoveDestinationUnused(sessionID, boot, executor, backend, workerRoot)
-		if err != nil {
-			return failedWakePending, err
-		}
-		if !unused {
-			if err := keepMoveDestination(ctx, sessionID, boot, nativeID); err != nil {
-				return failedWakePending, err
-			}
-			return failedWakeMoveFailed, store.ErrParkedMoveUnclaimed
-		}
-		if boot.Unclaimed {
-			if err := store.FailSessionUnpark(ctx, sessionID, boot.ID, store.SessionUnparkFailureUnclaimedMove{MoveID: boot.MoveOperationID}); err != nil {
-				return failedWakePending, err
-			}
-			return failedWakeMoveFailed, store.ErrParkedMoveUnclaimed
-		}
 	} else if moving {
 		// Even an early exit record cannot substitute for fencing and
 		// inspecting the final journal of a Move.
@@ -1788,6 +1782,25 @@ func (c *Controller) settleFailedUnpark(ctx context.Context, owner *store.Worker
 		failure := matchingExit.HarnessStartupFailure
 		if failure != nil && failure.Kind != nil && *failure.Kind == core.WorkerHarnessStartupFailureKindWorkingDirectoryUnavailable {
 			missingDirectory = failure
+		}
+	}
+	if moving {
+		failedBeforeOpen := missingDirectory != nil && wakeExitMatchesLaunch(matchingExit, boot.ID)
+		unused, nativeID, err := stoppedMoveDestinationUnused(sessionID, boot, executor, backend, workerRoot, failedBeforeOpen, exitErr)
+		if err != nil {
+			return failedWakePending, err
+		}
+		if !unused {
+			if err := keepMoveDestination(ctx, sessionID, boot, nativeID); err != nil {
+				return failedWakePending, err
+			}
+			return failedWakeMoveFailed, store.ErrParkedMoveUnclaimed
+		}
+		if boot.Unclaimed {
+			if err := store.FailSessionUnpark(ctx, sessionID, boot.ID, store.SessionUnparkFailureUnclaimedMove{MoveID: boot.MoveOperationID}); err != nil {
+				return failedWakePending, err
+			}
+			return failedWakeMoveFailed, store.ErrParkedMoveUnclaimed
 		}
 	}
 	settlement := core.ChildParkWakeFailureOf(liveness, missingDirectory != nil, moving)

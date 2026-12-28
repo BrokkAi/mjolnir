@@ -46,6 +46,7 @@ const (
 	// launchPublished: the worker's root holds the launch, and the intent waits
 	// for a worker that was never started.
 	launchPublished
+	launchWithoutSourceNative
 	// The source accepted a prompt before wake and left it queued.
 	launchWithQueuedPrompt
 	launchWithUnusedNative
@@ -80,11 +81,14 @@ func interruptParkedMove(t *testing.T, topLevel bool, stage parkedMoveStage, mar
 	thread, effort := "source-thread", "high"
 	record := controller.State.Sessions.GetMut(core.LatchRelaySession)
 	record.NativeSessionID = &thread
+	if stage == launchWithoutSourceNative {
+		record.NativeSessionID = nil
+	}
 	record.OracleChoice = &core.SubagentChoice{Model: "source-oracle", Effort: &effort}
 	requireNoError(t, store.SaveSession(controller.State.Sessions.Index(core.LatchRelaySession)))
 	var parkedAt *core.ParkedMoveCut
 	switch stage {
-	case beforeWake, wakeCommitted, launchPublished, workerDied:
+	case beforeWake, wakeCommitted, launchPublished, launchWithoutSourceNative, workerDied:
 		parkedAt = emptyParkedMoveCut()
 	case launchWithoutCut:
 		// An older daemon left no journal cut.
@@ -978,7 +982,7 @@ func TestUnclaimedParkedMoveKeepsCompletedDestinationTurn(t *testing.T) {
 				relay.Shutdown()
 
 				m.target.deadBeforeStart.Store(state == "dead")
-				m.requireFailedOnDestination(t, destinationThread)
+				m.requireFailedOnDestination(t, destinationThread, false)
 				// The dead worker's events are projected only when the actor returns.
 				if state == "dead" {
 					return
@@ -999,7 +1003,7 @@ func TestUnclaimedParkedMoveKeepsCompletedDestinationTurn(t *testing.T) {
 func TestUnclaimedParkedMoveKeepsDestinationWithoutCut(t *testing.T) {
 	eachParkedRole(t, func(t *testing.T, topLevel bool) {
 		m := unclaimedParkedMove(t, topLevel, launchWithoutCut, failedBootMarkerAbsent)
-		m.requireFailedOnDestination(t, *m.source.NativeSessionID)
+		m.requireFailedOnDestination(t, *m.source.NativeSessionID, false)
 	})
 }
 
@@ -1021,13 +1025,13 @@ func TestUnclaimedParkedMoveKeepsSnapshotOnlyNativeUse(t *testing.T) {
 					t.Fatalf("expected only native use to change, got %+v -> %+v", before, after)
 				}
 				m.target.deadBeforeStart.Store(state == "dead")
-				m.requireFailedOnDestination(t, *m.source.NativeSessionID)
+				m.requireFailedOnDestination(t, *m.source.NativeSessionID, false)
 			})
 		})
 	}
 }
 
-func (m *interruptedParkedMove) requireFailedOnDestination(t *testing.T, nativeID string) {
+func (m *interruptedParkedMove) requireFailedOnDestination(t *testing.T, nativeID string, wantStop bool) {
 	t.Helper()
 	outcome := m.recoverMove(t)
 	saved, err := store.LoadMoveOperation(m.source.ID)
@@ -1036,13 +1040,74 @@ func (m *interruptedParkedMove) requireFailedOnDestination(t *testing.T, nativeI
 	requireNoError(t, err)
 	notice := m.operation.SwitchedInPlaceNotice(core.InPlaceMoveHandoffMissing).English()
 	if outcome.Outcome != "failed" || saved == nil || saved.Phase != core.MovePhaseFailed || optionalString(saved.Error) != notice {
-		t.Fatalf("expected failed Move with missing handoff notice, got %+v, %s", outcome, optionalString(outcome.Error))
+		t.Errorf("expected failed Move with missing handoff notice, got %s (%s)", outcome.Outcome, optionalString(outcome.Error))
+	}
+	stopped := slices.Contains(m.target.recordedPurposes(), "stop Mjolnir worker daemon")
+	if record.State != core.SessionStateRunning || record.LastProfile != "destination" || optionalString(record.NativeSessionID) != nativeID ||
+		m.workerStarts() != 0 || stopped != wantStop {
+		t.Fatalf("expected destination on %s with no starts and stop=%t, got %s on %s, starts=%d stopped=%t", nativeID, wantStop, record.LastProfile, optionalString(record.NativeSessionID), m.workerStarts(), stopped)
 	}
 	requireSwitchedInPlaceNotice(t, m.operation.OperationID, notice)
-	if record.State != core.SessionStateRunning || record.LastProfile != "destination" || optionalString(record.NativeSessionID) != nativeID {
-		t.Fatalf("expected destination on %s, got %s on %s", nativeID, record.LastProfile, optionalString(record.NativeSessionID))
+}
+
+// Unused says nothing about whether the worker opened the source thread.
+func TestUnclaimedParkedMoveDifferentUnusedThread(t *testing.T) {
+	for _, tc := range []struct {
+		name             string
+		stage            parkedMoveStage
+		dead, duringStop bool
+	}{
+		{"saved-thread-live", launchPublished, false, false},
+		{"saved-thread-dead", launchPublished, true, false},
+		{"no-source-live", launchWithoutSourceNative, false, false},
+		{"no-source-dead", launchWithoutSourceNative, true, false},
+		{"during-stop", launchPublished, false, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			eachParkedRole(t, func(t *testing.T, topLevel bool) {
+				m := interruptParkedMove(t, topLevel, tc.stage, failedBootMarkerAbsent)
+				requireNoError(t, os.Remove(filepath.Join(m.target.relayRoot, "staged-worker-root")))
+				m.target.deadBeforeStart.Store(tc.dead)
+				if tc.duringStop {
+					// The live connection sees the expected thread. The fenced inspection
+					// sees a replacement journal with one open since the empty cut.
+					openUnusedParkedRelay(t, m.target.relayRoot, *m.source.NativeSessionID).Shutdown()
+					m.target.relayRoot = t.TempDir()
+					requireNoError(t, os.WriteFile(filepath.Join(m.target.relayRoot, "worker.lock"), nil, 0o600))
+				}
+				const destinationThread = "different-unused-thread"
+				openUnusedParkedRelay(t, m.target.relayRoot, destinationThread).Shutdown()
+				m.requireFailedOnDestination(t, destinationThread, tc.duringStop)
+			})
+		})
 	}
-	if m.workerStarts() != 0 || slices.Contains(m.target.recordedPurposes(), "stop Mjolnir worker daemon") {
-		t.Fatalf("unexpected worker restart or stop: %v", m.target.recordedPurposes())
-	}
+}
+
+func TestUnclaimedParkedMoveSameThreadNextWake(t *testing.T) {
+	eachParkedRole(t, func(t *testing.T, topLevel bool) {
+		m := unclaimedParkedMove(t, topLevel, launchPublished, failedBootMarkerAbsent)
+		if outcome := m.recoverMove(t); outcome.Outcome != "failed" {
+			t.Fatalf("expected failed Move, got %+v", outcome)
+		}
+		m.requireParkedOnSource(t)
+		state, err := store.LoadState()
+		requireNoError(t, err)
+		m.controller.State = state
+		// Release the recovery operation's admission before the independent wake.
+		requireNoError(t, m.executor.BeginResumableWork())
+		stageRelayWorkerRoot(t, m.target.relayRoot, &m.controller)
+		ctx := context.Background()
+		id := m.source.ID
+		admission := store.SessionAdmission(id)
+		requireNoError(t, m.controller.UnparkSession(ctx, &admission, id, nil, nil, m.executor, prepareTestWake(t, &m.controller, ctx, m.executor), nil))
+		requireAwake(t, "next wake", m.source.LastProfile)
+		var launch core.WorkerLaunchConfig
+		m.target.settings.With(func(data *[]byte) { err = json.Unmarshal(*data, &launch) })
+		requireNoError(t, err)
+		journal, err := worker.ReadRelaySnapshot(m.target.relayRoot)
+		requireNoError(t, err)
+		if m.workerStarts() != 1 || launch.ParkedMove != nil || !sameOptionalText(launch.NativeSessionID, m.source.NativeSessionID) || !sameOptionalText(journal.NativeSessionID, m.source.NativeSessionID) {
+			t.Fatalf("starts=%d, launch=%s, journal=%s", m.workerStarts(), optionalString(launch.NativeSessionID), optionalString(journal.NativeSessionID))
+		}
+	})
 }

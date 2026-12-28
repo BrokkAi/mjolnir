@@ -77,7 +77,7 @@ func TestParkedMoveHistoryNative(t *testing.T) {
 	id, store := "native", "store"
 	events, s := parkedEvents(t, RelayObservationSessionOpened{NativeSessionID: id})
 	s.NativeSessionID, s.StoreID = &id, &store
-	cut := &ParkedMoveCut{Cursor: RelayCursor{Digest: RelayEventGenesisDigest}, StoreID: &store}
+	cut := &ParkedMoveCut{Cursor: RelayCursor{Digest: RelayEventGenesisDigest}, StoreID: &store, SourceNativeSessionID: &id}
 	h := NewParkedMoveHistory(cut)
 	h.Observe(events)
 	evidence := NativeSessionUseEvidence{Version: 1, NativeSessionID: id, OpenedOrdinal: &events[0].Ordinal, Usage: NativeSessionUseUnused}
@@ -89,7 +89,7 @@ func TestParkedMoveHistoryNative(t *testing.T) {
 		t.Fatal("ignored snapshot-only use")
 	}
 	prior := evidence
-	h = NewParkedMoveHistory(&ParkedMoveCut{Cursor: RelayCursor{Ordinal: 1, Digest: events[0].Digest}, StoreID: &store, NativeSessionID: &id, NativeUseEvidence: &prior})
+	h = NewParkedMoveHistory(&ParkedMoveCut{Cursor: RelayCursor{Ordinal: 1, Digest: events[0].Digest}, StoreID: &store, NativeSessionID: &id, NativeUseEvidence: &prior, SourceNativeSessionID: &id})
 	if !h.Unused(s, &evidence) {
 		t.Fatal("unchanged source before destination open")
 	}
@@ -130,7 +130,7 @@ func TestParkedMoveHistoryResumed(t *testing.T) {
 	id := "existing"
 	events, s := parkedEvents(t, RelayObservationSessionOpened{NativeSessionID: id, Resumed: true})
 	s.NativeSessionID = &id
-	h := NewParkedMoveHistory(&ParkedMoveCut{Cursor: RelayCursor{Digest: RelayEventGenesisDigest}})
+	h := NewParkedMoveHistory(&ParkedMoveCut{Cursor: RelayCursor{Digest: RelayEventGenesisDigest}, SourceNativeSessionID: &id})
 	h.Observe(events)
 	if h.Unused(s, &NativeSessionUseEvidence{Version: 1, NativeSessionID: id, OpenedOrdinal: &events[0].Ordinal, Usage: NativeSessionUseUnused}) {
 		t.Fatal("ignored resumed thread")
