@@ -71,12 +71,12 @@ const (
 	EntryCollapseGroupMember
 )
 
-// EntryCollapse is one entry's collapse state. One struct with a kind: End
-// belongs to Summary. The zero value is None.
+// EntryCollapse is one entry's collapse state. The zero value is None.
 type EntryCollapse struct {
-	Kind EntryCollapseKind
-	Head int // Owning summary for hidden streak members.
-	End  int
+	Kind  EntryCollapseKind
+	Head  int // Owning summary for streak members.
+	Start int // Start of a Hidden/Omitted run (EntryList.Collapse).
+	End   int // Exclusive end on a summary or the first Hidden/Omitted entry.
 }
 
 const BrowserLineBytes = 4 * 1024
