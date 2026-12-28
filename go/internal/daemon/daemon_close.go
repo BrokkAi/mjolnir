@@ -405,7 +405,7 @@ func (r *RuntimeState) persistSuspensionIntent(ctx context.Context, sessionID st
 	}
 	intent, err := blocking(ctx, func() (store.SuspensionIntent, error) {
 		if sessionruntime.MoveHasPendingQueue(sessionID) {
-			return store.SuspensionIntent{}, errors.New("Move queue admission is incomplete; retry Move on the same destination before suspending")
+			return store.SuspensionIntent{}, core.MoveQueueHeldRefusal()
 		}
 		loaded, err := controller.ControllerLoad()
 		if err != nil {
@@ -1096,7 +1096,7 @@ func (r *RuntimeState) suspendOriginWork(ctx context.Context, sessionID string, 
 		}
 		result, saveErr := blocking(ctx, func() (intentResult, error) {
 			if sessionruntime.MoveHasPendingQueue(sessionID) {
-				return intentResult{}, errors.New("Move queue admission is incomplete; retry Move on the same destination before suspending")
+				return intentResult{}, core.MoveQueueHeldRefusal()
 			}
 			commit := func() error { return runtimeStateCommitClose(&control) }
 			if invocation == suspendInvocationIdleParked {

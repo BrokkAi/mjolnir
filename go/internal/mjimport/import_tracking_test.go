@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -36,12 +37,21 @@ func (e importTransport) ExecuteWithStdin(cmd *core.CommandSpec, input io.Reader
 	if e.failFetch && slices.Contains(cmd.Args, "fetch") {
 		e.server += ".missing"
 	}
-	cmd.Env["GIT_CONFIG_COUNT"] = "2"
-	cmd.Env["GIT_CONFIG_KEY_1"] = "protocol.version"
-	cmd.Env["GIT_CONFIG_VALUE_1"] = "0"
-	cmd.Env["GIT_CONFIG_KEY_0"] = "url." + e.server + ".insteadOf"
-	cmd.Env["GIT_CONFIG_VALUE_0"] = "https://github.com/example/app.git"
-	out, err := e.ProcessExecutor.ExecuteWithStdin(cmd, input)
+	// Append the test transport after the checkout's configuration include.
+	probe := cmd.Clone()
+	if probe.Env == nil {
+		probe.Env = make(map[string]string)
+	}
+	n, err := strconv.Atoi(cmp.Or(probe.Env["GIT_CONFIG_COUNT"], "0"))
+	if err != nil {
+		return core.CommandOutput{}, err
+	}
+	probe.Env["GIT_CONFIG_KEY_"+strconv.Itoa(n)] = "url." + e.server + ".insteadOf"
+	probe.Env["GIT_CONFIG_VALUE_"+strconv.Itoa(n)] = "https://github.com/example/app.git"
+	probe.Env["GIT_CONFIG_KEY_"+strconv.Itoa(n+1)] = "protocol.version"
+	probe.Env["GIT_CONFIG_VALUE_"+strconv.Itoa(n+1)] = "0"
+	probe.Env["GIT_CONFIG_COUNT"] = strconv.Itoa(n + 2)
+	out, err := e.ProcessExecutor.ExecuteWithStdin(&probe, input)
 	if err == nil && out.Status == 0 && e.inspectFetch != nil && slices.Contains(cmd.Args, "fetch") {
 		repository := cmd.Args[slices.Index(cmd.Args, "-C")+1]
 		for _, arg := range cmd.Args {

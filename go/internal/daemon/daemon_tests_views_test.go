@@ -349,3 +349,113 @@ func TestParkedRootViews(t *testing.T) {
 		})
 	}
 }
+
+// Historical and colocated sends displayed IDs or the original task name.
+func TestPublishedSendMessageUsesCurrentRecipientNames(t *testing.T) {
+	if isolateRuntimeFeedTest(t, daemonTestsModule) {
+		return
+	}
+	const parentID = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	const childID = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+	parent := runtimeTestSession(parentID, "workspace", core.SessionStateRunning)
+	parent.Title = "Main session"
+	child := runtimeTestSession(childID, "workspace", core.SessionStateRunning)
+	child.ACPSessionTitle = new("Investigate CI")
+	created, ok := core.ParseChronoRFC3339(child.CreatedAt)
+	if !ok {
+		t.Fatal(child.CreatedAt)
+	}
+	state := testRuntimeState(t)
+	insertTestSession(state, parent)
+	insertTestSession(state, child)
+	feedWithOwner(state, func(owner *runtimeStateOwner) {
+		owner.installRelaySessions(map[string]struct{}{parentID: {}, childID: {}})
+	})
+	for _, tc := range []struct {
+		name, sender, input, output, recorded, want string
+	}{
+		{"pre-upgrade", parentID, `{"session_id":"BBBBBBBB","message":"private"}`, `{"status":"accepted","via":"mailbox"}`, "BBBBBBBB", "Investigate CI"},
+		{"colocated child to parent", childID, `{"session_id":"` + parentID + `"}`, `{"session_id":"` + parentID + `","status":"accepted","via":"mailbox","turn_id":null}`, "aaaaaaaa", "Main session"},
+		{"colocated child with ACP title", parentID, `{"session_id":"` + childID + `"}`, `{"child_session_id":"` + childID + `","session_title":"Initial task","status":"accepted","via":"mailbox"}`, "Initial task", "Investigate CI"},
+		{"refused prefix", parentID, `{"session_ids":["bbbbbbbb","cccccccc"]}`, `{"results":[{"recipient":"bbbbbbbb","accepted":false},{"recipient":"cccccccc","session_title":"Archived"}]}`, "bbbbbbbb, Archived", "bbbbbbbb, Archived"},
+		{"mixed batch", parentID, `{"session_ids":["bbbbbbbb","cccccccc","dddddddd"]}`, `{"results":[{"recipient":"bbbbbbbb","child_session_id":"` + childID + `","session_title":"Initial task"},{"recipient":"cccccccc","session_title":"Archived"},{"recipient":"dddddddd","accepted":false}]}`, "Initial task, Archived +1", "Investigate CI, Archived +1"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			call := core.OpaqueToolCallFromValue(json.RawMessage(`{"toolCallId":"send","title":"mj-agents.send_message","status":"completed","rawInput":` + tc.input + `,"rawOutput":` + tc.output + `}`))
+			p := &core.ToolCallPresentation{Summary: "mj_send_message " + tc.recorded, SummaryVersion: 18, SourceKind: core.ToolSummarySourceKindRawInput}
+			item := &core.TranscriptItem{StableID: "tool:send", Position: 1, CreatedAtMs: created.UnixMilli(), Body: core.TranscriptBodyTool{Call: call, Presentation: p}}
+			view := readyStartupView()
+			view.Snapshot.Materialized = core.MaterializedSessionEmpty(tc.sender)
+			view.Snapshot.Materialized.AppliedEventOrdinal = 1
+			view.Snapshot.Materialized.Transcript = []*core.TranscriptItem{item}
+			if err := state.publishSession(t.Context(), tc.sender, view); err != nil {
+				t.Fatal(err)
+			}
+			check := func(want string) {
+				t.Helper()
+				publication, err := state.runtimePublication()
+				if err != nil {
+					t.Fatal(err)
+				}
+				tail := publication.Transcripts.Index(tc.sender).Materialized()
+				entry := client.MaterializedChatEntries(&tail)[0]
+				if entry.ToolSummary == nil || *entry.ToolSummary != "mj_send_message "+want {
+					t.Errorf("terminal got %q, want %q", entry.ToolPresentation.Summary, "mj_send_message "+want)
+				}
+				browser, err := state.projectBrowserConversation(t.Context(), t.Context(), tc.sender)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if got := browser.Entries[0].Lines[0]; got != "mj_send_message "+want {
+					t.Errorf("browser got %q, want %q", got, "mj_send_message "+want)
+				}
+			}
+			check(tc.want)
+			if tc.name == "pre-upgrade" {
+				// Destroy the original recipient and reuse only its prefix.
+				replacement := child
+				replacement.ID = "bbbbbbbbcccccccccccccccccccccccc"
+				replacement.CreatedAt = "2026-09-04T00:00:00Z"
+				replacement.ACPSessionTitle = new("Unrelated session")
+				swap := func(old string, next core.SessionRecord) {
+					feedWithOwner(state, func(owner *runtimeStateOwner) {
+						owner.editSessions(func(records *core.SnapshotMap[string, core.SessionRecord]) any {
+							records.Remove(old)
+							records.Insert(next.ID, next)
+							return nil
+						})
+					})
+					state.publishRevision()
+				}
+				swap(child.ID, replacement)
+				check("BBBBBBBB")
+				swap(replacement.ID, child)
+			}
+			if tc.name == "colocated child with ACP title" {
+				renamed := child
+				renamed.SessionTitleOverride = new("Fix CI")
+				insertTestSession(state, renamed)
+				state.publishRevision()
+				check("Fix CI")
+				// A title equal to the recipient ID is still the current name;
+				// summaries display its short ID instead of the full value.
+				renamed.SessionTitleOverride = new(childID)
+				insertTestSession(state, renamed)
+				state.publishRevision()
+				check("bbbbbbbb")
+				feedWithOwner(state, func(owner *runtimeStateOwner) {
+					owner.editSessions(func(records *core.SnapshotMap[string, core.SessionRecord]) any {
+						records.Remove(childID)
+						return nil
+					})
+				})
+				state.publishRevision()
+				check(tc.recorded)
+				insertTestSession(state, child)
+			}
+			if p.Summary != "mj_send_message "+tc.recorded {
+				t.Fatal("rewrote recorded presentation")
+			}
+		})
+	}
+}

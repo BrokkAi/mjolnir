@@ -1617,9 +1617,9 @@ func (b *ResumeRowsBuild) Build() ResumeRowsAnswer {
 		if id, ok := row.sessionID(); ok {
 			verdict := b.verdict(id)
 			if dialog.tab == ResumeTabHel {
-				if verdict.ContainerUpgrade == core.ContainerUpgradeDispositionCommitted && verdict.ContainerUpgradeRetry.Offered() {
+				if verdict.RecoveryHold() == core.RecoveryHoldCommittedUpgrade && verdict.ContainerUpgradeRetry.Offered() {
 					row.retryUpgrade = true
-				} else if refusal := upgradeRecoveryRefusal(id, verdict); refusal != "" {
+				} else if refusal := recoveryRefusal(id, verdict); refusal != "" {
 					row.unavailableReason = &refusal
 				}
 			}

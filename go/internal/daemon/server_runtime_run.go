@@ -350,11 +350,12 @@ func startAPI(ctx context.Context, listener net.Listener, loopbackToken string, 
 					}
 					for id, tail := range transcripts.Changes(published.Transcripts, wiretypes.SessionTailEqual) {
 						if record := published.Records.GetShared(id); tail != nil && record != nil && record.State.IsActive() {
-							conversationProjections.enqueue(tail)
+							conversationProjections.enqueuePublication(transcripts.GetShared(id), tail)
 						} else {
 							conversationProjections.forget(id)
 						}
 					}
+					conversationProjections.resumeRejected(&published)
 				}
 				transcripts = published.Transcripts
 				installCapturedRecords(&controllerArg, &published)
@@ -393,8 +394,8 @@ func startAPI(ctx context.Context, listener net.Listener, loopbackToken string, 
 					conversationProjections.forget(projected.sessionID)
 				}
 				if sessionID, key, transcript, finished := conversationProjections.finish(projected, sessionActive && activeDemandGen != 0 && projected.demandGeneration == activeDemandGen); finished {
-					if retryTail := daemonRuntime.installBrowserConversation(sessionID, key, transcript, projected.demandGeneration); retryTail != nil {
-						conversationProjections.retryAfterRejection(sessionID, key, retryTail)
+					if daemonRuntime.installBrowserConversation(sessionID, key, transcript, projected.demandGeneration) {
+						conversationProjections.retryAfterRejection(sessionID, key, transcripts.GetShared(sessionID))
 					}
 				}
 				// SessionManagerUpdates has a synchronous pending fast

@@ -81,17 +81,21 @@ func TestExternalEventsCannotCreateInternalMessageBodies(t *testing.T) {
 	}
 }
 
+// Delivery knew the recipient title but the HTTP receipt omitted it.
 func TestAuthenticatedMessageRoutePassesSenderAndTargetToDaemonOperation(t *testing.T) {
-	backend := &FakeBackend{}
+	title := "Café + QA"
+	backend := &FakeBackend{messageTitle: &title}
 	app, _ := apiApp(t, backend, nil)
 	response := postJSON(app, "/api/v1/sessions/recipient/message", apiBearer,
 		`{"request_id":"request-1","sender_session_id":"sender-1","text":"check the final patch"}`)
 	if response.Code != http.StatusAccepted {
 		t.Fatalf("status = %d, want 202: %s", response.Code, response.Body.String())
 	}
-	result := mustParse(t, response.Body.String())
-	if valueMember(result, "session_id") != "recipient" || valueMember(result, "via") != "mailbox" {
-		t.Fatalf("result = %s", response.Body.String())
+	if got := strings.TrimSpace(response.Body.String()); got != `{"session_id":"recipient","via":"mailbox"}` {
+		t.Fatalf("strict receipt body = %s", got)
+	}
+	if got := response.Header().Get("X-Mj-Session-Title"); got != "Caf%C3%A9%20+%20QA" {
+		t.Fatalf("title header = %q", got)
 	}
 	requests := backend.messageRequest.All()
 	if len(requests) != 1 {

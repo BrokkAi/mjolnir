@@ -177,7 +177,7 @@ func applySessionView(state *ChatState, prepared preparedView) {
 	if state.activityConnection == client.RelayConnected {
 		state.connectionFeedback = nil
 	}
-	applySessionSnapshot(state, view.Snapshot, prepared.entries)
+	applySessionSnapshot(state, view, prepared.entries)
 	if view.Error != nil {
 		detail := view.Error.Detail()
 		switch view.Error.Kind {
@@ -202,7 +202,8 @@ func applySessionView(state *ChatState, prepared preparedView) {
 
 // applySessionSnapshot applies what a view says about the session itself: its
 // transcript, queue and settings. It leaves the state of the connection alone.
-func applySessionSnapshot(state *ChatState, snapshot *core.ManagedSessionSnapshot, entries []core.ChatEntry) {
+func applySessionSnapshot(state *ChatState, view client.ManagedSessionView, entries []core.ChatEntry) {
+	snapshot := view.Snapshot
 	if snapshot == nil {
 		state.setPromptImagesSupported(state.parked)
 		return
@@ -214,6 +215,7 @@ func applySessionSnapshot(state *ChatState, snapshot *core.ManagedSessionSnapsho
 	goal := operational.Goal
 	state.applyPrepared(
 		&snapshot.Materialized,
+		view.TailRevision,
 		entries,
 		operational.ConfigOptions,
 		operational.AvailableCommands,
@@ -463,7 +465,9 @@ func activeChatFromPrepared(prepared PreparedChat, composer *LiveComposer) *Acti
 		materialized = prepared.storedTail
 	}
 	var operational *core.RelayOperationalState
+	var tailRevision uint64
 	if snapshot != nil {
+		tailRevision = view.TailRevision
 		materialized = &snapshot.Materialized
 		operational = snapshot.Operational.Get()
 	}
@@ -473,7 +477,7 @@ func activeChatFromPrepared(prepared PreparedChat, composer *LiveComposer) *Acti
 		configOptions = operational.ConfigOptions
 		availableCommands = operational.AvailableCommands
 	}
-	state := chatStateFromPrepared(materialized, prepared.entries, configOptions, availableCommands)
+	state := chatStateFromPrepared(materialized, tailRevision, prepared.entries, configOptions, availableCommands)
 	state.parked = parked
 	state.activityConnection = view.Connectivity()
 	state.clearContextSupported = operational != nil && operational.ClearContext
@@ -585,7 +589,7 @@ func (c *ActiveChat) AdoptLiveComposer(composer LiveComposer) {
 // a newer view comes from the feed, in order. Only the feed says how the
 // connection is: the shown view can be older than a reconnect.
 func (c *ActiveChat) reconcileAdoptedComposer() {
-	applySessionSnapshot(c.ChatState, c.applied.Snapshot, nil)
+	applySessionSnapshot(c.ChatState, c.applied, nil)
 	c.surfaceReviewerElicitations()
 }
 

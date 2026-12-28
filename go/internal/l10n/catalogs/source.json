@@ -7669,14 +7669,14 @@
         "internal/chat/chat_events.go"
       ]
     },
-    "Could not read launch notices: %s": {
-      "in": [
-        "internal/cli/main.go"
-      ]
-    },
     "Could not read notification message: %s": {
       "in": [
         "internal/cli/dashboard_io.go"
+      ]
+    },
+    "Could not read session notices: %s": {
+      "in": [
+        "internal/cli/main.go"
       ]
     },
     "Could not read the Git identity on this host: %s": {
@@ -8113,6 +8113,11 @@
     "Ctrl+] cancels · Ctrl+Q quits": {
       "in": [
         "internal/tui/login_terminal.go"
+      ]
+    },
+    "Ctrl-Alt-E edit · Ctrl-Alt-R resend · Ctrl-Alt-D dismiss": {
+      "in": [
+        "internal/chat/chat_submissions.go"
       ]
     },
     "Ctrl-Alt-R resend · Ctrl-Alt-D dismiss": {
@@ -8552,6 +8557,11 @@
     "Destroy each session once its turn has stopped, for a scheduler that takes its answer from the turn and wants nothing left behind": {
       "in": [
         "internal/cli/acp.go"
+      ]
+    },
+    "Destroy has already begun. Finish removing this session with `mj destroy --session %s`.": {
+      "in": [
+        "internal/core/state.go"
       ]
     },
     "Destroy session": {
@@ -12575,6 +12585,11 @@
         "internal/cli/main.go"
       ]
     },
+    "Move has not finished transferring queued input. Retry Move with the same destination.": {
+      "in": [
+        "internal/core/state_session_move.go"
+      ]
+    },
     "Move interrupted for %s (operation %s)": {
       "in": [
         "internal/cli/main.go"
@@ -12620,11 +12635,6 @@
         "internal/tui/wizards_dashboard_begin.go"
       ]
     },
-    "Move queue admission is incomplete; retry Move first": {
-      "in": [
-        "internal/tui/actions.go"
-      ]
-    },
     "Move recovery has no retained destination profile.": {
       "in": [
         "internal/tui/wizards_dashboard_begin.go"
@@ -12658,6 +12668,11 @@
     "Move source is stopped; use Resume with previous settings or retry the retained destination.": {
       "in": [
         "internal/tui/wizards_dashboard_begin.go"
+      ]
+    },
+    "Move still holds this environment. Retry Move with the same destination.": {
+      "in": [
+        "internal/core/state_session_move.go"
       ]
     },
     "Move target %s is no longer configured.": {
@@ -15610,7 +15625,7 @@
         "internal/daemon/daemon_create.go"
       ]
     },
-    "Relaunching the stored launch request. Your first prompt is still unsent. In the dashboard, type or paste it again. From the shell, resend your original prompt file with `mj%s message --session %s --prompt-file ORIGINAL_PROMPT_FILE` or pass your original prompt text as an argument to `mj%s message --session %s`.": {
+    "Relaunching the stored launch request. Your first prompt is still unsent. In the dashboard, type or paste it again. From the shell, resend your original prompt file with `%s` or pass your original prompt text as an argument to `%s`.": {
       "in": [
         "internal/daemon/daemon_create.go"
       ]
@@ -16398,12 +16413,6 @@
         "internal/tui/suspend_keep.go",
         "internal/tui/wizards_projects.go",
         "internal/tui/wizards_render.go"
-      ]
-    },
-    "Retry Move to recover this session.": {
-      "in": [
-        "internal/controller/controller_resume.go",
-        "internal/tui/wizards_dashboard_begin.go"
       ]
     },
     "Retry Plan": {
@@ -28488,11 +28497,6 @@
         "internal/cli/api_commands.go"
       ]
     },
-    "retry Move to recover the retained environment": {
-      "in": [
-        "internal/tui/actions.go"
-      ]
-    },
     "reusable": {
       "in": [
         "internal/core/native_agent.go"
@@ -28889,6 +28893,11 @@
     "session --subagent-%s override": {
       "in": [
         "internal/server/server_api_subagents.go"
+      ]
+    },
+    "session GitHub token refresh": {
+      "in": [
+        "internal/sessionruntime/session_manager_actor.go"
       ]
     },
     "session ID must be 8-128 ASCII letters, digits, '-' or '_'": {
@@ -29583,7 +29592,7 @@
         "internal/core/config_targets.go"
       ]
     },
-    "target %s: %s was left out, because an earlier Move of session %s kept it as its source. To delete it, see: %s move-sources --session %s": {
+    "target %s: %s was left out, because an earlier Move of session %s kept it as its source. To delete it, see: %s": {
       "in": [
         "internal/controller/controller_recovery_scan.go"
       ]

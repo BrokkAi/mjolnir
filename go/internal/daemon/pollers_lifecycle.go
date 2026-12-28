@@ -3,7 +3,7 @@
 package daemon
 
 import (
-	"context"
+	"errors"
 	"iter"
 	"log/slog"
 	"slices"
@@ -47,59 +47,81 @@ func isInterruptedDestroy(session *core.SessionRecord) bool {
 		session.FailureKind() == core.SessionFailureDestruction
 }
 
+func recoverySnapshot() (*store.CommittedState, error) {
+	committed, err := store.WriterCommittedState()
+	if err == nil && committed == nil {
+		return nil, errors.New("startup recovery requires a database writer")
+	}
+	return committed, err
+}
+
+// A crash after BeginSessionDestroy leaves the same in-flight state as a
+// Suspend. Settle it before freezing the startup records. Neither a checkpoint
+// nor an older Move, Restart or Create authorizes replay over this decision.
+func prepareFailedDestroys() (map[string]struct{}, error) {
+	committed, err := recoverySnapshot()
+	if err != nil {
+		return nil, err
+	}
+	skipReplay := map[string]struct{}{}
+	for id, hold := range committed.RecoveryHolds.All() {
+		if !hold.DestroyOnly() {
+			continue
+		}
+		skipReplay[id] = struct{}{}
+		session := committed.State.Sessions.GetShared(id)
+		if session == nil || session.State != core.SessionStateDestroying {
+			continue
+		}
+		record := *session
+		record.State = core.SessionStateError
+		if record.LastError == nil {
+			if *hold == core.RecoveryHoldHeldUpgrade {
+				record.SetLastFailureWords("", retainedUpgradeNotice(id))
+			} else {
+				refusal, _ := hold.Refusal(id, nil)
+				record.SetLastFailureWords("", refusal.Words())
+			}
+		}
+		record.UpdatedAt = core.FormatChronoRFC3339(time.Now())
+		if err := store.SaveLifecycleSession(&record); err != nil {
+			return nil, err
+		}
+	}
+	return skipReplay, nil
+}
+
+func retainedUpgradeNotice(id string) l10n.Message {
+	return l10n.Msg("Session %s stopped during cleanup with an unfinished container upgrade. Its upgrade record was kept. Use Destroy only if you intend to discard this session.", id)
+}
+
 // Decide both recovery lists before replay can remove an upgrade intent.
 // Older daemons could stamp a refused Destroy as failed. With an upgrade,
 // that stamp never authorizes automatic deletion.
-func (r *RuntimeState) partitionRestarts(ctx context.Context, sessions iter.Seq[*core.SessionRecord], intents []store.SessionRestartIntent) (replay []store.SessionRestartIntent, destroys []string, err error) {
-	upgrades := make(map[string]*store.SessionRestartIntent)
+func (r *RuntimeState) partitionRestarts(sessions iter.Seq[*core.SessionRecord], intents []store.SessionRestartIntent, skipReplay map[string]struct{}) (replay []store.SessionRestartIntent, destroys []string) {
+	upgrades := make(map[string]bool)
 	for i := range intents {
 		if intents[i].ContainerUpgrade != nil {
-			upgrades[intents[i].SessionID] = &intents[i]
+			upgrades[intents[i].SessionID] = true
 		}
 	}
-	held := make(map[string]bool)
-	settled := false
 	for session := range sessions {
-		intent := upgrades[session.ID]
-		if intent == nil {
-			if isInterruptedDestroy(session) {
-				destroys = append(destroys, session.ID)
+		_, skip := skipReplay[session.ID]
+		if upgrades[session.ID] {
+			if skip {
+				slog.Warn("Cleanup interrupted with a retained container upgrade", "session_id", session.ID)
+				words := retainedUpgradeNotice(session.ID)
+				r.pushSurfaceNoticeWords(session.ID, words, &words)
 			}
-			continue
+		} else if !skip && isInterruptedDestroy(session) {
+			destroys = append(destroys, session.ID)
 		}
-		begun, err := store.HeldContainerUpgrade(session.ID)
-		if err != nil {
-			return nil, nil, err
-		}
-		if !begun {
-			continue
-		}
-		held[session.ID] = true
-		slog.Warn("Cleanup interrupted with a retained container upgrade", "session_id", session.ID)
-		words := l10n.Msg("Session %s stopped during cleanup with an unfinished container upgrade. Its upgrade record was kept. Use Destroy only if you intend to discard this session.", session.ID)
-		if session.State == core.SessionStateDestroying {
-			// No lifecycle will finish the teardown while this upgrade is held.
-			record := *session
-			record.State = core.SessionStateError
-			record.SetLastFailureWords("", words)
-			record.UpdatedAt = core.FormatChronoRFC3339(time.Now())
-			if _, err := blocking(ctx, func() (struct{}, error) {
-				return struct{}{}, store.SaveLifecycleSession(&record)
-			}); err != nil {
-				return nil, nil, err
-			}
-			settled = true
-		}
-		r.pushSurfaceNoticeWords(session.ID, words, &words)
 	}
-	if settled {
-		if err := r.ReloadController(ctx); err != nil {
-			return nil, nil, err
-		}
-		r.publishRevision()
-	}
-	replay = slices.DeleteFunc(intents, func(intent store.SessionRestartIntent) bool { return held[intent.SessionID] })
-	return replay, destroys, nil
+	replay = slices.DeleteFunc(intents, func(intent store.SessionRestartIntent) bool {
+		_, skip := skipReplay[intent.SessionID]
+		return skip
+	})
+	return replay, destroys
 }
 
 // Every session whose in-flight lifecycle state has no owner, with the cause

@@ -644,28 +644,25 @@ func (r *RuntimeState) waitLifecyclePreemption(ctx context.Context, yieldsToDrai
 	}
 }
 
-// refuseOverCommittedContainerUpgrade refuses a new lifecycle while the
-// session's recorded container upgrade keeps its source and storage. A held
-// upgrade, one whose teardown began, leaves only Destroy. A committed one that
-// no teardown holds may also be retried. The durable intent decides, not the
-// upgrade's lifecycle entry: a failed upgrade's entry is evicted once enough
-// later lifecycles complete, and a new daemon has none until recovery. The
-// caller holds the owner, which orders this read against the commit.
-func refuseOverCommittedContainerUpgrade(sessionID string, kind lifecycleKind) error {
-	switch kind {
-	case lifecycleKindUpgradeContainer, lifecycleKindForceDestroy, lifecycleKindDestroyStopped:
+// Check the durable decision under the owner lock. A preflight can predate
+// a failed Destroy, and a completed lifecycle can be evicted before a retry.
+func refuseRecoveryHold(sessionID string, kind lifecycleKind) error {
+	if kind == lifecycleKindForceDestroy || kind == lifecycleKindDestroyStopped {
 		return nil
-	default:
 	}
-	intent, held, err := store.ContainerUpgradeHold(sessionID)
-	if err != nil || intent == nil || intent.ContainerUpgrade == nil {
+	hold, err := store.SessionRecoveryHold(sessionID)
+	if err != nil {
 		return err
 	}
-	if held {
-		return core.HeldContainerUpgradeRefusal(sessionID)
+	if kind == lifecycleKindUpgradeContainer && !hold.DestroyOnly() {
+		return nil
 	}
-	if intent.IsCommittedContainerUpgrade() {
-		return core.CommittedContainerUpgradeRefusal(sessionID)
+	// StopSubagent also calls BeginSessionDestroy and must be retryable.
+	if kind == lifecycleKindStopSubagent && hold == core.RecoveryHoldFailedDestroy {
+		return nil
+	}
+	if refusal, ok := hold.Refusal(sessionID, nil); ok {
+		return refusal
 	}
 	return nil
 }
@@ -699,7 +696,7 @@ func (r *RuntimeState) admitLifecycleLocked(lifecycleOwner *runtimeStateOwner, s
 		}
 	}
 	if !core.LifecycleAllowedWithPendingMoveQueue(moveLifecycleRequest(kind)) && sessionruntime.MoveHasPendingQueue(sessionID) {
-		return startedLifecycle{}, errors.New("Move queue admission is incomplete; retry Move on the same destination before another lifecycle operation")
+		return startedLifecycle{}, core.MoveQueueHeldRefusal()
 	}
 	if kind == lifecycleKindMove {
 		if committed := lifecycleOwner.committed(); committed != nil {
@@ -754,7 +751,7 @@ func (r *RuntimeState) admitLifecycleLocked(lifecycleOwner *runtimeStateOwner, s
 				return startedLifecycle{}, err
 			}
 		}
-		if err := refuseOverCommittedContainerUpgrade(sessionID, kind); err != nil {
+		if err := refuseRecoveryHold(sessionID, kind); err != nil {
 			return startedLifecycle{}, err
 		}
 	}

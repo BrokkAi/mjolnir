@@ -196,7 +196,7 @@ type ExportRuntime interface {
 	// checkout (core.SessionRecord.HasLiveCheckout), decided under the
 	// configuration held in the same snapshot.
 	CheckoutRecord(sessionID string) (record core.SessionRecord, live, found bool)
-	SessionTransitioning(sessionID string) (bool, error)
+	CheckPushLifecycle(sessionID string) error
 	// ObserveFailedCheckoutRead looks for a failed session's managed target
 	// after a read of its checkout failed, and reports whether it recorded the
 	// target as missing, so the session no longer has a live checkout.
@@ -3549,15 +3549,14 @@ func pushTurnActive(session *core.MaterializedSession) bool {
 	return running || session.ActiveTurn != nil
 }
 
-// Check the daemon's transition decision even before the worker or record
+// Check the daemon's lifecycle decision even before the worker or record
 // reflects it. The worker snapshot still owns the latest turn state.
 func (a *ApiBackend) requirePushReady(ctx context.Context, sessionID string) error {
-	transitioning, err := a.exports.SessionTransitioning(sessionID)
-	if err != nil {
+	if err := a.exports.CheckPushLifecycle(sessionID); err != nil {
 		return err
 	}
-	if transitioning {
-		return core.RefusalPreconditionMsg(wiretypes.SessionTransitionReason())
+	if err := requireLiveTarget(ctx, a.exports, sessionID); err != nil {
+		return err
 	}
 	handle, err := a.sessions.Session(ctx, sessionID)
 	if err != nil {
@@ -5073,8 +5072,8 @@ func shouldStageControlWorker(executor core.CommandExecutor, locator *core.Targe
 }
 
 // Make a session hold token, or no token when it is nil, through its live
-// actor when one is attached and directly in its worker root otherwise. The
-// caller holds the session's delivery turn.
+// actor when attached. An unreachable worker's actor uses the same root
+// operation as a retained checkout. The caller holds the delivery turn.
 //
 // A session in `Error` keeps its target and worker root; an export such as a
 // branch push must still be able to authenticate there. A failure is the
@@ -5085,15 +5084,46 @@ func deliverSessionGithubToken(ctx context.Context, sessions *client.SessionCont
 	if err != nil {
 		return server.ExportErrorFailed{Err: err}
 	}
-	if handle != nil {
-		if err := handle.SyncGithubToken(ctx, token); err != nil {
-			return server.ExportErrorFailed{Err: err}
+	writeRoot := func(actorCtx context.Context, admission *core.ForegroundAdmission) error {
+		runCtx := ctx
+		if actorCtx != nil && actorCtx != ctx {
+			var cancel context.CancelFunc
+			runCtx, cancel = context.WithCancel(ctx)
+			defer cancel()
+			stop := context.AfterFunc(actorCtx, cancel)
+			defer stop()
 		}
-		return nil
+		// On cancellation, keep ownership until the target command exits.
+		var work sync.WaitGroup
+		defer work.Wait()
+		return core.TrackBlockingWork(runCtx, &work, func(ctx context.Context) error {
+			return writeSessionGithubToken(ctx, sessionID, layout, token, stager, admission)
+		})
 	}
+	if handle == nil {
+		return writeRoot(ctx, nil)
+	}
+	if err := handle.SyncGithubToken(ctx, token, writeRoot); err != nil {
+		return server.ExportErrorFailed{Err: err}
+	}
+	return nil
+}
+
+func writeSessionGithubToken(ctx context.Context, sessionID string, layout *controller.SessionExportLayout, token *string, stager targets.ControlWorkerStager, admission *core.ForegroundAdmission) error {
 	root, err := core.WorkerRoot(&layout.Backend, sessionID)
 	if err != nil {
 		return server.ExportErrorFailed{Err: err}
+	}
+	if admission != nil {
+		owner, err := store.WorkerPermitAcquire(ctx, sessionID, admission)
+		if err != nil {
+			return err
+		}
+		defer owner.Release()
+		ctx = owner.Scope(ctx)
+		if err := workerstaging.VerifyLaunchPlacement(ctx, owner, &layout.Backend, root); err != nil {
+			return err
+		}
 	}
 	if token == nil {
 		// The worker that runs the push removes the copy, so the removal
@@ -5632,9 +5662,9 @@ func (a *ApiBackend) PreflightResume(ctx context.Context, sessionID string, prof
 		EnvironmentOwners: publication.EnvironmentOwners,
 	}
 	resume, err := cancellableBlocking(ctx, slot, func(cancelled *atomic.Bool) resumePreflightResult {
-		// A held container upgrade leaves only Destroy; say so before any
+		// Once teardown begins, only Destroy can continue; say so before any
 		// host is probed, as Resume itself does.
-		if err := refuseHeldContainerUpgrade(sessionID); err != nil {
+		if err := refuseAfterTeardown(sessionID); err != nil {
 			return resumePreflightFailure(sessionID, err)
 		}
 		decided, err := a.exports.ResumeWithoutRestore(sessionID, profileID, targetID, &publication)
@@ -6737,11 +6767,22 @@ func (a *ApiBackend) StartStatus(ctx context.Context, sessionID string) (session
 	return a.exports.StartupStatus(ctx, sessionID)
 }
 
-// Rust: `SubagentBackend::transcript`.
+func (a *ApiBackend) TranscriptHistory(ctx context.Context, sessionID string, before *core.TranscriptCursor) (core.TranscriptHistoryPage, error) {
+	page, err := a.SubagentBackendDefaults.TranscriptHistory(ctx, sessionID, before)
+	if err == nil {
+		err = nameStoredMessages(page.Items)
+	}
+	return page, err
+}
+
 // Rust: `SubagentBackend::transcript`.
 func (a *ApiBackend) Transcript(ctx context.Context, sessionID string, afterSeq uint64, limit int, roles []core.TranscriptRole, finishedOnly bool) (*core.TranscriptPage, error) {
 	return apiBlocking(ctx, "load transcript page", func() (*core.TranscriptPage, error) {
-		return store.LoadMaterializedTranscriptFiltered(sessionID, afterSeq, limit, roles, finishedOnly)
+		page, err := store.LoadMaterializedTranscriptFiltered(sessionID, afterSeq, limit, roles, finishedOnly)
+		if err == nil && page != nil {
+			err = nameStoredMessages(page.Items)
+		}
+		return page, err
 	})
 }
 
@@ -6950,9 +6991,6 @@ func (a *ApiBackend) PushBranch(ctx context.Context, sessionID string, branch st
 // pushBranch is PushBranch with the stager that installs the current build's
 // worker when the root's own cannot serve the push.
 func (a *ApiBackend) pushBranch(ctx context.Context, sessionID string, branch string, stager targets.ControlWorkerStager) (server.PushedBranch, error) {
-	if err := requireLiveTarget(ctx, a.exports, sessionID); err != nil {
-		return server.PushedBranch{}, err
-	}
 	if err := a.requirePushReady(ctx, sessionID); err != nil {
 		return server.PushedBranch{}, err
 	}

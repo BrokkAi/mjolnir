@@ -270,15 +270,18 @@ func (s *ChatState) HandleKey(key tea.KeyMsg) ChatAction {
 		}
 	}
 	if !s.standby && modifiers == tea.ModCtrl|tea.ModAlt {
-		if repeat && (code == 'r' || code == 'd') {
+		if repeat && (code == 'r' || code == 'd' || code == 'e') {
 			return ChatActionNone{}
 		}
-		if id, ok := s.recoverableSubmissionID(); ok {
-			switch code {
-			case 'r':
-				return ChatActionResendSubmission{CommandID: id}
-			case 'd':
-				return ChatActionDismissSubmission{CommandID: id}
+		if pending := s.recoverableSubmission(); pending != nil {
+			switch {
+			case code == 'r':
+				return ChatActionResendSubmission{CommandID: pending.id}
+			case code == 'd':
+				return ChatActionDismissSubmission{CommandID: pending.id}
+			case code == 'e' && pending.canEdit():
+				s.editSubmission(pending)
+				return ChatActionNone{}
 			}
 		}
 	}

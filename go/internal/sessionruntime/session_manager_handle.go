@@ -37,6 +37,8 @@ func (r FinalSyncReceipt) String() string { //l10n:ignore debug form for logs an
 // SessionManagerControl is the cloneable command side of a session manager.
 // Copy it by value: every field is a shared handle.
 type SessionManagerControl struct {
+	NameHistoryMessages func([]*core.TranscriptItem) error
+
 	SessionGate        *core.RecoveryGate
 	CredentialWakes    *CredentialWakes
 	HarnessFailure     *async.OnceLock[HarnessFailureHandler]
@@ -103,6 +105,8 @@ func (r *StartingSessionRegistration) Close() {
 // is copied freely; View is this handle's own place in the session's views
 // (clone the handle for another holder). A handle holds nothing to release.
 type ManagedSessionHandle struct {
+	nameHistoryMessages func([]*core.TranscriptItem) error
+
 	SessionID string
 	Commands  async.MpscSender[ActorCommand]
 	Releases  *async.Unbounded[ReturnedConnection]
@@ -323,7 +327,9 @@ func (l *ManagedSessionLease) Close() {
 // Clone is a copy of the handle with a place of its own (Rust's Clone):
 // it has seen the view this handle has seen.
 func (h *ManagedSessionHandle) Clone() *ManagedSessionHandle {
-	return &ManagedSessionHandle{SessionID: h.SessionID, Commands: h.Commands, Releases: h.Releases, View: h.View.Clone()}
+	clone := *h
+	clone.View = h.View.Clone()
+	return &clone
 }
 
 // Client narrows this controller-owned handle to the operations a control
@@ -517,13 +523,21 @@ func (h *ManagedSessionHandle) ClaimSubagentRequests(ctx context.Context, reques
 // SyncGithubToken makes the worker hold token, or no token when it is nil,
 // on its actor-owned relay connection, with credential sync's own install and
 // removal; a worker that refuses either reports it to the caller. This
-// keeps export from opening a second connection while a turn is active. The
-// caller holds the session's delivery turn (DeliveryRegistry.DeliverGithubToken).
-func (h *ManagedSessionHandle) SyncGithubToken(ctx context.Context, token *string) error {
+// keeps export from opening a second connection while a turn is active.
+// An unreachable worker's actor runs writeRoot before it resumes recovery.
+// The caller holds the session's delivery turn (DeliveryRegistry.DeliverGithubToken).
+func (h *ManagedSessionHandle) SyncGithubToken(ctx context.Context, token *string, writeRoot func(ctx context.Context, admission *core.ForegroundAdmission) error) error {
 	reply, response := async.NewOneshot[error]()
-	h.RunOnConnection(ctx, &syncGithubTokenJob{sessionID: h.SessionID, token: token, reply: reply})
+	startedTx, startedRx := async.NewOneshot[struct{}]()
+	h.RunOnConnection(ctx, &syncGithubTokenJob{sessionID: h.SessionID, token: token, writeRoot: writeRoot, started: startedTx, reply: reply})
 	installed, err := response.Recv(ctx)
 	if err != nil {
+		// Drop and Send decide whether we withdrew before the actor claimed
+		// the write. Once claimed, hold the delivery turn through cleanup.
+		startedRx.Drop()
+		if _, pending, startedErr := startedRx.TryRecv(); !pending && startedErr == nil {
+			_, _ = response.Recv(context.WithoutCancel(ctx))
+		}
 		return fmt.Errorf("GitHub token refresh did not receive a relay result: %w", err)
 	}
 	return installed
@@ -650,6 +664,8 @@ func (j *claimSubagentRequestsJob) WakeWhenUsable() bool { return false }
 
 // syncGithubTokenJob is the relay job behind SyncGithubToken.
 type syncGithubTokenJob struct {
+	started   *async.OneshotSender[struct{}]
+	writeRoot func(ctx context.Context, admission *core.ForegroundAdmission) error
 	sessionID string
 	token     *string
 	reply     *async.OneshotSender[error]

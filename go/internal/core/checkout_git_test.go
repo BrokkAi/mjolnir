@@ -195,7 +195,7 @@ func TestCheckoutRejectsWhitespaceRemoteNames(t *testing.T) {
 			runTestGit(t, path, "remote", "add", "origin", url)
 			runTestGit(t, path, "config", setting, value)
 			scratch := t.TempDir()
-			runTestGit(t, scratch, "init", "--bare", "-q")
+			runTestGit(t, scratch, ScratchCheckoutInitArgs("-q")...)
 			source, err := ScratchCheckoutSource(ProcessExecutor{}, path, scratch, url)
 			if _, ok := RefusalOf(err); !ok {
 				t.Errorf("scratch address = %q, %v, want refusal", source.Address, err)
@@ -205,5 +205,38 @@ func TestCheckoutRejectsWhitespaceRemoteNames(t *testing.T) {
 				t.Errorf("checkout address = %q, %v, want refusal", source.Address, err)
 			}
 		})
+	}
+}
+
+// A named ref must come from the endpoint that advertised it, even if the
+// user edits Git configuration between discovery and fetch (#3303).
+func TestScratchCheckoutSourceKeepsAdvertisedEndpoint(t *testing.T) {
+	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
+	t.Setenv("GIT_CONFIG_GLOBAL", filepath.Join(t.TempDir(), "global"))
+	endpoint := func(message string) string {
+		path := initializedTestRepository(t)
+		runTestGit(t, path, "-c", "user.name=T", "-c", "user.email=t@example.invalid", "commit", "--allow-empty", "-m", message)
+		return filepath.ToSlash(path)
+	}
+	first, second := endpoint("first"), endpoint("second")
+	want := strings.TrimSpace(readTestGit(t, first, "rev-parse", "HEAD"))
+	path, scratch := initializedTestRepository(t), t.TempDir()
+	runTestGit(t, scratch, ScratchCheckoutInitArgs("-q")...)
+	runTestGit(t, path, "remote", "add", "origin", first)
+	source, err := ScratchCheckoutSource(ProcessExecutor{}, path, scratch, first)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const ref = "refs/heads/main"
+	advertised, err := runCheckoutGit(ProcessExecutor{}, "advertise", source.Git("ls-remote", "--", source.Address, ref))
+	if err != nil || strings.TrimSpace(string(advertised)) != want+"\t"+ref {
+		t.Fatalf("ls-remote: %q, %v", advertised, err)
+	}
+	runTestGit(t, path, "remote", "set-url", "origin", second)
+	if _, err := runCheckoutGit(ProcessExecutor{}, "fetch", source.Git("fetch", "--", source.Address, ref)); err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.TrimSpace(readTestGit(t, scratch, "rev-parse", "FETCH_HEAD")); got != want {
+		t.Fatalf("fetched %s, advertised %s", got, want)
 	}
 }
