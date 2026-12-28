@@ -12,6 +12,7 @@ import (
 	"slices"
 	"time"
 
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
 
@@ -214,73 +215,118 @@ func publishRequest(root string, request *core.SuspendRequest, durableRequest **
 	return nil
 }
 
+// One publisher owns the progress file for the live worker. A slow write
+// cannot hold up a writer join, the process drain, or the relay flush.
+// Only the latest snapshot matters, including the final clear.
+type suspendProgressPublisher struct {
+	signal *SuspendSignal
+	latest *async.WatchCell[core.SuspendProgress]
+	done   chan struct{}
+}
+
+func newSuspendProgressPublisher(root string, signal *SuspendSignal) *suspendProgressPublisher {
+	p := &suspendProgressPublisher{signal: signal, latest: async.NewWatchCell(core.SuspendProgress{}), done: make(chan struct{})}
+	reader := p.latest.Reader()
+	go func() {
+		defer close(p.done)
+		var last core.SuspendProgress
+		var warned bool
+		write := func(next core.SuspendProgress) error {
+			return core.WorkerSuspendWrite(root, core.WorkerSuspendProgress, next)
+		}
+		for reader.Changed(context.Background()) == nil {
+			err := publishSuspendProgress(&last, reader.BorrowAndUpdate(), write)
+			if err != nil && !warned {
+				slog.Warn("could not report suspend progress", "error", err)
+			}
+			warned = err != nil
+		}
+	}()
+	return p
+}
+
+func (p *suspendProgressPublisher) close() {
+	p.latest.Close()
+	<-p.done
+}
+
+// The checkpoint-only drain has no live worker progress to publish.
+func (p *suspendProgressPublisher) send(next core.SuspendProgress) {
+	if p != nil {
+		p.latest.SendReplace(next)
+	}
+}
+
 // A writer can outlast the normal post-stop allowance. Use it only as
-// the reporting interval. The caller still joins every writer, then joins
-// this reporter before the next phase can publish its own progress.
-func watchSuspendWriters(root string, snapshot func() (core.SuspendProgress, error)) func() {
-	stop, done := make(chan struct{}), make(chan struct{})
+// the reporting interval. Stop the sampler before the next phase starts.
+func (p *suspendProgressPublisher) watchWriters(snapshot func(context.Context) (core.SuspendProgress, error)) func() {
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
 	go func() {
 		defer close(done)
 		tick := time.NewTicker(workerStopKillWait)
 		defer tick.Stop()
-		var reporter suspendProgressReporter
+		var operation string
+		defer func() {
+			if operation != "" {
+				p.send(core.SuspendProgress{Operation: operation})
+			}
+		}()
+		var warned bool
 		for {
 			select {
-			case <-stop:
-				reporter.report(root, core.SuspendProgress{Operation: reporter.last.Operation}, nil)
+			case <-ctx.Done():
 				return
 			case <-tick.C:
-				progress, err := snapshot()
+			}
+			progress, err := snapshot(ctx)
+			if ctx.Err() != nil {
+				return
+			}
+			if err != nil && !warned {
+				slog.Warn("could not read suspend request, will retry", "error", err)
+			}
+			warned = err != nil
+			if err == nil && progress.Operation != "" {
+				operation = progress.Operation
 				progress.WaitingForWriters = true
-				reporter.report(root, progress, err)
+				p.send(progress)
 			}
 		}
 	}()
-	return func() { close(stop); <-done }
+	return func() { cancel(); <-done }
 }
 
-// Both signal and relay requests are durable. The normal suspend waiter
-// has been joined before harness teardown. Check again here because a
-// request can arrive while an ordinary teardown is already blocked.
-func (s *SuspendSignal) watchHarness(install *backgroundInstall) func() {
-	poller := SuspendSignal{root: s.root, worker: s.worker}
-	return watchSuspendWriters(poller.root, func() (core.SuspendProgress, error) {
-		request, err := poller.pollRequest()
-		if request == nil {
-			return core.SuspendProgress{}, err
-		}
-		progress := install.progress()
-		progress.Operation = request.Operation
-		return progress, nil
+// Both signal and relay requests are durable. A request can arrive while
+// ordinary teardown is already blocked. A late read owns only its private
+// poller and cannot publish into a subsequent phase.
+func (p *suspendProgressPublisher) watchHarness(install *backgroundInstall) func() {
+	poller := SuspendSignal{root: p.signal.root, worker: p.signal.worker}
+	return p.watchWriters(func(ctx context.Context) (core.SuspendProgress, error) {
+		return core.FileReadOffRuntime(ctx, "suspend writer progress", func() (core.SuspendProgress, error) {
+			request, err := poller.pollRequest()
+			if request == nil {
+				return core.SuspendProgress{}, err
+			}
+			progress := install.progress()
+			progress.Operation = request.Operation
+			return progress, nil
+		})
 	})
 }
 
-// Each phase owns the progress record until it hands off to the next.
-// Diagnostics must never interrupt a drain or its checkout holder check.
-type suspendProgressReporter struct {
-	last   core.SuspendProgress
-	warned bool
-}
-
-func (r *suspendProgressReporter) report(root string, next core.SuspendProgress, err error) {
-	if err == nil && next.Operation != "" {
-		err = publishSuspendProgress(root, &r.last, next)
-	}
-	if err != nil && !r.warned {
-		slog.Warn("could not report suspend progress", "error", err)
-	}
-	r.warned = err != nil
-}
-
 // Do not rewrite the file on every poll of the same processes.
-func publishSuspendProgress(root string, last *core.SuspendProgress, next core.SuspendProgress) error {
+func publishSuspendProgress(last *core.SuspendProgress, next core.SuspendProgress, write func(core.SuspendProgress) error) error {
 	slices.Sort(next.RemainingPids)
 	slices.Sort(next.KernelWaitPids)
 	if last.Operation == next.Operation && last.WaitingForWriters == next.WaitingForWriters && last.InstallRoot == next.InstallRoot &&
 		slices.Equal(last.RemainingPids, next.RemainingPids) && slices.Equal(last.KernelWaitPids, next.KernelWaitPids) {
 		return nil
 	}
-	if err := core.WorkerSuspendWrite(root, core.WorkerSuspendProgress, next); err != nil {
+	if err := write(next); err != nil {
+		// The rename may have succeeded before directory sync failed.
+		// Neither the old nor the new value is safe to suppress.
+		*last = core.SuspendProgress{}
 		return err
 	}
 	*last = next
@@ -301,7 +347,7 @@ const (
 func quiesceCheckpointCheckout(root string, sessionID string, capture *core.SuspendCapture) error {
 	RecordStartupStep(root, "checkout-quiescence")
 	quiesced, err := core.SpawnBlocking(func() error {
-		return terminateSessionProcesses(root, sessionID, capture, drainCheckpoint)
+		return terminateSessionProcesses(root, sessionID, capture, drainCheckpoint, nil)
 	}).Join(context.Background())
 	if err != nil {
 		return fmt.Errorf("join checkpoint checkout quiescence: %w", err)
@@ -323,7 +369,7 @@ func waitForSuspend(ctx context.Context, signal *SuspendSignal) (core.SuspendReq
 // then publishes the receipt. relayFlushError is the failure to journal the
 // relay's in-memory state first, which the receipt reports with any failure
 // to stop the processes.
-func finishSuspend(ctx context.Context, root string, sessionID string, request core.SuspendRequest, relayFlushError *string) error {
+func finishSuspend(ctx context.Context, root string, sessionID string, request core.SuspendRequest, relayFlushError *string, publisher *suspendProgressPublisher) error {
 	sealSuspendSpawns()
 	written, joinErr := core.SpawnBlocking(func() error {
 		capture := core.SuspendCapture{
@@ -342,7 +388,7 @@ func finishSuspend(ctx context.Context, root string, sessionID string, request c
 				mode = drainLiveParent
 				capture.ChildSessions = nil
 			}
-			outcome = terminateSessionProcesses(root, sessionID, &capture, mode)
+			outcome = terminateSessionProcesses(root, sessionID, &capture, mode, publisher)
 		}
 		receipt := core.SuspendReceipt{Operation: capture.Operation}
 		var terminate *string

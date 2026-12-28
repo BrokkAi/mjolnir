@@ -201,9 +201,11 @@ func testWindowsSuspendJobWorker(t *testing.T, exe, root string) {
 	if err != nil || !suspendRequestEqual(received, *request) {
 		t.Fatalf("receive: %+v %v", received, err)
 	}
-	if err := finishSuspend(context.Background(), root, "test-session", received, nil); err != nil {
+	publisher := newSuspendProgressPublisher(root, signal)
+	if err := finishSuspend(context.Background(), root, "test-session", received, nil, publisher); err != nil {
 		t.Fatal(err)
 	}
+	publisher.close()
 	_ = launcher.Wait()
 	if err := core.SpawnChild(exec.Command(exe, "-test.run=^$")); err == nil {
 		t.Fatal("worker spawned a new process after quiescence")
@@ -404,7 +406,7 @@ func TestWindowsSuspendSnapshotRaceNative(t *testing.T) {
 			return fmt.Errorf("late child %d missing", pid)
 		}
 		request := core.SuspendRequest{Operation: capture.Operation, Worker: identity, Checkout: root}
-		if err := finishSuspend(context.Background(), root, "test-session", request, nil); err != nil {
+		if err := finishSuspend(context.Background(), root, "test-session", request, nil, nil); err != nil {
 			t.Fatal(err)
 		}
 		if late.Pid == 0 {
@@ -563,7 +565,7 @@ func TestWindowsSuspendBorrowedJobsNative(t *testing.T) {
 			t.Fatal(err)
 		}
 		wrong := core.SuspendCapture{Operation: "borrow-op", Checkout: root, ChildSessions: []string{joblessID}}
-		if err := terminateSessionProcesses(root, "owner", &wrong, drainLiveCheckout); err == nil {
+		if err := terminateSessionProcesses(root, "owner", &wrong, drainLiveCheckout, nil); err == nil {
 			t.Fatal("accepted a live borrower without its named job")
 		}
 		if err := os.WriteFile(filepath.Join(base, joblessID, "stop"), nil, 0600); err != nil {
@@ -577,7 +579,7 @@ func TestWindowsSuspendBorrowedJobsNative(t *testing.T) {
 			t.Fatal(err)
 		}
 		request := core.SuspendRequest{Operation: capture.Operation, Worker: identity, Checkout: root, ChildSessions: capture.ChildSessions}
-		if err := finishSuspend(context.Background(), root, "owner", request, nil); err != nil {
+		if err := finishSuspend(context.Background(), root, "owner", request, nil, nil); err != nil {
 			t.Fatal(err)
 		}
 		for _, member := range []core.WorkerIdentity{*borrowed, grandchild} {

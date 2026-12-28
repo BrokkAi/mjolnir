@@ -117,9 +117,8 @@ func borrowedWindowsIdentity(root, childID string) (*core.WorkerIdentity, error)
 	return &identity, nil
 }
 
-func terminateSessionProcesses(root, sessionID string, capture *core.SuspendCapture, mode suspendDrain) error {
-	cooperative := mode != drainCheckpoint
-	if !cooperative {
+func terminateSessionProcesses(root, sessionID string, capture *core.SuspendCapture, mode suspendDrain, publisher *suspendProgressPublisher) error {
+	if mode == drainCheckpoint {
 		if _, err := core.ValidateCaptureAcceptance(root, capture); err != nil {
 			return err
 		}
@@ -158,7 +157,7 @@ func terminateSessionProcesses(root, sessionID string, capture *core.SuspendCapt
 			}
 			continue
 		}
-		err = drainWindowsSuspendJob(root, capture, job, nil, cooperative)
+		err = drainWindowsSuspendJob(capture, job, nil, publisher)
 		job.Close()
 		if err != nil {
 			return fmt.Errorf("drain borrowed worker %s: %w", childID, err)
@@ -172,14 +171,13 @@ func terminateSessionProcesses(root, sessionID string, capture *core.SuspendCapt
 		return errors.New("worker job is missing during checkout quiescence")
 	}
 	defer job.Close()
-	if err := drainWindowsSuspendJob(root, capture, job, &identity, cooperative); err != nil {
+	if err := drainWindowsSuspendJob(capture, job, &identity, publisher); err != nil {
 		return err
 	}
 	return checkWindowsCheckoutHolders(capture.Checkout)
 }
 
-func drainWindowsSuspendJob(root string, capture *core.SuspendCapture, job *core.OwnedJob, owner *core.WorkerIdentity, cooperative bool) error {
-	reporter := suspendProgressReporter{last: core.SuspendProgress{Operation: capture.Operation}}
+func drainWindowsSuspendJob(capture *core.SuspendCapture, job *core.OwnedJob, owner *core.WorkerIdentity, publisher *suspendProgressPublisher) error {
 	for {
 		ids, err := job.WorkerProcessIDs()
 		if err != nil {
@@ -219,10 +217,7 @@ func drainWindowsSuspendJob(root string, capture *core.SuspendCapture, job *core
 			}
 			done = len(ids) == 1
 		}
-		if cooperative {
-			progress := core.SuspendProgress{Operation: capture.Operation, RemainingPids: survivors}
-			reporter.report(root, progress, nil)
-		}
+		publisher.send(core.SuspendProgress{Operation: capture.Operation, RemainingPids: survivors})
 		if done {
 			return nil
 		}

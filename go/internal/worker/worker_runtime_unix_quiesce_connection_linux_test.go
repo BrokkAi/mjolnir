@@ -398,6 +398,8 @@ func TestQuiescenceSignalShutdownWaitsForReplyAndFinishesAcceptedStop(t *testing
 		t.Fatal(err)
 	}
 	relay := preparationTestRelay(t, root)
+	relay.suspendProgress = newSuspendProgressPublisher(root, nil)
+	defer relay.suspendProgress.close()
 	accepted := mode == "accepted"
 	var guard *quiesceReplyGuard
 	if accepted {

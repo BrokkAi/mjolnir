@@ -164,7 +164,8 @@ exec /bin/sleep 60
 	next, release := holdWorkerWaits(t)
 	install := projectToolsInstall{mise: mise, missing: []projectToolsMissing{{root: root, tools: []string{"go"}}}}
 	h := runningHarness{projectTools: backgroundInstallSpawn(&install, root, relay), shellCleanup: new(sync.WaitGroup)}
-	h.suspendSignal = &SuspendSignal{root: root, worker: req.Worker}
+	h.suspendProgress = newSuspendProgressPublisher(root, &SuspendSignal{root: root, worker: req.Worker})
+	t.Cleanup(h.suspendProgress.close)
 	// Publish the request only after the harness has begun teardown.
 	cancelled := make(chan struct{})
 	cancel := h.projectTools.cancel
@@ -205,8 +206,59 @@ exec /bin/sleep 60
 		t.Errorf("want suspend progress for %s with stalled installer PID %d, got %+v found=%v err=%v", req.Operation, installer, progress, found, err)
 	}
 	resume()
+	h.suspendProgress.close()
 	progress, found, err = core.WorkerSuspendRead[core.SuspendProgress](root, core.WorkerSuspendProgress)
 	if err != nil || !found || progress.WaitingForWriters || len(progress.RemainingPids) != 0 || progress.InstallRoot != "" {
 		t.Fatalf("stale progress after installer exit: %+v found=%v err=%v", progress, found, err)
 	}
+}
+
+func TestHarnessCleanupReturnsWhileSuspendRequestReadStalls(t *testing.T) {
+	root := t.TempDir()
+	path := filepath.Join(root, core.WorkerSuspendRequest)
+	if err := unix.Mkfifo(path, 0600); err != nil {
+		t.Fatal(err)
+	}
+	h := runningHarness{
+		suspendProgress: newSuspendProgressPublisher(root, &SuspendSignal{root: root}),
+		shellCleanup:    new(sync.WaitGroup),
+	}
+	defer h.suspendProgress.close()
+	h.shellCleanup.Add(1)
+	done := make(chan struct{})
+	go func() {
+		h.finishAfterBridge()
+		close(done)
+	}()
+
+	// A nonblocking writer opens only once the progress watcher has
+	// opened the FIFO for reading. Hold EOF until after teardown.
+	deadline := time.Now().Add(workerStopKillWait + 3*time.Second)
+	var writer *os.File
+	for {
+		var err error
+		writer, err = os.OpenFile(path, os.O_WRONLY|unix.O_NONBLOCK, 0)
+		if err == nil {
+			break
+		}
+		if !errors.Is(err, unix.ENXIO) || time.Now().After(deadline) {
+			h.shellCleanup.Done()
+			t.Fatalf("waiting for Suspend request reader: %v", err)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	// Prevent a second poll from opening the FIFO after release.
+	if err := os.Remove(path); err != nil {
+		t.Error(err)
+	}
+	h.shellCleanup.Done()
+	select {
+	case <-done:
+	case <-time.After(time.Second):
+		t.Error("harness teardown waited for the Suspend request read after shell cleanup finished")
+	}
+	if err := writer.Close(); err != nil {
+		t.Error(err)
+	}
+	<-done
 }

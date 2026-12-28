@@ -601,8 +601,8 @@ type runningHarness struct {
 	managedNode    *harnessinstall.ManagedNodeRuntime
 	// projectTools is stopped when the harness ends, before a closed session
 	// is checkpointed.
-	projectTools  *backgroundInstall
-	suspendSignal *SuspendSignal
+	projectTools    *backgroundInstall
+	suspendProgress *suspendProgressPublisher
 }
 
 // finishAfterBridge ends what the harness started beside its bridge, once the
@@ -611,8 +611,8 @@ type runningHarness struct {
 // collector. Callers that own the harness call it on every way out, so none
 // of it can touch the relay after the worker closes it.
 func (h *runningHarness) finishAfterBridge() {
-	if h.suspendSignal != nil {
-		defer h.suspendSignal.watchHarness(h.projectTools)()
+	if h.suspendProgress != nil && h.suspendProgress.signal != nil {
+		defer h.suspendProgress.watchHarness(h.projectTools)()
 	}
 	if h.projectTools != nil {
 		h.projectTools.stop(context.Background())
@@ -678,7 +678,6 @@ func (preparationStopFailed) isPreparationStop()    {}
 
 // harnessPreparationSetup is everything the harness preparation owns.
 type harnessPreparationSetup struct {
-	suspendSignal   *SuspendSignal
 	dispatchWake    *dispatchWakeChannel
 	sharedSubagents *sharedSubagents
 	// antigravityRefresh is the receiving side of the idle reservations'
@@ -1706,12 +1705,12 @@ func finishAcceptedSuspendOf(relay *RelayCell, abortClients context.CancelFunc, 
 		message := "flush relay state before suspend: " + err.Error()
 		flushError = &message
 	}
-	relay.joinSuspendWriters(root, request.Operation)
-	return finishSuspend(context.Background(), root, sessionID, request, flushError)
+	relay.joinSuspendWriters(request.Operation)
+	return finishSuspend(context.Background(), root, sessionID, request, flushError, relay.suspendProgress)
 }
 
-func (relay *RelayCell) joinSuspendWriters(root, operation string) {
-	defer watchSuspendWriters(root, func() (core.SuspendProgress, error) {
+func (relay *RelayCell) joinSuspendWriters(operation string) {
+	defer relay.suspendProgress.watchWriters(func(context.Context) (core.SuspendProgress, error) {
 		return core.SuspendProgress{Operation: operation}, nil
 	})()
 	// The receipt tells the controller the checkout is quiet, so the
@@ -2222,6 +2221,10 @@ func runDaemonBody(ctx context.Context, owner *WorkerRootOwner, config core.Work
 	if err != nil {
 		return err
 	}
+	// The progress file belongs to this worker root. Join its writer once,
+	// after any Suspend receipt and before the caller can release the root.
+	relay.suspendProgress = newSuspendProgressPublisher(root, suspendSignal)
+	defer relay.suspendProgress.close()
 	suspendSessionID := config.SessionID
 
 	initialStep := "login-resolve"
@@ -2348,7 +2351,6 @@ func runDaemonBody(ctx context.Context, owner *WorkerRootOwner, config core.Work
 	}
 
 	preparationSetup := harnessPreparationSetup{
-		suspendSignal:        suspendSignal,
 		dispatchWake:         dispatchWake,
 		sharedSubagents:      sharedSubagents,
 		antigravityRefresh:   antigravityRefresh,
@@ -4385,7 +4387,7 @@ func prepareAndStartHarness(ctx context.Context, cancel context.CancelFunc, setu
 	}
 	refreshHandedOff = true
 	running := started.intoRunning()
-	running.suspendSignal = setup.suspendSignal
+	running.suspendProgress = relay.suspendProgress
 	leasesTaken = true
 	running.managedHarness = preparedHarness.managed
 	running.managedNode = preparedHarness.managedNode

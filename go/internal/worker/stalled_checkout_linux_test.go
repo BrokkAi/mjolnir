@@ -465,25 +465,28 @@ func TestSuspendDrainSurvivesProgressWriteFailure(t *testing.T) {
 			if err := core.SpawnChild(child); err != nil {
 				t.Fatal(err)
 			}
+			path := filepath.Join(root, core.WorkerSuspendProgress)
+			publisher := newSuspendProgressPublisher(root, nil)
+			if phase == "clear" {
+				// Make a PID visible before the drain can coalesce it with
+				// the final empty snapshot.
+				publisher.send(core.SuspendProgress{Operation: capture.Operation, RemainingPids: []uint32{uint32(child.Process.Pid)}})
+				release(<-renames)
+				waitUntil(t, func() bool {
+					progress, ok, err := core.WorkerSuspendRead[core.SuspendProgress](root, core.WorkerSuspendProgress)
+					return err == nil && ok && slices.Equal(progress.RemainingPids, []uint32{uint32(child.Process.Pid)})
+				}, "child PID was not published")
+			}
 			done := make(chan error, 1)
 			go func() {
-				done <- terminateSessionProcesses(root, "test-progress", &capture, drainLiveCheckout)
+				done <- terminateSessionProcesses(root, "test-progress", &capture, drainLiveCheckout, publisher)
 			}()
 			if err := child.Wait(); err == nil {
 				t.Fatal("child finished without being stopped")
 			}
-			path := filepath.Join(root, core.WorkerSuspendProgress)
-			if phase == "clear" {
-				release(<-renames)
-			}
-			// Make just this atomic replacement fail, after the writer has
-			// staged the new record but before it replaces the old one.
+			// Block replacement of the progress file, including the final clear.
 			call := <-renames
 			if phase == "clear" {
-				progress, ok, err := core.WorkerSuspendRead[core.SuspendProgress](root, core.WorkerSuspendProgress)
-				if err != nil || !ok || !slices.Equal(progress.RemainingPids, []uint32{uint32(child.Process.Pid)}) {
-					t.Fatalf("expected published child PID, got %+v, %v", progress, err)
-				}
 				if err := os.Remove(path); err != nil {
 					t.Fatal(err)
 				}
@@ -491,8 +494,18 @@ func TestSuspendDrainSurvivesProgressWriteFailure(t *testing.T) {
 			if err := os.Mkdir(path, 0o700); err != nil {
 				t.Fatal(err)
 			}
-			release(call)
 			err := <-done
+			release(call)
+			go publisher.close()
+		drain:
+			for {
+				select {
+				case retry := <-renames:
+					release(retry)
+				case <-publisher.done:
+					break drain
+				}
+			}
 			if phase == "clear" {
 				if err == nil || !strings.Contains(err.Error(), "cannot prove these processes belong") {
 					t.Fatalf("expected checkout holder refusal, got %v", err)
@@ -504,5 +517,43 @@ func TestSuspendDrainSurvivesProgressWriteFailure(t *testing.T) {
 				t.Fatalf("drain left children: none=%v, err=%v", none, err)
 			}
 		})
+	}
+}
+
+func TestSuspendProgressDoesNotDelayCheckoutHolders(t *testing.T) {
+	if !core.InAProcessOfItsOwn(t) {
+		return
+	}
+	if err := core.OrphansBecomeSubreaper(); err != nil {
+		t.Fatal(err)
+	}
+	root := t.TempDir()
+	capture := core.SuspendCapture{Operation: "op", Checkout: t.TempDir()}
+	t.Chdir(capture.Checkout)
+	renames, release := core.HoldCalls(t, unix.SYS_RENAMEAT)
+	publisher := newSuspendProgressPublisher(root, nil)
+	stop := publisher.watchWriters(func(context.Context) (core.SuspendProgress, error) {
+		return core.SuspendProgress{Operation: capture.Operation}, nil
+	})
+	held := <-renames
+	done := make(chan error, 1)
+	go func() {
+		stop()
+		done <- terminateSessionProcesses(root, "test-progress", &capture, drainLiveCheckout, publisher)
+	}()
+	select {
+	case err := <-done:
+		if err == nil || !strings.Contains(err.Error(), "cannot prove these processes belong") {
+			t.Errorf("expected checkout holder refusal, got %v", err)
+		}
+	case <-time.After(workerStopKillWait):
+		t.Fatal("diagnostic write blocked writer cleanup and checkout holder check")
+	}
+	release(held)
+	release(<-renames)
+	publisher.close()
+	got, found, err := core.WorkerSuspendRead[core.SuspendProgress](root, core.WorkerSuspendProgress)
+	if err != nil || !found || got.Operation != capture.Operation || got.WaitingForWriters || len(got.RemainingPids) != 0 {
+		t.Fatalf("stale writer after publisher shutdown: %+v, found=%v, err=%v", got, found, err)
 	}
 }

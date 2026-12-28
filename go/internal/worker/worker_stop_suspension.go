@@ -91,7 +91,7 @@ func disappeared(err error) error {
 	return err
 }
 
-func terminateSessionProcesses(root string, sessionID string, capture *core.SuspendCapture, mode suspendDrain) error {
+func terminateSessionProcesses(root string, sessionID string, capture *core.SuspendCapture, mode suspendDrain, publisher *suspendProgressPublisher) error {
 	cooperative := mode != drainCheckpoint
 	if !cooperative {
 		if _, err := core.ValidateCaptureAcceptance(root, capture); err != nil {
@@ -153,7 +153,6 @@ func terminateSessionProcesses(root string, sessionID string, capture *core.Susp
 			return earlier.pid == entry.pid && earlier.start == entry.start
 		})
 	}
-	reporter := suspendProgressReporter{last: core.SuspendProgress{Operation: capture.Operation}}
 	for {
 		noChildren := true
 		if cooperative {
@@ -189,9 +188,7 @@ func terminateSessionProcesses(root string, sessionID string, capture *core.Susp
 				progress.KernelWaitPids = append(progress.KernelWaitPids, entry.pid)
 			}
 		}
-		if cooperative {
-			reporter.report(root, progress, nil)
-		}
+		publisher.send(progress)
 		if noChildren && len(progress.RemainingPids) == 0 {
 			break
 		}
