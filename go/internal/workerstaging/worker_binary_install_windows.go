@@ -29,21 +29,10 @@ func profileArchiveSpool() (*os.File, error) {
 			return nil, err
 		}
 		path := filepath.Join(parent, prefix+hex.EncodeToString(random[:]))
-		name, err := windows.UTF16PtrFromString(path)
-		if err != nil {
-			return nil, err
+		file, err := core.OpenWindowsFile(path, windows.GENERIC_READ|windows.GENERIC_WRITE,
+			windows.CREATE_NEW, windows.FILE_ATTRIBUTE_TEMPORARY|windows.FILE_FLAG_DELETE_ON_CLOSE)
+		if !errors.Is(err, windows.ERROR_FILE_EXISTS) {
+			return file, err
 		}
-		handle, err := windows.CreateFile(name,
-			windows.GENERIC_READ|windows.GENERIC_WRITE,
-			windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE|windows.FILE_SHARE_DELETE,
-			nil, windows.CREATE_NEW,
-			windows.FILE_ATTRIBUTE_TEMPORARY|windows.FILE_FLAG_DELETE_ON_CLOSE, 0)
-		if errors.Is(err, windows.ERROR_FILE_EXISTS) {
-			continue
-		}
-		if err != nil {
-			return nil, &os.PathError{Op: "open", Path: path, Err: err}
-		}
-		return os.NewFile(uintptr(handle), path), nil
 	}
 }
