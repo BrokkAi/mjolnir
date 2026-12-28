@@ -66,8 +66,37 @@ type containerSettingsResult struct {
 	saved   containerSettingsSave
 }
 
+type moveResizeConfirmation struct {
+	request *core.MoveSessionRequest
+	control *LifecycleControl
+}
+
+func (move *moveResizeConfirmation) accept(loaded *controller.Controller, write func() error) error {
+	if move == nil {
+		return write()
+	}
+	return loaded.AcceptMoveWithExpectedProvider(move.request, func() error {
+		// The probe can outlive its waiter. Both the deferred save and
+		// the durable resize must win against cancel before writing.
+		if move.control != nil && !move.control.GrantCommit() {
+			return context.Canceled
+		}
+		return write()
+	})
+}
+
 // Apply a resize, save deferred settings or return a replacement preview.
-func (r *RuntimeState) setContainerSettings(ctx context.Context, sessionID string, settings core.ContainerSettingsChange, move *core.MoveSessionRequest) (containerSettingsResult, error) {
+func (r *RuntimeState) setContainerSettings(ctx context.Context, sessionID string, settings core.ContainerSettingsChange, move *moveResizeConfirmation) (result containerSettingsResult, err error) {
+	if move != nil && move.control != nil {
+		var finish func(*error)
+		ctx, finish = core.CommandExecutorCancellationContext(ctx, move.control.executor(), "container resize")
+		defer func() {
+			finish(&err)
+			if move.control.cancelAccepted() {
+				err = core.RefusalPreconditionf("operation cancelled")
+			}
+		}()
+	}
 	if err := r.validateContainerSettingsSize(ctx, sessionID, settings.ResourceAllocation); err != nil {
 		return containerSettingsResult{}, err
 	}
@@ -107,7 +136,7 @@ func (r *RuntimeState) setContainerSettings(ctx context.Context, sessionID strin
 	})
 }
 
-func (r *RuntimeState) saveContainerSettings(ctx context.Context, sessionID string, save store.ValidatedContainerSettings, resize *controller.ContainerResize, move *core.MoveSessionRequest) (containerSettingsSave, error) {
+func (r *RuntimeState) saveContainerSettings(ctx context.Context, sessionID string, save store.ValidatedContainerSettings, resize *controller.ContainerResize, move *moveResizeConfirmation) (containerSettingsSave, error) {
 	if resize != nil {
 		foreground, err := r.sessionGate().EnterForegroundWithProgress(ctx, sessionID, "Container settings", nil, r.sessionWait(sessionID))
 		if err != nil {
@@ -131,7 +160,7 @@ func (r *RuntimeState) saveContainerSettings(ctx context.Context, sessionID stri
 		return 0, err
 	}
 	if move != nil {
-		if err := loaded.ConfirmMoveResize(move); err != nil {
+		if err := loaded.ConfirmMoveResize(move.request); err != nil {
 			return 0, err
 		}
 	}
@@ -177,7 +206,7 @@ func (r *RuntimeState) saveContainerSettings(ctx context.Context, sessionID stri
 			return 0, err
 		}
 		defer admission.Release()
-		if err := loaded.AcceptMoveWithExpectedProvider(move, func() error {
+		if err := move.accept(&loaded, func() error {
 			return loaded.SaveValidatedSessionContainerSettings(sessionID, save)
 		}); err != nil {
 			return 0, err
@@ -208,7 +237,7 @@ func (r *RuntimeState) saveContainerSettings(ctx context.Context, sessionID stri
 	if err != nil {
 		return 0, err
 	}
-	err = loaded.AcceptMoveWithExpectedProvider(move, func() error {
+	err = move.accept(&loaded, func() error {
 		return store.BeginContainerResize(sessionID, save.Baseline, resize.Size, pending)
 	})
 	admission.Release()

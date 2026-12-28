@@ -27684,7 +27684,9 @@
     "operation cancelled": {
       "in": [
         "internal/cli/dashboard_io_spawn.go",
-        "internal/cli/main.go"
+        "internal/cli/main.go",
+        "internal/daemon/daemon_container_upgrade.go",
+        "internal/daemon/server_runtime_run.go"
       ]
     },
     "operation observation is unavailable; check session status": {

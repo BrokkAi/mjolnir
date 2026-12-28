@@ -48,6 +48,8 @@ import (
 func TestParkedContainerUpgrade(t *testing.T) {
 	for _, mode := range []string{"parked-running", "parked-stopped", "parked-broken", "parked-stale", "parked-stalled", "parked-fenced", "parked-launching", "parked-moving", "parked-uncached", "parked-borrowed",
 		"parked-resize-move-running", "parked-resize-move-parked", "parked-resize-move-stopped", "parked-resize-move-http",
+		"parked-resize-move-web-cancel-foreground", "parked-resize-move-web-cancel-inspect", "parked-resize-move-web-cancel-missing",
+		"parked-resize-move-web-committed", "parked-resize-move-web-missing", "parked-resize-move-web-removed-on-update", "parked-resize-move-web-drain",
 		"parked-resize-move-direct-drain", "parked-resize-move-http-drain",
 		"parked-resize-move-direct-missing", "parked-resize-move-http-missing",
 		"parked-resize-move-direct-removed-on-update", "parked-resize-move-http-removed-on-update",
@@ -408,7 +410,79 @@ func checkParkedContainerUpgrade(t *testing.T, mode string) {
 				core.UpgradeGate().BeginDraining()
 				<-done
 			}
-			if strings.HasPrefix(mode, "parked-resize-move-http") {
+			web := strings.HasPrefix(mode, "parked-resize-move-web-")
+			var accepted server.ActionOutcomeAccepted
+			if web {
+				action := server.ControllerActionMove{Request: &request}
+				spawn := phoneActionSpawn{action: action, control: phoneActionControlForAction(action), daemonRuntime: state, sessions: state.sessionManager}
+				reply, answer := async.NewOneshot[server.ActionOutcome]()
+				defer answer.Drop()
+				run := func() { err = runPhoneAction(ctx, &spawn, &reply) }
+				cancelling := strings.Contains(mode, "-cancel-")
+				if cancelling || mode == "parked-resize-move-web-committed" {
+					ready := func() bool { return exists("entered") }
+					release := func() { write("unstall", "") }
+					if mode == "parked-resize-move-web-cancel-foreground" {
+						holder, refusal := state.sessionGate().TryStart(id, core.BackgroundWorkWorkerPreparation)
+						if refusal != nil {
+							t.Fatal(refusal)
+						}
+						defer holder.Release()
+						ready, release = holder.Cancelled, holder.Release
+					} else if cancelling {
+						write("stall", "")
+						ready = func() bool { return exists("stalled") }
+					}
+					done := make(chan struct{})
+					startResize(func() { go func() { defer close(done); run() }() })
+					startupTestWaitUntil(t, daemonTestWait, "web Move to block", ready)
+					if !cancelling {
+						checkPending(resumeDurableRecord(t, id).TargetRuntime.ContainerSettings)
+					}
+					if got := spawn.control.requestCancel("phone cancellation"); got != cancelling {
+						t.Errorf("cancel accepted = %t, want %t", got, cancelling)
+					}
+					if cancelling {
+						select {
+						case <-done:
+						case <-time.After(2 * time.Second):
+							t.Error("cancelled web Move still blocked")
+						}
+					}
+					release()
+					<-done
+					if cancelling {
+						if _, ok := core.RefusalOf(err); !ok || reply == nil {
+							t.Errorf("expected refused Move before acknowledgement, got %v", err)
+						}
+						// The blocking probe may finish after the phone waiter.
+						startupTestWaitUntil(t, daemonTestWait, "resize to release foreground", func() bool {
+							return len(state.sessionGate().ForegroundReservationLabels(id)) == 0
+						})
+						saved := resumeDurableRecord(t, id)
+						move, readErr := store.LoadMoveOperation(id)
+						must(readErr)
+						if exists("updated") || move != nil || !reflect.DeepEqual(before.TargetRuntime, saved.TargetRuntime) ||
+							!reflect.DeepEqual(store.ContainerSettingsBaselineOf(before), store.ContainerSettingsBaselineOf(saved)) {
+							t.Errorf("cancelled Move changed settings or issued update: desired %+v, applied %+v, move %+v", saved.ResourceAllocation, saved.TargetRuntime.ContainerSettings, move)
+						}
+						return
+					}
+				} else {
+					startResize(run)
+				}
+				must(err)
+				if reply != nil {
+					t.Fatal("Move did not acknowledge admission")
+				}
+				outcome, readErr := answer.Recv(ctx)
+				must(readErr)
+				var ok bool
+				accepted, ok = outcome.(server.ActionOutcomeAccepted)
+				if !ok {
+					t.Fatalf("web Move: %+v", outcome)
+				}
+			} else if strings.HasPrefix(mode, "parked-resize-move-http") {
 				api := startTestDashboardHTTPAPI(t, state)
 				defer api.Stop(t)
 				_, err = api.HTTP.StartSessionLifecycle(ctx, client.SessionLifecycleRequestMove{Request: changed})
@@ -455,7 +529,17 @@ func checkParkedContainerUpgrade(t *testing.T, mode string) {
 			if saved := resumeDurableRecord(t, childID); saved == nil || saved.State != child.State {
 				t.Errorf("child changed: %+v", saved)
 			}
-			if result.OperationID != prepared.OperationID || result.Outcome != want || result.Error != nil || !reflect.DeepEqual(result.Recovery, recovery) || move != nil {
+			if web {
+				var french *string
+				if drain {
+					french = ptrTo("Le redimensionnement a été accepté et se poursuivra au redémarrage du démon.")
+				} else if recovery != nil {
+					french = ptrTo("Taille enregistrée pour le prochain conteneur.")
+				}
+				if move != nil || !reflect.DeepEqual(accepted.NoticeIn(l10n.For("fr")), french) || !reflect.DeepEqual(accepted.NoticeIn(l10n.For("en")), recovery) {
+					t.Errorf("web notices %+v, Move operation %+v, want %s", accepted.Notices, move, want)
+				}
+			} else if result.OperationID != prepared.OperationID || result.Outcome != want || result.Error != nil || !reflect.DeepEqual(result.Recovery, recovery) || move != nil {
 				t.Errorf("outcome %+v, Move operation %+v, want %s", result, move, want)
 			}
 		case "parked-resize-capacity":

@@ -473,7 +473,7 @@ export default function MoveView({ workspaceId, sessionId }: MoveViewProps) {
     const reviewed = prepareController.current?.signal;
     let refusal: string | undefined;
     try {
-      await dispatchAction({
+      const { notice } = await dispatchAction({
         action: 'move',
         request: {
           preparation,
@@ -482,7 +482,7 @@ export default function MoveView({ workspaceId, sessionId }: MoveViewProps) {
           ...(autoProvider ? { expected_provider: autoProvider } : {}),
         },
       });
-      pushToast('success', resize ? t('Container size change accepted') : tf('Moving %s.', detail?.title || sessionId));
+      pushToast('success', notice ?? (resize ? t('Container size change accepted') : tf('Moving %s.', detail?.title || sessionId)));
       navigate({ name: 'conversation', sessionId });
     } catch (error) {
       if (error instanceof ApiError && error.status === 409 && error.code === 'move_consent_required' &&

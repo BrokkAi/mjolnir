@@ -63,7 +63,7 @@ case "$MJ_TEST_MODE $*" in
         touch entered; hold unstall; exit ;;
     parked-resize-*" update --cpus 3 --memory 8589934592 source-container")
         case "$MJ_TEST_MODE" in
-            parked-resize-move-*-drain|parked-resize-overlap|parked-resize-unsaved|parked-resize-drain|parked-resize-disconnect*|parked-resize-shutdown|parked-resize-shrink|parked-resize-unknown)
+            parked-resize-move-*-drain|parked-resize-move-web-committed|parked-resize-overlap|parked-resize-unsaved|parked-resize-drain|parked-resize-disconnect*|parked-resize-shutdown|parked-resize-shrink|parked-resize-unknown)
                 touch entered; hold unstall ;;
         esac
         case "$MJ_TEST_MODE" in

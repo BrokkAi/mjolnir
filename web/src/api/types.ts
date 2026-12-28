@@ -2362,7 +2362,7 @@ export type ControllerAction =
       response: ElicitationResponse;
     };
 
-/** Accepted actions can carry a launch notice or a container preview. */
+/** Accepted actions can carry a notice or a container preview. */
 export interface ActionResult {
   accepted: true;
   notice?: string;

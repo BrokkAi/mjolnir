@@ -1978,14 +1978,18 @@ describe('move session', () => {
     if (warning) expect(screen.getByText(warning)).toBeInTheDocument();
     else expect(screen.queryByText(/sub-agents? (are|will be) stopped/)).not.toBeInTheDocument();
   });
-  it('resizes a running container without interrupting work or changing the queue', async () => {
+  it.each([
+    { outcome: 'empty response', notice: undefined },
+    { outcome: 'deferred', notice: 'Taille enregistrée pour le prochain conteneur.' },
+    { outcome: 'interrupted', notice: 'Le redimensionnement a été accepté et se poursuivra au redémarrage du démon.' },
+  ])('resizes a running container and shows one toast ($outcome)', async ({ notice }) => {
     const prepared = { ...settingsReplacement(), container_upgrade: undefined, container_resize: true, stops_subagents: false };
     const actions: unknown[] = [];
     mockFetch({
       '/api/v1/moves/prepare': () => jsonResponse(prepared),
       '/api/v1/actions': (_url, init) => {
         actions.push(JSON.parse(String(init?.body)));
-        return new Response('', { status: 202 });
+        return notice ? jsonResponse({ notice }, { status: 202 }) : new Response('', { status: 202 });
       },
     });
     render(<MoveView workspaceId="w1" sessionId="s1" />);
@@ -1996,7 +2000,7 @@ describe('move session', () => {
     expect(screen.getByText(/Container: 3.*without interrupting work/)).toBeInTheDocument();
     expect(screen.queryByText(/Transfer route|Discard queued work|active turn is interrupted/)).not.toBeInTheDocument();
     fireEvent.click(resize);
-    await waitFor(() => expect(useUiStore.getState().toasts.map(toast => toast.text)).toContain('Container size change accepted'));
+    await waitFor(() => expect(useUiStore.getState().toasts.map(toast => toast.text)).toEqual([notice ?? 'Container size change accepted']));
     expect(actions).toEqual([{ action: 'move', request: { preparation: prepared, queue: null, acknowledge_interruption: false } }]);
   });
 

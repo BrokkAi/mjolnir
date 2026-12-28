@@ -975,12 +975,13 @@ func spawnPhoneAction(ctx context.Context, spawn phoneActionSpawn) {
 func runPhoneAction(ctx context.Context, spawn *phoneActionSpawn, admissionReply **async.OneshotSender[server.ActionOutcome]) error {
 	control := &spawn.control
 	if control.cancelled.Load() {
-		return errors.New("phone action cancelled")
+		return core.RefusalPreconditionf("operation cancelled")
 	}
 	// Move admission can probe an uncached host and load the
 	// store. Keep that preparation off the control loop,
 	// but refuse it before acknowledging the request.
 	var lifecycle *startedLifecycle
+	var accepted server.ActionOutcomeAccepted
 	switch action := spawn.action.(type) {
 	case server.ControllerActionDestroy:
 		started, err := spawn.daemonRuntime.startDestroySessionWithPreparation(
@@ -997,6 +998,13 @@ func runPhoneAction(ctx context.Context, spawn *phoneActionSpawn, admissionReply
 		move, err := spawn.daemonRuntime.startMoveSession(ctx, *action.Request, *control.lifecycle)
 		if err != nil {
 			return err
+		}
+		// A resize settles during admission. Ordinary Moves must not
+		// wait for execution before acknowledging the request.
+		if settled := move.result.Borrow(); settled != nil {
+			if moved, ok := settled.Value.(daemonLifecycleResultMove); ok && moved.value.RecoveryWords != nil {
+				accepted.Notices = []l10n.Message{*moved.value.RecoveryWords}
+			}
 		}
 		lifecycle = &move
 	case server.ControllerActionResume:
@@ -1054,7 +1062,7 @@ func runPhoneAction(ctx context.Context, spawn *phoneActionSpawn, admissionReply
 			return err
 		}
 		if *admissionReply != nil {
-			(*admissionReply).Send(server.AcceptedOutcome())
+			(*admissionReply).Send(accepted)
 			*admissionReply = nil
 		}
 		outcome, err := lifecycle.wait(ctx)
