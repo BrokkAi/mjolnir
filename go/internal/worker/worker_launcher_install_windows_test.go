@@ -366,7 +366,7 @@ func TestWindowsLauncherGitIdentityProbeCancels(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	done := make(chan error, 1)
-	go func() { _, err := gitAuthorIdentity(ctx, root, nil, nil, nil); done <- err }()
+	go func() { _, err := readGitSettings(ctx, root, nil, nil, nil, nil, gitIdentityPattern); done <- err }()
 	deadline := time.Now().Add(30 * time.Second)
 	for {
 		if _, err := os.Stat(marker); err == nil {

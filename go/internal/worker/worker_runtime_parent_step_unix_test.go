@@ -53,7 +53,7 @@ func TestSessionPathsUnderAHomeStepOutOfALinkAsTheSystemDoes(t *testing.T) {
 	} {
 		root := t.TempDir()
 		paths := newGithubCliPaths(root)
-		if err := configureGitConfigFile(root, tc.environment, &paths, tc.savedHome, nil); err != nil {
+		if err := configureGitConfigFile(t.Context(), root, tc.environment, &paths, tc.savedHome, nil); err != nil {
 			t.Fatalf("%s: %v", tc.name, err)
 		}
 		body, err := os.ReadFile(paths.gitConfig)

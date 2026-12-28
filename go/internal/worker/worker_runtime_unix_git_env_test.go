@@ -194,3 +194,41 @@ func TestHarnessLaunchWithGithubCredentialsLeavesOutTheAccountsGitConfigVariable
 		}
 	}
 }
+
+func TestCredentialFreeGitIdentityScope(t *testing.T) {
+	root, repo := t.TempDir(), t.TempDir()
+	testSupportGit(repo, "init", "-q")
+	testSupportGit(repo, "config", "user.email", "repo@example.org")
+	testSupportGit(repo, "config", "user.name", "Repository")
+	included := filepath.Join(root, "included")
+	runtimeRelayWriteFile(t, included, []byte("[user]\nemail = included@example.org\n[credential]\nhelper = unsafe\n"))
+	global := filepath.Join(root, "global")
+	runtimeRelayWriteFile(t, global, []byte("[user]\nname = Global\n"))
+	hook := filepath.Join(root, "login")
+	runtimeRelayWriteFile(t, hook, []byte("export GIT_CONFIG_PARAMETERS=\"'credential.helper=unsafe'\"\n"))
+	env := map[string]string{
+		"HOME": root, "PATH": os.Getenv("PATH"), "BASH_ENV": hook,
+		"GIT_CONFIG_GLOBAL": global, "GIT_CONFIG_NOSYSTEM": "1",
+		"GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": "user.email", "GIT_CONFIG_VALUE_0": "count@example.org",
+		"GIT_CONFIG_PARAMETERS": core.PosixQuote("include.path=" + filepath.ToSlash(included)),
+	}
+	runtimeRelayMust(t, ConfigureGithubCLI(root, env, &root, nil, true))
+	spec := AcpSupervisorSpecFrom(&core.WorkerLaunchConfig{Environment: env, NoGithubCredentials: true})
+	launch := supervisorEnvironment(&spec, nil)
+	check := func(command *exec.Cmd, want string) {
+		t.Helper()
+		command.Dir = repo
+		command.Env = runtimeRelayEnvironList(launch)
+		out := runtimeRelayRun(t, command, nil)
+		if !out.Status.Success() || strings.TrimSpace(string(out.Stdout)) != want {
+			t.Errorf("%v: got %q, want %q, stderr %q", command.Args, out.Stdout, want, out.Stderr)
+		}
+	}
+	git := launcherPath(filepath.Join(root, "bin"), launcherGit)
+	check(exec.Command(git, "config", "--show-scope", "--get-all", "user.email"), "local\trepo@example.org\ncommand\tcount@example.org\ncommand\tincluded@example.org")
+	check(exec.Command(git, "config", "user.name"), "Repository")
+	check(exec.Command(git, "-c", "user.email=explicit@example.org", "config", "user.email"), "explicit@example.org")
+	if runtime.GOOS != "windows" {
+		check(exec.Command("bash", "-c", "git config user.email && ! git config credential.helper"), "included@example.org")
+	}
+}

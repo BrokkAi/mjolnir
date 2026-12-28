@@ -213,11 +213,6 @@ func AttachSessionGitEnvironment(root string, environment map[string]string, noG
 	if err := prependGithubCLIPath(paths.bin, environment, core.ThisMachineOS()); err != nil {
 		return "", err
 	}
-	globalKey, _, exists := core.LookupEnvironmentKey(environment, "GIT_CONFIG_GLOBAL")
-	if !exists {
-		globalKey = "GIT_CONFIG_GLOBAL"
-	}
-	applyEnvOverrides(environment, map[string]string{globalKey: paths.gitConfig})
 	// Startup already migrated these entries into the setup's files.
 	// Reapplying them would outrank its absolute credential helper.
 	for name := range environment {
@@ -228,9 +223,8 @@ func AttachSessionGitEnvironment(root string, environment map[string]string, noG
 	core.RemoveHarnessWithheldEnvironment(environment)
 	if noGithubCredentials {
 		credentialFreeEnvironment(setup, environment)
-	} else {
-		applyEnvOverrides(environment, map[string]string{"GIT_CONFIG_PARAMETERS": sessionGitConfigParameters(setup)})
 	}
+	applyGitConfigEnvironment(setup, environment)
 	return setup, nil
 }
 
@@ -540,40 +534,58 @@ func configureGitSetupWithInstaller(ctx context.Context, root, tokenPath string,
 	if noGithubCredentials {
 		return configureGitWithoutCredentials(ctx, root, environment, &paths, savedHome, extraGlobalInclude, install)
 	}
-	return configureGitConfigFile(root, environment, &paths, savedHome, extraGlobalInclude)
+	return configureGitConfigFile(ctx, root, environment, &paths, savedHome, extraGlobalInclude)
 }
 
-// gitAuthorIdentity retains identity without including any source
-// authentication settings.
-func gitAuthorIdentity(ctx context.Context, root string, environment map[string]string, savedHome, extraGlobalInclude *string) ([]gitConfigEntry, error) {
+const gitIdentityPattern = `^user\.(name|email)$`
+
+// Ask Git to resolve includes. Read global and inherited settings separately
+// so an include carrying identity never grants access to its other settings.
+func readGitSettings(ctx context.Context, root string, environment map[string]string, savedHome, extraGlobalInclude *string, inherited []gitConfigEntry, pattern string) ([]gitConfigEntry, error) {
 	var arguments []string
 	if extraGlobalInclude != nil {
 		arguments = append(arguments, "-c", "include.path="+*extraGlobalInclude)
 	}
-	arguments = append(arguments, "config", "--null", "--get-regexp", `^user\.(name|email)$`)
+	arguments = append(arguments, "config", "--null")
+	var input []byte
+	if inherited != nil {
+		rendered, err := renderGitConfig(inherited)
+		if err != nil {
+			return nil, err
+		}
+		input = []byte(rendered)
+		arguments = append(arguments, "--file", "-", "--includes")
+	}
+	arguments = append(arguments, "--get-regexp", pattern)
 	command := exec.Command("git", arguments...)
 	command.Dir = root
-	// Rust's Command::envs adds to the inherited environment; a later entry
-	// of the same name wins.
-	command.Env = os.Environ()
+	// takeEnvironmentGitConfig has consumed the session's command settings.
+	// Don't let the worker process supply them again or redirect the
+	// session's global lookup to the worker's GIT_CONFIG_GLOBAL.
+	for _, variable := range os.Environ() {
+		name, _, _ := strings.Cut(variable, "=")
+		if !isInheritedGitConfigName(name) && !envKeyMatches(name, "GIT_CONFIG_GLOBAL") {
+			command.Env = append(command.Env, variable)
+		}
+	}
 	for name, value := range environment {
 		command.Env = append(command.Env, name+"="+value)
 	}
 	if savedHome != nil {
 		command.Env = append(command.Env, "HOME="+*savedHome)
 	}
-	output, err := core.CaptureWithInput(ctx, command, nil)
+	output, err := core.CaptureWithInput(ctx, command, input)
 	if err != nil {
-		return nil, fmt.Errorf("read Git author identity for a credential-free session: %w", err)
+		return nil, fmt.Errorf("read session Git settings: %w", err)
 	}
 	if output.Status.ExitCode() == 1 {
 		return nil, nil
 	}
 	if !output.Status.Success() {
-		return nil, fmt.Errorf("could not read Git author identity (%s)", workFactsExitStatus(output.Status))
+		return nil, fmt.Errorf("could not read session Git settings (%s)", workFactsExitStatus(output.Status))
 	}
 	if !utf8.Valid(output.Stdout) {
-		return nil, errors.New("decode Git author identity: invalid utf-8 sequence")
+		return nil, errors.New("decode session Git settings: invalid utf-8 sequence")
 	}
 	var entries []gitConfigEntry
 	for _, entry := range strings.Split(string(output.Stdout), "\x00") {
@@ -654,11 +666,18 @@ export PATH
 `
 
 func configureGitWithoutCredentials(ctx context.Context, root string, environment map[string]string, paths *GithubCliPaths, savedHome, extraGlobalInclude *string, install launcherInstaller) error {
-	entries, err := gitAuthorIdentity(ctx, root, environment, savedHome, extraGlobalInclude)
+	inherited := takeEnvironmentGitConfig(environment)
+	entries, err := readGitSettings(ctx, root, environment, savedHome, extraGlobalInclude, nil, gitIdentityPattern)
 	if err != nil {
 		return err
 	}
-	takeEnvironmentGitConfig(environment)
+	var identity []gitConfigEntry
+	if len(inherited) != 0 {
+		identity, err = readGitSettings(ctx, root, environment, savedHome, nil, inherited, gitIdentityPattern)
+		if err != nil {
+			return err
+		}
+	}
 	removeEnvKey(environment, originalGitConfigGlobal)
 	if sessionLaunchersArePrograms {
 		if err := install(paths.bin, launcherGitSSH, launcherGit); err != nil {
@@ -668,17 +687,9 @@ func configureGitWithoutCredentials(ctx context.Context, root string, environmen
 		return err
 	}
 	sshCommand := sshCommandFor(paths.bin)
-	for _, host := range []string{"github.com", "gist.github.com"} {
-		entries = append(entries,
-			gitConfigEntry{key: "credential.https://" + host + ".helper"},
-			gitConfigEntry{key: "http.https://" + host + ".extraheader"})
-	}
+	entries = append(entries, githubAuthenticationSettings("")...)
 	entries = append(entries, gitConfigEntry{key: "core.sshCommand", value: sshCommand})
-	rendered, err := renderGitConfig(entries)
-	if err != nil {
-		return err
-	}
-	if err := core.AtomicWriteExisting(paths.gitConfig, []byte(rendered)); err != nil {
+	if err := writeSessionGitConfig(root, environment, entries, identity); err != nil {
 		return err
 	}
 	credentialFreeEnvironment(root, environment)
@@ -719,14 +730,11 @@ func gitConfigExclusions(excluded []string, environments ...map[string]string) [
 	return excluded
 }
 
-// sessionGitConfigExclusions removes GIT_CONFIG_PARAMETERS from excluded when
-// environment, a launch's own environment with GitHub credentials, sets it:
-// its Git setup put the include of the session's inherited entries and
-// credential helpers there (sessionGitConfigParameters), and it overrides
-// the account's copy. A launch whose environment does not set it, such as one
-// that never ran Git setup, keeps the account's copy out.
-func sessionGitConfigExclusions(excluded []string, environment map[string]string, noGithubCredentials bool) []string {
-	if _, ok := core.LookupEnvironment(environment, "GIT_CONFIG_PARAMETERS"); noGithubCredentials || !ok {
+// Allow only the setup's own command include through the login exclusions.
+func sessionGitConfigExclusions(excluded []string, environment map[string]string) []string {
+	global, ok := core.LookupEnvironment(environment, "GIT_CONFIG_GLOBAL")
+	parameters, _ := core.LookupEnvironment(environment, "GIT_CONFIG_PARAMETERS")
+	if !ok || parameters != sessionGitConfigParameters(filepath.Dir(global)) {
 		return excluded
 	}
 	return slices.DeleteFunc(slices.Clone(excluded), func(name string) bool { return envKeyMatches(name, "GIT_CONFIG_PARAMETERS") })
@@ -752,7 +760,6 @@ func credentialFreeEnvironment(root string, environment map[string]string) {
 	}
 	for name, value := range map[string]string{
 		"GH_CONFIG_DIR":         ghSharedConfigWithoutCredentials(root),
-		"GIT_CONFIG_GLOBAL":     filepath.Join(root, "gitconfig"),
 		"MJ_GITHUB_CREDENTIALS": "disabled",
 		"GIT_CONFIG_NOSYSTEM":   "1",
 		"GIT_TERMINAL_PROMPT":   "0",
@@ -803,23 +810,14 @@ const originalGitConfigGlobal = "MJ_ORIGINAL_GIT_CONFIG_GLOBAL"
 // `GIT_CONFIG_COUNT`, so each git command in the session fails with
 // "missing config key GIT_CONFIG_KEY_0". One path variable carries no
 // credential-shaped name, and a file cannot be partly delivered.
-func configureGitConfigFile(root string, environment map[string]string, paths *GithubCliPaths, savedHome, extraGlobalInclude *string) error {
-	path := paths.gitConfig
-	if gitEnvIsSymlink(path) {
-		return fmt.Errorf("Git configuration %s is a symbolic link", path)
-	}
-	pathText := path
-
+func configureGitConfigFile(ctx context.Context, root string, environment map[string]string, paths *GithubCliPaths, savedHome, extraGlobalInclude *string) error {
 	// This file replaces the global configuration Git would otherwise read,
 	// so it includes what it replaces. Remember a caller's own choice
 	// separately: after the first call GIT_CONFIG_GLOBAL names this file, and
 	// the original would otherwise be lost on the next call.
 	var originalGlobal *string
-	globalKey, configured, globalPresent := core.LookupEnvironmentKey(environment, "GIT_CONFIG_GLOBAL")
-	if !globalPresent {
-		globalKey = "GIT_CONFIG_GLOBAL"
-	}
-	if globalPresent && configured != pathText {
+	configured, globalPresent := core.LookupEnvironment(environment, "GIT_CONFIG_GLOBAL")
+	if globalPresent && configured != paths.gitConfig {
 		originalGlobal = &configured
 	} else if original, ok := core.LookupEnvironment(environment, originalGitConfigGlobal); ok {
 		originalGlobal = &original
@@ -881,31 +879,21 @@ func configureGitConfigFile(root string, environment map[string]string, paths *G
 	// environment. A missing include is ignored, so the include is
 	// unconditional.
 	inheritedPath := filepath.Join(root, "gitconfig-inherited")
-	commandPath := filepath.Join(root, gitConfigCommandFile)
-	for _, file := range []string{inheritedPath, commandPath} {
-		if gitEnvIsSymlink(file) {
-			return fmt.Errorf("Git configuration %s is a symbolic link", file)
-		}
+	if gitEnvIsSymlink(inheritedPath) {
+		return fmt.Errorf("Git configuration %s is a symbolic link", inheritedPath)
 	}
-	// A second call sees the value the first one set; it names this setup's
-	// own file and is not inherited.
-	command := sessionGitConfigParameters(root)
-	parametersKey, parameters, parametersPresent := core.LookupEnvironmentKey(environment, "GIT_CONFIG_PARAMETERS")
-	if !parametersPresent {
-		parametersKey = "GIT_CONFIG_PARAMETERS"
-	} else if parameters == command {
-		removeEnvKey(environment, parametersKey)
+	// A second call sees this setup's own include, not inherited settings.
+	if parameters, _ := core.LookupEnvironment(environment, "GIT_CONFIG_PARAMETERS"); parameters == sessionGitConfigParameters(root) {
+		removeEnvKey(environment, "GIT_CONFIG_PARAMETERS")
 	}
-	inherited := takeEnvironmentGitConfig(environment)
-	if len(inherited) > 0 {
-		rendered, err := renderGitConfig(inherited)
+	const headerPattern = `^http\..*\.extraheader$`
+	if inherited := takeEnvironmentGitConfig(environment); len(inherited) > 0 {
+		headers, err := readGitSettings(ctx, root, environment, savedHome, nil, inherited, headerPattern)
 		if err != nil {
 			return err
 		}
-		if err := core.AtomicWriteExisting(inheritedPath, []byte(rendered)); err != nil {
-			return err
-		}
-		if err := os.Chmod(inheritedPath, 0o600); err != nil {
+		inherited = appendGithubHeaderResets(inherited, headers)
+		if err := writeGitConfig(inheritedPath, inherited); err != nil {
 			return err
 		}
 	}
@@ -916,11 +904,11 @@ func configureGitConfigFile(root string, environment map[string]string, paths *G
 	// Git runs the helper through its own shell, which takes a Windows path
 	// with forward slashes.
 	helper := "!" + core.PosixQuote(filepath.ToSlash(paths.wrapper)) + " auth git-credential"
-	var helpers []gitConfigEntry
-	for _, host := range []string{"github.com", "gist.github.com"} {
-		key := "credential.https://" + host + ".helper"
-		helpers = append(helpers, gitConfigEntry{key: key}, gitConfigEntry{key: key, value: helper})
+	headers, err := readGitSettings(ctx, root, environment, savedHome, extraGlobalInclude, nil, headerPattern)
+	if err != nil {
+		return err
 	}
+	helpers := appendGithubHeaderResets(githubAuthenticationSettings(helper), headers)
 
 	// Git applies GIT_CONFIG_PARAMETERS after every configuration file, so
 	// inherited entries keep the command scope they had, above the
@@ -929,34 +917,72 @@ func configureGitConfigFile(root string, environment map[string]string, paths *G
 	// GIT_CONFIG_PARAMETERS: a whole variable, which a harness can drop but
 	// not deliver in part.
 	commandEntries := append([]gitConfigEntry{{key: "include.path", value: inheritedPath}}, helpers...)
-	for _, file := range []struct {
-		path    string
-		entries []gitConfigEntry
-	}{
-		{commandPath, commandEntries},
-		{path, append(entries, helpers...)},
-	} {
-		rendered, err := renderGitConfig(file.entries)
-		if err != nil {
-			return err
-		}
-		if err := core.AtomicWriteExisting(file.path, []byte(rendered)); err != nil {
-			return err
-		}
-		if err := os.Chmod(file.path, 0o600); err != nil {
-			return err
+	return writeSessionGitConfig(root, environment, append(entries, helpers...), commandEntries)
+}
+
+// A host reset cannot clear a more specific URL. Reset each matching key
+// after its last use, including settings Git found through include.path.
+func appendGithubHeaderResets(entries, headers []gitConfigEntry) []gitConfigEntry {
+	seen := make(map[string]bool)
+	for _, header := range headers {
+		if !seen[header.key] && slices.Contains(githubCredentialHosts, gitConfigKeyHost(header.key)) {
+			entries = append(entries, gitConfigEntry{key: header.key})
+			seen[header.key] = true
 		}
 	}
-	applyEnvOverrides(environment, map[string]string{globalKey: pathText, parametersKey: command})
+	return entries
+}
+
+func githubAuthenticationSettings(helper string) []gitConfigEntry {
+	var entries []gitConfigEntry
+	for _, host := range githubCredentialHosts {
+		key := "credential.https://" + host + ".helper"
+		entries = append(entries, gitConfigEntry{key: "http.https://" + host + ".extraheader"}, gitConfigEntry{key: key})
+		if helper != "" {
+			entries = append(entries, gitConfigEntry{key: key, value: helper})
+		}
+	}
+	return entries
+}
+
+func writeSessionGitConfig(root string, environment map[string]string, global, command []gitConfigEntry) error {
+	if err := writeGitConfig(filepath.Join(root, gitConfigCommandFile), command); err != nil {
+		return err
+	}
+	if err := writeGitConfig(newGithubCliPaths(root).gitConfig, global); err != nil {
+		return err
+	}
+	applyGitConfigEnvironment(root, environment)
 	return nil
 }
 
+func applyGitConfigEnvironment(root string, environment map[string]string) {
+	applyEnvOverrides(environment, map[string]string{
+		"GIT_CONFIG_GLOBAL":     newGithubCliPaths(root).gitConfig,
+		"GIT_CONFIG_PARAMETERS": sessionGitConfigParameters(root),
+	})
+}
+
+func writeGitConfig(path string, entries []gitConfigEntry) error {
+	if gitEnvIsSymlink(path) {
+		return fmt.Errorf("Git configuration %s is a symbolic link", path)
+	}
+	rendered, err := renderGitConfig(entries)
+	if err != nil {
+		return err
+	}
+	if err := core.AtomicWriteExisting(path, []byte(rendered)); err != nil {
+		return err
+	}
+	return os.Chmod(path, 0o600)
+}
+
 // gitConfigCommandFile is the setup's file that GIT_CONFIG_PARAMETERS
-// includes: the inherited entries, then the session's credential helpers.
+// includes at command scope.
 const gitConfigCommandFile = "gitconfig-command"
 
-// sessionGitConfigParameters is the GIT_CONFIG_PARAMETERS of a session with
-// GitHub credentials whose Git setup is at setup. It uses the `'key=value'`
+// sessionGitConfigParameters is the GIT_CONFIG_PARAMETERS of a session
+// whose Git setup is at setup. It uses the `'key=value'`
 // form, which every Git that reads the variable accepts, and a missing file
 // is ignored, so a setup written before this file existed works as before.
 func sessionGitConfigParameters(setup string) string {
