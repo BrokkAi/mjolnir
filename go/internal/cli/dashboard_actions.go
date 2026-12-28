@@ -16,9 +16,11 @@ import (
 	"log/slog"
 	"os"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
+	"github.com/BrokkAi/mjolnir/go/internal/buildcache"
 	"github.com/BrokkAi/mjolnir/go/internal/chat"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
@@ -27,6 +29,74 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/tui"
 	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
+
+// The dashboard owns the list of destinations. Each worker records its
+// install answer before preview, even if quit never drains its UI update.
+// A successful repair clears only that host's last completed failure.
+type mbxInstallDestination struct {
+	host        buildcache.CacheHost
+	mu          sync.Mutex
+	label       string
+	inFlight    int
+	lastFailure error
+}
+
+func (c *dashboardContext) beginMbxInstall(machineID string, machine core.Machine) *mbxInstallDestination {
+	// MbxInstallStarted requires a preview from a persistent cache host.
+	host, _ := buildcache.CacheHostForMachine(machine)
+	var dest *mbxInstallDestination
+	for _, d := range c.mbxInstalls {
+		if host.IsLocal() != d.host.IsLocal() {
+			continue
+		}
+		if host.IsLocal() || core.SameSshTarget(host.SSH, d.host.SSH) {
+			dest = d
+			break
+		}
+	}
+	if dest == nil {
+		dest = &mbxInstallDestination{host: host}
+		c.mbxInstalls = append(c.mbxInstalls, dest)
+	}
+	label := client.MachineLabel(machineID, machine)
+	dest.mu.Lock()
+	dest.label = label
+	dest.inFlight++
+	dest.mu.Unlock()
+	return dest
+}
+
+func (d *mbxInstallDestination) run(install func() (string, error)) (string, error) {
+	// A panic before the answer leaves this attempt unconfirmed. The
+	// dashboard task supervisor still receives and reports the panic.
+	var err error = client.DeliveryUnconfirmed{}
+	defer func() {
+		d.mu.Lock()
+		d.inFlight--
+		d.lastFailure = err
+		d.mu.Unlock()
+	}()
+	installed, err := install()
+	return installed, err
+}
+
+func (d *mbxInstallDestination) exitReport() string {
+	d.mu.Lock()
+	label, pending, err := d.label, d.inFlight, d.lastFailure
+	d.mu.Unlock()
+	if pending > 0 || jobWasCancelled(err) ||
+		errors.Is(err, context.DeadlineExceeded) || errors.As(err, new(client.DeliveryUnconfirmed)) {
+		return l10n.F("Could not confirm the mbx installation on %s. Run Install again.", label)
+	}
+	if err != nil {
+		return label + ": " + mbxInstallFailure(err)
+	}
+	return ""
+}
+
+func mbxInstallFailure(err error) string {
+	return l10n.F("mbx installation interrupted — run Install again: %s", client.FailureText(err))
+}
 
 // mbxInstallCompletion is a finished mbx install with the build cache
 // preview read after it. Each error is the failure text of its half (Rust's
@@ -44,18 +114,16 @@ type mbxInstallCompletion struct {
 // the job, so the preview still runs and the dashboard shows both answers;
 // each failure is logged here instead, the install as a save and the
 // preview as a read.
-func installMbxThenPreview(report *atomic.Pointer[string], install func() (string, error), preview func() (client.BuildCacheAvailability, error)) mbxInstallCompletion {
+func installMbxThenPreview(destination *mbxInstallDestination, install func() (string, error), preview func() (client.BuildCacheAvailability, error)) mbxInstallCompletion {
 	var completion mbxInstallCompletion
-	installed, err := install()
+	installed, err := destination.run(install)
 	if err != nil {
 		logJobFailure(l10n.T("installing mbx"), jobSaves, err)
-		failure := l10n.F("mbx installation interrupted — run Install again: %s", client.FailureText(err))
+		failure := mbxInstallFailure(err)
 		completion.installError = &failure
 	} else {
 		completion.install = installed
 	}
-	// Quitting during the preview must not report a successful install as interrupted.
-	report.Store(completion.installError)
 	availability, err := preview()
 	if err != nil {
 		logJobFailure(l10n.T("previewing the build cache"), jobReads, err)
@@ -418,10 +486,10 @@ func applyDashboardAction(ctx context.Context, c *dashboardContext, action tui.D
 			return nil
 		}
 		generation, key, machineID, machine := action.Generation, action.Key, action.MachineID, action.Machine
-		report := c.retainSaveReport(l10n.F("Could not confirm the mbx installation on %s. Run Install again.", client.MachineLabel(machineID, machine)))
+		destination := c.beginMbxInstall(machineID, machine)
 		spawnCancellableIOWithToken(jobSaves, c.criticalOperations, l10n.T("installing mbx"), c.dashboardIoTx,
 			func(cancelled *atomic.Bool) (mbxInstallCompletion, error) {
-				return installMbxThenPreview(report,
+				return installMbxThenPreview(destination,
 					func() (string, error) {
 						return machineRequest(cancelled, func(ctx context.Context, api *client.HttpDaemonClient) (string, error) {
 							return api.InstallMbx(ctx, machine)
@@ -441,7 +509,6 @@ func applyDashboardAction(ctx context.Context, c *dashboardContext, action tui.D
 					completion = mbxInstallCompletion{installError: &failure, previewError: &skipped}
 				}
 				update := dashboardIoUpdateMbxInstalled{
-					report:              report,
 					generation:          generation,
 					key:                 key,
 					machineID:           machineID,

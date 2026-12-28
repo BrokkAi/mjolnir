@@ -571,7 +571,6 @@ type dashboardIoUpdateBuildCachePreviewed struct {
 }
 
 type dashboardIoUpdateMbxInstalled struct {
-	report     *atomic.Pointer[string]
 	generation uint64
 	key        any
 	machineID  string
@@ -1868,12 +1867,6 @@ func (c *dashboardContext) applyDashboardIoUpdate(update dashboardIoUpdate) {
 	case dashboardIoUpdateBuildCachePreviewed:
 		c.dashboard.BuildCachePreviewed(update.generation, update.key, update.preview, update.err, update.installMbxAvailable)
 	case dashboardIoUpdateMbxInstalled:
-		if update.err == nil {
-			c.clearSaveReport(update.report)
-		} else if c.shutdownRequestedAt == nil {
-			// The frame pacer can defer the notice past the next quit input.
-			c.clearSaveReportsAfterDraw = append(c.clearSaveReportsAfterDraw, update.report)
-		}
 		c.dashboard.MbxInstallFinished(
 			update.generation,
 			update.key,

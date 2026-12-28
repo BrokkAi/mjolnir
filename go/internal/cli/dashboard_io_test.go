@@ -1158,90 +1158,147 @@ func TestQuitReportsInterruptedMbxInstall(t *testing.T) {
 	for _, test := range []struct {
 		name          string
 		detach, drain bool
+		err           error
 	}{
-		{name: "quit", detach: true, drain: true},
-		{name: "termination before answer drains"},
+		{name: "quit", detach: true, drain: true, err: core.OperationCancelled("machine request cancelled")},
+		{name: "termination before answer drains", err: context.Canceled},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			c := idleDrainContext(actionsPopulatedDashboard())
-			report := c.retainSaveReport("unconfirmed")
+			destination := c.beginMbxInstall("local", core.MachineLocal{})
 			cancelled := new(atomic.Bool)
 			guard := c.criticalOperations.BeginCancellable("installing mbx", cancelled)
 			c.beginShutdown(test.detach)
 			if !cancelled.Load() || c.refreshShutdownNotice() {
 				t.Fatal("quit must cancel the install and wait for its answer")
 			}
-			completion := installMbxThenPreview(report, func() (string, error) {
-				return "", core.OperationCancelled("machine request cancelled")
+			completion := installMbxThenPreview(destination, func() (string, error) {
+				return "", test.err
 			}, func() (client.BuildCacheAvailability, error) {
 				return client.BuildCacheAvailability{}, context.Canceled
 			})
 			if test.drain {
 				c.applyDashboardIoUpdate(dashboardIoUpdateMbxInstalled{
-					report: report, machineID: "local", err: errors.New(*completion.installError),
+					machineID: "local", err: errors.New(*completion.installError),
 				})
 			}
 			guard.Release()
 			if !c.refreshShutdownNotice() {
 				t.Fatal("quit still waiting after the install answered")
 			}
-			got := capture(t, &os.Stderr, func() error {
-				c.printSaveFailures()
-				return nil
-			})
-			if !strings.Contains(got, "mbx installation interrupted — run Install again") {
+			if got := mbxExitWarnings(t, c); !strings.Contains(got, unconfirmedLocalMbx) {
 				t.Fatalf("exit did not explain how to repair the cancelled install: stderr = %q", got)
 			}
 		})
 	}
 }
 
-func TestQuitRetainsMbxInstallFailureUntilDrawn(t *testing.T) {
-	const failure = "mbx installation interrupted — run Install again"
-	for _, test := range []struct {
-		name           string
-		drawBeforeQuit bool
-	}{
-		{name: "quit before deferred frame"},
-		{name: "quit after notice drawn", drawBeforeQuit: true},
-	} {
-		t.Run(test.name, func(t *testing.T) {
+const unconfirmedLocalMbx = "Could not confirm the mbx installation on the local machine. Run Install again."
+
+func mbxExitWarnings(t *testing.T, c *dashboardContext) string {
+	t.Helper()
+	return capture(t, &os.Stderr, func() error {
+		c.printSaveFailures()
+		return nil
+	})
+}
+
+func finishMbxInstall(destination *mbxInstallDestination, err error) mbxInstallCompletion {
+	return installMbxThenPreview(destination, func() (string, error) {
+		return "", err
+	}, func() (client.BuildCacheAvailability, error) {
+		return client.BuildCacheAvailability{}, nil
+	})
+}
+
+func TestQuitRetainsMbxInstallFailureAfterDraw(t *testing.T) {
+	const failure = "mbx installation interrupted — run Install again: disk full"
+	for _, replace := range []bool{false, true} {
+		t.Run(fmt.Sprintf("notice replaced=%t", replace), func(t *testing.T) {
 			c := newTooSmallDashboard(t, nil, actionsPopulatedDashboard())
 			c.criticalOperations, _ = client.NewCriticalOperationTracker()
+			completion := finishMbxInstall(c.beginMbxInstall("local", core.MachineLocal{}), errors.New("disk full"))
 			c.applyDashboardIoUpdate(dashboardIoUpdateMbxInstalled{
-				report: c.retainSaveReport(failure), machineID: "local", err: errors.New(failure),
+				machineID: "local", err: errors.New(*completion.installError),
 			})
-			if test.drawBeforeQuit && !strings.Contains(c.screen(160, 40), failure) {
-				t.Fatal("frame did not show the install failure")
+			if replace {
+				c.dashboard.SetNotice("Other notice")
+			}
+			if frame := c.screen(160, 40); strings.Contains(frame, failure) == replace {
+				t.Fatalf("unexpected notice in frame: %s", frame)
 			}
 			c.requestShutdown()
-			got := capture(t, &os.Stderr, func() error {
-				c.printSaveFailures()
-				return nil
-			})
-			if strings.Contains(got, failure) == test.drawBeforeQuit {
-				t.Fatalf("exit after draw=%t printed %q", test.drawBeforeQuit, got)
+			if got := mbxExitWarnings(t, c.dashboardContext); !strings.Contains(got, "local") || !strings.Contains(got, failure) {
+				t.Fatalf("exit lost the install failure: %q", got)
 			}
 		})
 	}
 }
 
-func TestQuitDuringMbxPreviewDoesNotWarnAboutAConfirmedInstall(t *testing.T) {
+func TestQuitDuringMbxPreviewAfterSuccessfulRetry(t *testing.T) {
 	c := idleDrainContext(actionsPopulatedDashboard())
-	report := c.retainSaveReport("unconfirmed")
-	installMbxThenPreview(report, func() (string, error) {
+	finishMbxInstall(c.beginMbxInstall("local", core.MachineLocal{}), errors.New("disk full"))
+	installMbxThenPreview(c.beginMbxInstall("local", core.MachineLocal{}), func() (string, error) {
 		return "installed", nil
 	}, func() (client.BuildCacheAvailability, error) {
 		c.requestShutdown()
-		got := capture(t, &os.Stderr, func() error {
-			c.printSaveFailures()
-			return nil
-		})
-		if got != "" {
+		if got := mbxExitWarnings(t, c); got != "" {
 			t.Fatalf("quit during preview reported %q", got)
 		}
 		return client.BuildCacheAvailability{}, context.Canceled
 	})
+}
+
+func TestMbxSuccessOnAnotherSSHPortKeepsFailure(t *testing.T) {
+	c := idleDrainContext(actionsPopulatedDashboard())
+	begin := func(port string) *mbxInstallDestination {
+		return c.beginMbxInstall("builder", core.MachineSsh{SSH: core.SshConnection{
+			Host: "builder", ExtraArgs: []string{"-p", port},
+		}})
+	}
+	finishMbxInstall(begin("2222"), errors.New("disk full"))
+	finishMbxInstall(begin("2223"), nil)
+	if got := mbxExitWarnings(t, c); !strings.Contains(got, "builder") || !strings.Contains(got, "disk full") {
+		t.Fatalf("exit lost the failure on port 2222: %q", got)
+	}
+}
+
+func TestForcedExitReportsUnansweredOverlappingMbxInstall(t *testing.T) {
+	c := idleDrainContext(actionsPopulatedDashboard())
+	c.beginMbxInstall("local", core.MachineLocal{})
+	finishMbxInstall(c.beginMbxInstall("local", core.MachineLocal{}), nil)
+	c.requestShutdown()
+	got := capture(t, &os.Stderr, func() error {
+		err := c.forceQuit(func() {})
+		if _, ok := err.(*forcedExit); !ok {
+			return err
+		}
+		return nil
+	})
+	if !strings.Contains(got, unconfirmedLocalMbx) {
+		t.Fatalf("exit lost the unanswered install: %q", got)
+	}
+}
+
+func TestMbxRetryAfterInstallPanic(t *testing.T) {
+	c := idleDrainContext(actionsPopulatedDashboard())
+	func() {
+		defer func() {
+			if got := recover(); got != "install panic" {
+				t.Fatalf("unexpected panic: %v", got)
+			}
+		}()
+		installMbxThenPreview(c.beginMbxInstall("local", core.MachineLocal{}), func() (string, error) {
+			panic("install panic")
+		}, nil)
+	}()
+	if got := mbxExitWarnings(t, c); !strings.Contains(got, unconfirmedLocalMbx) {
+		t.Fatalf("panic left no recovery message: %q", got)
+	}
+	finishMbxInstall(c.beginMbxInstall("local", core.MachineLocal{}), nil)
+	if got := mbxExitWarnings(t, c); got != "" {
+		t.Fatalf("successful retry left a warning: %q", got)
+	}
 }
 
 // Installing mbx reports a failed install in its answer, not as the job's
@@ -1269,7 +1326,8 @@ func TestAFailedMbxInstallIsLoggedAsASaveAndStillRefreshesThePreview(t *testing.
 		var output bytes.Buffer
 		original := slog.Default()
 		slog.SetDefault(slog.New(slog.NewTextHandler(&output, nil)))
-		completion := installMbxThenPreview(new(atomic.Pointer[string]),
+		c := idleDrainContext(actionsPopulatedDashboard())
+		completion := installMbxThenPreview(c.beginMbxInstall("local", core.MachineLocal{}),
 			func() (string, error) { return "installed", test.install },
 			func() (client.BuildCacheAvailability, error) {
 				return client.BuildCacheAvailability{First: preview, Second: true}, test.preview

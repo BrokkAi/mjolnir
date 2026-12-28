@@ -213,12 +213,6 @@ func (c *dashboardContext) drawFrame() (bool, error) {
 	}
 	c.dashboard.AcknowledgeRender()
 	if !loginOpen {
-		if c.shutdownRequestedAt == nil && !c.dashboard.OnlyTooSmallShown() {
-			for _, report := range c.clearSaveReportsAfterDraw {
-				c.clearSaveReport(report)
-			}
-			c.clearSaveReportsAfterDraw = nil
-		}
 		for _, action := range c.dashboard.TakeDrawnFailureDismissals() {
 			spawnNotificationDismissal(c, action)
 		}

@@ -330,19 +330,6 @@ func recordAttachmentTeardown(dashboardDropFinishedAt time.Time, attachmentShutd
 	}
 }
 
-// retainSaveReport starts with the warning for a forced exit. The worker
-// publishes the actual failure or clears the warning on confirmation.
-func (c *dashboardContext) retainSaveReport(warning string) *atomic.Pointer[string] {
-	report := new(atomic.Pointer[string])
-	report.Store(&warning)
-	c.saveReports = append(c.saveReports, report)
-	return report
-}
-
-func (c *dashboardContext) clearSaveReport(report *atomic.Pointer[string]) {
-	c.saveReports = slices.DeleteFunc(c.saveReports, func(r *atomic.Pointer[string]) bool { return r == report })
-}
-
 // shutdownSaveFailure is a final save that was not confirmed.
 type shutdownSaveFailure struct {
 	label string
@@ -546,12 +533,9 @@ type dashboardContext struct {
 	composerDaemonRequests map[string]chat.ChatDaemonSender
 	// draftSaveFailures are retained so quitting cannot erase their notice
 	// before it is read.
-	draftSaveFailures map[string]string
-	// A cancellable save can release its quit blocker before the loop sees
-	// its answer. Keep a failure until the running dashboard draws it.
-	saveReports               []*atomic.Pointer[string]
-	clearSaveReportsAfterDraw []*atomic.Pointer[string]
-	pendingDraftRecoveries    map[string][]pendingDraftRecovery
+	draftSaveFailures      map[string]string
+	mbxInstalls            []*mbxInstallDestination
+	pendingDraftRecoveries map[string][]pendingDraftRecovery
 	// openingChatSessions: session-manager attachment is asynchronous; an
 	// actor may need to answer from a worker or relay before a chat can be
 	// built. Each pane runs its own attach, so opening one conversation
