@@ -120,7 +120,7 @@ func TestInPlaceProtocolGateAndDeferredNoticeContract(t *testing.T) {
 	if !strings.Contains(quota, "Waiting for quota reset") {
 		t.Fatal(quota)
 	}
-	if got, want := DeferredEnvironmentChangeNotice("Container mounts"), "Container mounts takes effect when this session's environment is next recreated"; got != want {
+	if got, want := DeferredEnvironmentChangeNotice("Container mounts").English(), "Container mounts takes effect when this session's environment is next recreated"; got != want {
 		t.Fatalf("notice = %q, want %q", got, want)
 	}
 }

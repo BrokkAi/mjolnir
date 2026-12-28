@@ -475,7 +475,7 @@ func (r *RuntimeState) hydrateDeadConfiguredEc2Operations(ctx context.Context) e
 		}
 		if err != nil {
 			slog.Warn("could not read EC2 host record during startup hydration; blocking target", "target_id", string(name), "operation", operation, "error", err)
-			r.pushNotice("", l10n.F("EC2 host %s record %s could not be read: %s", string(name), operation, err.Error()))
+			r.pushNoticef("", "EC2 host %s record %s could not be read: %s", string(name), operation, err)
 			r.markEc2OperationUnreadable(identity, string(name), operation, "unreadable EC2 record")
 			continue
 		}

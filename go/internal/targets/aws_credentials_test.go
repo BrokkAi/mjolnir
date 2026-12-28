@@ -381,10 +381,10 @@ func TestARoleThatCannotApplyIsANoticeThatNamesWhyNotARefusal(t *testing.T) {
 	if !ok {
 		t.Fatal("a non-Bedrock profile's role got no notice")
 	}
-	if !strings.Contains(notice, "[profiles.work.aws] has no effect") {
+	if !strings.Contains(notice.English(), "[profiles.work.aws] has no effect") {
 		t.Fatal(notice)
 	}
-	if !strings.Contains(notice, "AWS credential chain") {
+	if !strings.Contains(notice.English(), "AWS credential chain") {
 		t.Fatal(notice)
 	}
 
@@ -399,7 +399,7 @@ func TestARoleThatCannotApplyIsANoticeThatNamesWhyNotARefusal(t *testing.T) {
 		if !ok {
 			t.Fatal("no notice")
 		}
-		return notice
+		return notice.English()
 	}
 	if got := reason(SessionHostRawLocal, none); !strings.Contains(got, "raw local sessions read the host's own AWS files") {
 		t.Fatal(got)
@@ -419,7 +419,7 @@ func TestARoleThatCannotApplyIsANoticeThatNamesWhyNotARefusal(t *testing.T) {
 	withKeys := awsNoticeBedrock(home)
 	withKeys.Environment.Insert("AWS_ACCESS_KEY_ID", "AKIA")
 	notice, ok = UnusedRoleNotice("work", &withKeys, SessionHostIsolated, core.SshHostOsPosix, none)
-	if !ok || !strings.Contains(notice, "profile's environment sets its own AWS credentials") {
+	if !ok || !strings.Contains(notice.English(), "profile's environment sets its own AWS credentials") {
 		t.Fatalf("notice = %q", notice)
 	}
 }

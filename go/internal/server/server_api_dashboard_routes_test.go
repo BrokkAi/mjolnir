@@ -300,6 +300,8 @@ func TestDashboardStartupLocalizesWaitingRecoveryPerRequest(t *testing.T) {
 	cursor := wiretypes.RuntimeCursor{Incarnation: "daemon", Sequence: 42}
 	recorded := &dashboardRecorder{profileBackend: &profileBackend{}}
 	recorded.startup.Runtime.Cursor = cursor
+	notice := l10n.Msg("Waiting for %s", "worker-1")
+	recorded.startup.Runtime.Projection.Metadata.Lifecycles = []wiretypes.RuntimeLifecycleView{{SessionID: "s", Kind: wiretypes.RuntimeLifecycleKindResume, Notice: new(notice.English()), Words: &notice}}
 	sessions := &recorded.startup.Runtime.Projection.Sessions
 	sessions.Insert("s", wiretypes.RuntimeSessionView{Error: &wiretypes.ViewError{Kind: wiretypes.ViewErrorKindUnreachable, Message: words.English(), Words: &words}})
 	server := apiOptionsWithClientState(t, &FakeBackend{dashboardBackend: recorded}, nil, absentPreferencesPath(t), nil)
@@ -317,6 +319,13 @@ func TestDashboardStartupLocalizesWaitingRecoveryPerRequest(t *testing.T) {
 		}
 		if got, want := startup.Runtime.Projection.Sessions.GetShared("s").Error.Detail(), words.In(l10n.For(l10n.Language(lang))); got != want {
 			t.Errorf("%s: got %q, want %q", lang, got, want)
+		}
+		lifecycles := startup.Runtime.Projection.Metadata.Lifecycles
+		if len(lifecycles) != 1 || lifecycles[0].Notice == nil || *lifecycles[0].Notice != notice.In(l10n.For(l10n.Language(lang))) || lifecycles[0].Words != nil {
+			t.Errorf("%s: unexpected lifecycle notice in %s", lang, response.Body)
+		}
+		if *recorded.startup.Runtime.Projection.Metadata.Lifecycles[0].Notice != notice.English() {
+			t.Fatal("localization changed the shared lifecycle notice")
 		}
 		if got := sessions.GetShared("s").Error.Detail(); got != words.English() {
 			t.Fatalf("%s changed the shared publication to %q", lang, got)

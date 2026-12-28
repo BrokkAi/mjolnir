@@ -358,7 +358,7 @@ func runtimeStateActiveLifecyclesWith(owner *runtimeStateOwner) ([]wiretypes.Run
 		for _, stage := range stages {
 			activeStages = append(activeStages, wiretypes.DaemonPair[core.ProvisionStage, uint64]{First: stage, Second: active.activeStages[stage].V1})
 		}
-		views = append(views, wiretypes.RuntimeLifecycleView{
+		view := wiretypes.RuntimeLifecycleView{
 			OperationID:           active.operationID,
 			MoveOperationID:       active.moveOperationID,
 			Cancellable:           active.cancellableByPerson(durablePtr),
@@ -367,8 +367,12 @@ func runtimeStateActiveLifecyclesWith(owner *runtimeStateOwner) ([]wiretypes.Run
 			StartedAtEpochSeconds: active.startedAtEpochSeconds,
 			ActiveStages:          activeStages,
 			ResumeDestination:     active.resumeDestination,
-			Notice:                active.notice,
-		})
+			Words:                 active.notice,
+		}
+		if active.notice != nil {
+			view.Notice = new(active.notice.English())
+		}
+		views = append(views, view)
 	}
 	return views, waking
 }
@@ -898,8 +902,8 @@ func (r *RuntimeState) pushNotice(sessionID string, text string) {
 }
 
 // Command diagnostics can include private paths and stderr.
-func (r *RuntimeState) sessionNotices(sessionID string) func(string) {
-	return func(text string) { r.pushNotice(sessionID, text) }
+func (r *RuntimeState) sessionNotices(sessionID string) func(l10n.Message) {
+	return func(words l10n.Message) { r.pushNoticeMsg(sessionID, words) }
 }
 
 func (r *RuntimeState) cleanupExecutor(sessionID string) *core.ProcessExecutor {
@@ -1169,7 +1173,7 @@ func (r *RuntimeState) reserveMoveDestination(sessionID string, operationID stri
 	})
 }
 
-func (r *RuntimeState) setLifecycleNotice(sessionID string, operationID string, notice string) {
+func (r *RuntimeState) setLifecycleNotice(sessionID string, operationID string, notice l10n.Message) {
 	withOwner(r, func(owner *runtimeStateOwner) struct{} {
 		if active, ok := owner.lifecycle[sessionID]; ok && active.operationID == operationID && active.isRunning() {
 			active.notice = &notice

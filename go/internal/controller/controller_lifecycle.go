@@ -1058,7 +1058,7 @@ func (c *Controller) takeFinalCheckpoint(ctx context.Context, admission *core.Se
 		}); err != nil {
 			return nil, c.rollbackFinalCapture(ctx, admission, sessionID, executor, manager, attempt, previous, heldRelay, err)
 		}
-		executor.NotifyNotice(words.English())
+		executor.NotifyNotice(words)
 	}
 	// The actor needs its relay connection to project through the final frontier.
 	if relay := takeHeldRelay(heldRelay); relay != nil {
@@ -1970,7 +1970,7 @@ func (c *Controller) settleWithoutCheckpointAdmitted(ctx context.Context, admiss
 				if executor.CancellationRequested() {
 					return false, err
 				}
-				warning := fmt.Sprintf(
+				warning := l10n.Msg(
 					"Stopping sub-agents before suspend without checkpoint failed for session %s: %s. Continuing best-effort teardown.",
 					sessionID, alternateErrorText(err),
 				)
@@ -2553,7 +2553,7 @@ func (c *Controller) restartAfterRefusedOriginDelta(ctx context.Context, admissi
 	if executor.CancellationRequested() {
 		exec = cleanup
 	}
-	executor.NotifyNotice("Restarting the agent in the retained checkout")
+	executor.NotifyNotice(l10n.Msg("Restarting the agent in the retained checkout"))
 	relay, startErr := attempt.startWorker(ctx, c, admission, sessionID, exec, manager, core.WorkerRunModeHarness, reattachOnly, false)(ctx)
 	if startErr != nil {
 		failure := fmt.Errorf("restart the retained session: %s: %w", alternateErrorText(startErr), errorArg)
@@ -2691,7 +2691,7 @@ func (c *Controller) restartRetainedMoveSource(ctx context.Context, admission *c
 		}
 		return true, nil
 	}
-	executor.NotifyNotice("Restarting the source agent in place after failed Move")
+	executor.NotifyNotice(l10n.Msg("Restarting the source agent in place after failed Move"))
 	// The Move owns the source placement until rollback is published.
 	// The session manager intentionally excludes that placement while
 	// Move owns it. Prove worker readiness on the owner's connection.
@@ -3102,7 +3102,7 @@ func (c *Controller) stopWorkerStartedWithoutHarness(ctx context.Context, sessio
 func (c *Controller) reopenClosingRelayWithoutHarness(ctx context.Context, admission *core.SessionAdmission, sessionID string, executor core.CommandExecutor, manager *sessionruntime.SessionManagerControl, failure *core.WorkerHarnessStartupFailure) (controllerRelayLease, error) {
 	slog.Warn("the closing session's harness failed to open; finishing the close without it",
 		"session_id", sessionID, "failure", failure.Error())
-	executor.NotifyNotice(fmt.Sprintf("Saving the session without starting its harness, which failed to open: %s", failure.Error()))
+	executor.NotifyNotice(l10n.Msg("Saving the session without starting its harness, which failed to open: %s", failure.Error()))
 	backend, workerRoot, err := c.workerPlacement(ctx, sessionID)
 	if err != nil {
 		return nil, err
@@ -3349,7 +3349,7 @@ func (c *Controller) suspendWithoutCheckpointWith(ctx context.Context, sessionID
 		}
 		deferred, tearDownErr := teardownStoppingSession(ctx, &session, &c.Config, executor, owns, clonePrerequisite)
 		cleanupFailed := false
-		var warnings []string
+		var warnings []l10n.Message
 		if tearDownErr != nil {
 			if executor.CancellationRequested() {
 				return SuspendWithoutCheckpointOutcome{}, tearDownErr
@@ -3358,7 +3358,7 @@ func (c *Controller) suspendWithoutCheckpointWith(ctx context.Context, sessionID
 				"session_id", sessionID, "target_id", session.TargetTemplateID, "error", alternateErrorText(tearDownErr))
 			deferred = false
 			cleanupFailed = true
-			warnings = []string{fmt.Sprintf(
+			warnings = []l10n.Message{l10n.Msg(
 				"Cleanup of the environment on target %s failed during suspend without checkpoint for session %s. Resources may remain; details are in the daemon logs.",
 				session.TargetTemplateID, sessionID)}
 		}
@@ -4934,7 +4934,7 @@ func (verifiedSuspendSourceMirror) isVerifiedSuspendSource()  {}
 // Rust derives: Debug, Clone, Default, PartialEq, Eq
 type SuspendWithoutCheckpointOutcome struct {
 	Deferred bool
-	Warnings []string
+	Warnings []l10n.Message
 }
 
 // Rust derives: Debug, Default

@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 )
@@ -183,7 +184,7 @@ func (m *MoveSourceRelay) drainSubagentMutations(ctx context.Context, id string,
 			snapshot, held, err := m.sync(ctx, id)
 			if err != nil {
 				if sessionruntime.RelayJobDeferredMarks(err) {
-					executor.NotifyNotice("Waiting for subagent requests to finish")
+					executor.NotifyNotice(l10n.Msg("Waiting for subagent requests to finish"))
 					if err := sleepWithContext(ctx, 100*time.Millisecond); err != nil {
 						return err
 					}
@@ -195,7 +196,7 @@ func (m *MoveSourceRelay) drainSubagentMutations(ctx context.Context, id string,
 				return errors.New("source worker became unavailable while draining sub-agent requests")
 			}
 			if snapshot.SubagentQueueError != nil {
-				executor.NotifyNotice(fmt.Sprintf("Waiting for subagent requests to synchronize: %s", *snapshot.SubagentQueueError))
+				executor.NotifyNotice(l10n.Msg("Waiting for subagent requests to synchronize: %s", *snapshot.SubagentQueueError))
 				if err := sleepWithContext(ctx, 100*time.Millisecond); err != nil {
 					return err
 				}
@@ -208,7 +209,7 @@ func (m *MoveSourceRelay) drainSubagentMutations(ctx context.Context, id string,
 			if !subagentMutationsPending(*snapshot.SubagentRequests.Get(), effectsPending) {
 				return nil
 			}
-			executor.NotifyNotice("Waiting for subagent requests to finish")
+			executor.NotifyNotice(l10n.Msg("Waiting for subagent requests to finish"))
 			if err := sleepWithContext(ctx, 100*time.Millisecond); err != nil {
 				return err
 			}

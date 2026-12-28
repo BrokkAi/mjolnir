@@ -11,6 +11,7 @@ import (
 	"maps"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
 )
 
@@ -26,7 +27,7 @@ func ToolCachePrepare(config *core.Config, templateID string, mounts *[]core.Add
 	cache, err := prepareChecked(config, templateID, &prepared, executor)
 	if err != nil {
 		slog.Warn("native build caches unavailable", "error", alternate(err), "template_id", templateID)
-		executor.NotifyNotice(fmt.Sprintf("Native build caches are unavailable: %s. This session will start without them.", alternate(err)))
+		executor.NotifyNotice(l10n.Msg("Native build caches are unavailable: %s. This session will start without them.", alternate(err)))
 		return nil
 	}
 	*mounts = prepared

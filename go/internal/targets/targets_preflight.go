@@ -564,18 +564,14 @@ const AppleContainerMinimumMacos uint32 = 26
 // attachments for Reason.
 type DockerAttachmentMode struct {
 	ReadOnly bool
-	Reason   string
+	Reason   l10n.Message
 }
-
-const dockerVMShareReason = "Docker runs in a VM that reaches host directories through a file share, which cannot back the copy-on-write overlay"
-
-const appleOverlayReason = "Apple container does not support copy-on-write directory overlays"
 
 // dockerAttachmentMode identifies how the daemon reaches its host
 // directories. The Darwin flag selects a smoke source under the host's home
 // directory, shared into the VM.
 func dockerAttachmentMode(ssh *core.SshTarget, executor core.CommandExecutor) (DockerAttachmentMode, bool, error) {
-	readOnly := DockerAttachmentMode{ReadOnly: true, Reason: dockerVMShareReason}
+	readOnly := DockerAttachmentMode{ReadOnly: true, Reason: l10n.Msg("Docker runs in a VM that reaches host directories through a file share, which cannot back the copy-on-write overlay")}
 	var command core.CommandSpec
 	switch {
 	case ssh != nil:
@@ -622,14 +618,14 @@ if [ "$os" = Linux ]; then docker version --format '{{.Server.Platform.Name}}'; 
 }
 
 // OverlayReadOnlyReasons is the reasons to mount copy-on-write sources
-// read-only, in source order (false for none). Native engines can use
+// read-only, in source order (nil for none). Native engines can use
 // OverlayFS only over supported lower filesystems.
-func OverlayReadOnlyReasons(target *core.TargetsTargetTemplate, sources []string, executor core.CommandExecutor) ([]*string, error) {
+func OverlayReadOnlyReasons(target *core.TargetsTargetTemplate, sources []string, executor core.CommandExecutor) ([]*l10n.Message, error) {
 	if len(sources) == 0 {
-		return []*string{}, nil
+		return []*l10n.Message{}, nil
 	}
-	same := func(reason *string) []*string {
-		reasons := make([]*string, len(sources))
+	same := func(reason *l10n.Message) []*l10n.Message {
+		reasons := make([]*l10n.Message, len(sources))
 		for i := range reasons {
 			if reason != nil {
 				text := *reason
@@ -642,7 +638,7 @@ func OverlayReadOnlyReasons(target *core.TargetsTargetTemplate, sources []string
 	docker := false
 	switch target.Kind {
 	case core.TargetsTargetTemplateAppleContainer, core.TargetsTargetTemplateSshAppleContainer:
-		reason := appleOverlayReason
+		reason := l10n.Msg("Apple container does not support copy-on-write directory overlays")
 		return same(&reason), nil
 	case core.TargetsTargetTemplateLocalDocker:
 		docker = true
@@ -672,11 +668,11 @@ func OverlayReadOnlyReasons(target *core.TargetsTargetTemplate, sources []string
 	if err != nil {
 		return nil, err
 	}
-	reasons := make([]*string, 0, len(filesystems))
+	reasons := make([]*l10n.Message, 0, len(filesystems))
 	for _, filesystem := range filesystems {
-		var reason *string
+		var reason *l10n.Message
 		if unsupported, ok := core.OverlayUnsupportedFilesystem(filesystem); ok {
-			text := fmt.Sprintf("the overlay is unreliable on %s (%s)", filesystem, unsupported)
+			text := l10n.Msg("the overlay is unreliable on %s (%s)", filesystem, l10n.Msg(unsupported))
 			reason = &text
 		}
 		reasons = append(reasons, reason)
@@ -1372,7 +1368,7 @@ func UnenforceableContainerLimits(host *core.ImageHost, preflight *CgroupCapabil
 	}
 	report := func(err string) {
 		slog.Warn("could not read cgroup capabilities; keeping container limits", "host", host.Label(), "error", err)
-		executor.NotifyNotice(fmt.Sprintf("Could not read cgroup capabilities for %s, so the session keeps its CPU and memory limits: %s", host.Label(), err))
+		executor.NotifyNotice(l10n.Msg("Could not read cgroup capabilities for %s, so the session keeps its CPU and memory limits: %s", host.Label(), err))
 	}
 	var cgroups CgroupCapabilities
 	if preflight != nil {
@@ -1397,8 +1393,7 @@ func UnenforceableContainerLimits(host *core.ImageHost, preflight *CgroupCapabil
 		return !requested(limit)
 	})
 	if warning := cgroups.warning(engine, ssh); warning != nil {
-		// NotifyNotice carries plain text, so this lifecycle notice stays English like the others.
-		executor.NotifyNotice(warning.Notice().English())
+		executor.NotifyNotice(warning.Notice())
 	}
 	return cgroups.UnenforceableLimits
 }

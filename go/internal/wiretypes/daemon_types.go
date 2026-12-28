@@ -254,6 +254,7 @@ type RuntimeLifecycleView struct {
 	ActiveStages          []DaemonPair[core.ProvisionStage, uint64] `json:"active_stages"`
 	ResumeDestination     *[2]string                                `json:"resume_destination"`
 	Notice                *string                                   `json:"notice"`
+	Words                 *l10n.Message                             `json:"-"`
 }
 
 func (v RuntimeLifecycleView) MarshalJSON() ([]byte, error) {
