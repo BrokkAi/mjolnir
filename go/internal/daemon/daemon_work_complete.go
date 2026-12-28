@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"maps"
 	"reflect"
 	"slices"
 	"sync/atomic"
@@ -48,11 +49,16 @@ func (r *RuntimeState) decisionLogHandle() (*core.DecisionLog, error) {
 
 func (r *RuntimeState) closeDecisionLog() {
 	r.decisionLogMu.Lock()
-	defer r.decisionLogMu.Unlock()
 	if r.decisionLog != nil {
 		r.decisionLog.Close()
 		r.decisionLog = nil
 	}
+	r.decisionLogMu.Unlock()
+	// A pass holds workComplete while it records diagnostics, so never take
+	// the two in the other order.
+	r.workComplete.Lock()
+	defer r.workComplete.Unlock()
+	r.workCompleteCache.close()
 }
 
 func (r *RuntimeState) recordWorkCompleteDiagnostic(id, sessionID, kind, status, action string, fields map[string]any) {
@@ -229,6 +235,14 @@ func nothingSince(live *core.RelayOperationalState, lastEnd, decided uint64) boo
 }
 
 func workCompleteTransitions(p *wiretypes.RuntimeProjection, rows map[string]store.WorkCompleteRow, now int64, facts map[string]store.WorkCompleteSessionFact, fallbackReplies map[string]string) ([]store.WorkCompleteMutation, []falseIdleDiagnostic) {
+	return workCompleteTransitionsForIDs(p, rows, now, facts, fallbackReplies, nil)
+}
+
+// workCompleteTransitionsForIDs is workCompleteTransitions limited to the
+// named sessions, which are distinct; nil names every session. A session's
+// transition reads only its own row, fact and projection entries, so a limited
+// pass decides those sessions exactly as a full pass would.
+func workCompleteTransitionsForIDs(p *wiretypes.RuntimeProjection, rows map[string]store.WorkCompleteRow, now int64, facts map[string]store.WorkCompleteSessionFact, fallbackReplies map[string]string, candidateIDs []string) ([]store.WorkCompleteMutation, []falseIdleDiagnostic) {
 	// The trigger advances failure_generation when state or last_error changes;
 	// decisions_epoch also fences same-state archives and real discards.
 	matches := func(record *core.SessionRecord, fact store.WorkCompleteSessionFact, known bool) bool {
@@ -237,7 +251,25 @@ func workCompleteTransitions(p *wiretypes.RuntimeProjection, rows map[string]sto
 	var mutations []store.WorkCompleteMutation
 	var diagnostics []falseIdleDiagnostic
 	var kids children
-	for id := range rows {
+	rowIDs := maps.Keys(rows)
+	records := p.Records.All()
+	if candidateIDs != nil {
+		rowIDs = func(yield func(string) bool) {
+			for _, id := range candidateIDs {
+				if _, ok := rows[id]; ok && !yield(id) {
+					return
+				}
+			}
+		}
+		records = func(yield func(string, *core.SessionRecord) bool) {
+			for _, id := range candidateIDs {
+				if record := p.Records.GetShared(id); record != nil && !yield(id, record) {
+					return
+				}
+			}
+		}
+	}
+	for id := range rowIDs {
 		record := p.Records.GetShared(id)
 		// Ignore rows absent from an older projection snapshot so a freshly
 		// registered session's seeded baseline is never deleted; real session
@@ -247,7 +279,7 @@ func workCompleteTransitions(p *wiretypes.RuntimeProjection, rows map[string]sto
 			mutations = append(mutations, store.WorkCompleteMutation{Delete: true, SessionID: id})
 		}
 	}
-	for id, record := range p.Records.All() {
+	for id, record := range records {
 		fact, known := facts[id]
 		if !matches(record, fact, known) {
 			continue
@@ -404,31 +436,46 @@ func workCompleteTransitions(p *wiretypes.RuntimeProjection, rows map[string]sto
 	return mutations, diagnostics
 }
 
-func workCompleteFallbackCandidates(projection *wiretypes.RuntimeProjection) map[string]uint64 {
+// workCompleteFallbackCandidates names the sessions whose new completion has
+// no live reply, with the ordinal that needs one from the transcript. Only a
+// running top-level session the dashboard calls idle can be one, so a full pass
+// walks those rather than every record; candidateIDs limits it to the named
+// sessions.
+func workCompleteFallbackCandidates(projection *wiretypes.RuntimeProjection, candidateIDs []string) map[string]uint64 {
 	var fallbackCandidates map[string]uint64
-	for id, record := range projection.Records.All() {
-		if record.Archived || record.NotificationsIgnored || record.State != core.SessionStateRunning || projection.Subagents.ContainsKey(id) {
-			continue
+	consider := func(id string) {
+		record := projection.Records.GetShared(id)
+		if record == nil || record.Archived || record.NotificationsIgnored || record.State != core.SessionStateRunning || projection.Subagents.ContainsKey(id) {
+			return
 		}
 		dash := projection.DashboardIdle.GetShared(id)
 		if dash == nil || dash.SubtreeState != core.DashboardIdleIdle {
-			continue
+			return
 		}
 		ordinal := sessionCompletedOrdinal(projection, id)
 		if ordinal <= record.DecisionsDiscardedThroughOrdinal {
-			continue
+			return
 		}
 		var live *core.RelayOperationalState
 		if view := projection.Sessions.GetShared(id); view != nil && view.Operational != nil {
 			live = view.Operational.Get()
 		}
 		if _, ok := liveReplyForCompletion(live, record.DecisionsDiscardedThroughOrdinal, ordinal); ok {
-			continue
+			return
 		}
 		if fallbackCandidates == nil {
 			fallbackCandidates = map[string]uint64{}
 		}
 		fallbackCandidates[id] = ordinal
+	}
+	if candidateIDs != nil {
+		for _, id := range candidateIDs {
+			consider(id)
+		}
+	} else {
+		for id := range projection.DashboardIdle.All() {
+			consider(id)
+		}
 	}
 	return fallbackCandidates
 }
@@ -465,37 +512,13 @@ func (r *RuntimeState) reconcileWorkComplete() (transient error, err error) {
 	if err != nil {
 		return nil, err
 	}
-	type result struct {
-		changed     bool
-		diagnostics []falseIdleDiagnostic
-		err         error
+	committed, err := store.WriterCommittedState()
+	if err != nil {
+		return fmt.Errorf("read the committed state: %w", err), nil
 	}
-	// Resolve transcript fallbacks before acquiring the database write lock.
-	fallbackCandidates := workCompleteFallbackCandidates(&projection)
-	var fallbackReplies map[string]string
-	if len(fallbackCandidates) > 0 {
-		var readErr error
-		fallbackReplies, readErr = store.Blocking(context.Background(), func() (map[string]string, error) {
-			return store.LastMaterializedTextAgentReplyIDs(fallbackCandidates)
-		})
-		if readErr != nil {
-			return fmt.Errorf("read the last replies: %w", readErr), nil
-		}
-	}
-	out, blockingErr := store.Blocking(context.Background(), func() (result, error) {
-		var diagnostics []falseIdleDiagnostic
-		changed, err := store.ReconcileWorkComplete(func(rows map[string]store.WorkCompleteRow, facts map[string]store.WorkCompleteSessionFact) ([]store.WorkCompleteMutation, error) {
-			m, d := workCompleteTransitions(&projection, rows, core.EpochMillis(), facts, fallbackReplies)
-			diagnostics = d
-			return m, nil
-		})
-		return result{changed, diagnostics, err}, nil
-	})
-	if blockingErr != nil {
-		return nil, blockingErr
-	}
-	if out.err != nil {
-		return out.err, nil
+	out, transient, err := r.workCompleteCache.run(&projection, committed, core.EpochMillis())
+	if err != nil || transient != nil {
+		return transient, err
 	}
 	for _, d := range out.diagnostics {
 		r.recordWorkCompleteDiagnostic("", d.sessionID, "false-idle", "observed", "resumed", d.fields)
@@ -504,4 +527,280 @@ func (r *RuntimeState) reconcileWorkComplete() (transient error, err error) {
 		r.publishRevision()
 	}
 	return nil, nil
+}
+
+// workCompleteInputs are the projection maps a session's transition reads.
+type workCompleteInputs struct {
+	records       core.SnapshotMap[string, core.SessionRecord]
+	subagents     core.SnapshotMap[string, core.SubagentMetadata]
+	sessions      core.SnapshotMap[string, wiretypes.RuntimeSessionView]
+	transcripts   core.SnapshotMap[string, wiretypes.SessionTail]
+	dashboardIdle core.SnapshotMap[string, wiretypes.DashboardIdleSnapshot]
+	attention     core.SnapshotMap[string, core.SessionAttention]
+}
+
+func workCompleteInputsOf(p *wiretypes.RuntimeProjection) workCompleteInputs {
+	return workCompleteInputs{p.Records, p.Subagents, p.Sessions, p.Transcripts, p.DashboardIdle, p.Metadata.SessionAttention}
+}
+
+// workCompleteReconcile keeps what the last pass saw, so a pass visits only the
+// sessions whose inputs moved since: the projection entries a transition
+// reads, the committed session facts that fence it, and the stored rows.
+// Zero value: no pass yet, so the next one reads everything.
+type workCompleteReconcile struct {
+	initialized bool
+	dbPath      string
+	generation  uint64
+	watcher     *store.WorkCompleteWatcher
+	// seen and committed are the inputs of the last pass that stored its result.
+	seen      workCompleteInputs
+	committed core.SnapshotMap[string, core.SessionRecord]
+	// stored holds the sessions whose rows another writer changed and no pass
+	// has yet stored a result for.
+	stored map[string]struct{}
+	// rows and facts are the durable rows and session facts as of the last
+	// pass, kept exact by the changes above.
+	rows  map[string]store.WorkCompleteRow
+	facts map[string]store.WorkCompleteSessionFact
+}
+
+type workCompleteOutcome struct {
+	changed     bool
+	diagnostics []falseIdleDiagnostic
+	// readStore is whether the pass queried the database.
+	readStore bool
+}
+
+// run decides and stores the transitions for projection p. committed is the
+// writer's published state: its session records carry the same facts the write
+// lock reads, so a change to them is what tells the pass that a session moved
+// in the store without the projection showing it yet. A transient error leaves
+// the cache as it was, so the retry looks at everything this pass looked at;
+// err means the daemon cannot go on.
+func (c *workCompleteReconcile) run(p *wiretypes.RuntimeProjection, committed *store.CommittedState, now int64) (out workCompleteOutcome, transient error, err error) {
+	dbPath := store.DatabasePath()
+	var generation uint64
+	var committedSessions core.SnapshotMap[string, core.SessionRecord]
+	if committed != nil {
+		generation, committedSessions = committed.Generation, committed.State.Sessions
+	}
+	if c.initialized && (committed == nil || c.dbPath != dbPath || c.generation != generation) {
+		c.initialized = false
+	}
+	if !c.initialized {
+		return c.runFull(p, dbPath, generation, committed != nil, committedSessions, now)
+	}
+	for _, id := range c.watcher.Take() {
+		c.stored[id] = struct{}{}
+	}
+	ids, fromStore := c.changedSessions(p, committedSessions)
+	if len(ids) == 0 {
+		c.advance(p, committedSessions)
+		return out, nil, nil
+	}
+	if !fromStore {
+		// Everything that moved is in the projection, so the stored rows and
+		// facts are the ones kept. See whether they leave anything to do.
+		rows := make(map[string]store.WorkCompleteRow, len(ids))
+		facts := make(map[string]store.WorkCompleteSessionFact, len(ids))
+		for _, id := range ids {
+			if row, ok := c.rows[id]; ok {
+				rows[id] = row
+			}
+			if fact, ok := c.facts[id]; ok {
+				facts[id] = fact
+			}
+		}
+		if mutations, diagnostics := workCompleteTransitionsForIDs(p, rows, now, facts, nil, ids); len(mutations) == 0 && len(diagnostics) == 0 {
+			c.advance(p, committedSessions)
+			return out, nil, nil
+		}
+	}
+	fallbackReplies, transient := readWorkCompleteFallbacks(workCompleteFallbackCandidates(p, ids))
+	if transient != nil {
+		return out, transient, nil
+	}
+	var rows map[string]store.WorkCompleteRow
+	var facts map[string]store.WorkCompleteSessionFact
+	var mutations []store.WorkCompleteMutation
+	var diagnostics []falseIdleDiagnostic
+	changed, writeErr, err := runWorkCompleteWrite(func() (bool, error) {
+		return c.watcher.ReconcileForSessions(ids, func(r map[string]store.WorkCompleteRow, f map[string]store.WorkCompleteSessionFact) ([]store.WorkCompleteMutation, error) {
+			rows, facts = r, f
+			mutations, diagnostics = workCompleteTransitionsForIDs(p, r, now, f, fallbackReplies, ids)
+			return mutations, nil
+		})
+	})
+	if err != nil || writeErr != nil {
+		return out, writeErr, err
+	}
+	for _, id := range ids {
+		setOrDelete(c.rows, id, rows)
+		setOrDelete(c.facts, id, facts)
+	}
+	c.applyMutations(mutations)
+	c.advance(p, committedSessions)
+	return workCompleteOutcome{changed, diagnostics, true}, nil, nil
+}
+
+// close stops watching the store. The next pass reads everything again.
+func (c *workCompleteReconcile) close() {
+	if c.watcher != nil {
+		c.watcher.Close()
+		c.watcher = nil
+	}
+	c.initialized = false
+}
+
+// runFull reads every row and fact, as the first pass and a change of store do.
+func (c *workCompleteReconcile) runFull(p *wiretypes.RuntimeProjection, dbPath string, generation uint64, hasCommitted bool, committedSessions core.SnapshotMap[string, core.SessionRecord], now int64) (out workCompleteOutcome, transient error, err error) {
+	// Take what other writers marked before reading, so a write after the read
+	// is still marked for the next pass.
+	if c.watcher == nil {
+		c.watcher = store.NewWorkCompleteWatcher()
+	}
+	c.watcher.Take()
+	fallbackReplies, transient := readWorkCompleteFallbacks(workCompleteFallbackCandidates(p, nil))
+	if transient != nil {
+		return out, transient, nil
+	}
+	var rows map[string]store.WorkCompleteRow
+	var facts map[string]store.WorkCompleteSessionFact
+	var mutations []store.WorkCompleteMutation
+	var diagnostics []falseIdleDiagnostic
+	changed, writeErr, err := runWorkCompleteWrite(func() (bool, error) {
+		return c.watcher.Reconcile(func(r map[string]store.WorkCompleteRow, f map[string]store.WorkCompleteSessionFact) ([]store.WorkCompleteMutation, error) {
+			rows, facts = r, f
+			mutations, diagnostics = workCompleteTransitionsForIDs(p, r, now, f, fallbackReplies, nil)
+			return mutations, nil
+		})
+	})
+	if err != nil || writeErr != nil {
+		return out, writeErr, err
+	}
+	c.rows, c.facts = rows, facts
+	c.applyMutations(mutations)
+	c.stored = map[string]struct{}{}
+	c.dbPath, c.generation = dbPath, generation
+	// Without a published state nothing tells the next pass that a session
+	// moved in the store, so the next pass reads everything again.
+	c.initialized = hasCommitted
+	c.advance(p, committedSessions)
+	return workCompleteOutcome{changed, diagnostics, true}, nil, nil
+}
+
+// runWorkCompleteWrite runs a store write on a blocking task. writeErr is the
+// write's own failure, which a retry can cure; err is the task's.
+func runWorkCompleteWrite(write func() (bool, error)) (changed bool, writeErr error, err error) {
+	type result struct {
+		changed bool
+		err     error
+	}
+	out, err := store.Blocking(context.Background(), func() (result, error) {
+		changed, err := write()
+		return result{changed, err}, nil
+	})
+	return out.changed, out.err, err
+}
+
+// readWorkCompleteFallbacks resolves transcript fallbacks before the database
+// write lock is acquired.
+func readWorkCompleteFallbacks(candidates map[string]uint64) (map[string]string, error) {
+	if len(candidates) == 0 {
+		return nil, nil
+	}
+	replies, err := store.Blocking(context.Background(), func() (map[string]string, error) {
+		return store.LastMaterializedTextAgentReplyIDs(candidates)
+	})
+	if err != nil {
+		return nil, fmt.Errorf("read the last replies: %w", err)
+	}
+	return replies, nil
+}
+
+func setOrDelete[V any](dst map[string]V, id string, src map[string]V) {
+	if value, ok := src[id]; ok {
+		dst[id] = value
+	} else {
+		delete(dst, id)
+	}
+}
+
+func (c *workCompleteReconcile) applyMutations(mutations []store.WorkCompleteMutation) {
+	for _, m := range mutations {
+		if m.Delete {
+			delete(c.rows, m.SessionID)
+		} else {
+			c.rows[m.Row.SessionID] = m.Row
+		}
+	}
+}
+
+// advance records the inputs a pass stored its result for.
+func (c *workCompleteReconcile) advance(p *wiretypes.RuntimeProjection, committedSessions core.SnapshotMap[string, core.SessionRecord]) {
+	c.seen, c.committed = workCompleteInputsOf(p), committedSessions
+	clear(c.stored)
+}
+
+// changedSessions names, sorted, the sessions whose inputs differ from the last
+// pass's. fromStore is whether any moved in the store, whose rows or facts then
+// need reading, not only in the projection.
+func (c *workCompleteReconcile) changedSessions(p *wiretypes.RuntimeProjection, committedSessions core.SnapshotMap[string, core.SessionRecord]) (ids []string, fromStore bool) {
+	changed := map[string]struct{}{}
+	add := func(id string) { changed[id] = struct{}{} }
+	// Each comparison covers what a transition reads of the entry, not the
+	// whole entry.
+	for id := range c.seen.records.Changes(p.Records, func(a, b *core.SessionRecord) bool {
+		return a.State == b.State && a.Archived == b.Archived && a.NotificationsIgnored == b.NotificationsIgnored &&
+			a.FailureGeneration == b.FailureGeneration && a.DecisionsEpoch == b.DecisionsEpoch &&
+			a.DecisionsDiscardedThroughOrdinal == b.DecisionsDiscardedThroughOrdinal && a.HarnessKind == b.HarnessKind
+	}) {
+		add(id)
+	}
+	// A transition asks only whether a session is a subagent.
+	for id := range c.seen.subagents.Changes(p.Subagents, func(_, _ *core.SubagentMetadata) bool { return true }) {
+		add(id)
+	}
+	for id := range c.seen.sessions.Changes(p.Sessions, func(a, b *wiretypes.RuntimeSessionView) bool {
+		return a.Operational == b.Operational || (a.Operational != nil && b.Operational != nil && a.Operational.Get() == b.Operational.Get())
+	}) {
+		add(id)
+	}
+	// A tail changes with every streamed item; a transition reads only the
+	// last turn's outcome.
+	for id := range c.seen.transcripts.Changes(p.Transcripts, func(a, b *wiretypes.SessionTail) bool {
+		return reflect.DeepEqual(a.Header.LastTurnOutcome, b.Header.LastTurnOutcome)
+	}) {
+		add(id)
+	}
+	for id := range c.seen.dashboardIdle.Changes(p.DashboardIdle, func(a, b *wiretypes.DashboardIdleSnapshot) bool {
+		return a.SubtreeState == b.SubtreeState && a.SubtreeAgentBusy == b.SubtreeAgentBusy
+	}) {
+		add(id)
+	}
+	for id := range c.seen.attention.Changes(p.Metadata.SessionAttention, func(a, b *core.SessionAttention) bool { return *a == *b }) {
+		add(id)
+	}
+	// A subagent with no row has no transition, whatever else moves.
+	for id := range changed {
+		if _, hasRow := c.rows[id]; !hasRow && c.seen.subagents.ContainsKey(id) && p.Subagents.ContainsKey(id) {
+			delete(changed, id)
+		}
+	}
+	// The fence reads these facts, which the store changes before the
+	// projection shows them.
+	for id := range c.committed.Changes(committedSessions, func(a, b *core.SessionRecord) bool {
+		return a.State == b.State && a.Archived == b.Archived && a.FailureGeneration == b.FailureGeneration && a.DecisionsEpoch == b.DecisionsEpoch
+	}) {
+		if _, hasRow := c.rows[id]; !hasRow && p.Subagents.ContainsKey(id) {
+			continue
+		}
+		add(id)
+		fromStore = true
+	}
+	for id := range c.stored {
+		add(id)
+		fromStore = true
+	}
+	return slices.Sorted(maps.Keys(changed)), fromStore
 }
