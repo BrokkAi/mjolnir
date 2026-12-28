@@ -344,7 +344,7 @@ func utilMCPMonitorStart(starting context.Context, s *utilMCPService, arguments 
 								return
 							}
 							if err != nil {
-								if reason := monitorWakeFailureReason(err); reason == failing {
+								if reason := wakeFailureReason(err); reason == failing {
 									slog.Debug("monitor output wake still not accepted", "task_id", taskID, "error", err)
 								} else {
 									failing = reason
@@ -516,7 +516,7 @@ func utilMCPMonitorStart(starting context.Context, s *utilMCPService, arguments 
 					break
 				}
 				if err != nil {
-					if reason := monitorWakeFailureReason(err); reason == failing {
+					if reason := wakeFailureReason(err); reason == failing {
 						slog.Debug("monitor completion wake still not accepted", "task_id", taskID, "error", err)
 					} else {
 						failing = reason
@@ -574,16 +574,4 @@ func utilMCPMonitorStop(ctx context.Context, s *utilMCPService, id string) (any,
 		return nil, errors.New("monitor already finished")
 	}
 	return jsonvalue.Object{{Key: "task_id", Value: id}, {Key: "stopped", Value: true}}, nil
-}
-
-// monitorWakeFailureReason is what a repeated wake failure is compared by: a
-// refusal's code and message, which unlike its text do not name the
-// attempt's key, or else the error's text. A refusal such as a full mailbox
-// or a quiesced relay clears by itself, so every failure is retried.
-func monitorWakeFailureReason(err error) string {
-	var refused *mailboxEventRefusal
-	if errors.As(err, &refused) {
-		return string(refused.refusal.Code) + ": " + refused.refusal.Message
-	}
-	return err.Error()
 }

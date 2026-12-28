@@ -96,6 +96,7 @@ func utilMCPCronArm(s *utilMCPService, id string) (context.CancelFunc, error) {
 	go func() {
 		defer release()
 		defer cancel()
+		delivery := scheduledWakeRetry{interval: 5 * time.Second}
 		for {
 			s.jobsMu.Lock()
 			job, ok := s.jobs[id]
@@ -129,7 +130,7 @@ func utilMCPCronArm(s *utilMCPService, id string) (context.CancelFunc, error) {
 					return true, false
 				}
 				expired := job.ExpiresAtMs != nil && now >= *job.ExpiresAtMs
-				if !expired && !s.deliverWakeWithKey(fmt.Sprintf("claude-cron-%s-%d", job.ID, job.NextFireAtMs),
+				if !expired && !delivery.deliver(s, fmt.Sprintf("claude-cron-%s-%d", job.ID, job.NextFireAtMs),
 					fmt.Sprintf("[mj-util cron %s (%s)]\n%s", job.ID, job.Cron, job.Prompt)) {
 					return false, true
 				}
@@ -148,7 +149,7 @@ func utilMCPCronArm(s *utilMCPService, id string) (context.CancelFunc, error) {
 				return
 			}
 			if retry {
-				backoff := time.NewTimer(5 * time.Second)
+				backoff := time.NewTimer(delivery.interval)
 				select {
 				case <-ctx.Done():
 					backoff.Stop()

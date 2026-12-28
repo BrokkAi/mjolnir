@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"strings"
@@ -275,5 +276,56 @@ func TestGhSubscribeTakesExactlyOneOfTargetAndQuery(t *testing.T) {
 	})
 	if err == nil || !strings.Contains(err.Error(), "missing subscription_id") {
 		t.Fatalf("%v", err)
+	}
+}
+
+func TestUtilMcpScheduledWakeRetries(t *testing.T) {
+	root := core.ShortTempDir(t)
+	relay := utilMCPTestRelay(t, root)
+	wake := newDispatchWakeChannel()
+	guard := utilMCPTestService(t, root, relay, wake)
+	defer guard.Shutdown()
+
+	log := newRuntimeRelayCapturedLog()
+	defer testSupportUseSlog(slog.New(slog.NewTextHandler(log, &slog.HandlerOptions{Level: slog.LevelDebug})))()
+
+	retry := scheduledWakeRetry{interval: time.Second}
+	deliver := func() bool {
+		return retry.deliver(guard.service, "wakeup-"+utilMCPID(), "fire")
+	}
+	op := "move"
+	relay.Write(func(r *DurableRelay) { r.setQuiescedOperation(&op) })
+	for range 2 {
+		if deliver() {
+			t.Fatal("wake accepted while quiesced")
+		}
+	}
+	relay.Write(func(r *DurableRelay) {
+		r.setQuiescedOperation(nil)
+		barrier := "checkpoint"
+		r.snapshot.CheckpointBarrier = &barrier
+	})
+	if deliver() {
+		t.Fatal("wake accepted during checkpoint")
+	}
+	relay.Write(func(r *DurableRelay) { r.snapshot.CheckpointBarrier = nil })
+	if !deliver() {
+		t.Fatal("wake still refused after checkpoint")
+	}
+	select {
+	case <-wake.wakes:
+	default:
+		t.Fatal("accepted wake did not signal dispatch")
+	}
+	got, _ := log.current()
+	var levels []string
+	for line := range strings.Lines(got) {
+		if strings.Contains(line, "utility wake") {
+			_, level, _ := strings.Cut(line, "level=")
+			levels = append(levels, strings.Fields(level)[0])
+		}
+	}
+	if strings.Join(levels, " ") != "WARN DEBUG DEBUG INFO" {
+		t.Fatalf("want first failure, repeat, checkpoint wait and recovery, got %s", got)
 	}
 }

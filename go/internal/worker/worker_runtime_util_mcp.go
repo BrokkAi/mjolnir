@@ -170,17 +170,49 @@ func (s *utilMCPService) environmentSnapshot() map[string]string {
 	return maps.Clone(s.environment)
 }
 
-func (s *utilMCPService) deliverWake(key, text string) bool {
-	return s.deliverWakeWithKey(key+"-"+utilMCPID(), text)
+// wakeFailureReason is what a repeated wake failure is compared by: a
+// refusal's code and message, which unlike its text do not name the
+// attempt's key, or else the error's text. A refusal such as a full mailbox
+// or a quiesced relay clears by itself, so every failure is retried.
+func wakeFailureReason(err error) string {
+	var refused *mailboxEventRefusal
+	if errors.As(err, &refused) {
+		return string(refused.refusal.Code) + ": " + refused.refusal.Message
+	}
+	return err.Error()
 }
 
-// deliverWakeWithKey reports whether the wake was delivered.
-func (s *utilMCPService) deliverWakeWithKey(key, text string) bool {
-	if err := RelayWriteValue(s.relay, func(guard *DurableRelay) error {
+// Each timer or cron job owns its retry state until delivery or cancellation.
+type scheduledWakeRetry struct {
+	interval time.Duration
+	reason   string
+	since    time.Time
+}
+
+func (r *scheduledWakeRetry) deliver(s *utilMCPService, key, text string) bool {
+	err := RelayWriteValue(s.relay, func(guard *DurableRelay) error {
 		return guard.DeliverAgentWake(core.UtilMCPServer, key, text)
-	}); err != nil {
-		slog.Error("utility wake delivery failed", "error", err)
+	})
+	if err != nil {
+		var refused *mailboxEventRefusal
+		// The relay marks an admitted checkpoint as a retryable state refusal.
+		if errors.As(err, &refused) && refused.refusal.Code == core.RelayErrorCodeInvalidState && refused.refusal.Retryable {
+			slog.Debug("utility wake waiting for checkpoint", "key", key, "error", err)
+		} else if reason := wakeFailureReason(err); reason == r.reason {
+			slog.Debug("utility wake still not accepted", "key", key, "error", err)
+		} else {
+			if r.since.IsZero() {
+				r.since = time.Now()
+			}
+			r.reason = reason
+			slog.Warn("utility wake not accepted; retrying", "key", key, "retry_after", r.interval, "error", err)
+		}
 		return false
+	}
+	if !r.since.IsZero() {
+		slog.Info("utility wake delivered after failures", "key", key, "elapsed", time.Since(r.since))
+		r.reason = ""
+		r.since = time.Time{}
 	}
 	_ = s.dispatch.trySend()
 	return true
@@ -371,6 +403,7 @@ func (s *utilMCPService) schedule(arguments any, minimum time.Duration) (any, er
 			// Cancellation and replacement are decided under the same lock
 			// as this delivery, so a replaced wakeup never fires. A full
 			// mailbox keeps the wakeup pending and retries.
+			retry := scheduledWakeRetry{interval: time.Second}
 			for {
 				delivered := func() bool {
 					s.wakeupMu.Lock()
@@ -378,7 +411,7 @@ func (s *utilMCPService) schedule(arguments any, minimum time.Duration) (any, er
 					if s.wakeup == nil || s.wakeup.generation != generation {
 						return true
 					}
-					if s.deliverWake("wakeup", fmt.Sprintf("[mj-util wakeup (%s)]\n%s", reason, prompt)) {
+					if retry.deliver(s, "wakeup-"+utilMCPID(), fmt.Sprintf("[mj-util wakeup (%s)]\n%s", reason, prompt)) {
 						s.wakeup = nil
 						return true
 					}
@@ -387,7 +420,7 @@ func (s *utilMCPService) schedule(arguments any, minimum time.Duration) (any, er
 				if delivered {
 					return
 				}
-				backoff := time.NewTimer(time.Second)
+				backoff := time.NewTimer(retry.interval)
 				select {
 				case <-s.ctx.Done():
 					backoff.Stop()

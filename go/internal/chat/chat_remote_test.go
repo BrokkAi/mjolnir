@@ -14,6 +14,8 @@ import (
 	"image/color"
 	"image/png"
 	"io"
+	"log"
+	"log/slog"
 	"net"
 	"net/netip"
 	"os"
@@ -23,12 +25,14 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/BrokkAi/acp-go/schema"
 	"github.com/BrokkAi/acp-go/schema/unstable"
 
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
@@ -913,5 +917,30 @@ func TestFailedFastUpdateRestoresTheUserFacingToggleCommand(t *testing.T) {
 	}
 	if !remoteTranscriptShows(chat, "Configuration was not changed: rejected") {
 		t.Fatal("the failure is not in the transcript")
+	}
+}
+
+func TestDetachedChatResultFailureLevels(t *testing.T) {
+	// SetDefault also redirects the standard logger.
+	defer log.SetOutput(log.Writer())
+	defer log.SetFlags(log.Flags())
+	defer slog.SetDefault(slog.Default())
+	var logs bytes.Buffer
+	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelDebug})))
+
+	results := async.NewUnbounded[chatRemoteResult]()
+	var attached atomic.Bool
+	for _, test := range []struct {
+		result chatRemoteResult
+		level  slog.Level
+	}{
+		{chatRemoteResultSync{Err: errors.New("sync refused")}, slog.LevelDebug},
+		{chatRemoteResultPrompt{Err: errors.New("prompt refused")}, slog.LevelError},
+	} {
+		logs.Reset()
+		publishChatRemoteResult(results, &attached, test.result)
+		if !strings.Contains(logs.String(), "level="+test.level.String()) {
+			t.Errorf("%T: want %s, got %s", test.result, test.level, logs.String())
+		}
 	}
 }
