@@ -117,7 +117,7 @@ func rawCheckoutPosition(session *core.SessionRecord, config *core.Config, proje
 	if _, managed := checkout.(core.CheckoutManagedWorktree); !managed {
 		checkout = core.CheckoutAttached{Path: projectDirectory}
 	}
-	return rawCheckoutPositionWithCheckout(session, checkout, config, projectDirectory, false, executor)
+	return rawCheckoutPositionWithCheckout(session, checkout, config, projectDirectory, executor)
 }
 
 // addNetworkRemote gives a checkout the network remote a conversion requires.

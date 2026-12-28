@@ -886,3 +886,33 @@ func TestMissingSqliteRecoveryPublishesACompleteWalSnapshotBeforeOtherArtifactFa
 		t.Fatalf("body = %q", got)
 	}
 }
+
+func TestMissingParentRelayOnlyRestoresAttachmentsOnRequest(t *testing.T) {
+	t.Parallel()
+	temp := t.TempDir()
+	export, _, _, relay := imageCheckpointFixture(t, temp)
+	seed := restoredSeed(t, relay)
+	spec := CheckpointRestoreSpec{
+		ArchivePath:   export.OutputPath,
+		WorkspaceRoot: export.WorkspaceRoot,
+		RelayRoot:     filepath.Join(temp, "parent"),
+		QueuePolicy:   QueueRestorePolicyRestore,
+	}
+	checkpointMust(RestoreMissingParentCheckpoint(&spec, noNativeCheckpointState{}, &seed))(t)
+	incidental := core.AttachmentStoreWorker(spec.RelayRoot)
+	if err := incidental.Resolve(decodeContentBlocks(t, seed.QueuedPrompts[0].Content)); err == nil {
+		t.Fatal("seed-only recovery used an incidental archive")
+	}
+
+	spec.RelayRoot = filepath.Join(temp, "parent-with-attachments")
+	spec.RestoreAttachments = true
+	var request CheckpointRestoreSpec
+	checkpointNoError(t, json.Unmarshal(checkpointMust(core.SerdeJSON(spec))(t), &request))
+	outcome := checkpointMust(RestoreMissingParentCheckpoint(&request, noNativeCheckpointState{}, &seed))(t)
+	if !outcome.RelayRestored || outcome.NativeRestored {
+		t.Fatalf("unexpected recovery outcome: %+v", outcome)
+	}
+	store := core.AttachmentStoreWorker(spec.RelayRoot)
+	queued := restoredSeed(t, spec.RelayRoot).QueuedPrompts
+	checkpointNoError(t, store.Resolve(decodeContentBlocks(t, queued[0].Content)))
+}

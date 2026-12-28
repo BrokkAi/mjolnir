@@ -127,8 +127,8 @@ func (g *collectionGit) Run(repository string, command *GitCommand) (GitOutput, 
 			g.payloadBarrier.wait()
 		}
 		stdout = []byte("unstaged")
-	case first == "ls-files" && has("-v") && has("--stage"):
-		// The index the tracked scan reads first holds no gitlink.
+	case first == "ls-files" && has("-v"):
+		// The index holds no gitlink or hidden tracked file.
 		stdout = []byte{}
 	case first == "ls-files":
 		if g.payloadBarrier != nil {
@@ -909,6 +909,40 @@ func archiveNativeDescriptor(t testing.TB, manifest *core.ArchiveManifest) core.
 		t.Fatal("no native artifact payload")
 	}
 	return manifest.Payloads[index]
+}
+
+func TestWindowsAttachmentManifest(t *testing.T) {
+	t.Parallel()
+	data := []byte("attached file")
+	digest := digestBytes(data)
+	portable := core.ArchiveAttachmentDir + "/" + digest
+	archiveInput := input()
+	archiveInput.Repositories = nil
+	archiveInput.NativeArtifacts[0].RelativePath = portable
+	archiveInput.NativeArtifacts[0].Data = core.NativeArtifactDataBytes(data)
+	manifest, payloads, err := prepareArchive(&archiveInput)
+	if err != nil {
+		t.Fatal(err)
+	}
+	write := func(roleDigest string) string {
+		// Windows wrote a native separator in the role but a slash in the ZIP entry.
+		for i := range manifest.Payloads {
+			if manifest.Payloads[i].Path == "native/"+portable {
+				manifest.Payloads[i].Role.RelativePath = core.ArchiveAttachmentDir + `\` + roleDigest
+			}
+		}
+		dir := t.TempDir()
+		path := filepath.Join(dir, "windows.hel.zip")
+		archiveWriteZip(t, path, dir, &manifest, payloads)
+		return path
+	}
+	verified := archiveMust[VerifiedArchiveMetadata](t)(VerifyArchiveStreaming(write(digest)))
+	if got := archiveNativeDescriptor(t, &verified.Manifest).Role.RelativePath; got != portable {
+		t.Fatalf("attachment role = %q, want %q", got, portable)
+	}
+	if _, err := VerifyArchiveStreaming(write(digestBytes([]byte("other file")))); err == nil {
+		t.Fatal("accepted an attachment role naming a different digest than its ZIP entry")
+	}
 }
 
 func TestVerifiedPayloadReaderRefusesDescriptorOverLimit(t *testing.T) {

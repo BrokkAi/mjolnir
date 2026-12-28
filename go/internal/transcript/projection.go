@@ -126,6 +126,9 @@ func HistoricalReferencesOf(events []core.RelayEvent) (HistoricalReferences, err
 			historicalCommandReferences(ids, observation.CommandID)
 		case core.RelayObservationCommandCompleted:
 			historicalCommandReferences(ids, observation.CommandID)
+			if _, ok := observation.Outcome.(core.RelayCommandOutcomeSessionModeSet); ok {
+				ids[commandNoticeItemID(observation.CommandID)] = struct{}{}
+			}
 		case core.RelayObservationCommandRejected:
 			historicalCommandReferences(ids, observation.CommandID)
 		case core.RelayObservationCommandInterrupted:
@@ -134,7 +137,7 @@ func HistoricalReferencesOf(events []core.RelayEvent) (HistoricalReferences, err
 			historicalCommandReferences(ids, observation.CommandID)
 		case core.RelayObservationNotice:
 			if event.CommandID != nil {
-				ids["system:notice:"+*event.CommandID] = struct{}{}
+				ids[commandNoticeItemID(*event.CommandID)] = struct{}{}
 			}
 		case core.RelayObservationMailboxEventsDelivered:
 			for _, key := range observation.EventKeys {

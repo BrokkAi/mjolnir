@@ -450,9 +450,9 @@ func rootfulPodmanInfo() string {
 	return podmanInfoJSON(false, false, []uidMapping{{0, 0, 1}, {1, 100000, 65536}})
 }
 
-func podmanInspection(status string, sessionID string, managed string) core.CommandOutput {
+func podmanInspection(name, status, sessionID, managed string) core.CommandOutput {
 	encoded, err := json.Marshal([]any{map[string]any{
-		"Id": "0123456789abcdef",
+		"Id": recoveryListedID, "Name": name,
 		"Config": map[string]any{
 			"Labels": map[string]string{
 				core.ManagedLabel: managed,

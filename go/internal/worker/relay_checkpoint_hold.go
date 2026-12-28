@@ -309,11 +309,13 @@ func (r *DurableRelay) liveSyncQueuedPrompts(queue []core.QueuedRelayPrompt) ([]
 				content = append(content, encoded)
 			}
 		}
+		command, _ := dispatch.Command.(core.RelayCommandPrompt)
 		queued = append(queued, core.CanonicalQueuedPrompt{
-			CommandID:  entry.CommandID,
-			Kind:       kind,
-			Content:    content,
-			QueuedAtMs: entry.CreatedAtMs,
+			PreparedRestart: command.PreparedRestart,
+			CommandID:       entry.CommandID,
+			Kind:            kind,
+			Content:         content,
+			QueuedAtMs:      entry.CreatedAtMs,
 		})
 	}
 	return queued, nil

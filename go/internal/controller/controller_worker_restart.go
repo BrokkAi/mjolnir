@@ -1456,8 +1456,8 @@ func (c *Controller) observeStartedWorker(ctx context.Context, sessionID string,
 	// Journal recovery runs before control.sock exists and can take minutes.
 	connection, err := sessionruntime.ConnectStartedWorkerWithTimeout(ctx, restart.Reconnect, sessionID, executor, restart.Backend, restart.WorkerRoot, workerRestartTimeout)
 	if err != nil {
-		diagnosed := workerstaging.WorkerProbeDiagnosis(executor, restart.Backend, restart.WorkerRoot, sessionID, err)
-		return sessionruntime.StandaloneSession{}, withWorkerRestartLeftNoWorker(fmt.Errorf("%s: %w", restart.Messages.Connect, diagnosed))
+		failure := withWorkerRestartLeftNoWorker(fmt.Errorf("%s: %w", restart.Messages.Connect, err))
+		return sessionruntime.StandaloneSession{}, workerstaging.WorkerProbeDiagnosis(executor, restart.Backend, restart.WorkerRoot, sessionID, failure)
 	}
 	// The connection is closed on every exit that does not return it.
 	returned := false

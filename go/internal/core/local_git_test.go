@@ -1164,3 +1164,23 @@ func TestLocalGitRepositoryAbsenceStopsWaitingForAStalledSearch(t *testing.T) {
 	default:
 	}
 }
+
+func TestRemoteURLListResets(t *testing.T) {
+	for _, tc := range []struct {
+		configured string
+		want       []string
+	}{
+		{"first\x00second\x00", []string{"first", "second"}},
+		{"first\x00\x00second\x00third\x00", []string{"second", "third"}},
+		{"first\x00\x00", nil},
+		{"\x00", nil},
+		{"line\nbreak\x00second\x00", []string{"line\nbreak", "second"}},
+		{"first\x00\x00line\nbreak\x00", []string{"line\nbreak"}},
+		{"", nil},
+	} {
+		got, err := ParseRemoteURLs(&CommandOutput{Stdout: []byte(tc.configured)})
+		if err != nil || !slices.Equal(got, tc.want) {
+			t.Errorf("ParseRemoteURLs(%q) = %q, %v, want %q", tc.configured, got, err, tc.want)
+		}
+	}
+}

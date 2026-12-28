@@ -1064,7 +1064,7 @@ func TestACodexSessionGivenProjectMemoryIsTitledFromTheUsersPrompt(t *testing.T)
 	request := "Reply with the single word pong."
 
 	received, titles := codexSessionTitles(t, &temp, []schema.ContentBlock{
-		hiddenContextBlock(memory),
+		core.HiddenPromptContextBlock(memory),
 		acpTestsText(request),
 	})
 
@@ -1092,7 +1092,7 @@ func TestACodexSessionGivenProjectMemoryIsTitledFromTheUsersPrompt(t *testing.T)
 func TestOnlyCodexReceivesHiddenContextAsAResource(t *testing.T) {
 	context := "<mj-project-memory>notes</mj-project-memory>"
 	user := acpTestsText("ship it")
-	prompt := []schema.ContentBlock{hiddenContextBlock(context), user}
+	prompt := []schema.ContentBlock{core.HiddenPromptContextBlock(context), user}
 
 	codex := promptForHarness(core.HarnessKindCodex, slices.Clone(prompt))
 	if codex[0].Resource == nil {

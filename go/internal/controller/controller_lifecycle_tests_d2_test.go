@@ -873,10 +873,9 @@ func TestSuspendStartsStoppedErrorTargetBeforeAcceptance(t *testing.T) {
 			executor := &checkpointTestsExecutor{execute: func(cmd *core.CommandSpec) (core.CommandOutput, error) {
 				switch cmd.Purpose {
 				case "check for Mjolnir session container":
-					return core.CommandOutput{}, nil
+					return podmanListing(t, id, id, status), nil
 				case "inspect Mjolnir session container":
-					body := fmt.Sprintf(`[{"Config":{"Labels":{"dev.mj.managed":"true","dev.mj.session":"%s"}},"State":{"Status":"%s"}}]`, id, status)
-					return core.CommandOutput{Stdout: []byte(body)}, nil
+					return recoveryInspect(t, id, id, status), nil
 				case "start stopped Mjolnir session container":
 					status = "running"
 					return core.CommandOutput{}, nil

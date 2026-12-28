@@ -320,7 +320,7 @@ func (c *Controller) observeResume(ctx context.Context, session *core.SessionRec
 		return observationUnknown
 	}
 	switch state {
-	case targets.ContainerStateStopped:
+	case targets.ContainerStateStopped, targets.ContainerStateStopping:
 		return observationRetained
 	case targets.ContainerStateRunning:
 		// Only repository scope needs to enter the running container.
@@ -526,6 +526,48 @@ func AdvisoryResumeRepositoryReceipt(session *core.SessionRecord) core.ResumeRep
 		CheckpointSha256: "",
 		Repositories:     []core.ProjectRepository{},
 	}
+}
+
+// ValidateResumeWorker checks only launches that can be decided locally.
+// Retained environments may reattach without installing anything. Provisioning
+// resolves the actual host platform and worker before paid compaction.
+func (c *Controller) ValidateResumeWorker(sessionID, targetID string) error {
+	session := c.State.Sessions.GetShared(sessionID)
+	if session == nil || resumeClassifiesEnvironment(session) {
+		return nil
+	}
+	template, err := c.Config.EnsureTargetEnabled(targetID)
+	if err != nil {
+		// Destination validation owns unavailable runtimes.
+		return nil
+	}
+	if template.Container() != nil && core.ReleaseImageCarriesWorker() && len(c.Config.Images.Bundles[session.BundleID]) != 0 {
+		arches, err := workerstaging.PreflightArchitectures(template)
+		if err != nil {
+			return err
+		}
+		for _, arch := range arches {
+			candidate, err := c.Config.SessionTarget(&session.BundleID, targetID, arch)
+			if err != nil {
+				return err
+			}
+			if workerstaging.ReleaseImageSuppliesWorker(candidate) {
+				return nil
+			}
+		}
+	} else if workerstaging.ReleaseImageSuppliesWorker(template) {
+		return nil
+	}
+	return WorkerSourceRefusal(targetID, workerstaging.CheckWorkerSourceReadOnly(template))
+}
+
+// ValidateResumeMove protects the source of a cross-target Move. Only
+// the Move's own transfer may resume into its destination while held.
+func ValidateResumeMove(move *core.MoveOperation) error {
+	if move != nil && move.HoldsSourceEnvironment() {
+		return UnfinishedMoveResumeRefusal()
+	}
+	return nil
 }
 
 // UnfinishedMoveResumeRefusal is the answer for a session whose cross-target
@@ -796,11 +838,7 @@ func (c *Controller) preflightRepositorySourcesWithSource(sessionID string, targ
 			if snapshot.OriginURL != nil {
 				metadata.Origin = *snapshot.OriginURL
 			}
-			metadata.Branch = nil
-			if snapshot.Head.Kind == core.SnapshotHeadBranch {
-				name := snapshot.Head.Name
-				metadata.Branch = &name
-			}
+			metadata.Branch = snapshot.Head.BranchName()
 			checkoutIndex := slices.IndexFunc(manifest.Files, func(file checkpoint.ManifestFile) bool {
 				return gitPart(&file, "checkout.json")
 			})
@@ -812,8 +850,7 @@ func (c *Controller) preflightRepositorySourcesWithSource(sessionID string, targ
 				return nil, err
 			}
 			metadata.CheckoutSubdirectory = captured.CheckoutSubdirectory
-			originDelta := snapshot
-			metadata.OriginDelta = &originDelta
+			metadata.OriginDelta = &snapshot
 			conversion, err := planRawToWorkspaceFromMetadata(session, &metadata, &c.Config, executor)
 			if err != nil {
 				return nil, err

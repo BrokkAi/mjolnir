@@ -280,7 +280,7 @@ func validateSSHProject(template *core.TargetTemplateSshBare, directory string, 
 			return err
 		}
 		// The executor carries the Git commands to the host.
-		position, positionErr := readCheckoutPosition(projectGit.Executor(), core.ManagedWorktreeTargetLocal{}, directory, true)
+		position, positionErr := readCheckoutPosition(projectGit.Executor(), core.ManagedWorktreeTargetLocal{}, directory)
 		var absent core.RepositoryUnavailableNotRepository
 		if !unbornAllowed && errors.As(positionErr, &absent) {
 			return core.RefusalUnusablef("This directory is not a Git repository on the SSH host. SSH sessions need a checkout with a commit and a network remote. Run git init, make a first commit and add a network remote named origin, or choose a local target for a plain folder.").Wrap(err)
@@ -711,7 +711,7 @@ func managedCloneStartingBranch(executor core.CommandExecutor, target core.Manag
 	var originURL string
 	// Without an origin remote the source holds none of its branches, even
 	// when a leftover `remote.origin.fetch` maps some of its refs.
-	var cached sourceOriginBranches
+	var cached core.OriginBranches
 	switch origin.Status {
 	case 0:
 		originURL = strings.TrimSpace(lossyText(origin.Stdout))
@@ -759,10 +759,10 @@ func managedCloneStartingBranch(executor core.CommandExecutor, target core.Manag
 		default:
 			return "", "", fmt.Errorf("find selected branch failed with status %d", present.Status)
 		}
-		if reference, ok := cached.refs[branch]; ok {
-			return branch, reference, nil
+		if reference, ok := cached.ByBranch[branch]; ok {
+			return branch, reference.Ref, nil
 		}
-		if origin.Status == 0 && !core.FetchesBranch(cached.specs, branch) {
+		if origin.Status == 0 && !core.FetchesBranch(cached.Specs, branch) {
 			// Advice to fetch a branch origin does not have would leave a
 			// refspec that fails every later fetch.
 			advertised, err := originNetworkGitStdout(
@@ -787,8 +787,8 @@ func managedCloneStartingBranch(executor core.CommandExecutor, target core.Manag
 		}
 		return "", "", fmt.Errorf("selected branch %s is unavailable in the source repository", core.RustDebugString(branch))
 	}
-	if cached.head != "" {
-		return cached.head, cached.refs[cached.head], nil
+	if cached.Head != nil {
+		return cached.Head.Branch, cached.Head.Ref, nil
 	}
 	if origin.Status == 0 {
 		remote, err := originNetworkGitStdout(
@@ -818,16 +818,16 @@ func managedCloneStartingBranch(executor core.CommandExecutor, target core.Manag
 		if !found {
 			return "", "", errors.New("origin did not advertise a default branch")
 		}
-		reference, ok := cached.refs[branch]
+		reference, ok := cached.ByBranch[branch]
 		if !ok {
-			if !core.FetchesBranch(cached.specs, branch) {
+			if !core.FetchesBranch(cached.Specs, branch) {
 				return "", "", unfetchableOriginBranch(branch)
 			}
 			// The fetch above brings it, so origin changed its default
 			// branch since.
 			return "", "", fmt.Errorf("origin default branch %s is not in the source repository; fetch it before starting a session", core.RustDebugString(branch))
 		}
-		return branch, reference, nil
+		return branch, reference.Ref, nil
 	}
 	ref, branch, err := managedCheckoutHead(executor, target, repository, "resolve source checkout branch")
 	if err != nil {
@@ -851,98 +851,11 @@ func unfetchableOriginBranch(branch string) error {
 		core.RustDebugString("refs/heads/"+branch))
 }
 
-// sourceOriginBranches are the refs of a user's checkout that hold origin's
-// branches. The checkout's fetch refspecs decide which of its
-// remote-tracking refs those are, not the path `refs/remotes/origin/`: they
-// can put origin's branches elsewhere under `refs/remotes/` (#2894).
-type sourceOriginBranches struct {
-	// refs maps each of origin's branches to the ref that holds it
-	// (core.TrackedBranch). When two refspecs write one
-	// branch to two refs, Git's name `refs/remotes/origin/<branch>` is
-	// kept, as the clone holds and origin's cached HEAD names it, else the
-	// first by name. The two can differ: a refspec added later leaves its
-	// ref behind once origin deletes the branch.
-	refs map[string]string
-	// tracked is every ref that holds one of origin's branches, in Git's
-	// order by name, with the commit it held when listed.
-	tracked []sourceOriginRef
-	// head is the branch origin's cached HEAD shows (core.CachedRemoteHead)
-	// when tracked holds its target and its name is UTF-8 text, or empty.
-	head string
-	// specs are origin's fetch refspecs, which decide whether a
-	// fetch from origin can bring a branch refs lacks.
-	specs []string
-}
-
-type sourceOriginRef struct {
-	ref, branch, commit string
-}
-
-// gitNamed reports whether the ref sits at Git's own name for its branch,
-// `refs/remotes/origin/<branch>`, where Git's refspec would write it.
-func (r sourceOriginRef) gitNamed() bool {
-	return r.ref == "refs/remotes/origin/"+r.branch
-}
-
-func readSourceOriginBranches(executor core.CommandExecutor, target core.ManagedWorktreeTarget, repository string) (sourceOriginBranches, error) {
-	specsCommand := managedGitCommand(core.SshTrafficClassControl, target, repository, core.FetchRefspecsArgs(), "read origin fetch refspecs")
-	output, err := executor.Execute(&specsCommand)
-	if err != nil {
-		return sourceOriginBranches{}, err
-	}
-	byRemote, err := core.ParseFetchRefspecs(&output)
-	if err != nil {
-		return sourceOriginBranches{}, err
-	}
-	specs := byRemote["origin"]
-	if len(specs) == 0 {
-		return sourceOriginBranches{specs: specs}, nil
-	}
-	// A broken symref is left out, with a warning on standard error.
-	listCommand := managedGitCommand(core.SshTrafficClassControl, target, repository,
-		[]string{"for-each-ref", "--format=%(refname)%00%(symref)%00%(objecttype)%00%(objectname)", "--", "refs/remotes/"},
-		"read cached origin branches")
-	listed, err := executor.Execute(&listCommand)
-	if err != nil {
-		return sourceOriginBranches{}, err
-	}
-	if listed.Status != 0 {
-		return sourceOriginBranches{}, fmt.Errorf("read cached origin branches failed with status %d: %s", listed.Status, strings.TrimSpace(lossyText(listed.Stderr)))
-	}
-	branches := sourceOriginBranches{refs: map[string]string{}, specs: specs}
-	for _, line := range strings.Split(string(listed.Stdout), "\n") {
-		fields := strings.Split(line, "\x00")
-		if len(fields) != 4 {
-			continue
-		}
-		name, symref, kind, commit := fields[0], fields[1], fields[2], fields[3]
-		if symref != "" {
-			// The default branch becomes a session's branch, which is
-			// text; another one is asked of the remote instead.
-			if head, ok := core.CachedRemoteHead(specs, "origin", symref); ok && name == "refs/remotes/origin/HEAD" && utf8.ValidString(head) {
-				branches.head = head
-			}
-			continue
-		}
-		// A branch holds a commit; a ref to another object is no starting
-		// point and no branch of origin's.
-		if kind != "commit" {
-			continue
-		}
-		if branch, ok := core.TrackedBranch(specs, name); ok {
-			reference := sourceOriginRef{ref: name, branch: branch, commit: commit}
-			branches.tracked = append(branches.tracked, reference)
-			if _, held := branches.refs[branch]; !held || reference.gitNamed() {
-				branches.refs[branch] = name
-			}
-		}
-	}
-	if branches.head != "" && !slices.ContainsFunc(branches.tracked, func(r sourceOriginRef) bool {
-		return r.ref == "refs/remotes/origin/"+branches.head
-	}) {
-		branches.head = ""
-	}
-	return branches, nil
+func readSourceOriginBranches(executor core.CommandExecutor, target core.ManagedWorktreeTarget, repository string) (core.OriginBranches, error) {
+	return core.ReadOriginBranches(func(args []string, purpose string) (core.CommandOutput, error) {
+		command := managedGitCommand(core.SshTrafficClassControl, target, repository, args, purpose)
+		return executor.Execute(&command)
+	})
 }
 
 // Bring the source's cached `origin` branches up to date before a new clone
@@ -1949,11 +1862,6 @@ func captureLegacyRawCheckoutSnapshotIn(packDir string, checkoutPath string, rep
 		return legacyRawConversionSnapshot{}, errors.New("raw checkout snapshot missing captured repository")
 	}
 
-	var branch *string
-	if snapshot.Metadata.Head.Kind == core.SnapshotHeadBranch {
-		name := snapshot.Metadata.Head.Name
-		branch = &name
-	}
 	headCommit := snapshot.Metadata.Head.Commit
 	originDelta := snapshot.Metadata
 	repository := checkpoint.RepositorySnapshot{
@@ -1968,7 +1876,7 @@ func captureLegacyRawCheckoutSnapshotIn(packDir string, checkoutPath string, rep
 			PlainDirectory:         false,
 			BaseCommit:             "",
 			HeadCommit:             headCommit,
-			Branch:                 branch,
+			Branch:                 snapshot.Metadata.Head.BranchName(),
 			ReviewRefsMetadataOnly: false,
 			ReviewBaselineRef:      nil,
 			SavedRefs:              nil,
@@ -2005,7 +1913,7 @@ func rawConversionPreviewWithCheckout(session *core.SessionRecord, conversion *r
 	if err != nil {
 		return core.RawConversionPreview{}, err
 	}
-	position, err := readCheckoutPosition(executor, core.ManagedWorktreeTargetLocal{}, checkoutPath, false)
+	position, err := readCheckoutPosition(executor, core.ManagedWorktreeTargetLocal{}, checkoutPath)
 	if err != nil {
 		return core.RawConversionPreview{}, err
 	}
@@ -2159,7 +2067,7 @@ func unpushedCommitCount(executor core.CommandExecutor, checkoutPath string) (ui
 	if err != nil {
 		return 0, err
 	}
-	if len(origin.refs) == 0 {
+	if len(origin.ByBranch) == 0 {
 		// A checkout that has never fetched has no origin refs yet. Try
 		// once; a remote that cannot be reached leaves the count
 		// unreported, not failed.
@@ -2180,7 +2088,7 @@ func unpushedCommitCount(executor core.CommandExecutor, checkoutPath string) (ui
 		if origin, err = readSourceOriginBranches(executor, core.ManagedWorktreeTargetLocal{}, checkoutPath); err != nil {
 			return 0, err
 		}
-		if len(origin.refs) == 0 {
+		if len(origin.ByBranch) == 0 {
 			return 0, nil
 		}
 	}
@@ -2188,12 +2096,9 @@ func unpushedCommitCount(executor core.CommandExecutor, checkoutPath string) (ui
 	// revisions go on standard input.
 	var revisions strings.Builder
 	revisions.WriteString("HEAD\n")
-	// Each branch by the ref a session starts from (refs), and by the
-	// commit listed, not the ref: a fetch can prune a ref meanwhile.
-	for _, reference := range origin.tracked {
-		if origin.refs[reference.branch] == reference.ref {
-			revisions.WriteString("^" + reference.commit + "\n")
-		}
+	// Use the listed commit for each selected ref since a fetch can prune it.
+	for _, reference := range origin.ByBranch {
+		revisions.WriteString("^" + reference.Commit + "\n")
 	}
 	command := managedGitCommand(core.SshTrafficClassControl, core.ManagedWorktreeTargetLocal{}, checkoutPath,
 		[]string{"rev-list", "--count", "--stdin"}, "count commits outside origin")
@@ -2327,7 +2232,7 @@ func symbolicHeadArgs() []string {
 	return []string{"symbolic-ref", "--quiet", "HEAD"}
 }
 
-// checkoutHead keeps the full symbolic ref for origin-delta comparisons.
+// checkoutHead returns the full symbolic ref and the local branch name.
 // A detached HEAD has neither value. Only refs/heads/ names a branch.
 func checkoutHead(output core.CommandOutput, purpose string) (ref, branch string, err error) {
 	if output.Status == 1 {
@@ -2360,7 +2265,7 @@ type checkoutPosition struct {
 	branch     *string
 }
 
-func readCheckoutPosition(executor core.CommandExecutor, target core.ManagedWorktreeTarget, directory string, fullBranchRef bool) (checkoutPosition, error) {
+func readCheckoutPosition(executor core.CommandExecutor, target core.ManagedWorktreeTarget, directory string) (checkoutPosition, error) {
 	run := func(args []string, purpose string) (core.CommandOutput, error) {
 		if ssh := targets.ManagedTargetSSH(target); ssh != nil && ssh.Os.IsWindows() {
 			locator := &core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorSshBare, SSH: ssh}
@@ -2397,9 +2302,6 @@ func readCheckoutPosition(executor core.CommandExecutor, target core.ManagedWork
 			return checkoutPosition{}, fmt.Errorf("the checkout at %s has a damaged HEAD", directory)
 		}
 		return checkoutPosition{}, fmt.Errorf("the checkout at %s has a HEAD that names %s, which does not exist and is not a branch", directory, ref)
-	}
-	if fullBranchRef {
-		branch = ref
 	}
 	position := checkoutPosition{headCommit: headCommit}
 	if branch != "" {
@@ -2443,7 +2345,7 @@ func managedWorktreeBaseCommit(worktree *core.ManagedWorktree, executor core.Com
 			}
 		}
 	}
-	head, err := readCheckoutPosition(executor, worktree.Target, worktree.WorktreeRoot, false)
+	head, err := readCheckoutPosition(executor, worktree.Target, worktree.WorktreeRoot)
 	if err != nil {
 		return "", err
 	}
@@ -2452,7 +2354,7 @@ func managedWorktreeBaseCommit(worktree *core.ManagedWorktree, executor core.Com
 	return head.headCommit, nil
 }
 
-func rawCheckoutPositionWithCheckout(session *core.SessionRecord, checkout core.Checkout, config *core.Config, projectDirectory string, fullBranchRef bool, executor core.CommandExecutor) (checkoutPosition, error) {
+func rawCheckoutPositionWithCheckout(session *core.SessionRecord, checkout core.Checkout, config *core.Config, projectDirectory string, executor core.CommandExecutor) (checkoutPosition, error) {
 	var target core.ManagedWorktreeTarget
 	switch effective := checkout.Effective().(type) {
 	case core.CheckoutManagedWorktree:
@@ -2480,7 +2382,7 @@ func rawCheckoutPositionWithCheckout(session *core.SessionRecord, checkout core.
 	default:
 		return checkoutPosition{}, errors.New("the session's recorded target is not a bare checkout")
 	}
-	return readCheckoutPosition(executor, target, projectDirectory, fullBranchRef)
+	return readCheckoutPosition(executor, target, projectDirectory)
 }
 
 // One conversation line for a raw session whose checkout moved on while the
@@ -2492,21 +2394,22 @@ func rawCheckoutDivergenceNotice(directory string, recorded *core.RepositoryMeta
 	if recorded == nil {
 		return l10n.Message{}, false
 	}
+	branch := recorded.BranchName()
 	// A branch with no commit yet is a position too; only a record that names
 	// neither a commit nor a branch has nothing to compare.
-	if (recorded.HeadCommit == "" && recorded.Branch == nil) ||
-		(recorded.HeadCommit == live.headCommit && optionalStringsEqual(recorded.Branch, live.branch)) {
+	if (recorded.HeadCommit == "" && branch == nil) ||
+		(recorded.HeadCommit == live.headCommit && optionalStringsEqual(branch, live.branch)) {
 		return l10n.Message{}, false
 	}
 	from, to := noticeCommit(recorded.HeadCommit), noticeCommit(live.headCommit)
 	// Each end is on a branch or detached: four whole sentences.
 	switch {
-	case recorded.Branch != nil && live.branch != nil:
+	case branch != nil && live.branch != nil:
 		return l10n.Msg("The working tree at %s moved from %s (%s) to %s (%s) while this session was stopped.",
-			directory, from, *recorded.Branch, to, *live.branch), true
-	case recorded.Branch != nil:
+			directory, from, *branch, to, *live.branch), true
+	case branch != nil:
 		return l10n.Msg("The working tree at %s moved from %s (%s) to %s (detached) while this session was stopped.",
-			directory, from, *recorded.Branch, to), true
+			directory, from, *branch, to), true
 	case live.branch != nil:
 		return l10n.Msg("The working tree at %s moved from %s (detached) to %s (%s) while this session was stopped.",
 			directory, from, to, *live.branch), true
@@ -3327,11 +3230,12 @@ func createManagedCloneWithSnapshot(executor core.CommandExecutor, checkout *cor
 			return nil, err
 		}
 	}
-	var originURL, objectFormat string
-	var hasOrigin, fromRemote bool
+	var originURLs core.RemoteURLs
+	var historyURL, objectFormat string
+	var fromRemote bool
 	var recorded checkpoint.RecordedOrigin
 	if seedFromSource {
-		if originURL, hasOrigin, err = configuredRemoteURL(executor, checkout.Target, checkout.SourceRepository, "origin"); err != nil {
+		if originURLs, err = managedRemoteURLs(executor, checkout.Target, checkout.SourceRepository, core.RemoteURLArgs("origin"), "read remote URLs"); err != nil {
 			return nil, err
 		}
 		var shallow bool
@@ -3351,18 +3255,18 @@ func createManagedCloneWithSnapshot(executor core.CommandExecutor, checkout *cor
 			switch {
 			case snapshot:
 				fromRemote = recorded != nil
-			case hasOrigin:
+			case len(originURLs) != 0:
 				fromRemote = true
 			default:
 				// This URL supplies history only. It does not give the
 				// session an origin, tracking branches or a push destination.
-				originURL, fromRemote, err = checkoutHistoryRemote(executor, checkout, promisor)
+				historyURL, fromRemote, err = checkoutHistoryRemote(executor, checkout, promisor)
 				if err != nil {
 					return nil, err
 				}
 			}
 		}
-		if promisor != "" && !hasOrigin && !fromRemote {
+		if promisor != "" && len(originURLs) == 0 && !fromRemote {
 			// The words reach every reader of the session; the path stays in
 			// the cause.
 			return nil, core.RefusalPreconditionf("This checkout is a partial clone without an origin remote, so a managed clone of it cannot get the objects the checkout lacks. Add the repository it was cloned from as its origin remote, or turn the managed worktree off to work in the folder directly").Wrap(fmt.Errorf("partial clone at %s has no origin remote", checkout.SourceRepository))
@@ -3391,7 +3295,7 @@ func createManagedCloneWithSnapshot(executor core.CommandExecutor, checkout *cor
 				start = *checkout.BaseCommit
 			}
 			if fromRemote {
-				if err := seedCloneFromRemote(executor, checkout, staging, objectFormat, hasOrigin, originURL, recorded, start, cloneSeedModeSnapshotPrerequisites(mode), githubToken); err != nil {
+				if err := seedCloneFromRemote(executor, checkout, staging, objectFormat, originURLs, historyURL, recorded, start, cloneSeedModeSnapshotPrerequisites(mode), githubToken); err != nil {
 					return nil, err
 				}
 			} else {
@@ -3399,7 +3303,7 @@ func createManagedCloneWithSnapshot(executor core.CommandExecutor, checkout *cor
 				if freshHead {
 					lent = ""
 				}
-				if err := seedCloneFromCheckout(executor, checkout, staging, hasOrigin, originURL, lent); err != nil {
+				if err := seedCloneFromCheckout(executor, checkout, staging, originURLs, lent); err != nil {
 					return nil, err
 				}
 			}
@@ -3429,7 +3333,7 @@ func createManagedCloneWithSnapshot(executor core.CommandExecutor, checkout *cor
 				if _, err := targets.ExecuteChecked(executor, retainBase); err != nil {
 					return nil, err
 				}
-				if hasOrigin {
+				if len(originURLs) != 0 {
 					remote := managedGitCommand(
 						core.SshTrafficClassControl,
 						checkout.Target,
@@ -3459,7 +3363,7 @@ func createManagedCloneWithSnapshot(executor core.CommandExecutor, checkout *cor
 					}
 				}
 			}
-			if fromRemote && !hasOrigin && recorded == nil {
+			if fromRemote && len(originURLs) == 0 && recorded == nil {
 				if err := discardSeedRemote(executor, checkout, staging); err != nil {
 					return nil, err
 				}
@@ -3526,7 +3430,7 @@ func createManagedCloneWithSnapshot(executor core.CommandExecutor, checkout *cor
 // seedCloneFromCheckout makes staging a copy of the checkout's repository,
 // with the checkout's origin, its cached origin branches and its local
 // preferences, and the commit start when given (seedCloneFromSource).
-func seedCloneFromCheckout(executor core.CommandExecutor, checkout *core.ManagedWorktree, staging string, hasOrigin bool, originURL string, start string) error {
+func seedCloneFromCheckout(executor core.CommandExecutor, checkout *core.ManagedWorktree, staging string, originURLs core.RemoteURLs, start string) error {
 	clone := targets.ManagedTargetCommand(
 		core.SshTrafficClassBulk,
 		checkout.Target,
@@ -3551,14 +3455,12 @@ func seedCloneFromCheckout(executor core.CommandExecutor, checkout *core.Managed
 	if err := discardSeedRemote(executor, checkout, staging); err != nil {
 		return err
 	}
-	if hasOrigin {
-		// One URL: restore compares a seed's single origin with the saved
-		// one (#2810).
-		if err := writeCloneOrigin(executor, checkout, staging, originURL); err != nil {
+	if len(originURLs) != 0 {
+		if err := writeCloneOrigin(executor, checkout, staging, originURLs); err != nil {
 			return err
 		}
 	}
-	if err := seedCloneFromSource(executor, checkout, staging, hasOrigin, start); err != nil {
+	if err := seedCloneFromSource(executor, checkout, staging, len(originURLs) != 0, start); err != nil {
 		return err
 	}
 	return copyCloneLocalGitPreferences(executor, checkout, staging)
@@ -3586,7 +3488,7 @@ func (e cloneFetchError) Unwrap() error { return e.cause }
 // seedCloneFromRemote takes complete history first, then asks the checkout
 // only for missing objects. The remote is the snapshot's recorded origin,
 // the checkout's origin or, without either, a temporary source of objects.
-func seedCloneFromRemote(executor core.CommandExecutor, checkout *core.ManagedWorktree, staging, objectFormat string, hasOrigin bool, originURL string, recorded checkpoint.RecordedOrigin, start string, prerequisites []string, githubToken core.GithubTokenSource) error {
+func seedCloneFromRemote(executor core.CommandExecutor, checkout *core.ManagedWorktree, staging, objectFormat string, originURLs core.RemoteURLs, historyURL string, recorded checkpoint.RecordedOrigin, start string, prerequisites []string, githubToken core.GithubTokenSource) error {
 	if githubToken == nil {
 		githubToken = core.FixedGithubToken(nil)
 	}
@@ -3600,16 +3502,17 @@ func seedCloneFromRemote(executor core.CommandExecutor, checkout *core.ManagedWo
 	if _, err := targets.ExecuteChecked(executor, initialize); err != nil {
 		return err
 	}
+	hasOrigin := len(originURLs) != 0
 	replaced := !hasOrigin
 	if hasOrigin {
-		if err := writeCloneOrigin(executor, checkout, staging, originURL); err != nil {
+		if err := writeCloneOrigin(executor, checkout, staging, originURLs); err != nil {
 			return err
 		}
 	} else {
 		if recorded != nil {
-			originURL = recorded.URL()
+			historyURL = recorded.URL()
 		}
-		if err := appendCloneGitConfig(executor, checkout.Target, staging, cloneOriginConfig(originURL)); err != nil {
+		if err := appendCloneGitConfig(executor, checkout.Target, staging, cloneOriginConfig(core.RemoteURLs{historyURL})); err != nil {
 			return err
 		}
 	}
@@ -3662,21 +3565,21 @@ func seedCloneFromRemote(executor core.CommandExecutor, checkout *core.ManagedWo
 	}
 	// The checkout's cached origin/HEAD names its own origin's default
 	// branch, not a replacement's.
-	cached := sourceOriginBranches{}
+	cached := core.OriginBranches{}
 	if !replaced {
 		if cached, err = readSourceOriginBranches(executor, checkout.Target, checkout.SourceRepository); err != nil {
 			return err
 		}
 	}
-	if cached.head != "" {
+	if cached.Head != nil {
 		present := managedGitCommand(core.SshTrafficClassControl, checkout.Target, staging,
-			[]string{"show-ref", "--verify", "--quiet", "refs/remotes/origin/" + cached.head}, "find cached origin HEAD in managed clone")
+			[]string{"show-ref", "--verify", "--quiet", cached.Head.Ref}, "find cached origin HEAD in managed clone")
 		output, err := executor.Execute(&present)
 		if err != nil {
 			return err
 		}
 		if output.Status == 0 {
-			if err := preserveCachedOriginHead(executor, checkout, staging, cached.head); err != nil {
+			if err := preserveCachedOriginHead(executor, checkout, staging, cached.Head.Branch); err != nil {
 				return err
 			}
 		}
@@ -4090,91 +3993,42 @@ func checkoutHistoryRemote(executor core.CommandExecutor, checkout *core.Managed
 // rewrites, which then give it the same fetch and push destinations, and a
 // project's identity does not depend on this machine's rewrites.
 func configuredRemoteURL(executor core.CommandExecutor, target core.ManagedWorktreeTarget, repository, remote string) (string, bool, error) {
-	command := managedGitCommand(
-		core.SshTrafficClassControl,
-		target,
-		repository,
-		[]string{"config", "--null", "--get-all", "remote." + remote + ".url"},
-		"read remote URLs",
-	)
-	command.SensitiveOutput = true
-	output, err := executor.Execute(&command)
+	urls, err := managedRemoteURLs(executor, target, repository, core.RemoteURLArgs(remote), "read remote URLs")
 	if err != nil {
 		return "", false, err
 	}
-	switch output.Status {
-	case 0:
-	// Git uses 1 when no remote URL is configured.
-	case 1:
-		return "", false, nil
-	default:
-		return "", false, fmt.Errorf("read remote URLs failed with status %d", output.Status)
+	if url := urls.FetchURL(); url != nil {
+		return *url, true, nil
 	}
-	value, ok := firstActiveRemoteURL(output.Stdout)
-	if !ok {
-		return "", false, nil
-	}
-	url, err := stringFromUTF8(value)
-	if err != nil {
-		return "", false, errors.New("remote URL was not UTF-8")
-	}
-	return url, true, nil
+	return "", false, nil
 }
 
-// firstActiveRemoteURL is the URL Git fetches from, given a remote's
-// `remote.<name>.url` values as `git config --null --get-all` prints them.
-// Git fetches from the first URL, while `git config --get` answers the last
-// value. Git 2.46 and newer start the list again after an empty value, and
-// an empty final value leaves no URL. Older Git takes an empty value as an
-// empty URL, which no fetch or push can use.
-func firstActiveRemoteURL(values []byte) ([]byte, bool) {
-	if len(values) == 0 {
-		return nil, false
-	}
-	configured := bytes.Split(bytes.TrimSuffix(values, []byte{0}), []byte{0})
-	first := 0
-	for i, value := range configured {
-		if len(value) == 0 {
-			first = i + 1
-		}
-	}
-	if first == len(configured) {
-		return nil, false
-	}
-	return configured[first], true
-}
-
-func cloneOriginConfig(url string) []gitConfigEntry {
-	return []gitConfigEntry{{key: "remote.origin.url", value: url}, {key: "remote.origin.fetch", value: "+refs/heads/*:refs/remotes/origin/*"}}
-}
-
-func writeCloneOrigin(executor core.CommandExecutor, checkout *core.ManagedWorktree, staging, originURL string) error {
-	entries := cloneOriginConfig(originURL)
-	command := managedGitCommand(
-		core.SshTrafficClassControl,
-		checkout.Target,
-		checkout.SourceRepository,
-		[]string{"config", "--local", "--null", "--get-all", "remote.origin.pushurl"},
-		"read source push destinations",
-	)
+func managedRemoteURLs(executor core.CommandExecutor, target core.ManagedWorktreeTarget, repository string, args []string, purpose string) (core.RemoteURLs, error) {
+	command := managedGitCommand(core.SshTrafficClassControl, target, repository, args, purpose)
+	command.SensitiveOutput = true
 	output, err := executor.Execute(&command)
+	if err != nil {
+		return nil, err
+	}
+	return core.ParseRemoteURLs(&output)
+}
+
+func cloneOriginConfig(urls core.RemoteURLs) []gitConfigEntry {
+	var entries []gitConfigEntry
+	for _, url := range urls {
+		entries = append(entries, gitConfigEntry{key: "remote.origin.url", value: url})
+	}
+	return append(entries, gitConfigEntry{key: "remote.origin.fetch", value: "+refs/heads/*:refs/remotes/origin/*"})
+}
+
+func writeCloneOrigin(executor core.CommandExecutor, checkout *core.ManagedWorktree, staging string, originURLs core.RemoteURLs) error {
+	pushURLs, err := managedRemoteURLs(executor, checkout.Target, checkout.SourceRepository, core.LocalOriginPushURLArgs(), "read source push destinations")
 	if err != nil {
 		return err
 	}
-	switch output.Status {
-	case 0:
-		text, err := stringFromUTF8(output.Stdout)
-		if err != nil {
-			return err
-		}
-		for url := range strings.SplitSeq(text, "\x00") {
-			if url != "" {
-				entries = append(entries, gitConfigEntry{key: "remote.origin.pushurl", value: url})
-			}
-		}
-	case 1:
-	default:
-		return fmt.Errorf("read source push destinations failed with status %d", output.Status)
+	entries := cloneOriginConfig(originURLs)
+	for _, url := range pushURLs {
+		entries = append(entries, gitConfigEntry{key: "remote.origin.pushurl", value: url})
 	}
 	return appendCloneGitConfig(executor, checkout.Target, staging, entries)
 }
@@ -4197,7 +4051,7 @@ func writeCloneOrigin(executor core.CommandExecutor, checkout *core.ManagedWorkt
 // together, such as `topic` beside `topic/sub`. The clone has those
 // branches after its first fetch from origin.
 func seedCloneFromSource(executor core.CommandExecutor, checkout *core.ManagedWorktree, staging string, hasOrigin bool, starts ...string) error {
-	var origin sourceOriginBranches
+	var origin core.OriginBranches
 	if hasOrigin {
 		var err error
 		if origin, err = readSourceOriginBranches(executor, checkout.Target, checkout.SourceRepository); err != nil {
@@ -4212,9 +4066,9 @@ func seedCloneFromSource(executor core.CommandExecutor, checkout *core.ManagedWo
 			refspecs.WriteString(start + "\n")
 		}
 	}
-	for _, reference := range origin.tracked {
-		if reference.gitNamed() {
-			refspecs.WriteString("+" + reference.commit + ":" + reference.ref + "\n")
+	for _, reference := range origin.Tracked {
+		if reference.GitNamed() {
+			refspecs.WriteString("+" + reference.Commit + ":" + reference.Ref + "\n")
 		}
 	}
 	if refspecs.Len() == 0 {
@@ -4248,8 +4102,8 @@ func seedCloneFromSource(executor core.CommandExecutor, checkout *core.ManagedWo
 	if err := checkCheckoutRefOutput(&fetch, output); err != nil {
 		return err
 	}
-	if origin.head != "" {
-		return preserveCachedOriginHead(executor, checkout, staging, origin.head)
+	if origin.Head != nil {
+		return preserveCachedOriginHead(executor, checkout, staging, origin.Head.Branch)
 	}
 	return nil
 }

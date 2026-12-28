@@ -752,6 +752,9 @@ func handlePreRelayRequest(root string, request *core.RelayRequestEnvelope, maxP
 	// connection and answered readiness, and then goes away.
 	if _, waiting := request.Request.(core.RelayRequestWaitForChange); waiting &&
 		standInExists(filepath.Join(root, "exit-while-waiting-for-native")) {
+		layout, err := core.LocalWorkerRootLayout(root)
+		standInMust(err, "select stand-in layout")
+		standInMust(os.Rename(filepath.Join(root, "exit-while-waiting-for-native"), filepath.Join(root, layout.ExitEvidence)), "publish worker exit")
 		os.Exit(1)
 	}
 	var payload core.RelayResponsePayload
@@ -2092,4 +2095,16 @@ func MutateRelaySnapshot(root, sessionID string, mutate func(*core.RelaySnapshot
 	}
 	defer relay.Shutdown()
 	return relay.mutateSnapshotForStandIn(mutate)
+}
+
+// StandInDispatchedPrompt prepares a claimed prompt as the ACP session would.
+func StandInDispatchedPrompt(root string, claimed core.ClaimedRelayCommand) ([]acpschema.ContentBlock, error) {
+	request, ok := acpCommand(&claimed).(CommandRequestPrompt)
+	if !ok {
+		return nil, fmt.Errorf("expected a prompt, got %T", claimed.Command)
+	}
+	if dispatchPromptHasReferences(request.Prompt) {
+		return resolveAttachments(root, request.Prompt)
+	}
+	return request.Prompt, nil
 }
