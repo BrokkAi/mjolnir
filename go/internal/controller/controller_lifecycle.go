@@ -3750,6 +3750,23 @@ func (c *Controller) CleanupStoppedTarget(ctx context.Context, sessionID string,
 	return c.cleanupStoppedTargetWith(ctx, sessionID, executor, store.SaveLifecycleSession)
 }
 
+// CleanupStoppedTargetBeforeDestroy revokes grants while the bare SSH worker
+// is still available. Ordinary stopped cleanup, including Resume, does not
+// depend on reaching previous Move peers.
+func (c *Controller) CleanupStoppedTargetBeforeDestroy(ctx context.Context, sessionID string, executor core.CommandExecutor, syncExclusion *core.ProjectMemorySyncGuard) error {
+	if _, err := store.Require(ctx, sessionID); err != nil {
+		return err
+	}
+	session := c.State.Sessions.GetShared(sessionID)
+	if session == nil || session.State != core.SessionStateStopped {
+		return fmt.Errorf("session %s is not stopped", sessionID)
+	}
+	if _, err := c.prepareStoppedMoveForDestroy(session, executor); err != nil {
+		return err
+	}
+	return c.CleanupStoppedTargetResumable(ctx, sessionID, executor, syncExclusion)
+}
+
 // Deferred cleanup can restart from the stopped locator. Only the final
 // session-record write needs daemon admission.
 func (c *Controller) CleanupStoppedTargetResumable(ctx context.Context, sessionID string, executor core.CommandExecutor, syncExclusion *core.ProjectMemorySyncGuard) error {
@@ -3938,6 +3955,14 @@ func (c *Controller) DestroySessionControlledWithCheckoutAndLoss(ctx context.Con
 	return retained.path, retained.kept, err
 }
 
+func (c *Controller) prepareStoppedMoveForDestroy(session *core.SessionRecord, executor core.CommandExecutor) (*core.MoveOperation, error) {
+	operation, err := store.LoadMoveOperation(session.ID)
+	if err != nil {
+		return nil, err
+	}
+	return operation, c.revokeMoveCredentialsForDestroy(session.ID, session.TargetTemplateID, nil, operation, executor, nil)
+}
+
 func (c *Controller) destroyStoppedSessionSteps(ctx context.Context, sessionID string, executor core.CommandExecutor, branch BranchDisposition, checkout CheckoutDisposition, loss *ConfirmedTargetLoss) (string, bool, error) {
 	current := c.State.Sessions.GetShared(sessionID)
 	if current == nil {
@@ -3950,11 +3975,8 @@ func (c *Controller) destroyStoppedSessionSteps(ctx context.Context, sessionID s
 	if err := retainHistoryBeforeDestroy(sessionID, session.Checkpoint, false); err != nil {
 		return "", false, err
 	}
-	operation, err := store.LoadMoveOperation(sessionID)
+	operation, err := c.prepareStoppedMoveForDestroy(&session, executor)
 	if err != nil {
-		return "", false, err
-	}
-	if err := c.revokeMoveCredentialsForDestroy(sessionID, session.TargetTemplateID, nil, operation, executor, nil); err != nil {
 		return "", false, err
 	}
 	if operation != nil {

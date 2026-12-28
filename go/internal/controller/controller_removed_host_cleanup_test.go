@@ -500,3 +500,95 @@ func TestResumeRetiresStoppedTargetWithoutContactingMovePeer(t *testing.T) {
 		t.Error("cleanup kept the stopped target")
 	}
 }
+
+func TestStoppedTargetDestroyRevokesBeforeWorkerRetirement(t *testing.T) {
+	if isolatedEnvironmentChild(t, "MJ_TEST_STOPPED_DESTROY_REVOKE") {
+		checkStoppedTargetDestroy(t, false)
+	}
+}
+
+func TestStoppedTargetDestroyRetainsTargetOnRevocationFailure(t *testing.T) {
+	if isolatedEnvironmentChild(t, "MJ_TEST_STOPPED_DESTROY_REFUSED") {
+		checkStoppedTargetDestroy(t, true)
+	}
+}
+
+func checkStoppedTargetDestroy(t *testing.T, refuse bool) {
+	t.Helper()
+	installIsolatedWriter(t)
+	const host = "box.example.test"
+	session := boxSession(t)
+	session.MachineID = nil
+	session.State = core.SessionStateStopped
+	id := session.ID
+	checkpoint := WriteNetworkCheckpointArchive(t.TempDir(), id, 7)
+	session.Checkpoint = &checkpoint
+	saveSessionGrants(t, session, map[string][]string{host: nil})
+	root := core.SshBareWorkerRoot(core.SshHostOsPosix, id)
+	bin := "/home/u/" + root + "/hel"
+	op, err := store.LoadMoveOperation(id)
+	requireNoError(t, err)
+	op.GrantedKeys[0].WorkerBin = &bin
+	requireNoError(t, store.SaveMoveOperation(op))
+	state, err := store.LoadState()
+	requireNoError(t, err)
+	c := &Controller{Config: core.DefaultConfig(), State: state}
+	c.Config.Targets["box"] = lifecycleDSSHBareTemplate(host, "u")
+	hosts := &cleanupHosts{calls: map[string]int{}, up: map[string]bool{host: true}}
+	executor := hosts.executor()
+	run := executor.run
+	retired, attempts := false, 0
+	executor.run = func(command *core.CommandSpec) (core.CommandOutput, error) {
+		out, err := run(command)
+		line := strings.Join(command.Args, " ")
+		if strings.Contains(line, "'authorized-keys' 'remove'") {
+			attempts++
+			if !strings.Contains(line, bin) {
+				t.Errorf("expected removal through %s, got %s", bin, line)
+			}
+			if retired {
+				t.Error("authorized-keys removal attempted after worker retirement")
+				return out, errors.New("worker already retired")
+			}
+			if refuse {
+				return out, errors.New("removal refused")
+			}
+		}
+		if _, paths, found := strings.Cut(line, "rm -rf -- "); found && strings.Contains(paths, root) {
+			retired = true
+		}
+		return out, err
+	}
+	err = store.WorkerTestScope(t.Context(), id, func(ctx context.Context) error {
+		if err := c.CleanupStoppedTargetBeforeDestroy(ctx, id, executor, nil); err != nil {
+			return err
+		}
+		if refuse {
+			t.Error("cleanup succeeded despite refused revocation")
+		}
+		return c.DestroySessionControlled(ctx, id, executor)
+	})
+	hosts.checkRemoval(t, host)
+	if attempts != 1 {
+		t.Errorf("authorized-keys removal attempts = %d, want 1", attempts)
+	}
+	if refuse {
+		if err == nil || !strings.Contains(err.Error(), "mj-move-"+host) {
+			t.Errorf("expected unresolved grant error, got %v", err)
+		}
+		stored, loadErr := store.LoadState()
+		requireNoError(t, loadErr)
+		current := stored.Sessions.GetShared(id)
+		if retired || current == nil || current.Target == nil {
+			t.Errorf("refused revocation must preserve worker and session target, retired = %t", retired)
+		}
+		if got := remainingGrants(t, id); !slices.Equal(got, []string{host}) {
+			t.Errorf("expected retained grant, got %v", got)
+		}
+		return
+	}
+	requireNoError(t, err)
+	if !retired || c.State.Sessions.ContainsKey(id) {
+		t.Error("destroy must retire worker and remove session")
+	}
+}
