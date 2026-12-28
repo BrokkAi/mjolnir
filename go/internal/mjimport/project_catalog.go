@@ -773,8 +773,9 @@ func (c *Catalog) Request(retry bool) {
 	}
 }
 
-// ShownProject is a saved project as the API shows it: its remote URLs carry
-// no credentials and use their display spelling.
+// ShownProject formats the name and network sources for API responses.
+// Creation replies keep the exact bundle for the dashboard to match
+// against the runtime configuration (awaitingRuntime).
 func ShownProject(bundleID string, project core.ProjectBundleSnapshot) core.SavedProject {
 	sources := make(map[string]core.NetworkGitSource, len(project.NetworkSources))
 	for key, source := range project.NetworkSources {
@@ -783,7 +784,7 @@ func ShownProject(bundleID string, project core.ProjectBundleSnapshot) core.Save
 		sources[key] = source
 	}
 	project.NetworkSources = sources
-	return core.SavedProject{BundleID: bundleID, Name: project.Name(), Project: project}
+	return core.SavedProject{BundleID: bundleID, Name: project.DisplayName(), Project: project}
 }
 
 // View is the stored catalog with network URLs made displayable, and the
@@ -803,7 +804,17 @@ func (c *Catalog) View() (core.ProjectCatalogView, error) {
 		return core.ProjectCatalogView{}, err
 	}
 	for index := range view.Projects {
-		view.Projects[index] = ShownProject(view.Projects[index].BundleID, view.Projects[index].Project)
+		saved := &view.Projects[index]
+		*saved = ShownProject(saved.BundleID, saved.Project)
+		for i, repository := range saved.Project.Bundle.Repositories {
+			saved.Project.Bundle.Repositories[i].Github = repository.DisplayGithub()
+		}
+		for key, identity := range saved.Project.Identities {
+			saved.Project.Identities[key] = core.DisplayRepositoryIdentity(identity)
+		}
+	}
+	for i, location := range view.Locations {
+		view.Locations[i].Identity = core.DisplayRepositoryIdentity(location.Identity)
 	}
 	view.Status = status
 	return view, nil

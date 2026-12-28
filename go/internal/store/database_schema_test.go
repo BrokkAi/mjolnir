@@ -6254,7 +6254,7 @@ func TestLostPlacementLossForwardMigration(t *testing.T) {
 		}
 	}
 	schemaTestExec(t, db, "UPDATE sessions SET last_error='the destruction did not finish' WHERE session_id='replaced'")
-	if state, changed, err := markSessionMissingWith(db, "removed", "Session target was removed from configuration", "2026-12-27T00:00:01Z", nil, core.SessionFailureHostRemoved, removedHostOutcome, false); err != nil || !changed || state != core.SessionStateLost {
+	if state, changed, err := markSessionMissingWith(db, "removed", "Session target was removed from configuration", "2026-12-27T00:00:01Z", nil, core.SessionFailureHostRemoved, core.RemovedHostOutcome, false); err != nil || !changed || state != core.SessionStateLost {
 		t.Fatalf("retiring the removed host = %v (changed %v): %v", state, changed, err)
 	}
 	// What a build before revision 236 stored.
@@ -6335,7 +6335,7 @@ func TestAcceptedCommandKindForwardMigration(t *testing.T) {
 	}
 	cut, err := LoadMaterializedCut("kept", nil)
 	schemaTestMust(t, err)
-	wantUnfinished := []UnfinishedCommand{
+	wantUnfinished := []CutCommand{
 		{CommandID: "open-shell", Kind: core.RelayCommandKindRunUserShell},
 		{CommandID: "open-clear", Kind: core.RelayCommandKindClearContext},
 	}
@@ -6523,7 +6523,7 @@ func TestHarnessTouchFollowsTheFrontierItWasRecordedAt(t *testing.T) {
 	rolledBack, err := LoadMaterializedSession("kept")
 	schemaTestMust(t, err)
 	rolledBack.AppliedEventOrdinal, rolledBack.AppliedEventDigest = 13, EventDigest(13)
-	schemaTestMust(t, SaveRestoredMaterializedSession(rolledBack, false, nil))
+	schemaTestMust(t, SaveRestoredMaterializedSession(rolledBack, false, nil, nil))
 	expect("a rollback to the install's frontier", 12)
 	// An older daemon names its columns and leaves the touch behind.
 	schemaTestExec(t, db, "UPDATE materialized_sessions SET applied_event_ordinal=14, applied_event_digest=?1 WHERE session_id='kept'", EventDigest(14))

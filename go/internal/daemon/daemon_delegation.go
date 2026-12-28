@@ -569,6 +569,8 @@ func delegationRun(ctx context.Context, state *RuntimeState, updates sessionrunt
 	// its batches. Closing the sender is what ends the refresher, which
 	// then stops its `codex app-server` clients; nothing else would, and
 	// they would keep writing to their profile homes.
+	// Release senders blocked on a full queue when its sole consumer exits.
+	defer pol.QuotaRx.Drop()
 	defer pol.profilesTx.Close()
 	spawnPowerRankingRefresh(state, cancellation)
 	spawnQuotaTelemetryRefresh(state, pol.reports, pol.quotasTx.Subscribe(), cancellation)

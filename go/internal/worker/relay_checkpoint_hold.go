@@ -364,6 +364,11 @@ func (r *DurableRelay) liveSyncFields() (core.SyncWorkerFields, error) {
 		NotificationStack: &notificationStack,
 		Mailbox:           mailbox,
 		QueuedPrompts:     &queuedPrompts,
+		Steering:          &core.SyncSteeringState{},
+	}
+	if steering := r.snapshot.Steering; steering != nil && steering.HoldsQueue() {
+		uncertain := core.CanonicalUncertainSteeringFrom(steering)
+		fields.Steering.Uncertain = &uncertain
 	}
 	if active != nil {
 		activeID := active.CommandID

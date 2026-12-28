@@ -864,3 +864,43 @@ func TestStaleRefreshLeavesARemovedOrReplacedBundleAlone(t *testing.T) {
 		t.Errorf("the stale scan put the old definition back: catalog has %+v, config has %+v", project.Bundle.Repositories, replacement.Repositories)
 	}
 }
+
+func TestProjectDisplayCatalog(t *testing.T) {
+	const child = "MJ_PROJECT_DISPLAY_TEST_CHILD"
+	if os.Getenv(child) == "" {
+		targets.NewIsolatedTest(targets.TestName("project_catalog::tests", t.Name())).Env(child, "1").IsolatedStore(t.TempDir()).Run(t)
+		return
+	}
+	writer := store.InstallIsolatedTestWriter()
+	defer writer.Shutdown()
+	const raw = "https://host/repo?access_token=secret"
+	url := raw
+	identity := core.RepositoryIdentityFromRemote(url)
+	project := core.ProjectBundleSnapshot{
+		Bundle:         core.ProjectBundle{PrimaryRepo: "app", Repositories: []core.ProjectRepository{{ID: "app", Github: &url, Destination: "app"}}},
+		Identities:     map[string]core.RepositoryIdentity{"app": identity},
+		NetworkSources: map[string]core.NetworkGitSource{"app": {FetchURL: url, PushURLs: []string{url}}},
+	}
+	if _, err := store.StoreCatalogProject("app", &project, true); err != nil {
+		t.Fatal(err)
+	}
+	root := t.TempDir()
+	if err := store.StoreProjectLocation(&core.ProjectLocation{Host: "local", Directory: root, CheckoutRoot: root, RepositoryRoot: root, Identity: identity}); err != nil {
+		t.Fatal(err)
+	}
+	view, err := new(Catalog).View()
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, err := core.SerdeJSON(view)
+	if err != nil || len(view.Locations) != 1 || len(view.Projects) != 1 || view.Projects[0].Name != "repo" || strings.Contains(string(data), "secret") {
+		t.Fatalf("catalog = %s, %v", data, err)
+	}
+	created := ShownProject("app", project)
+	if *created.Project.Bundle.Repositories[0].Github != raw || created.Name != "repo" {
+		t.Fatalf("creation reply = %+v", created)
+	}
+	if *project.Bundle.Repositories[0].Github != raw || project.Identities["app"] != identity || project.NetworkSources["app"].PushURLs[0] != raw {
+		t.Fatal("display modified accepted project")
+	}
+}

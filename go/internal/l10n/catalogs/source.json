@@ -19577,6 +19577,11 @@
         "internal/controller/controller_resume_repair.go"
       ]
     },
+    "The attached directory is missing. Restore it at its original path": {
+      "in": [
+        "internal/controller/controller_resume_repair.go"
+      ]
+    },
     "The automatic switch to profile %s after the quota stop failed: %s.": {
       "in": [
         "internal/daemon/daemon_continuation_quota.go"
