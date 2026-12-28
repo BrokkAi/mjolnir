@@ -344,6 +344,10 @@ type MaterializedSessionMutation struct {
 	// accepted the command with whether the start may have reached the
 	// harness; an unknown kind counts as reaching it.
 	StartedCommandID string
+	// RequeuedCommandID names the prompt a PromptRequeued event returns to
+	// the queue. Its turn never ran, so the page forgets the turn selection
+	// its start recorded, and its next start records its own.
+	RequeuedCommandID string
 }
 
 // ClientSessionState is one viewer's stored state for one session.

@@ -325,6 +325,12 @@ func (r *DurableRelay) liveSyncQueuedPrompts(queue []core.QueuedRelayPrompt) ([]
 // ordinal in one look at the relay.
 func (r *DurableRelay) liveSyncFields() (core.SyncWorkerFields, error) {
 	state := r.snapshot.OperationalState()
+	queue, active := r.liveSyncQueue()
+	context := state.AssessmentContext
+	if started := r.snapshot.ActivePrompt; started != nil && active == nil && context != nil {
+		// The prompt goes back to the queue as if it had not started.
+		context = context.WithoutUser(started.CommandID)
+	}
 	assessment := core.Checkpoint{
 		LastReplyItemID:      state.LastReplyItemID,
 		LastReplyItemOrdinal: state.LastReplyItemOrdinal,
@@ -340,7 +346,7 @@ func (r *DurableRelay) liveSyncFields() (core.SyncWorkerFields, error) {
 			PersonInputThrough: state.PersonInputThrough,
 		},
 		Version:        1,
-		Context:        state.AssessmentContext,
+		Context:        context,
 		Assessment:     state.Assessment,
 		Continuation:   state.Continuation,
 		CapacityRetry:  state.CapacityRetry,
@@ -350,7 +356,6 @@ func (r *DurableRelay) liveSyncFields() (core.SyncWorkerFields, error) {
 	if err != nil {
 		return core.SyncWorkerFields{}, err
 	}
-	queue, active := r.liveSyncQueue()
 	mailbox, err := r.liveSyncMailbox(queue)
 	if err != nil {
 		return core.SyncWorkerFields{}, err

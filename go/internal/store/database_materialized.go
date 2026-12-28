@@ -3617,6 +3617,11 @@ func (p *ProjectionPage) Apply(eventOrdinal uint64, previousEventDigest string, 
 	p.pending.ConfigResults = append(p.pending.ConfigResults, mutation.ConfigResults...)
 	p.pending.AcceptedCommands = append(p.pending.AcceptedCommands, mutation.AcceptedCommands...)
 	p.pending.CompletedCommands = append(p.pending.CompletedCommands, mutation.CompletedCommands...)
+	if commandID := mutation.RequeuedCommandID; commandID != "" {
+		if err := forgetTurnSelection(p.transaction, sessionID, commandID); err != nil {
+			return 0, err
+		}
+	}
 	if mutation.ActiveTurn != nil {
 		turn := *mutation.ActiveTurn
 		if turn != nil && turn.SteeredInto == nil {
