@@ -440,7 +440,7 @@ func TestPaidUsageReadsWalletAndRespectsEnabledStatusAndSpendingCap(t *testing.T
 		{5000, quotaI64(2000), 500, false, http.StatusOK, nil},
 		{5000, quotaI64(2000), 500, true, http.StatusForbidden, nil},
 	} {
-		var walletReads atomic.Int64
+		var profileReads, walletReads atomic.Int64
 		mux := http.NewServeMux()
 		mux.HandleFunc("GET /usage", func(response http.ResponseWriter, request *http.Request) {
 			var monthlyLimit any
@@ -460,6 +460,7 @@ func TestPaidUsageReadsWalletAndRespectsEnabledStatusAndSpendingCap(t *testing.T
 			_, _ = response.Write(body)
 		})
 		mux.HandleFunc("GET /api/oauth/profile", func(response http.ResponseWriter, request *http.Request) {
+			profileReads.Add(1)
 			if got := request.Header.Get("Authorization"); got != "Bearer test-token" {
 				t.Errorf("authorization = %q", got)
 			}
@@ -494,14 +495,11 @@ func TestPaidUsageReadsWalletAndRespectsEnabledStatusAndSpendingCap(t *testing.T
 		if !reflect.DeepEqual(report.PaidCredits, expected) {
 			t.Fatalf("%+v: paid credits = %#v", paid, report.PaidCredits)
 		}
-		// The profile answer carries the organization, so the identity hash
-		// is present exactly when the wallet read happened.
-		var expectedHash *string
-		if paid.enabled {
-			hash := wiretypes.HashAccountIdentity(core.HarnessKindClaude, "test-org")
-			expectedHash = &hash
+		if got := profileReads.Load(); got != 1 {
+			t.Fatalf("%+v: profile reads = %d", paid, got)
 		}
-		if !reflect.DeepEqual(report.AccountIdentityHash, expectedHash) {
+		expectedHash := wiretypes.HashAccountIdentity(core.HarnessKindClaude, "test-org")
+		if report.AccountIdentityHash == nil || *report.AccountIdentityHash != expectedHash {
 			t.Fatalf("%+v: account identity hash = %v", paid, report.AccountIdentityHash)
 		}
 		reads := int64(0)
@@ -511,6 +509,62 @@ func TestPaidUsageReadsWalletAndRespectsEnabledStatusAndSpendingCap(t *testing.T
 		if got := walletReads.Load(); got != reads {
 			t.Fatalf("%+v: wallet reads = %d", paid, got)
 		}
+	}
+}
+
+func TestClaudeSubscriptionIdentityFollowsLoginWithoutExtraUsage(t *testing.T) {
+	home := t.TempDir()
+	for _, login := range []struct {
+		token   string
+		account string
+	}{
+		{"first", "account-a"},
+		{"second", "account-b"},
+		{"profile-refused", ""},
+	} {
+		t.Run(login.token, func(t *testing.T) {
+			claudeWriteCredentials(t, home, claudeCredentials(login.token, quotaStr("refresh"), core.EpochMillis()+3_600_000))
+			refresh := &claudeRefreshExecutor{t: t, home: home}
+			var profiles atomic.Int64
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if got := r.Header.Get("Authorization"); got != "Bearer "+login.token {
+					t.Errorf("authorization = %q", got)
+				}
+				switch r.URL.Path {
+				case "/usage":
+					_, _ = io.WriteString(w, `{"five_hour":{"utilization":25},"extra_usage":{"is_enabled":false}}`)
+				case "/api/oauth/profile":
+					profiles.Add(1)
+					if login.account == "" {
+						w.WriteHeader(http.StatusUnauthorized)
+						return
+					}
+					_, _ = fmt.Fprintf(w, `{"account":{"uuid":%q},"organization":{"uuid":"shared"}}`, login.account)
+				default:
+					t.Errorf("unexpected request to %s", r.URL.Path)
+					http.NotFound(w, r)
+				}
+			}))
+			defer server.Close()
+
+			report, err := claudeQueryWith(t.Context(), home, map[string]string{}, server.URL+"/usage", refresh.executor())
+			if err != nil {
+				t.Fatal(err)
+			}
+			if report.FiveHour == nil || report.FiveHour.RemainingPercent != 75 || report.PaidCredits != nil {
+				t.Fatalf("subscription quota = %+v", report)
+			}
+			var want *string
+			if login.account != "" {
+				want = quotaStr(wiretypes.HashAccountIdentity(core.HarnessKindClaude, login.account))
+			}
+			if !reflect.DeepEqual(report.AccountIdentityHash, want) {
+				t.Errorf("wrong account identity for %q", login.token)
+			}
+			if got := profiles.Load(); got != 1 || len(refresh.recorded()) != 0 {
+				t.Errorf("profile reads = %d, refreshes = %d", got, len(refresh.recorded()))
+			}
+		})
 	}
 }
 
