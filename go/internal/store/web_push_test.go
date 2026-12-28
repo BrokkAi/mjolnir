@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"math/big"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -185,7 +186,8 @@ func TestVapidFirstRequestsPublishOneKeyAndRetireTheirStaging(t *testing.T) {
 	if first.key.Public() != second.key.Public() {
 		t.Fatal("concurrent requests published different keys")
 	}
-	if left, err := os.ReadDir(core.CurrentDataLayout().StagingDir()); err != nil || len(left) != 0 {
-		t.Fatalf("temporary keys: %v, %v", left, err)
+	path := core.CurrentDataLayout().WebPushVAPID()
+	if entries, err := os.ReadDir(filepath.Dir(path)); err != nil || len(entries) != 1 || entries[0].Name() != filepath.Base(path) {
+		t.Fatalf("expected only the published key in its directory, got %v, %v", entries, err)
 	}
 }
