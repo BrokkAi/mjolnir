@@ -250,12 +250,20 @@ func enqueueStartupDeliveriesWith(conn Queryer, deliveries []StartupDelivery) ([
 			Scan(&sessionID, &stepJSON, &groupID); err != nil {
 			return nil, err
 		}
-		sameGroup := (groupID == nil) == (delivery.GroupID == nil) && (groupID == nil || *groupID == *delivery.GroupID)
-		if sessionID != delivery.SessionID || stepJSON != delivery.StepJSON || !sameGroup {
-			return nil, wiretypes.StartupPromptIdentityConflict{}
+		if err := delivery.CheckIdentity(sessionID, groupID, stepJSON); err != nil {
+			return nil, err
 		}
 	}
 	return inserted, nil
+}
+
+// CheckIdentity compares the immutable request under a command ID in any phase.
+func (d *StartupDelivery) CheckIdentity(sessionID string, groupID *string, stepJSON string) error {
+	sameGroup := (groupID == nil) == (d.GroupID == nil) && (groupID == nil || *groupID == *d.GroupID)
+	if sessionID != d.SessionID || stepJSON != d.StepJSON || !sameGroup {
+		return wiretypes.StartupPromptIdentityConflict{}
+	}
+	return nil
 }
 
 // LoadStartupDelivery reads a step in any phase, including a settled one.

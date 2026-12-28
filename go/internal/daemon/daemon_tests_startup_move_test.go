@@ -1361,3 +1361,65 @@ func noticeTextsIn(state *RuntimeState, l l10n.Localizer) []string {
 	}
 	return texts
 }
+
+func TestStoppedSessionReplaysAdmittedStartupPrompts(t *testing.T) {
+	if !startupPromptTestStore(t) {
+		return
+	}
+	const id = "session-1"
+	manager := newTestRemoteManager(t, id)
+	state := durableRuntimeStateWithManager(t, manager)
+	insertStartingSession(t, state, "independent note")
+	detached, pending := queuedPromptAction("detached"), queuedPromptAction("pending")
+	startupTestQueue(t, state, detached)
+	startupTestQueue(t, state, pending)
+	startupTestCancelAndJoin(t, state)
+	if _, err := store.RefuseStartupPrompt(detached.CommandID, "unsupported", l10n.Msg("%s", "unsupported")); err != nil {
+		t.Fatal(err)
+	}
+	withOwner(state, func(owner *runtimeStateOwner) struct{} {
+		owner.editSessions(func(sessions *core.SnapshotMap[string, core.SessionRecord]) any {
+			sessions.GetMut(id).State = core.SessionStateStopped
+			return nil
+		})
+		return struct{}{}
+	})
+	checkDetachedStartupDrafts(t, id, detached.EncodedDraft)
+	before := startupTestDeliveries(t)
+	if len(before) != 1 || before[0].CommandID != pending.CommandID || before[0].Phase != "pending" {
+		t.Fatalf("unexpected queue: %+v", before)
+	}
+	api := startTestDashboardHTTPAPI(t, state)
+	repair := startupUnreadable(t, "startup_steps")
+	err := api.HTTP.QueueStartupPrompt(t.Context(), id, detached)
+	repair()
+	api.Stop(t)
+	var failure *client.HttpApiError
+	if !errors.As(err, &failure) || failure.Code == nil || *failure.Code != client.DeliveryUnconfirmedCode {
+		t.Fatalf("unreadable receipt gave %v, want unconfirmed delivery", err)
+	}
+	for _, request := range []client.StartupPromptRequest{pending, detached} {
+		if err := state.TerminalQueueStartupPrompt(t.Context(), id, request); err != nil {
+			t.Errorf("%s replay should be acknowledged: %v", request.Text, err)
+		}
+		changed := queuedPromptAction("changed")
+		changed.CommandID = request.CommandID
+		var conflict wiretypes.StartupPromptIdentityConflict
+		if err := state.TerminalQueueStartupPrompt(t.Context(), id, changed); !errors.As(err, &conflict) {
+			t.Errorf("changed %s replay gave %v, want StartupPromptIdentityConflict", request.Text, err)
+		}
+	}
+	if err := state.TerminalQueueStartupPrompt(t.Context(), id, queuedPromptAction("fresh")); err == nil || !strings.Contains(err.Error(), "cannot take a queued prompt") {
+		t.Errorf("fresh command gave %v, want stopped session refusal", err)
+	}
+	if got := startupTestDeliveries(t); !reflect.DeepEqual(got, before) {
+		t.Errorf("replay changed queue: %+v", got)
+	}
+	checkDetachedStartupDrafts(t, id, detached.EncodedDraft)
+	if got := sessionDraftInput(t, state); got != "independent note" {
+		t.Errorf("replay changed composer to %q", got)
+	}
+	if !manager.noRequestWithin(300 * time.Millisecond) {
+		t.Error("replay sent a worker request")
+	}
+}
