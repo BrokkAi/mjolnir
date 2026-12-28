@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/client"
+	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 )
@@ -372,6 +373,67 @@ func startRecoveredDestroyInTeardown(t *testing.T, ctx context.Context) recovere
 		t.Fatal("the recovered destroy's teardown does not hold the stop")
 	}
 	return recoveredDestroyInTeardown{state: state, sessionID: sessionID, recovered: recovered, syncTurn: syncTurn}
+}
+
+// A crash can leave Destroying with a verified checkpoint, with or without
+// a failure stamp from SaveFailedClose. Only the owner can retry Destroy.
+func TestInterruptedDestroyRequiresExplicitRetry(t *testing.T) {
+	if !startupPromptTestStore(t) {
+		return
+	}
+	ids := []string{strings.Repeat("1", 32), strings.Repeat("2", 32)}
+	for i, id := range ids {
+		meta := daemonPurgeSave(t, id)
+		record := store.CheckpointTestSession(id)
+		record.Checkpoint = &meta
+		record.Target = core.TargetLocatorLocalBare{WorkerRoot: unstartedLocalBareRoot(id)}
+		requireNoError(t, store.SaveSession(&record))
+		_, err := store.BeginSessionDestroy(id)
+		requireNoError(t, err)
+		if i == 1 {
+			record.SetLastFailure(core.SessionFailureDestruction, "destroy failed")
+			_, err = store.SaveFailedClose(&record, false)
+			requireNoError(t, err)
+		}
+		hold, err := store.SessionRecoveryHold(id)
+		requireNoError(t, err)
+		if hold != core.RecoveryHoldFailedDestroy {
+			t.Errorf("%s: interrupted destroy hold = %v", id, hold)
+		}
+	}
+
+	for _, id := range ids {
+		if got := resumeDurableRecord(t, id).State; got != core.SessionStateDestroying {
+			t.Fatalf("%s: before startup = %v", id, got)
+		}
+	}
+	skipReplay, err := prepareFailedDestroys()
+	requireNoError(t, err)
+	state := testRuntimeStateLoadingTheStore(t)
+	active := withOwner(state, (*runtimeStateOwner).activeRecords)
+	if got := interruptedSuspendSessionIDs(active); len(got) != 0 {
+		t.Errorf("automatic closes = %v", got)
+	}
+	if got := interruptedDestroySessionIDs(t, active); len(got) != 0 {
+		t.Errorf("automatic destroys = %v", got)
+	}
+	for _, id := range ids {
+		if _, skip := skipReplay[id]; !skip {
+			t.Errorf("%s: stale operations may replay", id)
+		}
+		record := resumeDurableRecord(t, id)
+		if record.State != core.SessionStateError {
+			t.Errorf("%s: after startup = %v", id, record.State)
+		}
+		err := state.ResumeSession(t.Context(), client.ResumeSessionRequest{SessionID: id, WorkspaceID: record.WorkspaceID, ProfileID: record.LastProfile, TargetTemplateID: record.TargetTemplateID})
+		if refusal, ok := core.RefusalOf(err); !ok || !refusal.IsFinal() || !strings.Contains(refusal.Message(), "mj destroy --session "+id) {
+			t.Errorf("%s: resume = %v", id, err)
+		}
+		requireNoError(t, state.ForceDestroySession(t.Context(), id, controller.BranchDispositionKeep))
+		if resumeDurableRecord(t, id) != nil {
+			t.Errorf("%s: explicit Destroy left the session behind", id)
+		}
+	}
 }
 
 // A recovered destroy holds its own "session destroy" admission, which a

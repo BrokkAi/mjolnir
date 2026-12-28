@@ -644,7 +644,7 @@ func (r *RuntimeState) waitLifecyclePreemption(ctx context.Context, yieldsToDrai
 
 // Check the durable decision under the owner lock. A preflight can predate
 // a failed Destroy, and a completed lifecycle can be evicted before a retry.
-func refuseRecoveryHold(sessionID string, kind lifecycleKind, mode admissionMode) error {
+func refuseRecoveryHold(sessionID string, kind lifecycleKind) error {
 	if kind == lifecycleKindForceDestroy || kind == lifecycleKindDestroyStopped {
 		return nil
 	}
@@ -652,13 +652,11 @@ func refuseRecoveryHold(sessionID string, kind lifecycleKind, mode admissionMode
 	if err != nil {
 		return err
 	}
-	// BeginSessionDestroy also stops children. Keep those retries and
-	// startup replay independent of the refusal of new work.
-	if kind == lifecycleKindUpgradeContainer {
-		if !hold.DestroyOnly() {
-			return nil
-		}
-	} else if hold == core.RecoveryHoldFailedDestroy && (mode == admissionModeReplay || kind == lifecycleKindStopSubagent) {
+	if kind == lifecycleKindUpgradeContainer && !hold.DestroyOnly() {
+		return nil
+	}
+	// StopSubagent also calls BeginSessionDestroy and must be retryable.
+	if kind == lifecycleKindStopSubagent && hold == core.RecoveryHoldFailedDestroy {
 		return nil
 	}
 	if refusal, ok := hold.Refusal(sessionID, nil); ok {
@@ -751,7 +749,7 @@ func (r *RuntimeState) admitLifecycleLocked(lifecycleOwner *runtimeStateOwner, s
 				return startedLifecycle{}, err
 			}
 		}
-		if err := refuseRecoveryHold(sessionID, kind, mode); err != nil {
+		if err := refuseRecoveryHold(sessionID, kind); err != nil {
 			return startedLifecycle{}, err
 		}
 	}

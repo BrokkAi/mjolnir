@@ -818,7 +818,7 @@ func (r *RuntimeState) MoveSession(ctx context.Context, request core.MoveSession
 	return moved.value, nil
 }
 
-func (r *RuntimeState) recoverMoves(ctx context.Context, operations []core.MoveOperation, closeOperations map[string]struct{}, retiredSessions map[string]struct{}) (moveRecoveryOwners, error) {
+func (r *RuntimeState) recoverMoves(ctx context.Context, operations []core.MoveOperation, closeOperations map[string]struct{}, skipReplay map[string]struct{}) (moveRecoveryOwners, error) {
 	owned := map[string]struct{}{}
 	closes := map[string]struct{}{}
 	// Schedule non-admitted background revocation for any ephemeral Move
@@ -841,7 +841,7 @@ func (r *RuntimeState) recoverMoves(ctx context.Context, operations []core.MoveO
 		for _, row := range legacyOperations {
 			sessionID := row.SessionID
 			legacy := row.Operation
-			if _, retired := retiredSessions[sessionID]; retired {
+			if _, skip := skipReplay[sessionID]; skip {
 				continue
 			}
 			if legacy.IsResolved() {

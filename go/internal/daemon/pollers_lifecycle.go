@@ -4,6 +4,7 @@ package daemon
 
 import (
 	"context"
+	"errors"
 	"iter"
 	"log/slog"
 	"slices"
@@ -47,6 +48,43 @@ func isInterruptedDestroy(session *core.SessionRecord) bool {
 		session.FailureKind() == core.SessionFailureDestruction
 }
 
+// A crash after BeginSessionDestroy leaves the same in-flight state as a
+// Suspend. Settle it before freezing the startup records. Neither a checkpoint
+// nor an older Move, Restart or Create authorizes replay over this decision.
+func prepareFailedDestroys() (map[string]struct{}, error) {
+	committed, err := store.WriterCommittedState()
+	if err != nil {
+		return nil, err
+	}
+	if committed == nil {
+		return nil, errors.New("startup recovery requires a database writer")
+	}
+	skipReplay := map[string]struct{}{}
+	for id, hold := range committed.RecoveryHolds.All() {
+		if *hold != core.RecoveryHoldFailedDestroy {
+			continue
+		}
+		skipReplay[id] = struct{}{}
+		session := committed.State.Sessions.GetShared(id)
+		if session != nil && session.State == core.SessionStateDestroying {
+			refusal, _ := hold.Refusal(id, nil)
+			if err := settleInterruptedTeardown(*session, refusal.Words()); err != nil {
+				return nil, err
+			}
+		}
+	}
+	return skipReplay, nil
+}
+
+// Leave the target for an explicit Destroy retry. A destruction failure
+// stamp would authorize automatic deletion at the next startup.
+func settleInterruptedTeardown(record core.SessionRecord, words l10n.Message) error {
+	record.State = core.SessionStateError
+	record.SetLastFailureWords("", words)
+	record.UpdatedAt = core.FormatChronoRFC3339(time.Now())
+	return store.SaveLifecycleSession(&record)
+}
+
 // Decide both recovery lists before replay can remove an upgrade intent.
 // Older daemons could stamp a refused Destroy as failed. With an upgrade,
 // that stamp never authorizes automatic deletion.
@@ -78,13 +116,8 @@ func (r *RuntimeState) partitionRestarts(ctx context.Context, sessions iter.Seq[
 		slog.Warn("Cleanup interrupted with a retained container upgrade", "session_id", session.ID)
 		words := l10n.Msg("Session %s stopped during cleanup with an unfinished container upgrade. Its upgrade record was kept. Use Destroy only if you intend to discard this session.", session.ID)
 		if session.State == core.SessionStateDestroying {
-			// No lifecycle will finish the teardown while this upgrade is held.
-			record := *session
-			record.State = core.SessionStateError
-			record.SetLastFailureWords("", words)
-			record.UpdatedAt = core.FormatChronoRFC3339(time.Now())
 			if _, err := blocking(ctx, func() (struct{}, error) {
-				return struct{}{}, store.SaveLifecycleSession(&record)
+				return struct{}{}, settleInterruptedTeardown(*session, words)
 			}); err != nil {
 				return nil, nil, err
 			}

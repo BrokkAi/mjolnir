@@ -211,15 +211,14 @@ WHERE s.session_id=?1 AND (r.phase IS NOT NULL OR s.destroy_started=1)`, session
 	if err != nil {
 		return false, "", err
 	}
+	// With no upgrade, only BeginSessionDestroy can have matched this row.
+	// It owns recovery even if teardown never reached its Error transition.
+	if phase == nil {
+		return true, core.RecoveryHoldFailedDestroy, nil
+	}
 	state, ok := core.SessionStateFromStored(storedState)
 	if !ok {
 		return false, "", fmt.Errorf("session %s has an unknown state %q", sessionID, storedState)
-	}
-	if phase == nil {
-		if state == core.SessionStateError {
-			return true, core.RecoveryHoldFailedDestroy, nil
-		}
-		return false, "", nil
 	}
 	var closeKind *core.CloseKind
 	// An unknown close kind counts as none, as LoadState reads it.

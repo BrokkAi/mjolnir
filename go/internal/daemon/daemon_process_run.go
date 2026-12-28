@@ -486,9 +486,13 @@ func runDaemonRuntime(ctx context.Context, epilogue *epilogueClock, ownerPID *ui
 	loading := time.Now()
 	type loadedSessions struct {
 		controller controller.Controller
-		retiredIDs map[string]struct{}
+		skipReplay map[string]struct{}
 	}
 	loadedState, err := blockingTask(ctx, "prepare persisted daemon sessions", func() (loadedSessions, error) {
+		skipReplay, err := prepareFailedDestroys()
+		if err != nil {
+			return loadedSessions{}, err
+		}
 		state, err := store.LoadState()
 		if err != nil {
 			return loadedSessions{}, err
@@ -512,16 +516,15 @@ func runDaemonRuntime(ctx context.Context, epilogue *epilogueClock, ownerPID *ui
 			slog.Warn("retired-harness sessions still own environments; run `mj doctor` for details or `mj destroy --session <id>` to remove one",
 				"count", len(outstanding), "sessions", strings.Join(outstanding, ", "))
 		}
-		retiredIDs := map[string]struct{}{}
 		for index := range retired {
-			retiredIDs[retired[index].SessionID] = struct{}{}
+			skipReplay[retired[index].SessionID] = struct{}{}
 		}
-		return loadedSessions{controller: loaded, retiredIDs: retiredIDs}, nil
+		return loadedSessions{controller: loaded, skipReplay: skipReplay}, nil
 	})
 	if err != nil {
 		return err
 	}
-	loaded, retiredIDs := loadedState.controller, loadedState.retiredIDs
+	loaded, skipReplay := loadedState.controller, loadedState.skipReplay
 	startupConfig := core.DeepClone(loaded.Config)
 	if _, err := core.SpawnBlockingIn(ctx, func() struct{} {
 		syncRoleAssignments(&startupConfig)
@@ -816,8 +819,8 @@ func runDaemonRuntime(ctx context.Context, epilogue *epilogueClock, ownerPID *ui
 			return startupOwnership{}, err
 		}
 		moveOperations := slices.DeleteFunc(recovery.operations, func(operation core.MoveOperation) bool {
-			_, retired := retiredIDs[operation.Selection.SessionID]
-			return retired
+			_, skip := skipReplay[operation.Selection.SessionID]
+			return skip
 		})
 		moves := len(moveOperations)
 		moveSessions := map[string]struct{}{}
@@ -827,7 +830,7 @@ func runDaemonRuntime(ctx context.Context, epilogue *epilogueClock, ownerPID *ui
 		// Prune stale grants before admitting recovered Moves; reconciliation
 		// runs under the daemon lifetime, including idle shutdown.
 		controller.SpawnEC2GrantReconcileBackground(cancellation, map[string]struct{}{})
-		moveOwners, err := state.recoverMoves(ctx, moveOperations, recovery.closes, retiredIDs)
+		moveOwners, err := state.recoverMoves(ctx, moveOperations, recovery.closes, skipReplay)
 		if err != nil {
 			return startupOwnership{}, err
 		}
@@ -837,8 +840,8 @@ func runDaemonRuntime(ctx context.Context, epilogue *epilogueClock, ownerPID *ui
 			return startupOwnership{}, err
 		}
 		restartIntents = slices.DeleteFunc(restartIntents, func(intent store.SessionRestartIntent) bool {
-			_, retired := retiredIDs[intent.SessionID]
-			return retired
+			_, skip := skipReplay[intent.SessionID]
+			return skip
 		})
 		// Keep held upgrades here too. Suspend recovery refuses to run over a committed upgrade.
 		for index := range restartIntents {
@@ -859,8 +862,8 @@ func runDaemonRuntime(ctx context.Context, epilogue *epilogueClock, ownerPID *ui
 			return startupOwnership{}, err
 		}
 		createIntents = slices.DeleteFunc(createIntents, func(intent store.SessionCreateIntent) bool {
-			_, retired := retiredIDs[intent.SessionID]
-			return retired
+			_, skip := skipReplay[intent.SessionID]
+			return skip
 		})
 		creates := len(createIntents)
 		created, err := state.recoverCreates(ctx, cancellation, createIntents)
