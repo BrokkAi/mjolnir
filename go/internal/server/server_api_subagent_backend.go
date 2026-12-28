@@ -249,7 +249,7 @@ type SubagentBackend interface {
 	// overrides it to republish the list afterwards.
 	CreateWorkspace(ctx context.Context, name string) (core.WorkspaceRecord, error)
 	RefreshWorkspaces()
-	CloseWorkspace(ctx context.Context, id string, admission *core.UpgradeWork) error
+	CloseWorkspace(ctx context.Context, id string) error
 	ListWorkspaceDrafts(ctx context.Context) ([]client.WorkspaceDrafts, error)
 	RemoveProject(ctx context.Context, id string) error
 	// SetConfig changes one setting on the session's live actor
@@ -586,7 +586,7 @@ func (SubagentBackendDefaults) CreateWorkspace(ctx context.Context, name string)
 
 func (SubagentBackendDefaults) RefreshWorkspaces() {}
 
-func (SubagentBackendDefaults) CloseWorkspace(ctx context.Context, id string, admission *core.UpgradeWork) error {
+func (SubagentBackendDefaults) CloseWorkspace(ctx context.Context, id string) error {
 	return ApiFailureUnavailablef("workspace close is unavailable")
 }
 
