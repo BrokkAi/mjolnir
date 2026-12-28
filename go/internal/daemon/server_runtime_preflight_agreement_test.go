@@ -462,9 +462,9 @@ func TestResumePreflightsAgreeWithResumeForAnUnfinishedMoveHoldingTheSource(t *t
 	}
 	f := startAgreementRuntime(t)
 
-	for _, session := range []core.SessionRecord{errored, stopped, disconnected, remote} {
+	for _, session := range []core.SessionRecord{errored, stopped, disconnected, remote, parked} {
 		wantOffer := wiretypes.SessionOfferMoveEnvironmentRetained
-		if session.State == core.SessionStateDisconnected || session.State == core.SessionStateRunning {
+		if session.State == core.SessionStateDisconnected || session.State == core.SessionStateRunning || session.State == core.SessionStateParked {
 			wantOffer = wiretypes.SessionOfferActive
 		}
 		if got := f.verdict(session.ID).Resume; got != wantOffer {
@@ -474,22 +474,26 @@ func TestResumePreflightsAgreeWithResumeForAnUnfinishedMoveHoldingTheSource(t *t
 		for _, placement := range placements {
 			t.Run(fmt.Sprintf("%s, %s", session.State, placement.name), func(t *testing.T) {
 				f.t = t
+				want, translated := moveRetainedResumeRefusal, l10n.For("es").T(moveRetainedResumeRefusal)
+				if session.State == core.SessionStateParked && (placement.profile != session.LastProfile || placement.target != session.TargetTemplateID) {
+					want, translated = parkedResumeRefusal, l10n.For("es").T(parkedResumeRefusal)
+				}
 				profile := placement.profile
 				web := f.web(session.ID, &profile, placement.target)
-				wantRefusal(t, "web preflight", web, moveRetainedResumeRefusal)
+				wantRefusal(t, "web preflight", web, want)
 				tui := f.tui(session.ID, &profile, placement.target)
-				wantRefusal(t, "terminal preflight", tui, moveRetainedResumeRefusal)
+				wantRefusal(t, "terminal preflight", tui, want)
 				if !tui.final {
-					t.Errorf("terminal preflight refusal is not final: retrying cannot help while the Move holds the environment")
+					t.Errorf("terminal preflight refusal is not final")
 				}
 				// Wait for the lifecycle's answer, including the checks under the permit.
 				err := f.state.ResumeSession(t.Context(), request(session, placement.profile, placement.target))
 				resume := resumeAnswer(err)
-				wantRefusal(t, "Resume", resume, moveRetainedResumeRefusal)
+				wantRefusal(t, "Resume", resume, want)
 				if !resume.final {
-					t.Errorf("Resume refusal is not final: retrying cannot help while the Move holds the environment")
+					t.Errorf("Resume refusal is not final")
 				}
-				if refusal, ok := core.RefusalOf(err); ok && refusal.MessageIn(l10n.For("es")) != l10n.For("es").T(moveRetainedResumeRefusal) {
+				if refusal, ok := core.RefusalOf(err); ok && refusal.MessageIn(l10n.For("es")) != translated {
 					t.Errorf("Resume refusal is not worded in the reader's language: %q", refusal.MessageIn(l10n.For("es")))
 				}
 			})
@@ -510,26 +514,14 @@ func TestResumePreflightsAgreeWithResumeForAnUnfinishedMoveHoldingTheSource(t *t
 		err := f.state.ResumeSession(t.Context(), request(remote, remote.LastProfile, remote.TargetTemplateID))
 		wantRefusal(t, "Resume", resumeAnswer(err), moveRetainedResumeRefusal)
 	})
-	// Controls: the Move rule must not refuse these.
-	for _, session := range []core.SessionRecord{running, parked} {
-		t.Run(fmt.Sprintf("%s session is not refused by the Move", session.State), func(t *testing.T) {
-			f.t = t
-			profile := session.LastProfile
-			for surface, answer := range map[string]preflightAnswer{
-				"web preflight":      f.web(session.ID, &profile, session.TargetTemplateID),
-				"terminal preflight": f.tui(session.ID, &profile, session.TargetTemplateID),
-			} {
-				if session.State == core.SessionStateRunning {
-					wantReady(t, surface, answer)
-				} else if answer.words == moveRetainedResumeRefusal {
-					t.Errorf("%s refused a %s session for the Move: %s", surface, session.State, answer)
-				}
-			}
-			if session.State == core.SessionStateRunning {
-				wantReady(t, "Resume", resumeAnswer(f.state.ResumeSession(t.Context(), request(session, profile, session.TargetTemplateID))))
-			}
-		})
-	}
+	// A running worker remains a no-op control; the Move rule must not refuse it.
+	t.Run("running session is not refused by the Move", func(t *testing.T) {
+		f.t = t
+		profile := running.LastProfile
+		wantReady(t, "web preflight", f.web(running.ID, &profile, running.TargetTemplateID))
+		wantReady(t, "terminal preflight", f.tui(running.ID, &profile, running.TargetTemplateID))
+		wantReady(t, "Resume", resumeAnswer(f.state.ResumeSession(t.Context(), request(running, profile, running.TargetTemplateID))))
+	})
 }
 
 // Resume refuses a launch on a held account right after its placement check,
