@@ -38,11 +38,13 @@ type WorkerFilePreparation struct {
 	// BinaryInstalled means this operation already installed its current
 	// worker. Otherwise staging installs it before changing any live file.
 	BinaryInstalled bool
-	Kind            WorkerFilePreparationKind
-	OperationID     string
-	ExpectedStoreID string
-	CandidateID     string
-	WorkerProtocol  uint32
+	// Only an unpark retaining its profile may reuse verified project memory.
+	CheckMemoryReplica bool
+	Kind               WorkerFilePreparationKind
+	OperationID        string
+	ExpectedStoreID    string
+	CandidateID        string
+	WorkerProtocol     uint32
 	// WindowsMemorySeedRunner is prepared before the session permit for refresh or candidate staging.
 	WindowsMemorySeedRunner *WindowsStoreRunner
 }

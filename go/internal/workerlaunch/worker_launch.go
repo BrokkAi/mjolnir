@@ -265,8 +265,9 @@ func StageWorkerFilesFor(ctx context.Context, config *core.Config, state *core.S
 	}
 	defer core.RemoveAllLeftover(staging, core.LeftoverSecret)
 	seedStage := filepath.Join(staging, "project-memory-seed")
+	var seedVersion core.TreeVersion
 	if launch.ProjectMemory != nil {
-		if err := workerstaging.StageMemorySeed(launch.ProjectMemory, seedStage); err != nil {
+		if seedVersion, err = workerstaging.StageMemorySeed(launch.ProjectMemory, seedStage); err != nil {
 			return fail(err)
 		}
 	}
@@ -611,6 +612,10 @@ func StageWorkerFilesFor(ctx context.Context, config *core.Config, state *core.S
 	if err != nil {
 		return fail(err)
 	}
+	// Check after profile cleanup and cutover, while the previous settings
+	// and ownership still identify the retained replica.
+	reuseMemory := refresh && preparation.CheckMemoryReplica && projectMemory != nil &&
+		workerstaging.MemoryReplicaIntact(executor, backend, workerRoot, session.LastProfile, &launch, seedVersion)
 	if err := workerstaging.InstallWorkerProfileFiles(
 		executor,
 		backend,
@@ -636,8 +641,10 @@ func StageWorkerFilesFor(ctx context.Context, config *core.Config, state *core.S
 			return fail(fmt.Errorf("clear unused Claude login: %w", err))
 		}
 	}
-	if err := installSeed(); err != nil {
-		return fail(err)
+	if !reuseMemory {
+		if err := installSeed(); err != nil {
+			return fail(err)
+		}
 	}
 	if refresh {
 		return nil, stagedProfile, nil
