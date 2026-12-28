@@ -376,21 +376,27 @@ func (d *KeepDir) UnmarshalJSON(data []byte) error {
 	return err
 }
 
-// LocalizeKeepDirs words generated titles for the requesting client.
+// Localize renders generated titles and remedies for the requesting client.
 // Session titles and unknown directory names are left as entered.
-func (p *SuspendPreflight) LocalizeKeepDirs(loc l10n.Localizer) {
+func (p *SuspendPreflight) Localize(loc l10n.Localizer) {
 	for i, dir := range p.KeepDirs {
 		if dir.TitleMessage != nil {
 			p.KeepDirs[i].Title = dir.TitleMessage.In(loc)
+		}
+	}
+	for i, blocker := range p.Blockers {
+		if blocker.RemedyMessage != nil {
+			p.Blockers[i].Remedy = blocker.RemedyMessage.In(loc)
 		}
 	}
 }
 
 // SuspendBlocker is serialized with deny_unknown_fields.
 type SuspendBlocker struct {
-	Kind   string   `json:"kind"`
-	Paths  []string `json:"paths"`
-	Remedy string   `json:"remedy"`
+	Kind          string        `json:"kind"`
+	Paths         []string      `json:"paths"`
+	Remedy        string        `json:"remedy"`
+	RemedyMessage *l10n.Message `json:"-"`
 	// SkipPaths lists descendants the source permits Move to skip under this session's keep directory.
 	SkipPaths []string `json:"skip_paths,omitempty"`
 }

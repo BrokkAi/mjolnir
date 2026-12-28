@@ -1563,7 +1563,12 @@ func (c *Controller) checkpointPreflight(sessionID string, dryRun bool, withoutC
 		}
 		if moveKeep == nil {
 			if refusal := c.suspendCheckoutRefusal(sessionID, missing); refusal != nil {
-				preflight.Blockers = []core.SuspendBlocker{{Kind: core.SuspendBlockerMissingManagedCheckout, Remedy: refusal.Message()}}
+				words := refusal.Words()
+				preflight.Blockers = []core.SuspendBlocker{{
+					Kind:          core.SuspendBlockerMissingManagedCheckout,
+					Remedy:        refusal.Message(),
+					RemedyMessage: &words,
+				}}
 				return preflight, nil, nil
 			}
 		}
@@ -1693,7 +1698,7 @@ func (c *Controller) checkpointPreflight(sessionID string, dryRun bool, withoutC
 			dir.TitleMessage = &msg
 		}
 	}
-	preflight.LocalizeKeepDirs(l10n.For(l10n.English))
+	preflight.Localize(l10n.For(l10n.English))
 	return preflight, workerResult.SkipKeepSizes, nil
 }
 

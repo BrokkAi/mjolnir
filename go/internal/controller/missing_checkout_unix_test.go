@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"encoding/json"
 	"errors"
 	"log/slog"
 	"os"
@@ -997,7 +998,15 @@ func TestSuspendPreflightMissingManagedDirectory(t *testing.T) {
 				preflight, err := ctl.SuspendPreflight(id, dryRun, false, false, core.ProcessExecutor{})
 				requireNoError(t, err)
 				if len(preflight.Blockers) != 1 || preflight.Blockers[0].Kind != core.SuspendBlockerMissingManagedCheckout || !strings.Contains(preflight.Blockers[0].Remedy, "--history-only") {
-					t.Errorf("dryRun=%v: want missing working directory blocker with history-only advice, got %+v", dryRun, preflight.Blockers)
+					t.Fatalf("dryRun=%v: want missing working directory blocker with history-only advice, got %+v", dryRun, preflight.Blockers)
+				}
+				preflight.Localize(l10n.For("fr"))
+				body, err := json.Marshal(preflight)
+				requireNoError(t, err)
+				var received core.SuspendPreflight
+				requireNoError(t, json.Unmarshal(body, &received))
+				if remedy := received.Blockers[0].Remedy; !strings.Contains(remedy, "Restaurez-le") || !strings.Contains(remedy, "--history-only") {
+					t.Errorf("dryRun=%v: missing French recovery instructions: %s", dryRun, remedy)
 				}
 			}
 			history, err := ctl.SuspendPreflight(id, false, false, true, core.ProcessExecutor{})
