@@ -145,7 +145,7 @@ func TestAStoppedCheckoutStaysKeptWhateverTheLastCleanupFailureSays(t *testing.T
 	PersistControllerFixture(&c)
 	kept := func(when string, want bool) {
 		t.Helper()
-		got, err := c.StoppedCheckoutKept(c.State.Sessions.Index(id))
+		got, err := c.StoppedCheckoutKept(t.Context(), c.State.Sessions.Index(id))
 		requireNoError(t, err)
 		if got != want {
 			t.Errorf("%s: kept = %v, want %v", when, got, want)
@@ -891,7 +891,7 @@ func TestConfirmedDiscardSurvivesDeferredCleanupRetry(t *testing.T) {
 		state, err := store.LoadState()
 		requireNoError(t, err)
 		c.State = state
-		kept, err := c.StoppedCheckoutKept(c.State.Sessions.Index(id))
+		kept, err := c.StoppedCheckoutKept(t.Context(), c.State.Sessions.Index(id))
 		requireNoError(t, err)
 		if kept {
 			t.Error("confirmed discard classified as a kept checkout")

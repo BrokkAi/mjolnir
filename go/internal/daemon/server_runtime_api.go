@@ -298,15 +298,15 @@ func (r *RuntimeState) CheckpointForExport(ctx context.Context, sessionID string
 
 func (r *RuntimeState) StoppedCheckoutKept(ctx context.Context, sessionID string) (bool, error) {
 	return apiBlocking(ctx, "check a stopped session's checkout", func() (bool, error) {
-		return withStoredCopiesHeld(ctx, r, sessionID, func(current *controller.Controller, session *core.SessionRecord, _ *core.ProjectMemorySyncGuard) (bool, error) {
-			return current.StoppedCheckoutKept(session)
+		return withStoredCopiesHeld(ctx, r, sessionID, func(current *controller.Controller, ctx context.Context, session *core.SessionRecord, _ *core.ProjectMemorySyncGuard) (bool, error) {
+			return current.StoppedCheckoutKept(ctx, session)
 		})
 	})
 }
 
 // withStoredCopiesHeld reads the current session and excludes publication
 // while work selects a recovery copy. Its caller runs on a blocking task.
-func withStoredCopiesHeld[T any](ctx context.Context, r *RuntimeState, sessionID string, work func(*controller.Controller, *core.SessionRecord, *core.ProjectMemorySyncGuard) (T, error)) (T, error) {
+func withStoredCopiesHeld[T any](ctx context.Context, r *RuntimeState, sessionID string, work func(*controller.Controller, context.Context, *core.SessionRecord, *core.ProjectMemorySyncGuard) (T, error)) (T, error) {
 	var zero T
 	slot := r.sessionGate().ProjectMemorySyncSlot(sessionID)
 	guard, err := slot.Checkpoint(ctx)
@@ -314,6 +314,9 @@ func withStoredCopiesHeld[T any](ctx context.Context, r *RuntimeState, sessionID
 		return zero, err
 	}
 	defer guard.Release()
+	if err := ctx.Err(); err != nil {
+		return zero, err
+	}
 	current := withOwner(r, func(owner *runtimeStateOwner) controller.Controller {
 		held := owner.controller()
 		return controller.Controller{Config: held.Config, State: held.State}
@@ -322,7 +325,7 @@ func withStoredCopiesHeld[T any](ctx context.Context, r *RuntimeState, sessionID
 	if !found {
 		return zero, errors.New("session disappeared during export")
 	}
-	return work(&current, &session, guard)
+	return work(&current, ctx, &session, guard)
 }
 
 // Rust: `ExportRuntime::subscribe_github`.
