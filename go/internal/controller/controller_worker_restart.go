@@ -473,7 +473,7 @@ func (c *Controller) upgradeSessionWorker(ctx context.Context, admission *core.S
 	if WorkerRunsInstalledBuild(reportedBuild, installed) {
 		return WorkerUpgradeOutcomeAlreadyCurrent{Build: installed}, nil
 	}
-	owned, err := store.ContainerUpgradeOwnsTarget(sessionID)
+	owned, err := store.ContainerUpgradeRecorded(sessionID)
 	if err != nil {
 		return nil, err
 	}
@@ -519,7 +519,7 @@ func (c *Controller) upgradeSessionWorker(ctx context.Context, admission *core.S
 	if err := owner.VerifyTarget(target); err != nil {
 		return nil, err
 	}
-	owned, err = store.ContainerUpgradeOwnsTarget(sessionID)
+	owned, err = store.ContainerUpgradeRecorded(sessionID)
 	if err != nil {
 		return nil, err
 	}
@@ -792,7 +792,7 @@ func (c *Controller) replaceSessionWorkerFor(_ context.Context, admission *core.
 		}
 		reconnect := plan.Commands[0]
 		installed := core.WorkerBuildID()
-		owned, err := store.ContainerUpgradeOwnsTarget(sessionID)
+		owned, err := store.ContainerUpgradeRecorded(sessionID)
 		if err != nil {
 			return err
 		}
@@ -830,7 +830,7 @@ func (c *Controller) replaceSessionWorkerFor(_ context.Context, admission *core.
 			return err
 		}
 		if purpose == workerSwapPurposeSuspendUpgrade {
-			owned, err = store.ContainerUpgradeOwnsTarget(sessionID)
+			owned, err = store.ContainerUpgradeRecorded(sessionID)
 			if err != nil {
 				return err
 			}
