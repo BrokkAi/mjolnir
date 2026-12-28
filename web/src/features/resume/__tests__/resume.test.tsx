@@ -300,10 +300,11 @@ describe('resume and session history', () => {
   });
 
   it.each([
+    ['failed_destroy', /Destroy failed.*Choose Destroy to finish cleanup/, false, undefined],
     ['held', /Only Destroy can go on/, false, undefined],
     ['committed', /Retry the upgrade or destroy the session/, true, null],
     ['committed', /A container upgrade is in progress/, false, 'moving'],
-  ] as const)('says why a %s container upgrade cannot be resumed and offers only what can go on', async (disposition, text, retry, transition) => {
+  ] as const)('says why a session with %s cannot be resumed and offers only what can go on', async (disposition, text, retry, transition) => {
     const held = (): ViewerSession => {
       const row = suspendedDetail();
       return {
@@ -311,7 +312,11 @@ describe('resume and session history', () => {
         state: 'error',
         lifecycle: 'failed',
         capabilities: { ...row.capabilities, resume: false, retry_container_upgrade: retry || undefined },
-        verdict: { ...row.verdict, container_upgrade: disposition, transition },
+        verdict: {
+          ...row.verdict,
+          ...(disposition === 'failed_destroy' ? { failed_destroy: true } : { container_upgrade: disposition }),
+          transition,
+        },
       };
     };
     seedStore([held()]);

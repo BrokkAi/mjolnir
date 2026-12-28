@@ -611,7 +611,7 @@ func viewerSnapshotSelected(controllerArg *controller.Controller, workspaces []c
 		if verdict := verdicts.GetShared(session.ID); verdict != nil {
 			session.Verdict = *verdict
 			session.ResumeSource = verdict.RecoveryAvailable
-			if verdict.ContainerUpgrade != core.ContainerUpgradeDispositionNone {
+			if verdict.RecoveryHold() != core.RecoveryHoldNone {
 				session.FailedLaunchRetry = false
 			}
 		}

@@ -155,7 +155,7 @@ func isBrowserFeedStopped(row *ViewerSession) bool {
 func viewerSuspendedRow(row *ViewerSession) bool {
 	return row != nil && row.SubagentParentID == nil && (row.Lifecycle == sessionruntime.ViewerLifecycleCategorySuspended ||
 		row.Capabilities.Resume ||
-		(row.State == core.SessionStateError.AsStr() && row.Verdict.ContainerUpgrade != core.ContainerUpgradeDispositionNone))
+		(row.State == core.SessionStateError.AsStr() && row.Verdict.RecoveryHold() != core.RecoveryHoldNone))
 }
 
 func viewerStoppedRoot(row *ViewerSession) bool {

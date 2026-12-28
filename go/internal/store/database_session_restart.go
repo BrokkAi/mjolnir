@@ -143,7 +143,7 @@ func (i *SessionRestartIntent) IsCommittedContainerUpgrade() bool {
 	return i != nil && i.ContainerUpgrade != nil && i.Phase == SessionRestartPhaseRecreatingContainer
 }
 
-// upgradeTeardownBegun is the rule HeldContainerUpgrade applies. The session's
+// upgradeTeardownBegun applies only to a recorded upgrade. The session's
 // recorded container upgrade is held when a teardown began under it: the
 // session failed, or a Destroy that the upgrade's commit made permanent is
 // still closing it. BeginSessionDestroy retires the owned environment in the
@@ -160,48 +160,51 @@ func upgradeTeardownBegun(state core.SessionState, closeKind *core.CloseKind, co
 	return environmentOwner == nil || *environmentOwner != sessionID || environmentPhase != string(EnvironmentPhaseActive)
 }
 
-// HeldContainerUpgrade reports whether a teardown began under the session's
-// recorded container upgrade, so the upgrade must not run again and only
-// Destroy can go on. Startup recovery, a person's retry, and every other action
-// on the session ask this one owner.
-func HeldContainerUpgrade(sessionID string) (bool, error) {
-	_, held, err := ContainerUpgradeHold(sessionID)
-	return held, err
-}
-
-// ContainerUpgradeHold is the session's restart intent and whether it is a
-// held container upgrade, read from one snapshot. It reads only the intent,
-// the session's state and close kind, and its environment, so a caller may
-// hold the daemon's owner lock. The intent is nil when the session has none.
-func ContainerUpgradeHold(sessionID string) (intent *SessionRestartIntent, held bool, err error) {
+// SessionRecoveryHold reads the same decision as the committed projection,
+// without having to decode the retained container plan.
+func SessionRecoveryHold(sessionID string) (core.RecoveryHold, error) {
 	connection, err := openReader(DatabasePath())
 	if err != nil {
-		return nil, false, err
+		return "", err
+	}
+	defer connection.Close()
+	_, hold, err := recoveryHoldWith(connection, sessionID)
+	return hold, err
+}
+
+// RestartWithRecoveryHold rechecks both facts in one snapshot at upgrade admission.
+func RestartWithRecoveryHold(sessionID string) (*SessionRestartIntent, core.RecoveryHold, error) {
+	connection, err := openReader(DatabasePath())
+	if err != nil {
+		return nil, "", err
 	}
 	defer connection.Close()
 	snapshot, err := connection.Begin()
 	if err != nil {
-		return nil, false, err
+		return nil, "", err
 	}
 	defer snapshot.Rollback()
-	intent, err = loadSessionRestartWith(snapshot, sessionID)
-	if err != nil || intent == nil || intent.ContainerUpgrade == nil {
-		return intent, false, err
+	intent, err := loadSessionRestartWith(snapshot, sessionID)
+	if err != nil {
+		return nil, "", err
 	}
-	_, disposition, err := containerUpgradeDispositionWith(snapshot, sessionID)
-	return intent, disposition == core.ContainerUpgradeDispositionHeld, err
+	_, hold, err := recoveryHoldWith(snapshot, sessionID)
+	return intent, hold, err
 }
 
-// Presence tracks even uncommitted upgrades. Keep the publication path independent
-// of decoding the retained plan so damaged plans cannot prevent teardown.
-func containerUpgradeDispositionWith(q Queryer, sessionID string) (bool, core.ContainerUpgradeDisposition, error) {
-	var phase, storedState string
-	var storedKind, owner, environmentPhase *string
+// Presence also tracks uncommitted upgrades so changes to their environment
+// will refresh the decision. A failed Destroy without an upgrade needs positive
+// evidence from BeginSessionDestroy. Retirement and old failure stamps alone
+// are ambiguous.
+func recoveryHoldWith(q Queryer, sessionID string) (bool, core.RecoveryHold, error) {
+	var storedState string
+	var phase, storedKind, owner, environmentPhase *string
 	err := q.QueryRow(`SELECT r.phase,s.state,s.close_kind,e.owner_session_id,e.phase
-FROM session_restart_intents r JOIN sessions s ON s.session_id=r.session_id
-LEFT JOIN environment_bindings b ON b.session_id=r.session_id
+FROM sessions s
+LEFT JOIN session_restart_intents r ON s.session_id=r.session_id AND r.container_upgrade_json IS NOT NULL
+LEFT JOIN environment_bindings b ON b.session_id=s.session_id
 LEFT JOIN environments e ON e.environment_id=b.environment_id
-WHERE r.session_id=?1 AND r.container_upgrade_json IS NOT NULL`, sessionID).Scan(&phase, &storedState, &storedKind, &owner, &environmentPhase)
+WHERE s.session_id=?1 AND (r.phase IS NOT NULL OR s.destroy_started=1)`, sessionID).Scan(&phase, &storedState, &storedKind, &owner, &environmentPhase)
 	if errors.Is(err, sql.ErrNoRows) {
 		return false, "", nil
 	}
@@ -212,6 +215,12 @@ WHERE r.session_id=?1 AND r.container_upgrade_json IS NOT NULL`, sessionID).Scan
 	if !ok {
 		return false, "", fmt.Errorf("session %s has an unknown state %q", sessionID, storedState)
 	}
+	if phase == nil {
+		if state == core.SessionStateError {
+			return true, core.RecoveryHoldFailedDestroy, nil
+		}
+		return false, "", nil
+	}
 	var closeKind *core.CloseKind
 	// An unknown close kind counts as none, as LoadState reads it.
 	if storedKind != nil {
@@ -219,18 +228,18 @@ WHERE r.session_id=?1 AND r.container_upgrade_json IS NOT NULL`, sessionID).Scan
 			closeKind = &kind
 		}
 	}
-	committed := phase == SessionRestartPhaseRecreatingContainer.asStr()
+	committed := *phase == SessionRestartPhaseRecreatingContainer.asStr()
 	var activePhase string
 	if environmentPhase != nil {
 		activePhase = *environmentPhase
 	}
 	if upgradeTeardownBegun(state, closeKind, committed, sessionID, owner, activePhase) {
-		return true, core.ContainerUpgradeDispositionHeld, nil
+		return true, core.RecoveryHoldHeldUpgrade, nil
 	}
 	if committed {
-		return true, core.ContainerUpgradeDispositionCommitted, nil
+		return true, core.RecoveryHoldCommittedUpgrade, nil
 	}
-	return true, core.ContainerUpgradeDispositionNone, nil
+	return true, core.RecoveryHoldNone, nil
 }
 
 // BeginSessionRestart creates one intent, or returns the unfinished intent

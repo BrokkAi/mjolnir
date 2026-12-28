@@ -265,10 +265,10 @@ func (r *RuntimeState) PrepareMoveSession(ctx context.Context, selection core.Mo
 }
 
 func (r *RuntimeState) prepareMoveSessionFor(ctx context.Context, selection core.MoveSelection, quota *core.QuotaRecovery) (core.MovePreparation, error) {
-	// A held container upgrade leaves only Destroy; say so before the Move
+	// Once teardown begins, only Destroy can continue; say so before the Move
 	// looks at the source's host.
 	if _, err := blocking(ctx, func() (struct{}, error) {
-		return struct{}{}, refuseHeldContainerUpgrade(selection.SessionID)
+		return struct{}{}, refuseAfterTeardown(selection.SessionID)
 	}); err != nil {
 		return core.MovePreparation{}, err
 	}

@@ -702,7 +702,7 @@ func resume(ctx context.Context, state *serverState, r *http.Request) (*Response
 		if err != nil {
 			return nil, err
 		}
-		if refusal := upgradeRefusal(session); refusal != nil {
+		if refusal := recoveryRefusal(session); refusal != nil {
 			return nil, refusal
 		}
 		// A live session or retained Move needs daemon-side loss classification.
@@ -839,8 +839,8 @@ func sessionsResumeRefusal(session *ViewerSession) string {
 	}
 }
 
-func upgradeRefusal(session *ViewerSession) *ApiFailure {
-	if refusal, ok := session.Verdict.ContainerUpgrade.Refusal(session.ID, session.Verdict.Transition); ok {
+func recoveryRefusal(session *ViewerSession) *ApiFailure {
+	if refusal, ok := session.Verdict.RecoveryHold().Refusal(session.ID, session.Verdict.Transition); ok {
 		return NewApiFailureMsg(http.StatusConflict, refusal.Words())
 	}
 	return nil
@@ -851,7 +851,7 @@ func upgradeRefusal(session *ViewerSession) *ApiFailure {
 // that still holds a recovery copy gets Resume's own refusal. Each case is
 // one whole message, worded in the language of the request it answers.
 func missingResumeSource(session *ViewerSession) *ApiFailure {
-	if refusal := upgradeRefusal(session); refusal != nil {
+	if refusal := recoveryRefusal(session); refusal != nil {
 		return refusal
 	}
 	if session.BorrowedWorkspace && session.HasCheckpoint {

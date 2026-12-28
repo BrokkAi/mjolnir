@@ -2715,6 +2715,11 @@
         "web/src/features/conversation/ConversationHeader.tsx"
       ]
     },
+    "Destroy failed. This session cannot be resumed. Choose Destroy to finish cleanup.": {
+      "in": [
+        "web/src/features/lifecycle/ContainerUpgradeHold.tsx"
+      ]
+    },
     "Destroy requested.": {
       "in": [
         "web/src/features/lifecycle/DestroyDialog.tsx"

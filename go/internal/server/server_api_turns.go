@@ -614,7 +614,7 @@ const promptReadinessWait = 60 * time.Second
 // Each case is one whole message, worded in the language of the request it
 // answers.
 func promptRefusal(session *ViewerSession) *ApiFailure {
-	if refusal := upgradeRefusal(session); refusal != nil {
+	if refusal := recoveryRefusal(session); refusal != nil {
 		return refusal
 	}
 	if session.Lifecycle != sessionruntime.ViewerLifecycleCategoryFailed {

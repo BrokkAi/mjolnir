@@ -1542,7 +1542,7 @@ func (s SessionState) AdmitsRestart() bool {
 }
 
 // HeldContainerUpgradeRefusal is the answer to every action on a session whose
-// teardown began under a kept container upgrade (store.HeldContainerUpgrade):
+// teardown began under a kept container upgrade (store.SessionRecoveryHold):
 // only Destroy can go on.
 func HeldContainerUpgradeRefusal(sessionID string) Refusal {
 	return RefusalPreconditionf("Cleanup of this session has begun with its container upgrade kept, so the session cannot be resumed, restarted, moved or upgraded. Finish removing it with `mj destroy --session %s`.", sessionID).Final()
@@ -1561,30 +1561,30 @@ func CommittedContainerUpgradeRefusal(sessionID string) Refusal {
 	return RefusalPreconditionf("This session's container upgrade stopped after it committed, and its source and storage are kept. Retry the upgrade, or remove the session with `mj destroy --session %s`.", sessionID).Final()
 }
 
-// ContainerUpgradeDisposition is what a session's recorded container upgrade
-// leaves a person able to do, as store.ContainerUpgradeHold decides it. The
-// zero value is none: no upgrade, or one that has not committed and no
-// teardown holds. A plain string, so a decoder never fails on a later value.
-type ContainerUpgradeDisposition string
+// RecoveryHold determines which actions remain after a container upgrade
+// or Destroy. The store publishes the same decision it uses at admission.
+type RecoveryHold string
 
 const (
-	ContainerUpgradeDispositionNone ContainerUpgradeDisposition = ""
-	// ContainerUpgradeDispositionCommitted is an upgrade that began to
-	// replace the source and that no teardown holds: only its retry or
-	// Destroy can go on.
-	ContainerUpgradeDispositionCommitted ContainerUpgradeDisposition = "committed"
-	// ContainerUpgradeDispositionHeld is an upgrade under which a teardown
-	// began: only Destroy can go on.
-	ContainerUpgradeDispositionHeld ContainerUpgradeDisposition = "held"
+	RecoveryHoldNone             RecoveryHold = ""
+	RecoveryHoldCommittedUpgrade RecoveryHold = "committed"
+	RecoveryHoldHeldUpgrade      RecoveryHold = "held"
+	RecoveryHoldFailedDestroy    RecoveryHold = "failed_destroy"
 )
 
-// Refusal explains why the session cannot resume or restart during upgrade recovery.
-func (d ContainerUpgradeDisposition) Refusal(id string, transition *SessionTransitionKind) (Refusal, bool) {
+func (d RecoveryHold) DestroyOnly() bool {
+	return d == RecoveryHoldHeldUpgrade || d == RecoveryHoldFailedDestroy
+}
+
+// Refusal explains why the session cannot resume or restart.
+func (d RecoveryHold) Refusal(id string, transition *SessionTransitionKind) (Refusal, bool) {
 	switch d {
-	case ContainerUpgradeDispositionNone:
-	case ContainerUpgradeDispositionHeld:
+	case RecoveryHoldFailedDestroy:
+		return RefusalPreconditionf("Destroy has already begun. Finish removing this session with `mj destroy --session %s`.", id).Final(), true
+	case RecoveryHoldNone:
+	case RecoveryHoldHeldUpgrade:
 		return HeldContainerUpgradeRefusal(id), true
-	case ContainerUpgradeDispositionCommitted:
+	case RecoveryHoldCommittedUpgrade:
 		if transition != nil {
 			return ContainerUpgradeInProgressRefusal(), true
 		}

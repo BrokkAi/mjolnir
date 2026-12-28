@@ -581,26 +581,17 @@ func requireWorkerSource(ctx context.Context, state *serverState, snapshot *View
 	return nil
 }
 
-// restartRefusal is why a session without the Restart capability cannot take
-// one, or a container upgrade, which restarts the agent too. The verdict hides
-// Restart only for a state that does not admit it. A session changing state, or
-// one whose environment a Move keeps, is not told to resume; one that is
-// starting or resuming is told to wait for that.
-func restartRefusal(session *ViewerSession) error {
-	// A teardown that began under a kept container upgrade leaves only Destroy,
-	// whether the session is still marked as closing or already failed with a
-	// resume source.
-	intent, held, err := store.ContainerUpgradeHold(session.ID)
+// A committed upgrade can be retried without a worker. Otherwise both
+// actions need an agent to restart and share the same recovery advice.
+func checkRestartUnavailable(session *ViewerSession, allowUpgradeRetry bool) error {
+	hold, err := store.SessionRecoveryHold(session.ID)
 	if err != nil {
-		return fmt.Errorf("check the session for a recorded container upgrade: %w", err)
+		return fmt.Errorf("check session recovery: %w", err)
 	}
-	upgrade := core.ContainerUpgradeDispositionNone
-	if held {
-		upgrade = core.ContainerUpgradeDispositionHeld
-	} else if intent.IsCommittedContainerUpgrade() {
-		upgrade = core.ContainerUpgradeDispositionCommitted
+	if allowUpgradeRetry && hold == core.RecoveryHoldCommittedUpgrade {
+		return nil
 	}
-	if refusal, ok := upgrade.Refusal(session.ID, session.Verdict.Transition); ok {
+	if refusal, ok := hold.Refusal(session.ID, session.Verdict.Transition); ok {
 		return apiErrorWording(http.StatusBadRequest, refusal)
 	}
 	state := core.SessionState(session.State)
@@ -762,24 +753,15 @@ func validateActionAgainst(action ControllerAction, snapshot *ViewerSnapshot, li
 		if err != nil {
 			return err
 		}
+		if hold := session.Verdict.RecoveryHold(); hold.DestroyOnly() {
+			refusal, _ := hold.Refusal(sessionID, nil)
+			return apiErrorWording(http.StatusBadRequest, refusal)
+		}
 		settingsReplacement := typed.Request.Selection.Settings != nil && session.ContainerUpgradeSupported
-		// A committed upgrade that no teardown holds may be retried even when
-		// the session has no worker to restart. The daemon compares the
-		// selection with the recorded one and checks again under the
-		// lifecycle owner.
-		committedRetry := false
-		if session.Verdict.Restart == wiretypes.SessionOfferHidden && !settingsReplacement {
-			intent, held, err := store.ContainerUpgradeHold(session.ID)
-			if err != nil {
-				return fmt.Errorf("check the session for a recorded container upgrade: %w", err)
-			}
-			switch {
-			case held:
-				return apiErrorWording(http.StatusBadRequest, core.HeldContainerUpgradeRefusal(session.ID))
-			case intent.IsCommittedContainerUpgrade():
-				committedRetry = true
-			default:
-				return restartRefusal(session)
+		committedRetry := session.Verdict.Restart == wiretypes.SessionOfferHidden && !settingsReplacement
+		if committedRetry {
+			if err := checkRestartUnavailable(session, true); err != nil {
+				return err
 			}
 		}
 		if !(session.Capabilities.Restart || settingsReplacement || committedRetry) || !typed.Request.AcknowledgeWritableLayerLoss {
@@ -795,7 +777,7 @@ func validateActionAgainst(action ControllerAction, snapshot *ViewerSnapshot, li
 			return err
 		}
 		if !session.Capabilities.Restart {
-			return restartRefusal(session)
+			return checkRestartUnavailable(session, false)
 		}
 		return nil
 	case ControllerActionInterruptAll:

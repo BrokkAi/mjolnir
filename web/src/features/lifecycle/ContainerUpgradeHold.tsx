@@ -2,14 +2,17 @@ import type { SessionRow } from '../../api/types';
 import { t } from '../../l10n';
 import { useLifecycleModal } from './useLifecycleModal';
 
-export { blockedByContainerUpgrade } from '../../api/types';
+export { hasRecoveryHold } from '../../api/types';
 
 export function containerUpgradeInProgress(row: Pick<SessionRow, 'verdict'>): boolean {
   return row.verdict?.container_upgrade === 'committed' && row.verdict.transition != null;
 }
 
-/** Why Resume is unavailable, and what can go on; null when no upgrade holds the session. */
-export function containerUpgradeHoldText(row: Pick<SessionRow, 'verdict'>): string | null {
+/** Why Resume is unavailable, and what can go on; null when there is no hold. */
+export function recoveryHoldText(row: Pick<SessionRow, 'verdict'>): string | null {
+  if (row.verdict?.failed_destroy) {
+    return t('Destroy failed. This session cannot be resumed. Choose Destroy to finish cleanup.');
+  }
   switch (row.verdict?.container_upgrade) {
     case 'held':
       return t(
@@ -26,14 +29,14 @@ export function containerUpgradeHoldText(row: Pick<SessionRow, 'verdict'>): stri
 }
 
 /** The hold text, with the controls the daemon offers for it when `actions` is set. */
-export function ContainerUpgradeHoldNotice({
+export function RecoveryHoldNotice({
   session,
   actions = false,
 }: {
   session: SessionRow;
   actions?: boolean;
 }) {
-  const text = containerUpgradeHoldText(session);
+  const text = recoveryHoldText(session);
   if (text === null) return null;
   const openModal = useLifecycleModal.getState().openModal;
   const retry = session.capabilities?.retry_container_upgrade === true;

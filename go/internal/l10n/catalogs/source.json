@@ -8499,6 +8499,11 @@
         "internal/cli/acp.go"
       ]
     },
+    "Destroy has already begun. Finish removing this session with `mj destroy --session %s`.": {
+      "in": [
+        "internal/core/state.go"
+      ]
+    },
     "Destroy session": {
       "in": [
         "internal/tui/dialogs_render.go"

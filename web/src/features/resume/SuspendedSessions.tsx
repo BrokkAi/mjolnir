@@ -16,7 +16,7 @@ import {
 import { selectDetailLoading, selectDetailError, selectSessionRowOr, useRetainedSessionDetail, useSessionStore } from '../../stores/useSessionStore';
 import { useUiStore } from '../../stores/useUiStore';
 import { activeMounts, DirectoriesLeftOut, type MountDraft, mountDrafts, MountDraftEditor, omittedSources } from '../new-session/MountsEditor';
-import { ContainerUpgradeHoldNotice, blockedByContainerUpgrade } from '../lifecycle/ContainerUpgradeHold';
+import { RecoveryHoldNotice, hasRecoveryHold } from '../lifecycle/ContainerUpgradeHold';
 import { RawConversionPreview } from './RawConversionPreview';
 import { containerSizeOf, readSizeEdit, sizeFields } from '../containerSize';
 import { destinationOf, UnlistedDestination } from '../destinationTarget';
@@ -178,7 +178,7 @@ export function SuspendedSessions({ workspaceId, sessionId }: SuspendedSessionsP
     setOverrideMounts(false);
   }, [detail, meta]);
 
-  const formId = detail && !blockedByContainerUpgrade(detail) ? detail.id : undefined;
+  const formId = detail && !hasRecoveryHold(detail) ? detail.id : undefined;
   useEffect(() => {
     if (!formId || !targetId) {
       setPreflightLoading(false);
@@ -411,8 +411,8 @@ export function SuspendedSessions({ workspaceId, sessionId }: SuspendedSessionsP
                 {detail.launch_error && <p className="mt-1 text-sm text-danger">{detail.launch_error}</p>}
               </div>
 
-              {blockedByContainerUpgrade(detail) ? (
-                <ContainerUpgradeHoldNotice session={detail} actions />
+              {hasRecoveryHold(detail) ? (
+                <RecoveryHoldNotice session={detail} actions />
               ) : (
                 detail.capabilities.resume !== true && (
                   <p className="rounded-lg border border-warn/40 bg-warn/10 p-3 text-sm text-warn">
@@ -421,7 +421,7 @@ export function SuspendedSessions({ workspaceId, sessionId }: SuspendedSessionsP
                 )
               )}
 
-              {!blockedByContainerUpgrade(detail) && (
+              {!hasRecoveryHold(detail) && (
                 <>
                   <div className="grid gap-3 sm:grid-cols-2">
                     <div className="flex flex-col gap-1">

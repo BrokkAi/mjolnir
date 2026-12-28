@@ -229,6 +229,8 @@ export interface SessionVerdict {
    * destroy the session.
    */
   container_upgrade?: ContainerUpgradeDisposition;
+  /** Destroy failed without a retained container upgrade. */
+  failed_destroy?: boolean;
   /** Whether the committed upgrade can be retried now; omitted when hidden. */
   container_upgrade_retry?: SessionOffer;
   resume: SessionOffer;
@@ -815,9 +817,9 @@ export type SessionSummary = Pick<ViewerSession, SummaryField> & {
 
 export type SessionRow = ViewerSession | SessionSummary;
 
-/** Whether a recorded container upgrade keeps this session from resuming. */
-export function blockedByContainerUpgrade(row: Pick<SessionRow, 'verdict'>): boolean {
-  return row.verdict?.container_upgrade !== undefined;
+/** Whether recovery keeps this session from resuming. */
+export function hasRecoveryHold(row: Pick<SessionRow, 'verdict'>): boolean {
+  return row.verdict?.failed_destroy === true || row.verdict?.container_upgrade !== undefined;
 }
 
 // Mirrors viewerSuspendedRow / viewerStoppedRoot in go/internal/server/server_viewer_wire.go.
@@ -825,7 +827,7 @@ export function isSuspendedCatalogRow(row: SessionRow): boolean {
   return !row.subagent_parent_id && (
     row.lifecycle === 'suspended' ||
     row.capabilities.resume === true ||
-    (row.state === 'error' && blockedByContainerUpgrade(row))
+    (row.state === 'error' && hasRecoveryHold(row))
   );
 }
 

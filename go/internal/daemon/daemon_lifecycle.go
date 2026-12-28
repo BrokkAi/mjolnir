@@ -639,28 +639,27 @@ func (r *RuntimeState) waitLifecyclePreemption(ctx context.Context, yieldsToDrai
 	}
 }
 
-// refuseOverCommittedContainerUpgrade refuses a new lifecycle while the
-// session's recorded container upgrade keeps its source and storage. A held
-// upgrade, one whose teardown began, leaves only Destroy. A committed one that
-// no teardown holds may also be retried. The durable intent decides, not the
-// upgrade's lifecycle entry: a failed upgrade's entry is evicted once enough
-// later lifecycles complete, and a new daemon has none until recovery. The
-// caller holds the owner, which orders this read against the commit.
-func refuseOverCommittedContainerUpgrade(sessionID string, kind lifecycleKind) error {
-	switch kind {
-	case lifecycleKindUpgradeContainer, lifecycleKindForceDestroy, lifecycleKindDestroyStopped:
+// Check the durable decision under the owner lock. A preflight can predate
+// a failed Destroy, and a completed lifecycle can be evicted before a retry.
+func refuseRecoveryHold(sessionID string, kind lifecycleKind, mode admissionMode) error {
+	if kind == lifecycleKindForceDestroy || kind == lifecycleKindDestroyStopped {
 		return nil
-	default:
 	}
-	intent, held, err := store.ContainerUpgradeHold(sessionID)
-	if err != nil || intent == nil || intent.ContainerUpgrade == nil {
+	hold, err := store.SessionRecoveryHold(sessionID)
+	if err != nil {
 		return err
 	}
-	if held {
-		return core.HeldContainerUpgradeRefusal(sessionID)
+	// BeginSessionDestroy also stops children. Keep those retries and
+	// startup replay independent of the refusal of new work.
+	if kind == lifecycleKindUpgradeContainer {
+		if !hold.DestroyOnly() {
+			return nil
+		}
+	} else if hold == core.RecoveryHoldFailedDestroy && (mode == admissionModeReplay || kind == lifecycleKindStopSubagent) {
+		return nil
 	}
-	if intent.IsCommittedContainerUpgrade() {
-		return core.CommittedContainerUpgradeRefusal(sessionID)
+	if refusal, ok := hold.Refusal(sessionID, nil); ok {
+		return refusal
 	}
 	return nil
 }
@@ -742,7 +741,7 @@ func (r *RuntimeState) admitLifecycleLocked(lifecycleOwner *runtimeStateOwner, s
 		kind == lifecycleKindUnpark || kind == lifecycleKindUpgradeContainer,
 	)
 	if existing == nil || completedOtherRequest {
-		if err := refuseOverCommittedContainerUpgrade(sessionID, kind); err != nil {
+		if err := refuseRecoveryHold(sessionID, kind, mode); err != nil {
 			return startedLifecycle{}, err
 		}
 	}

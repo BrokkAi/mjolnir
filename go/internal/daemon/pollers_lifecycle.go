@@ -67,11 +67,11 @@ func (r *RuntimeState) partitionRestarts(ctx context.Context, sessions iter.Seq[
 			}
 			continue
 		}
-		begun, err := store.HeldContainerUpgrade(session.ID)
+		hold, err := store.SessionRecoveryHold(session.ID)
 		if err != nil {
 			return nil, nil, err
 		}
-		if !begun {
+		if hold != core.RecoveryHoldHeldUpgrade {
 			continue
 		}
 		held[session.ID] = true
