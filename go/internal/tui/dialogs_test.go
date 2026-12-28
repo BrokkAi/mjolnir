@@ -977,8 +977,8 @@ func normalizeNoticeLogAges(lines []string) {
 func TestGoldenDashboardDialogs(t *testing.T) {
 	var output strings.Builder
 
-	for _, disposition := range []core.ContainerUpgradeDisposition{core.ContainerUpgradeDispositionHeld, core.ContainerUpgradeDispositionCommitted} {
-		dashboard := failedUpgradeDashboard(disposition)
+	for _, disposition := range []core.RecoveryHold{core.RecoveryHoldHeldUpgrade, core.RecoveryHoldCommittedUpgrade} {
+		dashboard := recoveryHoldDashboard(disposition)
 		dashboard.HandleKey(key(tea.KeyEnter))
 		appendDialogRender(&output, "container upgrade "+string(disposition), 100, 28, drawn(dashboard, 100, 28))
 	}

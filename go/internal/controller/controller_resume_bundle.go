@@ -56,13 +56,13 @@ func fetchUsesGithubToken(repository *core.ProjectRepository, accepted *core.Net
 // A probe keeps the checkout's transport settings (#3131) and one token
 // for the listing and all fetches.
 type checkpointSourceProbe struct {
-	executor                core.CommandExecutor
-	prepared                core.CheckoutSource
-	source, label, checkout string
-	token                   *string
+	executor      core.CommandExecutor
+	prepared      core.CheckoutSource
+	source, label string
+	token         *string
 }
 
-func prepareSourceProbe(executor core.CommandExecutor, configured *core.ProjectRepository, acceptedSource *core.NetworkGitSource, githubToken core.GithubTokenSource) (*checkpointSourceProbe, error) {
+func prepareSourceProbe(executor core.CommandExecutor, repository string, configured *core.ProjectRepository, acceptedSource *core.NetworkGitSource, githubToken core.GithubTokenSource) (*checkpointSourceProbe, error) {
 	var token *string
 	if fetchUsesGithubToken(configured, acceptedSource) {
 		var err error
@@ -98,28 +98,20 @@ func prepareSourceProbe(executor core.CommandExecutor, configured *core.ProjectR
 			source = expanded
 		}
 	}
+	prepared, err := core.ScratchCheckoutSource(executor, checkout, repository, source)
+	if err != nil {
+		return nil, err
+	}
 	return &checkpointSourceProbe{
-		executor: executor, checkout: checkout, source: source, label: configured.SourceLabel(), token: token,
+		executor: executor, prepared: prepared, source: source, label: configured.SourceLabel(), token: token,
 	}, nil
 }
 
-func (p *checkpointSourceProbe) useScratch(repository string) error {
-	prepared, err := core.ScratchCheckoutSource(p.executor, p.checkout, repository, p.source)
-	if err != nil {
-		return err
-	}
-	p.prepared = prepared
-	return nil
-}
-
 func (p *checkpointSourceProbe) run(purpose string, refspecs []string, args ...string) ([]byte, error) {
-	var arguments []string
+	command := p.prepared.Git(args...).WithPurpose(purpose)
 	if p.token != nil {
-		arguments = append(arguments, core.GithubTokenCredentialConfig()...)
+		command.Args = append(core.GithubTokenCredentialConfig(), command.Args...)
 	}
-	arguments = append(arguments, p.prepared.Args...)
-	arguments = append(arguments, args...)
-	command := core.NewCommandSpec("git", arguments).WithPurpose(purpose)
 	if err := core.UnattendedNetworkGit(&command, p.executor); err != nil {
 		return nil, err
 	}

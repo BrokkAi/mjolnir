@@ -196,7 +196,7 @@ type ExportRuntime interface {
 	// checkout (core.SessionRecord.HasLiveCheckout), decided under the
 	// configuration held in the same snapshot.
 	CheckoutRecord(sessionID string) (record core.SessionRecord, live, found bool)
-	SessionTransitioning(sessionID string) (bool, error)
+	CheckPushLifecycle(sessionID string) error
 	// ObserveFailedCheckoutRead looks for a failed session's managed target
 	// after a read of its checkout failed, and reports whether it recorded the
 	// target as missing, so the session no longer has a live checkout.
@@ -3549,15 +3549,14 @@ func pushTurnActive(session *core.MaterializedSession) bool {
 	return running || session.ActiveTurn != nil
 }
 
-// Check the daemon's transition decision even before the worker or record
+// Check the daemon's lifecycle decision even before the worker or record
 // reflects it. The worker snapshot still owns the latest turn state.
 func (a *ApiBackend) requirePushReady(ctx context.Context, sessionID string) error {
-	transitioning, err := a.exports.SessionTransitioning(sessionID)
-	if err != nil {
+	if err := a.exports.CheckPushLifecycle(sessionID); err != nil {
 		return err
 	}
-	if transitioning {
-		return core.RefusalPreconditionMsg(wiretypes.SessionTransitionReason())
+	if err := requireLiveTarget(ctx, a.exports, sessionID); err != nil {
+		return err
 	}
 	handle, err := a.sessions.Session(ctx, sessionID)
 	if err != nil {
@@ -5663,9 +5662,9 @@ func (a *ApiBackend) PreflightResume(ctx context.Context, sessionID string, prof
 		EnvironmentOwners: publication.EnvironmentOwners,
 	}
 	resume, err := cancellableBlocking(ctx, slot, func(cancelled *atomic.Bool) resumePreflightResult {
-		// A held container upgrade leaves only Destroy; say so before any
+		// Once teardown begins, only Destroy can continue; say so before any
 		// host is probed, as Resume itself does.
-		if err := refuseHeldContainerUpgrade(sessionID); err != nil {
+		if err := refuseAfterTeardown(sessionID); err != nil {
 			return resumePreflightFailure(sessionID, err)
 		}
 		decided, err := a.exports.ResumeWithoutRestore(sessionID, profileID, targetID, &publication)
@@ -6981,9 +6980,6 @@ func (a *ApiBackend) PushBranch(ctx context.Context, sessionID string, branch st
 // pushBranch is PushBranch with the stager that installs the current build's
 // worker when the root's own cannot serve the push.
 func (a *ApiBackend) pushBranch(ctx context.Context, sessionID string, branch string, stager targets.ControlWorkerStager) (server.PushedBranch, error) {
-	if err := requireLiveTarget(ctx, a.exports, sessionID); err != nil {
-		return server.PushedBranch{}, err
-	}
 	if err := a.requirePushReady(ctx, sessionID); err != nil {
 		return server.PushedBranch{}, err
 	}
