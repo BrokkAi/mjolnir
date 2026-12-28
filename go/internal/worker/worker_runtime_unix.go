@@ -601,7 +601,8 @@ type runningHarness struct {
 	managedNode    *harnessinstall.ManagedNodeRuntime
 	// projectTools is stopped when the harness ends, before a closed session
 	// is checkpointed.
-	projectTools *backgroundInstall
+	projectTools  *backgroundInstall
+	suspendSignal *SuspendSignal
 }
 
 // finishAfterBridge ends what the harness started beside its bridge, once the
@@ -610,6 +611,9 @@ type runningHarness struct {
 // collector. Callers that own the harness call it on every way out, so none
 // of it can touch the relay after the worker closes it.
 func (h *runningHarness) finishAfterBridge() {
+	if h.suspendSignal != nil {
+		defer h.suspendSignal.watchHarness(h.projectTools)()
+	}
 	if h.projectTools != nil {
 		h.projectTools.stop(context.Background())
 	}
@@ -674,6 +678,7 @@ func (preparationStopFailed) isPreparationStop()    {}
 
 // harnessPreparationSetup is everything the harness preparation owns.
 type harnessPreparationSetup struct {
+	suspendSignal   *SuspendSignal
 	dispatchWake    *dispatchWakeChannel
 	sharedSubagents *sharedSubagents
 	// antigravityRefresh is the receiving side of the idle reservations'
@@ -1701,6 +1706,14 @@ func finishAcceptedSuspendOf(relay *RelayCell, abortClients context.CancelFunc, 
 		message := "flush relay state before suspend: " + err.Error()
 		flushError = &message
 	}
+	relay.joinSuspendWriters(root, request.Operation)
+	return finishSuspend(context.Background(), root, sessionID, request, flushError)
+}
+
+func (relay *RelayCell) joinSuspendWriters(root, operation string) {
+	defer watchSuspendWriters(root, func() (core.SuspendProgress, error) {
+		return core.SuspendProgress{Operation: operation}, nil
+	})()
 	// The receipt tells the controller the checkout is quiet, so the
 	// preparation writers (already stopped on every path here) are
 	// joined before it is written. This order is a deliberate
@@ -1714,7 +1727,6 @@ func finishAcceptedSuspendOf(relay *RelayCell, abortClients context.CancelFunc, 
 		relay.terminals.Close()
 	}
 	relay.monitorReapers.Wait()
-	return finishSuspend(context.Background(), root, sessionID, request, flushError)
 }
 
 // finishSignalShutdownOf ends the daemon for an interrupt or terminate (Rust:
@@ -2336,6 +2348,7 @@ func runDaemonBody(ctx context.Context, owner *WorkerRootOwner, config core.Work
 	}
 
 	preparationSetup := harnessPreparationSetup{
+		suspendSignal:        suspendSignal,
 		dispatchWake:         dispatchWake,
 		sharedSubagents:      sharedSubagents,
 		antigravityRefresh:   antigravityRefresh,
@@ -4372,11 +4385,12 @@ func prepareAndStartHarness(ctx context.Context, cancel context.CancelFunc, setu
 	}
 	refreshHandedOff = true
 	running := started.intoRunning()
+	running.suspendSignal = setup.suspendSignal
 	leasesTaken = true
 	running.managedHarness = preparedHarness.managed
 	running.managedNode = preparedHarness.managedNode
 	if projectToolsPlanned != nil {
-		running.projectTools = backgroundInstallSpawn(*projectToolsPlanned, root, relay)
+		running.projectTools = backgroundInstallSpawn(projectToolsPlanned, root, relay)
 	}
 	return running, nil
 }

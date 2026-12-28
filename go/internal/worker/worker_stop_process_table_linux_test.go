@@ -62,6 +62,13 @@ func TestACommandNameWithSpacesAndParenthesesDoesNotShiftTheFields(t *testing.T)
 	}
 }
 
+func TestSuspendDistinguishesUninterruptibleSleep(t *testing.T) {
+	entry, found, err := processTableParse(42, "42 (mise) D 7 9 9 0 -1 4194560 0 0 0 0 0 0 0 0 20 0 1 0 123456 0 0")
+	if err != nil || !found || !entry.kernelWait {
+		t.Fatalf("uninterruptible sleep: %+v, found=%v, err=%v", entry, found, err)
+	}
+}
+
 func TestADeadProcessReadsAsGone(t *testing.T) {
 	dead := "238378 (exe) X 0 -1 -1 0 -1 4210764 0 0 0 0 0 0 0 0 20 0 1 0 0 0 0"
 	if _, found, err := processTableParse(238378, dead); err != nil || found {

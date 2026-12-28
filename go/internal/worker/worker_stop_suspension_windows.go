@@ -10,7 +10,6 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
-	"slices"
 	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
@@ -180,7 +179,7 @@ func terminateSessionProcesses(root, sessionID string, capture *core.SuspendCapt
 }
 
 func drainWindowsSuspendJob(root string, capture *core.SuspendCapture, job *core.OwnedJob, owner *core.WorkerIdentity, cooperative bool) error {
-	var waitingFor []uint32
+	last := core.SuspendProgress{Operation: capture.Operation}
 	for {
 		ids, err := job.WorkerProcessIDs()
 		if err != nil {
@@ -220,16 +219,14 @@ func drainWindowsSuspendJob(root string, capture *core.SuspendCapture, job *core
 			}
 			done = len(ids) == 1
 		}
-		if done {
-			return nil
-		}
-		slices.Sort(survivors)
-		if cooperative && !slices.Equal(waitingFor, survivors) {
+		if cooperative {
 			progress := core.SuspendProgress{Operation: capture.Operation, RemainingPids: survivors}
-			if err := core.WorkerSuspendWrite(root, core.WorkerSuspendProgress, progress); err != nil {
+			if err := publishSuspendProgress(root, &last, progress); err != nil {
 				return err
 			}
-			waitingFor = survivors
+		}
+		if done {
+			return nil
 		}
 		time.Sleep(workerStopPollInterval)
 	}

@@ -153,7 +153,7 @@ func terminateSessionProcesses(root string, sessionID string, capture *core.Susp
 			return earlier.pid == entry.pid && earlier.start == entry.start
 		})
 	}
-	var waitingFor []uint32
+	last := core.SuspendProgress{Operation: capture.Operation}
 	for {
 		noChildren := true
 		if cooperative {
@@ -166,39 +166,36 @@ func terminateSessionProcesses(root string, sessionID string, capture *core.Susp
 		if err != nil {
 			return err
 		}
-		var survivors []uint32
+		progress := core.SuspendProgress{Operation: capture.Operation}
 		for i := range table {
 			entry := &table[i]
 			if slices.Contains(excluded, entry.pid) || entry.zombie {
 				continue
 			}
-			if isKilled(entry) {
-				// Killed on an earlier pass and still exiting.
-				survivors = append(survivors, entry.pid)
-				continue
+			if !isKilled(entry) {
+				if !owns(entry) {
+					continue
+				}
+				signalled, err := signalVerified(entry, syscall.SIGKILL, owns)
+				if err != nil {
+					return fmt.Errorf("terminate session process %d: %w", entry.pid, err)
+				}
+				if signalled {
+					killed = append(killed, *entry)
+				}
 			}
-			if !owns(entry) {
-				continue
+			progress.RemainingPids = append(progress.RemainingPids, entry.pid)
+			if entry.kernelWait {
+				progress.KernelWaitPids = append(progress.KernelWaitPids, entry.pid)
 			}
-			signalled, err := signalVerified(entry, syscall.SIGKILL, owns)
-			if err != nil {
-				return fmt.Errorf("terminate session process %d: %w", entry.pid, err)
-			}
-			if signalled {
-				killed = append(killed, *entry)
-			}
-			survivors = append(survivors, entry.pid)
 		}
-		if noChildren && len(survivors) == 0 {
-			break
-		}
-		slices.Sort(survivors)
-		if cooperative && !slices.Equal(waitingFor, survivors) {
-			progress := core.SuspendProgress{Operation: capture.Operation, RemainingPids: survivors}
-			if err := core.WorkerSuspendWrite(root, core.WorkerSuspendProgress, progress); err != nil {
+		if cooperative {
+			if err := publishSuspendProgress(root, &last, progress); err != nil {
 				return err
 			}
-			waitingFor = progress.RemainingPids
+		}
+		if noChildren && len(progress.RemainingPids) == 0 {
+			break
 		}
 		time.Sleep(workerStopPollInterval)
 	}

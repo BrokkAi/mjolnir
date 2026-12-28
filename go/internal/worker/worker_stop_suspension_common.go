@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"log/slog"
 	"slices"
+	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
@@ -210,6 +211,74 @@ func publishRequest(root string, request *core.SuspendRequest, durableRequest **
 		}
 		return err
 	}
+	return nil
+}
+
+// A writer can outlast the normal post-stop allowance. Use it only as
+// the reporting interval. The caller still joins every writer, then joins
+// this reporter before the next phase can publish its own progress.
+func watchSuspendWriters(root string, snapshot func() (core.SuspendProgress, error)) func() {
+	stop, done := make(chan struct{}), make(chan struct{})
+	go func() {
+		defer close(done)
+		tick := time.NewTicker(workerStopKillWait)
+		defer tick.Stop()
+		var last core.SuspendProgress
+		var warned bool
+		for {
+			select {
+			case <-stop:
+				if last.Operation != "" {
+					if err := publishSuspendProgress(root, &last, core.SuspendProgress{Operation: last.Operation}); err != nil {
+						slog.Warn("clear suspend writer progress", "error", err)
+					}
+				}
+				return
+			case <-tick.C:
+				progress, err := snapshot()
+				if err == nil && progress.Operation != "" {
+					progress.WaitingForWriters = true
+					err = publishSuspendProgress(root, &last, progress)
+				}
+				if err != nil && !warned {
+					slog.Warn("could not report suspend writer progress, will retry", "error", err)
+				}
+				warned = err != nil
+			}
+		}
+	}()
+	return func() { close(stop); <-done }
+}
+
+// Both signal and relay requests are durable. The normal suspend waiter
+// has been joined before harness teardown. Check again here because a
+// request can arrive while an ordinary teardown is already blocked.
+func (s *SuspendSignal) watchHarness(install *backgroundInstall) func() {
+	poller := SuspendSignal{root: s.root, worker: s.worker}
+	return watchSuspendWriters(poller.root, func() (core.SuspendProgress, error) {
+		request, err := poller.pollRequest()
+		if request == nil {
+			return core.SuspendProgress{}, err
+		}
+		progress := install.progress()
+		progress.Operation = request.Operation
+		return progress, nil
+	})
+}
+
+// Each phase owns the progress record until it hands off to the next.
+// Do not rewrite the file on every poll of the same processes.
+func publishSuspendProgress(root string, last *core.SuspendProgress, next core.SuspendProgress) error {
+	slices.Sort(next.RemainingPids)
+	slices.Sort(next.KernelWaitPids)
+	if last.Operation == next.Operation && last.WaitingForWriters == next.WaitingForWriters && last.InstallRoot == next.InstallRoot &&
+		slices.Equal(last.RemainingPids, next.RemainingPids) && slices.Equal(last.KernelWaitPids, next.KernelWaitPids) {
+		return nil
+	}
+	if err := core.WorkerSuspendWrite(root, core.WorkerSuspendProgress, next); err != nil {
+		return err
+	}
+	*last = next
 	return nil
 }
 
