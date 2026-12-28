@@ -331,11 +331,13 @@ func newTransferWorld(t *testing.T) *transferWorld {
 	return world
 }
 
-func (w *transferWorld) plan() SenderPlan {
+func (w *transferWorld) plan(t *testing.T) SenderPlan {
+	t.Helper()
+	layout, err := newMigrationSourceLayout(w.aData, w.aConfig, w.aWiki, false)
+	requireNoError(t, err)
+	layout.RequiredFiles[scanKey{TransferScopeConfig, "keys/linked"}] = struct{}{}
 	return SenderPlan{
-		DataDir:       w.aData,
-		ConfigDir:     w.aConfig,
-		SessionwikiDb: w.aWiki,
+		migrationSourceLayout: layout,
 		HomeCopies: []HomeCopy{
 			{
 				Source:      filepath.Join(w.aHome, ".codex-personal"),
@@ -358,11 +360,9 @@ func (w *transferWorld) plan() SenderPlan {
 				Private:     true,
 			},
 		},
-		DereferenceConfigPaths: map[string]struct{}{"keys/linked": {}},
-		IncludeLogs:            false,
-		MigrateSessionwiki:     true,
-		WarmBasePass:           true,
-		PinCommand:             pinTestPinCommand,
+		MigrateSessionwiki: true,
+		WarmBasePass:       true,
+		PinCommand:         pinTestPinCommand,
 	}
 }
 
@@ -411,12 +411,24 @@ func (h *transferHooks) StopAndLock(ctx context.Context) error {
 	return nil
 }
 
-func (h *transferHooks) Recheck(ctx context.Context, pinnedUserVersion int64) error {
+func (h *transferHooks) Recheck(ctx context.Context, pinnedUserVersion int64, layout *migrationSourceLayout) error {
 	if pinnedUserVersion != store.StoreSchemaVersion {
 		h.t.Fatalf("pinned user version = %d, want %d", pinnedUserVersion, store.StoreSchemaVersion)
 	}
 	h.log = append(h.log, "recheck")
-	return nil
+	if !layout.shared {
+		return nil
+	}
+	connection, err := openDb(h.aDb)
+	if err != nil {
+		return err
+	}
+	defer connection.Close()
+	check, err := store.InspectMigrationPreconditions(connection, layout.dataDir)
+	if err != nil {
+		return err
+	}
+	return layout.setLocalWorkers(check.LocalBareWorkerIDs)
 }
 
 func (h *transferHooks) Fence(ctx context.Context, stageID *string) (store.StoreFenceRecord, error) {
