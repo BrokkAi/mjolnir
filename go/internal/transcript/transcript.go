@@ -92,6 +92,46 @@ const (
 	ToolErrorLineMaxRunes = 120
 )
 
+// Sanitize a freshly parsed diagnostic before JSON encoding can hide
+// terminal controls inside escapes. History also redacts keys and values.
+func sanitizeJSONValueStrings(value any, redact bool) (any, bool) {
+	changed := false
+	clean := func(text string) string {
+		s := core.SanitizeTerminalText(text)
+		if redact {
+			s = core.RedactHistorySecrets(s)
+		}
+		changed = changed || s != text
+		return s
+	}
+	var walk func(*any)
+	walk = func(node *any) {
+		switch v := (*node).(type) {
+		case string:
+			*node = clean(v)
+		case []any:
+			for i := range v {
+				walk(&v[i])
+			}
+		case jsonvalue.Object:
+			for i := range v {
+				v[i].Key = clean(v[i].Key)
+				walk(&v[i].Value)
+			}
+		}
+	}
+	walk(&value)
+	return value, changed
+}
+
+// Preserve the original JSON formatting unless a decoded string changed.
+func sanitizedErrorJSON(original string, value any) string {
+	if cleaned, changed := sanitizeJSONValueStrings(value, true); changed {
+		return string(mustMarshalJSONValue(cleaned))
+	}
+	return original
+}
+
 // ToolErrorSnippet is the one-line error text a failed tool's output
 // contributes to a compact summary and to a trimmed tool presentation.
 // A JSON envelope (an object with a non-blank string message, else
@@ -105,7 +145,7 @@ func ToolErrorSnippet(output string) (string, bool) {
 	}
 	if value, err := jsonvalue.Parse([]byte(trimmed)); err == nil {
 		switch value.(type) {
-		case jsonvalue.Object:
+		case jsonvalue.Object, []any:
 			for _, key := range []string{"message", "error"} {
 				text, ok := transcriptGetString(value, key)
 				if !ok {
@@ -118,8 +158,7 @@ func ToolErrorSnippet(output string) (string, bool) {
 					return OneLine(core.RedactHistorySecrets(text), toolErrorMessageMaxRunes), true
 				}
 			}
-			return OneLine(core.RedactHistorySecrets(trimmed), toolErrorJSONMaxRunes), true
-		case []any:
+			trimmed = sanitizedErrorJSON(trimmed, value)
 			return OneLine(core.RedactHistorySecrets(trimmed), toolErrorJSONMaxRunes), true
 		}
 	}
@@ -2264,7 +2303,13 @@ func flatToolDetails(call *acp.ToolCall, terminals []core.TerminalOutputRecord, 
 	}
 	// Older snippets could contain credentials split by terminal escapes.
 	// Redact the visible text without cutting a stored JSON message again.
-	display := core.RedactHistorySecrets(core.SanitizeTerminalText(*diagnostic))
+	display := core.SanitizeTerminalText(*diagnostic)
+	if strings.Contains(display, `\`) {
+		if value, err := jsonvalue.Parse([]byte(display)); err == nil {
+			display = sanitizedErrorJSON(display, value)
+		}
+	}
+	display = core.RedactHistorySecrets(display)
 	if strings.TrimSpace(display) == "" {
 		return details
 	}
@@ -2312,12 +2357,12 @@ func ToolErrorDetail(rawOutput json.RawMessage) *string {
 	if !ok || diagnostic == nil {
 		return nil
 	}
+	diagnostic, _ = sanitizeJSONValueStrings(diagnostic, false)
 	text := jsonValueText(diagnostic)
 	if text == "" {
 		return nil
 	}
-	sanitized := core.SanitizeTerminalText(text)
-	return &sanitized
+	return &text
 }
 
 // rawOutputTerminalDetail is the output codex reports for a terminal it ran

@@ -5519,3 +5519,48 @@ func TestFlatRowsOmitSuccessfulEditAndPrivateToolText(t *testing.T) {
 		}
 	}
 }
+
+func TestNestedToolErrorJSONRedaction(t *testing.T) {
+	const secret = "sk-abcdef012345678901234567890123"
+	colored := strings.Replace(secret, "abc", "abc\x1b[31m", 1) + "\x1b[0m"
+	for _, test := range []struct {
+		name  string
+		value any
+	}{
+		{"object", map[string]any{"cause": colored}},
+		{"array", []any{"rejected", colored, map[string]any{"cause": colored}}},
+		{"key", map[string]any{colored: "rejected"}},
+		{"non-string error", map[string]any{"message": "\x1b[0m", "error": []any{colored}}},
+		{"controls-only error", map[string]any{"error": "\x1b[0m", "cause": colored}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			original := transcriptTestJSON(test.value)
+			raw := transcriptTestJSON(map[string]any{"error": test.value})
+			// Detail keeps the provider's words. The flat row and stored
+			// snippet must additionally redact every occurrence of the token.
+			detail := ToolErrorDetail(raw)
+			if detail == nil || !strings.Contains(*detail, secret) || strings.Contains(*detail, `\u001b`) {
+				t.Errorf("expected sanitized detail for %s", original)
+			}
+			snippet, ok := ToolErrorSnippet(string(original))
+			if !ok {
+				t.Fatal("missing JSON snippet")
+			}
+			item := &core.TranscriptItem{Body: core.TranscriptBodyTool{
+				Call: core.OpaqueToolCallFromValue(transcriptTestJSON(schema.ToolCall{
+					ToolCallID: "patch", Title: "apply_patch", Status: projectionStatus(schema.ToolCallStatusFailed), RawOutput: raw,
+				})),
+			}}
+			drawn := strings.TrimPrefix(TranscriptItemDrawnText(item), "apply_patch\n")
+			body := item.Body.(core.TranscriptBodyTool)
+			body.Presentation = &core.ToolCallPresentation{DetailTrimmed: true, ErrorSnippet: new(string(original))}
+			item.Body = body
+			stored := strings.TrimPrefix(TranscriptItemDrawnText(item), "apply_patch\n")
+			want := strings.ReplaceAll(string(original), projectionJSONText(t, colored), `"[redacted:openai]"`)
+			want = strings.ReplaceAll(want, `\u001b[0m`, "")
+			for _, got := range []string{snippet, drawn, stored} {
+				projectionAssertJSONEqual(t, json.RawMessage(got), json.RawMessage(want), "redacted diagnostic")
+			}
+		})
+	}
+}
