@@ -70,12 +70,7 @@ func consentToMove(
 }
 
 func abortOperationsQuestion(found *core.SuspendPreflight) string {
-	operations := found.OperationsToAbort()
-	kinds := make([]string, 0, len(operations))
-	for _, operation := range operations {
-		kinds = append(kinds, operation.DisplayName())
-	}
-	return l10n.F("In-progress Git operation (%s) will not be kept. Uncommitted changes to tracked files are saved, with conflicts as ordinary edits.", strings.Join(kinds, ", ")) + "\n" +
+	return core.DisplayOperationsToAbort(found.OperationsToAbort()) + "\n" +
 		// The letters in brackets are the keys the answer is read from.
 		l10n.T("Continue without the Git operations in progress across this session? [y/N] ")
 }

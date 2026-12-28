@@ -117,3 +117,25 @@ func TestMoveKeepExclusionsReachTheSourceUnchanged(t *testing.T) {
 		t.Fatalf("capture %s, error %v", capture, err)
 	}
 }
+
+func TestDiscardPreviewNamesEachCheckout(t *testing.T) {
+	a := CheckoutKey{RepositoryID: "api"}
+	b := CheckoutKey{RepositoryID: "web", CheckoutPath: "trees/test"}
+	p := SuspendPreflight{
+		Untracked:          []UntrackedPath{{Checkout: a, Path: "notes.txt"}, {Checkout: b, Path: "notes.txt"}},
+		NestedRepositories: []UntrackedPath{{Checkout: b, Path: "vendor"}},
+		UntrackedStashes:   []SuspendUntrackedStash{{Checkout: a, Commit: "123456789", Message: "draft"}},
+		KeepDirs:           []KeepDir{{Checkout: a}},
+	}
+	want := []string{"api:notes.txt", "web:trees/test:notes.txt", "web:trees/test:vendor (nested repository)", "api: stash 12345678 (draft)"}
+	if got := p.UntrackedDisplayPaths(); !reflect.DeepEqual(got, want) {
+		t.Errorf("preview = %q, want %q", got, want)
+	}
+	op := GitOperation{Checkout: b, Kind: GitOperationKindMerge}
+	if got := op.DisplayName(); got != "web:trees/test: merge" {
+		t.Errorf("operation = %q", got)
+	}
+	if got := FormatDroppedUntracked(p.UntrackedItems()); !strings.Contains(got, "api:.mj/keep/") || !strings.Contains(got, "web:trees/test:notes.txt") {
+		t.Errorf("discard summary = %q", got)
+	}
+}
