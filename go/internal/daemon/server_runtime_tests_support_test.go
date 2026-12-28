@@ -147,9 +147,10 @@ func viewerSnapshotAt(controllerArg *controller.Controller, workspaces []core.Wo
 		byChild.Insert(relation.ChildSessionID, relation.Kind)
 	}
 	capture := wiretypes.RuntimeProjection{
-		Records:   controllerArg.State.Sessions,
-		Subagents: controllerArg.State.Subagents,
-		Sessions:  *views.sessions,
+		Records:           controllerArg.State.Sessions,
+		EnvironmentOwners: controllerArg.State.EnvironmentOwners,
+		Subagents:         controllerArg.State.Subagents,
+		Sessions:          *views.sessions,
 		Metadata: wiretypes.RuntimeMetadata{
 			Config:     core.NewSharedSnapshot(controllerArg.Config),
 			Workspaces: slices.Clone(workspaces),

@@ -4420,6 +4420,7 @@
     "The session's target failed, so there is no conversation to open.": "La cible de la session a échoué : il n'y a donc aucune conversation à ouvrir.",
     "The session's worker cannot be reached.": "Le worker de la session est injoignable.",
     "The session's worker is no longer running.": "Le worker de la session ne s'exécute plus.",
+    "The session's worker is too old for review. Restart the session.": "Le processus de la session est trop ancien pour la relecture. Redémarrez la session.",
     "The session's workspace no longer exists, so this session starts in %s.": "L'espace de travail de la session n'existe plus, cette session démarre donc dans %s.",
     "The settings themselves cannot be removed.": "Les paramètres eux-mêmes ne peuvent pas être retirés.",
     "The setup token stored at %s cannot be used: %s. Sessions of this profile start without it.": "Le token de configuration enregistré dans %s ne peut pas être utilisé : %s. Les sessions de ce profil démarrent sans lui.",
