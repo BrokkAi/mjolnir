@@ -2553,10 +2553,11 @@ func (c *Controller) restartAfterRefusedOriginDelta(ctx context.Context, admissi
 		return errorArg
 	}
 	cleanup := core.NewShutdownOnly(executor)
-	// Persist the veto before a handoff can interrupt settlement, for a
-	// Parked source as for a running one.
-	if err := attempt.recordRestart(errorArg, cleanup); err != nil {
-		return fmt.Errorf("record retained session restart: %s: %w", alternateErrorText(err), errorArg)
+	// Persist the veto before a handoff can interrupt settlement.
+	if !attempt.alreadyQuiescent() {
+		if err := attempt.recordRestart(errorArg, cleanup); err != nil {
+			return fmt.Errorf("record retained session restart: %s: %w", alternateErrorText(err), errorArg)
+		}
 	}
 	// A queued final sync consumed our hold. Record the veto above
 	// before yielding to join any sync the actor started after failure.
