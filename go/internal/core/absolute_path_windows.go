@@ -107,6 +107,9 @@ restart:
 			target = filepath.Join(resolved, target)
 		}
 		if info.Mode()&fs.ModeSymlink == 0 && !IsWindowsAbsolute(WindowsPathWithoutVerbatimPrefix(target)) {
+			if follow != nil {
+				return "", &fs.PathError{Op: "canonicalize", Path: candidate, Err: fs.ErrInvalid}
+			}
 			resolved, mounted = candidate, true
 			continue
 		}

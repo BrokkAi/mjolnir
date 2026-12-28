@@ -8,6 +8,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"golang.org/x/sys/windows"
 )
 
 func TestResolveWindowsLinksTracesVerbatimJunctions(t *testing.T) {
@@ -65,5 +67,45 @@ func TestResolveWindowsLinksRefusesDeviceAndInvalidVerbatimNames(t *testing.T) {
 		if _, err := ResolveWindowsLinks(path, func(string) {}); !errors.Is(err, fs.ErrInvalid) {
 			t.Errorf("ResolveWindowsLinks(%q) error = %v, want invalid path", path, err)
 		}
+	}
+}
+
+func TestResolveWindowsLinksRejectsIncompleteVolumeJunctionTrace(t *testing.T) {
+	root, err := Canonicalize(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	root = WindowsPathWithoutVerbatimPrefix(root)
+	drive := filepath.VolumeName(root)
+	mount, err := windows.UTF16PtrFromString(drive + `\`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var volume [windows.MAX_PATH]uint16
+	if err := windows.GetVolumeNameForVolumeMountPoint(mount, &volume[0], uint32(len(volume))); err != nil {
+		t.Fatal(err)
+	}
+	cache := filepath.Join(root, "cache")
+	if err := os.Mkdir(cache, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	target := filepath.Join(windows.UTF16ToString(volume[:]), cache[len(drive):])
+	link := filepath.Join(root, "alias")
+	if err := InstallDirectoryLink(target, link); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := os.Remove(link); err != nil {
+			t.Error(err)
+		}
+	})
+
+	if got, err := ResolveWindowsLinks(link, nil); err != nil || got != link {
+		t.Fatalf("ordinary resolution = %q, %v, want %q", got, err, link)
+	}
+	got, err := ResolveWindowsLinks(link, func(string) {})
+	var pathErr *fs.PathError
+	if got != "" || !errors.As(err, &pathErr) || pathErr.Path != link || !errors.Is(err, fs.ErrInvalid) {
+		t.Fatalf("traced resolution of %q through %q = %q, %v, want invalid path", link, target, got, err)
 	}
 }
