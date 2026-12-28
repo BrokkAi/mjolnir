@@ -1228,13 +1228,13 @@ func TestQuotaPollerRetriesLatestBatchAfterPanics(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		h := panicOnQuotaLog(t, "using the stored quota report", 2)
 		first, last := h.prefix+"first", h.prefix+"last"
-		stored := storedReport(last, 60)
-		profiles, updates := quotaPollerWithStore(t, []wiretypes.ProfileQuota{storedReport(first, 60), stored})
+		stored := storedReport(h.prefix+"sibling", 60)
+		profiles, updates := quotaPollerWithStore(t, []wiretypes.ProfileQuota{storedReport(first, 60), storedReport(last, 60), stored})
 		profiles.SendReplace(quotaBatch(1, false, first))
 		h.checkPanic(t, first)
 		profiles.SendReplace(quotaBatch(2, false, first))
 		synctest.Wait()
-		profiles.SendReplace(quotaBatch(3, false, last))
+		profiles.SendReplace(quotaBatch(3, false, last, stored.ProfileID))
 		time.Sleep(5*time.Second - time.Millisecond)
 		h.checkPanic(t, "")
 		time.Sleep(time.Millisecond)
@@ -1253,40 +1253,63 @@ func TestQuotaPollerRetriesLatestBatchAfterPanics(t *testing.T) {
 		if got := requireReport(t, update).Report; !reflect.DeepEqual(got, stored) {
 			t.Fatalf("cached report %+v, want %+v", got, stored)
 		}
-		profiles.SendReplace(quotaBatch(4, true, last))
+		// The failed cache read is consumed. Only that profile needs a live probe.
 		requireRefreshing(t, nextQuotaUpdate(t, updates), last)
-		requireReport(t, nextQuotaUpdate(t, updates))
-		requireFinished(t, nextQuotaUpdate(t, updates), 4)
+		if got := requireReport(t, nextQuotaUpdate(t, updates)).Report; got.ProfileID != last || got.Error != nil {
+			t.Fatalf("live probe for %q returned %+v", last, got)
+		}
+		requireFinished(t, nextQuotaUpdate(t, updates), 3)
 	})
 }
 
-func TestQuotaPollerRetainsCompletedProbeAcrossPanic(t *testing.T) {
+func TestQuotaPollerKeepsProbingAfterRepeatedResultPanics(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		h := panicOnQuotaLog(t, "could not read the profile's quota", 1)
-		id := h.prefix + "unreadable"
+		h := panicOnQuotaLog(t, "could not read the profile's quota", 3)
+		a, b := h.prefix+"unreadable", h.prefix+"healthy"
 		profiles, updates := quotaPollerWithStore(t, nil)
-		batch := quotaBatch(1, true, id)
-		batch.Profiles[0].CodexSource = core.CodexQuotaSourceUnreadable{}
-		started := core.EpochSeconds()
-		profiles.SendReplace(batch)
-		requireRefreshing(t, nextQuotaUpdate(t, updates), id)
-		h.checkPanic(t, id)
-		assertQuotaQuiet(t, updates)
-		report := requireReport(t, nextQuotaUpdate(t, updates)).Report
-		if report.ProfileID != id || report.Error == nil || report.RefreshedAtEpochSeconds != started {
-			t.Fatalf("expected the original failed probe from %d, got %+v", started, report)
-		}
-		requireFinished(t, nextQuotaUpdate(t, updates), 1)
-		assertQuotaQuiet(t, updates)
+		for generation := uint64(1); generation <= 3; generation++ {
+			ids := []string{a}
+			if generation >= 2 {
+				ids = append(ids, b)
+			}
+			batch := quotaBatch(generation, false, ids...)
+			// Distinct failures log each time while keeping A's cache identity.
+			failure := fmt.Sprintf("failure %d", generation)
+			batch.Profiles[0].CodexSource = core.CodexQuotaSourceUnreadable{Value: failure}
+			if generation >= 2 {
+				batch.ForcedProbes[a] = generation
+			}
+			if generation == 3 {
+				batch.ForcedProbes[b] = 1
+			}
+			profiles.SendReplace(batch)
 
-		forced := quotaBatch(2, false, id)
-		forced.ForcedProbes[id] = 1
-		profiles.SendReplace(forced)
-		requireRefreshing(t, nextQuotaUpdate(t, updates), id)
-		if got := requireReport(t, nextQuotaUpdate(t, updates)).Report; got.ProfileID != id || got.Error != nil {
-			t.Fatalf("expected a successful forced probe, got %+v", got)
+			// Allow the retry delay if A finishes before B.
+			time.Sleep(5 * time.Second)
+			h.checkPanic(t, a)
+			var started, failed, healthy bool
+			for {
+				update, ok, _ := updates.TryRecv()
+				if !ok {
+					break
+				}
+				if start, ok := update.(QuotaUpdateRefreshing); ok && slices.Contains(start.ProfileIDs, a) {
+					started = true
+				}
+				if result, ok := update.(QuotaUpdateReport); ok {
+					report := result.Value.Report
+					if report.ProfileID == a && report.Error != nil && strings.Contains(*report.Error, failure) {
+						failed = true
+					}
+					if report.ProfileID == b && report.Error == nil {
+						healthy = true
+					}
+				}
+			}
+			if !started || !failed || (generation >= 2 && !healthy) {
+				t.Errorf("generation %d: fresh probe for A = %t, current error for A = %t, successful report for B = %t", generation, started, failed, healthy)
+			}
 		}
-		requireFinished(t, nextQuotaUpdate(t, updates), 2)
 	})
 }
 
