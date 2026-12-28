@@ -3518,6 +3518,10 @@ func (c *Controller) suspendWithoutCheckpointWith(ctx context.Context, sessionID
 		if !known {
 			return SuspendWithoutCheckpointOutcome{}, errors.New("session has no environment binding")
 		}
+		inheritedRuntime, err := effectiveRuntimeBeforeTeardown(&session)
+		if err != nil {
+			return SuspendWithoutCheckpointOutcome{}, err
+		}
 		deferred, tearDownErr := teardownStoppingSession(ctx, &session, &c.Config, executor, owns, clonePrerequisite)
 		cleanupFailed := false
 		var warnings []l10n.Message
@@ -3538,6 +3542,9 @@ func (c *Controller) suspendWithoutCheckpointWith(ctx context.Context, sessionID
 		record.Checkpoint = verifiedCheckpoint
 		if !deferred && !cleanupFailed {
 			record.Target = nil
+			if record.TargetRuntime == nil {
+				record.TargetRuntime = inheritedRuntime
+			}
 		}
 		record.UpdatedAt = now()
 		record.LastError = nil
@@ -3781,11 +3788,27 @@ func (c *Controller) destroyAfterVerifiedSourceWith(ctx context.Context, session
 	})
 }
 
+func effectiveRuntimeBeforeTeardown(session *core.SessionRecord) (*core.TargetRuntimeSettings, error) {
+	if session.TargetRuntime != nil || session.Target == nil {
+		return nil, nil
+	}
+	runtime, err := EffectiveSessionTargetRuntime(session)
+	if err != nil || runtime == nil {
+		return nil, err
+	}
+	copyRuntime := *runtime
+	return &copyRuntime, nil
+}
+
 func (c *Controller) teardownAndPersistStopped(ctx context.Context, previous core.SessionRecord, executor core.CommandExecutor, prerequisite cloneRetirementPrerequisite, persist func(*core.SessionRecord) error) (bool, error) {
 	sessionID := previous.ID
 	owns, known := c.State.OwnsEnvironment(sessionID)
 	if !known {
 		return false, errors.New("session has no environment binding")
+	}
+	inheritedRuntime, err := effectiveRuntimeBeforeTeardown(&previous)
+	if err != nil {
+		return false, err
 	}
 	deferred, err := teardownStoppingSession(ctx, &previous, &c.Config, executor, owns, prerequisite)
 	if err != nil {
@@ -3795,6 +3818,9 @@ func (c *Controller) teardownAndPersistStopped(ctx context.Context, previous cor
 	record.State = core.SessionStateStopped
 	if !deferred {
 		record.Target = nil
+		if record.TargetRuntime == nil {
+			record.TargetRuntime = inheritedRuntime
+		}
 	}
 	record.UpdatedAt = now()
 	record.LastError = nil
@@ -4106,6 +4132,10 @@ func (c *Controller) stopTargetAndSettle(ctx context.Context, sessionID string, 
 		if !known {
 			return false, errors.New("session has no environment binding")
 		}
+		inheritedRuntime, err := effectiveRuntimeBeforeTeardown(session)
+		if err != nil {
+			return false, err
+		}
 		deferred, err := teardownStoppingSession(ctx, session, &c.Config, executor, owns, clonePrerequisite)
 		if err != nil {
 			return false, err
@@ -4114,6 +4144,9 @@ func (c *Controller) stopTargetAndSettle(ctx context.Context, sessionID string, 
 		record.State = core.SessionStateStopped
 		if !deferred {
 			record.Target = nil
+			if record.TargetRuntime == nil {
+				record.TargetRuntime = inheritedRuntime
+			}
 		}
 		record.UpdatedAt = now()
 		record.LastError = nil

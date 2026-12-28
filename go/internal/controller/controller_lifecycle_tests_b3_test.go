@@ -906,3 +906,73 @@ func TestInterruptedCloseTerminatedEc2(t *testing.T) {
 		})
 	}
 }
+
+func TestTerminatedEc2LegacyBorrowerRetainsRuntimeOnStop(t *testing.T) {
+	if !inIsolatedStore(t) {
+		return
+	}
+	installIsolatedWriter(t)
+	owner := terminatedEc2ParkSession(t, core.SessionStateRunning)
+	const childID = "0123456789abcdef0123456789abcdef"
+	child := store.CheckpointTestSession(childID)
+	target := owner.Target.(core.TargetLocatorSshPodman)
+	target.BorrowedFrom = &owner.ID
+	child.Target, child.TargetRuntime, child.TargetTemplateID = target, owner.TargetRuntime, owner.TargetTemplateID
+	child.State = core.SessionStateClosing
+	relation := failedSubagentRelation(child.ID)
+	relation.ParentSessionID = owner.ID
+	requireNoError(t, store.SaveSubagentSession(&child, &relation))
+	repo := purgeOriginDeltaRepository()
+	repo.Metadata.Origin = "/local/origin"
+	repo.Metadata.OriginDelta.OriginURL = &repo.Metadata.Origin
+	archive := writeCheckpointArchive(t.TempDir(), childID, 7, []checkpoint.RepositorySnapshot{repo}, nil)
+	archive.CreatedAt = "2099-01-01T00:00:00Z"
+	child.Checkpoint = &archive
+	requireNoError(t, store.SaveSession(&child))
+	db, err := store.OpenConnection(store.DatabasePath())
+	requireNoError(t, err)
+	_, err = db.Exec("UPDATE sessions SET target_runtime_json=NULL WHERE session_id=?", childID)
+	requireNoError(t, err)
+	_, err = db.Exec("UPDATE environment_workers SET runtime_json=NULL WHERE worker_session_id=?", childID)
+	requireNoError(t, err)
+	requireNoError(t, db.Close())
+
+	empty := core.MaterializedSessionEmpty(childID)
+	requireNoError(t, store.SaveMaterializedSession(&empty))
+	fields, file := lifecycleBFieldsFile(t)
+	files := []checkpoint.ManifestFile{file}
+	for _, part := range MirrorGitParts(childID, []string{"project"}) {
+		if part.Path != "fields.json" {
+			files = append(files, part)
+		}
+	}
+	path := filepath.Join(core.CurrentDataLayout().SessionMirrorBuildDir(childID, ""), "fields.json")
+	requireNoError(t, os.WriteFile(path, fields, 0o600))
+	data, err := core.SerdeJSON(checkpoint.Manifest{Files: files, RepositoriesCovered: []string{"project"}, Trigger: "suspend", Git: core.GitCaptureBorrowed{}, GitOrdinals: map[string]uint64{}, RetainedCheckouts: map[string]string{}, GitNotices: []string{}})
+	requireNoError(t, err)
+	_, err = store.PublishTestGeneration(childID, 1, 0, "first", string(data), false)
+	requireNoError(t, err)
+
+	state, err := store.LoadState()
+	requireNoError(t, err)
+	c := Controller{Config: core.DefaultConfig(), State: state}
+	ctx := t.Context()
+	manager, err := sessionruntime.SpawnSessionManager(ctx)
+	requireNoError(t, err)
+	admission := store.SessionAdmission(childID)
+	deferred, err := c.RecoverInterruptedCloseManaged(ctx, &admission, childID, failingExecutor{}, &manager.Control, &core.SuspendConsent{}, nil, SuspendSettlementSuspend)
+	requireNoError(t, err)
+	if deferred {
+		t.Fatal("legacy borrower close deferred on terminated EC2 host")
+	}
+	reloaded, err := store.ReadDurableSessionRecord(childID)
+	requireNoError(t, err)
+	if reloaded == nil || reloaded.State != core.SessionStateStopped || reloaded.Target != nil || reloaded.TargetRuntime == nil {
+		t.Fatalf("unexpected stopped legacy borrower %+v", reloaded)
+	}
+	selected, err := selectRestoreSource(reloaded, &c.Config, restoreScopeFullRestore, nil)
+	requireNoError(t, err)
+	if _, ok := selected.Source.(restoreSourceMirror); !ok {
+		t.Fatalf("expected portable mirror after reload, got %T: %v", selected.Source, selected.Failures)
+	}
+}
