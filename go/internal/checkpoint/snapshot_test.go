@@ -1406,6 +1406,37 @@ func (w *liveCaptureWriter) RunToFile(repo string, command *GitCommand, file *os
 	return fileGit{}.RunToFile(repo, command, file)
 }
 
+type liveIndexWriter struct {
+	fileGit
+	written atomic.Bool
+}
+
+func (w *liveIndexWriter) Run(repo string, command *GitCommand) (GitOutput, error) {
+	out, err := w.fileGit.Run(repo, command)
+	if err == nil && slices.Contains(command.Arguments, "ls-files") && slices.Contains(command.Arguments, "--stage") && !w.written.Swap(true) {
+		snapGit(repo, "rm", "--cached", "-f", "file")
+	}
+	return out, err
+}
+
+// Hard-won: #2316. The index can change between reading the gitlinks and recording the staged tree.
+func TestLiveCaptureUsesOneIndexForGitlinksAndEdits(t *testing.T) {
+	t.Parallel()
+	r := newSnapRepo(t)
+	snapMustDo(os.WriteFile(filepath.Join(r.checkout, "file"), []byte("staged"), 0o644))
+	snapGit(r.checkout, "add", "file")
+	writer := &liveIndexWriter{}
+	snapshot := snapMust(CaptureLiveWorkspaceSnapshot(writer, r.checkout, filepath.Join(r.temp, "live"), nil, nil))
+	if !writer.written.Load() {
+		t.Fatal("the writer did not replace the index")
+	}
+	restored := r.provision("index-restored")
+	snapMust(RestoreWorkspaceSnapshot(fileGit{}, snapshot, restored))
+	if got := snapGit(restored, "show", ":file"); got != "staged" {
+		t.Fatalf("restored staged contents = %q", got)
+	}
+}
+
 func TestLiveCaptureWriterKeepsPinnedRefs(t *testing.T) {
 	t.Parallel()
 	r := newSnapRepo(t)
@@ -1686,7 +1717,9 @@ func TestWorkingStateKeepsAnUnstagedEditThatLooksRacilyClean(t *testing.T) {
 		t.Fatalf("git diff --name-only = %q, want %q", got, "file")
 	}
 
-	state, _, err := workingState(fileGit{}, checkout)
+	frozen := snapMust(freezeCheckout(fileGit{}, checkout, snapMust(readHead(fileGit{}, checkout))))
+	defer frozen.index.remove()
+	state, _, err := frozen.workingState()
 	snapMustDo(err)
 	if state == nil {
 		t.Fatal("working state is absent")
