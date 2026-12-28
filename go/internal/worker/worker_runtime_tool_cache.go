@@ -15,7 +15,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"runtime"
 	"slices"
 	"strings"
 	"unicode"
@@ -315,119 +314,6 @@ func sameFileIn(list []os.FileInfo, target os.FileInfo) bool {
 	})
 }
 
-func unixRawPathParts(path string) (string, []string) {
-	root := "/"
-	var rest string
-	if strings.HasPrefix(path, "//") && !strings.HasPrefix(path, "///") {
-		root = "//"
-		rest = path[2:]
-	} else {
-		rest = strings.TrimLeft(path, "/")
-	}
-	var segments []string
-	for part := range strings.SplitSeq(rest, "/") {
-		if part != "" && part != "." {
-			segments = append(segments, part)
-		}
-	}
-	return root, segments
-}
-
-func unixRawPathPrefix(root string, segments []string) string {
-	if len(segments) == 0 {
-		return root
-	}
-	return root + strings.Join(segments, "/")
-}
-
-// resolveUnixPathWithLookups resolves an absolute Unix path left to right via
-// os.Lstat and os.Readlink so symlink expansion and `..` match POSIX semantics
-// without pre-cleaning. When requireDir is true, the final target must be a
-// directory. It records filesystem identities (compared via os.SameFile so
-// case-insensitive volumes and bind mounts match reliably) for every directory
-// whose child entry name (other than `.` or `..`) was consulted and for every
-// entry along the final resolved path.
-func resolveUnixPathWithLookups(raw string, requireDir bool) hostMbxRootCandidate {
-	// Matches Linux's MAXSYMLINKS traversal limit (40).
-	const maxSymlinks = 40
-	candidate := hostMbxRootCandidate{raw: raw}
-	resolvedRoot, pending := unixRawPathParts(raw)
-	rootInfo, err := os.Stat(resolvedRoot)
-	if err != nil || !rootInfo.IsDir() {
-		return candidate
-	}
-	slices.Reverse(pending)
-	var resolved []string
-	resolvedInfos := []os.FileInfo{rootInfo}
-	links := 0
-	for len(pending) > 0 {
-		segment := pending[len(pending)-1]
-		pending = pending[:len(pending)-1]
-		if segment == ".." {
-			if len(resolved) > 0 {
-				resolved = resolved[:len(resolved)-1]
-				resolvedInfos = resolvedInfos[:len(resolvedInfos)-1]
-			}
-			continue
-		}
-		parentInfo := resolvedInfos[len(resolvedInfos)-1]
-		if !sameFileIn(candidate.consulted, parentInfo) {
-			candidate.consulted = append(candidate.consulted, parentInfo)
-		}
-		next := unixRawPathPrefix(resolvedRoot, append(slices.Clone(resolved), segment))
-		info, err := os.Lstat(next)
-		if err != nil {
-			return candidate
-		}
-		if info.Mode()&os.ModeSymlink != 0 {
-			links++
-			if links > maxSymlinks {
-				return candidate
-			}
-			target, err := os.Readlink(next)
-			if err != nil || target == "" {
-				return candidate
-			}
-			targetRoot, targetSegs := unixRawPathParts(target)
-			if strings.HasPrefix(target, "/") {
-				nextRootInfo, err := os.Stat(targetRoot)
-				if err != nil || !nextRootInfo.IsDir() {
-					return candidate
-				}
-				resolvedRoot = targetRoot
-				resolved = nil
-				resolvedInfos = []os.FileInfo{nextRootInfo}
-			}
-			slices.Reverse(targetSegs)
-			pending = append(pending, targetSegs...)
-			continue
-		}
-		if len(pending) > 0 && !info.IsDir() {
-			return candidate
-		}
-		resolved = append(resolved, segment)
-		resolvedInfos = append(resolvedInfos, info)
-	}
-	finalInfo := resolvedInfos[len(resolvedInfos)-1]
-	if requireDir && !finalInfo.IsDir() {
-		return candidate
-	}
-	candidate.canonical = unixRawPathPrefix(resolvedRoot, resolved)
-	candidate.info = finalInfo
-	candidate.resolvedInfos = resolvedInfos
-	candidate.ok = true
-	return candidate
-}
-
-// rawLexicallyEnters reports whether traversing childRaw steps into a child
-// entry beneath parentRaw without collapsing `..` across symlinks. Stepping
-// straight out via `<parent>/..` does not look up an entry inside parentRaw.
-func rawLexicallyEnters(parentRaw, childRaw string) bool {
-	pRoot, pSegs := unixRawPathParts(parentRaw)
-	cRoot, cSegs := unixRawPathParts(childRaw)
-	return pRoot == cRoot && len(cSegs) > len(pSegs) && slices.Equal(cSegs[:len(pSegs)], pSegs) && cSegs[len(pSegs)] != ".."
-}
-
 func mbxRootNestedUnder(parent, child hostMbxRootCandidate) bool {
 	if rawLexicallyEnters(parent.raw, child.raw) {
 		return true
@@ -456,10 +342,9 @@ type existingWritableRoot struct {
 // filesystem identity via os.SameFile) keeps a symlink planted inside any
 // writable directory from gaining its own grant outside it.
 func hostMbxWritableDirectories(environment map[string]string, existingWritable []string, warn bool) []string {
-	if runtime.GOOS == "windows" {
-		return nil
-	}
-	if environment[core.SessionMbxBinEnv] != "" || environment["MJ_MBX_CONFIG_DIR"] != "" {
+	bin, _ := core.LookupEnvironment(environment, core.SessionMbxBinEnv)
+	configDir, _ := core.LookupEnvironment(environment, "MJ_MBX_CONFIG_DIR")
+	if bin != "" || configDir != "" {
 		return nil
 	}
 	writableRoots := make([]existingWritableRoot, 0, len(existingWritable))
@@ -475,22 +360,26 @@ func hostMbxWritableDirectories(environment map[string]string, existingWritable 
 	var configCandidate hostMbxRootCandidate
 	if configPath, hasConfig := buildcache.LocalStorageConfigPathForEnv(environment); hasConfig {
 		if _, lstatErr := os.Lstat(configPath); lstatErr == nil {
-			configCandidate = resolveUnixPathWithLookups(configPath, false)
-			if configCandidate.ok {
-				for _, root := range writableRoots {
-					if os.SameFile(root.info, configCandidate.info) || sameFileIn(configCandidate.consulted, root.info) {
-						if warn {
-							slog.Warn("skipping host mbx configuration inside a writable root",
-								"configuration", configPath, "parent", root.raw)
-						}
-						return nil
+			configCandidate = resolveMbxPathWithLookups(configPath, false)
+			if !configCandidate.ok {
+				if warn {
+					slog.Warn("could not resolve host mbx configuration; continuing without extra mbx sandbox roots", "configuration", configPath)
+				}
+				return nil
+			}
+			for _, root := range writableRoots {
+				if os.SameFile(root.info, configCandidate.info) || sameFileIn(configCandidate.consulted, root.info) {
+					if warn {
+						slog.Warn("skipping host mbx configuration inside a writable root",
+							"configuration", configPath, "parent", root.raw)
 					}
+					return nil
 				}
 			}
 		}
 	}
 	var mbxOnPath bool
-	if environment["PATH"] != "" {
+	if path, _ := core.LookupEnvironment(environment, "PATH"); path != "" {
 		var findErr error
 		_, mbxOnPath, findErr = harnessinstall.FindCommand("mbx", environment)
 		if findErr != nil && warn {
@@ -509,7 +398,7 @@ func hostMbxWritableDirectories(environment map[string]string, existingWritable 
 		if !filepath.IsAbs(path) {
 			continue
 		}
-		candidates = append(candidates, resolveUnixPathWithLookups(path, true))
+		candidates = append(candidates, resolveMbxPathWithLookups(path, true))
 	}
 	if configCandidate.ok {
 		for _, candidate := range candidates {

@@ -109,3 +109,19 @@ func TestWindowsIntegrationRegistrationsAreAvailable(t *testing.T) {
 		t.Fatalf("history MCP = %#v", got)
 	}
 }
+
+func TestWindowsMbxRootVolumes(t *testing.T) {
+	for _, tc := range []struct {
+		parent, child string
+		want          bool
+	}{
+		{`C:\cache`, `c:/cache/targets`, true},
+		{`C:\cache`, `D:\cache\targets`, false},
+		{`\\host\share\cache`, `//host/share/cache/targets`, true},
+		{`\\host\share\cache`, `\\host\other\cache\targets`, false},
+	} {
+		if got := rawLexicallyEnters(tc.parent, tc.child); got != tc.want {
+			t.Errorf("rawLexicallyEnters(%q, %q) = %t, want %t", tc.parent, tc.child, got, tc.want)
+		}
+	}
+}

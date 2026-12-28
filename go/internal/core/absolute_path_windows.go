@@ -25,8 +25,14 @@ func absolutePathWindows(path string) (string, error) {
 	return syscall.FullPath(path)
 }
 
-// resolveLinks is absolute with every symbolic link and junction in it
-// replaced by what it leads to, as realpath gives it.
+func resolveLinks(path string) (string, error) {
+	return ResolveWindowsLinks(path, nil)
+}
+
+// ResolveWindowsLinks resolves path as Canonicalize does. A caller checking
+// which directories controlled the result can collect each link followed,
+// including intermediate junctions absent from both the input and the result.
+// In that case an incomplete walk is an error.
 //
 // filepath.EvalSymlinks cannot do this on Windows. Go reports a junction as
 // irregular, not as a symbolic link, so EvalSymlinks does not resolve one,
@@ -40,12 +46,16 @@ func absolutePathWindows(path string) (string, error) {
 //
 // A relative path is resolved from the working directory, so the answer is
 // always absolute.
-func resolveLinks(path string) (string, error) {
+func ResolveWindowsLinks(path string, follow func(link string)) (string, error) {
 	absolute, err := AbsolutePath(path)
 	if err != nil {
 		return "", err
 	}
 	if strings.HasPrefix(absolute, `\\?\`) {
+		if follow != nil {
+			// EvalSymlinks does not expose its lookups on verbatim paths.
+			return "", &fs.PathError{Op: "canonicalize", Path: absolute, Err: fs.ErrInvalid}
+		}
 		return filepath.EvalSymlinks(absolute)
 	}
 	// The bound filepath.EvalSymlinks itself puts on a chain of links.
@@ -76,7 +86,10 @@ restart:
 		}
 		target, err := os.Readlink(candidate)
 		if err != nil {
-			// A reparse point with no target to read is no link.
+			// Readlink reports ENOENT for non-link reparse points.
+			if follow != nil && !errors.Is(err, syscall.ENOENT) {
+				return "", err
+			}
 			resolved = candidate
 			continue
 		}
@@ -89,6 +102,9 @@ restart:
 		}
 		if links++; links > maxLinks {
 			return "", &fs.PathError{Op: "canonicalize", Path: absolute, Err: errors.New("too many links")}
+		}
+		if follow != nil {
+			follow(candidate)
 		}
 		path = filepath.Join(append([]string{target}, names[index+1:]...)...)
 		goto restart

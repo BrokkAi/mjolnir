@@ -1191,7 +1191,8 @@ func LocalStoragePathsForEnv(environment map[string]string, includeDefault bool)
 	configDir, hasConfigDir := userConfigDirFromEnv(environment)
 	cacheDir, hasCacheDir := userCacheDirFromEnv(environment)
 	return localStoragePaths(configDir, hasConfigDir, cacheDir, hasCacheDir, func(name string) string {
-		return environment[name]
+		value, _ := core.LookupEnvironment(environment, name)
+		return value
 	}, includeDefault)
 }
 
@@ -1211,7 +1212,7 @@ func LocalStorageConfigPathForEnv(environment map[string]string) (string, bool) 
 // its configuration.
 func userConfigDirFromEnv(environment map[string]string) (string, bool) {
 	if runtime.GOOS == "windows" {
-		if appData := environment["APPDATA"]; filepath.IsAbs(appData) {
+		if appData, _ := core.LookupEnvironment(environment, "APPDATA"); filepath.IsAbs(appData) {
 			return appData, true
 		}
 		return "", false
@@ -1236,7 +1237,7 @@ func userConfigDirFromEnv(environment map[string]string) (string, bool) {
 // cache.
 func userCacheDirFromEnv(environment map[string]string) (string, bool) {
 	if runtime.GOOS == "windows" {
-		if localAppData := environment["LOCALAPPDATA"]; filepath.IsAbs(localAppData) {
+		if localAppData, _ := core.LookupEnvironment(environment, "LOCALAPPDATA"); filepath.IsAbs(localAppData) {
 			return localAppData, true
 		}
 		return "", false
