@@ -444,3 +444,65 @@ func TestGoCacheProbeDoesNotWaitToEnterHome(t *testing.T) {
 		}
 	}
 }
+
+func TestSuspendDrainSurvivesProgressWriteFailure(t *testing.T) {
+	if !core.InAProcessOfItsOwn(t) {
+		return
+	}
+	if err := core.OrphansBecomeSubreaper(); err != nil {
+		t.Fatal(err)
+	}
+	renames, release := core.HoldCalls(t, unix.SYS_RENAMEAT)
+	for _, phase := range []string{"publish", "clear"} {
+		t.Run(phase, func(t *testing.T) {
+			root := t.TempDir()
+			capture := core.SuspendCapture{Operation: "op", Checkout: t.TempDir()}
+			if phase == "clear" {
+				// The worker itself holds this checkout even after its child exits.
+				t.Chdir(capture.Checkout)
+			}
+			child := exec.CommandContext(t.Context(), "sleep", "60")
+			if err := core.SpawnChild(child); err != nil {
+				t.Fatal(err)
+			}
+			done := make(chan error, 1)
+			go func() {
+				done <- terminateSessionProcesses(root, "test-progress", &capture, drainLiveCheckout)
+			}()
+			if err := child.Wait(); err == nil {
+				t.Fatal("child finished without being stopped")
+			}
+			path := filepath.Join(root, core.WorkerSuspendProgress)
+			if phase == "clear" {
+				release(<-renames)
+			}
+			// Make just this atomic replacement fail, after the writer has
+			// staged the new record but before it replaces the old one.
+			call := <-renames
+			if phase == "clear" {
+				progress, ok, err := core.WorkerSuspendRead[core.SuspendProgress](root, core.WorkerSuspendProgress)
+				if err != nil || !ok || !slices.Equal(progress.RemainingPids, []uint32{uint32(child.Process.Pid)}) {
+					t.Fatalf("expected published child PID, got %+v, %v", progress, err)
+				}
+				if err := os.Remove(path); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := os.Mkdir(path, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			release(call)
+			err := <-done
+			if phase == "clear" {
+				if err == nil || !strings.Contains(err.Error(), "cannot prove these processes belong") {
+					t.Fatalf("expected checkout holder refusal, got %v", err)
+				}
+			} else if err != nil {
+				t.Fatalf("drain failed: %v", err)
+			}
+			if none, err := suspendNoChildren(); err != nil || !none {
+				t.Fatalf("drain left children: none=%v, err=%v", none, err)
+			}
+		})
+	}
+}

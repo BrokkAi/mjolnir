@@ -223,27 +223,16 @@ func watchSuspendWriters(root string, snapshot func() (core.SuspendProgress, err
 		defer close(done)
 		tick := time.NewTicker(workerStopKillWait)
 		defer tick.Stop()
-		var last core.SuspendProgress
-		var warned bool
+		var reporter suspendProgressReporter
 		for {
 			select {
 			case <-stop:
-				if last.Operation != "" {
-					if err := publishSuspendProgress(root, &last, core.SuspendProgress{Operation: last.Operation}); err != nil {
-						slog.Warn("clear suspend writer progress", "error", err)
-					}
-				}
+				reporter.report(root, core.SuspendProgress{Operation: reporter.last.Operation}, nil)
 				return
 			case <-tick.C:
 				progress, err := snapshot()
-				if err == nil && progress.Operation != "" {
-					progress.WaitingForWriters = true
-					err = publishSuspendProgress(root, &last, progress)
-				}
-				if err != nil && !warned {
-					slog.Warn("could not report suspend writer progress, will retry", "error", err)
-				}
-				warned = err != nil
+				progress.WaitingForWriters = true
+				reporter.report(root, progress, err)
 			}
 		}
 	}()
@@ -267,6 +256,22 @@ func (s *SuspendSignal) watchHarness(install *backgroundInstall) func() {
 }
 
 // Each phase owns the progress record until it hands off to the next.
+// Diagnostics must never interrupt a drain or its checkout holder check.
+type suspendProgressReporter struct {
+	last   core.SuspendProgress
+	warned bool
+}
+
+func (r *suspendProgressReporter) report(root string, next core.SuspendProgress, err error) {
+	if err == nil && next.Operation != "" {
+		err = publishSuspendProgress(root, &r.last, next)
+	}
+	if err != nil && !r.warned {
+		slog.Warn("could not report suspend progress", "error", err)
+	}
+	r.warned = err != nil
+}
+
 // Do not rewrite the file on every poll of the same processes.
 func publishSuspendProgress(root string, last *core.SuspendProgress, next core.SuspendProgress) error {
 	slices.Sort(next.RemainingPids)

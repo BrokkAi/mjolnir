@@ -179,7 +179,7 @@ func terminateSessionProcesses(root, sessionID string, capture *core.SuspendCapt
 }
 
 func drainWindowsSuspendJob(root string, capture *core.SuspendCapture, job *core.OwnedJob, owner *core.WorkerIdentity, cooperative bool) error {
-	last := core.SuspendProgress{Operation: capture.Operation}
+	reporter := suspendProgressReporter{last: core.SuspendProgress{Operation: capture.Operation}}
 	for {
 		ids, err := job.WorkerProcessIDs()
 		if err != nil {
@@ -221,9 +221,7 @@ func drainWindowsSuspendJob(root string, capture *core.SuspendCapture, job *core
 		}
 		if cooperative {
 			progress := core.SuspendProgress{Operation: capture.Operation, RemainingPids: survivors}
-			if err := publishSuspendProgress(root, &last, progress); err != nil {
-				return err
-			}
+			reporter.report(root, progress, nil)
 		}
 		if done {
 			return nil

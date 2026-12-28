@@ -153,7 +153,7 @@ func terminateSessionProcesses(root string, sessionID string, capture *core.Susp
 			return earlier.pid == entry.pid && earlier.start == entry.start
 		})
 	}
-	last := core.SuspendProgress{Operation: capture.Operation}
+	reporter := suspendProgressReporter{last: core.SuspendProgress{Operation: capture.Operation}}
 	for {
 		noChildren := true
 		if cooperative {
@@ -190,9 +190,7 @@ func terminateSessionProcesses(root string, sessionID string, capture *core.Susp
 			}
 		}
 		if cooperative {
-			if err := publishSuspendProgress(root, &last, progress); err != nil {
-				return err
-			}
+			reporter.report(root, progress, nil)
 		}
 		if noChildren && len(progress.RemainingPids) == 0 {
 			break
