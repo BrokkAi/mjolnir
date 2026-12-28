@@ -744,6 +744,13 @@ func (r *RuntimeState) startResumeSessionInner(ctx context.Context, request clie
 					return nil, err
 				}
 			}
+			if route == resumeRestore && effectiveTarget != "" {
+				if _, err := blocking(ctx, func() (struct{}, error) {
+					return struct{}{}, store.Ec2PlacementRefusal(checked.Config.Ec2TargetOperation(effectiveTarget), effectiveTarget)
+				}); err != nil {
+					return nil, err
+				}
+			}
 			if route == resumeAlreadyRunning {
 				accept()
 				if !fromAutoSuspended {
