@@ -7669,14 +7669,14 @@
         "internal/chat/chat_events.go"
       ]
     },
-    "Could not read launch notices: %s": {
-      "in": [
-        "internal/cli/main.go"
-      ]
-    },
     "Could not read notification message: %s": {
       "in": [
         "internal/cli/dashboard_io.go"
+      ]
+    },
+    "Could not read session notices: %s": {
+      "in": [
+        "internal/cli/main.go"
       ]
     },
     "Could not read the Git identity on this host: %s": {
