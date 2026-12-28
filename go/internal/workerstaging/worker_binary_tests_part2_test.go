@@ -420,10 +420,52 @@ func TestCancelledCallerDoesNotWaitForAnotherWorkerDownload(t *testing.T) {
 }
 
 func TestWarmURLPinRejectsCorruptionWithValidStamp(t *testing.T) {
+	withCorruptURLPin(t, func(_ WorkerBinarySourceKey, remote WorkerBinaryAvailabilityRemote, _ string) {
+		_, err := DownloadWorker(t.Context(), remote.URL, remote.SHA256, remote.Triple)
+		requireErrorContains(t, err, "does not match")
+	})
+}
+
+func TestWarmURLLatePinRejectsCorruptionAndAllowsLocalWorker(t *testing.T) {
+	withCorruptURLPin(t, func(key WorkerBinarySourceKey, _ WorkerBinaryAvailabilityRemote, _ string) {
+		_, err := resolveWorkerSource(t.Context(), key.Arch, key.Requirement, true)
+		requireErrorContains(t, err, "does not match")
+		if pin := PinnedWorkerBinarySources.Get().Entries[key].Availability; pin != nil {
+			t.Fatalf("pinned corrupt URL source %v", pin)
+		}
+		local := filepath.Join(t.TempDir(), "worker")
+		data := []byte(core.WorkerBuildStamp())
+		writeFixture(t, local, data)
+		t.Setenv("MJ_WORKER_BINARY", local)
+		got, err := resolveWorkerSource(t.Context(), key.Arch, key.Requirement, true)
+		want := filepath.Join(core.CurrentDataLayout().PinnedWorkersDir(), fmt.Sprintf("%x", sha256.Sum256(data)), pinnedWorkerFileName())
+		pin := PinnedWorkerBinarySources.Get().Entries[key].Availability
+		if source, ok := got.(WorkerBinaryAvailabilityLocal); err != nil || !ok || source.Path != want || pin != got {
+			t.Fatalf("expected local pin %s, got %v pin=%v err=%v", want, got, pin, err)
+		}
+	})
+}
+
+func TestWarmURLLatePinAcceptsColdURLAfterCollection(t *testing.T) {
+	withCorruptURLPin(t, func(key WorkerBinarySourceKey, remote WorkerBinaryAvailabilityRemote, path string) {
+		if err := os.Remove(path); err != nil {
+			t.Fatal(err)
+		}
+		got, err := resolveWorkerSource(t.Context(), key.Arch, key.Requirement, true)
+		pin := PinnedWorkerBinarySources.Get().Entries[key].Availability
+		if err != nil || got != remote || pin != remote {
+			t.Fatalf("expected cold URL pin %v, got %v pin=%v err=%v", remote, got, pin, err)
+		}
+	})
+}
+
+func withCorruptURLPin(t *testing.T, check func(WorkerBinarySourceKey, WorkerBinaryAvailabilityRemote, string)) {
+	t.Helper()
 	const child = "MJ_CORRUPT_URL_PIN_CHILD"
 	if os.Getenv(child) == "" {
 		targets.NewIsolatedTest(targets.TestName(testsModule, t.Name())).
-			IsolatedStore(t.TempDir()).Env(child, "1").Run(t)
+			IsolatedStore(t.TempDir()).Env(child, "1").
+			EnvRemove("MJ_WORKER_BINARY").EnvRemove("MJ_WORKER_DIR").Run(t)
 		return
 	}
 	original := []byte("original worker bytes" + core.WorkerBuildStamp())
@@ -436,13 +478,16 @@ func TestWarmURLPinRejectsCorruptionWithValidStamp(t *testing.T) {
 	snapshot := WorkerBinarySourceSnapshotCapture(cache, func(string, WorkerBinaryRequirement) (WorkerBinaryAvailability, error) {
 		return remote, nil
 	})
-	_, err := snapshot.Resolve("x86_64", WorkerBinaryRequirementWindows)
+	key := WorkerBinarySourceKey{"x86_64", WorkerBinaryRequirementWindows}
+	_, err := snapshot.Resolve(key.Arch, key.Requirement)
 	requireErrorContains(t, err, "does not match")
 	if remoteWorkerVerified(cache, digest) {
 		t.Fatal("corrupted artifact was memoized as verified")
 	}
-	_, err = DownloadWorker(context.Background(), remote.URL, digest, remote.Triple)
-	requireErrorContains(t, err, "does not match")
+	PinnedWorkerBinarySources.Set(snapshot)
+	t.Setenv("MJ_WORKER_URL", remote.URL)
+	t.Setenv("MJ_WORKER_SHA256", remote.SHA256)
+	check(key, remote, path)
 }
 
 // digestExecutor answers every command with installedLine, as a target's

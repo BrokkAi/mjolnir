@@ -371,14 +371,7 @@ func WorkerBinarySourceSnapshotCapture(cacheRoot string, resolve func(arch strin
 	}
 	for index := range remotePins {
 		group.Go(func() {
-			digest := remotePins[index].digest
-			path := remoteWorkerKey(cacheRoot, digest)
-			if ValidateWorkerSHA256(digest) == nil && isFile(path) {
-				remotePins[index].err = verifyCachedWorker(path, digest)
-				if remotePins[index].err == nil {
-					rememberVerifiedRemoteWorker(cacheRoot, digest)
-				}
-			}
+			remotePins[index].err = verifyWarmRemoteWorker(cacheRoot, remotePins[index].digest)
 		})
 	}
 
@@ -1360,6 +1353,15 @@ func resolveWorkerSource(ctx context.Context, arch string, requirement WorkerBin
 		resolved = local
 	}
 	if empty {
+		if remote, ok := resolved.(WorkerBinaryAvailabilityRemote); ok {
+			// Startup's rule: a URL whose cached bytes fail is not pinned.
+			if err := verifyWarmRemoteWorker(cacheRoot, strings.ToLower(remote.SHA256)); err != nil {
+				if winner, ok := published(); ok {
+					return winner, nil
+				}
+				return nil, err
+			}
+		}
 		if _, filled := PinnedWorkerBinarySources.fill(key, resolved); !filled {
 			// An unusable winner gets this call's replacement.
 			if winner, ok := published(); ok {

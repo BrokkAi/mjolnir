@@ -495,6 +495,21 @@ func rememberVerifiedRemoteWorker(root, digest string) {
 	verifiedRemoteWorkers.Store(remoteWorkerKey(root, digest), struct{}{})
 }
 
+// verifyWarmRemoteWorker is the pinning rule for a URL source: bytes already
+// cached under its digest must match it, and a match is remembered. A cold
+// URL is accepted; it is downloaded and verified when first needed.
+func verifyWarmRemoteWorker(root, digest string) error {
+	path := remoteWorkerKey(root, digest)
+	if ValidateWorkerSHA256(digest) != nil || !isFile(path) {
+		return nil
+	}
+	if err := verifyCachedWorker(path, digest); err != nil {
+		return err
+	}
+	rememberVerifiedRemoteWorker(root, digest)
+	return nil
+}
+
 func DownloadWorker(ctx context.Context, url, expectedSHA256, triple string) (string, error) {
 	if err := ctx.Err(); err != nil {
 		return "", err
