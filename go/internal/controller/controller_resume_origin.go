@@ -310,7 +310,7 @@ func deferredMailCommandsFromMailboxBody(mailbox *core.CanonicalMailbox) []struc
 	return commands
 }
 
-func restoreArchiveProjectionBody(ctx context.Context, sessionID string, canonicalSession *core.CanonicalSessionSnapshot, projectionBuild *core.JoinHandle[async.Result[core.MaterializedSession]], discardQueuedPrompts bool, preserveMoveQueue bool, mirrorMailbox *struct {
+func restoreArchiveProjectionBody(ctx context.Context, sessionID string, canonicalSession *core.CanonicalSessionSnapshot, projectionBuild *core.JoinHandle[async.Result[core.MaterializedSession]], queuePolicy checkpoint.QueueRestorePolicy, preserveMoveQueue bool, mirrorMailbox *struct {
 	V0 core.CanonicalMailbox
 	V1 uint64
 }, mirrorResults mirrorProjectedResults) error {
@@ -320,21 +320,27 @@ func restoreArchiveProjectionBody(ctx context.Context, sessionID string, canonic
 	} else if canonicalSession.Mailbox != nil {
 		mirror = &store.MirrorMailboxSeed{Mailbox: canonicalSession.Mailbox, Ordinal: canonicalSession.EventFrontier}
 	}
+	prompts, hold := queuePolicy.RestoredQueue(canonicalSession)
+	var queue *[]core.MaterializedQueuedPrompt
+	if preserveMoveQueue {
+		// The Move keeps ownership of its full queue until admission.
+		if mirrorMailbox != nil {
+			full := transcript.MaterializedQueuedPromptsFromCanonical(canonicalSession.QueuedPrompts)
+			queue = &full
+		}
+	} else if queuePolicy != checkpoint.QueueRestorePolicyRestore || mirrorMailbox != nil || hold != nil {
+		selected := transcript.MaterializedQueuedPromptsFromCanonical(prompts)
+		queue = &selected
+	}
 	build := projectionBuild
 	if build == nil {
-		var queue *[]core.MaterializedQueuedPrompt
-		if discardQueuedPrompts && !preserveMoveQueue {
-			queue = &[]core.MaterializedQueuedPrompt{}
-		} else if mirrorMailbox != nil {
-			prompts := transcript.MaterializedQueuedPromptsFromCanonical(canonicalSession.QueuedPrompts)
-			queue = &prompts
-		}
 		advanced, err := store.AdvanceProjectionGenerationIfFrontierWithMirror(
 			sessionID,
 			canonicalSession.EventFrontier,
 			canonicalSession.EventFrontierDigest,
 			queue,
 			mirror,
+			hold.Operation(),
 		)
 		if err != nil {
 			return err
@@ -360,11 +366,11 @@ func restoreArchiveProjectionBody(ctx context.Context, sessionID string, canonic
 		return fmt.Errorf("rebuild the restored projection: %w", joined.Err)
 	}
 	restoredProjection := joined.Value
-	if discardQueuedPrompts && !preserveMoveQueue {
-		restoredProjection.QueuedPrompts = []core.MaterializedQueuedPrompt{}
+	if queue != nil {
+		restoredProjection.QueuedPrompts = *queue
 	}
 	preserveQueueInStore := preserveMoveQueue && mirrorMailbox == nil
-	return store.SaveRestoredMaterializedSession(&restoredProjection, preserveQueueInStore, mirror)
+	return store.SaveRestoredMaterializedSession(&restoredProjection, preserveQueueInStore, mirror, hold.Operation())
 }
 
 func rawConversionPreviewForBody(session *core.SessionRecord, checkout core.Checkout, config *core.Config, executor core.CommandExecutor) (core.RawConversionPreview, error) {
