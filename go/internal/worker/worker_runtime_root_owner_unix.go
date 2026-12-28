@@ -9,6 +9,7 @@ package worker
 import (
 	"errors"
 	"fmt"
+	"net"
 	"os"
 	"path/filepath"
 	"syscall"
@@ -16,6 +17,42 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"golang.org/x/sys/unix"
 )
+
+// LegacyControlSocketLive checks for workers that predate worker.lock.
+// The daemon must never switch its working directory to reach a long socket.
+func LegacyControlSocketLive(root string) (bool, error) {
+	path := filepath.Join(root, "control.sock")
+	info, err := os.Lstat(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	if info.Mode()&os.ModeSocket == 0 {
+		return false, fmt.Errorf("expected a control socket at %s", path)
+	}
+	if len(path) > core.UnixSocketPathLimit() {
+		return probeLongControlSocket(path)
+	}
+	return dialLegacyControlSocket(path)
+}
+
+func dialLegacyControlSocket(path string) (bool, error) {
+	conn, err := net.DialUnix("unix", nil, &net.UnixAddr{Name: path, Net: "unix"})
+	if err != nil {
+		if legacyControlSocketStale(err) {
+			return false, nil
+		}
+		return false, err
+	}
+	_ = conn.Close()
+	return true, nil
+}
+
+func legacyControlSocketStale(err error) bool {
+	return errors.Is(err, os.ErrNotExist) || errors.Is(err, unix.ECONNREFUSED)
+}
 
 // rootOwnerTryLock takes file's lock without waiting; false when another
 // open file description holds a conflicting one.
