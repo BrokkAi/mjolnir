@@ -294,6 +294,9 @@ func TestRepositoryPreflightChecksIndependentSourcesConcurrentlyAndReceiptsAreSc
 	skipWhenUnported(t, func() {
 		barrier := newTestBarrier(2)
 		executor := &ctlTestExecutor{execute: func(command *core.CommandSpec) (core.CommandOutput, error) {
+			if command.Purpose == "list checkpoint source refs" {
+				return core.CommandOutput{Stdout: []byte(strings.Repeat("a", 40) + "\trefs/heads/main\n" + strings.Repeat("b", 40) + "\trefs/heads/topic\n")}, nil
+			}
 			if command.Purpose == "check checkpoint base commit" {
 				barrier.wait()
 			}
@@ -404,8 +407,7 @@ func TestRepositoryPreflightTokenFollowsActualFetch(t *testing.T) {
 				if cmd.Purpose == "list checkpoint source commits" {
 					return core.CommandOutput{Stdout: []byte(strings.Repeat("a", 40) + "\n")}, nil
 				}
-				if cmd.Purpose == "check checkpoint base commit" {
-					fetches.Add(1)
+				if cmd.Purpose == "check checkpoint base commit" || cmd.Purpose == "list checkpoint source refs" {
 					url := tc.accepted
 					if tc.legacy {
 						url = https
@@ -421,6 +423,10 @@ func TestRepositoryPreflightTokenFollowsActualFetch(t *testing.T) {
 					} else if _, ok := cmd.Env["GH_TOKEN"]; ok || slices.Contains(cmd.Args, config[1]) {
 						t.Error("credentials sent to SSH")
 					}
+					if cmd.Purpose == "list checkpoint source refs" {
+						return core.CommandOutput{Stdout: []byte(strings.Repeat("a", 40) + "\trefs/heads/main\n")}, nil
+					}
+					fetches.Add(1)
 				}
 				return core.CommandOutput{}, nil
 			}}
@@ -457,15 +463,15 @@ func TestRepositoryPreflightReportsRedactedFetchFailure(t *testing.T) {
 		return &token, nil
 	}
 	executor := &ctlTestExecutor{execute: func(cmd *core.CommandSpec) (core.CommandOutput, error) {
-		if cmd.Purpose == "check checkpoint base commit" {
+		if cmd.Purpose == "check checkpoint base commit" || cmd.Purpose == "list checkpoint source refs" {
 			if cmd.Env["GH_TOKEN"] != token {
 				t.Fatal("missing credentials")
 			}
-			if slices.Contains(cmd.Args, "ls-remote") {
+			if cmd.Purpose == "list checkpoint source refs" {
 				return core.CommandOutput{Stdout: []byte(archived.Metadata.HeadCommit + "\tHEAD\n")}, nil
 			}
-			if !slices.Contains(cmd.Args, "HEAD:refs/remotes/origin/HEAD") {
-				return core.CommandOutput{}, nil
+			if input, ok := cmd.SensitiveStdin(); !ok || string(input) != "HEAD:refs/mj-preflight/tips/0\n" {
+				t.Fatalf("unexpected HEAD fetch input %q", input)
 			}
 			return core.CommandOutput{Status: 128, Stderr: []byte(stderr)}, nil
 		}

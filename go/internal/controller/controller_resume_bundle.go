@@ -9,6 +9,7 @@
 package controller
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"os"
@@ -36,7 +37,7 @@ func checkpointBundleImportCommand(repository string, bundle string) core.Comman
 	return command
 }
 
-// fetchUsesGithubToken is whether fetchSourceHistory authenticates with a
+// fetchUsesGithubToken is whether prepareSourceProbe authenticates with a
 // GitHub token. An accepted network source does when it is GitHub over
 // HTTPS; SSH keeps its own authentication. Without one, a local repository
 // is read by its path, and a configured github.com source is fetched over
@@ -53,16 +54,15 @@ func fetchUsesGithubToken(repository *core.ProjectRepository, accepted *core.Net
 }
 
 // A probe keeps the checkout's transport settings (#3131) and one token
-// for all requests, including a separate HEAD if the clone needs it.
+// for the listing and all fetches.
 type checkpointSourceProbe struct {
-	executor      core.CommandExecutor
-	prepared      core.CheckoutSource
-	source, label string
-	token         *string
+	executor                core.CommandExecutor
+	prepared                core.CheckoutSource
+	source, label, checkout string
+	token                   *string
 }
 
-// fetchSourceHistory starts with the branches and tags of a fresh clone.
-func fetchSourceHistory(executor core.CommandExecutor, repository string, configured *core.ProjectRepository, acceptedSource *core.NetworkGitSource, githubToken core.GithubTokenSource) (*checkpointSourceProbe, error) {
+func prepareSourceProbe(executor core.CommandExecutor, configured *core.ProjectRepository, acceptedSource *core.NetworkGitSource, githubToken core.GithubTokenSource) (*checkpointSourceProbe, error) {
 	var token *string
 	if fetchUsesGithubToken(configured, acceptedSource) {
 		var err error
@@ -98,29 +98,37 @@ func fetchSourceHistory(executor core.CommandExecutor, repository string, config
 			source = expanded
 		}
 	}
-	prepared, err := core.ScratchCheckoutSource(executor, checkout, repository, source)
-	if err != nil {
-		return nil, err
-	}
-	probe := &checkpointSourceProbe{
-		executor: executor, prepared: prepared, source: source, label: configured.SourceLabel(), token: token,
-	}
-	return probe, probe.fetch("refs/heads/*:refs/remotes/origin/*", "refs/tags/*:refs/tags/*")
+	return &checkpointSourceProbe{
+		executor: executor, checkout: checkout, source: source, label: configured.SourceLabel(), token: token,
+	}, nil
 }
 
-func (p *checkpointSourceProbe) run(args ...string) ([]byte, error) {
+func (p *checkpointSourceProbe) useScratch(repository string) error {
+	prepared, err := core.ScratchCheckoutSource(p.executor, p.checkout, repository, p.source)
+	if err != nil {
+		return err
+	}
+	p.prepared = prepared
+	return nil
+}
+
+func (p *checkpointSourceProbe) run(purpose string, refspecs []string, args ...string) ([]byte, error) {
 	var arguments []string
 	if p.token != nil {
 		arguments = append(arguments, core.GithubTokenCredentialConfig()...)
 	}
 	arguments = append(arguments, p.prepared.Args...)
 	arguments = append(arguments, args...)
-	command := core.NewCommandSpec("git", arguments).WithPurpose("check checkpoint base commit")
+	command := core.NewCommandSpec("git", arguments).WithPurpose(purpose)
 	if err := core.UnattendedNetworkGit(&command, p.executor); err != nil {
 		return nil, err
 	}
 	if p.token != nil {
 		command.Env["GH_TOKEN"] = *p.token
+	}
+	if len(refspecs) > 0 {
+		// A bundle can require more tips than fit on the command line.
+		command = command.WithSensitiveStdin([]byte(strings.Join(refspecs, "\n") + "\n"))
 	}
 	output, err := p.executor.Execute(&command)
 	if err != nil {
@@ -142,30 +150,54 @@ func (p *checkpointSourceProbe) run(args ...string) ([]byte, error) {
 	return output.Stdout, nil
 }
 
-func (p *checkpointSourceProbe) fetch(refspecs ...string) error {
-	// Keep the source's shallow boundary. Servers may support omitting
-	// blobs but refuse tree filters.
-	args := []string{
-		"fetch", "--quiet", "--no-tags", "--filter=blob:none", "--update-shallow",
-		"--refmap=", "--no-recurse-submodules", "--", p.prepared.Address,
-	}
-	_, err := p.run(append(args, refspecs...)...)
-	return err
-}
-
-// A clone also gets HEAD when it is detached or its branch is hidden.
-// Fetching HEAD unconditionally would fail on an unborn branch.
-func (p *checkpointSourceProbe) fetchExtraHead() (bool, error) {
-	out, err := p.run("ls-remote", "--", p.prepared.Address, "HEAD")
-	if err != nil {
-		return false, err
-	}
-	for _, line := range rustLines(string(out)) {
-		if oid, ok := strings.CutSuffix(line, "\tHEAD"); ok && core.IsObjectID(oid) {
-			return true, p.fetch("HEAD:refs/remotes/origin/HEAD")
+// tipRefspecs selects a depth-one fetch only when every prerequisite
+// has an advertised name. Never ask the server for an interior object ID.
+func tipRefspecs(required []string, tips map[string]string) []string {
+	var specs []string
+	seen := make(map[string]bool)
+	for _, oid := range required {
+		name := tips[oid]
+		if name == "" {
+			return nil
+		}
+		if !seen[name] {
+			seen[name] = true
+			specs = append(specs, name+":refs/mj-preflight/tips/"+strconv.Itoa(len(specs)))
 		}
 	}
-	return false, nil
+	return specs
+}
+
+func (p *checkpointSourceProbe) fetchAndCheck(repository string, required, refspecs []string, shallow bool) (string, bool, error) {
+	args := []string{"fetch", "--quiet", "--no-tags", "--filter=blob:none", "--refmap=", "--no-recurse-submodules"}
+	if shallow {
+		args = append(args, "--depth=1")
+	} else {
+		args = append(args, "--update-shallow")
+	}
+	args = append(args, "--stdin", "--", p.prepared.Address)
+	if _, err := p.run("check checkpoint base commit", refspecs, args...); err != nil {
+		return "", false, err
+	}
+	list := storedObjectsGit(core.ManagedWorktreeTargetLocal{}, repository,
+		[]string{"rev-list", "--all"}, "list checkpoint source commits")
+	history, err := checkedPreflightGit(p.executor, list)
+	if err != nil {
+		return "", false, err
+	}
+	missing := make(map[string]bool, len(required))
+	for _, commit := range required {
+		missing[commit] = true
+	}
+	for line := range bytes.Lines(history.Stdout) {
+		delete(missing, string(bytes.TrimSpace(line)))
+	}
+	for _, commit := range required {
+		if missing[commit] {
+			return commit, true, nil
+		}
+	}
+	return "", false, nil
 }
 
 func checkedPreflightGit(executor core.CommandExecutor, command core.CommandSpec) (core.CommandOutput, error) {

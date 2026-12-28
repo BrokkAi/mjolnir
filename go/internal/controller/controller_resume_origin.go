@@ -8,7 +8,6 @@
 package controller
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -423,10 +422,15 @@ func checkpointSourceMissingCommitBody(configured *core.ProjectRepository, accep
 			slog.Warn("could not remove the repository source preflight", "path", staging, "error", err.Error())
 		}
 	}()
-	repository := filepath.Join(staging, "repository.git")
-	initialize := core.NewCommandSpec("git", []string{"init", "--bare", "--quiet", repository}).
-		WithPurpose("initialize repository source preflight")
-	if _, err := checkedPreflightGit(executor, initialize); err != nil {
+	initialize := func(name string) (string, error) {
+		repository := filepath.Join(staging, name)
+		command := core.NewCommandSpec("git", []string{"init", "--bare", "--quiet", repository}).
+			WithPurpose("initialize repository source preflight")
+		_, err := checkedPreflightGit(executor, command)
+		return repository, err
+	}
+	repository, err := initialize("repository.git")
+	if err != nil {
 		return "", false, err
 	}
 	required, err := checkpoint.CheckpointBundlePrerequisites(archived)
@@ -447,45 +451,44 @@ func checkpointSourceMissingCommitBody(configured *core.ProjectRepository, accep
 		}
 		return "", false, nil
 	}
-	// A bundle restore needs the prerequisites in the clone's history.
-	// A direct fetch by ID can reject an ancestor or serve an object
-	// left behind by a force-push. Walk only the refs we just fetched.
-	probe, err := fetchSourceHistory(executor, repository, configured, acceptedSource, githubToken)
+	probe, err := prepareSourceProbe(executor, configured, acceptedSource, githubToken)
 	if err != nil {
 		return "", false, err
 	}
-	missing := make(map[string]bool, len(required))
-	for _, commit := range required {
-		missing[commit] = true
+	if err := probe.useScratch(repository); err != nil {
+		return "", false, err
 	}
-	checkHistory := func() error {
-		list := storedObjectsGit(core.ManagedWorktreeTargetLocal{}, repository,
-			[]string{"rev-list", "--all"}, "list checkpoint source commits")
-		history, err := checkedPreflightGit(executor, list)
+	out, err := probe.run("list checkpoint source refs", nil, "ls-remote", "--", probe.prepared.Address, "HEAD", "refs/heads/*", "refs/tags/*")
+	if err != nil {
+		return "", false, err
+	}
+	tips, head := core.AdvertisedGitTips(string(out))
+	if head != "" && tips[head] == "" {
+		tips[head] = "HEAD"
+	}
+	if len(tips) == 0 {
+		return required[0], true, nil
+	}
+	// Limit the transfer even on servers that ignore object filters.
+	if specs := tipRefspecs(required, tips); len(specs) > 0 {
+		if _, missing, err := probe.fetchAndCheck(repository, required, specs, true); err != nil || !missing {
+			return "", false, err
+		}
+		// A tip moved after the listing. Start over without the depth-one
+		// shallow boundary so the full walk can see its ancestors.
+		repository, err = initialize("history.git")
 		if err != nil {
-			return err
+			return "", false, err
 		}
-		for line := range bytes.Lines(history.Stdout) {
-			delete(missing, string(bytes.TrimSpace(line)))
-		}
-		return nil
-	}
-	if err := checkHistory(); err != nil || len(missing) == 0 {
-		return "", false, err
-	}
-	fetched, err := probe.fetchExtraHead()
-	if err != nil {
-		return "", false, err
-	}
-	if fetched {
-		if err := checkHistory(); err != nil {
+		if err := probe.useScratch(repository); err != nil {
 			return "", false, err
 		}
 	}
-	for _, commit := range required {
-		if missing[commit] {
-			return commit, true, nil
-		}
+	// A clone also gets an advertised HEAD when detached or hidden.
+	// Keep it outside the namespace of branches such as HEAD/topic.
+	specs := []string{"refs/heads/*:refs/mj-preflight/branches/*", "refs/tags/*:refs/mj-preflight/tags/*"}
+	if head != "" {
+		specs = append(specs, "HEAD:refs/mj-preflight/head")
 	}
-	return "", false, nil
+	return probe.fetchAndCheck(repository, required, specs, false)
 }

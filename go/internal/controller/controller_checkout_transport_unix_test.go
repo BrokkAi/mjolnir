@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/BrokkAi/mjolnir/go/internal/checkpoint"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 )
@@ -84,13 +85,16 @@ func TestCheckpointBaseCheckUsesTheCheckoutsTransportConfiguration(t *testing.T)
 	for _, mode := range []string{"local", "gitdir", "onbranch"} {
 		t.Run(mode, func(t *testing.T) {
 			checkout, accepted, head, next := transportOnlyCheckout(t, mode)
-			preflight := filepath.Join(t.TempDir(), "repository.git")
-			store.TestGit(filepath.Dir(preflight), []string{"init", "-q", "--bare", preflight})
+			tip := strings.Repeat("a", 40)
+			archived := checkpoint.CheckpointRepositoryBundle{
+				Metadata:        core.RepositoryMetadata{HeadCommit: tip},
+				CommittedBundle: []byte("# v2 git bundle\n-" + head + " main\n-" + next + " topic\n" + tip + " HEAD\n\nPACKnot-read"),
+			}
 			before := checkoutDigest(t, checkout)
-			_, err := fetchSourceHistory(core.ProcessExecutor{}, preflight, &core.ProjectRepository{Local: &checkout}, &core.NetworkGitSource{FetchURL: accepted}, nil)
+			missing, found, err := checkpointSourceMissingCommit(&core.ProjectRepository{Local: &checkout}, &core.NetworkGitSource{FetchURL: accepted}, &archived, core.ProcessExecutor{}, core.FixedGithubToken(nil))
 			requireNoError(t, err)
-			for _, commit := range []string{head, next} {
-				store.TestGit(preflight, []string{"cat-file", "-e", commit + "^{commit}"})
+			if found {
+				t.Fatalf("missing commit %s", missing)
 			}
 			if checkoutDigest(t, checkout) != before {
 				t.Fatal("the base check changed the checkout")

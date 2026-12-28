@@ -56,6 +56,9 @@ func TestRepairingAnAcceptedSourcePreservesRepositoryIdsAndLayoutAcrossReload(t 
 	session := store.CheckpointTestSession(id)
 	session.State = core.SessionStateStopped
 	sourceExists := &ctlTestExecutor{execute: func(cmd *core.CommandSpec) (core.CommandOutput, error) {
+		if cmd.Purpose == "list checkpoint source refs" {
+			return core.CommandOutput{Stdout: []byte(NetworkCheckpointRepository(id).Metadata.HeadCommit + "\trefs/heads/main\n")}, nil
+		}
 		if cmd.Purpose == "list checkpoint source commits" {
 			return core.CommandOutput{Stdout: []byte(NetworkCheckpointRepository(id).Metadata.HeadCommit + "\n")}, nil
 		}
@@ -261,6 +264,9 @@ func TestRepositoryPreflightChecksDeclaredBoundaryWithoutImportingDeltaBundle(t 
 				return output, nil
 			}
 			commands = append(commands, *command)
+			if command.Purpose == "list checkpoint source refs" {
+				return core.CommandOutput{Stdout: []byte(prerequisite + "\trefs/heads/main\n")}, nil
+			}
 			if command.Purpose == "list checkpoint source commits" {
 				return core.CommandOutput{Stdout: []byte(prerequisite + "\n")}, nil
 			}
@@ -274,14 +280,20 @@ func TestRepositoryPreflightChecksDeclaredBoundaryWithoutImportingDeltaBundle(t 
 			t.Fatalf("missing commit %s", missing)
 		}
 
-		if len(commands) != 3 {
+		if len(commands) != 4 {
 			t.Fatalf("commands: %#v", commands)
 		}
-		purposes := []string{commands[0].Purpose, commands[1].Purpose, commands[2].Purpose}
-		if !reflect.DeepEqual(purposes, []string{"initialize repository source preflight", "check checkpoint base commit", "list checkpoint source commits"}) {
+		purposes := []string{commands[0].Purpose, commands[1].Purpose, commands[2].Purpose, commands[3].Purpose}
+		if !reflect.DeepEqual(purposes, []string{"initialize repository source preflight", "list checkpoint source refs", "check checkpoint base commit", "list checkpoint source commits"}) {
 			t.Fatalf("purposes = %q", purposes)
 		}
-		sourceCheck := &commands[1]
+		listing, sourceCheck := &commands[1], &commands[2]
+		if !reflect.DeepEqual(listing.Env, sourceCheck.Env) {
+			t.Fatal("listing and fetch environments differ")
+		}
+		if args := listing.Args; len(args) < 6 || !slices.Equal(args[len(args)-6:], []string{"ls-remote", "--", sourceCheck.Args[len(sourceCheck.Args)-1], "HEAD", "refs/heads/*", "refs/tags/*"}) {
+			t.Fatalf("listing arguments = %q", args)
+		}
 		// Ask real Git which helper answers under the check's own configuration.
 		// A host that rewrites github.com to a mirror makes Git ask about the
 		// mirror; the token must reach only GitHub, and the host's helper must
@@ -332,10 +344,11 @@ func TestRepositoryPreflightChecksDeclaredBoundaryWithoutImportingDeltaBundle(t 
 		if got := sourceCheck.Env["GIT_TERMINAL_PROMPT"]; got != "0" {
 			t.Fatalf("GIT_TERMINAL_PROMPT = %q", got)
 		}
-		if !slices.Equal(sourceCheck.Args[len(sourceCheck.Args)-2:], []string{"refs/heads/*:refs/remotes/origin/*", "refs/tags/*:refs/tags/*"}) {
-			t.Fatalf("fetch arguments = %q", sourceCheck.Args)
+		input, ok := sourceCheck.SensitiveStdin()
+		if !ok || !slices.Contains(sourceCheck.Args, "--stdin") || !slices.Contains(sourceCheck.Args, "--depth=1") || string(input) != "refs/heads/main:refs/mj-preflight/tips/0\n" {
+			t.Fatalf("fetch arguments = %q, input = %q", sourceCheck.Args, input)
 		}
-		if args := commands[2].Args; !slices.Equal(args[len(args)-2:], []string{"rev-list", "--all"}) {
+		if args := commands[3].Args; !slices.Equal(args[len(args)-2:], []string{"rev-list", "--all"}) {
 			t.Fatalf("list arguments = %q", args)
 		}
 		for _, argument := range sourceCheck.Args {
@@ -495,6 +508,8 @@ func TestResumeOriginRepairOmitsCredentials(t *testing.T) {
 		inCheckout := len(cmd.Args) >= 2 && cmd.Args[0] == "-C" && cmd.Args[1] == dir
 		getURL := slices.Contains(cmd.Args, "--get-url")
 		switch {
+		case cmd.Purpose == "list checkpoint source refs":
+			return core.CommandOutput{Stdout: []byte(NetworkCheckpointRepository(session.ID).Metadata.HeadCommit + "\trefs/heads/main\n")}, nil
 		case cmd.Purpose == "list checkpoint source commits":
 			return core.CommandOutput{Stdout: []byte(NetworkCheckpointRepository(session.ID).Metadata.HeadCommit + "\n")}, nil
 		case slices.Contains(cmd.Args, "fetch") || slices.Contains(cmd.Args, "ls-remote") && !getURL:
@@ -555,6 +570,11 @@ func TestRepositoryPreflightMatchesDeltaRestore(t *testing.T) {
 		{"detached with branch", "2", false},
 		{"hidden HEAD branch", "2", false},
 		{"tag only", "2", false},
+		{"annotated tag only v0", "0", false},
+		{"annotated tag only v2", "2", false},
+		{"detached with HEAD topic", "2", false},
+		{"deleted blob", "2", false},
+		{"moving tip", "2", false},
 		{"tree filter denied", "2", false},
 		{"reset", "2", true},
 		{"pull", "2", true},
@@ -571,7 +591,17 @@ func TestRepositoryPreflightMatchesDeltaRestore(t *testing.T) {
 			git := func(args ...string) string { return repairGit(t, source, args...) }
 			git("config", "user.name", "Test")
 			git("config", "user.email", "test@example.test")
+			var blob string
+			if tc.name == "deleted blob" {
+				git("config", "uploadpack.allowFilter", "false")
+				requireNoError(t, os.WriteFile(filepath.Join(source, "old"), make([]byte, 2<<20), 0600))
+				git("add", "old")
+				blob = git("rev-parse", ":old")
+			}
 			git("commit", "--allow-empty", "-qm", "root")
+			if blob != "" {
+				git("rm", "old")
+			}
 			git("commit", "--allow-empty", "-qm", "base")
 			base := git("rev-parse", "HEAD")
 			git("commit", "--allow-empty", "-qm", "session")
@@ -587,17 +617,25 @@ func TestRepositoryPreflightMatchesDeltaRestore(t *testing.T) {
 			git("reset", "--hard", base)
 			fileURL := func(path string) string { return "file:///" + strings.TrimPrefix(filepath.ToSlash(path), "/") }
 			switch tc.name {
-			case "detached", "detached with branch":
+			case "deleted blob", "moving tip":
+			case "detached", "detached with branch", "detached with HEAD topic":
 				git("checkout", "--detach", base)
 				git("branch", "-D", "main")
 				if tc.name == "detached with branch" {
 					git("branch", "other", "HEAD^")
+				} else if tc.name == "detached with HEAD topic" {
+					git("branch", "HEAD/topic", "HEAD^")
+					git("commit", "--allow-empty", "-qm", "detached upstream")
 				}
 			case "hidden HEAD branch":
 				git("branch", "other", "HEAD^")
 				git("config", "uploadpack.hideRefs", "refs/heads/main")
-			case "tag only":
-				git("tag", "saved")
+			case "tag only", "annotated tag only v0", "annotated tag only v2":
+				if tc.name == "tag only" {
+					git("tag", "saved")
+				} else {
+					git("tag", "-am", "saved", "saved")
+				}
 				git("update-ref", "-d", "refs/heads/main")
 			case "tree filter denied":
 				git("config", "uploadpack.allowFilter", "true")
@@ -637,10 +675,60 @@ func TestRepositoryPreflightMatchesDeltaRestore(t *testing.T) {
 				t.Fatalf("unexpected restore result for base %s: %v", base, restoreErr)
 			}
 			configured := core.ProjectRepository{ID: "project", Local: &source}
-			missing, found, err := checkpointSourceMissingCommit(&configured, nil, &archived, core.ProcessExecutor{}, core.FixedGithubToken(nil))
+			probe := &preflightObserver{}
+			var shallow, full string
+			moved := false
+			probe.after = func(args []string) {
+				if tc.name == "moving tip" && !moved && slices.Contains(args, "ls-remote") {
+					git("commit", "--allow-empty", "-qm", "upstream")
+					moved = true
+				}
+				if !slices.Contains(args, "rev-list") {
+					return
+				}
+				dir := args[slices.Index(args, "-C")+1]
+				if _, err := os.Stat(filepath.Join(dir, "shallow")); err == nil {
+					shallow = dir
+				} else if os.IsNotExist(err) {
+					full = dir
+				} else {
+					t.Fatal(err)
+				}
+				if blob != "" {
+					list := storedObjectsGit(core.ManagedWorktreeTargetLocal{}, dir, []string{"cat-file", "--batch-all-objects", "--batch-check=%(objectname)"}, "inspect preflight objects")
+					out, err := checkedPreflightGit(core.ProcessExecutor{}, list)
+					requireNoError(t, err)
+					if strings.Contains(string(out.Stdout), blob) {
+						t.Errorf("preflight fetched deleted 2 MiB blob %s", blob)
+					}
+				}
+			}
+			missing, found, err := checkpointSourceMissingCommit(&configured, nil, &archived, probe, core.FixedGithubToken(nil))
+			if tc.name == "moving tip" {
+				if !moved || shallow == "" || full == "" || shallow == full {
+					t.Errorf("expected isolated shallow and full probes after tip advance, moved=%v shallow=%q full=%q", moved, shallow, full)
+				}
+			} else if blob != "" || strings.HasPrefix(tc.name, "annotated tag only") {
+				if shallow == "" || full != "" {
+					t.Errorf("expected shallow probe only, shallow=%q full=%q", shallow, full)
+				}
+			}
 			if err != nil || found != tc.missing || (found && missing != base) {
 				t.Fatalf("restore error=%v for base %s, preflight missing=%q found=%v err=%v", restoreErr, base, missing, found, err)
 			}
 		})
 	}
+}
+
+type preflightObserver struct {
+	core.ProcessExecutor
+	after func([]string)
+}
+
+func (p *preflightObserver) Execute(cmd *core.CommandSpec) (core.CommandOutput, error) {
+	out, err := p.ProcessExecutor.Execute(cmd)
+	if err == nil && out.Status == 0 {
+		p.after(cmd.Args)
+	}
+	return out, err
 }
