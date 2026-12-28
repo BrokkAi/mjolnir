@@ -157,3 +157,34 @@ func (g *gitPathRunCounter) Run(repository string, command *GitCommand) (GitOutp
 	}
 	return g.SystemGit.Run(repository, command)
 }
+
+func TestBundleKeepsLineBreaksInCommonDirectory(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	repo := filepath.Join(root, "repo")
+	common := filepath.Join(root, "common\ndir\n")
+	snapGit(root, "init", "-b", "main", "--separate-git-dir", common, repo)
+	// Git strips trailing line breaks from a gitfile. Point it at the
+	// directory's "." entry so the source checkout itself is usable.
+	snapMustDo(os.WriteFile(filepath.Join(repo, ".git"), []byte("gitdir: "+common+"/.\n"), 0o644))
+	snapGit(repo, "commit", "--allow-empty", "-m", "base")
+	snapGit(repo, "tag", "base")
+	frozen := snapMust(freezeCheckout(fileGit{}, repo))
+	defer frozen.index.remove()
+	head := frozen.head.Commit
+	snapGit(repo, "commit", "--allow-empty", "-m", "tip")
+	tip := snapGit(repo, "rev-parse", "HEAD")
+	revisions := checkpointRevisions(head, map[string]string{"refs/bisect/bad": tip})
+	revisions.branchesAndTags = true
+	bundle := snapMust(collectBundle(frozen, revisions, inlinePayloads{}))
+	_, listed := bundledRefs(t, repo, bundle)
+	requireRefs(t, listed, map[string]string{
+		"HEAD": head, "refs/heads/main": tip, "refs/tags/base": head, "refs/bisect/bad": tip,
+	})
+	if got := snapGit(repo, "rev-parse", "HEAD"); got != tip {
+		t.Fatalf("source HEAD = %s, want %s", got, tip)
+	}
+	if gitSucceeds(t, repo, "show-ref", "--verify", "--quiet", "refs/bisect/bad") {
+		t.Fatal("bundle created a bisect ref in the source repository")
+	}
+}

@@ -6981,6 +6981,19 @@ PRAGMA user_version=%[1]d;`, unplacedWorkersIndexRevision)); err != nil {
 		}
 	}
 
+	// Breaking: older writers drop unconfirmed_resize when rewriting
+	// target_runtime_json, losing track of an unresolved container resize.
+	if version < unconfirmedResizeRevision {
+		if _, err := connection.Exec(fmt.Sprintf(`BEGIN IMMEDIATE;
+            UPDATE schema_compatibility SET minimum_compatible_version = %[1]d WHERE singleton = 1;
+            INSERT INTO schema_migrations(version, applied_at)
+                VALUES (%[1]d, strftime('%%Y-%%m-%%dT%%H:%%M:%%fZ', 'now'));
+            PRAGMA user_version=%[1]d;
+            COMMIT;`, unconfirmedResizeRevision)); err != nil {
+			return err
+		}
+	}
+
 	// Compatible, O(1). Older daemons ignore pending EC2 destroys.
 	if version < ec2DestroyRequestsRevision {
 		tx, err := connection.BeginWith(TransactionImmediate)

@@ -625,10 +625,6 @@ func runDaemonRuntime(ctx context.Context, epilogue *epilogueClock, ownerExited 
 		InstanceID:      metadata.InstanceID,
 		ProtocolVersion: metadata.ProtocolVersion,
 	}
-	workspaces, err := blockingTask(ctx, "daemon workspace load task panicked", store.ListWorkspacesListing)
-	if err != nil {
-		return err
-	}
 	materializedSeed, err := blockingTask(ctx, "daemon materialized session seed task panicked", loadMaterializedSeed)
 	if err != nil {
 		return err
@@ -669,13 +665,13 @@ func runDaemonRuntime(ctx context.Context, epilogue *epilogueClock, ownerExited 
 	sessionGate := managerControl.SessionGate
 	// Worker upgrades share admission with foreground lifecycle operations.
 	workerUpgrades := WorkerUpgradeCoordinatorSpawn(managerControl, sessionGate)
-	state, startupActive := newRuntimeStateWithWorkspaceListing(
+	state, startupActive := newRuntimeState(
 		managerControl,
 		controller.Controller{Config: core.DeepClone(loaded.Config), State: loaded.State},
 		sessionGate,
 		workerUpgrades.Observer(),
-		workspaces,
 	)
+	state.shutdown = cancellation
 	// Set as startup starts them; startupFailed awaits the ones that started.
 	var (
 		guardianClassifier    *githubrelevance.GuardianClassifier
@@ -873,6 +869,11 @@ func runDaemonRuntime(ctx context.Context, epilogue *epilogueClock, ownerExited 
 		}
 		if err := restorePendingSessionNotices(ctx, state); err != nil {
 			return startupOwnership{}, err
+		}
+		for session := range loaded.State.Sessions.Values() {
+			if session.PendingContainerResize() != nil {
+				state.resumeContainerResize(session.ID)
+			}
 		}
 		return startupOwnership{destroys: destroys, moveSessions: moveSessions, lifecycleOwned: lifecycleOwned, moveCloses: moveOwners.closes}, nil
 	}()

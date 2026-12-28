@@ -48,10 +48,6 @@ func cancelToken(token context.Context) {
 	cancel()
 }
 
-func refreshRuntimeWorkspaces(ctx context.Context, state *RuntimeState) error {
-	return state.refreshWorkspaces(ctx)
-}
-
 func spawnPhoneServer(config core.PhoneConfig, cancellation context.Context, state *RuntimeState, options server.ServerOptions) *core.JoinHandle[struct{}] {
 	state.setPhoneStatus(client.WebViewerStatusStarting{})
 	// The API runtime owns shared resources used by both listeners. A

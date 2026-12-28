@@ -14,6 +14,8 @@ func TestDecisionEvidenceAndDelivery(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// Older daemons included a derived visibility flag.
+	data = append([]byte(`{"hidden_in_priority":true,`), data[1:]...)
 	var decoded DecisionCard
 	if err = json.Unmarshal(data, &decoded); err != nil {
 		t.Fatal(err)

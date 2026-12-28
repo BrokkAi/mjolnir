@@ -27,6 +27,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 	"unicode/utf8"
 
@@ -49,19 +50,10 @@ func writeArchiveInstalledWithPartSize(path string, input *ArchiveInput, partByt
 }
 
 // collectionGit answers the Git commands snapshot collection runs, without
-// a repository. With concurrentPayloads, the four payload commands wait for
-// each other, so collection only finishes when it runs them concurrently.
+// a repository.
 type collectionGit struct {
 	deltaCount     uint64
-	payloadBarrier *collectionBarrier
-}
-
-func newCollectionGit(deltaCount uint64, concurrentPayloads bool) *collectionGit {
-	runner := &collectionGit{deltaCount: deltaCount}
-	if concurrentPayloads {
-		runner.payloadBarrier = newCollectionBarrier(4)
-	}
-	return runner
+	payloadStarted func(string)
 }
 
 func (g *collectionGit) Run(repository string, command *GitCommand) (GitOutput, error) {
@@ -88,6 +80,10 @@ func (g *collectionGit) Run(repository string, command *GitCommand) (GitOutput, 
 				stdout = append(stdout, filepath.Join(repository, arguments[index+1])+"\n"...)
 			}
 		}
+	case first == "show-ref" && has("refs/heads/feature/hel"):
+		if has("--hash") {
+			stdout = []byte(strings.Repeat("b", 40) + "\n")
+		}
 	case first == "show-ref":
 		status = 1
 	// Only the checkout itself: no linked worktrees.
@@ -107,33 +103,29 @@ func (g *collectionGit) Run(repository string, command *GitCommand) (GitOutput, 
 	case first == "for-each-ref":
 		stdout = []byte(strings.Repeat("c", 40) + "\n")
 	case first == "symbolic-ref":
-		stdout = []byte("feature/hel\n")
+		stdout = []byte("refs/heads/feature/hel\n")
 	case first == "rev-list":
 		stdout = []byte(fmt.Sprintf("%d\n", g.deltaCount))
+	case first == "update-ref" && has("--no-deref") && has("--stdin"):
+		// Pin the checkout refs in the private bundle directory.
 	case first == "bundle":
-		g.payloadBarrier.wait()
+		g.payloadStarted(first)
 		stdout = []byte("bundle")
 	case first == "write-tree":
 		stdout = []byte(strings.Repeat("d", 40) + "\n")
 	// No tracked file changed, so the index is the working tree.
 	case has("diff") && (has("--raw") || has("--name-only")):
 	case first == "diff-index":
-		if g.payloadBarrier != nil {
-			g.payloadBarrier.wait()
-		}
+		g.payloadStarted(first)
 		stdout = []byte("staged")
 	case first == "diff-tree":
-		if g.payloadBarrier != nil {
-			g.payloadBarrier.wait()
-		}
+		g.payloadStarted(first)
 		stdout = []byte("unstaged")
 	case first == "ls-files" && has("-v"):
 		// The index holds no gitlink or hidden tracked file.
 		stdout = []byte{}
 	case first == "ls-files":
-		if g.payloadBarrier != nil {
-			g.payloadBarrier.wait()
-		}
+		g.payloadStarted(first)
 		stdout = []byte("note.txt\x00.env\x00")
 	case first == "config":
 		status = 1
@@ -145,38 +137,6 @@ func (g *collectionGit) Run(repository string, command *GitCommand) (GitOutput, 
 		return GitOutput{}, fmt.Errorf("unexpected Git command: %s", other)
 	}
 	return GitOutput{Status: status, Stdout: stdout, Stderr: []byte{}}, nil
-}
-
-// collectionBarrier is std::sync::Barrier: every wait blocks until parties
-// goroutines are waiting, and then it is ready for the next round.
-type collectionBarrier struct {
-	mutex      sync.Mutex
-	condition  *sync.Cond
-	parties    int
-	waiting    int
-	generation int
-}
-
-func newCollectionBarrier(parties int) *collectionBarrier {
-	barrier := &collectionBarrier{parties: parties}
-	barrier.condition = sync.NewCond(&barrier.mutex)
-	return barrier
-}
-
-func (b *collectionBarrier) wait() {
-	b.mutex.Lock()
-	defer b.mutex.Unlock()
-	generation := b.generation
-	b.waiting++
-	if b.waiting == b.parties {
-		b.waiting = 0
-		b.generation++
-		b.condition.Broadcast()
-		return
-	}
-	for generation == b.generation {
-		b.condition.Wait()
-	}
 }
 
 // initializeRepository creates a Git repository at path with branch main
@@ -1873,7 +1833,7 @@ func TestGitCollectionIsAbstractedAndRedactsOrigin(t *testing.T) {
 	repository := t.TempDir()
 	archiveWriteFile(t, filepath.Join(repository, "note.txt"), []byte("keep"))
 	archiveWriteFile(t, filepath.Join(repository, ".env"), []byte("SECRET=nope"))
-	runner := newCollectionGit(0, false)
+	runner := &collectionGit{payloadStarted: func(string) {}}
 	snapshot, err := CollectGitSnapshot(runner, repository, &GitCollectionSpec{
 		ID:                  "repo",
 		RelativeDestination: "repo",
@@ -1895,15 +1855,38 @@ func TestGitCollectionBuildsIndependentPayloadsConcurrently(t *testing.T) {
 	repository := t.TempDir()
 	archiveWriteFile(t, filepath.Join(repository, "note.txt"), []byte("keep"))
 	archiveWriteFile(t, filepath.Join(repository, ".env"), []byte("SECRET=nope"))
-	runner := newCollectionGit(1, true)
-
-	snapshot, err := CollectGitSnapshot(runner, repository, &GitCollectionSpec{
-		ID:                  "repo",
-		RelativeDestination: "repo",
-		History:             GitHistoryModeDeltaFrom(strings.Repeat("a", 40)),
+	var snapshot RepositorySnapshot
+	var err error
+	var concurrent []string
+	synctest.Test(t, func(t *testing.T) {
+		release := make(chan struct{})
+		var mu sync.Mutex
+		var names []string
+		runner := &collectionGit{deltaCount: 1, payloadStarted: func(name string) {
+			mu.Lock()
+			names = append(names, name)
+			mu.Unlock()
+			<-release
+		}}
+		go func() {
+			snapshot, err = CollectGitSnapshot(runner, repository, &GitCollectionSpec{
+				ID:                  "repo",
+				RelativeDestination: "repo",
+				History:             GitHistoryModeDeltaFrom(strings.Repeat("a", 40)),
+			})
+		}()
+		// Inspect the blocked commands together, then release every caller
+		// even if a payload failed before reaching Git.
+		synctest.Wait()
+		concurrent = slices.Clone(names)
+		close(release)
 	})
 	if err != nil {
 		t.Fatal(err)
+	}
+	slices.Sort(concurrent)
+	if !slices.Equal(concurrent, []string{"bundle", "diff-index", "diff-tree", "ls-files"}) {
+		t.Errorf("concurrent payloads = %v", concurrent)
 	}
 
 	if string(snapshot.CommittedBundle) != "bundle" {

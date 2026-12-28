@@ -1162,12 +1162,16 @@ func TestLocalGitRepositoryAbsenceStopsWaitingForAStalledSearch(t *testing.T) {
 }
 
 func TestRemoteURLListResets(t *testing.T) {
+	if _, err := ParseRemoteURLs(&CommandOutput{Stdout: []byte("first\x00\xff\x00")}); err == nil {
+		t.Fatal("accepted a non-UTF-8 active URL")
+	}
 	for _, tc := range []struct {
 		configured string
 		want       []string
 	}{
 		{"first\x00second\x00", []string{"first", "second"}},
 		{"first\x00\x00second\x00third\x00", []string{"second", "third"}},
+		{"\xff\x00\x00second\x00", []string{"second"}},
 		{"first\x00\x00", nil},
 		{"\x00", nil},
 		{"line\nbreak\x00second\x00", []string{"line\nbreak", "second"}},

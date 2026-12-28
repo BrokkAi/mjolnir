@@ -14,6 +14,7 @@ import (
 	"io/fs"
 	"log/slog"
 	"maps"
+	"math"
 	"net"
 	"os"
 	"path/filepath"
@@ -170,17 +171,50 @@ func (s *utilMCPService) environmentSnapshot() map[string]string {
 	return maps.Clone(s.environment)
 }
 
-func (s *utilMCPService) deliverWake(key, text string) bool {
-	return s.deliverWakeWithKey(key+"-"+utilMCPID(), text)
+// wakeFailureReason is what a repeated wake failure is compared by: a
+// refusal's code and message, which unlike its text do not name the
+// attempt's key, or else the error's text. A refusal such as a full mailbox
+// or a quiesced relay clears by itself, so every failure is retried.
+func wakeFailureReason(err error) string {
+	var refused *mailboxEventRefusal
+	if errors.As(err, &refused) {
+		return string(refused.refusal.Code) + ": " + refused.refusal.Message
+	}
+	return err.Error()
 }
 
-// deliverWakeWithKey reports whether the wake was delivered.
-func (s *utilMCPService) deliverWakeWithKey(key, text string) bool {
-	if err := RelayWriteValue(s.relay, func(guard *DurableRelay) error {
+// Each timer or cron job owns its retry state until delivery or cancellation.
+type scheduledWakeRetry struct {
+	interval time.Duration
+	reason   string
+	since    time.Time
+}
+
+func (r *scheduledWakeRetry) deliver(s *utilMCPService, key, text string) bool {
+	err := RelayWriteValue(s.relay, func(guard *DurableRelay) error {
 		return guard.DeliverAgentWake(core.UtilMCPServer, key, text)
-	}); err != nil {
-		slog.Error("utility wake delivery failed", "error", err)
+	})
+	if err != nil {
+		var refused *mailboxEventRefusal
+		// Local wakes wait through lifecycle changes even when the relay
+		// does not mark the refusal retryable, as during Move.
+		if errors.As(err, &refused) && refused.refusal.Code == core.RelayErrorCodeInvalidState {
+			slog.Debug("utility wake waiting for relay", "key", key, "error", err)
+		} else if reason := wakeFailureReason(err); reason == r.reason {
+			slog.Debug("utility wake still not accepted", "key", key, "error", err)
+		} else {
+			if r.since.IsZero() {
+				r.since = time.Now()
+			}
+			r.reason = reason
+			slog.Warn("utility wake not accepted; retrying", "key", key, "retry_after", r.interval, "error", err)
+		}
 		return false
+	}
+	if !r.since.IsZero() {
+		slog.Info("utility wake delivered after failures", "key", key, "elapsed", time.Since(r.since))
+		r.reason = ""
+		r.since = time.Time{}
 	}
 	_ = s.dispatch.trySend()
 	return true
@@ -313,23 +347,46 @@ func (s *utilMCPService) park(arguments any) (any, error) {
 	return "Recorded. The session may be stopped while it is idle and continues with the next message.", nil
 }
 
+// validateUtilityWake checks the serialized text before accepting work.
+// Generated keys use unescaped ASCII, but their width and the timestamp
+// can change by delivery time. An interrupt can turn true into false,
+// which takes one more byte in JSON.
+func validateUtilityWake(text string) error {
+	return core.ValidateMailboxEventBudget(core.MailboxEvent{
+		Key:         strings.Repeat("x", core.RelayMailboxKeyByteBudget),
+		Source:      core.UtilMCPServer,
+		Wake:        false,
+		CreatedAtMs: math.MaxUint64,
+		Body:        core.MailboxEventBodyPlainText{Text: text},
+	}, "utility wake")
+}
+
+func scheduledWakeText(reason, prompt string) string {
+	return fmt.Sprintf("[mj-util wakeup (%s)]\n%s", reason, prompt)
+}
+
 func (s *utilMCPService) schedule(arguments any, minimum time.Duration) (any, error) {
 	stop, _ := utilMCPBool(arguments, "stop")
 	var (
-		delay          int64
-		prompt, reason string
+		delay int64
+		text  string
 	)
 	if !stop {
 		var ok bool
 		if delay, ok = utilMCPI64(arguments, "delay_seconds"); !ok {
 			return nil, errors.New("missing delay_seconds")
 		}
-		var err error
-		if prompt, err = utilMCPRequired(arguments, "prompt"); err != nil {
+		prompt, err := utilMCPRequired(arguments, "prompt")
+		if err != nil {
 			return nil, err
 		}
-		if reason, err = utilMCPRequired(arguments, "reason"); err != nil {
+		reason, err := utilMCPRequired(arguments, "reason")
+		if err != nil {
 			return nil, err
+		}
+		text = scheduledWakeText(reason, prompt)
+		if err := validateUtilityWake(text); err != nil {
+			return nil, fmt.Errorf("shorten the wakeup reason or prompt: %w", err)
 		}
 	}
 	s.wakeupMu.Lock()
@@ -363,6 +420,7 @@ func (s *utilMCPService) schedule(arguments any, minimum time.Duration) (any, er
 	go func() {
 		defer close(task.done)
 		defer release()
+		defer cancel()
 		timer := time.NewTimer(duration)
 		defer timer.Stop()
 		select {
@@ -371,6 +429,7 @@ func (s *utilMCPService) schedule(arguments any, minimum time.Duration) (any, er
 			// Cancellation and replacement are decided under the same lock
 			// as this delivery, so a replaced wakeup never fires. A full
 			// mailbox keeps the wakeup pending and retries.
+			retry := scheduledWakeRetry{interval: time.Second}
 			for {
 				delivered := func() bool {
 					s.wakeupMu.Lock()
@@ -378,7 +437,7 @@ func (s *utilMCPService) schedule(arguments any, minimum time.Duration) (any, er
 					if s.wakeup == nil || s.wakeup.generation != generation {
 						return true
 					}
-					if s.deliverWake("wakeup", fmt.Sprintf("[mj-util wakeup (%s)]\n%s", reason, prompt)) {
+					if retry.deliver(s, "wakeup-"+utilMCPID(), text) {
 						s.wakeup = nil
 						return true
 					}
@@ -387,7 +446,7 @@ func (s *utilMCPService) schedule(arguments any, minimum time.Duration) (any, er
 				if delivered {
 					return
 				}
-				backoff := time.NewTimer(time.Second)
+				backoff := time.NewTimer(retry.interval)
 				select {
 				case <-s.ctx.Done():
 					backoff.Stop()

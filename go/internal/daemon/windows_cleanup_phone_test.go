@@ -358,7 +358,8 @@ func installWindowsRecoverySSH(t *testing.T) windowsRecoveryFixture {
 printf 'MJOLNIR-SSH-SESSION-STARTED\n'
 case "$*" in
  *PROCESSOR_ARCHITECTURE*) printf 'AMD64\n'; exit 0;;
- *) trap ': > "$MJ_TEST_CLOSE_EXITED"' 0; printf '%s' "$$" > "$MJ_TEST_FAKE_SSH_PID"; : > "$MJ_TEST_CLOSE_PROBE"; while [ ! -e "$MJ_TEST_CLOSE_RELEASE" ]; do sleep 1; done; exit 255;;
+ *) trap ': > "$MJ_TEST_CLOSE_EXITED"' 0; printf '%s' "$$" > "$MJ_TEST_FAKE_SSH_PID"; : > "$MJ_TEST_CLOSE_PROBE"; ` + core.TestShellGate(t, `"$MJ_TEST_CLOSE_RELEASE"`) + `
+ exit 255;;
 esac
 `
 	core.InstallScriptOnlyFake(dir, "ssh", script)

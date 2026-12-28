@@ -408,7 +408,7 @@ func windowsLifecycleAudit(t *testing.T, changeDuringProvisioning, queueBehindSu
 	_, err = channels.Control.WaitForSession(t.Context(), session.ID, 10*time.Second)
 	liveMust(t, err)
 	upgrades := WorkerUpgradeCoordinatorSpawn(channels.Control, channels.Control.SessionGate)
-	state := runtimeStateNewWithControllerLoader(channels.Control, loaded, channels.Control.SessionGate, upgrades.Observer(), nil, controller.ControllerLoad)
+	state := runtimeStateNewWithControllerLoader(channels.Control, loaded, channels.Control.SessionGate, upgrades.Observer(), controller.ControllerLoad)
 	syncRuntime := weak.Make(state)
 	channels.Control.InstallSyncRepositoryProvider(func(id string, repositories *[]core.SyncRepository) (sessionruntime.SyncInputs, error) {
 		runtime := syncRuntime.Value()

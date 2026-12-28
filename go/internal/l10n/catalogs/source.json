@@ -4554,6 +4554,11 @@
         "internal/tui/dialogs_render.go"
       ]
     },
+    "A container resize is in progress. Wait for it to finish before changing the container.": {
+      "in": [
+        "internal/core/state_target_runtime.go"
+      ]
+    },
     "A container upgrade needs your acknowledgment that state in the container's writable layer may be lost.": {
       "in": [
         "internal/daemon/daemon_container_upgrade.go"
@@ -7098,6 +7103,7 @@
     },
     "Container settings": {
       "in": [
+        "internal/daemon/daemon_container_upgrade.go",
         "internal/tui/actions.go"
       ]
     },
@@ -7121,7 +7127,7 @@
         "internal/cli/main.go"
       ]
     },
-    "Container settings saved for %s; applies when it is next recreated.": {
+    "Container settings saved for %s.": {
       "in": [
         "internal/cli/dashboard_io.go"
       ]
@@ -10741,6 +10747,7 @@
     },
     "Have systemd delegate the controllers to user sessions: create `/etc/systemd/system/user@.service.d/80-delegate.conf` containing `[Service]` and `Delegate=pids memory cpu`, run `sudo systemctl daemon-reload`, then log in again.": {
       "in": [
+        "internal/targets/targets_container_resize.go",
         "internal/targets/targets_preflight.go"
       ]
     },
@@ -12976,6 +12983,11 @@
         "internal/workerlaunch/worker_launch.go"
       ]
     },
+    "Mute Activity updates, answers, work completions, and terminal alerts. Decisions and input prompts still show in Notifications.": {
+      "in": [
+        "internal/tui/actions.go"
+      ]
+    },
     "NAME": {
       "in": [
         "internal/cli/api_commands.go"
@@ -15120,7 +15132,8 @@
     },
     "Project %s changed while the session was starting, so no session was created. Start the session again.": {
       "in": [
-        "internal/controller/controller.go"
+        "internal/controller/controller.go",
+        "internal/controller/project_launch.go"
       ]
     },
     "Project %s is no longer configured.": {
@@ -16143,11 +16156,6 @@
     "Repairing Git tracking…": {
       "in": [
         "internal/cli/dashboard_actions.go"
-      ]
-    },
-    "Replace the container where supported, or save for its next creation.": {
-      "in": [
-        "internal/tui/dialogs_container.go"
       ]
     },
     "Replace the file if it already exists": {
@@ -17862,6 +17870,11 @@
         "internal/server/server_handlers.go"
       ]
     },
+    "Session created. Mjolnir couldn't confirm that project %s was saved to settings. Check your saved projects before the next launch.": {
+      "in": [
+        "internal/controller/project_launch.go"
+      ]
+    },
     "Session environment": {
       "in": [
         "internal/setup/doctor.go"
@@ -18479,6 +18492,11 @@
     "Simple mode has no launch recipe; run `mj simple` again.": {
       "in": [
         "internal/tui/go.go"
+      ]
+    },
+    "Size changes can apply live. Changing mounts or removing limits may replace the container. Other changes may wait until recreation.": {
+      "in": [
+        "internal/tui/dialogs_container.go"
       ]
     },
     "Size of /dev/shm inside the container (for example \"16g\" or \"2048m\"). Useful for multi-GPU PyTorch/NCCL workloads; leave blank for the engine default.": {
@@ -19524,6 +19542,11 @@
         "internal/tui/session_usage_report.go"
       ]
     },
+    "Target %s changed where the project directory is resolved. Check the target and retry the request.": {
+      "in": [
+        "internal/server/server_api_sessions.go"
+      ]
+    },
     "Target %s clones the repository itself and takes no project directory.": {
       "in": [
         "internal/controller/controller_create_project.go"
@@ -19531,7 +19554,9 @@
     },
     "Target %s configuration changed during launch admission": {
       "in": [
-        "internal/daemon/daemon_capacity.go"
+        "internal/controller/project_launch.go",
+        "internal/daemon/daemon_capacity.go",
+        "internal/daemon/daemon_create.go"
       ]
     },
     "Target %s environment": {
@@ -19814,6 +19839,11 @@
         "internal/daemon/daemon_ec2_fence.go"
       ]
     },
+    "The EC2 host was terminated and no verified recovery copy is available for this suspend. Use mj suspend --without-checkpoint --yes or mj destroy.": {
+      "in": [
+        "internal/controller/controller_lifecycle.go"
+      ]
+    },
     "The EC2 instance will be created and checked after you confirm Move.": {
       "in": [
         "internal/cli/main.go",
@@ -20075,6 +20105,21 @@
         "internal/tui/dialogs_render.go"
       ]
     },
+    "The container is gone and the new size could not be saved. Save the settings again.": {
+      "in": [
+        "internal/daemon/daemon_container_upgrade.go"
+      ]
+    },
+    "The container is using %d bytes. Free memory or choose a higher limit.": {
+      "in": [
+        "internal/targets/targets_container_resize.go"
+      ]
+    },
+    "The container limits changed, but the new size could not be saved. Save the settings again.": {
+      "in": [
+        "internal/daemon/daemon_container_upgrade.go"
+      ]
+    },
     "The container of this session no longer exists, and there is no recovery copy to resume from. Start a new session to continue the work.": {
       "in": [
         "internal/controller/controller_subagent_park.go"
@@ -20121,6 +20166,11 @@
       ]
     },
     "The container settings or their preservation check changed since you confirmed them. Review the settings again.": {
+      "in": [
+        "internal/daemon/daemon_container_upgrade.go"
+      ]
+    },
+    "The container size change could not be confirmed. Save the settings again.": {
       "in": [
         "internal/daemon/daemon_container_upgrade.go"
       ]
@@ -20751,6 +20801,11 @@
     "The session left a worker behind on target %s. If you do not need that worker's files, destroy it with: %s": {
       "in": [
         "internal/controller/controller_recovery_scan.go"
+      ]
+    },
+    "The session no longer owns a supported container. The pending size change was discarded.": {
+      "in": [
+        "internal/daemon/daemon_container_upgrade.go"
       ]
     },
     "The session placement changed during suspension preparation; retry the suspension.": {
@@ -21813,11 +21868,6 @@
         "internal/tui/actions.go"
       ]
     },
-    "Toggle whether this session raises bell, desktop, and push notifications. Its attention state still renders.": {
-      "in": [
-        "internal/tui/actions.go"
-      ]
-    },
     "Tokens": {
       "in": [
         "internal/tui/session_usage_report.go"
@@ -22763,6 +22813,11 @@
         "internal/cli/api_commands.go"
       ]
     },
+    "Without a checkpoint, work stored only in the deleted environment is lost forever.": {
+      "in": [
+        "internal/tui/dialogs_render.go"
+      ]
+    },
     "Without paths, print a diffstat and list untracked files. With paths, print a unified diff of the selected tracked files relative to the checkout root. Use `mj fetch` to read untracked files": {
       "in": [
         "internal/cli/api_commands.go"
@@ -23365,6 +23420,11 @@
     "`guardian_review_model` applies only to a Codex profile whose %s names a custom model provider, because Mjolnir generates the model catalog only for those": {
       "in": [
         "internal/core/config_harness.go"
+      ]
+    },
+    "`local_project` requires `project_directory` without `bundle_id`": {
+      "in": [
+        "internal/server/server_api_sessions.go"
       ]
     },
     "`loginctl` exited with status %d: %s": {
@@ -24668,6 +24728,7 @@
     },
     "container settings changed while saving; review them and save again": {
       "in": [
+        "internal/daemon/daemon_container_upgrade.go",
         "internal/store/database_sessions.go"
       ]
     },
@@ -24829,7 +24890,7 @@
     },
     "could not resolve GitHub App installation for bundle %s: %v": {
       "in": [
-        "internal/server/server_api_sessions.go"
+        "internal/daemon/daemon_create.go"
       ]
     },
     "could not resolve the network repository; check its remote URL, authentication, connectivity, and default branch. Repositories without network remotes require a raw local session": {

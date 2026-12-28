@@ -93,7 +93,7 @@ export function ContainerSettingsDialog({
         setBusy(false);
         return;
       }
-      pushToast('success', t('Container settings saved for the next creation.'));
+      pushToast('success', t('Container settings saved.'));
       onClose();
     } catch (failure) {
       setError(failure instanceof Error ? failure.message : String(failure));
@@ -343,7 +343,7 @@ export function ContainerSettingsDialog({
 
             <p className="text-xs text-muted">
               {t(
-                'When the workspace can be retained, applying changed settings requires replacing the container. Otherwise the settings apply the next time a new environment is created.',
+                'Size changes can take effect immediately. Changing mounts or removing limits may require your confirmation to replace the container. Some changes apply the next time a container is created.',
               )}
             </p>
           </>

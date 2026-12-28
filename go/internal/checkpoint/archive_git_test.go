@@ -69,6 +69,17 @@ func buildUntrackedTar(
 // runner's context: when the context ends, it returns without waiting for a
 // path lookup that the file system does not answer (#3027).
 func TestSessionStartScopeCancelsDuringStalledReviewRead(t *testing.T) {
+	t.Run("direct", func(t *testing.T) {
+		checkSessionStartScopeCancellation(t, func(g SystemGit) GitCommandRunner { return g })
+	})
+	t.Run("frozen", func(t *testing.T) {
+		checkSessionStartScopeCancellation(t, func(g SystemGit) GitCommandRunner {
+			return &frozenCheckout{inner: newCaptureGit(g)}
+		})
+	})
+}
+
+func checkSessionStartScopeCancellation(t *testing.T, wrap func(SystemGit) GitCommandRunner) {
 	root := t.TempDir()
 	initializeRepository(t, root)
 
@@ -93,7 +104,7 @@ func TestSessionStartScopeCancelsDuringStalledReviewRead(t *testing.T) {
 	})
 	result := make(chan error, 1)
 	go func() {
-		_, err := SessionStartScope(SystemGit{Context: ctx}, root)
+		_, err := SessionStartScope(wrap(SystemGit{Context: ctx}), root)
 		result <- err
 	}()
 	select {

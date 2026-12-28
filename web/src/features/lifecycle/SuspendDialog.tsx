@@ -277,9 +277,11 @@ export function SuspendDialog({
       }
     >
       <div className="flex flex-col gap-3.5">
-        <p className="text-sm text-muted">
-          {t('Save a recovery copy and release the environment. You can resume this session later.')}
-        </p>
+        {!withoutCheckpoint && (
+          <p className="text-sm text-muted">
+            {t('Save a recovery copy and release the environment. You can resume this session later.')}
+          </p>
+        )}
 
         {loading && (
           <p role="status" className="flex items-center gap-2 text-sm text-muted">
@@ -467,8 +469,8 @@ export function SuspendDialog({
                 />
                 <span>
                   {t('Suspend without a checkpoint')}
-                  <span className="mt-0.5 block text-muted">
-                    {t('No recovery copy is saved; only the session history can be resumed.')}
+                  <span className="mt-0.5 block text-warn">
+                    {t('Without a checkpoint, work stored only in the deleted environment is lost forever.')}
                   </span>
                 </span>
               </label>

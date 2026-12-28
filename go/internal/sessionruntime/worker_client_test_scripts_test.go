@@ -63,12 +63,10 @@ for line in sys.stdin:
         payload = {"type": "subagent_requests", "data": {"requests": [], "results": []}}
     elif method == "credential_state":
         if os.environ.get("MJ_TEST_CREDENTIAL_WAITING"):
-            import time
             waiting = os.environ["MJ_TEST_CREDENTIAL_WAITING"]
             release = os.environ["MJ_TEST_CREDENTIAL_RELEASE"]
             open(waiting, "w").close()
-            while os.path.isdir(os.path.dirname(release)) and not os.path.exists(release):
-                time.sleep(0.01)
+            wait_for_file(release)
         if os.path.exists(received):
             data = open(received, "rb").read()
             login = json.loads(data)

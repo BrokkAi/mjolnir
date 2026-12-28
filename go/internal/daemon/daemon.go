@@ -334,6 +334,7 @@ type surfaceNotice struct {
 }
 
 type RuntimeState struct {
+	shutdown context.Context
 	activity activityOwner
 	// activityFlush and workComplete each admit one writer at a time: the
 	// tracker, or a park that needs a session's facts stored (settlePublishedSession).
@@ -353,8 +354,6 @@ type RuntimeState struct {
 	apiCredential              async.OnceLock[string]
 	everAttached               atomic.Bool
 	revisions                  runtimeRevisions
-	workspacesTx               *async.WatchSender[store.WorkspaceListing]
-	workspaceRefresh           async.Mutex[struct{}]
 	sessionManager             sessionruntime.SessionManagerControl
 	// Shared with the role-assignment sync task, which invalidates the
 	// owner's last persisted snapshot when a write fails.
@@ -427,6 +426,9 @@ type RuntimeState struct {
 	// Serializes a new container reservation with the durable creation of the
 	// provisioning session that represents it.
 	containerAdmission async.Mutex[struct{}]
+	// Deferred edits can land during replacement planning (#3097), but
+	// cannot race an engine update between validation and publication.
+	containerSettingsSaves sync.Map // session ID -> struct{}
 	// What `[review]` last said, republished by the target refresher.
 	reviewConfig *async.Mutex[core.ReviewConfig]
 	// Turn review runs here, in the process that owns every session, so a
