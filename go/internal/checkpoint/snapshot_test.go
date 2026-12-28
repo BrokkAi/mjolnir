@@ -2260,30 +2260,77 @@ func TestRawCaptureNeverPrunesUserRemoteTrackingRefs(t *testing.T) {
 	}
 }
 
-func TestPreparedCaptureKeepsInventoriedOriginForExclusions(t *testing.T) {
+func TestCheckpointTransportConfigStaysPrivate(t *testing.T) {
 	t.Parallel()
 	r := newSnapRepo(t)
-	origin := snapGit(r.checkout, "remote", "get-url", "origin")
-	r.commit("local change\n")
-	head := snapGit(r.checkout, "rev-parse", "HEAD")
-	other := filepath.Join(r.temp, "other.git")
-	snapGit(r.temp, "clone", "--bare", r.checkout, other)
+	config := filepath.Join(r.temp, "private.config")
+	const proxy = "https://user:secret@example.invalid"
+	snapMustDo(os.WriteFile(config, []byte(`[remote "origin"]
+	proxy = `+proxy+`
+	serverOption = first
+	serverOption = second
+	skipDefaultUpdate
+	pushurl = ignored
+[remote "origin.extra"]
+	proxy = ignored
+`), 0o600))
+	snapGit(r.checkout, "config", "include.path", config)
+	remote := snapMust(readExclusionOrigin(fileGit{}, r.checkout))
+	// Ask Git to show just the command-local remote's settings.
+	cmd := remote.command("config", "--null", "--get-regexp")
+	if strings.Contains(strings.Join(cmd.Arguments, " "), "secret") {
+		t.Fatal("proxy credentials exposed on argv")
+	}
+	name := cmd.Arguments[len(cmd.Arguments)-1]
+	cmd.Arguments[len(cmd.Arguments)-1] = `^remote\.` + name + `\.`
+	out := snapMust(gitSuccess(fileGit{}, r.checkout, cmd, "read private remote"))
+	got := strings.ReplaceAll(string(out), "remote."+name+".", "")
+	origin := snapGit(r.checkout, "config", "--get", "remote.origin.url")
+	want := "url\n" + origin + "\x00proxy\n" + proxy + "\x00serveroption\nfirst\x00serveroption\nsecond\x00skipdefaultupdate\x00"
+	if got != want {
+		t.Fatal("private remote lost transport settings or copied unrelated keys")
+	}
+}
 
-	repository := RawSnapshotInput("workspace", r.checkout, nil, nil, filepath.Join(r.temp, "snapshot.pack"))
-	inventory := snapMust(repositoryInventory(fileGit{}, repository, false))
-	// Only the replacement remote has HEAD. Restore will clone the original.
-	snapGit(r.checkout, "remote", "set-url", "origin", other)
-	var packs []string
-	snapshot := snapMust(capturePreparedWorkspace(fileGit{}, repository, anyConsent(), nil, repositoryKey(repository.ID), &packs, inventory))
-	if got := snapshot.Metadata.OriginURL; got == nil || *got != origin {
-		t.Fatalf("snapshot did not record original remote %q", origin)
-	}
-	restored := r.provision("restored")
-	if _, err := RestoreWorkspaceSnapshot(fileGit{}, snapshot, restored); err != nil {
-		t.Fatalf("restore from original remote: %v", err)
-	}
-	if got := snapGit(restored, "rev-parse", "HEAD"); got != head {
-		t.Fatalf("restored HEAD %s, want %s", got, head)
+func TestPreparedCaptureKeepsInventoriedOriginForExclusions(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name             string
+		configuredOrigin string
+	}{
+		{name: "absolute origin"},
+		{name: "insteadOf origin", configuredOrigin: "origin"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			r := newSnapRepo(t)
+			origin := snapGit(r.checkout, "remote", "get-url", "origin")
+			if tc.configuredOrigin != "" {
+				snapGit(r.checkout, "config", "url."+origin+".insteadOf", tc.configuredOrigin)
+				snapGit(r.checkout, "remote", "set-url", "origin", tc.configuredOrigin)
+			}
+			r.commit("local change\n")
+			head := snapGit(r.checkout, "rev-parse", "HEAD")
+			other := filepath.Join(r.temp, "other.git")
+			snapGit(r.temp, "clone", "--bare", r.checkout, other)
+
+			repository := RawSnapshotInput("workspace", r.checkout, nil, nil, filepath.Join(r.temp, "snapshot.pack"))
+			inventory := snapMust(repositoryInventory(fileGit{}, repository, false))
+			// Only the replacement remote has HEAD. Restore will clone the original.
+			snapGit(r.checkout, "remote", "set-url", "origin", other)
+			var packs []string
+			snapshot := snapMust(capturePreparedWorkspace(fileGit{}, repository, anyConsent(), nil, repositoryKey(repository.ID), &packs, inventory))
+			if got := snapshot.Metadata.OriginURL; got == nil || *got != origin {
+				t.Fatalf("snapshot recorded origin %v, want original remote %q", got, origin)
+			}
+			restored := r.provision("restored")
+			if _, err := RestoreWorkspaceSnapshot(fileGit{}, snapshot, restored); err != nil {
+				t.Fatalf("restore from original remote: %v", err)
+			}
+			if got := snapGit(restored, "rev-parse", "HEAD"); got != head {
+				t.Fatalf("restored HEAD %s, want %s", got, head)
+			}
+		})
 	}
 }
 
@@ -4657,7 +4704,7 @@ func TestLegacyLinkedCheckoutExcludesSiblingWorktree(t *testing.T) {
 	snapGit(linked, "commit", "--allow-empty", "-m", "session work")
 	tip := snapGit(linked, "rev-parse", "HEAD")
 	selected := map[string]string{"refs/heads/session": tip}
-	exclusions := snapMust(snapshotExclusions(fileGit{}, linked, strings.TrimSuffix(root.origin, ".git"),
+	exclusions := snapMust(snapshotExclusions(fileGit{}, linked, exclusionRemote{url: strings.TrimSuffix(root.origin, ".git")},
 		nil, selected, ExclusionSource{Kind: ExclusionSourceRemote}))
 	if slices.Contains(exclusions.objects, tip) || !slices.Contains(exclusions.objects, head) {
 		t.Fatalf("excluded %v, want base %s but not session %s", exclusions.objects, head, tip)

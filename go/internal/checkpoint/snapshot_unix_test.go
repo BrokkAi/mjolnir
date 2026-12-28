@@ -971,3 +971,48 @@ func TestAnInPlaceSnapshotRestoreReplacesStaleRegistrationsBelowWhatTheCheckoutR
 		})
 	}
 }
+
+func TestCheckpointTransportUploadPack(t *testing.T) {
+	t.Parallel()
+	for _, source := range []string{"configured", "explicit", "accepted"} {
+		t.Run(source, func(t *testing.T) {
+			t.Parallel()
+			r := newSnapRepo(t)
+			other := filepath.Join(r.temp, "other.git")
+			snapGit(r.temp, "clone", "--bare", r.origin, other)
+			// Only the selected remote has this tip, forcing an object fetch.
+			tip := snapGit(r.origin, "commit-tree", "HEAD^{tree}", "-p", "HEAD", "-m", "upstream")
+			snapGit(r.origin, "update-ref", "refs/heads/main", tip)
+
+			wrapper := filepath.Join(r.temp, "upload pack")
+			log := wrapper + ".log"
+			snapMustDo(os.WriteFile(log, nil, 0o600))
+			snapMustDo(os.WriteFile(wrapper, []byte(`echo "$1" >> "$0.log"
+exec git-upload-pack "$@"
+`), 0o600))
+			snapGit(r.checkout, "config", "remote.origin.uploadpack", "sh "+core.PosixQuote(wrapper))
+			input := RawSnapshotInput("workspace", r.checkout, nil, nil, filepath.Join(r.temp, "snapshot.pack"))
+			if source != "configured" {
+				snapGit(r.checkout, "remote", "set-url", "origin", other)
+				if source == "explicit" {
+					input.Exclusions = ExclusionSource{Kind: ExclusionSourceRemote, Remote: r.origin}
+				} else {
+					input.OriginOverride = &r.origin
+				}
+			}
+			inventory := snapMust(repositoryInventory(fileGit{}, input, source == "accepted"))
+			var want string
+			if source == "configured" {
+				snapGit(r.checkout, "remote", "set-url", "origin", other)
+				snapGit(r.checkout, "config", "remote.origin.uploadpack", "false")
+				want = strings.Repeat(r.origin+"\n", 2) // ls-remote and fetch
+			}
+			var packs []string
+			snapMust(capturePreparedWorkspace(fileGit{}, input, anyConsent(), nil, repositoryKey(input.ID), &packs, inventory))
+			if got := string(snapMust(os.ReadFile(log))); got != want {
+				t.Errorf("origin upload-pack calls %q, want %q", got, want)
+			}
+			snapGit(r.checkout, "cat-file", "-e", tip)
+		})
+	}
+}
