@@ -258,8 +258,8 @@ func TestEndingTheReviewGateKillsItsGitCommands(t *testing.T) {
 			if err := os.WriteFile(stalled, nil, 0o666); err != nil {
 				t.Fatal(err)
 			}
-			script := fmt.Sprintf("#!/bin/sh\ncase \"$*\" in *\"%s\"*update-ref*) (while [ -e '%s' ]; do sleep 0.1; done) & echo $! > '%s.new'; mv '%s.new' '%s'; wait;; esac\nexec '%s' \"$@\"\n",
-				repositories[1], stalled, pidFile, pidFile, pidFile, git)
+			script := fmt.Sprintf("#!/bin/sh\ncase \"$*\" in *\"%s\"*update-ref*) (%s) & echo $! > '%s.new'; mv '%s.new' '%s'; wait;; esac\nexec '%s' \"$@\"\n",
+				repositories[1], core.TestShellWait(t, "[ -e "+core.PosixQuote(stalled)+" ]"), pidFile, pidFile, pidFile, git)
 			if err := os.WriteFile(filepath.Join(bin, "git"), []byte(script), 0o755); err != nil {
 				t.Fatal(err)
 			}

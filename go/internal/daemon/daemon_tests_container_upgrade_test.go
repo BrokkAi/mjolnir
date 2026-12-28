@@ -903,13 +903,15 @@ func TestContainerReplacementWaitsForAWakeThatHasSavedNothingYet(t *testing.T) {
 
 // pinTestEngine stands in for Podman on a host that holds one upgrade's
 // temporary image tag, the file "pin".
-const pinTestEngine = `#!/bin/sh
+func pinTestEngine(t *testing.T) string {
+	t.Helper()
+	return `#!/bin/sh
 cd "${0%/*}" || exit 1
 printf '%s\n' "$*" >>log
 case "$*" in
     "image inspect "*)
         touch inspected
-        while [ -f stall ]; do sleep .02; done
+        ` + core.TestShellWait(t, "[ -f stall ]") + `
         if [ -f unreachable ]; then echo "connection refused" >&2; exit 125; fi
         if [ ! -f pin ]; then echo "image not known" >&2; exit 125; fi
         echo sha256:target ;;
@@ -927,6 +929,7 @@ case "$*" in
     *) echo "no such container" >&2; exit 1 ;;
 esac
 `
+}
 
 func commitUpgradeForDestroy(t *testing.T, id string) func() {
 	t.Helper()
@@ -934,7 +937,7 @@ func commitUpgradeForDestroy(t *testing.T, id string) func() {
 	plan := targets.ContainerUpgradeTestPlan(id)
 	if runtime.GOOS != "windows" {
 		plan.ImagePinReserved = true
-		core.InstallScriptOnlyFake(dir, "podman", strings.ReplaceAll(pinTestEngine, "session-1", id))
+		core.InstallScriptOnlyFake(dir, "podman", strings.ReplaceAll(pinTestEngine(t), "session-1", id))
 		t.Setenv("PATH", dir+":"+os.Getenv("PATH"))
 		for _, name := range []string{"pin", "backup", "renamed"} {
 			resumeMust(t, os.WriteFile(filepath.Join(dir, name), nil, 0600))

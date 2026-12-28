@@ -440,9 +440,10 @@ func TestAcpSupervisorRejectsBridgeThatClosesStdoutWithoutExiting(t *testing.T) 
 	release := filepath.Join(root, "release")
 	spec := filepath.Join(root, "spec.json")
 	script := strings.Join([]string{
+		core.TestPythonGate(t),
 		"import os, time\n",
 		"open(os.environ['MJ_BRIDGE_PID'], 'w').write(str(os.getpid()))\n",
-		"while not os.path.exists(os.environ['MJ_BRIDGE_RELEASE']): time.sleep(0.01)\n",
+		"wait_for_file(os.environ['MJ_BRIDGE_RELEASE'])\n",
 		"os.close(1)\n",
 		"time.sleep(60)\n",
 	}, "")

@@ -529,3 +529,68 @@ const (
 	// line and exits without answering it.
 	StandInRelayServesWhile = "MJ_TEST_STAND_IN_RELAY_SERVES_WHILE"
 )
+
+// TestHelper is the part of testing.T used by held command fixtures.
+type TestHelper interface {
+	Helper()
+	Fatal(...any)
+	Error(...any)
+	Cleanup(func())
+}
+
+// testGateOwner supplies the owner check for held fake commands. Check the
+// test that wrote the script, even if a daemon starts it after the test dies.
+// Git's shell may not see Windows PIDs, and Python's os.kill(pid, 0) would
+// terminate the process on Windows. There the kernel removes our marker on
+// last close, including when the test process is killed.
+func testGateOwner(t TestHelper) (shell, python string) {
+	t.Helper()
+	if runtime.GOOS != "windows" {
+		return fmt.Sprintf("kill -0 %d 2>/dev/null", os.Getpid()), fmt.Sprintf("os.kill(%d, 0)", os.Getpid())
+	}
+	file, err := subprocessAnonymousFile()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := file.Close(); err != nil {
+			t.Error(err)
+		}
+	})
+	return "[ -f " + PosixQuote(filepath.ToSlash(file.Name())) + " ]", fmt.Sprintf("os.stat(%+q)", file.Name())
+}
+
+// TestShellWait holds a fake command while the shell condition is true.
+// Losing the test must abort the command, never act as a successful release.
+func TestShellWait(t TestHelper, condition string) string {
+	t.Helper()
+	owner, _ := testGateOwner(t)
+	return "while " + condition + "; do " + owner + " || exit 1; " +
+		"if [ -x /bin/sleep ]; then /bin/sleep 0.01; else sleep 0.01; fi; done"
+}
+
+// TestShellGate waits for the shell-quoted release path to appear.
+func TestShellGate(t TestHelper, release string) string {
+	t.Helper()
+	return "mj_release=" + release + `; case "$mj_release" in
+  */*) mj_dir=${mj_release%/*}; [ -n "$mj_dir" ] || mj_dir=/ ;;
+  *) mj_dir=. ;;
+esac; ` +
+		TestShellWait(t, `[ ! -e "$mj_release" ] && { [ -d "$mj_dir" ] || exit 1; }`)
+}
+
+// TestPythonGate defines wait_for_file(path) for a Python fake command.
+func TestPythonGate(t TestHelper) string {
+	t.Helper()
+	_, owner := testGateOwner(t)
+	return `def wait_for_file(path):
+    import os, time
+    while not os.path.exists(path):
+        try:
+            ` + owner + `
+            os.stat(os.path.dirname(path) or ".")
+        except OSError:
+            raise SystemExit(1)
+        time.sleep(0.01)
+`
+}
