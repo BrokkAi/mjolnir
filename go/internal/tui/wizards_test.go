@@ -716,7 +716,7 @@ func dashboardAtProjectPicker(t testing.TB) *DashboardState {
 // awaitedProject is the project request the new-session wizard waits for, on
 // screen or under a dialog.
 func awaitedProject(dashboard *DashboardState) (id uint64) {
-	dashboard.underConfirmations(func() { id = newWizard(dashboard).projectRequest.id })
+	dashboard.underOverlays(func() { id = newWizard(dashboard).projectRequest.id })
 	return id
 }
 
@@ -2196,6 +2196,18 @@ func TestATargetRemovedWhileTheReviewIsSkippedReturnsTheDraftToItsStepOrClosesIt
 	}
 	dashboard.TakePrerequisiteCheck()
 	drawn(dashboard, 140, 40)
+
+	// A disabled target cannot take new work, even while Settings covers
+	// a draft that skipped its review.
+	dashboard = launching(standardLocalTargetsConfig())
+	chosen = newWizard(dashboard).target
+	openSettingsFromLaunchFailure(t, dashboard)
+	reloaded = *dashboard.config.Get()
+	reloaded.DisabledTargets = map[string]struct{}{chosen: {}}
+	dashboard.SetupSaved(setupDialogMut(dashboard.mode).generation, reloaded, false, nil)
+	if wizard := newWizard(dashboard); wizard.step != WizardStepTarget || wizard.target == chosen || wizard.remotePreflightInFlight {
+		t.Fatal("the skipped review kept a disabled target")
+	}
 
 	// The last target goes: the wizard closes with the reason.
 	dashboard = launching(standardLocalTargetsConfig())

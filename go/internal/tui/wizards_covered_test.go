@@ -98,7 +98,7 @@ func TestAnAnswerUnderDialogsReachesItsScreen(t *testing.T) {
 			takeProjectRequest(t, dashboard)
 			return dashboard
 		}, func(d *DashboardState) {
-			d.underConfirmations(func() { context = projectWizard(d).projectPicker.context() })
+			d.underOverlays(func() { context = projectWizard(d).projectPicker.context() })
 			d.ApplyProjectDiscovery(context, discoveredProjects([]core.ProjectEntry{discoveredRepository("owner/app")}), nil)
 		}},
 		"new: project history": {func(t *testing.T) *DashboardState {
@@ -148,6 +148,10 @@ func TestAnAnswerUnderDialogsReachesItsScreen(t *testing.T) {
 				t.Fatal("the answer changes nothing on screen")
 			}
 			covered := test.open(t)
+			settings := !isMode[ModeSetup](covered.mode)
+			if settings {
+				openSettingsFromLaunchFailure(t, covered)
+			}
 			coverWizard(covered)
 			covered.notices.ClearAny()
 			over := screen(covered)
@@ -156,6 +160,12 @@ func TestAnAnswerUnderDialogsReachesItsScreen(t *testing.T) {
 				t.Errorf("the dialog closed:\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(over, "\n"))
 			}
 			uncoverWizard(covered)
+			if settings {
+				if !isMode[ModeSetup](covered.mode) {
+					t.Fatalf("the answer closed Settings: %T", covered.mode)
+				}
+				covered.HandleKey(key(tea.KeyEscape))
+			}
 			if got := screen(covered); !slices.Equal(got, want) {
 				t.Errorf("after the dialogs:\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
 			}
@@ -163,24 +173,74 @@ func TestAnAnswerUnderDialogsReachesItsScreen(t *testing.T) {
 	}
 }
 
-// Opening Settings from a dialog leaves the wizard under it, as Cancel does.
-func TestALaunchCheckEndsWhenSettingsReplaceItsWizard(t *testing.T) {
+// Hard-won: #2442, #2620: Settings opened from Launch Failed covers the
+// draft. Only cancelling the draft or finishing its check closes it.
+func TestLaunchCheckUnderSettings(t *testing.T) {
 	configuration := config()
 	configuration.Targets["podman"] = containerTarget("alpha", "image")
-	for name, dashboard := range attachedWizards(t, configuration) {
-		generation := dashboard.SessionPreflightGeneration()
-		dashboard.ShowLaunchFailure("failed", DashboardActionNone{})
-		if !dashboard.LaunchCheckCurrent(generation) {
-			t.Errorf("%s: a dialog ended the check", name)
-		}
-		dashboard.HandleKey(key(tea.KeyEsc))
-		dashboard.ShowLaunchFailure("failed", nil)
-		dashboard.activateConfirmationButton(dashboard.mode.(ModeConfirm).confirmation, 1)
-		if dashboard.openWizard() != nil {
-			t.Fatalf("%s: Settings did not open", name)
-		}
-		if dashboard.LaunchCheckCurrent(generation) {
-			t.Errorf("%s: the check outlived its wizard", name)
+	for _, outcome := range []string{"cancel", "success", "target removed", "no targets", "profiles disabled"} {
+		for name, d := range attachedWizards(t, configuration) {
+			if outcome == "profiles disabled" && name == "move" {
+				// Move can choose a provider without a profile.
+				continue
+			}
+			t.Run(name+"/"+outcome, func(t *testing.T) {
+				draft := d.openWizard()
+				switch wizard := draft.(type) {
+				case *NewWizard:
+					d.BeginRemoteSessionPreflight(d.SessionPreflightGeneration())
+				case *ResumeWizard:
+					d.beginResumePreflight(wizard)
+				default:
+					t.Fatalf("unexpected wizard %T", draft)
+				}
+				generation := d.SessionPreflightGeneration()
+				openSettingsFromLaunchFailure(t, d)
+				if !d.LaunchCheckCurrent(generation) {
+					t.Fatal("Settings ended the launch check")
+				}
+				switch outcome {
+				case "success":
+					d.FinishLaunchCheck()
+				case "target removed", "no targets":
+					changed := config()
+					delete(changed.Targets, "podman")
+					if outcome == "target removed" {
+						changed.Targets["spare"] = containerTarget("", "image")
+					}
+					d.SetConfig(changed)
+				case "profiles disabled":
+					changed := config()
+					changed.Targets = configuration.Targets
+					for id, profile := range changed.Profiles {
+						profile.Enabled = false
+						changed.Profiles[id] = profile
+					}
+					d.SetConfig(changed)
+				}
+				if outcome != "cancel" && d.LaunchCheckCurrent(generation) {
+					t.Fatal("the check survived its wizard under Settings")
+				}
+				if !isMode[ModeSetup](d.mode) {
+					t.Fatalf("lost Settings, got %T", d.mode)
+				}
+				d.HandleKey(key(tea.KeyEscape))
+				if outcome == "target removed" {
+					if d.openWizard() != draft || draft.TargetID(d) != "spare" || draft.Step() != WizardStepTarget {
+						t.Fatal("expected the same draft at the replacement target")
+					}
+					return
+				}
+				if outcome == "cancel" {
+					if d.openWizard() != draft || !d.LaunchCheckCurrent(generation) {
+						t.Fatal("closing Settings lost the original draft or its check")
+					}
+					d.CancelModal()
+				}
+				if d.ModalOpen() || d.LaunchCheckCurrent(generation) {
+					t.Fatalf("expected the dashboard and a stale check, got %T", d.mode)
+				}
+			})
 		}
 	}
 }

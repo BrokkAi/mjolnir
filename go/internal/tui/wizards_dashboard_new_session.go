@@ -171,7 +171,7 @@ func (d *DashboardState) ApplyProviderProfileSelection(generation uint64, profil
 		d.notices.Clear(d.profileSelection.notice)
 	}
 	action = DashboardActionNone{}
-	d.underConfirmations(func() { action = d.applyProviderProfileSelection(generation, profileID, err) })
+	d.underOverlays(func() { action = d.applyProviderProfileSelection(generation, profileID, err) })
 	return action
 }
 

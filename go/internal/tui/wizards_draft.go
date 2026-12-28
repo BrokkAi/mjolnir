@@ -800,7 +800,7 @@ func (d *DashboardState) askProject(wizard *NewWizard, removal bool) uint64 {
 // or under a confirmation, and gives it the answer. It does nothing when that
 // wizard has closed: another wizard must not take the answer for its own.
 func (d *DashboardState) answerProject(id uint64, answer func(*NewWizard)) {
-	d.underConfirmations(func() {
+	d.underOverlays(func() {
 		if mode, ok := d.mode.(ModeNew); ok && id != 0 && mode.projectRequest.id == id {
 			mode.projectRequest = projectRequest{}
 			answer(mode.NewWizard)

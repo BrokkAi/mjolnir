@@ -780,18 +780,8 @@ func confirmationForm(confirmation Confirmation) chat.Dialog[DialogControl] {
 	return form
 }
 
-func targetActionsForm(targetIDs []string, selected int, initial DialogControl) chat.Dialog[DialogControl] {
-	form := chat.NewDialog[DialogControl]()
-	form.Declare(DialogControlTargetList, chat.ControlKindChoiceList{
-		Len:      len(targetIDs),
-		Selected: min(selected, max(len(targetIDs)-1, 0)),
-		Identity: chat.ListKeys(targetIDs...),
-	})
-	form.Declare(DialogControlTargetRename, chat.ControlKindButton{})
-	form.Declare(DialogControlTargetTest, chat.ControlKindButton{})
-	form.Declare(DialogControlTargetSettings, chat.ControlKindButton{})
-	form.EndFrame(initial)
-	return form
+func (d *TargetActionsDialog) canAct() bool {
+	return d.testing == nil && d.targetIndex >= 0 && d.targetIndex < len(d.targetIDs)
 }
 
 func syncTargetActionsForm(dialog *TargetActionsDialog) {
@@ -804,9 +794,9 @@ func syncTargetActionsForm(dialog *TargetActionsDialog) {
 	// Rename, Test and Settings wait for a running test: the dialog on screen
 	// is the only place its result can land, and the only place it can be
 	// cancelled.
-	form.DeclareWithEnabled(DialogControlTargetRename, chat.ControlKindButton{}, dialog.testing == nil)
-	form.DeclareWithEnabled(DialogControlTargetTest, chat.ControlKindButton{}, dialog.testing == nil)
-	form.DeclareWithEnabled(DialogControlTargetSettings, chat.ControlKindButton{}, dialog.testing == nil)
+	form.DeclareWithEnabled(DialogControlTargetRename, chat.ControlKindButton{}, dialog.canAct())
+	form.DeclareWithEnabled(DialogControlTargetTest, chat.ControlKindButton{}, dialog.canAct())
+	form.DeclareWithEnabled(DialogControlTargetSettings, chat.ControlKindButton{}, dialog.canAct())
 	form.EndFrame(DialogControlTargetList)
 }
 
@@ -1100,18 +1090,71 @@ func (d *DashboardState) beginTargetActions() {
 			preferred = &first
 		}
 	}
-	targetIDs := slices.Sorted(maps.Keys(d.config.Get().Targets))
+	targetIDs := availabilityTargetKeys(d.config.Get())
 	targetIndex := 0
 	if preferred != nil {
 		if index := slices.Index(targetIDs, *preferred); index >= 0 {
 			targetIndex = index
 		}
 	}
-	d.mode = ModeTargetActions{&TargetActionsDialog{
+	dialog := &TargetActionsDialog{
 		targetIDs:   targetIDs,
 		targetIndex: targetIndex,
-		form:        targetActionsForm(targetIDs, targetIndex, DialogControlTargetList),
-	}}
+		form:        chat.NewDialog[DialogControl](),
+	}
+	syncTargetActionsForm(dialog)
+	d.mode = ModeTargetActions{dialog}
+}
+
+// A target rename retains the same list that Escape will return to.
+func (d *DashboardState) reconcileConfigDialog() {
+	d.underOverlays(func() {
+		config := d.config.Get()
+		var dialog *TargetActionsDialog
+		switch mode := d.mode.(type) {
+		case ModeTargetActions:
+			dialog = mode.TargetActionsDialog
+		case ModeConfigId:
+			dialog = mode.returnTo
+			_, exists := config.Profiles[mode.oldID]
+			if mode.kind == ConfigEntryKindTarget {
+				_, exists = config.Targets[mode.oldID]
+			}
+			if !exists {
+				d.cancelConfigRename(dialog)
+				d.SetFailureNotice(l10n.F("%s is no longer available.", mode.oldID))
+			}
+		default:
+			return
+		}
+		if dialog == nil {
+			return
+		}
+		ids := availabilityTargetKeys(config)
+		if slices.Equal(ids, dialog.targetIDs) {
+			return
+		}
+		index := -1
+		if len(dialog.targetIDs) > 0 {
+			index = slices.Index(ids, dialog.targetIDs[dialog.targetIndex])
+		}
+		if index < 0 {
+			// A focused action must not carry over to a different target.
+			dialog.form = chat.NewDialog[DialogControl]()
+			index = min(dialog.targetIndex, max(len(ids)-1, 0))
+		}
+		dialog.targetIDs = ids
+		dialog.targetIndex = index
+		syncTargetActionsForm(dialog)
+	})
+}
+
+func (d *DashboardState) cancelConfigRename(parent *TargetActionsDialog) {
+	if parent != nil {
+		d.mode = ModeTargetActions{parent}
+	} else {
+		d.CancelModal()
+	}
 }
 
 // targetTestRunning says whether the target-actions dialog is running a test
@@ -1169,16 +1212,17 @@ func (d *DashboardState) handleTargetActionsEvent(event tea.Msg, dialog TargetAc
 		dialog.targetIndex = min(interaction.Index, max(len(dialog.targetIDs)-1, 0))
 		d.mode = ModeTargetActions{&dialog}
 	case chat.InteractionActivate[DialogControl]:
-		if dialog.targetIndex < 0 || dialog.targetIndex >= len(dialog.targetIDs) {
-			d.CancelModal()
+		if !dialog.canAct() {
+			d.mode = ModeTargetActions{&dialog}
 			return DashboardActionNone{}
 		}
 		targetID := dialog.targetIDs[dialog.targetIndex]
-		switch {
-		case interaction.ID == DialogControlTargetSettings && dialog.testing == nil:
+		switch interaction.ID {
+		case DialogControlTargetSettings:
+			d.mode = ModeTargetActions{&dialog}
 			d.beginSettingsSection("targets", &targetID)
 			return DashboardActionNone{}
-		case interaction.ID == DialogControlTargetRename && dialog.testing == nil:
+		case DialogControlTargetRename:
 			parent := dialog
 			d.mode = ModeConfigId{&ConfigIdEditor{
 				kind:     ConfigEntryKindTarget,
@@ -1191,7 +1235,7 @@ func (d *DashboardState) handleTargetActionsEvent(event tea.Msg, dialog TargetAc
 				),
 			}}
 			return DashboardActionNone{}
-		case interaction.ID == DialogControlTargetTest && dialog.testing == nil:
+		case DialogControlTargetTest:
 			d.targetTestRun++
 			testing := DashboardActionTestTarget{TargetID: targetID, Run: d.targetTestRun}
 			dialog.testing = &testing
@@ -1199,8 +1243,9 @@ func (d *DashboardState) handleTargetActionsEvent(event tea.Msg, dialog TargetAc
 			syncTargetActionsForm(&dialog)
 			d.mode = ModeTargetActions{&dialog}
 			return testing
+		default:
+			d.mode = ModeTargetActions{&dialog}
 		}
-		d.mode = ModeTargetActions{&dialog}
 	default:
 		d.mode = ModeTargetActions{&dialog}
 	}
@@ -1242,14 +1287,7 @@ func (d *DashboardState) handleConfigIDEvent(event tea.Msg, editor ConfigIdEdito
 	outcome := d.handleTextPromptEvent(&editor.form, &editor.value, event, l10n.T("Configuration ID cannot be empty."))
 	switch outcome {
 	case TextPromptOutcomeCancel:
-		// This editor can be reached from the target actions dialog, which
-		// expects to come back when the rename is abandoned.
-		if parent := editor.returnTo; parent != nil {
-			editor.returnTo = nil
-			d.mode = ModeTargetActions{parent}
-		} else {
-			d.CancelModal()
-		}
+		d.cancelConfigRename(editor.returnTo)
 	case TextPromptOutcomeEdited, TextPromptOutcomeRejected:
 		d.mode = ModeConfigId{&editor}
 	case TextPromptOutcomeSubmit:
@@ -1286,7 +1324,7 @@ func (d *DashboardState) ApplyTargetTest(run uint64, warnings []string, err erro
 }
 
 func (d *DashboardState) ShowRepositoryOriginDialog(sessionID string, repositoryID string, missingCommit string, archivedOrigin string, configuredOrigin string, launch DashboardAction) {
-	d.underConfirmations(func() {
+	d.underOverlays(func() {
 		// This dialog is a result of the resume check. Moving the generation on
 		// ends the check, so any other result sent under it is dropped instead of
 		// replacing this dialog or launching behind it.
@@ -1308,7 +1346,7 @@ func (d *DashboardState) ShowRepositoryOriginDialog(sessionID string, repository
 }
 
 func (d *DashboardState) ApplyRepositoryOriginFailure(repositoryID string, message string) {
-	d.underConfirmations(func() {
+	d.underOverlays(func() {
 		if mode, ok := d.mode.(ModeRepositoryOrigin); ok && mode.repositoryID == repositoryID {
 			mode.error = &message
 			mode.form.Focus(DialogControlField)
@@ -1435,7 +1473,7 @@ func (d *DashboardState) ShowRemoteRepairFailure(message string, retry Dashboard
 // a button that does not return, such as discarding Settings, would lose it.
 func (d *DashboardState) openForRetry(retry DashboardAction, open func()) {
 	if _, check := retry.(DashboardActionPreflightCreateSession); check {
-		d.underConfirmations(open)
+		d.underOverlays(open)
 	} else {
 		open()
 	}
@@ -1557,7 +1595,7 @@ func (d *DashboardState) ShowImportBundleConfirmation(dirtyGitRoots []string, om
 // into an isolated workspace. Cancelling returns to the wizard the preflight
 // was started from.
 func (d *DashboardState) ShowRawConversionConfirmation(launch DashboardAction, receipt core.ResumeRepositorySourceReceipt, preview core.RawConversionPreview) {
-	d.underConfirmations(func() {
+	d.underOverlays(func() {
 		// This confirmation is a result of the resume check. Moving the
 		// generation on ends the check, so any other result sent under it is
 		// dropped instead of opening a second confirmation over this one.
@@ -2046,16 +2084,7 @@ func (d *DashboardState) activateConfirmationButton(confirmation Confirmation, i
 		d.restoreDismissedMode(c.Previous)
 		switch {
 		case (c.Retry != nil && index == 2) || (c.Retry == nil && index == 1):
-			// The failure can come over any screen, which Settings must not
-			// discard: an import's question, a failed save, typed text. The
-			// launch's own failure would keep an ordinary notice off the bar.
-			switch d.mode.(type) {
-			case ModeDashboard, ModeNew, ModeResume:
-				d.BeginSetup()
-			case ModeSetup:
-			default:
-				d.SetFailureNotice(l10n.T("Finish or close this dialog first, then open Settings."))
-			}
+			d.BeginSetup()
 			return DashboardActionNone{}
 		case index == 1:
 			var retry DashboardAction = DashboardActionNone{}
@@ -2087,6 +2116,7 @@ func (d *DashboardState) activateConfirmationButton(confirmation Confirmation, i
 		case 0:
 			return d.restoreDismissedMode(c.Mode)
 		case 1:
+			d.mode = c.Mode
 			d.CancelModal()
 			if c.Intent == DismissalIntentCancelImport {
 				return DashboardActionCancelImport{}

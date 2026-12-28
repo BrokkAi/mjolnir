@@ -204,13 +204,25 @@ func (d *DashboardState) offeredTargetOrFirst(wanted string) string {
 	return first
 }
 
+// A launch check can settle temporary unavailability itself. Removing or
+// disabling its target in the configuration invalidates the check.
+func (d *DashboardState) wizardTargetAvailable(id string, checking bool) bool {
+	if checking {
+		_, enabled := d.config.Get().EnabledTarget(id)
+		return enabled
+	}
+	return d.targetOffered(id)
+}
+
 // replacementTarget is the target a wizard gets in place of one it cannot
 // keep: the first offered. A launch under way (launching) is left to its own
-// checks, so there a configured target will do.
+// checks, so there an enabled target will do.
 func (d *DashboardState) replacementTarget(launching bool) (string, bool) {
 	targets := d.offeredTargets()
 	if len(targets) == 0 && launching {
-		targets = availabilityTargetKeys(d.config.Get())
+		for id := range d.config.Get().EnabledTargets() {
+			return id, true
+		}
 	}
 	if len(targets) == 0 {
 		return "", false
@@ -317,7 +329,7 @@ func (d *DashboardState) reconcileResumeWizard() {
 	if submitted {
 		return
 	}
-	targetGone := !configured || (!lockedTarget && !checking && !d.targetOffered(targetID))
+	targetGone := !configured || (!lockedTarget && !d.wizardTargetAvailable(targetID, checking))
 	if lockedTarget && (targetGone || lockMoved) {
 		invalidateMovePreparation(mode.ResumeWizard)
 		mode.picker.profileSelectionRequest = nil
@@ -433,13 +445,7 @@ func (d *DashboardState) reconcileNewWizard(before wizardChoices) {
 	// A provider's pick must still belong to the provider it was made for.
 	resolvedStale := !launching && resolved != nil &&
 		newWizardProviderForProfile(d, resolved.id) != resolved.provider
-	var targetGone bool
-	if launching {
-		_, present := config.Targets[targetID]
-		targetGone = !present
-	} else {
-		targetGone = !d.targetOffered(targetID)
-	}
+	targetGone := !d.wizardTargetAvailable(targetID, launching)
 	var replacement *ProfileChoice
 	if profileGone {
 		if choice, ok := d.newWizardChoiceAt(0); ok {
@@ -535,7 +541,7 @@ type wizardChoices struct {
 }
 
 func (d *DashboardState) openWizardChoices() (choices wizardChoices) {
-	d.underConfirmations(func() {
+	d.underOverlays(func() {
 		wizard := d.openWizard()
 		if wizard == nil {
 			return
@@ -552,54 +558,59 @@ func (d *DashboardState) openWizardChoices() (choices wizardChoices) {
 	return choices
 }
 
-// underConfirmations runs run on the mode a confirmation will return to, and
-// leaves the confirmation on screen. A reload must reach a wizard there too:
-// it is shown again without another reload.
-func (d *DashboardState) underConfirmations(run func()) {
-	d.inMode(func(mode Mode) bool { return !isMode[ModeConfirm](mode) }, run)
+// A modeOverlay owns the mode it will return to. A result may change that
+// mode, including replacing or closing it, without disturbing the overlay.
+//
+//sumtype:decl
+type modeOverlay interface {
+	Mode
+	updatePrevious(func(Mode) Mode)
 }
 
-// inMode runs run on the topmost mode that match accepts, on screen or beneath
-// confirmations, and leaves the confirmations over it in place. It reports
-// whether there was one. A background result that closes or replaces the dialog
-// that waits for it goes through here.
+func (s *SetupDialog) updatePrevious(update func(Mode) Mode) {
+	s.previous = update(s.previous)
+}
+
+// visitModes walks from the screen down until visit accepts a mode. The
+// replacement it returns goes back in the same place in the stack.
+func visitModes(mode Mode, visit func(Mode) (Mode, bool)) Mode {
+	if next, found := visit(mode); found {
+		return next
+	}
+	if overlay, ok := mode.(modeOverlay); ok {
+		overlay.updatePrevious(func(previous Mode) Mode { return visitModes(previous, visit) })
+	}
+	return mode
+}
+
+// underOverlays runs on the underlying dialog or wizard, even when Settings
+// and confirmations cover it.
+func (d *DashboardState) underOverlays(run func()) {
+	d.inMode(func(mode Mode) bool { return !isMode[modeOverlay](mode) }, run)
+}
+
+// inMode runs on the topmost matching mode. Use it when a background result
+// may close or replace the dialog that waits for it.
 func (d *DashboardState) inMode(match func(Mode) bool, run func()) (found bool) {
-	if match(d.mode) {
+	d.mode = visitModes(d.mode, func(mode Mode) (Mode, bool) {
+		if !match(mode) {
+			return mode, false
+		}
+		d.mode = mode
 		run()
-		return true
-	}
-	confirm, ok := d.mode.(ModeConfirm)
-	if !ok {
-		return false
-	}
-	confirm.updatePrevious(func(previous Mode) Mode {
-		d.mode = previous
-		found = d.inMode(match, run)
-		return d.mode
+		found = true
+		return d.mode, true
 	})
-	d.mode = confirm
 	return found
 }
 
-// openMode is the dialog of type M that mode shows, or that the confirmations
-// it shows return to. A background result that only changes its dialog finds it
-// here.
-func openMode[M Mode](mode Mode) (M, bool) {
-	for {
-		if found, ok := mode.(M); ok {
-			return found, true
-		}
-		confirm, ok := mode.(ModeConfirm)
-		if !ok {
-			var none M
-			return none, false
-		}
-		mode = nil
-		confirm.updatePrevious(func(previous Mode) Mode {
-			mode = previous
-			return previous
-		})
-	}
+// openMode finds a dialog for a result that only changes its contents.
+func openMode[M Mode](mode Mode) (dialog M, found bool) {
+	visitModes(mode, func(current Mode) (Mode, bool) {
+		dialog, found = current.(M)
+		return current, found
+	})
+	return dialog, found
 }
 
 func isMode[M Mode](mode Mode) bool {

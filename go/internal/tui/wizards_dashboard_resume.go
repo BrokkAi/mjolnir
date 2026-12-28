@@ -515,7 +515,7 @@ func (d *DashboardState) resumePreflightInFlight() bool {
 // FailResumePreflight keeps a failed check visible until the user explicitly
 // retries it.
 func (d *DashboardState) FailResumePreflight(message string) {
-	d.underConfirmations(func() {
+	d.underOverlays(func() {
 		if mode, ok := d.mode.(ModeResume); ok {
 			mode.preflightError = &message
 			mode.form.Focus(WizardControlSubmit)
@@ -542,7 +542,7 @@ func (d *DashboardState) EndResumePreflight() {
 // ApplyMovePreparation gives a finished preparation to the Move that asked for
 // it, on screen or under a confirmation, and reports whether one still waits.
 func (d *DashboardState) ApplyMovePreparation(requestID uint64, preparation core.MovePreparation) (applied bool) {
-	d.underConfirmations(func() { applied = d.applyMovePreparation(requestID, preparation) })
+	d.underOverlays(func() { applied = d.applyMovePreparation(requestID, preparation) })
 	return applied
 }
 
@@ -593,7 +593,7 @@ func (d *DashboardState) applyMovePreparation(requestID uint64, preparation core
 
 // SetMovePreparationFailed is ApplyMovePreparation for a failure.
 func (d *DashboardState) SetMovePreparationFailed(sessionID string, requestID uint64, err error) (applied bool) {
-	d.underConfirmations(func() { applied = d.setMovePreparationFailed(sessionID, requestID, err) })
+	d.underOverlays(func() { applied = d.setMovePreparationFailed(sessionID, requestID, err) })
 	return applied
 }
 
@@ -677,7 +677,7 @@ func (d *DashboardState) TakeMovePreparation(sessionID string, expected *core.Mo
 // ApplySessionMountPreflightFailure opens the attached directory that failed
 // the check before a launch, in the wizard that asked.
 func (d *DashboardState) ApplySessionMountPreflightFailure(source string, message string) {
-	d.underConfirmations(func() { d.applySessionMountPreflightFailure(source, message) })
+	d.underOverlays(func() { d.applySessionMountPreflightFailure(source, message) })
 	d.EndResumePreflight()
 }
 
@@ -717,15 +717,13 @@ func (d *DashboardState) applySessionMountPreflightFailure(source string, messag
 
 // LaunchCheckCurrent reports whether what asked for the launch check of
 // generation still waits for it: the wizard, or the dialog that asked for a
-// moved origin in its place, on screen or under a confirmation. Opening
-// Settings from a dialog leaves the wizard, as Cancel does, and its check must
-// not launch anything or replace what is open now. Opening a wizard starts a
-// new generation, so the wizard found is the one that asked.
+// moved origin in its place, on screen or under overlays. Opening a wizard
+// starts a new generation, so the wizard found is the one that asked.
 func (d *DashboardState) LaunchCheckCurrent(generation uint64) (current bool) {
 	if generation != d.sessionPreflightGeneration {
 		return false
 	}
-	d.underConfirmations(func() {
+	d.underOverlays(func() {
 		switch d.mode.(type) {
 		case ModeNew, ModeResume, ModeRepositoryOrigin:
 			current = true
@@ -736,9 +734,9 @@ func (d *DashboardState) LaunchCheckCurrent(generation uint64) (current bool) {
 }
 
 // FinishLaunchCheck closes what waited for a launch check that passed. A
-// confirmation over it stays on screen.
+// covering dialog stays on screen.
 func (d *DashboardState) FinishLaunchCheck() {
-	d.underConfirmations(d.CancelModal)
+	d.underOverlays(d.CancelModal)
 }
 
 // BeginRemoteSessionPreflight marks the new-session review as waiting for
@@ -748,7 +746,7 @@ func (d *DashboardState) BeginRemoteSessionPreflight(generation uint64) {
 	if generation != d.SessionPreflightGeneration() {
 		return
 	}
-	d.underConfirmations(func() {
+	d.underOverlays(func() {
 		if mode, ok := d.mode.(ModeNew); ok {
 			mode.remotePreflightInFlight = true
 			mode.remotePreflightError = nil
@@ -764,7 +762,7 @@ func (d *DashboardState) ApplyRemoteSessionPreflight(generation uint64, reposito
 	if generation != d.SessionPreflightGeneration() {
 		return
 	}
-	d.underConfirmations(func() {
+	d.underOverlays(func() {
 		if mode, ok := d.mode.(ModeNew); ok {
 			mode.applyRemotePreflight(repositories, bundleSize, failure)
 		}

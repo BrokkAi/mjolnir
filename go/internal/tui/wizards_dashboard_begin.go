@@ -640,7 +640,7 @@ func (d *DashboardState) TakeMountHistoryRefresh() (DashboardAction, bool) {
 // what the database holds now, by host.
 func (d *DashboardState) ApplyMountHistory(history map[string][]string) {
 	d.state.Mut().MountHistory = core.CollectSnapshotMap(maps.All(history))
-	d.underConfirmations(d.refreshWizardHistory)
+	d.underOverlays(d.refreshWizardHistory)
 }
 
 func (d *DashboardState) refreshWizardHistory() {

@@ -2088,13 +2088,12 @@ func (c *dashboardContext) applyDashboardIoUpdate(update dashboardIoUpdate) {
 		c.discoveryJob = nil
 		c.dashboard.ApplyProjectDiscovery(update.job.draft, update.discovery, update.err)
 	case dashboardIoUpdatePathCompletions:
-		if update.job == nil || update.job != c.completionJob {
+		if !c.completions.finish(update.job) {
 			// A newer request or a changed draft cancelled this one, perhaps
 			// after its answer was queued.
 			slog.Debug("ignored the answer to a cancelled path completion", "error", update.err)
 			return
 		}
-		c.completionJob = nil
 		c.dashboard.ApplyPathCompletions(update.job.draft, update.prefix, update.completion, update.err)
 	case dashboardIoUpdateMountValidation:
 		action := c.dashboard.ApplyResolvedMountSource(update.context, update.source, update.resolved, update.forced, update.err)

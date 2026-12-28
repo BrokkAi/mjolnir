@@ -662,7 +662,7 @@ func (d *DashboardState) loadContainerHistory(editor *ContainerEditor) Dashboard
 // never from the dashboard's copy, which a failed read can leave stale. On a
 // failure the editor stays editable and Save reads again.
 func (d *DashboardState) ContainerHistoryLoaded(loadID uint64, history core.SnapshotMap[string, []string], err error) {
-	d.underConfirmations(func() {
+	d.underOverlays(func() {
 		editor, ok := d.mode.(ModeEditContainer)
 		if !ok || loadID == 0 || editor.loading != loadID {
 			return
@@ -687,7 +687,7 @@ func (d *DashboardState) ContainerHistoryLoaded(loadID uint64, history core.Snap
 // meanwhile names another machine or is gone, the answer cannot be used, and
 // the editor says so.
 func (d *DashboardState) ContainerPathResolved(context string, path string, err error) {
-	d.underConfirmations(func() { d.containerPathResolved(context, path, err) })
+	d.underOverlays(func() { d.containerPathResolved(context, path, err) })
 }
 
 func (d *DashboardState) containerPathResolved(context string, path string, err error) {
