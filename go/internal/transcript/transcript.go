@@ -160,7 +160,17 @@ func unsafeTruncatedJSON(trimmed string) bool {
 			if err != io.ErrUnexpectedEOF && !(err == io.EOF && len(stack) != 0) {
 				return false
 			}
-			return credentialValue || unsafeJSONTail(candidate[lastSafeOffset:])
+			tail := candidate[lastSafeOffset:]
+			if credentialValue {
+				// The preview can end anywhere inside the quoted replacement.
+				const whitespace = " \t\r\n"
+				value := strings.TrimLeft(tail, whitespace)
+				value = strings.TrimLeft(strings.TrimPrefix(value, ":"), whitespace)
+				if !strings.HasPrefix(`"`+credentialMarker+`"`, value) {
+					return true
+				}
+			}
+			return unsafeJSONTail(tail)
 		}
 		lastSafeOffset = dec.InputOffset()
 		if credentialValue && token != credentialMarker {

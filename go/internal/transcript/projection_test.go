@@ -5623,7 +5623,7 @@ func TestEscapedDiagnostic(t *testing.T) {
 		{"escaped slash", `{"cause":"failed\/…`, "[omitted]", "stored"},
 		{"safe password preview", `{"password":"[redacted:credential]","text":"x…`, `{"password":"[redacted:credential]","text":"x…`, "stored"},
 		{"nested pending value", `{"items":[1,{"api-key":"opaque…`, "[omitted]", "stored"},
-		{"credential after array", `{"items":[{"id":1}],"password":…`, "[omitted]", "stored"},
+		{"credential after array", `{"items":[{"id":1}],"password":…`, `{"items":[{"id":1}],"password":…`, "stored"},
 		{"syntax error after JSON", `{"message":"x"} trailing`, `{"message":"x"} trailing`, "stored"},
 		{"plain truncated", plain, plain, "stored"},
 	} {
@@ -5650,4 +5650,37 @@ func TestEscapedDiagnostic(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestCredentialMarkerCuts(t *testing.T) {
+	const prefix = `{"message":"context","password"`
+	const safe = prefix + `:"[redacted:credential]"}`
+	call := core.OpaqueToolCallFromValue(transcriptTestJSON(schema.ToolCall{
+		ToolCallID: "patch", Title: "apply_patch", Status: projectionStatus(schema.ToolCallStatusFailed),
+	}))
+	check := func(fragment, want string) {
+		t.Helper()
+		p := &core.ToolCallPresentation{DetailTrimmed: true, ErrorSnippet: &fragment}
+		item := core.TranscriptItem{Body: core.TranscriptBodyTool{Call: call, Presentation: p}}
+		if got := TranscriptItemDrawnText(&item); got != "apply_patch\n"+want {
+			t.Errorf("stored %q drew %q, want %q", fragment, got, want)
+		}
+	}
+	for cut := 1; cut < len(safe); cut++ {
+		fragment := safe[:cut] + "…"
+		check(fragment, fragment)
+	}
+	for _, tail := range []string{`"w`, `"[redacted:credential]x`, "tr", "12", `"\\`, "{", "["} {
+		check(prefix+":"+tail+"…", "[omitted]")
+	}
+	// Exercise a real retention cut inside the replacement, after a public field.
+	const start = `{"context":"`
+	const end = `","password":"[redacted`
+	pad := strings.Repeat("x", toolErrorJSONMaxRunes-len(start)-len(end)-1)
+	want := start + pad + end + "…"
+	got, ok := ToolErrorSnippet(start + pad + `","password":"private"}`)
+	if !ok || got != want {
+		t.Fatalf("expected a sanitized snippet ending in %q", end+"…")
+	}
+	check(got, want)
 }
