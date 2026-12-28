@@ -84,7 +84,8 @@ type SessionFacts struct {
 	// nil before the first derivation.
 	inputs *[8]uint64
 	// own is served attention with this terminal's unread receipt applied.
-	own map[string]AttentionLevel
+	own             map[string]AttentionLevel
+	workspaceBadges map[string]attentionTally
 	// activity is each session's last activity, from its detail. Like own,
 	// it is replaced at each derivation and never edited, so a build can
 	// read it.
@@ -98,11 +99,13 @@ type SessionFacts struct {
 
 // deriveSessionFacts is Rust's SessionFacts::derive.
 func deriveSessionFacts(dashboard *DashboardState, inputs [8]uint64) SessionFacts {
-	dashboard.rowIndex.synchronize(dashboard.state.Get())
+	dashboard.synchronizedRowIndex()
 	state := dashboard.state.Get()
-	own := make(map[string]AttentionLevel, state.Sessions.Len())
-	for id := range state.Sessions.Keys() {
-		own[id] = presentationAttention(dashboard, id)
+	own := map[string]AttentionLevel{}
+	for id, served := range dashboard.servedAttention.Get().All() {
+		if level := attentionFromServed(*served); level != AttentionLevelInactive && state.Sessions.ContainsKey(id) {
+			own[id] = level
+		}
 	}
 	listed := map[string]struct{}{}
 	for id, verdict := range dashboard.sessionVerdicts.Get().All() {

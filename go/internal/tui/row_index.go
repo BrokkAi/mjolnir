@@ -3,8 +3,7 @@
 // Incremental membership for ordinary rendering; the resume dialog lists
 // stopped records itself. Direct presentation edits use the same input map.
 //
-// SessionFacts synchronizes the index when the records it is built from
-// change; readers go through the facts first.
+// Readers synchronize the index once per state revision.
 
 package tui
 
@@ -18,6 +17,7 @@ import (
 
 // RowIndex is incremental session-list membership.
 type RowIndex struct {
+	revision  uint64
 	records   core.SnapshotMap[string, core.SessionRecord]
 	relations core.SnapshotMap[string, core.SubagentMetadata]
 	live      map[string]struct{}
@@ -111,7 +111,10 @@ func (d *DashboardState) listedSessionCandidates() []*core.SessionRecord {
 
 // synchronizedRowIndex is the index, synchronized with the current records.
 func (d *DashboardState) synchronizedRowIndex() *RowIndex {
-	d.sessionFacts()
+	if revision := d.state.Revision(); d.rowIndex.live == nil || revision != d.rowIndex.revision {
+		d.rowIndex.synchronize(d.state.Get())
+		d.rowIndex.revision = revision
+	}
 	return &d.rowIndex
 }
 

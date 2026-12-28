@@ -216,8 +216,10 @@ type indexedText struct {
 	text  string
 }
 
-// toolDiffstatKey is a terminal tool item's logical identity and revision.
+// toolDiffstatKey is a tool item's logical identity and revision.
 type toolDiffstatKey struct {
+	// Copy-on-write identity distinguishes updates in the same millisecond.
+	item            *core.TranscriptItem
 	stableID        string
 	lastChangedAtMs int64
 }
@@ -242,9 +244,7 @@ type MaterializedProjectionCache struct {
 	// latestAgentActivity is the transcript index and text of the latest
 	// thought or tool activity.
 	latestAgentActivity *indexedText
-	// toolDiffstats are exact stats for terminal tool items, keyed by
-	// logical identity and revision so unrelated transcript updates never
-	// repeat their diff.
+	// A present nil slice caches a tool with no diff.
 	toolDiffstats map[toolDiffstatKey][]string
 	// convertedEntries is shared with the session's transcript snapshot and
 	// never changes.
@@ -538,14 +538,17 @@ func PreparedMaterializedSessionDetailFromAssessedMaterialized(session core.Mate
 	toolDiffstats := map[toolDiffstatKey][]string{}
 	currentToolDiffstats := map[string][]string{}
 	for _, item := range items {
-		key := toolDiffstatKey{stableID: item.StableID, lastChangedAtMs: item.LastChangedAtMs}
-		stats, ok := cachedToolDiffstats[key]
-		if !ok {
-			stats, ok = transcript.MaterializedToolDiffstats(item)
+		if _, tool := item.Body.(core.TranscriptBodyTool); !tool {
+			continue
 		}
-		if ok {
+		key := toolDiffstatKey{item: item, stableID: item.StableID, lastChangedAtMs: item.LastChangedAtMs}
+		stats, cached := cachedToolDiffstats[key]
+		if !cached {
+			stats, _ = transcript.MaterializedToolDiffstats(item)
+		}
+		toolDiffstats[key] = stats
+		if len(stats) > 0 {
 			currentToolDiffstats[item.StableID] = stats
-			toolDiffstats[key] = stats
 		}
 	}
 	// Unread counting needs every agent message, so the list is carried
@@ -756,6 +759,7 @@ func (d *DashboardState) SetNotificationCards(cards *core.SnapshotMap[string, wi
 		}
 	}
 	d.notificationCards = cards
+	d.sessionFactsField.workspaceBadges = nil
 }
 
 // ingestNotificationCardsEqual compares two optional card publications as
@@ -961,14 +965,6 @@ type ingestChangedRecord struct {
 }
 
 func (d *DashboardState) SetState(state core.StateState) {
-	// The published mirror time reaches the records through the daemon's
-	// verdict, which sees the committed mirror owner.
-	for id, verdict := range d.sessionVerdicts.Get().All() {
-		if record, ok := state.Sessions.Get(id); ok && !core.ValueEqual(record.PublishedMirrorAtMs, verdict.PublishedMirrorAtMs) {
-			record.PublishedMirrorAtMs = verdict.PublishedMirrorAtMs
-			state.Sessions.Insert(id, record)
-		}
-	}
 	stoppedBySuspend := d.subagentsStoppedBySuspend(&state)
 	changedIDs := map[string]struct{}{}
 	for id := range d.durableRecords.Changes(state.Sessions, ingestJSONEqual[core.SessionRecord]) {
@@ -987,6 +983,9 @@ func (d *DashboardState) SetState(state core.StateState) {
 	for _, id := range slices.Sorted(maps.Keys(changedIDs)) {
 		var record *core.SessionRecord
 		if next, ok := state.Sessions.Get(id); ok {
+			if verdict := d.sessionVerdicts.Get().GetShared(id); verdict != nil {
+				next.PublishedMirrorAtMs = verdict.PublishedMirrorAtMs
+			}
 			record = &next
 		}
 		changed = append(changed, ingestChangedRecord{id: id, record: record})
