@@ -4181,6 +4181,7 @@
     "Tab to Ask or Steer · Alt+1-9 choose": "Tab para Perguntar ou Orientar · Alt+1-9 escolher",
     "Taken only so the command can explain itself. `mj suspend <id>` is a common mistake, and every session command in this CLI names its session with `--session`, so clap's \"unexpected argument\" would leave the person guessing which option it wanted": "Aceito apenas para que o comando possa se explicar. `mj suspend <id>` é um erro comum, e todos os comandos de sessão deste CLI indicam a sessão com `--session`, então o \"argumento inesperado\" do clap deixaria o operador adivinhando qual opção era a pretendida",
     "Tank": "Saldo",
+    "Target %s changed where the project directory is resolved. Check the target and retry the request.": "O local de busca do diretório do projeto mudou para o destino %s. Verifique o destino e envie a solicitação novamente.",
     "Target %s clones the repository itself and takes no project directory.": "O destino %s clona o repositório por conta própria e não aceita um diretório de projeto.",
     "Target %s configuration changed during launch admission": "A configuração do destino %s mudou durante a admissão de inicialização",
     "Target %s environment": "Ambiente do destino %s",

@@ -284,6 +284,7 @@ func (r *RuntimeState) startOrchestratorSession(ctx context.Context, parentID st
 	var project *core.ProjectBundleSnapshot
 	var bundleSize *core.HostContainerSize
 	var launchProject *controller.LaunchProject
+	noGithubCredentials := parent.NoGithubCredentials || spawn.NoGithubCredentials
 	if repos != nil {
 		launchProject, err = blocking(ctx, func() (*controller.LaunchProject, error) {
 			return controller.PrepareLaunchProject(config, *repos, false)
@@ -294,7 +295,7 @@ func (r *RuntimeState) startOrchestratorSession(ctx context.Context, parentID st
 		bundleID = launchProject.BundleID
 		bundleSize = launchProject.Config.BundleContainerSize(bundleID)
 		project = &launchProject.Project
-		if err := validateLaunchGithub(ctx, &launchProject.Config, bundleID); err != nil {
+		if err := validateLaunchGithub(ctx, &launchProject.Config, bundleID, noGithubCredentials); err != nil {
 			return core.SubagentRecord{}, err
 		}
 	} else {
@@ -345,7 +346,7 @@ func (r *RuntimeState) startOrchestratorSession(ctx context.Context, parentID st
 		if err != nil {
 			return core.SubagentRecord{}, err
 		}
-		selected, err := server.ResolveSubagentPolicySelection(ctx, server.CandidateHost{TargetTemplateID: targetID, NoGithubCredentials: parent.NoGithubCredentials || spawn.NoGithubCredentials}, backend, parent.LastProfile, policy, core.SubagentTaskTypeOrchestrator)
+		selected, err := server.ResolveSubagentPolicySelection(ctx, server.CandidateHost{TargetTemplateID: targetID, NoGithubCredentials: noGithubCredentials}, backend, parent.LastProfile, policy, core.SubagentTaskTypeOrchestrator)
 		if err != nil {
 			return core.SubagentRecord{}, server.RefusalFromFailure(err, l10n.Message{})
 		}
@@ -843,7 +844,10 @@ type createRegistration struct {
 
 // Validate the same project the controller will register, including
 // projects that are still private to this launch.
-func validateLaunchGithub(ctx context.Context, config *core.Config, bundleID string) error {
+func validateLaunchGithub(ctx context.Context, config *core.Config, bundleID string, noGithubCredentials bool) error {
+	if config.Github.WithholdsCredentials(noGithubCredentials) {
+		return nil
+	}
 	failure := sessionruntime.ValidateBundleInstallations(ctx, config, bundleID)
 	if failure == nil {
 		return nil
@@ -998,7 +1002,7 @@ func (r *RuntimeState) startCreateSessionInner(ctx context.Context, request clie
 		}
 	}
 	if request.ProjectDirectory == nil && request.BundleID != "" {
-		if err := validateLaunchGithub(ctx, &config, request.BundleID); err != nil {
+		if err := validateLaunchGithub(ctx, &config, request.BundleID, request.NoGithubCredentials); err != nil {
 			return client.RegisteredSession{}, nil, nil, err
 		}
 	}

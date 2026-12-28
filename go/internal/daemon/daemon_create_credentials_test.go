@@ -163,3 +163,48 @@ func TestDirectoryLaunchGithubFailureDoesNotSaveProject(t *testing.T) {
 	}
 	assertNoRestoreRegistration(t, before)
 }
+
+// A missing signing key makes any installation lookup fail offline. With
+// credentials withheld, the orchestrator must register without that lookup.
+func TestSpawnOrchestratorGithubCredentials(t *testing.T) {
+	for _, tc := range []struct {
+		name                    string
+		parent, spawn, disabled bool
+	}{
+		{"enabled", false, false, false},
+		{"parent", true, false, false},
+		{"spawn", false, true, false},
+		{"config", false, false, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if !inIsolatedParkedTest(t) {
+				return
+			}
+			f := configuredCapacityCommitFixture(t, core.SessionStateRunning, func(config *core.Config, parent *core.SessionRecord) {
+				config.Profiles["codex"] = loggedInCodexProfile(t, t.TempDir())
+				config.Github.App = &core.GithubAppConfig{AppID: 1, PrivateKeyPath: filepath.Join(t.TempDir(), "missing.pem")}
+				config.Github.SessionCredentials = !tc.disabled
+				parent.NoGithubCredentials = tc.parent
+			})
+			request := core.SubagentToolRequest{RequestID: "spawn", Action: core.SubagentToolActionSpawnOrchestrator{
+				TaskName: "orchestrate", Instructions: "coordinate", Target: ptrTo("podman"),
+				Repos: &[]string{"https://github.com/example/p1.git"}, NoGithubCredentials: tc.spawn,
+			}}
+			prepared := store.PreparedDelegation{Spawn: &store.PreparedSpawn{ProfileID: "codex", Model: "test", Prompt: "work"}}
+			relation, err := f.state.startOrchestratorSession(t.Context(), f.session.ID, request, &prepared)
+			if !tc.parent && !tc.spawn && !tc.disabled {
+				if err == nil || !strings.Contains(errorChainText(err), "GitHub App installation") {
+					t.Fatalf("expected installation failure, got %v", err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			child, ok := f.state.SessionRecord(relation.ChildSessionID)
+			if !ok || !child.NoGithubCredentials {
+				t.Fatal("expected registered child with GitHub credentials withheld")
+			}
+		})
+	}
+}

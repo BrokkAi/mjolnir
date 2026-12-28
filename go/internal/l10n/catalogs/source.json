@@ -19109,6 +19109,11 @@
         "internal/tui/session_usage_report.go"
       ]
     },
+    "Target %s changed where the project directory is resolved. Check the target and retry the request.": {
+      "in": [
+        "internal/server/server_api_sessions.go"
+      ]
+    },
     "Target %s clones the repository itself and takes no project directory.": {
       "in": [
         "internal/controller/controller_create_project.go"

@@ -22,12 +22,17 @@ type capacityCommitFixture struct {
 
 func newCapacityCommitFixture(t *testing.T, phase core.SessionState) *capacityCommitFixture {
 	t.Helper()
+	return configuredCapacityCommitFixture(t, phase, nil)
+}
+
+func configuredCapacityCommitFixture(t *testing.T, phase core.SessionState, configure func(*core.Config, *core.SessionRecord)) *capacityCommitFixture {
+	t.Helper()
 	installIsolatedWriter(t)
 	config := core.DefaultConfig()
 	config.Profiles["codex"] = core.NewHarnessProfile(core.HarnessKindCodex, filepath.Join(t.TempDir(), "profile"))
 	template := core.TargetTemplateLocalPodman{ContainerTemplate: core.ContainerTemplate{Image: "original", MemoryHardLimit: ptrTo(true)}}
 	config.Targets["podman"] = template
-	resumeMust(t, config.Save())
+
 	workspace, err := store.CreateWorkspace("Launch admission")
 	resumeMust(t, err)
 	session := runtimeTestSession("11111111111111111111111111111111", workspace.ID, phase)
@@ -39,6 +44,10 @@ func newCapacityCommitFixture(t *testing.T, phase core.SessionState) *capacityCo
 		session.Target = podmanSource(session.ID).Target
 		session.Subagents = &core.SubagentPolicy{Mode: core.SubagentPolicyMjolnir, Orchestrators: true}
 	}
+	if configure != nil {
+		configure(&config, &session)
+	}
+	resumeMust(t, config.Save())
 	resumeSaveSession(t, &session)
 	state := testRuntimeStateFollowingStore(t)
 	state.profileCatalog.Set(profilecatalog.NewProfileCatalog(t.Context()))

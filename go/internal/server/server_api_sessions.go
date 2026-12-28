@@ -334,10 +334,12 @@ func startSession(ctx context.Context, state *serverState, r *http.Request) (*Re
 			return nil, err
 		}
 	}
-	profileHint, targetID, err := resolveLaunch(ctx, state, &request)
+	profileHint, initialTarget, err := resolveLaunch(ctx, state, &request)
 	if err != nil {
 		return nil, err
 	}
+	targetID := initialTarget.ID
+	initialBare := initialTarget.RequiresProjectDirectory
 	// An unnamed profile plus a named model is the CLI's model-first path.
 	// Consider every configured, usable profile; a saved default profile is
 	// only the ordering anchor for candidates without a usable draw weight.
@@ -428,6 +430,9 @@ func startSession(ctx context.Context, state *serverState, r *http.Request) (*Re
 		target, err := requireLaunchableTarget(view, targetID)
 		if err != nil {
 			return nil, err
+		}
+		if request.BundleID == nil && request.ProjectDirectory != nil && initialBare != target.RequiresProjectDirectory {
+			return nil, ApiFailureConflictf("Target %s changed where the project directory is resolved. Check the target and retry the request.", targetID)
 		}
 		if (request.Cpus != nil || request.MemoryBytes != nil) && target.ResourceAllocationKind != core.ResourceAllocationKindContainer {
 			return nil, ApiFailureBadRequestf(
@@ -592,10 +597,10 @@ func (r *StartSessionRequest) UnmarshalJSON(data []byte) error {
 // A saved default can name something the user has since deleted. That is
 // worth its own sentence: the caller named nothing, so "unknown profile" alone
 // would read as though it had.
-func resolveLaunch(ctx context.Context, state *serverState, request *StartSessionRequest) (profile *string, target string, err error) {
+func resolveLaunch(ctx context.Context, state *serverState, request *StartSessionRequest) (profile *string, target *ViewerTarget, err error) {
 	snapshot, err := currentViewerSnapshot(state)
 	if err != nil {
-		return nil, "", err
+		return nil, nil, err
 	}
 	saved := savedDefault(state.preferencesPath)
 	modelFirst := request.ProfileID == nil && request.Model != nil
@@ -617,7 +622,7 @@ func resolveLaunch(ctx context.Context, state *serverState, request *StartSessio
 		for _, choice := range open {
 			labels = append(labels, choice.Describe("a `"+choice.Field+"`"))
 		}
-		return nil, "", ApiFailureBadRequest(fmt.Sprintf(
+		return nil, nil, ApiFailureBadRequest(fmt.Sprintf(
 			"name %s; this instance has no saved default to fall back on", strings.Join(labels, " and "))) //l10n:ignore the labels contain English candidate descriptions
 	}
 	if !modelFirst && profileID != nil {
@@ -629,9 +634,9 @@ func resolveLaunch(ctx context.Context, state *serverState, request *StartSessio
 		}
 		if refusal != nil {
 			if request.ProfileID != nil {
-				return nil, "", ApiFailureFromError(ctx, refusal)
+				return nil, nil, ApiFailureFromError(ctx, refusal)
 			}
-			return nil, "", ApiFailureBadRequestf(
+			return nil, nil, ApiFailureBadRequestf(
 				"the saved default names an unknown profile \"%s\"; name a `profile_id`", *profileID)
 		}
 	}
@@ -639,17 +644,18 @@ func resolveLaunch(ctx context.Context, state *serverState, request *StartSessio
 		// A configured runtime that takes no work is refused with its own
 		// reason, which names it, wherever the id came from.
 		if _, configured := snapshot.TargetRefusals[targetID]; request.TargetID != nil || configured {
-			return nil, "", ApiFailureFromError(ctx, refusal)
+			return nil, nil, ApiFailureFromError(ctx, refusal)
 		}
-		return nil, "", ApiFailureBadRequestf(
+		return nil, nil, ApiFailureBadRequestf(
 			"the saved default names an unknown target \"%s\"; name a `target_id`", targetID)
 	}
 	// A target whose runtime is not on this host is refused by name, with
 	// the reason, whether the caller named it or took it from the default.
-	if _, err := requireLaunchableTarget(snapshot, targetID); err != nil {
-		return nil, "", err
+	target, err = requireLaunchableTarget(snapshot, targetID)
+	if err != nil {
+		return nil, nil, err
 	}
-	return profileID, targetID, nil
+	return profileID, target, nil
 }
 
 // resume resumes a stopped session from its checkpoint
