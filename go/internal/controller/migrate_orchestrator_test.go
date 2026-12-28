@@ -104,3 +104,31 @@ func TestSourceSSHArgAliases(t *testing.T) {
 		requireNoError(t, layout.checkSourceSSHArgs(args, home, HelloAck{reportsSharedRoots: true}))
 	}
 }
+
+func TestNamedUserKnownHostsStayWithSSH(t *testing.T) {
+	home := t.TempDir()
+	for _, shared := range []bool{false, true} {
+		layout := migrationSourceLayout{dataDir: filepath.Join(home, "data"), configDir: filepath.Join(home, "config"), shared: shared}
+		ssh := core.SshConnection{ExtraArgs: []string{"-o", "UserKnownHostsFile=~alice/.ssh/known_hosts"}}
+		requireNoError(t, layout.checkSourceSSHArgs(ssh.ExtraArgs, home, HelloAck{}))
+		copied, err := copiedSSHCredentials(&ssh, layout, home)
+		requireNoError(t, err)
+		if copied {
+			t.Fatal("named-user known-hosts file marked for copying")
+		}
+
+		ssh.ExtraArgs = append(ssh.ExtraArgs, "-o", "UserKnownHostsFile=~/data/ec2/hosts")
+		copied, err = copiedSSHCredentials(&ssh, layout, home)
+		requireNoError(t, err)
+		if copied != shared {
+			t.Errorf("shared=%t: copied=%t", shared, copied)
+		}
+		err = layout.checkSourceSSHArgs(ssh.ExtraArgs, home, HelloAck{})
+		if shared {
+			requireErrorContains(t, err, "data directory alias")
+		} else {
+			requireNoError(t, err)
+		}
+		requireNoError(t, layout.checkSourceSSHArgs(ssh.ExtraArgs, home, HelloAck{reportsSharedRoots: true}))
+	}
+}

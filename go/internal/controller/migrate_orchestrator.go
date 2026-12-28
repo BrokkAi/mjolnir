@@ -169,12 +169,9 @@ func copiedSSHCredentials(ssh *core.SshConnection, layout migrationSourceLayout,
 			return true, nil
 		}
 	}
+	paths := layout.sshPaths(oldHome)
 	for _, path := range core.ExtractSSHKnownHostsArgPaths(ssh.ExtraArgs) {
-		path, err := core.ExpandHome(path, &oldHome)
-		if err != nil {
-			return false, err
-		}
-		if layout.managedEC2Path(path) {
+		if _, _, ok := paths.ManagedEC2Path(path); ok {
 			return true, nil
 		}
 	}

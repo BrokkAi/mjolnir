@@ -46,26 +46,34 @@ func ConfigRelativeCredential(path, oldConfig, alias string) (string, bool) {
 	return "", false
 }
 
-func (m MigrationPaths) configRelative(path string) (string, bool) {
+func (m MigrationPaths) configRelative(path string) (source, relative string, ok bool) {
 	// Expand only for matching. Leave other SSH paths (including ~user)
 	// in their original spelling for SSH on the destination.
 	expanded, err := ExpandHome(path, &m.OldHome)
 	if err != nil {
-		return "", false
+		return "", "", false
 	}
-	return ConfigRelativeCredential(expanded, m.OldConfig, m.ConfigAlias)
+	relative, ok = ConfigRelativeCredential(expanded, m.OldConfig, m.ConfigAlias)
+	return expanded, relative, ok
+}
+
+// ManagedEC2Path returns the expanded source path and config-relative name
+// of an SSH file managed under ec2.
+func (m MigrationPaths) ManagedEC2Path(path string) (source, relative string, ok bool) {
+	source, relative, ok = m.configRelative(path)
+	return source, relative, ok && PathStartsWith(relative, "ec2")
 }
 
 // RelocateEc2Path moves only managed EC2 files.
 func (m MigrationPaths) RelocateEc2Path(path *string) {
-	if relative, ok := m.configRelative(*path); ok && PathStartsWith(relative, "ec2") {
+	if _, relative, ok := m.ManagedEC2Path(*path); ok {
 		*path = Join(m.NewConfig, relative)
 	}
 }
 
 // RelocateSSHIdentityPath prefers copied configuration files over home files.
 func (m MigrationPaths) RelocateSSHIdentityPath(path *string) {
-	if relative, ok := m.configRelative(*path); ok {
+	if _, relative, ok := m.configRelative(*path); ok {
 		*path = Join(m.NewConfig, relative)
 	} else if relative, ok := StripNormalPrefix(*path, m.OldHome); ok {
 		*path = Join(m.NewHome, relative)

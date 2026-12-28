@@ -1377,6 +1377,7 @@ func TestMigrationCoincidentRoots(t *testing.T) {
 		{name: "alias-to-separate", sourceShared: true, credential: "keys/linked"},
 		{name: "separate-to-shared", destShared: true, credential: "projects/token"},
 		{name: "separate-to-separate", credential: "keys/linked"},
+		{name: "separate-to-separate-projects", credential: "projects/token"},
 		{name: "shared-to-separate-projects", sourceShared: true, credential: "projects/token", refuse: true},
 		{name: "shared-to-shared-workers", sourceShared: true, destShared: true, credential: "workers/token", refuse: true},
 		{name: "missing-leaf", sourceShared: true, destShared: true, credential: "projects/token", parentAlias: true},
@@ -1440,7 +1441,7 @@ func TestMigrationCoincidentRoots(t *testing.T) {
 				requireNoError(t, os.MkdirAll(core.PathPush(w.aConfig, target), 0o700))
 				requireNoError(t, os.Symlink(target, keys))
 			}
-			if tc.linkedKeysTarget != "" || tc.destShared || tc.refuse {
+			if tc.credential != "keys/linked" { // newTransferWorld already created keys/linked.
 				requireNoError(t, os.MkdirAll(filepath.Dir(key), 0o700))
 				requireNoError(t, os.Symlink(filepath.Join(w.aHome, "secrets/actual"), key))
 			}
@@ -1577,6 +1578,28 @@ func TestMigrationCoincidentRoots(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestScanSourceRequiredFileSpellingAndDeletion(t *testing.T) {
+	root := t.TempDir()
+	config := filepath.Join(root, "config")
+	path := filepath.Join(config, "projects/token")
+	transferWrite(t, path, []byte("credential"))
+	layout, err := newMigrationSourceLayout(filepath.Join(root, "data"), config, filepath.Join(root, "wiki/index.db"), false)
+	requireNoError(t, err)
+	scan := func(name string) error {
+		layout.RequiredFiles = map[scanKey]struct{}{{TransferScopeConfig, name}: {}}
+		_, err := scanSource(context.Background(), &SenderPlan{migrationSourceLayout: layout}, nil)
+		return err
+	}
+	requireNoError(t, scan("projects/token"))
+	// Expect the spelling the underlying filesystem accepts.
+	_, statErr := os.Stat(filepath.Join(config, "Projects/Token"))
+	if err := scan("Projects/Token"); (err == nil) != (statErr == nil) {
+		t.Fatalf("alternate spelling: scan error %v, stat error %v", err, statErr)
+	}
+	requireNoError(t, os.Remove(path))
+	requireErrorContains(t, scan("projects/token"), "required migration file missing or not regular")
 }
 
 func TestMigrationCoincidentRootsRefuseAmbiguousUserFiles(t *testing.T) {

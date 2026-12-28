@@ -44,6 +44,40 @@ func sharedMigrationRoot(dataDir, configDir string) (bool, error) {
 	return core.HostPathEqual(left, right), nil
 }
 
+// A missing destination suffix is allowed, but a dangling link or a
+// lookup error must not be mistaken for a new destination directory.
+func canonicalizeMissingPathChecked(path string) (string, error) {
+	existing := path
+	var suffix []string
+	for {
+		_, err := os.Lstat(existing)
+		if err == nil {
+			break
+		}
+		if !errors.Is(err, os.ErrNotExist) {
+			return "", err
+		}
+		name, ok := core.HostPathFileName(existing)
+		if !ok {
+			return "", err
+		}
+		parent, ok := core.HostPathParent(existing)
+		if !ok {
+			return "", err
+		}
+		suffix = append(suffix, name)
+		existing = parent
+	}
+	resolved, err := core.Canonicalize(existing)
+	if err != nil {
+		return "", err
+	}
+	for i := len(suffix) - 1; i >= 0; i-- {
+		resolved = core.Join(resolved, suffix[i])
+	}
+	return resolved, nil
+}
+
 func (h HelloAck) sharedRoots() bool {
 	return h.SharedRoots || core.HostPathEqual(h.DataDir, h.ConfigDir)
 }
@@ -166,18 +200,14 @@ func (l migrationSourceLayout) checkConfigAlias(source string, destination Hello
 	return nil
 }
 
-func (l migrationSourceLayout) managedEC2Path(path string) bool {
-	relative, ok := core.ConfigRelativeCredential(path, l.configDir, l.configAlias())
-	return ok && core.PathStartsWith(relative, "ec2")
+func (l migrationSourceLayout) sshPaths(oldHome string) core.MigrationPaths {
+	return core.MigrationPaths{OldConfig: l.configDir, ConfigAlias: l.configAlias(), OldHome: oldHome}
 }
 
 func (l migrationSourceLayout) checkEC2SSHAliases(paths []string, oldHome string, destination HelloAck) error {
+	ssh := l.sshPaths(oldHome)
 	for _, path := range paths {
-		source, err := core.ExpandHome(path, &oldHome)
-		if err != nil {
-			return err
-		}
-		if l.managedEC2Path(source) {
+		if source, _, ok := ssh.ManagedEC2Path(path); ok {
 			if err := l.checkConfigAlias(source, destination); err != nil {
 				return err
 			}
