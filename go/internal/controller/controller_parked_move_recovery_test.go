@@ -67,6 +67,7 @@ func interruptParkedMove(t *testing.T, topLevel bool, stage parkedMoveStage, mar
 	target := newWakeTarget(t)
 	target.relayRoot = root
 	requireNoError(t, os.WriteFile(filepath.Join(root, "worker.lock"), nil, 0o600))
+	requireNoError(t, os.WriteFile(filepath.Join(root, "park-processes"), []byte("0"), 0o600))
 	var controller Controller
 	var executor core.CommandExecutor = target
 	if topLevel {
@@ -1047,6 +1048,11 @@ func (m *interruptedParkedMove) requireFailedOnDestination(t *testing.T, nativeI
 		m.workerStarts() != 0 || stopped != wantStop {
 		t.Fatalf("expected destination on %s with no starts and stop=%t, got %s on %s, starts=%d stopped=%t", nativeID, wantStop, record.LastProfile, optionalString(record.NativeSessionID), m.workerStarts(), stopped)
 	}
+	intent, err := store.LoadWorkerRestart(m.source.ID)
+	requireNoError(t, err)
+	if intent != nil {
+		t.Fatalf("failed Move still holds boot %+v", intent)
+	}
 	requireSwitchedInPlaceNotice(t, m.operation.OperationID, notice)
 }
 
@@ -1109,5 +1115,22 @@ func TestUnclaimedParkedMoveSameThreadNextWake(t *testing.T) {
 		if m.workerStarts() != 1 || launch.ParkedMove != nil || !sameOptionalText(launch.NativeSessionID, m.source.NativeSessionID) || !sameOptionalText(journal.NativeSessionID, m.source.NativeSessionID) {
 			t.Fatalf("starts=%d, launch=%s, journal=%s", m.workerStarts(), optionalString(launch.NativeSessionID), optionalString(journal.NativeSessionID))
 		}
+	})
+}
+
+func TestUnclaimedParkedMoveLeavesDetachedJobRunning(t *testing.T) {
+	eachParkedRole(t, func(t *testing.T, topLevel bool) {
+		m := unclaimedParkedMove(t, topLevel, launchPublished, failedBootMarkerAbsent)
+		// The relay is idle, but the worker's process scan sees a detached job.
+		requireNoError(t, os.WriteFile(filepath.Join(m.target.relayRoot, "park-processes"), []byte("1"), 0o600))
+		m.requireFailedOnDestination(t, *m.source.NativeSessionID, false)
+	})
+}
+
+func TestUnclaimedParkedMoveLeavesOlderWorkerRunning(t *testing.T) {
+	eachParkedRole(t, func(t *testing.T, topLevel bool) {
+		t.Setenv(core.LatchRelayMaxProtocol, strconv.Itoa(int(core.RelayIdleParkProtocol)-1))
+		m := unclaimedParkedMove(t, topLevel, launchPublished, failedBootMarkerAbsent)
+		m.requireFailedOnDestination(t, *m.source.NativeSessionID, false)
 	})
 }

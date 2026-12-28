@@ -299,3 +299,87 @@ func TestLegacyParkedMoveFencedExit(t *testing.T) {
 		})
 	}
 }
+
+// An older worker reports the parked native thread but no use evidence.
+type noNativeEvidenceExecutor struct{ core.CommandExecutor }
+
+func (e noNativeEvidenceExecutor) Execute(cmd *core.CommandSpec) (core.CommandOutput, error) {
+	out, err := e.CommandExecutor.Execute(cmd)
+	if err != nil || cmd.Purpose != "inspect stopped worker" || !strings.Contains(strings.Join(cmd.Args, " "), "summary") {
+		return out, err
+	}
+	var summary map[string]json.RawMessage
+	if err := json.Unmarshal(out.Stdout, &summary); err != nil {
+		return out, err
+	}
+	delete(summary, "native_use_evidence")
+	out.Stdout, err = json.Marshal(summary)
+	return out, err
+}
+
+func TestCrossHarnessParkedMoveFencedExit(t *testing.T) {
+	for _, name := range []string{"missing-directory", "other-failure"} {
+		t.Run(name, func(t *testing.T) {
+			if !subagentParkInChild(t, parkOnLocalBare) {
+				return
+			}
+			installIsolatedWriter(t)
+			m := interruptParkedMove(t, false, beforeWake, failedBootMarkerAbsent)
+			id := m.source.ID
+			relay := openUnusedParkedRelay(t, m.target.relayRoot, *m.source.NativeSessionID)
+			saveParkedRelayHistory(t, relay)
+			relay.Shutdown()
+			cut := parkedRelayCut(t, m.target.relayRoot)
+			cut.NativeUseEvidence = nil
+			profile := m.controller.Config.Profiles["destination"]
+			profile.Kind = core.HarnessKindClaude
+			m.controller.Config.Profiles["destination"] = profile
+			requireNoError(t, m.controller.applyInPlaceDestination(&m.operation))
+			dest := m.controller.State.Sessions.Index(id)
+			owner, err := store.WorkerTestPermit(context.Background(), id, "cross-harness parked Move")
+			requireNoError(t, err)
+			defer owner.Release()
+			ctx := owner.ScopeBlocking(context.Background())
+			backend, root, err := m.controller.workerPlacement(ctx, id)
+			requireNoError(t, err)
+			boot := failedWakeBoot{ID: owner.OperationID(), MoveOperationID: m.operation.OperationID}
+			requireNoError(t, store.BeginSessionUnpark(ctx, id, &store.WorkerRestartIntent{OperationID: boot.ID, Target: m.source.Target, ParkedAt: cut}, dest, nil))
+			intent, err := store.LoadWorkerRestart(id)
+			requireNoError(t, err)
+			record, err := store.LoadSessionRecord(id)
+			requireNoError(t, err)
+			if !intent.HasParkedSource || intent.ParkedAt == nil || optionalString(intent.ParkedAt.NativeSessionID) != *m.source.NativeSessionID || record.HarnessKind == m.source.HarnessKind || record.NativeSessionID != nil {
+				t.Fatalf("invalid cross-harness fixture: %v -> %v, native %q, intent %+v", m.source.HarnessKind, record.HarnessKind, optionalString(record.NativeSessionID), intent)
+			}
+			pending := worker.LaunchRecord{Revision: 1, OperationID: boot.ID, State: worker.LaunchPending}
+			m.target.launch.With(func(record *worker.LaunchRecord) { *record = pending })
+			exit := map[string]any{"launch_id": boot.ID, "reason": "startup failed"}
+			if name == "missing-directory" {
+				exit["harness_startup_failure"] = map[string]string{"message": "workspace disappeared", "kind": "working_directory_unavailable"}
+			}
+			for file, value := range map[string]any{core.WorkerLaunchStateFile: pending, core.FencedWorkerExitFile: exit} {
+				data, err := json.Marshal(value)
+				requireNoError(t, err)
+				requireNoError(t, os.WriteFile(filepath.Join(root, file), data, 0600))
+			}
+			outcome, settled := m.controller.settleFailedUnpark(ctx, owner, id, boot, errors.New("connection failed"), noNativeEvidenceExecutor{m.executor}, &backend, root)
+			if name == "missing-directory" {
+				if outcome != failedWakeSettled || settled == nil || !strings.Contains(settled.Error(), "workspace disappeared") {
+					t.Errorf("want missing directory rollback, got %v %v", outcome, settled)
+				}
+				m.requireParkedOnSource(t)
+				return
+			}
+			saved, err := store.LoadMoveOperation(id)
+			requireNoError(t, err)
+			record, err = store.LoadSessionRecord(id)
+			requireNoError(t, err)
+			if outcome != failedWakeMoveFailed || saved.Phase != core.MovePhaseFailed || optionalString(saved.Error) == "" || record.HarnessKind != dest.HarnessKind || record.LastProfile != "destination" {
+				t.Fatalf("expected visible failure on destination, got %v %v %+v", outcome, settled, saved)
+			}
+			if record.NativeSessionID != nil {
+				t.Fatalf("destination %v inherited %v thread %q", record.HarnessKind, m.source.HarnessKind, *record.NativeSessionID)
+			}
+		})
+	}
+}

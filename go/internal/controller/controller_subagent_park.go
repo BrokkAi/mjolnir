@@ -1522,42 +1522,69 @@ func (c *Controller) stopUnusedMoveWorker(ctx context.Context, owner *store.Work
 	if intent == nil || intent.OperationID != boot.ID || intent.UnclaimedMoveID == nil || *intent.UnclaimedMoveID != boot.MoveOperationID {
 		return false, errors.New("parked Move changed before checking destination history")
 	}
-	commandID, cursor, refused, err := idleWorkspaceLeaseReserveConnection(ctx, connection, harness, core.WorkerReplacementIdlePark, nil)
+	// A late receipt takes precedence over both a reservation and a refusal.
+	// If the worker cannot park safely, waiting for another attempt could
+	// leave the Move active forever. Keep the live destination instead.
+	checkClaim := func() (bool, error) {
+		receipt, err := connection.ParkedMoveReceipt(ctx, sessionID)
+		if err != nil {
+			return false, err
+		}
+		if receipt == nil || receipt.MoveID != boot.MoveOperationID || receipt.BootID != boot.ID {
+			return false, errors.New("parked Move changed while reserving the destination")
+		}
+		if receipt.State == store.ParkedMoveMissing {
+			return false, nil
+		}
+		if _, err := store.ActivateWorkerRestart(ctx, sessionID, boot.ID, connection.OperationalState(), receipt); err != nil {
+			return false, err
+		}
+		return true, c.reloadSession(sessionID)
+	}
+	keepRunning := func(refusal error) error {
+		if refusal != nil {
+			// A refusal may precede the first sync or follow a change of cut.
+			if _, err := connection.Sync(ctx); err != nil {
+				return err
+			}
+			if claimed, err := checkClaim(); err != nil || claimed {
+				return err
+			}
+		}
+		if err := keepMoveDestination(ctx, sessionID, boot, connection.OperationalState().NativeSessionID); err != nil {
+			return err
+		}
+		return errors.Join(store.ErrParkedMoveUnclaimed, refusal, c.reloadSession(sessionID))
+	}
+
+	// An idle relay can still have live jobs. Require the worker's process
+	// scan even though there is no minimum idle time for this rollback.
+	commandID, cursor, refused, err := idleWorkspaceLeaseReserveConnection(ctx, connection, harness, core.WorkerReplacementIdlePark, &core.IdleParkTerms{})
+	if errors.Is(err, sessionruntime.ErrIdleParkUnsupported) {
+		return false, keepRunning(err)
+	}
 	if err != nil {
 		return false, err
 	}
 	if refused != "" {
-		return false, fmt.Errorf("cannot reserve the unclaimed Move worker: %s", refused)
+		return false, keepRunning(fmt.Errorf("cannot reserve the unclaimed Move worker: %s", refused))
 	}
-	receipt, err := connection.ParkedMoveReceipt(ctx, sessionID)
-	if err != nil {
+	if claimed, err := checkClaim(); err != nil || claimed {
 		return false, err
-	}
-	if receipt == nil || receipt.MoveID != boot.MoveOperationID || receipt.BootID != boot.ID {
-		return false, errors.New("parked Move changed while reserving the destination")
-	}
-	if receipt.State != store.ParkedMoveMissing {
-		if _, err := store.ActivateWorkerRestart(ctx, sessionID, boot.ID, connection.OperationalState(), receipt); err != nil {
-			return false, err
-		}
-		return false, c.reloadSession(sessionID)
 	}
 	unused, err := connection.ParkedMoveDestinationUnused(ctx, intent.ParkedAt, commandID, cursor)
 	if err != nil {
 		return false, err
 	}
 	if !unused {
-		if err := keepMoveDestination(ctx, sessionID, boot, connection.OperationalState().NativeSessionID); err != nil {
-			return false, err
-		}
-		return false, errors.Join(store.ErrParkedMoveUnclaimed, c.reloadSession(sessionID))
+		return false, keepRunning(nil)
 	}
 	refused, err = commitPark(ctx, connection, commandID, cursor)
 	if err != nil {
 		return false, err
 	}
 	if refused != "" {
-		return false, fmt.Errorf("cannot stop the unclaimed Move worker: %s", refused)
+		return false, keepRunning(fmt.Errorf("cannot stop the unclaimed Move worker: %s", refused))
 	}
 	return true, workerstaging.StopWorker(owner, executor, backend, workerRoot)
 }
@@ -1578,9 +1605,9 @@ func stoppedMoveDestinationUnused(sessionID string, boot failedWakeBoot, executo
 	if intent == nil || intent.OperationID != boot.ID || !intent.HasParkedSource {
 		return false, nil, errors.New("parked Move boot changed before inspecting destination history")
 	}
-	if intent.ParkedAt == nil && !boot.Unclaimed && intent.UnclaimedMoveID == nil {
-		// Older wakes have no journal cut. A launch-scoped working-directory
-		// failure proves this worker never opened the relay.
+	if !boot.Unclaimed && intent.UnclaimedMoveID == nil {
+		// A launch-scoped working-directory failure proves the worker never
+		// opened the relay, regardless of the source journal's use evidence.
 		if exitErr != nil {
 			return false, nil, exitErr
 		}

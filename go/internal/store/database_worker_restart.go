@@ -497,13 +497,22 @@ func activateParkedMoveWith(tx *Transaction, sessionID, bootID string, operation
 	default:
 		return errors.New("unknown parked Move receipt state")
 	}
-	return missingMoveHandoffWith(tx, move, operational.NativeSessionID)
+	return missingMoveHandoffWith(tx, move, intent, operational.NativeSessionID)
 }
 
 // The destination keeps its own history. Replaying a partial queue decision
 // could discard new work, so report the failure once.
-func missingMoveHandoffWith(tx *Transaction, move *core.MoveOperation, nativeID *string) error {
-	if nativeID != nil {
+func missingMoveHandoffWith(tx *Transaction, move *core.MoveOperation, intent *WorkerRestartIntent, nativeID *string) error {
+	// The journal can still name the source thread. Wake already kept that
+	// ID when compatible and cleared it otherwise. Only adopt a new thread.
+	sourceID := move.SourceNativeSessionID
+	if intent != nil && intent.ParkedAt != nil {
+		sourceID = intent.ParkedAt.SourceNativeSessionID
+		if parkedID := intent.ParkedAt.NativeSessionID; parkedID != nil && nativeID != nil && *nativeID == *parkedID {
+			nativeID = nil
+		}
+	}
+	if nativeID != nil && (sourceID == nil || *nativeID != *sourceID) {
 		if _, err := tx.Exec("UPDATE sessions SET native_session_id=?2 WHERE session_id=?1", move.Selection.SessionID, *nativeID); err != nil {
 			return err
 		}
@@ -786,7 +795,7 @@ func FailSessionUnpark(ctx context.Context, sessionID, operationID string, failu
 				(intent.UnclaimedMoveID != nil && *intent.UnclaimedMoveID != keep.MoveID) {
 				return struct{}{}, errors.New("parked Move boot changed before settling the missing handoff")
 			}
-			if err := missingMoveHandoffWith(tx, move, keep.NativeSessionID); err != nil {
+			if err := missingMoveHandoffWith(tx, move, intent, keep.NativeSessionID); err != nil {
 				return struct{}{}, err
 			}
 			if _, err := publishWorkerRestartAWS(tx, sessionID, &operationID); err != nil {
