@@ -51,7 +51,8 @@ func TestFreshNativeRestorePlanBeforeQueuedPrompt(t *testing.T) {
 		{"CodexOtherCase", []core.RelayCommand{core.RelayCommandSetConfig{Key: "collaboration_mode", Value: "PLAN"}}, "plan"},
 		{"PlanUnavailable", []core.RelayCommand{codexPlan}, "default"},
 		{"PlanUnavailableResume", []core.RelayCommand{codexPlan}, "default"},
-		{"CodexUnchanged", []core.RelayCommand{codexPlan}, "default"},
+		{"CodexStaleAnswer", []core.RelayCommand{codexPlan}, "plan"},
+		{"KimiStaleAnswer", []core.RelayCommand{plan}, "plan"},
 		{"PlanRefused", []core.RelayCommand{plan}, "auto"},
 		{"PlanNotApplied", []core.RelayCommand{plan}, "auto"},
 		{"TransportLost", []core.RelayCommand{plan}, "plan"},
@@ -95,7 +96,7 @@ func TestFreshNativeRestorePlanBeforeQueuedPrompt(t *testing.T) {
 				harness = core.HarnessKindGrok
 				source = strings.ReplaceAll(source, ",'modes':modes()", "")
 			}
-			if strings.HasPrefix(tc.name, "DroppedSelector") {
+			if strings.HasPrefix(tc.name, "DroppedSelector") || tc.name == "KimiStaleAnswer" {
 				// Claude's Mode selector carries the execution policy, so it
 				// cannot go away. Kimi's carries only the mode.
 				harness = core.HarnessKindKimi
@@ -108,13 +109,17 @@ func TestFreshNativeRestorePlanBeforeQueuedPrompt(t *testing.T) {
 				harness, key = core.HarnessKindCodex, codexPlan.Key
 				source = codexPlanSource(source)
 			}
+			staleAnswer := strings.HasSuffix(tc.name, "StaleAnswer")
+			if staleAnswer {
+				source = stalePlanAnswerSource(source)
+			}
 			// The failed entry reports this value before Continue, "" for none.
 			captured, checkCapture := map[string]string{
 				"CodexDroppedSelectorTwice": "", "CodexSubstituteAlias": "acceptEdits",
 				"DroppedSelector": "", "CodexDroppedSelector": "",
 				"DroppedSelectorAnnounced": "", "CodexDroppedSelectorAnnounced": "",
 				"Substitute": "acceptEdits", "CodexSubstitute": "acceptEdits", "CodexSubstituteCanonical": "acceptEdits",
-				"ClaudeUnchanged": "auto", "CodexUnchanged": "default",
+				"ClaudeUnchanged": "auto",
 			}[tc.name]
 			set := fmt.Sprintf("elif key == '%s':\n            mode = value", key)
 			switch strings.TrimPrefix(tc.name, "Codex") {
@@ -133,7 +138,7 @@ func TestFreshNativeRestorePlanBeforeQueuedPrompt(t *testing.T) {
 def options():
     return [o for o in all_options() if o['id'] != DROP]
 def all_options():`).Replace(source)
-			case "ClaudeUnchanged", "Unchanged":
+			case "ClaudeUnchanged":
 				source = strings.Replace(source, set, set+" if value != 'plan' else mode", 1)
 			case "Substitute", "SubstituteAlias", "SubstituteCanonical":
 				if tc.name == "CodexSubstituteAlias" {
@@ -213,15 +218,31 @@ def all_options():`).Replace(source)
 				assertHeld()
 				sessionConfigAnswerRecovery(t, runtime.commands, question, planRecoveryChoice("continue"))
 			}
+			checkLivePrompt := func(want string) {
+				t.Helper()
+				dispatch()
+				wait("live-prompt")
+				got, err := os.ReadFile(log)
+				runtimeRelayMust(t, err)
+				if strings.TrimSpace(string(got)) != want {
+					t.Fatalf("live prompt ran in %q, want %q", got, want)
+				}
+				runtimeRelayMust(t, os.Truncate(log, 0))
+			}
 			for i, command := range tc.commands {
 				id := fmt.Sprintf("change-%d", i)
 				submit(id, command)
 				dispatch()
+				if checkCapture || staleAnswer {
+					submit("live-prompt", core.RelayCommandPrompt{Prompt: []schema.ContentBlock{acpFeaturesText("live-prompt")}})
+				}
 				if !checkCapture {
 					wait(id)
+					if staleAnswer {
+						checkLivePrompt("plan")
+					}
 					continue
 				}
-				submit("live-prompt", core.RelayCommandPrompt{Prompt: []schema.ContentBlock{acpFeaturesText("live-prompt")}})
 				configured, rejected := false, false
 				question := ""
 			recovery:
@@ -275,14 +296,10 @@ def all_options():`).Replace(source)
 					default:
 					}
 				}
-				dispatch()
-				wait("live-prompt")
-				got, err := os.ReadFile(log)
-				runtimeRelayMust(t, err)
-				if strings.TrimSpace(string(got)) != captured || captured == "" || captured == "plan" {
-					t.Fatalf("live prompt ran in %q, expected confirmed execution mode %q", got, captured)
+				if captured == "" || captured == "plan" {
+					t.Fatalf("no confirmed execution mode after Continue: %q", captured)
 				}
-				runtimeRelayMust(t, os.Truncate(log, 0))
+				checkLivePrompt(captured)
 			}
 			runtime.stop(t)
 			m := core.MaterializedSession{AppliedEventDigest: core.RelayEventGenesisDigest}
@@ -686,6 +703,15 @@ func TestFreshOpenForgetsThePreviousCataloguePlan(t *testing.T) {
 	}
 }
 
+// Codex and Kimi apply the change but return the previous catalogue.
+// The prompt log reads the live mode independently of that reply.
+func stalePlanAnswerSource(source string) string {
+	return strings.NewReplacer(
+		"elif method == 'session/set_config_option':", "elif method == 'session/set_config_option':\n        answer = options()",
+		"if error is None:\n            result = {'configOptions':options()}", "if error is None:\n            result = {'configOptions':answer}",
+	).Replace(source)
+}
+
 func codexPlanSource(source string) string {
 	// Codex exposes an independent agent permission mode alongside Plan.
 	return strings.NewReplacer(
@@ -1005,9 +1031,9 @@ func TestPlanAtBootWithoutNativeContinuity(t *testing.T) {
 
 func TestPlanRecoveryContinueAfterNativeResumeInPlan(t *testing.T) {
 	for _, tc := range []struct {
-		harness   core.HarnessKind
-		want      string
-		unchanged bool
+		harness     core.HarnessKind
+		want        string
+		staleAnswer bool
 	}{
 		{core.HarnessKindClaude, "auto", false},
 		{core.HarnessKindCodex, "default", false},
@@ -1016,13 +1042,13 @@ func TestPlanRecoveryContinueAfterNativeResumeInPlan(t *testing.T) {
 		{core.HarnessKindCodex, "", false}, // native load omits the selector
 	} {
 		name := string(tc.harness) + "/" + tc.want
-		if tc.unchanged {
-			name += "/Unchanged"
+		if tc.staleAnswer {
+			name += "/StaleAnswer"
 		}
 		t.Run(name, func(t *testing.T) {
 			root := t.TempDir()
 			log := filepath.Join(root, "prompt-mode")
-			// The first exit is refused or acknowledged without leaving Plan.
+			// Unless testing a stale reply, refuse the first exit.
 			source := strings.NewReplacer(
 				"__RESUME_PLAN__", "True", "__REFUSE_AUTO__", "True",
 				"value == 'auto' and REFUSE_AUTO:", "value != 'plan' and REFUSE_AUTO:\n            REFUSE_AUTO = value != 'default'",
@@ -1030,10 +1056,9 @@ func TestPlanRecoveryContinueAfterNativeResumeInPlan(t *testing.T) {
 				"elif method == 'session/prompt':", fmt.Sprintf(`elif method == 'session/prompt':
         with open(%q,'a') as f: print(mode,file=f)`, log),
 			).Replace(sessionConfigClaudeModeSource)
-			if tc.unchanged {
+			if tc.staleAnswer {
 				source = strings.Replace(source, "REFUSE_AUTO = True", "REFUSE_AUTO = False", 1)
-				source = strings.Replace(source, "mode = value", "if first_exit: first_exit = False\n            else: mode = value", 1)
-				source = "first_exit = True\n" + source
+				source = stalePlanAnswerSource(source)
 			}
 			if tc.harness == core.HarnessKindCodex {
 				source = codexPlanSource(source)
@@ -1061,7 +1086,6 @@ func TestPlanRecoveryContinueAfterNativeResumeInPlan(t *testing.T) {
 			defer runtime.stop(t)
 			inFlight := map[string]core.RelayCommand{}
 			question := ""
-			attempted := false
 			key := tc.harness.PlanSelectorKey()
 			for {
 				event := sessionConfigNext(t, runtime.events)
@@ -1080,11 +1104,11 @@ func TestPlanRecoveryContinueAfterNativeResumeInPlan(t *testing.T) {
 					if question == "" || tc.want != "" && relay.snapshot.Config[key] != "plan" {
 						t.Fatalf("expected recovery in Plan, got %q %+v", question, relay.snapshot.Config)
 					}
-					if attempted {
+					answer := planRecoveryChoice("continue")
+					if tc.staleAnswer {
+						sessionConfigAnswerRecovery(t, runtime.commands, question, answer)
 						continue
 					}
-					attempted = true
-					answer := planRecoveryChoice("continue")
 					resolved := make(chan error, 1)
 					sendTestCommand(runtime.commands, CommandRequestResolveElicitation{ElicitationID: question, Response: answer, Resolved: resolved})
 					select {

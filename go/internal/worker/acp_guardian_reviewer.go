@@ -1078,7 +1078,7 @@ func (h *ReviewerHost) openSession(ctx context.Context, spec *LaunchSpec) (*Revi
 	}
 	modes := created.Modes
 	refusal, err := reassertExecutionPolicy(ctx, h.connection, session.id, spec.Harness,
-		reviewerEnforcement(spec), &options, modes, PolicySyncAlways, allowPolicyAdoption)
+		reviewerEnforcement(spec), &options, modes, PolicySyncAlways)
 	if err != nil {
 		session.Close()
 		return nil, err

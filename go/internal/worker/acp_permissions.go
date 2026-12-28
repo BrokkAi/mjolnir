@@ -168,7 +168,7 @@ func restorePlanExecutionMode(ctx context.Context, connection *acp.Connection, s
 		return RestoredPlanMode{}, errors.New("Claude's plan permission response could not be delivered")
 	}
 	warning, hasWarning, err := leavePlanForPolicy(ctx, connection, sessionID, core.HarnessKindClaude, enforcement,
-		&state.configOptions, state.modes, allowPolicyAdoption)
+		&state.configOptions, state.modes)
 	if err != nil {
 		return RestoredPlanMode{}, err
 	}

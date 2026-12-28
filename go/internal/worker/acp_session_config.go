@@ -332,7 +332,7 @@ func setSessionConfig(
 	if harness.IsPlanSelection(key, value) {
 		// A generic selector may accept a substitute. Entering Plan must
 		// meet the same confirmation rules as restoring it at startup.
-		return selectConfirmed(ctx, connection, sessionID, harness, optionID, "Plan mode", value, options, requireReportedValue)
+		return selectConfirmed(ctx, connection, sessionID, harness, optionID, "Plan mode", value, options)
 	}
 	previous, hasPrevious := selectorCurrentValue(option)
 	sent := value
@@ -487,13 +487,6 @@ func announcedModeSubstitute(harness core.HarnessKind, desired string) (string, 
 	return "", false
 }
 
-type selectionConfirmation int
-
-const (
-	requireReportedValue selectionConfirmation = iota
-	allowPolicyAdoption
-)
-
 // enforceExecutionMode selects desired and returns the mode the harness
 // confirmed. A nil selector is the policy's default selector; a nil
 // legacyModes is a bridge without legacy session modes.
@@ -506,13 +499,12 @@ func enforceExecutionMode(
 	desired string,
 	configOptions *[]schema.SessionConfigOption,
 	legacyModes *schema.SessionModeState,
-	confirmation selectionConfirmation,
 ) (string, error) {
 	if option := core.ExecutionModeOption(*configOptions, selector, desired); option != nil {
 		optionID := option.ID
 		// Legacy session modes mirror only the Mode selector.
 		mirrorsLegacyModes := option.Category != nil && *option.Category == schema.SessionConfigOptionCategoryMode
-		applied, err := selectConfirmed(ctx, connection, sessionID, harness, optionID, "execution mode", desired, configOptions, confirmation)
+		applied, err := selectConfirmed(ctx, connection, sessionID, harness, optionID, "execution mode", desired, configOptions)
 		if err != nil {
 			return "", err
 		}
@@ -565,7 +557,6 @@ func enforcePolicySetting(
 	key string,
 	value string,
 	configOptions *[]schema.SessionConfigOption,
-	confirmation selectionConfirmation,
 ) error {
 	index := slices.IndexFunc(*configOptions, func(option schema.SessionConfigOption) bool {
 		return string(option.ID) == key && core.SelectContains(&option, value)
@@ -574,7 +565,7 @@ func enforcePolicySetting(
 		return fmt.Errorf("ACP bridge does not expose required %s %s", key, value)
 	}
 	optionID := (*configOptions)[index].ID
-	_, err := selectConfirmed(ctx, connection, sessionID, harness, optionID, key, value, configOptions, confirmation)
+	_, err := selectConfirmed(ctx, connection, sessionID, harness, optionID, key, value, configOptions)
 	return err
 }
 
@@ -589,7 +580,6 @@ func selectConfirmed(
 	label string,
 	desired string,
 	configOptions *[]schema.SessionConfigOption,
-	confirmation selectionConfirmation,
 ) (string, error) {
 	previous := core.ConfigCurrentValue(*configOptions, string(optionID))
 	var response schema.SetSessionConfigOptionResponse
@@ -600,9 +590,11 @@ func selectConfirmed(
 	if err := normalizeConfigOptions(harness, configOptions); err != nil {
 		return "", err
 	}
-	// Ordinary policy writes tolerate Codex and Kimi returning their old
-	// configuration. Plan entry and recovery need the reported value itself.
-	if confirmation == allowPolicyAdoption && (harness == core.HarnessKindCodex || harness == core.HarnessKindKimi) {
+	// Codex and Kimi return the pre-change catalogue until the next turn.
+	// ACP has no config readback, so rejecting that echo would break Plan
+	// switches and /clear. Other harnesses and third values reported by
+	// either bridge still go through confirmation without this correction.
+	if harness == core.HarnessKindCodex || harness == core.HarnessKindKimi {
 		adoptRequestedValue(*configOptions, optionID, previous, desired)
 	}
 	// A harness can answer the request and still report another value, so
@@ -737,7 +729,6 @@ func reassertExecutionPolicy(
 	configOptions *[]schema.SessionConfigOption,
 	modes *schema.SessionModeState,
 	sync PolicySync,
-	confirmation selectionConfirmation,
 ) (*ModeRefusal, error) {
 	if enforcement == nil {
 		return nil, nil
@@ -771,7 +762,7 @@ func reassertExecutionPolicy(
 			words := l10n.Msg("%s does not offer the %s mode here", harness.DisplayName(), desired)
 			refused = &ModeRefusal{error: errors.New(words.English()), words: words, unoffered: true}
 		} else if needed {
-			if _, err := enforceExecutionMode(ctx, connection, sessionID, harness, modeSelector, desired, configOptions, modes, confirmation); err != nil {
+			if _, err := enforceExecutionMode(ctx, connection, sessionID, harness, modeSelector, desired, configOptions, modes); err != nil {
 				text, ok := modeRefusal(err)
 				if !ok {
 					return nil, err
@@ -782,7 +773,7 @@ func reassertExecutionPolicy(
 	}
 	if key, value, ok := enforcement.ACPSetting(); ok {
 		if current := core.ConfigCurrentValue(*configOptions, key); sync == PolicySyncAlways || current == nil || *current != value {
-			if err := enforcePolicySetting(ctx, connection, sessionID, harness, key, value, configOptions, confirmation); err != nil {
+			if err := enforcePolicySetting(ctx, connection, sessionID, harness, key, value, configOptions); err != nil {
 				return nil, err
 			}
 		}
@@ -828,7 +819,6 @@ func takeSafeMode(
 	configOptions *[]schema.SessionConfigOption,
 	modes *schema.SessionModeState,
 	refusal *ModeRefusal,
-	confirmation selectionConfirmation,
 ) (warning l10n.Message, ok bool, err error) {
 	// Only modes explicitly known to be at least as protective belong here.
 	// Claude's existing refusal handling applies to all its policy modes;
@@ -864,7 +854,7 @@ func takeSafeMode(
 	if !found {
 		return l10n.Message{}, false, nil
 	}
-	if _, err := enforceExecutionMode(ctx, connection, sessionID, harness, nil, safeMode, configOptions, modes, confirmation); err != nil {
+	if _, err := enforceExecutionMode(ctx, connection, sessionID, harness, nil, safeMode, configOptions, modes); err != nil {
 		return l10n.Message{}, false, err
 	}
 	return refusedPolicyWarning(harness, enforcement, refusal, modes, *configOptions), true, nil
@@ -882,21 +872,20 @@ func leavePlanForPolicy(
 	enforcement *core.ExecutionEnforcement,
 	configOptions *[]schema.SessionConfigOption,
 	modes *schema.SessionModeState,
-	confirmation selectionConfirmation,
 ) (warning l10n.Message, ok bool, err error) {
 	if _, hasMode := sessionConfigEnforcementMode(enforcement); !hasMode {
-		if _, err := enforceExecutionMode(ctx, connection, sessionID, harness, nil, planExitDefaultMode, configOptions, modes, confirmation); err != nil {
+		if _, err := enforceExecutionMode(ctx, connection, sessionID, harness, nil, planExitDefaultMode, configOptions, modes); err != nil {
 			return l10n.Message{}, false, err
 		}
 	}
-	refusal, err := reassertExecutionPolicy(ctx, connection, sessionID, harness, enforcement, configOptions, modes, PolicySyncAlways, confirmation)
+	refusal, err := reassertExecutionPolicy(ctx, connection, sessionID, harness, enforcement, configOptions, modes, PolicySyncAlways)
 	if err != nil {
 		return l10n.Message{}, false, err
 	}
 	if refusal == nil {
 		return l10n.Message{}, false, nil
 	}
-	warning, ok, err = takeSafeMode(ctx, connection, sessionID, harness, enforcement, configOptions, modes, refusal, confirmation)
+	warning, ok, err = takeSafeMode(ctx, connection, sessionID, harness, enforcement, configOptions, modes, refusal)
 	if err != nil {
 		return l10n.Message{}, false, err
 	}
@@ -928,14 +917,14 @@ func reconcileExecutionPolicy(
 	if mode := currentSessionMode(*configOptions, modes); mode != nil && *mode == harness.PlanModeID() {
 		sync = PolicySyncIfDrifted
 	}
-	refusal, err := reassertExecutionPolicy(ctx, connection, sessionID, harness, enforcement, configOptions, modes, sync, allowPolicyAdoption)
+	refusal, err := reassertExecutionPolicy(ctx, connection, sessionID, harness, enforcement, configOptions, modes, sync)
 	if err != nil {
 		return err
 	}
 	if refusal == nil {
 		return nil
 	}
-	message, ok, err := takeSafeMode(ctx, connection, sessionID, harness, enforcement, configOptions, modes, refusal, allowPolicyAdoption)
+	message, ok, err := takeSafeMode(ctx, connection, sessionID, harness, enforcement, configOptions, modes, refusal)
 	if err != nil {
 		return err
 	}

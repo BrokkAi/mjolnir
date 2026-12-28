@@ -954,11 +954,7 @@ func serveSession(ctx context.Context, connection *acp.Connection, spec *LaunchS
 		// A saved mode counts only as evidence that Plan was on when policy
 		// owns it.
 		if mode == harness.PlanModeID() || !policyHasMode {
-			confirmation := allowPolicyAdoption
-			if mode == harness.PlanModeID() {
-				confirmation = requireReportedValue
-			}
-			if _, err := enforceExecutionMode(ctx, connection, sessionID, harness, nil, mode, &configOptions, modes, confirmation); err != nil {
+			if _, err := enforceExecutionMode(ctx, connection, sessionID, harness, nil, mode, &configOptions, modes); err != nil {
 				return nil, err
 			}
 		}
@@ -1009,7 +1005,7 @@ func serveSession(ctx context.Context, connection *acp.Connection, spec *LaunchS
 			sync = PolicySyncIfDrifted
 		}
 	}
-	refusal, err := reassertExecutionPolicy(ctx, connection, sessionID, harness, enforcement, &configOptions, modes, sync, allowPolicyAdoption)
+	refusal, err := reassertExecutionPolicy(ctx, connection, sessionID, harness, enforcement, &configOptions, modes, sync)
 	if err != nil {
 		return nil, err
 	}
@@ -1019,7 +1015,7 @@ func serveSession(ctx context.Context, connection *acp.Connection, spec *LaunchS
 		// retry (R8-2). Select a known protective alternative when available.
 		// Otherwise a new session may keep its mode after a request refusal;
 		// a reloaded session or an unoffered policy mode fails visibly.
-		message, ok, err := takeSafeMode(ctx, connection, sessionID, harness, enforcement, &configOptions, modes, refusal, allowPolicyAdoption)
+		message, ok, err := takeSafeMode(ctx, connection, sessionID, harness, enforcement, &configOptions, modes, refusal)
 		if err != nil {
 			return nil, err
 		}
@@ -1585,7 +1581,7 @@ func (s *servedSession) command(request CommandRequest) (restart SessionRestart,
 func applyPlanControl(ctx context.Context, connection *acp.Connection, sessionID schema.SessionId, harness core.HarnessKind, options *[]schema.SessionConfigOption, modes *schema.SessionModeState, control core.PlanControl) (string, error) {
 	switch plan := control.(type) {
 	case core.PlanControlSetConfig:
-		return selectConfirmed(ctx, connection, sessionID, harness, schema.SessionConfigId(plan.Key), "Plan mode", plan.Value, options, requireReportedValue)
+		return selectConfirmed(ctx, connection, sessionID, harness, schema.SessionConfigId(plan.Key), "Plan mode", plan.Value, options)
 	case core.PlanControlSetSessionMode:
 		return plan.ModeID, applySessionMode(ctx, connection, sessionID, harness, modes, plan.ModeID)
 	case core.PlanControlRestoreExecutionMode:
@@ -1694,11 +1690,7 @@ func (s *servedSession) restoreExecutionMode(requestID string, offered *schema.S
 		// succeed. Its reply replaces these choices before publication.
 		options = append(slices.Clone(options), *offered)
 	}
-	confirmation := allowPolicyAdoption
-	if s.planRecovery != nil {
-		confirmation = requireReportedValue
-	}
-	warning, hasWarning, err := leavePlanForPolicy(s.ctx, s.connection, s.sessionID, s.spec.Harness, s.enforcement, &options, modes, confirmation)
+	warning, hasWarning, err := leavePlanForPolicy(s.ctx, s.connection, s.sessionID, s.spec.Harness, s.enforcement, &options, modes)
 	if err != nil {
 		var mismatch *unconfirmedSelection
 		if s.planRecovery != nil && errors.As(err, &mismatch) {
