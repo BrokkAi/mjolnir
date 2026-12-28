@@ -687,8 +687,8 @@ func (r *RuntimeState) tryCommitContainerUpgrade(sessionID string, operationID s
 			return decision{}, err
 		}
 		if waiting, isWaiting := commit.(store.ContainerUpgradeCommitWaiting); isWaiting {
-			notice := "Container upgrade waiting for " + strings.Join(waiting.Value, ", ")
-			changed := active.notice == nil || *active.notice != notice
+			notice := l10n.Msg("Container upgrade waiting for %s", strings.Join(waiting.Value, ", "))
+			changed := active.notice == nil || active.notice.English() != notice.English()
 			active.notice = &notice
 			return decision{changed: changed}, nil
 		}

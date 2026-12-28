@@ -17,6 +17,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/sessiontypes"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
@@ -96,20 +97,18 @@ func PromptStarted(sessionID string, history LaunchHistory, commandID string) (b
 
 func DisableMbxCacheShims(sessionID string, backend *core.TargetsTargetLocator, workerRoot string, executor core.CommandExecutor, reason string) {
 	cleanup := RemoveGeneratedMbxShims(executor, backend, workerRoot)
-	cleanupNote := ""
 	switch {
 	case errors.Is(cleanup, core.ErrOperationCancelled):
 		slog.Debug("removing marked shared-mbx launchers was cancelled", "error", cleanup, "session_id", sessionID)
 	case cleanup != nil:
 		slog.Warn("could not remove marked shared-mbx launchers", "error", cleanup, "session_id", sessionID)
 	}
-	if cleanup != nil {
-		cleanupNote = fmt.Sprintf(" Mjolnir could not remove its marked launchers: %s.", cleanup)
-	}
 	slog.Warn("shared mbx is unavailable in this container", "reason", reason, "session_id", sessionID)
-	executor.NotifyNotice(fmt.Sprintf(
-		"The Rust build cache is unavailable in this container: %s.%s The session will start without it.",
-		reason, cleanupNote))
+	if cleanup != nil {
+		executor.NotifyNotice(l10n.Msg("The Rust build cache is unavailable in this container: %s. Mjolnir could not remove its marked launchers: %s. The session will start without it.", reason, cleanup))
+		return
+	}
+	executor.NotifyNotice(l10n.Msg("The Rust build cache is unavailable in this container: %s. The session will start without it.", reason))
 }
 
 // BuildCacheConfigRoots is the distinct `XDG_CONFIG_HOME` values of the

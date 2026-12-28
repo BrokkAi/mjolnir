@@ -202,7 +202,9 @@ type noticeRecorder struct {
 	notices []string
 }
 
-func (r *noticeRecorder) NotifyNotice(notice string) { r.notices = append(r.notices, notice) }
+func (r *noticeRecorder) NotifyNotice(notice l10n.Message) {
+	r.notices = append(r.notices, notice.English())
+}
 
 func bareMoveFixture(t *testing.T, dir string, executor core.CommandExecutor) (*Controller, core.SessionRecord, func(*[]core.AdditionalMount) (core.MovePreparation, error)) {
 	t.Helper()

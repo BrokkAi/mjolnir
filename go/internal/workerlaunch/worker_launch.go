@@ -73,8 +73,8 @@ func AwsRoleNotice(config *core.Config, state *core.StateState, sessionID string
 		return "", false, err
 	}
 	profileID := state.Sessions.Index(sessionID).LastProfile
-	notice, ok = targets.UnusedRoleNotice(profileID, profile, targets.SessionHostFromTargetLocator(&backend), backend.HostOS(), environment)
-	return notice, ok, nil
+	words, ok := targets.UnusedRoleNotice(profileID, profile, targets.SessionHostFromTargetLocator(&backend), backend.HostOS(), environment)
+	return words.English(), ok, nil
 }
 
 // AwsSessionInputs is what decides whether this session receives synced AWS
@@ -365,11 +365,11 @@ func StageWorkerFilesFor(ctx context.Context, config *core.Config, state *core.S
 		slog.Info("omitted the profile's path rules, which are written for this machine", "session_id", sessionID, "paths", removed)
 		// An unconstrained session is not limited by path rules.
 		if launch.ExecutionPolicy == core.ExecutionPolicyConfiguredApprovals {
-			remedy := l10n.T("If the agent supports extra directories, you can allow writing to one there: add it to the runtime's writable directories in Settings.")
+			remedy := l10n.Msg("If the agent supports extra directories, you can allow writing to one there: add it to the runtime's writable directories in Settings.")
 			if _, container := backend.ContainerEndpoint(); container {
-				remedy = l10n.T("To give a container a directory, attach it to the session.")
+				remedy = l10n.Msg("To give a container a directory, attach it to the session.")
 			}
-			executor.NotifyNotice(l10n.Count(len(removed),
+			executor.NotifyNotice(l10n.CountMsg(len(removed),
 				"%d path rule in the %s profile was left out, because it is written for this machine and does not apply to this session's runtime: %s. %s",
 				"%d path rules in the %s profile were left out, because they are written for this machine and do not apply to this session's runtime: %s. %s",
 				len(removed), profile.Kind.DisplayName(), strings.Join(removed, ", "), remedy))
@@ -383,7 +383,7 @@ func StageWorkerFilesFor(ctx context.Context, config *core.Config, state *core.S
 		slog.Info("omitted the profile's folder trust, which is given to folders of this machine", "session_id", sessionID, "entries", trusted)
 	}
 	if paths := workerstaging.ConfiguredWritablePaths(config, session, backend, launch.ExecutionPolicy); len(paths) > 0 && profile.Kind == core.HarnessKindMuse {
-		executor.NotifyNotice(l10n.F("Muse works in one directory, so it cannot use the runtime's writable directories: %s", strings.Join(paths, ", ")))
+		executor.NotifyNotice(l10n.Msg("Muse works in one directory, so it cannot use the runtime's writable directories: %s", strings.Join(paths, ", ")))
 	}
 	stagedProfile := StagedWorkerProfile{Settings: settings}
 	if awsSource != nil {
@@ -483,7 +483,7 @@ func StageWorkerFilesFor(ctx context.Context, config *core.Config, state *core.S
 			contents, _, err := workerstaging.StagedMemoryIndex(seedStage)
 			if err != nil {
 				index, indexFailed = err.Error(), true
-				executor.NotifyNotice(fmt.Sprintf(
+				executor.NotifyNotice(l10n.Msg(
 					"Warning: Project memory index %s unavailable: %s",
 					core.PathPush(projectMemory.Root, core.MemoryIndex),
 					index,

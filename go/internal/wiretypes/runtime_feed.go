@@ -2499,6 +2499,14 @@ func (f RuntimeFrame) In(l l10n.Localizer) RuntimeFrame {
 // in is the metadata with its notices, its alerts, its reviews and the questions
 // on its cards in l's language.
 func (m RuntimeMetadata) in(l l10n.Localizer) RuntimeMetadata {
+	if slices.ContainsFunc(m.Lifecycles, func(operation RuntimeLifecycleView) bool { return operation.Words != nil }) {
+		m.Lifecycles = slices.Clone(m.Lifecycles)
+		for i, operation := range m.Lifecycles {
+			if operation.Words != nil {
+				m.Lifecycles[i].Notice = new(operation.Words.In(l))
+			}
+		}
+	}
 	m.Notices = NoticesIn(m.Notices, l)
 	if slices.ContainsFunc(m.AlertEvents, func(event AlertEvent) bool { return event.Words != nil }) {
 		m.AlertEvents = slices.Clone(m.AlertEvents)

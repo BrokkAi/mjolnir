@@ -9,6 +9,7 @@ import (
 	"fmt"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 )
 
 // User-facing refusal when a manual same-target Move targets a worker that
@@ -28,8 +29,8 @@ func PreReleaseWorkerQuotaNotice(sessionID string) string {
 }
 
 // Format a deferred environment change notice for a same-target Move.
-func DeferredEnvironmentChangeNotice(change string) string {
-	return fmt.Sprintf("%s takes effect when this session's environment is next recreated", change)
+func DeferredEnvironmentChangeNotice(change string) l10n.Message {
+	return l10n.Msg("%s takes effect when this session's environment is next recreated", change)
 }
 
 // Validate that a worker supports the requested in-place Move.

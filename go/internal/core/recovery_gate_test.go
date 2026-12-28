@@ -353,10 +353,10 @@ type recoveryNoticeLog struct {
 
 func (*recoveryNoticeLog) CancellationRequested() bool { return false }
 
-func (l *recoveryNoticeLog) NotifyNotice(notice string) {
+func (l *recoveryNoticeLog) NotifyNotice(notice l10n.Message) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	l.notices = append(l.notices, notice)
+	l.notices = append(l.notices, notice.English())
 }
 
 func (l *recoveryNoticeLog) recorded() []string {

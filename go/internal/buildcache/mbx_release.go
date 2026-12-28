@@ -37,6 +37,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 )
 
@@ -367,12 +368,12 @@ func (r *BuildStateRelease) Run(executor core.CommandExecutor) {
 	if notConfirmed {
 		slog.Warn("mj stopped waiting for mbx clean; it may still be running",
 			"host", r.host.Key(), "workspaces", workspaces, "error", failure)
-		executor.NotifyNotice(fmt.Sprintf("mj stopped waiting for mbx clean on %s; it may still be running. "+
+		executor.NotifyNotice(l10n.Msg("mj stopped waiting for mbx clean on %s; it may still be running. "+
 			"`mj doctor` shows how to retry it for %s.", r.host.Key(), workspaces))
 	} else {
 		slog.Warn("mbx kept the build state of removed workspaces",
 			"host", r.host.Key(), "workspaces", workspaces, "error", failure)
-		executor.NotifyNotice(fmt.Sprintf("The Rust build cache on %s still holds build output for %s: %s. "+
+		executor.NotifyNotice(l10n.Msg("The Rust build cache on %s still holds build output for %s: %s. "+
 			"`mj doctor` shows how to remove it.", r.host.Key(), workspaces, failure))
 	}
 	if err := recordFailure(r, failure); err != nil {

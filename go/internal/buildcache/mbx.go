@@ -1447,7 +1447,7 @@ func unusableFilesystem(host CacheHost, directory string, executor core.CommandE
 	// overlay, which a plain read-write bind mount does not do.
 	reason, ok := core.OverlayUnsupportedFilesystem(filesystems[0])
 	if ok && (reason == "network filesystem" || reason == "FUSE filesystem") {
-		return reason, true, nil
+		return string(reason), true, nil
 	}
 	return "", false, nil
 }

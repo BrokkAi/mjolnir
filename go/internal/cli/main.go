@@ -3450,7 +3450,7 @@ func doctor(ctx context.Context, args doctorArgs) error {
 	if args.smoke {
 		// A multi-gigabyte image pull can legitimately outlast the probe timeout.
 		smoke := core.ProcessExecutor{}
-		smoke.OnNotice = emitTerminalNotice
+		smoke.OnNotice = func(words l10n.Message) { emitTerminalNotice(words.In(l10n.Current())) }
 		executor = smoke
 	} else {
 		executor = setup.ProbeExecutor()
