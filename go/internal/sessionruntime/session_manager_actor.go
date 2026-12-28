@@ -2034,6 +2034,25 @@ func saturatingAddU32(value, add uint32) uint32 {
 	return value + add
 }
 
+// A failed start command can still leave a confirmed launch. Retain
+// both the confirmation for a plan change and the error for the view.
+func (a *sessionActor) recordRecoveryFailure(err error) time.Duration {
+	var wait time.Duration
+	step := "automatic relay worker recovery"
+	if startErr := workerStartFailure(err); startErr != nil {
+		a.probeErrorStreak = 0
+		a.launch.record(startErr.Accepted)
+		wait = a.restartCooldown()
+		step = "the relay worker start command"
+	} else {
+		a.probeErrorStreak = saturatingAddU32(a.probeErrorStreak, 1)
+		a.lastRecoveryProbe = time.Now()
+		wait = restartCooldownFor(a.probeErrorStreak)
+	}
+	a.recoveryDetail = fmt.Sprintf("%s failed: %v; next automatic recovery retry %s after the last attempt", step, err, restartWaitText(wait))
+	return wait
+}
+
 // recoverWorker probes the unreachable worker and restarts it when it is
 // proved dead (or, when the failure allows, unresponsive), and publishes what
 // it found.
@@ -2054,20 +2073,8 @@ func (a *sessionActor) recoverWorker(cause error) {
 	// This result supersedes any cause the previous probe found.
 	a.recoveryDetail = ""
 	if err != nil {
-		var wait time.Duration
-		step := "automatic relay worker recovery"
-		if workerStartAttempted(err) {
-			a.probeErrorStreak = 0
-			a.launch.record(false)
-			wait = a.restartCooldown()
-			step = "the relay worker start command"
-		} else {
-			a.probeErrorStreak = saturatingAddU32(a.probeErrorStreak, 1)
-			a.lastRecoveryProbe = time.Now()
-			wait = restartCooldownFor(a.probeErrorStreak)
-		}
+		wait := a.recordRecoveryFailure(err)
 		slog.Debug("automatic relay worker recovery failed", "session_id", id, "error", err, "retry_after", wait)
-		a.recoveryDetail = fmt.Sprintf("%s failed: %v; next automatic recovery retry %s after the last attempt", step, err, restartWaitText(wait))
 		a.publishFailure(viewUnreachable(fmt.Sprintf("%v; %s", cause, a.recoveryDetail)))
 		a.schedule.after(reconnectDelay(a.reconnectDelayBase(), a.failures))
 		return

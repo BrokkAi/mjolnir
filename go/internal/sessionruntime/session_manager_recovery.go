@@ -647,9 +647,12 @@ func recoverWorkerWithAdmission(ctx context.Context, plan sessiontypes.WorkerRec
 
 // A failed dispatch can still have reached the target. Keep probing for
 // evidence while the actor backs off further starts.
-func workerStartAttempted(err error) bool {
+func workerStartFailure(err error) *workerstaging.StartCommandError {
 	var failure *workerstaging.StartCommandError
-	return errors.As(err, &failure)
+	if errors.As(err, &failure) {
+		return failure
+	}
+	return nil
 }
 
 // resumeRecoveryLaunch continues a dispatch whose acknowledgement was lost

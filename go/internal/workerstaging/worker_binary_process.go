@@ -774,44 +774,46 @@ func StartWorkerDurablyWithAwsProfile(ctx context.Context, owner *store.WorkerPe
 	if err := AdmitWorkerStart(owner, executor, locator, workerRoot, github); err != nil {
 		return err
 	}
-	settle := func() error {
+	pending := func(current worker.LaunchRecord) bool {
+		return current.State == worker.LaunchPending && current.OperationID == record.OperationID && current.Revision == record.Revision
+	}
+	settle := func() (worker.LaunchRecord, error) {
 		result, err := SettleLaunchFence(executor, locator, workerRoot, executable)
 		if err != nil {
-			return err
+			return worker.LaunchRecord{}, err
 		}
 		if result == worker.LaunchOccupied {
-			return ErrWorkerLaunchOccupied
+			return worker.LaunchRecord{}, ErrWorkerLaunchOccupied
 		}
-		current, err := ReadLaunchFence(executor, locator, workerRoot, executable)
-		if err != nil {
-			return err
-		}
-		if current.State != worker.LaunchPending || current.OperationID != record.OperationID || current.Revision != record.Revision {
-			return errors.New("published worker launch is no longer pending")
-		}
-		return nil
+		return ReadLaunchFence(executor, locator, workerRoot, executable)
 	}
-	if err := settle(); err != nil {
+	current, err := settle()
+	if err != nil {
 		return err
+	}
+	if !pending(current) {
+		return errors.New("published worker launch is no longer pending")
 	}
 	command := StartFencedWorkerCommand(locator, workerRoot, record.BootInputs, record.OperationID, record.Revision)
 	_, err = targets.ExecuteChecked(executor, command)
 	if err == nil {
 		return nil
 	}
-	// Only pre-dispatch occupancy proves we can release the restart intent.
-	failedStart := func(checkErr error) error {
+	// The worker may accept the launch before either read. Only a still
+	// pending launch can be retried after settlement.
+	current, checkErr := ReadLaunchFence(executor, locator, workerRoot, executable)
+	if checkErr == nil && pending(current) {
+		current, checkErr = settle()
+	}
+	if checkErr != nil {
+		// Only pre-dispatch occupancy proves we can release the restart intent.
 		return &StartCommandError{Err: fmt.Errorf("%w (launch fence recheck: %v)", err, checkErr)}
 	}
-	current, readErr := ReadLaunchFence(executor, locator, workerRoot, executable)
-	if readErr != nil {
-		return failedStart(readErr)
-	}
-	if current.State != worker.LaunchPending || current.OperationID != record.OperationID || current.Revision != record.Revision {
-		return &StartCommandError{Err: err}
-	}
-	if settleErr := settle(); settleErr != nil {
-		return failedStart(settleErr)
+	if !pending(current) {
+		// AcceptLaunch advances the revision. Later settings changes can
+		// advance it again without changing the launch identity.
+		accepted := current.State == worker.LaunchAccepted && current.OperationID == record.OperationID && current.Revision > record.Revision
+		return &StartCommandError{Err: err, Accepted: accepted}
 	}
 	if _, err = targets.ExecuteChecked(executor, command); err != nil {
 		return &StartCommandError{Err: err}
@@ -821,7 +823,11 @@ func StartWorkerDurablyWithAwsProfile(ctx context.Context, owner *store.WorkerPe
 
 // StartCommandError reports that dispatch was attempted, even when checking
 // the fence after a lost acknowledgement also failed.
-type StartCommandError struct{ Err error }
+type StartCommandError struct {
+	Err error
+	// Accepted means the fence confirmed this launch despite the command error.
+	Accepted bool
+}
 
 func (e *StartCommandError) Error() string { return e.Err.Error() }
 func (e *StartCommandError) Unwrap() error { return e.Err }
