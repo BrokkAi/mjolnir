@@ -6,6 +6,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
@@ -19,6 +20,7 @@ func TestMigrationLayoutLinks(t *testing.T) {
 			shared := name == "shared-to-separate"
 			if shared {
 				w.aConfig = w.aData
+				requireNoError(t, os.Symlink("mj.sqlite3", filepath.Join(w.aConfig, "store.db")))
 			}
 			const prefs = "projects/preferences.json"
 			transferWrite(t, filepath.Join(w.aConfig, prefs), []byte("{}"))
@@ -74,8 +76,10 @@ func TestMigrationLayoutLinks(t *testing.T) {
 				if err != nil || fileErr != nil || !file.Mode().IsRegular() || !os.SameFile(via, file) {
 					t.Errorf("%s (%v) should resolve to %s (%v)", link, err, actual, fileErr)
 				}
-				if data, err := os.ReadFile(actual); err != nil || string(data) != want {
-					t.Errorf("%s: got %q (%v), want %q", actual, data, err, want)
+				if want != "" {
+					if data, err := os.ReadFile(actual); err != nil || string(data) != want {
+						t.Errorf("%s: got %q (%v), want %q", actual, data, err, want)
+					}
 				}
 				if _, err := os.Lstat(shadow); !os.IsNotExist(err) {
 					t.Errorf("expected no copy at %s, got %v", shadow, err)
@@ -84,6 +88,7 @@ func TestMigrationLayoutLinks(t *testing.T) {
 			root, other := w.bConfig, w.bData
 			if shared {
 				root, other = other, root
+				check(filepath.Join(w.bConfig, "store.db"), "mj.sqlite3", "", core.DataLayoutAt(w.bData).Database(), filepath.Join(w.bConfig, "mj.sqlite3"), "")
 				alias, err := os.Readlink(filepath.Join(w.bConfig, "token-link"))
 				if err != nil || alias != filepath.Join(w.bData, dir, "token") {
 					t.Errorf("link through directory alias = %q (%v)", alias, err)
@@ -100,4 +105,30 @@ func TestMigrationLayoutLinks(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestMigrationLegacyProfileAlias(t *testing.T) {
+	w := newTransferWorld(t)
+	w.aConfig = filepath.Join(w.aHome, "config-alias")
+	requireNoError(t, os.Symlink(w.aData, w.aConfig))
+	home := core.HarnessKindCodex.ManagedProfileHomeIn(w.aData, "login")
+	transferWrite(t, filepath.Join(home, "auth.json"), []byte("{}"))
+	config := core.DefaultConfig()
+	config.Profiles = map[string]core.HarnessProfile{"login": core.NewHarnessProfile(core.HarnessKindCodex, home)}
+	requireNoError(t, config.SaveTo(filepath.Join(w.aConfig, "config.toml")))
+	db, err := store.OpenConnection(core.DataLayoutAt(w.aData).Database())
+	requireNoError(t, err)
+	defer transferDropDatabase(t, db)
+	inspect := func(dest HelloAck) error {
+		_, err := InspectPreflight(db, &config, w.aData, w.aConfig, w.aHome, dest.HomeDir, dest, "192.0.2.1", false, func(string) (bool, error) { return false, nil })
+		return err
+	}
+	ack := HelloAck{DataDir: w.bData, ConfigDir: w.bConfig, HomeDir: w.bHome, SharedRoots: false, DestinationStatus: DestinationStatusEmpty{}, SessionwikiStatus: SessionWikiStatusAbsent}
+	var legacy, current HelloAck
+	transferWithoutMember(t, ack, &legacy, "shared_roots")
+	transferWithoutMember(t, ack, &current)
+	if err := inspect(legacy); err == nil || !strings.Contains(err.Error(), home) || !strings.Contains(err.Error(), "update") {
+		t.Errorf("expected refusal naming %s and advising destination update, got %v", home, err)
+	}
+	requireNoError(t, inspect(current))
 }

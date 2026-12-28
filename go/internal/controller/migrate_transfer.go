@@ -159,6 +159,13 @@ func managedProfileHome(kind core.HarnessKind, id, home, configDir, alias string
 		alias != "" && core.PathEqual(home, kind.ManagedProfileHomeIn(alias, id))
 }
 
+func (l migrationSourceLayout) checkConfigAlias(source string, destination HelloAck) error {
+	if l.shared && !destination.reportsSharedRoots && !core.PathStartsWith(source, l.configDir) {
+		return fmt.Errorf("destination cannot rewrite %s through the data directory alias; update the destination or use the config directory spelling", source)
+	}
+	return nil
+}
+
 func (l migrationSourceLayout) root(scope TransferScope) string {
 	if scope == TransferScopeData {
 		return l.dataDir
@@ -241,8 +248,8 @@ func (l migrationSourceLayout) requireCredential(source, relative string, destin
 	if scope == TransferScopeData && !destination.sharedRoots() {
 		return fmt.Errorf("credential %s belongs to the data directory and cannot move to a separate config directory; move it outside %s or migrate to a shared destination", source, parts[0])
 	}
-	if l.shared && !destination.reportsSharedRoots && !core.PathStartsWith(source, l.configDir) {
-		return fmt.Errorf("destination cannot rewrite credential %s through the data directory alias; update the destination or use the config directory spelling", source)
+	if err := l.checkConfigAlias(source, destination); err != nil {
+		return err
 	}
 	l.RequiredFiles[scanKey{scope, relative}] = struct{}{}
 	return nil

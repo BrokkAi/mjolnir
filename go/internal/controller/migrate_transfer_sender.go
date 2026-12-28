@@ -88,10 +88,6 @@ func pathSetContains(set map[string]struct{}, path string) bool {
 	return false
 }
 
-const mainDbFile = "mj.sqlite3"
-
-const wikiDbFile = "index.db"
-
 // The size of the buffers around the migration stream.
 const streamBufferBytes = 256 * 1024
 
@@ -713,9 +709,9 @@ func (s *Sender[R, W]) patchPass(ctx context.Context, target DbTarget, staged *[
 
 // The complete WAL of a pinned database, or its removal when A has none.
 func (s *Sender[R, W]) sendWal(ctx context.Context, target DbTarget, dbPath string) error {
-	scope, name := TransferScopeData, "mj.sqlite3-wal"
+	scope, name := TransferScopeData, mainWal
 	if target == DbTargetSessionWiki {
-		scope, name = TransferScopeSessionWiki, "index.db-wal"
+		scope, name = TransferScopeSessionWiki, wikiWal
 	}
 	wal := WalPath(dbPath)
 	metadata, err := os.Lstat(wal)
@@ -741,8 +737,6 @@ func (s *Sender[R, W]) sendWal(ctx context.Context, target DbTarget, dbPath stri
 }
 
 // A relative link between trees that split on B needs B's absolute target.
-// Match the scan without following the leaf. A directory link is itself
-// transferred, so its children do not appear in the scan.
 func (l migrationSourceLayout) splitLink(key scanKey, link FileKindSymlink, source map[scanKey]sourceEntry, destination HelloAck) FileKindSymlink {
 	if filepath.IsAbs(link.Target) {
 		return link
@@ -765,15 +759,25 @@ func (l migrationSourceLayout) splitLink(key scanKey, link FileKindSymlink, sour
 		return link
 	}
 	suffix = filepath.Clean(suffix)
-	for name := suffix; name != "."; name = filepath.Dir(name) {
-		if entry, found := source[scanKey{other, name}]; found {
-			if _, alias := entry.kind.(FileKindSymlink); name == suffix || alias {
-				link.Target = core.PathPush(root, suffix)
-			}
-			break
-		}
+	if publishesLinkTarget(other, suffix, source) {
+		link.Target = core.PathPush(root, suffix)
 	}
 	return link
+}
+
+// The main database is published separately from the scanned files. A
+// directory link is scanned only at its own name, never at its children.
+func publishesLinkTarget(scope TransferScope, suffix string, source map[scanKey]sourceEntry) bool {
+	if scope == TransferScopeData && suffix == mainDb {
+		return true
+	}
+	for name := suffix; name != "."; name = filepath.Dir(name) {
+		if entry, found := source[scanKey{scope, name}]; found {
+			_, alias := entry.kind.(FileKindSymlink)
+			return name == suffix || alias
+		}
+	}
+	return false
 }
 
 // Bring B's staged non-database files in line with the source now.
@@ -1023,12 +1027,12 @@ func readFull(ctx context.Context, file io.Reader, buffer []byte) (int, error) {
 // Staged names the file sync must leave to the database transfer.
 func protectedNames(plan *SenderPlan) map[scanKey]struct{} {
 	names := map[scanKey]struct{}{
-		{V0: TransferScopeData, V1: mainDbFile}:       {},
-		{V0: TransferScopeData, V1: "mj.sqlite3-wal"}: {},
+		{V0: TransferScopeData, V1: mainDb}:  {},
+		{V0: TransferScopeData, V1: mainWal}: {},
 	}
 	if plan.MigrateSessionwiki {
-		names[scanKey{V0: TransferScopeSessionWiki, V1: wikiDbFile}] = struct{}{}
-		names[scanKey{V0: TransferScopeSessionWiki, V1: "index.db-wal"}] = struct{}{}
+		names[scanKey{V0: TransferScopeSessionWiki, V1: wikiDb}] = struct{}{}
+		names[scanKey{V0: TransferScopeSessionWiki, V1: wikiWal}] = struct{}{}
 	}
 	return names
 }
@@ -1036,13 +1040,13 @@ func protectedNames(plan *SenderPlan) map[scanKey]struct{} {
 // Staged WAL and shared-memory files of the databases, removed before pinning.
 func databaseSideFiles(plan *SenderPlan) []scanKey {
 	names := []scanKey{
-		{V0: TransferScopeData, V1: "mj.sqlite3-wal"},
-		{V0: TransferScopeData, V1: "mj.sqlite3-shm"},
+		{V0: TransferScopeData, V1: mainWal},
+		{V0: TransferScopeData, V1: mainShm},
 	}
 	if plan.MigrateSessionwiki {
 		names = append(names,
-			scanKey{V0: TransferScopeSessionWiki, V1: "index.db-wal"},
-			scanKey{V0: TransferScopeSessionWiki, V1: "index.db-shm"})
+			scanKey{V0: TransferScopeSessionWiki, V1: wikiWal},
+			scanKey{V0: TransferScopeSessionWiki, V1: wikiShm})
 	}
 	return names
 }

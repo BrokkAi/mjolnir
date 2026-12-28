@@ -160,6 +160,9 @@ func InspectPreflight(connection *store.Connection, config *core.Config, oldData
 			return failed(err)
 		}
 		if managedProfileHome(profile.Kind, id, home, oldConfigRoot, layout.configAlias()) {
+			if err := layout.checkConfigAlias(home, destination); err != nil {
+				return failed(err)
+			}
 			layout.managedProfiles = append(layout.managedProfiles, id)
 			continue
 		}
