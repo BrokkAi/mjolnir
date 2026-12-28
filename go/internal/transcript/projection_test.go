@@ -4922,3 +4922,69 @@ func TestPendingPlanDecisionSurvivesCatalogueReplacement(t *testing.T) {
 		t.Fatal("accepted decision still pending")
 	}
 }
+
+// Older workers journaled raw mode reports without restating the selector.
+func TestOldWorkerModeProjection(t *testing.T) {
+	selector := func(id, mode string) core.RelayObservationSessionUpdate {
+		return projectionUpdateJSON(t, fmt.Sprintf(`{"sessionUpdate":"config_option_update","configOptions":[{"id":%q,"category":"mode","name":"Mode","type":"select","currentValue":%q,"options":[{"value":"plan","name":"Plan"},{"value":"default","name":"Default"}]}]}`, id, mode))
+	}
+	raw := func(mode string) core.RelayObservation {
+		return projectionUpdateJSON(t, `{"sessionUpdate":"current_mode_update","currentModeId":"`+mode+`"}`)
+	}
+	plan := selector("mode", "plan")
+	configured := core.RelayObservationSessionConfigured{ConfigOptions: plan.Update.ConfigOptionUpdate.ConfigOptions}
+	alias := selector("workflow", "plan")
+	for _, tc := range []struct {
+		name   string
+		events []core.RelayObservation
+		want   []string
+	}{
+		{"configured", []core.RelayObservation{configured, raw("default")}, []string{"plan", "plan"}},
+		{"updated", []core.RelayObservation{selector("mode", "default"), raw("plan")}, []string{"default", "default"}},
+		{"alias", []core.RelayObservation{alias, raw("default")}, []string{"plan", "plan"}},
+		{"collaboration", []core.RelayObservation{selector("collaboration_mode", "plan"), raw("default")}, []string{"", "default"}},
+		{"reserved", []core.RelayObservation{core.RelayObservationConfigurationUpdated{Key: core.ModeSelectorProjectionKey, Value: "fake"}, raw("default")}, []string{"", "default"}},
+		{"retired", []core.RelayObservation{configured, core.RelayObservationConfigurationRetired{Keys: []string{"mode"}}, raw("default")}, []string{"plan", "", "default"}},
+		{"alias retired", []core.RelayObservation{alias, core.RelayObservationConfigurationRetired{Keys: []string{"workflow"}}, raw("default")}, []string{"plan", "", "default"}},
+		{"catalogue dropped", []core.RelayObservation{plan, projectionUpdateJSON(t, `{"sessionUpdate":"config_option_update","configOptions":[]}`), raw("default")}, []string{"plan", "", "default"}},
+		{"raw only", []core.RelayObservation{raw("plan"), raw("default"), raw("plan")}, []string{"plan", "default", "plan"}},
+		{"explicit", []core.RelayObservation{selector("mode", "default"), core.RelayObservationConfigurationUpdated{Key: "mode", Value: "plan"}, raw("default")}, []string{"default", "plan", "plan"}},
+		{"live baseline", []core.RelayObservation{raw("default")}, []string{"plan"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			session := core.MaterializedSessionEmpty("mode")
+			if tc.name == "live baseline" {
+				projectionApplyObservation(t, &session, configured)
+				var baseline core.LiveSessionBaseline
+				baseline.State.SessionID = session.SessionID
+				baseline.State.LatestOrdinal = session.AppliedEventOrdinal
+				baseline.State.LatestDigest = session.AppliedEventDigest
+				baseline.State.ConfigOptions = configured.ConfigOptions
+				baseline.State.Config = map[string]string{"mode": "plan"}
+				var err error
+				session, err = MaterializedSessionFromLiveBaseline(&baseline)
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+			for i, event := range tc.events {
+				data, err := json.Marshal(session.Configuration)
+				if err != nil {
+					t.Fatal(err)
+				}
+				session.Configuration = core.SessionConfiguration{}
+				if err := json.Unmarshal(data, &session.Configuration); err != nil {
+					t.Fatal(err)
+				}
+				projectionApplyObservation(t, &session, event)
+				if _, leaked := session.Configuration.Values[core.ModeSelectorProjectionKey]; leaked {
+					t.Fatal("mode selector metadata leaked into configuration values")
+				}
+				got, present := session.Configuration.Values["mode"]
+				if want := tc.want[i]; present != (want != "") || (present && got != want) {
+					t.Errorf("after event %d: values = %v, want mode %q", i+1, session.Configuration.Values, want)
+				}
+			}
+		})
+	}
+}

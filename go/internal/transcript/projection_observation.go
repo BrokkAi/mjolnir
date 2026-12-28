@@ -150,12 +150,12 @@ func queuedPromptsEqual(left, right []core.MaterializedQueuedPrompt) bool {
 func cloneSessionConfiguration(configuration core.SessionConfiguration) core.SessionConfiguration {
 	values := make(map[string]any, len(configuration.Values))
 	maps.Copy(values, configuration.Values)
-	var identity *core.SessionModelIdentity
 	if configuration.ModelIdentity != nil {
 		copied := *configuration.ModelIdentity
-		identity = &copied
+		configuration.ModelIdentity = &copied
 	}
-	return core.SessionConfiguration{Goal: configuration.Goal, ModelIdentity: identity, Values: values}
+	configuration.Values = values
+	return configuration
 }
 
 // A harness catalogue cannot replace state owned by Mjolnir.
@@ -270,13 +270,11 @@ func projectObservation(current *core.MaterializedSession, index *ProjectionInde
 			pushSystemMessage(mutation, event, l10n.Msg("harness session started"))
 		}
 	case core.RelayObservationSessionConfigured:
-		configuration := cloneSessionConfiguration(current.Configuration)
-		values, err := ConfigurationValues(observation.ConfigOptions)
+		configuration, err := configurationFromOptions(observation.ConfigOptions, nil)
 		if err != nil {
 			return err
 		}
-		configuration.Values = values
-		configuration.ModelIdentity = core.ModelIdentityFromConfigOptions(observation.ConfigOptions, nil)
+		configuration.Goal = current.Configuration.Goal
 		keepInternalState(current, &configuration)
 		mutation.Configuration = &configuration
 	case core.RelayObservationSessionModesConfigured:
@@ -389,8 +387,13 @@ func projectObservation(current *core.MaterializedSession, index *ProjectionInde
 	case core.RelayObservationConfigurationRetired:
 		configuration := cloneSessionConfiguration(current.Configuration)
 		for _, key := range observation.Keys {
-			if key != HandoffStateKey && key != core.ModelIdentityProjectionKey {
+			if key != HandoffStateKey && key != core.ModelIdentityProjectionKey && key != core.ModeSelectorProjectionKey {
 				delete(configuration.Values, key)
+			}
+			if id := configuration.ModeSelectorID; id != "" && (key == "mode" || key == id) {
+				delete(configuration.Values, id)
+				delete(configuration.Values, "mode")
+				configuration.ModeSelectorID = ""
 			}
 			if key == "model" {
 				configuration.ModelIdentity = nil
@@ -398,12 +401,16 @@ func projectObservation(current *core.MaterializedSession, index *ProjectionInde
 		}
 		mutation.Configuration = &configuration
 	case core.RelayObservationConfigurationUpdated:
-		if observation.Key == HandoffStateKey || observation.Key == core.ModelIdentityProjectionKey {
-			slog.Warn("harness attempted to change reserved handoff state key")
+		if observation.Key == HandoffStateKey || observation.Key == core.ModelIdentityProjectionKey || observation.Key == core.ModeSelectorProjectionKey {
+			slog.Warn("harness attempted to change reserved configuration key")
 			return nil
 		}
 		configuration := cloneSessionConfiguration(current.Configuration)
 		configuration.Values[observation.Key] = observation.Value
+		if id := configuration.ModeSelectorID; id != "" && (observation.Key == "mode" || observation.Key == id) {
+			configuration.Values["mode"] = observation.Value
+			configuration.Values[id] = observation.Value
+		}
 		if identity := configuration.ModelIdentity; identity != nil {
 			optionID := identity.OptionID
 			if optionID != "" && optionID != "model" {

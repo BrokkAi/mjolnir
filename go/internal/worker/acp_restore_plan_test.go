@@ -613,7 +613,7 @@ func planSelector(key, value string) schema.SessionConfigOption {
 }
 
 // A stale report must not change the worker or its readers, including the
-// journal projection which sees only values and cannot identify a selector.
+// journal projection.
 func TestClaudePlanSelectorWinsAgainstStaleCurrentModeUpdate(t *testing.T) {
 	for _, tc := range []struct{ selector, notification string }{
 		{"plan", "default"},
@@ -1463,4 +1463,64 @@ func TestPlanRecoveryWithoutExitControl(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestReopenPreFoldedPlanWithIncompleteSelector(t *testing.T) {
+	root := t.TempDir()
+	selector := planSelector("mode", "default")
+	selector.Select.Options = []schema.SessionConfigSelectOption{{Value: "default", Name: "Default"}}
+	t.Run("Persist", func(t *testing.T) {
+		relay := sessionConfigOpenRelay(t, root)
+		runtimeRelayTestsSubmit(t, relay, "active-turn", core.RelayCommandPrompt{Prompt: []schema.ContentBlock{acpFeaturesText("active")}})
+		runtimeRelayTestsSubmit(t, relay, "queued-turn", core.RelayCommandPrompt{Prompt: []schema.ContentBlock{acpFeaturesText("queued")}})
+		// Write the old fold directly. No mode command receipt survives to replay.
+		relay.snapshot.Config["mode"] = "plan"
+		relay.snapshot.ConfigOptions = []schema.SessionConfigOption{selector}
+		relay.snapshot.Modes = &schema.SessionModeState{
+			CurrentModeID:  "plan",
+			AvailableModes: []schema.SessionMode{{ID: "default", Name: "Default"}, {ID: "plan", Name: "Plan"}},
+		}
+		runtimeRelayMust(t, relay.persistSnapshot())
+	})
+	relay := sessionConfigOpenRelay(t, root)
+	if q := relay.snapshot.QueuedPrompts; len(q) != 1 || q[0].CommandID != "queued-turn" {
+		t.Fatalf("reopened queue = %+v", q)
+	}
+	const harness = core.HarnessKindClaude
+	check := func(stage, want string, requirement core.PlanRequirement) {
+		t.Helper()
+		if got := relay.savedPlan(harness); got != requirement {
+			t.Errorf("%s: saved Plan = %q, want %q", stage, got, requirement)
+		}
+		if got, ok := relay.snapshot.ConfigInUse("mode"); got != want || ok != (want != "") {
+			t.Errorf("%s: mode in use = %q (%t), want %q", stage, got, ok, want)
+		}
+		state := relay.OperationalState()
+		adopted, err := transcript.MaterializedSessionFromLiveBaseline(&core.LiveSessionBaseline{State: state})
+		runtimeRelayMust(t, err)
+		if got, ok := adopted.Configuration.Values["mode"].(string); got != want || ok != (want != "") {
+			t.Errorf("%s: baseline mode = %q (%t), want %q", stage, got, ok, want)
+		}
+		active := want == "plan"
+		facts := core.AcpSessionFactsFromOperational(harness, state.Config, state.ConfigOptions, state.Modes)
+		if facts.PlanModeActive() != active {
+			t.Errorf("%s: ACP facts Plan active = %t", stage, facts.PlanModeActive())
+		}
+		surface := core.AcpSessionSurfaceFromConfiguration(adopted.Configuration.Values)
+		surface.SetHarnessKind(harness)
+		surface.SetConfigOptions(state.ConfigOptions)
+		surface.AdoptOperationalModes(state.Config, state.Modes)
+		if surface.PlanModeActive() != active {
+			t.Errorf("%s: adopted Plan active = %t", stage, surface.PlanModeActive())
+		}
+		surface.SetHarnessKind(harness)
+		if surface.PlanModeActive() != active {
+			t.Errorf("%s: refreshed Plan active = %t", stage, surface.PlanModeActive())
+		}
+	}
+	check("reopen", "plan", core.RestorePlan)
+	sessionConfigObserve(t, relay, core.RelayObservationSessionConfigured{ConfigOptions: []schema.SessionConfigOption{selector}})
+	check("replacement", "default", "")
+	sessionConfigObserve(t, relay, core.RelayObservationSessionConfigured{ConfigOptions: []schema.SessionConfigOption{}})
+	check("drop", "", "")
 }

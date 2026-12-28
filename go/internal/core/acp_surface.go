@@ -136,7 +136,15 @@ func (s *AcpSessionSurface) SetSessionModes(modes *schema.SessionModeState) {
 // mode. So the legacy list only says which modes are offered (#3201).
 func (s *AcpSessionSurface) AdoptOperationalModes(configuration map[string]string, modes *schema.SessionModeState) {
 	key := s.modeConfigKey()
-	s.setSessionModes(modes, key, configuredMode(configuration, key))
+	current := OperationalSessionMode(configuration, s.configOptions, key)
+	if current != nil && ConfigCurrentValue(s.configOptions, key) != nil {
+		// Retain the resolved selector across refresh, but not after its removal.
+		if key == "mode" {
+			UpdateSessionModeOption(&s.configOptions, *current)
+		}
+		current = nil
+	}
+	s.setSessionModes(modes, key, current)
 }
 
 func (s *AcpSessionSurface) setSessionModes(modes *schema.SessionModeState, key string, current *string) {
@@ -361,7 +369,7 @@ func (s *AcpSessionSurface) PlanControl(active bool) (PlanControl, *PlanControlE
 	case HarnessKindMuse:
 		// muse-acp 0.10 runs Plan read-only, and leaving it keeps the
 		// separate `approval_mode`; see ForwardsPlanCommand.
-		if s.exactConfigHasPlanPair("mode") {
+		if exactConfigHasPlanPair(s.configOptions, "mode") {
 			return PlanControlSetConfig{Key: "mode", Value: value}, nil
 		}
 		return failure(PlanControlErrorIncompatible)
@@ -370,7 +378,7 @@ func (s *AcpSessionSurface) PlanControl(active bool) (PlanControl, *PlanControlE
 		// `mode` select whose normal value is not `default`, so Hel's plan
 		// toggle maps onto that value instead.
 		execution := s.executionModeID()
-		if s.exactConfigHasPair("mode", execution) {
+		if exactConfigHasPair(s.configOptions, "mode", s.planModeID(), execution) {
 			if active {
 				return PlanControlSetConfig{Key: "mode", Value: s.planModeID()}, nil
 			}
@@ -378,12 +386,12 @@ func (s *AcpSessionSurface) PlanControl(active bool) (PlanControl, *PlanControlE
 		}
 		return failure(PlanControlErrorIncompatible)
 	case HarnessKindCodex:
-		if s.exactConfigHasPlanPair("collaboration_mode") {
+		if exactConfigHasPlanPair(s.configOptions, "collaboration_mode") {
 			return PlanControlSetConfig{Key: "collaboration_mode", Value: value}, nil
 		}
 		return failure(PlanControlErrorCodexIncompatible)
 	case HarnessKindClaude, HarnessKindKimi, HarnessKindAntigravity:
-		if s.exactConfigHasPlanPair("mode") {
+		if exactConfigHasPlanPair(s.configOptions, "mode") {
 			return PlanControlSetConfig{Key: "mode", Value: value}, nil
 		}
 		if s.advertisedPlanModes() {
@@ -453,13 +461,12 @@ func (s *AcpSessionSurface) configHasPlanPair(key string) bool {
 	return option != nil && SelectContains(option, "plan") && SelectContains(option, "default")
 }
 
-func (s *AcpSessionSurface) exactConfigHasPlanPair(key string) bool {
-	return s.exactConfigHasPair(key, "default")
+func exactConfigHasPlanPair(options []schema.SessionConfigOption, key string) bool {
+	return exactConfigHasPair(options, key, "plan", "default")
 }
 
-func (s *AcpSessionSurface) exactConfigHasPair(key, other string) bool {
-	plan := s.planModeID()
-	return slices.ContainsFunc(s.configOptions, func(option schema.SessionConfigOption) bool {
+func exactConfigHasPair(options []schema.SessionConfigOption, key, plan, other string) bool {
+	return slices.ContainsFunc(options, func(option schema.SessionConfigOption) bool {
 		return string(option.ID) == key &&
 			SelectContains(&option, plan) &&
 			SelectContains(&option, other)

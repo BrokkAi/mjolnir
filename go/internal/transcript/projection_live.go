@@ -25,26 +25,30 @@ func MaterializedSessionFromLiveBaseline(baseline *core.LiveSessionBaseline) (co
 	for key, value := range state.Config {
 		values[key] = value
 	}
-	optionValues, err := ConfigurationValues(state.ConfigOptions)
+	effective := core.EffectiveSessionConfigFromOperational(state.Config, state.ConfigOptions)
+	configuration, err := configurationFromOptions(state.ConfigOptions, effective.Model)
 	if err != nil {
 		return core.MaterializedSession{}, err
 	}
-	delete(optionValues, core.PlanRecoveryID)
-	maps.Copy(values, optionValues)
-	effective := core.EffectiveSessionConfigFromOperational(state.Config, state.ConfigOptions)
+	delete(configuration.Values, core.PlanRecoveryID)
+	maps.Copy(values, configuration.Values)
 	applyCanonicalConfigSelectors(values, state.ConfigOptions, map[string]*string{"model": effective.Model, "effort": effective.Effort})
 	for _, key := range core.SessionModeKeys {
 		if mode := core.OperationalSessionMode(state.Config, state.ConfigOptions, key); mode != nil {
 			values[key] = *mode
+			if key == "mode" && configuration.ModeSelectorID != "" {
+				values[configuration.ModeSelectorID] = *mode
+			}
 		} else {
 			delete(values, key)
 		}
 	}
 	delete(values, core.ProjectionKey)
 	delete(values, core.ModelIdentityProjectionKey)
-	projection.Configuration.ModelIdentity = core.ModelIdentityFromConfigOptions(state.ConfigOptions, effective.Model)
+	delete(values, core.ModeSelectorProjectionKey)
 	delete(values, HandoffStateKey)
-	projection.Configuration.Values = values
+	configuration.Values = values
+	projection.Configuration = configuration
 	if state.Goal.Known {
 		goal := state.Goal
 		projection.Configuration.Goal = &goal

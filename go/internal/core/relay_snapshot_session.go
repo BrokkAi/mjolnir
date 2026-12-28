@@ -118,7 +118,7 @@ func IsSessionModeKey(key string) bool {
 // journal events can still share both the slice and the previous select.
 func UpdateSessionModeOption(options *[]acpschema.SessionConfigOption, modeID string) {
 	option := FindSessionConfigOption(*options, "mode")
-	if option == nil || option.ID == "collaboration_mode" || option.Select == nil || string(option.Select.CurrentValue) == modeID {
+	if option == nil || option.Select == nil || string(option.Select.CurrentValue) == modeID {
 		return
 	}
 	selected := *option.Select
@@ -144,7 +144,16 @@ func sessionMode(key string, options []acpschema.SessionConfigOption, outside *s
 // OperationalSessionMode also handles snapshots folded by older workers.
 // Their legacy mode list can outlive a retired selector (#3201).
 func OperationalSessionMode(config map[string]string, options []acpschema.SessionConfigOption, key string) *string {
-	return sessionMode(key, options, configuredMode(config, key))
+	outside := configuredMode(config, key)
+	mode := sessionMode(key, options, outside)
+	// A legacy set_mode could enter Plan without updating an incomplete
+	// selector. Old snapshots retain no ordering evidence. Preserve Plan
+	// in that ambiguity only when the selector could not toggle it.
+	if key == "mode" && outside != nil && *outside == "plan" && mode != nil && *mode != "plan" &&
+		!exactConfigHasPlanPair(options, key) {
+		return outside
+	}
+	return mode
 }
 
 func configuredMode(config map[string]string, key string) *string {
@@ -256,14 +265,14 @@ func ModeRestatements(before, after *RelaySnapshot, observation RelayObservation
 		}
 		var needed bool
 		if catalogue {
-			// The projection keys values by option ID, not by category.
+			// Older projections key values by option ID, not by category.
 			index := slices.IndexFunc(replaced, func(option acpschema.SessionConfigOption) bool {
 				return string(option.ID) == key
 			})
 			needed = index < 0 || replaced[index].Select == nil || string(replaced[index].Select.CurrentValue) != value
 		} else if current != nil && key == "mode" {
-			// The projection applies the raw notification even when the
-			// selector kept the fold's value unchanged.
+			// Projections saved before ModeSelectorID apply the raw
+			// notification until they see another catalogue.
 			needed = *current != value
 		} else {
 			previous, had := before.Config[key]
