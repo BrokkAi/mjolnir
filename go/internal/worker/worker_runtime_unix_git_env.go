@@ -760,13 +760,13 @@ run_git` + overrides + ` "$@"
 
 func configureGitWithoutCredentials(ctx context.Context, root string, environment map[string]string, paths *GithubCliPaths, savedHome, extraGlobalInclude *string, install launcherInstaller) error {
 	inherited := takeEnvironmentGitConfig(environment)
-	entries, err := readGitSettings(ctx, root, environment, savedHome, extraGlobalInclude, nil)
+	global, err := readGitSettings(ctx, root, environment, savedHome, extraGlobalInclude, nil)
 	if err != nil {
 		return err
 	}
-	var identity []gitConfigEntry
+	var command []gitConfigEntry
 	if len(inherited) != 0 {
-		identity, err = readGitSettings(ctx, root, environment, savedHome, nil, inherited)
+		command, err = readGitSettings(ctx, root, environment, savedHome, nil, inherited)
 		if err != nil {
 			return err
 		}
@@ -779,10 +779,10 @@ func configureGitWithoutCredentials(ctx context.Context, root string, environmen
 	} else if err := writeExecutable(filepath.Join(paths.bin, launcherGitSSH), wrapperPreamble+gitSSHWrapper); err != nil {
 		return err
 	}
-	sshCommand := sshCommandFor(paths.bin)
-	entries = append(entries, githubAuthenticationResets(true)...)
-	entries = append(entries, gitConfigEntry{key: "core.sshCommand", value: sshCommand})
-	if err := writeSessionGitConfig(root, environment, entries, identity); err != nil {
+	// Git Bash and hooks can find Git ahead of the session launcher. Keep
+	// the same policy at command scope so it wins over repository settings.
+	policy := append(githubAuthenticationResets(true), gitConfigEntry{key: "core.sshCommand", value: sshCommandFor(paths.bin)})
+	if err := writeSessionGitConfig(root, environment, append(global, policy...), append(command, policy...)); err != nil {
 		return err
 	}
 	credentialFreeEnvironment(root, environment)
