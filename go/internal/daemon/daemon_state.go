@@ -1119,23 +1119,20 @@ func (r *RuntimeState) updateBundles(persist func() (core.Config, error)) error 
 	return nil
 }
 
-// Hand a changed workspace list to the terminal clients and the web viewer.
-func (r *RuntimeState) publishWorkspaces(workspaces store.WorkspaceListing) {
-	r.workspacesTx.SendReplace(workspaces)
-	r.publishRevision()
-}
-
-func (r *RuntimeState) refreshWorkspaces(ctx context.Context) error {
+// RefreshWorkspaces publishes the workspace list after a successful write.
+// Keep the last good list if the read fails.
+func (r *RuntimeState) RefreshWorkspaces() {
 	// Keep the read and publication together: a delayed read must not
 	// publish an older list after a newer removal has been published.
 	r.workspaceRefresh.Lock()
 	defer r.workspaceRefresh.Unlock()
 	workspaces, err := store.ListWorkspacesListing()
 	if err != nil {
-		return err
+		slog.Warn("could not refresh workspaces after saving a change, keeping the previous list", "error", err)
+		return
 	}
-	r.publishWorkspaces(workspaces)
-	return nil
+	r.workspacesTx.SendReplace(workspaces)
+	r.publishRevision()
 }
 
 func (r *RuntimeState) queueStartupStepsWithIDs(ctx context.Context, sessionID string, steps []struct {

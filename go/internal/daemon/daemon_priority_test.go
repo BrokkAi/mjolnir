@@ -123,6 +123,59 @@ func TestPriorityActionSubjects(t *testing.T) {
 	}
 }
 
+// Hard-won: #3380: a failed runtime capture made a saved dismissal look unsuccessful.
+func TestPriorityActionSucceedsWhenCaptureFails(t *testing.T) {
+	if !isolatedTestStore(t, daemonTestsModule) {
+		return
+	}
+	record := runtimeTestSession("priority-session", core.DefaultWorkspaceID, core.SessionStateRunning)
+	if err := store.SaveSession(&record); err != nil {
+		t.Fatal(err)
+	}
+	state := testRuntimeStateLoadingTheStore(t)
+	activity, err := store.LoadActivityState()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := state.initActivity("test-daemon", activity); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.ApplyWorkCompleteTransitions([]store.WorkCompleteMutation{{Row: store.WorkCompleteRow{
+		SessionID: record.ID, State: store.WorkCompleteStateOpen, EpisodeID: "ep", ReplyID: "agent:one",
+	}}}); err != nil {
+		t.Fatal(err)
+	}
+	api := startTestDashboardHTTPAPI(t, state)
+	defer api.Stop(t)
+	restore := failViewerCapture(t, state)
+	req := core.PriorityActionRequest{SessionID: record.ID, ItemID: core.PriorityReplyItemID(record.ID, "agent:one"), EpisodeID: "ep"}
+	for _, action := range []core.PriorityActionKind{core.PriorityActionAcknowledgeWork, core.PriorityActionDismiss} {
+		req.Action = action
+		result, err := api.HTTP.PriorityAction(t.Context(), req)
+		if err != nil {
+			t.Errorf("%s: %v", action, err)
+		} else if result != (core.PriorityActionResult{Incarnation: "test-daemon"}) {
+			t.Errorf("%s returned a marker without capturing the dismissal: %+v", action, result)
+		}
+	}
+	restore()
+	rows, err := store.LoadWorkCompleteStates()
+	if err != nil || rows[record.ID].State != store.WorkCompleteStateDismissed {
+		t.Fatalf("work acknowledgement: %+v, %v", rows, err)
+	}
+	activity, err = store.LoadActivityState()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := activity.DismissedReplies[record.ID]["agent:one"]; !ok {
+		t.Error("reply dismissal was not saved")
+	}
+	replay, err := api.HTTP.PriorityAction(t.Context(), req)
+	if err != nil || replay.Incarnation != "test-daemon" || replay.NotificationsRevision == 0 || replay.ActivityRevision == 0 {
+		t.Errorf("replay after recovery returned %+v, %v", replay, err)
+	}
+}
+
 func TestPriorityProjectionIndependentRevisions(t *testing.T) {
 	var priorityFeed *core.ActivityFeed
 	h := runtimeHistory{incarnation: "feed"}

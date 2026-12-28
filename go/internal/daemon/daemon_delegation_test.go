@@ -505,7 +505,7 @@ func (delegationTestExports) CancelStartup(context.Context, string) error { retu
 func (delegationTestExports) RuntimeProjection() (wiretypes.RuntimeProjection, bool, error) {
 	return wiretypes.RuntimeProjection{}, false, nil
 }
-func (delegationTestExports) RefreshWorkspaces(context.Context) error { return nil }
+func (delegationTestExports) RefreshWorkspaces() {}
 
 func (e delegationTestExports) ChildParkSnapshot(sessionID string) (core.SessionRecord, core.ChildLife, bool, bool) {
 	record, found := e.record(sessionID)

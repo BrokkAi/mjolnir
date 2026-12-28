@@ -705,7 +705,7 @@ func (r *RuntimeState) finishSubagentRegistration(ctx context.Context, relation 
 		}
 		return err
 	}
-	return r.ReloadController(ctx)
+	return nil
 }
 
 // Everything a registered child needs before its own lifecycle owns it:
@@ -1175,11 +1175,13 @@ prepareDestination:
 		return client.RegisteredSession{}, nil, nil, err
 	}
 	publishing := workerlaunch.NewLaunchPhaseTimer(sessionID, "publish registered session view")
-	err = r.ReloadController(ctx)
-	publishing.End()
-	if err != nil {
-		return client.RegisteredSession{}, nil, nil, err
+	// Registration and lifecycle admission succeeded. The lifecycle
+	// reports any provisioning failure on the session.
+	if err := r.ReloadController(ctx); err != nil {
+		slog.Warn("could not reload the controller after registering a session",
+			"session_id", sessionID, "error", errorChainText(err))
 	}
+	publishing.End()
 	return registered, registration.reviewNotice, notices, nil
 }
 
