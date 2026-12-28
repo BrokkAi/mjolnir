@@ -176,23 +176,26 @@ func (e *publicationConfigEditor) Execute(cmd *core.CommandSpec) (core.CommandOu
 	return e.ProcessExecutor.Execute(cmd)
 }
 
-// Editing the checkout after Git verifies the URL must never let another
-// repository's refs count as proof of publication (#3190).
+func TestClonePublicationUsesVerifiedOrigin(t *testing.T) {
+	testPublicationEndpoint(t, true)
+}
+
 func TestWorkspacePublicationReadsIdentityAndRefsFromOneConfiguration(t *testing.T) {
+	testPublicationEndpoint(t, false)
+}
+
+// Editing the checkout after Git verifies the URL must never let another
+// repository's refs count as proof of publication (#3190, #3303).
+func testPublicationEndpoint(t *testing.T, clone bool) {
 	for _, mode := range []string{"remote-url", "insteadof"} {
 		t.Run(mode, func(t *testing.T) {
-			checkout, accepted, _, _ := transportOnlyCheckout(t, "local")
+			checkout, accepted, published, _ := transportOnlyCheckout(t, "local")
 			evil := filepath.Join(filepath.Dir(checkout), "evil.git")
 			store.TestGit(checkout, []string{"init", "-q", "--bare", evil})
 			store.TestGit(checkout, []string{"-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "only on evil"})
 			head := strings.TrimSpace(store.TestGit(checkout, []string{"rev-parse", "HEAD"}))
 			store.TestGit(checkout, []string{"push", "-q", evil, "HEAD:refs/heads/main"})
 
-			project := core.ProjectBundleSnapshot{
-				Bundle:         core.ProjectBundle{Repositories: []core.ProjectRepository{{ID: "app", Local: &checkout}}},
-				NetworkSources: map[string]core.NetworkGitSource{"app": {FetchURL: accepted}},
-			}
-			evidence := map[string][]publicationEvidence{"app": {{origin: accepted, heads: []string{head}}}}
 			executor := &publicationConfigEditor{edit: func() {
 				if mode == "remote-url" {
 					store.TestGit(checkout, []string{"config", "remote.origin.url", "fakehost:evil.git"})
@@ -203,6 +206,19 @@ func TestWorkspacePublicationReadsIdentityAndRefsFromOneConfiguration(t *testing
 					t.Fatalf("edited origin resolves to %q, want fakehost:%s", got, evil)
 				}
 			}}
+			if clone {
+				refs, err := core.PublicationProbe{Repository: checkout}.Run(executor, accepted)
+				requireNoError(t, err)
+				if executor.edit != nil || !strings.Contains(string(refs), published+"\trefs/heads/main") || strings.Contains(string(refs), head) {
+					t.Fatalf("expected only the verified origin's refs, got %q", refs)
+				}
+				return
+			}
+			project := core.ProjectBundleSnapshot{
+				Bundle:         core.ProjectBundle{Repositories: []core.ProjectRepository{{ID: "app", Local: &checkout}}},
+				NetworkSources: map[string]core.NetworkGitSource{"app": {FetchURL: accepted}},
+			}
+			evidence := map[string][]publicationEvidence{"app": {{origin: accepted, heads: []string{head}}}}
 			err := checkWorkspacePublication(executor, &project, evidence)
 			if executor.edit != nil {
 				t.Fatal("publication check never read the advertisement")

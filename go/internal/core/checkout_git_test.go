@@ -240,3 +240,75 @@ func TestScratchCheckoutSourceKeepsAdvertisedEndpoint(t *testing.T) {
 		t.Fatalf("fetched %s, advertised %s", got, want)
 	}
 }
+
+func TestPublicationProbeRequiresOneActiveOriginURL(t *testing.T) {
+	checkout := initializedTestRepository(t)
+	t.Setenv("GIT_CONFIG_GLOBAL", filepath.Join(t.TempDir(), "gitconfig"))
+	probe := PublicationProbe{Repository: checkout, VerifyOnly: true}
+	check := func(address string, accepted bool) {
+		t.Helper()
+		_, err := probe.Run(ProcessExecutor{}, address)
+		if (err == nil) != accepted {
+			t.Fatalf("verify %q: %v, want accepted=%v", address, err, accepted)
+		}
+	}
+	check("origin", false)
+	const first, second = "https://example.org/first", "https://example.org/second"
+	runTestGit(t, checkout, "config", "--global", "remote.origin.url", first)
+	check(first, true)
+	add := func(url string) { runTestGit(t, checkout, "config", "--add", "remote.origin.url", url) }
+	add(second)
+	check(first, false)
+	add("")
+	add(second)
+	check(second, true)
+	check(first, false)
+}
+
+func TestVerifiedOriginRefsHonorsServedRepositoryConditionalConfig(t *testing.T) {
+	root := t.TempDir()
+	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
+	seed := initializedTestRepository(t)
+	runTestGit(t, seed, "-c", "user.name=Git test", "-c", "user.email=git@example.test", "commit", "-q", "--allow-empty", "-m", "visible")
+	runTestGit(t, seed, "branch", "hidden")
+	served := filepath.Join(root, "served.git")
+	runTestGit(t, root, "clone", "-q", "--bare", seed, served)
+
+	global := filepath.Join(root, "global.gitconfig")
+	hiddenConfig := filepath.Join(root, "hidden.gitconfig")
+	if err := os.WriteFile(global, []byte("[includeIf \"gitdir:"+filepath.ToSlash(served)+"/\"]\n\tpath = "+filepath.ToSlash(hiddenConfig)+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(hiddenConfig, []byte("[uploadpack]\n\thideRefs = refs/heads/hidden\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("GIT_CONFIG_GLOBAL", global)
+
+	for name, address := range map[string]string{"path": served, "file": "file:///" + strings.TrimPrefix(filepath.ToSlash(served), "/"), "alias": "alias:repo.git"} {
+		t.Run(name, func(t *testing.T) {
+			checkout := initializedTestRepository(t)
+			runTestGit(t, checkout, "remote", "add", "origin", address)
+			if name == "alias" {
+				// With two upload-pack commands, using the second or failing to
+				// restore the global include gives a different advertisement.
+				t.Setenv("GIT_CONFIG_GLOBAL", filepath.Join(t.TempDir(), "alias.gitconfig"))
+				runTestGit(t, checkout, "config", "--global", "include.path", filepath.ToSlash(global))
+				runTestGit(t, checkout, "config", "--global", "remote.origin.uploadpack", "git-upload-pack --strict")
+				runTestGit(t, checkout, "config", "remote.origin.uploadpack", "git -c uploadpack.hideRefs=refs/heads/main upload-pack")
+				runTestGit(t, checkout, "config", "url."+filepath.ToSlash(served)+".insteadOf", address)
+			}
+			expected := GitOutputLine(readTestGit(t, checkout, "remote", "get-url", "origin"))
+			want := readTestGit(t, checkout, "ls-remote", "--refs", "origin")
+			got, err := PublicationProbe{Repository: checkout}.Run(ProcessExecutor{}, expected)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if string(got) != want {
+				t.Fatalf("publication refs = %q, git ls-remote --refs origin = %q", got, want)
+			}
+			if strings.Contains(string(got), "refs/heads/hidden") || !strings.Contains(string(got), "refs/heads/main") {
+				t.Fatalf("advertised refs = %q, want visible main and hidden branch absent", got)
+			}
+		})
+	}
+}

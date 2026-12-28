@@ -68,6 +68,9 @@ type sshHostExecutor struct{ core.ProcessExecutor }
 
 func (e sshHostExecutor) local(command *core.CommandSpec) *core.CommandSpec {
 	line := core.NewCommandSpec("sh", []string{"-c", command.Args[len(command.Args)-1]})
+	if input, ok := command.SensitiveStdin(); ok {
+		line = line.WithSensitiveStdin(input)
+	}
 	return &line
 }
 
@@ -250,6 +253,7 @@ func TestPublicationRequiresEveryWorkspaceRepository(t *testing.T) {
 
 func publicationClone(t *testing.T) core.SessionRecord {
 	t.Helper()
+	t.Setenv("MJ_WORKER_BINARY", core.TestWorkerExecutable())
 	source, origin := CommittedRepository(t), t.TempDir()
 	store.TestGit(origin, []string{"init", "--bare", "--initial-branch=master"})
 	store.TestGit(source, []string{"remote", "add", "origin", origin})
@@ -566,4 +570,34 @@ func TestRetainedClonePublicationRechecksRemoteAndUncommittedFiles(t *testing.T)
 			t.Fatal("a stash is not stashed")
 		}
 	})
+}
+
+func TestClonePublicationWorkerProbe(t *testing.T) {
+	clone := publicationClone(t).ManagedWorktree
+	source := clone.SourceRepository
+	origin := store.TestGit(source, []string{"remote", "get-url", "origin"})
+	check := func(t *testing.T, executor core.CommandExecutor, target core.ManagedWorktreeTarget) {
+		cmd := publicationProbeCommand(target, core.TestWorkerExecutable(), source, origin, false)
+		if strings.Contains(strings.Join(cmd.Args, " "), origin) {
+			t.Fatal("origin traveled in argv")
+		}
+		out, err := executor.Execute(&cmd)
+		requireNoError(t, err)
+		if out.Status != 0 || strings.TrimSpace(string(out.Stdout)) != *clone.BaseCommit+"\trefs/heads/master" {
+			t.Fatalf("publication probe exited %d, stdout %q, stderr %q", out.Status, out.Stdout, out.Stderr)
+		}
+		store.TestGit(source, []string{"remote", "set-url", "origin", "https://user:secret@example.invalid/repo"})
+		defer store.TestGit(source, []string{"remote", "set-url", "origin", origin})
+		out, err = executor.Execute(&cmd)
+		requireNoError(t, err)
+		if out.Status == 0 || len(out.Stdout) != 0 || strings.Contains(string(out.Stderr), "secret") {
+			t.Fatal("a mismatched credential-bearing source was accepted or exposed")
+		}
+	}
+	t.Run("local", func(t *testing.T) { check(t, core.ProcessExecutor{}, core.ManagedWorktreeTargetLocal{}) })
+	if runtime.GOOS != "windows" {
+		t.Run("ssh", func(t *testing.T) {
+			check(t, sshHostExecutor{}, core.ManagedWorktreeTargetSsh{Destination: "host.test"})
+		})
+	}
 }

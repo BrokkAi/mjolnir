@@ -26,6 +26,7 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 	"unicode/utf8"
 
@@ -214,6 +215,10 @@ type workerCommandIdentityAlive struct {
 // workerCommandGitCache runs one operation on this host's Git clone cache,
 // read from stdin (hidden).
 type workerCommandGitCache struct{}
+
+// workerCommandPublicationRefs verifies a repository's origin and returns
+// its publication refs (hidden).
+type workerCommandPublicationRefs struct{ core.PublicationProbe }
 
 // workerCommandBuildID prints this worker's compatibility identity. The
 // controller asks an image's worker this before linking a session to it
@@ -589,6 +594,7 @@ func (workerCommandStoreFetch) isWorkerCommand()             {}
 func (workerCommandWriteFile) isWorkerCommand()              {}
 func (workerCommandPushBranch) isWorkerCommand()             {}
 func (workerCommandGitCache) isWorkerCommand()               {}
+func (workerCommandPublicationRefs) isWorkerCommand()        {}
 
 // mailboxHookEvents are the values `mailbox-hook --event` accepts (clap's
 // value_parser list).
@@ -1442,6 +1448,21 @@ func runCommand(ctx context.Context, parsed command, owner *worker.WorkerRootOwn
 		return writeStdout([]byte(core.WorkerBuildID() + "\n"))
 	case workerCommandGitCache:
 		return buildcache.RunGitCacheHelper(os.Stdin)
+	case workerCommandPublicationRefs:
+		const failure = "publication refs failed"
+		input, err := io.ReadAll(os.Stdin)
+		if err != nil {
+			return errors.New(failure)
+		}
+		executor := core.NewCancellableProcessExecutor(new(atomic.Bool)).WithCancellation(ctx)
+		refs, err := command.Run(executor, string(input))
+		if err != nil {
+			return errors.New(failure)
+		}
+		if err := writeStdout(refs); err != nil {
+			return errors.New(failure)
+		}
+		return nil
 	case workerCommandResolveSuspendBlockers:
 		result, err := worker.ResolveSuspendBlockersFromSpecFile(command.spec)
 		if err != nil {
