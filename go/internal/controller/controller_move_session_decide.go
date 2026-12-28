@@ -414,6 +414,10 @@ func DefaultContainerAllocation(state *core.StateState, target core.TargetTempla
 	return core.SessionResourceAllocationContainer(resolved.Size)
 }
 
+// MoveHostLimits reads the destination's totals only when a Move needs a
+// container default. A nil lookup leaves the size unclamped.
+type MoveHostLimits func(targetID string) (*core.HostContainerSize, error)
+
 // Decide a Move's environment and, when it provisions, the size it will
 // provision with.
 //
@@ -431,41 +435,39 @@ func DefaultContainerAllocation(state *core.StateState, target core.TargetTempla
 //
 // Returns whether the environment is kept, and whether the applied size is
 // the destination's default.
-func resolveMoveSizeForEnvironment(source *core.SessionRecord, selection *core.MoveSelection, state *core.StateState, targetsArg map[string]core.TargetTemplate, target core.TargetTemplate, previous *core.MoveOperation, bundle *core.HostContainerSize, limits *core.HostContainerSize) (bool, bool, error) {
+func resolveMoveSizeForEnvironment(source *core.SessionRecord, selection *core.MoveSelection, state *core.StateState, targetsArg map[string]core.TargetTemplate, target core.TargetTemplate, previous *core.MoveOperation, bundle *core.HostContainerSize, limits MoveHostLimits) (bool, bool, error) {
 	sealed := previous != nil && previous.HoldsRetryState()
-	// An explicit clear means "the destination's default" and is always
-	// resolved: the person asked for a size, so an unknown current size is no
-	// reason to keep an unbounded container. Otherwise a size is resolved
-	// before the decision wherever comparing sizes means something -- the
-	// environment's own size is known -- so a request that resolves to the
-	// size the container already has is not a change. A profile-only Move of a
-	// container whose size is unknown resolves nothing here, and keeps its
-	// environment.
-	// A session that keeps its target inherits the size its environment has,
-	// so there is nothing to resolve, and sealing that size would save it
-	// over the one saved for a later container when the Move is accepted.
-	comparable := !state.MoveKeepsTarget(source.ID) && core.AppliedContainerSettingsOf(source).ResourceAllocation != nil
-	sizedByDestinationDefault := !sealed &&
-		(selection.ClearResourceAllocation || comparable) &&
-		resolveMoveDestinationSize(source, selection, state, target, bundle, limits)
+	sizedByDefault := false
+	if !sealed && selection.ResourceAllocation == nil && core.IsContainerTarget(target) {
+		// Resolve a clear or a comparable size before deciding whether the
+		// environment changes. Otherwise keep an in-place Move sizeless:
+		// sealing an inherited size could overwrite settings saved for later.
+		comparable := !state.MoveKeepsTarget(source.ID) && core.AppliedContainerSettingsOf(source).ResourceAllocation != nil
+		if !selection.ClearResourceAllocation && !comparable {
+			inPlace, err := MoveInPlaceForRecord(state, source, selection, targetsArg, previous)
+			if err != nil || inPlace {
+				return inPlace, false, err
+			}
+		}
+		selection.ResourceAllocation = MoveRequestedAllocation(state, source, selection)
+		if selection.ResourceAllocation == nil {
+			var totals *core.HostContainerSize
+			if limits != nil {
+				var err error
+				totals, err = limits(*selection.TargetTemplateID)
+				if err != nil {
+					return false, false, err
+				}
+			}
+			if defaultSize := DefaultContainerAllocation(state, target, bundle, totals); defaultSize != nil {
+				selection.ResourceAllocation = defaultSize
+				selection.ClearResourceAllocation = false
+				sizedByDefault = true
+			}
+		}
+	}
 	inPlace, err := MoveInPlaceForRecord(state, source, selection, targetsArg, previous)
-	if err != nil {
-		return false, false, err
-	}
-	// A Move that provisions needs a size to create the container with. It
-	// takes the inherited one, else the destination's default. Sizing it can
-	// also settle the decision: a container whose environment the resolution
-	// made identical to its own is kept, not rebuilt.
-	if !inPlace && !sealed && selection.ResourceAllocation == nil {
-		if resolveMoveDestinationSize(source, selection, state, target, bundle, limits) {
-			sizedByDestinationDefault = true
-		}
-		inPlace, err = MoveInPlaceForRecord(state, source, selection, targetsArg, previous)
-		if err != nil {
-			return false, false, err
-		}
-	}
-	return inPlace, sizedByDestinationDefault, nil
+	return inPlace, sizedByDefault, err
 }
 
 // MoveEnvironment is a Move's environment decision: the selection with the
@@ -502,7 +504,7 @@ type MoveEnvironment struct {
 // kept; MoveContainerReplacement answers that. Previous is the session's
 // stored Move operation. Limits are the destination host's latest totals, as
 // for PrepareMoveSessionControlled.
-func (c *Controller) ResolveMoveEnvironment(source *core.SessionRecord, selection core.MoveSelection, previous *core.MoveOperation, limits *core.HostContainerSize) (MoveEnvironment, error) {
+func (c *Controller) ResolveMoveEnvironment(source *core.SessionRecord, selection core.MoveSelection, previous *core.MoveOperation, limits MoveHostLimits) (MoveEnvironment, error) {
 	if selection.TargetTemplateID == nil {
 		return MoveEnvironment{}, errors.New("a Move's environment is decided for a named destination")
 	}
@@ -571,35 +573,6 @@ func (c *Controller) ResolveMoveEnvironment(source *core.SessionRecord, selectio
 		AttachesDirectories: attaches,
 		ResolvedByDefault:   resolvedByDefault,
 	}, nil
-}
-
-// What a Move applies where its selection names no size, or where it clears
-// the inherited one: the inherited size, or the destination's default.
-// Returns whether the applied size is that default.
-//
-// A destination without a default -- a fixed host -- has none to give, so
-// there the request keeps its own meaning, and the clear request is what
-// allows a sized session onto that host at all. Where a default exists the
-// sealed selection names the size that will be applied, so no later reader
-// has to work it out from the source record again.
-//
-// The caller decides when this applies: never to a retained Move, whose
-// sealed selection is its own record of what was decided and is re-prepared
-// and compared by execution.
-func resolveMoveDestinationSize(source *core.SessionRecord, selection *core.MoveSelection, state *core.StateState, target core.TargetTemplate, bundle *core.HostContainerSize, limits *core.HostContainerSize) bool {
-	defaultSize := DefaultContainerAllocation(state, target, bundle, limits)
-	if defaultSize == nil {
-		return false
-	}
-	if inherited := MoveRequestedAllocation(state, source, selection); inherited != nil {
-		if selection.ResourceAllocation == nil {
-			selection.ResourceAllocation = inherited
-		}
-		return false
-	}
-	selection.ResourceAllocation = defaultSize
-	selection.ClearResourceAllocation = false
-	return true
 }
 
 // Whether the destination's size is the default this Move resolved.

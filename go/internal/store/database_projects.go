@@ -139,57 +139,94 @@ func projectsWrite[T any](label string, activity func() (*core.UpgradeWork, erro
 }
 
 func StoreProjectLocation(location *core.ProjectLocation) error {
+	if err := validateProjectLocation(location); err != nil {
+		return err
+	}
+	stored := *location
+	_, err := projectsWrite("store_project_location", func() (*core.UpgradeWork, error) {
+		return core.UpgradeActivityUnlessDraining("project location catalog")
+	}, func() (struct{}, error) {
+		return projectTransaction(DatabasePath(), func(tx *Transaction) (struct{}, error) {
+			return struct{}{}, tx.StoreProjectLocation(&stored)
+		})
+	})
+	return err
+}
+
+func (tx *Transaction) StoreProjectLocation(location *core.ProjectLocation) error {
+	if err := validateProjectLocation(location); err != nil {
+		return err
+	}
+	identity, err := databaseMarshalJSON(location.Identity)
+	if err != nil {
+		return err
+	}
+	_, err = tx.Exec(`INSERT INTO project_locations(host,directory,checkout_root,repository_root,identity_json,seen_at)
+            VALUES(?1,?2,?3,?4,?5,?6) ON CONFLICT(host,directory) DO UPDATE SET
+            checkout_root=excluded.checkout_root,repository_root=excluded.repository_root,
+            identity_json=excluded.identity_json,seen_at=max(project_locations.seen_at,excluded.seen_at)`,
+		location.Host, pathToBlob(location.Directory), pathToBlob(location.CheckoutRoot), pathToBlob(location.RepositoryRoot), string(identity), location.SeenAt)
+	return err
+}
+
+func validateProjectLocation(location *core.ProjectLocation) error {
 	if strings.TrimSpace(location.Host) == "" ||
 		!core.IsProjectAbsolute(location.Directory) ||
 		!core.IsProjectAbsolute(location.CheckoutRoot) ||
 		!core.IsProjectAbsolute(location.RepositoryRoot) {
 		return fmt.Errorf("project location on %s must contain absolute directory, checkout, and repository paths", core.RustDebugString(location.Host))
 	}
-	stored := *location
-	_, err := projectsWrite("store_project_location", func() (*core.UpgradeWork, error) {
-		return core.UpgradeActivityUnlessDraining("project location catalog")
-	}, func() (struct{}, error) {
-		connection, err := open(DatabasePath())
-		if err != nil {
-			return struct{}{}, err
-		}
-		defer connection.Close()
-		identity, err := databaseMarshalJSON(stored.Identity)
-		if err != nil {
-			return struct{}{}, err
-		}
-		_, err = connection.Exec(`INSERT INTO project_locations(host,directory,checkout_root,repository_root,identity_json,seen_at)
-            VALUES(?1,?2,?3,?4,?5,?6) ON CONFLICT(host,directory) DO UPDATE SET
-            checkout_root=excluded.checkout_root,repository_root=excluded.repository_root,
-            identity_json=excluded.identity_json,seen_at=max(project_locations.seen_at,excluded.seen_at)`,
-			stored.Host, pathToBlob(stored.Directory), pathToBlob(stored.CheckoutRoot), pathToBlob(stored.RepositoryRoot), string(identity), stored.SeenAt)
-		return struct{}{}, err
-	})
-	return err
+	return nil
 }
 
 // StoreCatalogProject records a configured project. Existing choices win
 // after first reconciliation. Callers order new entries by reference count
 // then ID so a fresh catalog chooses the least disruptive ID.
 func StoreCatalogProject(bundleID string, project *core.ProjectBundleSnapshot, configured bool) (string, error) {
+	return WriteCatalogProjects(func(tx *Transaction) (string, error) {
+		return tx.StoreCatalogProject(bundleID, project, configured)
+	})
+}
+
+// WriteCatalogProjects commits configured catalog edits only if the caller
+// accepts all canonical IDs. The callback runs inside the database writer.
+func WriteCatalogProjects[T any](write func(*Transaction) (T, error)) (T, error) {
 	return projectsWrite("store_catalog_project", func() (*core.UpgradeWork, error) {
 		return core.UpgradeActivityUnlessDraining("configured project catalog")
-	}, func() (string, error) {
-		return storeCatalogProjectAt(DatabasePath(), bundleID, project, configured)
+	}, func() (T, error) {
+		return projectTransaction(DatabasePath(), write)
 	})
 }
 
 func storeCatalogProjectAt(path, bundleID string, project *core.ProjectBundleSnapshot, configured bool) (string, error) {
+	return projectTransaction(path, func(tx *Transaction) (string, error) {
+		return tx.StoreCatalogProject(bundleID, project, configured)
+	})
+}
+
+func projectTransaction[T any](path string, write func(*Transaction) (T, error)) (T, error) {
+	var zero T
 	connection, err := open(path)
 	if err != nil {
-		return "", err
+		return zero, err
 	}
 	defer connection.Close()
 	tx, err := connection.BeginWith(TransactionImmediate)
 	if err != nil {
-		return "", err
+		return zero, err
 	}
 	defer tx.Rollback()
+	result, err := write(tx)
+	if err != nil {
+		return zero, err
+	}
+	if err := tx.Commit(); err != nil {
+		return zero, err
+	}
+	return result, nil
+}
+
+func (tx *Transaction) StoreCatalogProject(bundleID string, project *core.ProjectBundleSnapshot, configured bool) (string, error) {
 	key, err := project.Key()
 	if err != nil {
 		return "", err
@@ -269,9 +306,6 @@ func storeCatalogProjectAt(path, bundleID string, project *core.ProjectBundleSna
 		if _, err := tx.Exec("UPDATE session_contexts SET bundle_id=?2 WHERE bundle_id=?1", bundleID, canonical); err != nil {
 			return "", err
 		}
-	}
-	if err := tx.Commit(); err != nil {
-		return "", err
 	}
 	return canonical, nil
 }
@@ -504,45 +538,42 @@ func StoreDirectoryProject(project *core.ProjectBundleSnapshot) (string, error) 
 	return projectsWrite("store_directory_project", func() (*core.UpgradeWork, error) {
 		return core.UpgradeActivityUnlessDraining("directory project catalog")
 	}, func() (string, error) {
-		connection, err := open(DatabasePath())
-		if err != nil {
-			return "", err
-		}
-		key, err := project.Key()
-		if err != nil {
-			connection.Close()
-			return "", err
-		}
-		var existing string
-		found, err := valuesOptional(connection.QueryRow("SELECT bundle_id FROM project_catalog WHERE project_key=?1", key).Scan(&existing))
-		if err != nil {
-			connection.Close()
-			return "", err
-		}
-		if found {
-			_, err := connection.Exec("UPDATE project_catalog SET hidden=0 WHERE bundle_id=?1", existing)
-			connection.Close()
-			if err != nil {
-				return "", err
-			}
-			return existing, nil
-		}
-		base := SetupStyleID(project.Name())
-		id := base
-		for suffix := uint32(2); ; suffix++ {
-			var used bool
-			if err := connection.QueryRow("SELECT EXISTS(SELECT 1 FROM project_catalog WHERE bundle_id=?1 UNION SELECT 1 FROM project_aliases WHERE bundle_id=?1)", id).Scan(&used); err != nil {
-				connection.Close()
-				return "", err
-			}
-			if !used {
-				break
-			}
-			id = fmt.Sprintf("%s-%d", base, suffix)
-		}
-		connection.Close()
-		return storeCatalogProjectAt(DatabasePath(), id, project, false)
+		return projectTransaction(DatabasePath(), func(tx *Transaction) (string, error) {
+			return tx.StoreDirectoryProject(project)
+		})
 	})
+}
+
+func (tx *Transaction) StoreDirectoryProject(project *core.ProjectBundleSnapshot) (string, error) {
+	key, err := project.Key()
+	if err != nil {
+		return "", err
+	}
+	var existing string
+	found, err := valuesOptional(tx.QueryRow("SELECT bundle_id FROM project_catalog WHERE project_key=?1", key).Scan(&existing))
+	if err != nil {
+		return "", err
+	}
+	if found {
+		_, err := tx.Exec("UPDATE project_catalog SET hidden=0 WHERE bundle_id=?1", existing)
+		if err != nil {
+			return "", err
+		}
+		return existing, nil
+	}
+	base := SetupStyleID(project.Name())
+	id := base
+	for suffix := uint32(2); ; suffix++ {
+		var used bool
+		if err := tx.QueryRow("SELECT EXISTS(SELECT 1 FROM project_catalog WHERE bundle_id=?1 UNION SELECT 1 FROM project_aliases WHERE bundle_id=?1)", id).Scan(&used); err != nil {
+			return "", err
+		}
+		if !used {
+			break
+		}
+		id = fmt.Sprintf("%s-%d", base, suffix)
+	}
+	return tx.StoreCatalogProject(id, project, false)
 }
 
 func BindSessionProject(sessionID, bundleID string, project *core.ProjectBundleSnapshot) error {
@@ -701,6 +732,24 @@ func CatalogProject(bundleID string) (canonical string, project core.ProjectBund
 		return "", core.ProjectBundleSnapshot{}, false, false, err
 	}
 	return canonical, project, hidden, true, nil
+}
+
+// CatalogProjectByKey includes hidden projects so a new launch can reuse their IDs.
+func CatalogProjectByKey(key string) (id string, project core.ProjectBundleSnapshot, found bool, err error) {
+	connection, err := openReader(DatabasePath())
+	if err != nil {
+		return "", project, false, err
+	}
+	defer connection.Close()
+	var snapshot string
+	found, err = valuesOptional(connection.QueryRow("SELECT bundle_id,snapshot_json FROM project_catalog WHERE project_key=?1", key).Scan(&id, &snapshot))
+	if err != nil || !found {
+		return "", project, false, err
+	}
+	if err := json.Unmarshal([]byte(snapshot), &project); err != nil {
+		return "", core.ProjectBundleSnapshot{}, false, err
+	}
+	return id, project, true, nil
 }
 
 // HideCatalogProject hides a removed project and finishes every alias that

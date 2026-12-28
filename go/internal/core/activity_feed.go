@@ -79,3 +79,9 @@ type ActivityFeedEntry struct {
 	FailureGen       uint64           `json:"failure_gen,omitempty"`
 	FailureAttention SessionAttention `json:"failure_attention,omitempty"`
 }
+
+// ExemptFromMute reports whether this entry stays visible in Priority even
+// when its session has notifications muted.
+func (e ActivityFeedEntry) ExemptFromMute() bool {
+	return e.Kind == ActivityDecision || e.Kind == ActivityResponse || e.Kind == ActivityForm
+}

@@ -133,8 +133,16 @@ func backend(worker *store.EnvironmentWorker, config *core.Config) (core.Targets
 	)
 }
 
+// Older borrowers may have only the shared environment's access settings.
+func workerPlacementRuntime(placement *store.EnvironmentPlacement, worker *store.EnvironmentWorker) *core.TargetRuntimeSettings {
+	if worker.Runtime == nil && placement.Target != nil && placement.Target.SameResource(worker.Target) {
+		return placement.Runtime
+	}
+	return worker.Runtime
+}
+
 func workerSharesPlacement(placement *store.EnvironmentPlacement, worker *store.EnvironmentWorker) bool {
-	ownerOp, workerOp := placementEc2Operation(placement.Runtime), placementEc2Operation(worker.Runtime)
+	ownerOp, workerOp := core.Ec2RuntimeOperation(placement.Runtime), core.Ec2RuntimeOperation(workerPlacementRuntime(placement, worker))
 	if ownerOp != "" || workerOp != "" {
 		return ownerOp == workerOp
 	}
@@ -223,7 +231,7 @@ func reclamationAcquireWithLoss(ctx context.Context, admission *core.SessionAdmi
 		optionalMachineIDEqual(placement.MachineID, loss.machineID) &&
 		placement.TargetTemplateID == loss.targetTemplateID
 	if loss != nil && loss.ec2Operation != "" {
-		removedPlacement = removedPlacement && loss.ec2Operation == placementEc2Operation(placement.Runtime)
+		removedPlacement = removedPlacement && loss.ec2Operation == core.Ec2RuntimeOperation(placement.Runtime)
 	}
 	if !removedPlacement {
 		_, removedPlacement, err = placementEc2Terminated(placement.Runtime)
@@ -592,7 +600,8 @@ func stopWorkersInEnvironmentsWithLoss(ctx context.Context, sessionID string, co
 			if workers[i].SessionID != sessionID {
 				continue
 			}
-			_, terminated, err := placementEc2Terminated(workers[i].Runtime)
+			runtime := workerPlacementRuntime(&environment.Placement, &workers[i])
+			_, terminated, err := placementEc2Terminated(runtime)
 			if err != nil {
 				return err
 			}
@@ -1299,18 +1308,8 @@ func recordedSSHIdentity(session *core.SessionRecord) (string, bool) {
 	return runtimeSSHIdentity(session.TargetRuntime)
 }
 
-func placementEc2Operation(runtime *core.TargetRuntimeSettings) string {
-	if runtime != nil {
-		if ssh, ok := runtime.Connection.(core.TargetConnectionSsh); ok {
-			op, _ := core.Ec2OperationOf(ssh.SSH)
-			return op
-		}
-	}
-	return ""
-}
-
 func placementEc2Terminated(runtime *core.TargetRuntimeSettings) (store.Ec2TerminatedOperationRecord, bool, error) {
-	return store.LoadEc2TerminatedOperation(placementEc2Operation(runtime))
+	return store.LoadEc2TerminatedOperation(core.Ec2RuntimeOperation(runtime))
 }
 
 // SessionConfirmedTerminatedEc2 reports whether session's recorded EC2 host
@@ -1322,6 +1321,16 @@ func SessionConfirmedTerminatedEc2(session *core.SessionRecord) (bool, error) {
 		return false, err
 	}
 	_, terminated, err := placementEc2Terminated(runtime)
+	return terminated, err
+}
+
+// A stopped session keeps its runtime after teardown clears the target.
+// Legacy borrowers may only have the environment's runtime while placed.
+func sessionRecordedEc2Terminated(session *core.SessionRecord) (bool, error) {
+	if session.TargetRuntime == nil {
+		return SessionConfirmedTerminatedEc2(session)
+	}
+	_, terminated, err := placementEc2Terminated(session.TargetRuntime)
 	return terminated, err
 }
 
@@ -1412,7 +1421,7 @@ func (c *ConfirmedTargetLoss) StillMatches(session *core.SessionRecord, config *
 		effective.TargetRuntime = runtime
 	}
 	if c.ec2Operation != "" {
-		if placementEc2Operation(effective.TargetRuntime) != c.ec2Operation {
+		if core.Ec2RuntimeOperation(effective.TargetRuntime) != c.ec2Operation {
 			return false
 		}
 		if terminated, err := store.IsEc2OperationTerminated(c.ec2Operation); err == nil && terminated {
@@ -1548,7 +1557,7 @@ func recordedPlacementLoss(session *core.SessionRecord, config *core.Config, exe
 		evidence.ec2Operation = term.Operation
 		return evidence, nil
 	}
-	recOp := placementEc2Operation(session.TargetRuntime)
+	recOp := core.Ec2RuntimeOperation(session.TargetRuntime)
 	sameConfiguredHost := func(conn core.SshConnection) bool {
 		return conn.IdentityFile != nil && core.HostPathEqual(identity, *conn.IdentityFile)
 	}
@@ -1606,7 +1615,7 @@ func unprovableEc2Loss(sessionID string) error {
 // operation that acts on the loss persists it with saveEc2Termination.
 func (c *ConfirmedTargetLoss) noteEc2Loss(session *core.SessionRecord, instance *core.Ec2InstanceRef) {
 	c.ec2 = instance
-	c.ec2Operation = placementEc2Operation(session.TargetRuntime)
+	c.ec2Operation = core.Ec2RuntimeOperation(session.TargetRuntime)
 }
 
 // saveEc2Termination persists the termination noted by noteEc2Loss. Only a

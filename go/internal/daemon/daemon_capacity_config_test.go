@@ -141,7 +141,10 @@ func (f *capacityConfigFixture) published(targetID string) string {
 	}
 
 	config := *projection.Metadata.Config.Get()
-	move := limit(f.state.containerHostLimits(&config, targetID))
+	move := "-"
+	if _, usage, _ := f.state.containerHost(&config, targetID); usage != nil {
+		move = fmt.Sprint(usage.LogicalCores)
+	}
 
 	listing, err := listTargets(&projection, "parent", 1_000)
 	if err != nil {
@@ -570,7 +573,11 @@ func TestAHostOfNitroSandboxesAndOtherContainersAdmitsAndPublishesEachBudgetBesi
 						web = fmt.Sprint(target.ContainerHostLimits.MemoryBytes / gib)
 					}
 				}
-				move := fixture.state.containerHostLimits(projection.Metadata.Config.Get(), targetID)
+				limits := fixture.state.moveHostLimits(t.Context(), projection.Metadata.Config.Get())
+				move, err := limits(targetID)
+				if err != nil {
+					t.Fatal(err)
+				}
 				return fmt.Sprintf("row=%d web=%s move=%d", row.Reading.MemoryTotalBytes/gib, web, move.MemoryBytes/gib)
 			}
 

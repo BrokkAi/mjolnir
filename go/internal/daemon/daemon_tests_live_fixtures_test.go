@@ -46,7 +46,7 @@ func serveLiveSession(t *testing.T, relayRoot string, running bool) (*sessionrun
 	if err != nil {
 		t.Fatalf("load the controller: %v", err)
 	}
-	state := runtimeStateNewWithControllerLoader(channels.Control, loaded, recovery, upgrades.Observer(), nil, controller.ControllerLoad)
+	state := runtimeStateNewWithControllerLoader(channels.Control, loaded, recovery, upgrades.Observer(), controller.ControllerLoad)
 	return channels, state
 }
 
@@ -127,13 +127,14 @@ func inIsolatedLiveParentTest(t *testing.T, name string) bool {
 		Env("HOME", home).
 		Env("XDG_DATA_HOME", filepath.Join(home, ".local/share")).
 		Env("XDG_CONFIG_HOME", filepath.Join(home, ".config"))
-	if name != "close_refuses_worker_prompt_without_holding_barrier" && name != "work_complete_pre128_handoff" && name != "idle_park_sweep" {
+	if name != "suspend_handoff" && name != "close_refuses_worker_prompt_without_holding_barrier" && name != "work_complete_pre128_handoff" && name != "idle_park_sweep" {
 		child = child.Env(core.LatchCheckpointOnly, "1")
 	}
 	switch name {
 	case "work_complete_pre128_handoff":
 		child = child.Env(core.LatchRelayMaxProtocol, strconv.FormatUint(uint64(core.RelayLastReplyIDProtocol-1), 10))
 	case "legacy_archive_restore_preserves_a_clones_unpushed_work",
+		"suspend_handoff",
 		"legacy_archive_restore_preserves_a_published_clones_durable_review_refs",
 		"a_failed_final_sync_reports_the_stopped_borrowed_sub_agent",
 		"a_failed_suspend_tells_a_live_parent_at_once_which_sub_agents_were_stopped",

@@ -379,11 +379,6 @@ func (r *RuntimeState) prepareMoveSessionFor(ctx context.Context, selection core
 	if !installed {
 		panic("catalog installed before serving")
 	}
-	// The destination default is clamped to the destination host's latest
-	// totals. An omitted target keeps the source target, matching
-	// prepare's own resolution. Prepare never samples the host on demand:
-	// most Moves already carry a size, and capacity admission checks the
-	// sealed size against a real sample before provisioning.
 	destinationTarget := facts.sourceTarget
 	if selection.TargetTemplateID != nil {
 		destinationTarget = *selection.TargetTemplateID
@@ -393,12 +388,15 @@ func (r *RuntimeState) prepareMoveSessionFor(ctx context.Context, selection core
 		if err != nil {
 			return core.MovePreparation{}, err
 		}
+		if err := store.Ec2PlacementRefusal(loaded.Config.Ec2TargetOperation(destinationTarget), destinationTarget); err != nil {
+			return core.MovePreparation{}, err
+		}
 		release, err := r.acquireEc2PreviewGuard(&loaded.Config, destinationTarget)
 		if err != nil {
 			return core.MovePreparation{}, err
 		}
 		defer release()
-		limits := r.containerHostLimits(&loaded.Config, destinationTarget)
+		limits := r.moveHostLimits(ctx, &loaded.Config)
 		return loaded.PrepareMoveSessionControlled(ctx, catalog, selection, core.ProcessExecutor{}, limits, r.accountHolds())
 	})
 	if err != nil {
@@ -538,7 +536,7 @@ func (r *RuntimeState) startMoveSession(ctx context.Context, request core.MoveSe
 func (r *RuntimeState) moveWorker(loaded *controller.Controller, id, operationID string, control LifecycleControl, source *core.SessionRecord, release func()) controller.LifecycleWorker {
 	return controller.LifecycleWorker{Request: &lifecyclePreparation{
 		prepare: func(ctx context.Context, cancelled *atomic.Bool) (*controller.PreparedWorker, error) {
-			return prepareWindowsBeforeAdmission(ctx, control.shutdown, cancelled, 0, false, func(ctx context.Context, inner core.CancellableProcessExecutor) (*controller.PreparedWorker, error) {
+			return prepareBeforeAdmission(ctx, control.shutdown, cancelled, 0, func(ctx context.Context, inner core.CancellableProcessExecutor) (*controller.PreparedWorker, error) {
 				executor := newDaemonStageReportingExecutor(inner, r, id)
 				return loaded.PrepareWake(ctx, id, &executor), nil
 			})
@@ -674,6 +672,9 @@ func (r *RuntimeState) admitMoveSession(ctx context.Context, request core.MoveSe
 						if err := capacity.validateDestination(&loaded.Config, targetID); err != nil {
 							return core.MoveOutcome{}, err
 						}
+					}
+					if err := store.Ec2PlacementRefusal(loaded.Config.Ec2TargetOperation(targetID), targetID); err != nil {
+						return core.MoveOutcome{}, err
 					}
 					release, err := state.acquireEc2AdmissionGuard(&loaded.Config, targetID)
 					if err != nil {
@@ -1706,17 +1707,17 @@ func (r *RuntimeState) armFencedMoveAdmissionWakeup(sessionID string, operationI
 // Cancel the running lifecycle, or, when none runs, recover a dormant
 // fenced in-place Move so its controller can settle the fence.
 func (r *RuntimeState) cancelLifecycleOrDormantMove(ctx context.Context, sessionID string) (cancelLifecycleOutcome, error) {
-	outcome, restart, err := r.requestLifecycleOrDormantMoveCancel(ctx, sessionID)
-	if restart != nil {
-		if err = r.persistRestartCancellation(ctx, sessionID, restart); err != nil {
+	outcome, cancel, err := r.requestLifecycleOrDormantMoveCancel(ctx, sessionID)
+	if cancel != nil {
+		if err := r.persistLifecycleCancellation(ctx, sessionID, cancel); err != nil {
 			return 0, err
 		}
 	}
 	return outcome, err
 }
 
-// Select the operation before returning. Only a Restart or upgrade can
-// still need persistence before the caller answers the cancellation.
+// Select the operation before returning. Return any persistence work the
+// caller must finish before acknowledging the cancellation.
 func (r *RuntimeState) requestLifecycleOrDormantMoveCancel(ctx context.Context, sessionID string) (cancelLifecycleOutcome, *acceptedLifecycleCancel, error) {
 	// Never mark a dormant Move when a different lifecycle owns the session.
 	checkMove := withOwner(r, func(owner *runtimeStateOwner) bool {
@@ -1736,7 +1737,7 @@ func (r *RuntimeState) requestLifecycleOrDormantMoveCancel(ctx context.Context, 
 		return 0, nil, err
 	}
 	if cancel != nil {
-		if cancel.restart {
+		if cancel.restart || cancel.recordSuspendCancel != nil {
 			return cancelLifecycleOutcomeCancelledActive, cancel, nil
 		}
 		return cancelLifecycleOutcomeCancelledActive, nil, nil

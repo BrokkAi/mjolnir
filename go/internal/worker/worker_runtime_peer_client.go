@@ -367,7 +367,7 @@ func connectPeerSocket(ctx context.Context, socket string) (net.Conn, error) {
 		return dialPeerSocket(ctx, socket)
 	}
 	setup := make(chan peerSocketAlias, 1)
-	go func() { setup <- makePeerSocketAlias(socket) }()
+	go func() { setup <- makePeerSocketAlias(socket, "mj-p-") }()
 	var alias peerSocketAlias
 	select {
 	case alias = <-setup:
@@ -401,7 +401,7 @@ type peerSocketAlias struct {
 
 // makePeerSocketAlias is the blocking setup of connectPeerSocket's long-path
 // route (Rust's spawn_blocking closure).
-func makePeerSocketAlias(socket string) peerSocketAlias {
+func makePeerSocketAlias(socket, prefix string) peerSocketAlias {
 	parent, name := filepath.Dir(socket), filepath.Base(socket)
 	if parent == socket || name == "" || name == "." || name == string(filepath.Separator) {
 		return peerSocketAlias{err: errors.New("peer socket path has no parent directory")}
@@ -410,7 +410,7 @@ func makePeerSocketAlias(socket string) peerSocketAlias {
 	if err != nil {
 		return peerSocketAlias{err: fmt.Errorf("canonicalize peer socket parent %s: %w", parent, err)}
 	}
-	tempDir, err := os.MkdirTemp("/tmp", "mj-p-")
+	tempDir, err := os.MkdirTemp("/tmp", prefix)
 	if err != nil {
 		return peerSocketAlias{err: fmt.Errorf("create short peer socket directory: %w", err)}
 	}

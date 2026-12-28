@@ -623,6 +623,7 @@ func (c *Controller) recoverMoveSourceStop(ctx context.Context, admission *core.
 				operation,
 				&sourceRelay,
 				nil,
+				nil,
 			); err != nil {
 				return err
 			}

@@ -39,6 +39,7 @@ func checkpointTestsInCloseCutChild(t *testing.T, lateWrite string) bool {
 	switch t.Name() {
 	case "TestAnAutomaticRestartStandsDownInsteadOfCancellingARunningTurn",
 		"TestAFailedFinalSyncReturnsTheSessionToRunningAndReleasesItsBarrier",
+		"TestSuspendWaitsForSyncBeforeReplacingUnscopedWorker",
 		"TestRestartSessionWorkerUsesRestartAdmissionAndBusyRefusal",
 		"TestSuspendedArchiveSerializesCompactToolAndTerminalBodies":
 		needsCurrentWorker = true

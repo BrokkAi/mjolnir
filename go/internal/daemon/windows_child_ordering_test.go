@@ -84,7 +84,8 @@ func TestWindowsChildStartPublishesBeforeAdmission(t *testing.T) {
 printf 'MJOLNIR-SSH-SESSION-STARTED\n'
 case "$*" in
  *PROCESSOR_ARCHITECTURE*) printf 'AMD64\n'; exit 0;;
- *tar.exe*) trap ': > "$MJ_TEST_CHILD_EXITED"' 0; printf '%s' "$$" > "$MJ_TEST_FAKE_SSH_PID"; : > "$MJ_TEST_CHILD_UPLOAD"; cat >/dev/null; while [ ! -e "$MJ_TEST_CHILD_RELEASE" ]; do sleep 1; done; exit 1;;
+ *tar.exe*) trap ': > "$MJ_TEST_CHILD_EXITED"' 0; printf '%s' "$$" > "$MJ_TEST_FAKE_SSH_PID"; : > "$MJ_TEST_CHILD_UPLOAD"; cat >/dev/null; ` + core.TestShellGate(t, `"$MJ_TEST_CHILD_RELEASE"`) + `
+ exit 1;;
  *--hel-run*) exit 1;;
  *) exit 0;;
 esac
@@ -193,7 +194,8 @@ func TestWindowsChildCloseStopsBeforeAdmissionAfterPreparationFailure(t *testing
 printf 'MJOLNIR-SSH-SESSION-STARTED\n'
 case "$*" in
  *PROCESSOR_ARCHITECTURE*) printf 'AMD64\n'; exit 0;;
- *) trap ': > "$MJ_TEST_CLOSE_EXITED"' 0; printf '%s' "$$" > "$MJ_TEST_FAKE_SSH_PID"; : > "$MJ_TEST_CLOSE_PROBE"; while [ ! -e "$MJ_TEST_CLOSE_RELEASE" ]; do sleep 1; done; exit 255;;
+ *) trap ': > "$MJ_TEST_CLOSE_EXITED"' 0; printf '%s' "$$" > "$MJ_TEST_FAKE_SSH_PID"; : > "$MJ_TEST_CLOSE_PROBE"; ` + core.TestShellGate(t, `"$MJ_TEST_CLOSE_RELEASE"`) + `
+ exit 255;;
 esac
 `
 	installWindowsOrderingSSH(t, bin, script)
@@ -298,7 +300,8 @@ func TestWindowsWakePreparationYieldsToHandoff(t *testing.T) {
 printf 'MJOLNIR-SSH-SESSION-STARTED\n'
 case "$*" in
  *PROCESSOR_ARCHITECTURE*) printf 'AMD64\n'; exit 0;;
- *tar.exe*) trap ': > "$MJ_TEST_WAKE_EXITED"' 0; printf '%s' "$$" > "$MJ_TEST_FAKE_SSH_PID"; printf x >> "$MJ_TEST_WAKE_UPLOAD"; cat >/dev/null; while [ ! -e "$MJ_TEST_WAKE_RELEASE" ]; do sleep 1; done; exit 1;;
+ *tar.exe*) trap ': > "$MJ_TEST_WAKE_EXITED"' 0; printf '%s' "$$" > "$MJ_TEST_FAKE_SSH_PID"; printf x >> "$MJ_TEST_WAKE_UPLOAD"; cat >/dev/null; ` + core.TestShellGate(t, `"$MJ_TEST_WAKE_RELEASE"`) + `
+ exit 1;;
  *--hel-run*) exit 1;;
  *) exit 0;;
 esac
@@ -449,8 +452,10 @@ case "$*" in
  *PROCESSOR_ARCHITECTURE*) printf 'AMD64\n'; exit 0;;
  *tar.exe*)
    case "$*" in
-    *IdentitiesOnly=yes*) trap ': > "$MJ_ORDER_OLD_EXIT"' 0; printf '%s' "$$" > "$MJ_ORDER_OLD_PID"; : > "$MJ_ORDER_OLD"; cat >/dev/null; while [ ! -e "$MJ_ORDER_OLD_RELEASE" ]; do sleep 1; done; exit 1;;
-    *IdentitiesOnly=no*) trap ': > "$MJ_ORDER_NEW_EXIT"' 0; printf '%s' "$$" > "$MJ_ORDER_NEW_PID"; : > "$MJ_ORDER_NEW"; cat >/dev/null; while [ ! -e "$MJ_ORDER_NEW_RELEASE" ]; do sleep 1; done; exit 1;;
+    *IdentitiesOnly=yes*) trap ': > "$MJ_ORDER_OLD_EXIT"' 0; printf '%s' "$$" > "$MJ_ORDER_OLD_PID"; : > "$MJ_ORDER_OLD"; cat >/dev/null; ` + core.TestShellGate(t, `"$MJ_ORDER_OLD_RELEASE"`) + `
+ exit 1;;
+    *IdentitiesOnly=no*) trap ': > "$MJ_ORDER_NEW_EXIT"' 0; printf '%s' "$$" > "$MJ_ORDER_NEW_PID"; : > "$MJ_ORDER_NEW"; cat >/dev/null; ` + core.TestShellGate(t, `"$MJ_ORDER_NEW_RELEASE"`) + `
+ exit 1;;
     *) exit 7;;
    esac;;
  *ensure-directory*) : > "$MJ_ORDER_REPORT"; exit 8;;
@@ -616,7 +621,8 @@ case "$*" in
  *windows-store*'"--operation" "link"'*) cat >/dev/null; : > "$MJ_WAKE_LINKED"; exit 0;;
  *windows-store*'"--operation" "remove-pin"'*) : > "$MJ_WAKE_CLEANED"; exit 0;;
  *windows-store*'"--operation" "ensure"'*)
-   if [ -e "$MJ_WAKE_LINKED" ]; then trap ': > "$MJ_WAKE_EXITED"' 0; printf '%s' "$$" > "$MJ_WAKE_PID"; : > "$MJ_WAKE_BLOCKED"; while [ ! -e "$MJ_WAKE_RELEASE" ]; do sleep 1; done; exit 1; fi
+   if [ -e "$MJ_WAKE_LINKED" ]; then trap ': > "$MJ_WAKE_EXITED"' 0; printf '%s' "$$" > "$MJ_WAKE_PID"; : > "$MJ_WAKE_BLOCKED"; ` + core.TestShellGate(t, `"$MJ_WAKE_RELEASE"`) + `
+ exit 1; fi
    printf 'hel-run-start\n\nhel-run-exit: 0\n' >&2; exit 0;;
  *tar.exe*) cat >/dev/null; exit 0;;
  *windows-store*'"--operation" "verify"'*) printf 'hel-run-start\n\nhel-run-exit: 0\n' >&2; exit 0;;
@@ -733,7 +739,8 @@ func TestConcurrentWindowsWakesSharePreparationAndLaunch(t *testing.T) {
 printf 'MJOLNIR-SSH-SESSION-STARTED\n'
 case "$*" in
  *PROCESSOR_ARCHITECTURE*) printf 'AMD64\n'; exit 0;;
- *tar.exe*) trap ': > "$MJ_JOIN_EXITED"' 0; printf '%s' "$$" > "$MJ_JOIN_PID"; printf x >> "$MJ_JOIN_UPLOAD"; cat >/dev/null; while [ ! -e "$MJ_JOIN_RELEASE" ]; do sleep 1; done; : > "$MJ_JOIN_PUBLISHED"; exit 0;;
+ *tar.exe*) trap ': > "$MJ_JOIN_EXITED"' 0; printf '%s' "$$" > "$MJ_JOIN_PID"; printf x >> "$MJ_JOIN_UPLOAD"; cat >/dev/null; ` + core.TestShellGate(t, `"$MJ_JOIN_RELEASE"`) + `
+ : > "$MJ_JOIN_PUBLISHED"; exit 0;;
  *windows-store*'"--operation" "digest"'*) printf '%s\n' "$MJ_JOIN_DIGEST"; exit 0;;
  *windows-store*'"--operation" "ensure"'*) if [ ! -e "$MJ_JOIN_PUBLISHED" ]; then exit 1; fi; printf 'hel-run-start\n\nhel-run-exit: 0\n' >&2; exit 0;;
  *) exit 0;;

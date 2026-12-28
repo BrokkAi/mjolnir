@@ -194,10 +194,8 @@ func TestLaunchRoutesReadTheCurrentViewNotTheCachedSnapshot(t *testing.T) {
 	}
 }
 
-// Profile and model discovery can take seconds between launch resolution and
-// the target check that decides whether a project directory becomes a saved
-// bundle. That check reads the daemon's newest view again, so a target a
-// settings save removed or made bare meanwhile never saves a bundle.
+// A settings change during profile discovery must never redirect a path
+// between the controller and an SSH host.
 func TestDirectoryStartRechecksTheTargetBeforeSavingAProject(t *testing.T) {
 	repository := t.TempDir()
 	git := func(args ...string) {
@@ -216,28 +214,35 @@ func TestDirectoryStartRechecksTheTargetBeforeSavingAProject(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	makeBare := func(view *ViewerSnapshot) {
+		view.Targets = slices.Clone(view.Targets)
+		for i := range view.Targets {
+			if view.Targets[i].ID == "podman" {
+				view.Targets[i] = ViewerTarget{ID: "podman", Kind: "ssh", Machine: "builder", RequiresProjectDirectory: true}
+			}
+		}
+	}
 	for _, test := range []struct {
 		name   string
-		change func(*ViewerSnapshot)
 		status int
+		reason string
 	}{
-		{"removed", func(view *ViewerSnapshot) {
-			view.Targets = slices.DeleteFunc(slices.Clone(view.Targets), func(target ViewerTarget) bool { return target.ID == "podman" })
-		}, http.StatusBadRequest},
-		{"made bare", func(view *ViewerSnapshot) {
-			view.Targets = slices.Clone(view.Targets)
-			for i := range view.Targets {
-				if view.Targets[i].ID == "podman" {
-					view.Targets[i].RequiresProjectDirectory = true
-				}
-			}
-		}, http.StatusCreated},
+		{"removed", http.StatusBadRequest, "unknown target"},
+		{"isolated to SSH bare", http.StatusConflict, "retry the request"},
+		{"SSH bare to isolated", http.StatusConflict, "retry the request"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			_, server := apiApp(t, &FakeBackend{}, nil)
 			resolved := server.options.SnapshotRx.Borrow()
 			changed := sampleSnapshot()
-			test.change(&changed)
+			switch test.name {
+			case "removed":
+				changed.Targets = slices.DeleteFunc(slices.Clone(changed.Targets), func(target ViewerTarget) bool { return target.ID == "podman" })
+			case "isolated to SSH bare":
+				makeBare(&changed)
+			case "SSH bare to isolated":
+				makeBare(&resolved)
+			}
 			reads := 0
 			server.options.browser.Views = func(*wiretypes.RuntimeCursor) (BrowserViews, error) {
 				reads++
@@ -254,10 +259,7 @@ func TestDirectoryStartRechecksTheTargetBeforeSavingAProject(t *testing.T) {
 					t.Fatal("the launch saved a project for a target the newest view no longer offers as a container")
 				}
 				if forwarded, ok, _ := server.actions.TryRecv(); ok {
-					action := requireNewAction(t, forwarded)
-					if action.ProjectDirectory == nil {
-						t.Error("the launch did not keep the directory for the bare target")
-					}
+					t.Error("forwarded a launch after the target changed")
 					forwarded.Reply.Send(ActionOutcomeAccepted{ID: ptr("s1")})
 				}
 				if time.Now().After(deadline) {
@@ -265,7 +267,7 @@ func TestDirectoryStartRechecksTheTargetBeforeSavingAProject(t *testing.T) {
 				}
 				time.Sleep(time.Millisecond)
 			}
-			if got := response.value.Code; got != test.status {
+			if got := response.value.Code; got != test.status || !strings.Contains(response.value.Body.String(), test.reason) {
 				t.Fatalf("status = %d, want %d: %s", got, test.status, response.value.Body.String())
 			}
 		})

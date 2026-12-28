@@ -4,6 +4,8 @@ package core
 
 import (
 	"encoding/json"
+	"reflect"
+	"slices"
 
 	"github.com/BrokkAi/mjolnir/go/internal/serdejson"
 )
@@ -36,6 +38,12 @@ type ContainerSettingsChange struct {
 	ResourceAllocation    SessionResourceAllocation `json:"resource_allocation"`
 	Mounts                []AdditionalMount         `json:"mounts"`
 	ForgottenMountSources []string                  `json:"forgotten_mount_sources,omitempty"`
+}
+
+// Equal treats omitted and empty lists alike after a JSON round trip.
+func (c ContainerSettingsChange) Equal(other ContainerSettingsChange) bool {
+	return reflect.DeepEqual(c.ResourceAllocation, other.ResourceAllocation) &&
+		slices.Equal(c.Mounts, other.Mounts) && slices.Equal(c.ForgottenMountSources, other.ForgottenMountSources)
 }
 
 // MarshalJSON writes an absent mount list as [], as serde writes a Vec.

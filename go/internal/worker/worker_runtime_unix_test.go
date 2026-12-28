@@ -12,6 +12,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"maps"
 	"net"
 	"os"
@@ -228,6 +229,21 @@ func TestAStalledWorkingDirectoryEndsTheWorkerStart(t *testing.T) {
 			// A worker that was told to stop did not fail to start.
 			if recorded := strings.Contains(string(record), "did not respond within"); recorded != (ends == "timeout") {
 				t.Fatalf("startup record = %s", record)
+			}
+			logs := newRuntimeRelayCapturedLog()
+			t.Cleanup(testSupportUseSlog(slog.New(slog.NewTextHandler(logs, &slog.HandlerOptions{Level: slog.LevelDebug}))))
+			RecordWorkerError(root, err)
+			want := slog.LevelError
+			if ends == "cancellation" {
+				want = slog.LevelDebug
+			}
+			output, _ := logs.current()
+			if !strings.Contains(output, "level="+want.String()+` msg="Mjolnir worker exited with an error"`) {
+				t.Errorf("want worker exit at %s, got %s", want, output)
+			}
+			exit, readErr := os.ReadFile(filepath.Join(root, exitEvidenceFile()))
+			if readErr != nil || !strings.Contains(string(exit), WorkerExitReason(err)) {
+				t.Fatalf("exit record = %s, read error = %v", exit, readErr)
 			}
 		})
 	}
@@ -3081,5 +3097,52 @@ func TestInitializeLaunchEnvironmentSessionOverridesTarget(t *testing.T) {
 	}
 	if len(paths) != 1 || paths[0] != "session" {
 		t.Fatalf("PATH entries = %v", paths)
+	}
+}
+
+func TestInitializeLaunchEnvironmentDecodesLegacySettings(t *testing.T) {
+	tests := []struct {
+		name  string
+		json  string
+		value string
+	}{
+		{
+			name:  "environment only",
+			json:  `{"session_id":"legacy","harness":"codex","bridge_command":"bridge","bridge_args":[],"environment":{"MISE_CONFIG_DIR":"/profile/config"},"cwd":".","execution_policy":true}`,
+			value: "/profile/config",
+		},
+		{
+			name:  "older merged target and environment",
+			json:  `{"session_id":"legacy","harness":"codex","bridge_command":"bridge","bridge_args":[],"target_environment":{"MISE_CONFIG_DIR":"/target/config"},"environment":{"MISE_CONFIG_DIR":"/profile/config"},"cwd":".","execution_policy":true}`,
+			value: "/profile/config",
+		},
+		{
+			name:  "old profile clears target",
+			json:  `{"session_id":"legacy","harness":"codex","bridge_command":"bridge","bridge_args":[],"target_environment":{"MISE_CONFIG_DIR":"/target/config"},"environment":{"MISE_CONFIG_DIR":""},"cwd":".","execution_policy":true}`,
+			value: "",
+		},
+		{
+			name:  "legacy merged empty values preserve explicit empty",
+			json:  `{"session_id":"legacy","harness":"codex","bridge_command":"bridge","bridge_args":[],"target_environment":{"MISE_CONFIG_DIR":""},"environment":{"MISE_CONFIG_DIR":""},"cwd":".","execution_policy":true}`,
+			value: "",
+		},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "launch.json")
+			if err := os.WriteFile(path, []byte(test.json), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			config, err := core.WorkerLaunchConfigRead(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			initializeLaunchEnvironment(&config, t.TempDir())
+			value, ok := core.LookupEnvironment(config.Environment, "MISE_CONFIG_DIR")
+			if !ok || value != test.value {
+				t.Fatalf("MISE_CONFIG_DIR = %q, present %t; want %q", value, ok, test.value)
+			}
+		})
 	}
 }

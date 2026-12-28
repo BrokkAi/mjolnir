@@ -1270,6 +1270,11 @@ func PageSpecificHelp(path []string, draft any) (string, bool) {
 
 // PageSpecificHelp is PageSpecificHelp in s's language.
 func (s SettingsText) PageSpecificHelp(path []string, draft any) (string, bool) {
+	if id, machine, ok := MachineOfPage(draft, path); ok {
+		if err := machine.WorkspacePrefixError(id); err != nil {
+			return s.loc.Reason(err), true
+		}
+	}
 	if len(path) == 1 && path[0] == "subagents" {
 		for _, task := range []string{"straightforward", "subtle", "oracle"} {
 			if settingsPath(draft, "_subagent_options", task) == nil {
@@ -1397,7 +1402,7 @@ func (s SettingsText) SpecificHelp(path []string) (string, bool) {
 	case last == "symbols":
 		return s.loc.T("Draw marks and borders in Unicode or ASCII. Unset: ASCII on the Linux console or without UTF-8."), true
 	case last == "tool_output":
-		return s.loc.T("Grouped shows the latest 6 calls in order. Expand the list to see earlier calls. Inline shows each call with its command and output, like Codex."), true
+		return s.loc.T("Grouped shows the latest 4 calls in order. Expand the list to see earlier calls. Inline shows each call with its command and output, like Codex."), true
 	case last == "tool_output_lines":
 		return s.loc.T("Output rows under each inline tool call: the first and last lines, with a count of the rest. 0 hides output."), true
 	case last == "auto_afk_minutes":

@@ -24,7 +24,7 @@ func TestRenameWithPOSIXSemanticsLongPath(t *testing.T) {
 	if err := os.WriteFile(to, []byte("old"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	held, err := openForReading(to)
+	held, err := OpenForReading(to)
 	if err != nil {
 		t.Fatal(err)
 	}

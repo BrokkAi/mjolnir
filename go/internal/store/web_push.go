@@ -503,9 +503,6 @@ func CardEntries(runtime *wiretypes.RuntimeProjection) (map[string]PushEntry, bo
 	}
 	entries := map[string]PushEntry{}
 	for _, card := range runtime.DecisionCards.All() {
-		if card.HiddenInPriority {
-			continue
-		}
 		record := runtime.Records.GetShared(card.SessionID)
 		headline := card.Headline
 		entries["decision:"+card.DecisionID] = PushEntry{
@@ -517,53 +514,88 @@ func CardEntries(runtime *wiretypes.RuntimeProjection) (map[string]PushEntry, bo
 	if cards == nil {
 		return entries, true
 	}
-	for session, card := range cards.All() {
-		if record, ok := runtime.Records.Get(session); ok && record.NotificationsIgnored {
-			continue
+	addForm := func(session string, card *wiretypes.NotificationCard, muted bool) {
+		if card == nil || card.Form == nil {
+			return
 		}
-		holder := card.ItemDestination(session, len(card.Entries))
-		for item, entry := range card.Entries {
-			identity, ok := card.ItemIdentity(session, item)
-			if !ok {
-				continue
-			}
-			var messageID *string
-			if found, ok := entry.Message.(core.EntryMessageFound); ok {
-				id := found.Value
-				messageID = &id
-			}
-			// The same stable message can be classified in two completions.
-			// The card's oldest-first order gives that identity its first
-			// position.
-			if _, exists := entries[identity]; exists {
-				continue
-			}
-			ordinal := entry.CompletedOrdinal
-			entries[identity] = PushEntry{
-				Session:          session,
-				CompletedOrdinal: &ordinal,
-				Paused:           unavailable(session),
-				Holder:           card.ItemDestination(session, 0),
-				Kind:             entry.Kind,
-				MessageID:        messageID,
-			}
+		phoneEligible := card.DecisionForm() != nil
+		if muted && !phoneEligible {
+			return
 		}
 		// A form with an unknown raise time has no identity: it is not
 		// pushable here.
-		if card.Form != nil {
-			if identity, ok := card.ItemIdentity(session, len(card.Entries)); ok {
-				message := card.Form.Message
+		identity, ok := card.ItemIdentity(session, len(card.Entries))
+		if !ok {
+			return
+		}
+		if _, exists := entries[identity]; exists {
+			return
+		}
+		holder := card.ItemDestination(session, len(card.Entries))
+		message := card.Form.Message
+		entries[identity] = PushEntry{
+			Session:       session,
+			Paused:        unavailable(session) || unavailable(holder),
+			PhoneEligible: phoneEligible,
+			SuppressAlert: muted,
+			Holder:        holder,
+			Kind:          core.NotificationKindNeedsInput,
+			Text:          &message,
+			Words:         card.Form.Words,
+		}
+	}
+	for session, card := range cards.All() {
+		muted := false
+		if record, ok := runtime.Records.Get(session); ok && record.NotificationsIgnored {
+			muted = true
+		}
+		if !muted {
+			for item, entry := range card.Entries {
+				identity, ok := card.ItemIdentity(session, item)
+				if !ok {
+					continue
+				}
+				var messageID *string
+				if found, ok := entry.Message.(core.EntryMessageFound); ok {
+					id := found.Value
+					messageID = &id
+				}
+				// The same stable message can be classified in two completions.
+				// The card's oldest-first order gives that identity its first
+				// position.
+				if _, exists := entries[identity]; exists {
+					continue
+				}
+				ordinal := entry.CompletedOrdinal
 				entries[identity] = PushEntry{
-					Session:       session,
-					Paused:        unavailable(session) || unavailable(holder),
-					PhoneEligible: card.DecisionForm() != nil,
-					Holder:        holder,
-					Kind:          core.NotificationKindNeedsInput,
-					Text:          &message,
-					Words:         card.Form.Words,
+					Session:          session,
+					CompletedOrdinal: &ordinal,
+					Paused:           unavailable(session),
+					Holder:           card.ItemDestination(session, 0),
+					Kind:             entry.Kind,
+					MessageID:        messageID,
 				}
 			}
 		}
+		addForm(session, card, muted)
+	}
+	// Muted holders withhold their notification card from NotificationCards so
+	// terminal alerts stay silent, while keeping their chosen representative
+	// form in ActivityMutedCards. Emit each live muted holder's own
+	// representative under its own session/tag with SuppressAlert: true when
+	// not already represented on an unmuted ancestor's published card.
+	for holder, card := range runtime.ActivityMutedCards.All() {
+		if !runtime.LiveFormSessions.ContainsKey(holder) {
+			continue
+		}
+		record := runtime.Records.GetShared(holder)
+		if record == nil || !record.NotificationsIgnored || !core.DecisionSessionVisible(record.State, record.Archived) {
+			continue
+		}
+		if card.ItemDestination(holder, len(card.Entries)) != holder {
+			continue
+		}
+		addForm(holder, card, true)
 	}
 	return entries, true
 }

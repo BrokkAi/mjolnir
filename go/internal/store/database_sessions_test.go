@@ -56,12 +56,12 @@ func TestClosingConsentReadsLegacyRowsAndRoundTripsAcceptedOrigins(t *testing.T)
 		if err := json.Unmarshal([]byte(legacy), &consent); err != nil {
 			t.Fatal(err)
 		}
-		if !reflect.DeepEqual(decoded.Consent, consent) {
-			t.Fatalf("%s: consent %+v, want %+v", legacy, decoded.Consent, consent)
+		if !reflect.DeepEqual(decoded.Consent, &consent) {
+			t.Fatalf("%s: consent %+v, want %+v", legacy, decoded.Consent, &consent)
 		}
 	}
 	record := closingConsentRecord{
-		Consent: core.SuspendConsent{},
+		Consent: &core.SuspendConsent{},
 		AcceptedOrigins: map[string]core.AcceptedOrigin{
 			"repo": {Kind: core.AcceptedOriginKindURL, URL: "https://example.test/repo"},
 		},
@@ -902,5 +902,79 @@ func TestRepeatedSuspendKeepsTheOriginsItsFirstAcceptanceRecorded(t *testing.T) 
 				t.Fatalf("accepted origins after a fresh acceptance %+v, want %+v", got, other)
 			}
 		})
+	}
+}
+
+func TestClosingCancelRequested(t *testing.T) {
+	t.Setenv("MJ_DATA_DIR", t.TempDir())
+	writer := InstallIsolatedTestWriter()
+	defer writer.Shutdown()
+	r := session("cancel", "project")
+	r.State = core.SessionStateClosing
+	dtOK(t, SaveSession(&r))
+	stale := r
+	stale.Target = core.TargetLocatorLocalBare{WorkerRoot: core.LocalPathFixture("/other")}
+	dtOK(t, RecordClosingCancelRequested(&stale))
+	stale = r
+	stale.Checkpoint = &core.CheckpointMetadata{}
+	dtOK(t, RecordClosingCancelRequested(&stale))
+	dtTrue(t, !dtMust(LoadClosingCancelRequested(r.ID)))
+	dtOK(t, RecordClosingCancelRequested(&r))
+	dtTrue(t, dtMust(LoadClosingCancelRequested(r.ID)))
+	dtTrue(t, dtMust(LoadClosingConsent(r.ID)) == nil)
+	origins := map[string]core.AcceptedOrigin{"repo": {Kind: core.AcceptedOriginKindNoOrigin}}
+	dtEqual(t, dtMust(RecordClosingAcceptedOriginsIfUnset(r.ID, origins)), map[string]core.AcceptedOrigin{})
+	full := &core.SuspendConsent{Interrupt: true}
+	dtOK(t, SaveSuspensionIntentWithOrigins(&r, nil, full, nil, false, nil, core.CloseKindSuspend))
+	dtEqual(t, dtMust(RecordClosingAcceptedOriginsIfUnset(r.ID, origins)), origins)
+	dtOK(t, SaveSuspensionIntentWithOrigins(&r, nil, nil, nil, false, nil, core.CloseKindSuspend))
+	dtTrue(t, dtMust(LoadClosingCancelRequested(r.ID)))
+	dtEqual(t, dtMust(LoadClosingAcceptedOrigins(r.ID)), origins)
+	dtEqual(t, dtMust(LoadClosingConsent(r.ID)), full)
+	r.State = core.SessionStateRunning
+	dtOK(t, SaveSession(&r))
+	dtOK(t, RecordClosingCancelRequested(&r))
+	dtTrue(t, !dtMust(LoadClosingCancelRequested(r.ID)))
+}
+
+func TestStoppedSuspendRetainsOnlyOriginalDiscardConsent(t *testing.T) {
+	t.Setenv("MJ_DATA_DIR", t.TempDir())
+	writer := InstallIsolatedTestWriter()
+	defer writer.Shutdown()
+
+	confirmed := &core.SuspendConsent{WithoutCheckpoint: true, ConfirmNoCheckpoint: true}
+	unconfirmed := &core.SuspendConsent{WithoutCheckpoint: true}
+	for _, tc := range []struct {
+		id       string
+		accepted *core.SuspendConsent
+		retry    *core.SuspendConsent
+		want     *core.SuspendConsent
+	}{
+		{"resume", confirmed, unconfirmed, confirmed},
+		{"cleanup", confirmed, nil, confirmed},
+		{"unconfirmed", unconfirmed, confirmed, nil},
+	} {
+		record := session(tc.id, "project")
+		record.State = core.SessionStateRunning
+		record.Target = core.TargetLocatorLocalBare{WorkerRoot: core.LocalPathFixture("/workers/" + tc.id)}
+		dtOK(t, SaveSession(&record))
+		dtOK(t, SaveSuspensionIntent(&record, nil, tc.accepted))
+		record.State = core.SessionStateStopped
+		dtOK(t, SaveSuspendedSession(&record))
+		dtOK(t, RecordClosingCancelRequested(&record))
+		dtTrue(t, !dtMust(LoadClosingCancelRequested(record.ID)))
+		dtOK(t, SaveSession(&record))
+		dtOK(t, SaveLifecycleSession(&record))
+		dtOK(t, SaveSuspensionIntent(&record, nil, tc.retry))
+		dtEqual(t, dtMust(LoadClosingConsent(record.ID)), tc.want, tc.id)
+
+		if tc.id == "cleanup" {
+			record.Target = nil
+			dtOK(t, SaveLifecycleSession(&record))
+		} else {
+			record.State = core.SessionStateRunning
+			dtOK(t, SaveSession(&record))
+		}
+		dtTrue(t, dtMust(LoadClosingConsent(record.ID)) == nil)
 	}
 }

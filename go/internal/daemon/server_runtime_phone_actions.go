@@ -19,6 +19,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/server"
+	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 	"github.com/BrokkAi/mjolnir/go/internal/sessiontypes"
 )
 
@@ -32,14 +33,20 @@ const maxConcurrentPreflights int = 4
 // and `reason` are written for the caller at the failure boundary. They may
 // be published on the session; failures without either use generic guidance.
 type phoneActionFailure struct {
-	detail  string
-	refusal *core.Refusal
-	reason  *sessiontypes.LifecycleFailureReason
+	unavailable *l10n.Message
+	detail      string
+	refusal     *core.Refusal
+	reason      *sessiontypes.LifecycleFailureReason
 }
 
 // Rust: `PhoneActionFailure::of`.
 func phoneActionFailureOf(errorArg error) phoneActionFailure {
 	failure := phoneActionFailure{detail: errorChainText(errorArg)}
+	var selection *sessionruntime.GithubBundleSelectionError
+	if worded, ok := errorArg.(l10n.Worded); ok && errors.As(errorArg, &selection) && selection.Kind == sessionruntime.GithubBundleSelectionErrorKindProvider {
+		words := worded.Words()
+		failure.unavailable = &words
+	}
 	if refusal, ok := core.RefusalOf(errorArg); ok {
 		failure.refusal = &refusal
 	}
@@ -118,6 +125,9 @@ func (p *phoneActionFailure) conversationNotice(action phoneNoticeAction, action
 // The answer this failure owes the caller. `reference` identifies the log
 // entry that carries `detail`, and is used only when there is no refusal.
 func (p *phoneActionFailure) outcome(reference string) server.ActionOutcome {
+	if p.unavailable != nil {
+		return server.ActionOutcomeUnavailable{Words: *p.unavailable}
+	}
 	if p.refusal != nil {
 		return server.ActionOutcomeRefused{Refusal: *p.refusal}
 	}
@@ -226,7 +236,7 @@ func (p *pendingActionReplies) releaseAll() {
 // action. It must stay free to answer other actions and release their holds
 // while a cancelled Restart waits for handoff (#2762).
 func (r *RuntimeState) cancelPhoneAction(ctx context.Context, id string, reply *async.OneshotSender[server.ActionOutcome], sessions map[uint64]string, controls map[uint64]phoneActionControl) {
-	cancelled, restart, err := r.requestLifecycleOrDormantMoveCancel(ctx, id)
+	cancelled, cancel, err := r.requestLifecycleOrDormantMoveCancel(ctx, id)
 	if err == nil && cancelled == cancelLifecycleOutcomeNotRunning && requestPhoneActionCancellation(id, sessions, controls) {
 		cancelled = cancelLifecycleOutcomeCancelledActive
 	}
@@ -241,18 +251,18 @@ func (r *RuntimeState) cancelPhoneAction(ctx context.Context, id string, reply *
 			slog.Debug("phone cancellation reply dropped after client disconnect", "session_id", id)
 		}
 	}
-	if restart == nil {
+	if cancel == nil {
 		answer(err)
 		return
 	}
 	// Keep the durable write's admission through the reply. A result
 	// wait has no hold to transfer.
-	hold := restart.hold
-	restart.hold = nil
-	goLogged("web restart cancellation", func() {
+	hold := cancel.hold
+	cancel.hold = nil
+	goLogged("web lifecycle cancellation", func() {
 		defer hold.Release()
 		defer reply.Drop()
-		answer(r.persistRestartCancellation(context.WithoutCancel(ctx), id, restart))
+		answer(r.persistLifecycleCancellation(context.WithoutCancel(ctx), id, cancel))
 	})
 }
 

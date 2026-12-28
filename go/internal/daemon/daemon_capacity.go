@@ -574,18 +574,18 @@ func (r *RuntimeState) containerHost(config *core.Config, targetID string) (core
 	return host, reading.latest.Usage, true
 }
 
-// containerHostLimits is the latest totals for a container of targetID on the
-// host it deploys to in config (containerCapacityInput.limits). Nil when no
-// reading has arrived yet; callers then leave the size unclamped. It never
-// probes: a Move preparation must not wait on a host sample.
-func (r *RuntimeState) containerHostLimits(config *core.Config, targetID string) *core.HostContainerSize {
-	host, usage, found := r.containerHost(config, targetID)
-	if !found || usage == nil {
-		return nil
+// moveHostLimits uses the launch reading policy before a Move seals its
+// default. Admission later checks that exact size against the current budget.
+func (r *RuntimeState) moveHostLimits(ctx context.Context, config *core.Config) controller.MoveHostLimits {
+	return func(targetID string) (*core.HostContainerSize, error) {
+		target := config.Targets[targetID]
+		input, ready, err := r.launchCapacity(ctx, config, targetID, core.ContainerMemoryIsHardLimit(target))
+		if err != nil || !ready {
+			return nil, err
+		}
+		limits := input.limits(isNitroTarget(target))
+		return &limits, nil
 	}
-	input := newContainerCapacityInput(&host, usage)
-	limits := input.limits(isNitroTarget(config.Targets[targetID]))
-	return &limits
 }
 
 // isNitroTarget is whether template runs Nitro sandboxes.
@@ -615,6 +615,28 @@ func (r *RuntimeState) containerCapacityInput(ctx context.Context, config *core.
 		usage = &sampled
 	}
 	return newContainerCapacityInput(&host, usage), true, nil
+}
+
+// launchCapacity requires a reading for a hard RAM limit. A soft limit
+// permits an unclamped default when the host cannot be measured.
+func (r *RuntimeState) launchCapacity(ctx context.Context, config *core.Config, targetID string, hardMemory bool) (containerCapacityInput, bool, error) {
+	input, ready, err := r.containerCapacityInput(ctx, config, targetID)
+	if ctx.Err() != nil {
+		return containerCapacityInput{}, false, ctx.Err()
+	}
+	switch {
+	case hardMemory && err != nil:
+		return containerCapacityInput{}, false, core.RefusalPreconditionf(
+			"Mjolnir could not read this host's CPU and RAM capacity; check the target and retry",
+		).Wrap(err)
+	case hardMemory && !ready:
+		return containerCapacityInput{}, false, core.RefusalPreconditionf(
+			"this target's host capacity is not ready yet; refresh the target and retry",
+		).WithCode("container-capacity-unavailable")
+	case err != nil:
+		slog.Warn("host capacity is unavailable; allowing container launch", "target_id", targetID, "error", errorChainText(err))
+	}
+	return input, ready, nil
 }
 
 // sampleContainerHost probes the host that targetID deploys to in config now.
@@ -701,6 +723,8 @@ type containerLaunch struct {
 	// it names the session's bundle, whose configured size ranks first. Nil
 	// for a launch that must already have a size.
 	defaultForBundle *string
+	// A pending project may have inherited its size from an alias.
+	launchProject *controller.LaunchProject
 	// override replaces the fields of that default the caller named.
 	override  core.ContainerSizeOverride
 	sessionID *string
@@ -753,13 +777,17 @@ func (r *RuntimeState) admitContainerLaunch(ctx context.Context, launch containe
 		if allocation != nil || launch.defaultForBundle == nil {
 			return nil
 		}
-		bundle := template.loaded.Config.BundleContainerSize(*launch.defaultForBundle)
+		config := &template.loaded.Config
+		if launch.launchProject != nil {
+			config = &launch.launchProject.Config
+		}
+		bundle := config.BundleContainerSize(*launch.defaultForBundle)
 		resolved, _ := core.DefaultContainerSize(template.template, bundle, template.loaded.State.ContainerSizes, limits)
 		size := launch.override.Apply(resolved.Size)
 		allocation = core.SessionResourceAllocationContainer(size)
 		// Clamping to a tiny host's totals can produce a size no launch may
 		// use, so the result faces the same minimum an explicit size does.
-		if err := validateMinimumContainerAllocation(allocation); err != nil {
+		if err := allocation.ValidateMinimumUsefulContainer(); err != nil {
 			return err
 		}
 		if limits != nil && (size.Cpus > limits.Cpus || size.MemoryBytes > limits.MemoryBytes) {
@@ -767,20 +795,11 @@ func (r *RuntimeState) admitContainerLaunch(ctx context.Context, launch containe
 		}
 		return nil
 	}
-	input, ready, err := r.containerCapacityInput(ctx, &template.loaded.Config, targetID)
-	if err != nil || !ready {
-		switch {
-		case hardMemory && err != nil:
-			return containerAdmission{}, core.RefusalPreconditionf(
-				"Mjolnir could not read this host's CPU and RAM capacity; check the target and retry",
-			).Wrap(err)
-		case hardMemory:
-			return containerAdmission{}, core.RefusalPreconditionf(
-				"this target's host capacity is not ready yet; refresh the target and retry",
-			).WithCode("container-capacity-unavailable")
-		case err != nil:
-			slog.Warn("host capacity is unavailable; allowing container launch", "target_id", targetID, "error", errorChainText(err))
-		}
+	input, ready, err := r.launchCapacity(ctx, &template.loaded.Config, targetID, hardMemory)
+	if err != nil {
+		return containerAdmission{}, err
+	}
+	if !ready {
 		if err := resolveDefault(nil); err != nil {
 			return containerAdmission{}, err
 		}
@@ -944,7 +963,7 @@ func (c *containerCapacityProjection) project(state *RuntimeState, configured []
 		case before != nil && owner != nil &&
 			before.TargetTemplateID == owner.TargetTemplateID &&
 			sameContainerPlacement(before, owner) &&
-			reflect.DeepEqual(core.CountedContainerAllocation(before), core.CountedContainerAllocation(owner)):
+			core.SameContainerCapacityAllocation(before, owner):
 		case owner != nil:
 			c.owners.Insert(id, *owner)
 			changed = true
