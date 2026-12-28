@@ -393,7 +393,7 @@ func (t *lifecycleTask) prepareUnparkWorker(ctx context.Context, timeout time.Du
 			return nil, nil
 		}
 		// Start the command deadline after the wait. Transfers remain untimed (#1571).
-		return prepareWindowsBeforeAdmission(prepCtx, t.operationControl.shutdown, cancelled, timeout, false, func(ctx context.Context, inner core.CancellableProcessExecutor) (*controller.PreparedWorker, error) {
+		return prepareBeforeAdmission(prepCtx, t.operationControl.shutdown, cancelled, timeout, func(ctx context.Context, inner core.CancellableProcessExecutor) (*controller.PreparedWorker, error) {
 			executor := newDaemonStageReportingExecutor(inner, t.state, t.sessionID)
 			return loaded.PrepareWake(ctx, t.sessionID, &executor), nil
 		})

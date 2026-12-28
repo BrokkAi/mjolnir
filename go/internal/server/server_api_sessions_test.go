@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 	"github.com/BrokkAi/mjolnir/go/internal/sessiontypes"
 	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
@@ -1052,5 +1053,37 @@ func TestMoveInventoryDetailOnlyForLoopback(t *testing.T) {
 		if got := jsonBody(t, response)["suspend_preflight_failure"]; !reflect.DeepEqual(got, tc.want) {
 			t.Errorf("inventory failure = %#v, want %#v", got, tc.want)
 		}
+	}
+}
+
+func TestWikiRestoreLocalizesProjectNotice(t *testing.T) {
+	words := core.NoReviewersReviewOff()
+	server := apiOptionsWithClientState(t, &FakeBackend{wikiProjectNotice: &words}, nil, absentPreferencesPath(t), nil)
+	server.options.SetLoopbackToken("restore-test-token")
+	app := serve(server.options)
+	restore := func(auth, body string) map[string]any {
+		t.Helper()
+		headers := map[string]string{"Authorization": auth, "Accept-Language": "fr", "Content-Type": "application/json"}
+		response := request(app, http.MethodPost, "/api/v1/wiki/sessions/archive%2Fsession/restore", headers, body)
+		if response.Code != http.StatusCreated {
+			t.Fatalf("status = %d: %s", response.Code, response.Body.String())
+		}
+		var restored WikiRestoreResponse
+		if err := json.Unmarshal(response.Body.Bytes(), &restored); err != nil {
+			t.Fatal(err)
+		}
+		if want := words.In(l10n.For("fr")); restored.Notice == nil || *restored.Notice != want {
+			t.Fatalf("want notice %q in %s", want, response.Body.String())
+		}
+		return jsonBody(t, response)
+	}
+	public := restore(apiBearer["Authorization"], `{"profile_id":"codex-1","target_id":"raw"}`)
+	if len(public) != 2 || public["session_id"] != "session-1" {
+		t.Fatalf("unexpected public response: %v", public)
+	}
+	terminal := restore("Bearer restore-test-token", `{"profile_id":"codex-1","target_id":"raw","include_registration":true}`)
+	registration, _ := terminal["registered"].(map[string]any)
+	if len(registration) != 2 || registration["session"] == nil || registration["remembered_container_size"] == nil {
+		t.Fatalf("unexpected registration fields: %v", registration)
 	}
 }

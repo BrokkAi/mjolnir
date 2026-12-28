@@ -1,6 +1,9 @@
 package daemon
 
 import (
+	"context"
+	"encoding/json"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -9,6 +12,7 @@ import (
 
 	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
+	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/profilecatalog"
@@ -191,7 +195,7 @@ func TestSpawnOrchestratorGithubCredentials(t *testing.T) {
 				Repos: &[]string{"https://github.com/example/p1.git"}, NoGithubCredentials: tc.spawn,
 			}}
 			prepared := store.PreparedDelegation{Spawn: &store.PreparedSpawn{ProfileID: "codex", Model: "test", Prompt: "work"}}
-			relation, err := f.state.startOrchestratorSession(t.Context(), f.session.ID, request, &prepared)
+			registered, err := f.state.startOrchestratorSession(t.Context(), f.session.ID, request, &prepared)
 			if !tc.parent && !tc.spawn && !tc.disabled {
 				if err == nil || !strings.Contains(errorChainText(err), "GitHub App installation") {
 					t.Fatalf("expected installation failure, got %v", err)
@@ -201,10 +205,86 @@ func TestSpawnOrchestratorGithubCredentials(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			child, ok := f.state.SessionRecord(relation.ChildSessionID)
+			if !registered.Created || registered.ProjectNoticeWords != nil {
+				t.Fatal("expected a new orchestrator with a confirmed settings save")
+			}
+			child, ok := f.state.SessionRecord(registered.Relation.ChildSessionID)
 			if !ok || !child.NoGithubCredentials {
 				t.Fatal("expected registered child with GitHub credentials withheld")
 			}
 		})
+	}
+}
+
+type orchestratorNoticeExports struct {
+	ExportRuntime
+	notice *l10n.Message
+}
+
+func (e orchestratorNoticeExports) SpawnOrchestrator(context.Context, string, core.SubagentToolRequest, *store.PreparedDelegation) (controller.OrchestratorRegistration, error) {
+	return controller.OrchestratorRegistration{Relation: runtimeTestSubagent("child", "parent"), Created: true, ProjectNoticeWords: e.notice}, nil
+}
+
+func TestProjectSettingsWarningReachesLaunchReplies(t *testing.T) {
+	warning := l10n.Msg("Session created. Mjolnir couldn't confirm that project %s was saved to settings. Check your saved projects before the next launch.", "p1")
+	fr := l10n.For("fr")
+	if warning.In(fr) == warning.English() {
+		t.Fatal("missing French translation")
+	}
+	removed := core.GitURLCredentialsRemoved()
+	project := controller.LaunchProject{Notices: []l10n.Message{removed}}
+	registration := createRegistration{registered: client.RegisteredSession{ProjectNoticeWords: &warning}}
+	accepted := server.ActionOutcomeAccepted{Notices: registration.notices(&project, true, nil, nil)}
+	if notice := accepted.NoticeIn(fr); notice == nil || *notice != removed.In(fr)+"\n"+warning.In(fr) {
+		t.Fatalf("expected credential and settings notices once each, got %v", accepted.Notices)
+	}
+	for _, notice := range []*l10n.Message{nil, &warning} {
+		backend := ApiBackend{exports: orchestratorNoticeExports{notice: notice}}
+		request := core.SubagentToolRequest{RequestID: "spawn", Action: core.SubagentToolActionSpawnOrchestrator{}}
+		reply, err := backend.executeSubagentToolInner(t.Context(), "parent", &request, nil, nil, core.PeerEvidenceFromMailbox(false), nil)
+		resumeMust(t, err)
+		body, err := core.SerdeJSON(reply)
+		resumeMust(t, err)
+		var result map[string]any
+		resumeMust(t, json.Unmarshal(body, &result))
+		text, present := result["notice"]
+		if result["child_session_id"] != "child" || present != (notice != nil) || present && text != warning.English() {
+			t.Fatalf("unexpected orchestrator response: %s", body)
+		}
+	}
+}
+
+func TestOrchestratorReplayCannotFailConcurrentWinner(t *testing.T) {
+	if !inIsolatedParkedTest(t) {
+		return
+	}
+	f := newCapacityCommitFixture(t, core.SessionStateRunning)
+	child := runtimeTestSession("22222222222222222222222222222222", f.session.WorkspaceID, core.SessionStateProvisioning)
+	winner := runtimeTestSubagent(child.ID, f.session.ID)
+	request := core.SubagentToolRequest{RequestID: winner.RequestKey, Action: core.SubagentToolActionSpawnOrchestrator{
+		TaskName: winner.TaskName, Instructions: winner.InitialPrompt, Target: ptrTo("podman"),
+		Repos: &[]string{"https://github.com/example/p1.git"},
+	}}
+	prepared := store.PreparedDelegation{Spawn: &store.PreparedSpawn{ProfileID: "codex", Model: "test", Prompt: "work"}}
+	// Insert the winner between the first lookup and registration. Force
+	// the replay's scheduling attempt to fail at its first reload.
+	reloadFailure := errors.New("replay could not reload the controller")
+	f.state.controllerLoader = func() (controller.Controller, error) {
+		if err := store.RegisterSubagentWithStartup(&child, &winner, nil, nil, nil, true); err != nil {
+			return controller.Controller{}, err
+		}
+		// After capacity admission, use the fixture's controller loader for reloads.
+		f.state.committed = nil
+		f.state.controllerLoader = func() (controller.Controller, error) { return controller.Controller{}, reloadFailure }
+		return controller.ControllerLoad()
+	}
+	_, err := f.state.startOrchestratorSession(t.Context(), f.session.ID, request, &prepared)
+	if !errors.Is(err, reloadFailure) {
+		t.Fatalf("expected failed replay scheduling, got %v", err)
+	}
+	saved, err := store.ReadDurableSessionRecord(child.ID)
+	resumeMust(t, err)
+	if saved == nil || saved.State != core.SessionStateProvisioning {
+		t.Fatalf("replay changed the winner: %+v", saved)
 	}
 }

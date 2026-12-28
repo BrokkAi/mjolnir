@@ -17509,6 +17509,11 @@
         "internal/server/server_handlers.go"
       ]
     },
+    "Session created. Mjolnir couldn't confirm that project %s was saved to settings. Check your saved projects before the next launch.": {
+      "in": [
+        "internal/controller/project_launch.go"
+      ]
+    },
     "Session environment": {
       "in": [
         "internal/setup/doctor.go"

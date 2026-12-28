@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 	"github.com/BrokkAi/mjolnir/go/internal/sessiontypes"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
@@ -18,10 +19,17 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/workerstaging"
 )
 
+type OrchestratorRegistration struct {
+	Relation           core.SubagentRecord
+	Created            bool
+	ProjectNoticeWords *l10n.Message
+}
+
 type OrchestratorPlacement struct {
-	LaunchProject *LaunchProject
-	TargetID      string
-	BundleID      string
+	projectNoticeWords *l10n.Message
+	LaunchProject      *LaunchProject
+	TargetID           string
+	BundleID           string
 	// Bundle is the saved definition of BundleID when the spawn created or
 	// reused that project, checked under the config lock as the child is
 	// recorded (lockSavedBundle). It is nil when BundleID is the parent's,
@@ -183,12 +191,12 @@ func (c *Controller) RegisterSubagentWithManager(request sessiontypes.RegisterSu
 	return c.registerSubagentInner(request, nil, manager)
 }
 
-func (c *Controller) RegisterOrchestratorWithManager(request sessiontypes.RegisterSubagentRequest, placement OrchestratorPlacement, manager *sessionruntime.SessionManagerControl) (core.SubagentRecord, error) {
+func (c *Controller) RegisterOrchestratorWithManager(request sessiontypes.RegisterSubagentRequest, placement OrchestratorPlacement, manager *sessionruntime.SessionManagerControl) (OrchestratorRegistration, error) {
 	if !request.Orchestrator {
-		return core.SubagentRecord{}, errors.New("owning child must be an orchestrator")
+		return OrchestratorRegistration{}, errors.New("owning child must be an orchestrator")
 	}
-	record, _, err := c.registerSubagentInner(request, &placement, manager)
-	return record, err
+	record, created, err := c.registerSubagentInner(request, &placement, manager)
+	return OrchestratorRegistration{Relation: record, Created: created, ProjectNoticeWords: placement.projectNoticeWords}, err
 }
 
 func (c *Controller) registerSubagentInner(request sessiontypes.RegisterSubagentRequest, placement *OrchestratorPlacement, manager *sessionruntime.SessionManagerControl) (core.SubagentRecord, bool, error) {
@@ -481,7 +489,7 @@ func (c *Controller) registerSubagentAfterLookup(request sessiontypes.RegisterSu
 	}
 	switch {
 	case placement != nil && placement.LaunchProject != nil:
-		err = admitLaunchProject(placement.LaunchProject, &session, save)
+		placement.projectNoticeWords, err = admitLaunchProject(placement.LaunchProject, &session, save)
 	case placement != nil && placement.Bundle != nil:
 		err = recordLaunch(*placement.Bundle, &session, save)
 	default:

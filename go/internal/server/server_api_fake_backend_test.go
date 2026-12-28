@@ -48,6 +48,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/checkpoint"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 	"github.com/BrokkAi/mjolnir/go/internal/sessiontypes"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
@@ -404,6 +405,7 @@ type FakeBackend struct {
 	bundleCalls          *async.MpscSender[BundleCall]
 	purgeCalls           *async.MpscSender[PurgeCall]
 	wikiRestoreRequests  recorder[client.WikiRestoreRequest]
+	wikiProjectNotice    *l10n.Message
 	nativeHistoryCursors recorder[*NativeAgentHistoryCursor]
 	// nativeHistory is the native agent history page's items; nil is none.
 	nativeHistory []*core.TranscriptItem
@@ -677,7 +679,8 @@ func (b *FakeBackend) WikiRestore(ctx context.Context, request client.WikiRestor
 		return nil, errors.New("the sample state has no session-1")
 	}
 	return &client.RegisteredSession{
-		Session: session,
+		Session:            session,
+		ProjectNoticeWords: b.wikiProjectNotice,
 		RememberedContainerSize: &wiretypes.DaemonPair[string, core.HostContainerSize]{
 			First:  "host-1",
 			Second: core.HostContainerSize{Cpus: 4, MemoryBytes: 8192},

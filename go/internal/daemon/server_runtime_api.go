@@ -221,7 +221,7 @@ type ExportRuntime interface {
 	SpawnSubagent(ctx context.Context, request sessiontypes.RegisterSubagentRequest) (core.SubagentRecord, error)
 	ReplaySubagent(ctx context.Context, parent string, kind core.SubagentKind, key string) (*core.SubagentRecord, error)
 	// (Rust provides a default body.)
-	SpawnOrchestrator(ctx context.Context, parent string, request core.SubagentToolRequest, prepared *store.PreparedDelegation) (core.SubagentRecord, error)
+	SpawnOrchestrator(ctx context.Context, parent string, request core.SubagentToolRequest, prepared *store.PreparedDelegation) (controller.OrchestratorRegistration, error)
 	// (Rust provides a default body.)
 	CloseOrchestrator(ctx context.Context, sessionID string) (any, error)
 	// (Rust provides a default body.)
@@ -620,7 +620,7 @@ func (r *RuntimeState) SpawnSubagent(ctx context.Context, request sessiontypes.R
 }
 
 // Rust: `ExportRuntime::spawn_orchestrator`.
-func (r *RuntimeState) SpawnOrchestrator(ctx context.Context, parent string, request core.SubagentToolRequest, prepared *store.PreparedDelegation) (core.SubagentRecord, error) {
+func (r *RuntimeState) SpawnOrchestrator(ctx context.Context, parent string, request core.SubagentToolRequest, prepared *store.PreparedDelegation) (controller.OrchestratorRegistration, error) {
 	return r.startOrchestratorSession(ctx, parent, request, prepared)
 }
 
@@ -1822,18 +1822,23 @@ func (a *ApiBackend) executeSubagentToolInner(ctx context.Context, parentSession
 	case core.SubagentToolActionSpawn:
 		return a.executeSpawn(ctx, parentSessionID, request, prepared, &action)
 	case core.SubagentToolActionSpawnOrchestrator:
-		relation, err := a.exports.SpawnOrchestrator(ctx, parentSessionID, *request, prepared)
+		registered, err := a.exports.SpawnOrchestrator(ctx, parentSessionID, *request, prepared)
 		if err != nil {
-			return nil, err
+			return nil, retryDelegationAfterHandoff(err)
 		}
-		return jsonvalue.Object{
+		relation := registered.Relation
+		reply := jsonvalue.Object{
 			{Key: "child_session_id", Value: relation.ChildSessionID},
 			{Key: "task_name", Value: relation.TaskName},
 			{Key: "name", Value: relation.TaskName},
 			{Key: "profile_id", Value: relation.ProfileID},
 			{Key: "model", Value: optionalValue(relation.Model)},
 			{Key: "effort", Value: optionalValue(relation.Effort)},
-		}, nil
+		}
+		if notice := registered.ProjectNoticeWords; notice != nil {
+			reply.Set("notice", notice.English())
+		}
+		return reply, nil
 	case core.SubagentToolActionListTargets:
 		projection, found, err := a.exports.RuntimeProjection()
 		if err != nil {

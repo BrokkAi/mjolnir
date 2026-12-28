@@ -1774,7 +1774,7 @@ func (r *RuntimeState) recoverInterruptedSuspend(ctx, shutdown context.Context, 
 	defer context.AfterFunc(shutdown, stopRecovering)()
 	// A deferred recovery holds no startup admission, so it starts once
 	// startup recovery has ended. Its Windows preparation stops on a drain
-	// itself (prepareWindowsBeforeAdmission) and answers with the refusal.
+	// itself (prepareBeforeAdmission) and answers with the refusal.
 	if deferred && core.UpgradeWaitForStartupRecovery(recoverCtx) != nil {
 		return false, nil
 	}

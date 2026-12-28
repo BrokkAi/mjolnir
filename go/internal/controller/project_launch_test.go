@@ -1,10 +1,12 @@
 package controller
 
 import (
+	"os"
 	"strings"
 	"testing"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 )
 
@@ -97,7 +99,11 @@ func TestLaunchProjectAdmissionRechecksTargetAndReusesDiscovery(t *testing.T) {
 		controller.Config = p.Config
 		options := launchOptions(nil)
 		options.LaunchProject = p
-		return controller.RegisterSessionWithResources("codex", p.BundleID, targetID, title, options)
+		registration, err := controller.RegisterSessionReportingReview("codex", p.BundleID, targetID, title, options)
+		if registration.ProjectNoticeWords != nil {
+			t.Fatalf("unexpected settings warning: %v", registration.ProjectNoticeWords)
+		}
+		return registration.ID, err
 	}
 	changeTarget := func(target core.TargetTemplate) {
 		_, _, err := core.ConfigUpdate(func(config *core.Config) (struct{}, error) {
@@ -250,5 +256,48 @@ func TestLaunchProjectCanonicalCollision(t *testing.T) {
 	requireNoError(t, err)
 	if s, ok := state.Sessions.Get(sid); !ok || s.BundleID != id {
 		t.Error("old session lost its project")
+	}
+}
+
+func TestLaunchProjectAdmissionWarnsOnlyAfterCommittedSettingsFailure(t *testing.T) {
+	if !inRegistrationChild(t, "MJ_TEST_PROJECT_SETTINGS_FAILURE") {
+		return
+	}
+	installIsolatedWriter(t)
+	config := registrationConfig()
+	delete(config.Bundles, "project")
+	requireNoError(t, config.SaveTo(core.ConfigPath()))
+	original, err := core.ConfigLoad()
+	requireNoError(t, err)
+	p, err := PrepareLaunchProject(original, []string{"https://github.com/org/discovered.git"}, true)
+	requireNoError(t, err)
+	session := sampleSessionRecord(t, core.SessionStateStopped, nil)
+	session.LastProfile, session.TargetTemplateID = "codex", "podman"
+	session.BundleID, session.Project = p.BundleID, &p.Project
+	notice, err := admitLaunchProject(p, &session, func(register store.RegisterProject) (bool, error) {
+		_, err := store.SaveNewSessionWithPreferences(&session, nil, store.NewSessionPreferences{RegisterProject: register})
+		requireNoError(t, err)
+		// Break the locked settings reload after the session and project commit.
+		requireNoError(t, os.WriteFile(core.ConfigPath(), []byte("["), 0600))
+		return true, nil
+	})
+	requireNoError(t, err)
+	want := "Session created. Mjolnir couldn't confirm that project " + p.BundleID + " was saved to settings. Check your saved projects before the next launch."
+	if notice == nil || notice.In(l10n.For("en")) != want {
+		t.Fatalf("settings warning = %v", notice)
+	}
+	requireNoError(t, config.SaveTo(core.ConfigPath()))
+	notice, err = admitLaunchProject(p, &session, func(store.RegisterProject) (bool, error) { return false, nil })
+	requireNoError(t, err)
+	if notice != nil {
+		t.Fatalf("warning repeated on replay: %v", notice)
+	}
+	durable, err := store.LoadState()
+	requireNoError(t, err)
+	saved, ok := durable.Sessions.Get(session.ID)
+	catalog, err := store.ReadProjectCatalog()
+	requireNoError(t, err)
+	if !ok || saved.BundleID != p.BundleID || durable.Sessions.Len() != 1 || len(catalog.Projects) != 1 || catalog.Projects[0].BundleID != p.BundleID {
+		t.Fatal("expected the original session and its catalog entry")
 	}
 }

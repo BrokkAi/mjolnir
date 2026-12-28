@@ -189,10 +189,10 @@ func (r *RuntimeState) startCreateSessionWithDefaults(ctx context.Context, reque
 	return registered, nil
 }
 
-func (r *RuntimeState) startOrchestratorSession(ctx context.Context, parentID string, request core.SubagentToolRequest, prepared *store.PreparedDelegation) (core.SubagentRecord, error) {
+func (r *RuntimeState) startOrchestratorSession(ctx context.Context, parentID string, request core.SubagentToolRequest, prepared *store.PreparedDelegation) (controller.OrchestratorRegistration, error) {
 	spawn, isSpawn := request.Action.(core.SubagentToolActionSpawnOrchestrator)
 	if !isSpawn {
-		return core.SubagentRecord{}, errors.New("expected an orchestrator spawn")
+		return controller.OrchestratorRegistration{}, errors.New("expected an orchestrator spawn")
 	}
 	taskName, instructions, target, repos := spawn.TaskName, spawn.Instructions, spawn.Target, spawn.Repos
 	requestID := request.RequestID
@@ -200,39 +200,35 @@ func (r *RuntimeState) startOrchestratorSession(ctx context.Context, parentID st
 		return store.LookupSubagentRequest(parentID, core.SubagentKindWorker.RequestKey(requestID))
 	})
 	if err != nil {
-		return core.SubagentRecord{}, err
+		return controller.OrchestratorRegistration{}, err
 	}
 	if existing != nil {
-		session, found := r.SessionRecord(existing.ChildSessionID)
-		if err := r.finishSubagentRegistration(ctx, existing, !found || session.State == core.SessionStateProvisioning, false); err != nil {
-			return core.SubagentRecord{}, err
-		}
-		return *existing, nil
+		return r.finishOrchestratorRegistration(ctx, controller.OrchestratorRegistration{Relation: *existing})
 	}
 
 	projection, err := r.runtimePublication()
 	if err != nil {
-		return core.SubagentRecord{}, err
+		return controller.OrchestratorRegistration{}, err
 	}
 	parent := projection.Records.GetShared(parentID)
 	if parent == nil {
-		return core.SubagentRecord{}, errors.New("unknown parent session")
+		return controller.OrchestratorRegistration{}, errors.New("unknown parent session")
 	}
 	if parent.Subagents == nil || !parent.Subagents.OrchestratorsEnabled() {
-		return core.SubagentRecord{}, errors.New("orchestrators are not enabled for this session")
+		return controller.OrchestratorRegistration{}, errors.New("orchestrators are not enabled for this session")
 	}
 	policy := parent.Subagents
 	if projection.Subagents.ContainsKey(parentID) {
-		return core.SubagentRecord{}, errors.New("only top-level sessions can spawn orchestrators")
+		return controller.OrchestratorRegistration{}, errors.New("only top-level sessions can spawn orchestrators")
 	}
 	if !parent.State.CanReceiveChildWork() {
-		return core.SubagentRecord{}, errors.New("parent is no longer accepting child work")
+		return controller.OrchestratorRegistration{}, errors.New("parent is no longer accepting child work")
 	}
 	if strings.TrimSpace(taskName) == "" {
-		return core.SubagentRecord{}, errors.New("sub-agent task name cannot be empty")
+		return controller.OrchestratorRegistration{}, errors.New("sub-agent task name cannot be empty")
 	}
 	if strings.TrimSpace(instructions) == "" {
-		return core.SubagentRecord{}, errors.New("sub-agent instructions cannot be empty")
+		return controller.OrchestratorRegistration{}, errors.New("sub-agent instructions cannot be empty")
 	}
 
 	targetID := parent.TargetTemplateID
@@ -242,10 +238,10 @@ func (r *RuntimeState) startOrchestratorSession(ctx context.Context, parentID st
 	config := *projection.Metadata.Config.Get()
 	template, err := config.EnsureTargetEnabled(targetID)
 	if err != nil {
-		return core.SubagentRecord{}, err
+		return controller.OrchestratorRegistration{}, err
 	}
 	if err := controller.RequireManagedCloneTarget(template); err != nil {
-		return core.SubagentRecord{}, err
+		return controller.OrchestratorRegistration{}, err
 	}
 	bare := core.IsBareProjectTarget(template)
 	bareError := func() error {
@@ -260,11 +256,11 @@ func (r *RuntimeState) startOrchestratorSession(ctx context.Context, parentID st
 	}
 	if repos != nil {
 		if len(*repos) == 0 {
-			return core.SubagentRecord{}, errors.New("repos must contain at least one repository URL")
+			return controller.OrchestratorRegistration{}, errors.New("repos must contain at least one repository URL")
 		}
 		for _, url := range *repos {
 			if err := core.ValidateNetworkURL(url); err != nil {
-				return core.SubagentRecord{}, fmt.Errorf("invalid repository URL: %w", err)
+				return controller.OrchestratorRegistration{}, fmt.Errorf("invalid repository URL: %w", err)
 			}
 		}
 	}
@@ -272,10 +268,10 @@ func (r *RuntimeState) startOrchestratorSession(ctx context.Context, parentID st
 	var directory *string
 	if bare {
 		if repos != nil {
-			return core.SubagentRecord{}, bareError()
+			return controller.OrchestratorRegistration{}, bareError()
 		}
 		if parent.ProjectDirectory == nil || targetID != parent.TargetTemplateID {
-			return core.SubagentRecord{}, bareError()
+			return controller.OrchestratorRegistration{}, bareError()
 		}
 		inherited := *parent.ProjectDirectory
 		directory = &inherited
@@ -286,22 +282,22 @@ func (r *RuntimeState) startOrchestratorSession(ctx context.Context, parentID st
 	var launchProject *controller.LaunchProject
 	noGithubCredentials := parent.NoGithubCredentials || spawn.NoGithubCredentials
 	if repos != nil {
-		launchProject, err = blocking(ctx, func() (*controller.LaunchProject, error) {
-			return controller.PrepareLaunchProject(config, *repos, false)
+		launchProject, err = prepareBeforeAdmission(ctx, nil, nil, 0, func(_ context.Context, executor core.CancellableProcessExecutor) (*controller.LaunchProject, error) {
+			return controller.PrepareLaunchProjectForAdmission(config, *repos, false, executor)
 		})
 		if err != nil {
-			return core.SubagentRecord{}, err
+			return controller.OrchestratorRegistration{}, err
 		}
 		bundleID = launchProject.BundleID
 		bundleSize = launchProject.Config.BundleContainerSize(bundleID)
 		project = &launchProject.Project
 		if err := validateLaunchGithub(ctx, &launchProject.Config, bundleID, noGithubCredentials); err != nil {
-			return core.SubagentRecord{}, err
+			return controller.OrchestratorRegistration{}, err
 		}
 	} else {
 		inherited := parent.Project
 		if inherited == nil || inherited.PrimaryIsPlainDirectory() {
-			return core.SubagentRecord{}, errors.New("parent has no cloneable project bundle. Supply repos with repository URLs on a container target")
+			return controller.OrchestratorRegistration{}, errors.New("parent has no cloneable project bundle. Supply repos with repository URLs on a container target")
 		}
 		cloneable := bare
 		if !cloneable {
@@ -314,7 +310,7 @@ func (r *RuntimeState) startOrchestratorSession(ctx context.Context, parentID st
 			}
 		}
 		if !cloneable {
-			return core.SubagentRecord{}, errors.New("parent has no cloneable project bundle. Supply repos with repository URLs")
+			return controller.OrchestratorRegistration{}, errors.New("parent has no cloneable project bundle. Supply repos with repository URLs")
 		}
 		bundleID, project = parent.BundleID, inherited
 		bundleSize = config.BundleContainerSize(bundleID)
@@ -326,7 +322,7 @@ func (r *RuntimeState) startOrchestratorSession(ctx context.Context, parentID st
 		// and re-checks the clamped result there.
 		published := core.SessionResourceAllocationContainer{Cpus: sizing.def.Cpus, MemoryBytes: sizing.def.MemoryBytes}
 		if err := validateMinimumContainerAllocation(published); err != nil {
-			return core.SubagentRecord{}, err
+			return controller.OrchestratorRegistration{}, err
 		}
 	}
 	durable := prepared != nil
@@ -340,15 +336,15 @@ func (r *RuntimeState) startOrchestratorSession(ctx context.Context, parentID st
 	if selection == nil {
 		apiBackend := r.quotaReportBackend()
 		if apiBackend == nil {
-			return core.SubagentRecord{}, errors.New("orchestrator placement backend is unavailable")
+			return controller.OrchestratorRegistration{}, errors.New("orchestrator placement backend is unavailable")
 		}
 		backend, err := subagentBackendOf(apiBackend)
 		if err != nil {
-			return core.SubagentRecord{}, err
+			return controller.OrchestratorRegistration{}, err
 		}
 		selected, err := server.ResolveSubagentPolicySelection(ctx, server.CandidateHost{TargetTemplateID: targetID, NoGithubCredentials: noGithubCredentials}, backend, parent.LastProfile, policy, core.SubagentTaskTypeOrchestrator)
 		if err != nil {
-			return core.SubagentRecord{}, server.RefusalFromFailure(err, l10n.Message{})
+			return controller.OrchestratorRegistration{}, server.RefusalFromFailure(err, l10n.Message{})
 		}
 		reservation = selected.Reservation
 		chosen := store.PreparedSpawn{
@@ -364,7 +360,7 @@ func (r *RuntimeState) startOrchestratorSession(ctx context.Context, parentID st
 				return store.PrepareDelegationSpawn(parentID, requestID, chosen)
 			})
 			if err != nil {
-				return core.SubagentRecord{}, err
+				return controller.OrchestratorRegistration{}, err
 			}
 		}
 		selection = &chosen
@@ -373,25 +369,25 @@ func (r *RuntimeState) startOrchestratorSession(ctx context.Context, parentID st
 	// allocation it returns is the one the placement below stores on the child.
 	capacity, err := r.admitContainerLaunch(ctx, containerLaunch{targetID: targetID, defaultForBundle: &bundleID, launchProject: launchProject})
 	if err != nil {
-		return core.SubagentRecord{}, err
+		return controller.OrchestratorRegistration{}, err
 	}
 	defer capacity.Drop()
 	upgradeWork, err := core.UpgradeActivity("orchestrator admission")
 	if err != nil {
-		return core.SubagentRecord{}, err
+		return controller.OrchestratorRegistration{}, err
 	}
 	defer upgradeWork.Release()
-	relation, err := blocking(context.WithoutCancel(ctx), func() (core.SubagentRecord, error) {
+	registered, err := blocking(context.WithoutCancel(ctx), func() (controller.OrchestratorRegistration, error) {
 		loaded, err := r.controllerLoader()
 		if err != nil {
-			return core.SubagentRecord{}, err
+			return controller.OrchestratorRegistration{}, err
 		}
 		if err := capacity.validateDestination(&loaded.Config, targetID); err != nil {
-			return core.SubagentRecord{}, err
+			return controller.OrchestratorRegistration{}, err
 		}
 		if launchProject != nil {
 			if _, err := launchProject.Apply(&loaded.Config); err != nil {
-				return core.SubagentRecord{}, err
+				return controller.OrchestratorRegistration{}, err
 			}
 		}
 		var resolved *string
@@ -399,7 +395,7 @@ func (r *RuntimeState) startOrchestratorSession(ctx context.Context, parentID st
 			executor := core.CancellableProcessExecutorWithTimeout(reportRootTimeout)
 			path, err := loaded.ResolveProjectDirectory(targetID, *directory, &executor)
 			if err != nil {
-				return core.SubagentRecord{}, err
+				return controller.OrchestratorRegistration{}, err
 			}
 			resolved = &path
 		}
@@ -432,15 +428,29 @@ func (r *RuntimeState) startOrchestratorSession(ctx context.Context, parentID st
 		}, &r.sessionManager)
 	})
 	if err != nil {
-		return core.SubagentRecord{}, err
+		return controller.OrchestratorRegistration{}, err
 	}
-	reservation.CommitSession(&relation.ChildSessionID)
+	if registered.Created {
+		reservation.CommitSession(&registered.Relation.ChildSessionID)
+	}
 	capacity.Drop()
-	runSuspendTestHook(ctx, &orchestratorRegisteredTestHook)
-	if err := r.finishSubagentRegistration(ctx, &relation, true, true); err != nil {
-		return core.SubagentRecord{}, err
+	return r.finishOrchestratorRegistration(ctx, registered)
+}
+
+// The initial lookup and a concurrent winner at the writer are both replays.
+// Only the request that registered the child can fail it on a scheduling error.
+func (r *RuntimeState) finishOrchestratorRegistration(ctx context.Context, registered controller.OrchestratorRegistration) (controller.OrchestratorRegistration, error) {
+	needsProvisioning := registered.Created
+	if registered.Created {
+		runSuspendTestHook(ctx, &orchestratorRegisteredTestHook)
+	} else {
+		session, found := r.SessionRecord(registered.Relation.ChildSessionID)
+		needsProvisioning = !found || session.State == core.SessionStateProvisioning
 	}
-	return relation, nil
+	if err := r.finishSubagentRegistration(ctx, &registered.Relation, needsProvisioning, registered.Created); err != nil {
+		return controller.OrchestratorRegistration{}, err
+	}
+	return registered, nil
 }
 
 // Register and start a child worker on its parent's existing target.
@@ -521,7 +531,7 @@ func prepareChildReportHost(ctx context.Context, request sessiontypes.RegisterSu
 			return childReportPreparation{}, err
 		}
 		if location.locator != nil {
-			_, err = prepareWindowsBeforeAdmission(ctx, nil, nil, 0, false, func(ctx context.Context, executor core.CancellableProcessExecutor) (struct{}, error) {
+			_, err = prepareBeforeAdmission(ctx, nil, nil, 0, func(ctx context.Context, executor core.CancellableProcessExecutor) (struct{}, error) {
 				return struct{}{}, workerstaging.PrepareWindowsCleanupWorker(ctx, executor, location.locator)
 			})
 		}
@@ -842,6 +852,25 @@ type createRegistration struct {
 	reviewNotice       *l10n.Message
 }
 
+func (registration *createRegistration) notices(launchProject *controller.LaunchProject, discoveryRemovedCredentials bool, delegationNotice, capacityNotice *l10n.Message) []l10n.Message {
+	var notices []l10n.Message
+	if launchProject != nil {
+		notices = slices.Clone(launchProject.Notices)
+	}
+	if registration.credentialsRemoved || discoveryRemovedCredentials {
+		removed := core.GitURLCredentialsRemoved()
+		if !slices.ContainsFunc(notices, func(n l10n.Message) bool { return reflect.DeepEqual(n, removed) }) {
+			notices = append(notices, removed)
+		}
+	}
+	for _, notice := range []*l10n.Message{registration.registered.ProjectNoticeWords, delegationNotice, capacityNotice} {
+		if notice != nil {
+			notices = append(notices, *notice)
+		}
+	}
+	return notices
+}
+
 // Validate the same project the controller will register, including
 // projects that are still private to this launch.
 func validateLaunchGithub(ctx context.Context, config *core.Config, bundleID string, noGithubCredentials bool) error {
@@ -987,8 +1016,8 @@ func (r *RuntimeState) startCreateSessionInner(ctx context.Context, request clie
 			if !discovered {
 				source = *request.ProjectDirectory
 			}
-			launchProject, err = blocking(ctx, func() (*controller.LaunchProject, error) {
-				return controller.PrepareLaunchProject(config, []string{source}, discovered)
+			launchProject, err = prepareBeforeAdmission(ctx, control.shutdown, control.Cancelled, 0, func(_ context.Context, executor core.CancellableProcessExecutor) (*controller.LaunchProject, error) {
+				return controller.PrepareLaunchProjectForAdmission(config, []string{source}, discovered, executor)
 			})
 			if err != nil {
 				return client.RegisteredSession{}, nil, nil, err
@@ -1193,7 +1222,11 @@ prepareDestination:
 			}
 		}
 		return createRegistration{
-			registered:         client.RegisteredSession{Session: *created, RememberedContainerSize: rememberedSize},
+			registered: client.RegisteredSession{
+				Session:                 *created,
+				RememberedContainerSize: rememberedSize,
+				ProjectNoticeWords:      registration.ProjectNoticeWords,
+			},
 			reviewNotice:       registration.ReviewNotice,
 			credentialsRemoved: registration.GitURLCredentialsRemoved,
 		}, nil
@@ -1217,21 +1250,7 @@ prepareDestination:
 	registered := registration.registered
 	admissionTiming.SetSessionID(registered.Session.ID)
 	endAdmissionTiming()
-	var notices []l10n.Message
-	if launchProject != nil {
-		notices = launchProject.Notices
-	}
-	if registration.credentialsRemoved || discoveryRemovedCredentials {
-		removed := core.GitURLCredentialsRemoved()
-		if !slices.ContainsFunc(notices, func(n l10n.Message) bool { return reflect.DeepEqual(n, removed) }) {
-			notices = append(notices, removed)
-		}
-	}
-	for _, notice := range []*l10n.Message{delegationNotice, containerAdmission.warning} {
-		if notice != nil {
-			notices = append(notices, *notice)
-		}
-	}
+	notices := registration.notices(launchProject, discoveryRemovedCredentials, delegationNotice, containerAdmission.warning)
 	if !policy.UsesMjolnir() && (request.OracleChoice != nil || delegationNotice != nil) {
 		notices = append(notices, l10n.Msg("The oracle (ask_oracle) requires Mjolnir delegation and is inactive for this session."))
 	}

@@ -51,6 +51,7 @@ func (v *WikiRestoreBody) UnmarshalJSON(data []byte) error {
 // WikiRestoreResponse answers a restore: the new session, and its full
 // registration when the request asked for it.
 type WikiRestoreResponse struct {
+	Notice     *string            `json:"notice,omitempty"`
 	SessionID  string             `json:"session_id"`
 	Registered *RegisteredSession `json:"registered,omitempty"`
 }

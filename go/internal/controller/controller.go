@@ -290,9 +290,10 @@ func PersistProjectSources(sources []string, discovered bool) (QuickBundleCreati
 	return created, nil
 }
 
-// projectCatalogExecutor is `CancellableProcessExecutor::with_timeout(15s)`.
+const projectCatalogTimeout = 15 * time.Second
+
 func projectCatalogExecutor() core.CommandExecutor {
-	executor := core.CancellableProcessExecutorWithTimeout(15 * time.Second)
+	executor := core.CancellableProcessExecutorWithTimeout(projectCatalogTimeout)
 	return &executor
 }
 
@@ -771,6 +772,7 @@ func uniqueID(base string, isUsed func(string) bool) string {
 // A newly registered session and any notice about its review settings,
 // which the request that asked for the session words.
 type SessionRegistration struct {
+	ProjectNoticeWords       *l10n.Message
 	GitURLCredentialsRemoved bool
 	ID                       string
 	ReviewNotice             *l10n.Message
@@ -1504,6 +1506,7 @@ func (c *Controller) registerSessionWithExecutor(profileID string, bundleID stri
 		return SessionRegistration{}, err
 	}
 	var saved store.SavedLaunchPreferences
+	var projectNoticeWords *l10n.Message
 	save := func(register store.RegisterProject) (bool, error) {
 		var err error
 		saved, err = store.SaveNewSessionWithPreferences(&record, selectedContainerSize, store.NewSessionPreferences{
@@ -1518,7 +1521,7 @@ func (c *Controller) registerSessionWithExecutor(profileID string, bundleID stri
 	}
 	switch {
 	case options.LaunchProject != nil:
-		err = admitLaunchProject(options.LaunchProject, &record, save)
+		projectNoticeWords, err = admitLaunchProject(options.LaunchProject, &record, save)
 	case bundle != nil:
 		err = recordLaunch(*bundle, &record, save)
 	default:
@@ -1557,6 +1560,7 @@ func (c *Controller) registerSessionWithExecutor(profileID string, bundleID stri
 		GitURLCredentialsRemoved: credentialsRemoved,
 		ID:                       id,
 		ReviewNotice:             reviewNotice,
+		ProjectNoticeWords:       projectNoticeWords,
 	}, nil
 }
 

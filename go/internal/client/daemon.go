@@ -1295,6 +1295,7 @@ func (v *CreateSessionRequest) UnmarshalJSON(data []byte) error {
 }
 
 type RegisteredSession struct {
+	ProjectNoticeWords      *l10n.Message                                         `json:"-"`
 	Session                 core.SessionRecord                                    `json:"session"`
 	RememberedContainerSize *wiretypes.DaemonPair[string, core.HostContainerSize] `json:"remembered_container_size"`
 }

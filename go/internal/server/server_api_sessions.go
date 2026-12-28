@@ -1198,6 +1198,10 @@ func wikiRestore(ctx context.Context, state *serverState, r *http.Request) (*Res
 		return nil, err
 	}
 	response := WikiRestoreResponse{SessionID: registered.Session.ID}
+	if registered.ProjectNoticeWords != nil {
+		notice := registered.ProjectNoticeWords.In(requestLocalizer(ctx))
+		response.Notice = &notice
+	}
 	if includeRegistration {
 		response.Registered = registered
 	}

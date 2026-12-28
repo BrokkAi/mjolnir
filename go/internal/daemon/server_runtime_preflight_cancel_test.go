@@ -55,59 +55,102 @@ func TestCancelNewPreflightGit(t *testing.T) {
 				store.TestGit(project, []string{"init", "--quiet"})
 				config.ReplaceBundle("saved", core.ProjectBundle{PrimaryRepo: "saved", Repositories: []core.ProjectRepository{{ID: "saved", Local: &root}}})
 			}
-			bin := t.TempDir()
-			git, err := exec.LookPath("git")
-			if err != nil {
-				t.Fatal(err)
-			}
-			exe, err := os.Executable()
-			if err != nil {
-				t.Fatal(err)
-			}
-			if err := copyExecutable(exe, filepath.Join(bin, filepath.Base(git))); err != nil {
-				t.Fatal(err)
-			}
-			t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
-			t.Setenv("MJ_TEST_PREFLIGHT_GATE", root)
-			t.Setenv("MJ_TEST_PREFLIGHT_GIT", git)
-			t.Setenv("GORACE", "atexit_sleep_ms=0")
 			var cancel atomic.Bool
-			done := make(chan error, 1)
-			go func() {
+			err = interruptBlockedGit(t, root, func() error {
 				_, err := preflightNewRequest(config, client.NewSessionPreflightRequest{TargetID: "podman", ProjectDirectory: &project}, core.NewCancellableProcessExecutor(&cancel))
-				done <- err
-				close(done)
-			}()
-			defer func() {
-				if err := os.WriteFile(filepath.Join(root, "release"), nil, 0600); err != nil {
-					t.Error(err)
-				}
-				if err := <-done; err != nil {
-					t.Logf("preflight returned during cleanup: %v", err)
-				}
-			}()
-			timeout := time.After(15 * time.Second)
-			for {
-				if _, err := os.Stat(filepath.Join(root, "entered")); err == nil {
-					break
-				}
-				select {
-				case err := <-done:
-					t.Fatalf("preflight ended before blocked Git: %v", err)
-				case <-timeout:
-					t.Fatal("Git never entered")
-				case <-time.After(10 * time.Millisecond):
-				}
-			}
-			cancel.Store(true)
-			select {
-			case err := <-done:
-				if !errors.Is(err, core.ErrOperationCancelled) {
-					t.Fatalf("expected cancellation, got %v", err)
-				}
-			case <-time.After(3 * time.Second):
-				t.Fatal("preflight still blocked in Git after cancellation")
+				return err
+			}, func() { cancel.Store(true) })
+			if !errors.Is(err, core.ErrOperationCancelled) {
+				t.Fatalf("expected cancellation, got %v", err)
 			}
 		})
 	}
+}
+
+func interruptBlockedGit(t *testing.T, root string, run func() error, interrupt func()) error {
+	t.Helper()
+	originalPath := os.Getenv("PATH")
+	defer t.Setenv("PATH", originalPath)
+	defer t.Setenv("MJ_TEST_PREFLIGHT_GATE", "")
+	bin := t.TempDir()
+	git, err := exec.LookPath("git")
+	if err != nil {
+		t.Fatal(err)
+	}
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := copyExecutable(exe, filepath.Join(bin, filepath.Base(git))); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	t.Setenv("MJ_TEST_PREFLIGHT_GATE", root)
+	t.Setenv("MJ_TEST_PREFLIGHT_GIT", git)
+	t.Setenv("GORACE", "atexit_sleep_ms=0")
+	done := make(chan error, 1)
+	go func() { done <- run(); close(done) }()
+	defer func() {
+		if !t.Failed() {
+			return
+		}
+		if err := os.WriteFile(filepath.Join(root, "release"), nil, 0600); err != nil {
+			t.Error(err)
+		}
+		if err := <-done; err != nil {
+			t.Logf("operation returned during cleanup: %v", err)
+		}
+	}()
+	timeout := time.After(15 * time.Second)
+	for {
+		if _, err := os.Stat(filepath.Join(root, "entered")); err == nil {
+			break
+		}
+		select {
+		case err := <-done:
+			t.Fatalf("operation ended before blocked Git: %v", err)
+		case <-timeout:
+			t.Fatal("Git never entered")
+		case <-time.After(10 * time.Millisecond):
+		}
+	}
+	interrupt()
+	select {
+	case err := <-done:
+		return err
+	case <-time.After(3 * time.Second):
+		t.Fatal("operation still blocked in Git after cancellation")
+		return nil
+	}
+}
+
+func drainDuringGit(t *testing.T, root string, run func() error) error {
+	t.Helper()
+	gate := core.UpgradeGate()
+	defer gate.ExpireDrainForTest()
+	return interruptBlockedGit(t, root, run, func() {
+		if labels := gate.ActiveLabels(); len(labels) != 0 {
+			t.Errorf("Git discovery holds upgrade admission: %v", labels)
+		}
+		gate.BeginDraining()
+	})
+}
+
+func TestDirectoryLaunchHandoffInterruptsGit(t *testing.T) {
+	if !inIsolatedParkedTest(t) {
+		return
+	}
+	project, workspace, state := restoreFixture(t, func(*core.Config, string) {})
+	before := restoreConfigContents(t)
+	err := drainDuringGit(t, project, func() error {
+		_, err := admitRestore(t, state, client.CreateSessionRequest{
+			WorkspaceID: workspace, ProfileID: "codex", TargetTemplateID: "podman",
+			Title: "directory", ProjectDirectory: &project, DirectoryLaunch: true,
+		})
+		return err
+	})
+	if !isUpgradeHandoffRefusal(err) {
+		t.Fatalf("expected handoff refusal, got %v", err)
+	}
+	assertNoRestoreRegistration(t, before)
 }

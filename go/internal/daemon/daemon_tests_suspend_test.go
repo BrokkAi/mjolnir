@@ -1169,8 +1169,8 @@ func TestOrchestratorRegistrationHoldsAdmissionUntilScheduled(t *testing.T) {
 	selection := &store.PreparedDelegation{Spawn: &store.PreparedSpawn{ProfileID: "codex", Model: "test", Prompt: "work"}}
 	go func() {
 		defer close(finished)
-		relation, err := state.startOrchestratorSession(ctx, parent.ID, request, selection)
-		done <- outcome{relation, err}
+		registered, err := state.startOrchestratorSession(ctx, parent.ID, request, selection)
+		done <- outcome{registered.Relation, err}
 	}()
 	select {
 	case <-reached:

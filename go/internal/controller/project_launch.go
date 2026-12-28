@@ -7,6 +7,7 @@ import (
 	"reflect"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/mjimport"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 )
@@ -38,6 +39,14 @@ func cloneProjectConfig(config core.Config) core.Config {
 // canonical ID without saving either the config or the catalog.
 func PrepareLaunchProject(original core.Config, sources []string, discovered bool) (*LaunchProject, error) {
 	return prepareLaunchProject(original, sources, discovered, &core.ProcessExecutor{}, projectCatalogExecutor)
+}
+
+// PrepareLaunchProjectForAdmission carries cancellation through discovery
+// and gives each snapshot its own catalog deadline.
+func PrepareLaunchProjectForAdmission(original core.Config, sources []string, discovered bool, executor core.CancellableProcessExecutor) (*LaunchProject, error) {
+	return prepareLaunchProject(original, sources, discovered, executor, func() core.CommandExecutor {
+		return executor.WithDeadline(projectCatalogTimeout)
+	})
 }
 
 // PrepareLaunchProjectWithExecutor shares one preflight budget across discovery and both snapshots.
@@ -225,32 +234,32 @@ func (p *LaunchProject) storeProjects(tx *store.Transaction, launch *core.Projec
 // through registration so a settings edit or project removal orders wholly
 // before or after the new session. The SQLite transaction owns both the
 // session and the catalog. Only its winner can add a project to TOML.
-func admitLaunchProject(p *LaunchProject, session *core.SessionRecord, save func(store.RegisterProject) (bool, error)) error {
+func admitLaunchProject(p *LaunchProject, session *core.SessionRecord, save func(store.RegisterProject) (bool, error)) (*l10n.Message, error) {
 	fresh, guard, err := core.ConfigLoadLocked()
 	if err != nil {
-		return err
+		return nil, err
 	}
 	defer guard.Close() //nolint:errcheck // Closing releases the file lock.
 	changed, err := p.Apply(&fresh)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	target, err := fresh.EnsureTargetEnabled(session.TargetTemplateID)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if !reflect.DeepEqual(target, p.Config.Targets[session.TargetTemplateID]) ||
 		!reflect.DeepEqual(fresh.Profiles[session.LastProfile], p.Config.Profiles[session.LastProfile]) ||
 		!reflect.DeepEqual(fresh.Github, p.Config.Github) ||
 		!reflect.DeepEqual(fresh.Subagents, p.Config.Subagents) {
-		return core.RefusalPreconditionf("Target %s configuration changed during launch admission", session.TargetTemplateID)
+		return nil, core.RefusalPreconditionf("Target %s configuration changed during launch admission", session.TargetTemplateID)
 	}
 	if err := fresh.Validate(); err != nil {
-		return err
+		return nil, err
 	}
 	created, err := save(p.register)
 	if err != nil || !created || !changed {
-		return err
+		return nil, err
 	}
 	_, _, err = core.ConfigUpdateLocked(guard, func(config *core.Config) (struct{}, error) {
 		config.Bundles, config.Images = fresh.Bundles, fresh.Images
@@ -260,6 +269,8 @@ func admitLaunchProject(p *LaunchProject, session *core.SessionRecord, save func
 		// The session and its accepted snapshot are already durable. A
 		// refusal here would invite a retry and create a duplicate session.
 		slog.Error("could not save the registered session's project to configuration", "session_id", session.ID, "bundle_id", session.BundleID, "error", err)
+		notice := l10n.Msg("Session created. Mjolnir couldn't confirm that project %s was saved to settings. Check your saved projects before the next launch.", session.BundleID)
+		return &notice, nil
 	}
-	return nil
+	return nil, nil
 }

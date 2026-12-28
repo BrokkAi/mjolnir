@@ -3828,6 +3828,7 @@
     "Session actions…": "Actions de la session…",
     "Session configuration": "Configuration des sessions",
     "Session created on profile %s, but applying primary model %s failed (%s). Select the model manually in the session.": "Session créée avec le profil %s, mais l'application du modèle principal %s a échoué (%s). Sélectionnez le modèle manuellement dans la session.",
+    "Session created. Mjolnir couldn't confirm that project %s was saved to settings. Check your saved projects before the next launch.": "Session créée. Mjolnir n'a pas pu confirmer l'enregistrement du projet %s dans les paramètres. Vérifiez vos projets enregistrés avant de lancer une autre session.",
     "Session environment": "Environnement des sessions",
     "Session failed": "Session en échec",
     "Session id of the worker, as `mj recover scan` lists it": "ID de session du worker, tel que le liste `mj recover scan`",
