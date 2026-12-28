@@ -2,13 +2,16 @@ package cli
 
 import (
 	"context"
-	"errors"
+	"io"
+	"net/http"
+	"slices"
 	"testing"
 	"time"
 
 	tea "charm.land/bubbletea/v2"
 
 	"github.com/BrokkAi/mjolnir/go/internal/async"
+	"github.com/BrokkAi/mjolnir/go/internal/chat"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/daemonfeed"
@@ -25,7 +28,9 @@ func TestResumeAcrossSettingsSave(t *testing.T) {
 		t.Run(edit, func(t *testing.T) { testResumeSaveOrder(t, "ready", "save first", edit) })
 	}
 	for _, answer := range []string{"ready", "mount"} {
-		t.Run(answer+"/rejected", func(t *testing.T) { testResumeSaveOrder(t, answer, "save first", "rejected") })
+		for _, edit := range []string{"rejected", "handoff", "timeout", "EOF", "server error", "unmarked 503", "unconfirmed delivery"} {
+			t.Run(answer+"/"+edit, func(t *testing.T) { testResumeSaveOrder(t, answer, "save first", edit) })
+		}
 	}
 	for _, answer := range []string{"ready", "mount", "raw", "replacement"} {
 		for _, order := range []string{"save first", "feed first"} {
@@ -57,16 +62,23 @@ func startResumeCheck(t *testing.T, d *tui.DashboardState) tui.DashboardActionPr
 	return pre
 }
 
+func settingsLaunchFeed(c *dashboardContext) *async.WatchCell[daemonfeed.RuntimeLaunchConfig] {
+	feed := async.NewWatchCell(daemonfeed.RuntimeLaunchConfig{Config: c.controller.Config, Incarnation: "daemon", Revision: 1})
+	c.runtimeConfig = daemonfeed.NewFeed(daemonfeed.NewWatchSource(feed))
+	return feed
+}
+
 func testResumeSaveOrder(t *testing.T, answer, order, edit string) {
 	c := noticeOperations()
+	notices := chat.NewNotices()
+	c.dashboard.ShareNotices(notices)
 	tracker, changes := client.NewCriticalOperationTracker()
 	c.criticalOperations = tracker
 	c.autoAfk = &autoAfkReporter{}
 	d := c.dashboard
 	c.controller.Config = *d.Config()
-	initial := daemonfeed.RuntimeLaunchConfig{Config: c.controller.Config, Incarnation: "daemon", Revision: 1}
-	feed := async.NewWatchCell(initial)
-	c.runtimeConfig = daemonfeed.NewFeed(daemonfeed.NewWatchSource(feed))
+	feed := settingsLaunchFeed(c)
+	initial := c.runtimeConfig.Latest()
 
 	const id = "session-1"
 	pre := startResumeCheck(t, d)
@@ -107,8 +119,22 @@ func testResumeSaveOrder(t *testing.T, answer, order, edit string) {
 	case "wrong incarnation":
 		receipt.Incarnation = "previous"
 	case "rejected":
+		ack.err = &client.HttpApiError{Status: http.StatusBadRequest, Message: "refused"}
+	case "handoff":
+		ack.err = &client.HttpApiError{Status: http.StatusServiceUnavailable, Code: pointer("daemon_handoff"), Message: "restarting"}
+	case "server error":
+		ack.err = &client.HttpApiError{Status: http.StatusInternalServerError}
+	case "unmarked 503":
+		ack.err = &client.HttpApiError{Status: http.StatusServiceUnavailable}
+	case "unconfirmed delivery":
+		ack.err = &client.HttpApiError{Status: http.StatusConflict, Code: pointer(client.DeliveryUnconfirmedCode)}
+	case "timeout":
+		ack.err = context.DeadlineExceeded
+	case "EOF":
+		ack.err = io.EOF
+	}
+	if ack.err != nil {
 		ack.receipt = nil
-		ack.err = errors.New("refused")
 	}
 
 	publish := func() {
@@ -141,6 +167,9 @@ func testResumeSaveOrder(t *testing.T, answer, order, edit string) {
 	if answer == "ready" || answer == "mount" {
 		check(t, c.dashboardIoTx.Send(result))
 		c.drainDashboardIo()
+		if len(c.heldLaunchChecks) != 1 {
+			t.Fatal("expected launch check held during save")
+		}
 	}
 	if order == "feed first" {
 		publish()
@@ -154,7 +183,7 @@ func testResumeSaveOrder(t *testing.T, answer, order, edit string) {
 		check(t, c.dashboardIoTx.Send(held))
 		c.drainDashboardIo()
 	}
-	if order == "save first" && edit != "rejected" {
+	if order == "save first" && ack.err == nil {
 		if answer == "raw" {
 			acceptRaw()
 		}
@@ -165,39 +194,31 @@ func testResumeSaveOrder(t *testing.T, answer, order, edit string) {
 			publish()
 		}
 	}
-	invalid := edit == "missing receipt" || edit == "wrong incarnation" || edit == "no feed"
-	if invalid {
-		if edit == "no feed" && len(c.pendingRuntimeUpdates) == 0 {
-			t.Fatal("expected the save to wait for the runtime feed")
-		}
-		for i := range c.pendingRuntimeUpdates {
-			c.pendingRuntimeUpdates[i].deadline = time.Now().Add(-time.Second)
-		}
-		c.drainDashboardIo()
-		if d.ModalOpen() {
-			t.Fatal("left an unconfirmed wizard open")
-		}
+	unconfirmed := edit == "missing receipt" || edit == "wrong incarnation" || edit == "no feed"
+	if unconfirmed {
+		checkUnconfirmedSave(t, c, notices, edit != "missing receipt")
 	}
-	if len(c.pendingRuntimeUpdates) != 0 {
-		t.Fatal("save still waiting after the runtime feed")
+	if _, saving := d.SavingOverWizard(); saving || len(c.pendingRuntimeUpdates) != 0 || len(c.heldLaunchChecks) != 0 {
+		t.Fatal("save or launch check still pending")
 	}
+	valid := edit == "unrelated" || edit == "reverted" || edit == "rejected" || edit == "handoff"
 	if answer == "raw" {
 		acceptRaw()
 	} else {
 		// A duplicate after confirmation must not submit again.
-		if (edit == "unrelated" || edit == "reverted" || edit == "rejected") && changes.Borrow() == 0 {
+		if valid && changes.Borrow() == 0 {
 			t.Fatal("lost a valid launch result during save")
 		}
 		check(t, c.dashboardIoTx.Send(result))
 		c.drainDashboardIo()
 	}
 	operation := c.lifecycleOperations[id]
-	if invalid || edit == "machine" || edit == "superseded" {
+	if !valid {
 		if operation != nil || changes.Borrow() != 0 {
 			t.Error("started resume for the previous machine")
 		}
-		if !invalid && !d.LaunchCheckCurrent(d.SessionPreflightGeneration()) {
-			t.Error("lost wizard after machine changed")
+		if d.LaunchCheckCurrent(held.generation) || !d.LaunchCheckCurrent(d.SessionPreflightGeneration()) {
+			t.Error("expected Resume with a fresh generation")
 		}
 		return
 	}
@@ -230,8 +251,7 @@ func TestSettingsSaveSupersededProject(t *testing.T) {
 				}
 				return config
 			}
-			feed := async.NewWatchCell(daemonfeed.RuntimeLaunchConfig{Config: c.controller.Config, Incarnation: "daemon", Revision: 1})
-			c.runtimeConfig = daemonfeed.NewFeed(daemonfeed.NewWatchSource(feed))
+			feed := settingsLaunchFeed(c)
 			d.DispatchCommand(tui.CommandIdNewSessionWizard)
 			generation := d.SessionPreflightGeneration()
 			openSettingsFromLaunchFailure(d)
@@ -268,6 +288,47 @@ func TestSettingsSaveSupersededProject(t *testing.T) {
 	}
 }
 
+func checkUnconfirmedSave(t *testing.T, c *dashboardContext, notices chat.Notices, waiting bool) {
+	t.Helper()
+	if waiting {
+		if len(c.pendingRuntimeUpdates) != 1 {
+			t.Fatal("expected the save to wait for the runtime feed")
+		}
+		c.pendingRuntimeUpdates[0].deadline = time.Now().Add(-time.Second)
+		c.drainDashboardIo()
+	}
+	if !slices.ContainsFunc(notices.History(), func(n chat.NoticeRecord) bool { return n.Text == runtimeConfirmationMissing }) {
+		t.Errorf("missing runtime confirmation notice in %+v", notices.History())
+	}
+}
+
+func TestSettingsSaveKeepsNewWithoutConfirmation(t *testing.T) {
+	for _, missing := range []string{"receipt", "feed"} {
+		t.Run(missing, func(t *testing.T) {
+			c := noticeOperations()
+			d := c.dashboard
+			notices := chat.NewNotices()
+			d.ShareNotices(notices)
+			c.controller.Config = *d.Config()
+			settingsLaunchFeed(c)
+			d.DispatchCommand(tui.CommandIdNewSessionWizard)
+			generation := d.SessionPreflightGeneration()
+			d.BeginRemoteSessionPreflight(generation)
+			openSettingsFromLaunchFailure(d)
+			save := d.HandleKey(tea.KeyPressMsg{Code: 's', Mod: tea.ModCtrl}).(tui.DashboardActionSaveSetup)
+			ack := dashboardIoUpdateSetupSaved{generation: save.Generation, config: c.controller.Config}
+			if missing == "feed" {
+				ack.receipt = &client.SetupSaveReceipt{Incarnation: "daemon", Revision: 2}
+			}
+			c.applyDashboardIoUpdate(ack)
+			checkUnconfirmedSave(t, c, notices, missing == "feed")
+			if _, saving := d.SavingOverWizard(); saving || d.LaunchCheckCurrent(generation) || !d.LaunchCheckCurrent(d.SessionPreflightGeneration()) {
+				t.Fatal("expected a fresh check on the retained New draft")
+			}
+		})
+	}
+}
+
 func TestSettingsSaveWithoutWizardNeedsNoFeed(t *testing.T) {
 	c := noticeOperations()
 	c.controller.Config = *c.dashboard.Config()
@@ -277,7 +338,7 @@ func TestSettingsSaveWithoutWizardNeedsNoFeed(t *testing.T) {
 		generation: save.Generation, config: c.controller.Config,
 		receipt: &client.SetupSaveReceipt{Incarnation: "daemon", Revision: 2},
 	})
-	if c.dashboard.ModalOpen() || len(c.pendingRuntimeUpdates) != 0 {
+	if c.dashboard.ModalOpen() || len(c.heldLaunchChecks) != 0 || len(c.pendingRuntimeUpdates) != 0 {
 		t.Fatal("a save without a launch wizard waited for a feed")
 	}
 }

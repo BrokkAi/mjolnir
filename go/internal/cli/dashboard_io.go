@@ -1131,6 +1131,20 @@ func (c *dashboardContext) savingWizard(update dashboardIoUpdateSetupSaved) bool
 	return open && generation == update.generation
 }
 
+// A launch check may continue only after a confirmed publication or a
+// definite refusal. An admitted save can outlive a lost HTTP response.
+func (c *dashboardContext) resolveWizardSave(update dashboardIoUpdateSetupSaved) bool {
+	if update.err != nil {
+		var response *client.HttpApiError
+		return client.IsConfirmedRefusal(update.err) || errors.As(update.err, &response) && response.IsHandoff()
+	}
+	frame, confirmed := c.confirmedSetupConfig(update.receipt)
+	if confirmed {
+		c.installRuntimeConfig(frame)
+	}
+	return confirmed
+}
+
 // awaitingRuntime reports whether the operation needs a change to the
 // runtime view before the dashboard can act on its result.
 func (c *dashboardContext) awaitingRuntime(update dashboardIoUpdate) bool {
@@ -1253,6 +1267,9 @@ func failResumeRepositoryPreflight(c *dashboardContext, err error) {
 // applyDashboardIoUpdate folds one finished background job into dashboard
 // and controller state.
 func (c *dashboardContext) applyDashboardIoUpdate(update dashboardIoUpdate) {
+	if ended, ok := update.(interface{ endedNotice() chat.NoticeID }); ok {
+		c.dashboard.ClearNotice(ended.endedNotice())
+	}
 	// These results can launch immediately. Keep their original generations
 	// until the save has settled and the feed has reconciled the draft.
 	switch update.(type) {
@@ -1262,9 +1279,6 @@ func (c *dashboardContext) applyDashboardIoUpdate(update dashboardIoUpdate) {
 			return
 		}
 	default:
-	}
-	if ended, ok := update.(interface{ endedNotice() chat.NoticeID }); ok {
-		c.dashboard.ClearNotice(ended.endedNotice())
 	}
 	var projectContext *string
 	isProjectUpdate := false
@@ -1911,19 +1925,13 @@ func (c *dashboardContext) applyDashboardIoUpdate(update dashboardIoUpdate) {
 		}
 	case dashboardIoUpdateSetupSaved:
 		saved := update.err == nil
-		unconfirmed := false
-		if saved && c.savingWizard(update) {
-			if frame, confirmed := c.confirmedSetupConfig(update.receipt); confirmed {
-				c.installRuntimeConfig(frame)
-			} else {
-				// A missing receipt or an expired wait cannot authorize a
-				// launch with choices made before the save.
-				c.dashboard.FinishLaunchCheck()
-				unconfirmed = true
-			}
+		unconfirmed := c.savingWizard(update) && !c.resolveWizardSave(update)
+		if unconfirmed {
+			c.dashboard.RetireWizardLaunchChecks()
+			c.heldLaunchChecks = nil
 		}
 		c.dashboard.SetupSaved(update.generation, c.controller.Config, saved && update.config.ReviewWithoutOracle(), update.err)
-		if unconfirmed {
+		if saved && unconfirmed {
 			c.dashboard.SetNotice(l10n.T(runtimeConfirmationMissing))
 		}
 		if saved && update.loginProfile != nil {

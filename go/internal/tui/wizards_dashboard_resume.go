@@ -715,6 +715,35 @@ func (d *DashboardState) applySessionMountPreflightFailure(source string, messag
 	}
 }
 
+// RetireWizardLaunchChecks keeps the draft when Settings may have changed
+// the launch configuration. Advancing the generation under the overlays also
+// removes prompts holding a launch, even after its check has finished.
+func (d *DashboardState) RetireWizardLaunchChecks() {
+	d.underOverlays(func() {
+		wizard := d.openWizard()
+		switch w := wizard.(type) {
+		case *NewWizard:
+			d.invalidateNewRemotePreflight(w)
+		case *ResumeWizard:
+			if w.moving {
+				return // Move owns its preparation and deferred handoff.
+			}
+			d.invalidateSessionPreflight()
+			w.preflightError = nil
+		default:
+			return
+		}
+		d.settlePathCheck()
+		wizard.FormMut().SetSubmissionPending(false)
+		if wizard.Step() == WizardStepLaunching {
+			// Require explicit submission even if the original review was skipped.
+			wizard.SetTargetStepSkipped(false)
+			wizard.SetStep(WizardStepReview)
+			wizard.FormMut().Focus(WizardControlSubmit)
+		}
+	})
+}
+
 // LaunchCheckCurrent reports whether the wizard that requested this check
 // is still waiting for it, on screen or under overlays.
 func (d *DashboardState) LaunchCheckCurrent(generation uint64) (current bool) {

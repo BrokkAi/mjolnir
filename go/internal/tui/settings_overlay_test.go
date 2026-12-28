@@ -73,7 +73,7 @@ func TestSettingsOverlayDeliversResumeFailure(t *testing.T) {
 
 func TestRemoteRepairUnderSettings(t *testing.T) {
 	for _, dialog := range []string{"confirmation", "failure"} {
-		for _, change := range []string{"unchanged", "target replaced", "project removed", "project edited", "no targets"} {
+		for _, change := range []string{"unchanged", "unknown save", "target replaced", "project removed", "project edited", "no targets"} {
 			t.Run(dialog+"/"+change, func(t *testing.T) {
 				configuration := config()
 				configuration.Targets["podman"] = containerTarget("alpha", "image")
@@ -95,6 +95,8 @@ func TestRemoteRepairUnderSettings(t *testing.T) {
 				}
 				changed := configuration
 				switch change {
+				case "unknown save":
+					d.RetireWizardLaunchChecks()
 				case "target replaced", "no targets":
 					changed = config()
 					delete(changed.Targets, "podman")
@@ -149,7 +151,7 @@ func TestRemoteRepairUnderSettings(t *testing.T) {
 					if draft.Step() != WizardStepBundle || draft.bundle != "" {
 						t.Fatal("expected project selection without the removed project")
 					}
-				case "project edited":
+				case "project edited", "unknown save":
 					if draft.Step() != WizardStepReview || draft.remotePreflightError != nil {
 						t.Fatal("expected a fresh check of the edited project")
 					}
@@ -211,5 +213,94 @@ func TestResumeOriginSettings(t *testing.T) {
 				}
 			})
 		})
+	}
+}
+
+func TestRetireWizardLaunchChecks(t *testing.T) {
+	configuration := config()
+	configuration.Targets["podman"] = containerTarget("alpha", "image")
+	for _, name := range []string{"new session", "resume"} {
+		t.Run(name, func(t *testing.T) {
+			d := attachedWizards(t, configuration)[name]
+			draft := d.openWizard()
+			profile := draft.Profile(d)
+			generation := d.SessionPreflightGeneration()
+			switch w := draft.(type) {
+			case *NewWizard:
+				d.BeginRemoteSessionPreflight(generation)
+			case *ResumeWizard:
+				d.beginResumePreflight(w)
+			default:
+				t.Fatal("unexpected wizard")
+			}
+			draft.FormMut().SetSubmissionPending(true)
+			openSettingsFromLaunchFailure(t, d)
+			d.RetireWizardLaunchChecks()
+			d.ApplyRemoteSessionPreflight(generation, nil, nil, nil)
+			if !isMode[ModeSetup](d.mode) || d.LaunchCheckCurrent(generation) || d.resumePreflightInFlight() {
+				t.Fatal("lost Settings or kept the launch check")
+			}
+			d.HandleKey(key(tea.KeyEscape))
+			if d.openWizard() != draft || draft.Profile(d) != profile || draft.TargetID(d) != "podman" ||
+				len(draft.Mounts().mounts) != 1 || draft.Mounts().mounts[0].Source != cacheMount().Source || draft.Form().SubmissionPending() {
+				t.Fatal("expected the same editable draft")
+			}
+			var check DashboardAction
+			if name == "new session" {
+				check, _ = d.TakePrerequisiteCheck()
+			} else {
+				draft.FormMut().Focus(WizardControlSubmit)
+				check = readyKey(d, key(tea.KeyEnter))
+			}
+			if !isValidateSessionMounts(check) {
+				t.Fatalf("expected fresh mount check, got %T", check)
+			}
+		})
+	}
+}
+
+func TestRetireSkippedResumeUnderSettings(t *testing.T) {
+	for _, prompt := range []string{"origin", "conversion", "none"} {
+		t.Run(prompt, func(t *testing.T) {
+			d := dashboardWithSession(stoppedSession())
+			launch := resumeLaunch(t, pressResume(t, d))
+			w := resumeWizard(d)
+			w.step = WizardStepLaunching
+			w.profileStepSkipped, w.targetStepSkipped = true, true
+			openSettingsFromLaunchFailure(t, d)
+			switch prompt {
+			case "origin":
+				d.ShowRepositoryOriginDialog("session-1", "hel", "b41dc78", "old", "configured", launch)
+			case "conversion":
+				d.ShowRawConversionConfirmation(launch, resumeReceipt(), rawConversionPreview())
+			}
+			d.RetireWizardLaunchChecks()
+			d.HandleKey(key(tea.KeyEscape))
+			if d.openWizard() != w || w.SkipsReview() || w.step != WizardStepReview || d.resumePreflightInFlight() {
+				t.Fatal("expected explicit Resume review")
+			}
+			resumeLaunch(t, readyKey(d, key(tea.KeyEnter)))
+		})
+	}
+}
+
+func TestRetireSkippedNewUnderSettings(t *testing.T) {
+	configuration := config()
+	configuration.Targets["podman"] = containerTarget("alpha", "image")
+	d := attachedWizards(t, configuration)["new session"]
+	w := newWizard(d)
+	w.mounts.mounts = nil
+	w.step = WizardStepLaunching
+	w.profileStepSkipped, w.targetStepSkipped = true, true
+	d.ApplyRemoteSessionPreflight(d.SessionPreflightGeneration(), nil, nil, nil)
+	openSettingsFromLaunchFailure(t, d)
+	d.RetireWizardLaunchChecks()
+	d.HandleKey(key(tea.KeyEscape))
+	if d.openWizard() != w || w.SkipsReview() || w.step != WizardStepReview || w.checkedPlan != nil {
+		t.Fatal("expected explicit New review without the old plan")
+	}
+	check, _ := d.TakePrerequisiteCheck()
+	if _, ok := check.(DashboardActionPreflightCreateSession); !ok {
+		t.Fatalf("expected a fresh check before Create, got %T", check)
 	}
 }
