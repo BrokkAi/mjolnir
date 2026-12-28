@@ -25,33 +25,24 @@ func claudeUsageClient(environment map[string]string) (*http.Client, error) {
 	}
 	// Claude Code prefers lowercase and falls back to HTTP_PROXY for HTTPS.
 	// https://code.claude.com/docs/en/network-config
-	var config httpproxy.Config
+	var proxyURL *url.URL
+	var proxyErr error
 	for _, name := range []string{"https_proxy", "HTTPS_PROXY", "http_proxy", "HTTP_PROXY"} {
-		proxy := get(name)
-		if proxy == "" {
-			continue
+		if raw := get(name); raw != "" {
+			proxyURL, proxyErr = claudeProxyURL(name, raw)
+			break
 		}
-		// Ask httpproxy to parse without NO_PROXY so an invalid value
-		// cannot silently bypass the proxy. Never echo proxy credentials.
-		parsed, err := (&httpproxy.Config{HTTPSProxy: proxy}).ProxyFunc()(&url.URL{Scheme: "https", Host: "proxy-check.invalid"})
-		if err != nil || parsed == nil || parsed.Hostname() == "" {
-			return nil, fmt.Errorf("invalid proxy in %s", name)
-		}
-		switch parsed.Scheme {
-		case "http", "https", "socks5", "socks5h":
-			// All proxy schemes supported by net/http.Transport.
-		default:
-			return nil, fmt.Errorf("unsupported proxy scheme in %s", name)
-		}
-		config.HTTPSProxy = proxy
-		break
 	}
 	noProxy := get("no_proxy")
 	if noProxy == "" {
 		noProxy = get("NO_PROXY")
 	}
-	config.NoProxy = strings.Join(strings.Fields(noProxy), ",")
-	proxyFor := config.ProxyFunc()
+	// httpproxy silently drops invalid proxies. Use a valid marker only
+	// to decide which destinations need the configured proxy.
+	proxyFor := (&httpproxy.Config{
+		HTTPSProxy: "http://proxy.invalid",
+		NoProxy:    strings.Join(strings.Fields(noProxy), ","),
+	}).ProxyFunc()
 
 	roots, err := claudeUsageRoots(get)
 	if err != nil {
@@ -74,12 +65,20 @@ func claudeUsageClient(environment map[string]string) (*http.Client, error) {
 		transport.TLSClientConfig.Certificates = []tls.Certificate{pair}
 	}
 	transport.Proxy = func(req *http.Request) (*url.URL, error) {
-		p, err := proxyFor(req.URL)
+		if proxyURL == nil && proxyErr == nil {
+			return nil, nil
+		}
+		if marker, err := proxyFor(req.URL); err != nil || marker == nil {
+			return nil, err
+		}
+		if proxyErr != nil {
+			return nil, proxyErr
+		}
 		// net/http uses the same TLS config for both sides of CONNECT.
-		if p != nil && p.Scheme == "https" && cert != "" {
+		if proxyURL.Scheme == "https" && cert != "" {
 			return nil, errors.New("cannot send CLAUDE_CODE_CLIENT_CERT through an HTTPS proxy without offering it to the proxy")
 		}
-		return p, err
+		return proxyURL, nil
 	}
 	return &http.Client{
 		Transport: transport,
@@ -87,6 +86,23 @@ func claudeUsageClient(environment map[string]string) (*http.Client, error) {
 		// Keep the login and any client certificate at the OAuth origin.
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 	}, nil
+}
+
+// Proxy values and url.Parse errors can contain credentials.
+func claudeProxyURL(name, raw string) (*url.URL, error) {
+	if !strings.Contains(raw, "://") {
+		raw = "http://" + raw
+	}
+	parsed, err := url.Parse(raw)
+	if err != nil || parsed == nil || parsed.Hostname() == "" {
+		return nil, fmt.Errorf("invalid proxy in %s", name)
+	}
+	switch parsed.Scheme {
+	case "http", "https", "socks5", "socks5h":
+		return parsed, nil
+	default:
+		return nil, fmt.Errorf("unsupported proxy scheme in %s", name)
+	}
 }
 
 func claudeUsageRoots(get func(string) string) (*x509.CertPool, error) {

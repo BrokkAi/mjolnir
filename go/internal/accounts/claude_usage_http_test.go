@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -84,6 +85,10 @@ func TestClaudeUsageProfileHTTPS(t *testing.T) {
 			t.Fatalf("%s: unexpected success with %v", endpoint, env)
 		}
 	}
+	proxyFor := func(client *http.Client, endpoint string) (*url.URL, error) {
+		req := httptest.NewRequest(http.MethodGet, endpoint, nil)
+		return client.Transport.(*http.Transport).Proxy(req)
+	}
 	for _, key := range []string{"HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy"} {
 		var connects atomic.Int32
 		proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -100,26 +105,19 @@ func TestClaudeUsageProfileHTTPS(t *testing.T) {
 	for _, tc := range []struct{ name, value, want string }{
 		{"host", "proxy.example.com", "http://proxy.example.com"},
 		{"port", "proxy:8080", "http://proxy:8080"},
+		{"ipv6", "[::1]:8080", "http://[::1]:8080"},
 		{"credentials", "user:pass@proxy:8080", "http://user:pass@proxy:8080"},
 		{"trailing slash", "proxy:8080/", "http://proxy:8080/"},
 		{"socks5", "socks5://proxy:1080", "socks5://proxy:1080"},
 		{"socks5h", "socks5h://proxy:1080", "socks5h://proxy:1080"},
-		{"invalid", "user:sentinel@bad host", ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Setenv("HTTPS_PROXY", tc.value)
 			client, err := claudeUsageClient(nil)
-			if tc.want == "" {
-				if err == nil || !strings.EqualFold(err.Error(), "invalid proxy in HTTPS_PROXY") {
-					t.Fatalf("expected a redacted proxy error, got %v", err)
-				}
-				return
-			}
 			if err != nil {
 				t.Fatal(err)
 			}
-			req := httptest.NewRequest(http.MethodGet, usageURL, nil)
-			proxy, err := client.Transport.(*http.Transport).Proxy(req)
+			proxy, err := proxyFor(client, usageURL)
 			if err != nil || proxy == nil || proxy.String() != tc.want {
 				t.Fatalf("proxy = %v, %v, want %s", proxy, err, tc.want)
 			}
@@ -135,8 +133,7 @@ func TestClaudeUsageProfileHTTPS(t *testing.T) {
 		"https://other.invalid": proxyURL,
 		"http://other.invalid":  "",
 	} {
-		req := httptest.NewRequest(http.MethodGet, endpoint+"/usage", nil)
-		proxy, err := client.Transport.(*http.Transport).Proxy(req)
+		proxy, err := proxyFor(client, endpoint+"/usage")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -165,6 +162,39 @@ func TestClaudeUsageProfileHTTPS(t *testing.T) {
 	query(mtls.URL, map[string]string{
 		"NODE_EXTRA_CA_CERTS": ca, "CLAUDE_CODE_CLIENT_CERT": ca, "CLAUDE_CODE_CLIENT_KEY": key,
 	}, true)
+
+	// A bypassed request must ignore a proxy that would fail validation
+	// or receive a client certificate intended for the origin.
+	for _, tc := range []struct{ name, proxy, wantError string }{
+		{"malformed", "user:sentinel@bad host", "invalid proxy in HTTPS_PROXY"},
+		{"unsupported scheme", "ftp://user:sentinel@proxy:21", "unsupported proxy scheme in HTTPS_PROXY"},
+		{"invalid port", "https://proxy:bad", "invalid proxy in HTTPS_PROXY"},
+		{"client identity", "https://proxy.example.com:8080", "cannot send CLAUDE_CODE_CLIENT_CERT through an HTTPS proxy without offering it to the proxy"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			for _, bypass := range []string{"api.anthropic.com", "*", "unrelated.invalid"} {
+				env := map[string]string{"HTTPS_PROXY": tc.proxy, "NO_PROXY": bypass}
+				if tc.name == "client identity" {
+					env["CLAUDE_CODE_CLIENT_CERT"], env["CLAUDE_CODE_CLIENT_KEY"] = ca, key
+				}
+				client, err := claudeUsageClient(env)
+				if err != nil {
+					t.Fatal(err)
+				}
+				for _, endpoint := range []string{usageURL, "https://other.invalid"} {
+					proxy, err := proxyFor(client, endpoint)
+					direct := bypass == "*" || (bypass == "api.anthropic.com" && endpoint == usageURL)
+					if direct {
+						if proxy != nil || err != nil {
+							t.Errorf("NO_PROXY=%s for %s: expected direct request, got %v, %v", bypass, endpoint, proxy, err)
+						}
+					} else if proxy != nil || err == nil || !strings.EqualFold(err.Error(), tc.wantError) {
+						t.Errorf("NO_PROXY=%s for %s: expected redacted proxy error, got %v, %v", bypass, endpoint, proxy, err)
+					}
+				}
+			}
+		})
+	}
 
 	// A successful profile must not add its CA to the next profile's roots.
 	query(origin.URL, map[string]string{"NODE_EXTRA_CA_CERTS": ca}, true)
