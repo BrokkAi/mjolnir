@@ -546,22 +546,21 @@ func requireWorkerSource(ctx context.Context, state *serverState, snapshot *View
 	default:
 		return nil
 	}
-	type answer struct{ problem *string }
-	answered := make(chan answer, 1)
-	go func() { answered <- answer{problem: check(target, bundleID)} }()
-	var problem *string
+	answered := make(chan error, 1)
+	go func() { answered <- check(target, bundleID) }()
 	select {
-	case result := <-answered:
-		problem = result.problem
+	case err := <-answered:
+		if err == nil {
+			return nil
+		}
+		if refusal, ok := core.RefusalOf(err); ok {
+			return apiErrorFromCallerRefusal(refusal)
+		}
+		slog.Error("worker source check failed", "target", target, "error", err)
+		return newApiErrorf(http.StatusInternalServerError, "the controller could not start this action")
 	case <-ctx.Done():
 		return apiErrorControllerUnavailable()
 	}
-	if problem != nil {
-		return apiErrorBadRequestf(
-			"target \"%s\" cannot run sessions: %s. Build the worker for that platform, install it beside `mj`, or set MJ_WORKER_BINARY, MJ_WORKER_DIR, or MJ_WORKER_URL with MJ_WORKER_SHA256.",
-			target, *problem)
-	}
-	return nil
 }
 
 // restartRefusal is why a session without the Restart capability cannot take

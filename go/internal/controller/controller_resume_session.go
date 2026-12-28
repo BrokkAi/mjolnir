@@ -997,7 +997,7 @@ func (c *Controller) resumeSessionWithOriginUnderPermit(ctx context.Context, ses
 		return none, err
 	}
 	if err := workerstaging.PreflightWorkerBinary(workerTarget, executor); err != nil {
-		return none, resumeWorkerSourceRefusal(targetID, err)
+		return none, WorkerSourceRefusal(targetID, err)
 	}
 	nativeContinuity, err := c.Config.NativeContinuity(archiveManifest.Session.HarnessKind, archiveManifest.Session.ProfileID, profileID)
 	if err != nil {

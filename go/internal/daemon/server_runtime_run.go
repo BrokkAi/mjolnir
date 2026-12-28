@@ -114,6 +114,22 @@ func cloneUpgradeWork(work *core.UpgradeWork) *core.UpgradeWork {
 	return work.Clone()
 }
 
+func checkLaunchWorkerSource(targetID string, bundleID *string) error {
+	loaded, err := controller.ControllerLoad()
+	if err != nil {
+		return err
+	}
+	bundle := ""
+	if bundleID != nil {
+		bundle = *bundleID
+	}
+	template, err := controller.SessionTarget(&loaded.Config, bundle, targetID, core.ProcessExecutor{})
+	if err != nil {
+		return err
+	}
+	return controller.WorkerSourceRefusal(targetID, workerstaging.WorkerSourceProblem(template, core.ProcessExecutor{}))
+}
+
 func startAPI(ctx context.Context, listener net.Listener, loopbackToken string, termination context.Context, workerCommandsTx sessionruntime.SessionManagerControl, daemonRuntime *RuntimeState, services services, revisions runtimeRevisions) (options server.ServerOptions, task *core.JoinHandle[async.Result[struct{}]], err error) {
 	tcp, ok := listener.Addr().(*net.TCPAddr)
 	if !ok {
@@ -206,25 +222,7 @@ func startAPI(ctx context.Context, listener net.Listener, loopbackToken string, 
 	options.SetSubagentBackend(subagentBackend)
 	// A launch onto a target the daemon has no worker binary for is refused at
 	// admission, from the configuration as it is on disk right now.
-	options.SetWorkerSourceCheck(func(targetID string, bundleID *string) *string {
-		loaded, err := controller.ControllerLoad()
-		if err != nil {
-			return nil
-		}
-		bundle := ""
-		if bundleID != nil {
-			bundle = *bundleID
-		}
-		template, err := controller.SessionTarget(&loaded.Config, bundle, targetID, core.ProcessExecutor{})
-		if err != nil {
-			return nil
-		}
-		problem, found := workerstaging.WorkerSourceProblem(template, core.ProcessExecutor{})
-		if !found {
-			return nil
-		}
-		return &problem
-	})
+	options.SetWorkerSourceCheck(checkLaunchWorkerSource)
 	imageBuilds := options.ImageBuilds
 	loopbackOptions := options
 	loopbackOptions.SecureCookie = false

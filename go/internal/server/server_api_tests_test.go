@@ -8,6 +8,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -220,12 +221,11 @@ func TestNamingATargetWithNoWorkerBinaryIsRefusedWithTheReason(t *testing.T) {
 	snapshot := sampleSnapshot()
 	server := newTestServer(t, snapshot)
 	server.options.SetSubagentBackend(&FakeBackend{})
-	server.options.SetWorkerSourceCheck(func(target string, _ *string) *string {
+	server.options.SetWorkerSourceCheck(func(target string, _ *string) error {
 		if target != "podman" {
 			return nil
 		}
-		reason := "worker source for aarch64 (Darwin) was unavailable when the daemon started: not built"
-		return &reason
+		return core.RefusalUnusable("podman requires a worker for aarch64 (Darwin). Set MJ_WORKER_DIR.").Final()
 	})
 	app := serve(server.options)
 	response := startRequest(app, `{"profile_id":"codex-1","target_id":"podman","bundle_id":"hel"}`)
@@ -233,15 +233,32 @@ func TestNamingATargetWithNoWorkerBinaryIsRefusedWithTheReason(t *testing.T) {
 	if response.Code != http.StatusBadRequest {
 		t.Fatalf("status = %d, want 400", response.Code)
 	}
-	body := mustMarshal(t, mustParse(t, response.Body.String()))
-	for _, want := range []string{"podman", "aarch64 (Darwin)", "MJ_WORKER_DIR"} {
-		if !strings.Contains(body, want) {
-			t.Fatalf("body %s lacks %s", body, want)
-		}
+	body := jsonBody(t, response)
+	if body["error"] != "podman requires a worker for aarch64 (Darwin). Set MJ_WORKER_DIR." || body["final"] != true {
+		t.Fatalf("refusal = %v", body)
 	}
 	if _, ok, _ := server.actions.TryRecv(); ok {
 		t.Fatal("nothing was launched")
 	}
+}
+
+func TestWorkerSourceFailureKeepsPrivatePathsOutOfNewAndMove(t *testing.T) {
+	snapshot := sampleSnapshot()
+	firstSession(&snapshot).Capabilities.MoveSession = true
+	server := newTestServer(t, snapshot)
+	server.options.SetSubagentBackend(&FakeBackend{})
+	server.options.SetWorkerSourceCheck(func(string, *string) error {
+		return &os.PathError{Op: "open", Path: "/private/worker-cache", Err: os.ErrPermission}
+	})
+	app := serve(server.options)
+	check := func(response *httptest.ResponseRecorder) {
+		t.Helper()
+		if response.Code != http.StatusInternalServerError || jsonBody(t, response)["error"] != "the controller could not start this action" || strings.Contains(response.Body.String(), "worker-cache") {
+			t.Fatalf("response = %d %s", response.Code, response.Body)
+		}
+	}
+	check(startRequest(app, `{"profile_id":"codex-1","target_id":"podman","bundle_id":"hel"}`))
+	check(request(app, http.MethodPost, "/api/v1/actions", map[string]string{"Cookie": loginCookie(t, app), "Content-Type": "application/json"}, confirmedMoveBody))
 }
 
 // A failed launch's Resume that names another target is the daemon's to
@@ -260,10 +277,9 @@ func TestARetryNamingAnotherTargetReachesTheDaemonBeforeAnyHostIsAsked(t *testin
 		if !firstSession(snapshot).FailedLaunchRetry {
 			t.Fatal("the failed launch is not retryable")
 		}
-	}, "", func(target string, _ *string) *string {
+	}, "", func(target string, _ *string) error {
 		probed <- target
-		reason := "the requested host has no worker"
-		return &reason
+		return core.RefusalUnusable("the requested host has no worker")
 	})
 	headers := map[string]string{"Content-Type": "application/json"}
 	for name, value := range apiBearer {

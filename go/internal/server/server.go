@@ -99,7 +99,7 @@ func DefaultSessionTTL() time.Duration { return defaultSessionTTL }
 
 // WorkerSourceCheck reports why a target cannot supply a worker for a bundle.
 // It may probe a bare SSH host, so callers run it off the request goroutine.
-type WorkerSourceCheck func(targetID string, bundleID *string) *string
+type WorkerSourceCheck func(targetID string, bundleID *string) error
 
 // ServerRequests are the action requests forwarded to the daemon admission
 // supervisor.

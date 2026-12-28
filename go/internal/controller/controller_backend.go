@@ -13,6 +13,7 @@ import (
 
 	"github.com/BrokkAi/mjolnir/go/internal/buildcache"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/mjimport"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
 	"github.com/BrokkAi/mjolnir/go/internal/workerlaunch"
@@ -477,6 +478,35 @@ func SessionTarget(config *core.Config, bundleID string, targetID string, execut
 		return nil, err
 	}
 	return config.SessionTarget(&bundleID, targetID, platform)
+}
+
+// WorkerSourceRefusal gives New, Move and Resume the same recovery guidance.
+// Paths and download settings belong only in the cause. Operational failures
+// stay ordinary errors for the caller to log.
+func WorkerSourceRefusal(targetID string, cause error) error {
+	source, ok := errors.AsType[*workerstaging.WorkerSourceError](cause)
+	if !ok {
+		return cause
+	}
+	switch source.Reason {
+	case workerstaging.WorkerSourceMissing:
+		return core.RefusalUnusablef(
+			"target \"%s\" cannot run sessions: %s. Build the worker for that platform, install it beside `mj`, or set MJ_WORKER_BINARY, MJ_WORKER_DIR, or MJ_WORKER_URL with MJ_WORKER_SHA256.",
+			targetID, l10n.Msg("no matching worker is available")).Wrap(cause)
+	case workerstaging.WorkerSourceInvalidOverride:
+		return core.RefusalUnusablef(
+			"target \"%s\" cannot run sessions: MJ_WORKER_BINARY does not point to a compatible worker. Fix or unset MJ_WORKER_BINARY and retry.",
+			targetID).Wrap(cause)
+	case workerstaging.WorkerSourceInvalidDownload:
+		return core.RefusalUnusablef(
+			"target \"%s\" cannot run sessions: MJ_WORKER_URL requires MJ_WORKER_SHA256 to be the worker's 64-character hexadecimal SHA-256 digest. Set the correct digest or unset MJ_WORKER_URL, then retry.",
+			targetID).Wrap(cause)
+	case workerstaging.WorkerSourceControllerReplaced:
+		return core.RefusalUnusablef(
+			"target \"%s\" cannot run sessions: the running mj binary was replaced or removed on disk. Restart the Mjolnir daemon so it runs the current build, then retry.",
+			targetID).Wrap(cause)
+	}
+	return cause
 }
 
 func backendTarget(template core.TargetTemplate, allocation core.SessionResourceAllocation, overrides containerOverrides) (core.TargetsTargetTemplate, error) {

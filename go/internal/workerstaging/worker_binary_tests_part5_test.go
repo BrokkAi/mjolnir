@@ -446,7 +446,7 @@ func TestSSHPreflightWorkerSourceError(t *testing.T) {
 	}}
 	var missing *WorkerSourceError
 	err := PreflightWorkerBinary(template, executor)
-	if probes != 1 || !errors.As(err, &missing) || !missing.InvalidOverride() || !strings.Contains(missing.Error(), "MJ_WORKER_BINARY") {
+	if probes != 1 || !errors.As(err, &missing) || missing.Reason != WorkerSourceInvalidOverride || !strings.Contains(missing.Error(), "MJ_WORKER_BINARY") {
 		t.Fatalf("expected missing worker after one SSH probe, got %d probes and %v", probes, err)
 	}
 	executor.execute = func(*core.CommandSpec) (core.CommandOutput, error) {
@@ -473,7 +473,7 @@ func TestMixedWorkerSourceFailures(t *testing.T) {
 	}
 	var missing *WorkerSourceError
 	for _, check := range checks {
-		if err := check(); !errors.As(err, &missing) || missing.InvalidOverride() {
+		if err := check(); !errors.As(err, &missing) || missing.Reason != WorkerSourceMissing {
 			t.Fatalf("expected absent sources, got %v", err)
 		}
 	}
@@ -517,7 +517,7 @@ func TestReadOnlyWorkerSourceProblem(t *testing.T) {
 	}
 	writeFixture(t, source, []byte("unstamped"))
 	var missing *WorkerSourceError
-	if err := CheckWorkerSourceReadOnly(core.TargetTemplateLocalBare{}); !errors.As(err, &missing) || !missing.InvalidOverride() || !strings.Contains(err.Error(), "missing worker build stamp") {
+	if err := CheckWorkerSourceReadOnly(core.TargetTemplateLocalBare{}); !errors.As(err, &missing) || missing.Reason != WorkerSourceInvalidOverride || !strings.Contains(err.Error(), "missing worker build stamp") {
 		t.Fatalf("expected incompatible override, got %v", err)
 	}
 	writeFixture(t, source, StampedWorker([]byte("replacement")))
@@ -1406,6 +1406,11 @@ func TestWorkerURLOverridePrecedesBuildPinAndValidatesChecksum(t *testing.T) {
 	})
 	result, err := workerBinaryPrerequisiteWithCache("x86_64", WorkerBinaryRequirementPortableLinux,
 		filepath.Join(directory, "missing-controller"), isFile, core.VerifyWorkerBuild, &cache)
+	if testCase != "valid" {
+		if source, ok := errors.AsType[*WorkerSourceError](err); !ok || source.Reason != WorkerSourceInvalidDownload {
+			t.Fatalf("expected invalid download for %s checksum, got %v", testCase, err)
+		}
+	}
 	switch testCase {
 	case "valid":
 		if err != nil {
@@ -1417,9 +1422,7 @@ func TestWorkerURLOverridePrecedesBuildPinAndValidatesChecksum(t *testing.T) {
 	case "missing":
 		requireErrorContains(t, err, "MJ_WORKER_URL requires MJ_WORKER_SHA256")
 	case "malformed":
-		if err == nil {
-			t.Fatalf("result %#v", result)
-		}
+		requireErrorContains(t, err, "MJ_WORKER_SHA256 must be")
 	default:
 		t.Fatal("unknown test case")
 	}

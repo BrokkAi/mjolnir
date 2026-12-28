@@ -564,22 +564,7 @@ func (c *Controller) ValidateResumeWorker(sessionID, targetID string) error {
 	} else if workerstaging.ReleaseImageSuppliesWorker(template) {
 		return nil
 	}
-	return resumeWorkerSourceRefusal(targetID, workerstaging.CheckWorkerSourceReadOnly(template))
-}
-
-func resumeWorkerSourceRefusal(targetID string, cause error) error {
-	missing, ok := errors.AsType[*workerstaging.WorkerSourceError](cause)
-	if !ok {
-		return cause
-	}
-	if missing.InvalidOverride() {
-		return core.RefusalUnusablef(
-			"target \"%s\" cannot run sessions: MJ_WORKER_BINARY does not point to a compatible worker. Fix or unset MJ_WORKER_BINARY and retry.",
-			targetID).Wrap(cause)
-	}
-	return core.RefusalUnusablef(
-		"target \"%s\" cannot run sessions: %s. Build the worker for that platform, install it beside `mj`, or set MJ_WORKER_BINARY, MJ_WORKER_DIR, or MJ_WORKER_URL with MJ_WORKER_SHA256.",
-		targetID, l10n.Msg("no matching worker is available")).Wrap(cause)
+	return WorkerSourceRefusal(targetID, workerstaging.CheckWorkerSourceReadOnly(template))
 }
 
 // ValidateResumeMove protects the source of a cross-target Move. Only

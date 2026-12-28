@@ -140,18 +140,6 @@ func PreflightWorkerBinary(template core.TargetTemplate, executor core.CommandEx
 	return PreflightHostWorkerBinary(template, executor)
 }
 
-// WorkerSourceError reports a missing or incompatible worker source.
-type WorkerSourceError struct {
-	err             error
-	invalidOverride bool
-}
-
-func (e *WorkerSourceError) Error() string { return e.err.Error() }
-func (e *WorkerSourceError) Unwrap() error { return e.err }
-
-// InvalidOverride reports whether the explicitly named MJ_WORKER_BINARY failed.
-func (e *WorkerSourceError) InvalidOverride() bool { return e.invalidOverride }
-
 // Missing sources explain failure only when every platform lacks a source.
 func workerFailure(previous, current error) error {
 	if _, missing := errors.AsType[*WorkerSourceError](current); missing && previous != nil {
@@ -196,34 +184,19 @@ func PreflightHostWorkerBinary(template core.TargetTemplate, executor core.Comma
 	return fmt.Errorf("preflight the worker binary before provisioning: %w", failure)
 }
 
-// WorkerSourceProblem is why no worker binary could serve a session on this
-// target; false when one can (or when that cannot be told without a host
-// that does not answer).
-//
-// This is the resolution PreflightWorkerBinary performs, without the
-// download or the build check, so the daemon can refuse a launch up front
-// instead of admitting it and failing the session seconds later. An
-// existing SSH host is asked its platform; a host that does not answer, or
-// answers with a platform Mjolnir does not support, is not a worker-source
-// problem and is left to the launch to report.
-func WorkerSourceProblem(template core.TargetTemplate, executor core.CommandExecutor) (string, bool) {
+// WorkerSourceProblem resolves a worker without downloading it. Launch
+// reports SSH platform probe failures separately.
+func WorkerSourceProblem(template core.TargetTemplate, executor core.CommandExecutor) error {
 	if ReleaseImageSuppliesWorker(template) {
-		return "", false
+		return nil
 	}
-	if sshBare, ok := template.(core.TargetTemplateSshBare); ok {
-		platform, err := sshPlatformProbe(executor, sshBare)
-		if err != nil {
-			return "", false
+	if _, ok := template.(core.TargetTemplateSshBare); ok {
+		if source := SSHWorkerBinaryPrerequisite(template, executor); source != nil {
+			return source.Err
 		}
-		if _, err := WorkerBinaryForArch(platform.Architecture, WorkerBinaryRequirementForOs(platform.Os)); err != nil {
-			return err.Error(), true
-		}
-		return "", false
+		return nil
 	}
-	if err := templateWorkerSourceProblem(template, true); err != nil {
-		return err.Error(), true
-	}
-	return "", false
+	return templateWorkerSourceProblem(template, true)
 }
 
 // CheckWorkerSourceReadOnly checks host sources after the caller has ruled

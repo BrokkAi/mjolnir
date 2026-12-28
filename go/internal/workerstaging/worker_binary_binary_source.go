@@ -1323,6 +1323,24 @@ func workerIOFailure(err error) bool {
 	return pathErr || errors.Is(err, os.ErrPermission) || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded)
 }
 
+type WorkerSourceErrorReason uint8
+
+const (
+	WorkerSourceMissing WorkerSourceErrorReason = iota
+	WorkerSourceInvalidOverride
+	WorkerSourceInvalidDownload
+	WorkerSourceControllerReplaced
+)
+
+// WorkerSourceError reports a worker source problem.
+type WorkerSourceError struct {
+	err    error
+	Reason WorkerSourceErrorReason
+}
+
+func (e *WorkerSourceError) Error() string { return e.err.Error() }
+func (e *WorkerSourceError) Unwrap() error { return e.err }
+
 // workerBinaryPrerequisiteWithCache is the lookup that, when cacheRoot is
 // set, falls back to the worker this build pinned there before, so a daemon
 // whose installed worker was replaced by a newer build can still run its own.
@@ -1347,7 +1365,7 @@ func workerBinaryPrerequisiteWithCache(arch string, requirement WorkerBinaryRequ
 	}
 	if path, ok := core.EnvOverrideOS("WORKER_BINARY"); ok {
 		if !isFile(path) {
-			return nil, &WorkerSourceError{invalidOverride: true, err: fmt.Errorf("MJ_WORKER_BINARY is not a file: %s", path)}
+			return nil, &WorkerSourceError{Reason: WorkerSourceInvalidOverride, err: fmt.Errorf("MJ_WORKER_BINARY is not a file: %s", path)}
 		}
 		// An explicit override names the one worker to use. Installing a
 		// different one instead would hide the mismatch.
@@ -1355,7 +1373,7 @@ func workerBinaryPrerequisiteWithCache(arch string, requirement WorkerBinaryRequ
 			if workerIOFailure(err) {
 				return nil, err
 			}
-			return nil, &WorkerSourceError{invalidOverride: true, err: fmt.Errorf("MJ_WORKER_BINARY does not match the running mj; rebuild it from the same commit or unset MJ_WORKER_BINARY: %w", err)}
+			return nil, &WorkerSourceError{Reason: WorkerSourceInvalidOverride, err: fmt.Errorf("MJ_WORKER_BINARY does not match the running mj; rebuild it from the same commit or unset MJ_WORKER_BINARY: %w", err)}
 		}
 		return WorkerBinaryAvailabilityLocal{Path: path, Source: workerBinaryOverrideSource}, nil
 	}
@@ -1395,10 +1413,10 @@ func workerBinaryPrerequisiteWithCache(arch string, requirement WorkerBinaryRequ
 	if template, ok := core.EnvOverride("WORKER_URL"); ok {
 		expected, ok := core.EnvOverride("WORKER_SHA256")
 		if !ok {
-			return nil, errors.New("MJ_WORKER_URL requires MJ_WORKER_SHA256")
+			return nil, &WorkerSourceError{Reason: WorkerSourceInvalidDownload, err: errors.New("MJ_WORKER_URL requires MJ_WORKER_SHA256")}
 		}
 		if err := ValidateWorkerSHA256(expected); err != nil {
-			return nil, err
+			return nil, &WorkerSourceError{Reason: WorkerSourceInvalidDownload, err: err}
 		}
 		return WorkerBinaryAvailabilityRemote{
 			URL:    strings.ReplaceAll(template, "{target}", triple),
@@ -1417,17 +1435,17 @@ func workerBinaryPrerequisiteWithCache(arch string, requirement WorkerBinaryRequ
 		return nil, ioErr
 	}
 	if len(rejected) != 0 {
-		return nil, &WorkerSourceError{err: fmt.Errorf("no worker matching controller worker inputs %s for %s; rejected sources:\n%w\nInstall the worker from the same mj release, or run scripts/install.sh in the checkout this mj was built from.",
+		return nil, &WorkerSourceError{Reason: WorkerSourceMissing, err: fmt.Errorf("no worker matching controller worker inputs %s for %s; rejected sources:\n%w\nInstall the worker from the same mj release, or run scripts/install.sh in the checkout this mj was built from.",
 			core.WorkerBuildID(), triple, errors.Join(rejected...))}
 	}
 	// Telling someone to install a worker beside a binary that is no longer
 	// there sends them looking in the wrong place.
 	if controllerReplaced {
-		return nil, fmt.Errorf("the running mj binary was replaced or removed on disk (%s); restart the Mjolnir daemon so it runs the current build, then retry", DisplayPath(current))
+		return nil, &WorkerSourceError{Reason: WorkerSourceControllerReplaced, err: fmt.Errorf("the running mj binary was replaced or removed on disk (%s); restart the Mjolnir daemon so it runs the current build, then retry", DisplayPath(current))}
 	}
 	name := "mj-worker-" + triple
 	if strings.HasSuffix(triple, "-pc-windows-msvc") {
 		name += ".exe"
 	}
-	return nil, &WorkerSourceError{err: fmt.Errorf("no worker for %s; install %s beside mj, set MJ_WORKER_DIR/MJ_WORKER_BINARY, or configure MJ_WORKER_URL and MJ_WORKER_SHA256", triple, name)}
+	return nil, &WorkerSourceError{Reason: WorkerSourceMissing, err: fmt.Errorf("no worker for %s; install %s beside mj, set MJ_WORKER_DIR/MJ_WORKER_BINARY, or configure MJ_WORKER_URL and MJ_WORKER_SHA256", triple, name)}
 }
