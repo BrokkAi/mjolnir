@@ -154,17 +154,15 @@ func (r *RuntimeState) ResumeWithoutRestore(sessionID string, profileID *string,
 	checked := controller.Controller{Config: projection.Metadata.InstalledConfig(), State: core.StateState{
 		Sessions: projection.Records, EnvironmentOwners: projection.EnvironmentOwners, Subagents: projection.Subagents,
 	}}
-	route, err := decideOrdinaryResume(&checked, session, projection.Moves.GetShared(sessionID), targetID, view != nil && view.Connected)
+	route, err := r.decideOrdinaryResume(&checked, session, projection.Moves.GetShared(sessionID),
+		controller.RequestedResumeProfile(session, profileID), targetID, view != nil && view.Connected)
 	if err != nil {
 		return nil, err
 	}
 	if route == resumeAlreadyRunning {
 		return session, nil
 	}
-	if route == resumeInspectLoss {
-		return nil, nil
-	}
-	return nil, checked.ValidateResumeWorker(sessionID, targetID)
+	return nil, nil
 }
 
 func resumeUnavailable(words l10n.Message) resumePreflightResult {

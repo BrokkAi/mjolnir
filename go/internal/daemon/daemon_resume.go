@@ -521,10 +521,10 @@ const (
 	resumeInspectLoss
 )
 
-// decideOrdinaryResume runs after the parked and failed-launch decisions.
+// decideOrdinaryResume checks local launch prerequisites only for a restore.
 // Preflight supplies published attachment evidence. Admission asks the live
 // manager on every pass under the permit, including after preparation.
-func decideOrdinaryResume(c *controller.Controller, session *core.SessionRecord, move *core.MoveOperation, targetID string, connected bool) (resumeRoute, error) {
+func (r *RuntimeState) decideOrdinaryResume(c *controller.Controller, session *core.SessionRecord, move *core.MoveOperation, profileID, targetID string, connected bool) (resumeRoute, error) {
 	remote := core.LocatorNeedsConnection(session.Target)
 	running := session.State == core.SessionStateRunning && (!remote || connected)
 	if running && remote {
@@ -561,7 +561,7 @@ func decideOrdinaryResume(c *controller.Controller, session *core.SessionRecord,
 			return resumeInspectLoss, nil
 		}
 	}
-	return resumeRestore, nil
+	return resumeRestore, c.ValidateResumeLaunch(session, profileID, targetID, r.accountHolds())
 }
 
 func (r *RuntimeState) startResumeSessionInner(ctx context.Context, request client.ResumeSessionRequest, control LifecycleControl, fromParent, fromAutoSuspended bool, hosts *windowsCreateHostInventory, replacement *hostReplacementResume) (startedLifecycle, error) {
@@ -735,7 +735,7 @@ func (r *RuntimeState) startResumeSessionInner(ctx context.Context, request clie
 					if err != nil {
 						return 0, err
 					}
-					return decideOrdinaryResume(&checked, session, move, effectiveTarget, connected)
+					return state.decideOrdinaryResume(&checked, session, move, request.ProfileID, effectiveTarget, connected)
 				})
 				if err != nil {
 					return nil, err
@@ -825,8 +825,11 @@ func (r *RuntimeState) startResumeSessionInner(ctx context.Context, request clie
 				if err := loaded.EnsureSupportedOnWindowsTarget(sessionID, &request.TargetTemplateID, "resume"); err != nil {
 					return nil, err
 				}
+				// Check after loss inspection, or recheck a restore against
+				// the configuration loaded after preparation and capacity waits.
 				if _, err := blocking(ctx, func() (struct{}, error) {
-					return struct{}{}, loaded.ValidateResumeWorker(sessionID, effectiveTarget)
+					current := loaded.State.Sessions.GetShared(sessionID)
+					return struct{}{}, loaded.ValidateResumeLaunch(current, request.ProfileID, effectiveTarget, state.accountHolds())
 				}); err != nil {
 					return nil, err
 				}

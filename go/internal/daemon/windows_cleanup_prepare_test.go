@@ -953,16 +953,34 @@ func TestWindowsResumePreparesBeforeAdmission(t *testing.T) {
 	if err := store.SaveSession(&session); err != nil {
 		t.Fatal(err)
 	}
+	bin := t.TempDir()
+	marker := filepath.Join(bin, "ssh-was-called")
+	installWindowsCleanupPreparationProbe(t, bin, marker)
+	state := testRuntimeStateLoadingTheStore(t)
+	request := client.ResumeSessionRequest{SessionID: session.ID, WorkspaceID: workspace.ID, ProfileID: session.LastProfile, TargetTemplateID: "winbox"}
+	t.Run("missing worker", func(t *testing.T) {
+		t.Setenv("MJ_WORKER_BINARY", filepath.Join(t.TempDir(), "missing-worker"))
+		_, err := state.ResumeRepositoryPreflight(t.Context(), client.ResumeRepositoryPreflightRequest{
+			SessionID: session.ID, ProfileID: &request.ProfileID, TargetID: request.TargetTemplateID,
+		})
+		want, ok := core.RefusalOf(err)
+		if !ok || !strings.Contains(want.Message(), "Fix or unset MJ_WORKER_BINARY") {
+			t.Fatalf("worker preflight: %v", err)
+		}
+		err = state.ResumeSession(t.Context(), request)
+		if got, ok := core.RefusalOf(err); !ok || !got.Equal(want) {
+			t.Errorf("Resume returned %v, want %v", err, want)
+		}
+		if _, err := os.Stat(marker); !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("unexpected SSH before worker refusal: stat = %v", err)
+		}
+	})
 	source := filepath.Join(t.TempDir(), "hel.exe")
 	if err := os.WriteFile(source, []byte(core.WorkerBuildStamp()), 0600); err != nil {
 		t.Fatal(err)
 	}
 	workerstaging.PinnedWorkerBinarySources.Set(&workerstaging.WorkerBinarySourceSnapshot{Entries: map[workerstaging.WorkerBinarySourceKey]workerstaging.WorkerBinarySourceResult{{Arch: "x86_64", Requirement: workerstaging.WorkerBinaryRequirementWindows}: {Availability: workerstaging.WorkerBinaryAvailabilityLocal{Path: source}}}})
-	bin := t.TempDir()
-	marker := filepath.Join(bin, "ssh-was-called")
-	installWindowsCleanupPreparationProbe(t, bin, marker)
-	state := testRuntimeStateLoadingTheStore(t)
-	err = state.ResumeSession(t.Context(), client.ResumeSessionRequest{SessionID: session.ID, WorkspaceID: workspace.ID, ProfileID: session.LastProfile, TargetTemplateID: "winbox"})
+	err = state.ResumeSession(t.Context(), request)
 	if err == nil {
 		t.Fatal("unreachable helper host succeeded")
 	}
