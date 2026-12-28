@@ -947,6 +947,13 @@ func (r *RuntimeState) suspendOriginWork(ctx context.Context, sessionID string, 
 			}
 		}
 	}
+	// History-only skips the live Git inventory. Reject it before recording
+	// Closing, but let an interrupted close choose among its existing copies.
+	if consent.HistoryOnly && daemonCloseRoute(record, ownsEnvironment) == closeRouteGraceful {
+		if err := controller.ValidateHistoryOnlySuspend(record, &loaded.Config); err != nil {
+			return nil, err
+		}
+	}
 	// Closing durably records admission; recovery finishes teardown without
 	// re-running fresh idle admission.
 	freshAdmission := !consent.Interrupt && invocation != suspendInvocationRecovery &&

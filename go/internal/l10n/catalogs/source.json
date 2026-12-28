@@ -21172,6 +21172,11 @@
         "internal/cli/main.go"
       ]
     },
+    "This checkout has no recorded network origin, so --history-only cannot rebuild it. If the checkout is available, suspend without --history-only. If the host is lost, use mj suspend --without-checkpoint --yes or mj destroy.": {
+      "in": [
+        "internal/controller/controller_worktree.go"
+      ]
+    },
     "This checkout is a partial clone without an origin remote, so a managed clone of it cannot get the objects the checkout lacks. Add the repository it was cloned from as its origin remote, or turn the managed worktree off to work in the folder directly": {
       "in": [
         "internal/controller/controller_worktree.go"
@@ -21670,6 +21675,11 @@
         "internal/controller/controller_lifecycle.go"
       ]
     },
+    "This session's working directory no longer exists. Recreate the directory. Any earlier checkpoint was kept. Without a recorded network origin, --history-only cannot rebuild the checkout. Run `%s` on the computer that runs Mjolnir to see which directory that is.": {
+      "in": [
+        "internal/controller/controller_lifecycle.go"
+      ]
+    },
     "This session's working directory no longer exists. Your earlier Git changes are still saved, but Suspend cannot carry them forward. Make sure the source repository is available and complete. Or run Suspend with --history-only to replace the saved Git changes with the conversation alone. Run `%s` on the computer that runs Mjolnir to see which directory that is.": {
       "in": [
         "internal/controller/controller_lifecycle.go"
@@ -21686,6 +21696,11 @@
       ]
     },
     "This session's working directory on %s no longer exists. Recreate the directory and resume, or run Suspend to save the conversation. If Suspend cannot keep the earlier Git changes, --history-only replaces them with the conversation alone. Run `%s` on the computer that runs Mjolnir to see which directory that is.": {
+      "in": [
+        "internal/controller/controller_lifecycle.go"
+      ]
+    },
+    "This session's working directory on %s no longer exists. Recreate the directory. Any earlier checkpoint was kept. Without a recorded network origin, --history-only cannot rebuild the checkout. Run `%s` on the computer that runs Mjolnir to see which directory that is.": {
       "in": [
         "internal/controller/controller_lifecycle.go"
       ]

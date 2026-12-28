@@ -296,7 +296,7 @@ func verifyMirrorContents(generation *store.SessionMirrorRecord, scope restoreSc
 
 func (r *restoreSelection) intoSourceOf() (restoreSource, error) {
 	if _, none := r.Source.(restoreSourceNone); none && len(r.Failures) > 0 {
-		return nil, fmt.Errorf("no recovery copy verifies: %s", r.Failures.text())
+		return nil, r.Failures.noCopyError()
 	}
 	return r.Source, nil
 }

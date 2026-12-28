@@ -1539,10 +1539,8 @@ func historyOnlyMirrorSource(session *core.SessionRecord, config *core.Config, r
 	if repository == nil {
 		return core.NetworkGitSource{}, false, errors.New("session repository is missing")
 	}
-	if session.Project != nil {
-		if source, ok := session.Project.NetworkSources[repository.ID]; ok {
-			return source, true, nil
-		}
+	if source := session.Project.NetworkSource(repository.ID); source != nil {
+		return *source, true, nil
 	}
 	if repository.Github != nil {
 		source, err := core.ResolveRepository(repository, core.ProcessExecutor{})
@@ -1554,50 +1552,63 @@ func historyOnlyMirrorSource(session *core.SessionRecord, config *core.Config, r
 	return core.NetworkGitSource{}, false, nil
 }
 
-// Plan a fresh workspace from the recorded origin of a history-only mirror.
-func planRawHistoryOnlyMirror(session *core.SessionRecord, config *core.Config, executor core.CommandExecutor) (rawToWorkspaceConversion, error) {
-	lostCheckout := core.RefusalPreconditionf("The history-only mirror contains no captured Git and has no recorded network origin, so the lost checkout cannot be restored.").Final()
+var errHistoryOnlyOrigin = errors.New("history-only mirror has no recorded network origin")
+
+// A raw history-only mirror has no Git. Decide whether the record alone
+// can supply the fresh checkout, even while the original host is reachable.
+func rawHistoryOnlyMirrorMetadata(session *core.SessionRecord, config *core.Config) (core.RepositoryMetadata, error) {
 	bundle := session.ProjectBundle(config)
 	if bundle == nil {
-		return rawToWorkspaceConversion{}, lostCheckout
+		return core.RepositoryMetadata{}, errHistoryOnlyOrigin
 	}
 	if len(bundle.Repositories) != 1 {
-		return rawToWorkspaceConversion{}, rawRecoveryBundleRefusal()
+		return core.RepositoryMetadata{}, rawRecoveryBundleRefusal()
 	}
-	var repository *core.ProjectRepository
-	for i := range bundle.Repositories {
-		if bundle.Repositories[i].ID == bundle.PrimaryRepo {
-			repository = &bundle.Repositories[i]
-			break
-		}
-	}
-	if repository == nil {
-		return rawToWorkspaceConversion{}, errors.New("accepted project primary repository is missing")
+	repository := &bundle.Repositories[0]
+	if repository.ID != bundle.PrimaryRepo {
+		return core.RepositoryMetadata{}, errors.New("accepted project primary repository is missing")
 	}
 	source, found, err := historyOnlyMirrorSource(session, config, repository.ID)
 	if err != nil {
-		return rawToWorkspaceConversion{}, err
+		return core.RepositoryMetadata{}, err
 	}
-	if !found {
-		return rawToWorkspaceConversion{}, lostCheckout
+	if !found || core.ValidateNetworkURL(source.FetchURL) != nil {
+		return core.RepositoryMetadata{}, errHistoryOnlyOrigin
 	}
-	metadata := core.RepositoryMetadata{
+	return core.RepositoryMetadata{
 		ID:                     repository.ID,
 		RelativeDestination:    repository.Destination,
-		CheckoutSubdirectory:   nil,
 		Origin:                 source.FetchURL,
 		PushURLs:               source.PushURLs,
-		RemoteWorkspace:        false,
-		PlainDirectory:         false,
-		BaseCommit:             "",
-		HeadCommit:             "",
-		Branch:                 nil,
 		ReviewRefsMetadataOnly: true,
-		ReviewBaselineRef:      nil,
-		SavedRefs:              nil,
-		StashStack:             nil,
-		GitOperation:           nil,
-		OriginDelta:            nil,
+	}, nil
+}
+
+// ValidateHistoryOnlySuspend checks attached Git checkouts only. A managed
+// worktree can also have a project directory, and a plain directory has no Git.
+func ValidateHistoryOnlySuspend(session *core.SessionRecord, config *core.Config) error {
+	if _, attached := session.RecordCheckout().(core.CheckoutAttached); !attached ||
+		(session.Project != nil && session.Project.PrimaryIsPlainDirectory()) {
+		return nil
+	}
+	_, err := rawHistoryOnlyMirrorMetadata(session, config)
+	if errors.Is(err, errHistoryOnlyOrigin) {
+		return core.RefusalPreconditionf("This checkout has no recorded network origin, so --history-only cannot rebuild it. If the checkout is available, suspend without --history-only. If the host is lost, use mj suspend --without-checkpoint --yes or mj destroy.").Final().Wrap(err)
+	}
+	return err
+}
+
+func lostHistoryOnlyCheckoutRefusal() core.Refusal {
+	return core.RefusalPreconditionf("The history-only mirror contains no captured Git and has no recorded network origin, so the lost checkout cannot be restored.").Final()
+}
+
+func planRawHistoryOnlyMirror(session *core.SessionRecord, config *core.Config, executor core.CommandExecutor) (rawToWorkspaceConversion, error) {
+	metadata, err := rawHistoryOnlyMirrorMetadata(session, config)
+	if errors.Is(err, errHistoryOnlyOrigin) {
+		return rawToWorkspaceConversion{}, lostHistoryOnlyCheckoutRefusal()
+	}
+	if err != nil {
+		return rawToWorkspaceConversion{}, err
 	}
 	return planRawToWorkspaceFromMetadata(session, &metadata, config, executor)
 }

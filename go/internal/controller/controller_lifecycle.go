@@ -976,6 +976,9 @@ func (c *Controller) takeFinalCheckpoint(ctx context.Context, admission *core.Se
 		if missing != nil {
 			selection.Prior, err = c.loadSuspendPriorGit(sessionID, missing, live, executor)
 			if err == nil && selection.Prior == nil {
+				if err := ValidateHistoryOnlySuspend(previous, &c.Config); err != nil {
+					return err
+				}
 				historyOnly = true
 				live = nil
 			}
@@ -1550,7 +1553,10 @@ func (c *Controller) checkpointPreflight(sessionID string, dryRun bool, withoutC
 		ExistingCheckpoint:      existingCheckpoint,
 	}
 
-	if withoutCheckpoint || historyOnly {
+	if historyOnly {
+		return preflight, nil, ValidateHistoryOnlySuspend(&session, &c.Config)
+	}
+	if withoutCheckpoint {
 		return preflight, nil, nil
 	}
 
@@ -1717,7 +1723,10 @@ func (c *Controller) PreflightOriginDeltaSuspension(ctx context.Context, admissi
 }
 
 func (c *Controller) checkOriginDeltaPreflight(sessionID string, consent *core.SuspendConsent, moveKeep *core.MoveKeepSpec, acceptedOrigins *map[string]core.AcceptedOrigin, executor core.CommandExecutor) (map[string]core.AcceptedOrigin, error) {
-	if consent.WithoutCheckpoint || consent.HistoryOnly {
+	if consent.HistoryOnly {
+		return map[string]core.AcceptedOrigin{}, ValidateHistoryOnlySuspend(c.State.Sessions.Index(sessionID), &c.Config)
+	}
+	if consent.WithoutCheckpoint {
 		return map[string]core.AcceptedOrigin{}, nil
 	}
 	if moveKeep == nil && c.missingCheckout(sessionID, executor) != nil {
@@ -2510,6 +2519,20 @@ func (c *Controller) missingManagedCheckoutAdvice(sessionID string, missing *mis
 	return l10n.Msg("This session's working directory is missing. Restore it or run Suspend with --history-only to save the conversation alone. Git changes still in the workspace are then lost. Run `%s` on the computer that runs Mjolnir to see which directory that is.", trace)
 }
 
+// Do not offer a history-only retry without a recorded origin.
+// Keep the missing path in the trace as usual.
+func (c *Controller) missingRawOriginRefusal(sessionID string, missing *missingDirectory) *core.Refusal {
+	if !errors.Is(ValidateHistoryOnlySuspend(c.State.Sessions.Index(sessionID), &c.Config), errHistoryOnlyOrigin) {
+		return nil
+	}
+	trace := missing.traceCommand(sessionID)
+	refusal := core.RefusalPreconditionf("This session's working directory no longer exists. Recreate the directory. Any earlier checkpoint was kept. Without a recorded network origin, --history-only cannot rebuild the checkout. Run `%s` on the computer that runs Mjolnir to see which directory that is.", trace)
+	if missing.sshHost != "" {
+		refusal = core.RefusalPreconditionf("This session's working directory on %s no longer exists. Recreate the directory. Any earlier checkpoint was kept. Without a recorded network origin, --history-only cannot rebuild the checkout. Run `%s` on the computer that runs Mjolnir to see which directory that is.", missing.sshHost, trace)
+	}
+	return &refusal
+}
+
 // missingCheckoutRefusal wraps next, the failure that needed the directory,
 // if any. Recreating an attached directory lets the same request go ahead,
 // so that refusal is not final and the published failure adds the retry
@@ -2517,6 +2540,9 @@ func (c *Controller) missingManagedCheckoutAdvice(sessionID string, missing *mis
 func (c *Controller) missingCheckoutRefusal(sessionID string, missing *missingDirectory, attached bool, next error) error {
 	if !attached {
 		return c.missingManagedCheckoutRefusal(sessionID, missing).Wrap(next)
+	}
+	if refusal := c.missingRawOriginRefusal(sessionID, missing); refusal != nil {
+		return refusal.Wrap(next)
 	}
 	trace := missing.traceCommand(sessionID)
 	if missing.sshHost != "" {
@@ -2644,6 +2670,10 @@ func (c *Controller) restartAfterRefusedOriginDelta(ctx context.Context, admissi
 		}
 		if reattachOnly || executor.ShutdownInterrupted() {
 			return failure
+		}
+		if ValidateHistoryOnlySuspend(previous, &c.Config) != nil {
+			// The retained target is a Resume source in Error.
+			return settle(core.RestartRefusal(sessionID, core.SessionStateError, false, true).Wrap(failure))
 		}
 		// Resume and --history-only replace retrying this Suspend, so the
 		// refusal is final.
@@ -2849,7 +2879,7 @@ func (c *Controller) recoverUnpinnedClose(ctx context.Context, session *core.Ses
 	prerequisite := cloneRetirementPrerequisiteNone
 	switch source := selection.Source.(type) {
 	case restoreSourceNone:
-		return false, terminatedSuspendPending(nil)
+		return false, terminatedSuspendPending(selection.Failures.historyOnlyOriginFailure())
 	case restoreSourceLegacyArchive:
 		if err := verifyInstalledCheckpointGate(id, &source.value); err != nil {
 			return false, terminatedSuspendPending(err)
@@ -2872,6 +2902,9 @@ func (c *Controller) recoverUnpinnedClose(ctx context.Context, session *core.Ses
 }
 
 func terminatedSuspendPending(cause error) error {
+	if errors.Is(cause, errHistoryOnlyOrigin) {
+		return withLifecycleFailureReason(cause, sessiontypes.LifecycleFailureReasonSuspendPending)
+	}
 	refusal := core.RefusalPreconditionf("The EC2 host was terminated and no verified recovery copy is available for this suspend. Use mj suspend --without-checkpoint --yes or mj destroy.").Final()
 	var err error = refusal
 	if cause != nil {
@@ -5030,6 +5063,9 @@ func (c *Controller) loadSuspendPriorGit(sessionID string, missing *missingDirec
 		return nil, err
 	}
 	unusable := func(cause error) error {
+		if refusal := c.missingRawOriginRefusal(sessionID, missing); refusal != nil {
+			return refusal.WithCode(savedGitRefusal).Wrap(cause)
+		}
 		trace := missing.traceCommand(sessionID)
 		words := l10n.Msg("This session's working directory no longer exists. An earlier checkpoint of this session is still saved and may hold Git changes that Suspend cannot carry forward. Recreate the directory. Or run Suspend with --history-only to save the conversation alone. Resume will then not restore those Git changes. Run `%s` on the computer that runs Mjolnir to see which directory that is.", trace)
 		if missing.sshHost != "" {
@@ -5048,6 +5084,9 @@ func (c *Controller) loadSuspendPriorGit(sessionID string, missing *missingDirec
 		return nil, archived()
 	}
 	refuse := func(cause error) error {
+		if refusal := c.missingRawOriginRefusal(sessionID, missing); refusal != nil {
+			return refusal.WithCode(savedGitRefusal).Wrap(cause)
+		}
 		trace := missing.traceCommand(sessionID)
 		words := l10n.Msg("This session's working directory no longer exists. Your earlier Git changes are still saved, but Suspend cannot carry them forward. Make sure the source repository is available and complete. Or run Suspend with --history-only to replace the saved Git changes with the conversation alone. Run `%s` on the computer that runs Mjolnir to see which directory that is.", trace)
 		if missing.sshHost != "" {
@@ -5113,6 +5152,9 @@ func validateRecoveryMirror(record *core.SessionRecord, config *core.Config, man
 			manifest.GitOrdinal != nil ||
 			holdsCopiedGit(manifest) {
 			return errors.New("history-only mirror contains Git")
+		}
+		if err := ValidateHistoryOnlySuspend(record, config); err != nil {
+			return err
 		}
 	}
 	if projection == nil {

@@ -104,6 +104,24 @@ type restoreFailure struct {
 
 type restoreFailures []restoreFailure
 
+// Portable selection can reject the mirror before Resume reaches the raw
+// conversion planner. Keep its refusal when there is no usable alternative.
+func (failures restoreFailures) historyOnlyOriginFailure() error {
+	for _, failure := range failures {
+		if errors.Is(failure.err, errHistoryOnlyOrigin) {
+			return failure.err
+		}
+	}
+	return nil
+}
+
+func (failures restoreFailures) noCopyError() error {
+	if failures.historyOnlyOriginFailure() != nil {
+		return lostHistoryOnlyCheckoutRefusal()
+	}
+	return fmt.Errorf("no recovery copy verifies: %s", failures.text())
+}
+
 // text is every failure as "<copy>: <cause chain>", joined by "; ".
 func (failures restoreFailures) text() string {
 	parts := make([]string, len(failures))
@@ -644,7 +662,7 @@ func (c *Controller) preflightRepositorySourcesWithSource(sessionID string, targ
 		selection = &owned
 	}
 	if _, none := selection.Source.(restoreSourceNone); none && len(selection.Failures) != 0 {
-		return nil, fmt.Errorf("no recovery copy verifies: %s", selection.Failures.text())
+		return nil, selection.Failures.noCopyError()
 	}
 	source := selection.Source
 	if err := c.ensureRecoveryCopyOwned(source, sessionID); err != nil {
