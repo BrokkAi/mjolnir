@@ -1201,15 +1201,9 @@ func scanSource(ctx context.Context, plan *SenderPlan, homeTargets []HomeTarget)
 			return scanned{err: err}
 		}
 		for key := range layout.RequiredFiles {
-			if _, regular := out[key].kind.(FileKindRegular); regular {
-				continue
-			}
-			// On a case-insensitive source the configured spelling can differ
-			// from the name returned by ReadDir.
-			path := core.PathPush(layout.root(key.V0), key.V1)
-			info, err := os.Stat(path)
-			if err != nil || !info.Mode().IsRegular() || !layout.includes(key.V0, key.V1) {
-				return scanned{err: fmt.Errorf("required migration file missing or not regular: %s", path)}
+			if _, regular := out[key].kind.(FileKindRegular); !regular {
+				path := core.PathPush(layout.root(key.V0), key.V1)
+				return scanned{err: fmt.Errorf("required migration file missing or not regular: %s; verify that the file is included in the transfer and the path matches its spelling on disk", path)}
 			}
 		}
 		for _, entry := range homes {

@@ -1593,13 +1593,35 @@ func TestScanSourceRequiredFileSpellingAndDeletion(t *testing.T) {
 		return err
 	}
 	requireNoError(t, scan("projects/token"))
-	// Expect the spelling the underlying filesystem accepts.
-	_, statErr := os.Stat(filepath.Join(config, "Projects/Token"))
-	if err := scan("Projects/Token"); (err == nil) != (statErr == nil) {
-		t.Fatalf("alternate spelling: scan error %v, stat error %v", err, statErr)
-	}
+	requireErrorContains(t, scan("Projects/Token"), "Projects/Token")
 	requireNoError(t, os.Remove(path))
 	requireErrorContains(t, scan("projects/token"), "required migration file missing or not regular")
+}
+
+func TestScanSourceRequiresRegularManifestEntry(t *testing.T) {
+	root := t.TempDir()
+	layout, err := newMigrationSourceLayout(root, root, filepath.Join(root, "sessionwiki/index.db"), false)
+	requireNoError(t, err)
+	transferWrite(t, filepath.Join(root, "workers/one/token"), []byte("worker"))
+	target := filepath.Join(t.TempDir(), "secret")
+	transferWrite(t, target, []byte("credential"))
+	requireNoError(t, os.Symlink(target, filepath.Join(root, "linked")))
+
+	// The config scan cannot claim worker files. A different spelling of a
+	// symlink also leaves it undereferenced, even when Stat reaches the file.
+	for _, name := range []string{"workers/one/token", "./linked"} {
+		t.Run(name, func(t *testing.T) {
+			path := core.PathPush(root, name)
+			info, err := os.Stat(path)
+			requireNoError(t, err)
+			if !info.Mode().IsRegular() {
+				t.Fatalf("expected regular source file at %s", path)
+			}
+			layout.RequiredFiles = map[scanKey]struct{}{{TransferScopeConfig, name}: {}}
+			_, err = scanSource(context.Background(), &SenderPlan{migrationSourceLayout: layout}, nil)
+			requireErrorContains(t, err, path)
+		})
+	}
 }
 
 func TestMigrationCoincidentRootsRefuseAmbiguousUserFiles(t *testing.T) {
