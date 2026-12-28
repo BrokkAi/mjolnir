@@ -494,9 +494,8 @@ de esa sesión en el tamaño recordado para el host. El tamaño mínimo aceptado
 de 2 CPU y 4 GiB. La elección por sesión prevalece sobre el valor de reserva.
 Más adelante, **Configuración del contenedor** edita la misma asignación en CPU
 y GiB enteros.
-Surte efecto la próxima vez que se cree el contenedor de esa sesión. La
-capacidad del host cuenta el tamaño aplicado del contenedor en ejecución hasta
-que se vuelve a crear.
+
+Si solo cambias el tamaño, Mjolnir puede actualizar el contenedor Podman o Docker propio de la sesión sin despertar al worker en reposo. Al borrar el tamaño personalizado, se restaura el predeterminado del destino. Quitar los límites por completo o cambiar los directorios adjuntos puede requerir que confirmes el reemplazo del contenedor. Si la sesión no tiene contenedor, se aplicará la configuración al crear el siguiente. La capacidad del host se calcula según el tamaño aplicado.
 
 El tipo de instancia del host EC2 se elige al crear el host. Los destinos bare
 usan el host directamente y no tienen límite de recursos de Mjolnir.

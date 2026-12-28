@@ -857,7 +857,7 @@ func (r *RuntimeState) startResumeSessionInner(ctx context.Context, request clie
 			prep := controller.LifecycleWorker{Prepared: prepared}
 			if prepared == nil {
 				prep.Request = &lifecyclePreparation{prepare: func(ctx context.Context, cancelled *atomic.Bool) (*controller.PreparedWorker, error) {
-					return prepareWindowsBeforeAdmission(ctx, control.shutdown, cancelled, 0, false, func(ctx context.Context, inner core.CancellableProcessExecutor) (*controller.PreparedWorker, error) {
+					return prepareBeforeAdmission(ctx, control.shutdown, cancelled, 0, func(ctx context.Context, inner core.CancellableProcessExecutor) (*controller.PreparedWorker, error) {
 						executor := newDaemonStageReportingExecutor(inner, state, sessionID)
 						return loaded.PrepareResumeWorker(ctx, sessionID, &executor), nil
 					})

@@ -146,7 +146,7 @@ func testRuntimeStateWith(t *testing.T, controllerArg controller.Controller) *Ru
 		recovery := remote.Control.SessionGate
 		upgrades := WorkerUpgradeCoordinatorSpawn(remote.Control, recovery)
 		state = runtimeStateNewWithControllerLoader(
-			remote.Control, controllerArg, recovery, upgrades.Observer(), nil, testControllerLoader,
+			remote.Control, controllerArg, recovery, upgrades.Observer(), testControllerLoader,
 		)
 		// Even an empty runtime starts a review recovery sweep. Drain it
 		// before the fixture shuts down the writer and removes the store.
@@ -236,7 +236,7 @@ func testRuntimeStateWithManager(t *testing.T, manager *testRemoteManager) *Runt
 		state = runtimeStateNewWithControllerLoader(
 			manager.control,
 			controller.Controller{Config: core.DefaultConfig(), State: core.NewStateState()},
-			recovery, upgrades.Observer(), nil, testControllerLoader,
+			recovery, upgrades.Observer(), testControllerLoader,
 		)
 		// Rust's `test_runtime_state_with_live_upgrade` follows the committed
 		// state of the child's own store in a durable-startup test.

@@ -555,7 +555,7 @@ func TestGroupedAPIPromptRetriesUnconfirmedDeliveryWithSameID(t *testing.T) {
 		return
 	}
 	state, manager, delivery := groupedAPIPrompt(t)
-	state.startPersistedStartupDelivery(delivery)
+	state.startPersistedStartupDelivery(delivery.SessionID)
 	defer startupTestCancelAndJoin(t, state)
 	submit := nextRawSubmit(t, manager)
 	answerStartupSubmit(t, submit.Reply, replyFailed(unconfirmed("lost reply")))

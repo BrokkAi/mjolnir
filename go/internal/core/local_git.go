@@ -805,8 +805,21 @@ func LocalOriginPushURLArgs() []string {
 	return []string{"config", "--local", "--null", "--get-all", "remote.origin.pushurl"}
 }
 
+// activeRemoteURLs selects the values after the last empty entry, which
+// resets Git's URL list since Git 2.46.
+func activeRemoteURLs(stdout []byte) RemoteURLs {
+	var urls RemoteURLs
+	for url := range strings.SplitSeq(strings.TrimSuffix(string(stdout), "\x00"), "\x00") {
+		if url == "" {
+			urls = nil
+		} else {
+			urls = append(urls, url)
+		}
+	}
+	return urls
+}
+
 // ParseRemoteURLs reads either URL list from git config --null --get-all.
-// Since Git 2.46 an empty value clears all preceding entries.
 func ParseRemoteURLs(output *CommandOutput) (RemoteURLs, error) {
 	if output.Status == 1 { // No values configured.
 		return nil, nil
@@ -814,14 +827,7 @@ func ParseRemoteURLs(output *CommandOutput) (RemoteURLs, error) {
 	if output.Status != 0 {
 		return nil, fmt.Errorf("read remote URLs failed with status %d", output.Status)
 	}
-	var urls RemoteURLs
-	for url := range strings.SplitSeq(strings.TrimSuffix(string(output.Stdout), "\x00"), "\x00") {
-		if url == "" {
-			urls = nil
-		} else {
-			urls = append(urls, url)
-		}
-	}
+	urls := activeRemoteURLs(output.Stdout)
 	for _, url := range urls {
 		if !utf8.ValidString(url) {
 			return nil, errors.New("remote URL was not UTF-8")

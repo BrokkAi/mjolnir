@@ -54,6 +54,155 @@ func TestContainerSettingsWriteOverridesMountsAndRememberedSources(t *testing.T)
 	dtEqual(t, *loaded.MountHistory.Index("local"), []string{"/host/models", "/host/datasets"})
 }
 
+func TestAppliedContainerSizePreservesPendingSettings(t *testing.T) {
+	database := dtDatabase(t, "hel.sqlite3")
+	record := session("session-1", "project-1")
+	record.State = core.SessionStateRunning
+	record.AdditionalMounts = []core.AdditionalMount{{Source: "/host/models", Destination: "/mnt/models", Access: core.MountAccessRo}}
+	runtime := core.TargetRuntimeSettingsFromTemplate(core.TargetTemplateLocalPodman{})
+	runtime.ContainerSettings = &core.ContainerSettings{ResourceAllocation: dtContainerAllocation(2, 4<<30)}
+	record.TargetRuntime = &runtime
+	dtOK(t, SaveSessionTo(database, &record))
+	host := "local"
+	dtOK(t, rememberSources(database, host, []string{"/host/cache"}))
+
+	settings := ValidatedContainerSettings{
+		Baseline:         ContainerSettingsBaselineOf(&record),
+		AppliedSize:      dtContainerAllocation(8, 16<<30),
+		MountHistoryHost: &host,
+		Change:           core.ContainerSettingsChange{ForgottenMountSources: []string{"/host/cache"}},
+	}
+	// Reload between dispatch and settlement. Reserving a growth cannot
+	// publish the edit or erase the last confirmed limits.
+	reservation := core.PendingContainerResize{ContainerID: "one", Change: settings.Change}
+	size := core.SessionResourceAllocationContainer{Cpus: 1, MemoryBytes: 12 << 30}
+	begin := func() error { return beginContainerResizeTo(database, record.ID, settings.Baseline, size, reservation) }
+	dtOK(t, begin())
+	pending := dtSessionOf(dtMust(LoadStateFrom(database)), record.ID)
+	dtEqual(t, pending.TargetRuntime.ContainerSettings.ResourceAllocation, runtime.ContainerSettings.ResourceAllocation)
+	dtEqual(t, core.CountedContainerAllocation(&pending), dtContainerAllocation(2, 12<<30))
+	dtEqual(t, ContainerSettingsBaselineOf(&pending), settings.Baseline)
+
+	if err := begin(); err == nil {
+		t.Fatal("accepted a second resize while an earlier one was unconfirmed")
+	}
+	deferred := ValidatedContainerSettings{
+		Baseline: settings.Baseline,
+		Change:   core.ContainerSettingsChange{ResourceAllocation: record.ResourceAllocation, Mounts: record.AdditionalMounts},
+	}
+	if _, err := setSessionContainerSettingsTo(database, record.ID, &deferred, record.UpdatedAt); err == nil {
+		t.Fatal("accepted competing desired edit")
+	}
+	failure := ContainerResizeFailure{Notice: core.RefusalPreconditionf("resize failed")}
+	stale := reservation
+	stale.Change.ForgottenMountSources = nil
+	if err := endContainerResizeTo(database, record.ID, stale, failure); err == nil {
+		t.Fatal("released another edit")
+	}
+	dtOK(t, endContainerResizeTo(database, record.ID, reservation, failure))
+	released := dtSessionOf(dtMust(LoadStateFrom(database)), record.ID)
+	dtEqual(t, released.TargetRuntime.ContainerSettings.UnconfirmedResize, runtime.ContainerSettings.UnconfirmedResize)
+	dtEqual(t, core.CountedContainerAllocation(&released), runtime.ContainerSettings.ResourceAllocation)
+
+	size = settings.AppliedSize.(core.SessionResourceAllocationContainer)
+	dtOK(t, begin())
+	settings.CompletingContainerID = reservation.ContainerID
+	wrong := settings
+	wrong.AppliedSize = dtContainerAllocation(1, 2<<30)
+	if _, err := setSessionContainerSettingsTo(database, record.ID, &wrong, record.UpdatedAt); err == nil {
+		t.Fatal("accepted a different applied size")
+	}
+	dtMust(setSessionContainerSettingsTo(database, record.ID, &settings, record.UpdatedAt))
+	if err := endContainerResizeTo(database, record.ID, reservation, failure); err == nil {
+		t.Fatal("released settled edit")
+	}
+	state := dtMust(LoadStateFrom(database))
+	loaded := dtSessionOf(state, record.ID)
+	if loaded.TargetRuntime.ContainerSettings.PendingResize != nil || len(loaded.AdditionalMounts) != 0 {
+		t.Fatal("resize did not commit desired settings")
+	}
+	if state.MountHistory.ContainsKey(host) {
+		t.Fatal("forgotten suggestion retained")
+	}
+	dtEqual(t, core.CountedContainerAllocation(&loaded), dtContainerAllocation(8, 16<<30))
+	if loaded.TargetRuntime.ContainerSettings.UnconfirmedResize != nil {
+		t.Fatal("confirmed resize retained its reservation")
+	}
+	conn := dtOpen(t, database)
+	id := dtQuery[string](t, conn, "SELECT environment_id FROM environment_bindings WHERE session_id=?1", record.ID)
+	env := dtMust(readEnvironment(conn, id))
+	dtEqual(t, env.Placement.Runtime.ContainerSettings, loaded.TargetRuntime.ContainerSettings)
+}
+
+func TestPendingResizeDefersSettingsWhenContainerDisappears(t *testing.T) {
+	database := dtDatabase(t, "hel.sqlite3")
+	record := session("session-1", "project-1")
+	record.State = core.SessionStateParked
+	record.ResourceAllocation = dtContainerAllocation(4, 8<<30)
+	runtime := core.TargetRuntimeSettingsFromTemplate(core.TargetTemplateLocalPodman{})
+	applied := core.ContainerSettingsRequested(&record)
+	runtime.ContainerSettings = &applied
+	record.TargetRuntime = &runtime
+	dtOK(t, SaveSessionTo(database, &record))
+	host := "local"
+	dtOK(t, rememberSources(database, host, []string{"/host/cache"}))
+
+	// The accepted edit cleared the override to use a concrete target default.
+	pending := core.PendingContainerResize{ContainerID: "gone", Change: core.ContainerSettingsChange{ForgottenMountSources: []string{"/host/cache"}}}
+	save := ValidatedContainerSettings{
+		Baseline: ContainerSettingsBaselineOf(&record), Change: pending.Change,
+		MountHistoryHost: &host, CompletingContainerID: pending.ContainerID,
+	}
+	size := core.SessionResourceAllocationContainer{Cpus: 2, MemoryBytes: 4 << 30}
+	dtOK(t, beginContainerResizeTo(database, record.ID, save.Baseline, size, pending))
+	dtMust(setSessionContainerSettingsTo(database, record.ID, &save, record.UpdatedAt))
+	state := dtMust(LoadStateFrom(database))
+	loaded := dtSessionOf(state, record.ID)
+	if loaded.ResourceAllocation != nil || state.MountHistory.ContainsKey(host) {
+		t.Fatal("deferred resize lost the accepted edit")
+	}
+	snapshot := loaded.TargetRuntime.ContainerSettings
+	if snapshot.PendingResize != nil || snapshot.UnconfirmedResize != nil || snapshot.ResourceAllocation != applied.ResourceAllocation {
+		t.Fatalf("deferred resize left snapshot %+v", snapshot)
+	}
+}
+
+func TestLiveResizeClearsOverrideAndChargesTargetDefault(t *testing.T) {
+	database := dtDatabase(t, "hel.sqlite3")
+	record := session("session-1", "project-1")
+	record.State = core.SessionStateRunning
+	runtime := core.TargetRuntimeSettingsFromTemplate(core.TargetTemplateLocalPodman{})
+	applied := core.ContainerSettingsRequested(&record)
+	runtime.ContainerSettings = &applied
+	record.TargetRuntime = &runtime
+	dtOK(t, SaveSessionTo(database, &record))
+
+	size := dtContainerAllocation(4, 8<<30)
+	settings := ValidatedContainerSettings{
+		Baseline:    ContainerSettingsBaselineOf(&record),
+		Change:      core.ContainerSettingsChange{Mounts: record.AdditionalMounts},
+		AppliedSize: size,
+	}
+	dtMust(setSessionContainerSettingsTo(database, record.ID, &settings, "2026-08-13T00:00:00Z"))
+
+	// A second editor still has the original override as its baseline.
+	settings.AppliedSize = dtContainerAllocation(6, 12<<30)
+	settings.Change.ResourceAllocation = settings.AppliedSize
+	_, err := setSessionContainerSettingsTo(database, record.ID, &settings, "2026-08-13T00:01:00Z")
+	if _, refused := core.RefusalOf(err); !refused {
+		t.Fatalf("expected stale settings refusal, got %v", err)
+	}
+
+	loaded := dtSessionOf(dtMust(LoadStateFrom(database)), record.ID)
+	dtEqual(t, loaded.ResourceAllocation, nil)
+	dtEqual(t, core.CountedContainerAllocation(&loaded), size)
+	dtEqual(t, loaded.TargetRuntime.ContainerSettings.AdditionalMounts, record.AdditionalMounts)
+	conn := dtOpen(t, database)
+	id := dtQuery[string](t, conn, "SELECT environment_id FROM environment_bindings WHERE session_id=?1", record.ID)
+	env := dtMust(readEnvironment(conn, id))
+	dtEqual(t, env.Placement.Runtime.ContainerSettings, loaded.TargetRuntime.ContainerSettings)
+}
+
 func TestMountReadOnlyRoundTripsThroughBothWriters(t *testing.T) {
 	database := dtSeededDatabase(t, "hel.sqlite3")
 	record := session("session-1", "project-1")

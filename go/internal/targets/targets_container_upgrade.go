@@ -284,6 +284,7 @@ func (c *inspectConfig) UnmarshalJSON(data []byte) error {
 type inspectHost struct {
 	AutoRemove     bool     `json:"AutoRemove"`
 	Memory         int64    `json:"Memory"`
+	MemorySwap     int64    `json:"MemorySwap"`
 	NanoCpus       int64    `json:"NanoCpus"`
 	PidsLimit      *int64   `json:"PidsLimit"`
 	NetworkMode    string   `json:"NetworkMode"`
@@ -540,7 +541,7 @@ func owned(record *inspection, sessionID string) error {
 	managed, managedOK := record.Config.Labels["dev.mj.managed"]
 	session, sessionOK := record.Config.Labels["dev.mj.session"]
 	if !managedOK || managed != "true" || !sessionOK || session != sessionID {
-		return errors.New("refusing to replace a foreign container")
+		return errors.New("refusing to modify a foreign container")
 	}
 	return nil
 }
@@ -891,6 +892,16 @@ func trimSha256Prefixes(id string) string {
 		id = id[len("sha256:"):]
 	}
 	return id
+}
+
+// ReplacementSize reports the limits selected by ApplySettings or retained
+// from the inspected container. Partial or fractional limits have no recorded size.
+func (r *RetainedContainer) ReplacementSize() core.SessionResourceAllocation {
+	limits := inspectHost{NanoCpus: r.nanoCpus, Memory: r.memory}
+	if size, known := limits.containerSize(); known {
+		return size
+	}
+	return nil
 }
 
 // ReplacesSettings reports whether this is a settings change on the same

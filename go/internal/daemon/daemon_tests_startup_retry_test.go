@@ -638,7 +638,7 @@ func TestTheStartupQueueReportsAStoreOutageOnce(t *testing.T) {
 			outages, deliveries, from := notices(outageNotice), notices(deliveryNotice), len(logs.String())
 			delivery := enqueue(t, tc.commandID)
 			repair := tc.block(t)
-			state.startPersistedStartupDelivery(delivery)
+			state.startPersistedStartupDelivery(delivery.SessionID)
 			if tc.sent {
 				startupTestAccept(startupTestRecvSubmit(t, manager, 10*time.Second, tc.commandID).Reply, 7)
 			}
@@ -666,7 +666,7 @@ func TestTheStartupQueueReportsAStoreOutageOnce(t *testing.T) {
 		outages, deliveries, from := notices(outageNotice), notices(deliveryNotice), len(logs.String())
 		delivery := enqueue(t, commandID)
 		repair := refuseWrite(t, "delivering")
-		state.startPersistedStartupDelivery(delivery)
+		state.startPersistedStartupDelivery(delivery.SessionID)
 		outlast(t, commandID, from)
 		repair()
 		submit := startupTestRecvSubmit(t, manager, 10*time.Second, commandID)
@@ -730,7 +730,7 @@ func TestOnlyASentStartupStepIsReportedAsPossiblyAccepted(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			state.startPersistedStartupDelivery(delivery)
+			state.startPersistedStartupDelivery(delivery.SessionID)
 			waitForStartupPause(t, state)
 			startupTestCancelAndJoin(t, state)
 			var saved []string

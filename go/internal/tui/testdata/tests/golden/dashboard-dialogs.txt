@@ -68,12 +68,12 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 │  Priority   ╭ × Suspension could not complete ─────────────────────────────────────╮  on.        │
 │             │Session: ACP pretty name                                              │             │
 │hel ───────  │                                                                      │             │
-│› · ACP pre  │Suspension failed: archive unavailable                                │             │
-│  Idle  pod  │                                                                      │             │
-│  │ No mess  │c Cancel  ·  r Retry suspension  ·  s Suspend without checkpoint…     │             │
-│  │          │                                                                      │             │
+│› · ACP pre  │Without a checkpoint, work stored only in the deleted environment is  │             │
+│  Idle  pod  │lost forever.                                                         │             │
+│  │ No mess  │                                                                      │             │
+│  │          │Suspension failed: archive unavailable                                │             │
 │             │                                                                      │  ───────────╯
-│             │                                                                      │  ───────────╮
+│             │c Cancel  ·  r Retry suspension  ·  s Suspend without checkpoint…     │  ───────────╮
 │             │                                                                      │             │
 │             │                                                                      │  o open.    │
 ╰───────────  │                                                                      │  ───────────╯

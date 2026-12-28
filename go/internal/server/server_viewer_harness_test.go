@@ -82,13 +82,13 @@ func (b *callBackend) PromptHistory(context.Context, string, string, string) (In
 	return InnerOk[ViewerPromptHistory, string](ViewerPromptHistory{}), nil
 }
 
-func (b *callBackend) CreateBundle(ctx context.Context, source string, _ *[]string, discovered, _ bool, admission *core.UpgradeWork) (InnerResult[CreateBundleResponse, BundleFailure], error) {
+func (b *callBackend) CreateBundle(ctx context.Context, source string, _ *[]string, _ bool, admission *core.UpgradeWork) (InnerResult[CreateBundleResponse, BundleFailure], error) {
 	defer admission.Release()
 	if b.bundles == nil {
 		return InnerResult[CreateBundleResponse, BundleFailure]{}, apiErrorControllerUnavailable()
 	}
 	return captureViewerCall(ctx, *b.bundles, func(reply *oneshotSender[InnerResult[CreateBundleResponse, BundleFailure]]) BundleCall {
-		return BundleCall{Source: source, Discovered: discovered, Reply: reply}
+		return BundleCall{Source: source, Reply: reply}
 	})
 }
 

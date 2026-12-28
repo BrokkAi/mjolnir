@@ -630,42 +630,100 @@ func (c *Controller) PlanContainerUpgrade(sessionID string, operationID string, 
 	return c.planContainerReplacement(sessionID, operationID, nil, executor, accountHolds)
 }
 
-// PlanContainerSettingsReplacement plans the replacement that applies settings
-// to the session's container now. It reports false when the settings can only
-// wait for the next container. Planning starts nothing: a parked session is
-// woken once its owner has confirmed the plan.
-func (c *Controller) PlanContainerSettingsReplacement(sessionID string, operationID string, settings *core.ContainerSettingsChange, executor core.CommandExecutor, accountHolds AccountHolds) (targets.RetainedContainer, bool, error) {
+// editableContainer returns the applied snapshot and template only when the
+// configured engine still reaches this session's own container.
+func (c *Controller) editableContainer(sessionID string) (*core.ContainerSettings, *core.ContainerTemplate, error) {
 	record, err := c.containerSettingsSession(sessionID)
 	if err != nil {
-		return targets.RetainedContainer{}, false, err
+		return nil, nil, err
+	}
+	if err := record.RequireNoPendingResize(); err != nil {
+		return nil, nil, err
 	}
 	switch record.State {
 	case core.SessionStateRunning, core.SessionStateDisconnected, core.SessionStateParked:
 	default:
-		return targets.RetainedContainer{}, false, nil
+		return nil, nil, nil
 	}
 	if !ownsStorageEditableContainer(record.Target) {
-		return targets.RetainedContainer{}, false, nil
+		return nil, nil, nil
 	}
 	current, err := record.TargetRuntimeSettings(&c.Config)
 	if err != nil {
-		return targets.RetainedContainer{}, false, err
+		return nil, nil, err
 	}
 	template, err := c.Config.ConfiguredTarget(record.TargetTemplateID)
 	if err != nil {
-		return targets.RetainedContainer{}, false, err
+		return nil, nil, err
 	}
 	configured := core.TargetRuntimeSettingsFromTemplate(template)
 	if configured.Kind != current.Kind || !targetConnectionsEqual(configured.Connection, current.Connection) {
-		return targets.RetainedContainer{}, false, nil
+		return nil, nil, nil
 	}
 	// Desired settings on old records may already differ from their live
 	// mounts. Only an applied snapshot identifies which binds we may edit.
 	applied := current.ContainerSettings
 	if applied == nil {
-		return targets.RetainedContainer{}, false, nil
+		return nil, nil, nil
 	}
-	if (reflect.DeepEqual(applied.ResourceAllocation, settings.ResourceAllocation) && slices.Equal(applied.AdditionalMounts, settings.Mounts)) ||
+	return applied, template.Container(), nil
+}
+
+// ContainerResize is a change to an existing container. Size is the requested
+// limit, even when the request clears an override back to a target default.
+type ContainerResize struct {
+	Backend core.TargetsTargetLocator
+	Size    core.SessionResourceAllocationContainer
+}
+
+// PlanContainerResize does not inspect, start or change the container.
+func (c *Controller) PlanContainerResize(sessionID string, settings *core.ContainerSettingsChange) (*ContainerResize, error) {
+	applied, template, err := c.editableContainer(sessionID)
+	if err != nil || applied == nil || !slices.Equal(applied.AdditionalMounts, settings.Mounts) {
+		return nil, err
+	}
+	// A lost reply leaves the earlier update free to land later. Only a
+	// replacement can apply new settings independently of that command.
+	if applied.UnconfirmedResize != nil {
+		return nil, nil
+	}
+	size, ok := effectiveContainerSize(template, settings.ResourceAllocation).(core.SessionResourceAllocationContainer)
+	if !ok {
+		return nil, nil
+	}
+	record := c.State.Sessions.GetShared(sessionID)
+	if applied.ResourceAllocation == size && effectiveContainerSize(template, record.ResourceAllocation) == size {
+		return nil, nil
+	}
+	backend, err := targets.BackendLocator(record.Target, record, &c.Config)
+	if err != nil {
+		return nil, err
+	}
+	return &ContainerResize{Backend: backend, Size: size}, nil
+}
+
+// Neither engine removes a limit on update with a zero value.
+func effectiveContainerSize(template *core.ContainerTemplate, override core.SessionResourceAllocation) core.SessionResourceAllocation {
+	if override == nil {
+		if defaults := template.DefaultHostContainerSize(); defaults != nil {
+			return core.SessionResourceAllocationContainer(*defaults)
+		}
+	}
+	return override
+}
+
+// PlanContainerSettingsReplacement plans the replacement that applies settings
+// to the session's container now. It reports false when the settings can only
+// wait for the next container. Planning starts nothing: a parked session is
+// woken once its owner has confirmed the plan.
+func (c *Controller) PlanContainerSettingsReplacement(sessionID string, operationID string, settings *core.ContainerSettingsChange, executor core.CommandExecutor, accountHolds AccountHolds) (targets.RetainedContainer, bool, error) {
+	applied, template, err := c.editableContainer(sessionID)
+	if err != nil || applied == nil {
+		return targets.RetainedContainer{}, false, err
+	}
+	if ((applied.UnconfirmedResize == nil || applied.ResourceAllocation == *applied.UnconfirmedResize) &&
+		reflect.DeepEqual(applied.ResourceAllocation, effectiveContainerSize(template, settings.ResourceAllocation)) &&
+		slices.Equal(applied.AdditionalMounts, settings.Mounts)) ||
 		slices.ContainsFunc(settings.Mounts, func(mount core.AdditionalMount) bool { return mount.Access == core.MountAccessCow }) {
 		return targets.RetainedContainer{}, false, nil
 	}
@@ -747,6 +805,9 @@ func (c *Controller) planContainerReplacement(sessionID string, operationID stri
 	if err != nil {
 		return targets.RetainedContainer{}, err
 	}
+	if err := session.RequireNoPendingResize(); err != nil {
+		return targets.RetainedContainer{}, err
+	}
 	if session.Target == nil {
 		return targets.RetainedContainer{}, core.RefusalPreconditionf("session has no retained container")
 	}
@@ -825,13 +886,21 @@ func (c *Controller) RecordContainerUpgrade(sessionID string, plan *targets.Reta
 	if record == nil {
 		return errors.New("session disappeared during container upgrade")
 	}
-	if record.TargetRuntime != nil && record.TargetRuntime.ContainerSettings != nil && plan.ReplacesSettings() {
-		// The runtime settings are shared with earlier snapshots of this
-		// record, so they are copied before the edit (Rust: Arc::make_mut).
+	if record.TargetRuntime != nil && record.TargetRuntime.ContainerSettings != nil {
 		runtime := *record.TargetRuntime
 		settings := *runtime.ContainerSettings
-		settings.ResourceAllocation = record.ResourceAllocation
-		settings.AdditionalMounts = slices.Clone(record.AdditionalMounts)
+		if plan.ReplacesSettings() {
+			settings = core.ContainerSettingsRequested(record)
+			// Clearing an override can still create a bounded container.
+			if size := plan.ReplacementSize(); size != nil {
+				settings.ResourceAllocation = size
+			}
+		} else if settings.UnconfirmedResize != nil {
+			// The new container inherits the inspected limits. A delayed
+			// resize can only affect the old container's immutable ID.
+			settings.ResourceAllocation = plan.ReplacementSize()
+			settings.UnconfirmedResize = nil
+		}
 		runtime.ContainerSettings = &settings
 		record.TargetRuntime = &runtime
 	}
