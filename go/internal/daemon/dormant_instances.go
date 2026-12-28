@@ -50,29 +50,35 @@ func sweepDormantWorkers(ctx context.Context) {
 
 // The client holds the start lock through readiness. The daemon takes the
 // fence before taking the controller lock and keeps only the latter while
-// serving. Hold all three through collection without creating missing state.
+// serving. Hold all three through collection even for stores predating the fence lock.
 func withDormantInstance(ctx context.Context, layout core.DataLayout, collect func(context.Context, core.DataLayout) (uint64, error)) (uint64, error) {
+	workerStore, err := workerstaging.DormantWorkerStore(layout)
+	if err != nil || workerStore == "" {
+		return 0, err
+	}
+	info, err := os.Lstat(layout.Database())
+	if err != nil {
+		return 0, err
+	}
+	if !info.Mode().IsRegular() {
+		return 0, fmt.Errorf("not a regular database file: %s", layout.Database())
+	}
 	for _, path := range []string{layout.DaemonStartLock(), layout.DaemonStoreFenceLock(), layout.ControllerLock()} {
 		info, err := os.Lstat(path)
-		if err != nil {
+		if err != nil && !errors.Is(err, os.ErrNotExist) {
 			return 0, err
 		}
-		if !info.Mode().IsRegular() {
+		if err == nil && !info.Mode().IsRegular() {
 			return 0, fmt.Errorf("not a regular lock file: %s", path)
 		}
-		file, err := os.OpenFile(path, os.O_RDWR, 0)
+		lock, locked, err := core.TryAcquireFileLock(path)
 		if err != nil {
-			return 0, err
+			return 0, fmt.Errorf("lock %s: %w", path, err)
 		}
-		locked, err := core.TryLockFile(file, false)
-		if err != nil || !locked {
-			_ = file.Close()
-			if err != nil {
-				return 0, fmt.Errorf("lock %s: %w", path, err)
-			}
+		if !locked {
 			return 0, fmt.Errorf("busy: %s", path)
 		}
-		defer core.NewFileLock(file).Drop()
+		defer lock.Drop()
 	}
 
 	// Clean shutdown removes endpoint metadata. Even a seemingly dead PID
@@ -85,19 +91,8 @@ func withDormantInstance(ctx context.Context, layout core.DataLayout, collect fu
 		}
 	}
 	// A migrated daemon can still use this host's worker roots over SSH.
-	info, err := os.Lstat(layout.Database())
+	fence, err := store.ReadStoreFenceFile(layout.Database())
 	if err != nil {
-		return 0, err
-	}
-	if !info.Mode().IsRegular() {
-		return 0, fmt.Errorf("not a regular database file: %s", layout.Database())
-	}
-	db, err := store.OpenConnectionReadOnly(layout.Database())
-	if err != nil {
-		return 0, err
-	}
-	fence, err := store.ReadStoreFence(db)
-	if err = errors.Join(err, db.Close()); err != nil {
 		return 0, err
 	}
 	if fence != nil {

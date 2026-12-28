@@ -9,6 +9,7 @@ package worker
 import (
 	"errors"
 	"fmt"
+	"net"
 	"os"
 	"path/filepath"
 	"syscall"
@@ -16,6 +17,13 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"golang.org/x/sys/unix"
 )
+
+func legacyControlSocketStale(err error) bool {
+	// Long socket paths require a directory switch that can itself fail with ENOENT.
+	var op *net.OpError
+	return errors.As(err, &op) && op.Op == "dial" &&
+		(errors.Is(err, os.ErrNotExist) || errors.Is(err, unix.ECONNREFUSED))
+}
 
 // rootOwnerTryLock takes file's lock without waiting; false when another
 // open file description holds a conflicting one.

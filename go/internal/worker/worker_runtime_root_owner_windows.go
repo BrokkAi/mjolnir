@@ -13,6 +13,12 @@ import (
 	"golang.org/x/sys/windows"
 )
 
+func legacyControlSocketStale(err error) bool {
+	var pathErr *os.PathError
+	return errors.Is(err, windows.WSAECONNREFUSED) ||
+		(errors.As(err, &pathErr) && pathErr.Op == "open" && errors.Is(err, os.ErrNotExist))
+}
+
 // rootOwnerTryLock takes file's lock without waiting; false when another
 // owner holds a conflicting one.
 func rootOwnerTryLock(file *os.File, shared bool) (bool, error) {

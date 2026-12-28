@@ -79,10 +79,6 @@ func TestDormantWorkerCachesPreserveOfflineRestart(t *testing.T) {
 	must(err)
 	skipped(t.Context())
 	owner.Release()
-	upload := filepath.Join(store, ".upload-pending")
-	makeFixtureDir(t, upload)
-	skipped(t.Context())
-	must(os.Remove(upload))
 	for _, expected := range []uint64{want, 0} {
 		got, err := CollectDormantWorkerBinaries(t.Context(), layout)
 		must(err)

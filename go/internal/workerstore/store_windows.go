@@ -237,6 +237,9 @@ func CollectDormantWindowsStore(ctx context.Context, store string) (uint64, erro
 	}
 	// The whole-file try-lock covers the first byte that publishers lock.
 	lock, ok, err := core.TryAcquireFileLock(filepath.Join(store, ".lock"))
+	if errors.Is(err, os.ErrNotExist) {
+		return 0, nil
+	}
 	if err != nil {
 		return 0, err
 	}
@@ -257,7 +260,7 @@ func collectWindowsEntries(ctx context.Context, store string, now time.Time) (ui
 		if err := ctx.Err(); err != nil {
 			return freed, err
 		}
-		if !e.IsDir() && strings.HasPrefix(e.Name(), ".retired-") {
+		if e.Type().IsRegular() && strings.HasPrefix(e.Name(), ".retired-") {
 			path := filepath.Join(store, e.Name())
 			info, err := e.Info()
 			if errors.Is(err, os.ErrNotExist) {
@@ -290,7 +293,7 @@ func collectWindowsEntries(ctx context.Context, store string, now time.Time) (ui
 			continue
 		}
 		dir := filepath.Join(store, e.Name())
-		if IsTransferDirectory(e.Name()) {
+		if strings.HasPrefix(e.Name(), ".upload-") || strings.HasPrefix(e.Name(), ".transport-") {
 			info, err := e.Info()
 			if errors.Is(err, os.ErrNotExist) {
 				continue
@@ -309,14 +312,14 @@ func collectWindowsEntries(ctx context.Context, store string, now time.Time) (ui
 			continue
 		}
 		path := filepath.Join(dir, "hel.exe")
-		info, err := os.Stat(path)
+		info, err := os.Lstat(path)
 		if errors.Is(err, os.ErrNotExist) {
 			continue
 		}
 		if err != nil {
 			return freed, err
 		}
-		if !info.ModTime().Before(now.Add(-24 * time.Hour)) {
+		if !info.Mode().IsRegular() || !info.ModTime().Before(now.Add(-24*time.Hour)) {
 			continue
 		}
 		count, err := windowsLinkCount(path)

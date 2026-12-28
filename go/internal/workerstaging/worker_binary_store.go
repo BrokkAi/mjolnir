@@ -313,7 +313,7 @@ store=$1; keep=${2-}
 # Timed-out transfers may not be able to run their cleanup command. All live
 # transfers in this daemon share the owner held by collection.
 for upload in "$store"/.upload-* "$store"/.transport-*; do
-    [ -d "$upload" ] || continue
+    [ -d "$upload" ] && [ ! -L "$upload" ] || continue
     [ -n "$(find "$upload" -prune -mmin +1440 -print)" ] || continue
     rm -rf -- "$upload"
 done
@@ -323,7 +323,7 @@ remove_retired_worker() {
     if [ "$2" = bytes ]; then freed=$((freed + size)); fi
 }
 for retired in "$store"/.gc-*; do
-    [ -d "$retired" ] || continue
+    [ -d "$retired" ] && [ ! -L "$retired" ] || continue
     if [ ! -e "$retired/hel" ]; then
         rmdir -- "$retired" 2>/dev/null || true
         continue
@@ -333,7 +333,7 @@ for retired in "$store"/.gc-*; do
     rmdir -- "$retired"
 done
 for file in "$store"/*/hel; do
-    [ -f "$file" ] || continue
+    [ -f "$file" ] && [ ! -L "${file%/hel}" ] || continue
     [ -n "$(find "$file" -type f -mmin +1440 -links 1 -print)" ] || continue
     dir=${file%/hel}; name=${dir##*/}
     case $name in *[!0123456789abcdef]*|'') continue;; esac

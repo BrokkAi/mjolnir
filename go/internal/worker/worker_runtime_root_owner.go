@@ -231,12 +231,26 @@ func acquireWorkerRoot(root string, create bool) (rootOwnerAcquisition, error) {
 	owner := newWorkerRootOwner(root, core.NewFileLock(file))
 	// Legacy workers do not hold worker.lock. Never take their files away
 	// during the first upgrade to a worker that enforces root ownership.
-	if conn, err := core.ConnectLocalStream(filepath.Join(root, "control.sock")); err == nil {
-		conn.Close()
+	// As before, only a successful connection blocks ordinary acquisition.
+	if live, _ := LegacyControlSocketLive(root); live {
 		owner.Release()
 		return rootOwnerAcquisition{root: root, status: rootOwnerLegacy}, nil
 	}
 	return rootOwnerAcquisition{root: root, owner: owner, status: rootOwnerAcquired}, nil
+}
+
+// LegacyControlSocketLive probes workers that predate worker.lock. Only an
+// absent socket or a refused connection establishes that no listener is live.
+func LegacyControlSocketLive(root string) (bool, error) {
+	conn, err := core.ConnectLocalStream(filepath.Join(root, "control.sock"))
+	if err != nil {
+		if legacyControlSocketStale(err) {
+			return false, nil
+		}
+		return false, err
+	}
+	_ = conn.Close()
+	return true, nil
 }
 
 // Root is the canonical worker root.

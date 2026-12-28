@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"os"
+	"path/filepath"
 	"testing"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
@@ -13,17 +14,48 @@ import (
 func dormantInstanceLayout(t *testing.T) core.DataLayout {
 	t.Helper()
 	layout := core.DataLayoutAt(t.TempDir())
-	for _, path := range []string{layout.DaemonStartLock(), layout.DaemonStoreFenceLock(), layout.ControllerLock()} {
-		if err := os.WriteFile(path, nil, 0600); err != nil {
-			t.Fatal(err)
-		}
+	if err := os.MkdirAll(filepath.Join(filepath.Dir(layout.PinnedWorkersDir()), "worker-binaries"), 0700); err != nil {
+		t.Fatal(err)
 	}
 	return layout
 }
 
+func dormantCollectionProbe(t *testing.T) func(context.Context, core.DataLayout) (uint64, error) {
+	t.Helper()
+	return func(_ context.Context, layout core.DataLayout) (uint64, error) {
+		for _, path := range []string{layout.DaemonStartLock(), layout.DaemonStoreFenceLock(), layout.ControllerLock()} {
+			lock, ok, err := core.TryAcquireFileLock(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if ok {
+				lock.Drop()
+				t.Fatalf("collection left %s unlocked", path)
+			}
+		}
+		return 42, nil
+	}
+}
+
+func TestDormantInstanceWithoutWorkerStoreCreatesNoLocks(t *testing.T) {
+	layout := core.DataLayoutAt(t.TempDir())
+	if err := os.WriteFile(layout.Database(), nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	n, err := withDormantInstance(t.Context(), layout, func(context.Context, core.DataLayout) (uint64, error) { return 42, nil })
+	if err != nil || n != 0 {
+		t.Fatalf("absent worker store: bytes=%d err=%v", n, err)
+	}
+	for _, path := range []string{layout.DaemonStartLock(), layout.DaemonStoreFenceLock(), layout.ControllerLock()} {
+		if _, err := os.Lstat(path); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("expected no lock %s: %v", path, err)
+		}
+	}
+}
+
 func TestDormantInstanceReadsLegacyStoreAndRejectsReadErrors(t *testing.T) {
 	layout := dormantInstanceLayout(t)
-	probe := func(context.Context, core.DataLayout) (uint64, error) { return 42, nil }
+	probe := dormantCollectionProbe(t)
 	if err := os.WriteFile(layout.Database(), []byte("invalid SQLite database"), 0600); err != nil {
 		t.Fatal(err)
 	}
@@ -41,6 +73,10 @@ func TestDormantInstanceReadsLegacyStoreAndRejectsReadErrors(t *testing.T) {
 	if _, err := db.Exec("CREATE TABLE sessions (id TEXT PRIMARY KEY)"); err != nil {
 		t.Fatal(err)
 	}
+	// Stores predating the migration fence have no fence lock.
+	if err := os.Remove(layout.DaemonStoreFenceLock()); err != nil {
+		t.Fatal(err)
+	}
 	if n, err := withDormantInstance(t.Context(), layout, probe); err != nil || n != 42 {
 		t.Fatalf("store predating store_fence: bytes=%d err=%v", n, err)
 	}
@@ -55,19 +91,7 @@ func TestDormantInstanceReadsLegacyStoreAndRejectsReadErrors(t *testing.T) {
 func TestDormantInstanceExcludesStartupAndDaemonOwnership(t *testing.T) {
 	layout := dormantInstanceLayout(t)
 	locks := []string{layout.DaemonStartLock(), layout.DaemonStoreFenceLock(), layout.ControllerLock()}
-	probe := func(context.Context, core.DataLayout) (uint64, error) {
-		for _, path := range locks {
-			lock, ok, err := core.TryAcquireFileLock(path)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if ok {
-				lock.Drop()
-				t.Fatalf("collection left %s unlocked", path)
-			}
-		}
-		return 42, nil
-	}
+	probe := dormantCollectionProbe(t)
 	checkSkipped := func() {
 		t.Helper()
 		if n, err := withDormantInstance(t.Context(), layout, probe); err == nil || n != 0 {
@@ -94,9 +118,15 @@ func TestDormantInstanceExcludesStartupAndDaemonOwnership(t *testing.T) {
 		if err := os.Remove(path); err != nil {
 			t.Fatal(err)
 		}
+		if err := os.Mkdir(path, 0700); err != nil {
+			t.Fatal(err)
+		}
 		checkSkipped()
-		if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
-			t.Fatalf("missing lock %s was created: %v", path, err)
+		if err := os.Remove(path); err != nil {
+			t.Fatal(err)
+		}
+		if n, err := withDormantInstance(t.Context(), layout, probe); err != nil || n != 42 {
+			t.Fatalf("legacy instance missing %s: bytes=%d err=%v", path, n, err)
 		}
 		lock, ok, err := core.TryAcquireFileLock(path)
 		if err != nil || !ok {
