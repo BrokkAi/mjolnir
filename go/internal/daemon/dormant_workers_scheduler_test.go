@@ -25,6 +25,11 @@ func TestDormantWorkerSweepsWaitBetweenPasses(t *testing.T) {
 }
 
 func TestDormantWorkerSweepResumesAfterDrainLapses(t *testing.T) {
+	// Observe only this sweep's admissions and keep the real-time drain
+	// timestamp out of tests that use a virtual clock.
+	if isolateRuntimeFeedTest(t, daemonTestsModule) {
+		return
+	}
 	gate := core.UpgradeGate()
 	defer gate.ExpireDrainForTest()
 	ctx, cancel := context.WithTimeout(t.Context(), daemonTestWait)
