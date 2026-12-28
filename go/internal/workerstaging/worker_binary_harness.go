@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"sync"
 
 	"github.com/BrokkAi/mjolnir/go/internal/accounts"
@@ -256,7 +257,16 @@ func ProfileConfigurationPaths(harness core.HarnessKind) []string {
 	entries := profileConfigurationEntries(harness)
 	paths := make([]string, 0, len(entries))
 	for _, entry := range entries {
-		paths = append(paths, entry.stagedPath(harness))
+		staged := entry.stagedPath(harness)
+		paths = append(paths, staged)
+		if entry.kind == dshProfile {
+			// The SDK directory covers its own modules. Refresh also clears
+			// ancestor modules up to the private stage root (legacy layout).
+			sdk := filepath.FromSlash(staged)
+			for _, root := range dshModuleRoots(sdk, sdk)[1:] {
+				paths = append(paths, filepath.ToSlash(root.target))
+			}
+		}
 	}
 	return paths
 }

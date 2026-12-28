@@ -42,19 +42,31 @@ func stageDshProfile(source, destination, sdkPath string) error {
 	defer stage.Close() //nolint:errcheck // directory handle
 	sdk := stagedDshSDK{stage, filepath.FromSlash(sdkPath)}
 
-	packages := dshPackages{profile, sdk, make(map[string]string)}
+	// As in readiness, YAML files may be links within the profile. Scripts
+	// and package trees still use the no-follow directory handles.
+	root, err := os.OpenRoot(resolved)
+	if err != nil {
+		return err
+	}
+	defer root.Close() //nolint:errcheck // directory handle
+	patchFiles := core.DshProfilePatchFiles(resolved)
+	sdkSource := filepath.Dir(filepath.FromSlash(patchFiles[0]))
+	packages := dshPackages{profile, sdk, dshModuleRoots(sdkSource, sdk.path), make(map[string]bool)}
 	combined := yaml.Node{Kind: yaml.SequenceNode}
 	var original []byte
 	rewrite := false
-	patchFiles := core.DshProfilePatchFiles(resolved)
 	for _, file := range patchFiles {
 		patch := filepath.FromSlash(file)
-		data, err := readDshFile(profile, patch)
+		kind, data, err := core.ReadDshPatch(root, patch)
 		if err != nil {
 			return err
 		}
-		if data == nil {
+		switch kind {
+		case core.RegularFileAbsent:
 			continue
+		case core.RegularFileNotRegular:
+			return fmt.Errorf("DSH patch %s is not a regular file", file)
+		case core.RegularFileBytes:
 		}
 		rows, err := parseDshPatch(data)
 		if err != nil {
@@ -78,7 +90,7 @@ func stageDshProfile(source, destination, sdkPath string) error {
 				return fmt.Errorf("stage DSH plugin %q in %s: %w", name.Value, file, err)
 			}
 			if local == "" {
-				if err := packages.stageInsert(name.Value, filepath.Dir(patch)); err != nil {
+				if err := packages.stageInsert(name.Value); err != nil {
 					return fmt.Errorf("stage DSH package %q in %s: %w", name.Value, file, err)
 				}
 			} else {
@@ -90,7 +102,6 @@ func stageDshProfile(source, destination, sdkPath string) error {
 		original = data
 		combined.Content = append(combined.Content, rows.Content...)
 	}
-	sdkSource := filepath.Dir(filepath.FromSlash(patchFiles[0]))
 	if err := packages.stageBundles(sdkSource); err != nil {
 		return err
 	}

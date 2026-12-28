@@ -5,6 +5,7 @@ import (
 	"errors"
 	"io"
 	"io/fs"
+	"os"
 )
 
 // RegularFileKind describes what reading a path found.
@@ -18,12 +19,20 @@ const (
 
 // ReadRegularFile resolves links and reads only regular files, without blocking on a FIFO.
 func ReadRegularFile(path string) (RegularFileKind, []byte, error) {
-	file, err := openRegularFile(path)
+	return readRegularFile(path, os.OpenFile, os.Stat)
+}
+
+func readRegularFile(
+	path string,
+	open func(string, int, fs.FileMode) (*os.File, error),
+	stat func(string) (fs.FileInfo, error),
+) (RegularFileKind, []byte, error) {
+	file, err := open(path, regularFileReadFlags, 0)
 	if errors.Is(err, fs.ErrNotExist) {
 		return RegularFileAbsent, nil, nil
 	}
 	if err != nil {
-		if openRefusedNonRegular(path, err) {
+		if openRefusedNonRegular(path, err, stat) {
 			return RegularFileNotRegular, nil, nil
 		}
 		return RegularFileAbsent, nil, err

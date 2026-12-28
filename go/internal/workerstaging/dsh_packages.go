@@ -12,7 +12,8 @@ import (
 type dshPackages struct {
 	source      *core.ConfinedDir
 	destination stagedDshSDK
-	staged      map[string]string // destination package to source package
+	roots       []dshModuleRoot
+	staged      map[string]bool // installed source paths
 }
 
 func (p dshPackages) stageBundles(sdkSource string) error {
@@ -30,7 +31,7 @@ func (p dshPackages) stageBundles(sdkSource string) error {
 		return err
 	}
 	for _, name := range manifest.Dsh.Profile.Bundles {
-		if err := p.stageInsert(name, sdkSource); err != nil {
+		if err := p.stageInsert(name); err != nil {
 			return err
 		}
 	}
@@ -41,21 +42,24 @@ type dshModuleRoot struct {
 	source, target string
 }
 
-// Search from the originating patch up to the profile boundary. The two
-// patches share one SDK module directory after composition.
-func (p dshPackages) stageInsert(name, dir string) error {
+// DSH resolves bare names from one SDK base, even for home inserts. Mirror
+// the ancestor hierarchy so each package can find its own dependency versions.
+func dshModuleRoots(source, target string) []dshModuleRoot {
+	var roots []dshModuleRoot
+	for {
+		roots = append(roots, dshModuleRoot{filepath.Join(source, "node_modules"), filepath.Join(target, "node_modules")})
+		if source == "." {
+			return roots
+		}
+		source, target = filepath.Dir(source), filepath.Dir(target)
+	}
+}
+
+func (p dshPackages) stageInsert(name string) error {
 	if strings.HasPrefix(name, "node:") {
 		return nil
 	}
-	var roots []dshModuleRoot
-	for {
-		roots = append(roots, dshModuleRoot{filepath.Join(dir, "node_modules"), "node_modules"})
-		if dir == "." {
-			break
-		}
-		dir = filepath.Dir(dir)
-	}
-	return p.stage(name, roots, true)
+	return p.stage(name, p.roots, true)
 }
 
 // Search the declaring package's node_modules first, then each enclosing
@@ -81,7 +85,7 @@ func (p dshPackages) stage(name string, roots []dshModuleRoot, allowSubpath bool
 	for i, root := range roots {
 		path := filepath.Join(root.source, name)
 		target := filepath.Join(root.target, name)
-		if p.staged[target] == path {
+		if p.staged[path] {
 			return nil
 		}
 		dir, err := p.source.OpenDir(path)
@@ -93,11 +97,7 @@ func (p dshPackages) stage(name string, roots []dshModuleRoot, allowSubpath bool
 		}
 		manifest, err := dir.ReadBytes("package.json")
 		if err == nil && manifest != nil {
-			if previous := p.staged[target]; previous != "" {
-				err = fmt.Errorf("DSH packages %s and %s both require %s in the staged SDK", previous, path, target)
-			} else {
-				err = copyDshPackage(dir, p.destination, target)
-			}
+			err = copyDshPackage(dir, p.destination.stage, target)
 		}
 		dir.Close() //nolint:errcheck // read-only handle
 		if err != nil {
@@ -112,7 +112,7 @@ func (p dshPackages) stage(name string, roots []dshModuleRoot, allowSubpath bool
 		if err := json.Unmarshal(manifest, &pkg); err != nil {
 			return fmt.Errorf("read %s/package.json: %w", path, err)
 		}
-		p.staged[target] = path
+		p.staged[path] = true
 		nested := dshModuleRoot{filepath.Join(path, "node_modules"), filepath.Join(target, "node_modules")}
 		search := append([]dshModuleRoot{nested}, roots[i:]...)
 		for _, deps := range []map[string]json.RawMessage{pkg.Dependencies, pkg.PeerDependencies, pkg.OptionalDependencies} {
@@ -127,12 +127,12 @@ func (p dshPackages) stage(name string, roots []dshModuleRoot, allowSubpath bool
 	return nil // DSH handles packages that aren't installed locally.
 }
 
-func copyDshPackage(source *core.ConfinedDir, destination stagedDshSDK, path string) error {
+func copyDshPackage(source, destination *core.ConfinedDir, path string) error {
 	entries, err := source.Entries()
 	if err != nil {
 		return err
 	}
-	out, err := destination.stage.CreateDirAll(filepath.Join(destination.path, path))
+	out, err := destination.CreateDirAll(path)
 	if err != nil {
 		return err
 	}

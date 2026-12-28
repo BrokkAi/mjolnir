@@ -3409,7 +3409,7 @@ func validateDshProfilePatch(home, name string) (Refusal, bool) {
 		return unreadable(err)
 	}
 	defer root.Close() //nolint:errcheck // read-only handle
-	kind, text, err := readDshPatch(root, name)
+	kind, text, err := ReadDshPatch(root, name)
 	if err != nil {
 		return unreadable(err)
 	}

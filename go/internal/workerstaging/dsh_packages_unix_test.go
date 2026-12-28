@@ -37,3 +37,50 @@ func TestDshPackageStagesPrivateExecutableHelpers(t *testing.T) {
 		}
 	}
 }
+
+func TestDshPatchSymlinksAtReadinessAndStaging(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	for _, patch := range []string{core.DshSdkPatchFile, core.DshHomePatchFile} {
+		t.Run(patch, func(t *testing.T) {
+			home := t.TempDir()
+			profile := core.NewHarnessProfile(core.HarnessKindDsh, home)
+			profile.Environment = core.EnvironmentFromMap(map[string]string{"DEEPSEEK_API_KEY": "sk-dummy"})
+			site := core.ProfileOnlySite(core.ThisMachineOS())
+			link := filepath.Join(home, patch)
+			const script = "export default 42"
+			writeFixture(t, filepath.Join(filepath.Dir(link), "mine.mjs"), []byte(script))
+			target := "shared.yml"
+			if patch == core.DshSdkPatchFile {
+				target = "../../shared.yml"
+			}
+			writeFixture(t, filepath.Join(home, "shared.yml"), []byte("- insert: [{id: mine, name: ./mine.mjs}]"))
+			if err := os.Symlink(target, link); err != nil {
+				t.Fatal(err)
+			}
+			if err := profile.EnsureReadyAt("dsh", site); err != nil {
+				t.Error(err)
+			}
+			sdk, err := stageDshPackageFixture(t, home)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := readFixture(t, filepath.Join(sdk, "mj-plugins", filepath.Dir(patch), "mine.mjs")); got != script {
+				t.Errorf("plugin = %q", got)
+			}
+			if err := os.Remove(link); err != nil {
+				t.Fatal(err)
+			}
+			outside := filepath.Join(t.TempDir(), "outside.yml")
+			writeFixture(t, outside, []byte("[]"))
+			if err := os.Symlink(outside, link); err != nil {
+				t.Fatal(err)
+			}
+			if err := profile.EnsureReadyAt("dsh", site); err == nil {
+				t.Error("readiness accepted external patch")
+			}
+			if _, err := stageDshPackageFixture(t, home); err == nil {
+				t.Error("staging accepted external patch")
+			}
+		})
+	}
+}

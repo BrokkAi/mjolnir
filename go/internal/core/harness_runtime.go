@@ -668,7 +668,7 @@ func dshSdkPatchPlace(home string) string {
 	if _, err := root.Stat(earlier); errors.Is(err, fs.ErrNotExist) {
 		return own
 	}
-	kind, text, err := readDshPatch(root, own)
+	kind, text, err := ReadDshPatch(root, own)
 	if err != nil || kind == RegularFileNotRegular {
 		return own
 	}
@@ -680,24 +680,10 @@ func dshSdkPatchPlace(home string) string {
 	return earlier
 }
 
-// Keep both selection and validation inside the profile home, including
-// when a directory on the way to the patch is a symbolic link.
-func readDshPatch(root *os.Root, name string) (RegularFileKind, []byte, error) {
-	info, err := root.Stat(name)
-	if errors.Is(err, fs.ErrNotExist) {
-		return RegularFileAbsent, nil, nil
-	}
-	if err != nil {
-		return RegularFileAbsent, nil, err
-	}
-	if !info.Mode().IsRegular() { // Opening a FIFO would wait for a writer.
-		return RegularFileNotRegular, nil, nil
-	}
-	text, err := root.ReadFile(name)
-	if errors.Is(err, fs.ErrNotExist) {
-		return RegularFileAbsent, nil, nil
-	}
-	return RegularFileBytes, text, err
+// ReadDshPatch follows relative links within the profile and checks the opened
+// file before reading so a concurrent replacement cannot substitute a FIFO.
+func ReadDshPatch(root *os.Root, name string) (RegularFileKind, []byte, error) {
+	return readRegularFile(name, root.OpenFile, root.Stat)
 }
 
 var errDshPatchNotAList = errors.New("not one YAML list of mappings")

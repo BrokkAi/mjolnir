@@ -4,7 +4,6 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
-	"strings"
 	"testing"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
@@ -129,20 +128,39 @@ func TestDshProfileTakesPackagesFromTheSelectedLegacySDK(t *testing.T) {
 	}
 }
 
-func TestDshProfileResolvesPackagesBesideEachPatchAndItsAncestors(t *testing.T) {
+func TestDshHomeInsertPrefersSDKPackage(t *testing.T) {
 	home := t.TempDir()
 	writeFixture(t, filepath.Join(home, core.DshHomePatchFile), []byte("- insert: [{name: personal}]"))
-	writeFixture(t, filepath.Join(home, core.DshSdkPatchFile), []byte("- insert: [{name: shared}]"))
-	writeFixture(t, filepath.Join(home, "profiles/sdk/package.json"), []byte(`{"dsh":{"profile":{"bundles":["bundle"]}}}`))
-	// The SDK's unrelated copy of personal must not shadow the home insert.
-	writeFixture(t, filepath.Join(home, "profiles/sdk/node_modules/personal/package.json"), []byte(`{"version":"wrong"}`))
+	const pkg = "node_modules/personal/package.json"
+	const selected = `{"version":"2"}`
+	writeFixture(t, filepath.Join(home, pkg), []byte(`{"version":"1"}`))
+	writeFixture(t, filepath.Join(home, core.DshSdkDirectory, pkg), []byte(selected))
+	sdk, err := stageDshPackageFixture(t, home)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := readFixture(t, filepath.Join(sdk, pkg)); got != selected {
+		t.Errorf("SDK package = %q", got)
+	}
+	if _, err := os.Stat(filepath.Join(sdk, "../..", pkg)); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("expected shadowed package absent, stat error %v", err)
+	}
+}
+
+func TestDshProfilePreservesPackageResolutionHierarchy(t *testing.T) {
+	home := t.TempDir()
+	writeFixture(t, filepath.Join(home, core.DshHomePatchFile), []byte("- insert: [{name: personal}]"))
+	writeFixture(t, filepath.Join(home, core.DshSdkPatchFile), []byte("- insert: [{name: shared}, {name: middle}]"))
 	files := map[string]string{
-		"node_modules/personal/package.json":                  `{"dependencies":{"lib":"1","shared-dep":"*"}}`,
-		"node_modules/personal/node_modules/lib/package.json": `{"version":"1"}`,
-		"node_modules/shared-dep/package.json":                `{"version":"2"}`,
-		"profiles/node_modules/shared/package.json":           `{"dependencies":{"shared-dep":"*"}}`,
-		"node_modules/bundle/package.json":                    `{"dsh":{"bundle":{"patch":"layer.yml"}}}`,
-		"node_modules/bundle/layer.yml":                       "[]",
+		"profiles/sdk/package.json":                                  `{"dsh":{"profile":{"bundles":["bundle"]}}}`,
+		"profiles/sdk/node_modules/shared/package.json":              `{"dependencies":{"lib":"2"}}`,
+		"profiles/sdk/node_modules/lib/package.json":                 `{"version":"2"}`,
+		"profiles/node_modules/middle/package.json":                  `{"dependencies":{"lib":"3"}}`,
+		"profiles/node_modules/middle/node_modules/lib/package.json": `{"version":"3"}`,
+		"node_modules/personal/package.json":                         `{"dependencies":{"lib":"1"}}`,
+		"node_modules/lib/package.json":                              `{"version":"1"}`,
+		"node_modules/bundle/package.json":                           `{"dsh":{"bundle":{"patch":"layer.yml"}}}`,
+		"node_modules/bundle/layer.yml":                              "[]",
 	}
 	for path, content := range files {
 		writeFixture(t, filepath.Join(home, path), []byte(content))
@@ -152,8 +170,23 @@ func TestDshProfileResolvesPackagesBesideEachPatchAndItsAncestors(t *testing.T) 
 		t.Fatal(err)
 	}
 	for path, want := range files {
-		if got := readFixture(t, filepath.Join(sdk, strings.TrimPrefix(path, "profiles/"))); got != want {
+		if got := readFixture(t, filepath.Join(sdk, "../..", path)); got != want {
 			t.Errorf("staged %s = %q, want %q", path, got, want)
 		}
+	}
+}
+
+func TestDshLegacySDKResolvesOuterPackage(t *testing.T) {
+	home := t.TempDir()
+	writeFixture(t, filepath.Join(home, core.DshHomeDirectory, core.DshSdkPatchFile), []byte("- insert: [{name: outer}]"))
+	const pkg = "node_modules/outer/package.json"
+	const manifest = `{"name":"outer"}`
+	writeFixture(t, filepath.Join(home, pkg), []byte(manifest))
+	sdk, err := stageDshPackageFixture(t, home)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := readFixture(t, filepath.Join(sdk, "../../..", pkg)); got != manifest {
+		t.Errorf("outer package = %q", got)
 	}
 }
