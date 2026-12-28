@@ -225,7 +225,11 @@ func TestBedrockTakesTheHostsAWSIdentityOnlyWhenTheProfileNamesNone(t *testing.T
 	// Static keys in the profile outrank the host's profile as well.
 	keyed := claudeTestBedrock()
 	keyed["AWS_BEARER_TOKEN_BEDROCK"] = "profile-token"
-	if _, ok := claudeInheritedEnvironment(host, keyed)["AWS_PROFILE"]; ok {
+	inherited = claudeInheritedEnvironment(host, keyed)
+	if inherited["AWS_REGION"] != "us-west-2" {
+		t.Fatal("keyed profile lost its region")
+	}
+	if _, ok := inherited["AWS_PROFILE"]; ok {
 		t.Fatal("AWS_PROFILE was mixed into a keyed profile")
 	}
 
@@ -484,5 +488,137 @@ func TestAProfileCannotReplaceThePinnedCLIOrDropItsNodeFromPath(t *testing.T) {
 	}
 	if environment["ANTHROPIC_API_KEY"] != "profile-key" {
 		t.Fatalf("ANTHROPIC_API_KEY %q", environment["ANTHROPIC_API_KEY"])
+	}
+}
+
+func TestClaudeCompactionAWSForwarding(t *testing.T) {
+	home := t.TempDir()
+	cache := filepath.Join(home, ".aws", "sso", "cache")
+	if err := os.MkdirAll(cache, 0700); err != nil {
+		t.Fatal(err)
+	}
+	file := filepath.Join(home, ".aws", "credentials")
+	if err := os.WriteFile(file, []byte("[default]\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	const bedrock = "AWS_BEARER_TOKEN_BEDROCK"
+	const platform = "ANTHROPIC_AWS_API_KEY"
+	host := map[string]string{"HOME": home, bedrock: "bedrock", platform: "platform", "AWS_ACCESS_KEY_ID": "host"}
+	backend := newClaudePrintCompactionBackend(context.Background(), "", host, nil, nil, nil, "")
+	const credentials = "AWS_SHARED_CREDENTIALS_FILE"
+	bedrockIdentity := map[string]string{credentials: file, bedrock: "bedrock", "AWS_ACCESS_KEY_ID": "host"}
+	platformIdentity := map[string]string{credentials: file, platform: "platform", "AWS_ACCESS_KEY_ID": "host"}
+	filesOnly := map[string]string{credentials: file}
+	const usePlatform, workspace = "CLAUDE_CODE_USE_ANTHROPIC_AWS", "ANTHROPIC_AWS_WORKSPACE_ID"
+	for _, tc := range []struct {
+		name      string
+		env, want map[string]string
+		sso       bool
+	}{
+		{"Bedrock", map[string]string{"CLAUDE_CODE_USE_BEDROCK": "1"}, bedrockIdentity, true},
+		{"Mantle", map[string]string{"CLAUDE_CODE_USE_MANTLE": "1"}, bedrockIdentity, true},
+		{"Mantle skip", map[string]string{"CLAUDE_CODE_USE_MANTLE": "1", "CLAUDE_CODE_SKIP_MANTLE_AUTH": "1"}, nil, false},
+		{"Anthropic AWS", map[string]string{usePlatform: "1", workspace: "workspace"}, platformIdentity, true},
+		{"missing workspace", map[string]string{usePlatform: "1"}, nil, false},
+		{"platform key", map[string]string{usePlatform: "1", workspace: "workspace", platform: "key"}, filesOnly, false},
+		{"partial credential", map[string]string{usePlatform: "1", workspace: "workspace", "AWS_ACCESS_KEY_ID": "id"}, filesOnly, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := claudeInheritedEnvironment(backend.host, tc.env); !maps.Equal(got, tc.want) {
+				t.Errorf("inherited %v, want %v", got, tc.want)
+			}
+			if _, sso := claudeSSOCacheSource(backend.host, tc.env); sso != tc.sso {
+				t.Errorf("SSO = %v, want %v", sso, tc.sso)
+			}
+		})
+	}
+}
+
+func TestClaudeCompactionAWSRequiresWorkspace(t *testing.T) {
+	for _, key := range []string{"ANTHROPIC_AWS_API_KEY", "CLAUDE_CODE_SKIP_ANTHROPIC_AWS_AUTH"} {
+		env := map[string]string{"CLAUDE_CODE_USE_ANTHROPIC_AWS": "1", key: "1"}
+		if _, err := claudePrepareAuth(t.Context(), &core.HarnessProfile{}, env); err == nil || !strings.Contains(err.Error(), "ANTHROPIC_AWS_WORKSPACE_ID") {
+			t.Errorf("%s without workspace: %v", key, err)
+		}
+		env["ANTHROPIC_AWS_WORKSPACE_ID"] = "workspace"
+		if _, err := claudePrepareAuth(t.Context(), &core.HarnessProfile{}, env); err != nil {
+			t.Error(err)
+		}
+	}
+}
+
+func TestClaudeCompactionAWSOwnFilesKeepSSOCache(t *testing.T) {
+	home := t.TempDir()
+	cache := filepath.Join(home, ".aws", "sso", "cache")
+	if err := os.MkdirAll(cache, 0700); err != nil {
+		t.Fatal(err)
+	}
+	for file, contents := range map[string]string{
+		"config":               "[default]\n",
+		"custom-credentials":   "[team]\naws_access_key_id = team-id\naws_secret_access_key = team-secret\n",
+		"sso/cache/token.json": "{}",
+	} {
+		if err := os.WriteFile(filepath.Join(home, ".aws", file), []byte(contents), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	const config, credentials = "AWS_CONFIG_FILE", "AWS_SHARED_CREDENTIALS_FILE"
+	host := map[string]string{
+		"HOME": home, credentials: filepath.Join(home, ".aws", "custom-credentials"),
+		"AWS_PROFILE": "host", "AWS_ACCESS_KEY_ID": "host", "AWS_SECRET_ACCESS_KEY": "secret",
+		"AWS_BEARER_TOKEN_BEDROCK": "bearer", "ANTHROPIC_AWS_API_KEY": "key",
+	}
+	configPath := filepath.Join(home, ".aws", "config")
+	bothFiles := map[string]string{config: configPath, credentials: host[credentials]}
+	withIdentity := maps.Clone(bothFiles)
+	for _, key := range []string{"AWS_PROFILE", "AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_BEARER_TOKEN_BEDROCK"} {
+		withIdentity[key] = host[key]
+	}
+	const metadata, bedrock = "AWS_EC2_METADATA_DISABLED", "CLAUDE_CODE_USE_BEDROCK"
+	for _, tc := range []struct {
+		name      string
+		env, want map[string]string
+		sso       bool
+	}{
+		{"default", map[string]string{bedrock: "1"}, withIdentity, true},
+		{"complete key pair", map[string]string{bedrock: "1", "AWS_ACCESS_KEY_ID": "id", "AWS_SECRET_ACCESS_KEY": "secret"}, bothFiles, false},
+		{"config", map[string]string{"CLAUDE_CODE_USE_ANTHROPIC_AWS": "1", "ANTHROPIC_AWS_WORKSPACE_ID": "workspace", config: "custom"}, map[string]string{credentials: host[credentials]}, true},
+		{"credentials", map[string]string{"CLAUDE_CODE_USE_BEDROCK": "1", "AWS_PROFILE": "sso", credentials: "custom"}, map[string]string{config: configPath}, true},
+		{"both", map[string]string{"CLAUDE_CODE_USE_MANTLE": "1", config: "custom", credentials: "custom-creds"}, nil, true},
+		{"profile with cleared token", map[string]string{bedrock: "1", "AWS_PROFILE": "team", "AWS_SESSION_TOKEN": ""}, bothFiles, true},
+		{"profile with session token", map[string]string{bedrock: "1", "AWS_PROFILE": "team", "AWS_SESSION_TOKEN": "token"}, bothFiles, false},
+		{"cleared key", map[string]string{bedrock: "1", "AWS_BEARER_TOKEN_BEDROCK": ""}, bothFiles, true},
+		{"blank access key", map[string]string{bedrock: "1", "AWS_ACCESS_KEY_ID": " \t"}, bothFiles, true},
+		{"metadata only", map[string]string{bedrock: "1", metadata: "false"}, withIdentity, true},
+		{"metadata and empty profile", map[string]string{bedrock: "1", metadata: "false", "AWS_PROFILE": ""}, bothFiles, true},
+		{"metadata and role only", map[string]string{bedrock: "1", metadata: "false", "AWS_ROLE_ARN": "role"}, bothFiles, true},
+		{"metadata and profile", map[string]string{bedrock: "1", metadata: "false", "AWS_PROFILE": "sso"}, bothFiles, true},
+		{"metadata and default profile", map[string]string{bedrock: "1", metadata: "false", "AWS_DEFAULT_PROFILE": "sso"}, bothFiles, true},
+		{"metadata and profile with key", map[string]string{bedrock: "1", metadata: "false", "AWS_PROFILE": "team", "AWS_BEARER_TOKEN_BEDROCK": "key"}, bothFiles, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			env := tc.env
+			if got := claudeCloudEnvironment(host, env); !maps.Equal(got, tc.want) {
+				t.Errorf("inherited %v, want %v", got, tc.want)
+			}
+			source, ok := claudeSSOCacheSource(host, env)
+			if !tc.sso {
+				if ok || source != "" {
+					t.Fatalf("unexpected host SSO cache %q", source)
+				}
+				return
+			}
+			if !ok || source != cache {
+				t.Fatalf("SSO source = %q, %v, want %q", source, ok, cache)
+			}
+			sandbox, err := claudeStageSandbox(claudeAuthEnvironment, source)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer sandbox.remove()
+			if _, err := os.Stat(filepath.Join(sandbox.directory("home"), ".aws/sso/cache/token.json")); err != nil {
+				t.Fatal(err)
+			}
+		})
 	}
 }

@@ -138,6 +138,13 @@ func drainProxyStderr(ctx context.Context, errors targets.ProxyReader, purpose s
 	}
 }
 
+// AdoptionWait distinguishes a worker waiting for idle from a daemon
+// admission wait. Only the former can offer worker destroy advice.
+type AdoptionWait struct {
+	Blockers   []l10n.Message
+	WorkerIdle bool
+}
+
 // RelayClient is the controller-side connection to the durable ACP relay
 // protocol.
 //
@@ -163,7 +170,7 @@ type RelayClient struct {
 	// Close closes the pipes, which ends them, and waits for them.
 	inflight             sync.WaitGroup
 	requestTimeout       time.Duration
-	adoptionWaitProgress *async.WatchSender[*[]l10n.Message]
+	adoptionWaitProgress *async.WatchSender[AdoptionWait]
 	// abandoned is why this connection can no longer be used, once a call
 	// gave up on a reply that is still in flight. See RelayClient.exchange.
 	abandoned       *string

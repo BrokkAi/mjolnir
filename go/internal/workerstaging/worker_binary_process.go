@@ -734,11 +734,6 @@ func StartWorkerDurablyWithAwsProfile(ctx context.Context, owner *store.WorkerPe
 	if effect != core.WorkerRestartMachineEffectStartWorker {
 		return errors.New("worker replacement has already launched")
 	}
-	if stagedAwsProfile != nil {
-		if err := store.RecordWorkerRestartAwsProfile(ctx, id, owner.BootID(), *stagedAwsProfile); err != nil {
-			return err
-		}
-	}
 	if settings == nil {
 		return errors.New("worker launch settings are missing")
 	}
@@ -758,6 +753,19 @@ func StartWorkerDurablyWithAwsProfile(ctx context.Context, owner *store.WorkerPe
 		return err
 	}
 	if record.OperationID != owner.BootID() || record.State != worker.LaunchPending {
+		// A retry of an already pending boot uses the settings in its fence.
+		// Only bind a new AWS selection when publishing new settings.
+		var launch struct {
+			Harness     core.HarnessKind  `json:"harness"`
+			Environment map[string]string `json:"environment"`
+		}
+		if err := json.Unmarshal(settings, &launch); err != nil {
+			return fmt.Errorf("decode worker launch settings for AWS selection: %w", err)
+		}
+		provider := core.LaunchedAwsProvider(launch.Harness, launch.Environment, locator.HostOS())
+		if err := store.RecordWorkerRestartAWS(ctx, id, owner.BootID(), stagedAwsProfile, provider); err != nil {
+			return err
+		}
 		result, publishErr := PublishLaunchFence(ctx, owner, executor, locator, workerRoot, executable, record, owner.BootID(), core.WorkerBuildID(), settings)
 		if publishErr != nil {
 			// The target may have committed before the acknowledgement was lost.

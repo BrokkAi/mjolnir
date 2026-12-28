@@ -522,7 +522,7 @@ func (c *RelayClient) exchange(ctx context.Context, envelope *core.RelayRequestE
 
 // runExchange is the body of an exchange: write the frame, then read frames
 // until the reply that belongs to the request.
-func runExchange(ctx context.Context, input io.Writer, output *bufio.Reader, frame []byte, envelope *core.RelayRequestEnvelope, operation string, timeout *time.Duration, kind ExchangeKind, sessionID string, warningAfter time.Duration, hasWarning bool, action string, hasAction bool, started time.Time, progress *async.WatchSender[*[]l10n.Message]) (string, error) {
+func runExchange(ctx context.Context, input io.Writer, output *bufio.Reader, frame []byte, envelope *core.RelayRequestEnvelope, operation string, timeout *time.Duration, kind ExchangeKind, sessionID string, warningAfter time.Duration, hasWarning bool, action string, hasAction bool, started time.Time, progress *async.WatchSender[AdoptionWait]) (string, error) {
 	if _, err := input.Write(frame); err != nil {
 		return "", fmt.Errorf("write relay %s request: %w", operation, RelayTransportDeadFromIO(err, kind))
 	}
@@ -574,7 +574,7 @@ func runExchange(ctx context.Context, input io.Writer, output *bufio.Reader, fra
 							blockers[i] = l10n.Msg("%s", b)
 						}
 					}
-					progress.SendReplace(&blockers)
+					progress.SendReplace(AdoptionWait{Blockers: blockers, WorkerIdle: true})
 				}
 				continue
 			}
