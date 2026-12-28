@@ -77,6 +77,8 @@ const mainWal = "mj.sqlite3-wal"
 
 const mainShm = "mj.sqlite3-shm"
 
+var reservedDataNames = append([]string{mainDb, mainWal, mainShm}, forbiddenDataNames...)
+
 const wikiDb = "index.db"
 
 const wikiWal = "index.db-wal"
@@ -261,7 +263,7 @@ func publishableNames(raw string, skip func(string) bool) ([]string, error) {
 }
 
 func skippedDataName(name string) bool {
-	return name == mainDb || name == mainWal || name == mainShm || slices.Contains(forbiddenDataNames, name)
+	return slices.Contains(reservedDataNames, name)
 }
 
 func skippedConfigName(name string) bool {
@@ -1023,14 +1025,19 @@ func (r *receiver) hello(ctx context.Context, hello Hello) (reply, error) {
 	config := r.config
 	stage := r.stage
 	type inspected struct {
-		status  DestinationStatus
-		wiki    SessionWikiStatus
-		staged  [3]uint64
-		stageID *string
-		err     error
+		sharedRoots bool
+		status      DestinationStatus
+		wiki        SessionWikiStatus
+		staged      [3]uint64
+		stageID     *string
+		err         error
 	}
 	joined, joinErr := core.SpawnBlockingIn(ctx, func() inspected {
 		status, err := destinationStatus(config, &stage)
+		if err != nil {
+			return inspected{err: err}
+		}
+		shared, err := sharedMigrationRoot(config.DataDir, config.ConfigDir)
 		if err != nil {
 			return inspected{err: err}
 		}
@@ -1054,7 +1061,7 @@ func (r *receiver) hello(ctx context.Context, hello Hello) (reply, error) {
 		if hasID {
 			stageID = &id
 		}
-		return inspected{status: status, wiki: wiki, staged: [3]uint64{data, configBytes, wikiBytes}, stageID: stageID}
+		return inspected{sharedRoots: shared, status: status, wiki: wiki, staged: [3]uint64{data, configBytes, wikiBytes}, stageID: stageID}
 	}).Join(ctx)
 	if joinErr != nil {
 		return nil, fmt.Errorf("join destination inspection: %w", joinErr)
@@ -1090,6 +1097,7 @@ func (r *receiver) hello(ctx context.Context, hello Hello) (reply, error) {
 		return &bytesFree
 	}
 	helloAck := &HelloAck{
+		SharedRoots:               joined.sharedRoots,
 		StageID:                   joined.stageID,
 		MjVersion:                 core.PackageVersion,
 		SchemaVersion:             store.StoreSchemaVersion,
@@ -1588,6 +1596,43 @@ func (r *receiver) commit(ctx context.Context, request CommitPublication) (Commi
 	return CommitPublicationAckActivated{Summary: summary, DaemonStarted: daemonStarted}, nil
 }
 
+func claimDestinationName(dir, name string) error {
+	f, err := os.OpenFile(filepath.Join(dir, name), os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
+	if err != nil {
+		return err
+	}
+	return f.Close()
+}
+
+// Let the destination filesystem decide which spellings name the same entry.
+func checkSharedDestinationNameCollisions(probeParent string, reserved, dataNames, configNames []string, claim func(dir, name string) error) (failure error) {
+	dir, err := os.MkdirTemp(probeParent, ".name-check-*")
+	if err != nil {
+		return err
+	}
+	defer func() {
+		if err := os.RemoveAll(dir); err != nil {
+			failure = errors.Join(failure, err)
+		}
+	}()
+	for i, names := range [][]string{reserved, dataNames, configNames} {
+		for _, name := range names {
+			if i != 0 && skippedDataName(name) {
+				err = fs.ErrExist
+			} else {
+				err = claim(dir, name)
+			}
+			if errors.Is(err, fs.ErrExist) {
+				return fmt.Errorf("migration entries conflict at %q; choose separate destination directories", name)
+			}
+			if err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
 // Every step before the unfence commit runs while B's store is absent or
 // fenced, under B's start lock and controller lock, so no client can start a
 // daemon on a partial store. The last step is the commit.
@@ -1712,6 +1757,38 @@ func publish(config *ReceiverConfig, stage *stage, request *CommitPublication) (
 			return published{startLock: startLock, summary: summary}, nil
 		}
 	}
+	shared, err := sharedMigrationRoot(config.DataDir, config.ConfigDir)
+	if err != nil {
+		return published{}, err
+	}
+	dataNames, err := publishableNames(rawData, skippedDataName)
+	if err != nil {
+		return published{}, err
+	}
+	configNames, err := publishableNames(rawConfig, skippedConfigName)
+	if err != nil {
+		return published{}, err
+	}
+	if shared {
+		// Reserve generated outputs as well as both incoming trees before
+		// placing anything. A name alone does not identify its source.
+		reserved := append([]string{filepath.Base(layout.ConfigTOML())}, reservedDataNames...)
+		if request.MigrateSessionwiki {
+			db := config.SessionwikiDb
+			same, err := sharedMigrationRoot(config.DataDir, filepath.Dir(db))
+			if err != nil {
+				return published{}, err
+			}
+			if same {
+				for _, path := range append(sessionwikiSidecarPaths(db), db, sessionwikiPendingPath(db)) {
+					reserved = append(reserved, filepath.Base(path))
+				}
+			}
+		}
+		if err := checkSharedDestinationNameCollisions(stage.root, reserved, dataNames, configNames, claimDestinationName); err != nil {
+			return published{}, err
+		}
+	}
 	if !resuming {
 		// Nothing this migration will create may already exist: it creates
 		// entries atomically and never merges into or replaces user data.
@@ -1742,10 +1819,6 @@ func publish(config *ReceiverConfig, stage *stage, request *CommitPublication) (
 				return published{}, fmt.Errorf("destination path already exists: %s", path)
 			}
 		}
-		dataNames, err := publishableNames(rawData, skippedDataName)
-		if err != nil {
-			return published{}, err
-		}
 		for _, name := range dataNames {
 			path := core.PathPush(config.DataDir, name)
 			exists, err := fsopsExists(path)
@@ -1755,10 +1828,6 @@ func publish(config *ReceiverConfig, stage *stage, request *CommitPublication) (
 			if exists {
 				return published{}, fmt.Errorf("destination path already exists: %s; remove it or choose --dest-instance", path)
 			}
-		}
-		configNames, err := publishableNames(rawConfig, skippedConfigName)
-		if err != nil {
-			return published{}, err
 		}
 		for _, name := range configNames {
 			path := core.PathPush(config.ConfigDir, name)
@@ -1803,6 +1872,7 @@ func publish(config *ReceiverConfig, stage *stage, request *CommitPublication) (
 
 	// 5. The configuration, from the immutable raw copy, so it can repeat.
 	rewrittenConfig := filepath.Join(stage.rewritten(), "config.toml")
+	request.ConfigRewriteSpec.configAlias = request.RewriteSpec.ConfigAlias()
 	mapping, err := RewriteStagedConfigAndFiles(filepath.Join(rawConfig, "config.toml"), rewrittenConfig, &request.ConfigRewriteSpec)
 	if err != nil {
 		return published{}, fmt.Errorf("rewrite the staged configuration: %w", err)
@@ -1889,20 +1959,12 @@ func publish(config *ReceiverConfig, stage *stage, request *CommitPublication) (
 	if err := createDirectories(config.ConfigDir); err != nil {
 		return published{}, err
 	}
-	configNames, err := publishableNames(rawConfig, skippedConfigName)
-	if err != nil {
-		return published{}, err
-	}
 	for _, name := range configNames {
 		if err := installEntry(stage, &record, ownedConfig, name, core.PathPush(rawConfig, name), core.PathPush(config.ConfigDir, name), publishModeCopy); err != nil {
 			return published{}, err
 		}
 	}
 	publishedData := 0
-	dataNames, err := publishableNames(rawData, skippedDataName)
-	if err != nil {
-		return published{}, err
-	}
 	for _, name := range dataNames {
 		if err := installEntry(stage, &record, ownedData, name, core.PathPush(rawData, name), core.PathPush(config.DataDir, name), publishModeMove); err != nil {
 			return published{}, err

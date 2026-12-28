@@ -10994,6 +10994,11 @@
         "internal/tui/dialogs_render.go"
       ]
     },
+    "In [profiles.%[1]s.environment], match the capitalization of %[2]s so the harness can read it": {
+      "in": [
+        "internal/core/config_harness.go"
+      ]
+    },
     "In [profiles.%[1]s.environment], rename %[2]s to %[3]s so the harness can read it": {
       "in": [
         "internal/core/config_harness.go"
@@ -20457,6 +20462,16 @@
         "internal/server/server_api_subagents.go"
       ]
     },
+    "The provider's `env_key` in %[1]s names a GitHub token that Mjolnir never gives to a harness. Choose another variable name in %[1]s and supply the provider's own key under that name in [profiles.%[2]s.environment]": {
+      "in": [
+        "internal/core/config_harness.go"
+      ]
+    },
+    "The provider's `env_key` in %[1]s names a GitHub token, but this session withholds GitHub credentials. Choose another variable name in %[1]s and supply the provider's own key under that name in [profiles.%[2]s.environment]": {
+      "in": [
+        "internal/core/config_harness.go"
+      ]
+    },
     "The push URL of Git remote %s is not a network URL. Git takes push URLs from remote.%s.pushurl, or from remote.%s.url when there are none, and url.<base>.insteadOf and url.<base>.pushInsteadOf rules can rewrite them. `git remote -v` shows the URLs Git uses, and `git config --show-origin --get-regexp url` lists these settings and the file that sets each one. Change the one that gives this URL, or choose another push remote.": {
       "in": [
         "internal/core/local_git.go"
@@ -20800,6 +20815,11 @@
     "The unsent text is in the session composer; open the session to retry.": {
       "in": [
         "internal/cli/dashboard_startup_prompts.go"
+      ]
+    },
+    "The variable named by `env_key` in %[1]s has no value. Export it and run `%[3]s`, or supply it under [profiles.%[2]s.environment] using `from_secret` and secrets.toml": {
+      "in": [
+        "internal/core/config_harness.go"
       ]
     },
     "The worker had not accepted its launch, so Mjolnir started it again.": {
@@ -23340,6 +23360,16 @@
         "internal/controller/controller.go"
       ]
     },
+    "a `from_env` reference in `environment` names a variable with no value where Mjolnir starts. Check the name, set the variable and run `%s`": {
+      "in": [
+        "internal/core/config_secrets.go"
+      ]
+    },
+    "a `from_secret` reference in `environment` names a secret that secrets.toml does not supply. Run `%s` to see why": {
+      "in": [
+        "internal/core/config_secrets.go"
+      ]
+    },
     "a borrowed container must be upgraded through its owning session": {
       "in": [
         "internal/targets/targets_container_upgrade.go"
@@ -23687,6 +23717,16 @@
     "already queued event %s for session %s": {
       "in": [
         "internal/cli/api_commands.go"
+      ]
+    },
+    "among the `from_env` entries in `environment` sorted by key, entries %s of %d name variables with no value where Mjolnir starts. Check the names, set the variables and run `%s`": {
+      "in": [
+        "internal/core/config_secrets.go"
+      ]
+    },
+    "among the `from_env` entries in `environment` sorted by key, entry %d of %d names a variable with no value where Mjolnir starts. Check the name, set the variable and run `%s`": {
+      "in": [
+        "internal/core/config_secrets.go"
       ]
     },
     "an EC2 resource allocation needs an instance type, a CPU count and a memory size": {
@@ -28237,6 +28277,7 @@
     },
     "read %s: %s": {
       "in": [
+        "internal/controller/ec2_record.go",
         "internal/core/config_harness.go"
       ]
     },
@@ -30836,6 +30877,11 @@
     "the turn ended as %s": {
       "in": [
         "internal/cli/api_commands.go"
+      ]
+    },
+    "the variable named by `env_key` in %s": {
+      "in": [
+        "internal/core/config_harness.go"
       ]
     },
     "the worker": {

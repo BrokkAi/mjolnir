@@ -260,11 +260,8 @@ func LaunchWorkspacePaths(checkout core.Checkout, bundle *core.ProjectBundle, ba
 func ApplyAwsLaunchEnvironment(environment map[string]string, targetProfileHome string, source *core.AwsCredentialSource, targetOS core.SshHostOs) {
 	core.RemoveEnvironmentForTarget(environment, "AWS_DEFAULT_PROFILE", targetOS)
 	core.SetEnvironmentForTarget(environment, "AWS_PROFILE", source.Environment["AWS_PROFILE"], targetOS)
-	for _, file := range [][2]string{
-		{"AWS_SHARED_CREDENTIALS_FILE", core.AwsCredentialsEmptyCredentialsFile},
-		{"AWS_CONFIG_FILE", core.AwsCredentialsConfigFile},
-	} {
-		core.SetEnvironmentForTarget(environment, file[0], core.Text(core.Join(targetProfileHome, file[1])), targetOS)
+	for key, path := range core.AwsLaunchFiles(targetProfileHome, targetOS) {
+		core.SetEnvironmentForTarget(environment, key, path, targetOS)
 	}
 }
 

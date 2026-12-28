@@ -483,7 +483,7 @@ func TestAwsCredentialsAreWithheldByTheSessionHostsNameRules(t *testing.T) {
 		harness := core.NewHarnessProfile(core.HarnessKindClaude, t.TempDir())
 		harness.Environment = core.EnvironmentFromMap(profile)
 		reason, ok := CredentialsWithheldFor(&harness, SessionHostIsolated, targetOS, target)
-		if _, _, denied := awsSelection(&harness, SessionHostIsolated, targetOS, target, nil, true); ok && !denied {
+		if _, _, denied := awsSelection(&harness, SessionHostIsolated, targetOS, target, nil, core.WorkerAWS{StagedAwsProfile: new("pinned")}); ok && !denied {
 			t.Errorf("a pinned source mints on %v although credentials are withheld: %v", targetOS, reason)
 		}
 		if !ok {
