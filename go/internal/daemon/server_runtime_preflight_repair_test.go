@@ -180,7 +180,9 @@ func TestResumePreflightProbesOnlyChangedPlacement(t *testing.T) {
 	}
 
 	// A container refusal must never enter the container.
-	session.Target = core.TargetLocatorLocalPodman{ContainerID: id, WorkspaceStorage: core.PodmanWorkspaceLocatorContainerLayer{}}
+	name, err := core.ResourceName(id)
+	resumeMust(t, err)
+	session.Target = core.TargetLocatorLocalPodman{ContainerID: name, WorkspaceStorage: core.PodmanWorkspaceLocatorContainerLayer{}}
 	session.TargetTemplateID = "podman"
 	session.ProjectDirectory = nil
 	state.Sessions.Insert(id, session)
@@ -204,8 +206,8 @@ func TestResumePreflightProbesOnlyChangedPlacement(t *testing.T) {
 			profile *string
 			target  string
 		}{{&other, "podman"}, {nil, "local-bare"}} {
-			tui := &repairProbeExecutor{name: id, container: &tc.container, absent: tc.absent}
-			web := &repairProbeExecutor{name: id, container: &tc.container, absent: tc.absent}
+			tui := &repairProbeExecutor{name: name, container: &tc.container, absent: tc.absent}
+			web := &repairProbeExecutor{name: name, container: &tc.container, absent: tc.absent}
 			if checkCrossOS(change.profile, change.target, tui, web) {
 				continue
 			}

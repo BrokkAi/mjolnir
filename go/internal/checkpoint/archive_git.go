@@ -1684,7 +1684,7 @@ type gitHistorySelection struct {
 // from standard input: as arguments they outgrow the 32,767 characters
 // Windows allows a command line (#2296).
 type gitRevisions struct {
-	// tips are `HEAD` and full ref names. A bundle lists them by these names.
+	// tips are object IDs, `HEAD` or full ref names. Bundles require names.
 	tips []string
 	// branchesAndTags adds every local branch and tag to the tips.
 	branchesAndTags bool
@@ -7922,23 +7922,23 @@ func pushRemote(runner GitCommandRunner, repository string) (string, PushBranchE
 	if err != nil {
 		return "", PushBranchErrorFailed{Err: err}
 	}
-	if configured.Status == 0 {
-		name, err := trimOutput(configured.Stdout, "read the configured push remote")
-		if err != nil {
-			return "", PushBranchErrorFailed{Err: err}
-		}
-		if name != "" {
-			return name, nil
-		}
-	}
-	remotes, err := gitText(runner, repository, []string{"remote"})
+	name, err := core.ParseRemoteSetting("remote.pushDefault", (*core.CommandOutput)(&configured))
 	if err != nil {
-		return "", PushBranchErrorFailed{Err: fmt.Errorf("list the repository remotes: %w", err)}
+		return "", PushBranchErrorFailed{Err: err}
 	}
-	for _, remote := range gitLines(remotes) {
-		if strings.TrimSpace(remote) == "origin" {
-			return "origin", nil
-		}
+	if name != nil {
+		return *name, nil
+	}
+	listed, err := gitBytesOwned(runner, repository, []string{"remote"}, "list the repository remotes")
+	if err != nil {
+		return "", PushBranchErrorFailed{Err: err}
+	}
+	remotes, err := core.ParseRemoteNames(string(listed))
+	if err != nil {
+		return "", PushBranchErrorFailed{Err: err}
+	}
+	if slices.Contains(remotes, "origin") {
+		return "origin", nil
 	}
 	return "", PushBranchErrorNoRemote{}
 }
