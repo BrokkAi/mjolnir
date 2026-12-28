@@ -546,15 +546,37 @@ func TestManagedCloneRefusesRewrittenRelocatedOrigin(t *testing.T) {
 
 				_, err := tryCloneWithOrigin(t, source, core.ManagedWorktreeTargetLocal{})
 				refusal, ok := core.RefusalOf(err)
-				if !ok || refusal.Kind() != core.RefusalKindUnusable ||
-					!strings.Contains(refusal.Message(), "rewrites") ||
-					!strings.Contains(refusal.Message(), core.RustDebugString(core.DisplayURL(anchored))) ||
-					!strings.Contains(refusal.Message(), core.RustDebugString(core.DisplayURL(redirect))) {
-					t.Fatalf("expected refusal for Git rewrites from %q to %q, got %v", anchored, redirect, err)
+				if !ok || refusal.Kind() != core.RefusalKindUnusable || !strings.Contains(refusal.Message(), "rewrites") {
+					t.Fatalf("expected actionable refusal for Git URL rewrites, got %v", err)
+				}
+				if strings.Contains(refusal.Message(), source) || strings.Contains(refusal.Message(), redirect) {
+					t.Fatalf("rewrite refusal exposes a path: %q", refusal.Message())
 				}
 			})
 		}
 	}
+
+	t.Run("helperWrappedCredentialRedirect", func(t *testing.T) {
+		globalConfig := filepath.Join(t.TempDir(), "gitconfig")
+		t.Setenv("GIT_CONFIG_GLOBAL", globalConfig)
+		source := CommittedRepository(t)
+		store.TestGit(source, []string{"config", "remote.origin.url", "fetch.git"})
+		destination := "fetch.git"
+		anchored := core.AnchorGitURL(core.ThisMachineOS(), source, destination)
+		config := fmt.Sprintf("[url \"https::https://host/repo?token=secret\"]\n\tinsteadOf = %q\n", anchored)
+		if err := os.WriteFile(globalConfig, []byte(config), 0o600); err != nil {
+			t.Fatal(err)
+		}
+
+		_, err := tryCloneWithOrigin(t, source, core.ManagedWorktreeTargetLocal{})
+		refusal, ok := core.RefusalOf(err)
+		if !ok || refusal.Kind() != core.RefusalKindUnusable || !strings.Contains(refusal.Message(), "rewrites") {
+			t.Fatalf("expected actionable refusal for Git URL rewrites, got %v", err)
+		}
+		if strings.Contains(refusal.Message(), source) || strings.Contains(refusal.Message(), "token=secret") {
+			t.Fatalf("rewrite refusal exposes a path or credential: %q", refusal.Message())
+		}
+	})
 }
 
 func TestManagedClonePreservesRewriteFragments(t *testing.T) {

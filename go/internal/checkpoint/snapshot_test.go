@@ -1291,8 +1291,38 @@ func TestCaptureRecordsAliasForGlobalHomeRelativeInsteadOf(t *testing.T) {
 	}
 }
 
+func requireRewriteRefusal(t *testing.T, err error) {
+	t.Helper()
+	var refusal core.Refusal
+	if !errors.As(err, &refusal) || refusal.Kind() != core.RefusalKindUnusable || !strings.Contains(err.Error(), "rewrites") {
+		t.Fatalf("want unusable origin refusal naming rewrites, got %v", err)
+	}
+}
+
+func TestCaptureRecordsAbsoluteOriginWithParentTraversal(t *testing.T) {
+	for _, redirect := range []bool{false, true} {
+		t.Run(fmt.Sprintf("redirect=%t", redirect), func(t *testing.T) {
+			t.Setenv("GIT_CONFIG_GLOBAL", filepath.Join(t.TempDir(), ".gitconfig"))
+			r := newSnapRepo(t)
+			// Preserve the literal .. and let Git find origin.git by suffix.
+			literal := r.checkout + filepath.FromSlash("/../origin")
+			snapGit(r.checkout, "remote", "set-url", "origin", literal)
+			if redirect {
+				origin := filepath.Join(snapMust(core.Canonicalize(r.temp)), "origin")
+				snapGit(r.checkout, "config", "--global", "url."+origin+".other.insteadOf", origin)
+			}
+			_, err := captureRecordedOrigin(r, true)
+			if redirect {
+				requireRewriteRefusal(t, err)
+			} else if err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+}
+
 func TestCaptureRecordsAbsoluteOriginForRelativeInsteadOf(t *testing.T) {
-	for _, rewrite := range []string{"relative", "self", "local redirect", "global redirect"} {
+	for _, rewrite := range []string{"relative", "self", "local redirect", "global redirect", "helper redirect"} {
 		for _, live := range []bool{true, false} {
 			t.Run(fmt.Sprintf("%s/live=%t", rewrite, live), func(t *testing.T) {
 				t.Setenv("GIT_CONFIG_GLOBAL", filepath.Join(t.TempDir(), ".gitconfig"))
@@ -1304,7 +1334,11 @@ func TestCaptureRecordsAbsoluteOriginForRelativeInsteadOf(t *testing.T) {
 					scope = "--global"
 				}
 				snapGit(r.checkout, "config", scope, "url.../.insteadOf", "mirror:")
-				if rewrite != "relative" {
+				if rewrite == "helper redirect" {
+					t.Setenv("GIT_CONFIG_COUNT", "1")
+					t.Setenv("GIT_CONFIG_KEY_0", "url.https::https://host/repo?token=secret.insteadOf")
+					t.Setenv("GIT_CONFIG_VALUE_0", origin)
+				} else if rewrite != "relative" {
 					destination := origin
 					if rewrite != "self" {
 						destination = origin + ".other"
@@ -1315,10 +1349,10 @@ func TestCaptureRecordsAbsoluteOriginForRelativeInsteadOf(t *testing.T) {
 					t.Fatalf("Git resolved origin to %q", got)
 				}
 				snapshot, err := captureRecordedOrigin(r, live)
-				if rewrite == "local redirect" || rewrite == "global redirect" {
-					var refusal core.Refusal
-					if !errors.As(err, &refusal) || refusal.Kind() != core.RefusalKindUnusable || !strings.Contains(err.Error(), "rewrites") {
-						t.Fatalf("want unusable origin refusal naming rewrites, got %v", err)
+				if strings.HasSuffix(rewrite, " redirect") {
+					requireRewriteRefusal(t, err)
+					if rewrite == "helper redirect" && (strings.Contains(err.Error(), "https") || strings.Contains(err.Error(), "secret") || strings.Contains(err.Error(), "origin.git")) {
+						t.Fatal("rewrite refusal exposed an origin URL or secret")
 					}
 					return
 				}

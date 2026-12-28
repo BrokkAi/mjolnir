@@ -4284,7 +4284,7 @@ func (r relocatedCloneOrigin) settle(executor core.CommandExecutor, target core.
 			return false, err
 		}
 		if got != want {
-			return false, core.RefusalUnusablef("Git rewrites the managed clone's origin from %s to %s. Adjust the matching `url.*.insteadOf` or `url.*.pushInsteadOf` rule or set the remote URL directly, then retry.", core.RustDebugString(core.DisplayURL(want)), core.RustDebugString(core.DisplayURL(got)))
+			return false, core.RefusalUnusablef("Git rewrites the managed clone's origin after relocation. Adjust the matching `url.*.insteadOf` or `url.*.pushInsteadOf` rule or set the remote URL directly, then retry.")
 		}
 	}
 	return false, nil
