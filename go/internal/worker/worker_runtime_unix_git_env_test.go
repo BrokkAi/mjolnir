@@ -210,7 +210,7 @@ func TestCredentialFreeGitIdentityScope(t *testing.T) {
 		"HOME": root, "PATH": os.Getenv("PATH"), "BASH_ENV": hook,
 		"GIT_CONFIG_GLOBAL": global, "GIT_CONFIG_NOSYSTEM": "1",
 		"GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": "user.email", "GIT_CONFIG_VALUE_0": "count@example.org",
-		"GIT_CONFIG_PARAMETERS": core.PosixQuote("include.path=" + filepath.ToSlash(included)),
+		"GIT_CONFIG_PARAMETERS": "'include.path=included'",
 	}
 	runtimeRelayMust(t, ConfigureGithubCLI(root, env, &root, nil, true))
 	spec := AcpSupervisorSpecFrom(&core.WorkerLaunchConfig{Environment: env, NoGithubCredentials: true})
@@ -231,4 +231,11 @@ func TestCredentialFreeGitIdentityScope(t *testing.T) {
 	if runtime.GOOS != "windows" {
 		check(exec.Command("bash", "-c", "git config user.email && ! git config credential.helper"), "included@example.org")
 	}
+}
+
+func TestSessionGitProbeUsesSessionPath(t *testing.T) {
+	root := t.TempDir()
+	env := map[string]string{"HOME": root, "PATH": os.Getenv("PATH"), "GIT_CONFIG_NOSYSTEM": "1"}
+	t.Setenv("PATH", t.TempDir())
+	runtimeRelayMust(t, ConfigureGithubCLI(root, env, &root, nil, false))
 }

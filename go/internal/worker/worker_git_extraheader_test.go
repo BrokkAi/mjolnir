@@ -32,6 +32,9 @@ func TestSessionGitHubExtraHeaders(t *testing.T) {
 		{"path", scoped, nil, nil},
 		{"include", "include.path", nil, nil},
 		{"global-path", "", nil, nil},
+		{"relative-include", "", nil, nil},
+		{"gitdir", "", nil, nil},
+		{"onbranch", "", nil, nil},
 		{"explicit", scoped, []string{"-c", scoped + "=Authorization: explicit"}, []string{"explicit"}},
 		{"reset", scoped, []string{"-c", scoped + "=Authorization: explicit", "-c", scoped + "="}, nil},
 	} {
@@ -71,13 +74,35 @@ func TestSessionGitHubExtraHeaders(t *testing.T) {
 			env := map[string]string{
 				"HOME": root, "PATH": os.Getenv("PATH"), "GIT_CONFIG_NOSYSTEM": "1", "GIT_SSL_NO_VERIFY": "1", "LC_ALL": "C",
 			}
+			dir := root
+			var directories []string
 			switch tc.name {
+			case "gitdir", "onbranch":
+				dir = t.TempDir()
+				directories = []string{dir}
+				testSupportGit(dir, "init", "-q", "-b", "main")
+				section := fmt.Sprintf(`includeIf "gitdir:%s/"`, filepath.ToSlash(dir))
+				if tc.name == "onbranch" {
+					directories = []string{root, dir}
+					section = `includeIf "onbranch:main"`
+				}
+				runtimeRelayWriteFile(t, filepath.Join(root, ".gitconfig"), []byte("["+section+"]\npath = included\n"))
+				runtimeRelayWriteFile(t, filepath.Join(root, "included"), []byte("[http \""+repo+"\"]\nextraHeader = Authorization: included\n"))
+				// Prove the fixture activates before the session resets the header.
+				check := exec.Command("git", "config", "--get", scoped)
+				check.Dir = dir
+				check.Env = workerRuntimeEnvironmentList(env)
+				out, err := core.RunWithInput(check, nil)
+				if err != nil || !out.Status.Success() || strings.TrimSpace(string(out.Stdout)) != "Authorization: included" {
+					t.Fatalf("expected included header, got %q, stderr %q, err %v", out.Stdout, out.Stderr, err)
+				}
 			case "global-path":
 				runtimeRelayWriteFile(t, filepath.Join(root, ".gitconfig"), []byte("[http \""+repo+"\"]\nextraHeader = Authorization: global\n"))
-			case "include":
+			case "include", "relative-include":
 				file := filepath.Join(root, "included")
-				if err := os.WriteFile(file, []byte("[http \""+repo+"\"]\nextraHeader = Authorization: included\n"), 0600); err != nil {
-					t.Fatal(err)
+				runtimeRelayWriteFile(t, file, []byte("[http \""+repo+"\"]\nextraHeader = Authorization: included\n"))
+				if tc.name == "relative-include" {
+					file = filepath.Base(file)
 				}
 				env["GIT_CONFIG_PARAMETERS"] = core.PosixQuote("include.path=" + filepath.ToSlash(file))
 			default:
@@ -87,12 +112,12 @@ func TestSessionGitHubExtraHeaders(t *testing.T) {
 				env["GIT_CONFIG_PARAMETERS"] = "'" + tc.key + "'='Authorization: parameters'"
 			}
 			paths := newGithubCliPaths(root)
-			if err := configureGitConfigFile(t.Context(), root, env, &paths, nil, nil); err != nil {
+			if err := configureGitConfigFile(t.Context(), root, env, &paths, nil, nil, directories...); err != nil {
 				t.Fatal(err)
 			}
 			args := append([]string{"-c", "http.proxy=" + proxy.URL}, tc.later...)
 			cmd := exec.Command("git", append(args, "ls-remote", repo)...)
-			cmd.Dir = root
+			cmd.Dir = dir
 			cmd.Env = workerRuntimeEnvironmentList(env)
 			out, err := core.RunWithInput(cmd, nil)
 			if err != nil {

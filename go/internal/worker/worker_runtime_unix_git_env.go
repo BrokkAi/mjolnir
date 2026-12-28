@@ -12,7 +12,6 @@ import (
 	"io/fs"
 	"log/slog"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"runtime"
 	"slices"
@@ -477,7 +476,7 @@ func configureGitSetup(root, tokenPath string, environment map[string]string, sa
 	return configureGitSetupWithInstaller(context.Background(), root, tokenPath, environment, savedHome, extraGlobalInclude, noGithubCredentials, installLaunchers)
 }
 
-func configureGitSetupWithInstaller(ctx context.Context, root, tokenPath string, environment map[string]string, savedHome, extraGlobalInclude *string, noGithubCredentials bool, install launcherInstaller) error {
+func configureGitSetupWithInstaller(ctx context.Context, root, tokenPath string, environment map[string]string, savedHome, extraGlobalInclude *string, noGithubCredentials bool, install launcherInstaller, directories ...string) error {
 	paths := newGithubCliPaths(root)
 	bin := paths.bin
 	if gitEnvIsSymlink(bin) {
@@ -524,73 +523,96 @@ func configureGitSetupWithInstaller(ctx context.Context, root, tokenPath string,
 		return err
 	}
 
+	if noGithubCredentials {
+		if err := configureGitWithoutCredentials(ctx, root, environment, &paths, savedHome, extraGlobalInclude, install); err != nil {
+			return err
+		}
+	} else if err := configureGitConfigFile(ctx, root, environment, &paths, savedHome, extraGlobalInclude, directories...); err != nil {
+		return err
+	}
 	if err := prependGithubCLIPath(bin, environment, core.ThisMachineOS()); err != nil {
 		return err
 	}
 	applyEnvOverrides(environment, map[string]string{githubCLIBinEnv: bin})
-	if err := shellEnvironmentConfigure(filepath.Join(root, "github-shell-env"), environment); err != nil {
-		return err
-	}
-	if noGithubCredentials {
-		return configureGitWithoutCredentials(ctx, root, environment, &paths, savedHome, extraGlobalInclude, install)
-	}
-	return configureGitConfigFile(ctx, root, environment, &paths, savedHome, extraGlobalInclude)
+	return shellEnvironmentConfigure(filepath.Join(root, "github-shell-env"), environment)
 }
 
 const gitIdentityPattern = `^user\.(name|email)$`
 
 // Ask Git to resolve includes. Read global and inherited settings separately
 // so an include carrying identity never grants access to its other settings.
-func readGitSettings(ctx context.Context, root string, environment map[string]string, savedHome, extraGlobalInclude *string, inherited []gitConfigEntry, pattern string) ([]gitConfigEntry, error) {
+func readGitSettings(ctx context.Context, root string, environment map[string]string, savedHome, extraGlobalInclude *string, inherited []gitConfigEntry, pattern string, directories ...string) ([]gitConfigEntry, error) {
+	// The session owns Git lookup. Exclude this setup and parent launchers
+	// just as the session's Git wrapper does.
+	probeEnv := launcherEnvironment(core.LayerEnvironmentForTarget(os.Environ(), core.ThisMachineOS()))
+	for name := range probeEnv {
+		if isInheritedGitConfigName(name) || envKeyMatches(name, "GIT_CONFIG_GLOBAL") {
+			delete(probeEnv, name)
+		}
+	}
+	applyEnvOverrides(probeEnv, environment)
+	if savedHome != nil {
+		probeEnv.set("HOME", *savedHome)
+	}
+	finder := launcher{bin: newGithubCliPaths(root).bin, env: probeEnv}
+	git, err := finder.lookPath("git")
+	if err != nil {
+		return nil, fmt.Errorf("find git on the session PATH: %w", err)
+	}
+
 	var arguments []string
 	if extraGlobalInclude != nil {
 		arguments = append(arguments, "-c", "include.path="+*extraGlobalInclude)
 	}
 	arguments = append(arguments, "config", "--null")
-	var input []byte
 	if inherited != nil {
 		rendered, err := renderGitConfig(inherited)
 		if err != nil {
 			return nil, err
 		}
-		input = []byte(rendered)
-		arguments = append(arguments, "--file", "-", "--includes")
+		// Git resolves relative include.path against the containing file.
+		// Use the same directory as gitconfig-inherited, even for the
+		// credential-free probe that keeps only author identity.
+		probe, err := os.CreateTemp(root, "gitconfig-probe-*")
+		if err != nil {
+			return nil, fmt.Errorf("create Git config probe: %w", err)
+		}
+		defer func() {
+			if err := os.Remove(probe.Name()); err != nil {
+				slog.Warn("could not remove temporary Git configuration", "error", err)
+			}
+		}()
+		_, writeErr := probe.WriteString(rendered)
+		if err := errors.Join(writeErr, probe.Close()); err != nil {
+			return nil, fmt.Errorf("write Git config probe: %w", err)
+		}
+		arguments = append(arguments, "--file", probe.Name(), "--includes")
 	}
 	arguments = append(arguments, "--get-regexp", pattern)
-	command := exec.Command("git", arguments...)
-	command.Dir = root
-	// takeEnvironmentGitConfig has consumed the session's command settings.
-	// Don't let the worker process supply them again or redirect the
-	// session's global lookup to the worker's GIT_CONFIG_GLOBAL.
-	for _, variable := range os.Environ() {
-		name, _, _ := strings.Cut(variable, "=")
-		if !isInheritedGitConfigName(name) && !envKeyMatches(name, "GIT_CONFIG_GLOBAL") {
-			command.Env = append(command.Env, variable)
-		}
-	}
-	for name, value := range environment {
-		command.Env = append(command.Env, name+"="+value)
-	}
-	if savedHome != nil {
-		command.Env = append(command.Env, "HOME="+*savedHome)
-	}
-	output, err := core.CaptureWithInput(ctx, command, input)
-	if err != nil {
-		return nil, fmt.Errorf("read session Git settings: %w", err)
-	}
-	if output.Status.ExitCode() == 1 {
-		return nil, nil
-	}
-	if !output.Status.Success() {
-		return nil, fmt.Errorf("could not read session Git settings (%s)", workFactsExitStatus(output.Status))
-	}
-	if !utf8.Valid(output.Stdout) {
-		return nil, errors.New("decode session Git settings: invalid utf-8 sequence")
+	if len(directories) == 0 {
+		directories = []string{root}
 	}
 	var entries []gitConfigEntry
-	for _, entry := range strings.Split(string(output.Stdout), "\x00") {
-		if key, value, found := strings.Cut(entry, "\n"); found {
-			entries = append(entries, gitConfigEntry{key: key, value: value})
+	for _, directory := range directories {
+		command := childCommand(git, arguments, probeEnv)
+		command.Dir = directory
+		output, err := core.Capture(ctx, command)
+		if err != nil {
+			return nil, fmt.Errorf("read session Git settings in %s: %w", directory, err)
+		}
+		if output.Status.ExitCode() == 1 {
+			continue
+		}
+		if !output.Status.Success() {
+			return nil, fmt.Errorf("could not read session Git settings in %s (%s)", directory, workFactsExitStatus(output.Status))
+		}
+		if !utf8.Valid(output.Stdout) {
+			return nil, errors.New("decode session Git settings: invalid utf-8 sequence")
+		}
+		for _, entry := range strings.Split(string(output.Stdout), "\x00") {
+			if key, value, found := strings.Cut(entry, "\n"); found {
+				entries = append(entries, gitConfigEntry{key: key, value: value})
+			}
 		}
 	}
 	return entries, nil
@@ -810,7 +832,7 @@ const originalGitConfigGlobal = "MJ_ORIGINAL_GIT_CONFIG_GLOBAL"
 // `GIT_CONFIG_COUNT`, so each git command in the session fails with
 // "missing config key GIT_CONFIG_KEY_0". One path variable carries no
 // credential-shaped name, and a file cannot be partly delivered.
-func configureGitConfigFile(ctx context.Context, root string, environment map[string]string, paths *GithubCliPaths, savedHome, extraGlobalInclude *string) error {
+func configureGitConfigFile(ctx context.Context, root string, environment map[string]string, paths *GithubCliPaths, savedHome, extraGlobalInclude *string, directories ...string) error {
 	// This file replaces the global configuration Git would otherwise read,
 	// so it includes what it replaces. Remember a caller's own choice
 	// separately: after the first call GIT_CONFIG_GLOBAL names this file, and
@@ -824,10 +846,14 @@ func configureGitConfigFile(ctx context.Context, root string, environment map[st
 	}
 	var entries []gitConfigEntry
 	if originalGlobal != nil {
-		applyEnvOverrides(environment, map[string]string{originalGitConfigGlobal: *originalGlobal})
+		applyEnvOverrides(environment, map[string]string{
+			originalGitConfigGlobal: *originalGlobal,
+			"GIT_CONFIG_GLOBAL":     *originalGlobal,
+		})
 		entries = []gitConfigEntry{{key: "include.path", value: *originalGlobal}}
 	} else {
 		removeEnvKey(environment, originalGitConfigGlobal)
+		removeEnvKey(environment, "GIT_CONFIG_GLOBAL")
 		// Git expands `~` in include paths when each command runs. Pin the
 		// config paths now, using the worker's saved HOME, so a harness login
 		// shell that changes HOME cannot redirect these includes.
@@ -886,9 +912,17 @@ func configureGitConfigFile(ctx context.Context, root string, environment map[st
 	if parameters, _ := core.LookupEnvironment(environment, "GIT_CONFIG_PARAMETERS"); parameters == sessionGitConfigParameters(root) {
 		removeEnvKey(environment, "GIT_CONFIG_PARAMETERS")
 	}
+	// Git evaluates gitdir and onbranch includes in each checkout. Identity
+	// probes stay in root so repository identity never becomes global.
+	var checkouts []string
+	for _, dir := range directories {
+		if !slices.Contains(checkouts, dir) && gitSandboxIsDir(dir) {
+			checkouts = append(checkouts, dir)
+		}
+	}
 	const headerPattern = `^http\..*\.extraheader$`
 	if inherited := takeEnvironmentGitConfig(environment); len(inherited) > 0 {
-		headers, err := readGitSettings(ctx, root, environment, savedHome, nil, inherited, headerPattern)
+		headers, err := readGitSettings(ctx, root, environment, savedHome, nil, inherited, headerPattern, checkouts...)
 		if err != nil {
 			return err
 		}
@@ -904,7 +938,7 @@ func configureGitConfigFile(ctx context.Context, root string, environment map[st
 	// Git runs the helper through its own shell, which takes a Windows path
 	// with forward slashes.
 	helper := "!" + core.PosixQuote(filepath.ToSlash(paths.wrapper)) + " auth git-credential"
-	headers, err := readGitSettings(ctx, root, environment, savedHome, extraGlobalInclude, nil, headerPattern)
+	headers, err := readGitSettings(ctx, root, environment, savedHome, extraGlobalInclude, nil, headerPattern, checkouts...)
 	if err != nil {
 		return err
 	}
