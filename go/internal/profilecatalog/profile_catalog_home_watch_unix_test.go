@@ -19,7 +19,7 @@ import (
 // must classify it from its metadata alone.
 func TestHomeWatchNeverOpensAFifoInput(t *testing.T) {
 	home := t.TempDir()
-	for _, name := range []string{"AGENTS.md", core.DshSdkPatchFile, core.HarnessKindDsh.StagedUserPath(core.DshSdkPatchFile)} {
+	for _, name := range core.HarnessKindDsh.CatalogInputPaths() {
 		path := filepath.Join(home, name)
 		if err := os.MkdirAll(filepath.Dir(path), 0o777); err != nil {
 			t.Fatal(err)

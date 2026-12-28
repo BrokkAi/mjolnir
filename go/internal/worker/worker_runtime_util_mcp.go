@@ -272,7 +272,7 @@ func (s *utilMCPService) call(ctx, connected context.Context, request core.UtilM
 		if err != nil {
 			return nil, err
 		}
-		return utilMCPMonitorStop(ctx, s, id)
+		return utilMCPMonitorStop(connected, s, id)
 	case "monitor_list":
 		return utilMCPMonitorList(s), nil
 	case "cron_create":
@@ -512,9 +512,8 @@ func (g *UtilMCPShutdownGuard) Shutdown() {
 			job.task()
 		}
 		s.jobsMu.Unlock()
-		// Every monitor started before the cancellation kills and reaps its
-		// process group before Shutdown returns, and every timer ends; none
-		// starts after it.
+		// Join every timer and monitor output writer. The worker retains
+		// any monitor still awaiting exit after its stop allowance.
 		s.monitorsMu.Lock()
 		s.monitorsMu.Unlock() //nolint:staticcheck // SA2001: waits for monitors still starting
 		s.supervisors.Wait()

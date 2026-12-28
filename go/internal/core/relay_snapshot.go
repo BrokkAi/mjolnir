@@ -1959,6 +1959,9 @@ func (s *RelayDispatchState) UnmarshalJSON(data []byte) error {
 type RelayDispatchRecord struct {
 	Command RelayCommand       `json:"command"`
 	State   RelayDispatchState `json:"state"`
+	// The wire target of the claim, independent of later catalogue changes.
+	// Command retains the original spelling for duplicate detection.
+	EnteringPlan bool `json:"entering_plan,omitempty"`
 }
 
 // PromptMayHaveReachedAgent reports whether this prompt may already have
@@ -1968,7 +1971,7 @@ func (r *RelayDispatchRecord) PromptMayHaveReachedAgent() bool {
 	return prompt && r.State != RelayDispatchStateQueued && r.State != RelayDispatchStatePending
 }
 
-// UnmarshalJSON requires both fields, as serde does, and decodes Command
+// UnmarshalJSON requires command and state and decodes Command
 // through its variant table.
 func (r *RelayDispatchRecord) UnmarshalJSON(data []byte) error {
 	if err := relayRequireKeys(data, reflect.TypeFor[RelayDispatchRecord](), "command", "state"); err != nil {

@@ -819,7 +819,7 @@ func TestGithubCliWrapperReadsEachLiveTokenAndClearsStaleEnvironment(t *testing.
 	runtimeRelayMust(t, os.Mkdir(realBin, 0o755))
 	core.InstallFakeCommand(realBin, "gh", "#!/bin/sh\nprintf '%s|%s\\n' \"${GH_TOKEN-unset}\" \"${GITHUB_TOKEN-unset}\"\n")
 
-	environment := map[string]string{"PATH": strings.Join([]string{realBin, "/usr/bin", "/bin"}, string(os.PathListSeparator))}
+	environment := map[string]string{"PATH": realBin + string(os.PathListSeparator) + os.Getenv("PATH")}
 	runtimeRelayMust(t, ConfigureGithubCLI(worker, environment, nil, nil, false))
 	tokenPath := filepath.Join(worker, "github-token")
 	runtimeRelayMust(t, core.RemoveGithubToken(tokenPath))
@@ -1028,7 +1028,7 @@ func TestSlopcopWrapperExportsEachLiveLogin(t *testing.T) {
 	realBin := filepath.Join(real, "bin")
 	runtimeRelayMust(t, os.Mkdir(realBin, 0o755))
 	core.InstallFakeCommand(realBin, "slopcop", "#!/bin/sh\nprintf '%s|%s|%s\\n' \"${SLOPCOP_TOKEN-unset}\" \"${SLOPCOP_SERVICE-unset}\" \"$*\"\n")
-	environment := map[string]string{"PATH": strings.Join([]string{realBin, "/usr/bin", "/bin"}, string(os.PathListSeparator))}
+	environment := map[string]string{"PATH": realBin + string(os.PathListSeparator) + os.Getenv("PATH")}
 	runtimeRelayMust(t, ConfigureGithubCLI(worker, environment, nil, nil, false))
 	loginPath := filepath.Join(home, core.LoginFile)
 	runtimeRelayMust(t, ConfigureSlopcopCLI(worker, loginPath, false, nil))
@@ -1082,7 +1082,7 @@ func TestSlopcopWrapperRunsWithThePersonsConfigHome(t *testing.T) {
 	realBin := filepath.Join(real, "bin")
 	runtimeRelayMust(t, os.Mkdir(realBin, 0o755))
 	core.InstallFakeCommand(realBin, "slopcop", "#!/bin/sh\nprintf '%s\\n' \"${XDG_CONFIG_HOME-unset}\"\n")
-	environment := map[string]string{"PATH": strings.Join([]string{realBin, "/usr/bin", "/bin"}, string(os.PathListSeparator))}
+	environment := map[string]string{"PATH": realBin + string(os.PathListSeparator) + os.Getenv("PATH")}
 	person := "/home/person/.config"
 	for _, c := range []struct {
 		restore  bool
@@ -5339,7 +5339,7 @@ func runtimeRelayNotified(t *testing.T, signal <-chan struct{}, description stri
 
 // runtimeRelaySerializedIO is a finished runSerializedProjectMemoryIO.
 type runtimeRelaySerializedIO struct {
-	outcome  projectMemoryIOOutcome[struct{}]
+	outcome  requestIOOutcome[struct{}]
 	admitted bool
 }
 
@@ -12486,7 +12486,11 @@ func TestRuntimeRelayRetiresConfigurationBeforeCatalogue(t *testing.T) {
 				}
 				cell.Write(func(relay *DurableRelay) { runtimeRelayMust(t, relay.AdoptLaunch(&launch)) })
 			} else {
-				_, err := recordRuntimeEvent(cell, map[string]core.RelayCommand{}, core.RuntimeEventSessionStarted{NativeSessionID: "fresh", PlanCarried: path == "carried"})
+				event := core.RuntimeEventSessionStarted{NativeSessionID: "fresh"}
+				if path == "carried" {
+					event.Plan = core.RestorePlan
+				}
+				_, err := recordRuntimeEvent(cell, map[string]core.RelayCommand{}, event)
 				runtimeRelayMust(t, err)
 			}
 			cell.Write(func(relay *DurableRelay) {

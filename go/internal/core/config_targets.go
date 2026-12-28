@@ -1366,9 +1366,16 @@ type TargetTemplateSshNitro struct {
 	ContainerTemplate ContainerTemplate
 }
 
+// LegacyEC2TargetRefusal keeps historical per-session EC2 records readable
+// while directing new work to a persistent host.
+func LegacyEC2TargetRefusal() Refusal {
+	return RefusalUnusablef("Per-session EC2 targets were removed. Choose a persistent Podman target, or create one with `%s`.",
+		MjCommand("ec2 create <instance-type> --zone <zone> --cpus <count> --memory-gib <GiB>")).Final()
+}
+
 func targetTemplateLaunchRefusal(t TargetTemplate) (l10n.Message, bool) {
 	if _, ok := t.(TargetTemplateAwsEc2); ok {
-		return l10n.Msg(LegacyEC2TargetNotice), true
+		return LegacyEC2TargetRefusal().Words(), true
 	}
 	return l10n.Message{}, false
 }

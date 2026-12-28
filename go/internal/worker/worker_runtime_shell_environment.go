@@ -15,13 +15,15 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
 
-var shellEnvironmentScript = `if [ -n "${MJ_ORIGINAL_BASH_ENV:-}" ] && [ "${MJ_ORIGINAL_BASH_ENV}" != "${BASH_ENV:-}" ] && [ -r "${MJ_ORIGINAL_BASH_ENV}" ]; then
+func shellEnvironmentScript(root string) string {
+	return `if [ -n "${MJ_ORIGINAL_BASH_ENV:-}" ] && [ "${MJ_ORIGINAL_BASH_ENV}" != "${BASH_ENV:-}" ] && [ -r "${MJ_ORIGINAL_BASH_ENV}" ]; then
     . "${MJ_ORIGINAL_BASH_ENV}"
 fi
 if [ -n "${MJ_GITHUB_CLI_BIN:-}" ]; then
     if [ "${MJ_GITHUB_CREDENTIALS:-}" = disabled ]; then
         unset GH_TOKEN GITHUB_TOKEN GH_ENTERPRISE_TOKEN GITHUB_ENTERPRISE_TOKEN
-        unset GIT_CONFIG_COUNT GIT_CONFIG_PARAMETERS GIT_SSH GIT_SSH_COMMAND
+        unset GIT_CONFIG_COUNT GIT_SSH GIT_SSH_COMMAND
+        export GIT_CONFIG_PARAMETERS=` + core.PosixQuote(sessionGitConfigParameters(root)) + `
         GH_CONFIG_DIR=` + shellGhConfigWithoutCredentials() + `
         GIT_CONFIG_GLOBAL=$MJ_GITHUB_CLI_BIN/../gitconfig
         GIT_CONFIG_NOSYSTEM=1
@@ -32,6 +34,7 @@ if [ -n "${MJ_GITHUB_CLI_BIN:-}" ]; then
 fi
 
 `
+}
 
 // shellGhConfigWithoutCredentials is ghSharedConfigWithoutCredentials as
 // shellEnvironmentScript spells it.
@@ -70,7 +73,7 @@ func shellEnvironmentConfigure(path string, environment map[string]string) error
 	if metadata, err := os.Lstat(path); err == nil && core.ModeIsLink(metadata.Mode()) {
 		return fmt.Errorf("session shell environment %s is a symbolic link", path)
 	}
-	if err := core.AtomicWriteExisting(path, []byte(shellEnvironmentScript+launcherPathShell())); err != nil {
+	if err := core.AtomicWriteExisting(path, []byte(shellEnvironmentScript(filepath.Dir(path))+launcherPathShell())); err != nil {
 		return err
 	}
 	if err := os.Chmod(path, 0o600); err != nil {

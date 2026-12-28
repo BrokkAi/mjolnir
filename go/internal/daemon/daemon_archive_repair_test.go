@@ -9,6 +9,22 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 )
 
+// Both replacement origins advertise the archived commit on main.
+type archiveRepairOrigin struct {
+	statusExecutor
+	commit string
+}
+
+func (o archiveRepairOrigin) Execute(cmd *core.CommandSpec) (core.CommandOutput, error) {
+	switch cmd.Purpose {
+	case "list checkpoint source refs":
+		return core.CommandOutput{Stdout: []byte(o.commit + "\trefs/heads/main\n")}, nil
+	case "list checkpoint source commits":
+		return core.CommandOutput{Stdout: []byte(o.commit + "\n")}, nil
+	}
+	return core.CommandOutput{}, nil
+}
+
 func TestArchivePreventsPendingOriginRepairFromRecreatingSession(t *testing.T) {
 	if !resumeInIsolatedLiveParentTest(t) {
 		return
@@ -30,9 +46,10 @@ func TestArchivePreventsPendingOriginRepairFromRecreatingSession(t *testing.T) {
 	resumeMust(t, err)
 	ctx, cancel := context.WithTimeout(t.Context(), resumeTestTimeout)
 	defer cancel()
+	source := archiveRepairOrigin{commit: controller.NetworkCheckpointRepository(id).Metadata.HeadCommit}
 	prepare := func(replacement string) *controller.VerifiedResumeOrigin {
 		t.Helper()
-		prepared, err := loaded.PrepareResumeRepositoryOrigin(ctx, id, "project", replacement, statusExecutor{})
+		prepared, err := loaded.PrepareResumeRepositoryOrigin(ctx, id, "project", replacement, source)
 		resumeMust(t, err)
 		repair, ok := prepared.(controller.ResumeOriginPreparationVerified)
 		if !ok {

@@ -1223,6 +1223,7 @@ func (r *RuntimeState) acquireSessionCreateEc2AdmissionGuard(loaded *controller.
 // under its own request key, so a replayed spawn joins it instead of
 // starting a second one.
 func (r *RuntimeState) startCreateLifecycle(ctx context.Context, sessionID string, control LifecycleControl, inputs createInputs, recoveryOperation *string) error {
+	deferred := inputs.releasePreparation != nil
 	if recoveryOperation != nil {
 		snapshot, err := controller.ControllerLoad()
 		if err != nil {
@@ -1262,7 +1263,7 @@ func (r *RuntimeState) startCreateLifecycle(ctx context.Context, sessionID strin
 		}
 		inputs.preparedWindowsHosts = &hosts
 		inputs.preparedTarget = preparedTargetForRecovery(loaded, sessionID, hosts)
-		if inputs.releasePreparation != nil {
+		if deferred {
 			if control.Cancelled.Load() {
 				return context.Canceled
 			}
@@ -1290,6 +1291,9 @@ func (r *RuntimeState) startCreateLifecycle(ctx context.Context, sessionID strin
 	}
 	start := lifecycleStartRequest("", nil, &control)
 	start.requestKey = requestKey
+	if deferred {
+		start.deferrableAdmission = new("interrupted create replay")
+	}
 	if automatic {
 		start = start.automatic()
 	}
@@ -1676,12 +1680,12 @@ func (r *RuntimeState) joinStartupCreateRecovery(ctx context.Context) error {
 	}
 }
 
-// Recover the bootstrap snapshot once, after startup admission is released.
+// Recover the bootstrap snapshot after startup admission is released.
 func (r *RuntimeState) recoverWindowsCreate(ctx, shutdown context.Context, id, operationID string, inputs createInputs, start recoveredCreateStarter) {
 	r.startupCreateRecovery.Add(1)
 	goLogged("recover Windows create", func() {
 		defer r.startupCreateRecovery.Done()
-		err := afterStartupWindowsCleanupRecovery(ctx, shutdown, func(recoveryCtx context.Context) error {
+		report, err := runStartupRecovery(ctx, shutdown, true, nil, func(recoveryCtx context.Context, _ *core.UpgradeWork) error {
 			gate := r.sessionGate()
 			changed := gate.Subscribe()
 			var attempt *core.RecoveryAttempt
@@ -1689,7 +1693,11 @@ func (r *RuntimeState) recoverWindowsCreate(ctx, shutdown context.Context, id, o
 				if !gate.WaitForBackgroundRelease(recoveryCtx, id, core.BackgroundWorkWorkerPreparation, changed) {
 					return context.Canceled
 				}
-				attempt, _ = gate.TryStart(id, core.BackgroundWorkWorkerPreparation)
+				var refusal *core.RecoveryRefusal
+				attempt, refusal = gate.TryStart(id, core.BackgroundWorkWorkerPreparation)
+				if refusal != nil && refusal.Cause == core.RefusalCauseDaemonDraining {
+					return core.UpgradeHandoffWaitingRefusal()
+				}
 				if recoveryCtx.Err() != nil {
 					attempt.Release()
 					return recoveryCtx.Err()
@@ -1699,14 +1707,16 @@ func (r *RuntimeState) recoverWindowsCreate(ctx, shutdown context.Context, id, o
 			inputs.releasePreparation = attempt.Release
 			control := NewLifecycleControl()
 			control.Cancelled = attempt.Cancellation()
-			prepareErr := start(recoveryCtx, id, control, inputs, &operationID)
+			prepareErr := startRecoveryUnlessDraining(recoveryCtx, func(ctx context.Context) error {
+				return start(ctx, id, control, inputs, &operationID)
+			})
 			cancelled := attempt.Cancelled()
 			attempt.Release()
 			if recoveryCtx.Err() != nil {
 				return recoveryCtx.Err()
 			}
-			if prepareErr == nil && !cancelled {
-				return nil
+			if !cancelled && (prepareErr == nil || isUpgradeHandoffRefusal(prepareErr)) {
+				return prepareErr
 			}
 			if cancelled {
 				prepareErr = errors.New("interrupted create preparation was cancelled by another session action")
@@ -1734,6 +1744,7 @@ func (r *RuntimeState) recoverWindowsCreate(ctx, shutdown context.Context, id, o
 			}
 			settlement := lifecycleStartRequest("", nil, nil).automatic()
 			settlement.queueAutomatic = true
+			settlement.deferrableAdmission = new("interrupted create settlement")
 			started, err := r.admitLifecycleMode(recoveryCtx, id, lifecycleKindCreate, settlement, nil, admissionModeFreshRequest, false,
 				boxedLifecycleWork(func(ctx context.Context, state *RuntimeState, sessionID string, control LifecycleControl, _ core.SessionAdmission) (daemonLifecycleResult, error) {
 					found, err := matchesCreateIntent(sessionID, operationID)
@@ -1761,7 +1772,7 @@ func (r *RuntimeState) recoverWindowsCreate(ctx, shutdown context.Context, id, o
 			_, err = runtimeStateWaitLifecycleResult(context.Background(), started.result)
 			return err
 		})
-		if err != nil && !errors.Is(err, context.Canceled) {
+		if report && err != nil && !errors.Is(err, context.Canceled) {
 			slog.Warn("could not settle interrupted create", "session_id", id, "error", err)
 		}
 	})

@@ -29,6 +29,7 @@ func MaterializedSessionFromLiveBaseline(baseline *core.LiveSessionBaseline) (co
 	if err != nil {
 		return core.MaterializedSession{}, err
 	}
+	delete(optionValues, core.PlanRecoveryID)
 	maps.Copy(values, optionValues)
 	effective := core.EffectiveSessionConfigFromOperational(state.Config, state.ConfigOptions)
 	applyCanonicalConfigSelectors(values, state.ConfigOptions, map[string]*string{"model": effective.Model, "effort": effective.Effort})

@@ -36,14 +36,6 @@ func resumeOriginTestsInChild(t *testing.T, marker string) bool {
 	})
 }
 
-// resumeOriginSourceExists is the `SourceExists` executor of the Rust tests:
-// every command succeeds and prints nothing.
-func resumeOriginSourceExists() *ctlTestExecutor {
-	return &ctlTestExecutor{execute: func(*core.CommandSpec) (core.CommandOutput, error) {
-		return core.CommandOutput{Status: 0, Stdout: []byte{}, Stderr: []byte{}}, nil
-	}}
-}
-
 func resumeOriginGit(t *testing.T, repository string, arguments ...string) {
 	t.Helper()
 	output, err := checkpoint.SystemGit{}.Run(repository, &checkpoint.GitCommand{Arguments: arguments})
@@ -58,12 +50,20 @@ func TestRepairingAnAcceptedSourcePreservesRepositoryIdsAndLayoutAcrossReload(t 
 	if !resumeOriginTestsInChild(t, child) {
 		return
 	}
-	sourceExists := resumeOriginSourceExists()
 	installIsolatedWriter(t)
 	directory := t.TempDir()
 	id := "0123456789abcdef0123456789abcdef"
 	session := store.CheckpointTestSession(id)
 	session.State = core.SessionStateStopped
+	sourceExists := &ctlTestExecutor{execute: func(cmd *core.CommandSpec) (core.CommandOutput, error) {
+		if cmd.Purpose == "list checkpoint source refs" {
+			return core.CommandOutput{Stdout: []byte(NetworkCheckpointRepository(id).Metadata.HeadCommit + "\trefs/heads/main\n")}, nil
+		}
+		if cmd.Purpose == "list checkpoint source commits" {
+			return core.CommandOutput{Stdout: []byte(NetworkCheckpointRepository(id).Metadata.HeadCommit + "\n")}, nil
+		}
+		return core.CommandOutput{}, nil
+	}}
 	archive := WriteNetworkCheckpointArchive(directory, id, 0)
 	session.Checkpoint = &archive
 	bundle := core.ProjectBundle{
@@ -264,6 +264,12 @@ func TestRepositoryPreflightChecksDeclaredBoundaryWithoutImportingDeltaBundle(t 
 				return output, nil
 			}
 			commands = append(commands, *command)
+			if command.Purpose == "list checkpoint source refs" {
+				return core.CommandOutput{Stdout: []byte(prerequisite + "\trefs/heads/main\n")}, nil
+			}
+			if command.Purpose == "list checkpoint source commits" {
+				return core.CommandOutput{Stdout: []byte(prerequisite + "\n")}, nil
+			}
 			return core.CommandOutput{Status: 0, Stdout: []byte{}, Stderr: []byte{}}, nil
 		}}
 
@@ -274,14 +280,20 @@ func TestRepositoryPreflightChecksDeclaredBoundaryWithoutImportingDeltaBundle(t 
 			t.Fatalf("missing commit %s", missing)
 		}
 
-		if len(commands) != 2 {
+		if len(commands) != 4 {
 			t.Fatalf("commands: %#v", commands)
 		}
-		purposes := []string{commands[0].Purpose, commands[1].Purpose}
-		if !reflect.DeepEqual(purposes, []string{"initialize repository source preflight", "check checkpoint base commit"}) {
+		purposes := []string{commands[0].Purpose, commands[1].Purpose, commands[2].Purpose, commands[3].Purpose}
+		if !reflect.DeepEqual(purposes, []string{"initialize repository source preflight", "list checkpoint source refs", "check checkpoint base commit", "list checkpoint source commits"}) {
 			t.Fatalf("purposes = %q", purposes)
 		}
-		sourceCheck := &commands[1]
+		listing, sourceCheck := &commands[1], &commands[2]
+		if !reflect.DeepEqual(listing.Env, sourceCheck.Env) {
+			t.Fatal("listing and fetch environments differ")
+		}
+		if args := listing.Args; len(args) < 6 || !slices.Equal(args[len(args)-6:], []string{"ls-remote", "--", sourceCheck.Args[len(sourceCheck.Args)-1], "HEAD", "refs/heads/*", "refs/tags/*"}) {
+			t.Fatalf("listing arguments = %q", args)
+		}
 		// Ask real Git which helper answers under the check's own configuration.
 		// A host that rewrites github.com to a mirror makes Git ask about the
 		// mirror; the token must reach only GitHub, and the host's helper must
@@ -332,8 +344,12 @@ func TestRepositoryPreflightChecksDeclaredBoundaryWithoutImportingDeltaBundle(t 
 		if got := sourceCheck.Env["GIT_TERMINAL_PROMPT"]; got != "0" {
 			t.Fatalf("GIT_TERMINAL_PROMPT = %q", got)
 		}
-		if got := sourceCheck.Args[len(sourceCheck.Args)-1]; got != prerequisite {
-			t.Fatalf("last argument = %q", got)
+		input, ok := sourceCheck.SensitiveStdin()
+		if !ok || !slices.Contains(sourceCheck.Args, "--stdin") || !slices.Contains(sourceCheck.Args, "--depth=1") || string(input) != "refs/heads/main:refs/mj-preflight/tips/0\n" {
+			t.Fatalf("fetch arguments = %q, input = %q", sourceCheck.Args, input)
+		}
+		if args := commands[3].Args; !slices.Equal(args[len(args)-2:], []string{"rev-list", "--all"}) {
+			t.Fatalf("list arguments = %q", args)
 		}
 		for _, argument := range sourceCheck.Args {
 			if strings.Contains(argument, "archived") {
@@ -492,6 +508,10 @@ func TestResumeOriginRepairOmitsCredentials(t *testing.T) {
 		inCheckout := len(cmd.Args) >= 2 && cmd.Args[0] == "-C" && cmd.Args[1] == dir
 		getURL := slices.Contains(cmd.Args, "--get-url")
 		switch {
+		case cmd.Purpose == "list checkpoint source refs":
+			return core.CommandOutput{Stdout: []byte(NetworkCheckpointRepository(session.ID).Metadata.HeadCommit + "\trefs/heads/main\n")}, nil
+		case cmd.Purpose == "list checkpoint source commits":
+			return core.CommandOutput{Stdout: []byte(NetworkCheckpointRepository(session.ID).Metadata.HeadCommit + "\n")}, nil
 		case slices.Contains(cmd.Args, "fetch") || slices.Contains(cmd.Args, "ls-remote") && !getURL:
 			return core.CommandOutput{}, nil
 		case getURL && !inCheckout:
@@ -533,4 +553,213 @@ func TestResumeOriginRepairOmitsCredentials(t *testing.T) {
 			requireNoError(t, checkWorkspacePublication(executor, project, nil))
 		})
 	}
+}
+
+// A delta must apply to the history a fresh restore clone actually gets.
+// A server may reject direct wants for ancestors (#2727), or serve objects
+// that no cloned ref reaches (#2822).
+func TestRepositoryPreflightMatchesDeltaRestore(t *testing.T) {
+	for _, tc := range []struct {
+		name, protocol string
+		missing        bool
+	}{
+		{"interior", "0", false},
+		{"branch", "2", false},
+		{"tag", "2", false},
+		{"detached", "2", false},
+		{"detached with branch", "2", false},
+		{"hidden HEAD branch", "2", false},
+		{"tag only", "2", false},
+		{"annotated tag only v0", "0", false},
+		{"annotated tag only v2", "2", false},
+		{"detached with HEAD topic", "2", false},
+		{"deleted blob", "2", false},
+		{"moving tip", "2", false},
+		{"appearing HEAD", "2", false},
+		{"empty", "2", true},
+		{"deleted default", "2", false},
+		{"renamed default", "2", false},
+		{"tree filter denied", "2", false},
+		{"reset", "2", true},
+		{"pull", "2", true},
+		{"shallow", "2", true},
+		{"shallow tip", "2", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("GIT_CONFIG_COUNT", "1")
+			t.Setenv("GIT_CONFIG_KEY_0", "protocol.version")
+			t.Setenv("GIT_CONFIG_VALUE_0", tc.protocol)
+			root := t.TempDir()
+			source := filepath.Join(root, "source")
+			repairGit(t, root, "init", "-q", "-b", "main", source)
+			git := func(args ...string) string { return repairGit(t, source, args...) }
+			git("config", "user.name", "Test")
+			git("config", "user.email", "test@example.test")
+			var blob string
+			if tc.name == "deleted blob" {
+				git("config", "uploadpack.allowFilter", "false")
+				requireNoError(t, os.WriteFile(filepath.Join(source, "old"), make([]byte, 2<<20), 0600))
+				git("add", "old")
+				blob = git("rev-parse", ":old")
+			}
+			git("commit", "--allow-empty", "-qm", "root")
+			if blob != "" {
+				git("rm", "old")
+			}
+			git("commit", "--allow-empty", "-qm", "base")
+			base := git("rev-parse", "HEAD")
+			git("commit", "--allow-empty", "-qm", "session")
+			head := git("rev-parse", "HEAD")
+			bundle := filepath.Join(root, "delta.bundle")
+			git("bundle", "create", bundle, "HEAD", "^"+base)
+			data, err := os.ReadFile(bundle)
+			requireNoError(t, err)
+			archived := checkpoint.CheckpointRepositoryBundle{
+				Metadata:        core.RepositoryMetadata{ID: "project", BaseCommit: base, HeadCommit: head},
+				CommittedBundle: data,
+			}
+			git("reset", "--hard", base)
+			fileURL := func(path string) string { return "file:///" + strings.TrimPrefix(filepath.ToSlash(path), "/") }
+			switch tc.name {
+			case "empty":
+				source = filepath.Join(root, "empty")
+				repairGit(t, root, "init", "--bare", "-q", source)
+			case "appearing HEAD":
+				git("branch", "other")
+				git("update-ref", "-d", "refs/heads/main")
+			case "deleted default", "renamed default":
+				git("branch", "other")
+			case "deleted blob", "moving tip":
+			case "detached", "detached with branch", "detached with HEAD topic":
+				git("checkout", "--detach", base)
+				git("branch", "-D", "main")
+				if tc.name == "detached with branch" {
+					git("branch", "other", "HEAD^")
+				} else if tc.name == "detached with HEAD topic" {
+					git("branch", "HEAD/topic", "HEAD^")
+					git("commit", "--allow-empty", "-qm", "detached upstream")
+				}
+			case "hidden HEAD branch":
+				git("branch", "other", "HEAD^")
+				git("config", "uploadpack.hideRefs", "refs/heads/main")
+			case "tag only", "annotated tag only v0", "annotated tag only v2":
+				if tc.name == "tag only" {
+					git("tag", "saved")
+				} else {
+					git("tag", "-am", "saved", "saved")
+				}
+				git("update-ref", "-d", "refs/heads/main")
+			case "tree filter denied":
+				git("config", "uploadpack.allowFilter", "true")
+				git("config", "uploadpackfilter.tree.allow", "false")
+				git("commit", "--allow-empty", "-qm", "upstream")
+			case "interior":
+				git("config", "uploadpack.allowAnySHA1InWant", "false")
+				git("config", "uploadpack.allowReachableSHA1InWant", "false")
+				git("commit", "--allow-empty", "-qm", "upstream")
+			case "shallow", "shallow tip":
+				if tc.missing {
+					git("commit", "--allow-empty", "-qm", "upstream")
+				}
+				shallow := filepath.Join(root, "shallow")
+				repairGit(t, root, "clone", "--depth=1", fileURL(source), shallow)
+				source = shallow
+				git("config", "uploadpack.allowFilter", "true")
+			default:
+				switch tc.name {
+				case "branch":
+					git("branch", "other")
+				case "tag":
+					git("tag", "saved")
+				case "pull":
+					git("update-ref", "refs/pull/1/head", base)
+				}
+				git("reset", "--hard", "HEAD^")
+				git("cat-file", "-e", base)
+			}
+
+			configured := core.ProjectRepository{ID: "project", Local: &source}
+			probe := &preflightObserver{}
+			var shallow, full string
+			moved := false
+			probe.after = func(args []string) {
+				if !moved && slices.Contains(args, "ls-remote") {
+					switch tc.name {
+					case "moving tip":
+						git("commit", "--allow-empty", "-qm", "upstream")
+					case "appearing HEAD":
+						// Keep base reachable throughout the handoff from other to HEAD.
+						git("update-ref", "--no-deref", "HEAD", base)
+						git("commit", "--allow-empty", "-qm", "detached upstream")
+						git("update-ref", "refs/heads/other", base+"^")
+					case "deleted default":
+						git("update-ref", "-d", "refs/heads/main")
+					case "renamed default":
+						git("branch", "-m", "renamed")
+					default:
+						return
+					}
+					moved = true
+				}
+				if !slices.Contains(args, "rev-list") {
+					return
+				}
+				dir := args[slices.Index(args, "-C")+1]
+				if _, err := os.Stat(filepath.Join(dir, "shallow")); err == nil {
+					shallow = dir
+				} else if os.IsNotExist(err) {
+					full = dir
+				} else {
+					t.Fatal(err)
+				}
+				if blob != "" {
+					list := storedObjectsGit(core.ManagedWorktreeTargetLocal{}, dir, []string{"cat-file", "--batch-all-objects", "--batch-check=%(objectname)"}, "inspect preflight objects")
+					out, err := checkedPreflightGit(core.ProcessExecutor{}, list)
+					requireNoError(t, err)
+					if strings.Contains(string(out.Stdout), blob) {
+						t.Errorf("preflight fetched deleted 2 MiB blob %s", blob)
+					}
+				}
+			}
+			missing, found, err := checkpointSourceMissingCommit(&configured, nil, &archived, probe, core.FixedGithubToken(nil))
+
+			// Compare against a fresh clone of the source after any ref changes.
+			clone := filepath.Join(root, "restore")
+			repairGit(t, root, "clone", fileURL(source), clone)
+			restoreErr := checkpoint.RestoreGitSnapshot(checkpoint.SystemGit{}, clone, &checkpoint.RepositorySnapshot{
+				Metadata: archived.Metadata, CommittedBundle: data,
+			})
+			if (restoreErr != nil) != tc.missing || (tc.missing && !strings.Contains(restoreErr.Error(), base)) {
+				t.Fatalf("unexpected restore result for base %s: %v", base, restoreErr)
+			}
+			if (tc.name == "deleted default" || tc.name == "renamed default") && !moved {
+				t.Fatal("expected default branch change after ls-remote")
+			}
+			if tc.name == "moving tip" || tc.name == "appearing HEAD" {
+				if !moved || shallow == "" || full == "" || shallow == full {
+					t.Errorf("expected isolated shallow and full probes after ref change, moved=%v shallow=%q full=%q", moved, shallow, full)
+				}
+			} else if blob != "" || strings.HasPrefix(tc.name, "annotated tag only") {
+				if shallow == "" || full != "" {
+					t.Errorf("expected shallow probe only, shallow=%q full=%q", shallow, full)
+				}
+			}
+			if err != nil || found != tc.missing || (found && missing != base) {
+				t.Fatalf("restore error=%v for base %s, preflight missing=%q found=%v err=%v", restoreErr, base, missing, found, err)
+			}
+		})
+	}
+}
+
+type preflightObserver struct {
+	core.ProcessExecutor
+	after func([]string)
+}
+
+func (p *preflightObserver) Execute(cmd *core.CommandSpec) (core.CommandOutput, error) {
+	out, err := p.ProcessExecutor.Execute(cmd)
+	if err == nil && out.Status == 0 {
+		p.after(cmd.Args)
+	}
+	return out, err
 }

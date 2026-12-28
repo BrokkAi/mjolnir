@@ -978,6 +978,37 @@ func networkGitOutput(output *CommandOutput) (*string, *string, error) {
 	return branch, commit, nil
 }
 
+// AdvertisedGitTips maps each branch or peeled tag tip to a fetchable
+// name in ls-remote output. HEAD is separate because a fresh clone also
+// fetches a detached HEAD, while imports only rely on branches and tags.
+func AdvertisedGitTips(output string) (byID map[string]string, head string) {
+	refs := make(map[string]string)
+	for _, line := range rustLines(output) {
+		oid, ref, ok := strings.Cut(line, "\t")
+		if !ok || !IsObjectID(oid) {
+			continue
+		}
+		if ref == "HEAD" {
+			head = oid
+			continue
+		}
+		if !(strings.HasPrefix(ref, "refs/heads/") || strings.HasPrefix(ref, "refs/tags/")) {
+			continue
+		}
+		name, peeled := strings.CutSuffix(ref, "^{}")
+		if peeled || refs[name] == "" {
+			refs[name] = oid
+		}
+	}
+	byID = make(map[string]string)
+	for name, oid := range refs {
+		if prev := byID[oid]; prev == "" || name < prev {
+			byID[oid] = name
+		}
+	}
+	return byID, head
+}
+
 // rustLines is Rust's `str::lines`: lines split on `\n`, each without a
 // trailing `\r`, and no empty last line after a final newline.
 func rustLines(text string) []string {

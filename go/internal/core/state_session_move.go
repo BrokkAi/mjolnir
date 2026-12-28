@@ -653,6 +653,9 @@ func (s *SkipKeepSize) UnmarshalJSON(data []byte) error {
 // the selected account no longer belongs to its chosen provider.
 const MoveProviderChangedCode = "move_provider_changed"
 
+// MoveConsentRequiredCode asks clients to refresh the preview before accepting a Move.
+const MoveConsentRequiredCode = "move_consent_required"
+
 type MoveSessionRequest struct {
 	Preparation             MovePreparation         `json:"preparation"`
 	Queue                   *ResumeQueueDisposition `json:"queue"`

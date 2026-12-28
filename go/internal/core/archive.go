@@ -203,11 +203,20 @@ const (
 // enum: {"Branch":{"name":...,"commit":...}} or {"Detached":"<commit>"}.
 type SnapshotHead struct {
 	Kind SnapshotHeadKind
-	// Name is the branch; empty for a detached HEAD.
+	// Name is the full symbolic ref, empty for a detached HEAD.
 	Name string
 	// Commit is the commit HEAD names, for either variant (Rust's
 	// SnapshotHead::commit). It is empty for a branch that had no commit.
 	Commit string
+}
+
+// BranchName returns the local branch name, including an unborn branch.
+func (h SnapshotHead) BranchName() *string {
+	name, ok := strings.CutPrefix(h.Name, "refs/heads/")
+	if h.Kind != SnapshotHeadBranch || !ok || name == "" {
+		return nil
+	}
+	return &name
 }
 
 type snapshotHeadBranch struct {
@@ -529,9 +538,10 @@ type RepositoryMetadata struct {
 	// BaseCommit is the immutable launch base for managed network
 	// workspaces; raw DeltaFrom snapshots record their capture base. Legacy
 	// SessionDelta snapshots exclude origin refs instead and leave this empty.
-	BaseCommit string  `json:"base_commit"`
-	HeadCommit string  `json:"head_commit"`
-	Branch     *string `json:"branch"`
+	BaseCommit string `json:"base_commit"`
+	HeadCommit string `json:"head_commit"`
+	// Branch is the local name. Read it through BranchName for older deltas.
+	Branch *string `json:"branch"`
 	// ReviewRefsMetadataOnly: only ref names and object IDs were captured.
 	// The raw checkout owns the objects and working files; absent objects do
 	// not prevent resume.
@@ -559,6 +569,19 @@ type RepositoryMetadata struct {
 func (m *RepositoryMetadata) UnmarshalJSON(data []byte) error {
 	type plain RepositoryMetadata
 	return transcriptStrictDecode(data, (*plain)(m), false)
+}
+
+// BranchName uses the captured HEAD because older deltas stored the full
+// ref in Branch. A legacy checkpoint's branch name may itself start with
+// refs/heads/, so it must be used verbatim.
+func (m *RepositoryMetadata) BranchName() *string {
+	if m == nil {
+		return nil
+	}
+	if m.OriginDelta != nil {
+		return m.OriginDelta.Head.BranchName()
+	}
+	return m.Branch
 }
 
 // WorkRefs are saved refs that hold the session's own Git work: everything

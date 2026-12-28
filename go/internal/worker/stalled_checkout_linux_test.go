@@ -414,3 +414,33 @@ func TestClosingSessionTerminalsReapsAShellThatIsStarting(t *testing.T) {
 		t.Error("the start that Close overtook answered a shell")
 	}
 }
+
+func TestGoCacheProbeDoesNotWaitToEnterHome(t *testing.T) {
+	if !core.InAProcessOfItsOwn(t) {
+		return
+	}
+	debug.SetGCPercent(-1)
+	dir := t.TempDir()
+	for name, content := range map[string]string{
+		"go.mod":   "module probe\n",
+		"go":       "#!/bin/sh\necho \"$HOME/settings\"\n",
+		"settings": "GOCACHE=/custom\n",
+	} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(content), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	env := map[string]string{"HOME": dir, "PATH": dir, "MJ_TOOL_CACHE_DIR": dir, "MJ_TOOL_CACHE_HOME": dir, "MJ_TOOL_CACHE_PROJECT": "probe"}
+	next, release := core.HoldCalls(t, unix.SYS_CHDIR)
+	done := make(chan error, 1)
+	go func() { done <- toolCachePrepare(dir, env) }()
+	select {
+	case held := <-next:
+		release(held)
+		t.Errorf("go env waited to enter the stalled home directory: %v", <-done)
+	case err := <-done:
+		if err != nil || env["GOCACHE"] != "/custom" {
+			t.Fatalf("cache %q, %v", env["GOCACHE"], err)
+		}
+	}
+}
