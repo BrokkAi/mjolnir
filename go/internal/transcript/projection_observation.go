@@ -908,16 +908,20 @@ func projectCommandStarted(
 }
 
 // Older workers journaled the mode in the command's notice but left it
-// out of both the completion and the catalogue. Match the stored message
-// shape, never the rendered text. Only a successful completion confirms it.
+// out of both the completion and the catalogue. Only a successful completion
+// confirms it. Before structured messages, the notice held literal English.
 func completedSessionMode(index *ProjectionIndex, commandID string) (string, bool) {
 	item := index.get(commandNoticeItemID(commandID))
 	if item == nil {
 		return "", false
 	}
 	body, ok := item.Body.(core.TranscriptBodySystem)
-	if !ok || body.Words == nil {
+	if !ok {
 		return "", false
+	}
+	if body.Words == nil {
+		mode, found := strings.CutPrefix(body.Text, "Session mode: ")
+		return mode, found && strings.TrimSpace(mode) != ""
 	}
 	mode, ok := body.Words.StringArg(0)
 	return mode, ok && strings.TrimSpace(mode) != "" && reflect.DeepEqual(*body.Words, l10n.Msg("Session mode: %s", mode))

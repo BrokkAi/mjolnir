@@ -5001,6 +5001,8 @@ func TestLegacySessionModeCompletion(t *testing.T) {
 		want           string
 	}{
 		{"completed", id, done, "plan"},
+		{"v3.3.0 plain notice", id, done, "plan"},
+		{"empty plain mode", id, done, "default"},
 		{"alias", id, done, "plan"},
 		{"unrelated", "other", done, "default"},
 		{"wrong template", id, done, "default"},
@@ -5023,10 +5025,17 @@ func TestLegacySessionModeCompletion(t *testing.T) {
 			projectionApplyObservation(t, &session, selector)
 			projectionApplyObservation(t, &session, core.RelayObservationSessionModesConfigured{Modes: &schema.SessionModeState{CurrentModeID: "plan"}})
 			words := l10n.Msg("Session mode: %s", "plan")
-			if tc.name == "wrong template" {
+			recorded := core.RelayObservationNotice{Message: words.English(), Words: &words}
+			switch tc.name {
+			case "v3.3.0 plain notice":
+				recorded = core.RelayObservationNotice{Message: "Session mode: plan"}
+			case "empty plain mode":
+				recorded = core.RelayObservationNotice{Message: "Session mode: "}
+			case "wrong template":
+				// The structured notice must win even when the text matches.
 				words = l10n.Msg("Goal: %s", "plan")
 			}
-			notice := projectionEvent(t, &session, core.RelayObservationNotice{Message: words.English(), Words: &words})
+			notice := projectionEvent(t, &session, recorded)
 			notice.CommandID = &tc.noticeID
 			projectionRedigest(t, &notice)
 			projectionApply(t, &session, notice)
