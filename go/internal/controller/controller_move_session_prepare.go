@@ -79,15 +79,8 @@ func (c *Controller) PrepareMoveSessionControlled(ctx context.Context, catalog *
 	}
 	// Confirmation repeats preparation under the worker permit. Even when
 	// the destination took the source, it still owes this Move a receipt.
-	if previous != nil && previous.StartsParkedSession(source.State) {
-		owned, err := store.ParkedMoveOwnsBoot(source.ID)
-		if err != nil {
-			return none, err
-		}
-		if owned {
-			return none, core.ParkedMoveBootRefusal(source.ID)
-		}
-		return none, core.ParkedMoveDestinationStartingRefusal()
+	if err := store.RequireNoStartingParkedMove(source.ID); err != nil {
+		return none, err
 	}
 	if selection.InheritWorkerChoices {
 		selection.InheritWorkerChoices = false

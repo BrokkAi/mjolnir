@@ -741,6 +741,23 @@ func (c *Controller) harvestParkedLogin(ctx context.Context, sessionID string, s
 	return nil
 }
 
+// recordMissingMoveContainer ends a pending Move and keeps the destination
+// available for Resume to inspect its retained storage.
+func (c *Controller) recordMissingMoveContainer(ctx context.Context, sessionID string) error {
+	session := c.State.Sessions.GetShared(sessionID)
+	if session == nil {
+		return errors.New("session disappeared while checking its container")
+	}
+	changed, err := store.FailParkedMoveForMissingContainer(ctx, sessionID, session.Target, session.UpdatedAt)
+	if err != nil {
+		return err
+	}
+	if !changed {
+		return errors.New("session changed while checking its container. Retry Resume")
+	}
+	return c.reloadSession(sessionID)
+}
+
 // Finish a durable parked Move boot before admitting destination work. A boot
 // that failed before the Move took effect returns the session to Parked on its
 // source. returned is true only if recovery should run the Move again.
@@ -771,6 +788,12 @@ func (c *Controller) settlePendingParkedMoveBoot(ctx context.Context, admission 
 		}
 		reconnect := plan.Commands[0]
 		if err := c.startParkedTarget(sessionID, &backend, executor); err != nil {
+			if !core.IsBorrowed(&backend) && (errors.Is(err, errParkedContainerMissing) || errors.Is(err, targets.ErrContainerRemovalInterrupted)) {
+				if err := c.recordMissingMoveContainer(ctx, sessionID); err != nil {
+					return false, err
+				}
+				return false, core.ParkedMoveContainerMissingRefusal()
+			}
 			return false, err
 		}
 		liveness, err := workerstaging.ProbeWorkerLiveness(executor, &backend, sessionID, workerRoot)

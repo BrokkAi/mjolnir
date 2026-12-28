@@ -1702,6 +1702,11 @@ func ParkedMoveBootRefusal(sessionID string) Refusal {
 	return RefusalPreconditionf("Move is still starting this session's worker. Mjolnir retries automatically. To request cancellation, run `%s`. If the target is unreachable, restore access so Mjolnir can check whether the Move took effect.", MjCommand("move --cancel --session "+sessionID)).Final()
 }
 
+// ParkedMoveContainerMissingRefusal leaves recovery of retained storage to Resume.
+func ParkedMoveContainerMissingRefusal() Refusal {
+	return RefusalPreconditionf("Move's destination container is gone. Resume the session to check what can be recovered.").Final()
+}
+
 // ParkedMoveDestinationStartingRefusal applies after the destination took
 // the Move, when cancelling the original wake can no longer restore the source.
 func ParkedMoveDestinationStartingRefusal() Refusal {

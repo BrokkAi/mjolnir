@@ -387,12 +387,17 @@ func loadWorkerRestartWith(conn Queryer, sessionID string) (*WorkerRestartIntent
 // has no such owner. Hold the session's worker permit, or read inside the
 // transaction that acts on the answer.
 func ParkedMoveOwnsBoot(sessionID string) (bool, error) {
+	_, owned, err := parkedMoveStart(sessionID)
+	return owned, err
+}
+
+func parkedMoveStart(sessionID string) (starting, ownsBoot bool, err error) {
 	connection, err := openReader(DatabasePath())
 	if err != nil {
-		return false, err
+		return false, false, err
 	}
 	defer connection.Close()
-	return parkedMoveOwnsBootWith(connection, sessionID)
+	return parkedMoveStartWith(connection, sessionID)
 }
 
 // RequireNoParkedMoveBoot is the admission check for operations that would
@@ -408,32 +413,23 @@ func RequireNoParkedMoveBoot(sessionID string) error {
 // RequireNoStartingParkedMove guards operations that would prevent receipt
 // settlement, even after the destination has taken over and released the source.
 func RequireNoStartingParkedMove(sessionID string) error {
-	conn, err := openReader(DatabasePath())
-	if err != nil {
+	starting, owned, err := parkedMoveStart(sessionID)
+	if err != nil || !starting {
 		return err
 	}
-	defer conn.Close()
-	operation, err := startingParkedMoveWith(conn, sessionID)
-	if err != nil || operation == nil {
-		return err
-	}
-	intent, err := loadWorkerRestartWith(conn, sessionID)
-	if err != nil {
-		return err
-	}
-	if intent != nil && intent.HasParkedSource {
+	if owned {
 		return core.ParkedMoveBootRefusal(sessionID)
 	}
 	return core.ParkedMoveDestinationStartingRefusal()
 }
 
-func parkedMoveOwnsBootWith(conn Queryer, sessionID string) (bool, error) {
-	intent, err := loadWorkerRestartWith(conn, sessionID)
-	if err != nil || intent == nil || !intent.HasParkedSource {
-		return false, err
+func parkedMoveStartWith(conn Queryer, sessionID string) (starting, ownsBoot bool, err error) {
+	move, err := startingParkedMoveWith(conn, sessionID)
+	if err != nil || move == nil {
+		return false, false, err
 	}
-	operation, err := startingParkedMoveWith(conn, sessionID)
-	return operation != nil, err
+	intent, err := loadWorkerRestartWith(conn, sessionID)
+	return true, intent != nil && intent.HasParkedSource, err
 }
 
 func startingParkedMoveWith(conn Queryer, sessionID string) (*core.MoveOperation, error) {
@@ -580,7 +576,7 @@ func settleParkedMoveWith(tx *Transaction, move *core.MoveOperation, failure *st
 // A failure on the destination belongs to the actor only once the Move
 // no longer owns a possible rollback. Decide before changing session state.
 func allowWorkerFailureWith(tx *Transaction, sessionID, cause string) (bool, error) {
-	if owned, err := parkedMoveOwnsBootWith(tx, sessionID); err != nil || owned {
+	if _, owned, err := parkedMoveStartWith(tx, sessionID); err != nil || owned {
 		return false, err
 	}
 	return true, failParkedMoveWith(tx, sessionID, cause)

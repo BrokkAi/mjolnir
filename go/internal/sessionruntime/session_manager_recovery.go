@@ -53,6 +53,8 @@ const (
 	// WorkerRecoveryOutcomeKindMoveOwnsBoot: Move recovery settles the pending
 	// start of a parked session's Move. Nothing was changed.
 	WorkerRecoveryOutcomeKindMoveOwnsBoot
+	// Recovery committed Error for a failed harness start or a missing
+	// container during a parked Move. The actor no longer owns recovery.
 	WorkerRecoveryOutcomeKindHarnessStartupFailed
 	WorkerRecoveryOutcomeKindOfferPark
 	WorkerRecoveryOutcomeKindRestartedDead
@@ -504,7 +506,7 @@ func recoverWorkerWithAdmission(ctx context.Context, plan sessiontypes.WorkerRec
 	}
 	recovered, err := targets.EnsureRecoveryTargetRunning(executor, plan.Target)
 	if errors.Is(err, targets.ErrContainerRemovalInterrupted) {
-		return WorkerRecoveryOutcome{Kind: WorkerRecoveryOutcomeKindTargetMissing, TargetMissing: err.Error()}, nil
+		return containerMissing(ctx, &plan, sessionID, observedRevision, err.Error())
 	}
 	if err != nil {
 		return WorkerRecoveryOutcome{}, fmt.Errorf("restore relay worker target: %w", err)
@@ -515,7 +517,7 @@ func recoverWorkerWithAdmission(ctx context.Context, plan sessiontypes.WorkerRec
 		*offer = nil
 	}
 	if recovered == core.TargetRecoveryOutcomeMissing {
-		return WorkerRecoveryOutcome{Kind: WorkerRecoveryOutcomeKindTargetMissing, TargetMissing: "the managed Podman session container no longer exists"}, nil
+		return containerMissing(ctx, &plan, sessionID, observedRevision, "the managed Podman session container no longer exists")
 	}
 	if sessionID != nil {
 		// This admission also excludes Move recovery, so the answer holds
@@ -890,6 +892,36 @@ func workspaceMissing(executor core.CommandExecutor, plan *sessiontypes.WorkerRe
 		return nil, nil
 	}
 	return &WorkerRecoveryOutcome{Kind: WorkerRecoveryOutcomeKindWorkspaceMissing, WorkspaceMissing: plan.Workspace.Directory}, nil
+}
+
+// Settle a parked Move under the actor's permit. The daemon can miss a
+// later TargetMissing observation if another lifecycle has taken ownership.
+func containerMissing(ctx context.Context, plan *sessiontypes.WorkerRecoveryPlan, sessionID *string, revision, detail string) (WorkerRecoveryOutcome, error) {
+	missing := WorkerRecoveryOutcome{Kind: WorkerRecoveryOutcomeKindTargetMissing, TargetMissing: detail}
+	if sessionID == nil || plan.SourceTarget == nil || !plan.SourceTarget.OwnsContainer() {
+		return missing, nil
+	}
+	moveID, err := store.StartingParkedMoveID(*sessionID)
+	if err != nil {
+		return WorkerRecoveryOutcome{}, fmt.Errorf("read the pending parked Move: %w", err)
+	}
+	if moveID == "" {
+		return missing, nil
+	}
+	settling, err := core.UpgradeActivityUnlessDraining("parked Move container loss settlement")
+	if err != nil {
+		return WorkerRecoveryOutcome{}, err
+	}
+	defer settling.Release()
+	failed, err := store.FailParkedMoveForMissingContainer(ctx, *sessionID, plan.SourceTarget, revision)
+	if err != nil {
+		return WorkerRecoveryOutcome{}, fmt.Errorf("fail the parked Move whose container is gone: %w", err)
+	}
+	if !failed {
+		return WorkerRecoveryOutcome{Kind: WorkerRecoveryOutcomeKindSuppressed}, nil
+	}
+	slog.Info("parked Move failed: the session container is gone", "session_id", *sessionID, "move_id", moveID)
+	return WorkerRecoveryOutcome{Kind: WorkerRecoveryOutcomeKindHarnessStartupFailed}, nil
 }
 
 // settleStartupFailure fails the session whose worker died before configuring

@@ -2921,6 +2921,7 @@
     "Move was cancelled at destination %s / %s.": "Le déplacement vers la destination %s / %s a été annulé.",
     "Move was cancelled before destination delivery": "Le déplacement a été annulé avant la remise à destination",
     "Move was cancelled: %s": "Le déplacement a été annulé : %s",
+    "Move's destination container is gone. Resume the session to check what can be recovered.": "Le conteneur de destination du déplacement n'existe plus. Reprenez la session pour vérifier ce qui peut être récupéré.",
     "Move's destination worker is still starting. Restore target access if needed and retry once the worker is ready.": "Le worker de destination du déplacement est encore en cours de démarrage. Si nécessaire, rétablissez l'accès à la cible et réessayez une fois le worker prêt.",
     "Moved %s to %s; ready and idle (operation %s)": "Déplacement de %s vers %s terminé ; session prête et inactive (opération %s)",
     "Moved %s to %s; ready and idle. (operation %s)": "%s déplacée vers %s ; prête et inactive. (opération %s)",
