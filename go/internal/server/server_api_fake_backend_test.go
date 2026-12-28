@@ -424,6 +424,7 @@ type FakeBackend struct {
 	promptOrdinal  uint64
 	promptRefusal  *core.Refusal
 	prompts        recorder[fakePrompt]
+	messageTitle   *string
 	messageRequest recorder[capturedSessionMessageRequest]
 	submissions    recorder[fakeSubmission]
 	summary        *core.TurnSummary
@@ -902,7 +903,7 @@ func (b *FakeBackend) DeliverMessage(ctx context.Context, senderSessionID, targe
 		RequestID:       requestID,
 		CreatedAtMs:     createdAtMs,
 	})
-	return SessionMessageResponse{SessionID: targetSessionID, Via: "mailbox"}, nil
+	return SessionMessageResponse{SessionID: targetSessionID, Via: "mailbox", SessionTitle: b.messageTitle}, nil
 }
 
 func (b *FakeBackend) TurnState(ctx context.Context, sessionID string) (*TurnState, error) {

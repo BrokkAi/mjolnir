@@ -284,6 +284,9 @@ func (r *RuntimeState) StoredSessionMetadata(ctx context.Context) (client.Stored
 func (r *RuntimeState) StoredProjectionTail(ctx context.Context, sessionID string, items int) (*core.MaterializedSession, error) {
 	return blocking(ctx, func() (*core.MaterializedSession, error) {
 		session, _, err := store.LoadMaterializedProjectionTail(sessionID, items)
+		if err == nil && session != nil {
+			err = nameStoredMessages(session.Transcript)
+		}
 		return session, err
 	})
 }
@@ -291,7 +294,13 @@ func (r *RuntimeState) StoredProjectionTail(ctx context.Context, sessionID strin
 // Rust: `DashboardBackend::stored_transcript_item`.
 func (r *RuntimeState) StoredTranscriptItem(ctx context.Context, sessionID string, stableID string) (*core.TranscriptItem, error) {
 	return blocking(ctx, func() (*core.TranscriptItem, error) {
-		return store.LoadMaterializedTranscriptItem(sessionID, stableID)
+		item, err := store.LoadMaterializedTranscriptItem(sessionID, stableID)
+		if err != nil || item == nil {
+			return item, err
+		}
+		items := []*core.TranscriptItem{item}
+		err = nameStoredMessages(items)
+		return items[0], err
 	})
 }
 
@@ -314,10 +323,12 @@ func (r *RuntimeState) SessionTail(ctx context.Context, sessionID string, cursor
 	history := r.feed.Lock()
 	reply := history.sessionTail(&cursor, sessionID)
 	var parked *core.SessionRecord
+	var state core.StateState
 	if reply.Kind == wiretypes.SessionTailReplyNoTail {
 		snapshot := history.snapshot(cursor.Sequence)
 		if record := snapshot.Records.GetShared(sessionID); parkedRoot(record, &snapshot.Subagents) {
 			parked = record
+			state = core.StateState{Sessions: snapshot.Records, Subagents: snapshot.Subagents}
 		}
 	}
 	r.feed.Unlock()
@@ -333,7 +344,8 @@ func (r *RuntimeState) SessionTail(ctx context.Context, sessionID string, cursor
 		// serve as the base for deltas from the requested cursor.
 		return wiretypes.SessionTailReply{Kind: wiretypes.SessionTailReplyResetRequired}, nil
 	}
-	return wiretypes.SessionTailReplyOf(tail), nil
+	named := namedTail(*tail, &state)
+	return wiretypes.SessionTailReplyOf(&named), nil
 }
 
 // DecisionCardsAt is the open Decision Cards at cursor; false when the daemon
