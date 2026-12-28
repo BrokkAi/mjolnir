@@ -29,6 +29,18 @@ func (e *RelayBudgetExceeded) Error() string {
 	return fmt.Sprintf("%s is too large (%d bytes; maximum %d)", e.Description, e.Size, e.Budget)
 }
 
+// ValidateMailboxEventBudget checks that an event fits on its own in a
+// delivery command, a wake command and an otherwise empty mailbox.
+func ValidateMailboxEventBudget(event MailboxEvent, description string) error {
+	if err := EnsureSerializedBudget(RelayCommandDeliverMailboxEvent{Event: event}, RelayCommandByteBudget, description); err != nil {
+		return err
+	}
+	if err := EnsureSerializedBudget(RelayCommandMailboxWake{Events: []MailboxEvent{event}}, RelayCommandByteBudget, description); err != nil {
+		return err
+	}
+	return EnsureSerializedBudget([]MailboxEvent{event}, RelayMailboxByteBudget, description)
+}
+
 func EnsureSerializedBudget(value any, budget int, description string) error {
 	encoded, err := relayMarshalJSON(value)
 	if err != nil {

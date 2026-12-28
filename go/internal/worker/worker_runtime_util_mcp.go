@@ -14,6 +14,7 @@ import (
 	"io/fs"
 	"log/slog"
 	"maps"
+	"math"
 	"net"
 	"os"
 	"path/filepath"
@@ -172,7 +173,8 @@ func (s *utilMCPService) environmentSnapshot() map[string]string {
 
 // wakeFailureReason is what a repeated wake failure is compared by: a
 // refusal's code and message, which unlike its text do not name the
-// attempt's key, or else the error's text.
+// attempt's key, or else the error's text. A refusal such as a full mailbox
+// or a quiesced relay clears by itself, so every failure is retried.
 func wakeFailureReason(err error) string {
 	var refused *mailboxEventRefusal
 	if errors.As(err, &refused) {
@@ -188,22 +190,10 @@ type scheduledWakeRetry struct {
 	since    time.Time
 }
 
-type scheduledWakeOutcome uint8
-
-const (
-	wakeDelivered scheduledWakeOutcome = iota
-	wakeRetry
-	wakeRejected
-)
-
-func (r *scheduledWakeRetry) deliver(s *utilMCPService, key, text string) scheduledWakeOutcome {
+func (r *scheduledWakeRetry) deliver(s *utilMCPService, key, text string) bool {
 	err := RelayWriteValue(s.relay, func(guard *DurableRelay) error {
 		return guard.DeliverAgentWake(core.UtilMCPServer, key, text)
 	})
-	if permanentMailboxRefusal(err) {
-		slog.Error("utility wake permanently rejected", "key", key, "error", err)
-		return wakeRejected
-	}
 	if err != nil {
 		var refused *mailboxEventRefusal
 		// The relay marks an admitted checkpoint as a retryable state refusal.
@@ -218,7 +208,7 @@ func (r *scheduledWakeRetry) deliver(s *utilMCPService, key, text string) schedu
 			r.reason = reason
 			slog.Warn("utility wake not accepted; retrying", "key", key, "retry_after", r.interval, "error", err)
 		}
-		return wakeRetry
+		return false
 	}
 	if !r.since.IsZero() {
 		slog.Info("utility wake delivered after failures", "key", key, "elapsed", time.Since(r.since))
@@ -226,7 +216,7 @@ func (r *scheduledWakeRetry) deliver(s *utilMCPService, key, text string) schedu
 		r.since = time.Time{}
 	}
 	_ = s.dispatch.trySend()
-	return wakeDelivered
+	return true
 }
 
 // admitScheduledWake counts one pending wakeup or cron job until release.
@@ -356,23 +346,46 @@ func (s *utilMCPService) park(arguments any) (any, error) {
 	return "Recorded. The session may be stopped while it is idle and continues with the next message.", nil
 }
 
+// validateUtilityWake checks the serialized text before accepting work.
+// Generated keys use unescaped ASCII, but their width and the timestamp
+// can change by delivery time. An interrupt can turn true into false,
+// which takes one more byte in JSON.
+func validateUtilityWake(text string) error {
+	return core.ValidateMailboxEventBudget(core.MailboxEvent{
+		Key:         strings.Repeat("x", core.RelayMailboxKeyByteBudget),
+		Source:      core.UtilMCPServer,
+		Wake:        false,
+		CreatedAtMs: math.MaxUint64,
+		Body:        core.MailboxEventBodyPlainText{Text: text},
+	}, "utility wake")
+}
+
+func scheduledWakeText(reason, prompt string) string {
+	return fmt.Sprintf("[mj-util wakeup (%s)]\n%s", reason, prompt)
+}
+
 func (s *utilMCPService) schedule(arguments any, minimum time.Duration) (any, error) {
 	stop, _ := utilMCPBool(arguments, "stop")
 	var (
-		delay          int64
-		prompt, reason string
+		delay int64
+		text  string
 	)
 	if !stop {
 		var ok bool
 		if delay, ok = utilMCPI64(arguments, "delay_seconds"); !ok {
 			return nil, errors.New("missing delay_seconds")
 		}
-		var err error
-		if prompt, err = utilMCPRequired(arguments, "prompt"); err != nil {
+		prompt, err := utilMCPRequired(arguments, "prompt")
+		if err != nil {
 			return nil, err
 		}
-		if reason, err = utilMCPRequired(arguments, "reason"); err != nil {
+		reason, err := utilMCPRequired(arguments, "reason")
+		if err != nil {
 			return nil, err
+		}
+		text = scheduledWakeText(reason, prompt)
+		if err := validateUtilityWake(text); err != nil {
+			return nil, fmt.Errorf("shorten the wakeup reason or prompt: %w", err)
 		}
 	}
 	s.wakeupMu.Lock()
@@ -417,19 +430,19 @@ func (s *utilMCPService) schedule(arguments any, minimum time.Duration) (any, er
 			// mailbox keeps the wakeup pending and retries.
 			retry := scheduledWakeRetry{interval: time.Second}
 			for {
-				finished := func() bool {
+				delivered := func() bool {
 					s.wakeupMu.Lock()
 					defer s.wakeupMu.Unlock()
 					if s.wakeup == nil || s.wakeup.generation != generation {
 						return true
 					}
-					if retry.deliver(s, "wakeup-"+utilMCPID(), fmt.Sprintf("[mj-util wakeup (%s)]\n%s", reason, prompt)) != wakeRetry {
+					if retry.deliver(s, "wakeup-"+utilMCPID(), text) {
 						s.wakeup = nil
 						return true
 					}
 					return false
 				}()
-				if finished {
+				if delivered {
 					return
 				}
 				backoff := time.NewTimer(retry.interval)

@@ -13,7 +13,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"log/slog"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -560,23 +559,37 @@ func TestUtilMcpShutdownWaitsForAnOutputDeliveryInFlight(t *testing.T) {
 	relay.Close()
 }
 
-func TestUtilMcpOversizedMonitorWakeStops(t *testing.T) {
+func TestUtilMcpOversizedMonitorRefusedBeforeLaunch(t *testing.T) {
 	root := core.ShortTempDir(t)
-	log := newRuntimeRelayCapturedLog()
-	defer testSupportUseSlog(slog.New(slog.NewTextHandler(log, &slog.HandlerOptions{Level: slog.LevelDebug})))()
-	guard := utilMCPTestService(t, root, utilMCPTestRelay(t, root), newDispatchWakeChannel())
+	relay := utilMCPTestRelay(t, root)
+	guard := utilMCPTestService(t, root, relay, newDispatchWakeChannel())
 	defer guard.Shutdown()
-	monitor := utilMCPTestRPC(t, filepath.Join(root, UtilMCPSocket), "monitor", map[string]any{
-		"description": strings.Repeat("x", core.RelayCommandByteBudget),
-		// The supervisor must stop a still-running command on permanent refusal.
-		"command": "echo output; exec sleep 60",
+
+	// Each control byte takes six bytes in the serialized wake.
+	result, err := utilMCPMonitorStart(guard.service.ctx, guard.service, jsonvalue.Object{
+		{Key: "description", Value: strings.Repeat("\x01", core.RelayCommandByteBudget/4)},
+		{Key: "command", Value: "echo ran > marker; echo output"},
 	})
-	id := monitor["task_id"].(string)
-	utilMCPTestWaitGone(t, guard, id, ioTimeout)
-	got, _ := log.current()
-	if strings.Count(got, "monitor output wake") != 1 || !strings.Contains(got, `level=ERROR msg="monitor output wake`) || !strings.Contains(got, "task_id="+id) {
-		t.Fatalf("expected one permanent monitor output failure without retries: %s", got)
+	if err == nil {
+		id, _ := result.(jsonvalue.Object).Get("task_id")
+		t.Errorf("oversized monitor accepted as %s", id)
+		utilMCPTestWaitGone(t, guard, id.(string), ioTimeout)
+	} else if !strings.Contains(err.Error(), "shorten") || !strings.Contains(err.Error(), "description") {
+		t.Errorf("expected advice to shorten the description, got %v", err)
 	}
+	if data, err := os.ReadFile(filepath.Join(root, "marker")); err == nil {
+		t.Errorf("monitor command wrote marker %q", data)
+	} else if !errors.Is(err, os.ErrNotExist) {
+		t.Fatal(err)
+	}
+	guard.service.monitorsMu.Lock()
+	listed := len(guard.service.monitors)
+	guard.service.monitorsMu.Unlock()
+	relay.Write(func(state *DurableRelay) {
+		if listed != 0 || len(state.activeMonitors) != 0 || state.unjournaledAdmissions != 0 {
+			t.Errorf("%d monitors listed, %d registered, %d admissions", listed, len(state.activeMonitors), state.unjournaledAdmissions)
+		}
+	})
 }
 
 // The time a monitor allows for reading its pipe after the command exits is

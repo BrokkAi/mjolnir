@@ -753,18 +753,6 @@ func (e *mailboxEventRefusal) Error() string {
 	return fmt.Sprintf("queue agent message %s: %s", e.key, relayProtocolErrorDebug(e.refusal))
 }
 
-// A full mailbox is the one invalid request that draining can resolve.
-// Keep the protocol answer unchanged for remote callers. Local producers
-// can recognize this refusal by identity before it goes onto the wire.
-var mailboxFullRefusal = relayProtocolRefusal(core.RelayErrorCodeInvalidRequest,
-	"session mailbox is full; deliver pending events before adding another", false)
-
-func permanentMailboxRefusal(err error) bool {
-	var refused *mailboxEventRefusal
-	return errors.As(err, &refused) && refused.refusal != mailboxFullRefusal &&
-		refused.refusal.Code == core.RelayErrorCodeInvalidRequest
-}
-
 // submitCommand accepts a command. The protocol error is the command's
 // refusal (Rust's inner Err); err is a failure to apply it (the outer Err).
 func (r *DurableRelay) submitCommand(commandID string, command core.RelayCommand) (core.RelayResponsePayload, *core.RelayProtocolError, error) {
@@ -1343,7 +1331,7 @@ func (r *DurableRelay) submitCommandInner(commandID string, command core.RelayCo
 		}
 		event := delivery.Event
 		if strings.TrimSpace(event.Key) == "" ||
-			len(event.Key) > 1024 ||
+			len(event.Key) > core.RelayMailboxKeyByteBudget ||
 			strings.TrimSpace(event.Source) == "" ||
 			!event.HasRenderableContent() {
 			return invalidRequest("mailbox event key, source, and content are required")
@@ -1353,13 +1341,8 @@ func (r *DurableRelay) submitCommandInner(commandID string, command core.RelayCo
 			pending = append(pending, lease.Events...)
 		}
 		pending = append(pending, event)
-		if err := core.EnsureSerializedBudget(pending, core.RelayMailboxByteBudget, "pending mailbox events"); err != nil {
-			// Only a refusal needs the extra check against an empty mailbox.
-			if len(pending) > 1 &&
-				core.EnsureSerializedBudget([]core.MailboxEvent{event}, core.RelayMailboxByteBudget, "pending mailbox events") == nil {
-				return nil, mailboxFullRefusal, nil
-			}
-			return invalidRequest(err.Error())
+		if core.EnsureSerializedBudget(pending, core.RelayMailboxByteBudget, "pending mailbox events") != nil {
+			return invalidRequest("session mailbox is full; deliver pending events before adding another")
 		}
 	}
 	if wake, ok := command.(core.RelayCommandMailboxWake); ok {
