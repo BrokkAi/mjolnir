@@ -1048,7 +1048,7 @@ func DescribeMailboxEvent(event *MailboxEvent) MailboxEventDescription {
 					if n >= 5 {
 						options += " At round 5 or later on this review chain: do not recommend \"fix these findings and run another round\" as the default unless the remaining diff is small and bounded—lead with splitting a clean subset, deleting or simplifying the recurring mechanism, or (for genuinely unrelated or shared limitations) declining them with a tracking issue."
 					}
-					cardFields := "put the current open problem and its root cause in `summary` (skipping what earlier rounds already fixed, commit SHAs, file:line lists, test results, and pause boilerplate), concrete options with trade-offs in `options`, and your pick in `recommendation`; omit `evidence` unless a brief table or measurement directly informs the choice"
+					cardFields := "start `summary` directly with the current open problem and its root cause (skipping opening status preambles like \"X works\"/\"tests pass\", what earlier rounds already fixed, commit SHAs, file:line lists, test results, and pause boilerplate), put concrete options with trade-offs in `options`, and your pick in `recommendation`; omit `evidence` unless a brief table or measurement directly informs the choice"
 					switch *evidence.Checkin {
 					case ReviewCheckinTargetUser:
 						if len(evidence.CheckinDecisionIDs) != 0 {
