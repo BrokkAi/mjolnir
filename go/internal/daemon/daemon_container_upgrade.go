@@ -71,14 +71,21 @@ type moveResizeConfirmation struct {
 	control *LifecycleControl
 }
 
-func (move *moveResizeConfirmation) accept(loaded *controller.Controller, write func() error) error {
-	if move == nil {
-		return write()
+func (move *moveResizeConfirmation) accept(loaded *controller.Controller, label string, write func() error) error {
+	var request *core.MoveSessionRequest
+	if move != nil {
+		request = move.request
 	}
-	return loaded.AcceptMoveWithExpectedProvider(move.request, func() error {
+	return loaded.AcceptMoveWithExpectedProvider(request, func() error {
+		// Waiting for a configuration edit must not hold up handoff.
+		admission, err := core.UpgradeActivityUnlessDraining(label)
+		if err != nil {
+			return err
+		}
+		defer admission.Release()
 		// The probe can outlive its waiter. Both the deferred save and
 		// the durable resize must win against cancel before writing.
-		if move.control != nil && !move.control.GrantCommit() {
+		if move != nil && move.control != nil && !move.control.GrantCommit() {
 			return context.Canceled
 		}
 		return write()
@@ -201,12 +208,7 @@ func (r *RuntimeState) saveContainerSettings(ctx context.Context, sessionID stri
 	}
 	if update == nil {
 		// There is no engine operation for a missing container or a deferred edit.
-		admission, err := core.UpgradeActivityUnlessDraining("save container settings")
-		if err != nil {
-			return 0, err
-		}
-		defer admission.Release()
-		if err := move.accept(&loaded, func() error {
+		if err := move.accept(&loaded, "save container settings", func() error {
 			return loaded.SaveValidatedSessionContainerSettings(sessionID, save)
 		}); err != nil {
 			return 0, err
@@ -233,14 +235,9 @@ func (r *RuntimeState) saveContainerSettings(ctx context.Context, sessionID stri
 		}
 	}
 	pending := core.PendingContainerResize{ContainerID: update.ContainerID(), Change: save.Change}
-	admission, err := core.UpgradeActivityUnlessDraining("record container resize")
-	if err != nil {
-		return 0, err
-	}
-	err = move.accept(&loaded, func() error {
+	err = move.accept(&loaded, "record container resize", func() error {
 		return store.BeginContainerResize(sessionID, save.Baseline, resize.Size, pending)
 	})
-	admission.Release()
 	if err != nil {
 		return 0, err
 	}

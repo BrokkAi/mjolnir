@@ -995,28 +995,36 @@ func validateMoveExpectedProvider(config *core.Config, selection *core.MoveSelec
 	return profile, nil
 }
 
-// AcceptMoveWithExpectedProvider checks an automatic account selection at
-// the durable write, including when the Move only saves container settings.
+// AcceptMoveWithExpectedProvider checks an automatic account selection and
+// the configuration reviewed for a live resize at the durable write.
 func (c *Controller) AcceptMoveWithExpectedProvider(request *core.MoveSessionRequest, accept func() error) error {
-	if request == nil || request.ExpectedProvider == nil {
+	if request == nil || (request.ExpectedProvider == nil && !request.Preparation.ContainerResize) {
 		return accept()
 	}
 	// Settings writes use this lock too. Keep it through acceptance so the
-	// selected profile cannot change after validation.
+	// selected profile and target cannot change after validation.
 	config, owner, err := core.ConfigLoadLocked()
 	if err != nil {
 		return err
 	}
 	defer owner.Close() //nolint:errcheck // config lock: closing releases the lock; nothing is written
-	selection := &request.Preparation.Selection
-	profile, err := validateMoveExpectedProvider(&config, selection, request.ExpectedProvider)
-	if err != nil {
-		return err
+	if request.ExpectedProvider != nil {
+		selection := &request.Preparation.Selection
+		profile, err := validateMoveExpectedProvider(&config, selection, request.ExpectedProvider)
+		if err != nil {
+			return err
+		}
+		id := *selection.ProfileID
+		prepared, ok := c.Config.EnabledProfile(id)
+		if !ok || !profile.Equal(prepared) {
+			return errors.New("session, pending work, or destination configuration changed; prepare and confirm Move again")
+		}
 	}
-	id := *selection.ProfileID
-	prepared, ok := c.Config.EnabledProfile(id)
-	if !ok || !profile.Equal(prepared) {
-		return errors.New("session, pending work, or destination configuration changed; prepare and confirm Move again")
+	if request.Preparation.ContainerResize {
+		current := Controller{Config: config, State: c.State}
+		if err := current.ConfirmMoveResize(request); err != nil {
+			return err
+		}
 	}
 	return accept()
 }

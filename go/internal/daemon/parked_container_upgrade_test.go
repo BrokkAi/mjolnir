@@ -48,6 +48,8 @@ import (
 func TestParkedContainerUpgrade(t *testing.T) {
 	for _, mode := range []string{"parked-running", "parked-stopped", "parked-broken", "parked-stale", "parked-stalled", "parked-fenced", "parked-launching", "parked-moving", "parked-uncached", "parked-borrowed",
 		"parked-resize-move-running", "parked-resize-move-parked", "parked-resize-move-stopped", "parked-resize-move-http",
+		"parked-resize-move-config-explicit", "parked-resize-move-config-auto",
+		"parked-resize-move-config-explicit-missing", "parked-resize-move-config-auto-missing",
 		"parked-resize-move-web-cancel-foreground", "parked-resize-move-web-cancel-inspect", "parked-resize-move-web-cancel-missing",
 		"parked-resize-move-web-committed", "parked-resize-move-web-missing", "parked-resize-move-web-removed-on-update", "parked-resize-move-web-drain",
 		"parked-resize-move-direct-drain", "parked-resize-move-http-drain",
@@ -134,7 +136,8 @@ func checkParkedContainerUpgrade(t *testing.T, mode string) {
 		old = container(3, 8<<30)
 	}
 	sample := strings.HasPrefix(mode, "parked-resize-sample")
-	if mode == "parked-resize-cpu" || mode == "parked-resize-disconnect-error" {
+	configEdit := strings.HasPrefix(mode, "parked-resize-move-config-")
+	if configEdit || mode == "parked-resize-cpu" || mode == "parked-resize-disconnect-error" {
 		old = container(4, 8<<30)
 	}
 	lateSample := strings.HasPrefix(mode, "parked-resize-sample-late")
@@ -381,6 +384,39 @@ func checkParkedContainerUpgrade(t *testing.T, mode string) {
 			must(err)
 			var request core.MoveSessionRequest
 			must(json.Unmarshal(encoded, &request))
+			if configEdit {
+				// CPU-only edits do not need a growth reservation. The Move
+				// confirmation itself must still cover the reviewed target.
+				if strings.Contains(mode, "-auto") {
+					request.ExpectedProvider = ctl.Config.Profiles[before.LastProfile].QuotaProvider()
+				}
+				write("stall", "")
+				control := NewLifecycleControl()
+				done := make(chan error, 1)
+				go func() {
+					_, err := state.startMoveSession(ctx, request, control)
+					done <- err
+				}()
+				engineStalls()
+				_, _, err := core.ConfigUpdate(func(config *core.Config) (struct{}, error) {
+					target := config.Targets["podman"].(core.TargetTemplateLocalPodman)
+					target.ContainerTemplate.MemoryHardLimit = ptrTo(false)
+					config.Targets["podman"] = target
+					return struct{}{}, nil
+				})
+				must(err)
+				if missing {
+					write("removed", "")
+				}
+				write("unstall", "")
+				checkRefusal(<-done, controller.MoveConfirmationExpired().Message())
+				saved := resumeDurableRecord(t, id)
+				if !control.isCancellable() || exists("updated") || !reflect.DeepEqual(before.TargetRuntime, saved.TargetRuntime) ||
+					!reflect.DeepEqual(store.ContainerSettingsBaselineOf(before), store.ContainerSettingsBaselineOf(saved)) {
+					t.Errorf("stale Move committed: updated %t, desired %+v, applied %+v", exists("updated"), saved.ResourceAllocation, saved.TargetRuntime.ContainerSettings)
+				}
+				return
+			}
 			changed := request
 			changed.Preparation.Selection.ResourceAllocation = container(2, 6<<30)
 			if _, err := state.TerminalMoveSession(ctx, changed); err == nil || exists("updated") {

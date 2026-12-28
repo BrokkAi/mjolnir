@@ -85,7 +85,7 @@ case "$MJ_TEST_MODE $*" in
                 cpu=4000000000 memory=4294967296
                 case "$MJ_TEST_MODE" in
                     parked-resize-grow) cpu=3000000000 memory=8589934592 ;;
-                    parked-resize-cpu|parked-resize-disconnect-error) memory=8589934592 ;;
+                    parked-resize-cpu|parked-resize-disconnect-error|parked-resize-move-config-*) memory=8589934592 ;;
                     parked-resize-overcommitted|parked-resize-shrink|parked-resize-recover-usage|parked-resize-*sample*) cpu=3000000000 memory=17179869184 ;;
                 esac
                 if [ -f entered ] || [ -f updated ]; then
