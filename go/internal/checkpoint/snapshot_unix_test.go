@@ -383,13 +383,20 @@ func TestMovePreviewNamesEveryKeepPathTheCopyRefuses(t *testing.T) {
 			preview := snapMust(SuspendPreflight(&core.WorkerSuspendPreflightSpec{SessionID: "session", MoveKeep: &spec}, fileGit{}))
 			var named []string
 			for _, blocker := range preview.Blockers {
+				var wantSkips []string
 				for _, path := range blocker.Paths {
 					relative := snapMust(filepath.Rel(keep, path))
 					named = append(named, relative)
-					inside := !strings.HasPrefix(relative, ".")
+					inside := relative != "." && filepath.IsLocal(relative)
+					if inside {
+						wantSkips = append(wantSkips, relative)
+					}
 					if blocker.Kind != core.SuspendBlockerUncopyableKeepFiles || strings.Contains(strings.ToLower(blocker.Remedy), "skip") != inside {
 						t.Fatalf("%+v", blocker)
 					}
+				}
+				if !slices.Equal(blocker.SkipPaths, wantSkips) {
+					t.Fatalf("skip paths %q, want %q", blocker.SkipPaths, wantSkips)
 				}
 			}
 			if !slices.Equal(named, tc.want) {

@@ -4159,6 +4159,24 @@ func TestASessionDiffFallsBackToTheCommitItsBranchWasCreatedAt(t *testing.T) {
 	}
 }
 
+func TestPushRemoteRejectsRemoteWhitespace(t *testing.T) {
+	t.Parallel()
+	repository := t.TempDir()
+	initializeRepository(t, repository)
+	const name = "origin\u00a0"
+	git(repository, "remote", "add", name, "other.git")
+	check := func(source string) {
+		t.Helper()
+		if remote, failure := pushRemote(SystemGit{}, repository); failure == nil || remote != "" {
+			t.Errorf("%s: expected refusal for %q, got remote %q, failure %v", source, name, remote, failure)
+		}
+	}
+	check("remote list")
+	git(repository, "remote", "add", "origin", "origin.git")
+	git(repository, "config", "remote.pushDefault", name)
+	check("remote.pushDefault")
+}
+
 func TestPushingASessionBranchReachesOriginAndReportsAMissingRemote(t *testing.T) {
 	t.Parallel()
 	parent := t.TempDir()
