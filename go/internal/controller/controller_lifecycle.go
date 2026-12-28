@@ -1665,9 +1665,6 @@ func (c *Controller) checkpointPreflight(sessionID string, dryRun bool, withoutC
 		preflight.Blockers = append(preflight.Blockers, blocker)
 	}
 	preflight.DryRun = workerResult.DryRun
-	severalRepositories := slices.ContainsFunc(preflight.KeepDirs, func(dir core.KeepDir) bool {
-		return dir.Checkout.RepositoryID != preflight.KeepDirs[0].Checkout.RepositoryID
-	})
 	for index := range preflight.KeepDirs {
 		dir := &preflight.KeepDirs[index]
 		id := dir.SessionID
@@ -1685,13 +1682,13 @@ func (c *Controller) checkpointPreflight(sessionID string, dryRun bool, withoutC
 				dir.Title = core.ShortID(id)
 			}
 		}
-		if severalRepositories {
+		if checkout := dir.Checkout.ScopedPath(""); checkout != "" {
 			// An agent can keep files in each repository of its session.
 			var title any = dir.Title
 			if dir.TitleMessage != nil {
 				title = *dir.TitleMessage
 			}
-			msg := l10n.Msg("%s: %s", dir.Checkout.RepositoryID, title)
+			msg := l10n.Msg("%s: %s", checkout, title)
 			dir.TitleMessage = &msg
 		}
 	}
@@ -1749,25 +1746,37 @@ func (c *Controller) checkPreflightForPolicy(sessionID string, consent *core.Sus
 		}
 		return core.SuspendPreflight{}, core.SuspendBlockedRefusal(preflight.Blockers)
 	}
-	if !consent.AbortOperations && len(preflight.Operations) != 0 {
-		operation := preflight.Operations[0].DisplayName()
-		if moveKeep != nil {
-			return core.SuspendPreflight{}, core.RefusalPreconditionf("in-progress %s requires `--abort-operation` consent before moving", operation)
+	if refusal, missing := missingCaptureConsent(&preflight, consent, moveKeep != nil); missing {
+		return core.SuspendPreflight{}, refusal
+	}
+	return preflight, nil
+}
+
+// Consent covers the session, including anything added after preparation.
+func missingCaptureConsent(preflight *core.SuspendPreflight, consent *core.SuspendConsent, moving bool) (core.Refusal, bool) {
+	if ops := preflight.OperationsToAbort(); !consent.AbortOperations && len(ops) != 0 {
+		operation := ops[0].DisplayName()
+		if moving {
+			return core.RefusalPreconditionf("in-progress %s requires `--abort-operation` consent before moving", operation), true
 		}
-		return core.SuspendPreflight{}, core.RefusalPreconditionf("in-progress %s requires `--abort-operation` consent before suspending", operation)
+		return core.RefusalPreconditionf("in-progress %s requires `--abort-operation` consent before suspending", operation), true
 	}
 	if consent.DiscardUntracked || preflight.UntrackedDiscardCount() == 0 {
-		return preflight, nil
+		return core.Refusal{}, false
 	}
 	paths := preflight.UntrackedDisplayPaths()
-	if len(preflight.KeepDirs) > 0 {
-		paths = append(paths, ".mj/keep/")
+	seen := make(map[core.CheckoutKey]bool)
+	for _, dir := range preflight.KeepDirs {
+		if !seen[dir.Checkout] {
+			paths = append(paths, dir.Checkout.ScopedPath(".mj/keep/"))
+			seen[dir.Checkout] = true
+		}
 	}
 	formatRefusal := core.FormatUntrackedRefusal
-	if moveKeep != nil {
+	if moving {
 		formatRefusal = core.FormatMoveUntrackedRefusal
 	}
-	return core.SuspendPreflight{}, core.RefusalPrecondition(formatRefusal(len(paths), paths))
+	return core.RefusalPrecondition(formatRefusal(len(paths), paths)), true
 }
 
 func (c *Controller) RecordOriginDeltaSuspendAcceptance(sessionID string, previous core.SessionState, consent *core.SuspendConsent, executor core.CommandExecutor) error {

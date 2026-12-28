@@ -998,17 +998,7 @@ func (s *RelaySnapshot) ApplyCommandCompleted(commandID string, observedKind *Re
 			}
 		}
 		if len(hidden) > 0 {
-			input = append(input, acpschema.ContentBlock{
-				Kind: acpschema.ContentBlockKindResource,
-				Resource: &acpschema.EmbeddedResource{
-					Resource: acpschema.EmbeddedResourceResource{
-						TextResourceContents: &acpschema.TextResourceContents{
-							Text: strings.Join(hidden, "\n\n"),
-							URI:  HiddenPromptContextURI,
-						},
-					},
-				},
-			})
+			input = append(input, HiddenPromptContextBlock(strings.Join(hidden, "\n\n")))
 		}
 		generatedRetry := false
 		switch command.(type) {
@@ -1136,7 +1126,7 @@ func (s *RelaySnapshot) ApplyCommandCompleted(commandID string, observedKind *Re
 		if _, ok := outcome.(RelayCommandOutcomeSessionModeSet); !ok {
 			return incompatible()
 		}
-		snapshot.Config["mode"] = command.ModeID
+		snapshot.ApplyConfigurationUpdated("mode", command.ModeID)
 	case RelayCommandRestoreExecutionMode:
 		if _, ok := outcome.(RelayCommandOutcomeConfigured); !ok {
 			return incompatible()

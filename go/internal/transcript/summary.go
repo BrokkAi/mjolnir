@@ -208,14 +208,14 @@ func (o *ToolOutcome) writeTo(value *jsonvalue.Object) {
 	}
 }
 
-func toolValue(call json.RawMessage, presentation *core.ToolCallPresentation, full bool) jsonvalue.Object {
+func toolValue(call json.RawMessage, presentation *core.ToolCallPresentation, terminals []core.TerminalOutputRecord, full bool) jsonvalue.Object {
 	var name string
 	var decoded acp.ToolCall
 	if err := json.Unmarshal(call, &decoded); err != nil {
 		slog.Warn("could not decode tool for transcript summary", "error", err)
 		name = InvalidToolCallWords.English()
 	} else {
-		name = MaterializedToolCallPresentation(presentation, &decoded).Summary
+		name = MaterializedToolCallPresentationWithTerminals(presentation, &decoded, terminals).Summary
 	}
 	parsed, _ := jsonvalue.Parse(call)
 	member := func(key, fallback string) string {
@@ -235,6 +235,7 @@ func toolValue(call json.RawMessage, presentation *core.ToolCallPresentation, fu
 	if full {
 		compact.Set("call", parsed)
 	}
+	attachTerminals(&compact, terminals)
 	return compact
 }
 
@@ -392,15 +393,14 @@ func TranscriptSummaryFromSnapshotKeeping(snapshot *core.CanonicalSessionSnapsho
 				written = *item.LatestContentEventOrdinal
 			}
 		case core.CanonicalTranscriptBodyTool:
-			tool = toolValue(body.Call, body.Presentation, item.Position >= cutoff)
-			var attached []attachedTerminal
+			var terminals []core.TerminalOutputRecord
 			for _, terminal := range outputs.ForTool(item.StableID) {
-				attached = append(attached, attachedTerminal{
-					id: terminal.TerminalID, output: terminal.Output, code: terminal.ExitCode,
-					signal: terminal.Signal, truncated: terminal.Truncated,
+				terminals = append(terminals, core.TerminalOutputRecord{
+					TerminalID: terminal.TerminalID, Output: core.PackedTextPlain(terminal.Output),
+					ExitCode: terminal.ExitCode, Signal: terminal.Signal, Truncated: terminal.Truncated,
 				})
 			}
-			attachTerminals(&tool, attached)
+			tool = toolValue(body.Call, body.Presentation, terminals, item.Position >= cutoff)
 			role, text = SummaryRoleTool, toolLabel(tool)
 		case core.CanonicalTranscriptBodyPlan:
 			role, text = SummaryRolePlan, compactJSON(body.Plan)
@@ -508,15 +508,7 @@ func TranscriptSummaryFromMaterializedKeeping(session *core.MaterializedSession,
 			role, text = SummaryRoleAssistant, core.MaterializedChunksText(body.Chunks)
 			written = item.Seq()
 		case core.TranscriptBodyTool:
-			tool = toolValue(body.Call.Value(), body.Presentation, item.Position >= cutoff)
-			var attached []attachedTerminal
-			for _, terminal := range outputs.ForTool(item.StableID) {
-				attached = append(attached, attachedTerminal{
-					id: terminal.TerminalID, output: terminal.Output.Text(), code: terminal.ExitCode,
-					signal: terminal.Signal, truncated: terminal.Truncated,
-				})
-			}
-			attachTerminals(&tool, attached)
+			tool = toolValue(body.Call.Value(), body.Presentation, outputs.ForTool(item.StableID), item.Position >= cutoff)
 			role, text = SummaryRoleTool, toolLabel(tool)
 		case core.TranscriptBodyPlan:
 			role, text = SummaryRolePlan, compactJSON(body.Plan)
@@ -683,7 +675,7 @@ func (s *TranscriptSummary) Observe(update *schema.SessionUpdate) {
 				break
 			}
 		}
-		value := toolValue(raw, nil, full)
+		value := toolValue(raw, nil, nil, full)
 		if entry := s.toolEntry(id); entry != nil {
 			entry.addTerminalRefs(value)
 			entry.Text = toolLabel(value)
@@ -719,7 +711,7 @@ func (s *TranscriptSummary) Observe(update *schema.SessionUpdate) {
 		previousStatus, _ := old.Get("status")
 		updateSchemaToolCall(&call, fields)
 		raw := mustMarshalJSONValue(encodeJSONValue(call))
-		value := toolValue(raw, nil, full)
+		value := toolValue(raw, nil, nil, full)
 		if !full && fields.RawInput == nil {
 			value.Set("name", previousName)
 		}
@@ -795,10 +787,7 @@ func (s *TranscriptSummary) ObserveTerminal(terminal *core.TerminalOutputRecord)
 			continue
 		}
 		if slices.Contains(entry.terminalRefs, terminal.TerminalID) {
-			attachTerminals(&entry.Tool, []attachedTerminal{{
-				id: terminal.TerminalID, output: terminal.Output.Text(), code: terminal.ExitCode,
-				signal: terminal.Signal, truncated: terminal.Truncated,
-			}})
+			attachTerminals(&entry.Tool, []core.TerminalOutputRecord{*terminal})
 			boundValue(entry.Tool, liveItemBytes)
 			entry.Text = toolLabel(entry.Tool)
 		}
@@ -1026,37 +1015,27 @@ func saturatingAdd(a, b int) int {
 	return a + b
 }
 
-// attachedTerminal is one terminal attach_terminals records on a tool value
-// (Rust's tuple of id, output, exit code, signal and truncation).
-type attachedTerminal struct {
-	id        string
-	output    string
-	code      *uint32
-	signal    *string
-	truncated bool
-}
-
-func attachTerminals(value *jsonvalue.Object, terminals []attachedTerminal) {
+func attachTerminals(value *jsonvalue.Object, terminals []core.TerminalOutputRecord) {
 	var outcome ToolOutcome
 	for _, terminal := range terminals {
-		outcome.ObserveTerminal(terminal.code, terminal.signal)
+		outcome.ObserveTerminal(terminal.ExitCode, terminal.Signal)
 		var code, signal any
-		if terminal.code != nil {
-			code = *terminal.code
+		if terminal.ExitCode != nil {
+			code = *terminal.ExitCode
 		}
-		if terminal.signal != nil {
-			signal = *terminal.signal
+		if terminal.Signal != nil {
+			signal = *terminal.Signal
 		}
 		if _, ok := value.Get("call"); ok {
 			records, ok := jsonMember(*value, "terminals").(jsonvalue.Object)
 			if !ok {
 				records = jsonvalue.Object{}
 			}
-			records.Set(terminal.id, jsonvalue.Object{
-				{Key: "output", Value: terminal.output},
+			records.Set(terminal.TerminalID, jsonvalue.Object{
+				{Key: "output", Value: terminal.Output.Text()},
 				{Key: "exit_code", Value: code},
 				{Key: "signal", Value: signal},
-				{Key: "truncated", Value: terminal.truncated},
+				{Key: "truncated", Value: terminal.Truncated},
 			})
 			value.Set("terminals", records)
 		}

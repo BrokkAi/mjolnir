@@ -286,11 +286,8 @@ type runtimeStateOwner struct {
 	startupCleanups map[string]*cleanupRetry
 	// moveCleanups holds the retry of each session awaiting EC2 Move
 	// destination cleanup.
-	moveCleanups map[string]*cleanupRetry
-	completed    []struct {
-		V0 string
-		V1 string
-	}
+	moveCleanups     map[string]*cleanupRetry
+	completed        []completedLifecycle
 	store            storeState
 	credentialInputs *struct {
 		V0 *pollableWorkerInputs
@@ -867,6 +864,16 @@ func (r *runtimeStateOwner) ensureAvailable() error {
 	return nil
 }
 
+// Receipt observation outlives the session slot used for admission and replay.
+// Keep just the result watch and the kind needed to report a failure.
+type completedLifecycle struct {
+	receipt client.LifecycleReceipt
+	kind    lifecycleKind
+	result  lifecycleWatch
+}
+
+const completeLifecycleRetainedOutcomes = 256
+
 func (r *runtimeStateOwner) completeLifecycle(sessionID string, operationID string, result lifecycleResult) {
 	active, ok := r.lifecycle[sessionID]
 	if !ok {
@@ -884,23 +891,21 @@ func (r *runtimeStateOwner) completeLifecycle(sessionID string, operationID stri
 		active.moveGuard.Close()
 		active.moveGuard = nil
 	}
-	if !active.isVisible() {
-		r.completed = append(r.completed, struct {
-			V0 string
-			V1 string
-		}{sessionID, operationID})
-	}
-	for len(r.completed) > completeLifecycleRetainedOutcomes {
-		front := r.completed[0]
+	// Even a still-visible stop can be replaced by its deferred cleanup.
+	r.completed = append(r.completed, completedLifecycle{
+		receipt: client.LifecycleReceipt{SessionID: sessionID, OperationID: operationID},
+		kind:    active.kind,
+		result:  active.result,
+	})
+	if len(r.completed) > completeLifecycleRetainedOutcomes {
+		oldest := r.completed[0].receipt
+		r.completed[0] = completedLifecycle{}
 		r.completed = r.completed[1:]
-		if retained, ok := r.lifecycle[front.V0]; ok && retained.operationID == front.V1 && !retained.isVisible() {
-			delete(r.lifecycle, front.V0)
+		if retained := r.lifecycle[oldest.SessionID]; retained != nil && retained.operationID == oldest.OperationID && !retained.isVisible() {
+			delete(r.lifecycle, oldest.SessionID)
 		}
 	}
 }
-
-// Nested in `complete_lifecycle` in Rust.
-const completeLifecycleRetainedOutcomes int = 256
 
 func (r *runtimeStateOwner) workerIsOwned(sessionID string) bool {
 	active, ok := r.lifecycle[sessionID]

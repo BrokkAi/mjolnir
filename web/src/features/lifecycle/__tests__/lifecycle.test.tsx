@@ -126,7 +126,7 @@ describe('Session lifecycle dialogs', () => {
     render(<SessionActionModal />);
     openModal('suspend');
 
-    expect(await screen.findByText('/repo/scratch.txt')).toBeInTheDocument();
+    expect(await screen.findByText('r1:/repo:scratch.txt')).toBeInTheDocument();
     expect(screen.getByText(/1 untracked item will stay in the raw checkout/)).toBeInTheDocument();
     expect(screen.getByText(/^In-progress Git operation \(.+\) stays in the raw checkout and does not travel with the session\./)).toBeInTheDocument();
     expect(screen.queryByText(/will not be kept/)).toBeNull();
@@ -147,7 +147,7 @@ describe('Session lifecycle dialogs', () => {
     render(<SessionActionModal />);
     openModal('suspend');
 
-    expect(await screen.findByText('/repo/scratch.txt')).toBeInTheDocument();
+    expect(await screen.findByText('r1:/repo:scratch.txt')).toBeInTheDocument();
     expect(screen.getByText(/Rebase: uncommitted changes to tracked files are saved, with conflicts as ordinary edits/)).toBeInTheDocument();
     expect(screen.getByText(/1 sub-agent has not handed back/)).toBeInTheDocument();
     expect(screen.getByText(/Existing checkpoint/)).toBeInTheDocument();
@@ -197,7 +197,7 @@ describe('Session lifecycle dialogs', () => {
     });
     render(<SessionActionModal />);
     openModal('suspend');
-    await screen.findByText('/repo/scratch.txt');
+    await screen.findByText('r1:/repo:scratch.txt');
     const button = screen.getByRole('button', { name: 'Suspend session' });
     expect(button).toBeDisabled();
     fireEvent.click(screen.getByRole('checkbox', { name: /^I understand all untracked files/ }));
@@ -221,7 +221,7 @@ describe('Session lifecycle dialogs', () => {
     });
     render(<SessionActionModal />);
     openModal('suspend');
-    await screen.findByText('/repo/scratch.txt');
+    await screen.findByText('r1:/repo:scratch.txt');
     fireEvent.click(screen.getByRole('checkbox', { name: /^I understand all untracked files/ }));
     fireEvent.click(screen.getByRole('checkbox', { name: /these Git operations will not be kept/ }));
     fireEvent.click(screen.getByRole('button', { name: 'Suspend session' }));
@@ -241,7 +241,7 @@ describe('Session lifecycle dialogs', () => {
     });
     render(<SessionActionModal />);
     openModal('suspend');
-    await screen.findByText('/repo/scratch.txt');
+    await screen.findByText('r1:/repo:scratch.txt');
     const checkbox = screen.getByRole('checkbox', { name: /^I understand all untracked files/ });
     fireEvent.click(checkbox);
     fireEvent.click(screen.getByRole('checkbox', { name: /these Git operations will not be kept/ }));
@@ -271,8 +271,8 @@ describe('Session lifecycle dialogs', () => {
     });
     render(<SessionActionModal />);
     openModal('suspend');
-    await screen.findByText('.claude/worktrees/x/scratch.txt');
-    expect(screen.getByText('.claude/worktrees/x/scratch.txt (nested repository)')).toBeInTheDocument();
+    await screen.findByText('r1:.claude/worktrees/x:scratch.txt');
+    expect(screen.getByText('r1:.claude/worktrees/x:scratch.txt (nested repository)')).toBeInTheDocument();
     expect(screen.getByText('This session')).toBeInTheDocument();
     expect(screen.getByText('Review')).toBeInTheDocument();
     fireEvent.click(screen.getByRole('checkbox', { name: /^I understand all untracked files/ }));
@@ -358,9 +358,9 @@ describe('Session lifecycle dialogs', () => {
     openModal('suspend');
     await screen.findByText('a  b', { normalizer: exact });
     for (const shown of [
-      '/repo/notes  draft.txt', '"/repo/abc\\u202efdp.exe" (nested repository)', '/repo: stash 01234567 (WIP\\x1b[2J)',
+      'r1:/repo:notes  draft.txt', '"r1:/repo:abc\\u202efdp.exe" (nested repository)', 'r1:/repo: stash 01234567 (WIP\\x1b[2J)',
       '" lead"', '"tab\\there"', 'two  spaces', 'more-20', 'Fix: rename\\nit', 'a  b', '"x\\ny"/',
-      'work  tree: Merge: uncommitted changes to tracked files are saved, with conflicts as ordinary edits.',
+      'r1:work  tree: Merge: uncommitted changes to tracked files are saved, with conflicts as ordinary edits.',
     ]) {
       expect(screen.getByText(shown, { normalizer: exact }).closest('.whitespace-pre-wrap')).not.toBeNull();
     }
@@ -435,7 +435,7 @@ describe('Session lifecycle dialogs', () => {
     });
     render(<SessionActionModal />);
     openModal('suspend');
-    await screen.findByText('/repo/scratch.txt');
+    await screen.findByText('r1:/repo:scratch.txt');
     fireEvent.click(screen.getByRole('button', { name: 'Suspend session' }));
     await waitFor(() => expect(actions).toEqual([{ action: 'suspend', session_id: 's1' }]));
   });

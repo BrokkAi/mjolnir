@@ -8,6 +8,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -16,8 +17,10 @@ import (
 
 	"github.com/BrokkAi/acp-go/jsonvalue"
 
+	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
+	"github.com/BrokkAi/mjolnir/go/internal/workerstaging"
 )
 
 var sampleSecrets = []string{
@@ -220,12 +223,11 @@ func TestNamingATargetWithNoWorkerBinaryIsRefusedWithTheReason(t *testing.T) {
 	snapshot := sampleSnapshot()
 	server := newTestServer(t, snapshot)
 	server.options.SetSubagentBackend(&FakeBackend{})
-	server.options.SetWorkerSourceCheck(func(target string, _ *string) *string {
+	server.options.SetWorkerSourceCheck(func(target, _ string) error {
 		if target != "podman" {
 			return nil
 		}
-		reason := "worker source for aarch64 (Darwin) was unavailable when the daemon started: not built"
-		return &reason
+		return core.RefusalUnusable("podman requires a worker for aarch64 (Darwin). Set MJ_WORKER_DIR.").Final()
 	})
 	app := serve(server.options)
 	response := startRequest(app, `{"profile_id":"codex-1","target_id":"podman","bundle_id":"hel"}`)
@@ -233,14 +235,96 @@ func TestNamingATargetWithNoWorkerBinaryIsRefusedWithTheReason(t *testing.T) {
 	if response.Code != http.StatusBadRequest {
 		t.Fatalf("status = %d, want 400", response.Code)
 	}
-	body := mustMarshal(t, mustParse(t, response.Body.String()))
-	for _, want := range []string{"podman", "aarch64 (Darwin)", "MJ_WORKER_DIR"} {
-		if !strings.Contains(body, want) {
-			t.Fatalf("body %s lacks %s", body, want)
-		}
+	body := jsonBody(t, response)
+	if body["error"] != "podman requires a worker for aarch64 (Darwin). Set MJ_WORKER_DIR." || body["final"] != true {
+		t.Fatalf("refusal = %v", body)
 	}
 	if _, ok, _ := server.actions.TryRecv(); ok {
 		t.Fatal("nothing was launched")
+	}
+}
+
+type recoveringDockerInfo struct {
+	core.ProcessExecutor
+	probes int
+	t      *testing.T
+}
+
+func (f *recoveringDockerInfo) Execute(cmd *core.CommandSpec) (core.CommandOutput, error) {
+	if cmd.Program != "docker" || len(cmd.Args) == 0 || cmd.Args[0] != "info" {
+		f.t.Errorf("unexpected platform probe: %s %v", cmd.Program, cmd.Args)
+	}
+	f.probes++
+	if f.probes > 1 {
+		return core.CommandOutput{Stdout: []byte("amd64\n")}, nil
+	}
+	return core.CommandOutput{Status: 1, Stderr: []byte("cannot connect to /private/engine.sock")}, nil
+}
+
+func TestNewProjectImagePlatformFailureIsLocalizedBeforeDispatch(t *testing.T) {
+	config, state := sampleConfigState()
+	config.Targets["desktop"] = core.TargetTemplateLocalDocker{ContainerTemplate: core.ContainerTemplate{Image: "default:latest"}}
+	config.Images.Bundles = map[string]map[string]string{"hel": {"linux/amd64": "custom:new"}}
+	worker := filepath.Join(t.TempDir(), "worker")
+	if err := os.WriteFile(worker, workerstaging.StampedWorker([]byte("worker")), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("MJ_WORKER_BINARY", worker)
+	engine := &recoveringDockerInfo{t: t}
+	c := controller.Controller{Config: config}
+	server := newTestServer(t, ViewerSnapshotFromConfigState(&config, &state, 1))
+	server.options.SetSubagentBackend(&FakeBackend{})
+	server.options.SetWorkerSourceCheck(func(target, bundle string) error {
+		return c.CheckLaunchWorkerSource(target, bundle, engine)
+	})
+	headers := map[string]string{"Authorization": apiBearer["Authorization"], "Content-Type": "application/json", "Accept-Language": "fr"}
+	app := serve(server.options)
+	const body = `{"profile_id":"codex-1","target_id":"desktop","bundle_id":"hel"}`
+	response := request(app, http.MethodPost, "/api/v1/sessions", headers, body)
+	message, _ := jsonBody(t, response)["error"].(string)
+	if response.Code != http.StatusConflict ||
+		!strings.Contains(message, "architecture de l'image pour Docker") || !strings.Contains(message, "démarrez") ||
+		strings.Contains(response.Body.String(), "engine.sock") {
+		t.Fatalf("New = %d %s", response.Code, response.Body)
+	}
+	if _, ok, _ := server.actions.TryRecv(); ok {
+		t.Fatal("New dispatched despite the failed image platform probe")
+	}
+
+	// After Docker starts, the worker check must reuse the project image probe.
+	started, action := startSessionAwaitingAction(t, app, server, body)
+	action.Reply.Send(acceptedSession("session-2"))
+	if got := started.Await(t); got.Code != http.StatusCreated || engine.probes != 2 {
+		t.Fatalf("retry = %d %s, got %d probes, want one per request", got.Code, got.Body, engine.probes)
+	}
+}
+
+func TestWorkerSourceFailureKeepsPrivatePathsOutOfNewButMoveReachesDaemon(t *testing.T) {
+	snapshot := sampleSnapshot()
+	firstSession(&snapshot).Capabilities.MoveSession = true
+	server := newTestServer(t, snapshot)
+	server.options.SetSubagentBackend(&FakeBackend{})
+	server.options.SetWorkerSourceCheck(func(target, bundle string) error {
+		if target != "podman" || bundle != "hel" {
+			t.Errorf("worker check got target=%q bundle=%q", target, bundle)
+		}
+		return &os.PathError{Op: "open", Path: "/private/worker-cache", Err: os.ErrPermission}
+	})
+	app := serve(server.options)
+	response := startRequest(app, `{"profile_id":"codex-1","target_id":"podman","bundle_id":"hel"}`)
+	if response.Code != http.StatusInternalServerError || jsonBody(t, response)["error"] != "the controller could not start this action" || strings.Contains(response.Body.String(), "worker-cache") {
+		t.Fatalf("new response = %d %s", response.Code, response.Body)
+	}
+
+	done := startViewerRequest(app, http.MethodPost, "/api/v1/actions", map[string]string{"Cookie": loginCookie(t, app), "Content-Type": "application/json"}, confirmedMoveBody)
+	moveRequest := receiveAction(t, server.actions)
+	move, ok := moveRequest.Action.(ControllerActionMove)
+	if !ok || move.Request.Preparation.Selection.TargetTemplateID == nil || *move.Request.Preparation.Selection.TargetTemplateID != "podman" {
+		t.Fatalf("action = %#v, want Move to current target podman", moveRequest.Action)
+	}
+	moveRequest.Reply.Send(AcceptedOutcome())
+	if result := awaitResponse(t, done); result.Code != http.StatusAccepted {
+		t.Fatalf("move response = %d %s, want daemon acceptance", result.Code, result.Body)
 	}
 }
 
@@ -260,10 +344,9 @@ func TestARetryNamingAnotherTargetReachesTheDaemonBeforeAnyHostIsAsked(t *testin
 		if !firstSession(snapshot).FailedLaunchRetry {
 			t.Fatal("the failed launch is not retryable")
 		}
-	}, "", func(target string, _ *string) *string {
+	}, "", func(target, _ string) error {
 		probed <- target
-		reason := "the requested host has no worker"
-		return &reason
+		return core.RefusalUnusable("the requested host has no worker")
 	})
 	headers := map[string]string{"Content-Type": "application/json"}
 	for name, value := range apiBearer {

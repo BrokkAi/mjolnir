@@ -36,6 +36,36 @@ func (o *RelayObservationSessionUpdate) quietText() bool {
 	return o.Quiet && o.Update.Kind == acpschema.SessionUpdateKindAgentMessageChunk
 }
 
+// PlanRecoveryID identifies the worker's recovery form and its durable
+// intent. It is separate from the selectors reporting the actual mode.
+const PlanRecoveryID = "mj-plan-recovery"
+
+// PlanRequirement is what the next bridge must do before dispatch.
+// Empty leaves the choice with the harness.
+type PlanRequirement string
+
+const (
+	RestorePlan PlanRequirement = "restore"
+	AskPlan     PlanRequirement = "pending"
+	// Plan was unavailable before this switch could reach the bridge.
+	// The same native session can continue without an exit RPC.
+	AskPlanUnavailable PlanRequirement = "pending-unavailable"
+)
+
+func (p PlanRequirement) DecisionPending() bool {
+	return p == AskPlan || p == AskPlanUnavailable
+}
+
+// PlanDecisionAccepted is shared by the relay and archive folds. The
+// worker only publishes this answer after a confirmed retry or a waiver.
+func PlanDecisionAccepted(id, action string) bool {
+	return action == "accept" && strings.HasPrefix(id, PlanRecoveryID+"-")
+}
+
+func (s *RelaySnapshot) PlanDecisionPending() bool {
+	return PlanRequirement(s.Config[PlanRecoveryID]).DecisionPending()
+}
+
 // SessionModeKeys are the configuration keys that hold the session's mode:
 // the Mode selector and Codex's collaboration mode.
 var SessionModeKeys = [...]string{"mode", "collaboration_mode"}
@@ -83,10 +113,57 @@ func IsSessionModeKey(key string) bool {
 	return slices.Contains(SessionModeKeys[:], key)
 }
 
-// recordCatalogueMode: a catalogue and a legacy CurrentModeUpdate are both
-// ordered relay facts. Keep one effective value so a later recovery cut need
-// not guess precedence. A selector the previous catalogue offered and this one
-// drops takes its value with it. The legacy modes are not a fallback here: on
+// UpdateSessionModeOption mirrors an acknowledged set_mode into the Mode
+// selector. Its choices may omit the accepted mode. Other snapshots and
+// journal events can still share both the slice and the previous select.
+func UpdateSessionModeOption(options *[]acpschema.SessionConfigOption, modeID string) {
+	option := FindSessionConfigOption(*options, "mode")
+	if option == nil || option.Select == nil || string(option.Select.CurrentValue) == modeID {
+		return
+	}
+	selected := *option.Select
+	selected.CurrentValue = acpschema.SessionConfigValueId(modeID)
+	*options = slices.Clone(*options)
+	FindSessionConfigOption(*options, "mode").Select = &selected
+}
+
+// sessionMode is the fold's precedence rule. A confirmed selector wins even
+// over a later legacy report (Claude can send a stale one after /plan).
+// Older workers also left collaboration_mode in Config when the catalogue
+// moved on. Only a restore seed can supply it without a catalogue.
+func sessionMode(key string, options []acpschema.SessionConfigOption, outside *string) *string {
+	if selected := ConfigCurrentValue(options, key); selected != nil {
+		return selected
+	}
+	if key == "collaboration_mode" && len(options) != 0 {
+		return nil
+	}
+	return outside
+}
+
+// OperationalSessionMode also handles snapshots folded by older workers.
+// Their legacy mode list can outlive a retired selector (#3201).
+func OperationalSessionMode(config map[string]string, options []acpschema.SessionConfigOption, key string) *string {
+	outside := configuredMode(config, key)
+	mode := sessionMode(key, options, outside)
+	// A legacy set_mode could enter Plan without updating an incomplete
+	// selector. Old snapshots retain no ordering evidence. Preserve Plan
+	// in that ambiguity only when the selector could not toggle it.
+	if key == "mode" && outside != nil && *outside == "plan" && mode != nil && *mode != "plan" &&
+		!exactConfigHasPlanPair(options, key) {
+		return outside
+	}
+	return mode
+}
+
+func configuredMode(config map[string]string, key string) *string {
+	if value, ok := config[key]; ok {
+		return &value
+	}
+	return nil
+}
+
+// A dropped selector takes its value with it. Legacy modes are no fallback: on
 // the first catalogue after a fresh open they still belong to the previous
 // session, and the worker reports the new session's modes next. A mode the
 // catalogue never carried (Grok's unadvertised set_mode) stays.
@@ -104,13 +181,16 @@ func recordCatalogueMode(snapshot *RelaySnapshot, previous []acpschema.SessionCo
 
 // ConfigInUse is the value the session uses for key, as every surface reads
 // it; offered is false when the catalogue no longer offers the selector. A
-// mode key reads what recordCatalogueMode kept, model and effort the
+// mode key reads the fold's effective mode, model and effort the
 // effective pair, and any other selector the value the catalogue reports, or
 // the applied value when it reports none.
 func (s *RelaySnapshot) ConfigInUse(key string) (value string, offered bool) {
 	if IsSessionModeKey(key) {
-		value, offered = s.Config[key]
-		return value, offered
+		mode := OperationalSessionMode(s.Config, s.ConfigOptions, key)
+		if mode == nil {
+			return "", false
+		}
+		return *mode, true
 	}
 	option := FindSessionConfigOption(s.ConfigOptions, key)
 	if option == nil {
@@ -185,13 +265,18 @@ func ModeRestatements(before, after *RelaySnapshot, observation RelayObservation
 		}
 		var needed bool
 		if catalogue {
-			// The projection keys values by option ID, not by category.
+			// Older projections key values by option ID, not by category.
 			index := slices.IndexFunc(replaced, func(option acpschema.SessionConfigOption) bool {
 				return string(option.ID) == key
 			})
 			needed = index < 0 || replaced[index].Select == nil || string(replaced[index].Select.CurrentValue) != value
-		} else if previous, had := before.Config[key]; !had || previous != value {
-			needed = !(current != nil && key == "mode" && *current == value)
+		} else if current != nil && key == "mode" {
+			// Projections saved before ModeSelectorID apply the raw
+			// notification until they see another catalogue.
+			needed = *current != value
+		} else {
+			previous, had := before.Config[key]
+			needed = !had || previous != value
 		}
 		if needed {
 			restated = append(restated, RelayObservationConfigurationUpdated{Key: key, Value: value})
@@ -395,18 +480,24 @@ func (s *RelaySnapshot) ApplySessionConfigured(configOptions []acpschema.Session
 
 // ApplySessionModesConfigured: modes is Rust's Option: nil for none.
 func (s *RelaySnapshot) ApplySessionModesConfigured(modes *acpschema.SessionModeState) {
-	snapshot := s
-
-	snapshot.Modes = modes
-	mode := ConfigCurrentValue(snapshot.ConfigOptions, "mode")
-	if mode == nil && modes != nil {
+	s.Modes = modes
+	var reported *string
+	if modes != nil {
 		current := string(modes.CurrentModeID)
-		mode = &current
+		reported = &current
 	}
-	if mode != nil {
-		// Initial negotiation prefers the ACP option over legacy modes, as
-		// the live runtime does. Later CurrentModeUpdate is ordered.
-		snapshot.Config["mode"] = *mode
+	s.applyReportedMode(reported)
+}
+
+// A legacy report can change the mode only without a selector. Resolve
+// an existing selector against the previous fold before writing anything
+// so a recovered Plan survives the first report after reopening.
+func (s *RelaySnapshot) applyReportedMode(reported *string) {
+	if ConfigCurrentValue(s.ConfigOptions, "mode") != nil {
+		reported = OperationalSessionMode(s.Config, s.ConfigOptions, "mode")
+	}
+	if reported != nil {
+		s.ApplyConfigurationUpdated("mode", *reported)
 	}
 }
 
@@ -414,6 +505,12 @@ func (s *RelaySnapshot) ApplyConfigurationUpdated(key, value string) {
 	snapshot := s
 
 	snapshot.Config[key] = value
+	if key == "mode" {
+		// Keep the selector in sync even when an older worker stated
+		// the accepted mode separately from the catalogue.
+		UpdateSessionModeOption(&snapshot.ConfigOptions, value)
+		return
+	}
 	// Keep the accepted model/effort pair coherent however the change
 	// arrived. A selector Hel applied for itself has no SetConfig command to
 	// fold in afterwards, and a model change can retire the effort the
@@ -454,7 +551,8 @@ func (s *RelaySnapshot) ApplySessionUpdate(event *RelayObservationSessionUpdate,
 			modes.CurrentModeID = update.CurrentModeUpdate.CurrentModeID
 			snapshot.Modes = &modes
 		}
-		snapshot.Config["mode"] = string(update.CurrentModeUpdate.CurrentModeID)
+		reported := string(update.CurrentModeUpdate.CurrentModeID)
+		snapshot.applyReportedMode(&reported)
 	default:
 	}
 
@@ -573,6 +671,9 @@ func (s *RelaySnapshot) ApplyElicitationResolved(elicitationID, action string, r
 	}
 	pendingRequest := snapshot.PendingElicitations[elicitationID]
 	delete(snapshot.PendingElicitations, elicitationID)
+	if pending && PlanDecisionAccepted(elicitationID, action) {
+		delete(snapshot.Config, PlanRecoveryID)
+	}
 	if input, ok := TrustedUserInputFromElicitation(
 		// Legacy bridges could reuse IDs. The ordinal distinguishes their
 		// answers.

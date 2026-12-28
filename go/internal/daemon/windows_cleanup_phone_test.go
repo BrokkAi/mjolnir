@@ -345,7 +345,7 @@ type windowsRecoveryFixture struct {
 	before          store.ActorSubmissionSnapshot
 }
 
-func newWindowsRecoveryFixture(t *testing.T) windowsRecoveryFixture {
+func installWindowsRecoverySSH(t *testing.T) windowsRecoveryFixture {
 	t.Helper()
 	dir := t.TempDir()
 	marker, release, exited, pidPath := filepath.Join(dir, "entered"), filepath.Join(dir, "release"), filepath.Join(dir, "exited"), filepath.Join(dir, "pid")
@@ -368,6 +368,12 @@ esac
 		t.Fatal(err)
 	}
 	workerstaging.PinnedWorkerBinarySources.Set(&workerstaging.WorkerBinarySourceSnapshot{Entries: map[workerstaging.WorkerBinarySourceKey]workerstaging.WorkerBinarySourceResult{{Arch: "x86_64", Requirement: workerstaging.WorkerBinaryRequirementWindows}: {Availability: workerstaging.WorkerBinaryAvailabilityLocal{Path: source}}}})
+	return windowsRecoveryFixture{entered: marker, exited: exited, pidPath: pidPath}
+}
+
+func newWindowsRecoveryFixture(t *testing.T) windowsRecoveryFixture {
+	t.Helper()
+	fixture := installWindowsRecoverySSH(t)
 	workspace, err := store.CreateWorkspace("Windows recovery handoff")
 	if err != nil {
 		t.Fatal(err)
@@ -409,7 +415,8 @@ esac
 	if err != nil || before.State == nil || *before.State != core.SessionStateClosing || !before.AutoSuspended {
 		t.Fatalf("initial intent: %+v, %v", before, err)
 	}
-	return windowsRecoveryFixture{state: state, childID: childID, entered: marker, exited: exited, pidPath: pidPath, before: before}
+	fixture.state, fixture.childID, fixture.before = state, childID, before
+	return fixture
 }
 
 func TestIdleParkedRecoveryRefusesChangedWakeTargetBeforeWindowsPreparation(t *testing.T) {

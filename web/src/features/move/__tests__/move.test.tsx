@@ -427,7 +427,7 @@ describe('move session', () => {
     const ABORT = /^I understand that Git operations in progress/;
 
     // Answers like the daemon: the preparation repeats the selection it was asked for.
-    function daemon(found: () => Partial<Preflight> | null | 'fails', change: Partial<MovePreparation> = {}) {
+    function daemon(found: () => Partial<Preflight> | null | 'fails', change: Partial<MovePreparation> = {}, refuseFirst = false) {
       const selections: MoveSelection[] = [];
       const moves: { request: { preparation: MovePreparation; acknowledge_interruption: boolean } }[] = [];
       mockFetch({
@@ -444,6 +444,9 @@ describe('move session', () => {
         },
         '/api/v1/actions': (_url, init) => {
           moves.push(JSON.parse(String(init?.body)));
+          if (refuseFirst && moves.length === 1) {
+            return jsonResponse({ error: 'Review main:late.txt', code: 'move_consent_required' }, { status: 409 });
+          }
           return new Response(null, { status: 202 });
         },
       });
@@ -457,6 +460,55 @@ describe('move session', () => {
     const checkout = { repository_id: 'main', checkout_path: '' };
     const file = (path: string) => ({ checkout, path });
     const keepDir = { checkout, path: '/repo/.mj/keep/child', title: 'Review the parser' };
+
+    it('names each checkout when relative paths match', async () => {
+      daemon(() => ({
+        untracked: [file('notes.txt'), { checkout: { repository_id: 'other', checkout_path: 'wt' }, path: 'notes.txt' }],
+      }));
+      await openPrepared();
+      expect(screen.getByText('main:notes.txt')).toBeVisible();
+      expect(screen.getByText('other:wt:notes.txt')).toBeVisible();
+    });
+
+    it('reviews new files on a consent refusal and waits for confirmation', async () => {
+      const found: Partial<Preflight> = { operations: [{ checkout, kind: 'Merge' }] };
+      const { moves } = daemon(() => found, {}, true);
+      const confirm = await openPrepared();
+      fireEvent.click(screen.getByLabelText(ABORT));
+      await waitFor(() => expect(confirm).toBeEnabled());
+      found.untracked = [file('late.txt')];
+      fireEvent.click(confirm);
+      const answer = await screen.findByLabelText(DISCARD);
+      expect(screen.getByText('main:late.txt')).toBeVisible();
+      expect(confirm).toBeDisabled();
+      fireEvent.click(answer);
+      await waitFor(() => expect(confirm).toBeEnabled());
+      expect(moves).toHaveLength(1);
+      fireEvent.click(confirm);
+      await waitFor(() => expect(moves).toHaveLength(2));
+      expect(moves[1].request.preparation.selection.consent).toEqual({ discard_untracked: 'Any', abort_operations: 'Any' });
+    });
+
+    it('explains the refusal even if the file disappears before the new review', async () => {
+      const { moves, selections } = daemon(() => ({}), {}, true);
+      const confirm = await openPrepared();
+      fireEvent.click(confirm);
+      await waitFor(() => expect(selections).toHaveLength(2));
+      await waitFor(() => expect(confirm).toBeEnabled());
+      expect(screen.getByText(/Review main:late.txt/)).toBeVisible();
+      expect(moves).toHaveLength(1);
+    });
+
+    it('keeps the file reason when the new review fails', async () => {
+      let fail = false;
+      daemon(() => fail ? 'fails' : {}, {}, true);
+      const confirm = await openPrepared();
+      fail = true;
+      fireEvent.click(confirm);
+      expect(await screen.findByText(/prepare failed/)).toBeVisible();
+      expect(screen.getByText(/Review main:late.txt/)).toBeVisible();
+      expect(confirm).toBeDisabled();
+    });
 
     it('blocks a failed discard check and retries with the current answer', async () => {
       const change: Partial<MovePreparation> = {};
@@ -481,16 +533,16 @@ describe('move session', () => {
 
     // Hard-won: #2459: the Move page never sent consent, so the Move failed after it was confirmed
     it.each<[string, Partial<Preflight>, string]>([
-      ['file', { untracked: [file('notes.txt')] }, 'notes.txt'],
-      ['nested repository', { nested_repositories: [file('vendor/lib')] }, 'vendor/lib (nested repository)'],
-      ['stash', { untracked_stashes: [{ checkout, commit: '0123456789ab', message: 'WIP' }] }, 'stash 01234567 (WIP)'],
+      ['file', { untracked: [file('notes.txt')] }, 'main:notes.txt'],
+      ['nested repository', { nested_repositories: [file('vendor/lib')] }, 'main:vendor/lib (nested repository)'],
+      ['stash', { untracked_stashes: [{ checkout, commit: '0123456789ab', message: 'WIP' }] }, 'main: stash 01234567 (WIP)'],
       ['keep directory', { keep_dirs: [keepDir], keep_dir_bytes: 2048 }, 'Review the parser'],
       ['partly unreadable keep directory', { keep_dirs: [keepDir], keep_dir_bytes: 2047, keep_dir_bytes_incomplete: true },
         'Keep directory contents to discard (at least 1.9 KiB):'],
       ['wholly unreadable keep directory', { keep_dirs: [keepDir], keep_dir_bytes_incomplete: true },
         'Keep directory contents to discard (size unknown):'],
       ['partly unreadable skipped path', { keep_dirs: [keepDir], incomplete_skip_keep_paths: ['cache/big.bin'] }, '(at least 2.0 KiB)'],
-      ['file in a linked worktree', { untracked: [{ checkout: { ...checkout, checkout_path: 'wt/x' }, path: 'notes.txt' }] }, 'wt/x/notes.txt'],
+      ['file in a linked worktree', { untracked: [{ checkout: { ...checkout, checkout_path: 'wt/x' }, path: 'notes.txt' }] }, 'main:wt/x:notes.txt'],
     ])('asks once before discarding a %s and sends the answer', async (_kind, found, shown) => {
       const { selections, moves } = daemon(() => found);
       const confirm = await openPrepared();
@@ -521,9 +573,9 @@ describe('move session', () => {
       }), { skip_keep_sizes: [['cache  big\t.bin', 2048]] });
       await openPrepared();
       for (const shown of [
-        'notes  draft.txt', '" wt/abc\\u202efdp.exe" (nested repository)', '"wt\\n2": stash 01234567 (WIP\\x1b[2J)',
+        'main:notes  draft.txt', '"main: wt:abc\\u202efdp.exe" (nested repository)', '"main:wt\\n2": stash 01234567 (WIP\\x1b[2J)',
         '" lead"', 'a, b', 'two  spaces', 'more-20', 'Fix: rename\\nit', '"cache  big\\t.bin"',
-        'In-flight Merge in work  tree: main.',
+        'In-flight Merge in main:work  tree.',
       ]) {
         expect(screen.getByText(shown, { normalizer: exact }).closest('.whitespace-pre-wrap')).not.toBeNull();
       }
@@ -542,7 +594,7 @@ describe('move session', () => {
       expect(screen.getByRole('button', { name: 'Confirm move' })).toBeDisabled();
       files.push(file('second.txt'));
       fireEvent.click(screen.getByLabelText(ABORT));
-      expect(await screen.findByText('second.txt')).toBeVisible();
+      expect(await screen.findByText('main:second.txt')).toBeVisible();
       await waitFor(() => expect(screen.getByRole('button', { name: 'Confirm move' })).toBeEnabled());
       expect(selections[2].consent).toEqual({ discard_untracked: 'Any', abort_operations: 'Any' });
       fireEvent.click(screen.getByRole('button', { name: 'Confirm move' }));
@@ -672,7 +724,7 @@ describe('move session', () => {
         raw: true, untracked: [file('notes.txt')], operations: [{ kind: 'Merge', checkout }],
       }));
       const confirm = await openPrepared();
-      expect(screen.getByText(/^In-progress Git operation \(Merge\) stays in the raw checkout and does not travel with the session\./)).toBeVisible();
+      expect(screen.getByText(/^In-progress Git operation \(main: Merge\) stays in the raw checkout and does not travel with the session\./)).toBeVisible();
       expect(screen.queryByLabelText(ABORT)).toBeNull();
       expect(screen.queryByLabelText(DISCARD)).toBeNull();
       expect(confirm).toBeEnabled();
@@ -1201,7 +1253,7 @@ describe('move session', () => {
     expect(actions).toHaveLength(1);
   });
 
-  it('keeps an unaccepted submitted review and its error when the feed changes', async () => {
+  it.each([undefined, 'move_consent_required'])('keeps a submitted review and its error (%s) when the feed changes', async code => {
     let finish: (response: Response) => void = () => {};
     let started = false;
     mockFetch({
@@ -1218,7 +1270,7 @@ describe('move session', () => {
     act(() => useSessionStore.getState().applySnapshot(snapshot([SESSION], { meta: {
       profiles: [], targets: [viewerTarget('t1'), viewerTarget('t2')], bundles: [],
     } })));
-    await act(async () => finish(new Response(JSON.stringify({ error: 'move refused' }), { status: 500 })));
+    await act(async () => finish(jsonResponse({ error: 'move refused', code }, { status: code ? 409 : 500 })));
     expect(await screen.findByText('move refused')).toBeInTheDocument();
     expect(screen.getByRole('heading', { name: 'Preparation' })).toBeInTheDocument();
     expect(acknowledgement).toBeChecked();

@@ -4249,6 +4249,7 @@ type ProjectedMailboxDelivery struct {
 	CreatedAtMs      *uint64
 	SenderSessionID  *string
 	FromParent       bool
+	WakesRecipient   bool `json:"-"` // The outbox still requests an unpark.
 	DeliveryPath     *core.ProjectedMailboxPath
 	Status           core.ProjectedMailboxStatus
 	CarrierCommandID *string
@@ -4622,13 +4623,13 @@ func loadProjectedMailboxDeliveriesFromParts(connection Queryer, sessionID strin
 	}
 	type outboxRow struct {
 		eventKey                                string
-		accepted                                bool
+		accepted, wakesRecipient                bool
 		failure                                 *string
 		acceptedOrdinal                         *uint64
 		created, bodyType, senderType, senderID any
 	}
 	outboxRows, err := valuesQueryMap(connection,
-		`SELECT event_key, accepted_at IS NOT NULL, failure, accepted_ordinal,
+		`SELECT event_key, accepted_at IS NOT NULL, unpark AND accepted_at IS NULL, failure, accepted_ordinal,
 		 CASE json_type(event_json, '$.created_at_ms') WHEN 'integer' THEN json_extract(event_json, '$.created_at_ms') ELSE 'invalid' END,
 		 CASE json_type(event_json, '$.body')
 		      WHEN 'object' THEN CASE json_type(event_json, '$.body.type') WHEN 'text' THEN json_extract(event_json, '$.body.type') ELSE 1 END
@@ -4638,7 +4639,7 @@ func loadProjectedMailboxDeliveriesFromParts(connection Queryer, sessionID strin
 		FROM mailbox_outbox WHERE target_session_id=?1`,
 		[]any{sessionID}, func(rows *sql.Rows) (outboxRow, error) {
 			var row outboxRow
-			err := rows.Scan(&row.eventKey, &row.accepted, &row.failure, &row.acceptedOrdinal, &row.created, &row.bodyType, &row.senderType, &row.senderID)
+			err := rows.Scan(&row.eventKey, &row.accepted, &row.wakesRecipient, &row.failure, &row.acceptedOrdinal, &row.created, &row.bodyType, &row.senderType, &row.senderID)
 			return row, err
 		})
 	if err != nil {
@@ -4688,6 +4689,7 @@ func loadProjectedMailboxDeliveriesFromParts(connection Queryer, sessionID strin
 			}
 		}
 		if existing, ok := deliveries[row.eventKey]; ok {
+			existing.WakesRecipient = row.wakesRecipient
 			existing.CreatedAtMs = &createdAtMs
 			if existing.SenderSessionID == nil {
 				existing.SenderSessionID = senderSessionID
@@ -4724,6 +4726,7 @@ func loadProjectedMailboxDeliveriesFromParts(connection Queryer, sessionID strin
 			CreatedAtMs:      &createdAtMs,
 			SenderSessionID:  senderSessionID,
 			FromParent:       fromParent,
+			WakesRecipient:   row.wakesRecipient,
 			DeliveryPath:     nil,
 			Status:           status,
 			CarrierCommandID: nil,

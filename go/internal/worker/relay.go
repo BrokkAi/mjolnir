@@ -228,7 +228,8 @@ type PendingNativeResume struct {
 // without the relay listing its mutations. A Read is not counted, so waits
 // never wake one another.
 type RelayCell struct {
-	rootOwner *WorkerRootOwner
+	rootOwner       *WorkerRootOwner
+	suspendProgress *suspendProgressPublisher
 	// writer owns the relay; nothing else holds it.
 	writer *relayWriter
 	// root and sessionID are the relay's identity, fixed when it opens, so a
@@ -267,6 +268,9 @@ type RelayCell struct {
 	// once by the daemon body before it accepts a connection. Nil where no
 	// daemon body runs, which then hosts no terminal.
 	terminals *SessionTerminals
+	// Monitor processes can outlast their service. All services stop
+	// admitting monitors before the worker waits for the final reapers.
+	monitorReapers sync.WaitGroup
 }
 
 func NewRelayCell(relay *DurableRelay) *RelayCell {

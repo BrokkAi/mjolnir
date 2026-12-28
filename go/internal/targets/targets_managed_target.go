@@ -76,8 +76,22 @@ func ManagedGithubCommand(executor core.CommandExecutor, class core.SshTrafficCl
 }
 
 func PathExistsOnManagedTarget(executor core.CommandExecutor, target core.ManagedWorktreeTarget, path string) (bool, error) {
+	return pathExistsOnManagedTarget(executor, target, path, false)
+}
+
+// PathEntryExistsOnManagedTarget reports whether the directory entry exists,
+// including when it is a dangling symbolic link.
+func PathEntryExistsOnManagedTarget(executor core.CommandExecutor, target core.ManagedWorktreeTarget, path string) (bool, error) {
+	return pathExistsOnManagedTarget(executor, target, path, true)
+}
+
+func pathExistsOnManagedTarget(executor core.CommandExecutor, target core.ManagedWorktreeTarget, path string, entry bool) (bool, error) {
 	if isLocalManagedTarget(target) {
-		_, err := os.Stat(path)
+		stat := os.Stat
+		if entry {
+			stat = os.Lstat
+		}
+		_, err := stat(path)
 		switch {
 		case err == nil:
 			return true, nil
@@ -86,8 +100,12 @@ func PathExistsOnManagedTarget(executor core.CommandExecutor, target core.Manage
 		}
 		return false, fmt.Errorf("check managed project path %s: %w", path, err)
 	}
+	test := `[ -e "$1" ]`
+	if entry {
+		test = `[ -e "$1" ] || [ -L "$1" ]`
+	}
 	command := ManagedTargetCommand(core.SshTrafficClassControl, target, "sh",
-		[]string{"-c", failWhenHiddenScript + `[ -e "$1" ]`, "mj-path-exists", path}).
+		[]string{"-c", failWhenHiddenScript + test, "mj-path-exists", path}).
 		WithPurpose("check managed worktree path")
 	output, err := executor.Execute(&command)
 	if err != nil {

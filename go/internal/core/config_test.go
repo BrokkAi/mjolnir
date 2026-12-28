@@ -725,6 +725,16 @@ func TestADshProfileWithAnInvalidSdkPatchIsRefusedNamingTheFile(t *testing.T) {
 	if err := profile.EnsureReadyAt("dsh", ProfileOnlySite(ThisMachineOS())); err != nil {
 		t.Fatalf("quoted model is valid: %v", err)
 	}
+
+	homePatch := filepath.Join(home, DshHomePatchFile)
+	configTestWrite(t, homePatch, invalid)
+	err = profile.EnsureReadyAt("dsh", ProfileOnlySite(ThisMachineOS()))
+	if err == nil {
+		t.Fatal("invalid home patch was accepted alongside a valid SDK patch")
+	}
+	configTestContains(t, err.Error(), "DSH profile patch cordis.patch.yml is not valid YAML at line 2, column")
+	configTestContains(t, strings.Join(ErrorChain(err), ": "), homePatch)
+	configTestLacks(t, err.Error(), homePatch)
 }
 
 // OpenCode signs in to a provider from a key in its environment, with no
@@ -3144,7 +3154,7 @@ func TestAVersionTenConfigBecomesMachinesAndRuntimesOnTheNextSave(t *testing.T) 
 	if err == nil {
 		t.Fatal("an EC2 target is refused")
 	}
-	configTestContains(t, err.Error(), LegacyEC2TargetNotice)
+	configTestContains(t, err.Error(), LegacyEC2TargetRefusal().Message())
 	if config.Version != ConfigVersion {
 		t.Fatal(config.Version)
 	}

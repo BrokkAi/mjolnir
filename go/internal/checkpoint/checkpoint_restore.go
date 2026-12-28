@@ -113,12 +113,26 @@ func RelaySeedForRestore(canonical *core.CanonicalSessionSnapshot, harness core.
 		EventFrontier:       canonical.EventFrontier,
 		EventFrontierDigest: canonical.EventFrontierDigest,
 	}
+	accepted := core.AcceptedSessionConfigFromArchivedValues(harness, canonical.Session.Configuration.Values)
 	if nativeContinuity {
 		if !jsonvalue.IsNull(canonical.AssessmentState) {
 			seed.AssessmentState = slices.Clone(canonical.AssessmentState)
 		}
 		seed.NotificationStack = canonical.NotificationStack
-		seed.AcceptedConfig = core.AcceptedSessionConfigFromArchivedValues(harness, canonical.Session.Configuration.Values)
+		seed.AcceptedConfig = accepted
+	}
+	saved, _ := canonical.Session.Configuration.Values[core.PlanRecoveryID].(string)
+	if pending := core.PlanRequirement(saved); pending.DecisionPending() {
+		// Await the existing decision even if the archived mode still says Plan.
+		if !nativeContinuity {
+			seed.AcceptedConfig = make(map[string]string)
+			pending = core.AskPlan // capabilities belong to the old native session
+		}
+		delete(seed.AcceptedConfig, harness.PlanSelectorKey())
+		seed.AcceptedConfig[core.PlanRecoveryID] = string(pending)
+	} else if _, plan := accepted[harness.PlanSelectorKey()]; plan && !nativeContinuity {
+		// The destination must resolve its own Plan control before reporting a mode.
+		seed.AcceptedConfig = map[string]string{core.PlanRecoveryID: string(core.RestorePlan)}
 	}
 	seed.QueuedPrompts, seed.UncertainSteering = queuePolicy.RestoredQueue(canonical)
 	seed.NativeSessionUnused = nativeContinuity && CurrentNativeSessionIsUnused(canonical, nil)
@@ -203,6 +217,9 @@ type CheckpointRestoreSpec struct {
 	HarnessHome         string                    `json:"harness_home"`
 	RestoreRepositories bool                      `json:"restore_repositories"`
 	RestoreNative       bool                      `json:"restore_native"`
+	// RestoreAttachments requests the archive's relay blobs for a missing
+	// parent even when the controller supplies the seed and drops native history.
+	RestoreAttachments bool `json:"restore_attachments,omitempty" serde:"default"`
 	// QueuePolicy is also read from the legacy alias
 	// "discard_queued_prompts", as a policy or a boolean.
 	QueuePolicy QueueRestorePolicy `json:"queue_policy"`
@@ -548,9 +565,8 @@ func RestoreMissingParentCheckpoint(spec *CheckpointRestoreSpec, nativeState Nat
 	if !checkpointIsDir(spec.WorkspaceRoot) {
 		return ParentRecoveryOutcome{}, errors.New("current workspace is missing")
 	}
-	// Runtime reconstruction needs no archive when native history survives
-	// and the controller supplies the current durable queue/frontier.
-	if !spec.RestoreNative && currentSeed != nil {
+	// A seed-only request can name an incidental archive left by an earlier repair.
+	if !spec.RestoreNative && !spec.RestoreAttachments && currentSeed != nil {
 		restored, err := restoreMissingParentRelay(spec.RelayRoot, currentSeed)
 		if err != nil {
 			return ParentRecoveryOutcome{}, err

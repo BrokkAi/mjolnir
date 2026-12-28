@@ -414,3 +414,222 @@ func TestClosingSessionTerminalsReapsAShellThatIsStarting(t *testing.T) {
 		t.Error("the start that Close overtook answered a shell")
 	}
 }
+
+func TestGoCacheProbeDoesNotWaitToEnterHome(t *testing.T) {
+	if !core.InAProcessOfItsOwn(t) {
+		return
+	}
+	debug.SetGCPercent(-1)
+	dir := t.TempDir()
+	for name, content := range map[string]string{
+		"go.mod":   "module probe\n",
+		"go":       "#!/bin/sh\necho \"$HOME/settings\"\n",
+		"settings": "GOCACHE=/custom\n",
+	} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(content), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	env := map[string]string{"HOME": dir, "PATH": dir, "MJ_TOOL_CACHE_DIR": dir, "MJ_TOOL_CACHE_HOME": dir, "MJ_TOOL_CACHE_PROJECT": "probe"}
+	next, release := core.HoldCalls(t, unix.SYS_CHDIR)
+	done := make(chan error, 1)
+	go func() { done <- toolCachePrepare(dir, env) }()
+	select {
+	case held := <-next:
+		release(held)
+		t.Errorf("go env waited to enter the stalled home directory: %v", <-done)
+	case err := <-done:
+		if err != nil || env["GOCACHE"] != "/custom" {
+			t.Fatalf("cache %q, %v", env["GOCACHE"], err)
+		}
+	}
+}
+
+func TestSuspendDrainSurvivesProgressWriteFailure(t *testing.T) {
+	if !core.InAProcessOfItsOwn(t) {
+		return
+	}
+	if err := core.OrphansBecomeSubreaper(); err != nil {
+		t.Fatal(err)
+	}
+	renames, release := core.HoldCalls(t, unix.SYS_RENAMEAT)
+	for _, phase := range []string{"publish", "clear"} {
+		t.Run(phase, func(t *testing.T) {
+			root := t.TempDir()
+			capture := core.SuspendCapture{Operation: "op", Checkout: t.TempDir()}
+			if phase == "clear" {
+				// The worker itself holds this checkout even after its child exits.
+				t.Chdir(capture.Checkout)
+			}
+			child := exec.CommandContext(t.Context(), "sleep", "60")
+			if err := core.SpawnChild(child); err != nil {
+				t.Fatal(err)
+			}
+			path := filepath.Join(root, core.WorkerSuspendProgress)
+			publisher := newSuspendProgressPublisher(root, nil)
+			// Start the PID write before the drain can coalesce it with
+			// the final empty snapshot. Hold either this write or its clear.
+			publisher.send(core.SuspendProgress{Operation: capture.Operation, RemainingPids: []uint32{uint32(child.Process.Pid)}})
+			call := <-renames
+			if phase == "clear" {
+				release(call)
+				waitUntil(t, func() bool {
+					progress, ok, err := core.WorkerSuspendRead[core.SuspendProgress](root, core.WorkerSuspendProgress)
+					return err == nil && ok && slices.Equal(progress.RemainingPids, []uint32{uint32(child.Process.Pid)})
+				}, "child PID was not published")
+			}
+			done := make(chan error, 1)
+			go func() {
+				done <- terminateSessionProcesses(root, "test-progress", &capture, drainLiveCheckout, publisher)
+			}()
+			if err := child.Wait(); err == nil {
+				t.Fatal("child finished without being stopped")
+			}
+			if phase == "clear" {
+				call = <-renames
+				if err := os.Remove(path); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := os.Mkdir(path, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			err := <-done
+			release(call)
+			go publisher.close()
+		drain:
+			for {
+				select {
+				case retry := <-renames:
+					release(retry)
+				case <-publisher.done:
+					break drain
+				}
+			}
+			if phase == "clear" {
+				if err == nil || !strings.Contains(err.Error(), "cannot prove these processes belong") {
+					t.Fatalf("expected checkout holder refusal, got %v", err)
+				}
+			} else if err != nil {
+				t.Fatalf("drain failed: %v", err)
+			}
+			if none, err := suspendNoChildren(); err != nil || !none {
+				t.Fatalf("drain left children: none=%v, err=%v", none, err)
+			}
+		})
+	}
+}
+
+func TestSuspendProgressDoesNotDelayCheckoutHolders(t *testing.T) {
+	if !core.InAProcessOfItsOwn(t) {
+		return
+	}
+	if err := core.OrphansBecomeSubreaper(); err != nil {
+		t.Fatal(err)
+	}
+	root := t.TempDir()
+	capture := core.SuspendCapture{Operation: "op", Checkout: t.TempDir()}
+	t.Chdir(capture.Checkout)
+	renames, release := core.HoldCalls(t, unix.SYS_RENAMEAT)
+	publisher := newSuspendProgressPublisher(root, nil)
+	stop := publisher.watchWriters(func(context.Context) (core.SuspendProgress, error) {
+		return core.SuspendProgress{Operation: capture.Operation}, nil
+	})
+	held := <-renames
+	done := make(chan error, 1)
+	go func() {
+		stop()
+		done <- terminateSessionProcesses(root, "test-progress", &capture, drainLiveCheckout, publisher)
+	}()
+	select {
+	case err := <-done:
+		if err == nil || !strings.Contains(err.Error(), "cannot prove these processes belong") {
+			t.Errorf("expected checkout holder refusal, got %v", err)
+		}
+	case <-time.After(workerStopKillWait):
+		t.Fatal("diagnostic write blocked writer cleanup and checkout holder check")
+	}
+	release(held)
+	release(<-renames)
+	publisher.close()
+	got, found, err := core.WorkerSuspendRead[core.SuspendProgress](root, core.WorkerSuspendProgress)
+	if err != nil || !found || got.Operation != capture.Operation || got.WaitingForWriters || len(got.RemainingPids) != 0 {
+		t.Fatalf("stale writer after publisher shutdown: %+v, found=%v, err=%v", got, found, err)
+	}
+}
+
+func TestQuickSuspendDrainWritesNoProgress(t *testing.T) {
+	if !core.InAProcessOfItsOwn(t) {
+		return
+	}
+	if err := core.OrphansBecomeSubreaper(); err != nil {
+		t.Fatal(err)
+	}
+	root := t.TempDir()
+	capture := core.SuspendCapture{Operation: "quick", Checkout: t.TempDir()}
+	publisher := newSuspendProgressPublisher(root, nil)
+	err := terminateSessionProcesses(root, "test-progress", &capture, drainLiveCheckout, publisher)
+	publisher.close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(root, core.WorkerSuspendProgress)); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("quick drain should leave the progress file absent, got %v", err)
+	}
+}
+
+func TestSuspendReportsStalledRelayFlushUntilProcessDrain(t *testing.T) {
+	if !core.InAProcessOfItsOwn(t) {
+		return
+	}
+	relayTestsOwnOrphans(t)
+	root := t.TempDir()
+	relay := preparationTestRelay(t, root)
+	defer relay.Close()
+	relay.suspendProgress = newSuspendProgressPublisher(root, nil)
+	defer relay.suspendProgress.close()
+	request := core.SuspendRequest{Operation: "flush", Checkout: t.TempDir()}
+	capture := core.SuspendCapture{Operation: request.Operation, Checkout: request.Checkout}
+	if err := core.WorkerSuspendWrite(root, core.WorkerSuspendAccepted, capture); err != nil {
+		t.Fatal(err)
+	}
+
+	// Queue the flush behind a held relay write. Pause the drain at its
+	// first child check, before it can publish a snapshot of its own.
+	next, release := core.HoldCalls(t, unix.SYS_WAITID)
+	resume := make(chan struct{})
+	relay.WriteDetached(func(*DurableRelay) { <-resume })
+	clients, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	clientDone := make(chan struct{})
+	done := make(chan error, 1)
+	go func() {
+		done <- finishAcceptedSuspendOf(relay, cancel, clientDone, root, "test-flush", request)
+	}()
+	checkProgress := func(phase string) {
+		t.Helper()
+		time.Sleep(workerStopKillWait + time.Second)
+		progress, found, err := core.WorkerSuspendRead[core.SuspendProgress](root, core.WorkerSuspendProgress)
+		if err != nil || !found || progress.Operation != request.Operation || !progress.WaitingForWriters {
+			t.Errorf("missing %s progress: %+v, found=%v, err=%v", phase, progress, found, err)
+		}
+	}
+	<-clients.Done()
+	checkProgress("client join")
+	close(clientDone)
+	checkProgress("relay flush")
+	close(resume)
+	select {
+	case call := <-next:
+		progress := relay.suspendProgress.latest.Borrow()
+		if progress.Operation != request.Operation || progress.WaitingForWriters {
+			t.Errorf("writer progress not cleared before drain: %+v", progress)
+		}
+		release(call)
+	case err := <-done:
+		t.Fatalf("shutdown returned before the process drain: %v", err)
+	}
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+}

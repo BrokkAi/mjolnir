@@ -7,6 +7,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"testing"
 
 	"github.com/BrokkAi/mjolnir/go/internal/async"
@@ -64,8 +65,8 @@ func TestMirrorHandoffFailureKeepsReceiptsUntilProjectionRestoreCommits(t *testi
 		0,
 		&RefusingExecutor{Value: "handoff cancelled"},
 		cancellation,
-	); err == nil {
-		t.Fatal("a cancelled handoff succeeded")
+	); !errors.Is(err, core.ErrOperationCancelled) {
+		t.Fatalf("handoff error = %v, want %v", err, core.ErrOperationCancelled)
 	}
 	if !receiptPresent() {
 		t.Fatal("the receipt was dropped before the projection restore committed")

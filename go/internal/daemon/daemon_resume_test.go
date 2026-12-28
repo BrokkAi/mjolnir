@@ -447,7 +447,6 @@ func TestRemoteResumeBlamesTheWorkerOnlyWhenItIsUnreachable(t *testing.T) {
 	}
 	installIsolatedWriter(t)
 	bin := t.TempDir()
-	core.InstallFakeCommand(bin, "ssh", "exit 0\n")
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
 	var container core.ContainerTemplate
 	resumeMust(t, json.Unmarshal([]byte("{}"), &container))
@@ -460,6 +459,7 @@ func TestRemoteResumeBlamesTheWorkerOnlyWhenItIsUnreachable(t *testing.T) {
 	session.TargetTemplateID = "remote"
 	containerID, err := core.ResourceName(session.ID)
 	resumeMust(t, err)
+	core.InstallFakeCommand(bin, "ssh", "echo '"+string(podmanTestListing(containerID, session.ID, "running"))+"'\n")
 	session.Target = core.TargetLocatorSshPodman{Host: "builder.test", ContainerID: containerID, WorkspaceStorage: core.PodmanWorkspaceLocatorContainerLayer{}}
 	resumeSaveSession(t, &session)
 	state, manager := resumeStoreRuntimeWithManager(t, session.ID)
@@ -1756,7 +1756,11 @@ func TestRetiredHarnessRequiresExplicitDestroy(t *testing.T) {
 		t.Fatal("a retired session is not in the retired set")
 	}
 
-	resumeMust(t, state.recoverDestruction(ctx, session.ID, nil))
+	skipped, err := state.recoverDestruction(ctx, session.ID, nil)
+	resumeMust(t, err)
+	if !skipped {
+		t.Fatal("recovery did not skip the retired session")
+	}
 	retained, err := store.LoadRetiredHarnessSession(session.ID)
 	resumeMust(t, err)
 	if retained == nil || retained.OwnedEnvironment == nil {
@@ -1807,7 +1811,11 @@ func TestRetiredHarnessChildIsDestroyedDuringParentDestructionRecovery(t *testin
 	}
 
 	state := testRuntimeStateLoadingTheStore(t)
-	resumeMust(t, state.recoverDestruction(t.Context(), parent.ID, nil))
+	skipped, err := state.recoverDestruction(t.Context(), parent.ID, nil)
+	resumeMust(t, err)
+	if skipped {
+		t.Fatal("recovery skipped a pending destroy")
+	}
 
 	if resumeDurableRecord(t, parent.ID) != nil {
 		t.Fatal("recovery left the parent")
@@ -2392,10 +2400,11 @@ func TestQueuedResumeRechecksStateAfterSuspendBeforeReservingCapacity(t *testing
 		resumeMust(t, os.MkdirAll(bin, 0o777))
 		container, err := core.ResourceName("queued-resume")
 		resumeMust(t, err)
-		core.InstallFakeCommand(bin, "podman", strings.ReplaceAll(`
+		core.InstallFakeCommand(bin, "podman", strings.NewReplacer("CONTAINER_NAME", container, "CONTAINER_LISTING", string(podmanTestListing(container, "queued-resume", "exited"))).Replace(`
 printf '%s\n' "$*" >> "$MJ_TEST_QUEUED_RESUME_PODMAN_LOG"
 case "$*" in
     *".State.Running"*) printf 'false\n' ;;
+    "container ls "*"--format json") if [ -f "$MJ_TEST_QUEUED_RESUME_REMOVED" ]; then echo "[]"; else echo 'CONTAINER_LISTING'; fi ;;
     "container ls "*) [ -f "$MJ_TEST_QUEUED_RESUME_REMOVED" ] || printf 'fakeid CONTAINER_NAME|exited\n' ;;
     "volume ls "*) ;;
     "container inspect --format "*|"volume inspect --format "*) printf 'true|queued-resume\n' ;;
@@ -2404,7 +2413,7 @@ case "$*" in
     "stop "*|"volume rm "*|"info"|"exec "*) exit 0 ;;
     *) printf 'unexpected podman arguments: %s\n' "$*" >&2; exit 92 ;;
 esac
-`, "CONTAINER_NAME", container))
+`))
 		path := bin + string(os.PathListSeparator) + os.Getenv("PATH")
 		runIsolatedChild(t, targets.NewIsolatedTest(targets.TestName(daemonTestsModule, t.Name())).
 			IsolatedStore(directory).
@@ -2757,7 +2766,7 @@ case "$1 ${2-}" in
     'rm --force'|'info ') exit 0 ;;
     # Absence comes from successful listings: no container, and the volumes
     # whose state files exist.
-    'container ls') exit 0 ;;
+    'container ls') if [ "$6" = json ]; then echo '[]'; fi ;;
     'volume ls')
         [ ! -f "$MJ_DEFERRED_CLEANUP_TEST_ROOT/volume" ] || echo '{container}-workspace'
         [ ! -f "$MJ_DEFERRED_CLEANUP_TEST_ROOT/replacement-volume" ] || echo '{container}-replacement'

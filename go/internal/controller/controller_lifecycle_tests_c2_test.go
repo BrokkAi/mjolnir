@@ -8,7 +8,6 @@ package controller
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -385,9 +384,7 @@ func TestCancelledContainerSuspendProbeRecordsRollbackForRecovery(t *testing.T) 
 		directory := t.TempDir()
 		bin := filepath.Join(directory, "bin")
 		requireNoError(t, os.Mkdir(bin, 0o777))
-		containerName, err := core.ResourceName(sessionID)
-		requireNoError(t, err)
-		core.InstallFakeCommand(bin, "podman", strings.ReplaceAll(`set -eu
+		core.InstallFakeCommand(bin, "podman", `set -eu
 root=$MJ_CANCELLED_CONTAINER_SUSPEND_FIXTURE
 cd "$root"
 case "$1 $2" in
@@ -399,9 +396,8 @@ case "$1 $2" in
             echo "container storage unreachable" >&2
             exit 125
         fi
-        echo "fakeid CONTAINER_NAME|running"
+        cat list.json
         ;;
-    "container inspect") cat inspect.json ;;
     "exec -i")
         shift 3
         case "$*" in
@@ -424,7 +420,7 @@ case "$1 $2" in
         ;;
     *) echo "unexpected podman command: $*" >&2; exit 125 ;;
 esac
-`, "CONTAINER_NAME", containerName))
+`)
 		runIsolatedChild(t, targets.NewIsolatedTest(targets.TestName(lifecycleTestsModule, t.Name())).
 			IsolatedStore(directory).
 			Env(fixture, directory).
@@ -445,12 +441,8 @@ esac
 	PersistControllerFixture(&controller)
 	consent := core.SuspendConsent{}
 	requireNoError(t, store.SaveSuspensionIntent(controller.State.Sessions.Index(sessionID), nil, &consent))
-	inspect, err := json.Marshal([]any{map[string]any{
-		"Config": map[string]any{"Labels": map[string]any{"dev.mj.managed": "true", "dev.mj.session": sessionID}},
-		"State":  map[string]any{"Status": "running"},
-	}})
-	requireNoError(t, err)
-	requireNoError(t, os.WriteFile(filepath.Join(root, "inspect.json"), inspect, 0o666))
+	listing := podmanListing(t, sessionID, sessionID, "running")
+	requireNoError(t, os.WriteFile(filepath.Join(root, "list.json"), listing.Stdout, 0o666))
 
 	workerRoot := filepath.Join(root, "workers", sessionID)
 	requireNoError(t, os.MkdirAll(workerRoot, 0o777))

@@ -3564,7 +3564,7 @@ func formatDryRunOperations(preflight *core.SuspendPreflight) string {
 	if operations := preflight.OperationsToAbort(); len(operations) > 0 {
 		out.WriteString(l10n.T("in-progress operations (would not be kept):") + "\n")
 		for _, operation := range operations {
-			fmt.Fprintf(&out, "  - %s (%s)\n", operation.DisplayName(), core.SanitizeTerminalLine(operation.Checkout.RepositoryID))
+			fmt.Fprintf(&out, "  - %s\n", operation.DisplayName())
 		}
 	}
 	if notice, ok := preflight.DisplayOperationsLeftBehind(); ok {

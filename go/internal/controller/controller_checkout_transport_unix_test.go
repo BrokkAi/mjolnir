@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/BrokkAi/mjolnir/go/internal/checkpoint"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 )
@@ -78,27 +79,22 @@ func checkoutDigest(t *testing.T, dir string) string {
 	return digest.String()
 }
 
-// The checkpoint base check fetches each missing commit into its own
-// preflight repository with the configuration of the project's local
-// checkout (#3131), and leaves the checkout as it was: a depth-1, filtered
-// fetch into it would change its shallow and promisor state. Unix only: the
-// SSH command is a shell script.
+// Fetch source history with the local checkout's transport configuration
+// (#3131) without changing that checkout. The SSH command is a shell script.
 func TestCheckpointBaseCheckUsesTheCheckoutsTransportConfiguration(t *testing.T) {
 	for _, mode := range []string{"local", "gitdir", "onbranch"} {
 		t.Run(mode, func(t *testing.T) {
 			checkout, accepted, head, next := transportOnlyCheckout(t, mode)
-			preflight := filepath.Join(t.TempDir(), "repository.git")
-			store.TestGit(filepath.Dir(preflight), []string{"init", "-q", "--bare", preflight})
+			tip := strings.Repeat("a", 40)
+			archived := checkpoint.CheckpointRepositoryBundle{
+				Metadata:        core.RepositoryMetadata{HeadCommit: tip},
+				CommittedBundle: []byte("# v2 git bundle\n-" + head + " main\n-" + next + " topic\n" + tip + " HEAD\n\nPACKnot-read"),
+			}
 			before := checkoutDigest(t, checkout)
-			fetch, err := prepareSourceCommitFetch(core.ProcessExecutor{}, preflight, &core.ProjectRepository{Local: &checkout}, &core.NetworkGitSource{FetchURL: accepted}, nil)
+			missing, found, err := checkpointSourceMissingCommit(&core.ProjectRepository{Local: &checkout}, &core.NetworkGitSource{FetchURL: accepted}, &archived, core.ProcessExecutor{}, core.FixedGithubToken(nil))
 			requireNoError(t, err)
-			for _, commit := range []string{head, next} {
-				output, err := fetchSourceCommit(core.ProcessExecutor{}, fetch, commit)
-				requireNoError(t, err)
-				if output.Status != 0 {
-					t.Fatalf("fetch exited with %d: %s", output.Status, output.Stderr)
-				}
-				store.TestGit(preflight, []string{"cat-file", "-e", commit + "^{commit}"})
+			if found {
+				t.Fatalf("missing commit %s", missing)
 			}
 			if checkoutDigest(t, checkout) != before {
 				t.Fatal("the base check changed the checkout")

@@ -104,6 +104,7 @@ type acceptedLifecycleCancel struct {
 	recordSuspendCancel func() error
 	restart             bool
 	intent              *string
+	hold                *core.UpgradeWork
 	// pending is the result of the operation that ends the work: the cancelled
 	// one, or the retirement of an upgrade that had already failed.
 	pending lifecycleWatch
@@ -151,8 +152,20 @@ func (r *RuntimeState) requestLifecycleCancel(sessionID string, expectedKind *li
 			}
 			return &acceptedLifecycleCancel{restart: true, pending: started.result, retires: true}, nil
 		}
+		// A handoff must not close between cancelling a bound Restart in
+		// memory and recording the cancellation for the next daemon.
+		restart := active.kind == lifecycleKindRestart || active.kind == lifecycleKindUpgradeContainer
+		var hold *core.UpgradeWork
+		if restart && active.restartIntent != nil {
+			var err error
+			hold, err = core.UpgradeActivity("restart cancellation")
+			if err != nil {
+				return nil, err
+			}
+		}
 		// The control decides: a close that committed first refuses this.
 		if !active.requestCancel(sessionID, "person cancel from dashboard") {
+			hold.Release()
 			if active.control.isCommitted() && (active.kind == lifecycleKindSuspend || active.kind == lifecycleKindRestart) {
 				return nil, fmt.Errorf("stop of %s has begun closing and cannot be cancelled; wait for it to finish", sessionID)
 			}
@@ -162,11 +175,10 @@ func (r *RuntimeState) requestLifecycleCancel(sessionID string, expectedKind *li
 			record := owner.controller().State.Sessions.GetShared(sessionID)
 			return &acceptedLifecycleCancel{recordSuspendCancel: active.suspendCancellation(record)}, nil
 		}
-		restart := active.kind == lifecycleKindRestart || active.kind == lifecycleKindUpgradeContainer
 		if restart {
 			active.phase = lifecyclePhaseCancellingRestart{}
 		}
-		return &acceptedLifecycleCancel{restart: restart, intent: active.restartIntent, pending: active.result}, nil
+		return &acceptedLifecycleCancel{restart: restart, intent: active.restartIntent, hold: hold, pending: active.result}, nil
 	}()
 	if err != nil || result == nil {
 		return nil, err
@@ -176,6 +188,7 @@ func (r *RuntimeState) requestLifecycleCancel(sessionID string, expectedKind *li
 }
 
 func (r *RuntimeState) persistLifecycleCancellation(ctx context.Context, sessionID string, cancel *acceptedLifecycleCancel) error {
+	defer cancel.hold.Release()
 	if cancel.recordSuspendCancel != nil {
 		_, err := blocking(ctx, func() (struct{}, error) {
 			return struct{}{}, cancel.recordSuspendCancel()

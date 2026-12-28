@@ -242,8 +242,8 @@ func TestFreshLifecycleRetriesReplaceCompletedResultsButReplaysKeepThem(t *testi
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, unavailable := completion.(client.LifecycleCompletionLifecycleObservationUnavailable); !unavailable {
-		t.Fatalf("completion = %#v, want an unavailable observation", completion)
+	if failed, ok := completion.(client.LifecycleCompletionLifecycleFailed); !ok || !strings.Contains(failed.Detail, old.OperationID) {
+		t.Fatalf("completion = %#v, want original failure with its operation ID", completion)
 	}
 	release.NotifyOne()
 	if _, err := runtimeStateWaitLifecycleResult(ctx, next.result); err != nil {

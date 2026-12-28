@@ -64,9 +64,10 @@ type CachedEntry struct {
 }
 
 type toolRowRange struct {
-	start, end int
-	startSeq   uint64
-	toggle     bool
+	// Content begins at the compact summary or the expanded call's full title.
+	start, contentStart, end int
+	startSeq                 uint64
+	toggle                   bool
 }
 
 // TranscriptScrollbarState is the primary transcript scrollbar. Its geometry
@@ -519,7 +520,7 @@ func (s *TranscriptSnapshot) RichTailScrolled(width int, maximumLines int, scrol
 	// Rust pushes each row onto the front of a deque.
 	var collected []Line
 entries:
-	for index := s.entries.Len() - 1; index >= 0; index-- {
+	for index := s.entries.Len() - 1; index >= 0; index = s.renderCache.step(s.entries, index, -1) {
 		lines := cachedEntryLines(s.entries, &s.renderCache, index)
 		for row := len(lines) - 1; row >= 0; row-- {
 			if lineIsEmpty(lines[row]) {
@@ -1015,6 +1016,37 @@ func (cache *TranscriptRenderCache) streakWindow(entries *client.EntryList, head
 	return w
 }
 
+// step moves one entry in direction (+1 or -1), skipping entries known to
+// have no rows. A streak's End includes visible calls, so only jump across
+// the prefix before the first visible tool. A block of hidden thoughts or
+// omitted entries can abut that prefix on either side.
+func (cache *TranscriptRenderCache) step(entries *client.EntryList, index, direction int) int {
+	index += direction
+	for index >= 0 && index < len(cache.collapse) {
+		state := cache.collapse[index]
+		switch state.Kind {
+		case client.EntryCollapseHidden, client.EntryCollapseOmitted:
+			if direction > 0 {
+				index = cache.collapse[state.Start].End
+			} else {
+				index = state.Start - 1
+			}
+		case client.EntryCollapseGroupMember:
+			first := cache.streakWindow(entries, state.Head).firstVisible
+			if index >= first {
+				return index
+			}
+			if direction > 0 {
+				return first
+			}
+			return state.Head
+		default:
+			return index
+		}
+	}
+	return index
+}
+
 // renderToolListItem appends one tool call's compact row or in-place expanded
 // body to c, recording its click range and copy/link tracks.
 func renderToolListItem(c *CachedEntry, e *core.ChatEntry, cache *TranscriptRenderCache) {
@@ -1052,9 +1084,11 @@ func renderToolListItem(c *CachedEntry, e *core.ChatEntry, cache *TranscriptRend
 			appendText("  "+part, style)
 		}
 	}
+	contentStart := start
 	if open {
+		contentStart = len(c.lines)
 		detail := cache.detailEntry(e, client.EntryCollapse{Kind: client.EntryCollapseExpanded})
-		c.lines = append(c.lines, entryBodyRowsInner(detail, width, cache.mode, true, track, len(c.lines))...)
+		c.lines = append(c.lines, entryBodyRowsInner(detail, width, cache.mode, true, track, contentStart)...)
 		if notice := cache.toolNotice(e); notice != "" {
 			appendText("  "+core.SanitizeTerminalLine(notice), Muted())
 		}
@@ -1063,7 +1097,7 @@ func renderToolListItem(c *CachedEntry, e *core.ChatEntry, cache *TranscriptRend
 			appendText("  "+sanitizeTerminalText(stat), Muted())
 		}
 	}
-	c.tools = append(c.tools, toolRowRange{start: start, end: len(c.lines), startSeq: e.StartSeq})
+	c.tools = append(c.tools, toolRowRange{start: start, contentStart: contentStart, end: len(c.lines), startSeq: e.StartSeq})
 }
 
 // collapsedStreakHeadLines draws the streak head: the newest thought (if any),
@@ -1075,7 +1109,7 @@ func collapsedStreakHeadLines(entries *client.EntryList, index int, cache *Trans
 	w := cache.streakWindow(entries, index)
 	if w.thought >= 0 {
 		thought := entries.At(w.thought)
-		c.lines = renderEntryTracking(&thought, width, cache.mode, ToolViewSummary{}, track)
+		c.lines, _ = renderEntryTracking(&thought, width, cache.mode, ToolViewSummary{}, track)
 	}
 	if w.firstVisible < 0 {
 		return c
@@ -1151,20 +1185,21 @@ func drawEntry(entries *client.EntryList, cache *TranscriptRenderCache, index in
 	}
 	detailEntry := cache.detailEntry(&entry, collapse)
 	var rows []Line
+	var contentStart int
 	switch collapse.Kind {
 	case client.EntryCollapseNone:
-		rows = renderTranscriptEntryWithOptions(detailEntry, width, cache.mode, cache.tools.view())
+		rows, contentStart = renderEntryTracking(detailEntry, width, cache.mode, cache.tools.view(), nil)
 	case client.EntryCollapseHidden, client.EntryCollapseOmitted:
 		rows = nil
 	case client.EntryCollapseExpanded:
-		rows = renderTranscriptEntryExpanded(detailEntry, width)
+		rows, contentStart = renderEntryTracking(detailEntry, width, cache.mode, ToolViewExpanded{}, nil)
 	case client.EntryCollapseSummary:
 		return collapsedStreakHeadLines(entries, index, cache)
 	case client.EntryCollapseGroupMember:
 		return collapsedStreakMemberLines(entries, index, collapse.Head, cache)
 	}
-	if len(rows) > 0 &&
-		(cache.mode == client.TranscriptRenderModeRaw || collapse.Kind == client.EntryCollapseExpanded) {
+	showDetails := cache.mode == client.TranscriptRenderModeRaw || collapse.Kind == client.EntryCollapseExpanded
+	if len(rows) > 0 && showDetails {
 		if notice := cache.toolNotice(&entry); notice != "" {
 			blank := len(rows) - 1
 			rows = slices.Insert(rows, blank, WrapStyledLine(
@@ -1174,7 +1209,17 @@ func drawEntry(entries *client.EntryList, cache *TranscriptRenderCache, index in
 			)...)
 		}
 	}
-	return &CachedEntry{lines: rows}
+	cached := &CachedEntry{lines: rows}
+	// Only Rich grouped output can fold a standalone call into a streak.
+	if entry.Role == core.ChatRoleTool && len(rows) > 0 &&
+		cache.mode == client.TranscriptRenderModeRich && cache.tools.Layout == core.ToolOutputGrouped {
+		// The trailing blank alone is not tool content.
+		if contentStart == len(rows)-1 {
+			contentStart = len(rows)
+		}
+		cached.tools = []toolRowRange{{contentStart: contentStart, end: len(rows), startSeq: entry.StartSeq}}
+	}
+	return cached
 }
 
 func defaultTranscriptRenderCache() TranscriptRenderCache {
@@ -1310,7 +1355,7 @@ func (s *ChatState) queueVisibleRawToolDetails(top AnchorRow, visibleRows int) {
 	remaining := visibleRows
 	skip := top.row
 	var requests []int
-	for index := top.entry; index < s.entries.Len(); index++ {
+	for index := top.entry; index < s.entries.Len(); index = s.renderCache.step(s.entries, index, 1) {
 		if remaining == 0 {
 			break
 		}
@@ -1778,7 +1823,7 @@ func (s *ChatState) viewport(width int, height int) TranscriptViewport {
 		s.revealLatestAgentOnDraw = false
 		tail := s.tailViewport(height)
 		latestAgent := -1
-		for index := s.entries.Len() - 1; index >= 0; index-- {
+		for index := s.entries.Len() - 1; index >= 0; index = s.renderCache.step(s.entries, index, -1) {
 			if entry := s.entries.At(index); entry.Role == core.ChatRoleAgent && strings.TrimSpace(entry.Text) != "" {
 				latestAgent = index
 				break
@@ -1800,7 +1845,7 @@ func (s *ChatState) viewport(width int, height int) TranscriptViewport {
 	if anchor, ok := s.anchor.(TranscriptAnchorRow); ok && anchor.Entry < s.entries.Len() {
 		rows := make([]Line, 0, height)
 		skip := anchor.Row
-		for index := anchor.Entry; index < s.entries.Len(); index++ {
+		for index := anchor.Entry; index < s.entries.Len(); index = s.renderCache.step(s.entries, index, 1) {
 			lines := cachedEntryLines(s.entries, &s.renderCache, index)
 			for _, line := range lines[min(skip, len(lines)):] {
 				if len(rows) == height {
@@ -1864,7 +1909,7 @@ func (s *ChatState) tailViewport(height int) TranscriptViewport {
 	for index := len(trailing) - 1; index >= start; index-- {
 		reversed = append(reversed, trailing[index])
 	}
-	for index := s.entries.Len() - 1; index >= 0; index-- {
+	for index := s.entries.Len() - 1; index >= 0; index = s.renderCache.step(s.entries, index, -1) {
 		if len(reversed) >= height {
 			break
 		}
@@ -1878,6 +1923,10 @@ func (s *ChatState) tailViewport(height int) TranscriptViewport {
 		if len(reversed) >= height {
 			break
 		}
+	}
+	if len(reversed) < height {
+		// A short transcript starts at the origin even with omitted entries.
+		top = AnchorRow{}
 	}
 	slices.Reverse(reversed)
 	return TranscriptViewport{
@@ -1961,24 +2010,20 @@ func (s *ChatState) transcriptDayChanged() bool {
 	return s.renderCache.width != 0 && s.renderCache.localDay != chatLocalToday()
 }
 
-func (s *ChatState) prepareEntryRowsOn(surface transcriptRowSurface) {
-	var trackedSeq uint64
-	var oldToolStart, trackedOffset int
-	tracked := false
-	if anchor, ok := s.anchor.(TranscriptAnchorRow); ok && anchor.Entry < len(s.renderCache.entries) && anchor.Entry < s.entries.Len() {
-		if cached := s.renderCache.entries[anchor.Entry]; cached != nil && len(cached.tools) > 0 {
-			entrySeq := s.entries.At(anchor.Entry).StartSeq
-			for _, item := range cached.tools {
-				if !item.toggle && item.startSeq == entrySeq && anchor.Row >= item.start && anchor.Row < item.end {
-					tracked = true
-					trackedSeq = entrySeq
-					oldToolStart = item.start
-					trackedOffset = anchor.Row - item.start
-					break
-				}
+func (c *CachedEntry) toolRows(seq uint64) (toolRowRange, bool) {
+	if c != nil {
+		for _, item := range c.tools {
+			if !item.toggle && item.startSeq == seq {
+				return item, true
 			}
 		}
 	}
+	return toolRowRange{}, false
+}
+
+func (s *ChatState) prepareEntryRowsOn(surface transcriptRowSurface) {
+	previous := s.renderCache.entries
+	prevExpanded := s.renderCache.expandedToolCalls
 	prevVersion := s.renderCache.rowsVersion
 	prepareRenderCache(
 		s.entries,
@@ -1990,25 +2035,45 @@ func (s *ChatState) prepareEntryRowsOn(surface transcriptRowSurface) {
 		s.expandedToolCalls, s.expandedToolGroups,
 		s.expandedDisclosures,
 	)
-	if !tracked || s.renderCache.rowsVersion == prevVersion || s.renderCache.width == 0 {
+	if s.renderCache.rowsVersion == prevVersion || s.renderCache.width == 0 {
 		return
 	}
 	anchor, ok := s.anchor.(TranscriptAnchorRow)
-	if !ok || anchor.Entry >= s.entries.Len() || s.entries.At(anchor.Entry).StartSeq != trackedSeq {
+	if !ok || anchor.Entry >= len(previous) || anchor.Entry >= s.entries.Len() {
+		return
+	}
+	seq := s.entries.At(anchor.Entry).StartSeq
+	old, ok := previous[anchor.Entry].toolRows(seq)
+	if !ok || anchor.Row < old.start || anchor.Row >= old.end {
 		return
 	}
 	lines := cachedEntryLines(s.entries, &s.renderCache, anchor.Entry)
-	if newCached := s.renderCache.entries[anchor.Entry]; newCached != nil && len(newCached.tools) > 0 {
-		for _, item := range newCached.tools {
-			if !item.toggle && item.startSeq == trackedSeq {
-				if item.start != oldToolStart {
-					s.anchor = TranscriptAnchorRow{Entry: anchor.Entry, Row: min(item.start+trackedOffset, max(item.end-1, item.start))}
-				}
-				return
-			}
+	cached := s.renderCache.entries[anchor.Entry]
+	current, ok := cached.toolRows(seq)
+	if !ok {
+		// Leaving grouped output removes the streak prefix.
+		if old.start > 0 && len(lines) > 0 && len(cached.tools) == 0 {
+			anchor.Row = min(anchor.Row-old.start, len(lines)-1)
+			s.anchor = anchor
 		}
-	} else if len(lines) > 0 && oldToolStart > 0 {
-		s.anchor = TranscriptAnchorRow{Entry: anchor.Entry, Row: min(trackedOffset, len(lines)-1)}
+		return
+	}
+	// Opening a summary changes its meaning from content to header. Only
+	// follow the content offset when both renders show the same section.
+	_, wasExpanded := prevExpanded[seq]
+	_, nowExpanded := s.expandedToolCalls[seq]
+	row := min(current.start+(anchor.Row-old.start), current.end-1)
+	if wasExpanded == nowExpanded && old.contentStart < old.end && current.contentStart < current.end {
+		if anchor.Row >= old.contentStart {
+			row = min(current.contentStart+(anchor.Row-old.contentStart), current.end-1)
+		} else {
+			// A compact grouped call puts the status on its first summary row.
+			row = min(current.start+(anchor.Row-old.start), max(current.contentStart-1, current.start))
+		}
+	}
+	if row != anchor.Row {
+		anchor.Row = row
+		s.anchor = anchor
 	}
 }
 
@@ -2050,45 +2115,27 @@ func (s *ChatState) jumpToUserMessage(forward bool) bool {
 		return false
 	}
 	s.prepareEntryRows()
-	isStop := func(index int) bool {
-		if entry := s.entries.At(index); !entry.IsUserAuthored() {
-			return false
-		}
-		if index < len(s.renderCache.collapse) {
-			kind := s.renderCache.collapse[index].Kind
-			return kind != client.EntryCollapseHidden && kind != client.EntryCollapseOmitted
-		}
-		return true
-	}
-	target := -1
-	if forward {
-		for index := current.Entry + 1; index < s.entries.Len(); index++ {
-			if isStop(index) {
-				target = index
-				break
-			}
-		}
-	} else {
+	direction, from := 1, current.Entry
+	if !forward {
+		direction = -1
 		// A message scrolled partly off the top is the first stop back.
-		limit := current.Entry
 		if current.Row > 0 {
-			limit = current.Entry + 1
-		}
-		for index := limit - 1; index >= 0; index-- {
-			if isStop(index) {
-				target = index
-				break
-			}
+			from++
 		}
 	}
-	var anchor TranscriptAnchor
-	switch {
-	case target >= 0:
-		anchor = TranscriptAnchorRow{Entry: target, Row: 0}
-	case forward:
+	anchor := before
+	if forward {
 		anchor = TranscriptAnchorBottom{}
-	default:
-		anchor = before
+	}
+	for {
+		from = s.renderCache.step(s.entries, from, direction)
+		if from < 0 || from >= s.entries.Len() {
+			break
+		}
+		if entry := s.entries.At(from); entry.IsUserAuthored() {
+			anchor = TranscriptAnchorRow{Entry: from}
+			break
+		}
 	}
 	s.setAnchor(anchor)
 	return s.anchor != before
@@ -2111,7 +2158,7 @@ func (s *ChatState) scrollHistoryUp(rows int) bool {
 			row -= step
 			remaining -= step
 		} else if entry > 0 {
-			entry--
+			entry = max(s.renderCache.step(s.entries, entry, -1), 0)
 			row = s.entryRows(entry)
 		} else {
 			break
@@ -2130,36 +2177,14 @@ func (s *ChatState) scrollHistoryDown(rows int) bool {
 	s.prepareEntryRows()
 	entry, row := current.Entry, current.Row
 	remaining := rows
-	for remaining > 0 {
-		entryRows := s.entryRows(entry)
-		if entryRows == 0 || row >= entryRows {
-			// Rich rendering collapses a tool run into one summary entry and
-			// gives its other entries zero rows. They are not scroll distance:
-			// upward traversal already skips them, and charging for them here
-			// can strand the viewport in a long tool run.
-			if entry+1 >= s.entries.Len() {
-				s.setAnchor(TranscriptAnchorBottom{})
-				return s.anchor != before
-			}
-			entry++
-			row = 0
-			continue
-		}
-		below := entryRows - row - 1
-		if below >= remaining {
+	for entry < s.entries.Len() {
+		available := max(s.entryRows(entry)-row, 0)
+		if remaining < available {
 			row += remaining
 			break
 		}
-		if entry+1 >= s.entries.Len() {
-			s.setAnchor(TranscriptAnchorBottom{})
-			return s.anchor != before
-		}
-		remaining -= below + 1
-		entry++
-		row = 0
-	}
-	for entry < s.entries.Len() && s.entryRows(entry) == 0 {
-		entry++
+		remaining -= available
+		entry = s.renderCache.step(s.entries, entry, 1)
 		row = 0
 	}
 	if entry >= s.entries.Len() {
@@ -2255,7 +2280,7 @@ func (s *ChatState) rebuildTranscriptClickTargets(inner uv.Rectangle, top Anchor
 	entries := s.entries
 	cache := &s.renderCache
 	targets := &s.transcriptClickTargets
-	for index := top.entry; index < entries.Len(); index++ {
+	for index := top.entry; index < entries.Len(); index = cache.step(entries, index, 1) {
 		if screenOffset >= visibleRows {
 			break
 		}
@@ -2343,7 +2368,7 @@ func (s *ChatState) transcriptLinkAt(column int, row int) (string, bool) {
 	column -= frame.inner.Min.X
 	screenOffset := 0
 	skip := frame.top.row
-	for index := frame.top.entry; index < s.entries.Len(); index++ {
+	for index := frame.top.entry; index < s.entries.Len(); index = s.renderCache.step(s.entries, index, 1) {
 		collapse := s.renderCache.collapse[index]
 		rows := len(cachedEntryLines(s.entries, &s.renderCache, index))
 		visible := max(rows-skip, 0)
@@ -2578,7 +2603,7 @@ func (s *ChatState) rowsBetween(from AnchorRow, to AnchorRow) (int64, bool) {
 	if !from.less(to) {
 		start, end, sign = to, from, -1
 	}
-	if end.entry >= s.entries.Len() || end.entry-start.entry > selectionWalkBudget {
+	if end.entry >= s.entries.Len() {
 		return 0, false
 	}
 	s.prepareEntryRows()
@@ -2587,9 +2612,11 @@ func (s *ChatState) rowsBetween(from AnchorRow, to AnchorRow) (int64, bool) {
 		rows = max(end.row-start.row, 0)
 	} else {
 		rows = max(s.entryRows(start.entry)-start.row, 0)
-		for index := start.entry + 1; index < end.entry; index++ {
+		visited := 0
+		for index := s.renderCache.step(s.entries, start.entry, 1); index < end.entry; index = s.renderCache.step(s.entries, index, 1) {
+			visited++
 			rows = transcriptSaturatingAdd(rows, s.entryRows(index))
-			if rows > selectionWalkBudget {
+			if visited > selectionWalkBudget || rows > selectionWalkBudget {
 				return 0, false
 			}
 		}
@@ -2630,11 +2657,12 @@ func (s *ChatState) anchorOffsetBy(from AnchorRow, offset int64) (AnchorRow, boo
 				remaining = 0
 			} else {
 				remaining -= available
-				if entry+1 >= s.entries.Len() {
+				next := s.renderCache.step(s.entries, entry, 1)
+				if next >= s.entries.Len() {
 					row = rows
 					break
 				}
-				entry++
+				entry = next
 				row = 0
 			}
 		} else if row > 0 {
@@ -2642,7 +2670,7 @@ func (s *ChatState) anchorOffsetBy(from AnchorRow, offset int64) (AnchorRow, boo
 			row -= step
 			remaining -= step
 		} else if entry > 0 {
-			entry--
+			entry = max(s.renderCache.step(s.entries, entry, -1), 0)
 			row = s.entryRows(entry)
 		} else {
 			break
@@ -2665,8 +2693,10 @@ func (s *ChatState) transcriptRowsFrom(start AnchorRow, count int) ([]CopiedRow,
 	width := s.renderCache.width
 	rows := make([]CopiedRow, 0, count)
 	skip := start.row
-	for index := start.entry; index < s.entries.Len(); index++ {
-		if index-start.entry > selectionWalkBudget {
+	visited := 0
+	for index := start.entry; index < s.entries.Len(); index = s.renderCache.step(s.entries, index, 1) {
+		visited++
+		if visited > selectionWalkBudget {
 			return nil, false
 		}
 		lines := cachedEntryLines(s.entries, &s.renderCache, index)

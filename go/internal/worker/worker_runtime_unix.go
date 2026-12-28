@@ -601,7 +601,8 @@ type runningHarness struct {
 	managedNode    *harnessinstall.ManagedNodeRuntime
 	// projectTools is stopped when the harness ends, before a closed session
 	// is checkpointed.
-	projectTools *backgroundInstall
+	projectTools    *backgroundInstall
+	suspendProgress *suspendProgressPublisher
 }
 
 // finishAfterBridge ends what the harness started beside its bridge, once the
@@ -610,6 +611,9 @@ type runningHarness struct {
 // collector. Callers that own the harness call it on every way out, so none
 // of it can touch the relay after the worker closes it.
 func (h *runningHarness) finishAfterBridge() {
+	if h.suspendProgress != nil && h.suspendProgress.signal != nil {
+		defer h.suspendProgress.watchHarness(h.projectTools)()
+	}
 	if h.projectTools != nil {
 		h.projectTools.stop(context.Background())
 	}
@@ -926,10 +930,8 @@ func buildACPSetup(setup acpPreparationSetup) (*preparedAcpSetup, error) {
 		return nil, err
 	}
 	unpublished = nil
-	if runtime.GOOS != "windows" {
-		if err := publishGitSetup(root, setup.gitSetup); err != nil {
-			return nil, err
-		}
+	if err := publishGitSetup(root, setup.gitSetup); err != nil {
+		return nil, err
 	}
 	workerExecutable, err := os.Executable()
 	if err != nil {
@@ -1694,6 +1696,9 @@ func finishAcceptedSuspendOf(relay *RelayCell, abortClients context.CancelFunc, 
 	if accepted := relay.quiesceShutdown.closeAndWait(context.Background()); accepted != nil {
 		request = *accepted
 	}
+	stopWatch := relay.suspendProgress.watchWriters(func(context.Context) (core.SuspendProgress, error) {
+		return core.SuspendProgress{Operation: request.Operation}, nil
+	})
 	abortClients()
 	<-clientDone
 	// A failed flush does not stop the suspend: the receipt carries it,
@@ -1703,6 +1708,12 @@ func finishAcceptedSuspendOf(relay *RelayCell, abortClients context.CancelFunc, 
 		message := "flush relay state before suspend: " + err.Error()
 		flushError = &message
 	}
+	relay.joinSuspendWriters()
+	stopWatch()
+	return finishSuspend(context.Background(), root, sessionID, request, flushError, relay.suspendProgress)
+}
+
+func (relay *RelayCell) joinSuspendWriters() {
 	// The receipt tells the controller the checkout is quiet, so the
 	// preparation writers (already stopped on every path here) are
 	// joined before it is written. This order is a deliberate
@@ -1715,7 +1726,7 @@ func finishAcceptedSuspendOf(relay *RelayCell, abortClients context.CancelFunc, 
 	if relay.terminals != nil {
 		relay.terminals.Close()
 	}
-	return finishSuspend(context.Background(), root, sessionID, request, flushError)
+	relay.monitorReapers.Wait()
 }
 
 // finishSignalShutdownOf ends the daemon for an interrupt or terminate (Rust:
@@ -2211,6 +2222,10 @@ func runDaemonBody(ctx context.Context, owner *WorkerRootOwner, config core.Work
 	if err != nil {
 		return err
 	}
+	// The progress file belongs to this worker root. Join its writer once,
+	// after any Suspend receipt and before the caller can release the root.
+	relay.suspendProgress = newSuspendProgressPublisher(root, suspendSignal)
+	defer relay.suspendProgress.close()
 	suspendSessionID := config.SessionID
 
 	initialStep := "login-resolve"
@@ -3776,7 +3791,7 @@ func prepareHarnessPrivateWith(
 	// Persist only explicit and Mjolnir-generated overrides, never shell
 	// exports.
 	config.Environment = maps.Clone(sessionEnvironment)
-	config.ExcludedEnvironment = sessionGitConfigExclusions(config.ExcludedEnvironment, config.Environment, noGithubCredentials)
+	config.ExcludedEnvironment = sessionGitConfigExclusions(config.ExcludedEnvironment, config.Environment)
 
 	recordNotice := func(notice l10n.Message) error {
 		var err error
@@ -4373,11 +4388,12 @@ func prepareAndStartHarness(ctx context.Context, cancel context.CancelFunc, setu
 	}
 	refreshHandedOff = true
 	running := started.intoRunning()
+	running.suspendProgress = relay.suspendProgress
 	leasesTaken = true
 	running.managedHarness = preparedHarness.managed
 	running.managedNode = preparedHarness.managedNode
 	if projectToolsPlanned != nil {
-		running.projectTools = backgroundInstallSpawn(*projectToolsPlanned, root, relay)
+		running.projectTools = backgroundInstallSpawn(projectToolsPlanned, root, relay)
 	}
 	return running, nil
 }
