@@ -469,98 +469,56 @@ func TestMjolnirResultBeforeIdentity(t *testing.T) {
 	}
 }
 
-func TestMjolnirPendingResults(t *testing.T) {
-	const mixed = `{"session_title":"Private","number":42,"title":"Private"}`
-	both := acp.ToolCallUpdate{RawOutput: json.RawMessage(mixed), Content: sendMessageContent(mixed)}
-	run := func(title string, updates ...acp.ToolCallUpdate) core.ChatEntry {
-		t.Helper()
-		call := newTranscriptTestCall("id", title).build()
-		var entries []core.ChatEntry
-		ApplySessionUpdateToEntries(&entries, 1, nil, acp.SessionUpdate{ToolCall: call})
-		for i, update := range updates {
-			update.ToolCallID = call.ToolCallID
-			ApplySessionUpdateToEntries(&entries, uint64(i+2), nil, acp.SessionUpdate{ToolCallUpdate: &update})
-		}
-		return entries[0]
-	}
-	checkEmpty := func(entry core.ChatEntry) {
-		t.Helper()
-		state := entry.ToolUpdateState
-		if state.SendMessage != (core.ToolOutputTargets{}) || state.GHSubscribe != (core.ToolOutputTargets{}) ||
-			strings.Contains(*entry.ToolSummary, "Private") || strings.Contains(entry.ToolPresentation.Source.Text(), "Private") {
-			t.Fatalf("unexpected result in %q: %q, %+v", entry.Text, *entry.ToolSummary, state)
-		}
-	}
-	for _, title := range []string{"Read", "Bash", "Run Bash [completed]", "mcp__github__create_issue", "mj-agents.list_agents"} {
-		checkEmpty(run(title, both))
-		checkEmpty(run("", both, acp.ToolCallUpdate{Title: &title}))
-	}
-	checkEmpty(run("", both, acp.ToolCallUpdate{Name: new("OtherTool")}))
-	checkEmpty(run("", both, acp.ToolCallUpdate{RawInput: json.RawMessage(`{"server":"foreign","tool":"send_message"}`)}))
+func TestMjolnirResultOrderParity(t *testing.T) {
+	raw := acp.ToolCallUpdate{RawOutput: json.RawMessage(`{"session_title":"Private raw","number":42,"title":"Private issue"}`)}
+	content := acp.ToolCallUpdate{Content: sendMessageContent(`{"session_title":"Private content","number":43,"title":"Private PR"}`)}
+	clearRaw := acp.ToolCallUpdate{RawOutput: json.RawMessage("null")}
+	clearContent := acp.ToolCallUpdate{Content: []acp.ToolCallContent{}}
+	failed := acp.ToolCallUpdate{Status: new(acp.ToolCallStatusFailed)}
+	completed := acp.ToolCallUpdate{Status: new(acp.ToolCallStatusCompleted)}
+	message := acp.ToolCallUpdate{Title: new("mcp__mj_agents__send_message")}
+	subscribe := acp.ToolCallUpdate{Title: new("mcp__mj_util__gh_subscribe")}
+	bash := acp.ToolCallUpdate{Title: new("Bash")}
 
-	for _, tc := range []struct{ prefix, tool, want string }{
-		{"mcp__mj_agents__", "send_message", "mj_send_message Private"},
-		{"mcp__mj_util__", "gh_subscribe", "mj_gh_subscribe #42 (Private)"},
+	for name, steps := range map[string][]acp.ToolCallUpdate{
+		"failure before identity":    {raw, failed, message, completed},
+		"output during failure":      {failed, content, subscribe, completed},
+		"correction before identity": {failed, raw, completed, subscribe},
+		"replace during failure":     {content, raw, failed, clearRaw, message, completed, clearContent},
+		"clear both before identity": {content, raw, clearContent, clearRaw, message},
+		"initial failure":            {{Title: message.Title, Status: failed.Status, RawOutput: raw.RawOutput}, completed},
+		"failure with identity":      {content, {Title: subscribe.Title, Status: failed.Status}, completed},
+		"output with identity":       {content, {Title: message.Title, Status: failed.Status, RawOutput: raw.RawOutput}, completed},
+		"switch tools":               {raw, content, message, subscribe, clearRaw, message, clearContent},
+		"foreign name":               {{Name: new("OtherTool")}, content, {Name: new("mcp__mj-agents__send_message")}},
+		"foreign envelope":           {raw, {RawInput: json.RawMessage(`{"server":"foreign","tool":"send_message"}`)}, message},
+		"foreign title":              {raw, {Title: new("mcp__github__create_issue")}, subscribe},
+		"agent prefix":               {{Title: new("mcp__mj_agents__")}, raw, message},
+		"utility prefix":             {{Title: new("mcp__mj_util__")}, content, subscribe},
+		"other tools":                {{Title: new("Read")}, raw, content, {Title: new("Run Bash [completed]")}, {Title: new("mj-agents.list_agents")}},
+		"execute":                    {{Kind: new(acp.ToolKindExecute)}, bash, raw, message, bash},
 	} {
-		entry := run(tc.prefix, both, acp.ToolCallUpdate{Title: new(tc.prefix + tc.tool)})
-		if *entry.ToolSummary != tc.want {
-			t.Errorf("%s: got %q, want %q", tc.prefix, *entry.ToolSummary, tc.want)
-		}
-	}
-
-	failure := acp.ToolCallUpdate{Status: new(acp.ToolCallStatusFailed)}
-	for _, title := range []string{"mj-agents.send_message", "mj-util.gh_subscribe"} {
-		identity := acp.ToolCallUpdate{Title: &title}
-		checkEmpty(run("", both, failure, identity))
-		checkEmpty(run("", failure, both, identity))
-		checkEmpty(run("", both, acp.ToolCallUpdate{RawOutput: json.RawMessage("null"), Content: []acp.ToolCallContent{}}, identity))
-	}
-	replace := acp.ToolCallUpdate{RawOutput: json.RawMessage(`{"session_title":"New"}`)}
-	message := run("", both, replace, acp.ToolCallUpdate{Name: new("mj-agents.send_message")})
-	if *message.ToolSummary != "mj_send_message New" || message.ToolUpdateState.GHSubscribe != (core.ToolOutputTargets{}) {
-		t.Fatalf("message: %q, %+v", *message.ToolSummary, message.ToolUpdateState)
-	}
-	sub := run("", both, replace, acp.ToolCallUpdate{Name: new("mj-util.gh_subscribe")})
-	if *sub.ToolSummary != "mj_gh_subscribe #42 (Private)" || sub.ToolUpdateState.SendMessage != (core.ToolOutputTargets{}) {
-		t.Fatalf("subscription: %q, %+v", *sub.ToolSummary, sub.ToolUpdateState)
-	}
-}
-
-func TestMjolnirFailedResultCorrection(t *testing.T) {
-	for _, tc := range []struct{ title, result, want string }{
-		{"mj-agents.send_message", `{"session_title":"New"}`, "mj_send_message New"},
-		{"mj-util.gh_subscribe", `{"number":42,"title":"New"}`, "mj_gh_subscribe #42 (New)"},
-	} {
-		for _, delivery := range []string{"initial", "before identity", "with identity"} {
-			t.Run(tc.title+"/"+delivery, func(t *testing.T) {
-				call := newTranscriptTestCall("id", "").build()
-				call.Content = sendMessageContent(tc.result)
-				identify := acp.ToolCallUpdate{Title: &tc.title, Status: new(acp.ToolCallStatusFailed)}
-				switch delivery {
-				case "initial":
-					UpdateToolCall(call, &identify)
-				case "with identity":
-					identify.RawOutput = json.RawMessage(tc.result)
-					call.Content = sendMessageContent(`{"session_title":"Old","number":42,"title":"Old"}`)
+		t.Run(name, func(t *testing.T) {
+			call := newTranscriptTestCall("id", "").build()
+			var entries []core.ChatEntry
+			for i, step := range steps {
+				step.ToolCallID = call.ToolCallID
+				UpdateToolCall(call, &step)
+				update := acp.SessionUpdate{ToolCallUpdate: &step}
+				if i == 0 {
+					update = acp.SessionUpdate{ToolCall: call}
 				}
-				var entries []core.ChatEntry
-				ApplySessionUpdateToEntries(&entries, 1, nil, acp.SessionUpdate{ToolCall: call})
-				apply := func(seq uint64, update acp.ToolCallUpdate) {
-					update.ToolCallID = call.ToolCallID
-					UpdateToolCall(call, &update)
-					ApplySessionUpdateToEntries(&entries, seq, nil, acp.SessionUpdate{ToolCallUpdate: &update})
+				ApplySessionUpdateToEntries(&entries, uint64(i+1), nil, update)
+				live := entries[0].ToolPresentation
+				if !callUsesMjolnirOutput(call) || toolCallStatus(call) == acp.ToolCallStatusFailed {
+					if strings.Contains(*entries[0].ToolSummary, "Private") || strings.Contains(live.Source.Text(), "Private") {
+						t.Fatalf("step %d exposed a result: %q, %q", i, *entries[0].ToolSummary, live.Source.Text())
+					}
 				}
-				if delivery != "initial" {
-					apply(2, identify)
+				if p := ToolCallPresentation(call); *entries[0].ToolSummary != p.Summary || !transcriptPresentationEqual(*live, p) {
+					t.Fatalf("step %d: live %q (%s), stored %q (%s)", i, *entries[0].ToolSummary, live.SourceKind, p.Summary, p.SourceKind)
 				}
-				if p := ToolCallPresentation(call); p.SourceKind == core.ToolSummarySourceKindRawOutput || !transcriptPresentationEqual(*entries[0].ToolPresentation, p) {
-					t.Fatalf("failed: live %+v vs stored %+v", entries[0].ToolPresentation, p)
-				}
-				apply(3, acp.ToolCallUpdate{Status: new(acp.ToolCallStatusCompleted)})
-				if p := ToolCallPresentation(call); p.Summary != tc.want || !transcriptPresentationEqual(*entries[0].ToolPresentation, p) {
-					t.Fatalf("corrected: live %+v vs stored %+v, want %q", entries[0].ToolPresentation, p, tc.want)
-				}
-			})
-		}
+			}
+		})
 	}
 }

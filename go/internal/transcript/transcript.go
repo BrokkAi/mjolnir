@@ -738,7 +738,9 @@ func updateToolCallPresentation(previous *core.ToolCallPresentation, title strin
 		(effectiveInput != nil || !(previous != nil && previous.SourceKind == core.ToolSummarySourceKindRawInput)) {
 		return presentationFromSource(outputSource, core.ToolSummarySourceKindRawOutput, nextKind, title)
 	}
-	if previous != nil && previous.ToolKind == acp.ToolKindExecute &&
+	// Replay retains command sources. Its previous summary might instead
+	// be a result label from a tool that has since changed identity.
+	if !state.TrackedOutput && previous != nil && previous.ToolKind == acp.ToolKindExecute &&
 		((rawInput == nil && previous.SourceKind == core.ToolSummarySourceKindRawInput) ||
 			(rawInput == nil && rawOutput == nil && previous.SourceKind == core.ToolSummarySourceKindRawOutput)) {
 		kept := *previous
@@ -2458,8 +2460,9 @@ func ApplySessionUpdateToEntries(entries *[]core.ChatEntry, seq uint64, recorded
 			Name:          callName,
 			LocationPaths: toolLocationPaths(call.Locations),
 			OutputCommand: commandSource(call.RawOutput),
+			TrackedOutput: true,
 		}
-		updateMjolnirOutput(&entry, call.RawOutput, call.Content, false)
+		trackMjolnirOutput(&entry.ToolUpdateState, call.RawOutput, call.Content)
 		*entries = append(*entries, entry)
 	case update.ToolCallUpdate != nil:
 		fields := update.ToolCallUpdate
@@ -2535,10 +2538,9 @@ func ApplySessionUpdateToEntries(entries *[]core.ChatEntry, seq uint64, recorded
 			name := *fields.Name
 			entry.ToolUpdateState.Name = &name
 		}
-		if presentationChanged || rawOutput != nil || fields.Content != nil || statusFailedChanged {
-			if updateMjolnirOutput(entry, rawOutput, fields.Content, statusFailedChanged) {
-				presentationChanged = true
-			}
+		if trackMjolnirOutput(&entry.ToolUpdateState, rawOutput, fields.Content) || statusFailedChanged {
+			identity := &acp.ToolCall{Name: entry.ToolUpdateState.Name, Title: entry.Text, RawInput: entry.ToolInput}
+			presentationChanged = presentationChanged || callUsesMjolnirOutput(identity)
 		}
 		if presentationChanged {
 			failed := entry.ToolStatus != nil && *entry.ToolStatus == core.ToolStatusFailed

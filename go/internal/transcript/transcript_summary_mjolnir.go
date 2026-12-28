@@ -192,64 +192,21 @@ func mjolnirOutputTargetFor(call *acp.ToolCall, tool core.MjolnirMCPTool, state 
 	return ""
 }
 
-// A display title may be provisional. A structured name, a resolved MCP
-// tool or a recognizable native tool title already identifies the call.
-func awaitingToolIdentity(tool core.MjolnirMCPTool, name *string, title string) bool {
-	if tool.Tool != "" {
-		return tool.Tool == "unknown" && core.IsProtectedMjolnirMCPServer(tool.Server)
+// Result channels are replaced independently of status and identity.
+// Keep only detached, bounded labels. A later update decides which to show.
+func trackMjolnirOutput(state *core.ToolUpdateState, raw json.RawMessage, content []acp.ToolCallContent) bool {
+	beforeMessage, beforeSubscription := state.SendMessage, state.GHSubscribe
+	if raw != nil {
+		objects := core.UnwrapMCPResultObjects(raw, nil)
+		state.SendMessage.RawOutput = strings.Clone(sendMessageOutputTarget(objects))
+		state.GHSubscribe.RawOutput = strings.Clone(ghSubscribeOutputTarget(objects))
 	}
-	if stringValue(name) != "" {
-		return false
+	if content != nil {
+		objects := core.UnwrapMCPResultObjects(nil, callContentTexts(content))
+		state.SendMessage.Content = strings.Clone(sendMessageOutputTarget(objects))
+		state.GHSubscribe.Content = strings.Clone(ghSubscribeOutputTarget(objects))
 	}
-	token, _, _, _ := core.ToolTitleToken(title)
-	token = strings.ToLower(token)
-	switch token {
-	case "read", "edit", "write", "terminal":
-		return false
-	}
-	if rest, ok := strings.CutPrefix(token, "mcp__"); ok {
-		server, toolName, _ := strings.Cut(rest, "__")
-		return server == "" || toolName == ""
-	}
-	return !isShellInterpreterName(token)
-}
-
-// Never infer identity from output. Keep both bounded guesses until the
-// tool resolves, replacing only the channels present in this update.
-func updateMjolnirOutput(entry *core.ChatEntry, raw json.RawMessage, content []acp.ToolCallContent, failedChanged bool) bool {
-	state := &entry.ToolUpdateState
-	tool, protected := ResolveMjolnirMCPCall(&acp.ToolCall{Name: state.Name, Title: entry.Text, RawInput: entry.ToolInput})
-	known := protected && mjToolUsesOutput(tool)
-	failed := entry.ToolStatus != nil && *entry.ToolStatus == core.ToolStatusFailed
-	pending := !failed && awaitingToolIdentity(tool, state.Name, entry.Text)
-	wasTracked := state.TrackedOutput
-	state.TrackedOutput = known
-	// A failed call can still identify its result. Keep attributed labels
-	// for status corrections, but discard guesses when identity is absent.
-	if !known && !pending {
-		state.SendMessage, state.GHSubscribe = core.ToolOutputTargets{}, core.ToolOutputTargets{}
-		return false
-	}
-	rawObjects := core.UnwrapMCPResultObjects(raw, nil)
-	contentObjects := core.UnwrapMCPResultObjects(nil, callContentTexts(content))
-	update := func(prev core.ToolOutputTargets, title string, extract func([]map[string]any) string) core.ToolOutputTargets {
-		if !pending && tool.CanonicalTitle() != title {
-			return core.ToolOutputTargets{}
-		}
-		// A short label can still share a larger backing string.
-		if raw != nil {
-			prev.RawOutput = strings.Clone(extract(rawObjects))
-		}
-		if content != nil {
-			prev.Content = strings.Clone(extract(contentObjects))
-		}
-		return prev
-	}
-	message := update(state.SendMessage, "mj-agents.send_message", sendMessageOutputTarget)
-	subscription := update(state.GHSubscribe, "mj-util.gh_subscribe", ghSubscribeOutputTarget)
-	changed := message != state.SendMessage || subscription != state.GHSubscribe
-	state.SendMessage, state.GHSubscribe = message, subscription
-	return known && (failedChanged || changed || !wasTracked)
+	return beforeMessage != state.SendMessage || beforeSubscription != state.GHSubscribe
 }
 
 func ghJSONNumber(value any) uint64 {

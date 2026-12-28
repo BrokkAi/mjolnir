@@ -1591,7 +1591,7 @@ type ToolUpdateState struct {
 	Name          *string
 	LocationPaths []string
 	OutputCommand any
-	TrackedOutput bool // The channel labels belong to an identified tool.
+	TrackedOutput bool // Channel labels are retained across partial updates.
 	SendMessage   ToolOutputTargets
 	GHSubscribe   ToolOutputTargets
 }
