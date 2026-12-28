@@ -6,6 +6,7 @@ package controller
 import (
 	"errors"
 	"fmt"
+	"io/fs"
 	"maps"
 	"os"
 	"path/filepath"
@@ -570,6 +571,22 @@ func TestAConversionPreviewRefusesADirtySubmoduleButNotAnUnregisteredGitlink(t *
 	}
 }
 
+func TestTreeSizeSkipsOnlyMissingPathsAndPreviewPermissionErrors(t *testing.T) {
+	for _, tc := range []struct {
+		err                error
+		preview, migration bool
+	}{
+		{fs.ErrPermission, true, false},
+		{fs.ErrNotExist, true, true},
+		{errors.New("I/O failure"), false, false},
+	} {
+		err := &fs.PathError{Op: "open", Path: "inner", Err: tc.err}
+		if preview, migration := skipTreeSizeError(err, true), skipTreeSizeError(err, false); preview != tc.preview || migration != tc.migration {
+			t.Errorf("%v skipped in preview=%t migration=%t, want %t and %t", err, preview, migration, tc.preview, tc.migration)
+		}
+	}
+}
+
 func TestRawConversionPreviewIncludesNestedRepositoryBytes(t *testing.T) {
 	checkout, _, remote := CheckoutWithNetworkRemote(t)
 	store.TestGit(checkout, []string{"init", "inner"})
@@ -587,11 +604,32 @@ func TestRawConversionPreviewIncludesNestedRepositoryBytes(t *testing.T) {
 	// target should add the payload exactly once.
 	before, err := rawConversionPreview(&session, &conversion, executor)
 	requireNoError(t, err)
+	// This subtree sorts before files. A denied read must still leave the
+	// readable sibling in the total. Privileged users may read both.
+	blocked := filepath.Join(inner, "blocked")
+	requireNoError(t, os.Mkdir(blocked, 0o755))
+	hidden := []byte("hidden")
+	requireNoError(t, os.WriteFile(filepath.Join(blocked, "data"), hidden, 0o644))
+	requireNoError(t, os.Chmod(blocked, 0))
+	t.Cleanup(func() { requireNoError(t, os.Chmod(blocked, 0o755)) })
+	_, readErr := os.ReadDir(blocked)
+	_, migrationErr := treeSize(inner, false)
+	if errors.Is(readErr, fs.ErrPermission) {
+		if !errors.Is(migrationErr, fs.ErrPermission) {
+			t.Fatalf("migration size error = %v, want permission denied", migrationErr)
+		}
+	} else {
+		requireNoError(t, readErr)
+		requireNoError(t, migrationErr)
+	}
 	payload := make([]byte, 5_000_000)
 	requireNoError(t, os.WriteFile(data, payload, 0o644))
 	after, err := rawConversionPreview(&session, &conversion, executor)
 	requireNoError(t, err)
 	want := before.UntrackedBytes + uint64(len(payload))
+	if readErr == nil {
+		want += uint64(len(hidden))
+	}
 	if after.UntrackedFiles != 1 || after.UntrackedBytes != want {
 		t.Fatalf("got %d items with %d bytes, want one nested repository with %d bytes", after.UntrackedFiles, after.UntrackedBytes, want)
 	}

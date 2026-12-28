@@ -2359,9 +2359,9 @@ func untrackedBytes(executor core.CommandExecutor, checkoutPath string) (uint64,
 			return 0, err
 		}
 		path := filepath.Join(checkoutPath, relative)
-		// Git lists a nested repository as one directory. Count its contents
-		// without following symlinks or failing on files that disappeared.
-		size, err := treeSize(path)
+		// Git lists a nested repository as one directory. Count its readable
+		// contents without following links or requiring access to discarded files.
+		size, err := treeSize(path, true)
 		if err != nil {
 			return 0, err
 		}
