@@ -215,6 +215,7 @@ func TestWindowsBlockedMonitorResolutionDoesNotBlockStopOrCheckpoint(t *testing.
 	select {
 	case <-gate.reached:
 	case <-time.After(10 * time.Second):
+		close(gate.release)
 		t.Fatal("resolution did not start")
 	}
 	// The blocked lookup holds no checkpoint admission.
