@@ -116,26 +116,27 @@ func (r *RuntimeState) markEc2OperationDead(identityPath, targetName, oldOperati
 func (r *RuntimeState) markEc2OperationDeadReplacing(identityPath, targetName, oldOperation, reason string) {
 	r.markEc2Operation(identityPath, deadEc2OperationInfo{TargetName: targetName, OldOperation: oldOperation, Reason: reason, Kind: ec2OperationDead, Replacing: true})
 }
-func (r *RuntimeState) markEc2OperationReplacing(identityPath, targetName, oldOperation, reason string) {
-	r.markEc2Operation(identityPath, deadEc2OperationInfo{TargetName: targetName, OldOperation: oldOperation, Reason: reason, Kind: ec2OperationReplacing, Replacing: true})
+func (r *RuntimeState) markEc2OperationReplacing(identityPath, targetName, oldOperation, reason string) bool {
+	return r.markEc2Operation(identityPath, deadEc2OperationInfo{TargetName: targetName, OldOperation: oldOperation, Reason: reason, Kind: ec2OperationReplacing, Replacing: true})
 }
 func (r *RuntimeState) markEc2OperationUnreadable(identityPath, targetName, oldOperation, reason string) {
 	r.markEc2Operation(identityPath, deadEc2OperationInfo{TargetName: targetName, OldOperation: oldOperation, Reason: reason, Kind: ec2OperationUnreadable, Replacing: false})
 }
 
-func (r *RuntimeState) markEc2Operation(identityPath string, info deadEc2OperationInfo) {
+func (r *RuntimeState) markEc2Operation(identityPath string, info deadEc2OperationInfo) bool {
 	key := canonicalEc2Identity(identityPath)
 	if key == "" {
-		return
+		return false
 	}
-	withOwner(r, func(o *runtimeStateOwner) struct{} {
+	return withOwner(r, func(o *runtimeStateOwner) bool {
 		if o.deadConfiguredEc2Operations == nil {
 			o.deadConfiguredEc2Operations = make(map[string]deadEc2OperationInfo)
 		}
 		if old, ok := o.deadConfiguredEc2Operations[key]; !ok || old.Kind == ec2OperationUnreadable || info.Kind == ec2OperationDead {
 			o.deadConfiguredEc2Operations[key] = info
+			return true
 		}
-		return struct{}{}
+		return false
 	})
 }
 func (r *RuntimeState) clearEc2OperationReplacing(identityPath string) {

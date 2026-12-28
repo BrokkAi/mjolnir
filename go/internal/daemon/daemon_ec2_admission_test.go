@@ -1128,3 +1128,103 @@ func TestRepairedLiveEc2RecordUnblocksTheTargetWithoutAnAdmission(t *testing.T) 
 	case <-time.After(100 * time.Millisecond):
 	}
 }
+
+func TestEc2PreprovisionClaimSerializesWithAdmissionAndRollsBackOnRefusal(t *testing.T) {
+	isolateTestStore(t)
+	installIsolatedWriter(t)
+	root := core.Ec2RecordsDir()
+	op := strings.Repeat("f", 32)
+	instanceID := "i-preprov-serial"
+	identity := filepath.Join(root, op, "id_ed25519")
+	rec := &controller.Ec2Record{
+		Operation:   op,
+		Target:      "spot",
+		Account:     "123456789012",
+		Region:      "us-east-1",
+		InstanceID:  &instanceID,
+		Spot:        true,
+		AutoReplace: true,
+		State:       controller.Ec2RecordStateActive,
+		HostReady:   true,
+		LaunchSpec: &controller.Ec2LaunchSpec{
+			InstanceTypes: []string{"m8id.large"},
+			Zones:         []string{"us-east-1a"},
+			Runtime:       controller.Ec2Runtime("podman"),
+		},
+	}
+	resumeMust(t, rec.Save(root))
+	cfg := core.DefaultConfig()
+	tpl := core.ContainerTemplate{Image: "example/image", PullPolicy: core.ImagePullPolicyAuto, WorkspaceStorage: core.PodmanWorkspaceStoragePodmanVolume{}}
+	ssh := core.SshConnection{Host: "198.51.100.1", IdentityFile: &identity}
+	cfg.Machines["spot"] = core.MachineSsh{SSH: ssh, WorkspacePrefix: "mj-workspaces"}
+	cfg.Targets["spot"] = core.TargetTemplateSshPodman{SSH: ssh, ContainerTemplate: tpl}
+	configPath := core.ConfigPath()
+	resumeMust(t, cfg.SaveTo(configPath))
+	r := &RuntimeState{ownerField: async.NewMutex(newRuntimeStateOwner(controller.Controller{Config: cfg, State: core.NewStateState()}, func(string, l10n.Message) {}))}
+	now := time.Date(2026, 12, 28, 12, 0, 0, 0, time.UTC)
+	noticeAt := now.Add(-time.Second)
+	var sawBlockedDuringSave bool
+	region := "us-east-1"
+	cloud := controller.NewEc2Cloud(&region, nil, &ec2FiveEIPExecutor{oldOp: op, running: true})
+	deps := ec2ClaimEIPDeps{
+		recordsRoot: root,
+		configPath:  configPath,
+		nowFunc:     func() time.Time { return now },
+		preprovisionNoticeTime: func(got string) (time.Time, *ec2RetryEpisode) {
+			if got == op {
+				return noticeAt, &ec2RetryEpisode{}
+			}
+			return time.Time{}, nil
+		},
+		newID: func() (string, error) {
+			// Checked before ClaimEc2HostReplacement writes SQLite: admission is already refused.
+			_, err := r.acquireEc2AdmissionGuard(&cfg, "spot")
+			if err != nil {
+				checkEc2Refusal(t, err, true)
+				sawBlockedDuringSave = true
+			}
+			return "repl-1", nil
+		},
+	}
+	res, err := claimEc2HostPreprovision(t.Context(), r, deps, rec, cloud, now.Format(time.RFC3339Nano))
+	if err != nil || !res.Claimed || !sawBlockedDuringSave {
+		t.Fatalf("claim=%+v err=%v sawBlocked=%v", res, err, sawBlockedDuringSave)
+	}
+	// Duplicate claim for the same in-flight op keeps its replacing mark intact.
+	resDup, err := claimEc2HostPreprovision(t.Context(), r, deps, rec, cloud, now.Format(time.RFC3339Nano))
+	if err != nil || resDup.Claimed {
+		t.Fatalf("expected duplicate claim to be refused: %+v %v", resDup, err)
+	}
+	if _, err := r.acquireEc2AdmissionGuard(&cfg, "spot"); err == nil {
+		t.Fatal("duplicate pre-provision claim cleared active replacing mark")
+	} else {
+		checkEc2Refusal(t, err, true)
+	}
+	// A failed claim on a fresh operation rolls back its speculative replacing mark.
+	op2 := strings.Repeat("d", 32)
+	identity2 := filepath.Join(root, op2, "id_ed25519")
+	rec2 := *rec
+	rec2.Operation = op2
+	resumeMust(t, rec2.Save(root))
+	ssh2 := core.SshConnection{Host: "198.51.100.1", IdentityFile: &identity2}
+	cfg.Machines["spot"] = core.MachineSsh{SSH: ssh2, WorkspacePrefix: "mj-workspaces"}
+	cfg.Targets["spot"] = core.TargetTemplateSshPodman{SSH: ssh2, ContainerTemplate: tpl}
+	resumeMust(t, cfg.SaveTo(configPath))
+	withOwner(r, func(o *runtimeStateOwner) struct{} { o.controllerField.Config = cfg; return struct{}{} })
+	deps.preprovisionNoticeTime = func(got string) (time.Time, *ec2RetryEpisode) {
+		if got == op2 {
+			return noticeAt, &ec2RetryEpisode{}
+		}
+		return time.Time{}, nil
+	}
+	deps.newID = func() (string, error) { return "repl-2", nil }
+	res2, err := claimEc2HostPreprovision(t.Context(), r, deps, &rec2, cloud, now.Format(time.RFC3339Nano))
+	if err != nil || res2.Claimed {
+		t.Fatalf("expected busy refusal on second op while first is in flight: %+v %v", res2, err)
+	}
+	release, err := r.acquireEc2AdmissionGuard(&cfg, "spot")
+	if err != nil {
+		t.Fatalf("speculative mark leaked after refused claim: %v", err)
+	}
+	release()
+}

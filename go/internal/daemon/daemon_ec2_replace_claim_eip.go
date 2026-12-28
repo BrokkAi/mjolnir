@@ -354,9 +354,14 @@ func claimEc2HostPreprovision(ctx context.Context, r *RuntimeState, d ec2ClaimEI
 	}
 	startedAt := noticeAt.UTC().Format(time.RFC3339Nano)
 	updatedAt := d.nowFunc().UTC().Format(time.RFC3339Nano)
+	key := filepath.Join(d.recordsRoot, rec.Operation, "id_ed25519")
+	// Publish the replacing block under the runtime owner before writing the
+	// durable claim so no launch guard can commit after Preprovisioning starts.
+	marked := r.markEc2OperationReplacing(key, rec.Target, rec.Operation, "spot pre-provisioning in progress")
 	result, err := ec2SaveClaimWithStart(d, current, startedAt, updatedAt, core.Ec2ReplacementPhasePreprovisioning, placements, nil)
-	if result.Claimed {
-		r.markEc2OperationReplacing(filepath.Join(d.recordsRoot, rec.Operation, "id_ed25519"), rec.Target, rec.Operation, "spot pre-provisioning in progress")
+	alreadyBlocking := err == nil && !result.Claimed && result.Row.OldOperation == rec.Operation && core.Ec2ReplacementBlocksAdmission(result.Row.Phase)
+	if (!result.Claimed || err != nil) && !alreadyBlocking && marked {
+		r.clearEc2OperationReplacing(key)
 	}
 	return result, err
 }
