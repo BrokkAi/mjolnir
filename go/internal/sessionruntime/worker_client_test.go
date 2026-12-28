@@ -8109,6 +8109,25 @@ esac`)
 		}
 	}
 
+	checkWarnings := func(state string, wantWarnings int) {
+		t.Helper()
+		warnings := slices.DeleteFunc(slices.Clone(log.At(slog.LevelWarn)), func(line string) bool {
+			return strings.Contains(line, "slopcop login")
+		})
+		if len(warnings) != wantWarnings {
+			t.Errorf("%s: want %d cumulative warnings, got %q", state, wantWarnings, warnings)
+		}
+	}
+	optional := func(state string, wantWarnings int) {
+		t.Helper()
+		t.Setenv("MJ_TEST_GH", state)
+		credential, ok := ControllerGithubCredential(t.Context())
+		if ok != (state == "ok") || (ok && credential.Token != "refreshed") {
+			t.Fatalf("%s: optional lookup = %v, %t", state, credential, ok)
+		}
+		checkWarnings(state, wantWarnings)
+	}
+
 	registry := &DeliveryRegistry{}
 	pass := func(state, wantToken string, wantWarnings int) {
 		t.Helper()
@@ -8131,16 +8150,26 @@ esac`)
 				t.Fatalf("%s token = %q, %v", outcome.SessionID, token, err)
 			}
 		}
-		warnings := slices.DeleteFunc(slices.Clone(log.At(slog.LevelWarn)), func(line string) bool {
-			return strings.Contains(line, "slopcop login")
-		})
-		if len(warnings) != wantWarnings {
-			t.Errorf("%s: want %d cumulative warnings, got %q", state, wantWarnings, warnings)
-		}
+		checkWarnings(state, wantWarnings)
 	}
+	optional("fail", 1)
+	optional("fail", 1)
 	pass("fail", "original", 1)
-	pass("fail", "original", 1)
-	pass("invalid", "original", 2)
-	pass("ok", "refreshed", 2)
-	pass("invalid", "refreshed", 3)
+	optional("ok", 1)
+	pass("fail", "original", 2)
+	optional("fail", 2)
+
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if _, err := lookupGithubCredential(ctx); !errors.Is(err, context.Canceled) {
+		t.Fatalf("cancelled lookup: %v", err)
+	}
+	checkWarnings("cancelled", 2)
+	pass("fail", "original", 2)
+
+	pass("invalid", "original", 3)
+	pass("fail", "original", 3)
+	pass("ok", "refreshed", 3)
+	optional("invalid", 4)
+	pass("invalid", "refreshed", 4)
 }

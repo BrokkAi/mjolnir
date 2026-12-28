@@ -29,7 +29,7 @@ import (
 type DeliveryRegistry struct {
 	Mu             sync.Mutex
 	Logins         core.RejectedLogins
-	githubFailures map[string]string
+	githubFailures map[string]*core.FailureLog
 	// deliveries orders every delivery to one session: a sync pass of any
 	// profile and a branch push's GitHub token refresh each hold the
 	// session's turn from reading what to deliver to the end of delivering
@@ -1581,12 +1581,14 @@ func githubTokenForSync(ctx context.Context, sessionID string, github core.Githu
 // Sessions can share a source across profiles and passes. Report changes in
 // its failure here, independently of each session's delivery outcome.
 func (r *DeliveryRegistry) logGithubLookup(ctx context.Context, target *core.CredentialSyncTarget, err error) {
-	source := "gh-cli"
+	var source string
 	if path := target.Github.SessionTokenPath; path != nil {
 		source = "file:" + *path
 	} else if target.Github.App != nil {
 		// App coverage and permissions depend on the session's repositories.
 		source = "app:" + target.SessionID
+	} else {
+		return // lookupGithubCredential reports host failures across all callers.
 	}
 
 	r.Mu.Lock()
@@ -1596,14 +1598,12 @@ func (r *DeliveryRegistry) logGithubLookup(ctx context.Context, target *core.Cre
 		return
 	}
 	if r.githubFailures == nil {
-		r.githubFailures = make(map[string]string)
+		r.githubFailures = make(map[string]*core.FailureLog)
 	}
-	level := slog.LevelWarn
-	if previous, failed := r.githubFailures[source]; failed && previous == err.Error() {
-		level = slog.LevelDebug
-	} else {
-		r.githubFailures[source] = err.Error()
+	if r.githubFailures[source] == nil {
+		r.githubFailures[source] = &core.FailureLog{}
 	}
+	level := r.githubFailures[source].Level(err)
 	r.Mu.Unlock()
 	slog.Log(ctx, level, "GitHub token lookup failed", "source", source, "error", err)
 }

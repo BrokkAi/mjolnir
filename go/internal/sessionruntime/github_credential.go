@@ -74,14 +74,27 @@ const GhAuthTokenTimeout = 5 * time.Second
 // anonymous requests that can retry with a login. Delivery needs the error
 // from lookupGithubCredential so a failed lookup cannot remove a token.
 func ControllerGithubCredential(ctx context.Context) (*GithubCredential, bool) {
-	credential, err := lookupGithubCredential(ctx)
-	if err != nil {
-		slog.Warn("could not look up the GitHub credential", "error", err)
-	}
+	credential, _ := lookupGithubCredential(ctx)
 	return credential, credential != nil
 }
 
+// Watch polls, update checks and session delivery all use the same host login.
+var hostGithubFailures core.FailureLog
+
 func lookupGithubCredential(ctx context.Context) (*GithubCredential, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	credential, err := readGithubCredential(ctx)
+	if err == nil {
+		hostGithubFailures.Succeeded()
+	} else if ctx.Err() == nil && !core.IsPreparationCancelled(err) {
+		slog.Log(ctx, hostGithubFailures.Level(err), "GitHub credential lookup failed; existing session tokens are unchanged", "error", err)
+	}
+	return credential, err
+}
+
+func readGithubCredential(ctx context.Context) (*GithubCredential, error) {
 	for _, candidate := range []struct {
 		name   string
 		source GithubTokenSource
