@@ -22,15 +22,15 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
 
-// utilMCPMonitor is one running monitor: the cancellation that stops it,
-// done once it has stopped, and overdue if the worker is still waiting
-// after its post-stop allowance. Only its supervisor signals the group.
+// The supervisor closes overdue if the stop allowance elapses, exited
+// after group cleanup and reaping, and done on final retirement.
 type utilMCPMonitor struct {
 	cancel  context.CancelFunc
 	view    jsonvalue.Object
 	events  *atomic.Uint64
 	done    chan struct{}
 	overdue chan struct{}
+	exited  <-chan struct{}
 }
 
 // utilMCPTakeUTF8Chunk takes the batch's text, keeping back an incomplete
@@ -172,6 +172,7 @@ func utilMCPMonitorStart(starting context.Context, s *utilMCPService, arguments 
 	events := &atomic.Uint64{}
 	done := make(chan struct{})
 	overdue := make(chan struct{})
+	exited := make(chan struct{})
 	view := jsonvalue.Object{
 		{Key: "task_id", Value: taskID},
 		{Key: "description", Value: description},
@@ -180,7 +181,7 @@ func utilMCPMonitorStart(starting context.Context, s *utilMCPService, arguments 
 		{Key: "timeout_ms", Value: timeout},
 		{Key: "persistent", Value: timeout == 0},
 	}
-	s.monitors[taskID] = &utilMCPMonitor{cancel: cancel, view: view.Clone(), events: events, done: done, overdue: overdue}
+	s.monitors[taskID] = &utilMCPMonitor{cancel: cancel, view: view.Clone(), events: events, done: done, overdue: overdue, exited: exited}
 	s.supervisors.Add(1)
 	// Starting can wait for the checkout's file system, and the other monitors
 	// must not wait with it.
@@ -241,8 +242,6 @@ func utilMCPMonitorStart(starting context.Context, s *utilMCPService, arguments 
 			})
 		}
 		defer closeReads()
-		// exited is closed once the command and its process group are gone.
-		exited := make(chan struct{})
 		output := make(chan struct{})
 		go func() {
 			defer close(output)
@@ -468,8 +467,10 @@ func utilMCPMonitorStart(starting context.Context, s *utilMCPService, arguments 
 		if pending != nil {
 			s.relay.Write(func(relay *DurableRelay) { relay.cancelMonitor(taskID) })
 			releaseService()
+			err := <-pending
+			close(exited)
 			var exit *exec.ExitError
-			if err := <-pending; err != nil && !errors.As(err, &exit) {
+			if err != nil && !errors.As(err, &exit) {
 				slog.Warn("waiting for monitor exit failed", "task_id", taskID, "error", err)
 			}
 			return
@@ -487,8 +488,7 @@ func utilMCPMonitorStart(starting context.Context, s *utilMCPService, arguments 
 			if waitErr != nil {
 				detail = "\n" + core.LossyUTF8(tail)
 			}
-			// Delivered under mailbox backpressure without holding up
-			// monitor_stop, which done has already released.
+			// A stop cancels delivery even while the mailbox is full.
 			message := fmt.Sprintf("[mj-util monitor %s] %s%s", taskID, status, detail)
 			// Reported as the output wakes are: when a failure is new and
 			// when it clears.
@@ -557,9 +557,15 @@ func utilMCPMonitorStop(ctx context.Context, s *utilMCPService, id string) (any,
 	case <-monitor.done:
 	case <-monitor.overdue:
 		select {
-		case <-monitor.done:
+		case <-monitor.exited:
 		default:
 			return nil, errors.New("monitor stop requested, but process exit is still unconfirmed")
+		}
+		// The process exited late. Still join delivery and retirement.
+		select {
+		case <-monitor.done:
+		case <-ctx.Done():
+			return nil, ctx.Err()
 		}
 	case <-ctx.Done():
 		return nil, ctx.Err()

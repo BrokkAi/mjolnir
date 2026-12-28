@@ -44,7 +44,8 @@ func TestMonitorStopAndShutdownWithReapingStalled(t *testing.T) {
 	}
 	id, held := start(0)
 	expired, timed := start(1)
-	stop := func(ctx context.Context) <-chan error {
+	delayed, delivery := start(1)
+	stop := func(ctx context.Context, id string) <-chan error {
 		done := make(chan error, 1)
 		go func() {
 			_, err := s.call(s.ctx, ctx, core.UtilMcpRpcRequest{Tool: "monitor_stop", Arguments: []byte(fmt.Sprintf(`{"task_id":%q}`, id))})
@@ -53,7 +54,7 @@ func TestMonitorStopAndShutdownWithReapingStalled(t *testing.T) {
 		return done
 	}
 	connected, leave := context.WithCancel(s.ctx)
-	first := stop(connected)
+	first := stop(connected, id)
 	leave()
 	select {
 	case err := <-first:
@@ -64,7 +65,7 @@ func TestMonitorStopAndShutdownWithReapingStalled(t *testing.T) {
 		t.Error("monitor_stop outlived the connection")
 	}
 	select {
-	case err := <-stop(s.ctx):
+	case err := <-stop(s.ctx, id):
 		if err == nil {
 			t.Error("reported stopped before exit")
 		}
@@ -73,6 +74,32 @@ func TestMonitorStopAndShutdownWithReapingStalled(t *testing.T) {
 	}
 	if !RelayWriteValue(relay, func(r *DurableRelay) bool { return r.activeMonitors[id].cancelled }) {
 		t.Error("lost the pending monitor before exit")
+	}
+	// Hold completion delivery behind a checkpoint after a late exit.
+	// A stop must cancel the wake and wait for retirement without
+	// reporting the earlier delay as a process still running.
+	relay.Write(func(r *DurableRelay) { readyCheckpoint(r, "barrier-1") })
+	s.monitorsMu.Lock()
+	monitor := s.monitors[delayed]
+	s.monitorsMu.Unlock()
+	<-monitor.overdue
+	release(delivery)
+	go func() {
+		for call := range next {
+			release(call)
+		}
+	}()
+	<-monitor.exited
+	if err := <-stop(s.ctx, delayed); err != nil {
+		t.Errorf("stop after late exit: %v", err)
+	}
+	select {
+	case <-monitor.done:
+	default:
+		t.Error("stop returned before retirement")
+	}
+	if RelayWriteValue(relay, func(r *DurableRelay) bool { return len(r.snapshot.PendingMailboxEvents) != 0 }) {
+		t.Error("completion wake delivered despite stop")
 	}
 	stopped := make(chan struct{})
 	go func() { guard.Shutdown(); close(stopped) }()
@@ -97,11 +124,6 @@ func TestMonitorStopAndShutdownWithReapingStalled(t *testing.T) {
 	}
 	release(held)
 	release(timed)
-	go func() {
-		for call := range next {
-			release(call)
-		}
-	}()
 	<-stopped
 	<-closed
 }
