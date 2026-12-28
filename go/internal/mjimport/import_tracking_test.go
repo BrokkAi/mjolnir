@@ -631,3 +631,17 @@ func TestLiveImportBaseInShallowCheckout(t *testing.T) {
 	}
 	importTestEqual(t, base, tip)
 }
+
+func TestImportDeltaBaseRefusesWhitespaceRemote(t *testing.T) {
+	dir := t.TempDir()
+	const url = "https://github.com/example/app.git"
+	importTestGit(t, dir, "init", "-b", "main")
+	importTestGit(t, dir, "-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "--allow-empty", "-m", "initial")
+	importTestGit(t, dir, "remote", "add", "origin", url)
+	importTestGit(t, dir, "update-ref", "refs/remotes/origin/main", "HEAD")
+	importTestGit(t, dir, "config", "remote.origin .url", "https://github.com/example/other.git")
+	base, _, err := importDeltaBase(dir, url)
+	if _, refused := core.RefusalOf(err); !refused {
+		t.Fatalf("expected refusal for remote %q, got base %q, err %v", "origin ", base, err)
+	}
+}

@@ -186,3 +186,24 @@ func TestReadCheckoutSourceFreezesTheConfigurationGitReads(t *testing.T) {
 		t.Fatalf("frozen origin resolves to %q after edits", got)
 	}
 }
+
+func TestCheckoutRejectsWhitespaceRemoteNames(t *testing.T) {
+	const url = "https://github.com/acme/app.git"
+	for setting, value := range map[string]string{"remote.origin\u00a0.url": url, "branch.main.remote": "origin\u00a0"} {
+		t.Run(setting, func(t *testing.T) {
+			path := initializedTestRepository(t)
+			runTestGit(t, path, "remote", "add", "origin", url)
+			runTestGit(t, path, "config", setting, value)
+			scratch := t.TempDir()
+			runTestGit(t, scratch, "init", "--bare", "-q")
+			source, err := ScratchCheckoutSource(ProcessExecutor{}, path, scratch, url)
+			if _, ok := RefusalOf(err); !ok {
+				t.Errorf("scratch address = %q, %v, want refusal", source.Address, err)
+			}
+			source, err = ReadCheckoutSource(ProcessExecutor{}, path, url, t.TempDir())
+			if _, ok := RefusalOf(err); !ok {
+				t.Errorf("checkout address = %q, %v, want refusal", source.Address, err)
+			}
+		})
+	}
+}
