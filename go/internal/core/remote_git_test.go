@@ -445,20 +445,48 @@ func TestResolveRepositoryRefusesOnlyWhatThePersonCanFixInALocalCheckout(t *test
 }
 
 func TestGitURLsInResumeAndMovePreviews(t *testing.T) {
-	fetch := "https://git.example.com/project.git?access_token=private#fragment"
-	push := "https://git.example.com/fork.git?access_token=private"
-	repository := ProjectRepository{Github: &fetch}
-	preview := RawConversionPreview{FetchURL: fetch, PushURLs: []string{push}, UnpushedCommits: 1}
-	wire, err := json.Marshal(preview)
+	const ssh = "git@github.com:o/r.git"
+	const https = "https://github.com/o/r.git"
+	const private = "https://user:password@github.com/o/r.git?token=x#fragment"
+	source := private
+	repository := ProjectRepository{Github: &source}
+	if got := repository.SourceLabel(); got != https {
+		t.Errorf("source label = %q", got)
+	}
+	push := []string{ssh, https + "?token=x", private}
+	want := []string{"github.com:o/r.git", https, https}
+	for fetch, displayed := range map[string]string{ssh: "github.com:o/r.git", private: https} {
+		preview := RawConversionPreview{FetchURL: fetch, PushURLs: slices.Clone(push), UnpushedCommits: 1}
+		summary := preview.SummaryLine()
+		warning := strings.Join(preview.WarningLines(), " ")
+		if !strings.Contains(summary, "Clone "+displayed+" ") || !strings.HasSuffix(summary, strings.Join(want, ", ")+".") || !strings.Contains(warning, displayed+" ") {
+			t.Errorf("unexpected summary %q or warning %q", summary, warning)
+		}
+		wire, err := json.Marshal(preview)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, value := range []string{summary, warning, string(wire)} {
+			if strings.Contains(value, "user:") || strings.Contains(value, "password") || strings.ContainsAny(value, "?#") {
+				t.Errorf("unsanitized display %q", value)
+			}
+		}
+		var decoded RawConversionPreview
+		if err := json.Unmarshal(wire, &decoded); err != nil {
+			t.Fatal(err)
+		}
+		if decoded.FetchURL != displayed || !slices.Equal(decoded.PushURLs, want) {
+			t.Errorf("unexpected preview %s", wire)
+		}
+		if preview.FetchURL != fetch || !slices.Equal(preview.PushURLs, push) {
+			t.Fatal("display changed the URLs used for move confirmation")
+		}
+	}
+	wire, err := json.Marshal(RawConversionPreview{})
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, text := range []string{repository.SourceLabel(), preview.SummaryLine(), strings.Join(preview.WarningLines(), " "), string(wire)} {
-		if strings.Contains(text, "private") || strings.Contains(text, "fragment") || !strings.Contains(text, "https://git.example.com/project.git") {
-			t.Errorf("unexpected display %q", text)
-		}
-	}
-	if preview.FetchURL != fetch || preview.PushURLs[0] != push {
-		t.Fatal("display changed the URLs used for move confirmation")
+	if !strings.Contains(string(wire), `"push_urls":[]`) {
+		t.Errorf("expected empty push list in %s", wire)
 	}
 }

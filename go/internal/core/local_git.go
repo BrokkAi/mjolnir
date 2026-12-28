@@ -1420,28 +1420,87 @@ func unattendedGitEnvironment(command *CommandSpec, inheritOperatorAskpass bool)
 	*command = command.WithoutControllingTerminal()
 }
 
-// UnattendedGitClone probes the configuration at the exact destination of
-// a mirror clone. The caller owns its private parent directory. Remove the
-// probe before Git negotiates the real repository's object format and HEAD.
-func UnattendedGitClone(command *CommandSpec, executor CommandExecutor, source, destination string) (err error) {
+// UnattendedGitClone gives a mirror clone the lowest-priority SSH default.
+// Only clone knows the state of its HEAD when Git evaluates conditional
+// includes. Put the default before the real system config and let Git read
+// everything else as usual. The caller removes staging after the clone.
+func UnattendedGitClone(command *CommandSpec, executor CommandExecutor, staging string) error {
 	UnattendedGitEnvironment(command)
 	if gitSSHProvided(command, true) {
 		return nil
 	}
-	if err := os.Mkdir(destination, 0o700); err != nil {
+	staging, err := AbsolutePath(staging)
+	if err != nil {
 		return err
 	}
-	defer func() { err = errors.Join(err, os.RemoveAll(destination)) }()
-	for _, name := range []string{"objects", "refs"} {
-		if err := os.Mkdir(filepath.Join(destination, name), 0o700); err != nil {
+	system, err := cloneSystemConfig(command, executor, staging)
+	if err != nil {
+		return err
+	}
+	var config strings.Builder
+	config.WriteString("[core]\n\tsshCommand = " + quoteGitConfig(NonInteractiveGitSSHCommand) + "\n")
+	if system != "" {
+		config.WriteString("[include]\n")
+		if err := writeGitInclude(&config, system); err != nil {
 			return err
 		}
 	}
-	if err := os.WriteFile(filepath.Join(destination, "HEAD"), []byte("ref: refs/heads/main\n"), 0o600); err != nil {
+	path := filepath.Join(staging, "system-gitconfig")
+	if err := os.WriteFile(path, []byte(config.String()), 0o600); err != nil {
 		return err
 	}
-	// gitdir and hasconfig:remote.*.url rules both apply to the new mirror.
-	return applyGitSSHDefault(command, executor.Execute, "--git-dir="+destination, "-c", "remote.origin.url="+source)
+	setGitConfigEnv(command, "GIT_CONFIG_SYSTEM", path)
+	command.EnvRemove = append(command.EnvRemove, "GIT_CONFIG_NOSYSTEM")
+	return nil
+}
+
+// CommandSpec removals take precedence even over an explicit setting.
+func setGitConfigEnv(command *CommandSpec, name, value string) {
+	command.EnvRemove = slices.DeleteFunc(command.EnvRemove, gitEnvKey(name))
+	SetEnvironmentForTarget(command.Env, name, value, ThisMachineOS())
+}
+
+func gitEnvKey(name string) func(string) bool {
+	return func(key string) bool {
+		return key == name || (ThisMachineOS().IsWindows() && strings.EqualFold(key, name))
+	}
+}
+
+// cloneSystemConfig asks Git to list only keys in the root system file.
+// The ceiling prevents discovery of a checkout above staging.
+func cloneSystemConfig(command *CommandSpec, executor CommandExecutor, staging string) (string, error) {
+	read := NewCommandSpec(command.Program, []string{"config", "--show-scope", "--show-origin", "-z", "--no-includes", "--name-only", "--list"})
+	read.Cwd = &staging
+	read.ClearEnv = command.ClearEnv
+	read.Env = maps.Clone(command.Env)
+	read.EnvRemove = append(slices.Clone(command.EnvRemove), "GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_INDEX_FILE", "GIT_CONFIG_COUNT", "GIT_CONFIG_PARAMETERS")
+	setGitConfigEnv(&read, "GIT_CONFIG_GLOBAL", os.DevNull)
+	setGitConfigEnv(&read, "GIT_CEILING_DIRECTORIES", filepath.Dir(staging))
+	// A relative system path belongs to the clone's working directory.
+	if path, _ := gitCommandEnv(command, "GIT_CONFIG_SYSTEM"); path != "" && !filepath.IsAbs(path) {
+		if command.Cwd != nil {
+			path = *command.Cwd + "/" + path
+		}
+		absolute, err := AbsolutePath(path)
+		if err != nil {
+			return "", err
+		}
+		setGitConfigEnv(&read, "GIT_CONFIG_SYSTEM", absolute)
+	}
+	output, err := runCheckoutGit(executor, "read Git's system configuration", read)
+	if err != nil {
+		return "", err
+	}
+	entries, err := parseGitConfigList(staging, output)
+	if err != nil {
+		return "", err
+	}
+	for _, entry := range entries {
+		if entry.scope == "system" && entry.file != "" {
+			return entry.file, nil
+		}
+	}
+	return "", nil
 }
 
 // UnattendedNetworkGit prepares command, a Git command that may reach a
@@ -1465,11 +1524,7 @@ func UnattendedNetworkGit(command *CommandSpec, executor CommandExecutor) error 
 	if isRemote {
 		execute = remote.ExecuteSSHCommandRead
 	}
-	return applyGitSSHDefault(command, execute)
-}
-
-func applyGitSSHDefault(command *CommandSpec, execute func(*CommandSpec) (CommandOutput, error), global ...string) error {
-	configured, err := gitSSHCommandConfigured(command, execute, global...)
+	configured, err := gitSSHCommandConfigured(command, execute)
 	if err != nil {
 		return err
 	}
@@ -1495,7 +1550,8 @@ type RemoteHostGitExecutor interface {
 // system's configuration. An empty value counts: Git runs it and fails.
 // GIT_CONFIG is left out: `git config` reads only the file it names, which
 // the Git that reaches the remote never reads.
-func gitSSHCommandConfigured(command *CommandSpec, execute func(*CommandSpec) (CommandOutput, error), global ...string) (bool, error) {
+func gitSSHCommandConfigured(command *CommandSpec, execute func(*CommandSpec) (CommandOutput, error)) (bool, error) {
+	var global []string
 	for index := 0; index < len(command.Args); {
 		option := command.Args[index]
 		if strings.HasPrefix(option, "--git-dir=") {
@@ -1568,17 +1624,30 @@ func ForwardGitSSHCommand(env [][2]string, lookup func() (*string, error)) ([][2
 
 // Only the host running Git can check inherited variables.
 func gitSSHProvided(command *CommandSpec, local bool) bool {
-	_, cmd := command.Env["GIT_SSH_COMMAND"]
-	_, executable := command.Env["GIT_SSH"]
-	return cmd || executable || (local && !command.ClearEnv && GitSSHEnvironmentSet())
+	if !local {
+		_, cmd := command.Env["GIT_SSH_COMMAND"]
+		_, executable := command.Env["GIT_SSH"]
+		return cmd || executable
+	}
+	_, cmd := gitCommandEnv(command, "GIT_SSH_COMMAND")
+	_, executable := gitCommandEnv(command, "GIT_SSH")
+	return cmd || executable
+}
+
+func gitCommandEnv(command *CommandSpec, name string) (string, bool) {
+	if slices.ContainsFunc(command.EnvRemove, gitEnvKey(name)) {
+		return "", false
+	}
+	if value, set := LookupEnvironment(command.Env, name); set || command.ClearEnv {
+		return value, set
+	}
+	return os.LookupEnv(name)
 }
 
 // GitSSHEnvironmentSet reports whether Git inherits an SSH command or
 // executable on this machine. Git ranks core.sshCommand above GIT_SSH.
 func GitSSHEnvironmentSet() bool {
-	_, command := os.LookupEnv("GIT_SSH_COMMAND")
-	_, executable := os.LookupEnv("GIT_SSH")
-	return command || executable
+	return gitSSHProvided(&CommandSpec{}, true)
 }
 
 func gitOutput(path string, args []string, executor CommandExecutor, purpose string) (CommandOutput, error) {

@@ -101,60 +101,6 @@ func TestLocalStatusDistinguishesCleanAndDirtyRepositories(t *testing.T) {
 	}
 }
 
-func TestUnattendedGitCloneUsesSSHConfigAtExactDestination(t *testing.T) {
-	const source = "ssh://example.test/project.git"
-	parent := t.TempDir()
-	destination := filepath.Join(parent, "mirror.git")
-	root := t.TempDir()
-	global := filepath.Join(root, "global")
-	conditional := filepath.Join(root, "conditional")
-	runTestGit(t, root, "config", "--file", global, "core.sshCommand", "ssh -i /global/key")
-	runTestGit(t, root, "config", "--file", conditional, "includeIf.gitdir:"+filepath.ToSlash(destination)+".path", filepath.ToSlash(global))
-	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
-	t.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
-	for _, key := range []string{"GIT_SSH", "GIT_SSH_COMMAND", "GIT_CONFIG", "GIT_CONFIG_PARAMETERS", "GIT_CONFIG_COUNT"} {
-		t.Setenv(key, "")
-		if err := os.Unsetenv(key); err != nil {
-			t.Fatal(err)
-		}
-	}
-	for _, test := range []struct {
-		name, key, value string
-		defaultCommand   bool
-	}{
-		{"inline default", "", "", true},
-		{"inherited executable", "GIT_SSH", "/operator/ssh", false},
-		{"inherited command", "GIT_SSH_COMMAND", "ssh -i /operator/key", false},
-		{"command line", "-c", "core.sshCommand=ssh -i /command/key", false},
-		{"global config", "GIT_CONFIG_GLOBAL", global, false},
-		{"exact destination includeIf", "GIT_CONFIG_GLOBAL", conditional, false},
-		{"misleading config", "GIT_CONFIG", global, true},
-	} {
-		t.Run(test.name, func(t *testing.T) {
-			args := []string{"clone", "--mirror", "--", source, destination}
-			if test.key == "-c" {
-				args = append([]string{"-c", test.value}, args...)
-			} else if test.key != "" {
-				t.Setenv(test.key, test.value)
-			}
-			command := NewCommandSpec("git", args)
-			if err := UnattendedGitClone(&command, ProcessExecutor{}, source, destination); err != nil {
-				t.Fatal(err)
-			}
-			entries, err := os.ReadDir(parent)
-			if err != nil || len(entries) != 0 {
-				t.Fatalf("destination/staging leftovers %v: %v", entries, err)
-			}
-			if got, set := command.Env["GIT_SSH_COMMAND"]; set != test.defaultCommand || (set && got != NonInteractiveGitSSHCommand) {
-				t.Fatalf("GIT_SSH_COMMAND = %q (set %v), want default set %v", got, set, test.defaultCommand)
-			}
-			if _, set := command.Env["GIT_SSH"]; set {
-				t.Fatalf("GIT_SSH was injected: %q", command.Env["GIT_SSH"])
-			}
-		})
-	}
-}
-
 // Hard-won: ff0e61c8: sessions in linked worktrees created duplicate project bundles
 func TestCanonicalRepositoryMapsALinkedWorktreeToItsMainRepository(t *testing.T) {
 	directory := t.TempDir()

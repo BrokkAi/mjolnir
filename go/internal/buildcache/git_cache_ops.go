@@ -234,7 +234,7 @@ func (p gitCachePrepare) refreshMirror(git cacheGit, entry, staging, observed st
 		if err != nil {
 			return err
 		}
-		if err := core.UnattendedGitClone(&command, git.executor, p.Source, repository); err != nil {
+		if err := core.UnattendedGitClone(&command, git.executor, staging); err != nil {
 			return err
 		}
 		if _, err := git.execute(command, args); err != nil {

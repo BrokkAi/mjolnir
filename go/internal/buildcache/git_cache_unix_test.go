@@ -857,8 +857,9 @@ func TestSSHCacheHelperUsesHostSSHSettings(t *testing.T) {
 	// working directory.
 	for _, tc := range []struct {
 		name, config, condition, included, env, want string
-		relative                                     bool
+		relative, system                             bool
 	}{
+		{name: "system include", system: true, config: "ssh -i system", want: "-i system"},
 		{name: "global", config: "ssh -i global", want: "-i global"},
 		{name: "environment", config: "ssh -i global", env: "ssh -i host", want: "-i host"},
 		{name: "default", want: "BatchMode=yes"},
@@ -873,7 +874,13 @@ func TestSSHCacheHelperUsesHostSSHSettings(t *testing.T) {
 			f := newSSHCacheFixture(t)
 			f.url = "ssh://git.example.invalid/app.git"
 			f.key = repositoryCacheKey(f.url)
-			if tc.config != "" {
+			if tc.system {
+				unsetenv(t, "GIT_CONFIG_NOSYSTEM")
+				system := filepath.Join(f.home, "system")
+				t.Setenv("GIT_CONFIG_SYSTEM", system)
+				gitIn(t, f.home, "config", "--file", system, "include.path", "included")
+				gitIn(t, f.home, "config", "--file", filepath.Join(f.home, "included"), "core.sshCommand", tc.config)
+			} else if tc.config != "" {
 				gitIn(t, f.home, "config", "--global", "core.sshCommand", tc.config)
 			}
 			if tc.included != "" {

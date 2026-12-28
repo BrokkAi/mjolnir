@@ -238,8 +238,12 @@ type RawConversionPreview struct {
 // Keep the real destinations for move confirmation. Only the rendered and
 // serialized previews use display URLs.
 func (p RawConversionPreview) display() RawConversionPreview {
-	p.FetchURL = DisplayNetworkURL(p.FetchURL)
-	p.PushURLs = DisplayNetworkURLs(p.PushURLs)
+	p.FetchURL = DisplayURL(p.FetchURL)
+	push := make([]string, len(p.PushURLs))
+	for i, url := range p.PushURLs {
+		push[i] = DisplayURL(url)
+	}
+	p.PushURLs = push
 	return p
 }
 
@@ -306,7 +310,7 @@ func (p *RawConversionPreview) WarningLines() []string {
 	}
 	if p.UnpushedCommits > 0 {
 		line := l10n.Count(p.UnpushedCommits, "%d commit not on %s travels in the checkpoint.",
-			"%d commits not on %s travel in the checkpoint.", p.UnpushedCommits, DisplayNetworkURL(p.FetchURL))
+			"%d commits not on %s travel in the checkpoint.", p.UnpushedCommits, DisplayURL(p.FetchURL))
 		if p.UnpushedCommits > 200 {
 			line += l10n.T(" That is a large history; consider pushing first.")
 		}
