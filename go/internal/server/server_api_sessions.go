@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"slices"
 	"strings"
@@ -22,6 +23,14 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 )
 
+func checkoutProbeFailure(ctx context.Context, sessionID string, err error) error {
+	if refusal, ok := core.RefusalOf(err); ok {
+		return refusal
+	}
+	slog.DebugContext(ctx, "session checkout probe failed", "session_id", sessionID, "error", err)
+	return ApiFailureUnavailable(core.GitStatusUnreadable.MessageIn(requestLocalizer(ctx)))
+}
+
 // sessionWorkingContext is `GET /api/v1/sessions/{session_id}/working-context`:
 // a client.SessionWorkingContext. Extractors: Path<String>.
 func sessionWorkingContext(ctx context.Context, state *serverState, r *http.Request) (*Response, error) {
@@ -35,7 +44,7 @@ func sessionWorkingContext(ctx context.Context, state *serverState, r *http.Requ
 	}
 	working, err := backend.SessionWorkingContext(ctx, sessionID)
 	if err != nil {
-		return nil, ApiFailureUnavailablef("working context probe failed: %v", err)
+		return nil, checkoutProbeFailure(ctx, sessionID, err)
 	}
 	if working == nil {
 		return nil, ApiFailureNotFoundf("no session %s", sessionID)
@@ -60,7 +69,7 @@ func sessionGitStatus(ctx context.Context, state *serverState, r *http.Request) 
 	}
 	status, err := backend.SessionGitStatus(ctx, sessionID)
 	if err != nil {
-		return nil, ApiFailureUnavailablef("git status probe failed: %v", err)
+		return nil, checkoutProbeFailure(ctx, sessionID, err)
 	}
 	if status == nil {
 		return nil, ApiFailureNotFoundf("no session %s", sessionID)

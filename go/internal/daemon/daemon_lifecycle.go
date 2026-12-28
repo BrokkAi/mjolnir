@@ -1221,7 +1221,7 @@ func (t *lifecycleTask) run() {
 				}
 			}
 			if foregroundErr == nil {
-				label := kind.label()
+				label := kind.labelText()
 				if kind == lifecycleKindMove && t.origin == core.LifecycleOriginAutomatic {
 					label = "automatic Move"
 				}

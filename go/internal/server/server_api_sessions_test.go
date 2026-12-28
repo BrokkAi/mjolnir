@@ -6,6 +6,9 @@ package server
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
@@ -14,7 +17,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 	"github.com/BrokkAi/mjolnir/go/internal/sessiontypes"
 	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
@@ -1052,5 +1057,47 @@ func TestMoveInventoryDetailOnlyForLoopback(t *testing.T) {
 		if got := jsonBody(t, response)["suspend_preflight_failure"]; !reflect.DeepEqual(got, tc.want) {
 			t.Errorf("inventory failure = %#v, want %#v", got, tc.want)
 		}
+	}
+}
+
+type failedCheckoutBackend struct {
+	*FakeBackend
+	err error
+}
+
+func (b failedCheckoutBackend) SessionWorkingContext(context.Context, string) (*client.SessionWorkingContext, error) {
+	return nil, b.err
+}
+
+func (b failedCheckoutBackend) SessionGitStatus(context.Context, string) (*core.SessionGitStatus, error) {
+	return nil, b.err
+}
+
+func TestCheckoutProbeFailures(t *testing.T) {
+	const diagnostic = `Windows SSH helper: stderr: fatal: cannot read C:\Users\private-user\project`
+	french := l10n.For("fr")
+	refusal := core.RefusalPreconditionf("Not a Git checkout").WithCode("checkout_busy")
+	for _, route := range []string{"working-context", "git-status"} {
+		t.Run(route, func(t *testing.T) {
+			var logs lockedLog
+			previous := slog.Default()
+			slog.SetDefault(slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelDebug})))
+			t.Cleanup(func() { slog.SetDefault(previous) })
+			check := func(err error, status int, want map[string]any) {
+				t.Helper()
+				server := newTestServer(t, sampleSnapshot())
+				server.options.SetSubagentBackend(failedCheckoutBackend{&FakeBackend{}, err})
+				headers := map[string]string{"Authorization": apiBearer["Authorization"], "Accept-Language": "fr"}
+				response := request(serve(server.options), http.MethodGet, "/api/v1/sessions/session-1/"+route, headers, "")
+				if response.Code != status || !reflect.DeepEqual(jsonBody(t, response), want) {
+					t.Errorf("got %d %s, want %d %v", response.Code, response.Body.String(), status, want)
+				}
+			}
+			check(errors.New(diagnostic), http.StatusServiceUnavailable, map[string]any{"error": core.GitStatusUnreadable.MessageIn(french)})
+			if !strings.Contains(logs.String(), "private-user") || !strings.Contains(logs.String(), "stderr: fatal") || !strings.Contains(logs.String(), "session-1") {
+				t.Errorf("missing session diagnostic in %s", logs.String())
+			}
+			check(fmt.Errorf("%s: %w", diagnostic, refusal), http.StatusConflict, map[string]any{"error": refusal.MessageIn(french), "code": "checkout_busy"})
+		})
 	}
 }

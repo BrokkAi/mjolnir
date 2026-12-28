@@ -2117,7 +2117,7 @@ func (a *sessionActor) recoverWorker(cause error) {
 		waiting := refusal.Cause
 		a.recoveryWaiting = &waiting
 		slog.Debug("worker recovery waiting for admission", "session_id", id, "holders", refusal.Holders)
-		a.publishUnreachable(l10n.Msg("The relay worker is unreachable. Waiting for the current operation to finish before recovery."))
+		a.publishUnreachable(l10n.Msg("The relay worker is unreachable. Waiting for %s to finish before recovery.", refusal.HolderWords()))
 		a.lastRecoveryProbe = time.Time{}
 		a.schedule.after(reconnectDelay(a.reconnectDelayBase(), a.failures))
 	case WorkerRecoveryOutcomeKindSuppressed:
