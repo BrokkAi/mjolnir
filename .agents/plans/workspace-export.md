@@ -20,7 +20,8 @@ A human can observe this working by creating two isolated test instances, seedin
 - [x] (2026-12-28 22:08Z) Milestone 2: Implemented `controller.ExportWorkspace` orchestration, locking, companion file staging/verification, atomic publication, and cleanup-intent recovery (`controller` and `store` tests + vet passing).
 - [x] (2026-12-28 22:17Z) Milestone 3: Wired `mj workspaces export [WORKSPACE]` CLI subcommand, translated all 16 new l10n strings across `fr`, `es`, and `pt-BR`, updated CLI help goldens, and verified real-binary isolated-instance E2E test in `go/cmd/mj/workspace_export_e2e_test.go`.
 - [x] (2026-12-28 22:21Z) Milestone 4: Ran local validation (`gofmt`, `l10ncheck`, Linux/macOS/Windows `go vet`, `sumcheck`, `golangci-lint` with 0 issues, and focused tests across `core`, `store`, `controller`, `cli`, and `cmd/mj`); committed and requested Round-1 review.
-- [x] (2026-12-28 22:29Z) Addressed all 5 Round-1 review findings (fenced destination S3 ownership cutover, stable destination lock files, durable destination publish manifest recovery, preserving source `history_native_ownership` suppression on `--remove`, and resuming interrupted file cleanup on normal daemon startup) with regression tests.
+- [x] (2026-12-28 22:29Z) Addressed all 5 Round-1 review findings (stable destination lock files, durable destination publish manifest recovery, preserving source `history_native_ownership` suppression on `--remove`, resuming interrupted file cleanup on normal daemon startup, and initial S3 fencing) with regression tests.
+- [x] (2026-12-28 22:43Z) Addressed all Round-2 review findings and oracle-identified siblings (simplified `session_keep_s3` to a blocker in both modes, resolved relative `MJ_DATA_DIR` and relativized legacy absolute managed checkpoint paths, and swept directory fsync ordering across source cleanup, newly created destination ancestors, and publish-marker/stage cleanup) with regression tests.
 
 ## Surprises & Discoveries
 
@@ -57,9 +58,9 @@ A human can observe this working by creating two isolated test instances, seedin
   Rationale: Any future migration adding a column to an existing table is copied automatically without manual updates, and any future migration adding a new table immediately fails the store integration test until its export/purge policy is classified.
   Date/Author: 2026-12-28 / Agent.
 
-- Decision: Block `session_keep_s3` rows in copy mode (without `--remove`) and block retired/prune-pending `session_keep_s3` rows in all modes; in `--remove` mode, stage and publish the destination DB with a `store_fence` row and clear that fence only after `PurgeExportedWorkspace` commits on source.
-  Rationale: Copying an active `session_keep_s3` row gives two independent daemons destructive cleanup authority over the same S3 prefix. Fencing the destination until the source durably relinquishes ownership keeps S3 cleanup authority exclusive even across crashes, cancellation, or purge failures.
-  Date/Author: 2026-12-28 / Agent (with oracle + Round-1 review).
+- Decision: Reject exporting a workspace in both copy and `--remove` modes while any selected session has a `session_keep_s3` row, telling the user to recover any needed keep files on the source instance, suspend the session, wait for S3 cleanup to finish, and retry.
+  Rationale: Transferring an active S3 prefix across two separate SQLite databases requires a full distributed two-phase commit protocol with cross-instance reconciliation, whereas blocking `session_keep_s3` keeps ownership single-instance and structurally eliminates dual S3 deletion authority with much simpler code. Unrelated workspaces with `session_keep_s3` do not block export. Note: if a user later resumes two copies of the same session ID independently on EC2 Spot against the same bucket and base prefix, configure distinct keep bucket prefixes for each instance so new backups do not share `<session-id>/`.
+  Date/Author: 2026-12-28 / Agent (with blind oracle consultation after Round-2 review).
 
 ## Outcomes & Retrospective
 

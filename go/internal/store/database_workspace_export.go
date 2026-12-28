@@ -131,7 +131,6 @@ type WorkspaceExportCheckpoint struct {
 // WorkspaceExportPlan is valid while the source remains exclusively locked.
 // Checkpoints includes managed archives without a database row (empty SHA256).
 type WorkspaceExportPlan struct {
-	HasKeepS3                                            bool
 	WorkspaceID                                          string
 	SessionIDs, OperationalSessions, HistoryOnlySessions []string
 	ToolDetailBounds                                     map[string]int64
@@ -178,7 +177,7 @@ var workspaceExportTablePolicies = []exportPolicy{
 	{"special", "activity_read_frontier decision_card_sequence", "1"},
 	{"special", "history_meta", "key='live_complete' OR key GLOB 'api_activity_*'"},
 	{"blocker", `session_create_intents session_restart_intents worker_restart_intents checkpoint_operations
-        pending_retired_logins retained_move_sources`, "session_id" + selected},
+        pending_retired_logins retained_move_sources session_keep_s3`, "session_id" + selected},
 	{"blocker", "ec2_host_replacements", ""},
 	{"derived", "subagent_report_marks tool_detail_pending", ""},
 	{"sourcePurgeOnly", "session_unfinished_turns", "session_id" + selected},
@@ -188,7 +187,7 @@ var workspaceExportTablePolicies = []exportPolicy{
 	{"sourcePurgeOnly", "alert_baseline", "identity IN (SELECT identity FROM push_entries WHERE session" + selected + ")"},
 	{"sourcePurgeOnly", "alert_events", "destination" + selected + " OR identity IN (SELECT identity FROM push_entries WHERE session" + selected + ")"},
 	{"sourcePurgeOnly", "push_entry_deliveries", "flight_session" + selected + " OR identity IN (SELECT identity FROM push_entries WHERE session" + selected + ")"},
-	{"session", "activity_dismissed_replies api_config_results api_events api_idempotency api_session_activity guardian_reviews internal_inference_usage mailbox_delivery_state mailbox_reset_frontiers operator_away_requests operator_away_workers session_activity_cutoffs session_checkpoints session_failure_facts session_keep_s3 session_memory_keys session_mount_access session_mounts session_moves session_native_conversations session_notices session_steering session_suspend_generations session_targets session_work_complete startup_steps subagent_turn_handbacks turn_review_state", "session_id" + selected},
+	{"session", "activity_dismissed_replies api_config_results api_events api_idempotency api_session_activity guardian_reviews internal_inference_usage mailbox_delivery_state mailbox_reset_frontiers operator_away_requests operator_away_workers session_activity_cutoffs session_checkpoints session_failure_facts session_memory_keys session_mount_access session_mounts session_moves session_native_conversations session_notices session_steering session_suspend_generations session_targets session_work_complete startup_steps subagent_turn_handbacks turn_review_state", "session_id" + selected},
 	{"globalSkip", "daemon_instance_metadata ec2_destroy_requests ec2_keep_s3_bucket_setup ec2_move_grants ec2_terminated_operations github_seen_items github_watch_cursors hidden_native_sessions host_container_sizes mount_history operator_away oracle_preference pending_tree_removals profile_config_cache project_discovery_failures project_discovery_progress project_locations project_seed_failures project_seed_homes push_devices push_entry_cutover push_observation quota_history quota_preferred_profiles quota_reset_cache role_assignment_changes role_assignment_state schema_compatibility schema_migrations store_fence subagent_preference supervisor_preference target_secret_scrub_pending tool_detail_backfill writer_generation", ""},
 }
 
@@ -209,13 +208,13 @@ func InspectWorkspaceExport(q Queryer, layout core.DataLayout, w string, remove 
 	}
 	p := &WorkspaceExportPlan{WorkspaceID: w, remove: remove, ToolDetailBounds: map[string]int64{}}
 	ids := map[string]bool{}
-	err := migrateQueryRows(q, `SELECT c.session_id,s.state,t.session_id IS NOT NULL,coalesce(s.placement_loss,''),k.manifest_json
+	err := migrateQueryRows(q, `SELECT c.session_id,s.state,t.session_id IS NOT NULL,coalesce(s.placement_loss,'')
  FROM session_contexts c LEFT JOIN sessions s USING(session_id) LEFT JOIN session_targets t USING(session_id)
- LEFT JOIN session_keep_s3 k USING(session_id) WHERE c.workspace_id=? ORDER BY c.session_id`, []any{w}, func(scan func(...any) error) error {
+ WHERE c.workspace_id=? ORDER BY c.session_id`, []any{w}, func(scan func(...any) error) error {
 		var id, loss string
-		var state, manifest *string
+		var state *string
 		var target bool
-		if err := scan(&id, &state, &target, &loss, &manifest); err != nil {
+		if err := scan(&id, &state, &target, &loss); err != nil {
 			return err
 		}
 		ids[id] = true
@@ -230,19 +229,6 @@ func InspectWorkspaceExport(q Queryer, layout core.DataLayout, w string, remove 
 		s, ok := core.SessionStateFromStored(*state)
 		if !ok || s.IsActive() || target && (s == core.SessionStateStopped || s == core.SessionStateLost && strings.TrimSpace(loss) == "") {
 			return fmt.Errorf("session %s is %s or retains a target; finish cleanup before exporting", id, *state)
-		}
-		if manifest != nil {
-			p.HasKeepS3 = true
-			var m KeepS3Manifest
-			if err := json.Unmarshal([]byte(*manifest), &m); err != nil {
-				return err
-			}
-			if m.Retired || m.PrunePending || len(m.PendingCleanup) > 0 {
-				return fmt.Errorf("session %s has pending S3 cleanup", id)
-			}
-			if !remove {
-				return fmt.Errorf("copying session %s would give two instances cleanup authority over one S3 prefix; use --remove", id)
-			}
 		}
 		p.OperationalSessions = append(p.OperationalSessions, id)
 		return nil
@@ -276,6 +262,9 @@ func (p *WorkspaceExportPlan) checkRelations(q Queryer) error {
 		}
 		if err != nil {
 			return fmt.Errorf("%s: %w", label, err)
+		}
+		if label == "session_keep_s3" {
+			return fmt.Errorf("session %s still has EC2 keep data or cleanup in S3; recover any needed keep files on the source instance, suspend the session, wait for S3 cleanup to finish, and retry export", id)
 		}
 		return fmt.Errorf("cannot export workspace %s: %s (%s)", w, label, id)
 	}
@@ -387,7 +376,10 @@ func ReferencedCheckpointArchiveNames(q Queryer, excludeSessionIDs map[string]bo
 }
 
 func (p *WorkspaceExportPlan) inventory(q Queryer, layout core.DataLayout, ids map[string]bool) error {
-	root := layout.SessionsDir()
+	root, err := filepath.Abs(layout.SessionsDir())
+	if err != nil {
+		return err
+	}
 	managed := map[string]bool{}
 	for _, id := range p.OperationalSessions {
 		var bound int64
@@ -568,7 +560,7 @@ func commitWorkspace(tx *Transaction) error {
 
 // ExportWorkspaceDatabase builds and validates a private staging file. The
 // caller publishes it before calling PurgeExportedWorkspace.
-func ExportWorkspaceDatabase(source, dest string, p *WorkspaceExportPlan, rewrites map[string]string, remove bool, fence *StoreFenceRecord) (*WorkspaceExportDBStats, error) {
+func ExportWorkspaceDatabase(source, dest string, p *WorkspaceExportPlan, rewrites map[string]string, remove bool) (*WorkspaceExportDBStats, error) {
 	if remove != p.remove {
 		return nil, errors.New("workspace export removal mode changed")
 	}
@@ -586,14 +578,7 @@ func ExportWorkspaceDatabase(source, dest string, p *WorkspaceExportPlan, rewrit
 	if err := validateWorkspaceDatabase(dest); err != nil {
 		return nil, err
 	}
-	if fence != nil {
-		if err = SetStoreFenceFile(dest, fence); err == nil {
-			err = CheckpointTruncateFencedStore(dest)
-		}
-	} else {
-		err = CheckpointTruncateStore(dest)
-	}
-	if err != nil {
+	if err := CheckpointTruncateStore(dest); err != nil {
 		return nil, err
 	}
 	return stats, nil
@@ -649,8 +634,8 @@ func (p *WorkspaceExportPlan) copyDatabase(c *Connection, source string, rewrite
 		return nil, err
 	}
 	for _, cp := range p.Checkpoints {
-		if _, ok := rewrites[cp.SessionID]; !ok && !cp.Managed {
-			return nil, fmt.Errorf("external checkpoint for session %s needs a managed name", cp.SessionID)
+		if _, ok := rewrites[cp.SessionID]; !ok && cp.SHA256 != "" {
+			return nil, fmt.Errorf("checkpoint for session %s needs a managed name", cp.SessionID)
 		}
 	}
 	for id, name := range rewrites {

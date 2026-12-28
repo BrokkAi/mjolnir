@@ -12,12 +12,13 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
-	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/checkpoint"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 )
+
+var exportSyncDir = core.SyncDirectory
 
 type WorkspaceExportOptions struct {
 	Workspace, DestInstance, DestDataDir *string
@@ -108,6 +109,7 @@ func ExportWorkspace(ctx context.Context, o WorkspaceExportOptions, daemon Migra
 		}
 		dst = core.DataLayoutAt(core.ResolveParentSteps(*o.DestDataDir))
 	}
+	dst = core.DataLayoutAt(filepath.Clean(dst.Root()))
 	cfg, err := core.ConfigLoad()
 	if err != nil {
 		return nil, err
@@ -153,6 +155,10 @@ func ExportWorkspace(ctx context.Context, o WorkspaceExportOptions, daemon Migra
 		WorkspaceID: ws.ID, WorkspaceName: ws.Name, SourceDataDir: src.Root(),
 		DestInstance: o.DestInstance, DestDataDir: dst.Root(), DestDatabasePath: dst.Database(),
 		DataDirOverrideActive: override, CleanupWarnings: []string{},
+	}
+	ancestorsToSync, err := exportAncestors(dst.Root())
+	if err != nil {
+		return nil, err
 	}
 	if err := core.CreateOwnerOnlyDirectory(dst.Root()); err != nil {
 		return nil, err
@@ -248,40 +254,23 @@ func ExportWorkspace(ctx context.Context, o WorkspaceExportOptions, daemon Migra
 	if err != nil {
 		return nil, err
 	}
+	var published bool
 	defer func() {
-		if e := os.RemoveAll(dir); e != nil {
-			if result != nil {
-				r.CleanupWarnings = append(r.CleanupWarnings, e.Error())
-			} else {
-				err = errors.Join(err, e)
-			}
+		if !published {
+			err = errors.Join(err, os.RemoveAll(dir))
 		}
 	}()
 	stage := core.DataLayoutAt(dir)
-	// Publish S3 ownership behind a durable fence. Only a committed source
-	// purge permits the destination to take over the cleanup prefix.
-	var fence *store.StoreFenceRecord
-	if o.Remove && p.HasKeepS3 {
-		note := "transferring S3 keep ownership from source workspace export"
-		fence = &store.StoreFenceRecord{Destination: src.Root(), FencedAt: core.FormatChronoRFC3339(time.Now()), FencedHost: core.LocalHostName(), FencedDataDir: dst.Root(), Note: &note}
-	}
-	intent, err := stageWorkspace(ctx, src, stage, p, r, o.Remove, fence)
+	intent, err := stageWorkspace(ctx, src, stage, p, r, o.Remove)
 	if err != nil {
 		return nil, err
 	}
 	if err = ctx.Err(); err != nil {
 		return nil, err
 	}
-	published, err := publishWorkspace(stage, dst)
+	published, err = publishWorkspace(stage, dst, ancestorsToSync)
 	if !published {
 		return nil, err
-	}
-	if fence != nil {
-		defer func() {
-			if !r.RemovedFromSource {
-				err = errors.Join(err, errors.New("destination database remains fenced because the source still owns S3 cleanup"))
-			}
-		}()
 	}
 	if err != nil {
 		return r, fmt.Errorf("published %s but failed to sync destination: %w", dst.Root(), err)
@@ -290,11 +279,8 @@ func ExportWorkspace(ctx context.Context, o WorkspaceExportOptions, daemon Migra
 		if err = ctx.Err(); err != nil {
 			return r, fmt.Errorf("destination published at %s, source removal cancelled: %w", dst.Root(), err)
 		}
-		if err = removeExport(src, p, intent, r, fence); err != nil {
-			if r.RemovedFromSource {
-				return r, fmt.Errorf("destination published at %s and source purged, but unfencing destination failed (run mj daemon unfence on the destination instance): %w", dst.Root(), err)
-			}
-			return r, fmt.Errorf("destination published at %s, source database left unchanged: %w", dst.Root(), err)
+		if err = removeExport(src, p, intent, r); err != nil {
+			return r, fmt.Errorf("destination published at %s, source purge failed: %w", dst.Root(), err)
 		}
 	}
 	return r, nil
@@ -336,7 +322,7 @@ func copyExportFile(root, dest, rel string) error {
 	return src.CopyRegularFileTo(name, dst)
 }
 
-func stageWorkspace(ctx context.Context, src, stage core.DataLayout, p *store.WorkspaceExportPlan, r *WorkspaceExportResult, remove bool, fence *store.StoreFenceRecord) (*exportCleanup, error) {
+func stageWorkspace(ctx context.Context, src, stage core.DataLayout, p *store.WorkspaceExportPlan, r *WorkspaceExportResult, remove bool) (*exportCleanup, error) {
 	i := &exportCleanup{SessionIDs: p.SessionIDs, OperationalSessions: p.OperationalSessions}
 	for id, bound := range p.ToolDetailBounds {
 		name := id + ".mjtd"
@@ -370,6 +356,10 @@ func stageWorkspace(ctx context.Context, src, stage core.DataLayout, p *store.Wo
 			i.ManagedArchives = append(i.ManagedArchives, name)
 		} else {
 			name = fmt.Sprintf("%s-%d-archive-%x.hel.zip", cp.SessionID, cp.Frontier, exportNonce())
+		}
+		// Legacy rows can still contain absolute paths into the source store.
+		// A loose generation has no row and cannot choose its session's rewrite.
+		if cp.SHA256 != "" {
 			rewrites[cp.SessionID] = name
 		}
 		if err := copyExportArchive(cp, filepath.Join(stage.SessionsDir(), name)); err != nil {
@@ -406,7 +396,7 @@ func stageWorkspace(ctx context.Context, src, stage core.DataLayout, p *store.Wo
 		i.MirrorSessions = append(i.MirrorSessions, m.SessionID)
 	}
 	r.MirrorSessions = len(i.MirrorSessions)
-	_, err := store.ExportWorkspaceDatabase(src.Database(), stage.Database(), p, rewrites, remove, fence)
+	_, err := store.ExportWorkspaceDatabase(src.Database(), stage.Database(), p, rewrites, remove)
 	return i, err
 }
 
@@ -450,7 +440,7 @@ func copyExportArchive(cp store.WorkspaceExportCheckpoint, dest string) error {
 	if cp.SHA256 != "" && !strings.EqualFold(cp.SHA256, fmt.Sprintf("%x", h.Sum(nil))) {
 		return fmt.Errorf("checkpoint SHA-256 mismatch: %s", cp.Path)
 	}
-	return core.SyncDirectory(filepath.Dir(dest))
+	return exportSyncDir(filepath.Dir(dest))
 }
 
 func stageExportMirror(src, stage core.DataLayout, m store.SessionMirrorRecord) error {
@@ -588,11 +578,11 @@ func recoverInterruptedDestinationPublish(dst core.DataLayout) error {
 		if e = os.RemoveAll(filepath.Join(dst.Root(), m.StageDir)); e != nil {
 			return e
 		}
-		if e = os.Remove(marker); e != nil {
+		if e = finishExportPublish(marker, dst.Root()); e != nil {
 			return e
 		}
 	}
-	return core.SyncDirectory(dst.Root())
+	return nil
 }
 
 func rollbackExportPaths(dst core.DataLayout, owned []string) error {
@@ -605,9 +595,40 @@ func rollbackExportPaths(dst core.DataLayout, owned []string) error {
 	return errors.Join(failures...)
 }
 
+// A new directory becomes durable when its parent is synced. Record the
+// chain before creating anything, including the first existing parent.
+func exportAncestors(root string) ([]string, error) {
+	var parents []string
+	for dir := filepath.Dir(root); ; dir = filepath.Dir(dir) {
+		parents = append(parents, dir)
+		_, err := os.Stat(dir)
+		if err == nil {
+			return parents, nil
+		}
+		if !os.IsNotExist(err) || filepath.Dir(dir) == dir {
+			return nil, err
+		}
+	}
+}
+
+func removeMarkerAndSync(marker, root string) error {
+	if err := os.Remove(marker); err != nil {
+		return err
+	}
+	return exportSyncDir(root)
+}
+
+// Make payload rollback or stage removal durable before forgetting the manifest.
+func finishExportPublish(marker, root string) error {
+	if err := exportSyncDir(root); err != nil {
+		return err
+	}
+	return removeMarkerAndSync(marker, root)
+}
+
 // Install the closed database last. The durable inventory lets the next
 // exporter roll back a crash before the link, or finish cleanup after it.
-func publishWorkspace(stage, dst core.DataLayout) (published bool, err error) {
+func publishWorkspace(stage, dst core.DataLayout, ancestorsToSync []string) (published bool, err error) {
 	if err = checkExportDestination(dst); err != nil {
 		return false, err
 	}
@@ -646,17 +667,14 @@ func publishWorkspace(stage, dst core.DataLayout) (published bool, err error) {
 	}
 	created := 0
 	defer func() {
-		if !published {
-			if e := rollbackExportPaths(dst, m.OwnedPaths[:created]); e != nil {
-				err = errors.Join(err, e)
-				return
-			}
+		if published {
+			return
 		}
-		if e := os.Remove(marker); e != nil {
+		if e := rollbackExportPaths(dst, m.OwnedPaths[:created]); e != nil {
 			err = errors.Join(err, e)
 			return
 		}
-		err = errors.Join(err, core.SyncDirectory(dst.Root()))
+		err = errors.Join(err, finishExportPublish(marker, dst.Root()))
 	}()
 	for _, rel := range m.OwnedPaths {
 		target := filepath.Join(dst.Root(), rel)
@@ -672,26 +690,34 @@ func publishWorkspace(stage, dst core.DataLayout) (published bool, err error) {
 	}
 	for _, rel := range slices.Backward(m.OwnedPaths) {
 		if dirs[rel] {
-			if err = core.SyncDirectory(filepath.Join(dst.Root(), rel)); err != nil {
+			if err = exportSyncDir(filepath.Join(dst.Root(), rel)); err != nil {
 				return false, err
 			}
 		}
 	}
-	if err = core.SyncDirectory(dst.Root()); err != nil {
+	if err = exportSyncDir(dst.Root()); err != nil {
 		return false, err
 	}
 	if err = os.Link(stage.Database(), dst.Database()); err != nil {
 		return false, err
 	}
-	if err = core.SyncDirectory(dst.Root()); err != nil {
+	if err = exportSyncDir(dst.Root()); err != nil {
 		return true, err
 	}
-	return true, core.SyncDirectory(filepath.Dir(dst.Root()))
+	for _, parent := range ancestorsToSync {
+		if err = exportSyncDir(parent); err != nil {
+			return true, err
+		}
+	}
+	if err = os.RemoveAll(stage.Root()); err != nil {
+		return true, err
+	}
+	return true, finishExportPublish(marker, dst.Root())
 }
 
 const exportCleanupPrefix = ".mj-export-cleanup."
 
-func removeExport(src core.DataLayout, p *store.WorkspaceExportPlan, i *exportCleanup, r *WorkspaceExportResult, fence *store.StoreFenceRecord) error {
+func removeExport(src core.DataLayout, p *store.WorkspaceExportPlan, i *exportCleanup, r *WorkspaceExportResult) error {
 	path := filepath.Join(src.Root(), fmt.Sprintf("%s%x.json", exportCleanupPrefix, exportNonce()))
 	data, err := json.Marshal(i)
 	if err != nil {
@@ -701,15 +727,10 @@ func removeExport(src core.DataLayout, p *store.WorkspaceExportPlan, i *exportCl
 		return err
 	}
 	if err = store.PurgeExportedWorkspace(src.Database(), p); err != nil {
-		return errors.Join(err, os.Remove(path))
+		return errors.Join(err, finishExportCleanup(src, path, i))
 	}
 	r.RemovedFromSource = true
 	r.WorkspaceRemoved = p.WorkspaceID != core.DefaultWorkspaceID
-	if fence != nil {
-		if err = store.ClearStoreFenceFile(r.DestDatabasePath, fence); err != nil {
-			return err
-		}
-	}
 	if err = finishExportCleanup(src, path, i); err != nil {
 		r.CleanupWarnings = append(r.CleanupWarnings, err.Error())
 	}
@@ -766,7 +787,7 @@ func finishExportCleanup(src core.DataLayout, path string, i *exportCleanup) err
 			return err
 		}
 		if live {
-			return os.Remove(path)
+			return removeMarkerAndSync(path, src.Root())
 		}
 		ids[id] = true
 	}
@@ -829,10 +850,25 @@ func finishExportCleanup(src core.DataLayout, path string, i *exportCleanup) err
 			}
 		}
 	}
+	// Replays must sync even if a previous attempt already unlinked the file.
+	for parent, count := range map[string]int{
+		src.SessionMirrorBuildDir("", ""): len(i.MirrorSessions),
+		src.ToolDetailsDir():              len(i.ToolDetails),
+		src.SessionsDir():                 len(i.ManagedArchives),
+	} {
+		if count == 0 {
+			continue
+		}
+		e := exportSyncDir(parent)
+		if errors.Is(e, os.ErrNotExist) {
+			e = exportSyncDir(src.Root())
+		}
+		record(e)
+	}
 	if len(failures) > 0 {
 		return errors.Join(failures...)
 	}
-	return os.Remove(path)
+	return removeMarkerAndSync(path, src.Root())
 }
 
 func checkExportArchives(c *store.Connection, names []string, ids map[string]bool) error {

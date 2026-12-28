@@ -61,7 +61,6 @@ func TestWorkspaceExportSchema(t *testing.T) {
 func TestWorkspaceExportRoundTrip(t *testing.T) {
 	c, l := exportFixture(t)
 	schemaTestExec(t, c, `
- INSERT INTO session_keep_s3(session_id,bucket,prefix,region,account,manifest_json,updated_at_ms) VALUES('a','bucket','prefix','region','account','{}',0);
  INSERT INTO environments VALUES('env','a',NULL,'reclaimed','{}');
  INSERT INTO environment_workers(lease_id,environment_id,worker_session_id,kind,target_template_id) VALUES('lease','env','a','local','local');
  UPDATE environments SET target_lease_id='lease';
@@ -101,7 +100,7 @@ func TestWorkspaceExportRoundTrip(t *testing.T) {
 	if len(p.Checkpoints) != 1 || len(p.Mirrors) != 1 || p.ToolDetailBounds["a"] != 45 || len(p.HistoryOnlySessions) != 1 {
 		t.Fatalf("%+v", p)
 	}
-	if _, err := ExportWorkspaceDatabase(l.Database(), dst, p, map[string]string{"a": "new.zip"}, true, nil); err != nil {
+	if _, err := ExportWorkspaceDatabase(l.Database(), dst, p, map[string]string{"a": "new.zip"}, true); err != nil {
 		t.Fatal(err)
 	}
 	d, err := OpenConnectionReadOnly(dst)
@@ -118,7 +117,7 @@ func TestWorkspaceExportRoundTrip(t *testing.T) {
 			}
 		}
 	}
-	assertRows(d, 1, "sessions", "session_keep_s3",
+	assertRows(d, 1, "sessions",
 		"environments JOIN environment_workers ON target_lease_id=lease_id",
 		"prompt_history_text WHERE prompt_history_text MATCH 'drawn'",
 		"history_messages_fts WHERE history_messages_fts MATCH 'recorded'",
@@ -173,7 +172,7 @@ func TestWorkspaceExportRoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := ExportWorkspaceDatabase(l.Database(), filepath.Join(t.TempDir(), "mj.sqlite3"), second, nil, true, nil); err != nil {
+	if _, err := ExportWorkspaceDatabase(l.Database(), filepath.Join(t.TempDir(), "mj.sqlite3"), second, nil, true); err != nil {
 		t.Fatal(err)
 	}
 	if err := PurgeExportedWorkspace(l.Database(), second); err != nil {
@@ -228,18 +227,7 @@ func TestWorkspaceExportBlockers(t *testing.T) {
 			}
 		})
 	}
-	schemaTestExec(t, c, `INSERT INTO session_keep_s3(session_id,bucket,prefix,region,account,manifest_json,updated_at_ms) VALUES('a','bucket','prefix','region','account','{}',0)`)
-	if _, err := InspectWorkspaceExport(c, l, "default", false); err == nil || !strings.Contains(err.Error(), "--remove") {
-		t.Fatal(err)
-	}
-	if _, err := InspectWorkspaceExport(c, l, "default", true); err != nil {
-		t.Fatal(err)
-	}
-	schemaTestExec(t, c, `UPDATE session_keep_s3 SET manifest_json='{"prune_pending":true}'`)
-	if _, err := InspectWorkspaceExport(c, l, "default", true); err == nil {
-		t.Fatal("accepted pruning")
-	}
-	schemaTestExec(t, c, "DELETE FROM session_keep_s3; DELETE FROM history_meta")
+	schemaTestExec(t, c, "DELETE FROM history_meta")
 	path, err := core.SessionIndexDBPath()
 	if err != nil {
 		t.Fatal(err)
@@ -265,7 +253,7 @@ func TestWorkspaceExportRefusesIgnoredRow(t *testing.T) {
 		t.Fatal(err)
 	}
 	dst := core.DataLayoutAt(t.TempDir()).Database()
-	if _, err := ExportWorkspaceDatabase(l.Database(), dst, p, nil, false, nil); err == nil || !strings.Contains(err.Error(), "expected 1 rows, inserted 0") {
+	if _, err := ExportWorkspaceDatabase(l.Database(), dst, p, nil, false); err == nil || !strings.Contains(err.Error(), "expected 1 rows, inserted 0") {
 		t.Fatal(err)
 	}
 }
@@ -330,7 +318,7 @@ func TestWorkspaceExportEmpty(t *testing.T) {
 		t.Fatal(err)
 	}
 	dst := core.DataLayoutAt(t.TempDir()).Database()
-	if _, err := ExportWorkspaceDatabase(l.Database(), dst, p, nil, true, nil); err != nil {
+	if _, err := ExportWorkspaceDatabase(l.Database(), dst, p, nil, true); err != nil {
 		t.Fatal(err)
 	}
 	d, err := OpenConnectionReadOnly(dst)
@@ -364,7 +352,7 @@ func TestWorkspaceExportRetainsNativeOwners(t *testing.T) {
 		t.Fatal(err)
 	}
 	dst := core.DataLayoutAt(t.TempDir()).Database()
-	if _, err = ExportWorkspaceDatabase(l.Database(), dst, p, nil, true, nil); err != nil {
+	if _, err = ExportWorkspaceDatabase(l.Database(), dst, p, nil, true); err != nil {
 		t.Fatal(err)
 	}
 	if err = PurgeExportedWorkspace(l.Database(), p); err != nil {
@@ -392,5 +380,48 @@ func TestWorkspaceExportRetainsNativeOwners(t *testing.T) {
 				t.Errorf("%s missing owner for %s", name, id)
 			}
 		}
+	}
+}
+
+func TestWorkspaceExportKeepS3(t *testing.T) {
+	c, l := exportFixture(t)
+	schemaTestExec(t, c, `INSERT INTO session_keep_s3(session_id,bucket,prefix,region,account,manifest_json,updated_at_ms) VALUES('a','bucket','prefix','region','account','{}',0)`)
+	for _, manifest := range []string{`{"retired":false}`, `{"retired":true}`, `{"prune_pending":true}`, `{"pending_cleanup":[{}]}`, "{}", ""} {
+		schemaTestExec(t, c, "UPDATE session_keep_s3 SET manifest_json=?", manifest)
+		for _, remove := range []bool{false, true} {
+			if _, err := InspectWorkspaceExport(c, l, "default", remove); err == nil || !strings.Contains(err.Error(), "session a still has EC2 keep data") {
+				t.Fatalf("manifest %q remove=%t: %v", manifest, remove, err)
+			}
+			if _, err := InspectWorkspaceExport(c, l, "keep", remove); err != nil {
+				t.Fatalf("unrelated workspace: %v", err)
+			}
+		}
+	}
+}
+
+func TestWorkspaceExportRelativeCheckpoint(t *testing.T) {
+	c, l := exportFixture(t)
+	t.Chdir(filepath.Dir(l.Root()))
+	t.Setenv("MJ_DATA_DIR", filepath.Base(l.Root()))
+	rel := core.CurrentDataLayout()
+	name := "a-1-archive-" + strings.Repeat("f", 32) + ".hel.zip"
+	schemaTestExec(t, c, `INSERT INTO session_checkpoints VALUES('a',?,lower(hex(zeroblob(32))),'now',1)`, pathToBlob(name))
+	p, err := InspectWorkspaceExport(c, rel, "default", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	expected, err := filepath.Abs(filepath.Join(rel.SessionsDir(), name))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(p.Checkpoints) != 1 || !p.Checkpoints[0].Managed || p.Checkpoints[0].Path != expected {
+		t.Fatalf("%+v", p.Checkpoints)
+	}
+	if _, err := ExportWorkspaceDatabase(rel.Database(), core.DataLayoutAt(t.TempDir()).Database(), p, nil, false); err == nil || !strings.Contains(err.Error(), "needs a managed name") {
+		t.Fatalf("missing rewrite: %v", err)
+	}
+	schemaTestExec(t, c, "UPDATE session_checkpoints SET archive_path=?", pathToBlob(filepath.Join("nested", name)))
+	if _, err := InspectWorkspaceExport(c, rel, "default", false); err == nil || !strings.Contains(err.Error(), "invalid checkpoint path") {
+		t.Fatalf("relative path: %v", err)
 	}
 }

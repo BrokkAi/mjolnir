@@ -278,49 +278,39 @@ func TestExportWorkspaceCleanupReferencedArchive(t *testing.T) {
 	}
 }
 
-func TestExportWorkspaceKeepS3Fence(t *testing.T) {
-	for _, fail := range []bool{false, true} {
-		name := "success"
-		if fail {
-			name = "purge abort"
+func TestExportWorkspaceKeepS3(t *testing.T) {
+	src, o := exportTestSetup(t)
+	exportTestSQL(t, src, `INSERT INTO session_keep_s3(session_id,bucket,prefix,region,account,manifest_json,updated_at_ms)
+ VALUES('a','bucket','prefix','region','account','{}',0),('other','bucket','other','region','account','{}',0)`)
+	d := &exportTestDaemon{}
+	before, err := core.FileSHA256(src.Database())
+	exportTestCheck(t, err)
+	for _, remove := range []bool{false, true} {
+		o.Remove = remove
+		r, e := ExportWorkspace(t.Context(), o, d)
+		if r != nil || e == nil || !strings.Contains(e.Error(), "session a still has EC2 keep data") || d.events != "" {
+			t.Fatalf("remove=%t: %+v %v %s", remove, r, e, d.events)
 		}
-		t.Run(name, func(t *testing.T) {
-			src, o := exportTestSetup(t)
-			dst := core.DataLayoutAt(*o.DestDataDir)
-			exportTestSQL(t, src, `INSERT INTO session_keep_s3(session_id,bucket,prefix,region,account,manifest_json,updated_at_ms) VALUES('a','bucket','prefix','region','account','{}',0)`)
-			if fail {
-				exportTestSQL(t, src, `CREATE TRIGGER refuse_purge BEFORE DELETE ON session_keep_s3 BEGIN SELECT RAISE(ABORT,'purge failed'); END`)
-			}
-			r, err := ExportWorkspace(t.Context(), o, &exportTestDaemon{})
-			if r == nil || r.RemovedFromSource == fail {
-				t.Fatalf("result %+v error %v", r, err)
-			}
-			if fail {
-				if err == nil || !strings.Contains(err.Error(), "remains fenced") || !strings.Contains(err.Error(), "purge failed") {
-					t.Fatalf("purge: %v", err)
-				}
-			} else {
-				exportTestCheck(t, err)
-			}
-			fence, err := store.ReadStoreFenceFile(dst.Database())
-			exportTestCheck(t, err)
-			if (fence != nil) != fail {
-				t.Fatalf("destination fence %+v", fence)
-			}
-			if err = store.VerifyWritableSchemaAt(dst.Database()); (err != nil) != fail {
-				t.Fatalf("destination writable check: %v", err)
-			}
-			for layout, want := range map[core.DataLayout]bool{src: fail, dst: true} {
-				c, e := store.OpenConnectionReadOnly(layout.Database())
-				exportTestCheck(t, e)
-				var present bool
-				e = c.QueryRow("SELECT EXISTS(SELECT 1 FROM session_keep_s3 WHERE session_id='a')").Scan(&present)
-				exportTestCheck(t, errors.Join(e, c.Close()))
-				if present != want {
-					t.Fatalf("S3 ownership in %s = %t", layout.Root(), present)
-				}
-			}
-		})
+		exportTestCheck(t, exportAbsent(*o.DestDataDir))
+		markers, e := filepath.Glob(filepath.Join(src.Root(), exportCleanupPrefix+"*.json"))
+		exportTestCheck(t, e)
+		if len(markers) != 0 {
+			t.Fatal(markers)
+		}
+		after, e := core.FileSHA256(src.Database())
+		exportTestCheck(t, e)
+		if after != before {
+			t.Fatal("source modified by failed preflight")
+		}
+	}
+	exportTestSQL(t, src, "DELETE FROM session_keep_s3 WHERE session_id='a'")
+	r, err := ExportWorkspace(t.Context(), o, d)
+	exportTestCheck(t, err)
+	if !r.RemovedFromSource {
+		t.Fatalf("unrelated S3 keep blocked removal: %+v", r)
+	}
+	if _, err = inspectExport(src, "keep", false); err == nil || !strings.Contains(err.Error(), "session other still has EC2 keep data") {
+		t.Fatalf("unrelated S3 keep lost: %v", err)
 	}
 }
 
@@ -382,4 +372,132 @@ func TestExportWorkspaceRecoverPublication(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestExportWorkspaceRelativeCheckpointPaths(t *testing.T) {
+	src, o := exportTestSetup(t)
+	t.Chdir(filepath.Dir(src.Root()))
+	t.Setenv("MJ_DATA_DIR", filepath.Base(src.Root()))
+	dest := filepath.Join("nested", "a", "b", "dst") + string(filepath.Separator)
+	o.DestDataDir = &dest
+	dst := core.DataLayoutAt(filepath.Clean(dest))
+	bare := "a-1-archive-" + strings.Repeat("a", 32) + ".hel.zip"
+	legacy := "b-2-archive-" + strings.Repeat("b", 32) + ".hel.zip"
+	loose := "b-3-archive-" + strings.Repeat("c", 32) + ".hel.zip"
+	for _, name := range []string{bare, legacy, loose} {
+		path := filepath.Join(src.SessionsDir(), name)
+		exportTestCheck(t, core.AtomicWrite(path, []byte(name)))
+	}
+	exportTestSQL(t, src, `INSERT INTO session_checkpoints VALUES('a',?,?,'2026-12-28T00:00:00Z',1),('b',?,?,'2026-12-28T00:00:00Z',2)`,
+		exportTestBlob(bare), store.MirrorManifestSHA256([]byte(bare)), exportTestBlob(filepath.Join(src.SessionsDir(), legacy)), store.MirrorManifestSHA256([]byte(legacy)))
+	r, err := ExportWorkspace(t.Context(), o, &exportTestDaemon{})
+	exportTestCheck(t, err)
+	if !r.RemovedFromSource || r.CheckpointArchives != 3 || len(r.CleanupWarnings) > 0 || r.DestDataDir != dst.Root() {
+		t.Fatalf("%+v", r)
+	}
+	p, err := inspectExport(dst, "default", false)
+	exportTestCheck(t, err)
+	if len(p.Checkpoints) != 3 {
+		t.Fatal(p.Checkpoints)
+	}
+	for _, cp := range p.Checkpoints {
+		name := map[string]string{"a": bare, "b": legacy}[cp.SessionID]
+		if cp.SHA256 == "" {
+			name = loose
+		}
+		expected, e := filepath.Abs(filepath.Join(dst.SessionsDir(), name))
+		exportTestCheck(t, e)
+		if !cp.Managed || cp.Path != expected {
+			t.Fatalf("want %s, got %+v", expected, cp)
+		}
+		digest, e := core.FileSHA256(expected)
+		exportTestCheck(t, e)
+		if digest != store.MirrorManifestSHA256([]byte(name)) || cp.SHA256 != "" && cp.SHA256 != digest {
+			t.Fatalf("bad hash for %s", name)
+		}
+		exportTestCheck(t, exportAbsent(filepath.Join(src.SessionsDir(), name)))
+	}
+}
+
+func TestExportWorkspaceCleanupSyncReplay(t *testing.T) {
+	src, o := exportTestSetup(t)
+	detail := filepath.Join(src.ToolDetailsDir(), "a.mjtd")
+	exportTestCheck(t, core.AtomicWrite(detail, []byte("sample")))
+	syncDir := exportSyncDir
+	t.Cleanup(func() { exportSyncDir = syncDir })
+	attempts := 0
+	exportSyncDir = func(path string) error {
+		if path == src.ToolDetailsDir() {
+			exportTestCheck(t, exportAbsent(detail))
+			attempts++
+			if attempts == 1 {
+				return errors.New("injected detail sync failure")
+			}
+		}
+		return syncDir(path)
+	}
+	r, err := ExportWorkspace(t.Context(), o, &exportTestDaemon{})
+	exportTestCheck(t, err)
+	if !r.RemovedFromSource || len(r.CleanupWarnings) != 1 || !strings.Contains(r.CleanupWarnings[0], "injected detail sync failure") {
+		t.Fatalf("%+v", r)
+	}
+	markers, err := filepath.Glob(filepath.Join(src.Root(), exportCleanupPrefix+"*.json"))
+	exportTestCheck(t, err)
+	if len(markers) != 1 {
+		t.Fatal(markers)
+	}
+	exportTestCheck(t, ReconcileExportCleanup())
+	if attempts != 2 {
+		t.Fatalf("sync attempts: %d", attempts)
+	}
+	exportTestCheck(t, exportAbsent(markers[0]))
+}
+
+func TestExportWorkspaceAncestorSyncFailure(t *testing.T) {
+	src, o := exportTestSetup(t)
+	root := t.TempDir()
+	parent := filepath.Join(root, "new")
+	dest := filepath.Join(parent, "also-new", "dst") + string(filepath.Separator)
+	dst := core.DataLayoutAt(filepath.Clean(dest))
+	o.DestDataDir = &dest
+	syncDir := exportSyncDir
+	t.Cleanup(func() { exportSyncDir = syncDir })
+	fail := errors.New("injected ancestor sync failure")
+	exportSyncDir = func(path string) error {
+		if path == parent {
+			return fail
+		}
+		return syncDir(path)
+	}
+	r, err := ExportWorkspace(t.Context(), o, &exportTestDaemon{})
+	if !errors.Is(err, fail) || r == nil || r.RemovedFromSource {
+		t.Fatalf("result %+v, error %v", r, err)
+	}
+	p, err := inspectExport(src, "default", true)
+	exportTestCheck(t, err)
+	if len(p.SessionIDs) != 2 {
+		t.Fatal(p.SessionIDs)
+	}
+	markers, err := exportPublishMarkers(dst)
+	exportTestCheck(t, err)
+	if len(markers) != 1 {
+		t.Fatal(markers)
+	}
+	// Recovery must retain its record until stage removal is durable.
+	exportSyncDir = func(path string) error {
+		if path == dst.Root() {
+			return fail
+		}
+		return syncDir(path)
+	}
+	if _, err = ExportWorkspace(t.Context(), o, &exportTestDaemon{}); !errors.Is(err, fail) {
+		t.Fatalf("recovery: %v", err)
+	}
+	_, err = os.Stat(markers[0])
+	exportTestCheck(t, err)
+	exportSyncDir = syncDir
+	if _, err = ExportWorkspace(t.Context(), o, &exportTestDaemon{}); err == nil {
+		t.Fatal("overwrote published database")
+	}
+	exportTestCheck(t, exportAbsent(markers[0]))
 }
