@@ -5588,6 +5588,12 @@ func TestEscapedDiagnostic(t *testing.T) {
 	quoted := projectionJSONText(t, token+long)
 	const path = `"C:\Users\dev\foo.go": syntax error`
 	const plain = `{"cause":"missing line…`
+	const build = `[1/4] C:\build\file.go: failed`
+	const denied = `[ERROR] C:\project\file.go: access denied`
+	const quotedPath = `"C:\project\file.go": access denied`
+	const partialPath = `{"path":"C:\\u001b\\file.go…`
+	const partialLine = `{"cause":"first\nsecond…`
+	report := `{"path":"C:\\build\\file.go","cause":"first\nsecond","tail":"` + long + `"}`
 	for _, tc := range []struct{ name, input, want, source string }{
 		{"scalar", scalar, `"[redacted:openai]"`, "output"},
 		{"long scalar", projectionJSONText(t, token+pad), OneLine(`"[redacted:openai]`+pad+`"`, 120), "output"},
@@ -5597,17 +5603,40 @@ func TestEscapedDiagnostic(t *testing.T) {
 		{"array near cut", array[:8192], "[omitted]", "output"},
 		{"quoted native cut", quoted[:8192], "[omitted]", "output"},
 		{"escape in partial line", `"cause":` + scalar + ",", "[omitted]", "stored"},
-		{"escaped final quote", `"unfinished \"`, "[omitted]", "stored"},
+		{"escaped final quote", `"unfinished \"`, `"unfinished \"`, "stored"},
 		{"Windows path", path, path, "stored"},
+		{"clipped report", report, OneLine(report, toolErrorJSONMaxRunes), "clipped"},
+		{"password", `{"password":"winter-example"}`, `{"password":"[redacted:credential]"}`, "stored"},
+		{"authorization", `{"Authorization":"Custom opaque-value"}`, `{"Authorization":"[redacted:credential]"}`, "stored"},
+		{"nested key", `{"cause":{"api_key":"opaque-secret"}}`, `{"cause":{"api_key":"[redacted:credential]"}}`, "stored"},
+		{"colored key", `{"pass\u001b[31mword":"winter-example"}`, `{"password":"[redacted:credential]"}`, "stored"},
+		{"credential object", `{"password":{"value":"winter-example"}}`, `{"password":"[redacted:credential]"}`, "stored"},
+		{"partial password", `{"password":"winter-example","tail":"…`, "[omitted]", "stored"},
+		{"error prefix", denied, denied, "stored"},
+		{"build prefix", build, build, "stored"},
+		{"quoted path", quotedPath, quotedPath, "stored"},
+		{"partial path", partialPath, partialPath, "stored"},
+		{"partial newline", partialLine, partialLine, "stored"},
+		{"early unicode", `{"cause":"\u001b[31mfailed","tail":"…`, "[omitted]", "stored"},
+		{"cut after unicode", `{"cause":"failed\u001b`, "[omitted]", "stored"},
+		{"cut inside unicode", `{"cause":"failed\u00`, "[omitted]", "stored"},
+		{"escaped slash", `{"cause":"failed\/…`, "[omitted]", "stored"},
+		{"safe password preview", `{"password":"[redacted:credential]","text":"x…`, `{"password":"[redacted:credential]","text":"x…`, "stored"},
+		{"nested pending value", `{"items":[1,{"api-key":"opaque…`, "[omitted]", "stored"},
+		{"credential after array", `{"items":[{"id":1}],"password":…`, "[omitted]", "stored"},
+		{"syntax error after JSON", `{"message":"x"} trailing`, `{"message":"x"} trailing`, "stored"},
 		{"plain truncated", plain, plain, "stored"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			if got, ok := ToolErrorSnippet(tc.input); !ok || got != tc.want {
-				t.Errorf("snippet %.150q, want %q", got, tc.want)
+			snippet, ok := ToolErrorSnippet(tc.input)
+			if !ok || snippet != tc.want {
+				t.Errorf("snippet %.150q, want %.150q", snippet, tc.want)
 			}
 			call := schema.ToolCall{ToolCallID: "patch", Title: "apply_patch", Status: projectionStatus(schema.ToolCallStatusFailed)}
 			p := core.ToolCallPresentation{DetailTrimmed: tc.source != "output"}
 			switch tc.source {
+			case "clipped":
+				p.ErrorSnippet = &snippet
 			case "stored":
 				p.ErrorSnippet = &tc.input
 			case "legacy":
@@ -5617,7 +5646,7 @@ func TestEscapedDiagnostic(t *testing.T) {
 			}
 			item := core.TranscriptItem{Body: core.TranscriptBodyTool{Call: core.OpaqueToolCallFromValue(transcriptTestJSON(call)), Presentation: &p}}
 			if got := TranscriptItemDrawnText(&item); got != "apply_patch\n"+tc.want {
-				t.Errorf("row %.150q, want diagnostic %q", got, tc.want)
+				t.Errorf("row %.150q, want diagnostic %.150q", got, tc.want)
 			}
 		})
 	}

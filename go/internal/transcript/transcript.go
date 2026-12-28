@@ -19,10 +19,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"math"
 	"path"
-	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -117,7 +117,12 @@ func sanitizeJSONValueStrings(value any, redact bool) (any, bool) {
 		case jsonvalue.Object:
 			for i := range v {
 				v[i].Key = clean(v[i].Key)
-				walk(&v[i].Value)
+				if redact && core.IsHistoryCredentialField(v[i].Key) {
+					changed = changed || v[i].Value != credentialMarker
+					v[i].Value = credentialMarker
+				} else {
+					walk(&v[i].Value)
+				}
 			}
 		}
 	}
@@ -125,23 +130,82 @@ func sanitizeJSONValueStrings(value any, redact bool) (any, bool) {
 	return value, changed
 }
 
-var (
-	unterminatedDiagnosticString = regexp.MustCompile(`(?s)^"([^"\\]|\\.)*\\?$`)
-	diagnosticUnicodeEscape      = regexp.MustCompile(`\\u[[:xdigit:]]{4}`)
-)
+// Consume escapes in pairs so a literal backslash in a path cannot start
+// another escape. Only these escapes could conceal controls or separators.
+func unsafeJSONTail(tail string) bool {
+	for i := 0; i+1 < len(tail); i++ {
+		if tail[i] == '\\' {
+			i++
+			switch tail[i] {
+			case 'u', 'b', 'f', '/':
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// unsafeTruncatedJSON checks a clipped diagnostic without treating ordinary
+// bracketed log prefixes or quoted paths as incomplete JSON.
+func unsafeTruncatedJSON(trimmed string) bool {
+	candidate := strings.TrimSuffix(trimmed, "…")
+	dec := json.NewDecoder(strings.NewReader(candidate))
+	dec.UseNumber()
+	var stack []json.Delim
+	var expectKey, credentialValue bool
+	var lastSafeOffset int64
+	for {
+		token, err := dec.Token()
+		if err != nil {
+			if err != io.ErrUnexpectedEOF && !(err == io.EOF && len(stack) != 0) {
+				return false
+			}
+			return credentialValue || unsafeJSONTail(candidate[lastSafeOffset:])
+		}
+		lastSafeOffset = dec.InputOffset()
+		if credentialValue && token != credentialMarker {
+			return true
+		}
+		credentialValue = false
+		switch v := token.(type) {
+		case string:
+			// A retained line can start at a member of a pretty-printed
+			// object. Give the decoder object context for the value.
+			if len(stack) == 0 && candidate[0] == '"' && strings.HasPrefix(strings.TrimSpace(candidate[lastSafeOffset:]), ":") {
+				return unsafeTruncatedJSON("{" + candidate)
+			}
+			if core.SanitizeTerminalText(v) != v || core.RedactHistorySecrets(v) != v {
+				return true
+			}
+			if expectKey {
+				credentialValue = core.IsHistoryCredentialField(v)
+				expectKey = false
+				continue
+			}
+		case json.Delim:
+			switch v {
+			case '{', '[':
+				stack = append(stack, v)
+			case '}', ']':
+				stack = stack[:len(stack)-1]
+			}
+		}
+		expectKey = len(stack) > 0 && stack[len(stack)-1] == '{'
+	}
+}
 
 // safeToolDiagnostic protects both new and already clipped diagnostics.
 // Pass a freshly parsed value when available. Only re-encode changed JSON.
 func safeToolDiagnostic(text string, parsed any) string {
 	text = core.SanitizeTerminalText(text)
-	if parsed == nil && strings.Contains(text, `\`) {
+	if parsed == nil {
 		trimmed := strings.TrimSpace(text)
+		if trimmed == "" || strings.IndexByte(`[{"`, trimmed[0]) < 0 {
+			return core.RedactHistorySecrets(text)
+		}
 		var err error
 		parsed, err = jsonvalue.Parse([]byte(trimmed))
-		// Older snippets and native byte cuts can end inside escaped JSON.
-		// Plain prose such as a quoted Windows filename is still useful.
-		if err != nil && (strings.HasPrefix(trimmed, "{") || strings.HasPrefix(trimmed, "[") ||
-			unterminatedDiagnosticString.MatchString(trimmed) || diagnosticUnicodeEscape.MatchString(trimmed)) {
+		if err != nil && unsafeTruncatedJSON(trimmed) {
 			return "[omitted]"
 		}
 	}
