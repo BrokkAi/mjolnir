@@ -59,7 +59,7 @@ func directAccess() *SessionAccess {
 // reconcileProfileGuarded is the profile's pass without a coordinator
 // (Rust's `reconcile_profile_guarded`).
 func reconcileProfileGuarded(ctx context.Context, access *SessionAccess, targets []core.CredentialSyncTarget, triggeredBy *string, slopcopLogin SlopcopLoginSource) []core.CredentialSyncOutcome {
-	return reconcileProfileObserved(ctx, access, passTargets{targets: targets, publication: core.TargetPublicationUnpublished(slices.Clone(targets))}, triggeredBy, slopcopLogin, syncLog{},
+	return reconcileProfileObserved(ctx, access, passTargets{targets: targets, publication: newSyncPublication(core.TargetPublicationUnpublished(slices.Clone(targets)), nil)}, triggeredBy, slopcopLogin, syncLog{},
 		NewProfileLogin(nil, &DeliveryRegistry{}), nil)
 }
 
@@ -7992,7 +7992,7 @@ for line in sys.stdin:
 	profile := NewProfileLogin(nil, registry)
 	pass := make(chan []core.CredentialSyncOutcome, 1)
 	go func() {
-		pass <- reconcileProfileObserved(ctx, directAccess(), passTargets{targets: targets, publication: core.TargetPublicationUnpublished(slices.Clone(targets))}, nil, unknownSlopcopLogin, syncLog{}, profile, nil)
+		pass <- reconcileProfileObserved(ctx, directAccess(), passTargets{targets: targets, publication: newSyncPublication(core.TargetPublicationUnpublished(slices.Clone(targets)), nil)}, nil, unknownSlopcopLogin, syncLog{}, profile, nil)
 	}()
 	// The pass has resolved old by the time it contacts the worker.
 	poll := time.NewTicker(5 * time.Millisecond)
@@ -8132,7 +8132,7 @@ esac`)
 	pass := func(state, wantToken string, wantWarnings int) {
 		t.Helper()
 		t.Setenv("MJ_TEST_GH", state)
-		batch := passTargets{targets: targets, publication: core.TargetPublicationUnpublished(slices.Clone(targets))}
+		batch := passTargets{targets: targets, publication: newSyncPublication(core.TargetPublicationUnpublished(slices.Clone(targets)), nil)}
 		outcomes := reconcileProfileObserved(t.Context(), directAccess(), batch, nil, unknownSlopcopLogin, syncLog{}, NewProfileLogin(nil, registry), nil)
 		if len(outcomes) != len(targets) {
 			t.Fatalf("%s outcomes = %#v", state, outcomes)
@@ -8172,4 +8172,45 @@ esac`)
 	pass("ok", "refreshed", 3)
 	optional("invalid", 4)
 	pass("invalid", "refreshed", 4)
+}
+
+func TestGithubFailurePublication(t *testing.T) {
+	log := globalLogInIsolatedChild(t, t.Name())
+	if log == nil {
+		return
+	}
+	c := coordinatorLoop{rejected: &DeliveryRegistry{}, renewals: &RenewalTasks{}, scoped: map[string]map[string]struct{}{}}
+	publish := func(targets ...core.CredentialSyncTarget) syncPublication {
+		c.seenTargets = targets
+		c.onTargetsChanged(t.Context())
+		return c.publication
+	}
+	path := "shared"
+	pat := core.CredentialSyncTarget{SessionID: "first", SyncGithubToken: true, Github: core.GithubConfig{SessionTokenPath: &path}}
+	other := pat
+	other.SessionID = "second"
+	app := core.CredentialSyncTarget{SessionID: "install", SyncGithubToken: true, Github: core.GithubConfig{App: &core.GithubAppConfig{}}}
+	err := errors.New("unavailable")
+	old := publish(pat, app)
+	old.logGithubLookup(t.Context(), &pat, err)
+	disabled := app
+	disabled.SyncGithubToken = false
+	host := core.CredentialSyncTarget{SessionID: "host", SyncGithubToken: true}
+	current := publish(other, disabled, host)
+	if current.githubFailures["file:shared"] != old.githubFailures["file:shared"] {
+		t.Fatal("changing sessions reset the shared PAT warning")
+	}
+	current.logGithubLookup(t.Context(), &other, err)
+	old.logGithubLookup(t.Context(), &app, err)
+	if len(current.githubFailures) != 1 {
+		t.Errorf("late App lookup left %d sources, want only shared PAT", len(current.githubFailures))
+	}
+	current = publish(other, app)
+	current.logGithubLookup(t.Context(), &app, err)
+	if warnings := log.At(slog.LevelWarn); len(warnings) != 3 {
+		t.Errorf("want one shared PAT warning and two App warnings across removal, got %q", warnings)
+	}
+	if n := len(publish().githubFailures); n != 0 {
+		t.Errorf("empty publication retained %d sources", n)
+	}
 }

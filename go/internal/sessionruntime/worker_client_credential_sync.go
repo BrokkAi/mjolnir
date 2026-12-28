@@ -25,11 +25,10 @@ import (
 // DeliveryRegistry is the daemon's one owner of what is delivered to each
 // session: the registry of rejected logins a sync pass reads and writes
 // (Rust's `Arc<std::sync::Mutex<RejectedLogins>>`), and each session's
-// delivery turn. Mu guards Logins and githubFailures.
+// delivery turn. Mu guards Logins.
 type DeliveryRegistry struct {
-	Mu             sync.Mutex
-	Logins         core.RejectedLogins
-	githubFailures map[string]*core.FailureLog
+	Mu     sync.Mutex
+	Logins core.RejectedLogins
 	// deliveries orders every delivery to one session: a sync pass of any
 	// profile and a branch push's GitHub token refresh each hold the
 	// session's turn from reading what to deliver to the end of delivering
@@ -679,7 +678,7 @@ type coordinatorLoop struct {
 	// registry: every pass takes its targets and their generation from it, and
 	// every change to a delivery entry is judged against it. The watch is read
 	// only where a publication is consumed.
-	publication *core.TargetPublication
+	publication syncPublication
 }
 
 // SpawnCredentialSyncCoordinatorWithRegistry is a coordinator whose daemon
@@ -727,9 +726,7 @@ func spawnCredentialSyncCoordinator(ctx context.Context, relays SessionRelays, r
 		seenTargets:        initialTargets,
 		seenTargetsVersion: initialVersion,
 	}
-	rejected.Mu.Lock()
-	loop.publication = rejected.Logins.ConsumeTargets(initialTargets)
-	rejected.Mu.Unlock()
+	loop.consumeTargets()
 	// Sessions whose actor refused a job while leased or reconnecting say so
 	// here when they can take one again.
 	if actors, ok := relays.(SessionRelaysActors); ok {
@@ -925,11 +922,8 @@ func (c *coordinatorLoop) targetsChanged() bool {
 func (c *coordinatorLoop) onTargetsChanged(ctx context.Context) {
 	// Copied out of the borrow: the owner publishes to this watch while it
 	// holds the runtime owner lock this handler may take.
-	consumed := c.seenTargets
 	previousPublication := c.publication
-	c.rejected.Mu.Lock()
-	c.publication = c.rejected.Logins.ConsumeTargets(consumed)
-	c.rejected.Mu.Unlock()
+	c.consumeTargets()
 	published := c.publication.Targets()
 	c.renewals.Sync(ctx, published, c.renewalEnv)
 	next := make(map[string]core.CredentialSyncTarget, len(published))
@@ -1071,7 +1065,7 @@ type credentialPass struct {
 	completed    *async.Unbounded[PassEvent]
 	trigger      core.SyncTrigger
 	targets      []core.CredentialSyncTarget
-	publication  *core.TargetPublication
+	publication  syncPublication
 	triggeredBy  *string
 	log          syncLog
 	profile      *ProfileLogin
@@ -1237,7 +1231,7 @@ func logMissingTargets(runtime CredentialSyncRuntime, profileID string, targets 
 // publication it took them from.
 type passTargets struct {
 	targets     []core.CredentialSyncTarget
-	publication *core.TargetPublication
+	publication syncPublication
 }
 
 // reconcileProfileObserved reconciles one profile with every live session that
@@ -1578,33 +1572,61 @@ func githubTokenForSync(ctx context.Context, sessionID string, github core.Githu
 	return token, err
 }
 
-// Sessions can share a source across profiles and passes. Report changes in
-// its failure here, independently of each session's delivery outcome.
-func (r *DeliveryRegistry) logGithubLookup(ctx context.Context, target *core.CredentialSyncTarget, err error) {
-	var source string
-	if path := target.Github.SessionTokenPath; path != nil {
-		source = "file:" + *path
-	} else if target.Github.App != nil {
-		// App coverage and permissions depend on the session's repositories.
-		source = "app:" + target.SessionID
-	} else {
-		return // lookupGithubCredential reports host failures across all callers.
-	}
+// Passes retain this immutable snapshot. Only continuously published
+// sources share a FailureLog with passes from earlier publications.
+type syncPublication struct {
+	*core.TargetPublication
+	githubFailures map[string]*core.FailureLog
+}
 
-	r.Mu.Lock()
-	if err == nil {
-		delete(r.githubFailures, source)
-		r.Mu.Unlock()
+func (c *coordinatorLoop) consumeTargets() {
+	c.rejected.Mu.Lock()
+	targets := c.rejected.Logins.ConsumeTargets(c.seenTargets)
+	c.rejected.Mu.Unlock()
+	c.publication = newSyncPublication(targets, c.publication.githubFailures)
+}
+
+func newSyncPublication(targets *core.TargetPublication, previous map[string]*core.FailureLog) syncPublication {
+	failures := make(map[string]*core.FailureLog)
+	for _, target := range targets.Targets() {
+		source := githubLookupSource(&target)
+		if source == "" || failures[source] != nil {
+			continue
+		}
+		failure := previous[source]
+		if failure == nil {
+			failure = &core.FailureLog{}
+		}
+		failures[source] = failure
+	}
+	return syncPublication{targets, failures}
+}
+
+func githubLookupSource(target *core.CredentialSyncTarget) string {
+	if !target.SyncGithubToken {
+		return ""
+	}
+	if path := target.Github.SessionTokenPath; path != nil {
+		return "file:" + *path
+	}
+	if target.Github.App != nil {
+		// App coverage and permissions depend on the session's repositories.
+		return "app:" + target.SessionID
+	}
+	return "" // lookupGithubCredential reports host failures across all callers.
+}
+
+func (p syncPublication) logGithubLookup(ctx context.Context, target *core.CredentialSyncTarget, err error) {
+	source := githubLookupSource(target)
+	failure := p.githubFailures[source]
+	if failure == nil {
 		return
 	}
-	if r.githubFailures == nil {
-		r.githubFailures = make(map[string]*core.FailureLog)
+	if err == nil {
+		failure.Succeeded()
+		return
 	}
-	if r.githubFailures[source] == nil {
-		r.githubFailures[source] = &core.FailureLog{}
-	}
-	level := r.githubFailures[source].Level(err)
-	r.Mu.Unlock()
+	level := failure.Level(err)
 	slog.Log(ctx, level, "GitHub token lookup failed", "source", source, "error", err)
 }
 
@@ -1692,7 +1714,7 @@ type passContext struct {
 	slopcopLogin HostSlopcopLogin
 	login        PassLogin
 	profile      *ProfileLogin
-	publication  *core.TargetPublication
+	publication  syncPublication
 	triggeredBy  *string
 	// ownLogin is the login this pass read, set only for an
 	// authentication-triggered pass.
@@ -1800,7 +1822,7 @@ func reconcileTarget(ctx context.Context, pass *passContext, target *core.Creden
 	var github GithubSync = GithubSyncKnown{}
 	if target.SyncGithubToken {
 		token, err := githubTokenForSync(ctx, target.SessionID, target.Github)
-		pass.profile.rejected.logGithubLookup(ctx, target, err)
+		pass.publication.logGithubLookup(ctx, target, err)
 		if err != nil {
 			logged = append(logged, core.SyncStepGithubToken)
 			github = GithubSyncUnavailable{Reason: err.Error()}
