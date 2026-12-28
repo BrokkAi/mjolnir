@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"unicode/utf16"
 	"unsafe"
 
@@ -74,6 +75,26 @@ func mbxStoredName(path string) (string, uint32, error) {
 	return base, data.Reserved0, nil
 }
 
+// Only publish an ordinary name if Win32 will keep every stored component.
+// FullPath alone can leave trailing dots and spaces on intermediate names.
+func canDropVerbatimPrefix(ordinary string) bool {
+	if len(utf16.Encode([]rune(ordinary)))+1 > windows.MAX_PATH {
+		return false
+	}
+	for name := range strings.SplitSeq(ordinary, `\`) {
+		if strings.HasSuffix(name, ".") || strings.HasSuffix(name, " ") {
+			return false
+		}
+	}
+	// IsLocal checks reserved device names in every component.
+	rest := strings.TrimLeft(ordinary[len(filepath.VolumeName(ordinary)):], `\`)
+	if rest != "" && !filepath.IsLocal(rest) {
+		return false
+	}
+	full, err := syscall.FullPath(ordinary)
+	return err == nil && strings.EqualFold(full, ordinary)
+}
+
 // Windows removes parent steps before traversing links. Walk extended names
 // throughout, keeping every consulted parent even when a link restarts the
 // walk on a different volume. Only the final chain belongs in resolvedInfos.
@@ -87,7 +108,7 @@ func resolveMbxPathWithLookups(raw string, requireDir bool) hostMbxRootCandidate
 	const maxLinks = 255 // Same bound as filepath.EvalSymlinks.
 	links := 0
 restart:
-	path, err = core.ExtendedLengthPath(path)
+	path, err = core.VerbatimWindowsPath(path)
 	if err != nil || !core.IsWindowsVerbatimFilesystemPath(path) {
 		return candidate
 	}
@@ -151,7 +172,7 @@ restart:
 	}
 	if !verbatim {
 		ordinary := core.WindowsPathWithoutVerbatimPrefix(resolved)
-		if len(utf16.Encode([]rune(ordinary)))+1 <= windows.MAX_PATH {
+		if canDropVerbatimPrefix(ordinary) {
 			resolved = ordinary
 			if core.IsWindowsAbsolute(resolved) {
 				resolved = strings.ToUpper(resolved[:2]) + resolved[2:]

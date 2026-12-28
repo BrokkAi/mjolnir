@@ -101,6 +101,42 @@ func TestHostMbxExtendedLengthPaths(t *testing.T) {
 	check(candidate, deepTarget, extended(deepWritable))
 }
 
+func TestMbxGrantPreservesVerbatimJunctionDestination(t *testing.T) {
+	root, err := core.Canonicalize(t.TempDir())
+	toolCacheMust(t, err)
+	extended, err := core.ExtendedLengthPath(root)
+	toolCacheMust(t, err)
+	ordinary := filepath.Join(root, "cache")
+	dotted := filepath.Join(extended, "cache.")
+	toolCacheMust(t, os.Mkdir(ordinary, 0o700))
+	toolCacheMust(t, os.Mkdir(dotted, 0o700))
+	t.Cleanup(func() { toolCacheMust(t, os.Remove(dotted)) })
+
+	alias := filepath.Join(root, "alias")
+	toolCacheMust(t, core.InstallDirectoryLink(dotted, alias))
+	t.Cleanup(func() { toolCacheMust(t, os.Remove(alias)) })
+	env := map[string]string{"MBX_CACHE_DIR": alias}
+	if got := hostMbxWritableDirectories(env, []string{ordinary}, false); !slices.Equal(got, []string{dotted}) {
+		t.Fatalf("junction grant = %q, want only %q", got, dotted)
+	}
+}
+
+func TestMbxCanDropVerbatimPrefix(t *testing.T) {
+	for _, root := range []string{`C:\`, `\\server\share\`} {
+		if !canDropVerbatimPrefix(root + `cache\targets`) {
+			t.Errorf("rejected ordinary directory under %q", root)
+		}
+		for _, suffix := range []string{
+			"cache.", "cache ", `cache.\targets`, `cache \targets`,
+			`CON`, `NUL\targets`, `folder\LPT1`, strings.Repeat("\U00010000", windows.MAX_PATH/2),
+		} {
+			if canDropVerbatimPrefix(root + suffix) {
+				t.Errorf("dropped prefix from %q", root+suffix)
+			}
+		}
+	}
+}
+
 func TestMbxPathCapturesIdentitiesBeforeReplacement(t *testing.T) {
 	root, err := core.Canonicalize(t.TempDir())
 	toolCacheMust(t, err)
