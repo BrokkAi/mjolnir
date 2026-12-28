@@ -767,15 +767,9 @@ func (l migrationSourceLayout) relocateLink(key scanKey, link FileKindSymlink, s
 	return link, nil
 }
 
-// A parent step through a symlink can return to the shared directory
-// under a third spelling. Identify that ancestor without following the
-// leaf or rewriting the remaining path through directory links.
+// Start at the parent so the leaf stays intact. The deepest ancestor
+// matching the shared root accounts for links back into it, even via ".".
 func (l migrationSourceLayout) sharedLinkSuffix(path string) string {
-	for _, root := range []string{l.dataDir, l.configDir} {
-		if suffix, ok := core.StripNormalPrefix(path, root); ok {
-			return suffix
-		}
-	}
 	root, err := os.Stat(l.dataDir)
 	if err != nil {
 		return ""

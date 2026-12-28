@@ -54,6 +54,8 @@ func TestMigrationLayoutLinks(t *testing.T) {
 				link("local.json", "preferences.json")
 				link("detour", "projects/../preferences.json")
 				link("project", "projects/preferences.json")
+				link("root-link", ".")
+				link("preferences-link", "root-link/projects/preferences.json")
 				link("store.db", "mj.sqlite3")
 				if tc.source == "alias" {
 					link("via-data", "../data/projects/preferences.json")
@@ -131,6 +133,7 @@ func TestMigrationLayoutLinks(t *testing.T) {
 				local("local.json", "preferences.json", "preferences.json", "{}")
 				local("detour", "", "preferences.json", "{}")
 				local("sub/a", "../b", "b", "nested")
+				check(filepath.Join(w.bConfig, "root-link"), ".", "preferences.json", filepath.Join(w.bConfig, "preferences.json"), filepath.Join(w.bData, "preferences.json"), "{}", false)
 				check(filepath.Join(w.bConfig, "store.db"), "mj.sqlite3", "", core.DataLayoutAt(w.bData).Database(), filepath.Join(w.bConfig, "mj.sqlite3"), "", split)
 				check(filepath.Join(w.bConfig, "token-link"), dir+"/token", "", filepath.Join(w.bConfig, "other-keys/token"), filepath.Join(w.bData, "other-keys/token"), "credential", split)
 				if split {
@@ -147,6 +150,7 @@ func TestMigrationLayoutLinks(t *testing.T) {
 			}
 			if shared {
 				project("project", "projects/preferences.json")
+				project("preferences-link", "")
 			} else {
 				project("go.json", "projects/preferences.json")
 			}
