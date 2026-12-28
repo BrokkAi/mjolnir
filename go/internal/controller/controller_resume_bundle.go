@@ -52,17 +52,23 @@ func fetchUsesGithubToken(repository *core.ProjectRepository, accepted *core.Net
 	return github != nil && github.IsDefaultEndpoint()
 }
 
-// fetchSourceHistory takes the branches and tags a fresh clone would
-// receive, including any shallow boundary the source itself has. Only
-// commit history is needed, so ask servers that support filtering to
-// omit trees and blobs. Keep the checkout's transport settings (#3131).
-func fetchSourceHistory(executor core.CommandExecutor, repository string, configured *core.ProjectRepository, acceptedSource *core.NetworkGitSource, githubToken core.GithubTokenSource) error {
+// A probe keeps the checkout's transport settings (#3131) and one token
+// for all requests, including a separate HEAD if the clone needs it.
+type checkpointSourceProbe struct {
+	executor      core.CommandExecutor
+	prepared      core.CheckoutSource
+	source, label string
+	token         *string
+}
+
+// fetchSourceHistory starts with the branches and tags of a fresh clone.
+func fetchSourceHistory(executor core.CommandExecutor, repository string, configured *core.ProjectRepository, acceptedSource *core.NetworkGitSource, githubToken core.GithubTokenSource) (*checkpointSourceProbe, error) {
 	var token *string
 	if fetchUsesGithubToken(configured, acceptedSource) {
 		var err error
 		token, err = githubToken()
 		if err != nil {
-			return err
+			return nil, err
 		}
 	}
 	var source, checkout string
@@ -75,12 +81,12 @@ func fetchSourceHistory(executor core.CommandExecutor, repository string, config
 		source = *configured.Local
 	} else {
 		if configured.Github == nil {
-			return errors.New("repository source is missing")
+			return nil, errors.New("repository source is missing")
 		}
 		configuredSource := *configured.Github
 		expanded, err := core.ExpandGithubSource(configuredSource)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		github := core.ParseGithubRemote(configuredSource, core.ShorthandAllowed)
 		switch {
@@ -94,43 +100,83 @@ func fetchSourceHistory(executor core.CommandExecutor, repository string, config
 	}
 	prepared, err := core.ScratchCheckoutSource(executor, checkout, repository, source)
 	if err != nil {
-		return err
+		return nil, err
 	}
+	probe := &checkpointSourceProbe{
+		executor: executor, prepared: prepared, source: source, label: configured.SourceLabel(), token: token,
+	}
+	return probe, probe.fetch("refs/heads/*:refs/remotes/origin/*", "refs/tags/*:refs/tags/*")
+}
+
+func (p *checkpointSourceProbe) run(args ...string) ([]byte, error) {
 	var arguments []string
-	if token != nil {
+	if p.token != nil {
 		arguments = append(arguments, core.GithubTokenCredentialConfig()...)
 	}
-	arguments = append(arguments, prepared.Args...)
-	arguments = append(arguments,
-		"fetch", "--quiet", "--no-tags", "--filter=tree:0", "--update-shallow",
-		"--refmap=", "--no-recurse-submodules", "--", prepared.Address,
-		"refs/heads/*:refs/remotes/origin/*", "refs/tags/*:refs/tags/*",
-	)
+	arguments = append(arguments, p.prepared.Args...)
+	arguments = append(arguments, args...)
 	command := core.NewCommandSpec("git", arguments).WithPurpose("check checkpoint base commit")
-	if err := core.UnattendedNetworkGit(&command, executor); err != nil {
-		return err
+	if err := core.UnattendedNetworkGit(&command, p.executor); err != nil {
+		return nil, err
 	}
-	if token != nil {
-		command.Env["GH_TOKEN"] = *token
+	if p.token != nil {
+		command.Env["GH_TOKEN"] = *p.token
 	}
-	output, err := executor.Execute(&command)
+	output, err := p.executor.Execute(&command)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if output.Status != 0 {
-		detail := core.RedactGitDiagnostic(strings.TrimSpace(lossyText(output.Stderr)), source)
-		if prepared.Address != "" && prepared.Address != source {
-			detail = core.RedactGitDiagnostic(detail, prepared.Address)
+		detail := core.RedactGitDiagnostic(strings.TrimSpace(lossyText(output.Stderr)), p.source)
+		if p.prepared.Address != "" && p.prepared.Address != p.source {
+			detail = core.RedactGitDiagnostic(detail, p.prepared.Address)
 		}
-		if token != nil && *token != "" {
-			detail = strings.ReplaceAll(detail, *token, "[redacted]")
+		if p.token != nil && *p.token != "" {
+			detail = strings.ReplaceAll(detail, *p.token, "[redacted]")
 		}
 		if detail == "" {
 			detail = fmt.Sprintf("git exited with status %d", output.Status)
 		}
-		return fmt.Errorf("could not check configured source %s: %s", core.RustDebugString(core.DisplayURL(configured.SourceLabel())), detail)
+		return nil, fmt.Errorf("could not check configured source %s: %s", core.RustDebugString(core.DisplayURL(p.label)), detail)
 	}
-	return nil
+	return output.Stdout, nil
+}
+
+func (p *checkpointSourceProbe) fetch(refspecs ...string) error {
+	// Keep the source's shallow boundary. Servers may support omitting
+	// blobs but refuse tree filters.
+	args := []string{
+		"fetch", "--quiet", "--no-tags", "--filter=blob:none", "--update-shallow",
+		"--refmap=", "--no-recurse-submodules", "--", p.prepared.Address,
+	}
+	_, err := p.run(append(args, refspecs...)...)
+	return err
+}
+
+// A clone also fetches an advertised HEAD outside the branches and tags.
+// Asking fetch for HEAD unconditionally would fail on an unborn branch.
+func (p *checkpointSourceProbe) fetchExtraHead() (bool, error) {
+	out, err := p.run("ls-remote", "--symref", "--", p.prepared.Address, "HEAD")
+	if err != nil {
+		return false, err
+	}
+	advertised := false
+	for _, line := range rustLines(string(out)) {
+		value, ok := strings.CutSuffix(line, "\tHEAD")
+		if !ok {
+			continue
+		}
+		if strings.HasPrefix(value, "ref: refs/heads/") || strings.HasPrefix(value, "ref: refs/tags/") {
+			return false, nil
+		}
+		if core.IsObjectID(value) {
+			advertised = true
+		}
+	}
+	if !advertised {
+		return false, nil
+	}
+	return true, p.fetch("HEAD:refs/remotes/origin/HEAD")
 }
 
 func checkedPreflightGit(executor core.CommandExecutor, command core.CommandSpec) (core.CommandOutput, error) {

@@ -87,7 +87,7 @@ func TestCheckpointBaseCheckUsesTheCheckoutsTransportConfiguration(t *testing.T)
 			preflight := filepath.Join(t.TempDir(), "repository.git")
 			store.TestGit(filepath.Dir(preflight), []string{"init", "-q", "--bare", preflight})
 			before := checkoutDigest(t, checkout)
-			err := fetchSourceHistory(core.ProcessExecutor{}, preflight, &core.ProjectRepository{Local: &checkout}, &core.NetworkGitSource{FetchURL: accepted}, nil)
+			_, err := fetchSourceHistory(core.ProcessExecutor{}, preflight, &core.ProjectRepository{Local: &checkout}, &core.NetworkGitSource{FetchURL: accepted}, nil)
 			requireNoError(t, err)
 			for _, commit := range []string{head, next} {
 				store.TestGit(preflight, []string{"cat-file", "-e", commit + "^{commit}"})

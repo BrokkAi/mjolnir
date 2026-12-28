@@ -450,12 +450,7 @@ func checkpointSourceMissingCommitBody(configured *core.ProjectRepository, accep
 	// A bundle restore needs the prerequisites in the clone's history.
 	// A direct fetch by ID can reject an ancestor or serve an object
 	// left behind by a force-push. Walk only the refs we just fetched.
-	if err := fetchSourceHistory(executor, repository, configured, acceptedSource, githubToken); err != nil {
-		return "", false, err
-	}
-	list := storedObjectsGit(core.ManagedWorktreeTargetLocal{}, repository,
-		[]string{"rev-list", "--all"}, "list checkpoint source commits")
-	history, err := checkedPreflightGit(executor, list)
+	probe, err := fetchSourceHistory(executor, repository, configured, acceptedSource, githubToken)
 	if err != nil {
 		return "", false, err
 	}
@@ -463,8 +458,29 @@ func checkpointSourceMissingCommitBody(configured *core.ProjectRepository, accep
 	for _, commit := range required {
 		missing[commit] = true
 	}
-	for line := range bytes.Lines(history.Stdout) {
-		delete(missing, string(bytes.TrimSpace(line)))
+	checkHistory := func() error {
+		list := storedObjectsGit(core.ManagedWorktreeTargetLocal{}, repository,
+			[]string{"rev-list", "--all"}, "list checkpoint source commits")
+		history, err := checkedPreflightGit(executor, list)
+		if err != nil {
+			return err
+		}
+		for line := range bytes.Lines(history.Stdout) {
+			delete(missing, string(bytes.TrimSpace(line)))
+		}
+		return nil
+	}
+	if err := checkHistory(); err != nil || len(missing) == 0 {
+		return "", false, err
+	}
+	fetched, err := probe.fetchExtraHead()
+	if err != nil {
+		return "", false, err
+	}
+	if fetched {
+		if err := checkHistory(); err != nil {
+			return "", false, err
+		}
 	}
 	for _, commit := range required {
 		if missing[commit] {

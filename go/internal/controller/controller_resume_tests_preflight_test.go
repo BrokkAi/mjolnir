@@ -451,13 +451,30 @@ func TestRepositoryPreflightReportsRedactedFetchFailure(t *testing.T) {
 	repo := core.ProjectRepository{ID: "widgets", Github: ctlStr("acme/widgets")}
 	archived := checkpoint.CheckpointRepositoryBundle{Metadata: preflightMetadata(repo, strings.Repeat("a", 40))}
 	stderr := "fatal: remote error: upload-pack: not our ref " + archived.Metadata.HeadCommit + "\n" + source.FetchURL + " " + token
+	lookups := 0
+	credentials := func() (*string, error) {
+		lookups++
+		return &token, nil
+	}
 	executor := &ctlTestExecutor{execute: func(cmd *core.CommandSpec) (core.CommandOutput, error) {
 		if cmd.Purpose == "check checkpoint base commit" {
+			if cmd.Env["GH_TOKEN"] != token {
+				t.Fatal("missing credentials")
+			}
+			if slices.Contains(cmd.Args, "ls-remote") {
+				return core.CommandOutput{Stdout: []byte(archived.Metadata.HeadCommit + "\tHEAD\n")}, nil
+			}
+			if !slices.Contains(cmd.Args, "HEAD:refs/remotes/origin/HEAD") {
+				return core.CommandOutput{}, nil
+			}
 			return core.CommandOutput{Status: 128, Stderr: []byte(stderr)}, nil
 		}
 		return core.CommandOutput{}, nil
 	}}
-	_, missing, err := checkpointSourceMissingCommit(&repo, &source, &archived, executor, core.FixedGithubToken(&token))
+	_, missing, err := checkpointSourceMissingCommit(&repo, &source, &archived, executor, credentials)
+	if lookups != 1 {
+		t.Fatalf("HEAD probe used %d token lookups, want one", lookups)
+	}
 	if missing || err == nil {
 		t.Fatalf("missing = %v, error = %v, want fetch failure", missing, err)
 	}
@@ -465,7 +482,7 @@ func TestRepositoryPreflightReportsRedactedFetchFailure(t *testing.T) {
 		t.Fatalf("expected redacted fetch diagnostic, got %q", msg)
 	}
 	stderr = ""
-	if err := fetchSourceHistory(executor, t.TempDir(), &repo, &source, core.FixedGithubToken(&token)); err == nil || !strings.Contains(err.Error(), "git exited with status 128") {
+	if _, _, err := checkpointSourceMissingCommit(&repo, &source, &archived, executor, credentials); err == nil || !strings.Contains(err.Error(), "git exited with status 128") {
 		t.Fatalf("expected fetch exit status for empty stderr, got %v", err)
 	}
 }

@@ -551,6 +551,10 @@ func TestRepositoryPreflightMatchesDeltaRestore(t *testing.T) {
 		{"interior", "0", false},
 		{"branch", "2", false},
 		{"tag", "2", false},
+		{"detached", "2", false},
+		{"detached with branch", "2", false},
+		{"tag only", "2", false},
+		{"tree filter denied", "2", false},
 		{"reset", "2", true},
 		{"pull", "2", true},
 		{"shallow", "2", true},
@@ -582,6 +586,19 @@ func TestRepositoryPreflightMatchesDeltaRestore(t *testing.T) {
 			git("reset", "--hard", base)
 			fileURL := func(path string) string { return "file:///" + strings.TrimPrefix(filepath.ToSlash(path), "/") }
 			switch tc.name {
+			case "detached", "detached with branch":
+				git("checkout", "--detach", base)
+				git("branch", "-D", "main")
+				if tc.name == "detached with branch" {
+					git("branch", "other", "HEAD^")
+				}
+			case "tag only":
+				git("tag", "saved")
+				git("update-ref", "-d", "refs/heads/main")
+			case "tree filter denied":
+				git("config", "uploadpack.allowFilter", "true")
+				git("config", "uploadpackfilter.tree.allow", "false")
+				git("commit", "--allow-empty", "-qm", "upstream")
 			case "interior":
 				git("config", "uploadpack.allowAnySHA1InWant", "false")
 				git("config", "uploadpack.allowReachableSHA1InWant", "false")
