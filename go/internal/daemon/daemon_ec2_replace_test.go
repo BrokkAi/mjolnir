@@ -906,3 +906,56 @@ func TestEc2ReplacementSpotProbeLogsEachOutageOnce(t *testing.T) {
 		t.Fatalf("logged %q, want %q\n%s", strings.Join(got, ", "), want, logs.String())
 	}
 }
+
+func TestEc2PreprovisionClaimLogsRepeatedPlacementFailureOnce(t *testing.T) {
+	if !inIsolatedParkedTest(t) {
+		return
+	}
+	f := newImdsRound2Fixture(t)
+	resumeMust(t, store.SaveSession(&f.session))
+	rec, found, err := controller.LoadEc2Record(f.root, f.newOp)
+	if err != nil || !found {
+		t.Fatalf("load active record: found=%v err=%v", found, err)
+	}
+	rec.LaunchSpec.InstanceTypes = []string{"t3.large"}
+	resumeMust(t, rec.Save(f.root))
+
+	var placements, probes atomic.Int32
+	ec2ReplacementAWSEndpoint(t, httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/xml")
+		switch action := r.FormValue("Action"); action {
+		case "DescribeAvailabilityZones":
+			n := placements.Add(1)
+			code := "RequestLimitExceeded"
+			if n == 3 {
+				code = "InternalError"
+			}
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = fmt.Fprintf(w, "<Response><Errors><Error><Code>%s</Code><Message>failed</Message></Error></Errors><RequestID>req-%d</RequestID></Response>", code, n)
+		case "DescribeInstances":
+			probes.Add(1)
+			_, _ = fmt.Fprint(w, "<DescribeInstancesResponse><reservationSet><item><instancesSet><item><instanceId>i-new</instanceId><instanceState><code>16</code><name>running</name></instanceState></item></instancesSet></item></reservationSet></DescribeInstancesResponse>")
+		default:
+			t.Errorf("unexpected AWS action %q", action)
+		}
+	})))
+
+	var logs lockedBuffer
+	previous := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelDebug})))
+	t.Cleanup(func() { slog.SetDefault(previous) })
+	s := newEc2ReplacementServiceWithConfig(f.runtime, t.Context(), f.config())
+	defer s.stop()
+	s.preprovisionNoticed[f.newOp] = &ec2RetryEpisode{}
+	for range 3 {
+		s.runOperation(t.Context(), f.newOp, true)
+	}
+	var got []string
+	line := regexp.MustCompile(`level=(\w+) msg="EC2 pre-provision claim failed.*?(req-\d)`)
+	for _, m := range line.FindAllStringSubmatch(logs.String(), -1) {
+		got = append(got, m[1]+" "+m[2])
+	}
+	if probes.Load() != 3 || strings.Join(got, ", ") != "WARN req-1, DEBUG req-2, WARN req-3" {
+		t.Fatalf("Spot probes=%d, logged %v\n%s", probes.Load(), got, logs.String())
+	}
+}

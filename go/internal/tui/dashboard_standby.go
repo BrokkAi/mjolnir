@@ -159,6 +159,10 @@ func (d *DashboardState) verdict(sessionID string) wiretypes.SessionVerdict {
 	return sessionVerdict(sessionID, *d.sessionVerdicts.Get(), d.stoppedRecords)
 }
 
+func (d *DashboardState) StartReviewOffer(id string) wiretypes.SessionOffer {
+	return d.verdict(id).StartReview
+}
+
 func (d *DashboardState) verdictOK(sessionID string) (wiretypes.SessionVerdict, bool) {
 	return sessionVerdictOK(sessionID, *d.sessionVerdicts.Get(), d.stoppedRecords)
 }

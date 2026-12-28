@@ -743,8 +743,8 @@ func renderNewWizardProjectDirectory(
 // gave it: the GitHub name, else the local path with the home directory
 // written as `~`.
 func repositorySource(repository *core.ProjectRepository) string {
-	if repository.Github != nil {
-		return *repository.Github
+	if source := repository.DisplayGithub(); source != nil {
+		return *source
 	}
 	if repository.Local == nil {
 		return repository.ID

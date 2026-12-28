@@ -926,10 +926,8 @@ func buildACPSetup(setup acpPreparationSetup) (*preparedAcpSetup, error) {
 		return nil, err
 	}
 	unpublished = nil
-	if runtime.GOOS != "windows" {
-		if err := publishGitSetup(root, setup.gitSetup); err != nil {
-			return nil, err
-		}
+	if err := publishGitSetup(root, setup.gitSetup); err != nil {
+		return nil, err
 	}
 	workerExecutable, err := os.Executable()
 	if err != nil {
@@ -3776,7 +3774,7 @@ func prepareHarnessPrivateWith(
 	// Persist only explicit and Mjolnir-generated overrides, never shell
 	// exports.
 	config.Environment = maps.Clone(sessionEnvironment)
-	config.ExcludedEnvironment = sessionGitConfigExclusions(config.ExcludedEnvironment, config.Environment, noGithubCredentials)
+	config.ExcludedEnvironment = sessionGitConfigExclusions(config.ExcludedEnvironment, config.Environment)
 
 	recordNotice := func(notice l10n.Message) error {
 		var err error

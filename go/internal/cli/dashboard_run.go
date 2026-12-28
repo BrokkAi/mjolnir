@@ -1340,6 +1340,7 @@ func openDashboardContext(loaded loadedDashboard, terminal *terminalGuard, event
 		readClipboard:                   chat.ReadText,
 		terminal:                        terminal,
 		controller:                      ctrl,
+		storeRevision:                   loaded.storeRevision,
 		workspaceID:                     workspaceID,
 		clientID:                        loaded.clientID,
 		dashboard:                       dashboard,

@@ -1612,3 +1612,18 @@ func TestRepositoryInitializationReportsTheFirstFailureInBundleOrderAndPanicsAsE
 		}
 	}
 }
+
+func TestNetworkGitRedactsOriginDiagnostics(t *testing.T) {
+	executor := &ctlTestExecutor{execute: func(command *core.CommandSpec) (core.CommandOutput, error) {
+		if output, ok := gitSSHCommandUnset(command); ok {
+			return output, nil
+		}
+		return core.CommandOutput{Status: 128, Stderr: []byte("fatal: repository 'http://example.org/r'git?access_token=X#private/' not found")}, nil
+	}}
+	directory := filepath.Join(t.TempDir(), "session1")
+	_, _, network := networkGitRunners(executor, networkGitLocalBare(directory), "session1", directory, core.SshTrafficClassBulk, "fetch")
+	_, err := network([]string{"fetch", "origin"})
+	if err == nil || strings.Contains(err.Error(), "access_token") || strings.Contains(err.Error(), "private") || !strings.Contains(err.Error(), "not found") {
+		t.Fatalf("fetch error = %v", err)
+	}
+}

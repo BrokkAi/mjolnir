@@ -299,6 +299,21 @@ func (r *RuntimeState) ActiveLifecycles() []wiretypes.RuntimeLifecycleView {
 	return views
 }
 
+// projectedLifecycleKind is the transition visible to clients. A top-level
+// session still answers during park, and input can join its wake.
+func (owner *runtimeStateOwner) projectedLifecycleKind(sessionID string) (kind *wiretypes.RuntimeLifecycleKind, waking bool) {
+	active := owner.lifecycle[sessionID]
+	if active == nil || !active.isVisible() {
+		return nil, false
+	}
+	if (active.kind == lifecycleKindPark || active.kind == lifecycleKindUnpark) &&
+		!owner.controller().State.Subagents.ContainsKey(sessionID) {
+		return nil, active.kind == lifecycleKindUnpark
+	}
+	projected := fromRuntimeLifecycleKindFrom(active.kind)
+	return &projected, false
+}
+
 // Project records and ownership from the same transition boundary.
 // Rust: `RuntimeState::active_lifecycles_with`.
 func runtimeStateActiveLifecyclesWith(owner *runtimeStateOwner) ([]wiretypes.RuntimeLifecycleView, wiretypes.SortedStringSet) {
@@ -306,25 +321,17 @@ func runtimeStateActiveLifecyclesWith(owner *runtimeStateOwner) ([]wiretypes.Run
 	ctrl := owner.controller()
 	var views []wiretypes.RuntimeLifecycleView
 	for _, sessionID := range slices.Sorted(maps.Keys(owner.lifecycle)) {
-		active := owner.lifecycle[sessionID]
-		if !active.isVisible() {
-			continue
-		}
-		// An idle top-level session looks the same until it is parked. Its
-		// worker still answers, and the park reads from this projection
-		// whether the session's work is complete, which an operation hides.
-		if active.kind == lifecycleKindPark && !ctrl.State.Subagents.ContainsKey(sessionID) {
-			continue
-		}
-		// Waking a top-level session is visible progress, but input can join
-		// it, unlike a Resume.
-		if active.kind == lifecycleKindUnpark && !ctrl.State.Subagents.ContainsKey(sessionID) {
+		kind, isWaking := owner.projectedLifecycleKind(sessionID)
+		if isWaking {
 			if waking == nil {
 				waking = wiretypes.SortedStringSet{}
 			}
 			waking[sessionID] = struct{}{}
+		}
+		if kind == nil {
 			continue
 		}
+		active := owner.lifecycle[sessionID]
 		var durablePtr *core.SessionState
 		if durable, ok := durableSessionState(ctrl, sessionID); ok {
 			durablePtr = &durable
@@ -343,7 +350,7 @@ func runtimeStateActiveLifecyclesWith(owner *runtimeStateOwner) ([]wiretypes.Run
 			MoveOperationID:       active.moveOperationID,
 			Cancellable:           active.cancellableByPerson(durablePtr),
 			SessionID:             sessionID,
-			Kind:                  fromRuntimeLifecycleKindFrom(active.kind),
+			Kind:                  *kind,
 			StartedAtEpochSeconds: active.startedAtEpochSeconds,
 			ActiveStages:          activeStages,
 			ResumeDestination:     active.resumeDestination,
@@ -372,6 +379,29 @@ func (r *runtimeStateOwner) sessionState(sessionID string) (core.SessionState, b
 		return projectedSessionState(record.State, &closeKind), true
 	}
 	return record.State, true
+}
+
+// SessionTransitioning reads the verdict's inputs under the owner lock
+// without capturing the viewer feed.
+func (r *RuntimeState) SessionTransitioning(sessionID string) (bool, error) {
+	return withOwner2(r, func(owner *runtimeStateOwner) (bool, error) {
+		if err := owner.ensureAvailable(); err != nil {
+			return false, err
+		}
+		record, found := owner.controller().State.Sessions.Get(sessionID)
+		if !found {
+			return false, core.RefusalPreconditionf("unknown session %s", sessionID)
+		}
+		// Include a close admitted before the record itself changes.
+		record.State, _ = owner.sessionState(sessionID)
+		lifecycle, _ := owner.projectedLifecycleKind(sessionID)
+		var move *core.MoveOperation
+		if committed := owner.committed(); committed != nil {
+			move = committed.Moves.GetShared(sessionID)
+		}
+		_, transitioning := transitionKind(&record, lifecycle, move)
+		return transitioning, nil
+	})
 }
 
 // One in-memory session record, or `None` when the daemon holds none.

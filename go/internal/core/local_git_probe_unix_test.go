@@ -141,6 +141,7 @@ func TestDefaultBranchProbeCannotWaitOnTheCallersTerminal(t *testing.T) {
 			return nil
 		}},
 		{"an operator's GIT_SSH_COMMAND", func(string) []string { return []string{"GIT_SSH_COMMAND=" + ssh} }},
+		{"an operator's GIT_SSH", func(string) []string { return []string{"GIT_SSH=" + ssh} }},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			checkout := initializedTestRepository(t)
@@ -177,4 +178,131 @@ func TestDefaultBranchProbeCannotWaitOnTheCallersTerminal(t *testing.T) {
 			}
 		})
 	}
+}
+
+// Record the transport Git actually runs after clone initializes the mirror.
+// Keep the executables outside staging so staging can be mounted noexec.
+func TestUnattendedGitCloneSSHTransport(t *testing.T) {
+	root := t.TempDir()
+	t.Chdir(root)
+	for _, key := range []string{"GIT_SSH", "GIT_SSH_COMMAND", "GIT_CONFIG", "GIT_CONFIG_PARAMETERS", "GIT_CONFIG_COUNT", "GIT_CONFIG_NOSYSTEM"} {
+		t.Setenv(key, "")
+		if err := os.Unsetenv(key); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
+	t.Setenv("GIT_CONFIG_SYSTEM", os.DevNull)
+	t.Setenv("GIT_SSH_VARIANT", "ssh")
+	t.Setenv("PATH", root+":"+os.Getenv("PATH"))
+	t.Setenv("SOURCE_REPO", filepath.Join(root, "source"))
+	runTestGit(t, root, "init", "--bare", "source")
+	for _, name := range []string{"ssh", "operator-ssh"} {
+		if err := os.WriteFile(filepath.Join(root, name), []byte(`#!/bin/sh
+echo "${0##*/} $*" > "$SSH_LOG"
+exec git-upload-pack "$SOURCE_REPO"
+`), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	system := filepath.Join(root, "system")
+	relative := filepath.Join(root, "relative")
+	runTestGit(t, root, "config", "--file", system, "core.sshCommand", "ssh -i configured")
+	runTestGit(t, root, "config", "--file", relative, "include.path", "system")
+	for _, tc := range []struct {
+		name, key, value, want string
+	}{
+		{"default", "", "", NonInteractiveGitSSHCommand},
+		{"missing", "GIT_CONFIG_SYSTEM", filepath.Join(root, "missing"), NonInteractiveGitSSHCommand},
+		{"system", "GIT_CONFIG_SYSTEM", system, "ssh -i configured"},
+		{"relative include", "GIT_CONFIG_SYSTEM", "relative", "ssh -i configured"},
+		{"disabled", "GIT_CONFIG_NOSYSTEM", "1", NonInteractiveGitSSHCommand},
+		{"global", "GIT_CONFIG_GLOBAL", system, "ssh -i configured"},
+		{"ignored", "GIT_CONFIG", system, NonInteractiveGitSSHCommand},
+		{"executable", "GIT_SSH", "operator-ssh", "operator-ssh"},
+		{"command", "GIT_SSH_COMMAND", "ssh -i env", "ssh -i env"},
+		{"command line", "-c", "core.sshCommand=ssh -i cli", "ssh -i cli"},
+		{"count", "GIT_CONFIG_COUNT", "1", "ssh -i count"},
+		{"parameters", "GIT_CONFIG_PARAMETERS", "'core.sshCommand=ssh -i params'", "ssh -i params"},
+		{"destination", "includeIf", "gitdir:", "ssh -i configured"},
+		{"remote", "includeIf", "hasconfig:remote.*.url:ssh://example.test/**", "ssh -i configured"},
+		{"main", "includeIf", "onbranch:main", ""},
+		{"trunk", "includeIf", "onbranch:trunk", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			stage := t.TempDir()
+			dest := filepath.Join(stage, "mirror.git")
+			args := []string{"clone", "--mirror", "--", "ssh://example.test/project.git"}
+			switch tc.key {
+			case "-c":
+				args = append([]string{"-c", tc.value}, args...)
+			case "includeIf":
+				global := filepath.Join(stage, "global")
+				t.Setenv("GIT_CONFIG_GLOBAL", global)
+				runTestGit(t, root, "config", "--global", "init.defaultBranch", "trunk")
+				condition := tc.value
+				if condition == "gitdir:" {
+					condition += dest
+				}
+				runTestGit(t, root, "config", "--global", "includeIf."+condition+".path", system)
+			case "":
+			default:
+				t.Setenv(tc.key, tc.value)
+				if tc.key == "GIT_CONFIG_NOSYSTEM" {
+					t.Setenv("GIT_CONFIG_SYSTEM", system)
+				}
+				if tc.key == "GIT_CONFIG_COUNT" {
+					t.Setenv("GIT_CONFIG_KEY_0", "core.sshCommand")
+					t.Setenv("GIT_CONFIG_VALUE_0", "ssh -i count")
+				}
+			}
+			clone := func(plain bool) string {
+				t.Helper()
+				path := dest
+				if plain {
+					path = filepath.Join(stage, "plain.git")
+				}
+				command := NewCommandSpec("git", append(args, path))
+				if !plain {
+					if err := UnattendedGitClone(&command, ProcessExecutor{}, stage); err != nil {
+						t.Fatal(err)
+					}
+				}
+				log := path + ".log"
+				t.Setenv("SSH_LOG", log)
+				out, err := (ProcessExecutor{}).Execute(&command)
+				if err != nil || out.Status != 0 {
+					t.Fatalf("clone: %v (%d): %s", err, out.Status, out.Stderr)
+				}
+				data, err := os.ReadFile(log)
+				if err != nil {
+					t.Fatal(err)
+				}
+				return string(data)
+			}
+			want := tc.want
+			if want == "" {
+				// Git versions may consult HEAD at different points during clone.
+				want = NonInteractiveGitSSHCommand
+				if strings.HasPrefix(clone(true), "ssh -i configured ") {
+					want = "ssh -i configured"
+				}
+			}
+			if got := clone(false); !strings.HasPrefix(got, want+" ") {
+				t.Fatalf("SSH invocation %q, want prefix %q", got, want)
+			}
+		})
+	}
+	t.Run("malformed system", func(t *testing.T) {
+		path := filepath.Join(root, "malformed")
+		if err := os.WriteFile(path, []byte("[broken\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		t.Setenv("GIT_CONFIG_SYSTEM", path)
+		stage := t.TempDir()
+		command := NewCommandSpec("git", []string{"clone", "--mirror", "--", "ssh://example.test/project.git", filepath.Join(stage, "mirror.git")})
+		if err := UnattendedGitClone(&command, ProcessExecutor{}, stage); err == nil || !strings.Contains(err.Error(), "malformed") {
+			t.Fatalf("want Git error naming malformed system file, got %v", err)
+		}
+	})
 }

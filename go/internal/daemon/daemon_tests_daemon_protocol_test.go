@@ -254,7 +254,7 @@ func TestMissingWorkspaceNoticeIsTheRecordedError(t *testing.T) {
 	stored := withOwner(state, func(owner *runtimeStateOwner) core.SessionRecord {
 		return *owner.controller().State.Sessions.GetShared(session.ID)
 	})
-	want := sessionruntime.RecordedWorkspaceMissingDetail(session.ID, true, true)
+	want := sessionruntime.RecordedWorkspaceMissingDetail(session.ID, store.WorkspaceFromCopy)
 	if stored.State != core.SessionStateError || stored.LastError == nil || *stored.LastError != want {
 		t.Fatalf("session = (%v, %v), want (Error, %q)", stored.State, stored.LastError, want)
 	}
@@ -289,7 +289,7 @@ func TestMissingWorkspaceOfABorrowedSubagentPointsToItsParentsCheckout(t *testin
 	// Error keeps the sub-agent for Resume to repair in place once the
 	// parent's checkout is back.
 	stored := resumeDurableRecord(t, child.ID)
-	want := sessionruntime.RecordedWorkspaceMissingDetail(child.ID, true, false)
+	want := sessionruntime.RecordedWorkspaceMissingDetail(child.ID, store.WorkspaceBorrowed)
 	if stored.State != core.SessionStateError || stored.LastError == nil || *stored.LastError != want {
 		t.Fatalf("session = (%v, %v), want (Error, %q)", stored.State, stored.LastError, want)
 	}
@@ -320,7 +320,7 @@ func TestMissingWorkspaceKeepsABorrowedSubagentWithoutACopyOfItsOwn(t *testing.T
 	state.persistMissingWorkspace(t.Context(), parent.ID, resumeDurableRecord(t, parent.ID).UpdatedAt)
 
 	stored := resumeDurableRecord(t, child.ID)
-	want := sessionruntime.RecordedWorkspaceMissingDetail(child.ID, false, false)
+	want := sessionruntime.RecordedWorkspaceMissingDetail(child.ID, store.WorkspaceBorrowed)
 	if stored.State != core.SessionStateError || stored.LastError == nil || *stored.LastError != want {
 		t.Fatalf("session = (%v, %v), want (Error, %q)", stored.State, stored.LastError, want)
 	}

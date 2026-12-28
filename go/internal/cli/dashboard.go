@@ -471,6 +471,7 @@ type dashboardContext struct {
 	activityReadTask       *dashboardTask
 	terminal               *terminalGuard
 	controller             controller.Controller
+	storeRevision          client.StoreRevision
 	workspaceID            string
 	clientID               string
 	dashboard              *tui.DashboardState
@@ -1206,6 +1207,7 @@ type loadedDashboard struct {
 	workspaceID         string
 	clientID            string
 	controller          controller.Controller
+	storeRevision       client.StoreRevision
 	bootstrap           wiretypes.RuntimeReplica
 	layouts             map[string]core.PaneSizes
 	conversationLayouts map[string]core.ConversationLayout
@@ -1238,6 +1240,7 @@ func loadedDashboardFromDaemon(workspaceID, clientID string, startup client.Dash
 		workspaceID:         workspaceID,
 		clientID:            clientID,
 		controller:          controller.Controller{Config: config, State: state},
+		storeRevision:       startup.Metadata.Revision,
 		bootstrap:           bootstrap,
 		layouts:             startup.PaneSizes,
 		conversationLayouts: startup.ConversationLayouts,

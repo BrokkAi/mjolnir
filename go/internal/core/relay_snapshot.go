@@ -1250,6 +1250,15 @@ func (s *RelayOperationalState) RetainedEventOrdinal() uint64 {
 	return retainedEventOrdinal(protocol, s.AcknowledgedThrough, s.RecoveryFloorOrdinal)
 }
 
+// ReviewProtocol reports whether the worker can capture committed changes.
+func (s *RelayOperationalState) ReviewProtocol() (uint32, bool) {
+	if s.RelayProtocolVersion == nil {
+		return 0, false
+	}
+	version := *s.RelayProtocolVersion
+	return version, version >= RelayPushReviewProtocol
+}
+
 func (s *RelayOperationalState) SupportsLastReplyItem() bool {
 	return s.RelayProtocolVersion != nil && *s.RelayProtocolVersion >= RelayLastReplyIDProtocol
 }

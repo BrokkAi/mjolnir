@@ -1889,7 +1889,10 @@ func TestGitCollectionBuildsIndependentPayloadsConcurrently(t *testing.T) {
 //
 // Hard-won: 4e68009d: unattended checkpoint Git could wedge on a credential or host-key prompt.
 func TestSystemGitChildrenCannotStopOnAPrompt(t *testing.T) {
-	t.Parallel()
+	t.Setenv("SSH_ASKPASS_REQUIRE", "")
+	if err := os.Unsetenv("SSH_ASKPASS_REQUIRE"); err != nil {
+		t.Fatal(err)
+	}
 	repository := t.TempDir()
 	initializeRepository(t, repository)
 
@@ -1920,13 +1923,10 @@ func TestSystemGitChildrenCannotStopOnAPrompt(t *testing.T) {
 	if got, _ := value("GIT_NO_LAZY_FETCH"); got != "1" {
 		t.Fatalf("GIT_NO_LAZY_FETCH = %q", got)
 	}
-	want, ok := os.LookupEnv("GIT_SSH_COMMAND")
-	if !ok {
-		want = core.NonInteractiveGitSSHCommand
-	}
-	// An operator's own SSH command wins; otherwise SSH runs in batch mode.
-	if got, ok := value("GIT_SSH_COMMAND"); !ok || got != want {
-		t.Fatalf("GIT_SSH_COMMAND = %q, want %q", got, want)
+	for key, want := range map[string]string{"SSH_ASKPASS_REQUIRE": "force", "SSH_ASKPASS": "false", "GCM_INTERACTIVE": "never"} {
+		if got, _ := value(key); got != want {
+			t.Errorf("%s = %q, want %q", key, got, want)
+		}
 	}
 }
 
@@ -5333,5 +5333,29 @@ func TestACheckpointRestoresHEADsBranchBesideATagOfTheSameName(t *testing.T) {
 				t.Fatalf("restored HEAD is %s, want refs/heads/topic", head)
 			}
 		})
+	}
+}
+
+func TestCheckpointNetworkGitDiagnostics(t *testing.T) {
+	const url = "https://example.org/app.git?token=private"
+	git := newScriptedGit(
+		scriptedGitAnswer{"repo", "for-each-ref", GitOutput{}},
+		scriptedGitAnswer{"repo", "config", GitOutput{Status: 1}},
+		scriptedGitAnswer{"repo", "rev-parse", scriptedAnswer(".git")},
+		scriptedGitAnswer{"repo", "check-ref-format", scriptedAnswer("main")},
+		scriptedGitAnswer{"repo", "remote", scriptedAnswer("origin")},
+		scriptedGitAnswer{"repo", "fetch", GitOutput{Status: 128, Stderr: []byte("cannot fetch " + url)}},
+		scriptedGitAnswer{"repo", "push", GitOutput{Status: 1, Stdout: []byte("To " + url + "\n!\tHEAD:refs/heads/main\t[rejected] (fetch first)\n")}},
+	)
+	fetch := RepairOriginRefs(git, "repo", "app")
+	_, push := PushBranch(git, "repo", "main")
+	behind, ok := push.(PushBranchErrorNonFastForward)
+	if !ok {
+		t.Fatalf("push rejection = %v", push)
+	}
+	for _, err := range []error{fetch, behind.Err} {
+		if err == nil || !strings.Contains(err.Error(), "https://example.org/app.git") || strings.Contains(err.Error(), "private") {
+			t.Errorf("diagnostic = %v", err)
+		}
 	}
 }

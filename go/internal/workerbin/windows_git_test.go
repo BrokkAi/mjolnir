@@ -84,10 +84,22 @@ func TestWindowsGitRequestRunsGitAndValidatesProjects(t *testing.T) {
 		if result := run(read); result.Status.ExitCode() != 1 {
 			t.Fatalf("removed config: %+v", result)
 		}
-		t.Setenv("GIT_SSH_COMMAND", "host")
 		read.SkipWhenEnvSet = "GIT_SSH_COMMAND"
+		t.Setenv("GIT_SSH", "host")
+		if result := run(read); !result.Status.Success() {
+			t.Errorf("host executable: %+v", result)
+		}
+		t.Setenv("GIT_SSH_COMMAND", "host")
 		if result := run(read); !result.Status.Success() {
 			t.Fatalf("host override: %+v", result)
+		}
+		read.SkipWhenEnvSet = "MJ_TEST_SKIP_GIT"
+		if result := run(read); result.Status.ExitCode() != 1 {
+			t.Fatalf("unrelated SSH settings skipped the read: %+v", result)
+		}
+		t.Setenv(read.SkipWhenEnvSet, "1")
+		if result := run(read); !result.Status.Success() {
+			t.Fatalf("explicit skip variable: %+v", result)
 		}
 	})
 	missing := filepath.Join(repo, "missing")
