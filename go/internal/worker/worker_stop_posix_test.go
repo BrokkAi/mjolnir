@@ -68,39 +68,62 @@ func TestAStopTreeTakesInEveryProcessOfItsMembersGroups(t *testing.T) {
 	later := slices.DeleteFunc(slices.Clone(table), func(entry processEntry) bool { return entry.pid == leader+1 })
 	later = append(later, entry(leader+13, 1, leader+1))
 	want = []uint32{leader, leader + 2, leader + 3, leader + 4, leader + 5, leader + 7, leader + 9, leader + 12, leader + 13}
-	if got := pids(tree.refreshed(later)); !slices.Equal(got, want) {
+	next := tree.refreshed(later)
+	if got := pids(next); !slices.Equal(got, want) {
 		t.Fatalf("refreshed members = %v, want %v", got, want)
+	}
+
+	// Every process recorded in the helper's group has exited and a live
+	// one is in it now: the group is still followed. A zombie left in a
+	// group does not keep it followed.
+	emptied := slices.DeleteFunc(slices.Clone(later), func(entry processEntry) bool { return entry.pgid == leader+1 })
+	zombie := entry(leader+15, 1, leader+1)
+	zombie.zombie = true
+	want = []uint32{leader, leader + 3, leader + 4, leader + 5, leader + 7, leader + 9, leader + 14}
+	if got := pids(next.refreshed(append(slices.Clone(emptied), entry(leader+14, 1, leader+1)))); !slices.Equal(got, want) {
+		t.Fatalf("members after the group's recorded members exited = %v, want %v", got, want)
+	}
+	want = []uint32{leader, leader + 3, leader + 4, leader + 5, leader + 7, leader + 9}
+	if got := pids(next.refreshed(append(slices.Clone(emptied), zombie))); !slices.Equal(got, want) {
+		t.Fatalf("members with only a zombie left in the group = %v, want %v", got, want)
 	}
 }
 
-const stopOrphanRootEnv = "MJ_TEST_STOP_ORPHAN_ROOT"
+const (
+	stopFixtureRootEnv   = "MJ_TEST_STOP_FIXTURE_ROOT"
+	stopFixtureScriptEnv = "MJ_TEST_STOP_FIXTURE_SCRIPT"
+)
 
-// stopOrphanWorker is the worker of TestAStopWaitsForAnOrphanInTheGroupOfAMember.
-// It holds the root, starts a helper in a group of its own, and that helper
-// leaves a process in its group that ignores TERM and whose parent has
-// exited. Only then does it write the record that names it, and waits to be
-// stopped.
-func stopOrphanWorker(t *testing.T, root string) {
+// stopFixture is the test binary run again as a worker: it holds root, starts
+// a helper script in a process group of its own, and once the script has
+// created "ready", writes the record that names it and waits to be stopped.
+// The script records the pids it starts in files of root.
+type stopFixture struct {
+	root    string
+	worker  *exec.Cmd
+	exited  chan struct{}
+	exitErr error
+	output  bytes.Buffer
+}
+
+// runStopFixtureWorker is whether this process is a fixture's worker; if so,
+// it has run as one.
+func runStopFixtureWorker(t *testing.T) bool {
+	root := os.Getenv(stopFixtureRootEnv)
+	if root == "" {
+		return false
+	}
 	owner, err := WorkerRootOwnerAcquire(root)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer owner.Release()
-	helper := exec.Command("/bin/sh", "-c",
-		`sh -c 'trap "" TERM; sleep 600 & echo $! > "$1"' orphan "$1/orphan" && : > "$1/orphaned" && exec sleep 600`,
-		"helper", root)
+	helper := exec.Command("/bin/sh", "-c", os.Getenv(stopFixtureScriptEnv), "helper", root)
 	helper.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	if err := helper.Start(); err != nil {
 		t.Fatal(err)
 	}
-	for deadline := time.Now().Add(30 * time.Second); ; time.Sleep(workerStopPollInterval) {
-		if _, err := os.Stat(filepath.Join(root, "orphaned")); err == nil {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatal("the helper did not leave its orphan")
-		}
-	}
+	stopFixtureAwait(t, filepath.Join(root, "ready"))
 	pid := uint32(os.Getpid())
 	birth, err := core.ProcessBirthIdentity(pid)
 	if err != nil {
@@ -114,86 +137,169 @@ func stopOrphanWorker(t *testing.T, root string) {
 		t.Fatal(err)
 	}
 	time.Sleep(10 * time.Minute)
+	return true
 }
 
-// The stop signals the group of a helper the worker started, and a process
-// in that group whose parent exited ignores TERM. The stop must not return
-// while that process runs.
-func TestAStopWaitsForAnOrphanInTheGroupOfAMember(t *testing.T) {
-	if root := os.Getenv(stopOrphanRootEnv); root != "" {
-		stopOrphanWorker(t, root)
-		return
+func stopFixtureAwait(t *testing.T, path string) {
+	t.Helper()
+	for deadline := time.Now().Add(30 * time.Second); ; time.Sleep(workerStopPollInterval) {
+		if _, err := os.Stat(path); err == nil {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("%s did not appear", path)
+		}
 	}
-	root := t.TempDir()
-	worker := exec.Command(os.Args[0], "-test.run=^"+t.Name()+"$")
-	worker.Env = append(os.Environ(), stopOrphanRootEnv+"="+root)
-	worker.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-	var output bytes.Buffer
-	worker.Stdout, worker.Stderr = &output, &output
-	if err := worker.Start(); err != nil {
+}
+
+// startStopFixture starts the calling test's binary as a fixture worker that
+// runs script, and returns once the worker is ready. Cleanup kills the
+// worker's group, the helper's group and every process the script recorded,
+// also when the worker never became ready.
+func startStopFixture(t *testing.T, script string) *stopFixture {
+	t.Helper()
+	f := &stopFixture{root: t.TempDir(), exited: make(chan struct{})}
+	f.worker = exec.Command(os.Args[0], "-test.run=^"+t.Name()+"$")
+	f.worker.Env = append(os.Environ(), stopFixtureRootEnv+"="+f.root, stopFixtureScriptEnv+"="+script)
+	f.worker.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	f.worker.Stdout, f.worker.Stderr = &f.output, &f.output
+	if err := f.worker.Start(); err != nil {
 		t.Fatal(err)
 	}
-	var exitErr error
-	exited := make(chan struct{})
 	go func() {
-		exitErr = worker.Wait()
-		close(exited)
+		f.exitErr = f.worker.Wait()
+		close(f.exited)
 	}()
 	t.Cleanup(func() {
-		_ = syscall.Kill(-worker.Process.Pid, syscall.SIGKILL)
-		<-exited
+		_ = syscall.Kill(-f.worker.Process.Pid, syscall.SIGKILL)
+		if helper, ok := f.recorded("helper"); ok {
+			_ = syscall.Kill(-int(helper), syscall.SIGKILL)
+		}
+		for _, name := range []string{"orphan", "late"} {
+			if pid, ok := f.recorded(name); ok {
+				_ = syscall.Kill(int(pid), syscall.SIGKILL)
+			}
+		}
+		<-f.exited
 	})
 	for deadline := time.Now().Add(30 * time.Second); ; time.Sleep(workerStopPollInterval) {
-		if _, err := os.Stat(filepath.Join(root, core.WorkerStartupFile)); err == nil {
-			break
+		if _, err := os.Stat(filepath.Join(f.root, core.WorkerStartupFile)); err == nil {
+			return f
 		}
 		select {
-		case <-exited:
-			t.Fatalf("the worker exited before it was ready: %v\n%s", exitErr, output.String())
+		case <-f.exited:
+			t.Fatalf("the worker exited before it was ready: %v\n%s", f.exitErr, f.output.String())
 		default:
 		}
 		if time.Now().After(deadline) {
 			t.Fatal("the worker did not become ready")
 		}
 	}
-	text, err := os.ReadFile(filepath.Join(root, "orphan"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	orphanPID, err := strconv.ParseUint(strings.TrimSpace(string(text)), 10, 32)
-	if err != nil {
-		t.Fatal(err)
-	}
-	orphan, found, err := processTableLookup(uint32(orphanPID))
-	if err != nil || !found {
-		t.Fatalf("look up the orphan %d: found %t, %v", orphanPID, found, err)
-	}
-	t.Cleanup(func() { _ = syscall.Kill(int(orphan.pid), syscall.SIGKILL) })
-	helper, found, err := processTableLookup(orphan.pgid)
-	if err != nil || !found {
-		t.Fatalf("look up the helper %d: found %t, %v", orphan.pgid, found, err)
-	}
-	t.Cleanup(func() { _ = syscall.Kill(-int(helper.pid), syscall.SIGKILL) })
-	// What the test is about: the helper descends from the worker and leads
-	// the orphan's group, and the orphan descends from neither.
-	if helper.ppid != uint32(worker.Process.Pid) || helper.pgid != helper.pid ||
-		orphan.ppid == helper.pid || orphan.ppid == uint32(worker.Process.Pid) || orphan.pgid == uint32(syscall.Getpgrp()) {
-		t.Fatalf("unexpected tree: worker %d, helper %+v, orphan %+v", worker.Process.Pid, helper, orphan)
-	}
+}
 
-	if err := stopWithin(root, 100*time.Millisecond, workerStopKillWait, workerStopRecordWait); err != nil {
-		t.Fatal(err)
+// recorded is the pid the script wrote to name, if it has.
+func (f *stopFixture) recorded(name string) (uint32, bool) {
+	text, err := os.ReadFile(filepath.Join(f.root, name))
+	if err != nil {
+		return 0, false
 	}
-	if now, found, err := processTableLookup(orphan.pid); err != nil || (found && now.isLiveInstanceOf(&orphan)) {
-		t.Fatalf("the stop returned while process %d, in the group of its member %d, still ran (lookup error %v)", orphan.pid, helper.pid, err)
+	pid, err := strconv.ParseUint(strings.TrimSpace(string(text)), 10, 32)
+	return uint32(pid), err == nil && pid > 1
+}
+
+// helper is the fixture's helper, checked to descend from the worker and
+// to lead its own group.
+func (f *stopFixture) helper(t *testing.T) processEntry {
+	t.Helper()
+	pid, ok := f.recorded("helper")
+	if !ok {
+		t.Fatal("the helper did not record its pid")
+	}
+	helper, found, err := processTableLookup(pid)
+	if err != nil || !found {
+		t.Fatalf("look up the helper %d: found %t, %v", pid, found, err)
+	}
+	if helper.ppid != uint32(f.worker.Process.Pid) || helper.pgid != helper.pid {
+		t.Fatalf("unexpected helper: worker %d, helper %+v", f.worker.Process.Pid, helper)
+	}
+	return helper
+}
+
+// stop stops the fixture's worker as `worker stop` does, with a short TERM
+// grace, and checks that the worker exited.
+func (f *stopFixture) stop(t *testing.T) {
+	t.Helper()
+	if err := stopWithin(f.root, 100*time.Millisecond, workerStopKillWait, workerStopRecordWait); err != nil {
+		t.Fatal(err)
 	}
 	select {
-	case <-exited:
+	case <-f.exited:
 		var exit *exec.ExitError
-		if !errors.As(exitErr, &exit) {
-			t.Fatalf("worker exit = %v", exitErr)
+		if !errors.As(f.exitErr, &exit) {
+			t.Fatalf("worker exit = %v", f.exitErr)
 		}
 	case <-time.After(10 * time.Second):
 		t.Fatal("the worker still runs after the stop")
+	}
+}
+
+// The stop signals the group of a helper the worker started, and a process
+// in that group whose parent exited ignores TERM. The stop must not return
+// while that process runs.
+func TestAStopWaitsForAnOrphanInTheGroupOfAMember(t *testing.T) {
+	if runStopFixtureWorker(t) {
+		return
+	}
+	f := startStopFixture(t, `echo $$ > "$1/helper"
+sh -c 'trap "" TERM; sleep 600 & echo $! > "$1"' orphan "$1/orphan"
+: > "$1/ready"
+exec sleep 600`)
+	helper := f.helper(t)
+	pid, ok := f.recorded("orphan")
+	if !ok {
+		t.Fatal("the helper did not record its orphan")
+	}
+	orphan, found, err := processTableLookup(pid)
+	if err != nil || !found {
+		t.Fatalf("look up the orphan %d: found %t, %v", pid, found, err)
+	}
+	// What the test is about: the orphan is in the helper's group and
+	// descends from neither the helper nor the worker.
+	if orphan.pgid != helper.pid || orphan.ppid == helper.pid || orphan.ppid == uint32(f.worker.Process.Pid) {
+		t.Fatalf("unexpected tree: worker %d, helper %+v, orphan %+v", f.worker.Process.Pid, helper, orphan)
+	}
+	f.stop(t)
+	if now, found, err := processTableLookup(orphan.pid); err != nil || (found && now.isLiveInstanceOf(&orphan)) {
+		t.Fatalf("the stop returned while process %d, in the group of its member %d, still ran (lookup error %v)", orphan.pid, helper.pid, err)
+	}
+}
+
+// A helper the worker started answers TERM by starting a process in its own
+// group that ignores TERM, and exits. That process did not exist when the
+// stop last looked, and every process it recorded is gone. The stop must not
+// return while it runs.
+func TestAStopWaitsForAProcessThatJoinedASignalledGroupLate(t *testing.T) {
+	if runStopFixtureWorker(t) {
+		return
+	}
+	f := startStopFixture(t, `root=$1
+echo $$ > "$root/helper"
+late() {
+	sh -c 'trap "" TERM; echo $$ > "$1/late.tmp" && mv "$1/late.tmp" "$1/late" && exec sleep 600' late "$root" &
+	while [ ! -e "$root/late" ]; do sleep 0.1; done
+	exit 0
+}
+trap late TERM
+sleep 600 &
+: > "$root/ready"
+wait`)
+	helper := f.helper(t)
+	f.stop(t)
+	pid, ok := f.recorded("late")
+	if !ok {
+		t.Fatal("the helper did not start its late process on TERM")
+	}
+	if now, found, err := processTableLookup(pid); err != nil || (found && !now.zombie && now.pgid == helper.pid) {
+		t.Fatalf("the stop returned while process %d, which joined the group of its member %d late, still ran (lookup error %v)", pid, helper.pid, err)
 	}
 }

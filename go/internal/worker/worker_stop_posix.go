@@ -93,6 +93,18 @@ func stopWithin(root string, termGrace, killWait, recordWait time.Duration) erro
 				return false, nil
 			}
 		}
+		// Every process the stop knew of is gone, but one can have joined a
+		// group the stop follows since it last looked. Look once more before
+		// calling the stop finished, and wait for what that finds.
+		table, err := processTableList()
+		if err != nil {
+			return false, fmt.Errorf("list processes: %w", err)
+		}
+		fresh := tree.refreshed(table)
+		if slices.ContainsFunc(fresh.members, func(member processEntry) bool { return !member.zombie }) {
+			*tree = fresh
+			return false, nil
+		}
 		return true, nil
 	}
 	wait := func(tree *stopTree, limit time.Duration) (bool, error) {
@@ -188,13 +200,16 @@ func stopTreeSnapshot(table []processEntry, leader uint32) stopTree {
 }
 
 // refreshed is the members of this tree that are still the same processes,
-// the leader's group when it leads one, and what stopTreeCollect reaches
-// from them now.
+// the leader's group when it leads one, every live process in a group this
+// tree follows, and what stopTreeCollect reaches from them now. A group
+// stays followed after every member recorded in it has exited; a zombie
+// alone does not keep it followed.
 func (t *stopTree) refreshed(table []processEntry) stopTree {
 	return stopTreeCollect(table, t.leader, t.leaderLeadsGroup, func(entry *processEntry) bool {
 		return slices.ContainsFunc(t.members, func(member processEntry) bool {
 			return entry.isLiveInstanceOf(&member)
-		}) || (t.leaderLeadsGroup && entry.pgid == t.leader)
+		}) || (t.leaderLeadsGroup && entry.pgid == t.leader) ||
+			(!entry.zombie && slices.Contains(t.groups, entry.pgid))
 	})
 }
 
