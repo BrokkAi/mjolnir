@@ -88,7 +88,7 @@ func TestResumeIgnoresSavedDirectoriesANitroSandboxNeverAttached(t *testing.T) {
 			if tc.retained {
 				want = observationRetained
 			}
-			if got := controller.observeResume(ctx, &session, "target", executor, false, false); got != want {
+			if got := controller.observeResume(ctx, &session, "target", executor, false); got != want {
 				t.Errorf("observed %v, want %v", got, want)
 			}
 		})

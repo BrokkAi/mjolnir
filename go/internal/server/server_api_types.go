@@ -987,6 +987,9 @@ func ApiSessionFromViewer(session *ViewerSession, localizer l10n.Localizer) ApiS
 // SpawnSubagentRequest is the body of a sub-agent spawn. Rust:
 // deny_unknown_fields.
 type SpawnSubagentRequest struct {
+	// RequestKey identifies one spawn across retries under this parent.
+	RequestKey *string `json:"request_key,omitempty" serde:"default"`
+
 	// NoGithubCredentials withholds credentials from this child; a parent's
 	// opt-out is always inherited.
 	NoGithubCredentials bool                   `json:"no_github_credentials,omitempty" serde:"default"`

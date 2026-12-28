@@ -882,23 +882,30 @@ func TestResumeMissingCheckoutWithoutUsableRecoveryCopy(t *testing.T) {
 	}
 	installIsolatedWriter(t)
 	history := mustMarshalManifest(t, &checkpoint.Manifest{HistoryOnly: true, Git: core.GitCaptureBorrowed{}})
+	const restore = "The attached directory is missing. Restore it at its original path"
+	const lost = "This session's checkout is missing and no recovery copy holds its files, so Resume cannot restore it. Its conversation is still readable; start a new session to continue its work."
 	for i, tc := range []struct {
-		name, manifest        string
-		missingArchive, final bool
+		name, manifest          string
+		missingArchive, managed bool
+		want                    string
 	}{
-		{"no copy", "", false, true},
-		{"history only", history, false, true},
-		{"invalid mirror", "{", false, false},
-		{"history and missing archive", history, true, false},
+		{name: "attached no copy", want: restore},
+		{name: "attached history only", manifest: history, want: restore},
+		{name: "managed no copy", managed: true, want: lost},
+		{name: "managed history only", manifest: history, managed: true, want: lost},
+		{name: "invalid mirror", manifest: "{"},
+		{name: "history and missing archive", manifest: history, missingArchive: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			id := strings.Repeat(string("1234"[i]), 32)
+			id := strings.Repeat(string("123456"[i]), 32)
 			session := store.CheckpointTestSession(id)
 			session.State = core.SessionStateError
 			session.TargetTemplateID = "ssh-bare"
 			session.Target = core.TargetLocatorSshBare{Host: "builder", Workspace: "/workers/" + id}
 			missingCheckout := "/missing-checkout"
-			session.ProjectDirectory = &missingCheckout
+			if !tc.managed {
+				session.ProjectDirectory = &missingCheckout
+			}
 			session.Checkpoint = nil
 			if tc.missingArchive {
 				session.Checkpoint = &core.CheckpointMetadata{
@@ -918,9 +925,9 @@ func TestResumeMissingCheckoutWithoutUsableRecoveryCopy(t *testing.T) {
 			check := func(what string, err error) {
 				t.Helper()
 				refusal, ok := core.RefusalOf(err)
-				if tc.final {
-					if !ok || !refusal.IsFinal() || refusal.Kind() != core.RefusalKindPrecondition || refusal.Message() != "This session's checkout is missing and no recovery copy holds its files, so Resume cannot restore it. Its conversation is still readable; start a new session to continue its work." {
-						t.Fatalf("%s: want final precondition refusal, got %T: %v", what, err, err)
+				if tc.want != "" {
+					if !ok || refusal.IsFinal() != tc.managed || refusal.Kind() != core.RefusalKindPrecondition || refusal.Message() != tc.want {
+						t.Fatalf("%s: want precondition %q (final=%t), got %T: %v", what, tc.want, tc.managed, err, err)
 					}
 				} else if ok || err == nil || !strings.Contains(err.Error(), "no recovery copy verifies") {
 					t.Fatalf("%s: want plain verification error, got %T: %v", what, err, err)

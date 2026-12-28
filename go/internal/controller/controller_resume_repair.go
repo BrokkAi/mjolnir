@@ -1431,11 +1431,9 @@ func pathHasParentDir(path string) bool {
 	return slices.Contains(parts, "..")
 }
 
-// missingCheckoutRestoreError is why a lost checkout cannot be restored from
-// selection, or nil when a recovery copy was selected. No copy, or only
-// history-only ones, decides that the files are gone: a final refusal. Any
-// other failure, such as a read error, does not, so it stays plain.
-func missingCheckoutRestoreError(selection *restoreSelection) error {
+// A missing attached directory can return even when no copy holds its files.
+// Verification errors still take precedence over either refusal.
+func (c *Controller) missingCheckoutRestoreError(sessionID string, selection *restoreSelection) error {
 	if _, none := selection.Source.(restoreSourceNone); !none {
 		return nil
 	}
@@ -1443,6 +1441,13 @@ func missingCheckoutRestoreError(selection *restoreSelection) error {
 		if !errors.Is(failure.err, errHistoryOnlyMirrorHasNoGit) {
 			return fmt.Errorf("no recovery copy verifies: %s", selection.Failures.text())
 		}
+	}
+	checkout, err := c.State.Checkout(sessionID)
+	if err != nil {
+		return err
+	}
+	if _, attached := checkout.(core.CheckoutAttached); attached {
+		return core.RefusalPreconditionf("The attached directory is missing. Restore it at its original path")
 	}
 	return checkoutUnrestorableRefusal()
 }
@@ -1475,7 +1480,7 @@ func (c *Controller) recoverMissingCheckout(ctx context.Context, sessionID strin
 	}
 	record := *current
 	source := selection.Source
-	if err := missingCheckoutRestoreError(selection); err != nil {
+	if err := c.missingCheckoutRestoreError(sessionID, selection); err != nil {
 		return core.MaterializedSession{}, err
 	}
 	// A container upgrade reaches here without Resume's check.
