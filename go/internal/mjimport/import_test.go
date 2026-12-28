@@ -2165,6 +2165,7 @@ func TestHistoryAdoptionPreservesCompactNativeTools(t *testing.T) {
 }
 
 func TestCodexCustomResultsInCompactAdoption(t *testing.T) {
+	ansiToken := "AKIA\\u001b[31m" + strings.Repeat("A", 8) + "\\u001b[1;31m" + strings.Repeat("A", 8) + "\\u001b[0m"
 	path := filepath.Join(t.TempDir(), "rollout.jsonl")
 	importTestWrite(t, path, fmt.Sprintf(`{"type":"session_meta","payload":{"id":"sample","history_mode":"paginated","cwd":%q}}
 {"type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"fix demo"}]}}
@@ -2173,7 +2174,9 @@ func TestCodexCustomResultsInCompactAdoption(t *testing.T) {
 {"type":"response_item","payload":{"type":"custom_tool_call","name":"apply_patch","call_id":"good","input":"*** Begin Patch\n*** Add File: a.go\n+new\n*** End Patch"}}
 {"type":"response_item","payload":{"type":"custom_tool_call_output","call_id":"good","output":[{"type":"input_text","text":"Success. Updated the following files:\nA a.go"}]}}
 {"type":"response_item","payload":{"type":"custom_tool_call_output","call_id":"missing","output":"Exit code: 1\nOutput:\norphan failure"}}
-`, t.TempDir()))
+{"type":"response_item","payload":{"type":"custom_tool_call","name":"apply_patch","call_id":"badansi","input":"*** Begin Patch\n*** Update File: demo.go\n@@\n-old\n+new\n*** End Patch"}}
+{"type":"response_item","payload":{"type":"custom_tool_call_output","call_id":"badansi","output":"apply_patch verification failed: bad token %s in demo.go"}}
+`, t.TempDir(), ansiToken))
 	imported, err := ReadCodexTranscript(path)
 	if err != nil {
 		t.Fatal(err)
@@ -2188,6 +2191,7 @@ func TestCodexCustomResultsInCompactAdoption(t *testing.T) {
 		{"failed", "apply_patch verification failed: could not find"},
 		{"completed", ""},
 		{"failed", "orphan failure"},
+		{"failed", "apply_patch verification failed: bad token [redacted:aws] in demo.go"},
 	}
 	if len(tools) != len(want) {
 		t.Fatalf("want one tool per result, got %d", len(tools))
@@ -2197,8 +2201,14 @@ func TestCodexCustomResultsInCompactAdoption(t *testing.T) {
 		if status, _ := body.Call.RawStatus(); status != expected.status || !core.TranscriptBodyDetailTrimmed(body) {
 			t.Errorf("row %d: expected compact %s call, got %+v", i, expected.status, body)
 		}
-		if text := transcript.TranscriptItemDrawnText(tools[i]); expected.diagnostic != "" && strings.Count(text, expected.diagnostic) != 1 {
-			t.Errorf("row %d: want %q once, got %q", i, expected.diagnostic, text)
+		if expected.diagnostic == "" {
+			continue
+		}
+		if body.Presentation == nil || body.Presentation.ErrorSnippet == nil || *body.Presentation.ErrorSnippet != expected.diagnostic {
+			t.Errorf("row %d: want retained failure %q, got %+v", i, expected.diagnostic, body.Presentation)
+		}
+		if text := transcript.TranscriptItemDrawnText(tools[i]); strings.Count(text, expected.diagnostic) != 1 || strings.Contains(text, "AKIA"+strings.Repeat("A", 16)) {
+			t.Errorf("row %d: want %q once without credentials, got %q", i, expected.diagnostic, text)
 		}
 	}
 }

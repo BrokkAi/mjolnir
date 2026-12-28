@@ -5293,29 +5293,39 @@ func TestProjectedEditFailureDrawnOnceThroughRetention(t *testing.T) {
 	const secret = "sk-abcdef012345678901234567890123"
 	const diagnostic = failure + " " + secret
 	redacted := core.RedactHistorySecrets(diagnostic)
-	for _, source := range []string{"content", "rawOutput.error", "empty content", "both", "already redacted content"} {
-		t.Run(source, func(t *testing.T) {
+	// Color escapes interrupt the token until terminal text is sanitized.
+	colored := strings.Replace(diagnostic, "abcdef", "abc\x1b[31mdef", 1) + "\x1b[0m"
+	for _, test := range []struct {
+		name     string
+		content  *string
+		rawError string
+	}{
+		{"content", new(diagnostic), ""},
+		{"rawOutput.error", nil, diagnostic},
+		{"empty content", new(""), diagnostic},
+		{"both", new(diagnostic), diagnostic},
+		{"already redacted content", new(redacted), diagnostic},
+		{"ANSI-split content", new(colored), ""},
+		{"ANSI-split rawOutput.error", nil, colored},
+		{"ANSI-split both", new(colored), colored},
+		{"ANSI-only first line", new("\x1b[31m\x1b[0m\n" + colored), ""},
+		{"decoded JSON content", new(string(transcriptTestJSON(map[string]string{"error": colored}))), ""},
+	} {
+		t.Run(test.name, func(t *testing.T) {
 			session := core.MaterializedSessionEmpty("session-1")
 			projectionApplyObservation(t, &session, projectionToolCall(schema.ToolCall{
 				ToolCallID: "patch", Title: "apply_patch", Kind: new(schema.ToolKindEdit),
 				Status: projectionStatus(schema.ToolCallStatusInProgress),
 			}))
 			update := schema.ToolCallUpdate{ToolCallID: "patch", Status: projectionStatus(schema.ToolCallStatusFailed)}
-			if source != "rawOutput.error" {
-				text := diagnostic
-				switch source {
-				case "empty content":
-					text = ""
-				case "already redacted content":
-					text = redacted
-				}
+			if test.content != nil {
 				update.Content = []schema.ToolCallContent{{
 					Kind:    schema.ToolCallContentKindContent,
-					Content: &schema.Content{Content: textBlock(text)},
+					Content: &schema.Content{Content: textBlock(*test.content)},
 				}}
 			}
-			if source != "content" {
-				update.RawOutput = transcriptTestJSON(map[string]string{"error": diagnostic})
+			if test.rawError != "" {
+				update.RawOutput = transcriptTestJSON(map[string]string{"error": test.rawError})
 			}
 			projectionApplyObservation(t, &session, projectionToolCallUpdate(update))
 			if len(session.Transcript) != 1 {
@@ -5345,6 +5355,7 @@ func TestProjectedEditFailureDrawnOnceThroughRetention(t *testing.T) {
 		{"distinct terminal", "applying patch " + secret, failure},
 		{"identical terminal", failure + "\n", failure},
 		{"multiline terminal", failure + "\nmore context", " "},
+		{"one-line raw error printed by terminal with stack", failure + "\nmore context\n at demo.go:42", failure},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			session := core.MaterializedSessionEmpty("session-1")

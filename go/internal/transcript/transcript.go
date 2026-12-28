@@ -113,9 +113,9 @@ func ToolErrorSnippet(output string) (string, bool) {
 				}
 				// Decoding restores escaped controls (ANSI, NUL) the
 				// raw output path sanitized before encoding them.
-				text = historySafeToolText(text)
+				text = core.SanitizeTerminalText(text)
 				if strings.TrimSpace(text) != "" {
-					return OneLine(text, toolErrorMessageMaxRunes), true
+					return OneLine(core.RedactHistorySecrets(text), toolErrorMessageMaxRunes), true
 				}
 			}
 			return OneLine(core.RedactHistorySecrets(trimmed), toolErrorJSONMaxRunes), true
@@ -124,6 +124,7 @@ func ToolErrorSnippet(output string) (string, bool) {
 		}
 	}
 	for _, line := range rustLines(output) {
+		line = core.SanitizeTerminalText(line)
 		if strings.TrimSpace(line) != "" {
 			return OneLine(core.RedactHistorySecrets(line), ToolErrorLineMaxRunes), true
 		}
@@ -225,7 +226,7 @@ func enrichSettledToolAt(body *core.TranscriptBody, createdAtMs, settledAtMs int
 	presentation.OutputIsError = &isError
 	snippetSource := output
 	if isError {
-		if diagnostic := explicitToolError(call.RawOutput); diagnostic != nil {
+		if diagnostic := ToolErrorDetail(call.RawOutput); diagnostic != nil && !core.VisibleTextBlank(*diagnostic) {
 			snippetSource = *diagnostic
 		}
 	}
@@ -2160,10 +2161,6 @@ func EnglishDetails(details []core.ToolDetail) []string {
 // ToolContentDetails is the readable detail of a tool call's content: its
 // text blocks and the output of the terminals it ran.
 func ToolContentDetails(content []acp.ToolCallContent, terminalOutputs []core.TerminalOutputRecord, rawOutput json.RawMessage, status core.ToolStatus) []core.ToolDetail {
-	return toolContentDetails(content, terminalOutputs, rawOutput, status, nil)
-}
-
-func toolContentDetails(content []acp.ToolCallContent, terminalOutputs []core.TerminalOutputRecord, rawOutput json.RawMessage, status core.ToolStatus, transformText func(string) string) []core.ToolDetail {
 	terminalFinished := func(record *core.TerminalOutputRecord) bool {
 		return !(status == core.ToolStatusPending || status == core.ToolStatusRunning) ||
 			record.ExitCode != nil || record.Signal != nil
@@ -2186,9 +2183,6 @@ func toolContentDetails(content []acp.ToolCallContent, terminalOutputs []core.Te
 		switch {
 		case item.Content != nil:
 			detail.Text, ok = core.ContentBlockText(&item.Content.Content)
-			if ok && transformText != nil {
-				detail.Text = transformText(detail.Text)
-			}
 		case item.Diff != nil:
 		// Kimi-style agents send a terminal reference and no textual copy
 		// of the output, so the record hel captured is the only thing a
@@ -2238,65 +2232,28 @@ func toolContentDetails(content []acp.ToolCallContent, terminalOutputs []core.Te
 	return details
 }
 
-func historySafeToolText(text string) string {
-	return core.SanitizeTerminalText(core.RedactHistorySecrets(text))
-}
-
-// Flat rows show terminals alongside the summary. Failed edits can also
-// report the reason for rejection in a text block alongside the diff.
+// Flat rows show the summary and terminal details. Use the same failure
+// snippet before and after retention, unless a terminal already shows it.
 func flatToolDetails(call *acp.ToolCall, terminals []core.TerminalOutputRecord, p *core.ToolCallPresentation) []core.ToolDetail {
+	content := slices.DeleteFunc(slices.Clone(call.Content), func(item acp.ToolCallContent) bool {
+		return item.Terminal == nil
+	})
 	status := toolCallStatus(call)
-	showFailure := status == acp.ToolCallStatusFailed || (p.OutputIsError != nil && *p.OutputIsError)
-	if showFailure {
-		// Match the privacy rule for retained error snippets.
-		_, protected := HistoryToolName(call)
-		showFailure = !protected
-	}
-	content := call.Content
-	if !showFailure || toolCallKind(call) != acp.ToolKindEdit {
-		content = slices.DeleteFunc(slices.Clone(content), func(item acp.ToolCallContent) bool {
-			return item.Terminal == nil
-		})
-	}
-	details := toolContentDetails(content, terminals, call.RawOutput, core.ToolStatusOf(status), historySafeToolText)
-	if !showFailure {
-		return details
-	}
-	diagnostic := explicitToolError(call.RawOutput)
-	fromSnippet := diagnostic == nil
-	if fromSnippet {
-		diagnostic = p.ErrorSnippet
-	} else {
-		diagnostic = new(historySafeToolText(*diagnostic))
-	}
-	if diagnostic == nil {
+	details := ToolContentDetails(content, terminals, call.RawOutput, core.ToolStatusOf(status))
+	failed := status == acp.ToolCallStatusFailed || (p.OutputIsError != nil && *p.OutputIsError)
+	if !failed || p.ErrorSnippet == nil {
 		return details
 	}
 	for _, detail := range details {
-		if strings.TrimSpace(detail.Text) == strings.TrimSpace(*diagnostic) {
+		source := detail.Text
+		if core.VisibleTextBlank(source) {
+			source = detail.English()
+		}
+		if snippet, ok := ToolErrorSnippet(source); ok && snippet == *p.ErrorSnippet {
 			return details
 		}
-		// Rejoined terminals can bring back the full text that produced
-		// a retained first-line snippet. Keep their exit words intact.
-		if fromSnippet {
-			source := detail.Text
-			if core.VisibleTextBlank(source) {
-				source = detail.English()
-			}
-			if snippet, ok := ToolErrorSnippet(source); ok && snippet == *diagnostic {
-				return details
-			}
-		}
 	}
-	return append(details, core.ToolDetail{Text: *diagnostic})
-}
-
-func explicitToolError(rawOutput json.RawMessage) *string {
-	diagnostic := ToolErrorDetail(rawOutput)
-	if diagnostic == nil || core.VisibleTextBlank(*diagnostic) {
-		return nil
-	}
-	return diagnostic
+	return append(details, core.ToolDetail{Text: *p.ErrorSnippet})
 }
 
 // ToolErrorDetail reads a textual diagnostic from an ACP provider-specific
