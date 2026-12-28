@@ -203,7 +203,8 @@ func TestAWindowsSessionGetsItsPrivateFilesAndProfileWithoutAPosixCommand(t *tes
 	root := fmt.Sprintf(`.local\share\hel\workers\%s`, windowsTestSession)
 	home := fmt.Sprintf(`.local\share\hel\profiles\%s`, windowsTestSession)
 	locator := windowsTestLocator()
-	if err := installWorkerOverWindowsSSHNamed(host.executor(), WindowsHost(&locator), root, root, home, launch, ownership, profile, core.WorkerRootLayouts(false).Settings); err != nil {
+	staged := StagedWorkerProfile{Launch: launch, Ownership: ownership, Profile: profile}
+	if err := InstallWorkerProfileFiles(host.executor(), &locator, windowsTestSession, root, home, staged, core.WorkerRootLayouts(false)); err != nil {
 		t.Fatal(err)
 	}
 	seen := host.seen

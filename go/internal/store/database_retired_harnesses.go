@@ -341,22 +341,25 @@ func retiredContainerAllocationsWith(connection Queryer, sessionID string) (*ret
 		if err != nil {
 			return nil, err
 		}
-		if placement, held := core.ContainerPlacementOf(target); held && target.OwnsContainer() {
-			// The placement tracks resizes. The worker lease retains its initial runtime.
-			raw, err := sqlRowText(row, 10)
-			if err != nil {
-				return nil, err
-			}
-			var environment EnvironmentPlacement
-			if err := json.Unmarshal([]byte(raw), &environment); err != nil {
-				slog.Warn("retired container placement is unreadable, counting size as unknown", "session_id", sessionID, "error", err)
-				containers = append(containers, core.ContainerCharge{ContainerPlacement: placement})
-				continue
-			}
-			// Leave ID empty so each unreclaimed environment counts independently.
-			containers = append(containers, core.ContainerChargeForSession(placement, &core.SessionRecord{
-				Target: target, TargetRuntime: environment.Runtime, ResourceAllocation: allocation,
-			}))
+		if !target.OwnsContainer() {
+			continue
+		}
+		// The placement tracks resizes. The worker lease retains its initial runtime.
+		raw, err := sqlRowText(row, 10)
+		if err != nil {
+			return nil, err
+		}
+		var environment EnvironmentPlacement
+		// Leave ID empty so each unreclaimed environment counts independently.
+		session := core.SessionRecord{Target: target}
+		if err := json.Unmarshal([]byte(raw), &environment); err != nil {
+			slog.Warn("retired container placement is unreadable, counting size as unknown", "session_id", sessionID, "error", err)
+		} else {
+			session.TargetRuntime = environment.Runtime
+			session.ResourceAllocation = allocation
+		}
+		if placement, held := core.SessionContainerPlacement(&session); held {
+			containers = append(containers, core.ContainerChargeForSession(placement, &session))
 		}
 	}
 	if err := rows.Err(); err != nil {

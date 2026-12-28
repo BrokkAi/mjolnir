@@ -194,23 +194,35 @@ const (
 func (r LifecycleFailureReason) Words() l10n.Message {
 	switch r {
 	case LifecycleFailureReasonWorkerContact:
-		return l10n.Msg("Suspension could not contact the worker. Resume the session to repair its runtime, then retry suspension.")
+		return l10n.Msg("Mjolnir could not contact the worker. Resume the session to repair its runtime, then try again.")
 	case LifecycleFailureReasonSuspendPending:
-		return l10n.Msg("Suspension could not finish observing the accepted work. Retry Suspend to continue.")
+		return l10n.Msg("Mjolnir could not finish observing the accepted work. Try again to continue.")
 	case LifecycleFailureReasonCheckpoint:
 		return l10n.Msg("The recovery checkpoint could not be saved; the existing environment was kept. Try again.")
 	case LifecycleFailureReasonRestartCheckpoint:
 		return l10n.Msg("Environment kept; Restart could not save its recovery checkpoint. Retry Restart.")
 	case LifecycleFailureReasonCleanup:
-		return l10n.Msg("Suspension could not finish removing its target. Retry suspension to finish cleanup; retained environments and recovery data were kept.")
+		return l10n.Msg("Mjolnir could not finish removing the session's target. Try again to finish cleanup; retained environments and recovery data were kept.")
 	case LifecycleFailureReasonRetainedMoveSource:
-		return l10n.Msg("Suspension interrupted Move before the destination was ready; the source workspace was kept. Resume the session to repair its runtime, then retry suspension.")
+		return l10n.Msg("The stop interrupted Move before the destination was ready; the source workspace was kept. Resume the session to repair its runtime, then try again.")
 	case LifecycleFailureReasonUnsealedMoveSource:
-		return l10n.Msg("Suspension could not establish a sealed Move checkpoint. %s Existing environments and recovery data were kept.", l10n.Msg(UnsealedMoveSourceRemedy))
+		return l10n.Msg("Mjolnir could not establish a sealed Move checkpoint. %s Existing environments and recovery data were kept.", UnsealedMoveSourceRemedy())
 	case LifecycleFailureReasonHarnessUnavailable:
-		return l10n.Msg("Suspension could not save the session without its harness, which failed to open; the environment was kept. Resume the session to retry its harness, or destroy it.")
+		return l10n.Msg("Mjolnir could not save the session without its harness, which failed to open; the environment was kept. Resume the session to retry its harness, or destroy it.")
 	}
 	return l10n.Msg("%s", fmt.Sprintf("LifecycleFailureReason(%d)", int(r)))
+}
+
+// These reasons named Suspension before #2874. Their keys stay in the
+// catalogs so stored words keep their translations.
+var _ = []l10n.Message{
+	l10n.Msg("Resume the session with `mj resume` using its current profile and target, then try again, or run `mj destroy --session <id>` to discard the session."),
+	l10n.Msg("Suspension could not contact the worker. Resume the session to repair its runtime, then retry suspension."),
+	l10n.Msg("Suspension could not finish observing the accepted work. Retry Suspend to continue."),
+	l10n.Msg("Suspension could not finish removing its target. Retry suspension to finish cleanup; retained environments and recovery data were kept."),
+	l10n.Msg("Suspension interrupted Move before the destination was ready; the source workspace was kept. Resume the session to repair its runtime, then retry suspension."),
+	l10n.Msg("Suspension could not establish a sealed Move checkpoint. %s Existing environments and recovery data were kept.", ""),
+	l10n.Msg("Suspension could not save the session without its harness, which failed to open; the environment was kept. Resume the session to retry its harness, or destroy it."),
 }
 
 // String is the reason in English: what a log and an error chain read.
@@ -221,7 +233,10 @@ func (r LifecycleFailureReason) Error() string { return r.String() }
 // UnsealedMoveSourceRemedy is how to proceed after
 // LifecycleFailureReasonUnsealedMoveSource, for the refusal and for the
 // suspend preflight that predicts it.
-const UnsealedMoveSourceRemedy = "Resume the session with `mj resume` using its current profile and target, then try again, or run `mj destroy --session <id>` to discard the session."
+func UnsealedMoveSourceRemedy() l10n.Message {
+	return l10n.Msg("Resume the session with `%s` using its current profile and target, then try again, or run `%s` to discard the session.",
+		core.MjCommand("resume"), core.MjCommand("destroy --session <id>"))
+}
 
 type RegisterSubagentRequest struct {
 	// Placement is a tentative local quota reservation. Only the writer of

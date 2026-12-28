@@ -921,15 +921,21 @@ export const useSessionStore = create<SessionState>((set, get) => ({
     return result;
   },
 
-  dismissLaunchFailure: id =>
-    set(state => {
-      if (state.dismissedLaunchFailureIds[id]) return state;
-      const dismissedLaunchFailureIds: Record<string, true> = {
-        ...state.dismissedLaunchFailureIds,
-        [id]: true,
-      };
-      return { dismissedLaunchFailureIds };
-    }),
+  dismissLaunchFailure: id => {
+    // The daemon owns the dismissal: once it accepts, later frames omit the failure for every
+    // client and `pruneDismissedFailures` drops the local id. The local id hides the alert while
+    // the request is in flight; a refusal removes it, so the alert returns and can be dismissed again.
+    if (get().dismissedLaunchFailureIds[id]) return;
+    set(state => ({ dismissedLaunchFailureIds: { ...state.dismissedLaunchFailureIds, [id]: true } }));
+    void get().dispatchAction({ action: 'dismiss-launch-failure', id }).catch(error => {
+      set(state => {
+        if (!state.dismissedLaunchFailureIds[id]) return state;
+        const { [id]: _failed, ...dismissedLaunchFailureIds } = state.dismissedLaunchFailureIds;
+        return { dismissedLaunchFailureIds };
+      });
+      useUiStore.getState().pushToast('error', tf('Could not dismiss launch failure: %s', error instanceof Error ? error.message : String(error)));
+    });
+  },
 
   noteDestroyRequested: id => {
     // An accepted destroy changes what the catalogs list; a 404 refreshes lists through

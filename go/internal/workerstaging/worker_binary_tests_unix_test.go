@@ -167,7 +167,7 @@ func TestInstallingAWorkerBinaryCreatesAMissingWorkerRoot(t *testing.T) {
 		directory := t.TempDir()
 		current := filepath.Join(directory, "current-worker")
 		writeStampedWorkerScript(t, current, fmt.Sprintf(
-			"#!/bin/sh\ncase \"$2\" in build-id) echo %s ;; esac\nexit 0\n", core.WorkerBuildID()))
+			"#!/bin/sh\ncase \"$2 $3\" in build-id*) echo %s ;; 'probe --startup-name') echo '{\"startup\":null,\"exit\":null,\"pids\":[]}' ;; esac\nexit 0\n", core.WorkerBuildID()))
 		targets.NewIsolatedTest(targets.TestName(testsModule, "TestInstallingAWorkerBinaryCreatesAMissingWorkerRoot")).
 			Env(child, "1").
 			Env("MJ_WORKER_BINARY", current).
@@ -212,7 +212,7 @@ func TestAClosePlanStagesTheControlWorkerItselfOnAFreshBareTarget(t *testing.T) 
 		directory := t.TempDir()
 		current := filepath.Join(directory, "current-worker")
 		writeStampedWorkerScript(t, current, fmt.Sprintf(
-			"#!/bin/sh\ncase \"$2\" in build-id) echo %s ;; esac\nexit 0\n", core.WorkerBuildID()))
+			"#!/bin/sh\ncase \"$2 $3\" in build-id*) echo %s ;; 'probe --startup-name') echo '{\"startup\":null,\"exit\":null,\"pids\":[]}' ;; esac\nexit 0\n", core.WorkerBuildID()))
 		targets.NewIsolatedTest(targets.TestName(testsModule, "TestAClosePlanStagesTheControlWorkerItselfOnAFreshBareTarget")).
 			IsolatedStore(directory).
 			Env("MJ_INSTANCE", "issue-816ca1d77-fresh-close").
@@ -314,7 +314,7 @@ func TestAControlWorkerInstallWaitsWithoutHoldingAdmissionAndACancelEndsIt(t *te
 		directory := t.TempDir()
 		current := filepath.Join(directory, "current-worker")
 		writeStampedWorkerScript(t, current, fmt.Sprintf(
-			"#!/bin/sh\ncase \"$2\" in build-id) echo %s ;; esac\nexit 0\n", core.WorkerBuildID()))
+			"#!/bin/sh\ncase \"$2 $3\" in build-id*) echo %s ;; 'probe --startup-name') echo '{\"startup\":null,\"exit\":null,\"pids\":[]}' ;; esac\nexit 0\n", core.WorkerBuildID()))
 		targets.NewIsolatedTest(targets.TestName(testsModule, "TestAControlWorkerInstallWaitsWithoutHoldingAdmissionAndACancelEndsIt")).
 			IsolatedStore(directory).
 			Env("MJ_INSTANCE", "issue-1573-control-admission").
@@ -576,7 +576,7 @@ func TestProbingAWorkerInstallsTheControlWorkerItself(t *testing.T) {
 		directory := t.TempDir()
 		current := filepath.Join(directory, "current-worker")
 		writeStampedWorkerScript(t, current, fmt.Sprintf(
-			"#!/bin/sh\ncase \"$2\" in build-id) echo %s ;; esac\nexit 0\n", core.WorkerBuildID()))
+			"#!/bin/sh\ncase \"$2 $3\" in build-id*) echo %s ;; 'probe --startup-name') echo '{\"startup\":null,\"exit\":null,\"pids\":[]}' ;; esac\nexit 0\n", core.WorkerBuildID()))
 		targets.NewIsolatedTest(targets.TestName(testsModule, "TestProbingAWorkerInstallsTheControlWorkerItself")).
 			IsolatedStore(directory).
 			Env("MJ_INSTANCE", "issue-816ca1d77-probe-stages").

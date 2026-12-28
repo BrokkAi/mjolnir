@@ -908,16 +908,10 @@ func TestInterruptedCloseTerminatedEc2(t *testing.T) {
 					recordWithArchive.Checkpoint = &unreadable
 					selectionWithArchive, readErr := selectRestoreSource(&recordWithArchive, &c.Config, restoreScopeFullRestore, nil)
 					requireNoError(t, readErr)
-					_, bothErr := selectionWithArchive.intoSource()
-					if bothErr == nil {
-						t.Fatal("unreadable archive with originless mirror: want an error, got nil")
+					if failures := selectionWithArchive.Failures; len(failures) != 2 || failures.historyOnlyOriginFailure() == nil {
+						t.Fatalf("want archive and missing-origin failures, got %s", failures.text())
 					}
-					if _, refused := core.RefusalOf(bothErr); refused {
-						t.Fatalf("unreadable archive with originless mirror: want a plain aggregate, got %T: %v", bothErr, bothErr)
-					}
-					if !strings.Contains(bothErr.Error(), unreadable.ArchivePath) || !strings.Contains(bothErr.Error(), errHistoryOnlyOrigin.Error()) {
-						t.Fatalf("unreadable archive with originless mirror: want both causes, got %v", bothErr)
-					}
+					requireVerificationRefusal(t, selectionWithArchive)
 				}
 			}
 			if name == "before-failure" || name == "mismatch" {
@@ -1048,5 +1042,51 @@ func TestTerminatedEc2LegacyBorrowerRetainsRuntimeOnStop(t *testing.T) {
 	requireNoError(t, err)
 	if _, ok := selected.Source.(restoreSourceMirror); !ok {
 		t.Fatalf("expected portable mirror after reload, got %T: %v", selected.Source, selected.Failures)
+	}
+}
+func TestSuspendParkedBorrowerAfterBothEnvironmentsReclaimed(t *testing.T) {
+	if !subagentParkInChild(t, parkInContainer) {
+		return
+	}
+	installIsolatedWriter(t)
+	owner := terminatedEc2ParkSession(t, core.SessionStateRunning)
+	const childID = "0123456789abcdef0123456789abcdef"
+	child := store.CheckpointTestSession(childID)
+	target := owner.Target.(core.TargetLocatorSshPodman)
+	target.BorrowedFrom = &owner.ID
+	child.Target, child.TargetRuntime, child.TargetTemplateID = target, owner.TargetRuntime, owner.TargetTemplateID
+	child.State = core.SessionStateParked
+	relation := failedSubagentRelation(child.ID)
+	relation.ParentSessionID = owner.ID
+	requireNoError(t, store.SaveSubagentSession(&child, &relation))
+	reclaim := func() {
+		env, err := store.SessionEnvironment(owner.ID)
+		requireNoError(t, err)
+		_, _, err = store.BeginEnvironmentRetirement(env.ID)
+		requireNoError(t, err)
+		requireNoError(t, store.FinishEnvironmentRetirement(env.ID))
+	}
+	reclaim()
+	moved := owner.Target.(core.TargetLocatorSshPodman)
+	moved.Host = "new-host"
+	owner.Target = moved
+	owner.State = core.SessionStateStopped
+	requireNoError(t, store.SaveSession(&owner))
+	reclaim()
+	requireNoError(t, store.SaveSuspensionIntentWithOrigins(&child, nil, nil, nil, false, nil, core.CloseKindSuspend))
+	c := loadedParkController(t)
+	manager, err := sessionruntime.SpawnSessionManager(t.Context())
+	requireNoError(t, err)
+	admission := store.SessionAdmission(childID)
+	executor := newWakeTarget(t)
+	deferred, err := c.SuspendSubagentControlledReserved(t.Context(), &admission, childID, executor, &manager.Control, nil, nil, core.CloseKindSuspend)
+	requireNoError(t, err)
+	stopped, err := store.ReadDurableSessionRecord(childID)
+	requireNoError(t, err)
+	if deferred || stopped == nil || stopped.State != core.SessionStateStopped || stopped.Target != nil {
+		t.Fatalf("deferred=%v, borrower=%+v", deferred, stopped)
+	}
+	if calls := executor.recordedPurposes(); len(calls) != 0 {
+		t.Fatalf("unexpected commands: %v", calls)
 	}
 }

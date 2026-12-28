@@ -98,7 +98,7 @@ func workspaceForNewSession(ctx context.Context, backend SubagentBackend, reques
 	case 1:
 		return workspaces[0].ID, nil
 	case 0:
-		return "", ApiFailureConflictf("this instance has no workspace yet. Create one with POST /api/v1/workspaces or `mj workspaces create NAME`, then name it in workspace_id")
+		return "", ApiFailureConflictf("this instance has no workspace yet. Create one with POST /api/v1/workspaces or `%s`, then name it in workspace_id", core.MjCommand("workspaces create NAME"))
 	}
 	return "", ApiFailureConflictf("this instance holds more than one workspace. Supply workspace_id")
 }
@@ -155,17 +155,12 @@ func closeWorkspace(ctx context.Context, state *serverState, r *http.Request) (*
 	if err != nil {
 		return nil, err
 	}
-	admission, err := state.upgradeGate.EnterUnlessDraining("workspace close")
-	if err != nil {
-		return nil, ApiFailureHandoff()
-	}
-	// CloseWorkspace owns the admission guard until the transaction finishes.
-	if _, err := runDetached(ctx, "workspace close", func(ctx context.Context) (unit, error) {
-		return unit{}, backend.CloseWorkspace(ctx, id, admission)
-	}); err != nil {
-		return nil, err
-	}
-	return StatusResponse(http.StatusNoContent), nil
+	return runAdmittedMutation(ctx, state, "workspace close", func(ctx context.Context) (*Response, error) {
+		if err := backend.CloseWorkspace(ctx, id); err != nil {
+			return nil, err
+		}
+		return StatusResponse(http.StatusNoContent), nil
+	})
 }
 
 // removeProject is `DELETE /api/v1/bundles/{bundle_id}`.

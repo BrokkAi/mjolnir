@@ -130,7 +130,7 @@ func TestWorkerPreparationOntoAFullForeignLanguageDiskIsRecorded(t *testing.T) {
 		return PrepareInstalledManagedHarness(executor, locator, host.Home, &launch, []byte("{}"))
 	}
 	seed := func(t *testing.T, executor core.CommandExecutor, host *targets.FullDiskHost, locator *core.TargetsTargetLocator) error {
-		return InstallMemorySeed(executor, locator, targets.FullDiskSession, profile(t), host.Home+"/memory")
+		return InstallMemorySeed(executor, locator, targets.FullDiskSession, profile(t), host.Home+"/memory", seedAttempt(1))
 	}
 	// Without hard links the shared worker is copied. The host's store
 	// already holds it.

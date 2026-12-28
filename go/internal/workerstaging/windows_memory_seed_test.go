@@ -238,15 +238,12 @@ func TestWindowsMemorySeedCrashKeepsSequenceAheadOfPublication(t *testing.T) {
 	}
 }
 
-func TestWindowsMemorySeedIgnoresTornSequenceRecord(t *testing.T) {
+func TestWindowsMemorySeedIgnoresLegacyLockWithTornRecord(t *testing.T) {
 	root := t.TempDir()
 	destination := filepath.Join(root, ".hel-memory-seed")
 	lock := filepath.Join(root, ".memory-seed.lock")
 	if err := os.WriteFile(lock, []byte(testMemorySeedBoot+" 5\n"+testMemorySeedBoot+" 6"), 0o600); err != nil {
 		t.Fatal(err)
-	}
-	if err := core.WindowsMemorySeed("stage", destination, testMemorySeedBoot, 4, bytes.NewReader(nil)); err == nil || !strings.Contains(err.Error(), "superseded") {
-		t.Fatalf("torn record lost the previous sequence: %v", err)
 	}
 	source := filepath.Join(root, "source")
 	if err := os.Mkdir(source, 0o700); err != nil {
@@ -256,13 +253,95 @@ func TestWindowsMemorySeedIgnoresTornSequenceRecord(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := core.WindowsMemorySeed("stage", destination, testMemorySeedBoot, 7, bytes.NewReader(stream)); err != nil {
+	if err := core.WindowsMemorySeed("stage", destination, testMemorySeedBoot, 4, bytes.NewReader(stream)); err != nil {
 		t.Fatal(err)
 	}
-	if err := core.WindowsMemorySeed("publish", destination, testMemorySeedBoot, 7, nil); err != nil {
+	if err := core.WindowsMemorySeed("publish", destination, testMemorySeedBoot, 4, nil); err != nil {
 		t.Fatal(err)
 	}
-	if err := core.WindowsMemorySeed("stage", destination, testMemorySeedBoot, 6, bytes.NewReader(stream)); err == nil || !strings.Contains(err.Error(), "superseded") {
-		t.Fatalf("new record after torn append did not persist: %v", err)
+	if err := core.WindowsMemorySeed("stage", destination, testMemorySeedBoot, 3, bytes.NewReader(stream)); err == nil || !strings.Contains(err.Error(), "superseded") {
+		t.Fatalf("new fence did not reject older sequence: %v", err)
+	}
+}
+
+func TestWindowsMemorySeedRejectsDelayedPublishAcrossBoots(t *testing.T) {
+	for _, phase := range []string{"after_stage", "after_publish"} {
+		t.Run(phase, func(t *testing.T) {
+			root := t.TempDir()
+			destination := filepath.Join(root, ".hel-memory-seed")
+			writeSeed := func(dir, content string) {
+				t.Helper()
+				if err := os.Mkdir(dir, 0o700); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(filepath.Join(dir, "MEMORY.md"), []byte(content), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			checkLive := func(want string) {
+				t.Helper()
+				got, err := os.ReadFile(filepath.Join(destination, "MEMORY.md"))
+				if err != nil || string(got) != want {
+					t.Errorf("live seed = %q, %v; want %q", got, err, want)
+				}
+			}
+
+			if err := os.WriteFile(filepath.Join(root, ".memory-seed.lock"), []byte("fedcba9876543210 41\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			writeSeed(destination, "original")
+			archive := func(content string) []byte {
+				t.Helper()
+				source := filepath.Join(root, content)
+				writeSeed(source, content)
+				stream, err := seedArchive(source)
+				if err != nil {
+					t.Fatal(err)
+				}
+				return stream
+			}
+			const oldBoot = "0000000000000001"
+			old := archive("stale")
+			if err := core.WindowsMemorySeed("stage", destination, oldBoot, 42, bytes.NewReader(old)); err != nil {
+				t.Fatal(err)
+			}
+			// Keep the complete stage out of reach of best-effort cleanup.
+			stale := filepath.Join(root, ".memory-seed-stage-"+oldBoot+"-42-1")
+			saved := filepath.Join(root, "saved")
+			if err := os.Rename(stale, saved); err != nil {
+				t.Fatal(err)
+			}
+			if err := core.WindowsMemorySeed("stage", destination, testMemorySeedBoot, 1, bytes.NewReader(archive("new"))); err != nil {
+				t.Fatal(err)
+			}
+			publishNew := func() {
+				t.Helper()
+				if err := core.WindowsMemorySeed("publish", destination, testMemorySeedBoot, 1, nil); err != nil {
+					t.Fatalf("new daemon could not publish staged seed: %v", err)
+				}
+				checkLive("new")
+			}
+			if phase == "after_publish" {
+				publishNew()
+			}
+			if err := os.Rename(saved, stale); err != nil {
+				t.Fatal(err)
+			}
+			if err := core.WindowsMemorySeed("publish", destination, oldBoot, 42, nil); err == nil || !strings.Contains(err.Error(), "superseded") {
+				t.Errorf("delayed publish should be superseded: %v", err)
+			}
+			if err := core.WindowsMemorySeed("stage", destination, oldBoot, 43, bytes.NewReader(old)); err == nil || !strings.Contains(err.Error(), "superseded") {
+				t.Errorf("delayed stage should be superseded: %v", err)
+			}
+			if err := core.WindowsMemorySeed("discard", destination, oldBoot, 42, nil); err != nil {
+				t.Fatal(err)
+			}
+			if phase == "after_stage" {
+				checkLive("original")
+				publishNew()
+			} else {
+				checkLive("new")
+			}
+		})
 	}
 }

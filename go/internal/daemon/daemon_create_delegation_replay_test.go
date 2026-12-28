@@ -92,7 +92,7 @@ func TestProviderSelectionForReviewerMoveKeepsHarness(t *testing.T) {
 	backend := NewApiBackend(runtime.sessionManager.Client(), noSessionStates, delegationExports{runtime})
 	backend = backend.WithProfileCatalog(catalog)
 	runtime.installReportBackend(&backend)
-	candidates, err := backend.SessionProfileCandidates(t.Context(), server.CandidateHost{}, nil)
+	candidates, err := backend.SessionProfileCandidates(t.Context(), server.CandidateHost{}, server.SessionProfileFilter{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -696,7 +696,7 @@ func TestMuseWorkspaceSelection(t *testing.T) {
 				req.Provider = provider
 			}
 			host := server.NewSessionHost(req.TargetTemplateID, req.BundleID, req.ProjectDirectory, req.AdditionalMounts, req.NoGithubCredentials)
-			pool, err := backend.SessionProfileCandidates(t.Context(), host, nil)
+			pool, err := backend.SessionProfileCandidates(t.Context(), host, server.SessionProfileFilter{})
 			if err != nil || len(pool.Offered) != 1 || pool.Offered[0].ProfileID != "muse-native" || len(pool.Unavailable) != 1 || pool.Unavailable[0].ProfileID != "muse" {
 				t.Fatalf("pool = %+v, %v", pool, err)
 			}
@@ -728,7 +728,7 @@ func TestMuseWorkspaceSelection(t *testing.T) {
 		server.NewSessionHost("podman", "single", nil, nil, false),
 		server.NewSessionHost("nitro", "single", nil, session.AdditionalMounts, false),
 	} {
-		pool, err := backend.SessionProfileCandidates(t.Context(), host, []core.HarnessKind{core.HarnessKindMuse})
+		pool, err := backend.SessionProfileCandidates(t.Context(), host, server.SessionProfileFilter{Harnesses: []core.HarnessKind{core.HarnessKindMuse}})
 		if err != nil || len(pool.Offered) != 1 || pool.Offered[0].ProfileID != acp {
 			t.Fatalf("one root %+v = %+v, %v", host, pool, err)
 		}
@@ -1091,7 +1091,7 @@ func TestWindowsTargetSelectionLeavesOutHarnessesWithoutALaunch(t *testing.T) {
 
 	offered := func(t *testing.T, host server.CandidateHost) []string {
 		t.Helper()
-		pool, err := backend.SessionProfileCandidates(t.Context(), host, nil)
+		pool, err := backend.SessionProfileCandidates(t.Context(), host, server.SessionProfileFilter{})
 		if err != nil {
 			t.Fatalf("pool for %+v: %v", host, err)
 		}
@@ -1269,6 +1269,9 @@ func TestMoveDrawIsCheckedWhereTheMoveLaunches(t *testing.T) {
 	config := core.DefaultConfig()
 	config.Profiles = map[string]core.HarnessProfile{"codex-windows": windowsOnly, "codex-proxy": proxy}
 	config.Profiles["second"] = second
+	disabled := core.NewHarnessProfile(core.HarnessKindCodex, filepath.Join(root, "disabled"))
+	disabled.Enabled = false
+	config.Profiles["disabled"] = disabled
 	config.Targets["second"] = container(map[string]string{"SECOND_KEY": "key"})
 	config.Targets["win"] = core.TargetTemplateSshBare{SSH: core.SshConnection{Host: "win", Os: core.SshHostOsWindows}, WorkspacePrefix: ".local/share/hel/workspaces", Permissions: core.PermissionModeGuardian}
 	config.Profiles["dsh"] = core.NewHarnessProfile(core.HarnessKindDsh, filepath.Join(root, "dsh"))
@@ -1341,7 +1344,17 @@ func TestMoveDrawIsCheckedWhereTheMoveLaunches(t *testing.T) {
 	}
 	both := map[string]string{"MY_KEY": "key", "SECOND_KEY": "key"}
 	lost, alternate, keyless := resize("lost-key", "box", both), resize("alternate", "second", both), resize("keyless-runtime", "second", map[string]string{"SECOND_KEY": "key"})
-	for _, session := range []*core.SessionRecord{&lost, &alternate, &keyless, &oldWindows, &onWindows, &running, &stopped, &turnedOff, &recordedKey, &templateKey} {
+	// An earlier unconfirmed update requires replacement. A fresh resize
+	// needs neither a replacement probe nor a new login.
+	alternate.TargetRuntime.ContainerSettings.UnconfirmedResize = &size
+	keyless.TargetRuntime.ContainerSettings.UnconfirmedResize = &size
+	live := resize("resize-keyless", "second", map[string]string{"SECOND_KEY": "key"})
+	// The launch-time variable is no longer available to the daemon.
+	t.Setenv("RESIZE_LAUNCH_KEY", "")
+	live.TargetRuntime.EnvironmentReferences = map[string]core.EnvironmentValue{"MY_KEY": core.EnvironmentValueFromEnv{Value: "RESIZE_LAUNCH_KEY"}}
+	ineligible := resize("resize-disabled", "second", both)
+	ineligible.LastProfile = "disabled"
+	for _, session := range []*core.SessionRecord{&live, &ineligible, &lost, &alternate, &keyless, &oldWindows, &onWindows, &running, &stopped, &turnedOff, &recordedKey, &templateKey} {
 		if err := store.SaveSession(session); err != nil {
 			t.Fatal(err)
 		}
@@ -1395,6 +1408,10 @@ esac
 			// The current account has no quota headroom.
 			exhausted bool
 		}{
+			{"live resize without a login", &live, "codex-proxy", "no replacement probe", "codex-proxy", "", false, false},
+			{"pinned live resize", &live, "codex-proxy", "no replacement probe", "codex-proxy", "", true, false},
+			{"live resize with wrong provider", &live, "dsh", "no replacement probe", "", "does not belong to the selected provider", true, false},
+			{"live resize with disabled account", &ineligible, "disabled", "no replacement probe", "", "not eligible for this Move", true, false},
 			{"lost key", &lost, "codex-proxy", "", "codex-proxy", "", false, false},
 			{"another account", &alternate, "codex-proxy", "", "codex-proxy", "", false, false},
 			{"another provider", &alternate, "dsh", "", "", "", false, false},
@@ -1425,7 +1442,7 @@ esac
 				}
 				got, err := runtime.SelectProviderProfile(t.Context(), request)
 				switch {
-				case tc.provider == "dsh":
+				case tc.provider == "dsh" && !tc.pinned:
 					refusal, _ := core.RefusalOf(err)
 					if code, _ := refusal.Code(); code != "container-settings-with-profile-move" {
 						t.Fatalf("got %q, %v (code %q)", got, err, code)

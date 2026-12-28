@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -386,7 +387,7 @@ func TestEc2ReplacementOnlyRefusesNewCreateIntents(t *testing.T) {
 	refused(err)
 	_, _, err = register("standalone", "own", true)
 	refused(err)
-	_, err = BeginFailedLaunchRetry(retry, op)
+	_, err = BeginFailedLaunchRetry(retry, op, "")
 	refused(err)
 	if step, err := LoadStartupDelivery(delivery.CommandID); err != nil || step == nil || step.Phase != "failed" {
 		t.Fatalf("retry group changed %v %v", step, err)
@@ -415,4 +416,258 @@ func TestEc2ReplacementOnlyRefusesNewCreateIntents(t *testing.T) {
 		t.Fatalf("abort %v %v", ok, err)
 	}
 	delegationMust(t, SaveNewSession(&top, nil, nil, false))
+}
+
+func failedRemoteLaunch(id string) core.SessionRecord {
+	record := session(id, "project")
+	record.State = core.SessionStateError
+	record.Target, record.NativeSessionID, record.Checkpoint = nil, nil, nil
+	record.TargetTemplateID = "remote"
+	runtime := core.TargetRuntimeSettingsFromTemplate(core.TargetTemplateSshPodman{SSH: core.SshConnection{Host: "builder"}})
+	runtime.MachineFingerprint = "old-machine"
+	record.TargetRuntime = &runtime
+	return record
+}
+
+func TestFailedLaunchRetryRequiresSettledCleanup(t *testing.T) {
+	if !delegationIsolated(t, "MJ_TEST_RETRY_CLEANUP", "retry-cleanup", t.Name()) {
+		return
+	}
+	writer := InstallIsolatedTestWriter()
+	defer writer.Shutdown()
+	for id, fingerprint := range map[string]string{"published": "new-machine", "reserved": ""} {
+		t.Run(id, func(t *testing.T) {
+			record := failedRemoteLaunch(id)
+			record.State = core.SessionStateStartupCleanup
+			if id == "published" {
+				record.Target = core.TargetLocatorSshPodman{Host: "builder", ContainerID: "old-container", WorkspaceStorage: core.PodmanWorkspaceLocatorContainerLayer{}}
+			}
+			delegationMust(t, SaveSession(&record))
+			before, err := ReadFailedLaunchRecord(id)
+			delegationMust(t, err)
+			if before == nil || before.State != core.SessionStateStartupCleanup || !reflect.DeepEqual(before.Target, record.Target) || before.TargetRuntime == nil || before.TargetRuntime.MachineFingerprint != "old-machine" {
+				t.Fatalf("pending cleanup must be eligible for preflight: %+v", before)
+			}
+			env, err := SessionEnvironment(id)
+			delegationMust(t, err)
+			if env == nil || env.Phase != EnvironmentPhaseActive || env.Placement.Runtime == nil || env.Placement.Runtime.MachineFingerprint != "old-machine" {
+				t.Fatalf("missing old reservation: %+v", env)
+			}
+
+			// The writer must check durable state even if the caller saw settled cleanup.
+			expected := *before
+			expected.State, expected.Target = core.SessionStateError, nil
+			for _, snapshot := range []core.SessionRecord{*before, expected} {
+				op, err := BeginFailedLaunchRetry(snapshot, "", fingerprint)
+				delegationMust(t, err)
+				if op != nil {
+					t.Errorf("accepted retry during cleanup with caller state %v: %s", snapshot.State, *op)
+					break
+				}
+			}
+			after, err := ReadDurableSessionRecord(id)
+			delegationMust(t, err)
+			if !reflect.DeepEqual(before, after) {
+				t.Errorf("retry changed pending cleanup: %+v", after)
+			}
+			retained, err := SessionEnvironment(id)
+			delegationMust(t, err)
+			if !reflect.DeepEqual(env, retained) {
+				t.Errorf("retry changed old environment: %+v", retained)
+			}
+			intents, err := LoadSessionCreateIntents()
+			delegationMust(t, err)
+			if len(intents) != 0 {
+				t.Errorf("unexpected create intents: %+v", intents)
+			}
+		})
+	}
+}
+
+func TestFailedLaunchRetryReplacesAdmittedMachine(t *testing.T) {
+	if !delegationIsolated(t, "MJ_TEST_RETRY_MACHINE", "retry-machine", t.Name()) {
+		return
+	}
+	writer := InstallIsolatedTestWriter()
+	defer writer.Shutdown()
+	for id, fingerprint := range map[string]string{"changed": "new-machine", "unknown": ""} {
+		record := failedRemoteLaunch(id)
+		delegationMust(t, SaveSession(&record))
+		failed, err := ReadFailedLaunchRecord(id)
+		delegationMust(t, err)
+		if failed == nil || failed.State != core.SessionStateError || failed.Target != nil || failed.TargetRuntime == nil {
+			t.Fatalf("%s missing settled launch", id)
+		}
+		op, err := BeginFailedLaunchRetry(*failed, "", fingerprint)
+		delegationMust(t, err)
+		if op == nil {
+			t.Fatal("retry was not accepted")
+		}
+		saved, err := ReadDurableSessionRecord(id)
+		delegationMust(t, err)
+		if saved == nil || saved.State != core.SessionStateProvisioning || saved.Target != nil || saved.TargetRuntime == nil || saved.TargetRuntime.MachineFingerprint != fingerprint {
+			t.Fatalf("retry %s did not persist fingerprint %q", id, fingerprint)
+		}
+		intents, err := LoadSessionCreateIntents()
+		delegationMust(t, err)
+		if !slices.Contains(intents, SessionCreateIntent{SessionID: id, OperationID: *op}) {
+			t.Fatalf("missing retry intent for %s in %+v", id, intents)
+		}
+		if failed.TargetRuntime.MachineFingerprint != "old-machine" {
+			t.Fatal("retry modified the original settings")
+		}
+	}
+}
+
+func expectDestroyRefusal(t *testing.T, err error) {
+	t.Helper()
+	r, ok := core.RefusalOf(err)
+	if !ok || !r.IsFinal() || !strings.Contains(r.Message(), "being destroyed") {
+		t.Fatalf("expected destroy refusal, got %v", err)
+	}
+}
+
+func expectTerminatedRefusal(t *testing.T, err error) {
+	t.Helper()
+	if r, ok := core.RefusalOf(err); !ok || !r.IsFinal() || !strings.Contains(r.Message(), "terminated or replaced") {
+		t.Fatalf("expected termination refusal, got %v", err)
+	}
+}
+
+func ec2ProvisioningSession(id string) core.SessionRecord {
+	identity := filepath.Join(core.Ec2RecordsDir(), id, "id_ed25519")
+	runtime := core.TargetRuntimeSettingsFromTemplate(core.TargetTemplateSshBare{SSH: core.SshConnection{Host: "host", IdentityFile: &identity}})
+	s := session(id, "project")
+	s.State = core.SessionStateProvisioning
+	s.Target, s.NativeSessionID, s.Checkpoint = nil, nil, nil
+	s.TargetTemplateID, s.TargetRuntime = "spot", &runtime
+	s.AdditionalMounts = nil
+	return s
+}
+
+func TestEc2DestroyAdmission(t *testing.T) {
+	if !delegationIsolated(t, "MJ_TEST_EC2_DESTROY", "ec2-destroy", t.Name()) {
+		return
+	}
+	writer := InstallIsolatedTestWriter()
+	defer writer.Shutdown()
+	for _, kind := range []string{"create", "resume", "retry"} {
+		t.Run(kind, func(t *testing.T) {
+			s := ec2ProvisioningSession(kind)
+			prepare := func(id string) core.SessionRecord {
+				rec := s
+				rec.ID = id
+				if kind == "create" {
+					return rec
+				}
+				old := rec
+				old.TargetRuntime = nil
+				old.State = core.SessionStateStopped
+				if kind == "retry" {
+					old.State = core.SessionStateError
+				}
+				dtOK(t, SaveSession(&old))
+				if kind == "retry" {
+					delivery := startupTestDelivery(id+"-start", new(id+"-group"))
+					delivery.SessionID = id
+					_, err := EnqueueStartupDeliveries([]StartupDelivery{delivery})
+					dtOK(t, err)
+					dtOK(t, SetStartupDeliveryPhase(delivery.CommandID, "failed", new("launch failed")))
+				}
+				return rec
+			}
+			launch := func(rec core.SessionRecord) error {
+				switch kind {
+				case "resume":
+					return AcceptResumedSession(&rec, &SessionResumeOptions{})
+				case "retry":
+					_, err := BeginFailedLaunchRetry(rec, core.Ec2RuntimeOperation(rec.TargetRuntime), "")
+					return err
+				default:
+					_, err := SaveNewSessionWithPreferences(&rec, nil, NewSessionPreferences{})
+					return err
+				}
+			}
+			dtOK(t, launch(prepare(s.ID)))
+			got, err := ClaimEc2Destroy(kind, nil, "spot", false)
+			dtOK(t, err)
+			if len(got) != 1 || got[0].SessionID != s.ID || got[0].State != core.SessionStateProvisioning {
+				t.Fatalf("blockers %+v", got)
+			}
+			dtOK(t, Ec2LaunchBlockedRefusal(kind, "spot"))
+			_, err = ClaimEc2Destroy(kind, nil, "spot", true)
+			dtOK(t, err)
+			blocked := prepare(kind + "-blocked")
+			expectDestroyRefusal(t, launch(blocked))
+			for _, operation := range []string{kind, kind + "-direct"} {
+				dtOK(t, RecordEc2Termination(Ec2TerminatedOperationRecord{Operation: operation, TargetName: "spot"}))
+				blocked.TargetRuntime = ec2ProvisioningSession(operation).TargetRuntime
+				expectTerminatedRefusal(t, Ec2PlacementRefusal(operation, "spot"))
+				expectTerminatedRefusal(t, launch(blocked))
+			}
+			blocked.TargetRuntime = ec2ProvisioningSession(kind + "-new").TargetRuntime
+			dtOK(t, launch(blocked))
+		})
+	}
+	parent := ec2ProvisioningSession("parent")
+	parent.Target = core.TargetLocatorSshBare{Host: "host", Workspace: "/srv/parent"}
+	parent.State = core.SessionStateRunning
+	dtOK(t, SaveSession(&parent))
+	_, err := ClaimEc2Destroy(parent.ID, nil, "spot", true)
+	dtOK(t, err)
+	child := ec2ProvisioningSession("child")
+	child.TargetRuntime = nil
+	relation := testSubagent(parent.ID, child.ID)
+	expectDestroyRefusal(t, SaveSubagentSession(&child, &relation))
+	adopted := parent
+	adopted.ID = "adopted"
+	adopted.State = core.SessionStateDisconnected
+	adopted.Target = core.TargetLocatorSshBare{Host: "host", Workspace: "/srv/adopted"}
+	adopt := func() error {
+		accepted := dtMust(EnqueueAdoptedSession(t.Context(), adopted, nil, nil, adopted.UpdatedAt, struct{}{}))
+		return dtMust(accepted.Finish()).Err
+	}
+	expectDestroyRefusal(t, adopt())
+	for _, operation := range []string{parent.ID, "adopt-direct"} {
+		dtOK(t, RecordEc2Termination(Ec2TerminatedOperationRecord{Operation: operation, TargetName: "spot"}))
+		adopted.TargetRuntime = ec2ProvisioningSession(operation).TargetRuntime
+		expectTerminatedRefusal(t, adopt())
+	}
+	adopted.TargetRuntime = ec2ProvisioningSession("adopt-new").TargetRuntime
+	dtOK(t, adopt())
+	env := dtMust(SessionEnvironment(parent.ID))
+	parent.State, parent.Target = core.SessionStateProvisioning, nil
+	dtOK(t, RestoreResumedSession(&parent, env.ID))
+	move := moveTestOperation(&parent)
+	move.Phase = core.MovePhaseCancelled
+	dtOK(t, SaveMoveOperation(&move))
+	dtOK(t, SettleSupersededMoveSource(&parent, nil, move.OperationID, false))
+}
+
+// Independent connections model the CLI and daemon racing at BEGIN IMMEDIATE.
+func TestEc2DestroyConcurrentResume(t *testing.T) {
+	t.Setenv("MJ_DATA_DIR", t.TempDir())
+	s := ec2ProvisioningSession("resume")
+	old := s
+	old.State = core.SessionStateStopped
+	old.TargetRuntime = nil
+	writer := InstallIsolatedTestWriter()
+	defer writer.Shutdown()
+	dtOK(t, SaveSession(&old))
+	cli := dtMust(open(DatabasePath()))
+	defer cli.Close()
+	resumed := make(chan error, 1)
+	go func() { resumed <- AcceptResumedSession(&s, &SessionResumeOptions{}) }()
+	blocking, err := claimEc2DestroyWith(cli, s.ID, nil, "spot", false)
+	resumeErr := <-resumed
+	dtOK(t, err)
+	if len(blocking) == 0 {
+		expectDestroyRefusal(t, resumeErr)
+		return
+	}
+	dtOK(t, resumeErr)
+	if len(blocking) != 1 || blocking[0].SessionID != s.ID {
+		t.Fatalf("blockers %+v", blocking)
+	}
+	dtOK(t, Ec2LaunchBlockedRefusal(s.ID, "spot"))
 }

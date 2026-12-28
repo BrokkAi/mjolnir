@@ -651,10 +651,23 @@ func TestResumeGithubTokenFailure(t *testing.T) {
 	session.Checkpoint = &archive
 	c := preflightController(config, session)
 	requireNoError(t, store.SaveState(&c.State))
+	accepted := false
 	err := store.WorkerTestScopeAsync(t.Context(), session.ID, func(ctx context.Context) error {
-		_, err := c.ResumeSessionControlled(ctx, session.ID, "codex", "docker", store.SessionResumeOptions{}, &tokenPlacementExecutor{})
+		options := store.SessionResumeOptions{MachineFingerprint: strings.Repeat("a", 64)}
+		_, err := c.ResumeSessionControlledWithRepositoryPreflightAndAdmission(ctx, session.ID, "codex", "docker", options, nil, &tokenPlacementExecutor{}, func() {
+			accepted = true
+			record, err := store.LoadSessionRecord(session.ID)
+			if err != nil {
+				t.Errorf("load accepted session: %v", err)
+			} else if record == nil || record.TargetRuntime == nil || record.TargetRuntime.MachineFingerprint != options.MachineFingerprint {
+				t.Error("accepted SSH placement lost its admitted machine fingerprint")
+			}
+		})
 		return err
 	})
+	if !accepted {
+		t.Fatalf("resume failed before acceptance: %v", err)
+	}
 	if err == nil || !strings.Contains(alternateErrorText(err), "resolve GitHub credentials for session: read [github] session_token_path") {
 		t.Fatalf("resume error = %v", err)
 	}

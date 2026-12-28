@@ -910,6 +910,7 @@ func TestStandaloneOrchestratorRefusesAProjectRemovedBeforeItIsRecorded(t *testi
 	installIsolatedWriter(t)
 	dir := t.TempDir()
 	config := registrationConfig()
+	config.Targets["remote"] = core.TargetTemplateSshPodman{SSH: core.SshConnection{Host: "builder"}, ContainerTemplate: containerTarget("image", core.ImagePullPolicyAuto)}
 	config.Profiles["codex"] = loggedInCodexProfile(t, dir)
 	parent := store.CheckpointTestSession("parent")
 	parent.BundleID = "parent-project"
@@ -928,13 +929,20 @@ func TestStandaloneOrchestratorRefusesAProjectRemovedBeforeItIsRecorded(t *testi
 	if !shown {
 		t.Fatal("missing project")
 	}
-	placement := OrchestratorPlacement{TargetID: "podman", BundleID: "project", Bundle: &bundle, Project: &project}
+	placement := OrchestratorPlacement{TargetID: "remote", MachineFingerprint: "child-machine", BundleID: "project", Bundle: &bundle, Project: &project}
 	registerChild := func(task string) error {
-		_, _, err := c.registerSubagentInner(sessiontypes.RegisterSubagentRequest{
+		relation, _, err := c.registerSubagentInner(sessiontypes.RegisterSubagentRequest{
 			ParentSessionID: parent.ID, TaskName: task, ProfileID: "codex", WorkingDirectory: dir,
 			InitialPrompt: "do work", RequestKey: "req-" + task,
 			Kind: core.SubagentKindWorker, Orchestrator: true, Category: "orchestrator",
 		}, &placement, nil)
+		if err == nil {
+			child, readErr := store.ReadDurableSessionRecord(relation.ChildSessionID)
+			requireNoError(t, readErr)
+			if child == nil || child.TargetRuntime == nil || child.TargetRuntime.MachineFingerprint != placement.MachineFingerprint {
+				t.Fatal("orchestrator lost its admitted machine")
+			}
+		}
 		return err
 	}
 	_, err = RemoveBundle("project")

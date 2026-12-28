@@ -522,10 +522,16 @@ que se clona, la rama, los commits sin push, los archivos sin commit que se
 copian y si la copia de trabajo se queda atrás. `mj move` muestra esas líneas
 antes de su pregunta, y también con `--yes`.
 
-El visor mantiene fijos el tamaño de los recursos y los directorios adjuntos del espacio de trabajo
-de origen. Ofrece una única confirmación explícita para borrar el tamaño de recursos
-heredado y usar los valores predeterminados del destino; usa el asistente de traslado del terminal
-cuando necesites cambiar el tamaño del contenedor o los directorios adjuntos.
+Para cambiar solo la CPU o la memoria, conserva el destino, el perfil,
+los directorios adjuntos y los ajustes de los subagentes en **Mover**.
+La vista previa indica cuándo Mjolnir puede cambiar el tamaño del contenedor
+Podman o Docker actual. Al confirmar ese cambio, se conservan el turno
+actual, los subagentes y el trabajo en cola. Si la sesión estaba en reposo,
+sigue en reposo.
+
+El visor ofrece una única confirmación explícita para borrar el tamaño de
+recursos heredado y usar los valores predeterminados del destino. Usa el
+asistente de traslado del terminal para cambiar los directorios adjuntos.
 
 Si el inicio en el destino falla, la sesión sigue suspendida con su punto de control
 verificado y la interfaz ofrece reintentar o reanudar con la configuración anterior. Si la

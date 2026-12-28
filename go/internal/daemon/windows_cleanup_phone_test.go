@@ -4,11 +4,13 @@ package daemon
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"reflect"
 	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -331,6 +333,149 @@ func TestWindowsCleanupPreparationAcrossAdmissionEntryPoints(t *testing.T) {
 	t.Run("startup_cleanup", TestWindowsFailedCreateCleanupPreparesOnceAndLeavesDurableRetryOnHandoff)
 	t.Run("workspace_close", TestWorkspaceCloseRefusesWindowsMemberWithoutHostContact)
 	t.Run("phone_suspend", TestPhoneSuspendWindowsPreparationFailure)
+	for _, entry := range []string{"lifecycle", "force", "recovery", "reviewer", "orphan"} {
+		t.Run(entry, func(t *testing.T) { checkWindowsDestroyAdmission(t, entry) })
+	}
+}
+
+func TestStartDestroySessionWindowsAcceptance(t *testing.T) {
+	for _, entry := range []string{"accept", "cancel"} {
+		t.Run(entry, func(t *testing.T) { checkWindowsDestroyAdmission(t, entry) })
+	}
+}
+
+func checkWindowsDestroyAdmission(t *testing.T, entry string) {
+	t.Helper()
+	if !isolatedTestStore(t, daemonTestsModule) {
+		return
+	}
+	fixture := installWindowsRecoverySSH(t)
+	const id = "0123456789abcdef0123456789abcdef"
+	config := core.DefaultConfig()
+	template := core.TargetTemplateSshBare{SSH: core.SshConnection{Host: "win.test", Os: core.SshHostOsWindows}, Permissions: core.PermissionModeGuardian, WorkspacePrefix: ".local/share/hel/workspaces"}
+	config.Targets["winbox"] = template
+	resumeMust(t, config.Save())
+	if entry != "orphan" {
+		session := runtimeTestSession(id, core.DefaultWorkspaceID, core.SessionStateRunning)
+		session.TargetTemplateID = "winbox"
+		session.Target = core.TargetLocatorSshBare{Host: "win.test", Workspace: template.WorkspacePrefix + "/" + id}
+		settings := core.TargetRuntimeSettingsFromTemplate(template)
+		session.TargetRuntime = &settings
+		if entry == "recovery" {
+			session.State = core.SessionStateError
+			session.SetLastFailure(core.SessionFailureDestruction, "destroy failed")
+		}
+		resumeSaveSession(t, &session)
+	}
+	state, gate, _ := testRuntimeStateLoadingTheStoreWithLiveRecovery(t)
+	// Hold teardown at the session gate so even a fast failure is observable.
+	slot, refusal := gate.TryEnterForeground(id, "test destroy", core.LifecycleOriginPerson)
+	if refusal != nil {
+		t.Fatal(refusal)
+	}
+	defer slot.Release()
+	ctx, cancel := context.WithTimeout(t.Context(), daemonTestWait)
+	defer cancel()
+	accepted := make(chan error, 1)
+	done := make(chan error, 1)
+	go func() {
+		var err error
+		switch entry {
+		case "lifecycle":
+			_, err = state.startSessionLifecycle(ctx, client.SessionLifecycleRequestForceDestroy{SessionID: id})
+		case "force":
+			err = state.ForceDestroySession(ctx, id, controller.BranchDispositionKeep)
+		case "reviewer":
+			err = state.destroyReviewerChild(ctx, id)
+		case "recovery":
+			_, err = state.recoverDestruction(ctx, id, nil)
+		case "orphan":
+			_, err = state.DestroyRecovery(ctx, client.DestroyRecoveryRequest{SessionID: id, Confirmation: id, TargetID: "winbox"})
+		default:
+			var started startedLifecycle
+			started, err = state.startDestroySession(ctx, id, controller.BranchDispositionKeep, lifecycleKindForceDestroy, destroyRequestAwaitingReceipt)
+			if err == nil {
+				_, err = started.confirmAcceptance(ctx)
+				accepted <- err
+				<-ctx.Done()
+				_, err = waitStartedLifecycle(t.Context(), started)
+			}
+		}
+		done <- err
+	}()
+	pollDaemonTest(t, daemonTestWait, "Windows preparation", func() bool { _, err := os.Stat(fixture.entered); return err == nil })
+	if labels := core.UpgradeGate().ActiveLabels(); len(labels) != 0 {
+		t.Fatalf("preparation under admission %v", labels)
+	}
+	resumeMust(t, ensureNoActiveLifecycle(state))
+	select {
+	case err := <-accepted:
+		t.Fatalf("acceptance returned during preparation: %v", err)
+	default:
+	}
+	if entry == "cancel" {
+		cancel()
+		if err := <-done; !errors.Is(err, context.Canceled) {
+			t.Fatalf("cancel = %v", err)
+		}
+		record, err := store.ReadDurableSessionRecord(id)
+		resumeMust(t, err)
+		if record == nil || record.State != core.SessionStateRunning {
+			t.Fatal("cancel changed session")
+		}
+		pid, err := os.ReadFile(fixture.pidPath)
+		resumeMust(t, err)
+		n, err := strconv.Atoi(string(pid))
+		resumeMust(t, err)
+		if !errors.Is(syscall.Kill(n, 0), syscall.ESRCH) {
+			t.Fatal("SSH not reaped")
+		}
+		return
+	}
+	resumeMust(t, os.WriteFile(os.Getenv("MJ_TEST_CLOSE_RELEASE"), nil, 0600))
+	pollDaemonTest(t, daemonTestWait, "destroy admission", func() bool {
+		select {
+		case err := <-done:
+			t.Fatalf("finished before admission: %v", err)
+		default:
+		}
+		return holdsDestroyAdmission()
+	})
+	// Preparation has ended; block the admitted teardown's first host call.
+	if entry == "accept" {
+		resumeMust(t, os.WriteFile(os.Getenv("MJ_TEST_TEARDOWN_HOLD"), nil, 0600))
+	}
+	slot.Release()
+	if entry == "accept" {
+		select {
+		case err := <-accepted:
+			resumeMust(t, err)
+		case <-ctx.Done():
+			t.Fatal(ctx.Err())
+		}
+		pollDaemonTest(t, daemonTestWait, "teardown in flight", func() bool {
+			_, err := os.Stat(os.Getenv("MJ_TEST_TEARDOWN_ENTERED"))
+			return err == nil
+		})
+		if !holdsDestroyAdmission() {
+			t.Fatalf("acceptance without destroy admission: %v", core.UpgradeGate().ActiveLabels())
+		}
+		resumeMust(t, os.Remove(os.Getenv("MJ_TEST_TEARDOWN_HOLD")))
+		cancel()
+	}
+	select {
+	case err := <-done:
+		if entry == "lifecycle" {
+			resumeMust(t, err)
+		}
+	case <-time.After(daemonTestWait):
+		t.Fatal("destroy did not finish")
+	}
+	pollDaemonTest(t, daemonTestWait, "release destroy", func() bool { return len(core.UpgradeGate().ActiveLabels()) == 0 })
+}
+
+func holdsDestroyAdmission() bool {
+	return strings.Contains(strings.Join(core.UpgradeGate().ActiveLabels(), ","), core.DestroyLabel)
 }
 
 // windowsRecoveryFixture records an idle-parked orchestrator child in
@@ -354,12 +499,22 @@ func installWindowsRecoverySSH(t *testing.T) windowsRecoveryFixture {
 	t.Setenv("MJ_TEST_CLOSE_EXITED", exited)
 	t.Setenv("MJ_TEST_FAKE_SSH_PID", pidPath)
 	releaseFakeSSH(t, release, marker, exited, pidPath)
+	// While this file exists, calls after the release block, so a test can
+	// hold an admitted teardown in flight.
+	hold := filepath.Join(dir, "teardown-hold")
+	t.Setenv("MJ_TEST_TEARDOWN_HOLD", hold)
+	t.Setenv("MJ_TEST_TEARDOWN_ENTERED", filepath.Join(dir, "teardown-entered"))
+	t.Cleanup(func() { _ = os.Remove(hold) })
 	script := `#!/bin/sh
 printf 'MJOLNIR-SSH-SESSION-STARTED\n'
 case "$*" in
  *PROCESSOR_ARCHITECTURE*) printf 'AMD64\n'; exit 0;;
  *) trap ': > "$MJ_TEST_CLOSE_EXITED"' 0; printf '%s' "$$" > "$MJ_TEST_FAKE_SSH_PID"; : > "$MJ_TEST_CLOSE_PROBE"; ` + core.TestShellGate(t, `"$MJ_TEST_CLOSE_RELEASE"`) + `
- exit 255;;
+    if [ -e "$MJ_TEST_TEARDOWN_HOLD" ]; then : > "$MJ_TEST_TEARDOWN_ENTERED"; ` + core.TestShellWait(t, `[ -e "$MJ_TEST_TEARDOWN_HOLD" ]`) + `; fi
+    case "$*" in
+      *recovery-markers*) printf 'hel-run-start\n\nhel-run-exit: 0\n' >&2; exit 0;;
+    esac
+    exit 255;;
 esac
 `
 	core.InstallScriptOnlyFake(dir, "ssh", script)

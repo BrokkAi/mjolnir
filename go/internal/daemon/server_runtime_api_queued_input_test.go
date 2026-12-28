@@ -145,7 +145,7 @@ func TestQueuedInputIsVisibleThroughWaitAndListAgents(t *testing.T) {
 		if !ok {
 			t.Fatalf("deliveries = %v", child)
 		}
-		if child["omitted_delivered_count"] != float64(2) || !reflect.DeepEqual(child["input_deliveries"], deliveries) {
+		if child["omitted_delivered_count"] != float64(5) || !reflect.DeepEqual(child["input_deliveries"], deliveries) {
 			t.Fatalf("delivery aliases = %v", child)
 		}
 		find := func(id string) map[string]any {
@@ -164,12 +164,12 @@ func TestQueuedInputIsVisibleThroughWaitAndListAgents(t *testing.T) {
 			}
 		}
 		for i := 0; i < 4; i++ {
-			if (find(fmt.Sprintf("projected-ack-%d", i)) != nil) != (i >= 2) {
+			if find(fmt.Sprintf("projected-ack-%d", i)) != nil {
 				t.Fatalf("ack visibility: %v", deliveries)
 			}
 		}
-		if find("fixture-delivered") == nil {
-			t.Fatalf("delivered fixture absent: %v", deliveries)
+		if find("fixture-delivered") != nil {
+			t.Fatalf("delivered fixture still listed: %v", deliveries)
 		}
 		for _, status := range []string{"sent", "accepted", "unknown", "failed"} {
 			d := find("fixture-" + status)

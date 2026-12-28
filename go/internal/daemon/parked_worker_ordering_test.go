@@ -419,17 +419,17 @@ fi
 				t.Fatal("Move replaced during drain")
 			}
 		case "move-retried":
-			// This worker does not start, and does not say so until the test
-			// lets it answer. The Move then owns a start it cannot settle.
+			// The installed binary can inspect the empty parked root. Its
+			// failed launch stays ambiguous until the test allows a probe.
 			receipts, err := json.Marshal(map[string]any{"handled_commands": map[string]bool{
 				"parked-move:" + op.OperationID: false, "parked-move-started:" + op.OperationID: false,
 			}})
 			fencedMustNoError(t, "encode the receipts", err)
 			fencedMustNoError(t, "write the stand-in", os.WriteFile(path("stand-in"), fmt.Appendf(nil, `#!/bin/sh
-[ -f "$MJ_TEST_REMOTE/answer" ] || exit 1
 case " $* " in
 *" build-id "*) echo '%s' ;;
-*" liveness "*) echo dead ;;
+*" --mode summary "*) echo '{"operational":null,"worker_time_ms":0,"unfinished_tool_requests":0}' ;;
+*" liveness "*) [ -f "$MJ_TEST_REMOTE/answer" ] || exit 1; echo dead ;;
 *" inspect-root "*) echo '%s' ;;
 *) exit 1 ;;
 esac

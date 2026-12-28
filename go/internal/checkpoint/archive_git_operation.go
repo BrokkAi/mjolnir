@@ -198,12 +198,9 @@ func uniquePaths(entries []core.SavedUnmergedEntry) []string {
 	return paths
 }
 
-// unmergedEntries lists the unmerged entries of repository's index, or of the
-// index env names, by path and then stage.
-func unmergedEntries(runner GitCommandRunner, repository string, env [][2]string) ([]core.SavedUnmergedEntry, error) {
-	listed, err := gitSuccess(runner, repository, &GitCommand{
-		Arguments: []string{"ls-files", "--unmerged", "-z"}, Env: env,
-	}, "inspect merge conflicts")
+// unmergedEntries lists unmerged entries by path and then stage.
+func unmergedEntries(runner GitCommandRunner, repository string) ([]core.SavedUnmergedEntry, error) {
+	listed, err := gitBytes(runner, repository, []string{"ls-files", "--unmerged", "-z"}, nil, "inspect merge conflicts")
 	if err != nil {
 		return nil, err
 	}
@@ -255,7 +252,7 @@ func unmergedEntries(runner GitCommandRunner, repository string, env [][2]string
 // leaves the snapshot exactly as it was before operations were captured.
 // (Rust: operation::collect.)
 func operationCollect[B repositoryPayloadBody](runner GitCommandRunner, repository string, payloads capturePayloads[B]) (*collectedOperation[B], error) {
-	unmerged, err := unmergedEntries(runner, repository, nil)
+	unmerged, err := unmergedEntries(runner, repository)
 	if err != nil {
 		return nil, err
 	}
@@ -811,12 +808,8 @@ func todoCommit(line []byte) (string, bool) {
 	return strings.ToLower(word), true
 }
 
-// operationRestore preserves the working files of unmerged paths from a
-// legacy archive as ordinary unstaged edits, drops the saved in-progress Git
-// operation state (without recreating index conflict stages or
-// `.git/MERGE_HEAD` / `rebase-merge` / etc.), and returns a resume notice
-// describing what was dropped and which conflicted working files were
-// preserved. (Rust: operation::restore.)
+// operationRestore drops the Git operation but keeps its working files.
+// Only .gitmodules also needs its unmerged index entries.
 func operationRestore(
 	runner GitCommandRunner,
 	repository string,
@@ -856,13 +849,14 @@ func operationRestore(
 	if err != nil {
 		return "", err
 	}
-	if len(preserved) == 0 {
-		return fmt.Sprintf("Dropped saved in-progress %s state from this legacy archive.", kind), nil
+	if err := restoreGitmodulesConflict(runner, repository, gitmodulesStages(operation.Unmerged)); err != nil {
+		return "", err
 	}
-	list := slices.Sorted(maps.Keys(preserved))
-	return fmt.Sprintf(
-		"Dropped saved in-progress %s state from this legacy archive; preserved conflicted working files as unstaged edits: %s",
-		kind, strings.Join(list, ", ")), nil
+	notice := fmt.Sprintf("Dropped saved in-progress %s state from this legacy archive.", kind)
+	if len(preserved) > 0 {
+		notice += " Preserved conflicted working files: " + strings.Join(slices.Sorted(maps.Keys(preserved)), ", ")
+	}
+	return notice, nil
 }
 
 func mapsContains(set map[string]struct{}, key string) bool {

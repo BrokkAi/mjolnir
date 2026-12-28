@@ -61,6 +61,16 @@ func (e *StoreAlreadyOwnedError) Error() string {
 	return fmt.Sprintf("another Mjolnir controller is already using %s; stop it before starting this command", e.DataDir)
 }
 
+// AcquireDaemonStoreFence serializes the first database open with EC2
+// destroy, which must preserve a machine's first-launch state.
+func AcquireDaemonStoreFence() (*core.FileLock, error) {
+	layout := core.CurrentDataLayout()
+	if err := core.CreateOwnerOnlyDirectory(layout.Root()); err != nil {
+		return nil, err
+	}
+	return core.AcquireFileLockBlocking(layout.DaemonStoreFenceLock())
+}
+
 // ControllerStoreGuardAcquire takes the guard for this instance's data
 // directory, or fails with StoreAlreadyOwnedError.
 func ControllerStoreGuardAcquire() (*ControllerStoreGuard, error) {
@@ -821,6 +831,7 @@ type SessionLaunchOptions struct {
 	WorkspaceID          string
 	AdditionalMounts     []core.AdditionalMount
 	ResourceAllocation   core.SessionResourceAllocation
+	MachineFingerprint   string
 	ProjectDirectory     *string
 	SessionTitleOverride *string
 }
@@ -1432,6 +1443,7 @@ func (c *Controller) registerSessionWithExecutor(profileID string, bundleID stri
 		return SessionRegistration{}, err
 	}
 	targetRuntime := core.TargetRuntimeSettingsFromTemplateWithGuardian(template, c.Config.Guardian)
+	targetRuntime.MachineFingerprint = options.MachineFingerprint
 	var draftInput string
 	if options.InitialPrompt != nil {
 		draftInput = *options.InitialPrompt

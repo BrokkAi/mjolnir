@@ -554,7 +554,7 @@ func TestRecoveredAWSProviderInvalidatesCredentialTarget(t *testing.T) {
 		requireNoError(t, store.WorkerTestScope(t.Context(), id, func(ctx context.Context) error {
 			observer, err := store.Require(ctx, id)
 			requireNoError(t, err)
-			_, err = store.ObserveWorkerRestartOutcome(observer, record.Target, &core.ManagedSessionSnapshot{WorkerBuild: new(build), Operational: core.NewSharedSnapshot(operational)})
+			_, err = store.ObserveWorkerRestartOutcome(observer, record.Target, &core.ManagedSessionSnapshot{WorkerBuild: new(build), Operational: core.NewSharedSnapshot(operational)}, nil)
 			return err
 		}))
 		intent, err := store.LoadWorkerRestart(id)

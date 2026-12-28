@@ -283,6 +283,10 @@ func StageWorkerFilesFor(ctx context.Context, config *core.Config, state *core.S
 		if projectMemory == nil {
 			return nil
 		}
+		attempt, err := store.NextMemorySeedAttempt()
+		if err != nil {
+			return err
+		}
 		destination := core.ProjectMemorySeedRootForTarget(projectMemory.BaselineRoot, targetOS)
 		if _, windows := targets.WindowsTargetOf(backend); windows {
 			if preparation.Kind == workerstaging.WorkerFilePreparationInstall {
@@ -291,11 +295,11 @@ func StageWorkerFilesFor(ctx context.Context, config *core.Config, state *core.S
 					return err
 				}
 				source, _ := worker.HostBinary()
-				return workerstaging.InstallWindowsMemorySeed(executor, backend, sessionID, source, seedStage, destination)
+				return workerstaging.InstallWindowsMemorySeed(executor, backend, sessionID, source, seedStage, destination, attempt)
 			}
-			return workerstaging.InstallPreparedWindowsMemorySeed(executor, backend, sessionID, seedStage, destination, preparation.WindowsMemorySeedRunner)
+			return workerstaging.InstallPreparedWindowsMemorySeed(executor, backend, sessionID, seedStage, destination, preparation.WindowsMemorySeedRunner, attempt)
 		}
-		return workerstaging.InstallMemorySeed(executor, backend, sessionID, seedStage, destination)
+		return workerstaging.InstallMemorySeed(executor, backend, sessionID, seedStage, destination, attempt)
 	}
 	launchPath := filepath.Join(staging, "settings.json")
 	if err := launch.Write(launchPath); err != nil {
@@ -589,9 +593,10 @@ func StageWorkerFilesFor(ctx context.Context, config *core.Config, state *core.S
 				return fail(err)
 			}
 		}
-		// The profile install below also replaces the settings, whose
-		// `MJ_MBX_CONFIG_DIR` names this session's private policy snapshot.
-		// Stage it, and the mbx the launchers run, before the file names them.
+		// Keep the previous settings until launch publication can recover
+		// a started parked Move, including from a legacy root with no boot
+		// snapshot. The caller still receives the new settings bytes.
+		launchPath = ""
 		if err := InstallBuildCacheShim(session, backend, &launch, executor); err != nil {
 			return fail(fmt.Errorf("stage the session's mbx and configuration: %w", err))
 		}

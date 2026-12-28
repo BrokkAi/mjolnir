@@ -1621,11 +1621,16 @@ func saveResumedSessionInEnvironmentTo(path string, session *core.SessionRecord,
 		return err
 	}
 	defer connection.Close()
-	tx, err := connection.Begin()
+	tx, err := connection.BeginWith(TransactionImmediate)
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
+	if requests != nil {
+		if err := ec2PlacementRefusalWith(tx, core.Ec2RuntimeOperation(session.TargetRuntime), session.TargetTemplateID); err != nil {
+			return err
+		}
+	}
 	var bundle, workspace string
 	if err := tx.QueryRow("SELECT bundle_id, workspace_id FROM session_contexts WHERE session_id = ?1", session.ID).
 		Scan(&bundle, &workspace); err != nil {
@@ -1928,6 +1933,9 @@ func installAdoptedSessionWith(connection *Connection, expected core.SessionReco
 		if err := validateSessionRecord(&expected); err != nil {
 			return core.SessionRecord{}, err
 		}
+		if err := ec2PlacementRefusalWith(tx, core.Ec2RuntimeOperation(expected.TargetRuntime), expected.TargetTemplateID); err != nil {
+			return core.SessionRecord{}, err
+		}
 		if err := insertSession(tx, &expected, configuredSessionsRoot()); err != nil {
 			return core.SessionRecord{}, err
 		}
@@ -2170,7 +2178,7 @@ func FailUnreadySession(sessionID string, cause string, observedState core.Sessi
 		}
 		// So does the Move that is starting a parked session: a failed start
 		// returns the session to its source.
-		if owned, err := parkedMoveOwnsBootWith(tx, sessionID); err != nil || owned {
+		if allowed, err := allowWorkerFailureWith(tx, sessionID, cause); err != nil || !allowed {
 			return nil, err
 		}
 		record.State = core.SessionStateError
@@ -3672,6 +3680,11 @@ func markSessionMissingWordedWith(connection *Connection, sessionID, detail stri
 		// the session failed.
 		recorded = *previousError + "\n" + detail
 	}
+	// A parked Move starts in place. Once this target or workspace is
+	// confirmed gone, the source settings cannot restore it either.
+	if err := failParkedMoveWith(tx, sessionID, recorded); err != nil {
+		return "", "", false, err
+	}
 	// Only a confirmed missing target is stored as a placement loss. A
 	// removed host is decided from configuration, and a reconfirmation of
 	// one must not erase a missing target recorded earlier.
@@ -4953,6 +4966,7 @@ func dismissRecordedFailureWith(connection Queryer, sessionID string, failure co
 // SessionResumeOptions is what a resume may change about the session it
 // restarts. A nil AdditionalMounts or ResourceAllocation is no request.
 type SessionResumeOptions struct {
+	MachineFingerprint    string // Capacity admission for a fresh placement only.
 	RequireVerifiedMirror bool
 	FromHostReplacement   bool
 	AdditionalMounts      *[]core.AdditionalMount

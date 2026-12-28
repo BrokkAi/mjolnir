@@ -98,12 +98,13 @@ func TestWindowsMemorySeedWarnsWhenPublishedStageCleanupIsBlocked(t *testing.T) 
 	if err := core.WindowsMemorySeed("publish", destination, testMemorySeedBoot, 2, nil); err != nil {
 		t.Fatal(err)
 	}
-	stale := filepath.Join(root, ".memory-seed-stage-"+testMemorySeedBoot+"-1-1")
+	const oldBoot = "0000000000000001"
+	stale := filepath.Join(root, ".memory-seed-stage-"+oldBoot+"-42-1")
 	if err := os.Mkdir(stale, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	blocked := filepath.Join(stale, "held")
-	if err := os.WriteFile(blocked, []byte("old"), 0o600); err != nil {
+	blocked := filepath.Join(stale, seedCompleteMarker)
+	if err := os.WriteFile(blocked, nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
 	longPath, err := core.ExtendedLengthPath(blocked)
@@ -119,6 +120,9 @@ func TestWindowsMemorySeedWarnsWhenPublishedStageCleanupIsBlocked(t *testing.T) 
 		t.Fatal(err)
 	}
 	t.Cleanup(func() {
+		if handle == 0 {
+			return
+		}
 		if err := windows.CloseHandle(handle); err != nil {
 			t.Errorf("close blocking handle: %v", err)
 		}
@@ -135,7 +139,7 @@ func TestWindowsMemorySeedWarnsWhenPublishedStageCleanupIsBlocked(t *testing.T) 
 			t.Fatalf("local pre-stage warning lacks %q: %s", want, logs.String())
 		}
 	}
-	if err := core.WindowsMemorySeed("publish", destination, testMemorySeedBoot, 1, nil); err == nil || !strings.Contains(err.Error(), "superseded") {
+	if err := core.WindowsMemorySeed("publish", destination, oldBoot, 42, nil); err == nil || !strings.Contains(err.Error(), "superseded") {
 		t.Fatalf("older stage was not fenced: %v", err)
 	}
 	logs.Reset()
@@ -144,6 +148,18 @@ func TestWindowsMemorySeedWarnsWhenPublishedStageCleanupIsBlocked(t *testing.T) 
 	}
 	if !strings.Contains(logs.String(), "could not remove superseded project memory seed stages") {
 		t.Fatalf("missing post-publish cleanup warning: %s", logs.String())
+	}
+	// Release the marker after cleanup failed. The complete stage remains
+	// physically publishable, so only the fence can refuse the delayed swap.
+	if err := windows.CloseHandle(handle); err != nil {
+		t.Fatal(err)
+	}
+	handle = 0
+	if _, err := os.Stat(blocked); err != nil {
+		t.Fatal(err)
+	}
+	if err := core.WindowsMemorySeed("publish", destination, oldBoot, 42, nil); err == nil || !strings.Contains(err.Error(), "superseded") {
+		t.Fatalf("retained stage was not fenced after publication: %v", err)
 	}
 	if got, err := os.ReadFile(filepath.Join(destination, "note")); err != nil || string(got) != "new seed" {
 		t.Fatalf("published seed = %q, %v", got, err)
@@ -175,7 +191,7 @@ func TestWindowsMemorySeedWarnsWhenPublishedStageCleanupIsBlocked(t *testing.T) 
 		return core.CommandOutput{Stderr: []byte("hel-run-start\n\nhel-run-exit: 0\n")}, nil
 	}
 	locator := &core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorSshBare, SSH: &core.SshTarget{Destination: "fixture", Os: core.SshHostOsWindows}}
-	if err := InstallWindowsMemorySeed(executor, locator, "session-test", worker, source, "target-seed"); err != nil {
+	if err := InstallWindowsMemorySeed(executor, locator, "session-test", worker, source, "target-seed", core.MemorySeedAttempt{Boot: testMemorySeedBoot, Sequence: 1}); err != nil {
 		t.Fatalf("SSH seed publication failed: %v", err)
 	}
 	for _, want := range []string{"could not remove superseded project memory seed stages", "session-test", "target-seed"} {

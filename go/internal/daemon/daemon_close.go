@@ -1173,6 +1173,9 @@ func (r *RuntimeState) suspendOriginWork(ctx context.Context, sessionID string, 
 	releaseStartupEnqueue()
 	runSuspendTestHook(ctx, &suspendAfterClosingTestHook)
 	acceptedRecord := intent.Previous
+	// The saved Closing intent accepts the Suspend: from here a handoff
+	// leaves it to the next daemon's recovery, so it cannot be "not started".
+	accepted.SendReplace(&async.Result[struct{}]{})
 	// Owners still in Error or Lost record acceptance during the close.
 	if inventoryOrigins && intent.EnteredClosing {
 		executor := newDaemonStageReportingExecutor(control.executor(), state, sessionID)
@@ -1210,7 +1213,6 @@ func (r *RuntimeState) suspendOriginWork(ctx context.Context, sessionID string, 
 			return nil, recorded
 		}
 	}
-	accepted.SendReplace(&async.Result[struct{}]{})
 	runSuspendTestHook(ctx, &suspendAfterAcceptanceTestHook)
 	outcome, outcomeErr := state.suspendAdmitted(ctx, sessionAdmission, sessionID, control, consent, &acceptedRecord,
 		cascadeOwned, heldReservation, closeKind, invocation.checkpointRetry())
@@ -2088,6 +2090,15 @@ func (r *RuntimeState) resumeStartupCleanups(ctx, shutdown context.Context, imme
 	}
 }
 
+// Both automatic cleanup and Retry launch already own the session lifecycle.
+// Remote teardown runs without upgrade admission and can yield to shutdown.
+func (r *RuntimeState) cleanupFailedStartup(ctx context.Context, loaded *controller.Controller, sessionID string, control LifecycleControl, failures *core.FailureLog) (err error) {
+	executor := newDaemonStageReportingExecutor(control.executor(), r, sessionID)
+	ctx, finish := core.CommandExecutorCancellationContext(ctx, &executor, "failed startup cleanup")
+	defer finish(&err)
+	return loaded.CleanupFailedStartupControlled(ctx, sessionID, &executor, failures)
+}
+
 func (r *RuntimeState) startStartupCleanup(ctx context.Context, sessionID string, retry *cleanupRetry) error {
 	failures := &retry.failures
 	// The controller warns on a changed cause and queues one notice per pending cleanup.
@@ -2108,10 +2119,7 @@ func (r *RuntimeState) startStartupCleanup(ctx context.Context, sessionID string
 				if current := loaded.State.Sessions.GetShared(sessionID); current == nil || current.State != core.SessionStateStartupCleanup {
 					return false, nil
 				}
-				executor := newDaemonStageReportingExecutor(control.executor(), state, sessionID)
-				ctx, finish := core.CommandExecutorCancellationContext(ctx, &executor, "failed startup cleanup")
-				defer func() { finish(&err) }()
-				if err := loaded.CleanupFailedStartupControlled(ctx, sessionID, &executor, failures); err != nil {
+				if err := state.cleanupFailedStartup(ctx, &loaded, sessionID, control, failures); err != nil {
 					reported.Store(errors.Is(err, core.ErrRetryScheduled))
 					return false, err
 				}

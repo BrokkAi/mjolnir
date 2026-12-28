@@ -71,6 +71,25 @@ func (c *Controller) FinishMoveResult(operation *core.MoveOperation, result asyn
 
 func (c *Controller) finishMoveResult(ctx context.Context, operation *core.MoveOperation, result async.Result[struct{}], executor core.CommandExecutor) (core.MoveOutcome, error) {
 	id := operation.Selection.SessionID
+	if operation.IsParkedMoveStart() {
+		var interruption *string
+		if result.Err != nil {
+			interruption = moveFinishPtr(alternateErrorText(result.Err))
+		}
+		boot, err := store.RecordParkedMoveAttempt(id, operation.OperationID, interruption)
+		if err != nil {
+			return core.MoveOutcome{}, err
+		}
+		if boot != nil {
+			*operation = *boot.Move
+			c.State.Sessions.Insert(id, *boot.Session)
+			if operation.IsActive() {
+				return outcome(operation.OperationID, &operation.Selection, "interrupted", operation.Error,
+					moveFinishPtr("Move is awaiting destination worker readiness")), nil
+			}
+			return finishedMoveOutcome(operation, boot.Session, string(operation.Phase), operation.Error, nil), nil
+		}
+	}
 	latest, err := store.LoadSessionRecord(id)
 	if err != nil {
 		return core.MoveOutcome{}, err
@@ -83,7 +102,6 @@ func (c *Controller) finishMoveResult(ctx context.Context, operation *core.MoveO
 		return core.MoveOutcome{}, errors.New("Move session missing from controller")
 	}
 	record.State = latest.State
-	committedParkedBoot := operation.StartsParkedSession(latest.State)
 	record.ResourceAllocation = latest.ResourceAllocation
 	record.AdditionalMounts = latest.AdditionalMounts
 	if result.Err != nil &&
@@ -112,7 +130,7 @@ func (c *Controller) finishMoveResult(ctx context.Context, operation *core.MoveO
 	}
 	if result.Err != nil &&
 		operation.InPlace &&
-		(operation.InPlaceState.IsFenced() || committedParkedBoot) &&
+		operation.InPlaceState.IsFenced() &&
 		operation.Phase != core.MovePhaseDispatchReleased &&
 		operation.Phase != core.MovePhaseFailed {
 		message := alternateErrorText(result.Err)
@@ -297,7 +315,7 @@ func (c *Controller) finishMoveResult(ctx context.Context, operation *core.MoveO
 		} else if refusal, refused := core.RefusalOf(resultErr); refused && !cancelled {
 			operation.Refusal = &core.MoveRefusal{Sentence: refusal.Sentence()}
 		}
-		message, recoveryWords := failedMoveSentence(operation, &c.State, generation != nil, &phase, cancelled)
+		message, recoveryWords := reportFailedMove(operation, &c.State, generation != nil, &phase, cancelled)
 		recoveryText := recoveryWords.English()
 		errorMessage := alternateErrorText(resultErr)
 		// The public error of a failed Move sends users to this operation
@@ -345,12 +363,6 @@ func (c *Controller) finishMoveResult(ctx context.Context, operation *core.MoveO
 			slog.Warn("could not clear worker suspend records", "session_id", sessionID, "failure", err)
 		}
 	}
-	// Every terminal result releases the process-local queue hold before
-	// `MoveMutationGuard::drop` can turn it back into a pending hold.
-	RestoreMoveQueueHold(operation)
-	if !operation.IsActive() && len(operation.GrantedKeys) > 0 {
-		SpawnMoveKeyCleanupBackground()
-	}
 	// The record no longer names these files, so nothing can restore them.
 	for _, path := range releasedHandoffs {
 		if err := os.Remove(path); err != nil && !errors.Is(err, fs.ErrNotExist) {
@@ -370,6 +382,16 @@ func (c *Controller) finishMoveResult(ctx context.Context, operation *core.MoveO
 	if failedClosingSource {
 		record.State = core.SessionStateError
 	}
+	return finishedMoveOutcome(operation, record, status, errorText, recovery), nil
+}
+
+func finishedMoveOutcome(operation *core.MoveOperation, record *core.SessionRecord, status string, errorText, recovery *string) core.MoveOutcome {
+	// Every terminal result releases the process-local queue hold before
+	// `MoveMutationGuard::drop` can turn it back into a pending hold.
+	RestoreMoveQueueHold(operation)
+	if !operation.IsActive() && len(operation.GrantedKeys) > 0 {
+		SpawnMoveKeyCleanupBackground()
+	}
 	var publicError *string
 	if message, ok := record.PublicError(); ok {
 		publicError = &message
@@ -383,7 +405,7 @@ func (c *Controller) finishMoveResult(ctx context.Context, operation *core.MoveO
 	if publicError != nil {
 		finished.PublicWords = record.LastErrorWords()
 	}
-	return finished, nil
+	return finished
 }
 
 // Whether the session's worker exposes the durable sub-agent request
@@ -406,6 +428,11 @@ func (c *Controller) SourceHasRequestQueue(id string) bool {
 }
 
 func (c *Controller) finishMoveResultWithSubagentRecovery(ctx context.Context, admission *core.SessionAdmission, operation *core.MoveOperation, result async.Result[struct{}], executor core.CommandExecutor, manager *sessionruntime.SessionManagerControl) (core.MoveOutcome, error) {
+	// A parked wake never closed admission on a live source. Its destination
+	// can already own a turn, or still be waiting for its actor to attach.
+	if operation.IsParkedMoveStart() {
+		return c.finishMoveResult(ctx, operation, result, executor)
+	}
 	finished, err := c.finishMoveResult(ctx, operation, result, executor)
 	if err != nil {
 		return core.MoveOutcome{}, err

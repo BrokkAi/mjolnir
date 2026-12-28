@@ -949,6 +949,7 @@ func validatedProvisioningTargetRuntime(config *core.Config, session *core.Sessi
 		if selected.Container() != nil {
 			runtime.ExecutionPolicy = recorded.ExecutionPolicy
 		}
+		runtime.MachineFingerprint = recorded.MachineFingerprint
 		runtime.ToolCache = recorded.ToolCache
 		runtime.ContainerSettings = recorded.ContainerSettings
 		if !sameTargetRuntimeSettings(recorded, &runtime) {
@@ -1155,7 +1156,7 @@ func (c *Controller) createProvisionedTarget(ctx context.Context, sessionID stri
 		var identity core.InstanceIdentity
 		identity, err = store.OwnershipIdentity()
 		if err == nil {
-			options := targets.ProvisionOptions{}
+			options := targets.ProvisionOptions{MachineFingerprint: placed.MachineFingerprint}
 			if session.NoGithubCredentials {
 				options.GithubToken = githubToken
 			}

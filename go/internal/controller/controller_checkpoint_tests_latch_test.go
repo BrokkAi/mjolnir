@@ -361,7 +361,7 @@ func observeStartupExit(t *testing.T, directory, reason, refusal string, beforeC
 	requireNoError(t, err)
 	requireNoError(t, os.WriteFile(filepath.Join(root, exitFile), exit, 0o666))
 	requireNoError(t, os.WriteFile(filepath.Join(root, core.WorkerLaunchStateFile), []byte(`{"revision":1,"operation_id":"fixture-launch","state":"accepted"}`), 0600))
-	requireNoError(t, os.WriteFile(filepath.Join(root, "hel"), []byte("#!/bin/sh\nif [ \"$2\" = read-launch ]; then printf '%s' '{\"revision\":1,\"operation_id\":\"fixture-launch\",\"state\":\"accepted\"}'; fi\n"), 0o755))
+	requireNoError(t, os.WriteFile(filepath.Join(root, "hel"), []byte("#!/bin/sh\n[ \"$2\" = probe ] && exit 2\nif [ \"$2\" = read-launch ]; then printf '%s' '{\"revision\":1,\"operation_id\":\"fixture-launch\",\"state\":\"accepted\"}'; fi\n"), 0o755))
 	session := store.CheckpointTestSession(core.LatchRelaySession)
 	session.Target = core.TargetLocatorLocalBare{WorkerRoot: root}
 	requireNoError(t, store.SaveSession(&session))
