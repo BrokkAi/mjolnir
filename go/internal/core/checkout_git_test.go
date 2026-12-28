@@ -256,13 +256,33 @@ func TestPublicationProbeRequiresOneActiveOriginURL(t *testing.T) {
 	const first, second = "https://example.org/first", "https://example.org/second"
 	runTestGit(t, checkout, "config", "--global", "remote.origin.url", first)
 	check(first, true)
-	add := func(url string) { runTestGit(t, checkout, "config", "--add", "remote.origin.url", url) }
-	add(second)
+	runTestGit(t, checkout, "config", "--add", "remote.origin.url", second)
 	check(first, false)
-	add("")
-	add(second)
-	check(second, true)
-	check(first, false)
+}
+
+func TestPublicationProbeRequiresAgreementAcrossOriginReset(t *testing.T) {
+	const expected, wrong = "https://example.org/saved", "https://example.org/other"
+	for _, tc := range []struct {
+		name string
+		urls []string
+	}{
+		{"saved after reset", []string{wrong, "", expected}},
+		{"saved before reset", []string{expected, "", wrong}},
+		{"leading reset", []string{"", expected}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			checkout := initializedTestRepository(t)
+			for _, url := range tc.urls {
+				runTestGit(t, checkout, "config", "--add", "remote.origin.url", url)
+			}
+			live := GitOutputLine(readTestGit(t, checkout, "ls-remote", "--get-url", "origin"))
+			active := tc.urls[len(tc.urls)-1]
+			_, err := PublicationProbe{Repository: checkout, VerifyOnly: true}.Run(ProcessExecutor{}, expected)
+			if (err == nil) != (live == expected && active == expected) {
+				t.Fatalf("live origin %q, active URL %q, saved %q: probe returned %v", live, active, expected, err)
+			}
+		})
+	}
 }
 
 func TestVerifiedOriginRefsHonorsServedRepositoryConditionalConfig(t *testing.T) {

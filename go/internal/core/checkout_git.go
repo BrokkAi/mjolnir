@@ -198,14 +198,13 @@ func (p PublicationProbe) Run(executor CommandExecutor, expected string) ([]byte
 	// active fetch list from the snapshot before asking Git to expand it.
 	const originURL = "remote.origin.url\n"
 	var raw CommandOutput
-	var settings []configEntry
+	var rawCount int
 	for _, entry := range entries {
 		if url, ok := strings.CutPrefix(entry.setting, originURL); ok {
 			raw.Stdout = append(raw.Stdout, url...)
 			raw.Stdout = append(raw.Stdout, 0)
-			continue
+			rawCount++
 		}
-		settings = append(settings, entry)
 	}
 	urls, err := ParseRemoteURLs(&raw)
 	if err != nil || len(urls) != 1 {
@@ -216,15 +215,23 @@ func (p PublicationProbe) Run(executor CommandExecutor, expected string) ([]byte
 		return nil, err
 	}
 	defer RemoveAllLeftover(dir, LeftoverScratch)
-	// Git before 2.46 would still use the first URL preceding a reset.
-	settings = append(settings, configEntry{scope: "command", setting: originURL + urls[0]})
-	source, err := freezeCheckoutConfig(settings, p.Repository, "origin", dir)
+	// Freezing partitions its input in place. Keep the original entries
+	// for the local upload-pack command.
+	source, err := freezeCheckoutConfig(slices.Clone(entries), p.Repository, "origin", dir)
 	if err != nil {
 		return nil, err
 	}
 	url, err := source.EffectiveURL(executor, source.Address)
 	if err != nil || url == "" || strings.ContainsAny(url, "\r\n") || url != expected {
 		return nil, errors.New("source origin changed since checkpoint")
+	}
+	if rawCount > 1 {
+		// Git before 2.46 may fetch from the first URL preceding a reset.
+		// Require the host and the active URL to agree after insteadOf.
+		activeURL, err := source.EffectiveURL(executor, urls[0])
+		if err != nil || activeURL != url {
+			return nil, errors.New("source origin URL reset is ambiguous")
+		}
 	}
 	if p.VerifyOnly {
 		return nil, nil
