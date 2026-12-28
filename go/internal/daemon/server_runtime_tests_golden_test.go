@@ -19,6 +19,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/server"
 )
 
@@ -209,7 +210,7 @@ func TestABrowserPreflightRejectsInapplicableRemoteRepairs(t *testing.T) {
 	}
 }
 
-func TestABrowserPreflightReportsMissingOrUnreachableRemoteHEADAsControllerFailure(t *testing.T) {
+func TestPreflightDistinguishesAnUnusableRemoteHEADFromAProbeFailure(t *testing.T) {
 	config := core.DefaultConfig()
 	config.Targets["podman"] = core.TargetTemplateLocalPodman{}
 	github := "owner/repo"
@@ -217,10 +218,33 @@ func TestABrowserPreflightReportsMissingOrUnreachableRemoteHEADAsControllerFailu
 		PrimaryRepo:  "hel",
 		Repositories: []core.ProjectRepository{{ID: "hel", Github: &github, Destination: "hel"}},
 	}
-	for _, output := range []core.CommandOutput{{}, {Status: 128, Stderr: []byte("fatal: Could not resolve host: github.com")}} {
+	const commit = "0123456789012345678901234567890123456789\tHEAD\n"
+	for _, advertisement := range []string{"", commit, "ref: refs/heads/main\tHEAD\n", "ref: refs/heads/private..branch\tHEAD\n" + commit} {
+		probe := failedProjectProbe{output: core.CommandOutput{Stdout: []byte(advertisement)}}
+		_, err := runNewPreflightWithExecutor(config, "hel", "podman", nil, probe)
+		if !server.IsCallerFailure(err) || newPreflightFailure(err, false, false) != (server.PreflightFailureInvalidRepository{}) {
+			t.Errorf("advertisement %q: expected invalid repository, got %v", advertisement, err)
+			continue
+		}
+		failure := server.ApiFailureFromError(t.Context(), err)
+		if failure.Status != 409 || failure.Words.IsZero() {
+			t.Fatalf("expected worded precondition, got %+v", failure)
+		}
+		for _, language := range []l10n.Language{"en", "es", "fr", "pt-BR"} {
+			message := failure.Words.In(l10n.For(language))
+			if !strings.Contains(message, `"hel"`) || strings.Contains(message, "owner/repo") || strings.Contains(message, "private") || language != "en" && message == failure.Words.English() {
+				t.Errorf("%s: expected translated repository advice, got %q", language, message)
+			}
+		}
+	}
+	for _, output := range []core.CommandOutput{
+		{Status: 128, Stderr: []byte("fatal: Could not resolve host: github.com")},
+		{Stdout: []byte("ref: refs/heads/main\tHEAD\ninvalid\tHEAD\n")},
+		{Stdout: []byte{0xff}},
+	} {
 		_, err := runNewPreflightWithExecutor(config, "hel", "podman", nil, failedProjectProbe{output: output})
 		if err == nil || server.IsCallerFailure(err) {
-			t.Fatalf("status %d: expected infrastructure failure, got %v", output.Status, err)
+			t.Fatalf("output %v: expected infrastructure failure, got %v", output, err)
 		}
 		if _, ok := newPreflightFailure(err, false, false).(server.PreflightFailureController); !ok {
 			t.Errorf("status %d: expected controller failure for %v", output.Status, err)

@@ -1736,6 +1736,8 @@ func GitSSHEnvironmentSet() bool {
 	return gitSSHProvided(&CommandSpec{}, true)
 }
 
+// Keep Git's exit status with its diagnostic. Execution errors and cancellation
+// return no output, so callers can recognize command-specific exit codes.
 func gitOutput(path string, args []string, executor CommandExecutor, purpose string) (CommandOutput, error) {
 	if executor.CancellationRequested() {
 		return CommandOutput{}, fmt.Errorf("%w while %s", ErrOperationCancelled, purpose)
@@ -1750,13 +1752,13 @@ func gitOutput(path string, args []string, executor CommandExecutor, purpose str
 	}
 	if output.Status != 0 {
 		if ReadGitRepositoryAbsence(output.Status, output.Stderr) == GitRepositoryNone {
-			return CommandOutput{}, RepositoryUnavailableNotRepository{Path: path}
+			return output, RepositoryUnavailableNotRepository{Path: path}
 		}
 		detail := strings.TrimSpace(fromUTF8Lossy(output.Stderr))
 		if detail == "" {
-			return CommandOutput{}, fmt.Errorf("%s in %s failed with status %d", purpose, path, output.Status)
+			return output, fmt.Errorf("%s in %s failed with status %d", purpose, path, output.Status)
 		}
-		return CommandOutput{}, fmt.Errorf("%s in %s failed: %s", purpose, path, detail)
+		return output, fmt.Errorf("%s in %s failed: %s", purpose, path, detail)
 	}
 	return output, nil
 }
@@ -1898,6 +1900,9 @@ func remoteURLs(path string, remote string, push bool, executor CommandExecutor)
 		purpose, kind, role = "read Git push URL", "Git push URLs", "push"
 	}
 	output, err := gitOutput(path, args, executor, purpose)
+	if output.Status == 2 { // get-url cannot find a remote with a URL.
+		return nil, missingRemoteURL(push, err)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -1905,14 +1910,47 @@ func remoteURLs(path string, remote string, push bool, executor CommandExecutor)
 	if err != nil {
 		return nil, err
 	}
-	// Git prints each URL as it is set, even an empty one or one holding a
-	// space, and fetches and pushes with it unchanged. The network URL
-	// checks refuse such a URL in words the caller can act on.
 	urls := rustLines(text)
-	if len(urls) == 0 {
-		return nil, fmt.Errorf("Git remote %s has no %s URL", debugString(remote), role)
+	// Older Git echoes the remote name when no URL is set. That can also
+	// be a real relative URL, so consult configuration only in this case.
+	if len(urls) == 1 && urls[0] == remote {
+		configured, err := hasRemoteURL(path, remote, push, executor)
+		if err != nil {
+			return nil, err
+		}
+		if !configured {
+			urls = nil
+		}
+	}
+	if len(urls) == 0 || len(urls) == 1 && urls[0] == "" {
+		return nil, missingRemoteURL(push, fmt.Errorf("Git remote %s has no %s URL", debugString(remote), role))
 	}
 	return urls, nil
+}
+
+func hasRemoteURL(path, remote string, push bool, executor CommandExecutor) (bool, error) {
+	// A push can use either pushurl or the ordinary fetch URL.
+	keys := []string{"remote." + remote + ".url"}
+	if push {
+		keys = append(keys, "remote."+remote+".pushurl")
+	}
+	for _, key := range keys {
+		value, err := gitText(path, []string{"config", "--default=", "--get", key}, executor, "check Git remote URL")
+		if err != nil {
+			return false, err
+		}
+		if GitOutputLine(value) != "" {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+func missingRemoteURL(push bool, detail error) error {
+	if push {
+		return RefusalUnusablef("A Git remote has no push URL. Check `git remote -v` and set a network URL for pushing.").Wrap(detail)
+	}
+	return RefusalUnusablef("A Git remote has no fetch URL. Check `git remote -v` and set a network URL for fetching.").Wrap(detail)
 }
 
 // MinimumGitVersion is the oldest Git Mjolnir supports: Debian 12's. It has

@@ -4544,6 +4544,16 @@
         "internal/setup/doctor_github.go"
       ]
     },
+    "A Git remote has no fetch URL. Check `git remote -v` and set a network URL for fetching.": {
+      "in": [
+        "internal/core/local_git.go"
+      ]
+    },
+    "A Git remote has no push URL. Check `git remote -v` and set a network URL for pushing.": {
+      "in": [
+        "internal/core/local_git.go"
+      ]
+    },
     "A Jev API key must use printable ASCII without spaces.": {
       "in": [
         "internal/core/jev_provider.go"
@@ -16270,6 +16280,11 @@
         "internal/controller/controller_worktree.go"
       ]
     },
+    "Repository %s: %s": {
+      "in": [
+        "internal/controller/controller_new_session_preflight.go"
+      ]
+    },
     "Repository destinations must be safe relative paths; ~ is not supported.": {
       "in": [
         "internal/client/settings_edit.go"
@@ -19926,6 +19941,11 @@
         "internal/tui/wizards_render.go"
       ]
     },
+    "The Git remote cannot identify this project. Check `git remote -v` and set a valid network fetch URL.": {
+      "in": [
+        "internal/core/repository.go"
+      ]
+    },
     "The GitHub CLI (gh) is not installed on the computer that runs Mjolnir. Install it, run gh auth login, and retry.": {
       "in": [
         "internal/mjimport/project_create.go"
@@ -20113,6 +20133,11 @@
         "internal/client/settings_schema.go"
       ]
     },
+    "The archived origin cannot identify the project, so this checkout cannot move to another target.": {
+      "in": [
+        "internal/controller/controller_worktree.go"
+      ]
+    },
     "The archived origin is not a network Git URL, so this session's checkout cannot move to another target.": {
       "in": [
         "internal/controller/controller_worktree.go"
@@ -20161,6 +20186,11 @@
     "The cancel key to cancel %s": {
       "in": [
         "internal/tui/combined.go"
+      ]
+    },
+    "The checkout has a broken HEAD. Check out a branch with a commit or choose another checkout.": {
+      "in": [
+        "internal/controller/controller_worktree.go"
       ]
     },
     "The configuration of %s changed. Check your choices before you continue.": {
@@ -20766,6 +20796,11 @@
     "The relay worker was running but unresponsive, so Mjolnir restarted it.": {
       "in": [
         "internal/sessionruntime/session_manager_actor.go"
+      ]
+    },
+    "The remote has no usable default branch. Set its default branch to a valid branch with at least one commit.": {
+      "in": [
+        "internal/core/remote_git.go"
       ]
     },
     "The removal of the container of this sub-agent was interrupted, so its worker cannot start. Close the sub-agent and start a new one if you still need it.": {
