@@ -105,7 +105,7 @@ func TestManagedCheckoutBorrowerExports(t *testing.T) {
 			ChildSessionID: own.ID, ParentSessionID: owner.ID, TaskName: "own", ProfileID: "codex",
 			WorkingDirectory: own.ManagedWorktree.WorktreeRoot, InitialPrompt: "test", RequestKey: own.ID,
 		}
-		liveMust(t, store.RegisterSubagentWithStartupAdmitted(&own, &relation, nil, nil, &category, true, nil, ""))
+		liveMust(t, store.RegisterSubagentWithStartup(&own, &relation, nil, nil, &category, true))
 		liveMust(t, os.WriteFile(filepath.Join(own.ManagedWorktree.WorktreeRoot, "own.txt"), []byte("child work\n"), 0644))
 		c, err = controller.ControllerLoad()
 		liveMust(t, err)

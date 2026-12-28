@@ -588,6 +588,9 @@ func offer(offer wiretypes.SessionOffer) Availability {
 		return AvailabilityBlocked{Reason: l10n.T("this session is active")}
 	case wiretypes.SessionOfferMoveEnvironmentRetained:
 		return AvailabilityBlocked{Reason: l10n.T("retry Move to recover the retained environment")}
+	case wiretypes.SessionOfferPlainDirectory, wiretypes.SessionOfferNoReviewers, wiretypes.SessionOfferWorkerUnavailable,
+		wiretypes.SessionOfferWorkerTooOld, wiretypes.SessionOfferNoLiveCheckout:
+		panic("review or push offer used for a lifecycle action")
 	}
 	panic("unknown SessionOffer")
 }

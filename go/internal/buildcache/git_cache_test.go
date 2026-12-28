@@ -247,7 +247,22 @@ func TestTheOrphanCleanupSkipsSessionPruningWhenContainersCannotBeListed(t *test
 func TestCacheTokenNeverEntersArgumentsOrDebugOutput(t *testing.T) {
 	token := "github-token-that-must-stay-private"
 	root := t.TempDir()
-	recording := &recordingExecutor{status: 1}
+	cloned := false
+	executor := &funcExecutor{execute: func(command *core.CommandSpec) (core.CommandOutput, error) {
+		assertTokenHidden(t, command, token)
+		value, set := command.SensitiveEnv("GH_TOKEN")
+		if slices.Contains(command.Args, "clone") {
+			cloned = true
+			if !set || value != token {
+				t.Fatal("the token does not reach git clone")
+			}
+			return output(1, "", "unavailable"), nil
+		}
+		if set {
+			t.Fatal("the token reached a local Git command")
+		}
+		return output(0, "", ""), nil
+	}}
 	_ = prepareRepository(
 		cacheLocation{},
 		root,
@@ -258,12 +273,10 @@ func TestCacheTokenNeverEntersArgumentsOrDebugOutput(t *testing.T) {
 		nil,
 		nil,
 		core.FixedGithubToken(&token),
-		recording.executor(),
+		executor,
 	)
-	command := recording.commands[len(recording.commands)-1]
-	assertTokenHidden(t, &command, token)
-	if value, ok := command.SensitiveEnv("GH_TOKEN"); !ok || value != token {
-		t.Fatalf("the token does not reach Git: %q", command.Args)
+	if !cloned {
+		t.Fatal("Git was never asked to clone the repository")
 	}
 }
 

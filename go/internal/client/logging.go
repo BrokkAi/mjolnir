@@ -181,8 +181,8 @@ func reliableNonBlocking(file core.ResilientWriter) (reliableWriter, *reliableWo
 	sender := async.NewUnbounded[logMessage]()
 	go func() {
 		defer func() {
-			if recovered := recover(); recovered != nil {
-				core.DiagnosticStderr("Mjolnir log writer panicked: %v", recovered)
+			if recovered := async.CapturePanic(recover()); recovered != nil {
+				core.DiagnosticStderr("Mjolnir log writer panicked: %s", core.PanicReport(recovered))
 			}
 		}()
 		writeLogMessages(file, sender)

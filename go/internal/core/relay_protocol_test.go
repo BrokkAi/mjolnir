@@ -1699,3 +1699,39 @@ func TestARequestFrameIsRefusedOneLevelPastTheDepthLimit(t *testing.T) {
 		}
 	}
 }
+
+func TestSyncWorkerFieldsSteeringWire(t *testing.T) {
+	held := &SyncSteeringState{Uncertain: &CanonicalUncertainSteering{
+		CommandID: "steer", ActivePromptID: "active", QueuedPromptID: "queued",
+	}}
+	for _, tc := range []struct {
+		name  string
+		state *SyncSteeringState
+		wire  string
+	}{
+		{"legacy", nil, ""},
+		{"clear", &SyncSteeringState{}, "{}"},
+		{"held", held, `{"uncertain":{"command_id":"steer","active_prompt_id":"active","queued_prompt_id":"queued","message":null}}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			data, err := json.Marshal(SyncWorkerFields{Ordinal: 42, Steering: tc.state})
+			if err != nil {
+				t.Fatal(err)
+			}
+			var members map[string]json.RawMessage
+			if err := json.Unmarshal(data, &members); err != nil {
+				t.Fatal(err)
+			}
+			if got := string(members["steering"]); got != tc.wire {
+				t.Fatalf("steering = %q, want %q", got, tc.wire)
+			}
+			decoded := SyncWorkerFields{Steering: held}
+			if err := json.Unmarshal(data, &decoded); err != nil {
+				t.Fatal(err)
+			}
+			if !reflect.DeepEqual(decoded.Steering, tc.state) {
+				t.Fatalf("steering = %#v, want %#v", decoded.Steering, tc.state)
+			}
+		})
+	}
+}

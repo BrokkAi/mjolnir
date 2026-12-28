@@ -34,6 +34,7 @@ import (
 	"time"
 	"unicode"
 
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 )
 
@@ -3016,6 +3017,16 @@ func (c *CommandSpec) ChildEnvironment() []string {
 	return ChildEnvironmentForTarget(inherited, c.Env, c.EnvRemove, ThisMachineOS())
 }
 
+// CaptureCommand builds a local command for the capture helpers. Only
+// callers that own the child's process group may start a new session.
+func (c *CommandSpec) CaptureCommand(ownGroup bool) *exec.Cmd {
+	process := configuredCommand(c)
+	if ownGroup {
+		targetsSetProcessGroup(process, c.withoutTerminal)
+	}
+	return process
+}
+
 // cancellableCommand is command as the executors start it. cancelled ends what
 // preparing the start has to run first.
 func cancellableCommand(command *CommandSpec, cancelled func() bool) *exec.Cmd {
@@ -3819,7 +3830,7 @@ func StepScriptError(output *CommandOutput) (string, bool) {
 		return "", false
 	}
 	return fmt.Sprintf("%s failed with status %d: %s", failure.purpose, failure.status,
-		strings.TrimSpace(strings.Join(detail, "\n"))), true
+		RedactGitDiagnostic(strings.TrimSpace(strings.Join(detail, "\n")))), true
 }
 
 // targetsLines splits text into lines as Rust's str::lines does: on `\n`,
@@ -3847,7 +3858,7 @@ func StepScriptWarnings(output *CommandOutput) []string {
 			detailLines = append(detailLines, line)
 		}
 	}
-	detail := strings.TrimSpace(strings.Join(detailLines, "\n"))
+	detail := RedactGitDiagnostic(strings.TrimSpace(strings.Join(detailLines, "\n")))
 	warnings := []string{}
 	for _, line := range lines {
 		if status, purpose, ok := parseStepMarker(line, "MJ_STEP_WARNING "); ok {
@@ -4014,6 +4025,8 @@ func (p *CommandPlan) ExecuteConcurrent(executor CommandExecutor) ([]CommandOutp
 					defer wait.Done()
 					defer func() {
 						if payload := recover(); payload != nil {
+							panicked := async.CapturePanic(payload)
+							slog.Error("concurrent command thread panicked", "panic", panicked.Error(), "stack", panicked.Stack)
 							results[i] = result{err: fmt.Errorf("concurrent command thread panicked: %s", CommandThreadPanicMessage(payload))}
 						}
 					}()
@@ -4062,7 +4075,7 @@ func LogCommandWarnings(command *CommandSpec, output *CommandOutput) {
 	if command.WarnOnStderr && !command.SensitiveOutput {
 		warning := strings.TrimSpace(targetsLossyText(output.Stderr))
 		if warning != "" {
-			slog.Warn("command succeeded with warnings", "purpose", command.Purpose, "stderr", warning)
+			slog.Warn("command succeeded with warnings", "purpose", command.Purpose, "stderr", RedactGitDiagnostic(warning))
 		}
 	}
 }
@@ -4088,7 +4101,7 @@ func CheckedCommandOutput(command *CommandSpec, output CommandOutput) (CommandOu
 	}
 	if output.Status != 0 {
 		return CommandOutput{}, fmt.Errorf("%s failed with status %d: %s%s", command.Purpose, output.Status,
-			strings.TrimRightFunc(stderr, unicode.IsSpace), hint)
+			RedactGitDiagnostic(strings.TrimRightFunc(stderr, unicode.IsSpace)), hint)
 	}
 	LogCommandWarnings(command, &output)
 	return output, nil

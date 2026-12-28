@@ -442,3 +442,16 @@ func TestNetworkIdentityKeepsCaseSensitivePathsAndRemovesCredentials(t *testing.
 		t.Fatalf("local path has an identity: %#v", local)
 	}
 }
+
+func TestProjectDisplayKeepsTheSourceKey(t *testing.T) {
+	const url = "https://host/repo?access_token=secret#fragment"
+	project := &ProjectBundleSnapshot{
+		Bundle:     ProjectBundle{PrimaryRepo: "app", Repositories: []ProjectRepository{{ID: "app"}}},
+		Identities: map[string]RepositoryIdentity{"app": RepositoryIdentityFromRemote(url)},
+	}
+	record := SessionRecord{Project: project}
+	source := record.ProjectSource(nil)
+	if source.Key != "git:"+url || source.Short != "repo" || source.Full != "git:https://host/repo" || record.ProjectName(nil) != "repo" || project.Name() != "repo?access_token=secret#fragment" {
+		t.Fatalf("source = %+v, heading = %q, stored name = %q", source, record.ProjectName(nil), project.Name())
+	}
+}

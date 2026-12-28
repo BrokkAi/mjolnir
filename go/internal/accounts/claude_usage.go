@@ -34,6 +34,7 @@ import (
 
 	"github.com/BrokkAi/acp-go/jsonvalue"
 
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
@@ -1428,7 +1429,8 @@ func renewLocked(ctx context.Context, active any, source LoginSource, environmen
 		var result renewed
 		func() {
 			defer func() {
-				if failure := recover(); failure != nil {
+				if failure := async.CapturePanic(recover()); failure != nil {
+					slog.Error("Claude login renewal panicked", "panic", failure.Error(), "stack", failure.Stack)
 					result = renewed{err: ClaudeUsageErrorRefresh{Value: fmt.Sprintf("worker failed: %v", failure)}}
 				}
 			}()
@@ -1508,7 +1510,8 @@ func runClaudeUsage(ctx context.Context, environment map[string]string, executor
 		var result executed
 		func() {
 			defer func() {
-				if failure := recover(); failure != nil {
+				if failure := async.CapturePanic(recover()); failure != nil {
+					slog.Error("Claude usage query panicked", "panic", failure.Error(), "stack", failure.Stack)
 					result = executed{err: fmt.Errorf("worker failed: %v", failure)}
 				}
 			}()
@@ -1569,7 +1572,8 @@ func runClaudeRefresh(credentials any, source LoginSource, environment map[strin
 	var executeErr error
 	func() {
 		defer func() {
-			if failure := recover(); failure != nil {
+			if failure := async.CapturePanic(recover()); failure != nil {
+				slog.Error("Claude login refresh command panicked", "panic", failure.Error(), "stack", failure.Stack)
 				output, executeErr = core.CommandOutput{}, ClaudeUsageErrorRefresh{Value: fmt.Sprintf("worker failed: %v", failure)}
 			}
 		}()

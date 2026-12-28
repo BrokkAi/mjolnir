@@ -1776,6 +1776,8 @@ func executeConcurrentLanes[A any, B any](first func() (A, error), second func()
 		var result secondResult
 		defer func() {
 			if recovered := recover(); recovered != nil {
+				p := async.CapturePanic(recovered)
+				slog.Error("concurrent target lane panicked", "panic", p.Error(), "stack", p.Stack)
 				result.err = fmt.Errorf("concurrent target lane panicked: %s", core.CommandThreadPanicMessage(recovered))
 			}
 			done <- result

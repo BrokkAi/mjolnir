@@ -186,6 +186,20 @@ func TestPhoneSnapshotProjectsActivityAndCapabilityGatedCommandsWithProvenance(t
 		views.sessions = fixtureRuntimeSessionsS1(operational, materializedActivity)
 		return viewerSnapshot(&controllerArg, nil, map[string]wiretypes.ProfileQuota{}, &views, 1)
 	}
+	// Status remains discoverable even when a new review cannot start.
+	controllerArg.Config.Review.Reviewers = nil
+	withoutReviewers := firstViewerRow(t, project(operational))
+	if !withoutReviewers.Capabilities.Prompt || withoutReviewers.Capabilities.StartReview || withoutReviewers.TurnReview != nil {
+		t.Fatal("expected a promptable session without a review or reviewers")
+	}
+	if !slices.ContainsFunc(withoutReviewers.AvailableCommands, func(command server.ViewerMjCommand) bool {
+		return command.Name == "review" && command.Source == server.ViewerCommandSourceMj &&
+			command.Argument != nil && *command.Argument == "status"
+	}) {
+		t.Fatal("/review status is missing for a promptable session without reviewers")
+	}
+
+	controllerArg.Config.Review.Reviewers = []core.SubagentChoice{{Model: "reviewer"}}
 	snapshot := project(operational)
 	session := firstViewerRow(t, snapshot)
 
@@ -578,5 +592,18 @@ func TestViewerRelayStateTellsConnectingFromUnreachable(t *testing.T) {
 		if got := relayState(); got != c.want {
 			t.Errorf("%s: relay state = %q, want %q", c.name, got, c.want)
 		}
+	}
+}
+
+func TestReadableSuspendedSessionOffersNeitherReviewNorPush(t *testing.T) {
+	ctrl := controllerWithProfiles("codex")
+	record := phoneSessionS1("suspended", 0)
+	record.State = core.SessionStateStopped
+	insertSessionFixtureS1(&ctrl, record, nil)
+	views := viewerTestViews()
+	views.conversations.Insert(record.ID, conversationPreview{lines: []string{"last reply"}})
+	row := firstViewerRow(t, viewerSnapshot(&ctrl, nil, nil, &views, 1))
+	if !row.Capabilities.Open || row.Capabilities.StartReview || row.Capabilities.PushBranch {
+		t.Fatalf("suspended session with history: %+v", row.Capabilities)
 	}
 }

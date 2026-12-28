@@ -224,11 +224,8 @@ func Prepare(ctx context.Context, control sessionruntime.SessionManagerControl, 
 		return Prepared{}, StartRefusal("this session is not connected; resume it before requesting review")
 	}
 	snapshot := view.Snapshot
-	var protocol uint32
-	if version := snapshot.Operational.Get().RelayProtocolVersion; version != nil {
-		protocol = *version
-	}
-	if protocol < core.RelayPushReviewProtocol {
+	protocol, supported := snapshot.Operational.Get().ReviewProtocol()
+	if !supported {
 		return Prepared{}, StartRefusal("the session's worker predates push review; restart the session")
 	}
 	repositories, err := CaptureScope(scope, protocol)

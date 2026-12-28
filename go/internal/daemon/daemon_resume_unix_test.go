@@ -146,3 +146,49 @@ func TestRetryRefusesHoldPublishedWhileWaiting(t *testing.T) {
 		t.Fatal("lost failed launch record")
 	}
 }
+
+func TestMissingAttachedDirectoryResumesWhenRestored(t *testing.T) {
+	if !resumeInIsolatedLiveParentTest(t) {
+		return
+	}
+	installIsolatedWriter(t)
+	clone := quiescedCloneWithAnUnpushedCommit(t)
+	resumeMust(t, clone.channels.Shutdown.Shutdown(t.Context()))
+	_, _, err := core.ConfigUpdate(func(config *core.Config) (struct{}, error) {
+		config.Targets["removed-local"] = core.TargetTemplateLocalBare{}
+		config.Bundles["remote-project-abcdef"] = store.LocalBundle(clone.checkout)
+		return struct{}{}, nil
+	})
+	resumeMust(t, err)
+	session := resumeDurableRecord(t, core.LatchRelaySession)
+	session.State = core.SessionStateRunning
+	session.ManagedWorktree = nil
+	session.Checkout = nil
+	session.ProjectDirectory = &clone.checkout
+	resumeSaveSession(t, session)
+	channels, state := serveLiveSession(t, clone.relayRoot, false)
+	moved := clone.checkout + ".moved"
+	resumeMust(t, os.Rename(clone.checkout, moved))
+	state.persistMissingWorkspace(t.Context(), session.ID, resumeDurableRecord(t, session.ID).UpdatedAt)
+	stored := resumeDurableRecord(t, session.ID)
+	if stored.State != core.SessionStateError || stored.HasRecoveryCopy() || stored.Target == nil {
+		t.Fatalf("missing attached directory left state %v, copy %v, target %T", stored.State, stored.HasRecoveryCopy(), stored.Target)
+	}
+	notices := resumeNoticeTexts(state)
+	if stored.LastError == nil || !strings.Contains(*stored.LastError, "restore") || !strings.Contains(*stored.LastError, "original path") || len(notices) != 1 || notices[0] != *stored.LastError {
+		t.Fatalf("want matching directory restoration instructions in error and notice, got notices %q", notices)
+	}
+	request := resumeRequest(session.ID, session.WorkspaceID, session.LastProfile, session.TargetTemplateID)
+	if err := state.ResumeSession(t.Context(), request); err == nil {
+		t.Fatal("Resume succeeded while the directory was missing")
+	}
+	if got := resumeDurableRecord(t, session.ID).State; got != core.SessionStateError {
+		t.Fatalf("failed Resume left session %v, want Error", got)
+	}
+	resumeMust(t, os.Rename(moved, clone.checkout))
+	resumeMust(t, state.ResumeSession(t.Context(), request))
+	if got := resumeDurableRecord(t, session.ID).State; got != core.SessionStateRunning {
+		t.Fatalf("Resume left session %v, want Running", got)
+	}
+	resumeMust(t, channels.Shutdown.Shutdown(t.Context()))
+}

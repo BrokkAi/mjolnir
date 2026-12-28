@@ -283,13 +283,8 @@ func (c *Controller) resumeSessionWithOriginUnderPermit(ctx context.Context, ses
 		generation := mirror.Generation
 		pinnedGeneration = &generation
 	}
-	scopeFor := func(condition resumeEnvironment) restoreScope {
-		if _, checkoutMissing := condition.(resumeEnvironmentCheckoutMissing); checkoutMissing {
-			return restoreScopeGitOnly
-		}
-		return restoreScopeFullRestore
-	}
-	selection, err := selectRestoreSource(&sourceRecord, &c.Config, scopeFor(condition), pinnedGeneration)
+	observation := resumeObservationOf(condition)
+	selection, err := selectRestoreSource(&sourceRecord, &c.Config, observation.restoreScope(), pinnedGeneration)
 	if err != nil {
 		return none, err
 	}
@@ -335,9 +330,7 @@ func (c *Controller) resumeSessionWithOriginUnderPermit(ctx context.Context, ses
 		if previous.State == core.SessionStateRunning && !retainedContainerMissing {
 			return none, fmt.Errorf("session %s is not stopped, lost, or retryable", sessionID)
 		}
-		_, absent := condition.(resumeEnvironmentAbsent)
-		_, unknown := condition.(resumeEnvironmentUnknown)
-		if !absent && !unknown {
+		if observation.repairsInPlace() {
 			if err := resumeRepairRefusal(&previous, profileID, targetID); err != nil {
 				return none, err
 			}
@@ -372,9 +365,8 @@ func (c *Controller) resumeSessionWithOriginUnderPermit(ctx context.Context, ses
 					profileID = previous.LastProfile
 					condition = c.resumeRetainedEnvironment(ctx, &previous, targetID, loss, executor)
 					_, live = condition.(resumeEnvironmentLiveWorker)
-					_, absent = condition.(resumeEnvironmentAbsent)
-					_, unknown = condition.(resumeEnvironmentUnknown)
-					selection, err = selectRestoreSource(&sourceRecord, &c.Config, scopeFor(condition), pinnedGeneration)
+					observation = resumeObservationOf(condition)
+					selection, err = selectRestoreSource(&sourceRecord, &c.Config, observation.restoreScope(), pinnedGeneration)
 					if err != nil {
 						return none, c.settleRepairFailure(sessionID, err)
 					}
@@ -384,7 +376,7 @@ func (c *Controller) resumeSessionWithOriginUnderPermit(ctx context.Context, ses
 			// A live worker launches nothing unless its harness preparation
 			// failed, which repair checks. A refusal after this Resume was
 			// accepted is recorded on the session.
-			if !absent && !unknown && !live && !(awaitingReload && retainedContainerMissing) {
+			if observation.repairsInPlace() && !live && !(awaitingReload && retainedContainerMissing) {
 				if err := accountHolds.Refusal(previous.LastProfile); err != nil {
 					if settledReload {
 						return none, c.settleRepairFailure(sessionID, err)
@@ -392,7 +384,7 @@ func (c *Controller) resumeSessionWithOriginUnderPermit(ctx context.Context, ses
 					return none, err
 				}
 			}
-			if !absent && !unknown && ((additionalMounts != nil && !slices.EqualFunc(*additionalMounts, previous.AdditionalMounts, func(left, right core.AdditionalMount) bool {
+			if observation.repairsInPlace() && ((additionalMounts != nil && !slices.EqualFunc(*additionalMounts, previous.AdditionalMounts, func(left, right core.AdditionalMount) bool {
 				return reflect.DeepEqual(left, right)
 			})) || (resourceAllocation != nil && !reflect.DeepEqual(resourceAllocation, previous.ResourceAllocation))) {
 				executor.NotifyNotice("Resume keeps the existing container resources and attached directories. Use Move after repair to change them.")
@@ -2032,7 +2024,7 @@ func restoreProjectionAfterFailedResume(sessionID string, canonicalSession *core
 
 func restoreProjectionAfterFailedResumeWithResults(sessionID string, canonicalSession *core.CanonicalSessionSnapshot, discardQueuedPrompts bool, results mirrorProjectedResults) {
 	var queue *[]core.MaterializedQueuedPrompt
-	if discardQueuedPrompts {
+	if discardQueuedPrompts || canonicalSession.UncertainSteering != nil {
 		prompts := transcript.MaterializedQueuedPromptsFromCanonical(canonicalSession.QueuedPrompts)
 		queue = &prompts
 	}
@@ -2041,7 +2033,7 @@ func restoreProjectionAfterFailedResumeWithResults(sessionID string, canonicalSe
 		cut = &store.MirrorMailboxSeed{Mailbox: canonicalSession.Mailbox, Ordinal: canonicalSession.EventFrontier}
 	}
 	advanced, err := store.AdvanceProjectionGenerationIfFrontierWithMirror(
-		sessionID, canonicalSession.EventFrontier, canonicalSession.EventFrontierDigest, queue, cut,
+		sessionID, canonicalSession.EventFrontier, canonicalSession.EventFrontierDigest, queue, cut, canonicalSession.UncertainSteering.Operation(),
 	)
 	if err != nil {
 		slog.Warn("could not advance projection generation after a failed resume; rebuilding it from the archive",
@@ -2056,7 +2048,7 @@ func restoreProjectionAfterFailedResumeWithResults(sessionID string, canonicalSe
 		return
 	}
 	results.applyTo(&previousProjection)
-	if err := store.SaveRestoredMaterializedSession(&previousProjection, false, cut); err != nil {
+	if err := store.SaveRestoredMaterializedSession(&previousProjection, false, cut, canonicalSession.UncertainSteering.Operation()); err != nil {
 		slog.Error("could not restore the durable projection after a failed resume",
 			"session_id", sessionID, "operation", "resume", "error", alternateErrorText(err))
 	}

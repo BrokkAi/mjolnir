@@ -396,6 +396,9 @@ func (o *writerOperation) finish(connection *Connection) (*CommittedState, commi
 }
 
 type CommittedState struct {
+	// Generation orders writers across daemon handoffs. Sequence orders
+	// publications within a generation.
+	Generation                  uint64
 	ContainerUpgrades           core.SnapshotMap[string, core.ContainerUpgradeDisposition]
 	NativeArrivalSeq            int64
 	Sequence                    uint64
@@ -1223,6 +1226,7 @@ func changedCommittedState(transaction *Transaction, previous *CommittedState, k
 	}
 	return &CommittedState{
 		ContainerUpgrades:           upgrades,
+		Generation:                  previous.Generation,
 		Sequence:                    next,
 		RetiredContainerAllocations: retiredAllocations,
 		State:                       state,

@@ -13,6 +13,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
 
@@ -215,8 +216,8 @@ func daemonProgressMonitorStartReporting(tick time.Duration, stallAfter time.Dur
 		// bounded shutdown already returned.
 		defer close(finished)
 		defer func() {
-			if recovered := recover(); recovered != nil {
-				slog.Error("daemon progress reporter panicked", "error", recovered)
+			if p := async.CapturePanic(recover()); p != nil {
+				slog.Error("daemon progress reporter panicked", "panic", p.Error(), "stack", p.Stack)
 			}
 		}()
 		progressObserve(observed, stopping, tick, stallAfter, reportInterval, report)
@@ -224,8 +225,8 @@ func daemonProgressMonitorStartReporting(tick time.Duration, stallAfter time.Dur
 	})
 	heartbeat := core.Spawn(func() struct{} {
 		defer func() {
-			if recovered := recover(); recovered != nil {
-				slog.Error("daemon progress heartbeat panicked", "error", recovered)
+			if p := async.CapturePanic(recover()); p != nil {
+				slog.Error("daemon progress heartbeat panicked", "panic", p.Error(), "stack", p.Stack)
 			}
 		}()
 		for {

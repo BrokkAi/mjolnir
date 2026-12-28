@@ -9,10 +9,12 @@ package workerstaging
 
 import (
 	"fmt"
+	"log/slog"
 	"os"
 	"runtime"
 	"strings"
 
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
 
@@ -73,6 +75,8 @@ func onDedicatedThread[T any](work func() (T, error)) (T, error) {
 	go func() {
 		defer func() {
 			if panicked := recover(); panicked != nil {
+				p := async.CapturePanic(panicked)
+				slog.Error("blocking HTTP thread panicked", "panic", p.Error(), "stack", p.Stack)
 				var zero T
 				done <- outcome{zero, fmt.Errorf("blocking HTTP thread panicked: %s", core.CommandThreadPanicMessage(panicked))}
 			}

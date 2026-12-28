@@ -1501,7 +1501,7 @@ them in the environment that starts the daemon, then run `mj daemon restart`.
 | `MJ_GITHUB_CLI_BIN` | Path or command name for the GitHub CLI used to read tokens. |
 | `RUST_LOG` | Tracing/log filter for Mjolnir processes. |
 | `GH_TOKEN`, `GITHUB_TOKEN` | GitHub token source, checked in that order before `gh auth token`, for private clones and live session sync when no session token override or App is configured. |
-| `GIT_SSH_COMMAND` | SSH command for Git on the machine where it runs. For the clone cache and checks against a project's Git remote, Mjolnir uses that machine's `GIT_SSH_COMMAND`, then Git's `core.sshCommand`, then a non-interactive command that trusts a new host key on first use. Set the command on each SSH host that runs Git; Mjolnir does not forward the controller's setting. |
+| `GIT_SSH_COMMAND`, `GIT_SSH` | Git uses `GIT_SSH_COMMAND`, then `core.sshCommand`, then `GIT_SSH` (an executable without arguments). Set these on each machine that runs Git. Mjolnir does not forward them to SSH hosts. With none set, the clone cache trusts a new host key on first use. |
 
 Worker lookup checks `MJ_WORKER_BINARY`, `MJ_WORKER_DIR`, packaged or sibling
 workers, the native `mj-worker` companion for a bare runtime on this machine,

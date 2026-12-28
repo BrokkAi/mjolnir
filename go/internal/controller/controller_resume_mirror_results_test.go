@@ -2,9 +2,12 @@ package controller
 
 import (
 	"context"
+	"encoding/json"
+	"reflect"
 	"testing"
 
 	"github.com/BrokkAi/mjolnir/go/internal/async"
+	"github.com/BrokkAi/mjolnir/go/internal/checkpoint"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
@@ -58,7 +61,7 @@ func TestMirrorRestoreInstallAndRollbackKeepTheSettledClearResult(t *testing.T) 
 		}
 		return async.Result[core.MaterializedSession]{Value: materialized, Err: err}
 	})
-	requireNoError(t, restoreArchiveProjection(context.Background(), id, &canonical, build, false, false, nil, result.Results))
+	requireNoError(t, restoreArchiveProjection(context.Background(), id, &canonical, build, checkpoint.QueueRestorePolicyRestore, false, nil, result.Results))
 	installed, err := store.LoadMaterializedSession(id)
 	requireNoError(t, err)
 	wantResult("after the install", installed)
@@ -100,7 +103,7 @@ func TestMirrorRestoreFallbackRebuildKeepsTheSettledResults(t *testing.T) {
 	canonical := result.Canonical
 
 	mirrorCanonicalProject(t, id, core.RelayObservationNotice{Message: "from the retained worker"})
-	requireNoError(t, restoreArchiveProjectionBody(context.Background(), id, &canonical, nil, false, false, nil, result.Results))
+	requireNoError(t, restoreArchiveProjectionBody(context.Background(), id, &canonical, nil, checkpoint.QueueRestorePolicyRestore, false, nil, result.Results))
 	installed, err := store.LoadMaterializedSession(id)
 	requireNoError(t, err)
 	if installed.AppliedEventOrdinal != canonical.EventFrontier {
@@ -109,5 +112,82 @@ func TestMirrorRestoreFallbackRebuildKeepsTheSettledResults(t *testing.T) {
 	if installed.LastCommandResult == nil || installed.LastCommandResult.AcceptedOrdinal == nil || *installed.LastCommandResult.AcceptedOrdinal != clearAccepted ||
 		installed.LastTurnOutcome == nil || installed.LastTurnOutcome.CommandID != "prompt" {
 		t.Fatalf("results after the fallback rebuild: command %+v, turn %+v", installed.LastCommandResult, installed.LastTurnOutcome)
+	}
+}
+
+// A rebuilt projection loses session_steering unless the restore writes the
+// canonical hold alongside the queue. A matching frontier can also lack a row.
+func TestMirrorRestoreInstallAndRollbackRestoreSteering(t *testing.T) {
+	if !checkpointTestsInChild(t, "MJ_MIRROR_INSTALL_STEERING_CHILD", func(test *targets.IsolatedTest, root string) { test.IsolatedStore(root) }) {
+		return
+	}
+	installIsolatedWriter(t)
+	const id = "mirror-steering"
+	state := core.NewStateState()
+	state.Sessions.Insert(id, store.CheckpointTestSession(id))
+	requireNoError(t, store.SaveState(&state))
+	canonical := resumeOriginClaudePriorSnapshot()
+	canonical.QueuedPrompts = []core.CanonicalQueuedPrompt{{
+		CommandID: "held", Content: []json.RawMessage{json.RawMessage(`{"text":"work","type":"text"}`)}, QueuedAtMs: 100,
+	}}
+	canonical.UncertainSteering = &core.CanonicalUncertainSteering{
+		CommandID: "steer", ActivePromptID: "first", QueuedPromptID: "held", Message: ctlStr("delivery unknown"),
+	}
+	projection, err := transcript.MaterializedSessionFromCanonical(id, &canonical)
+	requireNoError(t, err)
+	want := &store.ProjectedSteering{
+		ThroughOrdinal: canonical.EventFrontier, ThroughDigest: canonical.EventFrontierDigest,
+		Steering: &core.SteeringOperation{
+			CommandID: "steer", ActivePromptID: "first", QueuedPromptID: "held",
+			Status: core.SteeringStatusUnconfirmed, Message: ctlStr("delivery unknown"),
+		},
+	}
+	canonical.QueuedPrompts = append(canonical.QueuedPrompts, core.CanonicalQueuedPrompt{
+		CommandID: "ordinary", Content: []json.RawMessage{json.RawMessage(`{"text":"later","type":"text"}`)}, QueuedAtMs: 101,
+	})
+	// A failed worker or a replay rename can leave a different queue at the same frontier.
+	projection.QueuedPrompts[0].CommandID = "before-rename"
+	for _, tc := range []struct {
+		name   string
+		policy checkpoint.QueueRestorePolicy
+		ids    []string
+	}{
+		{"install", checkpoint.QueueRestorePolicyRestore, []string{"held", "ordinary"}},
+		{"rollback", checkpoint.QueueRestorePolicyRestore, []string{"held", "ordinary"}},
+		{"defer", checkpoint.QueueRestorePolicyDefer, []string{"held"}},
+		{"discard", checkpoint.QueueRestorePolicyDiscard, nil},
+		{"discard_deferring_mail", checkpoint.QueueRestorePolicyDiscardDeferringMail, nil},
+	} {
+		for _, frontier := range []string{"matching", "advanced"} {
+			t.Run(tc.name+"/"+frontier, func(t *testing.T) {
+				requireNoError(t, store.SaveMaterializedSession(&projection))
+				if frontier == "advanced" {
+					mirrorCanonicalProject(t, id, core.RelayObservationNotice{Message: "later event"})
+				}
+				if tc.name == "rollback" {
+					restoreProjectionAfterFailedResume(id, &canonical, false)
+				} else {
+					requireNoError(t, restoreArchiveProjection(context.Background(), id, &canonical, nil, tc.policy, false, nil, mirrorProjectedResults{}))
+				}
+				got, err := store.LoadSessionSteering(id)
+				requireNoError(t, err)
+				expected := *want
+				if len(tc.ids) == 0 {
+					expected.Steering = nil
+				}
+				if !reflect.DeepEqual(got, &expected) {
+					t.Fatalf("projected steering = %+v, want %+v", got, expected)
+				}
+				loaded, err := store.LoadMaterializedSession(id)
+				requireNoError(t, err)
+				var ids []string
+				for _, q := range loaded.QueuedPrompts {
+					ids = append(ids, q.CommandID)
+				}
+				if !reflect.DeepEqual(ids, tc.ids) {
+					t.Fatalf("queue = %v, want %v", ids, tc.ids)
+				}
+			})
+		}
 	}
 }
