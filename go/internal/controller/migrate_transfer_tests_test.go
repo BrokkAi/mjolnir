@@ -1363,3 +1363,165 @@ func TestMetadataOnlyEC2DirectoryIsOmittedFromMigration(t *testing.T) {
 		t.Fatal("EC2 owner metadata was transferred")
 	}
 }
+
+func TestMigrationCoincidentRoots(t *testing.T) {
+	for _, tc := range []struct {
+		name                     string
+		sourceShared, destShared bool
+	}{
+		{"shared-to-shared", true, true}, {"alias-to-separate", true, false},
+		{"separate-to-shared", false, true}, {"separate-to-separate", false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			w := newTransferWorld(t)
+			skipped := []string{"config.toml.lock", "go.json.lock", "ec2/" + core.Ec2OwnerFile, "ec2/" + core.Ec2OwnerLockFile}
+			shadows := append([]string{"config.toml", "ec2/x/key", "client-hints.json"}, skipped...)
+			if tc.sourceShared {
+				transferWrite(t, filepath.Join(w.aData, "sessionwiki/legacy"), []byte("local"))
+				custom := filepath.Join(w.aData, "custom-index.db")
+				requireNoError(t, os.Rename(w.aWiki, custom))
+				w.aWiki = custom
+				entries, err := os.ReadDir(w.aConfig)
+				requireNoError(t, err)
+				for _, entry := range entries {
+					requireNoError(t, os.Rename(filepath.Join(w.aConfig, entry.Name()), filepath.Join(w.aData, entry.Name())))
+				}
+				if tc.destShared {
+					w.aConfig = w.aData
+				} else {
+					requireNoError(t, os.Remove(w.aConfig))
+					requireNoError(t, os.Symlink(w.aData, w.aConfig))
+				}
+			} else {
+				for _, name := range shadows {
+					transferWrite(t, filepath.Join(w.aData, name), []byte("shadow"))
+				}
+			}
+			if tc.destShared {
+				if tc.sourceShared {
+					w.bConfig = w.bData
+				} else {
+					requireNoError(t, os.MkdirAll(w.bData, 0o700))
+					requireNoError(t, os.MkdirAll(filepath.Dir(w.bConfig), 0o700))
+					requireNoError(t, os.Symlink(w.bData, w.bConfig))
+				}
+			}
+			config := core.DefaultConfig()
+			key := filepath.Join(w.aConfig, "keys/linked")
+			config.Github.SessionTokenPath = &key
+			requireNoError(t, config.SaveTo(filepath.Join(w.aConfig, "config.toml")))
+			for _, lock := range []string{"config.toml.lock", "go.json.lock"} {
+				transferWrite(t, filepath.Join(w.aConfig, lock), nil)
+			}
+			transferWrite(t, filepath.Join(w.aConfig, "config-extra"), []byte("extra"))
+			db, err := store.OpenConnection(core.DataLayoutAt(w.aData).Database())
+			requireNoError(t, err)
+			pre, err := InspectPreflight(db, &config, w.aData, w.aConfig, w.aHome, w.bHome, w.bData, w.bConfig, "192.0.2.1", func(string) (bool, error) { return false, nil })
+			transferDropDatabase(t, db)
+			requireNoError(t, err)
+			check := func(stage string, has func(string, string) bool) {
+				t.Helper()
+				for _, name := range []string{"config.toml", "config.toml.lock", "go.json.lock", "ec2", "keys/linked"} {
+					if has("data", name) {
+						t.Errorf("%s: data includes %s", stage, name)
+					}
+				}
+				for _, name := range []string{"mj.sqlite3", "sessions", "workers", "daemon.log"} {
+					if has("config", name) {
+						t.Errorf("%s: config includes %s", stage, name)
+					}
+				}
+				if has("data", "unknown-user-file") == has("config", "unknown-user-file") {
+					t.Errorf("%s: expected unknown-user-file exactly once", stage)
+				}
+			}
+			if tc.sourceShared {
+				check("inventory", func(lane, name string) bool {
+					entries := pre.DataEntries
+					if lane == "config" {
+						entries = pre.ConfigEntries
+					}
+					return slices.ContainsFunc(entries, func(e ClassifiedEntry) bool { return e.Path == name || strings.HasPrefix(e.Path, name+"/") })
+				})
+			}
+			plan := w.plan()
+			plan.DereferenceConfigPaths = pre.DereferenceConfigPaths
+			pipe := newTransferPipe()
+			receiver := spawnTransferReceiver(w.receiver(nil), pipe.receiver)
+			defer func() {
+				requireNoError(t, pipe.sender.Close())
+				requireNoError(t, <-receiver)
+			}()
+			sender := NewSender(plan, pipe.sender, pipe.writer())
+			ctx := context.Background()
+			phase, err := sender.Phase1(ctx)
+			requireNoError(t, err)
+			raw := filepath.Join(core.DataLayoutAt(w.bData).MigrateStage(), "raw")
+			checkSkipped := func(root string) {
+				t.Helper()
+				for _, name := range skipped {
+					if transferExists(filepath.Join(root, name)) {
+						t.Errorf("%s includes %s", root, name)
+					}
+				}
+			}
+			checkSkipped(filepath.Join(raw, "config"))
+			if tc.sourceShared {
+				for _, lane := range []string{"data", "config"} {
+					for _, name := range []string{"sessionwiki", "custom-index.db", "custom-index.db-wal", "custom-index.db-shm"} {
+						if transferExists(filepath.Join(raw, lane, name)) {
+							t.Errorf("raw/%s includes %s", lane, name)
+						}
+					}
+				}
+				check("stage", func(lane, name string) bool {
+					_, err := os.Lstat(filepath.Join(raw, lane, name))
+					return !os.IsNotExist(err)
+				})
+			}
+			_, err = sender.Phase2(ctx, phase, newTransferHooks(t, w, w.fence("t1")))
+			requireNoError(t, err)
+			got, err := core.ConfigLoadFrom(filepath.Join(w.bConfig, "config.toml"))
+			requireNoError(t, err)
+			linked := filepath.Join(w.bConfig, "keys/linked")
+			if got.Github.SessionTokenPath == nil || *got.Github.SessionTokenPath != linked {
+				t.Errorf("expected rewritten credential path %s", linked)
+			}
+			info, err := os.Lstat(linked)
+			requireNoError(t, err)
+			if !info.Mode().IsRegular() {
+				t.Error("credential was not dereferenced")
+			}
+			transferRequireBytes(t, linked, []byte("credential"))
+			transferRequireBytes(t, filepath.Join(w.bConfig, "ec2/x/key"), []byte("ec2 key"))
+			for name, want := range map[string]string{"unknown-user-file": "mine", "config-extra": "extra"} {
+				path := filepath.Join(w.bData, name)
+				if !transferExists(path) {
+					path = filepath.Join(w.bConfig, name)
+				}
+				transferRequireBytes(t, path, []byte(want))
+			}
+			if tc.destShared {
+				checkSkipped(w.bConfig)
+				if transferExists(filepath.Join(w.bConfig, "client-hints.json")) {
+					t.Error("published shadow client hints")
+				}
+			} else if !tc.sourceShared {
+				for _, name := range shadows {
+					transferRequireBytes(t, filepath.Join(w.bData, name), []byte("shadow"))
+				}
+			}
+		})
+	}
+}
+
+func TestMigrationCoincidentRootsRefuseAmbiguousUserFiles(t *testing.T) {
+	w := newTransferWorld(t)
+	w.bConfig = w.bData
+	transferWrite(t, filepath.Join(w.aConfig, "unknown-user-file"), []byte("other"))
+	result := transferAttempt(t, w, "t1", nil)
+	transferRequireContains(t, result.requireFailure(t), `both source directories contain "unknown-user-file"`)
+	if transferExists(filepath.Join(w.bData, "unknown-user-file")) {
+		t.Fatal("one of the two user files was published")
+	}
+}

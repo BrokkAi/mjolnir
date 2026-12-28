@@ -1114,42 +1114,46 @@ func scanSource(ctx context.Context, plan *SenderPlan, homeTargets []HomeTarget)
 	}
 	joined, err := core.SpawnBlockingIn(ctx, func() scanned {
 		out := map[scanKey]sourceEntry{}
-		// The shared index is transferred as a database, never as a file.
-		excluded := map[string]struct{}{}
-		for _, suffix := range []string{"", "-wal", "-shm"} {
-			excluded[sessionwikiDb+suffix] = struct{}{}
-		}
-		excluded[core.PathPush(dataDir, "sessionwiki")] = struct{}{}
-		err := scanLayout(dataDir, TransferScopeData, func(relative string) bool {
-			if relative == "mj.sqlite3" || relative == "mj.sqlite3-wal" || relative == "mj.sqlite3-shm" {
-				return false
-			}
-			classification := core.ClassifyDataEntry(relative)
-			switch {
-			case classification.Kind == core.ClassificationUnknown:
-				return true
-			case classification.Kind == core.ClassificationKnown && classification.Action == core.MigrateActionCopy:
-				return true
-			case classification.Kind == core.ClassificationKnown && classification.Action == core.MigrateActionCopyOptional:
-				return includeLogs
-			}
-			return false
-		}, excluded, map[string]struct{}{}, out)
+		shared, err := sharedMigrationRoot(dataDir, configDir)
 		if err != nil {
 			return scanned{err: err}
 		}
-		err = scanLayout(configDir, TransferScopeConfig, func(relative string) bool {
-			classification := core.ClassifyConfigEntry(relative)
-			switch {
-			case classification.Kind == core.ClassificationUnknown:
-				return true
-			case classification.Kind == core.ClassificationKnown && classification.Action == core.MigrateActionCopy:
-				return true
-			case classification.Kind == core.ClassificationKnown && classification.Action == core.MigrateActionCopyOptional:
-				return includeLogs
+		// The index travels as a database, never as a file. A shared
+		// root can give the same file two different absolute names.
+		excluded := map[string]struct{}{}
+		exclude := func(path string) {
+			excluded[path] = struct{}{}
+			if shared {
+				if rel, ok := core.StripNormalPrefix(path, dataDir); ok {
+					excluded[core.PathPush(configDir, rel)] = struct{}{}
+				} else if rel, ok := core.StripNormalPrefix(path, configDir); ok {
+					excluded[core.PathPush(dataDir, rel)] = struct{}{}
+				}
 			}
-			return false
-		}, map[string]struct{}{}, dereference, out)
+		}
+		for _, suffix := range []string{"", "-wal", "-shm"} {
+			exclude(sessionwikiDb + suffix)
+		}
+		exclude(core.DataLayoutAt(dataDir).SessionwikiDir())
+		include := func(classification core.Classification) bool {
+			if classification.Kind != core.ClassificationKnown {
+				return classification.Kind == core.ClassificationUnknown
+			}
+			return classification.Action == core.MigrateActionCopy ||
+				classification.Action == core.MigrateActionCopyOptional && includeLogs
+		}
+		includeData := func(relative string) bool {
+			return relative != mainDb && relative != mainWal && relative != mainShm && include(core.ClassifyDataEntry(relative))
+		}
+		includeConfig := func(relative string) bool {
+			return include(core.ClassifyConfigEntry(relative))
+		}
+		err = visitMigrationRoots(dataDir, configDir, shared, func(scope TransferScope, name string) error {
+			if scope == TransferScopeData {
+				return scanLayoutVisit(dataDir, name, scope, includeData, excluded, nil, out)
+			}
+			return scanLayoutVisit(configDir, name, scope, includeConfig, excluded, dereference, out)
+		})
 		if err != nil {
 			return scanned{err: err}
 		}
@@ -1314,30 +1318,6 @@ func regularKind(metadata os.FileInfo, mode *uint32) FileKind {
 	}
 }
 
-// Walk `root` and record what `include` accepts, by path relative to `root`.
-// Directories are always recorded so empty ones and their modes survive.
-func scanLayout(root string, scope TransferScope, include func(string) bool, excludedAbsolute map[string]struct{}, dereference map[string]struct{}, out map[scanKey]sourceEntry) error {
-	directory, err := os.Open(root)
-	if errors.Is(err, fs.ErrNotExist) {
-		return nil
-	}
-	if err != nil {
-		return fmt.Errorf("read %s: %w", root, err)
-	}
-	entries, err := directory.ReadDir(-1)
-	directory.Close() //nolint:errcheck // read-only handle
-	if err != nil && !errors.Is(err, fs.ErrNotExist) {
-		return directoryError(root, err)
-	}
-	for _, entry := range entries {
-		if err := scanLayoutVisit(root, entry.Name(), scope, include, excludedAbsolute, dereference, out); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
-// Nested in `scan_layout` in Rust.
 func scanLayoutVisit(root string, relative string, scope TransferScope, include func(string) bool, excludedAbsolute map[string]struct{}, dereference map[string]struct{}, out map[scanKey]sourceEntry) error {
 	absolute := core.PathPush(root, relative)
 	if pathSetContains(excludedAbsolute, absolute) || !include(relative) {

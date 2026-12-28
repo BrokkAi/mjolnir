@@ -246,15 +246,21 @@ func installEntry(stage *stage, record *publicationRecord, which owned, name str
 }
 
 // The top-level names of `raw` that publication moves or copies on.
-func publishableNames(raw string, skip func(string) bool) ([]string, error) {
+func publishableNames(raw string, scope TransferScope, shared bool) ([]string, error) {
 	entries, err := os.ReadDir(raw)
 	if err != nil {
 		return nil, err
 	}
+	skip := skippedDataName
+	if scope == TransferScopeConfig {
+		skip = skippedConfigName
+	}
 	names := []string{}
 	for _, entry := range entries {
-		if !skip(entry.Name()) {
-			names = append(names, entry.Name())
+		name := entry.Name()
+		// Unknown files from separate roots retain their original scope.
+		if !skip(name) && (!shared || sharedMigrationScope(name, scope) == scope) {
+			names = append(names, name)
 		}
 	}
 	return names, nil
@@ -1712,6 +1718,27 @@ func publish(config *ReceiverConfig, stage *stage, request *CommitPublication) (
 			return published{startLock: startLock, summary: summary}, nil
 		}
 	}
+	shared, err := sharedMigrationRoot(config.DataDir, config.ConfigDir)
+	if err != nil {
+		return published{}, err
+	}
+	dataNames, err := publishableNames(rawData, TransferScopeData, shared)
+	if err != nil {
+		return published{}, err
+	}
+	configNames, err := publishableNames(rawConfig, TransferScopeConfig, shared)
+	if err != nil {
+		return published{}, err
+	}
+	if shared {
+		// Only two genuinely unknown entries can still conflict. Neither
+		// is authoritative, so refuse before installing either one.
+		for _, name := range dataNames {
+			if _, found := slices.BinarySearch(configNames, name); found {
+				return published{}, fmt.Errorf("both source directories contain %q; choose separate destination directories", name)
+			}
+		}
+	}
 	if !resuming {
 		// Nothing this migration will create may already exist: it creates
 		// entries atomically and never merges into or replaces user data.
@@ -1742,10 +1769,6 @@ func publish(config *ReceiverConfig, stage *stage, request *CommitPublication) (
 				return published{}, fmt.Errorf("destination path already exists: %s", path)
 			}
 		}
-		dataNames, err := publishableNames(rawData, skippedDataName)
-		if err != nil {
-			return published{}, err
-		}
 		for _, name := range dataNames {
 			path := core.PathPush(config.DataDir, name)
 			exists, err := fsopsExists(path)
@@ -1755,10 +1778,6 @@ func publish(config *ReceiverConfig, stage *stage, request *CommitPublication) (
 			if exists {
 				return published{}, fmt.Errorf("destination path already exists: %s; remove it or choose --dest-instance", path)
 			}
-		}
-		configNames, err := publishableNames(rawConfig, skippedConfigName)
-		if err != nil {
-			return published{}, err
 		}
 		for _, name := range configNames {
 			path := core.PathPush(config.ConfigDir, name)
@@ -1889,20 +1908,12 @@ func publish(config *ReceiverConfig, stage *stage, request *CommitPublication) (
 	if err := createDirectories(config.ConfigDir); err != nil {
 		return published{}, err
 	}
-	configNames, err := publishableNames(rawConfig, skippedConfigName)
-	if err != nil {
-		return published{}, err
-	}
 	for _, name := range configNames {
 		if err := installEntry(stage, &record, ownedConfig, name, core.PathPush(rawConfig, name), core.PathPush(config.ConfigDir, name), publishModeCopy); err != nil {
 			return published{}, err
 		}
 	}
 	publishedData := 0
-	dataNames, err := publishableNames(rawData, skippedDataName)
-	if err != nil {
-		return published{}, err
-	}
 	for _, name := range dataNames {
 		if err := installEntry(stage, &record, ownedData, name, core.PathPush(rawData, name), core.PathPush(config.DataDir, name), publishModeMove); err != nil {
 			return published{}, err

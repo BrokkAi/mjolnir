@@ -481,14 +481,23 @@ func InspectPreflight(connection *store.Connection, config *core.Config, oldData
 		}
 		deduplicated = append(deduplicated, copy)
 	}
-	dataEntries, err := inventoryLayout(oldDataRoot, true)
+	shared, err := sharedMigrationRoot(oldDataRoot, oldConfigRoot)
 	if err != nil {
 		return failed(err)
 	}
-	configEntries, err := inventoryLayout(oldConfigRoot, false)
+	var dataEntries, configEntries []ClassifiedEntry
+	err = visitMigrationRoots(oldDataRoot, oldConfigRoot, shared, func(scope TransferScope, name string) error {
+		if scope == TransferScopeData {
+			return inventoryLayoutVisit(oldDataRoot, core.PathPush(oldDataRoot, name), true, &dataEntries)
+		}
+		return inventoryLayoutVisit(oldConfigRoot, core.PathPush(oldConfigRoot, name), false, &configEntries)
+	})
 	if err != nil {
 		return failed(err)
 	}
+	compare := func(a, b ClassifiedEntry) int { return core.ComparePaths(a.Path, b.Path) }
+	slices.SortFunc(dataEntries, compare)
+	slices.SortFunc(configEntries, compare)
 	sessionwikiDb, err := core.SessionIndexDBPath()
 	if err != nil {
 		return failed(err)
@@ -666,22 +675,6 @@ func treeSize(path string, ignorePermission bool) (uint64, error) {
 	return total, nil
 }
 
-func inventoryLayout(root string, data bool) ([]ClassifiedEntry, error) {
-	var result []ClassifiedEntry
-	entries, err := os.ReadDir(root)
-	if err != nil && !errors.Is(err, fs.ErrNotExist) {
-		return nil, inventoryError("read directory", root, err)
-	}
-	for _, entry := range entries {
-		if err := inventoryLayoutVisit(root, core.PathPush(root, entry.Name()), data, &result); err != nil {
-			return nil, err
-		}
-	}
-	slices.SortFunc(result, func(a, b ClassifiedEntry) int { return core.ComparePaths(a.Path, b.Path) })
-	return result, nil
-}
-
-// Nested in `inventory_layout` in Rust.
 func inventoryLayoutVisit(root string, path string, data bool, output *[]ClassifiedEntry) error {
 	relative, ok := core.PathStripPrefix(path, root)
 	if !ok {
