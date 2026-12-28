@@ -613,6 +613,9 @@ func TestRefreshingADshHomeRemovesTheUnreadInstructionsAndSkills(t *testing.T) {
 	kept := []string{"dsh-home/sessions/project/native/session.v4.jsonl.zstd", "sessions/dsh-0123.json"}
 	for _, path := range append([]string{
 		"AGENTS.md", "skills/review/SKILL.md", "dsh-home/AGENTS.md", "dsh-home/skills/review/SKILL.md",
+		"node_modules/old/package.json", "dsh-home/node_modules/old/package.json", "dsh-home/profiles/node_modules/old/package.json",
+		"dsh-home/profiles/sdk/compatibility.json",
+		"dsh-home/profiles/sdk/mj-plugins/old.mjs", "dsh-home/profiles/sdk/node_modules/old/package.json",
 	}, kept...) {
 		writeFixture(t, filepath.Join(home, path), []byte("earlier launch"))
 	}

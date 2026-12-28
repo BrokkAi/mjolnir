@@ -6,12 +6,13 @@ import (
 	"os"
 )
 
-func openRegularFile(path string) (*os.File, error) { return os.Open(path) }
-func openRefusedNonRegular(path string, err error) bool {
+const regularFileReadFlags = os.O_RDONLY
+
+func openRefusedNonRegular(path string, err error, stat func(string) (fs.FileInfo, error)) bool {
 	if !errors.Is(err, fs.ErrPermission) {
 		return false
 	}
-	info, statErr := os.Stat(path)
+	info, statErr := stat(path)
 	return statErr == nil && !info.Mode().IsRegular()
 }
 func openSyncDirectory(path string) (*os.File, error) { return os.Open(path) }
