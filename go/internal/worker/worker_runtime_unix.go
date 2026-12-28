@@ -1890,6 +1890,60 @@ func checkWorkingDirectory(ctx context.Context, root, cwd string, timeout time.D
 	return core.WorkerHarnessStartupFailure{Message: message, Kind: &kind}
 }
 
+// The owner supplies a canonical root. Resolve only the shared ancestor:
+// a link inside the staged profile layout can lead to a personal login.
+func clearUnusedClaudeLogin(root string, launch *core.WorkerLaunchConfig) error {
+	target := core.ThisMachineOS()
+	if launch.Harness != core.HarnessKindClaude || launch.HarnessHome == "" || launch.LaunchCredentials(target) == core.LaunchNativeLogin {
+		return nil
+	}
+	if core.HasParentDirForSSH(target, launch.HarnessHome) {
+		return nil
+	}
+	home, err := filepath.Abs(launch.HarnessHome)
+	if err != nil {
+		return err
+	}
+	anchor, expected := filepath.Dir(home), root
+	parts := []string{filepath.Base(home)}
+	if parts[0] != "profile" {
+		workers, id := filepath.Dir(root), filepath.Base(root)
+		if filepath.Base(workers) != "workers" || core.ValidateSessionID(id) != nil || filepath.Base(anchor) != "profiles" || parts[0] != id {
+			return nil
+		}
+		anchor, expected = filepath.Dir(anchor), filepath.Dir(workers)
+		parts = []string{"profiles", id}
+	}
+	dir, err := core.Canonicalize(anchor)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if !core.HostPathEqual(dir, expected) {
+		return nil
+	}
+	for _, part := range parts {
+		dir = filepath.Join(dir, part)
+		info, err := os.Lstat(dir)
+		if errors.Is(err, os.ErrNotExist) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		if !info.IsDir() || core.ModeIsLink(info.Mode()) {
+			return nil
+		}
+	}
+	err = os.Remove(filepath.Join(dir, launch.Harness.CredentialFileName()))
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	return err
+}
+
 func runDaemonBody(ctx context.Context, owner *WorkerRootOwner, config core.WorkerLaunchConfig) (runErr error) {
 	root := owner.Root()
 	// The daemon owns its launch config, as Rust's takes it by value; the
@@ -1917,8 +1971,14 @@ func runDaemonBody(ctx context.Context, owner *WorkerRootOwner, config core.Work
 		return err
 	}
 	root = resolveRelativeWorkerRoot(root, startupDirectory)
-	initializeLaunchEnvironment(&config, startupDirectory)
 	checkpointOnly := config.RunMode == core.WorkerRunModeCheckpointOnly
+	if !checkpointOnly {
+		// Check the configured home before environment initialization cleans its path.
+		if err := clearUnusedClaudeLogin(root, &config); err != nil {
+			return fmt.Errorf("clear unused Claude login: %w", err)
+		}
+	}
+	initializeLaunchEnvironment(&config, startupDirectory)
 	RecordStartupStep(root, "policy")
 	if !checkpointOnly {
 		if err := enforceExecutionPolicy(&config); err != nil {

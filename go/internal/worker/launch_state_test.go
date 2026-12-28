@@ -756,7 +756,7 @@ func TestPublicationSweepsInterruptedBootSnapshot(t *testing.T) {
 	}
 }
 
-func TestClaudePublicationOnlyClearsOwnedCloudLogin(t *testing.T) {
+func TestClaudeOnlyClearsOwnedCloudLogin(t *testing.T) {
 	for _, tc := range []struct {
 		name        string
 		environment map[string]string
@@ -765,6 +765,7 @@ func TestClaudePublicationOnlyClearsOwnedCloudLogin(t *testing.T) {
 	}{
 		{"target cloud", nil, "owned", true},
 		{"bare profile resolved from cwd", nil, "relative", false},
+		{"linked common ancestor", nil, "ancestor", true},
 		{"absolute container", nil, "container", true},
 		{"relative remote", nil, "remote", true},
 		{"linked profiles parent", nil, "parent", false},
@@ -798,8 +799,12 @@ func TestClaudePublicationOnlyClearsOwnedCloudLogin(t *testing.T) {
 			personalLogin := writeLogin(personal)
 			var login string
 			switch tc.kind {
-			case "container", "remote", "parent", "sibling", "wrong", "layout", "invalid", "traversal":
+			case "ancestor", "container", "remote", "parent", "sibling", "wrong", "layout", "invalid", "traversal":
 				base := filepath.Join(filepath.Dir(personal), "var", "lib", "hel")
+				if tc.kind == "ancestor" {
+					dir := filepath.Dir(personal)
+					runtimeRelayMust(t, core.InstallDirectoryLink(t.TempDir(), filepath.Join(dir, "var")))
+				}
 				if tc.kind == "remote" || tc.kind == "traversal" {
 					base = filepath.Join(".local", "share", "hel")
 				}
@@ -850,22 +855,14 @@ func TestClaudePublicationOnlyClearsOwnedCloudLogin(t *testing.T) {
 					home = "profile"
 				}
 			}
-			var launch core.WorkerLaunchConfig
-			if err := json.Unmarshal(launchTestSettings(id), &launch); err != nil {
-				t.Fatal(err)
-			}
-			launch.Harness, launch.HarnessHome = core.HarnessKindClaude, home
-			launch.TargetEnvironment = map[string]string{"CLAUDE_CODE_USE_VERTEX": "1"}
-			if tc.environment != nil {
-				launch.Environment = tc.environment
-			}
-			input, err := json.Marshal(launch)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if result, err := publishFixture(root, 0, "", "worker-owner-claude", "build", input); err != nil || result != LaunchPublished {
-				t.Fatalf("publish = %s, %v", result, err)
-			}
+			owner, err := WorkerRootOwnerAcquire(root)
+			runtimeRelayMust(t, err)
+			defer owner.Release()
+			launch := launchConfig(home)
+			launch.Harness = core.HarnessKindClaude
+			launch.TargetEnvironment["CLAUDE_CODE_USE_VERTEX"] = "1"
+			launch.Environment = tc.environment
+			runtimeRelayMust(t, clearUnusedClaudeLogin(owner.Root(), &launch))
 			if data, err := os.ReadFile(personalLogin); err != nil || string(data) != "native" {
 				t.Errorf("personal login = %q, %v", data, err)
 			}
@@ -880,6 +877,49 @@ func TestClaudePublicationOnlyClearsOwnedCloudLogin(t *testing.T) {
 			} else if err != nil || string(data) != "native" {
 				t.Fatalf("expected native login to survive, got %q, %v", data, err)
 			}
+		})
+	}
+}
+
+func TestClaudePublicationPreservesLogin(t *testing.T) {
+	const op = "worker-owner-claude"
+	for _, name := range []string{"failed", "pending and revoked"} {
+		t.Run(name, func(t *testing.T) {
+			root := t.TempDir()
+			home := filepath.Join(root, "profile")
+			runtimeRelayMkdirAll(t, home)
+			login := filepath.Join(home, ".credentials.json")
+			runtimeRelayWriteFile(t, login, []byte("native"))
+			launch := launchConfig(home)
+			launch.Harness = core.HarnessKindClaude
+			launch.TargetEnvironment["CLAUDE_CODE_USE_VERTEX"] = "1"
+			input, err := json.Marshal(launch)
+			runtimeRelayMust(t, err)
+			if name == "failed" {
+				runtimeRelayMkdirAll(t, filepath.Join(root, "worker-boot-"+op+".json"))
+			}
+			check := func(stage string) {
+				t.Helper()
+				if data, err := os.ReadFile(login); err != nil || string(data) != "native" {
+					t.Errorf("%s login = %q, %v", stage, data, err)
+				}
+			}
+			result, err := publishFixture(root, 0, "", op, "build", input)
+			if name == "failed" {
+				if err == nil || !strings.Contains(err.Error(), "snapshot worker settings") {
+					t.Fatalf("publish = %s, %v", result, err)
+				}
+				check("failed")
+				return
+			}
+			if err != nil || result != LaunchPublished {
+				t.Fatalf("publish = %s, %v", result, err)
+			}
+			check("pending")
+			if result, err := RevokeLaunch(root, 2, LaunchPending, op); err != nil || result != LaunchDidRevoke {
+				t.Fatalf("revoke = %s, %v", result, err)
+			}
+			check("revoked")
 		})
 	}
 }

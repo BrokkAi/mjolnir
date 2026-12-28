@@ -92,8 +92,9 @@ func (c *WorkerLaunchConfig) LaunchCredentials(target SshHostOs) string {
 		// A committed Move may be recovered from older settings.
 		return LaunchedAwsProvider(c.Harness, env, target)
 	}
+	// Older POSIX controllers joined Windows SSH file names with a slash.
 	for key, path := range AwsLaunchFiles(c.HarnessHome, target) {
-		if value, _ := LookupEnvironmentForTarget(env, key, target); value != path {
+		if value, _ := LookupEnvironmentForTarget(env, key, target); TextForSSH(target, value) != path {
 			return LaunchExternal
 		}
 	}

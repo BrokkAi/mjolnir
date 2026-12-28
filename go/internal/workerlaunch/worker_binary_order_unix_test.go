@@ -256,8 +256,8 @@ func TestClaudeInstallOverExistingLogin(t *testing.T) {
 			if result != worker.LaunchPublished {
 				t.Fatalf("publish recovery settings: %v", result)
 			}
-			if _, err := os.Lstat(login); !errors.Is(err, os.ErrNotExist) {
-				t.Errorf("%s recovery left native login at %s (stat error %v)", tc.switchTo, login, err)
+			if after, err := os.ReadFile(login); err != nil || !bytes.Equal(after, data) {
+				t.Errorf("%s recovery publication changed native login (read error %v)", tc.switchTo, err)
 			}
 		})
 	}
