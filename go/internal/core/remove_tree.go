@@ -95,14 +95,14 @@ func removeOutcomeChecked(outcome RemoveOutcome) error {
 // place, so calling it again removes what is left; a missing path is already
 // removed, and nothing is ever created.
 //
-// path is removed as an entry of its parent directory, and each directory is
-// entered through an os.Root, so no step can reach outside path. Only a plain
-// directory is entered: a symlink, a Windows junction or other reparse point
-// (ModeIrregular), or a file is removed by name. A directory without owner
-// write permission (on Windows, the read-only attribute) gets it back before
-// it is emptied, and the os.Root removal on Windows ignores the read-only
-// attribute, as os.RemoveAll does. The first error stops the walk and names
-// the full path.
+// Only a plain directory is entered: a symlink, a Windows junction or other
+// reparse point (ModeIrregular), or a file is removed by name. Each directory
+// is entered through an os.Root that must be the directory Lstat saw
+// (openVerifiedRoot), so no step reaches outside path. A directory without
+// owner write permission (on Windows, the read-only attribute) gets it back
+// through that handle before it is emptied; on Windows, os.Remove and the
+// os.Root removal clear or ignore the read-only attribute of a file, as
+// os.RemoveAll does. The first error stops the walk and names the full path.
 func RemoveTreeUnless(path string, cancelled func() bool) error {
 	stop := func() error {
 		if cancelled != nil && cancelled() {
@@ -110,50 +110,25 @@ func RemoveTreeUnless(path string, cancelled func() bool) error {
 		}
 		return nil
 	}
-	path = filepath.Clean(path)
-	parentPath, name := filepath.Split(path)
-	if name == "" || name == "." || name == ".." {
-		return fmt.Errorf("cannot remove %s: it is not an entry of a parent directory", path)
-	}
 	if err := stop(); err != nil {
 		return err
 	}
-	parent, err := os.OpenRoot(filepath.Clean(parentPath))
-	if errors.Is(err, fs.ErrNotExist) {
+	info, err := os.Lstat(path)
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
 		return nil
-	}
-	if err != nil {
+	case err != nil:
 		return err
-	}
-	defer parent.Close() //nolint:errcheck // read-only handle
-	return removeRootEntry(parent, name, stop)
-}
-
-// removeRootEntry removes name below directory and, for a plain directory,
-// everything below it.
-func removeRootEntry(directory *os.Root, name string, stop func() error) error {
-	info, err := directory.Lstat(name)
-	if errors.Is(err, fs.ErrNotExist) {
-		return nil
-	}
-	if err != nil {
-		return rootEntryError(directory, name, err)
-	}
-	if info.Mode().Type() == fs.ModeDir {
-		if perm := info.Mode().Perm(); perm&0o200 == 0 {
-			if err := directory.Chmod(name, perm|0o200); err != nil {
-				return rootEntryError(directory, name, err)
-			}
-		}
-		child, err := directory.OpenRoot(name)
+	case info.Mode().Type() == fs.ModeDir:
+		root, err := openVerifiedRoot(info, path, func() (*os.Root, error) { return os.OpenRoot(path) })
 		if errors.Is(err, fs.ErrNotExist) {
 			return nil
 		}
 		if err != nil {
-			return rootEntryError(directory, name, err)
+			return err
 		}
-		err = removeRootContents(child, stop)
-		child.Close() //nolint:errcheck // read-only handle
+		err = removeRootContents(root, stop)
+		root.Close() //nolint:errcheck // read-only handle
 		if err != nil {
 			return err
 		}
@@ -161,10 +136,41 @@ func removeRootEntry(directory *os.Root, name string, stop func() error) error {
 			return err
 		}
 	}
-	if err := directory.Remove(name); err != nil && !errors.Is(err, fs.ErrNotExist) {
-		return rootEntryError(directory, name, err)
+	if err := os.Remove(path); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return err
 	}
 	return nil
+}
+
+// openVerifiedRoot opens the directory info describes, at display. A link
+// swapped in after the Lstat would make open reach another directory, so a
+// root that is not the same file as info is refused; the next removal finds
+// the link and unlinks it. (On Windows, os.Lstat records the identity only
+// when SameFile asks, by opening the path without following a reparse point,
+// so a link there never matches the directory open reached through it.) The
+// owner write permission, or the Windows read-only attribute, is restored
+// through the verified handle.
+func openVerifiedRoot(info fs.FileInfo, display string, open func() (*os.Root, error)) (*os.Root, error) {
+	root, err := open()
+	if err != nil {
+		return nil, err
+	}
+	opened, err := root.Stat(".")
+	switch {
+	case err != nil:
+		err = fmt.Errorf("%s: %w", display, err)
+	case !os.SameFile(info, opened):
+		err = fmt.Errorf("cannot remove %s: it was replaced while it was being removed", display)
+	case opened.Mode().Perm()&0o200 == 0:
+		if chmodErr := root.Chmod(".", opened.Mode().Perm()|0o200); chmodErr != nil {
+			err = fmt.Errorf("%s: %w", display, chmodErr)
+		}
+	}
+	if err != nil {
+		root.Close() //nolint:errcheck // read-only handle
+		return nil, err
+	}
+	return root, nil
 }
 
 // removeRootContents empties directory, listing it whole before removing
@@ -190,12 +196,46 @@ func removeRootContents(directory *os.Root, stop func() error) error {
 	return nil
 }
 
-// rootEntryError names name by its full path rather than relative to
-// directory.
-func rootEntryError(directory *os.Root, name string, err error) error {
+// removeRootEntry removes name below directory and, for a plain directory,
+// everything below it.
+func removeRootEntry(directory *os.Root, name string, stop func() error) error {
+	full := filepath.Join(directory.Name(), name)
+	info, err := directory.Lstat(name)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return rootEntryError(full, err)
+	}
+	if info.Mode().Type() == fs.ModeDir {
+		child, err := openVerifiedRoot(info, full, func() (*os.Root, error) { return directory.OpenRoot(name) })
+		if errors.Is(err, fs.ErrNotExist) {
+			return nil
+		}
+		if err != nil {
+			return rootEntryError(full, err)
+		}
+		err = removeRootContents(child, stop)
+		child.Close() //nolint:errcheck // read-only handle
+		if err != nil {
+			return err
+		}
+		if err := stop(); err != nil {
+			return err
+		}
+	}
+	if err := directory.Remove(name); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return rootEntryError(full, err)
+	}
+	return nil
+}
+
+// rootEntryError names an os.Root error by the entry's full path rather than
+// relative to its directory.
+func rootEntryError(full string, err error) error {
 	var pathErr *fs.PathError
 	if errors.As(err, &pathErr) {
-		return &fs.PathError{Op: pathErr.Op, Path: filepath.Join(directory.Name(), name), Err: pathErr.Err}
+		return &fs.PathError{Op: pathErr.Op, Path: full, Err: pathErr.Err}
 	}
-	return fmt.Errorf("%s: %w", filepath.Join(directory.Name(), name), err)
+	return err
 }

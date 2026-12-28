@@ -5,6 +5,7 @@ package core
 
 import (
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"syscall"
@@ -52,5 +53,50 @@ func TestNestedDirectoriesAndReadOnlyFilesAreRemoved(t *testing.T) {
 	}
 	if _, err := os.Lstat(root); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("the tree survived: %v", err)
+	}
+}
+
+func TestRemoveTreeRefusesADirectorySwappedForALinkToASibling(t *testing.T) {
+	parent := t.TempDir()
+	path, sibling := filepath.Join(parent, "worker"), filepath.Join(parent, "sibling-workspace")
+	for _, dir := range []string{path, sibling} {
+		if err := os.Mkdir(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	keep := filepath.Join(sibling, "keep")
+	if err := os.WriteFile(keep, []byte("other session"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	info, err := os.Lstat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Another process replaces the directory with a link to its sibling
+	// between the Lstat and the open.
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	if runtime.GOOS == "windows" {
+		// Unlike a symlink, a junction needs no privilege.
+		if output, err := exec.Command("cmd", "/c", "mklink", "/J", path, sibling).CombinedOutput(); err != nil {
+			t.Fatalf("make a junction: %v: %s", err, output)
+		}
+	} else if err := os.Symlink(sibling, path); err != nil {
+		t.Fatal(err)
+	}
+	if root, err := openVerifiedRoot(info, path, func() (*os.Root, error) { return os.OpenRoot(path) }); err == nil {
+		root.Close() //nolint:errcheck // read-only handle
+		t.Fatal("opened the directory a swapped-in link reaches")
+	}
+	// The next removal finds the link and unlinks it without entering it.
+	if err := RemoveTreeUnless(path, nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Lstat(path); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("the link survived: %v", err)
+	}
+	if got, err := os.ReadFile(keep); err != nil || string(got) != "other session" {
+		t.Fatalf("removal entered the sibling: %q %v", got, err)
 	}
 }
