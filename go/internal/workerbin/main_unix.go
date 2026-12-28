@@ -119,7 +119,7 @@ func bootstrapLoginEnvironmentReexec(ctx context.Context, command workerCommand,
 			return err
 		}
 	}
-	removePrivateSettings(environment)
+	worker.RemovePrivateLaunchSettings(environment)
 	// The reliability lab's crash hooks run inside the worker after this
 	// environment-isolating re-exec. Carry only those feature-gated test
 	// controls across; ordinary launcher variables must stay excluded.
