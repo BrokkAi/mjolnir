@@ -3097,6 +3097,21 @@ func TestPlacementNoLongerConfiguredComparesTheRecordedLoginAndPort(t *testing.T
 	}
 }
 
+func TestSSHDestinationLabelUsesOnlyExplicitUserAndPort(t *testing.T) {
+	for _, test := range []struct {
+		target SshTarget
+		want   string
+	}{
+		{SshTarget{Destination: "builder", SSHArgs: []string{"-i", "private-key"}}, "builder"},
+		{SshTarget{Destination: "ops@builder", SSHArgs: []string{"-o", "Port=2222", "-p2223"}}, "ops@builder:2222"},
+		{SshTarget{Destination: "2001:db8::1", SSHArgs: []string{"-l", "ops", "-6p2222"}}, "ops@[2001:db8::1]:2222"},
+	} {
+		if got := test.target.DestinationLabel(); got != test.want {
+			t.Errorf("destination label = %q, want %q", got, test.want)
+		}
+	}
+}
+
 // Refreshing recorded SSH settings from the machine keeps the recorded
 // host and user, which the placement's locator names, and takes how to
 // connect from the machine, only when both give ssh the same destination.

@@ -4,6 +4,8 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 )
 
 // FileReadOffRuntime runs a filesystem read on its own goroutine, so a
@@ -24,26 +26,18 @@ func FileReadOffRuntime[T any](ctx context.Context, name string, read func() (T,
 	// joined, so a stalled filesystem holds only itself.
 	go func() {
 		var result outcome
-		func() {
-			defer func() {
-				if recovered := recover(); recovered != nil {
-					result = outcome{err: fmt.Errorf("%s panicked", name)}
-				}
-			}()
-			value, err := read()
-			result = outcome{value: value, err: err}
-		}()
-		select {
-		case completed <- result:
-		default:
-		}
-		select {
-		case <-ctx.Done():
-			if result.err != nil {
+		defer func() {
+			p := async.CapturePanic(recover())
+			if p != nil {
+				slog.Error("filesystem read panicked", "reader", name, "panic", p.Error(), "stack", p.Stack)
+				result.err = fmt.Errorf("%s panicked", name)
+			}
+			completed <- result
+			if p == nil && result.err != nil && ctx.Err() != nil {
 				slog.Warn("filesystem operation failed after its caller stopped", "error", result.err, "reader", name)
 			}
-		default:
-		}
+		}()
+		result.value, result.err = read()
 	}()
 	select {
 	case result := <-completed:

@@ -593,8 +593,8 @@ func spawnAdoptionOperation[T any](operation func(ctx context.Context) (T, error
 	return core.Spawn(func() async.Result[T] {
 		result := func() (result async.Result[T]) {
 			defer func() {
-				if recovered := recover(); recovered != nil {
-					slog.Error("adoption controller task panicked", "panic", recovered)
+				if p := async.CapturePanic(recover()); p != nil {
+					slog.Error("adoption controller task panicked", "panic", p.Error(), "stack", p.Stack)
 					result = async.Result[T]{Err: l10n.NewError("adoption controller task panicked; check session state before retrying")}
 				}
 			}()

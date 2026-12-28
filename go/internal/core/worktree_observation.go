@@ -8,6 +8,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"math"
 	"os"
 	"os/exec"
@@ -15,6 +16,8 @@ import (
 	"sync"
 	"time"
 	"unicode/utf8"
+
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 )
 
 // ObserverChildren is the registry of the subprocesses Mjolnir runs for
@@ -324,7 +327,8 @@ func UnavailableSpawnWorktree(reason string) SpawnWorktree {
 // observation, as Rust reports the panic of its scoped capture thread.
 func CaptureSpawnBlocking(directory string) (captured SpawnWorktree) {
 	defer func() {
-		if recover() != nil {
+		if panicked := async.CapturePanic(recover()); panicked != nil {
+			slog.Error("Git capture thread panicked", "panic", panicked.Error(), "stack", panicked.Stack)
 			captured = UnavailableSpawnWorktree("Git capture thread panicked")
 		}
 	}()

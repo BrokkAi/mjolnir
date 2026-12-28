@@ -31,6 +31,7 @@ import (
 
 	"github.com/BrokkAi/acp-go/jsonvalue"
 
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/serdejson"
 )
@@ -966,9 +967,9 @@ func send(socket string, request *core.SubagentToolRequest, timeout time.Duratio
 	go func() {
 		var result subagentExchange
 		defer func() {
-			if recovered := recover(); recovered != nil {
+			if p := async.CapturePanic(recover()); p != nil {
 				result = subagentExchange{err: errors.New("the sub-agent socket thread panicked")}
-				slog.Error("the sub-agent socket exchange panicked", "panic", recovered)
+				slog.Error("the sub-agent socket exchange panicked", "panic", p.Error(), "stack", p.Stack)
 			}
 			finished <- result
 		}()

@@ -1772,6 +1772,7 @@
     "Could not confirm how the launch of %s ended: %s": "No se pudo confirmar cómo terminó el inicio de %s: %s",
     "Could not confirm reviewer efforts for %s (discovery failed or timed out); using defaults.": "No se pudieron confirmar los esfuerzos de los revisores para %s (el descubrimiento falló o agotó el tiempo); se usan los predeterminados.",
     "Could not confirm saved draft for %s: %s": "No se pudo confirmar el borrador guardado de %s: %s",
+    "Could not confirm the mbx installation on %s. Run Install again.": "No se pudo confirmar la instalación de mbx en %s. Vuelve a ejecutar Instalar.",
     "Could not confirm the reply: %s; checking its status.": "No se pudo confirmar la respuesta: %s; comprobando su estado.",
     "Could not confirm whether the prompt was queued: %s; checking its status.": "No se pudo confirmar si el prompt se puso en cola: %s; comprobando su estado.",
     "Could not continue container storage cleanup: %s": "No se pudo continuar la limpieza del almacenamiento del contenedor: %s",

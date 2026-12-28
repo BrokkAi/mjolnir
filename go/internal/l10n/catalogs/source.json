@@ -7338,6 +7338,11 @@
         "internal/cli/dashboard_io.go"
       ]
     },
+    "Could not confirm the mbx installation on %s. Run Install again.": {
+      "in": [
+        "internal/cli/dashboard_actions.go"
+      ]
+    },
     "Could not confirm the reply: %s; checking its status.": {
       "in": [
         "internal/tui/notifications_pane.go"
