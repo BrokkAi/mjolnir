@@ -768,7 +768,7 @@ func (g *taskGroup[T]) spawn(work func(ctx context.Context) T) uint64 {
 		func() {
 			defer func() {
 				if recovered := recover(); recovered != nil {
-					outcome.err = fmt.Errorf("task panicked: %v", recovered)
+					outcome.err = async.PanicAsError(recovered)
 				}
 			}()
 			outcome.value = work(g.ctx)

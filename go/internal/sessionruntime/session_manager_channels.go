@@ -341,13 +341,6 @@ func (o *SessionRequestOrder) Drain(ctx context.Context) error {
 	return nil
 }
 
-// requestCompletion is one forwarded request finishing: its stream and the
-// failure of its task, if it panicked.
-type requestCompletion struct {
-	stream  SessionRequestStream
-	failure error
-}
-
 // superviseRequests runs each stream's requests one at a time, in order,
 // beside the other streams, until admission closed and all admitted work
 // finished. ctx is the context of the forwarded work.
@@ -363,7 +356,7 @@ func superviseRequests(ctx context.Context, requests *async.MpscReceiver[ordered
 			incoming <- request
 		}
 	}()
-	completions := make(chan requestCompletion)
+	completions := make(chan SessionRequestStream)
 	running := map[SessionRequestStream]bool{}
 	pending := map[SessionRequestStream][]orderedRequest{}
 	tasks := 0
@@ -372,29 +365,25 @@ func superviseRequests(ctx context.Context, requests *async.MpscReceiver[ordered
 		running[stream] = true
 		tasks++
 		go func() {
-			var failure error
 			defer func() {
-				if recovered := recover(); recovered != nil {
-					failure = fmt.Errorf("task panicked: %v", recovered)
+				if p := async.CapturePanic(recover()); p != nil {
+					slog.Error("session request task failed", "stream", stream, "panic", p.Error(), "stack", p.Stack)
 				}
 				request.permit.release()
-				completions <- requestCompletion{stream: stream, failure: failure}
+				completions <- stream
 			}()
 			request.forward(ctx)
 		}()
 	}
-	complete := func(completed requestCompletion) {
+	complete := func(stream SessionRequestStream) {
 		tasks--
-		if completed.failure != nil {
-			slog.Error("session request task failed", "stream", completed.stream, "error", completed.failure)
-		}
-		delete(running, completed.stream)
-		if queue := pending[completed.stream]; len(queue) > 0 {
+		delete(running, stream)
+		if queue := pending[stream]; len(queue) > 0 {
 			start(queue[0])
 			if queue = queue[1:]; len(queue) == 0 {
-				delete(pending, completed.stream)
+				delete(pending, stream)
 			} else {
-				pending[completed.stream] = queue
+				pending[stream] = queue
 			}
 		}
 	}

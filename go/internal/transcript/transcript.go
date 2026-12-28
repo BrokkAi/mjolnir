@@ -2596,17 +2596,17 @@ func ApplyRuntimeEventToEntries(entries *[]core.ChatEntry, seq uint64, recordedA
 		}
 		return nil
 	case core.RuntimeEventWarning:
-		*entries = append(*entries, core.ChatEntryPlain(seq, core.ChatRoleSystem, warningLine(event.Message, event.Words).In(l10n.Current())))
+		*entries = append(*entries, core.ChatEntryWorded(seq, core.ChatRoleSystem, warningLine(event.Message, event.Words)))
 		return nil
 	case core.RuntimeEventSessionFault:
-		*entries = append(*entries, core.ChatEntryPlain(seq, core.ChatRoleSystem, warningLine(event.Message, nil).In(l10n.Current())))
+		*entries = append(*entries, core.ChatEntryWorded(seq, core.ChatRoleSystem, warningLine(event.Message, nil)))
 		return nil
 	case core.RuntimeEventConfigApplied:
-		*entries = append(*entries, core.ChatEntryPlain(seq, core.ChatRoleSystem, l10n.F("%s set to %s", event.Key, event.Value)))
+		*entries = append(*entries, core.ChatEntryWorded(seq, core.ChatRoleSystem, l10n.Msg("%s set to %s", event.Key, event.Value)))
 		return nil
 	case core.RuntimeEventSessionStarted:
 		if !event.Resumed {
-			*entries = append(*entries, core.ChatEntryPlain(seq, core.ChatRoleSystem, l10n.T("harness session started")))
+			*entries = append(*entries, core.ChatEntryWorded(seq, core.ChatRoleSystem, l10n.Msg("harness session started")))
 		}
 		return nil
 	case core.RuntimeEventElicitationResolved:
@@ -2614,7 +2614,10 @@ func ApplyRuntimeEventToEntries(entries *[]core.ChatEntry, seq uint64, recordedA
 			return nil
 		}
 		if event.Reply != nil {
-			entry := core.ChatEntryPlain(seq, core.ChatRoleUser, event.Words.WordedAs(*event.Reply, l10n.Current())).WithRecordedAt(recordedAtMs)
+			entry := core.ChatEntryPlain(seq, core.ChatRoleUser, *event.Reply).WithRecordedAt(recordedAtMs)
+			if event.Words != nil && event.Words.English() == *event.Reply {
+				entry.Words = event.Words
+			}
 			messageID := core.ElicitationReplyItemID(seq, event.Action)
 			entry.MessageID = &messageID
 			*entries = append(*entries, entry)

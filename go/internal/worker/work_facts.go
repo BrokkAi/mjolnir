@@ -67,6 +67,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
 
@@ -475,7 +476,7 @@ func workFactsPathInside(path, root string) bool {
 func workFactsBlocking[T any](work func() T) (result T, err error) {
 	defer func() {
 		if recovered := recover(); recovered != nil {
-			err = fmt.Errorf("task panicked: %v", recovered)
+			err = async.PanicAsError(recovered)
 		}
 	}()
 	return work(), nil

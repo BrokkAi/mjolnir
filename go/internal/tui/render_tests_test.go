@@ -1088,22 +1088,22 @@ func TestSessionsRowsClipAtThePaneBottomWithoutFloatingActions(t *testing.T) {
 		t.Fatal("the visible title has no session control")
 	}
 
-	// With only the heading line available, the session title and its controls
-	// are clipped away and have no hit area.
+	// With no list lines available, neither the heading nor the session
+	// title and its controls may leave a hit area.
 	shortDashboard := minimizedSessionsDashboard(1, 1)
 	session := shortDashboard.state.Mut().Sessions.GetMut("session-00")
 	session.Title = "First clipped"
 	session.ACPSessionTitle = nil
 	shortDashboard.FocusSessions()
 	shortDashboard.SelectActiveSession("session-00")
-	shortTerminal := newRenderTerminal(50, 5)
+	shortTerminal := newRenderTerminal(50, 4)
 	var short SessionRowsRendered
 	shortTerminal.draw(func(frame *chat.Frame) { short = render(frame, shortDashboard) })
-	if len(short.sessionRowAreas) != 0 || len(short.projectHeadingAreas) != 1 {
+	if len(short.sessionRowAreas) != 0 || len(short.projectHeadingAreas) != 0 {
 		t.Fatalf("%v %v", short.sessionRowAreas, short.projectHeadingAreas)
 	}
 	lines = strings.Join(bufferLines(shortTerminal.buffer), "\n")
-	if !strings.Contains(lines, "proj00") || strings.Contains(lines, "First clipped") {
+	if strings.Contains(lines, "proj00") || strings.Contains(lines, "First clipped") {
 		t.Fatal(lines)
 	}
 	shortDashboard.sessionRowAreas = short.sessionRowAreas

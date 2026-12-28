@@ -4064,8 +4064,8 @@ func subagentsServe(runtime *core.Runtime, root string, endpoint *SubagentEndpoi
 			tasks.Go(func() {
 				defer func() { <-slots }()
 				defer func() {
-					if recovered := recover(); recovered != nil {
-						slog.Error("sub-agent socket task panicked", "error", fmt.Sprint(recovered))
+					if p := async.CapturePanic(recover()); p != nil {
+						slog.Error("sub-agent socket task panicked", "panic", p.Error(), "stack", p.Stack)
 					}
 				}()
 				stream := finishMCPConnection(ctx, pending)

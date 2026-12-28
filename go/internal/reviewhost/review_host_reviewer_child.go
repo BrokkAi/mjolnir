@@ -105,7 +105,7 @@ func (c *ChildClosures) Spawn(environment ReviewEnvironment, child string, delay
 		func() {
 			defer func() {
 				if recovered := recover(); recovered != nil {
-					event.Stopped = fmt.Errorf("task panicked: %v", recovered)
+					event.Stopped = async.PanicAsError(recovered)
 				}
 			}()
 			if delay > 0 && !sleep(ctx, delay) {

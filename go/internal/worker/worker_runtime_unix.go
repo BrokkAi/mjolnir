@@ -2655,8 +2655,8 @@ func acceptWorkerClients(ctx context.Context, listener *core.LocalListener, sock
 	err := acceptControlConnections(ctx, listener, func(stream net.Conn) {
 		clients.Go(func() {
 			defer func() {
-				if payload := recover(); payload != nil {
-					slog.Warn("worker proxy client task stopped", "error", fmt.Sprintf("task panicked: %v", payload))
+				if p := async.CapturePanic(recover()); p != nil {
+					slog.Error("worker proxy client task stopped", "panic", p.Error(), "stack", p.Stack)
 				}
 			}()
 			err := serveClientWithSharedCredentials(connections, stream, relay, dispatchWake, credentials, runtime, fatal)
@@ -2688,7 +2688,9 @@ func boundedPreparationStep[T any](ctx context.Context, budget *preparationStepB
 	task := core.SpawnBlockingIn(ctx, func() (outcome result) {
 		defer func() {
 			if payload := recover(); payload != nil {
-				outcome = result{err: fmt.Errorf("harness preparation panicked: %s", panicPayloadMessage(payload))}
+				p := async.CapturePanic(payload)
+				slog.Error("harness preparation panicked", "panic", p.Error(), "stack", p.Stack)
+				outcome = result{err: fmt.Errorf("harness preparation panicked: %s", core.CommandThreadPanicMessage(payload))}
 			}
 		}()
 		value, err := operation(stepCtx)
@@ -2983,21 +2985,12 @@ func supervisePreparation[T any](ctx context.Context, root string, gate *prepara
 func catchPreparationPanic[T any](preparation func() T) (value T, err error) {
 	defer func() {
 		if payload := recover(); payload != nil {
-			err = fmt.Errorf("harness preparation panicked: %s", panicPayloadMessage(payload))
+			p := async.CapturePanic(payload)
+			slog.Error("harness preparation panicked", "panic", p.Error(), "stack", p.Stack)
+			err = fmt.Errorf("harness preparation panicked: %s", core.CommandThreadPanicMessage(payload))
 		}
 	}()
 	return preparation(), nil
-}
-
-func panicPayloadMessage(payload any) string {
-	switch message := payload.(type) {
-	case string:
-		return message
-	case error:
-		return message.Error()
-	default:
-		return "non-string panic payload"
-	}
 }
 
 // retainChangedEnvironment keeps the explicit entries and those that differ
