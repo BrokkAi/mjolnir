@@ -196,7 +196,7 @@ func TestAdoptionDestroyAdviceFollowsDurableWorkerOwnership(t *testing.T) {
 		}
 		return command
 	}
-	if got, want := advice(nil), "mj --instance 'adoption-advice-test' destroy --session 'owned-adoption'"; got != want {
+	if got, want := advice(nil), "mj --instance=adoption-advice-test destroy --session 'owned-adoption'"; got != want {
 		t.Fatalf("advice for an owned session = %q, want %q", got, want)
 	}
 	// The row alone is not ownership: a lost session without a locator remains an orphan.
@@ -205,7 +205,7 @@ func TestAdoptionDestroyAdviceFollowsDurableWorkerOwnership(t *testing.T) {
 	if err := store.SaveSession(&record); err != nil {
 		t.Fatal(err)
 	}
-	if got, want := advice(nil), "mj --instance 'adoption-advice-test' recover destroy --session 'owned-adoption' --target 'bare' --confirm 'owned-adoption' --all-instances"; got != want {
+	if got, want := advice(nil), "mj --instance=adoption-advice-test recover destroy --session 'owned-adoption' --target 'bare' --confirm 'owned-adoption' --all-instances"; got != want {
 		t.Fatalf("advice for an orphan = %q, want %q", got, want)
 	}
 	// The session owns only the container it names. While one container's
@@ -216,10 +216,10 @@ func TestAdoptionDestroyAdviceFollowsDurableWorkerOwnership(t *testing.T) {
 	if err := store.SaveSession(&record); err != nil {
 		t.Fatal(err)
 	}
-	if got, want := advice(&waiting), "mj --instance 'adoption-advice-test' recover destroy --session 'owned-adoption' --target 'bare' --confirm 'owned-adoption' --resource 'mj-waiting' --all-instances"; got != want {
+	if got, want := advice(&waiting), "mj --instance=adoption-advice-test recover destroy --session 'owned-adoption' --target 'bare' --confirm 'owned-adoption' --resource 'mj-waiting' --all-instances"; got != want {
 		t.Fatalf("advice for the container the session does not name = %q, want %q", got, want)
 	}
-	if got, want := advice(&adopted), "mj --instance 'adoption-advice-test' destroy --session 'owned-adoption'"; got != want {
+	if got, want := advice(&adopted), "mj --instance=adoption-advice-test destroy --session 'owned-adoption'"; got != want {
 		t.Fatalf("advice for the container the session names = %q, want %q", got, want)
 	}
 }
@@ -280,5 +280,42 @@ func TestAdoptionWaitsLeaveTheBlockingPoolAvailable(t *testing.T) {
 	}
 	if progress != 42 {
 		t.Fatalf("blocking work returned %d, want 42", progress)
+	}
+}
+
+// A failed reattachment must wait for admission before recording its failure.
+// That wait is independent of the live worker's blockers and destroy advice.
+func TestHTTPAdoptionReportsAdmissionWaitWithoutDestroyAdvice(t *testing.T) {
+	if !startupPromptTestStore(t) {
+		return
+	}
+	session := runtimeTestSession("0123456789abcdef0123456789abcdef", core.DefaultWorkspaceID, core.SessionStateDisconnected)
+	session.Target = core.TargetLocatorLocalBare{WorkerRoot: filepath.Join(t.TempDir(), session.ID)}
+	if err := store.SaveSession(&session); err != nil {
+		t.Fatal(err)
+	}
+	state := testRuntimeState(t)
+	api := startTestDashboardHTTPAPI(t, state)
+	defer api.Stop(t)
+	holder, refusal := state.sessionGate().TryStart(session.ID, core.BackgroundWorkDelegationDelivery)
+	if refusal != nil {
+		t.Fatal(refusal)
+	}
+	defer holder.Release()
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	var waits int
+	err := api.HTTP.AdoptRecovery(ctx, client.RecoveryAdoptionRequest{
+		SessionID: session.ID, TargetID: session.TargetTemplateID,
+	}, func(progress client.RecoveryAdoptionProgress) {
+		wait, ok := progress.(client.RecoveryAdoptionProgressWaiting)
+		if !ok || wait.DestroyCommand != nil || len(wait.Blockers) != 1 || wait.Blockers[0] != "delegation delivery to stop" {
+			t.Errorf("unexpected admission progress: %#v", progress)
+		}
+		waits++
+		holder.Release()
+	})
+	if waits != 1 || err == nil || ctx.Err() != nil {
+		t.Fatalf("want one wait before reattachment fails, got %d waits and %v", waits, err)
 	}
 }

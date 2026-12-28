@@ -1746,7 +1746,7 @@ func TestEc2ImdsPreprovisionClaimUsesNoticeStartTimeAndRechecksExpiry(t *testing
 	s.mu.Lock()
 	s.interruptionNoticed[op] = struct{}{}
 	s.interruptionAt[op] = noticeAt
-	s.preprovisionNoticed[op] = true
+	s.preprovisionNoticed[op] = &ec2RetryEpisode{}
 	s.mu.Unlock()
 
 	// Case 1: notice expires during claim before the target-lock recheck ->
@@ -1755,7 +1755,7 @@ func TestEc2ImdsPreprovisionClaimUsesNoticeStartTimeAndRechecksExpiry(t *testing
 	var calls atomic.Int32
 	d := s.claimEIPDeps()
 	d.scheduleRecheck = func(string, time.Duration) { scheduled.Add(1) }
-	d.preprovisionNoticeTime = func(checkOp string) (time.Time, bool) {
+	d.preprovisionNoticeTime = func(checkOp string) (time.Time, *ec2RetryEpisode) {
 		if calls.Add(1) == 2 {
 			nowUnix.Store(noticeAt.Add(5*time.Minute + time.Second).UnixNano())
 		}

@@ -47,7 +47,7 @@ func TestAWakeReportsEveryUnreadableTableAsAStoreFailure(t *testing.T) {
 		admission := store.SessionAdmission(core.LatchRelaySession)
 		defer admission.Release()
 		saved := false
-		err := controller.UnparkSession(t.Context(), &admission, core.LatchRelaySession, nil, func() { saved = true }, executor, prepareTestWake(t, &controller, t.Context(), executor))
+		err := controller.UnparkSession(t.Context(), &admission, core.LatchRelaySession, nil, func() { saved = true }, executor, prepareTestWake(t, &controller, t.Context(), executor), nil)
 		return saved, err
 	})
 	requireNoError(t, err)
@@ -79,7 +79,7 @@ func TestAnUnreadableOpenCodeDatabaseIsNoStoreFailure(t *testing.T) {
 	executor := newWakeTarget(t)
 	admission := store.SessionAdmission(core.LatchRelaySession)
 	defer admission.Release()
-	err := controller.UnparkSession(t.Context(), &admission, core.LatchRelaySession, nil, nil, executor, prepareTestWake(t, &controller, t.Context(), executor))
+	err := controller.UnparkSession(t.Context(), &admission, core.LatchRelaySession, nil, nil, executor, prepareTestWake(t, &controller, t.Context(), executor), nil)
 	if err == nil || !strings.Contains(err.Error(), "read OpenCode logins") || store.IsLocalFailure(err) {
 		t.Fatalf("wake = %v; local store failure = %v, want OpenCode's own failure", err, store.IsLocalFailure(err))
 	}

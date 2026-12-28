@@ -6,14 +6,17 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/server"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
 )
@@ -81,7 +84,21 @@ esac
 			break
 		}
 	}
-	state := moveTestRuntime(t, ctl, channels.Control)
+	var state *RuntimeState
+	var api testHTTPAPI
+	if mode == "restart-web-cancel" {
+		other, _ := ctl.State.Sessions.Get(id)
+		other.ID = "other"
+		ctl.State.Sessions.Insert(other.ID, other)
+		ctl.State.EnvironmentOwners.Insert(other.ID, other.ID)
+		manager := channels.Control
+		upgrades := WorkerUpgradeCoordinatorSpawn(manager, manager.SessionGate)
+		state = runtimeStateNewWithControllerLoader(manager, ctl, manager.SessionGate, upgrades.Observer(), nil, controller.ControllerLoad)
+		api = startTestHTTPAPI(t, state)
+		defer api.Stop(t)
+	} else {
+		state = moveTestRuntime(t, ctl, channels.Control)
+	}
 	if mode == "restart-held" || mode == "restart-recovered" {
 		holdForVerification(state, "codex")
 	}
@@ -225,6 +242,8 @@ esac
 			holdForVerification(state, "codex")
 		case "restart-cancel":
 			must(state.CancelLifecycleWithIntent(ctx, id))
+		case "restart-web-cancel":
+			checkWebRestartCancel(t, ctx, state, api)
 		case "restart-handoff":
 			core.UpgradeGate().BeginDraining()
 			must(core.UpgradeGate().WaitForResumableWaiterForTest(ctx))
@@ -267,7 +286,7 @@ esac
 		if err == nil || !strings.Contains(err.Error(), "upload broke") {
 			t.Fatalf("failed preparation: %v", err)
 		}
-	case mode == "restart-handoff":
+	case mode == "restart-web-cancel" || mode == "restart-handoff":
 		if !isUpgradeHandoffRefusal(err) {
 			t.Fatalf("handoff: %v", err)
 		}
@@ -341,6 +360,66 @@ esac
 	if mode != "restart-owned" && mode != "restart-taken" && !(recovered && !success) {
 		if pending, err := store.LoadSessionRestart(id); err != nil || pending != nil {
 			t.Fatalf("Restart intent left: %+v %v", pending, err)
+		}
+	}
+}
+
+func TestWebCancelDuringRestartLetsHandoffClose(t *testing.T) {
+	checkWorkerUploads(t, []string{"restart-web-cancel"})
+}
+
+func checkWebRestartCancel(t *testing.T, ctx context.Context, state *RuntimeState, api testHTTPAPI) {
+	const id = core.LatchRelaySession
+	post := func(action server.ControllerAction) <-chan forwarded[error] {
+		return forward(func() error { return api.HTTP.PostJSONNoContent(ctx, "/api/v1/actions", action) })
+	}
+	// The second session has no actor. Its prompt waits up to five seconds for one.
+	prompt := post(server.ControllerActionPrompt{SessionID: "other", Text: "hi"})
+	pollDaemonTest(t, daemonTestWait, "pending prompt", func() bool {
+		select {
+		case reply := <-prompt:
+			t.Fatalf("early prompt response: %v", reply.unwrap())
+		default:
+		}
+		return state.sessionInputRouting("other")
+	})
+	g := core.UpgradeGate()
+	defer g.ExpireDrainForTest()
+	g.BeginDraining()
+	waiter := forward(func() error { return g.WaitForResumableWaiterForTest(ctx) })
+	cancel := post(server.ControllerActionCancel{SessionID: id})
+	tick := time.NewTicker(100 * time.Millisecond)
+	defer tick.Stop()
+	timeout := time.After(15 * time.Second)
+	// Keep draining until Restart is waiting to reenter and has accepted
+	// cancellation. Only closing the gate should let it settle and answer.
+	for {
+		select {
+		case reply := <-cancel:
+			t.Fatalf("cancel answered before Restart settled: %v", reply.unwrap())
+		case ready := <-waiter:
+			if err := ready.unwrap(); err != nil {
+				t.Fatal(err)
+			}
+			waiter = nil
+		case <-tick.C:
+			_, accepted := fencedActiveState(t, state, id, "Restart remains registered")
+			if waiter != nil || !accepted {
+				g.BeginDraining()
+				continue
+			}
+			if g.TryClose() {
+				if err := (<-cancel).unwrap(); err != nil {
+					t.Fatal(err)
+				}
+				failure := httpDrainAsAPIError(t, (<-prompt).unwrap())
+				if failure.Status != http.StatusInternalServerError || !strings.Contains(failure.Message, "the controller could not start this action") {
+					t.Fatalf("unexpected prompt response: %v", failure)
+				}
+				return
+			}
+		case <-timeout:
+			t.Fatalf("handoff blocked past the prompt actor wait (input routing %v), blockers %+v", state.sessionInputRouting("other"), g.Blockers())
 		}
 	}
 }

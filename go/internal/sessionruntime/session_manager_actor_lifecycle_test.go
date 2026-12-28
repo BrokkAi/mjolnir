@@ -7,6 +7,7 @@ package sessionruntime
 import (
 	"context"
 	"fmt"
+	"io"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -14,12 +15,14 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/sessiontypes"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
+	"github.com/BrokkAi/mjolnir/go/internal/worker"
 )
 
 func smFileLines(t *testing.T, path string) int {
@@ -178,24 +181,53 @@ func TestLifecycleLeaseStopsDelegationDialsUntilControlReturns(t *testing.T) {
 		smRunInIsolatedChild(t, child, "TestLifecycleLeaseStopsDelegationDialsUntilControlReturns")
 		return
 	}
+	synctest.Test(t, checkLifecycleLeaseDials)
+}
+
+func checkLifecycleLeaseDials(t *testing.T) {
 	writer := store.InstallIsolatedTestWriter()
-	defer writer.Shutdown()
-	actor, leaseID, connection := smLeaseALiveActor(t)
+	t.Cleanup(func() {
+		if err := writer.Shutdown(); err != nil {
+			t.Errorf("shut down isolated writer: %v", err)
+		}
+	})
+	// The isolated child uses its own executable only for the leased relay.
+	// Each proxy launch schedules one callback. Drain those callbacks before
+	// sampling so a pre-lease launch cannot count against the lease.
+	var starts atomic.Int64
+	proxies := targets.RegisterInProcessProxy(LeasedRelayTarget("").Spec.Program, func(lookup func(string) (string, bool), stdin io.Reader, stdout, _ io.Writer, killed <-chan struct{}) {
+		starts.Add(1)
+		worker.ServeLeasedRelayOn(lookup, stdin, stdout, killed)
+	})
+	t.Cleanup(proxies.Unregister)
+	dials := func() int64 {
+		synctest.Wait()
+		return starts.Load()
+	}
+	actor, leaseID, owned := smLeaseALiveActor(t)
+	defer func() { closeStandalone(owned) }()
 	root := actor.relayRoot
+	before := dials()
+	if owned.subagentQueue != nil {
+		t.Fatal("the lease retained a delegation observer")
+	}
 	requests := func() string {
-		text, err := os.ReadFile(filepath.Join(root, core.RelayRequestLog))
+		data, err := os.ReadFile(filepath.Join(root, core.RelayRequestLog))
 		if err != nil {
 			t.Fatal(err)
 		}
-		return string(text)
+		return string(data)
 	}
-	before := requests()
+	beforeSync := len(requests())
 	// Model the stopped worker while its lifecycle owner still holds control.
 	if err := os.WriteFile(filepath.Join(root, "worker-unreachable"), []byte("stopped for park or swap"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := connection.Sync(context.Background()); err == nil {
+	if _, err := owned.Sync(context.Background()); err == nil {
 		t.Fatal("a stopped worker answered a sync")
+	}
+	if len(requests()) <= beforeSync {
+		t.Fatal("the stopped worker received no request from Sync")
 	}
 	record, err := store.LoadSessionRecord(core.LeasedRelaySession)
 	if err != nil || record == nil {
@@ -205,14 +237,14 @@ func TestLifecycleLeaseStopsDelegationDialsUntilControlReturns(t *testing.T) {
 	if err := store.SaveSession(record); err != nil {
 		t.Fatal(err)
 	}
-	afterStop := requests()
-	if len(afterStop) <= len(before) {
-		t.Fatal("the stopped worker's sync left no request")
-	}
+	// Advance virtual time through the reconnect window.
 	time.Sleep(reconnectInterval * 3)
-	if got := requests(); got != afterStop {
-		t.Fatal("the leased session must have no background dialer")
+	if got := dials(); got != before {
+		t.Fatalf("started %d proxies while leased", got-before)
 	}
+
+	owned.Close()
+	owned = nil
 
 	// The same lease can replace a worker. Returning it resumes replication,
 	// whereas a park retires the actor while still holding its lease.
@@ -224,17 +256,25 @@ func TestLifecycleLeaseStopsDelegationDialsUntilControlReturns(t *testing.T) {
 		t.Fatal(err)
 	}
 	target := LeasedRelayTarget(root)
-	connection, err = ConnectStandaloneSession(context.Background(), &target)
+	owned, err = ConnectStandaloneSession(context.Background(), &target)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if connection.WaitsForChanges() {
+	if owned.WaitsForChanges() {
 		t.Fatal("lifecycle connections do not start observers")
 	}
-	smReturn(t, actor, leaseID, connection)
+	if got := dials(); got != before+1 {
+		t.Fatalf("replacement started %d proxies, want only the control connection", got-before)
+	}
+	prior := len(requests())
+	smReturn(t, actor, leaseID, owned)
+	owned = nil
 	smEventually(t, 10*time.Second, "returning control must resume queue observation", func() bool {
-		return strings.Contains(requests()[len(afterStop):], "poll_subagent_queue")
+		return strings.Contains(requests()[prior:], "poll_subagent_queue")
 	})
+	if got := dials(); got <= before+1 {
+		t.Fatal("returning control did not start a delegation proxy")
+	}
 
 	response := smLease(t, actor)
 	granted := smMustRecv(t, response, 30*time.Second, "the lease was answered")
@@ -242,19 +282,20 @@ func TestLifecycleLeaseStopsDelegationDialsUntilControlReturns(t *testing.T) {
 		t.Fatal(granted.Err)
 	}
 	lease := granted.Value
+	defer lease.Close()
 	// Hard-won: 583e6ea48: close returned its sealed connection before target teardown, restarting background polls.
 	closed := *lease.ConnectionMut().Operational.Get()
 	closed.Execution = core.RelayExecutionStateClosed
 	lease.ConnectionMut().Operational = core.NewSharedSnapshot(closed)
+	beforeClose := dials()
 	lease.Release()
 	smEventually(t, 5*time.Second, "the closed relay was published", func() bool {
 		snapshot := actor.view.Borrow().Snapshot
 		return snapshot != nil && snapshot.Operational.Get().Execution == core.RelayExecutionStateClosed
 	})
-	afterClose := requests()
 	time.Sleep(reconnectInterval * 3)
-	if got := requests(); got != afterClose {
-		t.Fatal("a sealed relay must not be followed into target teardown")
+	if got := dials(); got != beforeClose {
+		t.Fatalf("started %d proxies after sealed return", got-beforeClose)
 	}
 	actor.retirement.SendReplace(true)
 }

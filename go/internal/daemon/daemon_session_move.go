@@ -32,8 +32,8 @@ type moveRetryState struct {
 	inFlight    bool
 }
 
-// If the caller disappears while admission is pending, leave a timer owning
-// the durable intent rather than leaving an in-flight marker behind.
+// A dropped or refused admission leaves a timer owning the durable intent
+// unless Destroy has taken over.
 type moveRetryAdmissionGuard struct {
 	state       *RuntimeState
 	sessionID   string
@@ -97,6 +97,9 @@ func currentUnsettledMove(id string) (core.MoveOperation, bool, error) {
 	}
 	if closeRequested {
 		return core.MoveOperation{}, false, nil
+	}
+	if hold, err := store.SessionRecoveryHold(id); err != nil || hold.DestroyOnly() {
+		return core.MoveOperation{}, false, err
 	}
 	suspendGeneration, err := store.LoadSuspendGeneration(id)
 	if err != nil {
@@ -265,10 +268,10 @@ func (r *RuntimeState) PrepareMoveSession(ctx context.Context, selection core.Mo
 }
 
 func (r *RuntimeState) prepareMoveSessionFor(ctx context.Context, selection core.MoveSelection, quota *core.QuotaRecovery) (core.MovePreparation, error) {
-	// A held container upgrade leaves only Destroy; say so before the Move
+	// Once teardown begins, only Destroy can continue; say so before the Move
 	// looks at the source's host.
 	if _, err := blocking(ctx, func() (struct{}, error) {
-		return struct{}{}, refuseHeldContainerUpgrade(selection.SessionID)
+		return struct{}{}, refuseAfterTeardown(selection.SessionID)
 	}); err != nil {
 		return core.MovePreparation{}, err
 	}
@@ -376,11 +379,6 @@ func (r *RuntimeState) prepareMoveSessionFor(ctx context.Context, selection core
 	if !installed {
 		panic("catalog installed before serving")
 	}
-	// The destination default is clamped to the destination host's latest
-	// totals. An omitted target keeps the source target, matching
-	// prepare's own resolution. Prepare never samples the host on demand:
-	// most Moves already carry a size, and capacity admission checks the
-	// sealed size against a real sample before provisioning.
 	destinationTarget := facts.sourceTarget
 	if selection.TargetTemplateID != nil {
 		destinationTarget = *selection.TargetTemplateID
@@ -395,7 +393,7 @@ func (r *RuntimeState) prepareMoveSessionFor(ctx context.Context, selection core
 			return core.MovePreparation{}, err
 		}
 		defer release()
-		limits := r.containerHostLimits(&loaded.Config, destinationTarget)
+		limits := r.moveHostLimits(ctx, &loaded.Config)
 		return loaded.PrepareMoveSessionControlled(ctx, catalog, selection, core.ProcessExecutor{}, limits, r.accountHolds())
 	})
 	if err != nil {
@@ -818,7 +816,7 @@ func (r *RuntimeState) MoveSession(ctx context.Context, request core.MoveSession
 	return moved.value, nil
 }
 
-func (r *RuntimeState) recoverMoves(ctx context.Context, operations []core.MoveOperation, closeOperations map[string]struct{}, retiredSessions map[string]struct{}) (moveRecoveryOwners, error) {
+func (r *RuntimeState) recoverMoves(ctx context.Context, operations []core.MoveOperation, closeOperations map[string]struct{}, skipReplay map[string]struct{}) (moveRecoveryOwners, error) {
 	owned := map[string]struct{}{}
 	closes := map[string]struct{}{}
 	// Schedule non-admitted background revocation for any ephemeral Move
@@ -841,7 +839,7 @@ func (r *RuntimeState) recoverMoves(ctx context.Context, operations []core.MoveO
 		for _, row := range legacyOperations {
 			sessionID := row.SessionID
 			legacy := row.Operation
-			if _, retired := retiredSessions[sessionID]; retired {
+			if _, skip := skipReplay[sessionID]; skip {
 				continue
 			}
 			if legacy.IsResolved() {
@@ -1108,6 +1106,17 @@ func (r *RuntimeState) armMoveRetry(sessionID string, operationID string, replac
 	})
 }
 
+// A stale timer must leave a newer Move's retry intact.
+func (r *RuntimeState) clearMoveRetry(sessionID, operationID string) bool {
+	entries := r.moveRetries.Lock()
+	defer r.moveRetries.Unlock()
+	if entry, found := (*entries)[sessionID]; found && entry.operationID == operationID {
+		delete(*entries, sessionID)
+		return true
+	}
+	return false
+}
+
 func (r *RuntimeState) retryUnsettledMove(ctx context.Context, sessionID string, operationID string, force bool) (bool, error) {
 	newer, err := blocking(ctx, func() (*core.MoveOperation, error) {
 		current, found, err := currentUnsettledMove(sessionID)
@@ -1119,29 +1128,12 @@ func (r *RuntimeState) retryUnsettledMove(ctx context.Context, sessionID string,
 	if err != nil {
 		return false, err
 	}
-	if newer != nil && newer.OperationID != operationID {
-		if force {
+	if newer == nil || newer.OperationID != operationID {
+		if newer != nil && force {
 			return false, fmt.Errorf("Move %s is no longer current for session %s", operationID, sessionID)
 		}
-		ownsEntry := func() bool {
-			entries := r.moveRetries.Lock()
-			defer r.moveRetries.Unlock()
-			if entry, found := (*entries)[sessionID]; found && entry.operationID == operationID {
-				delete(*entries, sessionID)
-				return true
-			}
-			return false
-		}()
-		if ownsEntry {
+		if r.clearMoveRetry(sessionID, operationID) && newer != nil {
 			r.armMoveRetry(sessionID, newer.OperationID, true)
-		}
-		return false, nil
-	}
-	if newer == nil {
-		entries := r.moveRetries.Lock()
-		defer r.moveRetries.Unlock()
-		if entry, found := (*entries)[sessionID]; found && entry.operationID == operationID {
-			delete(*entries, sessionID)
 		}
 		return false, nil
 	}
@@ -1207,23 +1199,22 @@ func (r *RuntimeState) retryUnsettledMove(ctx context.Context, sessionID string,
 		}
 		return daemonLifecycleResultMove{value: outcome}, nil
 	})
-	admissionGuard.armed = false
 	if err != nil {
-		func() {
-			entries := r.moveRetries.Lock()
-			defer r.moveRetries.Unlock()
-			if entry, found := (*entries)[sessionID]; found && entry.operationID == operationID {
-				entry.inFlight = false
-				entry.failures = saturatingIncrement(entry.failures)
-				(*entries)[sessionID] = entry
-			}
-		}()
-		r.armMoveRetry(sessionID, operationID, false)
+		// Destroy may have begun after currentUnsettledMove. Only a
+		// confirmed hold disarms the guard on a refused admission.
+		hold, holdErr := blocking(ctx, func() (core.RecoveryHold, error) {
+			return store.SessionRecoveryHold(sessionID)
+		})
+		if holdErr == nil && hold.DestroyOnly() {
+			admissionGuard.armed = false
+			r.clearMoveRetry(sessionID, operationID)
+		}
 		if force {
 			return false, fmt.Errorf("Move retry was not admitted: %w", err)
 		}
 		return false, nil
 	}
+	admissionGuard.armed = false
 	state := r
 	id := sessionID
 	op := operationID
@@ -1331,6 +1322,9 @@ func (r *RuntimeState) hasFencedInPlaceMove(sessionID string, connectionGenerati
 	fenced, found := withOwner2(r, func(owner *runtimeStateOwner) (fencedMove, bool) {
 		committed := owner.committed()
 		if committed == nil {
+			return fencedMove{}, false
+		}
+		if hold, ok := committed.RecoveryHolds.Get(sessionID); ok && hold.DestroyOnly() {
 			return fencedMove{}, false
 		}
 		operation := committed.Moves.GetShared(sessionID)
@@ -1707,41 +1701,49 @@ func (r *RuntimeState) armFencedMoveAdmissionWakeup(sessionID string, operationI
 // Cancel the running lifecycle, or, when none runs, recover a dormant
 // fenced in-place Move so its controller can settle the fence.
 func (r *RuntimeState) cancelLifecycleOrDormantMove(ctx context.Context, sessionID string) (cancelLifecycleOutcome, error) {
-	// One decision names the target before anything durable is written.
-	// A running non-Move lifecycle owns the session, so cancel it alone:
-	// marking a dormant Move would make a later recovery cancel a Move
-	// nobody asked to cancel.
-	activeKind, running := withOwner2(r, func(owner *runtimeStateOwner) (lifecycleKind, bool) {
-		if active, found := owner.lifecycle[sessionID]; found && active.isRunning() {
-			return active.kind, true
-		}
-		return 0, false
-	})
-	if running && activeKind != lifecycleKindMove {
-		cancelled, err := r.CancelLifecycleIfActive(ctx, sessionID)
-		if err != nil {
+	outcome, cancel, err := r.requestLifecycleOrDormantMoveCancel(ctx, sessionID)
+	if cancel != nil {
+		if err := r.persistLifecycleCancellation(ctx, sessionID, cancel); err != nil {
 			return 0, err
 		}
-		if cancelled {
-			return cancelLifecycleOutcomeCancelledActive, nil
+	}
+	return outcome, err
+}
+
+// Select the operation before returning. Return any persistence work the
+// caller must finish before acknowledging the cancellation.
+func (r *RuntimeState) requestLifecycleOrDormantMoveCancel(ctx context.Context, sessionID string) (cancelLifecycleOutcome, *acceptedLifecycleCancel, error) {
+	// Never mark a dormant Move when a different lifecycle owns the session.
+	checkMove := withOwner(r, func(owner *runtimeStateOwner) bool {
+		active := owner.lifecycle[sessionID]
+		return active == nil || !active.isRunning() || active.kind == lifecycleKindMove
+	})
+	if checkMove {
+		// A concurrently admitted Move must observe the durable flag.
+		if _, err := blocking(ctx, func() (struct{}, error) {
+			return struct{}{}, store.RequestMoveCancellation(sessionID)
+		}); err != nil {
+			return 0, nil, fmt.Errorf("record Move cancellation request: %w", err)
 		}
-		return cancelLifecycleOutcomeNotRunning, nil
 	}
-	// The durable flag comes first, so a concurrently admitted lifecycle
-	// observes the cancel request and a dormant Move records it before the
-	// recovery lifecycle starts.
-	if _, err := blocking(ctx, func() (struct{}, error) {
-		return struct{}{}, store.RequestMoveCancellation(sessionID)
-	}); err != nil {
-		return 0, fmt.Errorf("record Move cancellation request: %w", err)
-	}
-	cancelled, err := r.CancelLifecycleIfActive(ctx, sessionID)
+	cancel, err := r.requestLifecycleCancel(sessionID, nil, nil)
 	if err != nil {
-		return 0, err
+		return 0, nil, err
 	}
-	if cancelled {
-		return cancelLifecycleOutcomeCancelledActive, nil
+	if cancel != nil {
+		if cancel.restart || cancel.recordSuspendCancel != nil {
+			return cancelLifecycleOutcomeCancelledActive, cancel, nil
+		}
+		return cancelLifecycleOutcomeCancelledActive, nil, nil
 	}
+	if !checkMove {
+		return cancelLifecycleOutcomeNotRunning, nil, nil
+	}
+	outcome, err := r.cancelDormantMove(ctx, sessionID)
+	return outcome, nil, err
+}
+
+func (r *RuntimeState) cancelDormantMove(ctx context.Context, sessionID string) (cancelLifecycleOutcome, error) {
 	operation, err := blocking(ctx, func() (*core.MoveOperation, error) { return store.LoadMoveOperation(sessionID) })
 	if err != nil {
 		return 0, fmt.Errorf("load Move for dormant cancellation: %w", err)
@@ -1943,6 +1945,9 @@ func (r *RuntimeState) resumeMoveDestinationCleanups(ctx context.Context, immedi
 				continue
 			}
 			id := operation.Selection.SessionID
+			if hold, _ := committed.RecoveryHolds.Get(id); hold.DestroyOnly() {
+				continue
+			}
 			retry := owner.moveCleanups[id]
 			if retry == nil {
 				retry = &cleanupRetry{}

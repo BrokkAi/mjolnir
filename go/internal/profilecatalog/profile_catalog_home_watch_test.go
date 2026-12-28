@@ -807,3 +807,23 @@ func TestDshCatalogTracksInheritedInstructionsAndProfileOverrides(t *testing.T) 
 		t.Fatal("shadowed default changed discovery")
 	}
 }
+
+func TestDshCatalogTracksCompatibilityGrantsAndRevocations(t *testing.T) {
+	home := t.TempDir()
+	kind := core.HarnessKindDsh
+	absent := pollHome(t, home, kind, nil)
+	for _, sdk := range []string{"profiles/sdk", "dsh-home/profiles/sdk"} {
+		path := filepath.Join(home, sdk, "compatibility.json")
+		if err := core.AtomicWrite(path, []byte(`{"mine@1.0.0":["0.2.2-rc.5"]}`)); err != nil {
+			t.Fatal(err)
+		}
+		granted := pollHome(t, home, kind, &absent)
+		if err := os.Remove(path); err != nil {
+			t.Fatal(err)
+		}
+		revoked := pollHome(t, home, kind, &granted)
+		if granted.digest == absent.digest || revoked.digest != absent.digest {
+			t.Errorf("discovery did not track the grant and revocation in %s", sdk)
+		}
+	}
+}

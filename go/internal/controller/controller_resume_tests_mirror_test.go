@@ -7,9 +7,11 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"testing"
 
 	"github.com/BrokkAi/mjolnir/go/internal/async"
+	"github.com/BrokkAi/mjolnir/go/internal/checkpoint"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 )
@@ -63,8 +65,8 @@ func TestMirrorHandoffFailureKeepsReceiptsUntilProjectionRestoreCommits(t *testi
 		0,
 		&RefusingExecutor{Value: "handoff cancelled"},
 		cancellation,
-	); err == nil {
-		t.Fatal("a cancelled handoff succeeded")
+	); !errors.Is(err, core.ErrOperationCancelled) {
+		t.Fatalf("handoff error = %v, want %v", err, core.ErrOperationCancelled)
 	}
 	if !receiptPresent() {
 		t.Fatal("the receipt was dropped before the projection restore committed")
@@ -86,7 +88,7 @@ func TestMirrorHandoffFailureKeepsReceiptsUntilProjectionRestoreCommits(t *testi
 		V0 core.CanonicalMailbox
 		V1 uint64
 	}{V1: 20}
-	requireNoError(t, restoreArchiveProjection(context.Background(), id, &canonical, build, false, false, mailbox, mirrorProjectedResults{}))
+	requireNoError(t, restoreArchiveProjection(context.Background(), id, &canonical, build, checkpoint.QueueRestorePolicyRestore, false, mailbox, mirrorProjectedResults{}))
 	if got, err := store.ReadProjectionGeneration(id); err != nil || got != generation+1 {
 		t.Fatalf("projection generation = %d, %v; want %d", got, err, generation+1)
 	}

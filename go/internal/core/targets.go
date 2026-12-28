@@ -1088,12 +1088,12 @@ type DeploymentCapacityTarget struct {
 	// its CPU and memory, and its storage is measured over
 	// LocalStoragePaths.
 	Probes []CommandSpec
-	// StorageProbes measure an SSH host's free space, one per connection
-	// beside Probes, each over that connection's paths. They all run, apart
-	// from Probes and from each other, so a `df` that hangs costs the host
-	// only that connection's storage reading. A fleet's probes measure
-	// storage themselves, and the local host has none.
+	// StorageProbes measure free space per SSH connection or fleet instance,
+	// separately from CPU and memory so a stalled mount costs only storage.
 	StorageProbes []CommandSpec
+	// FleetWorkspaces names one workspace per instance in the full probe
+	// order. A round that skips any storage probe cannot report fleet disk.
+	FleetWorkspaces []string
 	// LocalStoragePaths are the paths on this machine whose filesystems
 	// local targets write to. Empty for every other host, whose storage
 	// probes carry their own paths.
@@ -1299,7 +1299,7 @@ func (m *AdditionalMount) UnmarshalJSON(data []byte) error {
 //
 // The names are those Linux `stat -f -c %T` and macOS `mount` report,
 // matched case-insensitively.
-func OverlayUnsupportedFilesystem(filesystem string) (string, bool) {
+func OverlayUnsupportedFilesystem(filesystem string) (l10n.Text, bool) {
 	name := strings.ToLower(strings.TrimSpace(filesystem))
 	// FUSE reports the backing driver as `fuse.sshfs`, `fuse.s3fs`, and so
 	// on; macFUSE reports itself.
@@ -1523,7 +1523,7 @@ type CommandExecutor interface {
 	// NotifyNotice reports a decision an operation made on the user's
 	// behalf. This is not a failure: the work continues, and the user is
 	// told what changed.
-	NotifyNotice(notice string)
+	NotifyNotice(notice l10n.Message)
 
 	// StopBorrowedWorkersBeforeQuiesce stops workers sharing the environment
 	// before its owner quiesces.
@@ -1582,6 +1582,21 @@ type CommandExecutor interface {
 	// Cancellation remains active. End the returned pause when the scope
 	// ends.
 	PauseDeadline() *DeadlinePause
+}
+
+// SessionNoticeReporter keeps notices available after an operation finishes.
+type SessionNoticeReporter interface {
+	NotifySessionNotice(notice l10n.Message)
+}
+
+// NotifySessionNotice reports a lasting warning. Executors without a session
+// feed use their ordinary notice output.
+func NotifySessionNotice(executor CommandExecutor, notice l10n.Message) {
+	if reporter, ok := executor.(SessionNoticeReporter); ok {
+		reporter.NotifySessionNotice(notice)
+		return
+	}
+	executor.NotifyNotice(notice)
 }
 
 // CommandExecutorContext shares the executor cancellation and deadline with context-based work.
@@ -1690,12 +1705,20 @@ func ExecuteCommandToFile(executor CommandExecutor, command *CommandSpec, output
 
 // CommandExecutorDefaults provides the Rust trait's default methods that do
 // not call back into the implementer. Embed it in an executor.
-type CommandExecutorDefaults struct{}
+type CommandExecutorDefaults struct {
+	// OnNotice forwards decisions to the operation that owns this executor.
+	OnNotice func(l10n.Message)
+}
+
+func (d CommandExecutorDefaults) NotifyNotice(notice l10n.Message) {
+	if d.OnNotice != nil {
+		d.OnNotice(notice)
+	}
+}
 
 func (CommandExecutorDefaults) CancellationRequested() bool                            { return false }
 func (CommandExecutorDefaults) StageStarted(ProvisionStage)                            {}
 func (CommandExecutorDefaults) StageFinished(ProvisionStage)                           {}
-func (CommandExecutorDefaults) NotifyNotice(string)                                    {}
 func (CommandExecutorDefaults) StopBorrowedWorkersBeforeQuiesce(context.Context) error { return nil }
 func (CommandExecutorDefaults) ReserveMoveDestination()                                {}
 func (CommandExecutorDefaults) BeginResumableWork() error                              { return nil }
@@ -1826,7 +1849,11 @@ func (w *WithoutDeadline) CancellationRequested() bool {
 
 func (w *WithoutDeadline) StageStarted(stage ProvisionStage)  { w.executor.StageStarted(stage) }
 func (w *WithoutDeadline) StageFinished(stage ProvisionStage) { w.executor.StageFinished(stage) }
-func (w *WithoutDeadline) NotifyNotice(notice string)         { w.executor.NotifyNotice(notice) }
+func (w *WithoutDeadline) NotifyNotice(notice l10n.Message)   { w.executor.NotifyNotice(notice) }
+
+func (w *WithoutDeadline) NotifySessionNotice(notice l10n.Message) {
+	NotifySessionNotice(w.executor, notice)
+}
 
 func (w *WithoutDeadline) StopBorrowedWorkersBeforeQuiesce(context.Context) error { return nil }
 func (w *WithoutDeadline) ReserveMoveDestination()                                {}
@@ -1915,7 +1942,11 @@ func (v *ShutdownOnly) PauseDeadline() *DeadlinePause { return DeadlinePauseNone
 
 func (v *ShutdownOnly) StageStarted(stage ProvisionStage)  { v.executor.StageStarted(stage) }
 func (v *ShutdownOnly) StageFinished(stage ProvisionStage) { v.executor.StageFinished(stage) }
-func (v *ShutdownOnly) NotifyNotice(notice string)         { v.executor.NotifyNotice(notice) }
+func (v *ShutdownOnly) NotifyNotice(notice l10n.Message)   { v.executor.NotifyNotice(notice) }
+
+func (v *ShutdownOnly) NotifySessionNotice(notice l10n.Message) {
+	NotifySessionNotice(v.executor, notice)
+}
 
 func (v *ShutdownOnly) StopBorrowedWorkersBeforeQuiesce(ctx context.Context) error {
 	return v.executor.StopBorrowedWorkersBeforeQuiesce(ctx)
@@ -1990,7 +2021,11 @@ func (v *CleanupTimeout) PauseDeadline() *DeadlinePause { return v.executor.Paus
 
 func (v *CleanupTimeout) StageStarted(stage ProvisionStage)  { v.executor.StageStarted(stage) }
 func (v *CleanupTimeout) StageFinished(stage ProvisionStage) { v.executor.StageFinished(stage) }
-func (v *CleanupTimeout) NotifyNotice(notice string)         { v.executor.NotifyNotice(notice) }
+func (v *CleanupTimeout) NotifyNotice(notice l10n.Message)   { v.executor.NotifyNotice(notice) }
+
+func (v *CleanupTimeout) NotifySessionNotice(notice l10n.Message) {
+	NotifySessionNotice(v.executor, notice)
+}
 
 func (v *CleanupTimeout) StopBorrowedWorkersBeforeQuiesce(ctx context.Context) error {
 	return v.executor.StopBorrowedWorkersBeforeQuiesce(ctx)
@@ -3017,6 +3052,16 @@ func (c *CommandSpec) ChildEnvironment() []string {
 	return ChildEnvironmentForTarget(inherited, c.Env, c.EnvRemove, ThisMachineOS())
 }
 
+// CaptureCommand builds a local command for the capture helpers. Only
+// callers that own the child's process group may start a new session.
+func (c *CommandSpec) CaptureCommand(ownGroup bool) *exec.Cmd {
+	process := configuredCommand(c)
+	if ownGroup {
+		targetsSetProcessGroup(process, c.withoutTerminal)
+	}
+	return process
+}
+
 // cancellableCommand is command as the executors start it. cancelled ends what
 // preparing the start has to run first.
 func cancellableCommand(command *CommandSpec, cancelled func() bool) *exec.Cmd {
@@ -3044,6 +3089,27 @@ type targetChild struct {
 // is still entering its working directory when isCancelled turns true fails
 // with ErrOperationCancelled, and the command does not run.
 func spawnTargetChild(process *exec.Cmd, stdin bool, ownTree bool, isCancelled func() bool) (child *targetChild, input, stdout, stderr *os.File, err error) {
+	child, input, stdout, stderr, err = startPipedTarget(process, stdin, ownTree, isCancelled)
+	if err == nil {
+		go func() {
+			child.reap()
+			close(child.exited)
+		}()
+	}
+	return
+}
+
+func (c *targetChild) reap() {
+	err := c.process.Wait()
+	c.state = c.process.ProcessState
+	if c.state == nil {
+		c.err = err
+	}
+}
+
+// startPipedTarget leaves the wait to the caller, so an owner that must
+// keep the group ID reserved can observe exit before reaping.
+func startPipedTarget(process *exec.Cmd, stdin bool, ownTree bool, isCancelled func() bool) (child *targetChild, input, stdout, stderr *os.File, err error) {
 	var parentEnds, childEnds []*os.File
 	closeAll := func(files []*os.File) {
 		for _, file := range files {
@@ -3090,14 +3156,6 @@ func spawnTargetChild(process *exec.Cmd, stdin bool, ownTree bool, isCancelled f
 	// open past the child's exit.
 	closeAll(childEnds)
 	child = &targetChild{process: process, tree: tree, exited: make(chan struct{})}
-	go func() {
-		err := process.Wait()
-		child.state = process.ProcessState
-		if child.state == nil {
-			child.err = err
-		}
-		close(child.exited)
-	}()
 	return child, input, stdoutRead, stderrRead, nil
 }
 
@@ -3820,7 +3878,7 @@ func StepScriptError(output *CommandOutput) (string, bool) {
 		return "", false
 	}
 	return fmt.Sprintf("%s failed with status %d: %s", failure.purpose, failure.status,
-		strings.TrimSpace(strings.Join(detail, "\n"))), true
+		RedactGitDiagnostic(strings.TrimSpace(strings.Join(detail, "\n")))), true
 }
 
 // targetsLines splits text into lines as Rust's str::lines does: on `\n`,
@@ -3848,7 +3906,7 @@ func StepScriptWarnings(output *CommandOutput) []string {
 			detailLines = append(detailLines, line)
 		}
 	}
-	detail := strings.TrimSpace(strings.Join(detailLines, "\n"))
+	detail := RedactGitDiagnostic(strings.TrimSpace(strings.Join(detailLines, "\n")))
 	warnings := []string{}
 	for _, line := range lines {
 		if status, purpose, ok := parseStepMarker(line, "MJ_STEP_WARNING "); ok {
@@ -4065,7 +4123,7 @@ func LogCommandWarnings(command *CommandSpec, output *CommandOutput) {
 	if command.WarnOnStderr && !command.SensitiveOutput {
 		warning := strings.TrimSpace(targetsLossyText(output.Stderr))
 		if warning != "" {
-			slog.Warn("command succeeded with warnings", "purpose", command.Purpose, "stderr", warning)
+			slog.Warn("command succeeded with warnings", "purpose", command.Purpose, "stderr", RedactGitDiagnostic(warning))
 		}
 	}
 }
@@ -4091,7 +4149,7 @@ func CheckedCommandOutput(command *CommandSpec, output CommandOutput) (CommandOu
 	}
 	if output.Status != 0 {
 		return CommandOutput{}, fmt.Errorf("%s failed with status %d: %s%s", command.Purpose, output.Status,
-			strings.TrimRightFunc(stderr, unicode.IsSpace), hint)
+			RedactGitDiagnostic(strings.TrimRightFunc(stderr, unicode.IsSpace)), hint)
 	}
 	LogCommandWarnings(command, &output)
 	return output, nil
@@ -5359,37 +5417,21 @@ func (l *TargetsTargetLocator) ContainerEngine() (string, bool) {
 	}
 }
 
-// TargetRecoveryPlan is the commands and identity needed to bring a stopped
-// managed target back online. Only runtimes whose stopped resources retain
-// their durable files provide one; callers leave every other target kind
-// alone.
+// TargetRecoveryPlan describes the recorded target. Each recovery resolves
+// it under the shared lock before building actions for the verified runtime ID.
 //
-// Probe and Stop are optional (populated for Podman). When conmon dies without
-// writing its exit file, Podman's inspect still reports State.Status="running"
-// even though OCI exec fails and `podman start` is a no-op; Probe verifies a
-// reported-running container accepts exec, and Stop reconciles a proven-dead
-// container back to a startable stopped state before Start runs.
-//
-// Exists ends with status 0 when the container is there, 1 when it is not, 125
-// when the engine cannot say, and ContainerExistsRemovalInterrupted.
+// Exists lists containers directly for Podman and Docker. Only Nitro has
+// a native exists command whose status 1 proves absence.
 //
 // ContainerKey uniquely identifies the container across every session sharing
 // it (owner and borrowed sub-agents) so recovery transitions serialize on one
 // decision point per container.
 type TargetRecoveryPlan struct {
+	Endpoint     ContainerEndpoint
 	Exists       CommandSpec
-	Inspect      CommandSpec
-	Probe        *CommandSpec
-	Stop         *CommandSpec
-	Start        CommandSpec
 	SessionID    string
 	ContainerKey string
 }
-
-// ContainerExistsRemovalInterrupted is the exit status of an existence check
-// that finds a Podman container whose removal was interrupted. Podman lists it
-// and keeps its name, but its files may be gone.
-const ContainerExistsRemovalInterrupted = 3
 
 // TargetRecoveryOutcome is what recovering a target did.
 type TargetRecoveryOutcome int
@@ -5561,17 +5603,26 @@ func LocatorCommand(class SshTrafficClass, locator *TargetsTargetLocator, args [
 			panic("target command must not be empty")
 		}
 		return NewCommandSpec(args[0], args[1:])
-	case TargetsTargetLocatorLocalPodman, TargetsTargetLocatorLocalDocker, TargetsTargetLocatorAppleContainer:
-		engine, _ := locator.ContainerEngine()
-		return ContainerExec(engine, locator.ContainerID, args)
 	case TargetsTargetLocatorAwsEc2, TargetsTargetLocatorSshBare, TargetsTargetLocatorSshHostBare:
 		return SSHCommandOwned(class, locator.SSH, args)
 	default:
-		engine, _ := locator.ContainerEngine()
-		remote := DrainedContainerExec(engine, locator.ContainerID, args)
-		argv := append([]string{remote.Program}, remote.Args...)
-		return SSHCommandOwned(class, locator.SSH, argv).InContainer()
+		endpoint, ok := locator.ContainerEndpoint()
+		if !ok {
+			panic("unknown target locator")
+		}
+		return endpoint.ExecCommand(class, args)
 	}
+}
+
+// ExecCommand runs args inside this container, draining remote output on
+// the engine host if the SSH client disconnects.
+func (e ContainerEndpoint) ExecCommand(class SshTrafficClass, args []string) CommandSpec {
+	if e.SSH == nil {
+		return ContainerExec(e.Engine, e.ContainerID, args)
+	}
+	remote := DrainedContainerExec(e.Engine, e.ContainerID, args)
+	argv := append([]string{remote.Program}, remote.Args...)
+	return SSHCommandOwned(class, e.SSH, argv).InContainer()
 }
 
 // WindowsWorkerDataRoot is the home-relative root for Windows SSH workers.

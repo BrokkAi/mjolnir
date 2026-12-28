@@ -18,6 +18,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 )
 
 // takeUpgradeWork empties a lifecycle's admission slot and returns what it
@@ -320,10 +321,25 @@ func (d *daemonStageReportingExecutor[E]) ReserveMoveDestination() {
 }
 
 // Rust: `CommandExecutor::notify_notice`.
-func (d *daemonStageReportingExecutor[E]) NotifyNotice(notice string) {
+func (d *daemonStageReportingExecutor[E]) NotifyNotice(notice l10n.Message) {
 	if d.operationID != nil {
 		d.state.setLifecycleNotice(d.sessionID, *d.operationID, notice)
 	}
+}
+
+// Keep cleanup warnings after completion, but reject callbacks from an
+// operation that has already finished or been replaced.
+func (d *daemonStageReportingExecutor[E]) NotifySessionNotice(notice l10n.Message) {
+	withOwner(d.state, func(owner *runtimeStateOwner) struct{} {
+		if d.operationID != nil {
+			active := owner.lifecycle[d.sessionID]
+			if active == nil || active.operationID != *d.operationID || !active.isRunning() {
+				return struct{}{}
+			}
+		}
+		d.state.pushNoticeMsg(d.sessionID, notice)
+		return struct{}{}
+	})
 }
 
 func epochSeconds() uint64 {

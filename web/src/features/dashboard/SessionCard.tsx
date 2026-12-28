@@ -13,7 +13,7 @@ import {
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { isParkedRoot, type SessionRow } from '../../api/types';
 import { copySessionId } from '../../components/copySessionId';
-import { blockedByContainerUpgrade, ContainerUpgradeHoldNotice } from '../lifecycle/ContainerUpgradeHold';
+import { hasRecoveryHold, RecoveryHoldNotice } from '../lifecycle/ContainerUpgradeHold';
 import { useLifecycleModal } from '../lifecycle/useLifecycleModal';
 import { serverNow, useSessionStore } from '../../stores/useSessionStore';
 import { useUiStore } from '../../stores/useUiStore';
@@ -229,7 +229,7 @@ export const SessionCard = memo(function SessionCard({ session, workspaceName }:
     }
   }, [navigate, openDestination, session.workspace_id, session.id]);
 
-  const recovery = openDestination === 'resume' && blockedByContainerUpgrade(session);
+  const recovery = openDestination === 'resume' && hasRecoveryHold(session);
   const openLabel = recovery ? resumeRouteLabel(session) : openDestination === 'resume' ? t('Resume session') : t('Open conversation');
   const canOpen =
     recovery ||
@@ -460,7 +460,7 @@ export const SessionCard = memo(function SessionCard({ session, workspaceName }:
         )}
       </div>
 
-      <ContainerUpgradeHoldNotice session={session} />
+      <RecoveryHoldNotice session={session} />
 
       {(questions > 0 || queued > 0 || workers > 0 || activeReviewers > 0 || reviewWorking || notificationsIgnored(session)) && (
         <div className="flex min-w-0 flex-wrap items-center gap-1.5">

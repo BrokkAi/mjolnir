@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"mime"
 	"net/http"
 	"path/filepath"
 	"strconv"
@@ -683,17 +684,7 @@ func export(ctx context.Context, state *serverState, r *http.Request) (*Response
 		// Git writes the patch bytes as they are in the files, so no charset
 		// is claimed for them.
 		response := BytesResponse(http.StatusOK, "text/x-diff", patch.Bytes)
-		if patch.Notice != nil {
-			// A header value is one line of visible ASCII; a notice that
-			// carries anything else would be rejected or could split it.
-			line := strings.Map(func(character rune) rune {
-				if character > ' ' && character < 0x7f || character == ' ' {
-					return character
-				}
-				return '?'
-			}, *patch.Notice)
-			response.Header.Set(ExportNoticeHeader, line)
-		}
+		setExportNotice(ctx, response, patch.RecoveryNotice, patch.Notice)
 		return response, nil
 	case ExportKindBranch:
 		var branch string
@@ -736,8 +727,28 @@ func export(ctx context.Context, state *serverState, r *http.Request) (*Response
 			return '-'
 		}, fmt.Sprintf("%s-%s.bundle", sessionID, bundle.Repository))
 		response := BytesResponse(http.StatusOK, "application/octet-stream", bundle.Bytes)
+		setExportNotice(ctx, response, bundle.RecoveryNotice, nil)
 		response.Header.Set("Content-Disposition", fmt.Sprintf("attachment; filename=\"%s\"", filename))
 		return response, nil
 	}
 	return nil, ApiFailureBadRequestf("unknown export kind %s", core.RustDebugString(string(request.Kind)))
+}
+
+func setExportNotice(ctx context.Context, response *Response, recovery l10n.Message, base *string) {
+	line := recovery.In(requestLocalizer(ctx))
+	if base != nil {
+		// Keep the saved-HEAD notice restricted to one line of visible ASCII.
+		if line != "" {
+			line += " "
+		}
+		line += strings.Map(func(r rune) rune {
+			if r >= ' ' && r < 0x7f {
+				return r
+			}
+			return '?'
+		}, *base)
+	}
+	if line != "" {
+		response.Header.Set(ExportNoticeHeader, mime.QEncoding.Encode("utf-8", line))
+	}
 }

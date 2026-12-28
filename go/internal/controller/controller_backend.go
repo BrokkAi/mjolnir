@@ -7,21 +7,20 @@ package controller
 import (
 	"errors"
 	"fmt"
+	"log/slog"
 	"slices"
 	"strings"
 	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/buildcache"
+	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/mjimport"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
 	"github.com/BrokkAi/mjolnir/go/internal/workerlaunch"
 	"github.com/BrokkAi/mjolnir/go/internal/workerstaging"
 )
-
-// notAGitCheckout is the branch text of a session whose directory is a plain
-// folder. core.SessionGitStatus.RowTextWith reads its prefix.
-const notAGitCheckout = "not a git checkout"
 
 // sessionCheckout is where a session's agent works: the target's locator, the
 // directory there, and whether it is known to be a plain folder.
@@ -46,15 +45,17 @@ func (c *Controller) sessionCheckout(sessionID string) (backend core.TargetsTarg
 
 // checkoutGit runs one git command in a session's checkout. A Windows host has
 // no POSIX shell or `env`: this one runs git directly, and one reached over SSH
-// runs it through the session's worker. Elsewhere the C locale keeps git's messages the ones checkoutGitFailure reads.
+// runs it through the session's worker. The C locale keeps Git's diagnostics
+// readable by the checkout classifier on every host.
 func checkoutGit(executor core.CommandExecutor, backend *core.TargetsTargetLocator, sessionID, cwd string, args []string, purpose string) (core.CommandOutput, error) {
 	args = append([]string{"-C", cwd}, args...)
 	if windows, ok := targets.WindowsTargetOf(backend); ok {
+		command := core.NewCommandSpec("git", args).WithPurpose(purpose)
+		command.Env["LC_ALL"] = "C"
 		if windows.Local() {
-			command := core.NewCommandSpec("git", args).WithPurpose(purpose)
 			return executor.Execute(&command)
 		}
-		return workerstaging.RunWindowsSessionGit(executor, backend, sessionID, args, purpose)
+		return workerstaging.RunWindowsSessionGit(executor, backend, sessionID, &command)
 	}
 	command, err := core.CommandOnLocator(core.SshTrafficClassControl, backend, sessionID, append([]string{"env", "LC_ALL=C", "git"}, args...), purpose)
 	if err != nil {
@@ -63,47 +64,40 @@ func checkoutGit(executor core.CommandExecutor, backend *core.TargetsTargetLocat
 	return executor.Execute(&command)
 }
 
-// checkoutGitFailure is what a session shows for its branch when git could not
-// read the checkout, and whether the checkout could not be read at all, which
-// a plain folder can. Multi-line git stderr would wrap the banner, so it keeps
-// one line.
-func checkoutGitFailure(output *core.CommandOutput) (string, bool) {
-	// An older or untracked session can still be a plain folder. A repository
-	// that is gone is named instead: it is this checkout's or a submodule's.
-	if core.ReadGitRepositoryAbsence(output.Status, output.Stderr) == core.GitRepositoryNone {
-		return notAGitCheckout, false
-	}
-	first, _, _ := strings.Cut(core.LossyUTF8(output.Stderr), "\n")
-	return "unavailable: " + strings.TrimSpace(first), true
+func checkoutGitFailure(sessionID string, output *core.CommandOutput) (core.GitStatusProblem, bool) {
+	slog.Debug("session checkout probe failed", "session_id", sessionID, "stderr", core.LossyUTF8(output.Stderr))
+	// Older sessions may not record a plain folder.
+	problem := core.ReadGitStatusProblem(output.Status, output.Stderr)
+	return problem, problem != core.GitStatusPlainFolder
 }
 
 // Inspect the actual execution checkout in a background worker. unread is
 // whether the command ran but could not read the checkout.
-func (c *Controller) SessionWorkingContext(sessionID string, executor core.CommandExecutor) (cwd string, branch string, unread bool, err error) {
+func (c *Controller) SessionWorkingContext(sessionID string, executor core.CommandExecutor) (client.SessionWorkingContext, bool, error) {
 	backend, cwd, plain, err := c.sessionCheckout(sessionID)
 	if err != nil {
-		return "", "", false, err
+		return client.SessionWorkingContext{}, false, err
 	}
 	if plain {
-		return cwd, notAGitCheckout, false, nil
+		return client.SessionWorkingContext{Cwd: cwd, Problem: core.GitStatusPlainFolder}, false, nil
 	}
-	output, err := checkoutGit(executor, &backend, sessionID, cwd, []string{"rev-parse", "--abbrev-ref", "HEAD"}, "read current session branch")
+	const purpose = "read current session branch"
+	output, err := checkoutGit(executor, &backend, sessionID, cwd, symbolicHeadArgs(), purpose)
 	if err != nil {
-		return "", "", false, err
+		return client.SessionWorkingContext{}, false, err
 	}
-	if output.Status != 0 {
-		failure, unread := checkoutGitFailure(&output)
-		return cwd, failure, unread, nil
+	if output.Status != 0 && output.Status != 1 {
+		problem, unread := checkoutGitFailure(sessionID, &output)
+		return client.SessionWorkingContext{Cwd: cwd, Problem: problem}, unread, nil
 	}
-	text, err := stringFromUTF8(output.Stdout)
+	_, branch, err := checkoutHead(output, purpose)
 	if err != nil {
-		return "", "", false, fmt.Errorf("decode session branch: %w", err)
+		return client.SessionWorkingContext{}, false, err
 	}
-	branch = strings.TrimSpace(text)
-	if branch == "HEAD" {
+	if branch == "" {
 		branch = "detached HEAD"
 	}
-	return cwd, branch, false, nil
+	return client.SessionWorkingContext{Cwd: cwd, Branch: branch}, false, nil
 }
 
 // gitStatusScript reads the checkout named by $1 in one command, because each
@@ -127,7 +121,7 @@ func (c *Controller) SessionGitStatus(sessionID string, executor core.CommandExe
 		return none, false, err
 	}
 	if plain {
-		return core.SessionGitStatus{Checkout: cwd, Branch: notAGitCheckout}, false, nil
+		return core.SessionGitStatus{Checkout: cwd, Problem: core.GitStatusPlainFolder}, false, nil
 	}
 	const purpose = "read session git status"
 	var output core.CommandOutput
@@ -146,8 +140,8 @@ func (c *Controller) SessionGitStatus(sessionID string, executor core.CommandExe
 		return none, false, err
 	}
 	if output.Status != 0 {
-		branch, unread := checkoutGitFailure(&output)
-		return core.SessionGitStatus{Checkout: cwd, Branch: branch}, unread, nil
+		problem, unread := checkoutGitFailure(sessionID, &output)
+		return core.SessionGitStatus{Checkout: cwd, Problem: problem}, unread, nil
 	}
 	listed, numstat := core.LossyUTF8(output.Stdout), ""
 	if windows {
@@ -184,20 +178,12 @@ func sshTargetsEqual(left, right core.SshTarget) bool { return targets.SSHTarget
 
 // The full check behind the Targets pane's Test action.
 func (c *Controller) TestTarget(targetID string, executor core.CommandExecutor) ([]targets.ContainerPreflightWarning, error) {
-	template, err := c.configuredTarget(targetID)
+	template, err := c.Config.ConfiguredTarget(targetID)
 	if err != nil {
 		return nil, err
 	}
 	preflight, _, err := verifyTarget(template, executor, targetCheckBeforeLaunch)
 	return preflight.Warnings, err
-}
-
-func (c *Controller) configuredTarget(targetID string) (core.TargetTemplate, error) {
-	template, ok := c.Config.Targets[targetID]
-	if !ok {
-		return nil, fmt.Errorf("unknown target template %s", core.RustDebugString(targetID))
-	}
-	return template, nil
 }
 
 // When a target is checked, which decides how its refusal ends.
@@ -337,7 +323,7 @@ func verifyTarget(template core.TargetTemplate, executor core.CommandExecutor, c
 		ssh := core.SshTargetFromSshConnection(&template.SSH)
 		return none(verifySSHConnectivity(&ssh, executor))
 	case core.TargetTemplateAwsEc2:
-		return none(errors.New(core.LegacyEC2TargetNotice))
+		return none(core.LegacyEC2TargetRefusal())
 	case core.TargetTemplateLocalBare:
 		return none(nil)
 	}
@@ -465,31 +451,71 @@ func containerOverridesForSession(session *core.SessionRecord) containerOverride
 // Resolve the project assignment before preflight, creation, or recreation.
 // A target without project images does not require an additional host probe.
 func SessionTarget(config *core.Config, bundleID string, targetID string, executor core.CommandExecutor) (core.TargetTemplate, error) {
-	template, ok := config.Targets[targetID]
-	if !ok {
-		return nil, errors.New("session target configuration is missing")
-	}
-	if template.Container() == nil || len(config.Images.Bundles[bundleID]) == 0 {
-		return template, nil
-	}
-	platform, err := targets.SessionImagePlatform(template, executor)
-	if err != nil {
-		return nil, err
-	}
-	return config.SessionTarget(&bundleID, targetID, platform)
+	target, err := sessionWorkerTarget(config, bundleID, targetID, executor)
+	return target.Template, err
 }
 
-// CheckLaunchWorkerSource reports a known worker shortage for the project's
-// effective image. An unreachable host is left to provisioning to diagnose.
-func (c *Controller) CheckLaunchWorkerSource(targetID, bundleID string, executor core.CommandExecutor) *string {
-	template, err := SessionTarget(&c.Config, bundleID, targetID, executor)
+func sessionWorkerTarget(config *core.Config, bundleID, targetID string, executor core.CommandExecutor) (workerstaging.WorkerTarget, error) {
+	template, err := config.ConfiguredTarget(targetID)
 	if err != nil {
-		return nil
+		return workerstaging.WorkerTarget{}, err
 	}
-	if problem, found := workerstaging.WorkerSourceProblem(template, executor); found {
-		return &problem
+	if template.Container() == nil || len(config.Images.Bundles[bundleID]) == 0 {
+		return workerstaging.WorkerTarget{Template: template}, nil
 	}
-	return nil
+	arch, err := targets.SessionImageArchitecture(template, executor)
+	if err != nil {
+		return workerstaging.WorkerTarget{}, err
+	}
+	template, err = config.SessionTarget(&bundleID, targetID, arch)
+	return workerstaging.WorkerTarget{Template: template, Architecture: arch}, err
+}
+
+// CheckLaunchWorkerSource checks availability for New and parked bare Moves
+// without downloading the worker before admission.
+func (c *Controller) CheckLaunchWorkerSource(targetID, bundleID string, executor core.CommandExecutor) error {
+	target, err := sessionWorkerTarget(&c.Config, bundleID, targetID, executor)
+	if err != nil {
+		return err
+	}
+	return WorkerSourceRefusal(targetID, target.CheckSource(executor))
+}
+
+func (c *Controller) preflightLaunchWorker(targetID, bundleID string, executor core.CommandExecutor) error {
+	target, err := sessionWorkerTarget(&c.Config, bundleID, targetID, executor)
+	if err != nil {
+		return err
+	}
+	return WorkerSourceRefusal(targetID, target.Preflight(executor))
+}
+
+// WorkerSourceRefusal gives New, Move and Resume the same recovery guidance.
+// Paths and download settings belong only in the cause. Operational failures
+// stay ordinary errors for the caller to log.
+func WorkerSourceRefusal(targetID string, cause error) error {
+	source, ok := errors.AsType[*workerstaging.WorkerSourceError](cause)
+	if !ok {
+		return cause
+	}
+	switch source.Reason {
+	case workerstaging.WorkerSourceMissing:
+		return core.RefusalUnusablef(
+			"target \"%s\" cannot run sessions: %s. Build the worker for that platform, install it beside `mj`, or set MJ_WORKER_BINARY, MJ_WORKER_DIR, or MJ_WORKER_URL with MJ_WORKER_SHA256.",
+			targetID, l10n.Msg("no matching worker is available")).Wrap(cause)
+	case workerstaging.WorkerSourceInvalidOverride:
+		return core.RefusalUnusablef(
+			"target \"%s\" cannot run sessions: MJ_WORKER_BINARY does not point to a compatible worker. Fix or unset MJ_WORKER_BINARY and retry.",
+			targetID).Wrap(cause)
+	case workerstaging.WorkerSourceInvalidDownload:
+		return core.RefusalUnusablef(
+			"target \"%s\" cannot run sessions: MJ_WORKER_URL requires MJ_WORKER_SHA256 to be the worker's 64-character hexadecimal SHA-256 digest. Set the correct digest or unset MJ_WORKER_URL, then retry.",
+			targetID).Wrap(cause)
+	case workerstaging.WorkerSourceControllerReplaced:
+		return core.RefusalUnusablef(
+			"target \"%s\" cannot run sessions: the running mj binary was replaced or removed on disk. Restart the Mjolnir daemon so it runs the current build, then retry.",
+			targetID).Wrap(cause)
+	}
+	return cause
 }
 
 func backendTarget(template core.TargetTemplate, allocation core.SessionResourceAllocation, overrides containerOverrides) (core.TargetsTargetTemplate, error) {
@@ -511,7 +537,7 @@ func backendTarget(template core.TargetTemplate, allocation core.SessionResource
 		backend := backendContainer(&template.ContainerTemplate, allocation, overrides)
 		return core.TargetsTargetTemplate{Kind: core.TargetsTargetTemplateSshAppleContainer, SSH: &ssh, Container: &backend}, nil
 	case core.TargetTemplateAwsEc2:
-		return core.TargetsTargetTemplate{}, errors.New(core.LegacyEC2TargetNotice)
+		return core.TargetsTargetTemplate{}, core.LegacyEC2TargetRefusal()
 	case core.TargetTemplateSshBare:
 		ssh := core.SshTargetFromSshConnection(&template.SSH)
 		return core.TargetsTargetTemplate{
@@ -731,7 +757,7 @@ func locatorAfterProvisionNamed(canonical core.TargetTemplate, backend *core.Tar
 	case core.TargetTemplateSshNitro:
 		return core.TargetLocatorSshNitro{BorrowedFrom: nil, Host: canonical.SSH.Host, ContainerID: generated}, nil
 	case core.TargetTemplateAwsEc2:
-		return nil, errors.New(core.LegacyEC2TargetNotice)
+		return nil, core.LegacyEC2TargetRefusal()
 	}
 	panic(fmt.Sprintf("unknown target template %T", canonical))
 }

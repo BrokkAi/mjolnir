@@ -85,36 +85,37 @@ func (s *ec2ReplacementService) reconcileImdsWatchers(ctx context.Context) {
 		s.ensureImdsWatcher(op)
 	}
 }
-func (s *ec2ReplacementService) preprovisionNoticeTime(op string) (time.Time, bool) {
+func (s *ec2ReplacementService) preprovisionNoticeTime(op string) (time.Time, *ec2RetryEpisode) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if !s.preprovisionNoticed[op] {
-		return time.Time{}, false
+	episode := s.preprovisionNoticed[op]
+	if episode == nil {
+		return time.Time{}, nil
 	}
 	started, ok := s.interruptionAt[op]
 	if !ok || started.IsZero() {
-		return s.cfg.nowFunc(), true
+		return s.cfg.nowFunc(), episode
 	}
 	if s.cfg.preprovisionNoticeTimeout > 0 && s.cfg.nowFunc().Sub(started) >= s.cfg.preprovisionNoticeTimeout {
-		return time.Time{}, false
+		return time.Time{}, nil
 	}
-	return started, true
+	return started, episode
 }
 func (s *ec2ReplacementService) hasPreprovisionNotice(op string) bool {
-	_, ok := s.preprovisionNoticeTime(op)
-	return ok
+	_, episode := s.preprovisionNoticeTime(op)
+	return episode != nil
 }
 func (s *ec2ReplacementService) hasActivePreprovisionNotice(op string) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.preprovisionNoticed[op]
+	return s.preprovisionNoticed[op] != nil
 }
 func (s *ec2ReplacementService) expireUnclaimedPreprovisionNotice(op string) bool {
 	if s.cfg.preprovisionNoticeTimeout <= 0 {
 		return false
 	}
 	s.mu.Lock()
-	pre := s.preprovisionNoticed[op]
+	pre := s.preprovisionNoticed[op] != nil
 	started, ok := s.interruptionAt[op]
 	s.mu.Unlock()
 	if !pre || !ok || started.IsZero() || s.cfg.nowFunc().Sub(started) < s.cfg.preprovisionNoticeTimeout {
@@ -125,7 +126,7 @@ func (s *ec2ReplacementService) expireUnclaimedPreprovisionNotice(op string) boo
 		return false
 	}
 	s.mu.Lock()
-	expired := s.preprovisionNoticed[op] && s.interruptionAt[op].Equal(started)
+	expired := s.preprovisionNoticed[op] != nil && s.interruptionAt[op].Equal(started)
 	if expired {
 		delete(s.preprovisionNoticed, op)
 		s.abortedNoticeDetail[op] = s.lastNoticeDetail[op]
@@ -493,7 +494,7 @@ func (s *ec2ReplacementService) runImdsWatcher(ctx context.Context, watcher *ec2
 			s.mu.Unlock()
 			return
 		}
-		if resuming && !s.preprovisionNoticed[op] {
+		if resuming && s.preprovisionNoticed[op] == nil {
 			// The notice was cleared during the eligibility refresh. Probe again
 			// instead of treating the skipped SSH command as an empty notice.
 			s.mu.Unlock()
@@ -526,7 +527,7 @@ func (s *ec2ReplacementService) runImdsWatcher(ctx context.Context, watcher *ec2
 			s.interruptionAt[op] = s.cfg.nowFunc()
 			s.lastNoticeDetail[op] = noticeKey
 			if pre {
-				s.preprovisionNoticed[op] = true
+				s.preprovisionNoticed[op] = &ec2RetryEpisode{}
 			}
 		}
 		started := s.interruptionAt[op]

@@ -614,21 +614,15 @@ func applyDashboardAction(ctx context.Context, c *dashboardContext, action tui.D
 		historyContext := pickerContext
 		spawnBoundedRead("refreshing projects", c.dashboardIoTx, 125*time.Second,
 			func(ctx context.Context) (core.ProjectCatalogView, error) {
-				metadata, err := actionHTTPRequest(ctx, ConnectOrStart, func(api *client.HttpDaemonClient) (client.StoredSessionMetadata, error) {
-					return api.StoredSessionMetadata(ctx)
-				})
+				metadata, err := storedSessionMetadata(ctx)
 				// A failed read ends the refresh: spawnBoundedRead logs the
 				// failure once, and the picker reports it (#3356).
 				if err != nil {
 					return core.ProjectCatalogView{}, err
 				}
-				history := map[string][]string{}
-				for key, value := range metadata.MountHistory.All() {
-					history[key] = append([]string(nil), (*value)...)
-				}
 				// Publish the history before requesting discovery. A late
 				// history snapshot cannot erase locations discovery adds.
-				report(historyTx, dashboardIoUpdate(dashboardIoUpdateMountHistory{context: historyContext, history: history}))
+				report(historyTx, dashboardIoUpdate(dashboardIoUpdateMountHistory{context: historyContext, metadata: metadata}))
 				return actionHTTPRequest(ctx, ConnectOrStart, func(api *client.HttpDaemonClient) (core.ProjectCatalogView, error) {
 					view, err := api.ProjectCatalog(ctx, true, retry)
 					if err != nil {

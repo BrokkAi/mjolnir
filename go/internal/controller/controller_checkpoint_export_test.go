@@ -345,23 +345,23 @@ func TestAStoppedSessionWithALegacyCheckpointExportsItsPatch(t *testing.T) {
 	assertPatchReproducesTheWork(t, &fixture, patch.Bytes, []string{"committed.txt", "latin.txt", "both.txt", "blob.bin", "eol.txt"})
 }
 
-// Records every command and cancels the operation once a Git clone has
+// Records every command and cancels the operation once the origin fetch has
 // run, as a client leaving or a daemon handoff would mid-export.
-type cancelAfterClone struct {
+type cancelAfterFetch struct {
 	core.CancellableProcessExecutor
-	cancelAfterClone bool
+	cancelAfterFetch bool
 	commands         *struct {
 		sync.Mutex
 		recorded []string
 	}
 }
 
-func newCancelAfterClone(cancelled bool, cancelAfterCloneArg bool) cancelAfterClone {
+func newCancelAfterFetch(cancelled bool, cancelAfterFetchArg bool) cancelAfterFetch {
 	flag := new(atomic.Bool)
 	flag.Store(cancelled)
-	return cancelAfterClone{
+	return cancelAfterFetch{
 		CancellableProcessExecutor: core.NewCancellableProcessExecutor(flag),
-		cancelAfterClone:           cancelAfterCloneArg,
+		cancelAfterFetch:           cancelAfterFetchArg,
 		commands: &struct {
 			sync.Mutex
 			recorded []string
@@ -369,7 +369,7 @@ func newCancelAfterClone(cancelled bool, cancelAfterCloneArg bool) cancelAfterCl
 	}
 }
 
-func (c cancelAfterClone) ran(word string) bool {
+func (c cancelAfterFetch) ran(word string) bool {
 	c.commands.Lock()
 	defer c.commands.Unlock()
 	for _, command := range c.commands.recorded {
@@ -380,18 +380,18 @@ func (c cancelAfterClone) ran(word string) bool {
 	return false
 }
 
-func (c cancelAfterClone) recordedCommands() []string {
+func (c cancelAfterFetch) recordedCommands() []string {
 	c.commands.Lock()
 	defer c.commands.Unlock()
 	return slices.Clone(c.commands.recorded)
 }
 
-func (c cancelAfterClone) Execute(command *core.CommandSpec) (core.CommandOutput, error) {
+func (c cancelAfterFetch) Execute(command *core.CommandSpec) (core.CommandOutput, error) {
 	c.commands.Lock()
 	c.commands.recorded = append(c.commands.recorded, command.Program+" "+strings.Join(command.Args, " "))
 	c.commands.Unlock()
 	output, err := c.CancellableProcessExecutor.Execute(command)
-	if c.cancelAfterClone && slices.Contains(command.Args, "clone") {
+	if c.cancelAfterFetch && slices.Contains(command.Args, "fetch") {
 		c.CancellationFlag().Store(true)
 	}
 	return output, err
@@ -404,7 +404,7 @@ func TestACancelledExportStopsBeforeItRestoresOrReadsTheWork(t *testing.T) {
 
 	// Cancelled before it starts: the archive is not even verified, so no
 	// command runs.
-	executor := newCancelAfterClone(true, false)
+	executor := newCancelAfterFetch(true, false)
 	_, err := ExportCheckpointPatch(&record, executor, nil)
 	var failed CheckpointExportErrorFailed
 	if !errors.As(err, &failed) {
@@ -417,15 +417,15 @@ func TestACancelledExportStopsBeforeItRestoresOrReadsTheWork(t *testing.T) {
 		t.Fatalf("commands ran: %v", commands)
 	}
 
-	// Cancelled once the checkout is cloned: restore and diff never run.
-	executor = newCancelAfterClone(false, true)
+	// Cancelled after fetching the seed: restore and diff never run.
+	executor = newCancelAfterFetch(false, true)
 	started := time.Now()
 	_, err = ExportCheckpointPatch(&record, executor, nil)
 	if !errors.As(err, &failed) {
 		t.Fatalf("err = %v", err)
 	}
-	if !executor.ran("clone") {
-		t.Fatal("the checkout was never cloned")
+	if !executor.ran("fetch") {
+		t.Fatal("the checkout was never fetched")
 	}
 	if executor.ran("diff") {
 		t.Fatalf("%v", executor.recordedCommands())
@@ -434,7 +434,7 @@ func TestACancelledExportStopsBeforeItRestoresOrReadsTheWork(t *testing.T) {
 		t.Fatalf("the export took %v", time.Since(started))
 	}
 
-	executor = newCancelAfterClone(false, true)
+	executor = newCancelAfterFetch(false, true)
 	_, err = ExportCheckpointBundle(&record, executor, nil)
 	if !errors.As(err, &failed) {
 		t.Fatalf("err = %v", err)
@@ -659,13 +659,20 @@ func TestMirrorOnlyCheckpointExportsAFetchableGitBundle(t *testing.T) {
 	requireNoError(t, repair.Close())
 	// Export only consumes Git and must tolerate corrupt worker fields.
 	requireNoError(t, os.WriteFile(filepath.Join(dir, "fields"), []byte("corrupt"), 0o666))
-	exported, archive, err := controller.CheckpointForExport(&record, guard)
+	record.State = core.SessionStateLost
+	source, err := controller.CheckpointForExport(&record, guard)
 	requireNoError(t, err)
-	if archive != nil {
-		defer archive.Close()
+	stored, ok := source.(ExportSourceStoredCopy)
+	if !ok {
+		t.Fatalf("lost session export selected %T", source)
 	}
+	exported := stored.Checkpoint
+	defer exported.Archive.Close()
 	guard.Release()
-	exportedBundle, err := ExportCheckpointBundle(&exported, core.ProcessExecutor{}, nil)
+	if got, want := exported.Notice.English(), "This export uses the recovery copy from "+generation.PublishedAt+". Later work may be missing."; got != want {
+		t.Fatalf("notice = %q, want %q", got, want)
+	}
+	exportedBundle, err := ExportCheckpointBundle(&exported.Record, core.ProcessExecutor{}, nil)
 	requireNoError(t, err)
 	commits, _ := importExportBundle(t, &fixture, exportedBundle.Bytes)
 	if !slices.Contains(commits, store.TestGit(fixture.work, []string{"rev-parse", "HEAD"})) {

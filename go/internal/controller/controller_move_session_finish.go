@@ -119,7 +119,7 @@ func (c *Controller) finishMoveResult(ctx context.Context, operation *core.MoveO
 		operation.UpdatedAt = now()
 		recorded := message
 		operation.Error = &recorded
-		if err := c.saveInPlaceMoveOutcome(operation); err != nil {
+		if err := c.saveInPlaceMoveOutcome(operation, core.NoInPlaceMoveNotice); err != nil {
 			return core.MoveOutcome{}, err
 		}
 		return outcome(
@@ -219,6 +219,7 @@ func (c *Controller) finishMoveResult(ctx context.Context, operation *core.MoveO
 	}
 	lastFailure := session.LastFailureFact()
 	var releasedHandoffs []string
+	notice := core.NoInPlaceMoveNotice
 	var status string
 	var errorText, recovery *string
 	if resultErr == nil {
@@ -267,7 +268,13 @@ func (c *Controller) finishMoveResult(ctx context.Context, operation *core.MoveO
 		// `DispatchReleased` is post-commit for an in-place Move: keep
 		// its durable phase when the worker is disconnected so later
 		// recovery (and fresh worker attach) retries releasing the hold.
+		wasActive := operation.IsActive()
 		core.MoveMachineStep(operation, core.MoveMachineEventFailed(cancelled))
+		// A late failure or cancellation can release the hold in
+		// executeInPlaceSwap itself, without relay reconciliation.
+		if wasActive && operation.InPlaceState.Kind == core.InPlaceMoveStateSettledOnDestination {
+			notice = interruptedSwitchNotice(operation.Phase)
+		}
 		sourceLive := false
 		if current := c.State.Sessions.GetShared(sessionID); current != nil {
 			sourceLive = current.State == core.SessionStateRunning || current.State == core.SessionStateDisconnected
@@ -327,7 +334,7 @@ func (c *Controller) finishMoveResult(ctx context.Context, operation *core.MoveO
 	if core.CancelledMoveLeftSourceIntact(operation, latest.State, hasGeneration) {
 		operation.QueueAdmissionFinished = true
 	}
-	failedClosingSource, err := store.SaveMoveOutcome(operation, lastError, lastFailure, failClosingSource)
+	failedClosingSource, err := store.SaveMoveOutcome(operation, lastError, lastFailure, failClosingSource, notice)
 	if err != nil {
 		return core.MoveOutcome{}, err
 	}
@@ -595,7 +602,19 @@ func (c *Controller) reopenUnfencedMoveAdmission(ctx context.Context, admission 
 	}
 }
 
-func (c *Controller) saveInPlaceMoveOutcome(operation *core.MoveOperation) error {
+func interruptedSwitchNotice(phase core.MovePhase) core.InPlaceMoveNotice {
+	switch phase {
+	case core.MovePhaseCancelled:
+		return core.InPlaceMoveCancelledAfterSwitch
+	case core.MovePhaseFailed:
+		return core.InPlaceMoveFailedAfterSwitch
+	default:
+		// DispatchReleased still awaits recovery.
+		return core.NoInPlaceMoveNotice
+	}
+}
+
+func (c *Controller) saveInPlaceMoveOutcome(operation *core.MoveOperation, notice core.InPlaceMoveNotice) error {
 	id := operation.Selection.SessionID
 	session := c.State.Sessions.GetShared(id)
 	failClosingSource := !operation.QueueAdmissionStarted &&
@@ -607,7 +626,7 @@ func (c *Controller) saveInPlaceMoveOutcome(operation *core.MoveOperation) error
 		lastError = moveFinishPtr(*session.LastError)
 		lastFailure = session.LastFailureFact()
 	}
-	failedClosingSource, err := store.SaveMoveOutcome(operation, lastError, lastFailure, failClosingSource)
+	failedClosingSource, err := store.SaveMoveOutcome(operation, lastError, lastFailure, failClosingSource, notice)
 	if err != nil {
 		return err
 	}
@@ -735,7 +754,7 @@ func (c *Controller) ReconcileCancelledInPlaceMove(ctx context.Context, admissio
 		message := "in-place Move was cancelled before holding dispatch or committing a launch"
 		recorded := message
 		operation.Error = &recorded
-		if err := c.saveInPlaceMoveOutcome(operation); err != nil {
+		if err := c.saveInPlaceMoveOutcome(operation, core.NoInPlaceMoveNotice); err != nil {
 			return nil, err
 		}
 		return InPlaceMoveReconciliationResolved{Message: message}, nil
@@ -860,20 +879,7 @@ func (c *Controller) reconcileInPlaceMoveOnRelay(ctx context.Context, operation 
 	hold := status.InPlaceMoveHold
 	reconciliation := core.ReloadReconciliationOf(operation, hold)
 	if reconciliation.Kind == core.ReloadReconciliationFailedAfterCommit {
-		launch, found, err := c.committedInPlaceLaunch(operation, executor)
-		if err != nil {
-			return nil, err
-		}
-		var awsProfile *string
-		if found {
-			if profile, ok := launch.Environment["AWS_PROFILE"]; ok {
-				awsProfile = &profile
-			}
-		}
-		if err := c.settleInPlaceReloadFailure(operation, committedReloadFailure{
-			message:    reconciliation.Message,
-			awsProfile: awsProfile,
-		}); err != nil {
+		if err := c.settleRecoveredReloadFailure(operation, executor, reconciliation.Message); err != nil {
 			return nil, err
 		}
 		RestoreMoveQueueHold(operation)
@@ -908,44 +914,26 @@ func (c *Controller) reconcileInPlaceMoveOnRelay(ctx context.Context, operation 
 	}
 	reopenAdmission := core.ReconciliationReopensChildAdmission(c.SourceHasRequestQueue(id), status.CheckpointOnly)
 	if started {
-		destinationID := operation.SourceProfileID
-		if operation.Selection.ProfileID != nil {
-			destinationID = *operation.Selection.ProfileID
-		}
 		nativeContinuity, err := c.moveNativeContinuity(operation)
 		if err != nil {
-			return nil, err
-		}
-		if err := c.applyInPlaceDestination(operation); err != nil {
 			return nil, err
 		}
 		launch, found, err := c.committedInPlaceLaunch(operation, executor)
 		if err != nil {
 			return nil, err
 		}
-		if found {
-			session := c.State.Sessions.GetMut(id)
-			if session == nil {
-				return nil, errors.New("Move session missing from controller")
-			}
-			session.StagedAwsProfile = nil
-			if profile, ok := launch.Environment["AWS_PROFILE"]; ok {
-				session.StagedAwsProfile = &profile
-			}
-		}
-		if err := store.SaveResumedSession(c.State.Sessions.Index(id), nil); err != nil {
+		previous := *c.State.Sessions.Index(id)
+		if err := c.applyInPlaceDestination(operation); err != nil {
 			return nil, err
 		}
-		if !nativeContinuity && !operation.InPlaceState.DestinationCommitted() {
-			// The destination launch is applied; persist that fact before
-			// installing the cross-harness handoff so a crash cannot lose it.
-			core.MoveMachineStep(operation, core.MoveMachineEvent{Kind: core.MoveMachineEventKindReloadCommitted})
-			operation.UpdatedAt = now()
-			if err := store.SaveMoveOperation(operation); err != nil {
-				return nil, err
-			}
+		if found {
+			session := c.State.Sessions.IndexMut(id)
+			launch.WorkerAWS(session.HostOS(&c.Config)).Apply(session)
 		}
-		if !nativeContinuity && !operation.InPlaceState.HandoffComplete() {
+		if err := c.adoptInPlaceDestination(operation, &previous, nativeContinuity); err != nil {
+			return nil, err
+		}
+		if !operation.InPlaceState.HandoffComplete() {
 			materialized, err := store.LoadMaterializedSession(id)
 			if err != nil {
 				return nil, err
@@ -957,20 +945,15 @@ func (c *Controller) reconcileInPlaceMoveOnRelay(ctx context.Context, operation 
 			if err != nil {
 				return nil, err
 			}
-			profile, err := c.Config.NamedProfile(destinationID)
+			profile, err := c.Config.NamedProfile(moveDestinationProfile(operation))
 			if err != nil {
 				return nil, err
 			}
 			budget := mjimport.ProfileHandoffBytes(&profile)
 			handoff := mjimport.RenderRecentSnapshot(&snapshot, budget)
-			if err := conn.Client.InstallPromptContext(ctx, handoff); err != nil {
+			if err := installInPlaceHandoff(ctx, operation, conn, handoff); err != nil {
 				return nil, err
 			}
-		}
-		core.MoveMachineStep(operation, core.MoveMachineEvent{Kind: core.MoveMachineEventKindHandoffInstalled})
-		operation.UpdatedAt = now()
-		if err := store.SaveMoveOperation(operation); err != nil {
-			return nil, err
 		}
 	}
 	// Cancellation preserves existing queued work. No new continuation is
@@ -996,11 +979,18 @@ func (c *Controller) reconcileInPlaceMoveOnRelay(ctx context.Context, operation 
 			return nil, err
 		}
 	}
-	core.MoveMachineStep(operation, core.MoveMachineEventFencedOutcomeSettled(terminalPhase))
-	operation.UpdatedAt = now()
-	if err := c.saveInPlaceMoveOutcome(operation); err != nil {
+	// Leave the caller's fence intact until the outcome and notice commit.
+	settled := *operation
+	core.MoveMachineStep(&settled, core.MoveMachineEventFencedOutcomeSettled(terminalPhase))
+	settled.UpdatedAt = now()
+	notice := core.NoInPlaceMoveNotice
+	if started {
+		notice = interruptedSwitchNotice(terminalPhase)
+	}
+	if err := c.saveInPlaceMoveOutcome(&settled, notice); err != nil {
 		return nil, err
 	}
+	*operation = settled
 	var message string
 	switch {
 	case terminalPhase == core.MovePhaseCancelled && started:

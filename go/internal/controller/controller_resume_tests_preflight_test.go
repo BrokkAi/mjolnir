@@ -6,6 +6,7 @@ package controller
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -52,6 +53,40 @@ func preflightReady(t *testing.T, preflight core.ResumeRepositorySourcePreflight
 		t.Fatalf("preflight = %#v, want ready", preflight)
 	}
 	return ready.Value
+}
+
+func TestResumePreflightUsesProvisioningImagePlatform(t *testing.T) {
+	if !preflightIsolatedRestoreSource(t) {
+		return
+	}
+	build := fmt.Sprintf("%s+%040x", core.PackageVersion, 0)
+	core.Install(core.BuildIdentity{BuildID: build, WorkerBuildID: build, ReleaseImageCarriesWorker: true})
+	t.Setenv("MJ_WORKER_BINARY", filepath.Join(t.TempDir(), "missing-worker"))
+	session := store.CheckpointTestSession(preflightSessionID)
+	session.State = core.SessionStateStopped
+	session.BundleID = "project"
+	config := ResumeCompatibilityConfig()
+	config.Bundles[session.BundleID] = store.LocalBundle(t.TempDir())
+	platform := "linux/ARM64"
+	target := config.Targets["podman"].(core.TargetTemplateLocalPodman)
+	target.ContainerTemplate.Platform = &platform
+	config.Targets["podman"] = target
+	config.Images.Bundles = map[string]map[string]string{session.BundleID: {"linux/arm64": core.ReleaseContainerImage}}
+
+	installed, err := SessionTarget(&config, session.BundleID, "podman", nil)
+	requireNoError(t, err)
+	if installed.Container().Image != core.ReleaseContainerImage {
+		t.Fatal("provisioning did not select the release image")
+	}
+	c := preflightController(config, session)
+	requireNoError(t, c.ValidateResumeLaunch(&session, session.LastProfile, "podman", nil))
+
+	// A release image for a different architecture cannot supply this worker.
+	delete(config.Images.Bundles[session.BundleID], "linux/arm64")
+	config.Images.Bundles[session.BundleID]["linux/amd64"] = core.ReleaseContainerImage
+	if err := c.ValidateResumeLaunch(&session, session.LastProfile, "podman", nil); err == nil {
+		t.Fatal("a worker from the wrong platform was accepted")
+	}
 }
 
 func TestRawInPlacePreflightDoesNotRequireItsSyntheticBundle(t *testing.T) {
@@ -143,7 +178,7 @@ func TestNetworkResumeIgnoresHostHistoryButAnExplicitRawMoveChecksIt(t *testing.
 		// Hard-won: 055d8a772 review: a stale locator hid source confirmation.
 		missingTarget := &ctlTestExecutor{execute: func(command *core.CommandSpec) (core.CommandOutput, error) {
 			if command.Purpose == "check for Mjolnir session container" {
-				return core.CommandOutput{Status: 1, Stdout: []byte{}, Stderr: []byte{}}, nil
+				return core.CommandOutput{Stdout: []byte("[]")}, nil
 			}
 			return core.ProcessExecutor{}.Execute(command)
 		}}
@@ -294,8 +329,14 @@ func TestRepositoryPreflightChecksIndependentSourcesConcurrentlyAndReceiptsAreSc
 	skipWhenUnported(t, func() {
 		barrier := newTestBarrier(2)
 		executor := &ctlTestExecutor{execute: func(command *core.CommandSpec) (core.CommandOutput, error) {
+			if command.Purpose == "list checkpoint source refs" {
+				return core.CommandOutput{Stdout: []byte(strings.Repeat("a", 40) + "\trefs/heads/main\n" + strings.Repeat("b", 40) + "\trefs/heads/topic\n")}, nil
+			}
 			if command.Purpose == "check checkpoint base commit" {
 				barrier.wait()
+			}
+			if command.Purpose == "list checkpoint source commits" {
+				return core.CommandOutput{Stdout: []byte(strings.Repeat("a", 40) + "\n" + strings.Repeat("b", 40) + "\n")}, nil
 			}
 			return core.CommandOutput{Status: 0, Stdout: []byte{}, Stderr: []byte{}}, nil
 		}}
@@ -398,8 +439,10 @@ func TestRepositoryPreflightTokenFollowsActualFetch(t *testing.T) {
 				return ctlStr("test-token"), nil
 			}).Once()
 			executor := &ctlTestExecutor{execute: func(cmd *core.CommandSpec) (core.CommandOutput, error) {
-				if cmd.Purpose == "check checkpoint base commit" {
-					fetches.Add(1)
+				if cmd.Purpose == "list checkpoint source commits" {
+					return core.CommandOutput{Stdout: []byte(strings.Repeat("a", 40) + "\n")}, nil
+				}
+				if cmd.Purpose == "check checkpoint base commit" || cmd.Purpose == "list checkpoint source refs" {
 					url := tc.accepted
 					if tc.legacy {
 						url = https
@@ -415,6 +458,10 @@ func TestRepositoryPreflightTokenFollowsActualFetch(t *testing.T) {
 					} else if _, ok := cmd.Env["GH_TOKEN"]; ok || slices.Contains(cmd.Args, config[1]) {
 						t.Error("credentials sent to SSH")
 					}
+					if cmd.Purpose == "list checkpoint source refs" {
+						return core.CommandOutput{Stdout: []byte(strings.Repeat("a", 40) + "\trefs/heads/main\n")}, nil
+					}
+					fetches.Add(1)
 				}
 				return core.CommandOutput{}, nil
 			}}
@@ -436,5 +483,75 @@ func TestRepositoryPreflightTokenFollowsActualFetch(t *testing.T) {
 				t.Fatalf("fetches %d, lookups %d, want %d and %d", fetches.Load(), lookups.Load(), tc.wantFetches, tc.wantLookups)
 			}
 		})
+	}
+}
+
+func TestRepositoryPreflightCancellationStopsAfterTipFetch(t *testing.T) {
+	repo := core.ProjectRepository{ID: "widgets", Local: ctlStr(t.TempDir())}
+	archived := checkpoint.CheckpointRepositoryBundle{Metadata: preflightMetadata(repo, strings.Repeat("a", 40))}
+	for _, cancelled := range []error{core.ErrOperationCancelled, context.Canceled} {
+		stopped := false
+		executor := &ctlTestExecutor{execute: func(cmd *core.CommandSpec) (core.CommandOutput, error) {
+			if stopped {
+				t.Fatalf("ran %s after cancellation", cmd.Purpose)
+			}
+			switch cmd.Purpose {
+			case "list checkpoint source refs":
+				return core.CommandOutput{Stdout: []byte(archived.Metadata.HeadCommit + "\tHEAD\n")}, nil
+			case "check checkpoint base commit":
+				stopped = true
+				return core.CommandOutput{}, cancelled
+			}
+			return core.CommandOutput{}, nil
+		}}
+		_, _, err := checkpointSourceMissingCommit(&repo, nil, &archived, executor, core.FixedGithubToken(nil))
+		if !errors.Is(err, cancelled) {
+			t.Fatalf("got %v, want %v", err, cancelled)
+		}
+	}
+}
+
+func TestRepositoryPreflightReportsRedactedFetchFailure(t *testing.T) {
+	token := "secret-token"
+	source := core.NetworkGitSource{FetchURL: "https://github.com/acme/widgets.git?key=secret-query"}
+	repo := core.ProjectRepository{ID: "widgets", Github: ctlStr("acme/widgets")}
+	archived := checkpoint.CheckpointRepositoryBundle{Metadata: preflightMetadata(repo, strings.Repeat("a", 40))}
+	stderr := "fatal: remote error: upload-pack: not our ref " + archived.Metadata.HeadCommit + "\n" + source.FetchURL + " " + token
+	lookups := 0
+	credentials := func() (*string, error) {
+		lookups++
+		return &token, nil
+	}
+	executor := &ctlTestExecutor{execute: func(cmd *core.CommandSpec) (core.CommandOutput, error) {
+		if cmd.Purpose == "check checkpoint base commit" || cmd.Purpose == "list checkpoint source refs" {
+			if cmd.Env["GH_TOKEN"] != token {
+				t.Fatal("missing credentials")
+			}
+			if cmd.Purpose == "list checkpoint source refs" {
+				return core.CommandOutput{Stdout: []byte(archived.Metadata.HeadCommit + "\tHEAD\n")}, nil
+			}
+			if slices.Contains(cmd.Args, "--depth=1") {
+				if input, ok := cmd.SensitiveStdin(); !ok || string(input) != "HEAD:refs/mj-preflight/tips/0\n" {
+					t.Fatalf("unexpected HEAD fetch input %q", input)
+				}
+				return core.CommandOutput{Status: 128, Stderr: []byte("tip unavailable")}, nil
+			}
+			return core.CommandOutput{Status: 128, Stderr: []byte(stderr)}, nil
+		}
+		return core.CommandOutput{}, nil
+	}}
+	_, missing, err := checkpointSourceMissingCommit(&repo, &source, &archived, executor, credentials)
+	if lookups != 1 {
+		t.Fatalf("HEAD probe used %d token lookups, want one", lookups)
+	}
+	if missing || err == nil {
+		t.Fatalf("missing = %v, error = %v, want fetch failure", missing, err)
+	}
+	if msg := alternateErrorText(err); !strings.Contains(msg, "not our ref") || strings.Contains(msg, "secret-query") || strings.Contains(msg, token) {
+		t.Fatalf("expected redacted fetch diagnostic, got %q", msg)
+	}
+	stderr = ""
+	if _, _, err := checkpointSourceMissingCommit(&repo, &source, &archived, executor, credentials); err == nil || !strings.Contains(err.Error(), "git exited with status 128") {
+		t.Fatalf("expected fetch exit status for empty stderr, got %v", err)
 	}
 }

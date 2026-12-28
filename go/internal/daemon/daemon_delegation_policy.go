@@ -449,11 +449,24 @@ func newPolicy(state *RuntimeState, manager *sessionruntime.SessionManagerContro
 
 // publishReports is `quotas_tx.send_replace(reports.clone())` with the
 // catalog's copy: the caller holds the lock of `p.reports`.
-func (p *policy) publishReports(reports accounts.QuotaReportMap) {
+func (p *policy) publishReports(reports accounts.QuotaReportMap, changed ...string) {
 	p.quotasTx.SendReplace(maps.Clone(reports))
 	p.catalogReports.Lock()
+	previous := p.catalogReports.Reports
 	p.catalogReports.Reports = maps.Clone(reports)
 	p.catalogReports.Unlock()
+
+	// Sleeping children with queued mail depend on live account holds.
+	// Only a change in verification status invalidates that evidence.
+	for _, id := range changed {
+		before, after := previous[id], reports[id]
+		_, wasHeld := before.VerificationRefusalWords(id)
+		_, held := after.VerificationRefusalWords(id)
+		if wasHeld != held {
+			p.state.mailboxWake.wakeUnchecked()
+			break
+		}
+	}
 }
 
 func (p *policy) Sync(force bool) {
@@ -722,7 +735,7 @@ func (p *policy) reconcilePublications() {
 		}
 		// ReconcileSources must wake readers even when the source reverted
 		// to an identity whose report is still reusable.
-		p.publishReports(*reports)
+		p.publishReports(*reports, changed...)
 		return changed
 	}()
 	for _, id := range changed {
@@ -881,7 +894,7 @@ func (p *policy) Quota(update QuotaUpdate) {
 			defer p.reports.Unlock()
 			accepted := publishQuotaOutcome(reports, &outcome)
 			if accepted {
-				p.publishReports(*reports)
+				p.publishReports(*reports, profileID)
 			}
 			return accepted
 		}()

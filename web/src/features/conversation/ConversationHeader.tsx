@@ -177,7 +177,6 @@ export function ConversationHeader({
   const parent = useSessionStore(state => (subagentParentId ? selectSessionRow(state, subagentParentId) : undefined));
   const status = statusOf(session);
   const capabilities = session.capabilities;
-  const transitioning = Boolean(session.transitioning || session.verdict.transition);
   const nativeSubagentCount = session.detail === false ? 0 : (session.native_subagents?.length ?? 0);
   const activeSubagentCount = session.verdict?.working_children ?? 0;
   const hasAnySubagents =
@@ -334,7 +333,7 @@ export function ConversationHeader({
       case 'copy-session-id':
         return true;
       case 'review':
-        return capabilities.open && !transitioning;
+        return capabilities.start_review === true;
       case 'move':
         return Boolean(capabilities.move_session && session.workspace_id);
       case 'rename':

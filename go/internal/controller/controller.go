@@ -1113,9 +1113,9 @@ func (c *Controller) restorePriorSessionAfterPersistenceFailure(sessionID string
 
 // Resolve an entered path on its owning host. Call only from background work.
 func (c *Controller) ResolveInputPath(targetID string, path string, executor core.CommandExecutor) (string, error) {
-	target, ok := c.Config.Targets[targetID]
-	if !ok {
-		return "", errors.New("Unknown path target")
+	target, err := c.Config.ConfiguredTarget(targetID)
+	if err != nil {
+		return "", err
 	}
 	return buildcache.ResolveTargetInputPath(target, path, executor)
 }
@@ -1125,9 +1125,9 @@ func (c *Controller) ResolveInputPath(targetID string, path string, executor cor
 //
 // A failed capability probe leaves the editor without a downgrade reason.
 func (c *Controller) ValidateMountSource(targetID string, source string, executor core.CommandExecutor) (string, bool, error) {
-	target, ok := c.Config.Targets[targetID]
-	if !ok {
-		return "", false, core.RefusalUnusablef("unknown target template %q", targetID)
+	target, err := c.Config.ConfiguredTarget(targetID)
+	if err != nil {
+		return "", false, err
 	}
 	var exists bool
 	switch target := target.(type) {
@@ -1180,7 +1180,7 @@ func (c *Controller) forcedReadOnlyReason(target core.TargetTemplate, source str
 	if len(reasons) == 0 || reasons[len(reasons)-1] == nil {
 		return "", false
 	}
-	return *reasons[len(reasons)-1], true
+	return reasons[len(reasons)-1].English(), true
 }
 
 func (c *Controller) RegisterSessionWithResources(profileID string, bundleID string, targetID string, title string, options SessionLaunchOptions) (string, error) {
@@ -1920,9 +1920,9 @@ func decodeConfigRenameJournal(body []byte) (configRenameJournal, error) {
 // ValidateSessionContainerSettings checks settings against the session's
 // record and returns the baseline it read, which the save must still find.
 func (c *Controller) ValidateSessionContainerSettings(sessionID string, resourceAllocation core.SessionResourceAllocation, additionalMounts []core.AdditionalMount, executor core.CommandExecutor) (store.ContainerSettingsBaseline, error) {
-	session := c.State.Sessions.GetShared(sessionID)
-	if session == nil {
-		return store.ContainerSettingsBaseline{}, fmt.Errorf("unknown session %s", sessionID)
+	session, err := c.containerSettingsSession(sessionID)
+	if err != nil {
+		return store.ContainerSettingsBaseline{}, err
 	}
 	baseline := store.ContainerSettingsBaselineOf(session)
 	// A directory the runtime cannot find is created by Docker, owned by
@@ -1941,9 +1941,9 @@ func (c *Controller) ValidateSessionContainerSettings(sessionID string, resource
 			return store.ContainerSettingsBaseline{}, err
 		}
 	}
-	template, ok := c.Config.Targets[session.TargetTemplateID]
-	if !ok {
-		return store.ContainerSettingsBaseline{}, errors.New("session target template is missing")
+	template, err := c.Config.ConfiguredTarget(session.TargetTemplateID)
+	if err != nil {
+		return store.ContainerSettingsBaseline{}, err
 	}
 	if err := targets.ValidateResourceAllocation(core.ResourceAllocationKindFrom(template), resourceAllocation); err != nil {
 		return store.ContainerSettingsBaseline{}, err
@@ -1979,8 +1979,8 @@ func (c *Controller) UpdateSessionContainerSettings(sessionID string, resourceAl
 // baseline is what validation read; the save is refused if the stored record
 // has changed since.
 func (c *Controller) SaveValidatedSessionContainerSettings(sessionID string, baseline store.ContainerSettingsBaseline, resourceAllocation core.SessionResourceAllocation, additionalMounts []core.AdditionalMount, forgottenSources []string) error {
-	if c.State.Sessions.GetShared(sessionID) == nil {
-		return fmt.Errorf("unknown session %s", sessionID)
+	if _, err := c.containerSettingsSession(sessionID); err != nil {
+		return err
 	}
 	settings := store.ValidatedContainerSettings{
 		Change:   core.ContainerSettingsChange{ResourceAllocation: resourceAllocation, Mounts: additionalMounts, ForgottenMountSources: forgottenSources},

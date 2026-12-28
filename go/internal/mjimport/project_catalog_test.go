@@ -62,6 +62,40 @@ func mustSnapshot(t *testing.T, root string) core.ProjectMemorySnapshot {
 	return snapshot
 }
 
+func startTestCatalog(t *testing.T) (*Catalog, func()) {
+	t.Helper()
+	ctx, cancel := context.WithCancel(t.Context())
+	// The zero status is Ready. Wait for Run to publish its startup result
+	// without requesting a retry on the test's behalf.
+	catalog := &Catalog{status: core.ProjectCatalogStatus{State: core.ProjectCatalogStateRefreshing}}
+	stopped := make(chan struct{})
+	go func() {
+		defer close(stopped)
+		catalog.Run(ctx)
+	}()
+	return catalog, func() {
+		cancel()
+		<-stopped
+	}
+}
+
+func waitForCatalog(t *testing.T, catalog *Catalog) core.ProjectCatalogStatus {
+	t.Helper()
+	// One refresh is bounded by projectDiscoveryDeadline.
+	deadline := time.Now().Add(projectDiscoveryDeadline)
+	for time.Now().Before(deadline) {
+		catalog.mu.Lock()
+		status := catalog.status
+		catalog.mu.Unlock()
+		if status.State != core.ProjectCatalogStateRefreshing {
+			return status
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatal("the catalog stayed Refreshing after requests stopped")
+	return core.ProjectCatalogStatus{}
+}
+
 func TestUnavailableHistoryIsRetiredAndRenamedRepositoriesKeepMemory(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("#1291: local bare fixture; a Windows controller runs no local bare sessions")
@@ -158,7 +192,6 @@ func TestUnavailableHistoryIsRetiredAndRenamedRepositoriesKeepMemory(t *testing.
 			t.Fatal(err)
 		}
 	}
-	executor := core.CancellableProcessExecutorWithTimeout(30 * time.Second)
 	changes, err := store.ProjectDiscoveryChanges(false)
 	if err != nil {
 		t.Fatal(err)
@@ -171,32 +204,11 @@ func TestUnavailableHistoryIsRetiredAndRenamedRepositoriesKeepMemory(t *testing.
 	}
 	// All candidates are behind the durable progress frontier. Starting a
 	// new daemon's catalog must retry them without a user pressing Retry.
-	catalog := &Catalog{}
-	ctx, shutdown := context.WithCancel(context.Background())
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		catalog.Run(ctx)
-	}()
-	deadline := time.Now().Add(10 * time.Second)
-	for {
-		time.Sleep(25 * time.Millisecond)
-		view, err := catalog.View()
-		if err != nil {
-			t.Fatal(err)
-		}
-		if view.Status.State != core.ProjectCatalogStateRefreshing {
-			if view.Status.State != core.ProjectCatalogStateReady {
-				t.Fatalf("status = %+v", view.Status)
-			}
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatal("the catalog did not finish refreshing within ten seconds")
-		}
+	catalog, stop := startTestCatalog(t)
+	defer stop()
+	if status := waitForCatalog(t, catalog); status.State != core.ProjectCatalogStateReady {
+		t.Fatalf("status = %+v", status)
 	}
-	shutdown()
-	<-done
 	if errs, err := store.DiscoveryErrors(); err != nil || len(errs) != 0 {
 		t.Fatalf("discovery errors = %q, %v", errs, err)
 	}
@@ -248,6 +260,7 @@ func TestUnavailableHistoryIsRetiredAndRenamedRepositoriesKeepMemory(t *testing.
 	if err := os.RemoveAll(filepath.Join(checkout, ".git")); err != nil {
 		t.Fatal(err)
 	}
+	executor := core.CancellableProcessExecutorWithTimeout(30 * time.Second)
 	var unavailable core.RepositoryUnavailable
 	if err := discoverLocal(checkout, executor); !errors.As(err, &unavailable) {
 		t.Fatalf("error = %v", err)
@@ -706,34 +719,8 @@ func TestCatalogSettlesAfterRequestsRaceTheRefreshLoop(t *testing.T) {
 	}
 	writer := store.InstallIsolatedTestWriter()
 	defer writer.Shutdown()
-	ctx, cancel := context.WithCancel(t.Context())
-	catalog := new(Catalog)
-	stopped := make(chan struct{})
-	go func() {
-		defer close(stopped)
-		catalog.Run(ctx)
-	}()
-	defer func() {
-		cancel()
-		<-stopped
-	}()
-	// One refresh is bounded by projectDiscoveryDeadline, so a status still
-	// Refreshing after that is stuck.
-	settled := func() core.ProjectCatalogStatus {
-		t.Helper()
-		deadline := time.Now().Add(projectDiscoveryDeadline)
-		for time.Now().Before(deadline) {
-			catalog.mu.Lock()
-			status := catalog.status
-			catalog.mu.Unlock()
-			if status.State != core.ProjectCatalogStateRefreshing {
-				return status
-			}
-			time.Sleep(10 * time.Millisecond)
-		}
-		t.Fatal("the catalog stayed Refreshing after requests stopped")
-		return core.ProjectCatalogStatus{}
-	}
+	catalog, stop := startTestCatalog(t)
+	defer stop()
 	for round := range 20 {
 		done := make(chan struct{})
 		for worker := range 4 {
@@ -748,7 +735,7 @@ func TestCatalogSettlesAfterRequestsRaceTheRefreshLoop(t *testing.T) {
 		for range 4 {
 			<-done
 		}
-		if status := settled(); status.State != core.ProjectCatalogStateReady {
+		if status := waitForCatalog(t, catalog); status.State != core.ProjectCatalogStateReady {
 			t.Fatalf("round %d settled as %+v, want Ready", round, status)
 		}
 	}
@@ -862,5 +849,45 @@ func TestStaleRefreshLeavesARemovedOrReplacedBundleAlone(t *testing.T) {
 	}
 	if !project.Bundle.SameRepositoryDefinition(replacement) {
 		t.Errorf("the stale scan put the old definition back: catalog has %+v, config has %+v", project.Bundle.Repositories, replacement.Repositories)
+	}
+}
+
+func TestProjectDisplayCatalog(t *testing.T) {
+	const child = "MJ_PROJECT_DISPLAY_TEST_CHILD"
+	if os.Getenv(child) == "" {
+		targets.NewIsolatedTest(targets.TestName("project_catalog::tests", t.Name())).Env(child, "1").IsolatedStore(t.TempDir()).Run(t)
+		return
+	}
+	writer := store.InstallIsolatedTestWriter()
+	defer writer.Shutdown()
+	const raw = "https://host/repo?access_token=secret"
+	url := raw
+	identity := core.RepositoryIdentityFromRemote(url)
+	project := core.ProjectBundleSnapshot{
+		Bundle:         core.ProjectBundle{PrimaryRepo: "app", Repositories: []core.ProjectRepository{{ID: "app", Github: &url, Destination: "app"}}},
+		Identities:     map[string]core.RepositoryIdentity{"app": identity},
+		NetworkSources: map[string]core.NetworkGitSource{"app": {FetchURL: url, PushURLs: []string{url}}},
+	}
+	if _, err := store.StoreCatalogProject("app", &project, true); err != nil {
+		t.Fatal(err)
+	}
+	root := t.TempDir()
+	if err := store.StoreProjectLocation(&core.ProjectLocation{Host: "local", Directory: root, CheckoutRoot: root, RepositoryRoot: root, Identity: identity}); err != nil {
+		t.Fatal(err)
+	}
+	view, err := new(Catalog).View()
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, err := core.SerdeJSON(view)
+	if err != nil || len(view.Locations) != 1 || len(view.Projects) != 1 || view.Projects[0].Name != "repo" || strings.Contains(string(data), "secret") {
+		t.Fatalf("catalog = %s, %v", data, err)
+	}
+	created := ShownProject("app", project)
+	if *created.Project.Bundle.Repositories[0].Github != raw || created.Name != "repo" {
+		t.Fatalf("creation reply = %+v", created)
+	}
+	if *project.Bundle.Repositories[0].Github != raw || project.Identities["app"] != identity || project.NetworkSources["app"].PushURLs[0] != raw {
+		t.Fatal("display modified accepted project")
 	}
 }

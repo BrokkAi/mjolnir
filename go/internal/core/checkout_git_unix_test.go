@@ -3,10 +3,7 @@
 package core
 
 import (
-	"bytes"
-	"log/slog"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -34,11 +31,7 @@ func TestCheckoutSourceReachesTheSourceWithTheCheckoutsConfiguration(t *testing.
 	root := t.TempDir()
 	git := func(dir string, args ...string) string {
 		t.Helper()
-		output, err := exec.Command("git", append([]string{"-C", dir, "-c", "user.name=t", "-c", "user.email=t@t"}, args...)...).CombinedOutput()
-		if err != nil {
-			t.Fatalf("git %v: %v\n%s", args, err, output)
-		}
-		return strings.TrimSpace(string(output))
+		return worktreeObservationGit(t, dir, args...)
 	}
 	sshScript := []byte("#!/bin/sh\nfor last; do :; done\nexec sh -c \"$last\"\n")
 	git(root, "init", "-q", "--bare", "remote.git")
@@ -102,7 +95,7 @@ func TestCheckoutSourceReachesTheSourceWithTheCheckoutsConfiguration(t *testing.
 				t.Fatalf("ls-remote exited with %d: %s%s", output.Status, output.Stdout, output.Stderr)
 			}
 			scratch := filepath.Join(t.TempDir(), "scratch.git")
-			git(root, "init", "-q", "--bare", scratch)
+			git(root, ScratchCheckoutInitArgs("-q", scratch)...)
 			write, err := ScratchCheckoutSource(executor, tc.path, scratch, accepted)
 			if err != nil || write.Address != "origin" {
 				t.Fatalf("ScratchCheckoutSource = %+v, %v; want the remote origin", write, err)
@@ -110,8 +103,8 @@ func TestCheckoutSourceReachesTheSourceWithTheCheckoutsConfiguration(t *testing.
 			if output := run(write.Git("fetch", "--no-tags", "--depth=1", "--filter=blob:none", "--refmap=", "--", write.Address, head)); output.Status != 0 {
 				t.Fatalf("fetch exited with %d: %s", output.Status, output.Stderr)
 			}
-			git(scratch, "cat-file", "-e", head+"^{commit}")
-			if git(scratch, "rev-parse", "--is-bare-repository") != "true" {
+			scratchGit(t, write, "cat-file", "-e", head+"^{commit}")
+			if scratchGit(t, write, "rev-parse", "--is-bare-repository") != "true" {
 				t.Error("the checkout's core.bare overrode the scratch repository's")
 			}
 			if treeDigest(t, main) != before {
@@ -163,11 +156,7 @@ func TestScratchCheckoutSourceConditionalIncludes(t *testing.T) {
 			t.Setenv("GIT_CONFIG_GLOBAL", global)
 			git := func(dir string, args ...string) string {
 				t.Helper()
-				output, err := exec.Command("git", append([]string{"-C", dir, "-c", "user.name=t", "-c", "user.email=t@t"}, args...)...).CombinedOutput()
-				if err != nil {
-					t.Fatalf("git %v: %v\n%s", args, err, output)
-				}
-				return strings.TrimSpace(string(output))
+				return worktreeObservationGit(t, dir, args...)
 			}
 			remote := filepath.Join(root, "remote.git")
 			git(root, "init", "-q", "--bare", remote)
@@ -254,13 +243,13 @@ func TestScratchCheckoutSourceConditionalIncludes(t *testing.T) {
 				t.Fatalf("origin = %s", got)
 			}
 			scratch := filepath.Join(t.TempDir(), "scratch.git")
-			git(root, "init", "-q", "--bare", scratch)
+			git(root, ScratchCheckoutInitArgs("-q", scratch)...)
 			before := treeDigest(t, root)
 			source, err := ScratchCheckoutSource(ProcessExecutor{}, checkout, scratch, accepted)
 			if err != nil || source.Address != "origin" || source.Checkout != git(checkout, "rev-parse", "--show-toplevel") {
 				t.Fatalf("ScratchCheckoutSource = %+v, %v; want origin in %s", source, err, checkout)
 			}
-			if got := git(root, slices.Concat(source.Args, []string{"ls-remote", "--", source.Address, "refs/heads/main"})...); !strings.HasPrefix(got, head) {
+			if got := scratchGit(t, source, "ls-remote", "--", source.Address, "refs/heads/main"); !strings.HasPrefix(got, head) {
 				t.Fatalf("ls-remote = %s; want %s", got, head)
 			}
 			if treeDigest(t, root) != before {
@@ -270,173 +259,59 @@ func TestScratchCheckoutSourceConditionalIncludes(t *testing.T) {
 	}
 }
 
-// A file that a gitdir: rule adds is included only when scratch then reads
-// the checkout's configuration in the checkout's order (#3189); the commit
-// identity, which a fetch never reads, does not count. Otherwise scratch
-// reads the checkout's own files with its own HEAD, as in #3131, so the
-// checkout's transport works as it did there and no setting is applied out
-// of the checkout's order, and one warning names the checkout without any
-// value.
-func TestScratchCheckoutSourceWhenAConditionalFileCannotKeepItsOrder(t *testing.T) {
+func scratchGit(t *testing.T, source CheckoutSource, args ...string) string {
+	t.Helper()
+	cmd := source.Git(args...)
+	out, err := (ProcessExecutor{}).Execute(&cmd)
+	if err != nil || out.Status != 0 {
+		t.Fatalf("git %v: %v, exit %d: %s", args, err, out.Status, out.Stderr)
+	}
+	return strings.TrimSpace(string(out.Stdout))
+}
+
+// A conditional helper belongs between the two global helpers. Appending
+// the included file after the global file would change their order (#3189).
+func TestScratchCheckoutSourceFreezesConditionalOrder(t *testing.T) {
 	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
-	t.Setenv("HOME", t.TempDir())
-	t.Setenv("GIT_SSH_COMMAND", "")
-	if err := os.Unsetenv("GIT_SSH_COMMAND"); err != nil {
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
 		t.Fatal(err)
 	}
-	const secret = "SECRET-SENTINEL"
-	const helper = "credential.https://alice@example.invalid.helper"
-	for _, test := range []struct {
-		name string
-		// earlier and later are global settings around the conditional
-		// include of conditional; rewrite puts the checkout's insteadOf
-		// rule in the conditional file.
-		earlier, conditional, later [][2]string
-		rewrite                     bool
-		// onbranch, when set, puts the includes and the later settings in
-		// the checkout's own config, after an include under this
-		// condition of a file whose SSH command fails, which the
-		// conditional file overrides in the checkout.
-		onbranch string
-		// outcome is "all" when every file applies, "3131" when scratch
-		// reads the checkout's own files as in #3131. absent is a
-		// variable that must not have the conditional file's value.
-		outcome, absent string
-		// scratchOnly makes the gitdir: rule match scratch, not the
-		// checkout.
-		scratchOnly bool
-	}{
-		{name: "identity", conditional: [][2]string{{"user.email", "work@" + secret}}, later: [][2]string{{"user.email", "home@example.invalid"}}, outcome: "all"},
-		{name: "identity and transport", conditional: [][2]string{{"user.email", "work@" + secret}}, later: [][2]string{{"user.email", "home@example.invalid"}}, rewrite: true, outcome: "all"},
-		{name: "another variable", conditional: [][2]string{{"diff.tool", secret}}, later: [][2]string{{"diff.tool", "meld"}}, outcome: "3131", absent: "diff.tool"},
-		{name: "credential username first", conditional: [][2]string{{"credential.username", secret}}, later: [][2]string{{helper, "!echo password=x"}}, outcome: "3131", absent: "credential.username"},
-		{name: "credential username last", earlier: [][2]string{{helper, "!echo password=x"}}, conditional: [][2]string{{"credential.username", "alice"}}, outcome: "all"},
-		{name: "a file only scratch reads", conditional: [][2]string{{"diff.tool", secret}}, scratchOnly: true, outcome: "3131"},
-		{name: "an overridden branch include", conditional: [][2]string{{"core.sshCommand", ".git/fake-ssh"}, {"diff.tool", secret}}, later: [][2]string{{"diff.tool", "meld"}}, onbranch: "onbranch:feature", outcome: "3131", absent: "diff.tool"},
-	} {
-		t.Run(test.name, func(t *testing.T) {
-			root, err := filepath.EvalSymlinks(t.TempDir())
-			if err != nil {
-				t.Fatal(err)
-			}
-			global := filepath.Join(root, "gitconfig")
-			t.Setenv("GIT_CONFIG_GLOBAL", global)
-			git := func(dir string, args ...string) string {
-				t.Helper()
-				output, err := exec.Command("git", append([]string{"-C", dir, "-c", "user.name=t", "-c", "user.email=t@t"}, args...)...).CombinedOutput()
-				if err != nil {
-					t.Fatalf("git %v: %v\n%s", args, err, output)
-				}
-				return strings.TrimSpace(string(output))
-			}
-			remote := filepath.Join(root, "remote.git")
-			git(root, "init", "-q", "--bare", remote)
-			checkout := filepath.Join(root, "checkout")
-			git(root, "init", "-q", checkout)
-			git(checkout, "commit", "-q", "--allow-empty", "-m", "one")
-			git(checkout, "push", "-q", remote, "HEAD:refs/heads/main")
-			head := git(checkout, "rev-parse", "HEAD")
-			if err := os.WriteFile(filepath.Join(checkout, ".git", "fake-ssh"), []byte("#!/bin/sh\nfor last; do :; done\nexec sh -c \"$last\"\n"), 0o755); err != nil {
-				t.Fatal(err)
-			}
-			git(checkout, "config", "core.sshCommand", ".git/fake-ssh")
-			git(checkout, "config", "ssh.variant", "simple")
-			git(checkout, "remote", "add", "origin", "alias:remote.git")
-			if test.onbranch == "onbranch:feature" {
-				git(checkout, "checkout", "-q", "-b", "feature")
-			}
-			included := filepath.Join(root, "conditional")
-			for _, setting := range test.conditional {
-				git(root, "config", "--file", included, "--add", setting[0], setting[1])
-			}
-			rewrite := []string{"url.fakehost:" + root + "/.insteadOf", "alias:"}
-			if test.rewrite {
-				git(root, "config", "--file", included, rewrite[0], rewrite[1])
-			} else {
-				git(checkout, "config", rewrite[0], rewrite[1])
-			}
-			scratchDir, err := filepath.EvalSymlinks(t.TempDir())
-			if err != nil {
-				t.Fatal(err)
-			}
-			scratch := filepath.Join(scratchDir, "scratch.git")
-			git(root, "init", "-q", "--bare", scratch)
-			condition := "gitdir:" + checkout + "/"
-			if test.scratchOnly {
-				condition = "gitdir:" + scratchDir + "/"
-			}
-			file := global
-			ran := filepath.Join(root, "bad-ssh-ran")
-			if test.onbranch != "" {
-				file = filepath.Join(checkout, ".git", "config")
-				if err := os.WriteFile(filepath.Join(checkout, ".git", "bad-ssh"), []byte("#!/bin/sh\n: > '"+ran+"'\nexit 1\n"), 0o755); err != nil {
-					t.Fatal(err)
-				}
-				branch := filepath.Join(root, "branch")
-				git(root, "config", "--file", branch, "core.sshCommand", ".git/bad-ssh")
-				git(root, "config", "--file", file, "includeIf."+test.onbranch+".path", branch)
-			}
-			for _, setting := range test.earlier {
-				git(root, "config", "--file", file, "--add", setting[0], setting[1])
-			}
-			git(root, "config", "--file", file, "includeIf."+condition+".path", included)
-			for _, setting := range test.later {
-				git(root, "config", "--file", file, "--add", setting[0], setting[1])
-			}
-			accepted := git(checkout, "remote", "get-url", "origin")
-			if accepted != "fakehost:"+remote {
-				t.Fatalf("origin = %s", accepted)
-			}
-			own, err := os.ReadFile(filepath.Join(scratch, "config"))
-			if err != nil {
-				t.Fatal(err)
-			}
-			ownHead := git(scratch, "symbolic-ref", "HEAD")
-			before := treeDigest(t, root)
-			var logs bytes.Buffer
-			previous := slog.Default()
-			slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
-			source, err := ScratchCheckoutSource(ProcessExecutor{}, checkout, scratch, accepted)
-			slog.SetDefault(previous)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if treeDigest(t, root) != before {
-				t.Fatal("the probe changed the checkout")
-			}
-			if strings.Contains(logs.String(), secret) {
-				t.Errorf("the log holds a configuration value:\n%s", logs.String())
-			}
-			warning := map[string]string{"3131": "Git evaluates them in the scratch repository instead"}[test.outcome]
-			if got, want := strings.Count(logs.String(), "level=WARN"), min(len(warning), 1); got != want || !strings.Contains(logs.String(), warning) {
-				t.Errorf("log = %q; want %d warning %q", logs.String(), want, warning)
-			}
-			if test.outcome == "3131" {
-				if got := git(scratch, "symbolic-ref", "HEAD"); got != ownHead {
-					t.Errorf("scratch HEAD = %s, want its own %s", got, ownHead)
-				}
-				config, err := os.ReadFile(filepath.Join(scratch, "config"))
-				if err != nil || !strings.HasSuffix(string(config), string(own)) || !strings.Contains(string(config), filepath.Join(checkout, ".git", "config")) || strings.Contains(string(config), included) {
-					t.Errorf("scratch configuration = %q, %v; want the checkout's own files and then its own", config, err)
-				}
-			}
-			if source.Checkout != checkout || source.Address != "origin" {
-				t.Fatalf("ScratchCheckoutSource = %+v; want origin in %s", source, checkout)
-			}
-			if got := git(root, slices.Concat(source.Args, []string{"ls-remote", "--", source.Address, "refs/heads/main"})...); !strings.HasPrefix(got, head) {
-				t.Fatalf("ls-remote = %s; want %s", got, head)
-			}
-			if _, err := os.Stat(ran); !os.IsNotExist(err) {
-				t.Errorf("the SSH command that the checkout overrides ran: %v", err)
-			}
-			if test.absent != "" {
-				// Exits 1 when the variable is not set at all.
-				output, _ := exec.Command("git", slices.Concat(source.Args, []string{"config", "--get-all", test.absent})...).Output()
-				if strings.Contains(string(output), secret) {
-					t.Errorf("%s = %q in scratch; the conditional file applied out of order", test.absent, output)
-				}
-			}
-		})
+	t.Setenv("GIT_CONFIG_GLOBAL", filepath.Join(root, "global"))
+	checkout := filepath.Join(root, "checkout")
+	scratch := filepath.Join(root, "scratch.git")
+	included := filepath.Join(root, "included")
+	const accepted = "https://example.invalid/app.git"
+	worktreeObservationGit(t, root, "init", "-q", "-b", "feature", checkout)
+	worktreeObservationGit(t, root, ScratchCheckoutInitArgs("-q", "-b", "scratch", scratch)...)
+	git := func(args ...string) string {
+		t.Helper()
+		return worktreeObservationGit(t, checkout, args...)
+	}
+	git("remote", "add", "origin", accepted)
+	git("config", "core.worktree", checkout)
+	git("config", "core.repositoryformatversion", "1")
+	git("config", "--file", included, "credential.helper", "middle")
+	git("config", "--global", "credential.helper", "first")
+	git("config", "--global", "includeIf.gitdir:"+checkout+"/.path", included)
+	// Use a separate section so git config cannot group the two helpers.
+	git("config", "--global", "include.path", "last")
+	git("config", "--file", filepath.Join(root, "last"), "credential.helper", "last")
+	const settings = "^core[.](bare|worktree|repositoryformatversion)$"
+	own := worktreeObservationGit(t, scratch, "config", "--get-regexp", settings)
+	source, err := ScratchCheckoutSource(ProcessExecutor{}, checkout, scratch, accepted)
+	if err != nil || source.Address != "origin" {
+		t.Fatalf("ScratchCheckoutSource = %+v, %v", source, err)
+	}
+	git("config", "--file", included, "credential.helper", "changed")
+	if got := scratchGit(t, source, "config", "--get-all", "credential.helper"); got != "first\nmiddle\nlast" {
+		t.Errorf("scratch helpers = %q, want first, middle, last", got)
+	}
+	if got := scratchGit(t, source, "symbolic-ref", "HEAD"); got != "refs/heads/scratch" {
+		t.Errorf("scratch HEAD = %s", got)
+	}
+	if got := scratchGit(t, source, "config", "--get-regexp", settings); got != own {
+		t.Errorf("scratch settings = %q, want %q", got, own)
 	}
 }
 
@@ -457,17 +332,13 @@ func TestScratchCheckoutSourceLeavesAnUnmatchedURLWhereGitWouldSendIt(t *testing
 	t.Setenv("GIT_CONFIG_GLOBAL", global)
 	git := func(dir string, args ...string) string {
 		t.Helper()
-		output, err := exec.Command("git", append([]string{"-C", dir}, args...)...).CombinedOutput()
-		if err != nil {
-			t.Fatalf("git %v: %v\n%s", args, err, output)
-		}
-		return strings.TrimSpace(string(output))
+		return worktreeObservationGit(t, dir, args...)
 	}
 	executor := ProcessExecutor{}
 	scratchFor := func(t *testing.T, checkout, accepted string) CheckoutSource {
 		t.Helper()
 		scratch := filepath.Join(t.TempDir(), "scratch.git")
-		git(root, "init", "-q", "--bare", scratch)
+		git(root, ScratchCheckoutInitArgs("-q", scratch)...)
 		originalHead := git(scratch, "symbolic-ref", "HEAD")
 		own, err := os.ReadFile(filepath.Join(scratch, "config"))
 		if err != nil {
@@ -483,7 +354,7 @@ func TestScratchCheckoutSourceLeavesAnUnmatchedURLWhereGitWouldSendIt(t *testing
 		if config, err := os.ReadFile(filepath.Join(scratch, "config")); err != nil || string(config) != string(own) {
 			t.Fatalf("scratch configuration = %q, %v; want its own %q", config, err, own)
 		}
-		if got := git(scratch, "symbolic-ref", "HEAD"); got != originalHead {
+		if got := scratchGit(t, source, "symbolic-ref", "HEAD"); got != originalHead {
 			t.Errorf("scratch HEAD = %s, want %s", got, originalHead)
 		}
 		return source
@@ -496,7 +367,7 @@ func TestScratchCheckoutSourceLeavesAnUnmatchedURLWhereGitWouldSendIt(t *testing
 		git(checkout, "config", "url.https://elsewhere.invalid/.insteadOf", "fakehost:")
 		accepted := "fakehost:" + root + "/remote.git"
 		source := scratchFor(t, checkout, accepted)
-		if got := git(source.Args[1], "ls-remote", "--get-url", "--", source.Address); got != accepted {
+		if got := scratchGit(t, source, "ls-remote", "--get-url", "--", source.Address); got != accepted {
 			t.Errorf("Git sends the accepted URL to %s", got)
 		}
 	})
@@ -507,7 +378,7 @@ func TestScratchCheckoutSourceLeavesAnUnmatchedURLWhereGitWouldSendIt(t *testing
 		git(checkout, "remote", "add", "origin", "git@github.com:o/r.git")
 		const accepted = "https://github.com/o/r.git"
 		source := scratchFor(t, checkout, accepted)
-		if got := git(source.Args[1], "ls-remote", "--get-url", "--", source.Address); got != "git@github.com:o/r.git" {
+		if got := scratchGit(t, source, "ls-remote", "--get-url", "--", source.Address); got != "git@github.com:o/r.git" {
 			t.Errorf("Git sends the accepted URL to %s, want the user's rewrite", got)
 		}
 	})

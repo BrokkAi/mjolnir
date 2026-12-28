@@ -2091,9 +2091,9 @@ func TestMirrorRestoreProjectionAndMailboxCommitOrRollbackTogether(t *testing.T)
 		}
 		restore := func() (bool, error) {
 			if mode == "matching" {
-				return AdvanceProjectionGenerationIfFrontierWithMirror(mode, 0, core.RelayEventGenesisDigest, nil, &MirrorMailboxSeed{Mailbox: &mailbox, Ordinal: 20})
+				return AdvanceProjectionGenerationIfFrontierWithMirror(mode, 0, core.RelayEventGenesisDigest, nil, &MirrorMailboxSeed{Mailbox: &mailbox, Ordinal: 20}, nil)
 			}
-			return true, SaveRestoredMaterializedSession(&projection, false, &MirrorMailboxSeed{Mailbox: &mailbox, Ordinal: 20})
+			return true, SaveRestoredMaterializedSession(&projection, false, &MirrorMailboxSeed{Mailbox: &mailbox, Ordinal: 20}, nil)
 		}
 		accepted := func() {
 			t.Helper()
@@ -2102,7 +2102,7 @@ func TestMirrorRestoreProjectionAndMailboxCommitOrRollbackTogether(t *testing.T)
 			}
 		}
 		if mode == "matching" {
-			advanced, err := AdvanceProjectionGenerationIfFrontierWithMirror(mode, 99, EventDigest(99), nil, &MirrorMailboxSeed{Mailbox: &mailbox, Ordinal: 20})
+			advanced, err := AdvanceProjectionGenerationIfFrontierWithMirror(mode, 99, EventDigest(99), nil, &MirrorMailboxSeed{Mailbox: &mailbox, Ordinal: 20}, nil)
 			mailboxTestMust(t, err)
 			if advanced {
 				t.Fatal("a frontier mismatch advanced the generation")

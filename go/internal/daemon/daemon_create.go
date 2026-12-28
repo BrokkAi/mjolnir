@@ -879,12 +879,12 @@ func prepareLaunchProject(config core.Config, targetID string, sources []string,
 		return nil, err
 	}
 	c := controller.ConfigOnlyController(project.Config)
-	problem := c.CheckLaunchWorkerSource(targetID, project.BundleID, executor)
+	err = c.CheckLaunchWorkerSource(targetID, project.BundleID, executor)
 	if executor.CancellationRequested() {
 		return nil, core.ErrOperationCancelled
 	}
-	if problem != nil {
-		return nil, server.WorkerSourceRefusal(targetID, *problem)
+	if err != nil {
+		return nil, err
 	}
 	return project, nil
 }
@@ -1340,6 +1340,7 @@ func (r *RuntimeState) acquireSessionCreateEc2AdmissionGuard(loaded *controller.
 // under its own request key, so a replayed spawn joins it instead of
 // starting a second one.
 func (r *RuntimeState) startCreateLifecycle(ctx context.Context, sessionID string, control LifecycleControl, inputs createInputs, recoveryOperation *string) error {
+	deferred := inputs.releasePreparation != nil
 	if recoveryOperation != nil {
 		snapshot, err := controller.ControllerLoad()
 		if err != nil {
@@ -1379,7 +1380,7 @@ func (r *RuntimeState) startCreateLifecycle(ctx context.Context, sessionID strin
 		}
 		inputs.preparedWindowsHosts = &hosts
 		inputs.preparedTarget = preparedTargetForRecovery(loaded, sessionID, hosts)
-		if inputs.releasePreparation != nil {
+		if deferred {
 			if control.Cancelled.Load() {
 				return context.Canceled
 			}
@@ -1407,6 +1408,9 @@ func (r *RuntimeState) startCreateLifecycle(ctx context.Context, sessionID strin
 	}
 	start := lifecycleStartRequest("", nil, &control)
 	start.requestKey = requestKey
+	if deferred {
+		start.deferrableAdmission = new("interrupted create replay")
+	}
 	if automatic {
 		start = start.automatic()
 	}
@@ -1468,6 +1472,15 @@ func endAcceptanceWithLifecycle(what string, sessionID string, result lifecycleW
 	})
 }
 
+func failedLaunchRetryNotice(sessionID string, firstPromptUnsent bool) l10n.Message {
+	if !firstPromptUnsent {
+		return l10n.Msg("Relaunching the stored launch request. Prompts that failed with the previous launch are not resent.")
+	}
+	message := "message --session " + sessionID
+	return l10n.Msg("Relaunching the stored launch request. Your first prompt is still unsent. In the dashboard, type or paste it again. From the shell, resend your original prompt file with `%s` or pass your original prompt text as an argument to `%s`.",
+		core.MjCommand(message+" --prompt-file ORIGINAL_PROMPT_FILE"), core.MjCommand(message))
+}
+
 func (r *RuntimeState) startFailedLaunchRetry(ctx context.Context, record core.SessionRecord, requestKey string, control LifecycleControl, hosts windowsCreateHostInventory) (startedLifecycle, error) {
 	accepted, acceptance := async.NewWatch[*async.Result[struct{}]](nil)
 	scheduledAt := time.Now()
@@ -1498,14 +1511,6 @@ func (r *RuntimeState) startFailedLaunchRetry(ctx context.Context, record core.S
 				if err := core.ReachTestHook("failed_create_retry_after_capacity"); err != nil {
 					return nil, err
 				}
-			}
-			loadDestination := func() (controller.Controller, error) {
-				loaded, err := state.controllerLoader()
-				if err != nil {
-					return controller.Controller{}, err
-				}
-				preparedTargetForRecovery(prepared, sessionID, hosts).apply(&loaded.Config)
-				return loaded, nil
 			}
 			if err := func() error {
 				handoff, err := core.UpgradeActivityUnlessDraining("failed launch retry admission")
@@ -1540,16 +1545,19 @@ func (r *RuntimeState) startFailedLaunchRetry(ctx context.Context, record core.S
 							}
 						}
 					}
-					loaded, err := loadDestination()
+					loaded, err := state.controllerLoader()
 					if err != nil {
 						return retryBegun{}, err
 					}
 					if err := capacity.validateDestination(&loaded.Config, record.TargetTemplateID); err != nil {
 						return retryBegun{}, err
 					}
-					// The request asked too, but a hold may have been published
-					// while it prepared hosts or waited for capacity.
+					// Recheck the account and recorded placement after preparing
+					// hosts and waiting for capacity, before accepting the retry.
 					if err := state.accountHolds().Refusal(record.LastProfile); err != nil {
+						return retryBegun{}, err
+					}
+					if err := loaded.ValidateRetryLaunchPlacement(&record); err != nil {
 						return retryBegun{}, err
 					}
 					operationID, err := store.BeginFailedLaunchRetry(record)
@@ -1562,15 +1570,8 @@ func (r *RuntimeState) startFailedLaunchRetry(ctx context.Context, record core.S
 					return core.RefusalPreconditionf("This session changed while Retry launch was waiting. Check its current status.")
 				}
 				slog.Info("accepted retry of failed session launch", "session_id", sessionID, "operation_id", *begun.operationID)
-				if begun.firstPromptUnsent {
-					instance := ""
-					if name, ok := core.InstanceName(); ok {
-						instance = " --instance=" + name
-					}
-					state.pushPublicNoticef(sessionID, "Relaunching the stored launch request. Your first prompt is still unsent. In the dashboard, type or paste it again. From the shell, resend your original prompt file with `mj%s message --session %s --prompt-file ORIGINAL_PROMPT_FILE` or pass your original prompt text as an argument to `mj%s message --session %s`.", instance, sessionID, instance, sessionID)
-				} else {
-					state.pushPublicNoticef(sessionID, "Relaunching the stored launch request. Prompts that failed with the previous launch are not resent.")
-				}
+				notice := failedLaunchRetryNotice(sessionID, begun.firstPromptUnsent)
+				state.pushSurfaceNoticeWords(sessionID, notice, &notice)
 				accepted.SendReplace(&async.Result[struct{}]{})
 				return nil
 			}(); err != nil {
@@ -1579,10 +1580,12 @@ func (r *RuntimeState) startFailedLaunchRetry(ctx context.Context, record core.S
 			if err := state.ReloadController(ctx); err != nil {
 				return nil, err
 			}
-			loaded, err := blocking(ctx, loadDestination)
+			loaded, err := blocking(ctx, state.controllerLoader)
 			if err != nil {
 				return nil, err
 			}
+			// Only the accepted create may use the prepared Windows template.
+			preparedTargetForRecovery(prepared, sessionID, hosts).apply(&loaded.Config)
 			if err := capacity.validateDestination(&loaded.Config, record.TargetTemplateID); err != nil {
 				// Acceptance published a recoverable create. Settle it so a
 				// daemon restart cannot replay the refused launch.
@@ -1793,12 +1796,12 @@ func (r *RuntimeState) joinStartupCreateRecovery(ctx context.Context) error {
 	}
 }
 
-// Recover the bootstrap snapshot once, after startup admission is released.
+// Recover the bootstrap snapshot after startup admission is released.
 func (r *RuntimeState) recoverWindowsCreate(ctx, shutdown context.Context, id, operationID string, inputs createInputs, start recoveredCreateStarter) {
 	r.startupCreateRecovery.Add(1)
 	goLogged("recover Windows create", func() {
 		defer r.startupCreateRecovery.Done()
-		err := afterStartupWindowsCleanupRecovery(ctx, shutdown, func(recoveryCtx context.Context) error {
+		report, err := runStartupRecovery(ctx, shutdown, true, nil, func(recoveryCtx context.Context, _ *core.UpgradeWork) error {
 			gate := r.sessionGate()
 			changed := gate.Subscribe()
 			var attempt *core.RecoveryAttempt
@@ -1806,7 +1809,11 @@ func (r *RuntimeState) recoverWindowsCreate(ctx, shutdown context.Context, id, o
 				if !gate.WaitForBackgroundRelease(recoveryCtx, id, core.BackgroundWorkWorkerPreparation, changed) {
 					return context.Canceled
 				}
-				attempt, _ = gate.TryStart(id, core.BackgroundWorkWorkerPreparation)
+				var refusal *core.RecoveryRefusal
+				attempt, refusal = gate.TryStart(id, core.BackgroundWorkWorkerPreparation)
+				if refusal != nil && refusal.Cause == core.RefusalCauseDaemonDraining {
+					return core.UpgradeHandoffWaitingRefusal()
+				}
 				if recoveryCtx.Err() != nil {
 					attempt.Release()
 					return recoveryCtx.Err()
@@ -1816,14 +1823,16 @@ func (r *RuntimeState) recoverWindowsCreate(ctx, shutdown context.Context, id, o
 			inputs.releasePreparation = attempt.Release
 			control := NewLifecycleControl()
 			control.Cancelled = attempt.Cancellation()
-			prepareErr := start(recoveryCtx, id, control, inputs, &operationID)
+			prepareErr := startRecoveryUnlessDraining(recoveryCtx, func(ctx context.Context) error {
+				return start(ctx, id, control, inputs, &operationID)
+			})
 			cancelled := attempt.Cancelled()
 			attempt.Release()
 			if recoveryCtx.Err() != nil {
 				return recoveryCtx.Err()
 			}
-			if prepareErr == nil && !cancelled {
-				return nil
+			if !cancelled && (prepareErr == nil || isUpgradeHandoffRefusal(prepareErr)) {
+				return prepareErr
 			}
 			if cancelled {
 				prepareErr = errors.New("interrupted create preparation was cancelled by another session action")
@@ -1851,6 +1860,7 @@ func (r *RuntimeState) recoverWindowsCreate(ctx, shutdown context.Context, id, o
 			}
 			settlement := lifecycleStartRequest("", nil, nil).automatic()
 			settlement.queueAutomatic = true
+			settlement.deferrableAdmission = new("interrupted create settlement")
 			started, err := r.admitLifecycleMode(recoveryCtx, id, lifecycleKindCreate, settlement, nil, admissionModeFreshRequest, false,
 				boxedLifecycleWork(func(ctx context.Context, state *RuntimeState, sessionID string, control LifecycleControl, _ core.SessionAdmission) (daemonLifecycleResult, error) {
 					found, err := matchesCreateIntent(sessionID, operationID)
@@ -1878,7 +1888,7 @@ func (r *RuntimeState) recoverWindowsCreate(ctx, shutdown context.Context, id, o
 			_, err = runtimeStateWaitLifecycleResult(context.Background(), started.result)
 			return err
 		})
-		if err != nil && !errors.Is(err, context.Canceled) {
+		if report && err != nil && !errors.Is(err, context.Canceled) {
 			slog.Warn("could not settle interrupted create", "session_id", id, "error", err)
 		}
 	})

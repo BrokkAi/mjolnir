@@ -25,6 +25,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
+	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
 // githubAppTransport answers the GitHub App token requests of one test
@@ -241,9 +242,9 @@ esac
 type pushActorBackend struct {
 	noActorBackend
 	client.SessionHandleBackend
-	path string
-	// fails makes every delivery fail and leave the copy as it is.
-	fails bool
+	path          string
+	fails         bool
+	unreachableID string
 }
 
 func (a pushActorBackend) FindSession(context.Context, string) (*client.SessionHandle, error) {
@@ -251,7 +252,15 @@ func (a pushActorBackend) FindSession(context.Context, string) (*client.SessionH
 	return &handle, nil
 }
 
-func (a pushActorBackend) SyncGithubToken(_ context.Context, token *string) error {
+func (a pushActorBackend) SyncGithubToken(ctx context.Context, token *string, writeRoot func(ctx context.Context, admission *core.ForegroundAdmission) error) error {
+	if a.unreachableID != "" {
+		admission, refusal := core.NewRecoveryGate().TryEnterForeground(a.unreachableID, "test push", core.LifecycleOriginPerson)
+		if refusal != nil {
+			return errors.New("test admission refused")
+		}
+		defer admission.Release()
+		return writeRoot(ctx, admission)
+	}
 	if a.fails {
 		return errors.New("permission denied")
 	}
@@ -282,6 +291,8 @@ func TestALocalBareBranchPushRenewsTheTokenItUses(t *testing.T) {
 	}
 	installIsolatedWriter(t)
 	github := configureTestGithubApp(t)
+	initial, err := core.ConfigLoad()
+	liveMust(t, err)
 	workspace, err := store.CreateWorkspace("local branch push")
 	liveMust(t, err)
 
@@ -298,7 +309,8 @@ func TestALocalBareBranchPushRenewsTheTokenItUses(t *testing.T) {
 		// then supplies the token instead of the App; "missing" names a
 		// file that is not there.
 		configured string
-		// token is the file's text when the worker pushes.
+		gh         string
+		// token is the credential the push command observes.
 		token string
 		// refusal is the whole refusal, and failure the parts of a failure,
 		// that a push which does not succeed reports.
@@ -329,9 +341,25 @@ func TestALocalBareBranchPushRenewsTheTokenItUses(t *testing.T) {
 			push:    "echo 'Git rejected it' >&2; exit 1",
 			failure: []string{"Git rejected it"},
 		},
+		{
+			name: "gh lookup failed", remote: "https://github.com/acme/widgets.git", token: "no credential",
+			gh:      "exit 17",
+			push:    "echo 'Git rejected it' >&2; exit 1",
+			failure: []string{"Git rejected it", "gh auth token: exit status: 17"},
+		},
+		{
+			name: "gh confirmed logout", remote: "https://github.com/acme/widgets.git", token: "target login", push: pushes,
+			gh: `
+case "$*" in
+  "auth token --hostname github.com") echo 'no oauth token found for github.com' >&2 ;;
+  "config get user --host github.com") echo 'could not find key "user"' >&2 ;;
+  *) exit 2 ;;
+esac
+exit 1`,
+		},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			id := strings.Repeat(strconv.Itoa(index), 32)
+			id := strings.Repeat(strconv.FormatInt(int64(index), 16), 32)
 			directory := t.TempDir()
 			root := filepath.Join(directory, "workers", id)
 			checkout := filepath.Join(directory, "checkout")
@@ -348,7 +376,17 @@ func TestALocalBareBranchPushRenewsTheTokenItUses(t *testing.T) {
 				}
 				configured = &path
 			}
+			if test.gh != "" {
+				t.Setenv("GH_TOKEN", "")
+				t.Setenv("GITHUB_TOKEN", "")
+				core.InstallFakeCommand(directory, "gh", `echo "$*" >> "$MJ_TEST_GH_CALLS"`+"\n"+test.gh)
+				t.Setenv("PATH", directory+string(os.PathListSeparator)+os.Getenv("PATH"))
+			}
 			_, _, err := core.ConfigUpdate(func(config *core.Config) (struct{}, error) {
+				config.Github.App = initial.Github.App
+				if test.gh != "" {
+					config.Github.App = nil
+				}
 				config.Github.SessionTokenPath = configured
 				return struct{}{}, nil
 			})
@@ -379,8 +417,12 @@ func TestALocalBareBranchPushRenewsTheTokenItUses(t *testing.T) {
 			if test.token == "target login" {
 				modes = append(modes, "staged", "unremovable")
 			}
-			for _, mode := range modes {
+			for _, mode := range append(modes, "unreachable") {
 				t.Run(mode, func(t *testing.T) {
+					calls := filepath.Join(directory, "gh-calls-"+mode)
+					if test.gh != "" {
+						t.Setenv("MJ_TEST_GH_CALLS", calls)
+					}
 					used := filepath.Join(directory, "used-token-"+mode)
 					const remove = `remove-worker-root-file) rm -f "$4/$6" ;;`
 					removal := remove
@@ -416,6 +458,10 @@ esac
 					switch mode {
 					case "live":
 						actors = pushActorBackend{path: tokenPath}
+					case "unreachable":
+						session.State = core.SessionStateRunning
+						liveMust(t, store.SaveSession(&session))
+						actors = pushActorBackend{unreachableID: id}
 					case "live undeliverable":
 						actors = pushActorBackend{path: tokenPath, fails: true}
 					}
@@ -451,11 +497,126 @@ esac
 					if string(token) != test.token {
 						t.Errorf("the push used %q, want %q", token, test.token)
 					}
-					if (test.credentialFree || test.configured != "") && github.minted != 0 {
+					// The push uses stdin even when delivery fails. Check the
+					// session's copy separately, including withdrawal (#2784).
+					stored, err := os.ReadFile(tokenPath)
+					switch {
+					case test.credentialFree || test.token == "no credential" || mode == "live undeliverable" || mode == "unremovable":
+						if err != nil || string(stored) != expired {
+							t.Errorf("expected unchanged worker token, read %q (%v)", stored, err)
+						}
+					case test.token == "target login":
+						if !errors.Is(err, os.ErrNotExist) {
+							t.Errorf("expected worker token removal, read error = %v", err)
+						}
+					case err != nil || string(stored) != test.token+"\n":
+						t.Errorf("push used %q, worker root holds %q (%v)", token, stored, err)
+					}
+					if test.gh != "" {
+						want := "auth token --hostname github.com\n"
+						if test.token == "target login" {
+							want += "config get user --host github.com\n"
+						}
+						got, err := os.ReadFile(calls)
+						liveMust(t, err)
+						if string(got) != want {
+							t.Errorf("gh calls = %q, want %q", got, want)
+						}
+					}
+					if (test.credentialFree || test.configured != "" || test.gh != "") && github.minted != 0 {
 						t.Errorf("asked GitHub for %d tokens that nothing uses", github.minted)
 					}
 				})
 			}
 		})
+	}
+}
+
+type pushExportsWithoutViewer struct{ delegationExports }
+
+func (pushExportsWithoutViewer) RuntimeProjection() (wiretypes.RuntimeProjection, bool, error) {
+	return wiretypes.RuntimeProjection{}, false, errors.New("viewer feed capture failed")
+}
+
+func TestPushBranchRefusesTransitionBeforeRecordChanges(t *testing.T) {
+	const child = "MJ_TEST_PUSH_BRANCH_TRANSITION"
+	if os.Getenv(child) == "" {
+		runIsolatedChild(t, targets.NewIsolatedTest(targets.TestName(daemonTestsModule, t.Name())).
+			Env(child, "1").IsolatedStore(t.TempDir()))
+		return
+	}
+	installIsolatedWriter(t)
+	workspace, err := store.CreateWorkspace("branch push during suspend")
+	liveMust(t, err)
+	session := store.CheckpointTestSession(workerCommandTestSession)
+	root := filepath.Join(t.TempDir(), session.ID)
+	liveMust(t, os.MkdirAll(root, 0o700))
+	checkout := t.TempDir()
+	session.WorkspaceID = workspace.ID
+	session.State = core.SessionStateRunning
+	session.TargetTemplateID = "localhost"
+	session.Target = core.TargetLocatorLocalBare{WorkerRoot: root}
+	session.NoGithubCredentials = true
+	session.ProjectDirectory = &checkout
+	session.Project = &core.ProjectBundleSnapshot{
+		Bundle:         store.LocalBundle(checkout),
+		Identities:     map[string]core.RepositoryIdentity{"project": core.RepositoryIdentityLocal{Root: checkout}},
+		NetworkSources: map[string]core.NetworkGitSource{},
+	}
+	liveMust(t, store.SaveSession(&session))
+
+	pushed := filepath.Join(root, "pushed")
+	core.InstallScriptOnlyFake(root, "hel", `#!/bin/sh
+test "$2" = push-branch || exit 1
+touch `+core.PosixQuote(pushed)+`
+echo '{"remote":"origin","branch":"topic"}'
+`)
+	records := core.NewStateState()
+	records.Sessions.Insert(session.ID, session)
+	state := testRuntimeStateHolding(t, records)
+	feedWithOwner(state, func(owner *runtimeStateOwner) {
+		owner.lifecycle[session.ID] = inertLifecycle(lifecycleKindSuspend, 0, nil)
+	})
+	exports := pushExportsWithoutViewer{delegationExports{state}}
+	backend := NewApiBackend(client.NewSessionControl(noActorBackend{}), nil, exports)
+	_, err = backend.PushBranch(t.Context(), session.ID, "topic", true)
+	if reason, refused := exportErrorReason(t, err); !refused || reason != "a session transition is in progress" {
+		t.Errorf("expected transition refusal, got %v", err)
+	}
+	if _, err := os.Stat(pushed); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("expected no worker push, stat = %v", err)
+	}
+
+	feedWithOwner(state, func(owner *runtimeStateOwner) { delete(owner.lifecycle, session.ID) })
+	committed, err := store.SubscribeCommittedState()
+	liveMust(t, err)
+	state.committed = committed
+	session.State = core.SessionStateError
+	liveMust(t, store.SaveLifecycleSession(&session))
+	_, err = backend.PushBranch(t.Context(), session.ID, "topic", true)
+	liveMust(t, err)
+	_, err = os.Stat(pushed)
+	liveMust(t, err)
+	liveMust(t, os.Remove(pushed))
+
+	move := retainedStartupTestMove(&session)
+	move.SourceTarget = session.Target
+	liveMust(t, store.SaveMoveOperation(&move))
+	_, err = store.BeginSessionDestroy(session.ID)
+	liveMust(t, err)
+	session.SetLastFailure(core.SessionFailureDestruction, "destroy failed")
+	liveMust(t, store.SaveLifecycleSession(&session))
+	snapshot := withOwner(state, (*runtimeStateOwner).committed)
+	hold, _ := snapshot.RecoveryHolds.Get(session.ID)
+	if active := snapshot.Moves.GetShared(session.ID); active == nil || !active.IsActive() || !hold.DestroyOnly() {
+		t.Fatalf("expected retained active Move and Destroy-only hold, got %v and %v", active, hold)
+	}
+	want, _ := hold.Refusal(session.ID, nil)
+	_, err = backend.PushBranch(t.Context(), session.ID, "topic", true)
+	if reason, refused := exportErrorReason(t, err); !refused || reason != want.Message() {
+		t.Errorf("expected %v, got %v", want, err)
+	}
+	if _, err := os.Stat(pushed); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("expected no worker push during Destroy recovery, stat = %v", err)
 	}
 }

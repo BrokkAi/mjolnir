@@ -494,36 +494,235 @@ func TestIndependentClonesShareAStartingBranchAndPushNormally(t *testing.T) {
 	}
 }
 
-// Git fetches from the first of origin's URLs, while `git config --get`
-// answers the last. The clone keeps the URL as configured, because the local
-// rewrites it copies give it the same fetch and push destinations.
-func TestManagedCloneOriginIsTheURLGitFetchesFromAsConfigured(t *testing.T) {
-	source := CommittedRepository(t)
+func cloneWithConfiguredOrigin(t *testing.T, source string) string {
+	t.Helper()
+	return cloneWithOriginOnTarget(t, source, core.ManagedWorktreeTargetLocal{})
+}
+
+func cloneWithOriginOnTarget(t *testing.T, source string, target core.ManagedWorktreeTarget) string {
+	t.Helper()
+	clone, err := tryCloneWithOrigin(t, source, target)
+	requireNoError(t, err)
+	return clone
+}
+
+func tryCloneWithOrigin(t *testing.T, source string, target core.ManagedWorktreeTarget) (string, error) {
+	t.Helper()
 	base := store.TestGit(source, []string{"rev-parse", "HEAD"})
-	fetch, push := t.TempDir(), t.TempDir()
-	store.TestGit(source, []string{"remote", "add", "origin", "team:project.git"})
-	store.TestGit(source, []string{"config", "--add", "remote.origin.url", "mirror:project.git"})
-	store.TestGit(source, []string{"config", "url." + fetch + "/.insteadOf", "team:"})
-	store.TestGit(source, []string{"config", "url." + push + "/.pushInsteadOf", "team:"})
 	checkout := core.ManagedWorktree{
 		Kind:                   core.ManagedCheckoutKindClone,
 		SourceProjectDirectory: source,
 		SourceRepository:       source,
 		WorktreeRoot:           filepath.Join(source, ".mj/clones/several-urls"),
 		Branch:                 "master",
-		Target:                 core.ManagedWorktreeTargetLocal{},
+		Target:                 target,
 		BaseCommit:             &base,
 	}
-	requireNoError(t, createManagedClone(core.ProcessExecutor{}, &checkout, nil))
+	return checkout.WorktreeRoot, createManagedClone(core.ProcessExecutor{}, &checkout, nil)
+}
 
-	clone := checkout.WorktreeRoot
-	if got := store.TestGit(clone, []string{"config", "--get-all", "remote.origin.url"}); got != "team:project.git" {
-		t.Fatalf("clone origin = %q, want the first URL as the source configures it", got)
+func TestManagedCloneRefusesPushRewriteAtPublishedPath(t *testing.T) {
+	configDir := t.TempDir()
+	t.Setenv("GIT_CONFIG_GLOBAL", filepath.Join(configDir, "gitconfig"))
+	source := worktreeTestsCanonical(t, CommittedRepository(t))
+	store.TestGit(source, []string{"config", "remote.origin.url", "fetch.git"})
+	store.TestGit(source, []string{"config", "remote.origin.pushurl", "push.git"})
+	anchored := core.AnchorGitURL(core.ThisMachineOS(), source, "push.git")
+	included := filepath.Join(configDir, "redirect")
+	store.TestGit(source, []string{"config", "--file", included, "url.https://example.invalid/redirect.insteadOf", anchored})
+	// The exact Git directory excludes the sibling .provisioning checkout.
+	gitDir := filepath.ToSlash(filepath.Join(source, ".mj/clones/several-urls/.git"))
+	store.TestGit(source, []string{"config", "--global", "includeIf.gitdir:" + gitDir + ".path", filepath.ToSlash(included)})
+
+	clone, err := tryCloneWithOrigin(t, source, core.ManagedWorktreeTargetLocal{})
+	refusal, ok := core.RefusalOf(err)
+	if !ok || refusal.Kind() != core.RefusalKindUnusable || !strings.Contains(refusal.Message(), "rewrites") {
+		t.Errorf("expected actionable refusal for Git URL rewrites, got %v", err)
 	}
-	for _, args := range [][]string{{"remote", "get-url", "origin"}, {"remote", "get-url", "--push", "origin"}} {
-		if got, want := store.TestGit(clone, args), store.TestGit(source, args); got != want {
-			t.Fatalf("git %s = %q in the clone, %q in the source", strings.Join(args, " "), got, want)
+	if _, err := os.Lstat(clone); !os.IsNotExist(err) {
+		t.Errorf("expected published clone to be removed, lstat returned %v", err)
+	}
+}
+
+func TestManagedCloneRefusesRewrittenRelocatedOrigin(t *testing.T) {
+	for _, scope := range []string{"--local", "--global"} {
+		for _, scenario := range []string{"aliasFetch", "implicitPush", "explicitPush"} {
+			t.Run(strings.TrimPrefix(scope, "--")+"/"+scenario, func(t *testing.T) {
+				t.Setenv("GIT_CONFIG_GLOBAL", filepath.Join(t.TempDir(), "gitconfig"))
+				source := CommittedRepository(t)
+				origin, destination, rule := "fetch.git", "fetch.git", "insteadOf"
+				switch scenario {
+				case "aliasFetch":
+					origin = "team:repo.git"
+					store.TestGit(source, []string{"config", scope, "url.fetch.git.insteadOf", origin})
+				case "implicitPush":
+					rule = "pushInsteadOf"
+				case "explicitPush":
+					destination = "push.git"
+					store.TestGit(source, []string{"config", "remote.origin.pushurl", destination})
+				}
+				store.TestGit(source, []string{"config", "remote.origin.url", origin})
+				// Only relocation makes the absolute path match this second rule.
+				anchored := core.AnchorGitURL(core.ThisMachineOS(), source, destination)
+				redirect := t.TempDir()
+				store.TestGit(source, []string{"config", scope, "url." + redirect + "." + rule, anchored})
+
+				_, err := tryCloneWithOrigin(t, source, core.ManagedWorktreeTargetLocal{})
+				refusal, ok := core.RefusalOf(err)
+				if !ok || refusal.Kind() != core.RefusalKindUnusable || !strings.Contains(refusal.Message(), "rewrites") {
+					t.Fatalf("expected actionable refusal for Git URL rewrites, got %v", err)
+				}
+				if strings.Contains(refusal.Message(), source) || strings.Contains(refusal.Message(), redirect) {
+					t.Fatalf("rewrite refusal exposes a path: %q", refusal.Message())
+				}
+			})
 		}
+	}
+
+	t.Run("helperWrappedCredentialRedirect", func(t *testing.T) {
+		globalConfig := filepath.Join(t.TempDir(), "gitconfig")
+		t.Setenv("GIT_CONFIG_GLOBAL", globalConfig)
+		source := CommittedRepository(t)
+		store.TestGit(source, []string{"config", "remote.origin.url", "fetch.git"})
+		destination := "fetch.git"
+		anchored := core.AnchorGitURL(core.ThisMachineOS(), source, destination)
+		config := fmt.Sprintf("[url \"https::https://host/repo?token=secret\"]\n\tinsteadOf = %q\n", anchored)
+		if err := os.WriteFile(globalConfig, []byte(config), 0o600); err != nil {
+			t.Fatal(err)
+		}
+
+		_, err := tryCloneWithOrigin(t, source, core.ManagedWorktreeTargetLocal{})
+		refusal, ok := core.RefusalOf(err)
+		if !ok || refusal.Kind() != core.RefusalKindUnusable || !strings.Contains(refusal.Message(), "rewrites") {
+			t.Fatalf("expected actionable refusal for Git URL rewrites, got %v", err)
+		}
+		if strings.Contains(refusal.Message(), source) || strings.Contains(refusal.Message(), "token=secret") {
+			t.Fatalf("rewrite refusal exposes a path or credential: %q", refusal.Message())
+		}
+	})
+}
+
+func TestManagedClonePreservesRewriteFragments(t *testing.T) {
+	source := CommittedRepository(t)
+	store.TestGit(source, []string{"remote", "add", "origin", "git://example.invalid/project"})
+	store.TestGit(source, []string{"config", "url.ssh.insteadOf", "git"})
+	clone := cloneWithConfiguredOrigin(t, source)
+	if got := store.TestGit(clone, []string{"remote", "get-url", "origin"}); got != "ssh://example.invalid/project" {
+		t.Fatalf("rewritten URL = %q", got)
+	}
+}
+
+func TestManagedCloneRelativeOrigin(t *testing.T) {
+	checkManagedCloneRelativeOrigin(t, core.ManagedWorktreeTargetLocal{})
+}
+
+func checkManagedCloneRelativeOrigin(t *testing.T, target core.ManagedWorktreeTarget) {
+	t.Helper()
+	for _, scenario := range []string{"fetch", "pushurl", "pushInsteadOf", "alias", "shallow", "globalPushInsteadOf", "globalAlias", "absolute"} {
+		t.Run(scenario, func(t *testing.T) {
+			root := t.TempDir()
+			t.Setenv("GIT_CONFIG_GLOBAL", filepath.Join(root, "gitconfig"))
+			upstream := CommittedRepository(t)
+			parent := store.TestGit(upstream, []string{"rev-parse", "HEAD"})
+			store.TestGit(upstream, []string{"commit", "--allow-empty", "-m", "tip"})
+			fetch := filepath.Join(root, "fetch.git")
+			store.TestGit(root, []string{"clone", "--bare", upstream, fetch})
+			source := filepath.Join(root, "source")
+			args := []string{"clone", "--no-local"}
+			if scenario == "shallow" {
+				args = append(args, "--depth=1")
+			}
+			store.TestGit(root, append(args, fetch, source))
+
+			origin, push := "../fetch.git", fetch
+			switch scenario {
+			case "pushurl", "pushInsteadOf", "globalPushInsteadOf", "alias":
+				push = filepath.Join(root, "push.git")
+				store.TestGit(root, []string{"init", "--bare", push})
+			}
+			switch scenario {
+			case "pushurl":
+				origin = fetch
+				store.TestGit(source, []string{"config", "remote.origin.pushurl", "../push.git"})
+			case "pushInsteadOf":
+				store.TestGit(source, []string{"config", "url." + push + ".pushInsteadOf", origin})
+			case "globalPushInsteadOf":
+				store.TestGit(source, []string{"config", "--global", "url." + push + ".pushInsteadOf", origin})
+			case "globalAlias":
+				origin = "team:repo.git"
+				store.TestGit(source, []string{"config", "--global", "url.../fetch.git.insteadOf", origin})
+			case "absolute":
+				origin = filepath.ToSlash(source) + "/../fetch.git"
+				store.TestGit(source, []string{"config", "url.../wrong.git.insteadOf", "../fetch.git"})
+			case "alias":
+				origin = "team:repo.git"
+				store.TestGit(source, []string{"config", "url.../fetch.git.insteadOf", origin})
+				store.TestGit(source, []string{"config", "url.../push.git.pushInsteadOf", origin})
+			}
+			store.TestGit(source, []string{"remote", "set-url", "origin", origin})
+			clone := cloneWithOriginOnTarget(t, source, target)
+			if scenario == "shallow" {
+				if got := store.TestGit(clone, []string{"rev-parse", "HEAD^"}); got != parent {
+					t.Fatalf("seeded parent = %q, want %q", got, parent)
+				}
+			}
+
+			// Publish a new ref after seeding so only the fetch endpoint has it.
+			store.TestGit(fetch, []string{"branch", "later", parent})
+			if out := worktreeTestsCapture(t, clone, "fetch", "origin", "refs/heads/later"); !out.Status.Success() {
+				t.Fatalf("fetch origin: %s", out.Stderr)
+			}
+			if got := store.TestGit(clone, []string{"rev-parse", "FETCH_HEAD"}); got != parent {
+				t.Fatalf("fetched %q, want %q", got, parent)
+			}
+			if out := worktreeTestsCapture(t, clone, "push", "origin", "HEAD:refs/heads/published"); !out.Status.Success() {
+				t.Fatalf("push origin: %s", out.Stderr)
+			}
+			if !branchExists(push, "published") {
+				t.Fatalf("push did not reach %s", push)
+			}
+			if got, want := store.TestGit(push, []string{"rev-parse", "refs/heads/published"}), store.TestGit(clone, []string{"rev-parse", "HEAD"}); got != want {
+				t.Fatalf("published %q, want %q", got, want)
+			}
+			if push != fetch && branchExists(fetch, "published") {
+				t.Fatal("push also updated the fetch repository")
+			}
+		})
+	}
+}
+
+// Git fetches from the first of origin's URLs, while `git config --get`
+// answers the last. The clone keeps the URL as configured, because the local
+// rewrites it copies give it the same fetch and push destinations.
+func TestManagedCloneOriginIsTheURLGitFetchesFromAsConfigured(t *testing.T) {
+	source := CommittedRepository(t)
+	fetch, push := t.TempDir(), t.TempDir()
+	store.TestGit(source, []string{"remote", "add", "origin", "team:project.git"})
+	store.TestGit(source, []string{"config", "--add", "remote.origin.url", "mirror:project.git"})
+	store.TestGit(source, []string{"config", "url." + fetch + "/.insteadOf", "team:"})
+	store.TestGit(source, []string{"config", "url." + push + "/.pushInsteadOf", "team:"})
+	store.TestGit(source, []string{"config", "url." + t.TempDir() + "/.pushInsteadOf", "mirror:"})
+	clone := cloneWithConfiguredOrigin(t, source)
+	for _, args := range [][]string{
+		{"config", "--get-all", "remote.origin.url"},
+		{"remote", "get-url", "origin"},
+		{"remote", "get-url", "--push", "--all", "origin"},
+	} {
+		if got, want := store.TestGit(clone, args), store.TestGit(source, args); got != want {
+			t.Errorf("git %s = %q in the clone, %q in the source", strings.Join(args, " "), got, want)
+		}
+	}
+}
+
+func TestManagedClonePreservesPushURLsAfterReset(t *testing.T) {
+	source := CommittedRepository(t)
+	store.TestGit(source, []string{"remote", "add", "origin", "team:project.git"})
+	for _, url := range []string{"old:project.git", "", "first:project.git", "second:project.git"} {
+		store.TestGit(source, []string{"config", "--add", "remote.origin.pushurl", url})
+	}
+	clone := cloneWithConfiguredOrigin(t, source)
+	if got := store.TestGit(clone, []string{"config", "--get-all", "remote.origin.pushurl"}); got != "first:project.git\nsecond:project.git" {
+		t.Fatalf("clone push URLs after reset = %q", got)
 	}
 }
 
@@ -1179,31 +1378,6 @@ func TestManagedWorktreeOriginUsesSourceRepositoryWhileCheckoutIsRetired(t *test
 
 	if source.Key != "github:example/project" {
 		t.Fatalf("key = %q", source.Key)
-	}
-}
-
-// Git 2.46 and newer start a remote's URL list again after an empty value.
-func TestFirstActiveRemoteURLFollowsGitsURLListResets(t *testing.T) {
-	for _, tc := range []struct {
-		name       string
-		configured string
-		want       string
-		wantOrigin bool
-	}{
-		{"several URLs", "first\x00second\x00", "first", true},
-		{"reset before a URL", "first\x00\x00second\x00third\x00", "second", true},
-		{"final reset", "first\x00\x00", "", false},
-		{"only a reset", "\x00", "", false},
-		{"URL with a newline", "line\nbreak\x00second\x00", "line\nbreak", true},
-		{"reset before a URL with a newline", "first\x00\x00line\nbreak\x00", "line\nbreak", true},
-		{"no values", "", "", false},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			got, origin := firstActiveRemoteURL([]byte(tc.configured))
-			if string(got) != tc.want || origin != tc.wantOrigin {
-				t.Fatalf("origin = %q, %t; want %q, %t", got, origin, tc.want, tc.wantOrigin)
-			}
-		})
 	}
 }
 

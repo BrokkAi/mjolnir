@@ -276,6 +276,7 @@ func (w *ResumeWizard) moveSelection(d *DashboardState) core.MoveSelection {
 	size, mounts, clearSize := w.moveContainerSettings(d, target)
 	return core.MoveSelection{
 		Consent:                 w.consent.given,
+		SkipKeepPaths:           w.consent.skippedPaths(),
 		SessionID:               w.sessionID,
 		ProfileID:               &profile,
 		TargetTemplateID:        &target,
@@ -577,18 +578,16 @@ func (d *DashboardState) applyMovePreparation(requestID uint64, preparation core
 	}
 	wizard.preparing = false
 	wizard.preparationError = nil
-	wizard.consent.review(wizard, &preparation)
 	if failure := preparation.SuspendPreflightFailure; failure != nil && !preparation.SourceUnavailable {
 		wizard.preparation = nil
 		wizard.preparationError = PreparationIssueInventory{failure}
-		return true
-	}
-	if preflight := preparation.SuspendPreflight; preflight != nil && preflight.HasBlockers() && !preparation.SourceUnavailable {
+	} else if preflight := preparation.SuspendPreflight; preflight != nil && preflight.HasBlockers() && !preparation.SourceUnavailable {
 		wizard.preparation = nil
 		wizard.preparationError = PreparationIssueBlocked{preflight}
-		return true
+	} else {
+		wizard.preparation = &preparation
 	}
-	wizard.preparation = &preparation
+	wizard.reviewMoveConsent(d, &preparation)
 	return true
 }
 

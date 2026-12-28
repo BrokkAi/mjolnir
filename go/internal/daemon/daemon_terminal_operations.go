@@ -297,7 +297,7 @@ func (r *RuntimeState) TerminalMoveSession(ctx context.Context, request core.Mov
 func (r *RuntimeState) TerminalMoveSources(ctx context.Context, sessionID string, request client.MoveSourcesRequest) ([]core.RetainedMoveSource, error) {
 	var admission *core.ForegroundAdmission
 	if request.CleanupOperationID != nil {
-		held, err := r.sessionGateField.EnterForeground(ctx, sessionID, "retained Move source cleanup", core.LifecycleOriginPerson, new(atomic.Bool), &core.ProcessExecutor{})
+		held, err := r.sessionGateField.EnterForegroundWithProgress(ctx, sessionID, "retained Move source cleanup", nil, r.sessionWait(sessionID))
 		if err != nil {
 			return nil, err
 		}
@@ -326,7 +326,7 @@ func (r *RuntimeState) TerminalMoveSources(ctx context.Context, sessionID string
 			if err != nil {
 				return nil, err
 			}
-			if err := loaded.CleanupRetainedMoveSource(owner.ScopeBlocking(ctx), sessionID, *request.CleanupOperationID, &core.ProcessExecutor{}); err != nil {
+			if err := loaded.CleanupRetainedMoveSource(owner.ScopeBlocking(ctx), sessionID, *request.CleanupOperationID, r.cleanupExecutor(sessionID)); err != nil {
 				return nil, err
 			}
 		}

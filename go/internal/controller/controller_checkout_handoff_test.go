@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime/debug"
 	"slices"
 	"sync"
 	"testing"
@@ -192,7 +193,7 @@ func TestSuspendUpgradeControlInstallYieldsToHandoff(t *testing.T) {
 	const id = core.LatchRelaySession
 	executor := &suspendHandoffExecutor{CommandExecutor: newRestartCheckpointExecutor(), label: workerSwapPurposeSuspendUpgrade.swapAdmissionLabel()}
 	executor.testHandoff(t, func(ctx context.Context, admission *core.SessionAdmission) error {
-		return controller.upgradeSessionWorkerForSuspend(ctx, admission, id, executor, &channels.Control, false, func() {})(ctx)
+		return controller.upgradeSessionWorkerForSuspend(ctx, admission, id, executor, &channels.Control, nil, false, func() {})(ctx)
 	})
 }
 
@@ -245,7 +246,7 @@ func (e *readinessHandoffExecutor) CancellationRequested() bool {
 func TestSuspendUpgradeDoesNotPublishAfterHandoffCloses(t *testing.T) {
 	testReadinessHandoff(t, true, func(f readinessFixture) error {
 		f.executor.swapLabel = workerSwapPurposeSuspendUpgrade.swapAdmissionLabel()
-		return f.controller.upgradeSessionWorkerForSuspend(f.ctx, f.admission, f.id, f.executor, &f.channels.Control, false, func() {
+		return f.controller.upgradeSessionWorkerForSuspend(f.ctx, f.admission, f.id, f.executor, &f.channels.Control, nil, false, func() {
 			f.executor.operationID = f.owner.BootID()
 		})(f.ctx)
 	})
@@ -280,19 +281,27 @@ func testSuspendWorkerStartReadiness(t *testing.T, closeGate bool) {
 	})
 }
 
+func TestSuspendReattachDoesNotRetireRestartAfterHandoffCloses(t *testing.T) {
+	testReadinessHandoff(t, true, func(f readinessFixture) error {
+		backend, root, err := f.controller.workerPlacement(f.ctx, f.id)
+		requireNoError(t, err)
+		f.retainWorker(t, root)
+		launch, err := f.controller.currentWorkerLaunchConfig(f.id, &backend)
+		requireNoError(t, err)
+		requireNoError(t, launch.Write(filepath.Join(root, core.CurrentWorkerSettingsName(false))))
+		o := originDeltaSuspend{sessionID: f.id, backend: backend, root: root}
+		_, err = o.startWorker(f.ctx, f.controller, f.admission, f.id, f.executor, nil, core.WorkerRunModeHarness, true, false)(f.ctx)
+		return err
+	})
+}
+
 // Resume repair yields admission before observing a live retained worker and
 // readmits only to publish it.
 func TestResumeRepairDoesNotRetireRestartAfterHandoffCloses(t *testing.T) {
 	testReadinessHandoff(t, true, func(f readinessFixture) error {
 		_, root, err := f.controller.workerPlacement(f.ctx, f.id)
 		requireNoError(t, err)
-		// A live worker that a launch left awaiting readiness.
-		requireNoError(t, os.MkdirAll(root, 0o700))
-		requireNoError(t, os.WriteFile(filepath.Join(root, "hel"), []byte(f.script), 0o700))
-		requireNoError(t, f.owner.BeginRestart(f.ctx, f.before.Target, ""))
-		f.executor.operationID = f.owner.BootID()
-		requireNoError(t, store.AdvanceWorkerRestart(f.ctx, f.id, f.executor.operationID, store.WorkerRestartPhaseSwapping))
-		requireNoError(t, store.AdvanceWorkerRestart(f.ctx, f.id, f.executor.operationID, store.WorkerRestartPhaseAwaitingReadiness))
+		f.retainWorker(t, root)
 		_, err = f.controller.repairExistingEnvironment(f.ctx, f.id, retainedWorkerLive{}, false, f.executor, nil, LifecycleWorker{}, nil)
 		return err
 	})
@@ -310,6 +319,17 @@ type readinessFixture struct {
 	script     string
 }
 
+func (f readinessFixture) retainWorker(t *testing.T, root string) {
+	t.Helper()
+	// A live worker that a launch left awaiting readiness.
+	requireNoError(t, os.MkdirAll(root, 0o700))
+	requireNoError(t, os.WriteFile(filepath.Join(root, "hel"), []byte(f.script), 0o700))
+	requireNoError(t, f.owner.BeginRestart(f.ctx, f.before.Target, ""))
+	f.executor.operationID = f.owner.BootID()
+	requireNoError(t, store.AdvanceWorkerRestart(f.ctx, f.id, f.executor.operationID, store.WorkerRestartPhaseSwapping))
+	requireNoError(t, store.AdvanceWorkerRestart(f.ctx, f.id, f.executor.operationID, store.WorkerRestartPhaseAwaitingReadiness))
+}
+
 // testReadinessHandoff runs a worker start whose readiness wait holds no
 // admission. With closeGate, the executor closes the gate during that wait,
 // and the start must end interrupted for shutdown with its restart intent
@@ -319,27 +339,13 @@ func testReadinessHandoff(t *testing.T, closeGate bool, run func(readinessFixtur
 	if !checkpointTestsInCloseCutChild(t, core.LateHarnessNotification) {
 		return
 	}
+	// shutdownLatchSessionManager waits for every relay proxy to exit. GC
+	// could close a leaked connection before that check.
+	previous := debug.SetGCPercent(-1)
+	t.Cleanup(func() { debug.SetGCPercent(previous) })
 	controller, channels := suspendUpgradeFixture(t)
 	const id = core.LatchRelaySession
-	data := os.Getenv("MJ_DATA_DIR")
-	t.Setenv(core.LatchRelayMaxProtocol, fmt.Sprint(core.RelayProtocolVersion))
-	source := filepath.Join(data, "worker-source")
-	// The latch relay models an old worker and omits worker_build. Give its
-	// hello the installed identity while keeping the original journal.
-	script := fmt.Sprintf(`#!/bin/sh
-# %s
-case "$1 $2" in
-"worker proxy")
-    %s | {
-        IFS= read -r hello || exit 1
-        printf '%%s\n' "$hello" | sed 's/"relay_version":/"worker_build":"%s","relay_version":/'
-        cat
-    };;
-"worker liveness") echo alive;;
-esac
-`, core.WorkerBuildStamp(), LatchRelayProxyCommand(filepath.Join(data, "relay")), core.WorkerBuildID())
-	requireNoError(t, os.WriteFile(source, []byte(script), 0o700))
-	t.Setenv("MJ_WORKER_BINARY", source)
+	script := installLatchRestartWorker(t)
 	ctx := t.Context()
 	admission := store.SessionAdmission(id)
 	owner, err := store.WorkerPermitAcquire(ctx, id, &admission)
@@ -398,4 +404,28 @@ func (e *suspendHandoffExecutor) testHandoff(t *testing.T, run func(context.Cont
 	if !t.Failed() && !e.ShutdownInterrupted() {
 		t.Fatal("suspend was not interrupted for shutdown")
 	}
+}
+
+func installLatchRestartWorker(t *testing.T) string {
+	t.Helper()
+	data := os.Getenv("MJ_DATA_DIR")
+	t.Setenv(core.LatchRelayMaxProtocol, fmt.Sprint(core.RelayProtocolVersion))
+	source := filepath.Join(data, "worker-source")
+	// The latch relay models an old worker and omits worker_build. Give its
+	// hello the installed identity while keeping the original journal.
+	script := fmt.Sprintf(`#!/bin/sh
+# %s
+case "$1 $2" in
+"worker proxy")
+    %s | {
+        IFS= read -r hello || exit 1
+        printf '%%s\n' "$hello" | sed 's/"relay_version":/"worker_build":"%s","relay_version":/'
+        cat
+    };;
+"worker liveness") echo alive;;
+esac
+`, core.WorkerBuildStamp(), LatchRelayProxyCommand(filepath.Join(data, "relay")), core.WorkerBuildID())
+	requireNoError(t, os.WriteFile(source, []byte(script), 0o700))
+	t.Setenv("MJ_WORKER_BINARY", source)
+	return script
 }

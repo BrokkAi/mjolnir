@@ -733,6 +733,102 @@ func TestPushCaptureIsTheSameWhateverTheDiffConfiguration(t *testing.T) {
 	}
 }
 
+// Cancelling the recording of a session's start while Git holds the ref's lock
+// must not leave the lock behind, or the session's next launch fails (#2487).
+func TestCancellingTheSessionStartLeavesNoRefLock(t *testing.T) {
+	checkSessionStartCancellation(t, "", func(_, _ string, cancel context.CancelFunc, result <-chan error) error {
+		cancel()
+		return waitForStartCancellation(t, result)
+	})
+}
+
+func checkSessionStartCancellation(t *testing.T, beforeHeld string, interrupt func(string, string, context.CancelFunc, <-chan error) error) {
+	t.Helper()
+	// The host's configuration could name another hooks directory.
+	t.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
+	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
+	root := filepath.Join(pushTestRepository(t), "checkout")
+	// Git runs this hook while it holds the locks of the refs it updates.
+	hook, held := filepath.Join(root, ".git/hooks/reference-transaction"), filepath.Join(root, "held")
+	script := `#!/bin/sh
+[ "$1" != aborted ] || exec sleep 60
+[ "$1" = prepared ] || exit 0
+` + beforeHeld + `
+echo "$PPID" > held
+exec sleep 60
+`
+	if err := os.MkdirAll(filepath.Dir(hook), 0o777); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(hook, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	git := checkpoint.SystemGit{Context: t.Context()}
+	reference, err := sessionStartRef(git, root, "session")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	result := make(chan error, 1)
+	go func() {
+		_, err := EnsureSessionStartHead(checkpoint.SystemGit{Context: ctx}, root, "session")
+		result <- err
+	}()
+	deadline := time.Now().Add(30 * time.Second)
+	var pid string
+	for {
+		if data, err := os.ReadFile(held); err == nil && strings.HasSuffix(string(data), "\n") {
+			pid = strings.TrimSpace(string(data))
+			break
+		}
+		select {
+		case err := <-result:
+			t.Fatalf("Git ended before it took the lock: %v", err)
+		case <-time.After(5 * time.Millisecond):
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("Git never took the lock")
+		}
+	}
+	lock := filepath.Join(root, ".git", reference+".lock")
+	if _, err := os.Stat(lock); err != nil {
+		t.Fatalf("the hook runs without the lock: %v", err)
+	}
+	if err := interrupt(pid, lock, cancel, result); !errors.Is(err, context.Canceled) {
+		t.Fatalf("error = %v, want the cancellation", err)
+	}
+	if _, err := os.Stat(lock); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("expected lock removal after cancellation, stat %s: %v", lock, err)
+	}
+	if head, err := SessionStartHead(git, root, "session"); err != nil || head != nil {
+		t.Fatalf("expected no start ref after cancellation, got %v, %v", head, err)
+	}
+	if err := os.WriteFile(hook, []byte("#!/bin/sh\necho veto-start >&2\nexit 1\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := EnsureSessionStartHead(git, root, "session"); err == nil || !strings.Contains(err.Error(), "veto-start") {
+		t.Fatalf("expected hook veto, got %v", err)
+	}
+	if err := os.Remove(hook); err != nil {
+		t.Fatal(err)
+	}
+	if head, err := EnsureSessionStartHead(git, root, "session"); err != nil || head == nil {
+		t.Fatalf("the next launch cannot record its start: %v", err)
+	}
+}
+
+func waitForStartCancellation(t *testing.T, result <-chan error) error {
+	t.Helper()
+	select {
+	case err := <-result:
+		return err
+	case <-time.After(15 * time.Second):
+		t.Fatal("cancellation never finished")
+		return nil
+	}
+}
+
 func pushTestStartHead(t *testing.T, get func(checkpoint.GitCommandRunner, string, string) (*string, error), root, session string) string {
 	t.Helper()
 	head, err := get(checkpoint.SystemGit{}, root, session)
@@ -1834,7 +1930,7 @@ func (g refWriteGit) Run(root string, command *checkpoint.GitCommand) (checkpoin
 	if command.Arguments[0] == "update-ref" {
 		g.starting <- struct{}{}
 	}
-	return checkpoint.SystemGit{}.Run(root, command)
+	return checkpoint.SystemGit{Context: context.Background()}.Run(root, command)
 }
 
 // Another process that holds the lock of a reftable repository's refs, which

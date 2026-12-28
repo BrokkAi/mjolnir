@@ -396,7 +396,10 @@ func (o *writerOperation) finish(connection *Connection) (*CommittedState, commi
 }
 
 type CommittedState struct {
-	ContainerUpgrades           core.SnapshotMap[string, core.ContainerUpgradeDisposition]
+	// Generation orders writers across daemon handoffs. Sequence orders
+	// publications within a generation.
+	Generation                  uint64
+	RecoveryHolds               core.SnapshotMap[string, core.RecoveryHold]
 	NativeArrivalSeq            int64
 	Sequence                    uint64
 	State                       core.StateState
@@ -671,20 +674,22 @@ func committedStateBootstrap(connection *Connection, sessionsRoot string) (*Comm
 	if err != nil {
 		return nil, err
 	}
-	upgradeIDs, err := committedStrings(transaction, "SELECT session_id FROM session_restart_intents WHERE container_upgrade_json IS NOT NULL")
+	holdIDs, err := committedStrings(transaction, "SELECT session_id FROM session_restart_intents WHERE container_upgrade_json IS NOT NULL UNION SELECT session_id FROM sessions WHERE destroy_started=1")
 	if err != nil {
 		return nil, err
 	}
-	var upgrades core.SnapshotMap[string, core.ContainerUpgradeDisposition]
-	for _, id := range upgradeIDs {
-		_, d, err := containerUpgradeDispositionWith(transaction, id)
+	var holds core.SnapshotMap[string, core.RecoveryHold]
+	for _, id := range holdIDs {
+		present, d, err := recoveryHoldWith(transaction, id)
 		if err != nil {
 			return nil, err
 		}
-		upgrades.Insert(id, d)
+		if present {
+			holds.Insert(id, d)
+		}
 	}
 	return &CommittedState{
-		ContainerUpgrades:           upgrades,
+		RecoveryHolds:               holds,
 		RetiredContainerAllocations: retired,
 		Sequence:                    0,
 		State:                       state,
@@ -789,8 +794,8 @@ func changedCommittedState(transaction *Transaction, previous *CommittedState, k
 	directReportKeys := map[string]struct{}{}
 	directTurnKeys := map[string]struct{}{}
 	retiredAllocations := previous.RetiredContainerAllocations
-	upgrades := previous.ContainerUpgrades
-	upgradeKeys := map[string]struct{}{}
+	holds := previous.RecoveryHolds
+	holdKeys := map[string]struct{}{}
 	environmentOwners := map[string]struct{}{}
 	for _, change := range keys {
 		if change[0] == "session" || change[0] == "environment" {
@@ -801,12 +806,12 @@ func changedCommittedState(transaction *Transaction, previous *CommittedState, k
 		kind, key := change[0], change[1]
 		// Borrowers already have a non-owner binding, so only their own binding
 		// changes, not the owner's phase, can change their answer.
-		if (kind == "session" || kind == "environment" || kind == "environment_owner") && upgrades.GetShared(key) != nil {
-			upgradeKeys[key] = struct{}{}
+		if (kind == "session" || kind == "environment" || kind == "environment_owner") && holds.GetShared(key) != nil {
+			holdKeys[key] = struct{}{}
 		}
 		switch kind {
 		case "restart_intent":
-			upgradeKeys[key] = struct{}{}
+			holdKeys[key] = struct{}{}
 		case "turn":
 			directTurnKeys[key] = struct{}{}
 		case "move":
@@ -875,8 +880,12 @@ func changedCommittedState(transaction *Transaction, previous *CommittedState, k
 			}
 		case "session":
 			var storedKind *string
-			if _, err := valuesOptional(transaction.QueryRow("SELECT close_kind FROM sessions WHERE session_id=?1", key).Scan(&storedKind)); err != nil {
+			var destroyStarted bool
+			if _, err := valuesOptional(transaction.QueryRow("SELECT close_kind,destroy_started FROM sessions WHERE session_id=?1", key).Scan(&storedKind, &destroyStarted)); err != nil {
 				return nil, err
+			}
+			if destroyStarted {
+				holdKeys[key] = struct{}{}
 			}
 			var closeKind *core.CloseKind
 			if storedKind != nil {
@@ -1204,17 +1213,17 @@ func changedCommittedState(transaction *Transaction, previous *CommittedState, k
 			changed = true
 		}
 	}
-	for id := range upgradeKeys {
-		present, d, err := containerUpgradeDispositionWith(transaction, id)
+	for id := range holdKeys {
+		present, d, err := recoveryHoldWith(transaction, id)
 		if err != nil {
 			return nil, err
 		}
-		if old, ok := upgrades.Get(id); ok != present || old != d {
+		if old, ok := holds.Get(id); ok != present || old != d {
 			changed = true
 			if present {
-				upgrades.Insert(id, d)
+				holds.Insert(id, d)
 			} else {
-				upgrades.Remove(id)
+				holds.Remove(id)
 			}
 		}
 	}
@@ -1222,7 +1231,8 @@ func changedCommittedState(transaction *Transaction, previous *CommittedState, k
 		return nil, nil
 	}
 	return &CommittedState{
-		ContainerUpgrades:           upgrades,
+		RecoveryHolds:               holds,
+		Generation:                  previous.Generation,
 		Sequence:                    next,
 		RetiredContainerAllocations: retiredAllocations,
 		State:                       state,

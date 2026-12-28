@@ -1,17 +1,17 @@
 warning AWS credentials for profile bedrock: Sessions on podman receive the controller host's own AWS credentials, unscoped: anything running in a session can use everything those credentials allow.
-  remediation: Create an IAM role for sessions that the host's AWS login may assume, and set `[profiles.bedrock.aws] role_arn = "arn:aws:iam::<account>:role/<name>"`. Sessions then receive short-lived credentials limited to that role and to a Bedrock-only session policy.
+  remediation: Create an IAM role for sessions that the host's AWS login may assume, and set `[profiles.bedrock.aws] role_arn = "arn:aws:iam::<account>:role/<name>"`. Sessions then receive short-lived credentials limited to that role.
 ready AWS credentials for profile bedrock: The host's AWS login assumed arn:aws:iam::123456789012:role/mj-bedrock for a probe session that exists only for this check, named like a real session (mj-<32 hex digits>); sessions on podman receive credentials limited to it. Those credentials last until 2099-01-01 00:00:00 UTC.
 fixable AWS credentials for profile bedrock: AWS refused AssumeRole: AccessDenied
   remediation: Make the controller's AWS login (profile work) able to assume the role: allow sts:AssumeRole on it, and name the login in the role's trust policy. Sessions on this profile are refused until then.
-warning AWS credentials for profile bedrock on target localhost: [profiles.bedrock.aws] names arn:aws:iam::123456789012:role/mj-bedrock, but it has no effect on sessions on target localhost: raw local sessions read the host's own AWS files directly, so a role cannot limit them. Those sessions run with that target's own AWS identity, not role-scoped credentials.
-  remediation: Run this profile's Bedrock sessions on a container or SSH target without AWS credentials in its environment, or use the target's own identity deliberately and give it only the access sessions need.
-warning AWS credentials for profile bedrock on target localhost: [profiles.bedrock.aws] names arn:aws:iam::123456789012:role/mj-bedrock, but it has no effect on sessions on target localhost: raw local sessions read the host's own AWS files directly, so a role cannot limit them. Those sessions run with that target's own AWS identity, not role-scoped credentials.
-  remediation: Run this profile's Bedrock sessions on a container or SSH target without AWS credentials in its environment, or use the target's own identity deliberately and give it only the access sessions need.
-warning AWS credentials for profile bedrock on target own-identity: [profiles.bedrock.aws] names arn:aws:iam::123456789012:role/mj-bedrock, but it has no effect on sessions on target own-identity: the target's environment sets its own AWS profile or credentials, which take precedence. Those sessions run with that target's own AWS identity, not role-scoped credentials.
-  remediation: Run this profile's Bedrock sessions on a container or SSH target without AWS credentials in its environment, or use the target's own identity deliberately and give it only the access sessions need.
+warning AWS credentials for profile bedrock on target localhost: [profiles.bedrock.aws] names arn:aws:iam::123456789012:role/mj-bedrock, but it has no effect on sessions on target localhost: raw local sessions read the host's own AWS files directly, so a role cannot limit them.
+  remediation: Check the AWS settings for profile bedrock and target localhost.
+warning AWS credentials for profile bedrock on target localhost: [profiles.bedrock.aws] names arn:aws:iam::123456789012:role/mj-bedrock, but it has no effect on sessions on target localhost: raw local sessions read the host's own AWS files directly, so a role cannot limit them.
+  remediation: Check the AWS settings for profile bedrock and target localhost.
+warning AWS credentials for profile bedrock on target own-identity: [profiles.bedrock.aws] names arn:aws:iam::123456789012:role/mj-bedrock, but it has no effect on sessions on target own-identity: the target's environment sets its own AWS profile or credentials, which take precedence.
+  remediation: Check the AWS settings for profile bedrock and target own-identity.
 ready AWS credentials for profile bedrock: The host's AWS login assumed arn:aws:iam::123456789012:role/mj-bedrock for a probe session that exists only for this check, named like a real session (mj-<32 hex digits>); sessions on podman receive credentials limited to it. Those credentials last until 2099-01-01 00:00:00 UTC.
-warning AWS credentials for profile claude: [profiles.claude.aws] names arn:aws:iam::123456789012:role/mj-bedrock, but the profile does not authenticate with the AWS credential chain (Amazon Bedrock), so it has no effect. Sessions run without role-scoped credentials.
-  remediation: Remove `[profiles.claude.aws]`, or configure Bedrock (the AWS credential chain) for this profile.
+warning AWS credentials for profile claude: [profiles.claude.aws] names arn:aws:iam::123456789012:role/mj-bedrock, but the profile does not authenticate with the AWS credential chain, so it has no effect. Sessions run without role-scoped credentials.
+  remediation: Remove `[profiles.claude.aws]`, or configure the AWS credential chain for this profile.
 fixable AWS credentials for profile codex-bedrock: The profile's AWS identity could not be selected: read Codex AWS profile selection: TOML parse error at line 1, column 19
   |
 1 | model_provider = [unterminated
@@ -20,18 +20,18 @@ invalid array
 expected `]`
 
   remediation: Fix the profile's Codex configuration or AWS_PROFILE setting.
-warning AWS credentials for profile mixed-case on target podman: [profiles.mixed-case.aws] names arn:aws:iam::123456789012:role/mj-bedrock, but the profile does not authenticate with the AWS credential chain (Amazon Bedrock), so it has no effect. Sessions run without role-scoped credentials.
-  remediation: Remove `[profiles.mixed-case.aws]`, or configure Bedrock (the AWS credential chain) for this profile.
+warning AWS credentials for profile mixed-case on target podman: [profiles.mixed-case.aws] names arn:aws:iam::123456789012:role/mj-bedrock, but the profile does not authenticate with the AWS credential chain, so it has no effect. Sessions run without role-scoped credentials.
+  remediation: Remove `[profiles.mixed-case.aws]`, or configure the AWS credential chain for this profile.
 fixable AWS credentials for profile mixed-case: AWS refused AssumeRole: AccessDenied
   remediation: Make the controller's AWS login (profile mixed) able to assume the role: allow sts:AssumeRole on it, and name the login in the role's trust policy. Sessions on this profile are refused until then.
 fixable AWS credentials for profile mixed-case on target podman: AWS refused AssumeRole: AccessDenied
   remediation: Make the controller's AWS login (profile ambient) able to assume the role: allow sts:AssumeRole on it, and name the login in the role's trust policy. Sessions on this profile are refused until then.
 fixable AWS credentials for profile mixed-case on target winbox: AWS refused AssumeRole: AccessDenied
   remediation: Make the controller's AWS login (profile mixed) able to assume the role: allow sts:AssumeRole on it, and name the login in the role's trust policy. Sessions on this profile are refused until then.
-warning AWS credentials for profile bedrock on target resolved: [profiles.bedrock.aws] names arn:aws:iam::123456789012:role/mj-bedrock, but it has no effect on sessions on target resolved: the target's environment sets its own AWS profile or credentials, which take precedence. Those sessions run with that target's own AWS identity, not role-scoped credentials.
-  remediation: Run this profile's Bedrock sessions on a container or SSH target without AWS credentials in its environment, or use the target's own identity deliberately and give it only the access sessions need.
+warning AWS credentials for profile bedrock on target resolved: [profiles.bedrock.aws] names arn:aws:iam::123456789012:role/mj-bedrock, but it has no effect on sessions on target resolved: the target's environment sets its own AWS profile or credentials, which take precedence.
+  remediation: Check the AWS settings for profile bedrock and target resolved.
 ready Harness profile mcode: MiniMax Code; M Plan usage API; sub-agents may use it. <home> is present and authentication is available
-warning Harness profile mcode on target podman: Sessions on podman cannot use this profile, although other targets can: profile "mcode": In [profiles.mcode.environment], rename Minimax_Api_Key to MINIMAX_API_KEY so the harness can read it
+warning Harness profile mcode on target podman: Sessions on podman cannot use this profile, although other targets can: profile "mcode": In [profiles.mcode.environment], match the capitalization of MINIMAX_API_KEY so the harness can read it: rename Minimax_Api_Key to MINIMAX_API_KEY
   remediation: Check the variable named above in the profile's `environment` and, for a container target, in the target's; the profile's entry wins. Only Windows ignores the case of a variable's name, so write each name exactly as the harness does, and only once.
 ready Harness profile mcode-disabled: MiniMax Code; M Plan usage API; disabled, so sub-agents do not use it. Profile is disabled; home and authentication checks were skipped.
 ready Harness profile dsh: DSH; quota as DSH reports it; sub-agents may use it. <home> is present and authentication is available

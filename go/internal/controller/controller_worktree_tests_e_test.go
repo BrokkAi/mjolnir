@@ -419,9 +419,13 @@ func TestAWindowsSSHCheckoutIsReadThroughTheSessionsOwnWorker(t *testing.T) {
 			return output, err
 		}
 		scripts := host.scriptsSnapshot()
-		switch script := scripts[len(scripts)-1]; {
-		case strings.Contains(script, `"rev-parse" "--abbrev-ref"`):
-			output.Stdout = []byte("main\n")
+		script := scripts[len(scripts)-1]
+		if !strings.Contains(script, "LC_ALL:C") {
+			t.Errorf("checkout probe needs C locale diagnostics: %s", script)
+		}
+		switch {
+		case strings.Contains(script, `"symbolic-ref" "--quiet" "HEAD"`):
+			output.Stdout = []byte("refs/heads/main\n")
 		case strings.Contains(script, `"status"`):
 			output.Stdout = []byte("## main...origin/main [behind 3]\x00 M a.txt\x00")
 		case strings.Contains(script, `"--numstat"`):
@@ -429,10 +433,10 @@ func TestAWindowsSSHCheckoutIsReadThroughTheSessionsOwnWorker(t *testing.T) {
 		}
 		return output, nil
 	}
-	_, branch, _, err := controller.SessionWorkingContext(id, host)
+	working, _, err := controller.SessionWorkingContext(id, host)
 	requireNoError(t, err)
-	if branch != "main" {
-		t.Errorf("branch = %q", branch)
+	if working.Branch != "main" {
+		t.Errorf("branch = %q", working.Branch)
 	}
 	if trips := len(host.scriptsSnapshot()); trips != 1 {
 		t.Errorf("the working context took %d trips, want 1", trips)
@@ -456,8 +460,8 @@ func TestAWindowsSSHCheckoutIsReadThroughTheSessionsOwnWorker(t *testing.T) {
 		return core.CommandOutput{}, nil
 	}})
 	requireNoError(t, err)
-	if status.Branch != `unavailable: fatal: failed` {
-		t.Errorf("branch = %q", status.Branch)
+	if status.Problem != core.GitStatusUnreadable || status.Branch != "" {
+		t.Errorf("status = %+v", status)
 	}
 
 	// A host still being set up has no worker to ask, which is not an answer
@@ -520,10 +524,10 @@ func TestManagedCloneResolvesCredentialsOnlyForGithubHTTPS(t *testing.T) {
 				}
 				var stdout string
 				switch cmd.Purpose {
-				case "check retained project directory", "check whether retained project is a Git checkout":
+				case "check retained project directory":
 				case inspectRawProjectOverSSHPurpose:
 					return core.CommandOutput{Stdout: targets.SSHPodmanProbeFixture([]targets.ProbeFixture{
-						{Name: "toplevel", Stdout: "/repo"}, {Name: "prefix"}, {Name: "git_dir", Stdout: "/repo/.git"}, {Name: "common_git_dir", Stdout: "/repo/.git"}, {Name: "branch", Stdout: "main"}, {Name: "upstream"},
+						{Name: "toplevel", Stdout: "/repo"}, {Name: "prefix"}, {Name: "git_dir", Stdout: "/repo/.git"}, {Name: "common_git_dir", Stdout: "/repo/.git"}, {Name: "branch", Stdout: "refs/heads/main"}, {Name: "upstream"},
 					})}, nil
 				case "inspect origin remote":
 					if tc.origin == "" {
@@ -547,7 +551,7 @@ func TestManagedCloneResolvesCredentialsOnlyForGithubHTTPS(t *testing.T) {
 				case "resolve remote default branch":
 					stdout = "ref: refs/heads/main\tHEAD\n"
 				case "resolve source checkout branch":
-					stdout = "main"
+					stdout = "refs/heads/main"
 				case "check managed worktree path":
 					return core.CommandOutput{Status: 1}, nil
 				case "resolve selected branch tip":
@@ -580,6 +584,118 @@ func TestManagedCloneResolvesCredentialsOnlyForGithubHTTPS(t *testing.T) {
 			}
 			if !slices.Equal(authenticated, want) {
 				t.Errorf("commands with sensitive stdin = %q, want %q", authenticated, want)
+			}
+		})
+	}
+}
+
+func TestRemoteSnapshotWithoutSourceMatchesNoCheckoutClone(t *testing.T) {
+	for _, name := range []string{
+		"custom", "unborn", "dangling", "shallow",
+		"hidden HEAD", "hidden HEAD matching", "hidden branch",
+		"detached matching", "detached unmatched",
+		"moving unreachable", "moving retained", "moving symbolic",
+		"HEAD appears", "HEAD disappears",
+		"sha256 explicit", "sha256 omitted", "sha256 empty omitted",
+	} {
+		t.Run(name, func(t *testing.T) {
+			root := t.TempDir()
+			source := filepath.Join(root, "origin")
+			format := "sha1"
+			if strings.HasPrefix(name, "sha256") {
+				format = "sha256"
+			}
+			store.TestGit(root, []string{"init", "--initial-branch=custom", "--object-format=" + format, source})
+			git := func(args ...string) { store.TestGit(source, args) }
+			commit := func() {
+				git("-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "--allow-empty", "-m", "base")
+			}
+			if name != "unborn" && name != "sha256 empty omitted" {
+				commit()
+			}
+			var beforeFetch []string
+			switch name {
+			case "moving unreachable", "moving retained", "moving symbolic":
+				if name != "moving symbolic" {
+					git("switch", "--detach")
+				}
+				if name == "moving unreachable" {
+					commit()
+				}
+				// An unrelated root reachable only through HEAD after the move.
+				nextHead := strings.TrimSpace(store.TestGit(source, []string{"-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit-tree", "HEAD^{tree}", "-m", "new root"}))
+				beforeFetch = []string{"update-ref", "--no-deref", "HEAD", nextHead}
+			case "HEAD appears":
+				git("config", "uploadpack.hideRefs", "HEAD")
+				beforeFetch = []string{"config", "--unset", "uploadpack.hideRefs"}
+			case "HEAD disappears":
+				beforeFetch = []string{"config", "uploadpack.hideRefs", "HEAD"}
+			case "shallow":
+				commit()
+				shallowDir := filepath.Join(root, "shallow")
+				store.TestGit(root, []string{"clone", "--depth=1", "--no-local", source, shallowDir})
+				source = shallowDir
+			case "dangling":
+				git("symbolic-ref", "HEAD", "refs/heads/missing")
+			case "hidden HEAD", "hidden HEAD matching":
+				if name == "hidden HEAD matching" {
+					t.Setenv("GIT_CONFIG_GLOBAL", filepath.Join(root, "gitconfig"))
+					git("config", "--global", "init.defaultBranch", "custom")
+				}
+				git("config", "uploadpack.hideRefs", "HEAD")
+			case "hidden branch":
+				git("config", "uploadpack.hideRefs", "refs/heads/custom")
+			case "detached matching", "detached unmatched":
+				git("switch", "--detach")
+				if name == "detached unmatched" {
+					commit()
+				}
+			case "sha256 omitted", "sha256 empty omitted":
+				format = ""
+			}
+
+			// Exercise upload-pack's advertised refs even with a local fixture.
+			origin := "file:///" + strings.TrimPrefix(filepath.ToSlash(source), "/")
+			reference := filepath.Join(root, "reference")
+
+			checkout := core.ManagedWorktree{
+				Kind:             core.ManagedCheckoutKindClone,
+				Target:           core.ManagedWorktreeTargetLocal{},
+				SourceRepository: filepath.Join(root, "missing"),
+				WorktreeRoot:     filepath.Join(root, "managed"),
+			}
+			changed := false
+			executor := &ctlTestExecutor{execute: func(command *core.CommandSpec) (core.CommandOutput, error) {
+				if beforeFetch != nil && !changed && command.Purpose == "fetch managed clone history from origin" {
+					git(beforeFetch...)
+					changed = true
+				}
+				return core.ProcessExecutor{}.Execute(command)
+			}}
+			_, err := createManagedCloneWithSnapshot(executor, &checkout, cloneSeedModeRemoteSnapshot{objectFormat: format, originURL: &origin}, nil)
+			if beforeFetch != nil && !changed {
+				t.Fatalf("origin HEAD never changed before fetch (clone error: %v)", err)
+			}
+			store.TestGit(root, []string{"clone", "--no-checkout", origin, reference})
+			requireNoError(t, err)
+
+			state := func(dir string) string {
+				config := strings.Split(store.TestGit(dir, []string{"config", "--local", "--get-regexp", `^(branch\.|remote\.origin\.fetch$)`}), "\n")
+				slices.Sort(config)
+				shallow, err := os.ReadFile(filepath.Join(dir, ".git", "shallow"))
+				if err != nil && !os.IsNotExist(err) {
+					t.Fatalf("read shallow file: %v", err)
+				}
+				return strings.Join([]string{
+					strings.TrimSpace(string(tbReadFile(t, filepath.Join(dir, ".git", "HEAD")))),
+					store.TestGit(dir, []string{"rev-parse", "--show-object-format"}),
+					store.TestGit(dir, []string{"for-each-ref", "--format=%(refname) %(objectname) %(symref) %(upstream)"}),
+					strings.Join(config, "\n"),
+					string(shallow),
+				}, "\n")
+			}
+			if got, want := state(checkout.WorktreeRoot), state(reference); got != want {
+				t.Errorf("managed clone:\n%s\ngit clone --no-checkout:\n%s", got, want)
 			}
 		})
 	}

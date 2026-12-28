@@ -1632,7 +1632,7 @@ func prepareMove(ctx context.Context, state *serverState, r *http.Request) (*Res
 		preparation.SuspendPreflightFailure = &core.SuspendPreflightFailure{}
 	}
 	if preparation.SuspendPreflight != nil {
-		preparation.SuspendPreflight.LocalizeKeepDirs(requestLocalizer(ctx))
+		preparation.SuspendPreflight.Localize(requestLocalizer(ctx))
 	}
 	hint, hasHint := preparation.RecoveryHint()
 	response, err := serdeObject(&preparation, "move preparation")

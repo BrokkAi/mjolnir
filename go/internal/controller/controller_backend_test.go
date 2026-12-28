@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
@@ -884,6 +885,7 @@ func TestTheWizardSaysDockerIsNotInstalledInTheLaunchOptionsWords(t *testing.T) 
 	}}
 	config := core.DefaultConfig()
 	config.Targets = map[string]core.TargetTemplate{"docker": template}
+	config.DisabledTargets["docker"] = struct{}{} // Testing a disabled runtime still checks the host.
 	controller := Controller{Config: config, State: core.NewStateState()}
 	_, err := controller.TestTarget("docker", noDockerExecutor())
 	if err == nil {
@@ -1112,7 +1114,7 @@ func TestASessionWithoutALiveCheckoutReadsNothingFromItsTarget(t *testing.T) {
 			return core.CommandOutput{}, nil
 		}}
 		_, _, statusErr := controller.SessionGitStatus(session.ID, executor)
-		_, _, _, workingErr := controller.SessionWorkingContext(session.ID, executor)
+		_, _, workingErr := controller.SessionWorkingContext(session.ID, executor)
 		_, layoutErr := controller.SessionExportLayout(session.ID, executor)
 		for name, err := range map[string]error{"git status": statusErr, "working context": workingErr, "export layout": layoutErr} {
 			if err == nil || !strings.Contains(err.Error(), "has no live target") {
@@ -1122,5 +1124,132 @@ func TestASessionWithoutALiveCheckoutReadsNothingFromItsTarget(t *testing.T) {
 		if commands != 0 {
 			t.Errorf("%d commands reached the %s %s session's target", commands, state, left.kind)
 		}
+	}
+}
+
+func TestRuntimeRefusals(t *testing.T) {
+	c := Controller{Config: core.DefaultConfig(), State: core.NewStateState()}
+	c.Config.Targets["retired"] = core.TargetTemplateAwsEc2{}
+	recorded := core.TargetRuntimeSettingsFromTemplate(lifecycleDPodmanTemplate())
+	session := core.SessionRecord{
+		ID: "running", State: core.SessionStateRunning, Target: core.TargetLocatorLocalPodman{},
+		TargetTemplateID: "removed", TargetRuntime: &recorded,
+	}
+	c.State.Sessions.Insert(session.ID, session)
+
+	check := func(name string, err, expected error) {
+		t.Run(name, func(t *testing.T) {
+			want, ok := core.RefusalOf(expected)
+			if !ok {
+				t.Fatalf("expected a refusal, got %v", expected)
+			}
+			if got, ok := core.RefusalOf(err); !ok || !got.Equal(want) || got.Words().IsZero() {
+				t.Fatalf("got %T %v, want translated refusal %v", err, err, want)
+			}
+		})
+	}
+	executor := noDockerExecutor()
+	_, missing := c.Config.EnsureTargetEnabled("removed")
+	_, legacy := c.Config.EnsureTargetEnabled("retired")
+	_, err := c.TestTarget("retired", executor)
+	check("legacy", err, legacy)
+	t.Run("malformed", func(t *testing.T) {
+		const path = "/private/host/path"
+		_, err := c.TestTarget(path, executor)
+		if got, ok := core.RefusalOf(err); !ok || strings.Contains(got.Message(), path) {
+			t.Fatalf("expected a refusal without the host path, got %T %v", err, err)
+		}
+	})
+	_, unknown := c.TestTarget("removed", executor)
+	_, preflight := c.PreflightNewSession("project", "removed", nil, executor)
+	_, resolve := c.ResolveInputPath("removed", ".", executor)
+	_, worktree := c.ManagedWorktreeOptions("removed", ".", executor)
+	_, complete := c.CompletePath(core.CompletionHostTarget{ID: "removed"}, ".", core.CompletionKindDirectories, executor)
+	for _, tc := range []struct {
+		name string
+		err  error
+	}{
+		{"unknown", unknown}, {"preflight", preflight}, {"resolve", resolve},
+		{"directory", c.ValidateProjectDirectory("removed", ".", executor)},
+		{"worktree", worktree}, {"complete", complete},
+	} {
+		check(tc.name, tc.err, missing)
+	}
+	for _, id := range []string{session.ID, "missing"} {
+		_, upgrade := c.PlanContainerUpgrade(id, "op", executor, nil)
+		_, _, settings := c.PlanContainerSettingsReplacement(id, "op", &core.ContainerSettingsChange{}, executor, nil)
+		_, validate := c.ValidateSessionContainerSettings(id, nil, nil, executor)
+		for _, tc := range []struct {
+			name string
+			err  error
+		}{
+			{"upgrade", upgrade}, {"settings", settings}, {"validate", validate},
+		} {
+			name := tc.name + "/" + id
+			if id == session.ID {
+				check(name, tc.err, missing)
+				continue
+			}
+			t.Run(name, func(t *testing.T) {
+				if got, ok := core.RefusalOf(tc.err); !ok || got.Kind() != core.RefusalKindPrecondition {
+					t.Fatalf("expected a precondition, got %T %v", tc.err, tc.err)
+				}
+			})
+		}
+	}
+	session.TargetRuntime = nil
+	_, err = c.prepareProvisioningPlan(session.ID, &session, executor, core.FixedGithubToken(nil))
+	check("provision", err, missing)
+}
+
+func TestSessionGitStatusOmitsHostPath(t *testing.T) {
+	session := RawSessionOn("localhost", "/home/dev/project")
+	session.State = core.SessionStateRunning
+	session.Target = core.TargetLocatorLocalBare{WorkerRoot: "/home/dev/workers/" + session.ID}
+	config := worktreeTestsLocalBareConfig()
+	config.Profiles[session.LastProfile] = core.NewHarnessProfile(session.HarnessKind, "/profile")
+	controller := worktreeTestsController(config, session)
+	const path = "/private/host/config"
+	const ownership = "fatal: detected dubious ownership in repository at '" + path + "'"
+	for _, tc := range []struct {
+		name     string
+		code     int
+		stderr   string
+		want     core.GitStatusProblem
+		guidance string
+	}{
+		{"ownership", 128, ownership, core.GitStatusDubiousOwnership, "safe.directory"},
+		{"git directory", 128, "fatal: this operation must be run in a work tree", core.GitStatusBareRepository, "choisissez le répertoire"},
+		{"bare", 128, "fatal: cannot use bare repository '" + path + "'", core.GitStatusBareRepository, "choisissez le répertoire"},
+		{"config", 128, "fatal: bad config line 1 in file " + path, core.GitStatusUnreadable, ""},
+		{"other exit", 2, ownership, core.GitStatusUnreadable, ""},
+		{"plain", 128, "fatal: not a git repository (or any of the parent directories): .git", core.GitStatusPlainFolder, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			executor := &ctlTestExecutor{execute: func(*core.CommandSpec) (core.CommandOutput, error) {
+				return core.CommandOutput{Status: tc.code, Stderr: []byte("Welcome to " + path + "\n" + tc.stderr + "\n")}, nil
+			}}
+			check := func(result any, cwd string, problem core.GitStatusProblem, unread bool) {
+				t.Helper()
+				data, err := json.Marshal(result)
+				requireNoError(t, err)
+				message := problem.MessageIn(l10n.For("fr"))
+				if cwd != "/home/dev/project" || unread != (tc.want != core.GitStatusPlainFolder) || problem != tc.want {
+					t.Errorf("cwd = %q, unread = %t, problem = %q, want %q", cwd, unread, problem, tc.want)
+				}
+				if strings.Contains(string(data), path) || strings.Contains(message, path) {
+					t.Errorf("private diagnostic in %s or %q", data, message)
+				}
+				if !strings.Contains(message, tc.guidance) || message == problem.MessageIn(l10n.For("en")) {
+					t.Errorf("missing French guidance in %q", message)
+				}
+			}
+			status, unread, err := controller.SessionGitStatus(session.ID, executor)
+			requireNoError(t, err)
+			check(status, status.Checkout, status.Problem, unread)
+			context, unread, err := controller.SessionWorkingContext(session.ID, executor)
+			requireNoError(t, err)
+			check(context, context.Cwd, context.Problem, unread)
+		})
 	}
 }

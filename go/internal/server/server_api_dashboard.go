@@ -215,7 +215,10 @@ func dashboardStartup(ctx context.Context, state *serverState, r *http.Request) 
 	if err != nil {
 		return nil, err
 	}
-	return JSONResponse(http.StatusOK, startup), nil
+	startup.Runtime.Projection = startup.Runtime.Projection.In(requestLocalizer(ctx))
+	response := JSONResponse(http.StatusOK, startup)
+	startup.Metadata.Revision.WriteHeader(response.Header)
+	return response, nil
 }
 
 // workspaceLayoutsRequest is the body of the layouts read.
@@ -256,7 +259,9 @@ func storedSessionMetadata(ctx context.Context, state *serverState, r *http.Requ
 	if err != nil {
 		return nil, err
 	}
-	return JSONResponse(http.StatusOK, metadata), nil
+	response := JSONResponse(http.StatusOK, metadata)
+	metadata.Revision.WriteHeader(response.Header)
+	return response, nil
 }
 
 // storedProjectionTailRequest is the query of the projection tail.

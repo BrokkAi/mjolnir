@@ -127,8 +127,8 @@ func (g *collectionGit) Run(repository string, command *GitCommand) (GitOutput, 
 			g.payloadBarrier.wait()
 		}
 		stdout = []byte("unstaged")
-	case first == "ls-files" && has("-v") && has("--stage"):
-		// The index the tracked scan reads first holds no gitlink.
+	case first == "ls-files" && has("-v"):
+		// The index holds no gitlink or hidden tracked file.
 		stdout = []byte{}
 	case first == "ls-files":
 		if g.payloadBarrier != nil {
@@ -909,6 +909,40 @@ func archiveNativeDescriptor(t testing.TB, manifest *core.ArchiveManifest) core.
 		t.Fatal("no native artifact payload")
 	}
 	return manifest.Payloads[index]
+}
+
+func TestWindowsAttachmentManifest(t *testing.T) {
+	t.Parallel()
+	data := []byte("attached file")
+	digest := digestBytes(data)
+	portable := core.ArchiveAttachmentDir + "/" + digest
+	archiveInput := input()
+	archiveInput.Repositories = nil
+	archiveInput.NativeArtifacts[0].RelativePath = portable
+	archiveInput.NativeArtifacts[0].Data = core.NativeArtifactDataBytes(data)
+	manifest, payloads, err := prepareArchive(&archiveInput)
+	if err != nil {
+		t.Fatal(err)
+	}
+	write := func(roleDigest string) string {
+		// Windows wrote a native separator in the role but a slash in the ZIP entry.
+		for i := range manifest.Payloads {
+			if manifest.Payloads[i].Path == "native/"+portable {
+				manifest.Payloads[i].Role.RelativePath = core.ArchiveAttachmentDir + `\` + roleDigest
+			}
+		}
+		dir := t.TempDir()
+		path := filepath.Join(dir, "windows.hel.zip")
+		archiveWriteZip(t, path, dir, &manifest, payloads)
+		return path
+	}
+	verified := archiveMust[VerifiedArchiveMetadata](t)(VerifyArchiveStreaming(write(digest)))
+	if got := archiveNativeDescriptor(t, &verified.Manifest).Role.RelativePath; got != portable {
+		t.Fatalf("attachment role = %q, want %q", got, portable)
+	}
+	if _, err := VerifyArchiveStreaming(write(digestBytes([]byte("other file")))); err == nil {
+		t.Fatal("accepted an attachment role naming a different digest than its ZIP entry")
+	}
 }
 
 func TestVerifiedPayloadReaderRefusesDescriptorOverLimit(t *testing.T) {
@@ -1889,7 +1923,10 @@ func TestGitCollectionBuildsIndependentPayloadsConcurrently(t *testing.T) {
 //
 // Hard-won: 4e68009d: unattended checkpoint Git could wedge on a credential or host-key prompt.
 func TestSystemGitChildrenCannotStopOnAPrompt(t *testing.T) {
-	t.Parallel()
+	t.Setenv("SSH_ASKPASS_REQUIRE", "")
+	if err := os.Unsetenv("SSH_ASKPASS_REQUIRE"); err != nil {
+		t.Fatal(err)
+	}
 	repository := t.TempDir()
 	initializeRepository(t, repository)
 
@@ -1920,13 +1957,10 @@ func TestSystemGitChildrenCannotStopOnAPrompt(t *testing.T) {
 	if got, _ := value("GIT_NO_LAZY_FETCH"); got != "1" {
 		t.Fatalf("GIT_NO_LAZY_FETCH = %q", got)
 	}
-	want, ok := os.LookupEnv("GIT_SSH_COMMAND")
-	if !ok {
-		want = core.NonInteractiveGitSSHCommand
-	}
-	// An operator's own SSH command wins; otherwise SSH runs in batch mode.
-	if got, ok := value("GIT_SSH_COMMAND"); !ok || got != want {
-		t.Fatalf("GIT_SSH_COMMAND = %q, want %q", got, want)
+	for key, want := range map[string]string{"SSH_ASKPASS_REQUIRE": "force", "SSH_ASKPASS": "false", "GCM_INTERACTIVE": "never"} {
+		if got, _ := value(key); got != want {
+			t.Errorf("%s = %q, want %q", key, got, want)
+		}
 	}
 }
 
@@ -4125,6 +4159,24 @@ func TestASessionDiffFallsBackToTheCommitItsBranchWasCreatedAt(t *testing.T) {
 	}
 }
 
+func TestPushRemoteRejectsRemoteWhitespace(t *testing.T) {
+	t.Parallel()
+	repository := t.TempDir()
+	initializeRepository(t, repository)
+	const name = "origin\u00a0"
+	git(repository, "remote", "add", name, "other.git")
+	check := func(source string) {
+		t.Helper()
+		if remote, failure := pushRemote(SystemGit{}, repository); failure == nil || remote != "" {
+			t.Errorf("%s: expected refusal for %q, got remote %q, failure %v", source, name, remote, failure)
+		}
+	}
+	check("remote list")
+	git(repository, "remote", "add", "origin", "origin.git")
+	git(repository, "config", "remote.pushDefault", name)
+	check("remote.pushDefault")
+}
+
 func TestPushingASessionBranchReachesOriginAndReportsAMissingRemote(t *testing.T) {
 	t.Parallel()
 	parent := t.TempDir()
@@ -5331,6 +5383,88 @@ func TestACheckpointRestoresHEADsBranchBesideATagOfTheSameName(t *testing.T) {
 			}
 			if head := gitLine(destination, "symbolic-ref", "HEAD"); head != "refs/heads/topic" {
 				t.Fatalf("restored HEAD is %s, want refs/heads/topic", head)
+			}
+		})
+	}
+}
+
+func TestCheckpointNetworkGitDiagnostics(t *testing.T) {
+	const url = "https://example.org/app.git?token=private"
+	git := newScriptedGit(
+		scriptedGitAnswer{"repo", "for-each-ref", GitOutput{}},
+		scriptedGitAnswer{"repo", "config", GitOutput{Status: 1}},
+		scriptedGitAnswer{"repo", "rev-parse", scriptedAnswer(".git")},
+		scriptedGitAnswer{"repo", "check-ref-format", scriptedAnswer("main")},
+		scriptedGitAnswer{"repo", "remote", scriptedAnswer("origin")},
+		scriptedGitAnswer{"repo", "fetch", GitOutput{Status: 128, Stderr: []byte("cannot fetch " + url)}},
+		scriptedGitAnswer{"repo", "push", GitOutput{Status: 1, Stdout: []byte("To " + url + "\n!\tHEAD:refs/heads/main\t[rejected] (fetch first)\n")}},
+	)
+	fetch := RepairOriginRefs(git, "repo", "app")
+	_, push := PushBranch(git, "repo", "main")
+	behind, ok := push.(PushBranchErrorNonFastForward)
+	if !ok {
+		t.Fatalf("push rejection = %v", push)
+	}
+	for _, err := range []error{fetch, behind.Err} {
+		if err == nil || !strings.Contains(err.Error(), "https://example.org/app.git") || strings.Contains(err.Error(), "private") {
+			t.Errorf("diagnostic = %v", err)
+		}
+	}
+}
+
+func TestCheckpointRestoresUnbornBranchAlongsideCommittedHistory(t *testing.T) {
+	t.Parallel()
+	origin := filepath.Join(t.TempDir(), "origin")
+	initializeRepository(t, origin)
+	commitFile(t, origin, "base", []byte("base"), "base")
+	base := gitLine(origin, "rev-parse", "HEAD")
+
+	for _, test := range []struct {
+		name string
+		mode GitHistoryMode
+	}{
+		{"clone", GitHistoryModeCloneFrom(base)},
+		{"session", GitHistoryModeSessionDelta{}},
+		{"delta", GitHistoryModeDeltaFrom(base)},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			dir := t.TempDir()
+			source := cloneRepository(t, dir, origin, "source")
+			git(source, "switch", "-qc", "other")
+			commitFile(t, source, "local", []byte("local"), "local")
+			git(source, "switch", "-q", "--orphan", "pages")
+			archiveWriteFile(t, filepath.Join(source, "index.html"), []byte("page"))
+			git(source, "add", "index.html")
+
+			snapshot, err := CollectGitSnapshot(SystemGit{}, source, &GitCollectionSpec{
+				ID: "repo", RelativeDestination: "repo", History: test.mode,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			dest := cloneRepository(t, dir, origin, test.name)
+			wantOther := base
+			if _, clone := test.mode.(GitHistoryModeCloneFrom); clone {
+				wantOther = gitLine(source, "rev-parse", "refs/heads/other")
+			} else {
+				// Deltas leave the destination's other branches alone.
+				git(dest, "branch", "other", base)
+			}
+			if err := RestoreGitSnapshot(SystemGit{}, dest, &snapshot); err != nil {
+				t.Fatal(err)
+			}
+			if head := gitLine(dest, "symbolic-ref", "HEAD"); head != "refs/heads/pages" || gitSucceeds(t, dest, "rev-parse", "--verify", "HEAD") {
+				t.Fatalf("expected unborn pages, HEAD points to %s", head)
+			}
+			if got := gitLine(dest, "rev-parse", "refs/heads/other"); got != wantOther {
+				t.Fatalf("other = %s, want %s", got, wantOther)
+			}
+			if got := gitLine(dest, "status", "--porcelain"); got != "A  index.html" {
+				t.Fatalf("status = %q", got)
+			}
+			if got := gitLine(dest, "show", ":index.html"); got != "page" {
+				t.Fatalf("staged page = %q", got)
 			}
 		})
 	}

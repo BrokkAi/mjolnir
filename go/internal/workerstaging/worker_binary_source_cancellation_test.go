@@ -43,16 +43,12 @@ func TestPinnedFallbackResolutionCancelsCacheLockWait(t *testing.T) {
 			},
 		},
 		{
-			name: "PreflightHostWorkerBinary",
-			run: func(executor core.CommandExecutor) error {
-				return PreflightHostWorkerBinary(core.TargetTemplateLocalBare{}, executor)
-			},
+			name: "WorkerTarget.Preflight",
+			run:  WorkerTarget{Template: core.TargetTemplateLocalBare{}}.Preflight,
 		},
 		{
-			name: "WorkerSourceProblem",
-			run: func(executor core.CommandExecutor) error {
-				return workerSourceProblem(core.TargetTemplateLocalBare{}, executor)
-			},
+			name: "WorkerTarget.CheckSource",
+			run:  WorkerTarget{Template: core.TargetTemplateLocalBare{}}.CheckSource,
 		},
 		{
 			name: "PrestageHostContainerWorker",

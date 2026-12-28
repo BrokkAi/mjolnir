@@ -49,7 +49,7 @@ func TestGoldenMoveDryRunReportsSnapshotBlockers(t *testing.T) {
 		}, unusualPathBlocker()},
 		KeepDirs: []core.KeepDir{{
 			Checkout: core.DefaultCheckoutKey(),
-			Title:    "This session", Path: "/workspace/.mj/keep/session-1",
+			Title:    "workspace: This session", Path: "/workspace/.mj/keep/session-1",
 		}},
 	}
 	preflight.DryRun = &core.DryRunEstimate{KeepDirBytes: 8}
@@ -337,7 +337,7 @@ func TestSuspendFixBlockersConflictsWithDryRun(t *testing.T) {
 // A launch can outlast the daemon it started under. The replacement numbers
 // its notices from one, and its notices about the launched session are still
 // printed, each once.
-func TestLaunchWarningsReportNoticesFromAReplacementDaemon(t *testing.T) {
+func TestSessionWarningsReportNoticesFromAReplacementDaemon(t *testing.T) {
 	snapshot := func(incarnation string, notices ...wiretypes.RuntimeNotice) wiretypes.RuntimeFrame {
 		return wiretypes.RuntimeFrame{
 			Kind:       wiretypes.RuntimeFrameSnapshot,
@@ -364,7 +364,7 @@ func TestLaunchWarningsReportNoticesFromAReplacementDaemon(t *testing.T) {
 		{ID: 2, SessionID: "launched", Text: "first 2"},
 		{ID: 3, SessionID: "other", Text: "first 3"},
 	}
-	w := &launchWarnings{notices: wiretypes.RuntimeNoticeCursorAfter("first", old)}
+	w := &sessionWarnings{notices: wiretypes.RuntimeNoticeCursorAfter("first", old)}
 	if got := w.take(delta("first", old...), "launched"); len(got) != 0 {
 		t.Fatalf("notices present at connect were printed: %q", texts(got))
 	}

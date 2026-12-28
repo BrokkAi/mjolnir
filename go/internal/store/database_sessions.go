@@ -1552,19 +1552,19 @@ func AcceptResumedSession(session *core.SessionRecord, requests *SessionResumeOp
 	sessionCopy := *session
 	requestsCopy := *requests
 	_, err := submitDatabaseWrite("accept resumed session", func(*Connection) (unitResult, error) {
-		return unitResult{}, saveResumedSessionInEnvironmentTo(DatabasePath(), &sessionCopy, nil, nil, &requestsCopy, nil, nil)
+		return unitResult{}, saveResumedSessionInEnvironmentTo(DatabasePath(), &sessionCopy, nil, nil, &requestsCopy, nil, nil, nil)
 	})
 	return err
 }
 
 func saveResumedSessionTo(path string, session *core.SessionRecord, containerSize *HostContainerSizeChoice) error {
-	return saveResumedSessionInEnvironmentTo(path, session, containerSize, nil, nil, nil, nil)
+	return saveResumedSessionInEnvironmentTo(path, session, containerSize, nil, nil, nil, nil, nil)
 }
 
 func RestoreResumedSession(session *core.SessionRecord, environmentID string) error {
 	sessionCopy := *session
 	_, err := submitDatabaseWrite("restore resumed environment", func(*Connection) (unitResult, error) {
-		return unitResult{}, saveResumedSessionInEnvironmentTo(DatabasePath(), &sessionCopy, nil, &environmentID, nil, nil, nil)
+		return unitResult{}, saveResumedSessionInEnvironmentTo(DatabasePath(), &sessionCopy, nil, &environmentID, nil, nil, nil, nil)
 	})
 	return err
 }
@@ -1586,7 +1586,7 @@ func settleSupersededMoveSourceInner(session *core.SessionRecord, environmentID 
 	sessionCopy := *session
 	_, err := submitDatabaseWrite("settle superseded Move source", func(*Connection) (unitResult, error) {
 		return unitResult{}, saveResumedSessionInEnvironmentTo(DatabasePath(), &sessionCopy, nil, environmentID, nil,
-			&closedMove{operationID: operationID, suspended: suspended}, closeKind)
+			&closedMove{operationID: operationID, suspended: suspended}, closeKind, nil)
 	})
 	return err
 }
@@ -1598,7 +1598,7 @@ type closedMove struct {
 	suspended   bool
 }
 
-func saveResumedSessionInEnvironmentTo(path string, session *core.SessionRecord, containerSize *HostContainerSizeChoice, environmentID *string, requests *SessionResumeOptions, closeMove *closedMove, closeKind *core.CloseKind) error {
+func saveResumedSessionInEnvironmentTo(path string, session *core.SessionRecord, containerSize *HostContainerSizeChoice, environmentID *string, requests *SessionResumeOptions, closeMove *closedMove, closeKind *core.CloseKind, adoptMove *core.MoveOperation) error {
 	if err := validateSessionRecord(session); err != nil {
 		return err
 	}
@@ -1705,6 +1705,11 @@ func saveResumedSessionInEnvironmentTo(path string, session *core.SessionRecord,
 	}
 	if closeMove != nil {
 		if err := resolveCancelledMoveForCloseWith(tx, session.ID, closeMove.operationID, session.UpdatedAt); err != nil {
+			return err
+		}
+	}
+	if adoptMove != nil {
+		if err := saveMoveOperationWith(tx, adoptMove); err != nil {
 			return err
 		}
 	}
@@ -2170,27 +2175,29 @@ func FailUnreadySession(sessionID string, cause string, observedState core.Sessi
 	})
 }
 
-// closingConsentRecord is what sessions.closing_consent stores: the consent
-// and the origins the capture accepted.
+// closingConsentRecord keeps the consent, accepted origins and cancellation
+// decision for one Closing intent. A consent-less close can still be cancelled.
 type closingConsentRecord struct {
-	Consent         core.SuspendConsent            `json:"consent"`
+	CancelRequested bool                           `json:"cancel_requested,omitempty"`
+	Consent         *core.SuspendConsent           `json:"consent"`
 	AcceptedOrigins map[string]core.AcceptedOrigin `json:"accepted_origins,omitempty"`
 }
 
 // decodeClosingConsent reads a stored value: the current record, or the bare
 // consent older builds wrote (serde's untagged `Stored`).
 func decodeClosingConsent(text string) (closingConsentRecord, error) {
-	var syntax json.RawMessage
+	var syntax map[string]json.RawMessage
 	if err := json.Unmarshal([]byte(text), &syntax); err != nil {
 		return closingConsentRecord{}, err
 	}
 	var current closingConsentRecord
-	if err := core.SerdeDecodeStruct([]byte(text), &current, false); err == nil {
-		return current, nil
+	if syntax["consent"] != nil {
+		err := core.SerdeDecodeStruct([]byte(text), &current, false)
+		return current, err
 	}
 	var legacy core.SuspendConsent
 	if err := json.Unmarshal([]byte(text), &legacy); err == nil {
-		return closingConsentRecord{Consent: legacy}, nil
+		return closingConsentRecord{Consent: &legacy}, nil
 	}
 	return closingConsentRecord{}, errors.New("data did not match any variant of untagged enum Stored")
 }
@@ -2482,28 +2489,23 @@ func saveSuspensionIntent(session *core.SessionRecord, readyMove *core.MoveOpera
 				return SuspensionIntent{}, err
 			}
 		}
-		var consentJSON any
-		if consent != nil {
-			// The acceptance that moved the session to Closing decided its
-			// origins; a repeated Suspend keeps them whatever it passes.
-			origins := acceptedOrigins
-			if previous.State == core.SessionStateClosing {
-				stored, err := loadClosingConsentRecordWith(tx, record.ID)
-				if err != nil {
-					return SuspensionIntent{}, err
-				}
-				origins = nil
-				if stored != nil {
-					origins = stored.AcceptedOrigins
-				}
-			}
-			encoded, err := databaseMarshalJSON(closingConsentRecord{Consent: *consent, AcceptedOrigins: origins})
+		var stored *closingConsentRecord
+		if previous.State == core.SessionStateClosing && record.State == core.SessionStateClosing {
+			// The first acceptance owns the origins and cancellation decision.
+			stored, err = loadClosingConsentRecordWith(tx, record.ID)
 			if err != nil {
 				return SuspensionIntent{}, err
 			}
-			consentJSON = string(encoded)
+		} else if consent != nil {
+			stored = &closingConsentRecord{AcceptedOrigins: acceptedOrigins}
 		}
-		if _, err := tx.Exec("UPDATE sessions SET closing_consent = ?2 WHERE session_id = ?1", record.ID, consentJSON); err != nil {
+		if consent != nil {
+			if stored == nil {
+				stored = &closingConsentRecord{}
+			}
+			stored.Consent = consent
+		}
+		if err := saveClosingConsentRecord(tx, record.ID, stored); err != nil {
 			return SuspensionIntent{}, err
 		}
 		if err := tx.Commit(); err != nil {
@@ -2618,6 +2620,63 @@ func RecordPermanentChildCloseIntentWithCommit(sessionID string, commit func() e
 	})
 }
 
+func saveClosingConsentRecord(q Queryer, id string, stored *closingConsentRecord) error {
+	var value any
+	if stored != nil {
+		encoded, err := databaseMarshalJSON(stored)
+		if err != nil {
+			return err
+		}
+		value = string(encoded)
+	}
+	_, err := q.Exec("UPDATE sessions SET closing_consent = ?2 WHERE session_id = ?1", id, value)
+	return err
+}
+
+// RecordClosingCancelRequested persists a rollback request while the caller
+// still owns this close. Ownership excludes a later close on the same target
+// and checkpoint, which the session row alone cannot distinguish.
+func RecordClosingCancelRequested(accepted *core.SessionRecord) error {
+	_, err := submitDatabaseWrite("record closing cancellation", func(connection *Connection) (unitResult, error) {
+		tx, err := connection.BeginWith(TransactionImmediate)
+		if err != nil {
+			return unitResult{}, err
+		}
+		defer tx.Rollback()
+		current, err := loadSessionWith(tx, accepted.ID, configuredSessionsRoot())
+		if err != nil || current == nil || current.State != core.SessionStateClosing {
+			return unitResult{}, err
+		}
+		if !reflect.DeepEqual(current.Target, accepted.Target) || !reflect.DeepEqual(current.Checkpoint, accepted.Checkpoint) {
+			return unitResult{}, nil
+		}
+		stored, err := loadClosingConsentRecordWith(tx, accepted.ID)
+		if err != nil {
+			return unitResult{}, err
+		}
+		if stored == nil {
+			stored = &closingConsentRecord{}
+		}
+		stored.CancelRequested = true
+		if err := saveClosingConsentRecord(tx, accepted.ID, stored); err != nil {
+			return unitResult{}, err
+		}
+		return unitResult{}, tx.Commit()
+	})
+	return err
+}
+
+// LoadClosingCancelRequested reports whether recovery must roll back the close.
+func LoadClosingCancelRequested(sessionID string) (bool, error) {
+	connection, err := openReader(DatabasePath())
+	if err != nil {
+		return false, err
+	}
+	defer connection.Close()
+	record, err := loadClosingConsentRecordWith(connection, sessionID)
+	return record != nil && record.CancelRequested, err
+}
+
 // loadClosingConsentRecordWith reads sessions.closing_consent; nil when the
 // session or its consent is absent.
 func loadClosingConsentRecordWith(q Queryer, sessionID string) (*closingConsentRecord, error) {
@@ -2648,7 +2707,7 @@ func LoadClosingConsent(sessionID string) (*core.SuspendConsent, error) {
 	if err != nil || record == nil {
 		return nil, err
 	}
-	return &record.Consent, nil
+	return record.Consent, nil
 }
 
 // LoadClosingAcceptedOrigins reads the origins the capture accepted for a
@@ -2693,18 +2752,14 @@ func RecordClosingAcceptedOriginsIfUnset(sessionID string, observed map[string]c
 		if err != nil {
 			return nil, err
 		}
-		if stored == nil || state != core.SessionStateClosing.AsStr() {
+		if stored == nil || stored.Consent == nil || state != core.SessionStateClosing.AsStr() {
 			return map[string]core.AcceptedOrigin{}, nil
 		}
 		if len(stored.AcceptedOrigins) != 0 {
 			return stored.AcceptedOrigins, nil
 		}
 		stored.AcceptedOrigins = observed
-		encoded, err := databaseMarshalJSON(stored)
-		if err != nil {
-			return nil, err
-		}
-		if _, err := tx.Exec("UPDATE sessions SET closing_consent = ?2 WHERE session_id = ?1", sessionID, string(encoded)); err != nil {
+		if err := saveClosingConsentRecord(tx, sessionID, stored); err != nil {
 			return nil, err
 		}
 		if err := tx.Commit(); err != nil {
@@ -3374,15 +3429,19 @@ func MarkSessionTargetMissingIfCurrent(sessionID string, detail string, updatedA
 	return submitTargetMissing("mark_session_target_missing_if_current", sessionID, detail, updatedAt, &observedUpdatedAt, "", core.SessionFailureTargetMissing)
 }
 
-// MarkSessionWorkspaceMissingIfCurrent is MarkSessionTargetMissingIfCurrent
-// for a worker whose working directory is missing. detailFor words the error
-// from whether the session has a recovery copy and whether Resume may restore
-// it from a copy of its own (core.RestoresFromRecoveryCopy). The transaction
-// that chooses Error or Lost reads those facts once and words the error from
-// them, so the recorded words cannot disagree with the state, even when a copy
-// is published after the caller observed the session. It returns the recorded
-// detail.
-func MarkSessionWorkspaceMissingIfCurrent(sessionID string, detailFor func(hasRecoveryCopy, restoresFromCopy bool) string, updatedAt, observedUpdatedAt string) (core.SessionState, string, bool, error) {
+// WorkspaceRecovery is what can bring back a missing working directory.
+type WorkspaceRecovery int
+
+const (
+	WorkspaceUnrecoverable WorkspaceRecovery = iota
+	WorkspaceFromCopy
+	WorkspaceAttached
+	WorkspaceBorrowed
+)
+
+// MarkSessionWorkspaceMissingIfCurrent chooses Error or Lost and words the
+// notice in one transaction, even if a mirror appeared after observation.
+func MarkSessionWorkspaceMissingIfCurrent(sessionID string, detailFor func(WorkspaceRecovery) string, updatedAt, observedUpdatedAt string) (core.SessionState, string, bool, error) {
 	type marked struct {
 		state  core.SessionState
 		detail string
@@ -3406,13 +3465,8 @@ func MarkParkedTargetMissingIfCurrent(sessionID, detail, updatedAt, observedUpda
 // watcher calls this, under the configuration lock.
 func MarkRemovedHostSessionMissingIfCurrent(sessionID, detail, updatedAt, observedUpdatedAt string) (core.SessionState, bool, error) {
 	return submitMarkedTarget("mark_removed_host_session_missing", func(connection *Connection) (core.SessionState, bool, error) {
-		return markSessionMissingWith(connection, sessionID, detail, updatedAt, &observedUpdatedAt, core.SessionFailureHostRemoved, removedHostOutcome, false)
+		return markSessionMissingWith(connection, sessionID, detail, updatedAt, &observedUpdatedAt, core.SessionFailureHostRemoved, core.RemovedHostOutcome, false)
 	})
-}
-
-// removedHostOutcome is core.RemovedHostOutcome, which needs no more facts.
-func removedHostOutcome(state core.SessionState, isSubagent, hasRecoveryCopy, _ bool) (core.SessionState, bool) {
-	return core.RemovedHostOutcome(state, isSubagent, hasRecoveryCopy)
 }
 
 // MarkResumeTargetMissingIfCurrent also permits reconfirming an Error
@@ -3440,7 +3494,7 @@ func MarkErrorTargetMissingIfCurrent(sessionID, updatedAt, observedUpdatedAt str
 
 func markErrorTargetMissingWith(connection *Connection, sessionID, updatedAt, observedUpdatedAt string) (core.SessionState, bool, error) {
 	return markSessionMissingWith(connection, sessionID, "", updatedAt, &observedUpdatedAt, core.SessionFailureTargetMissing,
-		func(state core.SessionState, _, _, _ bool) (core.SessionState, bool) {
+		func(state core.SessionState, _, _ bool) (core.SessionState, bool) {
 			return state, state == core.SessionStateError
 		}, true)
 }
@@ -3469,38 +3523,37 @@ func markSessionTargetMissingWith(connection *Connection, sessionID, detail, upd
 	return markSessionMissingWith(connection, sessionID, detail, updatedAt, observedUpdatedAt, kind, targetMissingOutcome(extraState), false)
 }
 
-// targetMissingOutcome keeps a session with a recovery copy as Error and
-// loses one without. A parked sub-agent already reported its finish, so it is
-// Lost either way.
-func targetMissingOutcome(extraState core.SessionState) func(state core.SessionState, isSubagent, hasRecoveryCopy, restoresFromCopy bool) (core.SessionState, bool) {
-	return func(state core.SessionState, isSubagent, hasRecoveryCopy, _ bool) (core.SessionState, bool) {
+// targetMissingOutcome keeps a recoverable session as Error. A parked
+// sub-agent already reported its finish, so it is Lost either way.
+func targetMissingOutcome(extraState core.SessionState) func(state core.SessionState, isSubagent, canRecover bool) (core.SessionState, bool) {
+	return func(state core.SessionState, isSubagent, canRecover bool) (core.SessionState, bool) {
 		switch {
 		case state != core.SessionStateRunning && state != core.SessionStateDisconnected && state != extraState:
 			return "", false
-		case hasRecoveryCopy && (state != core.SessionStateParked || !isSubagent):
+		case canRecover && (state != core.SessionStateParked || !isSubagent):
 			return core.SessionStateError, true
 		}
 		return core.SessionStateLost, true
 	}
 }
 
-// markSessionWorkspaceMissingWith records a worker whose working directory is
-// missing, with the detail worded from the facts the transaction reads. Its
-// target is still there. A sub-agent that works in its parent's checkout is
-// never restored from a copy of its own, so no copy decides its fate: it stays
-// Error, and Resume repairs it in place once the checkout is back. Whether its
-// own mirror finished a first sync must not decide whether it is kept
-// (#3365). Its owner's own mark decides the checkout's fate.
-func markSessionWorkspaceMissingWith(connection *Connection, sessionID string, detailFor func(hasRecoveryCopy, restoresFromCopy bool) string, updatedAt string, observedUpdatedAt *string) (core.SessionState, string, bool, error) {
-	targetMissing := targetMissingOutcome("")
-	return markSessionMissingWordedWith(connection, sessionID, detailFor, updatedAt, observedUpdatedAt, core.SessionFailureTargetMissing,
-		func(state core.SessionState, isSubagent, hasRecoveryCopy, restoresFromCopy bool) (core.SessionState, bool) {
-			next, admitted := targetMissing(state, isSubagent, hasRecoveryCopy, restoresFromCopy)
-			if admitted && !restoresFromCopy {
-				return core.SessionStateError, true
-			}
-			return next, admitted
-		}, false)
+// An attached directory belongs to the user and a borrowed one to its
+// parent. Either can return independently of this session's recovery copy.
+func workspaceRecovery(sessionID string, owner *string, attached, hasCopy bool) WorkspaceRecovery {
+	switch {
+	case !core.RestoresFromRecoveryCopy(sessionID, owner):
+		return WorkspaceBorrowed
+	case attached:
+		return WorkspaceAttached
+	case hasCopy:
+		return WorkspaceFromCopy
+	default:
+		return WorkspaceUnrecoverable
+	}
+}
+
+func markSessionWorkspaceMissingWith(connection *Connection, sessionID string, detailFor func(WorkspaceRecovery) string, updatedAt string, observedUpdatedAt *string) (core.SessionState, string, bool, error) {
+	return markSessionMissingWordedWith(connection, sessionID, "", detailFor, updatedAt, observedUpdatedAt, core.SessionFailureTargetMissing, targetMissingOutcome(""), false)
 }
 
 // markSessionMissingWith records a placement found gone, as outcome decides.
@@ -3508,23 +3561,12 @@ func markSessionWorkspaceMissingWith(connection *Connection, sessionID string, d
 // rewriting its failure would announce it again (#1444) and lose why it
 // failed, so its state, failure, fault history and the parent's report stay
 // as they are, and a loss already recorded is not recorded again.
-func markSessionMissingWith(connection *Connection, sessionID, detail, updatedAt string, observedUpdatedAt *string, kind core.SessionFailureKind, outcome func(state core.SessionState, isSubagent, hasRecoveryCopy, restoresFromCopy bool) (core.SessionState, bool), onlyPlacement bool) (core.SessionState, bool, error) {
-	state, _, ok, err := markSessionMissingWordedWith(connection, sessionID, fixedDetail(detail), updatedAt, observedUpdatedAt, kind, outcome, onlyPlacement)
+func markSessionMissingWith(connection *Connection, sessionID, detail, updatedAt string, observedUpdatedAt *string, kind core.SessionFailureKind, outcome func(state core.SessionState, isSubagent, canRecover bool) (core.SessionState, bool), onlyPlacement bool) (core.SessionState, bool, error) {
+	state, _, ok, err := markSessionMissingWordedWith(connection, sessionID, detail, nil, updatedAt, observedUpdatedAt, kind, outcome, onlyPlacement)
 	return state, ok, err
 }
 
-// fixedDetail words every outcome the same.
-func fixedDetail(detail string) func(bool, bool) string {
-	return func(bool, bool) string { return detail }
-}
-
-// markSessionMissingWordedWith is markSessionMissingWith with the detail
-// worded from the facts that also decide the outcome: whether the session has
-// a recovery copy, and whether Resume may restore it from a copy of its own
-// (core.RestoresFromRecoveryCopy), which a sub-agent that works in its
-// parent's checkout may not, whether or not it has one. It returns the detail
-// it recorded.
-func markSessionMissingWordedWith(connection *Connection, sessionID string, detailFor func(hasRecoveryCopy, restoresFromCopy bool) string, updatedAt string, observedUpdatedAt *string, kind core.SessionFailureKind, outcome func(state core.SessionState, isSubagent, hasRecoveryCopy, restoresFromCopy bool) (core.SessionState, bool), onlyPlacement bool) (core.SessionState, string, bool, error) {
+func markSessionMissingWordedWith(connection *Connection, sessionID, detail string, detailFor func(WorkspaceRecovery) string, updatedAt string, observedUpdatedAt *string, kind core.SessionFailureKind, outcome func(state core.SessionState, isSubagent, canRecover bool) (core.SessionState, bool), onlyPlacement bool) (core.SessionState, string, bool, error) {
 	tx, err := connection.BeginWith(TransactionImmediate)
 	if err != nil {
 		return "", "", false, err
@@ -3541,10 +3583,11 @@ func markSessionMissingWordedWith(connection *Connection, sessionID string, deta
 	// transition.
 	var stored string
 	var previousError *string
-	var placementLost, hasTarget bool
+	var placementLost, hasTarget, hasDirectory, hasWorktree bool
 	found, err := valuesOptional(tx.QueryRow(`SELECT state, last_error, placement_loss IS NOT NULL,
+		project_directory IS NOT NULL, managed_worktree IS NOT NULL,
 		EXISTS (SELECT 1 FROM session_targets t WHERE t.session_id=sessions.session_id) FROM sessions
-		WHERE session_id=?1 AND (?2 IS NULL OR updated_at=?2)`, sessionID, observedUpdatedAt).Scan(&stored, &previousError, &placementLost, &hasTarget))
+		WHERE session_id=?1 AND (?2 IS NULL OR updated_at=?2)`, sessionID, observedUpdatedAt).Scan(&stored, &previousError, &placementLost, &hasDirectory, &hasWorktree, &hasTarget))
 	if err != nil || !found {
 		return "", "", false, err
 	}
@@ -3560,16 +3603,20 @@ func markSessionMissingWordedWith(connection *Connection, sessionID string, deta
 	if err != nil {
 		return "", "", false, err
 	}
-	owner, err := sessionEnvironmentOwnerWith(tx, sessionID)
-	if err != nil {
-		return "", "", false, err
+	canRecover := hasCheckpoint
+	if detailFor != nil {
+		owner, err := sessionEnvironmentOwnerWith(tx, sessionID)
+		if err != nil {
+			return "", "", false, err
+		}
+		recovery := workspaceRecovery(sessionID, owner, core.RecordHasAttachedCheckout(hasDirectory, hasWorktree), hasCheckpoint)
+		canRecover = recovery != WorkspaceUnrecoverable
+		detail = detailFor(recovery)
 	}
-	restoresFromCopy := core.RestoresFromRecoveryCopy(sessionID, owner)
-	state, admitted := outcome(previous, relation != nil, hasCheckpoint, restoresFromCopy)
+	state, admitted := outcome(previous, relation != nil, canRecover)
 	if !admitted {
 		return "", "", false, nil
 	}
-	detail := detailFor(hasCheckpoint, restoresFromCopy)
 	if previous == core.SessionStateParked || previous == core.SessionStateError {
 		move, err := loadMoveOperationWith(tx, sessionID)
 		if err != nil || (move != nil && !move.IsResolved()) {
@@ -3670,8 +3717,8 @@ func suppressToldHostLossWith(tx *Transaction, id, detail string) error {
 	return pruneChildMailboxAfterStateWith(tx, &core.SessionRecord{ID: id, State: core.SessionStateLost})
 }
 
-// LostSessionBlocksDiscard retains sessions with recovery copies, parents
-// with surviving children and suppressed parked children with a target.
+// LostSessionBlocksDiscard retains interrupted Destroys, sessions with recovery
+// copies, parents with children and suppressed parked children with a target.
 // Spot fencing clears the target, so suppression alone only gates delivery.
 func LostSessionBlocksDiscard(id string) (bool, error) {
 	tx, closeSnapshot, err := openReadSnapshot(DatabasePath())
@@ -3680,7 +3727,8 @@ func LostSessionBlocksDiscard(id string) (bool, error) {
 	}
 	defer closeSnapshot()
 	var keep bool
-	err = tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM sessions s WHERE s.session_id=?1 AND s.state='lost'
+	err = tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM sessions WHERE session_id=?1 AND destroy_started=1)
+		OR EXISTS(SELECT 1 FROM sessions s WHERE s.session_id=?1 AND s.state='lost'
 			AND (EXISTS(SELECT 1 FROM session_mirrors m WHERE m.session_id=s.session_id)
 				OR EXISTS(SELECT 1 FROM session_checkpoints c WHERE c.session_id=s.session_id)))
 		OR EXISTS(SELECT 1 FROM subagent_sessions WHERE parent_session_id=?1)
@@ -4138,19 +4186,19 @@ func setSessionACPTitleTo(path string, sessionID string, title *string) error {
 
 // MarkSessionWorkerConnected commits the successful handshake for a newly
 // provisioned worker without replacing checkpoint or display metadata owned
-// by other controller tasks, and returns the session's staged AWS profile.
-// When ctx carries the session's worker permit, the boot's pending staged
-// AWS profile is published in the same write.
-func MarkSessionWorkerConnected(ctx context.Context, sessionID string, nativeSessionID *string, updatedAt string) (*string, error) {
+// by other controller tasks, and returns the session's worker AWS settings.
+// When ctx carries the session's worker permit, the boot's pending
+// AWS settings are published in the same write.
+func MarkSessionWorkerConnected(ctx context.Context, sessionID string, nativeSessionID *string, updatedAt string) (core.WorkerAWS, error) {
 	return MarkSessionWorkerConnectedInWorkspace(ctx, sessionID, nativeSessionID, updatedAt, nil)
 }
 
 // MarkSessionWorkerConnectedInWorkspace marks the worker connected and, when
 // workspaceID is set, moves the session and its detached drafts to that
 // workspace in the same transaction.
-func MarkSessionWorkerConnectedInWorkspace(ctx context.Context, sessionID string, nativeSessionID *string, updatedAt string, workspaceID *string) (*string, error) {
+func MarkSessionWorkerConnectedInWorkspace(ctx context.Context, sessionID string, nativeSessionID *string, updatedAt string, workspaceID *string) (core.WorkerAWS, error) {
 	ownsWorker := Current(ctx, sessionID) != nil
-	return submitDatabaseWrite("mark_session_worker_connected", func(*Connection) (*string, error) {
+	return submitDatabaseWrite("mark_session_worker_connected", func(*Connection) (core.WorkerAWS, error) {
 		return markSessionWorkerConnectedInWorkspaceTo(DatabasePath(), sessionID, nativeSessionID, updatedAt, ownsWorker, workspaceID)
 	})
 }
@@ -4174,55 +4222,48 @@ func adoptNativeSessionIDTo(path string, sessionID string, nativeSessionID strin
 	return updateOneSession(connection, sessionID, "UPDATE sessions SET native_session_id = ?2 WHERE session_id = ?1", sessionID, nativeSessionID)
 }
 
-func markSessionWorkerConnectedTo(path string, sessionID string, nativeSessionID *string, updatedAt string, ownsWorker bool) (*string, error) {
+func markSessionWorkerConnectedTo(path string, sessionID string, nativeSessionID *string, updatedAt string, ownsWorker bool) (core.WorkerAWS, error) {
 	return markSessionWorkerConnectedInWorkspaceTo(path, sessionID, nativeSessionID, updatedAt, ownsWorker, nil)
 }
 
-func markSessionWorkerConnectedInWorkspaceTo(path string, sessionID string, nativeSessionID *string, updatedAt string, ownsWorker bool, workspaceID *string) (*string, error) {
+func markSessionWorkerConnectedInWorkspaceTo(path string, sessionID string, nativeSessionID *string, updatedAt string, ownsWorker bool, workspaceID *string) (core.WorkerAWS, error) {
 	if isRustBlank(updatedAt) {
-		return nil, errors.New("worker connection timestamp is empty")
+		return core.WorkerAWS{}, errors.New("worker connection timestamp is empty")
 	}
 	connection, err := open(path)
 	if err != nil {
-		return nil, err
+		return core.WorkerAWS{}, err
 	}
 	defer connection.Close()
 	tx, err := connection.BeginWith(TransactionImmediate)
 	if err != nil {
-		return nil, err
+		return core.WorkerAWS{}, err
 	}
 	defer tx.Rollback()
 	if workspaceID != nil {
 		if err := reassignResumableSessionWorkspaceTx(tx, sessionID, *workspaceID, false); err != nil {
-			return nil, err
+			return core.WorkerAWS{}, err
 		}
 	}
 	if err := markSessionWorkerConnectedWith(tx, sessionID, nativeSessionID, updatedAt); err != nil {
-		return nil, err
+		return core.WorkerAWS{}, err
 	}
+	var boot *string
 	if ownsWorker {
-		var boot string
-		found, err := valuesOptional(tx.QueryRow("SELECT operation_id FROM worker_restart_intents WHERE session_id=?1 AND phase != 'prepared'", sessionID).Scan(&boot))
+		var id string
+		found, err := valuesOptional(tx.QueryRow("SELECT operation_id FROM worker_restart_intents WHERE session_id=?1 AND phase != 'prepared'", sessionID).Scan(&id))
 		if err != nil {
-			return nil, err
+			return core.WorkerAWS{}, err
 		}
 		if found {
-			if err := publishWorkerRestartAwsProfile(tx, sessionID, boot); err != nil {
-				return nil, err
-			}
+			boot = &id
 		}
 	}
-	var staged sql.NullString
-	if err := tx.QueryRow("SELECT staged_aws_profile FROM sessions WHERE session_id=?1", sessionID).Scan(&staged); err != nil {
-		return nil, err
+	aws, err := publishWorkerRestartAWS(tx, sessionID, boot)
+	if err != nil {
+		return core.WorkerAWS{}, err
 	}
-	if err := tx.Commit(); err != nil {
-		return nil, err
-	}
-	if !staged.Valid {
-		return nil, nil
-	}
-	return &staged.String, nil
+	return aws, tx.Commit()
 }
 
 func markSessionWorkerConnectedWith(tx *Transaction, sessionID string, nativeSessionID *string, updatedAt string) error {
@@ -4515,6 +4556,9 @@ func saveCheckpointedSessionTo(path string, session *core.SessionRecord) error {
 }
 
 func validateSessionRecord(session *core.SessionRecord) error {
+	if !core.ValidLaunchedAwsProvider(session.LaunchedAwsProvider) {
+		return errors.New("invalid launched AWS provider")
+	}
 	if session.StagedAwsProfile != nil && !core.AwsCredentialsValidProfileName(*session.StagedAwsProfile) {
 		return errors.New("invalid staged AWS profile name")
 	}

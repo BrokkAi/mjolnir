@@ -14,6 +14,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/BrokkAi/mjolnir/go/internal/client"
+	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 )
@@ -85,18 +87,18 @@ func TestStartupSuspendRecoveryLetsAHandoffClose(t *testing.T) {
 	}
 }
 
-type startupSuspendRecovery struct {
+type startupRecoveryOutcome struct {
 	report bool
 	err    error
 }
 
 // startStartupSuspendRecovery runs the startup task's recovery of the
 // fixture's interrupted suspend.
-func startStartupSuspendRecovery(fixture windowsRecoveryFixture, shutdown context.Context, deferred bool, hold *core.UpgradeWork) <-chan startupSuspendRecovery {
-	done := make(chan startupSuspendRecovery, 1)
+func startStartupSuspendRecovery(fixture windowsRecoveryFixture, shutdown context.Context, deferred bool, hold *core.UpgradeWork) <-chan startupRecoveryOutcome {
+	done := make(chan startupRecoveryOutcome, 1)
 	go func() {
 		report, err := fixture.state.recoverInterruptedSuspend(context.Background(), shutdown, fixture.childID, deferred, hold)
-		done <- startupSuspendRecovery{report: report, err: err}
+		done <- startupRecoveryOutcome{report: report, err: err}
 	}()
 	return done
 }
@@ -262,10 +264,10 @@ func TestStartupSuspendRecoverySkipsSessionResumedBeforeAdmission(t *testing.T) 
 	reached, resume, remove := hookPair(&suspendPreparedTestHook)
 	defer remove()
 	defer close(resume)
-	done := make(chan startupSuspendRecovery, 1)
+	done := make(chan startupRecoveryOutcome, 1)
 	go func() {
 		report, err := state.recoverInterruptedSuspend(ctx, ctx, id, false, nil)
-		done <- startupSuspendRecovery{report, err}
+		done <- startupRecoveryOutcome{report, err}
 	}()
 	waitHook(t, reached, "startup preparation")
 	stopped := *original
@@ -313,6 +315,7 @@ func startRecoveredDestroyInTeardown(t *testing.T, ctx context.Context) recovere
 	parkedMust(t, err)
 	const sessionID = "0123456789abcdef0123456789abcdef"
 	session := runtimeTestSession(sessionID, workspace.ID, core.SessionStateError)
+	session.SetLastFailure(core.SessionFailureDestruction, "destroy failed")
 	session.Target = core.TargetLocatorLocalBare{WorkerRoot: unstartedLocalBareRoot(sessionID)}
 	resumeSaveSession(t, &session)
 	syncTurn, turn, started := recovery.ProjectMemorySyncSlot(sessionID).StartTurn()
@@ -338,7 +341,8 @@ func startRecoveredDestroyInTeardown(t *testing.T, ctx context.Context) recovere
 	recovered := make(chan error, 1)
 	go func() {
 		defer hold.Release()
-		recovered <- state.recoverDestruction(ctx, sessionID, hold)
+		_, err := state.recoverDestruction(ctx, sessionID, hold)
+		recovered <- err
 	}()
 	// The teardown asks the turn to end before it waits for the slot.
 	select {
@@ -369,6 +373,100 @@ func startRecoveredDestroyInTeardown(t *testing.T, ctx context.Context) recovere
 		t.Fatal("the recovered destroy's teardown does not hold the stop")
 	}
 	return recoveredDestroyInTeardown{state: state, sessionID: sessionID, recovered: recovered, syncTurn: syncTurn}
+}
+
+func TestDelayedDestroyRecoverySkipsMarkedFailure(t *testing.T) {
+	if !startupPromptTestStore(t) {
+		return
+	}
+	id := strings.Repeat("1", 32)
+	record := store.CheckpointTestSession(id)
+	record.Target = core.TargetLocatorLocalBare{WorkerRoot: unstartedLocalBareRoot(id)}
+	record.State = core.SessionStateError
+	record.SetLastFailure(core.SessionFailureDestruction, "legacy failure")
+	requireNoError(t, store.SaveSession(&record))
+	requireNoError(t, checkPendingDestroy(id))
+
+	// An explicit retry failed while startup recovery was waiting for admission.
+	_, err := store.BeginSessionDestroy(id)
+	requireNoError(t, err)
+	record.SetLastFailure(core.SessionFailureDestruction, "retry failed")
+	requireNoError(t, store.SaveLifecycleSession(&record))
+	if err := checkPendingDestroy(id); !errors.Is(err, errNoPendingDestroy) {
+		t.Errorf("registration after failed retry = %v, want no pending destroy", err)
+	}
+}
+
+// A crash can leave Destroying with a verified checkpoint, with or without
+// a failure stamp from SaveFailedClose. Only the owner can retry Destroy.
+func TestInterruptedDestroyRequiresExplicitRetry(t *testing.T) {
+	if !startupPromptTestStore(t) {
+		return
+	}
+	settled := strings.Repeat("3", 32)
+	legacy := strings.Repeat("4", 32)
+	ids := []string{strings.Repeat("1", 32), strings.Repeat("2", 32), settled}
+	for _, id := range append(ids, legacy) {
+		meta := daemonPurgeSave(t, id)
+		record := store.CheckpointTestSession(id)
+		record.Checkpoint = &meta
+		record.Target = core.TargetLocatorLocalBare{WorkerRoot: unstartedLocalBareRoot(id)}
+		requireNoError(t, store.SaveSession(&record))
+		if id != legacy {
+			_, err := store.BeginSessionDestroy(id)
+			requireNoError(t, err)
+		}
+		want := core.SessionStateDestroying
+		switch id {
+		case ids[1]:
+			record.SetLastFailure(core.SessionFailureDestruction, "destroy failed")
+			_, err := store.SaveFailedClose(&record, false)
+			requireNoError(t, err)
+		case settled, legacy:
+			want = core.SessionStateError
+			record.State = want
+			record.SetLastFailure(core.SessionFailureDestruction, "destroy failed")
+			requireNoError(t, store.SaveLifecycleSession(&record))
+		}
+		hold, err := store.SessionRecoveryHold(id)
+		requireNoError(t, err)
+		if (hold == core.RecoveryHoldFailedDestroy) != (id != legacy) {
+			t.Errorf("%s: interrupted destroy hold = %v", id, hold)
+		}
+		if got := resumeDurableRecord(t, id).State; got != want {
+			t.Fatalf("%s: before startup = %v, want %v", id, got, want)
+		}
+	}
+	skipReplay, err := prepareFailedDestroys()
+	requireNoError(t, err)
+	state := testRuntimeStateLoadingTheStore(t)
+	active := withOwner(state, (*runtimeStateOwner).activeRecords)
+	if got := interruptedSuspendSessionIDs(active); len(got) != 0 {
+		t.Errorf("automatic closes = %v", got)
+	}
+	if _, got := state.partitionRestarts(active, nil, skipReplay); !slices.Equal(got, []string{legacy}) {
+		t.Errorf("automatic destroys = %v, want only %s", got, legacy)
+	}
+	for _, id := range ids {
+		if _, skip := skipReplay[id]; !skip {
+			t.Errorf("%s: stale operations may replay", id)
+		}
+		record := resumeDurableRecord(t, id)
+		if id == settled && (record.FailureKind() != core.SessionFailureDestruction || *record.LastError != "destroy failed") {
+			t.Errorf("settled failure changed: %+v", record.LastFailureFact())
+		}
+		if record.State != core.SessionStateError {
+			t.Errorf("%s: after startup = %v", id, record.State)
+		}
+		err := state.ResumeSession(t.Context(), client.ResumeSessionRequest{SessionID: id, WorkspaceID: record.WorkspaceID, ProfileID: record.LastProfile, TargetTemplateID: record.TargetTemplateID})
+		if refusal, ok := core.RefusalOf(err); !ok || !refusal.IsFinal() || !strings.Contains(refusal.Message(), "mj destroy --session "+id) {
+			t.Errorf("%s: resume = %v", id, err)
+		}
+		requireNoError(t, state.ForceDestroySession(t.Context(), id, controller.BranchDispositionKeep))
+		if resumeDurableRecord(t, id) != nil {
+			t.Errorf("%s: explicit Destroy left the session behind", id)
+		}
+	}
 }
 
 // A recovered destroy holds its own "session destroy" admission, which a
@@ -454,10 +552,10 @@ func TestStartupSuspendRecoveryRefusesJoinedSuspendAfterSettledClose(t *testing.
 	reached, resume, remove := hookPair(&suspendPreparedTestHook)
 	defer remove()
 	defer close(resume)
-	recovered := make(chan startupSuspendRecovery, 1)
+	recovered := make(chan startupRecoveryOutcome, 1)
 	go func() {
 		skipped, err := state.recoverSuspension(ctx, id, nil)
-		recovered <- startupSuspendRecovery{report: !skipped, err: err}
+		recovered <- startupRecoveryOutcome{report: !skipped, err: err}
 	}()
 	waitHook(t, reached, "startup preparation")
 	stopped := *original
@@ -499,5 +597,124 @@ func TestStartupSuspendRecoveryRefusesJoinedSuspendAfterSettledClose(t *testing.
 		}
 	case <-ctx.Done():
 		t.Fatal(ctx.Err())
+	}
+}
+
+func TestStartupWindowsDestroyRecoveryAfterDrainLapses(t *testing.T) {
+	testStartupWindowsDestroyDrain(t, "lapse")
+}
+
+func TestStartupWindowsDestroyRecoveryOnGateClose(t *testing.T) {
+	testStartupWindowsDestroyDrain(t, "close")
+}
+
+func TestStartupWindowsDestroyRecoverySkipsSettledDestroy(t *testing.T) {
+	testStartupWindowsDestroyDrain(t, "settled")
+}
+
+func TestStartupWindowsDestroyRecoveryOnShutdown(t *testing.T) {
+	testStartupWindowsDestroyDrain(t, "shutdown")
+}
+
+func testStartupWindowsDestroyDrain(t *testing.T, outcome string) {
+	t.Helper()
+	if !isolatedTestStore(t, daemonTestsModule) {
+		return
+	}
+	fixture := installWindowsRecoverySSH(t)
+	workspace, err := store.CreateWorkspace("Windows destroy handoff")
+	parkedMust(t, err)
+	const id = "11111111111111111111111111111111"
+	session := runtimeTestSession(id, workspace.ID, core.SessionStateError)
+	session.SetLastFailure(core.SessionFailureDestruction, "destroy failed")
+	session.Target = core.TargetLocatorSshBare{Host: "win.test", Workspace: `.local\share\hel\workspaces\` + id}
+	settings := core.TargetRuntimeSettingsFromTemplate(core.TargetTemplateSshBare{SSH: core.SshConnection{Host: "win.test", Os: core.SshHostOsWindows}, WorkspacePrefix: `.local\share\hel\workspaces`})
+	session.TargetRuntime = &settings
+	resumeSaveSession(t, &session)
+	state := testRuntimeStateLoadingTheStore(t)
+	shutdown, stop := context.WithCancel(t.Context())
+	defer stop()
+	done := make(chan startupRecoveryOutcome, 1)
+	go func() {
+		report, err := state.recoverInterruptedDestroy(t.Context(), shutdown, id, true, nil)
+		done <- startupRecoveryOutcome{report, err}
+	}()
+	gate := core.UpgradeGate()
+	defer gate.ExpireDrainForTest()
+	// Admit a user's Resume before the drain, but finish it while startup waits.
+	var resume startedLifecycle
+	finish := make(chan struct{})
+	if outcome == "settled" {
+		pollDaemonTest(t, daemonTestWait, "destroy preparation", func() bool {
+			_, err := os.Stat(fixture.entered)
+			return err == nil
+		})
+		resume, err = state.admitPreparedLifecycle(t.Context(), id, lifecycleKindResume,
+			lifecycleStartRequest("user-resume", nil, nil), nil,
+			func(ctx context.Context, _ *RuntimeState, _ string, _ LifecycleControl, _ core.SessionAdmission) (daemonLifecycleResult, error) {
+				select {
+				case <-finish:
+					running := session
+					running.State = core.SessionStateRunning
+					running.LastError, running.LastFailure = nil, nil
+					return daemonLifecycleResultDone{}, store.SaveSession(&running)
+				case <-ctx.Done():
+					return nil, ctx.Err()
+				}
+			})
+		parkedMust(t, err)
+	}
+	checkReceipt := func() {
+		completion, err := state.waitSessionLifecycle(t.Context(), resume.receipt)
+		parkedMust(t, err)
+		if _, ok := completion.(client.LifecycleCompletionDone); !ok {
+			t.Errorf("Resume receipt = %#v, want Done", completion)
+		}
+	}
+	drainDuringWindowsPreparation(t, fixture)
+	switch outcome {
+	case "lapse":
+		gate.ExpireDrainForTest()
+		pollDaemonTest(t, daemonTestWait, "destroy to prepare Windows again after the lapse", func() bool {
+			select {
+			case result := <-done:
+				t.Fatalf("destroy recovery ended without retrying: %+v", result)
+			default:
+			}
+			_, err := os.Stat(fixture.entered)
+			return err == nil
+		})
+		stop()
+	case "settled":
+		close(finish)
+		_, err = waitStartedLifecycle(t.Context(), resume)
+		parkedMust(t, err)
+		session.State = core.SessionStateRunning
+		checkReceipt()
+		// Let the retry finish preparation and recheck the session under admission.
+		parkedMust(t, os.WriteFile(os.Getenv("MJ_TEST_CLOSE_RELEASE"), nil, 0600))
+		gate.ExpireDrainForTest()
+	case "close":
+		if !gate.TryClose() {
+			t.Fatalf("destroy held admission while waiting: %v", gate.ActiveLabels())
+		}
+	case "shutdown":
+		stop()
+	}
+	select {
+	case result := <-done:
+		if outcome == "settled" {
+			checkReceipt()
+		}
+		if result.err != nil || result.report {
+			t.Errorf("recovery result = %+v for %s", result, outcome)
+		}
+	case <-time.After(daemonTestWait):
+		t.Fatal("destroy recovery kept waiting")
+	}
+	record, err := store.ReadDurableSessionRecord(id)
+	parkedMust(t, err)
+	if record == nil || record.State != session.State || record.Target != session.Target || (outcome != "settled" && !isInterruptedDestroy(record)) {
+		t.Fatalf("interrupted destroy changed: %+v", record)
 	}
 }

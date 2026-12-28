@@ -30,6 +30,11 @@ func TestAManagedWorktreeOnAnSSHHostWhoseSubmoduleHoldsTheOnlyCopyOfWorkIsNotCle
 	onlyCopyInASubmoduleIsNotClean(t, SSHWorktreeTarget())
 }
 
+func TestMoveBackToADeletedSSHWorktree(t *testing.T) {
+	runSSHOnThisComputer(t)
+	checkMoveBackToADeletedWorktree(t, "ssh-bare")
+}
+
 func TestADeletedWorktreeOnAnSSHHostIsRecreatedWithoutTouchingOthers(t *testing.T) {
 	runSSHOnThisComputer(t)
 	checkRecreatingADeletedWorktree(t, SSHWorktreeTarget())
@@ -59,6 +64,78 @@ func TestAnUnsavedCommitOnAnSSHHostIsFoundInASubmoduleWhoseNameHoldsNewlines(t *
 	expect(false)
 	store.TestGit(gitDir, []string{"--work-tree=.", "-c", "user.name=Hel Tests", "-c", "user.email=hel@example.invalid", "commit", "--allow-empty", "-m", "work"})
 	expect(true)
+}
+
+func TestManagedCloneAnchorsLocalOriginPathsContainingNewlines(t *testing.T) {
+	root := t.TempDir()
+	origin := filepath.Join(root, "origin\nrepository.git")
+	seed := CommittedRepository(t)
+	store.TestGit(root, []string{"clone", "--bare", seed, origin})
+	parent := store.TestGit(origin, []string{"rev-parse", "HEAD"})
+	store.TestGit(origin, []string{"branch", "later", parent})
+
+	for _, variant := range []string{"absolute", "relative", "multiple"} {
+		t.Run(variant, func(t *testing.T) {
+			source := filepath.Join(root, "source-"+variant)
+			store.TestGit(root, []string{"clone", "--no-local", origin, source})
+			configured, want := origin, origin
+			if variant == "relative" {
+				var err error
+				configured, err = filepath.Rel(source, origin)
+				requireNoError(t, err)
+				want = source + "/" + configured
+			}
+			store.TestGit(source, []string{"remote", "set-url", "origin", configured})
+			urls := []string{want}
+			if variant == "multiple" {
+				const secondary = "https://example.com/secondary.git"
+				store.TestGit(source, []string{"remote", "set-url", "--add", "origin", secondary})
+				urls = append(urls, secondary)
+			}
+
+			clone := cloneWithConfiguredOrigin(t, source)
+			checkManagedOriginURLs(t, clone, urls...)
+			if out := worktreeTestsCapture(t, clone, "fetch", "origin", "refs/heads/later"); !out.Status.Success() {
+				t.Fatalf("fetch from newline path %q: %s", origin, out.Stderr)
+			}
+			if got := store.TestGit(clone, []string{"rev-parse", "FETCH_HEAD"}); got != parent {
+				t.Fatalf("fetched %q, want %q", got, parent)
+			}
+		})
+	}
+}
+
+func checkManagedOriginURLs(t *testing.T, clone string, urls ...string) {
+	t.Helper()
+	out := worktreeTestsCapture(t, clone, "config", "--null", "--get-all", "remote.origin.url")
+	if !out.Status.Success() {
+		t.Fatalf("read origin URLs: %s", out.Stderr)
+	}
+	if got, want := string(out.Stdout), strings.Join(urls, "\x00")+"\x00"; got != want {
+		t.Fatalf("origin URLs = %q, want %q", got, want)
+	}
+}
+
+func TestManagedClonePreservesTildeOrigin(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	for _, url := range []string{"~/mirror.git", "~user/mirror.git"} {
+		t.Run(url, func(t *testing.T) {
+			source := CommittedRepository(t)
+			store.TestGit(source, []string{"remote", "add", "origin", url})
+			clone := cloneWithConfiguredOrigin(t, source)
+			checkManagedOriginURLs(t, clone, url)
+			if url == "~/mirror.git" {
+				mirror := filepath.Join(home, "mirror.git")
+				store.TestGit(home, []string{"clone", "--bare", source, mirror})
+				store.TestGit(clone, []string{"fetch", "origin", "HEAD"})
+				store.TestGit(clone, []string{"push", "origin", "HEAD:refs/heads/pushed"})
+				if got, want := store.TestGit(mirror, []string{"rev-parse", "refs/heads/pushed"}), store.TestGit(source, []string{"rev-parse", "HEAD"}); got != want {
+					t.Fatalf("pushed %q, want %q", got, want)
+				}
+			}
+		})
+	}
 }
 
 func runSSHOnThisComputer(t *testing.T) {
@@ -309,66 +386,6 @@ func TestASessionsOwnSSHCheckoutMayHaveABranchWithNoCommit(t *testing.T) {
 	}
 }
 
-// A session on an SSH host registered before plain folders were recorded has
-// its folder classified at launch. Git answers `false`, with status 0, in a
-// folder whose `.git` holds a bare repository (`git clone --bare <url> .git`),
-// below it, and inside a Git directory: none has a work tree, so the session
-// runs in the folder instead of failing to inspect a checkout it lacks.
-func TestALegacySSHSessionInAFolderWithoutAWorkTreeRunsInTheFolder(t *testing.T) {
-	inspected := errors.New("inspected as a checkout")
-	host := &ctlTestExecutor{execute: func(command *core.CommandSpec) (core.CommandOutput, error) {
-		if command.Purpose == inspectRawProjectOverSSHPurpose {
-			return core.CommandOutput{}, inspected
-		}
-		shell := core.NewCommandSpec("sh", []string{"-c", command.Args[len(command.Args)-1]})
-		return core.ProcessExecutor{}.Execute(&shell)
-	}}
-	config := core.DefaultConfig()
-	config.Targets["builder"] = core.TargetTemplateSshBare{SSH: core.SshConnection{Host: "builder", Os: core.SshHostOsPosix}}
-	source := CommittedRepository(t)
-	layout := t.TempDir()
-	store.TestGit(layout, []string{"clone", "-q", "--bare", source, ".git"})
-	requireNoError(t, os.Mkdir(filepath.Join(layout, "sub"), 0o777))
-	store.TestGit(filepath.Join(layout, ".git"), []string{"worktree", "add", "-q", filepath.Join(layout, "linked")})
-	withSubmodule := CommittedRepository(t)
-	store.TestGit(withSubmodule, []string{"-c", "protocol.file.allow=always", "submodule", "add", "-q", source, "module"})
-	for _, test := range []struct {
-		name      string
-		directory string
-		checkout  bool
-	}{
-		{name: "checkout", directory: source, checkout: true},
-		{name: "checkout subdirectory", directory: filepath.Join(source, "nested"), checkout: true},
-		{name: "linked worktree of a bare .git", directory: filepath.Join(layout, "linked"), checkout: true},
-		{name: "submodule", directory: filepath.Join(withSubmodule, "module"), checkout: true},
-		{name: "folder around a bare .git", directory: layout},
-		{name: "below a folder around a bare .git", directory: filepath.Join(layout, "sub")},
-		{name: "inside a bare .git", directory: filepath.Join(layout, ".git")},
-		{name: "inside a checkout's .git", directory: filepath.Join(source, ".git")},
-		{name: "plain folder", directory: t.TempDir()},
-	} {
-		t.Run(test.name, func(t *testing.T) {
-			session := RawSessionOn("builder", test.directory)
-			session.Target = core.TargetLocatorSshHostBare{Host: "builder", DataRoot: "/data"}
-			settings := core.TargetRuntimeSettingsFromTemplate(config.Targets["builder"])
-			settings.Kind = core.LocatorKindName(session.Target)
-			session.TargetRuntime = &settings
-			session.Project = nil
-			controller := worktreeTestsController(config, session)
-			_, planned, err := controller.planManagedRawWorktree(session.ID, host, nil)
-			if test.checkout {
-				if !errors.Is(err, inspected) {
-					t.Errorf("a checkout was not inspected: planned = %t, error = %v", planned, err)
-				}
-				return
-			}
-			if err != nil || planned {
-				t.Errorf("a folder without a work tree: planned = %t, error = %v; want it run in the folder", planned, err)
-			}
-		})
-	}
-}
-
 // rerunUnprivileged runs the test again as a user whom file permissions stop,
 // since they do not stop root. It reports whether it did.
 func rerunUnprivileged(t *testing.T) bool {
@@ -430,6 +447,11 @@ func TestRawConversionPermissionFailureStaysInternal(t *testing.T) {
 func TestDeletingAnSSHWorktreeRespectsBranchesHeldByGitOperations(t *testing.T) {
 	runSSHOnThisComputer(t)
 	checkDeletingAWorktreeRespectsBranchesHeldByGitOperations(t, SSHWorktreeTarget())
+}
+
+func TestManagedWorktreeBranchInUseThroughSymbolicRefsOnSSH(t *testing.T) {
+	runSSHOnThisComputer(t)
+	checkManagedWorktreeBranchInUseThroughSymbolicRefs(t, SSHWorktreeTarget())
 }
 
 func TestTheBranchInUseCheckOnAnSSHHostAgreesWithGitOnWorktreeStates(t *testing.T) {
@@ -516,4 +538,9 @@ func TestTheWorktreeStateScanOnAnSSHHostSkipsWhatGitRemovesAndRefusesWhatItCanno
 			}
 		})
 	}
+}
+
+func TestManagedCloneRelativeOriginOnSSH(t *testing.T) {
+	runSSHOnThisComputer(t)
+	checkManagedCloneRelativeOrigin(t, SSHWorktreeTarget())
 }

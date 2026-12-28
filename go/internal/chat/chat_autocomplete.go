@@ -192,6 +192,9 @@ func (c *ChatState) acceptAutocomplete() bool {
 	case autocompleteKindCommands:
 		if index >= 0 && index < len(c.commandChoices) {
 			value = "/" + c.commandChoices[index].name + " "
+			if c.commandChoices[index].name == "review" && !c.startReview.Offered() {
+				value += "status"
+			}
 			found = true
 		}
 	case autocompleteKindConfigKeys:
@@ -316,7 +319,7 @@ func (c *ChatState) configOptionKeys() [][2]string {
 }
 
 func (c *ChatState) rebuildCommandChoices() {
-	commands := builtinCommandChoices()
+	commands := builtinCommandChoices(c.startReview.Offered())
 	hint := func(text l10n.Text) *commandText {
 		hint := mjolnirCommandText(text)
 		return &hint
@@ -518,10 +521,14 @@ func matchingIndices[T any](values []T, query string, fields func(value *T) (pri
 	return contains
 }
 
-func builtinCommandChoices() []commandChoice {
+func builtinCommandChoices(reviewOffered bool) []commandChoice {
 	value := mjolnirCommandText("value")
 	// `/review status` is typed as it is, so its hint is not translated.
 	status := agentCommandText("status")
+	reviewDescription := l10n.Text("Status")
+	if reviewOffered {
+		reviewDescription = "review committed work now, or report how review is configured"
+	}
 	path := mjolnirCommandText("path")
 	builtins := []struct {
 		name        string
@@ -532,7 +539,7 @@ func builtinCommandChoices() []commandChoice {
 		{"detach", "leave Mjolnir without stopping the worker", nil},
 		{"model", "change the active model, queued while the agent is busy", &value},
 		{"effort", "change the active reasoning effort, queued while the agent is busy", &value},
-		{"review", "review committed work now, or report how review is configured", &status},
+		{"review", reviewDescription, &status},
 		{"attach", "add a file or image to the prompt", &path},
 	}
 	choices := make([]commandChoice, 0, len(builtins))

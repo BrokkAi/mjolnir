@@ -50,6 +50,61 @@ func verdictOf(t *testing.T, capture *wiretypes.RuntimeProjection, id string) wi
 	return *verdict
 }
 
+func TestRetainedMoveDoesNotMaskDestroyRecovery(t *testing.T) {
+	const id = "interrupted"
+	record := runtimeTestSession(id, core.DefaultWorkspaceID, core.SessionStateError)
+	record.Target = core.TargetLocatorLocalBare{WorkerRoot: "/interrupted"}
+	record.SetLastFailure(core.SessionFailureDestruction, "destroy failed")
+	var capture wiretypes.RuntimeProjection
+	capture.Records.Insert(id, record)
+	capture.EnvironmentOwners.Insert(id, id)
+	verdProject(&capture, &wiretypes.RuntimeProjection{}, nil, nil)
+	if !verdictOf(t, &capture, id).PushBranch.Offered() {
+		t.Fatal("an Error session with a live checkout should allow Push without a worker")
+	}
+
+	before := capture
+	capture.Moves.Insert(id, retainedStartupTestMove(&record))
+	verdProject(&capture, &before, nil, nil)
+	if transition := verdictOf(t, &capture, id).Transition; transition == nil || *transition != core.SessionTransitionKindMoving {
+		t.Fatal("the active Move should supply the transition before Destroy")
+	}
+
+	before = capture
+	var committed store.CommittedState
+	committed.RecoveryHolds.Insert(id, core.RecoveryHoldFailedDestroy)
+	verdProject(&capture, &before, &committed, nil)
+	verdict := verdictOf(t, &capture, id)
+	if verdict.Transition != nil || verdict.Working || !verdict.RecoveryHold().DestroyOnly() || verdict.Resume.Offered() || verdict.MoveRetry {
+		t.Errorf("expected only Destroy recovery, got %+v", verdict)
+	}
+	if !verdict.LiveCheckout || verdict.PushBranch != wiretypes.SessionOfferHidden {
+		t.Errorf("retained Move checkout should hide Push, live=%v offer=%v", verdict.LiveCheckout, verdict.PushBranch)
+	}
+	for kind, want := range map[wiretypes.RuntimeLifecycleKind]core.SessionTransitionKind{
+		wiretypes.RuntimeLifecycleKindForceDestroy: core.SessionTransitionKindDestroying,
+		wiretypes.RuntimeLifecycleKindStopSubagent: core.SessionTransitionKindStopping,
+	} {
+		before = capture
+		capture.Metadata.Lifecycles = []wiretypes.RuntimeLifecycleView{{SessionID: id, Kind: kind}}
+		verdProject(&capture, &before, &committed, &committed)
+		verdict = verdictOf(t, &capture, id)
+		if verdict.Transition == nil || *verdict.Transition != want || verdict.PushBranch != wiretypes.SessionOfferTransitioning {
+			t.Errorf("%v should show %v", kind, want)
+		}
+	}
+	if move := capture.Moves.GetShared(id); move == nil || !move.IsActive() {
+		t.Fatal("lost the Move retained for Destroy")
+	}
+	before = capture
+	capture.Metadata.Lifecycles = nil
+	capture.Moves.Remove(id)
+	verdProject(&capture, &before, &committed, &committed)
+	if !verdictOf(t, &capture, id).PushBranch.Offered() {
+		t.Fatal("Destroy recovery alone should not block Push from a remaining checkout")
+	}
+}
+
 func verdInsertRunningSession(capture *wiretypes.RuntimeProjection, id string) {
 	capture.Records.Insert(id, runtimeTestSession(id, "default", core.SessionStateRunning))
 	live := runtimeTestOperational(id)
@@ -1399,4 +1454,91 @@ func TestAFailedSessionsLiveCheckoutVerdictFollowsItsMachine(t *testing.T) {
 			t.Errorf("machine configured %v: live checkout = %v", present, got)
 		}
 	}
+}
+
+func TestReviewOfferTracksEffectiveReviewersAndWorker(t *testing.T) {
+	var capture, before wiretypes.RuntimeProjection
+	verdInsertRunningSession(&capture, "parent")
+	verdInsertManagedChild(&capture)
+	for _, id := range []string{"parent", "child"} {
+		capture.EnvironmentOwners.Insert(id, "parent")
+		live := runtimeTestOperational(id)
+		protocol := core.RelayProtocolVersion
+		live.RelayProtocolVersion = &protocol
+		view := operationalView(id, live)
+		view.Connected = true
+		materialized := core.NewSharedSnapshot(wiretypes.RuntimeMaterializedSession{QueuedPrompts: []core.QueuedPrompt{{Text: "later"}}})
+		view.Materialized = &materialized
+		capture.Sessions.Insert(id, view)
+	}
+	capture.Metadata.Reviews = []wiretypes.RuntimeReviewView{{SessionID: "parent", Phase: core.TurnReviewPhaseCapturingDelta{}, Roots: []string{"other"}}}
+	check := func(want wiretypes.SessionOffer) {
+		t.Helper()
+		verdProject(&capture, &before, nil, nil)
+		before = capture
+		for _, id := range []string{"parent", "child"} {
+			if got := verdictOf(t, &capture, id).StartReview; got != want {
+				t.Errorf("%s review offer = %v, want %v", id, got, want)
+			}
+		}
+	}
+	check(wiretypes.SessionOfferNoReviewers)
+	capture.Metadata.Config.Mut().Review = core.ReviewConfig{Disabled: true, Reviewers: []core.SubagentChoice{{Model: "reviewer"}}}
+	check(wiretypes.SessionOfferReady)
+	if !verdictOf(t, &capture, "parent").ReviewWorking {
+		t.Fatal("expected concurrent review")
+	}
+	var override core.SessionReview = core.SessionReviewPush{Reviewers: &[]core.SubagentChoice{}}
+	capture.Records.GetMut("parent").Review = &override
+	check(wiretypes.SessionOfferNoReviewers)
+	capture.Records.GetMut("parent").Review = nil
+	capture.Metadata.Config.Mut().Review = core.ReviewConfigLegacyDefault()
+	check(wiretypes.SessionOfferReady)
+	capture.Records.GetMut("parent").State = core.SessionStateParked
+	capture.Sessions.Remove("parent")
+	capture.Sessions.GetMut("child").Connected = false
+	verdProject(&capture, &before, nil, nil)
+	if !verdictOf(t, &capture, "parent").StartReview.Offered() || verdictOf(t, &capture, "child").StartReview.Offered() {
+		t.Fatal("only the parked primary can wake for review")
+	}
+}
+
+func TestReviewOfferTracksBorrowerOwnerAvailability(t *testing.T) {
+	var capture, before wiretypes.RuntimeProjection
+	parent := runtimeTestSession("parent", "default", core.SessionStateRunning)
+	parent.Target = core.TargetLocatorLocalBare{WorkerRoot: "/parent"}
+	capture.Records.Insert("parent", parent)
+	capture.EnvironmentOwners.Insert("parent", "parent")
+	verdInsertManagedChild(&capture)
+	capture.Records.GetMut("child").Target = parent.Target
+	live := runtimeTestOperational("child")
+	protocol := core.RelayProtocolVersion
+	live.RelayProtocolVersion = &protocol
+	view := operationalView("child", live)
+	view.Connected = true
+	capture.Sessions.Insert("child", view)
+	capture.Metadata.Config.Mut().Review = core.ReviewConfig{Reviewers: []core.SubagentChoice{{Model: "reviewer"}}}
+
+	check := func(want, push wiretypes.SessionOffer) {
+		t.Helper()
+		projectActivity(&capture, &before, nil, nil)
+		before = capture
+		verdict := verdictOf(t, &capture, "child")
+		if verdict.PushBranch != push {
+			t.Errorf("child push offer = %v, want %v", verdict.PushBranch, push)
+		}
+		if got := verdict.StartReview; got != want {
+			t.Errorf("child review offer = %v, want %v", got, want)
+		}
+	}
+	check(wiretypes.SessionOfferHidden, wiretypes.SessionOfferNoLiveCheckout)
+	capture.EnvironmentOwners.Insert("child", "parent")
+	check(wiretypes.SessionOfferReady, wiretypes.SessionOfferReady)
+	capture.Records.Remove("parent")
+	check(wiretypes.SessionOfferHidden, wiretypes.SessionOfferNoLiveCheckout)
+	capture.Records.Insert("parent", parent)
+	check(wiretypes.SessionOfferReady, wiretypes.SessionOfferReady)
+	var off core.SessionReview = core.SessionReviewOff{}
+	capture.Records.GetMut("parent").Review = &off
+	check(wiretypes.SessionOfferReady, wiretypes.SessionOfferReady)
 }

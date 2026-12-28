@@ -91,6 +91,9 @@ func RelayCommandPromptBlocksForCommand(command RelayCommand, commandID string) 
 	if !ok {
 		return nil, false
 	}
+	if p, ok := command.(RelayCommandPrompt); ok && p.PreparedRestart {
+		return prompt, true
+	}
 	if IsRestartContinuation(commandID) && !PromptIsSlashCommand(prompt) {
 		return []acpschema.ContentBlock{relayTextBlock(RestartRecoveryNote)}, true
 	}
@@ -1250,6 +1253,15 @@ func (s *RelayOperationalState) RetainedEventOrdinal() uint64 {
 	return retainedEventOrdinal(protocol, s.AcknowledgedThrough, s.RecoveryFloorOrdinal)
 }
 
+// ReviewProtocol reports whether the worker can capture committed changes.
+func (s *RelayOperationalState) ReviewProtocol() (uint32, bool) {
+	if s.RelayProtocolVersion == nil {
+		return 0, false
+	}
+	version := *s.RelayProtocolVersion
+	return version, version >= RelayPushReviewProtocol
+}
+
 func (s *RelayOperationalState) SupportsLastReplyItem() bool {
 	return s.RelayProtocolVersion != nil && *s.RelayProtocolVersion >= RelayLastReplyIDProtocol
 }
@@ -1947,6 +1959,9 @@ func (s *RelayDispatchState) UnmarshalJSON(data []byte) error {
 type RelayDispatchRecord struct {
 	Command RelayCommand       `json:"command"`
 	State   RelayDispatchState `json:"state"`
+	// The wire target of the claim, independent of later catalogue changes.
+	// Command retains the original spelling for duplicate detection.
+	EnteringPlan bool `json:"entering_plan,omitempty"`
 }
 
 // PromptMayHaveReachedAgent reports whether this prompt may already have
@@ -1956,7 +1971,7 @@ func (r *RelayDispatchRecord) PromptMayHaveReachedAgent() bool {
 	return prompt && r.State != RelayDispatchStateQueued && r.State != RelayDispatchStatePending
 }
 
-// UnmarshalJSON requires both fields, as serde does, and decodes Command
+// UnmarshalJSON requires command and state and decodes Command
 // through its variant table.
 func (r *RelayDispatchRecord) UnmarshalJSON(data []byte) error {
 	if err := relayRequireKeys(data, reflect.TypeFor[RelayDispatchRecord](), "command", "state"); err != nil {
@@ -2969,6 +2984,8 @@ func (v RelayCommandClearContext) MarshalJSONTo(enc *jsontext.Encoder) error {
 
 type RelayCommandPrompt struct {
 	Prompt []acpschema.ContentBlock `json:"prompt"`
+	// PreparedRestart carries the complete recovery input, including the note.
+	PreparedRestart bool `json:"prepared_restart,omitempty"`
 }
 
 func (RelayCommandPrompt) isRelayCommand() {}

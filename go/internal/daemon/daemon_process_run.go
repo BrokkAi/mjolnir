@@ -166,14 +166,11 @@ func RunDaemonProcess(ctx context.Context, launchID *string, logFile *string) er
 	}
 	// Checked before the store is locked so a bad value fails fast and leaves
 	// no daemon state behind.
-	ownerPID, hasOwner, err := ownerPIDToWatch()
+	owner, stopWatching, err := core.ContextUntilFixtureOwnerExits(nil)
 	if err != nil {
 		return err
 	}
-	var owner *uint32
-	if hasOwner {
-		owner = &ownerPID
-	}
+	defer stopWatching()
 	cancellation := newCancellationToken(targets.CoordinatorInstall(nil, nil).Token())
 	opening := time.Now()
 	layout := core.CurrentDataLayout()
@@ -331,7 +328,7 @@ func RunDaemonProcess(ctx context.Context, launchID *string, logFile *string) er
 	maintainDaemonLaunchSidecar(sidecar, launchID, logFile)
 	logStartupPhase("open the store", opening)
 	var epilogue epilogueClock
-	outcome := async.Result[struct{}]{Err: runDaemonRuntime(ctx, &epilogue, owner, cancellation, launchID, cfg, configErr, recoveryErr, startupWork)}
+	outcome := async.Result[struct{}]{Err: runDaemonRuntime(ctx, &epilogue, owner.Done(), cancellation, launchID, cfg, configErr, recoveryErr, startupWork)}
 	cancelToken(cancellation)
 	if epilogue.began.IsZero() {
 		// Initialization failed before the runtime-owned epilogue existed.
@@ -425,7 +422,7 @@ type startupOwnership struct {
 	moveCloses     map[string]struct{}
 }
 
-func runDaemonRuntime(ctx context.Context, epilogue *epilogueClock, ownerPID *uint32, cancellation context.Context, launchID *string, config core.Config, configErr, recoveryErr error, startupWork *core.UpgradeWork) error {
+func runDaemonRuntime(ctx context.Context, epilogue *epilogueClock, ownerExited <-chan struct{}, cancellation context.Context, launchID *string, config core.Config, configErr, recoveryErr error, startupWork *core.UpgradeWork) error {
 	if configErr != nil {
 		return configErr
 	}
@@ -486,9 +483,13 @@ func runDaemonRuntime(ctx context.Context, epilogue *epilogueClock, ownerPID *ui
 	loading := time.Now()
 	type loadedSessions struct {
 		controller controller.Controller
-		retiredIDs map[string]struct{}
+		skipReplay map[string]struct{}
 	}
 	loadedState, err := blockingTask(ctx, "prepare persisted daemon sessions", func() (loadedSessions, error) {
+		skipReplay, err := prepareFailedDestroys()
+		if err != nil {
+			return loadedSessions{}, err
+		}
 		state, err := store.LoadState()
 		if err != nil {
 			return loadedSessions{}, err
@@ -512,16 +513,15 @@ func runDaemonRuntime(ctx context.Context, epilogue *epilogueClock, ownerPID *ui
 			slog.Warn("retired-harness sessions still own environments; run `mj doctor` for details or `mj destroy --session <id>` to remove one",
 				"count", len(outstanding), "sessions", strings.Join(outstanding, ", "))
 		}
-		retiredIDs := map[string]struct{}{}
 		for index := range retired {
-			retiredIDs[retired[index].SessionID] = struct{}{}
+			skipReplay[retired[index].SessionID] = struct{}{}
 		}
-		return loadedSessions{controller: loaded, retiredIDs: retiredIDs}, nil
+		return loadedSessions{controller: loaded, skipReplay: skipReplay}, nil
 	})
 	if err != nil {
 		return err
 	}
-	loaded, retiredIDs := loadedState.controller, loadedState.retiredIDs
+	loaded, skipReplay := loadedState.controller, loadedState.skipReplay
 	startupConfig := core.DeepClone(loaded.Config)
 	if _, err := core.SpawnBlockingIn(ctx, func() struct{} {
 		syncRoleAssignments(&startupConfig)
@@ -816,8 +816,8 @@ func runDaemonRuntime(ctx context.Context, epilogue *epilogueClock, ownerPID *ui
 			return startupOwnership{}, err
 		}
 		moveOperations := slices.DeleteFunc(recovery.operations, func(operation core.MoveOperation) bool {
-			_, retired := retiredIDs[operation.Selection.SessionID]
-			return retired
+			_, skip := skipReplay[operation.Selection.SessionID]
+			return skip
 		})
 		moves := len(moveOperations)
 		moveSessions := map[string]struct{}{}
@@ -827,7 +827,7 @@ func runDaemonRuntime(ctx context.Context, epilogue *epilogueClock, ownerPID *ui
 		// Prune stale grants before admitting recovered Moves; reconciliation
 		// runs under the daemon lifetime, including idle shutdown.
 		controller.SpawnEC2GrantReconcileBackground(cancellation, map[string]struct{}{})
-		moveOwners, err := state.recoverMoves(ctx, moveOperations, recovery.closes, retiredIDs)
+		moveOwners, err := state.recoverMoves(ctx, moveOperations, recovery.closes, skipReplay)
 		if err != nil {
 			return startupOwnership{}, err
 		}
@@ -836,17 +836,10 @@ func runDaemonRuntime(ctx context.Context, epilogue *epilogueClock, ownerPID *ui
 		if err != nil {
 			return startupOwnership{}, err
 		}
-		restartIntents = slices.DeleteFunc(restartIntents, func(intent store.SessionRestartIntent) bool {
-			_, retired := retiredIDs[intent.SessionID]
-			return retired
-		})
-		// Keep held upgrades here too. Suspend recovery refuses to run over a committed upgrade.
+		restartIntents, destroys := state.partitionRestarts(startupActive, restartIntents, skipReplay)
+		maps.Copy(lifecycleOwned, skipReplay)
 		for index := range restartIntents {
 			lifecycleOwned[restartIntents[index].SessionID] = struct{}{}
-		}
-		restartIntents, destroys, err := state.partitionRestarts(ctx, startupActive, restartIntents)
-		if err != nil {
-			return startupOwnership{}, err
 		}
 		restarts := len(restartIntents)
 		restarted, err := state.recoverRestarts(ctx, restartIntents)
@@ -859,8 +852,8 @@ func runDaemonRuntime(ctx context.Context, epilogue *epilogueClock, ownerPID *ui
 			return startupOwnership{}, err
 		}
 		createIntents = slices.DeleteFunc(createIntents, func(intent store.SessionCreateIntent) bool {
-			_, retired := retiredIDs[intent.SessionID]
-			return retired
+			_, skip := skipReplay[intent.SessionID]
+			return skip
 		})
 		creates := len(createIntents)
 		created, err := state.recoverCreates(ctx, cancellation, createIntents)
@@ -1127,8 +1120,6 @@ func runDaemonRuntime(ctx context.Context, epilogue *epilogueClock, ownerPID *ui
 	_, exitWhenIdle := core.EnvOverrideOS("DAEMON_EXIT_WHEN_IDLE")
 	idleTick, stopIdleTick := startInterval(100 * time.Millisecond)
 	defer stopIdleTick()
-	ownerTick, stopOwnerTick := startInterval(500 * time.Millisecond)
-	defer stopOwnerTick()
 	recoveryTick, stopRecoveryTick := startInterval(250 * time.Millisecond)
 	defer stopRecoveryTick()
 	backgroundPolicyTick, stopBackgroundPolicyTick := startInterval(time.Second)
@@ -1200,19 +1191,8 @@ func runDaemonRuntime(ctx context.Context, epilogue *epilogueClock, ownerPID *ui
 		}
 		id := sessionID
 		interruptedCloseTasks = append(interruptedCloseTasks, core.Spawn(func() struct{} {
-			defer upgradeWork.Release()
-			recoverCtx, stopRecovering := context.WithCancel(ctx)
-			defer stopRecovering()
-			defer context.AfterFunc(recoveryShutdown, stopRecovering)()
-			var recovered error
-			if deferred {
-				recovered = afterStartupWindowsCleanupRecovery(recoverCtx, recoveryShutdown, func(ctx context.Context) error { return recoveryState.recoverDestruction(ctx, id, nil) })
-			} else {
-				recovered = recoveryState.recoverDestruction(recoverCtx, id, upgradeWork)
-			}
-			if recovered != nil && ((recoveryShutdown.Err() != nil && recoverCtx.Err() != nil) ||
-				(deferred && errors.Is(recovered, context.Canceled))) {
-				// A handoff leaves the durable operation for its successor.
+			report, recovered := recoveryState.recoverInterruptedDestroy(ctx, recoveryShutdown, id, deferred, upgradeWork)
+			if !report {
 				return struct{}{}
 			}
 			update := LifecycleUpdate{SessionID: id, DeferredCleanup: false}
@@ -1452,10 +1432,6 @@ func runDaemonRuntime(ctx context.Context, epilogue *epilogueClock, ownerPID *ui
 			if exitWhenIdle && state.everAttached.Load() {
 				idle = idleTick
 			}
-			var owner <-chan struct{}
-			if ownerPID != nil {
-				owner = ownerTick
-			}
 			select {
 			case <-cancellation.Done():
 				return nil
@@ -1491,12 +1467,8 @@ func runDaemonRuntime(ctx context.Context, epilogue *epilogueClock, ownerPID *ui
 				if empty {
 					return nil
 				}
-			case <-owner:
-				progress.phase(servingPhaseOwnerCheck)
-				if !client.ProcessIsAlive(*ownerPID) {
-					slog.Info("daemon owner process exited; shutting down", "owner_pid", *ownerPID)
-					return nil
-				}
+			case <-ownerExited:
+				return nil
 			case <-recoveryTick:
 				progress.phase(servingPhaseRecovery)
 				publishBackgroundResults(state, func(yield func(WorkerUpgradeResult) bool) {
@@ -1759,44 +1731,55 @@ func runDaemonRuntime(ctx context.Context, epilogue *epilogueClock, ownerPID *ui
 	return outcome.Err
 }
 
-// recoverInterruptedSuspend resumes an interrupted suspend found at startup.
-// It answers false when the durable Closing record is left for the next
-// daemon or recovery finds no pending close, and otherwise the outcome to report.
-//
-// A handoff refusal made no mutation. The gate decides what follows: once it
-// closes, the next daemon recovers the record; if the drain lapses, this
-// daemon still serves and tries again. Each refusal comes from a drain, so
-// every further attempt follows a drain that began and ended.
 func (r *RuntimeState) recoverInterruptedSuspend(ctx, shutdown context.Context, sessionID string, deferred bool, startupHold *core.UpgradeWork) (bool, error) {
+	var skipped bool
+	report, err := runStartupRecovery(ctx, shutdown, deferred, startupHold, func(ctx context.Context, hold *core.UpgradeWork) error {
+		var err error
+		skipped, err = r.recoverSuspension(ctx, sessionID, hold)
+		return err
+	})
+	if skipped {
+		slog.Debug("startup recovery found no pending close", "session_id", sessionID)
+	}
+	return report && !skipped, err
+}
+
+func (r *RuntimeState) recoverInterruptedDestroy(ctx, shutdown context.Context, sessionID string, deferred bool, startupHold *core.UpgradeWork) (bool, error) {
+	var skipped bool
+	report, err := runStartupRecovery(ctx, shutdown, deferred, startupHold, func(ctx context.Context, hold *core.UpgradeWork) error {
+		var err error
+		skipped, err = r.recoverDestruction(ctx, sessionID, hold)
+		return err
+	})
+	return report && !skipped, err
+}
+
+// runStartupRecovery reports only the final outcome. A handoff refusal made
+// no mutation. If the drain lapses this daemon still owns the durable work.
+// Gate closure or shutdown leaves it for the next daemon without a report.
+func runStartupRecovery(ctx, shutdown context.Context, deferred bool, startupHold *core.UpgradeWork, attempt func(context.Context, *core.UpgradeWork) error) (bool, error) {
 	defer startupHold.Release()
-	recoverCtx, stopRecovering := context.WithCancel(ctx)
-	defer stopRecovering()
-	defer context.AfterFunc(shutdown, stopRecovering)()
-	// A deferred recovery holds no startup admission, so it starts once
-	// startup recovery has ended. Its Windows preparation stops on a drain
-	// itself (prepareBeforeAdmission) and answers with the refusal.
-	if deferred && core.UpgradeWaitForStartupRecovery(recoverCtx) != nil {
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	defer context.AfterFunc(shutdown, cancel)()
+	if deferred && core.UpgradeWaitForStartupRecovery(ctx) != nil {
 		return false, nil
 	}
-	for {
-		skipped, recovered := r.recoverSuspension(recoverCtx, sessionID, startupHold)
-		if skipped {
-			slog.Debug("startup recovery found no pending close", "session_id", sessionID)
+	for ctx.Err() == nil && shutdown.Err() == nil {
+		err := attempt(ctx, startupHold)
+		if err != nil && (ctx.Err() != nil || shutdown.Err() != nil) {
 			return false, nil
 		}
-		if recovered != nil && shutdown.Err() != nil && recoverCtx.Err() != nil {
-			return false, nil
+		if !isUpgradeHandoffRefusal(err) {
+			return true, err
 		}
-		if !isUpgradeHandoffRefusal(recovered) {
-			return true, recovered
-		}
-		// The handoff waits for every admission, so none may be held while
-		// this waits for it. A later attempt registers its own.
+		// A handoff waits for every startup hold. The next attempt takes
+		// its own lifecycle admission, as it does after deferred startup.
 		startupHold.Release()
 		startupHold = nil
-		slog.Debug("startup recovery of an interrupted close waits for a daemon upgrade handoff", "session_id", sessionID)
-		if !core.UpgradeGate().WaitAfterDraining(recoverCtx) || recoverCtx.Err() != nil {
-			return false, nil
+		if !core.UpgradeGate().WaitAfterDraining(ctx) {
+			break
 		}
 	}
+	return false, nil
 }

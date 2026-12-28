@@ -21,7 +21,11 @@ const interruptedRemovalResumeChild = "MJ_TEST_INTERRUPTED_REMOVAL_RESUME_CHILD"
 const fakeInterruptedPodman = `#!/bin/sh
 echo "$*" >>"$FAKE_STATE/log"
 case "$1 $2" in
-    'container ls') [ ! -f "$FAKE_STATE/removing" ] || echo "0123456789ab $(cat "$FAKE_STATE/removing")|removing" ;;
+    'container ls')
+        if [ ! -f "$FAKE_STATE/removing" ]; then echo '[]'
+        elif [ "$6" = json ]; then
+            printf '[{"ID":"` + fixtureEngineID + `","Names":["%s"],"Labels":{"dev.mj.managed":"true","dev.mj.session":"` + failedSessionID + `"},"State":"removing"}]' "$(cat "$FAKE_STATE/removing")"
+        else echo "` + fixtureEngineID + ` $(cat "$FAKE_STATE/removing")|removing"; fi ;;
     'container inspect') echo 'Error: layer not known' >&2; exit 125 ;;
     'volume inspect') printf 'true|0123456789abcdef0123456789abcdef' ;;
     'rm --force') rm -f "$FAKE_STATE/removing" ;;

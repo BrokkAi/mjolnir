@@ -27,6 +27,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
+	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 	"github.com/BrokkAi/mjolnir/go/internal/workerstaging"
 )
 
@@ -386,6 +387,8 @@ type stoppedExports struct {
 	record core.SessionRecord
 }
 
+func (stoppedExports) CheckPushLifecycle(string) error { return nil }
+
 func (stoppedExports) ObserveFailedCheckoutRead(context.Context, string) bool { return false }
 
 func (stoppedExports) GithubConfig() (core.GithubConfig, error) {
@@ -412,8 +415,8 @@ func fakeCheckoutRecord(record core.SessionRecord, found bool) (core.SessionReco
 }
 
 // The default `checkpoint_for_export`: the record as it is, with no archive.
-func (s stoppedExports) CheckpointForExport(_ context.Context, record core.SessionRecord) (core.SessionRecord, *checkpoint.TransientArchive, error) {
-	return record, nil, nil
+func (s stoppedExports) CheckpointForExport(context.Context, string) (controller.ExportSource, error) {
+	return controller.ExportSourceStoredCopy{Checkpoint: controller.ExportCheckpoint{Record: s.record}}, nil
 }
 
 // A stopped session whose cleanup is deferred keeps its locator. Its work is
@@ -610,4 +613,35 @@ func TestPagedListingRetriesOlderWorkerUsageError(t *testing.T) {
 	if fetched.Kind != checkpoint.FetchedKindListing || stager.staged.Load() != 1 {
 		t.Fatalf("kind %s, staged %d", fetched.Kind, stager.staged.Load())
 	}
+}
+
+func TestPushBranchOffer(t *testing.T) {
+	var runtime wiretypes.RuntimeProjection
+	const id = "session"
+	runtime.Records.Insert(id, runtimeTestSession(id, "default", core.SessionStateRunning))
+	runtime.EnvironmentOwners.Insert(id, id)
+	operational := core.NewSharedSnapshot(core.RelayOperationalState{})
+	view := &wiretypes.RuntimeSessionView{Operational: &operational}
+	tail := &wiretypes.SessionTail{}
+	check := func(live bool, view *wiretypes.RuntimeSessionView, want wiretypes.SessionOffer) {
+		t.Helper()
+		runtime.Transcripts.Insert(id, *tail)
+		if view == nil {
+			runtime.Sessions.Remove(id)
+		} else {
+			runtime.Sessions.Insert(id, *view)
+		}
+		if got := pushBranchOffer(&runtime, id, live, wiretypes.SessionOfferReady); got != want {
+			t.Fatalf("push branch offer = %v, want %v", got, want)
+		}
+	}
+	tail.Header.Execution = core.MaterializedExecutionStateRunning{}
+	check(false, view, wiretypes.SessionOfferNoLiveCheckout)
+	check(true, nil, wiretypes.SessionOfferReady)
+	check(true, &wiretypes.RuntimeSessionView{}, wiretypes.SessionOfferReady)
+	check(true, view, wiretypes.SessionOfferActive)
+	tail.Header.Execution = core.MaterializedExecutionStateIdle{}
+	check(true, view, wiretypes.SessionOfferReady)
+	tail.Header.ActiveTurn = &core.MaterializedTurn{}
+	check(true, view, wiretypes.SessionOfferActive)
 }

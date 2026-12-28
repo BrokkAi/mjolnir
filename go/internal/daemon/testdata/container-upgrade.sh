@@ -16,6 +16,22 @@ image_check() {
     for script; do case "$script" in PATH=*) path=${script#PATH=} ;; esac; done
     PATH="$path" /bin/sh -c "$(printf '%s' "$script" | sed "s|/opt/mjolnir|$MJ_TEST_REMOTE/image|g")"
 }
+# Recovery verifies the listed ID and ownership again after start.
+runtime_id=$(printf '%064d' 1)
+case "$*" in
+    "container ls "*"--format json"|"container inspect $runtime_id")
+        status=running
+        if [ -f killed ] && [ ! -f replaced ]; then status=exited; fi
+        labels='{"dev.mj.managed":"true","dev.mj.session":"'"$MJ_TEST_ID"'"}'
+        if [ "$1 $2" = "container ls" ]; then
+            if [ -f removed ]; then echo '[]'; exit; fi
+            printf '[{"ID":"%s","Names":["%s"],"State":"%s","Labels":%s}]\n' "$runtime_id" "$MJ_TEST_NAME" "$status" "$labels"
+        else
+            if [ -f removed ]; then exit 125; fi
+            printf '[{"Id":"%s","Name":"%s","Config":{"Labels":%s},"State":{"Status":"%s"}}]\n' "$runtime_id" "$MJ_TEST_NAME" "$labels" "$status"
+        fi
+        exit ;;
+esac
 # A parked session's container has no worker until a start launches one. Unlike
 # the other modes, a launch here succeeds and the test's relay then answers.
 case "$MJ_TEST_MODE $*" in

@@ -50,9 +50,8 @@ const (
 )
 
 // WizardControl is a stable control identity shared by the new-session and
-// resume wizards. Every control is a constant except RecentProject(index),
-// which [WizardControlRecentProject] builds and
-// [WizardControl.RecentProjectIndex] reads back.
+// resume wizards. Recent projects and Move exclusions use indexed IDs
+// (WizardControlRecentProject and skipKeepControl).
 type WizardControl int
 
 const (

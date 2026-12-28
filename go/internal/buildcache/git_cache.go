@@ -16,6 +16,7 @@ import (
 
 	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
 )
 
@@ -173,7 +174,7 @@ func Prepare(target *core.TargetsTargetTemplate, sessionID string, bundle *core.
 					"Cannot mount the host-only Git sources %s. Move the attached directory that overlaps %s.",
 					requiredSources, cacheContainerRoot)
 			}
-			executor.NotifyNotice("Clone cache disabled because an attached directory overlaps /run/hel/git-cache.")
+			executor.NotifyNotice(l10n.Msg("Clone cache disabled because an attached directory overlaps /run/hel/git-cache."))
 			return nil, nil
 		}
 	}
@@ -187,7 +188,7 @@ func Prepare(target *core.TargetsTargetTemplate, sessionID string, bundle *core.
 				"Cannot prepare host-only Git sources %s on the container host. Make sure Git is available and the host has an absolute home directory.",
 				requiredSources).Wrap(err)
 		}
-		executor.NotifyNotice(fmt.Sprintf("Clone cache unavailable on the container host: %s; using direct clones.", alternate(err)))
+		executor.NotifyNotice(l10n.Msg("Clone cache unavailable on the container host: %s; using direct clones.", alternate(err)))
 		return nil, nil
 	}
 	sessionRoot := location.join(cacheRoot, "sessions", sessionID)
@@ -227,30 +228,33 @@ func Prepare(target *core.TargetsTargetTemplate, sessionID string, bundle *core.
 	running.Wait()
 
 	references := map[string]string{}
-	var failures []error
+	var failure error
+	var additional []l10n.Message
 	for _, result := range results {
 		switch {
 		case result.err == nil:
 			references[result.name] = result.reference
 		case result.required:
-			failures = append(failures, core.RefusalPreconditionf(
+			words := l10n.Msg(
 				"Cannot prepare %s on the container host. Verify that the host can fetch the source with Git and write its cache. For a pinned checkout, verify that the requested commits are available from the source.",
-				core.DisplayURL(result.source)).Wrap(result.err))
+				core.DisplayURL(result.source))
+			if failure == nil {
+				failure = core.RefusalPreconditionMsg(words).Wrap(result.err)
+			} else {
+				additional = append(additional, l10n.Msg("%s: %s", words, alternate(result.err)))
+			}
 		default:
-			executor.NotifyNotice(fmt.Sprintf("Clone cache preparation failed: %s; using a direct checkout for that repository.", alternate(result.err)))
+			executor.NotifyNotice(l10n.Msg("Clone cache preparation failed: %s; using a direct checkout for that repository.", alternate(result.err)))
 		}
 	}
-	if len(failures) > 0 || len(references) == 0 {
+	if failure != nil || len(references) == 0 {
 		if err := cleanupSessionRoot(location, sessionRoot, executor); err != nil {
-			executor.NotifyNotice(fmt.Sprintf("Could not remove the failed Git checkout snapshot: %s", alternate(err)))
+			executor.NotifyNotice(l10n.Msg("Could not remove the failed Git checkout snapshot: %s", alternate(err)))
 		}
-		if len(failures) > 0 {
-			for _, additional := range failures[1:] {
-				executor.NotifyNotice(alternate(additional))
-			}
-			return nil, failures[0]
+		for _, notice := range additional {
+			executor.NotifyNotice(notice)
 		}
-		return nil, nil
+		return nil, failure
 	}
 	for index := range bundle.Repositories {
 		repository := &bundle.Repositories[index]

@@ -1031,3 +1031,32 @@ func TestLegacyQueuedModeAdoptedBehindSavedQueue(t *testing.T) {
 		})
 	}
 }
+
+func TestLiveSyncFieldsCapturesSteeringHoldWithQueuedPrompt(t *testing.T) {
+	relay := holdConfigured(t, t.TempDir())
+	submitRelay(relay, "active-command", prompt("first"))
+	rtMust(relay.ClaimPendingCommands(true))
+	submitRelay(relay, "queued-command", prompt("next"))
+	check := func(want *core.CanonicalUncertainSteering) {
+		t.Helper()
+		fields := rtMust(relay.liveSyncFields())
+		rtEqual(t, fields.Steering, &core.SyncSteeringState{Uncertain: want})
+		if fields.QueuedPrompts == nil || len(*fields.QueuedPrompts) != 1 || (*fields.QueuedPrompts)[0].CommandID != "queued-command" {
+			t.Fatalf("expected queued prompt at ordinal %d, got %#v", fields.Ordinal, fields.QueuedPrompts)
+		}
+	}
+	check(nil)
+	submitRelay(relay, "steer-command", core.RelayCommandSteer{ActivePromptID: "active-command", QueuedPromptID: "queued-command"})
+	rtMust(relay.ClaimPendingCommands(true))
+	check(&core.CanonicalUncertainSteering{CommandID: "steer-command", ActivePromptID: "active-command", QueuedPromptID: "queued-command"})
+	rtMust(relay.RecordCommandInterrupted("steer-command", core.OutcomeReasonRuntimeFailure, "connection lost"))
+	rtMust(relay.RecordCommandInterrupted("active-command", core.OutcomeReasonRuntimeFailure, "harness stopped"))
+
+	check(&core.CanonicalUncertainSteering{CommandID: "steer-command", ActivePromptID: "active-command", QueuedPromptID: "queued-command", Message: relay.snapshot.Steering.Message})
+	submitRelay(relay, "resolve-command", core.RelayCommandResolveSteering{SteeringID: "steer-command"})
+	resolved := rtMust(relay.liveSyncFields())
+	rtEqual(t, resolved.Steering, &core.SyncSteeringState{})
+	if resolved.ActivePromptID == nil || *resolved.ActivePromptID != "queued-command" {
+		t.Fatalf("resolved prompt not active: %v", resolved.ActivePromptID)
+	}
+}

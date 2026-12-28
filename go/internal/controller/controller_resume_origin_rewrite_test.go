@@ -46,10 +46,21 @@ func newRewriteWorld(t *testing.T, global bool, shape originShape) *rewriteWorld
 	base := t.TempDir()
 	world := &rewriteWorld{alias: filepath.Join(base, "alias.git"), real: filepath.Join(base, "real.git"), scratch: filepath.Join(base, "scratch")}
 	shorthand := strings.TrimSuffix(world.real, ".git")
+	world.project = CommittedRepository(t)
 	var destination string
 	switch shape {
+	case ruleToHomeRepository:
+		t.Setenv("HOME", base)
+		t.Setenv("USERPROFILE", base)
+		world.alias = "~/alias.git"
+		world.real = filepath.Join(base, "mirror.git")
+		destination = "~/mirror.git"
 	case ruleToRepository:
 		destination = world.real
+	case ruleToRelativeRepository:
+		relative, err := filepath.Rel(world.project, world.real)
+		requireNoError(t, err)
+		destination = filepath.ToSlash(relative)
 	case originShorthand:
 		world.alias = shorthand
 	case originShorthandFileURL:
@@ -57,7 +68,6 @@ func newRewriteWorld(t *testing.T, global bool, shape originShape) *rewriteWorld
 	case ruleToShorthand:
 		destination = shorthand
 	}
-	world.project = CommittedRepository(t)
 	store.TestGit(world.project, []string{"remote", "add", "origin", world.alias})
 	if destination != "" {
 		scope := "--local"
@@ -74,7 +84,9 @@ func newRewriteWorld(t *testing.T, global bool, shape originShape) *rewriteWorld
 	store.TestGit(world.scratch, []string{"-c", "user.name=Tests", "-c", "user.email=tests@example.invalid", "commit", "--allow-empty", "-m", "upstream"})
 	world.upstream = store.TestGit(world.scratch, []string{"rev-parse", "HEAD"})
 	world.publishUpstream(t, world.real)
-	store.TestGit(clone, []string{"fetch", "-q", "origin"})
+	if out := worktreeTestsCapture(t, clone, "fetch", "-q", "origin"); !out.Status.Success() {
+		t.Fatalf("fetch origin: %s", out.Stderr)
+	}
 	store.TestGit(clone, []string{"reset", "-q", "--hard", world.upstream})
 	store.TestGit(clone, []string{"-c", "user.name=Tests", "-c", "user.email=tests@example.invalid", "commit", "--allow-empty", "-m", "work"})
 	return world
@@ -86,6 +98,9 @@ type originShape int
 const (
 	// A rule sends the origin, `alias`, to `real`.
 	ruleToRepository originShape = iota
+	ruleToHomeRepository
+	// The project names the same repository relative to its own checkout.
+	ruleToRelativeRepository
 	// A rule sends `alias` to `real` without its .git suffix, which Git's
 	// local transport adds.
 	ruleToShorthand
@@ -142,13 +157,13 @@ func (w *rewriteWorld) sendOriginTo(t *testing.T, replacement string) {
 }
 
 // capture snapshots the session clone into a mirror the preflight reads.
-func (w *rewriteWorld) capture(t *testing.T) (checkpoint.WorkspaceSnapshot, string, checkpoint.Manifest) {
+func (w *rewriteWorld) capture(t *testing.T, wantOrigin string) (checkpoint.WorkspaceSnapshot, string, checkpoint.Manifest) {
 	t.Helper()
 	mirror := t.TempDir()
 	snapshot, err := checkpoint.CaptureLiveWorkspaceSnapshot(checkpoint.SystemGit{}, w.worktree.WorktreeRoot, filepath.Join(mirror, "pack"), nil, nil)
 	requireNoError(t, err)
-	if snapshot.Metadata.OriginURL == nil || *snapshot.Metadata.OriginURL != w.alias {
-		t.Fatalf("recorded origin = %v, want %s", snapshot.Metadata.OriginURL, w.alias)
+	if snapshot.Metadata.OriginURL == nil || *snapshot.Metadata.OriginURL != wantOrigin {
+		t.Fatalf("recorded origin = %v, want %s", snapshot.Metadata.OriginURL, wantOrigin)
 	}
 	if !slices.Contains(snapshot.Metadata.Prerequisites, w.upstream) {
 		t.Fatalf("prerequisites = %v, want %s among them", snapshot.Metadata.Prerequisites, w.upstream)
@@ -187,6 +202,12 @@ func (w *rewriteWorld) capture(t *testing.T) (checkpoint.WorkspaceSnapshot, stri
 // preflight that accepts must be followed by a restore that succeeds.
 func TestLocalOriginPreflightAgreesWithTheRestoreItGuards(t *testing.T) {
 	type world = rewriteWorld
+	// Leave the base in the origin's object store but outside its advertised refs.
+	rewindUnderProtocolV0 := func(t *testing.T, w *world) {
+		store.TestGit(w.project, []string{"config", "--global", "protocol.version", "0"})
+		w.worktree.SourceRepository = filepath.Join(t.TempDir(), "gone")
+		store.TestGit(w.real, []string{"update-ref", "refs/heads/master", "master^", w.upstream})
+	}
 	cases := []struct {
 		name string
 		// global puts the rule in the user's configuration.
@@ -195,7 +216,8 @@ func TestLocalOriginPreflightAgreesWithTheRestoreItGuards(t *testing.T) {
 		shape originShape
 		// trace turns on Git's performance trace, which Git writes to
 		// stderr after a fatal message too.
-		trace bool
+		trace             bool
+		relativeAtCapture bool
 		// arrange changes the world after capture and before both checks.
 		arrange       func(t *testing.T, w *world)
 		wantPreflight bool
@@ -210,6 +232,46 @@ func TestLocalOriginPreflightAgreesWithTheRestoreItGuards(t *testing.T) {
 		// secret is text no preflight command or refusal may hold.
 		secret string
 	}{
+		{
+			name:          "project rule to a relative path at clone creation",
+			shape:         ruleToRelativeRepository,
+			arrange:       func(*testing.T, *world) {},
+			wantPreflight: true,
+			wantRestore:   true,
+		},
+		{
+			name: "project origin repointed after capture",
+			arrange: func(t *testing.T, w *world) {
+				// Anchoring the new origin would trigger another rewrite.
+				// Resume only needs the recorded alias and its original rule.
+				store.TestGit(w.project, []string{"remote", "set-url", "origin", "mirror:other.git"})
+				store.TestGit(w.project, []string{"config", "url.other.git.insteadOf", "mirror:other.git"})
+				store.TestGit(w.project, []string{"config", "url.decoy.git.insteadOf", filepath.Join(w.project, "other.git")})
+			},
+			wantPreflight: true,
+			wantRestore:   true,
+		},
+		{
+			name:              "session alias rewritten to a relative path at capture",
+			relativeAtCapture: true,
+			arrange:           func(*testing.T, *world) {},
+			wantPreflight:     true,
+			wantRestore:       true,
+		},
+		{
+			name:          "local path with an unadvertised base under protocol v0",
+			global:        true,
+			arrange:       rewindUnderProtocolV0,
+			wantPreflight: true,
+			wantRestore:   true,
+		},
+		{
+			name:          "file URL with an unadvertised base under protocol v0",
+			shape:         originShorthandFileURL,
+			arrange:       rewindUnderProtocolV0,
+			wantPreflight: true,
+			wantRestore:   true,
+		},
 		{
 			name:          "checkout rule reaches the origin that holds the base",
 			arrange:       func(t *testing.T, w *world) {},
@@ -267,7 +329,7 @@ func TestLocalOriginPreflightAgreesWithTheRestoreItGuards(t *testing.T) {
 			refusal:       "unavailable",
 		},
 		{
-			// The restore clones from origin instead of seeding from a
+			// The restore fetches from origin instead of seeding from a
 			// checkout of another object format, so the checkout's rule
 			// never applies.
 			name: "checkout rule, but the checkout has another object format",
@@ -346,6 +408,14 @@ func TestLocalOriginPreflightAgreesWithTheRestoreItGuards(t *testing.T) {
 			refusal:       "unavailable or lacks required Git objects",
 		},
 		{
+			name:          "global rule between home paths",
+			global:        true,
+			shape:         ruleToHomeRepository,
+			arrange:       func(*testing.T, *world) {},
+			wantPreflight: true,
+			wantRestore:   true,
+		},
+		{
 			name:          "global rule reaches the origin that holds the base",
 			global:        true,
 			arrange:       func(t *testing.T, w *world) {},
@@ -383,9 +453,8 @@ func TestLocalOriginPreflightAgreesWithTheRestoreItGuards(t *testing.T) {
 			arrange: func(t *testing.T, w *world) {
 				w.worktree.SourceRepository = filepath.Join(t.TempDir(), "gone")
 			},
-			wantPreflight: false,
-			wantRestore:   false,
-			refusal:       "without the project's checkout",
+			wantPreflight: true,
+			wantRestore:   true,
 		},
 		{
 			// Git groups values by the URL they stand for, in the order
@@ -471,7 +540,7 @@ func TestLocalOriginPreflightAgreesWithTheRestoreItGuards(t *testing.T) {
 		{
 			name: "checkout rule to a relative path",
 			arrange: func(t *testing.T, w *world) {
-				w.sendOriginTo(t, "../real.git")
+				w.sendOriginTo(t, "../mirror.git")
 			},
 			wantPreflight: false,
 			wantRestore:   false,
@@ -529,7 +598,24 @@ func TestLocalOriginPreflightAgreesWithTheRestoreItGuards(t *testing.T) {
 				t.Setenv("GIT_TRACE_PERFORMANCE", "1")
 			}
 			w := newRewriteWorld(t, tc.global, tc.shape)
-			snapshot, mirror, manifest := w.capture(t)
+			wantOrigin := w.alias
+			if tc.shape == ruleToRelativeRepository {
+				relative := store.TestGit(w.project, []string{"remote", "get-url", "origin"})
+				// Preserve Git's spelling, including parent components.
+				wantOrigin = w.project + string(filepath.Separator) + relative
+			}
+			if tc.relativeAtCapture {
+				// Only the session knows this alias. Resume needs the destination
+				// even after removing the clone and its local configuration.
+				clone := w.worktree.WorktreeRoot
+				relative, err := filepath.Rel(clone, w.real)
+				requireNoError(t, err)
+				store.TestGit(clone, []string{"remote", "set-url", "origin", "mirror:real.git"})
+				store.TestGit(clone, []string{"config", "url." + filepath.ToSlash(relative) + ".insteadOf", "mirror:real.git"})
+				wantOrigin, err = core.Canonicalize(w.real)
+				requireNoError(t, err)
+			}
+			snapshot, mirror, manifest := w.capture(t, wantOrigin)
 			tc.arrange(t, w)
 			executor := &batchProbeRecordingExecutor{}
 			check := func(shape string) {
@@ -548,7 +634,7 @@ func TestLocalOriginPreflightAgreesWithTheRestoreItGuards(t *testing.T) {
 				}
 				if tc.wantPreflight {
 					if err != nil {
-						t.Fatalf("%s preflight refused: %s", shape, alternateErrorText(err))
+						t.Errorf("%s preflight refused: %s", shape, alternateErrorText(err))
 					}
 					return
 				}

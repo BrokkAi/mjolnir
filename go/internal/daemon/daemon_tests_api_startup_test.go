@@ -49,12 +49,11 @@ func TestRetryAdmissionReservesOnlyTheMatchingMoveDestination(t *testing.T) {
 		t.Fatal(err)
 	}
 	controller.RestoreMoveQueueHold(&operation)
-	if _, err := state.startOrJoinLifecycle(t.Context(), session.ID, lifecycleKindResume,
+	_, err := state.startOrJoinLifecycle(t.Context(), session.ID, lifecycleKindResume,
 		func(context.Context, *RuntimeState, string, LifecycleControl, core.SessionAdmission) (daemonLifecycleResult, error) {
 			return daemonLifecycleResultDone{}, nil
-		}); err == nil {
-		t.Fatal("a Resume was admitted beside an unfinished Move queue")
-	}
+		})
+	requireMoveRefusal(t, err, core.MoveQueueHeldRefusal())
 	for _, attempt := range []struct {
 		id    string
 		owned bool

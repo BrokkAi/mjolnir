@@ -9,11 +9,9 @@ import (
 	"testing"
 
 	"github.com/BrokkAi/mjolnir/go/internal/client"
-	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/mjimport"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
-	"github.com/BrokkAi/mjolnir/go/internal/workerstaging"
 )
 
 // Isolated tests on Windows don't have the Unix worker dispatcher.
@@ -49,25 +47,13 @@ func TestDirectoryLaunchWorkerSource(t *testing.T) {
 			})
 			cacheRestoreOrigin(project)
 			before := restoreConfigContents(t)
-			config, err := core.ConfigLoad()
-			if err != nil {
-				t.Fatal(err)
-			}
-			target, err := controller.SessionTarget(&config, "app", "podman", core.ProcessExecutor{})
-			if err != nil {
-				t.Fatal(err)
-			}
-			problem, found := workerstaging.WorkerSourceProblem(target, core.ProcessExecutor{})
-			if found != tc.wantProblem {
-				t.Fatalf("unexpected worker availability for %s: %q", tc.projectImage, problem)
-			}
 			registered, err := admitRestore(t, state, client.CreateSessionRequest{
 				WorkspaceID: workspace, ProfileID: "codex", TargetTemplateID: "podman", Title: "directory",
 				ProjectDirectory: &project, DirectoryLaunch: true,
 			})
 			if tc.wantProblem {
-				if err == nil || !strings.Contains(err.Error(), problem) {
-					t.Errorf("want worker refusal containing %q, got %v", problem, err)
+				if refusal, ok := core.RefusalOf(err); !ok || !strings.Contains(refusal.Error(), "MJ_WORKER_BINARY") {
+					t.Errorf("want worker refusal, got %v", err)
 				}
 				assertNoRestoreRegistration(t, before)
 				return
@@ -113,13 +99,11 @@ func TestLaunchWorkerSourceIgnoresOtherPendingAlias(t *testing.T) {
 			t.Fatalf("register %s: canonical %q, error %v", id, canonical, err)
 		}
 	}
-	if problem, err := configuredWorkerSource("podman", "b-pending"); err != nil || problem == nil {
+	if err := checkLaunchWorkerSource("podman", "b-pending"); err == nil || !strings.Contains(err.Error(), "MJ_WORKER_BINARY") {
 		t.Fatalf("expected the pending alias's own image to require a worker: %v", err)
 	}
-	if problem, err := configuredWorkerSource("podman", "canonical"); err != nil {
-		t.Fatal(err)
-	} else if problem != nil {
-		t.Errorf("pending alias affected the canonical project's worker check: %s", *problem)
+	if err := checkLaunchWorkerSource("podman", "canonical"); err != nil {
+		t.Errorf("pending alias affected the canonical project's worker check: %v", err)
 	}
 	executor := core.NewCancellableProcessExecutor(new(atomic.Bool))
 	launch, err := prepareLaunchProject(config, "podman", []string{project}, false, executor)

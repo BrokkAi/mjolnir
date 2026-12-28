@@ -251,6 +251,20 @@ const (
 	ToolSummarySourceKindTitle     ToolSummarySourceKind = "title"
 )
 
+// MessageRecipients preserves only the visible recipients of a trimmed send.
+type MessageRecipients struct {
+	First      [2]MessageRecipient `json:"first"`
+	Count      int                 `json:"count"`
+	Batch      bool                `json:"batch,omitempty"`
+	FromOutput bool                `json:"from_output,omitempty"`
+}
+
+type MessageRecipient struct {
+	// Refused recipients have only a short ID as their fallback, never a lookup ID.
+	ID       string `json:"id,omitempty"`
+	Fallback string `json:"fallback,omitempty"`
+}
+
 // ToolCallPresentation is bounded presentation metadata derived from an ACP
 // tool call.
 type ToolCallPresentation struct {
@@ -265,7 +279,8 @@ type ToolCallPresentation struct {
 	// before parser versioning.
 	SummaryVersion uint8 `json:"summary_version" serde:"default"`
 	// What a trimmed tool row still says about its call.
-	OutputLineCount *uint64 `json:"output_line_count,omitempty"`
+	MessageRecipients *MessageRecipients `json:"message_recipients,omitempty"`
+	OutputLineCount   *uint64            `json:"output_line_count,omitempty"`
 	// FirstErrorLine is a failed tool's first output line, trimmed to
 	// 256 bytes with whitespace intact. Rows written before
 	// ErrorSnippet existed carry it; new rows leave it nil.
@@ -283,6 +298,9 @@ type ToolCallPresentation struct {
 	DurationMs     *int64            `json:"duration_ms,omitempty"`
 	CommandPreview *string           `json:"command_preview,omitempty"`
 	RetainedParams json.RawMessage   `json:"retained_params,omitempty"`
+	// GithubItemSuffix is the part of a gh summary supplied by its result,
+	// including the number if the command did not name one.
+	GithubItemSuffix string `json:"github_item_suffix,omitempty"`
 }
 
 // DefaultToolCallPresentation is Rust's ToolCallPresentation::default: an
@@ -1574,6 +1592,13 @@ func (e ChatEntry) MarshalJSON() ([]byte, error) {
 	return transcriptMarshal(p)
 }
 
+// ToolOutputTargets holds the bounded labels from the two result channels
+// for one tool. Either channel can be replaced independently.
+type ToolOutputTargets struct {
+	RawOutput string
+	Content   string
+}
+
 // ToolUpdateState keeps the original identity, raw location paths, and parsed
 // output command for partial ACP updates. Rendered location details may include
 // a line number.
@@ -1581,9 +1606,9 @@ type ToolUpdateState struct {
 	Name          *string
 	LocationPaths []string
 	OutputCommand any
-	TrackedOutput bool
-	OutputTarget  string
-	ContentTarget string
+	TrackedOutput bool // Channel labels are retained across partial updates.
+	SendMessage   ToolOutputTargets
+	GHSubscribe   ToolOutputTargets
 }
 
 func (ToolUpdateState) Equal(ToolUpdateState) bool { return true }

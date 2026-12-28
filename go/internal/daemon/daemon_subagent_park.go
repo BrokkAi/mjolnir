@@ -21,6 +21,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/server"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 )
 
@@ -389,8 +390,23 @@ func (t *lifecycleTask) prepareUnparkWorker(ctx context.Context, timeout time.Du
 		if err != nil {
 			return nil, err
 		}
-		if session := loaded.State.Sessions.GetShared(t.sessionID); session == nil || session.State != core.SessionStateParked {
+		session := loaded.State.Sessions.GetShared(t.sessionID)
+		if session == nil || session.State != core.SessionStateParked {
 			return nil, nil
+		}
+		// Registration now excludes a competing Move. Check the current
+		// profile before even starting a parked container.
+		holds := t.state.accountHolds()
+		if t.parkedResume != nil {
+			move, err := store.LoadMoveOperation(t.sessionID)
+			if err != nil {
+				return nil, err
+			}
+			if err := validateParkedResumeRequest(*t.parkedResume, session, move, holds); err != nil {
+				return nil, controller.WakeRefusal{Err: err}
+			}
+		} else if err := holds.Refusal(session.LastProfile); err != nil {
+			return nil, controller.WakeRefusal{Err: err}
 		}
 		// Start the command deadline after the wait. Transfers remain untimed (#1571).
 		return prepareBeforeAdmission(prepCtx, t.operationControl.shutdown, cancelled, timeout, func(ctx context.Context, inner core.CancellableProcessExecutor) (*controller.PreparedWorker, error) {
@@ -494,7 +510,7 @@ func (r *RuntimeState) settleBeforeWake(ctx context.Context, sessionID string) (
 	// A park still finishing would otherwise refuse this as a second
 	// lifecycle operation; waiting for it keeps input that raced the park from
 	// failing.
-	r.waitForPark(ctx, sessionID)
+	r.waitForPark(ctx, sessionID, nil)
 	r.CancelOrWaitIdleAutoSuspend(ctx, sessionID)
 	if err := ctx.Err(); err != nil {
 		return life, false, err
@@ -571,7 +587,7 @@ func unparkWork(ctx context.Context, state *RuntimeState, sessionID string, cont
 		return nil, err
 	}
 	accept := func() { state.acceptWake(sessionID) }
-	if err := loaded.UnparkSession(ctx, &sessionAdmission, sessionID, nil, accept, &executor, prepared); err != nil {
+	if err := loaded.UnparkSession(ctx, &sessionAdmission, sessionID, nil, accept, &executor, prepared, state.accountHolds()); err != nil {
 		return nil, err
 	}
 	// A session that something else has started needs no launch.
@@ -798,8 +814,8 @@ func (r *runtimeStateOwner) unparkable(sessionID string) (core.SessionRecord, co
 }
 
 // Wait for a park of this session, or a fence of its host, that is still
-// running, if there is one.
-func (r *RuntimeState) waitForPark(ctx context.Context, sessionID string) {
+// running, if there is one. Cancelling the waiter leaves the holder alone.
+func (r *RuntimeState) waitForPark(ctx context.Context, sessionID string, control *LifecycleControl) {
 	pending := withOwner(r, func(owner *runtimeStateOwner) lifecycleWatch {
 		if active, ok := owner.lifecycle[sessionID]; ok && (active.kind == lifecycleKindPark || active.kind == lifecycleKindFence) {
 			return active.result.Clone()
@@ -810,6 +826,19 @@ func (r *RuntimeState) waitForPark(ctx context.Context, sessionID string) {
 		return
 	}
 	defer pending.Close()
+	cancelled, stopCancelled := watchCancelled(ctx, control)
+	defer stopCancelled()
+	waitStarted := time.Now()
+	select {
+	case <-cancelled:
+		server.RecordRequestWait(ctx, time.Since(waitStarted))
+		return
+	case <-ctx.Done():
+		server.RecordRequestWait(ctx, time.Since(waitStarted))
+		return
+	case <-lifecycleResultReady(pending):
+	}
+	server.RecordRequestWait(ctx, time.Since(waitStarted))
 	if _, err := runtimeStateWaitLifecycleResult(ctx, pending); err != nil {
 		if ctx.Err() != nil {
 			return

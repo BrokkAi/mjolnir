@@ -20,7 +20,6 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
-	"github.com/BrokkAi/mjolnir/go/internal/workerstaging"
 )
 
 // AccountHolds is why no launch may use a profile's account, wherever it
@@ -54,11 +53,9 @@ func isAccountHold(err error) bool {
 	return ok && code == accountHeldCode
 }
 
-// Limits are the destination host's latest totals when a reading is
-// available, so a destination-default size is clamped exactly as a new
-// launch on that target is; nil leaves it unclamped. A Move that launches a
-// profile whose account is held (accountHolds) is refused.
-func (c *Controller) PrepareMoveSessionControlled(ctx context.Context, catalog *profilecatalog.ProfileCatalog, selection core.MoveSelection, executor core.CommandExecutor, limits *core.HostContainerSize, accountHolds AccountHolds) (core.MovePreparation, error) {
+// PrepareMoveSessionControlled consults limits when sealing a destination
+// default and refuses launches on held accounts.
+func (c *Controller) PrepareMoveSessionControlled(ctx context.Context, catalog *profilecatalog.ProfileCatalog, selection core.MoveSelection, executor core.CommandExecutor, limits MoveHostLimits, accountHolds AccountHolds) (core.MovePreparation, error) {
 	none := core.MovePreparation{}
 	if err := c.EnsureSupportedOnWindowsTarget(selection.SessionID, selection.TargetTemplateID, "move"); err != nil {
 		return none, err
@@ -426,17 +423,18 @@ func (c *Controller) PrepareMoveSessionControlled(ctx context.Context, catalog *
 		return none, err
 	}
 	crossHarness := !continuity
-	// A compatible in-place Move already has its worker, mounts and
-	// runtime. Only reconstruction needs provisioning prerequisites.
+	// A compatible in-place Move reuses the live worker. On wake, a
+	// bare target needs a host worker. Only after starting a retained
+	// container can PrepareWake check the worker its image carries.
 	if !keepsWorkspace || crossHarness || retry {
-		workerTarget, err := SessionTarget(&c.Config, sourceRecord.BundleID, targetID, executor)
-		if err != nil {
-			return none, err
-		}
-		if err := workerstaging.PreflightWorkerBinary(workerTarget, executor); err != nil {
+		if err := c.preflightLaunchWorker(targetID, sourceRecord.BundleID, executor); err != nil {
 			return none, err
 		}
 		if _, _, err := preflightTarget(target, executor, targetCheckLaunch); err != nil {
+			return none, err
+		}
+	} else if launches && source.State == core.SessionStateParked && core.TargetLocatorIsBare(source.Target) {
+		if err := c.CheckLaunchWorkerSource(targetID, sourceRecord.BundleID, executor); err != nil {
 			return none, err
 		}
 	}
@@ -565,7 +563,7 @@ func (c *Controller) MoveSessionManagedControlledWithAdmission(ctx context.Conte
 			return none, err
 		}
 		started := time.Now()
-		executor.NotifyNotice("Checking destination")
+		executor.NotifyNotice(l10n.Msg("Checking destination"))
 		// The Move's hold on the source relay is released on every exit
 		// that has not handed it to `ExecuteMove`, as Rust drops it.
 		var sourceRelay MoveSourceRelay
@@ -677,6 +675,13 @@ func (c *Controller) MoveSessionManagedControlledWithAdmission(ctx context.Conte
 		}
 		checked.StopsSubagents = prepared.StopsSubagents
 		source := *c.State.Sessions.Index(id)
+		retry, err := store.LoadMoveOperation(id)
+		if err != nil {
+			return none, err
+		}
+		if retry != nil && !core.RetryMoveOperation(retry, &source, &checked.Selection) {
+			retry = nil
+		}
 		if !checked.InPlace && !checked.SourceUnavailable && source.Target != nil &&
 			core.CrossTargetMoveCapturesSource(source.State) {
 			if checked.SuspendPreflight == nil {
@@ -689,13 +694,13 @@ func (c *Controller) MoveSessionManagedControlledWithAdmission(ctx context.Conte
 			if checked.SuspendPreflight.HasBlockers() {
 				return none, core.MoveBlockedRefusal(checked.SuspendPreflight.Blockers)
 			}
-		}
-		retry, err := store.LoadMoveOperation(id)
-		if err != nil {
-			return none, err
-		}
-		if retry != nil && !core.RetryMoveOperation(retry, &source, &checked.Selection) {
-			retry = nil
+			// A sealed retry reuses its capture. Only a fresh Move can discard
+			// files that appeared since the user reviewed the preview.
+			if retry == nil {
+				if refusal, missing := missingCaptureConsent(checked.SuspendPreflight, &checked.Selection.Consent, true); missing {
+					return none, refusal.WithCode(core.MoveConsentRequiredCode)
+				}
+			}
 		}
 		queue, lockedQueue := core.RetryQueue(request.Queue, retry)
 		updatesRetryPolicy := retry != nil &&
@@ -802,7 +807,7 @@ func (c *Controller) MoveSessionManagedControlledWithAdmission(ctx context.Conte
 		}
 		onAccepted()
 		if updatesRetryPolicy {
-			executor.NotifyNotice("Retrying the sealed Move with the updated destination sub-agent policy.")
+			executor.NotifyNotice(l10n.Msg("Retrying the sealed Move with the updated destination sub-agent policy."))
 		}
 		reason := "source environment unavailable or previously released"
 		if operation.InPlace {

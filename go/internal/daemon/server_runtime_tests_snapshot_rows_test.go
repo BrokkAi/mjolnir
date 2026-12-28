@@ -10,8 +10,11 @@ import (
 	"slices"
 	"testing"
 
+	"github.com/BrokkAi/acp-go/jsonvalue"
+
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/server"
 	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
@@ -148,6 +151,10 @@ func TestSessionVerdictsReconcileLifecycleMoveAndWorkspaceOffers(t *testing.T) {
 	controllerArg := controllerWithProfilesS2("codex")
 	checkpoint := phoneSession("checkpoint", 0)
 	checkpoint.State = core.SessionStateCheckpointing
+	checkpoint.Target = core.TargetLocatorLocalBare{WorkerRoot: "/checkpoint"}
+	idle := phoneSession("idle", 0)
+	idle.State = core.SessionStateRunning
+	idle.Target = core.TargetLocatorLocalBare{WorkerRoot: "/idle"}
 	failed := phoneSession("failed", 0)
 	failed.State = core.SessionStateDestroying
 	failedError := "destroy failed"
@@ -164,7 +171,7 @@ func TestSessionVerdictsReconcileLifecycleMoveAndWorkspaceOffers(t *testing.T) {
 	stopped.State = core.SessionStateStopped
 	retrying := phoneSession("retrying", 0)
 	retrying.State = core.SessionStateDestroying
-	for _, record := range []core.SessionRecord{checkpoint, failed, moving, failedLaunch, stopped, retrying} {
+	for _, record := range []core.SessionRecord{idle, checkpoint, failed, moving, failedLaunch, stopped, retrying} {
 		insertSessionFixture(&controllerArg, record, nil)
 	}
 	held := moveRecoveryFixtureS2()
@@ -172,6 +179,10 @@ func TestSessionVerdictsReconcileLifecycleMoveAndWorkspaceOffers(t *testing.T) {
 	held.Phase = core.MovePhaseFailed
 	held.QueueAdmissionStarted = true
 	runtimeArg := wiretypes.RuntimeProjection{Records: controllerArg.State.Sessions}
+	for _, id := range []string{"idle", "checkpoint"} {
+		runtimeArg.EnvironmentOwners.Insert(id, id)
+		runtimeArg.Sessions.Insert(id, operationalView(id, runtimeTestOperational(id)))
+	}
 	runtimeArg.Moves.Insert("moving", held)
 	retained := moveRecoveryFixtureS2()
 	retained.Selection.SessionID = "stopped"
@@ -273,5 +284,69 @@ func TestSessionVerdictsReconcileLifecycleMoveAndWorkspaceOffers(t *testing.T) {
 		if capability {
 			t.Fatalf("checkpoint: capability %s is on", name)
 		}
+	}
+
+	checkPush := func(id string, want wiretypes.SessionOffer) {
+		t.Helper()
+		session := row(id)
+		if session.Verdict.PushBranch != want || session.Capabilities.PushBranch != want.Offered() {
+			t.Errorf("%s: push = %v, capability = %v, want %v", id, session.Verdict.PushBranch, session.Capabilities.PushBranch, want)
+		}
+		for _, detail := range []bool{false, true} {
+			projected := *session
+			projected.Verdict.LiveDashboard = detail
+			projected.Capabilities.Open = detail
+			l := l10n.For("es")
+			wire, err := server.WireRowOf(&projected, l)
+			if err != nil {
+				t.Fatal(err)
+			}
+			value, present := wire.Row.Get("push_unavailable")
+			if want.Offered() {
+				if present {
+					t.Errorf("%s detail=%v: ready push has reason %v", id, detail, value)
+				}
+			} else if reason := l.T("a session transition is in progress"); reason == "" || value != reason {
+				t.Errorf("%s detail=%v: push reason = %v, want %q", id, detail, value, reason)
+			}
+		}
+	}
+	checkPush("checkpoint", wiretypes.SessionOfferReady)
+	runtimeArg.Metadata.Lifecycles = []wiretypes.RuntimeLifecycleView{{SessionID: "idle", Kind: wiretypes.RuntimeLifecycleKindSuspend}}
+	snapshot = publishFixture(t, &publisher, &controllerArg, &runtimeArg)
+	checkPush("idle", wiretypes.SessionOfferTransitioning)
+	runtimeArg.Metadata.Lifecycles = nil
+	active := moveRecoveryFixtureS2()
+	active.Selection.SessionID = "idle"
+	active.Phase = core.MovePhaseCapturing
+	runtimeArg.Moves.Insert("idle", active)
+	snapshot = publishFixture(t, &publisher, &controllerArg, &runtimeArg)
+	checkPush("idle", wiretypes.SessionOfferTransitioning)
+	runtimeArg.Moves.Remove("idle")
+	snapshot = publishFixture(t, &publisher, &controllerArg, &runtimeArg)
+	checkPush("idle", wiretypes.SessionOfferReady)
+}
+
+func TestBrowserOperationOmitsPrivateLifecycleNotice(t *testing.T) {
+	const diagnostic = "private-cache-diagnostic"
+	view := wiretypes.RuntimeLifecycleView{OperationID: "resume", SessionID: "one", Kind: wiretypes.RuntimeLifecycleKindResume, Notice: new(diagnostic)}
+	operation := viewerOperation(&view)
+	session := server.ViewerSession{ID: view.SessionID, Operation: &operation}
+	for _, detail := range []bool{false, true} {
+		session.Verdict.LiveDashboard = detail
+		session.Capabilities.Open = detail
+		wire, err := server.WireRowOf(&session, l10n.Localizer{})
+		requireNoError(t, err)
+		raw, _ := wire.Row.Get("operation")
+		op, ok := raw.(jsonvalue.Object)
+		if !ok {
+			t.Fatalf("missing operation in browser row: %v", raw)
+		}
+		if notice, found := op.Get("notice"); found {
+			t.Errorf("detail=%v leaked private lifecycle notice %v", detail, notice)
+		}
+	}
+	if view.Notice == nil || *view.Notice != diagnostic {
+		t.Fatal("browser projection changed the terminal's lifecycle notice")
 	}
 }

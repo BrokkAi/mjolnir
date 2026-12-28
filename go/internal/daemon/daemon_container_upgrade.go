@@ -146,10 +146,10 @@ func (r *RuntimeState) PreviewContainerUpgrade(ctx context.Context, sessionID st
 		if err != nil {
 			return core.ContainerUpgradePreview{}, err
 		}
+		if err := refuseAfterTeardown(sessionID); err != nil {
+			return core.ContainerUpgradePreview{}, err
+		}
 		if found && intent.ContainerUpgrade != nil {
-			if err := refuseHeldContainerUpgrade(sessionID); err != nil {
-				return core.ContainerUpgradePreview{}, err
-			}
 			return retainedUpgradePreview(intent.ContainerUpgrade, session), nil
 		}
 		loaded, err := controller.ControllerLoad()
@@ -193,15 +193,15 @@ func planConfirmedUpgrade(loaded *controller.Controller, operationID string, sel
 	return plan, nil
 }
 
-// refuseHeldContainerUpgrade refuses a person's action on a session whose
-// teardown began under a kept container upgrade, because only Destroy can go on
-// from there.
-func refuseHeldContainerUpgrade(sessionID string) error {
-	held, err := store.HeldContainerUpgrade(sessionID)
-	if err != nil || !held {
+// Only Destroy can continue after teardown. A committed upgrade that
+// has not begun teardown can still be retried.
+func refuseAfterTeardown(sessionID string) error {
+	hold, err := store.SessionRecoveryHold(sessionID)
+	if err != nil || !hold.DestroyOnly() {
 		return err
 	}
-	return core.HeldContainerUpgradeRefusal(sessionID)
+	refusal, _ := hold.Refusal(sessionID, nil)
+	return refusal
 }
 
 // selectionForRetainedPreview is the selection without the settings dialog's
@@ -238,12 +238,8 @@ func (r *RuntimeState) UpgradeContainer(ctx context.Context, request core.Contai
 		if err != nil {
 			return loadedRestart{}, err
 		}
-		// A held upgrade is answered with its Destroy refusal whatever
-		// selection the request names.
-		if found && intent.ContainerUpgrade != nil {
-			if err := refuseHeldContainerUpgrade(sessionID); err != nil {
-				return loadedRestart{}, err
-			}
+		if err := refuseAfterTeardown(sessionID); err != nil {
+			return loadedRestart{}, err
 		}
 		return loadedRestart{intent: intent, session: session, found: found}, nil
 	})
@@ -344,12 +340,13 @@ func (r *RuntimeState) UpgradeContainer(ctx context.Context, request core.Contai
 			recorded := existing
 			if existing != nil {
 				current, err := blocking(ctx, func() (*store.SessionRestartIntent, error) {
-					current, held, err := store.ContainerUpgradeHold(sessionID)
+					current, hold, err := store.RestartWithRecoveryHold(sessionID)
 					if err != nil {
 						return nil, err
 					}
-					if held {
-						return nil, core.HeldContainerUpgradeRefusal(sessionID)
+					if hold.DestroyOnly() {
+						refusal, _ := hold.Refusal(sessionID, nil)
+						return nil, refusal
 					}
 					if current == nil || current.ContainerUpgrade == nil || current.OperationID != existing.OperationID || current.Phase != existing.Phase {
 						return nil, core.RefusalPreconditionf("The container upgrade changed while this request waited. Retry the upgrade.")

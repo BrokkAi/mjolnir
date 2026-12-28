@@ -35,6 +35,7 @@ import (
 	"weak"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 )
 
 // pollInterval is how long a waiter sleeps between attempts on the lock.
@@ -394,7 +395,7 @@ func WithImageReady[T any](target *core.TargetsTargetTemplate, executor core.Com
 	var waiting *core.ProvisionStageGuard
 	guard, err := HoldImagePull(lock, executor.CancellationRequested, func() {
 		waiting = core.NewProvisionStageGuard(executor, core.ProvisionStage{Kind: core.ProvisionStageWaitingForImagePull})
-		executor.NotifyNotice(fmt.Sprintf("Waiting for image %s to finish downloading", image))
+		executor.NotifyNotice(l10n.Msg("Waiting for image %s to finish downloading", image))
 	})
 	if waiting != nil {
 		waiting.End()
@@ -418,7 +419,7 @@ func withImageShared[T any](host *core.ImageHost, image string, executor core.Co
 	var waiting *core.ProvisionStageGuard
 	guard, err := HoldImageShared(lock, executor.CancellationRequested, func() {
 		waiting = core.NewProvisionStageGuard(executor, core.ProvisionStage{Kind: core.ProvisionStageWaitingForImagePull})
-		executor.NotifyNotice(fmt.Sprintf("Waiting for image %s to finish downloading", image))
+		executor.NotifyNotice(l10n.Msg("Waiting for image %s to finish downloading", image))
 	})
 	if waiting != nil {
 		waiting.End()
@@ -601,7 +602,7 @@ func pullMissingImage(host *core.ImageHost, image string, executor core.CommandE
 	var waiting *core.ProvisionStageGuard
 	guard, err := HoldImagePull(lock, executor.CancellationRequested, func() {
 		waiting = core.NewProvisionStageGuard(executor, core.ProvisionStage{Kind: core.ProvisionStageWaitingForImagePull})
-		executor.NotifyNotice(fmt.Sprintf("Waiting for image %s to finish downloading", image))
+		executor.NotifyNotice(l10n.Msg("Waiting for image %s to finish downloading", image))
 	})
 	if waiting != nil {
 		waiting.End()

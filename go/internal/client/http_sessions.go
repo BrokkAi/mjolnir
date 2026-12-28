@@ -16,8 +16,9 @@ import (
 
 // SessionWorkingContext is a session's working directory and branch.
 type SessionWorkingContext struct {
-	Cwd    string `json:"cwd"`
-	Branch string `json:"branch"`
+	Cwd     string                `json:"cwd"`
+	Branch  string                `json:"branch"`
+	Problem core.GitStatusProblem `json:"-"`
 }
 
 func (v *SessionWorkingContext) UnmarshalJSON(data []byte) error {

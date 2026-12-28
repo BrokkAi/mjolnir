@@ -15,29 +15,6 @@ import (
 
 var errImportSourceUnavailable = errors.New("could not verify import source")
 
-// ls-remote supplies both the tag object and its peeled target. Fetch
-// by advertised name even when an older server rejects requests by ID.
-func advertisedImportRefs(output string) map[string]string {
-	refs := make(map[string]string)
-	for _, line := range importLines(output) {
-		oid, ref, ok := strings.Cut(line, "\t")
-		if !ok || !core.IsObjectID(oid) || !(strings.HasPrefix(ref, "refs/heads/") || strings.HasPrefix(ref, "refs/tags/")) {
-			continue
-		}
-		name, peeled := strings.CutSuffix(ref, "^{}")
-		if peeled || refs[name] == "" {
-			refs[name] = oid
-		}
-	}
-	byID := make(map[string]string)
-	for name, oid := range refs {
-		if prev := byID[oid]; prev == "" || name < prev {
-			byID[oid] = name
-		}
-	}
-	return byID
-}
-
 func importNetworkFailure(url string, out core.CommandOutput, err error) string {
 	detail := strings.TrimSpace(core.LossyUTF8(out.Stderr))
 	if err != nil {
@@ -59,8 +36,6 @@ func liveImportBase(path, url, local string, network core.CommandExecutor) (stri
 	if err := initImportScratch(path, scratch); err != nil {
 		return "", err
 	}
-	// Both network commands read the same configuration, so the fetch
-	// reaches the source the listing read.
 	source, err := core.ScratchCheckoutSource(network, path, scratch, url)
 	if network.CancellationRequested() {
 		return "", errImportCancelled
@@ -80,7 +55,7 @@ func liveImportBase(path, url, local string, network core.CommandExecutor) (stri
 		slog.Warn("could not list source refs, falling back to the checkout's refs", "repository", path, "source", core.DisplayURL(url), "status", out.Status, "error", importNetworkFailure(url, out, err))
 		return "", errImportSourceUnavailable
 	}
-	refs := advertisedImportRefs(string(out.Stdout))
+	refs, _ := core.AdvertisedGitTips(string(out.Stdout))
 	var tips bytes.Buffer
 	for oid := range refs {
 		tips.WriteString(oid + "\n")
@@ -176,7 +151,7 @@ func initImportScratch(path, scratch string) error {
 		return err
 	}
 	common = strings.TrimSuffix(common, "\n")
-	if _, err := gitText(scratch, nil, "init", "--bare", "--object-format="+format); err != nil {
+	if _, err := gitText(scratch, nil, core.ScratchCheckoutInitArgs("--object-format="+format)...); err != nil {
 		return err
 	}
 	objects := filepath.ToSlash(filepath.Join(common, "objects"))

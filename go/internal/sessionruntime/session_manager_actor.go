@@ -17,10 +17,12 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/sessiontypes"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
 	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
+	"github.com/BrokkAi/mjolnir/go/internal/workerstaging"
 )
 
 const deferredSubmitCapacity = 32
@@ -44,6 +46,13 @@ type syncTask struct {
 	// memoryPreempted: the project-memory sync ended because something else
 	// took the slot, so it is still owed.
 	memoryPreempted atomic.Bool
+}
+
+// Only the actor replies, after it has released the task's slot.
+type rootWriteTask struct {
+	task   *core.JoinHandle[error]
+	cancel context.CancelFunc
+	reply  *async.OneshotSender[error]
 }
 
 // lastSyncError tracks the actor's most recent live-sync failure.
@@ -368,9 +377,10 @@ func RunSessionActor(ctx context.Context, target sessiontypes.RelaySessionTarget
 type actorEvent interface{ isActorEvent() }
 
 type (
-	evReturned struct{ returned *ReturnedConnection }
-	evReviewer struct{ result async.JoinResult[struct{}] }
-	evMemory   struct{ err error }
+	evReturned      struct{ returned *ReturnedConnection }
+	evReviewer      struct{ result async.JoinResult[struct{}] }
+	evMemory        struct{ err error }
+	evRootWriteDone struct{}
 	// evMemoryReady wakes the loop to schedule a sync the slot now allows.
 	evMemoryReady struct{}
 	evProjection  struct{ request ProjectionRequest }
@@ -379,8 +389,11 @@ type (
 		activity   ConnectionActivity
 		connection *StandaloneSession
 	}
-	evPolicy        struct{}
-	evOwnerChanged  struct{ ready bool }
+	evPolicy       struct{}
+	evOwnerChanged struct {
+		ready bool
+		wait  *recoveryWait
+	}
 	evRepairGate    struct{ ready bool }
 	evCommand       struct{ command ActorCommand }
 	evCommandClosed struct{}
@@ -393,6 +406,7 @@ type (
 
 func (evReturned) isActorEvent()      {}
 func (evReviewer) isActorEvent()      {}
+func (evRootWriteDone) isActorEvent() {}
 func (evMemory) isActorEvent()        {}
 func (evMemoryReady) isActorEvent()   {}
 func (evProjection) isActorEvent()    {}
@@ -459,7 +473,7 @@ type sessionActor struct {
 	reachableSince      time.Time
 	// The last probe's client-safe exit cause or recovery failure and wait.
 	// Keep it visible between probes while the actor retries the connection.
-	recoveryDetail string
+	recoveryDetail l10n.Message
 	// lastBackoffWarnExit is the cause the last "backing off" WARN named. At
 	// the ceiling a restart for the same cause changes nothing worth a WARN.
 	lastBackoffWarnExit     string
@@ -486,7 +500,7 @@ type sessionActor struct {
 	stopStorage       func()
 	recoveryWatchOpen bool
 	ownerChanges      *core.RecoveryBusyReceiver
-	recoveryWaiting   *core.RefusalCause
+	recoveryWaiting   *recoveryWait
 	// repairWaiting is set while a repair of the worker's Move-owned
 	// sub-agent admission is owed, and holds the cause that last deferred it:
 	// a lifecycle or the upgrade gate owned the session. Only a complete sync
@@ -495,6 +509,9 @@ type sessionActor struct {
 	repairWaiting      *core.RefusalCause
 	repairOwnerChanges *core.RecoveryBusyReceiver
 	memorySlot         *core.ProjectMemorySyncSlot
+	// rootWrite owns an unreachable worker's root until the target command
+	// exits. The actor remains available to answer commands and retire.
+	rootWrite rootWriteTask
 	// memory is the project-memory or live sync task; its cancellation ends
 	// it when the actor does, and the task keeps the slot until all
 	// already-started blocking filesystem work has completed.
@@ -654,10 +671,11 @@ func (a *sessionActor) applyRecoveryUpdate() bool {
 		return false
 	}
 	a.target.WorkerRecovery = next
-	hadProbe := !a.lastRecoveryProbe.IsZero()
+	hadProbe := !a.lastRecoveryProbe.IsZero() || a.recoveryWaiting != nil
+	a.recoveryWaiting = nil
 	a.lastRecoveryProbe = time.Time{}
 	a.probeErrorStreak = 0
-	a.recoveryDetail = ""
+	a.recoveryDetail = l10n.Message{}
 	a.launch.changePlan()
 
 	current := a.viewTx.Borrow()
@@ -712,7 +730,7 @@ func (a *sessionActor) publishUnverifiedFailure(failure *RelayEventVerificationE
 	}, a.viewTx, a.updates)
 }
 
-// publishUnreachable publishes the last snapshot with an error and no
+// publishFailure publishes the last snapshot with an error and no
 // connection.
 func (a *sessionActor) publishFailure(err *wiretypes.ViewError) {
 	snapshot := a.viewTx.Borrow().Snapshot
@@ -721,6 +739,16 @@ func (a *sessionActor) publishFailure(err *wiretypes.ViewError) {
 
 func viewUnreachable(detail string) *wiretypes.ViewError {
 	return &wiretypes.ViewError{Kind: wiretypes.ViewErrorKindUnreachable, Message: detail}
+}
+
+func (a *sessionActor) publishUnreachable(words l10n.Message) {
+	failure := viewUnreachable(words.English())
+	failure.Words = &words
+	a.publishFailure(failure)
+}
+
+func (a *sessionActor) publishRecoveryWait(refusal *core.RecoveryRefusal) {
+	a.publishUnreachable(l10n.Msg("The relay worker is unreachable. Waiting for %s to finish before recovery.", refusal.HolderWords()))
 }
 
 func (a *sessionActor) targetMissing() bool {
@@ -930,9 +958,9 @@ func (a *sessionActor) nextEvent() actorEvent {
 		})
 	}
 	if a.recoveryWaiting != nil {
-		cause := *a.recoveryWaiting
+		wait := a.recoveryWaiting
 		ownerDone = startBlockingWait(waits, func(ctx context.Context) (bool, bool) {
-			ready, ok := a.waitForGate(ctx, cause, core.BackgroundWorkRelayRecovery, a.ownerChanges)
+			ready, ok := a.waitForGate(ctx, wait.refusal.Cause, wait.kind, a.ownerChanges)
 			return ready, ok
 		})
 	}
@@ -952,7 +980,7 @@ func (a *sessionActor) nextEvent() actorEvent {
 	}
 	var tickTimer <-chan time.Time
 	// A sync that the store ended can already have read that the worker closed.
-	if a.tickWanted() && !a.targetMissing() && (a.connection == nil || a.storeFailures > 0 || a.connection.OperationalState().Execution != core.RelayExecutionStateClosed) {
+	if a.rootWrite.task == nil && a.tickWanted() && !a.targetMissing() && (a.connection == nil || a.storeFailures > 0 || a.connection.OperationalState().Execution != core.RelayExecutionStateClosed) {
 		// A deadline already past still takes a turn of the timer (tokio's
 		// wheel ticks in milliseconds), so a command that is ready now is
 		// chosen over the tick that is due now.
@@ -960,7 +988,10 @@ func (a *sessionActor) nextEvent() actorEvent {
 		defer timer.Stop()
 		tickTimer = timer.C
 	}
-	var reviewerReady, memoryTaskDone <-chan struct{}
+	var reviewerReady, memoryTaskDone, rootWriteDone <-chan struct{}
+	if a.rootWrite.task != nil {
+		rootWriteDone = a.rootWrite.task.Done()
+	}
 	if !a.reviewerTasks.IsEmpty() {
 		reviewerReady = a.reviewerTasks.Ready()
 	}
@@ -972,7 +1003,7 @@ func (a *sessionActor) nextEvent() actorEvent {
 		storageReady = a.storageChanged
 	}
 	var recoveryReady <-chan struct{}
-	if a.recoveryWatchOpen && (a.storageWait != nil || !a.lastRecoveryProbe.IsZero() || a.targetMissing()) {
+	if a.recoveryWatchOpen && (a.recoveryWaiting != nil || a.storageWait != nil || !a.lastRecoveryProbe.IsZero() || a.targetMissing()) {
 		recoveryReady = a.workerRecovery.ChangedReady()
 	}
 
@@ -987,6 +1018,8 @@ func (a *sessionActor) nextEvent() actorEvent {
 		} else {
 			event = evReviewer{result: joined}
 		}
+	case <-rootWriteDone:
+		event = evRootWriteDone{}
 	case <-memoryTaskDone:
 		_, err := a.memory.task.Join(a.ctx)
 		event = evMemory{err: err}
@@ -1009,7 +1042,7 @@ func (a *sessionActor) nextEvent() actorEvent {
 		_ = a.policies.Changed(a.ctx)
 		event = evPolicy{}
 	case ready := <-ownerDone:
-		event = evOwnerChanged{ready: ready}
+		event = evOwnerChanged{ready: ready, wait: a.recoveryWaiting}
 	case ready := <-repairDone:
 		event = evRepairGate{ready: ready}
 	case <-a.commands.Receiver().Ready():
@@ -1042,7 +1075,7 @@ func (a *sessionActor) nextEvent() actorEvent {
 		a.late = append(a.late, evActivity{activity: observed, connection: activitySource})
 	}
 	if ready, ok := takeLate(ownerDone); ok {
-		a.late = append(a.late, evOwnerChanged{ready: ready})
+		a.late = append(a.late, evOwnerChanged{ready: ready, wait: a.recoveryWaiting})
 	}
 	if ready, ok := takeLate(repairDone); ok {
 		a.late = append(a.late, evRepairGate{ready: ready})
@@ -1065,7 +1098,7 @@ func (a *sessionActor) stillWanted(event actorEvent) bool {
 	case evActivity:
 		return a.connection != nil && a.connection == event.connection
 	case evOwnerChanged:
-		return a.recoveryWaiting != nil
+		return a.recoveryWaiting == event.wait
 	case evRepairGate:
 		return a.repairWakeArmed()
 	default:
@@ -1158,6 +1191,8 @@ func (a *sessionActor) handle(event actorEvent) (stop bool) {
 		if event.result.Err != nil && !errors.Is(event.result.Err, async.ErrAborted) {
 			slog.Error("reviewer operation task failed", "session_id", a.target.SessionID, "error", event.result.Err)
 		}
+	case evRootWriteDone:
+		a.joinRootWrite()
 	case evMemory:
 		a.handleMemoryDone(event.err)
 	case evMemoryReady:
@@ -1484,7 +1519,7 @@ func (a *sessionActor) handleTick() (stop bool) {
 		return true
 	}
 	// The gate may have closed while the timer was armed.
-	if a.lifecycle.IsLeased() || !a.tickWanted() {
+	if a.lifecycle.IsLeased() || !a.tickWanted() || a.rootWriteRunning() {
 		return false
 	}
 	var tick tickSync
@@ -1668,6 +1703,9 @@ func harnessFailureWriteStopped(err error) bool {
 // syncConnection connects the actor's session or syncs it completely, for a
 // command. An outage of the store has begun or ended when it returns.
 func (a *sessionActor) syncConnection(ctx context.Context) (*core.ManagedSessionSnapshot, error) {
+	if a.rootWriteRunning() {
+		return nil, &RelayJobDeferred{Reason: RelayJobReconnecting}
+	}
 	snapshot, err := syncActorConnectionWithRepair(ctx, a.updates.SessionGate, &a.target, &a.connection, &a.repairWaiting)
 	if err != nil {
 		a.syncFailed(err)
@@ -1706,7 +1744,7 @@ func (a *sessionActor) syncCompleted() {
 	// A complete sync, including one requested by a command, proves the
 	// worker answers. Only tickSucceeded measures sustained uptime.
 	a.launch.confirm()
-	a.recoveryDetail = ""
+	a.recoveryDetail = l10n.Message{}
 	if a.probeErrorStreak > 0 {
 		a.probeErrorStreak = 0
 		a.lastRecoveryProbe = time.Time{}
@@ -1774,7 +1812,7 @@ func (a *sessionActor) tickFailed(err error) (stop bool) {
 	if deterministic {
 		// The worker answered this sync, so a cause recorded for a stopped
 		// launch is no longer true.
-		a.recoveryDetail = ""
+		a.recoveryDetail = l10n.Message{}
 	}
 	if !a.unreachable {
 		a.unreachable = true
@@ -1798,10 +1836,11 @@ func (a *sessionActor) tickFailed(err error) (stop bool) {
 		a.integrityWarned = a.integrityWarned || deterministic
 	}
 	recoveryEligible := !deterministic &&
-		a.recoveryWaiting == nil &&
 		a.failures >= unreachableFailureThreshold &&
 		WorkerConnectNeedsRestart(err)
-	recoveryDue := recoveryEligible && a.target.WorkerRecovery != nil && a.recoveryProbeCooledDown()
+	recoveryDue := func() bool {
+		return recoveryEligible && a.recoveryWaiting == nil && a.target.WorkerRecovery != nil && a.recoveryProbeCooledDown()
+	}
 	// A restart writes to the worker root, workspace and profile home. While
 	// the storage owner says one of those filesystems is full, recovery waits
 	// for that to change instead of retrying into the same failure.
@@ -1811,22 +1850,28 @@ func (a *sessionActor) tickFailed(err error) (stop bool) {
 		// the snapshot carries this connection's build and Status so the
 		// daemon can replace the worker once it is idle.
 		a.publishUnverifiedFailure(verification, err)
-	} else if integrity || a.failures >= unreachableFailureThreshold {
-		detail := err.Error()
+	} else if integrity {
+		a.publishFailure(&wiretypes.ViewError{Kind: wiretypes.ViewErrorKindProjectionIntegrity, Message: err.Error()})
+	} else if a.failures >= unreachableFailureThreshold {
+		// Holders can change without admission opening. Observe them only for
+		// display; the gate wake still decides when recovery can try again.
+		var waiting *core.RecoveryRefusal
+		if a.recoveryWaiting != nil && a.target.WorkerRecovery != nil && !storageFull {
+			waiting = a.updates.SessionGate.BackgroundRefusal(id, a.recoveryWaiting.kind)
+		}
 		switch {
 		case storageFull:
-			detail = storageWaitDetail(problem)
-		case recoveryEligible && a.target.WorkerRecovery != nil && a.recoveryDetail != "":
-			detail += "; " + a.recoveryDetail
-		case recoveryDue:
-			detail += "; checking whether the relay worker is dead"
+			a.publishFailure(viewUnreachable(storageWaitDetail(problem)))
+		case waiting != nil:
+			a.publishRecoveryWait(waiting)
+		case recoveryEligible && a.target.WorkerRecovery != nil && !a.recoveryDetail.IsZero():
+			a.publishUnreachable(a.recoveryDetail)
+		case recoveryDue():
+			a.publishUnreachable(l10n.Msg("The relay worker is unreachable. Checking whether it is still running."))
+		default:
+			a.publishUnreachable(l10n.Msg("The relay worker is unreachable. Retrying the connection."))
 		}
-		kind := wiretypes.ViewErrorKindUnreachable
-		if integrity {
-			kind = wiretypes.ViewErrorKindProjectionIntegrity
-		}
-		a.publishFailure(&wiretypes.ViewError{Kind: kind, Message: detail})
-		if !deterministic && a.updates.SessionUnreachable != nil {
+		if a.updates.SessionUnreachable != nil {
 			if notify, ok := a.updates.SessionUnreachable.Get(); ok && notify != nil {
 				go notify(id)
 			}
@@ -1844,18 +1889,16 @@ func (a *sessionActor) tickFailed(err error) (stop bool) {
 			if outcome.State == core.SessionStateParked {
 				return true
 			}
-			ended := fmt.Sprintf("this session ended as %s", sessionStateDebug(outcome.State))
 			if outcome.Cause != nil {
-				ended = fmt.Sprintf("this session ended as %s: %s", sessionStateDebug(outcome.State), *outcome.Cause)
+				slog.Debug("session ended during relay recovery", "session_id", id, "error", *outcome.Cause)
 			}
-			a.publishFailure(viewUnreachable(ended))
+			a.publishUnreachable(l10n.Msg("The session ended as %s.", outcome.State.EndWords()))
 			return true
 		}
 	}
 	// The durable outcome lookup above can yield while the manager publishes
 	// a newer recovery plan.
 	a.applyRecoveryUpdate()
-	recoveryDue = recoveryEligible && a.target.WorkerRecovery != nil && a.recoveryProbeCooledDown()
 	host, problem, storageFull := a.storageProblem(deterministic)
 	switch {
 	case storageFull:
@@ -1868,7 +1911,7 @@ func (a *sessionActor) tickFailed(err error) (stop bool) {
 		}
 		a.storageWait = &host
 		a.schedule.after(reconnectDelay(a.reconnectDelayBase(), a.failures))
-	case recoveryDue:
+	case recoveryDue():
 		a.recoverWorker(err)
 	default:
 		a.schedule.after(reconnectDelay(a.reconnectDelayBase(), a.failures))
@@ -1949,41 +1992,39 @@ func (a *sessionActor) clearRestartStreak() {
 	a.launch = launchBackoff{}
 	a.probeErrorStreak = 0
 	a.lastBackoffWarnExit = ""
-	a.recoveryDetail = ""
+	a.recoveryDetail = l10n.Message{}
 }
 
 // restartHistory describes a launch a probe found stopped. An unsuccessful
 // attempt alone is no evidence the worker ever ran.
-func (a *sessionActor) restartHistory(exit string) string {
+func (a *sessionActor) restartHistory(exit l10n.Message) l10n.Message {
+	wait := restartWaitText(a.restartCooldown())
 	if a.launch.confirmed.count != a.launch.attempted.count {
-		return fmt.Sprintf("automatic recovery will retry %s after the last attempt (%s)", restartWaitText(a.restartCooldown()), restartCause(exit))
+		return l10n.Msg("Automatic recovery will retry %s after the last attempt (%s).", wait, restartCause(exit))
 	}
-	times := "an automatic restart"
+	times := l10n.Msg("an automatic restart")
 	if a.launch.attempted.count > 1 {
-		times = fmt.Sprintf("%d automatic restarts in a row", a.launch.attempted.count)
+		times = l10n.Msg("%d automatic restarts in a row", a.launch.attempted.count)
 	}
-	return fmt.Sprintf("it stopped after %s without staying up (%s), so the next automatic restart comes %s after the last one",
-		times, restartCause(exit), restartWaitText(a.restartCooldown()))
+	return l10n.Msg("The relay worker is unreachable after %s (%s). The next automatic restart is due %s after the last one.",
+		times, restartCause(exit), wait)
 }
 
-// restartCause words a cause a probe read for a stopped worker.
-func restartCause(exit string) string {
-	if exit == "" {
-		return "it left no exit record"
+// Only the client-facing exit record belongs here, never the transport error.
+func restartCause(exit l10n.Message) l10n.Message {
+	if exit.IsZero() {
+		return l10n.Msg("it left no exit record")
 	}
-	return "last cause: " + exit
+	return l10n.Msg("last cause: %s", exit)
 }
 
-// restartWaitText words a restart wait, which is a whole number of minutes
-// from the 60 second base.
-func restartWaitText(wait time.Duration) string {
-	if minutes := int(wait / time.Minute); wait%time.Minute == 0 {
-		if minutes == 1 {
-			return "1 minute"
-		}
-		return fmt.Sprintf("%d minutes", minutes)
+// Restart waits are whole minutes from the 60 second base.
+func restartWaitText(wait time.Duration) l10n.Message {
+	if wait%time.Minute != 0 {
+		return l10n.Msg("%s", wait.String())
 	}
-	return wait.String()
+	minutes := int(wait / time.Minute)
+	return l10n.CountMsg(minutes, "%d minute", "%d minutes", minutes)
 }
 
 // storageProblem is the host and sentence of the full disk holding this
@@ -1995,37 +2036,6 @@ func (a *sessionActor) storageProblem(integrity bool) (host string, problem stri
 	return restartStorageProblem(a.target.WorkerRecovery)
 }
 
-// sessionStateDebug is `{:?}` of a SessionState: the variant's name.
-func sessionStateDebug(state core.SessionState) string {
-	switch state {
-	case core.SessionStateProvisioning:
-		return "Provisioning"
-	case core.SessionStateStartupCleanup:
-		return "StartupCleanup"
-	case core.SessionStateRunning:
-		return "Running"
-	case core.SessionStateDisconnected:
-		return "Disconnected"
-	case core.SessionStateCheckpointing:
-		return "Checkpointing"
-	case core.SessionStateClosing:
-		return "Closing"
-	case core.SessionStateDestroying:
-		return "Destroying"
-	case core.SessionStateStopped:
-		return "Stopped"
-	case core.SessionStateParked:
-		return "Parked"
-	case core.SessionStateLost:
-		return "Lost"
-	case core.SessionStateError:
-		return "Error"
-	case core.SessionStateDestroyedWithDataLoss:
-		return "DestroyedWithDataLoss"
-	}
-	panic(fmt.Sprintf("unclassified session state %q", state))
-}
-
 // saturatingAddU32 is u32::saturating_add.
 func saturatingAddU32(value, add uint32) uint32 {
 	if value > ^uint32(0)-add {
@@ -2035,21 +2045,31 @@ func saturatingAddU32(value, add uint32) uint32 {
 }
 
 // A failed start command can still leave a confirmed launch. Retain
-// both the confirmation for a plan change and the error for the view.
+// the confirmation for a plan change and the retry time for the view.
 func (a *sessionActor) recordRecoveryFailure(err error) time.Duration {
 	var wait time.Duration
-	step := "automatic relay worker recovery"
+	step := l10n.Msg("automatic relay worker recovery failed")
 	if startErr := workerStartFailure(err); startErr != nil {
 		a.probeErrorStreak = 0
 		a.launch.record(startErr.Accepted)
 		wait = a.restartCooldown()
-		step = "the relay worker start command"
+		step = l10n.Msg("the relay worker start command failed")
 	} else {
 		a.probeErrorStreak = saturatingAddU32(a.probeErrorStreak, 1)
 		a.lastRecoveryProbe = time.Now()
 		wait = restartCooldownFor(a.probeErrorStreak)
+		var guidance l10n.Message
+		if refusal, ok := workerstaging.WindowsWorkerPinRefusal(err); ok {
+			guidance = refusal.Sentence()
+		} else if errors.Is(err, workerstaging.ErrWindowsWorkerLivenessUnknown) {
+			guidance = l10n.Msg("%s", workerstaging.ErrWindowsWorkerLivenessUnknown)
+		}
+		if !guidance.IsZero() {
+			a.recoveryDetail = l10n.Msg("%s Mjolnir will try again %s after the last attempt.", guidance, restartWaitText(wait))
+			return wait
+		}
 	}
-	a.recoveryDetail = fmt.Sprintf("%s failed: %v; next automatic recovery retry %s after the last attempt", step, err, restartWaitText(wait))
+	a.recoveryDetail = l10n.Msg("The relay worker is unreachable (%s). Mjolnir will try again %s after the last attempt.", step, restartWaitText(wait))
 	return wait
 }
 
@@ -2071,11 +2091,11 @@ func (a *sessionActor) recoverWorker(cause error) {
 	}
 	outcome, err := RecoverWorkerForSession(a.ctx, a.updates.SessionGate, plan, restartUnresponsive, a.restartDue(), &id, offer)
 	// This result supersedes any cause the previous probe found.
-	a.recoveryDetail = ""
+	a.recoveryDetail = l10n.Message{}
 	if err != nil {
 		wait := a.recordRecoveryFailure(err)
 		slog.Debug("automatic relay worker recovery failed", "session_id", id, "error", err, "retry_after", wait)
-		a.publishFailure(viewUnreachable(fmt.Sprintf("%v; %s", cause, a.recoveryDetail)))
+		a.publishUnreachable(a.recoveryDetail)
 		a.schedule.after(reconnectDelay(a.reconnectDelayBase(), a.failures))
 		return
 	}
@@ -2090,34 +2110,35 @@ func (a *sessionActor) recoverWorker(cause error) {
 		a.recoverAfterParkRefusal = false
 		a.failures = 0
 		a.launch.record(true)
-		recovery := "confirmed the relay worker was dead and restarted it"
+		recovery := l10n.Msg("Mjolnir confirmed the relay worker had stopped and restarted it.")
 		if outcome.Kind == WorkerRecoveryOutcomeKindRestartedUnresponsive {
-			recovery = "the relay worker was alive but not serving handshakes, so it was restarted"
+			recovery = l10n.Msg("The relay worker was running but unresponsive, so Mjolnir restarted it.")
 		} else if outcome.Kind == WorkerRecoveryOutcomeKindRedispatchedPending {
-			recovery = "the worker had not accepted its launch, so it was started again"
+			recovery = l10n.Msg("The worker had not accepted its launch, so Mjolnir started it again.")
 		}
 		if a.launch.attempted.count > 1 {
 			cooldown := a.restartCooldown()
-			attempt := fmt.Sprintf("automatic recovery attempt %d", a.launch.attempted.count)
+			attempt := l10n.Msg("automatic recovery attempt %d", a.launch.attempted.count)
 			if a.launch.confirmed.count == a.launch.attempted.count {
-				attempt = fmt.Sprintf("automatic restart %d in a row", a.launch.attempted.count)
+				attempt = l10n.Msg("automatic restart %d in a row", a.launch.attempted.count)
 			}
-			recovery += fmt.Sprintf("; %s (%s); if it stops again, the next automatic restart comes %s after this one",
-				attempt, restartCause(outcome.ExitCause), restartWaitText(cooldown))
-			if cooldown > restartCooldownFor(uint32(a.launch.attempted.count-1)) || outcome.ExitCause != a.lastBackoffWarnExit {
-				a.lastBackoffWarnExit = outcome.ExitCause
-				slog.Warn("automatic relay worker recovery needed repeated attempts; backing off", "session_id", id, "attempts", a.launch.attempted.count, "restarts", a.launch.confirmed.count, "next_restart_after", cooldown, "exit", outcome.ExitCause)
+			recovery = l10n.Msg("%s This was %s (%s). If it stops again, the next automatic restart comes %s after this one.",
+				recovery, attempt, restartCause(outcome.ExitCause), restartWaitText(cooldown))
+			exit := outcome.ExitCause.English()
+			if cooldown > restartCooldownFor(uint32(a.launch.attempted.count-1)) || exit != a.lastBackoffWarnExit {
+				a.lastBackoffWarnExit = exit
+				slog.Warn("automatic relay worker recovery needed repeated attempts; backing off", "session_id", id, "attempts", a.launch.attempted.count, "restarts", a.launch.confirmed.count, "next_restart_after", cooldown, "exit", exit)
 			} else {
-				slog.Debug("automatic relay worker recovery staying at backoff ceiling", "session_id", id, "attempts", a.launch.attempted.count, "restarts", a.launch.confirmed.count, "next_restart_after", cooldown, "exit", outcome.ExitCause)
+				slog.Debug("automatic relay worker recovery staying at backoff ceiling", "session_id", id, "attempts", a.launch.attempted.count, "restarts", a.launch.confirmed.count, "next_restart_after", cooldown, "exit", exit)
 			}
 		}
-		a.publishFailure(viewUnreachable(fmt.Sprintf("%v; %s", cause, recovery)))
+		a.publishUnreachable(recovery)
 		a.schedule.after(a.reconnectDelayBase())
 	case WorkerRecoveryOutcomeKindRestartDeferred:
 		exit := outcome.ExitCause
 		a.recoveryDetail = a.restartHistory(exit)
 		slog.Debug("relay worker needs a restart; waiting for the restart backoff", "session_id", id, "restarts", a.launch.confirmed.count, "exit", exit)
-		a.publishFailure(viewUnreachable(fmt.Sprintf("%v; %s", cause, a.recoveryDetail)))
+		a.publishUnreachable(a.recoveryDetail)
 		a.schedule.after(reconnectDelay(a.reconnectDelayBase(), a.failures))
 	case WorkerRecoveryOutcomeKindHarnessStartupFailed:
 		// Committed Error removes this actor from the desired targets.
@@ -2130,21 +2151,21 @@ func (a *sessionActor) recoverWorker(cause error) {
 		a.schedule.after(reconnectDelay(a.reconnectDelayBase(), a.failures))
 	case WorkerRecoveryOutcomeKindAlive:
 		slog.Debug("relay transport failed but the worker is alive; leaving it running", "session_id", id)
-		a.publishFailure(viewUnreachable(fmt.Sprintf("%v; relay worker is still alive, so it was not restarted", cause)))
+		a.publishUnreachable(l10n.Msg("The relay worker is still alive. Retrying the connection without restarting it."))
 		a.schedule.after(reconnectDelay(a.reconnectDelayBase(), a.failures))
 	case WorkerRecoveryOutcomeKindStarting:
 		slog.Debug("relay worker is still starting; leaving it running", "session_id", id)
-		a.publishFailure(viewUnreachable(fmt.Sprintf("%v; relay worker is still recovering its durable state, so it was not restarted", cause)))
+		a.publishUnreachable(l10n.Msg("The relay worker is still restoring its state. Waiting for it to finish."))
 		a.schedule.after(reconnectDelay(a.reconnectDelayBase(), a.failures))
 	case WorkerRecoveryOutcomeKindMoveOwnsBoot:
 		slog.Debug("Move recovery owns the pending worker start; leaving it", "session_id", id)
-		a.publishFailure(viewUnreachable(fmt.Sprintf("%v; the session's Move is still starting the worker, so it was not restarted", cause)))
+		a.publishUnreachable(l10n.Msg("Move is starting the worker. Waiting for it to finish."))
 		a.schedule.after(reconnectDelay(a.reconnectDelayBase(), a.failures))
 	case WorkerRecoveryOutcomeKindAdmissionRefused:
-		refusal := outcome.AdmissionRefused
-		waiting := refusal.Cause
-		a.recoveryWaiting = &waiting
-		a.publishFailure(viewUnreachable(fmt.Sprintf("%v; waiting for %s before worker recovery", cause, strings.Join(refusal.Holders, " and "))))
+		a.recoveryWaiting = outcome.AdmissionRefused
+		refusal := a.recoveryWaiting.refusal
+		slog.Debug("worker recovery waiting for admission", "session_id", id, "holders", refusal.Holders)
+		a.publishRecoveryWait(refusal)
 		a.lastRecoveryProbe = time.Time{}
 		a.schedule.after(reconnectDelay(a.reconnectDelayBase(), a.failures))
 	case WorkerRecoveryOutcomeKindSuppressed:
@@ -2195,26 +2216,21 @@ func WorkspaceMissingDetail(sessionID string) string {
 	return fmt.Sprintf("the worker working directory is missing; run `%s` on the computer that runs Mjolnir to see which directory is missing", core.MjCommand("trace --session "+sessionID))
 }
 
-// RecordedWorkspaceMissingDetail is the session's error for a missing working
-// directory, worded from whether the session has a recovery copy and whether
-// Resume may restore the session from a copy of its own
-// (core.RestoresFromRecoveryCopy). The store words it in the transaction that
-// reads both facts and chooses Error or Lost from them
-// (store.MarkSessionWorkspaceMissingIfCurrent). Resume rebuilds a checkout
-// Mjolnir manages when the copy holds its files, and refuses to recreate a
-// directory the person attached. A sub-agent that works in its parent's
-// checkout is never restored from a copy of its own
-// (core.BorrowedRecoveryRefusal), whether or not it has one, so it is kept and
-// told to wait for that checkout.
-func RecordedWorkspaceMissingDetail(sessionID string, hasRecoveryCopy, restoresFromCopy bool) string {
-	trace := core.MjCommand("trace --session " + sessionID)
-	if !restoresFromCopy {
-		return fmt.Sprintf("the worker working directory is missing; this sub-agent works in its parent's checkout, so Resume cannot rebuild the directory for it; restore the parent's checkout before you resume this sub-agent, or ask the parent session to start a new sub-agent to continue its work; run `%s` on the computer that runs Mjolnir to see which directory is missing", trace)
+// RecordedWorkspaceMissingDetail words the remedy the store chose when it
+// recorded the failure. Only the trace may reveal the missing path.
+func RecordedWorkspaceMissingDetail(sessionID string, recovery store.WorkspaceRecovery) string {
+	var detail string
+	switch recovery {
+	case store.WorkspaceAttached:
+		detail = "the attached directory is missing; restore it at its original path, then resume the session"
+	case store.WorkspaceBorrowed:
+		detail = "the worker working directory is missing; this sub-agent works in its parent's checkout, so Resume cannot rebuild the directory for it; restore the parent's checkout before you resume this sub-agent, or ask the parent session to start a new sub-agent to continue its work"
+	case store.WorkspaceFromCopy:
+		detail = "the worker working directory is missing; the session has a recovery copy, so Resume can try to rebuild the directory from it"
+	case store.WorkspaceUnrecoverable:
+		detail = "the worker working directory is missing, and the session has no recovery copy to rebuild it from"
 	}
-	if hasRecoveryCopy {
-		return fmt.Sprintf("the worker working directory is missing; the session has a recovery copy, so Resume can try to rebuild the directory from it; if you attached the directory yourself, restore it at its original path before you resume; run `%s` on the computer that runs Mjolnir to see which directory is missing", trace)
-	}
-	return fmt.Sprintf("the worker working directory is missing, and the session has no recovery copy to rebuild it from; run `%s` on the computer that runs Mjolnir to see which directory is missing", trace)
+	return fmt.Sprintf("%s; run `%s` on the computer that runs Mjolnir to see which directory is missing", detail, core.MjCommand("trace --session "+sessionID))
 }
 
 // isClearContext is whether command asks to clear the conversation, as a
@@ -2313,6 +2329,12 @@ func (a *sessionActor) handleCommand(command ActorCommand) (stop bool) {
 			return false
 		}
 		if a.connection == nil {
+			if job, ok := command.Job.(*syncGithubTokenJob); ok && job.writeRoot != nil && !a.rootWriteRunning() {
+				if failure := a.viewTx.Borrow().Error; failure != nil && failure.Kind == wiretypes.ViewErrorKindUnreachable {
+					a.startRootWrite(job)
+					return false
+				}
+			}
 			a.credentialsOwed = a.credentialsOwed || command.Job.WakeWhenUsable()
 			command.Job.Refuse(&RelayJobDeferred{Reason: RelayJobReconnecting})
 			return false
@@ -2326,6 +2348,60 @@ func (a *sessionActor) handleCommand(command ActorCommand) (stop bool) {
 		a.handleLease(command)
 	}
 	return false
+}
+
+// A lifecycle operation may still own the worker between relay leases.
+// Decide on the actor without waiting, then keep admission through cleanup.
+func (a *sessionActor) startRootWrite(job *syncGithubTokenJob) {
+	if job.started != nil && !job.started.Send(struct{}{}) {
+		return
+	}
+	const label = "session GitHub token refresh"
+	admission, refusal := a.updates.SessionGate.TryEnterForeground(job.sessionID, label, core.LifecycleOriginPerson)
+	if refusal != nil {
+		job.reply.Send(fmt.Errorf("%s deferred: %v", label, refusal.Holders))
+		return
+	}
+	// The session reservation excludes recovery. Only the daemon gate can
+	// keep a handoff from interrupting a write the next daemon cannot replay.
+	upgradeHold, err := core.UpgradeActivityUnlessDraining(label)
+	if err != nil {
+		admission.Release()
+		job.reply.Send(err)
+		return
+	}
+	ctx, cancel := context.WithCancel(a.ctx)
+	a.rootWrite.cancel = cancel
+	a.rootWrite.reply = job.reply
+	a.rootWrite.task = core.Spawn(func() error {
+		defer upgradeHold.Release()
+		defer cancel()
+		defer admission.Release()
+		return job.writeRoot(ctx, admission)
+	})
+}
+
+// A command can win selection over a completed task. Reap it before
+// deciding whether the connection may be used again.
+func (a *sessionActor) rootWriteRunning() bool {
+	if a.rootWrite.task == nil {
+		return false
+	}
+	select {
+	case <-a.rootWrite.task.Done():
+		a.joinRootWrite()
+		return false
+	default:
+		return true
+	}
+}
+
+func (a *sessionActor) joinRootWrite() {
+	err, joinErr := a.rootWrite.task.Join(context.WithoutCancel(a.ctx))
+	reply := a.rootWrite.reply
+	a.rootWrite = rootWriteTask{}
+	reply.Send(errors.Join(err, joinErr))
+	a.schedule.noLaterThan(0)
 }
 
 func (a *sessionActor) handleSubmit(command ActorCommandSubmit) {
@@ -2562,6 +2638,10 @@ func (a *sessionActor) handleLease(command ActorCommandLease) {
 	// Cancelled callers must not create relay work behind the request that is
 	// currently holding the actor.
 	if reply.IsClosed() {
+		return
+	}
+	if a.rootWriteRunning() {
+		reply.Send(async.Result[*ManagedSessionLease]{Err: &RelayJobDeferred{Reason: RelayJobReconnecting}})
 		return
 	}
 	_, normal := mode.(LeaseModeNormal)
@@ -3032,6 +3112,10 @@ func (c *cachedRelayClient) closeWhenIdle() {
 // shutdown ends the actor: its sync tasks, reviewers and connection, and
 // every request it will never answer.
 func (a *sessionActor) shutdown() {
+	if a.rootWrite.task != nil {
+		a.rootWrite.cancel()
+		a.joinRootWrite()
+	}
 	id := a.target.SessionID
 	a.crashReports.stop()
 	a.updates.CredentialWakes.InvalidateProfile(id)
@@ -3987,7 +4071,8 @@ func observeWorkerReadiness(ctx context.Context, target *sessiontypes.RelaySessi
 	observed := *snapshot
 	settling := core.SpawnBlocking(func() error {
 		defer owner.Release()
-		return store.ObserveWorkerRestartOutcome(owner, sourceTarget, &observed)
+		_, err := store.ObserveWorkerRestartOutcome(owner, sourceTarget, &observed)
+		return err
 	})
 	err, joinErr := settling.Join(ctx)
 	if joinErr != nil {
@@ -3998,13 +4083,11 @@ func observeWorkerReadiness(ctx context.Context, target *sessiontypes.RelaySessi
 
 // ViewIsUnchanged is cheap equivalence for published views.
 //
-// The materialized projection is a function of the relay event chain, so its
-// transcript can only differ when the applied event frontier differs. Every
-// sync tick would otherwise walk the whole conversation to prove nothing
-// changed. The remaining scalars are compared directly because they are small
-// and bound the projection's non-transcript state.
+// Relay actors use the event frontier. The terminal feed also tracks changes
+// to published rows independent of that frontier, such as recipient renames.
+// Neither path needs to walk the transcript on each sync tick.
 func ViewIsUnchanged(current *client.ManagedSessionView, next *client.ManagedSessionView) bool {
-	if current.Connected != next.Connected || !core.ValueEqual(current.Error, next.Error) {
+	if current.TailRevision != next.TailRevision || current.Connected != next.Connected || !core.ValueEqual(current.Error, next.Error) {
 		return false
 	}
 	switch {

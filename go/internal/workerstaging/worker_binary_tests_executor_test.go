@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 )
 
 // Rust: `#[cfg(test)] mj_core::enable_test_fixtures_on_startup!();` in
@@ -108,9 +109,9 @@ func (e *workerTestExecutor) EndResumableWork(label string) error {
 	return nil
 }
 
-func (e *workerTestExecutor) NotifyNotice(notice string) {
+func (e *workerTestExecutor) NotifyNotice(notice l10n.Message) {
 	if e.notice != nil {
-		e.notice(notice)
+		e.notice(notice.English())
 	}
 }
 

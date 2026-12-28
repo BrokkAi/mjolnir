@@ -964,6 +964,7 @@ func refreshProfileWithCacheRoot(ctx context.Context, logger *slog.Logger, reque
 			Resets:               quotaFormatResetLocalSecondsOf(grok.ResetsAt),
 			ResetsAtEpochSeconds: grok.ResetsAt,
 		}})
+		report.AccountIdentityHash = grok.AccountIdentityHash
 	case core.HarnessKindMuse, core.HarnessKindMuseNative:
 		var muse MuseUsageReport
 		muse, err = MuseUsageQuery(ctx, logger, sourceHome, environment)

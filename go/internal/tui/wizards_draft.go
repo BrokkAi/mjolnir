@@ -1086,12 +1086,10 @@ func (w *ResumeWizard) ApplyExtraInteraction(dashboard *DashboardState, interact
 	if !ok {
 		return
 	}
-	switch toggle.ID {
-	case WizardControlDiscardQueue:
+	if toggle.ID == WizardControlDiscardQueue {
 		w.toggleQueue(dashboard)
-	case WizardControlDiscardUntracked, WizardControlAbortOperations:
+	} else {
 		w.toggleMoveConsent(toggle.ID)
-	default:
 	}
 }
 

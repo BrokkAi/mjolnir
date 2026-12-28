@@ -185,7 +185,7 @@ func TestDockerDesktopAttachmentsAreMountedReadOnlyAndReported(t *testing.T) {
 	if len(notices) != 1 {
 		t.Fatalf("%q", notices)
 	}
-	if !strings.HasPrefix(notices[0], "Mounted /Users/dev/project read-only: Docker runs in a VM") {
+	if !strings.HasPrefix(notices[0].English(), "Mounted /Users/dev/project read-only: Docker runs in a VM") {
 		t.Fatalf("%q", notices)
 	}
 }
@@ -226,7 +226,7 @@ func TestMacContainerAttachmentsAgreeInMountEditorAndLaunchPlan(t *testing.T) {
 		if len(notices) != 1 {
 			t.Fatalf("%s: %q", id, notices)
 		}
-		if !strings.Contains(notices[0], reason) {
+		if !strings.Contains(notices[0].English(), reason) {
 			t.Fatalf("%s: %q", id, notices)
 		}
 		if mounts[0].Access != core.MountAccessRo {
@@ -261,7 +261,7 @@ func TestNitroAcceptsAttachedDirectoriesItLeavesOut(t *testing.T) {
 	requireNoError(t, err)
 	mounts := []core.AdditionalMount{{Source: "/opt/cache", Destination: "/mnt/cache", Access: core.MountAccessRo}}
 	notices := dropNitroHostDirectories(&target, &mounts)
-	if len(mounts) != 0 || len(notices) != 1 || !strings.Contains(notices[0], "/opt/cache") {
+	if len(mounts) != 0 || len(notices) != 1 || !strings.Contains(notices[0].English(), "/opt/cache") {
 		t.Fatalf("mounts %v, notices %q", mounts, notices)
 	}
 }
@@ -279,7 +279,7 @@ func TestASourceThatCannotOverlayIsMountedReadOnlyAndReported(t *testing.T) {
 	if len(notices) != 1 {
 		t.Fatalf("%q", notices)
 	}
-	if !strings.Contains(notices[0], "Mounted /nfs/share read-only: the overlay is unreliable on nfs (network filesystem)") {
+	if !strings.Contains(notices[0].English(), "Mounted /nfs/share read-only: the overlay is unreliable on nfs (network filesystem)") {
 		t.Fatalf("%q", notices)
 	}
 	bundle := probeBundle()
@@ -312,7 +312,7 @@ func TestAProbeThatCannotAnswerKeepsTheOverlayAndSaysSo(t *testing.T) {
 	if len(notices) != 1 {
 		t.Fatalf("%q", notices)
 	}
-	if !strings.Contains(notices[0], "keep the copy-on-write overlay") || !strings.Contains(notices[0], "cannot read file system information") {
+	if !strings.Contains(notices[0].English(), "keep the copy-on-write overlay") || !strings.Contains(notices[0].English(), "cannot read file system information") {
 		t.Fatalf("%q", notices)
 	}
 	bundle := probeBundle()
@@ -1405,6 +1405,9 @@ func TestALaunchFailureNamesTheLayerThatSuppliesTheRejectedKey(t *testing.T) {
 		{"a provider the profile selects over the target's", core.HarnessKindClaude, map[string]string{"CLAUDE_CODE_USE_FOUNDRY": "1"}, vertex, "Refresh the Microsoft Foundry credentials used by the profile"},
 		{"the provider both select", core.HarnessKindClaude, vertex, vertex, "Refresh the Google Vertex AI credentials used by the profile"},
 		{"a provider the profile selects", core.HarnessKindClaude, vertex, nil, "Refresh the Google Vertex AI credentials used by the profile"},
+		{"Mantle the target selects", core.HarnessKindClaude, nil, map[string]string{"CLAUDE_CODE_USE_MANTLE": "1"}, "The target's environment selects Amazon Bedrock (Mantle)"},
+		{"Claude Platform key in the target", core.HarnessKindClaude, map[string]string{"CLAUDE_CODE_USE_ANTHROPIC_AWS": "1", "ANTHROPIC_AWS_WORKSPACE_ID": "workspace"}, map[string]string{"ANTHROPIC_AWS_API_KEY": "s3cret-target"}, "Update ANTHROPIC_AWS_API_KEY in the target's environment"},
+		{"Mantle auth skipped despite key", core.HarnessKindClaude, map[string]string{"CLAUDE_CODE_USE_MANTLE": "1", "AWS_BEARER_TOKEN_BEDROCK": "s3cret-profile"}, map[string]string{"CLAUDE_CODE_SKIP_MANTLE_AUTH": "1"}, "Check CLAUDE_CODE_SKIP_MANTLE_AUTH in the target's environment"},
 		{"Bedrock the target selects", core.HarnessKindClaude, nil, bedrock, "The target's environment selects Amazon Bedrock. Refresh the AWS credentials where the session runs"},
 		{"a Bedrock key in the target", core.HarnessKindClaude, nil, map[string]string{"CLAUDE_CODE_USE_BEDROCK": "1", "AWS_BEARER_TOKEN_BEDROCK": "s3cret-target"}, "Update AWS_BEARER_TOKEN_BEDROCK in the target's environment in Settings > Runtimes"},
 		{"AWS variables in the target", core.HarnessKindClaude, bedrock, map[string]string{"AWS_PROFILE": "box"}, "Mjolnir forwards no AWS credentials to it. Refresh the AWS credentials that the profile's or the target's environment gives the session"},
@@ -1683,8 +1686,8 @@ func TestACloudClaudeLaunchFailureNamesTheProvidersCredentials(t *testing.T) {
 	}{
 		{map[string]string{"CLAUDE_CODE_USE_VERTEX": "1", "ANTHROPIC_API_KEY": "key"}, core.SshHostOsPosix, "Refresh the Google Vertex AI credentials used by the profile"},
 		{map[string]string{"CLAUDE_CODE_USE_FOUNDRY": "1"}, core.SshHostOsPosix, "Refresh the Microsoft Foundry credentials used by the profile"},
-		{map[string]string{"CLAUDE_CODE_USE_MANTLE": "1", "CLAUDE_CODE_USE_VERTEX": "1"}, core.SshHostOsPosix, "Refresh the Amazon Bedrock (Mantle) credentials used by the profile"},
-		{map[string]string{"CLAUDE_CODE_USE_ANTHROPIC_AWS": "1", "CLAUDE_CODE_USE_ANTHROPIC_GOOGLE_CLOUD": "1"}, core.SshHostOsPosix, "Refresh the Claude Platform on AWS credentials used by the profile"},
+		{map[string]string{"CLAUDE_CODE_USE_MANTLE": "1", "CLAUDE_CODE_USE_VERTEX": "1"}, core.SshHostOsPosix, "Refresh the AWS credentials used by the profile for Amazon Bedrock (Mantle)"},
+		{map[string]string{"CLAUDE_CODE_USE_ANTHROPIC_AWS": "1", "CLAUDE_CODE_USE_ANTHROPIC_GOOGLE_CLOUD": "1"}, core.SshHostOsPosix, "Set ANTHROPIC_AWS_WORKSPACE_ID for Claude Platform on AWS"},
 		{map[string]string{"claude_code_use_vertex": "1"}, core.SshHostOsWindows, "Refresh the Google Vertex AI credentials used by the profile"},
 		{map[string]string{"claude_code_use_vertex": "1"}, core.SshHostOsPosix, signIn},
 	} {

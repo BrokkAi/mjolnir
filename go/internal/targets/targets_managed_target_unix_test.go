@@ -168,10 +168,16 @@ func TestAPathBelowADirectoryThatCannotBeSearchedIsNotMissing(t *testing.T) {
 			path := filepath.Join(root, "locked", name)
 			exists, err := PathExistsOnManagedTarget(executor, target, path)
 			check("exists", path, exists, err)
+			entryExists, err := PathEntryExistsOnManagedTarget(executor, target, path)
+			check("entry exists", path, entryExists, err)
 			listed, err := ListPathOnManagedTarget(executor, target, path, "list")
 			check("list", path, len(listed) != 0, err)
 			gitDirs, err := GitDirsOnManagedTarget(executor, target, path, "find")
 			check("Git directories", path, len(gitDirs) != 0, err)
+		}
+		entryExists, err := PathEntryExistsOnManagedTarget(executor, target, filepath.Join(root, "open"))
+		if err != nil || !entryExists {
+			t.Errorf("%T existing entry: exists = %t, %v", target, entryExists, err)
 		}
 		gitDirs, err := GitDirsOnManagedTarget(executor, target, filepath.Join(root, "open"), "find")
 		check("Git directories", "open", len(gitDirs) != 0, err)
@@ -180,6 +186,11 @@ func TestAPathBelowADirectoryThatCannotBeSearchedIsNotMissing(t *testing.T) {
 			path := filepath.Join(root, name)
 			if exists, err := PathExistsOnManagedTarget(executor, target, path); exists || err != nil {
 				t.Errorf("%T %s: exists = %t, %v", target, name, exists, err)
+			}
+			entryExists, err := PathEntryExistsOnManagedTarget(executor, target, path)
+			wantEntry := name == "dangling"
+			if err != nil || entryExists != wantEntry {
+				t.Errorf("%T %s: entry exists = %t, %v; want %t", target, name, entryExists, err, wantEntry)
 			}
 			listed, err := ListPathOnManagedTarget(executor, target, path, "list")
 			if err != nil || (len(listed) != 0) != (name == "dangling") {

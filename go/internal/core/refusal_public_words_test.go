@@ -43,7 +43,7 @@ func TestTargetAndProfileRefusalsKeepHostDetailInTheirCause(t *testing.T) {
 
 	secrets := SecretsPathBeside(filepath.Join(dir, "config.toml"))
 	environment := WithSecretResolver(SecretResolverBeside(filepath.Join(dir, "config.toml")), func() Environment {
-		environment, err := readEnvironmentTOML("TOKEN = { from_secret = \"ABSENT\" }")
+		environment, err := readEnvironmentTOML("\"/private/typed-key\" = { from_secret = \"ABSENT\" }")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -88,7 +88,7 @@ func TestTargetAndProfileRefusalsKeepHostDetailInTheirCause(t *testing.T) {
 	referring := func(entry string) HarnessProfile {
 		return WithSecretResolver(SecretResolverFixed(map[string]string{}, nil), func() HarnessProfile {
 			profile := NewHarnessProfile(HarnessKindClaude, filepath.Join(dir, "claude-home"))
-			environment, err := readEnvironmentTOML("TOKEN = " + entry)
+			environment, err := readEnvironmentTOML("\"/private/typed-key\" = " + entry)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -177,16 +177,17 @@ func TestTargetAndProfileRefusalsKeepHostDetailInTheirCause(t *testing.T) {
 		absent, words []string
 	}
 	tests := []row{
-		{"target secret", target.EnsureReady("box"), []string{secrets, "from_secret", "ABSENT"}, []string{"TOKEN needs the secret its entry names, which secrets.toml does not supply; run `" + MjCommand("doctor") + "` to see why"}},
-		{"from_env", profileRefusal(fromEnv), []string{"from_env", "ABSENT_VARIABLE"}, []string{"TOKEN needs the environment variable its entry names, which has no value where Mjolnir starts; check the name in the entry, set that variable and run `" + MjCommand("daemon restart") + "`"}},
+		{"target secret", target.EnsureReady("box"), []string{secrets, "ABSENT", "/private/typed-key"}, []string{"box", "environment", "from_secret", "secrets.toml", MjCommand("doctor")}},
+		{"target variable", TargetTemplateLocalPodman{ContainerTemplate: ContainerTemplate{Environment: fromEnv.Environment}}.EnsureReady("box"), []string{"/private/typed-key", "ABSENT_VARIABLE"}, []string{"box", "environment", "from_env", MjCommand("daemon restart")}},
+		{"from_env", profileRefusal(fromEnv), []string{"ABSENT_VARIABLE", "/private/typed-key"}, []string{`profile "p"`, "environment", "from_env", MjCommand("daemon restart")}},
 		// A reference is the person's own text, which can be a key pasted in
-		// the wrong place: the words name only the entry, whatever it holds.
-		{"token in from_env", profileRefusal(referring(`{ from_env = "ghp_0123456789abcdefABCDEF" }`)), []string{"ghp_0123456789abcdefABCDEF"}, []string{"TOKEN needs the environment variable its entry names, which has no value where Mjolnir starts; check the name in the entry, set that variable and run `" + MjCommand("daemon restart") + "`"}},
-		{"token in from_secret", profileRefusal(referring(`{ from_secret = "ghp_0123456789abcdefABCDEF" }`)), []string{"ghp_0123456789abcdefABCDEF"}, []string{"TOKEN needs the secret its entry names, which secrets.toml does not supply; run `" + MjCommand("doctor") + "` to see why"}},
-		{"dashed from_env", profileRefusal(referring(`{ from_env = "SERVICE-TOKEN" }`)), []string{"SERVICE-TOKEN"}, []string{"TOKEN needs the environment variable its entry names, which has no value where Mjolnir starts; check the name in the entry, set that variable and run `" + MjCommand("daemon restart") + "`"}},
-		{"from_env with =", profileRefusal(referring(`{ from_env = "API_KEY=sk-secret" }`)), []string{"sk-secret"}, []string{"TOKEN needs the environment variable its entry names, which has no value where Mjolnir starts; check the name in the entry, set that variable and run `" + MjCommand("daemon restart") + "`"}},
-		{"from_secret with =", profileRefusal(referring(`{ from_secret = "KEY=sk-secret" }`)), []string{"sk-secret"}, []string{"TOKEN needs the secret its entry names, which secrets.toml does not supply; run `" + MjCommand("doctor") + "` to see why"}},
-		{"from_secret with a space", profileRefusal(referring(`{ from_secret = "my secret" }`)), []string{"my secret"}, []string{"TOKEN needs the secret its entry names, which secrets.toml does not supply; run `" + MjCommand("doctor") + "` to see why"}},
+		// the wrong place: the words identify the field without quoting either name.
+		{"token in from_env", profileRefusal(referring(`{ from_env = "ghp_0123456789abcdefABCDEF" }`)), []string{"ghp_0123456789abcdefABCDEF", "/private/typed-key"}, []string{"environment", "from_env", MjCommand("daemon restart")}},
+		{"token in from_secret", profileRefusal(referring(`{ from_secret = "ghp_0123456789abcdefABCDEF" }`)), []string{"ghp_0123456789abcdefABCDEF", "/private/typed-key"}, []string{"environment", "from_secret", "secrets.toml", MjCommand("doctor")}},
+		{"dashed from_env", profileRefusal(referring(`{ from_env = "SERVICE-TOKEN" }`)), []string{"SERVICE-TOKEN", "/private/typed-key"}, []string{"environment", "from_env", MjCommand("daemon restart")}},
+		{"from_env with =", profileRefusal(referring(`{ from_env = "API_KEY=sk-secret" }`)), []string{"sk-secret", "/private/typed-key"}, []string{"environment", "from_env", MjCommand("daemon restart")}},
+		{"from_secret with =", profileRefusal(referring(`{ from_secret = "KEY=sk-secret" }`)), []string{"sk-secret", "/private/typed-key"}, []string{"environment", "from_secret", "secrets.toml", MjCommand("doctor")}},
+		{"from_secret with a space", profileRefusal(referring(`{ from_secret = "my secret" }`)), []string{"my secret", "/private/typed-key"}, []string{"environment", "from_secret", "secrets.toml", MjCommand("doctor")}},
 		// Signing in again cannot replace a directory in the stored key's place.
 		{"refused sign-in key", profileRefusal(vibe), []string{vibeHome}, []string{"the stored value for MISTRAL_API_KEY cannot be used; run `" + MjCommand("doctor") + "` to see why"}},
 		// Each reason DSH's own files give no key gets its own step.
@@ -194,7 +195,7 @@ func TestTargetAndProfileRefusalsKeepHostDetailInTheirCause(t *testing.T) {
 		{"dsh signed in without a key", profileRefusal(signedIn), []string{signedInHome, "signed in to a DeepSeek account but holds no API key;"}, []string{`profile "p": DSH in the profile's home is signed in to a DeepSeek account but holds no API key for DEEPSEEK_API_KEY, and dsh-acp authenticates only with an API key; save one in DSH's Models settings, or export DEEPSEEK_API_KEY and run ` + "`" + MjCommand("daemon restart") + "`"}},
 		{"dsh signed in, .env unreadable", profileRefusal(signedInDotenv), []string{unreadableDotenv, signedInDotenvHome}, []string{`profile "p": DSH's .env in the profile's home cannot be read, so it gives no DEEPSEEK_API_KEY; run ` + "`" + MjCommand("doctor") + "` to see why; DSH in the profile's home is signed in to a DeepSeek account but holds no API key for DEEPSEEK_API_KEY, and dsh-acp authenticates only with an API key; save one in DSH's Models settings, or export DEEPSEEK_API_KEY and run `" + MjCommand("daemon restart") + "`"}},
 		{"invalid dsh credentials", profileRefusal(invalidDsh), []string{invalidCredentials, "layout version"}, []string{`profile "p": DSH's credentials file .credentials.yaml in the profile's home is not one DSH can load, so it gives no DEEPSEEK_API_KEY; run ` + "`" + MjCommand("doctor") + "` to see what to change"}},
-		{"signed in and an undefined secret", profileRefusal(grant), []string{grantHome, "signed in to a DeepSeek account", "DEEPSEEK_SECRET"}, []string{"DEEPSEEK_API_KEY needs the secret its entry names, which secrets.toml does not supply; run `" + MjCommand("doctor") + "` to see why"}},
+		{"signed in and an undefined secret", profileRefusal(grant), []string{grantHome, "signed in to a DeepSeek account", "DEEPSEEK_SECRET"}, []string{"environment", "from_secret", "secrets.toml", MjCommand("doctor")}},
 		{"dsh key", profileRefusal(dsh), []string{dshHome}, []string{"DSH authenticates with DEEPSEEK_API_KEY, which is found neither in DSH's own credentials (.credentials.yaml)"}},
 		{"codex config", profileRefusal(codex), []string{codexHome, "sk-test"}, []string{"Codex configuration in config.toml cannot be used; run `" + MjCommand("doctor") + "` to see what to change"}},
 		{"codex provider", profileRefusal(provider), []string{providerHome, "base_url"}, []string{"Codex configuration in config.toml cannot be used; run `" + MjCommand("doctor") + "` to see what to change"}},
@@ -202,7 +203,7 @@ func TestTargetAndProfileRefusalsKeepHostDetailInTheirCause(t *testing.T) {
 		{"dsh patch alias", profileRefusal(aliased), []string{aliasPath, "secret_alias"}, []string{"DSH profile patch profiles/sdk/cordis.patch.yml is not valid YAML at line 2, column"}},
 		{"legacy dsh patch", profileRefusal(legacy), []string{legacyPath}, []string{"DSH profile patch dsh-home/profiles/sdk/cordis.patch.yml is not valid YAML at line 2, column"}},
 		{"dsh instructions", profileRefusal(tooLong), []string{instructions}, []string{"the profile's AGENTS.md is 1048577 bytes", "Shorten the file by at least 1 byte"}},
-		{"renamed key", profileRefusal(renamed), nil, []string{"In [profiles.p.environment], rename deepseek_api_key to DEEPSEEK_API_KEY so the harness can read it"}},
+		{"renamed key", profileRefusal(renamed), []string{"deepseek_api_key"}, []string{"[profiles.p.environment]", "capitalization", "DEEPSEEK_API_KEY"}},
 		{"missing login", profileRefusal(unsignedCodex), nil, []string{"Codex login file auth.json is missing; run `" + MjCommand("login --profile p") + "`"}},
 	}
 	// DSH refuses a credentials file other users can read; Windows has no
@@ -258,5 +259,129 @@ func TestTargetAndProfileRefusalsKeepHostDetailInTheirCause(t *testing.T) {
 				}
 			}
 		}
+	}
+}
+
+func TestTargetRefusalsKeepInvalidIDsPrivateAndUseCurrentInstance(t *testing.T) {
+	t.Setenv("MJ_INSTANCE", "-work")
+	path := filepath.Join(t.TempDir(), "config.toml")
+	configTestWrite(t, path, configTestVersionTenConfig)
+	config := configTestLoad(t, path)
+
+	_, err := config.EnsureTargetEnabled("aws")
+	refusal, ok := RefusalOf(err)
+	if !ok {
+		t.Fatalf("legacy EC2 target did not return a refusal: %v", err)
+	}
+	french := refusal.Words().In(l10n.For("fr"))
+	if !strings.Contains(french, "mj --instance=-work") {
+		t.Errorf("French legacy EC2 advice omits the named instance: %s", french)
+	}
+	if !strings.Contains(french, "cibles EC2 par session") {
+		t.Errorf("legacy EC2 refusal was not worded in French: %s", french)
+	}
+
+	for _, id := range []string{"not-configured", "/private/host/path"} {
+		_, ensureErr := config.EnsureTargetEnabled(id)
+		_, sessionErr := config.SessionTarget(nil, id, "linux")
+		ensure, ok := RefusalOf(ensureErr)
+		session, typed := RefusalOf(sessionErr)
+		if !ok || !typed || !ensure.Equal(session) || ensure.Kind() != RefusalKindUnusable {
+			t.Errorf("runtime %q: mismatched refusals: %v, %v", id, ensureErr, sessionErr)
+		}
+		if id == "not-configured" {
+			continue
+		}
+		for _, err := range []error{ensureErr, sessionErr} {
+			got, ok := RefusalOf(err)
+			if !ok || got.Words().IsZero() || strings.Contains(got.MessageIn(l10n.For("fr")), id) {
+				t.Errorf("expected a translated refusal without the path, got %v", err)
+			}
+			if !strings.Contains(strings.Join(ErrorChain(err), ": "), id) {
+				t.Errorf("the diagnostic lost the invalid identifier: %v", err)
+			}
+		}
+	}
+}
+
+func TestFromEnvRefusalsLocateMissingEntries(t *testing.T) {
+	t.Setenv("MJ_INSTANCE", "-work")
+	const one = `PRIVATE_B = { from_env = "MJ_TEST_Z" }`
+	const several = `PRIVATE_E = { from_env = "MJ_TEST_C" }
+PRIVATE_D = { from_env = "MJ_TEST_A" }
+PRIVATE_0 = "hidden-literal"
+PRIVATE_C = { from_env = "MJ_TEST_B" }
+PRIVATE_1 = { from_secret = "MJ_TEST_SECRET" }
+PRIVATE_A = { from_env = "MJ_TEST_Y" }
+` + one
+	for _, tc := range []struct {
+		name, entries, positions string
+	}{
+		{"only", one, ""},
+		{"single", several, "2"},
+		{"multiple", several, "2, 4"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			process := map[string]string{"MJ_TEST_Y": "hidden-first", "MJ_TEST_C": "hidden-last"}
+			missing := []string{"PRIVATE_B", "MJ_TEST_Z"}
+			if tc.name == "multiple" {
+				missing = append(missing, "PRIVATE_D", "MJ_TEST_A")
+			} else {
+				process["MJ_TEST_A"] = "hidden-fourth"
+			}
+			resolver := SecretResolverFixed(process, map[string]string{"MJ_TEST_SECRET": "hidden-secret"})
+			e := WithSecretResolver(resolver, func() Environment {
+				env, err := readEnvironmentTOML(tc.entries)
+				if err != nil {
+					t.Fatal(err)
+				}
+				return env
+			})
+			if tc.entries == several {
+				e.supply("PRIVATE_C", "hidden-supplied", ValueOriginSignIn)
+			}
+			profile := NewHarnessProfile(HarnessKindClaude, t.TempDir())
+			profile.Environment = e
+			target := TargetTemplateLocalPodman{ContainerTemplate: ContainerTemplate{Environment: e}}
+			for owner, err := range map[string]error{
+				"profile": profile.EnsureReadyAt("p", ProfileOnlySite(SshHostOsPosix)),
+				"target":  target.EnsureReady("box"),
+			} {
+				refusal, ok := RefusalOf(err)
+				if !ok {
+					t.Fatalf("%s: expected refusal, got %v", owner, err)
+				}
+				chain := strings.Join(ErrorChain(err), ": ")
+				for _, detail := range missing {
+					if !strings.Contains(chain, detail) {
+						t.Errorf("%s: cause lost %s: %s", owner, detail, chain)
+					}
+				}
+				for _, locale := range []struct {
+					language     l10n.Language
+					total, order string
+				}{
+					{"en", " of 5", "sorted by key"},
+					{"fr", " sur 5", "par clé"},
+					{"es", " de 5", "por clave"},
+					{"pt-BR", " de 5", "por chave"},
+				} {
+					words := refusal.Words().In(l10n.For(locale.language))
+					if strings.Contains(words, "PRIVATE_") || strings.Contains(words, "MJ_TEST_") || strings.Contains(words, "hidden-") {
+						t.Errorf("%s: leaked environment detail: %s", owner, words)
+					}
+					if !strings.Contains(words, "from_env") || !strings.Contains(words, "environment") || strings.Count(words, MjCommand("daemon restart")) != 1 {
+						t.Errorf("%s: expected one restart remedy: %s", owner, words)
+					}
+					if tc.positions == "" {
+						if strings.Contains(words, locale.order) || strings.Contains(words, "1") {
+							t.Errorf("%s: unnecessary locator: %s", owner, words)
+						}
+					} else if !strings.Contains(words, tc.positions+locale.total) || !strings.Contains(words, locale.order) {
+						t.Errorf("%s (%s): want %q and %q in %s", owner, locale.language, tc.positions+locale.total, locale.order, words)
+					}
+				}
+			}
+		})
 	}
 }

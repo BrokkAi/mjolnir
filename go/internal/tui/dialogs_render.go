@@ -616,6 +616,8 @@ func renderChangedFiles(frame *chat.Frame, area uv.Rectangle, dashboard *Dashboa
 		message = []chat.Line{chat.StyledLine(l10n.T("Reading the checkout")+chat.ThemeGlyphs().Ellipsis, chat.Muted())}
 	case status.Err != nil:
 		message = dialogsMessageLines(l10n.F("Could not read the checkout: %s", *status.Err), dialogsWarningStyle())
+	case status.Ok.Problem != "":
+		message = dialogsMessageLines(status.Ok.Problem.MessageIn(l10n.Current()), chat.Muted())
 	default:
 		files = status.Ok.Changed
 	}
@@ -1835,10 +1837,11 @@ func suspendBlockerLines(blockers []core.SuspendBlocker, all bool) []chat.Line {
 		if index > 0 {
 			lines = append(lines, chat.RawLine(""))
 		}
-		lines = append(lines, chat.StyledLine(
-			l10n.Count(len(blocker.Paths), "%d. %s (%d item)", "%d. %s (%d items)", index+1, blocker.DisplayTitle(), len(blocker.Paths)),
-			dialogsWarningStyle(),
-		))
+		title := blocker.DisplayTitle()
+		if len(blocker.Paths) != 0 {
+			title = l10n.Count(len(blocker.Paths), "%d. %s (%d item)", "%d. %s (%d items)", index+1, title, len(blocker.Paths))
+		}
+		lines = append(lines, chat.StyledLine(title, dialogsWarningStyle()))
 		limit := len(blocker.Paths)
 		if !all {
 			limit = min(limit, 5)
@@ -1855,14 +1858,7 @@ func suspendBlockerLines(blockers []core.SuspendBlocker, all bool) []chat.Line {
 }
 
 func abortedOperationsLine(operations []core.GitOperation) chat.Line {
-	kinds := make([]string, 0, len(operations))
-	for _, operation := range operations {
-		kinds = append(kinds, operation.DisplayName())
-	}
-	return chat.StyledLine(
-		l10n.F("In-progress Git operation (%s) will not be kept. Uncommitted changes to tracked files are saved, with conflicts as ordinary edits.", strings.Join(kinds, ", ")),
-		dialogsWarningStyle(),
-	)
+	return chat.StyledLine(core.DisplayOperationsToAbort(operations), dialogsWarningStyle())
 }
 
 // untrackedPathLines lists paths, only the first few unless all.

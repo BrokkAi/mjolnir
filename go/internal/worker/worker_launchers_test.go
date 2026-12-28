@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"testing"
@@ -162,6 +163,43 @@ func (f *launcherFixture) run(environment []string, directory, program string, i
 	return out.String(), errors.String(), status
 }
 
+func TestAuthenticatedGitLauncherResetsOnlyGithubHeaders(t *testing.T) {
+	f := newLauncherFixture(t)
+	if err := installLaunchers(f.bin, launcherGit); err != nil {
+		t.Fatal(err)
+	}
+	token := filepath.Join(f.setup, "github-token")
+	if err := writeLauncherSettings(f.setup, ghLauncherSettingsFile, ghLauncherSettings{TokenFile: token}); err != nil {
+		t.Fatal(err)
+	}
+	project := filepath.Join(f.setup, "project")
+	if err := os.Mkdir(project, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	testSupportGit(project, "init", "-q")
+	const header = "http.https://github.com/org/repo.extraheader"
+	const helper = "credential.https://github.com/org/repo.helper"
+	const other = "http.https://example.org.extraheader"
+	testSupportGit(project, "config", header, "Authorization: stale")
+	testSupportGit(project, "config", helper, "repo-helper")
+	testSupportGit(project, "config", other, "X-Test: retained")
+	env := append(f.environment(), "GIT_CONFIG_COUNT=1", "GIT_CONFIG_KEY_0=user.name", "GIT_CONFIG_VALUE_0=Session Author")
+	check := func(want string, args ...string) {
+		t.Helper()
+		out, stderr, status := f.run(env, f.setup, launcherGit, "", append([]string{"-C", project}, args...)...)
+		if status != 0 || strings.TrimSpace(out) != want {
+			t.Fatalf("git %v = %q, want %q (status %d, %s)", args, out, want, status, stderr)
+		}
+	}
+	check("Authorization: stale", "config", "--get", header)
+	runtimeRelayWriteFile(t, token, []byte("token\n"))
+	check("", "config", "--get", header)
+	check("Authorization: explicit", "-c", header+"=Authorization: explicit", "config", "--get", header)
+	check("repo-helper", "config", "--get", helper)
+	check("X-Test: retained", "config", "--get", other)
+	check("Session Author", "config", "--get", "user.name")
+}
+
 // Hard-won: a4c6fe269: URL-specific repository auth outranked a host-level
 // reset; the Windows launcher is the same rules in Go (#1994: a Windows worker
 // had scripts that neither PowerShell nor cmd.exe ran).
@@ -244,6 +282,50 @@ func TestGitLauncherStopsWhenTheGitOnPathRunsItAgain(t *testing.T) {
 	_, stderr, status = f.run(probing, f.setup, launcherGit, "", "--version")
 	if status != 2 || !strings.Contains(stderr, "runs the session git wrapper again") {
 		t.Fatalf("under the probe marker: status %d, stderr %q", status, stderr)
+	}
+}
+
+func TestGhInvokesGitThroughSessionLauncher(t *testing.T) {
+	check := func(t *testing.T, program bool) {
+		f := newLauncherFixture(t)
+		project := t.TempDir()
+		fakes := t.TempDir()
+		testSupportGit(project, "init", "-q")
+		const header = "http.https://github.com/org/repo.extraheader"
+		testSupportGit(project, "config", header, "Authorization: stale")
+
+		args := []string{"git", "config", "--get", header}
+		if runtime.GOOS == "windows" {
+			// InstallFakeCommand starts Git for Windows' bin/sh.exe, which
+			// prepends its own Git to PATH. cmd uses gh's inherited PATH.
+			cmd, err := os.ReadFile(filepath.Join(os.Getenv("SystemRoot"), "System32", "cmd.exe"))
+			runtimeRelayMust(t, err)
+			runtimeRelayMust(t, os.WriteFile(launcherPath(fakes, launcherGh), cmd, 0o755))
+			args = append([]string{"/d", "/c"}, args...)
+		} else {
+			core.InstallFakeCommand(fakes, "gh", `#!/bin/sh
+exec "$@"
+`)
+		}
+
+		path := fakes + string(os.PathListSeparator) + os.Getenv("PATH")
+		token := filepath.Join(f.setup, "github-token")
+		runtimeRelayWriteFile(t, token, []byte("token\n"))
+		if program {
+			runtimeRelayMust(t, installLaunchers(f.bin, launcherGh, launcherGit))
+			runtimeRelayMust(t, writeLauncherSettings(f.setup, ghLauncherSettingsFile, ghLauncherSettings{TokenFile: token}))
+		} else {
+			env := map[string]string{"PATH": path, "HOME": f.setup}
+			runtimeRelayMust(t, ConfigureGithubCLI(f.setup, env, &f.setup, nil, false))
+		}
+		out, stderr, status := f.run(f.environment(f.bin, path), project, launcherGh, "", args...)
+		if status != 0 || (out != "\n" && out != "\r\n") {
+			t.Fatalf("git invoked by gh returned header %q (status %d, %s)", out, status, stderr)
+		}
+	}
+	t.Run("program", func(t *testing.T) { check(t, true) })
+	if !sessionLaunchersArePrograms {
+		t.Run("shell", func(t *testing.T) { check(t, false) })
 	}
 }
 

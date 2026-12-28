@@ -7,8 +7,9 @@
 package daemon
 
 import (
+	"errors"
+
 	"github.com/BrokkAi/mjolnir/go/internal/client"
-	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 )
@@ -22,7 +23,7 @@ type dashboardStored struct {
 }
 
 func dashboardReadsDashboardStored(workspaceID string) (dashboardStored, error) {
-	controllerArg, err := controller.ControllerLoad()
+	committed, err := dashboardCommittedState()
 	if err != nil {
 		return dashboardStored{}, err
 	}
@@ -42,20 +43,17 @@ func dashboardReadsDashboardStored(workspaceID string) (dashboardStored, error) 
 	subagentParents := map[string]struct{}{}
 	if layout, found := layouts.ConversationLayouts[workspaceID]; found {
 		for _, id := range layout.Sessions {
-			if child := controllerArg.State.Subagents.GetShared(id); child != nil {
+			if child := committed.State.Subagents.GetShared(id); child != nil {
 				subagentParents[child.ParentSessionID] = struct{}{}
 			}
 		}
 	}
-	queuedPrompts, err := ProjectedQueuedPrompts(&controllerArg)
+	queuedPrompts, err := projectedQueuedPrompts(committed.State.Sessions)
 	if err != nil {
 		return dashboardStored{}, err
 	}
 	return dashboardStored{
-		Metadata: client.StoredSessionMetadata{
-			MountHistory:   controllerArg.State.MountHistory,
-			ContainerSizes: controllerArg.State.ContainerSizes,
-		},
+		Metadata:        dashboardMetadata(committed),
 		Layouts:         layouts,
 		QueuedPrompts:   queuedPrompts,
 		SubagentParents: subagentParents,
@@ -105,12 +103,26 @@ func workspaceLayouts(workspaceIDs []string) (client.WorkspaceLayouts, error) {
 }
 
 func storedSessionMetadata() (client.StoredSessionMetadata, error) {
-	state, err := store.LoadState()
+	committed, err := dashboardCommittedState()
 	if err != nil {
 		return client.StoredSessionMetadata{}, err
 	}
+	return dashboardMetadata(committed), nil
+}
+
+func dashboardCommittedState() (*store.CommittedState, error) {
+	committed, err := store.WriterCommittedState()
+	if err == nil && committed == nil {
+		return nil, errors.New("dashboard metadata requires a database writer")
+	}
+	return committed, err
+}
+
+// Startup and reloads take the revision and both maps from one publication.
+func dashboardMetadata(committed *store.CommittedState) client.StoredSessionMetadata {
 	return client.StoredSessionMetadata{
-		MountHistory:   state.MountHistory,
-		ContainerSizes: state.ContainerSizes,
-	}, nil
+		Revision:       client.StoreRevision{Generation: committed.Generation, Sequence: committed.Sequence},
+		MountHistory:   committed.State.MountHistory,
+		ContainerSizes: committed.State.ContainerSizes,
+	}
 }

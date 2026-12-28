@@ -266,13 +266,13 @@ func (r *RuntimeState) MachineValidateMountSource(ctx context.Context, request c
 }
 
 // Rust: `MachinesOperations::machine_validate_session_mounts`.
-func (r *RuntimeState) MachineValidateSessionMounts(ctx context.Context, request client.ValidateSessionMountsRequest) (client.SessionMountValidation, error) {
+func (r *RuntimeState) MachineValidateSessionMounts(ctx context.Context, request client.ValidateSessionMountsRequest) (*wiretypes.DaemonPair[string, l10n.Message], error) {
 	config := WithConfigOf(r, func(config *core.Config) core.Config { return *config })
-	return processProbe(ctx, nil, func(executor *core.CancellableProcessExecutor) (client.SessionMountValidation, error) {
+	return processProbe(ctx, nil, func(executor *core.CancellableProcessExecutor) (*wiretypes.DaemonPair[string, l10n.Message], error) {
 		configOnly := controller.ConfigOnlyController(config)
 		for _, mount := range request.Mounts {
 			if _, _, err := configOnly.ValidateMountSource(request.TargetID, mount.Source, executor); err != nil {
-				return &wiretypes.DaemonPair[string, string]{First: mount.Source, Second: errorChainText(err)}, nil
+				return &wiretypes.DaemonPair[string, l10n.Message]{First: mount.Source, Second: errorChainWords(err)}, nil
 			}
 		}
 		return nil, nil

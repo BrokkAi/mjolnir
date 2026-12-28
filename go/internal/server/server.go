@@ -97,10 +97,10 @@ const (
 // that can no longer authenticate has nothing left to belong to.
 func DefaultSessionTTL() time.Duration { return defaultSessionTTL }
 
-// WorkerSourceCheck returns the reason a target and optional bundle have
-// no available worker, or nil. A bare SSH host is asked its platform, so
-// callers run the check off the request goroutine.
-type WorkerSourceCheck func(targetID, bundleID string) (*string, error)
+// WorkerSourceCheck reports why a target cannot supply a worker for a bundle.
+// The check may probe a bare SSH host, so callers
+// run it off the request goroutine.
+type WorkerSourceCheck func(targetID, bundleID string) error
 
 // ServerRequests are the action requests forwarded to the daemon admission
 // supervisor.
@@ -148,10 +148,7 @@ type ServerOptions struct {
 	// Injected rather than resolved from the process environment inside a
 	// handler, so the documented API answers from its own state and tests
 	// never read the developer's real configuration.
-	preferencesPath string
-	// workerSourceCheck checks the engine behind each local container target
-	// for the launch options route. Tests replace it so the answer does not
-	// depend on the engines the test host has.
+	preferencesPath   string
 	workerSourceCheck WorkerSourceCheck
 	// upgradeGate is the daemon's upgrade admission. A closed gate refuses
 	// new requests, and tells the long requests a shutdown ends that the
@@ -291,9 +288,8 @@ func (o *ServerOptions) SetAPIToken(token string) { o.apiToken = token }
 // drive sessions through. Without it those routes answer 503.
 func (o *ServerOptions) SetSubagentBackend(backend SubagentBackend) { o.subagent = backend }
 
-// SetWorkerSourceCheck refuses launches, resumes and moves onto a target the
-// check reports as having no worker binary. Without it every target is
-// admitted.
+// SetWorkerSourceCheck installs the worker check for New.
+// Resume resolves worker requirements in the daemon after choosing its route.
 func (o *ServerOptions) SetWorkerSourceCheck(check WorkerSourceCheck) { o.workerSourceCheck = check }
 
 // SetPreferencesPath reads the remembered default from a specific

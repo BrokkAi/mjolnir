@@ -273,11 +273,12 @@ func lifecycleTransition(kind wiretypes.RuntimeLifecycleKind) core.SessionTransi
 	panic(fmt.Sprintf("unknown lifecycle kind %q", kind))
 }
 
-func transitionKind(record *core.SessionRecord, lifecycle *wiretypes.RuntimeLifecycleKind, moveOp *core.MoveOperation) (core.SessionTransitionKind, bool) {
+func transitionKind(record *core.SessionRecord, lifecycle *wiretypes.RuntimeLifecycleKind, moveOp *core.MoveOperation, hold core.RecoveryHold) (core.SessionTransitionKind, bool) {
 	if lifecycle != nil {
 		return lifecycleTransition(*lifecycle), true
 	}
-	if moveOp != nil && moveOp.IsActive() {
+	// Destroy retains the Move for cleanup, but startup will not replay it.
+	if !hold.DestroyOnly() && moveOp != nil && moveOp.IsActive() {
 		return core.SessionTransitionKindMoving, true
 	}
 	if record.LastError == nil {
@@ -407,8 +408,8 @@ func sessionUnreachable(record *core.SessionRecord, view *wiretypes.RuntimeSessi
 	return view != nil && client.RelayConnectivityOf(view.Connected, view.Operational != nil, view.Error) == client.RelayUnreachable
 }
 
-func ownDashboardIdle(runtimeArg *wiretypes.RuntimeProjection, id string, record *core.SessionRecord, lifecycle *wiretypes.RuntimeLifecycleKind) core.DashboardIdleResult {
-	if _, transitioning := transitionKind(record, lifecycle, runtimeArg.Moves.GetShared(id)); transitioning {
+func ownDashboardIdle(runtimeArg *wiretypes.RuntimeProjection, id string, record *core.SessionRecord, transitioning bool) core.DashboardIdleResult {
+	if transitioning {
 		return core.DashboardIdleResult{State: core.DashboardIdleUnknown}
 	}
 	if record.State == core.SessionStateParked {
@@ -423,12 +424,77 @@ func ownDashboardIdle(runtimeArg *wiretypes.RuntimeProjection, id string, record
 	return core.DashboardIdleResult{State: core.DashboardIdleUnknown}
 }
 
-func ownVerdict(runtimeArg *wiretypes.RuntimeProjection, id string, record *core.SessionRecord, lifecycle *wiretypes.RuntimeLifecycleKind, dashboard core.DashboardIdleResult, held bool, upgrade core.ContainerUpgradeDisposition) wiretypes.SessionVerdict {
-	moveOp := runtimeArg.Moves.GetShared(id)
-	var transition *core.SessionTransitionKind
-	if kind, ok := transitionKind(record, lifecycle, moveOp); ok {
-		transition = &kind
+// A manual workspace review can run alongside primary prompts and other
+// reviews. Only capture can tell whether their repository roots overlap.
+func startReviewOffer(runtime *wiretypes.RuntimeProjection, record *core.SessionRecord, transitioning bool, view *wiretypes.RuntimeSessionView) wiretypes.SessionOffer {
+	if _, plain := record.ReviewUnavailable(); plain {
+		return wiretypes.SessionOfferPlainDirectory
 	}
+	if transitioning {
+		return wiretypes.SessionOfferTransitioning
+	}
+	// A parked primary wakes on request. A stored conversation never counts
+	// as an attached worker.
+	parked := record.State == core.SessionStateParked && !runtime.Subagents.ContainsKey(record.ID)
+	if record.Archived || (!parked && !record.State.HasRelayActor()) {
+		return wiretypes.SessionOfferWorkerUnavailable
+	}
+	if !parked {
+		if view == nil || client.RelayConnectivityOf(view.Connected, view.Operational != nil, view.Error) != client.RelayConnected {
+			return wiretypes.SessionOfferWorkerUnavailable
+		}
+		if _, supported := view.Operational.Get().ReviewProtocol(); !supported {
+			return wiretypes.SessionOfferWorkerTooOld
+		}
+	}
+	state := core.StateState{Sessions: runtime.Records, Subagents: runtime.Subagents, EnvironmentOwners: runtime.EnvironmentOwners}
+	// Reviewer selection requires a resolved owner even for manual review.
+	if _, _, ok := state.EffectiveReview(record.ID); !ok {
+		return wiretypes.SessionOfferHidden
+	}
+	config := state.EffectiveReviewConfig(&runtime.Metadata.Config.Get().Review, record.ID)
+	// Disabled controls automatic review only. Legacy chooses reviewers at capture.
+	if !config.IsLegacy() && len(config.Reviewers) == 0 {
+		return wiretypes.SessionOfferNoReviewers
+	}
+	return wiretypes.SessionOfferReady
+}
+
+// A Move retained for Destroy no longer shows progress, but its checkout
+// is still in an unfinished handoff. Other failed sessions can push work out.
+func pushLifecycleOffer(transitioning bool, move *core.MoveOperation, hold core.RecoveryHold) wiretypes.SessionOffer {
+	if transitioning {
+		return wiretypes.SessionOfferTransitioning
+	}
+	if hold.DestroyOnly() && move != nil && move.IsActive() {
+		return wiretypes.SessionOfferHidden
+	}
+	return wiretypes.SessionOfferReady
+}
+
+func pushBranchOffer(runtime *wiretypes.RuntimeProjection, id string, liveCheckout bool, lifecycle wiretypes.SessionOffer) wiretypes.SessionOffer {
+	if !lifecycle.Offered() {
+		return lifecycle
+	}
+	if !liveCheckout {
+		return wiretypes.SessionOfferNoLiveCheckout
+	}
+	state := core.StateState{Sessions: runtime.Records, EnvironmentOwners: runtime.EnvironmentOwners}
+	if _, err := state.WorkspaceOwner(id); err != nil {
+		return wiretypes.SessionOfferNoLiveCheckout
+	}
+	// Without a worker snapshot, publishView can retain an old projection.
+	// The push request allows a push in that case.
+	view := runtime.Sessions.GetShared(id)
+	tail := runtime.Transcripts.GetShared(id)
+	if view != nil && view.Operational != nil && tail != nil && pushTurnActive(&tail.Header) {
+		return wiretypes.SessionOfferActive
+	}
+	return wiretypes.SessionOfferReady
+}
+
+func ownVerdict(runtimeArg *wiretypes.RuntimeProjection, id string, record *core.SessionRecord, transition *core.SessionTransitionKind, dashboard core.DashboardIdleResult, held bool, hold core.RecoveryHold) wiretypes.SessionVerdict {
+	moveOp := runtimeArg.Moves.GetShared(id)
 	var transitionFailure *core.SessionTransitionKind
 	if transition == nil && record.LastError != nil &&
 		(record.State == core.SessionStateClosing || record.State == core.SessionStateDestroying) {
@@ -500,7 +566,7 @@ func ownVerdict(runtimeArg *wiretypes.RuntimeProjection, id string, record *core
 	if _, failed := runtimeArg.Metadata.FailedLaunchRetries[id]; failed {
 		failedFirstLaunch = true
 	}
-	blocked := upgrade != core.ContainerUpgradeDispositionNone
+	blocked := hold != core.RecoveryHoldNone
 	recoveryAvailable := !blocked && record.HasResumeSource(runtimeArg.EnvironmentOwners.GetShared(id))
 	var resume wiretypes.SessionOffer
 	switch {
@@ -559,36 +625,35 @@ func ownVerdict(runtimeArg *wiretypes.RuntimeProjection, id string, record *core
 			containerSettings = wiretypes.SessionOfferMoveQueueHeld
 		}
 	}
-	retry := wiretypes.SessionOfferHidden
-	if upgrade == core.ContainerUpgradeDispositionCommitted {
-		retry = operation
+	liveCheckout := record.HasLiveCheckout(runtimeArg.Metadata.Config.Get())
+	verdict := wiretypes.SessionVerdict{
+		StartReview:         startReviewOffer(runtimeArg, record, transition != nil || transitionFailure != nil || queueHeld, view),
+		PushBranch:          pushBranchOffer(runtimeArg, id, liveCheckout, pushLifecycleOffer(transition != nil, moveOp, hold)),
+		Transition:          transition,
+		TransitionFailure:   transitionFailure,
+		RecoveryAvailable:   recoveryAvailable,
+		LiveCheckout:        liveCheckout,
+		PublishedMirrorAtMs: record.PublishedMirrorAtMs,
+		MoveRetry:           moveRetry,
+		LiveDashboard:       !record.Archived && (state.IsActive() || transition != nil),
+		MoveQueueHeld:       queueHeld,
+		OwnIdle:             dashboard.State == core.DashboardIdleIdle,
+		Working:             working,
+		ReviewWorking:       reviewIsWorking,
+		ActiveWork:          activeWork,
+		Unfinished:          unfinishedTurn || activeWork || held || launching,
+		Interrupt:           turnTargetable,
+		InterruptShell:      canInterrupt && live != nil && len(live.ActiveUserShells) > 0,
+		InterruptMember:     turnTargetable || (!queueHeld && unfinishedTurn && question),
+		Stop:                stop,
+		Restart:             restart,
+		MoveSession:         moveSession,
+		ChangeWorkspace:     changeWorkspace,
+		ContainerSettings:   containerSettings,
+		Resume:              resume,
 	}
-	return wiretypes.SessionVerdict{
-		ContainerUpgrade:      upgrade,
-		ContainerUpgradeRetry: retry,
-		Transition:            transition,
-		TransitionFailure:     transitionFailure,
-		RecoveryAvailable:     recoveryAvailable,
-		LiveCheckout:          record.HasLiveCheckout(runtimeArg.Metadata.Config.Get()),
-		PublishedMirrorAtMs:   record.PublishedMirrorAtMs,
-		MoveRetry:             moveRetry,
-		LiveDashboard:         !record.Archived && (state.IsActive() || transition != nil),
-		MoveQueueHeld:         queueHeld,
-		OwnIdle:               dashboard.State == core.DashboardIdleIdle,
-		Working:               working,
-		ReviewWorking:         reviewIsWorking,
-		ActiveWork:            activeWork,
-		Unfinished:            unfinishedTurn || activeWork || held || launching,
-		Interrupt:             turnTargetable,
-		InterruptShell:        canInterrupt && live != nil && len(live.ActiveUserShells) > 0,
-		InterruptMember:       turnTargetable || (!queueHeld && unfinishedTurn && question),
-		Stop:                  stop,
-		Restart:               restart,
-		MoveSession:           moveSession,
-		ChangeWorkspace:       changeWorkspace,
-		ContainerSettings:     containerSettings,
-		Resume:                resume,
-	}
+	verdict.SetRecoveryHold(hold, operation)
+	return verdict
 }
 
 // waitingFor belongs to the same display verdict as the idle clock. A change
@@ -664,7 +729,29 @@ func projectActivityWithChildren(runtimeArg *wiretypes.RuntimeProjection, previo
 		}
 	}
 	addChanged(changedKeys(previous.EnvironmentOwners.Changes(runtimeArg.EnvironmentOwners, deepEqualValues[string])))
-	addChanged(changedKeys(previous.Records.Changes(runtimeArg.Records, deepEqualValues[core.SessionRecord])))
+	// A borrowed checkout needs its owner to exist even when the owner
+	// inherits the global reviewer choice.
+	reviewChoice := func(record *core.SessionRecord) *core.SessionReview {
+		if record == nil {
+			return nil
+		}
+		return record.Review
+	}
+	reviewChanges := map[string]struct{}{}
+	for id := range changedKeys(previous.Records.Changes(runtimeArg.Records, deepEqualValues[core.SessionRecord])) {
+		changed[id] = struct{}{}
+		before, after := previous.Records.GetShared(id), runtimeArg.Records.GetShared(id)
+		if (before == nil) != (after == nil) || !reflect.DeepEqual(reviewChoice(before), reviewChoice(after)) {
+			reviewChanges[id] = struct{}{}
+		}
+	}
+	if len(reviewChanges) > 0 {
+		for child, owner := range runtimeArg.EnvironmentOwners.All() {
+			if _, changedOwner := reviewChanges[*owner]; changedOwner {
+				changed[child] = struct{}{}
+			}
+		}
+	}
 	addChanged(changedKeys(previous.Sessions.Changes(runtimeArg.Sessions, wiretypes.RuntimeSessionViewEqual)))
 	addChanged(changedKeys(previous.Moves.Changes(runtimeArg.Moves, deepEqualValues[core.MoveOperation])))
 	addChanged(changedKeys(previous.Subagents.Changes(runtimeArg.Subagents, deepEqualValues[core.SubagentMetadata])))
@@ -684,8 +771,9 @@ func projectActivityWithChildren(runtimeArg *wiretypes.RuntimeProjection, previo
 			changed[operation.SessionID] = struct{}{}
 		}
 	}
-	// A verdict reads the targets and, for a live checkout, the machines.
-	if !targetsEqual(previous.Metadata.Config.Get().Targets, runtimeArg.Metadata.Config.Get().Targets) ||
+	// Reviewers and placement can change without a session record changing.
+	if !reflect.DeepEqual(previous.Metadata.Config.Get().Review, runtimeArg.Metadata.Config.Get().Review) ||
+		!targetsEqual(previous.Metadata.Config.Get().Targets, runtimeArg.Metadata.Config.Get().Targets) ||
 		!core.MachinesEqual(previous.Metadata.Config.Get().Machines, runtimeArg.Metadata.Config.Get().Machines) ||
 		len(previous.Metadata.Workspaces) != len(runtimeArg.Metadata.Workspaces) {
 		for id := range runtimeArg.Records.Keys() {
@@ -711,7 +799,7 @@ func projectActivityWithChildren(runtimeArg *wiretypes.RuntimeProjection, previo
 	}
 	switch {
 	case previousCommitted != nil && committed != nil:
-		addChanged(changedKeys(previousCommitted.ContainerUpgrades.Changes(committed.ContainerUpgrades, deepEqualValues[core.ContainerUpgradeDisposition])))
+		addChanged(changedKeys(previousCommitted.RecoveryHolds.Changes(committed.RecoveryHolds, deepEqualValues[core.RecoveryHold])))
 		addChanged(changedKeys(previousCommitted.SubagentReports.Changes(committed.SubagentReports, deepEqualValues[core.SubagentReport])))
 		addChanged(changedKeys(previousCommitted.Turns.Changes(committed.Turns, (*store.CommittedTurn).Equal)))
 	case previousCommitted != nil || committed != nil:
@@ -719,7 +807,7 @@ func projectActivityWithChildren(runtimeArg *wiretypes.RuntimeProjection, previo
 		if source == nil {
 			source = committed
 		}
-		addChanged(source.ContainerUpgrades.Keys())
+		addChanged(source.RecoveryHolds.Keys())
 		for id := range runtimeArg.Subagents.Keys() {
 			changed[id] = struct{}{}
 		}
@@ -754,20 +842,23 @@ func projectActivityWithChildren(runtimeArg *wiretypes.RuntimeProjection, previo
 			if kind, ok := lifecycles[id]; ok {
 				lifecycle = &kind
 			}
-			dashboard := ownDashboardIdle(runtimeArg, id, record, lifecycle)
+			var hold core.RecoveryHold
+			if committed != nil {
+				hold, _ = committed.RecoveryHolds.Get(id)
+			}
+			var transition *core.SessionTransitionKind
+			if kind, ok := transitionKind(record, lifecycle, runtimeArg.Moves.GetShared(id), hold); ok {
+				transition = &kind
+			}
+			dashboard := ownDashboardIdle(runtimeArg, id, record, transition != nil)
 			view := runtimeArg.Sessions.GetShared(id)
 			var live *core.RelayOperationalState
 			if view != nil && view.Operational != nil {
 				live = view.Operational.Get()
 			}
 			held := record.State == core.SessionStateRunning && view != nil && view.Connected && subagentWaitingForBackground(runtimeArg, committed, id, live, nowMs)
-			_, transitioning := transitionKind(record, lifecycle, runtimeArg.Moves.GetShared(id))
-			var upgrade core.ContainerUpgradeDisposition
-			if committed != nil {
-				upgrade, _ = committed.ContainerUpgrades.Get(id)
-			}
-			entry = ownEntry{verdict: ownVerdict(runtimeArg, id, record, lifecycle, dashboard, held, upgrade), dashboard: dashboard, held: held, present: true,
-				unreachable: sessionUnreachable(record, view, transitioning)}
+			entry = ownEntry{verdict: ownVerdict(runtimeArg, id, record, transition, dashboard, held, hold), dashboard: dashboard, held: held, present: true,
+				unreachable: sessionUnreachable(record, view, transition != nil)}
 		} else if native := runtimeArg.NativeAgents.GetShared(id); native != nil {
 			running := native.Agent.State == core.NativeAgentStateRunning
 			state := core.DashboardIdleIdle

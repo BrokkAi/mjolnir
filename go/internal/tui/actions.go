@@ -552,7 +552,7 @@ func sessionIdle(dashboard *DashboardState) Availability {
 		return AvailabilityHidden{}
 	}
 	if dashboard.verdict(session.ID).MoveQueueHeld {
-		return AvailabilityBlocked{Reason: l10n.T("Move queue admission is incomplete; retry Move first")}
+		return offer(wiretypes.SessionOfferMoveQueueHeld)
 	}
 	if dashboard.TransitionKind(session.ID) != nil {
 		return AvailabilityBlocked{Reason: l10n.T("a session transition is in progress")}
@@ -573,7 +573,7 @@ func offer(offer wiretypes.SessionOffer) Availability {
 	case wiretypes.SessionOfferReady:
 		return AvailabilityReady{}
 	case wiretypes.SessionOfferMoveQueueHeld:
-		return AvailabilityBlocked{Reason: l10n.T("Move queue admission is incomplete; retry Move first")}
+		return AvailabilityBlocked{Reason: core.MoveQueueHeldRefusal().MessageIn(l10n.Current())}
 	case wiretypes.SessionOfferTransitioning:
 		return AvailabilityBlocked{Reason: l10n.T("a session transition is in progress")}
 	case wiretypes.SessionOfferTransitionFailed:
@@ -587,7 +587,10 @@ func offer(offer wiretypes.SessionOffer) Availability {
 	case wiretypes.SessionOfferActive:
 		return AvailabilityBlocked{Reason: l10n.T("this session is active")}
 	case wiretypes.SessionOfferMoveEnvironmentRetained:
-		return AvailabilityBlocked{Reason: l10n.T("retry Move to recover the retained environment")}
+		return AvailabilityBlocked{Reason: core.MoveEnvironmentHeldRefusal().MessageIn(l10n.Current())}
+	case wiretypes.SessionOfferPlainDirectory, wiretypes.SessionOfferNoReviewers, wiretypes.SessionOfferWorkerUnavailable,
+		wiretypes.SessionOfferWorkerTooOld, wiretypes.SessionOfferNoLiveCheckout:
+		panic("review or push offer used for a lifecycle action")
 	}
 	panic("unknown SessionOffer")
 }

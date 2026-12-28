@@ -505,3 +505,74 @@ func TestMirrorRestorePreflightReadsRepositoryParts(t *testing.T) {
 		t.Fatal("a manifest without a repository's checkout.json was accepted")
 	}
 }
+
+func TestRecoveryOfFailedCrossHarnessWindowsCheckpoint(t *testing.T) {
+	recoverWindowsAttachment(t, false)
+}
+
+func TestRecoveryOfFailedCrossHarnessWindowsCheckpointAndMirror(t *testing.T) {
+	recoverWindowsAttachment(t, true)
+}
+
+func recoverWindowsAttachment(t *testing.T, withMirror bool) {
+	t.Helper()
+	skipLocalBareOnWindows(t)
+	if !stagedIsolated(t) {
+		return
+	}
+	fixture := failedCrossHarnessParent(t)
+	const id = core.LatchRelaySession
+	data := []byte("review the changes")
+	file, err := core.NewFileAttachmentRef(data, "request.txt", "text/plain")
+	requireNoError(t, err)
+	source := core.AttachmentStoreWorker(t.TempDir())
+	requireNoError(t, source.InstallFile(&file, data))
+	archive := olderParentCheckpoint(t, &source)
+	// Reproduce the Windows writer: only the role uses a backslash.
+	saved, err := checkpoint.ReadArchiveVerified(archive.ArchivePath)
+	requireNoError(t, err)
+	var entries []releaseEntry
+	for i := range saved.Manifest.Payloads {
+		p := &saved.Manifest.Payloads[i]
+		if p.Role.Kind == core.PayloadRoleNativeArtifact {
+			p.Role.RelativePath = core.ArchiveAttachmentDir + `\` + file.Sha256
+		}
+		entries = append(entries, releaseEntry{p.Path, saved.Payloads[p.Path]})
+	}
+	manifest, err := core.SerdeJSON(saved.Manifest)
+	requireNoError(t, err)
+	body := releaseZip(t, append(entries, releaseEntry{"manifest.json", manifest}))
+	requireNoError(t, os.WriteFile(archive.ArchivePath, body, 0600))
+	sum := sha256.Sum256(body)
+	archive.Sha256 = core.LowerHex(sum[:])
+
+	content := []any{file.ContentBlock()}
+	ref, image := parentMirrorImage(t)
+	if withMirror {
+		fields := core.SyncWorkerFields{NativeUseEvidence: &core.NativeSessionUseEvidence{Version: 1, NativeSessionID: "claude-history", Usage: core.NativeSessionUseUnknown}}
+		publishVerifiedMirror(t, fixture, fields, "projects/claude-history.jsonl", image)
+		content = append(content, ref.ContentBlock())
+	}
+	record := fixture.Controller.State.Sessions.GetMut(id)
+	record.Checkpoint = &archive
+	requireNoError(t, store.SaveSession(record))
+	projection := core.MaterializedSessionEmpty(id)
+	projection.QueuedPrompts = []core.MaterializedQueuedPrompt{{CommandID: "inspect-file", QueuedAtMs: 2, Content: content}}
+	requireNoError(t, store.SaveMaterializedSession(&projection))
+	seed, _ := recoverCrossHarnessParent(t, fixture)
+	spec := parentAttachmentRestoreSpec(t, fixture)
+	if !spec.RestoreAttachments {
+		t.Fatal("no attachment archive")
+	}
+	spec.ArchivePath = filepath.Join(fixture.WorkerRoot, "captured.hel.zip")
+	spec.WorkspaceRoot, spec.RelayRoot = t.TempDir(), t.TempDir()
+	_, err = checkpoint.RestoreMissingParentCheckpoint(&spec, nil, &seed)
+	requireNoError(t, err)
+	restored := core.AttachmentStoreWorker(spec.RelayRoot)
+	_, err = restored.ReadFile(&file)
+	requireNoError(t, err)
+	if withMirror {
+		_, err = restored.Read(&ref)
+		requireNoError(t, err)
+	}
+}

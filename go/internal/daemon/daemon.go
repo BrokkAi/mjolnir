@@ -569,7 +569,7 @@ func (l lifecycleKind) cancelledOnlyByItsOwner() bool {
 
 // What a refusal calls this operation, so a person told that a session is
 // busy learns which operation is holding it (#1010).
-func (l lifecycleKind) label() string {
+func (l lifecycleKind) labelText() l10n.Text {
 	switch l {
 	case lifecycleKindCreate:
 		return "create"
@@ -602,6 +602,8 @@ func (l lifecycleKind) label() string {
 	}
 	panic("unreachable lifecycle kind")
 }
+
+func (l lifecycleKind) label() string { return string(l.labelText()) }
 
 // logLabel names this operation in the log. A person reads a wake as a
 // restart, but the log must not: a failed wake once sent the search for a panic
@@ -783,6 +785,9 @@ type activeLifecycle struct {
 	closeHold       *core.CloseKindGuard
 	origin          core.LifecycleOrigin
 	moveOperationID *string
+	// Shared by Cancel acknowledgement and completion while this lifecycle
+	// still owns the session. A later Suspend can reuse the same target.
+	recordSuspendCancel func() error
 	// Durable intent bound by Restart admission; cleanup names this exact owner.
 	restartIntent *string
 	// The bound intent is a legacy Restart fallback that a final refusal
@@ -804,7 +809,7 @@ type activeLifecycle struct {
 	// Workspace deletion consults this so it cannot race the claim.
 	resumeWorkspaceID *string
 	resumeDestination *[2]string
-	notice            *string
+	notice            *l10n.Message
 	requestKey        *string
 	upgradeRetryKey   *string
 	moveGuard         *sessionruntime.MoveMutationGuard
@@ -1036,6 +1041,7 @@ type lifecycleFailure struct {
 	// wakeBootPending: a failed wake left its launched boot pending, for the
 	// session actor to settle.
 	wakeBootPending bool
+	wakeRefused     bool
 	// localStore: this daemon could not use its own store, which says nothing
 	// about the session.
 	localStore bool
@@ -1108,7 +1114,9 @@ func lifecycleFailureOf(errorArg error) lifecycleFailure {
 		refusal := core.RefusalPrecondition(*message)
 		relayRefusal = &refusal
 	}
+	_, wakeRefused := errors.AsType[controller.WakeRefusal](errorArg)
 	failure := lifecycleFailure{
+		wakeRefused:                wakeRefused,
 		cause:                      core.FailureCause(errorArg),
 		detail:                     strings.Join(core.ErrorChain(errorArg), ": "),
 		cancellationOnly:           lifecycleCancellationOnly(errorArg),

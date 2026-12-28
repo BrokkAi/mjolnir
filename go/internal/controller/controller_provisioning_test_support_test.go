@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
 	"github.com/BrokkAi/mjolnir/go/internal/workerstaging"
@@ -301,10 +302,10 @@ func (e *probeExecutor) Execute(command *core.CommandSpec) (core.CommandOutput, 
 	return core.CommandOutput{Status: 0, Stdout: []byte(e.answer + "\n"), Stderr: []byte{}}, nil
 }
 
-func (e *probeExecutor) NotifyNotice(notice string) {
+func (e *probeExecutor) NotifyNotice(notice l10n.Message) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	e.notices = append(e.notices, notice)
+	e.notices = append(e.notices, notice.English())
 }
 
 func podmanTarget() *core.TargetsTargetTemplate {

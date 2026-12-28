@@ -819,7 +819,7 @@ func TestGithubCliWrapperReadsEachLiveTokenAndClearsStaleEnvironment(t *testing.
 	runtimeRelayMust(t, os.Mkdir(realBin, 0o755))
 	core.InstallFakeCommand(realBin, "gh", "#!/bin/sh\nprintf '%s|%s\\n' \"${GH_TOKEN-unset}\" \"${GITHUB_TOKEN-unset}\"\n")
 
-	environment := map[string]string{"PATH": strings.Join([]string{realBin, "/usr/bin", "/bin"}, string(os.PathListSeparator))}
+	environment := map[string]string{"PATH": realBin + string(os.PathListSeparator) + os.Getenv("PATH")}
 	runtimeRelayMust(t, ConfigureGithubCLI(worker, environment, nil, nil, false))
 	tokenPath := filepath.Join(worker, "github-token")
 	runtimeRelayMust(t, core.RemoveGithubToken(tokenPath))
@@ -1028,7 +1028,7 @@ func TestSlopcopWrapperExportsEachLiveLogin(t *testing.T) {
 	realBin := filepath.Join(real, "bin")
 	runtimeRelayMust(t, os.Mkdir(realBin, 0o755))
 	core.InstallFakeCommand(realBin, "slopcop", "#!/bin/sh\nprintf '%s|%s|%s\\n' \"${SLOPCOP_TOKEN-unset}\" \"${SLOPCOP_SERVICE-unset}\" \"$*\"\n")
-	environment := map[string]string{"PATH": strings.Join([]string{realBin, "/usr/bin", "/bin"}, string(os.PathListSeparator))}
+	environment := map[string]string{"PATH": realBin + string(os.PathListSeparator) + os.Getenv("PATH")}
 	runtimeRelayMust(t, ConfigureGithubCLI(worker, environment, nil, nil, false))
 	loginPath := filepath.Join(home, core.LoginFile)
 	runtimeRelayMust(t, ConfigureSlopcopCLI(worker, loginPath, false, nil))
@@ -1082,7 +1082,7 @@ func TestSlopcopWrapperRunsWithThePersonsConfigHome(t *testing.T) {
 	realBin := filepath.Join(real, "bin")
 	runtimeRelayMust(t, os.Mkdir(realBin, 0o755))
 	core.InstallFakeCommand(realBin, "slopcop", "#!/bin/sh\nprintf '%s\\n' \"${XDG_CONFIG_HOME-unset}\"\n")
-	environment := map[string]string{"PATH": strings.Join([]string{realBin, "/usr/bin", "/bin"}, string(os.PathListSeparator))}
+	environment := map[string]string{"PATH": realBin + string(os.PathListSeparator) + os.Getenv("PATH")}
 	person := "/home/person/.config"
 	for _, c := range []struct {
 		restore  bool
@@ -3265,7 +3265,7 @@ func TestAClaimedPromptCarriesItsHiddenContextFirst(t *testing.T) {
 	}
 
 	if got, want := promptOf(claimed(runtimeRelayString("<mj-project-memory>notes</mj-project-memory>"))), []acpschema.ContentBlock{
-		hiddenContextBlock("<mj-project-memory>notes</mj-project-memory>"),
+		core.HiddenPromptContextBlock("<mj-project-memory>notes</mj-project-memory>"),
 		user,
 	}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("prompt = %#v, want %#v", got, want)
@@ -5339,7 +5339,7 @@ func runtimeRelayNotified(t *testing.T, signal <-chan struct{}, description stri
 
 // runtimeRelaySerializedIO is a finished runSerializedProjectMemoryIO.
 type runtimeRelaySerializedIO struct {
-	outcome  projectMemoryIOOutcome[struct{}]
+	outcome  requestIOOutcome[struct{}]
 	admitted bool
 }
 
@@ -6271,6 +6271,11 @@ func TestAWorkerLaunchAppliesClaudeSettingsAndManagedSubagentOverrides(t *testin
 			if managed {
 				config.Environment[core.SessionManagedSubagentEnv] = "1"
 			}
+			login := filepath.Join(home, ".credentials.json")
+			if harness == core.HarnessKindClaude {
+				config.TargetEnvironment["CLAUDE_CODE_USE_VERTEX"] = "1"
+				runtimeRelayWriteFile(t, login, []byte("native"))
+			}
 			expectDaemonLaunchFailure(t, root, config)
 
 			spec, err := AcpSupervisorSpecRead(filepath.Join(root, "acp-supervisor.json"))
@@ -6293,6 +6298,9 @@ func TestAWorkerLaunchAppliesClaudeSettingsAndManagedSubagentOverrides(t *testin
 					}
 				}
 			} else {
+				if _, err := os.Lstat(login); !os.IsNotExist(err) {
+					t.Errorf("cloud worker left native login (stat error %v)", err)
+				}
 				var settings map[string]any
 				runtimeRelayMust(t, json.Unmarshal(runtimeRelayReadFile(t, claudeSettings), &settings))
 				if value, ok := settings["remoteControlAtStartup"].(bool); !ok || value {
@@ -8171,7 +8179,13 @@ func TestCheckpointOnlyDaemonPreservesWorkAndSealsWithoutAHarness(t *testing.T) 
 	shellMarker := filepath.Join(temp, "shell-ran")
 	runtimeRelayTestsSubmit(t, durable, "queued-shell", core.RelayCommandRunUserShell{Command: "touch " + shellMarker})
 	durable.Shutdown()
-	config := launchConfig("profile-that-must-not-be-used")
+	home := filepath.Join(root, "profile")
+	runtimeRelayMkdirAll(t, home)
+	login := filepath.Join(home, ".credentials.json")
+	runtimeRelayWriteFile(t, login, []byte("native"))
+	config := launchConfig(home)
+	config.Harness = core.HarnessKindClaude
+	config.TargetEnvironment["CLAUDE_CODE_USE_VERTEX"] = "1"
 	config.RunMode = core.WorkerRunModeCheckpointOnly
 	config.HarnessRuntime = core.HarnessRuntimePolicyManaged
 	config.BridgeCommand = filepath.Join(temp, "nonexistent-harness")
@@ -8186,6 +8200,9 @@ func TestCheckpointOnlyDaemonPreservesWorkAndSealsWithoutAHarness(t *testing.T) 
 	state := runtimeRelayStatusOf(t, runtimeRelayRequestBody(t, reader, stream, core.RelayRequestStatus{}))
 	if !state.CheckpointOnly {
 		t.Fatal("the daemon is not checkpoint-only")
+	}
+	if got := string(runtimeRelayReadFile(t, login)); got != "native" {
+		t.Errorf("checkpoint-only login = %q", got)
 	}
 	if state.ACPReady == nil || *state.ACPReady {
 		t.Fatalf("acp ready = %v", state.ACPReady)
@@ -12486,7 +12503,11 @@ func TestRuntimeRelayRetiresConfigurationBeforeCatalogue(t *testing.T) {
 				}
 				cell.Write(func(relay *DurableRelay) { runtimeRelayMust(t, relay.AdoptLaunch(&launch)) })
 			} else {
-				_, err := recordRuntimeEvent(cell, map[string]core.RelayCommand{}, core.RuntimeEventSessionStarted{NativeSessionID: "fresh", PlanCarried: path == "carried"})
+				event := core.RuntimeEventSessionStarted{NativeSessionID: "fresh"}
+				if path == "carried" {
+					event.Plan = core.RestorePlan
+				}
+				_, err := recordRuntimeEvent(cell, map[string]core.RelayCommand{}, event)
 				runtimeRelayMust(t, err)
 			}
 			cell.Write(func(relay *DurableRelay) {

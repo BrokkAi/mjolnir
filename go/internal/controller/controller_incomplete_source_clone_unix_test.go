@@ -4,6 +4,7 @@ package controller
 
 import (
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"slices"
@@ -203,6 +204,8 @@ func TestManagedCloneFromAnIncompleteCheckoutTakesTheRestFromOrigin(t *testing.T
 				commits++
 				captured, err := checkpoint.CaptureLiveWorkspaceSnapshot(checkpoint.SystemGit{}, checkout.WorktreeRoot, filepath.Join(t.TempDir(), "pack"), nil, nil)
 				requireNoError(t, err)
+				store.TestGit(source, []string{"branch", "after-capture"})
+				store.TestGit(source, []string{"tag", "after-capture-tag"})
 				var lacked []string
 				if tc.mode == snapshotPrerequisites {
 					lacked = []string{later, unnamed}
@@ -229,6 +232,9 @@ func TestManagedCloneFromAnIncompleteCheckoutTakesTheRestFromOrigin(t *testing.T
 				tokenAsked = 0
 				_, err = createManagedCloneWithSnapshot(executor, &checkout, cloneSeedModeLocalSnapshot{snapshot: &captured, git: checkpoint.SystemGit{}}, githubToken)
 				requireNoError(t, err)
+				if got := store.TestGit(checkout.WorktreeRoot, []string{"for-each-ref", "refs/heads/after-capture", "refs/tags/after-capture-tag"}); got != "" {
+					t.Errorf("restored refs created after capture: %s", got)
+				}
 				for _, id := range lacked {
 					if got := runGitForTest(t, checkout.WorktreeRoot, "cat-file", "-e", id); got.status != 0 {
 						t.Errorf("the restored clone lacks prerequisite %s: %s", id, got.output)
@@ -343,11 +349,242 @@ func TestManagedCloneRestoringACutoffSnapshotOfAShallowCheckoutTakesNothingFromO
 	}
 }
 
+// Local tips must survive even when the checkout needs a remote for history
+// (#3392). A remote used only to fill gaps must not become origin (#3393).
+func TestManagedCloneFromAnIncompleteCheckoutKeepsLocalRefsAndHistory(t *testing.T) {
+	t.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
+	t.Setenv("GIT_CONFIG_SYSTEM", os.DevNull)
+	t.Setenv("LC_ALL", "C")
+	for _, kind := range []struct{ name, option string }{
+		{"shallow", "--depth=1"},
+		{"partial", "--filter=blob:none"},
+	} {
+		for _, scenario := range []string{"origin", "upstream", "multiple"} {
+			t.Run(kind.name+"/"+scenario, func(t *testing.T) {
+				remote := scenario
+				if scenario == "multiple" {
+					remote = "upstream"
+				}
+				origin, url := incompleteSourceOrigin(t)
+				temp := t.TempDir()
+				source := filepath.Join(temp, "source")
+				args := []string{"clone", kind.option, "--origin", remote}
+				if scenario == "multiple" && kind.name == "partial" {
+					// The untracked topic needs upstream, the only effective promisor.
+					args = append(args, "-c", "remote.another.promisor=true", "-c", "remote.another.promisor=false")
+				}
+				store.TestGit(temp, append(args, "--", url, source))
+				git := func(args ...string) string {
+					return store.TestGit(source, append([]string{"-c", "user.name=Test", "-c", "user.email=test@example.invalid"}, args...))
+				}
+				git("switch", "-c", "topic")
+				git("commit", "--allow-empty", "-m", "local base")
+				base := git("rev-parse", "HEAD")
+				want := map[string]string{"refs/heads/session": base}
+				git("switch", "-c", "other", "main")
+				git("commit", "--allow-empty", "-m", "other tip")
+				git("branch", "session/sub")
+				git("commit", "--allow-empty", "-m", "tag only")
+				git("tag", "-a", "-m", "local annotation", "annotated")
+				git("tag", "lightweight")
+				git("reset", "--hard", "HEAD~1")
+				git("switch", "topic")
+				for _, ref := range []string{"refs/heads/topic", "refs/heads/other", "refs/tags/annotated", "refs/tags/lightweight"} {
+					want[ref] = git("rev-parse", ref)
+				}
+				if kind.name == "shallow" {
+					// This tip's parent is absent from both the checkout and the remote.
+					lost := filepath.Join(temp, "lost")
+					store.TestGit(temp, []string{"init", "--initial-branch=lost", lost})
+					for _, msg := range []string{"absent parent", "orphaned tip"} {
+						store.TestGit(lost, []string{"-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "--allow-empty", "-m", msg})
+					}
+					git("fetch", "--depth=1", "file://"+lost, "refs/heads/lost:refs/heads/lost")
+				} else {
+					// The partial checkout holds the commit but not feature.txt.
+					git("branch", "lost", remote+"/feature")
+					store.TestGit(origin, []string{"branch", "-D", "feature"})
+					store.TestGit(origin, []string{"gc", "--prune=now"})
+				}
+				git("tag", "lost-tag", "lost")
+				if remote == "origin" {
+					git("tag", "-f", "published")
+					git("tag", "release/local")
+					store.TestGit(origin, []string{"tag", "release", "main"})
+					for _, ref := range []string{"refs/tags/published", "refs/tags/release"} {
+						want[ref] = store.TestGit(origin, []string{"rev-parse", ref})
+					}
+				} else {
+					if scenario == "multiple" {
+						git("config", "remote.another.url", filepath.Join(temp, "unreachable.git"))
+						if kind.name == "shallow" {
+							git("branch", "--set-upstream-to=upstream/main", "topic")
+						}
+					} else {
+						relative, err := filepath.Rel(source, origin)
+						requireNoError(t, err)
+						git("remote", "set-url", remote, relative)
+					}
+					git("config", "remote.upstream.pushurl", "https://example.invalid/push.git")
+				}
+				clone := filepath.Join(temp, "managed", "clone")
+				checkout := core.ManagedWorktree{
+					Kind:                   core.ManagedCheckoutKindClone,
+					SourceProjectDirectory: source,
+					SourceRepository:       source,
+					WorktreeRoot:           clone,
+					Branch:                 "session",
+					Target:                 core.ManagedWorktreeTargetLocal{},
+					BaseCommit:             &base,
+				}
+				if scenario == "multiple" {
+					checkout.BaseCommit = nil
+					_, _, err := restoreManagedCloneFreshHead(core.ProcessExecutor{}, &checkout, nil)
+					requireNoError(t, err)
+				} else {
+					requireNoError(t, createManagedClone(core.ProcessExecutor{}, &checkout, nil))
+				}
+				for ref, id := range want {
+					if got := runGitForTest(t, clone, "rev-parse", "--verify", ref); got.status != 0 || strings.TrimSpace(got.output) != id {
+						t.Errorf("%s = %q, want %s", ref, got.output, id)
+					}
+				}
+				if got := store.TestGit(clone, []string{"for-each-ref", "refs/heads/lost", "refs/tags/lost-tag"}); got != "" {
+					t.Errorf("retained refs with incomplete history: %s", got)
+				}
+				if remote == "upstream" {
+					if got := store.TestGit(clone, []string{"remote"}); got != "" {
+						t.Errorf("unexpected push destinations: %s", got)
+					}
+				}
+				if got := store.TestGit(clone, []string{"rev-parse", "--is-shallow-repository"}); got != "false" {
+					t.Error("managed clone is shallow")
+				}
+				if got := runGitForTest(t, clone, "show", "HEAD~3:file.txt"); got.status != 0 || got.output != "one\n" {
+					t.Errorf("oldest blob = %q, want one", got.output)
+				}
+				if got := runGitForTest(t, clone, "fsck", "--connectivity-only", "--no-dangling"); got.status != 0 {
+					t.Errorf("incomplete clone: %s", got.output)
+				}
+			})
+		}
+	}
+}
+
+func TestManagedCloneWithURLLessPromisor(t *testing.T) {
+	t.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
+	t.Setenv("GIT_CONFIG_SYSTEM", os.DevNull)
+	t.Setenv("LC_ALL", "C")
+
+	for _, tc := range []struct {
+		name          string
+		detached      bool
+		secondRemote  bool
+		wantAmbiguous bool
+	}{
+		{name: "detached with two active URLs", detached: true, secondRemote: true, wantAmbiguous: true},
+		{name: "main tracks upstream with unreachable second remote", secondRemote: true},
+		{name: "detached with sole active URL", detached: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, originURL := incompleteSourceOrigin(t)
+			temp := t.TempDir()
+			source := filepath.Join(temp, "source")
+			store.TestGit(temp, []string{"clone", "--filter=blob:none", "--origin=upstream", "--", originURL, source})
+			// Keep upstream as a fetch remote. Only the URL-less source
+			// should be marked as a promisor, regardless of Git version.
+			if got := runGitForTest(t, source, "config", "--get", "extensions.partialClone"); got.status == 0 {
+				store.TestGit(source, []string{"config", "--unset", "extensions.partialClone"})
+			} else if got.status != 1 {
+				t.Fatalf("read extensions.partialClone: %s", got.output)
+			}
+			store.TestGit(source, []string{"config", "remote.upstream.promisor", "false"})
+			store.TestGit(source, []string{"config", "remote.source.promisor", "true"})
+			if tc.secondRemote {
+				store.TestGit(source, []string{"remote", "add", "unreachable", filepath.Join(temp, "unreachable.git")})
+			}
+			if tc.detached {
+				store.TestGit(source, []string{"switch", "--detach", "main"})
+			} else if got := store.TestGit(source, []string{"config", "branch.main.remote"}); got != "upstream" {
+				t.Fatalf("main tracks %q, want upstream", got)
+			}
+
+			base := store.TestGit(source, []string{"rev-parse", "HEAD"})
+			checkout := core.ManagedWorktree{
+				Kind:                   core.ManagedCheckoutKindClone,
+				SourceProjectDirectory: source,
+				SourceRepository:       source,
+				WorktreeRoot:           filepath.Join(temp, "managed", "clone"),
+				Branch:                 "session",
+				Target:                 core.ManagedWorktreeTargetLocal{},
+				BaseCommit:             &base,
+			}
+			err := createManagedClone(core.ProcessExecutor{}, &checkout, nil)
+			if tc.wantAmbiguous {
+				if _, refused := core.RefusalOf(err); !refused {
+					t.Fatalf("createManagedClone error = %v, want an ambiguity refusal", err)
+				}
+				return
+			}
+			requireNoError(t, err)
+			if got := store.TestGit(checkout.WorktreeRoot, []string{"remote"}); got != "" {
+				t.Errorf("managed clone retained remotes: %q", got)
+			}
+			if got := store.TestGit(checkout.WorktreeRoot, []string{"rev-parse", "--is-shallow-repository"}); got != "false" {
+				t.Errorf("managed clone is shallow: %q", got)
+			}
+			if got := runGitForTest(t, checkout.WorktreeRoot, "show", "HEAD~2:file.txt"); got.status != 0 || got.output != "one\n" {
+				t.Errorf("oldest blob = %q (status %d), want one", got.output, got.status)
+			}
+			if got := runGitForTest(t, checkout.WorktreeRoot, "fsck", "--connectivity-only", "--no-dangling"); got.status != 0 {
+				t.Errorf("managed clone is incomplete: %s", got.output)
+			}
+		})
+	}
+}
+
+type failingCheckoutRefExecutor struct {
+	core.ProcessExecutor
+	operation, message string
+	injected           bool
+}
+
+func (e *failingCheckoutRefExecutor) ExecuteWithStdin(command *core.CommandSpec, input io.Reader) (core.CommandOutput, error) {
+	if slices.Contains(command.Args, e.operation) {
+		e.injected = true
+		return core.CommandOutput{Status: 128, Stderr: []byte(e.message)}, nil
+	}
+	return e.ProcessExecutor.ExecuteWithStdin(command, input)
+}
+
+func TestCarryCheckoutRefsReportsOperationalErrors(t *testing.T) {
+	t.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
+	t.Setenv("GIT_CONFIG_SYSTEM", os.DevNull)
+	_, url := incompleteSourceOrigin(t)
+	source := filepath.Join(t.TempDir(), "source")
+	store.TestGit(filepath.Dir(source), []string{"clone", "--depth=1", "--", url, source})
+	store.TestGit(source, []string{"-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "--allow-empty", "-m", "optional"})
+	store.TestGit(source, []string{"branch", "optional"})
+	checkout := core.ManagedWorktree{SourceRepository: source, Target: core.ManagedWorktreeTargetLocal{}}
+	for operation, message := range map[string]string{
+		"fetch":      "fatal: the remote end hung up unexpectedly",
+		"rev-list":   "fatal: input/output error",
+		"update-ref": "fatal: cannot lock ref 'refs/heads/optional': No space left on device",
+	} {
+		staging := t.TempDir()
+		store.TestGit(staging, []string{"clone", "--bare", "--", url, "."})
+		executor := failingCheckoutRefExecutor{operation: operation, message: message}
+		if err := carryCheckoutRefs(&executor, &checkout, staging); !executor.injected || err == nil {
+			t.Errorf("%s failure injected = %v, error = %v", operation, executor.injected, err)
+		}
+	}
+}
+
 // When origin cannot supply what a shallow or partial checkout lacks, the
 // managed clone fails with that reason and leaves nothing behind, rather
 // than a clone that silently drops files (#3335). A partial checkout without
-// an origin remote, whose promisor remote has another name, is refused
-// before anything is cloned, with what to do instead. A commit of the
+// a fetch URL for its only remote is refused before anything is cloned,
+// with what to do instead. A commit of the
 // checkout's own whose parent origin no longer has fails the clone: Git
 // fetches it from a shallow checkout without that parent and reports success.
 func TestManagedCloneFromAnIncompleteCheckoutFailsWithoutOrigin(t *testing.T) {
@@ -367,14 +604,17 @@ func TestManagedCloneFromAnIncompleteCheckoutFailsWithoutOrigin(t *testing.T) {
 	}{
 		{name: "partial, origin unreachable", clone: []string{"--filter=blob:none"}, gone: true, want: "is a shallow or partial clone, so its managed clone takes"},
 		{name: "shallow, origin unreachable", clone: []string{"--depth=1"}, gone: true, want: "is a shallow or partial clone, so its managed clone takes"},
-		{name: "shallow, local commit on history origin dropped", clone: []string{"--depth=1"}, rewritten: true, want: "neither it nor origin holds all of the history of commit"},
-		{name: "partial without origin", clone: []string{"--filter=blob:none", "--origin=upstream"}, want: "This checkout is a partial clone without an origin remote", refusal: true},
+		{name: "shallow, local commit on history origin dropped", clone: []string{"--depth=1"}, rewritten: true, want: "neither it nor the remote holds all of the history of commit"},
+		{name: "partial without a fetch URL", clone: []string{"--filter=blob:none", "--origin=upstream"}, want: "partial clone", refusal: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			origin, originURL := incompleteSourceOrigin(t)
 			temp := t.TempDir()
 			source := filepath.Join(temp, "source")
 			store.TestGit(temp, append(append([]string{"clone"}, tc.clone...), "--", originURL, source))
+			if tc.refusal {
+				store.TestGit(source, []string{"config", "--unset", "remote.upstream.url"})
+			}
 			if tc.gone {
 				requireNoError(t, os.Rename(origin, origin+".gone"))
 			}
@@ -429,18 +669,75 @@ func TestManagedCloneFromAnIncompleteCheckoutFailsWithoutOrigin(t *testing.T) {
 	}
 }
 
+// Without a source checkout the snapshot's recorded origin supplies the
+// seed. Only a command carrying the session token can reach the fixture.
+func TestSnapshotCloneWithoutSourceAuthenticatesWithoutCredentialsInArgs(t *testing.T) {
+	t.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
+	t.Setenv("GIT_CONFIG_SYSTEM", os.DevNull)
+	t.Setenv("GIT_ALLOW_PROTOCOL", "file")
+	origin, originURL := incompleteSourceOrigin(t)
+	temp := t.TempDir()
+	source := filepath.Join(temp, "source")
+	store.TestGit(temp, []string{"clone", "--", origin, source})
+	snapshot, err := checkpoint.CaptureLiveWorkspaceSnapshot(checkpoint.SystemGit{}, source, filepath.Join(temp, "pack"), nil, nil)
+	requireNoError(t, err)
+	// Create the prerequisite after capture so the pack cannot contain it.
+	// Once its branch is deleted only a fetch by ID can supply it.
+	head := store.TestGit(source, []string{"rev-parse", "HEAD"})
+	store.TestGit(origin, []string{"config", "uploadpack.allowAnySHA1InWant", "true"})
+	store.TestGit(source, []string{"-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "--allow-empty", "-m", "dropped"})
+	dropped := store.TestGit(source, []string{"rev-parse", "HEAD"})
+	store.TestGit(source, []string{"push", "origin", "HEAD:refs/heads/dropped"})
+	store.TestGit(source, []string{"push", "origin", ":refs/heads/dropped"})
+	snapshot.Metadata.Prerequisites = append(snapshot.Metadata.Prerequisites, dropped)
+	recorded := "https://user:fixture-password@github.com/acme/widgets.git"
+	snapshot.Metadata.OriginURL = &recorded
+	checkout := core.ManagedWorktree{
+		Kind:             core.ManagedCheckoutKindClone,
+		SourceRepository: filepath.Join(temp, "missing"),
+		WorktreeRoot:     filepath.Join(temp, "restored"),
+		Target:           core.ManagedWorktreeTargetLocal{},
+	}
+	token := "session-token"
+	executor := &tokenRecordingExecutor{origin: recorded, redirect: originURL}
+	git := executorGitLocal(executor)
+	_, err = createManagedCloneWithSnapshot(executor, &checkout, cloneSeedModeLocalSnapshot{snapshot: &snapshot, git: &git}, core.FixedGithubToken(&token))
+	if executor.leaked {
+		t.Error("managed clone exposed credentials in command arguments")
+	}
+	if !slices.Contains(executor.tokens, token) {
+		t.Error("snapshot seed did not carry the session token")
+	}
+	requireNoError(t, err)
+	if got := store.TestGit(checkout.WorktreeRoot, []string{"rev-parse", "HEAD"}); got != head {
+		t.Errorf("restored unexpected HEAD %s", got)
+	}
+	if got := runGitForTest(t, checkout.WorktreeRoot, "symbolic-ref", "refs/remotes/origin/HEAD"); got.status != 0 || strings.TrimSpace(got.output) != "refs/remotes/origin/main" {
+		t.Errorf("origin/HEAD = %q (status %d), want refs/remotes/origin/main", strings.TrimSpace(got.output), got.status)
+	}
+	if got := runGitForTest(t, checkout.WorktreeRoot, "cat-file", "-e", dropped); got.status != 0 {
+		t.Errorf("restored clone lacks prerequisite %s: %s", dropped, got.output)
+	}
+}
+
 // tokenRecordingExecutor runs commands on this machine and records the GitHub
 // token each one carries. Git that carries one reaches origin at redirect.
 type tokenRecordingExecutor struct {
 	core.ProcessExecutor
 	origin, redirect string
 	tokens           []string
+	leaked           bool
 }
 
 func (e *tokenRecordingExecutor) Execute(command *core.CommandSpec) (core.CommandOutput, error) {
+	for _, arg := range command.Args {
+		if strings.Contains(arg, "fixture-password") || strings.Contains(arg, "session-token") {
+			e.leaked = true
+		}
+	}
 	if token, ok := command.SensitiveEnv("GH_TOKEN"); ok {
 		e.tokens = append(e.tokens, token)
-		command.Args = append([]string{"-c", "url." + e.redirect + ".insteadOf=" + e.origin}, command.Args...)
+		*command = withGitConfigEnvironment(*command, []gitConfigEntry{{key: "url." + e.redirect + ".insteadOf", value: e.origin}})
 	}
 	return e.ProcessExecutor.Execute(command)
 }
@@ -456,4 +753,103 @@ func runGitForTest(t *testing.T, directory string, args ...string) gitTestResult
 	output, err := core.ProcessExecutor{}.Execute(&command)
 	requireNoError(t, err)
 	return gitTestResult{status: output.Status, output: string(output.Stdout) + string(output.Stderr)}
+}
+
+func TestSnapshotCloneWithoutSourceReusesHTTPSForUnbornHead(t *testing.T) {
+	t.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
+	t.Setenv("GIT_CONFIG_SYSTEM", os.DevNull)
+	t.Setenv("GIT_ALLOW_PROTOCOL", "file")
+	root := t.TempDir()
+	origin := filepath.Join(root, "origin.git")
+	store.TestGit(root, []string{"init", "--bare", "--initial-branch=custom", origin})
+	checkout := core.ManagedWorktree{
+		Kind:             core.ManagedCheckoutKindClone,
+		Target:           core.ManagedWorktreeTargetLocal{},
+		SourceRepository: filepath.Join(root, "missing"),
+		WorktreeRoot:     filepath.Join(root, "managed"),
+	}
+	recorded := "git@github.com:acme/widgets.git"
+	token := "session-token"
+	executor := &unbornOriginExecutor{t: t, redirect: "file://" + origin}
+	_, err := createManagedCloneWithSnapshot(executor, &checkout, cloneSeedModeRemoteSnapshot{originURL: &recorded}, core.FixedGithubToken(&token))
+	requireNoError(t, err)
+	if want := []string{"ssh ls-remote", "https ls-remote", "https clone", "https fetch"}; !slices.Equal(executor.calls, want) {
+		t.Errorf("origin calls = %v, want %v", executor.calls, want)
+	}
+	if got := store.TestGit(checkout.WorktreeRoot, []string{"symbolic-ref", "HEAD"}); got != "refs/heads/custom" {
+		t.Errorf("HEAD = %q, want unborn custom", got)
+	}
+	for key, want := range map[string]string{
+		"remote.origin.url":    recorded,
+		"branch.custom.remote": "origin",
+		"branch.custom.merge":  "refs/heads/custom",
+	} {
+		if got := store.TestGit(checkout.WorktreeRoot, []string{"config", "--local", "--get-all", key}); got != want {
+			t.Errorf("%s = %q, want %q", key, got, want)
+		}
+	}
+}
+
+type unbornOriginExecutor struct {
+	core.ProcessExecutor
+	t        *testing.T
+	redirect string
+	calls    []string
+}
+
+func (e *unbornOriginExecutor) Execute(command *core.CommandSpec) (core.CommandOutput, error) {
+	args := command.Args
+	for _, arg := range args {
+		if strings.Contains(arg, "acme/widgets") || strings.Contains(arg, "session-token") {
+			e.t.Fatal("snapshot URL or token in command arguments")
+		}
+	}
+	for i, op := range args {
+		if op != "ls-remote" && op != "clone" && op != "fetch" {
+			continue
+		}
+		remote := slices.Index(args, "origin")
+		if op == "clone" {
+			remote = len(args) - 2
+		}
+		if remote < 0 {
+			e.t.Fatalf("%s missing origin operand", op)
+		}
+		// Ask Git to expand the actual operand, including the probe's private alias.
+		resolve := *command
+		resolve.Args = append(slices.Clone(args[:i]), "ls-remote", "--get-url", args[remote])
+		out, err := e.ProcessExecutor.Execute(&resolve)
+		requireNoError(e.t, err)
+		url := core.GitOutputLine(string(out.Stdout))
+		token, _ := command.SensitiveEnv("GH_TOKEN")
+		if url == "git@github.com:acme/widgets.git" && token == "" {
+			e.calls = append(e.calls, "ssh "+op)
+			return core.CommandOutput{Status: 128, Stderr: []byte("SSH unavailable")}, nil
+		}
+		if url != "https://github.com/acme/widgets.git" || token != "session-token" {
+			e.t.Fatalf("%s resolved to %q with expected token = %t: %s", op, url, token == "session-token", out.Stderr)
+		}
+		e.calls = append(e.calls, "https "+op)
+		// Preserve the named remote's fetch refspec on the empty fixture.
+		*command = withGitConfigEnvironment(*command, []gitConfigEntry{{key: "url." + e.redirect + ".insteadOf", value: "git@github.com:acme/widgets.git"}})
+		if op == "clone" {
+			command.Args = slices.Clone(args)
+			command.Args[remote] = e.redirect
+		}
+		break
+	}
+	return e.ProcessExecutor.Execute(command)
+}
+
+func TestCheckoutHistoryRemoteRefusesTrailingCR(t *testing.T) {
+	dir := t.TempDir()
+	store.TestGit(dir, []string{"init", "-b", "main"})
+	store.TestGit(dir, []string{"remote", "add", "preferred", "https://github.com/example/app.git"})
+	store.TestGit(dir, []string{"remote", "add", "other", "https://github.com/example/other.git"})
+	store.TestGit(dir, []string{"config", "branch.main.remote", "preferred\r"})
+	checkout := core.ManagedWorktree{SourceRepository: dir, Target: core.ManagedWorktreeTargetLocal{}}
+	url, _, err := checkoutHistoryRemote(core.ProcessExecutor{}, &checkout, "")
+	if _, refused := core.RefusalOf(err); !refused {
+		t.Fatalf("expected refusal for tracking remote %q, got URL %q, err %v", "preferred\r", url, err)
+	}
 }

@@ -58,7 +58,7 @@ func HarnessIsAuthenticatedWith(profile *core.HarnessProfile, site core.LaunchSi
 	home := profile.Home
 	scheme := profile.AuthSchemeAt(nil, site)
 	switch scheme.(type) {
-	case core.AuthSchemeAwsCredentialChain:
+	case core.AuthSchemeAws:
 		// AWS credentials can come from a role or an external credential
 		// process; there is no harness login file. Doctor probes the chain
 		// separately.

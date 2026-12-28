@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/BrokkAi/mjolnir/go/internal/checkpoint"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 )
@@ -78,27 +79,22 @@ func checkoutDigest(t *testing.T, dir string) string {
 	return digest.String()
 }
 
-// The checkpoint base check fetches each missing commit into its own
-// preflight repository with the configuration of the project's local
-// checkout (#3131), and leaves the checkout as it was: a depth-1, filtered
-// fetch into it would change its shallow and promisor state. Unix only: the
-// SSH command is a shell script.
+// Fetch source history with the local checkout's transport configuration
+// (#3131) without changing that checkout. The SSH command is a shell script.
 func TestCheckpointBaseCheckUsesTheCheckoutsTransportConfiguration(t *testing.T) {
 	for _, mode := range []string{"local", "gitdir", "onbranch"} {
 		t.Run(mode, func(t *testing.T) {
 			checkout, accepted, head, next := transportOnlyCheckout(t, mode)
-			preflight := filepath.Join(t.TempDir(), "repository.git")
-			store.TestGit(filepath.Dir(preflight), []string{"init", "-q", "--bare", preflight})
+			tip := strings.Repeat("a", 40)
+			archived := checkpoint.CheckpointRepositoryBundle{
+				Metadata:        core.RepositoryMetadata{HeadCommit: tip},
+				CommittedBundle: []byte("# v2 git bundle\n-" + head + " main\n-" + next + " topic\n" + tip + " HEAD\n\nPACKnot-read"),
+			}
 			before := checkoutDigest(t, checkout)
-			fetch, err := prepareSourceCommitFetch(core.ProcessExecutor{}, preflight, &core.ProjectRepository{Local: &checkout}, &core.NetworkGitSource{FetchURL: accepted}, nil)
+			missing, found, err := checkpointSourceMissingCommit(&core.ProjectRepository{Local: &checkout}, &core.NetworkGitSource{FetchURL: accepted}, &archived, core.ProcessExecutor{}, core.FixedGithubToken(nil))
 			requireNoError(t, err)
-			for _, commit := range []string{head, next} {
-				output, err := fetchSourceCommit(core.ProcessExecutor{}, fetch, commit)
-				requireNoError(t, err)
-				if output.Status != 0 {
-					t.Fatalf("fetch exited with %d: %s", output.Status, output.Stderr)
-				}
-				store.TestGit(preflight, []string{"cat-file", "-e", commit + "^{commit}"})
+			if found {
+				t.Fatalf("missing commit %s", missing)
 			}
 			if checkoutDigest(t, checkout) != before {
 				t.Fatal("the base check changed the checkout")
@@ -256,4 +252,72 @@ func TestWorkspacePublicationReachesALegacyRemoteByItsURL(t *testing.T) {
 	}
 	evidence := map[string][]publicationEvidence{"app": {{origin: accepted, heads: []string{head}}}}
 	requireNoError(t, checkWorkspacePublication(core.ProcessExecutor{}, &project, evidence))
+}
+
+type checkpointConfigEditor struct {
+	core.ProcessExecutor
+	edit          func()
+	listed        string
+	shallowFailed bool
+}
+
+func (e *checkpointConfigEditor) Execute(cmd *core.CommandSpec) (core.CommandOutput, error) {
+	out, err := e.ProcessExecutor.Execute(cmd)
+	if cmd.Purpose == "list checkpoint source refs" && err == nil && out.Status == 0 {
+		e.listed = string(out.Stdout)
+		if e.edit != nil {
+			e.edit()
+			e.edit = nil
+		}
+	}
+	if slices.Contains(cmd.Args, "--depth=1") && out.Status != 0 {
+		e.shallowFailed = true
+	}
+	return out, err
+}
+
+// The history retry must still contact the source that advertised the tips,
+// even if the checkout's origin changes in between (#3303).
+func TestCheckpointHistoryRetryKeepsAdvertisedSource(t *testing.T) {
+	for _, mode := range []string{"GIT_TEMPLATE_DIR", "init.templateDir"} {
+		t.Run(mode, func(t *testing.T) {
+			checkout, accepted, head, next := transportOnlyCheckout(t, "local")
+			t.Setenv("GIT_SSH", "false") // Never use real SSH if the retry loses core.sshCommand.
+			root := filepath.Dir(checkout)
+			store.TestGit(root, []string{"init", "-q", "--bare", "other.git"})
+			template := filepath.Join(root, "template")
+			requireNoError(t, os.MkdirAll(template, 0o755))
+			requireNoError(t, os.WriteFile(filepath.Join(template, "config"), []byte("[remote \"origin\"]\n\turl = fakehost:other.git\n"), 0o644))
+			if mode == "GIT_TEMPLATE_DIR" {
+				t.Setenv("GIT_TEMPLATE_DIR", template)
+			}
+			executor := &checkpointConfigEditor{edit: func() {
+				store.TestGit(checkout, []string{"remote", "set-url", "origin", "fakehost:other.git"})
+				if mode == "init.templateDir" {
+					store.TestGit(checkout, []string{"config", "--global", "init.templateDir", template})
+				}
+				// Force the shallow fetch to fail. Both commits remain reachable via topic.
+				store.TestGit(filepath.Join(root, "remote.git"), []string{"update-ref", "-d", "refs/heads/main"})
+			}}
+			tip := strings.Repeat("a", 40)
+			archived := checkpoint.CheckpointRepositoryBundle{
+				Metadata:        core.RepositoryMetadata{HeadCommit: tip},
+				CommittedBundle: []byte("# v2 git bundle\n-" + head + " main\n-" + next + " topic\n" + tip + " HEAD\n\nPACKnot-read"),
+			}
+			missing, found, err := checkpointSourceMissingCommit(&core.ProjectRepository{Local: &checkout}, &core.NetworkGitSource{FetchURL: accepted}, &archived, executor, core.FixedGithubToken(nil))
+			if executor.edit != nil {
+				t.Fatalf("source listing did not trigger the origin mutation, got %v", err)
+			}
+			if !strings.Contains(executor.listed, next) {
+				t.Fatalf("source listing from the advertised repository omitted %s: %q", next, executor.listed)
+			}
+			if !executor.shallowFailed {
+				t.Fatalf("expected the shallow fetch to fail before the history retry, got %v", err)
+			}
+			requireNoError(t, err)
+			if found {
+				t.Fatalf("missing commit %s", missing)
+			}
+		})
+	}
 }

@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/accounts"
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
@@ -1278,7 +1279,9 @@ func TestMoveDrawIsCheckedWhereTheMoveLaunches(t *testing.T) {
 	config.Targets["box"] = container(nil)
 	config.Targets["keyed"] = container(keyed)
 	config.Targets["other"] = container(nil)
-	config.Targets["off"] = container(keyed)
+	off := container(keyed)
+	off.ContainerTemplate.MemoryHardLimit = ptrTo(true)
+	config.Targets["off"] = off
 	if err := config.Save(); err != nil {
 		t.Fatal(err)
 	}
@@ -1399,8 +1402,8 @@ esac
 			// The replacement planner checks the current account where the
 			// replacement relaunches it, for a draw and a pinned request alike,
 			// and the draw does not fall back to another account.
-			{"current account unusable in the retained runtime", &keyless, "codex-proxy", "", "", "MY_KEY", false, false},
-			{"pinned current account unusable in the retained runtime", &keyless, "codex-proxy", "", "", "MY_KEY", true, false},
+			{"current account unusable in the retained runtime", &keyless, "codex-proxy", "", "", "The variable named by `env_key`", false, false},
+			{"pinned current account unusable in the retained runtime", &keyless, "codex-proxy", "", "", "The variable named by `env_key`", true, false},
 			// The relaunch keeps the current account whatever its quota, as a
 			// pinned or named Move does.
 			{"current account without quota headroom", &lost, "codex-proxy", "", "codex-proxy", "", false, true},
@@ -1493,6 +1496,37 @@ esac
 		}
 		if err != nil || got != tc.want {
 			t.Errorf("%s: drew %q, %v; want %s", tc.name, got, err, tc.want)
+		}
+	}
+	t.Run("disabled destination before capacity", func(t *testing.T) {
+		_, readings := async.NewWatch(capacityReadings{})
+		if !runtime.capacity.Set(capacityFeed{
+			states: readings,
+			collect: func(context.Context, core.DeploymentCapacityTarget) (core.DeploymentCapacityUsage, bool, error) {
+				t.Error("probed capacity for a disabled Move destination")
+				return core.DeploymentCapacityUsage{}, false, errors.New("unreachable")
+			},
+		}) {
+			t.Fatal("capacity feed already installed")
+		}
+		_, err := runtime.SelectProviderProfile(t.Context(), client.ProviderProfileSelectionRequest{
+			Provider:      config.Profiles["codex-proxy"].QuotaProvider(),
+			MoveSessionID: &running.ID, TargetTemplateID: &turnedOff.TargetTemplateID, ClearResourceAllocation: true,
+		})
+		if refusal, ok := core.RefusalOf(err); !ok || !strings.Contains(refusal.Message(), "is turned off") {
+			t.Fatalf("draw returned %v, want disabled runtime refusal", err)
+		}
+	})
+}
+
+func TestFailedLaunchRetryNoticeCommands(t *testing.T) {
+	for instance, prefix := range map[string]string{"": "mj", "-qa": "mj --instance=-qa"} {
+		t.Setenv(core.InstanceEnv, instance)
+		got := failedLaunchRetryNotice("abc", true).English()
+		for _, suffix := range []string{"", " --prompt-file ORIGINAL_PROMPT_FILE"} {
+			if want := "`" + prefix + " message --session abc" + suffix + "`"; !strings.Contains(got, want) {
+				t.Errorf("missing %q in %q", want, got)
+			}
 		}
 	}
 }

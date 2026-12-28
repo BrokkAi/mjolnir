@@ -312,21 +312,6 @@ func WorkerExitCause(err error) string {
 	return cause
 }
 
-// hiddenContextBlock is the first block of a prompt the relay attached
-// controller-only context to (project memory, shell results, a hand-off): an
-// embedded resource named core.HiddenPromptContextURI. promptForHarness
-// decides the form the harness's bridge receives.
-func hiddenContextBlock(text string) schema.ContentBlock {
-	return schema.ContentBlock{
-		Kind: schema.ContentBlockKindResource,
-		Resource: &schema.EmbeddedResource{
-			Resource: schema.EmbeddedResourceResource{
-				TextResourceContents: &schema.TextResourceContents{Text: text, URI: core.HiddenPromptContextURI},
-			},
-		},
-	}
-}
-
 // promptForHarness is a prompt as the harness's bridge receives it.
 //
 // Codex receives the hidden context as the embedded resource. codex-acp
@@ -1176,7 +1161,7 @@ func runInner(ctx context.Context, spec LaunchSpec, requests *async.MpscReceiver
 				var outcome reloadOutcome
 				outcome, notification = awaitHarnessReloadApplied(reporting, events, restarting, applied)
 				if notification == nil {
-					spec.RestorePlan = spec.ResumeSession != nil && outcome.restorePlan
+					spec.RestorePlan = outcome.restorePlan
 					switch {
 					case outcome.failure != nil:
 						if resolved := takePendingReloadAck(&pendingReloadAck); resolved != nil {
@@ -1225,7 +1210,7 @@ func runInner(ctx context.Context, spec LaunchSpec, requests *async.MpscReceiver
 		unlock()
 		if openedSession != nil {
 			spec.ContextRestore = nil
-			spec.RestorePlan = false
+			spec.RestorePlan = ""
 			if !openedSession.resumed {
 				// session/new establishes the proof for this new identity,
 				// including when it just replaced another unused thread.

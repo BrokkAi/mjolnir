@@ -190,10 +190,39 @@ func (s *ProjectBundleSnapshot) SourceKey() (string, error) {
 	return s.Key()
 }
 
+// DisplayRepositoryIdentity returns a copy for presentation only. Keep the
+// original identity for grouping, storage and repository operations.
+func DisplayRepositoryIdentity(identity RepositoryIdentity) RepositoryIdentity {
+	if network, ok := identity.(RepositoryIdentityNetwork); ok {
+		network.URL = DisplayURL(network.URL)
+		return network
+	}
+	return identity
+}
+
+// DisplayGithub is the configured network source for display, if any.
+func (p ProjectRepository) DisplayGithub() *string {
+	if p.Github == nil {
+		return nil
+	}
+	return new(DisplayURL(*p.Github))
+}
+
 func (s *ProjectBundleSnapshot) Name() string {
+	return s.name(false)
+}
+
+func (s *ProjectBundleSnapshot) DisplayName() string {
+	return s.name(true)
+}
+
+func (s *ProjectBundleSnapshot) name(display bool) string {
 	var names []string
 	for _, repository := range s.Bundle.Repositories {
 		if identity, ok := s.Identities[repository.ID]; ok && identity != nil {
+			if display {
+				identity = DisplayRepositoryIdentity(identity)
+			}
 			names = append(names, identity.Name())
 		}
 	}
@@ -725,7 +754,7 @@ func (p checkoutProbe) roots(executor CommandExecutor) (directoryRoots, error) {
 	}
 	if output.Status != 0 {
 		failure := fmt.Errorf("%s is not a Git repository with a readable checkout: %s", path, strings.TrimSpace(fromUTF8Lossy(output.Stderr)))
-		if refusal, ok := gitCheckoutRefusal(output.Status, output.Stderr); ok {
+		if refusal, ok := ReadGitStatusProblem(output.Status, output.Stderr).checkoutRefusal(); ok {
 			return directoryRoots{}, refusal.Wrap(failure)
 		}
 		return directoryRoots{}, failure

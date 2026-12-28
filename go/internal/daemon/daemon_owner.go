@@ -255,6 +255,7 @@ type runtimeStateOwner struct {
 	deadConfiguredEc2Operations map[string]deadEc2OperationInfo
 	preSwapAdmissions           map[string]int
 	controllerField             controller.Controller
+	messageNamesRevision        uint64
 	roleSync                    *async.Unbounded[roleSyncRequest]
 	// The snapshot last handed to the persistence task. `None` after a write
 	// failed, so the next install retries the transition it swallowed.
@@ -286,11 +287,8 @@ type runtimeStateOwner struct {
 	startupCleanups map[string]*cleanupRetry
 	// moveCleanups holds the retry of each session awaiting EC2 Move
 	// destination cleanup.
-	moveCleanups map[string]*cleanupRetry
-	completed    []struct {
-		V0 string
-		V1 string
-	}
+	moveCleanups     map[string]*cleanupRetry
+	completed        []completedLifecycle
 	store            storeState
 	credentialInputs *struct {
 		V0 *pollableWorkerInputs
@@ -827,8 +825,14 @@ func (r *runtimeStateOwner) observeCommitted(committed *store.CommittedState) {
 }
 
 func (r *runtimeStateOwner) recordsChanged(before *core.StateState) {
-	r.indexes.apply(before, &r.controllerField.State)
-	for id, record := range before.Sessions.Changes(r.controllerField.State.Sessions, deepEqualValues[core.SessionRecord]) {
+	// One-shot browser reads can share a render across transcript ticks,
+	// but only while recipient resolution has the same inputs.
+	state := &r.controllerField.State
+	if !before.Sessions.Equal(state.Sessions, sameMessageName) || !before.Subagents.Equal(state.Subagents, sameMessageVisibility) {
+		r.messageNamesRevision++
+	}
+	r.indexes.apply(before, state)
+	for id, record := range before.Sessions.Changes(state.Sessions, deepEqualValues[core.SessionRecord]) {
 		// The one place every committed session-record change passes, so
 		// it is the one place a reviewer child's end is seen.
 		if reason, ended := reviewerChildEnd(before, id, record); ended {
@@ -867,6 +871,16 @@ func (r *runtimeStateOwner) ensureAvailable() error {
 	return nil
 }
 
+// Receipt observation outlives the session slot used for admission and replay.
+// Keep just the result watch and the kind needed to report a failure.
+type completedLifecycle struct {
+	receipt client.LifecycleReceipt
+	kind    lifecycleKind
+	result  lifecycleWatch
+}
+
+const completeLifecycleRetainedOutcomes = 256
+
 func (r *runtimeStateOwner) completeLifecycle(sessionID string, operationID string, result lifecycleResult) {
 	active, ok := r.lifecycle[sessionID]
 	if !ok {
@@ -884,23 +898,21 @@ func (r *runtimeStateOwner) completeLifecycle(sessionID string, operationID stri
 		active.moveGuard.Close()
 		active.moveGuard = nil
 	}
-	if !active.isVisible() {
-		r.completed = append(r.completed, struct {
-			V0 string
-			V1 string
-		}{sessionID, operationID})
-	}
-	for len(r.completed) > completeLifecycleRetainedOutcomes {
-		front := r.completed[0]
+	// Even a still-visible stop can be replaced by its deferred cleanup.
+	r.completed = append(r.completed, completedLifecycle{
+		receipt: client.LifecycleReceipt{SessionID: sessionID, OperationID: operationID},
+		kind:    active.kind,
+		result:  active.result,
+	})
+	if len(r.completed) > completeLifecycleRetainedOutcomes {
+		oldest := r.completed[0].receipt
+		r.completed[0] = completedLifecycle{}
 		r.completed = r.completed[1:]
-		if retained, ok := r.lifecycle[front.V0]; ok && retained.operationID == front.V1 && !retained.isVisible() {
-			delete(r.lifecycle, front.V0)
+		if retained := r.lifecycle[oldest.SessionID]; retained != nil && retained.operationID == oldest.OperationID && !retained.isVisible() {
+			delete(r.lifecycle, oldest.SessionID)
 		}
 	}
 }
-
-// Nested in `complete_lifecycle` in Rust.
-const completeLifecycleRetainedOutcomes int = 256
 
 func (r *runtimeStateOwner) workerIsOwned(sessionID string) bool {
 	active, ok := r.lifecycle[sessionID]

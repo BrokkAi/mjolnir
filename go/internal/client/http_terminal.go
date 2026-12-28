@@ -8,6 +8,7 @@ import (
 	"errors"
 	"net/http"
 	"strconv"
+	"strings"
 
 	"github.com/BrokkAi/acp-go/jsonvalue"
 
@@ -118,8 +119,17 @@ func (c *HttpDaemonClient) SelectProviderProfile(ctx context.Context, request Pr
 }
 
 func (c *HttpDaemonClient) DashboardStartup(ctx context.Context, clientID, workspaceID string) (DashboardStartup, error) {
-	return HttpPostJSON[DashboardStartup](ctx, c, "/api/v1/dashboard/startup",
+	spec, err := jsonBody(http.MethodPost, "/api/v1/dashboard/startup",
 		jsonvalue.Object{{Key: "client_id", Value: clientID}, {Key: "workspace_id", Value: workspaceID}})
+	if err != nil {
+		return DashboardStartup{}, err
+	}
+	startup, header, err := httpJSONHeader[DashboardStartup](ctx, c, spec, true)
+	if err != nil {
+		return DashboardStartup{}, err
+	}
+	startup.Metadata.Revision, err = storeRevisionFrom(header)
+	return startup, err
 }
 
 func (c *HttpDaemonClient) WorkspaceLayouts(ctx context.Context, workspaceIDs []string) (WorkspaceLayouts, error) {
@@ -128,7 +138,39 @@ func (c *HttpDaemonClient) WorkspaceLayouts(ctx context.Context, workspaceIDs []
 }
 
 func (c *HttpDaemonClient) StoredSessionMetadata(ctx context.Context) (StoredSessionMetadata, error) {
-	return HttpGetJSON[StoredSessionMetadata](ctx, c, "/api/v1/sessions/stored-metadata")
+	spec := &httpRequest{method: http.MethodGet, path: "/api/v1/sessions/stored-metadata"}
+	metadata, header, err := httpJSONHeader[StoredSessionMetadata](ctx, c, spec, true)
+	if err != nil {
+		return StoredSessionMetadata{}, err
+	}
+	metadata.Revision, err = storeRevisionFrom(header)
+	return metadata, err
+}
+
+// Older clients reject unknown fields in both metadata and startup JSON.
+const storeRevisionHeader = "Mjolnir-Store-Revision"
+
+func (r StoreRevision) WriteHeader(header http.Header) {
+	if r.Generation != 0 {
+		header.Set(storeRevisionHeader, strconv.FormatUint(r.Generation, 10)+":"+strconv.FormatUint(r.Sequence, 10))
+	}
+}
+
+func storeRevisionFrom(header http.Header) (StoreRevision, error) {
+	values := header.Values(storeRevisionHeader)
+	if len(values) == 0 {
+		return StoreRevision{}, nil
+	}
+	if len(values) != 1 {
+		return StoreRevision{}, errors.New("duplicate Mjolnir-Store-Revision header")
+	}
+	generation, sequence, ok := strings.Cut(values[0], ":")
+	g, genErr := strconv.ParseUint(generation, 10, 64)
+	s, seqErr := strconv.ParseUint(sequence, 10, 64)
+	if !ok || genErr != nil || g == 0 || seqErr != nil {
+		return StoreRevision{}, errors.New("invalid Mjolnir-Store-Revision header")
+	}
+	return StoreRevision{Generation: g, Sequence: s}, nil
 }
 
 func (c *HttpDaemonClient) StoredProjectionTail(ctx context.Context, sessionID string, items int) (*core.MaterializedSession, error) {

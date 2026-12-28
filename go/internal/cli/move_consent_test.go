@@ -16,14 +16,15 @@ import (
 // the command then says about the checkout must match the answers.
 // Hard-won: #2570: after a yes to discarding untracked files, Move said they would be copied into the container
 func TestGoldenInteractiveMoveAsksOnceForWhatItWouldLose(t *testing.T) {
+	linked := core.CheckoutKey{RepositoryID: "api", CheckoutPath: "linked"}
 	path := func(name string) core.UntrackedPath {
-		return core.UntrackedPath{Checkout: core.DefaultCheckoutKey(), Path: name}
+		return core.UntrackedPath{Checkout: linked, Path: name}
 	}
 	untracked := core.SuspendPreflight{
 		Untracked:          []core.UntrackedPath{path("notes  draft.txt"), path("a\x1b[2Jb\r\n\t\u009b\u202e")},
 		NestedRepositories: []core.UntrackedPath{path("vendor/tool")},
-		UntrackedStashes:   []core.SuspendUntrackedStash{{Checkout: core.DefaultCheckoutKey(), Commit: "0123456789abcdef", Message: "WIP"}},
-		KeepDirs:           []core.KeepDir{{Checkout: core.DefaultCheckoutKey(), Title: "Loose files in .mj/keep"}},
+		UntrackedStashes:   []core.SuspendUntrackedStash{{Checkout: linked, Commit: "0123456789abcdef", Message: "WIP"}},
+		KeepDirs:           []core.KeepDir{{Checkout: core.DefaultCheckoutKey(), Title: "workspace: Loose files in .mj/keep"}},
 		KeepDirBytes:       12_099_999,
 		KeepSizeGaps:       core.KeepSizeGaps{KeepDirBytesIncomplete: true},
 	}

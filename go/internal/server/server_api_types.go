@@ -447,12 +447,12 @@ type RelayHealth struct {
 }
 
 // RelayHealthFrom is Rust's `From<&ManagedSessionView>`.
-func RelayHealthFrom(view *client.ManagedSessionView) RelayHealth {
+func RelayHealthFrom(view *client.ManagedSessionView, l l10n.Localizer) RelayHealth {
 	state := RelayStateOf(view.Connected, view.Snapshot != nil, view.Error)
 	var detail *string
 	switch {
 	case view.Error != nil:
-		text := view.Error.Detail()
+		text := view.Error.In(l).Detail()
 		detail = &text
 	case view.Connected && view.Snapshot != nil && view.Snapshot.SubagentQueueError != nil:
 		text := *view.Snapshot.SubagentQueueError
@@ -621,13 +621,14 @@ type ExportRequest struct {
 	Branch *string `json:"branch,omitempty" serde:"default"`
 }
 
-// ExportNoticeHeader is the response header carrying ExportPatch.Notice.
+// ExportNoticeHeader carries patch and bundle notices as MIME encoded words or plain ASCII.
 const ExportNoticeHeader = "x-mj-export-notice"
 
 // ExportPatch is a unified patch of the session's tracked work, exactly as
 // Git wrote it. File content need not be UTF-8, so the patch is bytes.
 type ExportPatch struct {
-	Bytes []byte
+	RecoveryNotice l10n.Message
+	Bytes          []byte
 	// Notice is one line telling the caller what the patch is relative to,
 	// when that is not the session's launch base.
 	Notice *string
@@ -1144,8 +1145,9 @@ type TurnState struct {
 
 // BundleExport is a git bundle of the session's work.
 type BundleExport struct {
-	Repository string
-	Bytes      []byte
+	RecoveryNotice l10n.Message
+	Repository     string
+	Bytes          []byte
 }
 
 // ExportErrorFailed wraps an error encountered while producing an export.

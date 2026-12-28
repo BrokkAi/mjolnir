@@ -70,6 +70,33 @@ func TestSuspendInterruptFailureRoutesAndPreservesConsent(t *testing.T) {
 	}
 }
 
+// #2502: a missing primary checkout can be discovered after preflight.
+func TestSuspendMissingManagedCheckoutOffersConfirmedHistoryOnly(t *testing.T) {
+	d := tui.NewDashboardState(core.DefaultConfig(), core.NewStateState(), nil)
+	terminal := newDashboardTerminal(160, 45)
+	draw := func() string {
+		terminal.draw(func(frame *chat.Frame) { tui.RenderCombined(frame, d, nil, nil, false) })
+		return strings.Join(terminal.rows(), "\n")
+	}
+	operation := &activeLifecycleOperation{suspendConsent: &core.SuspendConsent{Interrupt: true}}
+	showSuspensionFailure(d, "session", "Directory unavailable", core.SuspendBlockerMissingManagedCheckout, operation)
+	screen := draw()
+	if !strings.Contains(screen, "Suspend (history only)…") {
+		t.Fatalf("missing history-only choice:\n%s", screen)
+	}
+	if got := d.HandleKey(tea.KeyPressMsg{Code: 's', Text: "s"}); !reflect.DeepEqual(got, tui.DashboardActionNone{}) {
+		t.Fatalf("unexpected action before confirmation: %#v", got)
+	}
+	if screen = draw(); !strings.Contains(screen, "Suspend with history only") || !strings.Contains(screen, "Discard workspace Git changes") {
+		t.Fatalf("missing history-only warning or confirmation:\n%s", screen)
+	}
+	got := d.HandleKey(tea.KeyPressMsg{Code: 's', Text: "s"})
+	want := tui.DashboardActionSuspend{SessionID: "session", Consent: core.SuspendConsent{HistoryOnly: true, Interrupt: true}}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("confirmed action = %#v, want %#v", got, want)
+	}
+}
+
 // Hard-won: #1507: quit waited for checkpoint completion and cancelled accepted lifecycle work.
 func TestLifecycleQuitProtectsSubmissionButNotDaemonCompletion(t *testing.T) {
 	sessionID := "0123456789abcdef0123456789abcdef"
@@ -506,7 +533,7 @@ func TestSetupSaveResolvesAPIKeyReferencesAndRejectsMissingKeysBeforeWriting(t *
 
 		value["profiles"].(map[string]any)["deepseek"].(map[string]any)["environment"] = map[string]any{}
 		_, err = client.SaveAt(path, originalJSON, setupTestText(t, value), &state)
-		if err == nil || !strings.Contains(err.Error(), "authenticates with MJ_TEST_SETUP_PROVIDER_KEY") {
+		if err == nil || !strings.Contains(err.Error(), "The variable named by `env_key`") || strings.Contains(err.Error(), "MJ_TEST_SETUP_PROVIDER_KEY") {
 			t.Fatalf("missing key error %v", err)
 		}
 		if after := setupTestRead(t, path); after != before {

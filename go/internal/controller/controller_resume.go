@@ -115,6 +115,7 @@ func (failures restoreFailures) text() string {
 
 // A verified recovery copy, its repository coverage, and rejected candidates.
 type restoreSelection struct {
+	HistoryOnlyFallback bool
 	Source              restoreSource
 	MissingRepositories []string
 	Failures            restoreFailures
@@ -147,15 +148,8 @@ func ResumeMoveRecoverySource(controller *Controller, sessionID string) (MoveRec
 	return moveRecoverySourceOf(controller, sessionID)
 }
 
-func validateMirrorGitPreflight(sessionDir string, manifest *checkpoint.Manifest, worktree *core.ManagedWorktree, destination core.ManagedWorktreeTarget, retainedOwner *struct {
-	V0 core.ManagedWorktreeTarget
-	V1 string
-}, ownerName string, executor core.CommandExecutor) error {
-	return validateMirrorGitPreflightOf(sessionDir, manifest, worktree, destination, retainedOwner, ownerName, executor)
-}
-
 func validateMirrorRestoreLocation(session *core.SessionRecord, config *core.Config, targetID string, manifest *checkpoint.Manifest, executor core.CommandExecutor) error {
-	return validateMirrorRestoreLocationOf(session, config, targetID, manifest, executor)
+	return validateMirrorLocation(session, config, session.RecordCheckout(), mirrorTarget(config, targetID), manifest, executor)
 }
 
 //sumtype:decl
@@ -169,11 +163,8 @@ type snapshotOriginConfigured struct {
 }
 
 type snapshotOriginRetained struct {
-	checkout string
-	owner    *struct {
-		V0 core.ManagedWorktreeTarget
-		V1 string
-	}
+	checkout  string
+	owner     *mirrorCheckoutOwner
 	ownerName string
 }
 
@@ -320,7 +311,7 @@ func (c *Controller) observeResume(ctx context.Context, session *core.SessionRec
 		return observationUnknown
 	}
 	switch state {
-	case targets.ContainerStateStopped:
+	case targets.ContainerStateStopped, targets.ContainerStateStopping:
 		return observationRetained
 	case targets.ContainerStateRunning:
 		// Only repository scope needs to enter the running container.
@@ -528,11 +519,52 @@ func AdvisoryResumeRepositoryReceipt(session *core.SessionRecord) core.ResumeRep
 	}
 }
 
-// UnfinishedMoveResumeRefusal is the answer for a session whose cross-target
-// Move has not finished and still holds its environment: only a retry of
-// that Move recovers it (core.MoveOperation.HoldsSourceEnvironment).
-func UnfinishedMoveResumeRefusal() core.Refusal {
-	return core.RefusalPreconditionf("Retry Move to recover this session.").Final()
+// ValidateResumeLaunch checks local prerequisites before any preparation.
+// Retained environments may reattach without launching a profile or installing
+// a worker. Provisioning still resolves the actual platform and worker.
+func (c *Controller) ValidateResumeLaunch(session *core.SessionRecord, profileID, targetID string, holds AccountHolds) error {
+	if session == nil || resumeClassifiesEnvironment(session) {
+		return nil
+	}
+	if err := holds.Refusal(profileID); err != nil {
+		return err
+	}
+	template, err := c.Config.EnsureTargetEnabled(targetID)
+	if err != nil {
+		// Destination validation owns unavailable runtimes.
+		return nil
+	}
+	return c.validateResumeWorker(session, targetID, template)
+}
+
+func (c *Controller) validateResumeWorker(session *core.SessionRecord, targetID string, template core.TargetTemplate) error {
+	if template.Container() != nil && core.ReleaseImageCarriesWorker() && len(c.Config.Images.Bundles[session.BundleID]) != 0 {
+		arches, err := workerstaging.PreflightArchitectures(template)
+		if err != nil {
+			return err
+		}
+		for _, arch := range arches {
+			candidate, err := c.Config.SessionTarget(&session.BundleID, targetID, arch)
+			if err != nil {
+				return err
+			}
+			if workerstaging.ReleaseImageSuppliesWorker(candidate) {
+				return nil
+			}
+		}
+	} else if workerstaging.ReleaseImageSuppliesWorker(template) {
+		return nil
+	}
+	return WorkerSourceRefusal(targetID, workerstaging.CheckWorkerSourceReadOnly(template))
+}
+
+// ValidateResumeMove protects the source of a cross-target Move. Only
+// the Move's own transfer may resume into its destination while held.
+func ValidateResumeMove(move *core.MoveOperation) error {
+	if move != nil && move.HoldsSourceEnvironment() {
+		return core.MoveEnvironmentHeldRefusal()
+	}
+	return nil
 }
 
 func (c *Controller) preflightRepositorySources(sessionID string, targetID string, githubToken core.GithubTokenSource, scope restoreScope, observeCheckout func() resumeObservation, executor core.CommandExecutor) (core.ResumeRepositorySourcePreflight, error) {
@@ -547,7 +579,7 @@ func (c *Controller) preflightRepositorySources(sessionID string, targetID strin
 	}
 	if scope == restoreScopeGitOnly {
 		// Resume would end in recoverMissingCheckout; answer as it does.
-		if err := missingCheckoutRestoreError(&selection); err != nil {
+		if err := c.missingCheckoutRestoreError(sessionID, &selection); err != nil {
 			return nil, err
 		}
 	}
@@ -629,19 +661,6 @@ func (c *Controller) preflightRepositorySourcesWithSource(sessionID string, targ
 	if err != nil {
 		return nil, err
 	}
-	// A target that does not name a managed-worktree host is no destination
-	// to check (Rust: `managed_worktree_target(..).ok()`).
-	managedTarget := func(templateID string) core.ManagedWorktreeTarget {
-		template, found := c.Config.Targets[templateID]
-		if !found {
-			return nil
-		}
-		target, err := client.ManagedWorktreeTarget(template)
-		if err != nil {
-			return nil
-		}
-		return target
-	}
 	conversionWorkspace := func() (string, error) {
 		if session.ContainerWorkspace != nil {
 			return *session.ContainerWorkspace, nil
@@ -689,27 +708,7 @@ func (c *Controller) preflightRepositorySourcesWithSource(sessionID string, targ
 			manifest.GitOrdinal = nil
 		}
 		sessionDir := core.CurrentDataLayout().SessionMirrorBuildDir(sessionID, "")
-		destination := managedTarget(targetID)
-		ownerTarget := managedTarget(session.TargetTemplateID)
-		var retainedOwner *struct {
-			V0 core.ManagedWorktreeTarget
-			V1 string
-		}
-		if ownerCheckout, raw := checkout.ProjectDirectory(); raw && ownerTarget != nil {
-			retainedOwner = &struct {
-				V0 core.ManagedWorktreeTarget
-				V1 string
-			}{ownerTarget, ownerCheckout}
-		}
-		if err := validateMirrorGitPreflight(
-			sessionDir,
-			&manifest,
-			checkout.ManagedWorktree(),
-			destination,
-			retainedOwner,
-			session.TargetTemplateID,
-			executor,
-		); err != nil {
+		if err := validateMirrorLocation(session, &c.Config, checkout, mirrorTarget(&c.Config, targetID), &manifest, executor); err != nil {
 			return nil, err
 		}
 		receipt := core.ResumeRepositorySourceReceipt{
@@ -796,11 +795,7 @@ func (c *Controller) preflightRepositorySourcesWithSource(sessionID string, targ
 			if snapshot.OriginURL != nil {
 				metadata.Origin = *snapshot.OriginURL
 			}
-			metadata.Branch = nil
-			if snapshot.Head.Kind == core.SnapshotHeadBranch {
-				name := snapshot.Head.Name
-				metadata.Branch = &name
-			}
+			metadata.Branch = snapshot.Head.BranchName()
 			checkoutIndex := slices.IndexFunc(manifest.Files, func(file checkpoint.ManifestFile) bool {
 				return gitPart(&file, "checkout.json")
 			})
@@ -812,8 +807,7 @@ func (c *Controller) preflightRepositorySourcesWithSource(sessionID string, targ
 				return nil, err
 			}
 			metadata.CheckoutSubdirectory = captured.CheckoutSubdirectory
-			originDelta := snapshot
-			metadata.OriginDelta = &originDelta
+			metadata.OriginDelta = &snapshot
 			conversion, err := planRawToWorkspaceFromMetadata(session, &metadata, &c.Config, executor)
 			if err != nil {
 				return nil, err
@@ -857,10 +851,7 @@ func (c *Controller) preflightRepositorySourcesWithSource(sessionID string, targ
 	}
 	checkpointMetadata := legacy.value
 
-	legacyKey := restoreSourceIdReceiptKey(restoreSourceIdLegacyArchive{
-		sha256:    checkpointMetadata.Sha256,
-		createdAt: checkpointMetadata.CreatedAt,
-	})
+	legacyKey := restoreSourceIdReceiptKey(resumeRestoreSourceId(source))
 	if _, raw := checkout.ProjectDirectory(); raw {
 		// A raw session resumes from its live checkout. Its accepted
 		// snapshot can outlive its configuration entry, so raw preflight
@@ -938,7 +929,7 @@ func (c *Controller) preflightRepositorySourcesWithSource(sessionID string, targ
 			snapshotOriginConfigured{value: *delta.OriginURL, objectFormat: delta.ObjectFormat},
 			delta.Prerequisites,
 			checkout.ManagedWorktree(),
-			managedTarget(targetID),
+			mirrorTarget(&c.Config, targetID),
 			executor,
 		); err != nil {
 			return nil, err
@@ -1038,7 +1029,7 @@ func (c *Controller) preflightVerifiedRepositorySources(sessionID string, verifi
 					BundleID:         session.BundleID,
 					RepositoryID:     repository.ID,
 					MissingCommit:    missingCommit,
-					ArchivedOrigin:   archived.Metadata.Origin,
+					ArchivedOrigin:   core.DisplayURL(archived.Metadata.Origin),
 					ConfiguredOrigin: repository.SourceLabel(),
 				}}
 			}
@@ -1288,11 +1279,11 @@ func deferredMailCommandsFromMailbox(mailbox *core.CanonicalMailbox) []struct {
 	return deferredMailCommandsFromMailboxBody(mailbox)
 }
 
-func restoreArchiveProjection(ctx context.Context, sessionID string, canonicalSession *core.CanonicalSessionSnapshot, projectionBuild *core.JoinHandle[async.Result[core.MaterializedSession]], discardQueuedPrompts bool, preserveMoveQueue bool, mirrorMailbox *struct {
+func restoreArchiveProjection(ctx context.Context, sessionID string, canonicalSession *core.CanonicalSessionSnapshot, projectionBuild *core.JoinHandle[async.Result[core.MaterializedSession]], queuePolicy checkpoint.QueueRestorePolicy, preserveMoveQueue bool, mirrorMailbox *struct {
 	V0 core.CanonicalMailbox
 	V1 uint64
 }, mirrorResults mirrorProjectedResults) error {
-	return restoreArchiveProjectionBody(ctx, sessionID, canonicalSession, projectionBuild, discardQueuedPrompts, preserveMoveQueue, mirrorMailbox, mirrorResults)
+	return restoreArchiveProjectionBody(ctx, sessionID, canonicalSession, projectionBuild, queuePolicy, preserveMoveQueue, mirrorMailbox, mirrorResults)
 }
 
 // Prepare the destination worker, seed its relay, start the harness, and

@@ -369,8 +369,8 @@ type dashboardIoUpdateProjectCatalog struct {
 // project directories. Only a read that succeeded is sent: a failed one ends
 // the refresh with its failure (dashboardIoUpdateProjectCatalog).
 type dashboardIoUpdateMountHistory struct {
-	context *string
-	history map[string][]string
+	context  *string
+	metadata client.StoredSessionMetadata
 }
 
 type dashboardIoUpdateTargetTest struct {
@@ -1073,7 +1073,7 @@ type lifecycleReloaded struct {
 // storedMetadataRead is the answer to one read of the stored metadata
 // (spawnStoredMetadataRead).
 type storedMetadataRead struct {
-	metadata dashboardMetadata
+	metadata client.StoredSessionMetadata
 	err      error
 }
 
@@ -1095,43 +1095,10 @@ func remotePreflightOutcomeFrom(result client.PreflightNew) remotePreflightOutco
 	return remotePreflightOutcomeReady{bundleSize: result.BundleSize, repositories: repositories}
 }
 
-// dashboardMetadata is the preferences absent from the runtime feed. A
-// background completion cannot carry config or session records back into the
-// dashboard's authoritative view. The remembered container sizes are in the
-// feed, which alone gives them to the dashboard (applyRuntimeRecords), so a
-// read of the stored metadata never replaces them: a failed read cannot leave
-// them stale, and a read that arrives late cannot put an older size back.
-type dashboardMetadata struct {
-	mountHistory core.SnapshotMap[string, []string]
-}
-
-// dashboardMetadataFrom is Rust's `From<StoredSessionMetadata> for
-// DashboardMetadata`.
-func dashboardMetadataFrom(stored client.StoredSessionMetadata) dashboardMetadata {
-	return dashboardMetadata{mountHistory: stored.MountHistory}
-}
-
-// storedSessionMetadata is the store's session metadata, read by the
-// daemon, which alone opens the store.
-func storedSessionMetadata(ctx context.Context) (dashboardMetadata, error) {
-	daemonClient, err := ConnectOrStart(ctx)
-	if err != nil {
-		return dashboardMetadata{}, err
-	}
-	defer daemonClient.Close()
-	api, err := daemonClient.HTTP(ctx)
-	if err != nil {
-		return dashboardMetadata{}, err
-	}
-	stored, err := api.StoredSessionMetadata(ctx)
-	if err != nil {
-		return dashboardMetadata{}, err
-	}
-	return dashboardMetadataFrom(stored), nil
-}
-
-func (m dashboardMetadata) apply(state *core.StateState) {
-	state.MountHistory = m.mountHistory
+func storedSessionMetadata(ctx context.Context) (client.StoredSessionMetadata, error) {
+	return actionHTTPRequest(ctx, ConnectOrStart, func(api *client.HttpDaemonClient) (client.StoredSessionMetadata, error) {
+		return api.StoredSessionMetadata(ctx)
+	})
 }
 
 // pendingRuntimeUpdate: completed mutations wait for their referenced
@@ -1227,22 +1194,23 @@ func (c *dashboardContext) sessionNoticeName(sessionID string) string {
 	return sessionNoticeName(&c.controller.State, sessionID)
 }
 
-// applyStoredMetadataRead replaces the dashboard's copy of the stored mount
-// history with a read's snapshot. A failed read, already logged where it
-// ended, changes nothing. Snapshots are applied in the order they arrive:
-// only the daemon knows the order in which it took them, and the read does
-// not say, so two overlapping reads can leave the older snapshot until the
-// next read. A failed read can leave the copy stale until a later read
-// succeeds. The wizards draw their suggestions from the copy as it is when
-// drawn, so the next read shows in an open wizard; the container editor,
-// whose save replaces a host's history, takes its suggestions from a read of
-// its own instead (dashboardIoUpdateContainerHistory).
+// Only the store can order overlapping snapshots. Legacy daemons send no
+// revision, so keep arrival order until the first versioned answer. From
+// then on a delayed legacy reply cannot replace the new daemon's history.
+// Container sizes come exclusively from the runtime feed.
 func (c *dashboardContext) applyStoredMetadataRead(read storedMetadataRead) {
-	if read.err != nil {
+	if read.err != nil || !c.acceptsMetadata(read.metadata.Revision) {
 		return
 	}
-	read.metadata.apply(&c.controller.State)
-	c.dashboard.SetState(c.controller.State)
+	c.storeRevision = read.metadata.Revision
+	c.controller.State.MountHistory = read.metadata.MountHistory
+	c.dashboard.ApplyMountHistory(mountHistoryMap(read.metadata.MountHistory))
+}
+
+func (c *dashboardContext) acceptsMetadata(next client.StoreRevision) bool {
+	current := c.storeRevision
+	return current.Generation == 0 || next.Generation > current.Generation ||
+		next.Generation == current.Generation && next.Sequence > current.Sequence
 }
 
 // failResumeRepositoryPreflight reports a Resume whose repository check did
@@ -1693,14 +1661,7 @@ func (c *dashboardContext) applyDashboardIoUpdate(update dashboardIoUpdate) {
 			c.dashboard.SetNotice(l10n.T("Recent projects refreshed."))
 		}
 	case dashboardIoUpdateMountHistory:
-		// The controller copy is what later SetState calls publish, so it
-		// has to carry the fresh history too.
-		history := core.SnapshotMap[string, []string]{}
-		for _, key := range slices.Sorted(maps.Keys(update.history)) {
-			history.Insert(key, update.history[key])
-		}
-		c.controller.State.MountHistory = history
-		c.dashboard.ApplyMountHistory(update.history)
+		c.applyStoredMetadataRead(storedMetadataRead{metadata: update.metadata})
 	case dashboardIoUpdateProjectDirectory:
 		c.dashboard.ApplyProjectDirectoryCheck(update.path, update.exists)
 	case dashboardIoUpdateTargetTest:
@@ -1733,10 +1694,13 @@ func (c *dashboardContext) applyDashboardIoUpdate(update dashboardIoUpdate) {
 			c.sessionNoticeName(update.sessionID),
 		))
 	case dashboardIoUpdateContainerHistory:
-		// Only the editor that asked takes the answer, and the copy stays
-		// as it is: the answer may come after the editor closed and a
-		// newer read or discovery updated the copy.
-		c.dashboard.ContainerHistoryLoaded(update.loadID, update.read.metadata.mountHistory, update.read.err)
+		// The editor owns this read. A newer successful snapshot may have
+		// arrived while it waited, but a failed read must still report its error.
+		history := update.read.metadata.MountHistory
+		if revision := update.read.metadata.Revision; update.read.err == nil && revision != c.storeRevision && !c.acceptsMetadata(revision) {
+			history = c.controller.State.MountHistory
+		}
+		c.dashboard.ContainerHistoryLoaded(update.loadID, history, update.read.err)
 	case dashboardIoUpdateGitIdentityChecked:
 		c.dashboard.ApplyGitIdentityCheck(update.identity, update.err)
 	case dashboardIoUpdateGitIdentitySaved:
@@ -2649,18 +2613,18 @@ func workspaceRefreshFailureNotice(after tui.WorkspaceMutation) string {
 	}
 }
 
-// showSuspensionFailure shows a failed suspend: a refusal whose code says
-// interrupt consent clears it offers the interrupt confirmation with the
-// consent the operation was submitted with, and any other failure the
-// close-failure choices.
+// A refusal can arrive either at admission or after the worker stops.
 func showSuspensionFailure(dashboard *tui.DashboardState, sessionID string, err string, code string, operation *activeLifecycleOperation) {
 	var consent core.SuspendConsent
 	if operation != nil && operation.suspendConsent != nil {
 		consent = *operation.suspendConsent
 	}
-	if !consent.Interrupt && code == core.InterruptSuspendRefusalCode {
+	switch {
+	case !consent.Interrupt && code == core.InterruptSuspendRefusalCode:
 		dashboard.ShowSuspendInterruptConfirmation(sessionID, err, consent)
-	} else {
+	case !consent.HistoryOnly && code == core.SuspendBlockerMissingManagedCheckout:
+		dashboard.ShowSuspendBlocker(sessionID, core.SuspendBlocker{Kind: code, Remedy: err}, consent.Interrupt)
+	default:
 		dashboard.ShowCloseFailure(sessionID, err)
 	}
 }

@@ -29,6 +29,8 @@ import (
 )
 
 type fencedRestartExecutor struct {
+	proposed       string
+	includedReload string
 	ctExecutor
 	live     bool
 	startErr error
@@ -84,7 +86,11 @@ func (e *fencedRestartExecutor) ExecuteWithStdin(c *core.CommandSpec, input io.R
 	if err != nil {
 		return core.CommandOutput{}, err
 	}
-	if string(b) != "{}" {
+	want := e.proposed
+	if want == "" {
+		want = "{}"
+	}
+	if string(b) != want {
 		return core.CommandOutput{}, fmt.Errorf("unexpected settings %q", b)
 	}
 	digest := sha256.Sum256(b)
@@ -110,6 +116,7 @@ func (e *fencedRestartExecutor) ExecuteWithStdin(c *core.CommandSpec, input io.R
 	e.record.State = worker.LaunchPending
 	e.record.BuildID = core.WorkerBuildID()
 	e.record.BootInputs = "/boot"
+	e.record.IncludedReloadID = e.includedReload
 	return core.CommandOutput{Stdout: []byte("published")}, nil
 }
 
@@ -170,7 +177,7 @@ func TestRecoveryOccupiedAfterFailedStartPreservesIntent(t *testing.T) {
 
 			var a sessionActor
 			wait := a.recordRecoveryFailure(err)
-			if a.launch.attempted.count != 1 || !strings.Contains(a.recoveryDetail, startErr.Error()) || wait != a.restartCooldown() {
+			if a.launch.attempted.count != 1 || strings.Contains(a.recoveryDetail.English(), startErr.Error()) || wait != a.restartCooldown() {
 				t.Fatalf("failed dispatch: %+v, %v, %s", a.launch, wait, a.recoveryDetail)
 			}
 			var want backoffStreak
@@ -312,7 +319,7 @@ func TestDurableWorkerRestartNeverKillsALiveReplacementAndFencesOldCompletion(t 
 	if err != nil || observer == nil {
 		t.Fatalf("no observer: %v, %v", observer, err)
 	}
-	if err := store.ObserveWorkerRestartOutcome(observer, record.Target, &snapshot); err != nil {
+	if _, err := store.ObserveWorkerRestartOutcome(observer, record.Target, &snapshot); err != nil {
 		t.Fatal(err)
 	}
 	if intent, err := store.LoadWorkerRestart(id); err != nil || intent == nil {
@@ -347,7 +354,7 @@ func TestDurableWorkerRestartNeverKillsALiveReplacementAndFencesOldCompletion(t 
 	operational.NativeSessionID = &replacementNative
 	operational.ReplacedUnusedNativeSessionID = &unrelated
 	snapshot.Operational = core.NewSharedSnapshot(operational)
-	if err := store.ObserveWorkerRestartOutcome(observer, record.Target, &snapshot); err != nil {
+	if _, err := store.ObserveWorkerRestartOutcome(observer, record.Target, &snapshot); err != nil {
 		t.Fatal(err)
 	}
 	observer.Release()
@@ -360,5 +367,103 @@ func TestDurableWorkerRestartNeverKillsALiveReplacementAndFencesOldCompletion(t 
 	}
 	if final.NativeSessionID == nil || *final.NativeSessionID != "replacement-native" {
 		t.Fatalf("native session = %v", final.NativeSessionID)
+	}
+}
+
+func TestCommittedReloadSupersedesRestartAWS(t *testing.T) {
+	if !isolatedProjectionChild(t, "MJ_TEST_COMMITTED_RELOAD_AWS") {
+		return
+	}
+	writer := store.InstallIsolatedTestWriter()
+	defer writer.Shutdown()
+	RegisterLeasedRelaySession()
+	id := core.LeasedRelaySession
+	session, err := store.ReadDurableSessionRecord(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	root := filepath.Join(t.TempDir(), id)
+	if err := os.Mkdir(root, 0700); err != nil {
+		t.Fatal(err)
+	}
+	target := core.TargetLocatorLocalBare{WorkerRoot: root}
+	session.Target = target
+	if err := store.SaveSession(session); err != nil {
+		t.Fatal(err)
+	}
+	locator := core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorLocalBare, WorkerRoot: root}
+	settings := func(profile string, managed, targetOnly bool, reload *string) []byte {
+		launch := core.WorkerLaunchConfig{Harness: core.HarnessKindCodex, HarnessHome: "/profile", AcceptedReloadOperationID: reload, Environment: map[string]string{}}
+		if managed {
+			workerstaging.ApplyAwsLaunchEnvironment(launch.Environment, launch.HarnessHome, &core.AwsCredentialSource{Environment: map[string]string{"AWS_PROFILE": profile}}, core.SshHostOsPosix)
+		} else if targetOnly {
+			launch.TargetEnvironment = map[string]string{"AWS_PROFILE": profile}
+		} else if profile != "" {
+			launch.Environment["AWS_PROFILE"] = profile
+		}
+		data, err := json.Marshal(launch)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return data
+	}
+	proposed := "proposed"
+	move := "move"
+	for _, tc := range []struct {
+		name, profile, wantPin, provider string
+		targetOnly, retry                bool
+		reload                           *string
+	}{
+		{"managed switch", "committed", "committed", core.LaunchCodexAWS, false, false, &move},
+		{"clear", "", "", core.LaunchExternal, false, false, &move},
+		{"target AWS_PROFILE", "external", "", core.LaunchExternal, true, false, &move},
+		{"unmanaged AWS_PROFILE", "external", "", core.LaunchExternal, false, false, &move},
+		{"retry committed switch", "committed", "committed", core.LaunchCodexAWS, false, true, &move},
+		{"retry ordinary launch", "", "proposed", core.LaunchExternal, false, true, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			executor := newFencedRestartExecutor(false)
+			executor.proposed = string(settings(proposed, true, false, nil))
+			executor.includedReload = move
+			if err := os.WriteFile(filepath.Join(root, core.FencedWorkerSettingsFile), settings(tc.profile, tc.provider == core.LaunchCodexAWS, tc.targetOnly, tc.reload), 0600); err != nil {
+				t.Fatal(err)
+			}
+			aws, err := store.WorkerTestRunBlocking(context.Background(), id, "launch after Move", executor, func(ctx context.Context) (core.WorkerAWS, error) {
+				owner, err := store.Require(ctx, id)
+				if err != nil {
+					return core.WorkerAWS{}, err
+				}
+				pin := &proposed
+				if tc.retry {
+					if err := owner.BeginRestart(ctx, target, ""); err != nil {
+						return core.WorkerAWS{}, err
+					}
+					if err := store.AdvanceWorkerRestart(ctx, id, owner.BootID(), store.WorkerRestartPhaseSwapping); err != nil {
+						return core.WorkerAWS{}, err
+					}
+					if err := store.RecordWorkerRestartAWS(ctx, id, owner.BootID(), &pin, core.LaunchExternal); err != nil {
+						return core.WorkerAWS{}, err
+					}
+					executor.record = worker.LaunchRecord{Revision: 2, State: worker.LaunchPending, OperationID: owner.BootID(), BuildID: core.WorkerBuildID(), BootInputs: "/boot", IncludedReloadID: move}
+				}
+				if err := workerstaging.StartWorkerDurablyWithAwsProfile(ctx, owner, target, executor, &locator, root, &core.GithubConfig{}, &pin, []byte(executor.proposed)); err != nil {
+					return core.WorkerAWS{}, err
+				}
+				return store.ActivateWorkerRestart(ctx, id, owner.BootID())
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if aws.LaunchedAwsProvider == nil || *aws.LaunchedAwsProvider != tc.provider {
+				t.Errorf("expected provider %q", tc.provider)
+			}
+			if aws.StagedAwsProfile == nil {
+				if tc.wantPin != "" {
+					t.Errorf("missing staged AWS profile, want %q", tc.wantPin)
+				}
+			} else if tc.wantPin == "" || *aws.StagedAwsProfile != tc.wantPin {
+				t.Errorf("staged AWS profile = %q, want %q", *aws.StagedAwsProfile, tc.wantPin)
+			}
+		})
 	}
 }

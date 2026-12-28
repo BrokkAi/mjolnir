@@ -203,11 +203,20 @@ const (
 // enum: {"Branch":{"name":...,"commit":...}} or {"Detached":"<commit>"}.
 type SnapshotHead struct {
 	Kind SnapshotHeadKind
-	// Name is the branch; empty for a detached HEAD.
+	// Name is the full symbolic ref, empty for a detached HEAD.
 	Name string
 	// Commit is the commit HEAD names, for either variant (Rust's
 	// SnapshotHead::commit). It is empty for a branch that had no commit.
 	Commit string
+}
+
+// BranchName returns the local branch name, including an unborn branch.
+func (h SnapshotHead) BranchName() *string {
+	name, ok := strings.CutPrefix(h.Name, "refs/heads/")
+	if h.Kind != SnapshotHeadBranch || !ok || name == "" {
+		return nil
+	}
+	return &name
 }
 
 type snapshotHeadBranch struct {
@@ -529,9 +538,10 @@ type RepositoryMetadata struct {
 	// BaseCommit is the immutable launch base for managed network
 	// workspaces; raw DeltaFrom snapshots record their capture base. Legacy
 	// SessionDelta snapshots exclude origin refs instead and leave this empty.
-	BaseCommit string  `json:"base_commit"`
-	HeadCommit string  `json:"head_commit"`
-	Branch     *string `json:"branch"`
+	BaseCommit string `json:"base_commit"`
+	HeadCommit string `json:"head_commit"`
+	// Branch is the local name. Read it through BranchName for older deltas.
+	Branch *string `json:"branch"`
 	// ReviewRefsMetadataOnly: only ref names and object IDs were captured.
 	// The raw checkout owns the objects and working files; absent objects do
 	// not prevent resume.
@@ -559,6 +569,19 @@ type RepositoryMetadata struct {
 func (m *RepositoryMetadata) UnmarshalJSON(data []byte) error {
 	type plain RepositoryMetadata
 	return transcriptStrictDecode(data, (*plain)(m), false)
+}
+
+// BranchName uses the captured HEAD because older deltas stored the full
+// ref in Branch. A legacy checkpoint's branch name may itself start with
+// refs/heads/, so it must be used verbatim.
+func (m *RepositoryMetadata) BranchName() *string {
+	if m == nil {
+		return nil
+	}
+	if m.OriginDelta != nil {
+		return m.OriginDelta.Head.BranchName()
+	}
+	return m.Branch
 }
 
 // WorkRefs are saved refs that hold the session's own Git work: everything
@@ -886,6 +909,14 @@ type CanonicalUncertainSteering struct {
 	ActivePromptID string  `json:"active_prompt_id"`
 	QueuedPromptID string  `json:"queued_prompt_id"`
 	Message        *string `json:"message"`
+}
+
+// Operation restores the worker's delivery hold at the archived frontier.
+func (s *CanonicalUncertainSteering) Operation() *SteeringOperation {
+	if s == nil {
+		return nil
+	}
+	return &SteeringOperation{CommandID: s.CommandID, ActivePromptID: s.ActivePromptID, QueuedPromptID: s.QueuedPromptID, Status: SteeringStatusUnconfirmed, Message: s.Message}
 }
 
 // UnmarshalJSON requires the fields serde requires and refuses unknown ones.
@@ -1389,7 +1420,7 @@ func (p CanonicalQueuedPrompt) RelayCommand() (RelayCommand, error) {
 				return nil, fmt.Errorf("decode ACP content for restored queued command %s: %w", p.CommandID, err)
 			}
 		}
-		return RelayCommandPrompt{Prompt: blocks}, nil
+		return RelayCommandPrompt{Prompt: blocks, PreparedRestart: p.PreparedRestart}, nil
 	}
 	return nil, fmt.Errorf("unknown queue kind %q", p.Kind.Kind)
 }
@@ -1399,8 +1430,9 @@ type CanonicalQueuedPrompt struct {
 	Kind      CanonicalQueuedCommandKind `json:"kind"`
 	// Content holds ACP content blocks in their JSON representation. A
 	// queued configuration change carries the composer text that produced it.
-	Content    []json.RawMessage `json:"content"`
-	QueuedAtMs int64             `json:"queued_at_ms"`
+	Content         []json.RawMessage `json:"content"`
+	QueuedAtMs      int64             `json:"queued_at_ms"`
+	PreparedRestart bool              `json:"prepared_restart,omitempty" serde:"default"`
 }
 
 // MarshalJSON omits Kind for a prompt.
@@ -1412,15 +1444,19 @@ func (p CanonicalQueuedPrompt) MarshalJSON() ([]byte, error) {
 	members = append(members,
 		transcriptMember{"content", transcriptNonNilValues(p.Content)},
 		transcriptMember{"queued_at_ms", p.QueuedAtMs})
+	if p.PreparedRestart {
+		members = append(members, transcriptMember{"prepared_restart", true})
+	}
 	return transcriptMarshalMembers(members)
 }
 
 func (p *CanonicalQueuedPrompt) UnmarshalJSON(data []byte) error {
 	type plain struct {
-		CommandID  string                     `json:"command_id"`
-		Kind       CanonicalQueuedCommandKind `json:"kind" serde:"default"`
-		Content    []json.RawMessage          `json:"content"`
-		QueuedAtMs int64                      `json:"queued_at_ms"`
+		CommandID       string                     `json:"command_id"`
+		Kind            CanonicalQueuedCommandKind `json:"kind" serde:"default"`
+		Content         []json.RawMessage          `json:"content"`
+		QueuedAtMs      int64                      `json:"queued_at_ms"`
+		PreparedRestart bool                       `json:"prepared_restart,omitempty" serde:"default"`
 	}
 	var v plain
 	if err := transcriptStrictDecode(data, &v, true); err != nil {
@@ -1534,17 +1570,22 @@ func (m *CanonicalMailbox) IsEmpty() bool {
 		m.QuotaInput.IsEmpty()
 }
 
+// Blocks returns all retained input, including input that returns to
+// pending if a queued command is removed. It can span multiple messages.
+func (q CanonicalQuotaInput) Blocks() []json.RawMessage {
+	blocks := slices.Clone(q.Pending)
+	for _, byCommand := range []map[string][]json.RawMessage{q.Claimed, q.Steered} {
+		for _, id := range slices.Sorted(maps.Keys(byCommand)) {
+			blocks = append(blocks, byCommand[id]...)
+		}
+	}
+	return blocks
+}
+
 // Validate checks the shape the worker's own admission guarantees, again
 // before an archive or seed can become relay state.
 func (m *CanonicalMailbox) Validate() error {
-	blocks := slices.Clone(m.QuotaInput.Pending)
-	for _, commandID := range slices.Sorted(maps.Keys(m.QuotaInput.Claimed)) {
-		blocks = append(blocks, m.QuotaInput.Claimed[commandID]...)
-	}
-	for _, commandID := range slices.Sorted(maps.Keys(m.QuotaInput.Steered)) {
-		blocks = append(blocks, m.QuotaInput.Steered[commandID]...)
-	}
-	for _, block := range blocks {
+	for _, block := range m.QuotaInput.Blocks() {
 		var decoded acpschema.ContentBlock
 		if err := json.Unmarshal(block, &decoded); err != nil {
 			return fmt.Errorf("invalid archived quota input block: %w", err)

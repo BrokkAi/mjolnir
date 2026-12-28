@@ -5,14 +5,19 @@ package daemon
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/BrokkAi/mjolnir/go/internal/accounts"
+	"github.com/BrokkAi/mjolnir/go/internal/buildcache"
+	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 )
 
@@ -144,5 +149,246 @@ func TestRetryRefusesHoldPublishedWhileWaiting(t *testing.T) {
 	resumeMust(t, err)
 	if failed == nil {
 		t.Fatal("lost failed launch record")
+	}
+}
+
+func TestMissingAttachedDirectoryResumesWhenRestored(t *testing.T) {
+	if !resumeInIsolatedLiveParentTest(t) {
+		return
+	}
+	installIsolatedWriter(t)
+	clone := restartableQuiescedClone(t)
+	session := resumeDurableRecord(t, core.LatchRelaySession)
+	session.State = core.SessionStateRunning
+	session.ManagedWorktree = nil
+	session.Checkout = nil
+	session.ProjectDirectory = &clone.checkout
+	resumeSaveSession(t, session)
+	channels, state := serveLiveSession(t, clone.relayRoot, false)
+	moved := clone.checkout + ".moved"
+	resumeMust(t, os.Rename(clone.checkout, moved))
+	state.persistMissingWorkspace(t.Context(), session.ID, resumeDurableRecord(t, session.ID).UpdatedAt)
+	stored := resumeDurableRecord(t, session.ID)
+	if stored.State != core.SessionStateError || stored.HasRecoveryCopy() || stored.Target == nil {
+		t.Fatalf("missing attached directory left state %v, copy %v, target %T", stored.State, stored.HasRecoveryCopy(), stored.Target)
+	}
+	notices := resumeNoticeTexts(state)
+	if stored.LastError == nil || !strings.Contains(*stored.LastError, "restore") || !strings.Contains(*stored.LastError, "original path") || len(notices) != 1 || notices[0] != *stored.LastError {
+		t.Fatalf("want matching directory restoration instructions in error and notice, got notices %q", notices)
+	}
+	request := resumeRequest(session.ID, session.WorkspaceID, session.LastProfile, session.TargetTemplateID)
+	if err := state.ResumeSession(t.Context(), request); err == nil {
+		t.Fatal("Resume succeeded while the directory was missing")
+	}
+	if got := resumeDurableRecord(t, session.ID).State; got != core.SessionStateError {
+		t.Fatalf("failed Resume left session %v, want Error", got)
+	}
+	resumeMust(t, os.Rename(moved, clone.checkout))
+	resumeMust(t, state.ResumeSession(t.Context(), request))
+	clone.requireHarnessLaunch(t)
+	if got := resumeDurableRecord(t, session.ID).State; got != core.SessionStateRunning {
+		t.Fatalf("Resume left session %v, want Running", got)
+	}
+	resumeMust(t, channels.Shutdown.Shutdown(t.Context()))
+}
+
+func TestParkedWakeRefusesHoldPublishedWhileQueued(t *testing.T) {
+	for _, action := range []string{"Resume", "Restart", "Unpark", "ResumeDuringMove"} {
+		t.Run(action, func(t *testing.T) {
+			if !isolatedTestStore(t, daemonTestsModule) {
+				return
+			}
+			const id = core.LatchRelaySession
+			dir := fakeUpgradeEngine(t, id, "parked-stopped")
+			resumeMust(t, os.WriteFile(filepath.Join(dir, "continue"), nil, 0600))
+			configureTopLevel(t, core.HarnessKindCodex)
+			locator, template := upgradeTestTarget(t, id)
+			_, _, err := core.ConfigUpdate(func(config *core.Config) (struct{}, error) {
+				config.Targets["local"] = template
+				return struct{}{}, nil
+			})
+			resumeMust(t, err)
+			record := runtimeTestSession(id, core.DefaultWorkspaceID, core.SessionStateParked)
+			record.Target = locator
+			runtime := core.TargetRuntimeSettingsFromTemplate(template)
+			record.TargetRuntime = &runtime
+			resumeSaveSession(t, &record)
+			state := testRuntimeStateLoadingTheStore(t)
+			ctx, cancel := context.WithTimeout(t.Context(), daemonTestWait)
+			defer cancel()
+			ahead := &lifecycleIntent{state: state, sessionID: id, ticket: &lifecycleTicket{origin: core.LifecycleOriginAutomatic}}
+			withOwner(state, func(owner *runtimeStateOwner) struct{} { ahead.enqueueLocked(owner, false); return struct{}{} })
+			done := make(chan error, 1)
+			go func() {
+				switch action {
+				case "Restart":
+					done <- state.RestartSession(ctx, id, false)
+				case "Unpark":
+					done <- state.UnparkSession(ctx, id)
+				default:
+					done <- state.ResumeSession(ctx, resumeRequest(id, record.WorkspaceID, record.LastProfile, record.TargetTemplateID))
+				}
+			}()
+			lifecycleRegistryWait(t, "queued "+action, func() bool {
+				select {
+				case err := <-done:
+					t.Fatalf("ended before queuing: %v", err)
+				default:
+				}
+				return lifecycleRegistryIntents(state, id) == 2
+			})
+			if action == "ResumeDuringMove" {
+				operation := retainedStartupTestMove(&record)
+				operation.SourceTarget = record.Target
+				operation.Phase, operation.QueueAdmissionStarted = core.MovePhaseFailed, false
+				resumeMust(t, store.SaveMoveOperation(&operation))
+			} else {
+				holdForVerification(state, record.LastProfile)
+			}
+			ahead.Drop()
+			err = waitForResult(t, done, action)
+			if action == "ResumeDuringMove" {
+				if refusal, ok := core.RefusalOf(err); !ok || !refusal.Equal(core.MoveEnvironmentHeldRefusal()) {
+					t.Errorf("Resume returned %v, want unfinished Move refusal", err)
+				}
+				move, err := store.LoadMoveOperation(id)
+				resumeMust(t, err)
+				if move == nil || !move.HoldsSourceEnvironment() {
+					t.Error("Resume released the Move source")
+				}
+			} else if err == nil || !strings.Contains(err.Error(), "mj quota --profile codex") {
+				t.Errorf("%s returned %v, want mj quota --profile codex", action, err)
+			}
+			stored := resumeDurableRecord(t, id)
+			intent, err := store.LoadWorkerRestart(id)
+			resumeMust(t, err)
+			if notices := resumePublicNotices(state); stored.State != core.SessionStateParked || intent != nil || len(notices) != 0 {
+				t.Errorf("state %s, boot intent %+v, notices %v", stored.State, intent, notices)
+			}
+			for _, marker := range []string{"log", "started", "start"} {
+				if parkedFileExists(filepath.Join(dir, marker)) {
+					t.Errorf("unexpected Podman marker %s", marker)
+				}
+			}
+		})
+	}
+}
+
+func TestUnparkRunningSessionWithHeldProfile(t *testing.T) {
+	if !isolatedTestStore(t, daemonTestsModule) {
+		return
+	}
+	configureTopLevel(t, core.HarnessKindCodex)
+	record := saveTopLevel(t, "running-held", core.SessionStateRunning)
+	state := testRuntimeStateLoadingTheStore(t)
+	holdForVerification(state, record.LastProfile)
+	resumeMust(t, state.UnparkSession(t.Context(), record.ID))
+	if got := resumeDurableRecord(t, record.ID); got.State != core.SessionStateRunning {
+		t.Fatalf("Unpark left running session %s", got.State)
+	}
+}
+
+func TestRetainedMoveCleanupReportsPrivateCacheFailure(t *testing.T) {
+	if !startupPromptTestStore(t) {
+		return
+	}
+	source := cacheFailureSession(t, "moved-session")
+	root := source.ManagedWorktree.SourceRepository
+	state := testRuntimeState(t)
+	requireNoError(t, store.SaveSession(&source))
+	env, err := store.SessionEnvironment(source.ID)
+	requireNoError(t, err)
+	if env == nil {
+		t.Fatal("missing source environment")
+	}
+	// Retain the old environment while binding the session to its destination.
+	body, err := json.Marshal(source)
+	requireNoError(t, err)
+	db, err := sql.Open("sqlite", store.DatabasePath())
+	requireNoError(t, err)
+	defer db.Close()
+	op := "old-move"
+	_, err = db.Exec("INSERT INTO retained_move_sources(operation_id,session_id,source_json,exclusions_json,created_at,environment_id) VALUES (?,?,?,'[]','now',?)", op, source.ID, string(body), env.ID)
+	requireNoError(t, err)
+	_, err = db.Exec("DELETE FROM environment_bindings WHERE session_id=?", source.ID)
+	requireNoError(t, err)
+	current := runtimeTestSession(source.ID, core.DefaultWorkspaceID, core.SessionStateRunning)
+	current.Target = core.TargetLocatorLocalBare{WorkerRoot: filepath.Join(root, "new", source.ID)}
+	requireNoError(t, store.SaveResumedSession(&current, nil))
+	remaining, err := state.TerminalMoveSources(t.Context(), source.ID, client.MoveSourcesRequest{CleanupOperationID: &op})
+	requireNoError(t, err)
+	if len(remaining) != 0 {
+		t.Fatal("source still retained")
+	}
+	requirePrivateCacheWarning(t, state, source.ID, cacheDiagnostic)
+}
+
+const cacheDiagnostic = "private-cache-diagnostic"
+
+func cacheFailureSession(t *testing.T, id string) core.SessionRecord {
+	t.Helper()
+	root := t.TempDir()
+
+	core.InstallScriptOnlyFake(root, "mbx", `[ "$1" = --version ] && exit 0
+echo `+cacheDiagnostic+` >&2
+exit 1
+`)
+	t.Setenv("PATH", root+string(os.PathListSeparator)+os.Getenv("PATH"))
+	t.Cleanup(buildcache.EnableForTest())
+
+	source := runtimeTestSession(id, core.DefaultWorkspaceID, core.SessionStateStopped)
+	source.Target = core.TargetLocatorLocalBare{WorkerRoot: filepath.Join(root, "old", source.ID)}
+	clone := filepath.Join(root, ".mj", "clones", source.ID)
+	requireNoError(t, os.MkdirAll(clone, 0700))
+	source.ProjectDirectory = &clone
+	source.ManagedWorktree = &core.ManagedWorktree{Kind: core.ManagedCheckoutKindClone, SourceProjectDirectory: root, SourceRepository: root, WorktreeRoot: clone, Branch: "main", Target: core.ManagedWorktreeTargetLocal{}}
+	return source
+}
+
+func TestRollbackRetainsPrivateCacheWarning(t *testing.T) {
+	if !startupPromptTestStore(t) {
+		return
+	}
+	for _, kind := range []lifecycleKind{lifecycleKindResume, lifecycleKindMove} {
+		t.Run(kind.logLabel(), func(t *testing.T) {
+			session := cacheFailureSession(t, "rollback-"+kind.logLabel())
+			requireNoError(t, store.SaveSession(&session))
+			state := testRuntimeStateLoadingTheStore(t)
+			cause := errors.New("restore failed")
+			if kind == lifecycleKindMove {
+				cause = core.ErrOperationCancelled
+			}
+			result, err := state.startOrJoinLifecycle(t.Context(), session.ID, kind, func(ctx context.Context, state *RuntimeState, id string, control LifecycleControl, _ core.SessionAdmission) (daemonLifecycleResult, error) {
+				c, err := controller.ControllerLoad()
+				if err != nil {
+					return nil, err
+				}
+				source, err := store.SessionEnvironment(id)
+				if err != nil {
+					return nil, err
+				}
+				current := c.State.Sessions.GetMut(id)
+				previous := *current
+				current.State = core.SessionStateProvisioning
+				executor := newDaemonStageReportingExecutor(control.executor(), state, id)
+				executor.NotifyNotice(l10n.Msg("restoring checkout"))
+				if kind == lifecycleKindMove {
+					if err := state.CancelLifecycleWithIntent(ctx, id); err != nil {
+						return nil, err
+					}
+				}
+				failure, err := c.RollbackFailedResume(ctx, id, &previous, source, true, cause, executor.ShutdownInterrupted(), executor.NotifySessionNotice)
+				return nil, errors.Join(failure, err)
+			})
+			requireNoError(t, err)
+			_, err = runtimeStateWaitLifecycleResult(t.Context(), result)
+			if err == nil || !strings.Contains(err.Error(), cause.Error()) {
+				t.Fatalf("rollback: %v", err)
+			}
+			if len(state.ActiveLifecycles()) != 0 {
+				t.Fatal("lifecycle still present")
+			}
+			requirePrivateCacheWarning(t, state, session.ID, cacheDiagnostic)
+		})
 	}
 }

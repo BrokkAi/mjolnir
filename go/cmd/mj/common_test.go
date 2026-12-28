@@ -23,11 +23,12 @@ import (
 
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/worker"
 )
 
 // daemonOwnerEnv is the variable ownTestDaemons sets, for launchers other
 // than an exec.Cmd such as a pseudo console.
-const daemonOwnerEnv = "MJ_DAEMON_OWNER_PID"
+const daemonOwnerEnv = core.FixtureOwnerEnv
 
 // ambientVariables are the variables a Mjolnir session exports for the
 // default instance, and the ones that select a store or a session. A fixture
@@ -103,8 +104,8 @@ func unsetEnv(command *exec.Cmd, name string) *exec.Cmd {
 // against this test.
 //
 // Fixture teardown cannot run when the test process is killed without
-// unwinding, so every test daemon also watches this process and exits with
-// it. The environment is inherited by the daemon a client spawns.
+// unwinding, so the daemon and its local workers watch the test process.
+// Workers still survive a restart of the daemon.
 func ownTestDaemons(command *exec.Cmd) *exec.Cmd {
 	// Hard-won: #1524: inherited session identity discarded isolated fixture environments.
 	unsetEnv(command, "MJ_SESSION_ID")
@@ -493,7 +494,7 @@ func (s *daemonStorage) close() {
 // stopLocalWorkers stops the workers of this store's local sessions. A
 // worker outlives its daemon by design, so stopping the daemon leaves them
 // running, and removing a worker's root only makes it fail on its next write.
-// The daemon has stopped, so no new worker can start.
+// A detached launch may still be on its way to the root lock.
 func (s *daemonStorage) stopLocalWorkers() error {
 	workers := core.DataLayoutAt(s.data).WorkersDir()
 	entries, err := os.ReadDir(workers)
@@ -509,22 +510,30 @@ func (s *daemonStorage) stopLocalWorkers() error {
 			continue
 		}
 		root := filepath.Join(workers, entry.Name())
-		// Only a root where a worker took its lock can have a worker.
-		if _, err := os.Stat(filepath.Join(root, "worker.lock")); errors.Is(err, fs.ErrNotExist) {
-			continue
-		} else if err != nil {
-			failures = append(failures, err)
-			continue
-		}
-		output, err := core.RunWithInput(newCommand(workerExecutable(s.t), "worker", "stop", "--root", root), nil)
-		if err == nil && !output.Status.Success() {
-			err = fmt.Errorf("%s: %s", output.Status, strings.TrimSpace(string(output.Stderr)))
-		}
-		if err != nil {
+		if err := stopFixtureWorker(root); err != nil {
 			failures = append(failures, fmt.Errorf("stop the worker in %s: %w", root, err))
 		}
 	}
 	return errors.Join(failures...)
+}
+
+// Publication creates worker.lock before spawning. Revoke a pending launch
+// under that same lock before stopping its holder. If the worker got there
+// first, stop it and check again in case it exited before accepting.
+func stopFixtureWorker(root string) error {
+	for {
+		record, err := worker.ReadLaunchRecord(root)
+		var result worker.LaunchResult
+		if err == nil && record.State == worker.LaunchPending {
+			result, err = worker.RevokeLaunch(root, record.Revision, record.State, record.OperationID)
+			if result == worker.LaunchDidRevoke {
+				return err
+			}
+		}
+		if err = errors.Join(err, worker.WorkerStopStop(root, worker.TermGrace)); err != nil || record.State != worker.LaunchPending {
+			return err
+		}
+	}
 }
 
 // fileTail is the last limit bytes of the file at path.

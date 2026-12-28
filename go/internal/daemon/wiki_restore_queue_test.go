@@ -79,7 +79,7 @@ func testRestoreQueue(t *testing.T, target string) {
 		config.Targets["bare"] = core.TargetTemplateLocalBare{}
 	})
 	request := client.WikiRestoreRequest{WorkspaceID: workspace, ProfileID: "codex", TargetTemplateID: target, ProjectDirectory: &project}
-	archived := &history.ArchivedSession{Title: "restore"}
+	archived := &history.ArchivedSession{Title: "restore", Snapshot: emptyArchiveSnapshot()}
 	done := make(chan error, 1)
 	// Hold publication so the new session cannot start consuming its queue.
 	create, err := wikiRestoreCreateRequest(request, archived)
@@ -159,7 +159,7 @@ func TestWikiRestoreStartupConflictRollsBackRegistration(t *testing.T) {
 	control := NewLifecycleControl()
 	defer control.RequestCancel("registration inspected")
 	_, _, _, err := state.startCreateSessionInner(t.Context(), request, control, publication, createDefaultsHarness, false, nil, core.ContainerSizeOverride{}, false,
-		store.StartupStepEntry{CommandID: "restore", Step: store.StartupStepInstallHandoff{Value: &core.CanonicalSessionSnapshot{}}},
+		store.StartupStepEntry{CommandID: "restore", Step: store.StartupStepInstallHandoff{Value: new(emptyArchiveSnapshot())}},
 		store.StartupStepEntry{CommandID: "restore", Step: store.StartupStepApiPrompt{Text: "continue"}})
 	if err == nil || !strings.Contains(err.Error(), "startup command ID was reused") {
 		t.Fatalf("expected conflicting startup commands, got %v", err)

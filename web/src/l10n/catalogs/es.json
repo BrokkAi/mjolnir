@@ -737,6 +737,7 @@
     "Destination": "Destino",
     "Destination checks": "Comprobaciones del destino",
     "Destroy": "Destruir",
+    "Destroy failed. This session cannot be resumed. Choose Destroy to finish cleanup.": "La destrucción falló. No se puede reanudar esta sesión. Elige Destruir para terminar la limpieza.",
     "Destroy requested.": "Destrucción solicitada.",
     "Destroy session": "Destruir la sesión",
     "Destroying": "Destrucción",

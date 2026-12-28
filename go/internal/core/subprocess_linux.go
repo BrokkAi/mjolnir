@@ -27,6 +27,34 @@ func NewExitWatch(process *os.Process) *ExitWatch {
 	return &ExitWatch{pidfd: fd}
 }
 
+// ProcessIsZombie reports whether a non-child process has exited but not yet
+// been reaped.
+//
+// A zombie still answers `kill(pid, 0)`, because its process-table entry
+// survives until its parent waits for it — so an existence probe alone calls
+// it alive forever and anything waiting for it to leave waits forever. That
+// is exactly the shape of `mj daemon restart` refusing to restart a daemon
+// that had already stopped: spawning detached used to leave the daemon a
+// child of a long-lived Mjolnir process that never reaped it. It now
+// double-forks, so the daemon is init's to reap, but any other unreaped child
+// of this process would look the same, and the check stays cheap.
+//
+// Treating a zombie as gone is also safe in the direction that matters: a
+// zombie's PID cannot be reused until it is reaped, so nothing else can be
+// occupying that number while this returns true.
+//
+// A daemon whose leader thread has exited while its other threads still run
+// and hold its socket and store lock is not a zombie yet (core.ProcStat's
+// Zombie).
+//
+// On Linux this reads the one `/proc/<pid>/stat` file, not a scan of every
+// process: this probe runs every 250 ms while an upgrade waits on an older
+// daemon.
+func ProcessIsZombie(pid uint32) bool {
+	stat, found, err := ReadProcStat(pid)
+	return err == nil && found && stat.Zombie()
+}
+
 // Wait sleeps up to timeout, returning early once the child exits. Returns
 // whether the child may have exited.
 func (w *ExitWatch) Wait(timeout time.Duration) bool {

@@ -54,13 +54,12 @@ func summary(hosts []core.DeploymentCapacityTarget) string {
 	return strings.Join(lines, "\n\t")
 }
 
-// measures is whether the host's probes or local paths name path. An EC2
-// fleet measures storage in its capacity probes.
+// measures is whether the host's storage probes or local paths name path.
 func measures(host core.DeploymentCapacityTarget, path string) bool {
 	if slices.Contains(host.LocalStoragePaths, path) {
 		return true
 	}
-	for _, probe := range slices.Concat(host.Probes, host.StorageProbes) {
+	for _, probe := range host.StorageProbes {
 		for _, argument := range probe.Args {
 			if strings.Contains(argument, path) {
 				return true
@@ -405,10 +404,10 @@ func TestCapacityPollerMeasuresAnEC2SessionWhoseTargetIsNoLongerItsFleet(t *test
 }
 
 // A sub-agent on EC2 keeps its parent's locator, so both run on one instance.
-// The instance gets one probe that measures what each of them writes to: two
+// The instance gets one pair of probes for both sessions. Duplicate
 // probes would count its cores, memory and disk twice in the fleet's totals,
 // and each would replace the other's reading of the instance on the board.
-func TestSessionsOnOneEC2InstanceShareOneProbe(t *testing.T) {
+func TestSessionsOnOneEC2InstanceShareOneProbePair(t *testing.T) {
 	config := capacityConfig(map[string]core.TargetTemplate{"fleet": ec2Template})
 	records := core.NewStateState()
 	locator := core.TargetLocatorAwsEc2{InstanceID: "i-0123456789abcdef0", Address: &ec2Address}
@@ -422,14 +421,21 @@ func TestSessionsOnOneEC2InstanceShareOneProbe(t *testing.T) {
 	if fleet.ProbeError != nil {
 		t.Fatalf("probe error: %s", *fleet.ProbeError)
 	}
-	if len(fleet.Probes) != 1 {
-		t.Fatalf("the shared instance has %d probes, want 1", len(fleet.Probes))
+	if len(fleet.Probes) != 1 || len(fleet.StorageProbes) != 1 {
+		t.Fatalf("the shared instance has %d capacity and %d storage probes, want one of each", len(fleet.Probes), len(fleet.StorageProbes))
 	}
-	// The child sorts first, but its locator names a workspace it never made;
-	// the probe reads the instance's disk at the owner's.
-	words := fleet.Probes[0].Args
-	if remote := words[len(words)-1]; !strings.Contains(remote, "'sh' '"+core.AWSWorkspace("parent-session")+"'") {
-		t.Errorf("the probe does not read the disk at the owner's workspace: %s", remote)
+	// The child sorts first, but its locator names a workspace it never made.
+	owner := core.AWSWorkspace("parent-session")
+	if !slices.Equal(fleet.FleetWorkspaces, []string{owner}) {
+		t.Errorf("disk total workspaces = %v, want [%s]", fleet.FleetWorkspaces, owner)
+	}
+	_, paths, _ := strings.Cut(strings.Join(fleet.StorageProbes[0].Args, " "), "'mj-storage'")
+	quotedOwner := "'" + owner + "'"
+	if !strings.HasPrefix(paths, " "+quotedOwner+" ") || strings.Count(paths, quotedOwner) != 1 {
+		t.Errorf("paths after mj-storage = %s, want %s first and exactly once", paths, quotedOwner)
+	}
+	if remote := strings.Join(fleet.Probes[0].Args, " "); strings.Contains(remote, owner) || strings.Contains(remote, "df ") {
+		t.Errorf("capacity probe includes storage: %s", remote)
 	}
 	for _, id := range []string{"parent-session", "child-session"} {
 		for _, path := range []string{core.AWSWorkspace(id), core.RemoteWorkersDirectory + "/" + id, core.RemoteProfilesDirectory + "/" + id} {

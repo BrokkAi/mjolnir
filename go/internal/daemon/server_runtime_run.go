@@ -113,13 +113,13 @@ func cloneUpgradeWork(work *core.UpgradeWork) *core.UpgradeWork {
 	return work.Clone()
 }
 
-func configuredWorkerSource(targetID, bundleID string) (*string, error) {
+func checkLaunchWorkerSource(targetID, bundleID string) error {
 	config, err := core.ConfigLoad()
 	if err != nil {
-		return nil, err
+		return err
 	}
 	c := controller.ConfigOnlyController(config)
-	return c.CheckLaunchWorkerSource(targetID, bundleID, core.ProcessExecutor{}), nil
+	return c.CheckLaunchWorkerSource(targetID, bundleID, core.ProcessExecutor{})
 }
 
 func startAPI(ctx context.Context, listener net.Listener, loopbackToken string, termination context.Context, workerCommandsTx sessionruntime.SessionManagerControl, daemonRuntime *RuntimeState, services services, revisions runtimeRevisions) (options server.ServerOptions, task *core.JoinHandle[async.Result[struct{}]], err error) {
@@ -214,7 +214,7 @@ func startAPI(ctx context.Context, listener net.Listener, loopbackToken string, 
 	options.SetSubagentBackend(subagentBackend)
 	// A launch onto a target the daemon has no worker binary for is refused at
 	// admission, from the configuration as it is on disk right now.
-	options.SetWorkerSourceCheck(configuredWorkerSource)
+	options.SetWorkerSourceCheck(checkLaunchWorkerSource)
 	imageBuilds := options.ImageBuilds
 	loopbackOptions := options
 	loopbackOptions.SecureCookie = false
@@ -351,11 +351,12 @@ func startAPI(ctx context.Context, listener net.Listener, loopbackToken string, 
 					}
 					for id, tail := range transcripts.Changes(published.Transcripts, wiretypes.SessionTailEqual) {
 						if record := published.Records.GetShared(id); tail != nil && record != nil && record.State.IsActive() {
-							conversationProjections.enqueue(tail)
+							conversationProjections.enqueuePublication(transcripts.GetShared(id), tail)
 						} else {
 							conversationProjections.forget(id)
 						}
 					}
+					conversationProjections.resumeRejected(&published)
 				}
 				transcripts = published.Transcripts
 				installCapturedRecords(&controllerArg, &published)
@@ -394,8 +395,8 @@ func startAPI(ctx context.Context, listener net.Listener, loopbackToken string, 
 					conversationProjections.forget(projected.sessionID)
 				}
 				if sessionID, key, transcript, finished := conversationProjections.finish(projected, sessionActive && activeDemandGen != 0 && projected.demandGeneration == activeDemandGen); finished {
-					if retryTail := daemonRuntime.installBrowserConversation(sessionID, key, transcript, projected.demandGeneration); retryTail != nil {
-						conversationProjections.retryAfterRejection(sessionID, key, retryTail)
+					if daemonRuntime.installBrowserConversation(sessionID, key, transcript, projected.demandGeneration) {
+						conversationProjections.retryAfterRejection(sessionID, key, transcripts.GetShared(sessionID))
 					}
 				}
 				// SessionManagerUpdates has a synchronous pending fast
@@ -545,23 +546,7 @@ func startAPI(ctx context.Context, listener net.Listener, loopbackToken string, 
 					runtime.Gosched()
 					continue
 				case server.ControllerActionCancel:
-					var outcome server.ActionOutcome
-					cancelled, err := daemonRuntime.cancelLifecycleOrDormantMove(ctx, action.SessionID)
-					switch {
-					case err != nil:
-						outcome = server.ActionOutcomeRefused{Refusal: core.RefusalPrecondition(errorChainText(err))}
-					case cancelled == cancelLifecycleOutcomeCancelledActive ||
-						cancelled == cancelLifecycleOutcomeStartedDormantCancel ||
-						cancelled == cancelLifecycleOutcomeCompletingDispatchReleased:
-						outcome = server.AcceptedOutcome()
-					case requestPhoneActionCancellation(action.SessionID, actionSessions, actionCancellations):
-						outcome = server.AcceptedOutcome()
-					default:
-						outcome = server.ActionOutcomeNotCancellable{}
-					}
-					if !request.Reply.Send(outcome) {
-						slog.Debug("phone cancellation reply dropped after client disconnect", "session_id", action.SessionID)
-					}
+					daemonRuntime.cancelPhoneAction(ctx, action.SessionID, request.Reply, actionSessions, actionCancellations)
 					runtime.Gosched()
 					continue
 				case server.ControllerActionSuspend:
