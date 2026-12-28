@@ -1855,14 +1855,7 @@ func suspendBlockerLines(blockers []core.SuspendBlocker, all bool) []chat.Line {
 }
 
 func abortedOperationsLine(operations []core.GitOperation) chat.Line {
-	kinds := make([]string, 0, len(operations))
-	for _, operation := range operations {
-		kinds = append(kinds, operation.DisplayName())
-	}
-	return chat.StyledLine(
-		l10n.F("In-progress Git operation (%s) will not be kept. Uncommitted changes to tracked files are saved, with conflicts as ordinary edits.", strings.Join(kinds, ", ")),
-		dialogsWarningStyle(),
-	)
+	return chat.StyledLine(core.DisplayOperationsToAbort(operations), dialogsWarningStyle())
 }
 
 // untrackedPathLines lists paths, only the first few unless all.

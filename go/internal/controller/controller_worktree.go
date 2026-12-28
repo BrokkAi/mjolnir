@@ -2359,16 +2359,13 @@ func untrackedBytes(executor core.CommandExecutor, checkoutPath string) (uint64,
 			return 0, err
 		}
 		path := filepath.Join(checkoutPath, relative)
-		// Do not follow links, and tolerate a file the agent removed between
-		// the listing and this read.
-		info, err := os.Lstat(path)
-		switch {
-		case err == nil:
-			total += uint64(info.Size())
-		case errors.Is(err, os.ErrNotExist):
-		default:
-			return 0, fmt.Errorf("measure %s: %w", path, err)
+		// Git lists a nested repository as one directory. Count its contents
+		// without following symlinks or failing on files that disappeared.
+		size, err := treeSize(path)
+		if err != nil {
+			return 0, err
 		}
+		total += size
 	}
 	return total, nil
 }

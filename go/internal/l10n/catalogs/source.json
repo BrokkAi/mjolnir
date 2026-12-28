@@ -10861,8 +10861,7 @@
     },
     "In-progress Git operation (%s) will not be kept. Uncommitted changes to tracked files are saved, with conflicts as ordinary edits.": {
       "in": [
-        "internal/cli/move_consent.go",
-        "internal/tui/dialogs_render.go"
+        "internal/core/suspend_consent.go"
       ]
     },
     "Include disabled profiles, probing once for any without a report": {

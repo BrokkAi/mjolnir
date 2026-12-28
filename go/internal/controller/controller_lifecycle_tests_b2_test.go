@@ -416,7 +416,7 @@ func TestRawGitSessionUsesOriginDeltaRawPolicyAndRemovesLaunchRecordOnDestroy(t 
 	sshController := Controller{Config: sshConfig, State: sshState}
 	rawPreflight, err := sshController.SuspendPreflight("raw-session", false, false, false, newPreflightHereExecutor())
 	requireNoError(t, err)
-	if paths := rawPreflight.UntrackedDisplayPaths(); !slices.Equal(paths, []string{"scratch.txt"}) {
+	if paths := rawPreflight.UntrackedDisplayPaths(); !slices.Equal(paths, []string{"project:scratch.txt"}) {
 		t.Fatalf("untracked display paths = %q", paths)
 	}
 	if shown := rawPreflight.ShownConsent(); !reflect.DeepEqual(shown, core.SuspendConsent{}) {
@@ -697,7 +697,7 @@ func TestSuspendPreflightInventoriesOriginDeltaCutoffAndKeepDir(t *testing.T) {
 	if len(preflight.KeepDirs) != 1 {
 		t.Fatalf("keep-dir entries = %+v", preflight.KeepDirs)
 	}
-	if want := keepDir; preflight.KeepDirs[0].Path != want || preflight.KeepDirs[0].Title != "This session" {
+	if want := keepDir; preflight.KeepDirs[0].Path != want || preflight.KeepDirs[0].Title != "workspace: This session" {
 		t.Fatalf("keep-dir path = %q, want %q", preflight.KeepDirs[0].Path, want)
 	}
 	if preflight.UntrackedCount() != 2 {

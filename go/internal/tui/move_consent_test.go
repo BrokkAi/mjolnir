@@ -17,17 +17,18 @@ func losingPreparation(consent core.SuspendConsent, files int) core.MovePreparat
 	preparation.Active = false
 	preparation.Selection.ClearResourceAllocation = true
 	preparation.Selection.Consent = consent
+	checkout := core.CheckoutKey{RepositoryID: "api", CheckoutPath: "linked"}
 	preflight := &core.SuspendPreflight{
 		SessionID:          "session-1",
-		NestedRepositories: []core.UntrackedPath{{Path: "vendor/lib"}},
-		UntrackedStashes:   []core.SuspendUntrackedStash{{Commit: "0123456789abcdef", Message: "WIP"}},
-		KeepDirs:           []core.KeepDir{{SessionID: "child", Title: "Reviewer"}},
+		NestedRepositories: []core.UntrackedPath{{Checkout: checkout, Path: "vendor/lib"}},
+		UntrackedStashes:   []core.SuspendUntrackedStash{{Checkout: checkout, Commit: "0123456789abcdef", Message: "WIP"}},
+		KeepDirs:           []core.KeepDir{{SessionID: "child", Title: "api: Reviewer"}},
 		KeepDirBytes:       1999,
 		KeepSizeGaps:       core.KeepSizeGaps{KeepDirBytesIncomplete: true},
-		Operations:         []core.GitOperation{{Kind: core.GitOperationKindMerge}},
+		Operations:         []core.GitOperation{{Checkout: checkout, Kind: core.GitOperationKindMerge}},
 	}
 	for index := range files {
-		preflight.Untracked = append(preflight.Untracked, core.UntrackedPath{Path: fmt.Sprintf("notes-%d.txt", index)})
+		preflight.Untracked = append(preflight.Untracked, core.UntrackedPath{Checkout: checkout, Path: fmt.Sprintf("notes-%d.txt", index)})
 	}
 	preparation.SuspendPreflight = preflight
 	return preparation

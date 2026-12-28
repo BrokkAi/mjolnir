@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { LoaderCircle } from 'lucide-react';
 import { ApiError, prepareMove, selectProviderProfile } from '../../api/client';
 import {
-  checkoutLabel,
+  checkoutPath,
   isSummaryRow,
   type AdditionalMount,
   type AdditionalMountWire,
@@ -375,7 +375,7 @@ export default function MoveView({ workspaceId, sessionId }: MoveViewProps) {
   );
 
   const runPrepare = useCallback(
-    async (skip: string[], consent?: SuspendConsent) => {
+    async (skip: string[], consent?: SuspendConsent, refusal = '') => {
       if (submitting.current) return;
       // Until this attempt succeeds, the card shows choices the last preparation does not carry.
       setPreview(previous => previous && { ...previous, superseded: true });
@@ -398,7 +398,8 @@ export default function MoveView({ workspaceId, sessionId }: MoveViewProps) {
       prepareController.current = controller;
       setPreparing(true);
       setPrepareError('');
-      setMoveError('');
+      // A late file may already be gone by the time the refreshed review arrives.
+      setMoveError(refusal);
       const expectedChoice = choiceKey;
       const sameChoice = !reviewStale;
       try {
@@ -417,10 +418,8 @@ export default function MoveView({ workspaceId, sessionId }: MoveViewProps) {
       } catch (error) {
         if (!controller.signal.aborted && currentChoice.current === expectedChoice) setPrepareError(describe(error));
       } finally {
-        if (prepareController.current === controller) {
-          prepareController.current = null;
-          setPreparing(false);
-        }
+        // Invalidation also cancels a refresh of this review after a refused submission.
+        if (prepareController.current === controller) setPreparing(false);
       }
     },
     [detail, targetId, profileValid, delegationError, allocationError, mountsIncomplete, buildSelection, choiceKey, reviewStale, validateAutoSelection],
@@ -470,6 +469,8 @@ export default function MoveView({ workspaceId, sessionId }: MoveViewProps) {
     const queue: ResumeQueueDisposition | null =
       preparation.locked_queue ??
       (preparation.queued_commands.length ? queueChoice : null);
+    const reviewed = prepareController.current?.signal;
+    let refusal: string | undefined;
     try {
       await dispatchAction({
         action: 'move',
@@ -483,6 +484,10 @@ export default function MoveView({ workspaceId, sessionId }: MoveViewProps) {
       pushToast('success', tf('Moving %s.', detail?.title || sessionId));
       navigate({ name: 'conversation', sessionId });
     } catch (error) {
+      if (error instanceof ApiError && error.status === 409 && error.code === 'move_consent_required' &&
+          currentChoice.current === choiceKey && reviewed?.aborted === false) {
+        refusal = error.message;
+      }
       if (error instanceof ApiError && error.code === 'move_provider_changed') {
         setPreview(null);
         setReviewStale(false);
@@ -494,7 +499,9 @@ export default function MoveView({ workspaceId, sessionId }: MoveViewProps) {
       submitting.current = false;
       setMoving(false);
     }
+    if (refusal !== undefined) void runPrepare(skipKeepPaths, consent, refusal);
   }, [
+    choiceKey, runPrepare, skipKeepPaths, consent,
     preparation, upgrade, preparing, profileValid, reviewStale, acknowledge, acknowledgeUpgrade, queueChoice, autoProvider,
     picker.rejectSelection, dispatchAction, pushToast, detail, sessionId, navigate,
   ]);
@@ -777,7 +784,7 @@ export default function MoveView({ workspaceId, sessionId }: MoveViewProps) {
           </fieldset>
 
           {moveError && (
-            <p className="text-sm text-danger" role="alert">{moveError}</p>
+            <p className="whitespace-pre-wrap break-words text-sm text-danger" role="alert">{moveError}</p>
           )}
           {reviewStale && (
             <p className="text-sm text-warn">{t('The destination changed. Prepare the move again.')}</p>
@@ -918,7 +925,7 @@ export default function MoveView({ workspaceId, sessionId }: MoveViewProps) {
                   {leftBehind && <p className="whitespace-pre-wrap break-words text-sm text-warn">{leftBehind}</p>}
                   {!suspend.raw && suspend.operations.map((operation, index) => (
                     <p key={`${operation.kind}:${index}`} className="whitespace-pre-wrap break-words text-sm text-warn">
-                      {tf('In-flight %s in %s.', operation.kind, checkoutLabel(operation.checkout, operation.checkout.repository_id))}
+                      {tf('In-flight %s in %s.', operation.kind, visiblePath(checkoutPath(operation.checkout)))}
                     </p>
                   ))}
                   {suspend.blockers.length > 0 && <BlockerList blockers={suspend.blockers} />}

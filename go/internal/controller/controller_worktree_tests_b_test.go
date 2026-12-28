@@ -570,6 +570,33 @@ func TestAConversionPreviewRefusesADirtySubmoduleButNotAnUnregisteredGitlink(t *
 	}
 }
 
+func TestRawConversionPreviewIncludesNestedRepositoryBytes(t *testing.T) {
+	checkout, _, remote := CheckoutWithNetworkRemote(t)
+	store.TestGit(checkout, []string{"init", "inner"})
+	inner := filepath.Join(checkout, "inner")
+	target := filepath.Join(inner, "files")
+	requireNoError(t, os.Mkdir(target, 0o755))
+	requireNoError(t, core.InstallDirectoryLink(target, filepath.Join(inner, "link")))
+	data := filepath.Join(target, "data")
+	session := RawSessionOn("local-bare", checkout)
+	executor := &FixtureRemoteExecutor{remote: remote}
+	conversion, err := planRawToWorkspace(&session, executor)
+	requireNoError(t, err)
+
+	// The initial size includes Git's own files and the link. Growing its
+	// target should add the payload exactly once.
+	before, err := rawConversionPreview(&session, &conversion, executor)
+	requireNoError(t, err)
+	payload := make([]byte, 5_000_000)
+	requireNoError(t, os.WriteFile(data, payload, 0o644))
+	after, err := rawConversionPreview(&session, &conversion, executor)
+	requireNoError(t, err)
+	want := before.UntrackedBytes + uint64(len(payload))
+	if after.UntrackedFiles != 1 || after.UntrackedBytes != want {
+		t.Fatalf("got %d items with %d bytes, want one nested repository with %d bytes", after.UntrackedFiles, after.UntrackedBytes, want)
+	}
+}
+
 func TestAConversionPreviewCountsFilesGitConfigurationHides(t *testing.T) {
 	checkout, _, remote := CheckoutWithNetworkRemote(t)
 	store.TestGit(checkout, []string{"config", "status.showUntrackedFiles", "no"})
