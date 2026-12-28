@@ -312,3 +312,51 @@ func TestSocketRequestUntilStalledSetup(t *testing.T) {
 		})
 	}
 }
+
+func TestSocketRequestTimeoutPolicies(t *testing.T) {
+	for _, policy := range []string{"per operation", "absolute"} {
+		t.Run(policy, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				const timeout = time.Second
+				start := time.Now()
+				var wg sync.WaitGroup
+				defer wg.Wait()
+				connect := func(_ string, by time.Time) (net.Conn, error) {
+					if policy == "per operation" && by.Sub(start) != ConnectTimeout {
+						t.Errorf("connect budget = %v, want %v", by.Sub(start), ConnectTimeout)
+					}
+					time.Sleep(400 * time.Millisecond)
+					client, server := net.Pipe()
+					wg.Go(func() {
+						defer server.Close()
+						if _, err := bufio.NewReader(server).ReadString('\n'); err != nil {
+							t.Errorf("read request: %v", err)
+							return
+						}
+						for _, part := range []string{"tr", "ue\n"} {
+							time.Sleep(800 * time.Millisecond)
+							if _, err := io.WriteString(server, part); err != nil {
+								if policy != "absolute" || !errors.Is(err, io.ErrClosedPipe) {
+									t.Errorf("write reply: %v", err)
+								}
+								return
+							}
+						}
+					})
+					return client, nil
+				}
+				if policy == "absolute" {
+					reply, err := socketRequestUntil[bool](context.Background(), "socket", nil, "test", start.Add(timeout), connect)
+					if reply != nil || err != nil || time.Since(start) != timeout {
+						t.Fatalf("expected timeout after %v, got %v, %v after %v", timeout, reply, err, time.Since(start))
+					}
+					return
+				}
+				reply, err := socketRequestWithTimeout[bool]("socket", nil, "test", timeout, connect)
+				if err != nil || reply == nil || !*reply {
+					t.Fatalf("expected true, got %v, %v after %v", reply, err, time.Since(start))
+				}
+			})
+		})
+	}
+}

@@ -1234,6 +1234,11 @@ func (r subagentEOFReader) Close() error {
 }
 
 func TestSendMessageEOFDrainsFirstAttemptsAndClosesWrittenRetries(t *testing.T) {
+	t.Run("single", func(t *testing.T) { testSendMessageEOF(t, false) })
+	t.Run("batch", func(t *testing.T) { testSendMessageEOF(t, true) })
+}
+
+func testSendMessageEOF(t *testing.T, batch bool) {
 	socket := subagentSocket(t)
 	listener := subagentListen(t, socket)
 	deadline := time.Now().Add(10 * time.Second)
@@ -1248,15 +1253,22 @@ func TestSendMessageEOFDrainsFirstAttemptsAndClosesWrittenRetries(t *testing.T) 
 	go func() {
 		done <- subagentRun(stdin, &output, socket, nil, core.SubagentMcpRoleParent)
 	}()
-	if _, err := fmt.Fprintln(input, `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"send_message","arguments":{"session_ids":["first","retry"],"message":"hello"}}}`); err != nil {
+	recipient := `"session_id":"retry"`
+	frames := 2
+	if batch {
+		recipient = `"session_ids":["first","retry"]`
+		frames++
+	}
+	if _, err := fmt.Fprintf(input, `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"send_message","arguments":{%s,"message":"hello"}}}`+"\n", recipient); err != nil {
 		t.Fatal(err)
 	}
 
-	// Hold one first attempt open while the other recipient retries.
+	// In the batch, hold one first attempt open while the other recipient retries.
 	const full = `{"accepted":false,"control_lane_full":true,"result":{"is_error":true,"message":"queue full"}}`
 	var first net.Conn
 	var retry *bufio.Reader
-	for range 3 {
+	var requestID string
+	for range frames {
 		conn, err := listener.Accept()
 		if err != nil {
 			t.Fatal(err)
@@ -1279,13 +1291,19 @@ func TestSendMessageEOFDrainsFirstAttemptsAndClosesWrittenRetries(t *testing.T) 
 			first = conn
 		case "retry":
 			if request.ReplyDeadlineMs != nil {
+				if requestID == "" || request.RequestID != requestID {
+					t.Fatalf("retry request id %q, original %q", request.RequestID, requestID)
+				}
 				retry = r
-			} else if _, err := fmt.Fprintln(conn, full); err != nil {
-				t.Fatal(err)
+			} else {
+				requestID = request.RequestID
+				if _, err := fmt.Fprintln(conn, full); err != nil {
+					t.Fatal(err)
+				}
 			}
 		}
 	}
-	if first == nil || retry == nil {
+	if (batch && first == nil) || retry == nil {
 		t.Fatal("expected a first attempt and a written retry")
 	}
 	if err := input.Close(); err != nil {
@@ -1299,8 +1317,10 @@ func TestSendMessageEOFDrainsFirstAttemptsAndClosesWrittenRetries(t *testing.T) 
 	replay := subagentServeOne(listener, func(net.Conn, *bufio.Reader, []byte) error {
 		return nil
 	})
-	if _, err := fmt.Fprintln(first, full); err != nil {
-		t.Fatal(err)
+	if batch {
+		if _, err := fmt.Fprintln(first, full); err != nil {
+			t.Fatal(err)
+		}
 	}
 	if _, err := retry.ReadByte(); err != io.EOF {
 		t.Fatalf("expected the unanswered retry to close on EOF, got %v", err)
@@ -1318,12 +1338,21 @@ func TestSendMessageEOFDrainsFirstAttemptsAndClosesWrittenRetries(t *testing.T) 
 		t.Fatal("replayed a refused message after EOF")
 	}
 	reply := subagentReplyByID(t, subagentReplies(t, output.String()), 1)
-	results, _ := subagentValue(reply, "result", "structuredContent", "results").([]any)
-	if len(results) != 2 || subagentValue(results[0], "accepted") != false || subagentText(results[0], "error") != "queue full" {
-		t.Fatalf("lost the known refusal: %s", output.String())
+	result := subagentValue(reply, "result", "structuredContent")
+	if batch {
+		results, _ := subagentValue(result, "results").([]any)
+		if len(results) != 2 || subagentValue(results[0], "accepted") != false || subagentText(results[0], "error") != "queue full" {
+			t.Fatalf("lost the known refusal: %s", output.String())
+		}
+		result = results[1]
+	} else if subagentValue(reply, "result", "isError") != true {
+		t.Fatalf("expected a tool error: %s", output.String())
 	}
-	if subagentHas(results[1], "accepted") || !strings.Contains(subagentText(results[1], "error"), "unknown") {
-		t.Fatalf("a written retry may have delivered: %#v", results[1])
+	message := subagentText(result, "error")
+	if subagentHas(result, "accepted") || subagentText(result, "request_id") != requestID ||
+		!strings.Contains(message, "unknown") || !strings.Contains(strings.ToLower(message), "do not resend") ||
+		(!strings.Contains(message, "read the sub-agent reply:") && !strings.Contains(message, "sub-agent socket closed without a reply")) {
+		t.Fatalf("expected unknown delivery, warning and socket cause for %q: %s", requestID, output.String())
 	}
 }
 
@@ -1376,6 +1405,37 @@ func TestSubagentRetryPreservesLastRefusalOnlyBeforeWrite(t *testing.T) {
 				}
 			} else if err != nil || !answered || subagentText(reply, "result") != want {
 				t.Fatalf("want %q refusal, reply=%v answered=%v err=%v", want, reply, answered, err)
+			}
+		})
+	}
+}
+
+func TestSubagentLostReplyGuidance(t *testing.T) {
+	for _, tc := range []struct {
+		name, field, advice string
+		action              core.SubagentToolAction
+		isError             bool
+	}{
+		{"close", "next_action", "list_agents", core.SubagentToolActionCloseAgent{ChildSessionID: "child"}, false},
+		{"preview", "note", "dry_run again", core.SubagentToolActionCloseAgent{ChildSessionID: "child", DryRun: true}, true},
+		{"handback", "error", "same report", core.SubagentToolActionHandback{Message: "done"}, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			socket := subagentSocket(t)
+			var request core.SubagentToolRequest
+			worker := subagentServeOne(subagentListen(t, socket), func(_ net.Conn, _ *bufio.Reader, line []byte) error {
+				return json.Unmarshal(line, &request)
+			})
+			reply, isError, refused, err := subagentMCPExecuteNoting(socket, tc.action, ProgressSilent(time.Second), func(core.SubagentToolAction) time.Duration { return 5 * time.Second })
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := <-worker; err != nil {
+				t.Fatal(err)
+			}
+			if refused || isError != tc.isError || subagentHas(reply, "accepted") ||
+				subagentText(reply, "request_id") != request.RequestID || !strings.Contains(subagentText(reply, tc.field), tc.advice) {
+				t.Fatalf("lost reply: %#v, isError=%v refused=%v", reply, isError, refused)
 			}
 		})
 	}

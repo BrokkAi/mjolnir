@@ -407,11 +407,20 @@ func (e requestNotSentError) Unwrap() error { return e.err }
 
 // SocketRequest sends one JSON request line over a worker Unix socket and
 // reads one JSON reply line. what names the exchange in errors. The connect
-// is bounded by ConnectTimeout; the reply must arrive within replyTimeout,
-// and a nil reply with no error reports that it did not, so a worker that
-// never answers turns into a bounded failure instead of an indefinite hang.
+// has its own ConnectTimeout. Each write and read gets replyTimeout.
+// A read timeout returns a nil reply and no error.
 func SocketRequest[A any](socket string, request any, what string, replyTimeout time.Duration) (*A, error) {
-	return socketRequestUntil[A](context.Background(), socket, request, what, time.Now().Add(replyTimeout), core.ConnectLocalStreamDeadline)
+	return socketRequestWithTimeout[A](socket, request, what, replyTimeout, core.ConnectLocalStreamDeadline)
+}
+
+func socketRequestWithTimeout[A any](socket string, request any, what string, replyTimeout time.Duration, connect socketConnector) (*A, error) {
+	stream, body, err := connect.prepare(context.Background(), socket, request, what, time.Time{})
+	if err != nil {
+		return nil, err
+	}
+	defer stream.Close()
+	connection := timeoutConn{conn: stream, read: replyTimeout, write: replyTimeout}
+	return exchangeJSONLine[A](connection, body, what)
 }
 
 type socketConnector func(string, time.Time) (net.Conn, error)
@@ -448,26 +457,35 @@ func (connect socketConnector) until(ctx context.Context, socket string, connect
 	}
 }
 
-// One deadline covers connection, write and all reads, including a reply
-// that arrives in pieces. A retry never restarts the caller's clock.
-func socketRequestUntil[A any](ctx context.Context, socket string, request any, what string, deadline time.Time, connect socketConnector) (*A, error) {
+func (connect socketConnector) prepare(ctx context.Context, socket string, request any, what string, deadline time.Time) (net.Conn, []byte, error) {
 	body, err := jsonvalue.Marshal(request)
 	if err != nil {
-		return nil, requestNotSentError{err}
+		return nil, nil, requestNotSentError{err}
 	}
 	connectBy := time.Now().Add(ConnectTimeout)
-	if deadline.Before(connectBy) {
+	if !deadline.IsZero() && deadline.Before(connectBy) {
 		connectBy = deadline
 	}
 	stream, err := connect.until(ctx, socket, connectBy)
 	if err != nil {
-		return nil, requestNotSentError{fmt.Errorf("connect to the %s socket %s: %w", what, socket, err)}
+		return nil, nil, requestNotSentError{fmt.Errorf("connect to the %s socket %s: %w", what, socket, err)}
 	}
-	defer stream.Close()
 	// The stream and timer can become ready together.
 	if !time.Now().Before(connectBy) {
-		return nil, requestNotSentError{context.DeadlineExceeded}
+		stream.Close()
+		return nil, nil, requestNotSentError{context.DeadlineExceeded}
 	}
+	return stream, body, nil
+}
+
+// One deadline covers connection, write and all reads, including a reply
+// that arrives in pieces. A retry never restarts the caller's clock.
+func socketRequestUntil[A any](ctx context.Context, socket string, request any, what string, deadline time.Time, connect socketConnector) (*A, error) {
+	stream, body, err := connect.prepare(ctx, socket, request, what, deadline)
+	if err != nil {
+		return nil, err
+	}
+	defer stream.Close()
 	if err := ctx.Err(); err != nil {
 		return nil, requestNotSentError{err}
 	}
@@ -476,6 +494,10 @@ func socketRequestUntil[A any](ctx context.Context, socket string, request any, 
 	if err := stream.SetDeadline(deadline); err != nil {
 		return nil, requestNotSentError{err}
 	}
+	return exchangeJSONLine[A](stream, body, what)
+}
+
+func exchangeJSONLine[A any](stream io.ReadWriter, body []byte, what string) (*A, error) {
 	if _, err := stream.Write(append(body, '\n')); err != nil {
 		return nil, fmt.Errorf("send the %s request: %w", what, err)
 	}

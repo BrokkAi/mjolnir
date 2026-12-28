@@ -228,6 +228,26 @@ func unansweredReply(requestID string, action core.SubagentToolAction, waited ti
 	return reply, true
 }
 
+// A lost reply after a possible write cannot tell us whether the worker
+// acted. Keep the request ID with the guidance for reconciling this action.
+func lostReply(requestID string, action core.SubagentToolAction, cause error) (any, bool) {
+	var message string
+	switch a := action.(type) {
+	case core.SubagentToolActionCloseAgent:
+		if a.DryRun {
+			return dryRunUnansweredReply(requestID, a.ChildSessionID, fmt.Sprintf(
+				"Mjolnir could not return the close preview (%v).", cause)), true
+		}
+		return stillClosingReply(requestID, a.ChildSessionID, fmt.Sprintf(
+			"The outcome of this close is unknown (%v). The child may still be stopping.", cause)), false
+	case core.SubagentToolActionSendMessage:
+		message = "The exchange with Mjolnir failed, so whether this message went out is unknown; do not resend it automatically: " + cause.Error()
+	default:
+		message = fmt.Sprintf("The outcome of this request is unknown (%v). %s", cause, unansweredAdvice(action))
+	}
+	return subagentObject("request_id", requestID, "error", message), true
+}
+
 // modelFacing is what the model reads for one answer. The daemon and the
 // worker both put the answer's own JSON into SubagentToolResult.Message, so
 // handing the envelope back would leave the model parsing JSON out of a
@@ -789,6 +809,8 @@ func subagentMCPExecute(socket string, action core.SubagentToolAction, progress 
 // subagentMCPExecuteNoting is subagentMCPExecute that also reports refused:
 // the worker's reply said it did not accept the request (`accepted: false`
 // on the reply, which the model-facing answer leaves out), so nothing ran.
+// Only failures before sending return a Go error. Single and batch callers
+// receive the same structured answer when the outcome is unknown.
 func subagentMCPExecuteNoting(socket string, action core.SubagentToolAction, progress *Progress, budget func(core.SubagentToolAction) time.Duration) (value any, isError, refused bool, err error) {
 	// Each call is its own request. The id keeps the worker's queue and the
 	// daemon from running one request twice; it is never the model's to
@@ -805,7 +827,12 @@ func subagentMCPExecuteNoting(socket string, action core.SubagentToolAction, pro
 	}
 	reply, answered, err := send(socket, &request, timeout, progress)
 	if err != nil {
-		return nil, false, false, err
+		var unsent requestNotSentError
+		if errors.As(err, &unsent) {
+			return nil, false, false, err
+		}
+		value, isError := lostReply(requestID, action, err)
+		return value, isError, false, nil
 	}
 	if !answered {
 		value, isError := unansweredReply(requestID, request.Action, timeout)
@@ -898,14 +925,10 @@ func sendMessageToEach(socket string, recipients []string, message string, progr
 	results := make([]any, 0, len(recipients))
 	for i, outcome := range outcomes {
 		entry := jsonvalue.Object{{Key: "recipient", Value: recipients[i]}}
-		var notSent requestNotSentError
-		if errors.As(outcome.err, &notSent) {
+		if outcome.err != nil {
 			entry = append(entry,
 				jsonvalue.Member{Key: "accepted", Value: false},
 				jsonvalue.Member{Key: "error", Value: "Mjolnir was not reached, so this message was not sent; it is safe to resend: " + outcome.err.Error()})
-		} else if outcome.err != nil {
-			// The exchange can fail after the worker delivered the message.
-			entry = append(entry, jsonvalue.Member{Key: "error", Value: "The exchange with Mjolnir failed, so whether this message went out is unknown; do not resend it automatically: " + outcome.err.Error()})
 		} else if answer, isObject := outcome.value.(jsonvalue.Object); isObject {
 			entry = append(entry, answer...)
 		} else {
