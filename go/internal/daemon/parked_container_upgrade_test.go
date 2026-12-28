@@ -398,15 +398,15 @@ func checkParkedContainerUpgrade(t *testing.T, mode string) {
 		"parked-stalled":   handoff,
 		"parked-fenced":    handoff,
 		"parked-launching": handoff,
-		"parked-moving":    "a Move still owns this environment",
 
 		"parked-settings-replaced":  "The container or its settings changed since you confirmed them",
 		"parked-settings-removed":   "Review the settings again",
 		"parked-settings-gone":      "does not exist or is not a directory",
 		"parked-settings-oversized": "exceeds this host's reported CPU or memory limit",
-		"parked-settings-moving":    "a Move still owns this environment",
-	}[mode]; refusal != "" {
-		if err := <-done; err == nil || !strings.Contains(err.Error(), refusal) {
+	}[mode]; moving || refusal != "" {
+		if err := <-done; moving {
+			requireMoveRefusal(t, err, core.MoveEnvironmentHeldRefusal())
+		} else if err == nil || !strings.Contains(err.Error(), refusal) {
 			t.Fatalf("the upgrade answered %v, want %q", err, refusal)
 		} else if isUpgradeHandoffRefusal(err) != (refusal == handoff) {
 			t.Fatalf("the upgrade answered %v, a handoff refusal: %v", err, refusal != handoff)
@@ -519,9 +519,7 @@ func TestContainerUpgradeLeavesTheRunningSourceOfAFailedMove(t *testing.T) {
 	saveHeldMove(t, &record)
 	state := testRuntimeStateLoadingTheStore(t)
 	err := state.UpgradeContainer(t.Context(), core.ContainerUpgradeRequest{Selection: core.ContainerUpgradePreview{SessionID: record.ID, Available: true}, AcknowledgeWritableLayerLoss: true})
-	if err == nil || !strings.Contains(err.Error(), "a Move still owns this environment") {
-		t.Fatalf("upgrade of a held Move source: %v", err)
-	}
+	requireMoveRefusal(t, err, core.MoveEnvironmentHeldRefusal())
 	saved, err := store.LoadSessionRestart(record.ID)
 	resumeMust(t, err)
 	if saved != nil {

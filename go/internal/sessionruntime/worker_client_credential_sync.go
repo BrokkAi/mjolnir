@@ -48,7 +48,8 @@ type DeliveryRegistry struct {
 // two runs second resolves afresh and delivers last: a pass that read the
 // previous token cannot overwrite this one. A delivery through the session's
 // actor is queued there before the turn ends, and the actor runs its jobs in
-// order, so that order holds even when a waiter gives up.
+// order, so that order holds even when a waiter gives up. A root write
+// claimed by the actor keeps the turn until the actor reaps the task.
 func (r *DeliveryRegistry) DeliverGithubToken(ctx context.Context, sessionID string, readSource func() (core.GithubConfig, error), deliver func(ctx context.Context, token *string) error) error {
 	turn, err := r.deliveries.Enter(ctx, sessionID)
 	if err != nil {

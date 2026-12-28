@@ -430,7 +430,7 @@ func TestGoneSourceMoveGivesResumeHintWithoutTransition(t *testing.T) {
 		if resolved == nil {
 			t.Fatal("Resume deleted the Move row")
 		}
-		if refusal, refused := core.RefusalOf(resumeErr); refused && refusal.Equal(controller.UnfinishedMoveResumeRefusal()) {
+		if refusal, refused := core.RefusalOf(resumeErr); refused && refusal.Equal(core.MoveEnvironmentHeldRefusal()) {
 			t.Fatalf("the in-place Move refused Resume: %v", resumeErr)
 		}
 	})

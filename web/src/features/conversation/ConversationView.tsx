@@ -18,7 +18,7 @@ import {
   transcriptContentVersion,
 } from './conversationData';
 import { useConversationScroll } from './useConversationScroll';
-import { containerUpgradeHoldText } from '../lifecycle/ContainerUpgradeHold';
+import { recoveryHoldText } from '../lifecycle/ContainerUpgradeHold';
 import { t, tn } from '../../l10n';
 
 /**
@@ -133,8 +133,8 @@ export default function ConversationView({ sessionId, subagentParentId, childKin
   const closeSheet = useCallback(() => setSheet(null), []);
 
   const detail = session && !isSummaryRow(session) ? session : undefined;
-  // A recorded container upgrade says why the session cannot resume.
-  const upgradeHold = session ? containerUpgradeHoldText(session) : null;
+  // A recovery hold explains why the session cannot resume.
+  const recoveryHold = session ? recoveryHoldText(session) : null;
 
   // A prompt the session accepted into its queue is shown in the queue; its
   // optimistic transcript row must not linger (or return) as "Sending…".
@@ -265,8 +265,8 @@ export default function ConversationView({ sessionId, subagentParentId, childKin
         ) : (
           <div className="shrink-0 border-t border-line bg-surface px-3 pt-3 pb-keyboard">
             <p className="mx-auto w-full max-w-3xl text-center text-[11.5px] text-muted">
-              {upgradeHold
-                ? upgradeHold
+              {recoveryHold
+                ? recoveryHold
                 : session && isHistoryOnly(session)
                 ? t('This session has stopped. Its stored history is shown read-only.')
                 : detail

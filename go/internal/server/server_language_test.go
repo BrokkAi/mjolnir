@@ -341,9 +341,9 @@ func TestSharedSessionValidationRefusalsAnswerInTheCallersWords(t *testing.T) {
 
 func TestUpgradeRecoveryRefusal(t *testing.T) {
 	s := &ViewerSession{ID: "session-1", Lifecycle: sessionruntime.ViewerLifecycleCategoryFailed, Capabilities: ViewerSessionCapabilities{Destroy: true}}
-	for d, want := range map[core.ContainerUpgradeDisposition]core.Refusal{
-		core.ContainerUpgradeDispositionCommitted: core.CommittedContainerUpgradeRefusal(s.ID),
-		core.ContainerUpgradeDispositionHeld:      core.HeldContainerUpgradeRefusal(s.ID),
+	for d, want := range map[core.RecoveryHold]core.Refusal{
+		core.RecoveryHoldCommittedUpgrade: core.CommittedContainerUpgradeRefusal(s.ID),
+		core.RecoveryHoldHeldUpgrade:      core.HeldContainerUpgradeRefusal(s.ID),
 	} {
 		s.Verdict.ContainerUpgrade = d
 		for _, got := range []*ApiFailure{promptRefusal(s), missingResumeSource(s)} {
@@ -353,7 +353,7 @@ func TestUpgradeRecoveryRefusal(t *testing.T) {
 		}
 	}
 	transition := core.SessionTransitionKindResuming
-	s.Verdict.ContainerUpgrade = core.ContainerUpgradeDispositionCommitted
+	s.Verdict.ContainerUpgrade = core.RecoveryHoldCommittedUpgrade
 	s.Verdict.Transition = &transition
 	for _, got := range []*ApiFailure{promptRefusal(s), missingResumeSource(s)} {
 		if got.Message != core.ContainerUpgradeInProgressRefusal().Message() {

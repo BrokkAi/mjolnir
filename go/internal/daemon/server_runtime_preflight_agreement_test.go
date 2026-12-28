@@ -28,14 +28,12 @@ import (
 // Resume's own words are the reference:
 //   - parked, changed placement: startResumeSession (daemon_resume.go);
 //   - failed first launch, changed placement: validateFailedLaunchRequest;
-//   - an unfinished Move holding the source environment: the controller's
-//     UnfinishedMoveResumeRefusal (controller_resume_session.go), worded
-//     "Retry Move to recover this session." as the dashboard draws it
-//     (tui/wizards_dashboard_begin.go).
+//   - an unfinished Move holding the source environment: the same
+//     MoveEnvironmentHeldRefusal as the dashboard draws.
 const (
 	parkedResumeRefusal       = "This session is parked, and Resume starts it where it is. Use `mj move` to change its profile, target, mounts or size, or change its workspace once it runs."
 	failedLaunchResumeRefusal = "Retry launch uses the session's stored launch request. Retry without changing its settings."
-	moveRetainedResumeRefusal = "Retry Move to recover this session."
+	moveRetainedResumeRefusal = "Move still holds this environment. Retry Move with the same destination."
 )
 
 const (

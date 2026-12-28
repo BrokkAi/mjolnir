@@ -632,8 +632,9 @@ func TestSchema152FoldsOnlyMjolnirPoliciesAndFencesRevision151(t *testing.T) {
 	stampSchemaVersion(t, path, 151)
 	connection := schemaTestOpen(t, path)
 	// This fixture reads and writes sessions with current code but stops
-	// before the placement and AWS provider migrations.
+	// before the placement, AWS provider and Destroy migrations.
 	schemaTestExec(t, connection, "ALTER TABLE sessions ADD COLUMN launched_aws_provider TEXT;")
+	schemaTestExec(t, connection, "ALTER TABLE sessions ADD COLUMN destroy_started INTEGER NOT NULL DEFAULT 0")
 	for _, table := range []string{"session_targets", "environment_workers"} {
 		schemaTestExec(t, connection, "ALTER TABLE "+table+" ADD COLUMN machine_id TEXT; ALTER TABLE "+table+" ADD COLUMN data_root BLOB;")
 	}
@@ -2860,6 +2861,9 @@ func stampSchemaVersion(t testing.TB, path string, version int64) {
 		return
 	}
 	connection := schemaTestOpen(t, path)
+	if version < destroyStartedRevision {
+		schemaTestExecWhenColumn(t, connection, "sessions", "destroy_started", "ALTER TABLE sessions DROP COLUMN destroy_started")
+	}
 	if version < launchedAwsProviderRevision {
 		for _, table := range []string{"sessions", "worker_restart_intents"} {
 			schemaTestExecWhenColumn(t, connection, table, "launched_aws_provider", "ALTER TABLE "+table+" DROP COLUMN launched_aws_provider")
@@ -6649,4 +6653,33 @@ func TestLaunchedAwsProviderForwardMigration(t *testing.T) {
 	schemaTestExec(t, db, "UPDATE sessions SET launched_aws_provider='unknown'")
 	_, err := loadSessionWith(db, record.ID, configuredSessionsRoot())
 	schemaTestMustFail(t, err, "unknown launch provider")
+}
+
+func TestDestroyStartedRequiresExplicitBeginAfterMigration(t *testing.T) {
+	const child = "MJ_TEST_DESTROY_STARTED_MIGRATION"
+	if _, ok := os.LookupEnv(child); !ok {
+		targets.NewIsolatedTest(targets.TestName("store", "TestDestroyStartedRequiresExplicitBeginAfterMigration")).Env(child, "1").IsolatedStore(t.TempDir()).Run(t)
+		return
+	}
+	path := DatabasePath()
+	schemaTestSaveSession(t, path, session("kept", "project"))
+	stampSchemaVersion(t, path, launchedAwsProviderRevision)
+	db := schemaTestOpen(t, path)
+	schemaTestExec(t, db, "UPDATE sessions SET state='destroying', close_kind='close' WHERE session_id='kept'")
+	schemaTestMust(t, db.Close())
+
+	db = schemaTestWriter(t, path)
+	defer db.Close()
+	schemaTestExpectState(t, schemaTestState(t, db), schemaVersion, minimumCompatibleVersion)
+	const query = "SELECT destroy_started FROM sessions WHERE session_id='kept'"
+	if got := schemaTestInt(t, db, query); got != 0 {
+		t.Fatalf("destroy_started after migration = %d, want 0", got)
+	}
+	writer := InstallIsolatedTestWriter()
+	defer func() { schemaTestMust(t, writer.Shutdown()) }()
+	_, err := BeginSessionDestroy("kept")
+	schemaTestMust(t, err)
+	if got := schemaTestInt(t, db, query); got != 1 {
+		t.Fatalf("destroy_started after BeginSessionDestroy = %d, want 1", got)
+	}
 }

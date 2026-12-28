@@ -295,8 +295,8 @@ func ownsPreparedDestination(moves []core.MoveOperation, candidate *core.Recover
 func moveHeldNote(candidate *core.RecoveryCandidate, held *store.MoveHeldEnvironment) l10n.Message {
 	worker := recoveryWorkerName(candidate)
 	if held.Retained {
-		return l10n.Msg("target %s: %s was left out, because an earlier Move of session %s kept it as its source. To delete it, see: %s move-sources --session %s",
-			candidate.TargetTemplateID, worker, held.SessionID, recoveryCLIPrefix(), held.SessionID)
+		return l10n.Msg("target %s: %s was left out, because an earlier Move of session %s kept it as its source. To delete it, see: %s",
+			candidate.TargetTemplateID, worker, held.SessionID, core.MjCommand("move-sources --session "+held.SessionID))
 	}
 	return l10n.Msg("target %s: %s was left out, because an unfinished Move of session %s still needs it. Let the Move finish or retry it.",
 		candidate.TargetTemplateID, worker, held.SessionID)
@@ -1546,7 +1546,7 @@ func AdoptionDestroyCommand(sessionID string, target string, resource *string, a
 		return "", err
 	}
 	if record != nil && recordNamesWorker(record, target, resource) {
-		return fmt.Sprintf("%s destroy --session %s", recoveryCLIPrefix(), core.PosixQuote(sessionID)), nil
+		return core.MjCommand("destroy --session " + core.PosixQuote(sessionID)), nil
 	}
 	return RecoveryDestroyCommand(sessionID, target, resource, allInstances), nil
 }
@@ -1568,14 +1568,6 @@ func adviceResource(locator core.TargetLocator) *string {
 	return nil
 }
 
-func recoveryCLIPrefix() string {
-	instance := ""
-	if name, ok := core.InstanceName(); ok {
-		instance = " --instance " + core.PosixQuote(name)
-	}
-	return "mj" + instance
-}
-
 func RecoveryDestroyCommand(sessionID string, target string, resource *string, allInstances bool) string {
 	id := core.PosixQuote(sessionID)
 	quotedTarget := core.PosixQuote(target)
@@ -1586,7 +1578,7 @@ func RecoveryDestroyCommand(sessionID string, target string, resource *string, a
 	if allInstances {
 		scope += " --all-instances"
 	}
-	return fmt.Sprintf("%s recover destroy --session %s --target %s --confirm %s%s", recoveryCLIPrefix(), id, quotedTarget, id, scope)
+	return core.MjCommand(fmt.Sprintf("recover destroy --session %s --target %s --confirm %s%s", id, quotedTarget, id, scope))
 }
 
 // States in which the controller is itself writing the session's locator.

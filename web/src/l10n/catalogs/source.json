@@ -2715,6 +2715,11 @@
         "web/src/features/conversation/ConversationHeader.tsx"
       ]
     },
+    "Destroy failed. This session cannot be resumed. Choose Destroy to finish cleanup.": {
+      "in": [
+        "web/src/features/lifecycle/ContainerUpgradeHold.tsx"
+      ]
+    },
     "Destroy requested.": {
       "in": [
         "web/src/features/lifecycle/DestroyDialog.tsx"
@@ -2729,7 +2734,8 @@
     "Destroying": {
       "in": [
         "web/src/features/conversation/ConversationHeader.tsx",
-        "web/src/features/dashboard/SessionCard.tsx"
+        "web/src/features/dashboard/SessionCard.tsx",
+        "web/src/features/lifecycle/ContainerUpgradeHold.tsx"
       ]
     },
     "Destroy…": {
@@ -6598,7 +6604,8 @@
     "Stopping": {
       "in": [
         "web/src/features/conversation/ConversationHeader.tsx",
-        "web/src/features/dashboard/SessionCard.tsx"
+        "web/src/features/dashboard/SessionCard.tsx",
+        "web/src/features/lifecycle/ContainerUpgradeHold.tsx"
       ]
     },
     "Stopping…": {
