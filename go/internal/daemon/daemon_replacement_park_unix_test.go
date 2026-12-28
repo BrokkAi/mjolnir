@@ -80,6 +80,7 @@ func TestCancelledHelperUploadEndsTheWorkerUpgrade(t *testing.T) {
 printf 'MJOLNIR-SSH-SESSION-STARTED\n'
 case "$*" in
  *PROCESSOR_ARCHITECTURE*) printf 'AMD64\n'; exit 0;;
+ *--hel-run*) printf 'hel-run-missing\r\n'; exit 1;;
  *tar.exe*) printf '%s' "$$" > '`+pid+`'; : > '`+uploading+`'; cat >/dev/null; `+core.TestShellGate(t, core.PosixQuote(release))+`
  : > '`+exited+`'; exit 1;;
  *) exit 1;;
