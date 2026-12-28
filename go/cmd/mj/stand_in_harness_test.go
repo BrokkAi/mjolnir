@@ -42,6 +42,9 @@ func recordStandInSession(sessionID string) error {
 	if home == "" {
 		return errors.New("the worker gave the harness no KIMI_CODE_HOME")
 	}
+	if err := os.WriteFile(filepath.Join(home, "stand-in-pids"), []byte(fmt.Sprint(os.Getppid(), " ", os.Getpid())), 0600); err != nil {
+		return err
+	}
 	sessionDir := filepath.Join(home, "sessions", "stand-in", sessionID)
 	wireDir := filepath.Join(sessionDir, "agents", "main")
 	if err := os.MkdirAll(wireDir, 0o755); err != nil {

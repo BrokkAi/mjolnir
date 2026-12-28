@@ -28,8 +28,7 @@ import "github.com/BrokkAi/mjolnir/go/internal/core"
 // process: this probe runs every 250 ms while an upgrade waits on an older
 // daemon.
 func ProcessIsZombie(pid uint32) bool {
-	stat, found, err := core.ReadProcStat(pid)
-	return err == nil && found && stat.Zombie()
+	return core.ProcessIsZombie(pid)
 }
 
 // daemonNonChildIsAlive is the liveness of a daemon this process cannot

@@ -922,6 +922,7 @@ func workerMain(argv []string) int {
 	if inspect, ok := args.command.(workerCommandInspectRoot); ok {
 		return runInspectRoot(inspect)
 	}
+	ctx := context.Background()
 	var owner *worker.WorkerRootOwner
 	if run, ok := args.command.(workerCommandRun); ok {
 		// Exit 75 identifies a launch rejected before startup preparation.
@@ -936,6 +937,19 @@ func workerMain(argv []string) int {
 		}
 		if err != nil {
 			return reportMainError(err)
+		}
+		var stopWatching context.CancelFunc
+		ctx, stopWatching, err = core.ContextUntilFixtureOwnerExits()
+		if err != nil {
+			owner.Release()
+			return reportMainError(err)
+		}
+		defer stopWatching()
+		if parsed.loginEnvironmentReady || runtime.GOOS == "windows" {
+			if err := os.Unsetenv(core.FixtureOwnerEnv); err != nil {
+				owner.Release()
+				return reportMainError(err)
+			}
 		}
 		if parsed.workerRootLockFD == nil {
 			result, acceptErr := owner.AcceptLaunch(revision, run.launchID, core.WorkerBuildID(), run.config)
@@ -980,7 +994,7 @@ func workerMain(argv []string) int {
 			}
 			worker.RecordStartupStep(exitRoot, "start")
 		}
-		return runWorker(parsed, exitRoot, owner)
+		return runWorker(ctx, parsed, exitRoot, owner)
 	}()
 	// The exit record is written before the runtime shuts down, and the
 	// runtime's blocking work is joined before the root is released (Rust:
@@ -1122,12 +1136,11 @@ const workerRuntimeThreads = 4
 // runWorker bootstraps the login environment and runs the command.
 // exitRoot is the worker root whose exit record covers startup, or empty
 // when the command is not `worker run`.
-func runWorker(parsed *cli, exitRoot string, owner *worker.WorkerRootOwner) error {
+func runWorker(ctx context.Context, parsed *cli, exitRoot string, owner *worker.WorkerRootOwner) error {
 	// Rust records this step and recovers a committed reload only on Unix.
 	if exitRoot != "" && runtime.GOOS != "windows" {
 		worker.RecordStartupStep(exitRoot, core.WorkerStartupStepLoginEnvironment)
 	}
-	ctx := context.Background()
 	switch parsed.command.(commandWorker).command.(type) {
 	case workerCommandDiscoverConfig, workerCommandPrepareHarness:
 		// The daemon closes stdin when it stops waiting for this command.
