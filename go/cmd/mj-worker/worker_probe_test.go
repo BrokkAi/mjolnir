@@ -3,10 +3,15 @@
 package main
 
 import (
+	"bytes"
+	"encoding/json"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"syscall"
 	"testing"
+	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/workerstaging"
@@ -97,5 +102,108 @@ func TestProbingAStartingWorkerReportsItsProgress(t *testing.T) {
 	}
 	if !probe.Alive() || len(probe.Pids) != 1 || probe.Pids[0] != uint32(holder.Process.Pid) || !probe.Accepting() || probe.Exit != nil {
 		t.Fatalf("want the holder alive and serving with no exit record; got %v, pids %v", probe, probe.Pids)
+	}
+}
+
+// A worker that predates the root lock writes its records without one. A
+// binary in the root that serves the probe still reports them.
+func TestProbingARootWithoutALockReportsALegacyWorkersRecords(t *testing.T) {
+	root := filepath.Join(t.TempDir(), stopTestSession)
+	if err := os.MkdirAll(root, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	writeJSON(t, filepath.Join(root, core.WorkerStartupFile), map[string]any{"step": "checkout-quiescence"})
+	writeJSON(t, filepath.Join(root, core.WorkerExitFile), map[string]any{"reason": "refused to quiesce", "refusal": "refused"})
+	installHel(t, root, workerExecutable)
+	locator := core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorLocalBare, WorkerRoot: root}
+
+	probe, err := workerstaging.ProbeWorker(core.ProcessExecutor{}, &locator, stopTestSession, root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if probe.Alive() || probe.Exit == nil || probe.Exit.Refusal == nil || *probe.Exit.Refusal != "refused" {
+		t.Fatalf("want the legacy worker's refusal; got %v", probe)
+	}
+	if step, ok := probe.Step(); !ok || step != "checkout-quiescence" {
+		t.Fatalf("want the legacy worker's startup record; got %v", probe)
+	}
+}
+
+// The probe reports a holder's pid with that holder's records only. The
+// startup record is a FIFO, so the probe's read of it waits while the test
+// replaces the holder: the worker that held the lock when the probe named
+// its pid exits, and another takes the lock and writes its records.
+func TestProbingARootWhoseHolderChangesDuringTheReadReportsTheNewHolder(t *testing.T) {
+	root := filepath.Join(t.TempDir(), stopTestSession)
+	if err := os.MkdirAll(root, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	first := cooperativeLockHolder(t, root)
+	cleanup(t, []int{first.Process.Pid}, nil)
+	waitFor(t, filepath.Join(root, "ready"))
+	recordWorker(t, root, first.Process.Pid, processBirth(t, first.Process.Pid))
+	startup := filepath.Join(root, core.FencedWorkerStartupFile)
+	if err := syscall.Mkfifo(startup, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var stdout, stderr bytes.Buffer
+	probe := exec.Command(workerExecutable, "worker", "probe", "--startup-name", core.FencedWorkerStartupFile,
+		"--exit-name", core.FencedWorkerExitFile, "--root", root)
+	probe.Stdout, probe.Stderr = &stdout, &stderr
+	if err := probe.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = probe.Process.Kill() })
+	opened := make(chan *os.File, 1)
+	go func() {
+		// Opening a FIFO to write waits for its reader: the probe.
+		if fifo, err := os.OpenFile(startup, os.O_WRONLY, 0); err == nil {
+			opened <- fifo
+		}
+	}()
+	var fifo *os.File
+	select {
+	case fifo = <-opened:
+	case <-time.After(10 * time.Second):
+		t.Fatalf("the probe never read the startup record: %s", stderr.String())
+	}
+
+	_ = syscall.Kill(-first.Process.Pid, syscall.SIGKILL)
+	_ = first.Wait()
+	if err := os.Remove(filepath.Join(root, "ready")); err != nil {
+		t.Fatal(err)
+	}
+	second := cooperativeLockHolder(t, root)
+	cleanup(t, []int{second.Process.Pid}, nil)
+	waitFor(t, filepath.Join(root, "ready"))
+	recordWorker(t, root, second.Process.Pid, processBirth(t, second.Process.Pid))
+	record := []byte(`{"launch_id":"b","step":"serving"}`)
+	if err := os.WriteFile(startup+".new", record, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(startup+".new", startup); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := fifo.Write(record); err != nil {
+		t.Fatal(err)
+	}
+	if err := fifo.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := probe.Wait(); err != nil {
+		t.Fatalf("probe: %v: %s", err, stderr.String())
+	}
+
+	var found struct {
+		Startup struct {
+			LaunchID string `json:"launch_id"`
+		} `json:"startup"`
+		Pids []int `json:"pids"`
+	}
+	if err := json.Unmarshal(stdout.Bytes(), &found); err != nil {
+		t.Fatalf("%v: %s", err, stdout.String())
+	}
+	if len(found.Pids) != 1 || found.Pids[0] != second.Process.Pid || found.Startup.LaunchID != "b" {
+		t.Fatalf("want launch b with pid %d; got %s", second.Process.Pid, stdout.String())
 	}
 }

@@ -152,21 +152,28 @@ func workerControlSocketExists(root string) bool {
 // birth is not an identity, so the wait goes on until the holder writes its
 // own or releases the lock.
 func Holder(root string) (uint32, bool, error) {
+	pid, _, held, err := HolderIdentity(root)
+	return pid, held, err
+}
+
+// HolderIdentity is Holder with the holder's process birth, which tells it
+// apart from a later process with the same pid.
+func HolderIdentity(root string) (uint32, string, bool, error) {
 	return holderWithin(root, workerStopRecordWait)
 }
 
-func holderWithin(root string, wait time.Duration) (uint32, bool, error) {
+func holderWithin(root string, wait time.Duration) (uint32, string, bool, error) {
 	deadline := time.Now().Add(wait)
 	for {
 		held, err := WorkerRootOwnerIsHeld(root)
 		if err != nil || !held {
-			return 0, false, err
+			return 0, "", false, err
 		}
-		if pid, ok := recordedWorker(root); ok {
-			return pid, true, nil
+		if pid, birth, ok := recordedWorkerWithBirth(root); ok {
+			return pid, birth, true, nil
 		}
 		if !time.Now().Before(deadline) {
-			return 0, false, fmt.Errorf("a process holds the worker lock in %s but no startup record identifies it", root)
+			return 0, "", false, fmt.Errorf("a process holds the worker lock in %s but no startup record identifies it", root)
 		}
 		time.Sleep(workerStopPollInterval)
 	}
