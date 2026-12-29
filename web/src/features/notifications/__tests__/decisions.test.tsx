@@ -348,6 +348,8 @@ it('reports a failed image load and loads the image again on Retry', () => {
     fireEvent.click(screen.getByAltText('Old chart'));
     const dialog = screen.getByRole('dialog');
     expect(within(dialog).getByAltText('Old chart')).not.toHaveAttribute('loading');
+    // Arrow keys pan an actual-size image only once its scroll area can take focus.
+    expect(within(dialog).getByAltText('Old chart').parentElement!.tabIndex).toBe(0);
     fireEvent.error(within(dialog).getByAltText('Old chart'));
     expect(within(dialog).queryByAltText('Old chart')).toBeNull();
     expect(within(dialog).getByText('Image could not be loaded')).toBeInTheDocument();

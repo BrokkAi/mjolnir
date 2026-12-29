@@ -197,7 +197,7 @@ function ImageLightbox({ card, view, image, other, onView, onClose }: {
         </button>
         <button type="button" className={CARD_BUTTON_CLASS} onClick={onClose}>{t('Close')}</button>
       </div>
-      <div className="min-h-0 grow overflow-auto overscroll-contain">
+      <div tabIndex={0} className="min-h-0 grow overflow-auto overscroll-contain">
         {load.failed ? <div className="p-2"><ImageLoadFailed onRetry={load.retry} /></div>
           : <img key={load.attempt} className={view.natural ? 'mx-auto max-w-none' : 'h-full w-full object-contain'} src={src} alt={name} onError={load.onError} />}
       </div>
