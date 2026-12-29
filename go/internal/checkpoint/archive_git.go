@@ -3526,8 +3526,8 @@ func writeWorktreeLink(base, name, prefix, target string, useRelative bool) erro
 			target = rel
 		}
 	}
-	// The replacement keeps the permissions of the file it replaces,
-	// as Git's in-place write does, so a shared checkout stays shared.
+	// Keep shared checkouts shared. Retain the old mode on Unix and
+	// inherit the Git directory's ACL on Windows.
 	dir, err := core.ConfinedDirOpenRoot(base)
 	if err != nil {
 		return err
@@ -3536,7 +3536,7 @@ func writeWorktreeLink(base, name, prefix, target string, useRelative bool) erro
 		return fmt.Errorf("write %s: %w", filepath.Join(base, name), fs.ErrNotExist)
 	}
 	defer dir.Close() //nolint:errcheck // the write syncs and reports its own errors
-	if err := dir.WriteAtomically(name, []byte(prefix+filepath.ToSlash(target)+"\n"), core.PublishReplace); err != nil {
+	if err := dir.WriteOrdinaryAtomically(name, []byte(prefix+filepath.ToSlash(target)+"\n"), core.PublishReplace); err != nil {
 		return fmt.Errorf("write %s: %w", filepath.Join(base, name), err)
 	}
 	return nil
@@ -3606,7 +3606,7 @@ func PrepareCheckoutPublication(runner GitCommandRunner, stage, staged string) e
 			return nil
 		}
 	}
-	return core.AtomicWrite(record, body)
+	return core.AtomicWriteOrdinaryExisting(record, body)
 }
 
 // FinishCheckoutPublication runs after staged is renamed to destination,
@@ -7095,6 +7095,17 @@ type SessionExportErrorRefused struct {
 	Err   error
 }
 
+// Older workers send these formats with the command inside the message.
+// Keep their translations until those workers are replaced.
+var (
+	_ = l10n.Msg("no session base recorded; choose one with `mj diff --base <commit>`")
+	_ = l10n.Msg("%s; choose one with `mj diff --base <commit>`", "")
+	_ = l10n.Msg("no commits beyond the session base; use `mj export --kind patch` for uncommitted edits")
+	_ = l10n.Msg("no commits beyond origin; use `mj export --kind patch` for uncommitted edits")
+	_ = l10n.Msg("no session base is recorded and the checkout has no origin refs to bundle against; use `mj export --kind patch` for uncommitted edits")
+	_ = l10n.Msg("untracked path(s) cannot be diffed: %s — use `mj fetch` to read untracked files", "")
+)
+
 // sessionRefused is the refusal l10n.Msg(format, args...) words.
 func sessionRefused(format l10n.Text, args ...any) SessionExportErrorRefused {
 	return SessionExportErrorRefused{Words: l10n.Msg(format, args...)}
@@ -7237,7 +7248,7 @@ func unrecordedSessionBase(runner GitCommandRunner, repository string) (string, 
 		return "", SessionExportErrorFailed{Err: err}
 	}
 	if head != "" {
-		return "", sessionRefused("no session base recorded; choose one with `mj diff --base <commit>`")
+		return "", sessionRefused("no session base recorded; choose one with `%s`", core.MjCommand("diff --base <commit>"))
 	}
 	empty, err := EmptyTreeID(runner, repository)
 	if err != nil {
@@ -7320,7 +7331,7 @@ func resolveSessionDiffStart(runner GitCommandRunner, repository string, base *s
 			}
 			// Git removes a commit no ref or reflog reaches, such as the
 			// launch commit of a branch since rewritten (#2712).
-			exportErr = sessionRefused("%s; choose one with `mj diff --base <commit>`", refusal.Words)
+			exportErr = sessionRefused("%s; choose one with `%s`", refusal.Words, core.MjCommand("diff --base <commit>"))
 		}
 		return sessionDiffStart{topLevel: topLevel, commit: commit, tree: commit, recorded: true}, exportErr
 	}
@@ -7386,7 +7397,7 @@ func SessionBundleBytes(runner GitCommandRunner, repository string, base *string
 			return nil, exportErr
 		}
 		revisions.exclusions = []string{resolved}
-		noneMessage = "no commits beyond the session base; use `mj export --kind patch` for uncommitted edits"
+		noneMessage = "no commits beyond the session base; use `%s` for uncommitted edits"
 	case fallbackOrigin:
 		origin, err := originObjects(runner, topLevel)
 		if err != nil {
@@ -7394,10 +7405,10 @@ func SessionBundleBytes(runner GitCommandRunner, repository string, base *string
 		}
 		if len(origin) == 0 {
 			return nil, sessionRefused(
-				"no session base is recorded and the checkout has no origin refs to bundle against; use `mj export --kind patch` for uncommitted edits")
+				"no session base is recorded and the checkout has no origin refs to bundle against; use `%s` for uncommitted edits", core.MjCommand("export --kind patch"))
 		}
 		revisions.exclusions = origin
-		noneMessage = "no commits beyond origin; use `mj export --kind patch` for uncommitted edits"
+		noneMessage = "no commits beyond origin; use `%s` for uncommitted edits"
 	default:
 		return nil, sessionRefused("no session base recorded")
 	}
@@ -7433,14 +7444,14 @@ func SessionBundleBytes(runner GitCommandRunner, repository string, base *string
 		revisions.tips = append(revisions.tips, slices.Compact(slices.Sorted(slices.Values(ownRefs)))...)
 	}
 	if len(revisions.tips) == 0 && !revisions.branchesAndTags {
-		return nil, sessionRefused(noneMessage)
+		return nil, sessionRefused(noneMessage, core.MjCommand("export --kind patch"))
 	}
 	count, err := revisions.count(runner, topLevel, "count commits beyond the session base")
 	if err != nil {
 		return failed(err)
 	}
 	if count == 0 {
-		return nil, sessionRefused(noneMessage)
+		return nil, sessionRefused(noneMessage, core.MjCommand("export --kind patch"))
 	}
 	command := revisions.bundleCommand()
 	bundle, err := gitSuccess(runner, topLevel, &command, "create the session bundle")
@@ -7515,8 +7526,8 @@ func sessionDiffWithMode(runner GitCommandRunner, repository string, base *strin
 				untracked[index] = gitRustDebugString(name)
 			}
 			return SessionDiff{}, sessionRefused(
-				"untracked path(s) cannot be diffed: %s — use `mj fetch` to read untracked files",
-				strings.Join(untracked, ", "))
+				"untracked path(s) cannot be diffed: %s — use `%s` to read untracked files",
+				strings.Join(untracked, ", "), core.MjCommand("fetch"))
 		}
 		if result.Diff, err = sessionPatch(runner, repository, start.tree, paths); err != nil {
 			return failed(err)
@@ -7705,7 +7716,7 @@ func summarizeSessionDiff(runner GitCommandRunner, repository string, base strin
 		if result.Diff != "" {
 			text.WriteByte('\n')
 		}
-		text.WriteString("Untracked files (use `mj fetch` to read):\n")
+		fmt.Fprintf(&text, "Untracked files (use `%s` to read):\n", core.MjCommand("fetch"))
 		for _, path := range result.UntrackedFiles {
 			if strings.ContainsFunc(path, unicode.IsControl) {
 				path = gitRustDebugString(path)

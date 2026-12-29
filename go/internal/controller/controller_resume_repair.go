@@ -89,7 +89,7 @@ func (m missingNativeHistoryError) Error() string {
 
 // Whether `error` says the harness lost this session's native conversation.
 // When a structured core.WorkerHarnessStartupFailure is on the chain, classify
-// from its recorded message alone so lower diagnostic layers (such as bridge
+// from the recorded failure alone so lower diagnostic layers (such as bridge
 // stderr mentioning an earlier failure) cannot reclassify a different startup
 // error, including disk exhaustion.
 func isMissingNativeHistoryError(errorArg error) bool {
@@ -99,7 +99,7 @@ func isMissingNativeHistoryError(errorArg error) bool {
 	}
 	var failure core.WorkerHarnessStartupFailure
 	if errors.As(errorArg, &failure) {
-		return !core.ReportsNoSpace(failure.Message) &&
+		return !failure.IsNoSpace() &&
 			strings.Contains(failure.Message, "has no native history for session ")
 	}
 	// Each layer of the chain on its own, as anyhow's `chain()` yields them.
@@ -129,7 +129,7 @@ func harnessStartupRefusal(errorArg error) (core.WorkerHarnessStartupFailure, st
 		}
 	}
 	message := strings.Join(kept, " ")
-	if message != "" && !core.ReportsNoSpace(failure.Message) {
+	if message != "" && !failure.IsNoSpace() {
 		return failure, message, true
 	}
 	return core.WorkerHarnessStartupFailure{}, "", false
@@ -400,7 +400,6 @@ func (c *Controller) repairExistingEnvironment(ctx context.Context, sessionID st
 	}
 	var swapAdmission *core.UpgradeWork
 	if reserved, ok := workerState.(retainedWorkerReserved); ok {
-		workerState = retainedWorkerInstalled{value: reserved.v1}
 		swapAdmission = reserved.v0
 	}
 	// Dropping the reservation gives it up in Rust, on every exit from the
@@ -516,6 +515,25 @@ func (c *Controller) repairExistingEnvironment(ctx context.Context, sessionID st
 		}
 		relay := attached
 		if relay == nil {
+			// A worker that is missing or was just installed here is dead,
+			// and the container is running again. A reserved swap replaces
+			// a worker that was alive until now: it is installed from here
+			// on, as every later step treats it, but its stop records are
+			// not stale.
+			_, missing := workerState.(retainedWorkerMissing)
+			_, recovered := workerState.(retainedWorkerInstalled)
+			if reserved, swapping := workerState.(retainedWorkerReserved); swapping {
+				workerState = retainedWorkerInstalled{value: reserved.v1}
+			}
+			if missing || recovered {
+				// Records of an earlier suspend would make the next Suspend
+				// of the new worker find that stop's receipt instead of
+				// asking for a fresh quiescence; removing them is
+				// idempotent, so a retry after a failed start does it again.
+				if err := clearSuspendRecordsAtTarget(&backend, sessionID, executor); err != nil {
+					return core.MaterializedSession{}, fmt.Errorf("clear the stopped target's suspend records before Resume restarts it: %w", err)
+				}
+			}
 			// A worker that is not running starts from the profile files
 			// its environment kept, whose login is the one it held when it
 			// stopped; a renewal since then revoked it. Stage the profile
@@ -672,7 +690,8 @@ func (c *Controller) settleRepairFailure(sessionID string, executor core.Command
 		// be refused the same way, so do not promise otherwise.
 		message := fmt.Sprintf("Resume repair failed: %s. The environment was kept.", strings.TrimRight(refusal, "."))
 		lastError = message
-		returned = core.WorkerHarnessStartupFailure{Message: message, Kind: failure.Kind}
+		failure.Message = message
+		returned = failure
 	default:
 		lastError = fmt.Sprintf("Resume repair failed: %s. The environment was kept. Retry Resume when the target is reachable.", alternateErrorText(errorArg))
 	}

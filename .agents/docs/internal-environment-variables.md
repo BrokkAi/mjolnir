@@ -66,12 +66,13 @@ questions produce `awaiting_input`; completed replies awaiting background work
 publish process-local `Expecting` activity without blocking checkpoints.
 
 `MJ_SESSION_PROJECT_TOOLS_ROOTS` is the controller-authored JSON array of
-repository checkout paths for container targets only (including Nitro).
-`mj-worker/src/worker_runtime/project_tools.rs` owns its parser and removes it
-before harness launch; it enables the post-clone mise preparation step. It is
-an environment handoff rather than a new launch-config field because older
-workers deny unknown launch fields. An older worker ignores this variable and
-continues its existing preparation without installing project tools.
+repository checkout paths for container targets (including Nitro) and Windows
+hosts. `go/internal/worker/worker_runtime_project_tools.go` consumes the
+directive before harness launch. The worker trusts the listed checkouts for
+the session and runs `mise install` when tools are missing or a postinstall
+hook is pending. Only containers run `mise bootstrap packages apply --yes`.
+Older workers ignore this environment variable. Adding a launch-config field
+would make them reject the launch as unknown.
 
 `MJ_DESKTOP_RELEASE_BASE` replaces `https://github.com/BrokkAi/mjolnir/releases/download`
 as the place `mj app` downloads the desktop installer and its update manifest

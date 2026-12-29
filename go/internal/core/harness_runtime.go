@@ -56,7 +56,7 @@ const NodeMinimumVersion = "22.0.0"
 const DshACPMinimumNodeVersion = "24.9.0"
 
 // MiseVersion: keep in lockstep with
-// `go/internal/harnessinstall/assets/mise/runtime.json`. Static musl binary hashes:
+// `go/internal/harnessinstall/assets/mise/runtime.json`. Linux binary and Windows ZIP hashes:
 // https://github.com/jdx/mise/releases/download/v2026.12.8/SHASUMS256.txt
 const MiseVersion = "2026.12.8"
 
@@ -308,6 +308,20 @@ func ManagedNodeCacheRoot(environment map[string]string) (string, error) {
 		return "", err
 	}
 	return filepath.Join(base, managedNodeDir), nil
+}
+
+// WindowsHarnessStoragePaths names the launch's temporary directory and
+// managed caches. Unknown login values are resolved by the SSH probe.
+func WindowsHarnessStoragePaths(environment map[string]string) []string {
+	paths := []string{windowsTemporaryPath(environment)}
+	base, set := LookupEnvironmentForTarget(environment, "LocalAppData", SshHostOsWindows)
+	if !set {
+		base = windowsStorageLoginPrefix + "LOCALAPPDATA"
+	} else if !IsAbsoluteIncludingUNCForSSH(SshHostOsWindows, base) {
+		return paths
+	}
+	root := JoinForSSH(SshHostOsWindows, base, managedRuntimesDir)
+	return append(paths, JoinForSSH(SshHostOsWindows, root, managedHarnessesDir), JoinForSSH(SshHostOsWindows, root, managedNodeDir))
 }
 
 func managedCacheBase(environment map[string]string) (string, error) {

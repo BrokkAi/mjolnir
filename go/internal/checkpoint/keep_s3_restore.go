@@ -35,7 +35,7 @@ type KeepS3RestoreSpec struct {
 const keepS3RestoreNoSpaceMessage = "destination disk is full while restoring keep files"
 
 func classifyKeepS3RestoreIOError(err error) error {
-	if err != nil && core.ReportsNoSpace(err.Error()) {
+	if core.IsNoSpace(err) {
 		return errors.New(keepS3RestoreNoSpaceMessage)
 	}
 	return err
@@ -216,7 +216,7 @@ func restoreKeepS3File(ctx context.Context, client *http.Client, stage string, f
 		if copyErr.Error() == "keep restore size mismatch" || copyErr.Error() == "keep restore hash mismatch" {
 			return copyErr
 		}
-		if core.ReportsNoSpace(copyErr.Error()) {
+		if core.IsNoSpace(copyErr) {
 			return errors.New(keepS3RestoreNoSpaceMessage)
 		}
 		return errors.New("keep restore file verification or write failed")

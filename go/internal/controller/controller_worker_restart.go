@@ -98,15 +98,16 @@ func (w workerSwapPurpose) interruptCommandPrefix() string {
 // busyRefusal is the refusal for a worker the swap found working: noLongerIdle
 // is whether it was idle when the swap first looked.
 func (w workerSwapPurpose) busyRefusal(sessionID string, noLongerIdle bool) core.Refusal {
+	interrupt := core.MjCommand("interrupt-turn --session " + sessionID)
 	switch {
 	case w == workerSwapPurposeRestart && noLongerIdle:
-		return core.RefusalPreconditionf("cannot restart session worker: worker is no longer idle; wait for active work to finish (or run `mj interrupt-turn --session %s`) and retry `mj restart --session %s`", sessionID, sessionID)
+		return core.RefusalPreconditionf("cannot restart session worker: worker is no longer idle; wait for active work to finish (or run `%s`) and retry `%s`", interrupt, core.MjCommand("restart --session "+sessionID))
 	case w == workerSwapPurposeRestart:
-		return core.RefusalPreconditionf("cannot restart session worker: worker is not idle; wait for active work to finish (or run `mj interrupt-turn --session %s`) and retry `mj restart --session %s`", sessionID, sessionID)
+		return core.RefusalPreconditionf("cannot restart session worker: worker is not idle; wait for active work to finish (or run `%s`) and retry `%s`", interrupt, core.MjCommand("restart --session "+sessionID))
 	case noLongerIdle:
-		return core.RefusalPreconditionf("cannot upgrade older worker before suspend: worker is no longer idle; wait for active work to finish (or run `mj interrupt-turn --session %s`) and retry", sessionID)
+		return core.RefusalPreconditionf("cannot upgrade older worker before suspend: worker is no longer idle; wait for active work to finish (or run `%s`) and retry", interrupt)
 	default:
-		return core.RefusalPreconditionf("cannot upgrade older worker before suspend: worker is not idle; wait for active work to finish (or run `mj interrupt-turn --session %s`) and retry", sessionID)
+		return core.RefusalPreconditionf("cannot upgrade older worker before suspend: worker is not idle; wait for active work to finish (or run `%s`) and retry", interrupt)
 	}
 }
 

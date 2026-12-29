@@ -33,3 +33,8 @@ func workerLaunchLeaf(
 func launchDetachedWorker(workerCommandLaunch) error {
 	return errors.New("worker launch requires Windows")
 }
+
+// runWindowsHostCapacity is unreachable in use: only Windows hosts are asked.
+func runWindowsHostCapacity() error {
+	return errors.New("windows-host-capacity requires Windows")
+}

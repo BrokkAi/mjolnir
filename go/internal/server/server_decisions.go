@@ -83,6 +83,24 @@ func respondDecisionAction(ctx context.Context, state *serverState, action Contr
 	return JSONResponse(http.StatusOK, client.DecisionResponse(out)), nil
 }
 
+// decisionArtifact serves the pixels the daemon re-encoded for a Decision
+// Card under the stored MIME type. The shared response layer adds nosniff,
+// no-store and the content security policy.
+func decisionArtifact(ctx context.Context, state *serverState, r *http.Request) (*Response, error) {
+	backend, err := dashboardBackend(state)
+	if err != nil {
+		return nil, err
+	}
+	data, mimeType, err := backend.DecisionArtifact(ctx, r.PathValue("session_id"), r.PathValue("decision_id"), r.PathValue("artifact_id"))
+	if errors.Is(err, store.ErrDecisionArtifactNotFound) {
+		return nil, newApiErrorf(http.StatusNotFound, "decision artifact not found")
+	}
+	if err != nil {
+		return nil, apiErrorFromFailure(ApiFailureFromError(ctx, err))
+	}
+	return BytesResponse(http.StatusOK, mimeType, data), nil
+}
+
 // decisionCardsStreamRequest is the body of the Decision Card stream.
 type decisionCardsStreamRequest struct {
 	// From, when given, asks for the changes since it, not every card.

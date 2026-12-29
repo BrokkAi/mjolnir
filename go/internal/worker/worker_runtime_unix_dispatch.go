@@ -892,7 +892,7 @@ func runRelayCoordinatorWithQuiesce(ctx context.Context, relay *RelayCell, event
 				return false, err
 			}
 			shutdownVerdicts()
-			return false, core.WorkerHarnessStartupFailure{Message: cause}
+			return false, core.WorkerHarnessStartupFailure{Message: cause, NoSpace: new(false)}
 		}
 		onWake := func() (bool, error) {
 			wakePending = false
@@ -1662,7 +1662,7 @@ func observeAndRecord(ctx context.Context, relay *RelayCell, inFlight map[string
 			committed := resolution.Kind == ReloadResolutionFailedAfterCommit
 			applied <- reloadOutcome{failure: &resolution}
 			if committed {
-				return false, core.WorkerHarnessStartupFailure{Message: err.Error()}
+				return false, core.WorkerHarnessStartupFailure{Message: err.Error(), NoSpace: new(core.IsNoSpace(err))}
 			}
 			return false, err
 		}
@@ -1946,6 +1946,17 @@ func recordRuntimeEventWithStartup(relay *RelayCell, inFlight map[string]core.Re
 	})
 }
 
+// The bridge's retained stderr can signal a full disk to the storage owner,
+// but only the startup cause can tell us whether to retry after space returns.
+func sessionFaultStartupFailure(fault core.RuntimeEventSessionFault) error {
+	cause, diagnostics, _ := strings.Cut(fault.Message, "\n")
+	failure := core.WorkerHarnessStartupFailure{Message: cause, NoSpace: fault.NativeNoSpace}
+	if diagnostics != "" {
+		return fmt.Errorf("%s: %w", diagnostics, failure)
+	}
+	return failure
+}
+
 func recordRuntimeEventWithStartupLocked(relay *DurableRelay, inFlight map[string]core.RelayCommand, event core.RuntimeEvent, sessionConfiguration *sessionConfiguration, workFacts *core.WorkFacts, startup *harnessStartup) (recordedRuntimeEvent, error) {
 	restarting, configured := false, false
 	switch event.(type) {
@@ -1972,31 +1983,25 @@ func recordRuntimeEventWithStartupLocked(relay *DurableRelay, inFlight map[strin
 	if !reloadOpening && !sessionConfiguration.isReady() {
 		_, _, reloadOpening = relay.committedReloadOperation()
 	}
-	if reloadOpening {
-		var message *string
-		switch event := event.(type) {
-		case core.RuntimeEventSessionFault:
-			message = &event.Message
-		case core.RuntimeEventStopped:
-			stopped := "ACP runtime stopped before replacement harness opened"
-			message = &stopped
-		default:
-		}
-		if message != nil {
-			if _, err := reloadFailureResolutionLocked(relay, *message); err != nil {
-				return recordedRuntimeEvent{}, err
-			}
-			return recordedRuntimeEvent{}, core.WorkerHarnessStartupFailure{Message: *message}
-		}
-	}
 	var failure error
-	if fault, ok := event.(core.RuntimeEventSessionFault); ok && startup != nil &&
-		(*sessionConfiguration == sessionConfigurationOpening || *sessionConfiguration == sessionConfigurationOpeningReload) {
-		cause, diagnostics, _ := strings.Cut(fault.Message, "\n")
-		failure = core.WorkerHarnessStartupFailure{Message: cause}
-		if diagnostics != "" {
-			failure = fmt.Errorf("%s: %w", diagnostics, failure)
+	switch event := event.(type) {
+	case core.RuntimeEventSessionFault:
+		if reloadOpening || (startup != nil && *sessionConfiguration == sessionConfigurationOpening) {
+			failure = sessionFaultStartupFailure(event)
 		}
+	case core.RuntimeEventStopped:
+		if reloadOpening {
+			failure = core.WorkerHarnessStartupFailure{
+				Message: "ACP runtime stopped before replacement harness opened", NoSpace: new(false),
+			}
+		}
+	default:
+	}
+	if reloadOpening && failure != nil {
+		if _, err := reloadFailureResolutionLocked(relay, WorkerExitCause(failure)); err != nil {
+			return recordedRuntimeEvent{}, err
+		}
+		return recordedRuntimeEvent{}, failure
 	}
 	recorded, err := recordRuntimeEventWithFactsLocked(relay, inFlight, event, workFacts)
 	if err != nil {
@@ -2320,7 +2325,9 @@ func recordRuntimeEventLocked(relay *DurableRelay, inFlight map[string]core.Rela
 		return err
 	case core.RuntimeEventCommandInterrupted:
 		delete(inFlight, event.RequestID)
-		_, err := relay.recordInterruption(event.RequestID, event.Reason, event.Message, event.Words)
+		_, err := relay.recordInterruption(core.DispatchEventInterrupt{
+			CommandID: event.RequestID, Reason: event.Reason, Message: event.Message, Words: event.Words,
+		})
 		return err
 	case core.RuntimeEventCancelApplied:
 		delete(inFlight, event.RequestID)
@@ -2385,7 +2392,9 @@ func recordRuntimeEventLocked(relay *DurableRelay, inFlight map[string]core.Rela
 					continue
 				}
 			}
-			if _, err := relay.recordInterruption(entry.commandID, core.OutcomeReasonWorkerRestarted, event.Message, event.Words); err != nil {
+			if _, err := relay.recordInterruption(core.DispatchEventInterrupt{
+				CommandID: entry.commandID, Reason: core.OutcomeReasonWorkerRestarted, Message: event.Message, Words: event.Words,
+			}); err != nil {
 				return err
 			}
 		}
@@ -2709,12 +2718,8 @@ func dispatchUserShells(relay *RelayCell, userShells *UserShellRegistry) (uint64
 			cancellation := userShells.Cancel(command.ShellCommandID)
 			commandID := claimed.CommandID
 			observedOrdinal, err = RelayWriteResult(relay, func(guard *DurableRelay) (uint64, error) {
-				if cancellation == UserShellCancelOutcomeNotRunning &&
-					slices.ContainsFunc(guard.OperationalState().ActiveUserShells, func(shell core.ActiveUserShell) bool {
-						return shell.CommandID == command.ShellCommandID
-					}) {
-					if _, err := guard.recordWordedInterruption(command.ShellCommandID, core.OutcomeReasonRequestedCancellation,
-						l10n.Msg("shell command was cancelled before it started")); err != nil {
+				if interrupt := guard.snapshot.UnstartedShellInterruption(command.ShellCommandID, cancellation == UserShellCancelOutcomeNotRunning); interrupt != nil {
+					if _, err := guard.recordInterruption(*interrupt); err != nil {
 						return 0, err
 					}
 				}
@@ -2982,7 +2987,9 @@ func reportFatal(fatal chan<- error, err error, sessionID, reason string) {
 	select {
 	case fatal <- err:
 	default:
-		slog.Error("could not deliver relay fatal failure to daemon", "session_id", sessionID, "reason", reason, "error", "no available capacity")
+		// The channel holds one failure: a stop is already pending, and the
+		// line above recorded this failure.
+		slog.Debug("a fatal relay failure is already pending; the worker stops for it", "session_id", sessionID, "reason", reason)
 	}
 }
 

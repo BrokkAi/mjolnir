@@ -265,3 +265,25 @@ func TestNamedInstanceDataLayout(t *testing.T) {
 		t.Fatal(dst, err)
 	}
 }
+
+func TestRecoveryCommandsUseCurrentInstance(t *testing.T) {
+	for instance, command := range map[string]string{"": "mj", "-work": "mj --instance=-work"} {
+		t.Setenv(InstanceEnv, instance)
+		fence := StoreFenced{IsCopy: true}
+		if got := fence.Error(); strings.Count(got, "`"+command+" daemon unfence`") != 2 {
+			t.Errorf("instance %q, fence instructions and agent warning: %s", instance, got)
+		}
+		move := MovePreparation{SourceRecovery: &MoveRecoveryNotice{}, SourceTargetTemplateID: "source"}
+		move.Selection.SessionID = "s"
+		for _, target := range []string{"source", "other"} {
+			move.Selection.TargetTemplateID = &target
+			want := target
+			if target == "source" {
+				want = "<target>"
+			}
+			if got, ok := move.RecoveryHint(); !ok || !strings.Contains(got, "`"+command+" resume --session s --target "+want+"`") {
+				t.Errorf("instance %q, target %q, recovery hint: %s", instance, target, got)
+			}
+		}
+	}
+}

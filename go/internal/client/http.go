@@ -460,6 +460,9 @@ type httpRequest struct {
 	body        []byte
 	contentType string
 	headers     http.Header
+	// private requests carry no facts about this machine beyond what they
+	// name, so not the agent socket path.
+	private bool
 }
 
 func (r *httpRequest) build(ctx context.Context, endpoint *endpointState) (*http.Request, error) {
@@ -484,7 +487,7 @@ func (r *httpRequest) build(ctx context.Context, endpoint *endpointState) (*http
 		request.Header.Set("Content-Type", r.contentType)
 	}
 	endpoint.authorize(request)
-	if value, ok := sshAuthSockHeader(); ok {
+	if value, ok := sshAuthSockHeader(); ok && !r.private {
 		request.Header.Set(SSHAuthSockHeader, value)
 	}
 	SetAcceptLanguage(request)
@@ -664,6 +667,18 @@ func HttpPostJSON[T any](ctx context.Context, c *HttpDaemonClient, path string, 
 		return zero, err
 	}
 	return httpJSON[T](ctx, c, spec, true)
+}
+
+// httpPostJSONPrivate is HttpPostJSON for a private request, without a
+// reconnect.
+func httpPostJSONPrivate[T any](ctx context.Context, c *HttpDaemonClient, path string, body any) (T, error) {
+	spec, err := jsonBody(http.MethodPost, path, body)
+	if err != nil {
+		var zero T
+		return zero, err
+	}
+	spec.private = true
+	return httpJSON[T](ctx, c, spec, false)
 }
 
 func HttpPostEmpty[T any](ctx context.Context, c *HttpDaemonClient, path string) (T, error) {

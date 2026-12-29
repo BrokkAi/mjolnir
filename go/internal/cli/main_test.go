@@ -144,6 +144,11 @@ func TestEveryVisibleArgumentIsDescribedInHelp(t *testing.T) {
 // Hard-won: f0e899a4bf: Launch finding R2-5 found unknown workspace errors omitted available workspaces and creation guidance; the test checks the repaired refusal text.
 func TestAnUnknownWorkspaceIsRefusedWithTheWorkspacesAndHowToMakeOne(t *testing.T) {
 	listed := []workspaceSessions{{name: "beta", sessions: 0}, {name: "alpha", sessions: 1}}
+	t.Setenv(core.InstanceEnv, "-work")
+	if instanced := unknownWorkspaceMessage("nosuch", &listed); !strings.HasSuffix(instanced, "Create one with `mj --instance=-work workspaces create NAME`.") {
+		t.Errorf("instanced message = %q", instanced)
+	}
+	t.Setenv(core.InstanceEnv, "")
 	message := unknownWorkspaceMessage("nosuch", &listed)
 	if want := "unknown workspace \"nosuch\". Workspaces:\n  beta  (0 sessions)\n  alpha  (1 session)\nCreate one with `mj workspaces create NAME`."; message != want {
 		t.Errorf("message = %q, want %q", message, want)
@@ -236,6 +241,11 @@ func TestAcpIsListedInHelp(t *testing.T) {
 // F-10: the removed names got clap's generic "unrecognized subcommand".
 // Hard-won: e5db6edb36: Finding F-10 found removed `close` and `cancel-turn` names yielded generic clap errors; the test checks replacement guidance for both spellings and keeps them hidden from help.
 func TestARemovedCommandNamesItsReplacementWhateverItWasGiven(t *testing.T) {
+	t.Setenv(core.InstanceEnv, "-work")
+	if notice, _ := replacementNotice(commandClose{}); !strings.Contains(notice, "`mj --instance=-work suspend` and `mj --instance=-work destroy`") {
+		t.Errorf("instanced notice = %q", notice)
+	}
+	t.Setenv(core.InstanceEnv, "")
 	for _, entry := range []struct {
 		argv        []string
 		replacement string

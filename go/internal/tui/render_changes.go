@@ -261,7 +261,9 @@ func (d *DashboardState) capacityClockSignature(now uint64) []DisplayedClock {
 			continue
 		}
 		sampledAt := *reading.SampledAtEpochSeconds
-		if reading.ProbeError != nil || !core.CapacitySampleIsStale(sampledAt, now) {
+		// An errored storage-only reading still shows filesystem ages, so
+		// it redraws once stale like any other reading.
+		if (reading.ProbeError != nil && !reading.StorageOnlyReading()) || !core.CapacitySampleIsStale(sampledAt, now) {
 			continue
 		}
 		clocks = append(clocks, DisplayedClock{key: "capacity:" + id, value: refreshAge(now, sampledAt)})

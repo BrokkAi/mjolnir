@@ -28,6 +28,9 @@ type CrashHeader struct {
 	Capture    string `json:"capture"`
 	Consent    string `json:"consent"`
 	Executable string `json:"executable,omitempty"`
+	// InstanceID binds a client's crash to the daemon whose policy it was
+	// captured under; empty for daemon and worker crashes.
+	InstanceID string `json:"instance_id,omitempty"`
 }
 
 // NewCrashHeader identifies this process with capture disabled.
@@ -56,27 +59,17 @@ var crashExecutable = sync.OnceValue(func() string {
 
 // OpenCrashFile registers a fresh crash file or reopens one after re-exec.
 func OpenCrashFile(path string, header CrashHeader, appendOnly bool) error {
-	flags := os.O_WRONLY | os.O_CREATE | os.O_EXCL
+	var f *os.File
+	var err error
 	if appendOnly {
-		flags = os.O_WRONLY | os.O_APPEND
+		f, err = os.OpenFile(path, os.O_WRONLY|os.O_APPEND, 0600)
+	} else {
+		f, err = CreateCrashFile(path, header)
 	}
-	f, err := os.OpenFile(path, flags, 0600)
 	if err != nil {
 		return err
 	}
-	if !appendOnly {
-		if header.Capture == CaptureLocal || header.Capture == CaptureUpload {
-			header.Executable = crashExecutable()
-		}
-		var data []byte
-		data, err = json.Marshal(header)
-		if err == nil {
-			_, err = fmt.Fprintf(f, "mj-crash %s\n", data)
-		}
-	}
-	if err == nil {
-		err = debug.SetCrashOutput(f, debug.CrashOptions{})
-	}
+	err = RegisterCrashFile(f)
 	closeErr := f.Close()
 	if err != nil {
 		return err
@@ -84,15 +77,51 @@ func OpenCrashFile(path string, header CrashHeader, appendOnly bool) error {
 	return closeErr
 }
 
-const crashSampleSize = 4096
+// CreateCrashFile creates a new crash file holding only its header. The
+// caller registers it with RegisterCrashFile and closes it; a file that
+// could not be written is removed. The executable is hashed before the
+// file exists, so an exit during the hash leaves no file behind.
+func CreateCrashFile(path string, header CrashHeader) (*os.File, error) {
+	if header.Capture == CaptureLocal || header.Capture == CaptureUpload {
+		header.Executable = crashExecutable()
+	}
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
+	if err != nil {
+		return nil, err
+	}
+	data, err := json.Marshal(header)
+	if err == nil {
+		_, err = fmt.Fprintf(f, "mj-crash %s\n", data)
+	}
+	if err != nil {
+		_ = f.Close()
+		_ = os.Remove(path)
+		return nil, err
+	}
+	return f, nil
+}
+
+// RegisterCrashFile makes the runtime also write a fatal crash report to f,
+// in place of any earlier file. The runtime keeps its own descriptor, so
+// the caller still closes f; once this succeeds, closing cannot undo it.
+func RegisterCrashFile(f *os.File) error {
+	return debug.SetCrashOutput(f, debug.CrashOptions{})
+}
+
+// StopCrashCapture stops writing crash reports to any registered file.
+func StopCrashCapture() error {
+	return debug.SetCrashOutput(nil, debug.CrashOptions{})
+}
+
+const CrashSampleSize = 4096
 
 // CrashCategory returns only fixed labels, never text from the crash itself,
 // and whether the sample holds a crash: anything after the header line. The
 // runtime writes to a crash file only when the process crashes, so any byte
 // counts; the Unix take command in workerstaging applies the same rule.
 func CrashCategory(sample []byte) (string, bool) {
-	if len(sample) > crashSampleSize {
-		sample = sample[:crashSampleSize]
+	if len(sample) > CrashSampleSize {
+		sample = sample[:CrashSampleSize]
 	}
 	if bytes.HasPrefix(sample, []byte("mj-crash ")) {
 		i := bytes.IndexByte(sample, '\n')

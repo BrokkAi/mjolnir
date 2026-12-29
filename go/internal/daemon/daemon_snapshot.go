@@ -517,7 +517,7 @@ func (r *RuntimeState) failUnreadySession(ctx context.Context, sessionID string,
 	defer activity.Release()
 	cause := failure.CauseText()
 	config := withOwner(r, func(owner *runtimeStateOwner) core.SharedSnapshot[core.Config] { return owner.configSnapshot })
-	applied, err := blocking(ctx, func() (*string, error) {
+	applied, err := blocking(ctx, func() (*core.SessionRecord, error) {
 		// A lifecycle publishes itself before it asks the gate for the
 		// session. Taking the session first means the check below sees that
 		// lifecycle, or the lifecycle waits until this write is done. The work
@@ -536,23 +536,26 @@ func (r *RuntimeState) failUnreadySession(ctx context.Context, sessionID string,
 			return nil, err
 		}
 		loaded := controller.Controller{Config: *config.Get(), State: state}
-		failed, err := loaded.FailUnreadySession(sessionID, cause, failure.ObservedState, failure.ObservedUpdatedAt)
+		handled, err := loaded.FailUnreadySession(sessionID, cause, failure.ObservedState, failure.ObservedUpdatedAt)
 		if err != nil {
 			return nil, err
 		}
-		if !failed {
+		if !handled {
 			return nil, nil
 		}
-		slog.Warn("runtime snapshot failed", "session_id", sessionID, "detail", cause)
-		return loaded.State.Sessions.Index(sessionID).LastError, nil
+		return loaded.State.Sessions.GetShared(sessionID), nil
 	})
-	if err != nil {
+	if err != nil || applied == nil {
 		return false, err
 	}
-	if applied == nil {
-		return false, nil
+	if applied.State != core.SessionStateError {
+		// End this actor's readiness watch without disqualifying its worker
+		// from sync or an automatic upgrade.
+		r.pushNoticef(sessionID, "The sub-agent’s harness has not started. Its startup work remains queued. %s", cause)
+	} else {
+		slog.Warn("runtime snapshot failed", "session_id", sessionID, "detail", cause)
+		r.pushNotice(sessionID, *applied.LastError)
 	}
-	r.pushNotice(sessionID, *applied)
 	return true, nil
 }
 
@@ -607,7 +610,7 @@ func (r *RuntimeState) publishSession(ctx context.Context, sessionID string, vie
 				if ctrl.State.IsSubagentSession(sessionID) {
 					recovery = "Once its work is done, its parent can close it and spawn a new sub-agent on the current build."
 				} else {
-					recovery = fmt.Sprintf("Once its work is done, use Suspend and then Resume in the session actions, or run `mj suspend --session %s` followed by `mj resume --session %s`.", sessionID, sessionID)
+					recovery = fmt.Sprintf("Once its work is done, use Suspend and then Resume in the session actions, or run `%s` followed by `%s`.", core.MjCommand("suspend --session "+sessionID), core.MjCommand("resume --session "+sessionID))
 				}
 				notice := fmt.Sprintf("This legacy Antigravity worker cannot track native background tasks. Automatic upgrades leave it running on this build. %s", recovery)
 				legacyWorkerNotice = &notice

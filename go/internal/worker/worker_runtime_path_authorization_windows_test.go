@@ -71,42 +71,81 @@ func TestWindowsCaseSensitiveSiblingCannotBorrowGitGrant(t *testing.T) {
 		t.Fatalf("outside Git grant accepted: ok=%v err=%v", ok, err)
 	}
 	config := core.WorkerLaunchConfig{Cwd: approved, WritableDirectories: []string{outside}}
-	directories := acpAdditionalDirectories(&config)
+	directories := acpAdditionalDirectories(&config, &directorySet{lookup: true})
 	if len(directories) != 1 || directories[0] != outside {
 		t.Fatalf("case-distinct directory dropped: %q", directories)
 	}
 }
 
-func TestWindowsDifferentSpellingOfSameDirectoryFailsClosed(t *testing.T) {
+func TestWindowsSpellingsOfOneDirectoryShareItsGrant(t *testing.T) {
 	root := t.TempDir()
-	directory := filepath.Join(root, "Workspace")
+	directory := filepath.Join(root, "Long Workspace Name")
 	if err := os.Mkdir(directory, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	other := filepath.Join(root, "workspace")
-	first, err := os.Stat(directory)
-	if err != nil {
-		t.Fatal(err)
+	check := func(t *testing.T, alias string) {
+		t.Helper()
+		for _, pair := range [][2]string{{directory, alias}, {alias, directory}} {
+			approved, other := pair[0], pair[1]
+			for _, path := range []string{other, filepath.Join(other, "child")} {
+				if !gitSandboxInside([]string{approved}, path) {
+					t.Errorf("%q denied under %q", path, approved)
+				}
+			}
+			config := core.WorkerLaunchConfig{Cwd: approved, WritableDirectories: []string{other}}
+			if got := acpAdditionalDirectories(&config, &directorySet{lookup: true}); len(got) != 0 {
+				t.Errorf("alias retained: %q", got)
+			}
+		}
 	}
-	second, err := os.Stat(other)
-	if errors.Is(err, os.ErrNotExist) {
-		t.Skip("temporary directory is case-sensitive; alternate-spelling check cannot run")
-	}
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !os.SameFile(first, second) {
-		t.Skip("temporary directory is case-sensitive; alternate-spelling check cannot run")
-	}
-	if gitSandboxInside([]string{directory}, other) {
-		t.Fatal("different spelling unexpectedly authorized")
-	}
-	config := core.WorkerLaunchConfig{Cwd: directory, WritableDirectories: []string{other}}
-	if got := acpAdditionalDirectories(&config); len(got) != 1 || got[0] != other {
-		t.Fatalf("different spelling dropped: %q", got)
-	}
-	t.Logf("same NTFS directory with different spelling is denied: %s vs %s", directory, other)
-	if strings.EqualFold(directory, other) == false {
-		t.Fatal("fixture spellings do not differ only in case")
+	t.Run("case", func(t *testing.T) {
+		other := filepath.Join(root, "long workspace name")
+		_, err := os.Stat(other)
+		if errors.Is(err, os.ErrNotExist) {
+			t.Logf("temporary directory is case-sensitive; no case alias to check")
+			return
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		check(t, other)
+	})
+	t.Run("junction", func(t *testing.T) {
+		link := filepath.Join(root, "alias")
+		if err := core.InstallDirectoryLink(directory, link); err != nil {
+			t.Fatal(err)
+		}
+		check(t, link)
+	})
+	t.Run("short", func(t *testing.T) {
+		name, err := windows.UTF16PtrFromString(directory)
+		if err != nil {
+			t.Fatal(err)
+		}
+		size, err := windows.GetShortPathName(name, nil, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		buf := make([]uint16, size)
+		if _, err := windows.GetShortPathName(name, &buf[0], size); err != nil {
+			t.Fatal(err)
+		}
+		short := windows.UTF16ToString(buf)
+		if strings.EqualFold(filepath.Base(short), filepath.Base(directory)) {
+			t.Logf("volume generated no 8.3 name for %s; no short alias to check", directory)
+			return
+		}
+		check(t, short)
+	})
+}
+
+// A copy of a volume mounted beside it keeps the serial and file IDs, but not
+// the GUID name, so its directories are not aliases of the original's.
+func TestWindowsVolumeCopiesAreNotAliases(t *testing.T) {
+	file := core.WindowsFileID{Volume: 7, ID: [16]byte{1}}
+	original := pathIdentity{volume: `\\?\volume{11111111-2222-3333-4444-555555555555}\`, file: file}
+	copied := pathIdentity{volume: `\\?\volume{66666666-7777-8888-9999-000000000000}\`, file: file}
+	if original == copied {
+		t.Fatal("a copy of a volume was taken for the original")
 	}
 }

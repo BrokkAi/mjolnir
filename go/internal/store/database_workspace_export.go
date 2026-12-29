@@ -167,6 +167,7 @@ var workspaceExportTablePolicies = []exportPolicy{
         session_turn_selections session_mirrors session_mirror_seals session_mirror_captures
         history_sessions history_messages history_actions history_native_ownership prompt_history
         decision_cards decision_card_appends`, "session_id" + selected},
+	{"session", "decision_artifacts", "decision_id IN (SELECT decision_id FROM @decision_cards WHERE session_id" + selected + ")"},
 	{"special", "detached_drafts", "(workspace_id IN export_workspace AND session_id IS NULL) OR session_id" + selected},
 	{"special", "client_session_state client_read_frontiers", "workspace_id IN export_workspace AND session_id" + selected},
 	{"session", "mailbox_outbox", "target_session_id" + selected},

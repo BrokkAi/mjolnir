@@ -3,6 +3,7 @@
 package daemon
 
 import (
+	"bufio"
 	"context"
 	"database/sql"
 	"errors"
@@ -749,20 +750,101 @@ func TestPublishSessionRetainsUnverifiedPolicy(t *testing.T) {
 	}
 }
 
-// Run the test binary as podman so multiline container commands also work on Windows.
-func init() {
-	if os.Getenv("MJ_TEST_CACHE_UPGRADE") == "" || strings.TrimSuffix(filepath.Base(os.Args[0]), ".exe") != "podman" {
-		return
+// The unverified relay reports a journal frontier it cannot supply. It can
+// still reserve an idle worker and answer Status on a fresh connection.
+func serveUnverifiedCacheRelay(revalidated string) error {
+	state := runtimeTestOperational(core.LatchRelaySession)
+	state.Goal = core.GoalState{Known: true, Execution: &core.GoalExecution{Version: 1, Status: "idle"}}
+	state.LatestOrdinal = 1
+	state.LatestDigest = strings.Repeat("a", 64)
+	reader := bufio.NewReader(os.Stdin)
+	holding := false
+	for {
+		frame, err := core.ReadRelayFrame(reader)
+		if err != nil || frame == nil {
+			return err
+		}
+		var payload core.RelayResponsePayload
+		switch request := frame.Request.(type) {
+		case core.RelayRequestHello:
+			payload = core.RelayResponsePayloadHello{
+				Negotiated: core.RelayProtocolVersion, RelayVersion: "fixture",
+				SessionID: state.SessionID, WorkerBuild: buildOf("old-build"),
+			}
+		case core.RelayRequestStatus, core.RelayRequestSetOperatorAway:
+			if state.CheckpointReady != nil {
+				// The actor observes readiness first. The controller must
+				// then revalidate the same barrier before accepting the swap.
+				if holding {
+					if err := os.WriteFile(revalidated, []byte(*state.CheckpointBarrier), 0o600); err != nil {
+						return err
+					}
+				}
+				holding = true
+			}
+			payload = core.RelayResponsePayloadStatus{State: state}
+		case core.RelayRequestHistoryRequests:
+			payload = core.RelayResponsePayloadHistoryRequests{}
+		case core.RelayRequestAttach:
+			payload = core.RelayResponsePayloadAttached{State: state, ThroughOrdinal: state.LatestOrdinal, ThroughDigest: state.LatestDigest}
+		case core.RelayRequestReserveIdle:
+			if _, err := os.Stat(filepath.Join(os.Getenv(core.LatchRelayRoot), "upgrade-held-reviewer")); err == nil {
+				payload = core.RelayResponsePayloadIdleReservation{}
+				break
+			}
+			state.CheckpointBarrier = &request.CommandID
+			state.CheckpointReady = &core.RelayCursor{Ordinal: state.LatestOrdinal, Digest: state.LatestDigest}
+			payload = core.RelayResponsePayloadIdleReservation{Ordinal: &state.LatestOrdinal}
+		case core.RelayRequestWaitForChange:
+			payload = core.RelayResponsePayloadChangeObserved{LatestOrdinal: state.LatestOrdinal, StateDigest: "reserved"}
+		default:
+			return fmt.Errorf("unexpected unverified relay request %T", request)
+		}
+		if err := core.WriteRelayFrame(os.Stdout, core.RelayResponseEnvelope{
+			RequestID: frame.RequestID, ProtocolVersion: core.RelayProtocolVersion,
+			Body: core.RelayResponseBodyOk{Payload: payload},
+		}); err != nil {
+			return err
+		}
 	}
-	if strings.Contains(strings.Join(os.Args, " "), "worker build-id") {
-		fmt.Println(core.WorkerBuildID())
+}
+
+// Re-execute the test binary for both fixtures so they also work on Windows.
+func init() {
+	if proof := os.Getenv("MJ_TEST_CACHE_UNVERIFIED"); proof != "" && os.Getenv(core.LatchRelayRoot) != "" {
+		if err := serveUnverifiedCacheRelay(proof); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
 		os.Exit(0)
 	}
-	fmt.Fprintln(os.Stderr, "cache fixture unavailable")
-	os.Exit(1)
+	fail := os.Getenv("MJ_TEST_CACHE_UPGRADE")
+	if fail == "" || strings.TrimSuffix(filepath.Base(os.Args[0]), ".exe") != "podman" {
+		return
+	}
+	command := strings.Join(os.Args[1:], " ")
+	switch {
+	case strings.Contains(command, "worker build-id"):
+		fmt.Println(core.WorkerBuildID())
+	case strings.Contains(command, "mj-mbx-sweep"):
+		fmt.Fprintln(os.Stderr, "cache fixture unavailable")
+		os.Exit(1)
+	case strings.Contains(command, fail):
+		fmt.Fprintln(os.Stderr, "fixture failed at "+fail)
+		os.Exit(1)
+	}
+	os.Exit(0)
 }
 
 func TestAutomaticWorkerUpgradeReportsPrivateCacheWarning(t *testing.T) {
+	for _, name := range []string{"verified", "unverified"} {
+		t.Run("worker-"+name, func(t *testing.T) {
+			testAutomaticWorkerUpgradeCacheWarning(t, name == "unverified")
+		})
+	}
+}
+
+func testAutomaticWorkerUpgradeCacheWarning(t *testing.T, unverified bool) {
 	if !startupPromptTestStore(t) {
 		return
 	}
@@ -775,31 +857,106 @@ func TestAutomaticWorkerUpgradeReportsPrivateCacheWarning(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Setenv("PATH", dir)
-	t.Setenv("MJ_TEST_CACHE_UPGRADE", "1")
-	session := containerUpgradeTestSession(core.TargetLocatorLocalPodman{ContainerID: strings.Repeat("a", 64), WorkspaceStorage: core.PodmanWorkspaceLocatorContainerLayer{}}, "podman")
-	settings := core.TargetRuntimeSettingsFromTemplate(core.TargetTemplateLocalPodman{})
-	session.TargetRuntime = &settings
-	session.BuildCache = &core.SessionBuildCache{Host: "local", Directory: dir}
-	if err := store.SaveSession(&session); err != nil {
+	revalidated := filepath.Join(dir, "revalidated")
+	if unverified {
+		t.Setenv("MJ_TEST_CACHE_UNVERIFIED", revalidated)
+	}
+	t.Setenv(core.LatchRelayMaxProtocol, fmt.Sprint(core.RelayProtocolVersion))
+	ctl, channels, handle := controller.CloseCutControllerPlaced(t, t.Context(), core.SessionStateRunning, false, func(session *core.SessionRecord, _ *core.Config) {
+		session.Target = core.TargetLocatorLocalPodman{ContainerID: strings.Repeat("a", 64), WorkspaceStorage: core.PodmanWorkspaceLocatorContainerLayer{}}
+		session.TargetTemplateID = "podman"
+		settings := core.TargetRuntimeSettingsFromTemplate(core.TargetTemplateLocalPodman{})
+		session.TargetRuntime = &settings
+		session.BuildCache = &core.SessionBuildCache{Host: "local", Directory: dir}
+	})
+	if unverified {
+		err := handle.SyncNow(t.Context())
+		if _, ok := sessionruntime.RelayEventVerificationFailure(err); !ok {
+			t.Fatalf("expected journal verification failure, got %v", err)
+		}
+	} else {
+		controller.WaitUntilTheActorServesAgain(t.Context(), handle)
+	}
+	if err := ctl.Config.Save(); err != nil {
 		t.Fatal(err)
 	}
-	for _, name := range []string{"verified", "unverified"} {
-		t.Run(name, func(t *testing.T) {
-			state := testRuntimeState(t)
-			observation := WorkerUpgradeObservation{runtime: state, Session: session, Config: core.NewSharedSnapshot(runtimeTestConfig()), WorkerBuild: buildOf("old"), Quiet: true, Unverified: name == "unverified"}
-			gate := core.NewRecoveryGate()
-			attempt, refusal := gate.TryStart(session.ID, core.BackgroundWorkWorkerPreparation)
-			if refusal != nil {
-				t.Fatal(refusal)
-			}
-			defer attempt.Release()
-			outcome, _, err := attemptWorkerUpgrade(state.sessionManager)(observation, attempt)
-			if err == nil || !strings.Contains(err.Error(), "prepare the current managed harness") {
-				t.Fatalf("upgrade = %v, %v", outcome, err)
-			}
-			requirePrivateCacheWarning(t, state, session.ID, "Rust build cache is unavailable")
-		})
+	// No daemon update reader runs in this fixture.
+	channels.Updates.Wake.Close()
+	for {
+		if _, ok := channels.Updates.TryRecv(); !ok {
+			break
+		}
 	}
+	state := moveTestRuntime(t, ctl, channels.Control)
+	session, _ := ctl.State.Sessions.Get(core.LatchRelaySession)
+	observation := WorkerUpgradeObservation{
+		runtime: state, Session: session, Config: core.NewSharedSnapshot(ctl.Config),
+		WorkerBuild: buildOf("old-build"), Quiet: true, Unverified: unverified,
+	}
+	upgrade := func(fail string) (controller.WorkerUpgradeOutcome, func(context.Context) bool, error) {
+		t.Helper()
+		t.Setenv("MJ_TEST_CACHE_UPGRADE", fail)
+		attempt, refusal := channels.Control.SessionGate.TryStart(session.ID, core.BackgroundWorkWorkerPreparation)
+		if refusal != nil {
+			t.Fatal(refusal)
+		}
+		defer attempt.Release()
+		return attemptWorkerUpgrade(channels.Control)(observation, attempt)
+	}
+	requireFailure := func(fail string) {
+		t.Helper()
+		outcome, _, err := upgrade(fail)
+		if err == nil || !strings.Contains(err.Error(), "fixture failed at "+fail) {
+			t.Fatalf("expected failure at %s, got %v, %v", fail, outcome, err)
+		}
+	}
+	requireFailure("prepare-harness")
+	if notices := noticeTexts(state); len(notices) != 0 {
+		t.Fatalf("failed preparation published notices: %v", notices)
+	}
+
+	// A reviewer can refuse the reservation even after preparation succeeds.
+	reviewer := filepath.Join(os.Getenv("MJ_DATA_DIR"), "relay", "upgrade-held-reviewer")
+	if err := os.WriteFile(reviewer, []byte("review capture still running"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	outcome, park, err := upgrade("container ls")
+	if _, deferred := outcome.(controller.WorkerUpgradeOutcomeDeferred); !deferred || park != nil || err != nil {
+		t.Fatalf("expected reservation refusal, got %T, park=%t, error=%v", outcome, park != nil, err)
+	}
+	if notices := noticeTexts(state); len(notices) != 0 {
+		t.Fatalf("refused reservation published notices: %v", notices)
+	}
+	if phase, err := store.WorkerRestartPhaseOf(session.ID); err != nil || phase != nil {
+		t.Fatalf("expected no restart after refusal, got phase %v, error %v", phase, err)
+	}
+	if unverified {
+		if _, err := os.Stat(revalidated); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("expected no barrier revalidation after refusal, got %v", err)
+		}
+	}
+	if err := os.Remove(reviewer); err != nil {
+		t.Fatal(err)
+	}
+	if !unverified {
+		controller.WaitUntilTheActorServesAgain(t.Context(), handle)
+	}
+
+	// The stop path checks the container after installing the reserved replacement.
+	requireFailure("container ls")
+	if unverified {
+		if _, err := os.Stat(revalidated); err != nil {
+			t.Fatalf("bare relay reservation was not revalidated: %v", err)
+		}
+	}
+	phase, err := store.WorkerRestartPhaseOf(session.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if phase == nil || *phase != store.WorkerRestartPhaseSwapping {
+		t.Fatal("worker replacement did not reach the swapping phase")
+	}
+	requirePrivateCacheWarning(t, state, session.ID, "Rust build cache is unavailable")
 }
 
 func TestRefusedParkKeepsTheUpgradeNoticeOwner(t *testing.T) {

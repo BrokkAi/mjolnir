@@ -128,7 +128,7 @@ func (t *CheckpointTransfer) run(executor core.CommandExecutor, retainHostStagin
 	// Keep only the reserved name, not an open handle: the copy commands
 	// write this file from another process, and Windows OpenSSH `scp`
 	// cannot open a file this process still holds open.
-	reserved, err := os.CreateTemp(parent, ".hel-checkpoint-")
+	reserved, err := core.CreateOwnerOnlyTemp(parent, ".hel-checkpoint-")
 	if err != nil {
 		return fail(err)
 	}

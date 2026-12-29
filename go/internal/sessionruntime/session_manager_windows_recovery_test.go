@@ -16,6 +16,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/sessiontypes"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
+	"github.com/BrokkAi/mjolnir/go/internal/worker"
 	"github.com/BrokkAi/mjolnir/go/internal/workerstaging"
 )
 
@@ -517,6 +518,66 @@ func TestWindowsRecoveryFullDiskMissingControl(t *testing.T) {
 				t.Fatalf("no helper probe: %+v", fixture)
 			}
 		})
+	}
+}
+
+func TestWindowsRecoveryLocalizedStartupDiskFull(t *testing.T) {
+	if !ownedRecoveryChild(t) {
+		return
+	}
+	source := filepath.Join(t.TempDir(), "worker")
+	if err := os.WriteFile(source, []byte(core.WorkerBuildStamp()), 0600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("MJ_WORKER_BINARY", source)
+	pinTestWindowsRecoverySource(t, source)
+
+	const host = "windows-localized-full"
+	target := core.TargetLocatorSshBare{Host: host, Workspace: "D:/work/" + core.LeasedRelaySession}
+	ssh := &core.SshTarget{Destination: host, Os: core.SshHostOsWindows}
+	paths := core.SessionStoragePaths{
+		Host: host, Connection: core.StorageConnectionOf(ssh),
+		WorkerRoot: core.WindowsWorkerDataRoot(), Others: []string{target.Workspace},
+	}
+	owned := newOwnedRecoveryFixture(t, sessiontypes.WorkerRecoveryPlan{
+		SourceTarget: target, Storage: paths,
+		WindowsProbeLocator: &core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorSshBare, SSH: ssh, Workspace: target.Workspace},
+		WindowsProbeRoot:    paths.WorkerRoot,
+		Restart:             recoveryRestartPlan("restart", core.NewCommandSpec("unused", nil).WithPurpose("test restart")),
+	})
+	owned.initial = worker.LaunchRecord{Revision: 1, OperationID: "disk-launch", State: worker.LaunchAccepted}
+	stopped := time.Now().UTC().Add(-time.Minute)
+	probe := &observedRecoveryExecutor{
+		unresponsiveRecoveryExecutor: unresponsiveRecoveryExecutor{published: true},
+		answers:                      []string{"dead", "dead", "dead", "dead", "dead", "dead"},
+		exit:                         fmt.Sprintf(`{"launch_id":"disk-launch","at":"%s","reason":"Espace disque insuffisant","harness_startup_failure":{"message":"Espace disque insuffisant","no_space":true}}`, stopped.Format(time.RFC3339)),
+	}
+	owned.wrap = func(executor core.CancellableProcessExecutor) core.CommandExecutor {
+		probe.CancellableProcessExecutor = executor
+		return probe
+	}
+	owned.expect(false, WorkerRecoveryOutcomeKindStorageFull)
+
+	home := `C:\Users\test`
+	sample := core.HostStorageSample{Host: host, Connection: paths.Connection, Home: &home, Filesystems: []core.FilesystemSpace{
+		{Mount: `C:\`, Paths: []string{home, paths.WorkerRoot}, AvailableBytes: 40 << 30, TotalBytes: 100 << 30},
+		{Mount: `D:\`, Paths: []string{`D:\work`}, TotalBytes: 100 << 30},
+	}}
+	now := uint64(time.Now().Unix())
+	targets.RecordSamples([]core.HostStorageSample{sample}, now)
+	owned.expect(false, WorkerRecoveryOutcomeKindStorageFull)
+	if probe.restarted {
+		t.Fatal("restarted while the workspace drive was full")
+	}
+
+	// Reading the same exit again must respect the newer measurement.
+	reads := probe.reads
+	sample.Filesystems = append([]core.FilesystemSpace(nil), sample.Filesystems...)
+	sample.Filesystems[1].AvailableBytes = 40 << 30
+	targets.RecordSamples([]core.HostStorageSample{sample}, now+1)
+	owned.expect(false, WorkerRecoveryOutcomeKindRestartedDead)
+	if probe.reads <= reads || !probe.restarted {
+		t.Fatalf("expected exit reread and restart: %+v", probe)
 	}
 }
 

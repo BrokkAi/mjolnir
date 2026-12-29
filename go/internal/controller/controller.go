@@ -882,11 +882,12 @@ func IsWindowsTargetUnsupported(err error) bool {
 	return errors.As(err, &unsupported)
 }
 
-// EnsureSupportedOnWindowsTarget decides whether an operation is supported on
-// the recorded placement and requested destination before target work.
-func (c *Controller) EnsureSupportedOnWindowsTarget(sessionID string, destination *string, operation string) error {
-	session := c.State.Sessions.GetShared(sessionID)
-	sourceWindows, sourceKnown := false, false
+// windowsPlacement reads where a session runs and where an operation would
+// send it: the session, whether its recorded placement is Windows (and whether
+// the record says), whether the destination is, and the configured destination
+// template (nil when none is named or configured).
+func (c *Controller) windowsPlacement(sessionID string, destination *string) (session *core.SessionRecord, sourceWindows, sourceKnown, destinationWindows bool, target core.TargetTemplate) {
+	session = c.State.Sessions.GetShared(sessionID)
 	if session != nil {
 		if session.TargetRuntime != nil {
 			sourceWindows, sourceKnown = session.TargetRuntime.HostOS().IsWindows(), true
@@ -896,17 +897,35 @@ func (c *Controller) EnsureSupportedOnWindowsTarget(sessionID string, destinatio
 			}
 		}
 	}
-	destinationWindows := sourceWindows
-	var target core.TargetTemplate
+	destinationWindows = sourceWindows
 	if destination != nil && *destination != "" {
 		if selected, ok := c.Config.Targets[*destination]; ok {
 			target = selected
 			destinationWindows = selected.HostOS().IsWindows()
 		}
 	}
-	if operation == "move" && (sourceWindows || destinationWindows) {
-		return windowsTargetUnsupported{core.RefusalPreconditionf("Move is not yet supported on Windows targets")}
+	return session, sourceWindows, sourceKnown, destinationWindows, target
+}
+
+// EnsureWindowsMoveInPlace refuses a Move that involves a Windows target
+// unless preparation resolved it in place. Only a Move that keeps the
+// session's environment (a profile, model or harness switch on the same
+// machine) is supported there; a Move between targets is not (#1795). The
+// in-place decision is MoveInPlaceForRecord's; this does not repeat it.
+func (c *Controller) EnsureWindowsMoveInPlace(sessionID string, destination *string, inPlace bool) error {
+	_, sourceWindows, _, destinationWindows, _ := c.windowsPlacement(sessionID, destination)
+	if !inPlace && (sourceWindows || destinationWindows) {
+		return windowsTargetUnsupported{core.RefusalPreconditionf("Moving a session to another target is not yet supported when a Windows host is involved (#1795). Choose a profile on the session's own target instead.")}
 	}
+	return nil
+}
+
+// EnsureSupportedOnWindowsTarget decides whether an operation is supported on
+// the recorded placement and requested destination before target work. A Move
+// is checked again by EnsureWindowsMoveInPlace once preparation knows whether
+// it keeps the session's environment; this refuses only what no Move supports.
+func (c *Controller) EnsureSupportedOnWindowsTarget(sessionID string, destination *string, operation string) error {
+	session, sourceWindows, sourceKnown, destinationWindows, target := c.windowsPlacement(sessionID, destination)
 	if operation == "resume" && (sourceKnown && sourceWindows != destinationWindows || !sourceKnown && destinationWindows) {
 		return windowsTargetUnsupported{core.RefusalPreconditionf("Resuming between Windows and another operating system is not supported because checkout and harness state compatibility has not been proven (#1957). Resume on the original target instead.").Final()}
 	}
@@ -2065,29 +2084,6 @@ func finishConfigMapRename[T any](entries map[string]T, oldID string, newID stri
 		return fmt.Errorf("cannot recover %s rename: neither %s nor %s exists", kind, core.RustDebugString(oldID), core.RustDebugString(newID))
 	}
 	return nil
-}
-
-// Resolve the login home on a configured machine, for the Settings screen's
-// path fields. A machine, not a runtime, is what owns a home directory.
-func ResolveMachineInputPath(machine core.Machine, path string, executor core.CommandExecutor) (string, error) {
-	needsHome, err := core.NeedsHome(path)
-	if err != nil {
-		return "", err
-	}
-	if !needsHome {
-		return path, nil
-	}
-	// An EC2 instance does not exist until a session starts, so the only home
-	// this screen can resolve is this machine's.
-	host, err := buildcache.CacheHostForPathMachine(machine)
-	if err != nil {
-		return "", err
-	}
-	home, err := host.Home(executor)
-	if err != nil {
-		return "", err
-	}
-	return core.ExpandHome(path, &home)
 }
 
 func now() string {

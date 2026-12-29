@@ -1698,7 +1698,7 @@
         "internal/tui/dialogs_render.go"
       ]
     },
-    " Clean up the replacement with mj ec2 destroy %s --region %s": {
+    " Clean up the replacement with %s": {
       "in": [
         "internal/daemon/daemon_ec2_replace_claim_eip.go"
       ]
@@ -3201,6 +3201,11 @@
         "internal/controller/ec2_create.go"
       ]
     },
+    "%s exceeds the %d-byte limit": {
+      "in": [
+        "internal/checkpoint/archive_fetch.go"
+      ]
+    },
     "%s exited with %s: %s%s": {
       "in": [
         "internal/controller/ec2_aws.go"
@@ -3412,7 +3417,8 @@
     },
     "%s is not a regular file": {
       "in": [
-        "internal/checkpoint/archive.go"
+        "internal/checkpoint/archive.go",
+        "internal/checkpoint/archive_fetch.go"
       ]
     },
     "%s is not a regular file, but dsh-acp accepts instructions only from a regular AGENTS.md. Replace it with a regular file.": {
@@ -3749,8 +3755,8 @@
     },
     "%s set to %s": {
       "in": [
-        "internal/transcript/transcript.go",
-        "internal/worker/relay_commands.go"
+        "internal/core/relay_dispatch_machine.go",
+        "internal/transcript/transcript.go"
       ]
     },
     "%s sets wire_api = %s for model provider %s; Codex only supports \"responses\"": {
@@ -4147,6 +4153,11 @@
         "internal/setup/doctor_harness.go"
       ]
     },
+    "%s; choose one with `%s`": {
+      "in": [
+        "internal/checkpoint/archive_git.go"
+      ]
+    },
     "%s; choose one with `mj diff --base <commit>`": {
       "in": [
         "internal/checkpoint/archive_git.go"
@@ -4384,7 +4395,7 @@
         "internal/cli/api_commands.go"
       ]
     },
-    "--resource is blank. Give it a container or EC2 instance that `mj recover scan` lists, or leave it out.": {
+    "--resource is blank. Give it a container or EC2 instance that `%s` lists, or leave it out.": {
       "in": [
         "internal/controller/controller_recovery_scan.go"
       ]
@@ -4449,7 +4460,7 @@
         "internal/cli/ec2_create.go"
       ]
     },
-    ". Clean up the replacement with mj ec2 destroy %s --region %s": {
+    ". Clean up the replacement with %s": {
       "in": [
         "internal/daemon/daemon_ec2_replace_fencing.go"
       ]
@@ -5299,7 +5310,7 @@
         "internal/daemon/daemon_close_workspace.go"
       ]
     },
-    "Another operation remains; clean it up with mj ec2 destroy %s --region %s.": {
+    "Another operation remains; clean it up with %s.": {
       "in": [
         "internal/cli/ec2_destroy.go"
       ]
@@ -5443,7 +5454,7 @@
         "internal/tui/dialogs_render.go"
       ]
     },
-    "Apply the change to a running session with `mj restart <session>` or to a stopped one with `mj resume <session>`.": {
+    "Apply the change to a running session with `%s` or to a stopped one with `%s`.": {
       "in": [
         "internal/cli/mcp.go"
       ]
@@ -6348,6 +6359,11 @@
         "internal/setup/doctor_harness.go"
       ]
     },
+    "Check the configured drives and shares under that login.": {
+      "in": [
+        "internal/setup/doctor_ssh.go"
+      ]
+    },
     "Check the variable named above in the profile's `environment` and, for a container target, in the target's; the profile's entry wins. Only Windows ignores the case of a variable's name, so write each name exactly as the harness does, and only once.": {
       "in": [
         "internal/setup/doctor_harness.go"
@@ -6656,7 +6672,7 @@
         "internal/tui/dialogs_render.go"
       ]
     },
-    "Cleanup of old EC2 operation %s failed: %v; retry with mj ec2 destroy %s --region %s": {
+    "Cleanup of old EC2 operation %s failed: %v; retry with %s": {
       "in": [
         "internal/daemon/daemon_ec2_replace_swap_clean.go"
       ]
@@ -7326,6 +7342,11 @@
         "internal/chat/chat_active_dispatch.go"
       ]
     },
+    "Copied image link": {
+      "in": [
+        "internal/cli/dashboard_io.go"
+      ]
+    },
     "Copied session ID": {
       "in": [
         "internal/cli/dashboard_actions.go"
@@ -7372,6 +7393,11 @@
     "Copy to the terminal clipboard failed: %s": {
       "in": [
         "internal/cli/dashboard_surface.go"
+      ]
+    },
+    "Copying image…": {
+      "in": [
+        "internal/tui/decision_cards.go"
       ]
     },
     "Correct or remove the entry in [profiles.%s] in config.toml. `%s` lists the exact values the profile advertises.": {
@@ -7445,7 +7471,7 @@
         "internal/setup/doctor.go"
       ]
     },
-    "Could not check prerequisites: %s. Run `mj doctor` to check them.": {
+    "Could not check prerequisites: %s. Run `%s` to check them.": {
       "in": [
         "internal/cli/dashboard_io_spawn.go"
       ]
@@ -7854,6 +7880,7 @@
     },
     "Could not read the saved configuration.": {
       "in": [
+        "internal/server/server.go",
         "internal/server/server_settings.go"
       ]
     },
@@ -8201,7 +8228,7 @@
         "internal/tui/render_sessions.go"
       ]
     },
-    "Create one with `mj workspaces create NAME`.": {
+    "Create one with `%s`.": {
       "in": [
         "internal/cli/main.go"
       ]
@@ -9301,7 +9328,7 @@
         "internal/client/settings_schema.go"
       ]
     },
-    "EC2 operation %s (%s) in region %s is not configured and requires manual cleanup: mj ec2 destroy %s --region %s": {
+    "EC2 operation %s (%s) in region %s is not configured and requires manual cleanup: %s": {
       "in": [
         "internal/daemon/daemon_ec2_replace.go"
       ]
@@ -9321,7 +9348,7 @@
         "internal/controller/ec2_record.go"
       ]
     },
-    "EC2 replacement attempt %s in account %s, region %s needs attention. Run mj ec2 destroy %s --region %s": {
+    "EC2 replacement attempt %s in account %s, region %s needs attention. Run %s": {
       "in": [
         "internal/daemon/daemon_ec2_replace_provision.go"
       ]
@@ -9342,7 +9369,7 @@
         "internal/daemon/daemon_ec2_replace_provision.go"
       ]
     },
-    "EC2 replacement for %s paused: limit of 2 replacements per hour reached; run mj ec2 destroy %s to clean up the old host": {
+    "EC2 replacement for %s paused: limit of 2 replacements per hour reached; run %s to clean up the old host": {
       "in": [
         "internal/daemon/daemon_ec2_replace_fencing.go"
       ]
@@ -9858,7 +9885,7 @@
     },
     "Execution policy restored": {
       "in": [
-        "internal/worker/relay_commands.go"
+        "internal/core/relay_dispatch_machine.go"
       ]
     },
     "Existing bundle to run. Bare targets use `--project-directory` instead": {
@@ -10670,7 +10697,7 @@
     },
     "Goal: %s": {
       "in": [
-        "internal/worker/relay_commands.go"
+        "internal/core/relay_dispatch_machine.go"
       ]
     },
     "Google OAuth login": {
@@ -11033,6 +11060,16 @@
         "internal/daemon/daemon_process_run.go"
       ]
     },
+    "Image could not be copied": {
+      "in": [
+        "internal/tui/decision_cards.go"
+      ]
+    },
+    "Image could not be copied: %s": {
+      "in": [
+        "internal/tui/decision_cards.go"
+      ]
+    },
     "Image paste is unavailable in a text answer field": {
       "in": [
         "internal/chat/chat_input_state.go"
@@ -11046,6 +11083,16 @@
     "Image paste is unavailable while searching history": {
       "in": [
         "internal/chat/chat_input_state.go"
+      ]
+    },
+    "Image preview failed: %s": {
+      "in": [
+        "internal/tui/decision_cards.go"
+      ]
+    },
+    "Image ready": {
+      "in": [
+        "internal/tui/decision_cards.go"
       ]
     },
     "Import": {
@@ -11323,7 +11370,7 @@
         "internal/cli/api_commands.go"
       ]
     },
-    "Inspect with mj move-sources --session %s, then pass --cleanup OPERATION --yes to delete that source and its excluded files": {
+    "Inspect with %s, then pass --cleanup OPERATION --yes to delete that source and its excluded files": {
       "in": [
         "internal/cli/main.go"
       ]
@@ -11953,6 +12000,11 @@
         "internal/tui/resume.go"
       ]
     },
+    "Loading image…": {
+      "in": [
+        "internal/tui/decision_cards.go"
+      ]
+    },
     "Loading projects…": {
       "in": [
         "internal/tui/wizards_projects.go"
@@ -12115,7 +12167,7 @@
         "internal/tui/wizards_resources.go"
       ]
     },
-    "MJ_DATA_DIR is set. Open the destination with env -u MJ_DATA_DIR -u MJ_CONFIG_DIR mj --instance %s": {
+    "MJ_DATA_DIR is set. Open the destination with env -u MJ_DATA_DIR -u MJ_CONFIG_DIR %s": {
       "in": [
         "internal/cli/workspaces_export.go"
       ]
@@ -12857,7 +12909,7 @@
         "internal/cli/main.go"
       ]
     },
-    "Move %s was interrupted before the destination took ownership and was rolled back to the source after upgrading. Run `mj move` again.": {
+    "Move %s was interrupted before the destination took ownership and was rolled back to the source after upgrading. Run `%s` again.": {
       "in": [
         "internal/controller/controller_move_session_recovery.go"
       ]
@@ -12926,11 +12978,6 @@
     "Move interrupted for %s (operation %s)": {
       "in": [
         "internal/cli/main.go"
-      ]
-    },
-    "Move is not yet supported on Windows targets": {
-      "in": [
-        "internal/controller/controller.go"
       ]
     },
     "Move is starting the worker. Waiting for it to finish.": {
@@ -13111,6 +13158,11 @@
     "Moving %s…": {
       "in": [
         "internal/cli/dashboard_actions.go"
+      ]
+    },
+    "Moving a session to another target is not yet supported when a Windows host is involved (#1795). Choose a profile on the session's own target instead.": {
+      "in": [
+        "internal/controller/controller.go"
       ]
     },
     "Moving session": {
@@ -13295,7 +13347,7 @@
         "internal/tui/wizards_render.go"
       ]
     },
-    "New sessions receive it; apply it to a running session with `mj restart <session>` or to a stopped one with `mj resume <session>`.": {
+    "New sessions receive it; apply it to a running session with `%s` or to a stopped one with `%s`.": {
       "in": [
         "internal/cli/mcp.go"
       ]
@@ -14259,7 +14311,7 @@
         "internal/cli/app_command.go"
       ]
     },
-    "Opened the Mjolnir Desktop installer (%s). Finish it, then run `mj app` again.": {
+    "Opened the Mjolnir Desktop installer (%s). Finish it, then run `%s` again.": {
       "in": [
         "internal/cli/app_command.go"
       ]
@@ -14272,6 +14324,11 @@
     "Opening New session finds what it can run; Detect runtimes checks now.": {
       "in": [
         "internal/tui/setup_results.go"
+      ]
+    },
+    "Opening image in browser…": {
+      "in": [
+        "internal/cli/dashboard_io.go"
       ]
     },
     "Opening imported session…": {
@@ -14616,6 +14673,11 @@
     "Paste failed: %v; this agent accepts only clipboard text": {
       "in": [
         "internal/chat/chat_composer.go"
+      ]
+    },
+    "Path below ~ must not name a drive or alternate stream.": {
+      "in": [
+        "internal/core/path_input.go"
       ]
     },
     "Path completion failed: %s": {
@@ -16370,12 +16432,12 @@
         "internal/cli/main.go"
       ]
     },
-    "Replacement cleanup failed (%s). Check the replacement and run mj ec2 destroy %s --region %s": {
+    "Replacement cleanup failed (%s). Check the replacement and run %s": {
       "in": [
         "internal/daemon/daemon_ec2_replace_preprovision.go"
       ]
     },
-    "Replacement operation %s in account %s, region %s requires manual cleanup: mj ec2 destroy %s --region %s": {
+    "Replacement operation %s in account %s, region %s requires manual cleanup: %s": {
       "in": [
         "internal/daemon/daemon_ec2_replace_swap_clean.go"
       ]
@@ -17213,6 +17275,11 @@
         "internal/setup/doctor.go"
       ]
     },
+    "Run `%s` for non-interactive validation.": {
+      "in": [
+        "internal/cli/main.go"
+      ]
+    },
     "Run `%s` from this build if rebuilt code is not taking effect.": {
       "in": [
         "internal/setup/doctor.go"
@@ -17266,11 +17333,6 @@
     "Run `chmod 600 %s`.": {
       "in": [
         "internal/setup/doctor_harness.go"
-      ]
-    },
-    "Run `mj doctor` for non-interactive validation.": {
-      "in": [
-        "internal/cli/main.go"
       ]
     },
     "Run `ssh %s true` by hand and resolve the error it reports: %s": {
@@ -17388,7 +17450,7 @@
         "internal/tui/dialogs_render.go"
       ]
     },
-    "SSH daemon launches require an explicit remote path; use `mj %s --path /path/on/%s`": {
+    "SSH daemon launches require an explicit remote path; use `%s`": {
       "in": [
         "internal/cli/go.go"
       ]
@@ -18041,22 +18103,22 @@
         "internal/daemon/daemon_resume.go"
       ]
     },
-    "Session %s's checkout in %s on host %s, retained by its stopped target %s, may hold the only complete copy of its work, because no verified recovery copy covers it. Mjolnir cannot read, export or resume that checkout. Copy the work out of it on the target before you destroy the session, which can delete it.": {
+    "Session %s's checkout in %s on host %s, retained by its stopped target %s, may hold the only complete copy of its work, because no verified recovery copy covers it. Mjolnir cannot read or export that checkout while the session is stopped. Resume the session to restart its target in place, or copy the work out of it on the target before you destroy the session, which can delete it.": {
       "in": [
         "internal/core/state.go"
       ]
     },
-    "Session %s's checkout in %s, retained by its stopped target %s, may hold the only complete copy of its work, because no verified recovery copy covers it. Mjolnir cannot read, export or resume that checkout. Copy the work out of it on the target before you destroy the session, which can delete it.": {
+    "Session %s's checkout in %s, retained by its stopped target %s, may hold the only complete copy of its work, because no verified recovery copy covers it. Mjolnir cannot read or export that checkout while the session is stopped. Resume the session to restart its target in place, or copy the work out of it on the target before you destroy the session, which can delete it.": {
       "in": [
         "internal/core/state.go"
       ]
     },
-    "Session %s's checkout on host %s, retained by its stopped target %s, may hold the only complete copy of its work, because no verified recovery copy covers it. Mjolnir cannot read, export or resume that checkout. Copy the work out of it on the target before you destroy the session, which can delete it.": {
+    "Session %s's checkout on host %s, retained by its stopped target %s, may hold the only complete copy of its work, because no verified recovery copy covers it. Mjolnir cannot read or export that checkout while the session is stopped. Resume the session to restart its target in place, or copy the work out of it on the target before you destroy the session, which can delete it.": {
       "in": [
         "internal/core/state.go"
       ]
     },
-    "Session %s's checkout, retained by its stopped target %s, may hold the only complete copy of its work, because no verified recovery copy covers it. Mjolnir cannot read, export or resume that checkout. Copy the work out of it on the target before you destroy the session, which can delete it.": {
+    "Session %s's checkout, retained by its stopped target %s, may hold the only complete copy of its work, because no verified recovery copy covers it. Mjolnir cannot read or export that checkout while the session is stopped. Resume the session to restart its target in place, or copy the work out of it on the target before you destroy the session, which can delete it.": {
       "in": [
         "internal/core/state.go"
       ]
@@ -18142,8 +18204,8 @@
     },
     "Session mode: %s": {
       "in": [
-        "internal/transcript/projection_observation.go",
-        "internal/worker/relay_commands.go"
+        "internal/core/relay_dispatch_machine.go",
+        "internal/transcript/projection_observation.go"
       ]
     },
     "Session must be running (idle) or parked to fix suspend blockers (current state: %s).": {
@@ -18485,7 +18547,7 @@
         "internal/client/settings_page.go"
       ]
     },
-    "Setup could not finish: %s. Run `mj doctor` to check the installation, and restart `mj` to retry.": {
+    "Setup could not finish: %s. Run `%s` to check the installation, and restart `%s` to retry.": {
       "in": [
         "internal/cli/dashboard_io.go"
       ]
@@ -18727,7 +18789,7 @@
         "internal/cli/dashboard_login_terminal.go"
       ]
     },
-    "Simple mode has no launch recipe; run `mj simple` again.": {
+    "Simple mode has no launch recipe; run `%s` again.": {
       "in": [
         "internal/tui/go.go"
       ]
@@ -18824,6 +18886,11 @@
     "Some child sessions could not suspend. %s": {
       "in": [
         "internal/daemon/daemon_close.go"
+      ]
+    },
+    "Some configured paths through %s were not measured": {
+      "in": [
+        "internal/setup/doctor_ssh.go"
       ]
     },
     "Some models or efforts could not be loaded: %s": {
@@ -19004,7 +19071,7 @@
       ],
       "other": "Start %d queued commands on resume"
     },
-    "Start `mj` to add them.": {
+    "Start `%s` to add them.": {
       "in": [
         "internal/setup/doctor_ssh.go"
       ]
@@ -19777,6 +19844,11 @@
         "internal/tui/dialogs_container.go"
       ]
     },
+    "Tab then z zoom · v browser": {
+      "in": [
+        "internal/tui/decision_cards.go"
+      ]
+    },
     "Tab to Ask or Steer · Alt+1-9 choose": {
       "in": [
         "internal/tui/decision_cards.go"
@@ -19790,11 +19862,6 @@
     "Tank": {
       "in": [
         "internal/tui/session_usage_report.go"
-      ]
-    },
-    "Target %s changed where the project directory is resolved. Check the target and retry the request.": {
-      "in": [
-        "internal/server/server_api_sessions.go"
       ]
     },
     "Target %s clones the repository itself and takes no project directory.": {
@@ -20089,7 +20156,7 @@
         "internal/daemon/daemon_ec2_fence.go"
       ]
     },
-    "The EC2 host was terminated and no verified recovery copy is available for this suspend. Use mj suspend --without-checkpoint --yes or mj destroy.": {
+    "The EC2 host was terminated and no verified recovery copy is available for this suspend. Use %s or %s.": {
       "in": [
         "internal/controller/controller_lifecycle.go"
       ]
@@ -20212,7 +20279,7 @@
         "internal/workerstaging/worker_binary_launch.go"
       ]
     },
-    "The Rust build cache on %s still holds build output for %s: %s. `mj doctor` shows how to remove it.": {
+    "The Rust build cache on %s still holds build output for %s: %s. `%s` shows how to remove it.": {
       "in": [
         "internal/buildcache/mbx_release.go"
       ]
@@ -20398,6 +20465,11 @@
     "The container limits changed, but the new size could not be saved. Save the settings again.": {
       "in": [
         "internal/daemon/daemon_container_upgrade.go"
+      ]
+    },
+    "The container of session %s's stopped target %s is gone, so Resume cannot restart it in place. Any work its workspace storage kept stays on the target until you destroy the session.": {
+      "in": [
+        "internal/controller/controller_resume.go"
       ]
     },
     "The container of this session no longer exists, and there is no recovery copy to resume from. Start a new session to continue the work.": {
@@ -20633,7 +20705,7 @@
     },
     "The harness accepted the %s change but no longer offers this setting": {
       "in": [
-        "internal/worker/relay_commands.go"
+        "internal/core/relay_dispatch_machine.go"
       ]
     },
     "The harness changed from %s to %s. Start the session again.": {
@@ -20927,7 +20999,7 @@
         "internal/controller/controller_worktree.go"
       ]
     },
-    "The recorded SSH identity differs from the configured host, and its EC2 record cannot prove termination. Run `mj destroy --session %s` to remove a stuck session.": {
+    "The recorded SSH identity differs from the configured host, and its EC2 record cannot prove termination. Run `%s` to remove a stuck session.": {
       "in": [
         "internal/controller/controller_environment.go"
       ]
@@ -21231,6 +21303,11 @@
         "internal/tui/wizards_dashboard_resume.go"
       ]
     },
+    "The sub-agent’s harness has not started. Its startup work remains queued. %s": {
+      "in": [
+        "internal/daemon/daemon_snapshot.go"
+      ]
+    },
     "The submodule path %s is not valid UTF-8. Change it to a UTF-8 path in Git, stage the change and try again.": {
       "in": [
         "internal/checkpoint/snapshot.go"
@@ -21254,6 +21331,7 @@
     "The target's connection settings changed since the session was suspended; restore them to resume, or destroy the session": {
       "in": [
         "internal/controller/controller.go",
+        "internal/controller/controller_resume.go",
         "internal/daemon/daemon_resume.go"
       ]
     },
@@ -21534,7 +21612,7 @@
         "internal/cli/main.go"
       ]
     },
-    "This checkout has no recorded network origin, so --history-only cannot rebuild it. If the checkout is available, suspend without --history-only. If the host is lost, use mj suspend --without-checkpoint --yes or mj destroy.": {
+    "This checkout has no recorded network origin, so --history-only cannot rebuild it. If the checkout is available, suspend without --history-only. If the host is lost, use %s or %s.": {
       "in": [
         "internal/controller/controller_worktree.go"
       ]
@@ -21827,7 +21905,7 @@
         "internal/core/state.go"
       ]
     },
-    "This session is parked, and Resume starts it where it is. Use `mj move` to change its profile, target, mounts or size, or change its workspace once it runs.": {
+    "This session is parked, and Resume starts it where it is. Use `%s` to change its profile, target, mounts or size, or change its workspace once it runs.": {
       "in": [
         "internal/daemon/daemon_resume.go"
       ]
@@ -22706,7 +22784,7 @@
     },
     "User cancelled queued restart recovery": {
       "in": [
-        "internal/worker/relay_commands.go"
+        "internal/core/relay_dispatch_machine.go"
       ]
     },
     "User messages only": {
@@ -23850,17 +23928,17 @@
         "internal/core/config_targets.go"
       ]
     },
-    "`mj cancel-turn` was replaced by `mj interrupt-turn`": {
+    "`mj cancel-turn` was replaced by `%s`": {
       "in": [
         "internal/cli/main.go"
       ]
     },
-    "`mj checkpoint` was removed; `mj suspend` saves the session": {
+    "`mj checkpoint` was removed; `%s` saves the session": {
       "in": [
         "internal/cli/main.go"
       ]
     },
-    "`mj close` was replaced by `mj suspend` and `mj destroy`": {
+    "`mj close` was replaced by `%s` and `%s`": {
       "in": [
         "internal/cli/main.go"
       ]
@@ -24317,7 +24395,7 @@
         "internal/cli/mcp.go"
       ]
     },
-    "an MCP server named %s is already configured; remove it first with `mj mcp remove %s`": {
+    "an MCP server named %s is already configured; remove it first with `%s`": {
       "in": [
         "internal/cli/mcp.go"
       ]
@@ -24342,7 +24420,7 @@
         "internal/server/server_api_subagents.go"
       ]
     },
-    "an earlier create for %s remains; use mj ec2 list, then destroy its operation before retrying": {
+    "an earlier create for %s remains; use %s, then destroy its operation before retrying": {
       "in": [
         "internal/cli/ec2_create.go"
       ]
@@ -24793,12 +24871,12 @@
         "internal/controller/controller_worker_restart.go"
       ]
     },
-    "cannot restart session worker: worker is no longer idle; wait for active work to finish (or run `mj interrupt-turn --session %s`) and retry `mj restart --session %s`": {
+    "cannot restart session worker: worker is no longer idle; wait for active work to finish (or run `%s`) and retry `%s`": {
       "in": [
         "internal/controller/controller_worker_restart.go"
       ]
     },
-    "cannot restart session worker: worker is not idle; wait for active work to finish (or run `mj interrupt-turn --session %s`) and retry `mj restart --session %s`": {
+    "cannot restart session worker: worker is not idle; wait for active work to finish (or run `%s`) and retry `%s`": {
       "in": [
         "internal/controller/controller_worker_restart.go"
       ]
@@ -24846,12 +24924,12 @@
         "internal/controller/controller_worker_restart.go"
       ]
     },
-    "cannot upgrade older worker before suspend: worker is no longer idle; wait for active work to finish (or run `mj interrupt-turn --session %s`) and retry": {
+    "cannot upgrade older worker before suspend: worker is no longer idle; wait for active work to finish (or run `%s`) and retry": {
       "in": [
         "internal/controller/controller_worker_restart.go"
       ]
     },
-    "cannot upgrade older worker before suspend: worker is not idle; wait for active work to finish (or run `mj interrupt-turn --session %s`) and retry": {
+    "cannot upgrade older worker before suspend: worker is not idle; wait for active work to finish (or run `%s`) and retry": {
       "in": [
         "internal/controller/controller_worker_restart.go"
       ]
@@ -25578,6 +25656,11 @@
     "data lost": {
       "in": [
         "internal/tui/resume.go"
+      ]
+    },
+    "decision artifact not found": {
+      "in": [
+        "internal/server/server_decisions.go"
       ]
     },
     "decision not found": {
@@ -27081,6 +27164,11 @@
         "internal/chat/components.go"
       ]
     },
+    "max-bytes cannot be combined with list=true": {
+      "in": [
+        "internal/checkpoint/archive_fetch.go"
+      ]
+    },
     "max_chars must be 1–64000": {
       "in": [
         "internal/core/history.go"
@@ -27177,6 +27265,11 @@
         "internal/worker/worker_runtime_project_tools.go"
       ]
     },
+    "mise did not answer in time in %s, so Mjolnir did not install the project tools of that checkout. The session continues. To install them, run `mise install` in that checkout.": {
+      "in": [
+        "internal/worker/worker_runtime_project_tools.go"
+      ]
+    },
     "missing Git repo": {
       "in": [
         "internal/cli/import_dashboard.go"
@@ -27257,7 +27350,7 @@
         "internal/cli/dashboard_command.go"
       ]
     },
-    "mj stopped waiting for mbx clean on %s; it may still be running. `mj doctor` shows how to retry it for %s.": {
+    "mj stopped waiting for mbx clean on %s; it may still be running. `%s` shows how to retry it for %s.": {
       "in": [
         "internal/buildcache/mbx_release.go"
       ]
@@ -27528,15 +27621,25 @@
         "internal/tui/resume.go"
       ]
     },
+    "no commits beyond origin; use `%s` for uncommitted edits": {
+      "in": [
+        "internal/checkpoint/archive_git.go"
+      ]
+    },
     "no commits beyond origin; use `mj export --kind patch` for uncommitted edits": {
       "in": [
         "internal/checkpoint/archive_git.go"
       ]
     },
-    "no commits beyond the session base; use `mj export --kind patch` for uncommitted edits": {
+    "no commits beyond the session base; use `%s` for uncommitted edits": {
       "in": [
         "internal/checkpoint/archive_git.go",
         "internal/controller/controller_checkpoint_export.go"
+      ]
+    },
+    "no commits beyond the session base; use `mj export --kind patch` for uncommitted edits": {
+      "in": [
+        "internal/checkpoint/archive_git.go"
       ]
     },
     "no commits yet": {
@@ -27815,12 +27918,22 @@
         "internal/cli/api_commands.go"
       ]
     },
+    "no session base is recorded and the checkout has no origin refs to bundle against; use `%s` for uncommitted edits": {
+      "in": [
+        "internal/checkpoint/archive_git.go"
+      ]
+    },
     "no session base is recorded and the checkout has no origin refs to bundle against; use `mj export --kind patch` for uncommitted edits": {
       "in": [
         "internal/checkpoint/archive_git.go"
       ]
     },
     "no session base recorded": {
+      "in": [
+        "internal/checkpoint/archive_git.go"
+      ]
+    },
+    "no session base recorded; choose one with `%s`": {
       "in": [
         "internal/checkpoint/archive_git.go"
       ]
@@ -27840,7 +27953,7 @@
         "internal/cli/api_commands.go"
       ]
     },
-    "no ssh machine named %s; check the name with `mj ec2 list`": {
+    "no ssh machine named %s; check the name with `%s`": {
       "in": [
         "internal/cli/ec2_destroy.go"
       ]
@@ -27891,7 +28004,7 @@
         "internal/core/config_secrets.go"
       ]
     },
-    "no workspace exists; run `mj` to create one": {
+    "no workspace exists; run `%s` to create one": {
       "in": [
         "internal/cli/main.go"
       ]
@@ -29142,7 +29255,7 @@
         "internal/core/recovery_gate.go"
       ]
     },
-    "release v%s has no Mjolnir Desktop installers. Download one from https://github.com/BrokkAi/mjolnir/releases and run `mj app` again.": {
+    "release v%s has no Mjolnir Desktop installers. Download one from https://github.com/BrokkAi/mjolnir/releases and run `%s` again.": {
       "in": [
         "internal/cli/app_command.go"
       ]
@@ -29836,7 +29949,7 @@
         "internal/controller/controller_recovery_scan.go"
       ]
     },
-    "session %s was auto-suspended while idle and has no live target; send_message to it or run `mj resume %s` first": {
+    "session %s was auto-suspended while idle and has no live target; send_message to it or run `%s` first": {
       "in": [
         "internal/daemon/server_runtime_api.go"
       ]
@@ -30080,7 +30193,7 @@
     },
     "shell command was cancelled before it started": {
       "in": [
-        "internal/worker/worker_runtime_unix_dispatch.go"
+        "internal/core/relay_dispatch_machine.go"
       ]
     },
     "show available Mjolnir and agent commands": {
@@ -30626,6 +30739,7 @@
     },
     "target session %s does not exist or was destroyed": {
       "in": [
+        "internal/daemon/daemon_session_move.go",
         "internal/daemon/server_runtime_api.go",
         "internal/daemon/server_runtime_api_a1_execute.go",
         "internal/daemon/server_runtime_api_subagent_input.go"
@@ -31035,7 +31149,7 @@
         "internal/cli/api_client_fetch.go"
       ]
     },
-    "the daemon connection ended while the Move was running, usually a daemon upgrade or restart; an accepted Move continues under the next daemon, so do not start another one: watch the session, and run `mj move` again with the same options only if it stays disconnected: %w": {
+    "the daemon connection ended while the Move was running, usually a daemon upgrade or restart; an accepted Move continues under the next daemon, so do not start another one: watch the session, and run `%s` again with the same options only if it stays disconnected: %w": {
       "in": [
         "internal/cli/main.go"
       ]
@@ -31311,6 +31425,11 @@
         "internal/core/subagent.go"
       ]
     },
+    "the provider requires account verification; run `%s` for the link": {
+      "in": [
+        "internal/accounts/quota.go"
+      ]
+    },
     "the provider requires account verification; run `mj quota --profile %s` for the link": {
       "in": [
         "internal/accounts/quota.go"
@@ -31456,6 +31575,11 @@
         "internal/core/config_secrets.go"
       ]
     },
+    "the sub-agent’s worker has not been confirmed dead": {
+      "in": [
+        "internal/daemon/daemon_state.go"
+      ]
+    },
     "the suspension did not finish": {
       "in": [
         "internal/core/state.go"
@@ -31559,11 +31683,6 @@
     "there is no other workspace": {
       "in": [
         "internal/tui/actions.go"
-      ]
-    },
-    "there is no session %s; Move takes a session's full id, which `mj sessions --all` shows": {
-      "in": [
-        "internal/daemon/daemon_session_move.go"
       ]
     },
     "there is no such setting": {
@@ -32215,7 +32334,7 @@
         "internal/server/server_api_images.go"
       ]
     },
-    "unknown image operation on the current daemon; rerun mj image build": {
+    "unknown image operation on the current daemon; rerun %s": {
       "in": [
         "internal/cli/image_commands.go"
       ]
@@ -32427,6 +32546,11 @@
     "untracked items staying in the raw checkout:": {
       "in": [
         "internal/cli/api_commands.go"
+      ]
+    },
+    "untracked path(s) cannot be diffed: %s — use `%s` to read untracked files": {
+      "in": [
+        "internal/checkpoint/archive_git.go"
       ]
     },
     "untracked path(s) cannot be diffed: %s — use `mj fetch` to read untracked files": {
@@ -32850,6 +32974,11 @@
     "wrote %d bytes to %s": {
       "in": [
         "internal/cli/api_commands.go"
+      ]
+    },
+    "z zoom · v browser": {
+      "in": [
+        "internal/tui/decision_cards.go"
       ]
     },
     "zone %s is outside the requested regions": {

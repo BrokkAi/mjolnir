@@ -24,8 +24,9 @@ import (
 // process before its exit record and status are out (Rust `mem::forget`).
 var workerJob *core.OwnedJob
 
-// setupWorkerJob puts the worker in its own named kill-on-close job, before
-// the startup record, so a failure leaves an exit record naming the step.
+// setupWorkerJob puts the worker in its own named kill-on-close job and
+// creates its stop event, before the startup record, so a failure leaves an
+// exit record naming the step.
 func setupWorkerJob() error {
 	pid := uint32(os.Getpid())
 	birth, err := core.ProcessBirthIdentity(pid)
@@ -37,6 +38,9 @@ func setupWorkerJob() error {
 		return err
 	}
 	workerJob = job
+	if err := worker.CreateWorkerStopEvent(pid, birth); err != nil {
+		return err
+	}
 	core.EnableWindowsWorkerSpawnGate()
 	return nil
 }

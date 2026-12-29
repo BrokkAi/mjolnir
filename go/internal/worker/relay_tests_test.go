@@ -1748,6 +1748,51 @@ func TestCodexSteerStillClaimsAnAcpSteeringPrompt(t *testing.T) {
 	}
 }
 
+func TestBoundarySteerReturnRetriesFromLastCommittedEvent(t *testing.T) {
+	for commits, failure := range []string{"start", "completion"} {
+		t.Run(failure, func(t *testing.T) {
+			relay := runningClaudeTurn(t, t.TempDir(), true)
+			queuePrompt(t, relay, "prompt-second", "Continue with this request.")
+			submitRelay(relay, "explicit-steer", core.RelayCommandSteer{ActivePromptID: "prompt-first", QueuedPromptID: "prompt-second"})
+			before := relay.LatestOrdinal()
+			var leaseID *string
+			if failure == "completion" {
+				// Claiming starts the steer before the boundary hook can lease it.
+				rtNoClaims(t, relay)
+				_, _, leaseID = drainPostToolBatch(t, relay)
+				if leaseID == nil {
+					t.Fatal("expected a boundary lease")
+				}
+			}
+
+			relay.injectCommitWriteFault()
+			if err := relay.returnBoundarySteerAfterTurnEnd("prompt-first"); err == nil || relay.db.fault != nil {
+				t.Fatalf("expected %s write to fail, got %v", failure, err)
+			}
+			// A failed completion must not leave a lease the old turn can acknowledge.
+			if relay.hookLease() != nil {
+				t.Fatal("ended turn still holds its steer lease")
+			}
+			rtEqual(t, relay.LatestOrdinal(), before+uint64(commits))
+			if leaseID != nil {
+				stale := rtMust(relay.ackMailbox(*leaseID))
+				if ack, ok := stale.(core.RelayResponsePayloadMailboxAcknowledged); !ok || ack.Acknowledged {
+					t.Fatalf("ended turn acknowledged the steer: %#v", stale)
+				}
+			}
+
+			rtNoErr(relay.returnBoundarySteerAfterTurnEnd("prompt-first"))
+			rtEqual(t, relay.LatestOrdinal(), before+2)
+			events := retainedEvents(relay)
+			start := events[len(events)-2].Observation.(core.RelayObservationCommandStarted)
+			rtEqual(t, start.CommandID, "explicit-steer")
+			done := events[len(events)-1].Observation.(core.RelayObservationCommandCompleted)
+			rtEqual(t, done.CommandID, start.CommandID)
+			rtEqual(t, done.Outcome, core.RelayCommandOutcomeSteeringReturned{QueuedCommandID: "prompt-second"})
+		})
+	}
+}
+
 func TestBoundarySteerLeaseTimeoutThenAckReplayDoesNotDeliverTwice(t *testing.T) {
 	temp := t.TempDir()
 	relay := runningClaudeTurn(t, temp, true)
@@ -2656,6 +2701,50 @@ func TestShellRunsDuringAnActiveTurnAndBarriersTheLaterPrompt(t *testing.T) {
 	}
 }
 
+func TestQueuedPromptWaitsOnlyForOlderShells(t *testing.T) {
+	relay := rtMust(openRelay(t, t.TempDir(), session, "test"))
+	submitRelay(relay, "first-prompt", prompt("first"))
+	rtEqual(t, rtMust(relay.ClaimPendingCommands(true))[0].CommandID, "first-prompt")
+	submitRelay(relay, "shell-before", core.RelayCommandRunUserShell{Command: "printf before"})
+	before := rtMust(relay.ClaimPendingUserShellCommandsUpTo(1))
+	rtEqual(t, len(before), 1)
+	rtEqual(t, before[0].CommandID, "shell-before")
+
+	submitRelay(relay, "queued-prompt", prompt("between shells"))
+	rtMust(relay.RecordCommandCompleted("first-prompt", rtPromptOutcome("end_turn")))
+	rtNoClaims(t, relay)
+	rtEqual(t, len(relay.snapshot.QueuedPrompts), 1)
+	rtEqual(t, relay.snapshot.QueuedPrompts[0].CommandID, "queued-prompt")
+
+	submitRelay(relay, "shell-after", core.RelayCommandRunUserShell{Command: "printf after"})
+	after := rtMust(relay.ClaimPendingUserShellCommandsUpTo(1))
+	rtEqual(t, len(after), 1)
+	rtEqual(t, after[0].CommandID, "shell-after")
+	rtNoClaims(t, relay)
+
+	// Retrying the same queue head must ignore the younger active shell.
+	rtMust(relay.RecordCommandCompleted("shell-before", core.RelayCommandOutcomeUserShell{
+		Result: successfulShell("printf before", "before"),
+	}))
+	claimed := rtMust(relay.ClaimPendingCommands(true))
+	rtEqual(t, len(claimed), 1)
+	rtEqual(t, claimed[0].CommandID, "queued-prompt")
+	context := claimed[0].HiddenPromptContext
+	if context == nil || !strings.Contains(*context, "printf before") {
+		t.Fatalf("queued prompt missing earlier shell output: %v", context)
+	}
+
+	submitRelay(relay, "last-prompt", prompt("after both shells"))
+	rtMust(relay.RecordCommandCompleted("queued-prompt", rtPromptOutcome("end_turn")))
+	rtNoClaims(t, relay)
+	rtMust(relay.RecordCommandCompleted("shell-after", core.RelayCommandOutcomeUserShell{
+		Result: successfulShell("printf after", "after"),
+	}))
+	last := rtMust(relay.ClaimPendingCommands(true))
+	rtEqual(t, len(last), 1)
+	rtEqual(t, last[0].CommandID, "last-prompt")
+}
+
 func TestAPromptAcceptedBeforeAShellKeepsPriorityAndDoesNotConsumeIt(t *testing.T) {
 	temp := t.TempDir()
 	relay := rtMust(openRelay(t, temp, session, "1.0.0"))
@@ -2679,18 +2768,88 @@ func TestAShellCancelledBeforeLaunchStillReachesTheNextPrompt(t *testing.T) {
 	submitRelay(relay, "shell-command-01", core.RelayCommandRunUserShell{Command: "sleep 60"})
 	submitRelay(relay, "cancel-shell-01", core.RelayCommandCancelUserShell{ShellCommandID: "shell-command-01"})
 
-	claimed := rtMust(relay.ClaimPendingUserShellCommandsUpTo(4))
-	rtEqual(t, len(claimed), 1)
-	rtEqual(t, claimed[0].CommandID, "cancel-shell-01")
-	rtMust(relay.RecordCommandInterrupted("shell-command-01", core.OutcomeReasonRuntimeFailure, "shell command was cancelled before it started"))
-	rtMust(relay.RecordCommandCompleted("cancel-shell-01", core.RelayCommandOutcomeUserShellCancelled{}))
+	before := relay.LatestOrdinal()
+	cell := newTestRelayCell(t, relay)
+	shells := NewUserShellRegistry(temp, nil, nil)
+	defer shells.Close()
+	observed := rtMust(dispatchUserShells(cell, shells))
+	events := RelayReadValue(cell, retainedEvents)
+	rtEqual(t, observed, before+3)
+	last := events[len(events)-3:]
+	rtEqual(t, last[0].Observation.(core.RelayObservationCommandStarted).CommandID, "cancel-shell-01")
+	interrupted := last[1].Observation.(core.RelayObservationCommandInterrupted)
+	rtEqual(t, interrupted.CommandID, "shell-command-01")
+	rtEqual(t, *interrupted.Reason, core.OutcomeReasonRequestedCancellation)
+	rtEqual(t, interrupted.Message, "shell command was cancelled before it started")
+	rtEqual(t, interrupted.Words.English(), interrupted.Message)
+	receipt := last[2].Observation.(core.RelayObservationCommandCompleted)
+	rtEqual(t, receipt.CommandID, "cancel-shell-01")
+	rtEqual(t, receipt.Outcome, core.RelayCommandOutcomeUserShellCancelled{})
+	rtEqual(t, observed, last[2].Ordinal)
 
-	submitRelay(relay, "prompt-command-1", prompt("what happened?"))
-	next := rtMust(relay.ClaimPendingCommands(true))
+	next := rtMust(RelayWriteResult(cell, func(r *DurableRelay) ([]core.ClaimedRelayCommand, error) {
+		submitRelay(r, "prompt-command-1", prompt("what happened?"))
+		return r.ClaimPendingCommands(true)
+	}))
+	rtEqual(t, len(next), 1)
 	context := next[0].HiddenPromptContext
 	if context == nil || !strings.Contains(*context, "status: interrupted") || !strings.Contains(*context, "cancelled before it started") {
 		t.Fatalf("the cancelled shell must reach the next prompt: %v", context)
 	}
+}
+
+func TestShellCancellationLeavesPendingRuntimeCompletionIntact(t *testing.T) {
+	for _, requested := range []bool{false, true} {
+		t.Run(fmt.Sprintf("already_requested=%t", requested), func(t *testing.T) {
+			temp := t.TempDir()
+			relay := rtMust(openRelay(t, temp, session, "1.0.0"))
+			submitRelay(relay, "shell-command-01", core.RelayCommandRunUserShell{Command: "printf ready"})
+			rtEqual(t, len(rtMust(relay.ClaimPendingUserShellCommandsUpTo(1))), 1)
+			submitRelay(relay, "cancel-shell-01", core.RelayCommandCancelUserShell{ShellCommandID: "shell-command-01"})
+
+			cell := newTestRelayCell(t, relay)
+			shells := NewUserShellRegistry(temp, nil, nil)
+			defer shells.Close()
+			finished := make(chan struct{})
+			if !requested {
+				close(finished) // The supervisor has sent its result, still pending in the event queue.
+			}
+			shells.cancellations["shell-command-01"] = &userShellCancellation{requested: requested, finished: finished, cancel: func() {
+				t.Error("unexpected cancellation")
+			}}
+			observed := rtMust(dispatchUserShells(cell, shells))
+			events := RelayReadValue(cell, retainedEvents)
+			for _, event := range events {
+				if _, ok := event.Observation.(core.RelayObservationCommandInterrupted); ok {
+					t.Fatalf("premature interruption: %#v", event)
+				}
+			}
+			last := events[len(events)-1]
+			rtEqual(t, last.Observation.(core.RelayObservationCommandCompleted).CommandID, "cancel-shell-01")
+			rtEqual(t, observed, last.Ordinal)
+			shells.Completed("shell-command-01")
+			completed := rtMust(RelayWriteResult(cell, func(r *DurableRelay) (uint64, error) {
+				return r.RecordCommandCompleted("shell-command-01", core.RelayCommandOutcomeUserShell{
+					Result: successfulShell("printf ready", "ready"),
+				})
+			}))
+			rtEqual(t, completed, observed+1)
+		})
+	}
+}
+
+func TestFailedShellClaimAfterDurableStartReturnsNoWork(t *testing.T) {
+	relay := rtMust(openRelay(t, t.TempDir(), session, "1.0.0"))
+	submitRelay(relay, "shell-command-01", core.RelayCommandRunUserShell{Command: "printf ready"})
+	before := relay.LatestOrdinal()
+	relay.injectCommitWriteFaultAfter(1)
+	claimed, err := relay.ClaimPendingUserShellCommandsUpTo(1)
+	if err == nil || len(claimed) != 0 {
+		t.Fatalf("failed claim returned %#v, %v", claimed, err)
+	}
+	rtEqual(t, relay.LatestOrdinal(), before+1)
+	events := retainedEvents(relay)
+	rtEqual(t, events[len(events)-1].Observation.(core.RelayObservationCommandStarted).CommandID, "shell-command-01")
 }
 
 func TestClaimsWaitForTheCurrentAcpSessionConfiguration(t *testing.T) {
@@ -2704,6 +2863,66 @@ func TestClaimsWaitForTheCurrentAcpSessionConfiguration(t *testing.T) {
 	claimed := rtMust(relay.ClaimPendingCommands(true))
 	rtEqual(t, len(claimed), 1)
 	rtEqual(t, claimed[0].CommandID, "wait-for-config")
+}
+
+func TestPreparationCheckpointFailedClaimHoldsBarrierUntilDisconnect(t *testing.T) {
+	t.Parallel()
+	relay := rtMust(openRelay(t, t.TempDir(), session, "1.0.0"))
+	submitRelay(relay, "first-barrier", core.RelayCommandBeginCheckpoint{})
+	submitRelay(relay, "another-barrier", core.RelayCommandBeginCheckpoint{})
+	before := relay.LatestOrdinal()
+	relay.injectCommitWriteFaultAfter(1)
+	if err := relay.DispatchPreparationLifecycle(); err == nil || relay.db.fault != nil {
+		t.Fatalf("expected checkpoint claim write to fail after its durable start, got %v", err)
+	}
+	rtEqual(t, relay.db.committedSnapshot().Dispatches["first-barrier"].State, core.RelayDispatchStatePending)
+	rtEqual(t, relay.LatestOrdinal(), before+1)
+	state := relay.OperationalState()
+	rtEqual(t, state.CheckpointBarrier, rtString("first-barrier"))
+	if state.CheckpointReady != nil {
+		t.Fatal("failed claim published a ready cut")
+	}
+
+	// The durable start owns the barrier even though its claim failed.
+	rtNoErr(relay.DispatchPreparationLifecycle())
+	rtEqual(t, relay.LatestOrdinal(), before+1)
+	_, cancelled := rtMust2(relay.CancelCheckpointBarrierOnDisconnect("first-barrier"))
+	if !cancelled {
+		t.Fatal("disconnect did not release the failed checkpoint")
+	}
+	rtNoErr(relay.DispatchPreparationLifecycle())
+	state = relay.OperationalState()
+	rtEqual(t, state.CheckpointBarrier, rtString("another-barrier"))
+	if state.CheckpointReady == nil {
+		t.Fatal("next checkpoint did not become ready")
+	}
+}
+
+func TestPreparationCloseWaitsForBarrierAndRetriesWithoutAnotherStart(t *testing.T) {
+	t.Parallel()
+	relay := rtMust(openRelay(t, t.TempDir(), session, "1.0.0"))
+	cut := readyCheckpoint(relay, "preparation-barrier")
+	submitRelay(relay, "preparation-close", core.RelayCommandClose{BarrierCommandID: "preparation-barrier", Expected: cut})
+	accepted := relay.LatestOrdinal()
+	rtNoErr(relay.DispatchPreparationLifecycle())
+	rtEqual(t, relay.LatestOrdinal(), accepted)
+	rtEqual(t, relay.OperationalState().Execution, core.RelayExecutionStateClosing)
+
+	submitRelay(relay, "preparation-complete", core.RelayCommandCompleteCheckpoint{BarrierCommandID: "preparation-barrier"})
+	before := relay.LatestOrdinal()
+	relay.injectCommitWriteFaultAfter(1)
+	if err := relay.DispatchPreparationLifecycle(); err == nil || relay.db.fault != nil {
+		t.Fatalf("expected close claim write to fail after its durable start, got %v", err)
+	}
+	rtEqual(t, relay.db.committedSnapshot().Dispatches["preparation-close"].State, core.RelayDispatchStatePending)
+	rtEqual(t, relay.LatestOrdinal(), before+1)
+	events := retainedEvents(relay)
+	rtEqual(t, events[len(events)-1].Observation.(core.RelayObservationCommandStarted).CommandID, "preparation-close")
+	rtEqual(t, relay.OperationalState().Execution, core.RelayExecutionStateClosing)
+
+	rtNoErr(relay.DispatchPreparationLifecycle())
+	rtEqual(t, relay.LatestOrdinal(), before+2)
+	rtEqual(t, relay.OperationalState().Execution, core.RelayExecutionStateClosed)
 }
 
 func TestCheckpointBarrierPausesOfflinePromptPromotionUntilRelease(t *testing.T) {
@@ -2734,7 +2953,25 @@ func TestControllerDisconnectCannotLeaveCheckpointBarrierPaused(t *testing.T) {
 	rtEqual(t, len(rtMust(relay.ClaimPendingCommands(true))), 1)
 	rtMust(relay.RecordCheckpointReady("barrier-disconnect"))
 
-	_, cancelled := rtMust2(relay.CancelCheckpointBarrierOnDisconnect("barrier-disconnect"))
+	before := relay.LatestOrdinal()
+	relay.setQuiescedOperation(rtString("move"))
+	if _, cancelled := rtMust2(relay.CancelCheckpointBarrierOnDisconnect("barrier-disconnect")); cancelled {
+		t.Fatal("disconnect released a quiesced barrier")
+	}
+	rtEqual(t, relay.LatestOrdinal(), before)
+	relay.setQuiescedOperation(nil)
+	relay.injectCommitWriteFaultAfter(0)
+	if _, cancelled, err := relay.CancelCheckpointBarrierOnDisconnect("barrier-disconnect"); err == nil || cancelled {
+		t.Fatalf("failed disconnect returned cancelled=%t, err=%v", cancelled, err)
+	}
+	rtEqual(t, relay.LatestOrdinal(), before)
+	if relay.OperationalState().CheckpointBarrier == nil {
+		t.Fatal("failed disconnect released the barrier")
+	}
+	rtNoClaims(t, relay)
+
+	ordinal, cancelled := rtMust2(relay.CancelCheckpointBarrierOnDisconnect("barrier-disconnect"))
+	rtEqual(t, ordinal, before+1)
 	interrupted := false
 	for _, event := range retainedEvents(relay) {
 		observation, ok := event.Observation.(core.RelayObservationCommandInterrupted)
@@ -2880,6 +3117,40 @@ func TestCheckpointBarriersAreSerializedAndOnlyExactCompletionReleasesThem(t *te
 	second := rtMust(relay.ClaimPendingCommands(true))
 	rtEqual(t, len(second), 1)
 	rtEqual(t, second[0].CommandID, "second-barrier")
+}
+
+func TestCheckpointClaimsRespectControlLimitAndWatermark(t *testing.T) {
+	relay := rtMust(openRelay(t, t.TempDir(), session, "1.0.0"))
+	for _, id := range []string{"z-goal-first", "a-goal-second"} {
+		submitRelay(relay, id, core.RelayCommandGoalControl{Action: core.GoalControlActionResume})
+		rtEqual(t, relay.snapshot.Dispatches[id].State, core.RelayDispatchStateQueued)
+	}
+	submitRelay(relay, "control-barrier", core.RelayCommandBeginCheckpoint{})
+	ordinal := relay.snapshot.HandledCommands["control-barrier"].AcceptedOrdinal
+	claimOne := func(id string) {
+		t.Helper()
+		claims := rtMust(relay.ClaimPendingCommandsWithCheckpointLimit(true, 1, &ordinal))
+		rtEqual(t, len(claims), 1)
+		rtEqual(t, claims[0].CommandID, id)
+		rtEqual(t, relay.snapshot.Dispatches[id].State, core.RelayDispatchStateInFlight)
+	}
+
+	claimOne("z-goal-first")
+	rtEqual(t, relay.snapshot.Dispatches["a-goal-second"].State, core.RelayDispatchStateQueued)
+	rtEqual(t, relay.snapshot.Dispatches["control-barrier"].State, core.RelayDispatchStateQueued)
+	rtMust(relay.RecordCommandCompleted("z-goal-first", core.RelayCommandOutcomeGoalControlled{}))
+	claimOne("a-goal-second")
+	rtMust(relay.RecordCommandCompleted("a-goal-second", core.RelayCommandOutcomeGoalControlled{}))
+
+	below := ordinal - 1
+	for _, limit := range []*uint64{nil, &below} {
+		claims := rtMust(relay.ClaimPendingCommandsWithCheckpointLimit(true, 1, limit))
+		rtEqual(t, len(claims), 0)
+		rtEqual(t, relay.snapshot.Dispatches["control-barrier"].State, core.RelayDispatchStateQueued)
+		rtEqual(t, relay.OperationalState().CheckpointBarrier, (*string)(nil))
+	}
+	claimOne("control-barrier")
+	rtEqual(t, relay.OperationalState().CheckpointBarrier, rtString("control-barrier"))
 }
 
 func TestCheckpointWaitsForEarlierQueuedControlAndFreezesLaterControl(t *testing.T) {
@@ -4717,6 +4988,13 @@ func TestRetiredCancelRejectsNewRequestsAndKeepsOldReceipts(t *testing.T) {
 	receipt := relay.snapshot.HandledCommands["old-cancel"]
 	if receipt.TerminalOrdinal == nil || receipt.Failure == nil {
 		t.Fatalf("outstanding legacy cancel was not interrupted: %#v", receipt)
+	}
+	if !journalTestAnyEvent(relay, func(observation core.RelayObservation) bool {
+		obs, ok := observation.(core.RelayObservationCommandInterrupted)
+		return ok && obs.CommandID == "old-cancel" && obs.Reason != nil && *obs.Reason == core.OutcomeReasonWorkerRestarted &&
+			obs.Words != nil && strings.Contains(obs.Words.English(), "retired cancel")
+	}) {
+		t.Fatal("restart did not identify the retired cancel")
 	}
 	rtEqual(t, submitRelay(relay, "old-cancel", core.RelayCommandCancel{}), accepted)
 	rtNoClaims(t, relay)
@@ -7042,6 +7320,54 @@ func TestUnacknowledgedMailboxLeaseReturnsOnRestartAndReplayIsDeterministic(t *t
 	rtEqual(t, replayedAgain.LatestDigest(), replayDigest)
 }
 
+func TestCodexPromptJournalsOnlyUnleasedNonParentMailInOrder(t *testing.T) {
+	relay := rtMust(openRelayForHarness(t, t.TempDir(), session, "test", core.HarnessKindCodex, nil))
+	setVerdictHarness(t, relay, core.HarnessKindCodex)
+	relay.SetMailboxDeliveryMode(core.MailboxDeliveryModeToolBoundary)
+	queuePrompt(t, relay, "initial-prompt", "work")
+	rtEqual(t, len(rtMust(relay.ClaimPendingCommands(true))), 1)
+
+	deliver := func(key string) core.MailboxEvent {
+		event := mailboxFixtureEvent(key, false)
+		if key != "parent" {
+			event.Source = "peer"
+			event.Body = core.MailboxEventBodyPlainText{Text: "message for " + key}
+		}
+		submitRelay(relay, "deliver-"+key, core.RelayCommandDeliverMailboxEvent{Event: event})
+		return event
+	}
+	leased := deliver("leased")
+	_, count, leaseID := requestMailboxDrainForTest(t, relay, "hook-drain")
+	rtEqual(t, count, 1)
+	if leaseID == nil {
+		t.Fatal("expected a live hook lease")
+	}
+	first := deliver("z-first")
+	parent := deliver("parent")
+	second := deliver("a-second")
+	queuePrompt(t, relay, "follow-up", "next")
+	finishPrompt(relay, "initial-prompt")
+
+	claims := rtMust(relay.ClaimPendingCommandsWithCheckpointLimit(true, 1, nil))
+	rtEqual(t, len(claims), 1)
+	rtEqual(t, claims[0].CommandID, "follow-up")
+	batch := []core.MailboxEvent{first, second}
+	rtEqual(t, claims[0].HiddenPromptContext, rtString(core.RenderMailboxEvents(batch)))
+	rtEqual(t, relay.snapshot.PendingMailboxEvents, []core.MailboxEvent{leased, parent})
+	var deliveries []core.RelayObservationMailboxEventsDelivered
+	for _, record := range retainedEvents(relay) {
+		if delivery, ok := record.Observation.(core.RelayObservationMailboxEventsDelivered); ok {
+			deliveries = append(deliveries, delivery)
+		}
+	}
+	rtEqual(t, deliveries, []core.RelayObservationMailboxEventsDelivered{{
+		EventKeys:       []string{first.Key, second.Key},
+		Path:            core.MailboxDeliveryPathPrompt,
+		PromptCommandID: rtString("follow-up"),
+		Events:          batch,
+	}})
+}
+
 func TestALiveMailboxLeaseIsNotClaimedByAPromptOrIdleWake(t *testing.T) {
 	temp := t.TempDir()
 	relay := rtMust(openRelay(t, temp, session, "test"))
@@ -7781,15 +8107,31 @@ func TestApplyQueuedRechecksItsHeadBeforeDispatch(t *testing.T) {
 	submitRelay(relay, "apply-queued", command)
 	submitRelay(relay, "remove-model", core.RelayCommandRemoveQueuedPrompt{QueuedCommandID: "model-change"})
 	submitRelay(relay, "other-setting", setConfig("effort", "high"))
-	rtNoClaims(t, relay)
+	submitRelay(relay, "goal-resume", core.RelayCommandGoalControl{Action: core.GoalControlActionResume})
+
+	before := relay.snapshot.Clone()
+	relay.injectCommitWriteFaultAfter(0)
+	claims, err := relay.ClaimPendingCommands(true)
+	relay.clearCommitFault()
+	if err == nil || len(claims) != 0 {
+		t.Fatalf("failed stale rejection returned claims %v, error %v", claims, err)
+	}
+	rtEqual(t, relay.snapshot.Dispatches, before.Dispatches)
+	rtEqual(t, relay.snapshot.HandledCommands, before.HandledCommands)
+	rtEqual(t, relay.snapshot.CancellingPromptID, rtString("prompt-first"))
+
+	goal := rtOnlyClaimed(t, rtMust(relay.ClaimPendingCommands(true)), "retry must release only the newer goal control")
+	rtEqual(t, goal.CommandID, "goal-resume")
 	if _, ok := relay.snapshot.Dispatches["apply-queued"]; ok {
-		t.Fatal("the stale apply is no longer dispatched")
+		t.Fatal("stale apply still dispatched after retry")
 	}
-	if relay.snapshot.HandledCommands["apply-queued"].TerminalOrdinal == nil {
-		t.Fatal("the stale apply is terminal")
+	receipt := relay.snapshot.HandledCommands["apply-queued"]
+	if receipt.TerminalOrdinal == nil {
+		t.Fatal("missing terminal receipt for stale apply")
 	}
+	rtEqual(t, receipt.Failure, rtString(core.PublicRefusalTurnChangedBeforeDelivery))
 	if relay.snapshot.CancellingPromptID != nil {
-		t.Fatal("the stale apply cancels nothing")
+		t.Fatal("the stale apply cancelled the turn")
 	}
 	rtEqual(t, relay.snapshot.ActivePrompt.CommandID, "prompt-first")
 	rtEqual(t, queuedCommandIDs(relay), []string{"other-setting"})
@@ -8976,6 +9318,67 @@ func TestBridgeRestartsKeepInterruptedAutonomousRepliesSeparateOnReopen(t *testi
 	relay.Shutdown()
 	relay = rtMust(openRelay(t, temp, session, "autonomous-restarts-reopen"))
 	check(relay)
+}
+
+// #1803: stale running execution can block Suspend and mailbox wake after restart.
+func TestCodexRestartBetweenNativeTurnsReleasesCancelledPrompt(t *testing.T) {
+	root := t.TempDir()
+	relay := rtMust(openRelay(t, root, session, "test"))
+	setVerdictHarness(t, relay, core.HarnessKindCodex)
+	relay.SetHarnessTurnPolicy(HarnessTurnPolicyCodexAdapter)
+	rtMust(relay.RecordObservation(rtSessionConfigured()))
+	submitRelay(relay, "running-prompt", prompt("keep working"))
+	rtMust(relay.ClaimPendingCommands(true))
+	rtMust(relay.RecordSessionUpdate(rtSessionInfoMeta(`{"execution":{"version":1,"status":"running","turnId":"first"}}`)))
+	submitRelay(relay, "cancel-running-prompt", relay.OperationalState().TurnControls.Interrupt)
+	rtMust(relay.ClaimPendingCommands(true))
+	rtEqual(t, relay.snapshot.CancellingPromptID, rtString("running-prompt"))
+
+	// A successor running update settles the first native turn before
+	// recording the next start. Stop at that durable journal prefix.
+	rtNoErr(relay.settleCodexTurn())
+	relay.Shutdown()
+	relay = rtMust(openRelay(t, root, session, "test"))
+	setVerdictHarness(t, relay, core.HarnessKindCodex)
+	relay.SetHarnessTurnPolicy(HarnessTurnPolicyCodexAdapter)
+	rtMust(relay.RecordObservation(core.RelayObservationSessionRestarted{}))
+	rtMust(relay.RecordObservation(rtSessionConfigured()))
+	rtMust(relay.RecordSessionUpdate(rtSessionInfoMeta(`{"goal":null,"execution":{"version":1,"status":"idle"}}`)))
+
+	materialized := rtProjectSession(relay)
+	rtEqual(t, materialized.Execution, core.MaterializedExecutionStateIdle{})
+	if materialized.ActiveTurn != nil {
+		t.Fatalf("materialized turn survived restart: %v", materialized.ActiveTurn)
+	}
+	state := relay.OperationalState()
+	rtEqual(t, state.ACPReady, rtBool(true))
+	if state.ActivePrompt != nil || state.HarnessTurn != nil || state.Goal.Running() || len(state.QueuedPrompts) != 0 {
+		t.Fatalf("cancelled work survived restart: prompt %v, turn %v, goal %v, queue %v", state.ActivePrompt, state.HarnessTurn, state.Goal, state.QueuedPrompts)
+	}
+	if verdict := relay.workerIdleVerdict(true, nil, nil); !verdict.IsIdle() {
+		t.Errorf("Suspend blocked after restart with execution %v: %v", state.Execution, verdict.Reasons())
+	}
+	event := mailboxFixtureEvent("wake-event", true)
+	submitRelay(relay, "deliver-wake", core.RelayCommandDeliverMailboxEvent{Event: event})
+	claimed := rtMust(relay.ClaimPendingCommands(true))
+	if len(claimed) != 1 {
+		t.Fatalf("expected mailbox wake, claimed %v, pending %v", claimed, relay.snapshot.PendingMailboxEvents)
+	}
+	rtEqual(t, claimed[0].Command, core.RelayCommandMailboxWake{Events: []core.MailboxEvent{event}})
+}
+
+func TestRestartPreservesPendingClear(t *testing.T) {
+	root := t.TempDir()
+	relay := clearableRelay(t, root)
+	submitRelay(relay, "clear-request", core.RelayCommandClearContext{})
+	relay.Shutdown()
+	relay = rtMust(openRelay(t, root, session, "test"))
+	rtMust(relay.RecordObservation(core.RelayObservationSessionRestarted{}))
+	rtMust(relay.RecordObservation(rtSessionConfigured()))
+	rtEqual(t, relay.OperationalState().Execution, core.RelayExecutionStateRunning)
+	claimed := rtMust(relay.ClaimPendingCommands(true))
+	rtEqual(t, len(claimed), 1)
+	rtEqual(t, claimed[0].Command, core.RelayCommandClearContext{})
 }
 
 func TestNativeGoalKeepsPromptToolsLiveUntilItsOwnSettlement(t *testing.T) {
@@ -10623,4 +11026,61 @@ func TestParkedMoveHistoryAfterReservationDisconnect(t *testing.T) {
 	if unused() {
 		t.Fatal("ignored a queued prompt after disconnect")
 	}
+}
+
+func TestRestartContinuationPrecedesQueuedCheckpoint(t *testing.T) {
+	relay := inPlaceConfigured(t, t.TempDir())
+	submitRelay(relay, "active-prompt", prompt("first"))
+	rtMust(relay.ClaimPendingCommands(true))
+	submitRelay(relay, "later-prompt", prompt("next"))
+	submitRelay(relay, "checkpoint", core.RelayCommandBeginCheckpoint{})
+	rtNoClaims(t, relay)
+
+	rtMust(relay.RecordCommandInterrupted("active-prompt", core.OutcomeReasonWorkerRestarted, "worker restarted"))
+	recovery := core.RestartContinuationID("active-prompt")
+	claimed := rtMust(relay.ClaimPendingCommands(true))
+	rtEqual(t, len(claimed), 1)
+	rtEqual(t, claimed[0].CommandID, recovery)
+	finishPrompt(relay, recovery)
+	claimed = rtMust(relay.ClaimPendingCommands(true))
+	rtEqual(t, len(claimed), 1)
+	rtEqual(t, claimed[0].CommandID, "checkpoint")
+}
+
+func TestFinishedKeyRetirementRetriesFailedBatch(t *testing.T) {
+	root := t.TempDir()
+	relay := journalTestOpen(t, root, session, "test")
+	for _, child := range []string{"first", "second"} {
+		key := core.SubagentReportKey("parent", child, nil)
+		submitRelay(relay, "deliver-"+child, core.RelayCommandDeliverMailboxEvent{Event: mailboxFixtureEvent(key, false)})
+		drainMailboxForTest(t, relay, "drain-"+child)
+	}
+	pins := relay.snapshot.PinnedFinishedKeys()
+	rtEqual(t, len(pins), 2)
+	request := core.RelayRequestRetireFinishedKeys{Pins: []core.FinishedKeyPin{
+		pins[0], {EventKey: pins[1].EventKey, PinID: pins[0].PinID},
+	}}
+	checkUnchanged := func(cursor core.RelayCursor) {
+		t.Helper()
+		rtEqual(t, relay.LatestOrdinal(), cursor.Ordinal)
+		rtEqual(t, relay.snapshot.LatestDigest, cursor.Digest)
+		rtEqual(t, relay.snapshot.PinnedFinishedKeys(), pins)
+	}
+	cut := readyCheckpoint(relay, "finish-barrier")
+	retired := core.RelayResponseBodyOk{Payload: core.RelayResponsePayloadFinishedKeysRetired{}}
+	rtEqual(t, relay.Handle(relayRequest("retire-held", request)).Body, retired)
+	checkUnchanged(cut)
+	submitRelay(relay, "finish-release", core.RelayCommandReleaseCheckpoint{BarrierCommandID: "finish-barrier"})
+
+	before := core.RelayCursor{Ordinal: relay.LatestOrdinal(), Digest: relay.snapshot.LatestDigest}
+	relay.injectCommitWriteFault()
+	if body := relay.Handle(relayRequest("retire-fail", request)).Body; !journalTestErrorCode(body, core.RelayErrorCodeInternal) {
+		t.Fatalf("failed retirement: %#v", body)
+	}
+	checkUnchanged(before)
+	rtEqual(t, relay.Handle(relayRequest("retire-retry", request)).Body, retired)
+	relay.Shutdown()
+	reopened := journalTestOpen(t, root, session, "test")
+	rtEqual(t, reopened.LatestOrdinal(), before.Ordinal+1)
+	rtEqual(t, reopened.snapshot.PinnedFinishedKeys(), pins[1:])
 }

@@ -239,7 +239,7 @@ func (r *RuntimeState) MachineResolveContainerPath(ctx context.Context, request 
 func (r *RuntimeState) MachineResolveSetupPath(ctx context.Context, request client.ResolveSetupPathRequest) (string, error) {
 	deadline := 30 * time.Second
 	return processProbe(ctx, &deadline, func(executor *core.CancellableProcessExecutor) (string, error) {
-		return controller.ResolveMachineInputPath(request.Machine, request.Source, executor)
+		return buildcache.ResolveMachineInputPath(request.Machine, request.Source, executor)
 	})
 }
 

@@ -40,18 +40,24 @@ const ReservedExitRecordBytes = 16 * 1024
 //
 // The failure is logged first so the record's recent log carries it.
 func RecordWorkerError(root string, err error) {
+	// A cancellation is the stop that was asked for, and a refusal is the
+	// requester's answer carried in the record. Neither needs a person.
+	refusal, refused := core.RefusalOf(err)
 	level := slog.LevelError
-	if errors.Is(err, context.Canceled) {
+	switch {
+	case core.CancellationOnlyError(err):
 		level = slog.LevelDebug
+	case refused:
+		level = slog.LevelInfo
 	}
 	slog.Log(context.Background(), level, "Mjolnir worker exited with an error", "error", err.Error())
 	if info, statErr := os.Stat(root); statErr != nil || !info.IsDir() {
 		return
 	}
-	var refusal *string
-	if found, ok := core.RefusalOf(err); ok {
-		message := found.Message()
-		refusal = &message
+	var refusalMessage *string
+	if refused {
+		message := refusal.Message()
+		refusalMessage = &message
 	}
 	var startupFailure *core.WorkerHarnessStartupFailure
 	var value core.WorkerHarnessStartupFailure
@@ -62,7 +68,11 @@ func RecordWorkerError(root string, err error) {
 	case errors.As(err, &pointer) && pointer != nil:
 		startupFailure = pointer
 	}
-	if writeErr := WriteWithRecentLog(root, WorkerExitReason(err), refusal, startupFailure, core.StderrWriter().RecentLog()); writeErr != nil {
+	var noSpace *bool
+	if startupFailure == nil {
+		noSpace = core.NativeNoSpace(err)
+	}
+	if writeErr := writeExitRecord(root, WorkerExitReason(err), refusalMessage, startupFailure, noSpace, core.StderrWriter().RecentLog()); writeErr != nil {
 		core.DiagnosticStderr("Mjolnir: could not write worker exit record: %v", writeErr)
 	}
 }
@@ -93,6 +103,10 @@ func WriteWithRecentLog(
 	startupFailure *core.WorkerHarnessStartupFailure,
 	recentLog []string,
 ) error {
+	return writeExitRecord(root, reason, refusal, startupFailure, nil, recentLog)
+}
+
+func writeExitRecord(root, reason string, refusal *string, startupFailure *core.WorkerHarnessStartupFailure, noSpace *bool, recentLog []string) error {
 	path := filepath.Join(root, exitEvidenceFile())
 	reserved := 0
 	if info, err := os.Stat(path); err == nil && info.Mode().IsRegular() && info.Size() > 0 {
@@ -152,6 +166,8 @@ func WriteWithRecentLog(
 		}
 		if failure != nil {
 			record = append(record, jsonvalue.Member{Key: "harness_startup_failure", Value: *failure})
+		} else if noSpace != nil {
+			record = append(record, jsonvalue.Member{Key: "no_space", Value: *noSpace})
 		}
 		return jsonvalue.Marshal(record)
 	}

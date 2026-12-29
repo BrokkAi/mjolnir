@@ -565,3 +565,87 @@ func TestQuickChildrenAreNeverReportedAsFailed(t *testing.T) {
 		t.Fatalf("%d of %d quick commands were reported as failed, first: %v", count, callers*commands, <-failures)
 	}
 }
+
+// In a worker, a spawn that waits holds up neither the worker's other spawns,
+// through either start path, nor their refusal once sealing begins (#2618).
+func TestWindowsWorkerSpawnThatWaitsHoldsUpOnlySealing(t *testing.T) {
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if os.Getenv("MJ_SPAWN_GATE_WORKER") == "" {
+		// The gate seals for good, so a worker of its own runs the test.
+		helper := exec.Command(exe, "-test.run=^TestWindowsWorkerSpawnThatWaitsHoldsUpOnlySealing$", "-test.v")
+		helper.Env = append(os.Environ(), "MJ_SPAWN_GATE_WORKER=1")
+		output, err := RunWithInput(helper, nil)
+		if err != nil || !output.Status.Success() {
+			t.Fatalf("worker: %v\n%s\n%s", err, output.Stdout, output.Stderr)
+		}
+		return
+	}
+	identity, err := CurrentWorkerIdentity()
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The job owns this process; the OS closes its handle on process exit.
+	if _, err := OwnedJobAssignCurrentProcessNamed(WorkerJobName(identity.Pid, fmt.Sprintf("win:%d", identity.Start))); err != nil {
+		t.Fatal(err)
+	}
+	EnableWindowsWorkerSpawnGate()
+	gate := windowsWorkerSpawns.Load()
+	release, waiting := startWaitingSpawn(t, gate)
+
+	spawn := func(inJob bool) error {
+		command := exec.Command(exe, "-test.run=^$")
+		var job *OwnedJob
+		result := make(chan error, 1)
+		go func() {
+			if !inJob {
+				result <- SpawnChild(command)
+				return
+			}
+			var err error
+			job, err = SpawnChildInJob(command)
+			result <- err
+		}()
+		if err := receiveSpawnGateStep(t, result, "a worker spawn while another spawn waits"); err != nil {
+			return err
+		}
+		// Closing the job kills what is still in it, so wait first.
+		defer job.Close()
+		return command.Wait()
+	}
+	for _, inJob := range []bool{false, true} {
+		if err := spawn(inJob); err != nil {
+			t.Fatalf("spawn (in its own job: %v): %v", inJob, err)
+		}
+	}
+
+	sealed := make(chan struct{})
+	go func() {
+		SealWindowsWorkerSpawns()
+		close(sealed)
+	}()
+	deadline := time.Now().Add(spawnGateWait)
+	for !spawnGateIsSealed(gate) {
+		if time.Now().After(deadline) {
+			t.Fatal("sealing did not close admission while a spawn waits")
+		}
+		time.Sleep(time.Millisecond)
+	}
+	for _, inJob := range []bool{false, true} {
+		if err := spawn(inJob); err == nil {
+			t.Fatalf("a spawn (in its own job: %v) started after sealing began", inJob)
+		}
+	}
+	select {
+	case <-sealed:
+		t.Fatal("sealing returned before the admitted spawn did")
+	default:
+	}
+	release()
+	if err := receiveSpawnGateStep(t, waiting, "the admitted spawn"); err != nil {
+		t.Fatal(err)
+	}
+	receiveSpawnGateStep(t, sealed, "sealing after the admitted spawn returned")
+}

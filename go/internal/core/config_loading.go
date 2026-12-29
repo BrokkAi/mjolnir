@@ -356,14 +356,28 @@ func InstanceName() (string, bool) {
 	return trimmed, trimmed != ""
 }
 
-// MjCommand formats a suggested command for the current instance. Startup
-// validates the name with ValidateID, allowing only ASCII letters, digits,
+// MjCommand formats a suggested command for the current instance.
+func MjCommand(arguments string) string {
+	instance, _ := InstanceName()
+	return MjCommandForInstance(instance, arguments)
+}
+
+// MjProfileOption keeps a leading dash in a profile ID from starting a new flag.
+func MjProfileOption(id string) string {
+	if strings.HasPrefix(id, "-") {
+		return "--profile=" + id
+	}
+	return "--profile " + id
+}
+
+// MjCommandForInstance formats a command for a specific instance, such as
+// the destination of a workspace export. ValidateID allows only ASCII letters, digits,
 // '.', '-' and '_', so the instance name needs no shell quoting. The name is
 // joined with '=' so one that begins with '-' parses as the option's value
 // rather than as another flag.
-func MjCommand(arguments string) string {
+func MjCommandForInstance(instance, arguments string) string {
 	command := "mj"
-	if instance, ok := InstanceName(); ok {
+	if instance != "" {
 		command += " --instance=" + instance
 	}
 	if arguments != "" {
@@ -829,19 +843,30 @@ func ValidateRelativeDestination(path string) error {
 
 func isSeparator(r rune) bool { return os.IsPathSeparator(uint8(r)) && r < 0x80 }
 
-// AtomicWrite replaces path without exposing a partially written
-// configuration or state file.
+// AtomicWrite atomically replaces a private file and creates missing
+// parents. On Windows the file requires a volume with persistent ACLs.
 func AtomicWrite(path string, body []byte) error {
-	return atomicWriteWithParent(path, body, true)
+	return atomicWriteWithParent(path, body, true, CreateOwnerOnlyFile)
 }
 
-// AtomicWriteExisting replaces path only while its directory still exists.
+// AtomicWriteExisting is AtomicWrite for a private file in an existing directory.
 //
 // Worker state lives inside a directory that session teardown deletes out
 // from under the running daemon. Recreating it here would resurrect a closed
 // session's relay state, so a vanished parent must be an error instead.
 func AtomicWriteExisting(path string, body []byte) error {
-	return atomicWriteWithParent(path, body, false)
+	return atomicWriteWithParent(path, body, false, CreateOwnerOnlyFile)
+}
+
+// AtomicWriteOrdinaryExisting publishes non-secret metadata in an existing
+// directory. On Windows it inherits directory permissions and works on volumes
+// without persistent ACLs. Unix files still use mode 0600.
+func AtomicWriteOrdinaryExisting(path string, body []byte) error {
+	return atomicWriteWithParent(path, body, false, createOrdinaryFile)
+}
+
+func createOrdinaryFile(path string) (*os.File, error) {
+	return os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
 }
 
 // SyncDirectory makes a rename or new entry in path durable. Directory fsync
@@ -861,26 +886,25 @@ func SyncDirectory(path string) error {
 	return nil
 }
 
-// CreateOwnerOnlyDirectory creates directory and any missing parents reachable
-// only by their owner. Session transcripts, credentials, and logs live in
-// these directories, so on Unix they must never be group- or world-traversable.
+// CreateOwnerOnlyDirectory creates a private directory and any missing
+// parents. Existing directories keep their permissions.
 func CreateOwnerOnlyDirectory(directory string) error {
-	if err := os.MkdirAll(directory, 0o700); err != nil {
+	if err := createDirectories(directory, 0o700); err != nil {
 		return fmt.Errorf("create %s: %w", directory, err)
 	}
 	return nil
 }
 
-func atomicWriteWithParent(path string, body []byte, createParent bool) error {
+func atomicWriteWithParent(path string, body []byte, createParent bool, create func(string) (*os.File, error)) error {
 	parent := filepath.Dir(path)
 	if createParent {
-		if err := os.MkdirAll(parent, 0o777); err != nil {
+		if err := createDirectories(parent, 0o777); err != nil {
 			return fmt.Errorf("create %s: %w", parent, err)
 		}
 	} else if info, err := os.Stat(parent); err != nil || !info.IsDir() {
 		return fmt.Errorf("directory %s is missing", parent)
 	}
-	temporary, err := stageReplacement(path, body, LeftoverScratch)
+	temporary, err := stageReplacementWith(path, body, LeftoverScratch, create)
 	if err != nil {
 		return err
 	}
@@ -896,6 +920,10 @@ func atomicWriteWithParent(path string, body []byte, createParent bool) error {
 // over path or to remove. A failed stage removes its own temporary file; leftover
 // says how loudly a failed removal is reported.
 func stageReplacement(path string, body []byte, leftover Leftover) (string, error) {
+	return stageReplacementWith(path, body, leftover, CreateOwnerOnlyFile)
+}
+
+func stageReplacementWith(path string, body []byte, leftover Leftover, create func(string) (*os.File, error)) (string, error) {
 	parent := filepath.Dir(path)
 	var random [8]byte
 	if _, err := rand.Read(random[:]); err != nil {
@@ -908,7 +936,7 @@ func stageReplacement(path string, body []byte, leftover Leftover) (string, erro
 	temporary := filepath.Join(parent, fmt.Sprintf(".%s.%d.%016x.tmp", name, os.Getpid(), binary.LittleEndian.Uint64(random[:])))
 
 	err := func() error {
-		file, err := os.OpenFile(temporary, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+		file, err := create(temporary)
 		if err != nil {
 			return fmt.Errorf("create %s: %w", temporary, err)
 		}

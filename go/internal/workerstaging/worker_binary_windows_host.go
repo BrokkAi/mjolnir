@@ -224,6 +224,11 @@ func installWindowsWorkerBinaryWithDigestContext(ctx context.Context, executor c
 		return err
 	}
 	upload := windowsJoin(store, ".upload-"+id)
+	if err := targets.EnsureRoomFor(locator, []string{upload},
+		func() (uint64, error) { return FileSize(source) },
+		"stage the replacement Mjolnir worker"); err != nil {
+		return err
+	}
 	uploadExe := windowsJoin(upload, "hel.exe")
 	command := core.SSHWindowsSystemTarCommandInHome(core.SshTrafficClassBulk, ssh, []string{"-xzf", "-"}).WithPurpose("stage replacement Mjolnir worker")
 

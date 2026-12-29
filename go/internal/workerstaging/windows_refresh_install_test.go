@@ -4,10 +4,12 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/targets"
 )
 
 func TestWindowsSSHRefreshAndCandidateUseDirectWorkerCommands(t *testing.T) {
@@ -62,5 +64,23 @@ func TestWindowsSSHRefreshAndCandidateUseDirectWorkerCommands(t *testing.T) {
 	}
 	if !clear || !manifest {
 		t.Fatalf("clear command=%v manifest command=%v", clear, manifest)
+	}
+
+	var removals [][]string
+	execute := executor.execute
+	executor.execute = func(command *core.CommandSpec) (core.CommandOutput, error) {
+		if command.Purpose != "inspect worker launch state" && command.Purpose != "read worker launch state" {
+			removals = append(removals, command.Args)
+		}
+		return execute(command)
+	}
+	if err := RemoveReloadCandidate(executor, locator, workerRoot, "candidate"); err != nil {
+		t.Fatal(err)
+	}
+	root := strings.ReplaceAll(workerRoot, "/", `\`)
+	want := targets.WindowsWorkerCommand(core.SshTrafficClassControl, locator.SSH, root,
+		[]string{"windows-cleanup", "--root", root, "--path", root + `\` + core.FencedReloadCandidatesDir + `\candidate`})
+	if len(removals) != 1 || !slices.Equal(removals[0], want.Args) {
+		t.Fatalf("removal = %v, want %v", removals, want.Args)
 	}
 }

@@ -290,7 +290,7 @@ func (c *HttpDaemonClient) AdoptRecovery(
 	for {
 		event, err := ndjsonNext(events, UnmarshalAdoptionEventJSON)
 		if err != nil {
-			return fmt.Errorf("adoption connection ended before completion; check mj sessions, then rerun recover adopt if needed: %w", err)
+			return fmt.Errorf("adoption connection ended before completion; check %s, then rerun recover adopt if needed: %w", core.MjCommand("sessions"), err)
 		}
 		switch event := event.(type) {
 		case AdoptionEventWaiting:

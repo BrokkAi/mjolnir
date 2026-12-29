@@ -23,6 +23,21 @@ import (
 const fakeHarnessPidFile = "MJ_TEST_FAKE_HARNESS_PID_FILE"
 
 func TestMain(m *testing.M) {
+	// A fake managed node answers the install's health probes: node's own
+	// version, and on Windows npm's and npx's scripts run by node. Anything
+	// else fails rather than starting the whole suite again.
+	if os.Getenv("MJ_TEST_FAKE_NODE") == "1" && strings.TrimSuffix(strings.ToLower(filepath.Base(os.Args[0])), ".exe") == "node" {
+		switch {
+		case len(os.Args) == 2 && os.Args[1] == "--version":
+			fmt.Println("v" + core.NodeVersion)
+			os.Exit(0)
+		case len(os.Args) == 3 && os.Args[2] == "--version" &&
+			(strings.HasSuffix(os.Args[1], "npm-cli.js") || strings.HasSuffix(os.Args[1], "npx-cli.js")):
+			fmt.Println("10.0.0")
+			os.Exit(0)
+		}
+		os.Exit(2)
+	}
 	if name, ok := LauncherName(os.Args[0]); ok {
 		os.Exit(RunLauncher(name, os.Args[1:]))
 	}
