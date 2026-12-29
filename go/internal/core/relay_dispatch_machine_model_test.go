@@ -4869,3 +4869,189 @@ func TestAutomaticRetryGateMutantsAreCaught(t *testing.T) {
 		})
 	}
 }
+
+// A recovery without a timer still blocks manual Move and local finish.
+// Vary owner and handback independently to isolate the resume guards even
+// when a real submission would also have cleared the completion identity.
+type dmQuotaState struct {
+	record, change, handback string
+}
+
+func (s dmQuotaState) Clone() dmQuotaState { return s }
+func (s dmQuotaState) Key() string         { return fmt.Sprint(s) }
+
+type dmQuotaModel struct{ mutant string }
+
+func (dmQuotaModel) Name() string { return "quota" }
+func (dmQuotaModel) Moves(s dmQuotaState) iter.Seq2[string, dmQuotaState] {
+	return func(yield func(string, dmQuotaState) bool) {
+		if s.change == "" {
+			for _, change := range []string{"suppress", "new user", "new completion"} {
+				next := s
+				next.change = change
+				if !yield(change, next) {
+					return
+				}
+			}
+		}
+		if s.handback == "" {
+			for _, id := range []string{"turn", "other"} {
+				next := s
+				next.handback = id
+				if !yield("report "+id, next) {
+					return
+				}
+			}
+		}
+		switch s.record {
+		case "":
+			s.record = "abstain"
+			if !yield("abstain", s) {
+				return
+			}
+			s.record = "scheduled"
+		case "scheduled":
+			s.record = "submitted"
+		case "submitted":
+			s.record = "settled"
+		default:
+			return
+		}
+		yield(s.record, s)
+	}
+}
+
+func (m dmQuotaModel) check(s dmQuotaState) error {
+	v := NewRelaySnapshot("quota")
+	c := &v.Continuation
+	c.UserCommandID, c.CompletedCommandID = new("user"), new("turn")
+	switch s.change {
+	case "suppress":
+		c.QuotaSuppressed = true
+	case "new user":
+		c.UserCommandID = new("later")
+	case "new completion":
+		c.CompletedCommandID = new("later")
+	}
+	if s.handback != "" && m.mutant != "forget-handback" {
+		v.RecordedHandbacks = []SubagentHandback{{CommandID: s.handback}}
+	}
+	submitted := s.record == "submitted" || s.record == "settled"
+	if s.record != "" {
+		r := &QuotaRecovery{UserCommandID: "user", CompletedCommandID: "turn", ProfileID: "profile", Submitted: submitted}
+		if s.record == "scheduled" || s.record == "submitted" {
+			r.ResetAtMs, r.RetryAtMs = new(int64(1)), new(int64(60_001))
+		}
+		c.QuotaRecovery = r
+		switch m.mutant {
+		case "drop-abstention":
+			if s.record == "abstain" {
+				c.QuotaRecovery = nil
+			}
+		case "forget-submission":
+			r.Submitted = false
+		case "invent-deadline":
+			r.RetryAtMs = new(int64(60_001))
+		}
+	}
+
+	armed := s.record == "abstain" || s.record == "scheduled"
+	op := v.OperationalState()
+	if c.QuotaRecovery.Armed() != armed || op.HasRunningTurnOrRetry() != armed {
+		return fmt.Errorf("wrong quota activity for %v", s)
+	}
+	if op.SafeToMove(HarnessKindClaude, MovePurposeManual) == armed || !op.SafeToMove(HarnessKindClaude, MovePurposeQuotaRetry) {
+		return fmt.Errorf("wrong Move exemption for %v", s)
+	}
+	if m.mutant == "forget-owner" {
+		op.Continuation = ContinuationState{UserCommandID: new("user"), CompletedCommandID: new("turn"), QuotaRecovery: c.QuotaRecovery}
+	}
+	if (SourceCutMachineQuotaRecovery(&op) != nil) != (armed && s.change == "") {
+		return fmt.Errorf("wrong source cut for %v", s)
+	}
+	finish, _ := v.LocalTurnFinish(LocalFinishContext{CommandID: "turn", StopReason: "end_turn"})
+	if (finish == LocalFinishDeferToDaemon{Reason: LocalDeferReasonUnfinished}) != armed {
+		return fmt.Errorf("wrong local finish for %v: %v", s, finish)
+	}
+
+	// Both commands must respect the same scheduled recovery. Only the
+	// prompt checks the requested completion and frontier before activity.
+	scheduled := s.record == "scheduled" && s.handback != "turn"
+	resume := RelayCommandResumeAfterQuota{Expected: RelayCursor{Digest: v.LatestDigest}, CompletedCommandID: "turn"}
+	check := func(event DispatchEvent, want SubmitResult) error {
+		reply := dsStep(&v, event).(DispatchEffectReply)
+		if reply.Err != nil || !reflect.DeepEqual(reply.Result, want) {
+			return fmt.Errorf("%T for %v: got %+v, want %+v", event, s, reply, want)
+		}
+		return nil
+	}
+	refused := invalidState("quota recovery is not scheduled or its evidence changed")
+	prompt := refused
+	if scheduled {
+		prompt = SubmitResultNeedsActivity{Command: resume}
+	}
+	if err := check(DispatchEventSubmissionFlushed{CommandID: "retry", Command: resume}, prompt); err != nil {
+		return err
+	}
+	facts := DefaultActivityFacts()
+	if scheduled {
+		stale := resume
+		stale.CompletedCommandID = "other"
+		if err := check(DispatchEventSubmissionFlushed{CommandID: "retry", Command: stale}, refused); err != nil {
+			return err
+		}
+		stale = resume
+		stale.Expected.Ordinal++
+		if err := check(DispatchEventSubmissionFlushed{CommandID: "retry", Command: stale}, refused); err != nil {
+			return err
+		}
+		prompt = refused
+		if s.change == "" {
+			prompt = SubmitResultNew{Command: resume}
+		}
+		if err := check(DispatchEventSubmissionActivity{Command: resume, Facts: facts}, prompt); err != nil {
+			return err
+		}
+	}
+	v.Goal = GoalState{
+		Capability: &GoalCapability{Version: 1, ControlMethod: "_session/goal", Actions: []string{"resume"}},
+		Snapshot: &GoalSnapshot{Status: "limited", Details: map[string]any{"limitReason": "usage"},
+			CreatedAt: new(int64(1)), ControlMethod: new("_session/goal")},
+	}
+	goal := RelayCommandGoalControl{Action: GoalControlActionResume}
+	result := invalidState("quota goal resume has no scheduled recovery or its goal changed")
+	if scheduled && s.change == "" {
+		result = SubmitResultNew{Command: goal}
+	}
+	if err := check(DispatchEventSubmissionActivity{Command: goal, Facts: facts}, result); err != nil {
+		return err
+	}
+
+	v.ApplyHarnessTurnStarted(1, 1)
+	if (c.QuotaRecovery != nil) != submitted {
+		return fmt.Errorf("wrong retained recovery after harness start for %v", s)
+	}
+	return nil
+}
+
+func (m dmQuotaModel) system() *modelcheck.System[dmQuotaState] {
+	return modelcheck.New(dmQuotaState{}).Actor(m).Invariant("quota_recovery", m.check)
+}
+
+func TestQuotaRecoveryAcrossSubmissionAndHandback(t *testing.T) {
+	t.Parallel()
+	sys := dmQuotaModel{}.system().Acyclic("finite")
+	if res := sys.Check(t, modelcheck.Options{}); res.Truncated || res.States != 5*4*3 {
+		t.Fatal("expected every recovery, owner and handback combination")
+	}
+}
+
+func TestQuotaRecoveryMutantsAreCaught(t *testing.T) {
+	t.Parallel()
+	for _, mutant := range []string{"drop-abstention", "forget-submission", "invent-deadline", "forget-owner", "forget-handback"} {
+		t.Run(mutant, func(t *testing.T) {
+			t.Parallel()
+			dmMutantCheck(t, dmQuotaModel{mutant}.system(), "quota_recovery")
+		})
+	}
+}
