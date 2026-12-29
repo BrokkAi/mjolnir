@@ -298,7 +298,8 @@ with socket.socket(socket.AF_UNIX) as connection:
             "build", "--quiet", "--tag", tag, "-f", "-", str(context),
             input=(
                 f"FROM {base_image}\n"
-                "RUN mkdir -p /home/hel && printf '#!/bin/sh\\nexit 0\\n' >/usr/local/bin/gh && chmod 755 /usr/local/bin/gh\n"
+                "USER 0:0\n"
+                "RUN mkdir -p /home/hel /usr/local/bin && printf '#!/bin/sh\\nexit 0\\n' >/usr/local/bin/gh && chmod 755 /usr/local/bin/gh\n"
                 f"LABEL dev.mj.test.container-upgrade={run_id}-{variant}\n"
             ),
         )
