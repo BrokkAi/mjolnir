@@ -75,6 +75,80 @@ it('renders Decisions directly in server group order and Activity without mutati
   expect(useUiStore.getState().pendingDecisionId).toBe('d1');
 });
 
+it('does not mirror Quick Reply drafts between two answers in the same group', () => {
+  const first = followUp({ id: 'answer:s1:1', reasons: ['answer'], message: undefined });
+  const second = followUp({ id: 'answer:s1:2', reasons: ['answer'], message: undefined, created_at_ms: 11 });
+  install([first, second], []);
+  render(<NotificationsView />);
+  const inputs = screen.getAllByRole<HTMLInputElement>('textbox', { name: 'Quick Reply' });
+  fireEvent.change(inputs[0], { target: { value: 'first reply' } });
+  expect(screen.getAllByRole<HTMLInputElement>('textbox', { name: 'Quick Reply' }).map(input => input.value)).toEqual(['first reply']);
+  expect(screen.getByRole('button', { name: 'Send' })).toBeEnabled();
+  expect(screen.getAllByRole('button', { name: 'Dismiss' })).toHaveLength(2);
+
+  fireEvent.click(screen.getAllByRole('button', { name: 'Skip' })[0]);
+  expect(screen.getByRole('textbox', { name: 'Quick Reply' })).toHaveValue('first reply');
+});
+
+it('keeps the focused Quick Reply on its Answer when a newer Answer arrives', async () => {
+  const first = followUp({ id: 'answer:s1:1', reasons: ['answer'], message: undefined });
+  const newer = followUp({ ...first, id: 'answer:s1:2', created_at_ms: 11 });
+  install([first], []);
+  render(<NotificationsView />);
+  const input = screen.getByRole<HTMLInputElement>('textbox', { name: 'Quick Reply' });
+  act(() => input.focus());
+  fireEvent.change(input, { target: { value: 'first reply' } });
+  input.setSelectionRange(1, 4);
+  act(() => useSessionStore.getState().applyFrame({
+    kind: 'delta', from: cursor(1), cursor: cursor(2),
+    metadata: { revision: 2, server_time_ms: 2, generated_at: 't', priority_notifications: priorityNotifications([newer, first], { revision: 2 }) },
+    sessions: [], detail_changed: [], interned: {},
+  }));
+  expect(screen.getAllByText('Answer')).toHaveLength(2);
+  expect(screen.getByRole('textbox', { name: 'Quick Reply' })).toBe(input);
+  expect(input).toHaveFocus();
+  expect([input.selectionStart, input.selectionEnd]).toEqual([1, 4]);
+
+  fireEvent.click(screen.getByRole('button', { name: 'Quick Reply' }));
+  const moved = screen.getByRole('textbox', { name: 'Quick Reply' });
+  expect(moved).toHaveFocus();
+  expect(moved).toHaveValue('first reply');
+  fireEvent.submit(moved.closest('form')!);
+  expect(useSessionStore.getState().dispatchAction).toHaveBeenCalledWith(expect.objectContaining({
+    action: 'prompt', session_id: 's1', text: 'first reply', dismiss_priority_item: newer.id,
+  }));
+  await waitFor(() => expect(moved).toHaveValue(''));
+});
+
+it('shares a pending reply and one error across follow-ups while a native prompt stays independent', async () => {
+  const first = followUp({ id: 'answer:s1:1', reasons: ['answer'], message: undefined });
+  const second = followUp({ ...first, id: 'answer:s1:2', created_at_ms: 11 });
+  const native = priorityItem({
+    id: 'native:s1:request', kind: 'native', actions: { quick_reply: true },
+    form: { holder: 's1', request_id: 'request', raised_at_ms: 1, native: true, message: 'Native prompt' },
+  });
+  install([first, second, native], []);
+  let reject!: (error: Error) => void;
+  const flight = new Promise<never>((_resolve, fail) => { reject = fail; });
+  useSessionStore.setState({ dispatchAction: vi.fn(() => flight) });
+  render(<NotificationsView />);
+  const [reply, nativeInput] = screen.getAllByRole('textbox', { name: 'Quick Reply' });
+  const [send, nativeSend] = screen.getAllByRole('button', { name: 'Send' });
+  fireEvent.change(reply, { target: { value: 'follow-up reply' } });
+  expect(nativeInput).toHaveValue('');
+  fireEvent.click(send);
+  for (const name of ['Dismiss', 'Ignore']) {
+    const buttons = screen.getAllByRole('button', { name });
+    expect(buttons).toHaveLength(2);
+    for (const button of buttons) expect(button).toBeDisabled();
+  }
+  fireEvent.change(nativeInput, { target: { value: 'native draft' } });
+  expect(nativeSend).toBeEnabled();
+  reject(new Error('send failed'));
+  expect(await screen.findByRole('alert')).toHaveTextContent('send failed');
+  expect(nativeInput).toHaveValue('native draft');
+});
+
 it('does not clear an edited same-text draft when an earlier send resolves', async () => {
   const item = followUp({ message: undefined });
   install([item], []);

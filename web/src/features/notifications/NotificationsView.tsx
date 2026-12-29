@@ -423,7 +423,19 @@ export default function NotificationsView({ emptyAction }: NotificationsViewProp
   const loadedDecisionKey = useMemo(() => decisionCards.map(card => card.decision_id).join('\n'), [decisionCards]);
   const decisionCount = orderedDecisions.length;
 
+  // Skip splits a session into separate sections. Choose one editor across
+  // them, keeping the card the user picked even when a newer Answer arrives.
+  const [replySelection, setReplySelection] = useState<Record<string, string | undefined>>({});
+  const replyOwners = new Map<string, string>();
+  for (const item of orderedDecisions) {
+    if (item.kind !== 'follow_up' || !item.actions.quick_reply) continue;
+    const target = priorityTargetSessionId(item);
+    if (!replyOwners.has(target) || replySelection[target] === item.id) replyOwners.set(target, item.id);
+  }
+
   const skip = (item: PriorityItem) => {
+    const target = priorityTargetSessionId(item);
+    setReplySelection(current => current[target] === item.id ? { ...current, [target]: undefined } : current);
     useUiStore.getState().skipPriority(item.id);
     const next = orderedDecisions.find(other => other.id !== item.id && !skipped.includes(other.id)) ??
       orderedDecisions.find(other => other.id !== item.id);
@@ -636,7 +648,14 @@ export default function NotificationsView({ emptyAction }: NotificationsViewProp
                     const formRow = { ...row, form_holder: holder, notification_card: notificationCard };
                     return <li key={item.id} {...shared}><InlineElicitationCard row={formRow} workspaceName={workspaceName} now={now} active={id === activeId} onSkip={item.actions.skip ? () => skip(item) : undefined} /></li>;
                   }
-                  return <li key={item.id} {...shared}><FollowUpCard item={item} row={row} workspaceName={workspaceName} now={now} active={id === activeId} onSkip={() => skip(item)} /></li>;
+                  const target = priorityTargetSessionId(item);
+                  const reply = item.kind === 'follow_up' ? {
+                    selected: replyOwners.get(target) === item.id,
+                    select: () => {
+                      setReplySelection(current => current[target] === item.id ? current : { ...current, [target]: item.id });
+                    },
+                  } : undefined;
+                  return <li key={item.id} {...shared}><FollowUpCard item={item} row={row} workspaceName={workspaceName} now={now} active={id === activeId} onSkip={() => skip(item)} reply={reply} /></li>;
                 })}
               </ul>
             </section>;
