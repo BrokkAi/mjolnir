@@ -7,6 +7,7 @@ import (
 	"math"
 	"slices"
 	"strings"
+	"time"
 
 	uv "github.com/charmbracelet/ultraviolet"
 
@@ -599,7 +600,7 @@ type taskStopRow struct {
 
 func renderBackgroundTaskDialog(frame *Frame, area uv.Rectangle, chat *ChatState) {
 	commands := slices.Clone(chat.sessionActivity.BackgroundCommands)
-	height := min(max(min(len(commands)+4, math.MaxUint16), 1), max(area.Dy(), 1))
+	height := min(max(min(chat.backgroundTaskCount()+4, math.MaxUint16), 1), max(area.Dy(), 1))
 	width := min(min(max(max(area.Dx()-4, 0), 32), 96), max(area.Dx(), 1))
 	popup := centeredModalRectFixed(frame, width, height, area)
 	inner := RectInner(popup, Margin{Horizontal: 1, Vertical: 1})
@@ -607,7 +608,7 @@ func renderBackgroundTaskDialog(frame *Frame, area uv.Rectangle, chat *ChatState
 	contentWidth := max(inner.Dx(), 1)
 	var stopRows []taskStopRow
 	var lines []Line
-	if len(commands) == 0 {
+	if chat.backgroundTaskCount() == 0 {
 		lines = append(lines, LineFrom(StyledSpan(l10n.T("No background tasks remain."), Muted())))
 	} else {
 		for index, command := range commands {
@@ -642,6 +643,11 @@ func renderBackgroundTaskDialog(frame *Frame, area uv.Rectangle, chat *ChatState
 				})
 			}
 		}
+	}
+	for _, wake := range chat.sessionActivity.ScheduledWakes {
+		when := time.UnixMilli(wake.NextFireAtMs).UTC().Format("2006-01-02 15:04:05 MST")
+		text := strings.Join(strings.Fields(sanitizeTerminalText(wake.Description)), " ")
+		lines = append(lines, WrapStyledLine(RawLine(l10n.F("Scheduled for %s", when)+"  "+text), contentWidth, 0)...)
 	}
 	visible := max(inner.Dy(), 1)
 	totalLines := len(lines)

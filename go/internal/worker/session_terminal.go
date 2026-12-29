@@ -101,11 +101,7 @@ func (relay *RelayCell) hostSessionTerminals(cwd string) {
 // because there was none.
 func admitCounted(relay *RelayCell, count func(*DurableRelay) *int, refusal string) (release func(), err error) {
 	_, err = RelayWriteResult(relay, func(owner *DurableRelay) (struct{}, error) {
-		if owner.isQuiesced() ||
-			owner.checkpointOnly ||
-			owner.snapshot.Execution == core.RelayExecutionStateClosed ||
-			owner.snapshot.CheckpointBarrier != nil ||
-			owner.pendingCheckpointBarrier() {
+		if owner.workerReserved() {
 			return struct{}{}, errors.New(refusal)
 		}
 		*count(owner)++

@@ -187,8 +187,9 @@ func TestSavedTargetSurvivesConfigRemovalRestartAndFailedCleanup(t *testing.T) {
 		return
 	}
 	installIsolatedWriter(t)
-	controller := launchController(t, launchRegistrationConfig(t))
-	controller.Config.Targets["podman"] = durableRemoteTemplate(t, "original.test")
+	config := launchRegistrationConfig(t)
+	config.Targets["podman"] = durableRemoteTemplate(t, "original.test")
+	controller := launchController(t, config)
 	options := launchOptions(nil)
 	// Set at creation, since a lifecycle transition does not own this
 	// column (see `update_lifecycle_fields`); this test reloads the

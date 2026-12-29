@@ -564,6 +564,7 @@ func viewerSnapshotSelected(controllerArg *controller.Controller, workspaces []c
 		}
 		session.ActiveUserShells = nil
 		session.BackgroundTasks = nil
+		session.ScheduledWakes = nil
 		if live != nil {
 			for _, shell := range live.ActiveUserShells {
 				session.ActiveUserShells = append(session.ActiveUserShells, server.ViewerUserShell{
@@ -578,6 +579,13 @@ func viewerSnapshotSelected(controllerArg *controller.Controller, workspaces []c
 					Command:     task.Command,
 					StartedAtMs: task.StartedAtMs,
 					CanStop:     task.CanStop,
+				})
+			}
+			for _, wake := range live.ScheduledWakes {
+				session.ScheduledWakes = append(session.ScheduledWakes, server.ViewerScheduledWake{
+					ID:           wake.ID,
+					Description:  core.SanitizeTerminalText(wake.Description),
+					NextFireAtMs: wake.NextFireAtMs,
 				})
 			}
 		}

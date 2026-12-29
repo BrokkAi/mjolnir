@@ -115,7 +115,7 @@ func (h *sshContainerHost) stage(t *testing.T, configuration string, hostMbx *Ho
 	if hostMbx != nil && hostMbx.Program == "" {
 		hostMbx = &HostMbx{Program: h.hostMbx, Version: hostMbx.Version}
 	}
-	return StageSSHContainerMbx(h.executor(t), &locator, h.workerRoot, configuration, []string{h.reviewerConfigRoot}, hostMbx)
+	return LiveMbx(h.executor(t), &locator, h.workerRoot, []string{h.reviewerConfigRoot}).StageSSHContainerMbx(configuration, hostMbx)
 }
 
 func (h *sshContainerHost) recorded() []core.CommandSpec {
@@ -370,4 +370,394 @@ func statMode(t *testing.T, path string) os.FileMode {
 		t.Fatal(err)
 	}
 	return info.Mode().Perm()
+}
+
+func (host *sshContainerHost) files(t *testing.T) []string {
+	var paths []string
+	err := filepath.WalkDir(host.hel, func(path string, _ os.DirEntry, err error) error {
+		paths = append(paths, path)
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return paths
+}
+
+func TestSSHContainerFirstPublisherKeepsSharedMbxPolicy(t *testing.T) {
+	for _, tc := range []struct {
+		winner   string
+		mismatch bool
+	}{
+		{"A", false}, {"B", false}, {"A", true}, {"B", true},
+		{"live", false}, {"live", true},
+	} {
+		t.Run(fmt.Sprintf("%s/mismatch=%t", tc.winner, tc.mismatch), func(t *testing.T) {
+			host := newSSHContainerHost(t, "1.30.0")
+			executor := host.executor(t)
+			locator := sshPodmanLocator()
+			policy := filepath.Join(host.hel, "mbx-config/config.toml")
+			writeFixture(t, policy, []byte("original"))
+			roots := map[string]string{
+				"A": host.workerRoot,
+				"B": filepath.Join(filepath.Dir(host.workerRoot), "fedcba9876543210fedcba9876543210"),
+			}
+			for _, root := range roots {
+				for _, name := range []string{"mbx", "bin/mbx", "bin/cargo"} {
+					writeFixture(t, filepath.Join(root, name), []byte("# mjolnir-mbx-shim\nold"))
+				}
+			}
+			before := host.files(t)
+			stages := map[string]*PreparedMbx{}
+			for _, id := range []string{"A", "B"} {
+				if id == "B" && tc.winner == "live" {
+					break
+				}
+				root := roots[id]
+				p, err := NewPreparedMbx(executor, &locator, filepath.Base(root), root, []string{filepath.Join(host.reviewerConfigRoot, id)})
+				if err != nil {
+					t.Fatal(err)
+				}
+				stages[id] = p
+				binary := &HostMbx{Program: host.hostMbx, Version: "1.30.0"}
+				mismatch := tc.mismatch && tc.winner != id
+				if mismatch {
+					binary.Version = "1.31.0"
+				}
+				_, err = p.StageSSHContainerMbx(id, binary)
+				if mismatch {
+					if err == nil || !strings.Contains(err.Error(), sshMbxStepPurposes[5]+" failed") {
+						t.Fatalf("expected version mismatch, got %v", err)
+					}
+				} else if err != nil {
+					t.Fatal(err)
+				}
+			}
+			want := tc.winner
+			order := []string{"A", "B"}
+			switch want {
+			case "B":
+				slices.Reverse(order)
+			case "live":
+				if _, err := host.stage(t, want, nil); err != nil {
+					t.Fatal(err)
+				}
+				order = []string{"A"}
+			}
+			for _, id := range order {
+				p := stages[id]
+				err := p.Publish(executor)
+				p.Close()
+				if err != nil {
+					t.Fatal(err)
+				}
+				if !tc.mismatch || id == want {
+					if got := readFixture(t, filepath.Join(roots[id], "mbx")); got != readFixture(t, host.hostMbx) {
+						t.Fatalf("%s failed to publish its executable", id)
+					}
+				}
+				link := filepath.Join(host.reviewerConfigRoot, id, "mbx/config.toml")
+				if target, err := os.Readlink(link); err != nil || target != policy {
+					t.Fatalf("%s -> %q, %v", link, target, err)
+				}
+				for _, path := range []string{link, filepath.Join(host.home, ".config/mbx/config.toml")} {
+					if got := readFixture(t, path); got != want {
+						t.Fatalf("after %s published, %s read %q, want %q", id, path, got, want)
+					}
+				}
+			}
+			if got := host.files(t); !slices.Equal(got, before) {
+				t.Fatalf("unexpected files after close: %q, want %q", got, before)
+			}
+		})
+	}
+}
+
+func TestSSHContainerReplacementKeepsMbxPrivateUntilPublish(t *testing.T) {
+	for _, scheme := range []string{"managed", "legacy", "missing", "mismatch", "policy failure"} {
+		t.Run(scheme, func(t *testing.T) {
+			host := newSSHContainerHost(t, "1.30.0")
+			executor := host.executor(t)
+			locator := sshPodmanLocator()
+			policy := filepath.Join(host.hel, "mbx-config/config.toml")
+			published := filepath.Join(host.workerRoot, "mbx")
+			mbx := filepath.Join(host.workerRoot, "bin/mbx")
+			cargo := filepath.Join(host.workerRoot, "bin/cargo")
+			old := map[string]string{policy: "old policy", mbx: "legacy executable"}
+			want := SshContainerMbxLegacy
+			if scheme != "legacy" {
+				old[published] = "old executable"
+				old[mbx] = "# mjolnir-mbx-shim\nold mbx"
+				old[cargo] = "# mjolnir-mbx-shim\nold cargo"
+				want = SshContainerMbxInstalled
+			}
+			for path, body := range old {
+				writeFixture(t, path, []byte(body))
+			}
+			links := []string{filepath.Join(host.home, ".config/mbx/config.toml"), filepath.Join(host.reviewerConfigRoot, "mbx/config.toml")}
+			// Start with a different, valid link so even an early relink is visible.
+			previous := filepath.Join(host.hel, "previous.toml")
+			writeFixture(t, previous, []byte(old[policy]))
+			for _, link := range links {
+				makeFixtureDir(t, filepath.Dir(link))
+				if err := os.Symlink(previous, link); err != nil {
+					t.Fatal(err)
+				}
+			}
+			checkLive := func() {
+				t.Helper()
+				for path, body := range old {
+					if got := readFixture(t, path); got != body {
+						t.Fatalf("%s changed before publish: %q", path, got)
+					}
+				}
+				for _, link := range links {
+					if target, err := os.Readlink(link); err != nil || target != previous {
+						t.Fatalf("%s before publish: %q, %v", link, target, err)
+					}
+				}
+			}
+			binary := &HostMbx{Program: host.hostMbx, Version: "1.30.0"}
+			var failedStep string
+			switch scheme {
+			case "missing":
+				binary = nil
+				want = SshContainerMbxHostMbxUnavailable
+			case "mismatch":
+				binary.Version = "1.31.0"
+				failedStep = sshMbxStepPurposes[5]
+			case "policy failure":
+				failedStep = sshMbxStepPurposes[0]
+			}
+			prepare := func(config string) *PreparedMbx {
+				t.Helper()
+				start := len(host.recorded())
+				p, err := NewPreparedMbx(executor, &locator, filepath.Base(host.workerRoot), host.workerRoot, []string{host.reviewerConfigRoot})
+				if err != nil {
+					t.Fatal(err)
+				}
+				if scheme == "policy failure" {
+					// Block creation of the private worker directory in step 0.
+					writeFixture(t, p.root(), []byte("blocked"))
+				}
+				result, err := p.StageSSHContainerMbx(config, binary)
+				if failedStep != "" {
+					if err == nil || !strings.Contains(err.Error(), failedStep+" failed") {
+						t.Fatalf("expected %s failure, got %v", failedStep, err)
+					}
+				} else if err != nil || result.Kind != want {
+					t.Fatalf("prepare: %+v, %v", result, err)
+				}
+				commands := host.recorded()[start:]
+				if len(commands) != 2 || commands[0].Purpose != "remove stale private mbx staging" ||
+					commands[1].Purpose != "stage the session mbx in the container" {
+					t.Fatalf("expected one cleanup and one payload SSH command, got %+v", commands)
+				}
+				checkLive()
+				return p
+			}
+
+			before := host.files(t)
+			accepted := prepare(mbxPolicy)
+			kept := host.files(t)
+			rejected := prepare("rejected policy")
+			rejected.Close()
+			checkLive()
+			if got := host.files(t); !slices.Equal(got, kept) {
+				t.Fatalf("reject changed staging files: %q, want %q", got, kept)
+			}
+			err := accepted.Publish(executor)
+			accepted.Close()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := host.files(t); !slices.Equal(got, before) {
+				t.Fatalf("unexpected files after close: %q, want %q", got, before)
+			}
+			if scheme == "policy failure" {
+				checkLive()
+				return
+			}
+			for _, path := range slices.Concat(links, []string{policy}) {
+				if got := readFixture(t, path); got != mbxPolicy {
+					t.Fatalf("%s: %q", path, got)
+				}
+			}
+			if scheme != "managed" {
+				for path, body := range old {
+					if path != policy && readFixture(t, path) != body {
+						t.Fatalf("policy-only publish changed %s", path)
+					}
+				}
+				return
+			}
+			if got := readFixture(t, published); got != readFixture(t, host.hostMbx) {
+				t.Fatalf("published executable: %q", got)
+			}
+			for _, path := range []string{cargo, mbx} {
+				if got := readFixture(t, path); !strings.Contains(got, fmt.Sprintf("exec '%s' \"$@\"", published)) {
+					t.Fatalf("%s: %q", path, got)
+				}
+			}
+		})
+	}
+}
+
+func TestPreparedMbxSweepsOnlyInterruptedStagesOfItsSession(t *testing.T) {
+	host := newSSHContainerHost(t, "1.30.0")
+	executor := host.executor(t)
+	locator := sshPodmanLocator()
+	prepare := func(root string) *PreparedMbx {
+		t.Helper()
+		p, err := NewPreparedMbx(executor, &locator, filepath.Base(root), root, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+	stage := func(root string) *PreparedMbx {
+		t.Helper()
+		makeFixtureDir(t, filepath.Join(root, "bin"))
+		p := prepare(root)
+		if _, err := p.StageSSHContainerMbx(mbxPolicy, &HostMbx{Program: host.hostMbx, Version: "1.30.0"}); err != nil {
+			p.Close()
+			t.Fatal(err)
+		}
+		return p
+	}
+	paths := func(p *PreparedMbx) []string {
+		return []string{p.root(), filepath.Join(host.hel, strings.TrimPrefix(p.policy(), "/var/lib/hel/"))}
+	}
+
+	active := stage(host.workerRoot)
+	defer active.Close()
+	sibling := stage(filepath.Join(filepath.Dir(host.workerRoot), "fedcba9876543210fedcba9876543210"))
+	defer sibling.Close()
+	abandoned := stage(host.workerRoot)
+	abandoned.live.Release() // Simulate losing the daemon before Close.
+	for _, path := range paths(abandoned) {
+		if info, err := os.Stat(path); err != nil || !info.IsDir() {
+			t.Fatalf("missing stage %s: %v", path, err)
+		}
+	}
+
+	next := prepare(host.workerRoot)
+	defer next.Close()
+	for _, path := range paths(abandoned) {
+		if _, err := os.Stat(path); !os.IsNotExist(err) {
+			t.Errorf("expected abandoned stage %s removed, got %v", path, err)
+		}
+	}
+	for _, path := range slices.Concat(paths(active), paths(sibling)) {
+		if info, err := os.Stat(path); err != nil || !info.IsDir() {
+			t.Errorf("lost live stage %s: %v", path, err)
+		}
+	}
+}
+
+func TestPreparedNitroMbxPublishesShimsWithUnchangedPin(t *testing.T) {
+	host := newSSHContainerHost(t, "1.30.0")
+	// Route sudo -n <worker> microvm exec through the fixture's local engine.
+	core.InstallScriptOnlyFake(filepath.SplitList(host.path)[0], "sudo", `#!/bin/sh
+[ "$3" = microvm ] && [ "$4" = exec ] || exit 97
+shift 3
+exec podman "$@"
+`)
+	locator := sshPodmanLocator()
+	locator.Kind = core.TargetsTargetLocatorSshNitro
+	executor := host.executor(t)
+	p, err := NewPreparedMbx(executor, &locator, filepath.Base(host.workerRoot), host.workerRoot, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer p.Close()
+	policy := filepath.Join(host.hel, "mbx-config/config.toml")
+	writeFixture(t, policy, []byte(mbxPolicy))
+	stable := SessionMbxPath(host.workerRoot)
+	staged := SessionMbxPath(p.root())
+	makeFixtureDir(t, p.root())
+	for _, path := range []string{stable, staged} {
+		if err := os.Link(host.hostMbx, path); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := p.StageShims(); err != nil {
+		t.Fatal(err)
+	}
+	if err := p.Publish(executor); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(staged); !os.IsNotExist(err) {
+		t.Fatalf("expected staged pin removed, got %v", err)
+	}
+	pin, err := os.Stat(host.hostMbx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if live, err := os.Stat(stable); err != nil || !os.SameFile(pin, live) {
+		t.Fatalf("live mbx lost its pin: %v", err)
+	}
+	for _, name := range []string{"cargo", "mbx"} {
+		got := readFixture(t, filepath.Join(host.workerRoot, "bin", name))
+		if !strings.Contains(got, "\n# mjolnir-mbx-shim\n") || !strings.Contains(got, fmt.Sprintf("exec '%s' \"$@\"", stable)) {
+			t.Fatalf("%s shim: %q", name, got)
+		}
+	}
+	if got := readFixture(t, policy); got != mbxPolicy {
+		t.Fatalf("Nitro policy changed: %q", got)
+	}
+}
+
+func TestMbxDirectoryLockWithoutFlock(t *testing.T) {
+	for _, fallback := range []string{"perl", "python3"} {
+		t.Run(fallback, func(t *testing.T) {
+			host := newSSHContainerHost(t, "1.30.0")
+			host.path = filepath.SplitList(host.path)[0]
+			for _, name := range []string{"env", "sh", "sed", "mkdir", "chmod", "mktemp", "cat", "rm", "ln", fallback} {
+				if err := os.Symlink(filepath.Join("/usr/bin", name), filepath.Join(host.path, name)); err != nil {
+					t.Fatal(err)
+				}
+			}
+			// Probe a separate open of the shared directory at each rename.
+			// Policy writes must conflict (42), home relinks must succeed (0).
+			core.InstallScriptOnlyFake(host.path, "mv", `#!/bin/sh
+/usr/bin/flock -n -E 42 "$FAKE_HEL/mbx-config" /bin/true
+echo "$?" >> "$FAKE_LOG.probes"
+exec /usr/bin/mv "$@"
+`)
+			policy := filepath.Join(host.hel, "mbx-config/config.toml")
+			writeFixture(t, policy, []byte("old"))
+			before := host.files(t)
+			if _, err := host.stage(t, "live", nil); err != nil {
+				t.Fatal(err)
+			}
+			executor := host.executor(t)
+			locator := sshPodmanLocator()
+			p, err := NewPreparedMbx(executor, &locator, filepath.Base(host.workerRoot), host.workerRoot, []string{host.reviewerConfigRoot})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := p.StageSSHContainerMbx(mbxPolicy, nil); err != nil {
+				p.Close()
+				t.Fatal(err)
+			}
+			if got := readFixture(t, policy); got != "live" {
+				t.Errorf("before publish: %q", got)
+			}
+			err = p.Publish(executor)
+			p.Close()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := readFixture(t, policy); got != mbxPolicy {
+				t.Errorf("after publish: %q", got)
+			}
+			if got := strings.Fields(readFixture(t, host.log+".probes")); !slices.Equal(got, []string{"42", "0", "0", "42", "42", "0", "0"}) {
+				t.Errorf("lock probes at live write, private stage and publish: %v", got)
+			}
+			if got := host.files(t); !slices.Equal(got, before) {
+				t.Fatalf("after close: %q, want %q", got, before)
+			}
+		})
+	}
 }

@@ -138,6 +138,7 @@ func RelaySeedForRestore(canonical *core.CanonicalSessionSnapshot, harness core.
 	seed.NativeSessionUnused = nativeContinuity && CurrentNativeSessionIsUnused(canonical, nil)
 	if archived := canonical.Mailbox; archived != nil {
 		mailbox := core.CanonicalMailbox{
+			ScheduledWakes:       core.DeepClone(archived.ScheduledWakes),
 			DeliveredEventKeys:   maps.Clone(archived.DeliveredEventKeys),
 			ReleasedFinishedKeys: slices.Clone(archived.ReleasedFinishedKeys),
 			FinishedKeyPins:      maps.Clone(archived.FinishedKeyPins),

@@ -35,6 +35,15 @@ type ViewerBackgroundTask struct {
 	CanStop     bool   `json:"can_stop"`
 }
 
+// ViewerScheduledWake is one wakeup or cron job the agent scheduled. It is a
+// future event, not running work: the viewer lists it apart from background
+// tasks and offers no way to stop it.
+type ViewerScheduledWake struct {
+	ID           string `json:"id"`
+	Description  string `json:"description"`
+	NextFireAtMs int64  `json:"next_fire_at_ms"`
+}
+
 // ViewerOperationKind is the kind of a running operation (kebab-case).
 type ViewerOperationKind string
 
@@ -999,6 +1008,7 @@ type ViewerSession struct {
 	QueuedPrompts    []ViewerQueuedPrompt             `json:"queued_prompts,omitempty" serde:"default"`
 	ActiveUserShells []ViewerUserShell                `json:"active_user_shells,omitempty" serde:"default"`
 	BackgroundTasks  []ViewerBackgroundTask           `json:"background_tasks,omitempty" serde:"default"`
+	ScheduledWakes   []ViewerScheduledWake            `json:"scheduled_wakes,omitempty" serde:"default"`
 	// PendingElicitations are the form questions the session is blocked on,
 	// published so a phone can answer them. These are the agent's own
 	// questions, already visible in the transcript, so they travel whole
