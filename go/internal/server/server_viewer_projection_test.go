@@ -372,14 +372,29 @@ func TestViewerReportsConfigurationDriftWithoutExposingPrivateConfiguration(t *t
 	if first.ConfigurationIssue == nil || !strings.Contains(*first.ConfigurationIssue, "missing bundle") {
 		t.Fatalf("configuration issue = %v, want one naming the missing bundle", first.ConfigurationIssue)
 	}
+	english := *first.ConfigurationIssue
+	for language, want := range map[l10n.Language]string{
+		"en": "missing bundle", "es": "falta", "fr": "manquant", "pt-BR": "ausente",
+	} {
+		shown := first.shownIn(l10n.For(language), false)
+		if issue := shown.ConfigurationIssue; issue == nil {
+			t.Errorf("%s: missing configuration issue", language)
+		} else if !strings.Contains(strings.ToLower(*issue), want) || !strings.Contains(*issue, "hel") {
+			t.Errorf("%s: configuration issue = %q, want %q and bundle hel", language, *issue, want)
+		}
+	}
+	if first.ConfigurationIssue == nil || *first.ConfigurationIssue != english {
+		t.Fatal("localization changed the shared configuration issue")
+	}
 	text := marshalToString(t, snapshot)
 	if strings.Contains(text, "secret-token") || strings.Contains(text, "/highly/secret") {
 		t.Fatalf("the snapshot publishes private configuration: %s", text)
 	}
 	config.Bundles["hel"] = bundle
 	repaired := ViewerSnapshotFromConfigState(&config, &state, 2)
-	if issue := firstViewerSession(t, &repaired).ConfigurationIssue; issue != nil {
-		t.Fatalf("configuration issue after the repair = %q, want none", *issue)
+	fixed := firstViewerSession(t, &repaired)
+	if fixed.ConfigurationIssue != nil || fixed.shownIn(l10n.For("fr"), false).ConfigurationIssue != nil {
+		t.Fatal("configuration issue remains after the repair")
 	}
 }
 
