@@ -436,7 +436,15 @@ func TestSuspendRecordsCancellationWhileJoiningSync(t *testing.T) {
 	case <-ctx.Done():
 		t.Fatal(ctx.Err())
 	}
-	recorded := originDeltaMarkerReached(ctx.Done(), filepath.Join(root, core.WorkerSuspendRestart))
+	var recorded bool
+	for !recorded && ctx.Err() == nil {
+		recorded, err = store.LoadClosingCancelRequested(id)
+		requireNoError(t, err)
+		if !recorded {
+			time.Sleep(time.Millisecond)
+		}
+	}
+	lifecycleCRequireAbsent(t, filepath.Join(root, core.WorkerSuspendRestart), "restart record")
 	running.Release()
 	err = <-done
 	if !recorded || err == nil || controller.State.Sessions.Index(id).State != core.SessionStateParked {

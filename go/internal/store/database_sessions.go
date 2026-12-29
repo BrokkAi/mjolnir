@@ -2276,6 +2276,7 @@ func failUnreadySession(sessionID, cause string, observedState core.SessionState
 // closingConsentRecord keeps the consent, accepted origins and cancellation
 // decision for one Closing intent. A consent-less close can still be cancelled.
 type closingConsentRecord struct {
+	RollbackReason  string                         `json:"rollback_reason,omitempty"`
 	CancelRequested bool                           `json:"cancel_requested,omitempty"`
 	Consent         *core.SuspendConsent           `json:"consent"`
 	AcceptedOrigins map[string]core.AcceptedOrigin `json:"accepted_origins,omitempty"`
@@ -2739,44 +2740,84 @@ func saveClosingConsentRecord(q Queryer, id string, stored *closingConsentRecord
 // still owns this close. Ownership excludes a later close on the same target
 // and checkpoint, which the session row alone cannot distinguish.
 func RecordClosingCancelRequested(accepted *core.SessionRecord) error {
-	_, err := submitDatabaseWrite("record closing cancellation", func(connection *Connection) (unitResult, error) {
+	_, _, err := RecordClosingRollback(accepted, "")
+	return err
+}
+
+type rollbackResult struct {
+	reason string
+	owned  bool
+}
+
+// Compare archive paths as stored. Loading expands a bare name under the
+// sessions root while the admitted controller may still hold the bare name.
+func sameRollbackSource(current, expected *core.SessionRecord) bool {
+	if !reflect.DeepEqual(current.Target, expected.Target) {
+		return false
+	}
+	if current.Checkpoint == nil || expected.Checkpoint == nil {
+		return current.Checkpoint == expected.Checkpoint
+	}
+	a, b := *current.Checkpoint, *expected.Checkpoint
+	root := configuredSessionsRoot()
+	a.ArchivePath = encodeCheckpointArchivePath(a.ArchivePath, root)
+	b.ArchivePath = encodeCheckpointArchivePath(b.ArchivePath, root)
+	return a == b
+}
+
+func RecordClosingRollback(accepted *core.SessionRecord, reason string) (string, bool, error) {
+	result, err := submitDatabaseWrite("record closing cancellation", func(connection *Connection) (rollbackResult, error) {
 		tx, err := connection.BeginWith(TransactionImmediate)
 		if err != nil {
-			return unitResult{}, err
+			return rollbackResult{}, err
 		}
 		defer tx.Rollback()
 		current, err := loadSessionWith(tx, accepted.ID, configuredSessionsRoot())
 		if err != nil || current == nil || current.State != core.SessionStateClosing {
-			return unitResult{}, err
+			return rollbackResult{}, err
 		}
-		if !reflect.DeepEqual(current.Target, accepted.Target) || !reflect.DeepEqual(current.Checkpoint, accepted.Checkpoint) {
-			return unitResult{}, nil
+		if !sameRollbackSource(current, accepted) {
+			return rollbackResult{}, nil
 		}
 		stored, err := loadClosingConsentRecordWith(tx, accepted.ID)
 		if err != nil {
-			return unitResult{}, err
+			return rollbackResult{}, err
 		}
 		if stored == nil {
 			stored = &closingConsentRecord{}
 		}
-		stored.CancelRequested = true
-		if err := saveClosingConsentRecord(tx, accepted.ID, stored); err != nil {
-			return unitResult{}, err
+		if stored.CancelRequested && stored.RollbackReason != "" {
+			return rollbackResult{stored.RollbackReason, true}, nil
 		}
-		return unitResult{}, tx.Commit()
+		stored.CancelRequested = true
+		if stored.RollbackReason == "" {
+			stored.RollbackReason = reason
+		}
+		if err := saveClosingConsentRecord(tx, accepted.ID, stored); err != nil {
+			return rollbackResult{}, err
+		}
+		return rollbackResult{stored.RollbackReason, true}, tx.Commit()
 	})
-	return err
+	return result.reason, result.owned, err
 }
 
 // LoadClosingCancelRequested reports whether recovery must roll back the close.
 func LoadClosingCancelRequested(sessionID string) (bool, error) {
+	cancel, _, err := LoadClosingRollback(sessionID)
+	return cancel, err
+}
+
+func LoadClosingRollback(sessionID string) (bool, string, error) {
 	connection, err := openReader(DatabasePath())
 	if err != nil {
-		return false, err
+		return false, "", err
 	}
 	defer connection.Close()
 	record, err := loadClosingConsentRecordWith(connection, sessionID)
-	return record != nil && record.CancelRequested, err
+	if record == nil {
+		return false, "", err
+	}
+	return record.CancelRequested, record.RollbackReason, err
 }
 
 // loadClosingConsentRecordWith reads sessions.closing_consent; nil when the
@@ -5179,7 +5220,7 @@ func RollbackAutoSuspendedClosing(previous *core.SessionRecord) error {
 		if err != nil {
 			return unitResult{}, err
 		}
-		if current == nil || current.State != core.SessionStateClosing || !reflect.DeepEqual(current.Target, copy.Target) || !reflect.DeepEqual(current.Checkpoint, copy.Checkpoint) {
+		if current == nil || current.State != core.SessionStateClosing || !sameRollbackSource(current, &copy) {
 			return unitResult{}, errors.New("auto-suspend no longer owns the session")
 		}
 		var generation bool

@@ -12,7 +12,6 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"syscall"
 	"testing"
@@ -49,63 +48,9 @@ func TestOriginDeltaMoveReusesTheSourceLeaseUntilQuiescence(t *testing.T) {
 		}
 		return
 	}
-	installIsolatedWriter(t)
+	controller, channels, handle := liveStopFixture(t)
 	ctx := t.Context()
 	data := os.Getenv("MJ_DATA_DIR")
-	origin, clone := initManagedCloneWithOrigin(t, data, core.LatchRelaySession)
-	controller, channels, handle := CloseCutControllerWith(t, ctx, core.SessionStateRunning, false)
-	session := controller.State.Sessions.IndexMut(core.LatchRelaySession)
-	localBare, ok := session.Target.(core.TargetLocatorLocalBare)
-	if !ok {
-		t.Fatal("expected a local worker")
-	}
-	workerRoot := localBare.WorkerRoot
-	attachLocalManagedClone(session, clone, origin)
-	PersistControllerFixture(&controller)
-	requireNoError(t, os.MkdirAll(workerRoot, 0o777))
-	backend, _, err := controller.workerPlacement(ctx, core.LatchRelaySession)
-	requireNoError(t, err)
-	launch, err := controller.currentWorkerLaunchConfig(core.LatchRelaySession, &backend)
-	requireNoError(t, err)
-	requireNoError(t, launch.Write(filepath.Join(workerRoot, "launch.json")))
-
-	stat, err := os.ReadFile("/proc/self/stat")
-	requireNoError(t, err)
-	closing := strings.LastIndex(string(stat), ")")
-	if closing < 0 {
-		t.Fatalf("no ) in %q", stat)
-	}
-	fields := strings.Fields(string(stat)[closing+1:])
-	if len(fields) <= 19 {
-		t.Fatalf("too few fields in %q", stat)
-	}
-	start, err := strconv.ParseUint(fields[19], 10, 64)
-	requireNoError(t, err)
-	requireNoError(t, core.WorkerSuspendWrite(workerRoot, core.WorkerSuspendCapability, core.WorkerIdentity{
-		Pid:   uint32(os.Getpid()),
-		Start: start,
-	}))
-	core.InstallFakeWorkerFrom(
-		core.ScriptOnlyFakeDispatcher(),
-		workerRoot,
-		"hel",
-		fmt.Sprintf(`if [ "$1 $2" = "worker build-id" ]; then
-    echo "%s"
-    exit 0
-fi
-if [ "$1 $2" = "worker liveness" ]; then
-    [ "$3" = "--help" ] && exit 0
-    echo alive
-    exit 0
-fi
-if [ "$1 $2" = "worker quiesce" ]; then
-    echo "injected quiescence refusal" >&2
-    exit 1
-fi
-exit 2
-`, core.WorkerBuildStamp()),
-	)
-
 	admission := store.SessionAdmission(core.LatchRelaySession)
 	sourceRelay, err := moveSourceRelayLease(ctx, &admission, &channels.Control, core.LatchRelaySession)
 	requireNoError(t, err)
@@ -665,7 +610,7 @@ func TestSuspendUpgradeRenewsTheIdleReservation(t *testing.T) {
 	if got := held.ConnectionMut().ProtocolVersion(); got != core.RelaySkipCheckoutHoldersProtocol-1 {
 		t.Fatalf("protocol = %d", got)
 	}
-	requireNoError(t, releaseForSuspendUpgrade(ctx, takeReservationLease(&reservation)))
+	requireNoError(t, releaseForSuspendUpgrade(ctx, &reservation.lease))
 	lease, acquired, err := idleWorkspaceLeaseAcquireForReplacement(ctx, &admission, handle, core.HarnessKindCodex, core.WorkerReplacementOther)
 	requireNoError(t, err)
 	if !acquired {
@@ -681,4 +626,49 @@ func TestSuspendUpgradeRenewsTheIdleReservation(t *testing.T) {
 	requireNoError(t, err)
 	t.Cleanup(replacement.Close)
 	requireNoError(t, replacement.ConfirmIdle(ctx))
+}
+
+func liveStopFixture(t *testing.T) (Controller, *sessionruntime.SessionManagerChannels, *sessionruntime.ManagedSessionHandle) {
+	t.Helper()
+	installIsolatedWriter(t)
+	ctx := t.Context()
+	data := os.Getenv("MJ_DATA_DIR")
+	origin, clone := initManagedCloneWithOrigin(t, data, core.LatchRelaySession)
+	controller, channels, handle := CloseCutControllerWith(t, ctx, core.SessionStateRunning, false)
+	session := controller.State.Sessions.IndexMut(core.LatchRelaySession)
+	localBare, ok := session.Target.(core.TargetLocatorLocalBare)
+	if !ok {
+		t.Fatal("expected a local worker")
+	}
+	workerRoot := localBare.WorkerRoot
+	attachLocalManagedClone(session, clone, origin)
+	PersistControllerFixture(&controller)
+	requireNoError(t, os.MkdirAll(workerRoot, 0o777))
+	backend, _, err := controller.workerPlacement(ctx, core.LatchRelaySession)
+	requireNoError(t, err)
+	launch, err := controller.currentWorkerLaunchConfig(core.LatchRelaySession, &backend)
+	requireNoError(t, err)
+	requireNoError(t, launch.Write(filepath.Join(workerRoot, "launch.json")))
+
+	identity, err := core.CurrentWorkerIdentity()
+	requireNoError(t, err)
+	requireNoError(t, core.WorkerSuspendWrite(workerRoot, core.WorkerSuspendCapability, identity))
+	core.InstallFakeWorkerFrom(
+		core.ScriptOnlyFakeDispatcher(),
+		workerRoot,
+		"hel",
+		fmt.Sprintf(`if [ "$1 $2" = "worker build-id" ]; then
+    echo "%s"
+    exit 0
+fi
+if [ "$1 $2" = "worker quiesce" ]; then
+    touch %s
+    echo "injected quiescence refusal" >&2
+    exit 1
+fi
+%s
+`, core.WorkerBuildStamp(), core.PosixQuote(filepath.Join(workerRoot, "quiesced")), teRestartScript("echo alive", "touch "+core.PosixQuote(filepath.Join(workerRoot, "restarted")), LatchRelayProxyCommand(filepath.Join(data, "relay")))),
+	)
+
+	return controller, channels, handle
 }

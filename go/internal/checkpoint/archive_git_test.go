@@ -12,6 +12,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
 
 func TestReviewedTreeRefPointsToTheReviewedCommit(t *testing.T) {
@@ -145,5 +147,38 @@ func TestReviewRefTransactionRejectsMalformedFieldsBeforeRunningGit(t *testing.T
 		if err := PinReviewTree(nil, "", ref, oid+suffix); err == nil {
 			t.Errorf("accepted object suffix %q", suffix)
 		}
+	}
+}
+
+// Name the conflicting checkout path, never the external worktree's host
+// directory or its generated restore name.
+func TestSuspendPreflightExplainsALinkedWorktreeLayoutThePersonCanFix(t *testing.T) {
+	t.Parallel()
+	for _, test := range []struct {
+		name, scope, remedy string
+		prepare             func(root *snapRepo)
+	}{
+		{"worktree inside .git", ".git/lane", ".git", func(root *snapRepo) {
+			snapGit(root.checkout, "worktree", "add", "--detach", filepath.Join(root.checkout, ".git", "lane"), "HEAD")
+		}},
+		{"worktree at .mj beside an external one", ".mj", ".mj/worktrees", func(root *snapRepo) {
+			snapGit(root.checkout, "worktree", "add", "--detach", filepath.Join(root.temp, "external", "lane"), "HEAD")
+			snapGit(root.checkout, "worktree", "add", "--detach", filepath.Join(root.checkout, ".mj"), "HEAD")
+		}},
+		{"link at .mj/worktrees beside an external worktree", ".mj/worktrees", ".mj/worktrees", func(root *snapRepo) {
+			snapGit(root.checkout, "worktree", "add", "--detach", filepath.Join(root.temp, "external", "lane"), "HEAD")
+			outside := filepath.Join(root.temp, "outside")
+			snapMustDo(os.MkdirAll(outside, 0o777))
+			snapMustDo(os.MkdirAll(filepath.Join(root.checkout, ".mj"), 0o777))
+			snapMustDo(core.InstallDirectoryLink(outside, filepath.Join(root.checkout, ".mj", "worktrees")))
+		}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			root := newSnapRepo(t)
+			test.prepare(root)
+			requireScopedPreflightRefusal(t, root.checkout, core.CheckoutKey{RepositoryID: "project"}.ScopedPath(test.scope),
+				test.remedy, root.temp, "external-")
+		})
 	}
 }

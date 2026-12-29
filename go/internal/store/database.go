@@ -99,7 +99,8 @@ const ec2DestroyRequestsRevision int64 = unconfirmedResizeRevision + 1
 const decisionArtifactsRevision int64 = ec2DestroyRequestsRevision + 1
 const pendingFormRevision int64 = decisionArtifactsRevision + 1
 const finishReportIndexRevision int64 = pendingFormRevision + 1
-const schemaVersion int64 = finishReportIndexRevision
+const rollbackReasonRevision int64 = finishReportIndexRevision + 1
+const schemaVersion int64 = rollbackReasonRevision
 
 // closeKindColumnMayBeMissing makes LoadStateWith check for sessions.close_kind
 // before reading it: migration fixtures load historical schemas that lack it.

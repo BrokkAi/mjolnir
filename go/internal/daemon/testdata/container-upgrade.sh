@@ -134,6 +134,14 @@ case "$MJ_TEST_MODE $*" in
         done
         exit ;;
 esac
+# Only the private candidate survives collection of the shared worker.
+retained=${MJ_TEST_RETAINED_ROOT:-}
+forbidden() { echo "$*" >>forbidden; exit 1; }
+record_pin() {
+    case "$1" in */hel.prepared-*) ;; *) forbidden "non-private worker $1" ;; esac
+    echo "$1" >candidate
+    printf 'pin ' >>probes
+}
 case "$*" in
     "container ls "*) echo "source-container $MJ_TEST_NAME|running" ;;
     "container inspect "*)
@@ -169,13 +177,24 @@ case "$*" in
         fi
         echo x >>replace
         echo upgrade-test >replaced
-        rm -f hel ;;
+        rm -f hel
+        if [ -n "$retained" ]; then echo old >hel; fi ;;
     "exec --detach "*)
         echo x >>start
         echo '{"state":"revoked"}' >launch
         # End at the launch boundary. The random fixture is not executable.
         exit 1 ;;
-    *liveness*) if [ -f replaced ] || [ -f started ]; then echo dead; else echo alive; fi ;;
+    *liveness*)
+        if [ -n "$retained" ] && [ -f replaced ] && [ ! -f promote ]; then
+            case "$*" in
+                *'hel_root='*) printf '78 ' >>probes; exit 78 ;;
+            esac
+            while [ "$#" -gt 5 ]; do shift; done
+            [ -f pin ] && [ "$1" = "$(cat candidate)" ] &&
+                [ "$2 $3 $4 $5" = "worker liveness --root ${1%/*}" ] || forbidden "wrong probe $*"
+            printf 'direct ' >>probes
+        fi
+        if [ -f replaced ] || [ -f started ]; then echo dead; else echo alive; fi ;;
     *" stop "*) touch stopped ;;
     *"restore.lock"*) echo x >>restore ;;
     *" inspect "*|inspect*) echo true ;;
@@ -197,16 +216,35 @@ case "$*" in
     *mj-worker-digest*)
         case "$*" in *worker-binaries*) exit 1 ;; esac
         sha256sum hel ;;
-    *"uname -sm") echo Linux x86_64 ;;
-    *'source=$1; temporary=$2; destination=$3'*) [ -f pin ] || exit 75 ;;
+    *"uname -sm")
+        if [ "$MJ_TEST_MODE" = architecture ] && [ -f replaced ]; then echo Linux aarch64; else echo Linux x86_64; fi ;;
+    *'source=$1; temporary=$2; destination=$3'*)
+        [ -f pin ] && [ ! -f candidate ] || exit 75
+        if [ -n "$retained" ]; then
+            while [ "$1" != mj-worker-store ]; do shift; done
+            record_pin "$5"
+        fi ;;
     *'df -'[BP]*) echo 999999999 ;;
     "cp "*)
+        if [ -n "$retained" ] && [ -f replaced ] && { [ "$MJ_TEST_MODE" != recover-cold ] || [ -f candidate ]; }; then
+            forbidden "cold worker transfer after replacement"
+        fi
         echo x >>upload
         hold release
         case "$MJ_TEST_MODE" in fail|committed-upload-error) exit 1 ;; esac
         cp "$2" pin ;;
-    *'ln -sfn'*'/opt/mjolnir/mj-worker'*) ln -s source pin ;;
+    *'ln -sfn'*'/opt/mjolnir/mj-worker'*)
+        if [ -n "$retained" ]; then
+            while [ "$1" != mj-worker-store ]; do shift; done
+            record_pin "$3"
+        fi
+        ln -s source pin ;;
+    *mj-control-promote*) if [ -n "$retained" ]; then forbidden "published control worker"; fi ;;
     *mj-worker-promote*)
+        if [ -n "$retained" ]; then
+            while [ "$1" != mj-worker-promote ]; do shift; done
+            [ "$2" = "$(cat candidate)" ] || forbidden "promoted a different worker $2"
+        fi
         echo x >>promote
         hold continue
         mv -f pin hel ;;

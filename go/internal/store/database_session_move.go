@@ -415,6 +415,13 @@ func saveMoveOutcomeWith(connection *Connection, operation *core.MoveOperation, 
 			return false, err
 		}
 		failedClosingSource = changed != 0
+		// A missing source failed before the Move sealed a copy. Release
+		// its rollback pin in the same transaction that ends Closing.
+		if failedClosingSource && !operation.InPlace && operation.RecoverySession == nil && !operation.CheckpointRetained() {
+			if _, err := tx.Exec("DELETE FROM session_suspend_generations WHERE session_id=?1", operation.Selection.SessionID); err != nil {
+				return false, err
+			}
+		}
 	}
 	if err := tx.Commit(); err != nil {
 		return false, err
@@ -1377,4 +1384,49 @@ func SaveMoveSourceCut(operation *core.MoveOperation) error {
 		return struct{}{}, tx.Commit()
 	})
 	return err
+}
+
+// RecordMoveRollback pairs the first veto with outstanding source restoration.
+// A pre-stop refusal can owe a harness even before normal Closing admission.
+func RecordMoveRollback(expected *core.SessionRecord, operationID, reason string) (string, bool, error) {
+	result, err := submitDatabaseWrite("record Move rollback", func(c *Connection) (rollbackResult, error) {
+		tx, err := c.BeginWith(TransactionImmediate)
+		if err != nil {
+			return rollbackResult{}, err
+		}
+		defer tx.Rollback()
+		op, err := loadMoveOperationWith(tx, expected.ID)
+		if err != nil || op == nil || op.OperationID != operationID || core.RecoveryEntryOf(op) != core.RecoveryEntrySourceOwned || op.Phase != core.MovePhaseCapturing || op.RecoverySession != nil || op.CheckpointRetained() {
+			return rollbackResult{}, err
+		}
+		current, err := loadSessionWith(tx, expected.ID, configuredSessionsRoot())
+		if err != nil || current == nil || current.State != expected.State || !sameRollbackSource(current, expected) {
+			return rollbackResult{}, err
+		}
+		op.UpdatedAt = core.FormatChronoRFC3339(time.Now())
+		switch current.State {
+		case core.SessionStateClosing:
+		case core.SessionStateRunning, core.SessionStateDisconnected, core.SessionStateCheckpointing, core.SessionStateParked:
+			if op.Error != nil {
+				return rollbackResult{}, nil
+			}
+			current.State = core.SessionStateClosing
+			current.UpdatedAt = op.UpdatedAt
+			current.LastCheckpointError = nil
+			if err := updateLifecycleFields(tx, current); err != nil {
+				return rollbackResult{}, err
+			}
+		default:
+			return rollbackResult{}, nil
+		}
+		if op.Error != nil && *op.Error != "" {
+			return rollbackResult{*op.Error, true}, nil
+		}
+		op.Error = &reason
+		if err := saveMoveOperationWith(tx, op); err != nil {
+			return rollbackResult{}, err
+		}
+		return rollbackResult{*op.Error, true}, tx.Commit()
+	})
+	return result.reason, result.owned, err
 }

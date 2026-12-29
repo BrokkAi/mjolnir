@@ -635,11 +635,12 @@ func (r *RuntimeState) upgradeContainerAdmitted(ctx context.Context, sessionAdmi
 		return nil, err
 	}
 	operationID := intent.OperationID
+	var needControl bool
 	worker := controller.LifecycleWorker{Prepared: prepared, Request: &lifecyclePreparation{
 		prepare: func(ctx context.Context, cancelled *atomic.Bool) (*controller.PreparedWorker, error) {
 			return prepareBeforeAdmission(ctx, control.shutdown, cancelled, 0, func(ctx context.Context, inner core.CancellableProcessExecutor) (*controller.PreparedWorker, error) {
 				executor := newDaemonStageReportingExecutor(inner, r, sessionID)
-				return loaded.PrepareContainerWorker(ctx, sessionID, plan, control.isCommitted(), &executor), nil
+				return loaded.PrepareContainerWorker(ctx, sessionID, plan, control.isCommitted(), needControl, &executor), nil
 			})
 		},
 		settle: func(ctx context.Context, state *RuntimeState, id string, control LifecycleControl, admission core.SessionAdmission, prepared *controller.PreparedWorker) (daemonLifecycleResult, error) {
@@ -657,6 +658,10 @@ func (r *RuntimeState) upgradeContainerAdmitted(ctx context.Context, sessionAdmi
 		committed,
 		&executor, &r.sessionManager,
 		func() (bool, error) { return r.tryCommitContainerUpgrade(sessionID, operationID) }, worker); err != nil {
+		if errors.Is(err, controller.ErrContainerControlNeedsPreparation) {
+			needControl = true
+			return nil, worker.Request
+		}
 		return nil, containerUpgradeGuidance(err, committed)
 	}
 	if err := loaded.RecordContainerUpgrade(sessionID, plan); err != nil {
