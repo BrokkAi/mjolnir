@@ -16,6 +16,112 @@ import (
 	acpschema "github.com/BrokkAi/acp-go/schema"
 )
 
+func (s *RelaySnapshot) pendingWithLeasedEvents() []MailboxEvent {
+	var leased []MailboxEvent
+	if lease := s.MailboxHookLease; lease != nil {
+		leased = slices.Clone(lease.Events)
+	}
+	return append(leased, s.PendingMailboxEvents...)
+}
+
+// MailboxAtCut captures undelivered mail and receipts with any hook lease returned.
+func (s *RelaySnapshot) MailboxAtCut() CanonicalMailbox {
+	return CanonicalMailbox{
+		ScheduledWakes:       DeepClone(s.ScheduledWakes),
+		PendingEvents:        s.pendingWithLeasedEvents(),
+		DeliveredEventKeys:   maps.Clone(s.DeliveredMailboxEventKeys),
+		ReleasedFinishedKeys: slices.Clone(s.ReleasedFinishedKeys),
+		FinishedKeyPins:      maps.Clone(s.FinishedKeyPins),
+		PromptContexts:       maps.Clone(s.MailboxPromptContexts),
+	}
+}
+
+// RestoredMailbox projects archived mail onto the selected queue and delivery policy.
+func (canonical *CanonicalSessionSnapshot) RestoredMailbox(keepQueue, deferMail bool) *CanonicalMailbox {
+	archived := canonical.Mailbox
+	if archived == nil {
+		return nil
+	}
+	mailbox := CanonicalMailbox{
+		ScheduledWakes:       DeepClone(archived.ScheduledWakes),
+		DeliveredEventKeys:   maps.Clone(archived.DeliveredEventKeys),
+		ReleasedFinishedKeys: slices.Clone(archived.ReleasedFinishedKeys),
+		FinishedKeyPins:      maps.Clone(archived.FinishedKeyPins),
+	}
+	if !deferMail {
+		mailbox.PendingEvents = slices.Clone(archived.PendingEvents)
+	}
+	input := &mailbox.QuotaInput
+	if keepQueue {
+		input.Steered = maps.Clone(archived.QuotaInput.Steered)
+		input.FrozenPromptContexts = maps.Clone(archived.QuotaInput.FrozenPromptContexts)
+		input.Claimed = maps.Clone(archived.QuotaInput.Claimed)
+		mailbox.PromptContexts = maps.Clone(archived.PromptContexts)
+	} else {
+		for _, queued := range canonical.QueuedPrompts {
+			input.Pending = append(input.Pending, archived.QuotaInput.Claimed[queued.CommandID]...)
+			input.Pending = append(input.Pending, archived.QuotaInput.Steered[queued.CommandID]...)
+		}
+	}
+	input.Pending = append(input.Pending, archived.QuotaInput.Pending...)
+	if mailbox.IsEmpty() {
+		return nil
+	}
+	return &mailbox
+}
+
+// RestoreMailbox takes ownership of a detached seed's mail in a fresh relay snapshot.
+// Claimed context may name a prompt admitted later under the same command ID.
+func (s *RelaySnapshot) RestoreMailbox(mailbox *CanonicalMailbox) error {
+	if mailbox == nil {
+		return nil
+	}
+	s.ScheduledWakes = mailbox.ScheduledWakes
+	s.PendingMailboxEvents = mailbox.PendingEvents
+	s.DeliveredMailboxEventKeys = mailbox.DeliveredEventKeys
+	s.ReleasedFinishedKeys = mailbox.ReleasedFinishedKeys
+	s.FinishedKeyPins = mailbox.FinishedKeyPins
+	s.MailboxPromptContexts = mailbox.PromptContexts
+
+	blocks := func(values []json.RawMessage) ([]acpschema.ContentBlock, error) {
+		if values == nil {
+			return nil, nil
+		}
+		decoded := make([]acpschema.ContentBlock, len(values))
+		for i, value := range values {
+			if err := json.Unmarshal(value, &decoded[i]); err != nil {
+				return nil, err
+			}
+		}
+		return decoded, nil
+	}
+	byCommand := func(contexts map[string][]json.RawMessage) (map[string][]acpschema.ContentBlock, error) {
+		if contexts == nil {
+			return nil, nil
+		}
+		decoded := make(map[string][]acpschema.ContentBlock, len(contexts))
+		for _, id := range slices.Sorted(maps.Keys(contexts)) {
+			value, err := blocks(contexts[id])
+			if err != nil {
+				return nil, err
+			}
+			decoded[id] = value
+		}
+		return decoded, nil
+	}
+	input := mailbox.QuotaInput
+	s.FrozenPromptContexts = input.FrozenPromptContexts
+	var err error
+	if s.QuotaInterruptedInput, err = blocks(input.Pending); err != nil {
+		return err
+	}
+	if s.SteeredPromptContexts, err = byCommand(input.Steered); err != nil {
+		return err
+	}
+	s.QuotaPromptContexts, err = byCommand(input.Claimed)
+	return err
+}
+
 func claimWakeMailboxEvents(snapshot *RelaySnapshot, events []MailboxEvent, ordinal uint64, pins []FinishedKeyPin) error {
 	if !slices.ContainsFunc(events, func(event MailboxEvent) bool { return event.Wake }) {
 		return errors.New("mailbox wake must carry at least one waking event")
@@ -467,9 +573,8 @@ func (s *RelaySnapshot) ApplyMailboxHookLeaseReturned(leaseID string) error {
 	if lease.LeaseID != leaseID {
 		return errors.New("mailbox hook lease return names a different lease")
 	}
+	snapshot.PendingMailboxEvents = snapshot.pendingWithLeasedEvents()
 	snapshot.MailboxHookLease = nil
-	pending := append(slices.Clone(lease.Events), snapshot.PendingMailboxEvents...)
-	snapshot.PendingMailboxEvents = pending
 
 	return nil
 }

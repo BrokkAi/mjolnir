@@ -948,6 +948,8 @@ func missingNativeSessionScript(t *testing.T, directory string, reloadError any)
 import json, sys
 
 RELOAD_ERROR = json.loads(__RELOAD_ERROR__)
+if len(sys.argv) > 1:
+    print(sys.argv[1], file=sys.stderr, flush=True)
 
 for line in sys.stdin:
     request = json.loads(line)
@@ -1128,7 +1130,10 @@ func TestAUsedCodexThreadCodexCannotFindFailsInsteadOfStartingOver(t *testing.T)
 	requests := newCommandChannel(4)
 	eventsQueue := newRuntimeEventQueue(64)
 	events := eventsQueue.rx
-	runner := acpTestsStartRun(missingNativeSessionSpec(temp, script, core.HarnessKindCodex, NativeSessionHistoryMayHaveHistory), requests, eventsQueue)
+	const diagnostic = "earlier cache write: no space left on device"
+	spec := missingNativeSessionSpec(temp, script, core.HarnessKindCodex, NativeSessionHistoryMayHaveHistory)
+	spec.Args = append(spec.Args, diagnostic)
+	runner := acpTestsStartRun(spec, requests, eventsQueue)
 	defer runner.abort()
 
 	_, err := runner.wait(t, 10*time.Second, "the runtime must fail rather than hang")
@@ -1141,19 +1146,29 @@ func TestAUsedCodexThreadCodexCannotFindFailsInsteadOfStartingOver(t *testing.T)
 	if !strings.Contains(err.Error(), "start a fresh session instead of retrying Resume") {
 		t.Fatalf("the failure must tell the operator what to do next: %v", err)
 	}
-	var reported []core.RuntimeEvent
+	var fault core.RuntimeEventSessionFault
 	for {
 		event, ok := acpTestsTryRecvEvent(events)
 		if !ok {
 			break
 		}
-		reported = append(reported, event)
+		if _, started := event.(core.RuntimeEventSessionStarted); started {
+			t.Fatalf("a used thread must never be replaced: %#v", event)
+		}
+		if reported, ok := event.(core.RuntimeEventSessionFault); ok {
+			fault = reported
+		}
 	}
-	if slices.ContainsFunc(reported, func(event core.RuntimeEvent) bool {
-		_, started := event.(core.RuntimeEventSessionStarted)
-		return started
-	}) {
-		t.Fatalf("a used thread must never be replaced: %#v", reported)
+	if !strings.Contains(fault.Message, "no native history for session missing-thread") || fault.NativeNoSpace != nil {
+		t.Fatalf("expected a substantive refusal without a native disk verdict: %#v", fault)
+	}
+	record := openingExit(t, sessionConfigurationOpening, fault, nil)
+	cause, _, _ := strings.Cut(fault.Message, "\n")
+	if record.Failure.IsNoSpace() || record.Failure.Message != cause || strings.Contains(cause, diagnostic) {
+		t.Fatalf("startup marker = %+v, want only the refusal %q", record.Failure, cause)
+	}
+	if !strings.Contains(record.Reason, diagnostic) {
+		t.Fatalf("exit reason lost the earlier stderr diagnostic: %q", record.Reason)
 	}
 	requests.rx.Close()
 }

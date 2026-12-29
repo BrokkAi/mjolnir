@@ -89,7 +89,7 @@ func (m missingNativeHistoryError) Error() string {
 
 // Whether `error` says the harness lost this session's native conversation.
 // When a structured core.WorkerHarnessStartupFailure is on the chain, classify
-// from its recorded message alone so lower diagnostic layers (such as bridge
+// from the recorded failure alone so lower diagnostic layers (such as bridge
 // stderr mentioning an earlier failure) cannot reclassify a different startup
 // error, including disk exhaustion.
 func isMissingNativeHistoryError(errorArg error) bool {
@@ -99,7 +99,7 @@ func isMissingNativeHistoryError(errorArg error) bool {
 	}
 	var failure core.WorkerHarnessStartupFailure
 	if errors.As(errorArg, &failure) {
-		return !core.ReportsNoSpace(failure.Message) &&
+		return !failure.IsNoSpace() &&
 			strings.Contains(failure.Message, "has no native history for session ")
 	}
 	// Each layer of the chain on its own, as anyhow's `chain()` yields them.
@@ -129,7 +129,7 @@ func harnessStartupRefusal(errorArg error) (core.WorkerHarnessStartupFailure, st
 		}
 	}
 	message := strings.Join(kept, " ")
-	if message != "" && !core.ReportsNoSpace(failure.Message) {
+	if message != "" && !failure.IsNoSpace() {
 		return failure, message, true
 	}
 	return core.WorkerHarnessStartupFailure{}, "", false
@@ -672,7 +672,8 @@ func (c *Controller) settleRepairFailure(sessionID string, executor core.Command
 		// be refused the same way, so do not promise otherwise.
 		message := fmt.Sprintf("Resume repair failed: %s. The environment was kept.", strings.TrimRight(refusal, "."))
 		lastError = message
-		returned = core.WorkerHarnessStartupFailure{Message: message, Kind: failure.Kind}
+		failure.Message = message
+		returned = failure
 	default:
 		lastError = fmt.Sprintf("Resume repair failed: %s. The environment was kept. Retry Resume when the target is reachable.", alternateErrorText(errorArg))
 	}

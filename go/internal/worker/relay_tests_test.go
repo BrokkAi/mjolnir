@@ -2882,6 +2882,40 @@ func TestCheckpointBarriersAreSerializedAndOnlyExactCompletionReleasesThem(t *te
 	rtEqual(t, second[0].CommandID, "second-barrier")
 }
 
+func TestCheckpointClaimsRespectControlLimitAndWatermark(t *testing.T) {
+	relay := rtMust(openRelay(t, t.TempDir(), session, "1.0.0"))
+	for _, id := range []string{"z-goal-first", "a-goal-second"} {
+		submitRelay(relay, id, core.RelayCommandGoalControl{Action: core.GoalControlActionResume})
+		rtEqual(t, relay.snapshot.Dispatches[id].State, core.RelayDispatchStateQueued)
+	}
+	submitRelay(relay, "control-barrier", core.RelayCommandBeginCheckpoint{})
+	ordinal := relay.snapshot.HandledCommands["control-barrier"].AcceptedOrdinal
+	claimOne := func(id string) {
+		t.Helper()
+		claims := rtMust(relay.ClaimPendingCommandsWithCheckpointLimit(true, 1, &ordinal))
+		rtEqual(t, len(claims), 1)
+		rtEqual(t, claims[0].CommandID, id)
+		rtEqual(t, relay.snapshot.Dispatches[id].State, core.RelayDispatchStateInFlight)
+	}
+
+	claimOne("z-goal-first")
+	rtEqual(t, relay.snapshot.Dispatches["a-goal-second"].State, core.RelayDispatchStateQueued)
+	rtEqual(t, relay.snapshot.Dispatches["control-barrier"].State, core.RelayDispatchStateQueued)
+	rtMust(relay.RecordCommandCompleted("z-goal-first", core.RelayCommandOutcomeGoalControlled{}))
+	claimOne("a-goal-second")
+	rtMust(relay.RecordCommandCompleted("a-goal-second", core.RelayCommandOutcomeGoalControlled{}))
+
+	below := ordinal - 1
+	for _, limit := range []*uint64{nil, &below} {
+		claims := rtMust(relay.ClaimPendingCommandsWithCheckpointLimit(true, 1, limit))
+		rtEqual(t, len(claims), 0)
+		rtEqual(t, relay.snapshot.Dispatches["control-barrier"].State, core.RelayDispatchStateQueued)
+		rtEqual(t, relay.OperationalState().CheckpointBarrier, (*string)(nil))
+	}
+	claimOne("control-barrier")
+	rtEqual(t, relay.OperationalState().CheckpointBarrier, rtString("control-barrier"))
+}
+
 func TestCheckpointWaitsForEarlierQueuedControlAndFreezesLaterControl(t *testing.T) {
 	temp := t.TempDir()
 	relay := rtMust(openRelay(t, temp, session, "1.0.0"))

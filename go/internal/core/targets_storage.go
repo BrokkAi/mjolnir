@@ -17,6 +17,7 @@ import (
 	"cmp"
 	"crypto/sha256"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"iter"
 	"log/slog"
@@ -27,9 +28,33 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 
 	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 )
+
+// IsNoSpace classifies a write while the native error is still available.
+// A path or diagnostic in the message must not override a different errno.
+// Subprocesses and older workers can supply only text.
+func IsNoSpace(err error) bool {
+	if full := NativeNoSpace(err); full != nil {
+		return *full
+	}
+	return err != nil && ReportsNoSpace(err.Error())
+}
+
+// NativeNoSpace returns the verdict to persist with a worker exit, or nil
+// when no native error is available and the reader must use the diagnostic.
+func NativeNoSpace(err error) *bool {
+	if errors.Is(err, syscall.ENOSPC) || errors.Is(err, syscall.EDQUOT) || isWindowsDiskFull(err) {
+		return new(true)
+	}
+	var errno syscall.Errno
+	if errors.As(err, &errno) {
+		return new(false)
+	}
+	return nil
+}
 
 // ReportsNoSpace reports whether text says that a write failed for lack of
 // space.
@@ -48,8 +73,7 @@ import (
 func ReportsNoSpace(text string) bool {
 	lower := ASCIILowercase(text)
 	if strings.Contains(lower, "no space left on device") ||
-		strings.Contains(lower, "there is not enough space on the disk") ||
-		strings.Contains(lower, "the disk is full") ||
+		windowsDiskFullMessage.MatchString(lower) ||
 		strings.Contains(lower, "os error 28)") ||
 		strings.Contains(lower, "disk quota exceeded") {
 		return true
@@ -59,7 +83,7 @@ func ReportsNoSpace(text string) bool {
 	}
 	words := strings.FieldsFunc(lower, func(character rune) bool {
 		return !(character < 0x80 && (character >= 'a' && character <= 'z' || character >= 'A' && character <= 'Z' ||
-			character >= '0' && character <= '9' || strings.ContainsRune("_-./", character)))
+			character >= '0' && character <= '9' || strings.ContainsRune(`_-./\`, character)))
 	})
 	for _, word := range words {
 		if word == "enospc" || word == "edquot" {
@@ -68,6 +92,10 @@ func ReportsNoSpace(text string) bool {
 	}
 	return false
 }
+
+// Match the Windows system messages at a sentence boundary. A path or
+// a diagnostic such as "the disk is fully encrypted" is not a failed write.
+var windowsDiskFullMessage = regexp.MustCompile(`(?m)(?:^|[\s:"'(])(?:there is not enough space on the disk|the disk is full)(?:\.(?:\s|$)|\.?["')]|\r?$| \(os error )`)
 
 // tarShortWrite is how GNU tar reports a write that fitted only in part. It
 // gives no reason. The last `tar: ` before the report starts the name, and tar

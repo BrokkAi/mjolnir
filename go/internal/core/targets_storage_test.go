@@ -31,6 +31,8 @@ func TestRecognisesAFullDiskInEveryToolSWords(t *testing.T) {
 		"write: EDQUOT",
 		`write D:\staging: There is not enough space on the disk.`,
 		`write C:\worker: The disk is full.`,
+		`error: "The disk is full."`,
+		`write failed (There is not enough space on the disk.)`,
 		// GNU tar 1.35 on a full tmpfs (#2623).
 		"tar: ./a dir/we:ird: Wrote only 512 of 10240 bytes\ntar: Exiting with failure status due to previous errors",
 		"cannot unpack: /usr/bin/tar: ./-: Wrote only 512 of 10240 bytes",
@@ -43,6 +45,9 @@ func TestRecognisesAFullDiskInEveryToolSWords(t *testing.T) {
 		"Permission denied (publickey)",
 		"ssh: connect to host precision-3260 port 22: Connection timed out",
 		"No such file or directory",
+		`open C:\enospc\log: Access is denied.`,
+		`open C:\the disk is full.txt: Access is denied.`,
+		"The disk is fully encrypted.",
 		"error 280 while writing",
 		"cat: /work/enospc-repro/log: Permission denied",
 		"open /srv/edquot_tests: No such file or directory",
