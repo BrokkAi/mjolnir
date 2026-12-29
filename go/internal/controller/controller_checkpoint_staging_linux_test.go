@@ -143,9 +143,10 @@ func TestDiscardedRestartPreservesLiveMbxLaunchers(t *testing.T) {
 
 func TestMbxReplacementChangesLiveCacheOnlyOnPublish(t *testing.T) {
 	for _, tc := range []struct {
-		name      string
-		available bool
-	}{{"refresh", true}, {"disable", false}} {
+		name        string
+		available   bool
+		failPublish bool
+	}{{"refresh", true, false}, {"disable", false, false}, {"publication failed", true, true}} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newCachedSessionFixture(t, "replace-cache")
 			f.executor.hostMbxPresent = tc.available
@@ -170,8 +171,19 @@ func TestMbxReplacementChangesLiveCacheOnlyOnPublish(t *testing.T) {
 				t.Fatalf("notice before acceptance: %s", notice)
 			}
 
-			requireNoError(t, p.Publish(f.executor))
-			if !tc.available {
+			if tc.failPublish {
+				f.executor.execute = func(cmd *core.CommandSpec) (core.CommandOutput, error) {
+					if cmd.Purpose == "publish the prepared session mbx" {
+						return core.CommandOutput{}, errors.New("rename failed")
+					}
+					return f.executor.run(cmd)
+				}
+			}
+			p.Publish(f.executor)
+			if !tc.available || tc.failPublish {
+				if tc.failPublish && !strings.Contains(f.executor.noticeText(), "rename failed") {
+					t.Fatalf("missing publication failure notice: %q", f.executor.noticeText())
+				}
 				for _, path := range launchers {
 					if _, err := os.Lstat(path); !errors.Is(err, os.ErrNotExist) {
 						t.Fatalf("expected %s removed, got %v", path, err)

@@ -430,7 +430,7 @@ func TestSSHContainerReplacementKeepsMbxPrivateUntilPublish(t *testing.T) {
 			prepare := func(config string) *PreparedMbx {
 				t.Helper()
 				start := len(host.recorded())
-				p, err := NewPreparedMbx(executor, &locator, host.workerRoot, []string{host.reviewerConfigRoot})
+				p, err := NewPreparedMbx(executor, &locator, filepath.Base(host.workerRoot), host.workerRoot, []string{host.reviewerConfigRoot})
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -438,8 +438,10 @@ func TestSSHContainerReplacementKeepsMbxPrivateUntilPublish(t *testing.T) {
 				if err != nil || result.Kind != want {
 					t.Fatalf("prepare: %+v, %v", result, err)
 				}
-				if n := len(host.recorded()) - start; n != 1 {
-					t.Fatalf("prepare used %d SSH commands", n)
+				commands := host.recorded()[start:]
+				if len(commands) != 2 || commands[0].Purpose != "remove stale private mbx staging" ||
+					commands[1].Purpose != "stage the session mbx in the container" {
+					t.Fatalf("expected one cleanup and one payload SSH command, got %+v", commands)
 				}
 				checkLive()
 				return p
@@ -480,6 +482,58 @@ func TestSSHContainerReplacementKeepsMbxPrivateUntilPublish(t *testing.T) {
 	}
 }
 
+func TestPreparedMbxSweepsOnlyInterruptedStagesOfItsSession(t *testing.T) {
+	host := newSSHContainerHost(t, "1.30.0")
+	executor := host.executor(t)
+	locator := sshPodmanLocator()
+	prepare := func(root string) *PreparedMbx {
+		t.Helper()
+		p, err := NewPreparedMbx(executor, &locator, filepath.Base(root), root, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+	stage := func(root string) *PreparedMbx {
+		t.Helper()
+		makeFixtureDir(t, filepath.Join(root, "bin"))
+		p := prepare(root)
+		if _, err := p.StageSSHContainerMbx(mbxPolicy, &HostMbx{Program: host.hostMbx, Version: "1.30.0"}); err != nil {
+			p.Close()
+			t.Fatal(err)
+		}
+		return p
+	}
+	paths := func(p *PreparedMbx) []string {
+		return []string{p.root(), filepath.Join(host.hel, strings.TrimPrefix(p.policy(), "/var/lib/hel/"))}
+	}
+
+	active := stage(host.workerRoot)
+	defer active.Close()
+	sibling := stage(filepath.Join(filepath.Dir(host.workerRoot), "fedcba9876543210fedcba9876543210"))
+	defer sibling.Close()
+	abandoned := stage(host.workerRoot)
+	abandoned.live.Release() // Simulate losing the daemon before Close.
+	for _, path := range paths(abandoned) {
+		if info, err := os.Stat(path); err != nil || !info.IsDir() {
+			t.Fatalf("missing stage %s: %v", path, err)
+		}
+	}
+
+	next := prepare(host.workerRoot)
+	defer next.Close()
+	for _, path := range paths(abandoned) {
+		if _, err := os.Stat(path); !os.IsNotExist(err) {
+			t.Errorf("expected abandoned stage %s removed, got %v", path, err)
+		}
+	}
+	for _, path := range slices.Concat(paths(active), paths(sibling)) {
+		if info, err := os.Stat(path); err != nil || !info.IsDir() {
+			t.Errorf("lost live stage %s: %v", path, err)
+		}
+	}
+}
+
 func TestPreparedNitroMbxPublishesShimsWithUnchangedPin(t *testing.T) {
 	host := newSSHContainerHost(t, "1.30.0")
 	// Route sudo -n <worker> microvm exec through the fixture's local engine.
@@ -491,7 +545,7 @@ exec podman "$@"
 	locator := sshPodmanLocator()
 	locator.Kind = core.TargetsTargetLocatorSshNitro
 	executor := host.executor(t)
-	p, err := NewPreparedMbx(executor, &locator, host.workerRoot, nil)
+	p, err := NewPreparedMbx(executor, &locator, filepath.Base(host.workerRoot), host.workerRoot, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

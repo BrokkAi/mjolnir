@@ -700,6 +700,7 @@ type PreparedMbx struct {
 	workerRoot  string
 	configRoots []string
 	name        string
+	live        *LiveStaging
 	legacy      bool
 }
 
@@ -708,13 +709,47 @@ func LiveMbx(executor core.CommandExecutor, locator *core.TargetsTargetLocator, 
 	return &PreparedMbx{executor: executor, locator: locator, workerRoot: workerRoot, configRoots: configRoots}
 }
 
-func NewPreparedMbx(executor core.CommandExecutor, locator *core.TargetsTargetLocator, workerRoot string, configRoots []string) (*PreparedMbx, error) {
+// The policy directory is shared by borrowers. A dot cannot occur in a
+// session ID, so a sweep never matches a sibling whose ID extends this one.
+func NewPreparedMbx(executor core.CommandExecutor, locator *core.TargetsTargetLocator, sessionID, workerRoot string, configRoots []string) (*PreparedMbx, error) {
 	id, err := core.NewCommandID("mbx")
 	if err != nil {
 		return nil, err
 	}
 	p := LiveMbx(executor, locator, workerRoot, configRoots)
-	p.name = ".mbx.mj-" + id
+	prefix := ".mbx.mj-" + sessionID + "."
+	p.name = prefix + id
+
+	// Hold the same gate as worker staging from the registry snapshot until
+	// the sweep finishes. A later attempt cannot start writing in between.
+	owner, err := LockGate(executor, StoreGateFor(locator, workerRoot+"/staging"), sessionID, "register and sweep private mbx staging")
+	if err != nil {
+		return nil, err
+	}
+	defer owner.Release()
+	var names []string
+	p.live, names = liveStagingRegister(sessionID, p.name)
+	policy := ""
+	if locator.Kind != core.TargetsTargetLocatorSshNitro {
+		policy = ContainerMbxConfigDirectory
+	}
+	const sweep = `set -eu
+root=$1 policy=$2 prefix=$3
+shift 3
+for path in "$root/$prefix"* ${policy:+"$policy/$prefix"*}; do
+    [ -d "$path" ] || continue
+    for live in "$@"; do
+        [ "${path##*/}" != "$live" ] || continue 2
+    done
+    rm -rf -- "$path"
+done`
+	args := []string{"sh", "-c", sweep, "mj-mbx-sweep", workerRoot, policy, prefix}
+	command := core.LocatorCommand(core.SshTrafficClassControl, locator, append(args, names...)).
+		WithPurpose("remove stale private mbx staging")
+	if _, err := targets.ExecuteChecked(executor, command); err != nil {
+		p.live.Release()
+		return nil, err
+	}
 	return p, nil
 }
 
@@ -810,9 +845,10 @@ mv -Tf -- "$stage/bin/cargo" "$worker/bin/cargo"
 }
 
 func (p *PreparedMbx) Close() {
-	if p.name == "" {
+	if p == nil || p.live == nil {
 		return
 	}
+	defer p.live.Release()
 	args := []string{"rm", "-rf", "--", p.root()}
 	if p.locator.Kind != core.TargetsTargetLocatorSshNitro {
 		args = append(args, p.policy())

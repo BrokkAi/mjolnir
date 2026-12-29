@@ -714,21 +714,17 @@ func (p *PreparedBuildCacheShim) Close() {
 	}
 }
 
-func (p *PreparedBuildCacheShim) Publish(executor core.CommandExecutor) error {
+func (p *PreparedBuildCacheShim) Publish(executor core.CommandExecutor) {
 	if p == nil {
-		return nil
+		return
 	}
 	err := p.disable
 	if err == nil {
 		err = p.stage.Publish(executor)
-		if p.backend.Kind == core.TargetsTargetLocatorSshNitro {
-			return err
-		}
 	}
 	if err != nil {
 		workerstaging.DisableMbxCacheShims(p.sessionID, p.backend, p.workerRoot, executor, err.Error())
 	}
-	return nil
 }
 
 func PrepareBuildCacheShim(session *core.SessionRecord, backend *core.TargetsTargetLocator, launch *core.WorkerLaunchConfig, executor core.CommandExecutor) (*PreparedBuildCacheShim, error) {
@@ -741,7 +737,8 @@ func InstallBuildCacheShim(session *core.SessionRecord, backend *core.TargetsTar
 	if err != nil {
 		return err
 	}
-	return p.Publish(executor)
+	p.Publish(executor)
+	return nil
 }
 
 func stageBuildCacheShim(session *core.SessionRecord, backend *core.TargetsTargetLocator, launch *core.WorkerLaunchConfig, executor core.CommandExecutor, private bool) (*PreparedBuildCacheShim, error) {
@@ -755,9 +752,9 @@ func stageBuildCacheShim(session *core.SessionRecord, backend *core.TargetsTarge
 	roots := workerstaging.BuildCacheConfigRootsForTarget(launch, backend.HostOS())
 	p := &PreparedBuildCacheShim{sessionID: session.ID, backend: backend, workerRoot: root}
 	if private {
-		p.stage, err = workerstaging.NewPreparedMbx(executor, backend, root, roots)
-		if err != nil {
-			return nil, err
+		p.stage, p.disable = workerstaging.NewPreparedMbx(executor, backend, session.ID, root, roots)
+		if p.disable != nil {
+			return p, nil
 		}
 	} else {
 		p.stage = workerstaging.LiveMbx(executor, backend, root, roots)
@@ -767,9 +764,10 @@ func stageBuildCacheShim(session *core.SessionRecord, backend *core.TargetsTarge
 		defer timing.End()
 		p.disable = p.stageNitro(executor)
 		if p.disable == nil {
-			if err := p.stage.StageShims(); err != nil {
+			p.disable = p.stage.StageShims()
+			if p.disable != nil && !private {
 				p.Close()
-				return nil, err
+				return nil, p.disable
 			}
 		}
 	} else {

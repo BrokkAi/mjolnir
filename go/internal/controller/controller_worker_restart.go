@@ -759,7 +759,8 @@ func (p *PreparedWorker) installReplacement(owner *store.WorkerPermit, executor 
 	if err := p.Candidate.InstallWithExecutor(owner, executor); err != nil {
 		return fmt.Errorf("install the prepared worker under its idle reservation: %w", err)
 	}
-	return p.cache.Publish(executor)
+	p.cache.Publish(executor)
+	return nil
 }
 
 // projectMemoryTargetAfterRestart is where the restarted worker's project
