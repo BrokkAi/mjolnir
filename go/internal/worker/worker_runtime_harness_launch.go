@@ -660,7 +660,7 @@ func linkBuildCacheConfiguration(ctx context.Context, environment map[string]str
 	if runtime.GOOS == "windows" {
 		// A directory junction follows atomic replacements of config.toml
 		// without the privilege needed for a file symlink. Never replace a
-		// Windows account's existing mbx directory.
+		// Windows account's real mbx directory.
 		if err := linkConfigurationDirectory(sourceDirectory, directory); err != nil {
 			slog.Warn("shared mbx configuration is unavailable; retaining the account configuration", "configuration", directory, "error", err)
 		}

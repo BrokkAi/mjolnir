@@ -161,48 +161,52 @@ func toolCachePrepare(cwd string, environment launcherEnvironment) error {
 			return err
 		}
 	}
-	if toolCacheIsFile(core.Join(cwd, "nx.json")) {
-		// Nx 23.2+ shares artifacts and the cache DB under ~/.nx, while its
-		// checkout-specific graph state stays private. The controller mounts
-		// the host's directory there. Overriding either NX_* directory opts
-		// out of Nx's coordinated placement and must remain the user's
-		// choice.
-		if mounted, ok := environment.get("MJ_NX_HOME_DIR"); ok && !launcherSamePath(core.Join(home, ".nx"), mounted) {
-			return errors.New("Nx cache mount does not match HOME; set the container HOME in its target environment")
-		}
-	} else if toolCacheHasAny(roots[1:], []string{"nx.json"}) {
-		if mounted, ok := environment.get("MJ_NX_HOME_DIR"); ok && !launcherSamePath(core.Join(home, ".nx"), mounted) {
+	// Nx uses ~/.nx unless the user opts out. Containers need HOME to
+	// match the bind mount. Native Windows has no mount and can follow
+	// USERPROFILE even when the session overrides the probed home.
+	if mounted, ok := environment.get("MJ_NX_HOME_DIR"); ok && !launcherSamePath(core.Join(home, ".nx"), mounted) {
+		if toolCacheIsFile(core.Join(cwd, "nx.json")) {
+			if runtime.GOOS != "windows" {
+				return errors.New("Nx cache mount does not match HOME; set the container HOME in its target environment")
+			}
+			slog.Warn("Nx cache does not match USERPROFILE; continuing with Nx's default cache location", "home", home, "cache", mounted)
+		} else if toolCacheHasAny(roots[1:], []string{"nx.json"}) {
 			slog.Warn("nested Nx cache mount does not match HOME; continuing with Nx's default cache location", "home", home, "mounted", mounted)
+		}
+		if runtime.GOOS == "windows" {
+			environment.unset("MJ_NX_HOME_DIR")
 		}
 	}
 
-	if toolCacheHasAny(roots, []string{"MODULE.bazel", "WORKSPACE", "WORKSPACE.bazel", ".bazelversion"}) {
+	bazel := toolCacheHasAny(roots, []string{"MODULE.bazel", "WORKSPACE", "WORKSPACE.bazel", ".bazelversion"})
+	if bazel {
 		rc := core.Join(private, "bazelrc")
 		cache := core.Join(projectCache, "bazel")
 		cache = strings.ReplaceAll(strings.ReplaceAll(cache, `\`, `\\`), `"`, `\"`)
 		if err := core.AtomicWriteExisting(rc, []byte(fmt.Sprintf("build --disk_cache=\"%s\"\n", cache))); err != nil {
 			return err
 		}
-		if err := installBuildTools(bin, environment, bazelTools, ""); err != nil {
-			return err
-		}
 	}
+	if err := installBuildTools(bin, environment, bazelTools, "", bazel); err != nil {
+		return err
+	}
+	var mbx string
+	var supported bool
 	if toolCacheHasAny(roots, []string{"CMakeLists.txt", "Makefile", "makefile", "GNUmakefile"}) {
-		mbx, found, err := findBuildTool("mbx", environment)
+		var found bool
+		mbx, found, err = findBuildTool("mbx", environment)
 		if err != nil {
 			return err
 		}
 		if found {
-			supported, err := supportsMbxExec(mbx, environment)
+			supported, err = supportsMbxExec(mbx, environment)
 			if err != nil {
 				return err
 			}
-			if supported {
-				if err := installBuildTools(bin, environment, mbxTools, mbx); err != nil {
-					return err
-				}
-			}
 		}
+	}
+	if err := installBuildTools(bin, environment, mbxTools, mbx, supported); err != nil {
+		return err
 	}
 	path, err = core.JoinPathListForTarget(append([]string{bin}, core.SplitPathListForTarget(path, core.ThisMachineOS())...), core.ThisMachineOS())
 	if err != nil {
@@ -599,16 +603,31 @@ type buildToolSettings struct {
 	Mbx  string
 }
 
-func installBuildTools(bin string, environment launcherEnvironment, tools []string, mbx string) error {
+// The bin directory persists across launches. A tool that disappeared or
+// no longer needs wrapping must stop shadowing commands later on PATH.
+func installBuildTools(bin string, environment launcherEnvironment, tools []string, mbx string, enabled bool) error {
+	setup := filepath.Dir(bin)
 	for _, tool := range tools {
-		real, found, err := findBuildTool(tool, environment)
-		if err != nil {
-			return err
+		var real string
+		var found bool
+		if enabled {
+			var err error
+			real, found, err = findBuildTool(tool, environment)
+			if err != nil {
+				return err
+			}
 		}
 		if !found {
+			if err := removeLauncherLink(launcherPath(bin, tool)); err != nil && !errors.Is(err, fs.ErrNotExist) {
+				return err
+			}
+			if sessionLaunchersArePrograms {
+				if err := os.Remove(filepath.Join(setup, tool+".json")); err != nil && !errors.Is(err, fs.ErrNotExist) {
+					return err
+				}
+			}
 			continue
 		}
-		setup := filepath.Dir(bin)
 		if sessionLaunchersArePrograms {
 			if err := writeLauncherSettings(setup, tool+".json", buildToolSettings{Real: real, Mbx: mbx}); err != nil {
 				return err
@@ -649,7 +668,7 @@ func findBuildTool(tool string, environment launcherEnvironment) (string, bool, 
 	case ".exe", ".com":
 		return real, true, nil
 	default:
-		slog.Warn("build tool requires a command interpreter; leaving its launcher unchanged", "tool", real)
+		slog.Warn("build tool requires a command interpreter; leaving the tool unwrapped", "tool", real)
 		return "", false, nil
 	}
 }
@@ -725,23 +744,33 @@ func prepareGradle(cwd string, home string, private string, shared string, envir
 	// Preserve user initialization, including credentials and repositories,
 	// without copying mutable dependency caches or daemon registries.
 	for _, name := range []string{"init.gradle", "init.gradle.kts"} {
-		path := core.Join(source, name)
-		if toolCacheIsFile(path) {
-			if err := linkConfiguration(path, core.Join(destination, name)); err != nil {
-				return err
-			}
+		if err := syncGradleInit(core.Join(source, name), core.Join(destination, name)); err != nil {
+			return err
 		}
 	}
 	sourceInit := core.Join(source, "init.d")
-	if info, err := os.Stat(sourceInit); err == nil && info.IsDir() {
-		entries, err := os.ReadDir(sourceInit)
-		if err != nil {
+	const generated = "zz-mjolnir-build-cache.gradle"
+	// Include old names so a removed or renamed user script stops running
+	// even on Windows, where files are copies rather than symlinks.
+	names := make(map[string]bool)
+	for _, dir := range []string{sourceInit, init} {
+		entries, err := os.ReadDir(dir)
+		if err != nil && !errors.Is(err, fs.ErrNotExist) {
 			return err
 		}
 		for _, entry := range entries {
-			if err := linkConfiguration(core.Join(sourceInit, entry.Name()), core.Join(init, entry.Name())); err != nil {
-				return err
+			if launcherSamePath(entry.Name(), generated) {
+				if dir == sourceInit {
+					return errors.New("user Gradle initialization uses Mjolnir's reserved init filename")
+				}
+				continue
 			}
+			names[entry.Name()] = true
+		}
+	}
+	for name := range names {
+		if err := syncGradleInit(core.Join(sourceInit, name), core.Join(init, name)); err != nil {
+			return err
 		}
 	}
 	// Settings scripts run first: a repository's explicitly chosen local
@@ -752,15 +781,23 @@ func prepareGradle(cwd string, home string, private string, shared string, envir
 	}
 	cachePath := strings.ReplaceAll(string(encoded), "$", `\$`)
 	script := fmt.Sprintf("gradle.settingsEvaluated { settings ->\n    if (settings.buildCache.local.directory == null) {\n        settings.buildCache.local.directory = new File(%s)\n    }\n}\n", cachePath)
-	generated := core.Join(init, "zz-mjolnir-build-cache.gradle")
-	if _, err := os.Stat(core.Join(sourceInit, "zz-mjolnir-build-cache.gradle")); err == nil {
-		return errors.New("user Gradle initialization uses Mjolnir's reserved init filename")
-	}
-	if err := core.AtomicWriteExisting(generated, []byte(script)); err != nil {
+	if err := core.AtomicWriteExisting(core.Join(init, generated), []byte(script)); err != nil {
 		return err
 	}
 	environment.set("MJ_ORIGINAL_GRADLE_USER_HOME", source)
 	environment.set("GRADLE_USER_HOME", destination)
+	return nil
+}
+
+func syncGradleInit(source, destination string) error {
+	if _, err := os.Stat(source); err == nil {
+		return linkConfiguration(source, destination)
+	} else if !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	if err := os.Remove(destination); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
 	return nil
 }
 
@@ -788,15 +825,24 @@ func hasGradleCacheProperty(text string) bool {
 }
 
 func linkConfigurationDirectory(source, destination string) error {
-	if existing, err := os.Stat(destination); err == nil {
-		target, err := os.Stat(source)
+	// This worker only creates junctions, which Go reports as irregular
+	// files. Leave real directories and account-created symlinks alone.
+	if existing, err := os.Lstat(destination); err == nil {
+		if existing.Mode()&fs.ModeIrregular == 0 {
+			return fmt.Errorf("configuration directory %s already exists", destination)
+		}
+		target, err := os.Readlink(destination)
 		if err != nil {
 			return err
 		}
-		if os.SameFile(existing, target) {
+		if launcherSamePath(target, source) {
 			return nil
 		}
-		return fmt.Errorf("configuration directory %s already exists", destination)
+		if err := os.Remove(destination); err != nil {
+			return err
+		}
+	} else if !errors.Is(err, fs.ErrNotExist) {
+		return err
 	}
 	if err := os.MkdirAll(filepath.Dir(destination), 0o777); err != nil {
 		return err

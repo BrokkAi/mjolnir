@@ -1220,3 +1220,133 @@ func TestALaunchRestoresARemovedToolCacheAndStartsWithoutOneItCannotCreate(t *te
 		t.Fatalf("the person was told %q, want one notice naming %s and one naming %s", told, absent, unmounted)
 	}
 }
+
+func TestToolCacheRootNxHomeMismatch(t *testing.T) {
+	root := core.ShortTempDir(t)
+	checkout := filepath.Join(root, "checkout")
+	toolCacheMust(t, os.Mkdir(checkout, 0755))
+	toolCacheMust(t, os.WriteFile(filepath.Join(checkout, "nx.json"), nil, 0644))
+	env := toolCacheTestEnvironment(root, checkout)
+	if runtime.GOOS != "windows" {
+		env["HOME"] = filepath.Join(root, "other")
+		if err := toolCachePrepare(checkout, env); err == nil || err.Error() != "Nx cache mount does not match HOME; set the container HOME in its target environment" {
+			t.Fatalf("unexpected Nx mismatch result: %v", err)
+		}
+		return
+	}
+	env["USERPROFILE"] = filepath.Join(root, "other")
+	var logs bytes.Buffer
+	t.Cleanup(testSupportUseSlog(slog.New(slog.NewTextHandler(&logs, nil))))
+	toolCacheMust(t, toolCachePrepare(checkout, env))
+	if _, ok := env["MJ_NX_HOME_DIR"]; ok || !strings.Contains(logs.String(), "WARN") || !strings.Contains(logs.String(), "Nx") {
+		t.Fatalf("Nx mount = %q, logs = %q", env["MJ_NX_HOME_DIR"], logs.String())
+	}
+}
+
+func TestToolCacheGradleRemovesStaleUserSettings(t *testing.T) {
+	root := core.ShortTempDir(t)
+	checkout := filepath.Join(root, "checkout")
+	toolCacheMust(t, os.Mkdir(checkout, 0755))
+	toolCacheMust(t, os.WriteFile(filepath.Join(checkout, "settings.gradle"), nil, 0644))
+	env := toolCacheTestEnvironment(root, checkout)
+	source := filepath.Join(env["HOME"], ".gradle")
+	toolCacheMust(t, os.MkdirAll(filepath.Join(source, "init.d"), 0755))
+	files := []string{"init.gradle", "init.gradle.kts", "init.d/user.gradle", "gradle.properties"}
+	for _, name := range files {
+		toolCacheMust(t, os.WriteFile(filepath.Join(source, name), []byte("org.gradle.caching=false\n"), 0644))
+	}
+	toolCacheMust(t, toolCachePrepare(checkout, env))
+	dest := env["GRADLE_USER_HOME"]
+	for _, name := range files {
+		data, err := os.ReadFile(filepath.Join(dest, name))
+		toolCacheMust(t, err)
+		if !bytes.Contains(data, []byte("false")) {
+			t.Fatalf("missing user settings in %s", name)
+		}
+	}
+	toolCacheMust(t, os.Rename(source, source+"-old"))
+	toolCacheMust(t, toolCachePrepare(checkout, env))
+	for _, name := range files[:3] {
+		if _, err := os.Lstat(filepath.Join(dest, name)); !errors.Is(err, fs.ErrNotExist) {
+			t.Errorf("stale %s: %v", name, err)
+		}
+	}
+	props, err := os.ReadFile(filepath.Join(dest, "gradle.properties"))
+	toolCacheMust(t, err)
+	if strings.TrimSpace(string(props)) != "org.gradle.caching=true" {
+		t.Fatalf("properties = %q", props)
+	}
+	entries, err := os.ReadDir(filepath.Join(dest, "init.d"))
+	toolCacheMust(t, err)
+	if len(entries) != 1 || entries[0].Name() != "zz-mjolnir-build-cache.gradle" {
+		t.Fatalf("init.d = %v", entries)
+	}
+}
+
+func TestToolCacheMbxConfigurationMoves(t *testing.T) {
+	root := core.ShortTempDir(t)
+	lookup := filepath.Join(root, "lookup")
+	key := "XDG_CONFIG_HOME"
+	if runtime.GOOS == "windows" {
+		key = "AppData"
+	}
+	env := map[string]string{key: lookup}
+	for _, version := range []string{"first", "second", "third"} {
+		source := filepath.Join(root, version)
+		toolCacheMust(t, os.Mkdir(source, 0755))
+		toolCacheMust(t, os.WriteFile(filepath.Join(source, "config.toml"), []byte(version), 0644))
+		env["MJ_MBX_CONFIG_DIR"] = source
+		toolCacheMust(t, linkBuildCacheConfiguration(context.Background(), env))
+		data, err := os.ReadFile(filepath.Join(lookup, "mbx", "config.toml"))
+		toolCacheMust(t, err)
+		if string(data) != version {
+			t.Fatalf("mbx config = %q, want %q", data, version)
+		}
+		if version == "second" {
+			toolCacheMust(t, os.RemoveAll(source))
+		}
+	}
+}
+
+func TestToolCacheRemovesStaleBuildLaunchers(t *testing.T) {
+	for _, missing := range []string{"make", "mbx", "Makefile"} {
+		t.Run(missing, func(t *testing.T) {
+			root := core.ShortTempDir(t)
+			checkout := filepath.Join(root, "checkout")
+			tools := filepath.Join(root, "tools")
+			toolCacheMust(t, os.Mkdir(checkout, 0755))
+			toolCacheMust(t, os.Mkdir(tools, 0755))
+			manifest := filepath.Join(checkout, "Makefile")
+			toolCacheMust(t, os.WriteFile(manifest, nil, 0644))
+			env := toolCacheTestEnvironment(root, checkout)
+			env["PATH"] = tools
+			for _, name := range []string{"make", "mbx"} {
+				installTestBuildTool(t, env, tools, name, "exit 0\n")
+			}
+			toolCacheMust(t, toolCachePrepare(checkout, env))
+			bin := env["MJ_BUILD_TOOL_BIN"]
+			paths := []string{launcherPath(bin, "make")}
+			if sessionLaunchersArePrograms {
+				paths = append(paths, filepath.Join(filepath.Dir(bin), "make.json"))
+			}
+			for _, path := range paths {
+				_, err := os.Stat(path)
+				toolCacheMust(t, err)
+			}
+			if missing == "Makefile" {
+				toolCacheMust(t, os.Remove(manifest))
+			} else {
+				toolCacheMust(t, removeLauncherLink(launcherPath(tools, missing)))
+				if missing == "make" && runtime.GOOS == "windows" {
+					toolCacheMust(t, os.WriteFile(filepath.Join(tools, "make.cmd"), nil, 0644))
+				}
+			}
+			toolCacheMust(t, toolCachePrepare(checkout, env))
+			for _, path := range paths {
+				if _, err := os.Lstat(path); !errors.Is(err, fs.ErrNotExist) {
+					t.Errorf("stale launcher file %s: %v", path, err)
+				}
+			}
+		})
+	}
+}
