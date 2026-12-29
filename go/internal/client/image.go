@@ -27,8 +27,10 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
 
+// MaxImageInputBytes is the largest image file OptimizeImage reads.
+const MaxImageInputBytes = 64 * 1024 * 1024
+
 const (
-	maxInputBytes                = 64 * 1024 * 1024
 	maxDecodedBytes       uint64 = 256 * 1024 * 1024
 	maxOutputBytes               = core.MaxImageBytes
 	maxJPEGDimension      uint32 = 65_535
@@ -96,13 +98,22 @@ func guessImageFormat(data []byte) imageFormat {
 	return imageFormatUnknown
 }
 
+// OptimizeDecisionImage is OptimizeImage for an image an agent put on a
+// Decision Card: only PNG and JPEG, the formats every viewer draws.
+func OptimizeDecisionImage(data []byte) (OptimizedImage, error) {
+	if format := guessImageFormat(data); format != imageFormatPNG && format != imageFormatJPEG {
+		return OptimizedImage{}, errors.New("unsupported image format (expected PNG or JPEG)")
+	}
+	return OptimizeImage(data)
+}
+
 // OptimizeImage decodes and optimizes a JPEG, PNG, or WebP image.
 //
 // Images larger than the output budget are recompressed and progressively
 // resized. EXIF orientation is applied before deciding the output
 // dimensions.
 func OptimizeImage(data []byte) (OptimizedImage, error) {
-	if len(data) > maxInputBytes {
+	if len(data) > MaxImageInputBytes {
 		return OptimizedImage{}, errors.New("image input exceeds the 64 MiB limit")
 	}
 	format := guessImageFormat(data)

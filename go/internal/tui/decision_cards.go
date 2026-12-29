@@ -765,6 +765,19 @@ func (r *decisionRows) take() []decisionRow {
 	return section
 }
 
+// decisionImageName is how a terminal names an image it does not draw: the
+// agent's label, else the file's name. The label was sanitized by Drawn; the
+// path is data, shown escaped.
+func decisionImageName(ref core.DecisionImageRef) string {
+	if ref.Label != "" {
+		return ref.Label
+	}
+	if name, ok := core.ProjectFileName(ref.Path); ok {
+		return core.VisiblePath(name)
+	}
+	return core.VisiblePath(ref.Path)
+}
+
 func (b *decisionBody) layoutStatic(card *core.DecisionCard, width int) {
 	rows := decisionRows{width: width}
 	bold := chat.Style{}.Add(chat.ModifierBold)
@@ -796,6 +809,17 @@ func (b *decisionBody) layoutStatic(card *core.DecisionCard, width int) {
 				rows.text(block.Title, bold, 0)
 			}
 			rows.text(block.Text, chat.Style{}, 0)
+		case core.DecisionEvidenceImage:
+			if block.Title != "" {
+				rows.text(block.Title, bold, 0)
+			}
+			rows.text(decisionImageName(block.Ref()), chat.Style{}, 0)
+		case core.DecisionEvidenceImagePair:
+			if block.Title != "" {
+				rows.text(block.Title, bold, 0)
+			}
+			rows.text(decisionImageName(block.Left), chat.Style{}, 0)
+			rows.text(decisionImageName(block.Right), chat.Style{}, 0)
 		}
 	}
 	rows.blank()

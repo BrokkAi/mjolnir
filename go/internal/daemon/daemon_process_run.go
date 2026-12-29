@@ -467,6 +467,12 @@ func runDaemonRuntime(ctx context.Context, epilogue *epilogueClock, ownerExited 
 	if err != nil {
 		return fmt.Errorf("list pending tree removals: %w", err)
 	}
+	// Before this daemon can serve a card: drop the image copies no open card
+	// holds, and keep the pending ones for the copies to start once serving.
+	pendingDecisionArtifacts, err := store.RecoverDecisionArtifacts()
+	if err != nil {
+		return fmt.Errorf("recover decision card images: %w", err)
+	}
 	// Freeze worker sources before any session can be created or upgraded.
 	// Copying binaries belongs on a blocking task, never the runtime event loop.
 	if _, err := blockingTask(ctx, "worker source snapshot task failed", func() (struct{}, error) {
@@ -1387,6 +1393,7 @@ func runDaemonRuntime(ctx context.Context, epilogue *epilogueClock, ownerExited 
 		slog.Info("the daemon is serving")
 		startupWork.Release()
 		ec2Replacement.startStartupRecovery()
+		state.startDecisionArtifacts(pendingDecisionArtifacts)
 
 		// The accept goroutine hands each connection straight to its own
 		// client task, so a slow session publication in the serving loop

@@ -30,7 +30,7 @@
 │  │                                   ││┃ # Risk                                                                      │
 │                                      ││┃                                                                             │
 │  ? Newest question                 ⋯ ││┃ Redis needs a new on-call runbook.                                          │
-│  Question  podman [5]  codex-1       ││┃                                                                             ▐
+│  Question  podman [5]  codex-1       ││┃                                                                             │
 │  │ No messages yet                   ││┃   1  Use Postgres  recommended                                              ▐
 │  │                                   ││┃      No new service; p99 is 4 ms slower.                                    ▐
 │                                      ││┃   2  Use Redis                                                              ▐
@@ -91,7 +91,7 @@ Alt+g session · Alt+s skip · Alt+↑ scroll · Alt+a view · Tab pane │ ctrl
 │  │                                   ││┃ Redis needs a new on-call runbook.                                          │
 │                                      ││┃                                                                             │
 │  ? Newest question                 ⋯ ││┃   1  Use Postgres  recommended                                              │
-│  Question  podman [5]  codex-1       ││┃      No new service; p99 is 4 ms slower.                                    ▐
+│  Question  podman [5]  codex-1       ││┃      No new service; p99 is 4 ms slower.                                    │
 │  │ No messages yet                   ││┃ ›  2  Use Redis                                                             ▐
 │  │                                   ││┃      Faster, but adds a service to run.                                     ▐
 │                                      ││┃   3  Decide later                                                           ▐
@@ -152,7 +152,7 @@ Alt+g session · Alt+s skip · Alt+↑ scroll · Alt+a view · Tab actions │ c
 │  │                                   ││┃ Redis     1 ms  10 ms                                                       │
 │                                      ││┃ 1M keys, 8 clients.                                                         │
 │  ? Newest question                 ⋯ ││┃                                                                             │
-│  Question  podman [5]  codex-1       ││┃ Notes                                                                       ▐
+│  Question  podman [5]  codex-1       ││┃ Notes                                                                       │
 │  │ No messages yet                   ││┃ # Risk                                                                      ▐
 │  │                                   ││┃                                                                             ▐
 │                                      ││┃ Redis needs a new on-call runbook.                                          ▐
@@ -185,38 +185,38 @@ Alt+g session · Alt+s skip · Alt+↑ scroll · Alt+a view · Tab pane │ ctrl
 ╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Priority ────────────────────────────╮
 │ default ×1                         ≡ ││ Activity   Notifications     ‹ 4/4 › │
 ╰──────────────────────────────────────╯│                                      │
-╭ Sessions ───────────────────── ▁   ▄ ╮││ The question stays here until you   │
-│ Create   Open   Filter: _____________│││ answer or clear it.                 │
-│                                      │││ Click this card, or move to it with │
-│› Priority  4 · 7                     │││ Alt+[ and Alt+], to answer the form │
-│  5m ago  Which storage backend shoul…│││ here; or use Go to Session.         │
-│                                      │││  Go to Session   Skip               │
-│hel ──────────────────────────────────││                                      │
-│  ? Migrate the cache               ⋯ ││                                      │
-│  ? Question  podman [1]  codex-1     ││  Broken build · hel (1)              │
-│  │ No messages yet                   ││┃  DECISION  default · Broken build…  │
-│  │                                   ││┃ Retry the flaky build?              │
-│                                      ││┃ Both pass the load test; they       │
-│  ? Refactor billing                ⋯ ││┃ differ in what they cost to run.    │
-│  Question  podman [2]  codex-1       ││┃                                     │
-│  │ No messages yet                   ││┃ Recommendation: Postgres, because   │
-│  │                                   ││┃ it is one fewer service to operate. │
+╭ Sessions ───────────────────── ▁   ▄ ╮│                                      │
+│ Create   Open   Filter: _____________││  Broken build · hel (1)              │
+│                                      ││┃  DECISION  default · Broken build…  │
+│› Priority  4 · 7                     ││┃ Retry the flaky build?              │
+│  5m ago  Which storage backend shoul…││┃ Both pass the load test; they       │
+│                                      ││┃ differ in what they cost to run.    │
+│hel ──────────────────────────────────││┃                                     │
+│  ? Migrate the cache               ⋯ ││┃ Recommendation: Postgres, because   │
+│  ? Question  podman [1]  codex-1     ││┃ it is one fewer service to operate. │
+│  │ No messages yet                   ││┃                                     │
+│  │                                   ││┃ Load test                           │
+│                                      ││┃ Backend   p50   p99                 │
+│  ? Refactor billing                ⋯ ││┃ ────────  ────  ─────               │
+│  Question  podman [2]  codex-1       ││┃ Postgres  2 ms  14 ms               │
+│  │ No messages yet                   ││┃ Redis     1 ms  10 ms               │
+│  │                                   ││┃ 1M keys, 8 clients.                 │
 │                                      ││┃                                     │
-│  × Broken build                    ⋯ ││┃ Load test                           │
-│  Idle  podman [3]  codex-1           ││┃ Backend   p50   p99                 │
-│  │ No messages yet                   ││┃ ────────  ────  ─────               │
-│  │                                   ││┃ Postgres  2 ms  14 ms               │
-│                                      ││┃ Redis     1 ms  10 ms               │
-│  ! Important update                ⋯ ││┃ 1M keys, 8 clients.                 │
-│  Idle  podman [4]  codex-1           ││┃                                     │
-│  │ No messages yet                   ││┃ Notes                               │
-│  │                                   ││┃ # Risk                              │
+│  × Broken build                    ⋯ ││┃ Notes                               │
+│  Idle  podman [3]  codex-1           ││┃ # Risk                              │
+│  │ No messages yet                   ││┃                                     │
+│  │                                   ││┃ Redis needs a new on-call runbook.  │
 │                                      ││┃                                     │
-│  ? Newest question                 ⋯ ││┃ Redis needs a new on-call runbook.  │
+│  ! Important update                ⋯ ││┃ Dashboard                           │
+│  Idle  podman [4]  codex-1           ││┃ dashboard.png                       │
+│  │ No messages yet                   ││┃                                     │
+│  │                                   ││┃ Latency                             │
+│                                      ││┃ Before                              │
+│  ? Newest question                 ⋯ ││┃ after.png                           │
 │  Question  podman [5]  codex-1       ││┃                                     │
 │  │ No messages yet                   ││┃   1  Use Postgres  recommended      │
 │  │                                   ││┃      No new service; p99 is 4 ms    │
-│                                      ││┃      slower.                        ▐
+│                                      ││┃      slower.                        │
 │  ? Older question                  ⋯ ││┃   2  Use Redis                      ▐
 │  Question  podman [6]  codex-1       ││┃      Faster, but adds a service to  ▐
 │  │ No messages yet                   ││┃      run.                           ▐

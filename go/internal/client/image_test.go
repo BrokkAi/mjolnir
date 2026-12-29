@@ -26,7 +26,7 @@ func imageNoise(t *testing.T, width, height uint32) []byte {
 }
 
 func TestOversizedInputIsRejectedBeforeDecoding(t *testing.T) {
-	_, err := OptimizeImage(make([]byte, maxInputBytes+1))
+	_, err := OptimizeImage(make([]byte, MaxImageInputBytes+1))
 	if err == nil || !strings.Contains(err.Error(), "64 MiB") {
 		t.Fatalf("error = %v", err)
 	}
@@ -46,5 +46,17 @@ func TestNoisyImageIsResizedToFitOutputBudget(t *testing.T) {
 	}
 	if !(optimized.Width < width || optimized.Height < height) {
 		t.Errorf("not resized: %dx%d", optimized.Width, optimized.Height)
+	}
+}
+
+// A Decision Card shows PNG and JPEG only; OptimizeImage's WebP is refused
+// before it decodes anything.
+func TestDecisionImageRefusesFormatsViewersMayNotDraw(t *testing.T) {
+	webp := append([]byte("RIFF\x00\x00\x00\x00WEBPVP8 "), make([]byte, 32)...)
+	if _, err := OptimizeDecisionImage(webp); err == nil || !strings.Contains(err.Error(), "PNG or JPEG") {
+		t.Fatalf("WebP: %v", err)
+	}
+	if _, err := OptimizeDecisionImage(nil); err == nil {
+		t.Fatal("empty input accepted")
 	}
 }

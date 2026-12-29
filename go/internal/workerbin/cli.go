@@ -1001,6 +1001,9 @@ func newCliCommand(parsed *cli) *cobra.Command {
 				addClapArg(flags, clapOptionValue[uint64]{&fetch.mode.Limit, parseClapU64}, clapArgSpec{
 					id: "limit", long: "limit", action: clapSet, help: "Maximum number of entries to list",
 				})
+				addClapArg(flags, clapParsedValue[uint64]{&fetch.mode.MaxBytes, parseClapU64}, clapArgSpec{
+					id: "max_bytes", long: "max-bytes", action: clapSet, help: "Require a regular file of at most this many bytes (0 disables the limit)",
+				})
 			}, func() workerCommand { return fetch }),
 		leaf("read-lines", "Write one bounded text slice of a file, as JSON, to standard output, sliced on this target", false,
 			func(flags *pflag.FlagSet) {

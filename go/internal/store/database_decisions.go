@@ -36,6 +36,16 @@ type RespondDecisionInput struct {
 type ProposeDecisionOutcome struct {
 	Card         core.DecisionCard
 	OperatorAway bool
+	// NewArtifacts are the image copies this call asked for. A retry of a
+	// card already stored asks for none.
+	NewArtifacts []DecisionArtifactJob
+}
+
+// AppendDecisionContextOutcome is the card after an append, and the image
+// copies this call asked for.
+type AppendDecisionContextOutcome struct {
+	Card         core.DecisionCard
+	NewArtifacts []DecisionArtifactJob
 }
 type WithdrawDecisionOutcome struct {
 	Status string
@@ -73,6 +83,9 @@ func readDecision(q Queryer, session, id string) (core.DecisionCard, error) {
 		return c, err
 	}
 	c.UpdatedAtMs = c.CreatedAtMs
+	if c.Artifacts, err = readDecisionArtifacts(q, id); err != nil {
+		return c, err
+	}
 	rows, err := q.Query(`SELECT created_at_ms,evidence_json,context_qa_json,COALESCE(user_question,'') FROM decision_card_appends WHERE decision_id=?1 ORDER BY append_seq ASC`, id)
 	if err != nil {
 		return c, err
@@ -200,6 +213,8 @@ func proposeDecisionWithGate(conn *Connection, in ProposeDecisionInput, root str
 			if err != nil {
 				return out, err
 			}
+			var sources []core.DecisionArtifactSource
+			p.Evidence, sources = core.AssignDecisionArtifactIDs(id, 0, p.Evidence)
 			out.Card = core.DecisionCard{DecisionID: id, SessionID: in.SessionID, Status: core.DecisionCardStatusOpen, CreatedAtMs: now, UpdatedAtMs: now, Headline: p.Headline, Recommendation: p.Recommendation, Summary: p.Summary, Options: p.Options, Evidence: p.Evidence, ContextQA: p.ContextQA}
 			if checkin {
 				out.Card.Kind = core.DecisionCardKindReviewCheckin
@@ -241,6 +256,12 @@ func proposeDecisionWithGate(conn *Connection, in ProposeDecisionInput, root str
 			}
 			_, err = tx.Exec(`INSERT INTO decision_cards(decision_id,session_id,status,created_at_ms,change_seq,created_seq,headline,recommendation,summary,options_json,evidence_json,context_qa_json,proposed_away_period,kind,review_root,review_round,review_id) VALUES (?1,?2,'open',?3,?11,?11,?4,?5,?6,?7,?8,?9,?10,?14,?12,?13,NULLIF(?15,''))`, id, in.SessionID, now, p.Headline, p.Recommendation, p.Summary, opts, ev, qa, proposedAwayPeriod, seq, reviewRoot, reviewRound, out.Card.Kind, out.Card.ReviewID)
 			if err != nil {
+				return out, err
+			}
+			if out.NewArtifacts, err = insertDecisionArtifacts(tx, in.SessionID, id, sources, now); err != nil {
+				return out, err
+			}
+			if out.Card.Artifacts, err = readDecisionArtifacts(tx, id); err != nil {
 				return out, err
 			}
 			if state != nil {
@@ -345,60 +366,68 @@ func nextDecisionAppendSeq(tx *Transaction, id string) (int64, error) {
 	return seq, err
 }
 
-func AppendDecisionContext(in AppendDecisionContextInput) (core.DecisionCard, error) {
-	return submitDatabaseWrite("append decision context", func(c *Connection) (core.DecisionCard, error) { return appendDecisionContextWith(c, in) })
+func AppendDecisionContext(in AppendDecisionContextInput) (AppendDecisionContextOutcome, error) {
+	return submitDatabaseWrite("append decision context", func(c *Connection) (AppendDecisionContextOutcome, error) {
+		return appendDecisionContextWith(c, in)
+	})
 }
-func appendDecisionContextWith(conn *Connection, in AppendDecisionContextInput) (core.DecisionCard, error) {
-	return decisionTx(conn, func(tx *Transaction) (core.DecisionCard, error) {
+func appendDecisionContextWith(conn *Connection, in AppendDecisionContextInput) (AppendDecisionContextOutcome, error) {
+	return decisionTx(conn, func(tx *Transaction) (AppendDecisionContextOutcome, error) {
 		if strings.TrimSpace(in.RequestID) == "" {
-			return core.DecisionCard{}, fmt.Errorf("request id required")
+			return AppendDecisionContextOutcome{}, fmt.Errorf("request id required")
 		}
 		c, err := readDecision(tx, in.SessionID, in.DecisionID)
 		if err != nil {
-			return c, err
+			return AppendDecisionContextOutcome{Card: c}, err
 		}
+		out := AppendDecisionContextOutcome{Card: c}
 		var exists bool
 		if err = tx.QueryRow("SELECT EXISTS(SELECT 1 FROM decision_card_appends WHERE decision_id=?1 AND request_id=?2)", in.DecisionID, in.RequestID).Scan(&exists); err != nil || exists {
-			return c, err
+			return out, err
 		}
 		if c.Status != core.DecisionCardStatusOpen {
-			return c, DecisionAlreadyResolvedError{c}
+			return out, DecisionAlreadyResolvedError{c}
 		}
 		if len(in.Append.Evidence) == 0 && len(in.Append.ContextQA) == 0 {
-			return c, fmt.Errorf("append context required")
+			return out, fmt.Errorf("append context required")
 		}
 		if err = core.ValidateDecisionContext(in.Append.Evidence, in.Append.ContextQA); err != nil {
-			return c, err
+			return out, err
 		}
 		qaAssigned, err := core.AssignDecisionQAIDs(c.ContextQA, in.Append.ContextQA)
 		if err != nil {
-			return c, err
+			return out, err
 		}
 		nextSeq, err := nextDecisionAppendSeq(tx, c.DecisionID)
 		if err != nil {
-			return c, err
+			return out, err
 		}
 		now := core.EpochMillis()
-		ev, err := encode(in.Append.Evidence)
+		evidence, sources := core.AssignDecisionArtifactIDs(c.DecisionID, len(c.Artifacts), in.Append.Evidence)
+		ev, err := encode(evidence)
 		if err != nil {
-			return c, err
+			return out, err
 		}
 		qa, err := encode(qaAssigned)
 		if err != nil {
-			return c, err
+			return out, err
 		}
 		inserted, err := tx.Exec(`INSERT INTO decision_card_appends(decision_id,request_id,session_id,created_at_ms,append_seq,evidence_json,context_qa_json) VALUES (?1,?2,?3,?4,?5,?6,?7) ON CONFLICT(decision_id,request_id) DO NOTHING`, in.DecisionID, in.RequestID, in.SessionID, now, nextSeq, ev, qa)
 		if err != nil {
-			return c, err
+			return out, err
 		}
 		if rows, err := inserted.RowsAffected(); err != nil {
-			return c, err
+			return out, err
 		} else if rows > 0 {
+			if out.NewArtifacts, err = insertDecisionArtifacts(tx, in.SessionID, in.DecisionID, sources, now); err != nil {
+				return out, err
+			}
 			if err := stampDecisionChange(tx, in.DecisionID); err != nil {
-				return c, err
+				return out, err
 			}
 		}
-		return readDecision(tx, in.SessionID, in.DecisionID)
+		out.Card, err = readDecision(tx, in.SessionID, in.DecisionID)
+		return out, err
 	})
 }
 
@@ -432,6 +461,7 @@ func withdrawDecisionWith(conn *Connection, session, id string) (WithdrawDecisio
 			}
 			c.Status = core.DecisionCardStatusWithdrawn
 			c.ResolvedAtMs = &now
+			c.Artifacts = nil // the close deleted them
 		}
 		return WithdrawDecisionOutcome{Status: "withdrawn", Card: c}, nil
 	})
@@ -472,6 +502,7 @@ func withdrawReviewCheckinDecisionWith(conn *Connection, sessionID, decisionID s
 			}
 			c.Status = core.DecisionCardStatusWithdrawn
 			c.ResolvedAtMs = &now
+			c.Artifacts = nil // the close deleted them
 		}
 		return WithdrawDecisionOutcome{Status: "withdrawn", Card: c}, nil
 	})
@@ -542,6 +573,7 @@ func respondDecisionInTx(tx *Transaction, in RespondDecisionInput) (RespondDecis
 	c.ChosenOptionID = in.OptionID
 	c.ResponseNote = in.Note
 	c.ResolvedAtMs = &now
+	c.Artifacts = nil // the close deleted them
 	return RespondDecisionOutcome{Card: c}, nil
 }
 

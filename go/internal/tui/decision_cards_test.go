@@ -484,6 +484,9 @@ func TestGoldenDecisionCards(t *testing.T) {
 	failed := decisionFixtureCard("dec_3", "f1")
 	failed.CreatedAtMs = now.Add(-5*time.Minute - 30*time.Second).UnixMilli()
 	failed.Headline = "Retry the flaky build?"
+	failed.Evidence = append(failed.Evidence,
+		core.DecisionEvidenceImage{Title: "Dashboard", Path: "out/dashboard.png"},
+		core.DecisionEvidenceImagePair{Title: "Latency", Left: core.DecisionImageRef{Path: "out/before.png", Label: "Before"}, Right: core.DecisionImageRef{Path: "out/after.png"}})
 	serveAttention(dashboard, []string{"d1", "d2"}, core.SessionAttentionNeedsInput)
 	setDecisionCardsForTest(dashboard, []core.DecisionCard{primary, second, failed})
 	dashboard.ShowPriority()
@@ -1369,7 +1372,10 @@ func TestDecisionCardDrawsWithoutTerminalControls(t *testing.T) {
 			Note:    "Note" + payload,
 		},
 		core.DecisionEvidenceMarkdown{Title: "Md" + payload, Text: "```\nfenced" + payload + "\n```\n"},
+		core.DecisionEvidenceImage{Title: "Img" + payload, Path: "a.png", Label: "Label" + payload},
+		core.DecisionEvidenceImagePair{Title: "Pair" + payload, Left: core.DecisionImageRef{Path: "l.png", Label: "Left" + payload}, Right: core.DecisionImageRef{Path: "r.png", Label: "Right" + payload}},
 	}
+	card.Artifacts = []core.DecisionArtifact{{ArtifactID: "dec_esc-a1", Status: core.DecisionArtifactStatusFailed, Error: "Err" + payload}}
 	card.ContextQA = []core.DecisionQA{{ID: "qa\u202e", Question: "Q" + payload, Answer: "A `" + payload + "`", Citation: "C" + payload}}
 	raw := core.DecisionCard{}
 	data, err := json.Marshal(card)

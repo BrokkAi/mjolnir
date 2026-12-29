@@ -3503,8 +3503,12 @@ const (
 	forgottenMountSourcesProtocol = moveDrawSettingsProtocol + 1
 	// Older clients reject container_resize in a Move preparation.
 	moveResizeProtocol = forgottenMountSourcesProtocol + 1
-	ProtocolVersion    = moveResizeProtocol
-	MaxFrameBytes      = 8 * 1024 * 1024
+	// decisionImageProtocol: a Decision Card's evidence may hold image
+	// blocks, which an older terminal's strict decoder rejects, losing the
+	// whole decision stream.
+	decisionImageProtocol = moveResizeProtocol + 1
+	ProtocolVersion       = decisionImageProtocol
+	MaxFrameBytes         = 8 * 1024 * 1024
 	// StopTimeout is how long a daemon is given to exit after it accepts a
 	// stop.
 	//

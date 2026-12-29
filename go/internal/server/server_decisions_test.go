@@ -1,6 +1,7 @@
 package server
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"encoding/json"
@@ -465,4 +466,93 @@ func TestDecisionViewerEventsResumeCardsOnlyFromTheCursorTheClientCompleted(t *t
 func makeReviewCheckinCard(sessionID, requestID, root string, round uint32, synthesis string) (core.DecisionCard, error) {
 	out, err := store.ProposeReviewCheckinDecision(store.ProposeDecisionInput{SessionID: sessionID, RequestID: requestID, Proposal: core.DecisionProposalInput{Headline: "Review the design", Options: []core.DecisionOption{{ID: "continue", Label: "Continue"}}, Evidence: []core.DecisionEvidenceBlock{core.DecisionEvidenceMarkdown{Text: synthesis}}}}, root, round, nil)
 	return out.Card, err
+}
+
+type decisionArtifactBackend struct{ DashboardBackend }
+
+func (decisionArtifactBackend) DecisionArtifact(_ context.Context, sessionID, decisionID, artifactID string) ([]byte, string, error) {
+	return store.LoadDecisionArtifact(sessionID, decisionID, artifactID)
+}
+
+// The route serves the stored bytes of a ready image under its stored type,
+// with the headers every response carries, through the client helper a
+// viewer uses. A pending image, another session's, an unknown one and one of
+// a card that closed are all the same 404.
+func TestDecisionArtifactRouteServesOnlyReadyImagesOfOpenCards(t *testing.T) {
+	if !inIsolatedStore(t, "TestDecisionArtifactRouteServesOnlyReadyImagesOfOpenCards") {
+		return
+	}
+	writer := store.InstallIsolatedTestWriter()
+	defer func() {
+		if err := writer.Shutdown(); err != nil {
+			t.Error(err)
+		}
+	}()
+	for _, id := range []string{"lead", "other"} {
+		session := store.CheckpointTestSession(id)
+		session.State = core.SessionStateRunning
+		if err := store.SaveSession(&session); err != nil {
+			t.Fatal(err)
+		}
+	}
+	proposal := core.DecisionProposalInput{Headline: "Choose", Options: []core.DecisionOption{{ID: "a", Label: "A"}}, Evidence: []core.DecisionEvidenceBlock{
+		core.DecisionEvidenceImagePair{Left: core.DecisionImageRef{Path: "before.png"}, Right: core.DecisionImageRef{Path: "after.png"}},
+	}}
+	out, err := store.ProposeDecision(store.ProposeDecisionInput{SessionID: "lead", RequestID: "img", Proposal: proposal})
+	if err != nil || len(out.NewArtifacts) != 2 {
+		t.Fatalf("%+v %v", out, err)
+	}
+	png := append([]byte("\x89PNG\r\n\x1a\n"), make([]byte, 100*1024)...) // more than one buffer, and not text
+	if changed, err := store.CompleteDecisionArtifact("dec_img-a1", "image/png", 4, 4, png); err != nil || !changed {
+		t.Fatalf("%v %v", changed, err)
+	}
+
+	server := apiOptionsWithClientState(t, &FakeBackend{dashboardBackend: decisionArtifactBackend{}}, nil, absentPreferencesPath(t), nil)
+	server.options.SetLoopbackToken("terminal-token")
+	app := serve(server.options)
+	listener := httptest.NewServer(app)
+	defer listener.Close()
+	api, err := client.NewHttpDaemonClient(listener.URL, "terminal-token")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	got, mimeType, err := api.DecisionArtifact(t.Context(), "lead", "dec_img", "dec_img-a1")
+	if err != nil || mimeType != "image/png" || !bytes.Equal(got, png) {
+		t.Fatalf("%d bytes of %q: %v", len(got), mimeType, err)
+	}
+	headers := map[string]string{"Authorization": "Bearer terminal-token"}
+	ready := request(app, http.MethodGet, "/api/v1/sessions/lead/decisions/dec_img/artifacts/dec_img-a1", headers, "")
+	for name, want := range map[string]string{"Content-Type": "image/png", "X-Content-Type-Options": "nosniff", "Cache-Control": "no-store"} {
+		if ready.Header().Get(name) != want {
+			t.Errorf("%s = %q, want %q", name, ready.Header().Get(name), want)
+		}
+	}
+	if ready.Header().Get("Content-Security-Policy") == "" {
+		t.Error("no content security policy")
+	}
+
+	for name, path := range map[string]string{
+		"pending":        "/api/v1/sessions/lead/decisions/dec_img/artifacts/dec_img-a2",
+		"other session":  "/api/v1/sessions/other/decisions/dec_img/artifacts/dec_img-a1",
+		"other decision": "/api/v1/sessions/lead/decisions/dec_x/artifacts/dec_img-a1",
+		"unknown":        "/api/v1/sessions/lead/decisions/dec_img/artifacts/dec_img-a9",
+	} {
+		if response := request(app, http.MethodGet, path, headers, ""); response.Code != http.StatusNotFound {
+			t.Errorf("%s: %d %s", name, response.Code, response.Body.String())
+		}
+	}
+	if response := request(app, http.MethodGet, "/api/v1/sessions/lead/decisions/dec_img/artifacts/dec_img-a1", nil, ""); response.Code != http.StatusUnauthorized && response.Code != http.StatusForbidden {
+		t.Errorf("without credentials: %d", response.Code)
+	}
+	if _, _, err := api.DecisionArtifact(t.Context(), "lead", "dec_img", "dec_img-a2"); err == nil {
+		t.Error("the client read a pending image")
+	}
+
+	if _, err := store.RespondDecision(store.RespondDecisionInput{SessionID: "lead", DecisionID: "dec_img", Kind: core.DecisionResponseKindOption, OptionID: "a"}); err != nil {
+		t.Fatal(err)
+	}
+	if response := request(app, http.MethodGet, "/api/v1/sessions/lead/decisions/dec_img/artifacts/dec_img-a1", headers, ""); response.Code != http.StatusNotFound {
+		t.Errorf("answered card: %d", response.Code)
+	}
 }

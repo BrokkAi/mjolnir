@@ -11,7 +11,7 @@ const card: DecisionCard = {
   decision_id: 'd1', session_id: 's1', status: 'open', created_at_ms: 1, updated_at_ms: 1,
   headline: 'Choose direction', summary: 'The problem', recommendation: '**Choose Alpha**',
   options: [{ id: 'a', label: 'Alpha', recommended: true, consequence: 'Fast' }],
-  evidence: [{ type: 'table', headers: ['Cost'], rows: [['Low']] }, { type: 'markdown', text: '**Evidence**' }],
+  evidence: [{ type: 'table', headers: ['Cost'], rows: [['Low']] }, { type: 'markdown', text: '**Evidence**' }, { type: 'image', path: 'chart.png', label: 'Chart' }],
   context_qa: [{ id: 'q', question: 'Why?', answer: 'Because', citation: 'Source' }],
 };
 const row = liveRow('s1', { title: 'Session one' });

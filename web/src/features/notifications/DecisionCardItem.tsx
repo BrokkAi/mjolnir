@@ -73,10 +73,11 @@ export function DecisionCardItem({ card, row, workspaceName, now, active, onSkip
     {selected && <button type="button" className={`${CARD_PRIMARY_BUTTON_CLASS} mt-2`} disabled={pending} onClick={() => void respond('option', selected)}>{t('Confirm selection')}</button>}
     {card.evidence?.map((block, i) => <section key={i} className="mt-3 min-w-0">
       {block.title && <h3 className="font-semibold text-fg"><InlineMarkdown text={block.title} /></h3>}
-      {block.type === 'markdown' ? <MarkdownContent text={block.text} compact /> : <>
+      {block.type === 'markdown' ? <MarkdownContent text={block.text} compact /> : block.type === 'table' ? <>
         <div className="overflow-x-auto"><table className="w-full text-left text-sm"><thead><tr>{block.headers.map((h, j) => <th className="border-b border-line p-2" key={j}><InlineMarkdown text={h} /></th>)}</tr></thead><tbody>{block.rows.map((cells, j) => <tr key={j}>{cells.map((cell, k) => <td className="border-b border-line p-2" key={k}><InlineMarkdown text={cell} /></td>)}</tr>)}</tbody></table></div>
         {block.note && <MarkdownContent compact className="text-muted" text={block.note} />}
-      </>}
+      </> : block.title ? null : block.type === 'image' ? block.label && <p>{block.label}</p>
+        : <>{block.left.label && <p>{block.left.label}</p>}{block.right.label && <p>{block.right.label}</p>}</>}
     </section>)}
     <div className="mt-3 flex flex-wrap gap-2">{card.context_qa?.map((qa, i) => { const qaKey = qa.id && qaCounts.get(qa.id) === 1 ? `id:${qa.id}` : `idx:${i}`; return <div key={qaKey} className="w-full"><button type="button" className={`${button} w-full py-2 text-left`} aria-expanded={expanded.includes(qaKey)} onClick={() => setExpanded(old => old.includes(qaKey) ? old.filter(id => id !== qaKey) : [...old, qaKey])}>? {i + 1} <InlineMarkdown text={qa.question} /></button>{expanded.includes(qaKey) && <div className="p-2"><MarkdownContent text={qa.answer} compact />{qa.citation && <MarkdownContent compact className="text-muted" text={qa.citation} />}</div>}</div>; })}</div>
     {card.user_questions?.map((item, i) => <section key={i} className="mt-3">
