@@ -1123,6 +1123,10 @@ func TestRichSnapshotRoundTripAndSinglePartUpdate(t *testing.T) {
 	s.RetainedCommandReceipts = append(s.RetainedCommandReceipts, "receipt")
 	s.CancelledCommandAdmissions = append(s.CancelledCommandAdmissions, "cancelled")
 	s.FinishedKeyPins = map[string]string{"finished:child": "pin"}
+	s.ScheduledWakes = []core.ScheduledWake{{
+		ID: "wake", Cron: "*/5 * * * *", Reason: "poll", Prompt: "check",
+		Recurring: true, NextFireAtMs: 50, ExpiresAtMs: &nine,
+	}}
 	var fixtureFields map[string]json.RawMessage
 	dbNoErr(json.Unmarshal(dbMust(core.SerdeJSON(s)), &fixtureFields))
 	for _, name := range relayDBOtherFields {
