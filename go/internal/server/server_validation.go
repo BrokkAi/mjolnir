@@ -449,13 +449,10 @@ const policyOwnedSetting = "The target's permission policy sets this setting. Us
 // validateActionLive validates an action against the live session where that
 // matters.
 //
-// Only SetConfig depends on choices the session can change mid-flight, so only
-// it pays for the extra lookup. An action that checks a profile, target or
-// bundle validates against the daemon's newest view (decidesOnConfiguration),
-// because a settings save or a new bundle does not wait for the watch. The
-// other actions validate against the watch and read the newest view only for
-// a session the watch does not list yet (decideOnView), so a failed capture
-// refuses only those.
+// SetConfig checks the session's live choices. Configuration changes and
+// worker interrupt offers can both reach callers before the watch catches
+// up, even for a session it already lists. Other actions need a fresh view
+// only when the session is missing from the watch (decideOnView).
 func validateActionLive(ctx context.Context, state *serverState, action ControllerAction) error {
 	decide := func(snapshot *ViewerSnapshot) error {
 		var live []ViewerConfigOption
@@ -491,7 +488,7 @@ func validateActionLive(ctx context.Context, state *serverState, action Controll
 		}
 		return nil
 	}
-	if decidesOnConfiguration(action) {
+	if requiresCurrentView(action) {
 		current, err := currentViewerSnapshot(state)
 		if err != nil {
 			return err
@@ -503,12 +500,9 @@ func validateActionLive(ctx context.Context, state *serverState, action Controll
 	return err
 }
 
-// decidesOnConfiguration reports whether validating action checks a profile,
-// target or bundle (requireProfile, requireTarget, requireBundle and the
-// helpers built on them).
-func decidesOnConfiguration(action ControllerAction) bool {
+func requiresCurrentView(action ControllerAction) bool {
 	switch action.(type) {
-	case ControllerActionResume, ControllerActionMove, ControllerActionRefreshQuota:
+	case ControllerActionResume, ControllerActionMove, ControllerActionRefreshQuota, ControllerActionInterruptTurn:
 		return true
 	default:
 		return false
@@ -674,17 +668,8 @@ func validateActionAgainst(action ControllerAction, snapshot *ViewerSnapshot, li
 		}
 		return nil
 	case ControllerActionInterruptTurn:
-		if err := validatePublicID(typed.SessionID); err != nil {
-			return err
-		}
-		session, err := requireSessionRecord(snapshot, typed.SessionID)
-		if err != nil {
-			return err
-		}
-		if !session.Capabilities.InterruptTurn {
-			return newApiErrorf(http.StatusConflict, "this session has no turn to cancel")
-		}
-		return nil
+		_, err := typed.admit(snapshot, nil)
+		return err
 	case ControllerActionSetConfig:
 		return validateSetConfig(typed, snapshot, liveConfigOptions)
 	case ControllerActionSetPlanMode:
@@ -873,6 +858,27 @@ func validateActionAgainst(action ControllerAction, snapshot *ViewerSnapshot, li
 		return validateRespondElicitation(typed, snapshot)
 	}
 	return fmt.Errorf("unknown controller action %T", action)
+}
+
+// The session endpoint also withdraws prompts held until the session is
+// ready. Decide whether a turn still needs stopping from the same view,
+// obtained before withdrawing anything. The browser action only stops a turn.
+func (action ControllerActionInterruptTurn) admit(snapshot *ViewerSnapshot, held *HeldPrompts) (withdrawnOnly bool, err error) {
+	if err := validatePublicID(action.SessionID); err != nil {
+		return false, err
+	}
+	session, err := requireSessionRecord(snapshot, action.SessionID)
+	offered := err == nil && session.Capabilities.InterruptTurn
+	if held != nil && held.withdraw(action.SessionID) > 0 && !offered {
+		return true, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	if !offered {
+		return false, newApiErrorf(http.StatusConflict, "this session has no turn to cancel")
+	}
+	return false, nil
 }
 
 // requireValidSession is the common arm: a public session id the snapshot has.

@@ -9019,6 +9019,67 @@ func TestBridgeRestartsKeepInterruptedAutonomousRepliesSeparateOnReopen(t *testi
 	check(relay)
 }
 
+// #1803: stale running execution can block Suspend and mailbox wake after restart.
+func TestCodexRestartBetweenNativeTurnsReleasesCancelledPrompt(t *testing.T) {
+	root := t.TempDir()
+	relay := rtMust(openRelay(t, root, session, "test"))
+	setVerdictHarness(t, relay, core.HarnessKindCodex)
+	relay.SetHarnessTurnPolicy(HarnessTurnPolicyCodexAdapter)
+	rtMust(relay.RecordObservation(rtSessionConfigured()))
+	submitRelay(relay, "running-prompt", prompt("keep working"))
+	rtMust(relay.ClaimPendingCommands(true))
+	rtMust(relay.RecordSessionUpdate(rtSessionInfoMeta(`{"execution":{"version":1,"status":"running","turnId":"first"}}`)))
+	submitRelay(relay, "cancel-running-prompt", relay.OperationalState().TurnControls.Interrupt)
+	rtMust(relay.ClaimPendingCommands(true))
+	rtEqual(t, relay.snapshot.CancellingPromptID, rtString("running-prompt"))
+
+	// A successor running update settles the first native turn before
+	// recording the next start. Stop at that durable journal prefix.
+	rtNoErr(relay.settleCodexTurn())
+	relay.Shutdown()
+	relay = rtMust(openRelay(t, root, session, "test"))
+	setVerdictHarness(t, relay, core.HarnessKindCodex)
+	relay.SetHarnessTurnPolicy(HarnessTurnPolicyCodexAdapter)
+	rtMust(relay.RecordObservation(core.RelayObservationSessionRestarted{}))
+	rtMust(relay.RecordObservation(rtSessionConfigured()))
+	rtMust(relay.RecordSessionUpdate(rtSessionInfoMeta(`{"goal":null,"execution":{"version":1,"status":"idle"}}`)))
+
+	materialized := rtProjectSession(relay)
+	rtEqual(t, materialized.Execution, core.MaterializedExecutionStateIdle{})
+	if materialized.ActiveTurn != nil {
+		t.Fatalf("materialized turn survived restart: %v", materialized.ActiveTurn)
+	}
+	state := relay.OperationalState()
+	rtEqual(t, state.ACPReady, rtBool(true))
+	if state.ActivePrompt != nil || state.HarnessTurn != nil || state.Goal.Running() || len(state.QueuedPrompts) != 0 {
+		t.Fatalf("cancelled work survived restart: prompt %v, turn %v, goal %v, queue %v", state.ActivePrompt, state.HarnessTurn, state.Goal, state.QueuedPrompts)
+	}
+	if verdict := relay.workerIdleVerdict(true, nil, nil); !verdict.IsIdle() {
+		t.Errorf("Suspend blocked after restart with execution %v: %v", state.Execution, verdict.Reasons())
+	}
+	event := mailboxFixtureEvent("wake-event", true)
+	submitRelay(relay, "deliver-wake", core.RelayCommandDeliverMailboxEvent{Event: event})
+	claimed := rtMust(relay.ClaimPendingCommands(true))
+	if len(claimed) != 1 {
+		t.Fatalf("expected mailbox wake, claimed %v, pending %v", claimed, relay.snapshot.PendingMailboxEvents)
+	}
+	rtEqual(t, claimed[0].Command, core.RelayCommandMailboxWake{Events: []core.MailboxEvent{event}})
+}
+
+func TestRestartPreservesPendingClear(t *testing.T) {
+	root := t.TempDir()
+	relay := clearableRelay(t, root)
+	submitRelay(relay, "clear-request", core.RelayCommandClearContext{})
+	relay.Shutdown()
+	relay = rtMust(openRelay(t, root, session, "test"))
+	rtMust(relay.RecordObservation(core.RelayObservationSessionRestarted{}))
+	rtMust(relay.RecordObservation(rtSessionConfigured()))
+	rtEqual(t, relay.OperationalState().Execution, core.RelayExecutionStateRunning)
+	claimed := rtMust(relay.ClaimPendingCommands(true))
+	rtEqual(t, len(claimed), 1)
+	rtEqual(t, claimed[0].Command, core.RelayCommandClearContext{})
+}
+
 func TestNativeGoalKeepsPromptToolsLiveUntilItsOwnSettlement(t *testing.T) {
 	for _, policy := range []HarnessTurnPolicy{HarnessTurnPolicyCodexAdapter, HarnessTurnPolicyDisabled} {
 		temp := t.TempDir()
