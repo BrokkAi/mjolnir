@@ -957,8 +957,13 @@ func spawnAppleContainerStartup(state *RuntimeState, cancellation context.Contex
 	})
 }
 
-func refreshRuntimeController(ctx context.Context, state *RuntimeState) {
-	if err := state.ReloadController(ctx); err != nil {
+// refreshRuntimeController returns the published revision, or zero if the
+// write succeeded but the daemon could not reload it.
+func refreshRuntimeController(ctx context.Context, state *RuntimeState) uint64 {
+	revision, err := state.reloadController(ctx)
+	if err != nil {
 		slog.Warn("could not refresh daemon controller state", "error", err)
+		return 0
 	}
+	return revision
 }

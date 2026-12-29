@@ -494,6 +494,10 @@ func TestParkedTopLevelManualSuspendCaptureFailureRollsBack(t *testing.T) {
 	installIsolatedWriter(t)
 	root := t.TempDir()
 	controller := wakingTopLevelController(t, root)
+	project := acceptPlainDirectory(t, "folder", root)
+	session := controller.State.Sessions.IndexMut(core.LatchRelaySession)
+	session.Project = &project
+	requireNoError(t, store.SaveSession(session))
 	executor := &topLevelWakeTarget{wakeTarget: newWakeTarget(t), failCapture: true}
 	executor.deadBeforeStart.Store(true)
 	_, workerRoot, err := controller.workerPlacement(context.Background(), core.LatchRelaySession)

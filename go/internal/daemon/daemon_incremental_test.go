@@ -191,3 +191,61 @@ func TestCaptureRuntimeUnchangedAndNotice(t *testing.T) {
 		t.Fatalf("notice did not advance cursor: %v -> %v", second, third)
 	}
 }
+
+func TestLiveActivityIndexedMatchesFullScan(t *testing.T) {
+	var p wiretypes.RuntimeProjection
+	for _, id := range []string{"failed", "unreachable", "muted", "work", "parked", "archived", "card", "idle", "missingVerdict"} {
+		p.Records.Insert(id, runtimeTestSession(id, "default", core.SessionStateRunning))
+	}
+	p.Records.GetMut("muted").NotificationsIgnored = true
+	p.Records.GetMut("archived").Archived = true
+	p.Records.GetMut("parked").State = core.SessionStateParked
+	for id, a := range map[string]core.SessionAttention{"failed": core.SessionAttentionFailed, "unreachable": core.SessionAttentionUnreachable, "archived": core.SessionAttentionFailed} {
+		p.Metadata.SessionAttention.Insert(id, a)
+		p.ActivityFailureTimes.Insert(id, 123)
+	}
+	card := wiretypes.NotificationCard{Entries: []core.NotificationStackEntry{{CompletedOrdinal: 1, Message: core.EntryMessageNone{}}}}
+	cards := core.NewSnapshotMap[string, wiretypes.NotificationCard]()
+	p.Metadata.NotificationCards = &cards
+	for _, id := range []string{"parked", "archived", "card", "failed", "missing"} {
+		cards.Insert(id, card)
+	}
+	p.ActivityMutedCards.Insert("muted", card)
+	p.ActivityWork = map[string]core.WorkCompleteNotice{}
+	for _, id := range []string{"muted", "work", "missingVerdict", "failed", "archived"} {
+		p.ActivityWork[id] = core.WorkCompleteNotice{EpisodeID: id}
+		if id != "missingVerdict" {
+			p.Verdicts.Insert(id, wiretypes.SessionVerdict{SubtreeIdle: true})
+		}
+	}
+	var previous map[string]struct{}
+	check := func(count int) {
+		t.Helper()
+		want := p
+		stampWorkComplete(&want, p.ActivityWork)
+		previous = stampWorkCompleteIncremental(&p, p.ActivityWork, previous)
+		for id := range p.Records.Keys() {
+			if !reflect.DeepEqual(p.Verdicts.GetShared(id), want.Verdicts.GetShared(id)) {
+				t.Fatalf("verdict mismatch for %s", id)
+			}
+		}
+		p.ActivityIndexed = true
+		want.ActivityIndexed = false
+		if got, scan := liveActivity(&p), liveActivity(&want); len(got) != count || !reflect.DeepEqual(got, scan) {
+			t.Fatalf("indexed %+v, scan %+v", got, scan)
+		}
+	}
+	check(7)
+	p.Records.GetMut("work").NotificationsIgnored = true
+	check(7)
+	p.Records.GetMut("work").NotificationsIgnored = false
+	check(7)
+	p.ActivityWork = nil
+	p.Metadata.NotificationCards = nil
+	p.ActivityMutedCards.Remove("muted")
+	for id := range p.ActivityFailureTimes.Keys() {
+		p.ActivityFailureTimes.Remove(id)
+		p.Metadata.SessionAttention.Remove(id)
+	}
+	check(0)
+}

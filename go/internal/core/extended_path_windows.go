@@ -18,12 +18,21 @@ func ExtendedLengthPath(path string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	absolute = filepath.Clean(absolute)
+	return VerbatimWindowsPath(filepath.Clean(absolute))
+}
+
+// VerbatimWindowsPath adds the extended prefix to an already absolute name
+// without letting GetFullPathName strip significant trailing dots or spaces
+// from a link target returned by os.Readlink.
+func VerbatimWindowsPath(absolute string) (string, error) {
+	if strings.HasPrefix(absolute, `\\?\`) {
+		return absolutePathWindows(absolute)
+	}
 	if strings.HasPrefix(absolute, `\\`) {
 		return `\\?\UNC\` + strings.TrimPrefix(absolute, `\\`), nil
 	}
 	if len(absolute) >= 3 && absolute[1] == ':' && absolute[2] == '\\' {
 		return `\\?\` + absolute, nil
 	}
-	return "", fmt.Errorf("cannot form extended-length path for %q", path)
+	return "", fmt.Errorf("cannot form extended-length path for %q", absolute)
 }

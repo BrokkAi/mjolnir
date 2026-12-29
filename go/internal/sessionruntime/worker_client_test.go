@@ -7537,6 +7537,111 @@ func TestLiveSyncProtocol104LegacyEmptyRepositoryCapture(t *testing.T) {
 	}
 }
 
+func TestFinalLiveSyncPublishValidation(t *testing.T) {
+	const child = "MJ_TEST_FINAL_SYNC_VALIDATION"
+	if os.Getenv(child) == "" {
+		runIsolatedChild(t, "TestFinalLiveSyncPublishValidation", map[string]string{
+			child:         "1",
+			"MJ_INSTANCE": "final-sync-validation",
+		})
+		return
+	}
+	ctx := context.Background()
+	writer := store.InstallIsolatedTestWriter()
+	defer writer.Shutdown()
+	session := store.CheckpointTestSession(SessionID)
+	if err := store.SaveSession(&session); err != nil {
+		t.Fatal(err)
+	}
+	var slot core.ProjectMemorySyncSlot
+	guard, err := slot.Checkpoint(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer guard.Release()
+	initial := liveSyncProtocol104Peer(false)
+	if _, err := RunLiveSync(ctx, &initial, guard, "initial", SyncInputs{Repositories: []core.SyncRepository{}}); err != nil {
+		t.Fatal(err)
+	}
+	published, err := store.LoadPublishedGeneration(SessionID)
+	if err != nil || published == nil {
+		t.Fatalf("published generation: %v, %v", published, err)
+	}
+	before := published.Generation
+	refused := errors.New("publication refused")
+	for _, tc := range []struct {
+		name    string
+		verdict error
+	}{
+		{"refused", refused}, {"approved", nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+			defer cancel()
+			validation := &publishValidation{caller: ctx, request: make(chan *async.OneshotSender[error])}
+			peer := liveSyncProtocol104Peer(false)
+			reply, response := async.NewOneshot[error]()
+			go func() {
+				_, err := runFinalLiveSync(ctx, &peer, guard, "final", SyncInputs{Repositories: []core.SyncRepository{}, validation: validation}, false, nil)
+				reply.Send(err)
+			}()
+			checked := false
+			validation.serve(response.Ready(), func() error {
+				checked = true
+				return tc.verdict
+			})
+			result, err := response.Recv(ctx)
+			if !checked || err != nil || !errors.Is(result, tc.verdict) {
+				t.Fatalf("checked=%v result=%v wait=%v", checked, result, err)
+			}
+			after, err := store.LoadPublishedGeneration(SessionID)
+			if err != nil || after == nil {
+				t.Fatalf("published generation: %v, %v", after, err)
+			}
+			if (after.Generation > before) != (tc.verdict == nil) {
+				t.Fatalf("generation %d -> %d after verdict %v", before, after.Generation, tc.verdict)
+			}
+		})
+	}
+}
+
+func TestFinalLiveSyncPublishValidationCancellation(t *testing.T) {
+	for _, stage := range []string{"before request", "during check", "job interrupted"} {
+		t.Run(stage, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			caller, stopCaller := context.WithCancel(ctx)
+			defer stopCaller()
+			job, stopJob := context.WithCancel(ctx)
+			defer stopJob()
+			v := &publishValidation{caller: caller, request: make(chan *async.OneshotSender[error])}
+			if stage == "before request" {
+				stopCaller()
+			}
+			result := make(chan error, 1)
+			go func() { result <- v.await(job) }()
+			checked := false
+			v.serve(ctx.Done(), func() error {
+				checked = true
+				if stage == "job interrupted" {
+					stopJob()
+				} else {
+					stopCaller()
+				}
+				return nil
+			})
+			select {
+			case err := <-result:
+				if !isSyncCancelled(err) || checked != (stage != "before request") || ctx.Err() != nil {
+					t.Fatalf("checked=%v err=%v timeout=%v", checked, err, ctx.Err())
+				}
+			case <-ctx.Done():
+				t.Fatal("validation blocked")
+			}
+		})
+	}
+}
+
 func TestFinalLiveSyncFailedRepositoryDoesNotPublish(t *testing.T) {
 	const child = "MJ_TEST_FINAL_SYNC_FAILED_CAPTURE"
 	if os.Getenv(child) == "" {

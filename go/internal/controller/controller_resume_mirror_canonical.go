@@ -88,6 +88,32 @@ type mirrorCut struct {
 	// harnessTouch is the ordinal of the last projected event that may have
 	// reached the harness.
 	harnessTouch uint64
+	// requeue is the projection's active turn when the cut proves its prompt
+	// never reached the harness; restore returns it to the queue.
+	requeue *core.CanonicalQueuedPrompt
+}
+
+// unsentTurn is the captured head of the queue when it is the projection's
+// active turn, started at or before the cut. Only a checkpoint-only worker
+// captures a started prompt there, and only when it never sent it
+// (DurableRelay.liveSyncQueue); its other captures keep the prompt active. A
+// start after the cut proves nothing: a live worker reads the queue before it
+// collects the native session, so it may have sent the prompt in between.
+func unsentTurn(projection *core.MaterializedSession, fields *core.SyncWorkerFields, queue []core.CanonicalQueuedPrompt) *core.CanonicalQueuedPrompt {
+	if projection == nil || fields.QueuedPrompts == nil || fields.ActivePromptID != nil || len(queue) == 0 {
+		return nil
+	}
+	active, head := projection.ActiveTurn, queue[0]
+	if active == nil || active.SteeredInto != nil || active.CommandID != head.CommandID ||
+		active.TurnStartPosition > fields.Ordinal || !head.Kind.IsPrompt() {
+		return nil
+	}
+	// A wake whose mail the capture lost is dropped from the restored queue
+	// (restoreQueue), so it cannot go back to the queue either.
+	if len(head.Content) == 0 && len(fields.Mailbox.WakePrompts[head.CommandID]) == 0 {
+		return nil
+	}
+	return &head
 }
 
 // loadMirrorCut loads the projection, its generation and the queue a restore
@@ -118,7 +144,26 @@ func loadMirrorCut(sessionID string, fields *core.SyncWorkerFields) (mirrorCut, 
 		_, done := loaded.Settled[queued.CommandID]
 		return done && !queued.Kind.IsPrompt()
 	})
-	return mirrorCut{projection: loaded.Projection, generation: loaded.Generation, queue: queue, unfinished: loaded.Unfinished, atFrontier: loaded.AtFrontier, harnessTouch: loaded.HarnessTouchOrdinal}, nil
+	return mirrorCut{
+		projection: loaded.Projection, generation: loaded.Generation, queue: queue, unfinished: loaded.Unfinished,
+		atFrontier: loaded.AtFrontier, harnessTouch: loaded.HarnessTouchOrdinal,
+		requeue: unsentTurn(loaded.Projection, fields, queue),
+	}, nil
+}
+
+// restoredQueue is the queue a restore from the cut starts with, under the
+// IDs prepareMirrorCanonicalWithFields gives it, without settling anything.
+func (cut *mirrorCut) restoredQueue(fields *core.SyncWorkerFields, mailbox *core.CanonicalMailbox) []core.CanonicalQueuedPrompt {
+	queued := cloneCanonicalQueuedPrompts(cut.queue)
+	restoreQueue(&queued, fields.Mailbox.WakePrompts)
+	if cut.projection != nil {
+		requeued := ""
+		if cut.requeue != nil {
+			requeued = cut.requeue.CommandID
+		}
+		dedupeMirrorReplayQueuedPrompts(cut.projection, queued, mailbox, requeued)
+	}
+	return queued
 }
 
 func readMirrorWorkerFields(sessionDir string, manifest *checkpoint.Manifest) (core.SyncWorkerFields, error) {
@@ -178,13 +223,13 @@ func prepareMirrorCanonicalWithFields(sessionID string, fields core.SyncWorkerFi
 	// commit as one page, so a retry sees all of them or none. The sweep's
 	// interruption of a /clear idles the session, which would hide the
 	// running state the restart decision reads.
-	prior, settledCommandID := priorMirrorSettlement(&projection, cut.atFrontier)
+	prior, settledCommandID, requeued := priorMirrorSettlement(&projection, cut.atFrontier, cut.queue)
 	originalFrontier := projection.AppliedEventOrdinal
 	var interrupted bool
 	var observation core.RelayObservation
 	if prior == 0 {
 		active := projection.ActiveTurn
-		interrupted = active != nil
+		interrupted = active != nil && cut.requeue == nil
 		orphaned := false
 		for _, item := range projection.Transcript {
 			switch body := item.Body.(type) {
@@ -204,7 +249,12 @@ func prepareMirrorCanonicalWithFields(sessionID string, fields core.SyncWorkerFi
 				break
 			}
 		}
-		if active != nil {
+		if requeue := cut.requeue; requeue != nil {
+			// The prompt still settles the lost target's turn: a host
+			// replacement tells it what was lost, and it is not sent twice.
+			settledCommandID, requeued = requeue.CommandID, true
+			observation = core.RelayObservationPromptRequeued{CommandID: requeue.CommandID, QueuedAtMs: requeue.QueuedAtMs}
+		} else if active != nil {
 			commandID := active.CommandID
 			if active.SteeredInto != nil {
 				commandID = *active.SteeredInto
@@ -272,6 +322,11 @@ func prepareMirrorCanonicalWithFields(sessionID string, fields core.SyncWorkerFi
 		return MirrorCanonical{}, err
 	}
 	canonical.AssessmentState = fields.AssessmentState
+	if requeued {
+		if canonical.AssessmentState, err = withoutRequeuedUser(fields.AssessmentState, settledCommandID); err != nil {
+			return MirrorCanonical{}, err
+		}
+	}
 	canonical.NotificationStack = clampMirrorNotificationStack(fields.NotificationStack, originalFrontier)
 	if fields.NativeUseEvidence != nil {
 		copied := *fields.NativeUseEvidence
@@ -333,7 +388,7 @@ func prepareMirrorCanonicalWithFields(sessionID string, fields core.SyncWorkerFi
 	reconcileMirrorMailbox(&seedMailbox, &canonical.PendingPromptContext, canonical.QueuedPrompts, activeToSettle)
 	var renames map[string]string
 	if fields.QueuedPrompts != nil {
-		renames = dedupeMirrorReplayQueuedPrompts(&projection, canonical.QueuedPrompts, &seedMailbox)
+		renames = dedupeMirrorReplayQueuedPrompts(&projection, canonical.QueuedPrompts, &seedMailbox, "")
 	}
 	// An acknowledgment after capture can retire a hold in the projection
 	// even though the captured native session may already contain the steer.
@@ -479,10 +534,13 @@ func mirrorSweepAfter(settledID string) string {
 	return mirrorRestoreEventCommandID + ":after:" + settledID
 }
 
-func priorMirrorSettlement(projection *core.MaterializedSession, atFrontier []store.CutCommand) (uint64, string) {
+// priorMirrorSettlement finds the settlement an earlier attempt at this
+// restore committed: its ordinal, the command it settled, and whether it
+// returned that prompt to the queue.
+func priorMirrorSettlement(projection *core.MaterializedSession, atFrontier []store.CutCommand, cutQueue []core.CanonicalQueuedPrompt) (uint64, string, bool) {
 	tip := projection.AppliedEventOrdinal
 	if tip == 0 || projection.LastActivityAtMs == nil {
-		return 0, ""
+		return 0, "", false
 	}
 	matches := func(id string, observation core.RelayObservation) bool {
 		candidate, err := mirrorSettlementEvent(id, tip, *projection.LastActivityAtMs, observation)
@@ -494,11 +552,16 @@ func priorMirrorSettlement(projection *core.MaterializedSession, atFrontier []st
 		if matches(mirrorRestoreEventCommandID, core.RelayObservationCommandInterrupted{
 			CommandID: turn.CommandID, Command: core.RelayCommandKindPrompt, Message: mirrorRestoreInterruptedMessage, Reason: &reason,
 		}) {
-			return tip, turn.CommandID
+			return tip, turn.CommandID, false
 		}
 	}
 	if matches(mirrorRestoreEventCommandID, core.RelayObservationSessionRestarted{}) {
-		return tip, ""
+		return tip, "", false
+	}
+	if len(cutQueue) != 0 && matches(mirrorRestoreEventCommandID, core.RelayObservationPromptRequeued{
+		CommandID: cutQueue[0].CommandID, QueuedAtMs: cutQueue[0].QueuedAtMs,
+	}) {
+		return tip, cutQueue[0].CommandID, true
 	}
 	for _, command := range atFrontier {
 		if !core.RelayCommandKindSettlesWhenTargetLost(command.Kind) {
@@ -506,17 +569,39 @@ func priorMirrorSettlement(projection *core.MaterializedSession, atFrontier []st
 		}
 		control := mirrorControlInterruption(command)
 		if turn != nil && matches(mirrorSweepAfter(turn.CommandID), control) {
-			return turn.CompletedOrdinal, turn.CommandID
+			return turn.CompletedOrdinal, turn.CommandID, false
 		}
 		if matches(mirrorSweepAfter(""), control) {
 			for _, item := range slices.Backward(projection.Transcript) {
 				if strings.HasPrefix(item.StableID, core.SessionRestartItemPrefix) {
-					return item.Position, ""
+					return item.Position, "", false
 				}
 			}
 		}
 	}
-	return 0, ""
+	return 0, "", false
+}
+
+// withoutRequeuedUser is the captured assessment state without the user entry
+// that a requeued prompt's first start recorded, so its start after restore
+// records it once. Every capture taken while the prompt was started holds it.
+func withoutRequeuedUser(state json.RawMessage, commandID string) (json.RawMessage, error) {
+	if len(state) == 0 || string(state) == "null" {
+		return state, nil
+	}
+	decoded, err := core.CheckpointDecode(state)
+	if err != nil {
+		return nil, err
+	}
+	if decoded.Context == nil {
+		return state, nil
+	}
+	context := decoded.Context.WithoutUser(commandID)
+	if len(context.Messages) == len(decoded.Context.Messages) {
+		return state, nil
+	}
+	decoded.Context = context
+	return core.SerdeJSON(decoded)
 }
 
 func cloneCanonicalQueuedPrompts(prompts []core.CanonicalQueuedPrompt) []core.CanonicalQueuedPrompt {
@@ -635,11 +720,14 @@ func reconcileMirrorMailbox(mailbox *core.CanonicalMailbox, pendingContext **str
 // deterministic, collision-free command ID so replaying it on the restored
 // worker never collides with immutable transcript item identity fields in
 // upsertTranscriptItem. Per-command mailbox entries move with the renamed ID.
-func dedupeMirrorReplayQueuedPrompts(projection *core.MaterializedSession, queuedPrompts []core.CanonicalQueuedPrompt, mailbox *core.CanonicalMailbox) map[string]string {
+// requeued is a prompt the restore returns to the queue, removing its start,
+// so it keeps its ID.
+func dedupeMirrorReplayQueuedPrompts(projection *core.MaterializedSession, queuedPrompts []core.CanonicalQueuedPrompt, mailbox *core.CanonicalMailbox, requeued string) map[string]string {
 	if len(queuedPrompts) == 0 || projection == nil {
 		return nil
 	}
 	used := projectionUsedCommandIDs(projection)
+	delete(used, requeued)
 	if len(used) == 0 {
 		return nil
 	}

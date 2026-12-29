@@ -1,8 +1,11 @@
 package store
 
 import (
+	"database/sql"
+	"encoding/json"
 	"errors"
 	"os"
+	"sync"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
@@ -47,7 +50,16 @@ type WorkCompleteSessionFact struct {
 }
 
 func loadWorkCompleteSessionFactsWith(tx *Transaction) (map[string]WorkCompleteSessionFact, error) {
-	rows, err := tx.Query(`SELECT s.session_id,s.state,s.archived,s.failure_generation,s.decisions_epoch FROM sessions s`)
+	return scanWorkCompleteSessionFacts(tx.Query(`SELECT s.session_id,s.state,s.archived,s.failure_generation,s.decisions_epoch FROM sessions s`))
+}
+
+// loadWorkCompleteSessionFactsFor reads the facts of the named sessions by
+// primary key. A session that does not exist has no entry.
+func loadWorkCompleteSessionFactsFor(tx *Transaction, encodedIDs string) (map[string]WorkCompleteSessionFact, error) {
+	return scanWorkCompleteSessionFacts(tx.Query(`SELECT session_id,state,archived,failure_generation,decisions_epoch FROM sessions WHERE session_id IN (SELECT value FROM json_each(?1))`, encodedIDs))
+}
+
+func scanWorkCompleteSessionFacts(rows *sql.Rows, err error) (map[string]WorkCompleteSessionFact, error) {
 	if err != nil {
 		return nil, err
 	}
@@ -89,11 +101,19 @@ func LoadWorkCompleteStates() (map[string]WorkCompleteRow, error) {
 }
 
 func loadWorkCompleteStatesWith(q Queryer) (map[string]WorkCompleteRow, error) {
-	result := make(map[string]WorkCompleteRow)
-	rows, err := q.Query(`SELECT session_id,state,episode_id,completed_ordinal,completed_at_ms,idle_since_ms,armed_at_ms,updated_at_ms,reply_id FROM session_work_complete`)
+	return scanWorkCompleteStates(q.Query(`SELECT session_id,state,episode_id,completed_ordinal,completed_at_ms,idle_since_ms,armed_at_ms,updated_at_ms,reply_id FROM session_work_complete`))
+}
+
+// loadWorkCompleteStatesFor reads the rows of the named sessions by primary key.
+func loadWorkCompleteStatesFor(q Queryer, encodedIDs string) (map[string]WorkCompleteRow, error) {
+	return scanWorkCompleteStates(q.Query(`SELECT session_id,state,episode_id,completed_ordinal,completed_at_ms,idle_since_ms,armed_at_ms,updated_at_ms,reply_id FROM session_work_complete WHERE session_id IN (SELECT value FROM json_each(?1))`, encodedIDs))
+}
+
+func scanWorkCompleteStates(rows *sql.Rows, err error) (map[string]WorkCompleteRow, error) {
 	if err != nil {
 		return nil, err
 	}
+	result := make(map[string]WorkCompleteRow)
 	defer rows.Close()
 	for rows.Next() {
 		var row WorkCompleteRow
@@ -128,17 +148,59 @@ func ApplyWorkCompleteTransitions(mutations []WorkCompleteMutation) (bool, error
 // ReconcileWorkComplete reads and applies transitions under the same write lock
 // as dismissal, so no decision can overwrite a dismissal from an older read.
 func ReconcileWorkComplete(reconcile func(map[string]WorkCompleteRow, map[string]WorkCompleteSessionFact) ([]WorkCompleteMutation, error)) (bool, error) {
+	return reconcileWorkComplete(nil, reconcile, loadAllWorkComplete)
+}
+
+// ReconcileWorkCompleteForSessions is ReconcileWorkComplete for the named
+// sessions: it reads only their rows and facts, by primary key, under the same
+// write lock. A session with no row or no session record has no entry.
+func ReconcileWorkCompleteForSessions(sessionIDs []string, reconcile func(map[string]WorkCompleteRow, map[string]WorkCompleteSessionFact) ([]WorkCompleteMutation, error)) (bool, error) {
+	return reconcileWorkCompleteSessions(nil, sessionIDs, reconcile)
+}
+
+// Reconcile is ReconcileWorkComplete for a caller that keeps its own copy of
+// the rows: it does not mark w for the changes it makes, only other watchers.
+func (w *WorkCompleteWatcher) Reconcile(reconcile func(map[string]WorkCompleteRow, map[string]WorkCompleteSessionFact) ([]WorkCompleteMutation, error)) (bool, error) {
+	return reconcileWorkComplete(w, reconcile, loadAllWorkComplete)
+}
+
+// ReconcileForSessions is ReconcileWorkCompleteForSessions that does not mark w.
+func (w *WorkCompleteWatcher) ReconcileForSessions(sessionIDs []string, reconcile func(map[string]WorkCompleteRow, map[string]WorkCompleteSessionFact) ([]WorkCompleteMutation, error)) (bool, error) {
+	return reconcileWorkCompleteSessions(w, sessionIDs, reconcile)
+}
+
+func loadAllWorkComplete(tx *Transaction) (map[string]WorkCompleteRow, map[string]WorkCompleteSessionFact, error) {
+	current, err := loadWorkCompleteStatesWith(tx)
+	if err != nil {
+		return nil, nil, err
+	}
+	facts, err := loadWorkCompleteSessionFactsWith(tx)
+	return current, facts, err
+}
+
+func reconcileWorkCompleteSessions(exclude *WorkCompleteWatcher, sessionIDs []string, reconcile func(map[string]WorkCompleteRow, map[string]WorkCompleteSessionFact) ([]WorkCompleteMutation, error)) (bool, error) {
+	encoded, err := json.Marshal(sessionIDs)
+	if err != nil {
+		return false, err
+	}
+	return reconcileWorkComplete(exclude, reconcile, func(tx *Transaction) (map[string]WorkCompleteRow, map[string]WorkCompleteSessionFact, error) {
+		current, err := loadWorkCompleteStatesFor(tx, string(encoded))
+		if err != nil {
+			return nil, nil, err
+		}
+		facts, err := loadWorkCompleteSessionFactsFor(tx, string(encoded))
+		return current, facts, err
+	})
+}
+
+func reconcileWorkComplete(exclude *WorkCompleteWatcher, reconcile func(map[string]WorkCompleteRow, map[string]WorkCompleteSessionFact) ([]WorkCompleteMutation, error), load func(*Transaction) (map[string]WorkCompleteRow, map[string]WorkCompleteSessionFact, error)) (bool, error) {
 	return submitDatabaseWrite("work-complete transitions", func(conn *Connection) (bool, error) {
 		tx, err := conn.BeginWith(TransactionImmediate)
 		if err != nil {
 			return false, err
 		}
 		defer tx.Rollback()
-		current, err := loadWorkCompleteStatesWith(tx)
-		if err != nil {
-			return false, err
-		}
-		facts, err := loadWorkCompleteSessionFactsWith(tx)
+		current, facts, err := load(tx)
 		if err != nil {
 			return false, err
 		}
@@ -146,7 +208,7 @@ func ReconcileWorkComplete(reconcile func(map[string]WorkCompleteRow, map[string
 		if err != nil {
 			return false, err
 		}
-		changed := false
+		var changedIDs []string
 		for _, m := range mutations {
 			var resultResult interface{ RowsAffected() (int64, error) }
 			if m.Delete {
@@ -162,15 +224,23 @@ func ReconcileWorkComplete(reconcile func(map[string]WorkCompleteRow, map[string
 			if err != nil {
 				return false, err
 			}
-			changed = changed || n > 0
+			if n > 0 {
+				// An upsert names its session in the row.
+				id := m.SessionID
+				if !m.Delete {
+					id = m.Row.SessionID
+				}
+				changedIDs = append(changedIDs, id)
+			}
 		}
 		if err = tx.Commit(); err != nil {
 			return false, err
 		}
-		if changed {
+		if len(changedIDs) > 0 {
 			decisionCardsWriteRevision.Add(1)
+			markWorkCompleteChangedExcept(exclude, changedIDs...)
 		}
-		return changed, nil
+		return len(changedIDs) > 0, nil
 	})
 }
 
@@ -186,7 +256,79 @@ func DismissWorkComplete(sessionID, episodeID string, nowMs int64) (bool, error)
 		}
 		if n > 0 {
 			decisionCardsWriteRevision.Add(1)
+			markWorkCompleteChanged(sessionID)
 		}
 		return n > 0, nil
 	})
+}
+
+// WorkCompleteWatcher collects the sessions whose session_work_complete row a
+// store write changed since the last Take, so a reader that keeps a copy of the
+// rows revisits only those. Every write path to the table marks the sessions it
+// changed: ReconcileWorkComplete, DismissWorkComplete and the baseline reset a
+// discard or a temporary stop makes. A session's registration or deletion
+// shows in the committed sessions instead.
+type WorkCompleteWatcher struct {
+	mu      sync.Mutex
+	changed map[string]struct{}
+}
+
+var workCompleteWatchers struct {
+	mu  sync.Mutex
+	set map[*WorkCompleteWatcher]struct{}
+}
+
+// NewWorkCompleteWatcher starts collecting from now. Close it when done.
+func NewWorkCompleteWatcher() *WorkCompleteWatcher {
+	w := &WorkCompleteWatcher{changed: map[string]struct{}{}}
+	workCompleteWatchers.mu.Lock()
+	defer workCompleteWatchers.mu.Unlock()
+	if workCompleteWatchers.set == nil {
+		workCompleteWatchers.set = map[*WorkCompleteWatcher]struct{}{}
+	}
+	workCompleteWatchers.set[w] = struct{}{}
+	return w
+}
+
+// Close stops the collection.
+func (w *WorkCompleteWatcher) Close() {
+	workCompleteWatchers.mu.Lock()
+	defer workCompleteWatchers.mu.Unlock()
+	delete(workCompleteWatchers.set, w)
+}
+
+// Take returns the sessions marked since the last call and forgets them.
+func (w *WorkCompleteWatcher) Take() []string {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	ids := make([]string, 0, len(w.changed))
+	for id := range w.changed {
+		ids = append(ids, id)
+	}
+	clear(w.changed)
+	return ids
+}
+
+// markWorkCompleteChanged runs on the writer goroutine. A mark made before
+// its transaction commits is harmless: a reader that acts on it queues behind
+// that transaction on the same writer and reads the committed outcome.
+func markWorkCompleteChanged(sessionIDs ...string) {
+	markWorkCompleteChangedExcept(nil, sessionIDs...)
+}
+
+// markWorkCompleteChangedExcept marks every watcher but exclude, the one whose
+// owner made the change and already has its result.
+func markWorkCompleteChangedExcept(exclude *WorkCompleteWatcher, sessionIDs ...string) {
+	workCompleteWatchers.mu.Lock()
+	defer workCompleteWatchers.mu.Unlock()
+	for w := range workCompleteWatchers.set {
+		if w == exclude {
+			continue
+		}
+		w.mu.Lock()
+		for _, id := range sessionIDs {
+			w.changed[id] = struct{}{}
+		}
+		w.mu.Unlock()
+	}
 }

@@ -49,12 +49,11 @@ func transcriptHistory(ctx context.Context, state *serverState, r *http.Request)
 	if err != nil {
 		return nil, err
 	}
-	{
-		snapshot := state.snapshotRx.Borrow()
-		if _, _, err := sessionView(state, &snapshot, sessionID); err != nil {
-			return nil, err
-		}
+	snapshot := state.snapshotRx.Borrow()
+	if _, _, err := sessionView(state, &snapshot, sessionID); err != nil {
+		return nil, err
 	}
+	display := client.BrowserToolDisplay{Layout: snapshot.ToolOutput, OutputLines: snapshot.ToolOutputLines}
 	var before *core.TranscriptCursor
 	switch {
 	case query.BeforePosition != nil && query.BeforeID != nil:
@@ -72,7 +71,7 @@ func transcriptHistory(ctx context.Context, state *serverState, r *http.Request)
 		return nil, err
 	}
 	rendered, err := core.SpawnBlockingIn(ctx, func() historyResponse {
-		return historyResponse{Items: client.HistoryEntries(&page, requestLocalizer(ctx)), Before: page.Before, Frontier: page.Frontier}
+		return historyResponse{Items: client.BrowserHistoryEntries(&page, requestLocalizer(ctx), display), Before: page.Before, Frontier: page.Frontier}
 	}).Join(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("history rendering task failed: %w", err)

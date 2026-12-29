@@ -677,6 +677,26 @@ func launchCredentialSettings(settings []byte) (core.WorkerLaunchConfig, error) 
 	return core.WorkerLaunchConfig{Harness: launch.Harness, HarnessHome: launch.Home, Environment: launch.Environment, TargetEnvironment: launch.TargetEnvironment, AcceptedReloadOperationID: launch.AcceptedReloadOperationID}, nil
 }
 
+// SettleDeadWorkerForRepair retires an abandoned boot before replacement.
+// Only Move recovery can interpret the fenced journal of a parked Move.
+func SettleDeadWorkerForRepair(ctx context.Context, owner *store.WorkerPermit, target core.TargetLocator, executor core.CommandExecutor, locator *core.TargetsTargetLocator, workerRoot string) error {
+	id := owner.SessionID()
+	if err := store.RequireNoStartingParkedMove(id); err != nil {
+		return err
+	}
+	output, err := ProbeWorkerLiveness(executor, locator, id, workerRoot)
+	if err != nil {
+		return err
+	}
+	if output.Status != 0 || strings.TrimSpace(lossyText(output.Stdout)) != "dead" {
+		return errors.New("worker replacement is still booting; reconnect before restarting it")
+	}
+	if err := FenceDeadWorker(ctx, owner, executor, locator, workerRoot); err != nil {
+		return err
+	}
+	return owner.SettleDeadRestart(ctx, target)
+}
+
 // StartWorkerDurably: every accepted boot is protected by the durable
 // replacement state machine. This includes provisioning and resume, not
 // just automatic upgrades. ctx is the context the owner's restart records
@@ -718,17 +738,7 @@ func StartWorkerDurablyWithAwsProfile(ctx context.Context, owner *store.WorkerPe
 			return err
 		}
 		if effect == core.WorkerRestartMachineEffectProbeDeadAndSettle {
-			output, err := ProbeWorkerLiveness(executor, locator, id, workerRoot)
-			if err != nil {
-				return err
-			}
-			if output.Status != 0 || strings.TrimSpace(lossyText(output.Stdout)) != "dead" {
-				return errors.New("another worker replacement is still booting")
-			}
-			if err := FenceDeadWorker(ctx, owner, executor, locator, workerRoot); err != nil {
-				return err
-			}
-			if err := owner.SettleDeadRestart(ctx, target); err != nil {
+			if err := SettleDeadWorkerForRepair(ctx, owner, target, executor, locator, workerRoot); err != nil {
 				return err
 			}
 		}

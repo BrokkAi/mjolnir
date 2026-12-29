@@ -541,13 +541,8 @@ func (in *inner) convergedAtOneDigest(identity string) bool {
 // configuration's when it has that profile, else the latest draft's. Read
 // at publication, so an edit applies without rediscovery.
 func (in *inner) modelOffer(identity string) core.ModelOffer {
-	if in.live != nil {
-		for _, id := range slices.Sorted(maps.Keys(in.live.Profiles)) {
-			profile := in.live.Profiles[id]
-			if profile.CapabilitiesKey(id) == identity {
-				return profile.ModelOffer()
-			}
-		}
+	if _, profile, ok := in.liveProfile(identity); ok {
+		return profile.ModelOffer()
 	}
 	if def, ok := in.definitions[identity]; ok {
 		if profile, ok := def.config.Profiles[def.id]; ok {
@@ -555,6 +550,19 @@ func (in *inner) modelOffer(identity string) core.ModelOffer {
 		}
 	}
 	return core.ModelOffer{}
+}
+
+// liveProfile is the live configuration's profile that identity names.
+func (in *inner) liveProfile(identity string) (string, core.HarnessProfile, bool) {
+	if in.live != nil {
+		for _, id := range slices.Sorted(maps.Keys(in.live.Profiles)) {
+			profile := in.live.Profiles[id]
+			if profile.CapabilitiesKey(id) == identity {
+				return id, profile, true
+			}
+		}
+	}
+	return "", core.HarnessProfile{}, false
 }
 
 // catalogProbe is the probe pair a test catalog answers from instead of
@@ -784,6 +792,7 @@ func (c *ProfileCatalog) Sync(config *core.Config) {
 	}
 	live := cloneConfig(config)
 	in.live = &live
+	started := c.claimEnabled(in, &live, true)
 	unlock()
 	if first {
 		c.startRefreshing()
@@ -792,7 +801,7 @@ func (c *ProfileCatalog) Sync(config *core.Config) {
 	if config.Review.IsLegacy() && c.configPath != nil && !c.legacyReviewUpgradeStarted.Swap(true) {
 		go c.upgradeLegacyReviewUntilDone()
 	}
-	c.Ensure(config)
+	c.launchClaims(started)
 	if changed {
 		c.publish()
 	}
@@ -1013,21 +1022,18 @@ func persistLegacyReviewTo(path string, reviewers []core.SubagentChoice, disable
 // models config selects under one lock. A Settings draft uses this same
 // path without becoming the live configuration.
 func (c *ProfileCatalog) Ensure(config *core.Config) {
-	c.ensureProfiles(config, nil)
+	ensured := cloneConfig(config)
+	in, unlock := c.lock()
+	started := c.claimEnabled(in, &ensured, false)
+	unlock()
+	c.launchClaims(started)
 }
 
-func (c *ProfileCatalog) ensureProfiles(config *core.Config, requested *string) {
-	ensured := cloneConfig(config)
-	shared := &ensured
+func (c *ProfileCatalog) claimEnabled(in *inner, shared *core.Config, adopt bool) []startedAttempt {
 	var started []startedAttempt
-	in, unlock := c.lock()
 	for _, id := range slices.Sorted(maps.Keys(shared.Profiles)) {
 		profile := shared.Profiles[id]
-		if requested != nil {
-			if *requested != id {
-				continue
-			}
-		} else if !profile.Enabled {
+		if !profile.Enabled {
 			continue
 		}
 		identity := profile.CapabilitiesKey(id)
@@ -1039,49 +1045,68 @@ func (c *ProfileCatalog) ensureProfiles(config *core.Config, requested *string) 
 		for _, model := range shared.SelectedModels(id) {
 			wanted[model] = true
 		}
-		if def, ok := in.definitions[identity]; ok {
-			if def.cancellation.Err() == nil {
-				// Keep successful entries and the in-flight attempt. A
-				// failed owner's next retry uses refreshed credentials.
-				modelsChanged := true
-				if old, ok := def.config.Profiles[def.id]; ok {
-					modelsChanged = !modelOffersEqual(old.ModelOffer(), profile.ModelOffer())
-				}
-				def.config = shared
-				in.definitions[identity] = def
-				if modelsChanged {
-					in.publication = nil
-				}
-				key := newCacheKey(identity, nil)
-				if e, ok := in.entries[key]; ok && e.kind == entryReady {
-					started = append(started, c.claimModels(in, &def, identity, &e.choices, in.settledDigest(key))...)
-				}
-				continue
-			}
-			for key, e := range in.entries {
-				if key.identity == identity && e.kind != entryReady {
-					delete(in.entries, key)
-				}
-			}
-		}
-		in.publication = nil
-		cancellation, cancel := context.WithCancel(c.cancellation)
-		def := definition{id: id, config: shared, cancellation: cancellation, cancel: cancel}
-		key := newCacheKey(identity, nil)
-		var attempt *probeAttempt
-		if _, ok := in.entries[key]; !ok {
-			attempt = c.attempt(&def, nil)
-		}
-		in.definitions[identity] = def
-		if e, ok := in.entries[key]; ok && e.kind == entryReady {
-			started = append(started, c.claimModels(in, &def, identity, &e.choices, in.settledDigest(key))...)
-		}
-		if attempt != nil {
-			in.entries[key] = entry{kind: entryPending, attempt: attempt}
-			started = append(started, startedAttempt{key: key, attempt: attempt})
+		started = append(started, c.claimDefinition(in, shared, id, identity, adopt)...)
+	}
+	return started
+}
+
+// claimDefinition installs a missing owner or updates one during a warm pass.
+// An identity the live configuration has probes with the live configuration:
+// only adoption (adopt) replaces its owner's configuration, so a draft that
+// shares the key, whose environment may resolve differently, never supplies
+// a live probe's credentials.
+func (c *ProfileCatalog) claimDefinition(in *inner, shared *core.Config, id, identity string, adopt bool) []startedAttempt {
+	var started []startedAttempt
+	if !adopt {
+		if liveID, _, ok := in.liveProfile(identity); ok {
+			shared, id = in.live, liveID
 		}
 	}
-	unlock()
+	if def, ok := in.definitions[identity]; ok {
+		if def.cancellation.Err() == nil {
+			// Keep successful entries and the in-flight attempt. A
+			// failed owner's next retry uses refreshed credentials.
+			modelsChanged := true
+			if old, ok := def.config.Profiles[def.id]; ok {
+				modelsChanged = !modelOffersEqual(old.ModelOffer(), shared.Profiles[id].ModelOffer())
+			}
+			def.config = shared
+			in.definitions[identity] = def
+			if modelsChanged {
+				in.publication = nil
+			}
+			key := newCacheKey(identity, nil)
+			if e, ok := in.entries[key]; ok && e.kind == entryReady {
+				started = append(started, c.claimModels(in, &def, identity, &e.choices, in.settledDigest(key))...)
+			}
+			return started
+		}
+		for key, e := range in.entries {
+			if key.identity == identity && e.kind != entryReady {
+				delete(in.entries, key)
+			}
+		}
+	}
+	in.publication = nil
+	cancellation, cancel := context.WithCancel(c.cancellation)
+	def := definition{id: id, config: shared, cancellation: cancellation, cancel: cancel}
+	key := newCacheKey(identity, nil)
+	var attempt *probeAttempt
+	if _, ok := in.entries[key]; !ok {
+		attempt = c.attempt(&def, nil)
+	}
+	in.definitions[identity] = def
+	if e, ok := in.entries[key]; ok && e.kind == entryReady {
+		started = append(started, c.claimModels(in, &def, identity, &e.choices, in.settledDigest(key))...)
+	}
+	if attempt != nil {
+		in.entries[key] = entry{kind: entryPending, attempt: attempt}
+		started = append(started, startedAttempt{key: key, attempt: attempt})
+	}
+	return started
+}
+
+func (c *ProfileCatalog) launchClaims(started []startedAttempt) {
 	if len(started) > 0 {
 		c.publish()
 	}
@@ -1104,13 +1129,19 @@ func (in *inner) settledDigest(key cacheKey) *[32]byte {
 // session's worker put choices in the profile cache that discovery reads
 // first. A replaced entry ends its old supervisor, which no longer owns it.
 func (c *ProfileCatalog) RereadFailed(profileID string) {
-	var started []startedAttempt
-	in, unlock := c.edit()
+	in, unlock := c.lock()
 	def, identity, ok := in.liveDefinition(profileID)
 	if !ok {
 		unlock()
 		return
 	}
+	started := c.claimFailed(in, def, identity)
+	unlock()
+	c.launchClaims(started)
+}
+
+func (c *ProfileCatalog) claimFailed(in *inner, def definition, identity string) []startedAttempt {
+	var started []startedAttempt
 	for _, key := range sortedCacheKeys(in.entries) {
 		if key.identity != identity || in.entries[key].kind != entryFailed {
 			continue
@@ -1119,13 +1150,10 @@ func (c *ProfileCatalog) RereadFailed(profileID string) {
 		in.entries[key] = entry{kind: entryPending, attempt: attempt}
 		started = append(started, startedAttempt{key: key, attempt: attempt})
 	}
-	unlock()
 	if len(started) > 0 {
-		c.publish()
+		in.publication = nil
 	}
-	for _, claimed := range started {
-		c.spawn(claimed.key, claimed.attempt)
-	}
+	return started
 }
 
 // Recheck probes a live profile's default entry again, bypassing the
@@ -1498,14 +1526,8 @@ func (c *ProfileCatalog) editRetryWait() time.Duration {
 // the entry until a probe succeeds; a failed probe leaves it in place and
 // records nothing. Returns the keys whose probes launched.
 func (c *ProfileCatalog) refresh(expired func(key cacheKey, choices *core.ProfileConfig) bool) []cacheKey {
-	return c.refreshWhere(expired, false)
-}
-
-// refreshWhere is refresh, which skips disabled profiles unless
-// includeDisabled: only a request naming one refreshes it.
-func (c *ProfileCatalog) refreshWhere(expired func(key cacheKey, choices *core.ProfileConfig) bool, includeDisabled bool) []cacheKey {
 	in, unlock := c.lock()
-	started := c.claimRefreshes(in, expired, includeDisabled)
+	started := c.claimRefreshes(in, expired, false)
 	unlock()
 	launched := make([]cacheKey, len(started))
 	for index, owner := range started {
@@ -1915,26 +1937,38 @@ func (c *ProfileCatalog) currentModelOffer(identity string) core.ModelOffer {
 // Only `mj doctor` asks for this, to compare the allow-list with the
 // catalogue.
 func (c *ProfileCatalog) fetchUnrestricted(ctx context.Context, config *core.Config, id string, model *string) (core.ProfileConfig, error) {
-	profile, err := config.NamedProfile(id)
-	if err != nil {
-		return core.ProfileConfig{}, err
-	}
-	identity := profile.CapabilitiesKey(id)
-	// A retired owner (its profile changed, or was enabled or disabled) is
-	// no owner: claim a fresh one.
-	c.ensureProfiles(config, &id)
-	key := newCacheKey(identity, model)
-	in, unlock := c.lock()
-	_, ok := in.definitions[key.identity]
-	unlock()
-	if !ok {
-		return core.ProfileConfig{}, errors.New("profile definition retired")
-	}
-	return c.fetchSettled(ctx, config, id, key.modelOption())
+	return c.fetchSettled(ctx, config, id, model)
 }
 
 // fetchSettled: admission checks configured choices against the warm owner.
 func (c *ProfileCatalog) fetchSettled(ctx context.Context, config *core.Config, id string, model *string) (core.ProfileConfig, error) {
+	return c.fetchSettledFor(ctx, config, id, model, false)
+}
+
+var errRetired = errors.New("profile definition retired")
+
+// IsStaleConfiguration reports a disagreement with the adopted profile identity.
+func IsStaleConfiguration(err error) bool {
+	return errors.Is(err, errRetired)
+}
+
+func retiredProfile(id string) error {
+	return core.RefusalPreconditionf("Profile %s changed while this request was running. Try again.", id).Wrap(errRetired)
+}
+
+// A draft preview can share the probe but cannot authorize a live read.
+func (in *inner) readSource(config *core.Config, id, identity string, draft bool) *core.Config {
+	if draft || in.live == nil {
+		return config
+	}
+	live, err := in.live.NamedProfile(id)
+	if err != nil || live.CapabilitiesKey(id) != identity {
+		return nil
+	}
+	return in.live
+}
+
+func (c *ProfileCatalog) fetchSettledFor(ctx context.Context, config *core.Config, id string, model *string, draft bool) (core.ProfileConfig, error) {
 	profile, err := config.NamedProfile(id)
 	if err != nil {
 		return core.ProfileConfig{}, err
@@ -1942,16 +1976,35 @@ func (c *ProfileCatalog) fetchSettled(ctx context.Context, config *core.Config, 
 	identity := profile.CapabilitiesKey(id)
 	// Claim and reuse under the same lock, so concurrent first readers
 	// cannot replace each other's owner. Only warm passes refresh it.
-	c.ensureProfiles(config, &id)
-	if !profile.Enabled {
-		// Background work never probes a disabled profile, so the request
-		// that names one retries its failures and re-probes its expired
-		// entries. Readers keep the old answer until a probe succeeds.
-		c.RereadFailed(id)
-		c.refreshWhere(func(key cacheKey, choices *core.ProfileConfig) bool {
+	in, unlock := c.lock()
+	if c.cancellation.Err() != nil {
+		unlock()
+		return core.ProfileConfig{}, errors.New("profile discovery cancelled by daemon shutdown")
+	}
+	source := in.readSource(config, id, identity, draft)
+	if source == nil {
+		unlock()
+		return core.ProfileConfig{}, retiredProfile(id)
+	}
+	var started []startedAttempt
+	if def, ok := in.definitions[identity]; !ok || def.cancellation.Err() != nil {
+		if source != in.live {
+			owned := cloneConfig(source)
+			source = &owned
+		}
+		started = c.claimDefinition(in, source, id, identity, !draft && source == in.live)
+	}
+	var refreshes []*refreshOwner
+	if !source.Profiles[id].Enabled {
+		// Disabled profiles have no background retries or refreshes.
+		started = append(started, c.claimFailed(in, in.definitions[identity], identity)...)
+		refreshes = c.claimRefreshes(in, func(key cacheKey, choices *core.ProfileConfig) bool {
 			return key.identity == identity && !IsCurrent(choices)
 		}, true)
 	}
+	unlock()
+	c.launchClaims(started)
+	c.launchRefreshes(refreshes)
 	key := newCacheKey(identity, model)
 	revisions := c.subscribe()
 	defer revisions.close()
@@ -1967,9 +2020,9 @@ func (c *ProfileCatalog) fetchSettled(ctx context.Context, config *core.Config, 
 			return core.ProfileConfig{}, errors.New("profile discovery cancelled by daemon shutdown")
 		}
 		def, ok := in.definitions[key.identity]
-		if !ok || def.cancellation.Err() != nil {
+		if in.readSource(config, id, identity, draft) == nil || !ok || def.cancellation.Err() != nil {
 			unlock()
-			return core.ProfileConfig{}, errors.New("profile definition retired")
+			return core.ProfileConfig{}, retiredProfile(id)
 		}
 		cancellation := def.cancellation
 		defaultEntry, ok := in.entries[newCacheKey(key.identity, nil)]
@@ -2061,12 +2114,20 @@ func failedEntryError(message string, refusal *core.Refusal, retryAt *time.Time,
 
 // Live is a copy of the adopted configuration.
 func (c *ProfileCatalog) Live() (core.Config, error) {
+	config, err := c.liveSnapshot()
+	if err != nil {
+		return core.Config{}, err
+	}
+	return cloneConfig(config), nil
+}
+
+func (c *ProfileCatalog) liveSnapshot() (*core.Config, error) {
 	in, unlock := c.lock()
 	defer unlock()
 	if in.live == nil {
-		return core.Config{}, errors.New("the profile catalogue has not adopted a configuration")
+		return nil, errors.New("the profile catalogue has not adopted a configuration")
 	}
-	return cloneConfig(in.live), nil
+	return in.live, nil
 }
 
 // cloneConfig is Rust's `Config::clone`: a copy that shares no map or slice
@@ -2257,7 +2318,7 @@ func (c *ProfileCatalog) liveCapabilities(ctx context.Context, id string, model 
 
 func (c *ProfileCatalog) readLive(ctx context.Context, id string, model *string, unrestricted bool) (core.ProfileConfig, error) {
 	for {
-		config, err := c.Live()
+		config, err := c.liveSnapshot()
 		if err != nil {
 			return core.ProfileConfig{}, err
 		}
@@ -2268,15 +2329,18 @@ func (c *ProfileCatalog) readLive(ctx context.Context, id string, model *string,
 		identity := profile.CapabilitiesKey(id)
 		var choices core.ProfileConfig
 		if unrestricted {
-			choices, err = c.fetchUnrestricted(ctx, &config, id, model)
+			choices, err = c.fetchUnrestricted(ctx, config, id, model)
 		} else {
-			choices, err = c.fetch(ctx, &config, id, model)
+			choices, err = c.fetch(ctx, config, id, model)
 		}
-		current, liveErr := c.Live()
+		current, liveErr := c.liveSnapshot()
 		if liveErr != nil {
 			return core.ProfileConfig{}, liveErr
 		}
-		if profile, nameErr := current.NamedProfile(id); nameErr == nil && profile.CapabilitiesKey(id) == identity {
+		if current == config {
+			return choices, err
+		}
+		if profile, nameErr := current.NamedProfile(id); !IsStaleConfiguration(err) && nameErr == nil && profile.CapabilitiesKey(id) == identity {
 			return choices, err
 		}
 		// Only this profile's configured definition changed. Follow its new
@@ -2369,7 +2433,7 @@ func (c *ProfileCatalog) AdmissionOptions(ctx context.Context, config *core.Conf
 					if selected == nil {
 						result := defaults[id]
 						if result.err != nil {
-							return core.ProfileConfig{}, errors.New(result.err.Error())
+							return core.ProfileConfig{}, result.err
 						}
 						return cloneChoices(result.choices), nil
 					}
@@ -2392,6 +2456,14 @@ func (c *ProfileCatalog) AdmissionOptions(ctx context.Context, config *core.Conf
 func (c *ProfileCatalog) OptionsFor(ctx context.Context, config *core.Config, parent string, selection ModelSelectionKey) (core.SubagentOptions, error) {
 	return SubagentOptionsWith(ctx, config, parent, selection, func(ctx context.Context, id string, model *string) (core.ProfileConfig, error) {
 		return c.fetch(ctx, config, id, model)
+	})
+}
+
+// DraftOptionsFor lets Settings restore retired identities before warming.
+// SubagentOptionsWith selects the profiles and applies the draft's model offers.
+func (c *ProfileCatalog) DraftOptionsFor(ctx context.Context, config *core.Config, parent string, selection ModelSelectionKey) (core.SubagentOptions, error) {
+	return SubagentOptionsWith(ctx, config, parent, selection, func(ctx context.Context, id string, model *string) (core.ProfileConfig, error) {
+		return c.fetchSettledFor(ctx, config, id, model, true)
 	})
 }
 

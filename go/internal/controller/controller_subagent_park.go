@@ -25,11 +25,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"io/fs"
 	"log/slog"
-	"os"
 	"reflect"
-	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -549,7 +546,7 @@ func waitForManagerToDrop(ctx context.Context, manager *sessionruntime.SessionMa
 // Adopt a copied native login after its writer has stopped. Shared links
 // and push-only exports are excluded by the core login descriptor.
 func (c *Controller) harvestStoppedLogin(ctx context.Context, sessionID string, session *core.SessionRecord, backend *core.TargetsTargetLocator, executor core.CommandExecutor) (bool, error) {
-	// The skip before any read of the login; a home staged for another
+	// The skip before validation of the login; a home staged for another
 	// profile is reported, with both profiles, as it always was.
 	skipsBeforeCopy := func(facts *core.HarvestFacts) bool {
 		reason := core.HarvestSkipBeforeCopy(facts)
@@ -596,10 +593,6 @@ func (c *Controller) harvestStoppedLogin(ctx context.Context, sessionID string, 
 	if !hasProfile {
 		return false, nil
 	}
-	relativeLogin, ok := core.CopiedLoginRelativePath(kind)
-	if !ok {
-		panic("a harvestable harness has a copied login path")
-	}
 	launch, err := c.currentWorkerLaunchConfig(sessionID, backend)
 	if err != nil {
 		return false, fmt.Errorf("resolve launch config to pull staged native login: %w", err)
@@ -608,84 +601,38 @@ func (c *Controller) harvestStoppedLogin(ctx context.Context, sessionID string, 
 	if err != nil {
 		return false, err
 	}
-	canonicalMarker := profile.AuthenticationMarker()
-	var ownershipProfile *string
-	var bytes []byte
-	if backend.Kind == core.TargetsTargetLocatorLocalBare {
-		ownershipPath := core.Join(workerRoot, "ownership.json")
+	local := backend.Kind == core.TargetsTargetLocatorLocalBare
+	var ownership, bytes []byte
+	if local {
 		stagedPath := core.HarnessAuthenticationMarker(kind, launch.HarnessHome)
-		facts.StagedIsProfileFile = core.HostPathEqual(stagedPath, canonicalMarker)
+		facts.StagedIsProfileFile = core.HostPathEqual(stagedPath, profile.AuthenticationMarker())
 		if core.HarvestSkipBeforeRead(&facts) != nil {
 			return false, nil
 		}
-		ownershipBytes, err := os.ReadFile(ownershipPath)
-		switch {
-		case err == nil:
-			stagedProfile, err := decodeStagedOwnershipProfile(ownershipBytes)
-			if err != nil {
-				return false, fmt.Errorf("parse worker ownership %s: %w", ownershipPath, err)
-			}
-			ownershipProfile = &stagedProfile.ProfileID
-		case errors.Is(err, fs.ErrNotExist):
-		default:
-			return false, fmt.Errorf("read worker ownership %s: %w", ownershipPath, err)
+		ownership, err = core.ReadStagedOwnership(workerRoot)
+	} else {
+		ops := targets.OperationsFor(backend, nil)
+		ownership, bytes, err = ops.ReadStagedLogin(executor, workerRoot, launch.HarnessHome, kind)
+	}
+	if err != nil {
+		return false, err
+	}
+	if ownership != nil {
+		stagedProfile, err := decodeStagedOwnershipProfile(ownership)
+		if err != nil {
+			return false, fmt.Errorf("parse worker ownership.json: %w", err)
 		}
-		// A home staged for another profile is not read: its login is
-		// not this profile's, and reading it can only fail.
-		named := facts
-		named.OwnershipProfile = ownershipProfile
-		if skipsBeforeCopy(&named) {
-			return false, nil
-		}
+		facts.OwnershipProfile = &stagedProfile.ProfileID
+	}
+	if skipsBeforeCopy(&facts) {
+		return false, nil
+	}
+	// Never open a local login belonging to a different profile.
+	if local {
 		bytes, err = core.ReadCopiedLogin(kind, launch.HarnessHome)
 		if err != nil {
 			return false, err
 		}
-	} else {
-		ownershipPath := fmt.Sprintf("%s/ownership.json", strings.TrimRight(workerRoot, "/"))
-		stagedPath := fmt.Sprintf("%s/%s", strings.TrimRight(launch.HarnessHome, "/"), relativeLogin)
-		stagedParent, ok := core.HostPathParent(stagedPath)
-		if !ok {
-			return false, errors.New("staged login parent")
-		}
-		command := core.LocatorCommand(core.SshTrafficClassControl, backend, []string{
-			"sh",
-			"-c",
-			"set -e; if [ -e \"$1\" ] || [ -L \"$1\" ]; then cat -- \"$1\"; fi; printf '\\0'; if [ ! -L \"$3\" ] && [ ! -L \"$4\" ] && [ ! -L \"$2\" ] && [ -f \"$2\" ]; then cat -- \"$2\"; fi",
-			"mj-pull-native-login",
-			ownershipPath,
-			stagedPath,
-			launch.HarnessHome,
-			stagedParent,
-		}).WithPurpose("read staged native login")
-		output, err := executor.Execute(&command)
-		if err != nil {
-			return false, fmt.Errorf("execute staged native login read: %w", err)
-		}
-		if output.Status != 0 {
-			return false, fmt.Errorf("read staged native login from target exited with status %d: %s",
-				output.Status, strings.TrimSpace(core.LossyUTF8(output.Stderr)))
-		}
-		separator := slices.Index(output.Stdout, 0)
-		if separator < 0 {
-			return false, errors.New("unexpected staged native login probe output without separator")
-		}
-		ownershipBytes := output.Stdout[:separator]
-		authBytes := output.Stdout[separator+1:]
-		if len(ownershipBytes) != 0 {
-			stagedProfile, err := decodeStagedOwnershipProfile(ownershipBytes)
-			if err != nil {
-				return false, fmt.Errorf("parse remote worker ownership.json: %w", err)
-			}
-			ownershipProfile = &stagedProfile.ProfileID
-		}
-		if len(authBytes) != 0 {
-			bytes = slices.Clone(authBytes)
-		}
-	}
-	facts.OwnershipProfile = ownershipProfile
-	if skipsBeforeCopy(&facts) {
-		return false, nil
 	}
 	if bytes == nil {
 		facts.Copy = core.CopyReadingAbsent{}
@@ -741,6 +688,23 @@ func (c *Controller) harvestParkedLogin(ctx context.Context, sessionID string, s
 	return nil
 }
 
+// recordMissingMoveContainer ends a pending Move and keeps the destination
+// available for Resume to inspect its retained storage.
+func (c *Controller) recordMissingMoveContainer(ctx context.Context, sessionID string) error {
+	session := c.State.Sessions.GetShared(sessionID)
+	if session == nil {
+		return errors.New("session disappeared while checking its container")
+	}
+	changed, err := store.FailParkedMoveForMissingContainer(ctx, sessionID, session.Target, session.UpdatedAt)
+	if err != nil {
+		return err
+	}
+	if !changed {
+		return errors.New("session changed while checking its container. Retry Resume")
+	}
+	return c.reloadSession(sessionID)
+}
+
 // Finish a durable parked Move boot before admitting destination work. A boot
 // that failed before the Move took effect returns the session to Parked on its
 // source. returned is true only if recovery should run the Move again.
@@ -771,6 +735,12 @@ func (c *Controller) settlePendingParkedMoveBoot(ctx context.Context, admission 
 		}
 		reconnect := plan.Commands[0]
 		if err := c.startParkedTarget(sessionID, &backend, executor); err != nil {
+			if !core.IsBorrowed(&backend) && (errors.Is(err, errParkedContainerMissing) || errors.Is(err, targets.ErrContainerRemovalInterrupted)) {
+				if err := c.recordMissingMoveContainer(ctx, sessionID); err != nil {
+					return false, err
+				}
+				return false, core.ParkedMoveContainerMissingRefusal()
+			}
 			return false, err
 		}
 		liveness, err := workerstaging.ProbeWorkerLiveness(executor, &backend, sessionID, workerRoot)
@@ -913,13 +883,14 @@ func (p *PreparedWorker) Close() {
 
 // PrepareContainerWorker stages the worker a container replacement will run.
 // While the source exists it always stages a host worker's bytes: even an
-// identical installed worker can be a link into the old image.
-func (c *Controller) PrepareContainerWorker(ctx context.Context, sessionID string, plan *targets.RetainedContainer, executor core.CommandExecutor) *PreparedWorker {
+// identical installed worker can be a link into the old image. committed is
+// whether the upgrade has committed by the time this runs.
+func (c *Controller) PrepareContainerWorker(ctx context.Context, sessionID string, plan *targets.RetainedContainer, committed bool, executor core.CommandExecutor) *PreparedWorker {
 	backend, _, err := c.workerPlacement(ctx, sessionID)
 	if err != nil {
 		return &PreparedWorker{Err: err}
 	}
-	source, err := plan.SourceIsCurrent(executor)
+	source, err := confirmUpgradeSource(plan, committed, executor)
 	if err != nil {
 		return &PreparedWorker{Err: err}
 	}
@@ -1179,7 +1150,7 @@ func (c *Controller) startParkedTarget(sessionID string, backend *core.TargetsTa
 		return store.EnsureContainerParentAvailable(sessionID)
 	}
 	// An upgrade renames the container, so a missing one may be its work.
-	upgrading, err := store.ContainerUpgradeOwnsTarget(sessionID)
+	upgrading, err := store.ContainerUpgradeRecorded(sessionID)
 	if err != nil {
 		return err
 	}

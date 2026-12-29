@@ -2,6 +2,9 @@ package core
 
 import "golang.org/x/sys/unix"
 
+// darwinSZOMB is the process status of a zombie (sys/proc.h SZOMB).
+const darwinSZOMB = 5
+
 func refLeaderExited(pid int) bool {
 	info, err := unix.SysctlKinfoProc("kern.proc.pid", pid)
 	return err == nil && info.Proc.P_stat == darwinSZOMB

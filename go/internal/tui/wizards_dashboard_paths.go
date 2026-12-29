@@ -123,13 +123,10 @@ func (w *ResumeWizard) dismissUnfocusedCompletions() {
 // failed, to the field that asked for it. A reply for a draft the screen has
 // moved on from is dropped: typed input always outranks a suggestion.
 func (d *DashboardState) ApplyPathCompletions(context string, prefix string, completion core.PathCompletion, err error) {
-	d.underConfirmations(func() { d.applyPathCompletions(context, prefix, completion, err) })
+	d.inPathDraft(context, func() { d.applyPathCompletions(prefix, completion, err) })
 }
 
-func (d *DashboardState) applyPathCompletions(context string, prefix string, completion core.PathCompletion, err error) {
-	if d.PathInputContext() != context {
-		return
-	}
+func (d *DashboardState) applyPathCompletions(prefix string, completion core.PathCompletion, err error) {
 	// The screen is detached so it can be handed its dashboard while the
 	// dashboard's own mode is not borrowed through it.
 	mode := d.mode
@@ -239,7 +236,7 @@ func (d *DashboardState) ApplyMountSourceValidation(source string, forced *strin
 // managed-worktree options and whether review turns off there, or err when
 // it could not be resolved.
 func (d *DashboardState) ApplyResolvedProjectDirectory(context string, directory string, resolved string, options core.ManagedWorktreeOptions, reviewNotice *string, err error) {
-	d.underConfirmations(func() {
+	d.underOverlays(func() {
 		d.applyResolvedProjectDirectory(context, directory, resolved, options, reviewNotice, err)
 	})
 }
@@ -294,7 +291,7 @@ func (d *DashboardState) applyResolvedProjectDirectory(context string, directory
 // overlay is forced off, or err when it could not be resolved.
 func (d *DashboardState) ApplyResolvedMountSource(context string, source string, resolved string, forced *string, err error) (action DashboardAction) {
 	action = DashboardActionNone{}
-	d.underConfirmations(func() { action = d.applyResolvedMountSource(context, source, resolved, forced, err) })
+	d.underOverlays(func() { action = d.applyResolvedMountSource(context, source, resolved, forced, err) })
 	return action
 }
 
@@ -330,7 +327,7 @@ func (d *DashboardState) startPathCheck(input *chat.PathInput) {
 func (d *DashboardState) startWizardPathCheck(wizard WizardDraft, input *chat.PathInput) {
 	d.startPathCheck(input)
 	d.mode = wizard.IntoMode()
-	*wizard.PathCheck() = d.pathInputContext()
+	*wizard.PathCheck() = d.pathInputContext(d.mode)
 	d.settlePathCheck()
 }
 
@@ -343,7 +340,7 @@ func (d *DashboardState) settlePathCheck() {
 	if wizard == nil || *wizard.PathCheck() == "" {
 		return
 	}
-	waiting := *wizard.PathCheck() == d.pathInputContext()
+	waiting := *wizard.PathCheck() == d.pathInputContext(d.mode)
 	if !waiting {
 		*wizard.PathCheck() = ""
 	}
@@ -367,18 +364,30 @@ func (d *DashboardState) endPathCheck(context string) bool {
 	return true
 }
 
-// PathInputContext identifies the draft a background path operation is
-// allowed to update, on screen or under a confirmation. A target counts by its
-// machine, because its other settings do not change what a path there is.
+// PathInputContext identifies the draft asking for a path operation.
+// Settings can ask for its own paths while another draft waits beneath it.
 func (d *DashboardState) PathInputContext() (context string) {
-	d.underConfirmations(func() { context = d.pathInputContext() })
+	d.inMode(func(mode Mode) bool { return !isMode[ModeConfirm](mode) }, func() {
+		context = d.pathInputContext(d.mode)
+	})
 	return context
 }
 
-func (d *DashboardState) pathInputContext() string {
+// HasPathDraft reports whether the requesting draft is still open and unchanged.
+func (d *DashboardState) HasPathDraft(context string) bool {
+	return d.inPathDraft(context, func() {})
+}
+
+func (d *DashboardState) inPathDraft(context string, run func()) bool {
+	return d.inMode(func(mode Mode) bool {
+		return !isMode[ModeConfirm](mode) && d.pathInputContext(mode) == context
+	}, run)
+}
+
+func (d *DashboardState) pathInputContext(mode Mode) string {
 	config := d.config.Get()
 	var draft string
-	switch mode := d.mode.(type) {
+	switch mode := mode.(type) {
 	case ModeNew:
 		w := mode.NewWizard
 		draft = fmt.Sprintf(
@@ -405,7 +414,9 @@ func (d *DashboardState) pathInputContext() string {
 			w.mounts.access,
 		)
 	case ModeSetup:
-		draft = mode.pathInputContext()
+		// Settings owns its generation. A wizard closing underneath it
+		// can advance the session generation without changing this draft.
+		return mode.pathInputContext()
 	case ModeEditContainer:
 		e := mode.ContainerEditor
 		target := "None"

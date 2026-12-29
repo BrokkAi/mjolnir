@@ -1,7 +1,6 @@
 package workerstaging
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -144,11 +143,11 @@ func RunWindowsSessionGit(executor core.CommandExecutor, locator *core.TargetsTa
 	}
 	command := targets.WindowsWorkerCommand(core.SshTrafficClassControl, ssh, root,
 		[]string{"--hel-run", "windows-git", "--request", encoded}).WithPurpose(git.Purpose)
-	return runWindowsStoreOperation(false, func() (core.CommandOutput, error) {
-		output, err := executor.Execute(&command)
-		if err == nil && windowsStoreDidNotStart(output) {
-			err = fmt.Errorf("the session's worker did not start on this Windows computer; it may not be installed yet: %s", bytes.TrimSpace(output.Stderr))
-		}
-		return output, err
-	}, func() error { return errors.New("the session's worker did not start") })
+	output, err := runWindowsStoreOperation(false, func() (core.CommandOutput, error) {
+		return executor.Execute(&command)
+	}, nil)
+	if errors.Is(err, errWindowsWorkerMissing) {
+		err = errors.New("the session's worker did not start on this Windows computer; it may not be installed yet")
+	}
+	return output, err
 }

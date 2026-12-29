@@ -470,12 +470,7 @@ func (c *Controller) moveMirrorQueue(operation *core.MoveOperation) ([]core.Cano
 	if err != nil {
 		return nil, nil, err
 	}
-	queued := cut.queue
-	restoreQueue(&queued, fields.Mailbox.WakePrompts)
-	if cut.projection != nil {
-		dedupeMirrorReplayQueuedPrompts(cut.projection, queued, &mailbox)
-	}
-	return queued, &mailbox, nil
+	return cut.restoredQueue(fields, &mailbox), &mailbox, nil
 }
 
 // A captured Move still clones the recorded origin before unpacking the

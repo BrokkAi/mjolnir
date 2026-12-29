@@ -44,6 +44,7 @@ func (d *DashboardState) newSetupDialogForDashboard() *SetupDialog {
 	d.draftCapabilityConfig = d.liveCapabilityConfig
 	d.pendingCapabilityConfig = nil
 	dialog := newSetupDialog(d.config.Get())
+	dialog.previous = d.mode
 	maps.Copy(dialog.loginStatuses, d.profileLoginStatuses)
 	return dialog
 }
@@ -109,6 +110,10 @@ func (d *DashboardState) beginStagedSettings(edits []wiretypes.SettingEdit, noti
 
 // BeginSetup opens Settings on its first page.
 func (d *DashboardState) BeginSetup() {
+	// A failure can cover an existing Settings draft or its discard prompt.
+	if setupDialogMut(d.mode) != nil {
+		return
+	}
 	d.profileLoginRefresh = true
 	dialog := d.newSetupDialogForDashboard()
 	d.mode = ModeSetup{dialog}
@@ -116,13 +121,13 @@ func (d *DashboardState) BeginSetup() {
 }
 
 func (d *DashboardState) dismissSetup(dialog *SetupDialog) DashboardAction {
+	d.mode = ModeSetup{dialog}
 	if dialog.saving {
-		d.mode = ModeSetup{dialog}
 		return DashboardActionNone{}
 	}
 	if dialog.isDirty() {
 		confirm := newConfirmDialog(ConfirmationDismiss{
-			Mode:   ModeSetup{dialog},
+			Mode:   d.mode,
 			Intent: DismissalIntentDiscardSetup,
 		})
 		d.mode = ModeConfirm{&confirm}

@@ -12,9 +12,11 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"reflect"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -26,6 +28,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
 	"github.com/BrokkAi/mjolnir/go/internal/transcript"
 	"github.com/BrokkAi/mjolnir/go/internal/worker"
+	"github.com/BrokkAi/mjolnir/go/internal/workerstaging"
 )
 
 func TestInPlaceMovePrecommitRefusalKeepsLiveFilesAndClearsFence(t *testing.T) {
@@ -1529,4 +1532,289 @@ func driveParentRecovery(t *testing.T, fixture *InPlaceFixture) (*RecordingProce
 		t.Fatalf("expected worker start, got %v", err)
 	}
 	return recorder, executor
+}
+
+// The SSH container disappeared after
+// Move woke a parked session and before the worker reported readiness.
+func TestResumeMissingSSHContainerDuringParkedMove(t *testing.T) {
+	for _, scenario := range []string{"source", "replacement", "retired", "source-absent", "source-fresh", "source-mirror", "source-unknown", "source-foreign", "source-retry", "source-resume"} {
+		t.Run(scenario, func(t *testing.T) { testParkedMoveRepair(t, scenario) })
+	}
+}
+
+func testParkedMoveRepair(t *testing.T, scenario string) {
+	if !taInChild(t, "MJ_MOVE_REFUSAL_CHILD", core.TestWorkerExecutable()) {
+		return
+	}
+	installIsolatedWriter(t)
+	fixture := TestFixturesInPlaceFixtureInContainer(core.HarnessKindClaude, core.HarnessKindClaude, t.TempDir())
+	defer fixture.Drop()
+	c := &fixture.Controller
+	const id = core.LatchRelaySession
+	session := c.State.Sessions.GetMut(id)
+
+	name, err := core.ResourceName(id)
+	requireNoError(t, err)
+	c.Config.Targets[session.TargetTemplateID] = core.TargetTemplateSshDocker{SSH: core.SshConnection{Host: "builder"}, ContainerTemplate: containerTarget("image", core.ImagePullPolicyAuto)}
+	session.Target = core.TargetLocatorSshDocker{Host: "builder", ContainerID: name}
+	session.ProjectDirectory = nil
+	c.Config.Bundles[session.BundleID] = store.LocalBundle(fixture.Checkout)
+	requireNoError(t, c.Config.Save())
+	session.AdditionalMounts = []core.AdditionalMount{{Source: fixture.Checkout, Destination: core.ContainerWorkspaceRoot(nil), Access: core.MountAccessRw}}
+	session.State = core.SessionStateParked
+	session.Checkpoint = nil
+	session.NativeSessionID = ctlStr("source-thread")
+	if scenario == "source-fresh" || scenario == "source-resume" {
+		session.NativeSessionID = nil
+	}
+	if scenario == "source-mirror" {
+		publishVerifiedMirror(t, &fixture, core.SyncWorkerFields{}, "projects/source-thread.jsonl")
+	}
+	requireNoError(t, store.SaveSession(session))
+	op := InPlaceOperation(c, InPlaceDestinationProfile)
+	op.Phase = core.MovePhaseDestinationStarting
+	requireNoError(t, store.SaveMoveOperation(&op))
+	ctx := t.Context()
+	owner, err := store.WorkerTestPermit(ctx, id, "wake parked Move")
+	requireNoError(t, err)
+	destination := *session
+	destination.LastProfile = InPlaceDestinationProfile
+	err = owner.BeginUnpark(owner.ScopeBlocking(ctx), session.Target, &destination, nil, &core.ParkedMoveCut{Cursor: core.RelayCursor{Digest: core.RelayEventGenesisDigest}})
+	requireNoError(t, err)
+	owner.Release()
+	checkParkedMoveRepair(t, scenario, c, nil)
+}
+
+func checkParkedMoveRepair(t *testing.T, scenario string, c *Controller, target core.CommandExecutor) {
+	t.Helper()
+	const id = core.LatchRelaySession
+	ctx := t.Context()
+	session := tbLoadSession(t)
+	scenario, mode, _ := strings.Cut(scenario, "-")
+	if scenario != "source" {
+		owner, err := store.WorkerTestPermit(ctx, id, "restart destination")
+		requireNoError(t, err)
+		scoped := owner.ScopeBlocking(ctx)
+		requireNoError(t, owner.SettleDeadRestart(scoped, session.Target))
+		requireNoError(t, owner.BeginRestart(scoped, session.Target, core.WorkerBuildID()))
+		for _, phase := range []store.WorkerRestartPhase{store.WorkerRestartPhaseSwapping, store.WorkerRestartPhaseAwaitingReadiness} {
+			requireNoError(t, store.AdvanceWorkerRestart(scoped, id, owner.BootID(), phase))
+		}
+		if scenario == "retired" {
+			requireNoError(t, owner.SettleDeadRestart(scoped, session.Target))
+		}
+		owner.Release()
+	}
+	before := tbLoadSession(t)
+	boot, err := store.LoadWorkerRestart(id)
+	requireNoError(t, err)
+	if before.State != core.SessionStateRunning || (boot == nil) != (scenario == "retired") || (boot != nil && boot.HasParkedSource != (scenario == "source")) {
+		t.Fatalf("unexpected wake state %s, boot %+v", before.State, boot)
+	}
+	saved, err := store.LoadMoveOperation(id)
+	requireNoError(t, err)
+	c.State.Sessions.Insert(id, *before)
+	if target != nil {
+		backend, root, errPlacement := c.workerPlacement(ctx, id)
+		requireNoError(t, errPlacement)
+		repair, errPermit := store.WorkerTestPermit(ctx, id, "repair dead worker")
+		requireNoError(t, errPermit)
+		err = workerstaging.SettleDeadWorkerForRepair(repair.ScopeBlocking(ctx), repair, before.Target, target, &backend, root)
+		repair.Release()
+	} else {
+		checkFailure := func() {
+			t.Helper()
+			current := tbLoadSession(t)
+			remaining, err := store.LoadWorkerRestart(id)
+			requireNoError(t, err)
+			failed := tbLoadMove(t)
+			requireSwitchedInPlaceNotice(t, saved.OperationID, saved.SwitchedInPlaceNotice(core.InPlaceMoveFailedAfterSwitch).English())
+			if remaining != nil || failed.Phase != core.MovePhaseFailed || failed.OperationID != saved.OperationID ||
+				current.State != core.SessionStateError || current.LastProfile != InPlaceDestinationProfile ||
+				!reflect.DeepEqual(before.Target, current.Target) || !reflect.DeepEqual(before.AdditionalMounts, current.AdditionalMounts) {
+				t.Errorf("expected failed Move on retained destination, got boot=%v phase=%v state=%v profile=%v", remaining != nil, failed.Phase, current.State, current.LastProfile)
+			}
+		}
+		executor := newParkedMoveRepairTarget(t, mode, checkFailure)
+		if mode == "retry" || mode == "resume" {
+			admission := store.SessionAdmission(id)
+			returned, err := c.settlePendingParkedMoveBoot(ctx, &admission, id, saved.OperationID, executor)
+			admission.Release()
+			if returned || err == nil || !strings.Contains(err.Error(), "Resume") {
+				t.Errorf("retry returned=%v err=%v", returned, err)
+			}
+			checkFailure()
+			if mode == "retry" {
+				return
+			}
+			// The daemon was replaced after recording the failure, before Resume.
+			state, err := store.LoadState()
+			requireNoError(t, err)
+			c = &Controller{Config: c.Config, State: state}
+		}
+		accepted := false
+		err = store.WorkerTestScopeAsync(ctx, id, func(ctx context.Context) error {
+			_, err := c.ResumeSessionWithConfirmedLoss(ctx, id, before.LastProfile, before.TargetTemplateID, store.SessionResumeOptions{}, nil, TargetLossClassificationMissing{}, executor, func() { accepted = true }, nil, LifecycleWorker{}, nil)
+			return err
+		})
+		switch mode {
+		case "unknown", "foreign":
+			if err == nil || accepted {
+				t.Errorf("accepted=%v err=%v", accepted, err)
+			}
+		case "absent":
+			if err == nil || tbLoadSession(t).State != core.SessionStateLost || tbLoadMove(t).Phase != core.MovePhaseCancelled {
+				t.Errorf("expected lost, got %v phase=%v err=%v", tbLoadSession(t).State, tbLoadMove(t).Phase, err)
+			}
+			return
+		case "fresh", "mirror", "resume":
+			if !accepted || !executor.recreated || executor.starts != 1 || executor.restored != (mode == "mirror") || err != nil || tbLoadSession(t).State != core.SessionStateRunning {
+				t.Errorf("accepted=%v recreated=%v starts=%d restored=%v state=%v err=%v", accepted, executor.recreated, executor.starts, executor.restored, tbLoadSession(t).State, err)
+			}
+			return
+		default:
+			checkFailure()
+			if !accepted || executor.recreated || err == nil || !strings.Contains(err.Error(), "no recovery copy holds the missing parent history") {
+				t.Errorf("accepted=%v recreated=%v err=%v", accepted, executor.recreated, err)
+			}
+			return
+		}
+	}
+	if scenario != "source" {
+		if _, ok := core.RefusalOf(err); !ok || !strings.Contains(err.Error(), "destination worker is still starting") || strings.Contains(err.Error(), "--cancel") {
+			t.Errorf("expected destination startup refusal without cancellation, got %v", err)
+		}
+	}
+	remaining, err := store.LoadWorkerRestart(id)
+	requireNoError(t, err)
+	after, err := store.LoadMoveOperation(id)
+	requireNoError(t, err)
+	closing, err := store.MoveHasCloseRequest(id, saved.OperationID)
+	requireNoError(t, err)
+	if !reflect.DeepEqual(remaining, boot) || !reflect.DeepEqual(after, saved) || closing || tbLoadSession(t).State != core.SessionStateRunning {
+		t.Errorf("repair changed running Move: boot=%+v move=%+v closing=%v", remaining, after, closing)
+	}
+	if scenario == "source" {
+		owned, err := store.ParkedMoveOwnsBoot(id)
+		requireNoError(t, err)
+		if !owned {
+			t.Error("Move lost its parked source")
+		}
+		return
+	}
+	observer, err := store.WorkerTestPermit(ctx, id, "observe destination")
+	requireNoError(t, err)
+	defer observer.Release()
+	receipt := &store.ParkedMoveReceipt{MoveID: saved.OperationID, State: store.ParkedMoveApplied}
+	if boot != nil {
+		receipt.BootID = boot.OperationID
+	}
+	_, err = store.ObserveWorkerRestartOutcome(observer, before.Target, &core.ManagedSessionSnapshot{
+		WorkerBuild: ctlStr(core.WorkerBuildID()),
+		Operational: core.NewSharedSnapshot(core.RelayOperationalState{NativeSessionID: ctlStr("destination-thread"), LatestDigest: core.RelayEventGenesisDigest}),
+	}, receipt)
+	requireNoError(t, err)
+	done, err := store.LoadMoveOperation(id)
+	requireNoError(t, err)
+	if done == nil || done.Phase != core.MovePhaseCompleted {
+		t.Fatalf("receipt did not complete Move: %+v", done)
+	}
+}
+
+type parkedMoveRepairTarget struct {
+	*checkpointTestsExecutor
+	recreated, restored bool
+	starts              int
+}
+
+func newParkedMoveRepairTarget(t *testing.T, mode string, checkFailure func()) *parkedMoveRepairTarget {
+	t.Helper()
+	const id = core.LatchRelaySession
+	repair := &parkedMoveRepairTarget{}
+	bin := t.TempDir()
+	core.InstallFakeCommand(bin, "ssh", LatchRelayProxyCommand(t.TempDir())+"\n")
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	t.Setenv(core.LatchRelayMaxProtocol, strconv.Itoa(int(core.RelayProtocolVersion)))
+	launch := &launchFixtureExecutor{ctlTestExecutor: &ctlTestExecutor{execute: func(cmd *core.CommandSpec) (core.CommandOutput, error) {
+		return core.CommandOutput{}, errors.New("unexpected launch command: " + cmd.Purpose)
+	}}}
+	// SSH quotes the worker subcommand and its flags together. The launch fixture expects individual arguments.
+	remote := func(cmd *core.CommandSpec) *core.CommandSpec {
+		copy := *cmd
+		copy.Args = strings.Fields(strings.ReplaceAll(strings.Join(cmd.Args, " "), "'", ""))
+		return &copy
+	}
+	repair.checkpointTestsExecutor = &checkpointTestsExecutor{executeWithStdin: func(cmd *core.CommandSpec, input io.Reader) (core.CommandOutput, error) {
+		if strings.Contains(strings.Join(cmd.Args, " "), "publish-launch") {
+			return launch.ExecuteWithStdin(remote(cmd), input)
+		}
+		_, err := io.Copy(io.Discard, input)
+		return core.CommandOutput{}, err
+	}, execute: func(cmd *core.CommandSpec) (core.CommandOutput, error) {
+		args := strings.Join(cmd.Args, " ")
+		if strings.Contains(args, "build-id") {
+			return core.CommandOutput{Stdout: []byte(core.WorkerBuildID())}, nil
+		}
+		if strings.Contains(args, "finish-cutover") || strings.Contains(args, "read-launch") {
+			return launch.Execute(remote(cmd))
+		}
+		switch cmd.Purpose {
+		case "check negotiated profile receiver support":
+			return core.CommandOutput{Status: 127}, nil
+		case "detect target platform":
+			return core.CommandOutput{Stdout: []byte("Linux x86_64")}, nil
+		case "start detached Mjolnir worker":
+			repair.starts++
+		case "recover missing parent checkpoint state":
+			repair.restored = true
+			return core.CommandOutput{Stdout: []byte(`{"native_restored":true,"relay_restored":true}`)}, nil
+		case "inspect session container storage":
+			return core.CommandOutput{Stdout: []byte(`[{"Destination":"/workspace","RW":true}]`)}, nil
+		case "read the container image's worker build":
+			return core.CommandOutput{Stdout: []byte(core.WorkerBuildID())}, nil
+		case "inspect worker launch state":
+			return core.CommandOutput{Status: 1, Stdout: []byte("absent")}, nil
+		case "check for Mjolnir Docker session container":
+			if mode == "unknown" {
+				return core.CommandOutput{}, errors.New("SSH unavailable")
+			}
+			if mode == "foreign" || repair.recreated {
+				return dockerListing(t, id), nil
+			}
+			return core.CommandOutput{}, nil
+		case "inspect Mjolnir Docker session container":
+			if mode == "foreign" {
+				return recoveryInspect(t, id, "foreign", "running"), nil
+			}
+			return recoveryInspect(t, id, id, "running"), nil
+		case "probe retained environment directory":
+			if mode == "absent" {
+				checkFailure()
+				return core.CommandOutput{Stdout: []byte("absent")}, nil
+			}
+			return core.CommandOutput{Stdout: []byte("present")}, nil
+		case "inspect retained session container":
+			checkFailure()
+			return core.CommandOutput{Status: 1, Stderr: []byte("no such container")}, nil
+		case "verify surviving legacy workspace attachment":
+			return core.CommandOutput{}, nil
+		case "inspect retained legacy volume":
+			name, err := core.ResourceName(id)
+			requireNoError(t, err)
+			return core.CommandOutput{Stdout: []byte(`[{"Name":"` + targets.ContainerTemporaryVolumeName(name) + `","Labels":{"dev.mj.managed":"true","dev.mj.session":"` + id + `"}}]`)}, nil
+		case "upgrade container while retaining storage":
+			checkFailure()
+			repair.recreated = true
+			return core.CommandOutput{}, nil
+		case "probe Mjolnir worker daemon liveness":
+			return core.CommandOutput{Stdout: []byte("dead")}, nil
+		case "probe Mjolnir worker root":
+			return core.CommandOutput{Stdout: []byte("absent")}, nil
+		}
+		if repair.recreated {
+			return core.CommandOutput{}, nil
+		}
+		return core.CommandOutput{}, errors.New("unexpected command: " + cmd.Purpose)
+	}}
+	return repair
 }

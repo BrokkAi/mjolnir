@@ -30,10 +30,11 @@ function runFrames() {
 }
 
 interface HarnessProps extends Partial<ConversationScrollOptions> {
+  toolList?: boolean;
   apiRef: { current: ConversationScroll | null };
 }
 
-function Harness({ apiRef, ...options }: HarnessProps) {
+function Harness({ apiRef, toolList, ...options }: HarnessProps) {
   const scroll = useConversationScroll({
     sessionId: 's1',
     hasLoaded: true,
@@ -50,7 +51,12 @@ function Harness({ apiRef, ...options }: HarnessProps) {
     <div data-testid="conversation-scroll" ref={scroll.scrollerRef} onScroll={scroll.onScroll}>
       <div data-testid="conversation-content" ref={scroll.contentRef}>
         <div data-feed-rows>
-          <div data-testid="head-row" />
+          {toolList ? (
+            <div>
+              <button>Hide earlier</button>
+              <article data-tool-card data-testid="head-row" />
+            </div>
+          ) : <div data-testid="head-row" />}
           <div data-testid="streaming-row" ref={scroll.streamingRef} />
         </div>
       </div>
@@ -330,6 +336,17 @@ describe('useConversationScroll', () => {
     head.top = 650;
     rerender(<Harness apiRef={apiRef} prependVersion={3} historyEpoch={1} contentVersion="v5" />);
     expect(scroller.scrollTop).toBe(850);
+  });
+
+  it('anchors the first visible tool when a prepend grows its list in place', () => {
+    const apiRef: { current: ConversationScroll | null } = { current: null };
+    const { rerender } = render(<Harness apiRef={apiRef} toolList />);
+    const scroller = screen.getByTestId('conversation-scroll');
+    installGeometry(scroller, { scrollHeight: 1400, clientHeight: 500 });
+    const head = installHeadRow();
+    head.top = 400;
+    rerender(<Harness apiRef={apiRef} toolList prependVersion={1} />);
+    expect(scroller.scrollTop).toBe(400);
   });
 
   it('anchors a prepend to where the reader is now when they scrolled while earlier history loaded', () => {

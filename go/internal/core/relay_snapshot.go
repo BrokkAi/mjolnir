@@ -4030,6 +4030,23 @@ func (v RelayObservationCommandInterrupted) MarshalJSONTo(enc *jsontext.Encoder)
 	return relayWriteAdjacent(enc, "type", "data", "command_interrupted", plain(v))
 }
 
+// RelayObservationPromptRequeued returns a started prompt to the head of the
+// queue, as if it had never started. Only a mirror restore writes it, for a
+// prompt the captured worker proved it never sent: the restored worker sends
+// it under its own ID. Workers never journal it.
+type RelayObservationPromptRequeued struct {
+	CommandID  string `json:"command_id"`
+	QueuedAtMs int64  `json:"queued_at_ms"`
+}
+
+func (RelayObservationPromptRequeued) isRelayObservation() {}
+
+// MarshalJSONTo writes the serde-tagged form of RelayObservationPromptRequeued.
+func (v RelayObservationPromptRequeued) MarshalJSONTo(enc *jsontext.Encoder) error {
+	type plain RelayObservationPromptRequeued
+	return relayWriteAdjacent(enc, "type", "data", "prompt_requeued", plain(v))
+}
+
 type RelayObservationUserShellOutput struct {
 	CommandID       string `json:"command_id"`
 	Command         string `json:"command"`
@@ -4320,6 +4337,7 @@ var relayObservationVariants = map[string]func(json.RawMessage) (RelayObservatio
 	"retry_assessment_resolved":   relayVariant[RelayObservationRetryAssessmentResolved, RelayObservation](false),
 	"command_rejected":            relayVariant[RelayObservationCommandRejected, RelayObservation](false),
 	"command_interrupted":         relayVariant[RelayObservationCommandInterrupted, RelayObservation](false),
+	"prompt_requeued":             relayVariant[RelayObservationPromptRequeued, RelayObservation](false),
 	"user_shell_output":           relayVariant[RelayObservationUserShellOutput, RelayObservation](false),
 	"configuration_retired":       relayVariant[RelayObservationConfigurationRetired, RelayObservation](true),
 	"configuration_updated":       relayVariant[RelayObservationConfigurationUpdated, RelayObservation](false),

@@ -14,6 +14,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/buildcache"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
+	"github.com/BrokkAi/mjolnir/go/internal/sessiontypes"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
 	"github.com/BrokkAi/mjolnir/go/internal/workerstaging"
@@ -134,6 +135,21 @@ func (c *Controller) UpgradeContainerWorker(ctx context.Context, admission *core
 	}
 }
 
+// confirmUpgradeSource reports whether the container under the plan's name is
+// still its confirmed source. Until the upgrade commits nothing can replace
+// the container without that source, so its loss ends the upgrade while it
+// can still be cancelled, before anything runs in whatever now has the name.
+func confirmUpgradeSource(plan *targets.RetainedContainer, committed bool, executor core.CommandExecutor) (bool, error) {
+	source, err := plan.SourceIsCurrent(executor)
+	if err != nil {
+		return false, err
+	}
+	if !source && !committed {
+		return false, store.ContainerUpgradeSourceMissing()
+	}
+	return source, nil
+}
+
 // One pass of the retry loop in [`Controller::upgrade_container_worker`]: the
 // worker permit, the idle reservation and the replacement. Nested in
 // `upgrade_container_worker` in Rust (the `owner.scope(async { .. })` block).
@@ -148,7 +164,7 @@ func (c *Controller) upgradeContainerWorkerAttempt(ctx context.Context, admissio
 	if err := owner.VerifyTarget(target); err != nil {
 		return false, err
 	}
-	source, err := plan.SourceIsCurrent(executor)
+	source, err := confirmUpgradeSource(plan, recovering, executor)
 	if err != nil {
 		return false, err
 	}
@@ -180,7 +196,9 @@ func (c *Controller) upgradeContainerWorkerAttempt(ctx context.Context, admissio
 		}
 		if strings.TrimSpace(string(liveness.Stdout)) == "dead" {
 			if !recovering {
-				return false, errors.New("the source worker is unavailable; Restart agent before requesting a container upgrade")
+				// Restart agent is not offered while this upgrade is retained,
+				// and needs a live worker anyway.
+				return false, core.RefusalPreconditionf("The agent's worker is not running, so the container was not upgraded. Cancel this upgrade and wait for Mjolnir to reconnect the agent, or Resume the session if it failed. Then upgrade the container again.").Final()
 			}
 		} else {
 			handle, err := whileUpgradeActive(ctx, executor, func(ctx context.Context) (*sessionruntime.ManagedSessionHandle, error) {
@@ -287,17 +305,37 @@ func (c *Controller) upgradeContainerWorkerAttempt(ctx context.Context, admissio
 			return false, err
 		}
 	}
-	if dead {
-		if err := c.startReplacementWorker(ctx, owner, target, backend, root, executor, worker); err != nil {
+	connect := func() (*sessionruntime.StandaloneSession, error) {
+		connection, err := sessionruntime.ConnectStartedWorkerWithTimeout(ctx, reconnect, sessionID, executor, backend, root, 300*time.Second)
+		if err != nil {
+			return nil, err
+		}
+		if _, err := sessionruntime.WaitForNativeSession(ctx, connection, executor, record.HarnessKind); err != nil {
+			connection.Close()
+			return nil, err
+		}
+		return connection, nil
+	}
+	var connection *sessionruntime.StandaloneSession
+	if !dead {
+		connection, err = connect()
+		// Only a retained worker's own terminal preparation failure permits
+		// replacing it. Surface a fresh boot's failure to the caller.
+		if _, failed := errors.AsType[sessiontypes.HarnessPreparationFailure](err); err != nil && (source || !failed) {
 			return false, err
 		}
 	}
-	if err := executor.BeginResumableWork(); err != nil {
-		return false, err
-	}
-	connection, err := sessionruntime.ConnectStartedWorkerWithTimeout(ctx, reconnect, sessionID, executor, backend, root, 300*time.Second)
-	if err != nil {
-		return false, err
+	if connection == nil {
+		if err := c.startReplacementWorker(ctx, owner, target, backend, root, executor, worker, !dead); err != nil {
+			return false, err
+		}
+		if err := executor.BeginResumableWork(); err != nil {
+			return false, err
+		}
+		connection, err = connect()
+		if err != nil {
+			return false, err
+		}
 	}
 	// The replacement connection is closed on every exit that has not handed
 	// it to the lease. A recovered upgrade has no lease to hand it to.
@@ -307,9 +345,6 @@ func (c *Controller) upgradeContainerWorkerAttempt(ctx context.Context, admissio
 			connection.Close()
 		}
 	}()
-	if _, err := sessionruntime.WaitForNativeSession(ctx, connection, executor, record.HarnessKind); err != nil {
-		return false, err
-	}
 	receipt, err := connection.ParkedMoveReceipt(ctx, sessionID)
 	if err != nil {
 		return false, err
@@ -326,28 +361,46 @@ func (c *Controller) upgradeContainerWorkerAttempt(ctx context.Context, admissio
 	return true, nil
 }
 
-// The `if dead { .. }` block of the replacement attempt. Only positive death
-// permits another start. Never overwrite a journal a replacement already
-// advanced. Nested in `upgrade_container_worker` in Rust.
-func (c *Controller) startReplacementWorker(ctx context.Context, owner *store.WorkerPermit, target core.TargetLocator, backend *core.TargetsTargetLocator, root string, executor core.CommandExecutor, worker LifecycleWorker) error {
-	sessionID := owner.SessionID()
+// Resolve the candidate before stopping a failed worker. Preparation may
+// need another pass outside admission, even for an image-carried worker.
+func (worker LifecycleWorker) containerReplacementCandidate(backend *core.TargetsTargetLocator, sessionID string, executor core.CommandExecutor) (*workerstaging.PreparedWorkerBinary, error) {
 	if worker.Prepared == nil {
-		return worker.Request
+		return nil, worker.Request
 	}
-	staging := worker.Prepared.Candidate
+	if !worker.Prepared.ImageWorker {
+		return worker.Prepared.Candidate, nil
+	}
+	build, carried, err := workerstaging.ImageWorkerBuild(backend, executor)
+	if err != nil {
+		return nil, err
+	}
+	if !carried || build != core.WorkerBuildID() {
+		return nil, worker.Request
+	}
+	return workerstaging.StageWorkerBinaryForUpgrade(executor, backend, sessionID, workerstaging.WorkerInstallImage{})
+}
+
+// Only a dead probe or a confirmed stop permits another start. Never
+// overwrite a journal a replacement already advanced.
+func (c *Controller) startReplacementWorker(ctx context.Context, owner *store.WorkerPermit, target core.TargetLocator, backend *core.TargetsTargetLocator, root string, executor core.CommandExecutor, worker LifecycleWorker, stopFailedWorker bool) error {
+	sessionID := owner.SessionID()
+	staging, err := worker.containerReplacementCandidate(backend, sessionID, executor)
+	if err != nil {
+		return err
+	}
 	if worker.Prepared.ImageWorker {
-		build, carried, err := workerstaging.ImageWorkerBuild(backend, executor)
-		if err != nil {
-			return err
-		}
-		if !carried || build != core.WorkerBuildID() {
-			return worker.Request
-		}
-		staging, err = workerstaging.StageWorkerBinaryForUpgrade(executor, backend, sessionID, workerstaging.WorkerInstallImage{})
-		if err != nil {
-			return err
-		}
 		defer staging.Close()
+	}
+	if stopFailedWorker {
+		if err := executor.EndResumableWork("stop failed container worker"); err != nil {
+			return err
+		}
+		if err := workerstaging.StopWorker(owner, executor, backend, root); err != nil {
+			return err
+		}
+		if err := executor.BeginResumableWork(); err != nil {
+			return err
+		}
 	}
 	if err := workerstaging.FenceDeadWorkerUsingCandidate(ctx, owner, executor, backend, root, staging); err != nil {
 		return err
@@ -583,11 +636,11 @@ func (c *Controller) recoverRemovedContainerWithMode(ctx context.Context, sessio
 	}
 	// Only the recreated container can show which account the Move committed.
 	if _, err := c.settleCommittedInPlaceReload(sessionID, executor); err != nil {
-		return c.settleRepairFailure(sessionID, err)
+		return c.settleRepairFailure(sessionID, executor, err)
 	}
 	record = *c.State.Sessions.GetShared(sessionID)
 	if err := accountHolds.Refusal(record.LastProfile); err != nil {
-		return c.settleRepairFailure(sessionID, err)
+		return c.settleRepairFailure(sessionID, executor, err)
 	}
 	environment := classifyResumeEnvironment(ctx, c, sessionID, executor)
 	switch environment := environment.(type) {

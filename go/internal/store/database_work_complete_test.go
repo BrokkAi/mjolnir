@@ -3,6 +3,7 @@ package store
 import (
 	"fmt"
 	"path/filepath"
+	"slices"
 	"testing"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
@@ -148,7 +149,11 @@ func TestWorkCompleteReconcileSerializesDismiss(t *testing.T) {
 		})
 		reconciled <- err
 	}()
-	<-entered
+	select {
+	case <-entered:
+	case err := <-reconciled:
+		t.Fatalf("reconcile returned before callback: %v", err)
+	}
 	dismissed := make(chan error, 1)
 	go func() {
 		ok, err := DismissWorkComplete(s.ID, "one", 123)
@@ -171,6 +176,116 @@ func TestWorkCompleteReconcileSerializesDismiss(t *testing.T) {
 		return nil, nil
 	})
 	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestReconcileWorkCompleteForSessions(t *testing.T) {
+	if !delegationIsolated(t, "MJ_TEST_WORK_COMPLETE_FOR_SESSIONS", "work-complete-for-sessions", "TestReconcileWorkCompleteForSessions") {
+		return
+	}
+	writer := InstallIsolatedTestWriter()
+	defer writer.Shutdown()
+	var ids []string
+	for _, name := range []string{"one", "two", "three"} {
+		s := session("work-complete-"+name, "project")
+		if err := SaveSession(&s); err != nil {
+			t.Fatal(err)
+		}
+		ids = append(ids, s.ID)
+		row := WorkCompleteRow{SessionID: s.ID, State: WorkCompleteStateOpen, EpisodeID: name}
+		if _, err := ApplyWorkCompleteTransitions([]WorkCompleteMutation{{Row: row}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	watcher := NewWorkCompleteWatcher()
+	defer watcher.Close()
+
+	// Only the named sessions are read, and a session with no record has no fact.
+	var sawRows map[string]WorkCompleteRow
+	var sawFacts map[string]WorkCompleteSessionFact
+	revision := DecisionCardsRevision()
+	changed, err := ReconcileWorkCompleteForSessions([]string{ids[0], "missing"}, func(rows map[string]WorkCompleteRow, facts map[string]WorkCompleteSessionFact) ([]WorkCompleteMutation, error) {
+		sawRows, sawFacts = rows, facts
+		return nil, nil
+	})
+	if err != nil || changed || DecisionCardsRevision() != revision {
+		t.Fatalf("read only: %v %v", changed, err)
+	}
+	if len(sawRows) != 1 || sawRows[ids[0]].EpisodeID != "one" || len(sawFacts) != 1 {
+		t.Fatalf("read %+v %+v", sawRows, sawFacts)
+	}
+
+	// A mutation that changes nothing reports no change; one that does, does,
+	// and it is marked for a watcher, which a reconcile that changes nothing is not.
+	same := sawRows[ids[0]]
+	if changed, err = ReconcileWorkCompleteForSessions([]string{ids[0]}, func(map[string]WorkCompleteRow, map[string]WorkCompleteSessionFact) ([]WorkCompleteMutation, error) {
+		return []WorkCompleteMutation{{Row: same}}, nil
+	}); err != nil || changed {
+		t.Fatalf("no-op: %v %v", changed, err)
+	}
+	if marked := watcher.Take(); len(marked) != 0 {
+		t.Fatalf("no-op marked %v", marked)
+	}
+	same.ReplyID = "agent:reply"
+	if changed, err = ReconcileWorkCompleteForSessions([]string{ids[0]}, func(map[string]WorkCompleteRow, map[string]WorkCompleteSessionFact) ([]WorkCompleteMutation, error) {
+		return []WorkCompleteMutation{{Row: same}}, nil
+	}); err != nil || !changed || DecisionCardsRevision() <= revision {
+		t.Fatalf("update: %v %v", changed, err)
+	}
+	if ok, err := DismissWorkComplete(ids[1], "two", 5); err != nil || !ok {
+		t.Fatalf("dismiss: %v %v", ok, err)
+	}
+	if _, err = ApplyWorkCompleteTransitions([]WorkCompleteMutation{{Row: WorkCompleteRow{SessionID: ids[2], State: WorkCompleteStateArmed}}}); err != nil {
+		t.Fatal(err)
+	}
+	marked := watcher.Take()
+	slices.Sort(marked)
+	if want := slices.Sorted(slices.Values(ids)); !slices.Equal(marked, want) {
+		t.Fatalf("marked %v, want the updated, dismissed and applied sessions %v", marked, want)
+	}
+	rows, err := LoadWorkCompleteStates()
+	if err != nil || rows[ids[0]].ReplyID != "agent:reply" || rows[ids[1]].State != WorkCompleteStateDismissed || rows[ids[2]].State != WorkCompleteStateArmed {
+		t.Fatalf("stored: %+v %v", rows, err)
+	}
+
+	// The read and the write are one write-lock span, as for the full pass.
+	entered, release := make(chan struct{}), make(chan struct{})
+	reconciled := make(chan error, 1)
+	go func() {
+		_, err := ReconcileWorkCompleteForSessions([]string{ids[0]}, func(rows map[string]WorkCompleteRow, _ map[string]WorkCompleteSessionFact) ([]WorkCompleteMutation, error) {
+			close(entered)
+			<-release
+			return []WorkCompleteMutation{{Row: rows[ids[0]]}}, nil
+		})
+		reconciled <- err
+	}()
+	select {
+	case <-entered:
+	case err := <-reconciled:
+		t.Fatalf("reconcile returned before callback: %v", err)
+	}
+	dismissed := make(chan error, 1)
+	go func() {
+		ok, err := DismissWorkComplete(ids[0], "one", 123)
+		if err == nil && !ok {
+			err = fmt.Errorf("dismissal lost")
+		}
+		dismissed <- err
+	}()
+	close(release)
+	if err := <-reconciled; err != nil {
+		t.Fatal(err)
+	}
+	if err := <-dismissed; err != nil {
+		t.Fatal(err)
+	}
+	if _, err = ReconcileWorkCompleteForSessions([]string{ids[0]}, func(rows map[string]WorkCompleteRow, _ map[string]WorkCompleteSessionFact) ([]WorkCompleteMutation, error) {
+		if rows[ids[0]].State != WorkCompleteStateDismissed {
+			return nil, fmt.Errorf("saw stale state %q", rows[ids[0]].State)
+		}
+		return nil, nil
+	}); err != nil {
 		t.Fatal(err)
 	}
 }

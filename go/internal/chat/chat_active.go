@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"log/slog"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"time"
@@ -944,13 +945,13 @@ func dictationHandoff(ctx context.Context, preferredProfile string, updates *asy
 // anything waits for the daemon: a client killed during that wait leaves no
 // recording behind.
 func recordDictation(updates *async.Unbounded[VoiceUpdate], cancel *async.Unbounded[VoiceCommand]) ([]byte, error) {
-	file, err := os.CreateTemp("", ".tmp")
+	stage, err := core.CreateSecretStaging()
 	if err != nil {
 		return nil, err
 	}
-	path := file.Name()
-	defer core.RemoveLeftover(path, core.LeftoverSecret)
-	if err := file.Close(); err != nil {
+	defer stage.Drop()
+	path := filepath.Join(stage.Path, "recording.wav")
+	if err := os.WriteFile(path, nil, 0o600); err != nil {
 		return nil, err
 	}
 	if _, err := RunDictation(path, func(string) {}, func(float32) {}, func(status string) {

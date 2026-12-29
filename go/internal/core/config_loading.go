@@ -607,11 +607,7 @@ func userDataLocalDir() (string, bool) {
 // Development builds are the ones run from a Go build or test directory; an
 // installed mj lives elsewhere. action names the refused step.
 func EnsureMayControlStore(store, action string) error {
-	executable, err := os.Executable()
-	if err != nil {
-		return nil
-	}
-	if buildDir, ok := developmentBuildControllingDefaultStore(executable, store, defaultDataDir()); ok {
+	if buildDir, ok := protectedStoreBuild(store); ok {
 		return fmt.Errorf("refusing to %s: this is a development build from %s and %s is the "+
 			"default Mjolnir instance, which holds live sessions. Development builds may "+
 			"read the default instance but never start, replace, stop, or migrate it. "+
@@ -621,22 +617,31 @@ func EnsureMayControlStore(store, action string) error {
 	return nil
 }
 
+func protectedStoreBuild(store string) (string, bool) {
+	executable, err := os.Executable()
+	if err != nil {
+		return "", false
+	}
+	return developmentBuildControllingDefaultStore(executable, store, defaultDataDir())
+}
+
 // developmentBuildControllingDefaultStore is the pure form of
 // EnsureMayControlStore: the development build directory holding executable,
 // when store is the default instance's data directory.
 func developmentBuildControllingDefaultStore(executable, store, defaultStore string) (string, bool) {
-	same := false
-	canonicalStore, errStore := Canonicalize(store)
-	canonicalDefault, errDefault := Canonicalize(defaultStore)
-	if errStore == nil && errDefault == nil {
-		same = canonicalStore == canonicalDefault
-	} else {
-		same = samePath(store, defaultStore)
-	}
-	if !same {
+	if !sameStore(store, defaultStore) {
 		return "", false
 	}
 	return developmentBuildDir(executable)
+}
+
+func sameStore(store, defaultStore string) bool {
+	canonicalStore, errStore := Canonicalize(store)
+	canonicalDefault, errDefault := Canonicalize(defaultStore)
+	if errStore == nil && errDefault == nil {
+		return canonicalStore == canonicalDefault
+	}
+	return samePath(store, defaultStore)
 }
 
 // developmentBuildMarker marks a directory that development builds of the Go

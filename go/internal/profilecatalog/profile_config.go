@@ -30,6 +30,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/BrokkAi/mjolnir/go/internal/accounts"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/workerstaging"
@@ -203,6 +204,9 @@ func SubagentOptionsWith(ctx context.Context, config *core.Config, parent string
 	waiting.Wait()
 	catalogs := make([]core.HarnessCatalog, 0, len(candidates))
 	for index, id := range candidates {
+		if IsStaleConfiguration(defaults[index].err) {
+			return core.SubagentOptions{}, defaults[index].err
+		}
 		if defaults[index].err == nil {
 			catalogs = append(catalogs, core.HarnessCatalog{Harness: config.Profiles[id].Kind, Models: defaults[index].choices.Models})
 		}
@@ -250,6 +254,9 @@ func SubagentOptionsWith(ctx context.Context, config *core.Config, parent string
 		if result.err != nil {
 			options.Note(core.DiscoveryBlocker{Profile: id, Kind: core.DiscoveryBlockerFailed, Error: result.err.Error()})
 			continue
+		}
+		if IsStaleConfiguration(result.effortsErr) {
+			return core.SubagentOptions{}, result.effortsErr
 		}
 		if result.effortsErr != nil {
 			options.Note(core.DiscoveryBlocker{Profile: id, Kind: core.DiscoveryBlockerFailed, Error: result.effortsErr.Error()})
@@ -705,18 +712,26 @@ func DiscoveryIsUnsupported(err error) bool {
 }
 
 func probeProfile(profileID string, profile *core.HarnessProfile, environment map[string]string, model *string, cancelled *atomic.Bool) (core.ProfileConfig, error) {
+	executor := core.NewCancellableProcessExecutor(cancelled)
+	return probeProfileOn(profileID, profile, environment, model, core.HarnessHostCurrent(), func(timeout time.Duration) core.CommandExecutor {
+		return executor.WithDeadline(timeout)
+	})
+}
+
+func probeProfileOn(profileID string, profile *core.HarnessProfile, environment map[string]string, model *string, host core.HarnessHost, withDeadline func(time.Duration) core.CommandExecutor) (core.ProfileConfig, error) {
 	// The probe starts the harness here, so this machine's rules decide what it
 	// reads, whatever system the profile's sessions run on.
 	if err := profile.EnsureReadyAt(profileID, core.ProfileOnlySite(core.ThisMachineOS())); err != nil {
 		return core.ProfileConfig{}, err
 	}
-	root, err := core.CreateSecretStaging()
+	privateStage, err := core.CreateSecretStaging()
 	if err != nil {
 		return core.ProfileConfig{}, fmt.Errorf("create private profile discovery directory: %w", err)
 	}
 	// Rust's TempDir drop. The executor below has waited for the worker, and
 	// killed its process group when cancelled, before this removes it.
-	defer core.RemoveAllLeftover(root, core.LeftoverSecret)
+	defer privateStage.Drop()
+	root := privateStage.Path
 	// The staged home and the probe spec carry the profile's logins and
 	// environment.
 	// Muse and OpenCode read `$XDG_CONFIG_HOME/<id>`, so their staged home
@@ -725,11 +740,16 @@ func probeProfile(profileID string, profile *core.HarnessProfile, environment ma
 	if _, err := workerstaging.StageProfileWithCatalog(profileID, profile, core.CanonicalSkillSources(profile.Kind), home, core.ProfileOnlySite(core.ThisMachineOS()), workerstaging.FetchCatalogOverHTTPS, workerstaging.SharedCatalogCache{}); err != nil {
 		return core.ProfileConfig{}, err
 	}
+	// Claude looks up a different Keychain item under the temporary config
+	// directory. Give it the host login just as a session launch does.
+	if err := workerstaging.StageClaudeKeychainLogin(profile, host, home, environment, withDeadline(accounts.KeychainReadTimeout)); err != nil {
+		return core.ProfileConfig{}, err
+	}
 	cwd := filepath.Join(root, "workspace")
 	if err := os.Mkdir(cwd, 0o777); err != nil {
 		return core.ProfileConfig{}, err
 	}
-	executor := core.NewCancellableProcessExecutor(cancelled).WithDeadline(300 * time.Second)
+	executor := withDeadline(300 * time.Second)
 	worker, err := workerstaging.WorkerBinaryFor(&core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorLocalBare, WorkerRoot: root}, executor)
 	if err != nil {
 		return core.ProfileConfig{}, err
