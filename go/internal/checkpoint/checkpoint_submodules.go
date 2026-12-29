@@ -595,7 +595,7 @@ type snapshotSubmoduleInspection struct {
 	hiddenTrackedEdits    []string
 	intentToAdd           [][2]string
 	remoteRefsStale       bool
-	uninitializedOrigins  []uninitializedOrigin
+	uninitializedOrigins  []originCandidate
 	untrackedRegistration []string
 	// submoduleUninspected is whether a registered submodule could not be
 	// read, so its Git directory is unknown.
@@ -798,16 +798,15 @@ func inspectSnapshotCheckout(runner GitCommandRunner, checkout string, prefix st
 							return err
 						}
 						effective := bytes.TrimSuffix(output.Stdout, []byte("\n"))
-						route, ok, err := localOriginRoute(neutral, string(effective))
+						configKey := "submodule." + name + ".url"
+						candidate := originCandidate{key: nestedCheckoutKey(inspection.key, prefix), moduleURLKey: &configKey}
+						route, ok, err := candidate.localOriginRoute(neutral, string(effective))
 						if err != nil {
 							return err
 						}
 						if ok {
-							inspection.uninitializedOrigins = append(inspection.uninitializedOrigins, uninitializedOrigin{
-								owner:     prefix,
-								configKey: "submodule." + name + ".url",
-								route:     route,
-							})
+							candidate.route = route
+							inspection.uninitializedOrigins = append(inspection.uninitializedOrigins, candidate)
 						}
 						return nil
 					}(); err != nil {

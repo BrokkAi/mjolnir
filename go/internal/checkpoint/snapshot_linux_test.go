@@ -135,7 +135,7 @@ func TestASubmoduleCloneFromAPathThatIsNotUTF8IsSuspended(t *testing.T) {
 			snapMustDo(os.WriteFile(filepath.Join(root.checkout, ".git/info/exclude"), []byte("mirror-*\n"), 0o644))
 			prepare(filepath.Join(root.checkout, "mirror-\xff.git"))
 			_, err := WorkspaceInventoryOf(fileGit{}, root.checkout, CheckoutOwnershipManaged())
-			diagnostic := requireOriginRefusal(t, err).Unwrap().Error()
+			diagnostic := requireCheckpointRefusal(t, err).Unwrap().Error()
 			mirror := filepath.Join(snapMust(core.Canonicalize(root.checkout)), "mirror-\xff.git")
 			if !strings.Contains(diagnostic, "origin dependency") || !strings.Contains(diagnostic, strconv.Quote(mirror)) {
 				t.Fatalf("missing private dependency path in %q", diagnostic)
@@ -144,7 +144,7 @@ func TestASubmoduleCloneFromAPathThatIsNotUTF8IsSuspended(t *testing.T) {
 			if initialized {
 				scope = core.CheckoutKey{RepositoryID: "project", CheckoutPath: "sub"}.ScopedPath("origin")
 			}
-			requireOriginPreflightRefusal(t, root.checkout, scope, "UTF-8", root.temp, "mirror-")
+			requireScopedPreflightRefusal(t, root.checkout, scope, "UTF-8", root.temp, "mirror-")
 		})
 	}
 }
