@@ -681,7 +681,6 @@ func startAPI(ctx context.Context, listener net.Listener, loopbackToken string, 
 					continue
 				}
 				actionID := completed.actionID
-				control := actionCancellations[actionID]
 				delete(actionCancellations, actionID)
 				sessionID := completed.sessionID
 				if owned, found := actionSessions[actionID]; found {
@@ -710,7 +709,7 @@ func startAPI(ctx context.Context, listener net.Listener, loopbackToken string, 
 				// waiting for a reply it can act on. A failure that named
 				// a reason the caller can fix answers with that reason;
 				// every other one answers generically and points at the
-				// log entry below.
+				// log entry for the failure.
 				reference := actionReference(actionID)
 				var outcome server.ActionOutcome
 				if completed.failure == nil {
@@ -739,7 +738,7 @@ func startAPI(ctx context.Context, listener net.Listener, loopbackToken string, 
 				}
 				var recordedError *string
 				if completed.failure != nil {
-					completed.failure.log(actionID, sessionID, control.lifecycle)
+					completed.failure.log(actionID, sessionID)
 					detail := completed.failure.detail
 					recordedError = &detail
 				}
@@ -1088,7 +1087,7 @@ func runPhoneAction(ctx context.Context, spawn *phoneActionSpawn, admissionReply
 		if err != nil {
 			return err
 		}
-		return finishPhoneLifecycle(outcome)
+		return finishPhoneLifecycle(outcome, lifecycle.receipt.OperationID)
 	}
 	operationController, err := controller.ControllerLoad()
 	if err != nil {

@@ -5,8 +5,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"log/slog"
 	"os"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -15,8 +17,10 @@ import (
 	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/async"
+	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/server"
 	"github.com/BrokkAi/mjolnir/go/internal/sessiontypes"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
@@ -340,10 +344,7 @@ func TestFailedMoveValueLogsErrorAndReachesCaller(t *testing.T) {
 	if !startupPromptTestStore(t) {
 		return
 	}
-	previous := slog.Default()
-	logs := &lifecycleLogBuffer{}
-	slog.SetDefault(slog.New(slog.NewTextHandler(logs, &slog.HandlerOptions{Level: slog.LevelDebug})))
-	t.Cleanup(func() { slog.SetDefault(previous) })
+	logs, captured := captureFailureEvents(t)
 	session := runtimeTestSession("failed-move", core.DefaultWorkspaceID, core.SessionStateRunning)
 	if err := store.SaveSession(&session); err != nil {
 		t.Fatal(err)
@@ -352,19 +353,29 @@ func TestFailedMoveValueLogsErrorAndReachesCaller(t *testing.T) {
 	message := "move destination failed"
 	raw := "private worker diagnostic"
 	want := core.MoveOutcome{OperationID: "move-op-1", SessionID: session.ID, Outcome: "failed", Error: &raw, PublicError: &message}
-	result, err := state.startOrJoinLifecycle(t.Context(), session.ID, lifecycleKindMove, func(context.Context, *RuntimeState, string, LifecycleControl, core.SessionAdmission) (daemonLifecycleResult, error) {
+	control := phoneActionControlForAction(server.ControllerActionMove{})
+	started, err := state.admitPreparedLifecycle(t.Context(), session.ID, lifecycleKindMove, lifecycleStartRequest("move", nil, control.lifecycle), nil, func(context.Context, *RuntimeState, string, LifecycleControl, core.SessionAdmission) (daemonLifecycleResult, error) {
 		return daemonLifecycleResultMove{value: want}, nil
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	got, err := runtimeStateWaitLifecycleResult(t.Context(), result)
+	defer started.result.Close()
+	got, err := started.wait(t.Context())
 	if err != nil {
 		t.Fatal(err)
 	}
-	moved, ok := got.(daemonLifecycleResultMove)
-	if !ok || moved.value.Outcome != want.Outcome || moved.value.PublicError == nil || *moved.value.PublicError != message {
+	moved, ok := got.(client.LifecycleCompletionMoveOutcome)
+	if !ok || moved.Outcome.Outcome != want.Outcome || moved.Outcome.PublicError == nil || *moved.Outcome.PublicError != message {
 		t.Fatalf("move result = %#v", got)
+	}
+	failure := phoneActionFailureOf(finishPhoneLifecycle(got, started.receipt.OperationID))
+	failure.log(71, &session.ID)
+	if outcome := failure.outcome(actionReference(71)); outcome != (server.ActionOutcomeFailed{Reference: started.receipt.OperationID}) {
+		t.Fatalf("Move outcome = %#v", outcome)
+	}
+	if events := captured(); strings.Count(logs.String(), "level=ERROR") != 1 || len(events) != 1 || events[0].Contexts.Mj.File != "daemon_lifecycle.go" {
+		t.Fatalf("want one lifecycle ERROR and event: %s %+v", logs, events)
 	}
 	found := false
 	for _, line := range strings.Split(logs.String(), "\n") {
@@ -1302,5 +1313,41 @@ func TestStartupCleanupRetryIsPacedFromTheEndOfTheAttempt(t *testing.T) {
 	checkCleanupNotices(t, state, session.ID, 0)
 	if attempts := strings.Count(logs.String(), `msg="lifecycle cleanup will retry"`); attempts != 1 {
 		t.Fatalf("attempts within the retry delay = %d, want 1:\n%s", attempts, logs.String())
+	}
+}
+
+func TestPhoneLifecycleFailureBeforeAcceptanceKeepsReferenceAndCause(t *testing.T) {
+	if !startupPromptTestStore(t) {
+		return
+	}
+	state := testRuntimeState(t)
+	logs, captured := captureFailureEvents(t)
+	prepared, preparation := async.NewWatch[*async.Result[struct{}]](nil)
+	defer prepared.Close()
+	const id = "phone-preparation"
+	session := runtimeTestSession(id, core.DefaultWorkspaceID, core.SessionStateRunning)
+	if err := store.SaveSession(&session); err != nil {
+		t.Fatal(err)
+	}
+	started, err := state.admitPreparedLifecycle(t.Context(), id, lifecycleKindSuspend, lifecycleStartRequest("suspend", nil, nil), preparation, func(context.Context, *RuntimeState, string, LifecycleControl, core.SessionAdmission) (daemonLifecycleResult, error) {
+		return nil, fmt.Errorf("open checkout: %w", fs.ErrPermission)
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer started.result.Close()
+	_, err = started.accepted(t.Context())
+	if err == nil || errors.Is(err, fs.ErrPermission) || errorChainText(err) != "open checkout: "+fs.ErrPermission.Error() {
+		t.Fatalf("rebuilt failure = %v", err)
+	}
+	failure := phoneActionFailureOf(err)
+	failure.log(71, nil)
+	reference := started.receipt.OperationID
+	if outcome := failure.outcome(actionReference(71)); reference == "" || outcome != (server.ActionOutcomeFailed{Reference: reference}) {
+		t.Fatalf("outcome = %#v, want lifecycle reference %q", outcome, reference)
+	}
+	events := captured()
+	if strings.Count(logs.String(), "level=ERROR") != 1 || !strings.Contains(logs.String(), "reference="+reference) || len(events) != 1 || events[0].Contexts.Mj.File != "daemon_lifecycle.go" || !slices.Contains(events[0].Contexts.Mj.ErrorClasses, "permission") {
+		t.Fatalf("want one lifecycle ERROR and permission event: %s %+v", logs, events)
 	}
 }

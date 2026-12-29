@@ -1449,12 +1449,14 @@ func (t *lifecycleTask) run() {
 	outcome := result
 	if err := state.ReloadController(ctx); err != nil {
 		reloadError := fmt.Sprintf("reload daemon state after lifecycle operation for %s: %s", sessionID, errorChainText(err))
-		slog.Error("could not reload the controller after a lifecycle operation", "session_id", sessionID, "reference", t.operationReference, "error", reloadError)
+		slog.Error("could not reload the controller after a lifecycle operation", "session_id", sessionID, "reference", t.operationReference, "error", typedDetailError{reloadError, err})
 		// The caller learns that the daemon's state may be stale. A
 		// cleanup that yielded stays done: its waiters read an error as a
 		// retry this daemon still owns, and the replacement owns it.
 		if result.Err == nil && !replacementOwnsCleanup {
-			result = failedLifecycleResult(lifecycleFailureInternal(reloadError))
+			reloadFailure := lifecycleFailureInternal(reloadError)
+			reloadFailure.loggedReference = t.operationReference
+			result = failedLifecycleResult(reloadFailure)
 		}
 	}
 	failure, failed := lifecycleFailureOfResult(result)
@@ -1549,6 +1551,12 @@ func (t *lifecycleTask) run() {
 	}
 	_, deferredCleanup := result.Value.(daemonLifecycleResultDeferredCleanup)
 	deferredCleanup = deferredCleanup && result.Err == nil
+	// The outcome and the result share the failure unless the result was
+	// replaced. Mark only the outcome we report, leaving archive batches
+	// and unsaved store-stopped wakes to their requesters.
+	if outcomeFailed && kind != lifecycleKindArchiveStopped && !(storeStoppedWake && !savedWake) {
+		outcomeFailure.loggedReference = t.operationReference
+	}
 	if handedOff {
 		attrs := []any{"session_id", sessionID, "kind", kind.logLabel(), "reference", t.operationReference}
 		if outcomeFailed {
@@ -1569,7 +1577,7 @@ func (t *lifecycleTask) run() {
 			// raised before a lifecycle operation is started.
 			slog.Debug("lifecycle operation failed", "session_id", sessionID, "kind", kind.logLabel(), "reference", t.operationReference, "cancel_cause", cancelCause, "error", outcomeFailure.detail)
 		case cancelledForFailure || suspendCancelErr != nil:
-			slog.Error("lifecycle operation failed", "session_id", sessionID, "kind", kind.logLabel(), "reference", t.operationReference, "cancel_cause", cancelCause, "error", outcomeFailure.detail)
+			slog.Error("lifecycle operation failed", "session_id", sessionID, "kind", kind.logLabel(), "reference", t.operationReference, "cancel_cause", cancelCause, "error", outcomeFailure.logError())
 		case deadHostInterrupted && outcomeFailure.cancellationOnly:
 			slog.Debug("lifecycle operation cancelled", "session_id", sessionID, "kind", kind.logLabel(), "reference", t.operationReference, "cancel_cause", cancelCause, "error", outcomeFailure.detail)
 		case outcomeFailure.retryScheduled:
@@ -1592,7 +1600,7 @@ func (t *lifecycleTask) run() {
 		case storeStoppedWake:
 			slog.Debug("a session wake could not use the daemon's store; its requester retries or is told", "session_id", sessionID, "reference", t.operationReference, "error", outcomeFailure.detail)
 		default:
-			slog.Error("lifecycle operation failed", "session_id", sessionID, "kind", kind.logLabel(), "reference", t.operationReference, "cancel_cause", cancelCause, "error", outcomeFailure.detail)
+			slog.Error("lifecycle operation failed", "session_id", sessionID, "kind", kind.logLabel(), "reference", t.operationReference, "cancel_cause", cancelCause, "error", outcomeFailure.logError())
 		}
 	}
 	// A Move that yields to daemon exit reports "interrupted" with no error.

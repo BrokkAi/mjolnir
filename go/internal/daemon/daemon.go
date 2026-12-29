@@ -1012,11 +1012,11 @@ func (daemonLifecycleResultPark) isDaemonLifecycleResult()            {}
 
 // How one lifecycle operation ended when it failed.
 //
-// The result is broadcast to every waiter, which is why it cannot simply be
-// the `anyhow::Error`: that is not clonable. Keeping the refusal beside the
-// text is what lets a reason written for the caller survive the crossing; a
-// failure rebuilt from a string alone would arrive as an internal fault.
+// Waiters receive the public refusal and reason alongside the diagnostic.
+// Keep the original error private to logging so telemetry can classify it.
 type lifecycleFailure struct {
+	raw                        error
+	loggedReference            string
 	cancellationOnly           bool
 	retryScheduled             bool
 	replacementResumeHandedOff bool
@@ -1074,6 +1074,7 @@ func lifecycleFailureOf(errorArg error) lifecycleFailure {
 	}
 	_, wakeRefused := errors.AsType[controller.WakeRefusal](errorArg)
 	failure := lifecycleFailure{
+		raw:                        errorArg,
 		wakeRefused:                wakeRefused,
 		cause:                      core.FailureCause(errorArg),
 		detail:                     strings.Join(core.ErrorChain(errorArg), ": "),
@@ -1109,8 +1110,10 @@ func (l *lifecycleFailure) intoError() error {
 	if l.replacementResumeHandedOff {
 		return controller.ErrReplacementResumeHandedOff
 	}
-	copied := *l
-	var rebuilt error = (*rebuiltLifecycleFailure)(&copied)
+	var rebuilt error = &rebuiltLifecycleFailure{
+		detail: l.detail, cause: l.cause, refusal: l.refusal, reason: l.reason,
+		noPendingSuspension: l.noPendingSuspension, raw: l.raw, loggedReference: l.loggedReference,
+	}
 	if l.localStore {
 		rebuilt = &store.LocalFailure{Cause: rebuilt}
 	}
@@ -1121,9 +1124,41 @@ func (l *lifecycleFailure) intoError() error {
 // the text of every layer of the original error, the refusal and the reason
 // included, so they are carried as values errors.As finds, not as causes whose
 // text would be repeated after it (#3023).
-type rebuiltLifecycleFailure lifecycleFailure
+type rebuiltLifecycleFailure struct {
+	detail              string
+	cause               string
+	refusal             *core.Refusal
+	reason              *sessiontypes.LifecycleFailureReason
+	noPendingSuspension bool
+	raw                 error
+	loggedReference     string
+}
 
 func (e *rebuiltLifecycleFailure) Error() string { return e.detail }
+
+// Only the log attribute unwraps the original cause. Waiters already have
+// the whole chain in detail.
+type typedDetailError struct {
+	detail string
+	cause  error
+}
+
+func (e typedDetailError) Error() string { return e.detail }
+func (e typedDetailError) Unwrap() error { return e.cause }
+
+func (l *lifecycleFailure) logError() error {
+	if l.raw == nil {
+		return l
+	}
+	return typedDetailError{l.detail, l.raw}
+}
+
+func (e *rebuiltLifecycleFailure) logError() error {
+	if e.raw == nil {
+		return e
+	}
+	return typedDetailError{e.detail, e.raw}
+}
 
 func (e *rebuiltLifecycleFailure) FailureCause() string {
 	if e.cause == "" {

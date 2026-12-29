@@ -2308,12 +2308,13 @@ func (r *RuntimeState) waitCreateOutcome(ctx context.Context, sessionID string) 
 			if outcome.FailedLaunch {
 				code = core.CreateRecordKeptCode
 			}
+			cause := errors.New(outcome.Message)
 			if outcome.Final {
 				// The stored text is the refusal's, so a client offers no
 				// retry and says to follow it.
-				return createWaitFailed{value: core.RefusalPrecondition(outcome.Message).Final(), code: code}
+				cause = core.RefusalPrecondition(outcome.Message).Final()
 			}
-			return createWaitFailed{value: errors.New(outcome.Message), code: code}
+			return createWaitFailed{value: &lifecycleLoggedError{err: cause}, code: code}
 		case store.CreateEndUnfinished:
 		}
 		waitStarted := time.Now()

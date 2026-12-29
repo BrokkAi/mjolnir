@@ -218,7 +218,7 @@ func applyPhoneAction(ctx context.Context, controllerArg *controller.Controller,
 		})
 		select {
 		case outcome := <-outcomes:
-			if failed, isFailed := outcome.(createWaitFailed); isFailed {
+			if failed, isFailed := outcome.(createWaitFailed); isFailed && lifecycle.shutdown.Err() == nil {
 				return failed.value
 			}
 			return nil
@@ -293,7 +293,7 @@ func applyPhoneAction(ctx context.Context, controllerArg *controller.Controller,
 		if err != nil {
 			return err
 		}
-		return finishPhoneLifecycle(client.LifecycleCompletionMoveOutcome{Outcome: outcome})
+		return finishPhoneLifecycle(client.LifecycleCompletionMoveOutcome{Outcome: outcome}, "")
 	case server.ControllerActionOpen:
 		return nil
 	case server.ControllerActionCancelContainerUpgrade:
@@ -458,7 +458,15 @@ func phoneCommandID(supplied *string, prefix string) (string, error) {
 	return core.NewCommandID(prefix)
 }
 
-func finishPhoneLifecycle(reply client.LifecycleCompletion) error {
+type lifecycleLoggedError struct {
+	err       error
+	reference string
+}
+
+func (e *lifecycleLoggedError) Error() string { return e.err.Error() }
+func (e *lifecycleLoggedError) Unwrap() error { return e.err }
+
+func finishPhoneLifecycle(reply client.LifecycleCompletion, reference string) error {
 	switch reply := reply.(type) {
 	case client.LifecycleCompletionDone:
 		return nil
@@ -477,9 +485,9 @@ func finishPhoneLifecycle(reply client.LifecycleCompletion) error {
 				recovery = *outcome.Recovery
 			}
 			if outcome.Outcome == "cancelled" {
-				return core.OperationCancelled("Move cancelled: " + recovery)
+				return &lifecycleLoggedError{err: core.OperationCancelled("Move cancelled: " + recovery), reference: reference}
 			}
-			return errors.New("Move failed: " + recovery)
+			return &lifecycleLoggedError{err: errors.New("Move failed: " + recovery), reference: reference}
 		default:
 			return fmt.Errorf("Move returned an unknown outcome: %s", outcome.Outcome)
 		}

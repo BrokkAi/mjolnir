@@ -21,7 +21,6 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/server"
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
-	"github.com/BrokkAi/mjolnir/go/internal/sessiontypes"
 )
 
 const maxConcurrentBundleCreations int = 4
@@ -30,15 +29,16 @@ const maxConcurrentPreflights int = 4
 
 // How one phone action ended when it did not succeed.
 //
-// `detail` is the whole error chain and belongs in the daemon log. `refusal`
-// and `reason` are written for the caller at the failure boundary. They may
-// be published on the session; failures without either use generic guidance.
+// The session records the whole error chain in detail. A refusal gives
+// the caller specific guidance. The lifecycle may already have logged
+// the failure even when the stored result carries no reference.
 type phoneActionFailure struct {
-	unavailable *l10n.Message
-	cause       error
-	detail      string
-	refusal     *core.Refusal
-	reason      *sessiontypes.LifecycleFailureReason
+	unavailable       *l10n.Message
+	cause             error
+	detail            string
+	refusal           *core.Refusal
+	loggedByLifecycle bool
+	loggedReference   string
 }
 
 // Rust: `PhoneActionFailure::of`.
@@ -52,31 +52,27 @@ func phoneActionFailureOf(errorArg error) phoneActionFailure {
 	if refusal, ok := core.RefusalOf(errorArg); ok {
 		failure.refusal = &refusal
 	}
-	var reason sessiontypes.LifecycleFailureReason
-	if errors.As(errorArg, &reason) {
-		failure.reason = &reason
+	if rebuilt, ok := errors.AsType[*rebuiltLifecycleFailure](errorArg); ok && rebuilt.loggedReference != "" {
+		failure.loggedByLifecycle = true
+		failure.loggedReference = rebuilt.loggedReference
+	} else if logged, ok := errors.AsType[*lifecycleLoggedError](errorArg); ok {
+		failure.loggedByLifecycle = true
+		failure.loggedReference = logged.reference
+	} else if errors.Is(errorArg, controller.ErrReplacementResumeHandedOff) {
+		failure.loggedByLifecycle = true
 	}
 	return failure
 }
 
-func (p *phoneActionFailure) log(actionID uint64, sessionID *string, lifecycle *LifecycleControl) {
-	if p.unavailable != nil || !server.IsOperationalFailure(p.cause) {
+func (p *phoneActionFailure) log(actionID uint64, sessionID *string) {
+	if p.unavailable != nil || p.loggedByLifecycle || !server.IsOperationalFailure(p.cause) {
 		return
 	}
-	// Waiters receive a rebuilt lifecycle error, which keeps the outcome
-	// flags even when the original cause is no longer attached.
-	if failure, ok := errors.AsType[*rebuiltLifecycleFailure](p.cause); ok && (failure.cancellationOnly || failure.retryScheduled || failure.wakeBootPending) {
-		return
+	cause := p.cause
+	if rebuilt, ok := errors.AsType[*rebuiltLifecycleFailure](cause); ok {
+		cause = rebuilt.logError()
 	}
-	if errors.Is(p.cause, controller.ErrReplacementResumeHandedOff) || (p.reason != nil && *p.reason == sessiontypes.LifecycleFailureReasonSuspendPending) {
-		return
-	}
-	if lifecycle != nil {
-		if cancelled, forFailure, _ := lifecycle.cancelState(); !forFailure && (cancelled || lifecycle.StoppedForShutdown()) {
-			return
-		}
-	}
-	attributes := []any{"action_id", actionID, "reference", actionReference(actionID), "error", p.cause}
+	attributes := []any{"action_id", actionID, "reference", actionReference(actionID), "error", cause}
 	if sessionID != nil {
 		attributes = append(attributes, "session_id", *sessionID)
 	}
@@ -149,6 +145,9 @@ func (p *phoneActionFailure) outcome(reference string) server.ActionOutcome {
 	}
 	if p.refusal != nil {
 		return server.ActionOutcomeRefused{Refusal: *p.refusal}
+	}
+	if p.loggedReference != "" {
+		reference = p.loggedReference
 	}
 	return server.ActionOutcomeFailed{Reference: reference}
 }

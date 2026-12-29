@@ -1,13 +1,13 @@
 package daemon
 
 import (
-	"bytes"
 	"context"
 	"fmt"
 	"io/fs"
 	"log/slog"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 
@@ -35,7 +35,7 @@ func TestViewerFailureLogAtErrorThreshold(t *testing.T) {
 	}{
 		{"phoneActionFailure", func(err error) {
 			failure := phoneActionFailureOf(err)
-			failure.log(71, nil, nil)
+			failure.log(71, nil)
 		}},
 		{"bundleFailure", func(err error) { bundleFailure(err) }},
 		{"newPreflightFailure", func(err error) { newPreflightFailure(err, false, false) }},
@@ -52,14 +52,7 @@ func TestViewerFailureLogAtErrorThreshold(t *testing.T) {
 		}},
 	} {
 		t.Run(site.name, func(t *testing.T) {
-			var logs bytes.Buffer
-			var events []telemetry.Event
-			previous := slog.Default()
-			inner := slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelError})
-			slog.SetDefault(slog.New(telemetry.NewHandler(inner, func(e telemetry.Event) {
-				events = append(events, e)
-			}, core.BuildIdentity{}, "daemon")))
-			t.Cleanup(func() { slog.SetDefault(previous) })
+			logs, captured := captureFailureEvents(t)
 
 			for _, expected := range []error{
 				context.Canceled, core.ErrOperationCancelled, stopped, async.ErrAborted,
@@ -68,11 +61,13 @@ func TestViewerFailureLogAtErrorThreshold(t *testing.T) {
 				server.ApiFailureBadRequest("invalid"), server.ApiFailureHandoff(),
 			} {
 				site.run(fmt.Errorf("expected: %w", expected))
-				if logs.Len() != 0 || len(events) != 0 {
+				events := captured()
+				if logs.String() != "" || len(events) != 0 {
 					t.Fatalf("%v reached the error log or telemetry: %s %+v", expected, logs.String(), events)
 				}
 			}
 			site.run(fmt.Errorf("open private checkout: %w", fs.ErrPermission))
+			events := captured()
 			if strings.Count(logs.String(), "open private checkout") != 1 || len(events) != 1 {
 				t.Fatalf("want one cause at ERROR and one telemetry event, got log %q and %d events", logs.String(), len(events))
 			}
@@ -82,4 +77,21 @@ func TestViewerFailureLogAtErrorThreshold(t *testing.T) {
 			}
 		})
 	}
+}
+
+func captureFailureEvents(t *testing.T) (*lifecycleLogBuffer, func() []telemetry.Event) {
+	t.Helper()
+	var logs lifecycleLogBuffer
+	var mu sync.Mutex
+	var events []telemetry.Event
+	previous := slog.Default()
+	inner := slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelError})
+	slog.SetDefault(slog.New(telemetry.NewHandler(inner, func(e telemetry.Event) {
+		mu.Lock()
+		events = append(events, e)
+		mu.Unlock()
+	}, core.BuildIdentity{}, "daemon")))
+	t.Cleanup(func() { slog.SetDefault(previous) })
+
+	return &logs, func() []telemetry.Event { mu.Lock(); defer mu.Unlock(); return slices.Clone(events) }
 }

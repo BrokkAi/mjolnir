@@ -3,8 +3,10 @@ package daemon
 import (
 	"context"
 	"errors"
+	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -220,7 +222,7 @@ func TestPhoneActionFailureLogReference(t *testing.T) {
 	session := "published-session"
 	failure := phoneActionFailureOf(errors.New("connection lost"))
 	outcome := failure.outcome(actionReference(71)).(server.ActionOutcomeFailed)
-	failure.log(71, &session, nil)
+	failure.log(71, &session)
 	got := logs.String()
 	if strings.Count(got, "phone action failed") != 1 {
 		t.Fatalf("expected one failure log, got %q", got)
@@ -235,28 +237,40 @@ func TestPhoneActionFailureLogReference(t *testing.T) {
 func TestPhoneActionCancellationDoesNotLogFailure(t *testing.T) {
 	logs := captureLifecycleLogs(t)
 	recovery := "Resume"
-	err := finishPhoneLifecycle(client.LifecycleCompletionMoveOutcome{Outcome: core.MoveOutcome{Outcome: "cancelled", Recovery: &recovery}})
+	err := finishPhoneLifecycle(client.LifecycleCompletionMoveOutcome{Outcome: core.MoveOutcome{Outcome: "cancelled", Recovery: &recovery}}, "move-reference")
 	if !errors.Is(err, core.ErrOperationCancelled) || err.Error() != "Move cancelled: Resume" {
 		t.Fatalf("Move cancellation = %v", err)
 	}
 	move := phoneActionFailureOf(err)
-	move.log(1, nil, nil)
+	move.log(1, nil)
 	for _, cause := range []error{context.Canceled, core.RetryScheduled(errors.New("retrying"))} {
 		failed := lifecycleFailureOf(cause)
+		failed.loggedReference = "lifecycle-reference"
 		phone := phoneActionFailureOf(failed.intoError())
-		phone.log(1, nil, nil)
+		phone.log(1, nil)
 	}
-	rebuilt := phoneActionFailureOf(errors.New("work stopped"))
-	person, shutdown := NewLifecycleControl(), NewLifecycleControl()
-	person.RequestCancel("close")
-	shutdown.cancelForShutdown()
-	rebuilt.log(2, nil, &person)
-	rebuilt.log(3, nil, &shutdown)
-	committed := NewLifecycleControl()
-	committed.GrantCommit()
-	committed.interrupt()
-	rebuilt.log(4, nil, &committed)
 	if strings.Contains(logs.String(), "phone action failed") {
 		t.Fatalf("logged cancellation: %s", logs)
+	}
+}
+
+func TestPhoneActionLogsPermissionFailureDespiteCancellationOrRebuild(t *testing.T) {
+	logs, captured := captureFailureEvents(t)
+	cancelled := phoneActionFailureOf(context.Canceled)
+	cancelled.log(70, nil)
+	if logs.String() != "" || len(captured()) != 0 {
+		t.Fatalf("pure cancellation logged: %s %+v", logs, captured())
+	}
+	rebuilt := lifecycleFailureOf(fs.ErrPermission)
+	for name, cause := range map[string]error{"mixed": errors.Join(context.Canceled, fs.ErrPermission), "unlogged rebuilt": rebuilt.intoError()} {
+		t.Run(name, func(t *testing.T) {
+			logs, captured := captureFailureEvents(t)
+			failure := phoneActionFailureOf(cause)
+			failure.log(71, nil)
+			events := captured()
+			if strings.Count(logs.String(), "level=ERROR") != 1 || !strings.Contains(logs.String(), "reference="+actionReference(71)) || len(events) != 1 || !slices.Contains(events[0].Contexts.Mj.ErrorClasses, "permission") {
+				t.Fatalf("want one phone ERROR and permission event: %s %+v", logs, events)
+			}
+		})
 	}
 }
