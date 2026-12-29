@@ -356,10 +356,32 @@ func (c *Controller) restartWorkerAfterCheckoutRecovery(ctx context.Context, ses
 		if repaired {
 			return result, nil
 		}
-		if err := sleepWithContext(ctx, time.Second); err != nil {
+		if err := waitForCheckoutSwap(ctx, executor, func(waitCtx context.Context) error {
+			return sleepWithContext(waitCtx, time.Second)
+		}); err != nil {
 			return core.MaterializedSession{}, err
 		}
 	}
+}
+
+// waitForCheckoutSwap runs a wait of the checkout repair under the lifecycle's
+// own cancellation. A person's Cancel sets the executor's flag, not ctx, so the
+// wait would otherwise outlast it and the repair could reserve the worker once
+// a drain lapsed. The flag is read again after the wait for a Cancel that
+// landed between two polls of the cancellation context.
+func waitForCheckoutSwap(ctx context.Context, executor core.CommandExecutor, wait func(context.Context) error) (err error) {
+	if executor.CancellationRequested() {
+		return core.OperationCancelled("operation cancelled")
+	}
+	waitCtx, finish := core.CommandExecutorCancellationContext(ctx, executor, "resume checkout worker swap")
+	defer finish(&err)
+	if err := wait(waitCtx); err != nil {
+		return err
+	}
+	if executor.CancellationRequested() {
+		return core.OperationCancelled("operation cancelled")
+	}
+	return nil
 }
 
 // One pass of the loop in `restart_worker_after_checkout_recovery`: connect,
@@ -384,8 +406,15 @@ func (c *Controller) restartParentAfterCheckoutRecoveryAttempt(ctx context.Conte
 	// A drain that lapses without a handoff is not a reason to abandon the
 	// repair: wait for it to lapse or for the gate to close. Holding nothing
 	// while waiting lets the handoff close.
-	swap, err := core.UpgradeGate().EnterAfterDrainingContext(ctx, "resume checkout worker swap")
-	if err != nil {
+	var swap *core.UpgradeWork
+	if err := waitForCheckoutSwap(ctx, executor, func(waitCtx context.Context) error {
+		var err error
+		swap, err = core.UpgradeGate().EnterAfterDrainingContext(waitCtx, "resume checkout worker swap")
+		return err
+	}); err != nil {
+		if swap != nil {
+			swap.Release()
+		}
 		return false, core.MaterializedSession{}, err
 	}
 	defer swap.Release()

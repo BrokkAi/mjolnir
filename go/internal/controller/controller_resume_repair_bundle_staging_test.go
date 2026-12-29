@@ -397,6 +397,28 @@ func exerciseBundleCheckout(t *testing.T, at, boot string, replacement bool) {
 					t.Fatalf("premature publication: %+v", stored)
 				}
 
+				if at == "ready" {
+					// A fresh Resume that names another profile is refused before
+					// it is accepted, though a ready receipt waits; the replay
+					// below, which takes its placement from the record, is not.
+					requireNoError(t, store.DeleteSessionResumeIntent(sessionID, stored.OperationID))
+					fresh := store.SessionResumeOptions{Durable: &store.SessionResumeDurable{OperationID: "fresh-operation", Origin: store.SessionResumeOriginOrdinary}}
+					accepted := false
+					err := store.WorkerTestScopeAsync(t.Context(), sessionID, func(ctx context.Context) error {
+						_, err := controller.ResumeSessionWithConfirmedLoss(ctx, sessionID, "another-profile", "ssh-bare", fresh, nil, nil, executor, func() { accepted = true }, nil, LifecycleWorker{}, nil)
+						return err
+					})
+					if err == nil || !strings.Contains(err.Error(), "Resume repairs the existing environment") {
+						t.Fatalf("a fresh Resume with another profile ended with %v", err)
+					}
+					row, loadErr := store.LoadSessionResumeIntent(sessionID)
+					requireNoError(t, loadErr)
+					if accepted || row != nil {
+						t.Fatalf("the refused Resume was accepted (%v) or left an intent: %+v", accepted, row)
+					}
+					requireNoError(t, store.AcceptSessionResumeIntent(*stored, nil))
+				}
+
 				options := store.SessionResumeOptions{Durable: &store.SessionResumeDurable{OperationID: repair.durable.intent.OperationID, Origin: repair.durable.intent.Origin}}
 				err = store.WorkerTestScopeAsync(t.Context(), sessionID, func(ctx context.Context) error {
 					_, err := controller.ResumeSessionWithConfirmedLoss(ctx, sessionID, "", "", options, nil, nil, executor, func() {}, nil, LifecycleWorker{}, nil)

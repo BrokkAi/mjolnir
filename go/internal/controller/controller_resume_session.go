@@ -387,6 +387,20 @@ func (c *Controller) resumeSessionWithOriginUnderPermit(ctx context.Context, ses
 			return none, err
 		}
 		if ready != nil {
+			if !durable.replaying() {
+				// A fresh request faces the checks an ordinary in-place repair
+				// does before it accepts; a replay's placement comes from the
+				// session record.
+				if err := validateResumeSourceState(&previous, moveOperation, false); err != nil {
+					return none, err
+				}
+				if err := refuseRunningResume(&previous); err != nil {
+					return none, err
+				}
+				if err := resumeRepairRefusal(&previous, profileID, targetID); err != nil {
+					return none, err
+				}
+			}
 			if err := acceptRepair(); err != nil {
 				return none, err
 			}
@@ -461,8 +475,10 @@ func (c *Controller) resumeSessionWithOriginUnderPermit(ctx context.Context, ses
 
 	if condition != nil {
 		_, retainedContainerMissing := condition.(resumeEnvironmentRetainedContainerMissing)
-		if previous.State == core.SessionStateRunning && !retainedContainerMissing && !durable.replaying() {
-			return none, fmt.Errorf("session %s is not stopped, lost, or retryable", sessionID)
+		if !retainedContainerMissing && !durable.replaying() {
+			if err := refuseRunningResume(&previous); err != nil {
+				return none, err
+			}
 		}
 		if observation.repairsInPlace() {
 			if err := resumeRepairRefusal(&previous, profileID, targetID); err != nil {
@@ -2066,6 +2082,14 @@ func (c *Controller) RollbackFailedResume(ctx context.Context, sessionID string,
 
 // A parked source may be restored only by the Move that retained its
 // environment and captured it. Ordinary Resume cannot unpark it here.
+// refuseRunningResume refuses a fresh Resume of a session that is running.
+func refuseRunningResume(previous *core.SessionRecord) error {
+	if previous.State == core.SessionStateRunning {
+		return fmt.Errorf("session %s is not stopped, lost, or retryable", previous.ID)
+	}
+	return nil
+}
+
 func validateResumeSourceState(previous *core.SessionRecord, move *core.MoveOperation, hasPinnedGeneration bool) error {
 	transferring := move != nil
 	parkedMove := transferring && move.HoldsSourceEnvironment() && previous.Target != nil &&

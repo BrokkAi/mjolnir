@@ -45,6 +45,17 @@ func TestCheckoutRestartResumesAfterALapsedDrain(t *testing.T) { exerciseCheckou
 func TestCheckoutRestartCancelledDuringDrain(t *testing.T)     { exerciseCheckoutDrain(t, "cancel") }
 func TestCheckoutRestartInterruptedDuringDrain(t *testing.T)   { exerciseCheckoutDrain(t, "close") }
 
+// A person's Cancel sets the executor's flag, not the context the repair runs
+// under. It must release the wait for a drain, and a drain that lapses with
+// the Cancel must not let the repair reserve the worker.
+func TestCheckoutRestartUserCancelDuringDrain(t *testing.T) { exerciseCheckoutDrain(t, "user-cancel") }
+func TestCheckoutRestartUserCancelAsDrainLapses(t *testing.T) {
+	exerciseCheckoutDrain(t, "user-cancel-lapse")
+}
+
+// A daemon shutdown during the wait leaves the intent for the next daemon.
+func TestCheckoutRestartShutdownDuringDrain(t *testing.T) { exerciseCheckoutDrain(t, "shutdown") }
+
 func exerciseCheckoutDrain(t *testing.T, end string) {
 	// Closing the process gate is permanent; run alone with a private store.
 	if !stagedIsolated(t) {
@@ -59,7 +70,7 @@ func exerciseCheckoutDrain(t *testing.T, end string) {
 	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
 	defer cancel()
 	var repair resumeRepair
-	if end == "close" {
+	if end == "close" || end == "shutdown" {
 		env, err := store.SessionEnvironment(id)
 		requireNoError(t, err)
 		intent := store.SessionResumeIntent{SessionID: id, OperationID: "swap-handoff", Phase: store.SessionResumePhaseCheckoutPublished, BindingEnvironmentID: env.ID, Origin: store.SessionResumeOriginOrdinary, CheckoutSwapBootID: ctlStr("old-boot")}
@@ -83,17 +94,35 @@ func exerciseCheckoutDrain(t *testing.T, end string) {
 	default:
 	}
 	if end != "expire" {
-		if end == "cancel" {
+		switch end {
+		case "cancel":
 			cancel()
-		} else if !gate.TryClose() {
-			t.Fatal("gate still busy")
+		case "user-cancel":
+			executor.Cancelled.Store(true)
+		case "user-cancel-lapse":
+			executor.Cancelled.Store(true)
+			gate.ExpireDrainForTest()
+		case "shutdown":
+			executor.Shutdown.Store(true)
+			executor.Cancelled.Store(true)
+		default:
+			if !gate.TryClose() {
+				t.Fatal("gate still busy")
+			}
 		}
 		select {
 		case err := <-result:
-			if end == "cancel" && !errors.Is(err, context.Canceled) || end == "close" && !repairInterrupted(executor, err) {
+			if end == "cancel" && !errors.Is(err, context.Canceled) || end == "close" && !repairInterrupted(executor, err) ||
+				strings.HasPrefix(end, "user-cancel") && !errors.Is(err, core.ErrOperationCancelled) ||
+				end == "shutdown" && !repairInterrupted(executor, err) {
 				t.Fatalf("%s: %v", end, err)
 			}
-			if end == "close" {
+			if strings.HasPrefix(end, "user-cancel") {
+				if executor.swapped.Load() || slices.Contains(core.UpgradeActiveLabels(), checkoutSwapLabel) {
+					t.Fatalf("%s: the cancelled repair held the worker swap", end)
+				}
+			}
+			if end == "close" || end == "shutdown" {
 				row, err := store.LoadSessionResumeIntent(id)
 				requireNoError(t, err)
 				if row == nil || row.OperationID != repair.durable.intent.OperationID || row.CheckoutSwapBootID == nil {
