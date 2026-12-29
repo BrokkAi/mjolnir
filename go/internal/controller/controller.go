@@ -285,7 +285,7 @@ func PersistProjectSources(sources []string, discovered bool) (QuickBundleCreati
 		if err != nil {
 			return QuickBundleCreation{}, err
 		}
-		created, err := p.Persist()
+		created, err := p.Persist(nil)
 		if !errors.Is(err, ErrProjectNameTaken) {
 			return created, err
 		}
@@ -308,7 +308,7 @@ var ErrProjectNameTaken = errors.New("proposed project name was taken")
 
 // Persist rechecks the prepared edit against the latest config and returns
 // the exact config saved, including unrelated changes made during discovery.
-func (p *LaunchProject) Persist() (QuickBundleCreation, error) {
+func (p *LaunchProject) Persist(creation *core.UpgradeWork) (QuickBundleCreation, error) {
 	config, _, err := core.ConfigUpdate(func(config *core.Config) (struct{}, error) {
 		if _, err := p.Apply(config); err != nil {
 			_, known := p.original.Bundles[p.sourceID]
@@ -319,7 +319,7 @@ func (p *LaunchProject) Persist() (QuickBundleCreation, error) {
 			}
 			return struct{}{}, err
 		}
-		return store.WriteCatalogProjects(func(tx *store.Transaction) (struct{}, error) {
+		return store.WriteCatalogProjects(creation, func(tx *store.Transaction) (struct{}, error) {
 			return struct{}{}, p.storeProjects(tx, nil)
 		})
 	})

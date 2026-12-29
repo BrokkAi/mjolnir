@@ -9,8 +9,10 @@ import (
 	"slices"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
@@ -140,6 +142,78 @@ func drainDuringGit(t *testing.T, root string, run func() error) error {
 	})
 }
 
+func assertPreflightHandoff(t *testing.T, err error) {
+	t.Helper()
+	if !isUpgradeHandoffRefusal(err) || err.Error() != core.UpgradeHandoffWaitingRefusal().Error() {
+		t.Fatalf("PreflightNew outer error = %v, want upgrade handoff waiting refusal", err)
+	}
+}
+
+func TestQueuedPreflightNewInterruptedByDrain(t *testing.T) {
+	// Keep the process gate's replacement notification channels inside
+	// this test's subprocess. They belong to the synctest bubble.
+	if !inIsolatedParkedTest(t) {
+		return
+	}
+	synctest.Test(t, func(t *testing.T) {
+		gate := core.UpgradeGate()
+		gate.ExpireDrainForTest() // create the notification channel inside the bubble
+		defer gate.ExpireDrainForTest()
+		backend := &ApiBackend{exports: listingExports{}, preflightSlots: async.NewSemaphore(0)}
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		done := make(chan error, 1)
+		go func() {
+			_, err := backend.PreflightNew(ctx, client.NewSessionPreflightRequest{}, false, nil, context.Background())
+			done <- err
+		}()
+		synctest.Wait()
+		select {
+		case err := <-done:
+			t.Fatalf("preflight returned before drain with no slot available: %v", err)
+		default:
+		}
+		gate.BeginDraining()
+		synctest.Wait()
+		select {
+		case err := <-done:
+			assertPreflightHandoff(t, err)
+		default:
+			t.Fatal("drain did not interrupt the queued preflight")
+		}
+	})
+}
+
+func TestInFlightPreflightNewInterruptedByDrain(t *testing.T) {
+	if !inIsolatedParkedTest(t) {
+		return
+	}
+	project, err := core.Canonicalize(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	config := core.DefaultConfig()
+	config.Profiles["codex"] = core.NewHarnessProfile(core.HarnessKindCodex, t.TempDir())
+	config.Targets["podman"] = core.TargetTemplateLocalPodman{}
+	var exports listingExports
+	exports.projection.Metadata.Config = core.NewSharedSnapshot(config)
+	backend := &ApiBackend{exports: exports, preflightSlots: async.NewSemaphore(1)}
+	request := client.NewSessionPreflightRequest{TargetID: "podman", ProjectDirectory: &project}
+	err = drainDuringGit(t, project, func() error {
+		_, err := backend.PreflightNew(t.Context(), request, false, nil, t.Context())
+		// Wait for the blocking task to reap Git before restoring PATH.
+		ctx, cancel := context.WithTimeout(t.Context(), daemonTestWait)
+		defer cancel()
+		slot, waitErr := backend.preflightSlots.Acquire(ctx)
+		if waitErr != nil {
+			return waitErr
+		}
+		slot.Release()
+		return err
+	})
+	assertPreflightHandoff(t, err)
+}
+
 func TestDirectoryLaunchHandoffInterruptsGit(t *testing.T) {
 	if !inIsolatedParkedTest(t) {
 		return
@@ -254,7 +328,7 @@ func TestCreateBundleFromSourcesBlockedInGitLetsConfigChangeFinishAndStopsOnHand
 	var afterSave string
 	err = interruptBlockedGit(t, checkout, func() error {
 		var err error
-		created, err = state.CreateBundleFromSources(t.Context(), []string{checkout}, false)
+		created, err = state.CreateBundleFromSources(t.Context(), []string{checkout}, false, nil)
 		return err
 	}, func() {
 		saved := make(chan error, 1)

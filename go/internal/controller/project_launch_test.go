@@ -263,7 +263,7 @@ func TestLaunchProjectCanonicalCollision(t *testing.T) {
 	if winner != "widget-2" {
 		t.Fatalf("bare launch allocated %q", winner)
 	}
-	_, err = store.WriteCatalogProjects(func(tx *store.Transaction) (struct{}, error) {
+	_, err = store.WriteCatalogProjects(nil, func(tx *store.Transaction) (struct{}, error) {
 		return struct{}{}, p.storeProjects(tx, nil)
 	})
 	if _, ok := core.RefusalOf(err); !ok {
@@ -401,9 +401,9 @@ func TestPersistProjectNameConflict(t *testing.T) {
 	first := prepare([]string{"https://github.com/one/widget.git"})
 	sources := []string{"https://github.com/two/widget.git"}
 	second := prepare(sources)
-	_, err := first.Persist()
+	_, err := first.Persist(nil)
 	requireNoError(t, err)
-	if _, err := second.Persist(); !errors.Is(err, ErrProjectNameTaken) {
+	if _, err := second.Persist(nil); !errors.Is(err, ErrProjectNameTaken) {
 		t.Fatalf("expected name conflict, got %v", err)
 	}
 	_, _, found, err := store.CatalogProjectByKey(second.projectKey)
@@ -435,7 +435,7 @@ func TestPersistProjectNameConflict(t *testing.T) {
 	existing := prepare(sources)
 	delete(config.Bundles, existing.BundleID)
 	saveBundles(t, config.Bundles)
-	if _, err := existing.Persist(); err == nil || errors.Is(err, ErrProjectNameTaken) {
+	if _, err := existing.Persist(nil); err == nil || errors.Is(err, ErrProjectNameTaken) {
 		t.Fatalf("expected a non-retryable removal error, got %v", err)
 	}
 }

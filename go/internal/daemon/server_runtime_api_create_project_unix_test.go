@@ -7,6 +7,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 	"testing"
@@ -15,6 +16,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/l10n"
+	"github.com/BrokkAi/mjolnir/go/internal/store"
 	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
@@ -29,8 +31,77 @@ func (failingSaveExports) RuntimeProjection() (wiretypes.RuntimeProjection, bool
 	return wiretypes.RuntimeProjection{}, true, nil
 }
 
-func (e failingSaveExports) CreateBundleFromSources(context.Context, []string, bool) (controller.QuickBundleCreation, error) {
+func (e failingSaveExports) CreateBundleFromSources(context.Context, []string, bool, *core.UpgradeWork) (controller.QuickBundleCreation, error) {
 	return controller.QuickBundleCreation{}, e.err
+}
+
+func installProjectCreationGH(t *testing.T) {
+	t.Helper()
+	programs := t.TempDir()
+	gh := "#!/bin/sh\n[ \"$1 $2\" = \"repo create\" ] || exit 2\necho \"https://github.com/me/$3\"\n"
+	if err := os.WriteFile(filepath.Join(programs, "gh"), []byte(gh), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", programs+string(os.PathListSeparator)+os.Getenv("PATH"))
+}
+
+type drainBeforeProjectSaveExports struct {
+	delegationExports
+	t *testing.T
+}
+
+func (e drainBeforeProjectSaveExports) CreateBundleFromSources(ctx context.Context, sources []string, discovered bool, creation *core.UpgradeWork) (controller.QuickBundleCreation, error) {
+	// gh has returned the repository URL, but the catalog hasn't inspected it yet.
+	core.UpgradeGate().BeginDraining()
+	saved, err := e.delegationExports.CreateBundleFromSources(ctx, sources, discovered, creation)
+	if labels := core.UpgradeActiveLabels(); !slices.Contains(labels, "project creation") {
+		e.t.Errorf("project creation released before publication finished: %v", labels)
+	}
+	return saved, err
+}
+
+func TestCreatedRepositoryIsSavedWhenUpgradeDrainsAfterCreation(t *testing.T) {
+	if !resumeInIsolatedLiveParentTest(t) {
+		return
+	}
+	installIsolatedWriter(t)
+	installProjectCreationGH(t)
+	state := testRuntimeStateLoadingTheStore(t)
+	backend := NewApiBackend(state.sessionManager.Client(), noSessionStates, drainBeforeProjectSaveExports{delegationExports{state}, t})
+	defer core.UpgradeGate().ExpireDrainForTest()
+	admission, err := core.UpgradeActivity("project creation")
+	if err != nil {
+		t.Fatal(err)
+	}
+	result, err := backend.CreateProject(t.Context(), core.CreateProjectRequest{Repository: "fresh"}, admission)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.Failed {
+		t.Fatal(result.Err.Message())
+	}
+	if !core.UpgradeIsDraining() || result.Value.Repository != "me/fresh" || result.Value.Project == nil {
+		t.Fatalf("draining = %v, created = %#v", core.UpgradeIsDraining(), result.Value)
+	}
+	config, err := core.ConfigLoad()
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := result.Value.Project.BundleID
+	repos := config.Bundles[id].Repositories
+	if len(repos) != 1 || repos[0].Github == nil || *repos[0].Github != "https://github.com/me/fresh" {
+		t.Fatalf("saved project %q = %#v", id, repos)
+	}
+	if labels := core.UpgradeActiveLabels(); len(labels) != 0 {
+		t.Fatalf("admission leaked after project creation: %v", labels)
+	}
+	canonical, snapshot, hidden, found, err := store.CatalogProject(id)
+	if err != nil || !found || hidden || canonical != id {
+		t.Fatalf("catalog entry for %q = %q, hidden=%v, found=%v, err=%v", id, canonical, hidden, found, err)
+	}
+	if _, err := store.StoreCatalogProject(id, &snapshot, true); !isUpgradeHandoffRefusal(err) {
+		t.Fatalf("background catalog save during drain = %v, want handoff refusal", err)
+	}
 }
 
 // When the repository is on GitHub but the project save fails, the refusal
@@ -39,12 +110,7 @@ func (e failingSaveExports) CreateBundleFromSources(context.Context, []string, b
 // WARN line. A save the daemon refused keeps that refusal's text, in the
 // reader's language when it has one, and logs no WARN.
 func TestCreatedRepositoryWhoseSaveFailsIsRefusedWithoutTheSaveError(t *testing.T) {
-	programs := t.TempDir()
-	gh := "#!/bin/sh\n[ \"$1 $2\" = \"repo create\" ] || exit 2\necho \"https://github.com/me/$3\"\n"
-	if err := os.WriteFile(filepath.Join(programs, "gh"), []byte(gh), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("PATH", programs+string(os.PathListSeparator)+os.Getenv("PATH"))
+	installProjectCreationGH(t)
 	secret := "/secret/host/path/config.toml"
 	cases := []struct {
 		name   string
