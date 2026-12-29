@@ -2,6 +2,7 @@ package worker
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -354,11 +355,14 @@ func TestWindowsToolCacheNxGrantWithoutGeneralCache(t *testing.T) {
 
 func TestWindowsToolCacheGradleUnreadableInitEntry(t *testing.T) {
 	testGradleStagingFailure(t, func(t *testing.T, dir string) {
-		path, err := windows.UTF16PtrFromString(filepath.Join(dir, "README.txt"))
+		path := filepath.Join(dir, "README.txt")
+		toolCacheMust(t, os.WriteFile(path, []byte("notes"), 0o600))
+		// Keep the entry visible to directory scans but deny reads of its contents.
+		lock, err := core.AcquireFileLockBlocking(path)
 		toolCacheMust(t, err)
-		// Deny other readers until the fixture closes, even as administrator.
-		file, err := windows.CreateFile(path, windows.GENERIC_READ, 0, nil, windows.CREATE_NEW, windows.FILE_ATTRIBUTE_NORMAL, 0)
-		toolCacheMust(t, err)
-		t.Cleanup(func() { toolCacheMust(t, windows.CloseHandle(file)) })
+		t.Cleanup(func() { toolCacheMust(t, lock.Release()) })
+		if _, err := os.ReadFile(path); !errors.Is(err, windows.ERROR_LOCK_VIOLATION) {
+			t.Fatalf("reading locked Gradle fixture: got %v, want ERROR_LOCK_VIOLATION", err)
+		}
 	})
 }
