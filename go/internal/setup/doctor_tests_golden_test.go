@@ -21,7 +21,16 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
 )
 
+func nitroReport(pool uint64, firecracker string) string {
+	free := uint64(0)
+	if pool > 4098 {
+		free = pool - 4098
+	}
+	return fmt.Sprintf(`{"engine_version":"2.70.0","state_format":1,"firecracker_version":%q,"crane_path":"/usr/local/bin/crane","crane_version":"v0.20.3","architecture":"x86_64","kernel_version":"6.18.56-126.188.amzn2023","memory_pool_total_mib":%d,"memory_pool_free_mib":%d,"slots_in_use":1,"slots_total":80,"cpus":16}`, firecracker, pool, free)
+}
+
 func TestGoldenDoctorReportsExternalAWSSSHDockerAndPodmanObservations(t *testing.T) {
+	t.Setenv("MJ_INSTANCE", "")
 	ssh := core.SshTarget{Destination: "dev@docker.example.test", SSHArgs: []string{}}
 	docker := newFakeExecutor(
 		respond(output("")),
@@ -53,13 +62,6 @@ func TestGoldenDoctorReportsExternalAWSSSHDockerAndPodmanObservations(t *testing
 	// A Nitro host reports the memory pool reserved for sandboxes; a host with
 	// no pool is told how to get one.
 	nitroSSH := core.SshTarget{Destination: "ec2-user@nitro.example.test", SSHArgs: []string{}}
-	nitroReport := func(pool uint64) string {
-		free := uint64(0)
-		if pool > 4098 {
-			free = pool - 4098
-		}
-		return fmt.Sprintf(`{"engine_version":"2.70.0","state_format":1,"firecracker_version":"1.18.0","crane_path":"/usr/local/bin/crane","crane_version":"v0.20.3","architecture":"x86_64","kernel_version":"6.18.56-126.188.amzn2023","memory_pool_total_mib":%d,"memory_pool_free_mib":%d,"slots_in_use":1,"slots_total":80,"cpus":16}`, pool, free)
-	}
 	nitroConfig := core.DefaultConfig()
 	base := "ghcr.io/example/dev:1.2.3"
 	present := "ghcr.io/example/present:1"
@@ -79,7 +81,7 @@ func TestGoldenDoctorReportsExternalAWSSSHDockerAndPodmanObservations(t *testing
 	}
 	nitro := newFakeExecutor(
 		respond(output("")),
-		respond(output(nitroReport(49152))),
+		respond(output(nitroReport(49152, "1.18.0"))),
 		respond(output("sha256:0123456789abcdef\n")),
 		respond(output("sha256:9876543210fedcba\n")),
 		respond(failed("ghcr.io/example/missing:1: image not known")),
@@ -113,7 +115,7 @@ func TestGoldenDoctorReportsExternalAWSSSHDockerAndPodmanObservations(t *testing
 			t.Fatal(remote)
 		}
 	}
-	noPool := newFakeExecutor(respond(output("")), respond(output(nitroReport(0))))
+	noPool := newFakeExecutor(respond(output("")), respond(output(nitroReport(0, "1.18.0"))))
 	nitroMissingEngine := newFakeExecutor(
 		respond(output("")),
 		respond(failed("sh: 1: exec: /home/ec2-user/.local/share/hel/microvm/hel: not found")),
