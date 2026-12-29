@@ -226,20 +226,36 @@ func (f *controlStagingFixture) check(published int, allowed ...string) {
 	}
 }
 
+func (f *controlStagingFixture) reserveReview() *core.RecoveryReservation {
+	f.t.Helper()
+	review, err := f.gate.ReserveWhenIdle(f.t.Context(), core.LeasedRelaySession, nil)
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	f.t.Cleanup(review.Release)
+	return review
+}
+
+func (f *controlStagingFixture) checkControlOnly() {
+	f.t.Helper()
+	f.check(1, "hel", "hel-control")
+	if stale, err := os.ReadFile(filepath.Join(f.root, "hel")); err != nil || string(stale) != controlStagingStale {
+		f.t.Fatalf("liveness replaced the running worker: %q, %v", stale, err)
+	}
+	if !f.hasControl() {
+		f.t.Fatal("the control worker that answered is not staged")
+	}
+	mustNotExist(f.t, f.restarted, "liveness restarted the worker")
+}
+
 func TestRelayRecoveryStagesTheControlWorkerOutsideTheSessionPermit(t *testing.T) {
 	if !ownedRecoveryChild(t) {
 		return
 	}
 	f := newControlStagingFixture(t, "alive")
+	f.reserveReview()
 	f.expect(false, WorkerRecoveryOutcomeKindAlive)
-	f.check(1, "hel", "hel-control")
-	if stale, err := os.ReadFile(filepath.Join(f.root, "hel")); err != nil || string(stale) != controlStagingStale {
-		t.Fatalf("liveness replaced the running worker: %q, %v", stale, err)
-	}
-	if !f.hasControl() {
-		t.Fatal("the control worker that answered is not staged")
-	}
-	mustNotExist(t, f.restarted, "recovery restarted a worker that answered")
+	f.checkControlOnly()
 }
 
 func TestRelayRecoveryRestartsADeadWorkerAfterTheControlWorkerAnswersDead(t *testing.T) {
@@ -247,6 +263,15 @@ func TestRelayRecoveryRestartsADeadWorkerAfterTheControlWorkerAnswersDead(t *tes
 		return
 	}
 	f := newControlStagingFixture(t, "dead")
+	review := f.reserveReview()
+	outcome, err := f.run(false)
+	if err != nil || outcome.Kind != WorkerRecoveryOutcomeKindAdmissionRefused || outcome.AdmissionRefused == nil ||
+		outcome.AdmissionRefused.kind != core.BackgroundWorkWorkerPreparation {
+		t.Fatalf("expected review to defer restart preparation, got %+v, %v", outcome, err)
+	}
+	f.checkControlOnly()
+	review.Release()
+
 	f.expect(false, WorkerRecoveryOutcomeKindRestartedDead)
 	f.check(1, "hel")
 	mustExist(t, f.restarted, "a dead worker is restarted")

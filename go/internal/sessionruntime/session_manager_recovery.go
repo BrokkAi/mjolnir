@@ -353,8 +353,12 @@ func recoverWithPark(ctx context.Context, gate *core.RecoveryGate, plan sessiont
 			}
 			var attempt *core.RecoveryAttempt
 			if sessionID != nil {
+				kind := core.BackgroundWorkWorkerPreparation
+				if probe != nil {
+					kind = core.BackgroundWorkRelayPreparation
+				}
 				var wait *recoveryWait
-				attempt, wait = tryRecovery(gate, *sessionID, core.BackgroundWorkWorkerPreparation)
+				attempt, wait = tryRecovery(gate, *sessionID, kind)
 				if wait != nil {
 					return WorkerRecoveryOutcome{Kind: WorkerRecoveryOutcomeKindAdmissionRefused, AdmissionRefused: wait}, true, nil
 				}

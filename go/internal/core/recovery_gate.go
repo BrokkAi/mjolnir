@@ -134,6 +134,9 @@ const (
 	// missing. A lifecycle preempts it, so neither the lifecycle nor a daemon
 	// handoff waits for a host that does not answer.
 	BackgroundWorkTargetObservation
+	// BackgroundWorkRelayPreparation stages only the control worker that
+	// relay recovery needs to probe a session, including during a review.
+	BackgroundWorkRelayPreparation
 )
 
 // Label is the operation named in admission wait notices.
@@ -152,7 +155,7 @@ func (w BackgroundWork) labelText() l10n.Text {
 		return "worker upgrade preparation"
 	case BackgroundWorkWakePreparation:
 		return "parked worker preparation"
-	case BackgroundWorkRelayRecovery:
+	case BackgroundWorkRelayRecovery, BackgroundWorkRelayPreparation:
 		return "relay recovery"
 	case BackgroundWorkWorkerObservation:
 		return "worker readiness observation"
@@ -173,7 +176,11 @@ func (w BackgroundWork) ActsOnWorker() bool {
 }
 
 func (w BackgroundWork) prepares() bool {
-	return w == BackgroundWorkWorkerPreparation || w == BackgroundWorkWakePreparation
+	return w == BackgroundWorkWorkerPreparation || w.preparesDuringReview()
+}
+
+func (w BackgroundWork) preparesDuringReview() bool {
+	return w == BackgroundWorkWakePreparation || w == BackgroundWorkRelayPreparation
 }
 
 // runsBeside is whether two kinds may hold one session at once. Only
@@ -931,7 +938,7 @@ func (s *recoveryGateState) sessionRefusal(sessionID string, kind BackgroundWork
 		case reservationReview:
 			// A review needs its replies and a working relay to finish.
 			if kind == BackgroundWorkDelegationDelivery || kind == BackgroundWorkRelayRecovery ||
-				kind == BackgroundWorkWorkerObservation || kind == BackgroundWorkWakePreparation {
+				kind == BackgroundWorkWorkerObservation || kind.preparesDuringReview() {
 				continue
 			}
 		case reservationForegroundDelegationDrain:
