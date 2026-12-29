@@ -107,22 +107,10 @@ func runCaptureScopeModes(t *testing.T, modes []string, holdBoot func(t *testing
 	for _, directory := range []string{root, profile, filepath.Dir(checkout)} {
 		requireNoError(t, os.MkdirAll(directory, 0o777))
 	}
-	seed, err := worker.DurableRelayOpen(root, id, "1.0.0")
-	requireNoError(t, err)
-	_, err = seed.RecordObservation(core.RelayObservationSessionOpened{NativeSessionID: "native-session", Resumed: true})
-	requireNoError(t, err)
-	_, err = seed.RecordObservation(core.RelayObservationSessionConfigured{ConfigOptions: []acpschema.SessionConfigOption{}})
-	requireNoError(t, err)
-	seed.Shutdown()
 	requireNoError(t, os.Rename(CommittedRepository(t), checkout))
 	NetworkRemoteFor(t, checkout)
 
-	config, _, err := core.ConfigUpdate(func(config *core.Config) (struct{}, error) {
-		config.Profiles["codex"] = core.NewHarnessProfile(core.HarnessKindCodex, profile)
-		config.Targets["local"] = core.TargetTemplateLocalBare{}
-		return struct{}{}, nil
-	})
-	requireNoError(t, err)
+	config := seedCaptureWorker(t, root, id, profile)
 	session := store.CheckpointTestSession(id)
 	session.TargetTemplateID = "local"
 	session.NoProjectMemory = true
@@ -145,28 +133,12 @@ func runCaptureScopeModes(t *testing.T, modes []string, holdBoot func(t *testing
 	requireNoError(t, store.SaveMoveOperation(&operation))
 
 	backend := core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorLocalBare, WorkerRoot: root}
-	t.Cleanup(func() {
-		plan, err := targets.StopWorkerPlan(&backend, id, "stop the capture scope test worker")
-		requireNoError(t, err)
-		_, err = plan.Execute(core.ProcessExecutor{}, workerstaging.ControlWorker{})
-		requireNoError(t, err)
+	daemon := captureWorkerManager(t, ctx, backend, id, func(_ string, repositories *[]core.SyncRepository) (sessionruntime.SyncInputs, error) {
+		if repositories == nil {
+			return sessionruntime.SyncInputsFromRepositories(nil), nil
+		}
+		return sessionruntime.SyncInputsFromRepositories(*repositories), nil
 	})
-	reconnect, err := targets.ReconnectPlan(&backend, id)
-	requireNoError(t, err)
-	daemon := func() *sessionruntime.SessionManagerChannels {
-		channels, err := sessionruntime.SpawnSessionManager(ctx)
-		requireNoError(t, err)
-		channels.Control.InstallSyncRepositoryProvider(func(_ string, repositories *[]core.SyncRepository) (sessionruntime.SyncInputs, error) {
-			if repositories == nil {
-				return sessionruntime.SyncInputsFromRepositories(nil), nil
-			}
-			return sessionruntime.SyncInputsFromRepositories(*repositories), nil
-		})
-		requireNoError(t, channels.Targets.Send([]sessiontypes.RelaySessionTarget{{SessionID: id, Spec: reconnect.Commands[0]}}))
-		_, err = channels.Control.WaitForSession(ctx, id, 10*time.Second)
-		requireNoError(t, err)
-		return channels
-	}
 	liveWorker := func() (string, *core.SuspendCapture) {
 		t.Helper()
 		pid, err := os.ReadFile(filepath.Join(root, core.WorkerPIDFile))
@@ -193,7 +165,7 @@ func runCaptureScopeModes(t *testing.T, modes []string, holdBoot func(t *testing
 		probe.interrupt = interrupt
 	}
 	var relay MoveSourceRelay
-	err = controller.prepareMoveSourceCheckpoint(probeCtx, &admission, id, probe, &first.Control, &operation, &relay, nil, nil)
+	err := controller.prepareMoveSourceCheckpoint(probeCtx, &admission, id, probe, &first.Control, &operation, &relay, nil, nil)
 	pending, loadErr := store.LoadWorkerRestart(id)
 	requireNoError(t, loadErr)
 	if unsettled {
@@ -346,4 +318,43 @@ func runCaptureScopeModes(t *testing.T, modes []string, holdBoot func(t *testing
 		}
 	}
 	requireNoError(t, second.Shutdown.Shutdown(ctx))
+}
+
+func seedCaptureWorker(t *testing.T, root, id, profile string) core.Config {
+	t.Helper()
+	seed, err := worker.DurableRelayOpen(root, id, "1.0.0")
+	requireNoError(t, err)
+	_, err = seed.RecordObservation(core.RelayObservationSessionOpened{NativeSessionID: "native-session", Resumed: true})
+	requireNoError(t, err)
+	_, err = seed.RecordObservation(core.RelayObservationSessionConfigured{ConfigOptions: []acpschema.SessionConfigOption{}})
+	requireNoError(t, err)
+	seed.Shutdown()
+	config, _, err := core.ConfigUpdate(func(config *core.Config) (struct{}, error) {
+		config.Profiles["codex"] = core.NewHarnessProfile(core.HarnessKindCodex, profile)
+		config.Targets["local"] = core.TargetTemplateLocalBare{}
+		return struct{}{}, nil
+	})
+	requireNoError(t, err)
+	return config
+}
+
+func captureWorkerManager(t *testing.T, ctx context.Context, backend core.TargetsTargetLocator, id string, provider sessionruntime.SyncRepositoryProvider) func() *sessionruntime.SessionManagerChannels {
+	t.Helper()
+	t.Cleanup(func() {
+		plan, err := targets.StopWorkerPlan(&backend, id, "stop the capture scope test worker")
+		requireNoError(t, err)
+		_, err = plan.Execute(core.ProcessExecutor{}, workerstaging.ControlWorker{})
+		requireNoError(t, err)
+	})
+	reconnect, err := targets.ReconnectPlan(&backend, id)
+	requireNoError(t, err)
+	return func() *sessionruntime.SessionManagerChannels {
+		channels, err := sessionruntime.SpawnSessionManager(ctx)
+		requireNoError(t, err)
+		channels.Control.InstallSyncRepositoryProvider(provider)
+		requireNoError(t, channels.Targets.Send([]sessiontypes.RelaySessionTarget{{SessionID: id, Spec: reconnect.Commands[0]}}))
+		_, err = channels.Control.WaitForSession(ctx, id, 10*time.Second)
+		requireNoError(t, err)
+		return channels
+	}
 }

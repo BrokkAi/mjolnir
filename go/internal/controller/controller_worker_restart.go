@@ -320,6 +320,9 @@ func workerLivenessIsDead(output core.CommandOutput) bool {
 // A reconstructed pathname cannot repair a process's unlinked cwd.
 // Reuse the upgrade reservation before replacing only this parent.
 func (c *Controller) restartWorkerAfterCheckoutRecovery(ctx context.Context, sessionID string, discardQueue bool, stagedAwsProfile *workerlaunch.StagedWorkerProfile, executor core.CommandExecutor, rebindWorkspaceID *string) (core.MaterializedSession, error) {
+	if err := store.RequireNoStartingParkedMove(sessionID); err != nil {
+		return core.MaterializedSession{}, err
+	}
 	backend, root, err := c.workerPlacement(ctx, sessionID)
 	if err != nil {
 		return core.MaterializedSession{}, err
@@ -473,7 +476,7 @@ func (c *Controller) upgradeSessionWorker(ctx context.Context, admission *core.S
 	if WorkerRunsInstalledBuild(reportedBuild, installed) {
 		return WorkerUpgradeOutcomeAlreadyCurrent{Build: installed}, nil
 	}
-	owned, err := store.ContainerUpgradeOwnsTarget(sessionID)
+	owned, err := store.ContainerUpgradeRecorded(sessionID)
 	if err != nil {
 		return nil, err
 	}
@@ -519,7 +522,7 @@ func (c *Controller) upgradeSessionWorker(ctx context.Context, admission *core.S
 	if err := owner.VerifyTarget(target); err != nil {
 		return nil, err
 	}
-	owned, err = store.ContainerUpgradeOwnsTarget(sessionID)
+	owned, err = store.ContainerUpgradeRecorded(sessionID)
 	if err != nil {
 		return nil, err
 	}
@@ -689,10 +692,14 @@ func (c *Controller) upgradeSessionWorker(ctx context.Context, admission *core.S
 	if err := ensureWorkerRestartReady(sessionID, connection, installed); err != nil {
 		return nil, err
 	}
+	receipt, err := connection.ParkedMoveReceipt(ctx, sessionID)
+	if err != nil {
+		return nil, err
+	}
 	if err := store.AdoptReplacementNativeSession(ctx, sessionID, opened); err != nil {
 		return nil, err
 	}
-	if err := c.activateWorkerRestart(ctx, sessionID, operationID); err != nil {
+	if err := c.activateWorkerRestart(ctx, sessionID, operationID, connection.OperationalState(), receipt); err != nil {
 		return nil, err
 	}
 	handedOn = true
@@ -702,8 +709,8 @@ func (c *Controller) upgradeSessionWorker(ctx context.Context, admission *core.S
 
 // Publish the ready boot before handing the replacement connection back.
 // A failed replacement only retires its intent and leaves the old pins intact.
-func (c *Controller) activateWorkerRestart(ctx context.Context, sessionID, operationID string) error {
-	aws, err := store.ActivateWorkerRestart(ctx, sessionID, operationID)
+func (c *Controller) activateWorkerRestart(ctx context.Context, sessionID, operationID string, operational *core.RelayOperationalState, receipt *store.ParkedMoveReceipt) error {
+	aws, err := store.ActivateWorkerRestart(ctx, sessionID, operationID, operational, receipt)
 	if err != nil {
 		return err
 	}
@@ -788,7 +795,7 @@ func (c *Controller) replaceSessionWorkerFor(_ context.Context, admission *core.
 		}
 		reconnect := plan.Commands[0]
 		installed := core.WorkerBuildID()
-		owned, err := store.ContainerUpgradeOwnsTarget(sessionID)
+		owned, err := store.ContainerUpgradeRecorded(sessionID)
 		if err != nil {
 			return err
 		}
@@ -826,7 +833,7 @@ func (c *Controller) replaceSessionWorkerFor(_ context.Context, admission *core.
 			return err
 		}
 		if purpose == workerSwapPurposeSuspendUpgrade {
-			owned, err = store.ContainerUpgradeOwnsTarget(sessionID)
+			owned, err = store.ContainerUpgradeRecorded(sessionID)
 			if err != nil {
 				return err
 			}
@@ -1029,6 +1036,10 @@ func (c *Controller) replaceSessionWorkerFor(_ context.Context, admission *core.
 		if err := ensureWorkerRestartReady(sessionID, connection, installed); err != nil {
 			return withWorkerRestartLeftNoWorker(err)
 		}
+		receipt, err := connection.ParkedMoveReceipt(ctx, sessionID)
+		if err != nil {
+			return err
+		}
 		// Readiness waited without admission. Publish the replacement under
 		// it: if the handoff closed meanwhile, the restart intent stays and
 		// the next daemon settles it.
@@ -1038,7 +1049,7 @@ func (c *Controller) replaceSessionWorkerFor(_ context.Context, admission *core.
 		if err := store.AdoptReplacementNativeSession(ctx, sessionID, opened); err != nil {
 			return err
 		}
-		if err := c.activateWorkerRestart(ctx, sessionID, operationID); err != nil {
+		if err := c.activateWorkerRestart(ctx, sessionID, operationID, connection.OperationalState(), receipt); err != nil {
 			return err
 		}
 		handedOn = true
@@ -1218,14 +1229,14 @@ func (c *Controller) settlePendingCheckpointBoot(ctx context.Context, sessionID 
 	if session == nil {
 		return nil
 	}
-	return c.settleWorkerRestart(owner, *booted)
+	return c.settleWorkerRestart(owner, *booted, nil)
 }
 
 // Recovery can observe a retired boot as well as a ready replacement.
 // Publish only the selection accepted by the restart state machine.
-func (c *Controller) settleWorkerRestart(owner *store.WorkerPermit, snapshot core.ManagedSessionSnapshot) error {
+func (c *Controller) settleWorkerRestart(owner *store.WorkerPermit, snapshot core.ManagedSessionSnapshot, receipt *store.ParkedMoveReceipt) error {
 	id := owner.SessionID()
-	aws, err := store.ObserveWorkerRestartOutcome(owner, c.State.Sessions.Index(id).Target, &snapshot)
+	aws, err := store.ObserveWorkerRestartOutcome(owner, c.State.Sessions.Index(id).Target, &snapshot, receipt)
 	if aws != nil {
 		aws.Apply(c.State.Sessions.IndexMut(id))
 	}
@@ -1259,17 +1270,7 @@ func (c *Controller) restartWorkerWithInstalledBinary(ctx context.Context, sessi
 				return sessionruntime.StandaloneSession{}, err
 			}
 			if pending != nil {
-				output, err := workerstaging.ProbeWorkerLiveness(executor, restart.Backend, sessionID, restart.WorkerRoot)
-				if err != nil {
-					return sessionruntime.StandaloneSession{}, err
-				}
-				if !workerLivenessIsDead(output) {
-					return sessionruntime.StandaloneSession{}, errors.New("worker replacement is still booting; reconnect before restarting it")
-				}
-				if err := workerstaging.FenceDeadWorker(ctx, owner, executor, restart.Backend, restart.WorkerRoot); err != nil {
-					return sessionruntime.StandaloneSession{}, err
-				}
-				if err := owner.SettleDeadRestart(ctx, target); err != nil {
+				if err := workerstaging.SettleDeadWorkerForRepair(ctx, owner, target, executor, restart.Backend, restart.WorkerRoot); err != nil {
 					return sessionruntime.StandaloneSession{}, err
 				}
 			}
@@ -1329,17 +1330,7 @@ func (c *Controller) startInstalledWorker(ctx context.Context, sessionID string,
 					return sessionruntime.StandaloneSession{}, err
 				}
 				if core.WorkerRestartMachineLaunch(phase, intent.OperationID == owner.BootID(), true) == core.WorkerRestartMachineEffectProbeDeadAndSettle {
-					output, err := workerstaging.ProbeWorkerLiveness(executor, restart.Backend, sessionID, restart.WorkerRoot)
-					if err != nil {
-						return sessionruntime.StandaloneSession{}, err
-					}
-					if !workerLivenessIsDead(output) {
-						return sessionruntime.StandaloneSession{}, errors.New("worker replacement is still booting")
-					}
-					if err := workerstaging.FenceDeadWorker(ctx, owner, executor, restart.Backend, restart.WorkerRoot); err != nil {
-						return sessionruntime.StandaloneSession{}, err
-					}
-					if err := owner.SettleDeadRestart(ctx, target); err != nil {
+					if err := workerstaging.SettleDeadWorkerForRepair(ctx, owner, target, executor, restart.Backend, restart.WorkerRoot); err != nil {
 						return sessionruntime.StandaloneSession{}, err
 					}
 				}
@@ -1451,7 +1442,11 @@ func (c *Controller) startInstalledWorker(ctx context.Context, sessionID string,
 		// retires the intent once admitted again. A staged AWS profile is
 		// published, with the intent, by the caller.
 		if !swapped && restart.StagedAwsProfile == nil {
-			if err := c.settleWorkerRestart(owner, connection.Snapshot()); err != nil {
+			receipt, err := connection.ParkedMoveReceipt(ctx, sessionID)
+			if err == nil {
+				err = c.settleWorkerRestart(owner, connection.Snapshot(), receipt)
+			}
+			if err != nil {
 				connection.Close()
 				return sessionruntime.StandaloneSession{}, err
 			}

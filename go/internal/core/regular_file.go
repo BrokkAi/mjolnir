@@ -19,13 +19,20 @@ const (
 
 // ReadRegularFile resolves links and reads only regular files, without blocking on a FIFO.
 func ReadRegularFile(path string) (RegularFileKind, []byte, error) {
-	return readRegularFile(path, os.OpenFile, os.Stat)
+	return ReadRegularFileChecked(path, nil)
+}
+
+// ReadRegularFileChecked calls check, if provided, on the opened regular file
+// before reading any bytes from that same handle.
+func ReadRegularFileChecked(path string, check func(string, fs.FileInfo) error) (RegularFileKind, []byte, error) {
+	return readRegularFile(path, os.OpenFile, os.Stat, check)
 }
 
 func readRegularFile(
 	path string,
 	open func(string, int, fs.FileMode) (*os.File, error),
 	stat func(string) (fs.FileInfo, error),
+	check func(string, fs.FileInfo) error,
 ) (RegularFileKind, []byte, error) {
 	file, err := open(path, regularFileReadFlags, 0)
 	if errors.Is(err, fs.ErrNotExist) {
@@ -44,6 +51,11 @@ func readRegularFile(
 	}
 	if !info.Mode().IsRegular() {
 		return RegularFileNotRegular, nil, nil
+	}
+	if check != nil {
+		if err := check(path, info); err != nil {
+			return RegularFileAbsent, nil, err
+		}
 	}
 	bytes, err := io.ReadAll(file)
 	if err != nil {

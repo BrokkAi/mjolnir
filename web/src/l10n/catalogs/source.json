@@ -2312,6 +2312,11 @@
         "web/src/features/new-session/NewSessionView.tsx"
       ]
     },
+    "Could not dismiss launch failure: %s": {
+      "in": [
+        "web/src/stores/useSessionStore.ts"
+      ]
+    },
     "Could not dismiss the notification: %s": {
       "in": [
         "desktop/src/app/SessionMenu.tsx"

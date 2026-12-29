@@ -2130,7 +2130,7 @@ describe('applyTranscriptResponse keeps the server row order', () => {
   });
 });
 
-describe('transcript cache: a change of language', () => {
+describe('transcript cache: display and language changes', () => {
   const languageOf = (init?: RequestInit) => new Headers(init?.headers).get('accept-language') ?? '';
   /** Every answer names the language it was asked for in, as the daemon words a row's label. */
   const live = (language: string, id: number) => transcript({ latest_seq: id, entries: [entry(id, { stable_id: `m${id}`, label: language })] });
@@ -2153,6 +2153,122 @@ describe('transcript cache: a change of language', () => {
   afterEach(async () => {
     stop();
     await configureLanguage('en');
+  });
+
+  it('discards delayed earlier pages and retries the entire cached range when watched', async () => {
+    sessions().applySnapshot(snapshot([liveRow('main')], { sequence: 1 }));
+    let release!: (response: Response) => void;
+    let requests = 0;
+    mockFetch({
+      '/api/v1/conversations/main': () => jsonResponse(live('live', 9)),
+      '/api/v1/sessions/main/history': () => {
+        switch (++requests) {
+          case 1: return jsonResponse(page('old', 5));
+          case 2: return jsonResponse(page('old', 3));
+          case 3: return new Promise<Response>(resolve => { release = resolve; });
+          case 4: throw new Error('offline');
+          case 5: return jsonResponse(page('new', 5));
+          default: return jsonResponse(page('new', 3));
+        }
+      },
+    });
+    await transcripts().openConversation('main');
+    await transcripts().loadEarlierHistory('main');
+    await transcripts().loadEarlierHistory('main');
+    const pending = transcripts().loadEarlierHistory('main');
+    transcripts().closeConversation();
+    useSessionStore.setState({ meta: { ...sessions().meta!, tool_output: 'inline' } });
+    release(jsonResponse(page('obsolete', 1)));
+    await pending;
+    expect(requests).toBe(3);
+    expect(labels('main')).toEqual(['old', 'old', 'live']);
+    await transcripts().watchConversation('main');
+    expect(transcripts().entries.main).toMatchObject({ loadingOlder: false, displayError: expect.stringContaining('offline') });
+    expect(labels('main')).toEqual(['old', 'old', 'live']);
+    await transcripts().syncConversation('main');
+    expect(labels('main')).toEqual(['new', 'new', 'live']);
+    expect(transcripts().entries.main).toMatchObject({ olderPrepends: 2, displayError: null, historyCursor: page('', 3).before });
+  });
+
+  it('reissues a pending first earlier page on a display change and ignores the late answer', async () => {
+    sessions().applySnapshot(snapshot([liveRow('main')], { sequence: 1 }));
+    let release!: (response: Response) => void;
+    let requests = 0;
+    mockFetch({
+      '/api/v1/conversations/main': () => jsonResponse(live('live', 9)),
+      '/api/v1/sessions/main/history': () => {
+        if (++requests === 1) return new Promise<Response>(resolve => { release = resolve; });
+        return jsonResponse(page('new', 5));
+      },
+    });
+    await transcripts().openConversation('main');
+    const pending = transcripts().loadEarlierHistory('main');
+    useSessionStore.setState({ meta: { ...sessions().meta!, tool_output: 'inline' } });
+    await flush();
+    expect(labels('main')).toEqual(['new', 'live']);
+    release(jsonResponse(page('obsolete', 2)));
+    await pending;
+    expect(labels('main')).toEqual(['new', 'live']);
+    expect(transcripts().entries.main).toMatchObject({ loadingOlder: false, olderPrepends: 1, historyCursor: page('', 5).before });
+  });
+
+  it('ignores superseded initial and display reads of a stopped session', async () => {
+    const stopped = liveRow('main', { state: 'stopped', capabilities: { ...liveRow('main').capabilities, open: false, read_history: true } });
+    sessions().applySnapshot(snapshot([stopped], { sequence: 1 }));
+    const pending: ((response: Response) => void)[] = [];
+    mockFetch({
+      '/api/v1/sessions/main/history': () => new Promise<Response>(resolve => pending.push(resolve)),
+    });
+    const first = transcripts().openConversation('main');
+    const setLines = (tool_output_lines: number) =>
+      useSessionStore.setState({ meta: { ...sessions().meta!, tool_output: 'inline', tool_output_lines } });
+    setLines(0);
+    pending[1](jsonResponse(page('zero', 5)));
+    await flush();
+    pending[0](jsonResponse(page('obsolete', 3)));
+    await first;
+    expect(labels('main')).toEqual(['zero']);
+    setLines(1);
+    setLines(5);
+    setLines(5);
+    expect(pending).toHaveLength(4);
+    pending[3](jsonResponse(page('five', 5)));
+    await flush();
+    pending[2](jsonResponse(page('one', 5)));
+    await flush();
+    expect(labels('main')).toEqual(['five']);
+    expect(transcripts().entries.main).toMatchObject({ displayStale: false, loading: false, olderPrepends: 0 });
+  });
+
+  it('keeps live resets moving while a display read stalls and fails', async () => {
+    sessions().applySnapshot(snapshot([liveRow('main')], { sequence: 1 }));
+    let fail!: (error: Error) => void;
+    let position = 9;
+    let requests = 0;
+    const net = mockFetch({
+      '/api/v1/conversations/main': () => jsonResponse({ ...live('live', position), latest_seq: position === 4 ? 9 : position, reset: true }),
+      '/api/v1/sessions/main/history': () => {
+        if (++requests === 1) return jsonResponse(page('old', 5));
+        if (requests === 2) return new Promise<Response>((_, reject) => { fail = reject; });
+        throw new Error('offline');
+      },
+    });
+    await transcripts().openConversation('main');
+    await transcripts().loadEarlierHistory('main');
+    position = 4;
+    await transcripts().syncConversation('main', { force: true });
+    useSessionStore.setState({ meta: { ...sessions().meta!, tool_output: 'inline' } });
+    expect(net.urls()).toContainEqual(expect.stringContaining('before_position=6'));
+    position = 10;
+    void transcripts().syncConversation('main', { force: true });
+    await flush();
+    expect(transcripts().entries.main.latestSeq).toBe(10);
+    fail(new Error('offline'));
+    await flush();
+    position = 11;
+    await transcripts().syncConversation('main', { force: true });
+    expect(transcripts().entries.main).toMatchObject({ latestSeq: 11, displayError: expect.stringContaining('offline') });
+    expect(labels('main')).toEqual(['old', 'live']);
   });
 
   it('drops every cached conversation and reads the open and watched ones again, keeping unanswered prompts', async () => {

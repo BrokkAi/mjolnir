@@ -16,6 +16,9 @@ func CurrentWorkerIdentity() (WorkerIdentity, error) {
 	if err != nil {
 		return WorkerIdentity{}, fmt.Errorf("get current process creation time: %w", err)
 	}
+	if start == 0 {
+		return WorkerIdentity{}, errors.New("current process creation time unavailable")
+	}
 	return WorkerIdentity{Pid: pid, Start: start}, nil
 }
 
@@ -32,6 +35,9 @@ func workerIdentityIsAlive(w WorkerIdentity) (bool, error) {
 	start, err := processCreationTime(handle)
 	if err != nil {
 		return false, fmt.Errorf("get process times: %w", err)
+	}
+	if start == 0 {
+		return false, fmt.Errorf("creation time unavailable for process %d", w.Pid)
 	}
 	if start != w.Start {
 		return false, nil

@@ -8,6 +8,7 @@ import (
 	"archive/zip"
 	"bytes"
 	"compress/zlib"
+	"context"
 	"crypto/sha256"
 	"database/sql"
 	"encoding/binary"
@@ -41,11 +42,11 @@ func prepareArchive(input *ArchiveInput) (core.ArchiveManifest, []pendingPayload
 }
 
 func prepareArchiveWithPartSize(input *ArchiveInput, partBytes int) (core.ArchiveManifest, []pendingPayload, error) {
-	return prepareArchiveViewWithPartSize(input.view(), partBytes)
+	return prepareArchiveViewWithPartSize(context.Background(), input.view(), partBytes)
 }
 
 func writeArchiveInstalledWithPartSize(path string, input *ArchiveInput, partBytes int) error {
-	_, err := writeArchiveInstalledView(path, input.view(), partBytes)
+	_, err := writeArchiveInstalledView(context.Background(), path, input.view(), partBytes)
 	return err
 }
 
@@ -683,7 +684,7 @@ func archiveWriteZip(t testing.TB, path, spoolParent string, manifest *core.Arch
 		t.Fatal(err)
 	}
 	defer file.Close()
-	if err := writeZip(file, spoolParent, manifest, payloads); err != nil {
+	if err := writeZip(context.Background(), file, spoolParent, manifest, payloads); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -770,7 +771,7 @@ func TestOversizedPayloadsShardIntoPartsAndReadBackWhole(t *testing.T) {
 	}
 	var compressed []*os.File
 	for index := len(entries) - 1; index >= 0; index-- {
-		file, err := compressStreamEntry(&entries[index], directory)
+		file, err := compressStreamEntry(context.Background(), &entries[index], directory)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -793,7 +794,7 @@ func TestOversizedPayloadsShardIntoPartsAndReadBackWhole(t *testing.T) {
 	}
 	defer output.Close()
 	writer := zip.NewWriter(output)
-	err = appendStreamEntries(writer, entries, compressed)
+	err = appendStreamEntries(context.Background(), writer, entries, compressed)
 	archiveAssertErrorContains(t, err, "payload source grew during export")
 }
 
@@ -5009,7 +5010,7 @@ func TestPurgeDetectsUntrackedStashEntriesInAShardedBundleWithoutBufferingBlobs(
 	if err := restrictArchivePermissions(temporary.Name()); err != nil {
 		t.Fatal(err)
 	}
-	if err := writeZip(temporary, directory, &manifest, payloads); err != nil {
+	if err := writeZip(context.Background(), temporary, directory, &manifest, payloads); err != nil {
 		t.Fatal(err)
 	}
 	if err := temporary.Sync(); err != nil {
@@ -5157,6 +5158,36 @@ func TestOlderArchivesWithoutTerminalDetailMetadataStillRestoreFullOutput(t *tes
 
 	archive := archiveMust[VerifiedArchiveMetadata](t)(VerifyArchiveStreaming(path))
 	archiveAssertSameJSON(t, legacy.CanonicalSession.Transcript[2], archive.CanonicalSession.Transcript[2])
+}
+
+func TestCancelWhileWritingStoredGitPack(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	pack := filepath.Join(dir, "pack")
+	checkpointNoError(t, os.WriteFile(pack, make([]byte, 1<<20), 0o600))
+	source := input()
+	source.Repositories = source.Repositories[:1]
+	originDeltaRepository(&source.Repositories[0])
+	source.Repositories[0].OriginDeltaPack = &pack
+	manifest, payloads, err := prepareArchive(&source)
+	checkpointNoError(t, err)
+
+	// Stop consuming partway through the uncompressed pack. The next
+	// read after cancellation must end the ZIP before the rest is written.
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	reader, writer := io.Pipe()
+	defer reader.Close()
+	go func() {
+		writer.CloseWithError(writeZip(ctx, writer, dir, &manifest, payloads))
+	}()
+	_, err = io.CopyN(io.Discard, reader, 128<<10)
+	checkpointNoError(t, err)
+	cancel()
+	remaining, err := io.Copy(io.Discard, reader)
+	if !errors.Is(err, context.Canceled) || remaining >= (1<<20)-(128<<10) {
+		t.Fatalf("after cancellation wrote %d bytes, error %v", remaining, err)
+	}
 }
 
 func TestMirrorArchiveTrimsPublishedLogsAndRemovesStaging(t *testing.T) {
@@ -5450,5 +5481,47 @@ func TestCheckpointRestoresUnbornBranchAlongsideCommittedHistory(t *testing.T) {
 				t.Fatalf("staged page = %q", got)
 			}
 		})
+	}
+}
+
+func TestSystemGitSessionEnvironment(t *testing.T) {
+	t.Setenv("SSH_ASKPASS_REQUIRE", "never")
+	t.Setenv("MJ_PARENT_ONLY", "yes")
+	runner := SystemGit{Env: map[string]string{"GIT_CONFIG": "ignored", "GIT_INDEX_FILE": "session", "GIT_CONFIG_PARAMETERS": "'test.key=session'"}}
+	cmd := &GitCommand{Env: [][2]string{{"GIT_INDEX_FILE", "command"}}}
+	got := runner.prepareGitCommand("", cmd).Env
+	for _, entry := range []string{"GIT_INDEX_FILE=command", "SSH_ASKPASS_REQUIRE=force", "SSH_ASKPASS=false", "GIT_TERMINAL_PROMPT=0", "GIT_CONFIG_PARAMETERS='test.key=session'"} {
+		if !slices.Contains(got, entry) {
+			t.Errorf("missing %s", entry)
+		}
+	}
+	if slices.Contains(got, "GIT_CONFIG=ignored") || slices.Contains(got, "MJ_PARENT_ONLY=yes") || runner.Env["GIT_INDEX_FILE"] != "session" {
+		t.Fatal("environment was inherited or mutated")
+	}
+	runner.Env["SSH_ASKPASS_REQUIRE"] = "prefer"
+	if !slices.Contains(runner.prepareGitCommand("", cmd).Env, "SSH_ASKPASS_REQUIRE=prefer") {
+		t.Fatal("lost caller askpass preference")
+	}
+}
+
+func TestSystemGitSSHUsesRunnerEnvironment(t *testing.T) {
+	t.Setenv("GIT_SSH_COMMAND", "host")
+	for _, key := range []string{"GIT_SSH_COMMAND", "GIT_SSH", ""} {
+		runner := SystemGit{Env: map[string]string{}}
+		if key != "" {
+			runner.Env[key] = "target"
+		}
+		cmd := &GitCommand{}
+		err := honorSSHCommand(runner, "", cmd, func(GitCommandRunner, string, [][2]string) (*string, error) { return nil, nil })
+		if err != nil {
+			t.Fatal(err)
+		}
+		if key == "" {
+			if !slices.Contains(cmd.Env, [2]string{"GIT_SSH_COMMAND", core.NonInteractiveGitSSHCommand}) {
+				t.Fatalf("inherited host override: %v", cmd.Env)
+			}
+		} else if len(cmd.Env) != 0 {
+			t.Fatalf("overrode target %s: %v", key, cmd.Env)
+		}
 	}
 }

@@ -25,7 +25,7 @@ type windowsTestHost struct {
 	mu           sync.Mutex
 	linkStatuses []int
 	// checkStatuses is what the check of the published entry answers, in
-	// order; a build nobody published meanwhile (75) after that.
+	// order. Later checks report a missing executable.
 	checkStatuses []int
 	seen          []windowsSeen
 }
@@ -61,17 +61,19 @@ func (h *windowsTestHost) executor() core.CommandExecutor {
 		status := 0
 		if strings.Contains(script, `"verify"`) || strings.Contains(script, `"ensure"`) {
 			if len(h.checkStatuses) == 0 {
-				status = 75
+				status = 1
 			} else {
 				status = h.checkStatuses[0]
 				h.checkStatuses = h.checkStatuses[1:]
 			}
 		}
 
-		var stderr []byte
+		var stdout, stderr []byte
 		if strings.Contains(script, `"verify"`) || strings.Contains(script, `"ensure"`) {
 			if status == 0 || status == 77 || status == 2 {
 				stderr = []byte(fmt.Sprintf("hel-run-start\ncheck detail\n\nhel-run-exit: %d\n", status))
+			} else if status == 1 {
+				stdout = []byte("hel-run-missing\r\n")
 			} else if status == 255 {
 				stderr = []byte("connection failed")
 			}
@@ -81,7 +83,7 @@ func (h *windowsTestHost) executor() core.CommandExecutor {
 			h.linkStatuses = h.linkStatuses[1:]
 		}
 		h.seen = append(h.seen, windowsSeen{script, bytes, command.KeepStdinOpen})
-		return core.CommandOutput{Status: status, Stdout: []byte{}, Stderr: stderr}, nil
+		return core.CommandOutput{Status: status, Stdout: stdout, Stderr: stderr}, nil
 	}
 	return &workerTestExecutor{
 		execute: func(command *core.CommandSpec) (core.CommandOutput, error) {
@@ -203,7 +205,8 @@ func TestAWindowsSessionGetsItsPrivateFilesAndProfileWithoutAPosixCommand(t *tes
 	root := fmt.Sprintf(`.local\share\hel\workers\%s`, windowsTestSession)
 	home := fmt.Sprintf(`.local\share\hel\profiles\%s`, windowsTestSession)
 	locator := windowsTestLocator()
-	if err := installWorkerOverWindowsSSHNamed(host.executor(), WindowsHost(&locator), root, root, home, launch, ownership, profile, core.WorkerRootLayouts(false).Settings); err != nil {
+	staged := StagedWorkerProfile{Launch: launch, Ownership: ownership, Profile: profile}
+	if err := InstallWorkerProfileFiles(host.executor(), &locator, windowsTestSession, root, home, staged, core.WorkerRootLayouts(false)); err != nil {
 		t.Fatal(err)
 	}
 	seen := host.seen
@@ -368,7 +371,7 @@ func TestWindowsStoreCheckUploadsOnlyRepairableResults(t *testing.T) {
 		wantUpload bool
 		wantError  string
 	}{
-		{"not started", 1, true, ""}, {"unverifiable", 77, true, ""}, {"transport", 255, false, "255"}, {"ensure denied", 2, false, "check detail"},
+		{"present", 0, false, ""}, {"missing", 1, true, ""}, {"unverifiable", 77, true, ""}, {"transport", 255, false, "Windows worker outcome unknown (status 255)"}, {"ensure denied", 2, false, "check detail"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			host := newWindowsTestHost(nil, tc.status)
@@ -381,6 +384,9 @@ func TestWindowsStoreCheckUploadsOnlyRepairableResults(t *testing.T) {
 			}
 			uploaded := false
 			for _, command := range host.seen {
+				if strings.Contains(command.script, "certutil.exe") {
+					t.Fatalf("unexpected digest probe: %s", command.script)
+				}
 				if strings.Contains(command.script, "tar.exe") {
 					uploaded = true
 				}
@@ -423,5 +429,120 @@ func TestWindowsInstalledHarnessPreparationUsesPrivateSettings(t *testing.T) {
 		if strings.Contains(command.script, "launch.json") {
 			t.Fatal("used shared launch config")
 		}
+	}
+}
+
+func TestWindowsStoreProbesUnframedFailureBeforeRepair(t *testing.T) {
+	source := filepath.Join(t.TempDir(), "worker.exe")
+	if err := os.WriteFile(source, []byte("worker"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	digest, err := core.WorkerExecutableDigest(source)
+	if err != nil {
+		t.Fatal(err)
+	}
+	localized := func(hash string) string {
+		return "SHA256-Hash von hel.exe:\r\n" + hash + "\r\nCertUtil: Der Befehl wurde erfolgreich ausgeführt.\r\n"
+	}
+	other := strings.Repeat("aB Cd ", 16)
+	for _, tc := range []struct {
+		name, stdout string
+		status       int
+		probeErr     error
+		repair       bool
+	}{
+		{name: "different", stdout: localized(other), repair: true},
+		{name: "empty", stdout: "hel-run-empty\r\n", repair: true},
+		{name: "missing", stdout: "hel-run-missing\r\n", repair: true},
+		{name: "intact", stdout: localized(strings.ToUpper(digest))},
+		{name: "malformed", stdout: localized(strings.Repeat("g", 64))},
+		{name: "multiple", stdout: localized(other + "\r\n" + digest)},
+		{name: "extra output", stdout: "warning\r\nhel-run-empty\r\n"},
+		{name: "disconnected", status: 255, stdout: localized(other)},
+		{name: "failed", status: 1, stdout: "hel-run-missing\r\n"},
+		{name: "probe error", probeErr: fmt.Errorf("probe failed")},
+	} {
+		for _, operation := range []string{"verify", "ensure"} {
+			t.Run(operation+"/"+tc.name, func(t *testing.T) {
+				locator := windowsTestLocator()
+				destination := ""
+				if operation == "verify" {
+					destination = `root\hel.exe`
+				}
+				host := newWindowsTestHost(nil)
+				executor := host.executor().(*workerTestExecutor)
+				execute := executor.execute
+				executor.execute = func(command *core.CommandSpec) (core.CommandOutput, error) {
+					out, err := execute(command)
+					if err != nil {
+						return out, err
+					}
+					script := command.Args[len(command.Args)-1]
+					if strings.Contains(script, `"`+operation+`"`) {
+						return core.CommandOutput{Status: 193, Stderr: []byte("bad executable")}, nil
+					}
+					if strings.Contains(script, "certutil.exe") {
+						return core.CommandOutput{Status: tc.status, Stdout: []byte(tc.stdout)}, tc.probeErr
+					}
+					return out, nil
+				}
+				err := installWindowsWorkerBinary(executor, locator.SSH, &locator, windowsTestSession, source, destination)
+				want := []string{operation, "certutil.exe"}
+				if tc.repair {
+					if err != nil {
+						t.Fatal(err)
+					}
+					want = append(want, "tar.exe", "publish", "cleanup")
+				} else if err == nil || !strings.Contains(err.Error(), "Windows worker outcome unknown (status 193): bad executable") {
+					t.Fatalf("lost original error: %v", err)
+				}
+				if len(host.seen) != len(want) {
+					t.Fatalf("got %d commands, want %v", len(host.seen), want)
+				}
+				for i, part := range want {
+					if !strings.Contains(host.seen[i].script, part) {
+						t.Fatalf("expected %s in %s", part, host.seen[i].script)
+					}
+				}
+				probe := host.seen[1]
+				for _, part := range []string{`%SystemRoot%\System32\certutil.exe`, "-hashfile", digest + `\hel.exe`, "SHA256"} {
+					if !strings.Contains(probe.script, part) || len(probe.input) != 0 {
+						t.Fatalf("unexpected digest probe: %s", probe.script)
+					}
+				}
+			})
+		}
+	}
+}
+
+func TestWindowsStoreDoesNotProbeExecutionErrorOrIncompleteCheck(t *testing.T) {
+	source := filepath.Join(t.TempDir(), "worker.exe")
+	if err := os.WriteFile(source, []byte("worker"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	locator := windowsTestLocator()
+	for _, tc := range []struct {
+		stderr string
+		err    error
+		want   string
+	}{
+		{"", fmt.Errorf("execution failed"), "execution failed"},
+		{"hel-run-start\n", nil, "started but did not report completion"},
+	} {
+		t.Run(tc.want, func(t *testing.T) {
+			host := newWindowsTestHost(nil)
+			executor := host.executor().(*workerTestExecutor)
+			execute := executor.execute
+			executor.execute = func(command *core.CommandSpec) (core.CommandOutput, error) {
+				if _, err := execute(command); err != nil {
+					return core.CommandOutput{}, err
+				}
+				return core.CommandOutput{Status: 1, Stderr: []byte(tc.stderr)}, tc.err
+			}
+			err := installWindowsWorkerBinary(executor, locator.SSH, &locator, "", source, "")
+			if err == nil || !strings.Contains(err.Error(), tc.want) || len(host.seen) != 1 {
+				t.Fatalf("err=%v commands=%d", err, len(host.seen))
+			}
+		})
 	}
 }

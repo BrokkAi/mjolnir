@@ -23,18 +23,10 @@ type LifecycleUpdate struct {
 	DeferredCleanup bool
 }
 
-// Whether a close stopped partway and left the record mid-close with its
-// target still present. Such a record cannot be closed again from the start:
-// its worker is gone, so only recovery can finish it.
-func IsInterruptedClose(session *core.SessionRecord) bool {
-	return (session.State == core.SessionStateClosing || session.State == core.SessionStateDestroying) &&
-		session.Target != nil
-}
-
 func interruptedSuspendSessionIDs(sessions iter.Seq[*core.SessionRecord]) []string {
 	ids := []string{}
 	for session := range sessions {
-		if IsInterruptedClose(session) {
+		if controller.IsInterruptedClose(session) {
 			ids = append(ids, session.ID)
 		}
 	}
@@ -136,7 +128,7 @@ func unownedInterruptedLifecycles(sessions iter.Seq[*core.SessionRecord], owned 
 		V1 string
 	}{}
 	for session := range sessions {
-		if _, claimed := owned[session.ID]; claimed || IsInterruptedClose(session) {
+		if _, claimed := owned[session.ID]; claimed || controller.IsInterruptedClose(session) {
 			continue
 		}
 		if cause, ok := controller.InterruptedLifecycleCause(session); ok {

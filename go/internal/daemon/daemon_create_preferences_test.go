@@ -354,6 +354,59 @@ func TestCreateResolvesOmittedDelegationBeforePersistingSessionAndPreferences(t 
 	} else if _, ok := outcome.(createWaitFailed); !ok {
 		t.Fatalf("outcome: %#v", outcome)
 	}
+
+	// An external edit changes the identity used for a pinned choice. Even
+	// when fallback is allowed, the first request must stop and publish the
+	// new controller revision for the delegation loop.
+	state.controllerLoader = controller.ControllerLoad
+	if err := state.ReloadController(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	pol := policy{state: state, catalog: catalog}
+	pol.Sync(false)
+	revisions := state.revisions.subscribe()
+	defer revisions.Close()
+	edited := config.Profiles["codex"]
+	edited.Home += "-edited"
+	config.Profiles["codex"] = edited
+	if err := config.Save(); err != nil {
+		t.Fatal(err)
+	}
+	pinned.Straightforward = &core.SubagentChoice{Model: "available-model"}
+	launch := request("codex", &pinned, false)
+	create := func() (client.RegisteredSession, error) {
+		publisher, publication := async.NewOneshot[async.Result[struct{}]]()
+		defer publisher.Drop()
+		control := NewLifecycleControl()
+		defer control.RequestCancel("edited profile test cancelled")
+		registered, _, _, err := state.StartCreateSessionControlled(t.Context(), launch, control, publication, nil, true, core.ContainerSizeOverride{}, false)
+		return registered, err
+	}
+	_, err = create()
+	refusal, ok = core.RefusalOf(err)
+	if code, _ := refusal.Code(); !profilecatalog.IsStaleConfiguration(err) || !ok || refusal.Kind() != core.RefusalKindPrecondition || code != "" {
+		t.Fatalf("expected stale precondition without fallback, got %v", err)
+	}
+	// Drive the real policy's revision handler synchronously in this fixture.
+	if changed, err := revisions.HasChanged(); err != nil || !changed {
+		t.Fatalf("missing reload revision: %v", err)
+	}
+	pol.Sync(false)
+	live, err := catalog.Live()
+	if err != nil || live.Profiles["codex"].Home != edited.Home {
+		t.Fatalf("catalog did not adopt edited profile: %v", err)
+	}
+	registered, err = create()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(registered.Session.Subagents, &pinned) {
+		t.Fatalf("changed policy: %+v", registered.Session.Subagents)
+	}
+	if outcome := state.waitCreateOutcome(t.Context(), registered.Session.ID); outcome == nil {
+		t.Fatal("missing outcome")
+	}
+
 }
 
 func TestCopiedPlacementRegistersDowngradedPoliciesAndNotices(t *testing.T) {

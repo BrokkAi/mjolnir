@@ -74,9 +74,38 @@ func cloneNode(n *snapshotNode, owner *snapshotOwner) *snapshotNode {
 	return &snapshotNode{keys: append([]any(nil), n.keys...), values: append([]any(nil), n.values...), children: append([]*snapshotNode(nil), n.children...), owner: owner}
 }
 func nodeIndex(r *snapshotRoot, n *snapshotNode, key any) int {
+	if r != nil && r.strings {
+		k := key.(string)
+		lo, hi := 0, len(n.keys)
+		for lo < hi {
+			mid := (lo + hi) >> 1
+			if n.keys[mid].(string) < k {
+				lo = mid + 1
+			} else {
+				hi = mid
+			}
+		}
+		return lo
+	}
 	return sort.Search(len(n.keys), func(i int) bool { return r.compare(n.keys[i], key) >= 0 })
 }
 func childIndex(r *snapshotRoot, n *snapshotNode, key any) int {
+	if r != nil && r.strings {
+		k := key.(string)
+		lo, hi := 0, len(n.keys)
+		for lo < hi {
+			mid := (lo + hi) >> 1
+			if n.keys[mid].(string) <= k {
+				lo = mid + 1
+			} else {
+				hi = mid
+			}
+		}
+		if lo > 0 {
+			lo--
+		}
+		return lo
+	}
 	i := sort.Search(len(n.keys), func(i int) bool { return r.compare(n.keys[i], key) > 0 })
 	if i > 0 {
 		i--
@@ -202,8 +231,57 @@ func (t snapshotTree) Set(k, v any) snapshotTree { return treeSet(t, k, v, nil) 
 //go:noinline
 func (t snapshotTree) Len() int { return t.root.size }
 
+func (t snapshotTree) getString(k string) (any, bool) {
+	n := t.root.node
+	if n == nil {
+		return nil, false
+	}
+	for len(n.children) > 0 {
+		lo, hi := 0, len(n.keys)
+		for lo < hi {
+			mid := (lo + hi) >> 1
+			if n.keys[mid].(string) <= k {
+				lo = mid + 1
+			} else {
+				hi = mid
+			}
+		}
+		if lo > 0 {
+			lo--
+		}
+		n = n.children[lo]
+	}
+	lo, hi := 0, len(n.keys)
+	for lo < hi {
+		mid := (lo + hi) >> 1
+		if n.keys[mid].(string) < k {
+			lo = mid + 1
+		} else {
+			hi = mid
+		}
+	}
+	if lo < len(n.keys) && n.keys[lo].(string) == k {
+		return n.values[lo], true
+	}
+	return nil, false
+}
+
+//go:noinline
+func (t snapshotTree) GetString(k string) (any, bool) {
+	if t.root == nil {
+		return nil, false
+	}
+	if !t.root.strings {
+		return t.Get(k)
+	}
+	return t.getString(k)
+}
+
 //go:noinline
 func (t snapshotTree) Get(key any) (any, bool) {
+	if t.root != nil && t.root.strings {
+		return t.getString(key.(string))
+	}
 	n := t.root.node
 	for n != nil && len(n.children) > 0 {
 		n = n.children[childIndex(t.root, n, key)]

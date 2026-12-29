@@ -110,3 +110,16 @@ func TestFullStderrKeepsWorkerDiagnosticsAliveAndPanicRecordsTheTail(t *testing.
 		t.Fatalf("the record carries no backtrace: %s", diagnostics)
 	}
 }
+
+// Exercise the symlink case on Linux, where it needs no special privileges.
+func TestWindowsProbeStagedLoginSymlink(t *testing.T) {
+	root, home := t.TempDir(), t.TempDir()
+	ownership := filepath.Join(root, "ownership.json")
+	if err := os.WriteFile(ownership, []byte("owner"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(ownership, filepath.Join(home, "auth.json")); err != nil {
+		t.Fatal(err)
+	}
+	checkStagedLogin(t, root, home, "owner", "")
+}

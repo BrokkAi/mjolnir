@@ -306,7 +306,8 @@ func TestAnEndedOperationTakesDownOnlyItsOwnProgress(t *testing.T) {
 		}
 	}
 	originDialog := func(d *tui.DashboardState) {
-		d.ShowRepositoryOriginDialog("session-1", "project", "abc", "old", "new", launch)
+		pre := startResumeCheck(t, d)
+		d.ShowRepositoryOriginDialog("session-1", "project", "abc", "old", "new", pre.Launch)
 	}
 	closed := (*tui.DashboardState).CancelModal
 	mounts := tui.DashboardActionValidateSessionMounts{TargetTemplateID: "podman", Launch: launch}
@@ -1542,7 +1543,8 @@ func TestACheckTheDaemonRefusedIsShownAsTheDaemonWroteIt(t *testing.T) {
 		t.Run("replace origin/"+test.name, func(t *testing.T) {
 			answered := daemonAnswer(t, test.answer, origin)
 			c := noticeOperations()
-			c.dashboard.ShowRepositoryOriginDialog("session-1", "project", "abc", "old", "new", launch)
+			pre := startResumeCheck(t, c.dashboard)
+			c.dashboard.ShowRepositoryOriginDialog("session-1", "project", "abc", "old", "new", pre.Launch)
 			repository := "project"
 			c.applyDashboardIoUpdate(dashboardIoUpdateResumeRepositoryPreflight{
 				generation: c.dashboard.SessionPreflightGeneration(), launch: launch, submittedRepositoryID: &repository, err: answered,

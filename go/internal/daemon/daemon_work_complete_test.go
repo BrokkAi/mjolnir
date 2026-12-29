@@ -960,3 +960,223 @@ func TestActivityWorkCompleteReplyID(t *testing.T) {
 		})
 	}
 }
+
+// An incremental pass must leave the store as a full scan would: after each
+// step, a full scan over the same projection has nothing left to change. The
+// steps that move nothing a transition reads must not query the store at all.
+func TestIncrementalWorkCompleteMatchesFullScan(t *testing.T) {
+	if !isolatedTestStore(t, daemonTestsModule) {
+		return
+	}
+	const id = "incremental-root"
+	record := runtimeTestSession(id, core.DefaultWorkspaceID, core.SessionStateRunning)
+	if err := store.SaveSession(&record); err != nil {
+		t.Fatal(err)
+	}
+	var cache workCompleteReconcile
+	var p wiretypes.RuntimeProjection
+	var committedSessions core.SnapshotMap[string, core.SessionRecord]
+	syncRecord := func() {
+		t.Helper()
+		fresh, err := store.LoadSessionRecord(id)
+		if err != nil || fresh == nil {
+			t.Fatalf("load the session: %v", err)
+		}
+		p.Records.Insert(id, *fresh)
+		committedSessions.Insert(id, *fresh)
+	}
+	syncRecord()
+	now := int64(100)
+	step := func(name string, wantStoreRead bool) workCompleteOutcome {
+		t.Helper()
+		now++
+		out, transient, err := cache.run(&p, &store.CommittedState{Generation: 1, State: core.StateState{Sessions: committedSessions}}, now)
+		if err != nil || transient != nil {
+			t.Fatalf("%s: %v %v", name, transient, err)
+		}
+		if out.readStore != wantStoreRead {
+			t.Fatalf("%s: read the store = %v, want %v", name, out.readStore, wantStoreRead)
+		}
+		_, err = store.ReconcileWorkComplete(func(rows map[string]store.WorkCompleteRow, facts map[string]store.WorkCompleteSessionFact) ([]store.WorkCompleteMutation, error) {
+			m, d := workCompleteTransitions(&p, rows, now, facts, nil)
+			if len(m) != 0 || len(d) != 0 {
+				return nil, fmt.Errorf("%s: a full scan still changes %+v %+v", name, m, d)
+			}
+			return nil, nil
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return out
+	}
+	state := func() store.WorkCompleteRow {
+		t.Helper()
+		rows, err := store.LoadWorkCompleteStates()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return rows[id]
+	}
+	setIdle := func(s core.DashboardIdleState) {
+		p.DashboardIdle.Insert(id, wiretypes.DashboardIdleSnapshot{SubtreeState: s, SubtreeAgentBusy: s == core.DashboardIdleBusy})
+	}
+
+	setIdle(core.DashboardIdleIdle)
+	step("first pass baselines the idle session", true)
+	if got := state(); got.State != store.WorkCompleteStateDismissed {
+		t.Fatalf("baseline: %+v", got)
+	}
+	setIdle(core.DashboardIdleBusy)
+	step("busy arms", true)
+	if got := state(); got.State != store.WorkCompleteStateArmed {
+		t.Fatalf("arm: %+v", got)
+	}
+
+	// Views stream while the session stays armed and busy, and a subagent
+	// with no row comes and changes: none of it reaches the store.
+	for n := uint64(1); n <= 3; n++ {
+		live := runtimeTestOperational(id)
+		live.LatestOrdinal = n
+		p.Sessions.Insert(id, operationalView(id, live))
+		step("streaming views", false)
+	}
+	p.Records.Insert("incremental-child", runtimeTestSession("incremental-child", core.DefaultWorkspaceID, core.SessionStateRunning))
+	p.Subagents.Insert("incremental-child", verdSubagentLink(id, "incremental-child"))
+	step("a subagent appears", false)
+	childLive := runtimeTestOperational("incremental-child")
+	childLive.LatestOrdinal = 7
+	p.Sessions.Insert("incremental-child", operationalView("incremental-child", childLive))
+	p.DashboardIdle.Insert("incremental-child", wiretypes.DashboardIdleSnapshot{SubtreeState: core.DashboardIdleBusy, SubtreeAgentBusy: true})
+	step("a subagent changes", false)
+
+	var tail wiretypes.SessionTail
+	tail.Header.LastTurnOutcome = &core.MaterializedTurnOutcome{CompletedOrdinal: 5, CompletedAtMs: 5, Outcome: core.TurnOutcomeKindCompleted{StopReason: "end_turn"}}
+	p.Transcripts.Insert(id, tail)
+	setIdle(core.DashboardIdleIdle)
+	out := step("a new turn completes", true)
+	opened := state()
+	if !out.changed || opened.State != store.WorkCompleteStateOpen || opened.CompletedOrdinal != 5 {
+		t.Fatalf("open: %+v %+v", out, opened)
+	}
+	// The daemon's own write is not news to it.
+	step("right after its own write", false)
+
+	// A tail that only grows moves nothing a transition reads.
+	tail.LatestUserPosition = ptrTo(uint64(7))
+	p.Transcripts.Insert(id, tail)
+	step("a streamed tail", false)
+
+	// A dismissal is a store write the projection does not show.
+	if ok, err := store.DismissWorkComplete(id, opened.EpisodeID, 200); err != nil || !ok {
+		t.Fatalf("dismiss: %v %v", ok, err)
+	}
+	step("a dismissal is read back", true)
+	if got := state(); got.State != store.WorkCompleteStateDismissed || got.CompletedOrdinal != 5 {
+		t.Fatalf("dismissed: %+v", got)
+	}
+	step("nothing moved", false)
+
+	// An archive moves the committed facts while the projection is still stale.
+	if err := store.SetSessionArchived(id, true); err != nil {
+		t.Fatal(err)
+	}
+	fresh, err := store.LoadSessionRecord(id)
+	if err != nil || fresh == nil {
+		t.Fatalf("load the archived session: %v", err)
+	}
+	committedSessions.Insert(id, *fresh)
+	step("an archive deletes the row", true)
+	if rows, err := store.LoadWorkCompleteStates(); err != nil || len(rows) != 0 {
+		t.Fatalf("archived row survived: %+v %v", rows, err)
+	}
+}
+
+// A suspend commits while the projection still shows the session busy: the
+// incremental pass reads the committed facts, so the stale projection cannot
+// arm the row, and the projection catching up is noticed.
+func TestIncrementalWorkCompleteFencesStaleProjection(t *testing.T) {
+	if !isolatedTestStore(t, daemonTestsModule) {
+		return
+	}
+	const id = "incremental-fence"
+	record := runtimeTestSession(id, core.DefaultWorkspaceID, core.SessionStateRunning)
+	if err := store.SaveSession(&record); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.ApplyWorkCompleteTransitions([]store.WorkCompleteMutation{{Row: store.WorkCompleteRow{SessionID: id, State: store.WorkCompleteStateArmed, CompletedOrdinal: 5, CompletedAtMs: 5, ArmedAtMs: 5, UpdatedAtMs: 5}}}); err != nil {
+		t.Fatal(err)
+	}
+	var cache workCompleteReconcile
+	defer cache.close()
+	var p wiretypes.RuntimeProjection
+	var committedSessions core.SnapshotMap[string, core.SessionRecord]
+	now := int64(100)
+	step := func(name string, wantStoreRead bool) {
+		t.Helper()
+		now++
+		out, transient, err := cache.run(&p, &store.CommittedState{Generation: 1, State: core.StateState{Sessions: committedSessions}}, now)
+		if err != nil || transient != nil || out.readStore != wantStoreRead {
+			t.Fatalf("%s: %+v %v %v, want read the store = %v", name, out, transient, err, wantStoreRead)
+		}
+		_, err = store.ReconcileWorkComplete(func(rows map[string]store.WorkCompleteRow, facts map[string]store.WorkCompleteSessionFact) ([]store.WorkCompleteMutation, error) {
+			if m, d := workCompleteTransitions(&p, rows, now, facts, nil); len(m) != 0 || len(d) != 0 {
+				return nil, fmt.Errorf("%s: a full scan still changes %+v %+v", name, m, d)
+			}
+			return nil, nil
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	state := func() store.WorkCompleteState {
+		t.Helper()
+		rows, err := store.LoadWorkCompleteStates()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return rows[id].State
+	}
+	load := func(stale bool) {
+		t.Helper()
+		fresh, err := store.LoadSessionRecord(id)
+		if err != nil || fresh == nil {
+			t.Fatalf("load the session: %v", err)
+		}
+		committedSessions.Insert(id, *fresh)
+		if !stale {
+			p.Records.Insert(id, *fresh)
+		}
+	}
+	load(false)
+	p.DashboardIdle.Insert(id, wiretypes.DashboardIdleSnapshot{SubtreeState: core.DashboardIdleBusy, SubtreeAgentBusy: true})
+	step("first pass", true)
+	if got := state(); got != store.WorkCompleteStateArmed {
+		t.Fatalf("armed row: %v", got)
+	}
+
+	record.State = core.SessionStateStopped
+	if err := store.SaveSuspendedSession(&record); err != nil {
+		t.Fatal(err)
+	}
+	load(true)
+	step("suspend with a stale projection", true)
+	if got := state(); got != store.WorkCompleteStateDismissed {
+		t.Fatalf("the stale busy projection re-armed a suspended session: %v", got)
+	}
+
+	record.State = core.SessionStateRunning
+	if err := store.SaveSession(&record); err != nil {
+		t.Fatal(err)
+	}
+	load(false)
+	p.DashboardIdle.Insert(id, wiretypes.DashboardIdleSnapshot{SubtreeState: core.DashboardIdleIdle})
+	step("resume, idle", true)
+	if got := state(); got != store.WorkCompleteStateDismissed {
+		t.Fatalf("quick resume: %v", got)
+	}
+	p.DashboardIdle.Insert(id, wiretypes.DashboardIdleSnapshot{SubtreeState: core.DashboardIdleBusy, SubtreeAgentBusy: true})
+	step("busy arms again", true)
+	if got := state(); got != store.WorkCompleteStateArmed {
+		t.Fatalf("re-arm: %v", got)
+	}
+}

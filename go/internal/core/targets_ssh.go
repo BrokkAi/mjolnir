@@ -199,17 +199,7 @@ func OpenSSHLocalPath(path string) string {
 	if runtime.GOOS != "windows" {
 		return path
 	}
-	const verbatim, verbatimUNC = `\\?\`, `\\?\UNC\`
-	if strings.HasPrefix(path, verbatimUNC) {
-		return `\\` + path[len(verbatimUNC):]
-	}
-	if strings.HasPrefix(path, verbatim) {
-		drive := path[len(verbatim):]
-		if len(drive) >= 2 && drive[1] == ':' && isSSHASCIILetter(drive[0]) && (len(drive) == 2 || drive[2] == '\\') {
-			return drive
-		}
-	}
-	return path
+	return WindowsPathWithoutVerbatimPrefix(path)
 }
 
 // scpArgs is the connection's `ssh` arguments rewritten for `scp`, which
@@ -1093,9 +1083,8 @@ func IsRuntimeContainerID(value string) bool {
 	return len(value) >= 12 && len(value) <= 128 && isSSHASCIIHex(value)
 }
 
-// SSHTransportExitStatus: `ssh` reserves exit status 255 for its own
-// transport failures; a remote command never produces it, so the remote
-// side provably never ran.
+// SSHTransportExitStatus is also returned when a connection breaks after
+// dispatch. Only an explicit refusal proves the remote command never ran.
 const SSHTransportExitStatus = 255
 
 // isPreAuthenticationHangup matches stderr lines OpenSSH prints only when

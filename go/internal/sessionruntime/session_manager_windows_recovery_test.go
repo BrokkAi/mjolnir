@@ -64,7 +64,7 @@ func (e *observedRecoveryExecutor) Execute(command *core.CommandSpec) (core.Comm
 			}
 			e.reads++
 			if !e.published {
-				return core.CommandOutput{Status: 1, Stderr: []byte("missing helper")}, nil
+				return core.CommandOutput{Status: 1, Stdout: []byte("hel-run-missing\r\n")}, nil
 			}
 			if e.denied {
 				return core.CommandOutput{Status: 1, Stderr: []byte("hel-run-start\naccess denied\n\nhel-run-exit: 1\n")}, nil
@@ -279,7 +279,7 @@ func (e *unresponsiveRecoveryExecutor) Execute(command *core.CommandSpec) (core.
 		return core.CommandOutput{Stdout: []byte("old")}, nil
 	case "verify shared Mjolnir worker":
 		if !e.published || e.missingAfterPublish {
-			return core.CommandOutput{Status: 1}, nil
+			return core.CommandOutput{Status: 1, Stdout: []byte("hel-run-missing\r\n")}, nil
 		}
 		return core.CommandOutput{Stderr: []byte("hel-run-start\n\nhel-run-exit: 0\n")}, nil
 	case "publish and link Mjolnir worker":
@@ -473,7 +473,7 @@ func (e *fullMissingControlExecutor) Execute(command *core.CommandSpec) (core.Co
 		}
 		e.reads++
 		if !e.available {
-			return core.CommandOutput{Status: 1, Stderr: []byte("missing helper")}, nil
+			return core.CommandOutput{Status: 1, Stdout: []byte("hel-run-missing\r\n")}, nil
 		}
 		return core.CommandOutput{Stdout: []byte("missing\n"), Stderr: []byte("hel-run-start\n\nhel-run-exit: 0\n")}, nil
 	default:

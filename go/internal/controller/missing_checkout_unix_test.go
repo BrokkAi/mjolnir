@@ -8,9 +8,11 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -22,6 +24,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/profilecatalog"
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
+	"github.com/BrokkAi/mjolnir/go/internal/targets"
 )
 
 // Hard-won: #2416: a cancelled Suspend repeatedly restarted the harness in a deleted checkout.
@@ -221,7 +224,7 @@ func TestSuspendAttachedLocalOrigin(t *testing.T) {
 	record.Target = core.TargetLocatorSshBare{Host: "builder"}
 	settings := core.TargetRuntimeSettingsFromTemplate(config.Targets["ssh-bare"])
 	record.TargetRuntime = &settings
-	requireNoError(t, verifyPublishedSuspendMirror(id, &record, &config, mirror, false, executor))
+	requireNoError(t, verifyPublishedSuspendMirror(id, &record, &config, mirror, false, acceptedSuspendMirror, executor))
 	record.Target = nil
 	record.State = core.SessionStateStopped
 	config.Profiles[record.LastProfile] = core.NewHarnessProfile(record.HarnessKind, t.TempDir())
@@ -245,7 +248,7 @@ func TestSuspendAttachedLocalOrigin(t *testing.T) {
 		t.Fatalf("Resume on a different host: %v", err)
 	}
 	container := store.CheckpointTestSession(id)
-	if err := verifyPublishedSuspendMirror(id, &container, &config, mirror, false, executor); err == nil || !strings.Contains(err.Error(), "no network remote") {
+	if err := verifyPublishedSuspendMirror(id, &container, &config, mirror, false, acceptedSuspendMirror, executor); err == nil || !strings.Contains(err.Error(), "no network remote") {
 		t.Fatalf("Suspend before workspace teardown: %v", err)
 	}
 }
@@ -965,6 +968,39 @@ func TestMoveConfirmationRefusesFailedInventoryOnOneTerminalLine(t *testing.T) {
 	}
 }
 
+func TestSuspendPreflightRefusesMissingConfiguredBundle(t *testing.T) {
+	if !inIsolatedStore(t) {
+		return
+	}
+	installIsolatedWriter(t)
+	const sessionID = "suspend-missing-bundle"
+	const bundleID = "lost-project"
+	controller, workerRoot := interruptedLocalSuspendFixture(t, t.TempDir(), sessionID)
+	controller.State.Sessions.IndexMut(sessionID).BundleID = bundleID
+	PersistControllerFixture(&controller)
+	// An accepted suspend still needs origin-delta capture after the bundle disappears.
+	requireNoError(t, core.WorkerSuspendWrite(workerRoot, core.WorkerSuspendAccepted, "private-operation"))
+
+	_, err := controller.SuspendPreflight(sessionID, true, false, false, core.ProcessExecutor{})
+	refusal, ok := core.RefusalOf(err)
+	if !ok || refusal.Kind() != core.RefusalKindPrecondition {
+		t.Fatalf("expected a localized missing bundle refusal, got %v", err)
+	}
+	english := refusal.Message()
+	if !strings.Contains(english, bundleID) || !strings.Contains(strings.ToLower(english), "restore") {
+		t.Fatalf("expected instructions to restore the missing bundle, got %q", english)
+	}
+	for _, language := range []l10n.Language{"es", "fr", "pt-BR"} {
+		message := refusal.MessageIn(l10n.For(language))
+		if message == english || !strings.Contains(message, bundleID) || !strings.Contains(message, "config.toml") {
+			t.Errorf("%s refusal = %q", language, message)
+		}
+		if strings.Contains(message, workerRoot) || strings.Contains(message, "private-operation") {
+			t.Errorf("unexpected diagnostic in refusal: %q", message)
+		}
+	}
+}
+
 // #2502: the check passed even though Suspend refused the missing directory.
 func TestSuspendPreflightMissingManagedDirectory(t *testing.T) {
 	if !inIsolatedStore(t) {
@@ -1020,5 +1056,329 @@ func TestSuspendPreflightMissingManagedDirectory(t *testing.T) {
 				t.Fatalf("history-only blocked: %+v", history.Blockers)
 			}
 		})
+	}
+}
+
+func TestLegacyAttachedHistoryOnlyPreflight(t *testing.T) {
+	if !inIsolatedStore(t) {
+		return
+	}
+	installIsolatedWriter(t)
+	for _, tc := range []struct {
+		kind              string
+		withoutGit, allow bool
+	}{
+		{kind: "plain", allow: true},
+		{kind: "plain-unavailable", withoutGit: true, allow: true},
+		{kind: "unborn", allow: true},
+		{kind: "git"},
+		{kind: "git-unavailable", withoutGit: true},
+		{kind: "nested", withoutGit: true},
+		{kind: "broken-link"},
+		{kind: "loop", withoutGit: true},
+		{kind: "dangling", withoutGit: true},
+		{kind: "missing"},
+	} {
+		kind := tc.kind
+		t.Run(kind, func(t *testing.T) {
+			id := "legacy-" + kind
+			ctl, _ := interruptedLocalSuspendFixture(t, t.TempDir(), id)
+			record := ctl.State.Sessions.IndexMut(id)
+			path := t.TempDir()
+			switch kind {
+			case "git", "git-unavailable":
+				path = CommittedRepository(t)
+			case "nested":
+				path = filepath.Join(CommittedRepository(t), "nested")
+			case "dangling":
+				requireNoError(t, os.Symlink("unmounted", filepath.Join(path, ".git")))
+			case "loop":
+				requireNoError(t, os.Symlink(".git", filepath.Join(path, ".git")))
+			case "unborn":
+				store.TestGit(path, []string{"init", "-q"})
+			case "broken-link":
+				gitfile := "gitdir: " + filepath.Join(path, "unmounted") + "\n"
+				requireNoError(t, os.WriteFile(filepath.Join(path, ".git"), []byte(gitfile), 0o644))
+			case "missing":
+				path = filepath.Join(path, "missing")
+			}
+			record.ProjectDirectory = &path
+			record.Project = nil
+			record.State = core.SessionStateRunning
+			PersistControllerFixture(&ctl)
+			ctl.State.EnvironmentOwners.Insert(id, id)
+			if tc.withoutGit {
+				t.Setenv("PATH", t.TempDir())
+			}
+			executor := core.ProcessExecutor{}
+			results := map[string]error{}
+			for stage, dryRun := range map[string]bool{"public": false, "dry run": true} {
+				pre, err := ctl.SuspendPreflight(id, dryRun, false, true, executor)
+				results[stage] = err
+				if tc.allow && pre.HasBlockers() {
+					t.Errorf("%s: blocked: %+v", stage, pre.Blockers)
+				}
+			}
+			_, results["actual"] = ctl.checkOriginDeltaPreflight(id, &core.SuspendConsent{HistoryOnly: true}, nil, nil, executor)
+			if kind == "dangling" {
+				results["validate"] = ValidateHistoryOnlySuspend(ctl.State.Sessions.Index(id), &ctl.Config, executor)
+			}
+			if kind == "plain" {
+				results["nil executor"] = ValidateHistoryOnlySuspend(ctl.State.Sessions.Index(id), &ctl.Config, nil)
+			}
+			for stage, err := range results {
+				switch {
+				case !tc.allow || stage == "nil executor":
+					if reason, ok := core.RefusalOf(err); !ok || !strings.Contains(reason.Message(), "no recorded network origin") {
+						t.Errorf("%s: expected missing origin refusal, got %v", stage, err)
+					}
+				case err != nil:
+					t.Errorf("%s: unexpected refusal: %v", stage, err)
+				}
+			}
+		})
+	}
+}
+
+func TestInterruptedClosePinnedHistoryOnlyLiveCheckout(t *testing.T) {
+	if !inIsolatedStore(t) {
+		return
+	}
+	installIsolatedWriter(t)
+	path := CommittedRepository(t)
+	ctl, id := pinnedHistoryFixture(t, "live-history", path, acceptedRawSession(t, path).Project)
+	// The same generation would be refused for a fresh capture.
+	if err := ValidateHistoryOnlySuspend(ctl.State.Sessions.Index(id), &ctl.Config, core.ProcessExecutor{}); !errors.Is(err, errHistoryOnlyOrigin) {
+		t.Fatalf("fresh capture without a recorded origin: %v", err)
+	}
+	before, err := store.LoadPublishedGeneration(id)
+	requireNoError(t, err)
+	pre, err := ctl.SuspendPreflight(id, true, false, true, core.ProcessExecutor{})
+	requireNoError(t, err)
+	if len(pre.Blockers) != 0 {
+		t.Fatalf("pinned history-only dry run blocked: %+v", pre.Blockers)
+	}
+	after, err := store.LoadPublishedGeneration(id)
+	requireNoError(t, err)
+	if before == nil || !reflect.DeepEqual(before, after) {
+		t.Fatalf("dry run changed published generation: before %+v, after %+v", before, after)
+	}
+	ctx := t.Context()
+	manager, err := sessionruntime.SpawnSessionManager(ctx)
+	requireNoError(t, err)
+	defer shutdownLatchSessionManager(ctx, t, manager)
+	admission := store.SessionAdmission(id)
+	deferred, err := ctl.RecoverInterruptedCloseManaged(ctx, &admission, id, core.ProcessExecutor{}, &manager.Control, &core.SuspendConsent{HistoryOnly: true}, nil, SuspendSettlementSuspend)
+	record, readErr := store.ReadDurableSessionRecord(id)
+	requireNoError(t, readErr)
+	if err != nil || deferred || record.State != core.SessionStateStopped || record.Target != nil {
+		if record.LastCheckpointError != nil {
+			t.Logf("checkpoint error: %s", *record.LastCheckpointError)
+		}
+		t.Fatalf("pinned history-only recovery: deferred %v state %v target %v error %v", deferred, record.State, record.Target, err)
+	}
+	_, err = os.Stat(filepath.Join(path, "nested", "file.txt"))
+	requireNoError(t, err)
+}
+
+func TestSuspendMissingCheckoutWithoutOriginOrCheckpoint(t *testing.T) {
+	t.Parallel()
+	const child = "MJ_TEST_MISSING_RAW_NO_ORIGIN"
+	if !teInChild(t, child, []string{"running", "parked"}, func(test *targets.IsolatedTest, _, _ string) {
+		test.Env(core.LatchRelayMaxProtocol, fmt.Sprint(core.RelayProtocolVersion)).
+			Env(core.LatchRelayJournalsBeforeClose, core.LateHarnessNotification)
+	}) {
+		return
+	}
+	installIsolatedWriter(t)
+	ctx := t.Context()
+	const id = core.LatchRelaySession
+	ctl, channels, handle := unscopedCheckpointWorker(t, ctx)
+	WaitUntilTheActorServesAgain(ctx, handle)
+	session := ctl.State.Sessions.IndexMut(id)
+	path := *session.ProjectDirectory
+	session.Checkpoint = nil
+	ctl.Config.Bundles[session.BundleID] = store.LocalBundle(path)
+	want := core.SessionStateError
+	if os.Getenv(child) == "parked" {
+		session.State = core.SessionStateParked
+		want = core.SessionStateParked
+	}
+	requireNoError(t, store.SaveSession(session))
+	requireNoError(t, os.RemoveAll(path))
+	logs := captureSessionLog(t)
+	executor := newFenceFixtureExecutor(t, core.ProcessExecutor{})
+	executor.publishFiles = true
+	admission := store.SessionAdmission(id)
+	t.Cleanup(admission.Release)
+	_, err := ctl.SuspendSessionManagedControlled(ctx, &admission, id, executor, &channels.Control, &core.SuspendConsent{}, nil, SuspendSettlementSuspend, CheckpointRetryWithoutCheckpoint)
+	if !errors.Is(err, errHistoryOnlyOrigin) {
+		t.Fatalf("want missing network origin, got %v", err)
+	}
+	record := lifecycleCRequireDurableState(t, id, want, err.Error())
+	generation, loadErr := store.LoadPublishedGeneration(id)
+	requireNoError(t, loadErr)
+	if generation != nil || record.Checkpoint != nil {
+		t.Fatal("refused Suspend published a checkpoint")
+	}
+	refusal, ok := core.RefusalOf(err)
+	if !ok || refusal.IsFinal() || !strings.Contains(refusal.Error(), "Recreate the directory") ||
+		!strings.Contains(refusal.Error(), "--history-only cannot rebuild") ||
+		!strings.Contains(refusal.Error(), "trace --session "+id) || strings.Contains(alternateErrorText(err), path) {
+		t.Errorf("want a retryable missing-directory refusal with trace advice, got %v", alternateErrorText(err))
+	}
+	if got := logs.traced(id, path); got != 1 {
+		t.Errorf("got %d session warnings naming the directory, want 1:\n%s", got, logs.text())
+	}
+}
+
+// #3464: only a session capturing its own checkout needs a recorded origin.
+func TestHistoryOnlyPreflightAttachedOwnership(t *testing.T) {
+	if !inIsolatedStore(t) {
+		return
+	}
+	installIsolatedWriter(t)
+	path := CommittedRepository(t)
+	for _, kind := range []string{"running", "borrower", "stopped", "stopped-targetless", "failed-targetless", "unbound"} {
+		t.Run(kind, func(t *testing.T) {
+			id := "history-" + kind
+			ctl, _ := interruptedLocalSuspendFixture(t, t.TempDir(), id)
+			record := ctl.State.Sessions.IndexMut(id)
+			record.ProjectDirectory = &path
+			record.Project = nil
+			record.State = core.SessionStateRunning
+			switch kind {
+			case "stopped", "stopped-targetless":
+				record.State = core.SessionStateStopped
+			case "failed-targetless":
+				record.State = core.SessionStateError
+			}
+			if strings.HasSuffix(kind, "-targetless") {
+				record.Target = nil
+			}
+			PersistControllerFixture(&ctl)
+			switch kind {
+			case "borrower":
+				// Migration 157 retained paths copied from the owner by older daemons.
+				owner := *record
+				owner.ID = "history-parent"
+				ctl.State.Sessions.Insert(owner.ID, owner)
+				ctl.State.EnvironmentOwners.Insert(owner.ID, owner.ID)
+				ctl.State.EnvironmentOwners.Insert(id, owner.ID)
+			case "unbound":
+				ctl.State.EnvironmentOwners.Remove(id)
+			}
+			_, attached := ctl.State.Sessions.Index(id).RecordCheckout().(core.CheckoutAttached)
+			owns, known := ctl.State.OwnsEnvironment(id)
+			if !attached || known != (kind != "unbound") || owns != (known && kind != "borrower") {
+				t.Fatalf("attached=%t owns=%t known=%t", attached, owns, known)
+			}
+			_, err := ctl.SuspendPreflight(id, true, false, true, core.ProcessExecutor{})
+			switch kind {
+			case "running":
+				if !errors.Is(err, errHistoryOnlyOrigin) {
+					t.Fatalf("expected origin refusal, got %v", err)
+				}
+			case "unbound":
+				if err == nil || err.Error() != "session has no environment binding" {
+					t.Fatalf("expected missing binding, got %v", err)
+				}
+			default:
+				requireNoError(t, err)
+			}
+		})
+	}
+}
+
+func legacySuspendProbe(t *testing.T, readmit error) *checkpointTestsExecutor {
+	t.Helper()
+	yielded, probed, finished := false, false, false
+	t.Cleanup(func() {
+		if yielded || !probed || !finished {
+			t.Errorf("legacy checkout probe: yielded=%t probed=%t finished=%t", yielded, probed, finished)
+		}
+	})
+	return &checkpointTestsExecutor{
+		beginResumable: func() error {
+			if yielded {
+				t.Fatal("nested yield")
+			}
+			yielded = true
+			return nil
+		},
+		endResumable: func(string) error {
+			yielded = false
+			if probed && !finished {
+				finished = true
+				return readmit
+			}
+			return nil
+		},
+		execute: func(cmd *core.CommandSpec) (core.CommandOutput, error) {
+			if cmd.Purpose == "resolve project checkout" {
+				probed = true
+				if !yielded {
+					t.Error("legacy checkout probe held upgrade admission")
+				}
+			}
+			return core.ProcessExecutor{}.Execute(cmd)
+		},
+	}
+}
+
+func TestHistoryOnlySuspendPreflightYieldsForLegacyDirectoryProbe(t *testing.T) {
+	if !inIsolatedStore(t) {
+		return
+	}
+	installIsolatedWriter(t)
+	const id = "legacy-preflight"
+	ctl, _ := interruptedLocalSuspendFixture(t, t.TempDir(), id)
+	session := ctl.State.Sessions.IndexMut(id)
+	session.State = core.SessionStateRunning
+	session.ProjectDirectory = ctlStr(CommittedRepository(t))
+	session.Project = nil
+	PersistControllerFixture(&ctl)
+	admission := store.SessionAdmission(id)
+	defer admission.Release()
+	_, err := ctl.SuspendSessionManagedControlled(t.Context(), &admission, id, legacySuspendProbe(t, nil), nil, &core.SuspendConsent{HistoryOnly: true}, nil, SuspendSettlementSuspend, CheckpointRetryWithoutCheckpoint)
+	if !errors.Is(err, errHistoryOnlyOrigin) {
+		t.Fatalf("expected missing origin refusal, got %v", err)
+	}
+}
+
+func TestSuspendFailedRestartLegacyAdviceHandoff(t *testing.T) {
+	if !inIsolatedStore(t) {
+		return
+	}
+	installIsolatedWriter(t)
+	const id = "restart-advice-handoff"
+	ctl, root := interruptedLocalSuspendFixture(t, t.TempDir(), id)
+	session := ctl.State.Sessions.IndexMut(id)
+	// Legacy attached directory without a recorded origin or project shape.
+	session.ProjectDirectory = ctlStr(t.TempDir())
+	session.Project = nil
+	clear(ctl.Config.Profiles)
+	PersistControllerFixture(&ctl)
+	attempt, err := originDeltaSuspendLoad(&ctl, id, core.ProcessExecutor{})
+	requireNoError(t, err)
+	requireNoError(t, attempt.accept(core.ProcessExecutor{}, false, true))
+	requireNoError(t, store.SaveSuspensionIntent(session, nil, &core.SuspendConsent{}))
+	admission := store.SessionAdmission(id)
+	failure := errors.New("capture failed")
+	executor := legacySuspendProbe(t, errors.New("handoff during restart advice"))
+	manager := sessionruntime.SessionManagerControl{SessionGate: core.NewRecoveryGate()}
+	_, err = store.RunAdmitted(t.Context(), &admission, id, func(ctx context.Context) (struct{}, error) {
+		capture := &suspendCapture{manager: &manager}
+		defer capture.release()
+		return struct{}{}, ctl.restartAfterRefusedOriginDelta(ctx, &admission, id, executor, capture, &attempt, session, failure)
+	})
+	if !errors.Is(err, failure) {
+		t.Fatalf("lost original failure after handoff: %v", err)
+	}
+	requireErrorContains(t, err, "session profile is missing")
+	lifecycleCRequireDurableState(t, id, core.SessionStateClosing, err.Error())
+	restart, ok, err := core.WorkerSuspendRead[core.SuspendReceipt](root, core.WorkerSuspendRestart)
+	if err != nil || !ok || restart.Error == nil || *restart.Error != failure.Error() {
+		t.Fatalf("lost rollback: %v, %v", restart, err)
 	}
 }

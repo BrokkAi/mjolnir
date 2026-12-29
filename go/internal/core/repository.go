@@ -808,17 +808,23 @@ func (p checkoutProbe) roots(executor CommandExecutor) (directoryRoots, error) {
 	return directoryRoots{checkoutRoot: checkoutRoot, repositoryRoot: repositoryRoot}, nil
 }
 
+// CheckoutRemoteIdentity requires a network identity for a checkout's selected remote.
+func CheckoutRemoteIdentity(path, fetchURL string) (RepositoryIdentity, error) {
+	identity := RepositoryIdentityFromRemote(fetchURL)
+	if identity == nil {
+		return nil, RefusalUnusablef("The Git remote cannot identify this project. Check `git remote -v` and set a valid network fetch URL.").
+			Wrap(fmt.Errorf("invalid repository identity remote for %s", path))
+	}
+	return identity, nil
+}
+
 func directoryIdentity(path string, host *string, repositoryRoot string, executor CommandExecutor) (RepositoryIdentity, error) {
 	url, err := IdentityFetchURL(path, executor)
 	if err != nil {
 		return nil, err
 	}
 	if url != nil {
-		identity := RepositoryIdentityFromRemote(*url)
-		if identity == nil {
-			return nil, fmt.Errorf("invalid repository identity remote for %s", path)
-		}
-		return identity, nil
+		return CheckoutRemoteIdentity(path, *url)
 	}
 	if host != nil {
 		return RepositoryIdentityRemoteDirectory{Host: *host, Root: repositoryRoot}, nil

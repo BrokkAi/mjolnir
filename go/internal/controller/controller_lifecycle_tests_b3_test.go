@@ -176,12 +176,17 @@ func lifecycleBFieldsFile(t *testing.T) ([]byte, checkpoint.ManifestFile) {
 
 func cleanMoveCaptureFixture(t *testing.T) (Controller, string, core.MoveOperation) {
 	t.Helper()
+	controller, id := pinnedHistoryFixture(t, "move-clean-receipt", t.TempDir(), nil)
+	return controller, id, SourceRecoveryOperation(controller.State.Sessions.Index(id))
+}
+
+func pinnedHistoryFixture(t *testing.T, id, checkout string, project *core.ProjectBundleSnapshot) (Controller, string) {
+	t.Helper()
 	directory := t.TempDir()
-	id := "move-clean-receipt"
 	controller, root := interruptedLocalSuspendFixture(t, directory, id)
-	checkout := filepath.Join(directory, "checkout")
-	requireNoError(t, os.MkdirAll(checkout, 0o777))
-	controller.State.Sessions.GetMut(id).ProjectDirectory = &checkout
+	record := controller.State.Sessions.GetMut(id)
+	record.ProjectDirectory = &checkout
+	record.Project = project
 	PersistControllerFixture(&controller)
 	controller.State.EnvironmentOwners.Insert(id, id)
 	attempt, err := originDeltaSuspendLoad(&controller, id, core.ProcessExecutor{})
@@ -216,8 +221,7 @@ func cleanMoveCaptureFixture(t *testing.T) (Controller, string, core.MoveOperati
 	_, err = store.PublishTestGeneration(id, 1, 0, "one", string(manifestJSON), false)
 	requireNoError(t, err)
 	requireNoError(t, store.RecordSuspendGeneration(id, 1, true))
-	operation := SourceRecoveryOperation(controller.State.Sessions.Index(id))
-	return controller, id, operation
+	return controller, id
 }
 
 func TestRecoverMoveFinalCaptureCleanReceiptWithoutRequest(t *testing.T) {
@@ -507,6 +511,11 @@ func TestLifecycleRecoversPublishedSuspendAndSealsNewerDestroyingGeneration(t *t
 		scenarioManifest.Files = slices.Clone(manifest.Files)
 		scenarioManifest.RepositoriesCovered = slices.Clone(manifest.RepositoriesCovered)
 		if historyOnly {
+			// Older sessions can rely on the configured GitHub source.
+			controller.Config.Bundles[session.BundleID] = core.ProjectBundle{
+				PrimaryRepo:  "project",
+				Repositories: []core.ProjectRepository{{ID: "project", Github: ctlStr("owner/project"), Destination: "project"}},
+			}
 			scenarioManifest.HistoryOnly = true
 			scenarioManifest.RepositoriesCovered = []string{}
 		} else {
@@ -538,9 +547,9 @@ func TestLifecycleRecoversPublishedSuspendAndSealsNewerDestroyingGeneration(t *t
 			if mirror == nil {
 				t.Fatalf("%s: no generation is published", id)
 			}
-			requireNoError(t, verifyPublishedSuspendMirror(id, controller.State.Sessions.Index(id), &controller.Config, mirror, historyOnly, core.ProcessExecutor{}))
+			requireNoError(t, verifyPublishedSuspendMirror(id, controller.State.Sessions.Index(id), &controller.Config, mirror, historyOnly, acceptedSuspendMirror, core.ProcessExecutor{}))
 			if historyOnly {
-				if verifyPublishedSuspendMirror(id, controller.State.Sessions.Index(id), &controller.Config, mirror, false, core.ProcessExecutor{}) == nil {
+				if verifyPublishedSuspendMirror(id, controller.State.Sessions.Index(id), &controller.Config, mirror, false, acceptedSuspendMirror, core.ProcessExecutor{}) == nil {
 					t.Fatalf("%s: a full suspend must reject a history-only generation", id)
 				}
 			}
@@ -647,7 +656,7 @@ func TestInterruptedCloseTerminatedEc2(t *testing.T) {
 		"live", "matching", "newer", "old-zero", "archive", "history", "full-with-consent", "before-failure",
 		"missing", "unpublished-intent", "corrupt", "partial", "no-projection", "mismatch",
 		"conversation-only-over-legacy", "damaged-over-legacy", "retained-over-legacy", "broken-legacy",
-		"raw-lost", "raw-pinned", "without", "cancelled", "local-delta",
+		"raw-lost", "raw-pinned", "raw-copy-missing", "raw-copy-pinned-missing", "raw-copy-local", "raw-copy-network", "without", "cancelled", "local-delta",
 	} {
 		t.Run(name, func(t *testing.T) {
 			if !inIsolatedStore(t) {
@@ -656,13 +665,25 @@ func TestInterruptedCloseTerminatedEc2(t *testing.T) {
 			installIsolatedWriter(t)
 			s := terminatedEc2ParkSession(t, core.SessionStateClosing)
 			id := s.ID
+			rawHistory := strings.HasPrefix(name, "raw-copy-")
+			missingOrigin := name == "raw-copy-pinned-missing" || name == "raw-copy-missing" || name == "raw-copy-local"
 			raw := name == "raw-lost" || name == "raw-pinned"
-			if raw {
+			if raw || rawHistory {
 				workspace := "/lost/checkout"
 				s.Target = core.TargetLocatorSshBare{Host: "host", Workspace: workspace, WorkerID: &id}
 				s.TargetRuntime.Kind = core.LocatorKindName(s.Target)
 				s.TargetTemplateID = "spot-raw"
 				s.ProjectDirectory = &workspace
+				if rawHistory {
+					path := CommittedRepository(t)
+					s.Project = acceptedRawSession(t, path).Project
+					if name == "raw-copy-local" {
+						s.Project.NetworkSources = map[string]core.NetworkGitSource{"project": {FetchURL: path}}
+					} else if name == "raw-copy-network" {
+						s.Project.NetworkSources = map[string]core.NetworkGitSource{"project": {FetchURL: FixtureFetchURL}}
+					}
+					requireNoError(t, store.SaveSession(&s))
+				}
 			}
 			badPin := name == "unpublished-intent" || name == "corrupt"
 			fallback := name == "conversation-only-over-legacy" || name == "damaged-over-legacy" || name == "retained-over-legacy"
@@ -715,7 +736,7 @@ func TestInterruptedCloseTerminatedEc2(t *testing.T) {
 			if mirror {
 				fields, file := lifecycleBFieldsFile(t)
 				repos := []string{"project"}
-				historyMirror := name == "history" || name == "conversation-only-over-legacy" || name == "mismatch"
+				historyMirror := rawHistory || name == "history" || name == "conversation-only-over-legacy" || name == "mismatch"
 				retained := map[string]string{}
 				if raw || name == "retained-over-legacy" {
 					retained["project"] = "/lost/checkout"
@@ -738,6 +759,9 @@ func TestInterruptedCloseTerminatedEc2(t *testing.T) {
 				if name == "corrupt" || name == "damaged-over-legacy" {
 					requireNoError(t, os.Remove(path))
 				}
+			}
+			if name == "raw-copy-local" || name == "raw-copy-pinned-missing" {
+				requireNoError(t, store.RecordSuspendGeneration(id, 1, true))
 			}
 			if name == "matching" || name == "newer" || badPin || name == "raw-pinned" {
 				requireNoError(t, store.RecordSuspendGeneration(id, 1, false))
@@ -764,16 +788,22 @@ func TestInterruptedCloseTerminatedEc2(t *testing.T) {
 				current, err := store.LoadPublishedGeneration(id)
 				requireNoError(t, err)
 				// A nil executor makes any attempt to probe the lost checkout fail the test.
-				err = verifyPublishedSuspendMirror(id, &s, &c.Config, current, false, nil)
+				err = verifyPublishedSuspendMirror(id, &s, &c.Config, current, false, acceptedSuspendMirror, nil)
 				var refusal core.Refusal
 				if !errors.As(err, &refusal) {
 					t.Fatalf("expected portable checkout refusal, got %v", err)
 				}
 			}
+			if rawHistory {
+				_, err := c.SuspendPreflight(id, true, false, true, executor)
+				if missingOrigin && !errors.Is(err, errHistoryOnlyOrigin) || !missingOrigin && err != nil {
+					t.Fatalf("history-only dry run after host loss: %v", err)
+				}
+			}
 			pre, err := c.SuspendPreflight(id, false, true, false, executor)
 			requireNoError(t, err)
-			pending := name == "missing" || name == "partial" || raw || name == "no-projection"
-			if name == "history" || name == "mismatch" {
+			pending := name == "missing" || name == "partial" || raw || missingOrigin || name == "no-projection"
+			if rawHistory || name == "history" || name == "mismatch" {
 				if pre.ExistingCheckpoint != nil && pre.ExistingCheckpoint.Verified {
 					t.Fatal("history-only mirror counted as a workspace checkpoint")
 				}
@@ -797,7 +827,7 @@ func TestInterruptedCloseTerminatedEc2(t *testing.T) {
 				} else {
 					wantTime = pub.PublishedAt
 					if name == "local-delta" {
-						cand, err := archiveRestoreCandidate(&s, &c.Config, s.Checkpoint)
+						cand, err := archiveRestoreCandidate(t.Context(), &s, &c.Config, s.Checkpoint)
 						requireNoError(t, err)
 						published, err := chronoRFC3339Error("mirror time", pub.PublishedAt)
 						requireNoError(t, err)
@@ -834,7 +864,7 @@ func TestInterruptedCloseTerminatedEc2(t *testing.T) {
 			pending = pending || name == "mismatch" || badPin
 			called := false
 			beforeFailure := errors.New("child failed to suspend")
-			if pending || name == "before-failure" {
+			if (pending && !rawHistory) || name == "before-failure" {
 				before = func(context.Context) error { called = true; return beforeFailure }
 			}
 			if name == "live" {
@@ -844,8 +874,46 @@ func TestInterruptedCloseTerminatedEc2(t *testing.T) {
 					})
 				}
 			}
-			deferred, err := c.RecoverInterruptedCloseManaged(ctx, &admission, id, executor, &manager.Control, &core.SuspendConsent{HistoryOnly: name == "history" || name == "full-with-consent", WithoutCheckpoint: without, ConfirmNoCheckpoint: without}, before, SuspendSettlementSuspend)
+			deferred, err := c.RecoverInterruptedCloseManaged(ctx, &admission, id, executor, &manager.Control, &core.SuspendConsent{HistoryOnly: rawHistory || name == "history" || name == "full-with-consent", WithoutCheckpoint: without, ConfirmNoCheckpoint: without}, before, SuspendSettlementSuspend)
 			got := c.State.Sessions.Index(id)
+			if missingOrigin {
+				record, readErr := store.ReadDurableSessionRecord(id)
+				requireNoError(t, readErr)
+				if record.State != core.SessionStateClosing || record.Target == nil {
+					_, resumeErr := planRawHistoryOnlyMirror(record, &c.Config, executor)
+					t.Fatalf("history-only without recorded origin: persisted state %v target %v, Suspend error %v, Resume planning error %v", record.State, record.Target, err, resumeErr)
+				}
+				if refusal, ok := core.RefusalOf(err); !ok || !strings.Contains(refusal.Message(), "no recorded network origin") {
+					t.Fatalf("expected a missing origin refusal, got %v", err)
+				}
+				pub, readErr := store.LoadPublishedGeneration(id)
+				requireNoError(t, readErr)
+				if pub == nil || pub.Generation != 1 {
+					t.Fatal("lost published recovery mirror")
+				}
+				// Existing copies must still give Resume a localized refusal
+				// when portable selection filters the mirror before planning.
+				selection, readErr := selectRestoreSource(record, &c.Config, restoreScopeFullRestore, nil)
+				requireNoError(t, readErr)
+				_, resumeErr := selection.intoSource()
+				if reason, ok := core.RefusalOf(resumeErr); !ok || !reason.Equal(lostHistoryOnlyCheckoutRefusal()) {
+					t.Fatalf("Resume lost its origin refusal: %v", resumeErr)
+				}
+				if name == "raw-copy-missing" {
+					// A temporary archive read failure must keep Restart retryable.
+					archiveDirectory := t.TempDir()
+					unreadable := WriteCheckpointGateArchive(archiveDirectory, id, 3)
+					unreadable.ArchivePath = filepath.Join(archiveDirectory, "unreadable.tar")
+					recordWithArchive := *record
+					recordWithArchive.Checkpoint = &unreadable
+					selectionWithArchive, readErr := selectRestoreSource(&recordWithArchive, &c.Config, restoreScopeFullRestore, nil)
+					requireNoError(t, readErr)
+					if failures := selectionWithArchive.Failures; len(failures) != 2 || failures.historyOnlyOriginFailure() == nil {
+						t.Fatalf("want archive and missing-origin failures, got %s", failures.text())
+					}
+					requireVerificationRefusal(t, selectionWithArchive)
+				}
+			}
 			if name == "before-failure" || name == "mismatch" {
 				intent, loadErr := store.LoadSuspendGeneration(id)
 				requireNoError(t, loadErr)

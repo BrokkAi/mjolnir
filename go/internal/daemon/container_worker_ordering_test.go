@@ -24,7 +24,7 @@ import (
 
 // Hard-won: #1991: the replacement uploaded a worker after stopping the source.
 func TestContainerWorkerUpload(t *testing.T) {
-	for _, mode := range []string{"custom", "release-image", "development-image", "no-host-worker", "architecture", "missing-worker", "committed", "committed-stopped", "committed-upload-error", "recovered", "cancel", "fail", "drain", "config", "restored-link", "no-tools", "no-sh", "no-uname", "old-path", "empty-path", "committed-image-without-uname", "committed-image-without-tar", "committed-missing-bind"} {
+	for _, mode := range []string{"custom", "release-image", "development-image", "no-host-worker", "architecture", "missing-worker", "committed", "committed-stopped", "committed-upload-error", "recovered", "cancel", "fail", "drain", "config", "restored-link", "no-tools", "no-sh", "no-uname", "old-path", "empty-path", "committed-image-without-uname", "committed-image-without-tar", "committed-missing-bind", "source-replaced"} {
 		// The isolated child's filter matches suffixes, so no mode may end with another.
 		t.Run(mode, func(t *testing.T) { checkContainerWorkerUpload(t, mode) })
 	}
@@ -180,10 +180,24 @@ func checkContainerWorkerUpload(t *testing.T, mode string) {
 		}
 	}
 	missing := map[string]string{"no-tools": "tar, flock, mkdir", "no-sh": "sh", "no-uname": "uname", "old-path": "tar, flock, mkdir", "empty-path": "tar, flock, mkdir", "committed-image-without-uname": "uname"}[mode]
-	if missing != "" {
+	if missing != "" || mode == "source-replaced" {
 		startupTestWaitUntil(t, daemonTestWait, "refusal", func() bool { return !fencedLifecycleRunning(state, id) })
 		guidance := "The new image " + plan.TargetImage + " must have a working copy of each of these commands on its PATH: " + missing + ". A command that exists only on one of the session's mounts is not enough. Cancel this upgrade, add the commands to the image, then upgrade again"
 		switch {
+		case mode == "source-replaced":
+			guidance = "The original container or its workspace is unavailable, so Mjolnir could not upgrade it. Cancel this upgrade"
+			// Preparation found the replacement under the source's name, and
+			// must not stage a worker into it before the upgrade commits.
+			log, err := os.ReadFile(path("log"))
+			must(err)
+			inspections := 0
+			for _, line := range strings.Split(string(log), "\n") {
+				if strings.HasPrefix(line, "container inspect ") {
+					inspections++
+				} else if inspections > 1 && strings.HasPrefix(line, "exec ") {
+					t.Errorf("ran in the container that replaced the source: %s", line)
+				}
+			}
 		case committed:
 			guidance = "In the new image " + plan.TargetImage + ", Mjolnir found no working copy of these commands: " + missing + ". This upgrade is already committed, so it cannot be cancelled, and a retry uses the same image. The session's storage was kept. To end the upgrade, copy the files you need and destroy the session"
 		case mode == "old-path":

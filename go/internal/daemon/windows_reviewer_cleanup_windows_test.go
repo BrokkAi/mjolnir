@@ -44,6 +44,7 @@ func init() {
 		fmt.Println("AMD64")
 	case strings.Contains(line, `"windows-store"`) && strings.Contains(line, `"ensure"`):
 		if _, err := os.Stat(marker); err != nil {
+			fmt.Fprint(os.Stdout, "hel-run-missing\r\n")
 			os.Exit(1)
 		}
 		fmt.Fprint(os.Stderr, "hel-run-start\n\nhel-run-exit: 0\n")

@@ -12,8 +12,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"syscall"
@@ -41,14 +43,18 @@ type localWindowsCleanup struct {
 	purpose string
 	// remove is every path removed after the stop, with what is under it.
 	remove []string
-	// recreate is a directory created again afterwards, or "".
-	recreate string
 }
 
-// run stops the worker, when the root has one, then removes the paths.
-func (c *localWindowsCleanup) run(executor core.CommandExecutor, stager ControlWorkerStager) ([]core.CommandOutput, error) {
+// run stops the worker, when the root has one, then removes the paths. A
+// cancelled run stops partway through and leaves the rest in place; running
+// the cleanup again removes what is left.
+func (c *localWindowsCleanup) run(ctx context.Context, executor core.CommandExecutor, stager ControlWorkerStager) ([]core.CommandOutput, error) {
+	cancelled := func() bool { return ctx.Err() != nil || executor.CancellationRequested() }
 	var outputs []core.CommandOutput
 	if c.stop != localStopNone {
+		if cancelled() {
+			return nil, core.ErrOperationCancelled
+		}
 		control := ControlCommand{
 			command:     WindowsTarget{}.ControlCommand(c.root, "stop", c.stop == localStopKill).WithPurpose(c.purpose),
 			localWorker: &localWorkerControl{root: c.root},
@@ -68,7 +74,7 @@ func (c *localWindowsCleanup) run(executor core.CommandExecutor, stager ControlW
 			}
 		}
 		if err != nil {
-			if errors.Is(err, core.ErrOperationCancelled) || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) || executor.CancellationRequested() {
+			if errors.Is(err, core.ErrOperationCancelled) || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) || cancelled() {
 				return nil, err
 			}
 			if !fallback || c.stop != localStopKill || stager == nil {
@@ -76,7 +82,7 @@ func (c *localWindowsCleanup) run(executor core.CommandExecutor, stager ControlW
 			}
 			output = core.CommandOutput{}
 		}
-		if executor.CancellationRequested() {
+		if cancelled() {
 			return nil, core.ErrOperationCancelled
 		}
 		if c.stop == localStopKill {
@@ -86,7 +92,7 @@ func (c *localWindowsCleanup) run(executor core.CommandExecutor, stager ControlW
 			if stopErr := stager.StopLocalWindowsOwner(c.root); stopErr != nil {
 				return nil, fmt.Errorf("%s: %w", c.purpose, stopErr)
 			}
-			if executor.CancellationRequested() {
+			if cancelled() {
 				return nil, core.ErrOperationCancelled
 			}
 		}
@@ -94,16 +100,11 @@ func (c *localWindowsCleanup) run(executor core.CommandExecutor, stager ControlW
 		outputs = append(outputs, output)
 	}
 	for _, path := range c.remove {
-		if executor.CancellationRequested() {
+		if cancelled() {
 			return nil, core.ErrOperationCancelled
 		}
-		if err := removeLocalWindowsTree(path); err != nil {
+		if err := removeLocalWindowsTree(ctx, executor, path); err != nil {
 			return nil, fmt.Errorf("%s: %w", c.purpose, err)
-		}
-	}
-	if c.recreate != "" {
-		if err := os.MkdirAll(c.recreate, 0o700); err != nil {
-			return nil, fmt.Errorf("%s: recreate %s: %w", c.purpose, c.recreate, err)
 		}
 	}
 	return outputs, nil
@@ -121,19 +122,78 @@ func isUnstartableLocalWindowsWorker(executable string, err error) bool {
 	return errors.Is(pathErr, os.ErrNotExist) || errors.Is(pathErr, os.ErrPermission) || errors.Is(pathErr, syscall.Errno(193)) || errors.Is(pathErr, syscall.Errno(216))
 }
 
-// removeLocalWindowsTree removes path and everything under it; a path that
-// is already gone is removed.
+// RemoveWindowsTree removes path and everything under it, a path that is
+// already gone included, with os.RemoveAll.
 //
 // Windows refuses to delete a file another process still has open, or an
 // executable a process still runs. Once `worker stop` has ended the worker's
 // job, the processes still holding files in the root are ones that are
-// exiting, such as this daemon's `hel.exe worker proxy` for the session,
+// exiting, such as the daemon's `hel.exe worker proxy` for the session,
 // which ends when the worker's connection closes. Removal is retried while
-// one of those refusals lasts, as the SSH cleanup retries it, within the
-// same bound (WindowsCleanupAttempts, WindowsCleanupRetryMs); a path still
-// held after the last attempt fails, naming the path and the error.
-func removeLocalWindowsTree(path string) error {
+// one of those refusals lasts, for the local cleanup, managed clones on this
+// machine and `hel.exe worker windows-cleanup` on an SSH host, within one
+// bound (WindowsCleanupAttempts, WindowsCleanupRetryMs); a path still held
+// after the last attempt fails, naming the path and the error.
+func RemoveWindowsTree(path string) error {
 	return retryHeldPath("remove", path, func() error { return os.RemoveAll(path) })
+}
+
+// localWindowsRemoveArg is the argument that makes this program, run again,
+// remove the tree whose path it reads on stdin (removeLocalWindowsTree). A
+// test points it at a child that stops at a known place.
+var localWindowsRemoveArg = "mj-remove-local-windows-tree"
+
+func init() {
+	if len(os.Args) == 2 && os.Args[1] == localWindowsRemoveArg {
+		os.Exit(runLocalWindowsRemove())
+	}
+}
+
+// runLocalWindowsRemove is the child of removeLocalWindowsTree.
+func runLocalWindowsRemove() int {
+	path, err := io.ReadAll(os.Stdin)
+	if err == nil && len(path) == 0 {
+		err = errors.New("no path to remove on stdin")
+	}
+	if err == nil {
+		err = RemoveWindowsTree(string(path))
+	}
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		return 1
+	}
+	return 0
+}
+
+// removeLocalWindowsTree is RemoveWindowsTree for a session's own worker or
+// profile root, which a destroy or reset may cancel while it runs. No
+// recursive removal can be asked to stop, so it runs in a child: this
+// program again, started in the directory that holds it, which exists while
+// it runs and lies outside every session root. Cancelling ctx or the
+// executor ends the child and waits for it to exit, so nothing is removed
+// after this returns, and the next cleanup removes what is left.
+func removeLocalWindowsTree(ctx context.Context, executor core.CommandExecutor, path string) (err error) {
+	// The child runs elsewhere, so a relative path is resolved here first.
+	absolute, err := filepath.Abs(path)
+	if err != nil {
+		return fmt.Errorf("cannot remove %s: %w", path, err)
+	}
+	program, err := os.Executable()
+	if err != nil {
+		return fmt.Errorf("cannot remove %s: %w", path, err)
+	}
+	ctx, finish := core.CommandExecutorCancellationContext(ctx, executor, "remove "+path)
+	defer finish(&err)
+	command := exec.Command(program, localWindowsRemoveArg)
+	command.Dir = filepath.Dir(program)
+	output, err := core.CaptureWithInput(ctx, command, []byte(absolute))
+	if err != nil {
+		return fmt.Errorf("cannot remove %s: %w", path, err)
+	}
+	if !output.Status.Success() {
+		return fmt.Errorf("remove %s: %s: %s", path, output.Status, strings.TrimSpace(string(output.Stderr)))
+	}
+	return nil
 }
 
 // RenameRetiredTree waits for transient Windows handles just like deletion.

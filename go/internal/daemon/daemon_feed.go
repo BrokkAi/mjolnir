@@ -41,6 +41,7 @@ type messageRowDeps = core.SnapshotMap[wiretypes.TailMapKey, []string]
 type messageDependencies = core.SnapshotMap[string, messageRowDeps]
 
 type runtimeHistory struct {
+	stampedWorkComplete      map[string]struct{}
 	priorityTailRevs         map[string]priorityTailRevCache
 	prioritySessions         map[string]core.PriorityProjectionSession
 	prioritySources          prioritySources
@@ -960,7 +961,7 @@ func (r *RuntimeState) captureRuntime() (wiretypes.RuntimeCursor, error) {
 	full.ActivityLaunches = history.launchArrivals
 	effectiveWork := filterDismissedWorkComplete(history.openWorkComplete, activity)
 	full.ActivityWork = effectiveWork
-	stampWorkComplete(&full, effectiveWork)
+	stamped := stampWorkCompleteIncremental(&full, effectiveWork, history.stampedWorkComplete)
 	if history.incarnation == "" {
 		if r.activity.incarnation != "" {
 			history.incarnation = r.activity.incarnation
@@ -1012,6 +1013,7 @@ func (r *RuntimeState) captureRuntime() (wiretypes.RuntimeCursor, error) {
 	full.Sessions = sessions
 	stampNeedsPerson(&full, &history.full)
 	nextDeps := history.nameMessages(&full)
+	full.ActivityIndexed = true
 	if err := history.retain(full, browser); err != nil {
 		return wiretypes.RuntimeCursor{}, err
 	}
@@ -1028,6 +1030,7 @@ func (r *RuntimeState) captureRuntime() (wiretypes.RuntimeCursor, error) {
 	history.attentionSource = source
 	history.nativeOwners = native
 	history.committed = committed
+	history.stampedWorkComplete = stamped
 	history.recordActivityTransitions(&full)
 	history.launchArrivals = nil
 	history.full = full
@@ -1522,4 +1525,39 @@ func (h *runtimeHistory) nameMessages(full *wiretypes.RuntimeProjection) message
 	}
 	full.Transcripts = named
 	return nextDeps
+}
+
+// Only current candidates and previously stamped verdicts can change.
+// Publish the returned set together with the retained verdict tree.
+func stampWorkCompleteIncremental(full *wiretypes.RuntimeProjection, notices map[string]core.WorkCompleteNotice, previous map[string]struct{}) map[string]struct{} {
+	stamped := make(map[string]struct{}, len(notices))
+	for id := range previous {
+		if _, ok := notices[id]; ok {
+			continue
+		}
+		if verdict := full.Verdicts.GetShared(id); verdict != nil && verdict.WorkComplete != nil {
+			full.Verdicts.GetMut(id).WorkComplete = nil
+		}
+	}
+	for id, candidate := range notices {
+		verdict := full.Verdicts.GetShared(id)
+		if verdict == nil {
+			continue
+		}
+
+		var notice *core.WorkCompleteNotice
+		record := full.Records.GetShared(id)
+		attention := full.Metadata.SessionAttention.GetShared(id)
+		if record != nil && record.State.CanShowWorkComplete() && !record.Archived && !record.NotificationsIgnored && !full.Subagents.ContainsKey(id) && verdict.SubtreeIdle && (attention == nil || (*attention != core.SessionAttentionNeedsInput && *attention != core.SessionAttentionFailed && *attention != core.SessionAttentionUnreachable)) {
+			stamped[id] = struct{}{}
+			candidate.CanIgnore = true
+			notice = &candidate
+		}
+		if !reflect.DeepEqual(verdict.WorkComplete, notice) {
+			updated := *verdict
+			updated.WorkComplete = notice
+			full.Verdicts.Insert(id, updated)
+		}
+	}
+	return stamped
 }

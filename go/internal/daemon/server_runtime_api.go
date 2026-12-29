@@ -298,15 +298,15 @@ func (r *RuntimeState) CheckpointForExport(ctx context.Context, sessionID string
 
 func (r *RuntimeState) StoppedCheckoutKept(ctx context.Context, sessionID string) (bool, error) {
 	return apiBlocking(ctx, "check a stopped session's checkout", func() (bool, error) {
-		return withStoredCopiesHeld(ctx, r, sessionID, func(current *controller.Controller, session *core.SessionRecord, _ *core.ProjectMemorySyncGuard) (bool, error) {
-			return current.StoppedCheckoutKept(session)
+		return withStoredCopiesHeld(ctx, r, sessionID, func(current *controller.Controller, ctx context.Context, session *core.SessionRecord, _ *core.ProjectMemorySyncGuard) (bool, error) {
+			return current.StoppedCheckoutKept(ctx, session)
 		})
 	})
 }
 
 // withStoredCopiesHeld reads the current session and excludes publication
 // while work selects a recovery copy. Its caller runs on a blocking task.
-func withStoredCopiesHeld[T any](ctx context.Context, r *RuntimeState, sessionID string, work func(*controller.Controller, *core.SessionRecord, *core.ProjectMemorySyncGuard) (T, error)) (T, error) {
+func withStoredCopiesHeld[T any](ctx context.Context, r *RuntimeState, sessionID string, work func(*controller.Controller, context.Context, *core.SessionRecord, *core.ProjectMemorySyncGuard) (T, error)) (T, error) {
 	var zero T
 	slot := r.sessionGate().ProjectMemorySyncSlot(sessionID)
 	guard, err := slot.Checkpoint(ctx)
@@ -314,6 +314,9 @@ func withStoredCopiesHeld[T any](ctx context.Context, r *RuntimeState, sessionID
 		return zero, err
 	}
 	defer guard.Release()
+	if err := ctx.Err(); err != nil {
+		return zero, err
+	}
 	current := withOwner(r, func(owner *runtimeStateOwner) controller.Controller {
 		held := owner.controller()
 		return controller.Controller{Config: held.Config, State: held.State}
@@ -322,7 +325,7 @@ func withStoredCopiesHeld[T any](ctx context.Context, r *RuntimeState, sessionID
 	if !found {
 		return zero, errors.New("session disappeared during export")
 	}
-	return work(&current, &session, guard)
+	return work(&current, ctx, &session, guard)
 }
 
 // Rust: `ExportRuntime::subscribe_github`.
@@ -1879,7 +1882,7 @@ func (a *ApiBackend) executeSubagentToolInner(ctx context.Context, parentSession
 		}
 		if action.DryRun {
 			// A dry-run close changes nothing and admits no lifecycle. It
-			// reports the route a real close takes (daemonCloseRoute on
+			// reports the route a real close takes (controller.CloseRouteFor on
 			// the durable record) and, for the graceful route, the
 			// suspend preflight `mj suspend --dry-run` prints. The other
 			// routes report only their name: interrupted-close recovery
@@ -1896,7 +1899,7 @@ func (a *ApiBackend) executeSubagentToolInner(ctx context.Context, parentSession
 			if record == nil {
 				return nil, fmt.Errorf("unknown session %s", childSessionID)
 			}
-			route := daemonCloseRoute(record, ownsEnvironment)
+			route := controller.CloseRouteFor(record, ownsEnvironment)
 			response := jsonvalue.Object{
 				{Key: "child_session_id", Value: childSessionID},
 				{Key: "closed", Value: false},
@@ -1904,13 +1907,13 @@ func (a *ApiBackend) executeSubagentToolInner(ctx context.Context, parentSession
 				{Key: "route", Value: route.String()},
 			}
 			switch route {
-			case closeRouteGraceful:
+			case controller.CloseRouteGraceful:
 				preflight, err := a.exports.SuspendPreflight(ctx, childSessionID, true, false, false)
 				if err != nil {
 					return nil, err
 				}
 				response.Set("preflight", *apiValueObject(preflight))
-			case closeRouteBorrower, closeRouteRecoverInterrupted, closeRouteSettleWithoutCheckpoint, closeRouteDeferredCleanup, closeRouteDone:
+			case controller.CloseRouteBorrower, controller.CloseRouteRecoverInterrupted, controller.CloseRouteSettleWithoutCheckpoint, controller.CloseRouteDeferredCleanup, controller.CloseRouteDone:
 			}
 			return response, nil
 		}
@@ -2155,6 +2158,7 @@ func (a *ApiBackend) childSnapshotsWithDeliveries(ctx context.Context, ids []str
 		}
 		liveness := live[id]
 		progress := childProgressFromSnapshot(&snapshot, &liveness)
+		progress.parkedHostLossSuppressed = snapshot.ParkedHostLossSuppressed
 		// A caller that decided from a captured lifecycle
 		// observation (list_agents or notificationChildren) reads the
 		// wake error from that observation's record, not from the store
@@ -2939,6 +2943,12 @@ func (a *ApiBackend) reconcileExamined(ctx context.Context, parentID string, amo
 					return reconciled{}, err
 				}
 				failures = append(failures, notice)
+			}
+			// The store suppresses this finish until the child leaves lost.
+			// That transition clears suppression and moves the report mark.
+			if child.progress.parkedHostLossSuppressed && child.record != nil && child.record.State == core.SessionStateLost {
+				disposition = childDispositionNotNews{value: "the parent was told before the parked host was lost"}
+				break
 			}
 			// A queued handback holds only the finish, and only as "not
 			// finished yet": its report is still to come, so completion
@@ -3929,6 +3939,7 @@ func (childReportSelectionSelected) isChildReportSelection() {}
 
 // What the store says about a child's answer to its parent's newest prompt.
 type childProgress struct {
+	parkedHostLossSuppressed bool
 	// The completed turn observed here owns only this transcript span.
 	FinishedSpan *struct {
 		V0 uint64

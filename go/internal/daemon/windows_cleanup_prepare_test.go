@@ -329,8 +329,11 @@ func (e *missingCleanupWorkerExecutor) Execute(command *core.CommandSpec) (core.
 		return core.CommandOutput{Stdout: []byte("AMD64\n")}, nil
 	}
 	line := strings.Join(command.Args, " ")
-	if strings.Contains(line, "build-id") || command.Purpose == "verify shared Mjolnir worker" {
+	if strings.Contains(line, "build-id") {
 		return core.CommandOutput{Status: 1}, nil
+	}
+	if command.Purpose == "verify shared Mjolnir worker" {
+		return core.CommandOutput{Status: 1, Stdout: []byte("hel-run-missing\r\n")}, nil
 	}
 	return core.CommandOutput{}, nil
 }
@@ -1146,20 +1149,20 @@ func TestWindowsSuspendPreparationUsesAdmittedParticipants(t *testing.T) {
 		t.Fatalf("stopped child contacted Windows: %v", err)
 	}
 	ctx := context.WithValue(t.Context(), suspendPreparationKey{}, prepared)
-	if err := checkSuspendPreparation(ctx, parent.ID, true); err != nil {
+	if err := checkSuspendPreparation(ctx, parent.ID, true, suspendInvocationStandalone); err != nil {
 		t.Fatalf("nonparticipant changed the recheck: %v", err)
 	}
 	// A newly eligible POSIX child needs no preparation entry.
 	posix := runtimeTestSession("posix-participant", workspace.ID, core.SessionStateProvisioning)
 	resumeRegisterSubagent(t, &posix, runtimeTestSubagent(posix.ID, parent.ID), true)
-	if err := checkSuspendPreparation(ctx, parent.ID, true); err != nil {
+	if err := checkSuspendPreparation(ctx, parent.ID, true, suspendInvocationStandalone); err != nil {
 		t.Fatalf("new POSIX participant was refused: %v", err)
 	}
 	child.State = core.SessionStateRunning
 	if err := store.SaveSession(&child); err != nil {
 		t.Fatal(err)
 	}
-	if err := checkSuspendPreparation(ctx, parent.ID, true); !errors.Is(err, errWindowsCreateDestinationChanged) {
+	if err := checkSuspendPreparation(ctx, parent.ID, true, suspendInvocationStandalone); !errors.Is(err, errWindowsCreateDestinationChanged) {
 		t.Fatalf("new participant was not rechecked: %v", err)
 	}
 }

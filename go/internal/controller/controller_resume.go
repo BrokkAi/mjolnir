@@ -105,6 +105,17 @@ type restoreFailure struct {
 
 type restoreFailures []restoreFailure
 
+// Portable selection can reject the mirror before Resume reaches the raw
+// conversion planner. Keep its refusal when there is no usable alternative.
+func (failures restoreFailures) historyOnlyOriginFailure() error {
+	for _, failure := range failures {
+		if errors.Is(failure.err, errHistoryOnlyOrigin) {
+			return failure.err
+		}
+	}
+	return nil
+}
+
 // text is every failure as "<copy>: <cause chain>", joined by "; ".
 func (failures restoreFailures) text() string {
 	parts := make([]string, len(failures))
@@ -115,6 +126,10 @@ func (failures restoreFailures) text() string {
 }
 
 func (failures restoreFailures) refusal() core.Refusal {
+	// An archive that failed verification may still work on retry.
+	if len(failures) == 1 && failures.historyOnlyOriginFailure() != nil {
+		return lostHistoryOnlyCheckoutRefusal()
+	}
 	// Keep paths and underlying errors out of the public error chain.
 	slog.Error("no recovery copy verified", "failures", failures.text())
 	return core.RefusalPreconditionf("No recovery copy could be verified. Check the daemon log for details, then try again.")
@@ -139,7 +154,7 @@ const (
 )
 
 func selectRestoreSource(session *core.SessionRecord, config *core.Config, scope restoreScope, exactGeneration *int64) (restoreSelection, error) {
-	return selectRestoreSourceOf(session, config, scope, exactGeneration)
+	return selectRestoreSourceContext(context.Background(), session, config, scope, exactGeneration)
 }
 
 // The exact recovery copy Resume would select for a gone source.

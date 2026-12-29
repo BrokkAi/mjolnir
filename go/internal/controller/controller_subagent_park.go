@@ -25,12 +25,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"io/fs"
 	"log/slog"
-	"os"
 	"reflect"
-	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/async"
@@ -458,7 +456,7 @@ func (c *Controller) stopIdleWorker(ctx context.Context, admission *core.Session
 			}
 		}
 		// Nothing may come between the worker's agreement and its stop.
-		if refused, err = lease.commitPark(ctx); err != nil {
+		if refused, err = commitPark(ctx, lease.lease.ConnectionMut(), lease.commandID, lease.readyCursor, true); err != nil {
 			return ParkOutcomeNotRunning, err
 		}
 		if refused != "" {
@@ -548,7 +546,7 @@ func waitForManagerToDrop(ctx context.Context, manager *sessionruntime.SessionMa
 // Adopt a copied native login after its writer has stopped. Shared links
 // and push-only exports are excluded by the core login descriptor.
 func (c *Controller) harvestStoppedLogin(ctx context.Context, sessionID string, session *core.SessionRecord, backend *core.TargetsTargetLocator, executor core.CommandExecutor) (bool, error) {
-	// The skip before any read of the login; a home staged for another
+	// The skip before validation of the login; a home staged for another
 	// profile is reported, with both profiles, as it always was.
 	skipsBeforeCopy := func(facts *core.HarvestFacts) bool {
 		reason := core.HarvestSkipBeforeCopy(facts)
@@ -595,10 +593,6 @@ func (c *Controller) harvestStoppedLogin(ctx context.Context, sessionID string, 
 	if !hasProfile {
 		return false, nil
 	}
-	relativeLogin, ok := core.CopiedLoginRelativePath(kind)
-	if !ok {
-		panic("a harvestable harness has a copied login path")
-	}
 	launch, err := c.currentWorkerLaunchConfig(sessionID, backend)
 	if err != nil {
 		return false, fmt.Errorf("resolve launch config to pull staged native login: %w", err)
@@ -607,84 +601,38 @@ func (c *Controller) harvestStoppedLogin(ctx context.Context, sessionID string, 
 	if err != nil {
 		return false, err
 	}
-	canonicalMarker := profile.AuthenticationMarker()
-	var ownershipProfile *string
-	var bytes []byte
-	if backend.Kind == core.TargetsTargetLocatorLocalBare {
-		ownershipPath := core.Join(workerRoot, "ownership.json")
+	local := backend.Kind == core.TargetsTargetLocatorLocalBare
+	var ownership, bytes []byte
+	if local {
 		stagedPath := core.HarnessAuthenticationMarker(kind, launch.HarnessHome)
-		facts.StagedIsProfileFile = core.HostPathEqual(stagedPath, canonicalMarker)
+		facts.StagedIsProfileFile = core.HostPathEqual(stagedPath, profile.AuthenticationMarker())
 		if core.HarvestSkipBeforeRead(&facts) != nil {
 			return false, nil
 		}
-		ownershipBytes, err := os.ReadFile(ownershipPath)
-		switch {
-		case err == nil:
-			stagedProfile, err := decodeStagedOwnershipProfile(ownershipBytes)
-			if err != nil {
-				return false, fmt.Errorf("parse worker ownership %s: %w", ownershipPath, err)
-			}
-			ownershipProfile = &stagedProfile.ProfileID
-		case errors.Is(err, fs.ErrNotExist):
-		default:
-			return false, fmt.Errorf("read worker ownership %s: %w", ownershipPath, err)
+		ownership, err = core.ReadStagedOwnership(workerRoot)
+	} else {
+		ops := targets.OperationsFor(backend, nil)
+		ownership, bytes, err = ops.ReadStagedLogin(executor, workerRoot, launch.HarnessHome, kind)
+	}
+	if err != nil {
+		return false, err
+	}
+	if ownership != nil {
+		stagedProfile, err := decodeStagedOwnershipProfile(ownership)
+		if err != nil {
+			return false, fmt.Errorf("parse worker ownership.json: %w", err)
 		}
-		// A home staged for another profile is not read: its login is
-		// not this profile's, and reading it can only fail.
-		named := facts
-		named.OwnershipProfile = ownershipProfile
-		if skipsBeforeCopy(&named) {
-			return false, nil
-		}
+		facts.OwnershipProfile = &stagedProfile.ProfileID
+	}
+	if skipsBeforeCopy(&facts) {
+		return false, nil
+	}
+	// Never open a local login belonging to a different profile.
+	if local {
 		bytes, err = core.ReadCopiedLogin(kind, launch.HarnessHome)
 		if err != nil {
 			return false, err
 		}
-	} else {
-		ownershipPath := fmt.Sprintf("%s/ownership.json", strings.TrimRight(workerRoot, "/"))
-		stagedPath := fmt.Sprintf("%s/%s", strings.TrimRight(launch.HarnessHome, "/"), relativeLogin)
-		stagedParent, ok := core.HostPathParent(stagedPath)
-		if !ok {
-			return false, errors.New("staged login parent")
-		}
-		command := core.LocatorCommand(core.SshTrafficClassControl, backend, []string{
-			"sh",
-			"-c",
-			"set -e; if [ -e \"$1\" ] || [ -L \"$1\" ]; then cat -- \"$1\"; fi; printf '\\0'; if [ ! -L \"$3\" ] && [ ! -L \"$4\" ] && [ ! -L \"$2\" ] && [ -f \"$2\" ]; then cat -- \"$2\"; fi",
-			"mj-pull-native-login",
-			ownershipPath,
-			stagedPath,
-			launch.HarnessHome,
-			stagedParent,
-		}).WithPurpose("read staged native login")
-		output, err := executor.Execute(&command)
-		if err != nil {
-			return false, fmt.Errorf("execute staged native login read: %w", err)
-		}
-		if output.Status != 0 {
-			return false, fmt.Errorf("read staged native login from target exited with status %d: %s",
-				output.Status, strings.TrimSpace(core.LossyUTF8(output.Stderr)))
-		}
-		separator := slices.Index(output.Stdout, 0)
-		if separator < 0 {
-			return false, errors.New("unexpected staged native login probe output without separator")
-		}
-		ownershipBytes := output.Stdout[:separator]
-		authBytes := output.Stdout[separator+1:]
-		if len(ownershipBytes) != 0 {
-			stagedProfile, err := decodeStagedOwnershipProfile(ownershipBytes)
-			if err != nil {
-				return false, fmt.Errorf("parse remote worker ownership.json: %w", err)
-			}
-			ownershipProfile = &stagedProfile.ProfileID
-		}
-		if len(authBytes) != 0 {
-			bytes = slices.Clone(authBytes)
-		}
-	}
-	facts.OwnershipProfile = ownershipProfile
-	if skipsBeforeCopy(&facts) {
-		return false, nil
 	}
 	if bytes == nil {
 		facts.Copy = core.CopyReadingAbsent{}
@@ -740,19 +688,36 @@ func (c *Controller) harvestParkedLogin(ctx context.Context, sessionID string, s
 	return nil
 }
 
+// recordMissingMoveContainer ends a pending Move and keeps the destination
+// available for Resume to inspect its retained storage.
+func (c *Controller) recordMissingMoveContainer(ctx context.Context, sessionID string) error {
+	session := c.State.Sessions.GetShared(sessionID)
+	if session == nil {
+		return errors.New("session disappeared while checking its container")
+	}
+	changed, err := store.FailParkedMoveForMissingContainer(ctx, sessionID, session.Target, session.UpdatedAt)
+	if err != nil {
+		return err
+	}
+	if !changed {
+		return errors.New("session changed while checking its container. Retry Resume")
+	}
+	return c.reloadSession(sessionID)
+}
+
 // Finish a durable parked Move boot before admitting destination work. A boot
 // that failed before the Move took effect returns the session to Parked on its
-// source, as it does while one daemon watches it. returned is then true, and
-// err is why the boot failed.
+// source. returned is true only if recovery should run the Move again.
 func (c *Controller) settlePendingParkedMoveBoot(ctx context.Context, admission *core.SessionAdmission, sessionID, moveOperationID string, executor core.CommandExecutor) (returned bool, err error) {
-	intent, err := store.LoadWorkerRestart(sessionID)
-	if err != nil {
-		return false, err
-	}
-	if intent == nil {
-		return false, nil
-	}
 	return store.RunAdmitted(ctx, admission, sessionID, func(ctx context.Context) (bool, error) {
+		intent, err := store.LoadWorkerRestart(sessionID)
+		if err != nil || intent == nil {
+			return false, err
+		}
+		if intent.UnclaimedMoveID != nil && *intent.UnclaimedMoveID != moveOperationID {
+			return false, errors.New("parked Move changed after its worker started without the handoff")
+		}
+		boot := failedWakeBoot{ID: intent.OperationID, MoveOperationID: moveOperationID, Unclaimed: intent.UnclaimedMoveID != nil}
 		owner, err := store.Require(ctx, sessionID)
 		if err != nil {
 			return false, err
@@ -770,13 +735,18 @@ func (c *Controller) settlePendingParkedMoveBoot(ctx context.Context, admission 
 		}
 		reconnect := plan.Commands[0]
 		if err := c.startParkedTarget(sessionID, &backend, executor); err != nil {
+			if !core.IsBorrowed(&backend) && (errors.Is(err, errParkedContainerMissing) || errors.Is(err, targets.ErrContainerRemovalInterrupted)) {
+				if err := c.recordMissingMoveContainer(ctx, sessionID); err != nil {
+					return false, err
+				}
+				return false, core.ParkedMoveContainerMissingRefusal()
+			}
 			return false, err
 		}
 		liveness, err := workerstaging.ProbeWorkerLiveness(executor, &backend, sessionID, workerRoot)
 		if err != nil {
 			return false, err
 		}
-		boot := failedWakeBoot{ID: intent.OperationID, MoveOperationID: moveOperationID}
 		// A daemon older than the stored source left none to return to. Its
 		// boot only starts the destination again.
 		canReturn := intent.HasParkedSource
@@ -833,26 +803,18 @@ func (c *Controller) settlePendingParkedMoveBoot(ctx context.Context, admission 
 			SwapAdmission:        nil,
 			Messages:             &restartFromParked,
 		})
-		held := executor.EndResumableWork("settle parked Move worker boot")
+		// Keep admission yielded through the live relay reads. Only a
+		// failed startup observation can authorize startup rollback.
+		var activationErr error
 		if observed == nil {
-			connection.Close()
+			activationErr = c.activateWake(ctx, owner, boot, &connection, launch.Harness, executor, &backend, workerRoot)
 		}
-		if observed != nil {
-			// Without admission a handoff is under way, and the next daemon
-			// settles the boot.
-			if canReturn && held == nil {
-				outcome, err := c.returnFailedMoveToSource(ctx, owner, sessionID, boot, observed, executor, &backend, workerRoot)
-				return outcome == failedWakeSettled, err
-			}
-			return false, observed
+		held := executor.EndResumableWork("settle parked Move worker boot")
+		if observed == nil || held != nil || !canReturn {
+			return false, errors.Join(observed, activationErr, held)
 		}
-		if held != nil {
-			return false, held
-		}
-		if _, err := store.ActivateWorkerRestart(ctx, sessionID, boot.ID); err != nil {
-			return false, err
-		}
-		return false, c.reloadSession(sessionID)
+		outcome, err := c.returnFailedMoveToSource(ctx, owner, sessionID, boot, observed, executor, &backend, workerRoot)
+		return outcome == failedWakeSettled, err
 	})
 }
 
@@ -861,7 +823,7 @@ func (c *Controller) settlePendingParkedMoveBoot(ctx context.Context, admission 
 // record nothing may go on, so the boot does not count as settled.
 func (c *Controller) returnFailedMoveToSource(ctx context.Context, owner *store.WorkerPermit, sessionID string, boot failedWakeBoot, failure error, executor core.CommandExecutor, backend *core.TargetsTargetLocator, workerRoot string) (failedWakeOutcome, error) {
 	outcome, err := c.settleFailedUnpark(ctx, owner, sessionID, boot, failure, executor, backend, workerRoot)
-	if outcome == failedWakeSettled {
+	if outcome == failedWakeSettled || outcome == failedWakeMoveFailed {
 		if reload := c.reloadSession(sessionID); reload != nil {
 			return failedWakePending, errors.Join(err, reload)
 		}
@@ -921,13 +883,14 @@ func (p *PreparedWorker) Close() {
 
 // PrepareContainerWorker stages the worker a container replacement will run.
 // While the source exists it always stages a host worker's bytes: even an
-// identical installed worker can be a link into the old image.
-func (c *Controller) PrepareContainerWorker(ctx context.Context, sessionID string, plan *targets.RetainedContainer, executor core.CommandExecutor) *PreparedWorker {
+// identical installed worker can be a link into the old image. committed is
+// whether the upgrade has committed by the time this runs.
+func (c *Controller) PrepareContainerWorker(ctx context.Context, sessionID string, plan *targets.RetainedContainer, committed bool, executor core.CommandExecutor) *PreparedWorker {
 	backend, _, err := c.workerPlacement(ctx, sessionID)
 	if err != nil {
 		return &PreparedWorker{Err: err}
 	}
-	source, err := plan.SourceIsCurrent(executor)
+	source, err := confirmUpgradeSource(plan, committed, executor)
 	if err != nil {
 		return &PreparedWorker{Err: err}
 	}
@@ -1187,7 +1150,7 @@ func (c *Controller) startParkedTarget(sessionID string, backend *core.TargetsTa
 		return store.EnsureContainerParentAvailable(sessionID)
 	}
 	// An upgrade renames the container, so a missing one may be its work.
-	upgrading, err := store.ContainerUpgradeOwnsTarget(sessionID)
+	upgrading, err := store.ContainerUpgradeRecorded(sessionID)
 	if err != nil {
 		return err
 	}
@@ -1373,6 +1336,23 @@ func (c *Controller) UnparkSession(ctx context.Context, admission *core.SessionA
 		if err := staging.prepareLaunchConfig(ctx, sessionID, &backend, &launch, executor); err != nil {
 			return struct{}{}, err
 		}
+		var parkedAt *core.ParkedMoveCut
+		if moveDestination != nil {
+			stopped, err := workerstaging.InspectStoppedWorker(executor, &backend, sessionID, workerRoot)
+			if err != nil {
+				return struct{}{}, fmt.Errorf("read the journal before the parked Move: %w", err)
+			}
+			parkedAt = &core.ParkedMoveCut{Cursor: core.RelayCursor{Digest: core.RelayEventGenesisDigest}}
+			if stopped != nil {
+				if stopped.SessionID != sessionID {
+					return struct{}{}, errors.New("parked worker journal belongs to another session")
+				}
+				parkedAt.Cursor = core.RelayCursor{Ordinal: stopped.LatestOrdinal, Digest: stopped.LatestDigest}
+				parkedAt.StoreID = stopped.StoreID
+				parkedAt.NativeSessionID = stopped.NativeSessionID
+				parkedAt.NativeUseEvidence = stopped.NativeUseEvidence
+			}
+		}
 		// Keep container startup concurrency bounded through native readiness,
 		// while cancellation releases this observation without stopping a worker.
 		if gate := containerStartGate(&backend); gate != nil {
@@ -1388,40 +1368,57 @@ func (c *Controller) UnparkSession(ctx context.Context, admission *core.SessionA
 		if err := executor.EndResumableWork("session unpark launch"); err != nil {
 			return struct{}{}, err
 		}
-		if session.Target == nil {
-			return struct{}{}, errors.New("parked session has no target")
-		}
-		target := session.Target
-		var destination *core.SessionRecord
-		if moveDestination != nil {
-			destination = moveDestination.V0
-		}
+		// A Move enters and leaves UnparkSession with admission yielded.
+		// Limit launch admission to publishing the boot and starting it,
+		// including when either fails before the readiness wait.
 		stagedAws := staged.AwsProfile
-		// The account can become unavailable during staging or the
-		// container slot wait. A Move already owns its accepted launch.
-		if err := holds.Refusal(session.LastProfile); err != nil {
-			return struct{}{}, WakeRefusal{Err: err}
-		}
-		if err := owner.BeginUnpark(ctx, target, destination, &stagedAws); err != nil {
-			return struct{}{}, err
-		}
-		if onLaunched != nil {
-			onLaunched()
-		}
-		settings, err := workerstaging.EncodeWorkerLaunchSettings(&launch)
-		if err != nil {
-			return struct{}{}, err
-		}
-		observed, observeErr := func() (sessionruntime.StandaloneSession, error) {
+		var observeErr error
+		launchErr := func() error {
+			if session.Target == nil {
+				return errors.New("parked session has no target")
+			}
+			target := session.Target
+			var destination *core.SessionRecord
+			if moveDestination != nil {
+				destination = moveDestination.V0
+			}
+			// The account can become unavailable during staging or the
+			// container slot wait. A Move already owns its accepted launch.
+			if err := holds.Refusal(session.LastProfile); err != nil {
+				return WakeRefusal{Err: err}
+			}
+			if err := owner.BeginUnpark(ctx, target, destination, &stagedAws, parkedAt); err != nil {
+				return err
+			}
+			if onLaunched != nil {
+				onLaunched()
+			}
+			settings, err := workerstaging.EncodeWorkerLaunchSettings(&launch)
+			if err != nil {
+				return err
+			}
 			if err := workerstaging.StartWorkerDurably(ctx, owner, target, executor, &backend, workerRoot, &c.Config.Github, settings); err != nil {
-				return sessionruntime.StandaloneSession{}, explainProcessExhaustion(fmt.Errorf("%s: %w", restartFromParked.Start, err), &backend, sessionID)
+				observeErr = explainProcessExhaustion(fmt.Errorf("%s: %w", restartFromParked.Start, err), &backend, sessionID)
 			}
-			// The active record and boot intent are durable. Handoff may cancel
-			// this wait; the next daemon attaches to the same live worker.
+			return nil
+		}()
+		boot := failedWakeBoot{ID: owner.BootID()}
+		if moveDestination != nil {
+			boot.MoveOperationID = moveDestination.V1.OperationID
 			if err := executor.BeginResumableWork(); err != nil {
-				return sessionruntime.StandaloneSession{}, err
+				return struct{}{}, errors.Join(launchErr, observeErr, err)
 			}
-			return staging.observeStartedWorker(ctx, sessionID, executor, installedWorkerRestart{
+			boot.Yielded = true
+		}
+		if launchErr != nil {
+			return struct{}{}, launchErr
+		}
+		var observed sessionruntime.StandaloneSession
+		if observeErr == nil && moveDestination == nil {
+			observeErr = executor.BeginResumableWork()
+		}
+		if observeErr == nil {
+			observed, observeErr = staging.observeStartedWorker(ctx, sessionID, executor, installedWorkerRestart{
 				Backend:              &backend,
 				WorkerRoot:           workerRoot,
 				Reconnect:            &reconnect,
@@ -1432,30 +1429,221 @@ func (c *Controller) UnparkSession(ctx context.Context, admission *core.SessionA
 				SwapAdmission:        nil,
 				Messages:             &restartFromParked,
 			})
-		}()
+		}
 		if observeErr != nil {
-			boot := failedWakeBoot{
-				ID:        owner.BootID(),
-				ProfileID: staging.State.Sessions.Index(sessionID).LastProfile,
-				Login:     staged.Login,
-			}
-			if moveDestination != nil {
-				boot.MoveOperationID = moveDestination.V1.OperationID
-			}
+			boot.ProfileID = staging.State.Sessions.Index(sessionID).LastProfile
+			boot.Login = staged.Login
 			outcome, err := c.settleFailedUnpark(ctx, owner, sessionID, boot, observeErr, executor, &backend, workerRoot)
 			if outcome == failedWakePending && moveDestination == nil && err != nil {
 				err = &pendingWakeBoot{err}
 			}
 			return struct{}{}, err
 		}
-		// Rust keeps the observing connection until the closure ends.
-		defer observed.Close()
-		if _, err := store.ActivateWorkerRestart(ctx, sessionID, owner.BootID()); err != nil {
-			return struct{}{}, err
-		}
-		return struct{}{}, c.reloadSession(sessionID)
+		return struct{}{}, c.activateWake(ctx, owner, boot, &observed, launch.Harness, executor, &backend, workerRoot)
 	})
 	return err
+}
+
+// A drain can begin before the executor receives shutdown. Interrupt a
+// pending relay read on either signal, without cancelling an admitted stop.
+func parkedMoveReadContext(ctx context.Context, executor core.CommandExecutor) (context.Context, context.CancelFunc) {
+	reads, cancel := context.WithCancel(ctx)
+	var watching sync.WaitGroup
+	watching.Go(func() {
+		if core.UpgradeGate().WaitUntilDraining(reads) == nil {
+			cancel()
+		}
+	})
+	watching.Go(func() {
+		untilShutdown(reads, executor)
+		cancel()
+	})
+	return reads, func() {
+		cancel()
+		watching.Wait()
+	}
+}
+
+// activateWake consumes the observing connection with admission yielded.
+// Only the store can confirm that the ready worker still belongs to this
+// boot and holds a rollback source.
+func (c *Controller) activateWake(ctx context.Context, owner *store.WorkerPermit, boot failedWakeBoot, connection *sessionruntime.StandaloneSession,
+	harness core.HarnessKind, executor core.CommandExecutor, backend *core.TargetsTargetLocator, workerRoot string) error {
+	sessionID := owner.SessionID()
+	reads := ctx
+	if boot.MoveOperationID != "" {
+		var cancel context.CancelFunc
+		reads, cancel = parkedMoveReadContext(ctx, executor)
+		defer cancel()
+	}
+	receipt, err := connection.ParkedMoveReceipt(reads, sessionID)
+	if err != nil {
+		connection.Close()
+		return err
+	}
+	if receipt != nil && receipt.MoveID != boot.MoveOperationID {
+		connection.Close()
+		return errors.New("parked Move changed while observing its wake")
+	}
+	_, err = store.ActivateWorkerRestart(ctx, sessionID, boot.ID, connection.OperationalState(), receipt)
+	if !errors.Is(err, store.ErrParkedMoveUnclaimed) {
+		connection.Close()
+		if err != nil {
+			return err
+		}
+		return c.reloadSession(sessionID)
+	}
+
+	stopped, err := c.stopUnusedMoveWorker(ctx, reads, owner, boot, connection, harness, executor, backend, workerRoot)
+	if err != nil || !stopped {
+		return err
+	}
+	// Recheck both receipts after fencing. A late claim leaves the boot
+	// for the next recovery pass to restart on the destination. Otherwise
+	// the Move fails with its source restored, without replaying the wake.
+	boot.Unclaimed = true
+	boot.Yielded = true
+	_, err = c.returnFailedMoveToSource(ctx, owner, sessionID, boot, store.ErrParkedMoveUnclaimed, executor, backend, workerRoot)
+	return err
+}
+
+// stopUnusedMoveWorker holds the worker's idle reservation through the
+// history check and stop. A completed turn can leave the worker idle.
+func (c *Controller) stopUnusedMoveWorker(ctx, reads context.Context, owner *store.WorkerPermit, boot failedWakeBoot, connection *sessionruntime.StandaloneSession,
+	harness core.HarnessKind, executor core.CommandExecutor, backend *core.TargetsTargetLocator, workerRoot string) (bool, error) {
+	defer connection.Close()
+	sessionID := owner.SessionID()
+	intent, err := store.LoadWorkerRestart(sessionID)
+	if err != nil {
+		return false, err
+	}
+	if intent == nil || intent.OperationID != boot.ID || intent.UnclaimedMoveID == nil || *intent.UnclaimedMoveID != boot.MoveOperationID {
+		return false, errors.New("parked Move changed before checking destination history")
+	}
+	// A late receipt takes precedence over both a reservation and a refusal.
+	// If the worker cannot park safely, waiting for another attempt could
+	// leave the Move active forever. Keep the live destination instead.
+	checkClaim := func() (bool, error) {
+		receipt, err := connection.ParkedMoveReceipt(reads, sessionID)
+		if err != nil {
+			return false, err
+		}
+		if receipt == nil || receipt.MoveID != boot.MoveOperationID || receipt.BootID != boot.ID {
+			return false, errors.New("parked Move changed while reserving the destination")
+		}
+		if receipt.State == store.ParkedMoveMissing {
+			return false, nil
+		}
+		if _, err := store.ActivateWorkerRestart(ctx, sessionID, boot.ID, connection.OperationalState(), receipt); err != nil {
+			return false, err
+		}
+		return true, c.reloadSession(sessionID)
+	}
+	keepRunning := func(refusal error) error {
+		if refusal != nil {
+			// A refusal may precede the first sync or follow a change of cut.
+			if _, err := connection.Sync(reads); err != nil {
+				return err
+			}
+			if claimed, err := checkClaim(); err != nil || claimed {
+				return err
+			}
+		}
+		if err := keepMoveDestination(ctx, sessionID, boot, connection.OperationalState().NativeSessionID); err != nil {
+			return err
+		}
+		return errors.Join(store.ErrParkedMoveUnclaimed, refusal, c.reloadSession(sessionID))
+	}
+
+	// An idle relay can still have live jobs. Require the worker's process
+	// scan even though there is no minimum idle time for this rollback.
+	commandID, cursor, refused, err := idleWorkspaceLeaseReserveConnection(reads, connection, harness, core.WorkerReplacementIdlePark, &core.IdleParkTerms{})
+	if errors.Is(err, sessionruntime.ErrIdleParkUnsupported) {
+		return false, keepRunning(err)
+	}
+	if err != nil {
+		return false, err
+	}
+	if refused != "" {
+		return false, keepRunning(fmt.Errorf("cannot reserve the unclaimed Move worker: %s", refused))
+	}
+	if claimed, err := checkClaim(); err != nil || claimed {
+		return false, err
+	}
+	unused, err := connection.ParkedMoveDestinationUnused(reads, intent.ParkedAt, commandID, cursor)
+	if err != nil {
+		return false, err
+	}
+	if !unused {
+		return false, keepRunning(nil)
+	}
+	// Disconnect releases a reversible reservation. Only the worker's
+	// agreement to close admission and the stop must finish together.
+	work, err := core.UpgradeActivityUnlessDraining("stop unclaimed parked Move worker")
+	if err != nil {
+		return false, err
+	}
+	refused, err = commitPark(ctx, connection, commandID, cursor, false)
+	if err == nil && refused == "" {
+		err = workerstaging.StopWorker(owner, executor, backend, workerRoot)
+		work.Release()
+		return true, err
+	}
+	work.Release()
+	if errors.Is(err, sessionruntime.ErrParkCommitUnsupported) {
+		return false, keepRunning(err)
+	}
+	if err != nil {
+		return false, err
+	}
+	return false, keepRunning(fmt.Errorf("cannot stop the unclaimed Move worker: %s", refused))
+}
+
+func keepMoveDestination(ctx context.Context, sessionID string, boot failedWakeBoot, nativeID *string) error {
+	return store.FailSessionUnpark(ctx, sessionID, boot.ID, store.SessionUnparkFailureKeepDestination{
+		MoveID: boot.MoveOperationID, NativeSessionID: nativeID,
+	})
+}
+
+// A worker may die before any daemon observes it, or after doing work
+// during recovery. Check the final journal even after a live idle check.
+func stoppedMoveDestinationUnused(sessionID string, boot failedWakeBoot, executor core.CommandExecutor, backend *core.TargetsTargetLocator, workerRoot string, failedBeforeOpen bool) (bool, *string, error) {
+	intent, err := store.LoadWorkerRestart(sessionID)
+	if err != nil {
+		return false, nil, err
+	}
+	if intent == nil || intent.OperationID != boot.ID || !intent.HasParkedSource {
+		return false, nil, errors.New("parked Move boot changed before inspecting destination history")
+	}
+	// A launch-scoped working-directory failure proves the worker never
+	// opened the relay, regardless of the source journal's use evidence.
+	if failedBeforeOpen && !boot.Unclaimed && intent.UnclaimedMoveID == nil {
+		return true, nil, nil
+	}
+	stopped, err := workerstaging.InspectStoppedWorker(executor, backend, sessionID, workerRoot)
+	if err != nil {
+		return false, nil, err
+	}
+	history := core.NewParkedMoveHistory(intent.ParkedAt)
+	if stopped == nil {
+		return history.Unused(nil, nil), nil, nil
+	}
+	if stopped.SessionID != sessionID {
+		return false, nil, errors.New("stopped worker journal belongs to another session")
+	}
+	// Tool requests survive outside the relay journal. The destination
+	// must deliver them under the profile that accepted them.
+	if stopped.UnfinishedToolRequests > 0 || !intent.ParkedAt.MayBeUnused(&stopped.RelayOperationalState) {
+		return false, stopped.NativeSessionID, nil
+	}
+	if stopped.LatestOrdinal > intent.ParkedAt.Cursor.Ordinal {
+		events, err := workerstaging.InspectStoppedWorkerEvents(executor, backend, sessionID, workerRoot)
+		if err != nil {
+			return false, nil, err
+		}
+		history.Observe(events)
+	}
+	return history.Unused(&stopped.RelayOperationalState, stopped.NativeUseEvidence), stopped.NativeSessionID, nil
 }
 
 // Wait for a start slot of the container's gate. Cancellation is checked
@@ -1513,6 +1701,11 @@ type failedWakeBoot struct {
 	ID string
 	// MoveOperationID is the Move the wake carried out; empty for a plain wake.
 	MoveOperationID string
+	// Unclaimed is the boot's durable observation, subject to a final
+	// receipt check after the worker exits.
+	Unclaimed bool
+	// Yielded means the caller owns readmission after settlement.
+	Yielded bool
 	// ProfileID and Login are the login this daemon staged for the boot; Login
 	// is nil when it staged none.
 	ProfileID string
@@ -1534,6 +1727,8 @@ const (
 	// failedWakeSettled: the session is Parked again, or in Error, and the
 	// boot intent is gone.
 	failedWakeSettled
+	// failedWakeMoveFailed: the Move ended on either profile. Never replay it.
+	failedWakeMoveFailed
 )
 
 // The wake failed after its intent became durable. Probe liveness first:
@@ -1541,7 +1736,7 @@ const (
 // connection alone cannot authorize a retry. Returns the error the wake
 // ends with. The daemon that began the wake and one that recovers it both
 // settle it here.
-func (c *Controller) settleFailedUnpark(ctx context.Context, owner *store.WorkerPermit, sessionID string, boot failedWakeBoot, observeErr error, executor core.CommandExecutor, backend *core.TargetsTargetLocator, workerRoot string) (failedWakeOutcome, error) {
+func (c *Controller) settleFailedUnpark(ctx context.Context, owner *store.WorkerPermit, sessionID string, boot failedWakeBoot, observeErr error, executor core.CommandExecutor, backend *core.TargetsTargetLocator, workerRoot string) (result failedWakeOutcome, resultErr error) {
 	probe, err := workerstaging.ProbeWorkerLiveness(executor, backend, sessionID, workerRoot)
 	if err != nil {
 		return failedWakePending, fmt.Errorf("check whether the failed unpark worker exited: %w", err)
@@ -1557,71 +1752,51 @@ func (c *Controller) settleFailedUnpark(ctx context.Context, owner *store.Worker
 			return failedWakePending, err
 		}
 	}
-	// The working-directory failure is written before the relay
-	// opens. If the marker is already present while the worker is
-	// still exiting, it is safe to settle without waiting for death.
-	if dead && moving {
-		marker := fmt.Sprintf("parked-move:%s", boot.MoveOperationID)
-		started := fmt.Sprintf("parked-move-started:%s", boot.MoveOperationID)
-		receipts, probeErr := workerstaging.InspectWorkerReceipts(executor, backend, sessionID, workerRoot, []string{marker, started})
-		switch {
-		case probeErr != nil:
-			slog.Warn("could not prove the failed parked Move boot left its journal uncommitted",
-				"session_id", sessionID, "error", probeErr.Error())
-			return failedWakePending, observeErr
-		case receipts[marker] || receipts[started]:
+	if moving && !dead {
+		// Even an early exit record cannot substitute for fencing and
+		// inspecting the final journal of a Move.
+		return failedWakePending, observeErr
+	}
+
+	// The worker permit still protects the fenced root. Another daemon
+	// can repeat the reads from the durable boot if handoff wins.
+	if moving && !boot.Yielded {
+		if err := executor.BeginResumableWork(); err != nil {
+			return failedWakePending, err
+		}
+	}
+	evidence, readErr := inspectFailedWake(sessionID, boot, observeErr, executor, backend, workerRoot, dead)
+	if moving {
+		if err := executor.EndResumableWork("settle parked Move evidence"); err != nil {
+			return failedWakePending, err
+		}
+		if boot.Yielded {
+			defer func() {
+				if err := executor.BeginResumableWork(); err != nil {
+					resultErr = errors.Join(resultErr, err)
+				}
+			}()
+		}
+	}
+	if readErr != nil {
+		return failedWakePending, readErr
+	}
+	missingDirectory := evidence.missingDirectory
+	if moving {
+		if evidence.claimed {
 			return failedWakeMoveTookEffect, observeErr
 		}
-	}
-
-	// A wake can only use the evidence written by its own launch.
-	layout, layoutErr := workerstaging.SettledWorkerRootLayout(executor, backend, workerRoot, "")
-	if layoutErr != nil {
-		return failedWakePending, fmt.Errorf("read the worker launch fence for evidence: %w", layoutErr)
-	}
-	var exit workerstaging.WorkerExitRecord
-	var found bool
-	var exitErr error
-	if windows, ok := targets.WindowsTargetOf(backend); ok && !dead {
-		// Windows probes do not inspect records while the root is held.
-	} else if ok && !windows.Local() {
-		var output core.CommandOutput
-		output, exitErr = workerstaging.RunWindowsWorkerProbeWithLayout(executor, backend, workerRoot, "exit", layout, false)
-		if exitErr == nil {
-			var record *workerstaging.WorkerExitRecord
-			record, exitErr = workerstaging.ReadWorkerExitRecord(output.Stdout)
-			if record != nil {
-				exit, found = *record, true
+		if !evidence.unused {
+			if err := keepMoveDestination(ctx, sessionID, boot, evidence.nativeID); err != nil {
+				return failedWakePending, err
 			}
+			return failedWakeMoveFailed, store.ErrParkedMoveUnclaimed
 		}
-	} else {
-		var record *workerstaging.WorkerExitRecord
-		record, found, exitErr = readWorkerExitRecord(backend, sessionID, workerRoot, layout.ExitEvidence, executor)
-		if record != nil {
-			exit = *record
-		}
-	}
-	var matchingExit *workerstaging.WorkerExitRecord
-	if found && exitErr == nil {
-		if !layout.RequireLaunchID {
-			matchingExit = &exit
-		} else {
-			var launchID string
-			launchID, exitErr = workerstaging.ExpectedWorkerLaunchID(executor, backend, workerRoot, sessionID)
-			if exitErr == nil && wakeExitMatchesLaunch(&exit, launchID) {
-				matchingExit = &exit
+		if boot.Unclaimed {
+			if err := store.FailSessionUnpark(ctx, sessionID, boot.ID, store.SessionUnparkFailureUnclaimedMove{MoveID: boot.MoveOperationID}); err != nil {
+				return failedWakePending, err
 			}
-		}
-	}
-
-	var missingDirectory *core.WorkerHarnessStartupFailure
-	switch {
-	case exitErr != nil:
-		slog.Warn("could not read the failed wake's worker exit record", "session_id", sessionID, "error", exitErr.Error())
-	case matchingExit != nil:
-		failure := matchingExit.HarnessStartupFailure
-		if failure != nil && failure.Kind != nil && *failure.Kind == core.WorkerHarnessStartupFailureKindWorkingDirectoryUnavailable {
-			missingDirectory = failure
+			return failedWakeMoveFailed, store.ErrParkedMoveUnclaimed
 		}
 	}
 	settlement := core.ChildParkWakeFailureOf(liveness, missingDirectory != nil, moving)
@@ -1661,6 +1836,97 @@ func (c *Controller) settleFailedUnpark(ctx context.Context, owner *store.Worker
 	case core.ChildParkWakeFailureLeaveForActor:
 	}
 	return failedWakePending, observeErr
+}
+
+type failedWakeEvidence struct {
+	claimed          bool
+	unused           bool
+	nativeID         *string
+	missingDirectory *core.WorkerHarnessStartupFailure
+}
+
+func inspectFailedWake(sessionID string, boot failedWakeBoot, observeErr error, executor core.CommandExecutor, backend *core.TargetsTargetLocator, workerRoot string, dead bool) (failedWakeEvidence, error) {
+	moving := boot.MoveOperationID != ""
+	if moving {
+		marker := core.ParkedMoveAppliedMarker(boot.MoveOperationID)
+		started := core.ParkedMoveStartedMarker(boot.MoveOperationID)
+		receipts, probeErr := workerstaging.InspectWorkerReceipts(executor, backend, sessionID, workerRoot, []string{marker, started})
+		switch {
+		case probeErr != nil:
+			slog.Warn("could not prove the failed parked Move boot left its journal uncommitted",
+				"session_id", sessionID, "error", probeErr.Error())
+			return failedWakeEvidence{}, observeErr
+		case receipts[marker] || receipts[started]:
+			return failedWakeEvidence{claimed: true}, nil
+		}
+	}
+
+	layout, err := workerstaging.SettledWorkerRootLayout(executor, backend, workerRoot, "")
+	if err != nil {
+		return failedWakeEvidence{}, fmt.Errorf("read the worker launch fence for evidence: %w", err)
+	}
+	matchingExit, err := readWakeExit(executor, backend, sessionID, workerRoot, layout, dead)
+	if err != nil {
+		// A Move can lose its only proof of a safe rollback on a failed
+		// read. An ordinary wake uses the exit only for its diagnosis.
+		if moving {
+			return failedWakeEvidence{}, fmt.Errorf("read the failed wake's worker exit record: %w", err)
+		}
+		slog.Warn("could not read the failed wake's worker exit record", "session_id", sessionID, "error", err.Error())
+	}
+	var evidence failedWakeEvidence
+	if matchingExit != nil {
+		failure := matchingExit.HarnessStartupFailure
+		if failure != nil && failure.Kind != nil && *failure.Kind == core.WorkerHarnessStartupFailureKindWorkingDirectoryUnavailable {
+			evidence.missingDirectory = failure
+		}
+	}
+	if moving {
+		failedBeforeOpen := evidence.missingDirectory != nil && wakeExitMatchesLaunch(matchingExit, boot.ID)
+		evidence.unused, evidence.nativeID, err = stoppedMoveDestinationUnused(sessionID, boot, executor, backend, workerRoot, failedBeforeOpen)
+		if err != nil {
+			return failedWakeEvidence{}, err
+		}
+	}
+	return evidence, nil
+}
+
+// A wake can only use the evidence written by its own launch. Retry a
+// failed read, but a malformed record cannot provide any exit evidence.
+func readWakeExit(executor core.CommandExecutor, backend *core.TargetsTargetLocator, sessionID, workerRoot string, layout core.WorkerRootLayout, dead bool) (*workerstaging.WorkerExitRecord, error) {
+	var data []byte
+	if windows, ok := targets.WindowsTargetOf(backend); ok && !dead {
+		// Windows probes do not inspect records while the root is held.
+		return nil, nil
+	} else if ok && !windows.Local() {
+		output, err := workerstaging.RunWindowsWorkerProbeWithLayout(executor, backend, workerRoot, "exit", layout, false)
+		if err != nil {
+			return nil, err
+		}
+		data = output.Stdout
+	} else {
+		raw, err := readWireBytes(backend, sessionID, workerRoot, layout.ExitEvidence, executor)
+		if err != nil || raw == nil {
+			return nil, err
+		}
+		data = *raw
+	}
+	record, err := workerstaging.ReadWorkerExitRecord(data)
+	if err != nil {
+		slog.Warn("continuing failed wake recovery without a malformed worker exit record", "session_id", sessionID, "error", err.Error())
+		return nil, nil
+	}
+	if record == nil || !layout.RequireLaunchID {
+		return record, nil
+	}
+	launchID, err := workerstaging.ExpectedWorkerLaunchID(executor, backend, workerRoot, sessionID)
+	if err != nil {
+		return nil, fmt.Errorf("identify the failed wake's launch: %w", err)
+	}
+	if !wakeExitMatchesLaunch(record, launchID) {
+		return nil, nil
+	}
+	return record, nil
 }
 
 // wakeExitMatchesLaunch excludes evidence from earlier wake attempts.

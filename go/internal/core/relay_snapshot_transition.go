@@ -54,7 +54,9 @@ func RelayObservationStateful(observation RelayObservation) (StatefulObservation
 		_, update := observation.Event.(NativeAgentEventUpdate)
 		mutatesState = !update
 	case RelayObservationPermissionAutoApproved, RelayObservationSessionFault, RelayObservationWarning,
-		RelayObservationUserShellOutput, RelayObservationTerminalOutput, RelayObservationNotice:
+		RelayObservationUserShellOutput, RelayObservationTerminalOutput, RelayObservationNotice,
+		// Only a mirror restore projects it; no worker journals it.
+		RelayObservationPromptRequeued:
 		mutatesState = false
 	default:
 		panic(fmt.Sprintf("unknown relay observation %T", observation))

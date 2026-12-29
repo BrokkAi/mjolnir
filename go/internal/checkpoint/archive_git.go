@@ -129,6 +129,8 @@ var runnerGitEnv = [...][2]string{
 // so it can release its locks even after a filesystem stall. A zero SystemGit
 // is not cancellable and leaves Git in the caller's process group.
 type SystemGit struct {
+	// Env replaces the process environment when non-nil.
+	Env     map[string]string
 	Context context.Context
 }
 
@@ -210,9 +212,13 @@ func (g SystemGit) prepareGitCommand(repository string, command *GitCommand) *ex
 		arguments = append([]string{"-C", repository}, arguments...)
 	}
 	spec := core.NewCommandSpec("git", HostGitArguments(arguments))
+	if g.Env != nil {
+		spec.ClearEnv = true
+		spec.Env = maps.Clone(g.Env)
+	}
 	PrepareRunnerGit(&spec)
 	for _, pair := range command.Env {
-		spec.Env[pair[0]] = pair[1]
+		core.SetEnvironmentForTarget(spec.Env, pair[0], pair[1], core.ThisMachineOS())
 	}
 	return spec.CaptureCommand(g.Context != nil)
 }
@@ -224,7 +230,7 @@ func PrepareRunnerGit(spec *core.CommandSpec) {
 	spec.EnvRemove = append(spec.EnvRemove, "GIT_CONFIG")
 	core.UnattendedGitEnvironment(spec)
 	for _, pair := range runnerGitEnv {
-		spec.Env[pair[0]] = pair[1]
+		core.SetEnvironmentForTarget(spec.Env, pair[0], pair[1], core.ThisMachineOS())
 	}
 }
 
@@ -4383,22 +4389,13 @@ func refusedLookup(err error) (*fs.PathError, bool) {
 	return lookup, ok && errors.Is(lookup.Err, fs.ErrPermission)
 }
 
-// linkedWorktreeDirectoriesForHistory returns the absolute directories of
-// the checkout's linked worktrees, for checks that must run in each of them.
-func linkedWorktreeDirectoriesForHistory(runner GitCommandRunner, repository string, history GitHistoryMode) ([]string, error) {
+// Keep both the directory to inspect and its checkout-relative name for refusals.
+func linkedWorktreeDirectoriesForHistory(runner GitCommandRunner, repository string, history GitHistoryMode) ([]linkedWorktreeDirectory, error) {
 	checkout, err := locateCheckout(runner, repository)
 	if err != nil {
 		return nil, err
 	}
-	worktrees, err := discoverLinkedWorktreesScoped(runner, checkout.topLevel, worktreeScopeForHistory(history))
-	if err != nil {
-		return nil, err
-	}
-	directories := make([]string, 0, len(worktrees))
-	for _, worktree := range worktrees {
-		directories = append(directories, worktree.directory)
-	}
-	return directories, nil
+	return discoverLinkedWorktreesScoped(runner, checkout.topLevel, worktreeScopeForHistory(history))
 }
 
 // prepareLinkedWorktrees reads each worktree's HEAD, lock and (for a clone)

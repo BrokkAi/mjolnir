@@ -1525,6 +1525,7 @@ const (
 	InPlaceMoveFailedAfterSwitch
 	InPlaceMoveReloadFailed
 	InPlaceMoveEnvironmentLost
+	InPlaceMoveHandoffMissing
 )
 
 // SwitchedInPlaceNotice uses whole sentences so a translation can reorder them.
@@ -1539,7 +1540,7 @@ func (o *MoveOperation) SwitchedInPlaceNotice(notice InPlaceMoveNotice) *l10n.Me
 	if o.Selection.TargetTemplateID != nil {
 		target = *o.Selection.TargetTemplateID
 	}
-	if notice != InPlaceMoveFinished && profile == o.SourceProfileID {
+	if notice != InPlaceMoveFinished && notice != InPlaceMoveHandoffMissing && profile == o.SourceProfileID {
 		return nil
 	}
 	var words l10n.Message
@@ -1558,6 +1559,8 @@ func (o *MoveOperation) SwitchedInPlaceNotice(notice InPlaceMoveNotice) *l10n.Me
 	case InPlaceMoveEnvironmentLost:
 		words = l10n.Msg("Switched from %s / %s to %s / %s in place. The environment was lost before the Move finished.",
 			o.SourceProfileID, o.SourceTargetTemplateID, profile, target)
+	case InPlaceMoveHandoffMissing:
+		words = l10n.Msg("The Move failed because the destination did not confirm the handoff. The session is running. Check queued work before resending anything.")
 	case InPlaceMoveFinished:
 		switch {
 		case o.Queue == ResumeQueueDispositionDiscard:
@@ -1691,6 +1694,23 @@ func (o *MoveOperation) OffersRetry() bool {
 // worker's fence (AwaitsWorkerReload) is the only state a retry resumes.
 func (o *MoveOperation) HoldsSourceEnvironment() bool {
 	return !o.InPlace && o.RetainsSourceEnvironment() && !o.IsResolved() && o.RecoverySession != nil
+}
+
+// ParkedMoveBootRefusal leaves a wake with its owner until recovery can
+// determine whether the destination already accepted work.
+func ParkedMoveBootRefusal(sessionID string) Refusal {
+	return RefusalPreconditionf("Move is still starting this session's worker. Mjolnir retries automatically. To request cancellation, run `%s`. If the target is unreachable, restore access so Mjolnir can check whether the Move took effect.", MjCommand("move --cancel --session "+sessionID)).Final()
+}
+
+// ParkedMoveContainerMissingRefusal leaves recovery of retained storage to Resume.
+func ParkedMoveContainerMissingRefusal() Refusal {
+	return RefusalPreconditionf("Move's destination container is gone. Resume the session to check what can be recovered.").Final()
+}
+
+// ParkedMoveDestinationStartingRefusal applies after the destination took
+// the Move, when cancelling the original wake can no longer restore the source.
+func ParkedMoveDestinationStartingRefusal() Refusal {
+	return RefusalPreconditionf("Move's destination worker is still starting. Restore target access if needed and retry once the worker is ready.").Final()
 }
 
 // MoveEnvironmentHeldRefusal applies while a Move holds its source for a retry.

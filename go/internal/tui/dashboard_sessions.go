@@ -153,17 +153,18 @@ type AttentionNavigation struct {
 	queueSessionID string
 }
 
-// presentationAttention is the daemon's severity with local unread receipts
-// applied. Only SessionFacts calls this; everything else reads the level it
-// keeps.
 func presentationAttention(dashboard *DashboardState, sessionID string) AttentionLevel {
 	return servedPresentationAttention(dashboard, sessionID)
 }
 
-// A failure acknowledgement in flight cannot suppress another kind of
-// attention that the daemon has since published for the same session.
 func servedPresentationAttention(dashboard *DashboardState, sessionID string) AttentionLevel {
 	served, _ := dashboard.servedAttention.Get().Get(sessionID)
+	return attentionFromServed(served)
+}
+
+// A failure acknowledgement in flight cannot suppress another kind of
+// attention that the daemon has since published for the same session.
+func attentionFromServed(served core.SessionAttention) AttentionLevel {
 	switch served {
 	case core.SessionAttentionUnknown:
 		return AttentionLevelUnknown
@@ -1109,35 +1110,51 @@ func (d *DashboardState) attentionQueueForWorkspace(workspaceID *string) []Atten
 // attentionSummary is the most urgent unseen level and the number of
 // sessions at that level; false when no session needs a person.
 func (d *DashboardState) attentionSummary(sessions []*core.SessionRecord) (AttentionLevel, int, bool) {
-	var top AttentionLevel
-	count := 0
+	var badge attentionTally
 	for _, session := range sessions {
-		if session.NotificationsIgnored {
-			continue
-		}
-		level := d.attentionNoticeLevel(session.ID)
-		switch {
-		case !level.NeedsPerson():
-		case count > 0 && level == top:
-			count++
-		case count > 0 && level < top:
-		default:
-			top, count = level, 1
-		}
+		badge = badge.include(d, session)
 	}
-	return top, count, count > 0
+	return badge.result()
 }
 
-// workspaceAttentionSummary is the badge for the sessions of one workspace,
-// for its tab.
-func (d *DashboardState) workspaceAttentionSummary(workspaceID string) (AttentionLevel, int, bool) {
-	sessions := []*core.SessionRecord{}
-	for _, session := range d.state.Get().Sessions.All() {
-		if session.WorkspaceID == workspaceID {
-			sessions = append(sessions, session)
+type attentionTally struct {
+	top   AttentionLevel
+	count int
+}
+
+func (b attentionTally) include(d *DashboardState, session *core.SessionRecord) attentionTally {
+	if session.NotificationsIgnored {
+		return b
+	}
+	level := d.attentionNoticeLevel(session.ID)
+	if level.NeedsPerson() {
+		if b.count == 0 || level > b.top {
+			return attentionTally{level, 1}
+		}
+		if level == b.top {
+			b.count++
 		}
 	}
-	return d.attentionSummary(sessions)
+	return b
+}
+
+func (b attentionTally) result() (AttentionLevel, int, bool) { return b.top, b.count, b.count > 0 }
+
+// SetNotificationCards also invalidates badges when a shared question moves.
+func (d *DashboardState) workspaceAttentionSummary(workspaceID string) (AttentionLevel, int, bool) {
+	facts := d.sessionFacts()
+	if facts.workspaceBadges == nil {
+		facts.workspaceBadges = map[string]attentionTally{}
+		for id, level := range facts.own {
+			if !level.NeedsPerson() {
+				continue
+			}
+			session := d.state.Get().Sessions.GetShared(id)
+			key := session.WorkspaceID
+			facts.workspaceBadges[key] = facts.workspaceBadges[key].include(d, session)
+		}
+	}
+	return facts.workspaceBadges[workspaceID].result()
 }
 
 // projectAttentionSummary is the badge for the visible sessions of one
@@ -1403,7 +1420,7 @@ func (d *DashboardState) SetGitStatus(sessionID string, result client.DaemonResu
 	if d.gitStatus == nil {
 		d.gitStatus = map[string]client.DaemonResult[core.SessionGitStatus]{}
 	}
-	if mode, ok := d.mode.(ModeChangedFiles); ok && mode.sessionID == sessionID && !reviewOptionalEqual(d.gitStatus[sessionID].Err, result.Err) {
+	if mode, ok := openMode[ModeChangedFiles](d.mode); ok && mode.sessionID == sessionID && !reviewOptionalEqual(d.gitStatus[sessionID].Err, result.Err) {
 		// Another failure, or files in place of one, is read from its start.
 		mode.form.RevealTop()
 	}
@@ -1924,6 +1941,11 @@ func (d *DashboardState) DismissSuspendPreflight(sessionID string, requestID uin
 }
 
 func (d *DashboardState) CancelModal() {
+	if setup, ok := d.mode.(ModeSetup); ok && setup.previous != nil {
+		// Popping Settings must not invalidate the launch check beneath it.
+		d.mode = setup.previous
+		return
+	}
 	if dialog, ok := d.mode.(ModeConfirm); ok {
 		if c, ok := dialog.confirmation.(ConfirmationSuspendSession); ok && c.keep != nil {
 			c.keep.stop()

@@ -355,6 +355,7 @@ type RuntimeProjection struct {
 	PriorityActivity      *core.PriorityActivity                          `json:"priority_activity,omitempty"`
 	ActivityNativeSeq     int64                                           `json:"-"`
 	ActivityLaunches      []core.ActivityFeedEntry                        `json:"-"`
+	ActivityIndexed       bool                                            `json:"-"`
 	ActivityFailureTimes  core.SnapshotMap[string, int64]                 `json:"-"`
 	LiveFormSessions      core.SnapshotMap[string, struct{}]              `json:"-"`
 	ActivityForms         []core.ActivityFeedEntry                        `json:"-"`
