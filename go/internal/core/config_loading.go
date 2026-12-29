@@ -1011,7 +1011,7 @@ func SameOrOverlappingStoreDirs(sourceRoot, destRoot string) error {
 	}
 	if IsWithin(dst, src) {
 		instances := filepath.Join(src, instanceDir)
-		if !IsWithin(dst, instances) || dst == instances {
+		if filepath.Dir(dst) != instances {
 			return fmt.Errorf("destination %s lies inside the source store %s", destRoot, sourceRoot)
 		}
 	}

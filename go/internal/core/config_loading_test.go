@@ -230,6 +230,7 @@ func TestSameOrOverlappingStoreDirs(t *testing.T) {
 		root,
 		src,
 		filepath.Join(src, "instances"),
+		filepath.Join(src, "instances", "other", "sessions", "s1", "attachments", "export"),
 		filepath.Join(src, ".mj-workspace-export-stage.backup"),
 		filepath.Join(src, "tool-details", "missing"),
 		filepath.Join(src, "sessions"),

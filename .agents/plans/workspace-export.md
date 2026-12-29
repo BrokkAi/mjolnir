@@ -30,6 +30,7 @@ A human can observe this working by creating two isolated test instances, seedin
 - [x] (2026-12-28 23:57Z) Addressed Round-8 review (preserved source `host_snapshot_cache` rows on `--remove` so the daemon's expiry sweep deletes the host-side cached files before removing those rows, added an explicit `O_WRONLY` file `Sync()` on the linked destination database right after `os.Link`, and overrode the shared Windows `core.SyncDirectory` no-op limitation).
 - [x] (2026-12-29 00:14Z) Addressed Round-9 review check-in (`fix_junction_override_cache`: unified `canonicalStorePrefix` and `resolveExportRoot` into one shared `core.ResolveStoreRoot` backed by the junction-aware `core.EvalSymlinks`, short-circuited `recoverInterruptedDestinationPublish` before path resolution when no recovery markers/stages exist, and overrode the `host_snapshot_cache` 48h expiry-sweep timing finding).
 - [x] (2026-12-29 00:21Z) Addressed Round-10 review (compared stage-owner destination directories via `os.SameFile` fallback in `isOwnedExportStageDir` so case-insensitive macOS/Windows path aliases recognize their own abandoned staging directories).
+- [x] (2026-12-29 00:36Z) Addressed Round-11 review check-in (`fix_one_line`: restricted the `SameOrOverlappingStoreDirs` `instances/` exception strictly to immediate children via `filepath.Dir(dst) != instances`).
 
 ## Surprises & Discoveries
 
