@@ -138,3 +138,14 @@ func TestWindowsSpellingsOfOneDirectoryShareItsGrant(t *testing.T) {
 		check(t, short)
 	})
 }
+
+// A copy of a volume mounted beside it keeps the serial and file IDs, but not
+// the GUID name, so its directories are not aliases of the original's.
+func TestWindowsVolumeCopiesAreNotAliases(t *testing.T) {
+	file := core.WindowsFileID{Volume: 7, ID: [16]byte{1}}
+	original := pathIdentity{volume: `\\?\volume{11111111-2222-3333-4444-555555555555}\`, file: file}
+	copied := pathIdentity{volume: `\\?\volume{66666666-7777-8888-9999-000000000000}\`, file: file}
+	if original == copied {
+		t.Fatal("a copy of a volume was taken for the original")
+	}
+}

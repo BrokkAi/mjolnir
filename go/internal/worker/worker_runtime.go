@@ -641,6 +641,24 @@ func (s *directorySet) add(path string) bool {
 	return true
 }
 
+// windowsVolumeGUIDPrefix is the volume part, `\\?\Volume{GUID}\` in lower
+// case, of a path GetFinalPathNameByHandle gives with VOLUME_NAME_GUID; false
+// for any other form, so a path without it gets no identity.
+func windowsVolumeGUIDPrefix(finalPath string) (string, bool) {
+	const head, guidLength = `\\?\Volume{`, 36
+	end := len(head) + guidLength
+	if len(finalPath) < end+2 || !strings.EqualFold(finalPath[:len(head)], head) || finalPath[end:end+2] != `}\` {
+		return "", false
+	}
+	for i, r := range finalPath[len(head):end] {
+		dash := i == 8 || i == 13 || i == 18 || i == 23
+		if dash != (r == '-') || (!dash && !strings.ContainsRune("0123456789abcdefABCDEF", r)) {
+			return "", false
+		}
+	}
+	return strings.ToLower(finalPath[:end+2]), true
+}
+
 // acpAdditionalDirectories is the directories one ACP session may write, as
 // the bridge receives them: the launch's workspace roots, its
 // WritableDirectories (absent for Muse, which takes a single root), and the project-memory replica.
