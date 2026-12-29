@@ -285,7 +285,7 @@ func pinMiseConfigDirectory(host core.SshHostOs, environment LoginEnvironmentEnv
 		configHome = core.PathPushForSSH(host, home, ".config")
 	}
 	configHome, err := core.ExpandHome(configHome, &home)
-	if err != nil || !core.IsAbsoluteIncludingUNCForSSH(host, configHome) {
+	if err != nil || !core.IsAbsoluteForSSH(host, configHome) {
 		return
 	}
 	directory := core.PathPushForSSH(host, configHome, "mise")

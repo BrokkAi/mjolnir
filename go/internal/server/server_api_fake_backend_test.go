@@ -1045,6 +1045,7 @@ func copyFetchedPath(source *checkpoint.FetchedPath) (checkpoint.FetchedPath, er
 	if err != nil {
 		return checkpoint.FetchedPath{}, err
 	}
+	copied.SourceOS = source.SourceOS
 	return *copied, nil
 }
 

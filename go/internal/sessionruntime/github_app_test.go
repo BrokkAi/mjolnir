@@ -640,7 +640,7 @@ func TestRepositoryAppTokenDistinguishesProviderFailuresFromMissingCoverage(t *t
 			app, _ = provider(4)
 			config, _ = bundleSessionConfig(app, repositories)
 			mints.Store(0)
-			refusal := ValidateBundleInstallations(context.Background(), &config, "b")
+			refusal := ValidateBundleInstallations(context.Background(), &config, "b", core.ProcessExecutor{})
 			switch {
 			case test.admission == "" && refusal != nil:
 				t.Errorf("admission refused: %v", refusal)
@@ -919,7 +919,7 @@ func TestBundleSelectionRejectsRepositoriesFromMultipleInstallations(t *testing.
 		},
 	}
 
-	selectionErr := ValidateBundleInstallations(context.Background(), &config, "multi")
+	selectionErr := ValidateBundleInstallations(context.Background(), &config, "multi", core.ProcessExecutor{})
 	if selectionErr == nil {
 		t.Fatal("a bundle over two installations was accepted")
 	}

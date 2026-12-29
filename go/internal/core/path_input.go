@@ -194,9 +194,9 @@ func ExpandLocal(path string) (string, error) {
 // ValidateAbsoluteInput keeps target-specific validation after resolution,
 // but rejects unsafe drafts early.
 func ValidateAbsoluteInput(path string) error {
-	// A drive path names a Windows target's directory; the target checks it
-	// again once it is known (`validate_bare_project_path`).
-	if !IsAbsoluteOnHostOrTarget(path) && !IsWindowsAbsolute(path) {
+	// A drive or network path names a Windows target's directory; the target
+	// checks it again once it is known (`ValidateBareProjectPath`).
+	if !IsProjectAbsolute(path) {
 		needs, err := NeedsHome(path)
 		if err != nil {
 			// So does a Windows target's `~\`, read by that target's

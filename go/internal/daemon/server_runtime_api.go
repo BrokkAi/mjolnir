@@ -142,7 +142,7 @@ type ExportRuntime interface {
 	// (Rust provides a default body.)
 	PrepareMove(ctx context.Context, selection core.MoveSelection) (core.MovePreparation, error)
 	// (Rust provides a default body.)
-	CreateBundleFromSources(ctx context.Context, sources []string, discovered bool) (controller.QuickBundleCreation, error)
+	CreateBundleFromSources(ctx context.Context, sources []string, discovered bool, creation *core.UpgradeWork) (controller.QuickBundleCreation, error)
 	// (Rust provides a default body.)
 	PushNotice(sessionID string, message l10n.Message)
 	// PushNoticef is PushNotice for a notice each client's language words:
@@ -4968,11 +4968,10 @@ func pathArguments(path, requested string) []string {
 // fetchTargetPath resolves a caller path to the export root it resolves
 // under and the target-side path the worker receives.
 func fetchTargetPath(layout *controller.SessionExportLayout, path string) (string, string, error) {
-	// The path belongs to the target, not the daemon. Keep the existing POSIX
-	// classification and recognize drive-rooted paths on a Windows target.
+	// The path belongs to the target, not the daemon: the target's own rules
+	// say whether it is absolute (a drive, network or verbatim path on Windows).
 	var root, targetPath string
-	_, windows := targets.WindowsTargetOf(&layout.Backend)
-	if (windows && core.IsAbsoluteForSSH(core.SshHostOsWindows, path)) || (!windows && pathHasRoot(path)) {
+	if core.IsAbsoluteForSSH(layout.Backend.HostOS(), path) {
 		exportRoot, _, err := exportRootAndPath(layout, ".")
 		if err != nil {
 			return "", "", err
@@ -5525,35 +5524,39 @@ func (a *ApiBackend) UsageReport(ctx context.Context, query core.SessionUsageQue
 }
 
 // Rust: `SubagentBackend::create_bundle`.
-// Rust: `SubagentBackend::create_bundle`.
 func (a *ApiBackend) CreateBundle(ctx context.Context, source string, exactSources *[]string, includeProject bool, admission *core.UpgradeWork) (server.InnerResult[server.CreateBundleResponse, server.BundleFailure], error) {
-	exports := a.exports
-	slots := a.bundleSlots
-	// Once accepted, publication finishes even if the HTTP client disconnects.
-	detached := context.WithoutCancel(ctx)
-	joined, joinErr := core.Spawn(func() server.InnerResult[server.CreateBundleResponse, server.BundleFailure] {
-		defer admission.Release()
-		slot, err := slots.Acquire(detached)
-		if err != nil {
-			panic(fmt.Sprintf("bundle semaphore stays open: %v", err))
+	type result = server.InnerResult[server.CreateBundleResponse, server.BundleFailure]
+	defer admission.Release()
+	failed := func(err error) (result, error) {
+		err = creationPreparationError(err)
+		if ctx.Err() != nil && !isUpgradeHandoffRefusal(err) {
+			return result{}, ctx.Err()
 		}
-		defer slot.Release()
-		sources := []string{source}
-		if exactSources != nil {
-			sources = *exactSources
-		}
-		created, err := exports.CreateBundleFromSources(detached, sources, false)
-		if err != nil {
-			return server.InnerErr[server.CreateBundleResponse, server.BundleFailure](bundleFailure(err))
-		}
-		var project *core.SavedProject
-		if includeProject {
-			shown := mjimport.ShownProject(created.BundleID, created.Project)
-			project = &shown
-		}
-		return server.InnerOk[server.CreateBundleResponse, server.BundleFailure](server.CreateBundleResponse{BundleID: created.BundleID, Project: project, Notices: created.Notices})
-	}).Join(ctx)
-	return joinViewerTask(async.Result[server.InnerResult[server.CreateBundleResponse, server.BundleFailure]]{Value: joined, Err: joinErr})
+		return server.InnerErr[server.CreateBundleResponse, server.BundleFailure](bundleFailure(err)), nil
+	}
+	slot, err := a.bundleSlots.Acquire(ctx)
+	if err != nil {
+		return failed(err)
+	}
+	defer slot.Release()
+	if err := ctx.Err(); err != nil {
+		return failed(err)
+	}
+	sources := []string{source}
+	if exactSources != nil {
+		sources = *exactSources
+	}
+	// A started save finishes before we release the slot and admission.
+	created, err := a.exports.CreateBundleFromSources(ctx, sources, false, nil)
+	if err != nil {
+		return failed(err)
+	}
+	var project *core.SavedProject
+	if includeProject {
+		shown := mjimport.ShownProject(created.BundleID, created.Project)
+		project = &shown
+	}
+	return server.InnerOk[server.CreateBundleResponse, server.BundleFailure](server.CreateBundleResponse{BundleID: created.BundleID, Project: project, Notices: created.Notices}), nil
 }
 
 // projectCreationTimeout covers a few GitHub requests and the clone of a
@@ -5568,13 +5571,8 @@ func (a *ApiBackend) CreateProject(ctx context.Context, request core.CreateProje
 		admission.Release()
 		return result{}, err
 	}
-	config := projection.Metadata.InstalledConfig()
-	// A created repository cannot be taken back, so the work finishes even if
-	// the HTTP client disconnects.
-	detached := context.WithoutCancel(ctx)
-	joined, joinErr := core.Spawn(func() result {
-		defer admission.Release()
-		created, err := a.createProject(detached, controller.ConfigOnlyController(config), request)
+	configured := controller.ConfigOnlyController(projection.Metadata.InstalledConfig())
+	answer := func(created core.CreatedProject, err error) result {
 		if err == nil {
 			return server.InnerOk[core.CreatedProject, core.Refusal](created)
 		}
@@ -5584,22 +5582,49 @@ func (a *ApiBackend) CreateProject(ctx context.Context, request core.CreateProje
 		}
 		slog.Warn("project creation failed", "error", err.Error())
 		return server.InnerErr[core.CreatedProject, core.Refusal](core.RefusalPreconditionf("The project could not be created. The daemon log has the reason."))
+	}
+	if request.UseExisting && request.TargetID == "" && request.Directory == "" {
+		defer admission.Release()
+		// The lookup is restartable. Its drain watcher must end before a
+		// successful save could be mistaken for a refused request.
+		lookup := func(_ context.Context, executor core.CancellableProcessExecutor) (core.CreatedProject, error) {
+			return configured.CreateProjectRepository(request, &executor)
+		}
+		created, err := prepareBeforeAdmission(ctx, nil, nil, projectCreationTimeout, lookup)
+		if err == nil {
+			created, err = a.saveProject(ctx, created, request.UseExisting, nil)
+		}
+		err = creationPreparationError(err)
+		if err != nil && ctx.Err() != nil && !isUpgradeHandoffRefusal(err) {
+			return result{}, ctx.Err()
+		}
+		return answer(created, err), nil
+	}
+	// Neither creating a repository nor moving a checkout into place can
+	// be rolled back. Finish both even if the HTTP client disconnects.
+	detached := context.WithoutCancel(ctx)
+	joined, joinErr := core.Spawn(func() result {
+		defer admission.Release()
+		executor := core.CancellableProcessExecutorWithTimeout(projectCreationTimeout).WithCancellation(detached)
+		created, err := configured.CreateProjectRepository(request, &executor)
+		if err != nil || created.Directory != nil {
+			return answer(created, err)
+		}
+		return answer(a.saveProject(detached, created, request.UseExisting, admission))
 	}).Join(ctx)
 	return joinViewerTask(async.Result[result]{Value: joined, Err: joinErr})
 }
 
-// createProject creates the repository and, unless it was cloned into a
-// folder, saves it as a project for isolated sessions.
-func (a *ApiBackend) createProject(ctx context.Context, configured controller.Controller, request core.CreateProjectRequest) (core.CreatedProject, error) {
-	executor := core.CancellableProcessExecutorWithTimeout(projectCreationTimeout)
-	created, err := configured.CreateProjectRepository(request, &executor)
-	if err != nil || created.Directory != nil {
-		return created, err
-	}
+// saveProject saves a folderless repository for isolated sessions. Only a
+// newly created GitHub repository carries its admission through the save.
+func (a *ApiBackend) saveProject(ctx context.Context, created core.CreatedProject, useExisting bool, creation *core.UpgradeWork) (core.CreatedProject, error) {
 	// As a URL, because a folder on this computer can have the same
 	// relative path as `owner/name`.
-	bundle, err := a.exports.CreateBundleFromSources(ctx, []string{"https://github.com/" + created.Repository}, true)
+	bundle, err := a.exports.CreateBundleFromSources(ctx, []string{"https://github.com/" + created.Repository}, true, creation)
 	if err != nil {
+		if useExisting && (isUpgradeHandoffRefusal(err) || ctx.Err() != nil) {
+			return core.CreatedProject{}, err
+		}
 		// bundleFailure logs the save's own error, which can name host paths.
 		var words l10n.Message
 		switch failure := bundleFailure(err).(type) {
@@ -5651,15 +5676,19 @@ func (a *ApiBackend) PreflightNew(ctx context.Context, request client.NewSession
 	}
 	config := projection.Metadata.InstalledConfig()
 	projectValidation := request.ProjectDirectory != nil
+	admitted := admission != nil
 	work := func(cancelled *atomic.Bool) preflightResult {
-		executor := core.NewCancellableProcessExecutor(cancelled).WithDeadline(30 * time.Second)
+		running := core.NewCancellableProcessExecutor(cancelled).WithDeadline(30 * time.Second)
+		executor := running.WithIdentityProbeTimeout(30 * time.Second)
+		if admitted {
+			executor = repairExecutor{running}
+		}
 		preflight, err := preflightNewRequest(config, request, executor)
 		if err == nil {
 			return server.InnerOk[client.PreflightNew, server.PreflightFailure](preflight)
 		}
 		return server.InnerErr[client.PreflightNew, server.PreflightFailure](newPreflightFailure(err, direct, projectValidation))
 	}
-	admitted := admission != nil
 	operation := func(ctx context.Context) (preflightResult, error) {
 		// Daemon shutdown (`shutdown`) ends the wait for a slot and the
 		// blocking work alike, and cancels its process.
@@ -5667,32 +5696,52 @@ func (a *ApiBackend) PreflightNew(ctx context.Context, request client.NewSession
 		defer stop()
 		watch := context.AfterFunc(shutdown, stop)
 		defer watch()
-		slot, err := slots.Acquire(bounded)
-		if err != nil {
-			admission.Release()
-			if shutdown.Err() != nil {
-				return preflightResult{}, viewerUnavailable()
-			}
-			return preflightResult{}, err
+		var drained <-chan struct{}
+		if !admitted {
+			var stopDrain func()
+			drained, stopDrain = cancelOnDrain(bounded, stop)
+			defer stopDrain()
 		}
-		if bounded.Err() != nil {
+		interruption := func() error {
+			if shutdown.Err() != nil {
+				// An immediate handoff can stop the server before the drain watcher runs.
+				if !admitted && !core.UpgradeGate().IsOpen() {
+					return core.UpgradeHandoffWaitingRefusal()
+				}
+				return viewerUnavailable()
+			}
+			select {
+			case <-drained:
+				return core.UpgradeHandoffWaitingRefusal()
+			default:
+				return nil
+			}
+		}
+		slot, err := slots.Acquire(bounded)
+		if err == nil && bounded.Err() != nil {
 			// The blocking work would not start, so it would never give the
 			// upgrade admission back.
 			slot.Release()
+			err = bounded.Err()
+		}
+		if err != nil {
 			admission.Release()
-			if shutdown.Err() != nil {
-				return preflightResult{}, viewerUnavailable()
+			if reason := interruption(); reason != nil {
+				return preflightResult{}, reason
 			}
-			return preflightResult{}, bounded.Err()
+			return preflightResult{}, err
 		}
 		answer, err := cancellableBlocking(bounded, slot, func(cancelled *atomic.Bool) preflightResult {
 			defer admission.Release()
 			return work(cancelled)
 		})
+		if err == nil && !answer.Failed {
+			return answer, nil
+		}
+		if reason := interruption(); reason != nil {
+			return preflightResult{}, reason
+		}
 		if err != nil {
-			if shutdown.Err() != nil {
-				return preflightResult{}, viewerUnavailable()
-			}
 			slog.Warn("phone preflight task failed", "error", err)
 			return server.InnerErr[client.PreflightNew, server.PreflightFailure](server.PreflightFailureController{Message: fmt.Sprintf("preflight task failed: %v", err)}), nil
 		}

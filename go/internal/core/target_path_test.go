@@ -29,7 +29,7 @@ func TestTargetPathsKeepPosixSeparatorsOnAWindowsController(t *testing.T) {
 			t.Errorf("Join(%q, %q) = %q, want %q", row[0], row[1], got, row[2])
 		}
 	}
-	resolved, err := ResolveGitPath("/home/dev/project", ".git/info/exclude")
+	resolved, err := ResolveGitPath(SshHostOsPosix, "/home/dev/project", ".git/info/exclude")
 	if err != nil || resolved != "/home/dev/project/.git/info/exclude" {
 		t.Fatalf("resolved = %q, %v", resolved, err)
 	}

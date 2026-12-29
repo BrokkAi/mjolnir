@@ -1043,15 +1043,18 @@ func SaveSecrets(path string, values map[string]string) error {
 	return AtomicWriteSecret(path, body.Bytes())
 }
 
-// SecretsPermissionProblem says why a secrets file is not private to its
-// owner, if it is not.
-func SecretsPermissionProblem(path string) (string, bool, error) {
-	if runtime.GOOS == "windows" {
-		return "", false, nil
-	}
-	info, err := os.Stat(path)
+// Check Unix permissions on the same handle used to read the store.
+func secretsPermissionProblem(file *os.File) (string, bool, error) {
+	info, err := file.Stat()
 	if err != nil {
-		return "", false, fmt.Errorf("inspect %s: %w", path, err)
+		return "", false, err
+	}
+	return secretsModeProblem(file.Name(), info)
+}
+
+func secretsModeProblem(path string, info os.FileInfo) (string, bool, error) {
+	if !info.Mode().IsRegular() {
+		return "", false, fmt.Errorf("%s is not a regular file", path)
 	}
 	mode := info.Mode().Perm()
 	if mode&0o077 != 0 {

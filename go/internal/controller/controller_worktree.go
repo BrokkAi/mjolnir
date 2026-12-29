@@ -1204,9 +1204,8 @@ func resolveGitRoot(target core.ManagedWorktreeTarget, directory string, executo
 		return "", false, fmt.Errorf("project Git root was not UTF-8: %w", err)
 	}
 	root := strings.TrimRight(stdout, "\r\n")
-	// A local project's root is a host path; a remote one is POSIX or a
-	// Windows drive path.
-	if !core.IsProjectAbsolute(root) {
+	// A project's root is a path of the target's operating system.
+	if !core.IsAbsoluteForSSH(managedTargetOS(target), root) {
 		return "", false, fmt.Errorf("resolve project Git root returned a non-absolute path: %s", root)
 	}
 	commonOutput, err := managedGitStdout(
@@ -1219,7 +1218,7 @@ func resolveGitRoot(target core.ManagedWorktreeTarget, directory string, executo
 	if err != nil {
 		return "", false, err
 	}
-	common, err := core.ResolveGitPath(root, commonOutput)
+	common, err := core.ResolveGitPath(managedTargetOS(target), root, commonOutput)
 	if err != nil {
 		return "", false, err
 	}
@@ -2587,7 +2586,7 @@ func inspectRawProject(executor core.CommandExecutor, target core.ManagedWorktre
 	if err != nil {
 		return rawProjectInspection{}, err
 	}
-	resolvedCommon, err := core.ResolveGitPath(repository, commonText)
+	resolvedCommon, err := core.ResolveGitPath(managedTargetOS(target), repository, commonText)
 	if err != nil {
 		return rawProjectInspection{}, err
 	}
@@ -2662,7 +2661,7 @@ func ensureManagedWorktreeExcluded(executor core.CommandExecutor, target core.Ma
 	if err != nil {
 		return err
 	}
-	excludePath, err := core.ResolveGitPath(repository, excludeOutput)
+	excludePath, err := core.ResolveGitPath(managedTargetOS(target), repository, excludeOutput)
 	if err != nil {
 		return err
 	}
@@ -4267,12 +4266,17 @@ func cloneOriginConfig(urls core.RemoteURLs) []gitConfigEntry {
 	return append(entries, gitConfigEntry{key: "remote.origin.fetch", value: "+refs/heads/*:refs/remotes/origin/*"})
 }
 
-func anchoredCloneURL(target core.ManagedWorktreeTarget, source, url string) string {
-	os := core.ThisMachineOS()
+// managedTargetOS is the operating system whose path rules read the paths on
+// target: an SSH machine's own, otherwise this machine's.
+func managedTargetOS(target core.ManagedWorktreeTarget) core.SshHostOs {
 	if ssh, ok := target.(core.ManagedWorktreeTargetSsh); ok {
-		os = ssh.Os
+		return ssh.Os
 	}
-	return core.AnchorGitURL(os, source, url)
+	return core.ThisMachineOS()
+}
+
+func anchoredCloneURL(target core.ManagedWorktreeTarget, source, url string) string {
+	return core.AnchorGitURL(managedTargetOS(target), source, url)
 }
 
 // Ask Git about one URL at a time. The final line feed is Git's, but
@@ -4597,7 +4601,7 @@ func writeCloneLocalGitPreferences(executor core.CommandExecutor, checkout *core
 	if err != nil {
 		return err
 	}
-	sourceExclude, err := core.ResolveGitPath(checkout.SourceRepository, sourceExcludeOutput)
+	sourceExclude, err := core.ResolveGitPath(managedTargetOS(checkout.Target), checkout.SourceRepository, sourceExcludeOutput)
 	if err != nil {
 		return err
 	}
@@ -4616,7 +4620,7 @@ func writeCloneLocalGitPreferences(executor core.CommandExecutor, checkout *core
 		if err != nil {
 			return err
 		}
-		cloneExclude, err := core.ResolveGitPath(staging, cloneExcludeOutput)
+		cloneExclude, err := core.ResolveGitPath(managedTargetOS(checkout.Target), staging, cloneExcludeOutput)
 		if err != nil {
 			return err
 		}

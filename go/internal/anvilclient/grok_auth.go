@@ -24,6 +24,7 @@ import (
 	"time"
 
 	"github.com/BrokkAi/acp-go/jsonvalue"
+	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
 
 const (
@@ -437,7 +438,7 @@ func writeGrokStore(path string, store grokAuthStore) error {
 	sorted := slices.Clone(store)
 	slices.SortStableFunc(sorted, func(left, right jsonvalue.Member) int { return strings.Compare(left.Key, right.Key) })
 	tempPath := filepath.Join(filepath.Dir(path), ".auth.json."+newUUIDv4()+".tmp")
-	temp, err := os.OpenFile(tempPath, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+	temp, err := core.CreateOwnerOnlyFile(tempPath)
 	if err != nil {
 		return fmt.Errorf("creating temporary Grok credentials at %s: %w", tempPath, err)
 	}

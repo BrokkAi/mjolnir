@@ -188,7 +188,11 @@ func applyPhoneAction(ctx context.Context, controllerArg *controller.Controller,
 		if action.ResourceAllocation != nil {
 			request.ResourceAllocation = *action.ResourceAllocation
 		}
-		registered, reviewNotice, createNotices, err := services.daemonRuntime.startCreateSessionInner(ctx, request, *control.lifecycle, publication, createDefaultsInteractive, action.DelegationFallback, &createPlacement{config: action.LaunchConfig, expectedHarness: action.ExpectedHarness}, action.ContainerSizeOverride, action.GitURLCredentialsRemoved)
+		preparation := action.Preparation
+		if preparation == nil {
+			preparation = ctx
+		}
+		registered, reviewNotice, createNotices, err := services.daemonRuntime.startCreateSessionInner(preparation, request, *control.lifecycle, publication, createDefaultsInteractive, action.DelegationFallback, &createPlacement{config: action.LaunchConfig, expectedHarness: action.ExpectedHarness}, action.ContainerSizeOverride, action.GitURLCredentialsRemoved)
 		if err != nil {
 			return err
 		}

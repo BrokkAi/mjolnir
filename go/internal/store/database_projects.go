@@ -183,15 +183,20 @@ func validateProjectLocation(location *core.ProjectLocation) error {
 // after first reconciliation. Callers order new entries by reference count
 // then ID so a fresh catalog chooses the least disruptive ID.
 func StoreCatalogProject(bundleID string, project *core.ProjectBundleSnapshot, configured bool) (string, error) {
-	return WriteCatalogProjects(func(tx *Transaction) (string, error) {
+	return WriteCatalogProjects(nil, func(tx *Transaction) (string, error) {
 		return tx.StoreCatalogProject(bundleID, project, configured)
 	})
 }
 
 // WriteCatalogProjects commits configured catalog edits only if the caller
 // accepts all canonical IDs. The callback runs inside the database writer.
-func WriteCatalogProjects[T any](write func(*Transaction) (T, error)) (T, error) {
+// An accepted creation lends its admission through the write. Background
+// reconciliation and other restartable saves request their own admission.
+func WriteCatalogProjects[T any](creation *core.UpgradeWork, write func(*Transaction) (T, error)) (T, error) {
 	return projectsWrite("store_catalog_project", func() (*core.UpgradeWork, error) {
+		if creation != nil {
+			return creation.Clone(), nil
+		}
 		return core.UpgradeActivityUnlessDraining("configured project catalog")
 	}, func() (T, error) {
 		return projectTransaction(DatabasePath(), write)

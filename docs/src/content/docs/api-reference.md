@@ -1058,7 +1058,10 @@ has `name`, `kind` (`file`, `directory`, `symlink`, or `other`), `size` in
 bytes, `modified` as RFC 3339 in UTC or `null`, and `target` for a symlink. A
 directory lists its entries in name order; a file lists itself. Either way the
 `x-mj-fetched-path` header names where the path resolved on the target,
-form-urlencoded because a path need not be valid header text.
+form-urlencoded because a path need not be valid header text. The
+`x-mj-fetched-os` header says which system the target runs, `posix` or
+`windows`, so a client can tell a drive or network path from a POSIX one. A
+daemon that predates it sends no such header; read that as `posix`.
 
 On Linux a file name can hold bytes that are not valid UTF-8. JSON cannot carry
 them, so `name` shows U+FFFD in their place and the entry also has
