@@ -351,7 +351,7 @@ func savedBundleWithheld(t *testing.T, repoint bool) {
 }
 
 func TestFreshCreateProfileChangedDuringCapacity(t *testing.T) {
-	for _, kind := range []string{"saved", "directory", "provider", "disabled", "subagents", "unrelated"} {
+	for _, kind := range []string{"saved", "directory", "provider", "pinned", "disabled", "subagents", "unrelated"} {
 		t.Run(kind, func(t *testing.T) {
 			if !inIsolatedParkedTest(t) {
 				return
@@ -361,9 +361,12 @@ func TestFreshCreateProfileChangedDuringCapacity(t *testing.T) {
 				config.Bundles["app"] = core.ProjectBundle{PrimaryRepo: "app", Repositories: []core.ProjectRepository{{ID: "app", Github: ptrTo("acme/app"), Destination: "app"}}}
 			})
 			request := client.CreateSessionRequest{WorkspaceID: f.session.WorkspaceID, ProfileID: "codex", TargetTemplateID: "podman", Title: "app"}
-			// Exercise the request as handed to admission after a draw.
-			if kind == "provider" {
+			// Exercise the request as handed to admission after a draw, or
+			// after a pinned provider placement that considered only codex.
+			var placement *createPlacement
+			if kind == "provider" || kind == "pinned" {
 				request.Provider = core.QuotaProviderOpenAI{}
+				placement = &createPlacement{alternatives: kind == "provider"}
 			}
 			if kind != "directory" {
 				request.BundleID = "app"
@@ -382,7 +385,7 @@ func TestFreshCreateProfileChangedDuringCapacity(t *testing.T) {
 			done := make(chan error, 1)
 			go func() {
 				var err error
-				registered, err = admitRestore(t, f.state, request)
+				registered, err = admitPlaced(t, f.state, request, placement)
 				done <- err
 			}()
 			pollDaemonTest(t, daemonTestWait, "capacity admission", func() bool {
@@ -400,7 +403,7 @@ func TestFreshCreateProfileChangedDuringCapacity(t *testing.T) {
 				f.config.DisabledTargets["podman"] = struct{}{}
 			case "subagents":
 				f.config.Subagents.MaxConcurrent++
-			case "provider", "unrelated":
+			case "provider", "pinned", "unrelated":
 				f.config.Profiles["other"] = core.NewHarnessProfile(core.HarnessKindCodex, t.TempDir())
 			default:
 				profile := f.config.Profiles["codex"]
@@ -410,7 +413,7 @@ func TestFreshCreateProfileChangedDuringCapacity(t *testing.T) {
 			resumeMust(t, f.config.Save())
 			resumeMust(t, os.WriteFile(filepath.Join(root, hook+".continue"), nil, 0600))
 			err := <-done
-			if kind == "unrelated" {
+			if kind == "unrelated" || kind == "pinned" {
 				resumeMust(t, err)
 				return
 			}

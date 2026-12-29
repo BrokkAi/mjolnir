@@ -82,6 +82,9 @@ func (r *RuntimeState) startCreateSessionWithDefaults(ctx context.Context, reque
 		}
 	}()
 	if request.ProfileID == "" || request.Provider != nil || request.ProviderOfProfile != nil {
+		// A copy, an unpinned provider and primary choose among profiles; a
+		// pinned provider considers only the profile the request names.
+		placement.alternatives = request.ProviderOfProfile != nil || request.ProfileID == ""
 		config, err := blocking(ctx, core.ConfigLoad)
 		if err != nil {
 			return client.RegisteredSession{}, err
@@ -853,6 +856,9 @@ func (r *RuntimeState) StartCreateSessionControlled(ctx context.Context, request
 type createPlacement struct {
 	config          *core.Config
 	expectedHarness *core.HarnessKind
+	// alternatives is whether selection weighed other profiles, so every
+	// profile is a launch input.
+	alternatives bool
 }
 
 type createLaunchInputs struct {
@@ -940,8 +946,8 @@ func (r *RuntimeState) reloadAfterStaleConfiguration(ctx context.Context, err er
 
 // A failed attempt can describe a destination that Settings has since replaced.
 // Only a named launch without a prepared project can follow that edit.
-func launchTargetRepointed(ctx context.Context, config *core.Config, targetID string, drawn bool, project *controller.LaunchProject) bool {
-	if ctx.Err() != nil || drawn || project != nil {
+func launchTargetRepointed(ctx context.Context, config *core.Config, targetID string, placed bool, project *controller.LaunchProject) bool {
+	if ctx.Err() != nil || placed || project != nil {
 		return false
 	}
 	fresh, err := blocking(ctx, core.ConfigLoad)
@@ -969,10 +975,15 @@ func (r *RuntimeState) startCreateSessionInner(ctx context.Context, request clie
 	slog.Debug("session launch admission started", "profile_id", request.ProfileID, "target_id", request.TargetTemplateID)
 	var snapshot *core.Config
 	var expectedHarness *core.HarnessKind
+	alternatives := false
 	if placement != nil {
-		snapshot, expectedHarness = placement.config, placement.expectedHarness
+		snapshot, expectedHarness, alternatives = placement.config, placement.expectedHarness, placement.alternatives
 	}
-	drawn := request.Provider != nil || request.ProviderOfProfile != nil || expectedHarness != nil
+	// A server selection (expected harness) chose among profiles too.
+	alternatives = alternatives || expectedHarness != nil
+	// A placement holds a reservation for its target, so it cannot follow
+	// a repointed target.
+	placed := request.Provider != nil || request.ProviderOfProfile != nil || expectedHarness != nil
 	original := request
 	missingProjectHelperRetries := 0
 restart:
@@ -1194,7 +1205,7 @@ prepareDestination:
 		pathExecutor := control.executor().WithDeadline(30 * time.Second)
 		registration, err := loaded.RegisterSessionReportingReview(request.ProfileID, request.BundleID, request.TargetTemplateID, request.Title, controller.SessionLaunchOptions{
 			LaunchProject:            launchProject,
-			DrawnProfile:             drawn,
+			DrawnProfile:             alternatives,
 			ExpectedHarness:          expectedHarness,
 			SourceProfile:            request.ProviderOfProfile,
 			InitialStartup:           initial,
@@ -1314,7 +1325,7 @@ prepareDestination:
 		return registered, registration.reviewNotice, notices, nil
 	}
 failed:
-	if launchTargetRepointed(ctx, &config, request.TargetTemplateID, drawn, launchProject) {
+	if launchTargetRepointed(ctx, &config, request.TargetTemplateID, placed, launchProject) {
 		snapshot = nil
 		original.NoGithubCredentials = request.NoGithubCredentials
 		goto restart

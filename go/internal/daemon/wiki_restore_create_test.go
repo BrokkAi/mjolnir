@@ -144,9 +144,15 @@ func assertNoRestoreRegistration(t *testing.T, before string) {
 
 func admitRestore(t *testing.T, state *RuntimeState, request client.CreateSessionRequest) (client.RegisteredSession, error) {
 	t.Helper()
+	return admitPlaced(t, state, request, nil)
+}
+
+// admitPlaced hands admission a request as placement leaves it.
+func admitPlaced(t *testing.T, state *RuntimeState, request client.CreateSessionRequest, placement *createPlacement) (client.RegisteredSession, error) {
+	t.Helper()
 	publisher, publication := async.NewOneshot[async.Result[struct{}]]()
 	control := NewLifecycleControl()
-	registered, _, _, err := state.startCreateSessionInner(t.Context(), request, control, publication, createDefaultsHarness, false, nil, core.ContainerSizeOverride{}, false)
+	registered, _, _, err := state.startCreateSessionInner(t.Context(), request, control, publication, createDefaultsHarness, false, placement, core.ContainerSizeOverride{}, false)
 	control.RequestCancel("the registration is recorded")
 	publisher.Drop()
 	if err == nil {
