@@ -19,16 +19,20 @@ import (
 // the panic text for something that looks like a stack.
 var crashStackStart = regexp.MustCompile(`^(?:fatal error: [^\n]*\n|panic: [^\n]*\n(?:\t[^\n]*\n)*(\[signal [^\n]*\]\n)?)?\ngoroutine [0-9]+(?: gp=0x[0-9a-f]+ m=[0-9]+ mp=0x[0-9a-f]+)? \[running(?:, locked to thread)?\]:\n`)
 
-func crashFrames(h CrashHeader, process string, body []byte, open func(CrashHeader) *os.File) *Stacktrace {
-	if h.Executable == "" || h.Process != process || h.Version+"+"+h.Revision != core.BuildID() {
+func crashFrames(h CrashHeader, process string, body []byte, truncated bool, open func(CrashHeader) *os.File) *Stacktrace {
+	if h.Executable == "" || h.Process != process {
 		return nil
 	}
 	start := crashStackStart.FindSubmatchIndex(body)
-	if start == nil || body[len(body)-1] != '\n' {
+	if start == nil {
 		return nil
 	}
 	trace := string(body[start[1]:])
-	if strings.Contains(trace, "\n\ngoroutine ") {
+	// A second goroutine proves the crashing stack ended before the
+	// sample limit. Without that boundary even a final newline can be a cut.
+	if first, _, hasNext := strings.Cut(trace, "\n\ngoroutine "); hasNext {
+		trace = first + "\n"
+	} else if truncated || body[len(body)-1] != '\n' {
 		return nil
 	}
 	image := open(h)

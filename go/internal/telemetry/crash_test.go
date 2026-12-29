@@ -180,6 +180,9 @@ func TestDaemonCrashEventStacktrace(t *testing.T) {
 			defer cancel()
 			cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestCrashHelper$")
 			cmd.Env = append(os.Environ(), "MJ_TEST_CRASH_MODE="+tc.mode, "MJ_TEST_CRASH_PATH="+crash, "MJ_TEST_CRASH_DAEMON=1")
+			if tc.mode == "panic" {
+				cmd.Env = append(cmd.Env, "GOTRACEBACK=all")
+			}
 			if out, err := core.RunWithInput(cmd, nil); err != nil || out.Status.Success() {
 				t.Fatalf("helper did not crash: %v %s", err, out.Stderr)
 			}
@@ -187,7 +190,7 @@ func TestDaemonCrashEventStacktrace(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			sample := data[:min(len(data), 4096)] // What the daemon reads.
+			sample := data[:min(len(data), crashSampleSize)] // What the daemon reads.
 			frames := func(sample []byte) []CrashFrame {
 				event, _, ok := CrashEvent(sample, "daemon", Decision{Collect: true})
 				if encoded, _ := json.Marshal(event); !ok || bytes.Contains(encoded, []byte("canary")) {
@@ -212,16 +215,32 @@ func TestDaemonCrashEventStacktrace(t *testing.T) {
 			if err := json.Unmarshal(sample[len("mj-crash "):bytes.IndexByte(sample, '\n')], &h); err != nil || len(h.Executable) != 64 {
 				t.Fatalf("header %+v: %v", h, err)
 			}
-			stack := sample[bytes.LastIndex(sample, []byte("\n\ngoroutine ")):]
+			start := bytes.Index(sample, []byte("\n\ngoroutine "))
 			if tc.mode == "panic" {
-				fatal := sampleFor(t, h, "fatal error: concurrent map writes"+string(stack))
-				if verified := frames(fatal); !slices.Equal(verified, got) {
-					t.Errorf("fatal error frames %+v, want %+v", verified, got)
+				first, _, more := strings.Cut(string(sample[start+2:]), "\n\ngoroutine ")
+				if !more {
+					t.Fatal("GOTRACEBACK=all did not capture another goroutine")
 				}
+				// Even another fully verifiable stack adds no callers.
+				fatal := "fatal error: concurrent map writes\n\n" + first + "\n"
+				for _, rest := range []string{"", "\n" + first + "\n", "\ngoroutine 2 [sleep]:\n" + strings.Repeat("x", crashSampleSize)} {
+					dump := sampleFor(t, h, fatal+rest)
+					if verified := frames(dump[:min(len(dump), crashSampleSize)]); !slices.Equal(verified, got) {
+						t.Errorf("fatal error frames %+v, want %+v", verified, got)
+					}
+				}
+				// The same first stack ending at the sample limit does not
+				// establish a boundary, even with a complete last line.
+				dump := sampleFor(t, h, fatal)
+				padded := bytes.Replace(dump, []byte("writes"), []byte("writes"+strings.Repeat("x", crashSampleSize-len(dump))), 1)
+				if verified := frames(padded); verified != nil {
+					t.Errorf("capped first goroutine: %+v", verified)
+				}
+				checkCompatibleWorkerCrash(t, h, fatal, got)
 			}
 
 			// Each mutation must leave a category-only event.
-			body := bytes.LastIndex(sample, []byte("[running]:\n")) + len("[running]:\n")
+			body := start + bytes.Index(sample[start:], []byte("[running]:\n")) + len("[running]:\n")
 			after := func(old, new string) []byte { // The first old in the real trace becomes new.
 				return append(append([]byte{}, sample[:body]...), bytes.Replace(sample[body:], []byte(old), []byte(new), 1)...)
 			}
@@ -234,7 +253,6 @@ func TestDaemonCrashEventStacktrace(t *testing.T) {
 				"different file":             after("crash_test.go:", "canary.go:"),
 				"receiver without arguments": after(tc.inner+"()", "(*Bar)"),
 				"unknown function":           after(tc.inner+"(", "canary("),
-				"ambiguous second stack":     append(bytes.Clone(sample), stack...),
 				"malformed offset":           after(" +0x", " +0xg"),
 			} {
 				if got := frames(mutated); len(got) != 0 {
@@ -242,5 +260,36 @@ func TestDaemonCrashEventStacktrace(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// A pinned worker can have the same worker inputs as a newer daemon but a
+// different commit. The digest of the open image must still match.
+func checkCompatibleWorkerCrash(t *testing.T, h CrashHeader, body string, want []CrashFrame) {
+	t.Helper()
+	h.Process, h.Revision = "worker", strings.Repeat("f", 40)
+	open := func(context.Context, string) *os.File {
+		f, err := os.Open(os.Args[0])
+		if err != nil {
+			t.Fatal(err)
+		}
+		return f
+	}
+	for _, digest := range []string{h.Executable, strings.Repeat("0", 64)} {
+		worker := h
+		worker.Executable = digest
+		report := core.RelayCrashReport{Attempt: worker.Launch, Sample: string(sampleFor(t, worker, body))}
+		event, _, ok := WorkerCrashEvent(t.Context(), report, Decision{Collect: true}, open)
+		if !ok || event.Tags.Revision != worker.Revision {
+			t.Fatal("lost worker crash or its revision")
+		}
+		stack := event.Exception.Values[0].Stacktrace
+		if digest == h.Executable {
+			if stack == nil || !slices.Equal(stack.Frames, want) {
+				t.Errorf("compatible worker stack %+v, want %+v", stack, want)
+			}
+		} else if stack != nil {
+			t.Errorf("mismatched worker stack %+v", stack)
+		}
 	}
 }

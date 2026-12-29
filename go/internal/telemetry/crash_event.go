@@ -22,7 +22,7 @@ var consentPattern = regexp.MustCompile(`^([0-9a-f]{32})?$`)
 // CrashEvent converts a crash sample to the closed event schema.
 func CrashEvent(sample []byte, process string, current Decision) (event Event, destination string, ok bool) {
 	return crashEvent(sample, process, current, func(h CrashHeader) *os.File {
-		if process != "daemon" || h.Executable != crashExecutable() {
+		if process != "daemon" || h.Version+"+"+h.Revision != core.BuildID() || h.Executable != crashExecutable() {
 			return nil
 		}
 		path, err := core.RunningExecutablePath()
@@ -84,12 +84,8 @@ func crashEvent(sample []byte, process string, current Decision, open func(Crash
 	if h.Capture == CaptureUpload && current.Capture() == CaptureUpload && h.Consent != "" && h.Consent == current.Consent {
 		destination = DestinationPending
 	}
-	// Both readers take a prefix. At the limit even an apparent final
-	// newline could be in the middle of a longer trace.
-	var stack *Stacktrace
-	if len(sample) < crashSampleSize {
-		stack = crashFrames(h, process, sample[i+1:], open)
-	}
+	truncated := len(sample) >= crashSampleSize
+	stack := crashFrames(h, process, sample[i+1:], truncated, open)
 	hash := sha256.Sum256([]byte("crash:" + h.Launch))
 	return Event{
 		EventID: fmt.Sprintf("%x", hash[:16]), Timestamp: time.Now().UTC().Format(time.RFC3339), Platform: "go", Level: "fatal", Release: "mjolnir@" + h.Version, Environment: h.Channel,
