@@ -116,7 +116,7 @@ func createPrivateDirectory(path string, security *windows.SecurityAttributes) e
 	if err := windows.CreateDirectory(name, security); err != nil {
 		return err
 	}
-	file, err := OpenWindowsFile(path, windows.FILE_READ_ATTRIBUTES, windows.OPEN_EXISTING,
+	file, err := OpenWindowsFile(path, windows.FILE_READ_ATTRIBUTES|windows.READ_CONTROL, windows.OPEN_EXISTING,
 		windows.FILE_FLAG_BACKUP_SEMANTICS|windows.FILE_FLAG_OPEN_REPARSE_POINT)
 	if err == nil {
 		err = errors.Join(requirePersistentACLs(file), file.Close())
@@ -127,15 +127,35 @@ func createPrivateDirectory(path string, security *windows.SecurityAttributes) e
 	return nil
 }
 
-// Win32 can silently ignore a creation descriptor, e.g. on FAT.
-func requirePersistentACLs(file *os.File) error {
+var volumeFlagsByHandle = func(file *os.File) (uint32, error) {
 	defer runtime.KeepAlive(file)
 	var flags uint32
-	if err := windows.GetVolumeInformationByHandle(windows.Handle(file.Fd()), nil, 0, nil, nil, &flags, nil, 0); err != nil {
-		return fmt.Errorf("check filesystem permissions for %s: %w", file.Name(), err)
+	err := windows.GetVolumeInformationByHandle(windows.Handle(file.Fd()), nil, 0, nil, nil, &flags, nil, 0)
+	return flags, err
+}
+
+func requirePersistentACLs(file *os.File) error {
+	flags, err := volumeFlagsByHandle(file)
+	if err != nil {
+		return verifyPrivateACL(file, err)
 	}
+	return requireACLFlag(file, flags)
+}
+
+// FAT can silently ignore a creation descriptor. A successful volume
+// query reporting no persistent ACL support is authoritative.
+func requireACLFlag(file *os.File, flags uint32) error {
 	if flags&windows.FILE_PERSISTENT_ACLS == 0 {
 		return fmt.Errorf("%s requires a filesystem with persistent access control lists", file.Name())
+	}
+	return nil
+}
+
+// SMB can enforce ACLs without supporting volume queries. Check what the
+// server applied to the same handle before letting the caller write.
+func verifyPrivateACL(file *os.File, volumeErr error) error {
+	if err := CheckOwnerOnlyFile(file); err != nil {
+		return fmt.Errorf("query volume for %s: %w, verify owner and DACL: %w", file.Name(), volumeErr, err)
 	}
 	return nil
 }
@@ -192,15 +212,18 @@ func secureExisting(file *os.File, security *windows.SecurityAttributes) error {
 	if info.FileAttributes&(windows.FILE_ATTRIBUTE_REPARSE_POINT|windows.FILE_ATTRIBUTE_DIRECTORY) != 0 {
 		return errors.New("unexpected file type for private path")
 	}
+	volumeFlags, volumeErr := volumeFlagsByHandle(file)
+	if volumeErr == nil {
+		if err := requireACLFlag(file, volumeFlags); err != nil {
+			return err
+		}
+	}
 	sd, err := windows.GetSecurityInfo(handle, windows.SE_FILE_OBJECT, ownerAndDACL)
 	if err != nil {
 		return err
 	}
 	if sd == nil {
 		return errors.New("missing security descriptor")
-	}
-	if err := requirePersistentACLs(file); err != nil {
-		return err
 	}
 	desired := security.SecurityDescriptor
 	// Windows can retain the auto-inheritance bookkeeping flag after repair.
@@ -255,6 +278,9 @@ func secureExisting(file *os.File, security *windows.SecurityAttributes) error {
 	}
 	if err := windows.SetSecurityInfo(handle, windows.SE_FILE_OBJECT, flags, owner, nil, dacl, nil); err != nil {
 		return fmt.Errorf("set private security descriptor: %w", err)
+	}
+	if volumeErr != nil {
+		return verifyPrivateACL(file, volumeErr)
 	}
 	return nil
 }

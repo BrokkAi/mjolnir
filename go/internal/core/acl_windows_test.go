@@ -3,6 +3,7 @@
 package core
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -209,6 +210,115 @@ func TestWindowsACLWriters(t *testing.T) {
 	must(t, err)
 	if len(entries) != 0 {
 		t.Fatalf("leftover files: %v", entries)
+	}
+}
+
+// These tests replace a package variable, so they are not parallel.
+func aclTestVolume(t *testing.T, query func(*os.File) (uint32, error)) {
+	original := volumeFlagsByHandle
+	volumeFlagsByHandle = query
+	t.Cleanup(func() { volumeFlagsByHandle = original })
+}
+
+func aclTestWider(t *testing.T, parent string) string {
+	t.Helper()
+	path := filepath.Join(parent, "wider")
+	must(t, os.WriteFile(path, []byte("existing"), 0o600))
+	if sd := aclTestDescriptor(t, path); !strings.Contains(sd, "ID;FA;;;WD)") {
+		t.Fatalf("expected inherited Everyone access, got %s", sd)
+	}
+	return path
+}
+
+func TestWindowsACLVolumeAllowsPrivateCreationAndRepair(t *testing.T) {
+	for name, result := range map[string]error{"persistent": nil, "not supported": windows.ERROR_NOT_SUPPORTED} {
+		t.Run(name, func(t *testing.T) {
+			aclTestVolume(t, func(*os.File) (uint32, error) {
+				if result != nil {
+					return 0, result
+				}
+				return windows.FILE_PERSISTENT_ACLS, nil
+			})
+			parent := aclTestShared(t)
+			dir := filepath.Join(parent, "dir")
+			must(t, CreateOwnerOnlyDirectory(dir))
+			aclTestPrivate(t, dir, true)
+			created, err := CreateOwnerOnlyFile(filepath.Join(parent, "created"))
+			must(t, err)
+			must(t, created.Close())
+			aclTestPrivate(t, created.Name(), false)
+			wider := aclTestWider(t, parent)
+			for range 2 { // Repair the file, then reopen the exact match.
+				file, err := OpenOwnerOnlyFile(wider)
+				must(t, err)
+				must(t, file.Close())
+				aclTestPrivate(t, wider, false)
+			}
+		})
+	}
+}
+
+// A successful query reporting no persistent ACLs is authoritative, even for a
+// private descriptor on NTFS.
+func TestWindowsACLVolumeWithoutPersistentACLsRejected(t *testing.T) {
+	aclTestVolume(t, func(*os.File) (uint32, error) { return 0, nil })
+	parent := aclTestShared(t)
+	dir, created := filepath.Join(parent, "dir"), filepath.Join(parent, "created")
+	_, fileErr := CreateOwnerOnlyFile(created)
+	wider := aclTestWider(t, parent)
+	before := aclTestDescriptor(t, wider)
+	_, openErr := OpenOwnerOnlyFile(wider)
+	for _, err := range []error{CreateOwnerOnlyDirectory(dir), fileErr, openErr} {
+		if err == nil || !strings.Contains(err.Error(), "persistent access control lists") {
+			t.Fatalf("unexpected error %v", err)
+		}
+	}
+	for _, path := range []string{dir, created} {
+		if _, err := os.Lstat(path); !os.IsNotExist(err) {
+			t.Fatalf("%s was left behind: %v", path, err)
+		}
+	}
+	if got := aclTestDescriptor(t, wider); got != before {
+		t.Fatalf("repaired %s from %s to %s", wider, before, got)
+	}
+}
+
+// If the query fails and the server ignored the creation descriptor, creation
+// must fail closed and report both causes.
+func TestWindowsACLVolumeQueryFailureWithWiderACLFailsClosed(t *testing.T) {
+	queryFailed := errors.New("volume query failed")
+	aclTestVolume(t, func(file *os.File) (uint32, error) {
+		aclTestSet(t, file.Name(), "(A;;FA;;;WD)")
+		return 0, queryFailed
+	})
+	parent := aclTestShared(t)
+	dir, created := filepath.Join(parent, "dir"), filepath.Join(parent, "created")
+	_, fileErr := CreateOwnerOnlyFile(created)
+	for _, err := range []error{CreateOwnerOnlyDirectory(dir), fileErr} {
+		if !errors.Is(err, queryFailed) || !strings.Contains(err.Error(), "another SID") {
+			t.Fatalf("unexpected error %v", err)
+		}
+	}
+	for _, path := range []string{dir, created} {
+		if _, err := os.Lstat(path); !os.IsNotExist(err) {
+			t.Fatalf("%s was left behind: %v", path, err)
+		}
+	}
+}
+
+// Exercise the read-back after a successful SetSecurityInfo. Request a
+// deliberately shared DACL to model a share that kept an extra grant.
+func TestWindowsACLVolumeRejectsSharedRepair(t *testing.T) {
+	aclTestVolume(t, func(*os.File) (uint32, error) { return 0, windows.ERROR_NOT_SUPPORTED })
+	path := filepath.Join(aclTestShared(t), "existing")
+	file, err := OpenOwnerOnlyFile(path)
+	must(t, err)
+	defer func() { must(t, file.Close()) }()
+	sd, err := windows.SecurityDescriptorFromString("O:" + aclTestUser(t) + "D:P(A;;FA;;;WD)")
+	must(t, err)
+	err = secureExisting(file, &windows.SecurityAttributes{SecurityDescriptor: sd})
+	if !errors.Is(err, windows.ERROR_NOT_SUPPORTED) || !strings.Contains(err.Error(), "another SID") {
+		t.Fatalf("accepted shared repair or lost the cause: %v", err)
 	}
 }
 
