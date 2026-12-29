@@ -21,6 +21,7 @@ import signal
 import sqlite3
 import subprocess
 import time
+import tomllib
 import uuid
 
 from reliability_lab import Lab, ScenarioFailure, process_is_running, replace_present
@@ -35,6 +36,71 @@ SOURCE_HOOK = "container_upgrade_source_retained_before_replacement"
 READY_HOOK = "container_upgrade_worker_ready_before_retirement"
 
 
+def _toml_key(key):
+    return key if re.fullmatch(r"[A-Za-z0-9_-]+", key) else json.dumps(key)
+
+
+def _toml_value(value):
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    if isinstance(value, (int, float)):
+        return str(value)
+    if isinstance(value, str):
+        return json.dumps(value)
+    if isinstance(value, list):
+        return "[" + ", ".join(_toml_value(item) for item in value) + "]"
+    raise TypeError(f"unsupported TOML value: {value!r}")
+
+
+def _dump_toml(table, prefix=()):
+    lines = []
+    nested = []
+    if prefix:
+        lines.append("[" + ".".join(_toml_key(part) for part in prefix) + "]")
+    for key, value in table.items():
+        if isinstance(value, dict):
+            nested.append((key, value))
+        else:
+            lines.append(f"{_toml_key(key)} = {_toml_value(value)}")
+    for key, value in nested:
+        if lines:
+            lines.append("")
+        lines.extend(_dump_toml(value, (*prefix, key)))
+    return lines
+
+
+def _render_podman_storage_conf(store, config_file):
+    data = {}
+    loaded_config = False
+    if config_file and Path(config_file).is_file():
+        data = tomllib.loads(Path(config_file).read_text())
+        loaded_config = True
+    storage = data.setdefault("storage", {})
+    if driver := store.get("graphDriverName"):
+        storage["driver"] = driver
+    if graph_root := store.get("graphRoot"):
+        storage["graphroot"] = graph_root
+        storage["rootless_storage_path"] = graph_root
+    if run_root := store.get("runRoot"):
+        storage["runroot"] = run_root
+    if not loaded_config:
+        # When no storage.conf exists to copy, carry reported driver options
+        # forward, unwrapping Podman's structured mount_program metadata.
+        options = storage.setdefault("options", {})
+        for dotted_key, raw in sorted((store.get("graphOptions") or {}).items()):
+            value = raw.get("Executable") if isinstance(raw, dict) else raw
+            if isinstance(value, list) and not all(isinstance(item, (bool, int, float, str)) for item in value):
+                continue
+            if not isinstance(value, (bool, int, float, str, list)):
+                continue
+            target = options
+            parts = dotted_key.split(".")
+            for part in parts[:-1]:
+                target = target.setdefault(part, {})
+            target[parts[-1]] = value
+    return "\n".join(_dump_toml(data)) + "\n"
+
+
 class Regression(Lab):
     _podman_storage_conf = None
 
@@ -43,6 +109,7 @@ class Regression(Lab):
         self.instance = args.instance
         self.sessions = []
         self.built_images = []
+        self.image_run_id = uuid.uuid4().hex[:12]
         super().__init__(args.mj, "container-upgrades", 1326)
 
     def _resolve_podman_storage_conf(self, isolated_env):
@@ -75,18 +142,7 @@ class Regression(Lab):
             self._podman_storage_conf = ""
             return ""
         generated = self.runtime_root / "podman-storage.conf"
-        lines = ["[storage]"]
-        if driver := store.get("graphDriverName"):
-            lines.append(f"driver = {json.dumps(driver)}")
-        lines.append(f"graphroot = {json.dumps(graph_root)}")
-        if run_root := store.get("runRoot"):
-            lines.append(f"runroot = {json.dumps(run_root)}")
-        options = store.get("graphOptions") or {}
-        if options:
-            lines.append("\n[storage.options]")
-            for key, value in sorted(options.items()):
-                lines.append(f"{key} = {json.dumps(value)}")
-        generated.write_text("\n".join(lines) + "\n")
+        generated.write_text(_render_podman_storage_conf(store, config_file))
         self._podman_storage_conf = str(generated)
         return self._podman_storage_conf
 
@@ -289,18 +345,20 @@ with socket.socket(socket.AF_UNIX) as connection:
 
     def build_variant_image(self, base_image, variant):
         safe = re.sub(r"[^a-z0-9._-]+", "-", self.instance.lower()).strip(".-") or "test"
-        tag = f"localhost/mj-container-upgrade/{safe}:{variant}"
+        run_id = getattr(self, "image_run_id", None) or uuid.uuid4().hex[:12]
+        tag = f"localhost/mj-container-upgrade/{safe}-{run_id}:{variant}"
         context = self.runtime_root / "empty-image-context"
         context.mkdir(exist_ok=True)
         # v2.51.0 expects /home/hel (for git config --global) and `gh` on PATH
         # (present in legacy agent-dev images, absent from session-base:latest;
         # without `gh`, v2.51.0 runs `apt-get` in parallel with harness prep).
+        # Include run_id in the label so concurrent runs never share image IDs.
         self.podman(
             "build", "--quiet", "--tag", tag, "-f", "-", str(context),
             input=(
                 f"FROM {base_image}\n"
                 "RUN mkdir -p /home/hel && printf '#!/bin/sh\\nexit 0\\n' >/usr/local/bin/gh && chmod 755 /usr/local/bin/gh\n"
-                f"LABEL dev.mj.test.container-upgrade={variant}\n"
+                f"LABEL dev.mj.test.container-upgrade={run_id}-{variant}\n"
             ),
         )
         self.built_images.append(tag)
@@ -597,7 +655,7 @@ def unused_timer_wait():
                         for name in names:
                             self.podman(kind, "rm", "--force", name, check=False)
             for image in getattr(self, "built_images", ()):
-                self.podman("image", "rm", "--force", image, check=False)
+                self.podman("image", "rm", image, check=False)
             self.cleanup_owned()
 
 
