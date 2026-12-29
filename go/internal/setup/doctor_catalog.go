@@ -85,8 +85,16 @@ func notChecked(id string, reason string) DoctorCheck {
 	return doctorCheckReady(
 		doctorCheckID("harness.catalog", id),
 		l10n.F("Model catalogue of profile %s", id),
-		l10n.F("Not checked: %s. Start Mjolnir and rerun `mj doctor` once its models are discovered.", reason),
+		l10n.F("Not checked: %s. Start Mjolnir and rerun `%s` once its models are discovered.", reason, core.MjCommand("doctor")),
 	)
+}
+
+func catalogModelsCommand(id string) string {
+	profile := "--profile " + id
+	if strings.HasPrefix(id, "-") {
+		profile = "--profile=" + id
+	}
+	return core.MjCommand("models " + profile + " --unrestricted")
 }
 
 func catalogCheck(id string, profile *core.HarnessProfile, advertised *core.ProfileConfig) DoctorCheck {
@@ -111,7 +119,7 @@ func catalogCheck(id string, profile *core.HarnessProfile, advertised *core.Prof
 				"`models` lists %s that the profile does not advertise, so it is not offered.",
 				"`models` lists %s that the profile does not advertise, so they are not offered.",
 				strings.Join(unknown, ", ")),
-			l10n.F("Correct or remove the entry in [profiles.%s] in config.toml. `mj models --profile %s --unrestricted` lists the exact values the profile advertises.", id, id),
+			l10n.F("Correct or remove the entry in [profiles.%s] in config.toml. `%s` lists the exact values the profile advertises.", id, catalogModelsCommand(id)),
 		)
 	}
 
@@ -146,7 +154,7 @@ func catalogCheck(id string, profile *core.HarnessProfile, advertised *core.Prof
 			checkID,
 			title,
 			detail,
-			l10n.F("Add a line such as `models = [%s]` under [profiles.%s] in config.toml, listing the models you want. `mj models --profile %s --unrestricted` lists every value.", core.RustDebugString(example), id, id),
+			l10n.F("Add a line such as `models = [%s]` under [profiles.%s] in config.toml, listing the models you want. `%s` lists every value.", core.RustDebugString(example), id, catalogModelsCommand(id)),
 		)
 	}
 

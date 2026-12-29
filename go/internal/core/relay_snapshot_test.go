@@ -112,3 +112,27 @@ func TestConfigurationRetirementReplay(t *testing.T) {
 		t.Fatalf("replayed %v", snapshot.Config)
 	}
 }
+
+func TestScheduledWakeSummariesSortedByNextFireThenID(t *testing.T) {
+	snapshot := &RelaySnapshot{ScheduledWakes: []ScheduledWake{
+		{ID: "b", Prompt: "tied later id", NextFireAtMs: 2_000},
+		{ID: "a", Prompt: "tied earlier id", NextFireAtMs: 2_000},
+		{ID: "c", Prompt: "earliest", NextFireAtMs: 1_000},
+	}}
+	summaries := snapshot.scheduledWakeSummaries()
+	want := []string{"c", "a", "b"}
+	if len(summaries) != len(want) {
+		t.Fatalf("got %d summaries, want %d", len(summaries), len(want))
+	}
+	for i, id := range want {
+		if summaries[i].ID != id {
+			t.Fatalf("summaries[%d].ID = %q, want %q (all: %+v)", i, summaries[i].ID, id, summaries)
+		}
+	}
+	original := []string{"b", "a", "c"}
+	for i, id := range original {
+		if snapshot.ScheduledWakes[i].ID != id {
+			t.Fatalf("original ScheduledWakes[%d].ID = %q, want %q", i, snapshot.ScheduledWakes[i].ID, id)
+		}
+	}
+}

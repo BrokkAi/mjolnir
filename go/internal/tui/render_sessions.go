@@ -1003,7 +1003,11 @@ func (f SessionRowFacts) clock(detailed bool) string {
 			return f.state.DisplayLabel()
 		}
 	}
-	return activity.DisplayClock(f.nowEpochSeconds, currentTurnStartedAt, currentStepStartedAtMs, detailed)
+	label := activity.DisplayClock(f.nowEpochSeconds, currentTurnStartedAt, currentStepStartedAtMs, detailed)
+	if count := len(activity.ScheduledWakes); count > 0 {
+		label += " · " + l10n.F("Scheduled (%d)", count)
+	}
+	return label
 }
 
 func (f SessionRowFacts) needsInput() bool {
