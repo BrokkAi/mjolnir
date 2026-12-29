@@ -508,14 +508,9 @@ func (a *spawnArgs) UnmarshalJSON(data []byte) error {
 	return serdejson.Decode(data, (*plain)(a), serdejson.Options{Deny: true})
 }
 
-// spawnOrchestratorArgs: Target and Repos are nil when not given.
-type spawnOrchestratorArgs struct {
-	TaskName            string    `json:"task_name"`
-	Instructions        string    `json:"instructions"`
-	Target              *string   `json:"target"`
-	Repos               *[]string `json:"repos"`
-	NoGithubCredentials bool      `json:"no_github_credentials" serde:"default"`
-}
+// spawnOrchestratorArgs has the wire action's shape: Target, Repos and the
+// bare-target fields are nil when not given.
+type spawnOrchestratorArgs core.SubagentToolActionSpawnOrchestrator
 
 func (a *spawnOrchestratorArgs) UnmarshalJSON(data []byte) error {
 	type plain spawnOrchestratorArgs
@@ -721,13 +716,8 @@ func callWithBudgetAndOptions(socket string, role core.SubagentMcpRole, params j
 		if instructions == "" {
 			return nil, false, errors.New("spawn_orchestrator instructions cannot be empty")
 		}
-		action = core.SubagentToolActionSpawnOrchestrator{
-			TaskName:            args.TaskName,
-			Instructions:        instructions,
-			Target:              args.Target,
-			Repos:               args.Repos,
-			NoGithubCredentials: args.NoGithubCredentials,
-		}
+		args.Instructions = instructions
+		action = core.SubagentToolActionSpawnOrchestrator(args)
 	case "ask_oracle":
 		var args askOracleArgs
 		if err := json.Unmarshal(arguments, &args); err != nil {
@@ -1156,7 +1146,7 @@ func roleToolDefinitions(role core.SubagentMcpRole, options ParentTools) []jsonv
 		case "spawn_orchestrator":
 			definition = tool(
 				name,
-				"Start an orchestrator in its own environment. Use list_targets to choose an enabled target. Omit target to use your target. Omit repos to inherit your project's bundle, image and tooling. Supply repos to create or reuse a project bundle for those URLs. Bare targets require an existing directory, so choose a container target for URL-only repos. Use list_agents for startup status and the report directory, then fetch remote files before closing. Close checkpoints tracked commits, discards untracked files, and tears down the container and report directory.",
+				"Start an orchestrator in its own environment. Use list_targets to choose an enabled target. Omit target to use your target. On a container target, omit repos to inherit your project's bundle, image and tooling or supply repository URLs. On a bare target, use project_directory or inherit your source directory on the same target. Use list_agents for startup status and the report directory, then fetch remote files before closing. Close checkpoints tracked commits, discards untracked files, and tears down the container and report directory.",
 				subagentObject(
 					"type", "object",
 					"properties", subagentObject(
@@ -1165,6 +1155,9 @@ func roleToolDefinitions(role core.SubagentMcpRole, options ParentTools) []jsonv
 						"target", subagentObject("type", "string"),
 						"repos", subagentObject("type", "array", "items", subagentObject("type", "string")),
 						"no_github_credentials", subagentObject("type", "boolean"),
+						"project_directory", subagentObject("type", "string", "description", "Absolute path to an existing Git checkout on your own bare target. Omit to inherit your source directory. Cannot be combined with repos."),
+						"at", subagentObject("type", "string", "description", "Bare targets only. Full commit ID to check out. HEAD is detached unless you give a branch name."),
+						"branch", subagentObject("type", "string", "description", "Bare targets only. Without at, an existing branch to check out. With at, the name of the new private branch created at that commit."),
 					),
 					"required", []any{"task_name", "instructions"},
 					"additionalProperties", false,

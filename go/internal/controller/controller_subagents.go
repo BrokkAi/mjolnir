@@ -37,6 +37,8 @@ type OrchestratorPlacement struct {
 	Bundle             *core.ProjectBundle
 	Project            *core.ProjectBundleSnapshot
 	Directory          *string
+	RegisterDirectory  store.RegisterProject
+	At, Branch         *string
 	Allocation         core.SessionResourceAllocation
 	MachineFingerprint string
 }
@@ -443,6 +445,9 @@ func (c *Controller) registerSubagentAfterLookup(request sessiontypes.RegisterSu
 		if session.ProjectDirectory != nil {
 			managed := true
 			session.CreateManagedWorktree = &managed
+			if err := applyLaunchSelection(&session, SessionLaunchOptions{At: placement.At, Branch: placement.Branch}); err != nil {
+				return core.SubagentRecord{}, false, err
+			}
 		}
 		workspace, err := core.NewContainerWorkspace(childID)
 		if err != nil {
@@ -493,6 +498,8 @@ func (c *Controller) registerSubagentAfterLookup(request sessiontypes.RegisterSu
 	switch {
 	case placement != nil && placement.LaunchProject != nil:
 		placement.projectNoticeWords, err = admitLaunchProject(placement.LaunchProject, &session, save)
+	case placement != nil && placement.RegisterDirectory != nil:
+		_, err = save(placement.RegisterDirectory)
 	case placement != nil && placement.Bundle != nil:
 		err = recordLaunch(*placement.Bundle, &session, save)
 	default:

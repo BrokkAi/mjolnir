@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
@@ -1624,6 +1625,87 @@ func TestBareOrchestratorInheritsManagedSource(t *testing.T) {
 			// Provisioning may already have replaced the path with a descriptor.
 			if got := core.SourceProjectDirectory(child.RecordCheckout()); got == nil || !core.HostPathEqual(*got, source) {
 				t.Fatalf("child checkout = %#v, want source %q", child.RecordCheckout(), source)
+			}
+		})
+	}
+}
+
+func TestBareExplicitProjectDirectory(t *testing.T) {
+	for _, entry := range []string{"spawn_orchestrator", "new_at"} {
+		t.Run(entry, func(t *testing.T) {
+			if !inIsolatedParkedTest(t) {
+				return
+			}
+			project, err := filepath.EvalSymlinks(controller.CommittedRepository(t))
+			resumeMust(t, err)
+			f := configuredCapacityCommitFixture(t, core.SessionStateRunning, func(config *core.Config, parent *core.SessionRecord) {
+				config.Profiles["codex"] = loggedInCodexProfile(t, t.TempDir())
+				config.Targets["localhost"] = core.TargetTemplateLocalBare{}
+				config.Targets["other-bare"] = core.TargetTemplateLocalBare{}
+				parent.TargetTemplateID = "localhost"
+				parent.Target = core.TargetLocatorLocalBare{WorkerRoot: filepath.Join(t.TempDir(), parent.ID)}
+				runtime := core.TargetRuntimeSettingsFromTemplate(config.Targets["localhost"])
+				parent.TargetRuntime = &runtime
+				parent.ResourceAllocation = nil
+				parent.ProjectDirectory = ptrTo(controller.CommittedRepository(t))
+			})
+			if entry == "new_at" {
+				at := store.TestGit(project, []string{"rev-parse", "HEAD"})
+				registered, err := f.state.startCreateSession(t.Context(), client.CreateSessionRequest{
+					WorkspaceID: f.session.WorkspaceID, ProfileID: "codex", TargetTemplateID: "localhost",
+					ProjectDirectory: &project, At: &at, Title: "exact checkout",
+					Subagents: &core.SubagentPolicy{Mode: core.SubagentPolicyNative},
+				})
+				resumeMust(t, err)
+				if checkout := registered.Session.Checkout; checkout == nil || checkout.Commit != at {
+					t.Fatalf("checkout = %#v, want commit %s", checkout, at)
+				}
+				return
+			}
+			raw := fmt.Sprintf(`{"request_id":"spawn","created_at_ms":1,"action":{"action":"spawn_orchestrator","params":{"task_name":"orchestrate","instructions":"coordinate","target":"localhost","project_directory":%q}}}`, project)
+			var request core.SubagentToolRequest
+			resumeMust(t, json.Unmarshal([]byte(raw), &request))
+			prepared := store.PreparedDelegation{Spawn: &store.PreparedSpawn{ProfileID: "codex", Model: "test", Prompt: "work"}}
+			base := request.Action.(core.SubagentToolActionSpawnOrchestrator)
+			refuse := func(name, id string, mutate func(*core.SubagentToolActionSpawnOrchestrator), want string) {
+				t.Helper()
+				action := base
+				mutate(&action)
+				req := request
+				req.RequestID = id
+				req.Action = action
+				if _, err := f.state.startOrchestratorSession(t.Context(), f.session.ID, req, &prepared); err == nil || !strings.Contains(err.Error(), want) {
+					t.Fatalf("%s: %v; want a refusal containing %q", name, err, want)
+				}
+			}
+			refuse("other bare target", "spawn-other-bare", func(action *core.SubagentToolActionSpawnOrchestrator) {
+				action.Target = ptrTo("other-bare")
+			}, "requires the parent's target")
+			refuse("repos with project_directory", "spawn-repos", func(action *core.SubagentToolActionSpawnOrchestrator) {
+				action.Repos = &[]string{"https://github.com/example/p1.git"}
+			}, "mutually exclusive")
+			refuse("relative project_directory", "spawn-relative", func(action *core.SubagentToolActionSpawnOrchestrator) {
+				action.ProjectDirectory = ptrTo("checkout")
+			}, "absolute path")
+			refuse("non-bare target", "spawn-non-bare", func(action *core.SubagentToolActionSpawnOrchestrator) {
+				action.Target = ptrTo("podman")
+			}, "require a bare target")
+			at := store.TestGit(project, []string{"rev-parse", "HEAD"})
+			branch := "exact-checkout"
+			action := base
+			action.At, action.Branch = &at, &branch
+			request.Action = action
+			registered, err := f.state.startOrchestratorSession(t.Context(), f.session.ID, request, &prepared)
+			resumeMust(t, err)
+			child, ok := f.state.SessionRecord(registered.Relation.ChildSessionID)
+			if !ok || child.CreateManagedWorktree == nil || !*child.CreateManagedWorktree {
+				t.Fatal("expected a managed clone registration")
+			}
+			if child.Checkout == nil {
+				t.Fatal("expected child.Checkout to be set from at and branch")
+			}
+			if got := core.SourceProjectDirectory(child.RecordCheckout()); got == nil || !core.HostPathEqual(*got, project) {
+				t.Fatalf("child checkout = %#v, want source %q", child.RecordCheckout(), project)
 			}
 		})
 	}

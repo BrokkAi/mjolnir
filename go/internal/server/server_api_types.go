@@ -230,8 +230,8 @@ type StartSessionRequest struct {
 	RememberContainerSize bool  `json:"remember_container_size,omitempty" serde:"default"`
 	CreateManagedWorktree *bool `json:"create_managed_worktree" serde:"default"`
 	// At is the full commit object ID to start the workspace at: an exact
-	// checkout of the bundle's primary repository, detached unless Branch is
-	// given.
+	// checkout of the bundle's primary repository, or of a bare target's
+	// managed clone, detached unless Branch is given.
 	At *string `json:"at,omitempty" serde:"default"`
 	// Branch is, with At, the new branch created there; otherwise the
 	// existing branch to check out in a new isolated workspace.

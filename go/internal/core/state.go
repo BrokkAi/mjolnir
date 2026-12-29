@@ -2686,9 +2686,6 @@ func (w *ManagedWorktree) validate(sessionID string, storedProjectDirectory *str
 	if w.Kind.isWorktree() && w.Branch != "mj/"+sessionID {
 		return errors.New("managed worktree branch does not match the session id")
 	}
-	if w.Kind == ManagedCheckoutKindClone && strings.TrimSpace(w.Branch) == "" {
-		return errors.New("managed clone has no starting branch")
-	}
 	// Records written before the path became derivable also store it.
 	if storedProjectDirectory != nil {
 		if derived, ok := w.CheckoutDirectory(); !ok || !managedCheckoutPathEqual(derived, *storedProjectDirectory, windows) {
@@ -4913,6 +4910,11 @@ func (r *SessionRecord) validate(mapID string) error {
 		return fmt.Errorf("session %s has an unsafe project directory", debugString(r.ID))
 	}
 	if r.ManagedWorktree != nil {
+		if w := r.ManagedWorktree; w.Kind == ManagedCheckoutKindClone && strings.TrimSpace(w.Branch) == "" {
+			if w.Branch != "" || r.Checkout == nil || r.Checkout.Branch != nil || r.Checkout.Validate() != nil {
+				return errors.New("managed clone has no starting branch")
+			}
+		}
 		if err := r.ManagedWorktree.validate(r.ID, r.ProjectDirectory); err != nil {
 			return err
 		}

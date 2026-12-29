@@ -1296,14 +1296,6 @@ func (c *Controller) PrepareSessionRegistration(profileID, bundleID, targetID, t
 		}
 		launchBase = &base
 	}
-	branch := (*string)(nil)
-	if options.Branch != nil {
-		trimmed := strings.TrimSpace(*options.Branch)
-		if trimmed == "" {
-			return nil, core.RefusalUnusablef("`branch` must not be empty; name a branch, or omit `branch`")
-		}
-		branch = &trimmed
-	}
 	var sessionTitleOverride *string
 	if options.SessionTitleOverride != nil {
 		normalized, ok := core.NormalizeSessionTitle(*options.SessionTitleOverride)
@@ -1331,7 +1323,7 @@ func (c *Controller) PrepareSessionRegistration(profileID, bundleID, targetID, t
 		}
 		// With `at`, `branch` names the branch created there, and `at`
 		// refuses the pair itself.
-		if branch != nil && options.At == nil {
+		if options.Branch != nil && options.At == nil {
 			return nil, core.RefusalUnusablef("`branch` names the branch the session's managed worktree checks out, so it cannot be combined with `create_managed_worktree: false`. Omit `branch`, or omit `create_managed_worktree`.")
 		}
 	}
@@ -1351,9 +1343,18 @@ func (c *Controller) PrepareSessionRegistration(profileID, bundleID, targetID, t
 	if refusal, refused := core.TargetLaunchRefusal(profile.Kind, template.HostOS()); refused {
 		return nil, core.RefusalUnusableMsg(refusal)
 	}
-	if !core.ManagedCloneSupported(template) && (branch != nil || launchBase != nil) {
+	if !core.ManagedCloneSupported(template) && (options.Branch != nil || launchBase != nil) {
 		return nil, core.RefusalUnusablef(
 			"a Windows host reached over SSH cannot have a managed clone yet (#1791), so `branch` and `base` cannot choose its starting revision")
+	}
+	if options.At != nil {
+		if noManagedWorktree {
+			return nil, core.RefusalUnusablef("`at` checks out its commit in an isolated workspace, so it cannot be combined with `create_managed_worktree: false`. Omit `create_managed_worktree`.")
+		}
+		if core.IsBareProjectTarget(template) {
+			managed := true
+			options.CreateManagedWorktree = &managed
+		}
 	}
 	if options.CreateManagedWorktree != nil && *options.CreateManagedWorktree {
 		if err := RequireManagedCloneTarget(template); err != nil {
@@ -1377,66 +1378,15 @@ func (c *Controller) PrepareSessionRegistration(profileID, bundleID, targetID, t
 	if _, ok := core.MountHistoryHost(template); len(options.AdditionalMounts) != 0 && !ok {
 		return nil, core.RefusalUnusablef("attached directories are unsupported for bare targets")
 	}
-	if options.ProjectDirectory != nil {
-		if options.ResolveProjectDirectory {
-			resolved, err := c.ResolveProjectDirectory(targetID, *options.ProjectDirectory, executor)
-			if err != nil {
-				return nil, err
-			}
-			options.ProjectDirectory = &resolved
-		}
-		validate := func(path string) error { return core.ValidateBareProjectPath(template.HostOS(), path) }
-		if _, local := template.(core.TargetTemplateLocalBare); local {
-			validate = core.ValidateLocalBareProjectPath
-		}
-		if err := validate(*options.ProjectDirectory); err != nil {
+	if options.ProjectDirectory != nil && options.ResolveProjectDirectory {
+		resolved, err := c.ResolveProjectDirectory(targetID, *options.ProjectDirectory, executor)
+		if err != nil {
 			return nil, err
 		}
+		options.ProjectDirectory = &resolved
 	}
 	if options.ProjectDirectory == nil && bundle == nil {
 		return nil, core.RefusalUnusablef("unknown bundle %s", core.RustDebugString(bundleID))
-	}
-	// `at` becomes an exact checkout of the bundle's primary repository,
-	// which then owns the branch. Without it, the branch is an existing
-	// one to check out.
-	var checkout *core.ExactCheckout
-	var launchBranch *string
-	if options.At != nil {
-		if bundle == nil {
-			return nil, core.RefusalUnusablef("`at` requires `bundle_id`: it checks out the bundle's primary repository")
-		}
-		if options.CreateManagedWorktree != nil && !*options.CreateManagedWorktree {
-			return nil, core.RefusalUnusablef("`at` checks out its commit in an isolated workspace, so it cannot be combined with `create_managed_worktree: false`. Omit `create_managed_worktree`.")
-		}
-		exact := core.ExactCheckout{
-			RepositoryID:   bundle.PrimaryRepo,
-			Commit:         strings.TrimSpace(*options.At),
-			Branch:         branch,
-			NoLaterHistory: options.NoLaterHistory,
-		}
-		if err := exact.Validate(); err != nil {
-			return nil, err
-		}
-		exact.Commit = asciiLower(exact.Commit)
-		checkout = &exact
-	} else {
-		if options.NoLaterHistory {
-			return nil, core.RefusalUnusablef("`no_later_history` requires `at`: it limits the history of that checkout")
-		}
-		launchBranch = branch
-	}
-	if options.NoLaterHistory {
-		// The other repositories would start with their whole history.
-		if bundle == nil || len(bundle.Repositories) != 1 {
-			return nil, core.RefusalUnusablef("`no_later_history` requires a single-repository bundle: the other repositories would start with their whole history")
-		}
-		if launchBase != nil {
-			if !core.IsObjectID(*launchBase) {
-				return nil, core.RefusalUnusablef("with `no_later_history`, `base` must be a full commit object ID; the workspace has no remote branches or tags to name it by")
-			}
-			lowered := asciiLower(*launchBase)
-			launchBase = &lowered
-		}
 	}
 	attached := core.AttachesDirectories(template, len(options.AdditionalMounts) != 0)
 	if words, refused := core.WorkspaceLaunchRefusal(profile.Kind, bundle, attached); refused {
@@ -1461,40 +1411,31 @@ func (c *Controller) PrepareSessionRegistration(profileID, bundleID, targetID, t
 		// A remote bare session must still be a repository, and its
 		// validation has already refused anything else.
 		directory := *options.ProjectDirectory
-		host, resolved, err := mjimport.ResolveDirectory(template, directory, executor)
+		preparedDirectory, err := PrepareDirectoryProject(template, directory, executor)
 		if err != nil {
 			return nil, err
 		}
-		plainDirectory = resolved.Plain
+		plainDirectory = preparedDirectory.Plain
 		if options.ManagedWorktreeWhenAvailable {
 			// Decided from the reading that also records the project, so on
 			// a target that supports managed clones the session is plain
 			// exactly when it has no worktree.
-			managed := plainDirectory == "" && core.ManagedCloneSupported(template)
+			managed := options.At != nil || (plainDirectory == "" && core.ManagedCloneSupported(template))
 			options.CreateManagedWorktree = &managed
 		}
 		// Refuse before the session exists, rather than fail at launch.
 		if plainDirectory != "" {
-			if err := plainDirectoryCheckoutRefusal(options.CreateManagedWorktree, branch, launchBase, false, plainDirectory); err != nil {
+			if err := plainDirectoryCheckoutRefusal(options.CreateManagedWorktree, options.Branch, launchBase, false, plainDirectory); err != nil {
 				return nil, err
 			}
 		}
-		primaryCheckout = !resolved.IsPlain() && core.HostPathEqual(resolved.CheckoutRoot, resolved.RepositoryRoot)
-		snapshot := mjimport.DirectorySnapshot(&resolved)
-		project = &snapshot
-		location := mjimport.DirectoryLocation(host, directory, resolved)
-		registerProject = func(tx *store.Transaction, session *core.SessionRecord) error {
-			id, err := tx.StoreDirectoryProject(project)
-			if err != nil {
-				return err
-			}
-			session.BundleID = id
-			return tx.StoreProjectLocation(&location)
-		}
+		primaryCheckout = preparedDirectory.PrimaryCheckout
+		project = preparedDirectory.Project
+		registerProject = preparedDirectory.Register
 	}
 	// The choice is stored as requested. The automatic rules apply at
 	// every launch; this reports what they do to this one.
-	managedClone := wantsManagedClone(options.CreateManagedWorktree, launchBranch, launchBase, primaryCheckout) &&
+	managedClone := wantsManagedClone(options.CreateManagedWorktree, options.Branch, launchBase, primaryCheckout) &&
 		core.ManagedCloneSupported(template)
 	var reviewNotice *l10n.Message
 	if notice, ok := directCheckoutNotice(template, managedClone); ok {
@@ -1545,8 +1486,6 @@ func (c *Controller) PrepareSessionRegistration(profileID, bundleID, targetID, t
 		BuildCache:            nil,
 		CreateManagedWorktree: options.CreateManagedWorktree,
 		LaunchBase:            launchBase,
-		LaunchBranch:          launchBranch,
-		Checkout:              checkout,
 		Publication:           nil,
 		Subagents:             &subagents,
 		Archived:              false,
@@ -1581,10 +1520,102 @@ func (c *Controller) PrepareSessionRegistration(profileID, bundleID, targetID, t
 		LastCheckpointError:  nil,
 		Checkpoint:           nil,
 	}
+	if err := applyLaunchSelection(&record, options); err != nil {
+		return nil, err
+	}
 	return &PreparedSessionRegistration{
 		admission: admission, record: record, registerProject: registerProject,
 		reviewNotice: reviewNotice, credentialsRemoved: credentialsRemoved,
 	}, nil
+}
+
+// PreparedDirectoryProject keeps the launch snapshot and catalog write tied to
+// the same reading of the target's checkout.
+type PreparedDirectoryProject struct {
+	Directory       string
+	Project         *core.ProjectBundleSnapshot
+	Plain           core.PlainDirectoryReason
+	PrimaryCheckout bool
+	Register        store.RegisterProject
+}
+
+func PrepareDirectoryProject(template core.TargetTemplate, directory string, executor core.CommandExecutor) (*PreparedDirectoryProject, error) {
+	validate := func(path string) error { return core.ValidateBareProjectPath(template.HostOS(), path) }
+	if _, local := template.(core.TargetTemplateLocalBare); local {
+		validate = core.ValidateLocalBareProjectPath
+	}
+	if err := validate(directory); err != nil {
+		return nil, err
+	}
+	host, resolved, err := mjimport.ResolveDirectory(template, directory, executor)
+	if err != nil {
+		return nil, err
+	}
+	project := mjimport.DirectorySnapshot(&resolved)
+	location := mjimport.DirectoryLocation(host, directory, resolved)
+	return &PreparedDirectoryProject{
+		Directory:       directory,
+		Project:         &project,
+		Plain:           resolved.Plain,
+		PrimaryCheckout: !resolved.IsPlain() && core.HostPathEqual(resolved.CheckoutRoot, resolved.RepositoryRoot),
+		Register: func(tx *store.Transaction, session *core.SessionRecord) error {
+			id, err := tx.StoreDirectoryProject(&project)
+			if err != nil {
+				return err
+			}
+			session.BundleID = id
+			return tx.StoreProjectLocation(&location)
+		},
+	}, nil
+}
+
+// Both standalone sessions and orchestrators select from the accepted
+// project. With a pin, the exact checkout owns the new branch. Otherwise
+// the clone selects an existing branch.
+func applyLaunchSelection(record *core.SessionRecord, options SessionLaunchOptions) error {
+	branch := (*string)(nil)
+	if options.Branch != nil {
+		trimmed := strings.TrimSpace(*options.Branch)
+		if trimmed == "" {
+			return core.RefusalUnusablef("`branch` must not be empty; name a branch, or omit `branch`")
+		}
+		branch = &trimmed
+	}
+	if options.At != nil {
+		if record.Project == nil {
+			return errors.New("exact checkout requires a recorded project")
+		}
+		exact := core.ExactCheckout{
+			RepositoryID:   record.Project.Bundle.PrimaryRepo,
+			Commit:         strings.TrimSpace(*options.At),
+			Branch:         branch,
+			NoLaterHistory: options.NoLaterHistory,
+		}
+		if err := exact.Validate(); err != nil {
+			return err
+		}
+		exact.Commit = asciiLower(exact.Commit)
+		record.Checkout = &exact
+	} else {
+		if options.NoLaterHistory {
+			return core.RefusalUnusablef("`no_later_history` requires `at`: it limits the history of that checkout")
+		}
+		record.LaunchBranch = branch
+	}
+	if options.NoLaterHistory {
+		// The other repositories would start with their whole history.
+		if len(record.Project.Bundle.Repositories) != 1 {
+			return core.RefusalUnusablef("`no_later_history` requires a single-repository bundle: the other repositories would start with their whole history")
+		}
+		if record.LaunchBase != nil {
+			if !core.IsObjectID(*record.LaunchBase) {
+				return core.RefusalUnusablef("with `no_later_history`, `base` must be a full commit object ID; the workspace has no remote branches or tags to name it by")
+			}
+			lowered := asciiLower(*record.LaunchBase)
+			record.LaunchBase = &lowered
+		}
+	}
+	return nil
 }
 
 // RegisterPreparedSession applies the admitted placement and rechecks the
