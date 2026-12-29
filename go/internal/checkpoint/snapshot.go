@@ -1636,8 +1636,10 @@ func validateHeadName(name string) error {
 	return nil
 }
 
-func symbolicHead(runner GitCommandRunner, checkout string) (string, error) {
-	symbolic, err := runGit(runner, checkout, []string{"symbolic-ref", "-q", "HEAD"}, nil)
+// SymbolicHead returns the full ref as Git wrote it, or "" for detached HEAD.
+// Callers storing it as text must check for invalid UTF-8.
+func SymbolicHead(runner GitCommandRunner, checkout string) (string, error) {
+	symbolic, err := runGit(runner, checkout, core.SymbolicHeadArgs(), nil)
 	if err != nil {
 		return "", err
 	}
@@ -1652,7 +1654,7 @@ func symbolicHead(runner GitCommandRunner, checkout string) (string, error) {
 }
 
 func readHeadBytes(runner GitCommandRunner, checkout string) (SnapshotHead, error) {
-	name, err := symbolicHead(runner, checkout)
+	name, err := SymbolicHead(runner, checkout)
 	if err != nil {
 		return SnapshotHead{}, err
 	}
@@ -1664,7 +1666,7 @@ func readHeadBytes(runner GitCommandRunner, checkout string) (SnapshotHead, erro
 		if err != nil {
 			return SnapshotHead{}, err
 		}
-		name, err = symbolicHead(runner, checkout)
+		name, err = SymbolicHead(runner, checkout)
 		if err != nil {
 			return SnapshotHead{}, err
 		}
@@ -1689,7 +1691,7 @@ func readHeadBytes(runner GitCommandRunner, checkout string) (SnapshotHead, erro
 		head.Commit, err = gitText(runner, checkout, []string{"show-ref", "--verify", "--hash", name})
 		return head, err
 	case 1:
-		if !strings.HasPrefix(name, "refs/heads/") {
+		if head.BranchName() == nil {
 			return SnapshotHead{}, fmt.Errorf("HEAD names %s, which does not exist and is not a branch", core.RustOsStrDebug(name))
 		}
 		return head, nil
