@@ -2701,6 +2701,50 @@ func TestShellRunsDuringAnActiveTurnAndBarriersTheLaterPrompt(t *testing.T) {
 	}
 }
 
+func TestQueuedPromptWaitsOnlyForOlderShells(t *testing.T) {
+	relay := rtMust(openRelay(t, t.TempDir(), session, "test"))
+	submitRelay(relay, "first-prompt", prompt("first"))
+	rtEqual(t, rtMust(relay.ClaimPendingCommands(true))[0].CommandID, "first-prompt")
+	submitRelay(relay, "shell-before", core.RelayCommandRunUserShell{Command: "printf before"})
+	before := rtMust(relay.ClaimPendingUserShellCommandsUpTo(1))
+	rtEqual(t, len(before), 1)
+	rtEqual(t, before[0].CommandID, "shell-before")
+
+	submitRelay(relay, "queued-prompt", prompt("between shells"))
+	rtMust(relay.RecordCommandCompleted("first-prompt", rtPromptOutcome("end_turn")))
+	rtNoClaims(t, relay)
+	rtEqual(t, len(relay.snapshot.QueuedPrompts), 1)
+	rtEqual(t, relay.snapshot.QueuedPrompts[0].CommandID, "queued-prompt")
+
+	submitRelay(relay, "shell-after", core.RelayCommandRunUserShell{Command: "printf after"})
+	after := rtMust(relay.ClaimPendingUserShellCommandsUpTo(1))
+	rtEqual(t, len(after), 1)
+	rtEqual(t, after[0].CommandID, "shell-after")
+	rtNoClaims(t, relay)
+
+	// Retrying the same queue head must ignore the younger active shell.
+	rtMust(relay.RecordCommandCompleted("shell-before", core.RelayCommandOutcomeUserShell{
+		Result: successfulShell("printf before", "before"),
+	}))
+	claimed := rtMust(relay.ClaimPendingCommands(true))
+	rtEqual(t, len(claimed), 1)
+	rtEqual(t, claimed[0].CommandID, "queued-prompt")
+	context := claimed[0].HiddenPromptContext
+	if context == nil || !strings.Contains(*context, "printf before") {
+		t.Fatalf("queued prompt missing earlier shell output: %v", context)
+	}
+
+	submitRelay(relay, "last-prompt", prompt("after both shells"))
+	rtMust(relay.RecordCommandCompleted("queued-prompt", rtPromptOutcome("end_turn")))
+	rtNoClaims(t, relay)
+	rtMust(relay.RecordCommandCompleted("shell-after", core.RelayCommandOutcomeUserShell{
+		Result: successfulShell("printf after", "after"),
+	}))
+	last := rtMust(relay.ClaimPendingCommands(true))
+	rtEqual(t, len(last), 1)
+	rtEqual(t, last[0].CommandID, "last-prompt")
+}
+
 func TestAPromptAcceptedBeforeAShellKeepsPriorityAndDoesNotConsumeIt(t *testing.T) {
 	temp := t.TempDir()
 	relay := rtMust(openRelay(t, temp, session, "1.0.0"))
@@ -7276,6 +7320,54 @@ func TestUnacknowledgedMailboxLeaseReturnsOnRestartAndReplayIsDeterministic(t *t
 	rtEqual(t, replayedAgain.LatestDigest(), replayDigest)
 }
 
+func TestCodexPromptJournalsOnlyUnleasedNonParentMailInOrder(t *testing.T) {
+	relay := rtMust(openRelayForHarness(t, t.TempDir(), session, "test", core.HarnessKindCodex, nil))
+	setVerdictHarness(t, relay, core.HarnessKindCodex)
+	relay.SetMailboxDeliveryMode(core.MailboxDeliveryModeToolBoundary)
+	queuePrompt(t, relay, "initial-prompt", "work")
+	rtEqual(t, len(rtMust(relay.ClaimPendingCommands(true))), 1)
+
+	deliver := func(key string) core.MailboxEvent {
+		event := mailboxFixtureEvent(key, false)
+		if key != "parent" {
+			event.Source = "peer"
+			event.Body = core.MailboxEventBodyPlainText{Text: "message for " + key}
+		}
+		submitRelay(relay, "deliver-"+key, core.RelayCommandDeliverMailboxEvent{Event: event})
+		return event
+	}
+	leased := deliver("leased")
+	_, count, leaseID := requestMailboxDrainForTest(t, relay, "hook-drain")
+	rtEqual(t, count, 1)
+	if leaseID == nil {
+		t.Fatal("expected a live hook lease")
+	}
+	first := deliver("z-first")
+	parent := deliver("parent")
+	second := deliver("a-second")
+	queuePrompt(t, relay, "follow-up", "next")
+	finishPrompt(relay, "initial-prompt")
+
+	claims := rtMust(relay.ClaimPendingCommandsWithCheckpointLimit(true, 1, nil))
+	rtEqual(t, len(claims), 1)
+	rtEqual(t, claims[0].CommandID, "follow-up")
+	batch := []core.MailboxEvent{first, second}
+	rtEqual(t, claims[0].HiddenPromptContext, rtString(core.RenderMailboxEvents(batch)))
+	rtEqual(t, relay.snapshot.PendingMailboxEvents, []core.MailboxEvent{leased, parent})
+	var deliveries []core.RelayObservationMailboxEventsDelivered
+	for _, record := range retainedEvents(relay) {
+		if delivery, ok := record.Observation.(core.RelayObservationMailboxEventsDelivered); ok {
+			deliveries = append(deliveries, delivery)
+		}
+	}
+	rtEqual(t, deliveries, []core.RelayObservationMailboxEventsDelivered{{
+		EventKeys:       []string{first.Key, second.Key},
+		Path:            core.MailboxDeliveryPathPrompt,
+		PromptCommandID: rtString("follow-up"),
+		Events:          batch,
+	}})
+}
+
 func TestALiveMailboxLeaseIsNotClaimedByAPromptOrIdleWake(t *testing.T) {
 	temp := t.TempDir()
 	relay := rtMust(openRelay(t, temp, session, "test"))
@@ -10953,4 +11045,42 @@ func TestRestartContinuationPrecedesQueuedCheckpoint(t *testing.T) {
 	claimed = rtMust(relay.ClaimPendingCommands(true))
 	rtEqual(t, len(claimed), 1)
 	rtEqual(t, claimed[0].CommandID, "checkpoint")
+}
+
+func TestFinishedKeyRetirementRetriesFailedBatch(t *testing.T) {
+	root := t.TempDir()
+	relay := journalTestOpen(t, root, session, "test")
+	for _, child := range []string{"first", "second"} {
+		key := core.SubagentReportKey("parent", child, nil)
+		submitRelay(relay, "deliver-"+child, core.RelayCommandDeliverMailboxEvent{Event: mailboxFixtureEvent(key, false)})
+		drainMailboxForTest(t, relay, "drain-"+child)
+	}
+	pins := relay.snapshot.PinnedFinishedKeys()
+	rtEqual(t, len(pins), 2)
+	request := core.RelayRequestRetireFinishedKeys{Pins: []core.FinishedKeyPin{
+		pins[0], {EventKey: pins[1].EventKey, PinID: pins[0].PinID},
+	}}
+	checkUnchanged := func(cursor core.RelayCursor) {
+		t.Helper()
+		rtEqual(t, relay.LatestOrdinal(), cursor.Ordinal)
+		rtEqual(t, relay.snapshot.LatestDigest, cursor.Digest)
+		rtEqual(t, relay.snapshot.PinnedFinishedKeys(), pins)
+	}
+	cut := readyCheckpoint(relay, "finish-barrier")
+	retired := core.RelayResponseBodyOk{Payload: core.RelayResponsePayloadFinishedKeysRetired{}}
+	rtEqual(t, relay.Handle(relayRequest("retire-held", request)).Body, retired)
+	checkUnchanged(cut)
+	submitRelay(relay, "finish-release", core.RelayCommandReleaseCheckpoint{BarrierCommandID: "finish-barrier"})
+
+	before := core.RelayCursor{Ordinal: relay.LatestOrdinal(), Digest: relay.snapshot.LatestDigest}
+	relay.injectCommitWriteFault()
+	if body := relay.Handle(relayRequest("retire-fail", request)).Body; !journalTestErrorCode(body, core.RelayErrorCodeInternal) {
+		t.Fatalf("failed retirement: %#v", body)
+	}
+	checkUnchanged(before)
+	rtEqual(t, relay.Handle(relayRequest("retire-retry", request)).Body, retired)
+	relay.Shutdown()
+	reopened := journalTestOpen(t, root, session, "test")
+	rtEqual(t, reopened.LatestOrdinal(), before.Ordinal+1)
+	rtEqual(t, reopened.snapshot.PinnedFinishedKeys(), pins[1:])
 }

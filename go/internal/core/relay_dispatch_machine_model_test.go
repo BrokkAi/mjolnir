@@ -1656,12 +1656,7 @@ func (m dmBatchModel) claim(s dmBatchState, yield func(string, dmBatchState) boo
 	selected := dsStep(&s.snapshot, DispatchEventSelectClaims{Maximum: 2, SteeringUsesAcp: true}).(DispatchEffectClaimable)
 	var claims []ClaimedRelayCommand
 	for _, c := range selected.Claims {
-		claim := ClaimedRelayCommand{CommandID: c.CommandID, AcceptedOrdinal: c.Ordinal, Command: s.snapshot.Dispatches[c.CommandID].Command}
-		if steer, ok := claim.Command.(RelayCommandSteer); ok {
-			prompt := s.snapshot.Dispatches[steer.QueuedPromptID].Command.(RelayCommandPrompt)
-			claim.SteeringPrompt = &ClaimedSteeringPrompt{QueuedCommandID: steer.QueuedPromptID, Prompt: slices.Clone(prompt.Prompt)}
-		}
-		claims = append(claims, claim)
+		claims = append(claims, s.snapshot.PrepareClaim(c, true))
 	}
 	machine := dsMachine(&s.snapshot)
 	persist := dsLast(DispatchStep(&machine, DispatchEventClaimReady{Claims: claims})).(DispatchEffectPersist)
@@ -3476,5 +3471,985 @@ func TestBoundarySteerReturnsOnlyItsOwnLease(t *testing.T) {
 		if got.Err != nil || got.Steering == nil || got.ReturnLease {
 			t.Errorf("unrelated lease %+v: %+v", other, got)
 		}
+	}
+}
+
+// Queueing input and returning a hook lease can happen in either order.
+// At each cut, reserve a steer and offer the remaining mail to a prompt.
+type dmMailClaimState struct {
+	route, hook     string
+	queued, expired bool
+}
+
+func (s dmMailClaimState) Clone() dmMailClaimState { return s }
+func (s dmMailClaimState) Key() string             { return fmt.Sprint(s) }
+
+type dmMailClaimModel struct{ mutant string }
+
+func (dmMailClaimModel) Name() string { return "claim" }
+func (dmMailClaimModel) Moves(s dmMailClaimState) iter.Seq2[string, dmMailClaimState] {
+	return func(yield func(string, dmMailClaimState) bool) {
+		if s.route == "" {
+			for _, route := range []string{"whole", "tool", "turn", "off"} {
+				for _, hook := range []string{"local", "legacy"} {
+					if !yield(route+" "+hook, dmMailClaimState{route: route, hook: hook}) {
+						return
+					}
+				}
+			}
+			return
+		}
+		if !s.queued {
+			next := s
+			next.queued = true
+			if !yield("queue", next) {
+				return
+			}
+		}
+		if !s.expired {
+			s.expired = true
+			yield("expire", s)
+		}
+	}
+}
+
+func (m dmMailClaimModel) check(s dmMailClaimState) error {
+	if s.route == "" {
+		return nil
+	}
+	user := MailboxEventBodySessionMessage{From: Sender{Type: SenderUser}, Text: "user"}
+	first := MailboxEvent{Key: "z", Wake: true, Body: user}
+	parent := MailboxEvent{Key: "parent", Wake: true, Body: MailboxEventBodyParentMessage{Text: "parent"}}
+	peer := MailboxEvent{Key: "peer", Body: MailboxEventBodyPlainText{Text: "peer"}}
+	last := MailboxEvent{Key: "a", Body: user}
+	all := []MailboxEvent{first, parent, peer, last}
+	v := NewRelaySnapshot("claim")
+	v.ActivePrompt = &ActiveRelayPrompt{CommandID: "active"}
+	if s.queued {
+		dmAdd(&v, "queued", dmPrompt(), 1)
+	}
+	hook := &MailboxHookLease{LeaseID: "hook", Events: []MailboxEvent{first}}
+	local := LocalMailboxLeases{}
+	v.PendingMailboxEvents = slices.Clone(all)
+	if s.hook == "legacy" {
+		v.MailboxHookLease = hook
+		v.PendingMailboxEvents = v.PendingMailboxEvents[1:]
+		if s.expired {
+			if err := v.ApplyMailboxHookLeaseReturned("hook"); err != nil {
+				return err
+			}
+		}
+	} else if !s.expired {
+		local.Hook = hook
+	}
+
+	codex := s.route == "tool" || s.route == "turn"
+	event := DispatchEventSelectMailboxSteer{
+		Leases: local, WholeBatch: s.route == "whole" && v.WholeMailboxSteerAllowed(""),
+		Codex: codex, CodexParent: s.route == "tool",
+	}
+	switch m.mutant {
+	case "ignore-hook":
+		event.Leases.Hook = nil
+	case "ignore-queue":
+		event.WholeBatch = s.route == "whole"
+	case "lose-parent":
+		event.CodexParent = false
+	case "parent-always":
+		event.CodexParent = true
+	}
+	got := dsStep(&v, event).(DispatchEffectMailboxSteer)
+	switch m.mutant {
+	case "quiet":
+		if codex && len(got.Events) == 0 {
+			got.Events = []MailboxEvent{last}
+		}
+	case "reverse":
+		slices.Reverse(got.Events)
+	case "peer":
+		if codex {
+			got.Events = append(got.Events, peer)
+		}
+	}
+	// Derive expected batches from the fixture, independently of production
+	// classification and key filtering.
+	var steer, prompt []MailboxEvent
+	switch {
+	case s.route == "whole" && s.expired && !s.queued:
+		steer = all
+	case codex:
+		prompt = []MailboxEvent{peer}
+		if s.expired {
+			steer = append(steer, first)
+		}
+		if s.route == "tool" && !s.queued {
+			steer = append(steer, parent)
+		}
+		if len(steer) > 0 {
+			steer = append(steer, last)
+		} else {
+			prompt = append(prompt, last)
+		}
+	case s.expired:
+		prompt = all
+	default:
+		prompt = all[1:]
+	}
+	want := DispatchEffectMailboxSteer{Events: steer}
+	if len(steer) > 0 {
+		want.ActivePromptID = "active"
+	}
+	if !reflect.DeepEqual(got, want) {
+		return fmt.Errorf("steer %+v want %+v", got, want)
+	}
+
+	local.Steer = got.Events
+	dmAdd(&v, "prompt", dmPrompt(), 2)
+	setDispatchState(&v, "prompt", RelayDispatchStatePending)
+	v.FrozenPromptContexts = map[string]string{"prompt": "frozen"}
+	selection := DispatchEventSelectClaims{Maximum: 1, Codex: codex, Leases: local}
+	switch m.mutant {
+	case "forget-steer":
+		selection.Leases.Steer = nil
+	case "forget-hook":
+		selection.Leases.Hook = nil
+	case "capture-parent":
+		selection.Codex = false
+	}
+	selected := dsStep(&v, selection).(DispatchEffectClaimable)
+	if len(selected.Claims) != 1 || selected.Claims[0].CommandID != "prompt" {
+		return fmt.Errorf("missing prompt claim")
+	}
+	var delivery *RelayObservationMailboxEventsDelivered
+	context := "frozen"
+	if len(prompt) > 0 {
+		var keys []string
+		for _, e := range prompt {
+			keys = append(keys, e.Key)
+		}
+		delivery = &RelayObservationMailboxEventsDelivered{EventKeys: keys, Path: MailboxDeliveryPathPrompt, PromptCommandID: ptrTo("prompt"), Events: prompt}
+		context = RenderMailboxEvents(prompt) + "\n\nfrozen"
+	}
+	if !reflect.DeepEqual(selected.Mailbox, delivery) {
+		return fmt.Errorf("prompt delivery %+v want %+v", selected.Mailbox, delivery)
+	}
+	if d := selected.Mailbox; d != nil && m.mutant != "skip-write" {
+		if err := v.ApplyMailboxEventsDelivered(d.EventKeys, d.Path, d.PromptCommandID, d.HookEvent, d.Events, d.LeaseID, d.Steering, 3, nil); err != nil {
+			return err
+		}
+	}
+	claim := v.PrepareClaim(selected.Claims[0], true)
+	if claim.HiddenPromptContext == nil || *claim.HiddenPromptContext != context {
+		return fmt.Errorf("claim lost published or frozen context")
+	}
+	return nil
+}
+
+func (m dmMailClaimModel) system() *modelcheck.System[dmMailClaimState] {
+	return modelcheck.New(dmMailClaimState{}).Actor(m).Invariant("exclusive_capture", m.check)
+}
+
+func TestMailboxClaimAcrossHookExpiry(t *testing.T) {
+	t.Parallel()
+	sys := dmMailClaimModel{}.system().Acyclic("settles")
+	sys.Reachable("shared", func(s dmMailClaimState) bool {
+		return s.route == "tool" && s.hook == "local" && !s.queued && !s.expired
+	})
+	sys.Reachable("returned", func(s dmMailClaimState) bool { return s.route == "whole" && s.hook == "legacy" && s.expired })
+	sys.Reachable("queued", func(s dmMailClaimState) bool { return s.route == "turn" && s.queued && s.expired })
+	dmCheck(t, sys, "shared", "returned", "queued")
+}
+
+func TestMailboxClaimMutantsAreCaught(t *testing.T) {
+	t.Parallel()
+	for _, mutant := range []string{"ignore-hook", "ignore-queue", "lose-parent", "parent-always", "quiet", "reverse", "peer",
+		"forget-steer", "forget-hook", "capture-parent", "skip-write"} {
+		t.Run(mutant, func(t *testing.T) {
+			t.Parallel()
+			dmMutantCheck(t, dmMailClaimModel{mutant}.system(), "exclusive_capture")
+		})
+	}
+}
+
+func TestMailboxSteerPreflightAndRelease(t *testing.T) {
+	t.Parallel()
+	for _, block := range []string{"ready", "checkpoint-only", "unconfigured", "move", "barrier", "queued", "close", "idle", "leased", "blocked"} {
+		v := NewRelaySnapshot("preflight")
+		v.ActivePrompt = &ActiveRelayPrompt{CommandID: "active"}
+		check := MailboxSteerPreflight{AcpConfigured: true, BlockedPromptID: "prior"}
+		switch block {
+		case "checkpoint-only":
+			check.CheckpointOnly = true
+		case "unconfigured":
+			check.AcpConfigured = false
+		case "move":
+			v.InPlaceMoveHold = &InPlaceMoveHold{}
+		case "barrier":
+			v.CheckpointBarrier = ptrTo("cut")
+		case "queued":
+			dmAdd(&v, "cut", RelayCommandBeginCheckpoint{}, 1)
+		case "close":
+			dmAdd(&v, "close", dmClose(), 1)
+		case "idle":
+			v.ActivePrompt = nil
+		case "leased":
+			check.SteerLeased = true
+		case "blocked":
+			check.BlockedPromptID = "active"
+		}
+		if v.CanClaimMailboxSteer(check) != (block == "ready") {
+			t.Errorf("incorrect preflight for %s", block)
+		}
+		for _, request := range []string{"", "lease", "stale"} {
+			for _, turn := range []string{"active", "prior"} {
+				release, suppress := v.MailboxSteerRelease(request, "lease", turn)
+				want := request != "stale"
+				if release != want || suppress != (want && block != "idle" && turn == "active") {
+					t.Errorf("%s request %q turn %s: release %v suppress %v", block, request, turn, release, suppress)
+				}
+			}
+		}
+	}
+}
+
+func TestMailboxCaptureHonorsClaimLimitAndExistingContext(t *testing.T) {
+	t.Parallel()
+	v := NewRelaySnapshot("capture")
+	wake := GeneratedPromptMailboxWake.CommandID("restored")
+	for i, id := range []string{wake, "first", "second"} {
+		dmAdd(&v, id, dmPrompt(), uint64(i+1))
+		setDispatchState(&v, id, RelayDispatchStatePending)
+	}
+	v.PendingMailboxEvents = []MailboxEvent{{Key: "mail", Body: MailboxEventBodyPlainText{Text: "quiet"}}}
+	check := func(codex bool, limit int, want string) {
+		t.Helper()
+		result := dsStep(&v, DispatchEventSelectClaims{Maximum: limit, Codex: codex}).(DispatchEffectClaimable)
+		if want == "" {
+			if result.Mailbox != nil {
+				t.Errorf("unexpected capture %+v", result.Mailbox)
+			}
+		} else if result.Mailbox == nil || result.Mailbox.PromptCommandID == nil || *result.Mailbox.PromptCommandID != want {
+			t.Errorf("capture %+v want %s", result.Mailbox, want)
+		}
+	}
+	check(false, 1, wake)
+	check(true, 1, "")
+	check(true, 3, "first")
+	v.MailboxPromptContexts = map[string]string{"first": ""}
+	check(true, 3, "")
+}
+
+func TestMailboxPartitionSeparatesBorrowedAndOwnedEvents(t *testing.T) {
+	t.Parallel()
+	v := NewRelaySnapshot("partition")
+	v.PendingMailboxEvents = []MailboxEvent{
+		{Key: "steer"}, {Key: "hook"}, {Key: "legacy"},
+		{Key: "parent", Body: MailboxEventBodyParentMessage{Text: "parent"}},
+		{Key: "copy", Body: MailboxEventBodyOperatorAway{OpenCards: []string{"card"}}},
+	}
+	local := LocalMailboxLeases{Steer: []MailboxEvent{{Key: "steer"}}, Hook: &MailboxHookLease{Events: []MailboxEvent{{Key: "hook"}}}}
+	v.MailboxHookLease = &MailboxHookLease{Events: []MailboxEvent{{Key: "legacy"}}}
+	if got := MailboxEventKeys(v.PendingMailboxPartition(local, ptrTo(true))); !slices.Equal(got, []string{"parent"}) {
+		t.Fatalf("parent partition %v", got)
+	}
+	got := v.PendingMailboxPartition(local, nil)
+	if !slices.Equal(MailboxEventKeys(got), []string{"parent", "copy"}) {
+		t.Fatalf("all partition %v", got)
+	}
+	got[1].Body.(MailboxEventBodyOperatorAway).OpenCards[0] = "changed"
+	if v.PendingMailboxEvents[4].Body.(MailboxEventBodyOperatorAway).OpenCards[0] != "card" {
+		t.Fatal("claim borrowed nested pending data")
+	}
+}
+
+// Probe admission and its continuation at every cut of a shell completion
+// racing a reservation release. A durable return restores the first wake
+// ahead of a later wake on the opposite side of the Codex partition.
+type dmResumeState struct {
+	route, lease       string
+	released, finished bool
+}
+
+func (s dmResumeState) Clone() dmResumeState { return s }
+func (s dmResumeState) Key() string          { return fmt.Sprint(s) }
+
+type dmResumeModel struct{ mutant string }
+
+func (dmResumeModel) Name() string { return "resume" }
+func (dmResumeModel) Moves(s dmResumeState) iter.Seq2[string, dmResumeState] {
+	return func(yield func(string, dmResumeState) bool) {
+		if s.route == "" {
+			for _, route := range []string{"older", "equal", "younger", "missing-head", "missing-shell", "parent", "peer", "all", "quiet"} {
+				for _, lease := range []string{"hook", "legacy", "steer"} {
+					if !yield(route+" "+lease, dmResumeState{route: route, lease: lease}) {
+						return
+					}
+				}
+			}
+			return
+		}
+		if !s.released {
+			next := s
+			next.released = true
+			if !yield("release", next) {
+				return
+			}
+		}
+		if !s.finished {
+			s.finished = true
+			yield("finish shell", s)
+		}
+	}
+}
+
+func (m dmResumeModel) check(s dmResumeState) error {
+	if s.route == "" {
+		return nil
+	}
+	v := NewRelaySnapshot("resume")
+	var shell uint64
+	queued := true
+	switch s.route {
+	case "older", "missing-shell":
+		shell = 1
+	case "equal":
+		shell = 2
+	case "younger", "missing-head":
+		shell = 3
+	default:
+		queued = false
+	}
+	if queued {
+		dmAdd(&v, "head", dmPrompt(), 2)
+		if s.route == "missing-head" {
+			delete(v.HandledCommands, "head")
+		}
+	}
+	if !s.finished {
+		v.ActiveUserShells = map[string]ActiveUserShell{"shell": {CommandID: "shell"}}
+		if s.route != "missing-shell" {
+			v.HandledCommands["shell"] = HandledRelayCommand{AcceptedOrdinal: shell}
+		}
+	}
+
+	parent := MailboxEventBodyParentMessage{Text: "parent"}
+	peer := MailboxEventBodyPlainText{Text: "peer"}
+	p := MailboxEvent{Key: "p", Body: parent, Wake: s.route != "quiet"}
+	q := MailboxEvent{Key: "q", Body: peer, Wake: s.route != "quiet"}
+	a := MailboxEvent{Key: "a", Body: parent}
+	b := MailboxEvent{Key: "b", Body: peer}
+	all := []MailboxEvent{b, p, q, a}
+	want := all
+	switch s.route {
+	case "parent":
+		want = []MailboxEvent{p, a}
+	case "peer":
+		all = []MailboxEvent{a, q, p, b}
+		want = []MailboxEvent{q, b}
+	}
+	v.PendingMailboxEvents = slices.Clone(all)
+	if s.lease == "legacy" {
+		v.MailboxHookLease = &MailboxHookLease{LeaseID: "lease", Events: v.PendingMailboxEvents[:2]}
+		v.PendingMailboxEvents = v.PendingMailboxEvents[2:]
+	}
+	head, ok := dsStep(&v, DispatchEventPromoteQueued{AcpReady: true}).(DispatchEffectQueuePromotion)
+	if !ok {
+		return fmt.Errorf("queue did not open")
+	}
+	event := DispatchEventResumePromotion{
+		Promotion:   head,
+		Codex:       s.route != "all",
+		HookLeased:  s.lease == "hook" && !s.released,
+		SteerLeased: s.lease == "steer" && !s.released,
+	}
+	if s.lease == "legacy" && s.released && m.mutant != "stale" {
+		if err := v.ApplyMailboxHookLeaseReturned("lease"); err != nil {
+			return err
+		}
+	}
+
+	m.mutate(s, &v, &event)
+	next := dsStep(&v, event)
+	if queued {
+		if !s.finished && (s.route == "older" || s.route == "missing-head") {
+			if next != nil {
+				return fmt.Errorf("older shell bypassed by %T", next)
+			}
+		} else if start, ok := next.(DispatchEffectQueuePromotion); !ok || start.CommandID == nil || *start.CommandID != "head" {
+			return fmt.Errorf("expected start of head, got %+v", next)
+		}
+		return nil
+	}
+	if !s.released || s.route == "quiet" {
+		if next != nil {
+			return fmt.Errorf("unexpected activity probe %T", next)
+		}
+		return nil
+	}
+	check, ok := next.(DispatchEffectCheckMailboxWake)
+	if !ok {
+		return fmt.Errorf("missing wake probe")
+	}
+	facts := ActivityFacts{Execution: RelayExecutionStateIdle, ActiveUserShells: len(v.ActiveUserShells)}
+	if m.mutant == "ignore-activity" {
+		facts.ActiveUserShells = 0
+	}
+	command := check.Command(&v, facts)
+	if !s.finished {
+		if command != nil {
+			return fmt.Errorf("wake during shell")
+		}
+		return nil
+	}
+	if command == nil {
+		return fmt.Errorf("missing wake")
+	}
+	if m.mutant == "reverse" {
+		slices.Reverse(command.Events)
+	}
+	if !reflect.DeepEqual(command.Events, want) {
+		return fmt.Errorf("wake %v want %v", MailboxEventKeys(command.Events), MailboxEventKeys(want))
+	}
+	offline := facts
+	offline.AcpReady = ptrTo(false)
+	if check.Command(&v, offline) != nil {
+		return fmt.Errorf("wake before ACP readiness")
+	}
+	// Isolate the second cancellation check from the pre-expiry guard.
+	if m.mutant != "ignore-cancel" {
+		v.CancellingPromptID = ptrTo("prior")
+	}
+	if check.Command(&v, facts) != nil {
+		return fmt.Errorf("wake while cancelling")
+	}
+	return nil
+}
+
+func (m dmResumeModel) mutate(s dmResumeState, v *RelaySnapshot, event *DispatchEventResumePromotion) {
+	switch m.mutant {
+	case "ignore-hook":
+		event.HookLeased = false
+	case "ignore-steer":
+		event.SteerLeased = false
+	case "ignore-legacy":
+		v.MailboxHookLease = nil
+	case "ignore-shell":
+		v.ActiveUserShells = nil
+	case "equal-blocks":
+		if s.route == "equal" {
+			v.HandledCommands["shell"] = HandledRelayCommand{AcceptedOrdinal: 1}
+		}
+	case "missing-head-zero":
+		if s.route == "missing-head" {
+			v.HandledCommands["head"] = HandledRelayCommand{}
+		}
+	case "missing-shell-zero":
+		if s.route == "missing-shell" {
+			v.HandledCommands["shell"] = HandledRelayCommand{}
+		}
+	case "drop-head":
+		event.Promotion.CommandID = nil
+	case "unpartitioned":
+		event.Codex = false
+	case "quiet-wakes":
+		if s.route == "quiet" {
+			v.PendingMailboxEvents[0].Wake = true
+		}
+	}
+}
+
+func (m dmResumeModel) system() *modelcheck.System[dmResumeState] {
+	return modelcheck.New(dmResumeState{}).Actor(m).Invariant("promotion_after_expiry", m.check)
+}
+
+func TestPromotionAfterLeaseExpiry(t *testing.T) {
+	t.Parallel()
+	sys := dmResumeModel{}.system().Acyclic("settles")
+	sys.Reachable("return", func(s dmResumeState) bool {
+		return s.lease == "legacy" && s.route == "parent" && s.released && s.finished
+	})
+	sys.Reachable("overtake", func(s dmResumeState) bool {
+		return s.route == "younger" && !s.finished && !s.released
+	})
+	dmCheck(t, sys, "return", "overtake")
+}
+
+func TestPromotionAfterLeaseExpiryMutantsAreCaught(t *testing.T) {
+	t.Parallel()
+	for _, mutant := range []string{"ignore-hook", "ignore-steer", "ignore-legacy", "ignore-shell", "equal-blocks",
+		"missing-head-zero", "missing-shell-zero", "drop-head", "unpartitioned", "quiet-wakes", "stale", "ignore-activity", "reverse", "ignore-cancel"} {
+		t.Run(mutant, func(t *testing.T) {
+			t.Parallel()
+			dmMutantCheck(t, dmResumeModel{mutant}.system(), "promotion_after_expiry")
+		})
+	}
+}
+
+// The two reservations can clear in either order. Once both clear, use
+// the selected pin keys in a real wake or delivery fold and offer a sweep.
+type dmPinState struct {
+	route, cut  string
+	steer, hook bool
+}
+
+func (s dmPinState) Clone() dmPinState { return s }
+func (s dmPinState) Key() string       { return fmt.Sprint(s) }
+
+type dmPinModel struct{ mutant string }
+
+func (dmPinModel) Name() string { return "pins" }
+func (dmPinModel) Moves(s dmPinState) iter.Seq2[string, dmPinState] {
+	return func(yield func(string, dmPinState) bool) {
+		switch {
+		case s.route == "":
+			for _, route := range []string{"wake", "delivery"} {
+				if !yield(route, dmPinState{route: route, steer: true, hook: true}) {
+					return
+				}
+			}
+		case s.hook || s.steer:
+			if s.hook {
+				next := s
+				next.hook = false
+				if !yield("return hook", next) {
+					return
+				}
+			}
+			if s.steer {
+				s.steer = false
+				yield("release steer", s)
+			}
+		case s.cut == "":
+			for _, cut := range []string{"open", "held", "ready", "spoiled", "other-spoiled", "advanced", "changed-digest", "closing", "closed"} {
+				s.cut = cut
+				if !yield("publish "+cut, s) {
+					return
+				}
+			}
+		}
+	}
+}
+
+func (m dmPinModel) check(s dmPinState) error {
+	if s.route == "" {
+		return nil
+	}
+	finish := SubagentReportKey("parent", "child", nil)
+	correction := SubagentUnansweredCorrectionKey("parent", "child", nil)
+	keys := []string{correction, "steer", "hook", finish}
+	var events []MailboxEvent
+	for _, key := range keys {
+		events = append(events, MailboxEvent{Key: key, Source: "peer", Wake: true, Body: MailboxEventBodyPlainText{Text: key}})
+	}
+	var obs RelayObservation = RelayObservationMailboxEventsDelivered{EventKeys: keys, Path: MailboxDeliveryPathToolHook, HookEvent: ptrTo("PostToolBatch")}
+	wake := RelayCommandMailboxWake{Events: events}
+	if s.route == "wake" {
+		obs = RelayObservationCommandQueued{Command: wake}
+	}
+	local := LocalMailboxLeases{}
+	if s.steer && m.mutant != "ignore-steer" {
+		local.Steer = events[1:2]
+	}
+	if s.hook && m.mutant != "ignore-hook" {
+		local.Hook = &MailboxHookLease{Events: events[2:3], Steering: &MailboxHookSteering{}}
+	}
+	if s.cut == "" {
+		return m.checkLeases(s, local, obs, []string{correction, finish})
+	}
+
+	selected, err := local.FinishedKeysToPin(obs, MailboxAckNone)
+	if err != nil {
+		return err
+	}
+	v := NewRelaySnapshot("pins")
+	v.PendingMailboxEvents = slices.Clone(events)
+	var pins []FinishedKeyPin
+	for _, key := range selected {
+		pins = append(pins, FinishedKeyPin{EventKey: key, PinID: "new-" + key})
+	}
+	if s.route == "wake" {
+		err = v.ApplyCommandQueued(GeneratedPromptMailboxWake.CommandID("wake"), wake, 0, false, 1, 0, pins)
+	} else {
+		err = v.ApplyMailboxEventsDelivered(keys, MailboxDeliveryPathToolHook, nil, ptrTo("PostToolBatch"), nil, nil, nil, 1, pins)
+	}
+	if err != nil {
+		return err
+	}
+	if len(v.PendingMailboxEvents) != 0 || len(v.PinnedFinishedKeys()) != 2 {
+		return fmt.Errorf("incorrect published pins %v", v.PinnedFinishedKeys())
+	}
+	return m.checkSweep(s, &v, finish, correction)
+}
+
+func (m dmPinModel) checkLeases(s dmPinState, local LocalMailboxLeases, obs RelayObservation, want []string) error {
+	// A disjoint batch can still be pinned. Leave duplicate validation
+	// to the journal fold and never reorder or collapse candidate keys.
+	disjoint := RelayObservationMailboxEventsDelivered{EventKeys: []string{want[0], want[1], want[0]}}
+	if m.mutant == "overlap" {
+		disjoint.EventKeys = append(disjoint.EventKeys, "steer")
+	}
+	keys, err := local.FinishedKeysToPin(disjoint, MailboxAckNone)
+	if err != nil || !slices.Equal(keys, []string{want[0], want[1], want[0]}) {
+		return fmt.Errorf("disjoint keys %v, %v", keys, err)
+	}
+	for _, ack := range []MailboxLeaseAck{MailboxAckNone, MailboxAckHook, MailboxAckSteer} {
+		owner := ack
+		if m.mutant == "no-owner" {
+			owner = MailboxAckNone
+		}
+		got, err := local.FinishedKeysToPin(obs, owner)
+		var refusal string
+		switch {
+		case s.steer && ack != MailboxAckSteer:
+			refusal = "mailbox events are leased to ACP steering"
+		case s.hook && ack != MailboxAckHook:
+			refusal = "mailbox events are leased to a tool hook"
+		}
+		if m.mutant == "reorder" {
+			slices.Reverse(got)
+		}
+		if m.mutant == "pin-ordinary" && err == nil {
+			got = append(got, "hook")
+		}
+		if refusal != "" {
+			if err == nil || err.Error() != refusal || len(got) != 0 {
+				return fmt.Errorf("ack %d got %v, %v want %s", ack, got, err, refusal)
+			}
+		} else if err != nil || !slices.Equal(got, want) {
+			return fmt.Errorf("ack %d selected %v, %v want %v", ack, got, err, want)
+		}
+
+		// A steering-only delivery can conflict even without keys.
+		delivery := RelayObservationMailboxEventsDelivered{Steering: &MailboxHookSteering{}}
+		if m.mutant == "lose-steering" {
+			delivery.Steering = nil
+		}
+		got, err = local.FinishedKeysToPin(delivery, owner)
+		if s.hook && ack != MailboxAckHook {
+			if err == nil || err.Error() != "steering is leased to a tool hook" {
+				return fmt.Errorf("ack %d steering conflict %v", ack, err)
+			}
+		} else if err != nil || len(got) != 0 {
+			return fmt.Errorf("unexpected steering-only pins %v, %v", got, err)
+		}
+	}
+	return nil
+}
+
+func (m dmPinModel) checkSweep(s dmPinState, v *RelaySnapshot, finish, correction string) error {
+	v.LatestOrdinal, v.LatestDigest = 1, "cut"
+	var ended, spoiled *string
+	switch s.cut {
+	case "open":
+	case "closing":
+		v.Execution = RelayExecutionStateClosing
+	case "closed":
+		v.Execution = RelayExecutionStateClosed
+	default:
+		v.CheckpointBarrier = ptrTo("barrier")
+		v.CheckpointReadyThrough = ptrTo(uint64(1))
+		v.CheckpointReadyDigest = ptrTo("cut")
+		ended = ptrTo("barrier")
+		switch s.cut {
+		case "held":
+			ended = ptrTo("prior")
+			v.LatestOrdinal++ // isolate the hold from a live cut
+		case "spoiled":
+			spoiled = ptrTo("barrier")
+		case "other-spoiled":
+			spoiled = ptrTo("prior")
+		case "advanced":
+			v.LatestOrdinal++
+		case "changed-digest":
+			v.LatestDigest = "changed"
+		}
+	}
+	current := FinishedKeyPin{EventKey: finish, PinID: "new-" + finish}
+	stale := FinishedKeyPin{EventKey: correction, PinID: "previous"}
+	switch m.mutant {
+	case "ignore-hold":
+		ended = ptrTo("barrier")
+	case "ignore-ready":
+		spoiled = ptrTo("barrier")
+	case "ignore-spoil":
+		spoiled = nil
+	case "ignore-seal":
+		v.Execution = RelayExecutionStateIdle
+	case "stale":
+		stale.PinID = "new-" + correction
+	case "lost-match":
+		current.PinID = "previous"
+	}
+	offer := []FinishedKeyPin{stale, current, current}
+	got := v.FinishedKeysToRetire(offer, ended, spoiled)
+	switch s.cut {
+	case "held", "ready", "other-spoiled", "closing", "closed":
+		if len(got) != 0 {
+			return fmt.Errorf("retired %v across %s", got, s.cut)
+		}
+		return nil
+	}
+	if m.mutant == "duplicate" {
+		got = append(got, finish)
+	}
+	if !slices.Equal(got, []string{finish}) {
+		return fmt.Errorf("retirement selected %v want only %s", got, finish)
+	}
+	v.ApplyFinishedKeysRetired(got)
+	if m.mutant == "forget-release" {
+		v.ReleasedFinishedKeys = nil
+	}
+	if len(v.FinishedKeysToRetire(offer, ended, spoiled)) != 0 || len(v.PinnedFinishedKeys()) != 1 || v.DeliveredMailboxEventKeys[finish] != 1 {
+		return fmt.Errorf("retirement replay changed deduplication or pin ownership")
+	}
+	return nil
+}
+
+func (m dmPinModel) system() *modelcheck.System[dmPinState] {
+	return modelcheck.New(dmPinState{}).Actor(m).Invariant("pin_ownership", m.check)
+}
+
+func TestMailboxPinsFollowLeaseAndRetirement(t *testing.T) {
+	t.Parallel()
+	sys := dmPinModel{}.system().Acyclic("settles")
+	sys.Reachable("delivery", func(s dmPinState) bool { return s.route == "delivery" && s.cut == "ready" })
+	sys.Reachable("wake", func(s dmPinState) bool { return s.route == "wake" && s.cut == "spoiled" })
+	dmCheck(t, sys, "delivery", "wake")
+}
+
+func TestMailboxPinMutantsAreCaught(t *testing.T) {
+	t.Parallel()
+	for _, mutant := range []string{"overlap", "ignore-steer", "ignore-hook", "no-owner", "reorder", "pin-ordinary", "lose-steering",
+		"ignore-hold", "ignore-ready", "ignore-spoil", "ignore-seal", "stale", "lost-match", "duplicate", "forget-release"} {
+		t.Run(mutant, func(t *testing.T) {
+			t.Parallel()
+			dmMutantCheck(t, dmPinModel{mutant}.system(), "pin_ownership")
+		})
+	}
+}
+
+// A park question can finish before the harness settles its side of the
+// turn. Attribution outlives quietness, but cannot follow a new prompt.
+type dmJournalTurnState struct {
+	phase       string
+	open, rated bool
+}
+
+func (s dmJournalTurnState) Clone() dmJournalTurnState { return s }
+func (s dmJournalTurnState) Key() string               { return fmt.Sprint(s) }
+
+type dmJournalTurnModel struct{ mutant string }
+
+func (dmJournalTurnModel) Name() string { return "turn" }
+func (dmJournalTurnModel) Moves(s dmJournalTurnState) iter.Seq2[string, dmJournalTurnState] {
+	return func(yield func(string, dmJournalTurnState) bool) {
+		var phases []string
+		switch s.phase {
+		case "":
+			for _, open := range []bool{false, true} {
+				for _, rated := range []bool{false, true} {
+					if !yield("ask", dmJournalTurnState{phase: "asking", open: open, rated: rated}) {
+						return
+					}
+				}
+			}
+		case "asking":
+			phases = []string{"worked", "tail", "settled"}
+		case "worked":
+			phases = []string{"settled"}
+		case "tail":
+			phases = []string{"ordinary", "settled"}
+		}
+		for _, phase := range phases {
+			s.phase = phase
+			if !yield(phase, s) {
+				return
+			}
+		}
+	}
+}
+
+func (m dmJournalTurnModel) check(s dmJournalTurnState) error {
+	if s.phase == "" {
+		return nil
+	}
+	v := NewRelaySnapshot("turn")
+	question := ParkQuestionCommandID(1)
+	v.ActivePrompt = &ActiveRelayPrompt{CommandID: question, StartedAtMs: 12}
+	v.HandledCommands[question] = HandledRelayCommand{AcceptedOrdinal: 3}
+	v.ApplyHarnessTurnStarted(13, 4)
+	var owner *string
+	switch s.phase {
+	case "asking", "worked":
+		owner = &question
+	case "tail":
+		v.ActivePrompt = nil
+		owner = &question
+	case "ordinary":
+		v.ActivePrompt = &ActiveRelayPrompt{CommandID: "next"}
+	case "settled":
+		v.ActivePrompt, v.HarnessTurn = nil, nil
+	}
+	if s.phase == "worked" {
+		call := acpschema.SessionUpdate{Kind: acpschema.SessionUpdateKindToolCall, ToolCall: &acpschema.ToolCall{ToolCallID: "run", Title: "Bash"}}
+		work, _ := v.JournalSessionUpdate(RelayObservationSessionUpdate{Update: call}, 5, s.rated, ParkToolCalls{})
+		if _, err := v.ApplySessionUpdate(&work, 5, 14); err != nil {
+			return err
+		}
+	}
+	open := ""
+	if s.open {
+		open = "agent:earlier"
+		v.MessageStream = &MessageStream{Open: open}
+	}
+	switch m.mutant {
+	case "lose-tail":
+		v.HarnessTurn = nil
+	case "lose-prompt":
+		if s.phase == "ordinary" {
+			v.ActivePrompt = nil
+		}
+	case "forget-work":
+		v.ParkInquiry = nil
+	case "lose-open":
+		v.MessageStream = nil
+	}
+	other := "other"
+	notice := RelayObservationNotice{Message: "line"}
+	warning := RelayObservationWarning{Message: "event"}
+	for _, probe := range []struct {
+		id   *string
+		obs  RelayObservation
+		want *string
+	}{
+		{nil, notice, nil}, {nil, warning, owner}, {&other, notice, &other}, {&other, warning, &other},
+	} {
+		got := v.JournalCommandID(probe.id, probe.obs)
+		if m.mutant == "attribute-notice" && probe.id == nil && probe.obs == notice {
+			got = owner
+		}
+		if m.mutant == "alias-id" && probe.id != nil {
+			got = probe.id
+		}
+		if !reflect.DeepEqual(got, probe.want) || (got != nil && got == probe.id) {
+			return fmt.Errorf("%s: incorrect journal owner for %T", s.phase, probe.obs)
+		}
+	}
+	quiet := s.phase == "asking"
+	for _, id := range []*string{nil, &other, &question} {
+		explicit := id
+		if m.mutant == "inherit-completion" && id == nil {
+			explicit = owner
+		}
+		completion := RelayObservationCommandCompleted{CommandID: question, Outcome: RelayCommandOutcomePrompt{}}
+		got := v.JournalCompletion(explicit, completion)
+		if got.Outcome.(RelayCommandOutcomePrompt).Quiet != (quiet && id == &question) {
+			return fmt.Errorf("%s: wrong quiet completion (explicit %t, question %t)", s.phase, id != nil, id == &question)
+		}
+	}
+	return m.checkUpdates(&v, quiet, open, s.rated)
+}
+
+func (m dmJournalTurnModel) checkUpdates(v *RelaySnapshot, quiet bool, open string, rated bool) error {
+	ordinal, classify := uint64(8), rated
+	if m.mutant == "wrong-ordinal" {
+		ordinal++
+	}
+	if m.mutant == "lose-rating" {
+		classify = false
+	}
+	prepare := func(update acpschema.SessionUpdate, calls ParkToolCalls) (RelayObservationSessionUpdate, ParkToolCalls) {
+		return v.JournalSessionUpdate(RelayObservationSessionUpdate{Update: update}, ordinal, classify, calls)
+	}
+	unnamed := open
+	if unnamed == "" {
+		unnamed = "agent:8"
+	}
+	for _, named := range []bool{false, true} {
+		chunk := &acpschema.ContentChunk{Content: credentialsTextBlock("answer")}
+		want := unnamed
+		if named {
+			want = "agent:message"
+			if m.mutant != "lose-name" {
+				chunk.MessageID = ptrTo(acpschema.MessageId("message"))
+			}
+		}
+		if quiet {
+			want = ""
+		}
+		got, _ := prepare(acpschema.SessionUpdate{Kind: acpschema.SessionUpdateKindAgentMessageChunk, AgentMessageChunk: chunk}, ParkToolCalls{})
+		if got.Quiet != quiet || got.ParkWork != nil || got.ReplyItem != want || got.Unrated != (want != "" && !rated) {
+			return fmt.Errorf("text: quiet %t item %q unrated %t, want quiet %t item %q rated %t", got.Quiet, got.ReplyItem, got.Unrated, quiet, want, rated)
+		}
+	}
+
+	tool := func(id acpschema.ToolCallId, title string) acpschema.SessionUpdate {
+		return acpschema.SessionUpdate{Kind: acpschema.SessionUpdateKindToolCall, ToolCall: &acpschema.ToolCall{ToolCallID: id, Title: title}}
+	}
+	work := tool("build", "Bash")
+	if m.mutant == "lose-tool" {
+		work.ToolCall.Title = "ToolSearch"
+	}
+	got, _ := prepare(work, ParkToolCalls{})
+	var marker *ParkWork
+	if quiet {
+		marker = &ParkWork{CommandID: ParkQuestionCommandID(1), AcceptedOrdinal: 3, StartedAtMs: 12}
+	}
+	if got.Quiet || !reflect.DeepEqual(got.ParkWork, marker) || got.ReplyItem != open || got.Unrated != (open != "" && !rated) {
+		return fmt.Errorf("tool: wrong work marker %v or closing item %q", got.ParkWork, got.ReplyItem)
+	}
+	if !quiet {
+		return nil
+	}
+
+	// Learning a second answer call must not teach the first state its
+	// ID. Progress can be retitled, and a new question can reuse the ID.
+	search, first := prepare(tool("search", "ToolSearch"), ParkToolCalls{})
+	answer, both := prepare(tool("answer", "mcp__mj-util__park"), first)
+	if !search.Quiet || !answer.Quiet || search.ReplyItem != "" || answer.ReplyItem != "" {
+		return fmt.Errorf("park lookup or answer began work")
+	}
+	progress := acpschema.SessionUpdate{Kind: acpschema.SessionUpdateKindToolCallUpdate,
+		ToolCallUpdate: &acpschema.ToolCallUpdate{ToolCallID: "answer"}}
+	untitled, prior := prepare(progress, first)
+	progress.ToolCallUpdate.Title = ptrTo("other")
+	if m.mutant == "lose-call" {
+		both = first
+	}
+	unknown, _ := prepare(progress, prior)
+	known, _ := prepare(progress, both)
+	if !untitled.Quiet || unknown.Quiet || unknown.ParkWork == nil || !known.Quiet || known.ParkWork != nil || known.ReplyItem != "" {
+		return fmt.Errorf("incorrect answer call history")
+	}
+	if m.mutant != "reuse-call" {
+		v.ActivePrompt = &ActiveRelayPrompt{CommandID: ParkQuestionCommandID(2)}
+	}
+	reused, _ := prepare(progress, both)
+	if reused.Quiet || reused.ParkWork == nil || reused.ParkWork.CommandID != ParkQuestionCommandID(2) {
+		return fmt.Errorf("call recognition escaped its question")
+	}
+	return nil
+}
+
+func (m dmJournalTurnModel) system() *modelcheck.System[dmJournalTurnState] {
+	return modelcheck.New(dmJournalTurnState{}).Actor(m).Invariant("journal_turn", m.check)
+}
+
+func TestJournalTurnAttributionAndReplies(t *testing.T) {
+	t.Parallel()
+	sys := dmJournalTurnModel{}.system().Acyclic("settles")
+	sys.Reachable("worked", func(s dmJournalTurnState) bool { return s.phase == "worked" && s.rated })
+	sys.Reachable("tail", func(s dmJournalTurnState) bool { return s.phase == "tail" && !s.rated && s.open })
+	dmCheck(t, sys, "worked", "tail")
+}
+
+func TestJournalTurnMutantsAreCaught(t *testing.T) {
+	t.Parallel()
+	for _, mutant := range []string{"lose-tail", "lose-prompt", "forget-work", "lose-open", "attribute-notice",
+		"alias-id", "inherit-completion", "lose-rating", "lose-name", "wrong-ordinal", "lose-tool", "lose-call", "reuse-call"} {
+		t.Run(mutant, func(t *testing.T) {
+			t.Parallel()
+			dmMutantCheck(t, dmJournalTurnModel{mutant}.system(), "journal_turn")
+		})
 	}
 }

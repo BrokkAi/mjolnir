@@ -56,7 +56,7 @@ func (r *DurableRelay) appendRelayEvent(commandID *string, observation core.Rela
 	if err := r.prepareJournalAppend(commandID, observation); err != nil {
 		return 0, err
 	}
-	return r.appendRelayEventInner(commandID, observation, leaseAckNone)
+	return r.appendRelayEventInner(commandID, observation, core.MailboxAckNone)
 }
 
 func (r *DurableRelay) prepareJournalAppend(commandID *string, observation core.RelayObservation) error {
@@ -74,23 +74,15 @@ func (r *DurableRelay) prepareJournalAppend(commandID *string, observation core.
 	return r.flushPendingTextChunk()
 }
 
-type leaseAck int
-
-const (
-	leaseAckNone leaseAck = iota
-	leaseAckHook
-	leaseAckSteer
-)
-
 // appendLeaseAck allows only the acknowledging owner to consume leased events.
-func (r *DurableRelay) appendLeaseAck(commandID *string, observation core.RelayObservation, ack leaseAck) (uint64, error) {
+func (r *DurableRelay) appendLeaseAck(commandID *string, observation core.RelayObservation, ack core.MailboxLeaseAck) (uint64, error) {
 	if err := r.prepareJournalAppend(commandID, observation); err != nil {
 		return 0, err
 	}
 	return r.appendRelayEventInner(commandID, observation, ack)
 }
 
-func (r *DurableRelay) appendRelayEventInner(commandID *string, observation core.RelayObservation, ack leaseAck) (uint64, error) {
+func (r *DurableRelay) appendRelayEventInner(commandID *string, observation core.RelayObservation, ack core.MailboxLeaseAck) (uint64, error) {
 	event, err := r.prepareRelayEvent(commandID, observation, ack)
 	if err != nil {
 		return 0, err
@@ -109,13 +101,13 @@ func (r *DurableRelay) reportJournalPublication(machine *core.DispatchMachine, e
 
 // prepareRelayEvent builds the next event of the journal without committing
 // it.
-func (r *DurableRelay) prepareRelayEvent(commandID *string, observation core.RelayObservation, ack leaseAck) (core.RelayEvent, error) {
+func (r *DurableRelay) prepareRelayEvent(commandID *string, observation core.RelayObservation, ack core.MailboxLeaseAck) (core.RelayEvent, error) {
 	return r.prepareRelayEventOn(&r.snapshot, commandID, observation, ack)
 }
 
 // prepareRelayEventOn builds the event that follows base, which is the
 // relay's snapshot or one a batch staged after it.
-func (r *DurableRelay) prepareRelayEventOn(base *core.RelaySnapshot, commandID *string, observation core.RelayObservation, ack leaseAck) (core.RelayEvent, error) {
+func (r *DurableRelay) prepareRelayEventOn(base *core.RelaySnapshot, commandID *string, observation core.RelayObservation, ack core.MailboxLeaseAck) (core.RelayEvent, error) {
 	if err := core.ValidateRelayDigest(base.LatestDigest, "relay latest digest"); err != nil {
 		return core.RelayEvent{}, err
 	}
@@ -123,49 +115,17 @@ func (r *DurableRelay) prepareRelayEventOn(base *core.RelaySnapshot, commandID *
 		return core.RelayEvent{}, errors.New("relay event ordinal exhausted")
 	}
 	ordinal := base.LatestOrdinal + 1
-	var pinKeys []string
-	switch value := observation.(type) {
-	case core.RelayObservationMailboxEventsDelivered:
-		pinKeys = value.EventKeys
-	case core.RelayObservationCommandQueued:
-		if wake, ok := value.Command.(core.RelayCommandMailboxWake); ok {
-			for _, event := range wake.Events {
-				pinKeys = append(pinKeys, event.Key)
-			}
-		}
-	default:
-		// No other observation carries mailbox events to pin.
-	}
-	if r.activeHookLease != nil || r.activeMailboxSteer != nil {
-		keys := make(map[string]struct{}, len(pinKeys))
-		for _, key := range pinKeys {
-			keys[key] = struct{}{}
-		}
-		conflicts := func(event core.MailboxEvent) bool {
-			_, ok := keys[event.Key]
-			return ok
-		}
-		if lease := r.activeMailboxSteer; ack != leaseAckSteer && lease != nil && slices.ContainsFunc(lease.events, conflicts) {
-			return core.RelayEvent{}, errors.New("mailbox events are leased to ACP steering")
-		}
-		if lease := r.activeHookLease; ack != leaseAckHook && lease != nil {
-			if slices.ContainsFunc(lease.Events, conflicts) {
-				return core.RelayEvent{}, errors.New("mailbox events are leased to a tool hook")
-			}
-			if delivered, ok := observation.(core.RelayObservationMailboxEventsDelivered); ok && lease.Steering != nil && delivered.Steering != nil {
-				return core.RelayEvent{}, errors.New("steering is leased to a tool hook")
-			}
-		}
+	pinKeys, err := r.localMailboxLeases().FinishedKeysToPin(observation, ack)
+	if err != nil {
+		return core.RelayEvent{}, err
 	}
 	var pins []core.FinishedKeyPin
 	for _, key := range pinKeys {
-		if core.IsSubagentFinishedKey(key) {
-			id, err := core.NewCommandID("pin")
-			if err != nil {
-				return core.RelayEvent{}, err
-			}
-			pins = append(pins, core.FinishedKeyPin{EventKey: key, PinID: id})
+		id, err := core.NewCommandID("pin")
+		if err != nil {
+			return core.RelayEvent{}, err
 		}
+		pins = append(pins, core.FinishedKeyPin{EventKey: key, PinID: id})
 	}
 	switch value := observation.(type) {
 	case core.RelayObservationMailboxEventsDelivered:
@@ -175,24 +135,16 @@ func (r *DurableRelay) prepareRelayEventOn(base *core.RelaySnapshot, commandID *
 		value.FinishedKeyPins = pins
 		observation = value
 	case core.RelayObservationCommandCompleted:
-		if prompt, ok := value.Outcome.(core.RelayCommandOutcomePrompt); ok && commandID != nil &&
-			core.IsParkQuestion(*commandID) && base.QuietParkQuestion() {
-			prompt.Quiet = true
-			value.Outcome = prompt
-			observation = value
-		}
+		observation = base.JournalCompletion(commandID, value)
 	case core.RelayObservationSessionUpdate:
-		if base.QuietParkQuestion() {
-			value = r.annotateParkQuestion(value)
-		}
-		base.RecordReplyItem(&value, ordinal, r.verdictClient != nil && !r.jevDisabled && r.classifiesTurns())
-		observation = value
+		rated := r.verdictClient != nil && !r.jevDisabled && r.classifiesTurns()
+		observation, r.parkAnswerCalls = base.JournalSessionUpdate(value, ordinal, rated, r.parkAnswerCalls)
 	default:
 		// No other observation needs journal metadata.
 	}
 	// Clamp before digesting so the recorded digest covers what was actually
 	// written, and so recording an observation cannot fail on size alone.
-	observation, err := core.ClampObservation(observation, core.RelayEventByteBudget-core.RelayEventEnvelopeReserve)
+	observation, err = core.ClampObservation(observation, core.RelayEventByteBudget-core.RelayEventEnvelopeReserve)
 	if err != nil {
 		return core.RelayEvent{}, err
 	}
@@ -204,18 +156,8 @@ func (r *DurableRelay) prepareRelayEventOn(base *core.RelaySnapshot, commandID *
 		Format:       core.RelayEventFormatV2,
 		Ordinal:      ordinal,
 		RecordedAtMs: core.EpochMillis(),
+		CommandID:    base.JournalCommandID(commandID, observation),
 		Observation:  observation,
-	}
-	if commandID != nil {
-		id := *commandID
-		event.CommandID = &id
-	} else if question := base.ParkQuestionTurn(); question != "" {
-		// Whatever happens in the question's turn is the question's, so a
-		// reader need not work out which turn an event belongs to. A notice
-		// is a line for the person, and is keyed by its own command.
-		if _, notice := observation.(core.RelayObservationNotice); !notice {
-			event.CommandID = &question
-		}
 	}
 	digest, err := core.RelayEventDigest(&event)
 	if err != nil {
@@ -236,7 +178,7 @@ func (r *DurableRelay) prepareRelayEventOn(base *core.RelaySnapshot, commandID *
 // machine's write/result handshake. Settlement may journal more work or fail
 // after the event is durable, so the machine hears the event's own
 // publication before either can happen.
-func (r *DurableRelay) commitPreparedRelayEvent(machine *core.DispatchMachine, event core.RelayEvent, ack leaseAck) (uint64, error) {
+func (r *DurableRelay) commitPreparedRelayEvent(machine *core.DispatchMachine, event core.RelayEvent, ack core.MailboxLeaseAck) (uint64, error) {
 	persist := dispatchLastEffect(core.DispatchStep(machine, core.DispatchEventPreparedJournal{Event: event})).(core.DispatchEffectPersistJournal)
 	ordinal, recordedAtMs, err := r.publishPreparedRelayEvent(persist.Event, ack)
 	r.reportJournalPublication(machine, err)
@@ -251,7 +193,7 @@ func (r *DurableRelay) commitPreparedRelayEvent(machine *core.DispatchMachine, e
 
 // publishPreparedRelayEvent returns the requested event's ordinal and the
 // last published event's timestamp, including any mode restatements.
-func (r *DurableRelay) publishPreparedRelayEvent(event core.RelayEvent, ack leaseAck) (uint64, int64, error) {
+func (r *DurableRelay) publishPreparedRelayEvent(event core.RelayEvent, ack core.MailboxLeaseAck) (uint64, int64, error) {
 	ordinal := event.Ordinal
 	var nextSnapshot *core.RelaySnapshot
 	if _, isStateful := core.RelayObservationStateful(event.Observation); isStateful {
@@ -262,7 +204,7 @@ func (r *DurableRelay) publishPreparedRelayEvent(event core.RelayEvent, ack leas
 		}
 		r.timing.stageCloneUs += uint64(time.Since(started).Microseconds())
 		if restated := core.ModeRestatements(&r.snapshot, &next, event.Observation); len(restated) != 0 {
-			relayDebugAssert(ack == leaseAckNone, "a mode report is not a lease acknowledgement")
+			relayDebugAssert(ack == core.MailboxAckNone, "a mode report is not a lease acknowledgement")
 			// The restatement commits with its event, so no reader of the
 			// journal holds one without the other.
 			batch := relayEventBatch{base: &r.snapshot, events: []core.RelayEvent{event}, after: []core.RelaySnapshot{next}}
@@ -292,7 +234,7 @@ func (r *DurableRelay) publishPreparedRelayEvent(event core.RelayEvent, ack leas
 		}
 		nextSnapshot = &next
 	} else {
-		relayDebugAssert(ack == leaseAckNone, "a lease acknowledgement is stateful")
+		relayDebugAssert(ack == core.MailboxAckNone, "a lease acknowledgement is stateful")
 		previousOrdinal := r.snapshot.LatestOrdinal
 		previousDigest := r.snapshot.LatestDigest
 		r.snapshot.AdvanceFrontier(event.Ordinal, event.Digest)
@@ -361,7 +303,7 @@ func (b *relayEventBatch) current() *core.RelaySnapshot {
 // stageRelayEvent adds an event to the batch and returns its ordinal.
 func (r *DurableRelay) stageRelayEvent(batch *relayEventBatch, commandID *string, observation core.RelayObservation) (uint64, error) {
 	current := batch.current()
-	event, err := r.prepareRelayEventOn(current, commandID, observation, leaseAckNone)
+	event, err := r.prepareRelayEventOn(current, commandID, observation, core.MailboxAckNone)
 	if err != nil {
 		return 0, err
 	}
@@ -453,7 +395,7 @@ func (r *DurableRelay) publishRelayEventBatch(batch *relayEventBatch) (int64, er
 		return 0, err
 	}
 	for index := range batch.events {
-		r.publishCommittedEvent(batch.events[index], &batch.after[index], leaseAckNone)
+		r.publishCommittedEvent(batch.events[index], &batch.after[index], core.MailboxAckNone)
 	}
 	return batch.events[len(batch.events)-1].RecordedAtMs, nil
 }
@@ -461,7 +403,7 @@ func (r *DurableRelay) publishRelayEventBatch(batch *relayEventBatch) (int64, er
 // publishCommittedEvent applies a durable event to the relay's memory:
 // nextSnapshot, when the event staged one, becomes the relay's snapshot.
 // It writes nothing.
-func (r *DurableRelay) publishCommittedEvent(event core.RelayEvent, nextSnapshot *core.RelaySnapshot, ack leaseAck) {
+func (r *DurableRelay) publishCommittedEvent(event core.RelayEvent, nextSnapshot *core.RelaySnapshot, ack core.MailboxLeaseAck) {
 	// A delivered steer terminalizes its queued prompt. Capture the summary
 	// before publishing the snapshot that drops terminal execution bodies.
 	var summaryPrompt *string
@@ -486,13 +428,13 @@ func (r *DurableRelay) publishCommittedEvent(event core.RelayEvent, nextSnapshot
 		r.snapshot = *nextSnapshot
 	}
 	active := r.snapshot.ActivePrompt
-	if steer := r.activeMailboxSteer; steer != nil && (ack == leaseAckSteer || active == nil || active.CommandID != steer.activePromptID) {
+	if steer := r.activeMailboxSteer; steer != nil && (ack == core.MailboxAckSteer || active == nil || active.CommandID != steer.activePromptID) {
 		r.activeMailboxSteer = nil
 	}
 	if active == nil || active.CommandID != r.mailboxSteerBlockedPromptID {
 		r.mailboxSteerBlockedPromptID = ""
 	}
-	if ack == leaseAckHook {
+	if ack == core.MailboxAckHook {
 		r.activeHookLease = nil
 	}
 	// The running turn's report span and last message follow the applied

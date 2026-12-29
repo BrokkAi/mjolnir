@@ -123,7 +123,7 @@ func (s *RelaySnapshot) RestoreMailbox(mailbox *CanonicalMailbox) error {
 }
 
 func claimWakeMailboxEvents(snapshot *RelaySnapshot, events []MailboxEvent, ordinal uint64, pins []FinishedKeyPin) error {
-	if !slices.ContainsFunc(events, func(event MailboxEvent) bool { return event.Wake }) {
+	if FirstWakingMailboxEvent(events) == nil {
 		return errors.New("mailbox wake must carry at least one waking event")
 	}
 	uniqueKeys := map[string]bool{}
@@ -335,7 +335,7 @@ func (s *RelaySnapshot) MatchingFinishedKeyPins(pins []FinishedKeyPin) []string 
 	seen := make(map[string]struct{}, len(pins))
 	var keys []string
 	for _, pin := range pins {
-		if s.FinishedKeyPins[pin.EventKey] != pin.PinID || !s.isActiveFinishedPin(pin.EventKey, pin.PinID, released) {
+		if !s.isActiveFinishedPin(pin.EventKey, pin.PinID, released) {
 			continue
 		}
 		if _, duplicate := seen[pin.EventKey]; duplicate {
@@ -400,6 +400,66 @@ func (s *RelaySnapshot) ApplyFinishedKeysRetired(eventKeys []string) {
 	}
 	s.DeliveredMailboxEventKeys = maps.Clone(s.DeliveredMailboxEventKeys)
 	trimDeliveredMailboxEventKeys(s, released)
+}
+
+// LocalMailboxLeases borrows only the running worker's reservations.
+// A legacy hook lease belongs to the snapshot itself.
+type LocalMailboxLeases struct {
+	Hook  *MailboxHookLease
+	Steer []MailboxEvent
+}
+
+// UnleasedPendingMailboxEvents is a read-only view in pending order.
+func (s *RelaySnapshot) UnleasedPendingMailboxEvents(local LocalMailboxLeases) []MailboxEvent {
+	if local.Steer == nil && local.Hook == nil && s.MailboxHookLease == nil {
+		return s.PendingMailboxEvents
+	}
+	leased := map[string]bool{}
+	for _, event := range local.Steer {
+		leased[event.Key] = true
+	}
+	for _, hook := range []*MailboxHookLease{local.Hook, s.MailboxHookLease} {
+		if hook != nil {
+			for _, event := range hook.Events {
+				leased[event.Key] = true
+			}
+		}
+	}
+	var events []MailboxEvent
+	for _, event := range s.PendingMailboxEvents {
+		if !leased[event.Key] {
+			events = append(events, event)
+		}
+	}
+	return events
+}
+
+// FirstWakingMailboxEvent borrows the first waking event in delivery order.
+func FirstWakingMailboxEvent(events []MailboxEvent) *MailboxEvent {
+	for i := range events {
+		if events[i].Wake {
+			return &events[i]
+		}
+	}
+	return nil
+}
+
+// PendingMailboxPartition copies parent messages (true), other messages
+// (false), or all unleased messages (nil).
+func (s *RelaySnapshot) PendingMailboxPartition(local LocalMailboxLeases, parent *bool) []MailboxEvent {
+	return s.pendingMailboxEventsWhere(local, func(event *MailboxEvent) bool {
+		return parent == nil || event.IsParentMessage() == *parent
+	})
+}
+
+func (s *RelaySnapshot) pendingMailboxEventsWhere(local LocalMailboxLeases, keep func(*MailboxEvent) bool) []MailboxEvent {
+	var events []MailboxEvent
+	for _, event := range s.UnleasedPendingMailboxEvents(local) {
+		if keep(&event) {
+			events = append(events, DeepClone(event))
+		}
+	}
+	return events
 }
 
 // MailboxEventKeys preserves delivery order and the non-nil empty key list
