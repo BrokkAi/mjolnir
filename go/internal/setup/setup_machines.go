@@ -290,9 +290,8 @@ type recordedMachine struct {
 	core.CommandExecutorDefaults
 	answers map[string]core.CommandOutput
 	// Why the batch itself did not run, handed to the connectivity check.
-	failure error
-	// A remote shell that refused the batch but answered cmd.
-	windows *targets.TargetPlatform
+	failure   error
+	sshStatus int
 }
 
 // Rust: `CommandExecutor::pause_deadline`.
@@ -363,12 +362,7 @@ func recordMachine(target *core.SshTarget, executor core.CommandExecutor) *recor
 	case err != nil:
 		return &recordedMachine{answers: map[string]core.CommandOutput{}, failure: err}
 	case output.Status != 0:
-		if targets.RemoteShellRefused(output) {
-			if platform, ok := targets.ConfirmWindowsSSHHost(executor, target); ok {
-				return &recordedMachine{windows: &platform}
-			}
-		}
-		return &recordedMachine{answers: map[string]core.CommandOutput{connected: output}}
+		return &recordedMachine{answers: map[string]core.CommandOutput{connected: output}, sshStatus: output.Status}
 	}
 	found := targets.ParseFramedProbes(output.Stdout, machineProbeFrames)
 	answers := map[string]core.CommandOutput{}
@@ -399,9 +393,15 @@ func (p *MachineProbe) probeSSHMachine(ssh *core.SshConnection, executor core.Co
 		return windowsMachineAnswer(target.Destination, platform)
 	}
 	recorded := recordMachine(&target, executor)
-	if recorded.windows != nil {
-		p.HostOS = core.SshHostOsWindows
-		return windowsMachineAnswer(target.Destination, *recorded.windows)
+	var platform targets.TargetPlatform
+	var platformErr error
+	if recorded.failure == nil {
+		platform, platformErr = machinesProbePlatform(&target, recorded)
+		platform, platformErr = targets.ResolvePOSIXPlatform(executor, &target, recorded.sshStatus, platform, platformErr)
+		if platformErr == nil && platform.Os == targets.TargetOsWindows {
+			p.HostOS = core.SshHostOsWindows
+			return windowsMachineAnswer(target.Destination, platform)
+		}
 	}
 	// The batch's deadline expiring says only that the check did not finish:
 	// SSH may still have been connecting (a configured `ConnectTimeout` beats
@@ -432,7 +432,6 @@ func (p *MachineProbe) probeSSHMachine(ssh *core.SshConnection, executor core.Co
 		}
 	}
 	destination := target.Destination
-	platform, platformErr := machinesProbePlatform(&target, recorded)
 	var bare RuntimeProbe
 	if platformErr == nil {
 		bare = readyBare(destination, platform)

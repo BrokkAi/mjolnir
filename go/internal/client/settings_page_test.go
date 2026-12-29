@@ -586,7 +586,7 @@ func TestAddProbedRuntimesAfterWorkspaceEdit(t *testing.T) {
 }
 
 func TestWindowsMachineDraftDiscovery(t *testing.T) {
-	for _, mode := range []string{"direct", "merge", "stale", "refused", "container"} {
+	for _, mode := range []string{"direct", "merge", "direct-existing", "merge-existing", "stale", "refused", "container"} {
 		t.Run(mode, func(t *testing.T) {
 			cfg := core.DefaultConfig()
 			m := core.MachineSsh{SSH: core.SshConnection{Host: "win.test"}, WorkspacePrefix: core.DefaultWorkspacePrefix}
@@ -603,14 +603,21 @@ func TestWindowsMachineDraftDiscovery(t *testing.T) {
 			if mode == "container" {
 				cfg.Targets["win-podman"] = core.TargetTemplateSshPodman{SSH: m.SSH, ContainerTemplate: core.ContainerTemplate{Image: "example.test/image"}}
 			}
+			existing := strings.HasSuffix(mode, "-existing")
+			if existing {
+				cfg.Targets["win"] = core.TargetTemplateSshBare{SSH: m.SSH, WorkspacePrefix: m.WorkspacePrefix, Permissions: core.PermissionModeGuardian}
+			}
 			_, draft := DraftOpen(&cfg)
 			var added []string
 			var err error
-			if mode == "merge" {
+			var notice string
+			if strings.HasPrefix(mode, "merge") {
 				merge, e := MergeDetection(&draft, cfg, SetupDetection{Scope: DetectScopeRuntimes, Config: core.DefaultConfig(), Machines: []wiretypes.MachineRuntimeProbe{probe}}, nil)
 				added, err = merge.Added, e
+				notice = DetectionNotice(DetectScopeRuntimes, merge, nil, "")
 			} else {
 				added, err = AddProbedRuntimes(&draft, &cfg, &probe)
+				notice = DescribeMachineAnswer("win", probe.Finding, MachineRuntimeIDs(draft, "win"), len(added) > 0).Text()
 			}
 			if err != nil {
 				t.Fatal(err)
@@ -619,8 +626,15 @@ func TestWindowsMachineDraftDiscovery(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			want := mode == "direct" || mode == "merge"
-			if (len(added) == 1) != want || saved.Machines["win"].(core.MachineSsh).SSH.Os.IsWindows() != want || (saved.Targets["win"] != nil) != want {
+			want := existing || mode == "direct" || mode == "merge"
+			if strings.Contains(notice, "Detected Windows on win and recorded it in the draft. Save to apply the change.") != want || strings.Contains(notice, "already listed") {
+				t.Fatal(notice)
+			}
+			wantAdded := 0
+			if want && !existing {
+				wantAdded = 1
+			}
+			if len(added) != wantAdded || saved.Machines["win"].(core.MachineSsh).SSH.Os.IsWindows() != want || (saved.Targets["win"] != nil) != want {
 				t.Fatal(added, saved.Machines, saved.Targets)
 			}
 			if mode == "refused" && len(probe.Finding.(wiretypes.MachineFindingAnswered).Rejected) != 1 {

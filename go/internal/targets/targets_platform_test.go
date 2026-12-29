@@ -88,24 +88,48 @@ func TestWindowsHostDetectionAndRecordedPlatformMismatch(t *testing.T) {
 		t.Fatal(commands)
 	}
 
-	// Only a shell that refused `uname` is asked about Windows: neither
-	// SSH's own failure nor an answer that cannot be read is evidence, even
-	// from a host that would echo a Windows architecture.
-	for _, uname := range []core.CommandOutput{
-		{Status: core.SSHTransportExitStatus, Stderr: []byte("ssh: connect to host win.test port 22: Connection refused")},
-		{Status: 0, Stdout: []byte{}},
+	for _, test := range []struct {
+		uname     string
+		diagnosis string
+	}{
+		{"MINGW64_NT-10.0 x86_64", "MINGW64_NT"},
+		{"", "operating system None"},
+		{"AMD64", "invalid target platform"},
+		{"ARM64", "invalid target platform"},
+		{"Windows x86_64", "invalid target platform"},
+		{"Linux x86_64", ""},
+		{"Darwin arm64", ""},
 	} {
-		commands = nil
-		answers := &testExecutor{execute: func(command *core.CommandSpec) (core.CommandOutput, error) {
-			line := command.Args[len(command.Args)-1]
-			commands = append(commands, line)
-			if line == "echo %PROCESSOR_ARCHITECTURE%" {
-				return core.CommandOutput{Stdout: []byte("AMD64\r\n")}, nil
+		for _, reply := range []string{"AMD64", "%PROCESSOR_ARCHITECTURE%"} {
+			calls := 0
+			ex := &testExecutor{execute: func(command *core.CommandSpec) (core.CommandOutput, error) {
+				calls++
+				if command.Args[len(command.Args)-1] == "echo %PROCESSOR_ARCHITECTURE%" {
+					return core.CommandOutput{Stdout: []byte(reply)}, nil
+				}
+				return core.CommandOutput{Stdout: []byte(test.uname)}, nil
+			}}
+			got, err := DetectSSHPlatform(ex, &ssh)
+			if test.diagnosis == "" {
+				if calls != 1 || err != nil || got.Os == TargetOsWindows {
+					t.Fatal(test, calls, got, err)
+				}
+			} else if calls != 2 || (reply == "AMD64" && (err != nil || got != platform)) || (reply != "AMD64" && (err == nil || !strings.Contains(err.Error(), test.diagnosis))) {
+				t.Fatal(test, reply, calls, got, err)
 			}
-			return uname, nil
+		}
+	}
+	for _, failure := range []error{nil, context.Canceled, &core.CommandTimedOut{Program: "ssh"}} {
+		calls := 0
+		answers := &testExecutor{execute: func(*core.CommandSpec) (core.CommandOutput, error) {
+			calls++
+			if failure != nil {
+				return core.CommandOutput{}, failure
+			}
+			return core.CommandOutput{Status: core.SSHTransportExitStatus, Stderr: []byte("Connection refused")}, nil
 		}}
-		if _, err := DetectSSHPlatform(answers, &ssh); err == nil || len(commands) != 1 {
-			t.Fatalf("status %d: %v after %q", uname.Status, err, commands)
+		if _, err := DetectSSHPlatform(answers, &ssh); err == nil || calls != 1 || (failure != nil && err != failure) {
+			t.Fatal(calls, err)
 		}
 	}
 }

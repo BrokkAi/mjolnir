@@ -339,6 +339,7 @@ func TestGoldenDoctorReportsExternalAWSSSHDockerAndPodmanObservations(t *testing
 			machineProbeResult{"podman", 0, podmanMissing, ""},
 			machineProbeResult{"docker", 127, []byte(""), "bash: line 1: docker: command not found"},
 		)))),
+		respond(output("%PROCESSOR_ARCHITECTURE%\n")),
 	)
 	checks = append(checks, machineRuntimeChecks(configStatus{Value: &machines}, probes)...)
 	if len(probes.responses) != 0 {
@@ -348,8 +349,8 @@ func TestGoldenDoctorReportsExternalAWSSSHDockerAndPodmanObservations(t *testing
 	for _, command := range probes.seen() {
 		programs = append(programs, command.Program)
 	}
-	if !slices.Equal(programs, []string{"ssh", "ssh", "ssh"}) {
-		t.Fatalf("one SSH call per host: %q", programs)
+	if !slices.Equal(programs, []string{"ssh", "ssh", "ssh", "ssh"}) {
+		t.Fatalf("one SSH call per host plus cmd confirmation for pi: %q", programs)
 	}
 
 	for _, response := range []fakeResponse{

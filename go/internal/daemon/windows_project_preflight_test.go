@@ -26,6 +26,7 @@ type projectPreflightHost struct {
 	onProbe      func()
 	uname        int
 	present      bool
+	ensureErr    error
 	publications int
 	commands     int
 	ensures      int
@@ -59,6 +60,9 @@ func (h *projectPreflightHost) Execute(command *core.CommandSpec) (core.CommandO
 		return core.CommandOutput{Stdout: []byte("AMD64\r\n")}, nil
 	case command.Purpose == "verify shared Mjolnir worker":
 		h.ensures++
+		if h.ensureErr != nil {
+			return core.CommandOutput{}, h.ensureErr
+		}
 		if !h.present {
 			return core.CommandOutput{Status: 1, Stdout: []byte("hel-run-missing\r\n")}, nil
 		}
@@ -242,5 +246,50 @@ func TestDetectLaunchWindows(t *testing.T) {
 	probes := host.uname
 	if n, err := detectLaunchWindows(&disk, disk.Targets["win"], path, host); err != nil || n != nil || host.uname != probes {
 		t.Fatalf("repeat notice=%v err=%v probes=%d", n, err, host.uname)
+	}
+}
+
+func TestWindowsRecordingReportedOnceAfterDestinationPreparation(t *testing.T) {
+	if !isolatedTestStore(t, daemonTestsModule) {
+		return
+	}
+	source := filepath.Join(t.TempDir(), "hel.exe")
+	if err := os.WriteFile(source, []byte(core.WorkerBuildStamp()), 0600); err != nil {
+		t.Fatal(err)
+	}
+	workerstaging.PinnedWorkerBinarySources.Set(&workerstaging.WorkerBinarySourceSnapshot{Entries: map[workerstaging.WorkerBinarySourceKey]workerstaging.WorkerBinarySourceResult{{Arch: "x86_64", Requirement: workerstaging.WorkerBinaryRequirementWindows}: {Availability: workerstaging.WorkerBinaryAvailabilityLocal{Path: source}}}})
+
+	for _, fail := range []bool{true, false} {
+		config := core.DefaultConfig()
+		bare := core.TargetTemplateSshBare{SSH: core.SshConnection{Host: "user@win"}, WorkspacePrefix: ".local/share/hel/workspaces", Permissions: core.PermissionModeGuardian}
+		config.Targets["win"] = bare
+		config.Machines["win"] = core.MachineSsh{SSH: bare.SSH, WorkspacePrefix: bare.WorkspacePrefix}
+		path := filepath.Join(t.TempDir(), "config.toml")
+		if err := config.SaveTo(path); err != nil {
+			t.Fatal(err)
+		}
+		host := &projectPreflightHost{t: t, present: true}
+		edit, err := detectLaunchWindows(&config, bare, path, host)
+		if err != nil || edit == nil {
+			t.Fatalf("recording=%v err=%v", edit, err)
+		}
+		ssh := core.SshTargetFromSshConnection(config.Targets["win"].SSHConnection())
+		locator := core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorSshBare, SSH: &ssh}
+		if fail {
+			host.ensureErr = errors.New("worker unavailable")
+		}
+		prepErr := workerstaging.PrepareWindowsCleanupWorker(t.Context(), host, &locator)
+		state := RuntimeState{revisions: newRuntimeRevisions(0)}
+		notices, err := edit.report(&state, nil, prepErr)
+		feed := *state.notices.Lock()
+		state.notices.Unlock()
+		if fail {
+			const public = "Recorded that machine win runs Windows."
+			if err == nil || !strings.Contains(err.Error(), public) || !strings.Contains(err.Error(), "worker unavailable") || len(notices) != 0 || len(feed) != 1 || !strings.Contains(feed[0].notice.Text, "user@win") || feed[0].publicText == nil || *feed[0].publicText != public {
+				t.Fatalf("failed preparation: %v notices=%v feed=%+v", err, notices, feed)
+			}
+		} else if err != nil || len(feed) != 0 || len(notices) != 1 || !strings.Contains(notices[0].English(), "user@win") {
+			t.Fatalf("successful preparation: %v notices=%v feed=%+v", err, notices, feed)
+		}
 	}
 }

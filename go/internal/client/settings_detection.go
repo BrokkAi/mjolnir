@@ -28,6 +28,8 @@ type DetectionMerge struct {
 	// FoundAny is whether the run found anything for its section, whether
 	// or not the draft already had it.
 	FoundAny bool
+	// WindowsRecorded lists machines whose OS changed to Windows in the draft.
+	WindowsRecorded []string
 }
 
 // MergeDetection adds what detection found to draft. current is the draft's
@@ -117,6 +119,9 @@ func (s SettingsText) MergeDetection(
 				}
 				continue
 			}
+			if finding.WindowsRecorded {
+				merge.WindowsRecorded = append(merge.WindowsRecorded, probe.MachineID.String())
+			}
 			merge.FoundAny = merge.FoundAny || len(finding.Runtimes) > 0
 			for _, runtime := range finding.Rejected {
 				runtime.Label = s.loc.F("%s on %s", runtime.Label, probe.MachineID)
@@ -147,6 +152,9 @@ func DetectionNotice(scope DetectScope, merge DetectionMerge, readiness map[stri
 // DetectionNotice is DetectionNotice in s's language.
 func (s SettingsText) DetectionNotice(scope DetectScope, merge DetectionMerge, readiness map[string]*string, leftOut string) string {
 	var sentences []string
+	for _, id := range merge.WindowsRecorded {
+		sentences = append(sentences, s.windowsRecordedNotice(id))
+	}
 	switch {
 	case len(merge.Added) > 0 && scope == DetectScopeProfiles:
 		sentences = append(sentences, s.loc.F("Added agent profiles: %s.", strings.Join(merge.Added, ", ")))
@@ -162,7 +170,7 @@ func (s SettingsText) DetectionNotice(scope DetectScope, merge DetectionMerge, r
 		sentences = append(sentences, s.loc.T("Every coding agent found on this machine already has a profile."))
 	case !merge.FoundAny:
 		sentences = append(sentences, s.loc.T("No usable runtime was found."))
-	default:
+	case len(merge.WindowsRecorded) == 0:
 		sentences = append(sentences, s.loc.T("Every usable runtime found is already listed."))
 	}
 	if leftOut != "" {

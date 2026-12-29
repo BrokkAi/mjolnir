@@ -96,14 +96,15 @@ func (s SettingsText) probeForDraft(draft *any, current *core.Config, original *
 		return wiretypes.MachineRuntimeProbe{}, false
 	}
 	probe.Machine = now
-	answer, ok := probe.Finding.(wiretypes.MachineFindingAnswered)
+	host, ok := probe.Finding.(wiretypes.MachineFindingAnswered)
 	if !ok {
 		return probe, true
 	}
-	candidates := answer.Runtimes
+	answer := host
+	answer.WindowsRecorded = false
 	answer.Runtimes = nil
 	answer.Rejected = slices.Clip(answer.Rejected)
-	for _, candidate := range candidates {
+	for _, candidate := range host.Runtimes {
 		if bare, ok := candidate.Second.(core.TargetTemplateSshBare); ok {
 			var err error
 			promoting := bare.SSH.Os.IsWindows() && now.SSH.Os.IsPosix()
@@ -115,6 +116,7 @@ func (s SettingsText) probeForDraft(draft *any, current *core.Config, original *
 					probe.Machine = now
 					// Settings keeps the answer under the connection it just recorded.
 					original.Machine = now
+					answer.WindowsRecorded = true
 					settingsIndexMut(draft, []any{"machines", probe.MachineID.String(), "os"}, func(v *any) { *v = "windows" })
 				}
 			} else {
@@ -133,6 +135,10 @@ func (s SettingsText) probeForDraft(draft *any, current *core.Config, original *
 			candidate.Second = bare
 		}
 		answer.Runtimes = append(answer.Runtimes, candidate)
+	}
+	if host.WindowsRecorded != answer.WindowsRecorded {
+		host.WindowsRecorded = answer.WindowsRecorded
+		original.Finding = host
 	}
 	probe.Finding = answer
 	return probe, true
@@ -228,6 +234,9 @@ func (s SettingsText) DescribeMachineAnswer(name string, finding wiretypes.Machi
 			answer.Headline = s.loc.F("%s answered. Its runtimes: %s.", name, list)
 		}
 		answer.Details = s.rejectedRuntimeDetails(finding.Rejected, list != "")
+		if finding.WindowsRecorded {
+			answer.Details = append([]string{s.windowsRecordedNotice(name)}, answer.Details...)
+		}
 		if slices.ContainsFunc(finding.Rejected, func(runtime wiretypes.RejectedRuntime) bool { return runtime.Blocks }) {
 			answer.Warning = true
 		}
@@ -332,4 +341,8 @@ func settingsSentence(text string, then string) string {
 		}
 	}
 	return result
+}
+
+func (s SettingsText) windowsRecordedNotice(name string) string {
+	return s.loc.F("Detected Windows on %s and recorded it in the draft. Save to apply the change.", name)
 }

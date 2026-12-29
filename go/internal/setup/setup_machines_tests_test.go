@@ -421,6 +421,50 @@ func TestWindowsMachineDiscovery(t *testing.T) {
 	if !strings.Contains(literal.Outcome.(MachineProbeOutcomeUnreachable).Detail, "not recognized") {
 		t.Fatal(literal)
 	}
+	for _, test := range []struct {
+		uname     string
+		status    int
+		diagnosis string
+	}{
+		{"MINGW64_NT-10.0 x86_64", 0, "MINGW64_NT"},
+		{"", 0, "operating system None"},
+		{"AMD64", 0, "invalid target platform"},
+		{"ARM64", 0, "invalid target platform"},
+		{"Windows x86_64", 0, "invalid target platform"},
+		{"", 255, "status 255"},
+		{"", -1, "did not run"},
+		{"Darwin arm64", 0, ""},
+	} {
+		results := []machineProbeResult{{"docker", 0, []byte(`{"ServerVersion":"27.5.1","OSType":"linux"}`), ""}}
+		if test.status >= 0 {
+			results = append(results, machineProbeResult{"platform", test.status, []byte(test.uname), ""})
+		}
+		for _, reply := range []string{"AMD64", "%PROCESSOR_ARCHITECTURE%"} {
+			calls := 0
+			p, _ := ProbeMachine("box", sshMachine("box.test"), &executorFunc{run: func(c *core.CommandSpec) (core.CommandOutput, error) {
+				calls++
+				if c.Args[len(c.Args)-1] == "echo %PROCESSOR_ARCHITECTURE%" {
+					return output(reply), nil
+				}
+				return core.CommandOutput{Stdout: machineProbeFixture(results...)}, nil
+			}})
+			if test.diagnosis == "" {
+				if calls != 1 || p.HostOS.IsWindows() {
+					t.Fatal(test, calls, p)
+				}
+				continue
+			}
+			if calls != 2 || p.HostOS.IsWindows() != (reply == "AMD64") {
+				t.Fatal(test, reply, calls, p)
+			}
+			if !p.HostOS.IsWindows() {
+				if got := p.Runtimes(); len(got) != 1 || got[0].ID != "box-docker" || !strings.Contains(p.found()[0].Detail, test.diagnosis) {
+					t.Fatal(test, p)
+				}
+			}
+		}
+	}
+
 }
 
 func TestLinuxMachineUsesOneBatch(t *testing.T) {

@@ -142,61 +142,64 @@ func LocalPlatform() (TargetPlatform, error) {
 	return TargetPlatform{Os: os, Architecture: architecture}, nil
 }
 
-// probeRecordedSSHPlatform asks a bare SSH host what it runs in the way its
-// recorded operating system talks: `uname -sm`, or cmd's
-// `echo %PROCESSOR_ARCHITECTURE%`. It also returns the probe's raw output.
-func probeRecordedSSHPlatform(executor core.CommandExecutor, ssh *core.SshTarget) (TargetPlatform, core.CommandOutput, error) {
-	command := SSHPlatformProbe(ssh)
-	raw, err := executor.Execute(&command)
+func parseSSHPlatform(command *core.CommandSpec, raw core.CommandOutput, ssh *core.SshTarget) (TargetPlatform, error) {
+	output, err := CheckOutput(command, raw)
 	if err != nil {
-		return TargetPlatform{}, core.CommandOutput{}, err
-	}
-	output, err := CheckOutput(&command, raw)
-	if err != nil {
-		return TargetPlatform{}, raw, err
+		return TargetPlatform{}, err
 	}
 	text, err := libFromUTF8(output.Stdout)
 	if err != nil {
-		return TargetPlatform{}, raw, err
+		return TargetPlatform{}, err
 	}
 	platform, parseErr := TargetPlatformParse(text)
 	if parseErr != nil && ssh.Os == core.SshHostOsWindows {
-		return TargetPlatform{}, raw, fmt.Errorf("Windows platform probe returned %s: %w", core.RustDebugString(text), parseErr)
+		return TargetPlatform{}, fmt.Errorf("Windows platform probe returned %s: %w", core.RustDebugString(text), parseErr)
 	}
-	return platform, raw, parseErr
+	return platform, parseErr
 }
 
-// RemoteShellRefused reports whether an SSH command reached the host and its
-// login shell failed it: a non-zero status other than SSH's own 255. Only
-// such a failure of a POSIX command is reason to ask whether the host runs
-// Windows; a transport failure, a timeout or an answer that cannot be read is
-// not.
-func RemoteShellRefused(output core.CommandOutput) bool {
-	return output.Status != 0 && output.Status != core.SSHTransportExitStatus
+// ResolvePOSIXPlatform checks an inconclusive uname result after SSH completed.
+// Only the outer SSH status indicates transport failure, never a batch frame.
+func ResolvePOSIXPlatform(executor core.CommandExecutor, ssh *core.SshTarget, sshStatus int, platform TargetPlatform, err error) (TargetPlatform, error) {
+	if err == nil && platform.Os != TargetOsWindows {
+		return platform, nil
+	}
+	if sshStatus != core.SSHTransportExitStatus {
+		if windows, ok := ConfirmWindowsSSHHost(executor, ssh); ok {
+			return windows, nil
+		}
+	}
+	if err == nil {
+		err = errors.New("invalid target platform response: uname reported Windows")
+	}
+	return TargetPlatform{}, err
 }
 
-// ConfirmWindowsSSHHost asks a host recorded as POSIX, whose POSIX command
-// the login shell refused (RemoteShellRefused), whether it is a Windows host
+// ConfirmWindowsSSHHost asks a host recorded as POSIX, whose POSIX probe
+// was inconclusive, whether it is a Windows host
 // whose OpenSSH default shell is cmd.exe. Only an answer naming a supported
 // Windows architecture confirms it; any other answer or failure leaves the
 // caller's own diagnosis standing.
 func ConfirmWindowsSSHHost(executor core.CommandExecutor, ssh *core.SshTarget) (TargetPlatform, bool) {
 	asWindows := ssh.Clone()
 	asWindows.Os = core.SshHostOsWindows
-	platform, _, err := probeRecordedSSHPlatform(executor, &asWindows)
+	platform, err := DetectSSHPlatform(executor, &asWindows)
 	return platform, err == nil && platform.Os == TargetOsWindows
 }
 
 // DetectSSHPlatform is the one place Mjolnir learns what a bare SSH host
-// runs. It asks as the host is recorded; a host recorded as POSIX whose shell
-// refuses `uname` is asked once whether it runs Windows. The platform's Os
+// runs. It asks as the host is recorded; a host recorded as POSIX whose
+// `uname` is inconclusive is asked once whether it runs Windows. The platform's Os
 // says which, so a caller that owns the machine's record can correct it.
 func DetectSSHPlatform(executor core.CommandExecutor, ssh *core.SshTarget) (TargetPlatform, error) {
-	platform, output, err := probeRecordedSSHPlatform(executor, ssh)
-	if err != nil && ssh.Os.IsPosix() && RemoteShellRefused(output) {
-		if windows, ok := ConfirmWindowsSSHHost(executor, ssh); ok {
-			return windows, nil
-		}
+	command := SSHPlatformProbe(ssh)
+	output, err := executor.Execute(&command)
+	if err != nil {
+		return TargetPlatform{}, err
+	}
+	platform, err := parseSSHPlatform(&command, output, ssh)
+	if ssh.Os.IsPosix() {
+		return ResolvePOSIXPlatform(executor, ssh, output.Status, platform, err)
 	}
 	return platform, err
 }

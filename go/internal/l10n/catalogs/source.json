@@ -2923,6 +2923,11 @@
         "internal/setup/doctor_harness.go"
       ]
     },
+    "%s Recorded that machine %s runs Windows.": {
+      "in": [
+        "internal/daemon/daemon_create.go"
+      ]
+    },
     "%s Recovery: %s": {
       "in": [
         "internal/cli/main.go"
@@ -5092,7 +5097,13 @@
     },
     "Added agent profiles: %s.": {
       "in": [
-        "internal/client/settings_detection.go"
+        "internal/client/settings_detection.go",
+        "internal/daemon/daemon_availability.go"
+      ]
+    },
+    "Added runtimes for %s: %s.": {
+      "in": [
+        "internal/daemon/daemon_availability.go"
       ]
     },
     "Added runtimes: %s.": {
@@ -8838,6 +8849,11 @@
         "internal/client/settings_view.go",
         "internal/tui/setup_form.go",
         "internal/tui/setup_render.go"
+      ]
+    },
+    "Detected Windows on %s and recorded it in the draft. Save to apply the change.": {
+      "in": [
+        "internal/client/settings_machine_check.go"
       ]
     },
     "Detection failed: %s": {
@@ -15959,6 +15975,11 @@
       "in": [
         "internal/cli/acp.go",
         "internal/cli/api_commands.go"
+      ]
+    },
+    "Recorded that machine %s runs Windows.": {
+      "in": [
+        "internal/daemon/daemon_availability.go"
       ]
     },
     "Recover": {
