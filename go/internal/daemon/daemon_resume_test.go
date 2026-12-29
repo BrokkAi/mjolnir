@@ -1989,7 +1989,7 @@ func TestRetiredHarnessStopKeepsIndependentDescendants(t *testing.T) {
 	root := t.TempDir()
 	ctx := t.Context()
 
-	for _, variant := range []string{"supported", "retired"} {
+	for _, variant := range []string{"supported", "retired", "close-borrower"} {
 		session := func(role string) core.SessionRecord {
 			id := variant + "-" + role
 			record := runtimeTestSession(id, core.DefaultWorkspaceID, core.SessionStateRunning)
@@ -2003,11 +2003,13 @@ func TestRetiredHarnessStopKeepsIndependentDescendants(t *testing.T) {
 		independent := session("independent-grandchild")
 		workerRoot := func(id string) string { return filepath.Join(root, id) }
 		stoppedMarker := func(id string) string { return filepath.Join(root, id+".stopped") }
-		for _, id := range []string{borrowerSession.ID, independent.ID} {
+		installWorker := func(id string) {
 			directory := workerRoot(id)
 			resumeMust(t, os.MkdirAll(directory, 0o777))
 			core.InstallScriptOnlyFake(directory, "hel", "#!/bin/sh\n[ \"$3\" != --help ] || exit 0\ntouch \"$4.stopped\"\n")
 		}
+		installWorker(borrowerSession.ID)
+		installWorker(independent.ID)
 		data := filepath.Join(workerRoot(independent.ID), "work")
 		resumeMust(t, os.WriteFile(data, []byte("independent work"), 0o666))
 
@@ -2029,6 +2031,38 @@ func TestRetiredHarnessStopKeepsIndependentDescendants(t *testing.T) {
 		}
 		if before.ID == shared.ID {
 			t.Fatalf("%s: the independent grandchild shares its ancestors' environment", variant)
+		}
+		if variant == "close-borrower" {
+			stopped := session("stopped-grandchild")
+			stopped.State = core.SessionStateStopped
+			relation := runtimeTestSubagent(stopped.ID, borrowerSession.ID)
+			resumeMust(t, store.SaveSubagentSession(&stopped, &relation))
+			installWorker(bound.ID)
+			installWorker(stopped.ID)
+			installWorker(sibling.ID)
+
+			state := testRuntimeStateLoadingTheStore(t)
+			resumeMust(t, state.stopSubagentsBeforeClose(borrowerSession.ID, nil, false)(ctx))
+			if _, err := os.Stat(stoppedMarker(bound.ID)); err != nil || resumeDurableRecord(t, bound.ID) != nil {
+				t.Errorf("borrower's active child was not stopped and removed (stop marker: %v)", err)
+			}
+			notice, err := store.LoadStoppedSubagents(borrowerSession.ID)
+			resumeMust(t, err)
+			if len(notice) != 1 || notice[0].ChildSessionID != bound.ID {
+				t.Errorf("borrower's notice = %+v, want only %s", notice, bound.ID)
+			}
+			for _, kept := range []core.SessionRecord{stopped, sibling, independent, borrowerSession} {
+				if record := resumeDurableRecord(t, kept.ID); record == nil || record.State != kept.State {
+					t.Errorf("%s did not remain %v", kept.ID, kept.State)
+				}
+				if _, err := os.Stat(stoppedMarker(kept.ID)); !errors.Is(err, fs.ErrNotExist) {
+					t.Errorf("unexpected stop of %s: %v", kept.ID, err)
+				}
+				if _, err := os.Stat(workerRoot(kept.ID)); err != nil {
+					t.Error(err)
+				}
+			}
+			continue
 		}
 		resumeMust(t, store.RetireTestHarness(borrowerSession.ID))
 		if variant == "retired" {
@@ -2056,6 +2090,12 @@ func TestRetiredHarnessStopKeepsIndependentDescendants(t *testing.T) {
 		}
 
 		resumeMust(t, state.stopSubagentsBeforeClose(parent.ID, nil, false)(ctx))
+
+		notice, err := store.LoadStoppedSubagents(parent.ID)
+		resumeMust(t, err)
+		if len(notice) != 1 || notice[0].ChildSessionID != sibling.ID {
+			t.Errorf("%s: notice = %+v, want only the supported sibling", variant, notice)
+		}
 
 		if _, err := os.Stat(stoppedMarker(borrowerSession.ID)); err != nil {
 			t.Fatalf("%s: the parent's close did not stop the retired borrower: %v", variant, err)

@@ -788,6 +788,52 @@ func ListSubagentsAmong(parentSessionID string, childSessionIDs []string) ([]cor
 	return decodeSubagentRecords(stored)
 }
 
+// BoundSubagents is every subagent bound to the member's environment, in
+// child id order, including the member itself when it borrows the
+// environment. OwnerID is that environment's owner. A child or parent
+// whose harness this build no longer supports is flagged Retired or
+// ParentRetired. A missing or rebound parent cannot hide a bound child.
+func BoundSubagents(member string) ([]core.BoundSubagent, error) {
+	connection, err := openReader(DatabasePath())
+	if err != nil {
+		return nil, err
+	}
+	defer connection.Close()
+	return valuesQueryMap(connection, `SELECT c.child_session_id, c.parent_session_id, s.state, s.harness_kind,
+                json_extract(c.record_json, '$.kind'), s.title, s.acp_session_title, s.session_title_override,
+                e.owner_session_id, ps.harness_kind
+         FROM environment_bindings b
+         JOIN environments e ON e.environment_id = b.environment_id
+         JOIN environment_bindings p ON p.environment_id = b.environment_id
+         JOIN subagent_sessions c ON c.child_session_id = p.session_id
+         JOIN sessions s ON s.session_id = p.session_id
+         LEFT JOIN sessions ps ON ps.session_id = c.parent_session_id
+         WHERE b.session_id = ?1
+         ORDER BY c.child_session_id`, []any{member}, func(rows *sql.Rows) (core.BoundSubagent, error) {
+		var bound core.BoundSubagent
+		var state, harnessKind, title string
+		var kind, acpTitle, titleOverride, parentHarness *string
+		if err := rows.Scan(&bound.ID, &bound.ParentID, &state, &harnessKind, &kind, &title, &acpTitle, &titleOverride, &bound.OwnerID, &parentHarness); err != nil {
+			return core.BoundSubagent{}, err
+		}
+		bound.State = storedSessionState(state)
+		if _, err := core.ParseHarnessKind(harnessKind); err != nil {
+			bound.Retired = true
+		}
+		if parentHarness != nil {
+			if _, err := core.ParseHarnessKind(*parentHarness); err != nil {
+				bound.ParentRetired = true
+			}
+		}
+		if kind != nil {
+			bound.Kind = core.SubagentKind(*kind)
+		}
+		record := core.SessionRecord{ID: bound.ID, Title: title, ACPSessionTitle: acpTitle, SessionTitleOverride: titleOverride}
+		bound.Title = record.MessageName()
+		return bound, nil
+	})
+}
+
 // RecordStoppedSubagents records, on the parent's session, the sub-agents its
 // suspend is about to stop. A child already listed keeps its place and takes
 // the newer details, so a suspend that runs again after a restart lists each
