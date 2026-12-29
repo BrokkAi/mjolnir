@@ -134,6 +134,14 @@ func runtimeStateArchiveSelection(controllerArg *controller.Controller, now time
 // sample, so it is clamped to the same totals the lease is checked against
 // even when nothing was published beforehand. Requested and stored sizes are
 // admitted as given.
+//
+// A stopped session that still holds its target after
+// CleanupStoppedTargetForResume kept it restarts that container in place, so
+// its lease is the size the container is charged at now
+// (core.CountedContainerAllocation), whatever the request or the bundle
+// says. When that size is unknown, the lease is sized like any other resume,
+// as the repair of a failed session is, rather than refusing a sizeless
+// lease and leaving the kept checkout with no way back.
 func (r *RuntimeState) reserveResumeContainerCapacity(ctx context.Context, request *client.ResumeSessionRequest) (containerAdmission, error) {
 	launch, err := blocking(ctx, func() (containerLaunch, error) {
 		loaded, err := controller.ControllerLoad()
@@ -144,16 +152,27 @@ func (r *RuntimeState) reserveResumeContainerCapacity(ctx context.Context, reque
 		if session == nil {
 			return containerLaunch{}, fmt.Errorf("unknown session %s", core.RustDebugString(request.SessionID))
 		}
-		allocation := request.ResourceAllocation
-		if allocation == nil {
-			allocation = session.ResourceAllocation
-		}
-		return containerLaunch{
+		launch := containerLaunch{
 			targetID:         request.TargetTemplateID,
-			allocation:       allocation,
+			allocation:       request.ResourceAllocation,
 			defaultForBundle: &session.BundleID,
 			sessionID:        &request.SessionID,
-		}, nil
+			// The session's own record may already charge a container (a
+			// reopened target, a failed session kept in place); this resume
+			// replaces that charge and must not be refused for sharing the
+			// pool with itself.
+			replaced: map[string]struct{}{request.SessionID: {}},
+		}
+		if launch.allocation == nil {
+			launch.allocation = session.ResourceAllocation
+		}
+		if session.State == core.SessionStateStopped && session.Target != nil {
+			if counted := core.CountedContainerAllocation(session); counted != nil {
+				launch.allocation = counted
+				launch.defaultForBundle = nil
+			}
+		}
+		return launch, nil
 	})
 	if err != nil {
 		return containerAdmission{}, err
@@ -784,7 +803,9 @@ func (r *RuntimeState) startResumeSessionInner(ctx context.Context, request clie
 			}
 			// Suspend may have produced this stopped placement while
 			// Resume waited. The admitted owner finishes its cleanup;
-			// a second lifecycle cannot acquire this session now.
+			// a second lifecycle cannot acquire this session now. A
+			// target that keeps a checkout no recovery copy covers stays,
+			// and Resume restarts it in place.
 			if session != nil && session.State == core.SessionStateStopped && session.Target != nil {
 				syncExclusion, err := state.sessionManager.HoldLiveSync(ctx, sessionID)
 				if err != nil {
@@ -799,7 +820,7 @@ func (r *RuntimeState) startResumeSessionInner(ctx context.Context, request clie
 						return struct{}{}, err
 					}
 					executor := newDaemonStageReportingExecutor(control.executor(), state, sessionID)
-					return struct{}{}, loaded.CleanupStoppedTarget(ctx, sessionID, &executor, syncExclusion)
+					return struct{}{}, loaded.CleanupStoppedTargetForResume(ctx, sessionID, &executor, syncExclusion)
 				}); err != nil {
 					return nil, err
 				}
@@ -875,6 +896,9 @@ func (r *RuntimeState) startResumeSessionInner(ctx context.Context, request clie
 			}
 			options := resumeOptions(request, rebindWorkspaceID, replacement)
 			options.MachineFingerprint = capacity.machineFingerprint
+			// A cancel that wins the race before the reopen of a kept target
+			// commits stops the Resume; after it, the repair finishes.
+			options.CommitGrant = func() bool { return control.GrantCommit() || control.isCommitted() }
 			if _, err := loaded.ResumeSessionWithConfirmedLoss(
 				ctx,
 				sessionID,

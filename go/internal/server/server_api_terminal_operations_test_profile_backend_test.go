@@ -467,6 +467,9 @@ func (b *profileBackend) SetSessionContainerSettings(ctx context.Context, sessio
 func (*profileBackend) AskDecisionQuestion(context.Context, store.AskDecisionQuestionInput) (store.AskDecisionQuestionOutcome, error) {
 	panic("unexpected AskDecisionQuestion")
 }
+func (*profileBackend) DecisionArtifact(context.Context, string, string, string) ([]byte, string, error) {
+	panic("unexpected DecisionArtifact")
+}
 func (*profileBackend) RespondDecision(context.Context, store.RespondDecisionInput) (store.RespondDecisionOutcome, error) {
 	panic("unexpected RespondDecision")
 }

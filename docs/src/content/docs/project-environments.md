@@ -60,14 +60,19 @@ unaffected. Closing the session stops the install.
 
 If mise does not answer within three minutes in a checkout, the worker installs
 nothing there. The session starts anyway, and a notice and a message to the
-agent name the checkout and the two commands to run. If the checkout's own file
+agent name the checkout and the commands to run. If the checkout's own file
 system does not answer, the session does not start, and the error names the file
 that did not respond.
 
+On Windows, local and SSH sessions trust the project's checkouts for the
+session and run `mise install` in the background when tools are missing.
+A recipe's `[hooks] postinstall` command runs under your Windows account
+on each fresh worker start, even when all tools are present. Only container
+sessions run `mise bootstrap packages apply --yes`.
+
 System packages need root, which Podman sessions have; on Docker and Apple
 container the image user needs root or passwordless `sudo`. Sessions on bare
-targets never run this step: system packages would otherwise be installed on
-your own machine.
+POSIX targets skip this step.
 
 The install runs in every new container, so a cold toolchain download is
 repeated per session. Rust and Node on the default image take roughly twenty

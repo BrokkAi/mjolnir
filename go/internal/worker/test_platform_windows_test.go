@@ -13,6 +13,7 @@ import (
 
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/workerstore"
 )
 
 // testProcessExists reports whether pid names a running process.
@@ -94,4 +95,23 @@ func testUnixStreamPair(t *testing.T) (*net.UnixConn, *net.UnixConn) {
 		t.Fatal(server.err)
 	}
 	return server.conn, dialed
+}
+
+// testLinkWorkerImage hard-links this test's own executable at path. Windows
+// deletes a link to a running image only with POSIX semantics, as the
+// worker store does.
+func testLinkWorkerImage(t *testing.T, path string) {
+	t.Helper()
+	executable, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Link(executable, path); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := workerstore.RemoveWindowsWorkerPin("", path); err != nil {
+			t.Errorf("remove worker image link: %v", err)
+		}
+	})
 }

@@ -21,7 +21,6 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/server"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
-	"github.com/BrokkAi/mjolnir/go/internal/transcript"
 	"github.com/BrokkAi/mjolnir/go/internal/worker"
 
 	schema "github.com/BrokkAi/acp-go/schema"
@@ -247,9 +246,13 @@ func TestAReviewerCreateFailureSettlesItsOpenReview(t *testing.T) {
 			t.Fatalf("phase = %q, want rejecting", rejecting.Phase)
 		}
 		state.startPersistedStartupDelivery(rejecting.SessionID)
-		// A pre-upgrade `rejecting` row must still confirm worker exit before
-		// settling the open review.
-		time.Sleep(250 * time.Millisecond)
+		pollDaemonTest(t, 10*time.Second, "the legacy rejection to resume observation", func() bool {
+			step, err := store.LoadStartupDelivery(configure.CommandID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return step != nil && step.Phase == "delivering"
+		})
 		if finished() != nil {
 			t.Fatal("persisted rejecting row must not settle a reviewer before worker exit is confirmed")
 		}
@@ -289,34 +292,7 @@ func TestAReviewerCreateFailureSettlesItsOpenReview(t *testing.T) {
 				"provider refused the selected model"); err == nil {
 				t.Fatal("rejecting the configure command reports a failure")
 			}
-			events, err := relay.EventsAfter(0, core.RelayEventGenesisDigest)
-			if err != nil {
-				t.Fatal(err)
-			}
-			generation, err := store.ReadProjectionGeneration(reviewChild.ID)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if _, err := store.ApplyProjectionPage(reviewChild.ID, generation, func(page *store.ProjectionPage) (struct{}, error) {
-				current := core.MaterializedSessionEmpty(reviewChild.ID)
-				for index := range events {
-					event := &events[index]
-					projected, err := transcript.ProjectRelayEvent(&current, event)
-					if err != nil {
-						return struct{}{}, err
-					}
-					mutation := projected.Mutation
-					if _, err := page.Apply(event.Ordinal, event.PreviousDigest, event.Digest, &mutation); err != nil {
-						return struct{}{}, err
-					}
-					if err := transcript.ApplyCommittedProjectionEvent(&current, event, mutation); err != nil {
-						return struct{}{}, err
-					}
-				}
-				return struct{}{}, nil
-			}); err != nil {
-				t.Fatal(err)
-			}
+			projectStartupRelay(t, reviewChild.ID, relay)
 			state.startPersistedStartupDelivery(configure.SessionID)
 			// While the reviewer worker is disconnected and not confirmed stopped,
 			// startup rejection stays pending instead of settling the open review.

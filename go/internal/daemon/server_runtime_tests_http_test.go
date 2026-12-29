@@ -412,7 +412,7 @@ func TestProjectAndWorkspaceHTTPClientsUseTheDaemonsState(t *testing.T) {
 		t.Fatal(err)
 	}
 	_, err = http.PrepareMoveSession(ctx, selection)
-	requireHTTPStatus(t, err, 409)
+	requireHTTPStatus(t, err, 400)
 	if err := http.CloseWorkspace(ctx, workspace.ID); err != nil {
 		t.Fatal(err)
 	}
@@ -646,4 +646,81 @@ func TestBundleHTTPMutationsImmediatelyUpdateOptions(t *testing.T) {
 		}
 		check(created.BundleID, false)
 	}
+}
+
+func TestMoveSessionPrefixHTTP(t *testing.T) {
+	if !isolatedTestStore(t, serverRuntimeTestsModule) {
+		return
+	}
+	ctx := t.Context()
+	workspace, err := store.CreateWorkspace("Move HTTP")
+	if err != nil {
+		t.Fatal(err)
+	}
+	const id = "0123456789abcdef0123456789abcdef"
+	for _, key := range []string{id, "01234567aaaaaaaaaaaaaaaaaaaaaaaa"} {
+		session := runtimeTestSession(key, workspace.ID, core.SessionStateStopped)
+		if err := store.SaveSession(&session); err != nil {
+			t.Fatal(err)
+		}
+	}
+	state := testRuntimeStateLoadingTheStore(t)
+	api := startTestHTTPAPI(t, state)
+	defer api.Stop(t)
+	// The same daemon answers the terminal (loopback token) and a viewer or
+	// public API caller (API token): both resolve a prefix once, up front.
+	apiToken, err := state.APICredential(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	public, err := client.NewHttpDaemonClient(api.URL, apiToken)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, http := range map[string]*client.HttpDaemonClient{"loopback": api.HTTP, "public": public} {
+		t.Run(name, func(t *testing.T) {
+			// A unique prefix resolves, passes validation and reaches the Move,
+			// which refuses the stopped session (409), not "does not exist".
+			_, err := http.PrepareMoveSession(ctx, core.MoveSelection{SessionID: id[:9], ClearResourceAllocation: true})
+			requireHTTPStatus(t, err, 409)
+			for _, tc := range []struct{ prefix, want string }{
+				{id[:8], "is ambiguous"},
+				{"ffffffff", "does not exist"},
+			} {
+				_, err := http.PrepareMoveSession(ctx, core.MoveSelection{SessionID: tc.prefix, ClearResourceAllocation: true})
+				if err == nil || !strings.Contains(err.Error(), tc.want) {
+					t.Errorf("prepare %s: %v, want %s", tc.prefix, err, tc.want)
+				} else {
+					requireHTTPStatus(t, err, 400)
+				}
+			}
+		})
+	}
+	// Cancelling a Move is a terminal operation; it takes a prefix too.
+	http := api.HTTP
+	if err := http.CancelMove(ctx, id[:9], nil); err == nil || !strings.Contains(err.Error(), "awaiting recovery for session "+id) {
+		t.Errorf("cancel prefix: %v", err)
+	}
+	err = http.CancelMove(ctx, "ffffffff", nil)
+	requireHTTPStatus(t, err, 400)
+	if !strings.Contains(err.Error(), "does not exist") {
+		t.Fatal(err)
+	}
+	// A broken config.toml must not stop the cancel: the prefix still
+	// resolves (case-insensitively) to the full id, or is refused as ambiguous.
+	if err := os.MkdirAll(filepath.Dir(core.ConfigPath()), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(core.ConfigPath(), []byte("not = [toml"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	err = http.CancelMove(ctx, strings.ToUpper(id[:11]), nil)
+	if err == nil || !strings.Contains(err.Error(), "awaiting recovery for session "+id) {
+		t.Errorf("cancel prefix with a broken config: %v", err)
+	}
+	err = http.CancelMove(ctx, id[:8], nil)
+	if err == nil || !strings.Contains(err.Error(), "is ambiguous") {
+		t.Fatalf("cancel ambiguous prefix with a broken config: %v", err)
+	}
+	requireHTTPStatus(t, err, 400)
 }

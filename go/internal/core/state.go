@@ -3524,7 +3524,9 @@ func (r *SessionRecord) HasLiveCheckout(config *Config) bool {
 // the target, the remote host recorded for the checkout's storage and, for a
 // container or instance, the resource, so the person can copy the work out
 // before Destroy removes it, even when the target's configuration has
-// changed since. It names no paths, like every export refusal.
+// changed since. Resume restarts that target in place
+// (controller.Controller.reopenKeptTarget). It names no paths, like every
+// export refusal.
 func (r *SessionRecord) KeptCheckoutRefusal() Refusal {
 	resource := RecoveryResource(r.Target)
 	host := ""
@@ -3533,13 +3535,13 @@ func (r *SessionRecord) KeptCheckoutRefusal() Refusal {
 	}
 	switch {
 	case resource != "" && host != "":
-		return RefusalPreconditionf("Session %s's checkout in %s on host %s, retained by its stopped target %s, may hold the only complete copy of its work, because no verified recovery copy covers it. Mjolnir cannot read, export or resume that checkout. Copy the work out of it on the target before you destroy the session, which can delete it.", r.ID, resource, host, r.TargetTemplateID)
+		return RefusalPreconditionf("Session %s's checkout in %s on host %s, retained by its stopped target %s, may hold the only complete copy of its work, because no verified recovery copy covers it. Mjolnir cannot read or export that checkout while the session is stopped. Resume the session to restart its target in place, or copy the work out of it on the target before you destroy the session, which can delete it.", r.ID, resource, host, r.TargetTemplateID)
 	case resource != "":
-		return RefusalPreconditionf("Session %s's checkout in %s, retained by its stopped target %s, may hold the only complete copy of its work, because no verified recovery copy covers it. Mjolnir cannot read, export or resume that checkout. Copy the work out of it on the target before you destroy the session, which can delete it.", r.ID, resource, r.TargetTemplateID)
+		return RefusalPreconditionf("Session %s's checkout in %s, retained by its stopped target %s, may hold the only complete copy of its work, because no verified recovery copy covers it. Mjolnir cannot read or export that checkout while the session is stopped. Resume the session to restart its target in place, or copy the work out of it on the target before you destroy the session, which can delete it.", r.ID, resource, r.TargetTemplateID)
 	case host != "":
-		return RefusalPreconditionf("Session %s's checkout on host %s, retained by its stopped target %s, may hold the only complete copy of its work, because no verified recovery copy covers it. Mjolnir cannot read, export or resume that checkout. Copy the work out of it on the target before you destroy the session, which can delete it.", r.ID, host, r.TargetTemplateID)
+		return RefusalPreconditionf("Session %s's checkout on host %s, retained by its stopped target %s, may hold the only complete copy of its work, because no verified recovery copy covers it. Mjolnir cannot read or export that checkout while the session is stopped. Resume the session to restart its target in place, or copy the work out of it on the target before you destroy the session, which can delete it.", r.ID, host, r.TargetTemplateID)
 	default:
-		return RefusalPreconditionf("Session %s's checkout, retained by its stopped target %s, may hold the only complete copy of its work, because no verified recovery copy covers it. Mjolnir cannot read, export or resume that checkout. Copy the work out of it on the target before you destroy the session, which can delete it.", r.ID, r.TargetTemplateID)
+		return RefusalPreconditionf("Session %s's checkout, retained by its stopped target %s, may hold the only complete copy of its work, because no verified recovery copy covers it. Mjolnir cannot read or export that checkout while the session is stopped. Resume the session to restart its target in place, or copy the work out of it on the target before you destroy the session, which can delete it.", r.ID, r.TargetTemplateID)
 	}
 }
 
@@ -3565,11 +3567,14 @@ func (r *SessionRecord) RestoresFromRecoveryCopy(environmentOwnerID *string) boo
 }
 
 // HasResumeSource reports whether Resume has something to work from: a
-// recovery copy, or the environment a failed session kept, which Resume
-// repairs in place. A recovery copy counts only when RestoresFromRecoveryCopy
-// allows it.
+// recovery copy, the environment a failed session kept, which Resume
+// repairs in place, or the target a stopped session still owns, which Resume
+// either retires before restoring a recovery copy or restarts in place when
+// it keeps a checkout no recovery copy covers. A recovery copy counts only
+// when RestoresFromRecoveryCopy allows it.
 func (r *SessionRecord) HasResumeSource(environmentOwnerID *string) bool {
-	return (r.HasRecoveryCopy() && r.RestoresFromRecoveryCopy(environmentOwnerID)) || (r.State == SessionStateError && r.Target != nil)
+	keptTarget := r.State == SessionStateStopped && r.Target != nil && environmentOwnerID != nil && *environmentOwnerID == r.ID
+	return (r.HasRecoveryCopy() && r.RestoresFromRecoveryCopy(environmentOwnerID)) || (r.State == SessionStateError && r.Target != nil) || keptTarget
 }
 
 // LatestRecoveryCopyAtMs is the time of the newest recovery copy, the
@@ -4695,19 +4700,24 @@ func (r *SessionRecord) ProjectName(config *Config) string {
 // targets identify the project directory they open directly; workspace
 // targets already identify the provisioned environment on their own.
 func (r *SessionRecord) ProjectTarget(config *Config, targetID string) string {
-	var project *string
-	switch checkout := r.RecordCheckout().Effective().(type) {
+	return TargetLabel(config, targetID, SourceProjectDirectory(r.RecordCheckout()))
+}
+
+// SourceProjectDirectory returns the original directory selected on a bare
+// target, which can be a subdirectory of a managed checkout's source repository.
+func SourceProjectDirectory(checkout Checkout) *string {
+	switch c := checkout.Effective().(type) {
 	case CheckoutManagedWorktree:
-		directory := checkout.Worktree.SourceProjectDirectory
-		project = &directory
+		source := c.Worktree.SourceProjectDirectory
+		return &source
 	case CheckoutAttached:
-		path := checkout.Path
-		project = &path
+		return &c.Path
 	case CheckoutManagedWorkspace:
+		return nil
 	case CheckoutBorrowed:
 		panic("effective checkout resolves borrowing")
 	}
-	return TargetLabel(config, targetID, project)
+	panic(fmt.Sprintf("unclassified checkout %T", checkout))
 }
 
 // ProjectSource is the stable source identity used to group sessions.

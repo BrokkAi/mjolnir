@@ -5,7 +5,6 @@ package worker
 import (
 	"context"
 	"fmt"
-	"math"
 	"strings"
 	"testing"
 	"testing/synctest"
@@ -96,7 +95,7 @@ func TestAShellLineCarriesTheCommandVerbatimAndQuotesTheArguments(t *testing.T) 
 
 // registerStuckTerminal registers a terminal whose supervisor never
 // finishes. Its exit is already published, so teardown signals no process
-// group: the PID is never used.
+// group.
 func registerStuckTerminal(t *testing.T, registry *TerminalRegistry, terminalID string) {
 	exit := async.NewWatchCell[*TerminalExit](&TerminalExit{})
 	pending := make(chan struct{})
@@ -104,7 +103,7 @@ func registerStuckTerminal(t *testing.T, registry *TerminalRegistry, terminalID 
 	registry.mu.Lock()
 	defer registry.mu.Unlock()
 	registry.terminals[terminalID] = &terminalEntry{
-		group:      &terminalProcessGroup{pid: math.MaxInt32, exit: exit},
+		group:      core.NewProcessGroupGuard(0),
 		buffer:     newSharedTerminalBuffer(1024),
 		exit:       exit,
 		supervisor: core.Spawn(func() struct{} { <-pending; return struct{}{} }),

@@ -147,10 +147,6 @@ func (g *SocketGuard) Drop() {
 	}
 }
 
-// Windows descriptors rely on the inherited %USERPROFILE% ACL, as does the
-// daemon loopback token (#1788). Mutual authentication protects stale
-// descriptors.
-
 // LocalListener accepts connections on a local socket: a Unix domain socket,
 // or on Windows a loopback TCP port whose descriptor file holds the secret
 // every connection proves.

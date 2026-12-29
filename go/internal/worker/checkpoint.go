@@ -179,7 +179,7 @@ func RestoreCheckoutFromSpecFile(path string) error {
 		if err := checkpoint.RestoreRepositoriesForPublication(spec.Restore.ArchivePath, spec.Restore.WorkspaceRoot, publications, checkpoint.SystemGit{}); err != nil {
 			return err
 		}
-		if err := core.AtomicWrite(ready, []byte(spec.CheckpointSha256)); err != nil {
+		if err := core.AtomicWriteOrdinaryExisting(ready, []byte(spec.CheckpointSha256)); err != nil {
 			return err
 		}
 	}

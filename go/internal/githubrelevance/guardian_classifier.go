@@ -763,6 +763,7 @@ func (e *guardianClassifierEngine) release() {
 	if e.session != nil {
 		e.session.release()
 		e.session = nil
+		trimGuardianNativeMemory()
 	}
 }
 
@@ -835,6 +836,9 @@ func (e *guardianClassifierEngine) score(request *core.GuardianReviewRequest) (G
 	}
 	e.sessionMu.Lock()
 	defer e.sessionMu.Unlock()
+	// Deferred first, so it runs last: after the outputs and inputs are
+	// released, on every return, and while the session lock serializes it.
+	defer trimGuardianNativeMemory()
 	inputIDs, err := newOrtTensorInt64([]int64{1, length}, ids)
 	if err != nil {
 		return nil, err

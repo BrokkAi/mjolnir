@@ -384,15 +384,7 @@ func TestASessionReadDoesNotFollowALinkPlantedAfterItsPathWasChecked(t *testing.
 				content, err := test.read(t, root)
 				answered <- answer{content, err}
 			}()
-			reached := filepath.Join(hooks, "fetch_path_resolved.reached")
-			for deadline := time.Now().Add(time.Minute); ; time.Sleep(time.Millisecond) {
-				if _, err := os.Stat(reached); err == nil {
-					break
-				}
-				if time.Now().After(deadline) {
-					t.Fatal("the read never reached its hook")
-				}
-			}
+			waitForFetchHook(t, hooks, "fetch_path_resolved")
 			replaceWithLinkTo(t, outside, filepath.Join(root, test.replaced))
 			archiveWriteFile(t, filepath.Join(hooks, "fetch_path_resolved.continue"), nil)
 			if got := <-answered; got.err == nil || !strings.Contains(got.err.Error(), "goes through a symbolic link") {
@@ -522,6 +514,78 @@ func TestAZipDoesNotFollowALinkPlantedWhileItIsWritten(t *testing.T) {
 	for _, entry := range archive.File {
 		if strings.HasSuffix(entry.Name, "/b/file.txt") {
 			t.Fatalf("%s holds %q", entry.Name, readFetchedZipEntry(t, archive, entry.Name))
+		}
+	}
+}
+
+// A session can append to a file between the size check and the copy.
+func TestFetchMaxBytes(t *testing.T) {
+	const limit = 100_000
+	for _, test := range []struct {
+		name       string
+		size       int
+		grow       bool
+		wantCopied int64
+	}{
+		{"oversized", limit + 1, false, 0},
+		{"directory", -1, false, 0},
+		{"growth", limit, true, limit + 1},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			root := t.TempDir()
+			path := root
+			if test.size >= 0 {
+				path = filepath.Join(root, "image")
+				archiveWriteFile(t, path, make([]byte, test.size))
+			}
+			payload := fetchTestFile(t)
+			fetch := func() error {
+				_, err := FetchSessionPath(path, "requested", []string{root}, nil, FetchMode{MaxBytes: limit}, payload)
+				return err
+			}
+			var err error
+			if test.grow {
+				core.EnableTestHooks()
+				hooks := t.TempDir()
+				const hook = "fetch_file_size_checked"
+				t.Setenv("MJ_CHAOS_ISOLATED", "1")
+				t.Setenv("MJ_TEST_HOOK", hook)
+				t.Setenv("MJ_TEST_HOOK_DIR", hooks)
+				done := make(chan error, 1)
+				go func() { done <- fetch() }()
+				waitForFetchHook(t, hooks, hook)
+				if err := os.Truncate(path, 2*limit); err != nil {
+					t.Fatal(err)
+				}
+				archiveWriteFile(t, filepath.Join(hooks, hook+".continue"), nil)
+				err = <-done
+			} else {
+				err = fetch()
+			}
+			var refused SessionExportErrorRefused
+			if !errors.As(err, &refused) || !strings.Contains(err.Error(), "requested") {
+				t.Fatalf("expected refusal naming requested path, got %v", err)
+			}
+			info, err := os.Stat(payload.Name())
+			if err != nil {
+				t.Fatal(err)
+			}
+			if info.Size() != test.wantCopied {
+				t.Fatalf("copied %d bytes, want %d", info.Size(), test.wantCopied)
+			}
+		})
+	}
+}
+
+func waitForFetchHook(t *testing.T, hooks, hook string) {
+	t.Helper()
+	reached := filepath.Join(hooks, hook+".reached")
+	for deadline := time.Now().Add(time.Minute); ; time.Sleep(time.Millisecond) {
+		if _, err := os.Stat(reached); err == nil {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the read never reached its hook")
 		}
 	}
 }

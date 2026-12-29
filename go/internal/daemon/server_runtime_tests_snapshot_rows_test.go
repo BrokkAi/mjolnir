@@ -130,6 +130,35 @@ func TestMetadataOnlyWorkspaceAndStorageChangesRefreshExistingRows(t *testing.T)
 			t.Fatalf("an earlier published snapshot changed: row %s lost its storage problem", row.ID)
 		}
 	}
+
+	withoutHeldPaths := core.TargetStorageView{
+		Host:        core.LocalStorageHost,
+		Filesystems: []core.FilesystemView{},
+	}
+	emptyHeldPaths := withoutHeldPaths
+	emptyHeldPaths.HeldPaths = []string{}
+	if storageProblemInputsDiffer([]core.TargetStorageView{withoutHeldPaths}, []core.TargetStorageView{emptyHeldPaths}) {
+		t.Fatal("an empty held-path list changed storage problem inputs")
+	}
+	runtimeArg.Revision++
+	runtimeArg.Metadata.Storage = core.NewSharedSnapshot([]core.TargetStorageView{emptyHeldPaths})
+	publishFixture(t, &publisher, &controllerArg, &runtimeArg)
+	server.TakeViewerRowVisits()
+
+	withHeldPath := withoutHeldPaths
+	withHeldPath.HeldPaths = []string{core.LocalPathFixture("/worker/one")}
+	runtimeArg.Revision++
+	runtimeArg.Metadata.Storage = core.NewSharedSnapshot([]core.TargetStorageView{withHeldPath})
+	held := publishFixture(t, &publisher, &controllerArg, &runtimeArg)
+	if visits := server.TakeViewerRowVisits(); visits != 1 {
+		t.Fatalf("a held-path-only change visited %d rows, want 1", visits)
+	}
+	if row := held.Sessions.Rows.GetShared("one"); row == nil || row.StorageProblem == nil {
+		t.Fatalf("the session with an unresolved held path was not refreshed: row = %+v", row)
+	}
+	if row := held.Sessions.Rows.GetShared("two"); row == nil || row.StorageProblem != nil {
+		t.Fatalf("the session without a held path was affected: row = %+v", row)
+	}
 }
 
 func TestMoveEligibilityRefreshesWhenCheckoutOwnerChanges(t *testing.T) {

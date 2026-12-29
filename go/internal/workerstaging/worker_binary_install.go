@@ -1641,6 +1641,15 @@ func RemoveReloadCandidate(executor core.CommandExecutor, locator *core.TargetsT
 		return err
 	}
 	path := workerRoot + "/" + layout.ReloadCandidates + "/" + candidateID
+	if windows, ok := targets.WindowsTargetOf(locator); ok {
+		path = windowsText(path)
+		if windows.Local() {
+			return targets.RemoveWindowsTree(path)
+		}
+		args := []string{"windows-cleanup", "--root", windowsText(workerRoot), "--path", path}
+		_, err = targets.ExecuteChecked(executor, windows.WorkerCommand(core.SshTrafficClassControl, workerRoot, args).WithPurpose("remove reload candidate"))
+		return err
+	}
 	_, err = targets.ExecuteChecked(executor, core.LocatorCommand(core.SshTrafficClassControl, locator,
 		[]string{"rm", "-rf", "--", path}).WithPurpose("remove reload candidate"))
 	return err

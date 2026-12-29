@@ -298,14 +298,16 @@ func (r *DurableRelay) fireScheduledWake(job core.ScheduledWake, now time.Time) 
 	}
 	// Coalesce missed ticks into one wake and start the next search at now.
 	var next time.Time
+	// The recurrence is lost only once the retirement is durable. A refused
+	// delivery or a failed commit leaves the job due and this runs again, so
+	// the failure is logged after the commit, not at each attempt.
+	var nextErr error
 	if job.Recurring {
 		schedule, err := utilMCPCronParse(job.Cron)
 		if err == nil {
 			next, err = utilMCPCronNext(schedule, now)
 		}
-		if err != nil {
-			slog.Error("cron has no next occurrence; retiring after this wake", "id", job.ID, "error", err)
-		}
+		nextErr = err
 		if !next.IsZero() && job.ExpiredAt(next.UnixMilli()) {
 			next = time.Time{}
 		}
@@ -319,13 +321,25 @@ func (r *DurableRelay) fireScheduledWake(job core.ScheduledWake, now time.Time) 
 			snapshot.ScheduledWakes[i].NextFireAtMs = next.UnixMilli()
 		}
 	}
+	logRetired := func() {
+		if nextErr != nil {
+			slog.Error("cron has no next occurrence; retiring after this wake", "id", job.ID, "error", nextErr)
+		}
+	}
 	err := r.deliverAgentMailboxEvent(core.UtilMCPServer, key, text, true, advance)
 	if err == nil && !staged {
 		// The mailbox already owns this key. Duplicate acceptance skips the
 		// command batch, so consume the due occurrence without sending again.
 		snapshot := relayStagedSnapshot(&r.snapshot)
 		advance(&snapshot)
-		return false, r.commitSnapshot(snapshot)
+		err = r.commitSnapshot(snapshot)
+		if err == nil {
+			logRetired()
+		}
+		return false, err
+	}
+	if err == nil {
+		logRetired()
 	}
 	return err == nil, err
 }

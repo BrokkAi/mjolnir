@@ -9,6 +9,7 @@
 package core
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -16,6 +17,8 @@ import (
 	"os"
 	"slices"
 	"strings"
+	"unicode"
+	"unicode/utf16"
 	"unicode/utf8"
 )
 
@@ -216,11 +219,14 @@ func LocalCompletions(prefix string, kind CompletionKind) []string {
 // SSHCompletions completes a path through the configured SSH target.
 //
 // The SSH connection timeout and noninteractive mode keep a completion
-// request from blocking a screen when a host is unavailable. The login shell
-// only starts sh, which gets the prefix as arguments.
+// request from blocking a screen when a host is unavailable. On a POSIX host
+// the login shell only starts sh, which gets the prefix as arguments.
 func SSHCompletions(ssh *SshTarget, prefix string, kind CompletionKind, executor CommandExecutor) ([]string, error) {
 	if prefix == "" {
 		return []string{}, nil
+	}
+	if ssh.Os.IsWindows() {
+		return sshWindowsCompletions(ssh, prefix, kind, executor)
 	}
 	directory, fragment := "", prefix
 	if end := strings.LastIndexByte(prefix, '/'); end >= 0 {
@@ -230,20 +236,7 @@ func SSHCompletions(ssh *SshTarget, prefix string, kind CompletionKind, executor
 	if lookup == "" {
 		lookup = "."
 	}
-	remoteCommand := RemoteCommandLine([]string{"sh", "-c", sshCompletionScript, "mj-complete", lookup, FindLiteral.Replace(fragment) + "*"})
-	args := slices.Clone(ssh.SSHArgs)
-	args = append(args,
-		"-o", "BatchMode=yes",
-		"-o", "ConnectTimeout=3",
-		"-o", "ServerAliveInterval=2",
-		"-o", "ServerAliveCountMax=1",
-	)
-	PushConnectionReuseArgs(&args, ssh)
-	args = append(args, ssh.Destination, remoteCommand)
-	command := NewCommandSpec("ssh", args).
-		WithSSHDestination(ssh.Destination).
-		WithUnsharedSSHHost(ssh).
-		WithPurpose("complete remote mount directory")
+	command := sshCompletionCommand(ssh, RemoteCommandLine([]string{"sh", "-c", sshCompletionScript, "mj-complete", lookup, FindLiteral.Replace(fragment) + "*"}))
 	output, err := executor.Execute(&command)
 	if err != nil {
 		return nil, err
@@ -264,6 +257,183 @@ func SSHCompletions(ssh *SshTarget, prefix string, kind CompletionKind, executor
 	return slices.Compact(matches), nil
 }
 
+// sshCompletionCommand runs remoteLine for a completion: fail-fast, and on a
+// shared connection only when one is already up.
+func sshCompletionCommand(ssh *SshTarget, remoteLine string) CommandSpec {
+	args := slices.Clone(ssh.SSHArgs)
+	args = append(args,
+		"-o", "BatchMode=yes",
+		"-o", "ConnectTimeout=3",
+		"-o", "ServerAliveInterval=2",
+		"-o", "ServerAliveCountMax=1",
+	)
+	PushConnectionReuseArgs(&args, ssh)
+	args = append(args, ssh.Destination, remoteLine)
+	return NewCommandSpec("ssh", args).
+		WithSSHDestination(ssh.Destination).
+		WithUnsharedSSHHost(ssh).
+		WithPurpose("complete remote mount directory")
+}
+
+// sshWindowsCompletions completes a path on a Windows host. The text splits at
+// its last `/` or `\`, and a candidate keeps the directory as typed: a
+// directory ends with the separator typed last, or `\` when there is none.
+// Names match without regard to case, as the host resolves them, and a path
+// without a drive is relative to the profile directory, as in
+// windowsLineInHome.
+func sshWindowsCompletions(ssh *SshTarget, prefix string, kind CompletionKind, executor CommandExecutor) ([]string, error) {
+	directory, fragment, separator := "", prefix, `\`
+	if end := strings.LastIndexAny(prefix, `/\`); end >= 0 {
+		directory, fragment, separator = prefix[:end+1], prefix[end+1:], prefix[end:end+1]
+	}
+	line, err := windowsCompletionLine(directory, kind)
+	if err != nil {
+		// cmd.exe cannot take such a path in quotes, and no Windows
+		// directory has one: nothing completes it.
+		slog.Debug("path completion directory cannot be named on a Windows host", "path", directory, "error", err)
+		return []string{}, nil
+	}
+	command := sshCompletionCommand(ssh, line).withWindowsState(WindowsCommand{Kind: WindowsCommandDirect})
+	output, err := executor.Execute(&command)
+	if err != nil {
+		return nil, err
+	}
+	directories, files := parseWindowsCompletionListing(output.Stdout)
+	matches := []string{}
+	for _, name := range directories {
+		if _, ok := cutWindowsPrefix(name, fragment); ok {
+			matches = append(matches, directory+name+separator)
+		}
+	}
+	for _, name := range files {
+		if _, ok := cutWindowsPrefix(name, fragment); ok && kind == CompletionKindAny {
+			matches = append(matches, directory+name)
+		}
+	}
+	slices.Sort(matches)
+	return slices.Compact(matches), nil
+}
+
+// The lines a Windows completion listing prints before its directories and
+// its files. A `:` is in no file name, so neither can be an entry.
+const (
+	windowsCompletionDirectories = "mj:directories"
+	windowsCompletionFiles       = "mj:files"
+)
+
+// windowsCompletionLine is the cmd.exe line that lists directory on a Windows
+// host: after windowsCompletionDirectories each directory, a link or junction
+// to one included, then, for CompletionKindAny, after windowsCompletionFiles
+// each other entry, hidden ones included. `cmd /u` writes the names as UTF-16
+// whatever the host's code page is.
+//
+// The path is the line's only input. It reaches only the outer cmd.exe, as a
+// WindowsDirectCommandLine argument of `cd`, and ends in `.`, which names the
+// directory itself, so it never ends in `\`. The inner cmd.exe is named by its
+// absolute path, never looked up in the directory it lists.
+func windowsCompletionLine(directory string, kind CompletionKind) (string, error) {
+	path, err := WindowsDirectCommandLine([]string{TextForSSH(SshHostOsWindows, directory+".")})
+	// Cleared DIRCMD keeps the switches a user presets for dir, such as /s,
+	// /l or /p, out of the listing.
+	listing := "set DIRCMD=& echo " + windowsCompletionDirectories + "& dir /b /a:d"
+	if kind == CompletionKindAny {
+		listing += " & echo " + windowsCompletionFiles + "& dir /b /a:-d"
+	}
+	return windowsLineInHome(`cd /d `+path+` && "%SystemRoot%\System32\cmd.exe" /d /u /c "`+listing+`"`, err)
+}
+
+// parseWindowsCompletionListing reads what windowsCompletionLine prints. The
+// listing starts at its first line, after anything the outer shell's AutoRun
+// printed; without it, `cd` failed and there is nothing to list. A name with
+// an unpaired surrogate, which no text can spell, is skipped.
+func parseWindowsCompletionListing(stdout []byte) (directories, files []string) {
+	start := bytes.Index(stdout, utf16LE(windowsCompletionDirectories+"\r\n"))
+	if start < 0 {
+		return nil, nil
+	}
+	units, ok := utf16LEUnits(stdout[start:])
+	if !ok {
+		slog.Debug("path completion listing is not UTF-16", "bytes", len(stdout)-start)
+		return nil, nil
+	}
+	var section *[]string
+	// No file name has a line break, and neither unit is half of a
+	// surrogate pair, so the units split into lines as they are.
+	for _, line := range splitUTF16Lines(units) {
+		name := utf16.Decode(line)
+		switch text := string(name); {
+		case text == windowsCompletionDirectories:
+			section = &directories
+		case text == windowsCompletionFiles:
+			section = &files
+		case text != "" && section != nil && slices.Equal(utf16.Encode(name), line):
+			*section = append(*section, text)
+		}
+	}
+	return directories, files
+}
+
+// splitUTF16Lines splits units at each LF, dropping a CR before it.
+func splitUTF16Lines(units []uint16) [][]uint16 {
+	var lines [][]uint16
+	for len(units) > 0 {
+		end := slices.Index(units, '\n')
+		if end < 0 {
+			end = len(units)
+		}
+		line := units[:end]
+		if n := len(line); n > 0 && line[n-1] == '\r' {
+			line = line[:n-1]
+		}
+		lines = append(lines, line)
+		units = units[min(end+1, len(units)):]
+	}
+	return lines
+}
+
+// sameWindowsName is whether a and b are one character in a Windows path,
+// as the host compares them: either separator, and letters without regard
+// to case (rune by rune, like NTFS's upcase table).
+func sameWindowsName(a, b rune) bool {
+	return sameWindowsCharacter(a, b) || unicode.ToUpper(a) == unicode.ToUpper(b)
+}
+
+// sameWindowsCharacter is whether a and b are one character in a Windows
+// path spelled the same way: either separator, but letters in their case.
+func sameWindowsCharacter(a, b rune) bool {
+	return a == b || (a == '/' || a == '\\') && (b == '/' || b == '\\')
+}
+
+// cutWindowsPrefix is strings.CutPrefix with sameWindowsName.
+func cutWindowsPrefix(text, prefix string) (string, bool) {
+	for _, want := range prefix {
+		got, size := utf8.DecodeRuneInString(text)
+		if size == 0 || !sameWindowsName(got, want) {
+			return "", false
+		}
+		text = text[size:]
+	}
+	return text, true
+}
+
+// StripWindowsPrefixIgnoringCase is StripPrefixForSSH on a Windows path with
+// names compared as the host compares them (see sameWindowsName). It shapes
+// completion text only; nothing may decide access with it, because
+// StripPrefixForSSH's exact spelling is what keeps a prefix from widening.
+func StripWindowsPrefixIgnoringCase(target, base string) (string, bool) {
+	rest, ok := cutWindowsPrefix(target, strings.TrimRight(base, `/\`))
+	if !ok {
+		return "", false
+	}
+	if rest == "" {
+		return "", true
+	}
+	if rest[0] != '/' && rest[0] != '\\' {
+		return "", false
+	}
+	return strings.ReplaceAll(rest[1:], `\`, "/"), true
+}
+
 // sshCompletionScript prints the names in directory $1 that match the find
 // pattern $2, each ending with a NUL, with `/` after a directory or a link to
 // one. find reads the names as they are, whatever ls would print (#2697). As in
@@ -276,6 +446,26 @@ const sshCompletionScript = `CDPATH= cd -P -- "$1" 2>/dev/null || exit 0; ` +
 // CommonInsert returns the single match or the extra shared path prefix
 // that a client can insert without choosing between candidates.
 func CommonInsert(prefix string, candidates []string) *string {
+	exact := func(a, b rune) bool { return a == b }
+	return commonInsert(prefix, candidates, exact, exact)
+}
+
+// CommonInsertForSSH is CommonInsert for candidates from an SSH host running
+// os. A Windows host matched them to the typed text as it compares names
+// (sameWindowsName), so that text extends the same way. The candidates must
+// agree with each other in case, though: a directory there may tell `FooBar`
+// from `fooBaz`, and a shared `FooBa` would lead to only one of them.
+func CommonInsertForSSH(os SshHostOs, prefix string, candidates []string) *string {
+	if os.IsWindows() {
+		return commonInsert(prefix, candidates, sameWindowsCharacter, sameWindowsName)
+	}
+	return CommonInsert(prefix, candidates)
+}
+
+// commonInsert is the prefix on which every candidate agrees, if it extends
+// prefix: agree compares candidates with each other, extends compares that
+// prefix with the typed text.
+func commonInsert(prefix string, candidates []string, agree, extends func(a, b rune) bool) *string {
 	if len(candidates) == 0 {
 		return nil
 	}
@@ -287,14 +477,20 @@ func CommonInsert(prefix string, candidates []string) *string {
 	for _, next := range candidates[1:] {
 		other := []rune(next)
 		n := 0
-		for n < len(common) && n < len(other) && common[n] == other[n] {
+		for n < len(common) && n < len(other) && agree(common[n], other[n]) {
 			n++
 		}
 		common = common[:n]
 	}
-	text := string(common)
-	if len(text) > len(prefix) && strings.HasPrefix(text, prefix) {
-		return &text
+	typed := []rune(prefix)
+	if len(common) <= len(typed) {
+		return nil
 	}
-	return nil
+	for index, character := range typed {
+		if !extends(character, common[index]) {
+			return nil
+		}
+	}
+	text := string(common)
+	return &text
 }

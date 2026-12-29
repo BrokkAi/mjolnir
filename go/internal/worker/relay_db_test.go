@@ -716,6 +716,49 @@ func TestRatingRetryChangesOnlyItsOwnRowAfterUpgrade(t *testing.T) {
 	dbEqual(t, dbMust(relayDBLoadSnapshot(db.conn)), s)
 }
 
+func TestFrontierCommitDeletesBothCommandHalvesAcrossRollback(t *testing.T) {
+	db, state := dbOpen(t.TempDir())
+	defer dbClose(db)
+	for _, id := range []string{"expired", "keep"} {
+		state.HandledCommands[id] = core.HandledRelayCommand{}
+		state.Dispatches[id] = core.RelayDispatchRecord{Command: core.RelayCommandClearQueuedPrompts{}, State: core.RelayDispatchStateQueued}
+	}
+	dbCommit(db, &state, nil, nil)
+	reader := db.committedSnapshot()
+	next := state.Clone()
+	delete(next.HandledCommands, "expired")
+	delete(next.Dispatches, "expired")
+	event := journalTestSignedEvent(t, core.RelayEvent{
+		Format: 1, Ordinal: 1, PreviousDigest: state.LatestDigest,
+		Observation: core.RelayObservationWarning{Message: "advance"},
+	})
+	dbNoErr(core.ApplyRelayEvent(&next, &event))
+	tx := dbMust(db.conn.begin(true))
+	diff := dbMust(relayDBPersistSnapshotDiff(tx, reader, &next))
+	dbNoErr(tx.Rollback())
+	if !diff.frontierOnly || len(diff.deletedCommands) != 1 || diff.deletedCommands[0] != "expired" {
+		t.Fatalf("unexpected frontier diff: %+v", diff)
+	}
+	if _, err := db.commitFrontierEvent(&next, &event, nil); err != nil {
+		t.Fatal(err)
+	}
+	check := func() {
+		t.Helper()
+		dbEqual(t, *reader, state)
+		dbEqual(t, *db.committedSnapshot(), next)
+		dbEqual(t, dbMust(relayDBLoadSnapshot(db.conn)), next)
+	}
+	check()
+	retry := next.Clone()
+	retry.HandledCommands["expired"] = state.HandledCommands["expired"]
+	retry.Dispatches["expired"] = state.Dispatches["expired"]
+	db.setFault(relayCommitFaultWrite)
+	if _, err := db.commitBatch(&retry, nil, nil); err == nil || err.kind != relayCommitWriteRolledBack {
+		t.Fatalf("expected write rollback, got %v", err)
+	}
+	check()
+}
+
 func TestIndependentKeyedRowsSurviveDiffAndReload(t *testing.T) {
 	root := t.TempDir()
 	db, state := dbOpen(root)

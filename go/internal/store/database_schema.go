@@ -7015,6 +7015,41 @@ PRAGMA user_version=%[1]d;`, unplacedWorkersIndexRevision)); err != nil {
 		}
 	}
 
+	// Breaking, O(1): a card's evidence may now hold image blocks, which an
+	// older strict reader cannot decode, so it could not read any open card.
+	// The trigger drops a card's image copies when the card closes.
+	if version < decisionArtifactsRevision {
+		tx, err := connection.BeginWith(TransactionImmediate)
+		if err != nil {
+			return err
+		}
+		defer tx.Rollback()
+		if _, err := tx.Exec(fmt.Sprintf(`CREATE TABLE IF NOT EXISTS decision_artifacts (
+             artifact_id TEXT PRIMARY KEY,
+             decision_id TEXT NOT NULL REFERENCES decision_cards(decision_id) ON DELETE CASCADE,
+             source_path TEXT NOT NULL,
+             status TEXT NOT NULL,
+             error TEXT NOT NULL DEFAULT '',
+             mime_type TEXT NOT NULL DEFAULT '',
+             width INTEGER NOT NULL DEFAULT 0,
+             height INTEGER NOT NULL DEFAULT 0,
+             created_at_ms INTEGER NOT NULL,
+             bytes BLOB
+         ) STRICT;
+         CREATE INDEX IF NOT EXISTS idx_decision_artifacts_decision ON decision_artifacts(decision_id);
+         CREATE TRIGGER IF NOT EXISTS decision_artifacts_card_closed AFTER UPDATE OF status ON decision_cards
+             WHEN NEW.status <> 'open'
+             BEGIN DELETE FROM decision_artifacts WHERE decision_id = NEW.decision_id; END;
+         UPDATE schema_compatibility SET minimum_compatible_version = %[1]d WHERE singleton = 1;
+         INSERT INTO schema_migrations(version, applied_at) VALUES (%[1]d, strftime('%%Y-%%m-%%dT%%H:%%M:%%fZ', 'now'));
+         PRAGMA user_version=%[1]d;`, decisionArtifactsRevision)); err != nil {
+			return err
+		}
+		if err := tx.Commit(); err != nil {
+			return err
+		}
+	}
+
 	var recorded sql.NullInt64
 	if err := connection.QueryRow("SELECT max(version) FROM schema_migrations").Scan(&recorded); err != nil {
 		return err

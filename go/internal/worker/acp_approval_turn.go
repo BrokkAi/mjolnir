@@ -181,7 +181,7 @@ func (d *bridgeDriver) approval(ctx context.Context, params []byte, cancelled an
 	}
 	turn, ok := bound.(*approvalTurn)
 	if !ok {
-		slog.Error("an approval request reached its handler without a turn; answered cancelled")
+		slog.Error("an approval request reached its handler without a turn; answered cancelled", "harness", d.spec.Harness)
 		return cancelled, nil
 	}
 	if turn.awaitCancel(ctx) {

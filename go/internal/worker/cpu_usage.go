@@ -10,7 +10,6 @@ import (
 	"fmt"
 	"math"
 	"os"
-	"runtime"
 	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/async"
@@ -18,7 +17,8 @@ import (
 )
 
 // ProcessTreeCpuTime is the CPU time used by root and every process
-// descending from it, including reaped children.
+// descending from it. Reaped children are included on Unix and for Windows
+// worker roots with a named job.
 func ProcessTreeCpuTime(root uint32) (time.Duration, error) {
 	return processTreeCpuTime(root)
 }
@@ -112,18 +112,12 @@ type cpuRead struct {
 // supervises it. It publishes a cpuRead to sender every ten seconds until
 // ctx ends.
 func sampleCpu(ctx context.Context, sender *async.WatchCell[cpuRead], accounting core.CpuAccountingMode) {
-	if runtime.GOOS == "windows" {
-		// Windows workers measure nothing: report no usage and wait.
-		sender.SendReplace(cpuRead{})
-		<-ctx.Done()
-		return
-	}
 	scope := core.CpuSampleScopeProcessTree
 	if !accounting.IsProcessTree() {
 		scope = core.CpuSampleScopeContainer
 	}
 	sampler := CpuSampler{scope: scope}
-	// Discovery and every reading are blocking file reads; a panic in one is
+	// Discovery and readings can block. A panic in either is
 	// reported as the measurement's failure rather than lost.
 	counter, err := core.SpawnBlocking(func() cpuCounterDiscovery {
 		counter, err := discoverCpuCounter(accounting)

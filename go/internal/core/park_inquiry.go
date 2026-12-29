@@ -3,6 +3,7 @@ package core
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"time"
@@ -266,11 +267,19 @@ func (s *RelaySnapshot) ReopenParked() {
 	}
 }
 
-// UsesOtherTool reports whether a session update shows the agent at work: a
-// tool call that is neither the park tool nor Claude Code's search for its
-// definition. known holds the calls already recognized as either, because a
-// later update need not repeat what the call is.
-func (known ParkToolCalls) UsesOtherTool(update *acpschema.SessionUpdate) bool {
+// ParkToolCalls remembers calls that only answer one park question.
+// Later updates to a call need not repeat the name of the tool.
+type ParkToolCalls struct {
+	question string
+	calls    map[string]struct{}
+}
+
+// observe reports the next set of answer calls and whether the update
+// shows the agent using a different tool.
+func (known ParkToolCalls) observe(question string, update *acpschema.SessionUpdate) (ParkToolCalls, bool) {
+	if known.question != question {
+		known = ParkToolCalls{question: question}
+	}
 	var id, title string
 	var rawInput json.RawMessage
 	switch {
@@ -286,24 +295,26 @@ func (known ParkToolCalls) UsesOtherTool(update *acpschema.SessionUpdate) bool {
 		// An update that names no tool continues a call that was judged when
 		// it began, or one from before the question.
 		if title == "" {
-			return false
+			return known, false
 		}
 	default:
-		return false
+		return known, false
 	}
-	if _, recognized := known[id]; recognized {
-		return false
+	if _, recognized := known.calls[id]; recognized {
+		return known, false
 	}
 	if IsParkAnswerCall(title, rawInput) {
-		known[id] = struct{}{}
-		return false
+		// A new answer call must not change another preparation's input.
+		if known.calls == nil {
+			known.calls = make(map[string]struct{})
+		} else {
+			known.calls = maps.Clone(known.calls)
+		}
+		known.calls[id] = struct{}{}
+		return known, false
 	}
-	return true
+	return known, true
 }
-
-// ParkToolCalls are the tool calls of a park question's turn that only answer
-// it.
-type ParkToolCalls map[string]struct{}
 
 // IsParkAnswerCall reports whether a tool call only answers the park question.
 func IsParkAnswerCall(title string, rawInput json.RawMessage) bool {

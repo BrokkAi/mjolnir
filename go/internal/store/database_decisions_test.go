@@ -45,7 +45,7 @@ func TestDecisionReplayAndAdmission(t *testing.T) {
 	if _, err = appendDecisionContextWith(conn, appendInput); err != nil {
 		t.Fatal(err)
 	}
-	card, err := appendDecisionContextWith(conn, appendInput)
+	card, err := appendDecisionCard(conn, appendInput)
 	if err != nil || len(card.ContextQA) != 1 {
 		t.Fatalf("replay: %#v %v", card, err)
 	}
@@ -200,7 +200,7 @@ func TestDecisionSubagentAndAppendSize(t *testing.T) {
 	}
 	evidence := strings.Repeat("x", 128*1024)
 	a := AppendDecisionContextInput{SessionID: "lead", DecisionID: out.Card.DecisionID, RequestID: "a", Append: core.DecisionAppendInput{Evidence: []core.DecisionEvidenceBlock{core.DecisionEvidenceMarkdown{Text: evidence}}}}
-	got, err := appendDecisionContextWith(conn, a)
+	got, err := appendDecisionCard(conn, a)
 	schemaTestMust(t, err)
 	if len(got.Evidence) != 1 || got.Evidence[0].(core.DecisionEvidenceMarkdown).Text != evidence {
 		t.Fatal("lost large evidence append")
@@ -578,7 +578,7 @@ func TestDecisionQAIDsAndCommittedAppendOrder(t *testing.T) {
 		t.Fatal(err)
 	}
 	assertOrder()
-	replay, err := appendDecisionContextWith(conn, first)
+	replay, err := appendDecisionCard(conn, first)
 	if err != nil || len(replay.ContextQA) != 4 || replay.ContextQA[2].ID != "qa-3" {
 		t.Fatalf("replay: %#v %v", replay.ContextQA, err)
 	}
@@ -1345,7 +1345,7 @@ func TestDecisionQuestionRollbackAndResolutionOrder(t *testing.T) {
 	schemaTestExec(t, conn, "UPDATE sessions SET archived=0")
 	_, err = askDecisionQuestionWith(conn, ask)
 	schemaTestMust(t, err)
-	appended, err := appendDecisionContextWith(conn, AppendDecisionContextInput{SessionID: "lead", DecisionID: card.DecisionID, RequestID: "same", Append: core.DecisionAppendInput{ContextQA: []core.DecisionQA{{Question: "Why?", Answer: "Simpler"}}}})
+	appended, err := appendDecisionCard(conn, AppendDecisionContextInput{SessionID: "lead", DecisionID: card.DecisionID, RequestID: "same", Append: core.DecisionAppendInput{ContextQA: []core.DecisionQA{{Question: "Why?", Answer: "Simpler"}}}})
 	if err != nil || len(appended.ContextQA) != 1 || len(appended.UserQuestions) != 1 || appended.UserQuestions[0].Question != "Why?" {
 		t.Fatalf("context: %+v %v", appended, err)
 	}
@@ -1758,4 +1758,10 @@ func TestMigrateDecisionMoveRetentionMatrix(t *testing.T) {
 			}
 		})
 	}
+}
+
+// appendDecisionCard is the card an append returns.
+func appendDecisionCard(conn *Connection, in AppendDecisionContextInput) (core.DecisionCard, error) {
+	out, err := appendDecisionContextWith(conn, in)
+	return out.Card, err
 }

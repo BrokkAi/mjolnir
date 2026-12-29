@@ -65,12 +65,16 @@ func openFileNoFollow(parent *os.File, name string) (*os.File, error) {
 	return os.Open(path)
 }
 
-func createFileNoFollow(parent *os.File, name string) (*os.File, error) {
-	return os.OpenFile(confinedName(parent, name), os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+// Both openers create the temporary file exclusively.
+func createFileNoFollow(parent *os.File, name string, access fileAccess) (*os.File, error) {
+	path := confinedName(parent, name)
+	if access == ordinaryAccess {
+		return createOrdinaryFile(path)
+	}
+	return CreateOwnerOnlyFile(path)
 }
 
-// restrictNewFile is a no-op: Windows files take their access from the
-// directory's ACL, as in Rust.
+// createFileNoFollow establishes the requested access at creation.
 func restrictNewFile(*os.File) error { return nil }
 
 func reopenDir(dir *os.File, _ string) (*os.File, error) { return os.Open(dir.Name()) }

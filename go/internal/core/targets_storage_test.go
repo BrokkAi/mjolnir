@@ -31,6 +31,10 @@ func TestRecognisesAFullDiskInEveryToolSWords(t *testing.T) {
 		"cp: error writing '/home/u/.cache/mjolnir/uploads/x': Disk quota exceeded",
 		"write failed (os error 28)",
 		"write: EDQUOT",
+		`write D:\staging: There is not enough space on the disk.`,
+		`write C:\worker: The disk is full.`,
+		`error: "The disk is full."`,
+		`write failed (There is not enough space on the disk.)`,
 		// GNU tar 1.35 on a full tmpfs (#2623).
 		"tar: ./a dir/we:ird: Wrote only 512 of 10240 bytes\ntar: Exiting with failure status due to previous errors",
 		"cannot unpack: /usr/bin/tar: ./-: Wrote only 512 of 10240 bytes",
@@ -43,6 +47,9 @@ func TestRecognisesAFullDiskInEveryToolSWords(t *testing.T) {
 		"Permission denied (publickey)",
 		"ssh: connect to host precision-3260 port 22: Connection timed out",
 		"No such file or directory",
+		`open C:\enospc\log: Access is denied.`,
+		`open C:\the disk is full.txt: Access is denied.`,
+		"The disk is fully encrypted.",
 		"error 280 while writing",
 		"cat: /work/enospc-repro/log: Permission denied",
 		"open /srv/edquot_tests: No such file or directory",
@@ -510,6 +517,108 @@ func TestABorrowedSessionWritesToItsOwnersAttachedDirectories(t *testing.T) {
 	}
 }
 
+// A Windows SSH worker opens relative paths below its login, and can write
+// a different drive or mounted directory through an absolute path.
+func TestWindowsSSHStorageMatchesTheLongestTargetPath(t *testing.T) {
+	home := `C:\Users\Zoë`
+	view := TargetStorageViewEvaluate("build", &home, []FilesystemSpace{
+		{Mount: `C:\`, Paths: []string{home}, AvailableBytes: 20 << 30},
+		{Mount: `C:\Users\Zoë\Work\`, Paths: []string{home + `\Work`}},
+		{Mount: `D:\`, Paths: []string{`D:\Local Data`}},
+	}, nil, func(*FilesystemSpace) *string { return nil }, nil)
+	for path, want := range map[string]string{
+		`.local/share/hel/workers/1`: `C:\`,
+		`~\Work\project`:             `C:\Users\Zoë\Work\`,
+		`c:/Users/zoë/workbench`:     `C:\`,
+		`d:/local data/mjolnir/node`: `D:\`,
+		`D:\Local Database`:          "",
+	} {
+		var got string
+		if fs := view.FilesystemFor(path); fs != nil {
+			got = fs.Mount
+		}
+		if got != want {
+			t.Errorf("%q landed on %q, want %q", path, got, want)
+		}
+	}
+}
+
+func TestWindowsSSHStorageHeldPathsUseTheSameLongestMatch(t *testing.T) {
+	home := `C:\user`
+	view := TargetStorageViewEvaluate("build", &home, []FilesystemSpace{
+		{Mount: "one", Paths: []string{home}, AvailableBytes: 20 << 30},
+		{Mount: "two", Paths: []string{`C:\user\work\online`}, AvailableBytes: 20 << 30},
+	}, nil, func(*FilesystemSpace) *string { return nil }, nil)
+	view.HeldPaths = []string{"c:/user/work", "c:/user/work/online"}
+	for path, held := range map[string]bool{
+		`~\Work\project`:              true,
+		`c:/user/workbench`:           false,
+		`C:\USER\WORK\ONLINE\project`: false,
+	} {
+		_, problem := view.ProblemFor([]string{path})
+		_, refused := view.RefuseWrite(path, 0, "upload")
+		if problem != held || refused != held {
+			t.Errorf("%q: problem = %v, refusal = %v, want both %v", path, problem, refused, held)
+		}
+	}
+}
+
+func TestWindowsSSHStorageOnlyHostReadingAges(t *testing.T) {
+	target := DeploymentCapacityTarget{
+		Kind:           DeploymentCapacityKindHost,
+		Host:           "win",
+		StableIdentity: &HostCapacityIdentity{StorageConnections: []string{"alice", "bob"}},
+		StorageProbes:  []CommandSpec{{}, {}},
+	}
+	const oldest uint64 = 100
+	views := []TargetStorageView{
+		{Host: "win", Connection: "alice", SampledAtEpochSeconds: new(oldest + 60), Filesystems: []FilesystemView{{FilesystemSpace: FilesystemSpace{Mount: "C:"}}}},
+		{Host: "win", Connection: "bob", SampledAtEpochSeconds: new(oldest), Filesystems: []FilesystemView{{FilesystemSpace: FilesystemSpace{Mount: "D:"}}}},
+	}
+	row := NewHostCapacityRow(&target, &TargetCapacityState{}, views)
+	if row.HasReading || len(row.Filesystems) != 2 || row.SampledAtEpochSeconds == nil || *row.SampledAtEpochSeconds != oldest {
+		t.Fatalf("expected storage only, dated by the oldest reading: %+v", row)
+	}
+	empty := HostCapacityRow{Kind: DeploymentCapacityKindHost}
+	unavailable, _ := empty.CPUAndMemory()
+	if cpu, memory := row.CPUAndMemory(); cpu != unavailable || memory != "" {
+		t.Fatalf("storage supplied CPU %q or memory %q", cpu, memory)
+	}
+	expiry := oldest + CapacitySampleStaleAfterSeconds
+	if reason, stale := row.Staleness(expiry); stale {
+		t.Fatalf("recent sample marked stale: %s", reason)
+	}
+	if _, stale := row.Staleness(expiry + 1); !stale {
+		t.Fatal("an old retained reading still appears current")
+	}
+	var state TargetCapacityState
+	state.Apply(nil, nil, expiry+1, 1)
+	retained := NewHostCapacityRow(&target, &state, views)
+	if _, stale := retained.Staleness(expiry + 1); !stale {
+		t.Fatal("an empty poll refreshed a retained storage reading")
+	}
+	views[1].SampledAtEpochSeconds = new(expiry + 1)
+	refreshed := NewHostCapacityRow(&target, &state, views)
+	if reason, stale := refreshed.Staleness(expiry + 1); stale {
+		t.Fatalf("refreshed storage still stale: %s", reason)
+	}
+	row.ProbeError = new("probe failed")
+	client := row
+	client.StorageViews = nil // Omitted from the client response.
+	for _, reading := range []HostCapacityRow{row, client} {
+		if reason, stale := reading.Staleness(expiry); stale {
+			t.Fatalf("CPU probe failure marked recent storage stale: %s", reason)
+		}
+		if reason, stale := reading.Staleness(expiry + 1); !stale || strings.Contains(reason, *row.ProbeError) {
+			t.Fatalf("expected storage to age independently, got %q", reason)
+		}
+	}
+	row.HasReading = true
+	if reason, stale := row.Staleness(oldest); !stale || !strings.Contains(reason, *row.ProbeError) {
+		t.Fatalf("expected retained capacity to be stale on probe failure, got %q", reason)
+	}
+}
+
 func TestSessionStorageProblemWords(t *testing.T) {
 	failed := "scp: /private/file: No space left on device"
 	paths := SessionStoragePaths{Host: "box", WorkerRoot: "/work/session"}
@@ -544,5 +653,11 @@ func TestSessionStorageProblemWords(t *testing.T) {
 				}
 			}
 		}
+	}
+
+	view := TargetStorageView{Host: paths.Host, HeldPaths: []string{"/work"}}
+	words, ok := paths.ProblemWordsIn([]TargetStorageView{view})
+	if got := words.In(l10n.For("fr")); !ok || got != "disque plein : box n'a plus d'espace disque : une écriture a échoué faute de place" {
+		t.Errorf("held path: got %q, %v", got, ok)
 	}
 }
