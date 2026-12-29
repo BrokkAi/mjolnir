@@ -3851,6 +3851,8 @@
     "Scan failed for %s": "L'analyse a échoué pour %s",
     "Scanning %s": "Analyse de %s",
     "Scanning native sessions…": "Analyse des sessions natives…",
+    "Scheduled (%d)": "Planifiées (%d)",
+    "Scheduled for %s": "Planifiée pour %s",
     "Scroll notification down": "Faire défiler la notification vers le bas",
     "Scroll notification up": "Faire défiler la notification vers le haut",
     "Scroll the form into view to answer it here, or use Go to Session.": "Faites défiler jusqu'au formulaire pour y répondre ici, ou utilisez Aller à la session.",

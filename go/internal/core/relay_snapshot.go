@@ -18,6 +18,7 @@ package core
 
 import (
 	"bytes"
+	"cmp"
 	"crypto/sha256"
 	"encoding/json"
 	"encoding/json/jsontext"
@@ -792,6 +793,64 @@ type ActiveAgentTerminal struct {
 	StartedAtMs int64  `json:"started_at_ms"`
 }
 
+// ScheduledWake is a future mj-util mailbox delivery. Cron is empty for
+// the single replaceable schedule_wakeup timer.
+type ScheduledWake struct {
+	ID           string `json:"id"`
+	Cron         string `json:"cron,omitempty"`
+	Reason       string `json:"reason,omitempty"`
+	Prompt       string `json:"prompt"`
+	Recurring    bool   `json:"recurring,omitempty"`
+	NextFireAtMs int64  `json:"next_fire_at_ms"`
+	ExpiresAtMs  *int64 `json:"expires_at_ms,omitempty"`
+}
+
+// DeliveryKey is the mailbox event key used when this wake fires.
+func (w ScheduledWake) DeliveryKey() string {
+	if w.Cron == "" {
+		return w.ID
+	}
+	return fmt.Sprintf("%s-%d", w.ID, w.NextFireAtMs)
+}
+
+// DeliveryCommandID is the relay command ID used to enqueue this wake at fireAtMs.
+func (w ScheduledWake) DeliveryCommandID(fireAtMs int64) string {
+	w.NextFireAtMs = fireAtMs
+	return "mailbox-" + w.DeliveryKey()
+}
+
+// ExpiredAt reports whether this wake has reached or passed its expiry at ms.
+func (w ScheduledWake) ExpiredAt(ms int64) bool {
+	return w.ExpiresAtMs != nil && ms >= *w.ExpiresAtMs
+}
+
+// ScheduledWakeSummary keeps full prompt bodies out of operational reports.
+type ScheduledWakeSummary struct {
+	ID           string `json:"id"`
+	Description  string `json:"description"`
+	NextFireAtMs int64  `json:"next_fire_at_ms"`
+}
+
+func (s *RelaySnapshot) scheduledWakeSummaries() []ScheduledWakeSummary {
+	var summaries []ScheduledWakeSummary
+	for _, job := range s.ScheduledWakes {
+		description := job.Reason
+		if job.Cron != "" {
+			description = job.Cron + " · " + job.Prompt
+		}
+		summaries = append(summaries, ScheduledWakeSummary{
+			ID: job.ID, Description: shortFirstLine(description, 120), NextFireAtMs: job.NextFireAtMs,
+		})
+	}
+	slices.SortFunc(summaries, func(a, b ScheduledWakeSummary) int {
+		if order := cmp.Compare(a.NextFireAtMs, b.NextFireAtMs); order != 0 {
+			return order
+		}
+		return strings.Compare(a.ID, b.ID)
+	})
+	return summaries
+}
+
 // BackgroundCommand is a command the agent left running with nothing waiting
 // on it.
 //
@@ -1215,6 +1274,8 @@ type RelayOperationalState struct {
 	// first. Live operational state, like ActiveAgentTerminals: it is
 	// derived from what the relay can see now, not from the journal.
 	BackgroundCommands []BackgroundCommand `json:"background_commands,omitempty"`
+	// Schedules are visible intent. Only their accepted mailbox events are work.
+	ScheduledWakes []ScheduledWakeSummary `json:"scheduled_wakes,omitempty"`
 	// Whether this worker's provider task inventory is synchronized. Kimi
 	// and Antigravity workers report it when they support native task
 	// tracking.
@@ -2446,6 +2507,7 @@ type RelaySnapshot struct {
 	QueuedPrompts            []QueuedRelayPrompt       `json:"queued_prompts"`
 	PendingPromptContext     *PendingPromptContext     `json:"pending_prompt_context,omitempty"`
 	PendingUserShellContexts []PendingUserShellContext `json:"pending_user_shell_contexts,omitempty"`
+	ScheduledWakes           []ScheduledWake           `json:"scheduled_wakes,omitempty"`
 	// Events waiting for a hook, prompt, or idle wake to claim them.
 	PendingMailboxEvents []MailboxEvent `json:"pending_mailbox_events,omitempty"`
 	// Events exposed to a hook whose output has not yet been acknowledged.
@@ -2776,6 +2838,7 @@ func (s *RelaySnapshot) OperationalState() RelayOperationalState {
 		PersonInputThrough:            s.PersonInputThrough,
 		WorkLiveness:                  s.WorkLiveness,
 		ParkInquiry:                   s.CurrentParkInquiry(),
+		ScheduledWakes:                s.scheduledWakeSummaries(),
 		UndeliveredMailboxEventKeys:   undelivered,
 		HasPinnedFinishedKeys:         s.HasPinnedFinishedKeys(),
 		AssessmentContext:             s.AssessmentContext,

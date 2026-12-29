@@ -1060,3 +1060,29 @@ func TestLiveSyncFieldsCapturesSteeringHoldWithQueuedPrompt(t *testing.T) {
 		t.Fatalf("resolved prompt not active: %v", resolved.ActivePromptID)
 	}
 }
+
+func TestLiveSyncScheduledWakesRestoreFromSeed(t *testing.T) {
+	relay := holdConfigured(t, t.TempDir())
+	expires := int64(9000)
+	wakes := []core.ScheduledWake{
+		{ID: "daily", Cron: "0 8 * * *", Recurring: true, Prompt: "report", NextFireAtMs: 5000, ExpiresAtMs: &expires},
+		{ID: "progress", Reason: "follow up", Prompt: "check progress", NextFireAtMs: 6000},
+	}
+	next := relay.snapshot
+	next.ScheduledWakes = core.DeepClone(wakes)
+	rtNoErr(relay.commitSnapshot(next))
+	fields := rtMust(relay.liveSyncFields())
+	var decoded core.SyncWorkerFields
+	rtNoErr(json.Unmarshal(rtMust(core.SerdeJSON(fields)), &decoded))
+	seed := core.RestoredRelaySeed{
+		EventFrontier:       decoded.Ordinal,
+		EventFrontierDigest: relay.snapshot.LatestDigest,
+		Mailbox:             &decoded.Mailbox.Mailbox,
+	}
+	root := t.TempDir()
+	rtNoErr(os.WriteFile(core.RestoredRelaySeedPath(root), rtMust(core.SerdeJSON(seed)), 0o600))
+	snapshot := rtMust(restoredRelaySnapshot(root, session))
+	if !reflect.DeepEqual(snapshot.ScheduledWakes, wakes) {
+		t.Fatalf("restored wakes = %+v, want %+v", snapshot.ScheduledWakes, wakes)
+	}
+}

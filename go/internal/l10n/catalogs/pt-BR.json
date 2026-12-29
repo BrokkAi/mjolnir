@@ -3851,6 +3851,8 @@
     "Scan failed for %s": "A verificação falhou para %s",
     "Scanning %s": "Analisando %s",
     "Scanning native sessions…": "Verificando as sessões nativas…",
+    "Scheduled (%d)": "Agendadas (%d)",
+    "Scheduled for %s": "Agendada para %s",
     "Scroll notification down": "Rolar a notificação para baixo",
     "Scroll notification up": "Rolar a notificação para cima",
     "Scroll the form into view to answer it here, or use Go to Session.": "Role até o formulário para respondê-lo aqui, ou use Ir para a sessão.",
