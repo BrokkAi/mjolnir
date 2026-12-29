@@ -1283,6 +1283,35 @@ func TestToolCacheGradleRemovesStaleUserSettings(t *testing.T) {
 	}
 }
 
+func TestToolCacheGradleIgnoresNonDirectoryInit(t *testing.T) {
+	for _, kind := range []string{"file", "link"} {
+		t.Run(kind, func(t *testing.T) {
+			root := core.ShortTempDir(t)
+			env := toolCacheTestEnvironment(root, root)
+			source := filepath.Join(env["HOME"], ".gradle", "init.d")
+			toolCacheMust(t, os.WriteFile(filepath.Join(root, "settings.gradle"), nil, 0o644))
+			toolCacheMust(t, os.MkdirAll(source, 0o755))
+			toolCacheMust(t, os.WriteFile(filepath.Join(source, "user.gradle"), nil, 0o644))
+			toolCacheMust(t, toolCachePrepare(root, env))
+			staged := filepath.Join(env["GRADLE_USER_HOME"], "init.d", "user.gradle")
+			_, err := os.Stat(staged)
+			toolCacheMust(t, err)
+
+			toolCacheMust(t, os.Rename(source, source+"-old"))
+			if kind == "link" {
+				_, err := core.InstallFileLink(filepath.Join(source+"-old", "user.gradle"), source)
+				toolCacheMust(t, err)
+			} else {
+				toolCacheMust(t, os.WriteFile(source, nil, 0o644))
+			}
+			toolCacheMust(t, toolCachePrepare(root, env))
+			if _, err := os.Lstat(staged); !errors.Is(err, fs.ErrNotExist) {
+				t.Fatalf("stale Gradle script %s: %v", staged, err)
+			}
+		})
+	}
+}
+
 func TestToolCacheGradleInitChangesType(t *testing.T) {
 	root := core.ShortTempDir(t)
 	env := toolCacheTestEnvironment(root, root)
@@ -1399,6 +1428,37 @@ func TestToolCacheRemovesStaleBuildLaunchers(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestToolCacheFreezesRelativeToolPaths(t *testing.T) {
+	root := core.ShortTempDir(t)
+	t.Chdir(root)
+	tools := filepath.Join(root, "tools")
+	checkout := filepath.Join(root, "checkout")
+	sub := filepath.Join(checkout, "sub")
+	toolCacheMust(t, os.Mkdir(tools, 0o755))
+	toolCacheMust(t, os.MkdirAll(sub, 0o755))
+	toolCacheMust(t, os.WriteFile(filepath.Join(checkout, "go.mod"), nil, 0o644))
+	toolCacheMust(t, os.WriteFile(filepath.Join(checkout, "MODULE.bazel"), nil, 0o644))
+	env := toolCacheTestEnvironment(root, checkout)
+	env["PATH"] = "tools"
+	installTestBuildTool(t, env, tools, "go", "echo off\n")
+	installTestBuildTool(t, env, tools, "bazel", "printf '<%s>\\n' \"$@\"\n")
+	for _, name := range []string{"go", "bazel"} {
+		real, found, err := findBuildTool(name, env)
+		toolCacheMust(t, err)
+		if !found || !filepath.IsAbs(real) {
+			t.Fatalf("%s resolved to %q, found %v", name, real, found)
+		}
+	}
+	// The Go probe runs at the volume root. The Bazel launcher runs below
+	// the checkout, where the original relative PATH cannot find the tool.
+	toolCacheMust(t, toolCachePrepare(checkout, env))
+	output, err := toolCacheTestRun(sub, env, "bazel", "build")
+	toolCacheMust(t, err)
+	if lines := toolCacheLines(output); len(lines) != 2 || !strings.HasPrefix(lines[0], "<--bazelrc=") || lines[1] != "<build>" {
+		t.Fatalf("Bazel launcher output = %q", output)
 	}
 }
 

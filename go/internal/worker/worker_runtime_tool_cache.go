@@ -679,6 +679,11 @@ func findBuildTool(tool string, environment launcherEnvironment) (string, bool, 
 	}
 	switch strings.ToLower(filepath.Ext(real)) {
 	case ".exe", ".com":
+		// Probes and launchers can run from a different working directory.
+		real, err = core.AbsolutePath(real)
+		if err != nil {
+			return "", false, err
+		}
 		return real, true, nil
 	default:
 		slog.Warn("build tool requires a command interpreter; leaving the tool unwrapped", "tool", real)
@@ -762,11 +767,19 @@ func prepareGradle(cwd string, home string, private string, shared string, envir
 		}
 	}
 	sourceInit := core.Join(source, "init.d")
+	info, err := os.Stat(sourceInit)
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	hasSourceInit := err == nil && info.IsDir()
 	const generated = "zz-mjolnir-build-cache.gradle"
 	// Include old names so a removed or renamed user script stops running
 	// even on Windows, where files are copies rather than symlinks.
 	names := make(map[string]bool)
 	for _, dir := range []string{sourceInit, init} {
+		if dir == sourceInit && !hasSourceInit {
+			continue
+		}
 		entries, err := os.ReadDir(dir)
 		if err != nil && !errors.Is(err, fs.ErrNotExist) {
 			return err
@@ -782,7 +795,13 @@ func prepareGradle(cwd string, home string, private string, shared string, envir
 		}
 	}
 	for name := range names {
-		if err := syncGradleInit(core.Join(sourceInit, name), core.Join(init, name)); err != nil {
+		entry := core.Join(init, name)
+		if !hasSourceInit {
+			// Looking up a child of an ordinary file would fail with ENOTDIR.
+			if err := removeGradleInit(entry); err != nil {
+				return err
+			}
+		} else if err := syncGradleInit(core.Join(sourceInit, name), entry); err != nil {
 			return err
 		}
 	}
@@ -802,11 +821,19 @@ func prepareGradle(cwd string, home string, private string, shared string, envir
 	return nil
 }
 
+func removeGradleInit(path string) error {
+	err := os.Remove(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	return err
+}
+
 func syncGradleInit(source, destination string) error {
 	info, err := os.Stat(source)
 	switch {
 	case errors.Is(err, fs.ErrNotExist):
-		// Remove the stale name below.
+		return removeGradleInit(destination)
 	case err != nil:
 		return err
 	case runtime.GOOS != "windows":
@@ -822,24 +849,20 @@ func syncGradleInit(source, destination string) error {
 			return err
 		}
 		if existing != nil && (existing.IsDir() || core.ModeIsLink(existing.Mode())) {
-			if err := os.Remove(destination); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			if err := removeGradleInit(destination); err != nil {
 				return err
 			}
 		}
 		return core.AtomicWriteExisting(destination, data)
-	default:
-		// Only the worker's private Gradle home contains directory links.
-		if target, err := os.Readlink(destination); err == nil && launcherSamePath(target, source) {
-			return nil
-		}
 	}
-	if err := os.Remove(destination); err != nil && !errors.Is(err, fs.ErrNotExist) {
+	// Only the worker's private Gradle home contains directory links.
+	if target, err := os.Readlink(destination); err == nil && launcherSamePath(target, source) {
+		return nil
+	}
+	if err := removeGradleInit(destination); err != nil {
 		return err
 	}
-	if info != nil {
-		return core.InstallDirectoryLink(source, destination)
-	}
-	return nil
+	return core.InstallDirectoryLink(source, destination)
 }
 
 func toolCacheReadOptional(path string) (string, error) {
