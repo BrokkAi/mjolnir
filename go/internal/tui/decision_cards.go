@@ -300,6 +300,10 @@ func (d *DashboardState) handleDecisionKey(key tea.KeyPressMsg, card *core.Decis
 					d.mode = ModeWeb{&dialog}
 					return DashboardActionLoadWebAccess{}
 				}
+				// z on a failed preview fetches it again instead of zooming.
+				if state.images.clearFailed(card.DecisionID) {
+					return DashboardActionNone{}
+				}
 				if state.images.zoom == card.DecisionID {
 					state.images.zoom = ""
 				} else {

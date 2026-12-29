@@ -1656,4 +1656,55 @@ func TestDecisionImageRequestLifetime(t *testing.T) {
 	if len(d.TakeDecisionImageRequests()) != 0 {
 		t.Fatal("a closed card's queued request survived")
 	}
+
+	// A failed preview is fetched once more when its card becomes active
+	// again, never while it stays active.
+	retry := decisionFixtureCard("dec_4", "d4")
+	retry.Evidence, retry.Artifacts = card.Evidence, card.Artifacts
+	setDecisionCardsForTest(d, []core.DecisionCard{card, other, retry})
+	frame := func(active bool) []DecisionImageRequest {
+		images.prepare(&retry, active)
+		return d.TakeDecisionImageRequests()
+	}
+	failed := frame(true)
+	if len(failed) != 1 {
+		t.Fatalf("got %d requests", len(failed))
+	}
+	d.ApplyDecisionImage(failed[0], nil, fmt.Errorf("daemon restarting"))
+	for i, step := range []struct {
+		active bool
+		want   int
+	}{{true, 0}, {true, 0}, {false, 0}, {true, 1}, {true, 0}} {
+		if got := len(frame(step.active)); got != step.want {
+			t.Fatalf("frame %d: got %d requests, want %d", i, got, step.want)
+		}
+	}
+
+	// z on a failed preview fetches it again instead of zooming. Once the
+	// image has loaded, z zooms.
+	setDecisionCardsForTest(d, []core.DecisionCard{card})
+	render()
+	d.TakeDecisionImageRequests()
+	shown := images.entries[decisionImageKey{"dec_1", "a"}]
+	d.ApplyDecisionImage(shown.request, nil, fmt.Errorf("connection lost"))
+	render()
+	if len(d.TakeDecisionImageRequests()) != 0 {
+		t.Fatal("retried while the card stayed active")
+	}
+	// The keys act from the card's action buttons.
+	d.focus, d.notifications.decisions.button = FocusPriorityButton, SurfaceControlDecision{DecisionID: card.DecisionID}
+	d.HandleKey(key('z'))
+	if images.zoom != "" {
+		t.Fatal("z zoomed a failed preview")
+	}
+	render()
+	again := d.TakeDecisionImageRequests()
+	if len(again) != 1 || again[0].DecisionID != "dec_1" {
+		t.Fatalf("want one new request for the failed preview, got %+v", again)
+	}
+	d.ApplyDecisionImage(again[0], image.NewRGBA(image.Rect(0, 0, 2, 2)), nil)
+	d.HandleKey(key('z'))
+	if images.zoom != "dec_1" {
+		t.Fatal("z did not zoom a loaded preview")
+	}
 }

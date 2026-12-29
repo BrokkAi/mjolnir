@@ -147,11 +147,36 @@ function imagePlace(card: DecisionCard, artifactId: string): { image: DecisionIm
   return undefined;
 }
 
+/**
+ * The load state of one image source. It belongs to that source, so moving
+ * to another image never shows the last one's failure. Retry mounts a new
+ * element; the artifact route answers `no-store`, so the browser asks again.
+ */
+function useImageLoad(src: string) {
+  const [state, setState] = useState({ src, attempt: 0, failed: false });
+  const current = state.src === src ? state : { src, attempt: 0, failed: false };
+  return {
+    failed: current.failed,
+    attempt: current.attempt,
+    onError: () => setState({ ...current, failed: true }),
+    retry: () => setState({ ...current, attempt: current.attempt + 1, failed: false }),
+  };
+}
+
+function ImageLoadFailed({ onRetry }: { onRetry: () => void }) {
+  return <div className="flex flex-wrap items-center gap-2">
+    <p className="text-sm text-danger">{t('Image could not be loaded')}</p>
+    <button type="button" className={CARD_BUTTON_CLASS} onClick={onRetry}>{t('Retry')}</button>
+  </div>;
+}
+
 function ImageLightbox({ card, view, image, other, onView, onClose }: {
   card: DecisionCard; view: ImageView; image: DecisionImageRef; other?: DecisionImageRef; onView: (view: ImageView) => void; onClose: () => void;
 }) {
   const name = imageName(image);
   const sibling = other && readyArtifact(card, other.artifact_id);
+  const src = artifactSrc(card, view.artifactId);
+  const load = useImageLoad(src);
   const dialog = useRef<HTMLDialogElement>(null);
   useLayoutEffect(() => {
     const el = dialog.current;
@@ -173,7 +198,8 @@ function ImageLightbox({ card, view, image, other, onView, onClose }: {
         <button type="button" className={CARD_BUTTON_CLASS} onClick={onClose}>{t('Close')}</button>
       </div>
       <div className="min-h-0 grow overflow-auto overscroll-contain">
-        <img className={view.natural ? 'mx-auto max-w-none' : 'h-full w-full object-contain'} src={artifactSrc(card, view.artifactId)} alt={name} />
+        {load.failed ? <div className="p-2"><ImageLoadFailed onRetry={load.retry} /></div>
+          : <img key={load.attempt} className={view.natural ? 'mx-auto max-w-none' : 'h-full w-full object-contain'} src={src} alt={name} onError={load.onError} />}
       </div>
     </div>
   </dialog>;
@@ -183,13 +209,15 @@ function EvidenceImage({ image, card, onOpen }: { image: DecisionImageRef; card:
   const name = imageName(image);
   const artifact = card.artifacts?.find(a => a.artifact_id === image.artifact_id);
   const ready = artifact?.status === 'ready';
+  const load = useImageLoad(ready ? artifactSrc(card, artifact.artifact_id) : '');
   return <div className="min-w-0 break-words">
-    {ready && <button type="button" className="block w-full cursor-zoom-in" onClick={() => onOpen({ artifactId: artifact.artifact_id, natural: false })}>
-      <img className="mx-auto h-auto max-w-full" src={artifactSrc(card, artifact.artifact_id)} alt={name} width={artifact.width} height={artifact.height} />
+    {ready && !load.failed && <button type="button" className="block w-full cursor-zoom-in" onClick={() => onOpen({ artifactId: artifact.artifact_id, natural: false })}>
+      <img key={load.attempt} className="mx-auto h-auto max-w-full" src={artifactSrc(card, artifact.artifact_id)} alt={name} width={artifact.width} height={artifact.height} onError={load.onError} />
     </button>}
     <p>{name}</p>
     {artifact?.status === 'pending' && <p className="text-sm text-muted">{t('Copying image…')}</p>}
-    {artifact?.status === 'ready' && <p className="text-sm text-muted">{t('Image ready')}</p>}
+    {ready && !load.failed && <p className="text-sm text-muted">{t('Image ready')}</p>}
+    {ready && load.failed && <ImageLoadFailed onRetry={load.retry} />}
     {artifact?.status === 'failed' && <p className="text-sm text-danger">
       {artifact.error ? tf('Image could not be copied: %s', artifact.error) : t('Image could not be copied')}
     </p>}

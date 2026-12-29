@@ -26,6 +26,9 @@ type decisionImage struct {
 	cancel  context.CancelFunc
 	pixels  image.Image
 	err     error
+	// shown is the last frame that drew the card as active. Only the UI loop
+	// updates it, and drawing never reads it.
+	shown uint64
 }
 
 // The UI owns all entries. A worker receives just a request and returns
@@ -34,6 +37,9 @@ type decisionImages struct {
 	entries map[decisionImageKey]*decisionImage
 	queued  []DecisionImageRequest
 	zoom    string
+	// frame counts drawn frames, so a failed preview is retried once when
+	// its card becomes active again, never while it stays active.
+	frame uint64
 }
 
 // An artifact ID is unique only within its card.
@@ -76,13 +82,21 @@ func (s *decisionImages) prepare(card *core.DecisionCard, active bool) []*decisi
 		}
 		key := decisionImageKey{card.DecisionID, a.ArtifactID}
 		entry := s.entries[key]
+		if entry != nil && active {
+			if entry.err != nil && entry.shown+1 < s.frame {
+				delete(s.entries, key)
+				entry = nil
+			} else {
+				entry.shown = s.frame
+			}
+		}
 		if entry == nil && active {
 			if s.entries == nil {
 				s.entries = make(map[decisionImageKey]*decisionImage)
 			}
 			ctx, cancel := context.WithCancel(context.Background())
 			req := DecisionImageRequest{card.SessionID, card.DecisionID, a.ArtifactID, ctx}
-			entry = &decisionImage{request: req, cancel: cancel}
+			entry = &decisionImage{request: req, cancel: cancel, shown: s.frame}
 			s.entries[key] = entry
 			s.queued = append(s.queued, req)
 		}
@@ -93,8 +107,23 @@ func (s *decisionImages) prepare(card *core.DecisionCard, active bool) []*decisi
 	return previews
 }
 
+// clearFailed drops the card's failed previews, so the next frame fetches
+// them again. It reports whether there were any.
+func (s *decisionImages) clearFailed(decisionID string) bool {
+	cleared := false
+	for key, entry := range s.entries {
+		if key.decisionID == decisionID && entry.err != nil {
+			delete(s.entries, key)
+			cleared = true
+		}
+	}
+	return cleared
+}
+
+// TakeDecisionImageRequests runs once after every drawn frame.
 func (d *DashboardState) TakeDecisionImageRequests() []DecisionImageRequest {
 	s := &d.notifications.decisions.images
+	s.frame++
 	requests := s.queued
 	s.queued = nil
 	return requests
@@ -121,7 +150,7 @@ func (d *DashboardState) ApplyDecisionImage(req DecisionImageRequest, pixels ima
 	entries := d.notifications.decisions.images.entries
 	if entry := entries[req.key()]; entry != nil && entry.request.Context == req.Context {
 		entry.cancel()
-		entries[req.key()] = &decisionImage{req, entry.cancel, pixels, err}
+		entries[req.key()] = &decisionImage{request: req, cancel: entry.cancel, pixels: pixels, err: err, shown: entry.shown}
 	}
 }
 

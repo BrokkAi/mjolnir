@@ -1,4 +1,4 @@
-import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import type { DecisionCard } from '../../../api/types';
 import { useSessionStore } from '../../../stores/useSessionStore';
@@ -311,6 +311,51 @@ it('shows image titles, captions and the copy status for each referenced artifac
     expect(screen.queryByRole('dialog')).toBeNull();
   } finally {
     view.unmount();
+    Reflect.deleteProperty(HTMLDialogElement.prototype, 'showModal');
+    Reflect.deleteProperty(HTMLDialogElement.prototype, 'close');
+  }
+});
+
+it('reports a failed image load and loads the image again on Retry', () => {
+  const pair: DecisionCard = {
+    ...card,
+    evidence: [{ type: 'image_pair',
+      left: { label: 'Old chart', path: 'a.png', artifact_id: 'a' },
+      right: { label: 'New chart', path: 'b.png', artifact_id: 'b' } }],
+    artifacts: [{ artifact_id: 'a', status: 'ready' }, { artifact_id: 'b', status: 'ready' }],
+  };
+  Object.defineProperties(HTMLDialogElement.prototype, {
+    showModal: { configurable: true, value(this: HTMLDialogElement) { this.open = true; } },
+    close: { configurable: true, value(this: HTMLDialogElement) { this.open = false; } },
+  });
+  try {
+    useUiStore.getState().navigate({ name: 'priority' }, { replace: true });
+    render(<DecisionCardItem card={pair} row={row} now={10} />);
+    fireEvent.error(screen.getByAltText('Old chart'));
+    expect(screen.queryByAltText('Old chart')).toBeNull();
+    expect(screen.getByText('Old chart').nextElementSibling).toHaveTextContent('Image could not be loaded');
+    expect(screen.getByText('New chart').nextElementSibling).toHaveTextContent('Image ready');
+    expect(screen.getAllByText('Image ready')).toHaveLength(1);
+    fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+    expect(screen.getByAltText('Old chart')).toBeInTheDocument();
+    expect(screen.getAllByText('Image ready')).toHaveLength(2);
+
+    // In the lightbox the failure belongs to the image shown: Retry loads it
+    // again, and the other image of the pair starts without it.
+    fireEvent.click(screen.getByAltText('Old chart'));
+    const dialog = screen.getByRole('dialog');
+    fireEvent.error(within(dialog).getByAltText('Old chart'));
+    expect(within(dialog).queryByAltText('Old chart')).toBeNull();
+    expect(within(dialog).getByText('Image could not be loaded')).toBeInTheDocument();
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Retry' }));
+    expect(within(dialog).getByAltText('Old chart')).toBeInTheDocument();
+    fireEvent.error(within(dialog).getByAltText('Old chart'));
+    fireEvent.click(within(dialog).getByRole('button', { name: 'New chart' }));
+    expect(within(dialog).getByAltText('New chart')).toBeInTheDocument();
+    expect(within(dialog).queryByText('Image could not be loaded')).toBeNull();
+    expect(screen.getAllByText('Image ready')).toHaveLength(2);
+  } finally {
+    cleanup();
     Reflect.deleteProperty(HTMLDialogElement.prototype, 'showModal');
     Reflect.deleteProperty(HTMLDialogElement.prototype, 'close');
   }

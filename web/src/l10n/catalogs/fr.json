@@ -921,6 +921,7 @@
     "Ignored files such as build output, .env, and node_modules are not copied.": "Les fichiers ignorés, comme les sorties de compilation, .env et node_modules, ne sont pas copiés.",
     "Image could not be copied": "Impossible de copier l’image",
     "Image could not be copied: %s": "Impossible de copier l’image : %s",
+    "Image could not be loaded": "Impossible de charger l'image",
     "Image ready": "Image prête",
     "Important": "Important",
     "Important update": "Mise à jour importante",

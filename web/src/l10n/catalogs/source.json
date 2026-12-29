@@ -3609,6 +3609,11 @@
         "web/src/features/notifications/DecisionCardItem.tsx"
       ]
     },
+    "Image could not be loaded": {
+      "in": [
+        "web/src/features/notifications/DecisionCardItem.tsx"
+      ]
+    },
     "Image ready": {
       "in": [
         "web/src/features/notifications/DecisionCardItem.tsx"
@@ -5873,6 +5878,7 @@
         "web/src/features/lifecycle/SuspendDialog.tsx",
         "web/src/features/move/MoveView.tsx",
         "web/src/features/new-session/NewSessionView.tsx",
+        "web/src/features/notifications/DecisionCardItem.tsx",
         "web/src/features/notifications/InlineElicitationCard.tsx",
         "web/src/features/notifications/NotificationItem.tsx",
         "web/src/features/profile-picker/ProfilePicker.tsx",
