@@ -12,7 +12,14 @@ import (
 	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/workerlaunch"
 )
+
+func (s *stagingSweep) useListing(executor core.CommandExecutor) {
+	s.check = func(_ core.CommandExecutor, paths []string) ([]string, []string, error) {
+		return workerlaunch.CheckStagingChildren(executor, paths)
+	}
+}
 
 type blockedStagingListing struct {
 	statusExecutor
@@ -42,14 +49,12 @@ func testBlockedStagingShutdown(t *testing.T, blockRemoval bool) {
 		t.Fatal(err)
 	}
 	defer live.Drop()
-	// A late result would replace the previous warning with this error.
+	// The inspection error must be visible even while the next step blocks.
 	unknown := filepath.Join(filepath.Dir(dead), "unknown")
 	if err := os.Mkdir(unknown, 0o700); err != nil {
 		t.Fatal(err)
 	}
 	state := RuntimeState{revisions: newRuntimeRevisions(0)}
-	state.publishStagingWarning("previous", nil)
-	before := state.stagingWarning.Load()
 	logs := captureLifecycleLogs(t)
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
@@ -64,12 +69,15 @@ func testBlockedStagingShutdown(t *testing.T, blockRemoval bool) {
 			return false
 		}
 	}
+	sweep := newStagingSweep()
+	sweep.useListing(executor)
+	sweep.remove = remove
 	var work sync.WaitGroup
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
 		core.TrackBlockingWork(ctx, &work, func(ctx context.Context) struct{} {
-			state.removeLeftoverStaging(ctx, executor, remove)
+			state.removeLeftoverStaging(ctx, sweep)
 			return struct{}{}
 		})
 	}()
@@ -87,6 +95,11 @@ func testBlockedStagingShutdown(t *testing.T, blockRemoval bool) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("sweep never reached the blocked operation")
 	}
+	before := state.stagingWarning.Load()
+	if before == nil || !strings.Contains(before.English(), "Could not check") {
+		t.Error("inspection error hidden by blocked I/O")
+	}
+	priorLogs := logs.String()
 	cancel()
 	select {
 	case <-done:
@@ -94,7 +107,7 @@ func testBlockedStagingShutdown(t *testing.T, blockRemoval bool) {
 		t.Error("shutdown waited for blocked staging I/O")
 	}
 	finish()
-	if state.stagingWarning.Load() != before || strings.Contains(logs.String(), "private staging") {
+	if state.stagingWarning.Load() != before || logs.String() != priorLogs {
 		t.Fatalf("canceled inspection changed the warning or logged: %s", logs)
 	}
 	if _, err := os.Stat(dead); err != nil {
@@ -103,9 +116,10 @@ func testBlockedStagingShutdown(t *testing.T, blockRemoval bool) {
 	if err := os.Remove(unknown); err != nil {
 		t.Fatal(err)
 	}
-	var successor stagingSweep
-	if path, err := successor.scan(t.Context(), nil, core.RemoveAllLeftover); err != nil || path != "" {
-		t.Fatalf("successor warning: %q, %v", path, err)
+	successor := newStagingSweep()
+	successor.scan(t.Context(), &state)
+	if warning := state.stagingWarning.Load(); warning != nil {
+		t.Fatalf("successor warning: %q", warning.English())
 	}
 	if _, err := os.Stat(dead); !os.IsNotExist(err) {
 		t.Fatalf("successor left dead staging: %v", err)
@@ -117,16 +131,18 @@ func testBlockedStagingShutdown(t *testing.T, blockRemoval bool) {
 
 func TestStagingIncompleteScanRetainsFailedRemovals(t *testing.T) {
 	dead := deadStagingEntry(t)
-	var sweep stagingSweep
+	sweep := newStagingSweep()
+	state := RuntimeState{revisions: newRuntimeRevisions(0)}
 	attempts := 0
-	fail := func(string, core.Leftover) bool {
+	sweep.remove = func(string, core.Leftover) bool {
 		attempts++
 		return false
 	}
 	for _, status := range []int{0, 17, 0} {
-		path, err := sweep.scan(t.Context(), statusExecutor{status: status}, fail)
-		if status == 0 && (err != nil || path != dead) || status != 0 && err == nil {
-			t.Fatalf("ps status %d: warning %q, %v", status, path, err)
+		sweep.useListing(statusExecutor{status: status})
+		sweep.scan(t.Context(), &state)
+		if (sweep.lastErr == "") != (status == 0) || state.stagingWarning.Load() == nil {
+			t.Fatalf("ps status %d: unexpected inspection result %q", status, sweep.lastErr)
 		}
 	}
 	if attempts != 1 {
@@ -143,31 +159,35 @@ func TestStagingIncompleteScanRetainsFailedRemovals(t *testing.T) {
 	if err := os.Mkdir(other, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if path, err := sweep.scan(t.Context(), statusExecutor{}, fail); err == nil || path != other {
-		t.Fatalf("partial inspection: warning %q, %v", path, err)
+	sweep.scan(t.Context(), &state)
+	if sweep.lastErr == "" || !sweep.unremoved[other] {
+		t.Fatal("partial inspection missed new removal failure")
 	}
 	if err := os.Rename(unknown, dead); err != nil {
 		t.Fatal(err)
 	}
-	if path, err := sweep.scan(t.Context(), statusExecutor{}, fail); err != nil || path != dead || attempts != 2 {
-		t.Fatalf("complete inspection: warning %q, %v, %d attempts", path, err, attempts)
+	sweep.scan(t.Context(), &state)
+	if sweep.lastErr != "" || !sweep.unremoved[dead] || attempts != 2 {
+		t.Fatalf("complete inspection: %q, %d attempts", sweep.lastErr, attempts)
 	}
 }
 
 func TestStagingLogsProcessFailureOnceUntilRecovery(t *testing.T) {
 	path := deadStagingEntry(t)
-	var sweep stagingSweep
+	sweep := newStagingSweep()
 	state := RuntimeState{revisions: newRuntimeRevisions(0)}
 	logs := captureLifecycleLogs(t)
 	for cycle := 1; cycle <= 2; cycle++ {
+		sweep.useListing(statusExecutor{status: 17})
 		for range 2 {
-			state.publishStagingWarning(sweep.scan(t.Context(), statusExecutor{status: 17}, core.RemoveAllLeftover))
+			sweep.scan(t.Context(), &state)
 		}
 		if state.stagingWarning.Load() == nil || strings.Count(logs.String(), "level=WARN") != cycle || !strings.Contains(logs.String(), "status 17") {
 			t.Fatalf("expected a standing warning and one ps failure per outage, got %s", logs)
 		}
 		// A successful listing sees a child still using the same directory.
-		state.publishStagingWarning(sweep.scan(t.Context(), statusExecutor{stdout: []byte(path)}, core.RemoveAllLeftover))
+		sweep.useListing(statusExecutor{stdout: []byte(path)})
+		sweep.scan(t.Context(), &state)
 		if state.stagingWarning.Load() != nil {
 			t.Fatal("warning survived a successful listing")
 		}

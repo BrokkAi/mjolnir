@@ -1,15 +1,104 @@
 package daemon
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
+	"testing/synctest"
+	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
+
+func TestStagingProbeDeadlineStartsAfterInventory(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		sweep := newStagingSweep()
+		sweep.inspect = func() (core.SecretStagingInventory, error) {
+			time.Sleep(30 * time.Second)
+			return core.SecretStagingInventory{Dead: []string{"dead"}}, nil
+		}
+		checked := false
+		sweep.check = func(probe core.CommandExecutor, paths []string) ([]string, []string, error) {
+			checked = true
+			time.Sleep(14 * time.Second)
+			if probe.CancellationRequested() {
+				t.Error("inventory consumed the process listing deadline")
+			}
+			time.Sleep(time.Second)
+			if !probe.CancellationRequested() {
+				t.Error("process listing outlived its 15-second deadline")
+			}
+			return nil, paths, nil
+		}
+		sweep.scan(t.Context(), &RuntimeState{revisions: newRuntimeRevisions(0)})
+		if !checked {
+			t.Fatal("process listing did not run")
+		}
+	})
+}
+
+func TestStagingWarningPrecedesBlockedRemoval(t *testing.T) {
+	for _, source := range []string{"live owner", "earlier removal"} {
+		t.Run(source, func(t *testing.T) {
+			first := deadStagingEntry(t)
+			blocked := first + "5"
+			if err := os.Mkdir(blocked, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			want := first
+			if source == "live owner" {
+				stage, err := core.CreateSecretStaging()
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer stage.Drop()
+				want = filepath.Dir(stage.Path)
+				if err := os.Remove(stage.Path); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(stage.Path, nil, 0o600); err != nil {
+					t.Fatal(err)
+				}
+				if stage.Release() == nil {
+					t.Fatal("expected cleanup to fail")
+				}
+				blocked = first
+			}
+			state := RuntimeState{revisions: newRuntimeRevisions(0)}
+			started, release := make(chan struct{}), make(chan struct{})
+			remove := func(path string, _ core.Leftover) bool {
+				if path == blocked {
+					close(started)
+					<-release
+				}
+				return false
+			}
+			ctx, cancel := context.WithCancel(t.Context())
+			var work sync.WaitGroup
+			sweep := newStagingSweep()
+			sweep.remove = remove
+			work.Go(func() { state.removeLeftoverStaging(ctx, sweep) })
+			t.Cleanup(func() {
+				cancel()
+				close(release)
+				work.Wait()
+			})
+			select {
+			case <-started:
+			case <-time.After(5 * time.Second):
+				t.Fatal("removal never started")
+			}
+			if warning := state.stagingWarning.Load(); warning == nil || !strings.Contains(warning.English(), want) {
+				t.Fatalf("expected warning for %s before removing %s", want, blocked)
+			}
+		})
+	}
+}
 
 func deadStagingEntry(t *testing.T) string {
 	t.Helper()
@@ -24,10 +113,11 @@ func deadStagingEntry(t *testing.T) string {
 func TestStagingLogsInspectionChangesBehindTheSameWarning(t *testing.T) {
 	path := deadStagingEntry(t)
 	// An earlier removal failed. The same path stays on the dashboard.
-	sweep := stagingSweep{unremoved: map[string]bool{path: true}}
+	sweep := newStagingSweep()
+	sweep.unremoved[path] = true
 	state := RuntimeState{revisions: newRuntimeRevisions(0)}
 	logs := captureLifecycleLogs(t)
-	state.publishStagingWarning(sweep.scan(t.Context(), statusExecutor{}, core.RemoveAllLeftover))
+	sweep.scan(t.Context(), &state)
 	warning := state.stagingWarning.Load()
 	if warning == nil || !strings.Contains(warning.English(), path) {
 		t.Fatalf("expected a warning for %s", path)
@@ -36,7 +126,7 @@ func TestStagingLogsInspectionChangesBehindTheSameWarning(t *testing.T) {
 		if err := os.Mkdir(filepath.Join(filepath.Dir(path), name), 0o700); err != nil {
 			t.Fatal(err)
 		}
-		state.publishStagingWarning(sweep.scan(t.Context(), statusExecutor{}, core.RemoveAllLeftover))
+		sweep.scan(t.Context(), &state)
 		if state.stagingWarning.Load() != warning || !strings.Contains(logs.String(), name) {
 			t.Fatalf("expected the same banner and an immediate log for %s, got %s", name, logs)
 		}
@@ -84,11 +174,13 @@ func TestStartupSweepsDefaultAndDevStaging(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	var sweep stagingSweep
+	sweep := newStagingSweep()
+	state := RuntimeState{revisions: newRuntimeRevisions(0)}
 	t.Setenv("MJ_INSTANCE", "other")
 	checkInventory(nil, nil)
-	if path, err := sweep.scan(t.Context(), nil, core.RemoveAllLeftover); err != nil || path != "" {
-		t.Fatalf("unexpected warning for named instance: %q, %v", path, err)
+	sweep.scan(t.Context(), &state)
+	if warning := state.stagingWarning.Load(); warning != nil {
+		t.Fatalf("unexpected warning for named instance: %q", warning.English())
 	}
 	t.Setenv("MJ_INSTANCE", "")
 	checkInventory(dead, legacy)
@@ -109,8 +201,9 @@ func TestStartupSweepsDefaultAndDevStaging(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if path, err := sweep.scan(t.Context(), nil, core.RemoveAllLeftover); err == nil || path != "" {
-		t.Fatalf("expected inspection error for unknown entries, got %q, %v", path, err)
+	sweep.scan(t.Context(), &state)
+	if warning := state.stagingWarning.Load(); warning == nil || !strings.Contains(warning.English(), "Could not check") {
+		t.Fatal("expected inspection error for unknown entries")
 	}
 	checkAbsent(unused...)
 	for _, path := range append(unknown, live.Path) {
