@@ -27,6 +27,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 	"github.com/BrokkAi/mjolnir/go/internal/telemetry"
 	"github.com/BrokkAi/mjolnir/go/internal/transcript"
+	"github.com/BrokkAi/mjolnir/go/internal/workerstaging"
 )
 
 // GuardianStage1VerdictKind says which verdict the stage 1 classifier gave.
@@ -270,7 +271,7 @@ func reportWorkerCrashPages(ctx context.Context, client *RelayClient, sessionID 
 			if decision.Unavailable {
 				continue
 			}
-			if event, destination, ok := telemetry.CrashEvent([]byte(report.Sample), "worker", decision); ok {
+			if event, destination, ok := telemetry.WorkerCrashEvent(ctx, report, decision, workerstaging.OpenPinnedWorker); ok {
 				if err := telemetry.WriteActive(ctx, event, destination); err != nil {
 					if ctx.Err() != nil {
 						return ctx.Err()
