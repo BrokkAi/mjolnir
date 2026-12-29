@@ -2078,32 +2078,28 @@ func (r *DurableRelay) promoteNextQueuedCommand() (uint64, bool, error) {
 	if err := r.expireMailboxHookLeaseAt(core.EpochMillis()); err != nil {
 		return 0, false, err
 	}
-	if promotion.CommandID == nil {
-		if r.mailboxWakeIsAllowed() {
-			var parentOnly *bool
-			if r.isCodex() {
-				if event, found := r.firstUnleasedWakeEvent(); found {
-					parent := event.IsParentMessage()
-					parentOnly = &parent
-				}
-			}
-			if err := r.enqueueMailboxWake(parentOnly); err != nil {
-				return 0, false, err
-			}
-			return r.promoteNextQueuedCommand()
-		}
-		return 0, false, nil
-	}
-	commandID := *promotion.CommandID
-	queuedOrdinal := uint64(math.MaxUint64)
-	if handled, ok := r.snapshot.HandledCommands[commandID]; ok {
-		queuedOrdinal = handled.AcceptedOrdinal
-	}
-	for commandID := range r.snapshot.ActiveUserShells {
-		if handled, ok := r.snapshot.HandledCommands[commandID]; ok && handled.AcceptedOrdinal < queuedOrdinal {
+	machine = core.DispatchMachineBorrowed(&r.snapshot)
+	next := dispatchLastEffect(core.DispatchStep(&machine, core.DispatchEventResumePromotion{
+		Promotion:   promotion,
+		SteerLeased: r.activeMailboxSteer != nil,
+		HookLeased:  r.activeHookLease != nil,
+		Codex:       r.isCodex(),
+	}))
+	if check, ok := next.(core.DispatchEffectCheckMailboxWake); ok {
+		wake := check.Command(&r.snapshot, r.ActivityFacts())
+		if wake == nil {
 			return 0, false, nil
 		}
+		if err := r.enqueueMailboxWake(*wake); err != nil {
+			return 0, false, err
+		}
+		return r.promoteNextQueuedCommand()
 	}
+	start, ok := next.(core.DispatchEffectQueuePromotion)
+	if !ok {
+		return 0, false, nil
+	}
+	commandID := *start.CommandID
 	ordinal, err := r.appendRelayEvent(&commandID, core.RelayObservationCommandStarted{
 		CommandID:   commandID,
 		StartedAtMs: core.EpochMillis(),
@@ -2112,17 +2108,6 @@ func (r *DurableRelay) promoteNextQueuedCommand() (uint64, bool, error) {
 		return 0, false, err
 	}
 	return ordinal, true, nil
-}
-
-func (r *DurableRelay) mailboxWakeIsAllowed() bool {
-	if r.activeMailboxSteer != nil || r.activeHookLease != nil || r.snapshot.MailboxHookLease != nil {
-		return false
-	}
-	if _, wake := r.firstUnleasedWakeEvent(); !wake {
-		return false
-	}
-	facts := r.ActivityFacts()
-	return core.CanSubmit(&facts) && !r.turnCancellationPending()
 }
 
 func (r *DurableRelay) turnCancellationPending() bool {
@@ -2173,22 +2158,7 @@ func (r *DurableRelay) unleasedPendingMailboxEvents() []core.MailboxEvent {
 	return r.snapshot.UnleasedPendingMailboxEvents(r.localMailboxLeases())
 }
 
-// firstUnleasedWakeEvent is the first unleased pending event that wakes the
-// session.
-func (r *DurableRelay) firstUnleasedWakeEvent() (core.MailboxEvent, bool) {
-	for _, event := range r.unleasedPendingMailboxEvents() {
-		if event.Wake {
-			return event, true
-		}
-	}
-	return core.MailboxEvent{}, false
-}
-
-func (r *DurableRelay) enqueueMailboxWake(parentPartition *bool) error {
-	events := r.pendingMailboxPartition(parentPartition)
-	if !slices.ContainsFunc(events, func(event core.MailboxEvent) bool { return event.Wake }) {
-		return nil
-	}
+func (r *DurableRelay) enqueueMailboxWake(wake core.RelayCommandMailboxWake) error {
 	suffix, err := relayRandomHex("mailbox wake ID")
 	if err != nil {
 		return err
@@ -2196,7 +2166,7 @@ func (r *DurableRelay) enqueueMailboxWake(parentPartition *bool) error {
 	commandID := core.GeneratedPromptMailboxWake.CommandID(suffix)
 	_, err = r.appendRelayEvent(&commandID, core.RelayObservationCommandQueued{
 		CommandID:   commandID,
-		Command:     core.RelayCommandMailboxWake{Events: events},
+		Command:     wake,
 		CreatedAtMs: core.EpochMillis(),
 	})
 	return err
@@ -2250,7 +2220,7 @@ func (r *DurableRelay) drainMailboxWithInitialSteps(hookEvent string, conversati
 			return nil, err
 		}
 	}
-	if _, wake := r.firstUnleasedWakeEvent(); r.acpCanSteerMailboxWake() && wake {
+	if wake := core.FirstWakingMailboxEvent(r.unleasedPendingMailboxEvents()); r.acpCanSteerMailboxWake() && wake != nil {
 		return empty, nil
 	}
 	if hookEvent == "PostToolUse" &&

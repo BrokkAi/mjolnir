@@ -3204,3 +3204,54 @@ func TestMailboxSteerReleaseSuppressionIsScopedToTheLeasedPrompt(t *testing.T) {
 	}
 	rtEqual(t, next.Prompt, []acpschema.ContentBlock{relayTextBlock(core.RenderMailboxEvents([]core.MailboxEvent{second}))})
 }
+
+func TestCodexWakePartitionIsChosenAfterDurableHookLeaseExpiry(t *testing.T) {
+	r := rtMust(openRelayForHarness(t, t.TempDir(), session, "test", core.HarnessKindCodex, nil))
+	setVerdictHarness(t, r, core.HarnessKindCodex)
+	r.setAcpReady(true)
+	journalTestSessionConfigured(t, r)
+	r.checkpointOnly = true // hold promotion until the lease exists
+	peer := core.MailboxEvent{Key: "peer-quiet", Source: "peer", CreatedAtMs: 1, Body: core.MailboxEventBodyPlainText{Text: "older peer note"}}
+	parentQuiet := mailboxFixtureEvent("parent-quiet", false)
+	parentWake := mailboxFixtureEvent("parent-wake", true)
+	laterQuiet := mailboxFixtureEvent("later-quiet", false)
+	for _, event := range []core.MailboxEvent{peer, parentQuiet, parentWake, laterQuiet} {
+		submitRelay(r, "deliver-"+event.Key, core.RelayCommandDeliverMailboxEvent{Event: event})
+	}
+	// The batch hook holds all pending mail until its durable return.
+	pending := core.DeepClone(r.snapshot.PendingMailboxEvents)
+	lease := core.MailboxHookLease{LeaseID: "expired", Events: pending, HookEvent: "PostToolBatch", ExpiresAtMs: 1}
+	rtMust(r.appendRelayEvent(nil, core.RelayObservationMailboxHookLeaseCreated{Lease: lease}))
+	before := r.LatestOrdinal()
+	r.checkpointOnly = false
+
+	// A failed return must leave the lease intact and queue no wake.
+	r.injectCommitWriteFault()
+	if _, started, err := r.promoteNextQueuedCommand(); started || err == nil || r.db.fault != nil {
+		t.Fatalf("expected a failed lease expiry, got started %v, error %v", started, err)
+	}
+	if r.LatestOrdinal() != before || len(r.snapshot.Dispatches) != 0 {
+		t.Fatal("a failed expiry wrote to the journal")
+	}
+	rtEqual(t, r.snapshot.MailboxHookLease, &lease)
+
+	// On retry the first wake selects parent mail, including quiet messages
+	// on either side. The older peer note stays pending.
+	ordinal, started, err := r.promoteNextQueuedCommand()
+	rtNoErr(err)
+	if !started || r.snapshot.MailboxHookLease != nil || ordinal <= before {
+		t.Fatalf("retry did not expire the lease and start the wake: ordinal %d, started %v", ordinal, started)
+	}
+	events := retainedEvents(r)
+	last := events[len(events)-1]
+	rtEqual(t, ordinal, last.Ordinal)
+	start, ok := last.Observation.(core.RelayObservationCommandStarted)
+	if !ok || !core.CarriesMailboxWake(start.CommandID) {
+		t.Fatalf("expected a mailbox wake start, got %+v", last.Observation)
+	}
+	rtEqual(t, len(r.snapshot.Dispatches), 1)
+	dispatch := r.snapshot.Dispatches[start.CommandID]
+	rtEqual(t, dispatch.State, core.RelayDispatchStatePending)
+	rtEqual(t, dispatch.Command, core.RelayCommandMailboxWake{Events: []core.MailboxEvent{parentQuiet, parentWake, laterQuiet}})
+	rtEqual(t, r.snapshot.PendingMailboxEvents, []core.MailboxEvent{peer})
+}

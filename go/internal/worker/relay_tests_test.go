@@ -2701,6 +2701,50 @@ func TestShellRunsDuringAnActiveTurnAndBarriersTheLaterPrompt(t *testing.T) {
 	}
 }
 
+func TestQueuedPromptWaitsOnlyForOlderShells(t *testing.T) {
+	relay := rtMust(openRelay(t, t.TempDir(), session, "test"))
+	submitRelay(relay, "first-prompt", prompt("first"))
+	rtEqual(t, rtMust(relay.ClaimPendingCommands(true))[0].CommandID, "first-prompt")
+	submitRelay(relay, "shell-before", core.RelayCommandRunUserShell{Command: "printf before"})
+	before := rtMust(relay.ClaimPendingUserShellCommandsUpTo(1))
+	rtEqual(t, len(before), 1)
+	rtEqual(t, before[0].CommandID, "shell-before")
+
+	submitRelay(relay, "queued-prompt", prompt("between shells"))
+	rtMust(relay.RecordCommandCompleted("first-prompt", rtPromptOutcome("end_turn")))
+	rtNoClaims(t, relay)
+	rtEqual(t, len(relay.snapshot.QueuedPrompts), 1)
+	rtEqual(t, relay.snapshot.QueuedPrompts[0].CommandID, "queued-prompt")
+
+	submitRelay(relay, "shell-after", core.RelayCommandRunUserShell{Command: "printf after"})
+	after := rtMust(relay.ClaimPendingUserShellCommandsUpTo(1))
+	rtEqual(t, len(after), 1)
+	rtEqual(t, after[0].CommandID, "shell-after")
+	rtNoClaims(t, relay)
+
+	// Retrying the same queue head must ignore the younger active shell.
+	rtMust(relay.RecordCommandCompleted("shell-before", core.RelayCommandOutcomeUserShell{
+		Result: successfulShell("printf before", "before"),
+	}))
+	claimed := rtMust(relay.ClaimPendingCommands(true))
+	rtEqual(t, len(claimed), 1)
+	rtEqual(t, claimed[0].CommandID, "queued-prompt")
+	context := claimed[0].HiddenPromptContext
+	if context == nil || !strings.Contains(*context, "printf before") {
+		t.Fatalf("queued prompt missing earlier shell output: %v", context)
+	}
+
+	submitRelay(relay, "last-prompt", prompt("after both shells"))
+	rtMust(relay.RecordCommandCompleted("queued-prompt", rtPromptOutcome("end_turn")))
+	rtNoClaims(t, relay)
+	rtMust(relay.RecordCommandCompleted("shell-after", core.RelayCommandOutcomeUserShell{
+		Result: successfulShell("printf after", "after"),
+	}))
+	last := rtMust(relay.ClaimPendingCommands(true))
+	rtEqual(t, len(last), 1)
+	rtEqual(t, last[0].CommandID, "last-prompt")
+}
+
 func TestAPromptAcceptedBeforeAShellKeepsPriorityAndDoesNotConsumeIt(t *testing.T) {
 	temp := t.TempDir()
 	relay := rtMust(openRelay(t, temp, session, "1.0.0"))

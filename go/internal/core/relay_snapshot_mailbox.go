@@ -123,7 +123,7 @@ func (s *RelaySnapshot) RestoreMailbox(mailbox *CanonicalMailbox) error {
 }
 
 func claimWakeMailboxEvents(snapshot *RelaySnapshot, events []MailboxEvent, ordinal uint64, pins []FinishedKeyPin) error {
-	if !slices.ContainsFunc(events, func(event MailboxEvent) bool { return event.Wake }) {
+	if FirstWakingMailboxEvent(events) == nil {
 		return errors.New("mailbox wake must carry at least one waking event")
 	}
 	uniqueKeys := map[string]bool{}
@@ -432,6 +432,16 @@ func (s *RelaySnapshot) UnleasedPendingMailboxEvents(local LocalMailboxLeases) [
 		}
 	}
 	return events
+}
+
+// FirstWakingMailboxEvent borrows the first waking event in delivery order.
+func FirstWakingMailboxEvent(events []MailboxEvent) *MailboxEvent {
+	for i := range events {
+		if events[i].Wake {
+			return &events[i]
+		}
+	}
+	return nil
 }
 
 // PendingMailboxPartition copies parent messages (true), other messages

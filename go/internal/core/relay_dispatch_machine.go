@@ -137,6 +137,44 @@ func promoteQueued(snapshot *RelaySnapshot, event DispatchEventPromoteQueued) []
 	return []DispatchEffect{promotion}
 }
 
+// Keep the head selected before expiry, but read the published snapshot
+// after any hook return. Only an empty queue can request a mailbox wake.
+func (s *RelaySnapshot) resumePromotion(event DispatchEventResumePromotion) []DispatchEffect {
+	if id := event.Promotion.CommandID; id != nil {
+		ordinal := uint64(math.MaxUint64)
+		if queued, ok := s.HandledCommands[*id]; ok {
+			ordinal = queued.AcceptedOrdinal
+		}
+		for shell := range s.ActiveUserShells {
+			if running, ok := s.HandledCommands[shell]; ok && running.AcceptedOrdinal < ordinal {
+				return nil
+			}
+		}
+		return []DispatchEffect{event.Promotion}
+	}
+	if event.SteerLeased || event.HookLeased || s.MailboxHookLease != nil {
+		return nil
+	}
+	first := FirstWakingMailboxEvent(s.PendingMailboxEvents)
+	if first == nil {
+		return nil
+	}
+	check := DispatchEffectCheckMailboxWake{}
+	if event.Codex {
+		check.ParentPartition = new(first.IsParentMessage())
+	}
+	return []DispatchEffect{check}
+}
+
+// Command consumes activity facts at the same serialized cut. With no
+// reservations, the first waking event guarantees a nonempty partition.
+func (check DispatchEffectCheckMailboxWake) Command(s *RelaySnapshot, facts ActivityFacts) *RelayCommandMailboxWake {
+	if !CanSubmit(&facts) || s.TurnCancellationPending() {
+		return nil
+	}
+	return &RelayCommandMailboxWake{Events: s.PendingMailboxPartition(LocalMailboxLeases{}, check.ParentPartition)}
+}
+
 // TurnInProgress is the relay-owned turn boundary shared by command
 // promotion, checkpoint admission, and background-work accounting. Activity
 // classification also presents an in-progress /clear as a turn, but that
@@ -375,6 +413,11 @@ type DispatchEventPromoteQueued struct {
 	ParkedMove, LiveBaseline, CheckpointOnly, AcpReady bool
 }
 
+type DispatchEventResumePromotion struct {
+	Promotion                      DispatchEffectQueuePromotion
+	SteerLeased, HookLeased, Codex bool
+}
+
 type DispatchEventValidateSteer struct{ Validation SteerValidation }
 
 type DispatchEventResolveSteer struct{ SteeringID string }
@@ -502,6 +545,7 @@ func (DispatchEventSubmit) isDispatchEvent()                   {}
 func (DispatchEventClaimReady) isDispatchEvent()               {}
 func (DispatchEventRetryDue) isDispatchEvent()                 {}
 func (DispatchEventPromoteQueued) isDispatchEvent()            {}
+func (DispatchEventResumePromotion) isDispatchEvent()          {}
 func (DispatchEventValidateSteer) isDispatchEvent()            {}
 func (DispatchEventResolveSteer) isDispatchEvent()             {}
 func (DispatchEventAutomaticSteer) isDispatchEvent()           {}
@@ -610,8 +654,11 @@ type DispatchEffectMailboxSteer struct {
 }
 
 // DispatchEffectQueuePromotion opens the queue. A nil ID means the queue
-// is empty and the worker may consider a mailbox wake. No effect holds it.
+// is empty. After expiry only a head ready to start emits this effect again.
 type DispatchEffectQueuePromotion struct{ CommandID *string }
+
+// Sample worker activity only when a wake is possible.
+type DispatchEffectCheckMailboxWake struct{ ParentPartition *bool }
 
 type DispatchEffectSteerValid struct{ Valid bool }
 
@@ -674,6 +721,7 @@ func (DispatchEffectLocalLifecycle) isDispatchEffect()                {}
 func (DispatchEffectMailboxSteer) isDispatchEffect()                  {}
 func (DispatchEffectClaimable) isDispatchEffect()                     {}
 func (DispatchEffectQueuePromotion) isDispatchEffect()                {}
+func (DispatchEffectCheckMailboxWake) isDispatchEffect()              {}
 func (DispatchEffectSteerValid) isDispatchEffect()                    {}
 func (DispatchEffectSteerResolution) isDispatchEffect()               {}
 func (DispatchEffectAutomaticSteerAllowed) isDispatchEffect()         {}
@@ -1410,7 +1458,7 @@ func (s *RelaySnapshot) inspectSubmission(facts *DispatchEventInspectSubmission)
 		}
 	}
 	if wake, ok := command.(RelayCommandMailboxWake); ok {
-		if !slices.ContainsFunc(wake.Events, func(event MailboxEvent) bool { return event.Wake }) ||
+		if FirstWakingMailboxEvent(wake.Events) == nil ||
 			!mailboxEventsEqual(facts.WakePartition, wake.Events) {
 			return invalidState("mailbox wake must carry all pending events of its partition, including a waking event")
 		}
@@ -1729,10 +1777,8 @@ func (s *RelaySnapshot) selectMailboxSteer(event DispatchEventSelectMailboxSteer
 			return e.IsFromUser() || (e.IsParentMessage() && event.CodexParent && len(s.QueuedPrompts) == 0)
 		})
 	}
-	for _, e := range events {
-		if e.Wake {
-			return DispatchEffectMailboxSteer{ActivePromptID: s.ActivePrompt.CommandID, Events: events}
-		}
+	if FirstWakingMailboxEvent(events) != nil {
+		return DispatchEffectMailboxSteer{ActivePromptID: s.ActivePrompt.CommandID, Events: events}
 	}
 	return DispatchEffectMailboxSteer{}
 }
@@ -2233,6 +2279,8 @@ func DispatchStep(machine *DispatchMachine, event DispatchEvent) []DispatchEffec
 		}}}
 	case DispatchEventPromoteQueued:
 		return promoteQueued(machine.snapshot(), event)
+	case DispatchEventResumePromotion:
+		return machine.snapshot().resumePromotion(event)
 	case DispatchEventValidateSteer:
 		return []DispatchEffect{DispatchEffectSteerValid{Valid: machine.snapshot().validSteer(event.Validation)}}
 	case DispatchEventResolveSteer:

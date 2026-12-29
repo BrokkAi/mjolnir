@@ -3761,3 +3761,226 @@ func TestMailboxPartitionSeparatesBorrowedAndOwnedEvents(t *testing.T) {
 		t.Fatal("claim borrowed nested pending data")
 	}
 }
+
+// Probe admission and its continuation at every cut of a shell completion
+// racing a reservation release. A durable return restores the first wake
+// ahead of a later wake on the opposite side of the Codex partition.
+type dmResumeState struct {
+	route, lease       string
+	released, finished bool
+}
+
+func (s dmResumeState) Clone() dmResumeState { return s }
+func (s dmResumeState) Key() string          { return fmt.Sprint(s) }
+
+type dmResumeModel struct{ mutant string }
+
+func (dmResumeModel) Name() string { return "resume" }
+func (dmResumeModel) Moves(s dmResumeState) iter.Seq2[string, dmResumeState] {
+	return func(yield func(string, dmResumeState) bool) {
+		if s.route == "" {
+			for _, route := range []string{"older", "equal", "younger", "missing-head", "missing-shell", "parent", "peer", "all", "quiet"} {
+				for _, lease := range []string{"hook", "legacy", "steer"} {
+					if !yield(route+" "+lease, dmResumeState{route: route, lease: lease}) {
+						return
+					}
+				}
+			}
+			return
+		}
+		if !s.released {
+			next := s
+			next.released = true
+			if !yield("release", next) {
+				return
+			}
+		}
+		if !s.finished {
+			s.finished = true
+			yield("finish shell", s)
+		}
+	}
+}
+
+func (m dmResumeModel) check(s dmResumeState) error {
+	if s.route == "" {
+		return nil
+	}
+	v := NewRelaySnapshot("resume")
+	var shell uint64
+	queued := true
+	switch s.route {
+	case "older", "missing-shell":
+		shell = 1
+	case "equal":
+		shell = 2
+	case "younger", "missing-head":
+		shell = 3
+	default:
+		queued = false
+	}
+	if queued {
+		dmAdd(&v, "head", dmPrompt(), 2)
+		if s.route == "missing-head" {
+			delete(v.HandledCommands, "head")
+		}
+	}
+	if !s.finished {
+		v.ActiveUserShells = map[string]ActiveUserShell{"shell": {CommandID: "shell"}}
+		if s.route != "missing-shell" {
+			v.HandledCommands["shell"] = HandledRelayCommand{AcceptedOrdinal: shell}
+		}
+	}
+
+	parent := MailboxEventBodyParentMessage{Text: "parent"}
+	peer := MailboxEventBodyPlainText{Text: "peer"}
+	p := MailboxEvent{Key: "p", Body: parent, Wake: s.route != "quiet"}
+	q := MailboxEvent{Key: "q", Body: peer, Wake: s.route != "quiet"}
+	a := MailboxEvent{Key: "a", Body: parent}
+	b := MailboxEvent{Key: "b", Body: peer}
+	all := []MailboxEvent{b, p, q, a}
+	want := all
+	switch s.route {
+	case "parent":
+		want = []MailboxEvent{p, a}
+	case "peer":
+		all = []MailboxEvent{a, q, p, b}
+		want = []MailboxEvent{q, b}
+	}
+	v.PendingMailboxEvents = slices.Clone(all)
+	if s.lease == "legacy" {
+		v.MailboxHookLease = &MailboxHookLease{LeaseID: "lease", Events: v.PendingMailboxEvents[:2]}
+		v.PendingMailboxEvents = v.PendingMailboxEvents[2:]
+	}
+	head, ok := dsStep(&v, DispatchEventPromoteQueued{AcpReady: true}).(DispatchEffectQueuePromotion)
+	if !ok {
+		return fmt.Errorf("queue did not open")
+	}
+	event := DispatchEventResumePromotion{
+		Promotion:   head,
+		Codex:       s.route != "all",
+		HookLeased:  s.lease == "hook" && !s.released,
+		SteerLeased: s.lease == "steer" && !s.released,
+	}
+	if s.lease == "legacy" && s.released && m.mutant != "stale" {
+		if err := v.ApplyMailboxHookLeaseReturned("lease"); err != nil {
+			return err
+		}
+	}
+
+	m.mutate(s, &v, &event)
+	next := dsStep(&v, event)
+	if queued {
+		if !s.finished && (s.route == "older" || s.route == "missing-head") {
+			if next != nil {
+				return fmt.Errorf("older shell bypassed by %T", next)
+			}
+		} else if start, ok := next.(DispatchEffectQueuePromotion); !ok || start.CommandID == nil || *start.CommandID != "head" {
+			return fmt.Errorf("expected start of head, got %+v", next)
+		}
+		return nil
+	}
+	if !s.released || s.route == "quiet" {
+		if next != nil {
+			return fmt.Errorf("unexpected activity probe %T", next)
+		}
+		return nil
+	}
+	check, ok := next.(DispatchEffectCheckMailboxWake)
+	if !ok {
+		return fmt.Errorf("missing wake probe")
+	}
+	facts := ActivityFacts{Execution: RelayExecutionStateIdle, ActiveUserShells: len(v.ActiveUserShells)}
+	if m.mutant == "ignore-activity" {
+		facts.ActiveUserShells = 0
+	}
+	command := check.Command(&v, facts)
+	if !s.finished {
+		if command != nil {
+			return fmt.Errorf("wake during shell")
+		}
+		return nil
+	}
+	if command == nil {
+		return fmt.Errorf("missing wake")
+	}
+	if m.mutant == "reverse" {
+		slices.Reverse(command.Events)
+	}
+	if !reflect.DeepEqual(command.Events, want) {
+		return fmt.Errorf("wake %v want %v", MailboxEventKeys(command.Events), MailboxEventKeys(want))
+	}
+	offline := facts
+	offline.AcpReady = ptrTo(false)
+	if check.Command(&v, offline) != nil {
+		return fmt.Errorf("wake before ACP readiness")
+	}
+	// Isolate the second cancellation check from the pre-expiry guard.
+	if m.mutant != "ignore-cancel" {
+		v.CancellingPromptID = ptrTo("prior")
+	}
+	if check.Command(&v, facts) != nil {
+		return fmt.Errorf("wake while cancelling")
+	}
+	return nil
+}
+
+func (m dmResumeModel) mutate(s dmResumeState, v *RelaySnapshot, event *DispatchEventResumePromotion) {
+	switch m.mutant {
+	case "ignore-hook":
+		event.HookLeased = false
+	case "ignore-steer":
+		event.SteerLeased = false
+	case "ignore-legacy":
+		v.MailboxHookLease = nil
+	case "ignore-shell":
+		v.ActiveUserShells = nil
+	case "equal-blocks":
+		if s.route == "equal" {
+			v.HandledCommands["shell"] = HandledRelayCommand{AcceptedOrdinal: 1}
+		}
+	case "missing-head-zero":
+		if s.route == "missing-head" {
+			v.HandledCommands["head"] = HandledRelayCommand{}
+		}
+	case "missing-shell-zero":
+		if s.route == "missing-shell" {
+			v.HandledCommands["shell"] = HandledRelayCommand{}
+		}
+	case "drop-head":
+		event.Promotion.CommandID = nil
+	case "unpartitioned":
+		event.Codex = false
+	case "quiet-wakes":
+		if s.route == "quiet" {
+			v.PendingMailboxEvents[0].Wake = true
+		}
+	}
+}
+
+func (m dmResumeModel) system() *modelcheck.System[dmResumeState] {
+	return modelcheck.New(dmResumeState{}).Actor(m).Invariant("promotion_after_expiry", m.check)
+}
+
+func TestPromotionAfterLeaseExpiry(t *testing.T) {
+	t.Parallel()
+	sys := dmResumeModel{}.system().Acyclic("settles")
+	sys.Reachable("return", func(s dmResumeState) bool {
+		return s.lease == "legacy" && s.route == "parent" && s.released && s.finished
+	})
+	sys.Reachable("overtake", func(s dmResumeState) bool {
+		return s.route == "younger" && !s.finished && !s.released
+	})
+	dmCheck(t, sys, "return", "overtake")
+}
+
+func TestPromotionAfterLeaseExpiryMutantsAreCaught(t *testing.T) {
+	t.Parallel()
+	for _, mutant := range []string{"ignore-hook", "ignore-steer", "ignore-legacy", "ignore-shell", "equal-blocks",
+		"missing-head-zero", "missing-shell-zero", "drop-head", "unpartitioned", "quiet-wakes", "stale", "ignore-activity", "reverse", "ignore-cancel"} {
+		t.Run(mutant, func(t *testing.T) {
+			t.Parallel()
+			dmMutantCheck(t, dmResumeModel{mutant}.system(), "promotion_after_expiry")
+		})
+	}
+}
