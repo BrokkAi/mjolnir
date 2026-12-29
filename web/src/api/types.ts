@@ -1137,6 +1137,8 @@ export interface PriorityNotifications {
   items: PriorityItem[];
   count: number;
   waiting_session_ids: string[];
+  /** Items that still wait while their session cannot show them; `count` and `waiting_session_ids` leave them out. */
+  unlisted_items?: PriorityItem[];
 }
 export interface PriorityActivity {
   incarnation: string;
