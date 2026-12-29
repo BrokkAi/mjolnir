@@ -4668,6 +4668,16 @@
         "internal/core/state.go"
       ]
     },
+    "A local Git source used by %s depends on a path that is not valid UTF-8. Use a UTF-8 path to an independent repository outside the session checkout and try again.": {
+      "in": [
+        "internal/checkpoint/snapshot.go"
+      ]
+    },
+    "A local Git source used by %s has an invalid entry in `objects/info/alternates`. Check the source and any repositories it borrows objects from, correct the entry and try again.": {
+      "in": [
+        "internal/checkpoint/snapshot.go"
+      ]
+    },
     "A note shown with the refusal": {
       "in": [
         "internal/cli/main.go"

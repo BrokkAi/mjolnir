@@ -1242,6 +1242,8 @@
     "A hidden value is not where Settings left it. Reopen Settings.": "Un valor oculto no está donde lo dejó la Configuración. Vuelve a abrir la Configuración.",
     "A history-cutoff session cannot be resumed into a bare checkout.": "Una sesión con historial truncado no se puede reanudar en una copia de trabajo bare.",
     "A live container on this host has no recorded size, so the RAM left is unknown; it will still start.": "Un contenedor activo en este host no tiene tamaño registrado, así que se desconoce la RAM restante; aun así se iniciará.",
+    "A local Git source used by %s depends on a path that is not valid UTF-8. Use a UTF-8 path to an independent repository outside the session checkout and try again.": "Un origen local de Git que usa %s depende de una ruta que no es válida en UTF-8. Usa una ruta UTF-8 a un repositorio independiente fuera de la copia de trabajo de la sesión y vuelve a intentarlo.",
+    "A local Git source used by %s has an invalid entry in `objects/info/alternates`. Check the source and any repositories it borrows objects from, correct the entry and try again.": "Un origen local de Git que usa %s tiene una entrada no válida en `objects/info/alternates`. Revisa el origen y los repositorios que le prestan objetos, corrige la entrada y vuelve a intentarlo.",
     "A note shown with the refusal": "Una nota que se muestra con el rechazo",
     "A plan-mode transition is still in progress": "Todavía hay un cambio de modo plan en curso",
     "A project is already being created in %s. Wait for it to finish, then use that folder as it is.": "Ya se está creando un proyecto en %s. Espera a que termine y, después, usa esa carpeta tal como está.",

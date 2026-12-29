@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"syscall"
 	"testing"
@@ -133,9 +134,17 @@ func TestASubmoduleCloneFromAPathThatIsNotUTF8IsSuspended(t *testing.T) {
 			snapMustDo(os.RemoveAll(filepath.Join(root.checkout, ".git/modules")))
 			snapMustDo(os.WriteFile(filepath.Join(root.checkout, ".git/info/exclude"), []byte("mirror-*\n"), 0o644))
 			prepare(filepath.Join(root.checkout, "mirror-\xff.git"))
-			if inventory, err := WorkspaceInventoryOf(fileGit{}, root.checkout, CheckoutOwnershipManaged()); err == nil || !strings.Contains(err.Error(), "origin dependency") {
-				t.Fatalf("an origin in the checkout was accepted: %+v, %v", inventory.OriginsRemovedByTeardown, err)
+			_, err := WorkspaceInventoryOf(fileGit{}, root.checkout, CheckoutOwnershipManaged())
+			diagnostic := requireOriginRefusal(t, err).Unwrap().Error()
+			mirror := filepath.Join(snapMust(core.Canonicalize(root.checkout)), "mirror-\xff.git")
+			if !strings.Contains(diagnostic, "origin dependency") || !strings.Contains(diagnostic, strconv.Quote(mirror)) {
+				t.Fatalf("missing private dependency path in %q", diagnostic)
 			}
+			scope := core.CheckoutKey{RepositoryID: "project"}.ScopedPath(".gitmodules")
+			if initialized {
+				scope = core.CheckoutKey{RepositoryID: "project", CheckoutPath: "sub"}.ScopedPath("origin")
+			}
+			requireOriginPreflightRefusal(t, root.checkout, scope, "UTF-8", root.temp, "mirror-")
 		})
 	}
 }

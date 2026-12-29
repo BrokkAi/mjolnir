@@ -22,8 +22,10 @@ import (
 	"syscall"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 )
 
 // fileGit is the system Git with file-protocol submodules allowed and a
@@ -3616,6 +3618,40 @@ func TestOriginRepositoryInTheTeardownMustMove(t *testing.T) {
 	}
 }
 
+func requireOriginRefusal(t *testing.T, err error) core.Refusal {
+	t.Helper()
+	refusal, ok := errors.AsType[core.Refusal](err)
+	if !ok || refusal.Kind() != core.RefusalKindPrecondition || refusal.Unwrap() == nil {
+		t.Fatalf("expected a repairable origin refusal with a cause, got %v", err)
+	}
+	return refusal
+}
+
+func requireOriginPreflightRefusal(t *testing.T, checkout, scope, remedy string, private ...string) {
+	t.Helper()
+	_, err := SuspendPreflight(&core.WorkerSuspendPreflightSpec{Repositories: []core.WorkerPreflightRepo{
+		{ID: "first", Path: newSnapRepoIn(core.ShortTempDir(t), "sha1").checkout},
+		{ID: "project", Path: checkout},
+	}}, SystemGit{})
+	refusal := requireOriginRefusal(t, err)
+	seen := map[string]bool{}
+	for _, language := range []l10n.Language{"en", "es", "fr", "pt-BR"} {
+		message := refusal.MessageIn(l10n.For(language))
+		if !utf8.ValidString(message) || seen[message] {
+			t.Errorf("invalid or untranslated %s message: %q", language, message)
+		}
+		seen[message] = true
+		for _, hidden := range private {
+			if strings.Contains(message, hidden) {
+				t.Errorf("%s message shows %q: %q", language, hidden, message)
+			}
+		}
+		if !strings.Contains(message, scope) || !strings.Contains(message, remedy) {
+			t.Errorf("%s message should name %q and %q: %q", language, scope, remedy, message)
+		}
+	}
+}
+
 // Hard-won: 58c5ca099: an external shared origin lost its only objects during source teardown.
 func TestReviewTenthSharedOriginAndRecursiveAlternatesMustBeIndependent(t *testing.T) {
 	t.Parallel()
@@ -3665,20 +3701,28 @@ func TestReviewTenthSharedOriginAndRecursiveAlternatesMustBeIndependent(t *testi
 	malformed := append(slices.Clone(original), []byte("\"unterminated\n")...)
 	snapMustDo(os.WriteFile(alternates, malformed, 0o644))
 	_, err = CaptureWorkspaceSnapshot(fileGit{}, root.checkout, CheckoutOwnershipManaged(), filepath.Join(root.temp, "invalid-provider.pack"), anyConsent(), nil)
-	if err == nil {
-		t.Fatal("capture succeeded")
-	}
-	message := err.Error()
-	if !strings.Contains(message, "cannot inspect local origin object storage") || !strings.Contains(message, last) || !strings.Contains(message, "repair its objects/info/alternates") {
+	message := requireOriginRefusal(t, err).Unwrap().Error()
+	if !strings.Contains(message, "cannot inspect local origin object storage") || !strings.Contains(message, last) ||
+		!strings.Contains(message, "repair its objects/info/alternates") || !strings.Contains(message, filepath.Base(first)) {
 		t.Fatal(message)
 	}
+	requireOriginPreflightRefusal(t, root.checkout, core.CheckoutKey{RepositoryID: "project"}.ScopedPath("origin"),
+		"objects/info/alternates", root.temp, filepath.Base(last), filepath.Base(first), "unterminated")
 	// Spelled without its .git suffix, the origin is still repaired in the
 	// repository Git's transport opens.
 	snapGit(root.checkout, "remote", "set-url", "origin", strings.TrimSuffix(last, ".git"))
 	_, err = CaptureWorkspaceSnapshot(fileGit{}, root.checkout, CheckoutOwnershipManaged(), filepath.Join(root.temp, "invalid-provider-shorthand.pack"), anyConsent(), nil)
-	if err == nil || !strings.Contains(err.Error(), "git -C "+core.PosixQuote(last)+" repack -a -d") {
+	if !strings.Contains(requireOriginRefusal(t, err).Unwrap().Error(), "git -C "+core.PosixQuote(last)+" repack -a -d") {
 		t.Fatalf("%v", err)
 	}
+	// A read error does not establish that an entry is malformed.
+	snapMustDo(os.Remove(alternates))
+	snapMustDo(os.Mkdir(alternates, 0o755))
+	_, err = SuspendPreflight(&core.WorkerSuspendPreflightSpec{Repositories: []core.WorkerPreflightRepo{{ID: "project", Path: root.checkout}}}, SystemGit{})
+	if _, refused := core.RefusalOf(err); err == nil || refused {
+		t.Fatalf("an unreadable alternates file was classified: %v", err)
+	}
+	snapMustDo(os.Remove(alternates))
 	snapGit(root.checkout, "remote", "set-url", "origin", last)
 	snapMustDo(os.WriteFile(alternates, original, 0o644))
 	snapGit(last, "repack", "-a", "-d")
