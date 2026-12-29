@@ -2690,6 +2690,11 @@ func (o *workerReportOwner) start(target sessiontypes.RelaySessionTarget, page c
 	taskCtx, cancel := context.WithCancel(o.ctx)
 	o.taskCancel = cancel
 	spec := target.Spec.Clone()
+	// Report reads can take long, so they use the bulk SSH lane as live sync
+	// does, never a control session.
+	if bulk, ok := spec.SSHBulkVariant(); ok {
+		spec = bulk
+	}
 	o.task = core.Spawn(func() struct{} {
 		defer cancel()
 		defer func() {
