@@ -1,10 +1,9 @@
 // Port of mj-worker/src/worker_runtime/project_tools.rs and the unix
 // `prepare_project_tools` of mj-worker/src/worker_runtime/unix.rs.
 
-// Container project recipes run after clone; failures remain repairable
-// in-session.
+// Project recipes run after clone. Failures remain repairable in-session.
 
-//go:build unix
+//go:build unix || windows
 
 package worker
 
@@ -22,6 +21,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -38,21 +38,35 @@ import (
 
 const projectToolsLogFile = "project-tools.log"
 
+// Only containers and Windows hosts receive recipe roots. System package
+// installation and the image's record of completed hooks belong to containers.
+const containerProjectTools = runtime.GOOS != "windows"
+
 // projectToolsTakeRoots removes the controller's explicit launch directive.
-// Only that directive opts a worker in. Bare targets never receive it; the
-// harness never receives the internal directive. nil when it is absent.
+// Only that directive opts a worker in. The harness never receives it.
 func projectToolsTakeRoots(environment map[string]string) (*[]string, error) {
-	value, ok := environment[core.SessionProjectToolsRoots]
+	value, ok := core.LookupEnvironment(environment, core.SessionProjectToolsRoots)
 	if !ok {
 		return nil, nil
 	}
-	delete(environment, core.SessionProjectToolsRoots)
+	removeEnvKey(environment, core.SessionProjectToolsRoots)
 	var roots []string
 	if err := json.Unmarshal([]byte(value), &roots); err != nil {
 		return nil, fmt.Errorf("read project tool checkout roots: %w", err)
 	}
 	if roots == nil {
 		return nil, errors.New("read project tool checkout roots: invalid type: null, expected a sequence")
+	}
+	// A remote workspace can be relative to the worker's startup directory.
+	// mise starts at the volume root and trusts only absolute paths.
+	for i, root := range roots {
+		if !filepath.IsAbs(root) {
+			absolute, err := core.AbsolutePath(root)
+			if err != nil {
+				return nil, fmt.Errorf("resolve project tool checkout %s: %w", root, err)
+			}
+			roots[i] = absolute
+		}
 	}
 	return &roots, nil
 }
@@ -62,33 +76,43 @@ func projectToolsTakeRoots(environment map[string]string) (*[]string, error) {
 // has a recipe. Image-provided values win so prebuilt installs remain
 // reusable.
 func projectToolsApplyEnvironment(environment map[string]string, roots []string, mise *string) error {
-	// mise reads an empty value as unset.
-	data := environment["MISE_DATA_DIR"]
-	if data == "" {
-		data = "/var/lib/hel/mise"
-		environment["MISE_DATA_DIR"] = data
-	}
+	host := core.ThisMachineOS()
+	data, _ := core.LookupEnvironment(environment, "MISE_DATA_DIR")
 	// RUSTUP_HOME and CARGO_HOME are left to the image: unset, rustup uses
 	// $HOME/.rustup and $HOME/.cargo, the same HOME for this step and the
 	// harness, so an image's existing toolchain stays visible.
 	var trusted []string
-	for _, path := range core.SplitPathListForTarget(environment["MISE_TRUSTED_CONFIG_PATHS"], core.ThisMachineOS()) {
+	configured, _ := core.LookupEnvironment(environment, "MISE_TRUSTED_CONFIG_PATHS")
+	for _, path := range core.SplitPathListForTarget(configured, host) {
 		if path != "" && !slices.ContainsFunc(roots, func(root string) bool { return workerRuntimePathEqual(root, path) }) {
 			trusted = append(trusted, path)
 		}
 	}
 	trusted = append(trusted, roots...)
-	trustedPaths, err := core.JoinPathListForTarget(trusted, core.ThisMachineOS())
+	trustedPaths, err := core.JoinPathListForTarget(trusted, host)
 	if err != nil {
 		return err
 	}
-	environment["MISE_TRUSTED_CONFIG_PATHS"] = trustedPaths
-	environment["MISE_IDIOMATIC_VERSION_FILE_ENABLE_TOOLS"] = "rust,node,python,ruby,go"
+	core.SetEnvironmentForTarget(environment, "MISE_TRUSTED_CONFIG_PATHS", trustedPaths, host)
+	core.SetEnvironmentForTarget(environment, "MISE_IDIOMATIC_VERSION_FILE_ENABLE_TOOLS", "rust,node,python,ruby,go", host)
 	shims := core.Join(data, "shims")
-	old := core.SplitPathListForTarget(environment["PATH"], core.ThisMachineOS())
+	if host.IsWindows() {
+		// mise expands ~ for its data and shim directories, but PATH does not.
+		custom, _ := core.LookupEnvironment(environment, "MISE_SHIMS_DIR")
+		home, _ := core.LookupEnvironment(environment, "USERPROFILE")
+		if home == "" {
+			home, _ = core.UserHome()
+		}
+		shims, err = core.ExpandHome(cmp.Or(custom, shims), &home)
+		if err != nil {
+			return err
+		}
+	}
+	inherited, _ := core.LookupEnvironment(environment, "PATH")
+	old := core.SplitPathListForTarget(inherited, host)
 	var wrappers []string
 	for _, name := range launcherBinEnvs {
-		if bin := environment[name]; bin != "" {
+		if bin, _ := core.LookupEnvironment(environment, name); bin != "" {
 			wrappers = append(wrappers, bin)
 		}
 	}
@@ -111,11 +135,11 @@ func projectToolsApplyEnvironment(environment map[string]string, roots []string,
 		}
 		entries = append(entries, entry)
 	}
-	path, err := core.JoinPathListForTarget(entries, core.ThisMachineOS())
+	path, err := core.JoinPathListForTarget(entries, host)
 	if err != nil {
 		return err
 	}
-	environment["PATH"] = path
+	core.SetEnvironmentForTarget(environment, "PATH", path, host)
 	return nil
 }
 
@@ -335,7 +359,7 @@ type installCommand struct {
 // would stop every later command of the worker.
 func miseCommand(mise string, root string, environment map[string]string, args []string) *exec.Cmd {
 	command := exec.Command(mise, append([]string{"--cd=" + root}, args...)...)
-	command.Dir = "/"
+	command.Dir = filepath.VolumeName(mise) + string(filepath.Separator)
 	command.Env = workerRuntimeEnvironmentList(environment)
 	return command
 }
@@ -400,6 +424,9 @@ func projectToolsStatusIn(ctx context.Context, mise string, root string, environ
 				missing.tools = append(missing.tools, fmt.Sprintf("%s@%s", member.Key, version))
 			}
 		}
+	}
+	if !containerProjectTools {
+		return missing, nil
 	}
 	packages, err := projectToolsStatus(ctx, mise, root, environment, []string{"bootstrap", "packages", "status", "--json"})
 	if err != nil {
@@ -602,7 +629,12 @@ func projectToolsPlan(ctx context.Context, workerRoot string, recipes []projectR
 		}
 	}
 	// Read at most once, also when that fails.
-	image := sync.OnceValues(func() (projectRecipe, error) { return readImageRecipe(ctx, workerRoot, status, reads) })
+	image := sync.OnceValues(func() (projectRecipe, error) {
+		if !containerProjectTools {
+			return projectRecipe{}, nil
+		}
+		return readImageRecipe(ctx, workerRoot, status, reads)
+	})
 	for _, index := range answered {
 		found := reported[index].value
 		found.files = recipes[index].names()
@@ -641,12 +673,18 @@ func (i *projectToolsInstall) tellSkipped(relay *RelayCell, roots []string) erro
 	return RelayWriteValue(relay, func(owner *DurableRelay) error {
 		for index, root := range roots {
 			notice := l10n.Msg("mise did not answer in time in %s, so Mjolnir did not install the project tools of that checkout. The session continues. To install them, run `mise bootstrap packages apply --yes` and then `mise install` in that checkout.", root)
+			if !containerProjectTools {
+				notice = l10n.Msg("mise did not answer in time in %s, so Mjolnir did not install the project tools of that checkout. The session continues. To install them, run `mise install` in that checkout.", root)
+			}
 			if _, err := owner.RecordObservation(core.RelayObservationNotice{Message: notice.English(), Words: &notice}); err != nil {
 				return err
 			}
-			text := fmt.Sprintf("Mjolnir: mise did not say in time which project tools are missing in %s, so nothing is being installed there. "+
-				"Commands that need those tools may fail, or run a different version the image already has. "+
-				"To install them, run `mise bootstrap packages apply --yes` and then `mise install` in that checkout.", root)
+			text := "Mjolnir: " + notice.English()
+			if containerProjectTools {
+				text = fmt.Sprintf("Mjolnir: mise did not say in time which project tools are missing in %s, so nothing is being installed there. "+
+					"Commands that need those tools may fail, or run a different version the image already has. "+
+					"To install them, run `mise bootstrap packages apply --yes` and then `mise install` in that checkout.", root)
+			}
 			key := fmt.Sprintf("project-tools-%d-skipped-%d", i.launchMs, index)
 			if err := owner.DeliverAgentMessage(projectToolsMessageSource, key, text); err != nil {
 				return err
@@ -663,10 +701,14 @@ func (i *projectToolsInstall) tellAgentStarted(relay *RelayCell) error {
 	for index := range i.missing {
 		descriptions[index] = i.missing[index].describe()
 	}
+	source := "image"
+	if !containerProjectTools {
+		source = "Windows account"
+	}
 	text := fmt.Sprintf("Mjolnir: this session's project tools are being installed in the background: %s. "+
 		"Until Mjolnir sends a second message saying the install finished, commands that need those tools may wait, fail, "+
-		"or run a different version the image already has, so hold off on builds and tests that depend on them.",
-		strings.Join(descriptions, "; "))
+		"or run a different version the %s already has, so hold off on builds and tests that depend on them.",
+		strings.Join(descriptions, "; "), source)
 	key := fmt.Sprintf("project-tools-%d-started", i.launchMs)
 	return RelayWriteValue(relay, func(owner *DurableRelay) error {
 		return owner.DeliverAgentMessage(projectToolsMessageSource, key, text)
@@ -690,9 +732,13 @@ func (i *projectToolsInstall) run(ctx context.Context, workerRoot string, relay 
 	}
 	text := "Mjolnir: the project tools finished installing. Everything listed in the message about this installation is now available."
 	if len(failures) > 0 {
+		repair := "`mise install`"
+		if containerProjectTools {
+			repair += " (and `mise bootstrap packages apply --yes` for package failures)"
+		}
 		text = fmt.Sprintf("Mjolnir: the project tools did not finish installing: %s. Output is in %s. "+
-			"The session is otherwise unaffected: repair the recipe and rerun `mise install` (and `mise bootstrap packages apply --yes` for package failures) in the checkout.",
-			strings.Join(failures, "; "), logPath)
+			"The session is otherwise unaffected: repair the recipe and rerun %s in the checkout.",
+			strings.Join(failures, "; "), logPath, repair)
 	}
 	relay.Write(func(owner *DurableRelay) {
 		for _, message := range notices {
@@ -725,6 +771,11 @@ func (i *projectToolsInstall) install(ctx context.Context, workerRoot string) ([
 				"path", logPath, "error", err.Error())
 		}
 	}()
+	var commands [][]string
+	if containerProjectTools {
+		commands = append(commands, []string{"bootstrap", "packages", "apply", "--yes"})
+	}
+	commands = append(commands, []string{"install"})
 	var notices, failures []string
 	for _, missing := range i.missing {
 		if missing.statusFailure != nil {
@@ -733,7 +784,7 @@ func (i *projectToolsInstall) install(ctx context.Context, workerRoot string) ([
 				return nil, nil, err
 			}
 		}
-		for _, args := range [][]string{{"bootstrap", "packages", "apply", "--yes"}, {"install"}} {
+		for _, args := range commands {
 			label := fmt.Sprintf("mise %s (in %s)", strings.Join(args, " "), missing.root)
 			if _, err := log.WriteString(fmt.Sprintf("\n$ %s\n", label)); err != nil {
 				return nil, nil, err
@@ -796,7 +847,7 @@ func (b *backgroundInstall) progress() core.SuspendProgress {
 		return core.SuspendProgress{}
 	}
 	progress := core.SuspendProgress{InstallRoot: command.root, RemainingPids: []uint32{command.pid}}
-	if entry, found, err := processTableLookup(command.pid); err == nil && found && entry.kernelWait {
+	if processInKernelWait(command.pid) {
 		progress.KernelWaitPids = []uint32{command.pid}
 	}
 	// The command may have finished during the lookup.
@@ -827,11 +878,8 @@ func (b *backgroundInstall) Release() {
 // the session continues, except when a checkout does not answer: that refuses
 // the launch, before a reload commits.
 func prepareProjectTools(ctx context.Context, root string, roots []string, config *core.WorkerLaunchConfig, baseEnvironment map[string]string, status *async.WatchCell[preparationSnapshot], relay *RelayCell, reads harnessPreparationReads) (bool, *projectToolsInstall, error) {
-	environment := maps.Clone(baseEnvironment)
-	if environment == nil {
-		environment = map[string]string{}
-	}
-	maps.Copy(environment, config.Environment)
+	environment := core.LayerEnvironmentForTarget(nil, core.ThisMachineOS(), baseEnvironment, config.Environment)
+	removeEnvKey(environment, core.SessionProjectToolsRoots)
 	applied := false
 	install, err := func() (*projectToolsInstall, error) {
 		recipes, err := readCheckoutRecipes(ctx, root, status, "project-tools-recipes", roots, reads)
@@ -848,6 +896,22 @@ func prepareProjectTools(ctx context.Context, root string, roots []string, confi
 			// Without a recipe the image's own environment (its Rust homes,
 			// PATH and tools) is left exactly as it was.
 			return nil, nil
+		}
+		// Pin the data directory before adding shims. On Windows use the
+		// account's data home, before Muse or OpenCode staged XDG_DATA_HOME.
+		if data, _ := core.LookupEnvironment(environment, "MISE_DATA_DIR"); data == "" {
+			data = "/var/lib/hel/mise"
+			if !containerProjectTools {
+				account := environment
+				if config.Harness.NestedHome() {
+					account = baseEnvironment
+				}
+				data = harnessinstall.MiseDataDirectory(core.ThisMachineOS(), account)
+				if data == "" {
+					return nil, errors.New("mise needs a data directory or a user profile")
+				}
+			}
+			core.SetEnvironmentForTarget(environment, "MISE_DATA_DIR", data, core.ThisMachineOS())
 		}
 		if err := projectToolsApplyEnvironment(environment, roots, nil); err != nil {
 			return nil, err

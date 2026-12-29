@@ -1,7 +1,6 @@
 // Port of the tests in mj-worker/src/worker_runtime/project_tools.rs.
 //
-// Unix only: a Windows worker installs no project tools, it drops the
-// launch's recipe roots (worker_runtime_project_tools_windows.go; #1964).
+// These fixtures use shell scripts and Unix process groups.
 
 //go:build unix
 

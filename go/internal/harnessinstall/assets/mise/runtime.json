@@ -10,6 +10,16 @@
       "target": "linux-arm64-musl",
       "url": "https://github.com/jdx/mise/releases/download/v2026.12.8/mise-v2026.12.8-linux-arm64-musl",
       "sha256": "0d578e1105d803e7cdadff4222739198195dbe84aa7e8d96633d660dded17a57"
+    },
+    "windows-x86_64": {
+      "target": "windows-x64",
+      "url": "https://github.com/jdx/mise/releases/download/v2026.12.8/mise-v2026.12.8-windows-x64.zip",
+      "sha256": "6775c66b8e07314433dc4bf85850d042a6cd8177c9062a5952d319b748f9f823"
+    },
+    "windows-aarch64": {
+      "target": "windows-arm64",
+      "url": "https://github.com/jdx/mise/releases/download/v2026.12.8/mise-v2026.12.8-windows-arm64.zip",
+      "sha256": "eeabab0a14d996666417685b417bf54eed561e07ec6d1de46ffb1d1f6faa08a6"
     }
   }
 }

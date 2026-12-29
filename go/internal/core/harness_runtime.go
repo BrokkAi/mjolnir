@@ -56,7 +56,7 @@ const NodeMinimumVersion = "22.0.0"
 const DshACPMinimumNodeVersion = "24.9.0"
 
 // MiseVersion: keep in lockstep with
-// `go/internal/harnessinstall/assets/mise/runtime.json`. Static musl binary hashes:
+// `go/internal/harnessinstall/assets/mise/runtime.json`. Linux binary and Windows ZIP hashes:
 // https://github.com/jdx/mise/releases/download/v2026.12.8/SHASUMS256.txt
 const MiseVersion = "2026.12.8"
 

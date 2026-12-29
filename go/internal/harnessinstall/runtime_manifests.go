@@ -29,6 +29,11 @@ type MiseArtifact struct {
 // into containers and the image generator adds it to built images, so both
 // use this one reader.
 func PinnedMise(arch string) (MiseArtifact, error) {
+	return pinnedMise("linux", arch)
+}
+
+func pinnedMise(osName, arch string) (MiseArtifact, error) {
+	key := osName + "-" + arch
 	var manifest map[string]any
 	if err := json.Unmarshal(miseRuntimeJSON, &manifest); err != nil {
 		return MiseArtifact{}, err
@@ -38,12 +43,12 @@ func PinnedMise(arch string) (MiseArtifact, error) {
 		return MiseArtifact{}, errors.New("mise download metadata does not match the managed runtime pin")
 	}
 	platforms, _ := manifest["platforms"].(map[string]any)
-	platform, _ := platforms["linux-"+arch].(map[string]any)
+	platform, _ := platforms[key].(map[string]any)
 	field := func(name string) (string, error) {
 		if value, ok := platform[name].(string); ok {
 			return value, nil
 		}
-		return "", fmt.Errorf("mise has no pinned %s for linux-%s", name, arch)
+		return "", fmt.Errorf("mise has no pinned %s for %s", name, key)
 	}
 	sha, err := field("sha256")
 	if err != nil {
