@@ -122,6 +122,12 @@ func windowsReservedOrInvalidName(name string) bool {
 	case "con", "prn", "aux", "nul", "clock$":
 		return true
 	}
-	return len(stem) == 4 && (strings.HasPrefix(stem, "com") || strings.HasPrefix(stem, "lpt")) &&
-		'0' <= stem[3] && stem[3] <= '9'
+	// Windows also reads the superscript digits ¹, ² and ³ as digits here.
+	if len(stem) >= 4 && (strings.HasPrefix(stem, "com") || strings.HasPrefix(stem, "lpt")) {
+		switch stem[3:] {
+		case "0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "¹", "²", "³":
+			return true
+		}
+	}
+	return false
 }

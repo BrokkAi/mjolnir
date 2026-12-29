@@ -70,7 +70,7 @@ func TestFetchSourceMapsEveryRouteToStorageNames(t *testing.T) {
 	}
 	// A Windows destination digests the names of a share that it could not
 	// hold, in any letter case, and keeps ordinary names as spelled.
-	for _, name := range []string{"CON", "nul.txt", "COM1", "lpt9", "dir.", "name ", "a:b"} {
+	for _, name := range []string{"CON", "nul.txt", "COM1", "lpt9", "COM¹.txt", "lpt².txt", "Lpt³", "dir.", "name ", "a:b"} {
 		got, err := (&FetchedPath{Path: `\\Server\Share\` + name + `\Notes.txt`, SourceOS: win}).SourceForStore(win)
 		if want := `mj-fetch-unc\Server\Share\` + FetchComponentDigest(name) + `\Notes.txt`; err != nil || got != want {
 			t.Fatalf("%q: got %q, %v; want %q", name, got, err, want)
