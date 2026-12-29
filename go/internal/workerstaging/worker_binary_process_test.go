@@ -37,6 +37,28 @@ func TestWorkerBinaryProbeFindsEachDurableRelayArtifact(t *testing.T) {
 	}
 }
 
+func TestMissingWorkingDirectoryKeepsTheWorkerDiagnosisPrivate(t *testing.T) {
+	t.Setenv("MJ_INSTANCE", "-work")
+	kind := core.WorkerHarnessStartupFailureKindWorkingDirectoryUnavailable
+	exit := &WorkerExitRecord{
+		Reason:                "private reason",
+		HarnessStartupFailure: &core.WorkerHarnessStartupFailure{Kind: &kind, Message: "private marker"},
+	}
+	probe := WorkerProbe{Exit: exit}
+	failure := ReportStartupFailure("session", exit.HarnessFailedToOpen())
+	if !failure.WorkingDirectoryUnavailable() || !strings.Contains(failure.Message, "mj --instance=-work trace --session session") {
+		t.Fatalf("startup failure = %+v", failure)
+	}
+	for _, text := range []string{exit.ClientCause(), probe.String(), failure.Message} {
+		if strings.Contains(text, "private") || !strings.Contains(text, "working directory") {
+			t.Errorf("worker diagnosis = %q", text)
+		}
+	}
+	if exit.HarnessStartupFailure.Message != "private marker" || exit.Reason != "private reason" {
+		t.Fatal("reporting the failure changed worker evidence")
+	}
+}
+
 // R8-2 (cli/048): a resume whose worker exited stored the whole probe as the
 // session's error, 96 lines long. The error keeps one line: the reason the
 // worker recorded, then the rest of the chain.

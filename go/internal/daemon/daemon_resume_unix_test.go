@@ -169,7 +169,7 @@ func TestMissingAttachedDirectoryResumesWhenRestored(t *testing.T) {
 	channels, state := serveLiveSession(t, clone.relayRoot, false)
 	moved := clone.checkout + ".moved"
 	resumeMust(t, os.Rename(clone.checkout, moved))
-	state.persistMissingWorkspace(t.Context(), session.ID, resumeDurableRecord(t, session.ID).UpdatedAt)
+	state.persistMissingWorkspace(t, session.ID, resumeDurableRecord(t, session.ID).UpdatedAt)
 	stored := resumeDurableRecord(t, session.ID)
 	if stored.State != core.SessionStateError || stored.HasRecoveryCopy() || stored.Target == nil {
 		t.Fatalf("missing attached directory left state %v, copy %v, target %T", stored.State, stored.HasRecoveryCopy(), stored.Target)

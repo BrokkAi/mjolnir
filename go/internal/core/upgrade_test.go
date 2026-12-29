@@ -229,12 +229,32 @@ func TestDrainingLapsesWhenTheHandoffStopsAsking(t *testing.T) {
 	if gate.IsDraining() {
 		t.Fatal("still draining after the lapse")
 	}
+	// A drain ended on the real clock must stay ended inside a synctest
+	// bubble whose synthetic clock starts in 2000.
+	synctest.Test(t, func(t *testing.T) {
+		if gate.IsDraining() {
+			t.Fatal("real-clock expired drain looked active under synctest clock")
+		}
+	})
 	work, err := gate.EnterUnlessDraining("worker swap")
 	if err != nil {
 		t.Fatal(err)
 	}
 	work.Release()
 	running.Release()
+
+	// Real time-based expiry (without ExpireDrainForTest) lapses after drainLapse.
+	synctest.Test(t, func(t *testing.T) {
+		timed := NewGate()
+		timed.BeginDraining()
+		if !timed.IsDraining() {
+			t.Fatal("not draining after BeginDraining")
+		}
+		time.Sleep(drainLapse)
+		if timed.IsDraining() {
+			t.Fatal("still draining after drainLapse elapsed")
+		}
+	})
 }
 
 // Hard-won: bcbba06e: daemon restart interrupted accepted destroys and restored sessions as running.

@@ -585,6 +585,7 @@ func SpawnRemoteSessionManager(ctx context.Context) (*RemoteSessionManagerChanne
 			SessionGate:        sessionGate,
 			CredentialWakes:    credentialWakes,
 			HarnessFailure:     &async.OnceLock[HarnessFailureHandler]{},
+			MissingTarget:      &async.OnceLock[MissingTargetHandler]{},
 			SessionUnreachable: &async.OnceLock[func(string)]{},
 			DeadWorkerPark:     &async.OnceLock[DeadWorkerPark]{},
 			GuardianStage1:     &async.OnceLock[GuardianStage1]{},

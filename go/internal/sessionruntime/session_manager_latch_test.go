@@ -22,6 +22,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
 	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 	"github.com/BrokkAi/mjolnir/go/internal/worker"
+	"github.com/BrokkAi/mjolnir/go/internal/workerstaging"
 )
 
 // smLatchTarget is a relay target served by the latch stand-in relay of this
@@ -333,9 +334,8 @@ func TestFinalLiveSyncWaiterFailsWhenActorDrops(t *testing.T) {
 	}
 }
 
-// The actor reports a missing working directory without a remedy and marks
-// its view, so the daemon records the session's error worded from the
-// recovery copy (store.MarkSessionWorkspaceMissingIfCurrent).
+// The actor reports only the marker and revision so the daemon can choose
+// the remedy from the recovery copy before the actor fails the final waiter.
 func TestFinalLiveSyncPendingWaiterFailsWhenWorkspaceMissing(t *testing.T) {
 	const child = "MJ_TEST_FINAL_SYNC_MISSING_WORKSPACE"
 	if !smIsChild(child) {
@@ -364,6 +364,14 @@ func TestFinalLiveSyncPendingWaiterFailsWhenWorkspaceMissing(t *testing.T) {
 	retirementTx, retirementRx := async.NewWatch(false)
 	viewTx := async.NewWatchCell(client.ManagedSessionView{})
 	updates, _ := CoalescedUpdateChannel()
+	observed, observation := async.NewOneshot[MissingTargetObservation]()
+	updates.MissingTarget.Set(func(_ context.Context, id string, obs MissingTargetObservation) (bool, func(), error) {
+		if id != target.SessionID {
+			t.Errorf("missing target session = %q, want %q", id, target.SessionID)
+		}
+		observed.Send(obs)
+		return true, nil, nil
+	})
 	_, recoveryRx := async.NewWatch(target.WorkerRecovery)
 	response := smFinalSync(t, commandsTx)
 	done := make(chan struct{})
@@ -382,9 +390,14 @@ func TestFinalLiveSyncPendingWaiterFailsWhenWorkspaceMissing(t *testing.T) {
 	if err != nil {
 		t.Fatalf("missing workspace was not reported: %v", err)
 	}
+	obs := smMustRecv(t, observation, time.Second, "missing workspace observation")
+	record, err := store.ReadDurableSessionRecord(core.LeasedRelaySession)
+	if err != nil || record == nil || obs.ObservedRevision == "" || obs.ObservedRevision != record.UpdatedAt {
+		t.Fatalf("missing workspace revision = %q, session = %+v, %v", obs.ObservedRevision, record, err)
+	}
 	notice := view.Error.Message
-	if notice != WorkspaceMissingDetail(core.LeasedRelaySession) || !view.WorkspaceMissing {
-		t.Fatalf("view = %q (workspace missing %v), want %q marked as a missing workspace", notice, view.WorkspaceMissing, WorkspaceMissingDetail(core.LeasedRelaySession))
+	if notice != workerstaging.WorkspaceMissingDetail(core.LeasedRelaySession) || !obs.WorkspaceMissing || obs.Detail != "" {
+		t.Fatalf("view = %q, observation = %+v, want a path-free notice and a marker without a remedy", notice, obs)
 	}
 	trace := core.MjCommand("trace --session " + core.LeasedRelaySession)
 	if strings.Contains(notice, missing) || !strings.Contains(notice, trace) {

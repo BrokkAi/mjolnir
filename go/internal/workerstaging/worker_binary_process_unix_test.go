@@ -3,6 +3,7 @@
 package workerstaging
 
 import (
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -25,12 +26,15 @@ func TestDirectoryPresenceNeverReportsAnExistingPathAbsent(t *testing.T) {
 		if err := os.WriteFile(filepath.Join(root, name), nil, 0o600); err != nil {
 			t.Fatal(err)
 		}
-		if output, err := probe(name); err == nil || output != "" {
-			t.Errorf("%q: printed %q (%v), want an error", name, output, err)
-		}
 	}
-	if output, err := probe("file/below"); err == nil || output != "" {
-		t.Errorf("below a file: printed %q (%v), want an error", output, err)
+	if err := os.Symlink("nowhere", filepath.Join(root, "dangling")); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"file", "new\nline", "file/below", "dangling", "dangling/below"} {
+		path := filepath.Join(root, name)
+		if available, err := DirectoryAvailable(locator, path, core.ProcessExecutor{}); available || !errors.Is(err, core.ErrPathNotDirectory) {
+			t.Errorf("%q: available=%v, error=%v, want ErrPathNotDirectory", name, available, err)
+		}
 	}
 	if output, err := probe("missing/below"); err != nil || output != "absent\n" {
 		t.Errorf("below a missing directory: printed %q (%v)", output, err)
@@ -59,11 +63,11 @@ func TestDirectoryPresenceNeverReportsAnExistingPathAbsent(t *testing.T) {
 		command core.CommandSpec
 		want    string
 	}{
-		{DirectoryPresenceCommand(locator, above+"/retained"), ""},
+		{DirectoryPresenceCommand(locator, above+"/retained"), "not-directory\n"},
 		{WorkerRecoveryCommand(locator, above), "recoverable\n"},
 	} {
 		output, err := exec.Command(test.command.Program, test.command.Args...).Output()
-		if string(output) != test.want || (err != nil) != (test.want == "") {
+		if string(output) != test.want || err != nil {
 			t.Errorf("%s: printed %q (%v), want %q", test.command.Purpose, output, err, test.want)
 		}
 	}
@@ -84,17 +88,34 @@ func TestDirectoryPresenceNeverReportsAnExistingPathAbsent(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	for _, name := range []string{"unreadable", "unreadable/missing", "unsearchable/below"} {
+	if err := os.Symlink("unsearchable/below", filepath.Join(root, "inaccessible-link")); err != nil {
+		t.Fatal(err)
+	}
+	executor := &workerTestExecutor{execute: func(command *core.CommandSpec) (core.CommandOutput, error) {
+		run := exec.Command(command.Program, command.Args...)
+		run.Dir = "/"
+		if os.Geteuid() == 0 {
+			run.SysProcAttr = &syscall.SysProcAttr{Credential: &syscall.Credential{Uid: 65534, Gid: 65534}}
+		}
+		output, err := run.Output()
+		if err != nil {
+			var exit *exec.ExitError
+			if !errors.As(err, &exit) {
+				t.Fatal(err)
+			}
+			return core.CommandOutput{Status: exit.ExitCode(), Stdout: output, Stderr: exit.Stderr}, nil
+		}
+		return core.CommandOutput{Stdout: output}, nil
+	}}
+	for _, name := range []string{"unreadable", "unreadable/missing", "unsearchable/below", "inaccessible-link"} {
 		path := filepath.Join(root, name)
-		for _, command := range []core.CommandSpec{DirectoryPresenceCommand(locator, path), WorkerRecoveryCommand(locator, path)} {
-			run := exec.Command(command.Program, command.Args...)
-			run.Dir = "/"
-			if os.Geteuid() == 0 {
-				run.SysProcAttr = &syscall.SysProcAttr{Credential: &syscall.Credential{Uid: 65534, Gid: 65534}}
-			}
-			if output, err := run.Output(); err == nil || len(output) != 0 {
-				t.Errorf("%s, %s: printed %q (%v), want an error", name, command.Purpose, output, err)
-			}
+		available, err := DirectoryAvailable(locator, path, executor)
+		if available || err == nil || (name != "inaccessible-link" && errors.Is(err, core.ErrPathNotDirectory)) {
+			t.Errorf("%s: available=%v, error=%v, want inspection failure", name, available, err)
+		}
+		command := WorkerRecoveryCommand(locator, path)
+		if output, err := executor.Execute(&command); err != nil || output.Status == 0 || len(output.Stdout) != 0 {
+			t.Errorf("%s: recovery output=%+v (%v), want unknown", name, output, err)
 		}
 	}
 }
@@ -138,7 +159,7 @@ func TestAPathThatIsThereIsNotAbsentWhateverItsNameAndTheTargetsSettings(t *test
 				if err := os.Symlink("nowhere", path); err != nil {
 					t.Fatal(err)
 				}
-				expect("a dangling link", "unknown", "unknown")
+				expect("a dangling link", "not-directory", "unknown")
 				record := WorkerExitRecordReadOf(locator, parent, core.WorkerRootLayout{ExitEvidence: name})
 				if got := answer(*record.Command); got != "unknown" {
 					t.Errorf("exit record behind a dangling link: %q", got)
@@ -152,7 +173,7 @@ func TestAPathThatIsThereIsNotAbsentWhateverItsNameAndTheTargetsSettings(t *test
 				if err := os.WriteFile(path, nil, 0o644); err != nil {
 					t.Fatal(err)
 				}
-				expect("a file", "unknown", "unknown")
+				expect("a file", "not-directory", "unknown")
 				if err := os.Remove(path); err != nil {
 					t.Fatal(err)
 				}
@@ -171,6 +192,20 @@ func TestAPathThatIsThereIsNotAbsentWhateverItsNameAndTheTargetsSettings(t *test
 					expect(file.name, "present", file.recovery)
 				}
 			})
+		}
+	}
+}
+
+func TestDirectoryAvailablePreservesProbeFailures(t *testing.T) {
+	locator := &core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorSshBare, SSH: &core.SshTarget{Destination: "test"}}
+	for _, out := range []core.CommandOutput{
+		{Stdout: []byte("unknown")},
+		{Status: 1, Stderr: []byte("permission denied")},
+		{Status: 255, Stdout: []byte("not-directory"), Stderr: []byte("ssh disconnected")},
+	} {
+		executor := &workerTestExecutor{execute: func(*core.CommandSpec) (core.CommandOutput, error) { return out, nil }}
+		if available, err := DirectoryAvailable(locator, "/retained", executor); available || err == nil || errors.Is(err, core.ErrPathNotDirectory) {
+			t.Errorf("%+v: available=%v, error=%v, want inspection failure", out, available, err)
 		}
 	}
 }

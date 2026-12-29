@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"strings"
@@ -37,6 +38,8 @@ type observedRecoveryExecutor struct {
 	probes, reads, publications int
 	denied                      bool
 	exit                        string
+	directoryStatus             string
+	directoryChecks             []string
 }
 
 func (e *observedRecoveryExecutor) Execute(command *core.CommandSpec) (core.CommandOutput, error) {
@@ -62,6 +65,13 @@ func (e *observedRecoveryExecutor) Execute(command *core.CommandSpec) (core.Comm
 		if strings.Contains(args, "windows-probe") {
 			if e.wantDigest != "" && !strings.Contains(args, e.wantDigest) {
 				return core.CommandOutput{}, errors.New("wrong recovery digest")
+			}
+			if strings.Contains(args, `"--mode" "directory"`) {
+				e.directoryChecks = append(e.directoryChecks, args)
+				if e.directoryStatus == "denied" {
+					return core.CommandOutput{Status: 1, Stderr: []byte("hel-run-start\naccess denied\n\nhel-run-exit: 1\n")}, nil
+				}
+				return core.CommandOutput{Stdout: []byte(e.directoryStatus + "\n"), Stderr: []byte("hel-run-start\n\nhel-run-exit: 0\n")}, nil
 			}
 			e.reads++
 			if !e.published {
@@ -521,10 +531,8 @@ func TestWindowsRecoveryFullDiskMissingControl(t *testing.T) {
 	}
 }
 
-func TestWindowsRecoveryLocalizedStartupDiskFull(t *testing.T) {
-	if !ownedRecoveryChild(t) {
-		return
-	}
+func windowsExitFixture(t *testing.T, host string) (*ownedRecoveryFixture, *observedRecoveryExecutor) {
+	t.Helper()
 	source := filepath.Join(t.TempDir(), "worker")
 	if err := os.WriteFile(source, []byte(core.WorkerBuildStamp()), 0600); err != nil {
 		t.Fatal(err)
@@ -532,7 +540,6 @@ func TestWindowsRecoveryLocalizedStartupDiskFull(t *testing.T) {
 	t.Setenv("MJ_WORKER_BINARY", source)
 	pinTestWindowsRecoverySource(t, source)
 
-	const host = "windows-localized-full"
 	target := core.TargetLocatorSshBare{Host: host, Workspace: "D:/work/" + core.LeasedRelaySession}
 	ssh := &core.SshTarget{Destination: host, Os: core.SshHostOsWindows}
 	paths := core.SessionStoragePaths{
@@ -545,17 +552,128 @@ func TestWindowsRecoveryLocalizedStartupDiskFull(t *testing.T) {
 		WindowsProbeRoot:    paths.WorkerRoot,
 		Restart:             recoveryRestartPlan("restart", core.NewCommandSpec("unused", nil).WithPurpose("test restart")),
 	})
-	owned.initial = worker.LaunchRecord{Revision: 1, OperationID: "disk-launch", State: worker.LaunchAccepted}
-	stopped := time.Now().UTC().Add(-time.Minute)
+	owned.initial = worker.LaunchRecord{Revision: 1, OperationID: "current-launch", State: worker.LaunchAccepted}
 	probe := &observedRecoveryExecutor{
 		unresponsiveRecoveryExecutor: unresponsiveRecoveryExecutor{published: true},
 		answers:                      []string{"dead", "dead", "dead", "dead", "dead", "dead"},
-		exit:                         fmt.Sprintf(`{"launch_id":"disk-launch","at":"%s","reason":"Espace disque insuffisant","harness_startup_failure":{"message":"Espace disque insuffisant","no_space":true}}`, stopped.Format(time.RFC3339)),
 	}
 	owned.wrap = func(executor core.CancellableProcessExecutor) core.CommandExecutor {
 		probe.CancellableProcessExecutor = executor
 		return probe
 	}
+	return owned, probe
+}
+
+func TestWindowsRecoveryTypedMissingWorkingDirectoryIsWorkspaceMissing(t *testing.T) {
+	if !ownedRecoveryChild(t) {
+		return
+	}
+	t.Setenv("MJ_INSTANCE", "directory-obstruction")
+	const directory = `D:\work\private-checkout`
+	const diagnostic = "worker working directory " + directory + " is unavailable: The system cannot find the path specified. (os error 3)"
+	owned, probe := windowsExitFixture(t, "windows-missing-directory")
+	owned.plan.Workspace = &sessiontypes.WorkerWorkspace{Directory: directory}
+	var observed MissingTargetObservation
+	owned.missingTarget = func(_ context.Context, _ string, obs MissingTargetObservation) (bool, func(), error) {
+		observed = obs
+		return true, nil, nil
+	}
+	exit := func(launch string) string {
+		return fmt.Sprintf(`{"launch_id":%q,"reason":%q,"harness_startup_failure":{"message":%q,"kind":"working_directory_unavailable","no_space":false}}`, launch, diagnostic, diagnostic)
+	}
+
+	// Stale evidence must not prevent a new launch.
+	probe.exit = exit("earlier-launch")
+	owned.expect(false, WorkerRecoveryOutcomeKindRestartedDead)
+	owned.initial = owned.record
+	owned.initial.State = worker.LaunchAccepted
+	probe.restarted = false
+	probe.exit = exit(owned.initial.OperationID)
+
+	if len(probe.directoryChecks) != 0 || observed != (MissingTargetObservation{}) {
+		t.Fatalf("stale launch triggered checks %v or observation %+v", probe.directoryChecks, observed)
+	}
+	record, err := store.ReadDurableSessionRecord(core.LeasedRelaySession)
+	if err != nil || record == nil {
+		t.Fatalf("session: %v", err)
+	}
+	revision := record.UpdatedAt
+	// Replay the same accepted launch and exit while only the directory changes.
+	owned.deferRestart = true
+	check := func(status string) (WorkerRecoveryOutcome, error) {
+		t.Helper()
+		probe.directoryStatus = status
+		probe.directoryChecks = nil
+		probe.answers = []string{"dead", "dead"}
+		probe.probes = 0
+		outcome, err := owned.run(false)
+		if len(probe.directoryChecks) != 1 || !strings.Contains(probe.directoryChecks[0], `"--root" "`+directory+`"`) {
+			t.Fatalf("%s: directory checks = %q, err = %v", status, probe.directoryChecks, err)
+		}
+		if status != "absent" && (observed != (MissingTargetObservation{}) || probe.restarted || outcome.WorkspaceMissing != "" || outcome.workspaceFailure != "") {
+			t.Fatalf("%s: observation %+v, restarted %v, outcome %+v", status, observed, probe.restarted, outcome)
+		}
+		return outcome, err
+	}
+	if outcome, err := check("present"); err != nil || outcome.Kind != WorkerRecoveryOutcomeKindRestartDeferred || outcome.ExitCause.English() != "" {
+		t.Fatalf("present: outcome %+v, error %v", outcome, err)
+	}
+	if _, err := check("denied"); err == nil || !strings.Contains(err.Error(), "access denied") {
+		t.Fatalf("denied: error %v", err)
+	}
+	outcome, err := check("absent")
+	if err != nil {
+		t.Fatal(err)
+	}
+	record, err = store.ReadDurableSessionRecord(core.LeasedRelaySession)
+	if err != nil || record == nil || record.UpdatedAt != revision {
+		t.Fatalf("session changed from revision %q: %+v, %v", revision, record, err)
+	}
+	if observed != (MissingTargetObservation{WorkspaceMissing: true, ObservedRevision: revision}) {
+		t.Errorf("missing workspace observation = %+v, want only the marker and revision %q", observed, revision)
+	}
+	if record.LastError != nil {
+		t.Errorf("worker diagnosis saved as LastError instead of awaiting the recovery-copy decision: %q", *record.LastError)
+	}
+	if outcome.Kind != WorkerRecoveryOutcomeKindWorkspaceMissing || outcome.WorkspaceMissing != directory || outcome.workspaceFailure != diagnostic || probe.restarted {
+		t.Fatalf("outcome = %+v, restarted = %v; want WorkspaceMissing", outcome, probe.restarted)
+	}
+	if intent, err := store.LoadWorkerRestart(core.LeasedRelaySession); err != nil || intent != nil {
+		t.Fatalf("restart left pending: %+v, %v", intent, err)
+	}
+
+	// The missing-target callback above left this revision untouched. A file
+	// in the same place must now settle the failure without losing placement.
+	observed = MissingTargetObservation{}
+	logs := &smLockedLog{}
+	previous := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(logs, nil)))
+	defer slog.SetDefault(previous)
+	outcome, err = check("not-directory")
+	if err != nil || outcome.Kind != WorkerRecoveryOutcomeKindHarnessStartupFailed {
+		t.Fatalf("obstructed directory: %+v, %v", outcome, err)
+	}
+	id := core.LeasedRelaySession
+	failed, err := store.ReadDurableSessionRecord(id)
+	if err != nil || failed == nil || failed.State != core.SessionStateError || failed.LastError == nil || !record.Target.SameResource(failed.Target) {
+		t.Fatalf("want Error at original placement: %+v, %v", failed, err)
+	}
+	trace := "mj --instance=directory-obstruction trace --session " + id
+	if !strings.Contains(*failed.LastError, trace) || strings.Contains(*failed.LastError, "private-checkout") || *failed.LastError != workerstaging.WorkspaceObstructedDetail(id) {
+		t.Fatalf("want safe trace guidance: %q", *failed.LastError)
+	}
+	checkDirectoryFailureWarning(t, logs, id, diagnostic, directory+" is not a directory")
+}
+
+func TestWindowsRecoveryLocalizedStartupDiskFull(t *testing.T) {
+	if !ownedRecoveryChild(t) {
+		return
+	}
+	const host = "windows-localized-full"
+	owned, probe := windowsExitFixture(t, host)
+	paths := owned.plan.Storage
+	stopped := time.Now().UTC().Add(-time.Minute)
+	probe.exit = fmt.Sprintf(`{"launch_id":"current-launch","at":"%s","reason":"Espace disque insuffisant","harness_startup_failure":{"message":"Espace disque insuffisant","no_space":true}}`, stopped.Format(time.RFC3339))
 	owned.expect(false, WorkerRecoveryOutcomeKindStorageFull)
 
 	home := `C:\Users\test`
@@ -742,7 +860,7 @@ func TestWindowsRecoveryUnavailablePinGuidance(t *testing.T) {
 			outcome, err := recoverWithPark(context.Background(), core.NewRecoveryGate(), plan, false, test.allowRestart, nil, func(executor core.CancellableProcessExecutor) core.CommandExecutor {
 				fixture.CancellableProcessExecutor = executor
 				return fixture
-			}, nil)
+			}, nil, nil)
 			if fixture.probes != 2 || fixture.staged || fixture.restarted {
 				t.Errorf("unexpected recovery: %+v", fixture)
 			}

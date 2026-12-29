@@ -497,7 +497,7 @@ func (c *Controller) repairExistingEnvironment(ctx context.Context, sessionID st
 				return core.MaterializedSession{}, err
 			}
 			native := targets.TargetProfileHome(&backend, sessionID, &profile)
-			available, err := directoryAvailable(&backend, native, executor)
+			available, err := workerstaging.DirectoryAvailable(&backend, native, executor)
 			if err != nil {
 				return core.MaterializedSession{}, err
 			}
@@ -811,7 +811,7 @@ func (c *Controller) recoverMissingParentData(ctx context.Context, sessionID str
 			return core.MaterializedSession{}, err
 		}
 		home := targets.TargetProfileHome(&backend, sessionID, &profile)
-		available, err := directoryAvailable(&backend, home, executor)
+		available, err := workerstaging.DirectoryAvailable(&backend, home, executor)
 		if err != nil {
 			return core.MaterializedSession{}, err
 		}
@@ -1559,7 +1559,7 @@ func (c *Controller) removeCheckoutRecoveryStaging(sessionID string, backend *co
 
 	removeStage := true
 	if owned && checkoutSource == nil {
-		removeStage, err = directoryAvailable(backend, stage, executor)
+		removeStage, err = workerstaging.DirectoryAvailable(backend, stage, executor)
 		if err != nil {
 			return err
 		}
@@ -1724,7 +1724,7 @@ func (c *Controller) readyCheckoutRecovery(ctx context.Context, sessionID string
 	if err != nil || recovery == nil {
 		return nil, err
 	}
-	if exists, err := directoryAvailable(&backend, stripTildePrefix(recovery.StagingRoot), executor); err != nil || !exists {
+	if exists, err := workerstaging.DirectoryAvailable(&backend, stripTildePrefix(recovery.StagingRoot), executor); err != nil || !exists {
 		return nil, err
 	}
 	if ready, err := checkoutMarkerMatches(sessionID, &backend, recovery, executor); err != nil || !ready {
@@ -1909,7 +1909,7 @@ func (c *Controller) recoverMissingCheckout(ctx context.Context, sessionID strin
 		if !ok {
 			return core.MaterializedSession{}, errors.New("managed project directory is missing")
 		}
-		rootPresent, err := directoryAvailable(&backend, effective.Worktree.WorktreeRoot, executor)
+		rootPresent, err := workerstaging.DirectoryAvailable(&backend, effective.Worktree.WorktreeRoot, executor)
 		if err != nil {
 			return core.MaterializedSession{}, err
 		}
@@ -2132,13 +2132,13 @@ func (c *Controller) recoverMissingCheckout(ctx context.Context, sessionID strin
 	if err := uploadCheckpointSpec(executor, &backend, sessionID, localSpec, remoteSpec); err != nil {
 		return core.MaterializedSession{}, err
 	}
-	available, err := directoryAvailable(&backend, destination, executor)
+	available, err := workerstaging.DirectoryAvailable(&backend, destination, executor)
 	if err != nil {
 		return core.MaterializedSession{}, err
 	}
 	missing := !available
 	for _, publication := range recovery.AdditionalCheckouts {
-		available, err := directoryAvailable(&backend, livePath(publication.DestinationCheckout), executor)
+		available, err := workerstaging.DirectoryAvailable(&backend, livePath(publication.DestinationCheckout), executor)
 		if err != nil {
 			return core.MaterializedSession{}, err
 		}
@@ -2177,7 +2177,7 @@ func (c *Controller) recoverMissingCheckout(ctx context.Context, sessionID strin
 			existingRepositories := map[string]struct{}{}
 			for _, repository := range bundle.Repositories {
 				dotGit := core.Join(core.Join(livePath(recovery.Restore.WorkspaceRoot), repository.Destination), ".git")
-				present, err := directoryAvailable(&backend, dotGit, executor)
+				present, err := workerstaging.DirectoryAvailable(&backend, dotGit, executor)
 				if err != nil {
 					return core.MaterializedSession{}, err
 				}

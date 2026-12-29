@@ -571,6 +571,12 @@ type WorkerHarnessStartupFailure struct {
 	NoSpace *bool `json:"no_space,omitempty"`
 }
 
+// WorkingDirectoryUnavailable is a permanent verdict. The same startup
+// step can time out or fail transiently without this marker.
+func (f *WorkerHarnessStartupFailure) WorkingDirectoryUnavailable() bool {
+	return f != nil && f.Kind != nil && *f.Kind == WorkerHarnessStartupFailureKindWorkingDirectoryUnavailable
+}
+
 // IsNoSpace uses the worker's verdict before consulting a legacy message.
 func (f WorkerHarnessStartupFailure) IsNoSpace() bool {
 	if f.NoSpace != nil {
