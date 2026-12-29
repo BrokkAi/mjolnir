@@ -779,6 +779,7 @@
     "Downloading update…": "Descargando actualización…",
     "Downloading version %s of this app. Choose Restart to update when it finishes; your sessions keep running.": "Descargando la versión %s de esta aplicación. Elige Reiniciar para actualizar cuando termine; tus sesiones siguen en ejecución.",
     "Draft not saved — will retry when online": "Borrador no guardado — se reintentará al recuperar la conexión",
+    "Due now": "Vence ahora",
     "EC2: %s (%d vCPU · %s GiB RAM)": {
       "one": "EC2: %s (%d vCPU · %s GiB de RAM)",
       "other": "EC2: %s (%d vCPU · %s GiB de RAM)"
@@ -1080,6 +1081,7 @@
     "New session (%s)": "Nueva sesión (%s)",
     "New session…": "Nueva sesión…",
     "Next": "Siguiente",
+    "Next in %s": "Próxima en %s",
     "Next match": "Coincidencia siguiente",
     "Next session in the sidebar": "Siguiente sesión en la barra lateral",
     "Next ›": "Siguiente ›",
@@ -1376,6 +1378,7 @@
     "Save container settings": "Guardar la configuración del contenedor",
     "Save key": "Guardar clave",
     "Saving…": "Guardando…",
+    "Scheduled wakes (%d)": "Activaciones programadas (%d)",
     "Search": "Buscar",
     "Search bundles": "Buscar bundles",
     "Search hits for “%s”": "Resultados de “%s”",

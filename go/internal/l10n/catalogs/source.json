@@ -17516,6 +17516,16 @@
         "internal/tui/resume.go"
       ]
     },
+    "Scheduled (%d)": {
+      "in": [
+        "internal/tui/render_sessions.go"
+      ]
+    },
+    "Scheduled for %s": {
+      "in": [
+        "internal/chat/chat_active_render.go"
+      ]
+    },
     "Scroll notification down": {
       "in": [
         "internal/tui/actions.go"

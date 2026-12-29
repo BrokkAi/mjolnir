@@ -126,6 +126,10 @@ const ArchiveSchemaVersionNoticeWords uint32 = 19
 // this schema whatever else it carries.
 const ArchiveSchemaVersionReplyWords uint32 = 20
 
+// ArchiveSchemaVersionScheduledWakes carries pending utility schedules.
+// Older readers decode the canonical mailbox strictly.
+const ArchiveSchemaVersionScheduledWakes uint32 = 21
+
 // MjolnirRefNamespace holds Mjolnir's private Git refs: review baselines,
 // review points and reviewed trees. They are bookkeeping, never pushed, and
 // some name a bare tree.
@@ -1471,6 +1475,7 @@ func (p *CanonicalQueuedPrompt) UnmarshalJSON(data []byte) error {
 // it and will not send it again, so restore must reinstate this for the mail
 // to arrive at all. Unknown fields are refused.
 type CanonicalMailbox struct {
+	ScheduledWakes []ScheduledWake `json:"scheduled_wakes,omitempty"`
 	// PendingEvents are accepted events not yet handed to the agent, in
 	// delivery order. Events a hook had taken without confirming come first,
 	// where returning its lease puts them.
@@ -1565,7 +1570,8 @@ func (m *CanonicalMailbox) UnmarshalJSON(data []byte) error {
 }
 
 func (m *CanonicalMailbox) IsEmpty() bool {
-	return len(m.PendingEvents) == 0 && len(m.DeliveredEventKeys) == 0 && len(m.ReleasedFinishedKeys) == 0 &&
+	return len(m.ScheduledWakes) == 0 &&
+		len(m.PendingEvents) == 0 && len(m.DeliveredEventKeys) == 0 && len(m.ReleasedFinishedKeys) == 0 &&
 		len(m.PromptContexts) == 0 &&
 		m.QuotaInput.IsEmpty()
 }
@@ -1585,6 +1591,28 @@ func (q CanonicalQuotaInput) Blocks() []json.RawMessage {
 // Validate checks the shape the worker's own admission guarantees, again
 // before an archive or seed can become relay state.
 func (m *CanonicalMailbox) Validate() error {
+	seen := make(map[string]bool, len(m.ScheduledWakes))
+	dynamic := false
+	for _, wake := range m.ScheduledWakes {
+		if strings.TrimSpace(wake.ID) == "" || strings.TrimSpace(wake.Prompt) == "" || wake.NextFireAtMs <= 0 {
+			return fmt.Errorf("archived scheduled wake %q requires an ID, prompt and positive fire time", wake.ID)
+		}
+		if wake.ExpiresAtMs != nil && *wake.ExpiresAtMs <= 0 {
+			return fmt.Errorf("archived scheduled wake %q has a non-positive expiry", wake.ID)
+		}
+		if seen[wake.ID] {
+			return fmt.Errorf("duplicate archived scheduled wake %q", wake.ID)
+		}
+		seen[wake.ID] = true
+		if wake.Cron == "" {
+			if dynamic || wake.Recurring || strings.TrimSpace(wake.Reason) == "" {
+				return fmt.Errorf("invalid or duplicate archived dynamic wake %q", wake.ID)
+			}
+			dynamic = true
+		} else if strings.TrimSpace(wake.Cron) == "" {
+			return fmt.Errorf("archived scheduled wake %q has a blank cron expression", wake.ID)
+		}
+	}
 	for _, block := range m.QuotaInput.Blocks() {
 		var decoded acpschema.ContentBlock
 		if err := json.Unmarshal(block, &decoded); err != nil {

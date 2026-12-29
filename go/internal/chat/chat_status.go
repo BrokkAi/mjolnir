@@ -258,7 +258,7 @@ func (c *ChatState) SessionActivity() *client.SessionActivity {
 }
 
 func (c *ChatState) backgroundTaskCount() int {
-	return len(c.sessionActivity.BackgroundCommands)
+	return len(c.sessionActivity.BackgroundCommands) + len(c.sessionActivity.ScheduledWakes)
 }
 
 // SubagentCount is Rust's crate-private `subagent_count()`, exported

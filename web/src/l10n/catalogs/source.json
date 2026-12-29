@@ -2940,6 +2940,11 @@
         "web/src/features/conversation/Composer.tsx"
       ]
     },
+    "Due now": {
+      "in": [
+        "web/src/features/conversation/LiveActivityBars.tsx"
+      ]
+    },
     "EC2: %s (%d vCPU · %s GiB RAM)": {
       "in": [
         "web/src/features/move/MoveView.tsx"
@@ -4450,6 +4455,11 @@
     "Next": {
       "in": [
         "web/src/features/elicitation/ElicitationCard.tsx"
+      ]
+    },
+    "Next in %s": {
+      "in": [
+        "web/src/features/conversation/LiveActivityBars.tsx"
       ]
     },
     "Next match": {
@@ -6014,6 +6024,11 @@
     "Saving…": {
       "in": [
         "web/src/features/settings/ManagedSetupDialog.tsx"
+      ]
+    },
+    "Scheduled wakes (%d)": {
+      "in": [
+        "web/src/features/conversation/LiveActivityBars.tsx"
       ]
     },
     "Search": {

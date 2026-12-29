@@ -91,23 +91,6 @@ func utilMCPRequired(value any, key string) (string, error) {
 	return text, nil
 }
 
-// utilMCPTask is a spawned task that can be aborted (Rust's JoinHandle).
-// generation tells a wakeup it is still the current one.
-type utilMCPTask struct {
-	generation uint64
-	cancel     context.CancelFunc
-	done       chan struct{}
-}
-
-func (t *utilMCPTask) finished() bool {
-	select {
-	case <-t.done:
-		return true
-	default:
-		return false
-	}
-}
-
 // utilMCPRuntimeCapabilities is what a launch offers the service: the
 // harness, whether it offers gh_subscribe, and the sub-agent endpoint that
 // carries a subscription to the daemon.
@@ -131,15 +114,9 @@ type utilMCPService struct {
 
 	monitorsMu sync.Mutex
 	monitors   map[string]*utilMCPMonitor
-	// supervisors counts the monitor supervisors and timers still running.
-	// Each is added under its own map's lock while ctx is live, so Shutdown,
-	// which cancels ctx and then takes those locks, waits for every one
-	// started (Rust kills the group when the runtime drops the task).
-	supervisors sync.WaitGroup
-	jobsMu      sync.Mutex
-	jobs        map[string]*utilMCPJob
-	wakeupMu    sync.Mutex
-	wakeup      *utilMCPTask
+	// Shutdown joins monitor supervisors registered under monitorsMu while ctx is live.
+	supervisors     sync.WaitGroup
+	scheduleChanged chan struct{}
 	// fetchCache is the worker-scoped cache web_fetch pages from.
 	fetchCache *utilMCPFetchCache
 	// monitorBeforeResolve stops the next monitor start before its shell is
@@ -183,17 +160,14 @@ func wakeFailureReason(err error) string {
 	return err.Error()
 }
 
-// Each timer or cron job owns its retry state until delivery or cancellation.
+const scheduledWakeRetryInterval = time.Second
+
 type scheduledWakeRetry struct {
-	interval time.Duration
-	reason   string
-	since    time.Time
+	reason string
+	since  time.Time
 }
 
-func (r *scheduledWakeRetry) deliver(s *utilMCPService, key, text string) bool {
-	err := RelayWriteValue(s.relay, func(guard *DurableRelay) error {
-		return guard.DeliverAgentWake(core.UtilMCPServer, key, text)
-	})
+func (r *scheduledWakeRetry) result(key string, err error) bool {
 	if err != nil {
 		var refused *mailboxEventRefusal
 		// Local wakes wait through lifecycle changes even when the relay
@@ -207,7 +181,7 @@ func (r *scheduledWakeRetry) deliver(s *utilMCPService, key, text string) bool {
 				r.since = time.Now()
 			}
 			r.reason = reason
-			slog.Warn("utility wake not accepted; retrying", "key", key, "retry_after", r.interval, "error", err)
+			slog.Warn("utility wake not accepted; retrying", "key", key, "retry_after", scheduledWakeRetryInterval, "error", err)
 		}
 		return false
 	}
@@ -216,26 +190,7 @@ func (r *scheduledWakeRetry) deliver(s *utilMCPService, key, text string) bool {
 		r.reason = ""
 		r.since = time.Time{}
 	}
-	_ = s.dispatch.trySend()
 	return true
-}
-
-// admitScheduledWake counts one pending wakeup or cron job until release.
-// The caller holds the lock of the timer it is about to start.
-func (s *utilMCPService) admitScheduledWake() (release func(), err error) {
-	if s.ctx.Err() != nil {
-		return nil, errors.New("service is shutting down")
-	}
-	uncount, err := admitCounted(s.relay, func(owner *DurableRelay) *int { return &owner.scheduledWakes },
-		"the session is being checkpointed or its worker replaced; schedule this again in a moment")
-	if err != nil {
-		return nil, err
-	}
-	s.supervisors.Add(1)
-	return func() {
-		uncount()
-		s.supervisors.Done()
-	}, nil
 }
 
 // call answers one tool request. ctx is the service's; connected also ends when
@@ -367,99 +322,44 @@ func scheduledWakeText(reason, prompt string) string {
 
 func (s *utilMCPService) schedule(arguments any, minimum time.Duration) (any, error) {
 	stop, _ := utilMCPBool(arguments, "stop")
-	var (
-		delay int64
-		text  string
-	)
-	if !stop {
-		var ok bool
-		if delay, ok = utilMCPI64(arguments, "delay_seconds"); !ok {
-			return nil, errors.New("missing delay_seconds")
-		}
-		prompt, err := utilMCPRequired(arguments, "prompt")
-		if err != nil {
-			return nil, err
-		}
-		reason, err := utilMCPRequired(arguments, "reason")
-		if err != nil {
-			return nil, err
-		}
-		text = scheduledWakeText(reason, prompt)
-		if err := validateUtilityWake(text); err != nil {
-			return nil, fmt.Errorf("shorten the wakeup reason or prompt: %w", err)
-		}
-	}
-	s.wakeupMu.Lock()
-	defer s.wakeupMu.Unlock()
-	var release func()
-	if !stop {
-		var err error
-		if release, err = s.admitScheduledWake(); err != nil {
-			return nil, err
-		}
-	}
-	cancelled := 0
-	if task := s.wakeup; task != nil {
-		s.wakeup = nil
-		if !task.finished() {
-			cancelled = 1
-		}
-		task.cancel()
-	}
 	if stop {
-		return jsonvalue.Object{{Key: "stopped", Value: true}, {Key: "cancelled_wakeups", Value: int64(cancelled)}}, nil
+		cancelled, err := s.changeSchedule("", nil)
+		if err != nil {
+			return nil, err
+		}
+		return jsonvalue.Object{{Key: "stopped", Value: true}, {Key: "cancelled_wakeups", Value: cancelled}}, nil
+	}
+	delay, ok := utilMCPI64(arguments, "delay_seconds")
+	if !ok {
+		return nil, errors.New("missing delay_seconds")
+	}
+	prompt, err := utilMCPRequired(arguments, "prompt")
+	if err != nil {
+		return nil, err
+	}
+	reason, err := utilMCPRequired(arguments, "reason")
+	if err != nil {
+		return nil, err
+	}
+	if err := validateUtilityWake(scheduledWakeText(reason, prompt)); err != nil {
+		return nil, fmt.Errorf("shorten the wakeup reason or prompt: %w", err)
 	}
 	clamped := min(max(delay, 60), 3600)
 	duration := time.Duration(clamped) * time.Second
 	if clamped == 60 {
 		duration = minimum
 	}
-	ctx, cancel := context.WithCancel(s.ctx)
-	generation := utilMCPIDs.Add(1) - 1
-	task := &utilMCPTask{generation: generation, cancel: cancel, done: make(chan struct{})}
-	go func() {
-		defer close(task.done)
-		defer release()
-		defer cancel()
-		timer := time.NewTimer(duration)
-		defer timer.Stop()
-		select {
-		case <-ctx.Done():
-		case <-timer.C:
-			// Cancellation and replacement are decided under the same lock
-			// as this delivery, so a replaced wakeup never fires. A full
-			// mailbox keeps the wakeup pending and retries.
-			retry := scheduledWakeRetry{interval: time.Second}
-			for {
-				delivered := func() bool {
-					s.wakeupMu.Lock()
-					defer s.wakeupMu.Unlock()
-					if s.wakeup == nil || s.wakeup.generation != generation {
-						return true
-					}
-					if retry.deliver(s, "wakeup-"+utilMCPID(), text) {
-						s.wakeup = nil
-						return true
-					}
-					return false
-				}()
-				if delivered {
-					return
-				}
-				backoff := time.NewTimer(retry.interval)
-				select {
-				case <-s.ctx.Done():
-					backoff.Stop()
-					return
-				case <-backoff.C:
-				}
-			}
-		}
-	}()
-	s.wakeup = task
+	at := time.Now().Add(duration)
+	id, err := core.NewCommandID("wakeup")
+	if err != nil {
+		return nil, err
+	}
+	if _, err = s.changeSchedule("", &core.ScheduledWake{ID: id, Prompt: prompt, Reason: reason, NextFireAtMs: at.UnixMilli()}); err != nil {
+		return nil, err
+	}
 	noop, _ := utilMCPBool(arguments, "noop")
 	return jsonvalue.Object{
-		{Key: "scheduled_for", Value: core.FormatChronoRFC3339(time.Now().Add(duration))},
+		{Key: "scheduled_for", Value: core.FormatChronoRFC3339(at)},
 		{Key: "clamped_delay_seconds", Value: clamped},
 		{Key: "was_clamped", Value: delay != clamped},
 		{Key: "noop", Value: noop},
@@ -557,18 +457,7 @@ func (g *UtilMCPShutdownGuard) Shutdown() {
 		s := g.service
 		s.cancel()
 		g.listener.Close() //nolint:errcheck // listener: closing it cannot lose data
-		s.wakeupMu.Lock()
-		if task := s.wakeup; task != nil {
-			s.wakeup = nil
-			task.cancel()
-		}
-		s.wakeupMu.Unlock()
-		s.jobsMu.Lock()
-		for _, job := range s.jobs {
-			job.task()
-		}
-		s.jobsMu.Unlock()
-		// Join every timer and monitor output writer. The worker retains
+		// Join every monitor output writer. The worker retains
 		// any monitor still awaiting exit after its stop allowance.
 		s.monitorsMu.Lock()
 		s.monitorsMu.Unlock() //nolint:staticcheck // SA2001: waits for monitors still starting
@@ -595,19 +484,20 @@ func utilMCPStartService(workerRoot, cwd string, environment map[string]string, 
 		capabilities: utilMCPRuntimeCapabilities{
 			harness: harness, githubSubscribe: githubSubscribe, subagents: subagents,
 		},
-		relay:      relay,
-		dispatch:   dispatchWake,
-		ctx:        ctx,
-		cancel:     cancel,
-		monitors:   map[string]*utilMCPMonitor{},
-		jobs:       map[string]*utilMCPJob{},
-		fetchCache: newUtilMCPFetchCache(),
+		relay:           relay,
+		dispatch:        dispatchWake,
+		ctx:             ctx,
+		cancel:          cancel,
+		monitors:        map[string]*utilMCPMonitor{},
+		scheduleChanged: make(chan struct{}, 1),
+		fetchCache:      newUtilMCPFetchCache(),
 	}
 	guard := &UtilMCPShutdownGuard{service: service, listener: listener, stopped: make(chan struct{}), socket: socket}
 	go func() {
 		defer close(guard.stopped)
-		var clients sync.WaitGroup
-		defer clients.Wait()
+		var serving sync.WaitGroup
+		serving.Go(service.runScheduledWakes)
+		defer serving.Wait()
 		for {
 			pending, err := listener.AcceptPending()
 			if err != nil {
@@ -616,9 +506,7 @@ func utilMCPStartService(workerRoot, cwd string, environment map[string]string, 
 				}
 				return
 			}
-			clients.Add(1)
-			go func() {
-				defer clients.Done()
+			serving.Go(func() {
 				stream := finishMCPConnection(ctx, pending)
 				if stream == nil {
 					return
@@ -626,7 +514,7 @@ func utilMCPStartService(workerRoot, cwd string, environment map[string]string, 
 				if err := serveUtilMCPClient(ctx, service, stream); err != nil {
 					slog.Warn("utility RPC failed", "error", err)
 				}
-			}()
+			})
 		}
 	}()
 	return guard, nil

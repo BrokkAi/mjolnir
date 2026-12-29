@@ -503,10 +503,6 @@ type DurableRelay struct {
 	// parkAnswerCallsOf names.
 	parkAnswerCalls   core.ParkToolCalls
 	parkAnswerCallsOf string
-	// scheduledWakes is the pending wakeups and cron jobs of the utility
-	// service. They live only in this process, so a replacement nobody asked
-	// for must not end it while one is pending.
-	scheduledWakes int
 	// unfinishedToolRequests counts the session's tool requests that the
 	// daemon has not finished and that have an effect. Their queue owns them
 	// (SubagentEndpoint). Nil while no queue is open. It takes the queue's
@@ -518,7 +514,7 @@ type DurableRelay struct {
 	// the last work the journal does not show (endUnjournaledWork).
 	idleFloorMs int64
 	// unjournaledAdmissions counts every admission of work the journal does
-	// not show: a terminal, a scheduled wakeup, a monitor, a reviewer. Such
+	// not show: a terminal, a monitor, a reviewer. Such
 	// work can start and end, and leave a process behind, without moving the
 	// latest ordinal, so a park compares this count as well.
 	unjournaledAdmissions uint64
@@ -1210,6 +1206,7 @@ func restoredRelaySnapshot(root, sessionID string) (core.RelaySnapshot, error) {
 	// claimed context may name a prompt the controller admits later under
 	// the same command ID; dispatch finds it there before that prompt starts.
 	if mailbox := restored.Mailbox; mailbox != nil {
+		snapshot.ScheduledWakes = mailbox.ScheduledWakes
 		snapshot.PendingMailboxEvents = mailbox.PendingEvents
 		snapshot.DeliveredMailboxEventKeys = mailbox.DeliveredEventKeys
 		snapshot.ReleasedFinishedKeys = mailbox.ReleasedFinishedKeys

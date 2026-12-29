@@ -59,7 +59,7 @@ func TestUtilMcpSocketTimersSessionCronAndMonitorPipes(t *testing.T) {
 	relay.Write(func(observed *DurableRelay) {
 		ordinal, digest = observed.LatestOrdinal(), observed.LatestDigest()
 	})
-	if _, err := guard.service.schedule(jsonvalue.Object{{Key: "delay_seconds", Value: int64(60)}, {Key: "prompt", Value: "replaced"}, {Key: "reason", Value: "test"}}, 30*time.Millisecond); err != nil {
+	if _, err := guard.service.schedule(jsonvalue.Object{{Key: "delay_seconds", Value: int64(3600)}, {Key: "prompt", Value: "replaced"}, {Key: "reason", Value: "test"}}, time.Minute); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := guard.service.schedule(jsonvalue.Object{{Key: "delay_seconds", Value: int64(60)}, {Key: "prompt", Value: "kept"}, {Key: "reason", Value: "test"}}, 5*time.Millisecond); err != nil {
@@ -105,8 +105,8 @@ func TestUtilMcpSocketTimersSessionCronAndMonitorPipes(t *testing.T) {
 
 	guard = utilMCPTestService(t, root, relay, wake)
 	defer guard.Shutdown()
-	if jobs := utilMCPTestRPC(t, path, "cron_list", map[string]any{})["jobs"].([]any); len(jobs) != 0 {
-		t.Fatalf("session cron jobs outlived their service: %v", jobs)
+	if jobs := utilMCPTestRPC(t, path, "cron_list", map[string]any{})["jobs"].([]any); len(jobs) != 1 {
+		t.Fatalf("expected one cron job after service restart, got %v", jobs)
 	}
 	timed := utilMCPTestRPC(t, path, "monitor", map[string]any{"description": "timeout", "command": "sleep 30", "timeout_ms": 5})
 	utilMCPTestWaitGone(t, guard, timed["task_id"].(string), 3*time.Second)

@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -143,34 +144,39 @@ func TestUtilMcpControllerReconcilesHarnessAndEnvironment(t *testing.T) {
 	}
 }
 
+func utilMCPTestScheduledWakes(relay *RelayCell) []core.ScheduledWake {
+	return RelayReadValue(relay, func(r *DurableRelay) []core.ScheduledWake {
+		return slices.Clone(r.snapshot.ScheduledWakes)
+	})
+}
+
 func TestUtilMcpCronFiringAndDeletion(t *testing.T) {
 	root := t.TempDir()
-	relay, err := openRelay(t, root, "cron-test", "test")
-	if err != nil {
-		t.Fatal(err)
-	}
+	relay := utilMCPTestRelay(t, root)
 	wake := newDispatchWakeChannel()
-	guard := utilMCPTestService(t, root, NewRelayCell(relay), wake)
+	guard := utilMCPTestService(t, root, relay, wake)
 	defer guard.Shutdown()
+	// Keep the natural deadline away from the test while making each job due.
+	cron := fmt.Sprintf("%d * * * *", time.Now().Add(30*time.Minute).Minute())
 	for _, recurring := range []bool{false, true} {
 		view, err := utilMCPCronCreate(guard.service, jsonvalue.Object{
-			{Key: "cron", Value: "* * * * *"}, {Key: "prompt", Value: "fire"}, {Key: "recurring", Value: recurring},
+			{Key: "cron", Value: cron}, {Key: "prompt", Value: "fire"}, {Key: "recurring", Value: recurring},
 		})
 		if err != nil {
 			t.Fatal(err)
 		}
 		idValue, _ := view.(jsonvalue.Object).Get("id")
 		id := idValue.(string)
-		guard.service.jobsMu.Lock()
-		job := guard.service.jobs[id]
+		jobs := utilMCPTestScheduledWakes(relay)
+		if len(jobs) != 1 || jobs[0].ID != id {
+			t.Fatalf("expected only cron job %s, got %v", id, jobs)
+		}
+		job := jobs[0]
 		if (job.ExpiresAtMs != nil) != recurring {
 			t.Fatalf("expires %v for recurring %v", job.ExpiresAtMs, recurring)
 		}
-		job.task()
 		job.NextFireAtMs = time.Now().UnixMilli() - 1
-		job.task, err = utilMCPCronArm(guard.service, id)
-		guard.service.jobsMu.Unlock()
-		if err != nil {
+		if _, err := guard.service.changeSchedule(id, &job); err != nil {
 			t.Fatal(err)
 		}
 		select {
@@ -179,21 +185,15 @@ func TestUtilMcpCronFiringAndDeletion(t *testing.T) {
 			t.Fatal("the job did not fire")
 		}
 		if recurring {
-			guard.service.jobsMu.Lock()
-			_, kept := guard.service.jobs[id]
-			guard.service.jobsMu.Unlock()
-			if !kept {
-				t.Fatal("a recurring job was dropped after firing")
+			jobs = utilMCPTestScheduledWakes(relay)
+			if len(jobs) != 1 || jobs[0].ID != id || jobs[0].NextFireAtMs <= job.NextFireAtMs {
+				t.Fatal("recurring job was not rescheduled after firing")
 			}
 			if _, err := utilMCPCronDelete(guard.service, id); err != nil {
 				t.Fatal(err)
 			}
 		}
-		// The wake is delivered under jobsMu, and the job is removed in the
-		// same hold, so the map is empty as soon as the lock is free.
-		guard.service.jobsMu.Lock()
-		remaining := len(guard.service.jobs)
-		guard.service.jobsMu.Unlock()
+		remaining := len(utilMCPTestScheduledWakes(relay))
 		if remaining != 0 {
 			t.Fatalf("%d jobs remain", remaining)
 		}
@@ -299,7 +299,7 @@ func TestUtilMcpRejectsOversizedScheduledWakes(t *testing.T) {
 		if err == nil || !strings.Contains(err.Error(), advice) {
 			t.Fatalf("expected error containing %q, got %v", advice, err)
 		}
-		if pending := RelayWriteValue(relay, func(r *DurableRelay) int { return r.scheduledWakes }); pending != want {
+		if pending := len(utilMCPTestScheduledWakes(relay)); pending != want {
 			t.Fatalf("got %d scheduled wakes, want %d", pending, want)
 		}
 	}
@@ -312,33 +312,20 @@ func TestUtilMcpRejectsOversizedScheduledWakes(t *testing.T) {
 		{Key: "cron", Value: "* * * * *"}, {Key: "prompt", Value: oversized},
 	})
 	checkRejected(err, "shorten the cron expression or prompt", 0)
-	s.jobsMu.Lock()
-	jobs := len(s.jobs)
-	s.jobsMu.Unlock()
-	if jobs != 0 {
-		t.Fatalf("%d cron jobs registered", jobs)
-	}
-
 	if err := schedule("fire", "test"); err != nil {
 		t.Fatal(err)
 	}
-	s.wakeupMu.Lock()
-	original := s.wakeup
-	if original == nil {
-		s.wakeupMu.Unlock()
-		t.Fatal("valid timer was not registered")
+	timer := func() core.ScheduledWake {
+		t.Helper()
+		jobs := utilMCPTestScheduledWakes(relay)
+		if len(jobs) != 1 || jobs[0].Cron != "" {
+			t.Fatal("expected one requested wake")
+		}
+		return jobs[0]
 	}
-	cancel := original.cancel
-	cancelled := false
-	original.cancel = func() {
-		cancelled = true
-		cancel()
-	}
-	s.wakeupMu.Unlock()
+	original := timer()
 	checkRejected(schedule("fire", oversized), timerAdvice, 1)
-	s.wakeupMu.Lock()
-	defer s.wakeupMu.Unlock()
-	if s.wakeup != original || cancelled {
+	if timer() != original {
 		t.Fatal("rejected replacement disturbed the existing timer")
 	}
 }
@@ -353,7 +340,7 @@ func TestUtilMcpWakeBudgetBoundary(t *testing.T) {
 	}{
 		{"timer", func(prompt string) string { return scheduledWakeText("test", prompt) }},
 		{"cron", func(prompt string) string {
-			return (&utilMCPJob{ID: id, Cron: "* * * * *", Prompt: prompt, Recurring: true}).wakeText()
+			return cronWakeText(core.ScheduledWake{ID: id, Cron: "* * * * *", Prompt: prompt, Recurring: true})
 		}},
 		{"monitor", func(description string) string { return monitorOutputPrefix(id, description) + batch }},
 	} {
@@ -387,17 +374,17 @@ func TestUtilMcpWakeBudgetBoundary(t *testing.T) {
 func TestUtilMcpScheduledWakeRetries(t *testing.T) {
 	root := core.ShortTempDir(t)
 	relay := utilMCPTestRelay(t, root)
-	wake := newDispatchWakeChannel()
-	guard := utilMCPTestService(t, root, relay, wake)
-	defer guard.Shutdown()
-
 	log := newRuntimeRelayCapturedLog()
 	defer testSupportUseSlog(slog.New(slog.NewTextHandler(log, &slog.HandlerOptions{Level: slog.LevelDebug})))()
 
 	prompt := strings.Repeat("x", core.RelayMailboxByteBudget/2)
-	retry := scheduledWakeRetry{interval: time.Second}
+	var retry scheduledWakeRetry
 	deliver := func() bool {
-		return retry.deliver(guard.service, "wakeup-"+utilMCPID(), prompt)
+		key := "wakeup-" + utilMCPID()
+		err := RelayWriteValue(relay, func(r *DurableRelay) error {
+			return r.DeliverAgentWake(core.UtilMCPServer, key, prompt)
+		})
+		return retry.result(key, err)
 	}
 	op := "move"
 	relay.Write(func(r *DurableRelay) { r.setQuiescedOperation(&op) })
@@ -418,11 +405,6 @@ func TestUtilMcpScheduledWakeRetries(t *testing.T) {
 	if !deliver() {
 		t.Fatal("wake still refused after checkpoint")
 	}
-	select {
-	case <-wake.wakes:
-	default:
-		t.Fatal("accepted wake did not signal dispatch")
-	}
 	// The first wake still occupies half the mailbox.
 	for range 2 {
 		if deliver() {
@@ -436,6 +418,47 @@ func TestUtilMcpScheduledWakeRetries(t *testing.T) {
 	got, _ := log.current()
 	if utilityWakeLevels(got) != "DEBUG DEBUG DEBUG WARN DEBUG INFO" || !strings.Contains(got, "mailbox is full") {
 		t.Fatalf("expected quiet Move and checkpoint waits, then full mailbox retries and recovery, got %s", got)
+	}
+}
+
+func TestUtilMcpScheduledWakeRetriesPerJob(t *testing.T) {
+	root := core.ShortTempDir(t)
+	relay := utilMCPTestRelay(t, root)
+	log := newRuntimeRelayCapturedLog()
+	defer testSupportUseSlog(slog.New(slog.NewTextHandler(log, &slog.HandlerOptions{Level: slog.LevelDebug})))()
+
+	prompt := strings.Repeat("x", core.RelayMailboxByteBudget/2)
+	if err := RelayWriteValue(relay, func(r *DurableRelay) error {
+		return r.DeliverAgentWake(core.UtilMCPServer, "seed", prompt)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	// Both are due on startup, but only the second fits beside the seed.
+	relay.Write(func(r *DurableRelay) {
+		r.snapshot.ScheduledWakes = []core.ScheduledWake{
+			{ID: "large", Cron: "* * * * *", Prompt: prompt, NextFireAtMs: 1},
+			{ID: "small", Cron: "* * * * *", Prompt: "ok", NextFireAtMs: 1},
+		}
+	})
+	guard := utilMCPTestService(t, root, relay, newDispatchWakeChannel())
+	defer guard.Shutdown()
+	timeout := time.After(10 * time.Second)
+	for {
+		got, changed := log.current()
+		if strings.Count(got, "key=large") >= 2 {
+			if jobs := utilMCPTestScheduledWakes(relay); len(jobs) != 1 || jobs[0].ID != "large" {
+				t.Fatal("only the large wake should remain pending")
+			}
+			if utilityWakeLevels(got) != "WARN DEBUG" || !strings.Contains(got, "mailbox is full") {
+				t.Fatalf("expected only the large wake to log a warning and a quiet retry, got %s", got)
+			}
+			return
+		}
+		select {
+		case <-changed:
+		case <-timeout:
+			t.Fatalf("waiting for large wake retry, got %s", got)
+		}
 	}
 }
 

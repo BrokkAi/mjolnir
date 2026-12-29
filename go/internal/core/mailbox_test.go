@@ -677,6 +677,34 @@ func TestArchivedMailboxCountsIDLessFinishedReceipts(t *testing.T) {
 	}
 }
 
+func TestCanonicalMailboxValidateRejectsNonPositiveWakeExpiry(t *testing.T) {
+	var zero, negative, positive int64 = 0, -1, 1_000
+	tests := []struct {
+		name    string
+		expires *int64
+		valid   bool
+	}{
+		{"nil expiry", nil, true},
+		{"positive expiry", &positive, true},
+		{"zero expiry", &zero, false},
+		{"negative expiry", &negative, false},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			mailbox := CanonicalMailbox{ScheduledWakes: []ScheduledWake{{
+				ID: "wake-1", Cron: "0 * * * *", Prompt: "ping", NextFireAtMs: 1_000, ExpiresAtMs: tc.expires,
+			}}}
+			err := mailbox.Validate()
+			if tc.valid && err != nil {
+				t.Fatalf("valid expiry rejected: %v", err)
+			}
+			if !tc.valid && err == nil {
+				t.Fatal("non-positive expiry accepted")
+			}
+		})
+	}
+}
+
 func TestFinishedPinBatchIsPinnedBeforeRollingTrim(t *testing.T) {
 	snapshot := NewRelaySnapshot("batch-pins")
 	var keys []string
