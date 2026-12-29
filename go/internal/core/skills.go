@@ -668,12 +668,12 @@ func (s SkillSources) layers(kind HarnessKind, dir string, digest io.Writer) ([]
 	return layers, nil
 }
 
-// SkillsSourcesStatDigest follows the same layered selection and cycle
-// checks as collection, without opening files or reporting skipped skills.
-func SkillsSourcesStatDigest(kind HarnessKind, sources SkillSources) ([32]byte, error) {
+// SkillsSourcesDigest follows the same layered selection and cycle
+// checks as collection, streaming eligible files without reporting skipped skills.
+func SkillsSourcesDigest(kind HarnessKind, sources SkillSources) ([32]byte, error) {
 	h := sha256.New()
 	fmt.Fprintf(h, "kind %q\n", kind)
-	err := walkSkillSources(kind, sources, nil, walk{links: linksFollow, digest: h})
+	err := walkSkillSources(kind, sources, nil, walk{links: linksFollow, digest: h, buf: make([]byte, 32*1024), reader: new(io.LimitedReader)})
 	return [32]byte(h.Sum(nil)), err
 }
 
@@ -768,6 +768,8 @@ func SessionSkills(kind HarnessKind, home string, format SkillsArchiveFormat, sc
 // walk is how one collection walks a skills tree.
 type walk struct {
 	digest     io.Writer
+	buf        []byte
+	reader     *io.LimitedReader
 	readFailed *bool
 	owned      []os.FileInfo // Harness directories at the root of an installed tree.
 	links      links
@@ -844,7 +846,32 @@ func collectTree(root string, prefix string, entries *[]SkillsEntry, walk walk, 
 			}
 			continue
 		}
-		if walk.digest != nil || !metadata.Mode().IsRegular() {
+		if !metadata.Mode().IsRegular() {
+			continue
+		}
+		if walk.digest != nil {
+			if uint64(metadata.Size()) <= MaxSkillsTreeBytes {
+				f, err := os.Open(path)
+				if err != nil {
+					return err
+				}
+				fmt.Fprintf(walk.digest, "content %q %d\n", relative, metadata.Size())
+				// Hide File.WriteTo so CopyBuffer uses the shared scratch space.
+				// Read one extra byte to detect growth during the walk.
+				*walk.reader = io.LimitedReader{R: f, N: metadata.Size() + 1}
+				n, readErr := io.CopyBuffer(walk.digest, walk.reader, walk.buf)
+				closeErr := f.Close()
+				if readErr != nil {
+					return readErr
+				}
+				if closeErr != nil {
+					return closeErr
+				}
+				if n != metadata.Size() {
+					return fmt.Errorf("skill %s changed size during read", path)
+				}
+			}
+
 			continue
 		}
 		// One file that cannot travel must not stop the rest of the tree from

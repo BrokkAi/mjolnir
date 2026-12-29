@@ -94,8 +94,8 @@ func ReadBoundedFrame(reader *bufio.Reader, maximumBytes int) (BoundedFrame, err
 			frame = make([]byte, content)
 			copy(frame, available[:content])
 		} else {
-			if len(frame) == 0 {
-				frame = make([]byte, 0, min(maximumBytes, max(len(available)*4, 256*1024)))
+			if len(frame) == 0 && content >= 32*1024 {
+				frame = make([]byte, 0, min(maximumBytes, content*4))
 			}
 			frame = append(frame, available[:content]...)
 		}

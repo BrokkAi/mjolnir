@@ -163,6 +163,8 @@ type QuotaSnapshot struct {
 	ReserveSolverError *string `json:"reserve_solver_error,omitempty"`
 }
 
+func (s QuotaSnapshot) MarshalJSON() ([]byte, error) { return core.SerdeJSON(s) }
+
 func (s QuotaSnapshot) MarshalJSONTo(enc *jsontext.Encoder) error {
 	type plain QuotaSnapshot
 	value := plain(s)
@@ -229,6 +231,8 @@ func HashAccountIdentity(harness core.HarnessKind, rawID string) string {
 	digest := sha256.Sum256([]byte(core.HarnessKindDebug(harness) + "\x00" + core.ASCIILowercase(strings.TrimSpace(rawID))))
 	return core.LowerHex(digest[:])
 }
+
+func (q ProfileQuota) MarshalJSON() ([]byte, error) { return core.SerdeJSON(q) }
 
 func (q ProfileQuota) MarshalJSONTo(enc *jsontext.Encoder) error {
 	type plain ProfileQuota

@@ -81,6 +81,8 @@ func FeedDecodeStruct(data []byte, v any, denyUnknown bool, required ...string) 
 // a sorted JSON array.
 type SortedStringSet map[string]struct{}
 
+func (s SortedStringSet) MarshalJSON() ([]byte, error) { return core.SerdeJSON(s) }
+
 func (s SortedStringSet) MarshalJSONTo(enc *jsontext.Encoder) error {
 	if err := enc.WriteToken(jsontext.BeginArray); err != nil {
 		return err
@@ -120,6 +122,8 @@ type RuntimeCursor struct {
 	// to this cursor's view.
 	SubagentParents SortedStringSet `json:"subagent_parents,omitempty"`
 }
+
+func (c RuntimeCursor) MarshalJSON() ([]byte, error) { return core.SerdeJSON(c) }
 
 func (c RuntimeCursor) MarshalJSONTo(enc *jsontext.Encoder) error {
 	type plain RuntimeCursor
@@ -246,6 +250,8 @@ func (v SessionVerdict) RecoveryHold() core.RecoveryHold {
 	}
 	return v.ContainerUpgrade
 }
+
+func (v SessionVerdict) MarshalJSON() ([]byte, error) { return core.SerdeJSON(v) }
 
 func (v SessionVerdict) MarshalJSONTo(enc *jsontext.Encoder) error {
 	type plain SessionVerdict
@@ -395,6 +401,8 @@ type RuntimeProjection struct {
 	// (StreamDecisionCards), then follows it through deltas.
 	DecisionCards core.SnapshotMap[string, core.DecisionCard] `json:"-"`
 }
+
+func (p RuntimeProjection) MarshalJSON() ([]byte, error) { return core.SerdeJSON(p) }
 
 func (p RuntimeProjection) MarshalJSONTo(enc *jsontext.Encoder) error {
 	type plain RuntimeProjection
@@ -812,6 +820,8 @@ func ContainerCapacityOf(capacities map[string]RuntimeContainerCapacity, targetI
 	return core.HostContainerCapacity{}, false
 }
 
+func (c RuntimeContainerCapacity) MarshalJSON() ([]byte, error) { return core.SerdeJSON(c) }
+
 func (c RuntimeContainerCapacity) MarshalJSONTo(enc *jsontext.Encoder) error {
 	type plain RuntimeContainerCapacity
 	value := plain(c)
@@ -838,6 +848,8 @@ type NotificationCard struct {
 	Holder    *string                    `json:"holder"`
 	Form      *CardForm                  `json:"form"`
 }
+
+func (c NotificationCard) MarshalJSON() ([]byte, error) { return core.SerdeJSON(c) }
 
 func (c NotificationCard) MarshalJSONTo(enc *jsontext.Encoder) error {
 	type plain NotificationCard
@@ -1431,6 +1443,8 @@ type TailKey struct {
 	StableID string
 }
 
+func (k TailKey) MarshalJSON() ([]byte, error) { return core.SerdeJSON(k) }
+
 func (k TailKey) MarshalJSONTo(enc *jsontext.Encoder) error {
 	if err := enc.WriteToken(jsontext.BeginArray); err != nil {
 		return err
@@ -1720,6 +1734,8 @@ func (r SessionTailReply) In(l l10n.Localizer) SessionTailReply {
 	return r
 }
 
+func (r SessionTailReply) MarshalJSON() ([]byte, error) { return core.SerdeJSON(r) }
+
 func (r SessionTailReply) MarshalJSONTo(enc *jsontext.Encoder) error {
 	switch r.Kind {
 	case SessionTailReplyTail:
@@ -1813,6 +1829,8 @@ type TranscriptItems struct {
 	Removes []TailKey
 }
 
+func (i TranscriptItems) MarshalJSON() ([]byte, error) { return core.SerdeJSON(i) }
+
 func (i TranscriptItems) MarshalJSONTo(enc *jsontext.Encoder) error {
 	return i.encode(enc, "")
 }
@@ -1870,6 +1888,8 @@ type TranscriptChange struct {
 	Items TranscriptItems
 }
 
+func (c TranscriptChange) MarshalJSON() ([]byte, error) { return core.SerdeJSON(c) }
+
 func (c TranscriptChange) MarshalJSONTo(enc *jsontext.Encoder) error {
 	switch c.Kind {
 	case TranscriptChangeItems:
@@ -1925,6 +1945,8 @@ type SessionCpuView struct {
 	Reason string
 }
 
+func (v SessionCpuView) MarshalJSON() ([]byte, error) { return core.SerdeJSON(v) }
+
 func (v SessionCpuView) MarshalJSONTo(enc *jsontext.Encoder) error {
 	switch v.State {
 	case SessionCpuViewMeasured:
@@ -1977,6 +1999,8 @@ type KeyChange[T any] struct {
 	Value *T
 }
 
+func (c KeyChange[T]) MarshalJSON() ([]byte, error) { return core.SerdeJSON(c) }
+
 func (c KeyChange[T]) MarshalJSONTo(enc *jsontext.Encoder) error {
 	return encodeKeyChange(enc, c.ID, c.Value)
 }
@@ -2027,6 +2051,8 @@ type KeyedTranscriptChange struct {
 	Change TranscriptChange
 }
 
+func (c KeyedTranscriptChange) MarshalJSON() ([]byte, error) { return core.SerdeJSON(c) }
+
 func (c KeyedTranscriptChange) MarshalJSONTo(enc *jsontext.Encoder) error {
 	return encodeKeyChange(enc, c.ID, c.Change)
 }
@@ -2067,6 +2093,8 @@ type RuntimeDelta struct {
 	// cursor this delta is from to the one it brings it to, as a stream.
 	DecisionCardsDeferred bool `json:"decision_cards_deferred,omitempty"`
 }
+
+func (d RuntimeDelta) MarshalJSON() ([]byte, error) { return core.SerdeJSON(d) }
 
 func (d RuntimeDelta) MarshalJSONTo(enc *jsontext.Encoder) error {
 	type plain RuntimeDelta
@@ -2126,6 +2154,8 @@ type RuntimeFrame struct {
 	From       RuntimeCursor
 	Changes    *RuntimeDelta
 }
+
+func (f RuntimeFrame) MarshalJSON() ([]byte, error) { return core.SerdeJSON(f) }
 
 func (f RuntimeFrame) MarshalJSONTo(enc *jsontext.Encoder) error {
 	switch f.Kind {

@@ -1021,10 +1021,10 @@ func TestInstalledSkillsCompareTheSameDirectoriesThatInstallReplaces(t *testing.
 	}
 }
 
-func TestSkillsSourcesStatDigest(t *testing.T) {
+func TestSkillsSourcesDigest(t *testing.T) {
 	home := t.TempDir()
 	digest := func() [32]byte {
-		d, err := SkillsSourcesStatDigest(HarnessKindClaude, SkillSourcesForHome(home))
+		d, err := SkillsSourcesDigest(HarnessKindClaude, SkillSourcesForHome(home))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -1050,9 +1050,7 @@ func TestSkillsSourcesStatDigest(t *testing.T) {
 	if err := os.Chtimes(path, info.ModTime(), info.ModTime()); err != nil {
 		t.Fatal(err)
 	}
-	if digest() != previous {
-		t.Fatal("digest should depend only on metadata")
-	}
+	changed()
 	later := info.ModTime().Add(time.Hour)
 	if err := os.Chtimes(path, later, later); err != nil {
 		t.Fatal(err)

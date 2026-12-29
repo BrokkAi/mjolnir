@@ -92,3 +92,15 @@ func BenchmarkLargeRelayFrame(b *testing.B) {
 		}
 	}
 }
+
+func TestSmallSplitRelayFrame(t *testing.T) {
+	reader := bufio.NewReaderSize(io.MultiReader(strings.NewReader("ab"), strings.NewReader("cd\n")), 65536)
+	frame, err := ReadBoundedFrame(reader, MaxFrameBytes)
+	if err != nil {
+		t.Fatal(err)
+	}
+	line := frame.(BoundedFrameLine)
+	if string(line.Bytes) != "abcd" || cap(line.Bytes) >= 32*1024 {
+		t.Fatalf("small split frame %q has capacity %d", line.Bytes, cap(line.Bytes))
+	}
+}

@@ -927,6 +927,7 @@ func (c *coordinatorLoop) onTargetsChanged(ctx context.Context) {
 	previousPublication := c.publication
 	c.consumeTargets()
 	published := c.publication.Targets()
+	c.skillsCache.retainTargets(published)
 	c.renewals.Sync(ctx, published, c.renewalEnv)
 	next := make(map[string]core.CredentialSyncTarget, len(published))
 	for _, target := range published {
@@ -1314,7 +1315,7 @@ func reconcileProfileObserved(ctx context.Context, access *SessionAccess, passTa
 		}
 	}
 	// Targets share a profile but can differ in host CLI access. Share a
-	// lazy snapshot, checking source metadata once before the session loop.
+	// lazy snapshot, checking sources once before the session loop.
 	skillsTarget := first
 	skills, err := core.SpawnBlockingIn(ctx, func() *CanonicalSkills {
 		return passTargets.skillsCache.collect(&skillsTarget)
@@ -2424,13 +2425,11 @@ type skillsCacheKey struct {
 // across filesystem work for independent profiles.
 type CanonicalSkillsCache struct {
 	mu        sync.Mutex
+	live      map[skillsCacheKey]bool
 	snapshots map[skillsCacheKey]*CanonicalSkills
 }
 
-func (c *CanonicalSkillsCache) collect(t *core.CredentialSyncTarget) *CanonicalSkills {
-	if c == nil {
-		return CollectCanonicalSkills(t)
-	}
+func skillsCacheKeyFor(t *core.CredentialSyncTarget) skillsCacheKey {
 	key := skillsCacheKey{kind: t.Harness, profile: t.ProfileHome}
 	if p := t.SkillSources.SharedDir; p != nil {
 		key.shared, key.hasShared = *p, true
@@ -2438,10 +2437,34 @@ func (c *CanonicalSkillsCache) collect(t *core.CredentialSyncTarget) *CanonicalS
 	if p := t.SkillSources.HarnessHome; p != nil {
 		key.harness, key.hasHarness = *p, true
 	}
-	digest, err := core.SkillsSourcesStatDigest(t.Harness, t.SkillSources.ForProfile(t.ProfileHome))
+	return key
+}
+
+func (c *CanonicalSkillsCache) retainTargets(targets []core.CredentialSyncTarget) {
+	live := make(map[skillsCacheKey]bool, len(targets))
+	for i := range targets {
+		live[skillsCacheKeyFor(&targets[i])] = true
+	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if err != nil {
+	c.live = live
+	for key := range c.snapshots {
+		if !live[key] {
+			delete(c.snapshots, key)
+		}
+	}
+}
+
+func (c *CanonicalSkillsCache) collect(t *core.CredentialSyncTarget) *CanonicalSkills {
+	if c == nil {
+		return CollectCanonicalSkills(t)
+	}
+	key := skillsCacheKeyFor(t)
+	digest, err := core.SkillsSourcesDigest(t.Harness, t.SkillSources.ForProfile(t.ProfileHome))
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	// A pass can finish hashing after its last target left.
+	if err != nil || (c.live != nil && !c.live[key]) {
 		delete(c.snapshots, key)
 		return CollectCanonicalSkills(t)
 	}

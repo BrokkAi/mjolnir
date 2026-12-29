@@ -1511,3 +1511,22 @@ func TestCanonicalSkillsCache(t *testing.T) {
 		}
 	}
 }
+
+func TestCanonicalSkillsCacheRetainsLiveSources(t *testing.T) {
+	var cache CanonicalSkillsCache
+	target := core.CredentialSyncTarget{Harness: core.HarnessKindClaude, ProfileHome: t.TempDir()}
+	other := target
+	other.ProfileHome = t.TempDir()
+	cache.retainTargets([]core.CredentialSyncTarget{target, other})
+	snapshot := cache.collect(&target)
+	cache.collect(&other)
+	cache.retainTargets([]core.CredentialSyncTarget{target})
+	if len(cache.snapshots) != 1 || cache.collect(&target) != snapshot {
+		t.Fatal("expected only the unchanged source to remain")
+	}
+	cache.retainTargets(nil)
+	cache.collect(&target) // A late pass must not repopulate the cache.
+	if len(cache.snapshots) != 0 {
+		t.Fatal("retained inactive source")
+	}
+}

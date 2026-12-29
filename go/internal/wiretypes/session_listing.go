@@ -19,6 +19,8 @@ type SessionListing struct {
 	Total *uint64 `json:"total,omitempty"`
 }
 
+func (l SessionListing) MarshalJSON() ([]byte, error) { return core.SerdeJSON(l) }
+
 // MarshalJSONTo writes nil Entries as [], as serde writes an empty Vec.
 func (l SessionListing) MarshalJSONTo(enc *jsontext.Encoder) error {
 	type plain SessionListing

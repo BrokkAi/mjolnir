@@ -570,7 +570,10 @@ func reconcileLiveActivity(s *store.ActivityState, p *wiretypes.RuntimeProjectio
 				current.Completion = r.Completion
 			} else if current.Completion != nil && r.Completion != nil && !pendingAnswer(current) {
 				if _, found := r.Completion.Message.(core.EntryMessageFound); found {
-					current.Completion.Message = r.Completion.Message
+					// The index and queued snapshots share this completion.
+					entry := *current.Completion
+					entry.Message = r.Completion.Message
+					current.Completion = &entry
 				}
 			}
 			s.Rows[key] = current

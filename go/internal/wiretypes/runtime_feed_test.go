@@ -968,3 +968,34 @@ func BenchmarkRuntimeFrameMarshalJSON(b *testing.B) {
 		b.SetBytes(int64(len(data)))
 	}
 }
+
+func TestFeedStandardJSONEncoders(t *testing.T) {
+	for _, value := range []json.Marshaler{
+		SessionListing{}, QuotaSnapshot{}, ProfileQuota{}, SortedStringSet(nil),
+		RuntimeCursor{}, SessionVerdict{}, RuntimeProjection{}, RuntimeContainerCapacity{},
+		NotificationCard{}, RuntimeMetadata{}, TailKey{}, SessionTailReply{Kind: SessionTailReplyNoTail},
+		TranscriptItems{}, TranscriptChange{Kind: TranscriptChangeRemoved},
+		SessionCpuView{State: SessionCpuViewUnavailable}, KeyChange[string]{ID: "session"},
+		KeyedTranscriptChange{ID: "session", Change: TranscriptChange{Kind: TranscriptChangeRefetch}},
+		RuntimeDelta{}, RuntimeFrame{Kind: RuntimeFrameDelta, Changes: &RuntimeDelta{}},
+	} {
+		t.Run(fmt.Sprintf("%T", value), func(t *testing.T) {
+			expected, err := core.SerdeJSON(value)
+			if err != nil {
+				t.Fatal(err)
+			}
+			want := string(expected)
+			if _, listing := value.(SessionListing); listing && want != `{"path":"","entries":[]}` {
+				t.Fatalf("empty listing: %s", want)
+			}
+			got, err := json.Marshal(value)
+			if err != nil || string(got) != want {
+				t.Fatalf("Marshal got %s, %v, want %s", got, err, want)
+			}
+			var out strings.Builder
+			if err := json.NewEncoder(&out).Encode(value); err != nil || out.String() != want+"\n" {
+				t.Fatalf("Encode got %q, %v, want %s followed by newline", out.String(), err, want)
+			}
+		})
+	}
+}
