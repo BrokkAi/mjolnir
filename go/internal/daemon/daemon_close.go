@@ -1731,11 +1731,7 @@ func (r *RuntimeState) suspendAdmitted(ctx context.Context, sessionAdmission *co
 			if durable == nil {
 				return struct{}{}, nil
 			}
-			// The controller may already have restored a Parked source (its
-			// refused close persists stateAfterUnsealedClose); an idle
-			// auto-suspend's own records are still the daemon's to undo.
-			parkedRestored := durable.State == core.SessionStateParked && accepted.StateBeforeClose() == core.SessionStateParked
-			if (durable.State == core.SessionStateClosing || parkedRestored) && reflect.DeepEqual(durable.Target, accepted.Target) && reflect.DeepEqual(durable.Checkpoint, accepted.Checkpoint) {
+			if durable.State == core.SessionStateClosing && reflect.DeepEqual(durable.Target, accepted.Target) && reflect.DeepEqual(durable.Checkpoint, accepted.Checkpoint) {
 				if (accepted.State == core.SessionStateParked || accepted.State == core.SessionStateClosing) && closeKind == core.CloseKindSuspend {
 					snapshot, e := store.ActorSubmissionCheck(sessionID, nil)
 					if e != nil {
@@ -1750,9 +1746,6 @@ func (r *RuntimeState) suspendAdmitted(ctx context.Context, sessionAdmission *co
 							return struct{}{}, rbErr
 						}
 					}
-				}
-				if parkedRestored {
-					return struct{}{}, nil
 				}
 				durable.State = accepted.StateBeforeClose()
 				durable.UpdatedAt = core.FormatChronoRFC3339(time.Now())

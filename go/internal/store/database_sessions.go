@@ -5271,10 +5271,7 @@ func RollbackAutoSuspendedClosing(previous *core.SessionRecord) error {
 		if err != nil {
 			return unitResult{}, err
 		}
-		// A close that failed before it sealed anything has already restored
-		// the Parked state it was accepted from (stateAfterUnsealedClose); only
-		// the auto-suspend's own records remain to undo.
-		if current == nil || (current.State != core.SessionStateClosing && current.State != core.SessionStateParked) || !sameRollbackSource(current, &copy) {
+		if current == nil || current.State != core.SessionStateClosing || !sameRollbackSource(current, &copy) {
 			return unitResult{}, errors.New("auto-suspend no longer owns the session")
 		}
 		var generation bool

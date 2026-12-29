@@ -1396,7 +1396,36 @@ func insertSessionWithParent(tx *Transaction, session *core.SessionRecord, paren
 	if err := recordSessionFaultTransition(tx, session, previousError); err != nil {
 		return err
 	}
+	if err := settleSubagentAutoSuspend(tx, session); err != nil {
+		return err
+	}
 	return settleCreateIntent(tx, session)
+}
+
+// clearsSubagentAutoSuspend is whether a session in state no longer carries
+// its sub-agent's auto_suspended flag. Only a close in flight, a stopped
+// child, or its resume (Provisioning, StartupCleanup) may carry it.
+func clearsSubagentAutoSuspend(state core.SessionState) bool {
+	switch state {
+	case core.SessionStateClosing, core.SessionStateDestroying, core.SessionStateStopped,
+		core.SessionStateProvisioning, core.SessionStateStartupCleanup:
+		return false
+	case core.SessionStateRunning, core.SessionStateDisconnected, core.SessionStateCheckpointing,
+		core.SessionStateParked, core.SessionStateError, core.SessionStateLost,
+		core.SessionStateDestroyedWithDataLoss:
+		return true
+	}
+	return true
+}
+
+// settleSubagentAutoSuspend drops the auto_suspended flag when the state the
+// session is written in cannot carry it. The parked_at episode stays.
+func settleSubagentAutoSuspend(tx Queryer, session *core.SessionRecord) error {
+	if !clearsSubagentAutoSuspend(session.State) {
+		return nil
+	}
+	_, err := tx.Exec("UPDATE subagent_sessions SET record_json=json_remove(record_json, '$.auto_suspended') WHERE child_session_id=?1 AND json_type(record_json, '$.auto_suspended') IS NOT NULL", session.ID)
+	return err
 }
 
 // updateLifecycleFields updates the columns a lifecycle transition owns, plus
@@ -1514,6 +1543,9 @@ func updateLifecycleFieldsWithDiscard(tx *Transaction, session *core.SessionReco
 		return err
 	}
 	if err := recordSessionFaultTransition(tx, session, previousError); err != nil {
+		return err
+	}
+	if err := settleSubagentAutoSuspend(tx, session); err != nil {
 		return err
 	}
 	if err := settleCreateIntent(tx, session); err != nil {

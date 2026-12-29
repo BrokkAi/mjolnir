@@ -197,6 +197,69 @@ func TestRecoveryOfAParkedOwnersCloseWithoutAcceptanceAcceptsAsParked(t *testing
 	shutdownLatchSessionManager(ctx, t, manager)
 }
 
+// A recovered idle auto-suspend of a Parked owner that the controller refuses
+// in preflight is restored to Parked by the controller's own write: the same
+// transaction drops the auto-suspend flag and keeps the park episode. The
+// daemon's fallback only sees a Closing row, so a crash between the controller
+// write and any later cleanup would otherwise leave Parked with a stale flag.
+func TestRefusedRecoveryOfAnIdleAutoSuspendLeavesNoAutoSuspendFlag(t *testing.T) {
+	skipLocalBareOnWindows(t)
+	if !inIsolatedStore(t) {
+		return
+	}
+	installIsolatedWriter(t)
+	ctx := context.Background()
+	directory := t.TempDir()
+	parentID, id := "auto-suspend-parent", "auto-suspend-child"
+	parent := store.CheckpointTestSession(parentID)
+	requireNoError(t, store.SaveSession(&parent))
+	workerRoot := filepath.Join(directory, "workers", id)
+	requireNoError(t, os.MkdirAll(workerRoot, 0o777))
+	child := ManagedCloneSession(CommittedRepository(t), id)
+	child.State = core.SessionStateParked
+	child.Target = core.TargetLocatorLocalBare{WorkerRoot: workerRoot}
+	// An untracked file makes the controller refuse the suspend in preflight.
+	requireNoError(t, os.WriteFile(filepath.Join(*child.ProjectDirectory, "untracked"), []byte("keep"), 0o666))
+	relation := failedSubagentRelation(id)
+	relation.ParentSessionID = parentID
+	relation.Orchestrator = true
+	requireNoError(t, store.RegisterSubagentWithStartup(&child, &relation, nil, nil, nil, true))
+	episode := child.UpdatedAt
+	requireNoError(t, store.SaveParkedSubagentSession(&child, episode))
+	_, err := store.SaveIdleParkedSuspensionIntentWithCommit(&child, &core.SuspendConsent{}, nil, episode, func() error { return nil })
+	requireNoError(t, err)
+	snapshot, err := store.ActorSubmissionCheck(id, nil)
+	requireNoError(t, err)
+	if !snapshot.AutoSuspended {
+		t.Fatal("the intent did not record the auto-suspend")
+	}
+	state, err := store.LoadState()
+	requireNoError(t, err)
+	config := core.DefaultConfig()
+	config.Targets["local-bare"] = core.TargetTemplateLocalBare{}
+	config.Profiles[child.LastProfile] = core.NewHarnessProfile(child.HarnessKind, filepath.Join(directory, "profile"))
+	controller := Controller{Config: config, State: state}
+	manager, err := sessionruntime.SpawnSessionManager(ctx)
+	requireNoError(t, err)
+	admission := store.SessionAdmission(id)
+	_, recoverErr := controller.RecoverInterruptedCloseManaged(ctx, &admission, id, core.ProcessExecutor{}, &manager.Control,
+		&core.SuspendConsent{}, func(context.Context) error { return nil }, SuspendSettlementSuspend)
+	if recoverErr == nil {
+		t.Fatal("the recovery succeeded despite the untracked file")
+	}
+	snapshot, err = store.ActorSubmissionCheck(id, nil)
+	requireNoError(t, err)
+	if snapshot.State == nil || *snapshot.State != core.SessionStateParked || snapshot.AutoSuspended || snapshot.CloseKind != nil {
+		t.Fatalf("after the refused recovery: %+v: %v", snapshot, alternateErrorText(recoverErr))
+	}
+	stored, err := store.LoadSubagent(id)
+	requireNoError(t, err)
+	if stored == nil || stored.ParkedAt == nil || *stored.ParkedAt != episode {
+		t.Fatalf("park episode = %+v, want %s", stored, episode)
+	}
+	shutdownLatchSessionManager(ctx, t, manager)
+}
+
 func TestLifecycleRecoversRecordedRollbackAfterPublication(t *testing.T) {
 	checkRollbackAfterPublication(t, false)
 }
