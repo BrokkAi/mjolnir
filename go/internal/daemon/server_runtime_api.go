@@ -6772,11 +6772,11 @@ func (a *ApiBackend) RecordUserPrompt(ctx context.Context, sessionID string, com
 // Rust: `SubagentBackend::resolve_message_target`.
 func (a *ApiBackend) ResolveMessageTarget(ctx context.Context, requestedID string) (string, error) {
 	return apiBlocking(ctx, "resolve the user's message target", func() (string, error) {
-		loaded, err := controller.ControllerLoad()
+		state, err := store.LoadState()
 		if err != nil {
 			return "", err
 		}
-		return resolveSessionTarget(&loaded.State, targetResolutionScopeHuman{}, requestedID)
+		return resolveSessionTarget(&state, targetResolutionScopeHuman{}, requestedID)
 	})
 }
 

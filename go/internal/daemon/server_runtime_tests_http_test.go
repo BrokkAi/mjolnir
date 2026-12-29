@@ -706,4 +706,21 @@ func TestMoveSessionPrefixHTTP(t *testing.T) {
 	if !strings.Contains(err.Error(), "does not exist") {
 		t.Fatal(err)
 	}
+	// A broken config.toml must not stop the cancel: the prefix still
+	// resolves (case-insensitively) to the full id, or is refused as ambiguous.
+	if err := os.MkdirAll(filepath.Dir(core.ConfigPath()), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(core.ConfigPath(), []byte("not = [toml"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	err = http.CancelMove(ctx, strings.ToUpper(id[:11]), nil)
+	if err == nil || !strings.Contains(err.Error(), "awaiting recovery for session "+id) {
+		t.Errorf("cancel prefix with a broken config: %v", err)
+	}
+	err = http.CancelMove(ctx, id[:8], nil)
+	if err == nil || !strings.Contains(err.Error(), "is ambiguous") {
+		t.Fatalf("cancel ambiguous prefix with a broken config: %v", err)
+	}
+	requireHTTPStatus(t, err, 400)
 }
