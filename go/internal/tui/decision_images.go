@@ -12,13 +12,19 @@ import (
 	"strings"
 
 	uv "github.com/charmbracelet/ultraviolet"
+	"golang.org/x/image/draw"
 
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
 
 type DecisionImageRequest struct {
 	SessionID, DecisionID, ArtifactID string
 	Context                           context.Context
+	// Width and Height are the most pixels the card can draw: the zoomed
+	// preview in the current pane. Load keeps no more than that.
+	Width, Height int
+	decode        *async.Semaphore
 }
 
 type decisionImage struct {
@@ -26,6 +32,9 @@ type decisionImage struct {
 	cancel  context.CancelFunc
 	pixels  image.Image
 	err     error
+	// native is the artifact's size, which the card's shape follows, so a
+	// rounded thumbnail never changes its height. Zero when unknown.
+	native image.Point
 	// shown is the last frame that drew the card as active. Only the UI loop
 	// updates it, and drawing never reads it.
 	shown uint64
@@ -37,9 +46,50 @@ type decisionImages struct {
 	entries map[decisionImageKey]*decisionImage
 	queued  []DecisionImageRequest
 	zoom    string
-	// frame counts drawn frames, so a failed preview is retried once when
-	// its card becomes active again, never while it stays active.
+	// frame counts drawn frames, so a failed or too small preview is
+	// fetched once more when its card becomes active again, never while it
+	// stays active.
 	frame uint64
+	// decode lets one image be decoded at a time: a decoded raster can be
+	// far larger than the preview kept from it.
+	decode *async.Semaphore
+}
+
+// fitPreviewSize is the largest size with the source's aspect ratio that
+// fits in maxW by maxH, never larger than the source.
+func fitPreviewSize(srcW, srcH, maxW, maxH int) (int, int) {
+	if srcW <= 0 || srcH <= 0 {
+		return 0, 0
+	}
+	maxW, maxH = max(1, maxW), max(1, maxH)
+	if srcW <= maxW && srcH <= maxH {
+		return srcW, srcH
+	}
+	w, h := int64(maxW), int64(srcH)*int64(maxW)/int64(srcW)
+	if h > int64(maxH) {
+		w, h = int64(srcW)*int64(maxH)/int64(srcH), int64(maxH)
+	}
+	return max(1, int(w)), max(1, int(h))
+}
+
+// aspect is the size the card's shape follows.
+func (e *decisionImage) aspect() image.Point {
+	if e.native.X > 0 && e.native.Y > 0 {
+		return e.native
+	}
+	return e.pixels.Bounds().Size()
+}
+
+// undersized reports a loaded preview with fewer pixels than the pane can
+// now draw from the artifact.
+func (e *decisionImage) undersized(maxW, maxH int) bool {
+	if e.pixels == nil {
+		return false
+	}
+	size := e.aspect()
+	wantW, wantH := fitPreviewSize(size.X, size.Y, maxW, maxH)
+	got := e.pixels.Bounds()
+	return wantW > got.Dx() || wantH > got.Dy()
 }
 
 // An artifact ID is unique only within its card.
@@ -74,7 +124,9 @@ func readyArtifact(card *core.DecisionCard, id string) (string, bool) {
 	return "", false
 }
 
-func (s *decisionImages) prepare(card *core.DecisionCard, active bool) []*decisionImage {
+// prepare returns the card's previews and queues a fetch for each ready
+// image the active card lacks. maxW by maxH is the most pixels it can draw.
+func (s *decisionImages) prepare(card *core.DecisionCard, active bool, maxW, maxH int) []*decisionImage {
 	var previews []*decisionImage
 	for _, a := range card.Artifacts {
 		if a.Status != core.DecisionArtifactStatusReady {
@@ -83,7 +135,7 @@ func (s *decisionImages) prepare(card *core.DecisionCard, active bool) []*decisi
 		key := decisionImageKey{card.DecisionID, a.ArtifactID}
 		entry := s.entries[key]
 		if entry != nil && active {
-			if entry.err != nil && entry.shown+1 < s.frame {
+			if entry.shown+1 < s.frame && (entry.err != nil || entry.undersized(maxW, maxH)) {
 				delete(s.entries, key)
 				entry = nil
 			} else {
@@ -94,9 +146,15 @@ func (s *decisionImages) prepare(card *core.DecisionCard, active bool) []*decisi
 			if s.entries == nil {
 				s.entries = make(map[decisionImageKey]*decisionImage)
 			}
+			if s.decode == nil {
+				s.decode = async.NewSemaphore(1)
+			}
 			ctx, cancel := context.WithCancel(context.Background())
-			req := DecisionImageRequest{card.SessionID, card.DecisionID, a.ArtifactID, ctx}
-			entry = &decisionImage{request: req, cancel: cancel, shown: s.frame}
+			req := DecisionImageRequest{
+				SessionID: card.SessionID, DecisionID: card.DecisionID, ArtifactID: a.ArtifactID, Context: ctx,
+				Width: max(1, maxW), Height: max(1, maxH), decode: s.decode,
+			}
+			entry = &decisionImage{request: req, cancel: cancel, native: image.Pt(a.Width, a.Height), shown: s.frame}
 			s.entries[key] = entry
 			s.queued = append(s.queued, req)
 		}
@@ -142,15 +200,33 @@ func (r DecisionImageRequest) Load(api DecisionImageClient) (image.Image, error)
 	if err != nil {
 		return nil, err
 	}
+	if r.decode != nil {
+		permit, err := r.decode.Acquire(r.Context)
+		if err != nil {
+			return nil, err
+		}
+		defer permit.Release()
+	}
 	img, _, err := image.Decode(bytes.NewReader(data))
-	return img, err
+	if err != nil {
+		return nil, err
+	}
+	// Keep only what the card can draw; the full raster is dropped here.
+	b := img.Bounds()
+	w, h := fitPreviewSize(b.Dx(), b.Dy(), r.Width, r.Height)
+	if w >= b.Dx() && h >= b.Dy() {
+		return img, nil
+	}
+	small := image.NewRGBA(image.Rect(0, 0, w, h))
+	draw.NearestNeighbor.Scale(small, small.Bounds(), img, b, draw.Src, nil)
+	return small, nil
 }
 
 func (d *DashboardState) ApplyDecisionImage(req DecisionImageRequest, pixels image.Image, err error) {
 	entries := d.notifications.decisions.images.entries
 	if entry := entries[req.key()]; entry != nil && entry.request.Context == req.Context {
 		entry.cancel()
-		entries[req.key()] = &decisionImage{request: req, cancel: entry.cancel, pixels: pixels, err: err, shown: entry.shown}
+		entries[req.key()] = &decisionImage{request: req, cancel: entry.cancel, pixels: pixels, err: err, native: entry.native, shown: entry.shown}
 	}
 }
 
@@ -177,7 +253,7 @@ func (s decisionStrip) draw(buf *uv.Buffer, row uv.Rectangle) {
 	}
 }
 
-func (r *decisionRows) preview(images ...image.Image) {
+func (r *decisionRows) preview(images ...*decisionImage) {
 	width, height := r.width, r.height
 	if !r.zoom {
 		if len(images) == 1 {
@@ -189,18 +265,18 @@ func (r *decisionRows) preview(images ...image.Image) {
 	column := max(1, (width-len(images)+1)/len(images))
 	start := len(r.rows)
 	for i, img := range images {
-		b := img.Bounds()
-		if b.Dx() <= 0 || b.Dy() <= 0 {
+		b := img.aspect()
+		if b.X <= 0 || b.Y <= 0 {
 			continue
 		}
-		w := max(1, min(column, 2*height*b.Dx()/b.Dy()))
-		h := max(1, min(height, (w*b.Dy()+b.Dx())/(2*b.Dx())))
+		w := max(1, min(column, 2*height*b.X/b.Y))
+		h := max(1, min(height, (w*b.Y+b.X)/(2*b.X)))
 		for y := range h {
 			if start+y == len(r.rows) {
 				r.blank()
 			}
 			line := &r.rows[start+y]
-			line.strips = append(line.strips, decisionStrip{img, i * (column + 1), w, h, y})
+			line.strips = append(line.strips, decisionStrip{img.pixels, i * (column + 1), w, h, y})
 		}
 	}
 }

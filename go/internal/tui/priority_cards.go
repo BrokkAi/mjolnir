@@ -329,7 +329,7 @@ func (c *streamContext) decisionInputs(entry *NotificationEntry) cardInputs {
 	state.ensure()
 	card := *entry.decision
 	in.decision = &card
-	in.previews = state.images.prepare(&card, c.conversation || c.isActive(entry))
+	in.previews = state.images.prepare(&card, c.conversation || c.isActive(entry), c.width, 2*c.viewport.Dy())
 	if len(in.previews) > 0 {
 		in.imageHeight = c.viewport.Dy()
 		in.zoom = state.images.zoom == card.DecisionID && (c.conversation || c.isActive(entry))

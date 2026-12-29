@@ -821,7 +821,7 @@ func (r *decisionRows) pair(pair core.DecisionEvidenceImagePair, artifacts []cor
 	column := (r.width - 1) / 2
 	if !r.zoom && left != nil && right != nil && left.pixels != nil && right.pixels != nil && column >= max(cellWidth(a), cellWidth(b), 1) {
 		r.text(a+strings.Repeat(" ", column+1-cellWidth(a))+b, chat.Style{}, 0)
-		r.preview(left.pixels, right.pixels)
+		r.preview(left, right)
 		return
 	}
 	r.image(pair.Left, artifacts)
@@ -846,7 +846,7 @@ func (r *decisionRows) image(ref core.DecisionImageRef, artifacts []core.Decisio
 			case p.pixels == nil:
 				r.text(l10n.T("Loading image…"), chat.Muted(), 0)
 			default:
-				r.preview(p.pixels)
+				r.preview(p)
 			}
 		case core.DecisionArtifactStatusFailed:
 			message := l10n.T("Image could not be copied")

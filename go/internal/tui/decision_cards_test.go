@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"image"
 	"image/color"
@@ -20,6 +21,7 @@ import (
 	tea "charm.land/bubbletea/v2"
 	uv "github.com/charmbracelet/ultraviolet"
 
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/chat"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
@@ -1637,7 +1639,7 @@ func TestDecisionImageRequestLifetime(t *testing.T) {
 	other.Evidence, other.Artifacts = card.Evidence, card.Artifacts
 	images := &d.notifications.decisions.images
 	setDecisionCardsForTest(d, []core.DecisionCard{card, other})
-	first, second := images.prepare(&card, true), images.prepare(&other, true)
+	first, second := images.prepare(&card, true, 80, 120), images.prepare(&other, true, 80, 120)
 	if len(first) != 1 || len(second) != 1 || first[0] == second[0] {
 		t.Fatal("cards share one image entry")
 	}
@@ -1645,13 +1647,13 @@ func TestDecisionImageRequestLifetime(t *testing.T) {
 		t.Fatalf("want one request for the second card, got %+v", requests)
 	}
 	d.ApplyDecisionImage(fresh, image.NewRGBA(image.Rect(0, 0, 2, 2)), nil)
-	if got := images.prepare(&other, true); got[0].pixels != nil || got[0].err != nil {
+	if got := images.prepare(&other, true, 80, 120); got[0].pixels != nil || got[0].err != nil {
 		t.Fatal("one card's result reached the other card")
 	}
 	third := decisionFixtureCard("dec_3", "d3")
 	third.Evidence, third.Artifacts = card.Evidence, card.Artifacts
 	setDecisionCardsForTest(d, []core.DecisionCard{card, other, third})
-	images.prepare(&third, true)
+	images.prepare(&third, true, 80, 120)
 	setDecisionCardsForTest(d, []core.DecisionCard{card, other})
 	if len(d.TakeDecisionImageRequests()) != 0 {
 		t.Fatal("a closed card's queued request survived")
@@ -1663,7 +1665,7 @@ func TestDecisionImageRequestLifetime(t *testing.T) {
 	retry.Evidence, retry.Artifacts = card.Evidence, card.Artifacts
 	setDecisionCardsForTest(d, []core.DecisionCard{card, other, retry})
 	frame := func(active bool) []DecisionImageRequest {
-		images.prepare(&retry, active)
+		images.prepare(&retry, active, 80, 120)
 		return d.TakeDecisionImageRequests()
 	}
 	failed := frame(true)
@@ -1707,4 +1709,85 @@ func TestDecisionImageRequestLifetime(t *testing.T) {
 	if images.zoom != "dec_1" {
 		t.Fatal("z did not zoom a loaded preview")
 	}
+	render()
+	if len(d.TakeDecisionImageRequests()) != 0 {
+		t.Fatal("zoom fetched the image again")
+	}
+
+	// A preview keeps only the pixels the pane can draw. It is fetched larger
+	// only when its card comes back to a pane that can draw more of it.
+	var encoded bytes.Buffer
+	if err := png.Encode(&encoded, image.NewRGBA(image.Rect(0, 0, 400, 100))); err != nil {
+		t.Fatal(err)
+	}
+	api := decisionImageBytes(encoded.Bytes())
+	wide := decisionFixtureCard("dec_5", "d5")
+	wide.Evidence = card.Evidence
+	wide.Artifacts = []core.DecisionArtifact{{ArtifactID: "a", Status: core.DecisionArtifactStatusReady, Width: 400, Height: 100}}
+	setDecisionCardsForTest(d, []core.DecisionCard{card, wide})
+	loaded := func() image.Rectangle { return images.entries[decisionImageKey{"dec_5", "a"}].pixels.Bounds() }
+	for i, step := range []struct {
+		active           bool
+		width, height    int
+		requests         int
+		loadedW, loadedH int
+	}{
+		{true, 80, 120, 1, 80, 20},
+		// The same pane, also after leaving and coming back: width limits
+		// the image, so the unused height is not a reason to fetch.
+		{true, 80, 120, 0, 80, 20},
+		{false, 80, 120, 0, 80, 20},
+		{true, 80, 120, 0, 80, 20},
+		// Shrinking, or growing while the card stays active.
+		{true, 40, 60, 0, 80, 20},
+		{true, 160, 120, 0, 80, 20},
+		// Coming back to a wider pane fetches once.
+		{false, 160, 120, 0, 80, 20},
+		{true, 160, 120, 1, 160, 40},
+		// Growing along the axis that does not limit it.
+		{false, 160, 240, 0, 160, 40},
+		{true, 160, 240, 0, 160, 40},
+		// Up to the image's own size, and no further.
+		{false, 800, 800, 0, 160, 40},
+		{true, 800, 800, 1, 400, 100},
+		{false, 1600, 1600, 0, 400, 100},
+		{true, 1600, 1600, 0, 400, 100},
+	} {
+		images.prepare(&wide, step.active, step.width, step.height)
+		requests := d.TakeDecisionImageRequests()
+		for _, req := range requests {
+			pixels, err := req.Load(api)
+			d.ApplyDecisionImage(req, pixels, err)
+		}
+		if len(requests) != step.requests || loaded().Size() != image.Pt(step.loadedW, step.loadedH) {
+			t.Fatalf("step %d: %d requests, %v kept; want %d requests, %dx%d", i, len(requests), loaded().Size(), step.requests, step.loadedW, step.loadedH)
+		}
+	}
+	small, err := DecisionImageRequest{Context: context.Background(), Width: 80, Height: 120}.Load(api)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rgba, ok := small.(*image.RGBA); !ok || len(rgba.Pix) != 80*20*4 {
+		t.Fatalf("kept %T, not an 80x20 raster", small)
+	}
+
+	// Waiting for the decode permit ends with the request.
+	decode := async.NewSemaphore(1)
+	held, err := decode.Acquire(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	waiting, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, err := (DecisionImageRequest{Context: waiting, Width: 80, Height: 120, decode: decode}).Load(api); !errors.Is(err, context.Canceled) {
+		t.Fatalf("got %v, want the request's cancellation", err)
+	}
+	held.Release()
+}
+
+// decisionImageBytes answers every artifact request with the same image.
+type decisionImageBytes []byte
+
+func (b decisionImageBytes) DecisionArtifact(context.Context, string, string, string) ([]byte, string, error) {
+	return b, "image/png", nil
 }
