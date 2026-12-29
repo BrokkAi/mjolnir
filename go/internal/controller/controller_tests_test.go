@@ -690,6 +690,7 @@ func TestMuseRegistrationRejectsMoreThanOneWorkspaceRootBeforePersisting(t *test
 	config := registrationConfig()
 	profile := config.Profiles["codex"]
 	profile.Kind = core.HarnessKindMuse
+	profile.Home = "/home/dev/.config/muse"
 	config.Profiles["codex"] = profile
 	config.Targets["nitro"] = core.TargetTemplateSshNitro{SSH: core.SshConnection{Host: "builder"}, ContainerTemplate: containerTarget("image", core.ImagePullPolicyAuto)}
 	single := config.Bundles["project"]

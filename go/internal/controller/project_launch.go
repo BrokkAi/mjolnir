@@ -4,7 +4,6 @@ import (
 	"errors"
 	"log/slog"
 	"maps"
-	"reflect"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/l10n"
@@ -164,7 +163,7 @@ func (p *LaunchProject) Apply(config *core.Config) (bool, error) {
 func sameLaunchEntry[V any](a, b map[string]V, id string) bool {
 	x, okX := a[id]
 	y, okY := b[id]
-	return okX == okY && reflect.DeepEqual(x, y)
+	return okX == okY && core.ValueEqual(x, y)
 }
 
 func mergeLaunchEntries[V any](current, candidate map[string]V, ids []string, clone func(V) V) map[string]V {
@@ -256,6 +255,8 @@ type launchAdmission struct {
 // through registration so a settings edit or project removal orders wholly
 // before or after the new session. The SQLite transaction owns both the
 // session and the catalog. Only its winner can add a project to TOML.
+// Settings compare by value (core.ValueEqual): a nil list and an empty one
+// are the same setting, as a save writes them.
 func (a launchAdmission) commit(sessionID string, register store.RegisterProject, save func(store.RegisterProject) (bool, error)) (*l10n.Message, error) {
 	prepared, options, bundle := a.prepared, a.options, a.bundle
 	fresh, guard, err := core.ConfigLoadLocked()
@@ -277,7 +278,7 @@ func (a launchAdmission) commit(sessionID string, register store.RegisterProject
 		if err := checkSavedBundle(&fresh, id, *bundle); err != nil {
 			return nil, err
 		}
-		if !reflect.DeepEqual(fresh.BundleContainerSize(id), prepared.BundleContainerSize(id)) || !sameLaunchEntry(fresh.Images.Bundles, prepared.Images.Bundles, id) {
+		if !core.ValueEqual(fresh.BundleContainerSize(id), prepared.BundleContainerSize(id)) || !sameLaunchEntry(fresh.Images.Bundles, prepared.Images.Bundles, id) {
 			return nil, drift
 		}
 		register = registerSavedProject
@@ -297,12 +298,12 @@ func (a launchAdmission) commit(sessionID string, register store.RegisterProject
 	if !sameProfile(a.profileID) ||
 		(options.SourceProfile != nil && !sameProfile(*options.SourceProfile)) ||
 		(options.DrawnProfile && !maps.EqualFunc(fresh.Profiles, prepared.Profiles, core.HarnessProfile.Equal)) ||
-		!reflect.DeepEqual(fresh.Subagents, prepared.Subagents) ||
+		!core.ValueEqual(fresh.Subagents, prepared.Subagents) ||
 		!fresh.Guardian.Equal(prepared.Guardian) ||
-		!reflect.DeepEqual(fresh.Review, prepared.Review) ||
+		!core.ValueEqual(fresh.Review, prepared.Review) ||
 		(!a.withhold && (!prepared.Github.SessionCredentials || !fresh.Github.SessionCredentials ||
-			!reflect.DeepEqual(fresh.Github.App, prepared.Github.App) ||
-			!reflect.DeepEqual(fresh.Github.SessionTokenPath, prepared.Github.SessionTokenPath))) {
+			!core.ValueEqual(fresh.Github.App, prepared.Github.App) ||
+			!core.ValueEqual(fresh.Github.SessionTokenPath, prepared.Github.SessionTokenPath))) {
 		return nil, drift
 	}
 	target, err := fresh.EnsureTargetEnabled(targetID)
@@ -312,7 +313,7 @@ func (a launchAdmission) commit(sessionID string, register store.RegisterProject
 	if err != nil {
 		return nil, err
 	}
-	if !reflect.DeepEqual(target, prepared.Targets[targetID]) {
+	if !core.ValueEqual(target, prepared.Targets[targetID]) {
 		return nil, core.RefusalPreconditionf("Target %s configuration changed during launch admission", targetID)
 	}
 	if p != nil {
