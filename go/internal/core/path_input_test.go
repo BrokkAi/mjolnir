@@ -2,7 +2,10 @@
 
 package core
 
-import "testing"
+import (
+	"runtime"
+	"testing"
+)
 
 func TestExpandsOnlyTheLeadingHomeComponent(t *testing.T) {
 	home := "/home/test user"
@@ -95,6 +98,25 @@ func TestExpandsHomeByTheSSHHostsSeparators(t *testing.T) {
 	}
 	if _, err := ExpandHomeForSSH(SshHostOsWindows, `~alice\x`, &windows); err == nil {
 		t.Error("a Windows host expanded a named user")
+	}
+}
+
+// A draft does not yet know its target, so a Windows target's `~\` passes
+// as a drive path does, still without `..`. The GitHub token is read on this
+// machine, where `~\` names a user unless this machine is Windows.
+func TestDraftPathsAcceptAWindowsHomeThatOnlyThisMachineReads(t *testing.T) {
+	if err := ValidateAbsoluteInput(`~\dir\repo`); err != nil {
+		t.Fatalf("refused ~\\dir\\repo: %v", err)
+	}
+	for _, path := range []string{`~\dir\..\repo`, `~\dir/../repo`} {
+		if err := ValidateAbsoluteInput(path); err == nil {
+			t.Errorf("accepted %q", path)
+		}
+	}
+	token := `~\token`
+	err := GithubConfig{SessionTokenPath: &token}.Validate()
+	if refused := err != nil; refused != (runtime.GOOS != "windows") {
+		t.Fatalf("session_token_path %q on %s: %v", token, runtime.GOOS, err)
 	}
 }
 

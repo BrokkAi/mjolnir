@@ -411,6 +411,12 @@ func TestAWindowsProjectPreflightOffersOnlyTheDirectCheckout(t *testing.T) {
 	if want := `C:\Users\Jörg\dir\repo`; expanded != want {
 		t.Fatalf("expanded = %q, want %q", expanded, want)
 	}
+	backslashed := `~\dir\repo`
+	preflight, err = controller.PreflightNewSession("", "winbox", &backslashed, host)
+	requireNoError(t, err)
+	if preflight.ProjectDirectory == nil || *preflight.ProjectDirectory != `C:\Users\Jörg\dir\repo` {
+		t.Fatalf("project directory = %v", preflight.ProjectDirectory)
+	}
 	completion, err = controller.CompletePath(core.CompletionHostTarget{ID: "winbox"}, `~\dir\`, core.CompletionKindDirectories, host)
 	requireNoError(t, err)
 	if want := []string{"~/dir/repo/", "~/dir/répertoire/"}; !slices.Equal(completion.Candidates, want) {

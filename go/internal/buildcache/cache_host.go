@@ -149,28 +149,47 @@ func (h CacheHost) IsLocal() bool { return h.SSH == nil }
 // ResolveTargetInputPath resolves the login home on the machine that owns an
 // editable path.
 func ResolveTargetInputPath(target core.TargetTemplate, path string, executor core.CommandExecutor) (string, error) {
-	host, err := CacheHostForPathTarget(target)
-	if err != nil {
-		return "", err
-	}
-	return host.ResolveInputPath(path, executor)
+	return resolveInputPath(target.SSHConnection(), path, executor)
 }
 
-// ResolveInputPath expands a leading `~` in path to this host's login home,
-// asking the host for it only when path has one.
-func (h CacheHost) ResolveInputPath(path string, executor core.CommandExecutor) (string, error) {
-	needsHome, err := h.NeedsHome(path)
+// ResolveMachineInputPath resolves the login home on a configured machine, for
+// the Settings screen's path fields. An EC2 instance does not exist until a
+// session starts, so the only home it can resolve for one is this machine's.
+func ResolveMachineInputPath(machine core.Machine, path string, executor core.CommandExecutor) (string, error) {
+	var ssh *core.SshConnection
+	if machine, ok := machine.(core.MachineSsh); ok {
+		ssh = &machine.SSH
+	}
+	return resolveInputPath(ssh, path, executor)
+}
+
+// resolveInputPath expands a leading `~` in path to the login home of the
+// host ssh names, or of this machine for nil. It reads `~` by that host's
+// separators before preparing the connection, so a path without one never
+// depends on the connection's configuration.
+func resolveInputPath(ssh *core.SshConnection, path string, executor core.CommandExecutor) (string, error) {
+	os := core.ThisMachineOS()
+	if ssh != nil {
+		os = ssh.Os
+	}
+	needsHome, err := core.NeedsHomeForSSH(os, path)
 	if err != nil {
 		return "", err
 	}
 	if !needsHome {
 		return path, nil
 	}
-	home, err := h.Home(executor)
+	host := CacheHost{}
+	if ssh != nil {
+		if host, err = cacheHostForSSHInput(*ssh); err != nil {
+			return "", err
+		}
+	}
+	home, err := host.Home(executor)
 	if err != nil {
 		return "", err
 	}
-	return h.ExpandHome(path, &home)
+	return host.ExpandHome(path, &home)
 }
 
 // NeedsHome is core.NeedsHome read by this host's separators: an SSH host's

@@ -81,11 +81,7 @@ func userHomeAsSet() (string, bool) {
 // NeedsHome is whether an input requests home expansion. Named users are not
 // supported.
 func NeedsHome(path string) (bool, error) {
-	components := pathComponents(path)
-	if len(components) == 0 || components[0].kind != pathComponentNormal {
-		return false, nil
-	}
-	return homeShorthand(components[0].text)
+	return NeedsHomeForSSH(ThisMachineOS(), path)
 }
 
 // NeedsHomeForSSH is NeedsHome for a path on an SSH host running os, read by
@@ -100,12 +96,6 @@ func NeedsHomeForSSH(os SshHostOs, path string) (bool, error) {
 	if end := strings.IndexAny(path, separators); end >= 0 {
 		first = path[:end]
 	}
-	return homeShorthand(first)
-}
-
-// homeShorthand reads the first component of a path: `~` asks for home, and
-// another name starting with `~` names a user, which is refused.
-func homeShorthand(first string) (bool, error) {
 	if first == "~" {
 		return true, nil
 	}
@@ -190,7 +180,15 @@ func ValidateAbsoluteInput(path string) error {
 	if !IsAbsoluteOnHostOrTarget(path) && !IsWindowsAbsolute(path) {
 		needs, err := NeedsHome(path)
 		if err != nil {
-			return err
+			// So does a Windows target's `~\`, read by that target's
+			// separators.
+			if windowsHome, _ := NeedsHomeForSSH(SshHostOsWindows, path); !windowsHome {
+				return err
+			}
+			if HasParentDirForSSH(SshHostOsWindows, path) {
+				return RefusalUnusablef("Path must not contain '..'.")
+			}
+			return nil
 		}
 		if !needs {
 			return RefusalUnusablef("Enter an absolute path or a path starting with ~/.")

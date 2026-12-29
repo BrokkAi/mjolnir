@@ -45,15 +45,20 @@ func (d *SetupDialog) resolvePathAction(path []string) (DashboardAction, error) 
 	if kind, ok := client.PathKindOf(path); !ok || kind != client.PathKindTarget {
 		return nil, nil
 	}
-	needsHome, err := core.NeedsHome(field.input.text().Value())
+	// `~` follows the separators of the machine that owns the path.
+	machine, hasMachine := d.machineForPath(path)
+	hostOS := core.ThisMachineOS()
+	if ssh, ok := machine.(core.MachineSsh); hasMachine && ok {
+		hostOS = ssh.SSH.Os
+	}
+	needsHome, err := core.NeedsHomeForSSH(hostOS, field.input.text().Value())
 	if err != nil {
 		return nil, errors.New(err.Error())
 	}
 	if !needsHome {
 		return nil, nil
 	}
-	machine, ok := d.machineForPath(path)
-	if !ok {
+	if !hasMachine {
 		return nil, errors.New(l10n.T("This setting has no machine to resolve the path on"))
 	}
 	notice := l10n.T("Resolving path…")
