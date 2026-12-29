@@ -135,18 +135,10 @@ func (r *DurableRelay) prepareRelayEventOn(base *core.RelaySnapshot, commandID *
 		value.FinishedKeyPins = pins
 		observation = value
 	case core.RelayObservationCommandCompleted:
-		if prompt, ok := value.Outcome.(core.RelayCommandOutcomePrompt); ok && commandID != nil &&
-			core.IsParkQuestion(*commandID) && base.QuietParkQuestion() {
-			prompt.Quiet = true
-			value.Outcome = prompt
-			observation = value
-		}
+		observation = base.JournalCompletion(commandID, value)
 	case core.RelayObservationSessionUpdate:
-		if base.QuietParkQuestion() {
-			value = r.annotateParkQuestion(value)
-		}
-		base.RecordReplyItem(&value, ordinal, r.verdictClient != nil && !r.jevDisabled && r.classifiesTurns())
-		observation = value
+		rated := r.verdictClient != nil && !r.jevDisabled && r.classifiesTurns()
+		observation, r.parkAnswerCalls = base.JournalSessionUpdate(value, ordinal, rated, r.parkAnswerCalls)
 	default:
 		// No other observation needs journal metadata.
 	}
@@ -164,18 +156,8 @@ func (r *DurableRelay) prepareRelayEventOn(base *core.RelaySnapshot, commandID *
 		Format:       core.RelayEventFormatV2,
 		Ordinal:      ordinal,
 		RecordedAtMs: core.EpochMillis(),
+		CommandID:    base.JournalCommandID(commandID, observation),
 		Observation:  observation,
-	}
-	if commandID != nil {
-		id := *commandID
-		event.CommandID = &id
-	} else if question := base.ParkQuestionTurn(); question != "" {
-		// Whatever happens in the question's turn is the question's, so a
-		// reader need not work out which turn an event belongs to. A notice
-		// is a line for the person, and is keyed by its own command.
-		if _, notice := observation.(core.RelayObservationNotice); !notice {
-			event.CommandID = &question
-		}
 	}
 	digest, err := core.RelayEventDigest(&event)
 	if err != nil {

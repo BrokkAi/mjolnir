@@ -3305,3 +3305,52 @@ func TestPrepareRelayEventOnStagedMailboxBatch(t *testing.T) {
 	rtEqual(t, r.snapshot.LatestOrdinal, uint64(0))
 	rtEqual(t, base.LatestOrdinal, first.Ordinal)
 }
+
+func TestPrepareRelayEventOnStagedTurn(t *testing.T) {
+	r := DurableRelay{snapshot: core.NewRelaySnapshot("session"), verdictClient: &VerdictClient{}}
+	batch := r.newRelayEventBatch()
+	chunk := core.RelayObservationSessionUpdate{Update: journalTestTextChunk("text")}
+	first := rtMust(r.stageRelayEvent(&batch, nil, chunk))
+	base := batch.current().Clone()
+	prepare := func(id *string, obs core.RelayObservation) core.RelayEvent {
+		return rtMust(r.prepareRelayEventOn(&base, id, obs, core.MailboxAckNone))
+	}
+
+	// The reply is open only in the batch. Classification follows the live worker.
+	base.ManagedSubagent = true
+	next := prepare(nil, chunk)
+	rtEqual(t, next.Ordinal, first+1)
+	reply := next.Observation.(core.RelayObservationSessionUpdate)
+	rtEqual(t, reply.ReplyItem, fmt.Sprintf("agent:%d", first))
+	rtEqual(t, reply.Unrated, false)
+
+	question := core.ParkQuestionCommandID(1)
+	base.ActivePrompt = &core.ActiveRelayPrompt{CommandID: question, StartedAtMs: 20}
+	base.HandledCommands[question] = core.HandledRelayCommand{AcceptedOrdinal: 2}
+	// The live relay has no active prompt. Both the owner and quietness
+	// must come from the same staged turn.
+	answer := prepare(nil, chunk)
+	rtEqual(t, answer.CommandID, &question)
+	quiet := answer.Observation.(core.RelayObservationSessionUpdate)
+	rtEqual(t, quiet.Quiet, true)
+	rtEqual(t, quiet.ReplyItem, "")
+	other := "other"
+	rtEqual(t, prepare(&other, chunk).CommandID, &other)
+	rtEqual(t, prepare(nil, core.RelayObservationNotice{Message: "note"}).CommandID, (*string)(nil))
+	done := prepare(&question, core.RelayObservationCommandCompleted{CommandID: question, Outcome: journalTestEndTurn()})
+	rtEqual(t, done.Observation.(core.RelayObservationCommandCompleted).Outcome.(core.RelayCommandOutcomePrompt).Quiet, true)
+
+	// Only a different tool begins work, even if a progress update
+	// renames the park call. The staged receipt owns the work marker.
+	call := parkCall()
+	prepare(nil, core.RelayObservationSessionUpdate{Update: call})
+	progress := acpschema.SessionUpdate{Kind: acpschema.SessionUpdateKindToolCallUpdate,
+		ToolCallUpdate: &acpschema.ToolCallUpdate{ToolCallID: call.ToolCall.ToolCallID, Title: &other}}
+	continued := prepare(nil, core.RelayObservationSessionUpdate{Update: progress})
+	rtEqual(t, continued.Observation.(core.RelayObservationSessionUpdate).Quiet, true)
+	r.snapshot.ActivePrompt = &core.ActiveRelayPrompt{CommandID: question, StartedAtMs: 10}
+	r.snapshot.HandledCommands[question] = core.HandledRelayCommand{AcceptedOrdinal: 1}
+	r.snapshot.ParkInquiry = &core.ParkInquiry{Worked: true}
+	work := prepare(nil, core.RelayObservationSessionUpdate{Update: toolCallUpdate()})
+	rtEqual(t, work.Observation.(core.RelayObservationSessionUpdate).ParkWork, &core.ParkWork{CommandID: question, AcceptedOrdinal: 2, StartedAtMs: 20})
+}
