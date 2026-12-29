@@ -178,6 +178,13 @@ func (s *HostState) Shutdown(ctx context.Context) error {
 		}
 		delete(s.Loading, sessionID)
 	}
+	for _, id := range slices.Sorted(maps.Keys(s.deferredPushes)) {
+		for _, event := range s.deferredPushes[id] {
+			refuseShuttingDown(event)
+		}
+		delete(s.deferredPushes, id)
+	}
+	clear(s.settlementHolds)
 	for id, pending := range s.PendingDeliveries {
 		for _, event := range pending.Events {
 			refuseShuttingDown(event)

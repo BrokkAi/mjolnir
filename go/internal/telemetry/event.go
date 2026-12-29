@@ -4,7 +4,7 @@ import "log/slog"
 
 // Event is one telemetry event, schema version 1. Its fields are the whole
 // schema: an event never carries a server name, user, IP address, module
-// list, environment data, log message text or stack trace. A log event has
+// list, environment data, log message text or raw crash text. A log event has
 // Contexts and no Exception; a crash event has Exception and no Contexts.
 type Event struct {
 	EventID     string          `json:"event_id"`
@@ -44,14 +44,25 @@ type LogContext struct {
 	Fields       map[string]string `json:"fields"`
 }
 
-// EventException describes a crash by its category alone.
+// EventException describes a crash and any verified frames, oldest first.
 type EventException struct {
 	Values []ExceptionValue `json:"values"`
 }
 
 type ExceptionValue struct {
-	Type      string    `json:"type"`
-	Mechanism Mechanism `json:"mechanism"`
+	Type       string      `json:"type"`
+	Mechanism  Mechanism   `json:"mechanism"`
+	Stacktrace *Stacktrace `json:"stacktrace,omitempty"`
+}
+
+type Stacktrace struct {
+	Frames []CrashFrame `json:"frames"`
+}
+
+type CrashFrame struct {
+	Function string `json:"function"`
+	Filename string `json:"filename"`
+	Line     int    `json:"lineno"`
 }
 
 type Mechanism struct {
@@ -98,6 +109,9 @@ type Decision struct {
 	Reason      string
 	ReasonCode  Reason
 	Consent     string
+	// InstanceID identifies this daemon to its clients, which bind their
+	// crash files to it: a digest of the store's stable instance ID.
+	InstanceID string
 }
 
 // Capture is the capture level the decision allows.

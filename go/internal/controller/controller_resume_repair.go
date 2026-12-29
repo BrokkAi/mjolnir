@@ -89,7 +89,7 @@ func (m missingNativeHistoryError) Error() string {
 
 // Whether `error` says the harness lost this session's native conversation.
 // When a structured core.WorkerHarnessStartupFailure is on the chain, classify
-// from its recorded message alone so lower diagnostic layers (such as bridge
+// from the recorded failure alone so lower diagnostic layers (such as bridge
 // stderr mentioning an earlier failure) cannot reclassify a different startup
 // error, including disk exhaustion.
 func isMissingNativeHistoryError(errorArg error) bool {
@@ -99,7 +99,7 @@ func isMissingNativeHistoryError(errorArg error) bool {
 	}
 	var failure core.WorkerHarnessStartupFailure
 	if errors.As(errorArg, &failure) {
-		return !core.ReportsNoSpace(failure.Message) &&
+		return !failure.IsNoSpace() &&
 			strings.Contains(failure.Message, "has no native history for session ")
 	}
 	// Each layer of the chain on its own, as anyhow's `chain()` yields them.
@@ -129,7 +129,7 @@ func harnessStartupRefusal(errorArg error) (core.WorkerHarnessStartupFailure, st
 		}
 	}
 	message := strings.Join(kept, " ")
-	if message != "" && !core.ReportsNoSpace(failure.Message) {
+	if message != "" && !failure.IsNoSpace() {
 		return failure, message, true
 	}
 	return core.WorkerHarnessStartupFailure{}, "", false
@@ -170,11 +170,11 @@ func withoutCheckpointMessage(controller *Controller, record *core.SessionRecord
 	}
 	return fmt.Sprintf("The %s native history for session %s%s is missing and no recovery "+
 		"archive holds it. %s; no blank conversation was started under this session. Read the "+
-		"transcript with `mj transcript --session %[2]s` (or `mj-memory`), export work with "+
-		"`mj diff --session %[2]s`, `mj export --session %[2]s`, or `mj fetch "+
-		"--session %[2]s`, then start a fresh session with `mj new`; run `mj destroy "+
+		"transcript with `%[5]s transcript --session %[2]s` (or `mj-memory`), export work with "+
+		"`%[5]s diff --session %[2]s`, `%[5]s export --session %[2]s`, or `%[5]s fetch "+
+		"--session %[2]s`, then start a fresh session with `%[5]s new`; run `%[5]s destroy "+
 		"--session %[2]s` only after verifying the replacement.",
-		harness, record.ID, native, kept)
+		harness, record.ID, native, kept, core.MjCommand(""))
 }
 
 func mismatchedCheckpointMessage(controller *Controller, record *core.SessionRecord, backend *core.TargetsTargetLocator, archivedNative string) string {
@@ -190,10 +190,10 @@ func mismatchedCheckpointMessage(controller *Controller, record *core.SessionRec
 	}
 	return fmt.Sprintf("The recovery archive holds %s native session %s, but session "+
 		"%s expects native session %s. %s. Supply a matching recovery "+
-		"archive, or read the transcript with `mj transcript --session %[3]s`, export work "+
-		"with `mj export --session %[3]s`, start a fresh session with `mj new`, and run `mj "+
+		"archive, or read the transcript with `%[6]s transcript --session %[3]s`, export work "+
+		"with `%[6]s export --session %[3]s`, start a fresh session with `%[6]s new`, and run `%[6]s "+
 		"destroy --session %[3]s` only after verifying the replacement.",
-		harness, archivedNative, record.ID, expected, kept)
+		harness, archivedNative, record.ID, expected, kept, core.MjCommand(""))
 }
 
 // Release a dispatch hold that no fenced Move owns, after a Move or a
@@ -400,7 +400,6 @@ func (c *Controller) repairExistingEnvironment(ctx context.Context, sessionID st
 	}
 	var swapAdmission *core.UpgradeWork
 	if reserved, ok := workerState.(retainedWorkerReserved); ok {
-		workerState = retainedWorkerInstalled{value: reserved.v1}
 		swapAdmission = reserved.v0
 	}
 	// Dropping the reservation gives it up in Rust, on every exit from the
@@ -516,6 +515,25 @@ func (c *Controller) repairExistingEnvironment(ctx context.Context, sessionID st
 		}
 		relay := attached
 		if relay == nil {
+			// A worker that is missing or was just installed here is dead,
+			// and the container is running again. A reserved swap replaces
+			// a worker that was alive until now: it is installed from here
+			// on, as every later step treats it, but its stop records are
+			// not stale.
+			_, missing := workerState.(retainedWorkerMissing)
+			_, recovered := workerState.(retainedWorkerInstalled)
+			if reserved, swapping := workerState.(retainedWorkerReserved); swapping {
+				workerState = retainedWorkerInstalled{value: reserved.v1}
+			}
+			if missing || recovered {
+				// Records of an earlier suspend would make the next Suspend
+				// of the new worker find that stop's receipt instead of
+				// asking for a fresh quiescence; removing them is
+				// idempotent, so a retry after a failed start does it again.
+				if err := clearSuspendRecordsAtTarget(&backend, sessionID, executor); err != nil {
+					return core.MaterializedSession{}, fmt.Errorf("clear the stopped target's suspend records before Resume restarts it: %w", err)
+				}
+			}
 			// A worker that is not running starts from the profile files
 			// its environment kept, whose login is the one it held when it
 			// stopped; a renewal since then revoked it. Stage the profile
@@ -672,7 +690,8 @@ func (c *Controller) settleRepairFailure(sessionID string, executor core.Command
 		// be refused the same way, so do not promise otherwise.
 		message := fmt.Sprintf("Resume repair failed: %s. The environment was kept.", strings.TrimRight(refusal, "."))
 		lastError = message
-		returned = core.WorkerHarnessStartupFailure{Message: message, Kind: failure.Kind}
+		failure.Message = message
+		returned = failure
 	default:
 		lastError = fmt.Sprintf("Resume repair failed: %s. The environment was kept. Retry Resume when the target is reachable.", alternateErrorText(errorArg))
 	}
@@ -2131,29 +2150,35 @@ const (
 	parentRestartHandoff
 )
 
-// The projection omits worker-owned quota input. An older copy could replay
-// input already consumed or cleared. Mirrors record only the event ordinal.
-func (r parentRecoveryCopy) restoreQuotaInput(canonical *core.CanonicalSessionSnapshot) {
+// Older copies can replay consumed input or revive cancelled schedules.
+// Mirrors record only the event ordinal.
+func (r parentRecoveryCopy) exactMailbox(canonical *core.CanonicalSessionSnapshot) *core.CanonicalMailbox {
+	if r.archived != nil {
+		if r.archived.EventFrontier != canonical.EventFrontier || r.archived.EventFrontierDigest != canonical.EventFrontierDigest {
+			return nil
+		}
+		return r.archived.Mailbox
+	}
+	if r.fields != nil && r.fields.Ordinal == canonical.EventFrontier {
+		return &r.fields.Mailbox.Mailbox
+	}
+	return nil
+}
+
+func (r parentRecoveryCopy) restoreProjectedMailbox(canonical *core.CanonicalSessionSnapshot, restart parentRestartContext) {
 	if canonical.Mailbox != nil {
 		return // The archive itself supplied the canonical session.
 	}
-	var quota core.CanonicalQuotaInput
-	switch {
-	case r.archived != nil:
-		if r.archived.Mailbox == nil || r.archived.EventFrontier != canonical.EventFrontier ||
-			r.archived.EventFrontierDigest != canonical.EventFrontierDigest {
-			return
-		}
-		quota = r.archived.Mailbox.QuotaInput
-	case r.fields != nil && r.fields.Ordinal == canonical.EventFrontier:
-		quota = r.fields.Mailbox.Mailbox.QuotaInput
-	}
-	if quota.IsEmpty() {
+	saved := r.exactMailbox(canonical)
+	if saved == nil {
 		return
 	}
-	mailbox := cloneCanonicalMailbox(core.CanonicalMailbox{QuotaInput: quota})
-	// Only exact queued IDs own claims. No active turn is being settled.
-	reconcileMirrorMailbox(&mailbox, &canonical.PendingPromptContext, canonical.QueuedPrompts, "")
+	mailbox := core.CanonicalMailbox{ScheduledWakes: core.DeepClone(saved.ScheduledWakes)}
+	if restart == parentRestartHandoff && !saved.QuotaInput.IsEmpty() {
+		mailbox.QuotaInput = core.DeepClone(saved.QuotaInput)
+		// Only exact queued IDs own claims. No active turn is being settled.
+		reconcileMirrorMailbox(&mailbox, &canonical.PendingPromptContext, canonical.QueuedPrompts, "")
+	}
 	if !mailbox.IsEmpty() {
 		canonical.Mailbox = &mailbox
 	}
@@ -2260,9 +2285,18 @@ func currentParentProjection(sessionID string, recovery parentRecoveryCopy, rest
 	if err != nil {
 		return core.CanonicalSessionSnapshot{}, nil, err
 	}
-	if !queuePolicy.KeepsQueue() {
-		return canonical, nil, nil
+	var lost []string
+	if queuePolicy.KeepsQueue() {
+		lost, err = recovery.restoreParentQueue(sessionID, &canonical, restart)
+		if err != nil {
+			return core.CanonicalSessionSnapshot{}, nil, err
+		}
 	}
+	recovery.restoreProjectedMailbox(&canonical, restart)
+	return canonical, lost, nil
+}
+
+func (recovery parentRecoveryCopy) restoreParentQueue(sessionID string, canonical *core.CanonicalSessionSnapshot, restart parentRestartContext) ([]string, error) {
 	var lost []string
 	kept := canonical.QueuedPrompts[:0]
 	for _, queued := range canonical.QueuedPrompts {
@@ -2275,7 +2309,7 @@ func currentParentProjection(sessionID string, recovery parentRecoveryCopy, rest
 		}
 		if !queued.PreparedRestart {
 			if err := recovery.restorePreparedRestart(&queued); err != nil {
-				return core.CanonicalSessionSnapshot{}, nil, err
+				return nil, err
 			}
 		}
 		if len(queued.Content) == 0 && core.CarriesMailboxWake(queued.CommandID) {
@@ -2285,10 +2319,10 @@ func currentParentProjection(sessionID string, recovery parentRecoveryCopy, rest
 		kept = append(kept, queued)
 	}
 	canonical.QueuedPrompts = kept
-	if err := restoreSteeringHold(sessionID, &canonical, canonical.EventFrontier, archived, nil); err != nil {
-		return core.CanonicalSessionSnapshot{}, nil, err
+	if err := restoreSteeringHold(sessionID, canonical, canonical.EventFrontier, recovery.archived, nil); err != nil {
+		return nil, err
 	}
-	return canonical, lost, nil
+	return lost, nil
 }
 
 // restoreSteeringHold uses the exact settled frontier, falling back to an
@@ -2506,9 +2540,6 @@ func (c *Controller) recoverParentRuntimeFromStore(ctx context.Context, sessionI
 	canonical, lostWakes, err := currentParentProjection(sessionID, recovery, restart, queuePolicy)
 	if err != nil {
 		return core.MaterializedSession{}, err
-	}
-	if restart == parentRestartHandoff {
-		recovery.restoreQuotaInput(&canonical)
 	}
 	session := c.State.Sessions.GetShared(sessionID)
 	if session == nil {

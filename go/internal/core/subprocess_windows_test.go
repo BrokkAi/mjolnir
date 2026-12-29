@@ -7,15 +7,18 @@ package core
 import (
 	"bytes"
 	"context"
+	"flag"
 	"fmt"
 	"io"
 	"math"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 	"unsafe"
@@ -148,72 +151,223 @@ func subprocessTestWaitFile(t *testing.T, path string, what string) {
 	}
 }
 
-func TestTerminatingJobWaitsForChildAndGrandchild(t *testing.T) {
-	const role, ready = "MJ_JOB_TREE_TEST_ROLE", "MJ_JOB_TREE_TEST_READY"
-	const test = "^TestTerminatingJobWaitsForChildAndGrandchild$"
-	if current := os.Getenv(role); current != "" {
-		if current == "child" {
-			readyPath := os.Getenv(ready)
-			gate := strings.TrimSuffix(readyPath, filepath.Ext(readyPath)) + ".gate"
-			deadline := time.Now().Add(10 * time.Second)
-			for {
-				if _, err := os.Stat(gate); err == nil {
-					break
-				}
-				if time.Now().After(deadline) {
-					t.Fatal("job assignment did not complete")
-				}
-				time.Sleep(25 * time.Millisecond)
+// Make an unrelated handle inheritable before spawning. Check for EOF
+// while the child is still running to catch unrestricted inheritance.
+func inheritableTestPipe(t *testing.T) (*os.File, func()) {
+	t.Helper()
+	reader, writer, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = reader.Close() })
+	t.Cleanup(func() { _ = writer.Close() })
+	if err := windows.SetHandleInformation(windows.Handle(writer.Fd()), windows.HANDLE_FLAG_INHERIT, windows.HANDLE_FLAG_INHERIT); err != nil {
+		t.Fatal(err)
+	}
+	return writer, func() {
+		t.Helper()
+		_ = writer.Close()
+		// With the write end closed here, only a child that inherited it could
+		// keep the read end from EOF.
+		read := make(chan error, 1)
+		go func() {
+			var one [1]byte
+			n, err := reader.Read(one[:])
+			if n != 0 {
+				err = fmt.Errorf("read %d bytes", n)
 			}
-			grandchild := exec.Command(os.Args[0], "-test.run", test)
-			grandchild.Env = append(os.Environ(), role+"=grandchild")
-			if err := grandchild.Start(); err != nil {
-				t.Fatal(err)
+			read <- err
+		}()
+		select {
+		case err := <-read:
+			if err != io.EOF {
+				t.Fatalf("read = %v", err)
 			}
-			if err := os.WriteFile(readyPath, []byte(strconv.Itoa(grandchild.Process.Pid)), 0o644); err != nil {
-				t.Fatal(err)
-			}
-			_ = grandchild.Wait()
+		case <-time.After(2 * time.Second):
+			t.Fatal("the pipe stayed open: the child inherited its write end")
 		}
+	}
+}
+
+// The image fails after the startup handles have been duplicated. A leaked
+// duplicate would keep the pipe open even after the caller closes its end.
+func TestFailedJobStartReleasesInheritedHandles(t *testing.T) {
+	command := exec.Command(filepath.Join(t.TempDir(), "missing.exe"))
+	writer, checkEOF := inheritableTestPipe(t)
+	command.Stdout = writer
+	job, err := spawnOwnedChild(command)
+	if err == nil {
+		job.Close()
+		_ = command.Wait()
+		t.Fatal("missing program started")
+	}
+	if !IsProgramNotFound(err) || command.Process != nil || job != nil {
+		t.Fatalf("job = %v, process = %v, start error = %v", job, command.Process, err)
+	}
+	if _, err := writer.Stat(); err != nil {
+		t.Fatalf("caller lost its write end: %v", err)
+	}
+	checkEOF()
+}
+
+func TestTerminatingJobWaitsForChildAndGrandchild(t *testing.T) {
+	const test = "^TestTerminatingJobWaitsForChildAndGrandchild$"
+	launch := func(next, path string) *exec.Cmd {
+		return exec.Command(os.Args[0], "-test.run", test, "--", next, path)
+	}
+	var current, path string
+	if args := flag.Args(); len(args) == 2 {
+		current, path = args[0], args[1]
+	}
+	switch current {
+	case "owner":
+		// The parent kills us while Capture is waiting. No cleanup can run.
+		output, err := Capture(t.Context(), launch("child", path))
+		t.Fatalf("capture ended early: %v, %s%s", err, output.Stdout, output.Stderr)
+	case "child":
+		grandchild := launch("grandchild", path)
+		if err := grandchild.Start(); err != nil {
+			t.Fatal(err)
+		}
+		pids := fmt.Sprintf("%d %d", os.Getpid(), grandchild.Process.Pid)
+		if err := os.WriteFile(path+".tmp", []byte(pids), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Rename(path+".tmp", path); err != nil {
+			t.Fatal(err)
+		}
+		_ = grandchild.Wait()
+		time.Sleep(60 * time.Second)
+		return
+	case "grandchild":
 		time.Sleep(60 * time.Second)
 		return
 	}
-	directory := t.TempDir()
-	readyPath := filepath.Join(directory, "ready")
-	command := exec.Command(os.Args[0], "-test.run", test)
-	command.Env = append(os.Environ(), role+"=child", ready+"="+readyPath)
-	if err := command.Start(); err != nil {
-		t.Fatal(err)
+
+	tree := func(t *testing.T, path string) []windows.Handle {
+		t.Helper()
+		subprocessTestWaitFile(t, path, "grandchild did not start")
+		contents, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var child, grandchild uint32
+		if _, err := fmt.Sscan(string(contents), &child, &grandchild); err != nil {
+			t.Fatal(err)
+		}
+		var handles []windows.Handle
+		for _, pid := range []uint32{child, grandchild} {
+			h := subprocessTestOpen(t, pid, windows.SYNCHRONIZE|windows.PROCESS_TERMINATE)
+			t.Cleanup(func() {
+				_ = windows.TerminateProcess(h, 1)
+				_ = windows.CloseHandle(h)
+			})
+			if event, err := windows.WaitForSingleObject(h, 0); err != nil || event != uint32(windows.WAIT_TIMEOUT) {
+				t.Fatalf("process %d exited before termination: %d, %v", pid, event, err)
+			}
+			handles = append(handles, h)
+		}
+		return handles
 	}
-	job, err := OwnedJobAttachChild(command.Process)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer job.Close()
-	if err := os.WriteFile(filepath.Join(directory, "ready.gate"), []byte("ready"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	subprocessTestWaitFile(t, readyPath, "grandchild did not start")
-	contents, err := os.ReadFile(readyPath)
-	if err != nil {
-		t.Fatal(err)
-	}
-	grandchild, err := strconv.ParseUint(string(contents), 10, 32)
-	if err != nil {
-		t.Fatal(err)
-	}
-	handle := subprocessTestOpen(t, uint32(grandchild), windows.SYNCHRONIZE)
-	defer windows.CloseHandle(handle)
-	if err := job.TerminateAndWait(1, 5*time.Second); err != nil {
-		t.Fatal(err)
-	}
-	if event, _ := windows.WaitForSingleObject(handle, 0); event != windows.WAIT_OBJECT_0 {
-		t.Fatalf("the grandchild is still running: %d", event)
-	}
-	_ = command.Wait()
+	t.Run("terminate", func(t *testing.T) {
+		path := filepath.Join(t.TempDir(), "ready")
+		command := launch("child", path)
+		_, checkEOF := inheritableTestPipe(t)
+		job, err := spawnOwnedChild(command)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() {
+			job.Close()
+			_ = command.Wait()
+		}()
+		handles := tree(t, path)
+		checkEOF()
+		if err := job.TerminateAndWait(1, 5*time.Second); err != nil {
+			t.Fatal(err)
+		}
+		for _, h := range handles {
+			if event, err := windows.WaitForSingleObject(h, 0); err != nil || event != windows.WAIT_OBJECT_0 {
+				t.Fatalf("job member still running after TerminateAndWait: %d, %v", event, err)
+			}
+		}
+	})
+	t.Run("owner loss", func(t *testing.T) {
+		path := filepath.Join(t.TempDir(), "ready")
+		owner := launch("owner", path)
+		owner.Stdout, owner.Stderr = os.Stdout, os.Stderr
+		if err := owner.Start(); err != nil {
+			t.Fatal(err)
+		}
+		defer func() {
+			_ = owner.Process.Kill()
+			_ = owner.Wait()
+		}()
+		handles := tree(t, path)
+		if err := owner.Process.Kill(); err != nil {
+			t.Fatal(err)
+		}
+		for _, h := range handles {
+			targetsAwaitExit(t, h, "job member outlived its owner")
+		}
+	})
 }
 
-func TestSuspendedCmdChildCapturesImmediateGrandchild(t *testing.T) {
+func TestCapturePreservesWindowsLaunchOptions(t *testing.T) {
+	const key = "MJ_CAPTURE_DIR"
+	const alias = "alternate program"
+	const test = "^TestCapturePreservesWindowsLaunchOptions$"
+	args := []string{"-test.run", test, "--", "", "café 雪", "trailing slash \\", "quote\\\"here"}
+	if dir := os.Getenv(key); dir != "" || flag.NArg() != 0 {
+		if os.Args[0] != alias || !slices.Equal(os.Args[1:], args) {
+			t.Fatalf("argv = %q", os.Args)
+		}
+		if cwd, err := os.Getwd(); err != nil || !strings.EqualFold(cwd, dir) {
+			t.Fatalf("cwd = %q, want %q: %v", cwd, dir, err)
+		}
+		count := 0
+		for _, entry := range os.Environ() {
+			if name, _, _ := strings.Cut(entry, "="); strings.EqualFold(name, key) {
+				count++
+			}
+		}
+		if count != 1 || os.Getenv("SYSTEMROOT") == "" {
+			t.Fatalf("%d entries for %s, SYSTEMROOT = %q", count, key, os.Getenv("SYSTEMROOT"))
+		}
+		var startup windows.StartupInfo
+		if err := windows.GetStartupInfo(&startup); err != nil {
+			t.Fatal(err)
+		}
+		if startup.Flags&windows.STARTF_USESHOWWINDOW == 0 || startup.ShowWindow != windows.SW_HIDE {
+			t.Fatal("HideWindow was lost")
+		}
+		if cp, _ := windows.GetConsoleCP(); cp != 0 {
+			t.Fatal("child has a console despite CREATE_NO_WINDOW")
+		}
+		return
+	}
+	dir := filepath.Join(t.TempDir(), "working 雪")
+	if err := os.Mkdir(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for _, raw := range []bool{false, true} {
+		command := exec.Command(os.Args[0], args...)
+		command.Args[0] = alias
+		command.Dir = dir
+		command.Env = []string{"", key + "=old", strings.ToLower(key) + "=" + dir}
+		command.SysProcAttr = &syscall.SysProcAttr{HideWindow: true, CreationFlags: windows.CREATE_NO_WINDOW}
+		if raw {
+			command.SysProcAttr.CmdLine = windows.ComposeCommandLine(command.Args)
+			command.Args = []string{"ignored", "-invalid"}
+		}
+		output, err := Capture(t.Context(), command)
+		if err != nil || !output.Status.Success() {
+			t.Fatalf("raw command line %t: %v, %s%s", raw, err, output.Stdout, output.Stderr)
+		}
+	}
+}
+
+func TestCmdChildCapturesImmediateGrandchild(t *testing.T) {
 	directory := t.TempDir()
 	marker := filepath.Join(directory, "grandchild.pid")
 	script := filepath.Join(directory, "launch.cmd")
@@ -288,39 +442,14 @@ func TestDetachedWorkerInheritsNoHandleItIsNotGiven(t *testing.T) {
 		if err := windows.AssignProcessToJobObject(job, current); err != nil {
 			t.Fatal(err)
 		}
-		reader, writer, err := os.Pipe()
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := windows.SetHandleInformation(windows.Handle(writer.Fd()), windows.HANDLE_FLAG_INHERIT, windows.HANDLE_FLAG_INHERIT); err != nil {
-			t.Fatal(err)
-		}
+		_, checkEOF := inheritableTestPipe(t)
 		command := exec.Command(os.Args[0], "-test.run", test, "-test.v")
 		command.Env = append(os.Environ(), role+"=sleeper")
 		pid, _, err := SpawnDetachedWorkerWindows(command, filepath.Join(t.TempDir(), "worker.log"), false)
 		if err != nil {
 			t.Fatal(err)
 		}
-		writer.Close()
-		// With the write end closed here, only a child that inherited it could
-		// keep the read end from EOF.
-		read := make(chan error, 1)
-		go func() {
-			var one [1]byte
-			n, err := reader.Read(one[:])
-			if n != 0 {
-				err = fmt.Errorf("read %d bytes", n)
-			}
-			read <- err
-		}()
-		select {
-		case err := <-read:
-			if err != io.EOF {
-				t.Fatalf("read = %v", err)
-			}
-		case <-time.After(2 * time.Second):
-			t.Fatal("the pipe stayed open: the worker inherited its write end")
-		}
+		checkEOF()
 		process, err := windows.OpenProcess(windows.SYNCHRONIZE|windows.PROCESS_TERMINATE, false, pid)
 		if err != nil {
 			t.Fatalf("the worker is gone: %v", err)
@@ -435,4 +564,88 @@ func TestQuickChildrenAreNeverReportedAsFailed(t *testing.T) {
 	if count := len(failures); count != 0 {
 		t.Fatalf("%d of %d quick commands were reported as failed, first: %v", count, callers*commands, <-failures)
 	}
+}
+
+// In a worker, a spawn that waits holds up neither the worker's other spawns,
+// through either start path, nor their refusal once sealing begins (#2618).
+func TestWindowsWorkerSpawnThatWaitsHoldsUpOnlySealing(t *testing.T) {
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if os.Getenv("MJ_SPAWN_GATE_WORKER") == "" {
+		// The gate seals for good, so a worker of its own runs the test.
+		helper := exec.Command(exe, "-test.run=^TestWindowsWorkerSpawnThatWaitsHoldsUpOnlySealing$", "-test.v")
+		helper.Env = append(os.Environ(), "MJ_SPAWN_GATE_WORKER=1")
+		output, err := RunWithInput(helper, nil)
+		if err != nil || !output.Status.Success() {
+			t.Fatalf("worker: %v\n%s\n%s", err, output.Stdout, output.Stderr)
+		}
+		return
+	}
+	identity, err := CurrentWorkerIdentity()
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The job owns this process; the OS closes its handle on process exit.
+	if _, err := OwnedJobAssignCurrentProcessNamed(WorkerJobName(identity.Pid, fmt.Sprintf("win:%d", identity.Start))); err != nil {
+		t.Fatal(err)
+	}
+	EnableWindowsWorkerSpawnGate()
+	gate := windowsWorkerSpawns.Load()
+	release, waiting := startWaitingSpawn(t, gate)
+
+	spawn := func(inJob bool) error {
+		command := exec.Command(exe, "-test.run=^$")
+		var job *OwnedJob
+		result := make(chan error, 1)
+		go func() {
+			if !inJob {
+				result <- SpawnChild(command)
+				return
+			}
+			var err error
+			job, err = SpawnChildInJob(command)
+			result <- err
+		}()
+		if err := receiveSpawnGateStep(t, result, "a worker spawn while another spawn waits"); err != nil {
+			return err
+		}
+		// Closing the job kills what is still in it, so wait first.
+		defer job.Close()
+		return command.Wait()
+	}
+	for _, inJob := range []bool{false, true} {
+		if err := spawn(inJob); err != nil {
+			t.Fatalf("spawn (in its own job: %v): %v", inJob, err)
+		}
+	}
+
+	sealed := make(chan struct{})
+	go func() {
+		SealWindowsWorkerSpawns()
+		close(sealed)
+	}()
+	deadline := time.Now().Add(spawnGateWait)
+	for !spawnGateIsSealed(gate) {
+		if time.Now().After(deadline) {
+			t.Fatal("sealing did not close admission while a spawn waits")
+		}
+		time.Sleep(time.Millisecond)
+	}
+	for _, inJob := range []bool{false, true} {
+		if err := spawn(inJob); err == nil {
+			t.Fatalf("a spawn (in its own job: %v) started after sealing began", inJob)
+		}
+	}
+	select {
+	case <-sealed:
+		t.Fatal("sealing returned before the admitted spawn did")
+	default:
+	}
+	release()
+	if err := receiveSpawnGateStep(t, waiting, "the admitted spawn"); err != nil {
+		t.Fatal(err)
+	}
+	receiveSpawnGateStep(t, sealed, "sealing after the admitted spawn returned")
 }

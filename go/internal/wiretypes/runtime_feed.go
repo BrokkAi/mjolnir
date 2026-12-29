@@ -1199,11 +1199,13 @@ type RuntimeMetadata struct {
 	// MountHistory is read by the browser directly from the capture. Native
 	// paths may contain bytes JSON cannot represent, so it is never
 	// serialized.
-	MountHistory   core.SnapshotMap[string, []string] `json:"-"`
-	WakingSessions SortedStringSet                    `json:"waking_sessions,omitempty"`
-	Lifecycles     []RuntimeLifecycleView             `json:"lifecycles"`
-	Reviews        []RuntimeReviewView                `json:"reviews"`
-	Notices        []RuntimeNotice                    `json:"notices"`
+	MountHistory        core.SnapshotMap[string, []string] `json:"-"`
+	WakingSessions      SortedStringSet                    `json:"waking_sessions,omitempty"`
+	Lifecycles          []RuntimeLifecycleView             `json:"lifecycles"`
+	Reviews             []RuntimeReviewView                `json:"reviews"`
+	Notices             []RuntimeNotice                    `json:"notices"`
+	StagingWarning      string                             `json:"staging_warning,omitempty"`
+	StagingWarningWords *l10n.Message                      `json:"-"`
 	// CreationNoticeIDs lists only notices still in Notices that report what
 	// session creation changed. Older daemons omit it.
 	CreationNoticeIDs []uint64 `json:"creation_notice_ids,omitempty"`
@@ -2577,6 +2579,9 @@ func (m RuntimeMetadata) in(l l10n.Localizer) RuntimeMetadata {
 		}
 	}
 	m.Notices = NoticesIn(m.Notices, l)
+	if m.StagingWarningWords != nil {
+		m.StagingWarning = m.StagingWarningWords.In(l)
+	}
 	if slices.ContainsFunc(m.AlertEvents, func(event AlertEvent) bool { return event.Words != nil }) {
 		m.AlertEvents = slices.Clone(m.AlertEvents)
 		for i := range m.AlertEvents {

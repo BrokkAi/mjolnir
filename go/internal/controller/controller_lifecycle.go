@@ -2055,7 +2055,7 @@ func (c *Controller) ensureSuspendTargetRunning(ctx context.Context, admission *
 }
 
 // Return whether the session's target worker is confirmed dead.
-func (c *Controller) SuspendWorkerConfirmedDead(sessionID string, executor core.CommandExecutor) (bool, error) {
+func (c *Controller) WorkerConfirmedDead(sessionID string, executor core.CommandExecutor) (bool, error) {
 	backend, workerRoot, err := c.workerPlacement(context.Background(), sessionID)
 	if err != nil {
 		return false, err
@@ -2064,7 +2064,7 @@ func (c *Controller) SuspendWorkerConfirmedDead(sessionID string, executor core.
 	if err != nil {
 		return false, err
 	}
-	return liveness.Status == 0 && strings.TrimSpace(core.LossyUTF8(liveness.Stdout)) == "dead", nil
+	return workerProvedDead(liveness), nil
 }
 
 func (c *Controller) SuspendSessionManagedControlled(ctx context.Context, admission *core.SessionAdmission, sessionID string, executor core.CommandExecutor, manager *sessionruntime.SessionManagerControl, consent *core.SuspendConsent, beforeClose BeforeClose, settlement SuspendSettlement, retry CheckpointRetry) (bool, error) {
@@ -3040,7 +3040,7 @@ func terminatedSuspendPending(cause error) error {
 	if errors.Is(cause, errHistoryOnlyOrigin) {
 		return withLifecycleFailureReason(cause, sessiontypes.LifecycleFailureReasonSuspendPending)
 	}
-	refusal := core.RefusalPreconditionf("The EC2 host was terminated and no verified recovery copy is available for this suspend. Use mj suspend --without-checkpoint --yes or mj destroy.").Final()
+	refusal := core.RefusalPreconditionf("The EC2 host was terminated and no verified recovery copy is available for this suspend. Use %s or %s.", core.MjCommand("suspend --without-checkpoint --yes"), core.MjCommand("destroy")).Final()
 	var err error = refusal
 	if cause != nil {
 		err = refusal.Wrap(cause)
@@ -3148,9 +3148,9 @@ func (c *Controller) recoverInterruptedCloseAdmitted(ctx context.Context, admiss
 		if state == core.SessionStateDestroying {
 			if settled != nil {
 				if archive := c.State.Sessions.Index(sessionID).Checkpoint; archive != nil && verifyInstalledCheckpointGate(sessionID, archive) == nil {
-					return false, fmt.Errorf("cleanup cannot verify the live checkpoint; a checkpoint archive from %s still exists; mj destroy will remove the session: %w", archive.CreatedAt, settled)
+					return false, fmt.Errorf("cleanup cannot verify the live checkpoint; a checkpoint archive from %s still exists; %s will remove the session: %w", archive.CreatedAt, core.MjCommand("destroy"), settled)
 				}
-				return false, fmt.Errorf("cleanup cannot verify the live checkpoint; no verified checkpoint archive exists; use mj destroy to remove the session: %w", settled)
+				return false, fmt.Errorf("cleanup cannot verify the live checkpoint; no verified checkpoint archive exists; use %s to remove the session: %w", core.MjCommand("destroy"), settled)
 			}
 			if current.Generation > generation {
 				generation = current.Generation
@@ -3533,7 +3533,7 @@ func (c *Controller) failInterruptedLifecycleWith(sessionID string, cause string
 // Only a record that still looks exactly as the daemon observed it is
 // failed: a lifecycle operation that started after the observation owns
 // the session, and its own outcome must not be overwritten by this one.
-// Returns whether anything changed.
+// Returns whether the report was handled. A seeded child can stay live.
 func (c *Controller) FailUnreadySession(sessionID string, cause string, observedState core.SessionState, observedUpdatedAt string) (bool, error) {
 	if record := c.State.Sessions.GetShared(sessionID); record != nil {
 		cause = launchFailureText(&c.Config, record, cause, "resume the session in its existing environment")
@@ -4152,7 +4152,20 @@ func (c *Controller) DeferredCleanupFailureUnchanged(sessionID string) bool {
 }
 
 func (c *Controller) CleanupStoppedTarget(ctx context.Context, sessionID string, executor core.CommandExecutor, syncExclusion *core.ProjectMemorySyncGuard) error {
-	return c.cleanupStoppedTargetWith(ctx, sessionID, executor, store.SaveLifecycleSession)
+	return c.cleanupStoppedTargetWith(ctx, sessionID, executor, store.SaveLifecycleSession, false)
+}
+
+// CleanupStoppedTargetForResume is CleanupStoppedTarget for Resume. A target
+// that keeps a checkout no verified recovery copy covers stays, as every
+// cleanup keeps it, but not as a failure: Resume restarts it in place
+// (Controller.reopenKeptTarget). Every other target is retired, so a stopped
+// session that still holds its target afterwards is one that kept it.
+func (c *Controller) CleanupStoppedTargetForResume(ctx context.Context, sessionID string, executor core.CommandExecutor, syncExclusion *core.ProjectMemorySyncGuard) error {
+	err := c.cleanupStoppedTargetWith(ctx, sessionID, executor, store.SaveLifecycleSession, true)
+	if errors.As(err, new(checkoutKeptError)) {
+		return nil
+	}
+	return err
 }
 
 // CleanupStoppedTargetBeforeDestroy revokes grants while the bare SSH worker
@@ -4183,10 +4196,20 @@ func (c *Controller) CleanupStoppedTargetResumable(ctx context.Context, sessionI
 			return errors.New("deferred cleanup interrupted")
 		}
 		return store.SaveLifecycleSession(record)
-	})
+	}, false)
 }
 
-func (c *Controller) cleanupStoppedTargetWith(ctx context.Context, sessionID string, executor core.CommandExecutor, persist func(*core.SessionRecord) error) error {
+// cleanupObservationError is a failure to observe what a deferred cleanup
+// must decide on, before it decided to retire anything.
+type cleanupObservationError struct{ error }
+
+func (e cleanupObservationError) Unwrap() error { return e.error }
+
+// cleanupStoppedTargetWith retires the target a stopped session kept. For
+// Resume (forResume), a kept checkout returns checkoutKeptError and a
+// failure to observe the target returns that failure; neither records a
+// cleanup failure.
+func (c *Controller) cleanupStoppedTargetWith(ctx context.Context, sessionID string, executor core.CommandExecutor, persist func(*core.SessionRecord) error, forResume bool) error {
 	_, err := store.RunBlocking(ctx, sessionID, "cleanup stopped target with", executor, func(ctx context.Context) (struct{}, error) {
 		current := c.State.Sessions.GetShared(sessionID)
 		if current == nil {
@@ -4199,10 +4222,20 @@ func (c *Controller) cleanupStoppedTargetWith(ctx context.Context, sessionID str
 		if previous.Target == nil {
 			return struct{}{}, nil
 		}
+		// Resume can reopen the target under this permit
+		// (store.ReopenKeptEnvironment) after this controller was loaded;
+		// retire only the stopped placement the store still records.
+		durable, err := store.ReadDurableSessionRecord(sessionID)
+		if err != nil {
+			return struct{}{}, err
+		}
+		if durable == nil || durable.State != core.SessionStateStopped || !reflect.DeepEqual(durable.Target, previous.Target) {
+			return struct{}{}, fmt.Errorf("refusing deferred cleanup for session %s, whose stopped target changed", sessionID)
+		}
 		cleanup := func() error {
 			route, environment, known, err := c.stoppedCleanupRouteOf(sessionID)
 			if err != nil {
-				return err
+				return cleanupObservationError{err}
 			}
 			switch route {
 			case stoppedCleanupBorrower:
@@ -4213,7 +4246,7 @@ func (c *Controller) cleanupStoppedTargetWith(ctx context.Context, sessionID str
 			}
 			loss, err := recordedPlacementLoss(&previous, &c.Config, executor)
 			if err != nil {
-				return err
+				return cleanupObservationError{err}
 			}
 			if loss != nil {
 				if environment == nil || environment.OwnerSessionID != sessionID {
@@ -4227,11 +4260,11 @@ func (c *Controller) cleanupStoppedTargetWith(ctx context.Context, sessionID str
 			// quiescence transition; another kind, only by a record an
 			// older daemon left Stopped with its target.
 			if !known {
-				return errors.New("only an environment owner can retire a deferred target")
+				return cleanupObservationError{errors.New("only an environment owner can retire a deferred target")}
 			}
 			clonePrerequisite, kept, err := deferredCleanupRecoveryCopy(context.Background(), &previous, &c.Config)
 			if err != nil {
-				return err
+				return cleanupObservationError{err}
 			}
 			if kept != "" {
 				return checkoutKeptError{reason: kept}
@@ -4246,6 +4279,13 @@ func (c *Controller) cleanupStoppedTargetWith(ctx context.Context, sessionID str
 			)
 		}
 		if cleanupErr := cleanup(); cleanupErr != nil {
+			// Resume records nothing for a kept checkout, nor for a failure
+			// to find out whether there is one: nothing was retired, so
+			// there is no cleanup failure to report, and Resume says why
+			// it stopped.
+			if forResume && (errors.As(cleanupErr, new(checkoutKeptError)) || errors.As(cleanupErr, new(cleanupObservationError))) {
+				return struct{}{}, cleanupErr
+			}
 			record := c.State.Sessions.GetMut(sessionID)
 			record.UpdatedAt = now()
 			detail := alternateErrorText(cleanupErr)
@@ -5604,12 +5644,12 @@ func applyCloseCheckpointFailure(record *core.SessionRecord, previous *core.Sess
 		record.State = core.SessionStateError
 		text := fmt.Sprintf("the harness failed to open the session (%s), and the close could not save "+
 			"the session without it; resume to retry the harness, or explicitly destroy it "+
-			"with mj destroy: %s", harnessFailure.Error(), detail)
+			"with %s: %s", harnessFailure.Error(), core.MjCommand("destroy"), detail)
 		record.LastError = &text
 	} else if WorkerRestartLeftNoWorkerMarks(errorArg) {
 		record.State = core.SessionStateError
 		text := fmt.Sprintf("close failed and left the session without a live worker; retry the close, "+
-			"resume from its checkpoint, or explicitly destroy it with mj destroy: %s", detail)
+			"resume from its checkpoint, or explicitly destroy it with %s: %s", core.MjCommand("destroy"), detail)
 		record.LastError = &text
 	} else {
 		record.State = stateAfterUnsealedClose(previous)

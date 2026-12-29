@@ -27,6 +27,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 	"github.com/BrokkAi/mjolnir/go/internal/telemetry"
 	"github.com/BrokkAi/mjolnir/go/internal/transcript"
+	"github.com/BrokkAi/mjolnir/go/internal/workerstaging"
 )
 
 // GuardianStage1VerdictKind says which verdict the stage 1 classifier gave.
@@ -270,7 +271,7 @@ func reportWorkerCrashPages(ctx context.Context, client *RelayClient, sessionID 
 			if decision.Unavailable {
 				continue
 			}
-			if event, destination, ok := telemetry.CrashEvent([]byte(report.Sample), "worker", decision); ok {
+			if event, destination, ok := telemetry.WorkerCrashEvent(ctx, report, decision, workerstaging.OpenPinnedWorker); ok {
 				if err := telemetry.WriteActive(ctx, event, destination); err != nil {
 					if ctx.Err() != nil {
 						return ctx.Err()
@@ -2658,12 +2659,12 @@ func errorChainAny(err error, visit func(error) bool) bool {
 	return false
 }
 
-// crashReportOwner belongs to one session actor, across its reconnects.
+// workerReportOwner belongs to one session actor, across its reconnects.
 // Its mutex decides which attachment's task is current. Overlapping writes
 // are safe: the spool writer deduplicates event IDs across all destinations,
 // and the worker's acknowledgement decides which caller logs.
 // A cancelled task stops waiting for the spool writer and never acknowledges.
-type crashReportOwner struct {
+type workerReportOwner struct {
 	mu         sync.Mutex
 	sessionID  string
 	ctx        context.Context
@@ -2671,13 +2672,13 @@ type crashReportOwner struct {
 	taskCancel context.CancelFunc
 	task       *core.JoinHandle[struct{}]
 }
-type crashReportOwnerKey struct{}
+type workerReportOwnerKey struct{}
 
-func newCrashReportOwner(parent context.Context, sessionID string) *crashReportOwner {
+func newWorkerReportOwner(parent context.Context, sessionID string) *workerReportOwner {
 	ctx, cancel := context.WithCancel(parent)
-	return &crashReportOwner{ctx: ctx, cancel: cancel, sessionID: sessionID}
+	return &workerReportOwner{ctx: ctx, cancel: cancel, sessionID: sessionID}
 }
-func (o *crashReportOwner) start(target sessiontypes.RelaySessionTarget, page core.RelayResponsePayloadCrashReports) {
+func (o *workerReportOwner) start(target sessiontypes.RelaySessionTarget, page core.RelayResponsePayloadCrashReports, logs bool) {
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	if o.ctx.Err() != nil {
@@ -2689,22 +2690,83 @@ func (o *crashReportOwner) start(target sessiontypes.RelaySessionTarget, page co
 	taskCtx, cancel := context.WithCancel(o.ctx)
 	o.taskCancel = cancel
 	spec := target.Spec.Clone()
+	// Report reads can take long, so they use the bulk SSH lane as live sync
+	// does, never a control session.
+	if bulk, ok := spec.SSHBulkVariant(); ok {
+		spec = bulk
+	}
 	o.task = core.Spawn(func() struct{} {
 		defer cancel()
 		defer func() {
 			if p := async.CapturePanic(recover()); p != nil {
-				slog.Error("session worker crash reporting task panicked", "session_id", target.SessionID, "panic", p.Error(), "stack", p.Stack)
+				slog.Error("session worker reporting task panicked", "session_id", target.SessionID, "panic", p.Error(), "stack", p.Stack)
 			}
 		}()
 		client, err := ConnectRelayClient(taskCtx, &spec, target.SessionID)
 		if err == nil {
 			defer client.Close()
-			err = reportWorkerCrashPages(taskCtx, client, target.SessionID, page)
+			if client.ProtocolVersion() >= core.RelayCrashReportsProtocol {
+				err = reportWorkerCrashPages(taskCtx, client, target.SessionID, page)
+			}
+			if logs && client.ProtocolVersion() >= core.RelayWorkerLogReportsProtocol && taskCtx.Err() == nil && client.abandoned == nil && (err == nil || !RelayTransportDeadMarks(err)) {
+				err = errors.Join(err, reportWorkerLogPages(taskCtx, client, target.SessionID))
+			}
 		}
 		if err != nil && taskCtx.Err() == nil {
-			slog.Warn("session worker crash reporting failed; reports remain for the next attachment", "session_id", target.SessionID, "error", err)
+			slog.Warn("session worker reporting failed; reports remain for the next attachment", "session_id", target.SessionID, "error", err)
 		}
 		return struct{}{}
 	})
 }
-func (o *crashReportOwner) stop() { o.cancel() }
+func (o *workerReportOwner) stop() { o.cancel() }
+
+func validWorkerLogPage(cursor string, reports []core.RelayWorkerLogReport) bool {
+	for _, r := range reports {
+		if !telemetry.ValidWorkerLogNonce(r.Nonce) || r.Nonce <= cursor {
+			return false
+		}
+		cursor = r.Nonce
+	}
+	return true
+}
+
+func reportWorkerLogPages(ctx context.Context, client *RelayClient, sessionID string) error {
+	cursor := ""
+	for {
+		page, err := client.WorkerLogReports(ctx, []string{}, cursor)
+		if err != nil || len(page.Reports) == 0 {
+			return err
+		}
+		if !validWorkerLogPage(cursor, page.Reports) {
+			return errors.New("invalid worker log report cursor")
+		}
+		ack := make([]string, 0, len(page.Reports))
+		for _, r := range page.Reports {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			cursor = r.Nonce
+			decision := telemetry.StartDecision()
+			if decision.Unavailable {
+				continue
+			}
+			e, destination, ok, field := telemetry.WorkerLogEvent(r, decision)
+			if ok {
+				if err := telemetry.WriteActive(ctx, e, destination); err != nil {
+					continue
+				}
+			} else if field != "" {
+				slog.Warn("invalid worker log report", "session_id", sessionID, "field", field)
+			}
+			ack = append(ack, r.Nonce)
+		}
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if len(ack) > 0 {
+			if _, err := client.WorkerLogReports(context.WithoutCancel(ctx), ack, ""); err != nil {
+				return err
+			}
+		}
+	}
+}

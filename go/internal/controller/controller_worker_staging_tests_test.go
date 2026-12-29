@@ -561,8 +561,7 @@ func TestLegacyWorkerUpgradeLinksThePrivatePolicySnapshotAndKeepsItsOwnMbx(t *te
 	legacyBinary := filepath.Join(fixture.localRoot, "bin/mbx")
 	requireNoError(t, os.WriteFile(legacyBinary, []byte("legacy copied mbx executable"), 0o666))
 
-	// This is the cache-configuration preflight called by
-	// upgrade_session_worker before it prepares or swaps the worker.
+	// Immediate installation also preserves a legacy executable.
 	controller := fixture.controller()
 	requireNoError(t, controller.prepareBuildCacheLinks(&fixture.session, &fixture.backend, &fixture.launch, fixture.executor))
 
@@ -570,7 +569,7 @@ func TestLegacyWorkerUpgradeLinksThePrivatePolicySnapshotAndKeepsItsOwnMbx(t *te
 	if !slices.ContainsFunc(lines, func(line string) bool { return strings.Contains(line, "mj-mbx-config") }) {
 		t.Fatalf("the snapshot is staged first: %#v", lines)
 	}
-	if !strings.Contains(fixture.executor.lastCommand().Purpose, "inspect legacy mbx and relink") {
+	if !strings.Contains(fixture.executor.lastCommand().Purpose, "inspect legacy mbx") {
 		t.Fatalf("a legacy private mbx ends the preparation after its link: %#v", lines)
 	}
 	contents, err := os.ReadFile(legacyBinary)
@@ -609,7 +608,15 @@ func TestARetainedSessionMovesOffItsInCacheLauncherWithNoSharedCacheFiles(t *tes
 	controller := fixture.controller()
 	requireNoError(t, controller.prepareBuildCacheLinks(&fixture.session, &fixture.backend, &fixture.launch, fixture.executor))
 
+	requirePublishedMbx(t, fixture, hostMbxConfig)
+}
+
+func requirePublishedMbx(t *testing.T, fixture *cachedSessionFixture, want string) {
+	t.Helper()
 	privateMbx := filepath.Join(fixture.localRoot, "mbx")
+	hostBinary, err := os.ReadFile(fixture.executor.hostMbx)
+	requireNoError(t, err)
+	requireFileText(t, privateMbx, string(hostBinary))
 	info, err := os.Stat(privateMbx)
 	requireNoError(t, err)
 	if info.Mode().Perm() != 0o755 {
@@ -630,11 +637,7 @@ func TestARetainedSessionMovesOffItsInCacheLauncherWithNoSharedCacheFiles(t *tes
 		}
 	}
 	snapshot := filepath.Join(fixture.helRoot, "mbx-config/config.toml")
-	snapshotText, err := os.ReadFile(snapshot)
-	requireNoError(t, err)
-	if string(snapshotText) != hostMbxConfig {
-		t.Fatalf("snapshot = %q", snapshotText)
-	}
+	requireFileText(t, snapshot, want)
 	// The container's own lookup and a late reviewer home both follow it.
 	for _, link := range []string{
 		filepath.Join(fixture.home, ".config/mbx/config.toml"),
@@ -643,20 +646,18 @@ func TestARetainedSessionMovesOffItsInCacheLauncherWithNoSharedCacheFiles(t *tes
 		if got := readLink(t, link); got != snapshot {
 			t.Fatalf("%s = %q, want %q", link, got, snapshot)
 		}
-		followed, err := os.ReadFile(link)
-		requireNoError(t, err)
-		if string(followed) != hostMbxConfig {
-			t.Fatalf("%s reads %q", link, followed)
-		}
+		requireFileText(t, link, want)
 	}
 	if pathExists(fixture.sharedCache) {
 		t.Fatal("nothing was written under the shared cache directory")
 	}
-	entries, err := os.ReadDir(fixture.localRoot)
-	requireNoError(t, err)
-	for _, entry := range entries {
-		if strings.HasPrefix(entry.Name(), ".mbx.mj-") {
-			t.Fatalf("no staging file remains: %s", entry.Name())
+	for _, dir := range []string{fixture.localRoot, filepath.Dir(snapshot)} {
+		entries, err := os.ReadDir(dir)
+		requireNoError(t, err)
+		for _, entry := range entries {
+			if strings.HasPrefix(entry.Name(), ".mbx.mj-") {
+				t.Fatalf("private staging remains: %s", filepath.Join(dir, entry.Name()))
+			}
 		}
 	}
 }
@@ -665,42 +666,66 @@ func TestABorrowedChildAndItsParentShareOneContainerPolicySnapshot(t *testing.T)
 	requireLinux(t)
 	const parentID = "0123456789abcdef0123456789abcdef"
 	const childID = "fedcba9876543210fedcba9876543210"
-	parent := newCachedSessionFixture(t, parentID)
-	controller := parent.controller()
-	requireNoError(t, controller.prepareBuildCacheLinks(&parent.session, &parent.backend, &parent.launch, parent.executor))
+	const newerConfig = "[gc]\nmax_total_size = '75GB'\n"
+	for _, tc := range []struct {
+		name           string
+		live, borrower bool
+	}{
+		{"live_then_borrower", true, true},
+		{"absent_then_borrower", false, true},
+		{"absent_without_borrower", false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			parent := newCachedSessionFixture(t, parentID)
+			controller := parent.controller()
+			snapshot := filepath.Join(parent.helRoot, "mbx-config/config.toml")
+			if tc.live {
+				requireNoError(t, os.MkdirAll(filepath.Dir(snapshot), 0o700))
+				requireNoError(t, os.WriteFile(snapshot, []byte(hostMbxConfig), 0o600))
+			}
+			prepared, err := workerlaunch.PrepareBuildCacheShim(&parent.session, &parent.backend, &parent.launch, parent.executor)
+			requireNoError(t, err)
+			if tc.live {
+				requireFileText(t, snapshot, hostMbxConfig)
+			} else if pathExists(snapshot) {
+				t.Fatal("private preparation published the policy")
+			}
 
-	// The child runs in its parent's container and has its own worker root.
-	child := parent.session
-	child.ID = childID
-	container, err := core.ResourceName(parentID)
-	requireNoError(t, err)
-	borrowed := parentID
-	backend := core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorLocalPodman, ContainerID: container, BorrowedFrom: &borrowed}
-	childRoot := filepath.Join(parent.helRoot, "workers", childID)
-	requireNoError(t, os.MkdirAll(filepath.Join(childRoot, "bin"), 0o777))
-	requireNoError(t, controller.prepareBuildCacheLinks(&child, &backend, &parent.launch, parent.executor))
+			parent.executor.hostConfig = newerConfig
+			want := hostMbxConfig
+			childRoot := filepath.Join(parent.helRoot, "workers", childID)
+			if tc.borrower {
+				// The child runs in its parent's container and has its own worker root.
+				child := parent.session
+				child.ID = childID
+				borrowed := parentID
+				backend := parent.backend
+				backend.BorrowedFrom = &borrowed
 
-	snapshot := filepath.Join(parent.helRoot, "mbx-config/config.toml")
-	link := filepath.Join(parent.home, ".config/mbx/config.toml")
-	if got := readLink(t, link); got != snapshot {
-		t.Fatalf("link = %q, want %q", got, snapshot)
-	}
-	if pathExists(filepath.Join(childRoot, "mbx-config")) || pathExists(filepath.Join(parent.localRoot, "mbx-config")) {
-		t.Fatal("no worker directory holds the snapshot")
-	}
-	if !pathExists(filepath.Join(childRoot, "mbx")) || !pathExists(filepath.Join(parent.localRoot, "mbx")) {
-		t.Fatal("each worker root keeps its own mbx")
-	}
+				requireNoError(t, os.MkdirAll(filepath.Join(childRoot, "bin"), 0o777))
+				requireNoError(t, controller.prepareBuildCacheLinks(&child, &backend, &parent.launch, parent.executor))
 
-	requireNoError(t, os.RemoveAll(childRoot))
+				want = newerConfig
+				requireFileText(t, snapshot, want)
+			}
 
-	followed, err := os.ReadFile(link)
-	requireNoError(t, err)
-	if string(followed) != hostMbxConfig {
-		t.Fatalf("link reads %q", followed)
-	}
-	if !pathExists(filepath.Join(parent.localRoot, "mbx")) {
-		t.Fatal("the parent lost its mbx")
+			prepared.Publish(parent.executor)
+			prepared.Close()
+			if notices := parent.executor.noticeText(); notices != "" {
+				t.Fatalf("unexpected cache notice: %s", notices)
+			}
+			if tc.borrower {
+				if pathExists(filepath.Join(childRoot, "mbx-config")) || pathExists(filepath.Join(parent.localRoot, "mbx-config")) {
+					t.Fatal("no worker directory holds the snapshot")
+				}
+				if !pathExists(filepath.Join(childRoot, "mbx")) || !pathExists(filepath.Join(parent.localRoot, "mbx")) {
+					t.Fatal("each worker root keeps its own mbx")
+				}
+
+				requireNoError(t, os.RemoveAll(childRoot))
+			}
+			requirePublishedMbx(t, parent, want)
+		})
 	}
 }
 

@@ -41,7 +41,6 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 	uv "github.com/charmbracelet/ultraviolet"
-	"github.com/charmbracelet/x/term"
 
 	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/chat"
@@ -1073,6 +1072,7 @@ func (c *dashboardContext) beginShutdown(detached bool) {
 	for _, retry := range c.readReceipts.retryFailed() {
 		c.spawnReadReceipt(retry.sessionID, retry.through)
 	}
+	c.dashboard.CancelDecisionImages()
 	if c.webRequestCancel != nil {
 		c.webRequestCancel()
 		c.webRequestCancel = nil
@@ -1290,14 +1290,10 @@ type dashboardScreen struct {
 // process with the terminal half taken. From then on mj has to be the
 // terminal's foreground job for a signal to end it (#2339).
 func enterDashboardScreen() (*dashboardScreen, error) {
-	// A process that sets a terminal's modes from the background is stopped,
-	// and handling a signal cannot end it there. So a start in the background
-	// (mj &) stops here, setting the modes that are already set, while signals
-	// still end the process by their default action. If the modes cannot be
-	// read or set, taking the terminal below reports it.
-	if modes, err := term.GetState(os.Stdin.Fd()); err == nil {
-		_ = setTerminalModes(func() error { return term.Restore(os.Stdin.Fd(), modes) })
-	}
+	// Stop a background start (mj &) while SIGTERM and SIGHUP still end
+	// the process by default. Only then may MakeRaw save the modes to
+	// restore on exit. The user can change them while mj is stopped.
+	stopIfBackground(os.Stdin.Fd())
 	terminal := &terminalGuard{console: uv.NewConsole(os.Stdin, os.Stdout, os.Environ())}
 	coordinator := targets.CoordinatorInstall(terminal.closeForExit, terminal.leaveRawModeForHangup)
 	terminal.interrupt = coordinator.Interrupt

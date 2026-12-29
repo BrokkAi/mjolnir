@@ -174,6 +174,9 @@ type ExportRuntime interface {
 	// handback or ended turn is not final while it is.
 	// (Rust provides a default body.)
 	ChildReview(ctx context.Context, childSessionID string) childReview
+	// ChildReview, and when closed, a hold that keeps a review from opening
+	// until release; call release after the settling action has committed.
+	HoldChildSettlement(ctx context.Context, childSessionID string) (childReview, func())
 	// (Rust provides a default body.)
 	QueueStartup(ctx context.Context, sessionID string, groupID string, followup store.StartFollowup) error
 	// Hold one peer message until `session_id` finishes starting. The default
@@ -777,8 +780,21 @@ func (w *wakeNotReady) Error() string {
 	return w.value
 }
 
+type launchBackend struct {
+	config  *core.Config
+	runtime *RuntimeState
+}
+
+// Only the request-local copy has a launch. Reports and reservations
+// remain shared across concurrent requests.
+func (a ApiBackend) forLaunch(r *RuntimeState, config *core.Config) *ApiBackend {
+	a.launch = &launchBackend{config, r}
+	return &a
+}
+
 // The backend the `/api/v1` routes drive sessions through.
 type ApiBackend struct {
+	launch *launchBackend
 	// The trait's default bodies, for the methods ApiBackend does not
 	// override (Rust's `impl SubagentBackend for ApiBackend`).
 	server.SubagentBackendDefaults
@@ -883,7 +899,13 @@ func (a *ApiBackend) candidatePlacement(host server.CandidateHost, kind candidat
 	if p := host.Placed; p != nil {
 		return candidateCheck{config: p.Config, site: p.Site, placed: true, bundle: p.Bundle, attached: p.Attached}, nil
 	}
-	placing, err := a.exports.CandidatePlacement(host)
+	var placing CandidatePlacing
+	var err error
+	if a.launch != nil && host.SessionID == "" {
+		placing.Config = *a.launch.config
+	} else {
+		placing, err = a.exports.CandidatePlacement(host)
+	}
 	if err != nil {
 		return candidateCheck{}, err
 	}
@@ -1042,7 +1064,7 @@ func (a *ApiBackend) filterEligibleProfiles(ctx context.Context, host server.Can
 // passes the same checks (partitionEligibleProfiles). Discovery, quota and
 // health, which the draw then weighs, are not asked.
 func (a *ApiBackend) sessionProfileEligible(ctx context.Context, host server.CandidateHost, profileID string) (bool, error) {
-	candidates, err := a.profileCatalogField.ConfiguredCandidates()
+	candidates, err := a.configuredCandidates()
 	if err != nil {
 		return false, err
 	}
@@ -1220,7 +1242,13 @@ func (a *ApiBackend) discoverProfileCandidates(ctx context.Context, host server.
 	V0 string
 	V1 core.HarnessKind
 }, candidateKind candidateKind) (accounts.SubagentCandidates, error) {
-	config, err := a.profileCatalogField.Live()
+	var config core.Config
+	var err error
+	if a.launch != nil {
+		config = *a.launch.config
+	} else {
+		config, err = a.profileCatalogField.Live()
+	}
 	if err != nil {
 		return accounts.SubagentCandidates{}, err
 	}
@@ -1237,7 +1265,7 @@ func (a *ApiBackend) discoverProfileCandidates(ctx context.Context, host server.
 	// One discovery per profile, so a profile whose harness cannot be
 	// discovered drops out on its own instead of failing the whole answer.
 	type discovered struct {
-		choices []core.ProfileConfig
+		choices core.ProfileConfig
 		err     error
 	}
 	discoveries := make([]discovered, len(eligible))
@@ -1246,11 +1274,17 @@ func (a *ApiBackend) discoverProfileCandidates(ctx context.Context, host server.
 		group.Add(1)
 		go func() {
 			defer group.Done()
-			choices, err := a.profileCatalogField.Capabilities(ctx, []string{entry.V0})
+			choices, err := a.profileChoices(ctx, entry.V0, nil, false)
 			discoveries[index] = discovered{choices, err}
 		}()
 	}
 	group.Wait()
+	for _, discovery := range discoveries {
+		if a.launch != nil && profilecatalog.IsStaleConfiguration(discovery.err) {
+			a.launch.runtime.reloadAfterStaleConfiguration(ctx, discovery.err)
+			return accounts.SubagentCandidates{}, discovery.err
+		}
+	}
 	reports := a.quotaReports.Lock()
 	defer a.quotaReports.Unlock()
 	health := accounts.ProfileHealthShared()
@@ -1259,16 +1293,12 @@ func (a *ApiBackend) discoverProfileCandidates(ctx context.Context, host server.
 	for index, entry := range eligible {
 		profileID, harness := entry.V0, entry.V1
 		discovery := discoveries[index]
-		if discovery.err == nil && len(discovery.choices) == 0 {
-			candidates.Unavailable = append(candidates.Unavailable, accounts.UnavailableProfile{ProfileID: profileID, Reason: l10n.Msg("its discovery returned nothing")})
-			continue
-		}
 		if discovery.err != nil {
 			slog.Warn("profile left out of model selection", "profile_id", profileID, "error", discovery.err)
 			candidates.Unavailable = append(candidates.Unavailable, accounts.UnavailableProfile{ProfileID: profileID, Reason: discoveryFailureWords(discovery.err)})
 			continue
 		}
-		choices := discovery.choices[len(discovery.choices)-1]
+		choices := discovery.choices
 		addCandidate(&candidates, *reports, &health.Health, &config, profileID, harness, choices)
 	}
 	if len(candidates.Offered) == 0 && len(candidates.Unavailable) != 0 {
@@ -2180,6 +2210,21 @@ func (a *ApiBackend) childSnapshotsWithDeliveries(ctx context.Context, ids []str
 	if err := a.resolveChildStates(ctx, summaries, observations); err != nil {
 		return nil, nil, nil, err
 	}
+	// The store can see a quota stop before the worker settles it.
+	// Hold only that turn's deliveries under the same decision as its finish.
+	for i := range summaries {
+		child := &summaries[i]
+		if _, waiting := child.V2.state.(childStateWaitingForWorker); !waiting {
+			continue
+		}
+		rows := deliveries[child.V0]
+		for j := range rows {
+			delivery := &rows[j]
+			if delivery.QuotaFailureOrdinal != nil && equalOptions(delivery.QuotaFailureOrdinal, child.V2.LastCompletedOrdinal) {
+				delivery.Status, delivery.Reason = core.ProjectedMailboxStatusSent, nil
+			}
+		}
+	}
 	return summaries, starts, deliveries, nil
 }
 
@@ -2590,6 +2635,8 @@ func (a *ApiBackend) reconcileChildReport(ctx context.Context, parentID string, 
 		return a.unreconciledChildReport(ctx, parentID, childID)
 	}
 	switch disposition := disposition.(type) {
+	case childDispositionAwaitingReview:
+		return childReportAwaiting{}, nil
 	case childDispositionNotNews:
 		return childReportNotNews{value: disposition.value}, nil
 	case childDispositionNotFinished:
@@ -2922,7 +2969,7 @@ func (a *ApiBackend) reconcileExamined(ctx context.Context, parentID string, amo
 			// A child whose review is open is still pending: it may end
 			// turns while it waits, and handback refuses until the verdict.
 			reconciledChildren.memory[id] = struct{}{}
-			disposition = childDispositionNotNews{value: "the child awaits its review's verdict"}
+			disposition = childDispositionAwaitingReview{}
 		default:
 			if child.relation.Orchestrator {
 				_, handedBack := child.progress.Report.(core.ReportStateDelivered)
@@ -3104,11 +3151,9 @@ func (a *ApiBackend) reconcileExamined(ctx context.Context, parentID string, amo
 		}
 	}
 	notifications := make([]store.SubagentFinishReport, 0, len(ready))
-	enqueued := make([]string, 0, len(ready))
 	for index := range ready {
 		child := &ready[index]
 		id := child.relation.ChildSessionID
-		enqueued = append(enqueued, id)
 		var output *string
 		if child.state == "completed" {
 			if delivered, ok := child.progress.Report.(core.ReportStateDelivered); ok {
@@ -3198,12 +3243,28 @@ func (a *ApiBackend) reconcileExamined(ctx context.Context, parentID string, amo
 	}
 	pendingFailures := failures
 	if _, err := apiBlocking(ctx, "enqueue finished child reports", func() (struct{}, error) {
-		return struct{}{}, store.EnqueueSubagentReportsWithLocallyReported(parentID, notifications, pendingFailures, localFinishes)
+		// Join may return on cancellation while this job still owns the write.
+		admitted := notifications[:0]
+		for _, finish := range notifications {
+			id := finish.Report.ChildSessionID
+			review, release := a.exports.HoldChildSettlement(ctx, id)
+			defer release()
+			if review.holds() {
+				delete(localFinishes.Confirmed, id)
+				delete(localFinishes.PeerDeliveryPossible, id)
+				reconciledChildren.memory[id] = struct{}{}
+				reconciledChildren.children[id] = childDispositionAwaitingReview{}
+				continue
+			}
+			admitted = append(admitted, finish)
+			reconciledChildren.children[id] = childDispositionReported{}
+		}
+		if len(admitted) == 0 && len(pendingFailures) == 0 {
+			return struct{}{}, nil
+		}
+		return struct{}{}, store.EnqueueSubagentReportsWithLocallyReported(parentID, admitted, pendingFailures, localFinishes)
 	}); err != nil {
 		return reconciled{}, err
-	}
-	for _, id := range enqueued {
-		reconciledChildren.children[id] = childDispositionReported{}
 	}
 	return reconciledChildren, nil
 }
@@ -3523,7 +3584,7 @@ func liveTargetRefusal(ctx context.Context, exports liveTargetFacts, record *cor
 		}
 	}
 	if _, life, _, found := exports.ChildParkSnapshot(record.ID); found && (life == core.ChildLifeAutoSuspended || life == core.ChildLifeAutoSuspending) {
-		return core.RefusalPreconditionf("session %s was auto-suspended while idle and has no live target; send_message to it or run `mj resume %s` first", record.ID, record.ID)
+		return core.RefusalPreconditionf("session %s was auto-suspended while idle and has no live target; send_message to it or run `%s` first", record.ID, core.MjCommand("resume --session "+record.ID))
 	}
 	return core.RefusalPreconditionf("session %s has no live target; resume it first", record.ID)
 }
@@ -3885,6 +3946,9 @@ type childDisposition interface{ isChildDisposition() }
 // The child's finish is reported, now or earlier.
 type childDispositionReported struct{}
 
+// Review can end without a new child observation, so retry this finish.
+type childDispositionAwaitingReview struct{}
+
 // There is no report to make, and why.
 type childDispositionNotNews struct {
 	value string
@@ -3896,9 +3960,10 @@ type childDispositionNotNews struct {
 // ending it asks about, tells which.
 type childDispositionNotFinished struct{}
 
-func (childDispositionReported) isChildDisposition()    {}
-func (childDispositionNotNews) isChildDisposition()     {}
-func (childDispositionNotFinished) isChildDisposition() {}
+func (childDispositionAwaitingReview) isChildDisposition() {}
+func (childDispositionReported) isChildDisposition()       {}
+func (childDispositionNotNews) isChildDisposition()        {}
+func (childDispositionNotFinished) isChildDisposition()    {}
 
 // Whether the parent has been told of one child's finish.
 //
@@ -4857,6 +4922,9 @@ func fetchArguments(layout *controller.SessionExportLayout, path string, mode ch
 	}
 	if mode.Offset != nil {
 		arguments = append(arguments, "--offset", strconv.FormatUint(*mode.Offset, 10))
+	}
+	if mode.MaxBytes != 0 {
+		arguments = append(arguments, "--max-bytes", strconv.FormatUint(mode.MaxBytes, 10))
 	}
 	if mode.Limit != nil {
 		arguments = append(arguments, "--limit", strconv.FormatUint(*mode.Limit, 10))
@@ -6062,6 +6130,9 @@ func (a *ApiBackend) ProfileLoginErrors() (map[string]string, error) {
 
 // Rust: `SubagentBackend::subagent_config`.
 func (a *ApiBackend) SubagentConfig(ctx context.Context) (core.SubagentConfig, error) {
+	if a.launch != nil {
+		return a.launch.config.Subagents, nil
+	}
 	return a.exports.SubagentConfig(), nil
 }
 
@@ -6201,20 +6272,29 @@ func (a *ApiBackend) RemoveProject(ctx context.Context, id string) error {
 
 // Rust: `SubagentBackend::profile_config`.
 func (a *ApiBackend) ProfileConfig(ctx context.Context, profile string, model *string, refresh bool) (core.ProfileConfig, error) {
-	switch {
-	case model != nil && !refresh:
-		return a.profileCatalogField.ModelCapabilities(ctx, profile, *model)
-	case model == nil && !refresh:
+	choices, err := a.profileChoices(ctx, profile, model, refresh)
+	if a.launch != nil {
+		a.launch.runtime.reloadAfterStaleConfiguration(ctx, err)
+	}
+	return choices, err
+}
+
+func (a *ApiBackend) profileChoices(ctx context.Context, profile string, model *string, refresh bool) (core.ProfileConfig, error) {
+	if a.launch == nil && !refresh {
+		if model != nil {
+			return a.profileCatalogField.ModelCapabilities(ctx, profile, *model)
+		}
 		choices, err := a.profileCatalogField.Capabilities(ctx, []string{profile})
 		if err != nil {
 			return core.ProfileConfig{}, err
 		}
 		return choices[0], nil
 	}
-	// A forced refresh bypasses the catalogue's cache, not its
-	// allow-list: an explicit request cannot select a model the
-	// picker hides.
+	// Only the default probe grants a model an exemption from the offer.
 	choices, defaultModel, err := refreshedProfileChoices(ctx, model, func(ctx context.Context, model *string) (core.ProfileConfig, error) {
+		if a.launch != nil {
+			return a.profileCatalogField.AdmissionCapabilities(ctx, a.launch.config, profile, model, refresh)
+		}
 		return profilecatalog.Discover(ctx, profile, model, refresh)
 	})
 	if err != nil {
@@ -6222,7 +6302,12 @@ func (a *ApiBackend) ProfileConfig(ctx context.Context, profile string, model *s
 	}
 	selected := choices.Model
 	choices.Model = defaultModel
-	offer := a.profileCatalogField.ModelOffer(profile)
+	var offer core.ModelOffer
+	if a.launch != nil {
+		offer = a.launch.config.Profiles[profile].ModelOffer()
+	} else {
+		offer = a.profileCatalogField.ModelOffer(profile)
+	}
 	choices = choices.RestrictedTo(&offer)
 	choices.Model = selected
 	return choices, nil
@@ -6461,9 +6546,16 @@ func (a *ApiBackend) ReviewerReadyCandidates(ctx context.Context, host server.Ca
 	return ready, nil
 }
 
+func (a *ApiBackend) configuredCandidates() ([]profilecatalog.ProfileCandidate, error) {
+	if a.launch != nil {
+		return profilecatalog.ConfiguredCandidates(a.launch.config), nil
+	}
+	return a.profileCatalogField.ConfiguredCandidates()
+}
+
 // Rust: `SubagentBackend::session_profile_candidates`.
 func (a *ApiBackend) SessionProfileCandidates(ctx context.Context, host server.CandidateHost, filter server.SessionProfileFilter) (accounts.SubagentCandidates, error) {
-	ids, err := a.profileCatalogField.ConfiguredCandidates()
+	ids, err := a.configuredCandidates()
 	if err != nil {
 		return accounts.SubagentCandidates{}, err
 	}
@@ -6683,11 +6775,11 @@ func (a *ApiBackend) RecordUserPrompt(ctx context.Context, sessionID string, com
 // Rust: `SubagentBackend::resolve_message_target`.
 func (a *ApiBackend) ResolveMessageTarget(ctx context.Context, requestedID string) (string, error) {
 	return apiBlocking(ctx, "resolve the user's message target", func() (string, error) {
-		loaded, err := controller.ControllerLoad()
+		state, err := store.LoadState()
 		if err != nil {
 			return "", err
 		}
-		return resolveSessionTarget(&loaded.State, targetResolutionScopeHuman{}, requestedID)
+		return resolveSessionTarget(&state, targetResolutionScopeHuman{}, requestedID)
 	})
 }
 

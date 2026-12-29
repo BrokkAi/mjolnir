@@ -6,35 +6,21 @@ package sessionruntime
 
 import (
 	"fmt"
-	"io"
 	"os"
 	"syscall"
 )
 
-// readPrivateKeyFile reads the App private key file. On Unix it also checks
-// the file's owner and mode (validatePrivateKeyMetadata).
-func readPrivateKeyFile(path string) ([]byte, error) {
-	file, err := os.Open(path)
-	if err != nil {
-		return nil, fmt.Errorf("open GitHub App private key %s: %w", path, err)
-	}
-	defer file.Close() //nolint:errcheck // read-only handle
+func checkPrivateKeyFile(file *os.File) error {
+	path := file.Name()
 	info, err := file.Stat()
 	if err != nil {
-		return nil, fmt.Errorf("inspect GitHub App private key %s: %w", path, err)
+		return fmt.Errorf("inspect GitHub App private key %s: %w", path, err)
 	}
 	stat, ok := info.Sys().(*syscall.Stat_t)
 	if !ok {
-		return nil, fmt.Errorf("inspect GitHub App private key %s: no Unix file status", path)
+		return fmt.Errorf("inspect GitHub App private key %s: no Unix file status", path)
 	}
-	if err := validatePrivateKeyMetadata(path, stat.Uid, uint32(stat.Mode), uint32(os.Geteuid())); err != nil {
-		return nil, err
-	}
-	contents, err := io.ReadAll(file)
-	if err != nil {
-		return nil, fmt.Errorf("read GitHub App private key %s: %w", path, err)
-	}
-	return contents, nil
+	return validatePrivateKeyMetadata(path, stat.Uid, uint32(stat.Mode), uint32(os.Geteuid()))
 }
 
 // validatePrivateKeyMetadata checks Unix file ownership and mode bits; only

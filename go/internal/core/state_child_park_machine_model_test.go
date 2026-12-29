@@ -1,9 +1,10 @@
 // Port of mj-core/src/state/child_park_machine/model.rs.
 //
 // Bounded model of one sub-agent's worker ownership: park, wake, close and
-// startup-failure stop, under crashes, a draining handoff, worker
+// worker-owned startup settlement, under crashes, a draining handoff, worker
 // replacement and concurrent input. It runs the production decisions of
-// child_park_machine, move_machine and worker_restart_machine.
+// child_park_machine, mailbox_delivery_machine, move_machine and
+// worker_restart_machine.
 //
 // The durable store (record, native id, restart intent, outbox mail, startup
 // group) is separate from the volatile daemon world (lifecycle registry,
@@ -40,8 +41,6 @@ const (
 	cpMutantNone cpMutant = iota //nolint:unused // the zero value is the unmutated model
 	// 6d36ecf2c: a housekeeping park preempts the worker owner.
 	cpMutantParkPreemptsOwner
-	// 594ffba6f: the deferring admission also guards the failed-start stop.
-	cpMutantDeferFailureStop
 	// a69665ce7: a park is admitted while the handoff drains.
 	cpMutantParkIgnoresDrain
 	// 4ab96beb2: a declined park supersedes the retained owner's intent.
@@ -61,12 +60,12 @@ const (
 	cpMutantParkedWriteAfterRelease
 	// The park's precheck ignores the parent's undelivered mail.
 	cpMutantParkIgnoresMail
-	// 88c36a368: failure is published when the park found the worker busy.
-	cpMutantFailureOnBusy
-	// 88c36a368 follow-ups: Error is recorded before the stop is confirmed.
-	cpMutantErrorBeforeStop
-	// ba6c34276: a refused first prompt leaves its worker running.
-	cpMutantRejectionSkipsStop
+	cpMutantFailOnProjection
+	cpMutantSkipDeathCheck
+	cpMutantTerminalFirst
+	cpMutantFailOnEnd
+	cpMutantIgnoreEnd
+	cpMutantRestartMarked
 	// 406d3add2 and 70bf11c36 residual: nothing restarts the worker of a
 	// child whose park stopped it but never recorded Parked.
 	cpMutantNoActorRecovery
@@ -79,9 +78,6 @@ const (
 	cpMutantParkNeverRetries
 	// The park stops a worker without the idle barrier's verdict.
 	cpMutantParkWithoutBarrier
-	// A busy rejection marks the startup step accepted although the worker
-	// refused the brief.
-	cpMutantBusyAcceptsTheBrief
 	// 1319afce6: the coordinator re-parks a turn it already settled.
 	cpMutantReparksSettledTurn
 	// The wake commit does not guard on the record still being Parked.
@@ -90,6 +86,18 @@ const (
 	cpMutantTeardownKeepsIntent
 	// Wake preparation and readiness hold handoff admission.
 	cpMutantHoldsAdmissionAcrossWaits
+	// #1819: yield between the durable wake write and its reply.
+	cpMutantYieldsDuringLaunch
+	// #1819: the launch takes admission while a handoff drains.
+	cpMutantLaunchIgnoresDrain
+	// #1819: a registered close alone settles pending mail.
+	cpMutantCloseDropsMail
+	// A permanent close reports a fenced attempt as a definite failure.
+	cpMutantCloseFailsAttempt
+	// A close forgets an attempt recorded before the actor could submit.
+	cpMutantCloseForgetsRecordedAttempt
+	// A sweep trusts the parked record despite the registered close.
+	cpMutantMailIgnoresClose
 	// A foreground lifecycle that does not queue behind the park writes the
 	// close while the park still holds a stale clone.
 	cpMutantCloseBypassesRegistry
@@ -147,6 +155,7 @@ const (
 	cpGroupPending cpGroup = iota
 	cpGroupAccepted
 	cpGroupFailed
+	cpGroupEnded
 )
 
 type cpInp uint8
@@ -157,6 +166,26 @@ const (
 	cpInpDelivered
 	cpInpRefused
 )
+
+type cpMailState uint8
+
+const (
+	cpNoMail cpMailState = iota
+	cpPendingMail
+	cpRecordedMail  // durable attempt with a submit still to run in this daemon
+	cpAttemptedMail // durable attempt awaiting another sweep
+)
+
+func (mail cpMailState) hasAttempt() bool {
+	return mail == cpRecordedMail || mail == cpAttemptedMail
+}
+
+func (mail cpMailState) row() OutboxRow {
+	if mail.hasAttempt() {
+		return OutboxRow{AttemptID: new("attempt")}
+	}
+	return OutboxRow{}
+}
 
 type cpPStep uint8
 
@@ -174,7 +203,7 @@ type cpUStep uint8
 const (
 	cpUStepAdmitted cpUStep = iota
 	cpUStepDecided
-	cpUStepPrepared
+	cpUStepLaunching
 	cpUStepCommitted
 	cpUStepStarted
 	// cpUStepRolledBack: rollback written, intent not yet released (only
@@ -209,8 +238,6 @@ type cpLcKind uint8
 
 const (
 	cpLcNone cpLcKind = iota
-	// cpLcPark: a housekeeping park (failure == false) or a failed-start
-	// stop.
 	cpLcPark
 	cpLcUnpark
 	cpLcClose
@@ -219,7 +246,6 @@ const (
 // cpLc is the running lifecycle. Fields that a kind does not use stay zero.
 type cpLc struct {
 	kind      cpLcKind
-	failure   bool
 	pstep     cpPStep
 	ustep     cpUStep
 	cstep     cpCStep
@@ -228,8 +254,8 @@ type cpLc struct {
 	destroy   bool
 }
 
-func cpPark(failure bool, step cpPStep, cancelled bool, sent cpSent) cpLc {
-	return cpLc{kind: cpLcPark, failure: failure, pstep: step, cancelled: cancelled, sent: sent}
+func cpPark(step cpPStep, cancelled bool, sent cpSent) cpLc {
+	return cpLc{kind: cpLcPark, pstep: step, cancelled: cancelled, sent: sent}
 }
 
 func cpUnpark(step cpUStep, cancelled bool, sent cpSent) cpLc {
@@ -312,28 +338,21 @@ func cpSomeBool(value bool) cpOptBool {
 	return cpOptFalse
 }
 
-// cpOptOutcome is Option<ParkOutcome>; the zero value is None.
-type cpOptOutcome uint8
-
-func cpSomeOutcome(outcome ParkOutcome) cpOptOutcome { return cpOptOutcome(outcome) + 1 }
-
-func (o cpOptOutcome) value() ParkOutcome { return ParkOutcome(o - 1) }
-
 // Fault budgets and switches, one bit each.
 const (
-	cpCrash       uint16 = 1 << 0
-	cpWorkerCrash uint16 = 1 << 1
-	cpDrain       uint16 = 1 << 2
-	cpSend        uint16 = 1 << 3
-	cpMail        uint16 = 1 << 4
-	cpMemory      uint16 = 1 << 5
-	cpReplace     uint16 = 1 << 6
-	cpForeground  uint16 = 1 << 7
-	cpCloseFault  uint16 = 1 << 8
-	cpRejectStale uint16 = 1 << 9
-	cpWakeFail    uint16 = 1 << 10
-	cpProbeFail   uint16 = 1 << 11
-	cpReplyLost   uint16 = 1 << 13
+	cpCrash            uint16 = 1 << 0
+	cpWorkerCrash      uint16 = 1 << 1
+	cpDrain            uint16 = 1 << 2
+	cpSend             uint16 = 1 << 3
+	cpMail             uint16 = 1 << 4
+	cpMemory           uint16 = 1 << 5
+	cpReplace          uint16 = 1 << 6
+	cpForeground       uint16 = 1 << 7
+	cpCloseFault       uint16 = 1 << 8
+	cpReadinessFailure uint16 = 1 << 9
+	cpWakeFail         uint16 = 1 << 10
+	cpProbeFail        uint16 = 1 << 11
+	cpReplyLost        uint16 = 1 << 13
 )
 
 // Ghost facts: set when an action does something a property forbids.
@@ -349,11 +368,12 @@ const (
 	cpTasksWithMail        uint32 = 1 << 9
 	cpAdmittedDraining     uint32 = 1 << 10
 	cpDuplicateWorker      uint32 = 1 << 11
-	cpErrorBeforeStop      uint32 = 1 << 12
+	cpFailedWithoutError   uint32 = 1 << 12
 	cpWakeStoppedLive      uint32 = 1 << 13
-	cpRejectionDropped     uint32 = 1 << 14
 	cpWoke                 uint32 = 1 << 15
-	cpBusyLeftRunning      uint32 = 1 << 16
+	cpMailDroppedOnClose   uint32 = 1 << 17
+	cpLostMailUncertainty  uint32 = 1 << 18
+	cpWrongCloseSweep      uint32 = 1 << 19
 )
 
 type cpState struct {
@@ -361,7 +381,7 @@ type cpState struct {
 	rec    cpRec
 	native bool
 	intent cpPhase
-	mail   bool
+	mail   cpMailState
 	group  cpGroup
 	// legacyIntent: the intent predates the wake protocol (a legacy row).
 	legacyIntent bool
@@ -374,6 +394,7 @@ type cpState struct {
 	// lease, a stop, or either side crashing.
 	barrier bool
 	brief   cpBrief
+	marker  bool // Typed startup failure in the worker exit record.
 	// dirty: a background task wrote project memory after the last sync.
 	dirty bool
 	// Volatile: dropped by a daemon crash or replacement.
@@ -389,11 +410,6 @@ type cpState struct {
 	closeWait cpOptBool
 	draining  bool
 	inp       cpInp
-	// rejecting: a startup rejection was decided and awaits its stop.
-	rejecting bool
-	// stopOutcome: how the failed-start stop ended, until the rejection
-	// settles.
-	stopOutcome cpOptOutcome
 	// lateWrite: a park released its admission before its record write
 	// (mutant only).
 	lateWrite bool
@@ -401,10 +417,6 @@ type cpState struct {
 	// lifecycle admission has not decided yet, and a close can register in
 	// between.
 	wakePending bool
-	// startupPaused: the startup queue paused on an error
-	// (fail_startup_queue): the drain does not observe the step again until
-	// the daemon restarts.
-	startupPaused bool
 	// probeArmed: the next liveness probe fails, once. Spent by the probe
 	// that reads it; a daemon restart drops it.
 	probeArmed bool
@@ -435,6 +447,7 @@ const (
 	cpEndTurn
 	cpBriefAccept
 	cpBriefRefuse
+	cpExitRefused
 	cpMemoryWrite
 	cpMemorySync
 	cpDrainStart
@@ -450,10 +463,8 @@ const (
 	// Daemon.
 	cpStartupDone
 	cpLateParkWrite
-	cpObserveAccepted
-	cpStartupReject
-	cpFailStart
-	cpFailSettle
+	cpDrainStartup
+	cpReportUnready
 	cpParkRequest
 	cpParkPrecheck
 	cpParkBarrier
@@ -467,10 +478,10 @@ const (
 	cpUnparkFails
 	cpInputDeliver
 	cpMailDeliver
-	cpUnparkRequest
+	cpMailSubmit
 	cpUnparkAdmit
 	cpUnparkDecide
-	cpUnparkPrepare
+	cpUnparkAdmitLaunch
 	cpUnparkCommit
 	cpUnparkStart
 	cpUnparkObserve
@@ -488,12 +499,10 @@ const (
 	cpCloseSettle
 	// Actor.
 	cpActorRecover
+	cpActorFailStartup
 	cpActorObserve
 )
 
-// cpAction carries the payload of PersonClose { destroy }, StartupReject {
-// stale } and WakeError { probe_unknown, lost }: destroy and stale share
-// flag.
 type cpAction struct {
 	kind         cpActionKind
 	flag         bool
@@ -510,6 +519,7 @@ const (
 	// cpScenarioStarting: a child still starting: its brief is not yet
 	// accepted.
 	cpScenarioStarting
+	cpScenarioLegacyRejecting
 	// cpScenarioParked: a parked child that input or mail wakes.
 	cpScenarioParked
 	// cpScenarioParkedLegacyIntent: a parked child with a legacy boot intent
@@ -570,17 +580,136 @@ func cpCanSubmit(s *cpState) bool {
 	return s.worker == cpWorkerAlive && s.ready && !cpLeased(s)
 }
 
+// cpMailDisposition reads the durable snapshot only. The model covers a
+// permanent child close and terminal (archived) errors.
+func cpMailDisposition(rec cpRec) RecipientDisposition {
+	state := rec.st()
+	var durable *CloseKind
+	if rec == cpRecClosing {
+		durable = new(CloseKindClose)
+	}
+	return RecipientDispositionOf(&state, durable, nil, rec == cpRecError, true, false)
+}
+
+// A durable close settles attempted mail as uncertain. Unattempted mail
+// waits for a sweep refusal or the final Stopped prune.
+func (c *cpChild) settleMail(s *cpState, policy UnattemptedDisposition) {
+	if s.mail == cpNoMail {
+		return
+	}
+	row := s.mail.row()
+	if c.mutant == cpMutantCloseForgetsRecordedAttempt && s.mail == cpRecordedMail && s.rec == cpRecClosing {
+		row.AttemptID = nil
+	}
+	decision := SettleForRecipient(&row, cpMailDisposition(s.rec), policy, "closed")
+	if s.mail.hasAttempt() {
+		if c.mutant == cpMutantCloseFailsAttempt && s.mail == cpAttemptedMail {
+			decision = RowDecisionFailed{Reason: "closed"}
+		}
+		// Keep the verdict before collapsing settled rows out of the outbox.
+		if _, uncertain := decision.(RowDecisionUncertain); !uncertain {
+			s.ghost |= cpLostMailUncertainty
+		}
+	}
+	if _, unchanged := decision.(RowDecisionUnchanged); !unchanged {
+		s.mail = cpNoMail
+	}
+}
+
+// A close may register between the delivery's wake request and admission.
+func (s *cpState) requestWake() {
+	if s.lc.kind == cpLcNone && !s.draining && s.closeWait == cpOptNone {
+		s.wakePending = true
+	}
+}
+
+// deliverMail models one sweep of a parent's message. The registered close
+// suppresses a wake, but only the durable snapshot decides recipient readiness.
+func (c *cpChild) deliverMail(s *cpState) {
+	d := DeliveryRecover("child", []DeliveryRow{{Key: "mail"}})
+	step := func(event DeliveryEvent) DeliveryEffect {
+		effects := DeliveryStep(&d, event)
+		if len(effects) != 1 {
+			panic("expected one mailbox delivery effect")
+		}
+		return effects[0]
+	}
+	persist := step(DeliveryEventSweep{AttemptID: "attempt"}).(DeliveryEffectPersistRow)
+	closingParked := s.closeReq && s.rec == cpRecParked
+	parked := c.life(s).WantsWake()
+	if c.mutant == cpMutantMailIgnoresClose && closingParked {
+		parked = true
+	}
+	observed := step(DeliveryEventRecipientObserved{Parked: parked, Unpark: true})
+	if !isDeliveryEffect[DeliveryEffectProceed](observed) {
+		if closingParked {
+			s.ghost |= cpWrongCloseSweep
+		}
+		if isDeliveryEffect[DeliveryEffectUnpark](observed) {
+			s.requestWake()
+		}
+		return
+	}
+	disposition := cpMailDisposition(s.rec)
+	ready := step(DeliveryEventRecipientReady{State: s.rec.st(), Disposition: disposition, RefuseClosed: true})
+	if closingParked && !isDeliveryEffect[DeliveryEffectHold](ready) {
+		s.ghost |= cpWrongCloseSweep
+	}
+	if isDeliveryEffect[DeliveryEffectRefuse](ready) {
+		c.settleMail(s, UnattemptedDispositionFail)
+		return
+	}
+	if !isDeliveryEffect[DeliveryEffectProceed](ready) || !cpCanSubmit(s) {
+		return
+	}
+	row := s.mail.row()
+	if _, ok := ApplyRow(&row, persist.Event).(RowDecisionBeginAttempt); !ok {
+		panic("pending mail must allow an attempt")
+	}
+	if !isDeliveryEffect[DeliveryEffectSubmit](step(DeliveryEventAttemptRecorded{})) {
+		panic("recorded attempt must submit")
+	}
+	if s.mail == cpPendingMail {
+		// BeginMailboxAttempt committed. A close can beat actor submission.
+		s.mail = cpRecordedMail
+		return
+	}
+	// Replacing a retry's attempt ID adds no evidence. Collapse it into
+	// submission so a persistent fence cannot produce a retry cycle.
+	s.submitMail()
+}
+
+// SubmitActorCommand checks the gate and recipient again at submission.
+func (s *cpState) submitMail() {
+	var active *CloseKind
+	if s.closeReq {
+		active = new(CloseKindClose)
+	}
+	fence := SubmissionFence(cpMailDisposition(s.rec), active, RelayCommandDeliverMailboxEvent{})
+	if fence.Refuse || !s.rec.st().HasLiveWorker() || !cpCanSubmit(s) {
+		s.mail = cpAttemptedMail
+		return
+	}
+	s.mail = cpNoMail
+	s.queued = true
+}
+
 // holdsAdmission: whether a lifecycle step holds daemon-handoff admission.
 func (c *cpChild) holdsAdmission(lc cpLc) bool {
 	switch lc.kind {
 	case cpLcNone:
 		return false
 	case cpLcUnpark:
-		// Preparation and readiness are resumable: a handoff cancels them.
-		if lc.ustep == cpUStepPrepared || lc.ustep == cpUStepStarted {
+		// The lifecycle yields before staging and entering the foreground
+		// gate. Launch holds through the start reply, then yields for readiness.
+		switch lc.ustep {
+		case cpUStepAdmitted, cpUStepDecided, cpUStepStarted:
 			return c.mutant == cpMutantHoldsAdmissionAcrossWaits
+		case cpUStepLaunching:
+			return !(c.mutant == cpMutantYieldsDuringLaunch && lc.sent == cpSentYes)
+		case cpUStepCommitHalf, cpUStepCommitted, cpUStepRolledBack:
+			return true
 		}
-		return true
 	case cpLcPark, cpLcClose:
 		return true
 	}
@@ -612,14 +741,14 @@ func (c *cpChild) admits(s *cpState) bool {
 }
 
 func (c *cpChild) livenessOf(s *cpState, probeFails bool) ChildParkLiveness {
-	physical := ChildParkLivenessAlive
+	status, output := int32(0), "alive"
 	if s.worker == cpWorkerDead {
-		physical = ChildParkLivenessDead
+		output = "dead"
 	}
-	reading := physical
 	if probeFails {
-		reading = ChildParkLivenessUnknown
+		status = 1
 	}
+	reading := ChildParkLivenessFromProbe(status, output)
 	if c.mutant == cpMutantUnknownAsDead && reading == ChildParkLivenessUnknown {
 		return ChildParkLivenessDead
 	}
@@ -660,6 +789,10 @@ func (c *cpChild) startsCommitted(lc cpLc) bool {
 }
 
 func cpReleaseWorld(n *cpState) {
+	// Only the submit continuation is volatile.
+	if n.mail == cpRecordedMail {
+		n.mail = cpAttemptedMail
+	}
 	n.lc = cpLc{}
 	// The connection drops with the daemon, and the worker releases its
 	// barrier.
@@ -669,12 +802,8 @@ func cpReleaseWorld(n *cpState) {
 	n.closeRegistered = cpOptNone
 	n.closeWait = cpOptNone
 	n.draining = false
-	// The startup drain of the next daemon observes the refusal again.
-	n.rejecting = false
-	n.stopOutcome = 0
 	n.lateWrite = false
 	n.probeArmed = false
-	n.startupPaused = false
 	n.wakePending = false
 	n.coordSettled = false
 	n.parkBlock = cpBlockerNone
@@ -689,7 +818,7 @@ func (c *cpChild) parkMayRetry(s *cpState) bool {
 	case c.mutant == cpMutantParkNeverRetries:
 		return false
 	case s.parkBlock == cpBlockerMail:
-		return !s.mail
+		return s.mail == cpNoMail
 	case s.parkBlock == cpBlockerWork:
 		return cpIdle(s)
 	case s.parkBlock == cpBlockerAdmission:
@@ -738,6 +867,28 @@ func (c *cpChild) InitStates() []cpState {
 		s.group = cpGroupPending
 		s.brief = cpBriefNotYet
 		s.bg = cpBg{kind: cpBgStartup}
+	case cpScenarioLegacyRejecting:
+		// A restarted daemon treats old rejecting rows as pending observations.
+		row := func(rec cpRec, brief cpBrief, alive, marker bool) cpState {
+			w := cpWorkerDead
+			if alive {
+				w = cpWorkerAlive
+			}
+			return cpState{up: true, group: cpGroupPending, rec: rec, brief: brief, worker: w, ready: alive && rec != cpRecError, turn: brief == cpBriefAccepted, marker: marker}
+		}
+		return []cpState{
+			row(cpRecRunning, cpBriefRefused, true, false),
+			row(cpRecRunning, cpBriefRefused, false, true),
+			row(cpRecError, cpBriefRefused, false, true),
+			// Older readiness writers could leave a worker serving without a harness.
+			row(cpRecError, cpBriefNotYet, true, false),
+			row(cpRecError, cpBriefRefused, true, false),
+			row(cpRecRunning, cpBriefAccepted, true, false),
+			row(cpRecRunning, cpBriefDone, true, false),
+			row(cpRecError, cpBriefDone, false, false),
+			row(cpRecStopped, cpBriefNotYet, false, false),
+			row(cpRecStopped, cpBriefRefused, false, false),
+		}
 	case cpScenarioParked, cpScenarioParkedLegacyIntent:
 		s.rec = cpRecParked
 		s.native = true
@@ -764,7 +915,7 @@ func (c *cpChild) Actions(s cpState) []cpAction {
 	if c.fault(&s, cpWorkerCrash) && s.worker == cpWorkerAlive {
 		push(cpWorkerCrashA)
 	}
-	if s.worker == cpWorkerAlive && !s.ready {
+	if s.worker == cpWorkerAlive && !s.ready && s.rec != cpRecError {
 		push(cpWorkerReady)
 	}
 	if s.worker == cpWorkerAlive && s.ready && s.queued && !s.turn && !cpLeased(&s) {
@@ -776,6 +927,9 @@ func (c *cpChild) Actions(s cpState) []cpAction {
 	if s.worker == cpWorkerAlive && s.ready && s.brief == cpBriefNotYet && !cpLeased(&s) {
 		push(cpBriefAccept)
 		push(cpBriefRefuse)
+	}
+	if s.worker == cpWorkerAlive && s.brief == cpBriefRefused && s.ready {
+		push(cpExitRefused)
 	}
 	if c.fault(&s, cpMemory) && s.worker == cpWorkerAlive && !s.dirty {
 		push(cpMemoryWrite)
@@ -799,7 +953,7 @@ func (c *cpChild) Actions(s cpState) []cpAction {
 	if c.fault(&s, cpSend) && s.inp == cpInpNone {
 		push(cpSendInput)
 	}
-	if c.fault(&s, cpMail) && !s.mail {
+	if c.fault(&s, cpMail) && s.mail == cpNoMail {
 		push(cpMailArrives)
 	}
 	if c.fault(&s, cpCloseFault) &&
@@ -835,28 +989,20 @@ func (c *cpChild) Actions(s cpState) []cpAction {
 	}
 
 	// Startup.
-	if s.group == cpGroupPending && !s.rejecting && (s.brief == cpBriefAccepted || s.brief == cpBriefDone) {
-		push(cpObserveAccepted)
+	if s.group == cpGroupPending {
+		push(cpDrainStartup)
+		if s.rec == cpRecRunning && s.worker == cpWorkerAlive && s.brief == cpBriefNotYet && c.fault(&s, cpReadinessFailure) {
+			push(cpReportUnready)
+		}
+		if s.rec == cpRecError && c.fault(&s, cpProbeFail) {
+			a = append(a, cpAction{kind: cpDrainStartup, probeUnknown: true})
+		}
 	}
 	if s.lateWrite {
 		push(cpLateParkWrite)
 	}
 	if s.bg.kind == cpBgStartup && s.group != cpGroupPending {
 		push(cpStartupDone)
-	}
-	// The startup drain observes the step. What it concludes (a refusal, a
-	// stale rejection, a terminal record) is decided in NextState.
-	if s.group == cpGroupPending && !s.rejecting && !s.startupPaused && s.lc.kind == cpLcNone {
-		a = append(a, cpAction{kind: cpStartupReject, flag: false})
-		if c.fault(&s, cpRejectStale) {
-			a = append(a, cpAction{kind: cpStartupReject, flag: true})
-		}
-	}
-	if s.rejecting && s.lc.kind == cpLcNone && s.closeWait == cpOptNone && s.stopOutcome == 0 {
-		push(cpFailStart)
-	}
-	if s.rejecting && s.stopOutcome != 0 && s.lc.kind == cpLcNone {
-		push(cpFailSettle)
 	}
 
 	// Park. The coordinator asks when it has not been refused, or the
@@ -903,15 +1049,12 @@ func (c *cpChild) Actions(s cpState) []cpAction {
 	if s.inp == cpInpWaiting {
 		push(cpInputDeliver)
 	}
-	if s.mail {
+	switch s.mail {
+	case cpNoMail:
+	case cpRecordedMail:
+		push(cpMailSubmit)
+	case cpPendingMail, cpAttemptedMail:
 		push(cpMailDeliver)
-	}
-	if s.lc.kind == cpLcNone &&
-		!s.draining &&
-		s.closeWait == cpOptNone &&
-		!s.wakePending &&
-		(s.inp == cpInpWaiting || s.mail) {
-		push(cpUnparkRequest)
 	}
 	if s.wakePending && s.lc.kind == cpLcNone {
 		push(cpUnparkAdmit)
@@ -924,7 +1067,7 @@ func (c *cpChild) Actions(s cpState) []cpAction {
 			if lost {
 				switch step {
 				// The commit's reply: a plain error, nothing to probe.
-				case cpUStepPrepared:
+				case cpUStepLaunching:
 					push(cpUnparkFails)
 				// The start's and the activation's replies: the caller
 				// takes its error path and probes the worker.
@@ -937,14 +1080,15 @@ func (c *cpChild) Actions(s cpState) []cpAction {
 		case step == cpUStepAdmitted && sent == cpSentNo:
 			push(cpUnparkDecide)
 		case step == cpUStepDecided && sent == cpSentNo:
-			push(cpUnparkPrepare)
-		case step == cpUStepPrepared && sent == cpSentNo:
-			// The cancel check and the commit are separate: a close can land
-			// between them, so the commit is still offered.
-			push(cpUnparkCommit)
+			// EndResumableWork waits for a drain without holding admission.
 			if cancelled {
 				push(cpAbortUnpark)
+			} else if !s.draining || c.mutant == cpMutantLaunchIgnoresDrain {
+				push(cpUnparkAdmitLaunch)
 			}
+		case step == cpUStepLaunching && sent == cpSentNo:
+			// A close can still land after the cancel check, before BeginUnpark.
+			push(cpUnparkCommit)
 		case step == cpUStepCommitHalf:
 			push(cpFinishCommit)
 		case step == cpUStepCommitted && sent == cpSentNo:
@@ -999,13 +1143,14 @@ func (c *cpChild) Actions(s cpState) []cpAction {
 	}
 
 	// Actor: recovery and observation of a worker nobody owns.
-	if s.lc.kind == cpLcNone &&
-		s.bg.kind == cpBgNone &&
-		s.rec == cpRecRunning &&
-		s.worker == cpWorkerDead &&
-		!s.closeReq &&
-		c.mutant != cpMutantNoActorRecovery {
-		push(cpActorRecover)
+	if s.lc.kind == cpLcNone && s.rec == cpRecRunning && s.worker == cpWorkerDead {
+		if s.marker && c.mutant != cpMutantRestartMarked {
+			if s.bg != (cpBg{kind: cpBgReplacement, committed: true}) {
+				push(cpActorFailStartup)
+			}
+		} else if (s.bg.kind == cpBgNone || s.bg.kind == cpBgStartup) && !s.closeReq && c.mutant != cpMutantNoActorRecovery {
+			push(cpActorRecover)
+		}
 	}
 	if s.lc.kind == cpLcNone &&
 		s.bg.kind == cpBgNone &&
@@ -1056,6 +1201,11 @@ func (c *cpChild) NextState(s cpState, action cpAction) (cpState, bool) {
 		n.turn = true
 	case cpBriefRefuse:
 		n.brief = cpBriefRefused
+	case cpExitRefused:
+		n.worker = cpWorkerDead
+		n.ready = false
+		n.turn = false
+		n.marker = true
 	case cpMemoryWrite:
 		n.used |= cpMemory
 		n.dirty = true
@@ -1075,7 +1225,7 @@ func (c *cpChild) NextState(s cpState, action cpAction) (cpState, bool) {
 		}
 	case cpMailArrives:
 		n.used |= cpMail
-		n.mail = true
+		n.mail = cpPendingMail
 	case cpPersonClose:
 		destroy := action.flag
 		n.used |= cpCloseFault
@@ -1127,26 +1277,49 @@ func (c *cpChild) NextState(s cpState, action cpAction) (cpState, bool) {
 		n.used |= cpProbeFail
 		n.probeArmed = true
 
-	// ---- startup ------------------------------------------------------
-	case cpObserveAccepted:
-		n.group = cpGroupAccepted
-	case cpStartupReject:
-		if action.flag {
-			// The projection lagged the worker when it decided.
-			if s.brief != cpBriefAccepted && s.brief != cpBriefDone {
-				return none, false
+		// ---- startup ------------------------------------------------------
+	case cpReportUnready:
+		// With startup unfinished the live readiness writer reports once and
+		// leaves Running and the actor intact. A later receipt can still arrive.
+		n.used |= cpReadinessFailure
+	case cpDrainStartup:
+		record := s.rec.st()
+		receipt := s.brief == cpBriefAccepted || s.brief == cpBriefDone
+		if c.mutant == cpMutantTerminalFirst && StartupWorkerIsTerminal(&record) {
+			receipt = false
+		}
+		decision := SeededStartupOf(receipt, &record)
+		// Every Error in this model retains a target. Retry after a failed
+		// probe or a change in liveness without stopping the worker.
+		if decision == SeededStartupFailed && c.mutant != cpMutantSkipDeathCheck {
+			if action.probeUnknown {
+				n.used |= cpProbeFail
 			}
-			n.used |= cpRejectStale
-		} else {
-			state := s.rec.st()
-			// The drain reads the worker's refusal again; the stop is
-			// retried once the worker is idle, unless a close is registered.
-			if !StartupWorkerIsTerminal(&state) &&
-				!(s.brief == cpBriefRefused && s.rec == cpRecRunning && !s.closeReq && cpIdle(&s)) {
-				return none, false
+			if !c.livenessOf(&s, action.probeUnknown).IsDead() {
+				break
 			}
 		}
-		n.rejecting = true
+		switch {
+		case c.mutant == cpMutantFailOnProjection && s.brief == cpBriefRefused && s.worker == cpWorkerAlive:
+			decision = SeededStartupFailed
+		case c.mutant == cpMutantFailOnEnd && decision == SeededStartupEnded:
+			decision = SeededStartupFailed
+		case c.mutant == cpMutantIgnoreEnd && decision == SeededStartupEnded:
+			decision = SeededStartupPending
+		}
+		switch decision {
+		case SeededStartupPending:
+			return none, false
+		case SeededStartupTaken:
+			n.group = cpGroupAccepted
+		case SeededStartupFailed:
+			n.group = cpGroupFailed
+			if s.rec != cpRecError {
+				n.ghost |= cpFailedWithoutError
+			}
+		case SeededStartupEnded:
+			n.group = cpGroupEnded
+		}
 	case cpStartupDone:
 		n.bg = cpBg{}
 	case cpLateParkWrite:
@@ -1155,59 +1328,6 @@ func (c *cpChild) NextState(s cpState, action cpAction) (cpState, bool) {
 		}
 		n.rec = cpRecParked
 		n.lateWrite = false
-	case cpFailStart:
-		decision := StartupRejectionOf(&StartupRejectionInput{Record: &RecordWithTarget{State: s.rec.st(), HasTarget: true}})
-		if c.mutant == cpMutantRejectionSkipsStop {
-			decision = StartupRejectionAlreadyStopped
-		}
-		switch decision {
-		case StartupRejectionAlreadyStopped:
-			n.stopOutcome = cpSomeOutcome(ParkOutcomeParked)
-		case StartupRejectionStopWithCause:
-			if c.mutant == cpMutantDeferFailureStop && !c.admits(&s) {
-				// The deferred admission refuses it; the drain gives up.
-				n.rejecting = false
-				n.ghost |= cpRejectionDropped
-				return n, true
-			}
-			cpForegroundEnters(&n, &s)
-			n.lc = cpPark(true, cpPStepAdmitted, false, cpSentNo)
-		}
-	case cpFailSettle:
-		if s.stopOutcome == 0 {
-			panic("settling has an outcome")
-		}
-		settlement := StartupSettlementOf(s.stopOutcome.value())
-		if c.mutant == cpMutantFailureOnBusy && settlement == StartupSettlementLeaveRunning {
-			settlement = StartupSettlementPublishFailure
-		}
-		n.rejecting = false
-		n.stopOutcome = 0
-		switch settlement {
-		case StartupSettlementPublishFailure:
-			n.group = cpGroupFailed
-		// The drain keeps observing the brief. An acceptance receipt settles
-		// the step (ObserveAccepted); a refusal or a terminal record enters
-		// the rejection again.
-		case StartupSettlementLeaveRunning:
-			if s.brief == cpBriefRefused {
-				n.ghost |= cpBusyLeftRunning
-				if c.mutant == cpMutantBusyAcceptsTheBrief {
-					n.group = cpGroupAccepted
-				}
-			}
-		case StartupSettlementConfirmStopped:
-			stopped := StartupRejectionOf(&StartupRejectionInput{
-				Record: &RecordWithTarget{State: s.rec.st(), HasTarget: true},
-			}) == StartupRejectionAlreadyStopped
-			if stopped {
-				n.group = cpGroupFailed
-			} else {
-				// "child worker termination is still unconfirmed": the
-				// drain's error pauses its queue.
-				n.startupPaused = true
-			}
-		}
 
 	// ---- park ---------------------------------------------------------
 	case cpParkRequest:
@@ -1222,7 +1342,7 @@ func (c *cpChild) NextState(s cpState, action cpAction) (cpState, bool) {
 			return n, true
 		}
 		n.parkBlock = cpBlockerNone
-		n.lc = cpPark(false, cpPStepAdmitted, false, cpSentNo)
+		n.lc = cpPark(cpPStepAdmitted, false, cpSentNo)
 		if s.bg.kind != cpBgNone {
 			// Only reachable when the gate check is mutated away.
 			n.ghost |= cpPreemptedOwner
@@ -1238,24 +1358,19 @@ func (c *cpChild) NextState(s cpState, action cpAction) (cpState, bool) {
 		if s.lc.kind != cpLcPark {
 			return none, false
 		}
-		failure, cancelled := s.lc.failure, s.lc.cancelled
-		mail := s.mail && c.mutant != cpMutantParkIgnoresMail
-		if decision := ParkPrecheck(s.closeReq, failure, mail); decision != nil {
+		cancelled := s.lc.cancelled
+		mail := s.mail != cpNoMail && c.mutant != cpMutantParkIgnoresMail
+		if decision := ParkPrecheck(s.closeReq, mail); decision != nil {
 			n.lc = cpLc{}
 			n.parkBlock = cpBlockerNone
-			if !failure && mail {
+			if mail {
 				n.parkBlock = cpBlockerMail
 			}
-			n.stopOutcome = 0
-			if failure {
-				outcome, _ := ParkDecisionOutcome(decision)
-				n.stopOutcome = cpSomeOutcome(outcome)
-			}
 		} else {
-			if s.mail && !failure {
+			if s.mail != cpNoMail {
 				n.ghost |= cpTasksWithMail
 			}
-			n.lc = cpPark(failure, cpPStepPrechecked, cancelled, cpSentNo)
+			n.lc = cpPark(cpPStepPrechecked, cancelled, cpSentNo)
 		}
 	// ReserveIdle: the worker takes the barrier (or refuses); the reply
 	// follows in ParkReply, where the caller decides.
@@ -1263,9 +1378,9 @@ func (c *cpChild) NextState(s cpState, action cpAction) (cpState, bool) {
 		if s.lc.kind != cpLcPark {
 			return none, false
 		}
-		failure, cancelled := s.lc.failure, s.lc.cancelled
+		cancelled := s.lc.cancelled
 		record := s.rec.st()
-		decision := ParkDecisionOf(&ParkInput{Failure: failure, Record: &record, Barrier: BarrierOutcomeNotYet{}})
+		decision := ParkDecisionOf(&ParkInput{Record: &record, Barrier: BarrierOutcomeNotYet{}})
 		switch decision.(type) {
 		case ParkDecisionTakeBarrier:
 			granted := cpIdle(&s)
@@ -1274,22 +1389,9 @@ func (c *cpChild) NextState(s cpState, action cpAction) (cpState, bool) {
 			if granted {
 				sent = cpSentYes
 			}
-			n.lc = cpPark(failure, cpPStepPrechecked, cancelled, sent)
-		case ParkDecisionStopFailedWorker:
-			n.worker = cpWorkerDead
-			n.ready = false
-			n.lc = cpLc{}
-			n.stopOutcome = cpSomeOutcome(ParkOutcomeParked)
+			n.lc = cpPark(cpPStepPrechecked, cancelled, sent)
 		default:
 			n.lc = cpLc{}
-			n.stopOutcome = 0
-			if failure {
-				outcome, ok := ParkDecisionOutcome(decision)
-				if !ok {
-					panic("a decision with an outcome")
-				}
-				n.stopOutcome = cpSomeOutcome(outcome)
-			}
 		}
 	// The worker's stop, a store commit or the reservation's reply reaches
 	// the caller.
@@ -1297,7 +1399,7 @@ func (c *cpChild) NextState(s cpState, action cpAction) (cpState, bool) {
 		if s.lc.kind != cpLcPark {
 			return none, false
 		}
-		failure, step, cancelled, sent := s.lc.failure, s.lc.pstep, s.lc.cancelled, s.lc.sent
+		step, cancelled, sent := s.lc.pstep, s.lc.cancelled, s.lc.sent
 		var next cpPStep
 		switch step {
 		case cpPStepPrechecked:
@@ -1307,27 +1409,15 @@ func (c *cpChild) NextState(s cpState, action cpAction) (cpState, bool) {
 				barrier = BarrierOutcomeReached{QuotaDeclined: false}
 			}
 			record := s.rec.st()
-			decision := ParkDecisionOf(&ParkInput{Failure: failure, Record: &record, Barrier: barrier})
+			decision := ParkDecisionOf(&ParkInput{Record: &record, Barrier: barrier})
 			if _, stop := decision.(ParkDecisionStop); stop {
-				if failure && c.mutant == cpMutantErrorBeforeStop {
-					n.rec = cpRecError
-					n.ghost |= cpErrorBeforeStop
-				}
 				next = cpPStepBarrier
 			} else {
 				n.barrier = false
 				n.lc = cpLc{}
 				n.parkBlock = cpBlockerNone
-				if busy, ok := decision.(ParkDecisionBusy); ok && !failure && busy.Reason == BusyReasonWorkerBusy {
+				if busy, ok := decision.(ParkDecisionBusy); ok && busy.Reason == BusyReasonWorkerBusy {
 					n.parkBlock = cpBlockerWork
-				}
-				n.stopOutcome = 0
-				if failure {
-					outcome, ok := ParkDecisionOutcome(decision)
-					if !ok {
-						panic("a decision with an outcome")
-					}
-					n.stopOutcome = cpSomeOutcome(outcome)
 				}
 				return n, true
 			}
@@ -1340,7 +1430,7 @@ func (c *cpChild) NextState(s cpState, action cpAction) (cpState, bool) {
 		case cpPStepAdmitted, cpPStepParkedWritten:
 			return none, false
 		}
-		n.lc = cpPark(failure, next, cancelled, cpSentNo)
+		n.lc = cpPark(next, cancelled, cpSentNo)
 	// The worker is stopped: it dies with its barrier.
 	case cpParkStop:
 		if s.lc.kind != cpLcPark {
@@ -1354,30 +1444,25 @@ func (c *cpChild) NextState(s cpState, action cpAction) (cpState, bool) {
 		}
 		cpStopWorker(&n, &s)
 		n.barrier = false
-		n.lc = cpPark(s.lc.failure, s.lc.pstep, s.lc.cancelled, cpSentYes)
+		n.lc = cpPark(s.lc.pstep, s.lc.cancelled, cpSentYes)
 	case cpParkWriteNative:
 		if s.lc.kind != cpLcPark {
 			return none, false
 		}
 		n.native = true
-		n.lc = cpPark(s.lc.failure, s.lc.pstep, s.lc.cancelled, cpSentYes)
+		n.lc = cpPark(s.lc.pstep, s.lc.cancelled, cpSentYes)
 	case cpParkWriteParked:
 		if s.lc.kind != cpLcPark {
 			return none, false
 		}
-		failure := s.lc.failure
 		// The write is from the clone taken when the park began, so it
 		// overwrites whatever the record says now.
-		if s.rec != cpRecRunning && !(failure && s.rec == cpRecError) {
+		if s.rec != cpRecRunning {
 			n.ghost |= cpOverwroteNewer
 		}
-		if failure {
-			n.rec = cpRecError
-		} else {
-			n.rec = cpRecParked
-		}
+		n.rec = cpRecParked
 		n.coordSettled = true
-		n.lc = cpPark(failure, s.lc.pstep, s.lc.cancelled, cpSentYes)
+		n.lc = cpPark(s.lc.pstep, s.lc.cancelled, cpSentYes)
 	// A lost reply: the request took effect, the caller gives up, and
 	// dropping the lease releases the worker's barrier. The fault is charged
 	// to its own budget, so the coordinator asks again at once.
@@ -1388,20 +1473,12 @@ func (c *cpChild) NextState(s cpState, action cpAction) (cpState, bool) {
 		}
 		n.barrier = false
 		n.lc = cpLc{}
-		n.stopOutcome = 0
-		if s.lc.failure {
-			n.stopOutcome = cpSomeOutcome(ParkOutcomeBusy)
-		}
 	case cpParkRelease:
 		if s.lc.kind != cpLcPark {
 			return none, false
 		}
 		n.barrier = false
 		n.lc = cpLc{}
-		n.stopOutcome = 0
-		if s.lc.failure {
-			n.stopOutcome = cpSomeOutcome(ParkOutcomeParked)
-		}
 		// The mutant released before the record write; that write lands
 		// later under no owner.
 		n.lateWrite = s.lc.pstep == cpPStepNativeWritten
@@ -1411,31 +1488,24 @@ func (c *cpChild) NextState(s cpState, action cpAction) (cpState, bool) {
 		switch {
 		case s.rec == cpRecClosing || s.rec == cpRecStopped || s.rec == cpRecError || s.closeReq:
 			n.inp = cpInpRefused
-		case !c.life(&s).WantsWake() && cpCanSubmit(&s):
+		case c.life(&s).WantsWake():
+			n.requestWake()
+		case cpCanSubmit(&s):
 			n.inp = cpInpDelivered
 			n.queued = true
 		default:
 			return none, false
 		}
 	case cpMailDeliver:
-		switch {
-		case s.rec == cpRecClosing || s.rec == cpRecStopped || s.rec == cpRecError || s.closeReq:
-			n.mail = false
-		case !c.life(&s).WantsWake() && cpCanSubmit(&s):
-			n.mail = false
-			n.queued = true
-		default:
-			return none, false
+		if c.mutant == cpMutantCloseDropsMail && s.closeReq {
+			n.mail = cpNoMail
+		} else {
+			c.deliverMail(&n)
 		}
+	case cpMailSubmit:
+		n.submitMail()
 
 	// ---- unpark -------------------------------------------------------
-	// The caller's snapshot: the child needs a wake. The lifecycle admission
-	// follows and decides.
-	case cpUnparkRequest:
-		if !c.life(&s).WantsWake() {
-			return none, false
-		}
-		n.wakePending = true
 	case cpUnparkAdmit:
 		n.wakePending = false
 		if s.draining {
@@ -1444,15 +1514,10 @@ func (c *cpChild) NextState(s cpState, action cpAction) (cpState, bool) {
 		}
 		closeVisible := s.closeReq && c.mutant != cpMutantAdmissionIgnoresRegisteredClose
 		if UnparkAdmissionOf(&UnparkAdmissionInput{CloseRequested: closeVisible}) != UnparkAdmissionAdmit {
-			// The child is closing; the delivery is refused, or the mailbox
-			// retries and then fails the event.
+			// A refused wake does not settle the outbox. The next sweep
+			// checks the durable recipient.
 			if s.inp == cpInpWaiting {
 				n.inp = cpInpRefused
-			} else {
-				n.retries++
-				if n.retries >= 2 {
-					n.mail = false
-				}
 			}
 			return n, true
 		}
@@ -1482,11 +1547,12 @@ func (c *cpChild) NextState(s cpState, action cpAction) (cpState, bool) {
 			n.lc = cpLc{}
 			if s.inp == cpInpWaiting {
 				n.inp = cpInpRefused
-			} else {
-				// The mailbox retries a refused wake, then fails the event.
+			} else if !s.closeReq {
+				// Only count retries while the mailbox still wants a wake.
+				// A concurrent close leaves settlement to the durable record.
 				n.retries++
 				if n.retries >= 2 {
-					n.mail = false
+					n.mail = cpNoMail
 				}
 			}
 		case UnparkDecisionRetireDeadIntent:
@@ -1499,12 +1565,15 @@ func (c *cpChild) NextState(s cpState, action cpAction) (cpState, bool) {
 		default:
 			panic("unclassified unpark decision")
 		}
-	case cpUnparkPrepare:
+	case cpUnparkAdmitLaunch:
 		if s.lc.kind != cpLcUnpark {
 			return none, false
 		}
-		n.lc = cpUnpark(cpUStepPrepared, s.lc.cancelled, cpSentNo)
-	// begin_subagent_unpark: the store commits, the reply follows.
+		if s.draining {
+			n.ghost |= cpAdmittedDraining
+		}
+		n.lc = cpUnpark(cpUStepLaunching, s.lc.cancelled, cpSentNo)
+	// BeginUnpark: the store commits, the reply follows.
 	case cpUnparkCommit:
 		if s.lc.kind != cpLcUnpark {
 			return none, false
@@ -1527,7 +1596,7 @@ func (c *cpChild) NextState(s cpState, action cpAction) (cpState, bool) {
 				n.lc = cpUnpark(cpUStepCommitHalf, cancelled, cpSentNo)
 			} else {
 				n.rec = cpRecRunning
-				n.lc = cpUnpark(cpUStepPrepared, cancelled, cpSentYes)
+				n.lc = cpUnpark(cpUStepLaunching, cancelled, cpSentYes)
 			}
 		}
 	// start_worker_durably: the worker is spawned, the reply follows.
@@ -1560,7 +1629,7 @@ func (c *cpChild) NextState(s cpState, action cpAction) (cpState, bool) {
 		}
 		cancelled := s.lc.cancelled
 		switch s.lc.ustep {
-		case cpUStepPrepared:
+		case cpUStepLaunching:
 			n.lc = cpUnpark(cpUStepCommitted, cancelled, cpSentNo)
 		case cpUStepCommitted:
 			n.lc = cpUnpark(cpUStepStarted, cancelled, cpSentNo)
@@ -1650,6 +1719,7 @@ func (c *cpChild) NextState(s cpState, action cpAction) (cpState, bool) {
 	// ---- close --------------------------------------------------------
 	case cpCloseRecord:
 		n.rec = cpRecClosing
+		c.settleMail(&n, UnattemptedDispositionKeep)
 	case cpCloseQueue:
 		n.closeWait = s.closeRegistered
 		n.closeRegistered = cpOptNone
@@ -1671,6 +1741,7 @@ func (c *cpChild) NextState(s cpState, action cpAction) (cpState, bool) {
 			return none, false
 		}
 		n.rec = cpRecClosing
+		c.settleMail(&n, UnattemptedDispositionKeep)
 		n.lc = cpClose(s.lc.destroy, cpCStepCommitted)
 	case cpCloseStop:
 		if s.lc.kind != cpLcClose {
@@ -1682,12 +1753,15 @@ func (c *cpChild) NextState(s cpState, action cpAction) (cpState, bool) {
 		n.lc = cpClose(s.lc.destroy, cpCStepStopped)
 	case cpCloseSettle:
 		n.rec = cpRecStopped
+		c.settleMail(&n, UnattemptedDispositionPrune)
 		if c.mutant != cpMutantTeardownKeepsIntent {
 			n.intent = cpPhaseNone
 		}
 		n.lc = cpLc{}
 
-	// ---- actor --------------------------------------------------------
+		// ---- actor --------------------------------------------------------
+	case cpActorFailStartup:
+		n.rec = cpRecError
 	case cpActorRecover:
 		// A dead worker under a running record restarts. A boot intent on a
 		// dead worker is retired first (proved dead).
@@ -1697,6 +1771,7 @@ func (c *cpChild) NextState(s cpState, action cpAction) (cpState, bool) {
 		n.intent = cpPhaseNone
 		n.worker = cpWorkerAlive
 		n.ready = false
+		n.marker = false
 	case cpActorObserve:
 		effect := WorkerRestartMachineStep(true, true, false, s.intent.ptr(), "", nil)
 		switch effect {
@@ -1707,6 +1782,9 @@ func (c *cpChild) NextState(s cpState, action cpAction) (cpState, bool) {
 		}
 	default:
 		panic("unclassified child action")
+	}
+	if s.mail != cpNoMail && n.mail == cpNoMail && n.closeReq && (n.rec == cpRecRunning || n.rec == cpRecParked) {
+		n.ghost |= cpMailDroppedOnClose
 	}
 	if n == s {
 		return none, false
@@ -1728,7 +1806,7 @@ func (s cpState) Key() string {
 	b = strconv.AppendUint(b, uint64(s.intent), 10)
 	b = append(b, '\n')
 	b = append(b, "mail="...)
-	b = strconv.AppendBool(b, s.mail)
+	b = strconv.AppendUint(b, uint64(s.mail), 10)
 	b = append(b, '\n')
 	b = append(b, "group="...)
 	b = strconv.AppendUint(b, uint64(s.group), 10)
@@ -1763,8 +1841,8 @@ func (s cpState) Key() string {
 	b = append(b, "lc.kind="...)
 	b = strconv.AppendUint(b, uint64(s.lc.kind), 10)
 	b = append(b, '\n')
-	b = append(b, "lc.failure="...)
-	b = strconv.AppendBool(b, s.lc.failure)
+	b = append(b, "marker="...)
+	b = strconv.AppendBool(b, s.marker)
 	b = append(b, '\n')
 	b = append(b, "lc.pstep="...)
 	b = strconv.AppendUint(b, uint64(s.lc.pstep), 10)
@@ -1805,20 +1883,11 @@ func (s cpState) Key() string {
 	b = append(b, "inp="...)
 	b = strconv.AppendUint(b, uint64(s.inp), 10)
 	b = append(b, '\n')
-	b = append(b, "rejecting="...)
-	b = strconv.AppendBool(b, s.rejecting)
-	b = append(b, '\n')
-	b = append(b, "stopOutcome="...)
-	b = strconv.AppendUint(b, uint64(s.stopOutcome), 10)
-	b = append(b, '\n')
 	b = append(b, "lateWrite="...)
 	b = strconv.AppendBool(b, s.lateWrite)
 	b = append(b, '\n')
 	b = append(b, "wakePending="...)
 	b = strconv.AppendBool(b, s.wakePending)
-	b = append(b, '\n')
-	b = append(b, "startupPaused="...)
-	b = strconv.AppendBool(b, s.startupPaused)
 	b = append(b, '\n')
 	b = append(b, "probeArmed="...)
 	b = strconv.AppendBool(b, s.probeArmed)
@@ -1912,18 +1981,20 @@ var cpKnownDefects = []string{
 	"committed_replacement_never_cancelled",
 	"project_memory_synced_before_stop",
 	"woken_child_is_parked_again",
-	"started_child_never_fails_start",
-	"a_close_does_not_strand_a_startup_rejection",
 }
 
-// cpStartupResolved: every rejection ends published, or with an accepted
-// brief.
+// An inherited Error with a live, harnessless worker and no receipt
+// remains pending until death or a person's close. The drain only observes.
+func cpLegacyUnready(s cpState) bool {
+	return s.rec == cpRecError && s.worker == cpWorkerAlive && !s.ready && !s.closeReq && s.group == cpGroupPending && (s.brief == cpBriefNotYet || s.brief == cpBriefRefused)
+}
+
 func cpStartupResolved(s cpState) bool {
 	switch s.brief {
 	case cpBriefRefused:
-		return s.group == cpGroupFailed
+		return s.group == cpGroupFailed || (s.group == cpGroupEnded && s.rec == cpRecStopped)
 	case cpBriefAccepted, cpBriefDone:
-		return s.group != cpGroupPending
+		return s.group == cpGroupAccepted
 	case cpBriefNotYet:
 		return true
 	}
@@ -1931,6 +2002,22 @@ func cpStartupResolved(s cpState) bool {
 }
 
 func cpProperties(m *cpChild) []cpProperty {
+	// Check ordering witnesses on enabled edges without retaining history
+	// in every state. The close here is the non-destroying variant.
+	follow := func(s cpState, kinds ...cpActionKind) (cpState, bool) {
+		for _, kind := range kinds {
+			action := cpAction{kind: kind}
+			if !slices.Contains(m.Actions(s), action) {
+				return cpState{}, false
+			}
+			next, ok := m.NextState(s, action)
+			if !ok {
+				return cpState{}, false
+			}
+			s = next
+		}
+		return s, true
+	}
 	terminal := func(s cpState) bool {
 		for _, action := range m.Actions(s) {
 			if _, ok := m.NextState(s, action); ok {
@@ -1941,7 +2028,7 @@ func cpProperties(m *cpChild) []cpProperty {
 	}
 	finishedAndIdle := func(s cpState) bool {
 		return s.rec == cpRecRunning && s.brief == cpBriefDone && s.group == cpGroupAccepted &&
-			cpIdle(&s) && !s.mail && s.inp != cpInpWaiting
+			cpIdle(&s) && s.mail == cpNoMail && s.inp != cpInpWaiting
 	}
 	return []cpProperty{
 		// S1 and its quiescent half.
@@ -1954,7 +2041,9 @@ func cpProperties(m *cpChild) []cpProperty {
 			}
 			switch s.rec {
 			case cpRecRunning:
-				return s.worker == cpWorkerAlive || s.brief == cpBriefRefused
+				return s.worker == cpWorkerAlive
+			case cpRecError:
+				return s.worker == cpWorkerDead || cpLegacyUnready(s)
 			case cpRecParked, cpRecStopped:
 				return s.worker == cpWorkerDead || s.legacyIntent
 			default:
@@ -1966,8 +2055,6 @@ func cpProperties(m *cpChild) []cpProperty {
 		cpAlways("tasks_not_stopped_while_mail_pending", func(s cpState) bool {
 			return s.ghost&cpTasksWithMail == 0
 		}),
-		// S3, #1744 item 3: what is published, through any settlement path (a
-		// stop, a busy outcome, or the already-stopped record).
 		cpAlways("started_child_never_fails_start", func(s cpState) bool {
 			return !(s.group == cpGroupFailed && (s.brief == cpBriefAccepted || s.brief == cpBriefDone))
 		}),
@@ -1990,13 +2077,26 @@ func cpProperties(m *cpChild) []cpProperty {
 		}),
 		// S6, and liveness of input.
 		cpAlways("input_resolved", func(s cpState) bool { return !terminal(s) || s.inp != cpInpWaiting }),
-		cpAlways("mail_resolved", func(s cpState) bool { return !terminal(s) || !s.mail }),
+		cpAlways("mail_resolved", func(s cpState) bool { return s.mail == cpNoMail || !terminal(s) }),
+		cpAlways("registered_close_does_not_settle_mail", func(s cpState) bool {
+			return s.ghost&cpMailDroppedOnClose == 0
+		}),
+		cpAlways("closed_attempt_is_uncertain", func(s cpState) bool {
+			return s.ghost&cpLostMailUncertainty == 0
+		}),
+		cpAlways("parked_close_proceeds_then_holds_mail", func(s cpState) bool {
+			return s.ghost&cpWrongCloseSweep == 0
+		}),
 		// S7.
 		cpAlways("admission_not_held_across_waits", func(s cpState) bool {
-			return !(s.lc.kind == cpLcUnpark && (s.lc.ustep == cpUStepPrepared || s.lc.ustep == cpUStepStarted) &&
-				m.holdsAdmission(s.lc))
+			waiting := s.lc.ustep == cpUStepAdmitted || s.lc.ustep == cpUStepDecided || s.lc.ustep == cpUStepStarted
+			return s.lc.kind != cpLcUnpark || !waiting || !m.holdsAdmission(s.lc)
 		}),
-		cpAlways("park_defers_while_draining", func(s cpState) bool { return s.ghost&cpAdmittedDraining == 0 }),
+		cpAlways("wake_launch_holds_admission", func(s cpState) bool {
+			launching := s.lc.ustep == cpUStepLaunching || s.lc.ustep == cpUStepCommitted
+			return s.lc.kind != cpLcUnpark || !launching || m.holdsAdmission(s.lc)
+		}),
+		cpAlways("park_and_wake_defer_while_draining", func(s cpState) bool { return s.ghost&cpAdmittedDraining == 0 }),
 		cpAlways("declined_park_leaves_the_registry", func(s cpState) bool {
 			return s.ghost&cpDeferTouchedRegistry == 0
 		}),
@@ -2014,20 +2114,13 @@ func cpProperties(m *cpChild) []cpProperty {
 			return s.ghost&cpStoppedAfterCancel == 0
 		}),
 		// Startup.
-		cpAlways("failure_recorded_after_stop", func(s cpState) bool {
-			return s.ghost&cpErrorBeforeStop == 0
-		}),
+		cpAlways("failed_start_requires_error", func(s cpState) bool { return s.ghost&cpFailedWithoutError == 0 }),
 		cpAlways("failed_start_has_a_stopped_worker", func(s cpState) bool {
 			return !(s.group == cpGroupFailed && s.worker == cpWorkerAlive)
 		}),
 		cpAlways("startup_settled", func(s cpState) bool {
-			// Every rejection ends published, or with an accepted brief. A
-			// registered close is the separate known defect below.
-			return !terminal(s) || s.closeReq || cpStartupResolved(s)
+			return !terminal(s) || s.closeReq || cpLegacyUnready(s) || cpStartupResolved(s)
 		}),
-		// A close that registers while a failed-start stop runs makes the stop
-		// find the child "not running"; its unconfirmed termination pauses the
-		// startup queue, and the rejection stays unpublished after the close.
 		cpAlways("a_close_does_not_strand_a_startup_rejection", func(s cpState) bool {
 			return !terminal(s) || !s.closeReq || cpStartupResolved(s)
 		}),
@@ -2047,18 +2140,60 @@ func cpProperties(m *cpChild) []cpProperty {
 		cpAlways("wake_never_stops_a_live_worker", func(s cpState) bool {
 			return s.ghost&cpWakeStoppedLive == 0
 		}),
-		cpAlways("rejection_never_dropped", func(s cpState) bool {
-			return s.ghost&cpRejectionDropped == 0
-		}),
 		// Witnesses: the model reaches the interesting endings.
+		cpReachable("handoff_during_foreground_wait", func(s cpState) bool {
+			return s.lc.kind == cpLcUnpark && s.lc.ustep == cpUStepAdmitted && s.draining &&
+				slices.Contains(m.Actions(s), cpAction{kind: cpHandoffComplete})
+		}),
+		cpReachable("handoff_during_wake_preparation", func(s cpState) bool {
+			return s.lc.kind == cpLcUnpark && s.lc.ustep == cpUStepDecided && s.draining &&
+				slices.Contains(m.Actions(s), cpAction{kind: cpHandoffComplete})
+		}),
+		cpReachable("running_close_reaches_mail_submission", func(s cpState) bool {
+			if !s.closeReq || s.rec != cpRecRunning || s.mail != cpPendingMail || s.queued {
+				return false
+			}
+			fenced, ok := follow(s, cpMailDeliver, cpMailSubmit)
+			return ok && fenced.mail == cpAttemptedMail && !fenced.queued
+		}),
+		cpReachable("close_fences_recorded_mail", func(s cpState) bool {
+			if s.closeReq || s.rec != cpRecRunning || s.mail != cpRecordedMail || s.queued || !cpCanSubmit(&s) {
+				return false
+			}
+			fenced, ok := follow(s, cpPersonClose, cpMailSubmit)
+			return ok && fenced.mail == cpAttemptedMail && !fenced.queued
+		}),
+		cpReachable("mail_submitted_before_close", func(s cpState) bool {
+			if s.rec != cpRecRunning || s.mail != cpRecordedMail || s.queued {
+				return false
+			}
+			closed, ok := follow(s, cpMailSubmit, cpPersonClose)
+			return ok && closed.queued && closed.mail == cpNoMail
+		}),
+		cpReachable("parked_close_holds_mail_until_cleanup", func(s cpState) bool {
+			if s.rec != cpRecParked || s.mail != cpPendingMail || s.closeRegistered == cpOptNone || s.wakePending {
+				return false
+			}
+			// A sweep that misses Proceed or Hold records a violation.
+			sweep := cpAction{kind: cpMailDeliver}
+			_, changed := m.NextState(s, sweep)
+			return !changed && s.ghost&cpWrongCloseSweep == 0 && slices.Contains(m.Actions(s), sweep)
+		}),
 		cpReachable("a_daemon_crash_fires", func(s cpState) bool { return s.used&cpCrash != 0 }),
 		cpReachable("a_worker_crash_fires", func(s cpState) bool { return s.used&cpWorkerCrash != 0 }),
 		cpReachable("a_lost_reply_fires", func(s cpState) bool { return s.used&cpReplyLost != 0 }),
 		cpReachable("a_failed_probe_is_retried_and_retires_the_intent", func(s cpState) bool {
 			return s.legacyIntent && !s.intent.some() && s.used&cpProbeFail != 0
 		}),
-		cpReachable("a_busy_rejection_is_published_once_the_worker_is_idle", func(s cpState) bool {
-			return s.group == cpGroupFailed && s.ghost&cpBusyLeftRunning != 0
+		cpReachable("refusal_failed", func(s cpState) bool { return s.group == cpGroupFailed && s.brief == cpBriefRefused }),
+		cpReachable("closed_start_ended", func(s cpState) bool {
+			return s.group == cpGroupEnded && s.rec == cpRecStopped && s.brief == cpBriefRefused
+		}),
+		cpReachable("receipt_after_readiness_failure", func(s cpState) bool { return s.used&cpReadinessFailure != 0 && s.group == cpGroupAccepted }),
+		cpReachable("legacy_worker_remains_pending", func(s cpState) bool { return cpLegacyUnready(s) && terminal(s) }),
+		cpReachable("live_error_probe_unknown", func(s cpState) bool { return cpLegacyUnready(s) && s.used&cpProbeFail != 0 }),
+		cpReachable("legacy_finished_accepted", func(s cpState) bool {
+			return s.group == cpGroupAccepted && s.rec == cpRecError && s.brief == cpBriefDone
 		}),
 		cpReachable("a_child_gets_parked", func(s cpState) bool { return s.rec == cpRecParked && s.native }),
 		cpReachable("a_parked_child_is_woken", func(s cpState) bool {
@@ -2125,7 +2260,8 @@ func TestFinishedChildSurvivesDaemonCrashAndHandoff(t *testing.T) {
 	t.Parallel()
 	cpCheckBase(t, "finished/crash+drain",
 		cpNewChild(cpScenarioFinished, cpEnvironment|cpDrain|cpSend|cpMail).
-			witnessing("a_child_gets_parked", "a_parked_child_is_woken"))
+			witnessing("a_child_gets_parked", "a_parked_child_is_woken",
+				"handoff_during_foreground_wait", "handoff_during_wake_preparation"))
 }
 
 func TestFinishedChildSurvivesWorkerCrashAndReplacement(t *testing.T) {
@@ -2139,7 +2275,8 @@ func TestFinishedChildSurvivesACloseAtAnyStep(t *testing.T) {
 	t.Parallel()
 	cpCheckBase(t, "finished/close",
 		cpNewChild(cpScenarioFinished, cpEnvironment|cpCloseFault|cpSend|cpMail).
-			witnessing("a_child_gets_parked"))
+			witnessing("a_child_gets_parked", "running_close_reaches_mail_submission",
+				"close_fences_recorded_mail", "mail_submitted_before_close"))
 }
 
 func TestParkedChildWakesOrRollsBackUnderFaults(t *testing.T) {
@@ -2153,7 +2290,7 @@ func TestParkedChildCloseRacesAWake(t *testing.T) {
 	t.Parallel()
 	cpCheckBase(t, "parked/close",
 		cpNewChild(cpScenarioParked, cpEnvironment|cpSend|cpMail|cpCloseFault).
-			witnessing("a_parked_child_is_woken"))
+			witnessing("a_parked_child_is_woken", "parked_close_holds_mail_until_cleanup"))
 }
 
 func TestLegacyBootIntentIsRetiredOnlyWhenTheWorkerIsDead(t *testing.T) {
@@ -2163,11 +2300,23 @@ func TestLegacyBootIntentIsRetiredOnlyWhenTheWorkerIsDead(t *testing.T) {
 			witnessing("a_failed_probe_is_retried_and_retires_the_intent"))
 }
 
-func TestRejectedStartupStopsTheWorkerAndFailsTheGroup(t *testing.T) {
+func TestRejectedStartupSettlesFromTheWorkersOwnOutcome(t *testing.T) {
 	t.Parallel()
 	cpCheckBase(t, "starting/rejection",
-		cpNewChild(cpScenarioStarting, cpEnvironment|cpRejectStale|cpCloseFault|cpMail).
-			witnessing("a_busy_rejection_is_published_once_the_worker_is_idle"))
+		cpNewChild(cpScenarioStarting, cpEnvironment|cpCloseFault|cpMail|cpReadinessFailure).
+			witnessing("receipt_after_readiness_failure", "refusal_failed", "closed_start_ended"))
+}
+func TestLegacyRejectingRowsSettleFromTheWorkersOutcome(t *testing.T) {
+	t.Parallel()
+	// With no crash or close to retire it, the live legacy worker remains.
+	residual := cpNewChild(cpScenarioLegacyRejecting, 0).withOnly("quiescent_record_matches_worker", "startup_settled", "legacy_worker_remains_pending")
+	res := residual.system(true).Check(t, modelcheck.Options{MaxStates: 10000000})
+	if _, ok := res.Witness("legacy_worker_remains_pending"); !ok || res.Truncated {
+		t.Fatal("missing quiescent live legacy worker")
+	}
+	cpCheckBase(t, "starting/legacy",
+		cpNewChild(cpScenarioLegacyRejecting, cpEnvironment|cpCloseFault|cpProbeFail).
+			witnessing("live_error_probe_unknown", "legacy_finished_accepted"))
 }
 
 // cpSkipUnlessIgnored: Rust's #[ignore = "deeper budgets: run with
@@ -2201,7 +2350,8 @@ func TestDeeperStartingChild(t *testing.T) {
 	t.Parallel()
 	cpSkipUnlessIgnored(t)
 	cpCheckBase(t, "deeper/starting",
-		cpNewChild(cpScenarioStarting, cpEnvironment|cpDrain|cpCloseFault|cpRejectStale|cpMail))
+		cpNewChild(cpScenarioStarting, cpEnvironment|cpDrain|cpCloseFault|cpMail|cpReadinessFailure))
+	cpCheckBase(t, "deep/legacy", cpNewChild(cpScenarioLegacyRejecting, cpEnvironment|cpDrain|cpCloseFault|cpMail|cpProbeFail))
 }
 
 // -- mutants: one removed rule each, a past defect reintroduced -------------
@@ -2209,8 +2359,7 @@ func TestDeeperStartingChild(t *testing.T) {
 // cpMutantProperties is the property each mutant test below breaks.
 var cpMutantProperties = []string{
 	"one_owner_of_the_worker",
-	"rejection_never_dropped",
-	"park_defers_while_draining",
+	"park_and_wake_defer_while_draining",
 	"declined_park_leaves_the_registry",
 	"parked_has_no_live_worker",
 	"one_owner_of_the_worker",
@@ -2221,8 +2370,9 @@ var cpMutantProperties = []string{
 	"parked_write_never_overwrites_newer",
 	"tasks_not_stopped_while_mail_pending",
 	"failed_start_has_a_stopped_worker",
-	"failure_recorded_after_stop",
-	"failed_start_has_a_stopped_worker",
+	"started_child_never_fails_start",
+	"failed_start_requires_error",
+	"a_close_does_not_strand_a_startup_rejection",
 	"closing_is_never_woken",
 	"quiescent_record_matches_worker",
 	"accepted_cancel_is_honoured",
@@ -2235,6 +2385,10 @@ var cpMutantProperties = []string{
 	"closing_is_never_woken",
 	"parked_or_stopped_has_no_intent",
 	"admission_not_held_across_waits",
+	"wake_launch_holds_admission",
+	"registered_close_does_not_settle_mail",
+	"closed_attempt_is_uncertain",
+	"parked_close_proceeds_then_holds_mail",
 }
 
 func cpMutantTest(t *testing.T, mutant cpMutant, scenario cpScenario, faults uint16, property string) {
@@ -2248,16 +2402,10 @@ func TestHousekeepingParkPreemptsWorkerOwnerMutant(t *testing.T) {
 	cpMutantTest(t, cpMutantParkPreemptsOwner, cpScenarioFinished, cpReplace, "one_owner_of_the_worker")
 }
 
-// 594ffba6f
-func TestDeferredAdmissionGuardsTheFailedStartStopMutant(t *testing.T) {
-	t.Parallel()
-	cpMutantTest(t, cpMutantDeferFailureStop, cpScenarioStarting, 0, "rejection_never_dropped")
-}
-
 // a69665ce7
 func TestParkAdmittedWhileHandoffDrainsMutant(t *testing.T) {
 	t.Parallel()
-	cpMutantTest(t, cpMutantParkIgnoresDrain, cpScenarioFinished, cpDrain, "park_defers_while_draining")
+	cpMutantTest(t, cpMutantParkIgnoresDrain, cpScenarioFinished, cpDrain, "park_and_wake_defer_while_draining")
 }
 
 // 4ab96beb2
@@ -2310,21 +2458,16 @@ func TestParkIgnoresTheParentsUndeliveredMailMutant(t *testing.T) {
 	cpMutantTest(t, cpMutantParkIgnoresMail, cpScenarioFinished, cpMail, "tasks_not_stopped_while_mail_pending")
 }
 
-// 88c36a368 and follow-ups through f952ffd12
-func TestFailurePublishedWhenTheStopFoundTheWorkerBusyMutant(t *testing.T) {
+func TestStartupDrainMutants(t *testing.T) {
 	t.Parallel()
-	cpMutantTest(t, cpMutantFailureOnBusy, cpScenarioStarting, cpRejectStale, "failed_start_has_a_stopped_worker")
-}
-
-func TestErrorRecordedBeforeTheStopIsConfirmedMutant(t *testing.T) {
-	t.Parallel()
-	cpMutantTest(t, cpMutantErrorBeforeStop, cpScenarioStarting, 0, "failure_recorded_after_stop")
-}
-
-// ba6c34276
-func TestRefusedFirstPromptLeavesALiveIdleChildMutant(t *testing.T) {
-	t.Parallel()
-	cpMutantTest(t, cpMutantRejectionSkipsStop, cpScenarioStarting, 0, "failed_start_has_a_stopped_worker")
+	cpMutantTest(t, cpMutantFailOnProjection, cpScenarioStarting, 0, "failed_start_has_a_stopped_worker")
+	cpMutantTest(t, cpMutantSkipDeathCheck, cpScenarioLegacyRejecting, 0, "failed_start_has_a_stopped_worker")
+	cpMutantTest(t, cpMutantUnknownAsDead, cpScenarioLegacyRejecting, cpProbeFail, "failed_start_has_a_stopped_worker")
+	cpMutantTest(t, cpMutantTerminalFirst, cpScenarioLegacyRejecting, 0, "started_child_never_fails_start")
+	cpMutantTest(t, cpMutantFailOnEnd, cpScenarioLegacyRejecting, 0, "failed_start_requires_error")
+	cpMutantTest(t, cpMutantIgnoreEnd, cpScenarioStarting, cpCloseFault, "a_close_does_not_strand_a_startup_rejection")
+	cpMutantTest(t, cpMutantIgnoreEnd, cpScenarioLegacyRejecting, 0, "startup_settled")
+	cpLoops(t, "restart-marked", cpNewChild(cpScenarioLegacyRejecting, 0).withMutant(cpMutantRestartMarked))
 }
 
 // The wake commit's `WHERE state='parked'` guard.
@@ -2344,13 +2487,6 @@ func TestStoppedWorkerUnderARunningRecordIsNeverRecoveredMutant(t *testing.T) {
 func TestParkControlAcceptsACancelItIgnoresMutant(t *testing.T) {
 	t.Parallel()
 	cpMutantTest(t, cpMutantParkCancellable, cpScenarioFinished, cpCloseFault, "accepted_cancel_is_honoured")
-}
-
-// A busy rejection of a refused brief must resolve: published once the worker
-// is idle, never marked accepted.
-func TestBusyRejectionMarksARefusedBriefAcceptedMutant(t *testing.T) {
-	t.Parallel()
-	cpMutantTest(t, cpMutantBusyAcceptsTheBrief, cpScenarioStarting, cpMail, "startup_settled")
 }
 
 // A park that stops a worker without the idle barrier's verdict loses work.
@@ -2398,6 +2534,38 @@ func TestTeardownLeavesTheBootIntentMutant(t *testing.T) {
 func TestHoldingAdmissionAcrossWakeWaitsMutant(t *testing.T) {
 	t.Parallel()
 	cpMutantTest(t, cpMutantHoldsAdmissionAcrossWaits, cpScenarioParked, cpSend, "admission_not_held_across_waits")
+}
+
+func TestHandoffBeforeWakeCommitReplyMutant(t *testing.T) {
+	t.Parallel()
+	cpMutantTest(t, cpMutantYieldsDuringLaunch, cpScenarioParked, cpSend, "wake_launch_holds_admission")
+}
+
+func TestWakeLaunchWhileHandoffDrainsMutant(t *testing.T) {
+	t.Parallel()
+	cpMutantTest(t, cpMutantLaunchIgnoresDrain, cpScenarioParked, cpSend|cpDrain, "park_and_wake_defer_while_draining")
+}
+
+func TestRegisteredCloseDropsPendingMailMutant(t *testing.T) {
+	t.Parallel()
+	for _, scenario := range []cpScenario{cpScenarioFinished, cpScenarioParked} {
+		cpMutantTest(t, cpMutantCloseDropsMail, scenario, cpMail|cpCloseFault, "registered_close_does_not_settle_mail")
+	}
+}
+
+func TestCloseFailsFencedMailAttemptMutant(t *testing.T) {
+	t.Parallel()
+	cpMutantTest(t, cpMutantCloseFailsAttempt, cpScenarioFinished, cpMail|cpCloseFault, "closed_attempt_is_uncertain")
+}
+
+func TestCloseForgetsRecordedMailBeforeSubmissionMutant(t *testing.T) {
+	t.Parallel()
+	cpMutantTest(t, cpMutantCloseForgetsRecordedAttempt, cpScenarioFinished, cpMail|cpCloseFault, "closed_attempt_is_uncertain")
+}
+
+func TestMailboxWakesParkedChildAfterCloseMutant(t *testing.T) {
+	t.Parallel()
+	cpMutantTest(t, cpMutantMailIgnoresClose, cpScenarioParked, cpMail|cpCloseFault, "parked_close_proceeds_then_holds_mail")
 }
 
 // 6a662bf71 and 1319afce6 show up as loops: a recurring action without a
@@ -2462,29 +2630,4 @@ func TestEveryPropertyHasAMutantAKnownDefectOrAReason(t *testing.T) {
 			t.Errorf("property %s has no mutant, known defect or listed reason", name)
 		}
 	}
-}
-
-// #1744 item 3: a startup rejection decided on a lagging projection
-// publishes a child whose brief the worker accepted and finished as a failed
-// start. The stop is not what fails the child: the stale rejection reaches a
-// settlement path, and the published group says Failed. Fix in a separate
-// change.
-func TestKnownDefectAStartedChildIsPublishedAsAFailedStart(t *testing.T) {
-	t.Parallel()
-	cpFinds(t, "1744-3",
-		cpNewChild(cpScenarioStarting, cpRejectStale).withOnly("started_child_never_fails_start"),
-		"started_child_never_fails_start")
-}
-
-// Found by the model, in master's behaviour: a close registers while a
-// failed-start stop runs. The stop's precheck finds the close and answers
-// "not running", the record does not yet prove the worker stopped, and the
-// drain's error pauses its startup queue. The close then ends the child and
-// the rejection is never published. Tracked as #1816; no production change
-// here.
-func TestKnownDefectACloseStrandsAStartupRejection(t *testing.T) {
-	t.Parallel()
-	cpFinds(t, "close-strands-rejection",
-		cpNewChild(cpScenarioStarting, cpCloseFault).withOnly("a_close_does_not_strand_a_startup_rejection"),
-		"a_close_does_not_strand_a_startup_rejection")
 }

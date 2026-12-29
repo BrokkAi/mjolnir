@@ -8,19 +8,24 @@ package profilecatalog
 
 import (
 	"context"
+	"errors"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/targets"
 )
 
 func pollHome(t *testing.T, home string, kind core.HarnessKind, previous *homeFiles) homeFiles {
 	t.Helper()
-	files, ok := pollHomeFiles(home, kind, previous)
+	files, ok := pollHomeFiles(homeKey{path: home, kind: kind}, previous)
 	if !ok {
 		t.Fatal("the home could not be polled")
 	}
@@ -91,7 +96,7 @@ func TestHomeWatchTellsMissingUnreadableAndRegularInputsApart(t *testing.T) {
 	// content back once its permissions are fixed.
 	unreadable := homeFiles{inputs: slices.Clone(read.inputs), digest: read.digest}
 	unreadable.inputs[index] = watchedInput{kind: watchedUnreadable}
-	unreadable.digest = homeDigest(kind, unreadable.inputs)
+	unreadable.digest = homeDigest(kind.CatalogInputPaths(), unreadable.inputs)
 	repaired := pollHome(t, home, kind, &unreadable)
 	if repaired.inputs[index] != read.inputs[index] {
 		t.Fatalf("%+v != %+v", repaired.inputs[index], read.inputs[index])
@@ -784,8 +789,7 @@ func TestDshCatalogTracksInheritedInstructionsAndProfileOverrides(t *testing.T) 
 	check := func(previous *homeFiles) homeFiles {
 		t.Helper()
 		files := pollHome(t, profile, kind, previous)
-		inputs, ok := hashHomeInputs(profile, kind)
-		if !ok || homeDigest(kind, inputs) != files.digest {
+		if pollHome(t, profile, kind, nil).digest != files.digest {
 			t.Fatal("probe and watcher disagree")
 		}
 		return files
@@ -825,5 +829,241 @@ func TestDshCatalogTracksCompatibilityGrantsAndRevocations(t *testing.T) {
 		if granted.digest == absent.digest || revoked.digest != absent.digest {
 			t.Errorf("discovery did not track the grant and revocation in %s", sdk)
 		}
+	}
+}
+
+// An outage can give way to an expired login reported only on stderr.
+func TestDiscoveryRetryWaitsForNewCredentialsAfterLoginExpires(t *testing.T) {
+	log := core.NewCapturedLog()
+	if !targets.GlobalLogInIsolatedChild(t, "profile_catalog::tests", t.Name(), t.TempDir(), log) {
+		return
+	}
+	catalogTest(t, func(t *testing.T, shutdown context.Context) {
+		config, homes := homesConfig(t.TempDir(), []ProfileCandidate{{ID: "solo", Kind: core.HarnessKindCodex}})
+		writeCodexAuthJSON(t, homes["solo"], "expired")
+		calls := newCalls()
+		catalog := withProbe(shutdown, func(profile string) ProbeRun {
+			return func(context.Context) (core.ProfileConfig, error) {
+				switch calls.Add(1) {
+				case 1:
+					return core.ProfileConfig{}, errors.New("network is unreachable")
+				case 2:
+					return core.ProfileConfig{}, &probeFailure{message: "worker exited", diagnostics: expiredLoginProbeError}
+				}
+				return TestChoices(profile), nil
+			}
+		})
+		catalog.SyncNow(shutdown, &config)
+		synctest.Wait()
+		expectCalls(t, calls, 1, "startup failed offline")
+		time.Sleep(retryDelays[0])
+		synctest.Wait()
+		expectCalls(t, calls, 2, "the retry hit an expired login")
+		time.Sleep(2 * core.SyncInterval)
+		synctest.Wait()
+		expectCalls(t, calls, 2, "rejected credentials stay parked")
+		warnings := strings.Join(log.At(slog.LevelWarn), "\n")
+		if strings.Count(warnings, " message=profile discovery waiting for new credentials ") != 1 {
+			t.Fatalf("want one credential warning, got %s", warnings)
+		}
+
+		writeCodexAuthJSON(t, homes["solo"], "renewed")
+		time.Sleep(core.SyncInterval)
+		synctest.Wait()
+		expectCalls(t, calls, 3, "credential polling retried discovery")
+		key := config.Profiles["solo"].CapabilitiesKey("solo")
+		if catalog.Snapshot().Get().Profiles[key].Choices.Kind != core.CapabilityStateReady {
+			t.Fatal("discovery did not publish the recovered profile")
+		}
+	})
+}
+
+func TestHomeEditRetriesRejectedLogin(t *testing.T) {
+	catalogTest(t, func(t *testing.T, shutdown context.Context) {
+		root := t.TempDir()
+		config, homes := homesConfig(root, []ProfileCandidate{{ID: "solo", Kind: core.HarnessKindCodex}})
+		writeHomeModel(t, root, "solo", "wrong")
+		calls := newCalls()
+		catalog := withProbe(shutdown, func(id string) ProbeRun {
+			return func(context.Context) (core.ProfileConfig, error) {
+				if calls.Add(1) == 1 {
+					return core.ProfileConfig{}, errors.New(expiredLoginProbeError)
+				}
+				return readHomeChoices(homes, id)
+			}
+		})
+		catalog.SyncNow(shutdown, &config)
+		synctest.Wait()
+		catalog.watchHomes()
+		synctest.Wait()
+		expectCalls(t, calls, 1, "the rejected configuration has not changed")
+		writeHomeModel(t, root, "solo", "corrected")
+		catalog.watchHomes()
+		synctest.Wait()
+		expectCalls(t, calls, 2, "the configuration changed without a new login")
+		if !modelIs(currentModel(catalog, "solo"), "corrected") {
+			t.Fatal("the new configuration did not recover discovery")
+		}
+	})
+}
+
+// A login refusal must also pause refreshes while stale choices are served.
+func TestExpiredChoicesWaitForNewCredentialsAfterRefreshRefusal(t *testing.T) {
+	log := core.NewCapturedLog()
+	if !targets.GlobalLogInIsolatedChild(t, "profile_catalog::tests", t.Name(), t.TempDir(), log) {
+		return
+	}
+	catalogTest(t, func(t *testing.T, shutdown context.Context) {
+		root := t.TempDir()
+		config, homes := homesConfig(root, []ProfileCandidate{{ID: "solo", Kind: core.HarnessKindCodex}})
+		writeHomeModel(t, root, "solo", "old")
+		writeCodexAuthJSON(t, homes["solo"], "expired")
+		calls := newCalls()
+		catalog := withProbe(shutdown, func(profile string) ProbeRun {
+			return func(context.Context) (core.ProfileConfig, error) {
+				switch calls.Add(1) {
+				case 2, 3, 4, 5: // default and current model, before and after the edit
+					return core.ProfileConfig{}, errors.New(expiredLoginProbeError)
+				}
+				choices, err := readHomeChoices(homes, profile)
+				choices.ObservedAt = time.Now().Add(-ChoicesLifetime).Unix()
+				return choices, err
+			}
+		})
+		catalog.SyncNow(shutdown, &config)
+		synctest.Wait()
+		time.Sleep(refreshCheckInterval)
+		synctest.Wait()
+		expectCalls(t, calls, 3, "both expiry refreshes failed")
+		if got := strings.Count(strings.Join(log.At(slog.LevelWarn), "\n"), " message=profile discovery waiting for new credentials "); got != 1 {
+			t.Fatalf("two entries rejected the same login, got %d warnings", got)
+		}
+		time.Sleep(refreshCheckInterval)
+		synctest.Wait()
+		if !modelIs(currentModel(catalog, "solo"), "old") {
+			t.Fatal("the failed refresh must keep serving the old choices")
+		}
+		expectCalls(t, calls, 3, "expiry alone cannot retry rejected credentials")
+		writeHomeModel(t, root, "solo", "new")
+		catalog.watchHomes()
+		synctest.Wait()
+		expectCalls(t, calls, 5, "a new configuration refreshes both entries")
+		time.Sleep(homeEditRetryWait + homeWatchInterval)
+		synctest.Wait()
+		expectCalls(t, calls, 5, "the same rejected edit must not retry on a timer")
+
+		writeCodexAuthJSON(t, homes["solo"], "renewed")
+		time.Sleep(core.SyncInterval)
+		synctest.Wait()
+		expectCalls(t, calls, 7, "credential polling refreshed both entries")
+		if !modelIs(currentModel(catalog, "solo"), "new") {
+			t.Fatal("the refresh did not publish the edited model")
+		}
+	})
+}
+
+func TestCodexOverlayEditWakesOnlyItsRejectedProfile(t *testing.T) {
+	catalogTest(t, func(t *testing.T, ctx context.Context) {
+		home := t.TempDir()
+		config := TestConfig(nil)
+		calls := map[string]*atomic.Int64{"a": newCalls(), "b": newCalls()}
+		write := func(name, endpoint string) {
+			t.Helper()
+			path := filepath.Join(home, name+core.OverlaySuffix)
+			text := "[model_providers.proxy]\nbase_url = 'https://" + endpoint + ".example/v1'\n"
+			if err := os.WriteFile(path, []byte(text), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			setModified(t, path, time.Now())
+		}
+		const base = "model_provider = 'proxy'\n[model_providers.proxy]\nname = 'Proxy'\nbase_url = 'https://base.example/v1'\nwire_api = 'responses'\nenv_key = 'PROXY_KEY'\n"
+		if err := os.WriteFile(filepath.Join(home, "config.toml"), []byte(base), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		for id := range calls {
+			profile := core.NewHarnessProfile(core.HarnessKindCodex, home)
+			profile.CodexProfile = stringPointer(id)
+			profile.Environment = core.EnvironmentFromMap(map[string]string{"PROXY_KEY": "unchanged"})
+			config.Profiles[id] = profile
+			write(id, "wrong")
+		}
+		catalog := withProbe(ctx, func(id string) ProbeRun {
+			return func(context.Context) (core.ProfileConfig, error) {
+				calls[id].Add(1)
+				return core.ProfileConfig{}, errors.New(expiredLoginProbeError)
+			}
+		})
+		catalog.Sync(&config)
+		synctest.Wait()
+		check := func(want int64) {
+			t.Helper()
+			catalog.watchHomes()
+			synctest.Wait()
+			expectCalls(t, calls["a"], want, "selected overlay")
+			expectCalls(t, calls["b"], 1, "unrelated overlay in the same home")
+		}
+		check(1)
+		write("a", "fixed")
+		check(2)
+		write("a", "fixed")
+		check(2)
+		if err := os.Remove(filepath.Join(home, "a"+core.OverlaySuffix)); err != nil {
+			t.Fatal(err)
+		}
+		check(3)
+		write("a", "again")
+		check(4)
+	})
+}
+
+func TestCodexOverlayEditWaitsForExplicitRead(t *testing.T) {
+	for _, mode := range []string{"disabled", "draft"} {
+		t.Run(mode, func(t *testing.T) {
+			catalogTest(t, func(t *testing.T, ctx context.Context) {
+				config, homes := homesConfig(t.TempDir(), []ProfileCandidate{{ID: "p", Kind: core.HarnessKindCodex}})
+				if err := os.MkdirAll(homes["p"], 0o700); err != nil {
+					t.Fatal(err)
+				}
+				draft := mode == "draft"
+				calls := newCalls()
+				catalog := withProbe(ctx, func(id string) ProbeRun {
+					return func(context.Context) (core.ProfileConfig, error) {
+						calls.Add(1)
+						return core.ProfileConfig{}, errors.New(expiredLoginProbeError)
+					}
+				})
+				profile := config.Profiles["p"]
+				profile.Enabled = draft
+				profile.CodexProfile = stringPointer("selected")
+				config.Profiles["p"] = profile
+				if draft {
+					live := cloneConfig(&config)
+					profile.CodexProfile = stringPointer("live")
+					live.Profiles["p"] = profile
+					catalog.Sync(&live)
+				} else {
+					catalog.Sync(&config)
+				}
+				synctest.Wait()
+				before := calls.Load()
+				read := func() {
+					t.Helper()
+					if _, err := catalog.fetchSettledFor(ctx, &config, "p", nil, draft); err == nil {
+						t.Fatal("expected rejection")
+					}
+					synctest.Wait()
+				}
+				read()
+				if err := os.WriteFile(filepath.Join(homes["p"], "selected"+core.OverlaySuffix), []byte("model = 'edited'\n"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+				catalog.watchHomes()
+				synctest.Wait()
+				expectCalls(t, calls, before+1, "unsaved or disabled selection must stay idle")
+				read()
+				read()
+				expectCalls(t, calls, before+2, "one explicit retry after the overlay edit")
+			})
+		})
 	}
 }

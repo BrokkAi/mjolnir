@@ -312,6 +312,13 @@ export interface ViewerBackgroundTask {
   can_stop: boolean;
 }
 
+/** A wakeup or cron job the agent scheduled: a future event, not running work. */
+export interface ViewerScheduledWake {
+  id: string;
+  description: string;
+  next_fire_at_ms: number;
+}
+
 export interface ViewerOperationStage {
   label: string;
   started_at_epoch_seconds: number;
@@ -719,6 +726,7 @@ export interface ViewerSession {
   queued_prompts?: ViewerQueuedPrompt[];
   active_user_shells?: ViewerUserShell[];
   background_tasks?: ViewerBackgroundTask[];
+  scheduled_wakes?: ViewerScheduledWake[];
   pending_elicitations?: ElicitationRequest[];
   conversation_available: boolean;
   prompt_images_supported: boolean;
@@ -1049,13 +1057,17 @@ export interface DecisionOption { id: string; label: string; consequence?: strin
 export interface DecisionQA { id: string; question: string; answer: string; citation?: string }
 export interface DecisionEvidenceTable { type: 'table'; title?: string; headers: string[]; rows: string[][]; note?: string }
 export interface DecisionEvidenceMarkdown { type: 'markdown'; title?: string; text: string }
-export type DecisionEvidenceBlock = DecisionEvidenceTable | DecisionEvidenceMarkdown;
+export interface DecisionImageRef { path: string; label?: string; artifact_id?: string }
+export interface DecisionEvidenceImage { type: 'image'; title?: string; path: string; label?: string; artifact_id?: string }
+export interface DecisionEvidenceImagePair { type: 'image_pair'; title?: string; left: DecisionImageRef; right: DecisionImageRef }
+export interface DecisionArtifact { artifact_id: string; status: 'pending' | 'ready' | 'failed'; mime_type?: string; width?: number; height?: number; error?: string }
+export type DecisionEvidenceBlock = DecisionEvidenceTable | DecisionEvidenceMarkdown | DecisionEvidenceImage | DecisionEvidenceImagePair;
 export interface DecisionCard {
   decision_id: string; session_id: string; status: DecisionCardStatus;
   created_at_ms: number; updated_at_ms: number; resolved_at_ms?: number;
   response_kind?: DecisionResponseKind; chosen_option_id?: string; response_note?: string;
   headline: string; recommendation?: string; summary?: string; options: DecisionOption[];
-  evidence?: DecisionEvidenceBlock[]; context_qa?: DecisionQA[];
+  evidence?: DecisionEvidenceBlock[]; artifacts?: DecisionArtifact[]; context_qa?: DecisionQA[];
   /** A review check-in cannot be dismissed. */
   kind?: 'review_checkin'; review_root?: string; review_root_name?: string; review_round?: number; review_id?: string;
   user_questions?: { question: string; asked_at_ms: number }[];
@@ -1190,6 +1202,8 @@ export interface SnapshotMetadata {
   capacity?: ViewerTargetCapacity[];
   launch_failures?: ViewerLaunchFailure[];
   notices?: RuntimeNotice[];
+  /** Localized by the daemon. An empty string clears the warning in a delta. */
+  staging_warning?: string;
 }
 
 export interface ViewerSnapshotWire extends SnapshotMetadata {

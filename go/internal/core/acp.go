@@ -998,6 +998,8 @@ type RuntimeEventNotice struct {
 
 type RuntimeEventSessionFault struct {
 	Message string `json:"message"`
+	// Worker-local verdict from the original OS error, before rendering.
+	NativeNoSpace *bool `json:"-"`
 }
 
 type RuntimeEventWarning struct {

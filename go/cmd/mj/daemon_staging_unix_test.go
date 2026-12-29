@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"syscall"
 	"testing"
 
@@ -195,12 +196,36 @@ func TestDaemonKeepsSecretStagingOfAnotherLiveProcess(t *testing.T) {
 	if err := os.Remove(failed.Path); err != nil {
 		t.Fatal(err)
 	}
-	mustWrite(t, failed.Path, []byte("private"), 0o600)
-	if err := failed.Release(); err == nil {
-		t.Fatal("cleanup unexpectedly succeeded")
-	}
+	const payload = "S2-SENSITIVE-PAYLOAD-MARKER"
+	mustWrite(t, failed.Path, []byte(payload), 0o600)
 	failedRoot := filepath.Dir(failed.Path)
-	doctor := func(want bool) {
+	dashboard := func(want bool) {
+		t.Helper()
+		data := filepath.Join(storage.path(), "data")
+		endpoint, err := client.ReadAPIEndpointFrom(client.APIEndpointPathIn(data))
+		if err != nil || endpoint == nil {
+			t.Fatalf("the daemon published no API endpoint: %v", err)
+		}
+		api, err := client.NewHttpDaemonClient("http://"+endpoint.Address.String(), endpoint.Token)
+		if err != nil {
+			t.Fatal(err)
+		}
+		waitForManualDaemonReady(t, func() bool {
+			startup, err := api.DashboardStartup(t.Context(), "staging-warning", "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			warning := startup.Runtime.Projection.Metadata.StagingWarning
+			if strings.Contains(warning, payload) || strings.Contains(warning, filepath.Dir(live)) {
+				t.Fatalf("staging warning disclosed live or private content: %q", warning)
+			}
+			if !want {
+				return warning == ""
+			}
+			return strings.Contains(warning, failedRoot) && strings.Contains(warning, "doctor")
+		}, fmt.Sprintf("dashboard warning for %s did not reach expected state (present=%t)", failedRoot, want))
+	}
+	checkWarnings := func(want bool) {
 		t.Helper()
 		command := upgradeCommand(t, storage, "doctor", "--json")
 		agentIsolationUnder(t, storage.path()).apply(command)
@@ -224,22 +249,28 @@ func TestDaemonKeepsSecretStagingOfAnotherLiveProcess(t *testing.T) {
 		if found != want {
 			t.Fatalf("doctor warning for %s = %t, want %t", failedRoot, found, want)
 		}
+		dashboard(want)
 	}
 	// The PID has been reused. Only the recorded start time differs.
 	leftover := filepath.Join(filepath.Dir(failedRoot), fmt.Sprintf("p%d-%d-123", os.Getpid(), uint64(1)<<63))
 	mustMkdirAll(t, leftover)
 	first := startHostDaemon(t, storage)
 	waitForManualDaemonReady(t, func() bool { return !exists(leftover) }, "daemon did not sweep staging")
-	doctor(true)
+	// Releasing the lease changes neither the staging root nor the store.
+	checkWarnings(false)
+	if err := failed.Release(); err == nil {
+		t.Fatal("cleanup unexpectedly succeeded")
+	}
+	checkWarnings(true)
 	sendSignal(t, int(first.Pid), syscall.SIGKILL)
 	waitForDaemonExit(t, func() bool { return !client.ProcessIsAlive(first.Pid) }, "the killed daemon did not exit")
 	startHostDaemon(t, storage)
-	doctor(true)
+	checkWarnings(true)
 	if !exists(login) {
 		t.Fatalf("daemon swept %s while its owner was alive", login)
 	}
 	if err := os.RemoveAll(failedRoot); err != nil {
 		t.Fatal(err)
 	}
-	doctor(false)
+	checkWarnings(false)
 }

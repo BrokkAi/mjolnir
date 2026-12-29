@@ -326,6 +326,23 @@ func TestPhoneSnapshotProjectsActivityAndCapabilityGatedCommandsWithProvenance(t
 	if session.Activity != "[idle]" {
 		t.Fatalf("activity = %q, want [idle]", session.Activity)
 	}
+	// A scheduled wake is a future event: the viewer lists it, and the
+	// session stays idle with no background task.
+	edit(func(live *core.RelayOperationalState) {
+		live.ScheduledWakes = []core.ScheduledWakeSummary{{ID: "wake-1", Description: "check the \x1b[31mdeploy\x1b[0m", NextFireAtMs: 9_000}}
+	})
+	scheduled := firstViewerRow(t, project(operational))
+	wantWakes := []server.ViewerScheduledWake{{ID: "wake-1", Description: "check the deploy", NextFireAtMs: 9_000}}
+	if !reflect.DeepEqual(scheduled.ScheduledWakes, wantWakes) {
+		t.Fatalf("scheduled wakes = %+v, want %+v", scheduled.ScheduledWakes, wantWakes)
+	}
+	if len(scheduled.BackgroundTasks) != 0 || !scheduled.IsIdle || scheduled.Activity != "[idle]" {
+		t.Fatalf("a scheduled wake changed the running state: tasks=%+v idle=%v activity=%q", scheduled.BackgroundTasks, scheduled.IsIdle, scheduled.Activity)
+	}
+	edit(func(live *core.RelayOperationalState) { live.ScheduledWakes = nil })
+	if cleared := firstViewerRow(t, project(operational)); len(cleared.ScheduledWakes) != 0 {
+		t.Fatalf("scheduled wakes after the worker cleared them = %+v", cleared.ScheduledWakes)
+	}
 	edit(func(live *core.RelayOperationalState) {
 		live.BackgroundCommands = append(slices.Clone(live.BackgroundCommands), core.BackgroundCommand{
 			ID:          "background-1",

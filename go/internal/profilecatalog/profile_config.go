@@ -70,22 +70,6 @@ func SubagentOptions(ctx context.Context, parent string, model *string) (core.Su
 	})
 }
 
-// DiscoverFor is the catalog's probe. `refresh` probes bypass the
-// process-global cache: they exist because something outside the profile
-// definition (a home edit the catalog owner detected, an expired entry) may
-// have changed what the harness advertises, so a cache row discovered
-// earlier must not answer. Reports whether the harness actually ran: a
-// served cache row answers from an earlier read of the home, which the
-// catalog's settled-digest recording must not treat as current.
-//
-// cancellation is the definition's token (Rust: a CancellationToken): its
-// end retires the probe. ctx only abandons the caller's wait.
-func DiscoverFor(ctx context.Context, config core.Config, id string, model *string, cancellation context.Context, refresh bool) (Discovery, error) {
-	return serializedUntil(ctx, id, cancellation, func(cancelled *atomic.Bool) (Discovery, error) {
-		return discoverWithProvenance(&config, id, model, refresh, cancelled)
-	})
-}
-
 // ValidateSessionSubagentPolicy validates delegation compatibility and
 // requires a configured straightforward choice for workers. Only pinned session
 // overrides are validated against enabled profiles at launch or move
@@ -319,6 +303,34 @@ func Discover(ctx context.Context, profileID string, model *string, refresh bool
 	})
 }
 
+// AdmissionCapabilities returns unrestricted choices. The caller applies
+// the launch profile's offer after resolving the harness default.
+func (c *ProfileCatalog) AdmissionCapabilities(ctx context.Context, config *core.Config, id string, model *string, refresh bool) (core.ProfileConfig, error) {
+	if !refresh {
+		return c.fetchSettled(ctx, config, id, model)
+	}
+	profile, err := config.NamedProfile(id)
+	if err != nil {
+		return core.ProfileConfig{}, err
+	}
+	identity := profile.CapabilitiesKey(id)
+	authorized := func() bool {
+		in, unlock := c.lock()
+		defer unlock()
+		return in.readSource(config, id, identity, false) != nil
+	}
+	return serialized(ctx, id, func(cancelled *atomic.Bool) (core.ProfileConfig, error) {
+		if !authorized() {
+			return core.ProfileConfig{}, retiredProfile(id)
+		}
+		discovery, err := discoverWithProvenance(config, id, model, true, cancelled, nil)
+		if !authorized() {
+			return core.ProfileConfig{}, retiredProfile(id)
+		}
+		return finishDirectDiscovery(id, discovery, err)
+	})
+}
+
 func serialized(ctx context.Context, profileID string, job func(cancelled *atomic.Bool) (core.ProfileConfig, error)) (core.ProfileConfig, error) {
 	return serializedUntil(ctx, profileID, context.Background(), job)
 }
@@ -537,7 +549,7 @@ func discoverBlocking(profileID string, model *string, refresh bool, cancelled *
 		if err != nil {
 			return Discovery{}, err
 		}
-		return discoverWithProvenance(&config, profileID, model, refresh, cancelled)
+		return discoverWithProvenance(&config, profileID, model, refresh, cancelled, nil)
 	}()
 	return finishDirectDiscovery(profileID, discovery, err)
 }
@@ -550,18 +562,43 @@ func finishDirectDiscovery(profileID string, discovery Discovery, err error) (co
 	if err != nil {
 		failure = err
 	}
-	switch {
-	case failure == nil:
-	case DiscoveryIsUnsupported(failure):
+	if failure == nil {
+		return discovery.Choices, nil
+	}
+	diagnostics, _, reason := safeDiscoveryFailure(failure)
+	if DiscoveryIsUnsupported(reason) {
 		// A permanent platform limitation, not a failure.
-		slog.Debug("profile discovery unsupported", "profile_id", profileID, "error", failure.Error())
-	default:
-		slog.Warn("profile discovery failed", "profile_id", profileID, "error", failure.Error(), "diagnostics", probeDiagnostics(failure))
+		slog.Debug("profile discovery unsupported", "profile_id", profileID, "error", reason.Error())
+	} else {
+		slog.Warn("profile discovery failed", "profile_id", profileID, "error", reason.Error(), "diagnostics", diagnostics)
 	}
 	if err != nil {
-		return core.ProfileConfig{}, err
+		return core.ProfileConfig{}, reason
 	}
 	return discovery.Choices, nil
+}
+
+// Either worker stream may echo a rejected key. Keep the refusal category
+// and a translatable reason, never the original output or wrapped cause.
+func safeDiscoveryFailure(err error) (diagnostics string, rejected bool, reason error) {
+	// Readiness can name a variable such as invalid_grant. No worker
+	// has run, so keep its refusal and the original diagnostic chain.
+	readiness, local := errors.AsType[localReadinessError](err)
+	if local {
+		err = readiness.err
+	}
+	diagnostics = probeDiagnostics(err)
+	if local || !core.TextReportsAuthFailure(err.Error()) && !core.TextReportsAuthFailure(diagnostics) {
+		if refusal, ok := core.RefusalOf(err); ok {
+			return diagnostics, false, refusal
+		}
+		return diagnostics, false, err
+	}
+	words := l10n.Msg("profile authentication failed: sign in again or update the API key")
+	if _, ok := core.RefusalOf(err); ok {
+		return "", true, core.RefusalPreconditionMsg(words)
+	}
+	return "", true, l10n.NewError("%s", words)
 }
 
 // Discovery is what discovery returned, and whether the harness actually
@@ -576,9 +613,12 @@ type Discovery struct {
 	// hide: the catalog and the direct boundary report it, and the choices
 	// are still served.
 	Failure error
+	// The catalog needs the inputs of a failed probe even when stale
+	// choices hide its failure. A current cache hit has no probe inputs.
+	inputs probeInputs
 }
 
-func discoverWithProvenance(config *core.Config, profileID string, model *string, refresh bool, cancelled *atomic.Bool) (Discovery, error) {
+func discoverWithProvenance(config *core.Config, profileID string, model *string, refresh bool, cancelled *atomic.Bool, capture func() probeInputs) (Discovery, error) {
 	if cancelled.Load() {
 		return Discovery{}, errors.New("profile discovery cancelled")
 	}
@@ -586,13 +626,9 @@ func discoverWithProvenance(config *core.Config, profileID string, model *string
 	if err != nil {
 		return Discovery{}, err
 	}
-	environment := maps.Clone(profile.Environment.Resolved(core.ThisMachineOS()))
-	if environment == nil {
-		environment = map[string]string{}
-	}
-	_ = workerstaging.ApplyClaudeSetupToken(environment, &profile, core.ClaudeOauthTokenPath(profileID), core.ProfileOnlySite(core.ThisMachineOS()))
 	fingerprint := fingerprint(&profile)
-	return resolveCachedDiscovery(
+	var inputs probeInputs
+	discovery, err := resolveCachedDiscovery(
 		refresh,
 		IsCurrent,
 		func() (*core.ProfileConfig, error) {
@@ -603,7 +639,10 @@ func discoverWithProvenance(config *core.Config, profileID string, model *string
 			return &choices, nil
 		},
 		func() (core.ProfileConfig, error) {
-			return probeProfile(profileID, &profile, maps.Clone(environment), model, cancelled)
+			if capture != nil {
+				inputs = capture()
+			}
+			return probeProfile(profileID, &profile, model, cancelled)
 		},
 		func(choices *core.ProfileConfig) error {
 			if model == nil || (choices.Model != nil && *choices.Model == *model) {
@@ -613,6 +652,8 @@ func discoverWithProvenance(config *core.Config, profileID string, model *string
 			return nil
 		},
 	)
+	discovery.inputs = inputs
+	return discovery, err
 }
 
 // ChoicesLifetime is how long discovered choices are served before
@@ -678,6 +719,11 @@ func (DiscoveryUnsupported) Error() string {
 	return "this machine runs no local Mjolnir worker, so it cannot discover the profile's models and efforts before a session starts"
 }
 
+type localReadinessError struct{ err error }
+
+func (e localReadinessError) Error() string { return e.err.Error() }
+func (e localReadinessError) Unwrap() error { return e.err }
+
 // probeFailure is a worker failure. It carries the worker's diagnostics
 // separately from its client-visible cause.
 type probeFailure struct {
@@ -711,18 +757,25 @@ func DiscoveryIsUnsupported(err error) bool {
 	return errors.As(err, new(DiscoveryUnsupported))
 }
 
-func probeProfile(profileID string, profile *core.HarnessProfile, environment map[string]string, model *string, cancelled *atomic.Bool) (core.ProfileConfig, error) {
+func probeProfile(profileID string, profile *core.HarnessProfile, model *string, cancelled *atomic.Bool) (core.ProfileConfig, error) {
 	executor := core.NewCancellableProcessExecutor(cancelled)
-	return probeProfileOn(profileID, profile, environment, model, core.HarnessHostCurrent(), func(timeout time.Duration) core.CommandExecutor {
+	return probeProfileOn(profileID, profile, model, core.HarnessHostCurrent(), func(timeout time.Duration) core.CommandExecutor {
 		return executor.WithDeadline(timeout)
 	})
 }
 
-func probeProfileOn(profileID string, profile *core.HarnessProfile, environment map[string]string, model *string, host core.HarnessHost, withDeadline func(time.Duration) core.CommandExecutor) (core.ProfileConfig, error) {
+func probeProfileOn(profileID string, profile *core.HarnessProfile, model *string, host core.HarnessHost, withDeadline func(time.Duration) core.CommandExecutor) (core.ProfileConfig, error) {
 	// The probe starts the harness here, so this machine's rules decide what it
 	// reads, whatever system the profile's sessions run on.
-	if err := profile.EnsureReadyAt(profileID, core.ProfileOnlySite(core.ThisMachineOS())); err != nil {
+	profile, err := profile.WithLocalHome()
+	if err != nil {
 		return core.ProfileConfig{}, err
+	}
+	site := core.ProfileOnlySite(core.ThisMachineOS())
+	environment := profile.EnvironmentAt(site)
+	_ = workerstaging.ApplyClaudeSetupToken(environment, profile, core.ClaudeOauthTokenPath(profileID), site)
+	if err := profile.EnsureReadyAt(profileID, site); err != nil {
+		return core.ProfileConfig{}, localReadinessError{err}
 	}
 	privateStage, err := core.CreateSecretStaging()
 	if err != nil {
@@ -737,7 +790,7 @@ func probeProfileOn(profileID string, profile *core.HarnessProfile, environment 
 	// Muse and OpenCode read `$XDG_CONFIG_HOME/<id>`, so their staged home
 	// must carry that leaf name or the harness never sees the staged login.
 	home := profile.Kind.HomeFromEnvironment(filepath.Join(root, "profile"))
-	if _, err := workerstaging.StageProfileWithCatalog(profileID, profile, core.CanonicalSkillSources(profile.Kind), home, core.ProfileOnlySite(core.ThisMachineOS()), workerstaging.FetchCatalogOverHTTPS, workerstaging.SharedCatalogCache{}); err != nil {
+	if _, err := workerstaging.StageProfileWithCatalog(profileID, profile, core.CanonicalSkillSources(profile.Kind), home, site, workerstaging.FetchCatalogOverHTTPS, workerstaging.SharedCatalogCache{}); err != nil {
 		return core.ProfileConfig{}, err
 	}
 	// Claude looks up a different Keychain item under the temporary config

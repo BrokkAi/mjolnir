@@ -163,7 +163,10 @@ func TestMirrorCanonicalRestoreSettlementAndFields(t *testing.T) {
 			}})
 		}
 		requireNoError(t, store.SaveMaterializedSession(&projection))
-		mailbox := core.CanonicalMailbox{DeliveredEventKeys: map[string]uint64{"delivered": 1}}
+		mailbox := core.CanonicalMailbox{
+			ScheduledWakes:     []core.ScheduledWake{{ID: "daily", Cron: "0 9 * * *", Prompt: "check", NextFireAtMs: 1234, Recurring: true}},
+			DeliveredEventKeys: map[string]uint64{"delivered": 1},
+		}
 		mailbox.PendingEvents = append(mailbox.PendingEvents, core.MailboxEvent{
 			Key:         "pending",
 			Source:      "source",

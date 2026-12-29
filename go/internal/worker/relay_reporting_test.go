@@ -265,6 +265,30 @@ func TestATurnFollowedByPromotedWorkIsNotReportedLocally(t *testing.T) {
 	}
 }
 
+func TestFailedPromotionPreservesLocalTurn(t *testing.T) {
+	relay := reportingOpen(t)
+	reportingStartPrompt(t, relay, "prompt-turn", "do the work")
+	reportingRecordChunk(relay, "first answer")
+	submitRelay(relay, "queued-next", prompt("next task"))
+
+	// Commit completion and the activity transition, then fail promotion.
+	relay.injectCommitWriteFaultAfter(2)
+	_, err := relay.RecordCommandCompleted("prompt-turn", core.RelayCommandOutcomePrompt{StopReason: "end_turn"})
+	if err == nil || !strings.Contains(err.Error(), "injected write failure") {
+		t.Fatalf("expected promotion write failure, got %v", err)
+	}
+	if relay.snapshot.HandledCommands["prompt-turn"].TerminalOrdinal == nil {
+		t.Fatal("missing terminal receipt before promotion")
+	}
+	rtEqual(t, relay.snapshot.Dispatches["queued-next"].State, core.RelayDispatchStateQueued)
+	if turn := &relay.localTurn; !localTurnBelongsTo(turn, "prompt-turn") || turn.startPosition == nil {
+		t.Fatal("local report selection consumed the turn before promotion succeeded")
+	}
+	if relay.pendingLocalFinish != nil {
+		t.Fatal("failed promotion left a pending local report")
+	}
+}
+
 func TestAHandbackToolTurnWithoutAReportDefersToTheDaemon(t *testing.T) {
 	relay := reportingOpen(t)
 	relay.setHandbackTool(true)

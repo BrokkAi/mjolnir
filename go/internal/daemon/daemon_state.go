@@ -187,6 +187,7 @@ func runtimeStateNewWithControllerLoader(sessionManager sessionruntime.SessionMa
 	recentLaunch, recentLaunchReceiver := async.NewWatch[*core.RecentLaunch](nil)
 	recentLaunchReceiver.Close()
 	state := &RuntimeState{
+		decisionArtifactsWake: make(chan struct{}, 1),
 		launchID:              nil,
 		WebViewer:             NewViewerControl(),
 		revisions:             revisions,
@@ -384,11 +385,24 @@ func (r *RuntimeState) ReviewHost() *reviewhost.TurnReviewHost {
 // review counts as closed.
 func (r *RuntimeState) childReview(ctx context.Context, childID string) childReview {
 	open, err := r.ReviewHost().HasOpenReview(ctx, childID)
+	return childReviewResult(childID, open, err)
+}
+
+func (r *RuntimeState) HoldChildSettlement(ctx context.Context, childID string) (childReview, func()) {
+	open, release, err := r.ReviewHost().HoldSettlement(ctx, childID)
+	return childReviewResult(childID, open, err), release
+}
+
+func childReviewResult(childID string, open bool, err error) childReview {
 	if err == nil {
 		if open {
 			return childReviewOpen
 		}
 		return childReviewClosed
+	}
+	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		slog.Debug("child review query interrupted", "child_session_id", childID, "error", err)
+		return childReviewUnknown
 	}
 	var unknown reviewhost.OpenReviewUnknown
 	if !errors.As(err, &unknown) {
@@ -1364,6 +1378,12 @@ func (r *RuntimeState) retireStartupDrain(sessionID string, identity *arcIdentit
 	}
 }
 
+type startupEnded struct{ state string }
+
+func (e *startupEnded) Error() string {
+	return "the session ended before it took its startup work (" + e.state + ")"
+}
+
 // Observe the worker-owned initial queue without resubmitting its input.
 // Receipts remain available after a completed child parks or a daemon
 // restarts, so bookkeeping never requires restarting that child.
@@ -1378,11 +1398,19 @@ func (r *RuntimeState) observeWorkerStartupStep(ctx context.Context, sessionID s
 	default:
 		return 0, false, errors.New("worker initial input contains a non-input step")
 	}
-	failure := func(reason string) error {
-		return startupRejection(l10n.Msg("%s", reason)).within(r.startupConfigurationContext(sessionID, key, value))
-	}
+	var rejection string
+	var confirmed *core.SessionRecord
 	backoff := 100 * time.Millisecond
 	for {
+		// Read the record first so a receipt committed before exit wins.
+		snapshot := WithControllerOf(r, func(ctrl *controller.Controller) controller.Controller { return *ctrl })
+		record := snapshot.State.Sessions.GetShared(sessionID)
+		var state *core.SessionState
+		if record != nil {
+			state = &record.State
+		}
+		var ordinal uint64
+		var receipt, accepted bool
 		switch step.(type) {
 		case store.StartupStepConfigure:
 			type configResult struct {
@@ -1397,10 +1425,9 @@ func (r *RuntimeState) observeWorkerStartupStep(ctx context.Context, sessionID s
 				return 0, false, err
 			}
 			if result.done {
-				if reason, rejected := settleConfigurationResult(sessionID, result.rejection, optional, key, value); rejected {
-					return 0, false, failure(reason)
-				}
-				return 0, false, nil
+				var rejected bool
+				rejection, rejected = settleConfigurationResult(sessionID, result.rejection, optional, key, value)
+				receipt = !rejected
 			}
 		case store.StartupStepApiPrompt:
 			type acceptance struct {
@@ -1414,27 +1441,52 @@ func (r *RuntimeState) observeWorkerStartupStep(ctx context.Context, sessionID s
 			if err != nil {
 				return 0, false, err
 			}
-			if result.accepted {
-				return result.ordinal, true, nil
-			}
+			ordinal, accepted = result.ordinal, result.accepted
+			receipt = accepted
 		case store.StartupStepInstallHandoff, store.StartupStepPreparedHandoff, store.StartupStepPrompt, store.StartupStepSessionMessage:
 			panic("validated worker input")
 		}
-		state, known := r.SessionState(sessionID)
-		var statePtr *core.SessionState
-		if known {
-			statePtr = &state
-		}
-		if core.StartupWorkerIsTerminal(statePtr) {
-			var reason string
-			if record, ok := r.SessionRecord(sessionID); ok && record.LastError != nil {
-				reason = *record.LastError
-			} else if known {
-				reason = fmt.Sprintf("session is Some(%s) before its worker receipt", sessionStateVariantName(state))
-			} else {
-				reason = "session is None before its worker receipt"
+		switch core.SeededStartupOf(receipt, state) {
+		case core.SeededStartupTaken:
+			return ordinal, accepted, nil
+		case core.SeededStartupFailed:
+			if record.Target != nil && confirmed == nil {
+				dead, err := processProbe(ctx, nil, func(executor *core.CancellableProcessExecutor) (bool, error) {
+					if terminated, err := controller.SessionConfirmedTerminatedEc2(record); err != nil || terminated {
+						return terminated, err
+					}
+					return snapshot.WorkerConfirmedDead(sessionID, executor)
+				})
+				if err != nil {
+					return 0, false, err
+				}
+				if dead {
+					// A remote probe can outlast a receipt or a close. Read both
+					// again before publishing, using this proof only for this record.
+					confirmed = record
+					continue
+				}
 			}
-			return 0, false, failure(reason)
+			if record.Target != nil && record != confirmed {
+				return 0, false, l10n.NewError("the sub-agent’s worker has not been confirmed dead")
+			}
+
+			reason := rejection
+			if record.LastError != nil && *record.LastError != "" {
+				reason = *record.LastError
+			}
+			if reason == "" {
+				reason = "the worker failed before taking its startup work"
+			}
+			return 0, false, startupRejection(l10n.Msg("%s", reason)).within(r.startupConfigurationContext(sessionID, key, value))
+		case core.SeededStartupEnded:
+			name := "gone"
+			if record != nil {
+				name = sessionStateVariantName(record.State)
+			}
+			return 0, false, &startupEnded{state: name}
+		case core.SeededStartupPending:
+			confirmed = nil
 		}
 		if !sleepUnlessDone(ctx, backoff) {
 			return 0, false, ctx.Err()
@@ -1586,7 +1638,7 @@ func (r *RuntimeState) sessionMessageBlockReason(ctx context.Context, sessionID 
 			return blockReason{}, err
 		}
 		for _, held := range steps {
-			if held.Phase == "failed" || held.Phase == "rejecting" {
+			if held.Phase == "failed" {
 				if held.Error != nil {
 					return blockReason{reason: *held.Error, blocked: true}, nil
 				}
@@ -1759,14 +1811,14 @@ func (r *RuntimeState) submitStartupPrompt(ctx context.Context, sessionID string
 	return ordinal, nil
 }
 
+func seededStartupGroup(child *core.SubagentMetadata, groupID string) bool {
+	return child != nil && groupID == core.GeneratedPromptSubagentSpawnID(child.Kind.StartupRequestKey(child.RequestKey))
+}
+
 func (r *RuntimeState) isSeededChildStartup(sessionID string, step *store.StartupDelivery) bool {
 	return withOwner(r, func(owner *runtimeStateOwner) bool {
 		child := owner.controller().State.Subagents.GetShared(sessionID)
-		if child == nil {
-			return false
-		}
-		group := core.GeneratedPromptSubagentSpawnID(child.Kind.StartupRequestKey(child.RequestKey))
-		return step.GroupID != nil && *step.GroupID == group
+		return step.GroupID != nil && seededStartupGroup(child, *step.GroupID)
 	})
 }
 
@@ -1844,9 +1896,8 @@ func startupRefusalFrom(err error) startupRefusal {
 // settleRefusedStartupStep ends a step that will not be delivered: an API
 // group fails so its client's wait answers, a user's prompt goes back to
 // them, a peer message is reported to its sender, and anything else is marked
-// failed. decoded is nil when the payload cannot be read. It reports false,
-// with nothing settled, when a child's worker took work first.
-func (r *RuntimeState) settleRefusedStartupStep(ctx context.Context, sessionID string, step *store.StartupDelivery, decoded store.StartupStep, refusal startupRefusal) (bool, error) {
+// failed. decoded is nil when the payload cannot be read.
+func (r *RuntimeState) settleRefusedStartupStep(ctx context.Context, sessionID string, step *store.StartupDelivery, decoded store.StartupStep, refusal startupRefusal) error {
 	reason, words := refusal.reason, refusal.words
 	if step.GroupID != nil {
 		return r.rejectStartup(ctx, sessionID, *step.GroupID, refusal)
@@ -1857,7 +1908,7 @@ func (r *RuntimeState) settleRefusedStartupStep(ctx context.Context, sessionID s
 			return store.RefuseStartupPrompt(step.CommandID, reason, words)
 		})
 		if err != nil || refusal == nil {
-			return err == nil, err
+			return err
 		}
 		r.publishRevision()
 		if refusal.Notice == nil {
@@ -1874,21 +1925,23 @@ func (r *RuntimeState) settleRefusedStartupStep(ctx context.Context, sessionID s
 		spawnPendingNoticeDelivery(r, sessionID)
 	case store.StartupStepSessionMessage:
 		if err := r.reportUndeliveredSessionMessage(ctx, sessionID, decoded, step.CommandID, reason); err != nil {
-			return false, err
+			return err
 		}
 	default:
 		if _, err := blocking(ctx, func() (struct{}, error) {
 			return struct{}{}, store.SetStartupDeliveryPhase(step.CommandID, "failed", &reason)
 		}); err != nil {
-			return false, err
+			return err
 		}
 		r.pushNoticeMsg(sessionID, words)
 	}
-	return true, nil
+	return nil
 }
 
 // recheckRefusedProfile asks the catalog to discover the session's profile
-// again once a required startup setting was refused. The model and effort
+// again once a required startup setting was refused, or its session ended
+// before taking it: a failed child's cleanup can delete its record before the
+// worker's refusal is read. The model and effort
 // were chosen from the catalog's answer for that profile, so the refusal is
 // evidence the answer is out of date. The catalog stays the only owner of
 // what a profile offers: it re-probes, and the next placement reads the
@@ -1921,14 +1974,23 @@ func (r *RuntimeState) isReviewerChild(sessionID string) bool {
 	})
 }
 
-func (r *RuntimeState) rejectStartup(ctx context.Context, sessionID string, groupID string, refusal startupRefusal) (bool, error) {
-	reason := refusal.reason
-	isInitialChildStartup := withOwner(r, func(owner *runtimeStateOwner) bool {
-		child := owner.controller().State.Subagents.GetShared(sessionID)
-		return child != nil && (child.Kind == core.SubagentKindReviewer ||
-			groupID == core.GeneratedPromptSubagentSpawnID(child.Kind.StartupRequestKey(child.RequestKey)))
+func (r *RuntimeState) rejectStartup(ctx context.Context, sessionID string, groupID string, refusal startupRefusal) error {
+	if err := r.failStartupGroup(ctx, sessionID, groupID, refusal.reason, &refusal.words); err != nil {
+		return err
+	}
+	slog.Warn("session startup failed", "session_id", sessionID, "reason", refusal.reason)
+	r.pushNoticef(sessionID, "Session startup failed: %s", refusal.words)
+	return nil
+}
+
+// A closed reviewer is reported by ChildEnded, without a refusal.
+func (r *RuntimeState) failStartupGroup(ctx context.Context, sessionID, groupID, reason string, refusal *l10n.Message) error {
+	child := withOwner(r, func(owner *runtimeStateOwner) *core.SubagentMetadata {
+		return owner.controller().State.Subagents.GetShared(sessionID)
 	})
-	if isInitialChildStartup {
+	initial := child != nil && (child.Kind == core.SubagentKindReviewer || seededStartupGroup(child, groupID))
+	if initial && refusal != nil {
+		// Create owns its teardown and can report a reviewer failure itself.
 		create := withOwner(r, func(owner *runtimeStateOwner) lifecycleWatch {
 			if active, ok := owner.lifecycle[sessionID]; ok && active.kind == lifecycleKindCreate && active.isRunning() {
 				return active.result.Clone()
@@ -1940,23 +2002,22 @@ func (r *RuntimeState) rejectStartup(ctx context.Context, sessionID string, grou
 				slog.Debug("the create of the rejected child ended with an error", "session_id", sessionID, "error", err)
 			}
 		}
-		failed, err := r.failSubagentStart(ctx, sessionID, groupID, refusal)
-		if err != nil {
-			return false, err
-		}
-		if !failed {
-			return false, nil
-		}
-	} else {
-		if _, err := blocking(ctx, func() (struct{}, error) {
-			return struct{}{}, store.FailStartupGroup(sessionID, groupID, reason)
-		}); err != nil {
-			return false, err
+	}
+	if _, err := blocking(ctx, func() (struct{}, error) {
+		return struct{}{}, store.FailStartupGroup(sessionID, groupID, reason)
+	}); err != nil {
+		return err
+	}
+	if initial {
+		if child.Kind == core.SubagentKindReviewer {
+			if refusal != nil {
+				r.reportReviewerStartupRejection(sessionID, *refusal)
+			}
+		} else if err := r.reconcileParentReports(ctx, child.ParentSessionID); err != nil {
+			slog.Warn("could not enqueue the parent's finished child reports after startup failure", "child_session_id", sessionID, "parent_session_id", child.ParentSessionID, "error", errorChainText(err))
 		}
 	}
-	slog.Warn("session startup failed", "session_id", sessionID, "reason", reason)
-	r.pushNoticef(sessionID, "Session startup failed: %s", refusal.words)
-	return true, nil
+	return nil
 }
 
 func (r *RuntimeState) reportReviewerStartupRejection(sessionID string, reason l10n.Message) {
@@ -2085,20 +2146,11 @@ func (r *RuntimeState) drainStartupStep(ctx context.Context, sessionID string, p
 	}
 	refuse := func(decoded store.StartupStep, refusal startupRefusal) error {
 		retry.refusal = &refusal
-		settled, err := r.settleRefusedStartupStep(ctx, sessionID, step, decoded, refusal)
-		if settled {
-			r.recheckRefusedProfile(sessionID, profile, decoded)
-		}
-		switch {
-		case err != nil || settled:
+		if err := r.settleRefusedStartupStep(ctx, sessionID, step, decoded, refusal); err != nil {
 			return err
-		case workerInitial && step.Phase == "delivering":
-			// The child went on without this setting. Proceed to observing
-			// the seeded brief without resubmitting it.
-			return r.acceptStartupStep(ctx, step, retry)
 		}
-		retry.uncertain = retry.sent
-		return errors.New("child worker already accepted work; startup rejection held")
+		r.recheckRefusedProfile(sessionID, profile, decoded)
+		return nil
 	}
 	decoded, err := store.UnmarshalStartupStep([]byte(step.StepJSON))
 	if err != nil {
@@ -2112,7 +2164,7 @@ func (r *RuntimeState) drainStartupStep(ctx context.Context, sessionID string, p
 	if retry.accepted != nil {
 		return r.acceptStartupStep(ctx, step, retry)
 	}
-	if step.Phase == "rejecting" {
+	if !workerInitial && step.Phase == "rejecting" {
 		// Written by builds that refused a step and settled it separately.
 		reason := "startup work was refused"
 		if step.Error != nil {
@@ -2211,10 +2263,18 @@ func (r *RuntimeState) drainStartupStep(ctx context.Context, sessionID string, p
 	} else {
 		ordinal, accepted, err = r.runStartupStep(cancel, sessionID, &ready.handle, decoded, commandID, redelivery)
 	}
+	var ended *startupEnded
 	switch {
 	case err == nil:
 	case cancel.Err() != nil:
 		return cancel.Err()
+	case errors.As(err, &ended):
+		if err := r.failStartupGroup(ctx, sessionID, *step.GroupID, ended.Error(), nil); err != nil {
+			return err
+		}
+		r.recheckRefusedProfile(sessionID, profile, decoded)
+		slog.Info("session ended before startup delivery", "session_id", sessionID, "state", ended.state)
+		return nil
 	case startupRefused(step, decoded, err):
 		return refuse(decoded, startupRefusalFrom(err))
 	default:

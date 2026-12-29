@@ -103,7 +103,7 @@ func ParseNitroInfo(destination string, stdout []byte) (NitroPreflight, error) {
 	}
 	if strings.TrimSpace(info.FirecrackerVersion) == "" {
 		return NitroPreflight{}, fmt.Errorf("Nitro sandbox preflight failed on %s: Firecracker is not installed. "+
-			"Create the host with `mj ec2 create --runtime nitro`.", destination)
+			"Create the host with `%s`.", destination, core.MjCommand("ec2 create --runtime nitro"))
 	}
 	if info.MemoryPoolTotalMib == 0 {
 		return NitroPreflight{}, fmt.Errorf("Nitro sandbox preflight failed on %s: no memory is reserved for sandboxes. "+

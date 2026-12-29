@@ -499,14 +499,9 @@ type DurableRelay struct {
 	// parkQuestionGranted is the park question the writer has just found
 	// askable, set only while that decision submits it.
 	parkQuestionGranted string
-	// parkAnswerCalls are the tool calls that only answer the park question
-	// parkAnswerCallsOf names.
-	parkAnswerCalls   core.ParkToolCalls
-	parkAnswerCallsOf string
-	// scheduledWakes is the pending wakeups and cron jobs of the utility
-	// service. They live only in this process, so a replacement nobody asked
-	// for must not end it while one is pending.
-	scheduledWakes int
+	// The worker remembers observed answer calls even if the journal
+	// later has to replace an oversized update with a warning.
+	parkAnswerCalls core.ParkToolCalls
 	// unfinishedToolRequests counts the session's tool requests that the
 	// daemon has not finished and that have an effect. Their queue owns them
 	// (SubagentEndpoint). Nil while no queue is open. It takes the queue's
@@ -518,7 +513,7 @@ type DurableRelay struct {
 	// the last work the journal does not show (endUnjournaledWork).
 	idleFloorMs int64
 	// unjournaledAdmissions counts every admission of work the journal does
-	// not show: a terminal, a scheduled wakeup, a monitor, a reviewer. Such
+	// not show: a terminal, a monitor, a reviewer. Such
 	// work can start and end, and leave a process behind, without moving the
 	// latest ordinal, so a park compares this count as well.
 	unjournaledAdmissions uint64
@@ -1206,55 +1201,8 @@ func restoredRelaySnapshot(root, sessionID string) (core.RelaySnapshot, error) {
 		})
 	}
 	snapshot.Steering = restored.UncertainSteering.Operation()
-	// The archived worker's mail, as the restore policy selected it. A
-	// claimed context may name a prompt the controller admits later under
-	// the same command ID; dispatch finds it there before that prompt starts.
-	if mailbox := restored.Mailbox; mailbox != nil {
-		snapshot.PendingMailboxEvents = mailbox.PendingEvents
-		snapshot.DeliveredMailboxEventKeys = mailbox.DeliveredEventKeys
-		snapshot.ReleasedFinishedKeys = mailbox.ReleasedFinishedKeys
-		snapshot.FinishedKeyPins = mailbox.FinishedKeyPins
-		snapshot.MailboxPromptContexts = mailbox.PromptContexts
-		blocks := func(values []json.RawMessage) ([]acpschema.ContentBlock, error) {
-			if values == nil {
-				return nil, nil
-			}
-			decoded := make([]acpschema.ContentBlock, 0, len(values))
-			for _, value := range values {
-				var block acpschema.ContentBlock
-				if err := json.Unmarshal(value, &block); err != nil {
-					return nil, err
-				}
-				decoded = append(decoded, block)
-			}
-			return decoded, nil
-		}
-		pending, err := blocks(mailbox.QuotaInput.Pending)
-		if err != nil {
-			return core.RelaySnapshot{}, err
-		}
-		snapshot.QuotaInterruptedInput = pending
-		snapshot.FrozenPromptContexts = mailbox.QuotaInput.FrozenPromptContexts
-		if mailbox.QuotaInput.Steered != nil {
-			snapshot.SteeredPromptContexts = make(map[string][]acpschema.ContentBlock, len(mailbox.QuotaInput.Steered))
-			for _, id := range slices.Sorted(maps.Keys(mailbox.QuotaInput.Steered)) {
-				steered, err := blocks(mailbox.QuotaInput.Steered[id])
-				if err != nil {
-					return core.RelaySnapshot{}, err
-				}
-				snapshot.SteeredPromptContexts[id] = steered
-			}
-		}
-		if mailbox.QuotaInput.Claimed != nil {
-			snapshot.QuotaPromptContexts = make(map[string][]acpschema.ContentBlock, len(mailbox.QuotaInput.Claimed))
-			for _, id := range slices.Sorted(maps.Keys(mailbox.QuotaInput.Claimed)) {
-				claimed, err := blocks(mailbox.QuotaInput.Claimed[id])
-				if err != nil {
-					return core.RelaySnapshot{}, err
-				}
-				snapshot.QuotaPromptContexts[id] = claimed
-			}
-		}
+	if err := snapshot.RestoreMailbox(restored.Mailbox); err != nil {
+		return core.RelaySnapshot{}, err
 	}
 	return snapshot, nil
 }
@@ -1683,9 +1631,10 @@ func (r *DurableRelay) ensureInitialCommandsSucceeded() error {
 		}
 		receipt, ok := r.snapshot.HandledCommands[initial.CommandID]
 		if ok && receipt.Failure != nil {
-			// A typed startup failure: the worker exits with it in
-			// worker-exit.json before the brief is released.
+			// Even if the refusal mentions a full disk, restarting after
+			// space returns only reads this same terminal receipt.
 			return core.WorkerHarnessStartupFailure{
+				NoSpace: new(false),
 				Message: fmt.Sprintf("initial worker command %s (%s) failed: %s",
 					initial.CommandID, relayCommandKindDebug(core.RelayCommandKindOf(initial.Command)), *receipt.Failure),
 			}
@@ -1967,13 +1916,8 @@ func (r *DurableRelay) inPlaceMoveHoldActive() bool {
 	return r.snapshot.InPlaceMoveHold != nil
 }
 
-// turnInProgress is the relay-owned turn boundary shared by command
-// promotion, checkpoint admission, and background-work accounting. Activity
-// classification also presents an in-progress /clear as a turn, but that
-// command must be allowed to promote itself when the session is otherwise
-// idle.
 func (r *DurableRelay) turnInProgress() bool {
-	return r.snapshot.ActivePrompt != nil || r.snapshot.HarnessTurn != nil
+	return r.snapshot.TurnInProgress()
 }
 
 // ActivityFacts is every fact that bears on whether this session is working.

@@ -394,7 +394,7 @@ func StartControllerLog(command string, kind ProcessKind) (*ControllerLog, error
 	}
 	var finalHandler slog.Handler = handler
 	if kind == ProcessKindDaemon {
-		finalHandler = telemetry.NewHandler(handler, telemetry.QueueActive, core.BuildIdentity{BuildID: core.BuildID()})
+		finalHandler = telemetry.NewHandler(handler, telemetry.QueueActive, core.BuildIdentity{BuildID: core.BuildID()}, "daemon")
 	}
 	slog.SetDefault(slog.New(finalHandler))
 	// Preserve existing RUST_LOG filters after moving this module to

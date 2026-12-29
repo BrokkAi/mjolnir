@@ -5,6 +5,7 @@
 package server
 
 import (
+	"context"
 	"errors"
 	"net/http"
 	"net/http/httptest"
@@ -12,6 +13,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -19,6 +21,7 @@ import (
 
 	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/profilecatalog"
 	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 	"github.com/BrokkAi/mjolnir/go/internal/workerstaging"
 )
@@ -475,6 +478,41 @@ func TestProfileDiscoveryRefusalsKeepTheirStatusAndOtherFailuresAreUnavailable(t
 	}
 }
 
+func TestProfileDiscoveryAuthFailureIsLocalizedFreshAndCached(t *testing.T) {
+	const key = "sk-Q7x"
+	var probes atomic.Int64
+	catalog := profilecatalog.BuildProfileCatalog(t.Context(), func(string) profilecatalog.ProbeRun {
+		return func(context.Context) (core.ProfileConfig, error) {
+			probes.Add(1)
+			return core.ProfileConfig{}, errors.New("401 Unauthorized: Incorrect API key provided: " + key)
+		}
+	}, nil)
+	// A disabled profile waits for the first request to start discovery.
+	config := core.DefaultConfig()
+	profile := core.NewHarnessProfile(core.HarnessKindCodex, t.TempDir())
+	profile.Enabled = false
+	config.Profiles = map[string]core.HarnessProfile{"retired": profile}
+	catalog.Sync(&config)
+	app, _ := apiApp(t, &FakeBackend{profileDiscoveryFailure: func() error {
+		_, err := catalog.UnrestrictedCapabilities(t.Context(), "retired")
+		return err
+	}}, nil)
+	for _, tc := range []struct{ language, reason string }{
+		{"fr", "échec de l’authentification du profil"},
+		{"es", "falló la autenticación del perfil"},
+	} {
+		headers := map[string]string{"Authorization": apiBearer["Authorization"], "Accept-Language": tc.language}
+		response := getWith(app, "/api/v1/profiles/retired/config?with_disabled=true", headers)
+		body, _ := jsonBody(t, response)["error"].(string)
+		if response.Code != http.StatusServiceUnavailable || !strings.Contains(body, tc.reason) || strings.Contains(response.Body.String(), key) {
+			t.Errorf("%s: HTTP %d: %s", tc.language, response.Code, response.Body.String())
+		}
+	}
+	if got := probes.Load(); got != 1 {
+		t.Fatalf("got %d probes, want one shared by both requests", got)
+	}
+}
+
 func TestRefusedProfileLoginErrorsAreAuthenticatedAndProjectedIntoSessions(t *testing.T) {
 	failure := wiretypes.RefusedLoginMessage("claude")
 	app, _ := apiApp(t, &FakeBackend{loginErrors: map[string]string{"claude": failure}}, func(snapshot *ViewerSnapshot) {
@@ -529,7 +567,11 @@ func TestWorkerCheckWaitsForDirectoryBundle(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			action.ProfileID = "codex-1"
-			err := validateActionLive(t.Context(), state, action)
+			launch, err := state.sessionLaunch(t.Context())
+			if err != nil {
+				t.Fatal(err)
+			}
+			err = launch.validate(t.Context(), action)
 			if name == "unbound" {
 				if err != nil {
 					t.Fatal(err)

@@ -5,12 +5,38 @@ package tui
 import (
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
+
+func TestCapacityClockRedrawsForErroredStorageOnlyReadingPastStaleness(t *testing.T) {
+	dashboard := NewDashboardState(config(), core.NewStateState(), map[string]wiretypes.ProfileQuota{})
+	target := precisionCapacityTarget()
+	dashboard.setDeploymentCapacityTargets([]core.DeploymentCapacityTarget{target})
+	sampledAt := uint64(1_000_000)
+	dashboard.applyDeploymentCapacity(target.ID, nil, nil, sampledAt)
+	failure := "probe failed"
+	dashboard.applyDeploymentCapacity(target.ID, nil, &failure, sampledAt)
+	dashboard.setTestCapacityStorage([]core.TargetStorageView{precisionStorage(40<<30, 40<<30)})
+
+	reading := dashboard.fixtureCapacityDetails()[0].Reading
+	if reading.HasReading || reading.ProbeError == nil || len(reading.Filesystems) == 0 {
+		t.Fatalf("fixture reading: has_reading=%v probe_error=%v filesystems=%d, want a storage-only errored reading",
+			reading.HasReading, reading.ProbeError != nil, len(reading.Filesystems))
+	}
+	if clocks := dashboard.capacityClockSignature(sampledAt + 90); len(clocks) != 0 {
+		t.Fatalf("age 90: got %v, want no redraw", clocks)
+	}
+	clocks := dashboard.capacityClockSignature(sampledAt + 91)
+	want := []DisplayedClock{{key: "capacity:" + target.ID, value: "1m ago"}}
+	if !slices.Equal(clocks, want) {
+		t.Fatalf("age 91: got %v, want %v", clocks, want)
+	}
+}
 
 func TestIdleDashboardHasNoClockToAdvance(t *testing.T) {
 	dashboard := dashboardWithSession(stoppedSession())

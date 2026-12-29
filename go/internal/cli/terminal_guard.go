@@ -549,7 +549,7 @@ func (g *terminalGuard) enterRawMode() error {
 	if g.rawModeLeft {
 		return errTerminalEntryInterrupted
 	}
-	if err := setTerminalModes(func() error {
+	if err := retryTerminalOperation(func() error {
 		_, err := g.console.MakeRaw()
 		return err
 	}); err != nil {
@@ -572,7 +572,7 @@ func (g *terminalGuard) leaveRawModeLocked() error {
 		return nil
 	}
 	g.rawModeLeft = true
-	return setTerminalModes(g.console.Restore)
+	return retryTerminalOperation(g.console.Restore)
 }
 
 // readRaw reads terminal input that has already arrived, for the questions of
@@ -589,13 +589,12 @@ func (g *terminalGuard) readRaw(read func() (int, error)) (int, error) {
 	return read()
 }
 
-// setTerminalModes runs set, which changes the terminal's modes, until no
-// signal interrupts it. Linux restarts such a call by itself. macOS reports
-// EINTR, also when the signal is the one that stops a process in the
-// background for making the call, and the call then changed nothing.
-func setTerminalModes(set func() error) error {
+// Linux restarts an interrupted terminal operation itself. macOS returns
+// EINTR even for the SIGTTOU that stopped a background job. Retry so a
+// job continued in the background stops again.
+func retryTerminalOperation(op func() error) error {
 	for {
-		if err := set(); !errors.Is(err, syscall.EINTR) {
+		if err := op(); !errors.Is(err, syscall.EINTR) {
 			return err
 		}
 	}

@@ -219,3 +219,38 @@ func TestSaveResolvesPendingTargetPathsAndContinuesOnlyForTheMatchingReply(t *te
 		t.Fatalf("workspace_prefix = %s", setupValueDisplay(prefix))
 	}
 }
+
+// `~` in a machine's path follows that machine's separators: a Windows machine
+// resolves `~\work`, where a POSIX machine reads a user named `~\work`.
+func TestSetupPathHomeFollowsTheMachinesSeparators(t *testing.T) {
+	for _, test := range []struct {
+		machine  string
+		resolves bool
+	}{
+		{`{"kind":"ssh","host":"builder","os":"windows"}`, true},
+		{`{"kind":"ssh","host":"builder"}`, false},
+	} {
+		dashboard := dashboardWithSession(stoppedSession())
+		builder, err := core.UnmarshalMachineJSON([]byte(test.machine))
+		if err != nil {
+			t.Fatal(err)
+		}
+		dashboard.config.Mut().Machines["builder"] = builder
+		dashboard.BeginSetup()
+		setupChoose(t, dashboard, "machines")
+		setupChoose(t, dashboard, "builder")
+		setupChoose(t, dashboard, "workspace_prefix")
+		setupFocusedField(t, setupDialog(t, dashboard)).input.text().SetValue(`~\work`)
+		action := dashboard.HandleKey(key(tea.KeyEnter))
+		resolve, resolves := action.(DashboardActionResolveSetupPath)
+		if resolves != test.resolves {
+			t.Fatalf("%s: action = %#v, notice = %v", test.machine, action, setupDialog(t, dashboard).notice)
+		}
+		if resolves && resolve.Value != `~\work` {
+			t.Fatalf("%s: value = %q", test.machine, resolve.Value)
+		}
+		if !resolves && setupDialog(t, dashboard).notice == nil {
+			t.Fatalf("%s: refused without saying why", test.machine)
+		}
+	}
+}

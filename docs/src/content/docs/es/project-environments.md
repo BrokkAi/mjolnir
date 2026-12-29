@@ -60,10 +60,16 @@ worker de la sesión, para que el agente pueda reparar la receta y volver a ejec
 `mise install`. Un fallo también muestra un aviso en la sesión; la sesión en sí no se ve
 afectada. Cerrar la sesión detiene la instalación.
 
+Las sesiones locales de Windows y por SSH reciben las mismas raíces de copias de
+trabajo que las sesiones en contenedor. El worker confía en cada copia de trabajo
+del proyecto durante la sesión, comprueba qué falta y ejecuta `mise install`. Un
+comando `[hooks] postinstall` se ejecuta con la cuenta de Windows en cada inicio
+nuevo, también cuando las herramientas ya están instaladas. Las sesiones en
+contenedor aplican además los paquetes del sistema de la receta.
+
 Los paquetes del sistema necesitan root, que las sesiones de Podman tienen; en Docker y
 Apple container el usuario de la imagen necesita root o `sudo` sin contraseña. Las
-sesiones en destinos bare nunca ejecutan este paso: de lo contrario, los paquetes del
-sistema se instalarían en tu propia máquina.
+sesiones en destinos bare POSIX omiten este paso.
 
 La instalación se ejecuta en cada contenedor nuevo, así que la descarga en frío de la
 cadena de herramientas se repite en cada sesión. Rust y Node en la imagen predeterminada

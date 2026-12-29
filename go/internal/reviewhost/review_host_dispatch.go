@@ -108,7 +108,7 @@ func (s *HostState) deferDuringRootCheckin(event HostEvent) bool {
 	}
 	session := ""
 	switch e := event.(type) {
-	case HostEventRootCheckinSaved, HostEventRetain, HostEventChildClosed, HostEventCloseChild, HostEventHasOpenReview,
+	case HostEventRootCheckinSaved, HostEventRetain, HostEventChildClosed, HostEventCloseChild, HostEventHasOpenReview, releaseSettlement,
 		HostEventInterrupted, HostEventQuestionTarget, HostEventRestoreGroups, HostEventReviewOpenSessions, HostEventStartupRecoveryFailed:
 		return false
 	case hostEventRetainSession:
@@ -203,6 +203,15 @@ func (s *HostState) deferDuringRootCheckin(event HostEvent) bool {
 	return false
 }
 
+func (s *HostState) settling(id string) bool {
+	for _, session := range s.settlementHolds {
+		if session == id {
+			return true
+		}
+	}
+	return false
+}
+
 func (s *HostState) dispatch(ctx context.Context, event HostEvent) bool {
 	if s.StartupFailure == nil {
 		return s.handleWithoutStartupFailure(ctx, event)
@@ -281,6 +290,7 @@ func (s *HostState) handleWithoutStartupFailure(ctx context.Context, event HostE
 	// These need the session's stored review state, which the host reads
 	// once and then owns. They wait for it.
 	var waitsFor *string
+	push := false
 	switch event := event.(type) {
 	case HostEventSessionSuspended:
 		waitsFor = &event.SessionID
@@ -295,15 +305,25 @@ func (s *HostState) handleWithoutStartupFailure(ctx context.Context, event HostE
 	case HostEventRecordSupervisorCheckin:
 		waitsFor = &event.SessionID
 	case HostEventStartPush:
+		push = true
 		waitsFor = &event.SessionID
 	case HostEventOverridePush:
+		push = true
 		waitsFor = &event.SessionID
 	case HostEventSetPushBase:
+		push = true
 		waitsFor = &event.SessionID
 	default:
 	}
 	if waitsFor != nil {
 		if event = s.WhenLoaded(*waitsFor, event); event == nil {
+			return false
+		}
+		if push && s.settling(*waitsFor) {
+			if s.deferredPushes == nil {
+				s.deferredPushes = make(map[string][]HostEvent)
+			}
+			s.deferredPushes[*waitsFor] = append(s.deferredPushes[*waitsFor], event)
 			return false
 		}
 	}
@@ -581,8 +601,24 @@ func (s *HostState) handleWithoutStartupFailure(ctx context.Context, event HostE
 	// Never deferred: callers hold admissions or deliver other events while
 	// they ask, so before the startup sweep finishes a session it has not
 	// restored yet answers "not ready".
+	case releaseSettlement:
+		id, held := s.settlementHolds[event.token]
+		delete(s.settlementHolds, event.token)
+		if held && !s.settling(id) {
+			waiting := s.deferredPushes[id]
+			delete(s.deferredPushes, id)
+			for _, push := range waiting {
+				s.Handle(ctx, push)
+			}
+		}
 	case HostEventHasOpenReview:
 		open := s.HasOpenWork(event.SessionID)
+		if !open && s.StartupReady && event.hold != 0 {
+			if s.settlementHolds == nil {
+				s.settlementHolds = make(map[uint64]string)
+			}
+			s.settlementHolds[event.hold] = event.SessionID
+		}
 		if open || s.StartupReady {
 			event.Reply.Send(async.Result[bool]{Value: open})
 		} else {
@@ -788,7 +824,7 @@ func (s *HostState) startupRecoveryFailed(reason string) {
 			HostEventReviewerEndNotSaved, HostEventReviewerOutcomeSaved, HostEventChildRegistered, HostEventRoleFailed,
 			HostEventRetryPushDelivery, HostEventReviewerStandingUnread, HostEventRetryReviewerStanding,
 			HostEventInterrupted, HostEventRestoreGroups, HostEventStartupRecoveryFailed, HostEventReviewOpenSessions,
-			HostEventShutdown, HostEventChildClosed:
+			HostEventShutdown, HostEventChildClosed, releaseSettlement:
 			panic(fmt.Sprintf("review host event %T was never deferred", deferred))
 		default:
 			panic(fmt.Sprintf("unclassified review host event %T", deferred))

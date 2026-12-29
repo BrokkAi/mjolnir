@@ -225,7 +225,7 @@ func (d ec2ProvisionDeps) commitPreprovisionLocked(ctx context.Context, cloud *c
 				return row, false, err
 			}
 			cleanupFailed = true
-			detail := l10n.F("Replacement cleanup failed (%s). Check the replacement and run mj ec2 destroy %s --region %s", err.Error(), *op, row.Region)
+			detail := l10n.F("Replacement cleanup failed (%s). Check the replacement and run %s", err.Error(), ec2DestroyCommand(*op, row.Region))
 			if msg != "" {
 				msg += " " + detail
 			} else {

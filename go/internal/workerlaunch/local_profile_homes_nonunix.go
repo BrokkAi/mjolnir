@@ -22,8 +22,6 @@ func linkDirectory(target string, link string) error {
 	return unsupportedError("linking a staged home needs a Unix file system")
 }
 
-// RunningProcessArguments is the argument lists of every process running on
-// this machine; ok is false when they cannot be listed.
-func RunningProcessArguments(executor core.CommandExecutor) (arguments []string, ok bool) {
+func runningProcessArguments(core.CommandExecutor) ([]string, error) {
 	return runningProcessArgumentsWithoutPs()
 }

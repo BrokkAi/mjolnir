@@ -14,6 +14,7 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"runtime/pprof"
 	"slices"
 	"strconv"
 	"strings"
@@ -23,6 +24,7 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/BrokkAi/mjolnir/go/internal/accounts"
 	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/l10n"
@@ -460,6 +462,283 @@ func TestFailuresAreReportedAndOnlyTheOwnerRetriesAfterBackoff(t *testing.T) {
 	})
 }
 
+// expiredLoginProbeError is the discovery failure a Codex probe reports for
+// a login the harness refused as expired.
+const expiredLoginProbeError = "create ACP session (ACP auth_required): Authentication required: Your session has expired. Sign in again to continue."
+
+// writeCodexAuthJSON writes a Codex home's auth.json carrying token, in the
+// shape `codex login` stores.
+func writeCodexAuthJSON(t *testing.T, home, token string) {
+	t.Helper()
+	if err := os.MkdirAll(home, 0o777); err != nil {
+		t.Fatal(err)
+	}
+	login := fmt.Sprintf("{\"auth_mode\":\"chatgpt\",\"OPENAI_API_KEY\":null,\"tokens\":{\"access_token\":%q,\"refresh_token\":%q,\"id_token\":%q}}\n", token, "refresh-"+token, "id-"+token)
+	path := filepath.Join(home, "auth.json")
+	if err := os.WriteFile(path, []byte(login), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// Reusing the expired login cannot recover discovery, even after backoff.
+func TestExpiredLoginDoesNotRetryOnATimerWithUnchangedCredentials(t *testing.T) {
+	catalogTest(t, func(t *testing.T, shutdown context.Context) {
+		ctx := context.Background()
+		root := t.TempDir()
+		config, homes := homesConfig(root, []ProfileCandidate{{ID: "parent", Kind: core.HarnessKindCodex}})
+		writeCodexAuthJSON(t, homes["parent"], "expired-access-token")
+		calls := newCalls()
+		catalog := withProbe(shutdown, func(profile string) ProbeRun {
+			return func(context.Context) (core.ProfileConfig, error) {
+				calls.Add(1)
+				return core.ProfileConfig{}, errors.New(expiredLoginProbeError)
+			}
+		})
+		catalog.SyncNow(ctx, &config)
+		synctest.Wait()
+		expectCalls(t, calls, 1, "the startup probe")
+		key := newCacheKey(config.Profiles["parent"].CapabilitiesKey("parent"), nil)
+		in, unlock := catalog.lock()
+		failed := in.entries[key]
+		unlock()
+		if failed.kind != entryFailed {
+			t.Fatalf("entry kind %v, want a failed entry", failed.kind)
+		}
+		if failed.retryAt != nil {
+			t.Errorf("retryAt = %v, want nil: an expired login must wait for changed credentials, not the owner's timer", *failed.retryAt)
+		}
+		time.Sleep(retryDelays[0] + time.Second)
+		synctest.Wait()
+		expectCalls(t, calls, 1, "unchanged credentials are not retried on the timer")
+	})
+}
+
+func TestShellCredentialChangeRecoversRejectedDiscovery(t *testing.T) {
+	for _, trigger := range []string{"notification", "tick", "named"} {
+		t.Run(trigger, func(t *testing.T) {
+			catalogTest(t, func(t *testing.T, ctx context.Context) {
+				config, _ := homesConfig(t.TempDir(), []ProfileCandidate{{ID: "p", Kind: core.HarnessKindGrok}})
+				var shell loginShell
+				first := map[string]string{core.GrokAuthEnv: "first"}
+				shell.env.SendReplace(first)
+				calls := newCalls()
+				catalog := withProbe(ctx, func(id string) ProbeRun {
+					return func(context.Context) (core.ProfileConfig, error) {
+						if calls.Add(1) == 1 {
+							return core.ProfileConfig{}, errors.New(expiredLoginProbeError)
+						}
+						return TestChoices(id), nil
+					}
+				})
+				catalog.readCredentials = shell.observe
+				catalog.Sync(&config)
+				synctest.Wait()
+				check := func(wantModels int) {
+					t.Helper()
+					switch trigger {
+					case "notification":
+						catalog.CredentialsChanged()
+					case "tick":
+						time.Sleep(core.SyncInterval)
+					case "named":
+						options, err := catalog.OptionsFor(ctx, &config, "p", ModelSelectionKey{})
+						if err != nil || len(options.Models) != wantModels {
+							t.Fatalf("unexpected named result: %d models, %v", len(options.Models), err)
+						}
+					}
+					synctest.Wait()
+				}
+				check(0)
+				shell.env.SendReplace(nil)
+				check(0)
+				shell.env.SendReplace(first)
+				check(0)
+				expectCalls(t, calls, 1, "unchanged or unreadable login")
+				shell.env.SendReplace(map[string]string{core.GrokAuthEnv: "second"})
+				check(1)
+				expectCalls(t, calls, 2, "rotated shell login")
+				if catalog.Snapshot().Get().Profiles[config.Profiles["p"].CapabilitiesKey("p")].Choices.Kind != core.CapabilityStateReady {
+					t.Fatal("the recovered profile was not published")
+				}
+			})
+		})
+	}
+}
+
+func TestCloudAuthFailureRetriesOnBackoff(t *testing.T) {
+	catalogTest(t, func(t *testing.T, shutdown context.Context) {
+		config, _ := homesConfig(t.TempDir(), []ProfileCandidate{{ID: "cloud", Kind: core.HarnessKindClaude}})
+		profile := config.Profiles["cloud"]
+		profile.Environment = core.EnvironmentFromMap(map[string]string{"CLAUDE_CODE_USE_BEDROCK": "1"})
+		if _, ok := profile.AuthScheme().(core.AuthSchemeAws); !ok {
+			t.Fatal("expected Bedrock authentication")
+		}
+		config.Profiles["cloud"] = profile
+		calls := newCalls()
+		catalog := withProbe(shutdown, func(id string) ProbeRun {
+			return func(context.Context) (core.ProfileConfig, error) {
+				if calls.Add(1) == 1 {
+					return core.ProfileConfig{}, core.RefusalPrecondition(expiredLoginProbeError + " synthetic-key")
+				}
+				return TestChoices(id), nil
+			}
+		})
+		catalog.SyncNow(shutdown, &config)
+		synctest.Wait()
+		key := newCacheKey(profile.CapabilitiesKey("cloud"), nil)
+		in, unlock := catalog.lock()
+		failed := in.entries[key]
+		unlock()
+		if refusal, ok := core.RefusalOf(failed.failedEntryError(true)); !ok || strings.Contains(refusal.Error(), "synthetic-key") {
+			t.Fatal("expected a sanitized authentication refusal")
+		}
+		if failed.retryAt == nil {
+			t.Error("a cloud login cannot signal its renewal, expected backoff")
+		}
+		time.Sleep(retryDelays[0])
+		synctest.Wait()
+		expectCalls(t, calls, 2, "retry after cloud credentials could have renewed")
+	})
+}
+
+func TestSessionChoicesRecoverRejectedLogin(t *testing.T) {
+	catalogTest(t, func(t *testing.T, shutdown context.Context) {
+		config, _ := homesConfig(t.TempDir(), []ProfileCandidate{{ID: "session", Kind: core.HarnessKindCodex}})
+		profile := config.Profiles["session"]
+		source := fingerprint(&profile)
+		calls := newCalls()
+		catalog := withProbe(shutdown, func(id string) ProbeRun {
+			return func(context.Context) (core.ProfileConfig, error) {
+				calls.Add(1)
+				return core.ProfileConfig{}, errors.New(expiredLoginProbeError)
+			}
+		})
+		catalog.SyncNow(shutdown, &config)
+		synctest.Wait()
+		key := profile.CapabilitiesKey("session")
+		observed := TestChoices("session")
+		observed.ObservedAt = time.Now().Unix()
+		storeChoices("session", source, observed.Model, &observed)
+		catalog.RereadFailed("session")
+		synctest.Wait()
+		expectCalls(t, calls, 1, "a model-only observation cannot retry the rejected default")
+		if catalog.Snapshot().Get().Profiles[key].Choices.Kind != core.CapabilityStateFailed {
+			t.Fatal("model-specific choices answered a default request")
+		}
+
+		storeChoices("session", source, nil, &observed)
+		catalog.RereadFailed("session")
+		synctest.Wait()
+		got := catalog.Snapshot().Get().Profiles[key].Choices
+		if got.Kind != core.CapabilityStateReady || !sameChoices(got.Value, observed) {
+			t.Fatal("the session's cached choices did not recover the failed profile")
+		}
+		time.Sleep(ChoicesLifetime + refreshCheckInterval)
+		synctest.Wait()
+		expectCalls(t, calls, 1, "a session's choices do not clear the local login rejection")
+	})
+}
+
+func TestDirectDiscoverySanitizesRejectedCredentials(t *testing.T) {
+	log := core.NewCapturedLog()
+	if !targets.GlobalLogInIsolatedChild(t, "profile_catalog::tests", t.Name(), t.TempDir(), log) {
+		return
+	}
+	rejected := &probeFailure{message: "worker exited: k-17", diagnostics: "ACP auth_required: k-23"}
+	_, err := finishDirectDiscovery("direct", Discovery{}, rejected)
+	if err == nil || strings.Contains(err.Error(), "k-17") || strings.Contains(err.Error(), "k-23") {
+		t.Error("direct discovery did not sanitize the worker error")
+	}
+	if _, err := finishDirectDiscovery("direct", Discovery{Choices: TestChoices("direct"), Failure: rejected}, nil); err != nil {
+		t.Fatal("expected stale choices")
+	}
+	events := strings.Join(log.AtOrAbove(slog.LevelDebug), "\n")
+	if strings.Contains(events, "k-17") || strings.Contains(events, "k-23") {
+		t.Fatal("direct discovery exposed worker output in the log")
+	}
+}
+
+func TestCloudAuthFailureAfterOutageIsReportedOnce(t *testing.T) {
+	log := core.NewCapturedLog()
+	if !targets.GlobalLogInIsolatedChild(t, "profile_catalog::tests", t.Name(), t.TempDir(), log) {
+		return
+	}
+	catalogTest(t, func(t *testing.T, shutdown context.Context) {
+		config, _ := homesConfig(t.TempDir(), []ProfileCandidate{{ID: "cloud", Kind: core.HarnessKindClaude}})
+		profile := config.Profiles["cloud"]
+		profile.Environment = core.EnvironmentFromMap(map[string]string{"CLAUDE_CODE_USE_BEDROCK": "1"})
+		config.Profiles["cloud"] = profile
+		calls := newCalls()
+		catalog := withProbe(shutdown, func(id string) ProbeRun {
+			return func(context.Context) (core.ProfileConfig, error) {
+				if calls.Add(1) == 1 {
+					return core.ProfileConfig{}, errors.New("offline")
+				}
+				return core.ProfileConfig{}, errors.New(expiredLoginProbeError)
+			}
+		})
+		catalog.SyncNow(shutdown, &config)
+		time.Sleep(retryDelays[0] + retryDelays[1])
+		synctest.Wait()
+		expectCalls(t, calls, 3, "the external login retries on backoff")
+		if count := strings.Count(strings.Join(log.At(slog.LevelWarn), "\n"), "profile authentication failed"); count != 1 {
+			t.Fatalf("got %d authentication warnings after outage, want one", count)
+		}
+	})
+}
+
+// A named read after sign-in must recover before the next background check.
+func TestExpiredLoginReprobesOnNamedReadWhenCredentialsChange(t *testing.T) {
+	catalogTest(t, func(t *testing.T, shutdown context.Context) {
+		ctx := context.Background()
+		root := t.TempDir()
+		config, homes := homesConfig(root, []ProfileCandidate{{ID: "parent", Kind: core.HarnessKindCodex}})
+		writeCodexAuthJSON(t, homes["parent"], "expired-access-token")
+		calls := newCalls()
+		catalog := withProbe(shutdown, func(profile string) ProbeRun {
+			return func(context.Context) (core.ProfileConfig, error) {
+				calls.Add(1)
+				login, err := os.ReadFile(filepath.Join(homes[profile], "auth.json"))
+				if err != nil {
+					return core.ProfileConfig{}, err
+				}
+				if strings.Contains(string(login), "expired-") {
+					return core.ProfileConfig{}, core.RefusalPrecondition(expiredLoginProbeError + " expired-access-token")
+				}
+				return TestChoices(profile), nil
+			}
+		})
+		catalog.SyncNow(ctx, &config)
+		synctest.Wait()
+		expectCalls(t, calls, 1, "the startup probe")
+		_, err := catalog.Capabilities(ctx, []string{"parent"})
+		if refusal, ok := core.RefusalOf(err); !ok || refusal.Kind() != core.RefusalKindPrecondition || strings.Contains(err.Error(), "expired-access-token") {
+			t.Fatal("expected a precondition refusal without the expired token")
+		}
+		expectCalls(t, calls, 1, "a read with unchanged credentials serves the cached failure")
+
+		writeCodexAuthJSON(t, homes["parent"], "renewed-access-token")
+		cancelled, cancel := context.WithCancel(ctx)
+		cancel()
+		if _, err := catalog.Capabilities(cancelled, []string{"parent"}); !errors.Is(err, context.Canceled) {
+			t.Fatalf("cancelled credential check returned %v", err)
+		}
+		synctest.Wait()
+		expectCalls(t, calls, 1, "a cancelled lookup cannot start recovery")
+
+		// No clock advance: signing in again must re-probe on the named
+		// read itself, not at the owner's next timer tick.
+		choices, err := catalog.Capabilities(ctx, []string{"parent"})
+		if err != nil {
+			t.Fatalf("named read after signing in again failed instead of re-probing: %v (calls=%d)", err, calls.Load())
+		}
+		if len(choices) != 1 || !modelIs(choices[0].Model, "parent-model") {
+			t.Fatalf("choices %+v", choices)
+		}
+		expectCalls(t, calls, 2, "changed credentials re-probed once")
+	})
+}
+
 // requestWhileHeld is `catalog.fetch_settled(&config, "parent", None).await`
 // for a request that claims the entry's first probe: the request runs in its
 // own goroutine, and the probe is released once the request waits for it (see
@@ -696,8 +975,8 @@ func TestADisabledProfileRetriesAFailureOnlyWhenRequestedAgain(t *testing.T) {
 		reported := func() (retryable bool, ongoing bool) {
 			in, unlock := catalog.lock()
 			defer unlock()
-			retryable, ongoing = in.reportedFailures[key]
-			return retryable, ongoing
+			episode := in.failures[key]
+			return episode != nil && episode.retriesOnTimer(), episode != nil
 		}
 		if retryable, ongoing := reported(); !ongoing || !retryable {
 			t.Fatalf("the failure episode is %v, %v; want a retryable one", retryable, ongoing)
@@ -708,7 +987,7 @@ func TestADisabledProfileRetriesAFailureOnlyWhenRequestedAgain(t *testing.T) {
 		if retryable, ongoing := reported(); !ongoing || !retryable {
 			t.Fatalf("the failure episode is %v, %v; want a retryable one", retryable, ongoing)
 		}
-		unsupported := newAttemptError(DiscoveryUnsupported{}, nil)
+		unsupported := newAttemptError(DiscoveryUnsupported{}, nil, accounts.CredentialObservation{})
 		report := func(failure *attemptError) {
 			in, unlock := catalog.lock()
 			defer unlock()
@@ -725,7 +1004,7 @@ func TestADisabledProfileRetriesAFailureOnlyWhenRequestedAgain(t *testing.T) {
 		if _, ongoing := reported(); ongoing {
 			t.Fatal("the recovered probe left its failure episode open")
 		}
-		next := newAttemptError(errors.New("new failure"), nil)
+		next := newAttemptError(errors.New("new failure"), nil, accounts.CredentialObservation{})
 		report(next)
 		report(next)
 		report(nil)
@@ -1085,34 +1364,37 @@ func TestDisabledReadReclaimsCurrentIdentityAfterToggle(t *testing.T) {
 }
 
 func TestAdmissionAheadOfSync(t *testing.T) {
-	catalogTest(t, func(t *testing.T, shutdown context.Context) {
-		ctx := context.Background()
-		calls := newCalls()
-		catalog := withProbe(shutdown, CountingProbe(calls))
-		live := TestConfig([]ProfileCandidate{{ID: "p", Kind: core.HarnessKindCodex}})
-		catalog.SyncNow(ctx, &live)
-		ahead := cloneConfig(&live)
-		p := ahead.Profiles["p"]
-		p.Home += "-new"
-		ahead.Profiles["p"] = p
-		if p.CapabilitiesKey("p") == live.Profiles["p"].CapabilitiesKey("p") {
-			t.Fatal("new home did not change identity")
-		}
-		selection := ModelSelectionKey{Harness: core.HarnessKindCodex, Model: "p-model"}
-		admit := func() error {
-			_, err := catalog.AdmissionOptions(ctx, &ahead, "p", map[ModelSelectionKey]bool{selection: true})
-			return err
-		}
-		err := admit()
-		refusal, ok := core.RefusalOf(err)
-		if code, _ := refusal.Code(); !ok || refusal.Kind() != core.RefusalKindPrecondition || refusal.IsFinal() || code != "" {
-			t.Errorf("expected retryable precondition, got %v", err)
-		}
-		catalog.SyncNow(ctx, &ahead)
-		if err := admit(); err != nil {
-			t.Fatal(err)
-		}
-	})
+	// Forced discovery uses the process-wide probe locks, whose cancellation
+	// channels must outlive a synctest bubble.
+	ctx := t.Context()
+	calls := newCalls()
+	catalog := withProbe(ctx, CountingProbe(calls))
+	live := TestConfig([]ProfileCandidate{{ID: "p", Kind: core.HarnessKindCodex}})
+	catalog.SyncNow(ctx, &live)
+	ahead := cloneConfig(&live)
+	p := ahead.Profiles["p"]
+	p.Home += "-new"
+	ahead.Profiles["p"] = p
+	if p.CapabilitiesKey("p") == live.Profiles["p"].CapabilitiesKey("p") {
+		t.Fatal("new home did not change identity")
+	}
+	selection := ModelSelectionKey{Harness: core.HarnessKindCodex, Model: "p-model"}
+	admit := func() error {
+		_, err := catalog.AdmissionOptions(ctx, &ahead, "p", map[ModelSelectionKey]bool{selection: true})
+		return err
+	}
+	err := admit()
+	refusal, ok := core.RefusalOf(err)
+	if code, _ := refusal.Code(); !ok || refusal.Kind() != core.RefusalKindPrecondition || refusal.IsFinal() || code != "" {
+		t.Errorf("expected retryable precondition, got %v", err)
+	}
+	if _, err := catalog.AdmissionCapabilities(ctx, &ahead, "p", nil, true); !IsStaleConfiguration(err) {
+		t.Errorf("forced discovery must refuse the unadopted identity: %v", err)
+	}
+	catalog.SyncNow(ctx, &ahead)
+	if err := admit(); err != nil {
+		t.Fatal(err)
+	}
 }
 
 func TestDraftHomeRepairRetriesBeforeSave(t *testing.T) {
@@ -1265,5 +1547,485 @@ func TestStaleWaiterCannotJoinDraft(t *testing.T) {
 		if err := <-done; err == nil {
 			t.Error("live waiter joined restored draft")
 		}
+	})
+}
+
+// Hold one observation after it has captured the old login. A real file
+// read can stay blocked even after the caller or definition is cancelled.
+func holdCredentialRead(catalog *ProfileCatalog, id string) (*atomic.Bool, *gate, *atomic.Int64) {
+	hold := new(atomic.Bool)
+	release := newGate(false)
+	reads := newCalls()
+	read := catalog.readCredentials
+	catalog.readCredentials = func(ctx context.Context, profile string, p *core.HarnessProfile) (accounts.CredentialObservation, error) {
+		login, err := read(ctx, profile, p)
+		if profile == id && hold.Load() {
+			reads.Add(1)
+			release.wait(context.Background())
+		}
+		return login, err
+	}
+	return hold, release, reads
+}
+
+func TestBlockedCredentialReadDoesNotDelayOtherProfiles(t *testing.T) {
+	catalogTest(t, func(t *testing.T, shutdown context.Context) {
+		config, homes := homesConfig(t.TempDir(), []ProfileCandidate{{ID: "a", Kind: core.HarnessKindCodex}, {ID: "b", Kind: core.HarnessKindCodex}})
+		calls := map[string]*atomic.Int64{"a": newCalls(), "b": newCalls()}
+		catalog := withProbe(shutdown, func(id string) ProbeRun {
+			return func(context.Context) (core.ProfileConfig, error) {
+				if calls[id].Add(1) == 1 {
+					return core.ProfileConfig{}, errors.New(expiredLoginProbeError)
+				}
+				return TestChoices(id), nil
+			}
+		})
+		hold, release, reads := holdCredentialRead(catalog, "a")
+		defer release.send(true)
+		catalog.Sync(&config)
+		synctest.Wait()
+		hold.Store(true)
+		catalog.CredentialsChanged()
+		synctest.Wait()
+		expectCalls(t, reads, 1, "A is blocked")
+		time.Sleep(core.SyncInterval)
+		synctest.Wait()
+		writeCodexAuthJSON(t, homes["b"], "new-b")
+		writeCodexAuthJSON(t, homes["a"], "new-a")
+		for range 3 {
+			catalog.CredentialsChanged()
+			synctest.Wait()
+		}
+		expectCalls(t, reads, 1, "wakes and ticks must not pile up blocked reads")
+		expectCalls(t, calls["a"], 1, "A's stale read is still held")
+		expectCalls(t, calls["b"], 2, "B recovered independently")
+		if catalog.Snapshot().Get().Profiles[config.Profiles["b"].CapabilitiesKey("b")].Choices.Kind != core.CapabilityStateReady {
+			t.Fatal("B did not publish before A was released")
+		}
+		hold.Store(false)
+		release.send(true)
+		synctest.Wait()
+		expectCalls(t, calls["a"], 2, "a wake during A's read must cause a fresh check")
+	})
+}
+
+func TestAbandonedCredentialReadsCannotClaimProbes(t *testing.T) {
+	for _, reason := range []string{"retired", "cancelled named request"} {
+		t.Run(reason, func(t *testing.T) {
+			catalogTest(t, func(t *testing.T, shutdown context.Context) {
+				config, homes := homesConfig(t.TempDir(), []ProfileCandidate{{ID: "a", Kind: core.HarnessKindCodex}})
+				calls := newCalls()
+				catalog := withProbe(shutdown, func(string) ProbeRun {
+					return func(context.Context) (core.ProfileConfig, error) {
+						calls.Add(1)
+						return core.ProfileConfig{}, errors.New(expiredLoginProbeError)
+					}
+				})
+				hold, release, reads := holdCredentialRead(catalog, "a")
+				defer release.send(true)
+				catalog.Sync(&config)
+				synctest.Wait()
+				writeCodexAuthJSON(t, homes["a"], "different")
+				hold.Store(true)
+				want := int64(1)
+				if reason == "retired" {
+					catalog.CredentialsChanged()
+					synctest.Wait()
+					expectCalls(t, reads, 1, "background check started")
+					hold.Store(false)
+					empty := core.DefaultConfig()
+					catalog.Sync(&empty)
+					catalog.Sync(&config)
+					synctest.Wait()
+					want++
+					expectCalls(t, calls, want, "the replacement owns a new attempt")
+				} else {
+					ctx, cancel := context.WithCancel(shutdown)
+					defer cancel()
+					done := make(chan error, 1)
+					go func() {
+						_, err := catalog.UnrestrictedCapabilities(ctx, "a")
+						done <- err
+					}()
+					synctest.Wait()
+					expectCalls(t, reads, 1, "named check started")
+					cancel()
+					synctest.Wait()
+					select {
+					case err := <-done:
+						if !errors.Is(err, context.Canceled) {
+							t.Fatalf("got %v", err)
+						}
+					default:
+						t.Fatal("named check waited for the blocked read")
+					}
+				}
+				release.send(true)
+				synctest.Wait()
+				expectCalls(t, calls, want, "abandoned read must not probe")
+			})
+		})
+	}
+}
+
+func TestReadyChoicesDoNotWaitForCredentialCheck(t *testing.T) {
+	catalogTest(t, func(t *testing.T, ctx context.Context) {
+		config, homes := homesConfig(t.TempDir(), []ProfileCandidate{{ID: "a", Kind: core.HarnessKindCodex}})
+		calls := newCalls()
+		catalog := withProbe(ctx, func(string) ProbeRun {
+			return func(context.Context) (core.ProfileConfig, error) {
+				switch calls.Add(1) {
+				case 1:
+					return TestChoices("cached"), nil
+				case 2:
+					return core.ProfileConfig{}, errors.New(expiredLoginProbeError)
+				default:
+					return TestChoices("updated"), nil
+				}
+			}
+		})
+		hold, release, reads := holdCredentialRead(catalog, "a")
+		defer release.send(true)
+		catalog.Sync(&config)
+		synctest.Wait()
+		catalog.Recheck("a")
+		synctest.Wait()
+		expectCalls(t, calls, 2, "refresh refused")
+
+		writeCodexAuthJSON(t, homes["a"], "renewed")
+		hold.Store(true)
+		done := make(chan error, 1)
+		go func() {
+			choices, err := catalog.UnrestrictedCapabilities(ctx, "a")
+			if err == nil && !sameChoices(choices, TestChoices("cached")) {
+				err = errors.New("did not serve the cached choices")
+			}
+			done <- err
+		}()
+		synctest.Wait()
+		expectCalls(t, reads, 1, "named read requested a credential check")
+		select {
+		case err := <-done:
+			if err != nil {
+				t.Fatal(err)
+			}
+		default:
+			t.Fatal("cached choices blocked on the credential check")
+		}
+		hold.Store(false)
+		release.send(true)
+		synctest.Wait()
+		expectCalls(t, calls, 3, "background check refreshed the rejected login")
+		if !modelIs(currentModel(catalog, "a"), "updated-model") {
+			t.Fatal("new choices did not publish")
+		}
+	})
+}
+
+func TestCredentialWatchersFollowLiveAdoption(t *testing.T) {
+	catalogTest(t, func(t *testing.T, ctx context.Context) {
+		// An idle draft watcher does no I/O. Count the actual parked
+		// goroutines after the bubble settles to catch leaked watchers.
+		watchers := func() int {
+			t.Helper()
+			synctest.Wait()
+			var stacks strings.Builder
+			if err := pprof.Lookup("goroutine").WriteTo(&stacks, 2); err != nil {
+				t.Fatal(err)
+			}
+			return strings.Count(stacks.String(), ".(*ProfileCatalog).watchDefinitionCredentials(")
+		}
+		baseline := watchers()
+		expectWatchers := func(want int, stage string) {
+			t.Helper()
+			if got := watchers() - baseline; got != want {
+				t.Errorf("%s left %d credential watchers, want %d", stage, got, want)
+			}
+		}
+		catalog := withProbe(ctx, CountingProbe(newCalls()))
+		empty := TestConfig(nil)
+		catalog.Sync(&empty)
+		preview := TestConfig([]ProfileCandidate{{ID: "preview", Kind: core.HarnessKindCodex}})
+		if _, err := catalog.fetchSettledFor(ctx, &preview, "preview", nil, true); err != nil {
+			t.Fatal(err)
+		}
+		draft := TestConfig([]ProfileCandidate{{ID: "draft", Kind: core.HarnessKindCodex}})
+		catalog.Ensure(&draft)
+		expectWatchers(0, "unsaved drafts")
+		catalog.Sync(&draft)
+		catalog.Sync(&draft)
+		expectWatchers(1, "repeated adoption")
+		catalog.Sync(&empty)
+		expectWatchers(0, "retirement")
+	})
+}
+
+func TestCurrentDiscoveryCacheSkipsCredentialStore(t *testing.T) {
+	config, _ := homesConfig(t.TempDir(), []ProfileCandidate{{ID: "cached", Kind: core.HarnessKindClaude}})
+	profile := config.Profiles["cached"]
+	choices := TestChoices("cached")
+	choices.ObservedAt = time.Now().Unix()
+	storeChoices("cached", fingerprint(&profile), nil, &choices)
+	catalog := NewProfileCatalog(t.Context())
+	reads := newCalls()
+	catalog.readCredentials = func(context.Context, string, *core.HarnessProfile) (accounts.CredentialObservation, error) {
+		reads.Add(1)
+		return accounts.CredentialObservation{}, errors.New("credential store unavailable")
+	}
+	def := definition{id: "cached", config: &config, cancellation: t.Context()}
+	outcome, failure, ok := catalog.attempt(&def, nil).wait(t.Context())
+	if !ok || failure != nil || outcome.probed || outcome.homeDigest != nil || !sameChoices(outcome.choices, choices) {
+		t.Fatal("current choices must be served without a probe or a settled digest")
+	}
+	expectCalls(t, reads, 0, "a cache hit must not open the credential store")
+}
+
+func TestDisabledReadyChoicesReconcileOnlyOnRequest(t *testing.T) {
+	catalogTest(t, func(t *testing.T, ctx context.Context) {
+		config, homes := homesConfig(t.TempDir(), []ProfileCandidate{{ID: "a", Kind: core.HarnessKindCodex}})
+		profile := config.Profiles["a"]
+		profile.Enabled = false
+		config.Profiles["a"] = profile
+		calls := newCalls()
+		catalog := withProbe(ctx, func(string) ProbeRun {
+			return func(context.Context) (core.ProfileConfig, error) {
+				switch calls.Add(1) {
+				case 1:
+					return core.ProfileConfig{Model: stringPointer("cached"), ObservedAt: time.Now().Unix()}, nil
+				case 2:
+					return core.ProfileConfig{}, errors.New(expiredLoginProbeError)
+				default:
+					return core.ProfileConfig{Model: stringPointer("updated"), ObservedAt: time.Now().Unix()}, nil
+				}
+			}
+		})
+		hold, release, reads := holdCredentialRead(catalog, "a")
+		defer release.send(true)
+		catalog.Sync(&config)
+		read := func(want string) {
+			t.Helper()
+			done := make(chan bool, 1)
+			go func() {
+				choices, err := catalog.UnrestrictedCapabilities(ctx, "a")
+				done <- err == nil && modelIs(choices.Model, want)
+			}()
+			synctest.Wait()
+			select {
+			case ok := <-done:
+				if !ok {
+					t.Fatalf("expected %q", want)
+				}
+			default:
+				t.Fatal("named read blocked on credential I/O")
+			}
+		}
+		read("cached")
+		time.Sleep(ChoicesLifetime)
+		read("cached")
+		expectCalls(t, calls, 2, "expiry refresh rejected the login")
+		read("cached")
+		expectCalls(t, calls, 2, "unchanged credentials")
+		hold.Store(true)
+		catalog.CredentialsChanged()
+		catalog.Sync(&config)
+		time.Sleep(core.SyncInterval)
+		synctest.Wait()
+		expectCalls(t, reads, 0, "no automatic checks for disabled profiles")
+		read("cached")
+		expectCalls(t, reads, 1, "one explicit check captured the old login")
+		writeCodexAuthJSON(t, homes["a"], "renewed")
+		for range 3 {
+			read("cached")
+		}
+		expectCalls(t, reads, 1, "subsequent checks coalesced")
+		hold.Store(false)
+		release.send(true)
+		synctest.Wait()
+		expectCalls(t, calls, 3, "one follow-up check detected the new login")
+		read("updated")
+	})
+}
+
+func TestMain(m *testing.M) {
+	// TestRejectedDiscoveryKeepsProbeInputs launches this binary as the
+	// discovery worker. Reject only after it has staged and launched.
+	if len(os.Args) == 5 && slices.Equal(os.Args[1:4], []string{"worker", "discover-config", "--spec"}) {
+		fmt.Fprintln(os.Stderr, "invalid_grant")
+		os.Exit(1)
+	}
+	os.Exit(m.Run())
+}
+
+func TestRejectedDiscoveryKeepsProbeInputs(t *testing.T) {
+	t.Setenv("MJ_WORKER_BINARY", core.TestWorkerExecutable())
+	t.Setenv("MJ_CONFIG_DIR", t.TempDir())
+	for _, refresh := range []bool{false, true} {
+		t.Run(fmt.Sprintf("refresh=%t", refresh), func(t *testing.T) {
+			config, homes := homesConfig(t.TempDir(), []ProfileCandidate{{ID: "probe", Kind: core.HarnessKindCodex}})
+			profile := config.Profiles["probe"]
+			writeCodexAuthJSON(t, homes["probe"], "expired")
+			// Only a credential read before readiness can let the worker launch.
+			path := filepath.Join(homes["probe"], "config.toml")
+			if err := os.WriteFile(path, []byte("invalid = ["), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			choices := TestChoices("previous")
+			choices.ObservedAt = time.Now().Unix()
+			if !refresh {
+				choices.ObservedAt -= int64(ChoicesLifetime / time.Second)
+			}
+			storeChoices("probe", fingerprint(&profile), nil, &choices)
+			catalog := NewProfileCatalog(t.Context())
+			reads := newCalls()
+			login := accounts.CredentialObservation{Observable: true, Credentials: "before"}
+			catalog.readCredentials = func(context.Context, string, *core.HarnessProfile) (accounts.CredentialObservation, error) {
+				reads.Add(1)
+				return login, os.Remove(path)
+			}
+			def := definition{id: "probe", config: &config, cancellation: t.Context()}
+			outcome, failure, ok := catalog.buildAttempt(&def, nil, refresh).wait(t.Context())
+			if !ok || outcome.probed || outcome.homeDigest != nil {
+				t.Fatal("a rejected probe cannot settle the home")
+			}
+			if !refresh {
+				if failure != nil || !sameChoices(outcome.choices, choices) {
+					t.Fatal("expected stale fallback after failed probe")
+				}
+				failure = outcome.failure
+			}
+			expectCalls(t, reads, 1, "one observation per actual probe")
+			if failure == nil || failure.episode.login != login || failure.episode.homeDigest == nil {
+				t.Fatal("rejection lost the probe's login or home digest")
+			}
+		})
+	}
+}
+
+func TestDisabledRejectionRecoversAfterHomeEdit(t *testing.T) {
+	catalogTest(t, func(t *testing.T, ctx context.Context) {
+		root := t.TempDir()
+		config, homes := homesConfig(root, []ProfileCandidate{{ID: "a", Kind: core.HarnessKindCodex}})
+		profile := config.Profiles["a"]
+		profile.Enabled = false
+		config.Profiles["a"] = profile
+		writeHomeModel(t, root, "a", "original")
+		writeCodexAuthJSON(t, homes["a"], "unchanged")
+		calls := newCalls()
+		catalog := withProbe(ctx, func(id string) ProbeRun {
+			return func(context.Context) (core.ProfileConfig, error) {
+				if calls.Add(1) == 1 {
+					return core.ProfileConfig{}, errors.New(expiredLoginProbeError)
+				}
+				return readHomeChoices(homes, id)
+			}
+		})
+		catalog.Sync(&config)
+		for range 2 {
+			if _, err := catalog.UnrestrictedCapabilities(ctx, "a"); err == nil {
+				t.Fatal("expected cached rejection until the home changes")
+			}
+		}
+		writeHomeModel(t, root, "a", "corrected")
+		catalog.watchHomes()
+		synctest.Wait()
+		expectCalls(t, calls, 1, "disabled profile needs an explicit read")
+		choices, err := catalog.UnrestrictedCapabilities(ctx, "a")
+		if err != nil || !modelIs(choices.Model, "corrected") {
+			t.Fatalf("named read did not recover after the edit: %v", err)
+		}
+		expectCalls(t, calls, 2, "one retry after the edit")
+	})
+}
+
+func TestNamedReadsShareCredentialCheck(t *testing.T) {
+	for _, wakeWatcher := range []bool{false, true} {
+		t.Run(fmt.Sprintf("watcher=%t", wakeWatcher), func(t *testing.T) {
+			catalogTest(t, func(t *testing.T, ctx context.Context) {
+				config, homes := homesConfig(t.TempDir(), []ProfileCandidate{{ID: "a", Kind: core.HarnessKindCodex}})
+				calls := newCalls()
+				catalog := withProbe(ctx, func(id string) ProbeRun {
+					return func(context.Context) (core.ProfileConfig, error) {
+						if calls.Add(1) == 1 {
+							return core.ProfileConfig{}, errors.New(expiredLoginProbeError)
+						}
+						return TestChoices(id), nil
+					}
+				})
+				hold, release, reads := holdCredentialRead(catalog, "a")
+				defer release.send(true)
+				catalog.Sync(&config)
+				synctest.Wait()
+				writeCodexAuthJSON(t, homes["a"], "renewed")
+				hold.Store(true)
+				read := func(ctx context.Context) <-chan error {
+					done := make(chan error, 1)
+					go func() {
+						_, err := catalog.UnrestrictedCapabilities(ctx, "a")
+						done <- err
+					}()
+					synctest.Wait()
+					return done
+				}
+				first, cancel := context.WithCancel(ctx)
+				defer cancel()
+				abandoned := read(first)
+				remaining := read(ctx)
+				if wakeWatcher {
+					catalog.CredentialsChanged()
+					synctest.Wait()
+				}
+				expectCalls(t, reads, 1, "one shared read while the credential store is blocked")
+				cancel()
+				synctest.Wait()
+				select {
+				case err := <-abandoned:
+					if !errors.Is(err, context.Canceled) {
+						t.Fatalf("cancelled reader got %v", err)
+					}
+				default:
+					t.Fatal("cancelled reader waited for the credential store")
+				}
+				hold.Store(false)
+				release.send(true)
+				if err := <-remaining; err != nil {
+					t.Fatalf("other reader failed: %v", err)
+				}
+				synctest.Wait()
+				expectCalls(t, calls, 2, "one recovery probe")
+			})
+		})
+	}
+}
+
+func TestShellEndpointChangeRecoversRejectedDiscovery(t *testing.T) {
+	catalogTest(t, func(t *testing.T, ctx context.Context) {
+		config, _ := homesConfig(t.TempDir(), []ProfileCandidate{{ID: "p", Kind: core.HarnessKindGrok}})
+		const endpoint = "GROK_CLI_CHAT_PROXY_BASE_URL"
+		var shell loginShell
+		shell.env.SendReplace(map[string]string{endpoint: "https://first.example", core.GrokAuthEnv: "unchanged"})
+		calls := newCalls()
+		catalog := withProbe(ctx, func(id string) ProbeRun {
+			return func(context.Context) (core.ProfileConfig, error) {
+				calls.Add(1)
+				if shell.env.Borrow()[endpoint] != "" {
+					return core.ProfileConfig{}, errors.New(expiredLoginProbeError)
+				}
+				return TestChoices(id), nil
+			}
+		})
+		catalog.readCredentials = shell.observe
+		catalog.Sync(&config)
+		synctest.Wait()
+		expectCalls(t, calls, 1, "rejected at the first endpoint")
+		shell.env.SendReplace(map[string]string{endpoint: "https://second.example", core.GrokAuthEnv: "unchanged"})
+		catalog.CredentialsChanged()
+		synctest.Wait()
+		expectCalls(t, calls, 2, "retry once at the second endpoint")
+		shell.env.SendReplace(map[string]string{core.GrokAuthEnv: "unchanged"})
+		options, err := catalog.OptionsFor(ctx, &config, "p", ModelSelectionKey{})
+		if err != nil || len(options.Models) != 1 {
+			t.Fatalf("clearing the shell endpoint did not recover discovery: %v", err)
+		}
+		expectCalls(t, calls, 3, "one retry after removing the endpoint")
 	})
 }

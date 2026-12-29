@@ -113,13 +113,34 @@ func cloneUpgradeWork(work *core.UpgradeWork) *core.UpgradeWork {
 	return work.Clone()
 }
 
-func checkLaunchWorkerSource(targetID, bundleID string) error {
-	config, err := core.ConfigLoad()
+func (r *RuntimeState) prepareSessionLaunch(ctx context.Context, backend *ApiBackend) (server.SessionLaunch, error) {
+	config, err := blocking(ctx, store.LoadConfig)
 	if err != nil {
-		return core.RefusalPrecondition(err.Error()).Wrap(err)
+		return server.SessionLaunch{}, err
+	}
+	state := core.NewStateState()
+	view := server.ViewerSnapshotFromConfigState(&config, &state, 0)
+	path := currentEnvPath()
+	var engines installedEngines
+	for i := range view.Targets {
+		target := &view.Targets[i]
+		target.RuntimeMissing = engines.runtimeMissing(config.Targets[target.ID], path)
 	}
 	c := controller.ConfigOnlyController(config)
-	return c.CheckLaunchWorkerSource(targetID, bundleID, core.ProcessExecutor{})
+	return server.SessionLaunch{
+		Config: &config, View: &view, Backend: backend.forLaunch(r, &config),
+		HostLimits: func(id string) *core.HostContainerSize {
+			host, found := r.containerHost(&config, id, nil)
+			if !found || host.reading.latest.Usage == nil {
+				return nil
+			}
+			input := newContainerCapacityInput(&host)
+			limits := input.limits(isNitroTarget(config.Targets[id]))
+			return &limits
+		},
+		WorkerSourceCheck: func(targetID, bundleID string) error {
+			return c.CheckLaunchWorkerSource(targetID, bundleID, core.ProcessExecutor{})
+		}}, nil
 }
 
 func startAPI(ctx context.Context, listener net.Listener, loopbackToken string, termination context.Context, workerCommandsTx sessionruntime.SessionManagerControl, daemonRuntime *RuntimeState, services services, revisions runtimeRevisions) (options server.ServerOptions, task *core.JoinHandle[async.Result[struct{}]], err error) {
@@ -212,9 +233,9 @@ func startAPI(ctx context.Context, listener net.Listener, loopbackToken string, 
 		return server.ServerOptions{}, nil, err
 	}
 	options.SetSubagentBackend(subagentBackend)
-	// A launch onto a target the daemon has no worker binary for is refused at
-	// admission, from the configuration as it is on disk right now.
-	options.SetWorkerSourceCheck(checkLaunchWorkerSource)
+	options.SetLaunchSource(func(ctx context.Context) (server.SessionLaunch, error) {
+		return daemonRuntime.prepareSessionLaunch(ctx, apiBackend)
+	})
 	imageBuilds := options.ImageBuilds
 	loopbackOptions := options
 	loopbackOptions.SecureCookie = false

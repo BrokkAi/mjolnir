@@ -30,6 +30,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/l10n"
+	"github.com/BrokkAi/mjolnir/go/internal/profilecatalog"
 	"github.com/BrokkAi/mjolnir/go/internal/sessiontypes"
 )
 
@@ -377,12 +378,19 @@ func ResolvePrimarySessionSelection(ctx context.Context, host CandidateHost, bac
 // candidate source leaves out a profile whose harness cannot launch there, or
 // whose login that runtime cannot read.
 func ResolveProviderSessionSelection(ctx context.Context, backend SubagentBackend, config *core.Config, provider core.QuotaProvider, subagents *core.SubagentPolicy, host CandidateHost) (ProviderSessionSelection, error) {
+	return ResolvePinnedProviderSessionSelection(ctx, backend, config, provider, subagents, host, "")
+}
+
+func ResolvePinnedProviderSessionSelection(ctx context.Context, backend SubagentBackend, config *core.Config, provider core.QuotaProvider, subagents *core.SubagentPolicy, host CandidateHost, pinned string) (ProviderSessionSelection, error) {
 	type enabledProfile struct {
 		id      string
 		profile core.HarnessProfile
 	}
 	var profiles []enabledProfile
 	for id, profile := range config.EnabledProfiles() {
+		if pinned != "" && id != pinned {
+			continue
+		}
 		profiles = append(profiles, enabledProfile{id: id, profile: profile})
 	}
 	// The provider reads the harness's own configuration: not on the request
@@ -886,6 +894,9 @@ func resolveChoicesSelection(ctx context.Context, backend SubagentBackend, choic
 		efforts, err := modelEfforts(ctx, backend, &entry.candidate, entry.model.Value)
 		if err != nil {
 			reservation.Release()
+			if profilecatalog.IsStaleConfiguration(err) {
+				return SubagentSelection{}, ApiFailureFromError(ctx, err)
+			}
 			selectionErrors = append(selectionErrors, effortDiscoveryFailure(entry.candidate.ProfileID, err))
 			continue
 		}
@@ -1419,6 +1430,9 @@ func chooseEffort(
 	}
 	efforts, err := modelEfforts(ctx, backend, &candidate.candidate, candidate.model.Value)
 	if err != nil {
+		if profilecatalog.IsStaleConfiguration(err) {
+			return nil, false, ApiFailureFromError(ctx, err)
+		}
 		*selectionErrors = append(*selectionErrors, effortDiscoveryFailure(candidate.candidate.ProfileID, err))
 		return nil, true, nil
 	}
@@ -1449,6 +1463,9 @@ func modelEfforts(ctx context.Context, backend SubagentBackend, candidate *accou
 		return slices.Clone(candidate.Choices.Efforts), nil
 	}
 	choices, err := backend.ProfileConfig(ctx, candidate.ProfileID, &model, false)
+	if profilecatalog.IsStaleConfiguration(err) {
+		return nil, err
+	}
 	if err != nil {
 		return nil, ApiFailureUnavailablef(
 			"could not read the efforts profile %s offers for model %s: %v",

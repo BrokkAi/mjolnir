@@ -11,7 +11,6 @@ import (
 	"io"
 	"io/fs"
 	"log/slog"
-	"maps"
 	"os"
 	"runtime"
 	"slices"
@@ -62,13 +61,10 @@ func (p QueueRestorePolicy) DefersMail() bool {
 	return p == QueueRestorePolicyDefer || p == QueueRestorePolicyDiscardDeferringMail
 }
 
-func (p QueueRestorePolicy) keepsQueue() bool {
+// KeepsQueue reports whether the restore keeps the queued prompts.
+func (p QueueRestorePolicy) KeepsQueue() bool {
 	return p == QueueRestorePolicyRestore || p == QueueRestorePolicyDefer
 }
-
-// KeepsQueue reports whether the restore keeps the queued prompts (Rust:
-// `QueueRestorePolicy::keeps_queue`, called from mj-controller).
-func (p QueueRestorePolicy) KeepsQueue() bool { return p.keepsQueue() }
 
 // UnmarshalJSON accepts only the snake_case variant names, as serde does.
 func (p *QueueRestorePolicy) UnmarshalJSON(data []byte) error {
@@ -89,7 +85,7 @@ func (p *QueueRestorePolicy) UnmarshalJSON(data []byte) error {
 func (p QueueRestorePolicy) RestoredQueue(canonical *core.CanonicalSessionSnapshot) ([]core.CanonicalQueuedPrompt, *core.CanonicalUncertainSteering) {
 	prompts := []core.CanonicalQueuedPrompt{}
 	var hold *core.CanonicalUncertainSteering
-	if p.keepsQueue() && canonical.UncertainSteering != nil {
+	if p.KeepsQueue() && canonical.UncertainSteering != nil {
 		steering := *canonical.UncertainSteering
 		hold = &steering
 	}
@@ -136,33 +132,7 @@ func RelaySeedForRestore(canonical *core.CanonicalSessionSnapshot, harness core.
 	}
 	seed.QueuedPrompts, seed.UncertainSteering = queuePolicy.RestoredQueue(canonical)
 	seed.NativeSessionUnused = nativeContinuity && CurrentNativeSessionIsUnused(canonical, nil)
-	if archived := canonical.Mailbox; archived != nil {
-		mailbox := core.CanonicalMailbox{
-			DeliveredEventKeys:   maps.Clone(archived.DeliveredEventKeys),
-			ReleasedFinishedKeys: slices.Clone(archived.ReleasedFinishedKeys),
-			FinishedKeyPins:      maps.Clone(archived.FinishedKeyPins),
-		}
-		if !queuePolicy.DefersMail() {
-			mailbox.PendingEvents = slices.Clone(archived.PendingEvents)
-		}
-		var retained []json.RawMessage
-		if !queuePolicy.keepsQueue() {
-			for _, queued := range canonical.QueuedPrompts {
-				retained = append(retained, archived.QuotaInput.Claimed[queued.CommandID]...)
-				retained = append(retained, archived.QuotaInput.Steered[queued.CommandID]...)
-			}
-		}
-		mailbox.QuotaInput.Pending = append(retained, archived.QuotaInput.Pending...)
-		if queuePolicy.keepsQueue() {
-			mailbox.QuotaInput.Steered = maps.Clone(archived.QuotaInput.Steered)
-			mailbox.QuotaInput.FrozenPromptContexts = maps.Clone(archived.QuotaInput.FrozenPromptContexts)
-			mailbox.QuotaInput.Claimed = maps.Clone(archived.QuotaInput.Claimed)
-			mailbox.PromptContexts = maps.Clone(archived.PromptContexts)
-		}
-		if !mailbox.IsEmpty() {
-			seed.Mailbox = &mailbox
-		}
-	}
+	seed.Mailbox = canonical.RestoredMailbox(queuePolicy.KeepsQueue(), queuePolicy.DefersMail())
 	if nativeContinuity && canonical.NativeUseEvidence != nil {
 		evidence := *canonical.NativeUseEvidence
 		seed.NativeUseEvidence = &evidence
@@ -171,7 +141,7 @@ func RelaySeedForRestore(canonical *core.CanonicalSessionSnapshot, harness core.
 	if canonical.PendingPromptContext != nil {
 		pendingContext = &core.PendingPromptContext{Text: *canonical.PendingPromptContext}
 	}
-	if mailbox := canonical.Mailbox; !queuePolicy.keepsQueue() && mailbox != nil {
+	if mailbox := canonical.Mailbox; !queuePolicy.KeepsQueue() && mailbox != nil {
 		for index := len(canonical.QueuedPrompts) - 1; index >= 0; index-- {
 			if context, ok := mailbox.QuotaInput.FrozenPromptContexts[canonical.QueuedPrompts[index].CommandID]; ok {
 				core.PrependPendingPromptContext(&pendingContext, context)

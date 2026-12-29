@@ -8,6 +8,7 @@ package worker
 import (
 	"encoding/json"
 	"fmt"
+	"math"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -17,6 +18,7 @@ import (
 
 	acpschema "github.com/BrokkAi/acp-go/schema"
 
+	"github.com/BrokkAi/mjolnir/go/internal/checkpoint"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
 
@@ -201,6 +203,37 @@ func TestAReleasedBarrierJournalsWhatWaitedInOrder(t *testing.T) {
 	}
 	if !(released < first && first < second && second < third) {
 		t.Fatalf("released %d, notices %d %d %d", released, first, second, third)
+	}
+}
+
+func TestInvalidGoalUpdateLeavesCheckpointHoldIntact(t *testing.T) {
+	relay := holdConfigured(t, t.TempDir())
+	defer relay.Shutdown()
+	cut := readyCheckpoint(relay, "goal-barrier")
+	holdRecordNotice(t, relay, "before title")
+	rtMust(relay.RecordSessionUpdate(holdNotification(t, "held title")))
+
+	var invalid acpschema.SessionUpdate
+	rtNoErr(json.Unmarshal([]byte(`{"sessionUpdate":"session_info_update","_meta":{"mjGoalCapability":false}}`), &invalid))
+	if _, err := relay.RecordSessionUpdate(invalid); err == nil || !strings.Contains(err.Error(), "decode goal capability") {
+		t.Fatalf("invalid goal capability returned %v", err)
+	}
+	holdRecordNotice(t, relay, "after title")
+	if !relay.WorkerWritesHeld() || relay.LatestOrdinal() != cut.Ordinal {
+		t.Fatalf("invalid update disturbed cut %d, latest %d", cut.Ordinal, relay.LatestOrdinal())
+	}
+
+	released := submitRelay(relay, "goal-release", core.RelayCommandReleaseCheckpoint{BarrierCommandID: "goal-barrier"})
+	var updates []uint64
+	for _, event := range holdJournal(t, relay) {
+		if _, ok := event.Observation.(core.RelayObservationSessionUpdate); ok && event.Ordinal > cut.Ordinal {
+			updates = append(updates, event.Ordinal)
+		}
+	}
+	before := holdNoticeAt(t, relay, "before title")
+	after := holdNoticeAt(t, relay, "after title")
+	if !holdTitleRecorded(t, relay, "held title") || len(updates) != 1 || !(released < before && before < updates[0] && updates[0] < after) {
+		t.Fatalf("release %d, notices %d and %d, updates %v", released, before, after, updates)
 	}
 }
 
@@ -644,6 +677,54 @@ func relayWithQueuedRecovery(t *testing.T, root string, legacy bool) (*DurableRe
 	return relay, interrupt
 }
 
+func TestLocalBatchPublicationGatesInterruptionSettlement(t *testing.T) {
+	for _, fault := range []string{"publication", "idle clock", "none"} {
+		t.Run(fault, func(t *testing.T) {
+			relay, cancel := relayWithQueuedRecovery(t, t.TempDir(), false)
+			id := "cancel-recovery"
+			batch := relay.newRelayEventBatch()
+			rtMust(relay.stageRelayEvent(&batch, &id, core.RelayObservationCommandQueued{CommandID: id, Command: cancel, CreatedAtMs: 1}))
+			rtNoErr(relay.stageRelayLocalFinish(&batch, id))
+			// A legacy snapshot without an idle bit forces a settlement write.
+			batch.after[len(batch.after)-1].ActivityWasIdle = nil
+			machine := core.NewDispatchMachine(relay.snapshot.Clone())
+			before := machine.Snapshot()
+			want := batch.current().LatestOrdinal
+			switch fault {
+			case "publication":
+				relay.injectCommitWriteFault()
+				want = relay.snapshot.LatestOrdinal
+			case "idle clock":
+				relay.injectCommitWriteFaultAfter(1)
+			}
+			settle, err := relay.commitRelayEventBatch(&machine, &batch)
+			if (err == nil) != (fault == "none") || (settle != nil) != (fault == "none") || relay.db.fault != nil {
+				t.Fatalf("settle returned %t, err %v, pending fault %v", settle != nil, err, relay.db.fault)
+			}
+			// Reporting the unchanged live image as a successful publication
+			// would replace the machine's owned snapshot at the same ordinal.
+			if fault == "publication" && machine.Snapshot() != before {
+				t.Fatal("rollback replaced the dispatch snapshot")
+			}
+			rtEqual(t, machine.Snapshot().LatestOrdinal, want)
+			rtEqual(t, relay.db.committedSnapshot().LatestOrdinal, want)
+			if fault != "publication" {
+				if machine.Snapshot().ActivityWasIdle != nil {
+					t.Fatal("dispatch saw a later settlement instead of the published batch")
+				}
+				for _, commandID := range []string{id, core.RestartContinuationID("original-turn")} {
+					if machine.Snapshot().HandledCommands[commandID].TerminalOrdinal == nil {
+						t.Fatalf("dispatch missed terminal receipt for %s", commandID)
+					}
+				}
+			}
+			if settle != nil {
+				rtNoErr(settle())
+			}
+		})
+	}
+}
+
 // A relay-local command is accepted and finished in one commit: whichever
 // commit fails, the live relay, its capture and a reopen of its journal hold
 // either the whole command or none of it.
@@ -1058,5 +1139,100 @@ func TestLiveSyncFieldsCapturesSteeringHoldWithQueuedPrompt(t *testing.T) {
 	rtEqual(t, resolved.Steering, &core.SyncSteeringState{})
 	if resolved.ActivePromptID == nil || *resolved.ActivePromptID != "queued-command" {
 		t.Fatalf("resolved prompt not active: %v", resolved.ActivePromptID)
+	}
+}
+
+func TestLiveSyncScheduledWakesRestoreFromSeed(t *testing.T) {
+	relay := holdConfigured(t, t.TempDir())
+	expires := int64(9000)
+	wakes := []core.ScheduledWake{
+		{ID: "daily", Cron: "0 8 * * *", Recurring: true, Prompt: "report", NextFireAtMs: 5000, ExpiresAtMs: &expires},
+		{ID: "progress", Reason: "follow up", Prompt: "check progress", NextFireAtMs: 6000},
+	}
+	next := relay.snapshot
+	next.ScheduledWakes = core.DeepClone(wakes)
+	rtNoErr(relay.commitSnapshot(next))
+	fields := rtMust(relay.liveSyncFields())
+	var decoded core.SyncWorkerFields
+	rtNoErr(json.Unmarshal(rtMust(core.SerdeJSON(fields)), &decoded))
+	seed := core.RestoredRelaySeed{
+		EventFrontier:       decoded.Ordinal,
+		EventFrontierDigest: relay.snapshot.LatestDigest,
+		Mailbox:             &decoded.Mailbox.Mailbox,
+	}
+	root := t.TempDir()
+	rtNoErr(os.WriteFile(core.RestoredRelaySeedPath(root), rtMust(core.SerdeJSON(seed)), 0o600))
+	snapshot := rtMust(restoredRelaySnapshot(root, session))
+	if !reflect.DeepEqual(snapshot.ScheduledWakes, wakes) {
+		t.Fatalf("restored wakes = %+v, want %+v", snapshot.ScheduledWakes, wakes)
+	}
+}
+
+func TestLiveSyncMailboxLeaseRestorePolicies(t *testing.T) {
+	relay := holdConfigured(t, t.TempDir())
+	queuePrompt(t, relay, "restore-active", "running")
+	submitRelay(relay, "restore-queued", prompt("task"))
+	rtMust(relay.ClaimPendingCommands(false))
+	first, second := mailboxFixtureEvent("restore-leased", false), mailboxFixtureEvent("restore-pending", false)
+	submitRelay(relay, "restore-first", core.RelayCommandDeliverMailboxEvent{Event: first})
+	// Replay a journaled lease. Current hook drains leave leased mail in the pending queue.
+	rtMust(relay.appendRelayEvent(nil, core.RelayObservationMailboxHookLeaseCreated{Lease: core.MailboxHookLease{
+		LeaseID: "restore-lease", Events: []core.MailboxEvent{first}, HookEvent: "PostToolBatch", ExpiresAtMs: math.MaxInt64,
+	}}))
+	submitRelay(relay, "restore-second", core.RelayCommandDeliverMailboxEvent{Event: second})
+	claimed := []acpschema.ContentBlock{relayTextBlock("claimed")}
+	steered := []acpschema.ContentBlock{relayTextBlock("steered")}
+	pending := []acpschema.ContentBlock{relayTextBlock("pending")}
+	next := relay.snapshot
+	next.MailboxPromptContexts = map[string]string{"restore-queued": "context"}
+	next.QuotaPromptContexts = map[string][]acpschema.ContentBlock{"restore-queued": claimed}
+	next.SteeredPromptContexts = map[string][]acpschema.ContentBlock{"restore-queued": steered}
+	next.QuotaInterruptedInput = pending
+	rtNoErr(relay.commitSnapshot(next))
+
+	if relay.snapshot.MailboxHookLease == nil {
+		t.Fatal("lease ended before capture")
+	}
+	fields := rtMust(relay.liveSyncFields())
+	canonical := core.CanonicalSessionSnapshot{
+		EventFrontier: fields.Ordinal, EventFrontierDigest: relay.snapshot.LatestDigest,
+		Mailbox: &fields.Mailbox.Mailbox, QueuedPrompts: *fields.QueuedPrompts,
+	}
+	fifo := []core.MailboxEvent{first, second}
+	rtEqual(t, canonical.Mailbox.PendingEvents, fifo)
+	for _, tc := range []struct {
+		policy               checkpoint.QueueRestorePolicy
+		keepQueue, deferMail bool
+	}{
+		{checkpoint.QueueRestorePolicyRestore, true, false},
+		{checkpoint.QueueRestorePolicyDiscard, false, false},
+		{checkpoint.QueueRestorePolicyDefer, true, true},
+		{checkpoint.QueueRestorePolicyDiscardDeferringMail, false, true},
+	} {
+		t.Run(string(tc.policy), func(t *testing.T) {
+			seed := rtMust(checkpoint.RelaySeedForRestore(&canonical, core.HarnessKindCodex, false, tc.policy))
+			root := t.TempDir()
+			rtNoErr(os.WriteFile(core.RestoredRelaySeedPath(root), rtMust(core.SerdeJSON(seed)), 0o600))
+			got := rtMust(restoredRelaySnapshot(root, session))
+			if got.MailboxHookLease != nil {
+				t.Fatal("restored the source worker's lease")
+			}
+			if tc.deferMail {
+				rtEqual(t, len(got.PendingMailboxEvents), 0)
+			} else {
+				rtEqual(t, got.PendingMailboxEvents, fifo)
+			}
+			if tc.keepQueue {
+				rtEqual(t, got.MailboxPromptContexts, next.MailboxPromptContexts)
+				rtEqual(t, got.QuotaPromptContexts, next.QuotaPromptContexts)
+				rtEqual(t, got.SteeredPromptContexts, next.SteeredPromptContexts)
+				rtEqual(t, got.QuotaInterruptedInput, pending)
+			} else {
+				rtEqual(t, len(got.MailboxPromptContexts), 0)
+				rtEqual(t, len(got.QuotaPromptContexts), 0)
+				rtEqual(t, len(got.SteeredPromptContexts), 0)
+				rtEqual(t, got.QuotaInterruptedInput, slices.Concat(claimed, steered, pending))
+			}
+		})
 	}
 }

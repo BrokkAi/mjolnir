@@ -12,7 +12,9 @@ import (
 	"log/slog"
 	"net"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -27,11 +29,39 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 	"github.com/BrokkAi/mjolnir/go/internal/telemetry"
 	"github.com/BrokkAi/mjolnir/go/internal/worker"
+	"github.com/BrokkAi/mjolnir/go/internal/workerstaging"
 )
+
+const workerCrashCanary = "worker-panic-canary"
+
+func TestWorkerCrashPanic(t *testing.T) {
+	attempt := os.Getenv("MJ_TEST_CRASH_ATTEMPT")
+	if attempt == "" {
+		return
+	}
+	header := telemetry.NewCrashHeader("worker", attempt)
+	header.Capture = telemetry.CaptureLocal
+	path := os.Getenv("MJ_TEST_CRASH_PATH")
+	if err := telemetry.OpenCrashFile(path, header, false); err != nil {
+		t.Fatal(err)
+	}
+	go func() { panic(workerCrashCanary + " " + path) }()
+	select {}
+}
 
 func TestWorkerCrashReportsOnAttach(t *testing.T) {
 	if !isolatedProjectionChild(t, "MJ_TEST_CRASH_REPORTS_CHILD") {
 		return
+	}
+	executable := core.TestWorkerExecutable()
+	snapshot := workerstaging.WorkerBinarySourceSnapshotCapture(t.TempDir(), func(_ string, requirement workerstaging.WorkerBinaryRequirement) (workerstaging.WorkerBinaryAvailability, error) {
+		if requirement != workerstaging.WorkerBinaryRequirementLocalHost {
+			return nil, os.ErrNotExist
+		}
+		return workerstaging.WorkerBinaryAvailabilityLocal{Path: executable}, nil
+	})
+	if !workerstaging.PinnedWorkerBinarySources.Set(snapshot) {
+		t.Fatal("worker source already pinned")
 	}
 	writer := store.InstallIsolatedTestWriter()
 	defer writer.Shutdown()
@@ -200,15 +230,11 @@ func TestWorkerCrashReportsOnAttach(t *testing.T) {
 	stopSpool := telemetry.StartSpool(ctx, spool, telemetry.DestinationLocal)
 	defer func() { telemetry.SetStartDecision(oldDecision); stopSpool() }()
 	retryID := newID()
-	header := telemetry.NewCrashHeader("worker", retryID)
-	header.Version, header.Revision, header.Channel = "1.2.3", "abcdef0", "development"
-	header.Capture = telemetry.CaptureLocal
-	raw, err := json.Marshal(header)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(path(retryID), append(append([]byte("mj-crash "), raw...), []byte("\npanic: x\n")...), 0600); err != nil {
-		t.Fatal(err)
+	cmd := exec.Command(executable, "-test.run=^TestWorkerCrashPanic$")
+	cmd.Env = append(os.Environ(), "MJ_TEST_CRASH_ATTEMPT="+retryID, "MJ_TEST_CRASH_PATH="+path(retryID), "GOTRACEBACK=single")
+	out, err := core.RunWithInput(cmd, nil)
+	if err != nil || out.Status.Success() || !bytes.Contains(out.Stderr, []byte(workerCrashCanary)) {
+		t.Fatalf("worker panic: %v, %v: %s", out.Status, err, out.Stderr)
 	}
 	local := filepath.Join(spoolRoot, "telemetry", "local")
 	if err := os.Remove(local); err != nil {
@@ -233,10 +259,37 @@ func TestWorkerCrashReportsOnAttach(t *testing.T) {
 	if err != nil || len(events) != 1 {
 		t.Fatalf("retry events %v: %v", events, err)
 	}
+	event, err := os.ReadFile(filepath.Join(local, events[0].Name()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var report telemetry.Event
+	if err := json.Unmarshal(event, &report); err != nil {
+		t.Fatal(err)
+	}
+	if report.Exception == nil || len(report.Exception.Values) == 0 || report.Exception.Values[0].Stacktrace == nil {
+		t.Fatalf("missing exception stacktrace: %s", event)
+	}
+	found := false
+	for _, frame := range report.Exception.Values[0].Stacktrace.Frames {
+		if strings.HasSuffix(frame.Function, "TestWorkerCrashPanic.func1") {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("missing worker panic frame: %s", event)
+	}
+	_, source, _, _ := runtime.Caller(0)
+	if bytes.Contains(event, []byte(workerCrashCanary)) || bytes.Contains(event, []byte(root)) ||
+		(filepath.IsAbs(source) && bytes.Contains(event, []byte(filepath.Dir(source)))) {
+		t.Fatal("worker event leaked panic text or a local path")
+	}
 	// An unavailable collection decision also retains a report for later.
 	unavailableID := newID()
-	header.Launch = unavailableID
-	raw, err = json.Marshal(header)
+	header := telemetry.NewCrashHeader("worker", unavailableID)
+	header.Version, header.Revision, header.Channel = "1.2.3", "abcdef0", "development"
+	header.Capture = telemetry.CaptureLocal
+	raw, err := json.Marshal(header)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -263,10 +316,6 @@ func TestWorkerCrashReportsOnAttach(t *testing.T) {
 	}
 	// The managed actor probes on its own connection, then uses another
 	// connection for the blocked spool write and acknowledgement.
-	executable, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
 	spec := core.NewCommandSpec(executable, []string{"-test.run=^TestWorkerCrashRelayProxy$"}).WithPurpose("crash relay proxy")
 	spec.Env["MJ_CRASH_PROXY_SOCKET"] = filepath.Join(root, "control.sock")
 	spec.Env["MJ_CRASH_PROXY_PID"] = filepath.Join(spoolRoot, "proxy.pid")
@@ -308,8 +357,8 @@ func TestWorkerCrashReportsOnAttach(t *testing.T) {
 			target.Spec = managedTarget.Spec.Clone()
 			target.Spec.Env["MJ_CRASH_PROXY_EXIT"] = exitPath
 		}
-		owner := newCrashReportOwner(ctx, core.LeasedRelaySession)
-		managedCtx := context.WithValue(ctx, crashReportOwnerKey{}, owner)
+		owner := newWorkerReportOwner(ctx, core.LeasedRelaySession)
+		managedCtx := context.WithValue(ctx, workerReportOwnerKey{}, owner)
 		var attached *StandaloneSession
 		var task *core.JoinHandle[struct{}]
 		defer func() {
@@ -392,9 +441,9 @@ func TestWorkerCrashReportsOnAttach(t *testing.T) {
 	}
 	cancelledID := newID()
 	runManaged(cancelledID, true)
-	reporter := newCrashReportOwner(ctx, core.LeasedRelaySession)
+	reporter := newWorkerReportOwner(ctx, core.LeasedRelaySession)
 	var reopened *StandaloneSession
-	if _, err := SyncActorConnection(context.WithValue(ctx, crashReportOwnerKey{}, reporter), core.NewRecoveryGate(), &managedTarget, &reopened); err != nil {
+	if _, err := SyncActorConnection(context.WithValue(ctx, workerReportOwnerKey{}, reporter), core.NewRecoveryGate(), &managedTarget, &reopened); err != nil {
 		t.Fatal(err)
 	}
 	reporter.mu.Lock()
@@ -462,8 +511,8 @@ func TestWorkerCrashReportsOnAttach(t *testing.T) {
 			return nil
 		})
 		defer restoreHook()
-		owner := newCrashReportOwner(ctx, core.LeasedRelaySession)
-		managedCtx := context.WithValue(ctx, crashReportOwnerKey{}, owner)
+		owner := newWorkerReportOwner(ctx, core.LeasedRelaySession)
+		managedCtx := context.WithValue(ctx, workerReportOwnerKey{}, owner)
 		var first, second *StandaloneSession
 		var firstTask, secondTask *core.JoinHandle[struct{}]
 		defer func() {
@@ -574,7 +623,7 @@ func TestWorkerCrashReportsOnAttach(t *testing.T) {
 		ackTarget.Spec = managedTarget.Spec.Clone()
 		ackTarget.Spec.Env["MJ_CRASH_ACK_NOTICE"] = noticePath
 		ackTarget.Spec.Env["MJ_CRASH_ACK_RELEASE"] = releasePath
-		owner := newCrashReportOwner(ctx, core.LeasedRelaySession)
+		owner := newWorkerReportOwner(ctx, core.LeasedRelaySession)
 		var connection *StandaloneSession
 		var task *core.JoinHandle[struct{}]
 		var releaseOnce sync.Once
@@ -589,7 +638,7 @@ func TestWorkerCrashReportsOnAttach(t *testing.T) {
 				connection.Close()
 			}
 		}()
-		if _, err := SyncActorConnection(context.WithValue(ctx, crashReportOwnerKey{}, owner), core.NewRecoveryGate(), &ackTarget, &connection); err != nil {
+		if _, err := SyncActorConnection(context.WithValue(ctx, workerReportOwnerKey{}, owner), core.NewRecoveryGate(), &ackTarget, &connection); err != nil {
 			t.Fatal(err)
 		}
 		owner.mu.Lock()
@@ -622,6 +671,107 @@ func TestWorkerCrashReportsOnAttach(t *testing.T) {
 		}
 		if count := len(crashes()); count != 1 {
 			t.Fatalf("acknowledged crash logged %d times: %v", count, log.Events())
+		}
+	}()
+	// Exercise log delivery over the same real managed connections as crashes.
+	func() {
+		dir := filepath.Join(root, "worker-errors")
+		if err := os.Mkdir(dir, 0700); err != nil {
+			t.Fatal(err)
+		}
+		r := core.RelayWorkerLogReport{Nonce: newID(), Capture: telemetry.CaptureLocal, OS: "linux", Arch: "amd64", Version: "1.2.3", Revision: "abcdef0", Channel: "development", Timestamp: "2026-12-29T00:00:00Z", Function: "internal/worker.example", File: "example.go", Line: 7, ErrorClasses: []string{}, Fields: map[string]string{}}
+		data, err := core.SerdeJSON(r)
+		if err != nil {
+			t.Fatal(err)
+		}
+		file := filepath.Join(dir, r.Nonce+".json")
+		if err := os.WriteFile(file, data, 0600); err != nil {
+			t.Fatal(err)
+		}
+		decision := telemetry.Decision{Collect: true, Destination: telemetry.DestinationLocal}
+		e, _, _, _ := telemetry.WorkerLogEvent(r, decision)
+		eventPath := filepath.Join(local, e.EventID+".json")
+		owner := newWorkerReportOwner(ctx, core.LeasedRelaySession)
+		defer owner.stop()
+		attach := func() *core.JoinHandle[struct{}] {
+			t.Helper()
+			var attached *StandaloneSession
+			if _, err := SyncActorConnection(context.WithValue(ctx, workerReportOwnerKey{}, owner), core.NewRecoveryGate(), &managedTarget, &attached); err != nil {
+				t.Fatal(err)
+			}
+			attached.Close()
+			owner.mu.Lock()
+			defer owner.mu.Unlock()
+			if owner.task == nil {
+				t.Fatal("attachment did not start a reporter")
+			}
+			return owner.task
+		}
+		join := func(task *core.JoinHandle[struct{}]) {
+			t.Helper()
+			if _, err := task.Join(ctx); err != nil {
+				t.Fatal(err)
+			}
+		}
+		telemetry.SetStartDecision(telemetry.Decision{Unavailable: true})
+		join(attach())
+		if _, err := os.Stat(file); err != nil {
+			t.Fatalf("unavailable retired report: %v", err)
+		}
+		telemetry.SetStartDecision(decision)
+		if err := os.Rename(local, local+".saved"); err != nil {
+			t.Fatal(err)
+		}
+		join(attach())
+		if _, err := os.Stat(file); err != nil {
+			t.Fatalf("failed write retired report: %v", err)
+		}
+		if err := os.Rename(local+".saved", local); err != nil {
+			t.Fatal(err)
+		}
+		entered, release := make(chan struct{}), make(chan struct{})
+		unblock := sync.OnceFunc(func() { close(release) })
+		stall := sync.OnceFunc(func() { close(entered); <-release })
+		defer telemetry.SetPublishHookForTest(func() func() { stall(); return nil })()
+		defer unblock()
+		blocked := attach()
+		select {
+		case <-entered:
+		case <-blocked.Done():
+			t.Fatal("log task exited before publication")
+		}
+		crash := newID()
+		write(crash, "SIGQUIT: quit\n")
+		replacement := attach()
+		join(blocked)
+		if _, err := os.Stat(file); err != nil {
+			t.Fatalf("cancelled task retired report: %v", err)
+		}
+		unblock()
+		join(replacement)
+		for _, name := range []string{path(crash), file} {
+			if _, err := os.Stat(name); !os.IsNotExist(err) {
+				t.Fatalf("report still present %s: %v", name, err)
+			}
+		}
+		raw, err := os.ReadFile(eventPath)
+		var got telemetry.Event
+		if err != nil || json.Unmarshal(raw, &got) != nil || got.Tags.Process != "worker" || got.Message != r.Function {
+			t.Fatalf("worker log event %s: %v", raw, err)
+		}
+		// With nothing staged, a managed attachment still hands log reads to
+		// a reporter, which finds an empty directory and ends.
+		before, err := os.ReadDir(local)
+		if err != nil {
+			t.Fatal(err)
+		}
+		empty := attach()
+		if empty == replacement {
+			t.Fatal("empty attachment reused the finished reporter")
+		}
+		join(empty)
+		if after, err := os.ReadDir(local); err != nil || len(after) != len(before) {
+			t.Fatalf("empty attachment wrote events %v: %v", after, err)
 		}
 	}()
 	telemetry.SetStartDecision(telemetry.Decision{})

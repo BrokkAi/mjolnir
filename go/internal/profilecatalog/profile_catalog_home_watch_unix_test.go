@@ -35,13 +35,14 @@ func TestHomeWatchNeverOpensAFifoInput(t *testing.T) {
 	}
 	results := make(chan result, 1)
 	go func() {
-		hashed, ok := hashHomeInputs(home, core.HarnessKindDsh)
-		polled, polledOK := pollHomeFiles(home, core.HarnessKindDsh, nil)
+		key := homeKey{path: home, kind: core.HarnessKindDsh}
+		hashed, ok := pollHomeFiles(key, nil)
+		polled, polledOK := pollHomeFiles(key, &hashed)
 		if !ok || !polledOK {
 			results <- result{err: os.ErrInvalid}
 			return
 		}
-		results <- result{hashed: hashed, polled: polled}
+		results <- result{hashed: hashed.inputs, polled: polled}
 	}()
 	select {
 	case got := <-results:

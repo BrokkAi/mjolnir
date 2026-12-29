@@ -14,7 +14,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -73,31 +72,78 @@ type OwnedJob struct {
 // childJob is the job an executor starts a child in.
 type childJob = OwnedJob
 
-// spawnOwnedChild starts command inside a kill-on-close job. The child is
-// assigned to the job before it runs: Windows refuses to assign a process
-// that has already exited, so a quick command started first and assigned
-// after could finish its work and still be reported as failed.
 func spawnOwnedChild(command *exec.Cmd) (*childJob, error) {
-	if command.SysProcAttr == nil {
-		command.SysProcAttr = &syscall.SysProcAttr{}
+	return SpawnChildInJob(command)
+}
+
+// SpawnChildInJob starts a fresh exec.Command with file or null streams.
+// The caller owns cancellation and calls command.Wait. Use
+// SpawnChildWithOutput for writers that require a copying goroutine.
+func SpawnChildInJob(command *exec.Cmd) (*OwnedJob, error) {
+	stdin, inFile := command.Stdin.(*os.File)
+	stdout, outFile := command.Stdout.(*os.File)
+	stderr, errFile := command.Stderr.(*os.File)
+	if (command.Stdin != nil && !inFile) || (command.Stdout != nil && !outFile) || (command.Stderr != nil && !errFile) {
+		return nil, errors.New("job child requires file streams")
 	}
-	command.SysProcAttr.CreationFlags |= windows.CREATE_SUSPENDED
-	if err := SpawnChild(command); err != nil {
-		return nil, err
+	if command.Process != nil {
+		return nil, errors.New("exec: already started")
 	}
-	job, err := resumeInJob(command.Process)
+	if command.Cancel != nil {
+		return nil, errors.New("use exec.Command and cancel the job through its owner")
+	}
+	if len(command.ExtraFiles) != 0 {
+		return nil, syscall.EWINDOWS
+	}
+	var sys syscall.SysProcAttr
+	if command.SysProcAttr != nil {
+		sys = *command.SysProcAttr
+		// A job start always returns a runnable child, as the old resume did.
+		sys.CreationFlags &^= windows.CREATE_SUSPENDED
+	}
+	if sys.Token != 0 || sys.ParentProcess != 0 || sys.ProcessAttributes != nil || sys.ThreadAttributes != nil {
+		return nil, errors.New("job children require the current parent and default security attributes")
+	}
+	// Assignment at creation prevents both a fast exit before assignment
+	// and an orphan if the owner dies during startup (#2349).
+	job, err := newKillOnCloseJob(nil)
 	if err != nil {
-		killAndReap(command)
 		return nil, err
 	}
+	// Once CreateProcess returns, the child is in the worker's job, where
+	// quiescence finds it; only the creation needs the spawn gate.
+	var process *windows.ProcessInformation
+	err = withWindowsSpawnGate(func() (err error) {
+		process, err = createWindowsProcess(command, [3]*os.File{stdin, stdout, stderr}, sys, windows.Handle(job.handle))
+		return err
+	})
+	if err != nil {
+		job.close()
+		return nil, ClassifyStartFailure(command, err)
+	}
+	defer func() { _ = windows.CloseHandle(process.Process) }()
+	// Keep the original handle open so even an already-exited child's
+	// PID cannot be reused while os.FindProcess acquires its handle.
+	child, err := os.FindProcess(int(process.ProcessId))
+	if err != nil {
+		job.close()
+		_, waitErr := windows.WaitForSingleObject(process.Process, windows.INFINITE)
+		return nil, errors.Join(err, waitErr)
+	}
+	command.Process = child
 	return job, nil
+}
+
+// SpawnChildWithOutput is SpawnChildInJob for captured output. The caller
+// must use the returned wait function. Without Cmd.Start, Cmd.Wait reaps
+// command.Process but knows nothing about our output pipes.
+func SpawnChildWithOutput(command *exec.Cmd) (*OwnedJob, func() error, error) {
+	return spawnWithOutputPipes(command)
 }
 
 // CaptureUntilOwnerExits is Capture for a command that must not outlive this
 // process, however this process ends. The job that spawnOwnedChild gives every
-// command does that here: Windows closes it when this process ends. A process
-// that is killed after it created the command and before it assigned the job
-// leaves the command behind, suspended, with none of its code run (#2349).
+// command does that here. Windows closes it when this process ends.
 //
 // Once stdout or stderr passes maxBytes, the job is closed and the call fails.
 func CaptureUntilOwnerExits(ctx context.Context, command *exec.Cmd, maxBytes int) (ProcessOutput, error) {
@@ -111,37 +157,19 @@ func CaptureUntilOwnerExits(ctx context.Context, command *exec.Cmd, maxBytes int
 	return captureLimited(ctx, command, maxBytes)
 }
 
-// killAndReap kills a started command and waits for it.
-func killAndReap(command *exec.Cmd) {
-	_ = command.Process.Kill()
-	_ = command.Wait()
-}
-
-// OwnedJobAttachChild puts process in a new kill-on-close job.
-func OwnedJobAttachChild(process *os.Process) (*OwnedJob, error) {
-	handle, err := windows.CreateJobObject(nil, nil)
+func newKillOnCloseJob(name *uint16) (*OwnedJob, error) {
+	handle, err := windows.CreateJobObject(nil, name)
 	if err != nil {
-		return nil, fmt.Errorf("create child job: %w", err)
+		return nil, fmt.Errorf("create job: %w", err)
 	}
-	job := &OwnedJob{handle: uintptr(handle)}
 	var limits windows.JOBOBJECT_EXTENDED_LIMIT_INFORMATION
 	limits.BasicLimitInformation.LimitFlags = windows.JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
 	if _, err := windows.SetInformationJobObject(handle, windows.JobObjectExtendedLimitInformation,
 		uintptr(unsafe.Pointer(&limits)), uint32(unsafe.Sizeof(limits))); err != nil {
-		job.close()
-		return nil, fmt.Errorf("configure child job: %w", err)
+		_ = windows.CloseHandle(handle)
+		return nil, fmt.Errorf("configure job: %w", err)
 	}
-	child, err := windows.OpenProcess(windows.PROCESS_SET_QUOTA|windows.PROCESS_TERMINATE, false, uint32(process.Pid))
-	if err != nil {
-		job.close()
-		return nil, fmt.Errorf("missing child process handle: %w", err)
-	}
-	defer windows.CloseHandle(child)
-	if err := windows.AssignProcessToJobObject(handle, child); err != nil {
-		job.close()
-		return nil, fmt.Errorf("assign child job: %w", err)
-	}
-	return job, nil
+	return &OwnedJob{handle: uintptr(handle)}, nil
 }
 
 // OwnedJobAssignCurrentProcessNamed puts this process in a new, named,
@@ -151,24 +179,16 @@ func OwnedJobAssignCurrentProcessNamed(name string) (*OwnedJob, error) {
 	if err != nil {
 		return nil, err
 	}
-	handle, err := windows.CreateJobObject(nil, wide)
+	job, err := newKillOnCloseJob(wide)
 	if err != nil {
-		return nil, fmt.Errorf("create worker job: %w", err)
-	}
-	job := &OwnedJob{handle: uintptr(handle)}
-	var limits windows.JOBOBJECT_EXTENDED_LIMIT_INFORMATION
-	limits.BasicLimitInformation.LimitFlags = windows.JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
-	if _, err := windows.SetInformationJobObject(handle, windows.JobObjectExtendedLimitInformation,
-		uintptr(unsafe.Pointer(&limits)), uint32(unsafe.Sizeof(limits))); err != nil {
-		job.close()
-		return nil, fmt.Errorf("configure worker job: %w", err)
+		return nil, err
 	}
 	current, err := windows.GetCurrentProcess()
 	if err != nil {
 		job.close()
 		return nil, fmt.Errorf("assign worker job: %w", err)
 	}
-	if err := windows.AssignProcessToJobObject(handle, current); err != nil {
+	if err := windows.AssignProcessToJobObject(windows.Handle(job.handle), current); err != nil {
 		job.close()
 		return nil, fmt.Errorf("assign worker job: %w", err)
 	}
@@ -208,18 +228,15 @@ type jobAccounting struct {
 }
 
 const (
-	jobObjectBasicAccountingInformation = 1
-	jobObjectQuery                      = 0x0004
-	jobObjectTerminate                  = 0x0008
-	processSynchronize                  = windows.SYNCHRONIZE
+	jobObjectQuery     = 0x0004
+	jobObjectTerminate = 0x0008
+	processSynchronize = windows.SYNCHRONIZE
 )
 
 var (
 	kernel32Jobs       = windows.NewLazySystemDLL("kernel32.dll")
 	procIsProcessInJob = kernel32Jobs.NewProc("IsProcessInJob")
 	procOpenJobObjectW = kernel32Jobs.NewProc("OpenJobObjectW")
-
-	procNtResumeProcess = windows.NewLazySystemDLL("ntdll.dll").NewProc("NtResumeProcess")
 )
 
 // captureProcesses adds an owned handle of every process in the job that is
@@ -303,6 +320,25 @@ func (j *OwnedJob) captureProcessIDs(ids []uint32, processes map[uint32]windows.
 	return firstError
 }
 
+func (j *OwnedJob) accounting() (jobAccounting, error) {
+	var info jobAccounting
+	if err := windows.QueryInformationJobObject(windows.Handle(j.handle), windows.JobObjectBasicAccountingInformation,
+		uintptr(unsafe.Pointer(&info)), uint32(unsafe.Sizeof(info)), nil); err != nil {
+		return jobAccounting{}, fmt.Errorf("query job: %w", err)
+	}
+	return info, nil
+}
+
+// CPUTime includes the worker and all its descendants, even those that
+// exited between samples. The kernel reports cumulative 100 ns intervals.
+func (j *OwnedJob) CPUTime() (time.Duration, error) {
+	info, err := j.accounting()
+	if err != nil {
+		return 0, err
+	}
+	return time.Duration(info.TotalUserTime+info.TotalKernelTime) * 100, nil
+}
+
 // Terminate terminates every process in the job without waiting for them to
 // exit, for an owner that waits on the process it started.
 func (j *OwnedJob) Terminate(exitCode uint32) error {
@@ -332,10 +368,9 @@ func (j *OwnedJob) TerminateAndWait(exitCode uint32, timeout time.Duration) erro
 		if err := j.captureProcesses(processes); err != nil && captureError == nil {
 			captureError = err
 		}
-		var info jobAccounting
-		if err := windows.QueryInformationJobObject(windows.Handle(j.handle), jobObjectBasicAccountingInformation,
-			uintptr(unsafe.Pointer(&info)), uint32(unsafe.Sizeof(info)), nil); err != nil {
-			teardownError = fmt.Errorf("query job: %w", err)
+		info, err := j.accounting()
+		if err != nil {
+			teardownError = err
 			break
 		}
 		if info.ActiveProcesses == 0 {
@@ -376,30 +411,76 @@ func (j *OwnedJob) TerminateAndWait(exitCode uint32, timeout time.Duration) erro
 // WorkerJobName is the name of the job a worker with this pid and process
 // birth puts itself in.
 func WorkerJobName(pid uint32, processBirth string) string {
+	return workerObjectName("mj-worker", pid, processBirth)
+}
+
+// WorkerStopEventName is the name of the event a worker with this pid and
+// process birth waits on for a graceful stop, which Windows has in place of
+// SIGTERM. Like the job's name it carries the birth, so a stop never signals
+// a later process that reuses the pid.
+func WorkerStopEventName(pid uint32, processBirth string) string {
+	return workerObjectName("mj-worker-stop", pid, processBirth)
+}
+
+// workerObjectName is the session-local name of a kernel object that belongs
+// to the worker with this pid and process birth.
+func workerObjectName(prefix string, pid uint32, processBirth string) string {
 	sanitized := strings.Map(func(r rune) rune {
 		if r < 0x80 && (r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || r == '-' || r == '_') {
 			return r
 		}
 		return '-'
 	}, processBirth)
-	return fmt.Sprintf(`Local\mj-worker-%d-%s`, pid, sanitized)
+	return fmt.Sprintf(`Local\%s-%d-%s`, prefix, pid, sanitized)
+}
+
+// CreateNamedEvent creates the unsignaled manual-reset event called name,
+// with the default security of this process's token and a handle that
+// children do not inherit. A name another process already holds is an
+// error, because the name must identify this process alone.
+func CreateNamedEvent(name string) (windows.Handle, error) {
+	wide, err := windows.UTF16PtrFromString(name)
+	if err != nil {
+		return 0, err
+	}
+	handle, err := windows.CreateEvent(nil, 1, 0, wide)
+	if err != nil {
+		if handle != 0 {
+			_ = windows.CloseHandle(handle)
+		}
+		return 0, fmt.Errorf("create event %s: %w", name, err)
+	}
+	return handle, nil
+}
+
+// SignalNamedEvent sets the event called name; false when no such event
+// exists.
+func SignalNamedEvent(name string) (bool, error) {
+	wide, err := windows.UTF16PtrFromString(name)
+	if err != nil {
+		return false, err
+	}
+	handle, err := windows.OpenEvent(windows.EVENT_MODIFY_STATE, false, wide)
+	if err != nil {
+		if errors.Is(err, windows.ERROR_FILE_NOT_FOUND) {
+			return false, nil
+		}
+		return false, fmt.Errorf("open event %s: %w", name, err)
+	}
+	defer func() { _ = windows.CloseHandle(handle) }()
+	if err := windows.SetEvent(handle); err != nil {
+		return false, fmt.Errorf("set event %s: %w", name, err)
+	}
+	return true, nil
 }
 
 // TerminateAndWaitNamedJob terminates the job called name and waits for it;
 // false when no such job exists.
 func TerminateAndWaitNamedJob(name string, timeout time.Duration) (bool, error) {
-	wide, err := windows.UTF16PtrFromString(name)
-	if err != nil {
+	job, found, err := OpenNamedJob(name)
+	if err != nil || !found {
 		return false, err
 	}
-	handle, _, callError := procOpenJobObjectW.Call(uintptr(jobObjectTerminate|jobObjectQuery), 0, uintptr(unsafe.Pointer(wide)))
-	if handle == 0 {
-		if errors.Is(callError, windows.ERROR_FILE_NOT_FOUND) {
-			return false, nil
-		}
-		return false, callError
-	}
-	job := &OwnedJob{handle: handle}
 	defer job.close()
 	if err := job.TerminateAndWait(1, timeout); err != nil {
 		return false, err
@@ -407,44 +488,22 @@ func TerminateAndWaitNamedJob(name string, timeout time.Duration) (bool, error) 
 	return true, nil
 }
 
-// SpawnChildInJob starts command suspended, assigns it to a kill-on-close
-// job, then resumes its initial thread, so no descendant escapes the job.
-func SpawnChildInJob(command *exec.Cmd) (*OwnedJob, error) {
-	if command.SysProcAttr == nil {
-		command.SysProcAttr = &syscall.SysProcAttr{}
-	}
-	command.SysProcAttr.CreationFlags |= windows.CREATE_SUSPENDED
-	if err := SpawnChild(command); err != nil {
-		return nil, fmt.Errorf("spawn suspended child: %w", err)
-	}
-	job, err := resumeInJob(command.Process)
+// OpenNamedJob opens the job called name to terminate and wait for it; false
+// when no such job exists. While the handle is open the job outlives its
+// other handles, so KILL_ON_JOB_CLOSE cannot start an unawaited teardown.
+func OpenNamedJob(name string) (*OwnedJob, bool, error) {
+	wide, err := windows.UTF16PtrFromString(name)
 	if err != nil {
-		_ = command.Process.Kill()
-		return nil, err
+		return nil, false, err
 	}
-	return job, nil
-}
-
-// resumeInJob assigns a process started suspended to a new job, then lets it
-// run. NtResumeProcess resumes it through its handle: finding its thread with
-// a Toolhelp snapshot walks every thread on the machine, which cost 45 ms for
-// each child on a desktop PC.
-func resumeInJob(process *os.Process) (*OwnedJob, error) {
-	job, err := OwnedJobAttachChild(process)
-	if err != nil {
-		return nil, err
+	handle, _, callError := procOpenJobObjectW.Call(uintptr(jobObjectTerminate|jobObjectQuery), 0, uintptr(unsafe.Pointer(wide)))
+	if handle == 0 {
+		if errors.Is(callError, windows.ERROR_FILE_NOT_FOUND) {
+			return nil, false, nil
+		}
+		return nil, false, callError
 	}
-	child, err := windows.OpenProcess(windows.PROCESS_SUSPEND_RESUME, false, uint32(process.Pid))
-	if err != nil {
-		job.close()
-		return nil, fmt.Errorf("open suspended child: %w", err)
-	}
-	defer windows.CloseHandle(child)
-	if status, _, _ := procNtResumeProcess.Call(uintptr(child)); status != 0 {
-		job.close()
-		return nil, fmt.Errorf("resume child: %w", windows.NTStatus(status))
-	}
-	return job, nil
+	return &OwnedJob{handle: handle}, true, nil
 }
 
 // ProcessBirthIdentity is the birth identity of process pid: its creation
@@ -482,50 +541,49 @@ func parseWindowsBirthFiletime(birth string) (uint64, bool) {
 }
 
 // WaitForProcessExitByBirth waits, up to timeout, for the process pid whose
-// birth identity is processBirth to exit. A process that is gone, or whose pid
-// another process now holds, needs no wait.
-func WaitForProcessExitByBirth(pid uint32, processBirth string, timeout time.Duration) error {
+// birth identity is processBirth to exit, and reports whether it did. A
+// process that is gone, or whose pid another process now holds, has exited.
+// A timeout is not an error: it returns false.
+func WaitForProcessExitByBirth(pid uint32, processBirth string, timeout time.Duration) (bool, error) {
 	expected, ok := parseWindowsBirthFiletime(processBirth)
 	if !ok {
-		return errors.New("invalid Windows process birth identity")
+		return false, errors.New("invalid Windows process birth identity")
 	}
 	handle, err := windows.OpenProcess(windows.PROCESS_QUERY_LIMITED_INFORMATION|processSynchronize, false, pid)
 	if err != nil {
 		if errors.Is(err, windows.ERROR_INVALID_PARAMETER) || errors.Is(err, windows.ERROR_NOT_FOUND) {
-			return nil
+			return true, nil
 		}
-		return fmt.Errorf("open process %d: %w", pid, err)
+		return false, fmt.Errorf("open process %d: %w", pid, err)
 	}
 	defer windows.CloseHandle(handle)
 	birth, err := processCreationTime(handle)
 	if err != nil {
-		return fmt.Errorf("get process creation time: %w", err)
+		return false, fmt.Errorf("get process creation time: %w", err)
 	}
 	if birth != expected {
-		return nil
+		return true, nil
 	}
-	millis := uint32(min(timeout.Milliseconds(), int64(^uint32(0)-1)))
+	millis := uint32(min(max(timeout, 0).Milliseconds(), int64(^uint32(0)-1)))
 	event, err := windows.WaitForSingleObject(handle, millis)
-	if err != nil {
-		return fmt.Errorf("wait for process exit: %w", err)
+	switch {
+	case err != nil:
+		return false, fmt.Errorf("wait for process exit: %w", err)
+	case event == windows.WAIT_OBJECT_0:
+		return true, nil
+	case event == uint32(windows.WAIT_TIMEOUT):
+		return false, nil
+	default:
+		return false, fmt.Errorf("wait for process %d: unexpected wait result %d", pid, event)
 	}
-	if event == uint32(windows.WAIT_TIMEOUT) {
-		return fmt.Errorf("process %d did not exit before teardown deadline", pid)
-	}
-	return nil
 }
 
 // SpawnDetachedWorkerWindows starts command detached from this process, its
 // job and its console, with stdin on NUL and stdout and stderr appended to
 // logPath.
 //
-// The child inherits exactly those two handles
-// (PROC_THREAD_ATTRIBUTE_HANDLE_LIST) and nothing else this process holds. A
-// launcher run by an SSH server holds inheritable duplicates of the session's
-// pipes, and a child that inherited one would keep the SSH session open for as
-// long as it lives. exec.Cmd cannot express a handle list, so the process is
-// created here; only the program, arguments, working directory and environment
-// of command are used.
+// The child inherits only NUL and the log. Inheriting a launcher pipe
+// held by an SSH server could keep the session open for the worker's life.
 //
 // The child leaves the job this process runs in (CREATE_BREAKAWAY_FROM_JOB),
 // so that an SSH server ending its session's job does not end the worker.
@@ -543,53 +601,7 @@ func SpawnDetachedWorkerWindows(command *exec.Cmd, logPath string, acceptEnclosi
 		return 0, false, err
 	}
 	defer log.Close()
-	logHandle := windows.Handle(log.Fd())
-	if err := windows.SetHandleInformation(logHandle, windows.HANDLE_FLAG_INHERIT, windows.HANDLE_FLAG_INHERIT); err != nil {
-		return 0, false, fmt.Errorf("make the worker log inheritable: %w", err)
-	}
-	nulName, err := windows.UTF16PtrFromString("NUL")
-	if err != nil {
-		return 0, false, err
-	}
-	inheritable := windows.SecurityAttributes{InheritHandle: 1}
-	inheritable.Length = uint32(unsafe.Sizeof(inheritable))
-	nul, err := windows.CreateFile(nulName, windows.GENERIC_READ, windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE,
-		&inheritable, windows.OPEN_EXISTING, 0, 0)
-	if err != nil {
-		return 0, false, fmt.Errorf("open NUL for the worker: %w", err)
-	}
-	defer windows.CloseHandle(nul)
-
-	commandLine, err := windowsCommandLine(command)
-	if err != nil {
-		return 0, false, err
-	}
-	environment := windowsEnvironmentBlock(command)
-	var directory *uint16
-	if command.Dir != "" {
-		if directory, err = windows.UTF16PtrFromString(command.Dir); err != nil {
-			return 0, false, err
-		}
-	}
-
-	handles := [2]windows.Handle{nul, logHandle}
-	attributes, err := windows.NewProcThreadAttributeList(1)
-	if err != nil {
-		return 0, false, fmt.Errorf("initialize the process attribute list: %w", err)
-	}
-	defer attributes.Delete()
-	if err := attributes.Update(windows.PROC_THREAD_ATTRIBUTE_HANDLE_LIST, unsafe.Pointer(&handles[0]),
-		unsafe.Sizeof(handles)); err != nil {
-		return 0, false, fmt.Errorf("list the handles the worker inherits: %w", err)
-	}
-	var startup windows.StartupInfoEx
-	startup.StartupInfo.Cb = uint32(unsafe.Sizeof(startup))
-	startup.StartupInfo.Flags = windows.STARTF_USESTDHANDLES
-	startup.StartupInfo.StdInput = handles[0]
-	startup.StartupInfo.StdOutput = handles[1]
-	startup.StartupInfo.StdErr = handles[1]
-	startup.ProcThreadAttributeList = attributes.List()
-	flags := uint32(windows.EXTENDED_STARTUPINFO_PRESENT | windows.CREATE_NO_WINDOW | windows.CREATE_NEW_PROCESS_GROUP)
+	flags := uint32(windows.CREATE_NO_WINDOW | windows.CREATE_NEW_PROCESS_GROUP)
 	if acceptEnclosingJob {
 		breakaway, stays, err := enclosingJobBreakaway()
 		if err != nil {
@@ -602,15 +614,7 @@ func SpawnDetachedWorkerWindows(command *exec.Cmd, logPath string, acceptEnclosi
 	} else {
 		flags |= windows.CREATE_BREAKAWAY_FROM_JOB
 	}
-	var environmentPointer *uint16
-	if environment != nil {
-		flags |= windows.CREATE_UNICODE_ENVIRONMENT
-		environmentPointer = &environment[0]
-	}
-	var process windows.ProcessInformation
-	err = windows.CreateProcess(nil, &commandLine[0], nil, nil, true, flags, environmentPointer, directory,
-		&startup.StartupInfo, &process)
-	runtime.KeepAlive(handles)
+	process, err := createWindowsProcess(command, [3]*os.File{nil, log, log}, syscall.SysProcAttr{CreationFlags: flags}, 0)
 	if err != nil {
 		if errors.Is(err, windows.ERROR_ACCESS_DENIED) {
 			return 0, false, fmt.Errorf("enclosing Windows Job Object does not allow CREATE_BREAKAWAY_FROM_JOB: %w", err)
@@ -618,7 +622,6 @@ func SpawnDetachedWorkerWindows(command *exec.Cmd, logPath string, acceptEnclosi
 		return 0, false, fmt.Errorf("spawn detached worker: %w", err)
 	}
 	_ = windows.CloseHandle(process.Process)
-	_ = windows.CloseHandle(process.Thread)
 	return process.ProcessId, stayedInJob, nil
 }
 
@@ -648,99 +651,211 @@ func enclosingJobBreakaway() (breakaway, stays bool, err error) {
 	return allowed, !allowed && !silent, nil
 }
 
-// windowsCommandLine is the program and arguments of command as one
-// NUL-terminated command line, quoted so CommandLineToArgvW (and the MSVC
-// runtime) read the arguments back.
-func windowsCommandLine(command *exec.Cmd) ([]uint16, error) {
-	program := command.Path
-	if program == "" && len(command.Args) > 0 {
-		program = command.Args[0]
+// WindowsApplication resolves the image separately from argv[0]. As in
+// os/exec, a relative Path is relative to Dir and never searched on PATH.
+func WindowsApplication(command *exec.Cmd) (string, error) {
+	if command.Err != nil {
+		return "", command.Err
 	}
-	arguments := []string{program}
-	if len(command.Args) > 1 {
-		arguments = append(arguments, command.Args[1:]...)
+	path := command.Path
+	if path == "" {
+		return "", errors.New("exec: no command")
 	}
-	var line []uint16
-	for index, argument := range arguments {
-		units := utf16.Encode([]rune(argument))
-		if slices.Contains(units, 0) {
-			return nil, fmt.Errorf("a command line argument contains a NUL: %q", argument)
-		}
-		if index > 0 {
-			line = append(line, ' ')
-		}
-		plain := len(units) > 0 && !slices.ContainsFunc(units, func(unit uint16) bool {
-			return unit == 0x20 || unit == 0x09 || unit == 0x0A || unit == 0x0B || unit == 0x22
-		})
-		if plain {
-			line = append(line, units...)
-			continue
-		}
-		line = append(line, '"')
-		backslashes := 0
-		for _, unit := range units {
-			if unit == '\\' {
-				backslashes++
-				continue
+	if path == "." || path == ".." {
+		return "", &exec.Error{Name: path, Err: exec.ErrNotFound}
+	}
+	if strings.IndexByte(path, 0) >= 0 {
+		return "", syscall.EINVAL
+	}
+	if !filepath.IsAbs(path) {
+		if command.Dir != "" {
+			dir, err := filepath.Abs(command.Dir)
+			if err != nil {
+				return "", err
 			}
-			if unit == '"' {
-				// Backslashes before a quote are doubled, and the quote escaped.
-				line = appendRepeated(line, '\\', backslashes*2+1)
-			} else {
-				line = appendRepeated(line, '\\', backslashes)
+			volume := filepath.VolumeName(path)
+			switch {
+			case os.IsPathSeparator(path[0]):
+				path = filepath.VolumeName(dir) + path
+			case volume == "" || strings.EqualFold(volume, filepath.VolumeName(dir)):
+				path = filepath.Join(dir, path[len(volume):])
 			}
-			backslashes = 0
-			line = append(line, unit)
 		}
-		// Backslashes before the closing quote are doubled.
-		line = appendRepeated(line, '\\', backslashes*2)
-		line = append(line, '"')
+		absolute, err := filepath.Abs(path)
+		if err != nil {
+			return "", err
+		}
+		path = absolute
 	}
-	return append(line, 0), nil
+	for _, ext := range executableExtensions(pathext()) {
+		if strings.EqualFold(filepath.Ext(path), ext) {
+			return path, nil
+		}
+	}
+	return exec.LookPath(path)
 }
 
-func appendRepeated(line []uint16, unit uint16, count int) []uint16 {
-	for i := 0; i < count; i++ {
-		line = append(line, unit)
-	}
-	return line
-}
-
-// windowsEnvironmentBlock is command's environment as a Unicode block, or nil
-// when command sets none and the child inherits this process's. Names compare
-// case-insensitively on Windows; the sorted order the block requires follows
-// from the map.
-func windowsEnvironmentBlock(command *exec.Cmd) []uint16 {
-	if command.Env == nil {
-		return nil
-	}
-	variables := map[string]string{}
+// windowsEnvironmentBlock encodes the case-insensitive, last-value-wins
+// environment from Cmd.Environ, including SYSTEMROOT. Environ silently
+// drops entries containing NUL, which Start would reject.
+func windowsEnvironmentBlock(command *exec.Cmd) ([]uint16, error) {
 	for _, entry := range command.Env {
-		// A name may start with `=` (`=C:`), so the separator is the first
-		// `=` after the first character.
-		start := min(1, len(entry))
-		separator := strings.IndexByte(entry[start:], '=')
-		if separator < 0 {
-			continue
+		if strings.IndexByte(entry, 0) >= 0 {
+			return nil, errors.New("exec: environment variable contains NUL")
 		}
-		name := entry[:separator+start]
-		variables[strings.ToUpper(name)] = entry
 	}
-	names := make([]string, 0, len(variables))
-	for name := range variables {
-		names = append(names, name)
+	env := command.Environ()
+	key := func(entry string) string {
+		// A drive's current directory has a name like "=C:".
+		start := min(1, len(entry))
+		name, _, _ := strings.Cut(entry[start:], "=")
+		return strings.ToUpper(entry[:start+len(name)])
 	}
-	slices.Sort(names)
+	slices.SortFunc(env, func(a, b string) int {
+		return strings.Compare(key(a), key(b))
+	})
 	var block []uint16
-	for _, name := range names {
-		block = append(block, utf16.Encode([]rune(variables[name]))...)
+	for _, entry := range env {
+		block = append(block, utf16.Encode([]rune(entry))...)
 		block = append(block, 0)
 	}
 	block = append(block, 0)
 	if len(block) == 1 {
 		block = append(block, 0)
 	}
-	return block
+	return block, nil
+}
+
+// duplicateStandardHandle pins file through duplication, without changing
+// its inheritance bit or detaching it from the runtime poller.
+func duplicateStandardHandle(file *os.File, input bool) (windows.Handle, error) {
+	if file == nil {
+		mode := os.O_WRONLY
+		if input {
+			mode = os.O_RDONLY
+		}
+		nul, err := os.OpenFile(os.DevNull, mode, 0)
+		if err != nil {
+			return 0, err
+		}
+		defer nul.Close() //nolint:errcheck // NUL has no data to flush
+		file = nul
+	}
+	conn, err := file.SyscallConn()
+	if err != nil {
+		return 0, err
+	}
+	var duplicate windows.Handle
+	var dupErr error
+	if err := conn.Control(func(fd uintptr) {
+		if fd != 0 {
+			current := windows.CurrentProcess()
+			dupErr = windows.DuplicateHandle(current, windows.Handle(fd), current, &duplicate, 0, true, windows.DUPLICATE_SAME_ACCESS)
+		}
+	}); err != nil {
+		return 0, err
+	}
+	return duplicate, dupErr
+}
+
+// createWindowsProcess owns the temporary inheritable handles and the
+// initial thread handle. The caller owns the returned process handle.
+func createWindowsProcess(command *exec.Cmd, files [3]*os.File, sys syscall.SysProcAttr, job windows.Handle) (*windows.ProcessInformation, error) {
+	path, err := WindowsApplication(command)
+	if err != nil {
+		return nil, err
+	}
+	application, err := windows.UTF16PtrFromString(path)
+	if err != nil {
+		return nil, err
+	}
+	line := sys.CmdLine
+	if line == "" {
+		args := slices.Clone(command.Args)
+		if len(args) == 0 {
+			args = []string{command.Path}
+		}
+		for i, arg := range args {
+			args[i] = syscall.EscapeArg(arg)
+		}
+		line = strings.Join(args, " ")
+	}
+	commandLine, err := windows.UTF16PtrFromString(line)
+	if err != nil {
+		return nil, err
+	}
+	var directory *uint16
+	if command.Dir != "" {
+		if directory, err = windows.UTF16PtrFromString(command.Dir); err != nil {
+			return nil, err
+		}
+	}
+	environment, err := windowsEnvironmentBlock(command)
+	if err != nil {
+		return nil, err
+	}
+
+	attributes, err := windows.NewProcThreadAttributeList(2)
+	if err != nil {
+		return nil, fmt.Errorf("initialize process attribute list: %w", err)
+	}
+	defer attributes.Delete()
+	if job != 0 {
+		// WinBase.h: ProcThreadAttributeValue(JobList = 13, FALSE, TRUE, FALSE).
+		const procThreadAttributeJobList = 0x0002000d
+		if err := attributes.Update(procThreadAttributeJobList, unsafe.Pointer(&job), unsafe.Sizeof(job)); err != nil {
+			return nil, fmt.Errorf("set child job list: %w", err)
+		}
+	}
+
+	var startup windows.StartupInfoEx
+	startup.Cb = uint32(unsafe.Sizeof(startup))
+	startup.Flags = windows.STARTF_USESTDHANDLES
+	if sys.HideWindow {
+		startup.Flags |= windows.STARTF_USESHOWWINDOW
+		startup.ShowWindow = windows.SW_HIDE
+	}
+	var handles []windows.Handle
+	if !sys.NoInheritHandles {
+		// Never change inheritance on a caller's files. Only the duplicates
+		// explicitly listed below and requested extra handles may escape.
+		var std [3]windows.Handle
+		for i, file := range files {
+			if i == 2 && file != nil && file == files[1] {
+				std[i] = std[1]
+				continue
+			}
+			std[i], err = duplicateStandardHandle(file, i == 0)
+			if err != nil {
+				return nil, fmt.Errorf("duplicate standard handle %d: %w", i, err)
+			}
+			if std[i] != 0 {
+				defer func() { _ = windows.CloseHandle(std[i]) }()
+				handles = append(handles, std[i])
+			}
+		}
+		startup.StdInput, startup.StdOutput, startup.StdErr = std[0], std[1], std[2]
+		for _, handle := range sys.AdditionalInheritedHandles {
+			if h := windows.Handle(handle); h != 0 && !slices.Contains(handles, h) {
+				handles = append(handles, h)
+			}
+		}
+	}
+	if len(handles) != 0 {
+		if err := attributes.Update(windows.PROC_THREAD_ATTRIBUTE_HANDLE_LIST, unsafe.Pointer(&handles[0]),
+			uintptr(len(handles))*unsafe.Sizeof(handles[0])); err != nil {
+			return nil, fmt.Errorf("set inherited handles: %w", err)
+		}
+	}
+	startup.ProcThreadAttributeList = attributes.List()
+	flags := sys.CreationFlags | windows.EXTENDED_STARTUPINFO_PRESENT | windows.CREATE_UNICODE_ENVIRONMENT
+	var process windows.ProcessInformation
+	if err := windows.CreateProcess(application, commandLine, nil, nil, len(handles) != 0, flags, &environment[0],
+		directory, &startup.StartupInfo, &process); err != nil {
+		return nil, &os.PathError{Op: "fork/exec", Path: path, Err: err}
+	}
+	_ = windows.CloseHandle(process.Thread)
+	return &process, nil
 }
 
 // isBrokenPipe is whether a write failed because the reader is gone.
@@ -895,7 +1010,35 @@ func (j *OwnedJob) WorkerMembers(ids []uint32) ([]WorkerIdentity, error) {
 // TerminateWorkerMember pins the process, checks its birth and job membership,
 // and terminates the handle rather than a potentially reused process ID.
 func (j *OwnedJob) TerminateWorkerMember(identity WorkerIdentity) error {
-	handle, err := windows.OpenProcess(windows.PROCESS_TERMINATE|windows.PROCESS_QUERY_LIMITED_INFORMATION|windows.SYNCHRONIZE, false, identity.Pid)
+	return j.withWorkerMember(identity, windows.PROCESS_TERMINATE, func(handle windows.Handle) error {
+		if err := windows.TerminateProcess(handle, 1); err != nil {
+			return fmt.Errorf("terminate job process %d: %w", identity.Pid, err)
+		}
+		return nil
+	})
+}
+
+// WorkerMemberImage returns the executable only for a live member of this
+// job with the requested birth identity.
+func (j *OwnedJob) WorkerMemberImage(identity WorkerIdentity) (image string, found bool, err error) {
+	err = j.withWorkerMember(identity, 0, func(handle windows.Handle) error {
+		// The longest path Windows supports, in UTF-16 units.
+		buffer := make([]uint16, 32_768)
+		size := uint32(len(buffer))
+		if err := windows.QueryFullProcessImageName(handle, 0, &buffer[0], &size); err != nil {
+			return fmt.Errorf("read the executable of process %d: %w", identity.Pid, err)
+		}
+		image = windows.UTF16ToString(buffer[:size])
+		found = true
+		return nil
+	})
+	return image, found, err
+}
+
+// Keep the same handle from the identity checks through the operation so
+// PID reuse cannot redirect it to another process.
+func (j *OwnedJob) withWorkerMember(identity WorkerIdentity, access uint32, use func(windows.Handle) error) error {
+	handle, err := windows.OpenProcess(access|windows.PROCESS_QUERY_LIMITED_INFORMATION|windows.SYNCHRONIZE, false, identity.Pid)
 	if errors.Is(err, windows.ERROR_INVALID_PARAMETER) || errors.Is(err, windows.ERROR_NOT_FOUND) {
 		return nil
 	}
@@ -928,13 +1071,13 @@ func (j *OwnedJob) TerminateWorkerMember(identity WorkerIdentity) error {
 	if wait != uint32(windows.WAIT_TIMEOUT) {
 		return fmt.Errorf("unexpected job process wait result %d", wait)
 	}
-	if err := windows.TerminateProcess(handle, 1); err != nil {
-		// The process may have exited between the wait and termination.
+	if err := use(handle); err != nil {
+		// The process may have exited after the wait.
 		wait, waitErr := windows.WaitForSingleObject(handle, 0)
 		if waitErr == nil && wait == windows.WAIT_OBJECT_0 {
 			return nil
 		}
-		return fmt.Errorf("terminate job process %d: %w", identity.Pid, err)
+		return err
 	}
 	return nil
 }
