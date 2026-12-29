@@ -3988,6 +3988,9 @@ func (p *ProjectionPage) Flush() error {
 		if _, err := tx.Exec("INSERT INTO materialized_accepted_commands(session_id, command_id, accepted_ordinal, command_digest, terminal_ordinal, discarded, command_kind) VALUES (?1, ?2, ?3, ?4, NULL, 0, ?5) ON CONFLICT(session_id, command_id) DO UPDATE SET accepted_ordinal=excluded.accepted_ordinal, command_digest=excluded.command_digest, terminal_ordinal=NULL, discarded=0, command_kind=excluded.command_kind", sessionID, accepted.CommandID, accepted.AcceptedOrdinal, accepted.CommandDigest, kind); err != nil {
 			return err
 		}
+		if err := recordLateStartupTurnWith(tx, sessionID, &accepted); err != nil {
+			return err
+		}
 	}
 	// A replay can queue the same ID after its earlier completion in this page.
 	for _, completed := range p.pending.CompletedCommands {
