@@ -410,6 +410,12 @@ type definition struct {
 	cancel       context.CancelFunc
 	// Only Sync starts a credential watcher, on first live adoption.
 	watching bool
+	// A named read of an unwatched owner can request one check.
+	requested *credentialCheck
+}
+
+type credentialCheck struct {
+	again bool
 }
 
 // homeEditRetry is when the watch may launch the next re-probe for an
@@ -1094,7 +1100,9 @@ func (c *ProfileCatalog) claimEnabled(in *inner, shared *core.Config, adopt bool
 		if def := in.definitions[identity]; adopt && !def.watching {
 			def.watching = true
 			in.definitions[identity] = def
-			go c.watchDefinitionCredentials(def.cancellation, identity)
+			if def.requested == nil {
+				go c.watchDefinitionCredentials(def.cancellation, identity)
+			}
 		}
 	}
 	return started
@@ -1211,6 +1219,33 @@ func (c *ProfileCatalog) watchDefinitionCredentials(ctx context.Context, identit
 		if timer != nil {
 			timer.Stop()
 		}
+	}
+}
+
+// checkRequestedCredentials serves explicit reads only. Requests arriving
+// during a slow read share one follow-up pass. If Sync adopts a draft
+// meanwhile, this goroutine becomes its live watcher.
+func (c *ProfileCatalog) checkRequestedCredentials(ctx context.Context, identity string) {
+	for {
+		c.checkCredentials(ctx, identity, false)
+		in, unlock := c.lock()
+		if ctx.Err() != nil {
+			unlock()
+			return
+		}
+		def := in.definitions[identity]
+		if !def.watching && def.requested.again {
+			def.requested.again = false
+			unlock()
+			continue
+		}
+		def.requested = nil
+		in.definitions[identity] = def
+		unlock()
+		if def.watching {
+			c.watchDefinitionCredentials(ctx, identity)
+		}
+		return
 	}
 }
 
@@ -1901,6 +1936,13 @@ func (c *ProfileCatalog) attemptRefresh(def *definition, model *string) *probeAt
 	return c.buildAttempt(def, model, true)
 }
 
+// probeInputs records what a probe started with. Changes while it runs
+// must remain visible to the home and credential watchers.
+type probeInputs struct {
+	homeDigest *[32]byte
+	login      accounts.CredentialObservation
+}
+
 func (c *ProfileCatalog) buildAttempt(def *definition, model *string, refresh bool) *probeAttempt {
 	id := def.id
 	config := def.config
@@ -1909,6 +1951,24 @@ func (c *ProfileCatalog) buildAttempt(def *definition, model *string, refresh bo
 	if model != nil {
 		value := *model
 		selected = &value
+	}
+	home, hasHome := definitionHomeAndKind(def)
+	capture := func() probeInputs {
+		var inputs probeInputs
+		if hasHome {
+			if files, ok := hashHomeInputs(home.path, home.kind); ok {
+				digest := homeDigest(home.kind, files)
+				inputs.homeDigest = &digest
+			}
+		}
+		profile := config.Profiles[id]
+		login, err := c.readCredentials(cancellation, id, &profile)
+		if err != nil {
+			// A later successful read can wake even a missing login.
+			login.Credentials = "unreadable"
+		}
+		inputs.login = login
+		return inputs
 	}
 	var probe func() (Discovery, error)
 	if c.probe != nil {
@@ -1921,52 +1981,33 @@ func (c *ProfileCatalog) buildAttempt(def *definition, model *string, refresh bo
 			run = c.probe.modelProbe(id, *selected)
 		}
 		probe = func() (Discovery, error) {
+			inputs := capture()
 			choices, err := run(cancellation)
-			if err != nil {
-				return Discovery{}, err
-			}
-			return Discovery{Choices: choices, Probed: true}, nil
+			return Discovery{Choices: choices, Probed: err == nil, inputs: inputs}, err
 		}
 	} else {
 		probe = func() (Discovery, error) {
-			return DiscoverFor(context.Background(), *config, id, selected, cancellation, refresh)
+			return serializedUntil(context.Background(), id, cancellation, func(cancelled *atomic.Bool) (Discovery, error) {
+				return discoverWithProvenance(config, id, selected, refresh, cancelled, capture)
+			})
 		}
 	}
-	home, hasHome := definitionHomeAndKind(def)
 	return newProbeAttempt(func() (probeOutcome, *attemptError) {
-		// Read the catalog inputs before the probe stages them. The home
-		// watch later compares what a probe read, not when it finished, so
-		// an edit that lands mid-probe is re-detected, and a failed probe
-		// records nothing and stays pending.
-		var digestAtStart *[32]byte
-		if hasHome {
-			if inputs, ok := hashHomeInputs(home.path, home.kind); ok {
-				digest := homeDigest(home.kind, inputs)
-				digestAtStart = &digest
-			}
-		}
-		profile := config.Profiles[id]
-		login, readErr := c.readCredentials(cancellation, id, &profile)
-		if readErr != nil {
-			// A later successful read can wake even a missing login.
-			login.Credentials = "unreadable"
-		}
 		discovery, err := probe()
+		inputs := discovery.inputs
 		if err != nil {
-			return probeOutcome{}, newAttemptError(err, digestAtStart, login)
+			return probeOutcome{}, newAttemptError(err, inputs.homeDigest, inputs.login)
 		}
-		// A cache-served answer predates the home edit the digest just
-		// captured: it settles nothing, so the watch keeps the entry pending
-		// for a real re-probe instead of masking the edit.
-		var settled *[32]byte
+		// Only successful probes settle the home. Stale choices predate
+		// the failed probe whose inputs we keep for the next check.
+		outcome := probeOutcome{choices: discovery.Choices, probed: discovery.Probed}
 		if discovery.Probed {
-			settled = digestAtStart
+			outcome.homeDigest = inputs.homeDigest
 		}
-		var hidden *attemptError
 		if discovery.Failure != nil {
-			hidden = newAttemptError(discovery.Failure, digestAtStart, login)
+			outcome.failure = newAttemptError(discovery.Failure, inputs.homeDigest, inputs.login)
 		}
-		return probeOutcome{choices: discovery.Choices, homeDigest: settled, probed: discovery.Probed, failure: hidden}, nil
+		return outcome, nil
 	})
 }
 
@@ -2250,12 +2291,25 @@ func (c *ProfileCatalog) fetchSettledFor(ctx context.Context, config *core.Confi
 			started = attempt
 		}
 		parked := in.waitingForLogin(readKey)
-		if current.kind == entryReady && def.watching && (parked || key.hasModel && in.waitingForLogin(defaultKey)) {
-			// The last successful choices are usable even if a refresh
-			// rejected the login. Let the owner check it asynchronously.
-			c.CredentialsChanged()
+		startCheck := false
+		if current.kind == entryReady && (parked || key.hasModel && in.waitingForLogin(defaultKey)) {
+			// Serve the choices immediately, even when the owner has no
+			// persistent watcher to reconcile its failed refresh.
+			switch {
+			case def.watching:
+				c.CredentialsChanged()
+			case def.requested != nil:
+				def.requested.again = true
+			default:
+				def.requested = &credentialCheck{}
+				in.definitions[identity] = def
+				startCheck = true
+			}
 		}
 		unlock()
+		if startCheck {
+			go c.checkRequestedCredentials(cancellation, identity)
+		}
 		if started != nil {
 			c.spawn(key, started)
 			c.publish()

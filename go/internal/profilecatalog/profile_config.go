@@ -70,22 +70,6 @@ func SubagentOptions(ctx context.Context, parent string, model *string) (core.Su
 	})
 }
 
-// DiscoverFor is the catalog's probe. `refresh` probes bypass the
-// process-global cache: they exist because something outside the profile
-// definition (a home edit the catalog owner detected, an expired entry) may
-// have changed what the harness advertises, so a cache row discovered
-// earlier must not answer. Reports whether the harness actually ran: a
-// served cache row answers from an earlier read of the home, which the
-// catalog's settled-digest recording must not treat as current.
-//
-// cancellation is the definition's token (Rust: a CancellationToken): its
-// end retires the probe. ctx only abandons the caller's wait.
-func DiscoverFor(ctx context.Context, config core.Config, id string, model *string, cancellation context.Context, refresh bool) (Discovery, error) {
-	return serializedUntil(ctx, id, cancellation, func(cancelled *atomic.Bool) (Discovery, error) {
-		return discoverWithProvenance(&config, id, model, refresh, cancelled)
-	})
-}
-
 // ValidateSessionSubagentPolicy validates delegation compatibility and
 // requires a configured straightforward choice for workers. Only pinned session
 // overrides are validated against enabled profiles at launch or move
@@ -537,7 +521,7 @@ func discoverBlocking(profileID string, model *string, refresh bool, cancelled *
 		if err != nil {
 			return Discovery{}, err
 		}
-		return discoverWithProvenance(&config, profileID, model, refresh, cancelled)
+		return discoverWithProvenance(&config, profileID, model, refresh, cancelled, nil)
 	}()
 	return finishDirectDiscovery(profileID, discovery, err)
 }
@@ -595,9 +579,12 @@ type Discovery struct {
 	// hide: the catalog and the direct boundary report it, and the choices
 	// are still served.
 	Failure error
+	// The catalog needs the inputs of a failed probe even when stale
+	// choices hide its failure. A current cache hit has no probe inputs.
+	inputs probeInputs
 }
 
-func discoverWithProvenance(config *core.Config, profileID string, model *string, refresh bool, cancelled *atomic.Bool) (Discovery, error) {
+func discoverWithProvenance(config *core.Config, profileID string, model *string, refresh bool, cancelled *atomic.Bool, capture func() probeInputs) (Discovery, error) {
 	if cancelled.Load() {
 		return Discovery{}, errors.New("profile discovery cancelled")
 	}
@@ -605,13 +592,9 @@ func discoverWithProvenance(config *core.Config, profileID string, model *string
 	if err != nil {
 		return Discovery{}, err
 	}
-	environment := maps.Clone(profile.Environment.Resolved(core.ThisMachineOS()))
-	if environment == nil {
-		environment = map[string]string{}
-	}
-	_ = workerstaging.ApplyClaudeSetupToken(environment, &profile, core.ClaudeOauthTokenPath(profileID), core.ProfileOnlySite(core.ThisMachineOS()))
 	fingerprint := fingerprint(&profile)
-	return resolveCachedDiscovery(
+	var inputs probeInputs
+	discovery, err := resolveCachedDiscovery(
 		refresh,
 		IsCurrent,
 		func() (*core.ProfileConfig, error) {
@@ -622,7 +605,13 @@ func discoverWithProvenance(config *core.Config, profileID string, model *string
 			return &choices, nil
 		},
 		func() (core.ProfileConfig, error) {
-			return probeProfile(profileID, &profile, maps.Clone(environment), model, cancelled)
+			if capture != nil {
+				inputs = capture()
+			}
+			site := core.ProfileOnlySite(core.ThisMachineOS())
+			environment := profile.EnvironmentAt(site)
+			_ = workerstaging.ApplyClaudeSetupToken(environment, &profile, core.ClaudeOauthTokenPath(profileID), site)
+			return probeProfile(profileID, &profile, environment, model, cancelled)
 		},
 		func(choices *core.ProfileConfig) error {
 			if model == nil || (choices.Model != nil && *choices.Model == *model) {
@@ -632,6 +621,8 @@ func discoverWithProvenance(config *core.Config, profileID string, model *string
 			return nil
 		},
 	)
+	discovery.inputs = inputs
+	return discovery, err
 }
 
 // ChoicesLifetime is how long discovered choices are served before

@@ -1704,3 +1704,151 @@ func TestCredentialWatchersFollowLiveAdoption(t *testing.T) {
 		expectWatchers(0, "retirement")
 	})
 }
+
+func TestCurrentDiscoveryCacheSkipsCredentialStore(t *testing.T) {
+	config, _ := homesConfig(t.TempDir(), []ProfileCandidate{{ID: "cached", Kind: core.HarnessKindClaude}})
+	profile := config.Profiles["cached"]
+	choices := TestChoices("cached")
+	choices.ObservedAt = time.Now().Unix()
+	storeChoices("cached", fingerprint(&profile), nil, &choices)
+	catalog := NewProfileCatalog(t.Context())
+	reads := newCalls()
+	catalog.readCredentials = func(context.Context, string, *core.HarnessProfile) (accounts.CredentialObservation, error) {
+		reads.Add(1)
+		return accounts.CredentialObservation{}, errors.New("credential store unavailable")
+	}
+	def := definition{id: "cached", config: &config, cancellation: t.Context()}
+	outcome, failure, ok := catalog.attempt(&def, nil).wait(t.Context())
+	if !ok || failure != nil || outcome.probed || outcome.homeDigest != nil || !sameChoices(outcome.choices, choices) {
+		t.Fatal("current choices must be served without a probe or a settled digest")
+	}
+	expectCalls(t, reads, 0, "a cache hit must not open the credential store")
+}
+
+func TestDisabledReadyChoicesReconcileOnlyOnRequest(t *testing.T) {
+	catalogTest(t, func(t *testing.T, ctx context.Context) {
+		config, homes := homesConfig(t.TempDir(), []ProfileCandidate{{ID: "a", Kind: core.HarnessKindCodex}})
+		profile := config.Profiles["a"]
+		profile.Enabled = false
+		config.Profiles["a"] = profile
+		calls := newCalls()
+		catalog := withProbe(ctx, func(string) ProbeRun {
+			return func(context.Context) (core.ProfileConfig, error) {
+				switch calls.Add(1) {
+				case 1:
+					return core.ProfileConfig{Model: stringPointer("cached"), ObservedAt: time.Now().Unix()}, nil
+				case 2:
+					return core.ProfileConfig{}, errors.New(expiredLoginProbeError)
+				default:
+					return core.ProfileConfig{Model: stringPointer("updated"), ObservedAt: time.Now().Unix()}, nil
+				}
+			}
+		})
+		hold, release, reads := holdCredentialRead(catalog, "a")
+		defer release.send(true)
+		catalog.Sync(&config)
+		read := func(want string) {
+			t.Helper()
+			done := make(chan bool, 1)
+			go func() {
+				choices, err := catalog.UnrestrictedCapabilities(ctx, "a")
+				done <- err == nil && modelIs(choices.Model, want)
+			}()
+			synctest.Wait()
+			select {
+			case ok := <-done:
+				if !ok {
+					t.Fatalf("expected %q", want)
+				}
+			default:
+				t.Fatal("named read blocked on credential I/O")
+			}
+		}
+		read("cached")
+		time.Sleep(ChoicesLifetime)
+		read("cached")
+		expectCalls(t, calls, 2, "expiry refresh rejected the login")
+		read("cached")
+		expectCalls(t, calls, 2, "unchanged credentials")
+		hold.Store(true)
+		catalog.CredentialsChanged()
+		catalog.Sync(&config)
+		time.Sleep(core.SyncInterval)
+		synctest.Wait()
+		expectCalls(t, reads, 0, "no automatic checks for disabled profiles")
+		read("cached")
+		expectCalls(t, reads, 1, "one explicit check captured the old login")
+		writeCodexAuthJSON(t, homes["a"], "renewed")
+		for range 3 {
+			read("cached")
+		}
+		expectCalls(t, reads, 1, "subsequent checks coalesced")
+		hold.Store(false)
+		release.send(true)
+		synctest.Wait()
+		expectCalls(t, calls, 3, "one follow-up check detected the new login")
+		read("updated")
+	})
+}
+
+// Make the real probe fail readiness without starting a worker. The missing
+// provider variable puts an auth signature in the refusal's diagnostics.
+func TestRejectedDiscoveryKeepsProbeInputs(t *testing.T) {
+	for _, refresh := range []bool{false, true} {
+		t.Run(fmt.Sprintf("refresh=%t", refresh), func(t *testing.T) {
+			config, homes := homesConfig(t.TempDir(), []ProfileCandidate{{ID: "probe", Kind: core.HarnessKindCodex}})
+			profile := config.Profiles["probe"]
+			if err := os.MkdirAll(homes["probe"], 0o700); err != nil {
+				t.Fatal(err)
+			}
+			path := filepath.Join(homes["probe"], "config.toml")
+			const refusal = `model_provider = "proxy"
+[model_providers.proxy]
+name = "Proxy"
+base_url = "https://example.com/v1"
+wire_api = "responses"
+env_key = "invalid_grant"
+`
+			if err := os.WriteFile(path, []byte(refusal), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			err := profile.EnsureReadyAt("probe", core.ProfileOnlySite(core.ThisMachineOS()))
+			if err == nil || !core.TextReportsAuthFailure(probeDiagnostics(err)) {
+				t.Fatal("expected an auth refusal before worker launch")
+			}
+			// Before credential capture, readiness would report a syntax
+			// error instead. Only a pre-probe read can cause the refusal.
+			if err := os.WriteFile(path, []byte("invalid = ["), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			choices := TestChoices("previous")
+			choices.ObservedAt = time.Now().Unix()
+			if !refresh {
+				choices.ObservedAt -= int64(ChoicesLifetime / time.Second)
+			}
+			storeChoices("probe", fingerprint(&profile), nil, &choices)
+			catalog := NewProfileCatalog(t.Context())
+			reads := newCalls()
+			login := accounts.CredentialObservation{Observable: true, Credentials: "before"}
+			catalog.readCredentials = func(context.Context, string, *core.HarnessProfile) (accounts.CredentialObservation, error) {
+				reads.Add(1)
+				return login, os.WriteFile(path, []byte(refusal), 0o600)
+			}
+			def := definition{id: "probe", config: &config, cancellation: t.Context()}
+			outcome, failure, ok := catalog.buildAttempt(&def, nil, refresh).wait(t.Context())
+			if !ok || outcome.probed || outcome.homeDigest != nil {
+				t.Fatal("a rejected probe cannot settle the home")
+			}
+			if !refresh {
+				if failure != nil || !sameChoices(outcome.choices, choices) {
+					t.Fatal("expected stale fallback after failed probe")
+				}
+				failure = outcome.failure
+			}
+			expectCalls(t, reads, 1, "one observation per actual probe")
+			if failure == nil || failure.episode.login != login || failure.episode.homeDigest == nil {
+				t.Fatal("rejection lost the probe's login or home digest")
+			}
+		})
+	}
+}
