@@ -1731,6 +1731,18 @@ func TestConfigurationRepairReportsAllMissingEntriesAndClearsAfterRestoration(t 
 			t.Fatalf("%q lacks %q", issue, part)
 		}
 	}
+	for _, err := range []error{session.ValidateConfiguration(&config), state.ValidateSessionConfiguration(session, &config)} {
+		refusal, ok := RefusalOf(err)
+		if !ok || refusal.MessageIn(l10n.For("en")) != issue {
+			t.Fatalf("configuration refusal = %v, want %q", err, issue)
+		}
+		french := refusal.MessageIn(l10n.For("fr"))
+		for _, part := range []string{"profil manquant", "bundle manquant", "modèle de cible manquant", "config.toml"} {
+			if !strings.Contains(french, part) {
+				t.Errorf("%q lacks %q", french, part)
+			}
+		}
+	}
 	sample := stateSampleConfig()
 	if issue, ok := session.ConfigurationIssue(&sample); ok {
 		t.Fatal(issue)

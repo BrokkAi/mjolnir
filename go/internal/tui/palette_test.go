@@ -838,3 +838,25 @@ func TestCommandPaletteInFrenchGolden(t *testing.T) {
 
 	core.AssertGolden(t, "testdata", "command-palette-fr", output.String())
 }
+
+func TestSessionDiskExplanationUsesDashboardLanguage(t *testing.T) {
+	previous := l10n.Current().Language()
+	t.Cleanup(func() { l10n.Configure(string(previous)) })
+	session := precisionSession()
+	d := dashboardWithSession(session)
+	d.SetTargetStorage([]core.TargetStorageView{precisionStorage(40<<30, 0)})
+	for language, want := range map[string]string{
+		"es":    "precision-3260 tiene 0 B libres en /home/jonathan/Projects",
+		"fr":    "precision-3260 dispose de 0 B d'espace libre sur /home/jonathan/Projects",
+		"pt-BR": "precision-3260 tem 0 B livres em /home/jonathan/Projects",
+	} {
+		l10n.Configure(language)
+		if problem, ok := d.sessionStorageProblem(session.ID); !ok || !strings.Contains(problem, want) {
+			t.Errorf("%s storage problem = %q, %v", language, problem, ok)
+		}
+		facts := paletteSessionFacts(d, &session)
+		if !slices.ContainsFunc(facts, func(line chat.Line) bool { return strings.Contains(line.String(), want) }) {
+			t.Errorf("%s palette missing %q in %v", language, want, facts)
+		}
+	}
+}

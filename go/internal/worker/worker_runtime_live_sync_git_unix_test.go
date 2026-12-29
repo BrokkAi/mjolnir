@@ -4,6 +4,7 @@ package worker
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"maps"
 	"os"
@@ -174,7 +175,7 @@ func TestLiveSyncGitStagedCredentialFreeSetup(t *testing.T) {
 			}
 		}
 		if release {
-			if _, err := releaseLiveSync(prepared, prepared.id); err != nil {
+			if _, err := releaseLiveSync(context.Background(), prepared, prepared.id); err != nil {
 				t.Fatal(err)
 			}
 		} else {

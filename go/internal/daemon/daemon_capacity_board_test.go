@@ -10,6 +10,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
 )
 
@@ -260,16 +261,9 @@ func TestAFullQuotaIsAnnouncedForEachLoginAndAFullDiskOnceForTheHost(t *testing.
 	}
 	announced := map[string]struct{}{}
 	notices := func() []string {
-		t.Helper()
-		guard := f.state.notices.Lock()
-		defer f.state.notices.Unlock()
-		texts := []string{}
-		for _, entry := range *guard {
-			if strings.HasPrefix(entry.notice.Text, "Disk full") {
-				texts = append(texts, entry.notice.Text)
-			}
-		}
-		return texts
+		return slices.DeleteFunc(noticeTextsIn(f.state, l10n.For("en")), func(text string) bool {
+			return !strings.HasPrefix(text, "Disk full")
+		})
 	}
 	targets.RecordSamples([]core.HostStorageSample{home(connections[a], true)}, 100)
 	announceFullHosts(f.state, announced)
@@ -278,6 +272,12 @@ func TestAFullQuotaIsAnnouncedForEachLoginAndAFullDiskOnceForTheHost(t *testing.
 	got := notices()
 	if len(got) != 2 || !strings.Contains(got[0], "target-a: ") || !strings.Contains(got[1], "target-b: ") {
 		t.Fatalf("quota notices = %q, want one naming target-a, then one naming target-b", got)
+	}
+	french := strings.Join(noticeTextsIn(f.state, l10n.For("fr")), "\n")
+	for _, target := range []string{"target-a", "target-b"} {
+		if !strings.Contains(french, "Disque plein : "+target+" : build dispose de 0 B d'espace libre sur /home dans la limite de son quota de disque") {
+			t.Errorf("missing localized quota notice for %s in %q", target, french)
+		}
 	}
 	for _, text := range got {
 		for _, connection := range connections {

@@ -111,6 +111,68 @@
         ]
       }
     },
+    "move phase": {
+      "admitting the destination queue": {
+        "in": [
+          "web/src/features/move/MoveView.tsx"
+        ]
+      },
+      "cancelled": {
+        "in": [
+          "web/src/features/move/MoveView.tsx"
+        ]
+      },
+      "capturing the source snapshot": {
+        "in": [
+          "web/src/features/move/MoveView.tsx"
+        ]
+      },
+      "completed": {
+        "in": [
+          "web/src/features/move/MoveView.tsx"
+        ]
+      },
+      "failed": {
+        "in": [
+          "web/src/features/move/MoveView.tsx"
+        ]
+      },
+      "releasing in-place dispatch": {
+        "in": [
+          "web/src/features/move/MoveView.tsx"
+        ]
+      },
+      "restoring the destination": {
+        "in": [
+          "web/src/features/move/MoveView.tsx"
+        ]
+      },
+      "retiring the source": {
+        "in": [
+          "web/src/features/move/MoveView.tsx"
+        ]
+      },
+      "settling the move": {
+        "in": [
+          "web/src/features/move/MoveView.tsx"
+        ]
+      },
+      "starting the destination worker": {
+        "in": [
+          "web/src/features/move/MoveView.tsx"
+        ]
+      },
+      "transferring the snapshot": {
+        "in": [
+          "web/src/features/move/MoveView.tsx"
+        ]
+      },
+      "unknown phase": {
+        "in": [
+          "web/src/features/move/MoveView.tsx"
+        ]
+      }
+    },
     "navigation": {
       "Primary": {
         "in": [
@@ -5198,12 +5260,12 @@
         "desktop/src/app/FindBar.tsx"
       ]
     },
-    "Previous move %s.": {
+    "Previous move: %s.": {
       "in": [
         "web/src/features/move/MoveView.tsx"
       ]
     },
-    "Previous move %s: %s": {
+    "Previous move: %s. %s": {
       "in": [
         "web/src/features/move/MoveView.tsx"
       ]

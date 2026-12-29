@@ -34,6 +34,20 @@
       "View": "Ver",
       "Window": "Ventana"
     },
+    "move phase": {
+      "admitting the destination queue": "admisión de la cola del destino",
+      "cancelled": "cancelado",
+      "capturing the source snapshot": "captura de la instantánea del origen",
+      "completed": "completado",
+      "failed": "fallido",
+      "releasing in-place dispatch": "liberación del despacho en el mismo lugar",
+      "restoring the destination": "restauración del destino",
+      "retiring the source": "retirada del origen",
+      "settling the move": "finalización del traslado",
+      "starting the destination worker": "inicio del worker del destino",
+      "transferring the snapshot": "transferencia de la instantánea",
+      "unknown phase": "fase desconocida"
+    },
     "navigation": {
       "Primary": "Principal"
     },
@@ -1225,8 +1239,8 @@
     "Prepare move": "Preparar el traslado",
     "Preparing is read-only. Nothing is stopped or provisioned until you confirm.": "La preparación es de solo lectura. No se detiene ni se aprovisiona nada hasta que confirmes.",
     "Previous match": "Coincidencia anterior",
-    "Previous move %s.": "Traslado anterior: %s.",
-    "Previous move %s: %s": "Traslado anterior: %s: %s",
+    "Previous move: %s.": "Traslado anterior: %s.",
+    "Previous move: %s. %s": "Traslado anterior: %s. %s",
     "Previous session in the sidebar": "Sesión anterior en la barra lateral",
     "Primary agents": "Agentes principales",
     "Priority": "Prioridad",

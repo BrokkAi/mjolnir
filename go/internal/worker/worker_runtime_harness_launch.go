@@ -162,6 +162,12 @@ func (l *PreparedHarnessLaunch) Release() {
 // runtime, the build caches and the harness executable for a bridge launch.
 // Only an accepted launch links the mbx policy into the live home.
 func PrepareHarnessLaunch(ctx context.Context, harness core.HarnessKind, policy core.HarnessRuntimePolicy, executionPolicy core.ExecutionPolicy, spec AcpSupervisorSpec) (*PreparedHarnessLaunch, error) {
+	return prepareHarnessLaunchInner(ctx, harness, policy, executionPolicy, spec, true)
+}
+
+// Managed preflight can run while the old worker still uses its cache roots
+// and build launchers. Only a launch may publish changes to them.
+func prepareHarnessLaunchInner(ctx context.Context, harness core.HarnessKind, policy core.HarnessRuntimePolicy, executionPolicy core.ExecutionPolicy, spec AcpSupervisorSpec, prepareToolCaches bool) (*PreparedHarnessLaunch, error) {
 	if spec.Environment == nil {
 		spec.Environment = map[string]string{}
 	}
@@ -222,22 +228,22 @@ func PrepareHarnessLaunch(ctx context.Context, harness core.HarnessKind, policy 
 			}
 		}
 	}
-	if supportsToolCache() {
+	if prepareToolCaches {
 		before := maps.Clone(environment)
 		launch.notices = restoreToolCacheRoots(environment)
-		if err := toolCachePrepare(spec.Cwd, environment); err != nil {
+		if err := launch.toolCachePrepare(spec.Cwd, environment); err != nil {
 			launch.Release()
 			return nil, err
 		}
 		for name, value := range environment {
-			if previous, ok := before[name]; !ok || previous != value {
+			if previous, ok := core.LookupEnvironment(before, name); !ok || previous != value {
 				applyEnvOverrides(spec.Environment, map[string]string{name: value})
 			}
 		}
 		// A cache directory that could not be restored leaves the harness's
 		// environment too.
 		for name := range before {
-			if _, ok := environment[name]; !ok {
+			if _, ok := core.LookupEnvironment(environment, name); !ok {
 				removeEnvKey(spec.Environment, name)
 			}
 		}
@@ -604,6 +610,10 @@ func needsNodeRuntime(_ context.Context, harness core.HarnessKind, _ map[string]
 // provisioning. Link their mbx lookup to machine policy too, without
 // changing XDG_CONFIG_HOME for any other program.
 func linkBuildCacheConfiguration(ctx context.Context, environment map[string]string) error {
+	// APPDATA belongs to the Windows account and is shared across sessions.
+	if runtime.GOOS == "windows" {
+		return nil
+	}
 	sourceDirectory, ok := core.LookupEnvironment(environment, "MJ_MBX_CONFIG_DIR")
 	if !ok {
 		return nil
@@ -641,20 +651,8 @@ func linkBuildCacheConfiguration(ctx context.Context, environment map[string]str
 	if err := os.MkdirAll(directory, 0o777); err != nil {
 		return fmt.Errorf("create mbx configuration lookup directory: %w", err)
 	}
-	if target, err := os.Readlink(destination); err == nil && target == source {
-		return nil
-	}
-	staging, err := os.MkdirTemp(directory, ".tmp")
-	if err != nil {
-		return fmt.Errorf("stage mbx configuration link: %w", err)
-	}
-	defer core.RemoveAllLeftover(staging, core.LeftoverScratch)
-	link := filepath.Join(staging, "config.toml")
-	if err := os.Symlink(source, link); err != nil {
+	if err := linkConfiguration(source, destination, os.Symlink); err != nil {
 		return fmt.Errorf("link shared mbx configuration: %w", err)
-	}
-	if err := os.Rename(link, destination); err != nil {
-		return fmt.Errorf("publish mbx configuration link: %w", err)
 	}
 	return nil
 }

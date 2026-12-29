@@ -718,6 +718,32 @@ func TestASecondSelfStartedTurnClearsAWaitingRecoveryAndItsEndCanScheduleAgain(t
 	}
 }
 
+func TestQuotaInterruptTargetsOnlyWaitingRecovery(t *testing.T) {
+	relay := continuationOpen(t, t.TempDir())
+	check := func(want core.TurnInterruptTarget) {
+		t.Helper()
+		if got := relay.resolveTurnInterruptTarget(); got != want {
+			t.Fatalf("interrupt target = %#v, want %#v", got, want)
+		}
+	}
+	check(nil)
+
+	recovery := &core.QuotaRecovery{UserCommandID: "original", CompletedCommandID: "follow-up"}
+	relay.snapshot.Continuation.QuotaRecovery = recovery
+	want := core.TurnInterruptTargetQuotaRecovery{CompletedCommandID: "follow-up"}
+	check(want)
+	recovery.ResetAtMs = new(int64(1))
+	recovery.RetryAtMs = new(int64(60_001))
+	check(want)
+
+	retry := core.NewCapacityRetry(1, 7, 0)
+	relay.snapshot.CapacityRetry = &retry
+	check(core.TurnInterruptTargetCapacityRetry{CommandID: retry.CommandID})
+	relay.snapshot.CapacityRetry = nil
+	recovery.Submitted = true
+	check(nil)
+}
+
 func TestWaitingQuotaInterruptCompletesLocallyEvenAfterRestart(t *testing.T) {
 	for _, crashAfterAcceptance := range []bool{false, true} {
 		root := t.TempDir()

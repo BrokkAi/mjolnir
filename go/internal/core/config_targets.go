@@ -588,13 +588,14 @@ func (t TargetBuildCache) IsDefault() bool {
 		t.Remote == nil && t.RemoteRegion == nil && t.Scheduler.IsDefault()
 }
 
-func (t TargetBuildCache) validate(templateID string) error {
+func (t TargetBuildCache) validate(templateID string, host SshHostOs) error {
 	if t.Remote != nil {
 		if _, _, err := MbxS3Location(*t.Remote); err != nil {
 			return l10n.NewError("target template %s build cache: %s", debugString(templateID), err)
 		}
 	}
-	if t.ToolsDirectory != nil && !IsAbsolute(*t.ToolsDirectory) {
+	// Keep legacy absolute paths loadable. Placement checks Windows drive roots before use.
+	if t.ToolsDirectory != nil && !IsAbsolute(*t.ToolsDirectory) && !IsAbsoluteForSSH(host, *t.ToolsDirectory) {
 		return l10n.NewError("target template %s build cache tools_directory must be absolute", debugString(templateID))
 	}
 	if t.Directory != nil && !IsAbsolute(*t.Directory) {
@@ -1111,7 +1112,7 @@ func (c ContainerTemplate) validate(templateID string) error {
 		return err
 	}
 	if c.BuildCache != nil {
-		return c.BuildCache.validate(templateID)
+		return c.BuildCache.validate(templateID, SshHostOsPosix)
 	}
 	return nil
 }

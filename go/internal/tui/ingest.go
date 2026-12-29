@@ -1378,7 +1378,8 @@ func (d *DashboardState) sessionStorageProblem(sessionID string) (string, bool) 
 	if err != nil {
 		return "", false
 	}
-	return paths.ProblemIn(d.targetStorage)
+	words, ok := paths.ProblemWordsIn(d.targetStorage)
+	return words.In(l10n.Current()), ok
 }
 
 func (d *DashboardState) SetHostCapacities(capacities []wiretypes.RuntimeHostCapacity) {

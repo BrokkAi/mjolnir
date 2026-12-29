@@ -709,7 +709,8 @@ func ViewerSnapshotFromConfigRecords(
 			Capabilities: ViewerSessionCapabilities{Destroy: true, Rename: true},
 		}
 		if hasConfigurationIssue {
-			row.ConfigurationIssue = &configurationIssue
+			row.ConfigurationIssue = new(configurationIssue.English())
+			row.ConfigurationIssueWords = &configurationIssue
 		}
 		sessions.Push(row)
 	}
@@ -981,7 +982,8 @@ type ViewerSession struct {
 	ResumeSource bool `json:"-"`
 	// ConfigurationIssue is public identifiers and repair guidance only; never
 	// raw runtime errors.
-	ConfigurationIssue *string `json:"configuration_issue,omitempty" serde:"default"`
+	ConfigurationIssue      *string       `json:"configuration_issue,omitempty" serde:"default"`
+	ConfigurationIssueWords *l10n.Message `json:"-"`
 	// LaunchError is why a launch failed, for a session that ended in the
 	// error state. This is the same provisioning error text `last_error`
 	// already publishes through `mj events`, surfaced here so `mj
@@ -998,7 +1000,8 @@ type ViewerSession struct {
 	// StorageProblem is "disk full: precision-3260 has 0 B free on / ..."
 	// while the disk this session's target writes to is full. The daemon's
 	// storage owner decides; automatic recovery waits on the same fact.
-	StorageProblem *string `json:"storage_problem,omitempty" serde:"default"`
+	StorageProblem      *string       `json:"storage_problem,omitempty" serde:"default"`
+	StorageProblemWords *l10n.Message `json:"-"`
 	// Preview is the newest lines of the session's conversation, in
 	// English. Each delivery words them in the language of the client it
 	// goes to, from PreviewEntries (shownIn), which are not on
@@ -1414,7 +1417,8 @@ type ViewerTargetStorage struct {
 	ReservedBytes uint64                `json:"reserved_bytes"`
 	Condition     core.StorageCondition `json:"condition"`
 	// Detail is the sentence a full or low filesystem owes the person.
-	Detail *string `json:"detail,omitempty" serde:"default"`
+	Detail      *string       `json:"detail,omitempty" serde:"default"`
+	DetailWords *l10n.Message `json:"-"`
 }
 
 // ViewerTargetStorageList is `ViewerTargetStorage::list`.
@@ -1434,8 +1438,9 @@ func ViewerTargetStorageList(views []*core.TargetStorageView, fleet bool) []View
 				entry.Machine = &host
 			}
 			if filesystem.Condition != core.StorageConditionOk {
-				detail := view.Explanation(filesystem)
-				entry.Detail = &detail
+				words := view.ExplanationWords(filesystem)
+				entry.Detail = new(words.English())
+				entry.DetailWords = &words
 			}
 			list = append(list, entry)
 		}
@@ -1644,9 +1649,17 @@ func clonePointer[T any](value *T) *T {
 	return &copied
 }
 
+// Keep plain text from a row without the corresponding message.
+func viewerTextIn(text *string, words *l10n.Message, l l10n.Localizer) *string {
+	if text == nil || words == nil {
+		return text
+	}
+	return new(words.WordedAs(*text, l))
+}
+
 // shownIn is the session as a reader of l's language reads it: its pending
 // questions, its card's question, its review, why review is unavailable, its
-// launch error and the failed
+// configuration and disk problems, its launch error and the failed
 // Move's notice that repeats it when that error was made in pieces and, unless
 // summary, its preview are worded in l. A summary
 // row does not carry the preview, so it is not worded for one, and a row
@@ -1663,6 +1676,8 @@ func clonePointer[T any](value *T) *T {
 // written.
 func (s *ViewerSession) shownIn(l l10n.Localizer, summary bool) ViewerSession {
 	shown := *s
+	shown.ConfigurationIssue = viewerTextIn(s.ConfigurationIssue, s.ConfigurationIssueWords, l)
+	shown.StorageProblem = viewerTextIn(s.StorageProblem, s.StorageProblemWords, l)
 	if requests := core.ElicitationsIn(s.PendingElicitations, l); requests != nil {
 		shown.PendingElicitations = make([]core.ElicitationRequest, len(requests))
 		for i := range requests {

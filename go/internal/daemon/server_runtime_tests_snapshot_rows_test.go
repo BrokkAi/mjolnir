@@ -8,6 +8,7 @@ package daemon
 import (
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/BrokkAi/acp-go/jsonvalue"
@@ -60,6 +61,23 @@ func TestMetadataOnlyWorkspaceAndStorageChangesRefreshExistingRows(t *testing.T)
 	}})
 	full := publishFixture(t, &publisher, &controllerArg, &runtimeArg)
 	for row := range full.Sessions.Iter() {
+		for language, want := range map[l10n.Language]string{
+			"en": "disk full", "es": "disco lleno", "fr": "disque plein", "pt-BR": "disco cheio",
+		} {
+			l := l10n.For(language)
+			wire, err := server.WireRowOf(row, l)
+			if err != nil {
+				t.Fatal(err)
+			}
+			value, _ := wire.Row.Get("storage_problem")
+			problem, _ := value.(string)
+			if !strings.Contains(strings.ToLower(problem), want) || !strings.Contains(problem, "local") || strings.Contains(problem, exhausted) {
+				t.Errorf("%s: storage_problem = %v, want %q and host local without the raw error", language, value, want)
+			}
+			if api := server.ApiSessionFromViewer(row, l); api.StorageProblem == nil || *api.StorageProblem != problem {
+				t.Errorf("%s: API and viewer disagree about storage_problem for %s", language, row.ID)
+			}
+		}
 		if !row.Capabilities.ChangeWorkspace || row.StorageProblem == nil || *row.StorageProblem != "disk full: local ran out of disk space: a write failed for lack of space" {
 			t.Fatalf("full: row %s change_workspace = %v, storage problem = %v", row.ID, row.Capabilities.ChangeWorkspace, row.StorageProblem)
 		}
@@ -100,6 +118,9 @@ func TestMetadataOnlyWorkspaceAndStorageChangesRefreshExistingRows(t *testing.T)
 	runtimeArg.Metadata.Storage = core.SharedSnapshot[[]core.TargetStorageView]{}
 	freed := publishFixture(t, &publisher, &controllerArg, &runtimeArg)
 	for row := range freed.Sessions.Iter() {
+		if api := server.ApiSessionFromViewer(row, l10n.For("es")); api.StorageProblem != nil {
+			t.Fatalf("freed: API row %s still has storage problem %q", row.ID, *api.StorageProblem)
+		}
 		if row.StorageProblem != nil {
 			t.Fatalf("freed: row %s still has storage problem %q", row.ID, *row.StorageProblem)
 		}
