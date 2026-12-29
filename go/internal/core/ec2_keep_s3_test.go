@@ -55,6 +55,13 @@ func TestEc2KeepS3Policy(t *testing.T) {
 			if err != nil || p.Enabled != tt.enabled || p.IsDefaultBucket != tt.defaultBucket || p.Bucket != tt.bucket || p.BasePrefix != tt.prefix {
 				t.Fatalf("%+v %v", p, err)
 			}
+			want := "instance/abc/"
+			if tt.prefix != "" {
+				want = "base/" + want
+			}
+			if got := p.InstanceSessionPrefix("instance", "abc"); got != want {
+				t.Fatalf("prefix %q, want %q", got, want)
+			}
 			if tt.prefix != "" && p.SessionPrefix("abc") != "base/abc/" {
 				t.Fatal(p.SessionPrefix("abc"))
 			}
