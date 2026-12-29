@@ -3439,7 +3439,7 @@ func createManagedCloneWithSnapshot(executor core.CommandExecutor, checkout *cor
 				}
 				args = []string{"switch", "--detach", start}
 				if exact.Branch != nil {
-					args = []string{"switch", "--no-track", "-c", *exact.Branch, start}
+					args = []string{"switch", "--no-track", "-C", *exact.Branch, start}
 				}
 			}
 			switchBranch := managedGitCommand(

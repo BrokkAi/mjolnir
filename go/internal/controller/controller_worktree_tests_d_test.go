@@ -1005,6 +1005,7 @@ func TestPinnedProjectDirectory(t *testing.T) {
 	}{
 		{"detached", "", false},
 		{"private branch", "private", false},
+		{"reuse source branch name", "master", false},
 		{"limited history", "limited", true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -1041,7 +1042,11 @@ func TestPinnedProjectDirectory(t *testing.T) {
 					t.Fatalf("branch = %q, want %q", got, tc.branch)
 				}
 				if tc.branch != "" {
-					if got := store.TestGit(source, []string{"branch", "--list", tc.branch}); got != "" {
+					if tc.branch == "master" {
+						if got := store.TestGit(source, []string{"rev-parse", "refs/heads/master"}); got != later {
+							t.Fatalf("source master = %s, want %s", got, later)
+						}
+					} else if got := store.TestGit(source, []string{"branch", "--list", tc.branch}); got != "" {
 						t.Fatalf("private branch leaked to source: %s", got)
 					}
 					if got := git("for-each-ref", "--format=%(upstream)", "refs/heads/"+tc.branch); got != "" {

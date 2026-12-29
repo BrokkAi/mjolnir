@@ -422,7 +422,7 @@ fails preparation. A moving remote branch cannot change the selected revision.
 
 With `at`, `branch` creates a new local branch without an upstream.
 Preparation leaves the source checkout's HEAD and branches alone. An existing
-local branch in the new clone or an invalid selection fails visibly.
+local branch in a bundle workspace or an invalid selection fails visibly.
 On a bare target, any of `at`, `branch` or `base` requires a managed clone,
 even when `project_directory` is a linked worktree. Omit
 `create_managed_worktree` or set it to `true`.
