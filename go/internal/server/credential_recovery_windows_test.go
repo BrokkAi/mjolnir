@@ -54,7 +54,16 @@ func TestRecoverCredentialWithoutWriteDAC(t *testing.T) {
 					nil, nil, acl, nil); err != nil {
 					t.Fatal(err)
 				}
-				raw, err := os.ReadFile(path)
+				applied, err := windows.GetNamedSecurityInfo(path, windows.SE_FILE_OBJECT,
+					windows.OWNER_SECURITY_INFORMATION|windows.DACL_SECURITY_INFORMATION)
+				if err != nil || applied == nil {
+					t.Fatalf("get credential security descriptor: %v", err)
+				}
+				t.Logf("credential before recovery: %s", applied.String())
+
+				// os.ReadFile uses backup semantics, which can bypass the DACL
+				// when the test process has SeBackupPrivilege enabled.
+				raw, err := core.ReadSharedFile(path)
 				if access.readable {
 					if err != nil {
 						t.Fatal(err)
