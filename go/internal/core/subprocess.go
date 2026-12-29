@@ -536,8 +536,9 @@ func waitForExit(command *exec.Cmd) waitResult {
 // boundedOutput is pipe output owned by the caller: a reader abandoned at
 // the drain deadline leaves what it read so far.
 type boundedOutput struct {
-	mu    sync.Mutex
-	bytes []byte
+	mu      sync.Mutex
+	bytes   []byte
+	observe CommandOutputObserver
 }
 
 func (o *boundedOutput) take() []byte {
@@ -564,6 +565,9 @@ func readBounded(pipe io.Reader, output *boundedOutput, max int) error {
 			output.mu.Unlock()
 			if over {
 				return outputLimitError(max)
+			}
+			if output.observe != nil {
+				output.observe(chunk[:count])
 			}
 		}
 		if errors.Is(err, io.EOF) {
@@ -869,6 +873,16 @@ func captureWithInputStdio(ctx context.Context, command *exec.Cmd, input []byte,
 		finished <- err
 	}()
 	var stdout, stderr boundedOutput
+	if HasLiveSyncProgress(ctx) {
+		// Git streams results on stdout, or pack progress on stderr when
+		// writing directly to a file. Leave cancellation to the supervisor
+		// so both pipes keep draining while the child cleans up on SIGTERM.
+		progress := &stdout
+		if output != nil {
+			progress = &stderr
+		}
+		progress.observe = func([]byte) { _ = LiveSyncProgress(ctx) }
+	}
 	go func() {
 		if err := readBounded(pipes.stdoutRead, &stdout, math.MaxInt); err != nil {
 			finished <- fmt.Errorf("read captured stdout: %w", err)
@@ -877,15 +891,8 @@ func captureWithInputStdio(ctx context.Context, command *exec.Cmd, input []byte,
 		finished <- nil
 	}()
 	go func() {
-		var reader io.Reader = pipes.stderrRead
-		if output != nil && HasLiveSyncProgress(ctx) {
-			reader = LiveSyncReader(ctx, reader)
-		}
-		if err := readBounded(reader, &stderr, math.MaxInt); err != nil {
-			if err != ctx.Err() {
-				err = fmt.Errorf("read captured stderr: %w", err)
-			}
-			finished <- err
+		if err := readBounded(pipes.stderrRead, &stderr, math.MaxInt); err != nil {
+			finished <- fmt.Errorf("read captured stderr: %w", err)
 			return
 		}
 		finished <- nil

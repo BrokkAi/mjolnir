@@ -14,6 +14,7 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -56,7 +57,9 @@ func TestCaptureWithInputFeedsStdinWhileBothOutputsFillTheirPipes(t *testing.T) 
 	for index := range input {
 		input[index] = byte(index % 251)
 	}
-	output, err := CaptureWithInput(context.Background(), exec.Command(TestPython(), "-c",
+	var progressed atomic.Bool
+	ctx := WithLiveSyncProgress(t.Context(), func() { progressed.Store(true) })
+	output, err := CaptureWithInput(ctx, exec.Command(TestPython(), "-c",
 		"import os, sys\n"+
 			"os.write(1, b'o'*262144); os.write(2, b'e'*262144)\n"+
 			"data = sys.stdin.buffer.read()\n"+
@@ -78,6 +81,20 @@ func TestCaptureWithInputFeedsStdinWhileBothOutputsFillTheirPipes(t *testing.T) 
 	}
 	if !bytes.Equal(output.Stdout[262144:], input) {
 		t.Fatal("stdout does not end with the input")
+	}
+	if !progressed.Load() {
+		t.Fatal("no progress while draining captured stdout")
+	}
+}
+
+func TestCaptureWithInputReportsStdoutBeforeExit(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	ctx = WithLiveSyncProgress(ctx, cancel)
+	command := exec.Command(TestPython(), "-c",
+		"import os, time; os.write(1, b'o'*262144); time.sleep(30)")
+	if _, err := CaptureWithInput(ctx, command, nil); err != context.Canceled {
+		t.Fatalf("expected cancellation on stdout progress, got %v", err)
 	}
 }
 
