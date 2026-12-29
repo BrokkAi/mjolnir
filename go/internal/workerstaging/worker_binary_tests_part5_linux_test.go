@@ -373,7 +373,7 @@ func statMode(t *testing.T, path string) os.FileMode {
 }
 
 func TestSSHContainerReplacementKeepsMbxPrivateUntilPublish(t *testing.T) {
-	for _, scheme := range []string{"managed", "legacy"} {
+	for _, scheme := range []string{"managed", "legacy", "missing", "mismatch", "policy failure"} {
 		t.Run(scheme, func(t *testing.T) {
 			host := newSSHContainerHost(t, "1.30.0")
 			executor := host.executor(t)
@@ -384,7 +384,7 @@ func TestSSHContainerReplacementKeepsMbxPrivateUntilPublish(t *testing.T) {
 			cargo := filepath.Join(host.workerRoot, "bin/cargo")
 			old := map[string]string{policy: "old policy", mbx: "legacy executable"}
 			want := SshContainerMbxLegacy
-			if scheme == "managed" {
+			if scheme != "legacy" {
 				old[published] = "old executable"
 				old[mbx] = "# mjolnir-mbx-shim\nold mbx"
 				old[cargo] = "# mjolnir-mbx-shim\nold cargo"
@@ -427,6 +427,18 @@ func TestSSHContainerReplacementKeepsMbxPrivateUntilPublish(t *testing.T) {
 				}
 				return paths
 			}
+			binary := &HostMbx{Program: host.hostMbx, Version: "1.30.0"}
+			var failedStep string
+			switch scheme {
+			case "missing":
+				binary = nil
+				want = SshContainerMbxHostMbxUnavailable
+			case "mismatch":
+				binary.Version = "1.31.0"
+				failedStep = sshMbxStepPurposes[5]
+			case "policy failure":
+				failedStep = sshMbxStepPurposes[0]
+			}
 			prepare := func(config string) *PreparedMbx {
 				t.Helper()
 				start := len(host.recorded())
@@ -434,8 +446,16 @@ func TestSSHContainerReplacementKeepsMbxPrivateUntilPublish(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				result, err := p.StageSSHContainerMbx(config, &HostMbx{Program: host.hostMbx, Version: "1.30.0"})
-				if err != nil || result.Kind != want {
+				if scheme == "policy failure" {
+					// Block creation of the private worker directory in step 0.
+					writeFixture(t, p.root(), []byte("blocked"))
+				}
+				result, err := p.StageSSHContainerMbx(config, binary)
+				if failedStep != "" {
+					if err == nil || !strings.Contains(err.Error(), failedStep+" failed") {
+						t.Fatalf("expected %s failure, got %v", failedStep, err)
+					}
+				} else if err != nil || result.Kind != want {
 					t.Fatalf("prepare: %+v, %v", result, err)
 				}
 				commands := host.recorded()[start:]
@@ -447,8 +467,8 @@ func TestSSHContainerReplacementKeepsMbxPrivateUntilPublish(t *testing.T) {
 				return p
 			}
 
+			before := files()
 			accepted := prepare(mbxPolicy)
-			defer accepted.Close()
 			kept := files()
 			rejected := prepare("rejected policy")
 			rejected.Close()
@@ -456,17 +476,28 @@ func TestSSHContainerReplacementKeepsMbxPrivateUntilPublish(t *testing.T) {
 			if got := files(); !slices.Equal(got, kept) {
 				t.Fatalf("reject changed staging files: %q, want %q", got, kept)
 			}
-			if err := accepted.Publish(executor); err != nil {
+			err := accepted.Publish(executor)
+			accepted.Close()
+			if err != nil {
 				t.Fatal(err)
+			}
+			if got := files(); !slices.Equal(got, before) {
+				t.Fatalf("unexpected files after close: %q, want %q", got, before)
+			}
+			if scheme == "policy failure" {
+				checkLive()
+				return
 			}
 			for _, path := range slices.Concat(links, []string{policy}) {
 				if got := readFixture(t, path); got != mbxPolicy {
 					t.Fatalf("%s: %q", path, got)
 				}
 			}
-			if scheme == "legacy" {
-				if got := readFixture(t, mbx); got != old[mbx] {
-					t.Fatalf("legacy executable replaced: %q", got)
+			if scheme != "managed" {
+				for path, body := range old {
+					if path != policy && readFixture(t, path) != body {
+						t.Fatalf("policy-only publish changed %s", path)
+					}
 				}
 				return
 			}

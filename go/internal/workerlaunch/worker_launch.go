@@ -718,11 +718,7 @@ func (p *PreparedBuildCacheShim) Publish(executor core.CommandExecutor) {
 	if p == nil {
 		return
 	}
-	err := p.disable
-	if err == nil {
-		err = p.stage.Publish(executor)
-	}
-	if err != nil {
+	if err := errors.Join(p.disable, p.stage.Publish(executor)); err != nil {
 		workerstaging.DisableMbxCacheShims(p.sessionID, p.backend, p.workerRoot, executor, err.Error())
 	}
 }

@@ -180,6 +180,12 @@ func TestMbxReplacementChangesLiveCacheOnlyOnPublish(t *testing.T) {
 				}
 			}
 			p.Publish(f.executor)
+			// A sibling's working launcher still uses the shared policy.
+			if tc.failPublish {
+				requireFileText(t, policy, oldPolicy)
+			} else {
+				requireFileText(t, policy, hostMbxConfig)
+			}
 			if !tc.available || tc.failPublish {
 				if tc.failPublish && !strings.Contains(f.executor.noticeText(), "rename failed") {
 					t.Fatalf("missing publication failure notice: %q", f.executor.noticeText())
@@ -194,7 +200,6 @@ func TestMbxReplacementChangesLiveCacheOnlyOnPublish(t *testing.T) {
 				}
 				return
 			}
-			requireFileText(t, policy, hostMbxConfig)
 			for _, path := range launchers {
 				shim, err := os.ReadFile(path)
 				requireNoError(t, err)

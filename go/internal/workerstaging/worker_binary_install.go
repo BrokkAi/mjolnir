@@ -701,8 +701,18 @@ type PreparedMbx struct {
 	configRoots []string
 	name        string
 	live        *LiveStaging
-	legacy      bool
+	ready       mbxPublication
 }
+
+// The shared policy can be ready even if this session's optional executable
+// failed to stage. Only a complete stage can replace launchers.
+type mbxPublication uint8
+
+const (
+	mbxNothingReady mbxPublication = iota
+	mbxPolicyReady
+	mbxComplete
+)
 
 // LiveMbx is for provisioning, where there is no swap left to accept.
 func LiveMbx(executor core.CommandExecutor, locator *core.TargetsTargetLocator, workerRoot string, configRoots []string) *PreparedMbx {
@@ -771,7 +781,8 @@ func (p *PreparedMbx) configCommand() []string {
 	if p.name == "" {
 		return append([]string{"sh", "-c", mbxConfigScript, "mj-mbx-config", p.policy()}, p.configRoots...)
 	}
-	return []string{"sh", "-c", writeMbxConfigScript + `mkdir -m 700 -- "$1"`, "mj-mbx-config", p.policy(), p.root()}
+	return []string{"sh", "-c", `mkdir -m 700 -- "$2" || exit 1
+` + writeMbxConfigScript, "mj-mbx-config", p.policy(), p.root()}
 }
 
 func (p *PreparedMbx) StagePolicy(configuration string) (bool, error) {
@@ -785,9 +796,8 @@ func (p *PreparedMbx) StagePolicy(configuration string) (bool, error) {
 	if _, err := targets.ExecuteChecked(p.executor, command); err != nil {
 		return false, err
 	}
-	legacy, err := inspectLegacyMbx(p.executor, p.locator, p.workerRoot)
-	p.legacy = legacy
-	return legacy, err
+	p.ready = mbxPolicyReady
+	return inspectLegacyMbx(p.executor, p.locator, p.workerRoot)
 }
 
 func (p *PreparedMbx) StageHostMbx(hostBinary, version string) error {
@@ -811,13 +821,17 @@ func (p *PreparedMbx) StagePinnedMbx(sessionID, source, version string) error {
 }
 
 func (p *PreparedMbx) StageShims() error {
-	return InstallMbxShims(p.executor, p.locator, p.root(), SessionMbxPath(p.workerRoot))
+	if err := InstallMbxShims(p.executor, p.locator, p.root(), SessionMbxPath(p.workerRoot)); err != nil {
+		return err
+	}
+	p.ready = mbxComplete
+	return nil
 }
 
 // Publish uses atomic renames for each live path. All sessions sharing the
 // container link to the same policy file, never into a worker's staging.
 func (p *PreparedMbx) Publish(executor core.CommandExecutor) error {
-	if p.name == "" {
+	if p == nil || p.name == "" || p.ready == mbxNothingReady {
 		return nil
 	}
 	script := `set -eu
@@ -829,7 +843,7 @@ shift 4
 mv -Tf -- "$policy/config.toml" "$directory/config.toml"
 ` + linkMbxConfigScript
 	}
-	if !p.legacy {
+	if p.ready == mbxComplete {
 		script += PromoteWorkerBinary + `
 mkdir -p -- "$worker/bin"
 promote_worker_binary "$stage/mbx" "$worker/mbx"
@@ -1002,6 +1016,7 @@ type SshContainerMbx struct {
 }
 
 const sshResultPrefix = "mj-mbx-result: "
+const sshPolicyReady = sshResultPrefix + "policy"
 
 // sshMbxStepPurposes are the purposes of the steps sshContainerMbxScript
 // runs, which a failed step reports by index. They are the purposes the
@@ -1049,6 +1064,10 @@ func (p *PreparedMbx) StageSSHContainerMbx(configuration string, hostMbx *HostMb
 	if err != nil {
 		return SshContainerMbx{}, err
 	}
+	// Step zero can succeed even when a later copy or verification fails.
+	if bytes.Contains(output.Stdout, []byte("\n"+sshPolicyReady+"\n")) {
+		p.ready = mbxPolicyReady
+	}
 	// Cleanup of the staging file is best effort; its failure is worth a line
 	// in the log even when everything else worked.
 	core.LogCommandWarnings(&command, &output)
@@ -1069,11 +1088,11 @@ func (p *PreparedMbx) StageSSHContainerMbx(configuration string, hostMbx *HostMb
 	if result != nil {
 		switch *result {
 		case "legacy":
-			p.legacy = true
 			return SshContainerMbx{Kind: SshContainerMbxLegacy}, nil
 		case "unavailable":
 			return SshContainerMbx{Kind: SshContainerMbxHostMbxUnavailable}, nil
 		case "staged":
+			p.ready = mbxComplete
 			return SshContainerMbx{Kind: SshContainerMbxInstalled, Installed: destination}, nil
 		}
 		return SshContainerMbx{}, fmt.Errorf("staging the session mbx reported an unexpected result: %s", *result)
@@ -1135,6 +1154,7 @@ trap 'exit 129' HUP
 trap 'exit 130' INT
 trap 'exit 143' TERM
 mj_step 0 ` + purpose(0) + ` mj_engine exec -i "$container" ` + config + `
+printf '\n` + sshPolicyReady + `\n'
 mj_scheme=$(mj_engine exec "$container" ` + core.ContainerShellWords("sh") + ` -c ` + quote(inspectLegacyMbxScript) + ` sh ` + quote(workerRoot+"/bin") + `)
 mj_code=$?
 if [ "$mj_code" -ne 0 ]; then
