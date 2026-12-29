@@ -434,7 +434,7 @@ func TestExportWorkspaceRelativeCheckpointPaths(t *testing.T) {
 	t.Setenv("MJ_DATA_DIR", filepath.Base(src.Root()))
 	dest := filepath.Join("nested", "a", "b", "dst") + string(filepath.Separator)
 	o.DestDataDir = &dest
-	resolvedDest, err := resolveExportRoot(dest)
+	resolvedDest, err := core.ResolveStoreRoot(dest)
 	exportTestCheck(t, err)
 	dst := core.DataLayoutAt(resolvedDest)
 	bare := "a-1-archive-" + strings.Repeat("a", 32) + ".hel.zip"

@@ -953,30 +953,48 @@ func NamedInstanceDataLayout(name string) (DataLayout, error) {
 	return DataLayoutAt(filepath.Join(defaultDataDir(), instanceDir, name)), nil
 }
 
-func canonicalStorePrefix(path string) (string, error) {
-	path, err := filepath.Abs(ResolveParentSteps(path))
+// ResolveStoreRoot resolves symbolic links and Windows junctions through the
+// deepest existing ancestor of path while keeping any non-existent trailing
+// components, refusing dangling links.
+func ResolveStoreRoot(path string) (string, error) {
+	abs, err := filepath.Abs(ResolveParentSteps(path))
 	if err != nil {
 		return "", err
 	}
 	tail := ""
-	for {
-		resolved, err := filepath.EvalSymlinks(path)
+	for cur := abs; ; cur = filepath.Dir(cur) {
+		resolved, err := EvalSymlinks(cur)
 		if err == nil {
-			resolved = filepath.Join(resolved, tail)
-			if runtime.GOOS == "windows" || runtime.GOOS == "darwin" {
-				resolved = strings.ToLower(resolved)
+			if tail == "" {
+				return resolved, nil
 			}
-			return resolved, nil
+			return filepath.Join(resolved, tail), nil
 		}
-		if !os.IsNotExist(err) || filepath.Dir(path) == path {
+		if !os.IsNotExist(err) || filepath.Dir(cur) == cur {
 			return "", err
 		}
-		if _, e := os.Lstat(path); !os.IsNotExist(e) {
-			return "", err
+		if _, lerr := os.Lstat(cur); lerr == nil {
+			return "", fmt.Errorf("%s is a dangling symbolic link", cur)
+		} else if !os.IsNotExist(lerr) {
+			return "", lerr
 		}
-		tail = filepath.Join(filepath.Base(path), tail)
-		path = filepath.Dir(path)
+		if tail == "" {
+			tail = filepath.Base(cur)
+		} else {
+			tail = filepath.Join(filepath.Base(cur), tail)
+		}
 	}
+}
+
+func canonicalStorePrefix(path string) (string, error) {
+	resolved, err := ResolveStoreRoot(path)
+	if err != nil {
+		return "", err
+	}
+	if runtime.GOOS == "windows" || runtime.GOOS == "darwin" {
+		resolved = strings.ToLower(resolved)
+	}
+	return resolved, nil
 }
 
 func SameOrOverlappingStoreDirs(sourceRoot, destRoot string) error {

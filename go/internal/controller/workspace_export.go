@@ -118,7 +118,7 @@ func ExportWorkspace(ctx context.Context, o WorkspaceExportOptions, daemon Migra
 		}
 		dst = core.DataLayoutAt(core.ResolveParentSteps(*o.DestDataDir))
 	}
-	dstRoot, err := resolveExportRoot(dst.Root())
+	dstRoot, err := core.ResolveStoreRoot(dst.Root())
 	if err != nil {
 		return nil, err
 	}
@@ -528,36 +528,6 @@ type exportPublishManifest struct {
 	OwnedPaths []string
 }
 
-func resolveExportRoot(root string) (string, error) {
-	abs, err := filepath.Abs(core.ResolveParentSteps(root))
-	if err != nil {
-		return "", err
-	}
-	tail := ""
-	for cur := abs; ; cur = filepath.Dir(cur) {
-		resolved, err := filepath.EvalSymlinks(cur)
-		if err == nil {
-			if tail == "" {
-				return resolved, nil
-			}
-			return filepath.Join(resolved, tail), nil
-		}
-		if !os.IsNotExist(err) || filepath.Dir(cur) == cur {
-			return "", err
-		}
-		if _, lerr := os.Lstat(cur); lerr == nil {
-			return "", fmt.Errorf("%s is a dangling symbolic link", cur)
-		} else if !os.IsNotExist(lerr) {
-			return "", lerr
-		}
-		if tail == "" {
-			tail = filepath.Base(cur)
-		} else {
-			tail = filepath.Join(filepath.Base(cur), tail)
-		}
-	}
-}
-
 func readStoreIdentity(l core.DataLayout) (string, bool, error) {
 	info, err := os.Lstat(l.InstanceIdentity())
 	if errors.Is(err, os.ErrNotExist) {
@@ -587,7 +557,7 @@ func stageDestinationIdentity(src, dst, stage core.DataLayout) error {
 	forbidden := map[string]bool{
 		core.LegacyInstanceIdentityFor("", src.Root()): true,
 	}
-	if resolvedSrc, err := resolveExportRoot(src.Root()); err == nil {
+	if resolvedSrc, err := core.ResolveStoreRoot(src.Root()); err == nil {
 		forbidden[core.LegacyInstanceIdentityFor("", resolvedSrc)] = true
 	}
 	if srcID, ok, err := readStoreIdentity(src); err != nil {
@@ -620,7 +590,7 @@ func stageDestinationIdentity(src, dst, stage core.DataLayout) error {
 }
 
 func writeExportStageOwner(dst core.DataLayout, stageDir string) error {
-	destRoot, err := resolveExportRoot(dst.Root())
+	destRoot, err := core.ResolveStoreRoot(dst.Root())
 	if err != nil {
 		return err
 	}
@@ -658,7 +628,7 @@ func isOwnedExportStageDir(dst core.DataLayout, name string) (bool, error) {
 	if err := json.Unmarshal(data, &owner); err != nil || owner.DestRoot == "" {
 		return false, nil
 	}
-	wantRoot, err := resolveExportRoot(dst.Root())
+	wantRoot, err := core.ResolveStoreRoot(dst.Root())
 	if err != nil {
 		return false, err
 	}
@@ -723,12 +693,16 @@ func RecoverDestinationExportOnStartup() error {
 }
 
 func recoverInterruptedDestinationPublish(dst core.DataLayout) (recoveredIncomplete bool, err error) {
-	resolvedDst, err := resolveExportRoot(dst.Root())
+	markers, stages, err := exportRecoveryEntries(dst)
+	if err != nil || (len(markers) == 0 && len(stages) == 0) {
+		return false, err
+	}
+	resolvedDst, err := core.ResolveStoreRoot(dst.Root())
 	if err != nil {
 		return false, err
 	}
 	dst = core.DataLayoutAt(resolvedDst)
-	markers, stages, err := exportRecoveryEntries(dst)
+	markers, stages, err = exportRecoveryEntries(dst)
 	if err != nil || (len(markers) == 0 && len(stages) == 0) {
 		return false, err
 	}

@@ -239,8 +239,20 @@ func TestSameOrOverlappingStoreDirs(t *testing.T) {
 		}
 	}
 	alias := filepath.Join(root, "alias")
-	if err := os.Symlink(filepath.Join(src, "sessions"), alias); err == nil && SameOrOverlappingStoreDirs(src, filepath.Join(alias, "missing", "new")) == nil {
-		t.Fatal("accepted symlink into source")
+	if err := os.Symlink(filepath.Join(src, "sessions"), alias); err == nil {
+		if SameOrOverlappingStoreDirs(src, filepath.Join(alias, "missing", "new")) == nil {
+			t.Fatal("accepted symlink into source")
+		}
+		resolved, err := ResolveStoreRoot(filepath.Join(alias, "missing", "new"))
+		if err != nil || !strings.HasSuffix(resolved, filepath.Join("sessions", "missing", "new")) {
+			t.Fatalf("ResolveStoreRoot: %q, %v", resolved, err)
+		}
+	}
+	dangling := filepath.Join(root, "dangling")
+	if err := os.Symlink(filepath.Join(root, "absent"), dangling); err == nil {
+		if _, err := ResolveStoreRoot(filepath.Join(dangling, "child")); err == nil {
+			t.Fatal("accepted dangling symlink")
+		}
 	}
 }
 
