@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"strings"
@@ -567,8 +568,9 @@ func TestWindowsRecoveryTypedMissingWorkingDirectoryIsWorkspaceMissing(t *testin
 	if !ownedRecoveryChild(t) {
 		return
 	}
+	t.Setenv("MJ_INSTANCE", "directory-obstruction")
 	const directory = `D:\work\private-checkout`
-	const diagnostic = "worker working directory " + directory + " is unavailable: system error 3"
+	const diagnostic = "worker working directory " + directory + " is unavailable: path is not a directory"
 	owned, probe := windowsExitFixture(t, "windows-missing-directory")
 	owned.plan.Workspace = &sessiontypes.WorkerWorkspace{Directory: directory}
 	var observed MissingTargetObservation
@@ -638,6 +640,34 @@ func TestWindowsRecoveryTypedMissingWorkingDirectoryIsWorkspaceMissing(t *testin
 	}
 	if intent, err := store.LoadWorkerRestart(core.LeasedRelaySession); err != nil || intent != nil {
 		t.Fatalf("restart left pending: %+v, %v", intent, err)
+	}
+
+	// The missing-target callback above left this revision untouched. A file
+	// in the same place must now settle the failure without losing placement.
+	observed = MissingTargetObservation{}
+	logs := &smLockedLog{}
+	previous := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(logs, nil)))
+	defer slog.SetDefault(previous)
+	outcome, err = check("not-directory")
+	if err != nil || outcome.Kind != WorkerRecoveryOutcomeKindHarnessStartupFailed {
+		t.Fatalf("obstructed directory: %+v, %v", outcome, err)
+	}
+	id := core.LeasedRelaySession
+	failed, err := store.ReadDurableSessionRecord(id)
+	if err != nil || failed == nil || failed.State != core.SessionStateError || failed.LastError == nil || !record.Target.SameResource(failed.Target) {
+		t.Fatalf("want Error at original placement: %+v, %v", failed, err)
+	}
+	trace := "mj --instance=directory-obstruction trace --session " + id
+	if !strings.Contains(*failed.LastError, trace) || strings.Contains(*failed.LastError, "private-checkout") || *failed.LastError != workerstaging.WorkspaceMissingDetail(id) {
+		t.Fatalf("want safe trace guidance: %q", *failed.LastError)
+	}
+	// The text handler quotes the diagnostic and escapes Windows backslashes.
+	detail := strings.ReplaceAll(diagnostic, `\`, `\\`)
+	if logs.count("WARN", "") != 1 || logs.count("WARN", "session_id="+id+" ") != 1 || logs.count("WARN", detail) != 1 {
+		logs.mu.Lock()
+		defer logs.mu.Unlock()
+		t.Fatalf("want one session warning with the obstruction diagnostic: %s", logs.text.String())
 	}
 }
 

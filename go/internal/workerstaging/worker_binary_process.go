@@ -434,6 +434,8 @@ func DirectoryAvailable(backend *core.TargetsTargetLocator, directory string, ex
 		return true, nil
 	case "absent":
 		return false, nil
+	case "not-directory":
+		return false, fmt.Errorf("%w: %s", core.ErrPathNotDirectory, core.RustDebugString(directory))
 	default:
 		return false, fmt.Errorf("unexpected directory presence response %s", core.RustDebugString(value))
 	}
@@ -461,12 +463,26 @@ func entriesNamed(directory string, names ...string) string {
 // provePathAbsent: a failed file test is not absence. Climb to a readable
 // ancestor directory: if it holds the next component, the failed lookup is
 // Unknown. Only a readable directory without that component proves absence.
-func provePathAbsent(path, answer string) string {
+func provePathAbsent(path, answer string, requireDirectory bool) string {
 	var missing strings.Builder
 	for _, ancestor := range pathAncestors(path) {
 		name, ok := pathFileName(ancestor)
 		if !ok {
 			continue
+		}
+		if requireDirectory {
+			// A link may lead through an unsearchable directory. With -L,
+			// find matches -type l for broken links but fails on lookup errors.
+			candidate := strings.TrimRight(ancestor, "/")
+			if !strings.HasPrefix(candidate, "/") {
+				candidate = "./" + candidate
+			}
+			fmt.Fprintf(&missing, `p=%s; if [ ! -d "$p" ] && { [ -e "$p" ] || [ -L "$p" ]; }; then
+    if [ ! -e "$p" ]; then
+        broken=$(find -L "$p" -maxdepth 0 -type l -print) && [ -n "$broken" ] || exit 1
+    fi
+    printf 'not-directory\n'; exit 0
+fi; `, core.PosixQuote(candidate))
 		}
 		parent, ok := pathParent(ancestor)
 		if !ok || parent == "" {
@@ -479,7 +495,7 @@ func provePathAbsent(path, answer string) string {
 }
 
 func directoryProbeCommand(locator *core.TargetsTargetLocator, directory string, relayContents bool) core.CommandSpec {
-	missing := provePathAbsent(directory, "absent")
+	missing := provePathAbsent(directory, "absent", !relayContents)
 	present := "ls -- \"$root\" >/dev/null || exit 1; printf 'present\\n';"
 	if relayContents {
 		receipts := []string{"resume-checkout-recovery.json", "resume-parent-recovery.json"}
@@ -569,7 +585,7 @@ func WorkerExitRecordReadOf(locator *core.TargetsTargetLocator, workerRoot strin
 func workerExitRecordCommand(locator *core.TargetsTargetLocator, workerRoot, name string) core.CommandSpec {
 
 	path := workerRoot + "/" + name
-	missing := provePathAbsent(path, "null")
+	missing := provePathAbsent(path, "null", false)
 	script := "path=" + core.PosixQuote(path) + "; " +
 		"if [ -e \"$path\" ]; then exec cat -- \"$path\"; fi; " +
 		missing + " exit 1"
@@ -593,8 +609,8 @@ func WorkerRecoveryRecordsCommand(locator *core.TargetsTargetLocator, workerRoot
 		"if [ -e \"$marker\" ]; then printf 'present\\n'; cat -- \"$marker\" || exit 1; printf '\\n'; " +
 		"if [ -e \"$peer\" ]; then printf '\"present\"\\n'; " +
 		"if cat -- \"$peer\"; then printf '\\n\"ok\"\\n'; else printf '\\n\"unreadable\"\\n'; fi; exit 0; fi; " +
-		"( " + provePathAbsent(peer, `"absent"`) + " exit 1 ) || printf '\"unreadable\"\\n'; exit 0; fi; " +
-		provePathAbsent(marker, "absent") + " exit 1"
+		"( " + provePathAbsent(peer, `"absent"`, false) + " exit 1 ) || printf '\"unreadable\"\\n'; exit 0; fi; " +
+		provePathAbsent(marker, "absent", false) + " exit 1"
 	return core.LocatorCommand(core.SshTrafficClassControl, locator, []string{"sh", "-c", script}).
 		WithPurpose("read worker ownership marker")
 }

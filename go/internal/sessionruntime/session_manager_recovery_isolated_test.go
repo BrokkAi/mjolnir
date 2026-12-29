@@ -234,7 +234,7 @@ func TestRecoveryStopsAtAMarkedHarnessStartupFailure(t *testing.T) {
 	}
 }
 
-func markedDirectoryFailure(t *testing.T, directory string) (*ownedRecoveryFixture, string) {
+func markedDirectoryFailure(t *testing.T, directory, problem string) (*ownedRecoveryFixture, string) {
 	t.Helper()
 	root := filepath.Join(t.TempDir(), core.LeasedRelaySession)
 	if err := os.Mkdir(root, 0o700); err != nil {
@@ -251,7 +251,7 @@ func markedDirectoryFailure(t *testing.T, directory string) (*ownedRecoveryFixtu
 	if err != nil {
 		t.Fatal(err)
 	}
-	diagnostic := "worker working directory " + directory + " is unavailable: no such file"
+	diagnostic := "worker working directory " + directory + " is unavailable: " + problem
 	exit := fmt.Sprintf(`{"launch_id":"current","reason":%q,"harness_startup_failure":{"message":%q,"kind":"working_directory_unavailable","no_space":false}}`, diagnostic, diagnostic)
 	if err := os.WriteFile(filepath.Join(root, core.WorkerLaunchStateFile), launch, 0o600); err != nil {
 		t.Fatal(err)
@@ -262,12 +262,25 @@ func markedDirectoryFailure(t *testing.T, directory string) (*ownedRecoveryFixtu
 	return owned, diagnostic
 }
 
+type failedDirectoryProbe struct {
+	core.CommandExecutor
+	purpose string
+	err     error
+}
+
+func (e failedDirectoryProbe) Execute(command *core.CommandSpec) (core.CommandOutput, error) {
+	if command.Purpose == e.purpose {
+		return core.CommandOutput{}, e.err
+	}
+	return e.CommandExecutor.Execute(command)
+}
+
 func TestPOSIXRecoveryRechecksMarkedWorkingDirectory(t *testing.T) {
 	if !ownedRecoveryChild(t) {
 		return
 	}
 	directory := filepath.Join(t.TempDir(), "private checkout")
-	owned, _ := markedDirectoryFailure(t, directory)
+	owned, _ := markedDirectoryFailure(t, directory, "no such file")
 	owned.plan.Workspace = &sessiontypes.WorkerWorkspace{Target: core.ManagedWorktreeTargetLocal{}, Directory: directory}
 	var observations []MissingTargetObservation
 	owned.missingTarget = func(_ context.Context, _ string, obs MissingTargetObservation) (bool, func(), error) {
@@ -290,24 +303,49 @@ func TestPOSIXRecoveryRechecksMarkedWorkingDirectory(t *testing.T) {
 	if err := os.Remove(directory); err != nil {
 		t.Fatal(err)
 	}
-	// A dangling link fails -d but the parent listing cannot prove absence.
-	if err := os.Symlink("missing-destination", directory); err != nil {
-		t.Fatal(err)
+	probeErr := errors.New("directory probe interrupted")
+	probe := workerstaging.DirectoryPresenceCommand(&owned.plan.LaunchLocator, directory)
+	owned.wrap = func(executor core.CancellableProcessExecutor) core.CommandExecutor {
+		return failedDirectoryProbe{executor, probe.Purpose, probeErr}
 	}
-	if outcome, err := owned.run(false); err == nil || len(observations) != 0 {
+	if outcome, err := owned.run(false); !errors.Is(err, probeErr) || len(observations) != 0 {
 		t.Fatalf("failed probe: %+v, %v, observations %+v", outcome, err, observations)
 	}
+	owned.wrap = nil
 	after, err := store.ReadDurableSessionRecord(core.LeasedRelaySession)
 	if err != nil || after == nil || after.UpdatedAt != before.UpdatedAt || after.State != before.State || !before.Target.SameResource(after.Target) || after.LastError != nil {
 		t.Fatalf("session changed after failed probe: %+v, %v", after, err)
-	}
-	if err := os.Remove(directory); err != nil {
-		t.Fatal(err)
 	}
 	outcome, err = owned.run(false)
 	want := MissingTargetObservation{WorkspaceMissing: true, ObservedRevision: before.UpdatedAt}
 	if err != nil || outcome.Kind != WorkerRecoveryOutcomeKindWorkspaceMissing || outcome.WorkspaceMissing != directory || len(observations) != 1 || observations[0] != want {
 		t.Fatalf("missing directory: %+v, %v, observations %+v, want %+v", outcome, err, observations, want)
+	}
+}
+
+func TestPOSIXRecoveryStopsAtObstructedWorkingDirectory(t *testing.T) {
+	for _, obstruction := range []string{"regular_file", "file_ancestor", "dangling_link"} {
+		t.Run(obstruction, func(t *testing.T) {
+			if !ownedRecoveryChild(t) {
+				return
+			}
+			t.Setenv("MJ_INSTANCE", "directory-failure")
+			path := filepath.Join(t.TempDir(), "private checkout")
+			directory := path
+			if obstruction == "file_ancestor" {
+				directory = filepath.Join(path, "project")
+			}
+			if obstruction == "dangling_link" {
+				if err := os.Symlink("missing-destination", path); err != nil {
+					t.Fatal(err)
+				}
+			} else if err := os.WriteFile(path, nil, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			owned, diagnostic := markedDirectoryFailure(t, directory, "path is not a directory")
+			owned.plan.Workspace = &sessiontypes.WorkerWorkspace{Target: core.ManagedWorktreeTargetLocal{}, Directory: directory}
+			expectPrivateDirectoryFailure(t, owned, directory, diagnostic)
+		})
 	}
 }
 
@@ -317,7 +355,15 @@ func TestMarkedDirectoryFailureWithoutWorkspaceKeepsDiagnosticInDaemonLog(t *tes
 	}
 	t.Setenv("MJ_INSTANCE", "directory-failure")
 	const directory = "/private/checkout"
-	owned, diagnostic := markedDirectoryFailure(t, directory)
+	owned, diagnostic := markedDirectoryFailure(t, directory, "no such file")
+	expectPrivateDirectoryFailure(t, owned, directory, diagnostic)
+}
+
+func expectPrivateDirectoryFailure(t *testing.T, owned *ownedRecoveryFixture, directory, diagnostic string) {
+	t.Helper()
+	owned.missingTarget = func(_ context.Context, _ string, obs MissingTargetObservation) (bool, func(), error) {
+		return false, nil, fmt.Errorf("unexpected missing target observation: %+v", obs)
+	}
 	logs := &smLockedLog{}
 	previous := slog.Default()
 	slog.SetDefault(slog.New(slog.NewTextHandler(logs, nil)))
@@ -327,6 +373,9 @@ func TestMarkedDirectoryFailureWithoutWorkspaceKeepsDiagnosticInDaemonLog(t *tes
 	failed, err := store.ReadDurableSessionRecord(id)
 	if err != nil || failed == nil || failed.State != core.SessionStateError || failed.LastError == nil {
 		t.Fatalf("failed session: %+v, %v", failed, err)
+	}
+	if !owned.plan.SourceTarget.SameResource(failed.Target) {
+		t.Fatalf("failed session lost its placement: %+v", failed.Target)
 	}
 	trace := "mj --instance=directory-failure trace --session " + id
 	if strings.Contains(*failed.LastError, directory) || !strings.Contains(*failed.LastError, trace) {

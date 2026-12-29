@@ -10,6 +10,7 @@ import (
 	"io"
 	"os"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
@@ -19,6 +20,29 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/worker"
 	"github.com/BrokkAi/mjolnir/go/internal/workerstaging"
 )
+
+type smLockedLog struct {
+	mu   sync.Mutex
+	text bytes.Buffer
+}
+
+func (l *smLockedLog) Write(p []byte) (int, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.text.Write(p)
+}
+
+func (l *smLockedLog) count(level, message string) int {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	found := 0
+	for _, line := range strings.Split(l.text.String(), "\n") {
+		if strings.Contains(line, "level="+level+" ") && strings.Contains(line, message) {
+			found++
+		}
+	}
+	return found
+}
 
 // Each fixture owns its isolated store; fence commands are answered by the
 // stand-in while all other commands exercise the real recovery plan.

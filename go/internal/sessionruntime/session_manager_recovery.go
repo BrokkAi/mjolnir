@@ -729,6 +729,7 @@ func recoverWorkerWithAdmission(ctx context.Context, plan sessiontypes.WorkerRec
 			return WorkerRecoveryOutcome{}, err
 		}
 		startupFailure := exit.HarnessFailedToOpen()
+		confirmedAbsent := false
 		if startupFailure == nil {
 			if missing, err := workspaceMissing(executor, &plan, observedRevision); err != nil {
 				return WorkerRecoveryOutcome{}, err
@@ -739,16 +740,20 @@ func recoverWorkerWithAdmission(ctx context.Context, plan sessiontypes.WorkerRec
 			// The launch record can outlive a missing directory. A restored
 			// checkout needs ordinary recovery without the obsolete cause.
 			present, err := workerstaging.DirectoryAvailable(&plan.LaunchLocator, plan.Workspace.Directory, executor)
-			if err != nil {
+			switch {
+			case errors.Is(err, core.ErrPathNotDirectory):
+				// The entry blocks startup but still belongs to the session.
+			case err != nil:
 				return WorkerRecoveryOutcome{}, err
-			}
-			if present {
+			case present:
 				exit, startupFailure = nil, nil
+			default:
+				confirmedAbsent = true
 			}
 		}
 		if startupFailure != nil {
 			if sessionID != nil && observedState != nil {
-				outcome, err := settleStartupFailure(ctx, &plan, *sessionID, executor, startupFailure, *observedState, observedRevision)
+				outcome, err := settleStartupFailure(ctx, &plan, *sessionID, executor, startupFailure, *observedState, observedRevision, confirmedAbsent)
 				if err != nil {
 					return WorkerRecoveryOutcome{}, err
 				}
@@ -1046,7 +1051,7 @@ func containerMissing(ctx context.Context, plan *sessiontypes.WorkerRecoveryPlan
 
 // settleStartupFailure fences a dead launch before reporting a missing
 // workspace or recording a harness failure. A changed record suppresses it.
-func settleStartupFailure(ctx context.Context, plan *sessiontypes.WorkerRecoveryPlan, sessionID string, executor core.CommandExecutor, failure *core.WorkerHarnessStartupFailure, state core.SessionState, revision string) (*WorkerRecoveryOutcome, error) {
+func settleStartupFailure(ctx context.Context, plan *sessiontypes.WorkerRecoveryPlan, sessionID string, executor core.CommandExecutor, failure *core.WorkerHarnessStartupFailure, state core.SessionState, revision string, confirmedAbsent bool) (*WorkerRecoveryOutcome, error) {
 	settling, err := core.UpgradeActivityUnlessDraining("worker startup failure settlement")
 	if err != nil {
 		return nil, err
@@ -1067,7 +1072,7 @@ func settleStartupFailure(ctx context.Context, plan *sessiontypes.WorkerRecovery
 		if state != core.SessionStateRunning && state != core.SessionStateDisconnected {
 			return &WorkerRecoveryOutcome{Kind: WorkerRecoveryOutcomeKindSuppressed}, nil
 		}
-		if plan.Workspace != nil {
+		if confirmedAbsent {
 			// The live probe confirmed absence and the launch is settled.
 			// The store chooses the remedy from the recovery copy.
 			return &WorkerRecoveryOutcome{
@@ -1077,7 +1082,7 @@ func settleStartupFailure(ctx context.Context, plan *sessiontypes.WorkerRecovery
 				ObservedRevision: revision,
 			}, nil
 		}
-		// A container or EC2 target has no bare workspace to mark lost.
+		// Keep the placement for an obstruction or a non-bare target.
 		detail = workerstaging.WorkspaceMissingDetail(sessionID)
 	}
 	// Only a live record fails here. A `Closing` record belongs to its close,
