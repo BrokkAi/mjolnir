@@ -7,7 +7,6 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
-	"runtime"
 	"strings"
 	"testing"
 )
@@ -227,22 +226,19 @@ func TestTheSecretsFileIsAFlatTableOfStrings(t *testing.T) {
 }
 
 func TestASharedSecretsFileIsReported(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("file modes are a Unix check")
-	}
 	path := filepath.Join(t.TempDir(), SecretsFile)
-	if err := os.WriteFile(path, nil, 0o600); err != nil {
-		t.Fatal(err)
+	if _, found, err := SecretsPermissionProblem(path); err == nil || found {
+		t.Fatalf("missing file: found %v, %v", found, err)
 	}
-	if err := os.Chmod(path, 0o644); err != nil {
-		t.Fatal(err)
+	configTestWritePrivate(t, path, "")
+	shareSecretForTest(t, path)
+	// Inspection must not repair the user's file.
+	for range 2 {
+		if problem, found, err := SecretsPermissionProblem(path); err != nil || !found || !strings.Contains(problem, path) {
+			t.Fatalf("problem %q, found %v, %v", problem, found, err)
+		}
 	}
-	if _, found, err := SecretsPermissionProblem(path); err != nil || !found {
-		t.Fatalf("found %v, %v", found, err)
-	}
-	if err := os.Chmod(path, 0o600); err != nil {
-		t.Fatal(err)
-	}
+	configTestWritePrivate(t, path, "")
 	if _, found, err := SecretsPermissionProblem(path); err != nil || found {
 		t.Fatalf("found %v, %v", found, err)
 	}
@@ -265,14 +261,8 @@ func TestSavedSecretsReadBackAndStayPrivate(t *testing.T) {
 	if !reflect.DeepEqual(secrets, map[string]string{"STORED": "stored-value", "DEEPSEEK_API_KEY": "sk-test"}) {
 		t.Fatalf("secrets = %v", secrets)
 	}
-	if runtime.GOOS != "windows" {
-		info, err := os.Stat(path)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if mode := info.Mode().Perm(); mode != 0o600 {
-			t.Fatalf("mode = %o, want 600", mode)
-		}
+	if err := CheckOwnerOnlyPath(path, 0o600); err != nil {
+		t.Fatal(err)
 	}
 }
 

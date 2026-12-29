@@ -91,6 +91,13 @@ func configTestWrite(t *testing.T, path, body string) {
 	}
 }
 
+func configTestWritePrivate(t *testing.T, path, body string) {
+	t.Helper()
+	if err := AtomicWrite(path, []byte(body)); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func configTestTOML(t *testing.T, value any) string {
 	t.Helper()
 	text, err := marshalTOML(value)
@@ -514,16 +521,9 @@ func TestADshProfileTakesItsKeyFromDshBeforeTheEnvironmentAndSecrets(t *testing.
 	home := t.TempDir()
 	credentials := filepath.Join(home, ".credentials.yaml")
 	dotenv := filepath.Join(home, ".env")
-	writePrivate := func(path, text string) {
-		t.Helper()
-		configTestWrite(t, path, text)
-		if err := os.Chmod(path, 0o600); err != nil {
-			t.Fatalf("chmod 600: %v", err)
-		}
-	}
 	// The layout from dsh-credentials-local's README, as the Models settings
 	// write it.
-	writePrivate(credentials, "version: 1\n\n"+
+	configTestWritePrivate(t, credentials, "version: 1\n\n"+
 		"refs:\n  "+
 		"# saved from the Models page\n  "+
 		"DEEPSEEK_API_KEY: sk-saved-in-dsh\n  "+
@@ -575,7 +575,7 @@ func TestADshProfileTakesItsKeyFromDshBeforeTheEnvironmentAndSecrets(t *testing.
 
 	// A browser sign-in is no key dsh-acp can send; say so rather than
 	// reporting the key as simply missing.
-	writePrivate(credentials, "version: 1\nrecords:\n  deepseek-account-platform/default:\n    kind: grant\n    payload:\n      version: 1\n      token: account-token\n      issuer: https://platform.deepseek.com\n")
+	configTestWritePrivate(t, credentials, "version: 1\nrecords:\n  deepseek-account-platform/default:\n    kind: grant\n    payload:\n      version: 1\n      token: account-token\n      issuer: https://platform.deepseek.com\n")
 	textWithoutSecret := strings.Replace(text,
 		"\n[profiles.dsh.environment]\nDEEPSEEK_API_KEY = { from_secret = \"DEEPSEEK_API_KEY\" }\n", "", 1)
 	signedInConfig := func(text string) Config {
@@ -594,25 +594,25 @@ func TestADshProfileTakesItsKeyFromDshBeforeTheEnvironmentAndSecrets(t *testing.
 	configTestLacks(t, chain, "account-token")
 	configTestContains(t, chain, "run `mj --instance=work daemon restart`")
 
-	// DSH refuses a store others can read, so its key is never used. A key
-	// from another source still works, because the session sends only the
-	// key; with none, the refusal says how to fix the file.
-	if runtime.GOOS != "windows" {
-		writePrivate(credentials, "version: 1\nrefs:\n  DEEPSEEK_API_KEY: sk-saved-in-dsh\n")
-		if err := os.Chmod(credentials, 0o644); err != nil {
-			t.Fatalf("chmod 644: %v", err)
-		}
-		if got := key(read(exported)); got != "sk-exported" {
-			t.Fatalf("key %q", got)
-		}
-		err := signedInConfig(textWithoutSecret).Profiles["dsh"].EnsureReadyAt("dsh", ProfileOnlySite(ThisMachineOS()))
-		if err == nil {
-			t.Fatal("readable by others")
-		}
-		chain := strings.Join(ErrorChain(err), ": ")
+	// Never use a shared store. A key from another source still works.
+	configTestWritePrivate(t, credentials, "version: 1\nrefs:\n  DEEPSEEK_API_KEY: sk-saved-in-dsh\n")
+	shareSecretForTest(t, credentials)
+	if got := key(read(exported)); got != "sk-exported" {
+		t.Fatalf("key %q", got)
+	}
+	err = signedInConfig(textWithoutSecret).Profiles["dsh"].EnsureReadyAt("dsh", ProfileOnlySite(ThisMachineOS()))
+	if err == nil {
+		t.Fatal("readable by others")
+	}
+	chain = strings.Join(ErrorChain(err), ": ")
+	configTestContains(t, chain, credentials)
+	configTestLacks(t, chain, "sk-saved-in-dsh")
+	configTestLacks(t, err.Error(), credentials)
+	if runtime.GOOS == "windows" {
+		configTestContains(t, err.Error(), "disable inheritance")
+		configTestLacks(t, chain, "chmod")
+	} else {
 		configTestContains(t, chain, "run `chmod 600 "+credentials+"`")
-		configTestLacks(t, chain, "sk-saved-in-dsh")
-		configTestLacks(t, err.Error(), credentials)
 		configTestContains(t, err.Error(), "run `chmod 600 .credentials.yaml` in that home")
 	}
 }

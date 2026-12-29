@@ -407,6 +407,27 @@ func secureExisting(file *os.File, security *windows.SecurityAttributes) error {
 	return nil
 }
 
+// SecretsPermissionProblem reports unsafe permissions without repairing the file.
+func SecretsPermissionProblem(path string) (string, bool, error) {
+	file, err := OpenForReading(path)
+	if err != nil {
+		return "", false, fmt.Errorf("inspect %s: %w", path, err)
+	}
+	defer file.Close() //nolint:errcheck // read-only handle
+	return secretsPermissionProblem(file)
+}
+
+func secretsPermissionProblem(file *os.File) (string, bool, error) {
+	if err := CheckOwnerOnlyFile(file); err != nil {
+		var errno windows.Errno
+		if errors.As(err, &errno) {
+			return "", false, fmt.Errorf("inspect %s: %w", file.Name(), err)
+		}
+		return fmt.Sprintf("%s: %v", file.Name(), err), true, nil
+	}
+	return "", false, nil
+}
+
 // CheckOwnerOnlyFile checks the same open file the caller will read, without
 // changing the owner's permissions or reopening a potentially replaced path.
 func CheckOwnerOnlyFile(file *os.File) error {

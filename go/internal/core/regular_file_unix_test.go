@@ -199,3 +199,8 @@ func TestCredentialWriteUnderSearchOnlyAncestor(t *testing.T) {
 		t.Errorf("expected previous credentials intact, got %q, err = %v", got, err)
 	}
 }
+
+func shareSecretForTest(t *testing.T, path string) {
+	t.Helper()
+	must(t, os.Chmod(path, 0o644))
+}

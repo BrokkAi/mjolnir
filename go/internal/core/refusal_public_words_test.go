@@ -62,7 +62,7 @@ func TestTargetAndProfileRefusalsKeepHostDetailInTheirCause(t *testing.T) {
 	// Signed in to a DeepSeek account, which is no key, and the entry for the
 	// key names a secret that is not defined: the words say a secret is missing.
 	grantHome := filepath.Join(dir, "grant-home")
-	write(filepath.Join(grantHome, dshCredentialsFile), "version: 1\nrecords:\n  deepseek-account-platform/default:\n    kind: grant\n    payload:\n      version: 1\n      token: account-token\n      issuer: https://platform.deepseek.com\n")
+	configTestWritePrivate(t, filepath.Join(grantHome, dshCredentialsFile), "version: 1\nrecords:\n  deepseek-account-platform/default:\n    kind: grant\n    payload:\n      version: 1\n      token: account-token\n      issuer: https://platform.deepseek.com\n")
 	grant := WithSecretResolver(SecretResolverFixed(map[string]string{}, nil), func() HarnessProfile {
 		profile := NewHarnessProfile(HarnessKindDsh, grantHome)
 		environment, err := readEnvironmentTOML("DEEPSEEK_API_KEY = { from_secret = \"DEEPSEEK_SECRET\" }")
@@ -122,11 +122,11 @@ func TestTargetAndProfileRefusalsKeepHostDetailInTheirCause(t *testing.T) {
 	// Signed in to a DeepSeek account, which dsh-acp cannot use, with no key.
 	signedInHome := filepath.Join(dir, "signed-in-home")
 	signedInCredentials := filepath.Join(signedInHome, dshCredentialsFile)
-	write(signedInCredentials, "version: 1\nrecords:\n  deepseek-account-platform/default:\n    kind: grant\n    payload:\n      version: 1\n      token: account-token\n      issuer: https://platform.deepseek.com\n")
+	configTestWritePrivate(t, signedInCredentials, "version: 1\nrecords:\n  deepseek-account-platform/default:\n    kind: grant\n    payload:\n      version: 1\n      token: account-token\n      issuer: https://platform.deepseek.com\n")
 	signedIn := dshProfile(signedInHome)
 	// The same, and a directory in the place of DSH's `.env`.
 	signedInDotenvHome := filepath.Join(dir, "signed-in-dotenv-home")
-	write(filepath.Join(signedInDotenvHome, dshCredentialsFile), "version: 1\nrecords:\n  deepseek-account-platform/default:\n    kind: grant\n")
+	configTestWritePrivate(t, filepath.Join(signedInDotenvHome, dshCredentialsFile), "version: 1\nrecords:\n  deepseek-account-platform/default:\n    kind: grant\n")
 	unreadableDotenv := filepath.Join(signedInDotenvHome, dshDotenvFile)
 	if err := os.MkdirAll(unreadableDotenv, 0o755); err != nil {
 		t.Fatal(err)
@@ -135,7 +135,7 @@ func TestTargetAndProfileRefusalsKeepHostDetailInTheirCause(t *testing.T) {
 	// A layout DSH does not load.
 	invalidDshHome := filepath.Join(dir, "invalid-dsh-home")
 	invalidCredentials := filepath.Join(invalidDshHome, dshCredentialsFile)
-	write(invalidCredentials, "version: 2\nrefs:\n  DEEPSEEK_API_KEY: sk-in-a-newer-layout\n")
+	configTestWritePrivate(t, invalidCredentials, "version: 2\nrefs:\n  DEEPSEEK_API_KEY: sk-in-a-newer-layout\n")
 	invalidDsh := dshProfile(invalidDshHome)
 
 	patchHome := filepath.Join(dir, "patch-home")

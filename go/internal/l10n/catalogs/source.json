@@ -11264,6 +11264,11 @@
         "internal/tui/dialogs_render.go"
       ]
     },
+    "In Advanced Security Settings for %s, make your account the owner, disable inheritance and grant access only to your account.": {
+      "in": [
+        "internal/setup/doctor_harness.go"
+      ]
+    },
     "In [profiles.%[1]s.environment], match the capitalization of %[2]s so the harness can read it": {
       "in": [
         "internal/core/config_harness.go"
@@ -12579,6 +12584,11 @@
     "Mjolnir cannot tell which build is newer, so the daemon keeps running and this client uses it. Run `%s` to replace it with this build.": {
       "in": [
         "internal/cli/daemon.go"
+      ]
+    },
+    "Mjolnir cannot use %[1]s from %[2]s in the DSH profile's home. In Advanced Security Settings, make the daemon account the owner, disable inheritance and grant access only to that account.": {
+      "in": [
+        "internal/core/config_secrets.go"
       ]
     },
     "Mjolnir cannot use its database: %s": {

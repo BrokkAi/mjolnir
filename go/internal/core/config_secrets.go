@@ -566,6 +566,9 @@ func (kind unsuppliedKind) words(variable string) l10n.Message {
 	case unsuppliedDshCredentialsUnreadable:
 		return l10n.Msg("DSH's %[2]s in the profile's home cannot be read, so it gives no %[1]s; run `%[3]s` to see why", variable, dshCredentialsFile, doctor)
 	case unsuppliedDshCredentialsExposed:
+		if runtime.GOOS == "windows" {
+			return l10n.Msg("Mjolnir cannot use %[1]s from %[2]s in the DSH profile's home. In Advanced Security Settings, make the daemon account the owner, disable inheritance and grant access only to that account.", variable, dshCredentialsFile)
+		}
 		return l10n.Msg("DSH refuses its credentials file %[2]s in the profile's home, which other users can read, so it gives no %[1]s; run `chmod 600 %[2]s` in that home", variable, dshCredentialsFile)
 	case unsuppliedDshCredentialsInvalid:
 		// The parser's position and problem are in the cause.
@@ -1041,23 +1044,6 @@ func SaveSecrets(path string, values map[string]string) error {
 		return fmt.Errorf("encode secrets file %s: %w", path, err)
 	}
 	return AtomicWriteSecret(path, body.Bytes())
-}
-
-// SecretsPermissionProblem says why a secrets file is not private to its
-// owner, if it is not.
-func SecretsPermissionProblem(path string) (string, bool, error) {
-	if runtime.GOOS == "windows" {
-		return "", false, nil
-	}
-	info, err := os.Stat(path)
-	if err != nil {
-		return "", false, fmt.Errorf("inspect %s: %w", path, err)
-	}
-	mode := info.Mode().Perm()
-	if mode&0o077 != 0 {
-		return fmt.Sprintf("%s is readable by other users (mode %03o)", path, uint32(mode)), true, nil
-	}
-	return "", false, nil
 }
 
 // LooksLikeCredential reports whether an environment variable's name suggests
