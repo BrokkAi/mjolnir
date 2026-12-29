@@ -703,7 +703,7 @@ func TestWorkerCrashReportsOnAttach(t *testing.T) {
 			owner.mu.Lock()
 			defer owner.mu.Unlock()
 			if owner.task == nil {
-				t.Fatal("log probe did not start a task")
+				t.Fatal("attachment did not start a reporter")
 			}
 			return owner.task
 		}
@@ -759,8 +759,19 @@ func TestWorkerCrashReportsOnAttach(t *testing.T) {
 		if err != nil || json.Unmarshal(raw, &got) != nil || got.Tags.Process != "worker" || got.Message != r.Function {
 			t.Fatalf("worker log event %s: %v", raw, err)
 		}
-		if attach() != replacement {
-			t.Fatal("empty attachment started another reporter")
+		// With nothing staged, a managed attachment still hands log reads to
+		// a reporter, which finds an empty directory and ends.
+		before, err := os.ReadDir(local)
+		if err != nil {
+			t.Fatal(err)
+		}
+		empty := attach()
+		if empty == replacement {
+			t.Fatal("empty attachment reused the finished reporter")
+		}
+		join(empty)
+		if after, err := os.ReadDir(local); err != nil || len(after) != len(before) {
+			t.Fatalf("empty attachment wrote events %v: %v", after, err)
 		}
 	}()
 	telemetry.SetStartDecision(telemetry.Decision{})

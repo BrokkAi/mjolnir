@@ -202,8 +202,8 @@ func (c *RelayClient) callBulk(ctx context.Context, request core.RelayRequest) (
 	})
 }
 
-func (c *RelayClient) WorkerLogReports(ctx context.Context, acknowledge []string, after string, probe bool) (core.RelayResponsePayloadWorkerLogReports, error) {
-	payload, err := c.Call(ctx, core.RelayRequestWorkerLogReports{Acknowledge: acknowledge, After: after, Probe: probe})
+func (c *RelayClient) WorkerLogReports(ctx context.Context, acknowledge []string, after string) (core.RelayResponsePayloadWorkerLogReports, error) {
+	payload, err := c.Call(ctx, core.RelayRequestWorkerLogReports{Acknowledge: acknowledge, After: after})
 	if err != nil {
 		return core.RelayResponsePayloadWorkerLogReports{}, err
 	}

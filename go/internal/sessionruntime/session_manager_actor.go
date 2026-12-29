@@ -3882,20 +3882,11 @@ func syncConnectionOnce(ctx context.Context, gate *core.RecoveryGate, target *se
 				}
 				slog.Warn("could not read session worker crashes; reports remain for the next attachment", "session_id", target.SessionID, "error", err)
 			}
-			pending := false
-			if fresh.Client.ProtocolVersion() >= core.RelayWorkerLogReportsProtocol {
-				probe, err := fresh.Client.WorkerLogReports(ctx, []string{}, "", true)
-				if err != nil {
-					if fresh.Client.abandoned != nil || RelayTransportDeadMarks(err) || ctx.Err() != nil {
-						return nil, err
-					}
-					slog.Warn("could not probe worker logs, reports remain for the next attachment", "session_id", target.SessionID, "error", err)
-				} else {
-					pending = probe.Pending
-				}
-			}
-			if len(page.Reports) != 0 || pending {
-				owner.start(*target, page, pending)
+			// Worker logs are read only on the reporting task's own
+			// connection, so a slow read never holds up this attachment.
+			logs := fresh.Client.ProtocolVersion() >= core.RelayWorkerLogReportsProtocol
+			if len(page.Reports) != 0 || logs {
+				owner.start(*target, page, logs)
 			}
 		}
 		*connection = fresh

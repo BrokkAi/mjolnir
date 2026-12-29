@@ -2728,7 +2728,7 @@ func validWorkerLogPage(cursor string, reports []core.RelayWorkerLogReport) bool
 func reportWorkerLogPages(ctx context.Context, client *RelayClient, sessionID string) error {
 	cursor := ""
 	for {
-		page, err := client.WorkerLogReports(ctx, []string{}, cursor, false)
+		page, err := client.WorkerLogReports(ctx, []string{}, cursor)
 		if err != nil || len(page.Reports) == 0 {
 			return err
 		}
@@ -2759,7 +2759,7 @@ func reportWorkerLogPages(ctx context.Context, client *RelayClient, sessionID st
 			return err
 		}
 		if len(ack) > 0 {
-			if _, err := client.WorkerLogReports(context.WithoutCancel(ctx), ack, "", false); err != nil {
+			if _, err := client.WorkerLogReports(context.WithoutCancel(ctx), ack, ""); err != nil {
 				return err
 			}
 		}

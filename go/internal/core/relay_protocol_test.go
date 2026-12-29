@@ -1737,7 +1737,7 @@ func TestSyncWorkerFieldsSteeringWire(t *testing.T) {
 }
 
 func TestWorkerLogReportsProtocolBoundary(t *testing.T) {
-	request := RelayRequestWorkerLogReports{Probe: true, Acknowledge: []string{}}
+	request := RelayRequestWorkerLogReports{Acknowledge: []string{}}
 	if RelayWorkerLogReportsProtocol != 134 || RelayRequestSupportedAt(request, 133) || !RelayRequestSupportedAt(request, 134) {
 		t.Fatal("worker log protocol boundary")
 	}
@@ -1751,7 +1751,7 @@ func TestWorkerLogReportsProtocolBoundary(t *testing.T) {
 			t.Fatalf("request %s => %#v: %v", data, got, err)
 		}
 	}
-	for _, r := range []RelayResponsePayloadWorkerLogReports{{Pending: true, Reports: []RelayWorkerLogReport{}, Acknowledged: []string{}}, {Reports: []RelayWorkerLogReport{{Nonce: "a", ErrorClasses: []string{}, Fields: map[string]string{}}}, Acknowledged: []string{"b"}}} {
+	for _, r := range []RelayResponsePayloadWorkerLogReports{{Reports: []RelayWorkerLogReport{}, Acknowledged: []string{}}, {Reports: []RelayWorkerLogReport{{Nonce: "a", ErrorClasses: []string{}, Fields: map[string]string{}}}, Acknowledged: []string{"b"}}} {
 		data, err := json.Marshal(r)
 		if err != nil {
 			t.Fatal(err)

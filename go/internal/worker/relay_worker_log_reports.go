@@ -3,7 +3,6 @@ package worker
 import (
 	"context"
 	"errors"
-	"io"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -21,7 +20,7 @@ var workerLogReadHook atomic.Pointer[func()]
 // even on disconnect, without taking the durable relay writer.
 func workerLogResponse(ctx context.Context, root string, envelope core.RelayRequestEnvelope, request core.RelayRequestWorkerLogReports, frames <-chan connectionFrame) (core.RelayResponseEnvelope, *connectionFrame) {
 	response := core.RelayResponseEnvelope{RequestID: envelope.RequestID, ProtocolVersion: envelope.ProtocolVersion}
-	out, interrupted := runRequestIO(ctx, frames, "worker log reports", !request.Probe, func(ctx context.Context) (core.RelayResponsePayloadWorkerLogReports, error) {
+	out, interrupted := runRequestIO(ctx, frames, "worker log reports", true, func(ctx context.Context) (core.RelayResponsePayloadWorkerLogReports, error) {
 		return workerLogReports(ctx, root, response, request)
 	})
 	if out != nil {
@@ -48,22 +47,6 @@ func workerLogReports(ctx context.Context, root string, envelope core.RelayRespo
 		}
 		return id
 	}
-	if request.Probe {
-		for ctx.Err() == nil {
-			names, err := dir.ReadNames(1)
-			if errors.Is(err, io.EOF) {
-				return page, nil
-			}
-			if err != nil {
-				return page, err
-			}
-			if nonce(names[0]) != "" {
-				page.Pending = true
-				return page, nil
-			}
-		}
-		return page, ctx.Err()
-	}
 	remove := func(name string) bool {
 		err := dir.RemoveRegularFile(name)
 		if err != nil && !errors.Is(err, os.ErrNotExist) {
@@ -79,7 +62,7 @@ func workerLogReports(ctx context.Context, root string, envelope core.RelayRespo
 		}
 		return page, nil
 	}
-	names, err := dir.ReadNames(-1)
+	names, err := dir.ReadNames()
 	if err != nil {
 		return page, err
 	}

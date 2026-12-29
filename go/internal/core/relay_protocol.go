@@ -3182,7 +3182,6 @@ func (v *RelayRequestProjectMemoryTransfer) UnmarshalJSON(data []byte) error {
 }
 
 type RelayRequestWorkerLogReports struct {
-	Probe       bool     `json:"probe"`
 	Acknowledge []string `json:"acknowledge"`
 	After       string   `json:"after,omitempty"`
 }
@@ -4945,7 +4944,6 @@ type RelayWorkerLogReport struct {
 	Fields       map[string]string `json:"fields"`
 }
 type RelayResponsePayloadWorkerLogReports struct {
-	Pending      bool                   `json:"pending"`
 	Reports      []RelayWorkerLogReport `json:"reports"`
 	Acknowledged []string               `json:"acknowledged"`
 }

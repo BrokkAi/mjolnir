@@ -309,9 +309,9 @@ func (c *RelayClient) Call(ctx context.Context, request core.RelayRequest) (core
 	switch request := request.(type) {
 	case core.RelayRequestWorkerLogReports:
 		// A page moves up to a frame at the link's speed, like a sync range
-		// read; the reporting task's cancellation ends its wait. A probe and
-		// an acknowledgement are small and keep the request deadline.
-		if request.Probe || len(request.Acknowledge) > 0 {
+		// read; the reporting task's cancellation ends its wait. An
+		// acknowledgement is small and keeps the request deadline.
+		if len(request.Acknowledge) > 0 {
 			own := c.requestTimeout
 			timeout = &own
 		}

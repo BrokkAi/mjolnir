@@ -233,8 +233,7 @@ func (d *ConfinedDir) CreateDirAll(relative string) (*ConfinedDir, error) {
 }
 
 // ReadNames reads directory names without statting entries that may disappear.
-// Positive counts advance this handle's cursor until io.EOF.
-func (d *ConfinedDir) ReadNames(n int) ([]string, error) { return d.dir.Readdirnames(n) }
+func (d *ConfinedDir) ReadNames() ([]string, error) { return d.dir.Readdirnames(-1) }
 
 // RemoveRegularFile rejects links and special files.
 func (d *ConfinedDir) RemoveRegularFile(name string) error {

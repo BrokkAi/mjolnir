@@ -54,9 +54,10 @@ waiting in `pending/`.
 Each event has an event ID, time, platform, severity, Mjolnir version, build
 channel, a generated title and grouping key, and build and process details.
 Session workers use the same log event format as the daemon, with `process` set
-to `worker`. Each worker records the daemon’s capture setting and consent at
+to `worker`. Each worker records the daemon's capture setting and consent at
 launch and stages reports under `<worker root>/worker-errors/` on its target.
-The daemon collects them the next time it attaches to manage the session.
+The next time the daemon attaches to manage the session, a background task
+collects them over its own connection.
 Both the launch setting and the current daemon policy must allow collection.
 
 A log event identifies the source code location and may include fixed error
