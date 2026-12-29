@@ -7,6 +7,7 @@ package core
 import (
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"testing"
@@ -92,9 +93,128 @@ func mayRetryDispatchNow(snapshot *RelaySnapshot, facts ActivityFacts, kind Retr
 	panic(fmt.Sprintf("unknown retry kind %T", kind))
 }
 
-// QueuedDispatchHeld reports whether promotion of the durable FIFO must wait.
-func QueuedDispatchHeld(snapshot *RelaySnapshot) bool {
-	return snapshot.InPlaceMoveHold != nil || snapshot.PlanDecisionPending()
+func promoteQueued(snapshot *RelaySnapshot, event DispatchEventPromoteQueued) []DispatchEffect {
+	if event.ParkedMove || event.LiveBaseline || snapshot.InPlaceMoveHold != nil || snapshot.PlanDecisionPending() {
+		return nil
+	}
+	// Restart recovery precedes previously queued input. Only recovery may
+	// bypass uncertain steering or a pending checkpoint.
+	var recovery *string
+	for _, queued := range snapshot.QueuedPrompts {
+		if IsRestartContinuation(queued.CommandID) {
+			id := queued.CommandID
+			recovery = &id
+			break
+		}
+	}
+	steeringAllows := SteeringOperationAllowsQueuedCommand(snapshot.Steering, recovery)
+	if event.CheckpointOnly ||
+		(recovery != nil && !event.AcpReady) ||
+		snapshot.TurnInProgress() ||
+		// A cancel can outlive its prompt result. Drain it before starting a new turn.
+		snapshot.TurnCancellationPending() ||
+		!steeringAllows ||
+		snapshot.ConfigurationDispatchInProgress() ||
+		snapshot.CheckpointBarrier != nil ||
+		snapshot.Execution == RelayExecutionStateClosing ||
+		snapshot.Execution == RelayExecutionStateClosed ||
+		(recovery == nil && snapshot.PendingCheckpointBarrierOtherThan(nil)) {
+		return nil
+	}
+	if _, closing := snapshot.PendingCloseBarrierID(); closing {
+		return nil
+	}
+	promotion := DispatchEffectQueuePromotion{CommandID: recovery}
+	if recovery == nil && len(snapshot.QueuedPrompts) > 0 {
+		id := snapshot.QueuedPrompts[0].CommandID
+		promotion.CommandID = &id
+	}
+	return []DispatchEffect{promotion}
+}
+
+// TurnInProgress is the relay-owned turn boundary shared by command
+// promotion, checkpoint admission, and background-work accounting. Activity
+// classification also presents an in-progress /clear as a turn, but that
+// command must be allowed to promote itself when the session is otherwise
+// idle.
+func (snapshot *RelaySnapshot) TurnInProgress() bool {
+	return snapshot.ActivePrompt != nil || snapshot.HarnessTurn != nil
+}
+
+func (snapshot *RelaySnapshot) PendingCloseBarrierID() (string, bool) {
+	for _, commandID := range slices.Sorted(maps.Keys(snapshot.Dispatches)) {
+		dispatch := snapshot.Dispatches[commandID]
+		switch dispatch.State {
+		case RelayDispatchStateCompleted, RelayDispatchStateRejected, RelayDispatchStateInterrupted:
+			continue
+		default:
+		}
+		if closeCommand, ok := dispatch.Command.(RelayCommandClose); ok {
+			return closeCommand.BarrierCommandID, true
+		}
+	}
+	return "", false
+}
+
+func (snapshot *RelaySnapshot) TurnCancellationPending() bool {
+	if snapshot.CancellingPromptID != nil {
+		return true
+	}
+	for _, dispatch := range snapshot.Dispatches {
+		if RelayCommandIsCancellation(dispatch.Command) &&
+			(dispatch.State == RelayDispatchStateQueued ||
+				dispatch.State == RelayDispatchStatePending ||
+				dispatch.State == RelayDispatchStateInFlight) {
+			return true
+		}
+	}
+	return false
+}
+
+// ConfigurationDispatchInProgress: a promoted configuration change leaves
+// execution idle while it reaches ACP, so the queue needs its own guard to
+// stay sequential. Completion, rejection, and interruption all promote the
+// next entry.
+func (snapshot *RelaySnapshot) ConfigurationDispatchInProgress() bool {
+	for _, dispatch := range snapshot.Dispatches {
+		if dispatch.State != RelayDispatchStatePending && dispatch.State != RelayDispatchStateInFlight {
+			continue
+		}
+		if RelayCommandIsConfiguration(dispatch.Command) {
+			return true
+		}
+	}
+	return false
+}
+
+// PendingCheckpointBarrierOtherThan is whether a checkpoint barrier other than
+// commandID is queued, pending or in flight.
+func (snapshot *RelaySnapshot) PendingCheckpointBarrierOtherThan(commandID *string) bool {
+	for id, dispatch := range snapshot.Dispatches {
+		if commandID != nil && *commandID == id {
+			continue
+		}
+		if _, checkpoint := dispatch.Command.(RelayCommandBeginCheckpoint); !checkpoint {
+			continue
+		}
+		switch dispatch.State {
+		case RelayDispatchStateQueued, RelayDispatchStatePending, RelayDispatchStateInFlight:
+			return true
+		default:
+		}
+	}
+	return false
+}
+
+// Old journal entries still hold the queue until their recorded outcome.
+func RelayCommandIsCancellation(command RelayCommand) bool {
+	switch command.(type) {
+	case RelayCommandCancel, RelayCommandCancelTurn, RelayCommandCancelTurnFor,
+		RelayCommandCancelTurnTarget, RelayCommandApplyQueuedFor:
+		return true
+	default:
+	}
+	return false
 }
 
 // DispatchSnapshot is Rust's Cow<'a, RelaySnapshot>: a snapshot the machine
@@ -209,11 +329,9 @@ type DispatchEventRetryDue struct {
 	Kind  RetryKind
 }
 
-type DispatchEventQueuedDispatchHold struct{}
-
-// DispatchEventSteeringQueueAllowed carries Rust's Option<String> command id:
-// nil for none.
-type DispatchEventSteeringQueueAllowed struct{ CommandID *string }
+type DispatchEventPromoteQueued struct {
+	ParkedMove, LiveBaseline, CheckpointOnly, AcpReady bool
+}
 
 type DispatchEventValidateSteer struct{ Validation SteerValidation }
 
@@ -270,8 +388,7 @@ type DispatchEventJournalCommitted struct{ Durable *RelaySnapshot }
 func (DispatchEventSubmit) isDispatchEvent()                   {}
 func (DispatchEventClaimReady) isDispatchEvent()               {}
 func (DispatchEventRetryDue) isDispatchEvent()                 {}
-func (DispatchEventQueuedDispatchHold) isDispatchEvent()       {}
-func (DispatchEventSteeringQueueAllowed) isDispatchEvent()     {}
+func (DispatchEventPromoteQueued) isDispatchEvent()            {}
 func (DispatchEventValidateSteer) isDispatchEvent()            {}
 func (DispatchEventResolveSteer) isDispatchEvent()             {}
 func (DispatchEventAutomaticSteer) isDispatchEvent()           {}
@@ -326,9 +443,9 @@ type DispatchClaimable struct {
 
 type DispatchEffectClaimable struct{ Claims []DispatchClaimable }
 
-type DispatchEffectQueuedDispatchHeld struct{ Held bool }
-
-type DispatchEffectSteeringQueueAllowed struct{ Allowed bool }
+// DispatchEffectQueuePromotion opens the queue. A nil ID means the queue
+// is empty and the worker may consider a mailbox wake. No effect holds it.
+type DispatchEffectQueuePromotion struct{ CommandID *string }
 
 type DispatchEffectSteerValid struct{ Valid bool }
 
@@ -364,8 +481,7 @@ func (DispatchEffectInterrupted) isDispatchEffect()                   {}
 func (DispatchEffectCompletionValidation) isDispatchEffect()          {}
 func (DispatchEffectOutcome) isDispatchEffect()                       {}
 func (DispatchEffectClaimable) isDispatchEffect()                     {}
-func (DispatchEffectQueuedDispatchHeld) isDispatchEffect()            {}
-func (DispatchEffectSteeringQueueAllowed) isDispatchEffect()          {}
+func (DispatchEffectQueuePromotion) isDispatchEffect()                {}
 func (DispatchEffectSteerValid) isDispatchEffect()                    {}
 func (DispatchEffectSteerResolution) isDispatchEffect()               {}
 func (DispatchEffectAutomaticSteerAllowed) isDispatchEffect()         {}
@@ -501,12 +617,8 @@ func DispatchStep(machine *DispatchMachine, event DispatchEvent) []DispatchEffec
 			Command:   RelayCommandKindOf(dispatch.Command),
 			Message:   event.Message,
 		}}}
-	case DispatchEventQueuedDispatchHold:
-		return []DispatchEffect{DispatchEffectQueuedDispatchHeld{Held: QueuedDispatchHeld(machine.snapshot())}}
-	case DispatchEventSteeringQueueAllowed:
-		return []DispatchEffect{DispatchEffectSteeringQueueAllowed{
-			Allowed: SteeringOperationAllowsQueuedCommand(machine.snapshot().Steering, event.CommandID),
-		}}
+	case DispatchEventPromoteQueued:
+		return promoteQueued(machine.snapshot(), event)
 	case DispatchEventValidateSteer:
 		validation := event.Validation
 		var current RelayCommand

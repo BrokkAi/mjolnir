@@ -10624,3 +10624,22 @@ func TestParkedMoveHistoryAfterReservationDisconnect(t *testing.T) {
 		t.Fatal("ignored a queued prompt after disconnect")
 	}
 }
+
+func TestRestartContinuationPrecedesQueuedCheckpoint(t *testing.T) {
+	relay := inPlaceConfigured(t, t.TempDir())
+	submitRelay(relay, "active-prompt", prompt("first"))
+	rtMust(relay.ClaimPendingCommands(true))
+	submitRelay(relay, "later-prompt", prompt("next"))
+	submitRelay(relay, "checkpoint", core.RelayCommandBeginCheckpoint{})
+	rtNoClaims(t, relay)
+
+	rtMust(relay.RecordCommandInterrupted("active-prompt", core.OutcomeReasonWorkerRestarted, "worker restarted"))
+	recovery := core.RestartContinuationID("active-prompt")
+	claimed := rtMust(relay.ClaimPendingCommands(true))
+	rtEqual(t, len(claimed), 1)
+	rtEqual(t, claimed[0].CommandID, recovery)
+	finishPrompt(relay, recovery)
+	claimed = rtMust(relay.ClaimPendingCommands(true))
+	rtEqual(t, len(claimed), 1)
+	rtEqual(t, claimed[0].CommandID, "checkpoint")
+}
