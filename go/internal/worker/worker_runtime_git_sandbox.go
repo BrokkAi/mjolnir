@@ -574,12 +574,20 @@ func isCommonDirectory(directory string) bool {
 		gitSandboxIsDir(filepath.Join(directory, "refs"))
 }
 
-// gitSandboxInside is whether directory lies at or below one of approved,
-// compared by component as Rust's Path::starts_with does.
+// gitSandboxInside requires links in directory to be resolved with
+// core.Canonicalize. A lexical parent above a link may not be an ancestor
+// of its destination. Missing suffixes inherit the existing parent's grant.
 func gitSandboxInside(approved []string, directory string) bool {
-	return slices.ContainsFunc(approved, func(root string) bool {
-		return gitSandboxStartsWith(directory, root)
-	})
+	roots := directorySet{lookup: true}
+	for _, root := range approved {
+		roots.add(root)
+	}
+	for path, ok := directory, true; ok; path, ok = workerRuntimePathParent(path) {
+		if roots.contains(path) {
+			return true
+		}
+	}
+	return false
 }
 
 func resolveDotgit(dotgit, base string, approved []string) (gitSandboxTarget, bool, error) {

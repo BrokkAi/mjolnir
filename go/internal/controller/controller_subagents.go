@@ -32,7 +32,7 @@ type OrchestratorPlacement struct {
 	BundleID           string
 	// Bundle is the saved definition of BundleID when the spawn created or
 	// reused that project, checked under the config lock as the child is
-	// recorded (lockSavedBundle). It is nil when BundleID is the parent's,
+	// recorded (recordLaunch). It is nil when BundleID is the parent's,
 	// which may be a canonical ID that only a pending alias configures.
 	Bundle             *core.ProjectBundle
 	Project            *core.ProjectBundleSnapshot

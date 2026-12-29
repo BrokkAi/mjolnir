@@ -157,6 +157,18 @@ func runCaptured(t testing.TB, command *exec.Cmd) core.ProcessOutput {
 	return output
 }
 
+func TestRemovedCommandSuggestsTheInstanceSelectedByTheFlag(t *testing.T) {
+	t.Parallel()
+	command := mjCommand(t, "--instance=-work", "close")
+	setEnv(command, "MJ_CONFIG_DIR", t.TempDir())
+	setEnv(command, "MJ_INSTANCE", "other")
+	output := runCaptured(t, command)
+	if output.Status.ExitCode() != 2 || !strings.Contains(string(output.Stderr), "`mj --instance=-work suspend`") ||
+		!strings.Contains(string(output.Stderr), "`mj --instance=-work destroy`") {
+		t.Fatalf("%s: %s", output.Status, output.Stderr)
+	}
+}
+
 // Hard-won: a06334f2e2: redirected bare mj started the daemon and consumed first-launch placement.
 func TestRedirectedBareMjLeavesFirstLaunchPlacementUnset(t *testing.T) {
 	t.Parallel()
@@ -178,7 +190,7 @@ func TestRedirectedBareMjLeavesFirstLaunchPlacementUnset(t *testing.T) {
 		t.Fatalf("%s: %s", output.Status, output.Stderr)
 	}
 	lines := strings.Split(strings.TrimSuffix(string(output.Stdout), "\n"), "\n")
-	want := []string{"Welcome to Mjolnir", "Run `mj doctor` for non-interactive validation."}
+	want := []string{"Welcome to Mjolnir", "Run `mj --instance=redirected-bare-mj doctor` for non-interactive validation."}
 	if strings.Join(lines, "\n") != strings.Join(want, "\n") {
 		t.Fatalf("stdout lines %q, want %q", lines, want)
 	}

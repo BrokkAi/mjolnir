@@ -1017,7 +1017,7 @@ func spawnFirstRunSetup(updates *async.Unbounded[dashboardIoUpdate], tracker cli
 					// failed setup.
 					problems, err := daemonClient.RunDoctor(ctx)
 					if err != nil {
-						problems = []string{l10n.F("Could not check prerequisites: %s. Run `mj doctor` to check them.", client.FailureText(err))}
+						problems = []string{l10n.F("Could not check prerequisites: %s. Run `%s` to check them.", client.FailureText(err), core.MjCommand("doctor"))}
 					}
 					return &problems, nil
 				})

@@ -353,7 +353,7 @@ func TestExportWorkspaceStartupRecovery(t *testing.T) {
 			t.Setenv("MJ_DATA_DIR", dst.Root())
 			err := RecoverDestinationExportOnStartup()
 			if state == "partial" {
-				if err == nil || !strings.Contains(err.Error(), "retry mj workspaces export") {
+				if err == nil || !strings.Contains(err.Error(), "rerun the original export command on the source instance") {
 					t.Fatalf("expected retry notice: %v", err)
 				}
 			} else {

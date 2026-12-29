@@ -3542,7 +3542,7 @@ func liveTargetRefusal(ctx context.Context, exports liveTargetFacts, record *cor
 		}
 	}
 	if _, life, _, found := exports.ChildParkSnapshot(record.ID); found && (life == core.ChildLifeAutoSuspended || life == core.ChildLifeAutoSuspending) {
-		return core.RefusalPreconditionf("session %s was auto-suspended while idle and has no live target; send_message to it or run `mj resume %s` first", record.ID, record.ID)
+		return core.RefusalPreconditionf("session %s was auto-suspended while idle and has no live target; send_message to it or run `%s` first", record.ID, core.MjCommand("resume --session "+record.ID))
 	}
 	return core.RefusalPreconditionf("session %s has no live target; resume it first", record.ID)
 }

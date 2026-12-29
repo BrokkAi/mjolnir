@@ -1918,8 +1918,8 @@ func (c *dashboardContext) applyDashboardIoUpdate(update dashboardIoUpdate) {
 		switch {
 		case update.err != nil:
 			c.dashboard.WelcomeChecked([]string{l10n.F(
-				"Setup could not finish: %s. Run `mj doctor` to check the installation, and restart `mj` to retry.",
-				client.FailureText(update.err),
+				"Setup could not finish: %s. Run `%s` to check the installation, and restart `%s` to retry.",
+				client.FailureText(update.err), core.MjCommand("doctor"), core.MjCommand(""),
 			)})
 		case update.checked:
 			c.dashboard.WelcomeChecked(update.problems)

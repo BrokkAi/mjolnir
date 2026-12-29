@@ -344,8 +344,9 @@ func TestNativeSessionWaitStopsAsSoonAsCancellationIsObserved(t *testing.T) {
 	if polls != 1 {
 		t.Fatalf("polls = %d", polls)
 	}
-	if !strings.Contains(err.Error(), "operation cancelled while waiting for ACP runtime startup") {
-		t.Fatalf("error = %v", err)
+	// Readers such as the daemon's handoff check ask the error, not its text.
+	if !strings.Contains(err.Error(), "operation cancelled while waiting for ACP runtime startup") || !core.CancellationOnlyError(err) {
+		t.Fatalf("error = %v, cancellation %v", err, core.CancellationOnlyError(err))
 	}
 }
 
@@ -380,8 +381,8 @@ func TestNativeSessionWaitCancelsWhileReadinessProbeIsPending(t *testing.T) {
 		if elapsed := time.Since(started); elapsed >= 250*time.Millisecond {
 			t.Fatalf("took %v", elapsed)
 		}
-		if !strings.Contains(err.Error(), "operation cancelled while waiting for ACP runtime startup") {
-			t.Fatalf("error = %v", err)
+		if !strings.Contains(err.Error(), "operation cancelled while waiting for ACP runtime startup") || !core.CancellationOnlyError(err) {
+			t.Fatalf("error = %v, cancellation %v", err, core.CancellationOnlyError(err))
 		}
 	})
 }

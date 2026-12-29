@@ -145,7 +145,7 @@ func TestLaunchFollowsTheRecordedPlainFolderClassification(t *testing.T) {
 			failure: "not a git repository",
 		},
 	} {
-		controller := registrationController(config)
+		controller := launchController(t, config)
 		directory := tc.directory()
 		options := launchOptions(nil)
 		options.ProjectDirectory = &directory

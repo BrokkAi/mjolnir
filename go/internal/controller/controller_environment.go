@@ -1611,7 +1611,7 @@ func recordedPlacementLoss(session *core.SessionRecord, config *core.Config, exe
 // longer matches the configured host while nothing proves its EC2 instance
 // is gone.
 func unprovableEc2Loss(sessionID string) error {
-	return core.RefusalPreconditionf("The recorded SSH identity differs from the configured host, and its EC2 record cannot prove termination. Run `mj destroy --session %s` to remove a stuck session.", sessionID).Final()
+	return core.RefusalPreconditionf("The recorded SSH identity differs from the configured host, and its EC2 record cannot prove termination. Run `%s` to remove a stuck session.", core.MjCommand("destroy --session "+sessionID)).Final()
 }
 
 // noteEc2Loss records on c the EC2 instance whose termination the caller

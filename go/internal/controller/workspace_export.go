@@ -698,7 +698,7 @@ func RecoverDestinationExportOnStartup() error {
 		return err
 	}
 	if incomplete {
-		return errors.New("cleaned up an interrupted workspace export for this instance; retry mj workspaces export to populate it, or start the instance again to create an empty store")
+		return errors.New("cleaned up an interrupted workspace export for this instance; rerun the original export command on the source instance to populate this one, or start this instance again to create an empty store")
 	}
 	return nil
 }
