@@ -3460,7 +3460,7 @@ func configLockAcquire(configPath string) (*ConfigLock, error) {
 func configLockOpen(configPath string) (*os.File, error) {
 	lockPath := configLockPath(configPath)
 	parent := filepath.Dir(lockPath)
-	if err := os.MkdirAll(parent, 0o777); err != nil {
+	if err := createDirectories(parent, 0o777); err != nil {
 		return nil, fmt.Errorf("create config lock directory %s: %w", parent, err)
 	}
 	file, err := os.OpenFile(lockPath, os.O_CREATE|os.O_RDWR, 0o600)

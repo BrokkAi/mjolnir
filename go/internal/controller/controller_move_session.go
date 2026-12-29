@@ -706,6 +706,7 @@ func moveOptionalMountsEqual(left *[]core.AdditionalMount, right *[]core.Additio
 // A busy source leaves the quota assessment open. Before acceptance this
 // is a preparation error. The lifecycle reports it as a deferred outcome.
 var ErrQuotaMoveBusy = errors.New("waiting for active work before automatic Move")
+var errQuotaMoveSuperseded = errors.New("quota Move assessment was superseded")
 
 const QuotaMoveDeferred = "deferred"
 
@@ -719,7 +720,7 @@ func QuotaMoveFingerprint(sessionID string, base string, operational *core.Relay
 		return "", core.RefusalPrecondition(err.Error()).WithCode(QuotaMoveSafetyRefusal)
 	}
 	if !core.QuotaRecoveryIsCurrent(operational) {
-		return "", errors.New("quota Move assessment was superseded")
+		return "", errQuotaMoveSuperseded
 	}
 	if operational.QuotaMoveWorkInFlight() {
 		return "", ErrQuotaMoveBusy

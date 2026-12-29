@@ -551,17 +551,6 @@ func WorkerLaunchConfigWithCheckoutAndResolver(session *core.SessionRecord, chec
 		// root, as on the default session-base image.
 		core.SetEnvironmentForTarget(environment, "IS_SANDBOX", "1", backend.HostOS())
 	}
-	// Placement owns this directive; profile/target environment cannot
-	// enable system-package installation on a bare target.
-	core.RemoveEnvironmentForTarget(environment, core.SessionProjectToolsRoots, backend.HostOS())
-	core.RemoveEnvironmentForTarget(targetEnvironment, core.SessionProjectToolsRoots, backend.HostOS())
-	if isContainer {
-		roots, err := launchJSONString(append([]string{primary}, additional...))
-		if err != nil {
-			return fail(err)
-		}
-		core.SetEnvironmentForTarget(environment, core.SessionProjectToolsRoots, roots, backend.HostOS())
-	}
 	if backend.HostOS().IsWindows() {
 		normalized := make(map[string]string, len(environment))
 		core.ApplyEnvironmentForTarget(normalized, environment, backend.HostOS())
@@ -575,14 +564,27 @@ func WorkerLaunchConfigWithCheckoutAndResolver(session *core.SessionRecord, chec
 	if name, ok := pathStripPrefix(profile.AuthenticationMarkerAt(resolver, core.ProfileOnlySite(backend.HostOS())), profile.Home); ok {
 		authenticationMarker = &name
 	}
-	// A Windows host spells every path with `\`. Only these fields name
-	// target directories in the launch file.
+	// A Windows host spells every path with `\`.
 	hostOS := backend.HostOS()
 	spell := func(path string) string {
 		if hostOS.IsWindows() {
 			return core.TextForSSH(hostOS, path)
 		}
 		return path
+	}
+	// Only placement can authorize project tools, and only for checkout roots.
+	core.RemoveEnvironmentForTarget(environment, core.SessionProjectToolsRoots, hostOS)
+	core.RemoveEnvironmentForTarget(targetEnvironment, core.SessionProjectToolsRoots, hostOS)
+	if isContainer || hostOS.IsWindows() {
+		paths := []string{spell(primary)}
+		for _, directory := range additional {
+			paths = append(paths, spell(directory))
+		}
+		roots, err := launchJSONString(paths)
+		if err != nil {
+			return fail(err)
+		}
+		core.SetEnvironmentForTarget(environment, core.SessionProjectToolsRoots, roots, hostOS)
 	}
 	cwd = spell(cwd)
 	for index := range additionalDirectories {

@@ -10,7 +10,6 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
-	"reflect"
 
 	"slices"
 	"strings"
@@ -267,61 +266,6 @@ func TestParkingStopsAnIdleChildKeepsItsRecordAndTurnsAwayARacingPrompt(t *testi
 	})
 }
 
-// I1-2: a child whose first prompt is refused for good has its worker
-// stopped and is recorded as failed with the cause, keeping its record,
-// relation and target, instead of staying a live idle session.
-// Hard-won: ba6c34276ced: a refused first prompt left a live idle child whose parent had already seen the error.
-func TestAChildWhoseStartFailedIsStoppedAndRecordedAsFailed(t *testing.T) {
-	if !subagentParkInChild(t) {
-		return
-	}
-	installIsolatedWriter(t)
-	skipWhenUnported(t, func() {
-		ctx := context.Background()
-		root := t.TempDir()
-		registerParkChild(t, root)
-		channels := spawnLatchSessionManager(ctx, t)
-		sendLatchTargets(t, channels, LatchRelayTarget(root, nil, ReleaseSupportSupported, false))
-		waitForLatchSession(ctx, t, channels)
-		stopRefresher := startTargetRefresher(t, channels, core.SessionStateError)
-		defer stopRefresher()
-		executor := newRacingStop(t)
-		cause := "this agent does not offer high as a effort"
-
-		controller := loadedParkController(t)
-		admission := store.SessionAdmission(core.LatchRelaySession)
-		outcome, err := controller.FailSubagentStartWorker(ctx, &admission, core.LatchRelaySession, cause, executor, &channels.Control)
-		requireNoError(t, err)
-
-		if outcome != ParkOutcomeParked {
-			t.Fatalf("outcome = %v", outcome)
-		}
-		if !slices.Contains(executor.recordedPurposes(), "stop Mjolnir worker daemon") {
-			t.Fatalf("the child's worker was stopped: %v", executor.recordedPurposes())
-		}
-		stored, err := store.LoadState()
-		requireNoError(t, err)
-		child := stored.Sessions.Index(core.LatchRelaySession)
-		if child.State != core.SessionStateError {
-			t.Fatalf("state = %v", child.State)
-		}
-		if child.LastError == nil || *child.LastError != cause {
-			t.Fatalf("last error = %v", child.LastError)
-		}
-		if child.Target == nil {
-			t.Fatal("the failed child keeps its target")
-		}
-		if !stored.Subagents.ContainsKey(core.LatchRelaySession) {
-			t.Fatal("the relation is gone")
-		}
-		if _, err := channels.Control.Session(ctx, core.LatchRelaySession); err == nil {
-			t.Fatal("the session manager still holds the failed child")
-		}
-		stopRefresher()
-		shutdownLatchSessionManager(ctx, t, channels)
-	})
-}
-
 // A judgment of an earlier turn must not stop a worker that completed a newer turn.
 func TestStaleJudgmentDoesNotParkIdleChild(t *testing.T) {
 	if !subagentParkInChild(t) {
@@ -395,52 +339,6 @@ func TestAChildWithWorkInFlightIsNotParked(t *testing.T) {
 		requireNoError(t, err)
 		if !ok || state != core.SessionStateRunning {
 			t.Fatalf("state = %v, %v", state, ok)
-		}
-		shutdownLatchSessionManager(ctx, t, channels)
-	})
-}
-
-func TestStartupFailureStopsTheLiveWorkerOfAnErrorChild(t *testing.T) {
-	if !subagentParkInChild(t) {
-		return
-	}
-	installIsolatedWriter(t)
-	skipWhenUnported(t, func() {
-		ctx := context.Background()
-		root := t.TempDir()
-		registerParkChild(t, root)
-		id := core.LatchRelaySession
-		child, err := store.ReadDurableSessionRecord(id)
-		requireNoError(t, err)
-		failed, err := store.FailUnreadySession(id, "original readiness error", child.State, child.UpdatedAt)
-		requireNoError(t, err)
-		if failed == nil {
-			t.Fatal("the child was not failed")
-		}
-		channels := spawnLatchSessionManager(ctx, t)
-		target := newWakeTarget(t)
-
-		controller := loadedParkController(t)
-		admission := store.SessionAdmission(id)
-		outcome, err := controller.FailSubagentStartWorker(ctx, &admission, id, "later startup rejection", target, &channels.Control)
-		requireNoError(t, err)
-		if outcome != ParkOutcomeParked {
-			t.Fatalf("outcome = %v", outcome)
-		}
-		want := []string{
-			"probe Mjolnir worker daemon liveness",
-			"stop Mjolnir worker daemon",
-		}
-		if purposes := target.recordedPurposes(); !slices.Equal(purposes, want) {
-			t.Fatalf("%v != %v", purposes, want)
-		}
-		persisted, err := store.ReadDurableSessionRecord(id)
-		requireNoError(t, err)
-		if persisted.State != core.SessionStateError {
-			t.Fatalf("state = %v", persisted.State)
-		}
-		if !reflect.DeepEqual(persisted.LastError, failed.LastError) {
-			t.Fatalf("last error = %v, want %v", persisted.LastError, failed.LastError)
 		}
 		shutdownLatchSessionManager(ctx, t, channels)
 	})

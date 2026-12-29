@@ -306,7 +306,7 @@ func runApp(ctx context.Context, _ appArgs) error {
 	if manifestResponse.StatusCode == http.StatusNotFound {
 		manifestResponse.Body.Close()
 		return l10n.Errorf(
-			"release v%s has no Mjolnir Desktop installers. Download one from https://github.com/BrokkAi/mjolnir/releases and run `mj app` again.", version)
+			"release v%s has no Mjolnir Desktop installers. Download one from https://github.com/BrokkAi/mjolnir/releases and run `%s` again.", version, core.MjCommand("app"))
 	}
 	manifest, err := desktopBody(manifestResponse, manifestURL, "read %s: %w")
 	if err != nil {
@@ -350,6 +350,6 @@ func runApp(ctx context.Context, _ appArgs) error {
 	if err != nil {
 		return err
 	}
-	printReportLine(l10n.F("Opened the Mjolnir Desktop installer (%s). Finish it, then run `mj app` again.", destination))
+	printReportLine(l10n.F("Opened the Mjolnir Desktop installer (%s). Finish it, then run `%s` again.", destination, core.MjCommand("app")))
 	return nil
 }

@@ -73,7 +73,7 @@ func WriteSessionFileFromReader(root, relative string, reader io.Reader, expecte
 	if overwrite {
 		publish = core.PublishReplace
 	}
-	written, failure := directory.WriteAtomicallyFromReader(name, reader, expectedLen, publish)
+	written, failure := directory.WriteOrdinaryAtomicallyFromReader(name, reader, expectedLen, publish)
 	switch failure := failure.(type) {
 	case nil:
 		return written, nil

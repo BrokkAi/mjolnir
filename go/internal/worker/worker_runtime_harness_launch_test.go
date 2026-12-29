@@ -240,7 +240,7 @@ func TestHarnessLaunchResolvesEmptyPathEntryInBridgeCwd(t *testing.T) {
 		ExcludedEnvironment: []string{},
 		Cwd:                 root,
 	}
-	prepared, err := prepareHarnessPrivateLaunch(context.Background(), core.HarnessKindCodex, core.HarnessRuntimePolicyImage, core.ExecutionPolicyConfiguredApprovals, spec)
+	prepared, err := PrepareHarnessLaunch(context.Background(), core.HarnessKindCodex, core.HarnessRuntimePolicyImage, core.ExecutionPolicyConfiguredApprovals, spec)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -283,7 +283,7 @@ func TestNativeHarnessJavaScriptEntrypointNeedsOnlyImageInterpreter(t *testing.T
 			if err := os.WriteFile(entry, []byte(test.shebang), 0755); err != nil {
 				t.Fatal(err)
 			}
-			prepared, err := prepareHarnessPrivateLaunch(context.Background(), core.HarnessKindKimi, core.HarnessRuntimePolicyImage, core.ExecutionPolicyConfiguredApprovals,
+			prepared, err := PrepareHarnessLaunch(context.Background(), core.HarnessKindKimi, core.HarnessRuntimePolicyImage, core.ExecutionPolicyConfiguredApprovals,
 				AcpSupervisorSpec{Command: entry, Cwd: root, Environment: map[string]string{"PATH": bin}})
 			if err != nil {
 				t.Fatal(err)
@@ -319,7 +319,7 @@ func TestShimInterpreterIsFrozenForBridgeInWorkspace(t *testing.T) {
 	if err := os.WriteFile(entry, []byte("#!/usr/bin/env node\n"), 0755); err != nil {
 		t.Fatal(err)
 	}
-	prepared, err := prepareHarnessPrivateLaunch(context.Background(), core.HarnessKindKimi, core.HarnessRuntimePolicyImage, core.ExecutionPolicyConfiguredApprovals,
+	prepared, err := PrepareHarnessLaunch(context.Background(), core.HarnessKindKimi, core.HarnessRuntimePolicyImage, core.ExecutionPolicyConfiguredApprovals,
 		AcpSupervisorSpec{Command: entry, Cwd: workspace, Environment: map[string]string{"PATH": shim}})
 	if err != nil {
 		t.Fatal(err)
@@ -355,7 +355,7 @@ func TestImageNativeCustomCodexDoesNotNeedNode(t *testing.T) {
 	if err := os.WriteFile(muse, []byte("#!/usr/bin/env node\n"), 0755); err != nil {
 		t.Fatal(err)
 	}
-	prepared, err := prepareHarnessPrivateLaunch(context.Background(), core.HarnessKindCodex, core.HarnessRuntimePolicyImage, core.ExecutionPolicyConfiguredApprovals,
+	prepared, err := PrepareHarnessLaunch(context.Background(), core.HarnessKindCodex, core.HarnessRuntimePolicyImage, core.ExecutionPolicyConfiguredApprovals,
 		AcpSupervisorSpec{Command: command, Cwd: root, Environment: map[string]string{"PATH": root, "MUSE_CLI": "muse", "CODEX_PATH": "muse"}})
 	if err != nil {
 		t.Fatal(err)
@@ -419,7 +419,7 @@ func TestImageMuseProviderRunsUnderTheSelectedNodeAheadOfProjectShims(t *testing
 			want = named
 		}
 		command, args := core.FallbackLaunch(core.HarnessKindMuse, core.ExecutionPolicyConfiguredApprovals)
-		prepared, err := prepareHarnessPrivateLaunch(context.Background(), core.HarnessKindMuse, core.HarnessRuntimePolicyImage, core.ExecutionPolicyConfiguredApprovals,
+		prepared, err := PrepareHarnessLaunch(context.Background(), core.HarnessKindMuse, core.HarnessRuntimePolicyImage, core.ExecutionPolicyConfiguredApprovals,
 			AcpSupervisorSpec{Command: command, Args: args, Cwd: root, Environment: environment})
 		if err != nil {
 			t.Fatal(err)

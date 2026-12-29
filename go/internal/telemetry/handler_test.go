@@ -23,7 +23,7 @@ func TestHandlerPrivacy(t *testing.T) {
 	var output bytes.Buffer
 	var events []Event
 	inner := slog.NewJSONHandler(&output, &slog.HandlerOptions{Level: slog.LevelDebug})
-	h := NewHandler(inner, func(e Event) { events = append(events, e) }, core.BuildIdentity{BuildID: "3.4.0+1234567"})
+	h := NewHandler(inner, func(e Event) { events = append(events, e) }, core.BuildIdentity{BuildID: "3.4.0+1234567"}, "daemon")
 	logger := slog.New(h).With("secret", "canary-with", "operation", "create").WithGroup("outer")
 	logger.Error("canary-message", "error", fmt.Errorf("/home/canary-path canary-host canary-token: %w", syscall.ENOSPC), "n", 8493973, "nested", slog.GroupValue(slog.String("hidden", "canary-nested"), slog.String("harness", "codex")), "operation", "canary-operation")
 	if len(events) != 1 {

@@ -1228,6 +1228,11 @@
         "desktop/electron/main.ts"
       ]
     },
+    "Actual size": {
+      "in": [
+        "web/src/features/notifications/DecisionCardItem.tsx"
+      ]
+    },
     "Add entry": {
       "in": [
         "web/src/features/settings/SettingsView.tsx"
@@ -1955,6 +1960,7 @@
         "desktop/src/app/PhoneDialog.tsx",
         "web/src/features/conversation/OverlaySheet.tsx",
         "web/src/features/lifecycle/SessionActionModal.tsx",
+        "web/src/features/notifications/DecisionCardItem.tsx",
         "web/src/features/settings/ProfileLoginDialog.tsx"
       ]
     },
@@ -2255,6 +2261,11 @@
     "Copy-on-write": {
       "in": [
         "web/src/features/new-session/MountsEditor.tsx"
+      ]
+    },
+    "Copying image…": {
+      "in": [
+        "web/src/features/notifications/DecisionCardItem.tsx"
       ]
     },
     "Correct the Git start point above.": {
@@ -3227,6 +3238,11 @@
         "web/src/features/new-session/NewSessionView.tsx"
       ]
     },
+    "Fit to window": {
+      "in": [
+        "web/src/features/notifications/DecisionCardItem.tsx"
+      ]
+    },
     "Fix the rejected settings before saving.": {
       "in": [
         "web/src/features/settings/SettingsView.tsx"
@@ -3581,6 +3597,26 @@
     "Ignored files such as build output, .env, and node_modules are not copied.": {
       "in": [
         "web/src/features/resume/RawConversionPreview.tsx"
+      ]
+    },
+    "Image could not be copied": {
+      "in": [
+        "web/src/features/notifications/DecisionCardItem.tsx"
+      ]
+    },
+    "Image could not be copied: %s": {
+      "in": [
+        "web/src/features/notifications/DecisionCardItem.tsx"
+      ]
+    },
+    "Image could not be loaded": {
+      "in": [
+        "web/src/features/notifications/DecisionCardItem.tsx"
+      ]
+    },
+    "Image ready": {
+      "in": [
+        "web/src/features/notifications/DecisionCardItem.tsx"
       ]
     },
     "Important": {
@@ -5842,6 +5878,7 @@
         "web/src/features/lifecycle/SuspendDialog.tsx",
         "web/src/features/move/MoveView.tsx",
         "web/src/features/new-session/NewSessionView.tsx",
+        "web/src/features/notifications/DecisionCardItem.tsx",
         "web/src/features/notifications/InlineElicitationCard.tsx",
         "web/src/features/notifications/NotificationItem.tsx",
         "web/src/features/profile-picker/ProfilePicker.tsx",
@@ -7210,6 +7247,11 @@
     "This host sets the Git author per repository directory. Sessions use each repository's configured identity, so a global value saved here is only a fallback.": {
       "in": [
         "web/src/features/settings/GitIdentityCard.tsx"
+      ]
+    },
+    "This image is no longer available": {
+      "in": [
+        "web/src/features/notifications/NotificationsView.tsx"
       ]
     },
     "This index was written by an older daemon. Run Sync to rebuild it.": {

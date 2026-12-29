@@ -40,11 +40,8 @@ func kimiFileIdentity(path string, _ os.FileInfo) [4]int64 {
 		// The handle only read attributes; closing it has nothing to report.
 		_ = windows.CloseHandle(handle)
 	}()
-	var id struct {
-		Volume uint64
-		ID     [16]byte
-	}
-	if windows.GetFileInformationByHandleEx(handle, windows.FileIdInfo, (*byte)(unsafe.Pointer(&id)), uint32(unsafe.Sizeof(id))) != nil {
+	id, err := core.WindowsFileIDOf(handle)
+	if err != nil {
 		return [4]int64{}
 	}
 	// FILE_BASIC_INFO, which x/sys/windows does not declare.

@@ -1967,6 +1967,7 @@ describe('hash routing', () => {
   const cases: [string, Route][] = [
     ['#priority', { name: 'priority' }],
     ['#notifications', { name: 'priority' }],
+    ['#priority/decision:dec_1/dec_1-a2/100', { name: 'priority', image: { decisionId: 'dec_1', artifactId: 'dec_1-a2', natural: true } }],
     ['#priority/s1', { name: 'conversation', sessionId: 's1', from: 'priority' }],
     ['#priority/w1/s2', { name: 'resume', workspaceId: 'w1', sessionId: 's2', from: 'priority' }],
     ['#notifications/w1/s2', { name: 'resume', workspaceId: 'w1', sessionId: 's2', from: 'priority' }],

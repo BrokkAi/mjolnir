@@ -1030,7 +1030,7 @@ func TestRecordedEc2TombstoneSettlesStoppedCleanupOnReusedIP(t *testing.T) {
 	defer permit.Release()
 	ctx := permit.ScopeBlocking(context.Background())
 	_, err = store.WorkerTestRunBlocking(ctx, session.ID, "ec2 tombstone", executor, func(ctx context.Context) (struct{}, error) {
-		return struct{}{}, controller.cleanupStoppedTargetWith(ctx, session.ID, executor, func(*core.SessionRecord) error { return nil })
+		return struct{}{}, controller.cleanupStoppedTargetWith(ctx, session.ID, executor, func(*core.SessionRecord) error { return nil }, false)
 	})
 	requireNoError(t, err)
 	if got := controller.State.Sessions.GetShared(session.ID); got.Target != nil || got.State != core.SessionStateStopped {

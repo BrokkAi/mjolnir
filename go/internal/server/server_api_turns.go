@@ -1120,22 +1120,19 @@ func turnControl(ctx context.Context, state *serverState, r *http.Request) (*Res
 
 // interruptTurn is `POST /api/v1/sessions/{session_id}/interrupt-turn`.
 func interruptTurn(ctx context.Context, state *serverState, r *http.Request) (*Response, error) {
-	sessionID := r.PathValue("session_id")
-	// A prompt held until its session is ready has no turn to stop, so
-	// interrupting the session withdraws it. Only a session that also has a
-	// turn of its own goes on to the daemon. The session is looked up before
-	// anything is withdrawn: when the view cannot be read, the answer changes
-	// nothing, so the caller can ask again.
-	snapshot := state.snapshotRx.Borrow()
-	_, session, err := sessionView(state, &snapshot, sessionID)
-	var unknown unknownSessionError
-	if err != nil && !errors.As(err, &unknown) {
+	action := ControllerActionInterruptTurn{SessionID: r.PathValue("session_id")}
+	view, err := currentViewerSnapshot(state)
+	if err != nil {
 		return nil, err
 	}
-	if state.heldPrompts.withdraw(sessionID) > 0 && (err != nil || !session.Capabilities.InterruptTurn) {
+	withdrawnOnly, err := action.admit(view, state.heldPrompts)
+	if err != nil {
+		return nil, err
+	}
+	if withdrawnOnly {
 		return StatusResponse(http.StatusAccepted), nil
 	}
-	return sendAction(ctx, state, ControllerActionInterruptTurn{SessionID: sessionID})
+	return sendValidatedAction(ctx, state, action)
 }
 
 // startReview reviews committed work through the push gate. Refusals,
@@ -1219,6 +1216,10 @@ func sendAction(ctx context.Context, state *serverState, action ControllerAction
 	if err := validateActionLive(ctx, state, action); err != nil {
 		return nil, err
 	}
+	return sendValidatedAction(ctx, state, action)
+}
+
+func sendValidatedAction(ctx context.Context, state *serverState, action ControllerAction) (*Response, error) {
 	reply, outcomeRx := async.NewOneshot[ActionOutcome]()
 	if err := state.actionTx.Send(ctx, ControllerRequest{Action: action, Reply: reply}); err != nil {
 		return nil, ApiFailureUnavailablef("the controller is not accepting actions")

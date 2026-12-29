@@ -32,7 +32,7 @@ type OrchestratorPlacement struct {
 	BundleID           string
 	// Bundle is the saved definition of BundleID when the spawn created or
 	// reused that project, checked under the config lock as the child is
-	// recorded (lockSavedBundle). It is nil when BundleID is the parent's,
+	// recorded (recordLaunch). It is nil when BundleID is the parent's,
 	// which may be a canonical ID that only a pending alias configures.
 	Bundle             *core.ProjectBundle
 	Project            *core.ProjectBundleSnapshot
@@ -645,21 +645,7 @@ func slotRefusal(live []store.LiveSubagent, maximum int) string {
 
 // What a parent's record keeps about a child its suspend stops: the child's
 // listed title, one line of its task, and whether it had handed back.
-func StoppedSubagent(state *core.StateState, childSessionID string, liveness *core.Liveness) (core.StoppedSubagent, error) {
-	relation := state.Subagents.GetShared(childSessionID)
-	if relation == nil {
-		return core.StoppedSubagent{}, fmt.Errorf("unknown sub-agent session %s", childSessionID)
-	}
-	title := relation.TaskName
-	if session := state.Sessions.GetShared(childSessionID); session != nil {
-		title = session.MessageName()
-	}
-	return StoppedSubagentTitled(childSessionID, title, liveness)
-}
-
-// StoppedSubagent for a child the caller's snapshot does not hold: the title
-// comes from the child's durable record.
-func StoppedSubagentTitled(childSessionID string, title string, liveness *core.Liveness) (core.StoppedSubagent, error) {
+func StoppedSubagent(childSessionID string, title string, liveness *core.Liveness) (core.StoppedSubagent, error) {
 	report, err := store.LoadSubagentReport(childSessionID)
 	if err != nil {
 		return core.StoppedSubagent{}, err

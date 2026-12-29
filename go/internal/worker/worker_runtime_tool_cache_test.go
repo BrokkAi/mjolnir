@@ -1233,6 +1233,32 @@ func TestALaunchRestoresARemovedToolCacheAndStartsWithoutOneItCannotCreate(t *te
 	}
 }
 
+func TestSessionDirectoriesDropAliasesOfGrantedDirectories(t *testing.T) {
+	cwd, extra, parent := t.TempDir(), t.TempDir(), t.TempDir()
+	writable, cache, missing := filepath.Join(parent, "work"), filepath.Join(parent, "cache"), filepath.Join(parent, "missing")
+	if err := core.InstallDirectoryLink(cwd, writable); err != nil {
+		t.Fatal(err)
+	}
+	if err := core.InstallDirectoryLink(extra, cache); err != nil {
+		t.Fatal(err)
+	}
+	config := core.WorkerLaunchConfig{Cwd: cwd, AdditionalDirectories: []string{extra}, WritableDirectories: []string{writable}}
+	env := map[string]string{"MJ_TOOL_CACHE_DIR": cache, "MJ_TOOL_CACHE_HOME": missing}
+	got := resolveSessionDirectories(&config, env)
+	if !slices.Equal(got.additional, []string{extra, missing}) || !slices.Contains(got.toolCache, cache) {
+		t.Fatalf("directories: %+v", got)
+	}
+	// An empty Cwd names no directory, not the worker's own working directory.
+	here, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	empty := core.WorkerLaunchConfig{WritableDirectories: []string{here}}
+	if got := acpAdditionalDirectories(&empty, &directorySet{lookup: true}); !slices.Equal(got, []string{here}) {
+		t.Fatalf("empty Cwd dropped the worker's working directory: %q", got)
+	}
+}
+
 func TestToolCacheRootNxHomeMismatch(t *testing.T) {
 	root := core.ShortTempDir(t)
 	checkout := filepath.Join(root, "checkout")
@@ -1297,7 +1323,7 @@ func testGradleStagingFailure(t *testing.T, fixture func(*testing.T, string)) {
 			command, err := os.Executable()
 			toolCacheMust(t, err)
 			spec := AcpSupervisorSpec{Command: command, Cwd: root, Environment: env, ExcludedEnvironment: []string{"GOCACHE"}}
-			launch, err := prepareHarnessPrivateLaunch(t.Context(), core.HarnessKindKimi, core.HarnessRuntimePolicyImage, core.ExecutionPolicyConfiguredApprovals, spec)
+			launch, err := PrepareHarnessLaunch(t.Context(), core.HarnessKindKimi, core.HarnessRuntimePolicyImage, core.ExecutionPolicyConfiguredApprovals, spec)
 			toolCacheMust(t, err)
 			defer launch.Release()
 			if len(launch.notices) != 1 || !strings.Contains(launch.notices[0].English(), "the user Gradle home could not be staged") {

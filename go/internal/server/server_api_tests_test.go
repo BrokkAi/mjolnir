@@ -567,7 +567,11 @@ func TestWorkerCheckWaitsForDirectoryBundle(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			action.ProfileID = "codex-1"
-			err := validateActionLive(t.Context(), state, action)
+			launch, err := state.sessionLaunch(t.Context())
+			if err != nil {
+				t.Fatal(err)
+			}
+			err = launch.validate(t.Context(), action)
 			if name == "unbound" {
 				if err != nil {
 					t.Fatal(err)

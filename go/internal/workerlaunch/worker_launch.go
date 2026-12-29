@@ -698,133 +698,141 @@ func stageLegacyCandidateMemory(memory *core.ProjectMemoryLaunchConfig, targetPr
 	return [2]string{replica, baseline}, nil
 }
 
-// InstallBuildCacheShim stages and verifies the session's mbx, then installs
-// marked launchers in the session's `bin` directory on the worker PATH.
-func InstallBuildCacheShim(session *core.SessionRecord, backend *core.TargetsTargetLocator, launch *core.WorkerLaunchConfig, executor core.CommandExecutor) error {
-	cache := session.BuildCache
-	if cache == nil {
-		return nil
+// PreparedBuildCacheShim delays both publication and the optional cache's
+// failure notice and removal until a replacement has actually been accepted.
+type PreparedBuildCacheShim struct {
+	stage      *workerstaging.PreparedMbx
+	sessionID  string
+	backend    *core.TargetsTargetLocator
+	workerRoot string
+	disable    error
+}
+
+func (p *PreparedBuildCacheShim) Close() {
+	if p != nil {
+		p.stage.Close()
 	}
-	workerRoot, err := core.WorkerRoot(backend, session.ID)
+}
+
+func (p *PreparedBuildCacheShim) Publish(executor core.CommandExecutor) {
+	if p == nil {
+		return
+	}
+	if err := errors.Join(p.disable, p.stage.Publish(executor)); err != nil {
+		workerstaging.DisableMbxCacheShims(p.sessionID, p.backend, p.workerRoot, executor, err.Error())
+	}
+}
+
+func PrepareBuildCacheShim(session *core.SessionRecord, backend *core.TargetsTargetLocator, launch *core.WorkerLaunchConfig, executor core.CommandExecutor) (*PreparedBuildCacheShim, error) {
+	return stageBuildCacheShim(session, backend, launch, executor, true)
+}
+
+// InstallBuildCacheShim installs immediately for an already accepted launch.
+func InstallBuildCacheShim(session *core.SessionRecord, backend *core.TargetsTargetLocator, launch *core.WorkerLaunchConfig, executor core.CommandExecutor) error {
+	p, err := stageBuildCacheShim(session, backend, launch, executor, false)
 	if err != nil {
 		return err
+	}
+	p.Publish(executor)
+	return nil
+}
+
+func stageBuildCacheShim(session *core.SessionRecord, backend *core.TargetsTargetLocator, launch *core.WorkerLaunchConfig, executor core.CommandExecutor, private bool) (*PreparedBuildCacheShim, error) {
+	if session.BuildCache == nil {
+		return nil, nil
+	}
+	root, err := core.WorkerRoot(backend, session.ID)
+	if err != nil {
+		return nil, err
+	}
+	roots := workerstaging.BuildCacheConfigRootsForTarget(launch, backend.HostOS())
+	p := &PreparedBuildCacheShim{sessionID: session.ID, backend: backend, workerRoot: root}
+	if private {
+		p.stage, p.disable = workerstaging.NewPreparedMbx(executor, backend, session.ID, root, roots)
+		if p.disable != nil {
+			return p, nil
+		}
+	} else {
+		p.stage = workerstaging.LiveMbx(executor, backend, root, roots)
 	}
 	if backend.Kind == core.TargetsTargetLocatorSshNitro {
 		timing := NewLaunchPhaseTimer(session.ID, "stage Nitro mbx")
 		defer timing.End()
-		binary, err := func() (string, error) {
-			platform, err := workerstaging.TargetPlatform(backend, executor)
-			if err != nil {
-				return "", err
+		p.disable = p.stageNitro(executor)
+		if p.disable == nil {
+			p.disable = p.stage.StageShims()
+			if p.disable != nil && !private {
+				p.Close()
+				return nil, p.disable
 			}
-			if platform.Os != targets.TargetOsLinux {
-				return "", errors.New("Nitro guests require Linux mbx")
-			}
-			artifact, err := buildcache.PinnedLinuxBinary(platform.Architecture, executor)
-			if err != nil {
-				return "", err
-			}
-			binary, err := workerstaging.InstallSessionExecutable(executor, backend, session.ID, artifact, "mbx")
-			if err != nil {
-				return "", err
-			}
-			if err := workerstaging.VerifyMbxBinary(executor, backend, binary, buildcache.MbxVersion); err != nil {
-				return "", err
-			}
-			return binary, nil
-		}()
-		if err != nil {
-			workerstaging.DisableMbxCacheShims(session.ID, backend, workerRoot, executor, err.Error())
-			return nil
 		}
-		return workerstaging.InstallMbxShims(executor, backend, workerRoot, binary)
+	} else {
+		p.disable = p.stageContainer(session.BuildCache, executor)
 	}
-	configRoots := workerstaging.BuildCacheConfigRootsForTarget(launch, backend.HostOS())
-	// The build cache is optional: whatever keeps the host's policy or
-	// executable from reaching the container turns the cache off for this
-	// session, with a notice, instead of blocking the session from starting.
+	return p, nil
+}
+
+func (p *PreparedBuildCacheShim) stageNitro(executor core.CommandExecutor) error {
+	platform, err := workerstaging.TargetPlatform(p.backend, executor)
+	if err != nil {
+		return err
+	}
+	if platform.Os != targets.TargetOsLinux {
+		return errors.New("Nitro guests require Linux mbx")
+	}
+	artifact, err := buildcache.PinnedLinuxBinary(platform.Architecture, executor)
+	if err != nil {
+		return err
+	}
+	return p.stage.StagePinnedMbx(p.sessionID, artifact, buildcache.MbxVersion)
+}
+
+func (p *PreparedBuildCacheShim) stageContainer(cache *core.SessionBuildCache, executor core.CommandExecutor) error {
+	backend := p.backend
 	if backend.Kind == core.TargetsTargetLocatorSshPodman || backend.Kind == core.TargetsTargetLocatorSshDocker {
-		// Over SSH, every command is a round trip: read the host's policy and
-		// mbx in one, and stage everything in the container with one more.
-		err := func() error {
-			configuration, native, err := buildcache.NativeMbxAndConfigForContainer(backend, cache, executor)
-			if err != nil {
-				return fmt.Errorf("read the container host's mbx configuration: %w", err)
-			}
-			var hostMbx *workerstaging.HostMbx
-			if ready, ok := native.(buildcache.NativeMbxLookupReady); ok {
-				hostMbx = &workerstaging.HostMbx{Program: ready.Value.Program, Version: ready.Value.Version}
-			}
-			staged, err := workerstaging.StageSSHContainerMbx(executor, backend, workerRoot, configuration, configRoots, hostMbx)
-			if err != nil {
-				return err
-			}
-			switch staged.Kind {
-			// An older private mbx keeps its executable and now has its policy.
-			case workerstaging.SshContainerMbxLegacy, workerstaging.SshContainerMbxInstalled:
-				return nil
-			case workerstaging.SshContainerMbxHostMbxUnavailable:
-				switch native := native.(type) {
-				case buildcache.NativeMbxLookupUnavailable:
-					return errors.New(native.Value)
-				default:
-					return errors.New("staging found no host mbx although one was supplied")
-				}
-			}
-			panic(fmt.Sprintf("unclassified SSH container mbx staging %d", staged.Kind))
-		}()
+		// Read host policy and mbx together, then stage in one SSH command.
+		configuration, native, err := buildcache.NativeMbxAndConfigForContainer(backend, cache, executor)
 		if err != nil {
-			workerstaging.DisableMbxCacheShims(session.ID, backend, workerRoot, executor, err.Error())
+			return fmt.Errorf("read the container host's mbx configuration: %w", err)
 		}
-		return nil
+		var hostMbx *workerstaging.HostMbx
+		if ready, ok := native.(buildcache.NativeMbxLookupReady); ok {
+			hostMbx = &workerstaging.HostMbx{Program: ready.Value.Program, Version: ready.Value.Version}
+		}
+		staged, err := p.stage.StageSSHContainerMbx(configuration, hostMbx)
+		if err != nil {
+			return err
+		}
+		switch staged.Kind {
+		case workerstaging.SshContainerMbxLegacy, workerstaging.SshContainerMbxInstalled:
+			return nil
+		case workerstaging.SshContainerMbxHostMbxUnavailable:
+			if unavailable, ok := native.(buildcache.NativeMbxLookupUnavailable); ok {
+				return errors.New(unavailable.Value)
+			}
+			return errors.New("staging found no host mbx although one was supplied")
+		}
+		panic(fmt.Sprintf("unclassified SSH container mbx staging %d", staged.Kind))
 	}
-	binary, err := func() (*string, error) {
-		// The policy snapshot goes first: an older private mbx, which keeps its
-		// own executable, is linked to it below.
-		configuration, err := buildcache.NativeConfigForContainer(backend, cache, executor)
-		if err != nil {
-			return nil, fmt.Errorf("read the container host's mbx configuration: %w", err)
-		}
-		configurationDirectory, err := workerstaging.StageMbxConfiguration(executor, backend, configuration, configRoots)
-		if err != nil {
-			return nil, err
-		}
-		linked, err := workerstaging.LinkLegacyMbxConfiguration(executor, backend, workerRoot, configurationDirectory, configRoots)
-		if err != nil {
-			return nil, err
-		}
-		if linked {
-			return nil, nil
-		}
-		lookup, err := buildcache.NativeMbxForContainer(backend, executor)
-		if err != nil {
-			return nil, err
-		}
-		var native buildcache.NativeMbx
-		switch lookup := lookup.(type) {
-		case buildcache.NativeMbxLookupReady:
-			native = lookup.Value
-		case buildcache.NativeMbxLookupUnavailable:
-			return nil, errors.New(lookup.Value)
-		}
-		staged, err := workerstaging.StageContainerMbx(executor, backend, workerRoot, native.Program, native.Version)
-		if err != nil {
-			return nil, err
-		}
-		return &staged, nil
-	}()
-	switch {
-	case err != nil:
-		workerstaging.DisableMbxCacheShims(session.ID, backend, workerRoot, executor, err.Error())
-		return nil
-	// An older private mbx keeps its executable and now has its policy.
-	case binary == nil:
-		return nil
+	configuration, err := buildcache.NativeConfigForContainer(backend, cache, executor)
+	if err != nil {
+		return fmt.Errorf("read the container host's mbx configuration: %w", err)
 	}
-	if err := workerstaging.InstallMbxShims(executor, backend, workerRoot, *binary); err != nil {
-		workerstaging.DisableMbxCacheShims(session.ID, backend, workerRoot, executor, err.Error())
+	legacy, err := p.stage.StagePolicy(configuration)
+	if err != nil || legacy {
+		return err
 	}
-	return nil
+	lookup, err := buildcache.NativeMbxForContainer(backend, executor)
+	if err != nil {
+		return err
+	}
+	switch native := lookup.(type) {
+	case buildcache.NativeMbxLookupReady:
+		return p.stage.StageHostMbx(native.Value.Program, native.Value.Version)
+	case buildcache.NativeMbxLookupUnavailable:
+		return errors.New(native.Value)
+	}
+	panic("unclassified container mbx lookup")
 }
 
 func PrepareBuildCacheLinks(session *core.SessionRecord, backend *core.TargetsTargetLocator, launch *core.WorkerLaunchConfig, executor core.CommandExecutor) error {

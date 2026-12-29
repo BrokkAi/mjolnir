@@ -10,7 +10,6 @@
 package controller
 
 import (
-	"errors"
 	"fmt"
 	"strings"
 
@@ -47,14 +46,8 @@ func (c *Controller) CompletePath(host core.CompletionHost, prefix string, kind 
 	default:
 		return core.PathCompletion{}, fmt.Errorf("unknown completion host %T", host)
 	}
-	// Completion lists directories with a POSIX command, which a Windows
-	// host does not run: it offers no candidates, and the path is checked
-	// when it is entered.
-	if cacheHost.SSH != nil && cacheHost.SSH.Os.IsWindows() {
-		return core.PathCompletion{}, nil
-	}
 	var home *string
-	needsHome, err := core.NeedsHome(prefix)
+	needsHome, err := cacheHost.NeedsHome(prefix)
 	if err != nil {
 		return core.PathCompletion{}, err
 	}
@@ -65,13 +58,15 @@ func (c *Controller) CompletePath(host core.CompletionHost, prefix string, kind 
 		}
 		home = &resolved
 	}
-	lookup, err := core.ExpandHome(prefix, home)
+	lookup, err := cacheHost.ExpandHome(prefix, home)
 	if err != nil {
 		return core.PathCompletion{}, err
 	}
 	// Completion is a text protocol: a trailing separator requests children.
-	if strings.HasSuffix(prefix, "/") && !strings.HasSuffix(lookup, "/") {
-		lookup += "/"
+	// A Windows host also reads `\` as one.
+	windows := cacheHost.SSH != nil && cacheHost.SSH.Os.IsWindows()
+	if separator := prefix[len(prefix)-1:]; (separator == "/" || windows && separator == `\`) && !strings.HasSuffix(lookup, separator) {
+		lookup += separator
 	}
 	var candidates []string
 	if cacheHost.IsLocal() {
@@ -82,15 +77,17 @@ func (c *Controller) CompletePath(host core.CompletionHost, prefix string, kind 
 			return core.PathCompletion{}, err
 		}
 	}
-	folded := make([]string, 0, len(candidates))
-	for _, candidate := range candidates {
-		value, err := foldHome(candidate, home)
-		if err != nil {
-			return core.PathCompletion{}, err
+	if home != nil {
+		folded := make([]string, 0, len(candidates))
+		for _, candidate := range candidates {
+			// A bare `~` lists home's parent, where a sibling such as
+			// `jo.DOMAIN` beside `jo` matches too; it is not below home.
+			if value, ok := foldHome(candidate, *home); ok {
+				folded = append(folded, value)
+			}
 		}
-		folded = append(folded, value)
+		candidates = folded
 	}
-	candidates = folded
 	// The shared prefix belongs to every match, not to the first
 	// `MAX_CANDIDATES` the popup can show. Reading it from the shown ones
 	// would push the field into a subset of a large directory: fifty
@@ -98,6 +95,9 @@ func (c *Controller) CompletePath(host core.CompletionHost, prefix string, kind 
 	// sixteen thousand entries unreachable without deleting what the
 	// completion itself typed.
 	insert := core.CommonInsert(prefix, candidates)
+	if cacheHost.SSH != nil {
+		insert = core.CommonInsertForSSH(cacheHost.SSH.Os, prefix, candidates)
+	}
 	truncated := len(candidates) > core.MaxCandidates
 	if truncated {
 		candidates = candidates[:core.MaxCandidates]
@@ -110,19 +110,27 @@ func (c *Controller) CompletePath(host core.CompletionHost, prefix string, kind 
 }
 
 // Return a candidate in the shape the user typed: a path under a home that
-// was expanded for the host goes back to `~/...`.
-func foldHome(candidate string, home *string) (string, error) {
-	if home == nil {
-		return candidate, nil
+// was expanded for the host goes back to `~/...`. It reads home as ExpandHome
+// joined it: a Windows home with either separator, whatever this controller
+// is, and without regard to case, as the host compares names. ok is false for
+// a candidate outside home.
+func foldHome(candidate string, home string) (string, bool) {
+	var suffix string
+	var ok bool
+	trailing := strings.HasSuffix(candidate, "/")
+	if core.IsWindowsAbsolute(home) {
+		suffix, ok = core.StripWindowsPrefixIgnoringCase(candidate, home)
+		trailing = trailing || strings.HasSuffix(candidate, `\`)
+	} else {
+		suffix, ok = core.PathStripPrefix(candidate, home)
 	}
-	suffix, ok := core.PathStripPrefix(candidate, *home)
 	if !ok {
-		return "", errors.New("Completed path is outside the requested home")
+		return "", false
 	}
 	// `~` is the user's shorthand on any host, so it keeps `/` after it.
 	value := core.Join("~", suffix)
-	if strings.HasSuffix(candidate, "/") && !strings.HasSuffix(value, "/") {
+	if trailing && !strings.HasSuffix(value, "/") {
 		value += "/"
 	}
-	return value, nil
+	return value, true
 }

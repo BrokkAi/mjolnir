@@ -149,14 +149,13 @@ func registrationController(config core.Config) *Controller {
 	return &Controller{Config: config, State: core.NewStateState()}
 }
 
-// launchController is registrationController with config's bundles saved,
-// as a daemon's controller is loaded from the saved config: a launch records
-// its session only while the saved config still defines its bundle
-// (recordLaunch).
+// Launch admission compares the prepared configuration with disk.
 func launchController(t *testing.T, config core.Config) *Controller {
 	t.Helper()
-	saveBundles(t, config.Bundles)
-	return registrationController(config)
+	requireNoError(t, config.Save())
+	loaded, err := core.ConfigLoad()
+	requireNoError(t, err)
+	return registrationController(loaded)
 }
 
 // saveBundles makes bundles the saved config's whole bundle list.
@@ -691,6 +690,7 @@ func TestMuseRegistrationRejectsMoreThanOneWorkspaceRootBeforePersisting(t *test
 	config := registrationConfig()
 	profile := config.Profiles["codex"]
 	profile.Kind = core.HarnessKindMuse
+	profile.Home = "/home/dev/.config/muse"
 	config.Profiles["codex"] = profile
 	config.Targets["nitro"] = core.TargetTemplateSshNitro{SSH: core.SshConnection{Host: "builder"}, ContainerTemplate: containerTarget("image", core.ImagePullPolicyAuto)}
 	single := config.Bundles["project"]
@@ -777,7 +777,7 @@ func TestRegistrationRecordsAPlainLocalDirectoryAsItsProject(t *testing.T) {
 	config := registrationConfig()
 	config.Targets["local"] = core.TargetTemplateLocalBare{}
 	config.Review.Reviewers = []core.SubagentChoice{{Model: "gpt-6-astra", Effort: nil}}
-	controller := registrationController(config)
+	controller := launchController(t, config)
 	// A session that asked for review off already has it, so registration
 	// reports no change for the caller to announce.
 	options := launchOptions(nil)
@@ -822,7 +822,8 @@ func TestRegistrationRecordsAPlainLocalDirectoryAsItsProject(t *testing.T) {
 	if _, err := project.Key(); err != nil {
 		t.Fatal(err)
 	}
-	controller.Config.Review.Reviewers = nil
+	controller.Config.Review.Reviewers = []core.SubagentChoice{}
+	requireNoError(t, controller.Config.Save())
 	options = launchOptions(nil)
 	options.ProjectDirectory = &workspace
 	options.Review = core.SessionReviewPush{Reviewers: nil}
@@ -844,6 +845,7 @@ func TestRegistrationRecordsAPlainLocalDirectoryAsItsProject(t *testing.T) {
 	// The API shape `{"mode":"turn","reviewers":[]}` is an explicitly empty
 	// list; it gets the same treatment even with a global list present.
 	controller.Config.Review.Reviewers = []core.SubagentChoice{{Model: "gpt-6-astra", Effort: nil}}
+	requireNoError(t, controller.Config.Save())
 	options = launchOptions(nil)
 	options.ProjectDirectory = &workspace
 	review, err := core.UnmarshalSessionReviewJSON([]byte(`{"mode":"turn","reviewers":[]}`))
@@ -1020,10 +1022,10 @@ func TestRemovingASavedProjectKeepsAcceptedSessionDefinitions(t *testing.T) {
 		return
 	}
 	installIsolatedWriter(t)
-	controller := registrationController(registrationConfig())
-	bundle := controller.Config.Bundles["project"]
-	controller.Config.Bundles["other"] = bundle
-	requireNoError(t, controller.Config.Save())
+	config := registrationConfig()
+	bundle := config.Bundles["project"]
+	config.Bundles["other"] = bundle
+	controller := launchController(t, config)
 	affected := register(t, controller, "affected", launchOptions(nil))
 	healthy, err := controller.RegisterSessionWithResources("codex", "other", "podman", "healthy", launchOptions(nil))
 	requireNoError(t, err)
@@ -1073,8 +1075,7 @@ func TestConfigurationIDRenameRewritesDurableSessionReferences(t *testing.T) {
 	config.Targets["old-prefix"] = core.TargetTemplateSshBare{
 		SSH: core.SshConnection{Host: "old.test"}, Permissions: core.PermissionModeGuardian, WorkspacePrefix: "./",
 	}
-	controller := registrationController(config)
-	requireNoError(t, controller.Config.Save())
+	controller := launchController(t, config)
 	options := launchOptions(nil)
 	options.OracleChoice = &core.SubagentChoice{Model: "advisor", Effort: nil}
 	sessionID := register(t, controller, "rename references", options)

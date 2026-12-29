@@ -7015,6 +7015,103 @@ PRAGMA user_version=%[1]d;`, unplacedWorkersIndexRevision)); err != nil {
 		}
 	}
 
+	// Breaking, O(1): a card's evidence may now hold image blocks, which an
+	// older strict reader cannot decode, so it could not read any open card.
+	// The trigger drops a card's image copies when the card closes.
+	if version < decisionArtifactsRevision {
+		tx, err := connection.BeginWith(TransactionImmediate)
+		if err != nil {
+			return err
+		}
+		defer tx.Rollback()
+		if _, err := tx.Exec(fmt.Sprintf(`CREATE TABLE IF NOT EXISTS decision_artifacts (
+             artifact_id TEXT PRIMARY KEY,
+             decision_id TEXT NOT NULL REFERENCES decision_cards(decision_id) ON DELETE CASCADE,
+             source_path TEXT NOT NULL,
+             status TEXT NOT NULL,
+             error TEXT NOT NULL DEFAULT '',
+             mime_type TEXT NOT NULL DEFAULT '',
+             width INTEGER NOT NULL DEFAULT 0,
+             height INTEGER NOT NULL DEFAULT 0,
+             created_at_ms INTEGER NOT NULL,
+             bytes BLOB
+         ) STRICT;
+         CREATE INDEX IF NOT EXISTS idx_decision_artifacts_decision ON decision_artifacts(decision_id);
+         CREATE TRIGGER IF NOT EXISTS decision_artifacts_card_closed AFTER UPDATE OF status ON decision_cards
+             WHEN NEW.status <> 'open'
+             BEGIN DELETE FROM decision_artifacts WHERE decision_id = NEW.decision_id; END;
+         UPDATE schema_compatibility SET minimum_compatible_version = %[1]d WHERE singleton = 1;
+         INSERT INTO schema_migrations(version, applied_at) VALUES (%[1]d, strftime('%%Y-%%m-%%dT%%H:%%M:%%fZ', 'now'));
+         PRAGMA user_version=%[1]d;`, decisionArtifactsRevision)); err != nil {
+			return err
+		}
+		if err := tx.Commit(); err != nil {
+			return err
+		}
+	}
+
+	// Compatible. Triggers track even older writers' inserts. Only look up
+	// historical events for currently pending requests during upgrade.
+	if version < pendingFormRevision {
+		tx, err := connection.BeginWith(TransactionImmediate)
+		if err != nil {
+			return err
+		}
+		defer tx.Rollback()
+		if _, err := tx.Exec(fmt.Sprintf(`CREATE TABLE IF NOT EXISTS pending_form_raises (
+ session_id TEXT NOT NULL REFERENCES sessions(session_id) ON DELETE CASCADE,
+ request_id TEXT NOT NULL,
+ seq INTEGER NOT NULL,
+ recorded_at_ms INTEGER NOT NULL,
+ PRIMARY KEY(session_id, request_id)
+) STRICT, WITHOUT ROWID;
+CREATE TRIGGER IF NOT EXISTS pending_form_event AFTER INSERT ON api_events
+WHEN json_extract(NEW.body,'$.type') IN ('input_required','input_resolved')
+BEGIN
+ DELETE FROM pending_form_raises
+ WHERE session_id=NEW.session_id AND request_id=json_extract(NEW.body,'$.data.elicitation_id')
+ AND json_extract(NEW.body,'$.type')='input_resolved' AND json_type(NEW.body,'$.data.elicitation_id')='text';
+ INSERT INTO pending_form_raises
+ SELECT NEW.session_id,json_extract(NEW.body,'$.data.request.id'),NEW.seq,NEW.recorded_at_ms
+ WHERE json_extract(NEW.body,'$.type')='input_required' AND json_type(NEW.body,'$.data.request.id')='text'
+ ON CONFLICT DO NOTHING;
+END;
+INSERT OR IGNORE INTO pending_form_raises
+SELECT s.session_id,json_extract(q.value,'$.id'),e.seq,e.recorded_at_ms
+FROM materialized_sessions s INDEXED BY materialized_sessions_pending_elicitations
+CROSS JOIN json_each(s.pending_elicitations_json) q
+CROSS JOIN api_events e
+WHERE s.pending_elicitations_json != '[]' AND e.seq=(
+ SELECT seq FROM api_events WHERE session_id=s.session_id
+ AND json_extract(body,'$.type')='input_required'
+ AND json_extract(body,'$.data.request.id')=json_extract(q.value,'$.id')
+ AND seq>COALESCE((SELECT MAX(seq) FROM api_events WHERE session_id=s.session_id
+ AND json_extract(body,'$.type')='input_resolved'
+ AND json_extract(body,'$.data.elicitation_id')=json_extract(q.value,'$.id')),0)
+ ORDER BY seq LIMIT 1);
+INSERT INTO schema_migrations(version, applied_at) VALUES (%[1]d, strftime('%%Y-%%m-%%dT%%H:%%M:%%fZ', 'now'));
+PRAGMA user_version=%[1]d;`, pendingFormRevision)); err != nil {
+			return err
+		}
+		if err := tx.Commit(); err != nil {
+			return err
+		}
+	}
+
+	// Compatible. SQLite maintains the index for older writers too.
+	if version < finishReportIndexRevision {
+		if _, err := connection.Exec(fmt.Sprintf(`BEGIN IMMEDIATE;
+            CREATE INDEX IF NOT EXISTS mailbox_finish_child
+                ON mailbox_outbox(`+finishChildExpression+`, target_session_id)
+                WHERE substr(event_key,1,18) = 'subagent-finished-' COLLATE NOCASE;
+            INSERT INTO schema_migrations(version, applied_at)
+                VALUES (%[1]d, strftime('%%Y-%%m-%%dT%%H:%%M:%%fZ', 'now'));
+            PRAGMA user_version=%[1]d;
+            COMMIT;`, finishReportIndexRevision)); err != nil {
+			return err
+		}
+	}
+
 	var recorded sql.NullInt64
 	if err := connection.QueryRow("SELECT max(version) FROM schema_migrations").Scan(&recorded); err != nil {
 		return err

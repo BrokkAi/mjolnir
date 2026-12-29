@@ -3,6 +3,7 @@
 package controller
 
 import (
+	"io"
 	"math"
 	"path/filepath"
 	"strings"
@@ -44,6 +45,16 @@ func TestBareRemoteCommandAddsInstallerPathsAfterTheSessionPath(t *testing.T) {
 	explicit := []string{"/opt/mj/bin/mj"}
 	if got, want := MigrationRemoteCommandLine(explicit[0], explicit), core.RemoteCommandLine(explicit); got != want {
 		t.Fatalf("explicit path command = %q, want %q", got, want)
+	}
+}
+
+func TestUncertainMigrationNamesTheDestinationInstance(t *testing.T) {
+	t.Setenv(core.InstanceEnv, "source")
+	for instance, want := range map[string]string{"": "mj daemon status", "-dest": "mj --instance=-dest daemon status"} {
+		plan := SenderPlan{destinationInstance: instance}
+		if err := plan.uncertain(io.ErrUnexpectedEOF); !strings.Contains(err.Error(), "`"+want+"`") {
+			t.Errorf("destination %q: %v", instance, err)
+		}
 	}
 }
 

@@ -385,9 +385,10 @@ func (s *RelaySnapshot) ApplySessionRestarted() {
 	snapshot.AssessmentQuestions = []string{}
 	snapshot.PendingElicitations = nil
 	snapshot.Goal.Restart()
-	hadTurn := snapshot.HarnessTurn != nil
 	snapshot.HarnessTurn = nil
-	if hadTurn && snapshot.ActivePrompt == nil && snapshot.Execution == RelayExecutionStateRunning {
+	// A restart can land between the end of one native turn and the
+	// start of its successor. Only surviving work can still own Running.
+	if snapshot.Execution == RelayExecutionStateRunning && !snapshot.TurnInProgress() && !snapshot.ClearContextInProgress() {
 		snapshot.Execution = RelayExecutionStateIdle
 	}
 

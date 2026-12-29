@@ -4,6 +4,8 @@
 
 package core
 
+import "slices"
+
 // LocalTurnFacts are the facts used when deciding whether the worker can
 // report a finished turn.
 type LocalTurnFacts struct {
@@ -62,6 +64,56 @@ func TrackedLocalTurnStart(tracked, expected *uint64, belongs bool) *uint64 {
 		return nil
 	}
 	return tracked
+}
+
+// LocalFinishContext carries the completed turn and worker-only facts.
+type LocalFinishContext struct {
+	CommandID          string
+	SteeredCommandID   *string
+	StopReason         string
+	HasDiagnostic      bool
+	ActiveMailboxSteer bool
+	ActiveHookLease    bool
+	KimiTaskPending    bool
+	HandbackRequired   bool
+	IncompleteMessage  bool
+	HasLastMessage     bool
+}
+
+// LocalTurnFinish reads the snapshot after promotion. Any newer work leaves
+// the report to the daemon.
+func (s *RelaySnapshot) LocalTurnFinish(ctx LocalFinishContext) (LocalFinish, *string) {
+	busy := s.Execution != RelayExecutionStateIdle ||
+		len(s.QueuedPrompts) != 0 || s.ActivePrompt != nil ||
+		s.MailboxHookLease != nil || ctx.ActiveMailboxSteer || ctx.ActiveHookLease ||
+		slices.ContainsFunc(s.PendingMailboxEvents, func(event MailboxEvent) bool { return event.Wake }) ||
+		s.Goal.Running()
+	if !busy {
+		_, busy = s.PendingCloseBarrierID()
+	}
+	unfinished := ClassifyPromptCompletion(ctx.StopReason) != PromptCompletionFinished ||
+		ctx.HasDiagnostic ||
+		s.CapacityRetry.Armed() ||
+		s.RetryAssessment != nil ||
+		(s.Continuation.QuotaRecovery != nil && !s.Continuation.QuotaRecovery.Submitted) ||
+		ctx.KimiTaskPending
+	var message *string
+	for _, handback := range slices.Backward(s.RecordedHandbacks) {
+		if handback.Answers(ctx.CommandID) ||
+			(ctx.SteeredCommandID != nil && handback.Answers(*ctx.SteeredCommandID)) {
+			message = new(handback.Message)
+			break
+		}
+	}
+	return LocalFinishDecision(&LocalTurnFacts{
+		Busy:              busy,
+		ReviewOpen:        s.ReviewOpen,
+		Unfinished:        unfinished,
+		HandbackRequired:  ctx.HandbackRequired,
+		HasHandback:       message != nil,
+		IncompleteMessage: ctx.IncompleteMessage,
+		EmptyMailboxWake:  CarriesMailboxWake(ctx.CommandID) && !ctx.HasLastMessage,
+	}), message
 }
 
 // LocalFinishDecision is `local_finish_decision`.

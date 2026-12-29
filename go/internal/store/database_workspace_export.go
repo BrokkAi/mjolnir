@@ -167,6 +167,7 @@ var workspaceExportTablePolicies = []exportPolicy{
         session_turn_selections session_mirrors session_mirror_seals session_mirror_captures
         history_sessions history_messages history_actions history_native_ownership prompt_history
         decision_cards decision_card_appends`, "session_id" + selected},
+	{"session", "decision_artifacts", "decision_id IN (SELECT decision_id FROM @decision_cards WHERE session_id" + selected + ")"},
 	{"special", "detached_drafts", "(workspace_id IN export_workspace AND session_id IS NULL) OR session_id" + selected},
 	{"special", "client_session_state client_read_frontiers", "workspace_id IN export_workspace AND session_id" + selected},
 	{"session", "mailbox_outbox", "target_session_id" + selected},
@@ -180,7 +181,7 @@ var workspaceExportTablePolicies = []exportPolicy{
 	{"blocker", `session_create_intents session_restart_intents worker_restart_intents checkpoint_operations
         pending_retired_logins retained_move_sources session_keep_s3`, "session_id" + selected},
 	{"blocker", "ec2_host_replacements", ""},
-	{"derived", "subagent_report_marks tool_detail_pending", ""},
+	{"derived", "subagent_report_marks tool_detail_pending pending_form_raises", ""},
 	{"sourcePurgeOnly", "session_unfinished_turns", "session_id" + selected},
 	{"sourcePurgeOnly", "project_discovery_changes", "session_id" + selected},
 	{"sourcePurgeOnly", "push_episodes push_episode_counters push_entries", "session" + selected},
@@ -525,6 +526,10 @@ func copyWorkspaceTable(tx *Transaction, table, where string) (int64, error) {
 				columns[i] = "NULL"
 			}
 		}
+	}
+	if table == "api_events" {
+		// Replay form raises and resolutions in event order.
+		from += " ORDER BY seq"
 	}
 	result, err := tx.Exec("INSERT INTO main." + table + " (" + names + ") SELECT " + strings.Join(columns, ",") + from)
 	if err != nil {

@@ -173,6 +173,10 @@ func (m staleNoticeModel) NextState(s snImage, action snAction) (snImage, bool) 
 		n.readReply = hbOption[bool]{}
 		n.faults.fire(hbFaultSnapshotRead)
 	case snActionCommitNotice:
+		// The store's writer (MarkSubagentTurnNoticed) rereads the record
+		// inside the serialized write, so the notice keeps the marker here;
+		// TestNoticeQueuedBehindASettlementKeepsTheReportedFinish in
+		// internal/store pins that writer to this interleaving.
 		image := ChildFinishImage{CompletedOrdinal: 1}
 		if !slices.Contains(SettleChildStep(&image), ChildEffectOf(ChildEffectKindMarkNoticed)) {
 			return snImage{}, false

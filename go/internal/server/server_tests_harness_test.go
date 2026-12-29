@@ -162,6 +162,10 @@ func newTestOptions(t *testing.T, snapshot ViewerSnapshot) *testServer {
 	if err != nil {
 		t.Fatal(err)
 	}
+	options.prepareLaunch = func(_ context.Context, state *serverState) (SessionLaunch, error) {
+		view, err := currentViewerSnapshot(state)
+		return SessionLaunch{Backend: state.subagent, View: view}, err
+	}
 	options.preferencesPath = filepath.Join(t.TempDir(), "go.json")
 	options.upgradeGate = core.NewGate()
 	options.SetSubagentBackend(&viewerTestBackend{})
@@ -381,5 +385,14 @@ func waitFor(t *testing.T, what string, condition func() bool) {
 			t.Fatalf("timed out waiting for %s", what)
 		}
 		time.Sleep(5 * time.Millisecond)
+	}
+}
+
+func (o *ServerOptions) SetWorkerSourceCheck(check WorkerSourceCheck) {
+	prepare := o.prepareLaunch
+	o.prepareLaunch = func(ctx context.Context, state *serverState) (SessionLaunch, error) {
+		launch, err := prepare(ctx, state)
+		launch.WorkerSourceCheck = check
+		return launch, err
 	}
 }

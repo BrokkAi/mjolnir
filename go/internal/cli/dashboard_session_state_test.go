@@ -3,6 +3,7 @@ package cli
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -365,7 +366,7 @@ func TestADashboardOneShotReadFailureIsLoggedOnce(t *testing.T) {
 		t.Setenv("PATH", t.TempDir())
 		t.Setenv("SSH_TTY", "test")
 		c.terminal = &terminalGuard{console: stubBatchConsole{}}
-		spawnOpenVerification("https://example.invalid", updates)
+		spawnOpenBrowser("https://example.invalid", "open the account verification page", copiedVerificationLinkNotice(), updates)
 		apply()
 		want = append(want, "WARN open the account verification page")
 	}
@@ -399,5 +400,23 @@ func TestADashboardOneShotReadFailureIsLoggedOnce(t *testing.T) {
 	}
 	if !slices.Equal(got, want) {
 		t.Errorf("got:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+	}
+}
+
+type clipboardConsole struct {
+	stubBatchConsole
+	output bytes.Buffer
+}
+
+func (c *clipboardConsole) Writer() io.Writer { return &c.output }
+
+func TestDecisionImageLinkOverSSH(t *testing.T) {
+	t.Setenv("SSH_TTY", "test")
+	console := &clipboardConsole{}
+	c := dashboardContext{dashboard: populatedDashboard(), terminal: &terminalGuard{console: console}}
+	link := "https://host.ts.net/#priority/decision:dec_1/a/fit"
+	c.openOrCopy(link, "open image", "copied", "opening")
+	if got := console.output.String(); got != "\x1b]52;c;"+base64.StdEncoding.EncodeToString([]byte(link))+"\x1b\\" {
+		t.Fatalf("clipboard output %q", got)
 	}
 }

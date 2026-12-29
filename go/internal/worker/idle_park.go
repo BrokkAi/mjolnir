@@ -280,25 +280,6 @@ func (r *DurableRelay) logParkQuestionEnd(commandID, outcome string) {
 		"may_park", inquiry.State == core.ParkStateDone, "waiting_for", inquiry.WaitingFor)
 }
 
-// annotateParkQuestion marks what the park question's turn does, so that every
-// reader of the journal tells an agent that only answers from one that works.
-func (r *DurableRelay) annotateParkQuestion(observation core.RelayObservationSessionUpdate) core.RelayObservationSessionUpdate {
-	active := r.snapshot.ActivePrompt
-	if r.parkAnswerCallsOf != active.CommandID {
-		r.parkAnswerCallsOf, r.parkAnswerCalls = active.CommandID, core.ParkToolCalls{}
-	}
-	if !r.parkAnswerCalls.UsesOtherTool(&observation.Update) {
-		observation.Quiet = true
-		return observation
-	}
-	observation.ParkWork = &core.ParkWork{
-		CommandID:       active.CommandID,
-		AcceptedOrdinal: r.snapshot.HandledCommands[active.CommandID].AcceptedOrdinal,
-		StartedAtMs:     active.StartedAtMs,
-	}
-	return observation
-}
-
 // parkIdleTimeBlocker is why the session has not been idle for minIdleMs, or
 // "".
 func (r *DurableRelay) parkIdleTimeBlocker(minIdleMs uint64) string {

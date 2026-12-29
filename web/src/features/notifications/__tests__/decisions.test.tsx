@@ -1,9 +1,10 @@
-import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import type { DecisionCard } from '../../../api/types';
 import { useSessionStore } from '../../../stores/useSessionStore';
-import { useUiStore } from '../../../stores/useUiStore';
-import { liveRow } from '../../../test-utils';
+import { syncRouteFromLocation, useUiStore } from '../../../stores/useUiStore';
+import NotificationsView from '../NotificationsView';
+import { liveRow, snapshot } from '../../../test-utils';
 import { DecisionCardItem } from '../DecisionCardItem';
 import { submitDecision } from '../submitDecision';
 
@@ -11,7 +12,7 @@ const card: DecisionCard = {
   decision_id: 'd1', session_id: 's1', status: 'open', created_at_ms: 1, updated_at_ms: 1,
   headline: 'Choose direction', summary: 'The problem', recommendation: '**Choose Alpha**',
   options: [{ id: 'a', label: 'Alpha', recommended: true, consequence: 'Fast' }],
-  evidence: [{ type: 'table', headers: ['Cost'], rows: [['Low']] }, { type: 'markdown', text: '**Evidence**' }],
+  evidence: [{ type: 'table', headers: ['Cost'], rows: [['Low']] }, { type: 'markdown', text: '**Evidence**' }, { type: 'image', path: 'chart.png', label: 'Chart' }],
   context_qa: [{ id: 'q', question: 'Why?', answer: 'Because', citation: 'Source' }],
 };
 const row = liveRow('s1', { title: 'Session one' });
@@ -224,4 +225,177 @@ it('draws a code block language without decoded controls and keeps its code as w
   expect(document.querySelector('pre code')?.textContent).toBe(code);
   fireEvent.click(screen.getAllByRole('button', { name: 'Copy code' })[0]);
   await waitFor(() => expect(writeText).toHaveBeenCalledWith(code));
+});
+
+it('shows image titles, captions and the copy status for each referenced artifact', () => {
+  const images: DecisionCard = {
+    ...card,
+    evidence: [
+      { type: 'image', title: 'Results', label: 'Chart', path: 'chart.png', artifact_id: 'chart' },
+      { type: 'image', path: 'C:\\plots\\detail.png', artifact_id: 'detail' },
+      { type: 'image_pair', title: 'Comparison',
+        left: { label: 'Before', path: 'a.png', artifact_id: 'a' },
+        right: { label: 'After', path: 'b.png', artifact_id: 'b' } },
+    ],
+    artifacts: [
+      { artifact_id: 'b', status: 'failed', error: 'File missing' },
+      { artifact_id: 'a', status: 'ready' },
+      { artifact_id: 'chart', status: 'pending' },
+      { artifact_id: 'detail', status: 'failed' },
+    ],
+  };
+  const view = render(<DecisionCardItem card={images} row={row} now={10} />);
+  expect(screen.getByRole('heading', { name: 'Results' })).toBeInTheDocument();
+  expect(screen.getByRole('heading', { name: 'Comparison' })).toBeInTheDocument();
+  for (const [name, status] of [
+    ['Chart', 'Copying image…'], ['detail.png', 'Image could not be copied'],
+    ['Before', 'Image ready'], ['After', 'Image could not be copied: File missing'],
+  ]) {
+    expect(screen.getByText(name).nextElementSibling).toHaveTextContent(status);
+  }
+  expect(screen.getAllByRole('img')).toEqual([screen.getByAltText('Before')]);
+  expect(screen.getByAltText('Before')).toHaveAttribute('src', '/api/v1/sessions/s1/decisions/d1/artifacts/a');
+
+  // jsdom lacks native dialog methods. Escape fires cancel in the browser.
+  Object.defineProperties(HTMLDialogElement.prototype, {
+    showModal: { configurable: true, value(this: HTMLDialogElement) { this.open = true; } },
+    close: { configurable: true, value(this: HTMLDialogElement) { this.open = false; } },
+  });
+  try {
+    const ready: DecisionCard = { ...images, artifacts: ['a', 'b', 'detail'].map(artifact_id => ({ artifact_id, status: 'ready' })) };
+    view.rerender(<DecisionCardItem card={ready} row={row} now={10} />);
+    expect(screen.getByAltText('detail.png')).toBeInTheDocument();
+    expect(screen.getByAltText('Before').closest('section')?.querySelector('.sm\\:grid-cols-2 img[alt="After"]')).toBeTruthy();
+
+    // An image opened from a card changes neither the route nor history, on
+    // Priority or inside a conversation.
+    for (const conversation of [false, true]) {
+      view.rerender(<DecisionCardItem card={ready} row={row} now={10} conversation={conversation} />);
+      act(() => useUiStore.getState().navigate(conversation ? { name: 'conversation', sessionId: 's1' } : { name: 'priority' }));
+      const [hash, length] = [location.hash, history.length];
+      fireEvent.click(screen.getByAltText('Before'));
+      expect(screen.getByRole('dialog')).toHaveAccessibleName('Before');
+      fireEvent.click(screen.getByRole('button', { name: 'Actual size' }));
+      fireEvent.click(screen.getByRole('dialog').querySelector('button')!);
+      expect(screen.getByRole('dialog')).toHaveAccessibleName('After');
+      expect(screen.getByRole('button', { name: 'Fit to window' })).toBeInTheDocument();
+      fireEvent(screen.getByRole('dialog'), new Event('cancel'));
+      expect(screen.queryByRole('dialog')).toBeNull();
+      expect([location.hash, history.length]).toEqual([hash, length]);
+    }
+
+    // A link to an image opens it on Priority at its zoom, keeps it across
+    // sign-in, and closes to Priority without adding history.
+    view.rerender(<DecisionCardItem card={ready} row={row} now={10} />);
+    act(() => {
+      location.hash = '#priority/decision:d1/b/100';
+      syncRouteFromLocation();
+      useSessionStore.getState().handleSignedOut();
+    });
+    expect(useUiStore.getState()).toMatchObject({ priorityTab: 'notifications', pendingDecisionId: 'd1' });
+    expect(screen.getByRole('dialog')).toHaveAccessibleName('After');
+    const length = history.length;
+    fireEvent.click(screen.getByRole('button', { name: 'Fit to window' }));
+    expect(location.hash).toBe('#priority/decision:d1/b/fit');
+    fireEvent.click(screen.getByRole('dialog').querySelector('button')!);
+    expect(location.hash).toBe('#priority/decision:d1/a/fit');
+    fireEvent.click(screen.getByRole('button', { name: 'Close' }));
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect([location.hash, history.length]).toEqual(['#priority', length]);
+
+    // A card inside a conversation ignores a Priority link.
+    act(() => {
+      location.hash = '#priority/decision:d1/b/100';
+      syncRouteFromLocation();
+    });
+    view.rerender(<DecisionCardItem card={ready} row={row} now={10} conversation />);
+    expect(screen.queryByRole('dialog')).toBeNull();
+  } finally {
+    view.unmount();
+    Reflect.deleteProperty(HTMLDialogElement.prototype, 'showModal');
+    Reflect.deleteProperty(HTMLDialogElement.prototype, 'close');
+  }
+});
+
+it('reports a failed image load and loads the image again on Retry', () => {
+  const pair: DecisionCard = {
+    ...card,
+    evidence: [{ type: 'image_pair',
+      left: { label: 'Old chart', path: 'a.png', artifact_id: 'a' },
+      right: { label: 'New chart', path: 'b.png', artifact_id: 'b' } }],
+    artifacts: [{ artifact_id: 'a', status: 'ready' }, { artifact_id: 'b', status: 'ready' }],
+  };
+  Object.defineProperties(HTMLDialogElement.prototype, {
+    showModal: { configurable: true, value(this: HTMLDialogElement) { this.open = true; } },
+    close: { configurable: true, value(this: HTMLDialogElement) { this.open = false; } },
+  });
+  try {
+    useUiStore.getState().navigate({ name: 'priority' }, { replace: true });
+    render(<DecisionCardItem card={pair} row={row} now={10} />);
+    fireEvent.error(screen.getByAltText('Old chart'));
+    expect(screen.queryByAltText('Old chart')).toBeNull();
+    expect(screen.getByText('Old chart').nextElementSibling).toHaveTextContent('Image could not be loaded');
+    expect(screen.getByText('New chart').nextElementSibling).toHaveTextContent('Image ready');
+    expect(screen.getAllByText('Image ready')).toHaveLength(1);
+    fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+    expect(screen.getByAltText('Old chart')).toBeInTheDocument();
+    expect(screen.getAllByText('Image ready')).toHaveLength(2);
+
+    // In the lightbox the failure belongs to the image shown: Retry loads it
+    // again, and the other image of the pair starts without it.
+    // Thumbnails load as they near the viewport; an opened image at once.
+    expect(screen.getByAltText('Old chart')).toHaveAttribute('loading', 'lazy');
+    fireEvent.click(screen.getByAltText('Old chart'));
+    const dialog = screen.getByRole('dialog');
+    expect(within(dialog).getByAltText('Old chart')).not.toHaveAttribute('loading');
+    // Arrow keys pan an actual-size image only once its scroll area can take focus.
+    expect(within(dialog).getByAltText('Old chart').parentElement!.tabIndex).toBe(0);
+    fireEvent.error(within(dialog).getByAltText('Old chart'));
+    expect(within(dialog).queryByAltText('Old chart')).toBeNull();
+    expect(within(dialog).getByText('Image could not be loaded')).toBeInTheDocument();
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Retry' }));
+    expect(within(dialog).getByAltText('Old chart')).toBeInTheDocument();
+    fireEvent.error(within(dialog).getByAltText('Old chart'));
+    fireEvent.click(within(dialog).getByRole('button', { name: 'New chart' }));
+    expect(within(dialog).getByAltText('New chart')).toBeInTheDocument();
+    expect(within(dialog).queryByText('Image could not be loaded')).toBeNull();
+    expect(screen.getAllByText('Image ready')).toHaveLength(2);
+  } finally {
+    cleanup();
+    Reflect.deleteProperty(HTMLDialogElement.prototype, 'showModal');
+    Reflect.deleteProperty(HTMLDialogElement.prototype, 'close');
+  }
+});
+
+function openImageLink() {
+  useUiStore.getState().navigate({ name: 'priority', image: { decisionId: 'd1', artifactId: 'chart', natural: false } });
+  useSessionStore.getState().applySnapshot(snapshot([row]));
+  useSessionStore.setState({ auth: 'signed_in' });
+  useSessionStore.getState().applyFrame({ kind: 'decision_cards_reset' });
+  render(<NotificationsView />);
+  expect(location.hash).toBe('#priority/decision:d1/chart/fit');
+  expect(useUiStore.getState().toasts).toEqual([]);
+}
+
+it('waits for the card feed before replacing an expired image link without adding history', () => {
+  openImageLink();
+  const length = history.length;
+  act(() => { useSessionStore.getState().applyFrame({ kind: 'decision_cards_synced' }); });
+  expect(useUiStore.getState().toasts.map(toast => toast.text)).toEqual(['This image is no longer available']);
+  expect(useUiStore.getState().pendingDecisionId).toBeNull();
+  expect(location.hash).toBe('#priority');
+  expect(history.length).toBe(length);
+});
+
+it('keeps the image link while the copy is pending and when it becomes ready', () => {
+  openImageLink();
+  const { applyFrame } = useSessionStore.getState();
+  for (const status of ['pending', 'ready'] as const) {
+    act(() => {
+      applyFrame({ kind: 'decision_card', card: { ...card, artifacts: [{ artifact_id: 'chart', status }] } });
+      if (status === 'pending') applyFrame({ kind: 'decision_cards_synced' });
+    });
+    expect(location.hash).toBe('#priority/decision:d1/chart/fit');
+    expect(useUiStore.getState().toasts).toEqual([]);
+  }
 });

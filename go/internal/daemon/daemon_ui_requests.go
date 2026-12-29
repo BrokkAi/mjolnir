@@ -43,7 +43,7 @@ func (r *RuntimeState) requestUI(body wiretypes.UiRequestBody) (wiretypes.UiRequ
 	case wiretypes.UiActionShowSession:
 		if _, known := r.SessionRecord(action.SessionID); !known {
 			return wiretypes.UiRequestReceipt{}, wiretypes.UiRequestRefusalInvalid{
-				Reason: fmt.Sprintf("there is no session %s; list them with `mj sessions`", action.SessionID),
+				Reason: fmt.Sprintf("there is no session %s; list them with `%s`", action.SessionID, core.MjCommand("sessions")),
 			}
 		}
 	case wiretypes.UiActionStageSettings:

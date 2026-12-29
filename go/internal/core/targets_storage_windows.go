@@ -12,6 +12,10 @@ import (
 	"golang.org/x/sys/windows"
 )
 
+func isWindowsDiskFull(err error) bool {
+	return errors.Is(err, windows.ERROR_DISK_FULL) || errors.Is(err, windows.ERROR_HANDLE_DISK_FULL)
+}
+
 // MeasureWindowsFilesystems is what StorageProbeScript reports, measured on
 // Windows through the volume APIs, since Windows has no POSIX `df`. Each path
 // is measured at its nearest existing ancestor, on the volume it is mounted

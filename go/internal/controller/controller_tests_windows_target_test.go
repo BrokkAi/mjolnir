@@ -48,7 +48,7 @@ func TestWindowsSuspendResumeAndMovePlacementPolicy(t *testing.T) {
 		if err == nil {
 			t.Fatalf("%s: no error", operation)
 		}
-		if !strings.Contains(err.Error(), "#1957") && !strings.Contains(err.Error(), "Windows targets") {
+		if !strings.Contains(err.Error(), "#1957") && !strings.Contains(err.Error(), "#1795") {
 			t.Fatalf("%s: %s", operation, err.Error())
 		}
 	}
@@ -71,7 +71,7 @@ func TestWindowsSuspendResumeAndMovePlacementPolicy(t *testing.T) {
 	if !reflect.DeepEqual(windowsBefore, *state.Sessions.GetShared(windowsID)) || !reflect.DeepEqual(posixBefore, *state.Sessions.GetShared(posixID)) {
 		t.Fatal("cross-OS refusal changed session state")
 	}
-	winbox := "winbox"
+	winbox, podman := "winbox", "podman"
 	requireNoError(t, controller.EnsureSupportedOnWindowsTarget(windowsID, &winbox, "resume"))
 	original := config.Targets["winbox"].(core.TargetTemplateSshBare)
 	controller.Config.Targets["same-host"] = original
@@ -92,10 +92,16 @@ func TestWindowsSuspendResumeAndMovePlacementPolicy(t *testing.T) {
 	}
 	controller.Config.Targets["winbox"] = original
 	requireNoError(t, controller.EnsureSupportedOnWindowsTarget(windowsID, &winbox, "resume"))
-	refused(controller.EnsureSupportedOnWindowsTarget(windowsID, nil, "move"), "move")
-	refused(controller.EnsureSupportedOnWindowsTarget(posixID, &winbox, "move"), "move")
-	podman := "podman"
-	requireNoError(t, controller.EnsureSupportedOnWindowsTarget(posixID, &podman, "move"))
+	// Preparation decides whether a Move keeps the session's environment. A
+	// Windows Move is supported only when it does (#1794); one between targets
+	// is not (#1795).
+	requireNoError(t, controller.EnsureWindowsMoveInPlace(windowsID, nil, true))
+	requireNoError(t, controller.EnsureWindowsMoveInPlace(windowsID, &winbox, true))
+	refused(controller.EnsureWindowsMoveInPlace(windowsID, nil, false), "move")
+	refused(controller.EnsureWindowsMoveInPlace(windowsID, &podman, false), "move")
+	refused(controller.EnsureWindowsMoveInPlace(posixID, &winbox, false), "move")
+	requireNoError(t, controller.EnsureWindowsMoveInPlace(posixID, &podman, false))
+	requireNoError(t, controller.EnsureSupportedOnWindowsTarget(windowsID, nil, "move"))
 }
 
 func TestUnknownSSHSourceIsNotTreatedAsWindows(t *testing.T) {
@@ -107,18 +113,18 @@ func TestUnknownSSHSourceIsNotTreatedAsWindows(t *testing.T) {
 	session.Target = core.TargetLocatorSshBare{Host: "removed.test", Workspace: "/missing/unknown-ssh-source"}
 	state.Sessions.Insert(session.ID, session)
 	controller := &Controller{Config: config, State: state}
-	if err := controller.EnsureSupportedOnWindowsTarget(session.ID, nil, "move"); err != nil {
+	if err := controller.EnsureWindowsMoveInPlace(session.ID, nil, false); err != nil {
 		t.Fatalf("unknown OS refused: %v", err)
 	}
 	// A configured template alone does not record where this session ran.
 	session.Target = nil
 	session.TargetTemplateID = "winbox"
 	state.Sessions.Insert(session.ID, session)
-	if err := controller.EnsureSupportedOnWindowsTarget(session.ID, nil, "move"); err != nil {
+	if err := controller.EnsureWindowsMoveInPlace(session.ID, nil, false); err != nil {
 		t.Fatalf("unrecorded source refused: %v", err)
 	}
 	winbox := "winbox"
-	if err := controller.EnsureSupportedOnWindowsTarget(session.ID, &winbox, "move"); !IsWindowsTargetUnsupported(err) {
+	if err := controller.EnsureWindowsMoveInPlace(session.ID, &winbox, false); !IsWindowsTargetUnsupported(err) {
 		t.Fatalf("Windows destination = %v", err)
 	}
 }

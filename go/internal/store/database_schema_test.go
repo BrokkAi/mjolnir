@@ -31,7 +31,7 @@ import (
 // minimumCompatibleVersion is the expected compatibility floor shared by
 // migration regressions. Compatible migrations advance the revision without
 // changing this contract.
-const minimumCompatibleVersion int64 = unconfirmedResizeRevision
+const minimumCompatibleVersion int64 = decisionArtifactsRevision
 
 // forgetVerifiedSchema forgets that this process verified a database's
 // schema. Only tests need it: they simulate a store written by an older
@@ -2842,7 +2842,9 @@ func rewindSchemaMetadata(t testing.TB, connection Queryer, version int64) {
 	t.Helper()
 	schemaTestExec(t, connection, fmt.Sprintf("PRAGMA user_version = %d;", version))
 	schemaTestExec(t, connection, "DELETE FROM schema_migrations WHERE version > ?1", version)
-	if version >= launchedAwsProviderRevision && version < closingCancelRevision {
+	if version >= unconfirmedResizeRevision && version < decisionArtifactsRevision {
+		schemaTestExec(t, connection, "UPDATE schema_compatibility SET minimum_compatible_version=?1", unconfirmedResizeRevision)
+	} else if version >= launchedAwsProviderRevision && version < closingCancelRevision {
 		schemaTestExec(t, connection, "UPDATE schema_compatibility SET minimum_compatible_version=?1", launchedAwsProviderRevision)
 	} else if version >= moveRefusalRevision && version < launchedAwsProviderRevision {
 		schemaTestExec(t, connection, "UPDATE schema_compatibility SET minimum_compatible_version=?1", moveRefusalRevision)
@@ -2863,6 +2865,16 @@ func stampSchemaVersion(t testing.TB, path string, version int64) {
 		return
 	}
 	connection := schemaTestOpen(t, path)
+	if version < finishReportIndexRevision {
+		schemaTestExec(t, connection, "DROP INDEX IF EXISTS mailbox_finish_child")
+	}
+	if version < pendingFormRevision {
+		schemaTestExec(t, connection, "DROP TRIGGER IF EXISTS pending_form_event; DROP TABLE IF EXISTS pending_form_raises")
+	}
+	if version < decisionArtifactsRevision {
+		schemaTestExec(t, connection, "DROP TRIGGER IF EXISTS decision_artifacts_card_closed")
+		schemaTestExec(t, connection, "DROP TABLE IF EXISTS decision_artifacts")
+	}
 	if version < ec2DestroyRequestsRevision {
 		schemaTestExec(t, connection, "DROP TABLE IF EXISTS ec2_destroy_requests")
 	}
@@ -5958,6 +5970,7 @@ BEGIN SELECT RAISE(ABORT, 'injected migration failure'); END;`)
 		{pruneOrphanedStartupStepsSQL, []string{"SEARCH startup_steps USING COVERING INDEX startup_steps_session_sequence (session_id=?)"}, []any{"", 1}},
 		// The prune starts from pending rows and probes sessions by key: its cost must not grow with the stopped sessions ever created.
 		{stoppedChildrenWithPendingMessagesSQL, []string{"SCAN mailbox_outbox USING INDEX mailbox_outbox_pending_target", "SEARCH s USING INDEX sqlite_autoindex_sessions_1 (session_id=?)", "SEARCH o EXISTS USING INDEX mailbox_outbox_pending_target (target_session_id=?)"}, nil},
+		{"SELECT report.event_key FROM mailbox_outbox AS report WHERE " + finishReportForChild, []string{"SEARCH report USING INDEX mailbox_finish_child (<expr>=? AND target_session_id=?)"}, []any{"parent", "child"}},
 	} {
 		rows, err := connection.Query("EXPLAIN QUERY PLAN "+tc.query, tc.arguments...)
 		schemaTestMust(t, err)

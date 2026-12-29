@@ -114,7 +114,7 @@ func TestKeptCheckoutCleanupRecordsABlockUntilARecoveryCopyExists(t *testing.T) 
 	controller := StoppedPodmanCleanupController(id)
 	PersistControllerFixture(&controller)
 	_, err := lifecycleAScope(t, id, func(ctx context.Context) (struct{}, error) {
-		return struct{}{}, controller.cleanupStoppedTargetWith(ctx, id, &recordingTargets{}, func(*core.SessionRecord) error { return nil })
+		return struct{}{}, controller.cleanupStoppedTargetWith(ctx, id, &recordingTargets{}, func(*core.SessionRecord) error { return nil }, false)
 	})
 	if err == nil || err.Error() != controller.State.Sessions.Index(id).KeptCheckoutRefusal().Error() {
 		t.Fatalf("cleanup without a recovery copy: %v", err)
@@ -153,7 +153,7 @@ func TestAStoppedCheckoutStaysKeptWhateverTheLastCleanupFailureSays(t *testing.T
 	}
 	kept("before any cleanup ran", true)
 	_, err := lifecycleAScope(t, id, func(ctx context.Context) (struct{}, error) {
-		return struct{}{}, c.cleanupStoppedTargetWith(ctx, id, &recordingTargets{}, func(*core.SessionRecord) error { return nil })
+		return struct{}{}, c.cleanupStoppedTargetWith(ctx, id, &recordingTargets{}, func(*core.SessionRecord) error { return nil }, false)
 	})
 	if err == nil || err.Error() != c.State.Sessions.Index(id).KeptCheckoutRefusal().Error() {
 		t.Fatalf("cleanup without a recovery copy: %v", err)
@@ -262,7 +262,7 @@ func TestDeferredCleanupKeepsCheckoutWhenPublishedMirrorFileIsMissing(t *testing
 	requireNoError(t, err)
 	executor := &recordingTargets{}
 	_, failure := lifecycleAScope(t, sessionID, func(ctx context.Context) (struct{}, error) {
-		return struct{}{}, controller.cleanupStoppedTargetWith(ctx, sessionID, executor, func(*core.SessionRecord) error { return nil })
+		return struct{}{}, controller.cleanupStoppedTargetWith(ctx, sessionID, executor, func(*core.SessionRecord) error { return nil }, false)
 	})
 	if failure == nil {
 		t.Fatal("called `Result::unwrap_err()` on an `Ok` value")
@@ -308,7 +308,7 @@ func TestDeferredCleanupKeepsCheckoutForVerifiedPartialMirror(t *testing.T) {
 	requireNoError(t, err)
 	executor := &recordingTargets{}
 	_, failure := lifecycleAScope(t, sessionID, func(ctx context.Context) (struct{}, error) {
-		return struct{}{}, controller.cleanupStoppedTargetWith(ctx, sessionID, executor, func(*core.SessionRecord) error { return nil })
+		return struct{}{}, controller.cleanupStoppedTargetWith(ctx, sessionID, executor, func(*core.SessionRecord) error { return nil }, false)
 	})
 	if failure == nil {
 		t.Fatal("called `Result::unwrap_err()` on an `Ok` value")
@@ -375,6 +375,7 @@ func TestDeferredCleanupFailureIsVisibleAndSuccessfulRetryClearsIt(t *testing.T)
 				persisted = append(persisted, lifecycleAPersistedOf(record))
 				return nil
 			},
+			false,
 		)
 	})
 	if failure == nil {
@@ -410,6 +411,7 @@ func TestDeferredCleanupFailureIsVisibleAndSuccessfulRetryClearsIt(t *testing.T)
 				retryPersisted = append(retryPersisted, lifecycleAPersistedOf(record))
 				return nil
 			},
+			false,
 		)
 	})
 	requireNoError(t, err)
@@ -443,6 +445,7 @@ func TestDeferredCleanupPersistenceFailureRestoresTheStoppedRecord(t *testing.T)
 			sessionID,
 			lifecycleADeferredCleanupStatuses(1, 1),
 			func(*core.SessionRecord) error { return errors.New("database unavailable") },
+			false,
 		)
 	})
 	if failure == nil {
@@ -600,7 +603,7 @@ func TestPodmanClosePersistsStoppedBeforeDeferredStorageCleanup(t *testing.T) {
 				t.Errorf("target = %+v, want none", record.Target)
 			}
 			return nil
-		})
+		}, false)
 	})
 	requireNoError(t, err)
 

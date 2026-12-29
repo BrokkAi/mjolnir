@@ -158,30 +158,16 @@ func (l *PreparedHarnessLaunch) Release() {
 	}
 }
 
-type harnessPreparationMode uint8
-
-const (
-	// A managed runtime can be installed while the old worker is serving
-	// builds. Only a launch may change its cache roots and tool launchers.
-	harnessPreflight harnessPreparationMode = iota
-	harnessPrivateLaunch
-	harnessSessionLaunch
-)
-
 // PrepareHarnessLaunch resolves the login environment, the managed Node.js
 // runtime, the build caches and the harness executable for a bridge launch.
+// Only an accepted launch links the mbx policy into the live home.
 func PrepareHarnessLaunch(ctx context.Context, harness core.HarnessKind, policy core.HarnessRuntimePolicy, executionPolicy core.ExecutionPolicy, spec AcpSupervisorSpec) (*PreparedHarnessLaunch, error) {
-	return prepareHarnessLaunchInner(ctx, harness, policy, executionPolicy, spec, harnessSessionLaunch)
+	return prepareHarnessLaunchInner(ctx, harness, policy, executionPolicy, spec, true)
 }
 
-// prepareHarnessPrivateLaunch is PrepareHarnessLaunch without linking the
-// build cache configuration into the live home, which a staged reload does
-// only after it commits.
-func prepareHarnessPrivateLaunch(ctx context.Context, harness core.HarnessKind, policy core.HarnessRuntimePolicy, executionPolicy core.ExecutionPolicy, spec AcpSupervisorSpec) (*PreparedHarnessLaunch, error) {
-	return prepareHarnessLaunchInner(ctx, harness, policy, executionPolicy, spec, harnessPrivateLaunch)
-}
-
-func prepareHarnessLaunchInner(ctx context.Context, harness core.HarnessKind, policy core.HarnessRuntimePolicy, executionPolicy core.ExecutionPolicy, spec AcpSupervisorSpec, mode harnessPreparationMode) (*PreparedHarnessLaunch, error) {
+// Managed preflight can run while the old worker still uses its cache roots
+// and build launchers. Only a launch may publish changes to them.
+func prepareHarnessLaunchInner(ctx context.Context, harness core.HarnessKind, policy core.HarnessRuntimePolicy, executionPolicy core.ExecutionPolicy, spec AcpSupervisorSpec, prepareToolCaches bool) (*PreparedHarnessLaunch, error) {
 	if spec.Environment == nil {
 		spec.Environment = map[string]string{}
 	}
@@ -223,11 +209,6 @@ func prepareHarnessLaunchInner(ctx context.Context, harness core.HarnessKind, po
 		applyEnvOverrides(environment, map[string]string{name: path})
 		applyEnvOverrides(spec.Environment, map[string]string{name: path})
 	}
-	if mode == harnessSessionLaunch {
-		if err := linkBuildCacheConfiguration(ctx, environment); err != nil {
-			return nil, err
-		}
-	}
 	launch := &PreparedHarnessLaunch{harness: harness, usesBridgeProviders: harnessinstall.IsBuiltInHarnessLaunch(harness, executionPolicy, spec.Command, spec.Args)}
 	// Image launches select only their image's toolchain; other sources may install.
 	if policy.MayInstall() {
@@ -247,7 +228,7 @@ func prepareHarnessLaunchInner(ctx context.Context, harness core.HarnessKind, po
 			}
 		}
 	}
-	if mode != harnessPreflight {
+	if prepareToolCaches {
 		before := maps.Clone(environment)
 		launch.notices = restoreToolCacheRoots(environment)
 		if err := launch.toolCachePrepare(spec.Cwd, environment); err != nil {

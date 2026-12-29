@@ -43,9 +43,7 @@ type serverState struct {
 	// a handler can report the saved default without reading the process
 	// environment.
 	preferencesPath string
-	// workerSourceCheck is why a target has no installable worker binary for a
-	// New action (local container engine checks for the launch options route).
-	workerSourceCheck WorkerSourceCheck
+	prepareLaunch   func(context.Context, *serverState) (SessionLaunch, error)
 	// heldPrompts are the prompts held until startup or lifecycle work lets
 	// their session take them.
 	heldPrompts *HeldPrompts
@@ -148,7 +146,7 @@ func newServerState(options ServerOptions) *serverState {
 		loopbackToken:     options.loopbackToken,
 		subagent:          options.subagent,
 		preferencesPath:   options.preferencesPath,
-		workerSourceCheck: options.workerSourceCheck,
+		prepareLaunch:     options.prepareLaunch,
 		heldPrompts:       options.heldPrompts,
 		upgradeGate:       options.upgradeGate,
 	}

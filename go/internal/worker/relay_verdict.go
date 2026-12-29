@@ -468,7 +468,7 @@ func (r *DurableRelay) reclassifyAssessmentWithGeneratedAuthorization() error {
 // one line.
 func (r *DurableRelay) noticeArmedRetry() error {
 	retry := r.snapshot.CapacityRetry
-	if retry == nil || retry.Submitted || r.announcedRetry == retry.CommandID {
+	if !retry.NeedsNotice(r.announcedRetry) {
 		return nil
 	}
 	commandID := retry.CommandID
@@ -648,7 +648,7 @@ func (r *DurableRelay) applyTurnGlideAssessment(ordinal uint64, glide core.Proba
 		return "", err
 	}
 	if a.Status == core.StatusScheduled {
-		if r.snapshot.CapacityRetry == nil || r.snapshot.CapacityRetry.Submitted {
+		if !r.snapshot.CapacityRetry.Armed() {
 			return "", errors.New("scheduling a provider retry armed no retry")
 		}
 		if err := r.noticeArmedRetry(); err != nil {

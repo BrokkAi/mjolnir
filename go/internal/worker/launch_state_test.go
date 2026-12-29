@@ -9,7 +9,6 @@ import (
 	"os/exec"
 	"path/filepath"
 	"reflect"
-	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -691,9 +690,6 @@ func TestStandaloneCutoverRefusesAnOccupiedRoot(t *testing.T) {
 
 // A crash after publishing the record can leave the included reload marker.
 func TestFinishCutoverSettlesIncludedReload(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("reload markers are POSIX only")
-	}
 	for _, included := range []bool{true, false} {
 		t.Run(fmt.Sprintf("included=%v", included), func(t *testing.T) {
 			root := t.TempDir()

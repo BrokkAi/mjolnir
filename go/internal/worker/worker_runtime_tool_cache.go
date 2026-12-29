@@ -253,7 +253,9 @@ func resolveSessionDirectories(config *core.WorkerLaunchConfig, environment map[
 }
 
 func resolveSessionDirectoriesWithHostMbx(config *core.WorkerLaunchConfig, environment map[string]string, includeHostMbx bool) resolvedSessionDirectories {
-	additional := acpAdditionalDirectories(config)
+	// The synchronous fallback after a stalled lookup must do no filesystem I/O.
+	seen := directorySet{lookup: includeHostMbx}
+	additional := acpAdditionalDirectories(config, &seen)
 	if config.Harness == core.HarnessKindMuse {
 		return resolvedSessionDirectories{
 			additional: additional,
@@ -261,12 +263,10 @@ func resolveSessionDirectoriesWithHostMbx(config *core.WorkerLaunchConfig, envir
 		}
 	}
 	var toolCache []string
-	canonicalCwd := ""
 	if includeHostMbx {
 		existingWritable := make([]string, 0, 1+len(additional))
 		if config.Cwd != "" {
 			existingWritable = append(existingWritable, config.Cwd)
-			canonicalCwd = gitSandboxCanonical(config.Cwd)
 		}
 		existingWritable = append(existingWritable, additional...)
 		toolCache = toolCacheWritableDirectories(environment, existingWritable, true)
@@ -274,11 +274,9 @@ func resolveSessionDirectoriesWithHostMbx(config *core.WorkerLaunchConfig, envir
 		toolCache = envToolCacheDirectories(environment)
 	}
 	for _, path := range toolCache {
-		if (config.Cwd != "" && (workerRuntimePathEqual(path, config.Cwd) || (canonicalCwd != "" && workerRuntimePathEqual(path, canonicalCwd)))) ||
-			slices.ContainsFunc(additional, func(existing string) bool { return workerRuntimePathEqual(existing, path) }) {
-			continue
+		if seen.add(path) {
+			additional = append(additional, path)
 		}
-		additional = append(additional, path)
 	}
 	return resolvedSessionDirectories{
 		additional: additional,
