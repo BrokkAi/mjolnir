@@ -58,3 +58,37 @@ func TestEndOfStreamIsCleanBetweenFramesAndTruncatedInsideOne(t *testing.T) {
 		}
 	}
 }
+
+func TestLargeRelayFrame(t *testing.T) {
+	payload := bytes.Repeat([]byte("abcd"), 350000)
+	wire := append(bytes.Clone(payload), '\n')
+	var source bytes.Reader
+	reader := bufio.NewReaderSize(&source, 65536)
+	source.Reset(wire)
+	reader.Reset(&source)
+	frame, err := ReadBoundedFrame(reader, MaxFrameBytes)
+	if err != nil || !bytes.Equal(frame.(BoundedFrameLine).Bytes, payload) {
+		t.Fatal("large frame corrupted", err)
+	}
+	source.Reset(wire)
+	reader.Reset(&source)
+	_, err = ReadBoundedFrame(reader, 700000)
+	if _, ok := err.(BoundedFrameErrorTooLarge); !ok || source.Len() == 0 {
+		t.Fatal("limit was not enforced mid-frame")
+	}
+}
+
+func BenchmarkLargeRelayFrame(b *testing.B) {
+	wire := append(bytes.Repeat([]byte("abcd"), 350000), '\n')
+	var source bytes.Reader
+	reader := bufio.NewReaderSize(&source, 65536)
+	b.ReportAllocs()
+	b.SetBytes(int64(len(wire)))
+	for b.Loop() {
+		source.Reset(wire)
+		reader.Reset(&source)
+		if _, err := ReadBoundedFrame(reader, MaxFrameBytes); err != nil {
+			b.Fatal(err)
+		}
+	}
+}

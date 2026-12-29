@@ -655,6 +655,7 @@ func SpawnGuardedCredentialSyncCoordinator(ctx context.Context, manager SessionM
 // goroutine reads or writes the queue, the renewal tasks or the profile
 // owners.
 type coordinatorLoop struct {
+	skillsCache  CanonicalSkillsCache
 	relays       SessionRelays
 	runtime      CredentialSyncRuntime
 	slopcopLogin SlopcopLoginSource
@@ -1038,6 +1039,7 @@ func (c *coordinatorLoop) drainQueue(ctx context.Context) {
 			awsReport = c.renewals.Wake(*triggeredBy)
 		}
 		pass := credentialPass{
+			skillsCache:  &c.skillsCache,
 			relays:       c.relays,
 			runtime:      c.runtime,
 			slopcopLogin: c.slopcopLogin,
@@ -1060,6 +1062,7 @@ func (c *coordinatorLoop) drainQueue(ctx context.Context) {
 
 // credentialPass is one profile's pass, run on a task of its own.
 type credentialPass struct {
+	skillsCache  *CanonicalSkillsCache
 	relays       SessionRelays
 	runtime      CredentialSyncRuntime
 	slopcopLogin SlopcopLoginSource
@@ -1084,7 +1087,7 @@ func (p *credentialPass) run(ctx context.Context) {
 	}
 	reconcile := core.Spawn(func() []core.CredentialSyncOutcome {
 		return reconcileProfileObserved(ctx, &SessionAccess{Relays: p.relays, Runtime: p.runtime},
-			passTargets{targets: p.targets, publication: p.publication}, p.triggeredBy, p.slopcopLogin, p.log, p.profile, focusSender)
+			passTargets{skillsCache: p.skillsCache, targets: p.targets, publication: p.publication}, p.triggeredBy, p.slopcopLogin, p.log, p.profile, focusSender)
 	})
 	focus := p.trigger.Cause
 	// The authentication verdict only awaits its session and that session's
@@ -1231,6 +1234,7 @@ func logMissingTargets(runtime CredentialSyncRuntime, profileID string, targets 
 // passTargets are the sessions a pass reconciles, with the consumed
 // publication it took them from.
 type passTargets struct {
+	skillsCache *CanonicalSkillsCache
 	targets     []core.CredentialSyncTarget
 	publication syncPublication
 }
@@ -1309,11 +1313,11 @@ func reconcileProfileObserved(ctx context.Context, access *SessionAccess, passTa
 			slopcop = HostSlopcopLoginSignedOut{}
 		}
 	}
-	// Targets share a profile but can differ in host CLI access. Collect off
-	// scheduler threads once per wire format, then derive both scoped trees.
+	// Targets share a profile but can differ in host CLI access. Share a
+	// lazy snapshot, checking source metadata once before the session loop.
 	skillsTarget := first
 	skills, err := core.SpawnBlockingIn(ctx, func() *CanonicalSkills {
-		return CollectCanonicalSkills(&skillsTarget)
+		return passTargets.skillsCache.collect(&skillsTarget)
 	}).Join(ctx)
 	if err != nil {
 		skills = failedCanonicalSkills(fmt.Sprintf("skills collection task stopped: %v", err))
@@ -2410,67 +2414,117 @@ func CanonicalSessionSkills(target *core.CredentialSyncTarget, format core.Skill
 	return archive, nil
 }
 
-// CanonicalSkills is a profile's canonical skills tree in each archive format
-// a worker may read. Which one a session needs is known only from its
-// worker's hello. Each slot is the archive or the reason it could not be
-// collected; slot 0 is the localhost tree and slot 1 the isolated one.
-type CanonicalSkills struct {
-	plain [2]async.Result[core.SkillsArchive]
-	gzip  [2]async.Result[core.SkillsArchive]
+type skillsCacheKey struct {
+	kind                     core.HarnessKind
+	profile, shared, harness string
+	hasShared, hasHarness    bool
 }
 
-func CollectCanonicalSkills(target *core.CredentialSyncTarget) *CanonicalSkills {
-	base := *target
-	base.SkillsScope = core.SkillsScopeIsolated
-	collect := func(format core.SkillsArchiveFormat) [2]async.Result[core.SkillsArchive] {
-		var isolated, localhost async.Result[core.SkillsArchive]
-		archive, err := CanonicalSessionSkills(&base, format)
-		if err != nil {
-			isolated = async.Result[core.SkillsArchive]{Err: errors.New(err.Error())}
-			localhost = isolated
-		} else {
-			isolated = async.Result[core.SkillsArchive]{Value: archive}
-			scoped, err := archive.ForSession(target.Harness, core.SkillsScopeLocalhost, format)
-			if err != nil {
-				localhost = async.Result[core.SkillsArchive]{Err: errors.New(err.Error())}
-			} else {
-				localhost = async.Result[core.SkillsArchive]{Value: scoped}
-			}
-		}
-		return [2]async.Result[core.SkillsArchive]{localhost, isolated}
+// CanonicalSkillsCache belongs to one coordinator. Never hold the lock
+// across filesystem work for independent profiles.
+type CanonicalSkillsCache struct {
+	mu        sync.Mutex
+	snapshots map[skillsCacheKey]*CanonicalSkills
+}
+
+func (c *CanonicalSkillsCache) collect(t *core.CredentialSyncTarget) *CanonicalSkills {
+	if c == nil {
+		return CollectCanonicalSkills(t)
 	}
-	return &CanonicalSkills{
-		plain: collect(core.SkillsArchiveFormatPlain),
-		gzip:  collect(core.SkillsArchiveFormatGzip),
+	key := skillsCacheKey{kind: t.Harness, profile: t.ProfileHome}
+	if p := t.SkillSources.SharedDir; p != nil {
+		key.shared, key.hasShared = *p, true
 	}
+	if p := t.SkillSources.HarnessHome; p != nil {
+		key.harness, key.hasHarness = *p, true
+	}
+	digest, err := core.SkillsSourcesStatDigest(t.Harness, t.SkillSources.ForProfile(t.ProfileHome))
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if err != nil {
+		delete(c.snapshots, key)
+		return CollectCanonicalSkills(t)
+	}
+	if old := c.snapshots[key]; old != nil && old.digest == digest && !old.failed.Load() {
+		return old
+	}
+	if c.snapshots == nil {
+		c.snapshots = make(map[skillsCacheKey]*CanonicalSkills)
+	}
+	snapshot := CollectCanonicalSkills(t)
+	snapshot.digest = digest
+	c.snapshots[key] = snapshot
+	return snapshot
+}
+
+// CanonicalSkills shares a file walk per requested format and validates
+// only the scoped archives workers actually need.
+type CanonicalSkills struct {
+	kind    core.HarnessKind
+	sources core.SkillSources
+	profile string
+	digest  [32]byte
+	failed  atomic.Bool
+	failure error
+	formats [2]canonicalFormat
+}
+
+type canonicalFormat struct {
+	once   sync.Once
+	files  core.SkillsArchive
+	err    error
+	scopes [2]canonicalScope
+}
+
+type canonicalScope struct {
+	once    sync.Once
+	archive core.SkillsArchive
+	state   core.SkillsSyncState
+	err     error
+}
+
+func CollectCanonicalSkills(t *core.CredentialSyncTarget) *CanonicalSkills {
+	return &CanonicalSkills{kind: t.Harness, sources: t.SkillSources.ForProfile(t.ProfileHome), profile: t.ProfileID}
 }
 
 func failedCanonicalSkills(reason string) *CanonicalSkills {
-	failure := func() async.Result[core.SkillsArchive] {
-		return async.Result[core.SkillsArchive]{Err: errors.New(reason)}
-	}
-	return &CanonicalSkills{
-		plain: [2]async.Result[core.SkillsArchive]{failure(), failure()},
-		gzip:  [2]async.Result[core.SkillsArchive]{failure(), failure()},
-	}
+	return &CanonicalSkills{failure: errors.New(reason)}
 }
 
-// forFormat: a tree that cannot be collected fails the whole reconciliation,
-// credentials included.
+func (s *CanonicalSkills) scoped(format core.SkillsArchiveFormat, scope core.SkillsScope) (*canonicalScope, error) {
+	if s.failure != nil {
+		return nil, s.failure
+	}
+	f := &s.formats[format]
+	f.once.Do(func() {
+		var skipped bool
+		f.files, f.err = core.CollectSessionSkillFiles(s.kind, s.sources, format, &skipped)
+		if skipped || f.err != nil {
+			s.failed.Store(true)
+		}
+	})
+	slot := &f.scopes[scope]
+	slot.once.Do(func() {
+		slot.err = f.err
+		if slot.err == nil {
+			slot.archive, slot.err = f.files.ForSession(s.kind, scope, format)
+		}
+		if slot.err != nil {
+			s.failed.Store(true)
+			slot.err = fmt.Errorf("collect canonical skills for profile %s from %s: %w", s.profile, s.sources.Describe(s.kind), slot.err)
+			return
+		}
+		slot.state = slot.archive.State()
+	})
+	return slot, slot.err
+}
+
 func (s *CanonicalSkills) forFormat(format core.SkillsArchiveFormat, scope core.SkillsScope) (*core.SkillsArchive, error) {
-	collected := &s.plain
-	if format == core.SkillsArchiveFormatGzip {
-		collected = &s.gzip
+	slot, err := s.scoped(format, scope)
+	if err != nil {
+		return nil, err
 	}
-	index := 1
-	if scope == core.SkillsScopeLocalhost {
-		index = 0
-	}
-	slot := &collected[index]
-	if slot.Err != nil {
-		return nil, errors.New(slot.Err.Error())
-	}
-	return &slot.Value, nil
+	return &slot.archive, nil
 }
 
 // CanonicalLogin is the profile's login as the controller holds it.
@@ -3139,8 +3193,8 @@ func ReconcileOn(ctx context.Context, relay *RelayClient, target *core.Credentia
 			note(core.SyncStepHarnessLogin, "harness login", effectiveLogin.Err.Error())
 		}
 	}
-	if skills, err := canonical.Skills.forFormat(relay.SkillsArchiveFormat(), target.SkillsScope); err == nil {
-		pushed, err := reconcileSkillsObserved(ctx, relay, target, skills, observed["skills_state"])
+	if skills, err := canonical.Skills.scoped(relay.SkillsArchiveFormat(), target.SkillsScope); err == nil {
+		pushed, err := reconcileSkillsObserved(ctx, relay, target, &skills.archive, skills.state, observed["skills_state"])
 		switch {
 		case err != nil:
 			note(core.SyncStepSkills, "skills", err.Error())
@@ -3975,11 +4029,10 @@ func reconcileSlopcopLoginObserved(ctx context.Context, relay *RelayClient, targ
 // `InvalidRequest`; those sessions are skipped quietly until their target is
 // re-provisioned. A current worker's refusal is returned.
 func ReconcileSkills(ctx context.Context, relay *RelayClient, target *core.CredentialSyncTarget, canonical *core.SkillsArchive) (bool, error) {
-	return reconcileSkillsObserved(ctx, relay, target, canonical, nil)
+	return reconcileSkillsObserved(ctx, relay, target, canonical, canonical.State(), nil)
 }
 
-func reconcileSkillsObserved(ctx context.Context, relay *RelayClient, target *core.CredentialSyncTarget, canonical *core.SkillsArchive, observed *async.Result[core.RelayResponsePayload]) (bool, error) {
-	canonicalState := canonical.State()
+func reconcileSkillsObserved(ctx context.Context, relay *RelayClient, target *core.CredentialSyncTarget, canonical *core.SkillsArchive, canonicalState core.SkillsSyncState, observed *async.Result[core.RelayResponsePayload]) (bool, error) {
 	var session core.SkillsSyncState
 	var err error
 	if observed != nil {

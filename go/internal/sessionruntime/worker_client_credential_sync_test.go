@@ -1440,3 +1440,74 @@ func TestGithubTokenRefusalOnPushAndPeriodicSync(t *testing.T) {
 	old.Close()
 	<-done
 }
+
+func TestCanonicalSkillsCache(t *testing.T) {
+	var cache CanonicalSkillsCache
+	home := t.TempDir()
+	target := core.CredentialSyncTarget{Harness: core.HarnessKindClaude, ProfileHome: home}
+	dir := filepath.Join(home, "skills")
+	if err := os.Mkdir(dir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	file := filepath.Join(dir, "sample")
+	if err := os.WriteFile(file, []byte("one"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	snapshot := cache.collect(&target)
+	gzip := core.SkillsArchiveFormatGzip
+	isolated := core.SkillsScopeIsolated
+	first, err := snapshot.scoped(gzip, isolated)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !snapshot.formats[core.SkillsArchiveFormatPlain].files.IsEmpty() || snapshot.formats[gzip].scopes[core.SkillsScopeLocalhost].state.Present {
+		t.Fatal("unused archives collected")
+	}
+	if cache.collect(&target) != snapshot {
+		t.Fatal("unchanged snapshot discarded")
+	}
+	for _, format := range []core.SkillsArchiveFormat{gzip, core.SkillsArchiveFormatPlain} {
+		for _, scope := range []core.SkillsScope{isolated, core.SkillsScopeLocalhost} {
+			target.SkillsScope = scope
+			want, err := CanonicalSessionSkills(&target, format)
+			if err != nil {
+				t.Fatal(err)
+			}
+			got, err := snapshot.scoped(format, scope)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got.state != want.State() || !bytes.Equal(got.archive.Encode(format), want.Encode(format)) {
+				t.Fatal("lazy archive differs")
+			}
+			if format == gzip && scope == isolated && got != first {
+				t.Fatal("state was not reused")
+			}
+		}
+	}
+	changed := func() {
+		t.Helper()
+		next := cache.collect(&target)
+		if next == snapshot {
+			t.Fatal("stale snapshot reused")
+		}
+		snapshot = next
+	}
+	if err := os.WriteFile(file, []byte("edited"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	changed()
+	if err := os.Remove(file); err != nil {
+		t.Fatal(err)
+	}
+	changed()
+	for range 2 {
+		if err := core.InstallDirectoryLink(t.TempDir(), file); err != nil {
+			t.Fatal(err)
+		}
+		changed()
+		if err := os.Remove(file); err != nil {
+			t.Fatal(err)
+		}
+	}
+}

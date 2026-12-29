@@ -17,6 +17,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 )
 
 func writeSkill(t *testing.T, home, relative string, data []byte) {
@@ -1017,5 +1018,59 @@ func TestInstalledSkillsCompareTheSameDirectoriesThatInstallReplaces(t *testing.
 	}
 	if got := skillsMust(CollectSkills(kind, home)); got.State() != want.State() {
 		t.Fatalf("after sync: %v", skillsPaths(&got))
+	}
+}
+
+func TestSkillsSourcesStatDigest(t *testing.T) {
+	home := t.TempDir()
+	digest := func() [32]byte {
+		d, err := SkillsSourcesStatDigest(HarnessKindClaude, SkillSourcesForHome(home))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return d
+	}
+	previous := digest()
+	changed := func() {
+		t.Helper()
+		next := digest()
+		if previous == next {
+			t.Fatal("source change missed")
+		}
+		previous = next
+	}
+	writeSkill(t, home, "skills/a/file", []byte("one"))
+	changed()
+	path := filepath.Join(home, "skills", "a", "file")
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeSkill(t, home, "skills/a/file", []byte("two"))
+	if err := os.Chtimes(path, info.ModTime(), info.ModTime()); err != nil {
+		t.Fatal(err)
+	}
+	if digest() != previous {
+		t.Fatal("digest should depend only on metadata")
+	}
+	later := info.ModTime().Add(time.Hour)
+	if err := os.Chtimes(path, later, later); err != nil {
+		t.Fatal(err)
+	}
+	changed()
+	writeSkill(t, home, "skills/a/file", []byte("longer"))
+	changed()
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	changed()
+	for range 2 {
+		if err := InstallDirectoryLink(t.TempDir(), path); err != nil {
+			t.Fatal(err)
+		}
+		changed()
+		if err := os.Remove(path); err != nil {
+			t.Fatal(err)
+		}
 	}
 }

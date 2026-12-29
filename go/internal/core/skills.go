@@ -563,6 +563,10 @@ type SkillNameConflict struct {
 // Layers chooses whole skills before staging or sync descends into them.
 // Only entries the copy and archive walks can visit claim a name.
 func (s SkillSources) Layers(kind HarnessKind, dir string) ([]SkillLayer, error) {
+	return s.layers(kind, dir, nil)
+}
+
+func (s SkillSources) layers(kind HarnessKind, dir string, digest io.Writer) ([]SkillLayer, error) {
 	var roots []string
 	if s.profileHome != "" {
 		roots = append(roots, filepath.Join(s.profileHome, dir))
@@ -581,6 +585,15 @@ func (s SkillSources) Layers(kind HarnessKind, dir string) ([]SkillLayer, error)
 	managed := MjSkillDirectory(kind)
 	for _, root := range roots {
 		info, err := os.Lstat(root)
+		if digest != nil {
+			if err == nil {
+				if err := digestSkillPath(digest, root, info); err != nil {
+					return nil, err
+				}
+			} else {
+				fmt.Fprintf(digest, "missing %q\n", root)
+			}
+		}
 		if errors.Is(err, fs.ErrNotExist) {
 			continue
 		}
@@ -606,6 +619,15 @@ func (s SkillSources) Layers(kind HarnessKind, dir string) ([]SkillLayer, error)
 		for _, child := range children {
 			name := child.Name()
 			path := filepath.Join(root, name)
+			if digest != nil {
+				m, err := os.Lstat(path)
+				if err != nil {
+					return nil, err
+				}
+				if err := digestSkillPath(digest, path, m); err != nil {
+					return nil, err
+				}
+			}
 			relative := dir + "/" + name
 			key := skillKey(relative)
 			if key == managed || slices.Contains(owned, key) {
@@ -646,25 +668,78 @@ func (s SkillSources) Layers(kind HarnessKind, dir string) ([]SkillLayer, error)
 	return layers, nil
 }
 
+// SkillsSourcesStatDigest follows the same layered selection and cycle
+// checks as collection, without opening files or reporting skipped skills.
+func SkillsSourcesStatDigest(kind HarnessKind, sources SkillSources) ([32]byte, error) {
+	h := sha256.New()
+	fmt.Fprintf(h, "kind %q\n", kind)
+	err := walkSkillSources(kind, sources, nil, walk{links: linksFollow, digest: h})
+	return [32]byte(h.Sum(nil)), err
+}
+
+func digestSkillPath(out io.Writer, path string, info os.FileInfo) error {
+	fmt.Fprintf(out, "%q %d %d %d\n", path, info.Mode(), info.Size(), info.ModTime().UnixNano())
+	if !ModeIsLink(info.Mode()) {
+		return nil
+	}
+	target, err := os.Readlink(path)
+	if err != nil {
+		return err
+	}
+	fmt.Fprintf(out, "link %q\n", target)
+	resolved, err := Canonicalize(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		fmt.Fprintln(out, "broken")
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	info, err = os.Stat(path)
+	if err != nil {
+		return err
+	}
+	fmt.Fprintf(out, "resolved %q %d %d %d\n", resolved, info.Mode(), info.Size(), info.ModTime().UnixNano())
+	return nil
+}
+
 func collectFilesFromSources(kind HarnessKind, sources SkillSources, format SkillsArchiveFormat) (SkillsArchive, error) {
+	return CollectSessionSkillFiles(kind, sources, format, nil)
+}
+
+// CollectSessionSkillFiles collects the common input to ForSession. Call
+// ForSession before use to apply scope and validate the final archive size.
+// A skipped read error makes the result unsuitable for reuse across passes.
+func CollectSessionSkillFiles(kind HarnessKind, sources SkillSources, format SkillsArchiveFormat, readFailed *bool) (SkillsArchive, error) {
 	var entries []SkillsEntry
+	err := walkSkillSources(kind, sources, &entries, walk{links: linksFollow, format: format, readFailed: readFailed})
+	if err != nil {
+		return SkillsArchive{}, err
+	}
+	sortSkillsEntries(entries)
+	return SkillsArchive{entries: entries}, nil
+}
+
+func walkSkillSources(kind HarnessKind, sources SkillSources, entries *[]SkillsEntry, w walk) error {
 	for _, dir := range kind.SyncedSkillDirs() {
-		layers, err := sources.Layers(kind, dir)
-		if err != nil {
-			return SkillsArchive{}, err
+		if w.digest != nil {
+			fmt.Fprintf(w.digest, "dir %q\n", dir)
 		}
-		walk := walk{links: linksFollow, format: format}
+		layers, err := sources.layers(kind, dir, w.digest)
+		if err != nil {
+			return err
+		}
+
 		for _, layer := range layers {
 			if len(layer.Entries) == 0 {
 				continue
 			}
-			if err := collectTree(layer.Root, dir, &entries, walk, nil, layer.Entries); err != nil {
-				return SkillsArchive{}, fmt.Errorf("collect skills from %s: %w", layer.Root, err)
+			if err := collectTree(layer.Root, dir, entries, w, nil, layer.Entries); err != nil {
+				return fmt.Errorf("collect skills from %s: %w", layer.Root, err)
 			}
 		}
 	}
-	sortSkillsEntries(entries)
-	return SkillsArchive{entries: entries}, nil
+	return nil
 }
 
 // SessionSkillsFromSources is SessionSkills over explicit sources.
@@ -692,8 +767,10 @@ func SessionSkills(kind HarnessKind, home string, format SkillsArchiveFormat, sc
 
 // walk is how one collection walks a skills tree.
 type walk struct {
-	owned []os.FileInfo // Harness directories at the root of an installed tree.
-	links links
+	digest     io.Writer
+	readFailed *bool
+	owned      []os.FileInfo // Harness directories at the root of an installed tree.
+	links      links
 	// format is the format the tree is collected for, which decides the
 	// per-file limit.
 	format SkillsArchiveFormat
@@ -727,7 +804,7 @@ func collectTree(root string, prefix string, entries *[]SkillsEntry, walk walk, 
 	for _, child := range children {
 		name := child.Name()
 		path := filepath.Join(root, name)
-		if !utf8.ValidString(name) {
+		if walk.digest == nil && !utf8.ValidString(name) {
 			skipSkillFile(path, "name is not valid UTF-8")
 			continue
 		}
@@ -735,6 +812,14 @@ func collectTree(root string, prefix string, entries *[]SkillsEntry, walk walk, 
 		metadata, err := os.Lstat(path)
 		if err != nil {
 			return err
+		}
+		if walk.digest != nil {
+			if err := digestSkillPath(walk.digest, path, metadata); err != nil {
+				return err
+			}
+			if !utf8.ValidString(name) {
+				continue
+			}
 		}
 		if slices.ContainsFunc(owned, func(info os.FileInfo) bool { return os.SameFile(info, metadata) }) {
 			continue
@@ -759,7 +844,7 @@ func collectTree(root string, prefix string, entries *[]SkillsEntry, walk walk, 
 			}
 			continue
 		}
-		if !metadata.Mode().IsRegular() {
+		if walk.digest != nil || !metadata.Mode().IsRegular() {
 			continue
 		}
 		// One file that cannot travel must not stop the rest of the tree from
@@ -775,6 +860,9 @@ func collectTree(root string, prefix string, entries *[]SkillsEntry, walk walk, 
 		}
 		data, err := os.ReadFile(path)
 		if err != nil {
+			if walk.readFailed != nil {
+				*walk.readFailed = true
+			}
 			skipSkillFile(path, fmt.Sprintf("could not be read: %v", err))
 			continue
 		}

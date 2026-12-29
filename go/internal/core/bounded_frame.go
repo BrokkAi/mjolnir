@@ -90,7 +90,15 @@ func ReadBoundedFrame(reader *bufio.Reader, maximumBytes int) (BoundedFrame, err
 		if len(frame)+content > maximumBytes {
 			return nil, BoundedFrameErrorTooLarge{}
 		}
-		frame = append(frame, available[:content]...)
+		if len(frame) == 0 && newline >= 0 {
+			frame = make([]byte, content)
+			copy(frame, available[:content])
+		} else {
+			if len(frame) == 0 {
+				frame = make([]byte, 0, min(maximumBytes, max(len(available)*4, 256*1024)))
+			}
+			frame = append(frame, available[:content]...)
+		}
 		if newline >= 0 {
 			// Discarding bytes already buffered cannot fail.
 			_, _ = reader.Discard(content + 1)
