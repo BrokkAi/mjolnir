@@ -129,11 +129,50 @@ func TestWindowsInPlaceReloadStagesWithThePreparedMemoryHelper(t *testing.T) {
 	}
 }
 
-func TestWindowsInPlaceRecoveryStarted(t *testing.T)      { windowsRecovery(t, true) }
-func TestWindowsInPlaceRecoveryBeforeCommit(t *testing.T) { windowsRecovery(t, false) }
+func TestWindowsInPlaceRecoveryStarted(t *testing.T)      { windowsRecovery(t, true, "") }
+func TestWindowsInPlaceRecoveryBeforeCommit(t *testing.T) { windowsRecovery(t, false, "") }
+
+func TestWindowsInPlaceRecoveryQuotaTurnReplaced(t *testing.T) {
+	windowsRecovery(t, false, "quota-turn-b")
+}
+func TestWindowsInPlaceRecoveryQuotaAssessmentSuperseded(t *testing.T) {
+	windowsRecovery(t, false, "quota-turn-a")
+}
+
+func windowsQuotaStop(t *testing.T, root, id string, status core.Status) {
+	t.Helper()
+	relay, err := worker.DurableRelayOpen(root, core.LatchRelaySession, "1.0.0")
+	requireNoError(t, err)
+	defer relay.Shutdown()
+	if status == core.StatusDeferred {
+		response := relay.Handle(core.RelayRequestEnvelope{
+			RequestID: id, ProtocolVersion: core.RelayProtocolVersion,
+			Request: core.RelayRequestSubmit{
+				CommandID: id,
+				Command:   core.RelayCommandPrompt{Prompt: core.PromptBlocks()},
+			},
+		})
+		if _, ok := response.Body.(core.RelayResponseBodyOk); !ok {
+			t.Fatalf("%+v", response.Body)
+		}
+		_, err = relay.ClaimPendingCommands(true)
+		requireNoError(t, err)
+		_, err = relay.RecordCommandCompleted(id, core.RelayCommandOutcomePrompt{StopReason: "quota_limit"})
+		requireNoError(t, err)
+	}
+	updated := core.DeepClone(*relay.OperationalState().Assessment)
+	updated.Action = new(core.AssessmentActionRecoverQuota)
+	updated.Status = status
+	_, err = relay.RecordObservation(core.RelayObservationTurnAssessmentUpdated{Assessment: updated})
+	requireNoError(t, err)
+	state := relay.OperationalState()
+	if core.QuotaRecoveryIsCurrent(&state) != (status == core.StatusDeferred) || *state.Continuation.CompletedCommandID != id || state.QuotaMoveWorkInFlight() {
+		t.Fatalf("unexpected quota state: %+v", state)
+	}
+}
 
 // Recover a durable dispatch hold with the real session manager and relay.
-func windowsRecovery(t *testing.T, started bool) {
+func windowsRecovery(t *testing.T, started bool, quotaTurn string) {
 	if !stagedIsolated(t) {
 		return
 	}
@@ -149,6 +188,13 @@ func windowsRecovery(t *testing.T, started bool) {
 	stagedWriteCommittedLaunch(t, workerRoot, op.OperationID)
 	launch := tbReadFile(t, filepath.Join(workerRoot, "launch.json"))
 	root := worker.SeedSourceRelay(workerRoot)
+	if quotaTurn != "" {
+		op.QuotaCompletedCommandID = new("quota-turn-a")
+		op.QuotaStopReason = new("quota_limit")
+		op.QuotaContinuation = new(core.QuotaMoveContinuationPrompt)
+		op.Queue = core.ResumeQueueDispositionStart
+		windowsQuotaStop(t, root, *op.QuotaCompletedCommandID, core.StatusDeferred)
+	}
 	worker.SeedInPlaceHold(root, op.OperationID, started)
 	snap := tcRelaySnapshot(t, root)
 	op.InPlaceState.FenceDispatch(*snap.OperationalState().StoreID)
@@ -224,6 +270,13 @@ func windowsRecovery(t *testing.T, started bool) {
 	}
 
 	if !started {
+		if quotaTurn != "" {
+			status := core.StatusDeferred
+			if quotaTurn == *op.QuotaCompletedCommandID {
+				status = core.StatusSuperseded
+			}
+			windowsQuotaStop(t, root, quotaTurn, status)
+		}
 		seed, err := workerstaging.NewWindowsStoreRunnerReadOnly(executor, &backend, source)
 		requireNoError(t, err)
 		channels = StartSourceRelayManager(ctx, root)
@@ -231,6 +284,19 @@ func windowsRecovery(t *testing.T, started bool) {
 		requireNoError(t, channels.Shutdown.Shutdown(ctx))
 		if outcome.Error != nil {
 			t.Log(*outcome.Error)
+		}
+		if quotaTurn != "" {
+			requests := string(tbReadFile(t, filepath.Join(root, "in-place-move-requests.log")))
+			snap = tcRelaySnapshot(t, root)
+			saved, loadErr := store.LoadMoveOperation(core.LatchRelaySession)
+			requireNoError(t, loadErr)
+			if err != nil || outcome.Outcome != "failed" || seeded || tcLoadSession(t).LastProfile != "codex" ||
+				strings.Contains(requests, "restart_harness_in_place") || strings.Contains(requests, "submit_front") ||
+				snap.OperationalState().InPlaceMoveHold != nil || !stagedSubagentAdmissionOpen(t, root) ||
+				(saved != nil && saved.InPlaceState.IsFenced()) {
+				t.Fatalf("superseded: %+v %v requests=%s", outcome, err, requests)
+			}
+			return
 		}
 		if !seeded || err != nil || outcome.Outcome != "completed" || tcLoadSession(t).LastProfile != "other" {
 			t.Fatalf("prepared: %+v %v", outcome, err)

@@ -718,6 +718,10 @@ func (c *Controller) executeInPlacePostHold(ctx context.Context, operation *core
 				if operational.QuotaMoveWorkInFlight() {
 					return ErrQuotaMoveBusy
 				}
+				if !core.QuotaRecoveryIsCurrent(&operational) || operation.QuotaCompletedCommandID == nil ||
+					operational.Continuation.CompletedCommandID == nil || *operation.QuotaCompletedCommandID != *operational.Continuation.CompletedCommandID {
+					return errQuotaMoveSuperseded
+				}
 				if !operational.SafeToMove(sourceHarness, core.MovePurposeQuotaRetry) {
 					return errors.New("automatic quota Move aborted because the session is working")
 				}
