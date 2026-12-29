@@ -1056,34 +1056,42 @@ func TestRetainedSSHLoginPreservesNitroPoolUntilItRunsAnotherContainerKind(t *te
 	}
 }
 
-// #1911: bare orchestrator refusals suggested the first container even on a full host.
+// #1911: Suggest a container that can admit the orchestrator at its requested size.
 func TestBareOrchestratorSuggestsLocalContainerWithCapacity(t *testing.T) {
 	isolateTestStore(t)
-	config := capacityConfig(map[string]core.TargetTemplate{
-		"bare":     core.TargetTemplateLocalBare{},
-		"a-remote": sshPodman(core.SshConnection{Host: "remote"}),
-		"b-remote": sshPodman(core.SshConnection{Host: "remote"}),
-		"docker":   core.TargetTemplateLocalDocker{},
-		"podman":   core.TargetTemplateLocalPodman{},
-	})
-	request := core.SubagentToolRequest{
-		RequestID: "bare-spawn",
-		Action: core.SubagentToolActionSpawnOrchestrator{
-			TaskName: "orchestrate", Instructions: "coordinate", Target: ptrTo("bare"),
-			Repos: &[]string{"https://github.com/example/project.git"},
-		},
+	const local = `use container target "docker"`
+	const remote = `use container target "a-remote"`
+	configFor := func(hard bool) core.Config {
+		template := core.ContainerTemplate{Image: "unused-test-image", MemoryHardLimit: &hard}
+		ssh := core.TargetTemplateSshPodman{SSH: core.SshConnection{Host: "remote"}, ContainerTemplate: template}
+		config := capacityConfig(map[string]core.TargetTemplate{
+			"bare":     core.TargetTemplateLocalBare{},
+			"a-remote": ssh,
+			"b-remote": ssh,
+			"docker":   core.TargetTemplateLocalDocker{ContainerTemplate: template},
+			"podman":   core.TargetTemplateLocalPodman{ContainerTemplate: template},
+		})
+		config.Bundles = map[string]core.ProjectBundle{"hel": {CPUs: ptrTo("4"), Memory: ptrTo("16g")}}
+		return config
 	}
-	check := func(state *RuntimeState, when, want string) {
+	repos := &[]string{"https://github.com/example/project.git"}
+	check := func(state *RuntimeState, repos *[]string, when, want string) {
 		t.Helper()
+		request := core.SubagentToolRequest{
+			RequestID: "bare-spawn",
+			Action: core.SubagentToolActionSpawnOrchestrator{
+				TaskName: "orchestrate", Instructions: "coordinate", Target: ptrTo("bare"), Repos: repos,
+			},
+		}
 		_, err := state.startOrchestratorSession(t.Context(), "parent", request, nil)
 		if err == nil || !strings.Contains(err.Error(), want) {
 			t.Errorf("%s: got %v, want %q", when, err, want)
 		}
 	}
-	check(newCapacityConfigFixture(t, config, nil).state, "unknown capacity", `use container target "docker"`)
-	state := newCapacityConfigFixture(t, config, map[string]uint64{core.LocalCapacityHostID: 32, "ssh:remote": 32}).state
-	check(state, "both hosts available", `use container target "docker"`)
-	fill := func(id string, size core.SessionResourceAllocation) {
+	// The host reserves 20% of 40 GiB, leaving 32 GiB for containers.
+	hosts := map[string]uint64{core.LocalCapacityHostID: 40, "ssh:remote": 40}
+	soft, hard := configFor(false), configFor(true)
+	fill := func(state *RuntimeState, config core.Config, id string, size core.SessionResourceAllocation) {
 		t.Helper()
 		input, ready, err := state.containerCapacityInput(t.Context(), &config, id)
 		if err != nil || !ready {
@@ -1092,8 +1100,28 @@ func TestBareOrchestratorSuggestsLocalContainerWithCapacity(t *testing.T) {
 		lease := state.reserveContainerCapacity(t, id, &input, size)
 		t.Cleanup(lease.Drop)
 	}
-	fill("docker", container(32, 4<<30))
-	check(state, "no local CPUs left", `use container target "a-remote"`)
-	fill("a-remote", container(2, 32<<30))
-	check(state, "no remote memory left either", "configure and choose a container target")
+	check(newCapacityConfigFixture(t, soft, nil).state, repos, "unknown capacity", local)
+	tiny := map[string]uint64{core.LocalCapacityHostID: 1, "ssh:remote": 32}
+	check(newCapacityConfigFixture(t, soft, tiny).state, repos, "local below minimum size", remote)
+	state := newCapacityConfigFixture(t, soft, hosts).state
+	check(state, repos, "both hosts available", local)
+	fill(state, soft, "docker", container(40, 4<<30))
+	check(state, repos, "no local CPUs left", local)
+	fill(state, soft, "podman", container(2, 26<<30))
+	check(state, repos, "only local would overcommit memory", remote)
+	fill(state, soft, "a-remote", container(2, 32<<30))
+	check(state, repos, "both would overcommit memory", local)
+
+	state = newCapacityConfigFixture(t, hard, hosts).state
+	fill(state, hard, "docker", container(2, 20<<30))
+	check(state, repos, "12 GiB available fits separate repos", local)
+	check(state, nil, "12 GiB available cannot fit parent bundle", remote)
+	fill(state, hard, "podman", container(2, 10<<30))
+	check(state, repos, "2 GiB available cannot fit default size", remote)
+	fill(state, hard, "a-remote", container(2, 32<<30))
+	check(state, repos, "both hard limits refuse", "configure and choose a container target")
+
+	state = newCapacityConfigFixture(t, hard, hosts).state
+	fill(state, hard, "podman", nil)
+	check(state, repos, "incomplete local budget with hard limit", remote)
 }

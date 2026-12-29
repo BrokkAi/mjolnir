@@ -189,27 +189,43 @@ func (r *RuntimeState) startCreateSessionWithDefaults(ctx context.Context, reque
 	return registered, nil
 }
 
-// EnabledTargets is in ID order. Keep the first remote as a fallback
-// while looking for a local container. An incomplete budget reports zero
-// remaining even when the host may have room.
-func suggestedContainerTarget(metadata *wiretypes.RuntimeMetadata) string {
-	var remote string
+// Prefer a launch without a RAM warning, then a local target. EnabledTargets
+// breaks ties by ID. Admission samples hosts with no published budget on demand.
+func suggestedContainerTarget(metadata *wiretypes.RuntimeMetadata, bundleSize *core.HostContainerSize) string {
+	var best string
+	var bestRank int
 	for id, target := range metadata.Config.Get().EnabledTargets() {
 		if !core.IsContainerTarget(target) {
 			continue
 		}
-		capacity, found := wiretypes.ContainerCapacityOf(*metadata.ContainerCapacities.Get(), id)
-		if found && capacity.Complete && (capacity.Remaining.Cpus == 0 || capacity.Remaining.MemoryBytes == 0) {
+		sizing, ok := snapshotTargetContainerSizing(target, metadata, id, bundleSize)
+		if !ok {
 			continue
 		}
-		if target.SSHConnection() == nil {
+		allocation := core.SessionResourceAllocationContainer(sizing.def)
+		if allocation.ValidateMinimumUsefulContainer() != nil {
+			continue
+		}
+		rank := 0
+		if capacity := sizing.capacity; capacity != nil {
+			if capacity.Refuses(allocation, core.ContainerMemoryIsHardLimit(target)) {
+				continue
+			}
+			if _, overcommitted := capacity.OvercommitWords(allocation); overcommitted {
+				rank = 2
+			}
+		}
+		if target.SSHConnection() != nil {
+			rank++
+		}
+		if rank == 0 {
 			return id
 		}
-		if remote == "" {
-			remote = id
+		if best == "" || rank < bestRank {
+			best, bestRank = id, rank
 		}
 	}
-	return remote
+	return best
 }
 
 func (r *RuntimeState) startOrchestratorSession(ctx context.Context, parentID string, request core.SubagentToolRequest, prepared *store.PreparedDelegation) (controller.OrchestratorRegistration, error) {
@@ -281,12 +297,16 @@ func (r *RuntimeState) startOrchestratorSession(ctx context.Context, parentID st
 		}
 	}
 
+	var bundleSize *core.HostContainerSize
+	if repos == nil {
+		bundleSize = config.BundleContainerSize(parent.BundleID)
+	}
 	var directory *string
 	if bare {
 		directory = core.SourceProjectDirectory(parent.RecordCheckout())
 		if repos != nil || targetID != parent.TargetTemplateID || directory == nil {
 			container := "configure and choose a container target"
-			if id := suggestedContainerTarget(&projection.Metadata); id != "" {
+			if id := suggestedContainerTarget(&projection.Metadata, bundleSize); id != "" {
 				container = "use container target " + core.RustDebugString(id)
 			}
 			return controller.OrchestratorRegistration{}, fmt.Errorf("Bare target %s requires an existing project directory. Please %s for repository URLs", core.RustDebugString(targetID), container)
@@ -295,7 +315,6 @@ func (r *RuntimeState) startOrchestratorSession(ctx context.Context, parentID st
 	const noCloneableProject = "parent has no cloneable project bundle. Supply repos with repository URLs on a container target"
 	var bundleID string
 	var project *core.ProjectBundleSnapshot
-	var bundleSize *core.HostContainerSize
 	var launchProject *controller.LaunchProject
 	noGithubCredentials := parent.NoGithubCredentials || spawn.NoGithubCredentials
 	if repos != nil {
@@ -325,14 +344,13 @@ func (r *RuntimeState) startOrchestratorSession(ctx context.Context, parentID st
 				}
 			}
 		}
-		bundleSize = config.BundleContainerSize(bundleID)
 	}
 	sizing, sized := snapshotTargetContainerSizing(template, &projection.Metadata, targetID, bundleSize)
 	if sized {
 		// The published-resolution size is checked now, before placement
 		// selection; admission re-resolves against its own capacity sample
 		// and re-checks the clamped result there.
-		published := core.SessionResourceAllocationContainer{Cpus: sizing.def.Cpus, MemoryBytes: sizing.def.MemoryBytes}
+		published := core.SessionResourceAllocationContainer(sizing.def)
 		if err := published.ValidateMinimumUsefulContainer(); err != nil {
 			return controller.OrchestratorRegistration{}, err
 		}
