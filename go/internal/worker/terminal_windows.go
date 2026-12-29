@@ -13,18 +13,24 @@ import (
 	"golang.org/x/sys/windows"
 )
 
-// A structured request carries literal arguments. Only a whole command
-// line needs cmd.exe, whose /s /c takes the text between the outer quotes.
 func terminalCommand(spawn *TerminalSpawn, environment map[string]string) (*exec.Cmd, error) {
+	var direct *exec.Cmd
 	if len(spawn.Args) != 0 {
-		return childCommand(spawn.Command, spawn.Args, environment), nil
+		direct = childCommand(spawn.Command, spawn.Args, environment)
+	}
+	line, err := windowsTerminalLine(spawn, direct)
+	if err != nil {
+		return nil, err
+	}
+	if line == "" {
+		return direct, nil
 	}
 	system, err := windows.GetSystemDirectory()
 	if err != nil {
 		return nil, fmt.Errorf("locate client terminal shell: %w", err)
 	}
 	command := childCommand(filepath.Join(system, "cmd.exe"), nil, environment)
-	command.SysProcAttr = &syscall.SysProcAttr{CmdLine: `cmd.exe /d /v:off /s /c "` + spawn.Command + `"`}
+	command.SysProcAttr = &syscall.SysProcAttr{CmdLine: line}
 	return command, nil
 }
 

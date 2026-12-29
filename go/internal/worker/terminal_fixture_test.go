@@ -38,6 +38,8 @@ func TestTerminalFixture(t *testing.T) {
 		return
 	}
 	switch flag.Arg(1) {
+	case "argv":
+		fmt.Printf("%q", flag.Args()[2:])
 	case "env":
 		for _, key := range []string{"HOME", "CARGO_MANIFEST_DIR"} {
 			value, ok := os.LookupEnv(key)
