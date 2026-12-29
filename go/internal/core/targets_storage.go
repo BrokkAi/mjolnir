@@ -1297,20 +1297,32 @@ func groupStorageViews(views []TargetStorageView, include func(*TargetStorageVie
 	return out
 }
 
+// oldestStorageSample dates a display by the oldest reading it includes.
+// A successful probe through one login cannot refresh another login's figures.
+func oldestStorageSample(views []*TargetStorageView) *uint64 {
+	var oldest *uint64
+	for _, view := range views {
+		if at := view.SampledAtEpochSeconds; at != nil && (oldest == nil || *at < *oldest) {
+			oldest = at
+		}
+	}
+	return oldest
+}
+
 // mergeConnectionViews is HostStorageViews' merge of one host's connection
 // views.
 func mergeConnectionViews(connections []*TargetStorageView) TargetStorageView {
-	merged := TargetStorageView{Host: connections[0].Host, Filesystems: []FilesystemView{}}
+	merged := TargetStorageView{
+		Host:                  connections[0].Host,
+		Filesystems:           []FilesystemView{},
+		SampledAtEpochSeconds: oldestStorageSample(connections),
+	}
 	for _, view := range connections {
 		if merged.Home == nil {
 			merged.Home = view.Home
 		}
 		if merged.UnattributedNoSpace == nil {
 			merged.UnattributedNoSpace = view.UnattributedNoSpace
-		}
-		if view.SampledAtEpochSeconds != nil && (merged.SampledAtEpochSeconds == nil || *view.SampledAtEpochSeconds > *merged.SampledAtEpochSeconds) {
-			sampled := *view.SampledAtEpochSeconds
-			merged.SampledAtEpochSeconds = &sampled
 		}
 		for _, filesystem := range view.Filesystems {
 			filesystem.Paths = slices.Clone(filesystem.Paths)

@@ -555,3 +555,49 @@ func TestWindowsSSHStorageHeldPathsUseTheSameLongestMatch(t *testing.T) {
 		}
 	}
 }
+
+func TestWindowsSSHStorageOnlyHostReadingAges(t *testing.T) {
+	target := DeploymentCapacityTarget{
+		Kind:           DeploymentCapacityKindHost,
+		Host:           "win",
+		StableIdentity: &HostCapacityIdentity{StorageConnections: []string{"alice", "bob"}},
+		StorageProbes:  []CommandSpec{{}, {}},
+	}
+	const oldest uint64 = 100
+	views := []TargetStorageView{
+		{Host: "win", Connection: "alice", SampledAtEpochSeconds: new(oldest + 60), Filesystems: []FilesystemView{{FilesystemSpace: FilesystemSpace{Mount: "C:"}}}},
+		{Host: "win", Connection: "bob", SampledAtEpochSeconds: new(oldest), Filesystems: []FilesystemView{{FilesystemSpace: FilesystemSpace{Mount: "D:"}}}},
+	}
+	row := NewHostCapacityRow(&target, &TargetCapacityState{}, views)
+	if row.HasReading || len(row.Filesystems) != 2 || row.SampledAtEpochSeconds == nil || *row.SampledAtEpochSeconds != oldest {
+		t.Fatalf("expected storage only, dated by the oldest reading: %+v", row)
+	}
+	empty := HostCapacityRow{Kind: DeploymentCapacityKindHost}
+	unavailable, _ := empty.CPUAndMemory()
+	if cpu, memory := row.CPUAndMemory(); cpu != unavailable || memory != "" {
+		t.Fatalf("storage supplied CPU %q or memory %q", cpu, memory)
+	}
+	expiry := oldest + CapacitySampleStaleAfterSeconds
+	if reason, stale := row.Staleness(expiry); stale {
+		t.Fatalf("recent sample marked stale: %s", reason)
+	}
+	if _, stale := row.Staleness(expiry + 1); !stale {
+		t.Fatal("an old retained reading still appears current")
+	}
+	var state TargetCapacityState
+	state.Apply(nil, nil, expiry+1, 1)
+	retained := NewHostCapacityRow(&target, &state, views)
+	if _, stale := retained.Staleness(expiry + 1); !stale {
+		t.Fatal("an empty poll refreshed a retained storage reading")
+	}
+	views[1].SampledAtEpochSeconds = new(expiry + 1)
+	refreshed := NewHostCapacityRow(&target, &state, views)
+	if reason, stale := refreshed.Staleness(expiry + 1); stale {
+		t.Fatalf("refreshed storage still stale: %s", reason)
+	}
+	refreshed.ProbeError = new("probe failed")
+	refreshed.StorageViews = nil // Omitted from the client response.
+	if _, stale := refreshed.Staleness(expiry + 1); !stale {
+		t.Fatal("a failed probe left retained client readings looking current")
+	}
+}
