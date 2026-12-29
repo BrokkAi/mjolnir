@@ -85,7 +85,7 @@ func (r *RuntimeState) startCreateSessionWithDefaults(ctx context.Context, reque
 		// A copy, an unpinned provider and primary choose among profiles; a
 		// pinned provider considers only the profile the request names.
 		placement.alternatives = request.ProviderOfProfile != nil || request.ProfileID == ""
-		config, err := blocking(ctx, core.ConfigLoad)
+		config, err := blocking(ctx, store.LoadConfig)
 		if err != nil {
 			return client.RegisteredSession{}, err
 		}

@@ -350,6 +350,29 @@ func savedBundleWithheld(t *testing.T, repoint bool) {
 	}
 }
 
+// Placement reads the configuration before any controller load, so a
+// file that cannot be read must still be the settings refusal an
+// explicit launch gets.
+func TestPlacedCreateRefusesUnreadableConfiguration(t *testing.T) {
+	for _, kind := range []string{"primary", "provider"} {
+		t.Run(kind, func(t *testing.T) {
+			if !inIsolatedParkedTest(t) {
+				return
+			}
+			f := configuredCapacityCommitFixture(t, core.SessionStateStopped, func(*core.Config, *core.SessionRecord) {})
+			request := client.CreateSessionRequest{WorkspaceID: f.session.WorkspaceID, TargetTemplateID: "podman", BundleID: "app", Title: "app"}
+			if kind == "provider" {
+				request.Provider = core.QuotaProviderOpenAI{}
+			}
+			resumeMust(t, os.WriteFile(core.ConfigPath(), []byte("["), 0600))
+			_, err := f.state.startCreateSession(t.Context(), request)
+			if refusal, ok := core.RefusalOf(err); !ok || refusal.Kind() != core.RefusalKindPrecondition {
+				t.Fatalf("expected configuration precondition, got %v", err)
+			}
+		})
+	}
+}
+
 func TestFreshCreateProfileChangedDuringCapacity(t *testing.T) {
 	for _, kind := range []string{"saved", "invalid", "directory", "provider", "pinned", "disabled", "subagents", "unrelated"} {
 		t.Run(kind, func(t *testing.T) {

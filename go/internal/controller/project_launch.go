@@ -260,7 +260,7 @@ func (a launchAdmission) commit(sessionID string, register store.RegisterProject
 	prepared, options, bundle := a.prepared, a.options, a.bundle
 	fresh, guard, err := core.ConfigLoadLocked()
 	if err != nil {
-		return nil, core.RefusalPrecondition(err.Error()).Wrap(err)
+		return nil, store.ConfigLoadRefusal(err)
 	}
 	defer guard.Close() //nolint:errcheck // Closing releases the file lock.
 	p := options.LaunchProject
