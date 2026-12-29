@@ -414,3 +414,29 @@ func TestProfileCredentialFingerprintUsesLoginEnvironment(t *testing.T) {
 		t.Fatalf("profile override did not restore the native login: %v", err)
 	}
 }
+
+func TestProfileCredentialFingerprintFollowsUnmaskedShellExports(t *testing.T) {
+	profile := core.NewHarnessProfile(core.HarnessKindKimi, t.TempDir())
+	env := map[string]string{}
+	read := func() CredentialObservation {
+		t.Helper()
+		obs, err := ProfileCredentialFingerprintWithEnv(t.Context(), "kimi", &profile, func(context.Context) (map[string]string, error) {
+			return env, nil
+		})
+		if err != nil || !obs.Observable || obs.EnvironmentChanged(profile) {
+			t.Fatalf("could not observe Kimi login: %v", err)
+		}
+		return obs
+	}
+	missing := read()
+	env[core.KimiAPIKeyEnv] = "first"
+	if read().Credentials == missing.Credentials {
+		t.Fatal("a new shell export did not change the login")
+	}
+	profile.Environment = core.EnvironmentFromMap(map[string]string{core.KimiAPIKeyEnv: "profile"})
+	masked := read()
+	env[core.KimiAPIKeyEnv] = "second"
+	if read() != masked {
+		t.Fatal("a masked shell export changed the login")
+	}
+}

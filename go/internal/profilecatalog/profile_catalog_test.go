@@ -27,7 +27,6 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/accounts"
 	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
-	"github.com/BrokkAi/mjolnir/go/internal/harnessinstall"
 	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
 )
@@ -512,6 +511,58 @@ func TestExpiredLoginDoesNotRetryOnATimerWithUnchangedCredentials(t *testing.T) 
 		synctest.Wait()
 		expectCalls(t, calls, 1, "unchanged credentials are not retried on the timer")
 	})
+}
+
+func TestShellCredentialChangeRecoversRejectedDiscovery(t *testing.T) {
+	for _, trigger := range []string{"notification", "tick", "named"} {
+		t.Run(trigger, func(t *testing.T) {
+			catalogTest(t, func(t *testing.T, ctx context.Context) {
+				config, _ := homesConfig(t.TempDir(), []ProfileCandidate{{ID: "p", Kind: core.HarnessKindGrok}})
+				var shell loginShell
+				first := map[string]string{core.GrokAuthEnv: "first"}
+				shell.env.SendReplace(first)
+				calls := newCalls()
+				catalog := withProbe(ctx, func(id string) ProbeRun {
+					return func(context.Context) (core.ProfileConfig, error) {
+						if calls.Add(1) == 1 {
+							return core.ProfileConfig{}, errors.New(expiredLoginProbeError)
+						}
+						return TestChoices(id), nil
+					}
+				})
+				catalog.readCredentials = shell.observe
+				catalog.Sync(&config)
+				synctest.Wait()
+				check := func(wantModels int) {
+					t.Helper()
+					switch trigger {
+					case "notification":
+						catalog.CredentialsChanged()
+					case "tick":
+						time.Sleep(core.SyncInterval)
+					case "named":
+						options, err := catalog.OptionsFor(ctx, &config, "p", ModelSelectionKey{})
+						if err != nil || len(options.Models) != wantModels {
+							t.Fatalf("unexpected named result: %d models, %v", len(options.Models), err)
+						}
+					}
+					synctest.Wait()
+				}
+				check(0)
+				shell.env.SendReplace(nil)
+				check(0)
+				shell.env.SendReplace(first)
+				check(0)
+				expectCalls(t, calls, 1, "unchanged or unreadable login")
+				shell.env.SendReplace(map[string]string{core.GrokAuthEnv: "second"})
+				check(1)
+				expectCalls(t, calls, 2, "rotated shell login")
+				if catalog.Snapshot().Get().Profiles[config.Profiles["p"].CapabilitiesKey("p")].Choices.Kind != core.CapabilityStateReady {
+					t.Fatal("the recovered profile was not published")
+				}
+			})
+		})
+	}
 }
 
 func TestCloudAuthFailureRetriesOnBackoff(t *testing.T) {
@@ -1798,10 +1849,6 @@ func TestMain(m *testing.M) {
 	if len(os.Args) == 5 && slices.Equal(os.Args[1:4], []string{"worker", "discover-config", "--spec"}) {
 		fmt.Fprintln(os.Stderr, "invalid_grant")
 		os.Exit(1)
-	}
-	// Credential checks must not start or depend on a real login shell.
-	if err := harnessinstall.Initialize(nil); err != nil {
-		panic(err)
 	}
 	os.Exit(m.Run())
 }

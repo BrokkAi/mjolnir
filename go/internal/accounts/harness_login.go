@@ -226,10 +226,18 @@ type CredentialObservation struct {
 // login can be tracked, even when the login is missing or unreadable.
 // Read errors (including a locked Keychain) do not establish a change.
 func ProfileCredentialFingerprint(ctx context.Context, profileID string, profile *core.HarnessProfile) (CredentialObservation, error) {
+	// Each discovery worker starts with a fresh login environment. The
+	// daemon's process-wide Resolve cache cannot see later shell exports.
+	return ProfileCredentialFingerprintWithEnv(ctx, profileID, profile, harnessinstall.Discover)
+}
+
+// ProfileCredentialFingerprintWithEnv uses the login environment of the
+// supplied probe. Synthetic probes can run without starting a login shell.
+func ProfileCredentialFingerprintWithEnv(ctx context.Context, profileID string, profile *core.HarnessProfile, discoverEnv func(context.Context) (map[string]string, error)) (CredentialObservation, error) {
 	if err := ctx.Err(); err != nil {
 		return CredentialObservation{}, err
 	}
-	baseEnv, err := harnessinstall.Resolve(ctx)
+	baseEnv, err := discoverEnv(ctx)
 	if err != nil {
 		return CredentialObservation{Environment: profileEnvironmentDigest(profile)}, err
 	}

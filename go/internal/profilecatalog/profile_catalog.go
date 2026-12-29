@@ -2800,6 +2800,11 @@ func (c *ProfileCatalog) edit() (in *inner, unlock func()) {
 func BuildProfileCatalog(cancellation context.Context, probe Probe, modelProbe ModelProbe) *ProfileCatalog {
 	catalog := NewProfileCatalog(cancellation)
 	catalog.probe = &catalogProbe{probe: probe, modelProbe: modelProbe}
+	// A synthetic probe sees only the profile's environment.
+	empty := func(context.Context) (map[string]string, error) { return nil, nil }
+	catalog.readCredentials = func(ctx context.Context, id string, profile *core.HarnessProfile) (accounts.CredentialObservation, error) {
+		return accounts.ProfileCredentialFingerprintWithEnv(ctx, id, profile, empty)
+	}
 	return catalog
 }
 
