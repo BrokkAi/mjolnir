@@ -242,19 +242,16 @@ func TestRolledBackWritePreservesAcceptedNonSyncingAcknowledgement(t *testing.T)
 }
 
 func TestDatabaseAndWalAreOwnerOnly(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("Unix file modes")
-	}
-	root := t.TempDir()
+	root := filepath.Join(t.TempDir(), "worker")
+	dbNoErr(core.CreateOwnerOnlyDirectory(root))
 	db, state := dbOpen(root)
 	defer dbClose(db)
 	nativeSessionID := "pending-in-wal"
 	state.NativeSessionID = &nativeSessionID
 	dbCommit(db, &state, nil, nil)
 	for _, name := range []string{"relay.db", "relay.db-wal"} {
-		info := dbMust(os.Stat(filepath.Join(root, name)))
-		if mode := info.Mode().Perm(); mode != 0o600 {
-			t.Fatalf("%s mode = %o", name, mode)
+		if err := core.CheckOwnerOnlyPath(filepath.Join(root, name), 0o600); err != nil {
+			t.Fatal(err)
 		}
 	}
 }
@@ -299,10 +296,8 @@ func TestExclusiveWALBlocksOtherConnectionsWithoutSHM(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(root, "relay.db-shm")); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("a shared-memory file exists: %v", err)
 	}
-	// Windows has no file modes (Go reports every writable file as 0666);
-	// an owner-only ACL there is #1788.
-	if info := dbMust(os.Stat(filepath.Join(root, "relay.db"))); runtime.GOOS != "windows" && info.Mode().Perm() != 0o600 {
-		t.Fatalf("mode = %o", info.Mode().Perm())
+	if err := core.CheckOwnerOnlyPath(filepath.Join(root, "relay.db"), 0o600); err != nil {
+		t.Fatal(err)
 	}
 }
 

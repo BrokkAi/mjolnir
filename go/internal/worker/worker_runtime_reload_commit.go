@@ -284,12 +284,14 @@ func reloadRemove(path string) error {
 }
 
 // reloadDirectory makes path a private directory, refusing a link or
-// non-directory there.
+// non-directory there. Windows gives only the directories it creates an
+// owner-only ACL: an existing one keeps its own, as the Chmod below changes
+// only a Unix mode.
 func reloadDirectory(path string) error {
 	if info, err := os.Lstat(path); err == nil && !info.IsDir() {
 		return fmt.Errorf("overlay directory is a symlink or non-directory: %s", path)
 	}
-	if err := os.MkdirAll(path, 0o777); err != nil {
+	if err := core.CreateOwnerOnlyDirectory(path); err != nil {
 		return err
 	}
 	if runtime.GOOS != "windows" {
@@ -337,14 +339,16 @@ func copyReloadOverlay(source, destination string) error {
 // mode and then flushes it, all through the one write handle: the mode never
 // depends on the umask, the flush makes the mode durable too, and Windows'
 // FlushFileBuffers checks the handle's write access, not the file's
-// read-only attribute.
+// read-only attribute. The target must not exist. Windows applies the
+// owner-only ACL as the file is created, so a directory that inherited a
+// wider one never exposes it.
 func copyReloadFile(source, target string, mode fs.FileMode) error {
 	input, err := os.Open(source)
 	if err != nil {
 		return err
 	}
 	defer input.Close() //nolint:errcheck // read-only handle
-	output, err := os.OpenFile(target, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o600)
+	output, err := core.CreateOwnerOnlyFile(target)
 	if err != nil {
 		return err
 	}

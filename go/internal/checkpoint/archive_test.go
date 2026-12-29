@@ -536,14 +536,8 @@ func TestArchiveRoundTripVerifiesMultiRepoPayloadsAndMode(t *testing.T) {
 	if !slices.Equal(read, want) {
 		t.Fatalf("checkpoint bundles = %q", read)
 	}
-	if runtime.GOOS != "windows" {
-		info, err := os.Stat(path)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if info.Mode().Perm() != 0o600 {
-			t.Fatalf("archive mode %o", info.Mode().Perm())
-		}
+	if err := core.CheckOwnerOnlyPath(path, 0o600); err != nil {
+		t.Fatal(err)
 	}
 }
 
@@ -4805,6 +4799,9 @@ func TestPurgeReportsOnDiskBytesForACompressibleUntrackedPayload(t *testing.T) {
 		report.BytesReclaimed >= uncompressed {
 		t.Fatalf("reclaimed %d, old %d, new %d, uncompressed %d", report.BytesReclaimed, oldLen, newLen, uncompressed)
 	}
+	if err := core.CheckOwnerOnlyPath(destination, 0o600); err != nil {
+		t.Fatal(err)
+	}
 }
 
 func TestPurgeReportsOriginDeltaAndStillRewritesAMixedArchive(t *testing.T) {
@@ -5024,11 +5021,8 @@ func TestPurgeDetectsUntrackedStashEntriesInAShardedBundleWithoutBufferingBlobs(
 	}
 
 	source := filepath.Join(directory, "sharded-bundle.hel.zip")
-	temporary, err := os.CreateTemp(directory, ".tmp")
+	temporary, err := core.CreateOwnerOnlyTemp(directory, ".tmp")
 	if err != nil {
-		t.Fatal(err)
-	}
-	if err := restrictArchivePermissions(temporary.Name()); err != nil {
 		t.Fatal(err)
 	}
 	if err := writeZip(context.Background(), temporary, directory, &manifest, payloads); err != nil {
@@ -5041,9 +5035,6 @@ func TestPurgeDetectsUntrackedStashEntriesInAShardedBundleWithoutBufferingBlobs(
 		t.Fatal(err)
 	}
 	if err := os.Rename(temporary.Name(), source); err != nil {
-		t.Fatal(err)
-	}
-	if err := restrictArchivePermissions(source); err != nil {
 		t.Fatal(err)
 	}
 	verified := archiveMust[VerifiedArchiveMetadata](t)(VerifyArchiveStreaming(source))

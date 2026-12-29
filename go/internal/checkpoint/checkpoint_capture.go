@@ -277,7 +277,7 @@ func ExportCheckpointWithNativeState(spec *CheckpointExportSpec, git GitCommandR
 	if err := os.MkdirAll(parent, 0o777); err != nil {
 		return TargetCheckpoint{}, err
 	}
-	nativeSnapshot, err := os.MkdirTemp(parent, CheckpointCaptureTemporaryPrefix+"*")
+	nativeSnapshot, err := core.CreateOwnerOnlyTempDir(parent, CheckpointCaptureTemporaryPrefix)
 	if err != nil {
 		return TargetCheckpoint{}, err
 	}

@@ -89,7 +89,7 @@ func CreateSecretStaging() (*SecretStaging, error) {
 	if err != nil {
 		return nil, err
 	}
-	root, err := os.MkdirTemp(parent, prefix)
+	root, err := CreateOwnerOnlyTempDir(parent, prefix)
 	if err != nil {
 		return nil, err
 	}

@@ -15,6 +15,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
 
 // daemonTestListener is a loopback listener standing in for the daemon.
@@ -160,6 +162,21 @@ func TestContainerOwnerToleratesFutureFieldsWhileLegacyMetadataStaysStrict(t *te
 	write()
 	if _, err := readMetadataAt(metadata); err == nil || !strings.Contains(err.Error(), "unknown field `container_id`") {
 		t.Fatalf("legacy metadata accepted a container field: %v", err)
+	}
+}
+
+func TestAPIEndpointReplacementIsPrivate(t *testing.T) {
+	path := APIEndpointPathIn(filepath.Join(t.TempDir(), "data"))
+	for _, token := range []string{"first", "replacement"} {
+		metadata := APIEndpointMetadata{Address: netip.MustParseAddrPort("127.0.0.1:8787"), Token: token, ProtocolVersion: ProtocolVersion}
+		check(t, WriteAPIEndpointTo(path, &metadata))
+		check(t, core.CheckOwnerOnlyPath(filepath.Dir(path), 0o700))
+		check(t, core.CheckOwnerOnlyPath(path, 0o600))
+		got, err := ReadAPIEndpointFrom(path)
+		check(t, err)
+		if got == nil || got.Token != token {
+			t.Fatalf("endpoint = %#v", got)
+		}
 	}
 }
 

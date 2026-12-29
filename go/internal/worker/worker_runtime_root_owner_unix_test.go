@@ -1,11 +1,4 @@
-// Port of the Unix tests in mj-worker/src/worker_runtime/root_owner.rs:
-// ForkedPreExecChild, acquired_worker_root_is_owner_only and the re-exec
-// process test. Unix only for what Windows lacks: exec(2), which replaces a
-// process and keeps its descriptors (Windows has no such call), owner-only
-// file modes (an owner-only ACL on Windows is #1788), and PrepareStartup,
-// which moves stderr into worker.log with dup2 (a Windows worker writes a
-// new worker-launch-<id>.log that its launch attaches). The Windows forms of
-// the shared helpers are in worker_runtime_root_owner_windows_test.go.
+// Unix helpers for descriptor inheritance, re-exec and worker log redirection.
 
 //go:build unix
 
@@ -42,25 +35,6 @@ func startLockCopyHolder(t *testing.T, file *os.File) (*exec.Cmd, io.WriteCloser
 		t.Fatal(err)
 	}
 	return child, input
-}
-
-// The worker root holds the session transcript and harness homes; it must
-// never be traversable by other local users (#1409).
-func TestAcquiredWorkerRootIsOwnerOnly(t *testing.T) {
-	parent := t.TempDir()
-	root := filepath.Join(parent, "worker-root")
-	owner, err := WorkerRootOwnerAcquire(root)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer owner.Release()
-	info, err := os.Stat(root)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if mode := info.Mode().Perm(); mode != 0o700 {
-		t.Fatalf("mode = %o", mode)
-	}
 }
 
 // rootOwnerPlatformChild runs the re-exec modes of TestWorkerRootProcessChild.

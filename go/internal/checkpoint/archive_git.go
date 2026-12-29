@@ -347,7 +347,7 @@ func (inlinePayloads) write(write func(io.Writer) error) ([]byte, error) {
 type filePayloads string
 
 func (directory filePayloads) git(runner GitCommandRunner, repository string, command GitCommand, action string) (stagedPayload, error) {
-	file, err := os.CreateTemp(string(directory), ".tmp")
+	file, err := core.CreateOwnerOnlyTemp(string(directory), ".tmp")
 	if err != nil {
 		return stagedPayload{}, err
 	}
@@ -368,7 +368,8 @@ func (directory filePayloads) git(runner GitCommandRunner, repository string, co
 			if err != nil {
 				return GitOutput{}, err
 			}
-			if err := restrictArchivePermissions(path); err != nil {
+			// Git replaced the private file with its own lock file.
+			if err := restrictGitWrittenFile(path); err != nil {
 				return GitOutput{}, err
 			}
 			return output, nil
@@ -390,7 +391,7 @@ func (directory filePayloads) git(runner GitCommandRunner, repository string, co
 }
 
 func (directory filePayloads) write(write func(io.Writer) error) (stagedPayload, error) {
-	file, err := os.CreateTemp(string(directory), ".tmp")
+	file, err := core.CreateOwnerOnlyTemp(string(directory), ".tmp")
 	if err != nil {
 		return stagedPayload{}, err
 	}
@@ -1774,7 +1775,7 @@ func collectBundle[B repositoryPayloadBody](f *frozenCheckout, revisions gitRevi
 		if err != nil {
 			return empty, err
 		}
-		dir, err := os.MkdirTemp("", "mj-bundle-*")
+		dir, err := core.CreateOwnerOnlyTempDir("", "mj-bundle-")
 		if err != nil {
 			return empty, err
 		}

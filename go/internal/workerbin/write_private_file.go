@@ -7,6 +7,8 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+
+	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
 
 // writePrivateFile consumes the complete input before replacing the destination.
@@ -15,7 +17,7 @@ func writePrivateFile(path, sizeText string, input io.Reader) (result error) {
 	if err != nil || expected < 0 {
 		return errors.New("invalid private file size")
 	}
-	f, err := os.CreateTemp(filepath.Dir(path), ".mj-private-*")
+	f, err := core.CreateOwnerOnlyTemp(filepath.Dir(path), ".mj-private")
 	if err != nil {
 		return err
 	}

@@ -65,10 +65,10 @@ func prepareImport(ctx context.Context, body io.Reader) (*preparedImport, error)
 	}
 
 	layout := core.CurrentDataLayout()
-	if err := os.MkdirAll(layout.UploadsDir(), 0o777); err != nil {
+	if err := core.CreateOwnerOnlyDirectory(layout.UploadsDir()); err != nil {
 		return nil, fmt.Errorf("create import upload directory: %w", err)
 	}
-	uploaded, err := os.CreateTemp(layout.UploadsDir(), ".tmp")
+	uploaded, err := core.CreateOwnerOnlyTemp(layout.UploadsDir(), ".tmp")
 	if err != nil {
 		return nil, fmt.Errorf("create import upload: %w", err)
 	}
@@ -105,10 +105,10 @@ func prepareImport(ctx context.Context, body io.Reader) (*preparedImport, error)
 	if err != nil {
 		return nil, err
 	}
-	if err := os.MkdirAll(layout.SessionsDir(), 0o777); err != nil {
+	if err := core.CreateOwnerOnlyDirectory(layout.SessionsDir()); err != nil {
 		return nil, fmt.Errorf("create session archive directory: %w", err)
 	}
-	staged, err := os.CreateTemp(layout.SessionsDir(), ".tmp")
+	staged, err := core.CreateOwnerOnlyTemp(layout.SessionsDir(), ".tmp")
 	if err != nil {
 		return nil, fmt.Errorf("create staged import archive: %w", err)
 	}

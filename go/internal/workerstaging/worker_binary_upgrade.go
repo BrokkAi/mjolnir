@@ -195,6 +195,22 @@ func (p *PreparedWorkerBinary) InstallWithExecutor(owner *store.WorkerPermit, ex
 	return err
 }
 
+// InstallControl consumes a private POSIX pin without replacing hel. The
+// worker root owns hel-control after publication, even if the probe fails.
+func (p *PreparedWorkerBinary) InstallControl(owner *store.WorkerPermit, executor core.CommandExecutor, locator *core.TargetsTargetLocator, root string) error {
+	if !p.cleanupNeeded || owner.SessionID() != p.sessionID || !p.locator.Equal(*locator) {
+		return errors.New("prepared control worker no longer matches the recovery probe")
+	}
+	_, err := targets.ExecuteChecked(executor, core.LocatorCommand(core.SshTrafficClassControl, locator, []string{
+		"sh", "-c", PromoteWorkerBinary + "\npromote_worker_binary \"$1\" \"$2\"",
+		"mj-control-promote", core.Text(core.Join(root, p.name)), targets.ControlWorkerPath(root),
+	}).WithPurpose("install the prepared Mjolnir control worker"))
+	if err == nil {
+		p.cleanupNeeded = false
+	}
+	return err
+}
+
 // Name is the private staging name in the worker root (Rust: Deref<str>).
 func (p *PreparedWorkerBinary) Name() string { return p.name }
 

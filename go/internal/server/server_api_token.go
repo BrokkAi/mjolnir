@@ -10,7 +10,6 @@ import (
 	"fmt"
 	"io/fs"
 	"log/slog"
-	"os"
 	"strings"
 	"unicode/utf8"
 
@@ -30,7 +29,7 @@ func APITokenPath() string {
 // replaced loudly: refusing to start the daemon over a damaged token file
 // would be a worse answer than asking the caller to re-read the file.
 func LoadOrCreateAPIToken(path string) (string, error) {
-	data, err := os.ReadFile(path)
+	data, err := core.ReadOwnerOnlyFile(path)
 	switch {
 	case err == nil:
 		// `read_to_string` refuses a file that is not UTF-8, which is an

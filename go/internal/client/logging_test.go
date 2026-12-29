@@ -492,6 +492,22 @@ func closeLogFileWhenDone(t *testing.T, file *rotatingLogFile) {
 	})
 }
 
+func TestPrivateLogReopensForAppendWithOneHeader(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "daemon.log")
+	for _, line := range []string{"first", "second"} {
+		writer := deferredLogFile{path: path}
+		_, err := writer.Write([]byte(line))
+		check(t, err)
+		check(t, writer.file.Close())
+		check(t, core.CheckOwnerOnlyPath(path, 0o600))
+	}
+	body, err := os.ReadFile(path)
+	check(t, err)
+	if string(body) != core.DiagnosticLogHeader+"firstsecond" {
+		t.Fatalf("log contents = %q", body)
+	}
+}
+
 func TestLogHeaderResumesPartialWrite(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "partial.log")
 	file, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_APPEND, 0o600)

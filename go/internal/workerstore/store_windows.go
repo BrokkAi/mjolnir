@@ -34,10 +34,10 @@ func withWindowsStoreLockCancelled(store string, cancelled func() bool, fn func(
 	if cancelled != nil && cancelled() {
 		return core.ErrOperationCancelled
 	}
-	if err := os.MkdirAll(store, 0700); err != nil {
+	if err := core.CreateOwnerOnlyDirectory(store); err != nil {
 		return err
 	}
-	f, err := os.OpenFile(filepath.Join(store, ".lock"), os.O_CREATE|os.O_RDWR, 0600)
+	f, err := core.OpenOwnerOnlyFile(filepath.Join(store, ".lock"))
 	if err != nil {
 		return err
 	}
@@ -139,7 +139,7 @@ func (r cancellableWindowsReader) Read(p []byte) (int, error) {
 
 // CopyWindowsUpload removes partial bytes if copying is cancelled or fails.
 func CopyWindowsUpload(path string, input io.Reader, cancelled func() bool) (result error) {
-	output, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
+	output, err := core.CreateOwnerOnlyFile(path)
 	if err != nil {
 		return err
 	}
@@ -384,7 +384,7 @@ func PublishAndLinkWindowsWorkerForRootCancelled(store, upload, digest, root, sw
 			if uploadErr != nil {
 				return fmt.Errorf("worker upload unavailable for publication: %w", uploadErr)
 			}
-			if err := os.MkdirAll(filepath.Dir(entry), 0700); err != nil {
+			if err := core.CreateOwnerOnlyDirectory(filepath.Dir(entry)); err != nil {
 				return err
 			}
 			if err == nil {
@@ -430,7 +430,7 @@ func PublishAndLinkWindowsWorkerForRootCancelled(store, upload, digest, root, sw
 // linkWindowsEntry installs a store hard link atomically; caller holds the store lock.
 func linkWindowsEntry(entry, root string, requireRoot bool) error {
 	if !requireRoot {
-		if err := os.MkdirAll(filepath.Dir(root), 0700); err != nil {
+		if err := core.CreateOwnerOnlyDirectory(filepath.Dir(root)); err != nil {
 			return err
 		}
 	}

@@ -428,3 +428,26 @@ func TestWindowsACLAtomicReplacement(t *testing.T) {
 		})
 	}
 }
+
+func TestWindowsACLDatabaseRecoveryFilesKeepTheirContents(t *testing.T) {
+	parent := aclTestShared(t)
+	fresh := filepath.Join(parent, "fresh.db")
+	must(t, PreparePrivateDatabase(fresh))
+	aclTestPrivate(t, fresh, false)
+	path := filepath.Join(parent, "state.db")
+	for _, suffix := range []string{"", "-wal", "-shm"} {
+		must(t, os.WriteFile(path+suffix, []byte("pending"), 0o600))
+	}
+	must(t, PreparePrivateDatabase(path))
+	for _, suffix := range []string{"", "-wal", "-shm"} {
+		aclTestPrivate(t, path+suffix, false)
+		data, err := os.ReadFile(path + suffix)
+		must(t, err)
+		if string(data) != "pending" {
+			t.Fatalf("%s changed to %q", path+suffix, data)
+		}
+	}
+	if _, err := os.Stat(path + "-journal"); !os.IsNotExist(err) {
+		t.Fatalf("created a missing journal: %v", err)
+	}
+}
