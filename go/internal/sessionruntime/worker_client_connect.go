@@ -100,6 +100,7 @@ func ConnectRelayClientWithTimeouts(ctx context.Context, spec *core.CommandSpec,
 // When the proxy runs over a shared SSH connection, a session is leased first
 // (opening a master if needed) and kept for the life of the proxy.
 func connectAttempt(ctx context.Context, spec *core.CommandSpec, expectedSessionID string, requestTimeout time.Duration, handshakeTimeout time.Duration, walk *core.SshWalk) (*RelayClient, *ConnectFailure) {
+	defer enterActorControlWait(ctx)()
 	if spec.SSHDestination == nil {
 		return spawnAndHandshake(ctx, spec, expectedSessionID, requestTimeout, handshakeTimeout, nil)
 	}

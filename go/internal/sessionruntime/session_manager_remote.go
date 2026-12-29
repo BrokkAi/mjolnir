@@ -124,9 +124,7 @@ func reconcileActors(ctx context.Context, targets map[string]sessiontypes.RelayS
 		workerRecoveryTx, workerRecoveryRx := async.NewWatch(target.WorkerRecovery)
 		sessionView := async.NewWatchCell(client.ManagedSessionView{})
 		actorUpdates := updates.ForActor(sessionID)
-		if target.Spec.SSHDestination != nil {
-			actorUpdates.controlSSH = &actorSSHQueue{}
-		}
+		actorUpdates.controlWait = &actorControlWait{}
 		if updates.Delegation != nil {
 			actorUpdates.Observer = updates.Delegation.Register(sessionID)
 		}
@@ -138,7 +136,7 @@ func reconcileActors(ctx context.Context, targets map[string]sessiontypes.RelayS
 		})
 		registered := target
 		actors[sessionID] = ActorRegistration{
-			controlSSH:     actorUpdates.controlSSH,
+			controlWait:    actorUpdates.controlWait,
 			Target:         &registered,
 			WorkerRecovery: workerRecoveryTx,
 			Commands:       actorTx,

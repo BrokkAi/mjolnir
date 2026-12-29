@@ -106,7 +106,7 @@ func (r *StartingSessionRegistration) Close() {
 // is copied freely; View is this handle's own place in the session's views
 // (clone the handle for another holder). A handle holds nothing to release.
 type ManagedSessionHandle struct {
-	controlSSH          *actorSSHQueue
+	controlWait         *actorControlWait
 	nameHistoryMessages func([]*core.TranscriptItem) error
 
 	SessionID string
@@ -139,36 +139,45 @@ type FinalSyncSelection struct {
 	ValidateBeforePublish func() error
 }
 
-// A reconnect can already be waiting for SSH when a final sync is sent.
-// The actor cannot receive commands during a synchronous dial, so subscribe
-// at dispatch. Only dispatch and the head's worker wait run a clock here.
-type actorSSHQueue struct {
+// The actor cannot accept commands while synchronously reconnecting or
+// catching up. Subscribe at dispatch so an already active relay wait also
+// excludes its own bounded work from the caller's clock.
+type actorControlWait struct {
 	mu      sync.Mutex
-	queued  int
+	active  int
 	waiters map[*finalWait]struct{}
 }
 
-func (q *actorSSHQueue) observe(activity core.CommandActivity) {
-	delta := sshQueueChange(activity)
-	if delta == 0 {
-		return
+type actorControlWaitKey struct{}
+
+// Only calls using the actor's synchronous context can pause final sync.
+// A retry delay or local projection work between calls still spends time.
+func enterActorControlWait(ctx context.Context) func() {
+	q, _ := ctx.Value(actorControlWaitKey{}).(*actorControlWait)
+	if q == nil {
+		return func() {}
 	}
+	q.change(1)
+	return func() { q.change(-1) }
+}
+
+func (q *actorControlWait) change(delta int) {
 	q.mu.Lock()
 	defer q.mu.Unlock()
-	q.queued += delta
+	q.active += delta
 	for w := range q.waiters {
-		w.controlQueue(q.queued)
+		w.controlActivity(q.active)
 	}
 }
 
-func (q *actorSSHQueue) watch(w *finalWait) func() {
+func (q *actorControlWait) watch(w *finalWait) func() {
 	q.mu.Lock()
 	defer q.mu.Unlock()
 	if q.waiters == nil {
 		q.waiters = make(map[*finalWait]struct{})
 	}
 	q.waiters[w] = struct{}{}
-	w.controlQueue(q.queued)
+	w.controlActivity(q.active)
 	return func() {
 		q.mu.Lock()
 		delete(q.waiters, w)
@@ -185,9 +194,8 @@ const (
 	finalWaitRunning
 )
 
-// finalWait owns one request's clock. The actor reports slot waits and
-// the SSH session reports waits for another master opener.
-// The first progress report comes from scheduleLiveSync after StartTurn.
+// finalWait owns one request's clock. Before StartTurn, pauses count
+// synchronous relay waits. After it, they count only bulk SSH admission.
 type finalWait struct {
 	mu        sync.Mutex
 	ctx       context.Context
@@ -195,7 +203,7 @@ type finalWait struct {
 	phase     finalWaitPhase
 	remaining time.Duration
 	since     time.Time
-	sshQueued int
+	pauses    int
 }
 
 func sshQueueChange(activity core.CommandActivity) int {
@@ -212,11 +220,11 @@ func sshQueueChange(activity core.CommandActivity) int {
 	return 0
 }
 
-func (w *finalWait) controlQueue(queued int) {
+func (w *finalWait) controlActivity(active int) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	if w.phase != finalWaitRunning {
-		w.update(w.phase, queued)
+		w.update(w.phase, active)
 	}
 }
 
@@ -225,7 +233,7 @@ func (w *finalWait) observeSSHQueue(activity core.CommandActivity) {
 	if delta := sshQueueChange(activity); delta != 0 {
 		w.mu.Lock()
 		defer w.mu.Unlock()
-		w.update(w.phase, w.sshQueued+delta)
+		w.update(w.phase, w.pauses+delta)
 	}
 }
 
@@ -235,20 +243,20 @@ func (w *finalWait) transition(next finalWaitPhase) {
 	}
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	queued := w.sshQueued
+	pauses := w.pauses
 	if next == finalWaitRunning && w.phase != finalWaitRunning {
-		queued = 0 // Detach from the actor's control queue.
+		pauses = 0 // Only the running sync can pause its clock now.
 	}
-	w.update(next, queued)
+	w.update(next, pauses)
 }
 
-// update runs under mu. SSH admission suspends the current phase without
-// replacing it. A slot wait also preserves the worker budget across passes.
-func (w *finalWait) update(next finalWaitPhase, queued int) {
-	if w.ctx.Err() != nil || (next == w.phase && queued == w.sshQueued && next != finalWaitRunning) {
+// update runs under mu. Preserve the remaining dispatch or worker budget
+// across pauses. Only progress on a running sync renews its idle window.
+func (w *finalWait) update(next finalWaitPhase, pauses int) {
+	if w.ctx.Err() != nil || (next == w.phase && pauses == w.pauses && next != finalWaitRunning) {
 		return
 	}
-	if w.phase != finalWaitQueued && w.sshQueued == 0 {
+	if w.phase != finalWaitQueued && w.pauses == 0 {
 		if !w.timer.Stop() {
 			return // Expiry won.
 		}
@@ -257,8 +265,8 @@ func (w *finalWait) update(next finalWaitPhase, queued int) {
 	if w.phase == finalWaitDispatch && next != finalWaitDispatch {
 		w.remaining = relayHandshakeTimeout
 	}
-	w.phase, w.sshQueued = next, queued
-	if queued != 0 || next == finalWaitQueued {
+	w.phase, w.pauses = next, pauses
+	if pauses != 0 || next == finalWaitQueued {
 		return
 	}
 	if next == finalWaitRunning {
@@ -298,8 +306,8 @@ func (c SessionManagerControl) FinalLiveSync(ctx context.Context, sessionID stri
 	if actor == nil {
 		return FinalSyncReceipt{}, fmt.Errorf("cannot perform final live sync for %s: the session's worker must be running and registered as its desired target", sessionID)
 	}
-	if actor.controlSSH != nil {
-		unwatch := actor.controlSSH.watch(clock)
+	if actor.controlWait != nil {
+		unwatch := actor.controlWait.watch(clock)
 		defer unwatch()
 	}
 	var validation *publishValidation

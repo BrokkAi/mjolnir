@@ -4,10 +4,13 @@
 package sessionruntime
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"errors"
+	"io"
 	"log/slog"
+	"net"
 	"sync/atomic"
 	"testing"
 	"testing/synctest"
@@ -17,6 +20,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/sessiontypes"
+	"github.com/BrokkAi/mjolnir/go/internal/targets"
 )
 
 func TestFinalSyncCancellationReleasesExclusion(t *testing.T) {
@@ -507,9 +511,10 @@ func TestFinalLiveSyncProgressExtendsActiveWait(t *testing.T) {
 		queued := core.CommandActivity{Kind: core.CommandActivityStageStarted, Stage: queue}
 		admitted := core.CommandActivity{Kind: core.CommandActivityStageFinished, Stage: queue}
 		// An outstanding actor dial cannot mask a stalled bulk operation.
-		controlSSH := &actorSSHQueue{}
-		controlSSH.observe(queued)
-		find.(ManagerCommandSession).Reply.Send(&ManagedSessionHandle{Commands: send, controlSSH: controlSSH})
+		controlWait := &actorControlWait{}
+		controlWait.change(1)
+		defer controlWait.change(-1)
+		find.(ManagerCommandSession).Reply.Send(&ManagedSessionHandle{Commands: send, controlWait: controlWait})
 		command, _ := receive.Recv(t.Context())
 		final := command.(ActorCommandFinalLiveSync)
 		target := liveSyncTarget()
@@ -543,6 +548,101 @@ func TestFinalLiveSyncProgressExtendsActiveWait(t *testing.T) {
 			t.Fatal(err)
 		}
 	})
+}
+
+func TestFinalLiveSyncDuringActorControl(t *testing.T) {
+	for _, mode := range []string{"pipeline", "timed call", "untimed call", "failed dials", "cancel"} {
+		t.Run(mode, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				controlWait := &actorControlWait{}
+				lookup, manager := async.NewMpsc[ManagerCommand](1)
+				control := SessionManagerControl{Commands: lookup}
+				send, commands := async.NewMpsc[ActorCommand](1)
+				caller, cancel := context.WithCancel(t.Context())
+				defer cancel()
+				type result struct {
+					err error
+					at  time.Time
+				}
+				done := make(chan result, 1)
+				go func() {
+					_, err := control.FinalLiveSync(caller, SessionID, "final", nil, false, &FinalSyncSelection{})
+					done <- result{err, time.Now()}
+				}()
+				find, _ := manager.Recv(caller)
+				find.(ManagerCommandSession).Reply.Send(&ManagedSessionHandle{Commands: send, controlWait: controlWait})
+				command, _ := commands.Recv(caller)
+				final := command.(ActorCommandFinalLiveSync)
+				final.wait.transition(finalWaitMissingWorker)
+				// The actor outlives the final sync caller.
+				actor := sessionActor{updates: CoalescedUpdateSender{controlWait: controlWait}}
+				ctx := actor.controlContext(t.Context())
+				start := time.Now()
+				want, cause := relayHandshakeTimeout, context.DeadlineExceeded
+				switch mode {
+				case "failed dials":
+					spec := core.NewCommandSpec("test-final-sync-dial", nil)
+					proxy := targets.RegisterInProcessProxy(spec.Program, func(_ func(string) (string, bool), _ io.Reader, _, _ io.Writer, killed <-chan struct{}) {
+						<-killed // Let each hello time out.
+					})
+					defer proxy.Unregister()
+					for range 2 {
+						time.Sleep(relayHandshakeTimeout / 3) // Backoff spends the same budget across attempts.
+						if _, err := ConnectRelayClient(ctx, &spec, SessionID); err == nil {
+							t.Fatal("silent proxy connected")
+						}
+						want += relayHandshakeTimeout
+					}
+				default:
+					controller, worker := net.Pipe()
+					defer controller.Close()
+					defer worker.Close()
+					relay := duplexRelayClient(controller, SessionID)
+					delay := relayHandshakeTimeout + time.Second
+					go func() {
+						req, err := readRequestFrame(bufio.NewReader(worker))
+						if err != nil {
+							t.Error(err)
+							return
+						}
+						time.Sleep(delay)
+						state := core.NewRelaySnapshot(SessionID)
+						payload := core.RelayResponsePayloadAttached{State: state.OperationalState(), ThroughDigest: core.RelayEventGenesisDigest}
+						if err := writeResponseFrame(worker, core.RelayResponseEnvelope{
+							RequestID: req.RequestID, ProtocolVersion: req.ProtocolVersion,
+							Body: core.RelayResponseBodyOk{Payload: payload},
+						}); err != nil {
+							t.Error(err)
+						}
+					}()
+					attach := relay.attachRequest(0, core.RelayEventGenesisDigest)
+					if mode == "cancel" {
+						want, cause = relayHandshakeTimeout+time.Millisecond, context.Canceled
+						time.AfterFunc(want, cancel)
+					}
+					var err error
+					switch mode {
+					case "pipeline":
+						_, err = relay.CallMany(ctx, []core.RelayRequest{attach})
+						want += delay
+					case "untimed call":
+						_, err = relay.callWithDeadline(ctx, attach, nil)
+					default:
+						_, err = relay.CallWithTimeout(ctx, attach, relayHistoryTimeout)
+						if mode != "cancel" {
+							want += delay
+						}
+					}
+					if err != nil {
+						t.Fatal(err)
+					}
+				}
+				if got := <-done; !errors.Is(got.err, cause) || got.at.Sub(start) != want {
+					t.Fatalf("worker wait took %s, want %s: %v", got.at.Sub(start), want, got.err)
+				}
+			})
+		})
+	}
 }
 
 func TestFinalLiveSyncCancellationAndRetirement(t *testing.T) {

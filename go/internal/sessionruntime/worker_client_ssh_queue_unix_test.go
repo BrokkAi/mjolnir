@@ -8,7 +8,6 @@ import (
 	"os"
 	"path/filepath"
 	"sync"
-	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -62,6 +61,21 @@ done
 		WithPurpose("opening the worker relay"), held
 }
 
+func observeMasterWait(relay core.CommandSpec) (core.CommandSpec, <-chan struct{}, <-chan struct{}) {
+	queued, finished := make(chan struct{}), make(chan struct{})
+	spec := relay.Observe(func(event core.CommandActivity) {
+		if event.Stage.Kind != core.ProvisionStageWaitingForSshConnection {
+			return
+		}
+		if event.Kind == core.CommandActivityStageStarted {
+			close(queued)
+		} else if event.Kind == core.CommandActivityStageFinished {
+			close(finished)
+		}
+	})
+	return spec, queued, finished
+}
+
 // The legacy observer dials a second relay while the bulk worker is silent.
 // Neither its hello nor the SSH master check can start behind the file lock.
 func TestLegacyObserverSSHQueue(t *testing.T) {
@@ -74,17 +88,7 @@ func TestLegacyObserverSSHQueue(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				ctx, cancel := context.WithCancel(t.Context())
 				defer cancel()
-				queued, finished := make(chan struct{}), make(chan struct{})
-				spec := relay.Observe(func(event core.CommandActivity) {
-					if event.Stage.Kind != core.ProvisionStageWaitingForSshConnection {
-						return
-					}
-					if event.Kind == core.CommandActivityStageStarted {
-						close(queued)
-					} else if event.Kind == core.CommandActivityStageFinished {
-						close(finished)
-					}
-				})
+				spec, queued, finished := observeMasterWait(relay)
 				var observer legacySyncObserver
 				observer.start(ctx, func(probe context.Context) (*RelayClient, error) {
 					return ConnectRelayClient(probe, &spec, SessionID)
@@ -130,15 +134,13 @@ func TestLegacyObserverSSHQueue(t *testing.T) {
 	}
 }
 
-// Another opener of the actor's SSH master queues the final sync's worker wait
-// instead of spending it, whether the queue starts before the actor accepts the
-// final sync or partway through the wait. The remaining budget resumes at the
-// release, and later actor passes do not renew it.
+// Only the actor's control dial pauses the worker wait. Once it returns,
+// later actor passes must not renew the remaining budget.
 func TestFinalLiveSyncSSHQueueDoesNotSpendWorkerWait(t *testing.T) {
 	if runSSHQueueChild(t, "MJ_TEST_FINAL_SYNC_SSH_QUEUE") {
 		return
 	}
-	for _, mode := range []string{"before_dispatch", "before_accept", "during_wait"} {
+	for _, mode := range []string{"before_dispatch", "before_accept", "during_wait", "open_before_accept", "open_during_wait", "observer"} {
 		t.Run(mode, func(t *testing.T) {
 			relay, held := queuedSSHRelay(t, "final-"+mode)
 			synctest.Test(t, func(t *testing.T) {
@@ -148,7 +150,7 @@ func TestFinalLiveSyncSSHQueueDoesNotSpendWorkerWait(t *testing.T) {
 				_, retirement := async.NewWatch(false)
 				_, recovery := async.NewWatch(target.WorkerRecovery)
 				updates, _ := CoalescedUpdateChannel()
-				updates.controlSSH = &actorSSHQueue{}
+				updates.controlWait = &actorControlWait{}
 				actor := newSessionActor(t.Context(), target, NewActorCommandQueue(commands, target.SessionID),
 					async.NewUnbounded[ReturnedConnection](), retirement, async.NewWatchCell(client.ManagedSessionView{}), updates, recovery)
 				defer actor.stopStorage()
@@ -160,22 +162,30 @@ func TestFinalLiveSyncSSHQueueDoesNotSpendWorkerWait(t *testing.T) {
 					// A failed run must still end the queued opener inside the bubble.
 					cancel()
 					openers.Wait()
+					if err := RelayProxiesEndedForTest(t.Context()); err != nil {
+						t.Error(err)
+					}
 				}()
-				executor := core.NewCancellableProcessExecutor(new(atomic.Bool)).WithCancellation(ctx)
-				queue := func() <-chan time.Time {
-					spec, leased := actor.controlTarget().Spec, make(chan time.Time, 1)
+				dialed := make(chan struct{})
+				queue := func() {
 					openers.Go(func() {
-						if _, err := spec.OpenSSHSession(executor, &core.SshWalk{}); err != nil && ctx.Err() == nil {
-							t.Errorf("open SSH session: %v", err)
+						relay, err := ConnectRelayClient(actor.controlContext(ctx), &actor.target.Spec, SessionID)
+						close(dialed)
+						if err == nil {
+							relay.Close()
+						} else if ctx.Err() == nil {
+							t.Errorf("control dial: %v", err)
 						}
-						leased <- time.Now()
 					})
 					synctest.Wait()
-					return leased
 				}
-				var leased <-chan time.Time
+				slowDial := func() {
+					defer enterActorControlWait(actor.controlContext(ctx))()
+					time.Sleep(45 * time.Second) // SSH master open
+					time.Sleep(20 * time.Second) // relay hello
+				}
 				if mode == "before_dispatch" {
-					leased = queue()
+					queue()
 				}
 				guard, err := actor.memorySlot.Checkpoint(ctx)
 				if err != nil {
@@ -187,7 +197,7 @@ func TestFinalLiveSyncSSHQueueDoesNotSpendWorkerWait(t *testing.T) {
 					done <- err
 				}()
 				find, _ := manager.Recv(ctx)
-				find.(ManagerCommandSession).Reply.Send(&ManagedSessionHandle{Commands: send, controlSSH: updates.controlSSH})
+				find.(ManagerCommandSession).Reply.Send(&ManagedSessionHandle{Commands: send, controlWait: updates.controlWait})
 				command, _ := commands.Recv(ctx)
 
 				assertWaiting := func(when string) {
@@ -200,34 +210,71 @@ func TestFinalLiveSyncSSHQueueDoesNotSpendWorkerWait(t *testing.T) {
 					}
 				}
 				var spent time.Duration
-				if mode == "before_dispatch" {
+				switch mode {
+				case "before_dispatch":
 					time.Sleep(relayHandshakeTimeout + time.Second)
 					assertWaiting("before the actor accepted the command")
-				} else if mode == "before_accept" {
-					leased = queue()
+				case "before_accept":
+					queue()
+				case "open_before_accept":
+					slowDial()
+					assertWaiting("during the control dial before acceptance")
 				}
 				actor.handleCommand(command)
 				actor.beginPass()
-				if mode == "during_wait" {
+				if mode == "during_wait" || mode == "open_during_wait" || mode == "observer" {
 					spent = relayHandshakeTimeout / 3
 					time.Sleep(spent)
-					leased = queue()
 				}
-				for range 2 {
-					time.Sleep(relayHandshakeTimeout)
-					actor.beginPass()
-					assertWaiting("while queued behind the SSH master lock")
-				}
-				if err := held.Release(); err != nil {
-					t.Fatal(err)
-				}
-				released := <-leased
 				remaining := relayHandshakeTimeout - spent
-				time.Sleep(remaining / 2)
+				switch mode {
+				case "observer":
+					fresh := StandaloneSession{
+						lifetime:     ctx,
+						Operational:  core.NewSharedSnapshot(core.RelayOperationalState{Execution: core.RelayExecutionStateIdle}),
+						guardianJobs: async.NewJoinSet[core.GuardianReviewResult](),
+					}
+					observed := actor.target
+					spec, queued, finished := observeMasterWait(observed.Spec)
+					observed.Spec = spec
+					fresh.StartObserving(actor.controlContext(ctx), &observed)
+					defer func() {
+						fresh.StopObserving(ctx)
+						// The cancelled dial can leave its master lock wait unwinding.
+						<-finished
+					}()
+					<-queued
+				case "open_before_accept":
+					// The dial already returned before acceptance.
+				case "open_during_wait":
+					slowDial()
+				default:
+					if mode == "during_wait" {
+						queue()
+					}
+					for range 2 {
+						time.Sleep(relayHandshakeTimeout)
+						actor.beginPass()
+						assertWaiting("while queued behind the SSH master lock")
+					}
+					if err := held.Release(); err != nil {
+						t.Fatal(err)
+					}
+					<-dialed
+				}
+
+				time.Sleep(remaining - time.Nanosecond)
 				actor.beginPass()
 				assertWaiting("before the remaining worker wait ran out")
-				if err := <-done; !errors.Is(err, context.DeadlineExceeded) || time.Since(released) != remaining {
-					t.Fatalf("worker wait ended %s after the queue, want %s: %v", time.Since(released), remaining, err)
+				time.Sleep(time.Nanosecond)
+				synctest.Wait()
+				select {
+				case err := <-done:
+					if !errors.Is(err, context.DeadlineExceeded) {
+						t.Fatalf("worker wait: %v", err)
+					}
+				default:
+					t.Fatalf("worker wait still running after %s", remaining)
 				}
 			})
 		})

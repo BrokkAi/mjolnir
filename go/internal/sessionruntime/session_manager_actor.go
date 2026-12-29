@@ -1591,15 +1591,13 @@ func (a *sessionActor) handleTick() (stop bool) {
 	return a.tickFailed(tick.err)
 }
 
-// Observe only the actor's control dial. Other users of the same target
-// (reviewers and background syncs) do not block actor dispatch.
-func (a *sessionActor) controlTarget() *sessiontypes.RelaySessionTarget {
-	if a.connection != nil || a.updates.controlSSH == nil {
-		return &a.target
+// Keep the observer off the target. Background dials reuse its spec but
+// run under their own lifetime and must not pause final sync.
+func (a *sessionActor) controlContext(ctx context.Context) context.Context {
+	if a.updates.controlWait == nil {
+		return ctx
 	}
-	target := a.target
-	target.Spec = target.Spec.Observe(a.updates.controlSSH.observe)
-	return &target
+	return context.WithValue(ctx, actorControlWaitKey{}, a.updates.controlWait)
 }
 
 // tickSync is what one tick's sync produced.
@@ -1621,7 +1619,7 @@ func (a *sessionActor) syncForTick(ctx context.Context) (tick tickSync) {
 		Recorder:   a.updates.GuardianStats,
 		History:    a.updates.History,
 	}
-	snapshot, err := syncActorConnectionReads(ctx, a.updates.SessionGate, a.controlTarget(), &a.connection, &reads, cpuDue, &cpuReply, &a.repairWaiting)
+	snapshot, err := syncActorConnectionReads(a.controlContext(ctx), a.updates.SessionGate, &a.target, &a.connection, &reads, cpuDue, &cpuReply, &a.repairWaiting)
 	if err != nil {
 		tick.err = err
 		return tick
@@ -1767,7 +1765,7 @@ func (a *sessionActor) syncConnection(ctx context.Context) (*core.ManagedSession
 	if a.rootWriteRunning() {
 		return nil, &RelayJobDeferred{Reason: RelayJobReconnecting}
 	}
-	snapshot, err := syncActorConnectionWithRepair(ctx, a.updates.SessionGate, a.controlTarget(), &a.connection, &a.repairWaiting)
+	snapshot, err := syncActorConnectionWithRepair(a.controlContext(ctx), a.updates.SessionGate, &a.target, &a.connection, &a.repairWaiting)
 	if err != nil {
 		a.syncFailed(err)
 		return nil, err
@@ -2905,14 +2903,15 @@ func (a *sessionActor) leaseUnverified(command ActorCommandLease, mode LeaseMode
 	if reply.IsClosed() {
 		return false
 	}
-	client, err := ConnectRelayClient(reqCtx, &a.controlTarget().Spec, id)
+	controlCtx := a.controlContext(reqCtx)
+	client, err := ConnectRelayClient(controlCtx, &a.target.Spec, id)
 	if err != nil {
 		if reply.IsClosed() {
 			return false
 		}
 		return fail(err)
 	}
-	status, err := client.Status(reqCtx)
+	status, err := client.Status(controlCtx)
 	if err != nil {
 		client.Close()
 		if reply.IsClosed() {

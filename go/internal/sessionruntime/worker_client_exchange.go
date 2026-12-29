@@ -184,6 +184,7 @@ func (c *RelayClient) CallMany(ctx context.Context, requests []core.RelayRequest
 	if err := ctx.Err(); err != nil {
 		return nil, fmt.Errorf("relay pipeline cancelled: %w", err)
 	}
+	defer enterActorControlWait(ctx)()
 	sessionID := c.sessionID
 	protocolVersion := c.protocolVersion
 	sentMs := core.EpochMillis()
@@ -412,6 +413,9 @@ func (c *RelayClient) callWithDeadline(ctx context.Context, request core.RelayRe
 			complete.Result.Message = "The tool completed, but its answer exceeded the relay frame limit. The operation may have taken effect; inspect its state before retrying."
 			envelope.Request = complete
 		}
+	}
+	if timeout != nil {
+		defer enterActorControlWait(ctx)()
 	}
 	payload, err := c.exchange(ctx, &envelope, operation, timeout, ExchangeKindCall)
 	if err != nil {

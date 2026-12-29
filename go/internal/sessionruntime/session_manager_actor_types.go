@@ -470,7 +470,7 @@ func (l *ActorLifecycle) ReturnLease(leaseID uint64) bool {
 
 // ActorRegistration is the manager's record of one session actor.
 type ActorRegistration struct {
-	controlSSH     *actorSSHQueue
+	controlWait    *actorControlWait
 	Target         *sessiontypes.RelaySessionTarget
 	WorkerRecovery *async.WatchSender[*sessiontypes.WorkerRecoveryPlan]
 	Commands       async.MpscSender[ActorCommand]
