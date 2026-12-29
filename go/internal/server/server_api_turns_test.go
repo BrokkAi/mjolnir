@@ -388,7 +388,15 @@ func TestSuspensionRejectsDestructionFlagsAndRemovedRoutes(t *testing.T) {
 func TestEarlierHistoryAuthenticatesValidatesTheCursorAndRendersStoredMessages(t *testing.T) {
 	cursor := core.TranscriptCursor{Position: 10, StableID: "agent:10"}
 	backend := &FakeBackend{history: &core.TranscriptHistoryPage{
-		Items:    []*core.TranscriptItem{turnsAgentItem("agent:10", 10, 20, "stored answer")},
+		Items: []*core.TranscriptItem{
+			turnsAgentItem("agent:10", 10, 20, "stored answer"),
+			{StableID: "tool:edit", Position: 11, Body: core.TranscriptBodyTool{
+				Call: core.OpaqueToolCallFromValue(json.RawMessage(`{
+					"toolCallId":"edit", "title":"Edit", "status":"completed",
+					"content":[{"type":"diff","path":"project.txt","oldText":"old\n","newText":"new\nmore\n"}]
+				}`)),
+			}},
+		},
 		Before:   &cursor,
 		Frontier: 20,
 	}}
@@ -424,6 +432,13 @@ func TestEarlierHistoryAuthenticatesValidatesTheCursorAndRendersStoredMessages(t
 	body := mustParse(t, response.Body.String())
 	turnsRequireJSON(t, body, `"stored answer"`, "items", 0, "text")
 	turnsRequireJSON(t, body, `"agent"`, "items", 0, "role")
+	turnsRequireJSON(t, body, `"tool:edit"`, "items", 1, "tool", "stable_id")
+	turnsRequireJSON(t, body, `"done"`, "items", 1, "tool", "tool_status")
+	turnsRequireJSON(t, body, `"✓"`, "items", 1, "tool", "glyph")
+	turnsRequireJSON(t, body, `"done"`, "items", 1, "tool", "tone")
+	turnsRequireJSON(t, body, `"project.txt"`, "items", 1, "tool", "diffstats", 0, "path")
+	turnsRequireJSON(t, body, `2`, "items", 1, "tool", "diffstats", 0, "insertions")
+	turnsRequireJSON(t, body, `1`, "items", 1, "tool", "diffstats", 0, "deletions")
 	wantCursor, err := json.Marshal(cursor)
 	if err != nil {
 		t.Fatal(err)

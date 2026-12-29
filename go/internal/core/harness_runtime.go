@@ -689,7 +689,7 @@ func dshSdkPatchPlace(home string) string {
 // ReadDshPatch follows relative links within the profile and checks the opened
 // file before reading so a concurrent replacement cannot substitute a FIFO.
 func ReadDshPatch(root *os.Root, name string) (RegularFileKind, []byte, error) {
-	return readRegularFile(name, root.OpenFile, root.Stat)
+	return readRegularFile(name, root.OpenFile, root.Stat, nil)
 }
 
 var errDshPatchNotAList = errors.New("not one YAML list of mappings")

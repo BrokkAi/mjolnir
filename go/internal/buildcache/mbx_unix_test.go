@@ -299,8 +299,37 @@ func TestReadLocalStorageConfigRejectsFIFOAndSymlinkToFIFO(t *testing.T) {
 	link := filepath.Join(root, "config.toml")
 	symlink(t, fifo, link)
 	for _, path := range []string{fifo, link} {
-		if _, err := readLocalStorageConfig(path); err == nil || !strings.Contains(err.Error(), "not a regular file") {
+		if _, err := readLocalStorageConfig(path, nil); err == nil || !strings.Contains(err.Error(), "not a regular file") {
 			t.Fatalf("readLocalStorageConfig(%s) = %v, want not a regular file", path, err)
 		}
+	}
+}
+
+// Unix allows replacing a file while the reader holds it open.
+func TestReadLocalStorageConfigReadsTheCheckedFile(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "config.toml")
+	replacement := filepath.Join(dir, "replacement")
+	const original = "cache_dir = '/original'"
+	if err := os.WriteFile(path, []byte(original), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(replacement, []byte("cache_dir = '/replacement'"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	checked := false
+	text, err := readLocalStorageConfig(path, func(name string, opened os.FileInfo) error {
+		info, err := os.Stat(path)
+		if err != nil {
+			return err
+		}
+		if name != path || !os.SameFile(info, opened) {
+			t.Fatal("validation received the wrong configuration")
+		}
+		checked = true
+		return os.Rename(replacement, path)
+	})
+	if err != nil || !checked || text == nil || *text != original {
+		t.Fatalf("did not read the validated configuration (checked=%v, error=%v)", checked, err)
 	}
 }

@@ -160,7 +160,7 @@ type workerCommandLiveness struct {
 
 // workerCommandHolder prints the pid of the worker holding a root's lock, or
 // nothing (hidden).
-type workerCommandWindowsProbe struct{ root, mode, settingsName, startupName, exitName string }
+type workerCommandWindowsProbe struct{ root, mode, home, harness, settingsName, startupName, exitName string }
 type workerCommandPollSuspendWorker struct {
 	root  string
 	pid   uint32

@@ -887,6 +887,19 @@ func (h *ContextHistory) User(id string, prompt []schema.ContentBlock) bool {
 	return h.userWithSource(id, prompt, false)
 }
 
+// WithoutUser is a copy of the history without the entry the start of
+// command id recorded, for a prompt that goes back to the queue unsent. Its
+// next start records it again.
+func (h *ContextHistory) WithoutUser(id string) *ContextHistory {
+	copied := *h
+	copied.Messages = slices.Clone(h.Messages)
+	copied.OpenReplies = slices.Clone(h.OpenReplies)
+	if index := slices.IndexFunc(copied.Messages, func(m EvidenceMessage) bool { return m.ID == "user:"+id }); index >= 0 {
+		copied.removeEntry(index)
+	}
+	return &copied
+}
+
 // HandbackUser includes the parent's assignments only in handback-check
 // evidence.
 func (h *ContextHistory) HandbackUser(id string, prompt []schema.ContentBlock) {

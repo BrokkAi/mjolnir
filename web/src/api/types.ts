@@ -1319,6 +1319,7 @@ export interface TranscriptCursor {
 
 /** `go/internal/client/transcript.go` `HistoryEntry`. */
 export interface HistoryEntry {
+  tool?: BrowserTranscriptEntry;
   stable_id: string;
   position: number;
   role: string;

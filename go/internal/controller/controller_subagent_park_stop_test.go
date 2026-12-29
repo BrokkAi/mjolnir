@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+
 	"slices"
 	"strings"
 	"sync"
@@ -629,21 +630,27 @@ func TestParkingCodexSubagentPullsRefreshedLoginKeyedByStagedProfile(t *testing.
 		if string(adopted) != string(refreshed) {
 			t.Fatalf("adopted = %s", adopted)
 		}
-		// A home staged for another profile (a Move half way through) is
-		// skipped before its login is read or validated, even when that login
-		// is not one this profile's harness could parse.
+		// A partially moved home can hold another profile's valid login.
 		workerRoot, err := core.WorkerRoot(&backend, core.LatchRelaySession)
 		requireNoError(t, err)
 		workerRoot = parkHostPath(t, workerRoot)
 		requireNoError(t, os.MkdirAll(workerRoot, 0o755))
 		requireNoError(t, os.WriteFile(filepath.Join(workerRoot, "ownership.json"), []byte(`{"profile_id":"codex-b"}`), 0o644))
-		requireNoError(t, os.WriteFile(stagedKimi, []byte("not a login"), 0o644))
+		sentinel := []byte(`{"expires_at":300,"refresh_token":"other"}`)
+		requireNoError(t, os.WriteFile(stagedKimi, sentinel, 0644))
+		var checkUnopened func()
+		if currentParkPlacement(t) == parkOnLocalBare {
+			checkUnopened = watchParkLogin(t, stagedKimi)
+		}
 		log := core.NewCapturedLog()
 		previousLogger := slog.Default()
 		slog.SetDefault(slog.New(log))
 		harvested, err = controller.harvestStoppedLogin(ctx, core.LatchRelaySession, &stopped, &backend, executor)
 		slog.SetDefault(previousLogger)
 		requireNoError(t, err)
+		if checkUnopened != nil {
+			checkUnopened()
+		}
 		if harvested {
 			t.Fatal("a home staged for another profile was harvested")
 		}
@@ -656,6 +663,14 @@ func TestParkingCodexSubagentPullsRefreshedLoginKeyedByStagedProfile(t *testing.
 		requireNoError(t, err)
 		if string(adopted) != string(refreshed) {
 			t.Fatalf("adopted = %s", adopted)
+		}
+		requireNoError(t, os.WriteFile(filepath.Join(workerRoot, "ownership.json"), []byte(`{"profile_id":"codex-a"}`), 0644))
+		harvested, err = controller.harvestStoppedLogin(ctx, core.LatchRelaySession, &stopped, &backend, executor)
+		requireNoError(t, err)
+		adopted, err = os.ReadFile(canonicalKimi)
+		requireNoError(t, err)
+		if !harvested || string(adopted) != string(sentinel) {
+			t.Fatalf("matching profile harvested=%v login=%s", harvested, adopted)
 		}
 		stopRefresher()
 		shutdownLatchSessionManager(ctx, t, channels)
