@@ -53,6 +53,7 @@ type HostShared struct {
 	// Stopping is set when the daemon asks the host to stop, before the
 	// host's task ends. A host gone without it set stopped on its own.
 	Stopping atomic.Bool
+	nextHold atomic.Uint64
 }
 
 // String is Rust's Debug.
@@ -293,8 +294,31 @@ func (h TurnReviewHost) ConfirmReviewOpen(ctx context.Context, sessionID string)
 // session with an open review is waiting for its verdict. The error is an
 // OpenReviewUnknown.
 func (h TurnReviewHost) HasOpenReview(ctx context.Context, sessionID string) (bool, error) {
+	return h.queryReview(ctx, sessionID, 0)
+}
+
+// HoldSettlement keeps new pushes waiting if the review is closed.
+// Always call release when finished.
+func (h TurnReviewHost) HoldSettlement(ctx context.Context, sessionID string) (bool, func(), error) {
+	token := h.Shared.nextHold.Add(1)
+	release := func() {
+		// A stopped host has already discarded its holds.
+		_ = sendHostEvent(h.Events, releaseSettlement{token})
+	}
+	open, err := h.queryReview(ctx, sessionID, token)
+	if err != nil || open {
+		// Cancellation may have raced a grant whose reply we never read.
+		if err != nil {
+			release()
+		}
+		return open, func() {}, err
+	}
+	return false, release, nil
+}
+
+func (h TurnReviewHost) queryReview(ctx context.Context, sessionID string, token uint64) (bool, error) {
 	reply, answer := async.NewOneshot[async.Result[bool]]()
-	if err := sendHostEvent(h.Events, HostEventHasOpenReview{SessionID: sessionID, Reply: reply}); err != nil {
+	if err := sendHostEvent(h.Events, HostEventHasOpenReview{SessionID: sessionID, hold: token, Reply: reply}); err != nil {
 		return false, h.stopped()
 	}
 	result, err := answer.Recv(ctx)

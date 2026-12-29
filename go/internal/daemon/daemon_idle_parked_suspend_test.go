@@ -1903,3 +1903,7 @@ func TestIdleParkedSkipsRemovedHostBeforeAndAfterPreparation(t *testing.T) {
 	resumeMust(t, <-done)
 	checkSkipped()
 }
+
+func (e reconcileTestExports) HoldChildSettlement(ctx context.Context, id string) (childReview, func()) {
+	return e.ChildReview(ctx, id), func() {}
+}
