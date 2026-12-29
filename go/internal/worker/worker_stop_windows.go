@@ -120,10 +120,6 @@ func WorkerStopStop(root string, grace time.Duration) error {
 // job terminated at once. False when the job is already gone; the caller
 // then checks the lock.
 func stopWorkerGracefully(pid uint32, birth string, grace time.Duration) (bool, error) {
-	identity, err := core.WindowsWorkerIdentity(pid, birth)
-	if err != nil {
-		return false, err
-	}
 	job, found, err := core.OpenNamedJob(core.WorkerJobName(pid, birth))
 	if err != nil || !found {
 		return false, err
@@ -135,7 +131,7 @@ func stopWorkerGracefully(pid uint32, birth string, grace time.Duration) (bool, 
 	}
 	var waitErr error
 	if signalled {
-		waitErr = core.WaitWorkerExit(identity, grace)
+		_, waitErr = core.WaitForProcessExitByBirth(pid, birth, grace)
 	}
 	// What the worker left in its job ends as Unix kills what outlived it in
 	// its tree. Once the job is empty, no process of this worker holds the

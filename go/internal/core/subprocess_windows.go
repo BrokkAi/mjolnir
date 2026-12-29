@@ -546,37 +546,41 @@ func parseWindowsBirthFiletime(birth string) (uint64, bool) {
 }
 
 // WaitForProcessExitByBirth waits, up to timeout, for the process pid whose
-// birth identity is processBirth to exit. A process that is gone, or whose pid
-// another process now holds, needs no wait.
-func WaitForProcessExitByBirth(pid uint32, processBirth string, timeout time.Duration) error {
+// birth identity is processBirth to exit, and reports whether it did. A
+// process that is gone, or whose pid another process now holds, has exited.
+// A timeout is not an error: it returns false.
+func WaitForProcessExitByBirth(pid uint32, processBirth string, timeout time.Duration) (bool, error) {
 	expected, ok := parseWindowsBirthFiletime(processBirth)
 	if !ok {
-		return errors.New("invalid Windows process birth identity")
+		return false, errors.New("invalid Windows process birth identity")
 	}
 	handle, err := windows.OpenProcess(windows.PROCESS_QUERY_LIMITED_INFORMATION|processSynchronize, false, pid)
 	if err != nil {
 		if errors.Is(err, windows.ERROR_INVALID_PARAMETER) || errors.Is(err, windows.ERROR_NOT_FOUND) {
-			return nil
+			return true, nil
 		}
-		return fmt.Errorf("open process %d: %w", pid, err)
+		return false, fmt.Errorf("open process %d: %w", pid, err)
 	}
 	defer windows.CloseHandle(handle)
 	birth, err := processCreationTime(handle)
 	if err != nil {
-		return fmt.Errorf("get process creation time: %w", err)
+		return false, fmt.Errorf("get process creation time: %w", err)
 	}
 	if birth != expected {
-		return nil
+		return true, nil
 	}
-	millis := uint32(min(timeout.Milliseconds(), int64(^uint32(0)-1)))
+	millis := uint32(min(max(timeout, 0).Milliseconds(), int64(^uint32(0)-1)))
 	event, err := windows.WaitForSingleObject(handle, millis)
-	if err != nil {
-		return fmt.Errorf("wait for process exit: %w", err)
+	switch {
+	case err != nil:
+		return false, fmt.Errorf("wait for process exit: %w", err)
+	case event == windows.WAIT_OBJECT_0:
+		return true, nil
+	case event == uint32(windows.WAIT_TIMEOUT):
+		return false, nil
+	default:
+		return false, fmt.Errorf("wait for process %d: unexpected wait result %d", pid, event)
 	}
-	if event == uint32(windows.WAIT_TIMEOUT) {
-		return fmt.Errorf("process %d did not exit before teardown deadline", pid)
-	}
-	return nil
 }
 
 // SpawnDetachedWorkerWindows starts command detached from this process, its
