@@ -233,7 +233,7 @@ func (r *DurableRelay) liveSyncQueue() ([]core.QueuedRelayPrompt, *core.ActiveRe
 // startedConfigurationChanges are the queue entries for configuration changes
 // that have started and not settled, in acceptance order.
 func (r *DurableRelay) startedConfigurationChanges() []core.QueuedRelayPrompt {
-	ids := r.acceptedCommandIDs(func(_ string, dispatch core.RelayDispatchRecord) bool {
+	ids := r.snapshot.AcceptedCommandIDs(func(dispatch core.RelayDispatchRecord) bool {
 		config := core.RelayCommandIsConfiguration(dispatch.Command)
 		return config && (dispatch.State == core.RelayDispatchStatePending || dispatch.State == core.RelayDispatchStateInFlight)
 	})

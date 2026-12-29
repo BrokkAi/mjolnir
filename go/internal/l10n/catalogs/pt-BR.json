@@ -3250,6 +3250,7 @@
     "Paste failed: %s": "Falha ao colar: %s",
     "Paste failed: %v": "Falha ao colar: %v",
     "Paste failed: %v; this agent accepts only clipboard text": "Falha ao colar: %v; este agente aceita apenas texto da área de transferência",
+    "Path below ~ must not name a drive or alternate stream.": "O caminho sob ~ não deve indicar uma unidade nem um fluxo de dados alternativo.",
     "Path completion failed: %s": "Falha no preenchimento automático do caminho: %s",
     "Path must not contain '..'.": "O caminho não deve conter '..'.",
     "Path to the mj executable on the destination": "Caminho do executável mj no destino",

@@ -187,6 +187,7 @@ type dsAction struct {
 	kind      dsActionKind
 	delivered bool
 	block     string
+	commandID string
 }
 
 // dsSteeringModel is Rust's SteeringModel: OldGate is Option<Retry>, nil for
@@ -325,15 +326,6 @@ func dsSteeringHeld(snapshot *RelaySnapshot) bool {
 	}
 	_, held := snapshot.Steering.UncertainHeldPrompt()
 	return held
-}
-
-func dsMayPromote(snapshot *RelaySnapshot, commandID string) bool {
-	held, ok := dsStep(snapshot, DispatchEventQueuedDispatchHold{}).(DispatchEffectQueuedDispatchHeld)
-	if !ok || held.Held {
-		return false
-	}
-	allowed, ok := dsStep(snapshot, DispatchEventSteeringQueueAllowed{CommandID: &commandID}).(DispatchEffectSteeringQueueAllowed)
-	return ok && allowed.Allowed
 }
 
 func dsFacts(snapshot *RelaySnapshot) ActivityFacts {
@@ -534,18 +526,15 @@ func (m *dsSteeringModel) Actions(s dsState) []dsAction {
 	if s.activeDone && dsSteeringHeld(&s.snapshot) && !s.resolved {
 		out = append(out, dsAction{kind: dsActionResolve})
 	}
-	if s.activeDone && !s.promptDone && s.snapshot.ActivePrompt == nil &&
-		dsMayPromote(&s.snapshot, "prompt") &&
-		len(s.snapshot.QueuedPrompts) > 0 && s.snapshot.QueuedPrompts[0].CommandID == "prompt" {
+	promotion := dmPromotionID(&s.snapshot)
+	if s.activeDone && !s.promptDone && promotion == "prompt" {
 		out = append(out, dsAction{kind: dsActionPromote})
 	}
 	if s.snapshot.ActivePrompt != nil && s.snapshot.ActivePrompt.CommandID == "prompt" && !s.promptDone {
 		out = append(out, dsAction{kind: dsActionFinishPrompt})
 	}
-	if s.snapshot.ActivePrompt == nil && len(s.snapshot.QueuedPrompts) > 0 &&
-		IsRestartContinuation(s.snapshot.QueuedPrompts[0].CommandID) &&
-		dsMayPromote(&s.snapshot, s.snapshot.QueuedPrompts[0].CommandID) {
-		out = append(out, dsAction{kind: dsActionFinishContinuation})
+	if IsRestartContinuation(promotion) {
+		out = append(out, dsAction{kind: dsActionFinishContinuation, commandID: promotion})
 	}
 	// R1 explores lost replies at all stages; this scenario checks the
 	// same-ID retry after settlement and a crash to avoid redundant paths.
@@ -715,7 +704,7 @@ func (m *dsSteeringModel) NextState(old dsState, action dsAction) (dsState, bool
 		dsComplete(t, &s.snapshot, "prompt")
 		s.promptDone = true
 	case dsActionFinishContinuation:
-		id := s.snapshot.QueuedPrompts[0].CommandID
+		id := action.commandID
 		dmApply(t, &s.snapshot, RelayObservationCommandStarted{CommandID: id, StartedAtMs: 0})
 		dsClaimAndReceive(t, &s, id, m.nativeMutant)
 		dsComplete(t, &s.snapshot, id)
@@ -758,7 +747,7 @@ func (m *dsSteeringModel) NextState(old dsState, action dsAction) (dsState, bool
 func (m *dsSteeringModel) system() *modelcheck.System[dsState] {
 	sys := modelcheck.New(m.InitStates()...).Actor(m)
 	sys.Invariant("held_prompt_not_sent_before_resolution", dmInvariant(func(s dsState) bool {
-		return !s.promptStartedUnderHold && (!dsSteeringHeld(&s.snapshot) || !dsMayPromote(&s.snapshot, "prompt"))
+		return !s.promptStartedUnderHold && (!dsSteeringHeld(&s.snapshot) || dmPromotionID(&s.snapshot) != "prompt")
 	}))
 	sys.Invariant("no_claim_under_hold", dmInvariant(func(s dsState) bool { return !s.promptStartedUnderHold }))
 	sys.Invariant("blocked_automatic_steer_refused", dmInvariant(func(s dsState) bool { return !s.automaticAllowed }))
