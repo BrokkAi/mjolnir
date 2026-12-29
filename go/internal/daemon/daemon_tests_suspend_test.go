@@ -790,6 +790,7 @@ func TestSpawnOrchestratorChecksDestinationAndDoesNotSaveRejectedProjects(t *tes
 	policy := core.SubagentPolicy{Mode: core.SubagentPolicyMjolnir, Orchestrators: true}
 	parent.Subagents = &policy
 	resumeSaveSession(t, &parent)
+	supplyOrchestratorTestEngines(t)
 	runtime := testRuntimeStateLoadingTheStore(t)
 	str := func(value string) *string { return &value }
 	repos := func(values ...string) *[]string {

@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"os"
+	"path/filepath"
 	"reflect"
 	"slices"
 	"strings"
@@ -1056,9 +1058,20 @@ func TestRetainedSSHLoginPreservesNitroPoolUntilItRunsAnotherContainerKind(t *te
 	}
 }
 
+// The availability projection looks up engine executables on PATH.
+func supplyOrchestratorTestEngines(t *testing.T) {
+	t.Helper()
+	bin := t.TempDir()
+	for _, name := range []string{"docker", "docker.exe", "podman", "podman.exe"} {
+		resumeMust(t, os.WriteFile(filepath.Join(bin, name), nil, 0o755))
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+}
+
 // #1911: Suggest a container that can admit the orchestrator at its requested size.
 func TestBareOrchestratorSuggestsLocalContainerWithCapacity(t *testing.T) {
 	isolateTestStore(t)
+	supplyOrchestratorTestEngines(t)
 	const local = `use container target "docker"`
 	const remote = `use container target "a-remote"`
 	configFor := func(hard bool) core.Config {
@@ -1071,7 +1084,10 @@ func TestBareOrchestratorSuggestsLocalContainerWithCapacity(t *testing.T) {
 			"docker":   core.TargetTemplateLocalDocker{ContainerTemplate: template},
 			"podman":   core.TargetTemplateLocalPodman{ContainerTemplate: template},
 		})
-		config.Bundles = map[string]core.ProjectBundle{"hel": {CPUs: ptrTo("4"), Memory: ptrTo("16g")}}
+		config.Bundles = map[string]core.ProjectBundle{"hel": {
+			PrimaryRepo: "hel", CPUs: ptrTo("4"), Memory: ptrTo("16g"),
+			Repositories: []core.ProjectRepository{{ID: "hel", Github: ptrTo("example/hel"), Destination: "hel"}},
+		}}
 		return config
 	}
 	repos := &[]string{"https://github.com/example/project.git"}
@@ -1115,13 +1131,32 @@ func TestBareOrchestratorSuggestsLocalContainerWithCapacity(t *testing.T) {
 	state = newCapacityConfigFixture(t, hard, hosts).state
 	fill(state, hard, "docker", container(2, 20<<30))
 	check(state, repos, "12 GiB available fits separate repos", local)
+	check(state, &[]string{"https://github.com/example/hel.git"}, "12 GiB available cannot fit existing URL project", remote)
 	check(state, nil, "12 GiB available cannot fit parent bundle", remote)
 	fill(state, hard, "podman", container(2, 10<<30))
 	check(state, repos, "2 GiB available cannot fit default size", remote)
 	fill(state, hard, "a-remote", container(2, 32<<30))
-	check(state, repos, "both hard limits refuse", "configure and choose a container target")
+	check(state, repos, "both hard limits refuse", "No enabled container target is currently available for this project; check list_targets and retry when capacity is available")
 
 	state = newCapacityConfigFixture(t, hard, hosts).state
 	fill(state, hard, "podman", nil)
 	check(state, repos, "incomplete local budget with hard limit", remote)
+
+	bare := capacityConfig(map[string]core.TargetTemplate{"bare": core.TargetTemplateLocalBare{}})
+	check(newCapacityConfigFixture(t, bare, nil).state, repos, "no containers", "configure and choose a container target")
+
+	const op = "11111111111111111111111111111111"
+	ec2 := configFor(false)
+	delete(ec2.Targets, "b-remote")
+	target := ec2.Targets["a-remote"].(core.TargetTemplateSshPodman)
+	target.SSH.IdentityFile = ptrTo(filepath.Join(core.Ec2RecordsDir(), op, "id_ed25519"))
+	ec2.Targets["a-remote"] = target
+	state = newCapacityConfigFixture(t, ec2, hosts).state
+	fill(state, ec2, "docker", container(2, 30<<30))
+	check(state, repos, "available EC2 host", remote)
+	resumeMust(t, store.RecordEc2Termination(store.Ec2TerminatedOperationRecord{Operation: op, TargetName: "a-remote", Region: "region"}))
+	check(state, repos, "terminated EC2 host", local)
+
+	t.Setenv("PATH", t.TempDir())
+	check(newCapacityConfigFixture(t, soft, hosts).state, repos, "missing local engines", remote)
 }
