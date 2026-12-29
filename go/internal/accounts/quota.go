@@ -1645,7 +1645,7 @@ func saveKimiCredentials(path string, credentials *kimiCredentials) error {
 	if err := encoder.Encode(credentials); err != nil {
 		return err
 	}
-	if err := core.AtomicWrite(path, body.Bytes()); err != nil {
+	if err := core.AtomicWriteExisting(path, body.Bytes()); err != nil {
 		return fmt.Errorf("save refreshed Kimi Code credentials: %w", err)
 	}
 	return nil

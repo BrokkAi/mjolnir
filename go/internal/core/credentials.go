@@ -509,7 +509,7 @@ func prepareTokenFile(label, path string) error {
 	if !ok {
 		return fmt.Errorf("%s path has no directory", label)
 	}
-	if err := CreateOwnerOnlyDirectory(directory); err != nil {
+	if err := CreateCredentialDirectory(directory); err != nil {
 		return err
 	}
 	info, err := os.Lstat(path)
@@ -890,10 +890,10 @@ func CopilotStoreLoginInHome(home string) (string, bool, error) {
 	if err := settings.Patch([]byte(`[{"op":"add","path":"/storeTokenPlaintext","value":true}]`)); err != nil {
 		return path, false, fmt.Errorf("set storeTokenPlaintext in %s: %w", path, err)
 	}
-	if err := os.MkdirAll(home, 0o700); err != nil {
+	if err := CreateCredentialDirectory(home); err != nil {
 		return path, false, err
 	}
-	return path, true, AtomicWrite(path, settings.Pack())
+	return path, true, AtomicWriteExisting(path, settings.Pack())
 }
 
 // LoginStatus is how a profile's harness login stands. It serializes as
@@ -1086,34 +1086,122 @@ func ReadCredentialFile(kind HarnessKind, path string) (CredentialSnapshot, []by
 // write or widening its permissions. Refuses a symlinked destination so a
 // compromised session home cannot redirect the write.
 func WriteCredentialFile(kind HarnessKind, path string, bytes []byte) error {
-	if err := ValidateCredentialPayload(kind, bytes); err != nil {
+	if _, err := prepareCredentialWrite(kind, path, bytes); err != nil {
 		return err
 	}
-	if err := refuseSymlinkedToken("credential", path); err != nil {
-		return err
-	}
-	if err := prepareCredentialParent(path); err != nil {
-		return err
-	}
-	// AtomicWrite creates the temporary file with mode 0600 and renames it
-	// over the destination, so the installed file is never world-readable.
-	return AtomicWrite(path, bytes)
+	return AtomicWriteExisting(path, bytes)
 }
 
-// prepareCredentialParent creates the directory a credential file is written
-// into and restricts it to its owner. Every write of a credential file runs it
-// before the write.
-func prepareCredentialParent(path string) error {
-	parent, ok := credentialParent(path)
-	if !ok {
-		return nil
+// AtomicWriteSecret prepares the path for a secret kept in a shared
+// directory, such as the configuration directory containing secrets.toml.
+func AtomicWriteSecret(path string, body []byte) error {
+	if err := CreateCredentialDirectory(filepath.Dir(path)); err != nil {
+		return err
 	}
-	if err := os.MkdirAll(parent, 0o777); err != nil {
-		return fmt.Errorf("create %s: %w", parent, err)
+	return AtomicWriteExisting(path, body)
+}
+
+// CreateCredentialDirectory creates missing directories owner-only and
+// syncs the path on its filesystem without changing an existing shared home.
+func CreateCredentialDirectory(directory string) error {
+	_, err := prepareCredentialDirectory(directory, false)
+	return err
+}
+
+func prepareCredentialWrite(kind HarnessKind, path string, bytes []byte) (string, error) {
+	if err := ValidateCredentialPayload(kind, bytes); err != nil {
+		return "", err
 	}
-	if runtime.GOOS != "windows" {
-		if err := os.Chmod(parent, 0o700); err != nil {
-			return fmt.Errorf("restrict permissions on %s: %w", parent, err)
+	if err := refuseSymlinkedToken("credential", path); err != nil {
+		return "", err
+	}
+	parent, private := credentialParent(path)
+	if !private {
+		parent = "." // A bare filename doesn't make the working directory private.
+	}
+	return prepareCredentialDirectory(parent, private)
+}
+
+// A concurrent creator can have made any ancestor visible without syncing
+// it. Sync the resolved chain on every call, including the directory
+// that contains a symlinked home's real entry.
+func prepareCredentialDirectory(directory string, restrict bool) (string, error) {
+	if err := CreateOwnerOnlyDirectory(directory); err != nil {
+		return "", err
+	}
+	// A private directory left at 0300 needs read permission for fsync.
+	if restrict && runtime.GOOS != "windows" {
+		if err := os.Chmod(directory, 0o700); err != nil {
+			return "", fmt.Errorf("restrict permissions on %s: %w", directory, err)
+		}
+	}
+	canonical, err := Canonicalize(directory)
+	if err != nil {
+		return "", fmt.Errorf("resolve credential directory %s: %w", directory, err)
+	}
+	if err := syncCredentialPath(directory, canonical); err != nil {
+		return "", err
+	}
+	return canonical, nil
+}
+
+// A symlink's entry belongs to its containing directory, which can be
+// outside the resolved credential tree. Follow the spellings of link
+// targets too: a target can itself name another link.
+func syncCredentialPath(directory, canonical string) error {
+	visited := make(map[string]struct{})
+	if err := syncDirectoryChain(canonical, true, visited); err != nil {
+		return err
+	}
+	if runtime.GOOS == "windows" {
+		return nil // No directory fsync.
+	}
+	absolute, err := AbsolutePath(directory)
+	if err != nil || absolute == canonical {
+		return err
+	}
+	seen := make(map[string]struct{})
+	pending := []string{absolute}
+	for len(pending) > 0 {
+		path := strings.TrimRight(pending[len(pending)-1], "/")
+		pending = pending[:len(pending)-1]
+		if path == "" {
+			path = "/"
+		}
+		if _, ok := seen[path]; ok {
+			continue
+		}
+		seen[path] = struct{}{}
+		resolved, err := Canonicalize(path)
+		if err != nil {
+			return err
+		}
+		if err := syncDirectoryChain(resolved, false, visited); err != nil {
+			return err
+		}
+		if path == resolved {
+			continue // The rest of this spelling is the physical chain.
+		}
+		parent, ok := pathParent(path)
+		if !ok {
+			continue
+		}
+		pending = append(pending, parent)
+		info, err := os.Lstat(path)
+		if err != nil {
+			return err
+		}
+		if ModeIsLink(info.Mode()) {
+			target, err := os.Readlink(path)
+			if err != nil {
+				return err
+			}
+			// Keep .. until after the links before it have been followed.
+			target, err = AbsolutePath(PathPush(parent, target))
+			if err != nil {
+				return err
+			}
+			pending = append(pending, target)
 		}
 	}
 	return nil
