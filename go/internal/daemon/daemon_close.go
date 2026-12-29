@@ -1742,12 +1742,12 @@ func (r *RuntimeState) suspendAdmitted(ctx context.Context, sessionAdmission *co
 						restoredRecord.State = core.SessionStateParked
 						if rbErr := store.RollbackAutoSuspendedClosing(&restoredRecord); rbErr == nil {
 							return struct{}{}, nil
-						} else if accepted.StateBeforeClose() == core.SessionStateParked {
+						} else if accepted.State == core.SessionStateParked {
 							return struct{}{}, rbErr
 						}
 					}
 				}
-				durable.State = accepted.StateBeforeClose()
+				durable.State = accepted.State
 				durable.UpdatedAt = core.FormatChronoRFC3339(time.Now())
 				return struct{}{}, store.SaveSession(durable)
 			}

@@ -2432,7 +2432,7 @@ func (c *Controller) suspendSessionControlledWithManager(ctx context.Context, ad
 			return false, failure
 		}
 		if !originDelta.accepted() {
-			if err := originDelta.accept(executor, previous.StateBeforeClose() == core.SessionStateParked, owningSuspend); err != nil {
+			if err := originDelta.accept(executor, previous.State == core.SessionStateParked, owningSuspend); err != nil {
 				return false, err
 			}
 		}
@@ -3360,7 +3360,7 @@ func (c *Controller) recoverInterruptedCloseAdmitted(ctx context.Context, admiss
 	cleanup := core.NewShutdownOnly(executor)
 	// A durable acceptance identifies a final sync. Older Closing intents
 	// may have sealed the relay without one and must first ask its state.
-	if (veto || consent.HistoryOnly || consent.WithoutCheckpoint || beforeClose != nil) && session.Target != nil {
+	if (veto || consent.HistoryOnly || consent.WithoutCheckpoint || beforeClose != nil || session.StateBeforeClose() == core.SessionStateParked) && session.Target != nil {
 		reader := executor
 		if cancelled {
 			reader = cleanup
@@ -3372,16 +3372,34 @@ func (c *Controller) recoverInterruptedCloseAdmitted(ctx context.Context, admiss
 			}
 			return false, err
 		}
+		// The daemon can exit between a Parked owner's Closing intent and the
+		// target's ACCEPTED. Finish that acceptance with the parked identity,
+		// replacing a stale live one left from before the session parked.
+		if session.StateBeforeClose() == core.SessionStateParked && !attempt.alreadyQuiescent() {
+			pending := func(err error) error {
+				if settlement.IsSuspendLike() {
+					return withLifecycleFailureReason(err, sessiontypes.LifecycleFailureReasonSuspendPending)
+				}
+				return err
+			}
+			if attempt.accepted() {
+				if err := attempt.reconcileAcceptancePolicy(reader, core.SessionStateParked, settlement.IsSuspendLike()); err != nil {
+					return false, pending(err)
+				}
+			}
+			if !attempt.accepted() {
+				if err := attempt.accept(cleanup, true, settlement.IsSuspendLike()); err != nil {
+					return false, pending(err)
+				}
+			}
+		}
 		if err := attempt.loadClosingCancellation(); err != nil {
 			return false, err
 		}
 		if err := attempt.promoteRestart(); err != nil {
 			return false, err
 		}
-		// A Closing row accepted from Parked may have lost the daemon before
-		// its target ACCEPTED marker. It has no live relay to discover, so it
-		// takes the controlled suspend, which accepts with the parked identity.
-		if attempt.alreadyQuiescent() || attempt.accepted() || session.StateBeforeClose() == core.SessionStateParked {
+		if attempt.alreadyQuiescent() || attempt.accepted() {
 			return c.suspendSessionControlledWithManager(ctx, admission, sessionID, executor, manager, nil, SourceTargetDispositionDestroy, consent, beforeClose, takeReservationLease(heldReservation), capture, settlement, retry)
 		}
 	}
@@ -5819,12 +5837,15 @@ func applyCloseCheckpointFailure(record *core.SessionRecord, previous *core.Sess
 }
 
 // The state a session goes back to when its close stops before sealing the
-// relay: the state it had when the close was accepted. `Closing` with no
-// recorded source is only the intent of this close, or of one interrupted
-// before it sealed the relay, and the relay is still open, so the session is
-// running.
+// relay. A Closing row accepted from Error or Lost goes back to that state,
+// which its stored source remembers. Any other `Closing` is only the intent of
+// this close, or of one interrupted before it sealed the relay, and the relay
+// is still open, so the session is running.
 func stateAfterUnsealedClose(previous *core.SessionRecord) core.SessionState {
-	if source := previous.StateBeforeClose(); source != core.SessionStateClosing {
+	if previous.State != core.SessionStateClosing {
+		return previous.State
+	}
+	if source := previous.StateBeforeClose(); source == core.SessionStateError || source == core.SessionStateLost {
 		return source
 	}
 	return core.SessionStateRunning

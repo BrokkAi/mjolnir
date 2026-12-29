@@ -6791,15 +6791,16 @@ func TestSchemaRollbackReasonMigration(t *testing.T) {
 }
 
 func TestSchemaSourceStateMigration(t *testing.T) {
+	previous := sourceStateRevision - 1
 	path := dtDatabase(t, "store.sqlite3")
 	dtOK(t, schemaTestWriter(t, path).Close())
-	stampSchemaVersion(t, path, rollbackReasonRevision)
+	stampSchemaVersion(t, path, previous)
 	db := schemaTestOpen(t, path)
-	schemaTestExpectState(t, schemaTestState(t, db), rollbackReasonRevision, rollbackReasonRevision)
+	schemaTestExpectState(t, schemaTestState(t, db), previous, previous)
 	dtOK(t, db.Close())
 	db = schemaTestWriter(t, path)
 	defer db.Close()
 	state := schemaTestState(t, db)
-	schemaTestExpectState(t, state, sourceStateRevision, sourceStateRevision)
-	schemaTestIncompatible(t, state.ensureSupportedBy(rollbackReasonRevision), sourceStateRevision)
+	schemaTestExpectState(t, state, schemaVersion, minimumCompatibleVersion)
+	schemaTestIncompatible(t, state.ensureSupportedBy(previous), minimumCompatibleVersion)
 }
