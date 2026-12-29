@@ -751,18 +751,33 @@ func TestPublishSessionRetainsUnverifiedPolicy(t *testing.T) {
 
 // Run the test binary as podman so multiline container commands also work on Windows.
 func init() {
-	if os.Getenv("MJ_TEST_CACHE_UPGRADE") == "" || strings.TrimSuffix(filepath.Base(os.Args[0]), ".exe") != "podman" {
+	fail := os.Getenv("MJ_TEST_CACHE_UPGRADE")
+	if fail == "" || strings.TrimSuffix(filepath.Base(os.Args[0]), ".exe") != "podman" {
 		return
 	}
-	if strings.Contains(strings.Join(os.Args, " "), "worker build-id") {
+	command := strings.Join(os.Args[1:], " ")
+	switch {
+	case strings.Contains(command, "worker build-id"):
 		fmt.Println(core.WorkerBuildID())
-		os.Exit(0)
+	case strings.Contains(command, "mj-mbx-sweep"):
+		fmt.Fprintln(os.Stderr, "cache fixture unavailable")
+		os.Exit(1)
+	case strings.Contains(command, fail):
+		fmt.Fprintln(os.Stderr, "fixture failed at "+fail)
+		os.Exit(1)
 	}
-	fmt.Fprintln(os.Stderr, "cache fixture unavailable")
-	os.Exit(1)
+	os.Exit(0)
 }
 
 func TestAutomaticWorkerUpgradeReportsPrivateCacheWarning(t *testing.T) {
+	for _, name := range []string{"verified", "unverified"} {
+		t.Run("worker-"+name, func(t *testing.T) {
+			testAutomaticWorkerUpgradeCacheWarning(t, name == "unverified")
+		})
+	}
+}
+
+func testAutomaticWorkerUpgradeCacheWarning(t *testing.T, unverified bool) {
 	if !startupPromptTestStore(t) {
 		return
 	}
@@ -775,31 +790,61 @@ func TestAutomaticWorkerUpgradeReportsPrivateCacheWarning(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Setenv("PATH", dir)
-	t.Setenv("MJ_TEST_CACHE_UPGRADE", "1")
-	session := containerUpgradeTestSession(core.TargetLocatorLocalPodman{ContainerID: strings.Repeat("a", 64), WorkspaceStorage: core.PodmanWorkspaceLocatorContainerLayer{}}, "podman")
-	settings := core.TargetRuntimeSettingsFromTemplate(core.TargetTemplateLocalPodman{})
-	session.TargetRuntime = &settings
-	session.BuildCache = &core.SessionBuildCache{Host: "local", Directory: dir}
-	if err := store.SaveSession(&session); err != nil {
+	t.Setenv(core.LatchRelayMaxProtocol, fmt.Sprint(core.RelayProtocolVersion))
+	ctl, channels, handle := controller.CloseCutControllerPlaced(t, t.Context(), core.SessionStateRunning, false, func(session *core.SessionRecord, _ *core.Config) {
+		session.Target = core.TargetLocatorLocalPodman{ContainerID: strings.Repeat("a", 64), WorkspaceStorage: core.PodmanWorkspaceLocatorContainerLayer{}}
+		session.TargetTemplateID = "podman"
+		settings := core.TargetRuntimeSettingsFromTemplate(core.TargetTemplateLocalPodman{})
+		session.TargetRuntime = &settings
+		session.BuildCache = &core.SessionBuildCache{Host: "local", Directory: dir}
+	})
+	controller.WaitUntilTheActorServesAgain(t.Context(), handle)
+	if err := ctl.Config.Save(); err != nil {
 		t.Fatal(err)
 	}
-	for _, name := range []string{"verified", "unverified"} {
-		t.Run(name, func(t *testing.T) {
-			state := testRuntimeState(t)
-			observation := WorkerUpgradeObservation{runtime: state, Session: session, Config: core.NewSharedSnapshot(runtimeTestConfig()), WorkerBuild: buildOf("old"), Quiet: true, Unverified: name == "unverified"}
-			gate := core.NewRecoveryGate()
-			attempt, refusal := gate.TryStart(session.ID, core.BackgroundWorkWorkerPreparation)
-			if refusal != nil {
-				t.Fatal(refusal)
-			}
-			defer attempt.Release()
-			outcome, _, err := attemptWorkerUpgrade(state.sessionManager)(observation, attempt)
-			if err == nil || !strings.Contains(err.Error(), "prepare the current managed harness") {
-				t.Fatalf("upgrade = %v, %v", outcome, err)
-			}
-			requirePrivateCacheWarning(t, state, session.ID, "Rust build cache is unavailable")
-		})
+	// No daemon update reader runs in this fixture.
+	channels.Updates.Wake.Close()
+	for {
+		if _, ok := channels.Updates.TryRecv(); !ok {
+			break
+		}
 	}
+	state := moveTestRuntime(t, ctl, channels.Control)
+	session, _ := ctl.State.Sessions.Get(core.LatchRelaySession)
+	observation := WorkerUpgradeObservation{
+		runtime: state, Session: session, Config: core.NewSharedSnapshot(ctl.Config),
+		WorkerBuild: buildOf("old"), Quiet: true, Unverified: unverified,
+	}
+	upgrade := func(fail string) {
+		t.Helper()
+		t.Setenv("MJ_TEST_CACHE_UPGRADE", fail)
+		attempt, refusal := channels.Control.SessionGate.TryStart(session.ID, core.BackgroundWorkWorkerPreparation)
+		if refusal != nil {
+			t.Fatal(refusal)
+		}
+		defer attempt.Release()
+		outcome, _, err := attemptWorkerUpgrade(channels.Control)(observation, attempt)
+		if err == nil || !strings.Contains(err.Error(), "fixture failed at "+fail) {
+			t.Fatalf("expected failure at %s, got %v, %v", fail, outcome, err)
+		}
+	}
+	upgrade("prepare-harness")
+	state.notices.With(func(entries *[]surfaceNotice) {
+		if len(*entries) != 0 {
+			t.Errorf("failed preparation published notices: %+v", *entries)
+		}
+	})
+
+	// The stop path checks the container after installing the reserved replacement.
+	upgrade("container ls")
+	phase, err := store.WorkerRestartPhaseOf(session.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if phase == nil || *phase != store.WorkerRestartPhaseSwapping {
+		t.Fatal("worker replacement did not reach the swapping phase")
+	}
+	requirePrivateCacheWarning(t, state, session.ID, "Rust build cache is unavailable")
 }
 
 func TestRefusedParkKeepsTheUpgradeNoticeOwner(t *testing.T) {
