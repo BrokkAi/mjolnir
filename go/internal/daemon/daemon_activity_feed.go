@@ -461,7 +461,34 @@ func activityResolved(p *wiretypes.RuntimeProjection, r store.ActivityRow, lifec
 	if _, active := lifecycles[id]; active {
 		return false
 	}
-	return !record.State.IsActive() || v != nil && v.Connected
+	return !record.State.IsActive() || v != nil && v.Connected || elicitationDropped(p, id, r)
+}
+
+// elicitationDropped is whether the holder's last report, which its transcript
+// tail keeps while the worker is unreachable, no longer lists the elicitation
+// r: it has ended. Native requests are not in that report.
+func elicitationDropped(p *wiretypes.RuntimeProjection, holder string, r store.ActivityRow) bool {
+	tail := p.Transcripts.GetShared(holder)
+	if r.Kind != core.ActivityForm || r.Native || tail == nil {
+		return false
+	}
+	slot := core.FormSlotKey(holder, false, r.RequestID)
+	return !slices.ContainsFunc(tail.Header.PendingElicitations, func(request core.ElicitationRequest) bool {
+		return core.FormSlotKey(holder, false, request.ID) == slot
+	})
+}
+
+// activityLifecycles is the sessions with a lifecycle operation in progress,
+// for activityResolved.
+func activityLifecycles(p *wiretypes.RuntimeProjection) map[string]struct{} {
+	if len(p.Metadata.Lifecycles) == 0 {
+		return nil
+	}
+	lifecycles := make(map[string]struct{}, len(p.Metadata.Lifecycles))
+	for _, op := range p.Metadata.Lifecycles {
+		lifecycles[op.SessionID] = struct{}{}
+	}
+	return lifecycles
 }
 
 // A slot can be reused between two publications. A missing raise time
@@ -510,13 +537,7 @@ func reconcileActivity(s *store.ActivityState, p *wiretypes.RuntimeProjection, a
 
 func reconcileLiveActivity(s *store.ActivityState, p *wiretypes.RuntimeProjection, live, arrivals []core.ActivityFeedEntry) {
 	fresh, keys := activityCandidates(s, p, live, arrivals)
-	var lifecycles map[string]struct{}
-	if len(p.Metadata.Lifecycles) > 0 {
-		lifecycles = make(map[string]struct{}, len(p.Metadata.Lifecycles))
-		for _, op := range p.Metadata.Lifecycles {
-			lifecycles[op.SessionID] = struct{}{}
-		}
-	}
+	lifecycles := activityLifecycles(p)
 	for key, r := range s.Rows {
 		if record := p.Records.GetShared(r.SessionID); record.CompletionDiscarded(r.Completion) {
 			r.AnswerDismissed = true
@@ -763,6 +784,8 @@ func (c *activityReconciliation) unchanged(current *activityPublication, p *wire
 		slices.EqualFunc(prev.Metadata.Lifecycles, p.Metadata.Lifecycles, func(a, b wiretypes.RuntimeLifecycleView) bool { return a.SessionID == b.SessionID }) &&
 		!trackedActivityChanged(prev.Records, p.Records, current.sessions) &&
 		!trackedActivityChanged(prev.Sessions, p.Sessions, current.sessions) &&
+		// elicitationDropped reads each form holder's tail; publish tracks holders.
+		!trackedActivityChanged(prev.Transcripts, p.Transcripts, current.sessions) &&
 		!trackedActivityChanged(prev.Moves, p.Moves, current.sessions) &&
 		!trackedActivityChanged(prev.ActivityOpenCards, p.ActivityOpenCards, current.decisions)
 }

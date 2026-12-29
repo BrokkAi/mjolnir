@@ -18,6 +18,8 @@ type prioritySources struct {
 	transcripts   core.SnapshotMap[string, wiretypes.SessionTail]
 	rows          map[string]store.ActivityRow
 	forms         []core.ActivityFeedEntry
+	waitingForms  []core.ActivityFeedEntry
+	openWork      map[string]core.WorkCompleteNotice
 	cards         core.SnapshotMap[string, core.DecisionCard]
 	notifications *core.PriorityNotifications
 	activity      *core.PriorityActivity
@@ -33,12 +35,16 @@ type prioritySources struct {
 // Session inputs are kept between publications and rebuilt only for sessions
 // whose records or other per-session facts changed.
 func (h *runtimeHistory) projectPriority(p *wiretypes.RuntimeProjection, feed *core.ActivityFeed) {
-	in := core.PriorityProjectionInput{Incarnation: h.incarnation, Feed: feed, RecordedSeq: h.recordedSeq}
+	in := core.PriorityProjectionInput{Incarnation: h.incarnation, Feed: feed, RecordedSeq: h.recordedSeq, OpenWork: p.ActivityWork}
 	for _, f := range p.ActivityForms {
 		if p.LiveFormSessions.ContainsKey(f.SessionID) && p.LiveFormSessions.ContainsKey(f.Holder) {
 			in.Forms = append(in.Forms, f)
+		} else {
+			// The form its worker last reported, while its session cannot show it.
+			in.WaitingForms = append(in.WaitingForms, f)
 		}
 	}
+	in.WaitingForms = append(in.WaitingForms, h.recordedForms(p)...)
 	before := h.prioritySources
 	tails, revisionsChanged := h.updatePriorityTailRevisions(p, feed)
 	sessionsChanged := h.refreshPrioritySessions(p, tails)
@@ -47,6 +53,8 @@ func (h *runtimeHistory) projectPriority(p *wiretypes.RuntimeProjection, feed *c
 	h.prioritySources.transcripts = p.Transcripts
 	h.prioritySources.rows = h.activityRows
 	h.prioritySources.forms = in.Forms
+	h.prioritySources.waitingForms = in.WaitingForms
+	h.prioritySources.openWork = in.OpenWork
 	h.prioritySources.cards = p.DecisionCards
 	defer func() {
 		h.prioritySources.notifications = p.PriorityNotifications
@@ -56,7 +64,8 @@ func (h *runtimeHistory) projectPriority(p *wiretypes.RuntimeProjection, feed *c
 	if !sessionsChanged && !revisionsChanged && before.notifications != nil && before.activity != nil &&
 		before.notifications == h.full.PriorityNotifications && before.activity == h.full.PriorityActivity &&
 		before.incarnation == h.incarnation && before.feed == feed && reflect.ValueOf(before.rows).Pointer() == reflect.ValueOf(h.activityRows).Pointer() &&
-		before.cards == p.DecisionCards && reflect.DeepEqual(before.forms, in.Forms) {
+		before.cards == p.DecisionCards && reflect.DeepEqual(before.forms, in.Forms) &&
+		reflect.DeepEqual(before.waitingForms, in.WaitingForms) && maps.Equal(before.openWork, in.OpenWork) {
 		p.PriorityNotifications, p.PriorityActivity = before.notifications, before.activity
 		return
 	}
@@ -99,6 +108,29 @@ func (h *runtimeHistory) recordedSeq(event core.ActivityFeedEntry) uint64 {
 		return 0
 	}
 	return row.Seq
+}
+
+// recordedForms is the forms the Activity writer recorded that the runtime's
+// inventory no longer carries but the writer keeps open (activityResolved):
+// for example those of a worker that has not reported since the daemon
+// started.
+func (h *runtimeHistory) recordedForms(p *wiretypes.RuntimeProjection) []core.ActivityFeedEntry {
+	carried := map[string]bool{}
+	for _, f := range p.ActivityForms {
+		carried[activityKey(f)] = true
+	}
+	lifecycles := activityLifecycles(p)
+	var forms []core.ActivityFeedEntry
+	for key, row := range h.activityRows {
+		if row.Kind == core.ActivityForm && !row.Historical && !carried[key] && !activityResolved(p, row, lifecycles) {
+			// A row's Seq is its place in the feed, not the form's occurrence,
+			// so it must not reach the item ID; RecordedSeq gives it back.
+			form := row.ActivityFeedEntry
+			form.Seq = 0
+			forms = append(forms, form)
+		}
+	}
+	return forms
 }
 
 // refreshPrioritySessions rebuilds the cached Priority input of each session
@@ -220,12 +252,28 @@ func (h *runtimeHistory) updatePriorityTailRevisions(p *wiretypes.RuntimeProject
 	if h.priorityWorkReplyIDs == nil {
 		h.priorityWorkReplyIDs = map[string]struct{}{}
 	}
-	for id, verdict := range h.prioritySources.verdicts.Changes(p.Verdicts, sessionVerdictsEqual) {
+	// Listed finished work names its reply in the verdict; unlisted finished
+	// work names it only in its open notice.
+	workChanged := func(id string) {
 		candidates[id] = struct{}{}
-		if verdict != nil && verdict.WorkComplete != nil && verdict.WorkComplete.ReplyID != "" {
+		verdict := p.Verdicts.GetShared(id)
+		if verdict != nil && verdict.WorkComplete != nil && verdict.WorkComplete.ReplyID != "" || p.ActivityWork[id].ReplyID != "" {
 			h.priorityWorkReplyIDs[id] = struct{}{}
 		} else {
 			delete(h.priorityWorkReplyIDs, id)
+		}
+	}
+	for id := range h.prioritySources.verdicts.Changes(p.Verdicts, sessionVerdictsEqual) {
+		workChanged(id)
+	}
+	for id, notice := range p.ActivityWork {
+		if old, ok := h.prioritySources.openWork[id]; !ok || old != notice {
+			workChanged(id)
+		}
+	}
+	for id := range h.prioritySources.openWork {
+		if _, ok := p.ActivityWork[id]; !ok {
+			workChanged(id)
 		}
 	}
 	markPriorityChanges(candidates, h.prioritySources.transcripts, p.Transcripts)

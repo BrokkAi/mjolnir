@@ -3,6 +3,7 @@ package daemon
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
 	"reflect"
 	"slices"
 	"strings"
@@ -719,7 +720,7 @@ func TestPriorityUnreachableNativeOwnerHasNoLiveForm(t *testing.T) {
 			}
 			h := runtimeHistory{incarnation: "i"}
 			h.projectPriority(&p, nil)
-			if p.PriorityNotifications.Count != 0 {
+			if p.PriorityNotifications.Count != 0 || len(p.PriorityNotifications.UnlistedItems) != 1 || p.PriorityNotifications.UnlistedItems[0].Kind != core.PriorityKindNative {
 				t.Fatalf("unreachable form: %+v", p.PriorityNotifications)
 			}
 		})
@@ -775,6 +776,7 @@ func TestPriorityActivityFormFollowsLiveEligibility(t *testing.T) {
 		}
 	}
 	rev1 := p.PriorityActivity.Revision
+	listedID := p.PriorityNotifications.Items[0].ID
 	h.full = p
 	prev = p
 
@@ -791,6 +793,15 @@ func TestPriorityActivityFormFollowsLiveEligibility(t *testing.T) {
 	if p.PriorityNotifications.Count != 0 || !paused.Historical || paused.ID != live.ID || paused.Seq != live.Seq || paused.UnreadSeq != live.UnreadSeq || paused.Form.Message != prompt || p.PriorityActivity.UnreadCount != 1 || p.PriorityActivity.Revision <= rev1 {
 		t.Fatalf("unreachable: d=%+v a=%+v", p.PriorityNotifications, p.PriorityActivity)
 	}
+	// Notifications still says the question waits, under its listed ID and in
+	// the reader's language.
+	if unlisted := p.PriorityNotifications.UnlistedItems; len(unlisted) != 1 || unlisted[0].ID != listedID || unlisted[0].Form.Message != prompt {
+		t.Fatalf("unreachable: unlisted %+v", unlisted)
+	}
+	shown = wiretypes.RuntimeFrame{Kind: wiretypes.RuntimeFrameSnapshot, Projection: &p}.In(l10n.For("fr")).Projection
+	if message := shown.PriorityNotifications.UnlistedItems[0].Form.Message; message != "Reprendre cet objectif ?" {
+		t.Errorf("the unlisted question asks a French reader %q", message)
+	}
 	rev2 := p.PriorityActivity.Revision
 	h.full = p
 	prev = p
@@ -803,7 +814,7 @@ func TestPriorityActivityFormFollowsLiveEligibility(t *testing.T) {
 	priorityFeed = feed
 	h.projectPriority(&p, priorityFeed)
 	resumed := p.PriorityActivity.Items[0]
-	if p.PriorityNotifications.Count != 1 || resumed.Historical || resumed.ID != live.ID || resumed.Seq != live.Seq || p.PriorityActivity.UnreadCount != 1 || p.PriorityActivity.Revision <= rev2 {
+	if p.PriorityNotifications.Count != 1 || len(p.PriorityNotifications.UnlistedItems) != 0 || resumed.Historical || resumed.ID != live.ID || resumed.Seq != live.Seq || p.PriorityActivity.UnreadCount != 1 || p.PriorityActivity.Revision <= rev2 {
 		t.Fatalf("reconnected: d=%+v a=%+v", p.PriorityNotifications, p.PriorityActivity)
 	}
 }
@@ -1100,9 +1111,13 @@ func TestPriorityCachedSessionsFollowEveryInput(t *testing.T) {
 		{Seq: 3, SessionID: "s", Kind: core.ActivityWorkComplete, EpisodeID: "ep", ReplyID: "reply"},
 	}}
 	key := wiretypes.TailKey{Position: 1, StableID: "reply"}.MapKey()
-	tail := func(revision uint64) wiretypes.SessionTail {
+	// tail holds "reply" at revision, and "reply2" at the revision in later.
+	tail := func(revision uint64, later ...uint64) wiretypes.SessionTail {
 		var result wiretypes.SessionTail
 		result.Items.Insert(key, &core.TranscriptItem{StableID: "reply", Position: 1, LatestContentEventOrdinal: &revision})
+		for i := range later {
+			result.Items.Insert(wiretypes.TailKey{Position: 2, StableID: "reply2"}.MapKey(), &core.TranscriptItem{StableID: "reply2", Position: 2, LatestContentEventOrdinal: &later[i]})
+		}
 		return result
 	}
 	failure := func(generation uint64) core.NotificationDismissal {
@@ -1153,6 +1168,24 @@ func TestPriorityCachedSessionsFollowEveryInput(t *testing.T) {
 		{"reply tail loaded", func(p *wiretypes.RuntimeProjection) { p.Transcripts.Insert("s", tail(30)) }},
 		{"session removed", func(p *wiretypes.RuntimeProjection) { p.Records.Remove("s") }},
 		{"session returned", func(p *wiretypes.RuntimeProjection) { p.Records.Insert("s", record) }},
+		// What still waits unlisted in an unreachable session changes without
+		// any session fact changing. Nothing else names that session's replies.
+		{"open notice while unreachable", func(p *wiretypes.RuntimeProjection) {
+			p.Records.Insert("w", core.SessionRecord{ID: "w", State: core.SessionStateRunning})
+			p.Metadata.SessionAttention.Insert("w", core.SessionAttentionUnreachable)
+			p.ActivityWork = map[string]core.WorkCompleteNotice{"w": {EpisodeID: "ep", ReplyID: "reply2", IdleSinceMs: 20}}
+			p.Transcripts.Insert("w", tail(1, 5))
+		}},
+		{"unlisted reply revised", func(p *wiretypes.RuntimeProjection) { p.Transcripts.Insert("w", tail(1, 6)) }},
+		{"withheld form", func(p *wiretypes.RuntimeProjection) {
+			p.ActivityForms = []core.ActivityFeedEntry{{Kind: core.ActivityForm, SessionID: "w", Holder: "w", RequestID: "q", OccurrenceSeq: 1, CreatedAtMs: 30}}
+		}},
+		{"form ended", func(p *wiretypes.RuntimeProjection) { p.ActivityForms = nil }},
+		{"notice without reply", func(p *wiretypes.RuntimeProjection) {
+			p.ActivityWork = map[string]core.WorkCompleteNotice{"w": {EpisodeID: "ep2", IdleSinceMs: 25}}
+		}},
+		// No tail revision follows a notice without a reply.
+		{"notice closed", func(p *wiretypes.RuntimeProjection) { p.ActivityWork = nil }},
 	} {
 		previous := p
 		cached.full = previous
@@ -1161,14 +1194,14 @@ func TestPriorityCachedSessionsFollowEveryInput(t *testing.T) {
 		rebuilt := p
 		fresh := runtimeHistory{incarnation: "i"}
 		fresh.projectPriority(&rebuilt, feed)
-		if !reflect.DeepEqual(p.PriorityNotifications.Items, rebuilt.PriorityNotifications.Items) {
-			t.Fatalf("%s: notifications\ncached %+v\nfresh  %+v", step.name, p.PriorityNotifications.Items, rebuilt.PriorityNotifications.Items)
+		if !reflect.DeepEqual(p.PriorityNotifications.Items, rebuilt.PriorityNotifications.Items) || !reflect.DeepEqual(p.PriorityNotifications.UnlistedItems, rebuilt.PriorityNotifications.UnlistedItems) {
+			t.Fatalf("%s: notifications\ncached %+v %+v\nfresh  %+v %+v", step.name, p.PriorityNotifications.Items, p.PriorityNotifications.UnlistedItems, rebuilt.PriorityNotifications.Items, rebuilt.PriorityNotifications.UnlistedItems)
 		}
 		if !reflect.DeepEqual(p.PriorityActivity.Items, rebuilt.PriorityActivity.Items) {
 			t.Fatalf("%s: activity\ncached %+v\nfresh  %+v", step.name, p.PriorityActivity.Items, rebuilt.PriorityActivity.Items)
 		}
 		// A step that changes nothing would pass with a stale cache.
-		if reflect.DeepEqual(previous.PriorityNotifications.Items, p.PriorityNotifications.Items) && reflect.DeepEqual(previous.PriorityActivity.Items, p.PriorityActivity.Items) {
+		if reflect.DeepEqual(previous.PriorityNotifications.Items, p.PriorityNotifications.Items) && reflect.DeepEqual(previous.PriorityNotifications.UnlistedItems, p.PriorityNotifications.UnlistedItems) && reflect.DeepEqual(previous.PriorityActivity.Items, p.PriorityActivity.Items) {
 			t.Fatalf("%s: the step did not change the projection", step.name)
 		}
 	}
@@ -1181,8 +1214,8 @@ func TestPriorityItemKeepsItsSequenceWhileUnlisted(t *testing.T) {
 	if !isolatedTestStore(t, daemonTestsModule) {
 		return
 	}
-	const asked, finished = "asked", "finished"
-	for _, id := range []string{asked, finished} {
+	const asked, finished, late = "asked", "finished", "late"
+	for _, id := range []string{asked, finished, late} {
 		record := runtimeTestSession(id, core.DefaultWorkspaceID, core.SessionStateRunning)
 		if err := store.SaveSession(&record); err != nil {
 			t.Fatal(err)
@@ -1202,14 +1235,19 @@ func TestPriorityItemKeepsItsSequenceWhileUnlisted(t *testing.T) {
 		return state
 	}
 	requests := []core.ElicitationRequest{attnRequest("q1", "Which?")}
+	working := map[string]bool{}
 	show := func(state *RuntimeState, connected bool) {
 		feedWithOwner(state, func(owner *runtimeStateOwner) {
-			owner.installRelaySessions(attnIDs(asked, finished))
-			for _, id := range []string{asked, finished} {
+			owner.installRelaySessions(attnIDs(asked, finished, late))
+			for _, id := range []string{asked, finished, late} {
 				view := readyStartupView()
 				view.Snapshot.Materialized = core.MaterializedSessionEmpty(id)
 				live := view.Snapshot.Operational.Mut()
-				live.SessionID, live.Goal = id, core.GoalState{Known: true, Execution: &core.GoalExecution{Status: "idle"}}
+				status := "idle"
+				if working[id] {
+					status = "running"
+				}
+				live.SessionID, live.Goal = id, core.GoalState{Known: true, Execution: &core.GoalExecution{Status: status}}
 				if id == asked {
 					view.Snapshot.Materialized.PendingElicitations = requests
 				}
@@ -1222,39 +1260,69 @@ func TestPriorityItemKeepsItsSequenceWhileUnlisted(t *testing.T) {
 			}
 		})
 	}
-	// list records what the projection holds, as the Activity tracker does, and
-	// returns each listed item's sequence.
-	list := func(state *RuntimeState) (map[string]uint64, uint64) {
+	// capture returns the sequence of each item the projection lists and of
+	// each item it says still waits without a listing, read as a client reads
+	// them.
+	capture := func(state *RuntimeState) (listed, waiting map[string]uint64, high uint64) {
 		t.Helper()
-		if err := state.drainActivity(); err != nil {
+		if _, err := state.captureRuntime(); err != nil {
 			t.Fatal(err)
 		}
 		p, err := state.runtimePublication()
 		if err != nil {
 			t.Fatal(err)
 		}
-		listed := map[string]uint64{}
-		for _, item := range p.PriorityNotifications.Items {
-			listed[item.ID] = item.Seq
+		encoded, err := json.Marshal(p.PriorityNotifications)
+		if err != nil {
+			t.Fatal(err)
 		}
-		return listed, p.PriorityActivity.HighWaterSeq
+		var wire struct {
+			Items    []core.PriorityItem `json:"items"`
+			Unlisted []core.PriorityItem `json:"unlisted_items"`
+		}
+		if err := json.Unmarshal(encoded, &wire); err != nil {
+			t.Fatal(err)
+		}
+		seqs := func(items []core.PriorityItem) map[string]uint64 {
+			byID := map[string]uint64{}
+			for _, item := range items {
+				byID[item.ID] = item.Seq
+			}
+			return byID
+		}
+		return seqs(wire.Items), seqs(wire.Unlisted), p.PriorityActivity.HighWaterSeq
 	}
-	unlisted := func(state *RuntimeState, when string) uint64 {
+	// list first records what the projection holds, as the Activity tracker does.
+	list := func(state *RuntimeState) (listed, waiting map[string]uint64, high uint64) {
 		t.Helper()
-		listed, high := list(state)
-		if len(listed) != 0 {
-			t.Fatalf("%s: listed %v", when, listed)
+		if err := state.drainActivity(); err != nil {
+			t.Fatal(err)
+		}
+		return capture(state)
+	}
+	// still checks that nothing is listed and that the items in want still wait.
+	still := func(state *RuntimeState, when string, want map[string]uint64) uint64 {
+		t.Helper()
+		listed, waiting, high := list(state)
+		if len(listed) != 0 || !reflect.DeepEqual(waiting, want) {
+			t.Fatalf("%s: listed %v, still waiting %v, want %v", when, listed, waiting, want)
 		}
 		return high
+	}
+	back := func(state *RuntimeState, when string, want map[string]uint64) {
+		t.Helper()
+		if listed, waiting, _ := list(state); !reflect.DeepEqual(listed, want) || len(waiting) != 0 {
+			t.Fatalf("%s: listed %v, still waiting %v, want %v listed", when, listed, waiting, want)
+		}
 	}
 	if _, err := store.ApplyWorkCompleteTransitions([]store.WorkCompleteMutation{{Row: store.WorkCompleteRow{SessionID: finished, State: store.WorkCompleteStateOpen, EpisodeID: "episode"}}}); err != nil {
 		t.Fatal(err)
 	}
 	state := start()
 	show(state, true)
-	first, _ := list(state)
-	if len(first) != 2 {
-		t.Fatalf("listed %v", first)
+	first, waiting, _ := list(state)
+	if len(first) != 2 || len(waiting) != 0 {
+		t.Fatalf("listed %v, still waiting %v", first, waiting)
 	}
 	for id, seq := range first {
 		if seq == 0 {
@@ -1262,31 +1330,93 @@ func TestPriorityItemKeepsItsSequenceWhileUnlisted(t *testing.T) {
 		}
 	}
 	show(state, false)
-	unlisted(state, "unreachable")
+	still(state, "unreachable", first)
 	show(state, true)
-	if again, _ := list(state); !reflect.DeepEqual(again, first) {
-		t.Fatalf("after an unreachable worker: %v, want %v", again, first)
-	}
-	state = start()
-	opened := unlisted(state, "restarted")
+	back(state, "after an unreachable worker", first)
 	setState := func(next core.SessionState) {
 		feedEditSessions(state, func(sessions *core.SnapshotMap[string, core.SessionRecord]) {
 			sessions.GetMut(asked).State, sessions.GetMut(finished).State = next, next
 		})
 	}
+	fail := func(failure *string) {
+		feedEditSessions(state, func(sessions *core.SnapshotMap[string, core.SessionRecord]) {
+			sessions.GetMut(asked).LastError, sessions.GetMut(finished).LastError = failure, failure
+		})
+	}
+	failure := "checkpoint failed"
+	fail(&failure)
+	still(state, "failed", first)
+	fail(nil)
+	back(state, "after a failure", first)
+	state = start()
+	still(state, "restarted", first)
+	// Each worker's actor starts with a view that has no report yet.
+	feedWithOwner(state, func(owner *runtimeStateOwner) { owner.installRelaySessions(attnIDs(asked, finished)) })
+	opened := still(state, "connecting", first)
+	// A lifecycle operation holds the question; the session shows no finished
+	// work while it runs, as before.
 	setState(core.SessionStateCheckpointing)
-	unlisted(state, "checkpointing")
+	asking := map[string]uint64{}
+	for id, seq := range first {
+		if strings.HasPrefix(id, "elicitation:") {
+			asking[id] = seq
+		}
+	}
+	still(state, "checkpointing", asking)
 	setState(core.SessionStateRunning)
 	requests = append(requests, attnRequest("q2", "And this?"))
 	show(state, true)
-	now, _ := list(state)
-	if len(now) != 3 {
-		t.Fatalf("listed %v", now)
+	now, waiting, _ := list(state)
+	if len(now) != 3 || len(waiting) != 0 {
+		t.Fatalf("listed %v, still waiting %v", now, waiting)
 	}
 	for id, seq := range now {
 		if want, before := first[id]; before && seq != want || !before && seq <= opened {
 			t.Fatalf("%s has sequence %d, was %v, newest before it %d", id, seq, first, opened)
 		}
+	}
+	// Finished work does not wait once its worker reports work again, even
+	// before the open notice closes.
+	working[finished] = true
+	show(state, true)
+	if listed, waiting, _ := list(state); len(listed) != 2 || len(waiting) != 0 {
+		t.Fatalf("working again: listed %v, still waiting %v", listed, waiting)
+	}
+	working[finished] = false
+	show(state, true)
+	back(state, "idle again", now)
+	// A question answered while its worker reports no longer waits once the
+	// worker becomes unreachable, even after a restart; the others still do.
+	answered := ""
+	for id := range first {
+		if strings.Contains(id, `"q1"`) {
+			answered = id
+		}
+	}
+	requests = requests[1:]
+	show(state, true)
+	show(state, false)
+	delete(now, answered)
+	still(state, "answered, then unreachable", now)
+	state = start()
+	still(state, "restarted after an answer", now)
+	// Finished work listed before the Activity writer records it still waits
+	// when its worker becomes unreachable.
+	if _, err := store.ApplyWorkCompleteTransitions([]store.WorkCompleteMutation{{Row: store.WorkCompleteRow{SessionID: late, State: store.WorkCompleteStateOpen, EpisodeID: "episode"}}}); err != nil {
+		t.Fatal(err)
+	}
+	show(state, true)
+	news := core.PriorityTurnItemID(late, "episode")
+	if listed, _, _ := capture(state); listed[news] != 0 {
+		t.Fatalf("listed %v before the writer recorded %s", listed, news)
+	} else if _, ok := listed[news]; !ok {
+		t.Fatalf("listed %v, want %s", listed, news)
+	}
+	show(state, false)
+	want := maps.Clone(now)
+	want[news] = 0
+	if listed, waiting, _ := capture(state); len(listed) != 0 || !reflect.DeepEqual(waiting, want) {
+		t.Fatalf("unreachable before the writer ran: listed %v, still waiting %v, want %v", listed, waiting, want)
 	}
 }
 

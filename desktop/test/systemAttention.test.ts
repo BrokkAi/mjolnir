@@ -104,10 +104,11 @@ async function desktop(recorded = 0) {
   render();
   await settle();
   /** The daemon's next list arrives, and the page has not drawn it yet. */
-  const arrive = (rows: Row[], items: Row[], cards = items.filter(item => item.decision_id).map(item => card(item))) => {
+  /** `unlisted` is what the daemon says still waits without a listing: its worker cannot report it now. */
+  const arrive = (rows: Row[], items: Row[], cards = items.filter(item => item.decision_id).map(item => card(item)), unlisted: Row[] = []) => {
     recorded = Math.max(recorded, ...items.map(item => item.seq ?? 0));
     update({
-      caughtUp: true, meta: { priority_notifications: { items, count: items.length }, priority_activity: { high_water_seq: recorded } }, decisionCards: cards,
+      caughtUp: true, meta: { priority_notifications: { items, count: items.length, unlisted_items: unlisted }, priority_activity: { high_water_seq: recorded } }, decisionCards: cards,
       sessionsById: Object.fromEntries(rows.map(row => [row.id, row])),
     });
   };
@@ -119,9 +120,9 @@ async function desktop(recorded = 0) {
     /** How many times the page asked for a whole new list. */
     requested: () => requested,
     /** Show one daemon list and return the items that alerted. */
-    list(rows: Row[], items: Row[], cards?: Row[]): string[] {
+    list(rows: Row[], items: Row[], cards?: Row[], unlisted?: Row[]): string[] {
       const before = alerts.length;
-      arrive(rows, items, cards);
+      arrive(rows, items, cards, unlisted);
       render();
       return alerts.slice(before).map(alert => alert.itemId);
     },
@@ -186,9 +187,11 @@ test('waiting items keep their alert and do not repeat it while workers reconnec
   const waiting = [question('s', 'q1'), complete('u', 'r1'), complete('muted', 'r1'), question('muted', 'q1'), decision('stored', 's'), decision('answered', 's'), answer('s', 'dismissed')];
   assert.deepEqual(app.list(live, waiting), ids(...waiting));
   app.restart();
-  // Decisions and answers do not come from a worker, so a missing one was settled.
+  // No worker has reported yet. The daemon says which items still wait: not the
+  // answered decision, the dismissed answer or the muted session's finished work.
   const muted = session('muted', 'unknown', { notifications_ignored: true });
-  assert.deepEqual(app.list([...away('s', 'u'), muted], [decision('stored', 's')]), []);
+  const unlisted = [question('s', 'q1'), complete('u', 'r1'), question('muted', 'q1')];
+  assert.deepEqual(app.list([...away('s', 'u'), muted], [decision('stored', 's')], undefined, unlisted), []);
   assert.deepEqual(app.open(), ids(decision('stored', 's'), question('s', 'q1'), complete('u', 'r1'), question('muted', 'q1')));
   // Each worker reports; the update was read elsewhere and a second question is new.
   const now = [question('s', 'q1'), question('s', 'q2'), decision('stored', 's')];
@@ -204,9 +207,11 @@ test("a sub-agent's question and its parent's finished work stay quiet whichever
     const waiting = [question('parent', 'q1', 'child'), complete('parent', 'r1')];
     assert.deepEqual(app.list(live, waiting), ids(...waiting));
     app.restart();
-    assert.deepEqual(app.list(away('parent', 'child'), []), []);
+    assert.deepEqual(app.list(away('parent', 'child'), [], [], waiting), []);
     const half = live.map(row => row.id === first ? row : session(row.id, 'unknown'));
-    assert.deepEqual(app.list(half, first === 'parent' ? [complete('parent', 'r1')] : []), []);
+    // The question is listed only once both its sessions report.
+    const listed = first === 'parent' ? [complete('parent', 'r1')] : [];
+    assert.deepEqual(app.list(half, listed, [], waiting.filter(item => !ids(...listed).includes(item.id))), []);
     assert.deepEqual(app.open().sort(), ids(...waiting).sort());
     assert.deepEqual(app.list(live, waiting), []);
   }
@@ -259,7 +264,7 @@ test('buttons of an alert raised before a restart act on the item that still wai
   app.list(live, [...decisions, complete('m', 'r1')]);
   app.restart();
   // The new daemon has the stored decisions, but no worker has reconnected.
-  app.list(away('d', 'm'), decisions);
+  app.list(away('d', 'm'), decisions, undefined, [complete('m', 'r1')]);
   await app.press(decisions[0], { kind: 'accept', optionId: 'yes' });
   await app.press(decisions[1], { kind: 'reply', text: 'Later' });
   await app.press(decisions[2], { kind: 'dismiss-decision' });
@@ -311,7 +316,7 @@ test('a waiting item keeps its one alert while its session is unreachable or fai
     const waiting = [at(1, question('s', 'q1')), at(2, complete('u', 'r1')), at(3, question('parent', 'q1', 'child'))];
     assert.deepEqual(app.list(live, waiting), ids(...waiting));
     const lost = live.map(row => row.id === 'parent' ? row : session(row.id, attention));
-    assert.deepEqual(app.list(lost, []), [], attention);
+    assert.deepEqual(app.list(lost, [], [], waiting), [], attention);
     assert.deepEqual(app.open(), ids(...waiting), attention);
     // The sessions return with the same items, and only a second question is new.
     const second = at(4, question('s', 'q2'));
@@ -362,6 +367,29 @@ test('a button pressed while the connection is down acts when it returns, on the
   app.list(rows, [accept, remaining]);
   await settle();
   assert.deepEqual([app.sent.length, app.errors.length], [2, 1]);
+});
+
+test('a press made while away acts only on an item the daemon still says waits, though its worker cannot report it', async () => {
+  const app = await desktop();
+  const live = [session('u', 'idle'), session('w', 'idle')];
+  app.list(live, []);
+  const [settled, waiting] = [complete('u', 'r1'), complete('w', 'r1')];
+  assert.deepEqual(app.list(live, [settled, waiting]), ids(settled, waiting));
+  app.disconnect();
+  await app.press(settled, { kind: 'mute' });
+  await app.press(waiting, { kind: 'mute' });
+  // Another client acknowledged one before both workers became unreachable.
+  // The daemon lists neither, and says which one still waits.
+  const lost = [session('u', 'unreachable'), session('w', 'unreachable')];
+  await app.reconnect();
+  app.list(lost, [], [], [waiting]);
+  await settle();
+  assert.deepEqual(app.sent, [{ action: 'set-session-notifications-ignored', session_id: 'w', ignored: true }]);
+  assert.deepEqual(app.errors, ['This notification is no longer current.']);
+  assert.deepEqual(app.open(), ids(waiting));
+  // A press on the open alert of the settled item is stale too.
+  await app.press(settled, { kind: 'mute' });
+  assert.deepEqual([app.sent.length, app.errors.length], [1, 2]);
 });
 
 test('a button pressed after the connection returns waits for the first list, even one that changed nothing', async () => {

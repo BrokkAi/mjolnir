@@ -1479,6 +1479,10 @@ func TestActivityFlushSkipsUnrelatedChanges(t *testing.T) {
 		"live": func(q *wiretypes.RuntimeProjection) {
 			q.ActivityForms = []core.ActivityFeedEntry{{Kind: core.ActivityForm, SessionID: "parent"}}
 		},
+		"transcript": func(q *wiretypes.RuntimeProjection) {
+			m := core.MaterializedSessionEmpty("parent")
+			q.Transcripts.Insert("parent", attnTail(&m, 0))
+		},
 		"native":    func(q *wiretypes.RuntimeProjection) { q.ActivityNativeSeq++ },
 		"decision":  func(q *wiretypes.RuntimeProjection) { q.ActivityDecisionSeq++ },
 		"dismissed": func(q *wiretypes.RuntimeProjection) { q.Records.Remove("dismissed") },
