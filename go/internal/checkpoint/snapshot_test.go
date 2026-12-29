@@ -5172,6 +5172,23 @@ func TestExplicitRemoteExclusionDeltaOverridesCollidingOrigin(t *testing.T) {
 	})
 }
 
+func TestMalformedExclusionRemoteDoesNotBlameTheCheckoutOrigin(t *testing.T) {
+	t.Parallel()
+	r := newSnapRepo(t)
+	for _, ownership := range []CheckoutOwnership{CheckoutOwnershipRaw(nil), CheckoutOwnershipManaged()} {
+		input := RepositoryInput{
+			ID:         "project",
+			Checkout:   r.checkout,
+			Ownership:  ownership,
+			Exclusions: ExclusionSource{Kind: ExclusionSourceRemote, Remote: "file://missing-path"},
+		}
+		_, err := EstimateRepositoryDelta(fileGit{}, input)
+		if _, refused := core.RefusalOf(err); refused || err == nil || err.Error() != "local file origin has no path" {
+			t.Errorf("raw=%t: want the file URL parse error, got %v", ownership.Raw, err)
+		}
+	}
+}
+
 func TestExplicitRemoteRawCaptureWithoutConfiguredOrigin(t *testing.T) {
 	r := newSnapRepo(t)
 	snapGit(r.checkout, "remote", "remove", "origin")

@@ -800,7 +800,7 @@ func inspectSnapshotCheckout(runner GitCommandRunner, checkout string, prefix st
 						effective := bytes.TrimSuffix(output.Stdout, []byte("\n"))
 						configKey := "submodule." + name + ".url"
 						candidate := originCandidate{key: nestedCheckoutKey(inspection.key, prefix), moduleURLKey: &configKey}
-						route, ok, err := candidate.localOriginRoute(neutral, string(effective))
+						route, ok, err := localOriginRouteFor(neutral, string(effective), &candidate)
 						if err != nil {
 							return err
 						}
