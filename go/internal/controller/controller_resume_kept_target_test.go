@@ -33,12 +33,19 @@ type keptTargetHost struct {
 	state string
 	// failing names the purpose of a command that fails.
 	failing string
-	// cancelAfter names the purpose after which cancellation is requested.
+	// cancelAfter names the purpose after which a person cancels the
+	// operation: later commands are refused unless they are shutdown-only.
 	cancelAfter string
+	// shutdownAfter names the purpose after which the daemon shuts the
+	// operation down: later commands are refused, shutdown-only or not.
+	shutdownAfter string
 
 	mu        sync.Mutex
 	commands  []string
+	refused   []string
+	marked    []string
 	cancelled bool
+	shutdown  bool
 }
 
 func (h *keptTargetHost) executor() *ctlTestExecutor {
@@ -47,7 +54,12 @@ func (h *keptTargetHost) executor() *ctlTestExecutor {
 		cancelled: func() bool {
 			h.mu.Lock()
 			defer h.mu.Unlock()
-			return h.cancelled
+			return h.cancelled || h.shutdown
+		},
+		shutdown: func() bool {
+			h.mu.Lock()
+			defer h.mu.Unlock()
+			return h.shutdown
 		},
 	}
 }
@@ -55,10 +67,22 @@ func (h *keptTargetHost) executor() *ctlTestExecutor {
 func (h *keptTargetHost) execute(command *core.CommandSpec) (core.CommandOutput, error) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
+	// A cancelled executor refuses what a person's cancel stops, as the real
+	// one does; only a command marked shutdown-only still runs.
+	if h.shutdown || h.cancelled && !command.IsShutdownOnly() {
+		h.refused = append(h.refused, command.Purpose)
+		return core.CommandOutput{}, core.OperationCancelled("refused: " + command.Purpose)
+	}
 	h.commands = append(h.commands, command.Purpose)
+	if command.IsShutdownOnly() {
+		h.marked = append(h.marked, command.Purpose)
+	}
 	defer func() {
 		if h.cancelAfter == command.Purpose {
 			h.cancelled = true
+		}
+		if h.shutdownAfter == command.Purpose {
+			h.shutdown = true
 		}
 	}()
 	if h.failing == command.Purpose {
@@ -87,6 +111,20 @@ func (h *keptTargetHost) ran() []string {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	return slices.Clone(h.commands)
+}
+
+// refusedCommands are the commands a cancelled executor refused.
+func (h *keptTargetHost) refusedCommands() []string {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return slices.Clone(h.refused)
+}
+
+// shutdownOnlyCommands are the commands that ran marked shutdown-only.
+func (h *keptTargetHost) shutdownOnlyCommands() []string {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return slices.Clone(h.marked)
 }
 
 func (h *keptTargetHost) containerState() string {
@@ -245,26 +283,39 @@ func TestResumeRestartsAStoppedKeptTargetInPlace(t *testing.T) {
 	}
 }
 
-// A reopen that fails after it started the container stops it again and
-// leaves the session as Suspend left it.
+// A reopen that fails after it started the container stops it again, even
+// after a person's cancel, and leaves the session as Suspend left it. A
+// container that was already running is neither started nor stopped.
 func TestResumeOfAKeptTargetThatFailsBeforeTheCommitStopsTheContainerAgain(t *testing.T) {
 	if !inIsolatedStore(t) {
 		return
 	}
 	installIsolatedWriter(t)
+	const (
+		start = "start stopped Mjolnir session container"
+		stop  = "stop exact Podman session container without removing storage"
+	)
 	for _, tc := range []struct {
 		name string
-		// failing and cancelAfter are the keptTargetHost fields.
-		failing, cancelAfter string
+		// state is the container's state when Resume begins.
+		state string
+		// failing, cancelAfter and shutdownAfter are the keptTargetHost fields.
+		failing, cancelAfter, shutdownAfter string
 		// sabotage runs before Resume.
 		sabotage func(t *testing.T)
 		want     string
+		// wantStarted: Resume started the container; wantStopped: it ran the
+		// stop that undoes that, shutdown-only.
+		wantStarted, wantStopped bool
+		wantState                string
 	}{
-		{name: "wire files cannot be removed", failing: "clear worker suspend records", want: "clear the stopped target's suspend records"},
-		{name: "cancelled before the commit", cancelAfter: "clear worker suspend records", want: "Resume cancelled before it reopened the stopped target"},
-		{name: "commit refused", want: "forced lifecycle save failure", sabotage: func(t *testing.T) {
+		{name: "wire files cannot be removed", state: "exited", failing: "clear worker suspend records", want: "clear the stopped target's suspend records", wantStarted: true, wantStopped: true, wantState: "exited"},
+		{name: "cancelled by a person before the commit", state: "exited", cancelAfter: "clear worker suspend records", want: "Resume cancelled before it reopened the stopped target", wantStarted: true, wantStopped: true, wantState: "exited"},
+		{name: "daemon shutdown before the commit", state: "exited", shutdownAfter: "clear worker suspend records", want: "stop the stopped session's container again", wantStarted: true, wantState: "running"},
+		{name: "commit refused", state: "exited", want: "forced lifecycle save failure", wantStarted: true, wantStopped: true, wantState: "exited", sabotage: func(t *testing.T) {
 			execDatabase(t, "CREATE TRIGGER refuse_reopen BEFORE UPDATE OF state ON sessions WHEN NEW.state='error' BEGIN SELECT RAISE(ABORT, 'forced lifecycle save failure'); END")
 		}},
+		{name: "already running", state: "running", failing: "clear worker suspend records", want: "clear the stopped target's suspend records", wantState: "running"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			controller, keptTargetID := keptTargetController(t)
@@ -274,7 +325,7 @@ func TestResumeOfAKeptTargetThatFailsBeforeTheCommitStopsTheContainerAgain(t *te
 				tc.sabotage(t)
 				defer execDatabase(t, "DROP TRIGGER IF EXISTS refuse_reopen")
 			}
-			host := &keptTargetHost{t: t, id: keptTargetID, state: "exited", failing: tc.failing, cancelAfter: tc.cancelAfter}
+			host := &keptTargetHost{t: t, id: keptTargetID, state: tc.state, failing: tc.failing, cancelAfter: tc.cancelAfter, shutdownAfter: tc.shutdownAfter}
 
 			result := resumeKeptTarget(t, controller, keptTargetID, host, "codex", "podman")
 
@@ -285,12 +336,22 @@ func TestResumeOfAKeptTargetThatFailsBeforeTheCommitStopsTheContainerAgain(t *te
 				t.Fatal("Resume was accepted although the target was not reopened")
 			}
 			commands := host.ran()
-			if !slices.Contains(commands, "start stopped Mjolnir session container") ||
-				commands[len(commands)-1] != "stop exact Podman session container without removing storage" {
-				t.Fatalf("commands = %v, want the container started and stopped again last", commands)
+			if got := slices.Contains(commands, start); got != tc.wantStarted {
+				t.Fatalf("commands = %v, started = %v, want %v", commands, got, tc.wantStarted)
 			}
-			if got := host.containerState(); got != "exited" {
-				t.Fatalf("container state = %q, want exited", got)
+			if got := slices.Contains(commands, stop); got != tc.wantStopped {
+				t.Fatalf("commands = %v, stopped = %v, want %v", commands, got, tc.wantStopped)
+			}
+			if tc.wantStopped {
+				if commands[len(commands)-1] != stop || !slices.Contains(host.shutdownOnlyCommands(), stop) {
+					t.Fatalf("commands = %v, shutdown-only %v: want the stop last and marked shutdown-only", commands, host.shutdownOnlyCommands())
+				}
+			}
+			if tc.shutdownAfter != "" && !slices.Contains(host.refusedCommands(), stop) {
+				t.Fatalf("refused = %v, want the daemon shutdown to refuse the stop", host.refusedCommands())
+			}
+			if got := host.containerState(); got != tc.wantState {
+				t.Fatalf("container state = %q, want %q", got, tc.wantState)
 			}
 			requireKeptTargetStopped(t, keptTargetID, want)
 			if cached := controller.State.Sessions.GetShared(keptTargetID); cached.State != core.SessionStateStopped {
@@ -426,9 +487,10 @@ func TestAStaleDeferredCleanupAndAReopenOfAKeptTargetExcludeEachOther(t *testing
 		if err == nil || !strings.Contains(err.Error(), "changed before Resume reopened") {
 			t.Fatalf("reopen after a cleanup = %v", err)
 		}
-		commands := host.ran()
-		if commands[len(commands)-1] != "stop exact Podman session container without removing storage" || host.containerState() != "exited" {
-			t.Fatalf("commands = %v, container %q: want the container stopped again", commands, host.containerState())
+		// The stored record is read before the host is asked anything, so the
+		// container is neither inspected, started nor stopped.
+		if commands, refused := host.ran(), host.refusedCommands(); len(commands) != 0 || len(refused) != 0 {
+			t.Fatalf("a refused reopen ran %v and was refused %v", commands, refused)
 		}
 		after := readKeptTargetStore(t, keptTargetID)
 		if after.record.State != core.SessionStateStopped || after.record.Target != nil || after.phase != store.EnvironmentPhaseReclaimed {

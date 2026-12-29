@@ -264,7 +264,7 @@ func retainedEnvironmentUnknownError(sessionID string, cause error) error {
 // environment, and returns that environment to active; the in-place repair
 // of that state then restarts the worker. A failure before the transaction
 // leaves the session stopped and its environment retiring, and stops the
-// container again if this started it.
+// container again if this Resume started it, even after a person's cancel.
 func (c *Controller) reopenKeptTarget(previous *core.SessionRecord, profileID, targetID string, executor core.CommandExecutor) error {
 	if err := resumeRepairRefusal(previous, profileID, targetID); err != nil {
 		return err
@@ -280,8 +280,18 @@ func (c *Controller) reopenKeptTarget(previous *core.SessionRecord, profileID, t
 	if err != nil {
 		return err
 	}
+	// The permit excludes every other lifecycle; the stored record is the
+	// owner of whether the target is still the stopped one this decision read.
+	durable, err := store.ReadDurableSessionRecord(previous.ID)
+	if err != nil {
+		return err
+	}
+	if durable == nil || durable.State != core.SessionStateStopped || !reflect.DeepEqual(durable.Target, previous.Target) {
+		return errors.New("the stopped session changed before Resume reopened its target")
+	}
+	var state targets.ContainerState
 	if container != nil {
-		state, err := container.State(executor)
+		state, err = container.State(executor)
 		if err != nil {
 			return retainedEnvironmentUnknownError(previous.ID, err)
 		}
@@ -298,9 +308,10 @@ func (c *Controller) reopenKeptTarget(previous *core.SessionRecord, profileID, t
 	reopened.LastError = nil
 	reopened.LastFailure = nil
 	reopened.UpdatedAt = now()
+	// Only a container this Resume started is stopped again on failure.
 	started := false
 	err = func() error {
-		if container != nil {
+		if container != nil && state == targets.ContainerStateStopped {
 			if err := container.Start(executor); err != nil {
 				return retainedEnvironmentUnknownError(previous.ID, err)
 			}
@@ -318,9 +329,11 @@ func (c *Controller) reopenKeptTarget(previous *core.SessionRecord, profileID, t
 		if !started {
 			return err
 		}
+		// A person's cancel stopped this Resume; it must not also stop
+		// the undo. Daemon shutdown still does.
 		plan, planErr := targets.StopContainerPlan(&backend, previous.ID)
 		if planErr == nil && plan != nil {
-			_, planErr = plan.Execute(executor)
+			_, planErr = plan.Execute(core.NewShutdownOnly(executor))
 		}
 		if planErr != nil {
 			return errors.Join(err, fmt.Errorf("stop the stopped session's container again: %w", planErr))

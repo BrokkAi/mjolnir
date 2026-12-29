@@ -134,7 +134,9 @@ func runtimeStateArchiveSelection(controllerArg *controller.Controller, now time
 // sample, so it is clamped to the same totals the lease is checked against
 // even when nothing was published beforehand. Requested and stored sizes are
 // admitted as given.
-func (r *RuntimeState) reserveResumeContainerCapacity(ctx context.Context, request *client.ResumeSessionRequest) (containerAdmission, error) {
+// lost is a confirmed loss of the recorded placement, after which Resume
+// restores into a new one.
+func (r *RuntimeState) reserveResumeContainerCapacity(ctx context.Context, request *client.ResumeSessionRequest, lost bool) (containerAdmission, error) {
 	launch, err := blocking(ctx, func() (containerLaunch, error) {
 		loaded, err := controller.ControllerLoad()
 		if err != nil {
@@ -145,7 +147,11 @@ func (r *RuntimeState) reserveResumeContainerCapacity(ctx context.Context, reque
 			return containerLaunch{}, fmt.Errorf("unknown session %s", core.RustDebugString(request.SessionID))
 		}
 		allocation := request.ResourceAllocation
-		if allocation == nil {
+		// Resume in place restarts the container at the size it has: the
+		// target of a failed session, or of a stopped one that still holds
+		// it after CleanupStoppedTargetForResume, which runs before this.
+		inPlace := !lost && session.Target != nil && (session.State == core.SessionStateError || session.State == core.SessionStateStopped)
+		if allocation == nil || inPlace {
 			allocation = session.ResourceAllocation
 		}
 		return containerLaunch{
@@ -809,7 +815,8 @@ func (r *RuntimeState) startResumeSessionInner(ctx context.Context, request clie
 					return nil, err
 				}
 			}
-			capacity, err := state.reserveResumeContainerCapacity(ctx, &request)
+			_, lost := loss.(controller.TargetLossClassificationLost)
+			capacity, err := state.reserveResumeContainerCapacity(ctx, &request, lost)
 			if err != nil {
 				return nil, err
 			}
