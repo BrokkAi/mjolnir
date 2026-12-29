@@ -1140,6 +1140,19 @@ func CheckpointTruncateFencedStore(path string) error {
 	if fence == nil {
 		return errors.New("staged store is not fenced")
 	}
+	return truncateStoreWAL(connection)
+}
+
+func CheckpointTruncateStore(path string) (err error) {
+	c, err := OpenConnectionReadWrite(path)
+	if err != nil {
+		return err
+	}
+	defer func() { err = errors.Join(err, c.Close()) }()
+	return truncateStoreWAL(c)
+}
+
+func truncateStoreWAL(connection *Connection) error {
 	var busy, logFrames, checkpointed int64
 	if err := connection.QueryRow("PRAGMA wal_checkpoint(TRUNCATE)").Scan(&busy, &logFrames, &checkpointed); err != nil {
 		return err

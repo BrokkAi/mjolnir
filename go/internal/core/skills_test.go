@@ -1019,3 +1019,66 @@ func TestInstalledSkillsCompareTheSameDirectoriesThatInstallReplaces(t *testing.
 		t.Fatalf("after sync: %v", skillsPaths(&got))
 	}
 }
+
+func TestProbeSkillFilesDigest(t *testing.T) {
+	home := t.TempDir()
+	digest := func() [32]byte {
+		sources := SkillSourcesForHome(home)
+		_, want, ok, err := CollectSessionSkillFilesWithDigest(HarnessKindClaude, sources, SkillsArchiveFormatGzip)
+		if err != nil || !ok {
+			t.Fatalf("collection failed: %v", err)
+		}
+		d, err := ProbeSkillFilesDigest(HarnessKindClaude, sources, SkillsArchiveFormatGzip)
+		if d != want {
+			t.Fatalf("probe %x differs from collection %x: %v", d, want, err)
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		return d
+	}
+	previous := digest()
+	changed := func() {
+		t.Helper()
+		next := digest()
+		if previous == next {
+			t.Fatal("source change missed")
+		}
+		previous = next
+	}
+	writeSkill(t, home, "skills/a/file", []byte("one"))
+	changed()
+	path := filepath.Join(home, "skills", "a", "file")
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeSkill(t, home, "skills/a/file", []byte("two"))
+	if err := os.Chtimes(path, info.ModTime(), info.ModTime()); err != nil {
+		t.Fatal(err)
+	}
+	changed()
+	if runtime.GOOS != "windows" {
+		links := map[string]string{"skills/mj": "mj", "skills/broken": "missing"}
+		if runtime.GOOS != "darwin" {
+			links["skills/a/invalid\xff"] = "invalid\xff"
+		}
+		for link, target := range links {
+			if err := os.Symlink(target, filepath.Join(home, link)); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if digest() != previous {
+			t.Fatal("skipped links affected digest")
+		}
+	}
+	data := make([]byte, MaxSkillsFileBytes+1024)
+	if _, err := rand.Read(data); err != nil {
+		t.Fatal(err)
+	}
+	writeSkill(t, home, "skills/a/file", data)
+	changed()
+	clear(data)
+	writeSkill(t, home, "skills/a/file", data)
+	changed()
+}

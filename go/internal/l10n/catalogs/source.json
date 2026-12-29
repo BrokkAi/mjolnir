@@ -6680,6 +6680,11 @@
         "internal/core/state.go"
       ]
     },
+    "Cleanup warning: %s": {
+      "in": [
+        "internal/cli/workspaces_export.go"
+      ]
+    },
     "Clear a configured GPU index to allow automatic WebGPU selection. DirectML uses the default adapter. Takes effect when the background server next starts.": {
       "in": [
         "internal/client/settings_schema.go"
@@ -8483,6 +8488,11 @@
         "internal/cli/daemon.go"
       ]
     },
+    "Database: %s": {
+      "in": [
+        "internal/cli/workspaces_export.go"
+      ]
+    },
     "Decision": {
       "in": [
         "internal/tui/notifications_pane.go",
@@ -8668,7 +8678,13 @@
     },
     "Destination instance name": {
       "in": [
-        "internal/cli/migrate.go"
+        "internal/cli/migrate.go",
+        "internal/cli/workspaces_export.go"
+      ]
+    },
+    "Destination instance: %s": {
+      "in": [
+        "internal/cli/workspaces_export.go"
       ]
     },
     "Destination is live; retry queue admission on this same destination. Already accepted work may have effects.": {
@@ -9883,6 +9899,16 @@
       "in": [
         "internal/cli/go.go",
         "internal/cli/simple.go"
+      ]
+    },
+    "Export a workspace's sessions to a new instance database": {
+      "in": [
+        "internal/cli/main.go"
+      ]
+    },
+    "Exported workspace %s (%s) to %s.": {
+      "in": [
+        "internal/cli/workspaces_export.go"
       ]
     },
     "Expose NVIDIA GPUs to the container: \"all\" or comma-separated device IDs (for example \"0,1\"). Leave blank to disable.": {
@@ -12076,6 +12102,11 @@
     "MEM must be a positive number of GiB (up to 30 decimal places).": {
       "in": [
         "internal/tui/wizards_resources.go"
+      ]
+    },
+    "MJ_DATA_DIR is set. Open the destination with env -u MJ_DATA_DIR -u MJ_CONFIG_DIR mj --instance %s": {
+      "in": [
+        "internal/cli/workspaces_export.go"
       ]
     },
     "MJ_SESSION_ID is not valid Unicode": {
@@ -14288,6 +14319,11 @@
         "internal/tui/combined.go"
       ]
     },
+    "Operational sessions: %d. History-only sessions: %d.": {
+      "in": [
+        "internal/cli/workspaces_export.go"
+      ]
+    },
     "Operator away: off": {
       "in": [
         "internal/cli/main.go"
@@ -14473,7 +14509,8 @@
     },
     "Override the destination data directory": {
       "in": [
-        "internal/cli/migrate.go"
+        "internal/cli/migrate.go",
+        "internal/cli/workspaces_export.go"
       ]
     },
     "Overriding review…": {
@@ -15068,7 +15105,8 @@
       "in": [
         "internal/cli/api_commands.go",
         "internal/cli/history_commands.go",
-        "internal/cli/main.go"
+        "internal/cli/main.go",
+        "internal/cli/workspaces_export.go"
       ]
     },
     "Print the result as JSON: the listing with `--ls`, otherwise where the copy landed": {
@@ -16096,6 +16134,11 @@
         "internal/core/targets.go"
       ]
     },
+    "Remove exported sessions, history, and files from the source instance after export succeeds": {
+      "in": [
+        "internal/cli/workspaces_export.go"
+      ]
+    },
     "Remove failed files or wait for attachments to finish": {
       "in": [
         "internal/chat/chat_input_state.go"
@@ -16168,11 +16211,21 @@
         "internal/cli/main.go"
       ]
     },
+    "Removed the sessions from the source instance and kept the default workspace.": {
+      "in": [
+        "internal/cli/workspaces_export.go"
+      ]
+    },
     "Removed the slopcop login from %d session.": {
       "in": [
         "internal/daemon/pollers_credential_sync.go"
       ],
       "other": "Removed the slopcop login from %d sessions."
+    },
+    "Removed the workspace and its sessions from the source instance.": {
+      "in": [
+        "internal/cli/workspaces_export.go"
+      ]
     },
     "Removed; kept so the old name says what replaced it": {
       "in": [
@@ -18249,6 +18302,11 @@
         "internal/core/state.go"
       ]
     },
+    "Sessions with attachments: %d. Sessions with mirrors: %d.": {
+      "in": [
+        "internal/cli/workspaces_export.go"
+      ]
+    },
     "Sessions with unknown cost: %d": {
       "in": [
         "internal/cli/api_commands.go"
@@ -19220,6 +19278,11 @@
     "Stopping source": {
       "in": [
         "internal/controller/controller_move_session_execute.go"
+      ]
+    },
+    "Stopping source daemon briefly to export workspace; running workers in other workspaces continue.": {
+      "in": [
+        "internal/cli/workspaces_export.go"
       ]
     },
     "Stopping sub-agents before suspend without checkpoint failed for session %s: %s. Continuing best-effort teardown.": {
@@ -22156,6 +22219,11 @@
         "internal/client/settings_schema.go"
       ]
     },
+    "Tool detail files: %d. Checkpoint archives: %d.": {
+      "in": [
+        "internal/cli/workspaces_export.go"
+      ]
+    },
     "Tool details unavailable: %s": {
       "in": [
         "internal/chat/chat_transcript.go"
@@ -23221,6 +23289,11 @@
     "Workspace name cannot be empty.": {
       "in": [
         "internal/tui/workspaces.go"
+      ]
+    },
+    "Workspace name or ID to export; defaults to the sole workspace": {
+      "in": [
+        "internal/cli/workspaces_export.go"
       ]
     },
     "Workspace name, 1-64 characters. Naming one that already exists selects it instead of failing, so this is safe to run before every session": {
@@ -24942,6 +25015,11 @@
     "configure at least one profile and target first": {
       "in": [
         "internal/tui/actions.go"
+      ]
+    },
+    "conflicting workspace arguments %q and %q": {
+      "in": [
+        "internal/cli/workspaces_export.go"
       ]
     },
     "connect to move daemon: %w": {
@@ -32680,6 +32758,11 @@
       "in": [
         "internal/cli/dashboard_run.go",
         "internal/cli/dashboard_workspace_settings.go"
+      ]
+    },
+    "workspace name or ID cannot be empty": {
+      "in": [
+        "internal/cli/workspaces_export.go"
       ]
     },
     "workspace pane sizes": {

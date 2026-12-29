@@ -142,6 +142,11 @@ func activityKey(e core.ActivityFeedEntry) string {
 // Capture and the writer use the same rows, so a new kind cannot be visible
 // in a dashboard but accidentally omitted from the queue.
 func liveActivity(p *wiretypes.RuntimeProjection) []core.ActivityFeedEntry {
+	events := nonSessionActivity(p)
+	return appendSessionActivity(events, p)
+}
+
+func nonSessionActivity(p *wiretypes.RuntimeProjection) []core.ActivityFeedEntry {
 	var events []core.ActivityFeedEntry
 	add := func(e core.ActivityFeedEntry) { events = append(events, e) }
 	events = append(events, p.ActivityLaunches...)
@@ -149,6 +154,10 @@ func liveActivity(p *wiretypes.RuntimeProjection) []core.ActivityFeedEntry {
 	for _, c := range p.DecisionCards.All() {
 		add(core.ActivityFeedEntry{Kind: core.ActivityDecision, SessionID: c.SessionID, DecisionID: c.DecisionID, ReviewCheckin: c.IsReviewCheckin(), Headline: c.Headline, CreatedAtMs: c.CreatedAtMs})
 	}
+	return events
+}
+
+func appendSessionActivity(events []core.ActivityFeedEntry, p *wiretypes.RuntimeProjection) []core.ActivityFeedEntry {
 	if !p.ActivityIndexed {
 		for id, record := range p.Records.All() {
 			events = appendRecordLiveActivity(events, p, id, record)
@@ -178,6 +187,106 @@ func liveActivity(p *wiretypes.RuntimeProjection) []core.ActivityFeedEntry {
 		}
 	}
 	return events
+}
+
+type activitySnapshot struct {
+	projection wiretypes.RuntimeProjection
+	liveSeq    uint64
+	liveEvents []core.ActivityFeedEntry
+}
+
+type liveActivityIndex struct {
+	previous                 wiretypes.RuntimeProjection
+	cards                    core.SnapshotMap[string, wiretypes.NotificationCard]
+	bySession                map[string][]core.ActivityFeedEntry
+	nonSession, cachedEvents []core.ActivityFeedEntry
+	seq                      uint64
+}
+
+func activityEventEqual(a, b core.ActivityFeedEntry) bool { return reflect.DeepEqual(a, b) }
+
+func (idx *liveActivityIndex) update(p *wiretypes.RuntimeProjection) bool {
+	if idx.bySession == nil {
+		idx.bySession = map[string][]core.ActivityFeedEntry{}
+		idx.seq = 1
+	}
+	prev := &idx.previous
+	var cards core.SnapshotMap[string, wiretypes.NotificationCard]
+	if p.Metadata.NotificationCards != nil {
+		cards = *p.Metadata.NotificationCards
+	}
+	sameOthers := prev.DecisionCards == p.DecisionCards && prev.ActivityOpenCards == p.ActivityOpenCards && prev.LiveFormSessions == p.LiveFormSessions &&
+		slices.EqualFunc(prev.ActivityLaunches, p.ActivityLaunches, activityEventEqual) && slices.EqualFunc(prev.ActivityForms, p.ActivityForms, activityEventEqual)
+	if sameOthers && prev.ActivityIndexed == p.ActivityIndexed && prev.Records == p.Records && prev.Subagents == p.Subagents &&
+		prev.Sessions == p.Sessions && prev.Moves == p.Moves && prev.Metadata.SessionAttention == p.Metadata.SessionAttention &&
+		prev.ActivityFailureTimes == p.ActivityFailureTimes && prev.Metadata.NotificationDismissals == p.Metadata.NotificationDismissals &&
+		prev.ActivityMutedCards == p.ActivityMutedCards && prev.Verdicts == p.Verdicts && idx.cards == cards && maps.Equal(prev.ActivityWork, p.ActivityWork) {
+		return false
+	}
+	dirty := map[string]struct{}{}
+	markPriorityChanges(dirty, prev.Records, p.Records)
+	markPriorityChanges(dirty, prev.Subagents, p.Subagents)
+	markPriorityChanges(dirty, prev.Sessions, p.Sessions)
+	markPriorityChanges(dirty, prev.Moves, p.Moves)
+	markPriorityChanges(dirty, prev.Metadata.SessionAttention, p.Metadata.SessionAttention)
+	markPriorityChanges(dirty, prev.ActivityFailureTimes, p.ActivityFailureTimes)
+	markPriorityChanges(dirty, prev.Metadata.NotificationDismissals, p.Metadata.NotificationDismissals)
+	markPriorityChanges(dirty, prev.ActivityMutedCards, p.ActivityMutedCards)
+	markPriorityChanges(dirty, prev.Verdicts, p.Verdicts)
+	markPriorityChanges(dirty, idx.cards, cards)
+	idx.cards = cards
+	for id, w := range p.ActivityWork {
+		if old, ok := prev.ActivityWork[id]; !ok || old != w {
+			dirty[id] = struct{}{}
+		}
+	}
+	for id := range prev.ActivityWork {
+		if _, ok := p.ActivityWork[id]; !ok {
+			dirty[id] = struct{}{}
+		}
+	}
+	if prev.ActivityIndexed != p.ActivityIndexed {
+		for id := range p.Records.Keys() {
+			dirty[id] = struct{}{}
+		}
+	}
+	changed := false
+	for id := range dirty {
+		var events []core.ActivityFeedEntry
+		_, work := p.ActivityWork[id]
+		if !p.ActivityIndexed || work || p.ActivityFailureTimes.ContainsKey(id) || p.ActivityMutedCards.ContainsKey(id) || cards.ContainsKey(id) {
+			if record := p.Records.GetShared(id); record != nil {
+				events = appendRecordLiveActivity(nil, p, id, record)
+			}
+		}
+		if !reflect.DeepEqual(events, idx.bySession[id]) {
+			changed = true
+			if events == nil {
+				delete(idx.bySession, id)
+			} else {
+				idx.bySession[id] = events
+			}
+		}
+	}
+	// These entries are already routed and filtered by the producer.
+	if !sameOthers {
+		events := nonSessionActivity(p)
+		if !reflect.DeepEqual(events, idx.nonSession) {
+			changed = true
+			idx.nonSession = events
+		}
+	}
+	*prev = *p
+	if !changed {
+		return false
+	}
+	idx.seq++
+	events := slices.Clone(idx.nonSession)
+	for _, id := range slices.Sorted(maps.Keys(idx.bySession)) {
+		events = append(events, idx.bySession[id]...)
+	}
+	idx.cachedEvents = events
+	return true
 }
 
 func appendRecordLiveActivity(events []core.ActivityFeedEntry, p *wiretypes.RuntimeProjection, id string, record *core.SessionRecord) []core.ActivityFeedEntry {
@@ -248,8 +357,7 @@ func answerPendingInDecisions(s *store.ActivityState, r store.ActivityRow) bool 
 
 // Durable arrivals reserve their place first. A live projection can
 // refresh the payload at that position but cannot move it to the end.
-func activityCandidates(s *store.ActivityState, p *wiretypes.RuntimeProjection, arrivals []core.ActivityFeedEntry) (map[string]store.ActivityRow, []string) {
-	live := liveActivity(p)
+func activityCandidates(s *store.ActivityState, p *wiretypes.RuntimeProjection, live, arrivals []core.ActivityFeedEntry) (map[string]store.ActivityRow, []string) {
 	result := map[string]store.ActivityRow{}
 	var keys []string
 	add := func(event core.ActivityFeedEntry) {
@@ -397,7 +505,11 @@ func finishActivity(s *store.ActivityState, p *wiretypes.RuntimeProjection, key 
 // Assign stable FIFO positions only on first observation. Keep tombstones
 // for evicted live items so removing a newer item never backfills the deck.
 func reconcileActivity(s *store.ActivityState, p *wiretypes.RuntimeProjection, arrivals ...core.ActivityFeedEntry) {
-	fresh, keys := activityCandidates(s, p, arrivals)
+	reconcileLiveActivity(s, p, liveActivity(p), arrivals)
+}
+
+func reconcileLiveActivity(s *store.ActivityState, p *wiretypes.RuntimeProjection, live, arrivals []core.ActivityFeedEntry) {
+	fresh, keys := activityCandidates(s, p, live, arrivals)
 	var lifecycles map[string]struct{}
 	if len(p.Metadata.Lifecycles) > 0 {
 		lifecycles = make(map[string]struct{}, len(p.Metadata.Lifecycles))
@@ -458,7 +570,10 @@ func reconcileActivity(s *store.ActivityState, p *wiretypes.RuntimeProjection, a
 				current.Completion = r.Completion
 			} else if current.Completion != nil && r.Completion != nil && !pendingAnswer(current) {
 				if _, found := r.Completion.Message.(core.EntryMessageFound); found {
-					current.Completion.Message = r.Completion.Message
+					// The index and queued snapshots share this completion.
+					entry := *current.Completion
+					entry.Message = r.Completion.Message
+					current.Completion = &entry
 				}
 			}
 			s.Rows[key] = current
@@ -614,8 +729,10 @@ func advanceActivity(s *store.ActivityState, through uint64) {
 // Cache only a fixed point. A commit (including a read or dismissal)
 // can change cutoffs and tombstones used by the next reconciliation.
 type activityReconciliation struct {
-	projection wiretypes.RuntimeProjection
-	live       []core.ActivityFeedEntry
+	liveSeq      uint64
+	liveSessions map[string]struct{}
+	projection   wiretypes.RuntimeProjection
+	live         []core.ActivityFeedEntry
 }
 
 func trackedActivityChanged[T any](before, after core.SnapshotMap[string, T], ids map[string]struct{}) bool {
@@ -627,17 +744,22 @@ func trackedActivityChanged[T any](before, after core.SnapshotMap[string, T], id
 	return false
 }
 
-func (c *activityReconciliation) unchanged(current *activityPublication, p *wiretypes.RuntimeProjection, live []core.ActivityFeedEntry) bool {
+func (c *activityReconciliation) unchanged(current *activityPublication, p *wiretypes.RuntimeProjection, seq uint64, live []core.ActivityFeedEntry) bool {
 	prev := &c.projection
-	// A missing or archived record can exclude an otherwise live candidate.
-	for _, event := range live {
-		if prev.Records.GetShared(event.SessionID) != p.Records.GetShared(event.SessionID) {
+	if seq != 0 && c.liveSeq != 0 {
+		if seq != c.liveSeq {
 			return false
 		}
+	} else if !reflect.DeepEqual(c.live, live) {
+		return false
+	}
+	// Even excluded candidates depend on whether their session exists.
+	if trackedActivityChanged(prev.Records, p.Records, c.liveSessions) {
+		return false
 	}
 	s := current.state
 	return p.ActivityDecisionSeq <= s.DecisionSeq && p.ActivityNativeSeq <= s.NativeSeq &&
-		reflect.DeepEqual(c.live, live) && maps.Equal(prev.ActivityWork, p.ActivityWork) &&
+		maps.Equal(prev.ActivityWork, p.ActivityWork) &&
 		slices.EqualFunc(prev.Metadata.Lifecycles, p.Metadata.Lifecycles, func(a, b wiretypes.RuntimeLifecycleView) bool { return a.SessionID == b.SessionID }) &&
 		!trackedActivityChanged(prev.Records, p.Records, current.sessions) &&
 		!trackedActivityChanged(prev.Sessions, p.Sessions, current.sessions) &&
@@ -646,6 +768,18 @@ func (c *activityReconciliation) unchanged(current *activityPublication, p *wire
 }
 
 func (r *RuntimeState) updateActivity(p *wiretypes.RuntimeProjection, expected *core.ActivityFeed, through uint64, pending ...wiretypes.RuntimeProjection) (*core.ActivityFeed, error) {
+	var snapshots []activitySnapshot
+	for i := range pending {
+		snapshots = append(snapshots, activitySnapshot{projection: pending[i], liveEvents: liveActivity(&pending[i])})
+	}
+	var live []core.ActivityFeedEntry
+	if p != nil {
+		live = liveActivity(p)
+	}
+	return r.updateLiveActivity(p, expected, through, 0, live, snapshots)
+}
+
+func (r *RuntimeState) updateLiveActivity(p *wiretypes.RuntimeProjection, expected *core.ActivityFeed, through, seq uint64, live []core.ActivityFeedEntry, pending []activitySnapshot) (*core.ActivityFeed, error) {
 	o := &r.activity
 	o.mu.Lock()
 	defer o.mu.Unlock()
@@ -654,10 +788,8 @@ func (r *RuntimeState) updateActivity(p *wiretypes.RuntimeProjection, expected *
 		return nil, err
 	}
 	plain := p != nil && through == 0 && len(pending) == 0
-	var live []core.ActivityFeedEntry
 	if plain {
-		live = liveActivity(p)
-		if c := o.reconciled; c != nil && c.unchanged(current, p, live) {
+		if c := o.reconciled; c != nil && c.unchanged(current, p, seq, live) {
 			c.projection = *p
 			return current.feed, nil
 		}
@@ -665,9 +797,9 @@ func (r *RuntimeState) updateActivity(p *wiretypes.RuntimeProjection, expected *
 	feed, err := r.editActivityLocked(current, func(after *store.ActivityState) error {
 		if p != nil {
 			for i := 0; i <= len(pending); i++ {
-				snapshot := p
+				snapshot, events := p, live
 				if i < len(pending) {
-					snapshot = &pending[i]
+					snapshot, events = &pending[i].projection, pending[i].liveEvents
 				}
 				var arrivals []core.ActivityFeedEntry
 				if snapshot.ActivityDecisionSeq > after.DecisionSeq {
@@ -689,7 +821,7 @@ func (r *RuntimeState) updateActivity(p *wiretypes.RuntimeProjection, expected *
 					}
 					after.NativeSeq = snapshot.ActivityNativeSeq
 				}
-				reconcileActivity(after, snapshot, arrivals...)
+				reconcileLiveActivity(after, snapshot, events, arrivals)
 			}
 			// Only prune dismissed-reply tombstones against the committed store
 			// when the final snapshot marks a session missing or archived, so
@@ -718,7 +850,11 @@ func (r *RuntimeState) updateActivity(p *wiretypes.RuntimeProjection, expected *
 		return nil
 	})
 	if plain && err == nil && feed == current.feed {
-		o.reconciled = &activityReconciliation{projection: *p, live: live}
+		ids := map[string]struct{}{}
+		for _, e := range live {
+			ids[e.SessionID] = struct{}{}
+		}
+		o.reconciled = &activityReconciliation{projection: *p, live: live, liveSeq: seq, liveSessions: ids}
 	}
 	return feed, err
 }
@@ -799,10 +935,8 @@ func (h *runtimeHistory) recordActivityTransitions(next *wiretypes.RuntimeProjec
 	if h.lastActivityFeed == nil {
 		return
 	}
-	events := liveActivity(next)
-	if !reflect.DeepEqual(h.lastActivity, events) {
-		h.pendingActivity = append(h.pendingActivity, *next)
-		h.lastActivity = events
+	if h.live.update(next) {
+		h.pendingActivity = append(h.pendingActivity, activitySnapshot{projection: *next, liveSeq: h.live.seq, liveEvents: h.live.cachedEvents})
 	}
 }
 
@@ -814,12 +948,17 @@ func (r *RuntimeState) flushActivity() (stored bool, err error) {
 	r.activityFlush.Lock()
 	defer r.activityFlush.Unlock()
 	h := r.feed.Lock()
-	pending, latest, expected := h.pendingActivity, h.full, h.lastActivityFeed
+	pending, expected := h.pendingActivity, h.lastActivityFeed
+	latest := activitySnapshot{projection: h.full, liveSeq: h.live.seq, liveEvents: h.live.cachedEvents}
 	r.feed.Unlock()
 	// Each launch is in exactly one queued publication. The last capture
 	// can remain current for multiple wakeups.
-	latest.ActivityLaunches = nil
-	feed, err := r.updateActivity(&latest, expected, 0, pending...)
+	if latest.liveSeq == 0 {
+		latest.liveEvents = liveActivity(&latest.projection)
+	}
+	latest.liveEvents = latest.liveEvents[len(latest.projection.ActivityLaunches):]
+	latest.projection.ActivityLaunches = nil
+	feed, err := r.updateLiveActivity(&latest.projection, expected, 0, latest.liveSeq, latest.liveEvents, pending)
 	if err == nil && feed != nil && len(pending) > 0 {
 		h = r.feed.Lock()
 		h.pendingActivity = slices.Delete(h.pendingActivity, 0, len(pending))
