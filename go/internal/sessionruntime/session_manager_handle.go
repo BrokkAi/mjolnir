@@ -192,18 +192,20 @@ const (
 	finalWaitQueued
 	finalWaitMissingWorker
 	finalWaitRunning
+	finalWaitRunningActor
 )
 
-// finalWait owns one request's clock. Before StartTurn, pauses count
-// synchronous relay waits. After it, they count only bulk SSH admission.
+// finalWait owns one request's clock. Keep both activity counts current:
+// the actor can already be busy when a sync needs projection or its receipt.
 type finalWait struct {
-	mu        sync.Mutex
-	ctx       context.Context
-	timer     *time.Timer
-	phase     finalWaitPhase
-	remaining time.Duration
-	since     time.Time
-	pauses    int
+	mu            sync.Mutex
+	ctx           context.Context
+	timer         *time.Timer
+	phase         finalWaitPhase
+	remaining     time.Duration
+	since         time.Time // Start of the current interval, zero while stopped.
+	controlActive int
+	bulkSSHQueued int
 }
 
 func sshQueueChange(activity core.CommandActivity) int {
@@ -223,17 +225,16 @@ func sshQueueChange(activity core.CommandActivity) int {
 func (w *finalWait) controlActivity(active int) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	if w.phase != finalWaitRunning {
-		w.update(w.phase, active)
-	}
+	w.controlActive = active
+	w.update(0)
 }
 
-// Once scheduled, only the bulk session and its legacy probe can pause us.
 func (w *finalWait) observeSSHQueue(activity core.CommandActivity) {
 	if delta := sshQueueChange(activity); delta != 0 {
 		w.mu.Lock()
 		defer w.mu.Unlock()
-		w.update(w.phase, w.pauses+delta)
+		w.bulkSSHQueued += delta
+		w.update(0)
 	}
 }
 
@@ -243,37 +244,57 @@ func (w *finalWait) transition(next finalWaitPhase) {
 	}
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	pauses := w.pauses
-	if next == finalWaitRunning && w.phase != finalWaitRunning {
-		pauses = 0 // Only the running sync can pause its clock now.
+	var budget time.Duration
+	if w.phase == finalWaitDispatch && next != finalWaitDispatch {
+		budget = relayHandshakeTimeout // Worker absence has its own budget.
 	}
-	w.update(next, pauses)
+	w.phase = next
+	w.update(budget)
 }
 
-// update runs under mu. Preserve the remaining dispatch or worker budget
-// across pauses. Only progress on a running sync renews its idle window.
-func (w *finalWait) update(next finalWaitPhase, pauses int) {
-	if w.ctx.Err() != nil || (next == w.phase && pauses == w.pauses && next != finalWaitRunning) {
+// The first report marks StartTurn. A subsequent projection page renews
+// the same clock without ending the wait for the actor.
+func (w *finalWait) progress() {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.phase != finalWaitRunningActor {
+		w.phase = finalWaitRunning
+	}
+	w.update(relayHistoryTimeout)
+}
+
+func (w *finalWait) paused() bool {
+	switch w.phase {
+	case finalWaitQueued:
+		return true
+	case finalWaitRunning:
+		return w.bulkSSHQueued > 0
+	default: // Dispatch, missing worker, projection and receipt delivery.
+		return w.controlActive > 0
+	}
+}
+
+// update runs under mu. A zero budget keeps the unspent interval across
+// phase changes and pauses. Only a new operation or progress replenishes it.
+func (w *finalWait) update(budget time.Duration) {
+	paused := w.paused()
+	if w.ctx.Err() != nil || (budget == 0 && paused == w.since.IsZero()) {
 		return
 	}
-	if w.phase != finalWaitQueued && w.pauses == 0 {
+	if !w.since.IsZero() {
 		if !w.timer.Stop() {
 			return // Expiry won.
 		}
 		w.remaining -= time.Since(w.since)
+		w.since = time.Time{}
 	}
-	if w.phase == finalWaitDispatch && next != finalWaitDispatch {
-		w.remaining = relayHandshakeTimeout
+	if budget != 0 {
+		w.remaining = budget
 	}
-	w.phase, w.pauses = next, pauses
-	if pauses != 0 || next == finalWaitQueued {
-		return
+	if !paused {
+		w.since = time.Now()
+		w.timer.Reset(w.remaining)
 	}
-	if next == finalWaitRunning {
-		w.remaining = relayHistoryTimeout
-	}
-	w.since = time.Now()
-	w.timer.Reset(w.remaining)
 }
 
 // FinalLiveSync runs a final live sync of the session. A nil repositories
@@ -286,7 +307,7 @@ func (c SessionManagerControl) FinalLiveSync(ctx context.Context, sessionID stri
 	clock.timer = time.AfterFunc(relayHandshakeTimeout, func() {
 		cancel(fmt.Errorf("final live sync for %s made no progress: %w", sessionID, context.DeadlineExceeded))
 	})
-	ctx = core.WithLiveSyncProgress(wait, func() { clock.transition(finalWaitRunning) })
+	ctx = core.WithLiveSyncProgress(wait, clock.progress)
 	defer func() {
 		cancel(nil)
 		clock.mu.Lock()

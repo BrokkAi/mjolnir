@@ -24,6 +24,7 @@ import (
 type SyncInputs struct {
 	prior             *PriorGit
 	validation        *publishValidation
+	wait              *finalWait
 	Repositories      []core.SyncRepository
 	ReportDirectories []string
 }

@@ -320,7 +320,7 @@ func runLiveSyncInner(ctx context.Context, target *sessiontypes.RelaySessionTarg
 			return nil, err
 		}
 		if projection != nil {
-			if err := awaitProjectionRendezvous(ctx, projection, workerFieldsOrdinal, isFinal); err != nil {
+			if err := awaitProjectionRendezvous(ctx, projection, workerFieldsOrdinal, isFinal, inputs.wait); err != nil {
 				return nil, err
 			}
 		}
@@ -433,7 +433,9 @@ func syncKeepS3AfterPublication(ctx context.Context, sessionID string, client *R
 	return nil
 }
 
-func awaitProjectionRendezvous(ctx context.Context, projection *async.Unbounded[ProjectionRequest], ordinal uint64, final bool) error {
+func awaitProjectionRendezvous(ctx context.Context, projection *async.Unbounded[ProjectionRequest], ordinal uint64, final bool, wait *finalWait) error {
+	wait.transition(finalWaitRunningActor)
+	defer wait.transition(finalWaitRunning)
 	reply, applied := async.NewOneshot[error]()
 	if err := projection.Send(ProjectionRequest{ctx: ctx, Ordinal: ordinal, Final: final, Reply: reply}); err != nil {
 		return errors.New("session actor stopped before projection rendezvous")

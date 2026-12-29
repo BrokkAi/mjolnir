@@ -20,6 +20,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/sessiontypes"
+	"github.com/BrokkAi/mjolnir/go/internal/store"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
 )
 
@@ -642,6 +643,171 @@ func TestFinalLiveSyncDuringActorControl(t *testing.T) {
 				}
 			})
 		})
+	}
+}
+
+func TestFinalLiveSyncActorHandoffs(t *testing.T) {
+	const child = "MJ_TEST_FINAL_ACTOR_HANDOFFS"
+	if !smIsChild(child) {
+		smRunInIsolatedChild(t, child, "TestFinalLiveSyncActorHandoffs")
+		return
+	}
+	synctest.Test(t, func(t *testing.T) {
+		writer := store.InstallIsolatedTestWriter()
+		defer writer.Shutdown()
+		session := store.CheckpointTestSession(SessionID)
+		if err := store.SaveSession(&session); err != nil {
+			t.Fatal(err)
+		}
+		target := smTarget("final-handoff-relay")
+		target.SessionID = SessionID
+		proxy := targets.RegisterInProcessProxy(target.Spec.Program, func(_ func(string) (string, bool), stdin io.Reader, stdout, _ io.Writer, _ <-chan struct{}) {
+			reader := bufio.NewReader(stdin)
+			for _, payload := range []core.RelayResponsePayload{
+				core.RelayResponsePayloadHello{Negotiated: core.RelayProtocolVersion, SessionID: SessionID, RelayVersion: "test"},
+				core.RelayResponsePayloadSyncPrepared{PrepareID: "empty"},
+				core.RelayResponsePayloadSyncReleased{},
+			} {
+				req, err := readRequestFrame(reader)
+				if err != nil {
+					return // Cancellation closes the connection without releasing.
+				}
+				if err := writeResponseFrame(stdout, core.RelayResponseEnvelope{
+					ProtocolVersion: req.ProtocolVersion, RequestID: req.RequestID, Body: core.RelayResponseBodyOk{Payload: payload},
+				}); err != nil {
+					t.Error(err)
+					return
+				}
+			}
+		})
+		defer proxy.Unregister()
+		for _, mode := range []string{"remaining", "cancel", "progress", "publication", "receipt"} {
+			checkFinalHandoff(t, target, mode)
+		}
+	})
+}
+
+func checkFinalHandoff(t *testing.T, target sessiontypes.RelaySessionTarget, mode string) {
+	t.Helper()
+	send, commands := async.NewMpsc[ActorCommand](1)
+	_, retirement := async.NewWatch(false)
+	_, recovery := async.NewWatch(target.WorkerRecovery)
+	updates, _ := CoalescedUpdateChannel()
+	updates.controlWait = &actorControlWait{}
+	updates.SyncRepositories.Set(func(string, *[]core.SyncRepository) (SyncInputs, error) { return SyncInputs{}, nil })
+	actor := newSessionActor(t.Context(), target, NewActorCommandQueue(commands, target.SessionID),
+		async.NewUnbounded[ReturnedConnection](), retirement, async.NewWatchCell(client.ManagedSessionView{}), updates, recovery)
+	defer actor.stopStorage()
+	controller, peer := net.Pipe()
+	defer controller.Close()
+	defer peer.Close()
+	relay := duplexRelayClient(controller, SessionID)
+	snapshot := core.NewRelaySnapshot(SessionID)
+	state := snapshot.OperationalState()
+	actor.connection = &StandaloneSession{Client: relay, Operational: core.NewSharedSnapshot(state)}
+	lookup, manager := async.NewMpsc[ManagerCommand](1)
+	control := SessionManagerControl{Commands: lookup}
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	done := make(chan error, 1)
+	go func() {
+		receipt, err := control.FinalLiveSync(ctx, SessionID, "final", nil, false, &FinalSyncSelection{})
+		if err == nil {
+			receipt.SyncExclusion.Release()
+		}
+		done <- err
+	}()
+	find, _ := manager.Recv(ctx)
+	find.(ManagerCommandSession).Reply.Send(&ManagedSessionHandle{Commands: send, controlWait: updates.controlWait})
+	command, _ := commands.Recv(ctx)
+	actor.handleCommand(command)
+
+	// Start a bounded Attach now and let the test decide when the page arrives.
+	page := func(ctx context.Context) func() {
+		reply := make(chan error, 1)
+		go func() {
+			_, err := relay.CallMany(actor.controlContext(ctx), []core.RelayRequest{relay.attachRequest(0, core.RelayEventGenesisDigest)})
+			reply <- err
+		}()
+		req, err := readRequestFrame(bufio.NewReader(peer))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return func() {
+			if err := readinessPeerReply(peer, req, core.RelayResponsePayloadAttached{State: state, ThroughDigest: core.RelayEventGenesisDigest}); err != nil {
+				t.Fatal(err)
+			}
+			if err := <-reply; err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	finish := page(t.Context()) // Already in flight when the projection request arrives.
+	actor.beginPass()
+	select {
+	case <-actor.projection.Ready():
+	case <-actor.memory.task.Done():
+		actor.handleMemoryDone(nil)
+		t.Fatalf("ended before projection: %v", <-done)
+	}
+	request, _ := actor.projection.Recv(ctx)
+	const spent = 2 * time.Minute
+	var want error
+	var elapsed time.Duration
+	start := time.Now()
+	switch mode {
+	case "remaining", "progress":
+		time.Sleep(500 * time.Second)
+		finish()
+		time.Sleep(spent)
+		if mode == "progress" {
+			page(request.ctx)() // Only this request's own page renews its clock.
+		}
+		finish = page(t.Context())
+		time.Sleep(500 * time.Second)
+		finish()
+		start = time.Now()
+		elapsed = relayHistoryTimeout - spent
+		if mode == "progress" {
+			elapsed = relayHistoryTimeout
+		}
+		want = context.DeadlineExceeded
+	case "cancel":
+		cancel()
+		synctest.Wait()
+		if len(done) == 0 {
+			t.Error("cancellation waited for the actor's outstanding page")
+		}
+		finish()
+		want = context.Canceled
+	case "publication":
+		started, release := make(chan struct{}), make(chan struct{})
+		setPublishHook(&livePublishHook{started: started, release: release})
+		request.Reply.Send(nil)
+		<-started
+		time.Sleep(500 * time.Second)
+		finish()
+		finish = page(t.Context())
+		<-command.(ActorCommandFinalLiveSync).Context.Done()
+		finish()
+		close(release)
+		elapsed, want = relayHistoryTimeout, context.DeadlineExceeded
+	case "receipt":
+		request.Reply.Send(nil)
+		<-actor.memory.task.Done()
+		time.Sleep(500 * time.Second)
+		finish()
+		finish = page(t.Context())
+		time.Sleep(500 * time.Second)
+		finish()
+		elapsed = 1000 * time.Second
+	}
+	if _, err := actor.memory.task.Join(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	actor.handleMemoryDone(nil)
+	if err := <-done; !errors.Is(err, want) || time.Since(start) != elapsed {
+		t.Errorf("%s: got %v after %v, want %v after %v", mode, err, time.Since(start), want, elapsed)
 	}
 }
 

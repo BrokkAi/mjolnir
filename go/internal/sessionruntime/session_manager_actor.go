@@ -879,6 +879,7 @@ func (a *sessionActor) beginPass() bool {
 						}
 						provided.prior = prior
 						provided.validation = validation
+						provided.wait = wait
 						publication, err := runFinalLiveSync(ctx, &target, guard, trigger, provided, historyOnly, projection)
 						if err != nil {
 							return nil, err
@@ -897,6 +898,8 @@ func (a *sessionActor) beginPass() bool {
 				// it here, as dropping the guard does.
 				// Record the outcome while this sync still owns the exclusion.
 				a.reportLiveSyncOutcome(target.SessionID, err, coversLive)
+				// The actor delivers the result when it handles evMemory.
+				wait.transition(finalWaitRunningActor)
 				sent := resultTx.Send(async.Result[*FinalSyncReceipt]{Value: receipt, Err: err})
 				if receipt == nil || !sent {
 					guard.Release()
