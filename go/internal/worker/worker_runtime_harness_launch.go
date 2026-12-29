@@ -158,20 +158,30 @@ func (l *PreparedHarnessLaunch) Release() {
 	}
 }
 
+type harnessPreparationMode uint8
+
+const (
+	// A managed runtime can be installed while the old worker is serving
+	// builds. Only a launch may change its cache roots and tool launchers.
+	harnessPreflight harnessPreparationMode = iota
+	harnessPrivateLaunch
+	harnessSessionLaunch
+)
+
 // PrepareHarnessLaunch resolves the login environment, the managed Node.js
 // runtime, the build caches and the harness executable for a bridge launch.
 func PrepareHarnessLaunch(ctx context.Context, harness core.HarnessKind, policy core.HarnessRuntimePolicy, executionPolicy core.ExecutionPolicy, spec AcpSupervisorSpec) (*PreparedHarnessLaunch, error) {
-	return prepareHarnessLaunchInner(ctx, harness, policy, executionPolicy, spec, true)
+	return prepareHarnessLaunchInner(ctx, harness, policy, executionPolicy, spec, harnessSessionLaunch)
 }
 
 // prepareHarnessPrivateLaunch is PrepareHarnessLaunch without linking the
 // build cache configuration into the live home, which a staged reload does
 // only after it commits.
 func prepareHarnessPrivateLaunch(ctx context.Context, harness core.HarnessKind, policy core.HarnessRuntimePolicy, executionPolicy core.ExecutionPolicy, spec AcpSupervisorSpec) (*PreparedHarnessLaunch, error) {
-	return prepareHarnessLaunchInner(ctx, harness, policy, executionPolicy, spec, false)
+	return prepareHarnessLaunchInner(ctx, harness, policy, executionPolicy, spec, harnessPrivateLaunch)
 }
 
-func prepareHarnessLaunchInner(ctx context.Context, harness core.HarnessKind, policy core.HarnessRuntimePolicy, executionPolicy core.ExecutionPolicy, spec AcpSupervisorSpec, linkCache bool) (*PreparedHarnessLaunch, error) {
+func prepareHarnessLaunchInner(ctx context.Context, harness core.HarnessKind, policy core.HarnessRuntimePolicy, executionPolicy core.ExecutionPolicy, spec AcpSupervisorSpec, mode harnessPreparationMode) (*PreparedHarnessLaunch, error) {
 	if spec.Environment == nil {
 		spec.Environment = map[string]string{}
 	}
@@ -213,7 +223,7 @@ func prepareHarnessLaunchInner(ctx context.Context, harness core.HarnessKind, po
 		applyEnvOverrides(environment, map[string]string{name: path})
 		applyEnvOverrides(spec.Environment, map[string]string{name: path})
 	}
-	if linkCache {
+	if mode == harnessSessionLaunch {
 		if err := linkBuildCacheConfiguration(ctx, environment); err != nil {
 			return nil, err
 		}
@@ -237,22 +247,24 @@ func prepareHarnessLaunchInner(ctx context.Context, harness core.HarnessKind, po
 			}
 		}
 	}
-	before := maps.Clone(environment)
-	launch.notices = restoreToolCacheRoots(environment)
-	if err := launch.toolCachePrepare(spec.Cwd, environment); err != nil {
-		launch.Release()
-		return nil, err
-	}
-	for name, value := range environment {
-		if previous, ok := core.LookupEnvironment(before, name); !ok || previous != value {
-			applyEnvOverrides(spec.Environment, map[string]string{name: value})
+	if mode != harnessPreflight {
+		before := maps.Clone(environment)
+		launch.notices = restoreToolCacheRoots(environment)
+		if err := launch.toolCachePrepare(spec.Cwd, environment); err != nil {
+			launch.Release()
+			return nil, err
 		}
-	}
-	// A cache directory that could not be restored leaves the harness's
-	// environment too.
-	for name := range before {
-		if _, ok := core.LookupEnvironment(environment, name); !ok {
-			removeEnvKey(spec.Environment, name)
+		for name, value := range environment {
+			if previous, ok := core.LookupEnvironment(before, name); !ok || previous != value {
+				applyEnvOverrides(spec.Environment, map[string]string{name: value})
+			}
+		}
+		// A cache directory that could not be restored leaves the harness's
+		// environment too.
+		for name := range before {
+			if _, ok := core.LookupEnvironment(environment, name); !ok {
+				removeEnvKey(spec.Environment, name)
+			}
 		}
 	}
 	if launch.managedNode != nil {

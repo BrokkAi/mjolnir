@@ -4031,7 +4031,7 @@
     },
     "Setup would change the %s, which a live session still uses. Stop those sessions first, or save the new settings under a new name. %s": "La preparación cambiaría %s, que una sesión activa todavía usa. Detén primero esas sesiones o guarda la nueva configuración con otro nombre. %s",
     "Share build caches on Linux: mbx for Rust/C/C++, native caches for Go, Gradle, Turbo, Nx and Bazel.": "Compartir las cachés de compilación en Linux: mbx para Rust/C/C++ y cachés nativas para Go, Gradle, Turbo, Nx y Bazel.",
-    "Shared Gradle build caching was skipped because a Gradle init.d directory could not be linked; this session uses its original Gradle home.": "Se omitió la caché de compilación compartida de Gradle porque no se pudo enlazar un directorio init.d de Gradle; esta sesión usa su directorio personal original de Gradle.",
+    "Shared Gradle build caching was skipped because the user Gradle home could not be staged; this session uses its original Gradle home.": "Se omitió la caché de compilación compartida de Gradle porque no se pudo preparar el directorio personal de Gradle del usuario; esta sesión usa su directorio personal original de Gradle.",
     "Shared admission budget for compiles (e.g. 8GiB). `none` disables weighting; not a hard cap. Blank keeps mbx default.": "Presupuesto de admisión compartido de las compilaciones (por ejemplo, 8GiB). `none` desactiva la ponderación; no es un límite estricto. Vacío conserva el predeterminado de mbx.",
     "Shared memory (/dev/shm)": "Memoria compartida (/dev/shm)",
     "Shared proxy key": "Clave de proxy compartida",

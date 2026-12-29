@@ -18501,7 +18501,7 @@
         "internal/client/settings_schema.go"
       ]
     },
-    "Shared Gradle build caching was skipped because a Gradle init.d directory could not be linked; this session uses its original Gradle home.": {
+    "Shared Gradle build caching was skipped because the user Gradle home could not be staged; this session uses its original Gradle home.": {
       "in": [
         "internal/worker/worker_runtime_tool_cache.go"
       ]

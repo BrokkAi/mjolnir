@@ -351,3 +351,14 @@ func TestWindowsToolCacheNxGrantWithoutGeneralCache(t *testing.T) {
 		t.Fatalf("login Nx cache still configured: %v, grants = %+v", env, grants)
 	}
 }
+
+func TestWindowsToolCacheGradleUnreadableInitEntry(t *testing.T) {
+	testGradleStagingFailure(t, func(t *testing.T, dir string) {
+		path, err := windows.UTF16PtrFromString(filepath.Join(dir, "README.txt"))
+		toolCacheMust(t, err)
+		// Deny other readers until the fixture closes, even as administrator.
+		file, err := windows.CreateFile(path, windows.GENERIC_READ, 0, nil, windows.CREATE_NEW, windows.FILE_ATTRIBUTE_NORMAL, 0)
+		toolCacheMust(t, err)
+		t.Cleanup(func() { toolCacheMust(t, windows.CloseHandle(file)) })
+	})
+}

@@ -747,18 +747,14 @@ func prepareGradle(cwd, home, private, shared string, environment launcherEnviro
 		return nil, errors.New("Gradle cache preparation lost its original user home")
 	}
 	if err := stageGradleHome(cwd, source, destination, shared); err != nil {
-		linkErr, ok := errors.AsType[*gradleInitLinkError](err)
-		if !ok {
-			return nil, err
-		}
-		// Windows junctions cannot target network shares. Keep the original
-		// home so Gradle still sees all user initialization on this launch.
+		// A partially staged home can omit initialization or credentials.
+		// Use the complete original home instead, including on reload.
 		if reloading {
 			environment.set("GRADLE_USER_HOME", source)
 			environment.unset("MJ_ORIGINAL_GRADLE_USER_HOME")
 		}
-		slog.Warn("shared Gradle build cache skipped; could not link Gradle init directory", "source", linkErr.path, "error", linkErr.err)
-		notice := l10n.Msg("Shared Gradle build caching was skipped because a Gradle init.d directory could not be linked; this session uses its original Gradle home.")
+		slog.Warn("shared Gradle build cache skipped; could not stage Gradle home", "source", source, "error", err)
+		notice := l10n.Msg("Shared Gradle build caching was skipped because the user Gradle home could not be staged; this session uses its original Gradle home.")
 		return &notice, nil
 	}
 	environment.set("MJ_ORIGINAL_GRADLE_USER_HOME", source)
@@ -851,22 +847,7 @@ func removeGradleInit(path string) error {
 	return err
 }
 
-type gradleInitLinkError struct {
-	path string
-	err  error
-}
-
-func (e *gradleInitLinkError) Error() string { return e.err.Error() }
-func (e *gradleInitLinkError) Unwrap() error { return e.err }
-
 var installGradleDirLink = core.InstallDirectoryLink
-
-func linkGradleInitDirectory(source, destination string) error {
-	if err := installGradleDirLink(source, destination); err != nil {
-		return &gradleInitLinkError{path: source, err: err}
-	}
-	return nil
-}
 
 func syncGradleInit(source, destination string) error {
 	info, err := os.Stat(source)
@@ -877,7 +858,7 @@ func syncGradleInit(source, destination string) error {
 		return err
 	case runtime.GOOS != "windows":
 		if info.IsDir() {
-			return linkConfiguration(source, destination, linkGradleInitDirectory)
+			return linkConfiguration(source, destination, installGradleDirLink)
 		}
 		return linkConfiguration(source, destination, os.Symlink)
 	case !info.IsDir():
@@ -904,7 +885,7 @@ func syncGradleInit(source, destination string) error {
 	if err := removeGradleInit(destination); err != nil {
 		return err
 	}
-	return linkGradleInitDirectory(source, destination)
+	return installGradleDirLink(source, destination)
 }
 
 func toolCacheReadOptional(path string) (string, error) {

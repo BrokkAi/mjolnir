@@ -1261,11 +1261,28 @@ func TestToolCacheGradleInitLinkFailure(t *testing.T) {
 	installGradleDirLink = func(source, destination string) error {
 		return errors.New("cannot create a junction to a network share")
 	}
+	testGradleStagingFailure(t, func(t *testing.T, dir string) {
+		toolCacheMust(t, os.Mkdir(filepath.Join(dir, "scripts"), 0o755))
+	})
+	if runtime.GOOS != "windows" {
+		t.Run("unreadable", func(t *testing.T) {
+			testGradleStagingFailure(t, func(t *testing.T, dir string) {
+				// A self-referential link fails stat even when tests run as root.
+				toolCacheMust(t, os.Symlink("README.txt", filepath.Join(dir, "README.txt")))
+			})
+		})
+	}
+}
+
+func testGradleStagingFailure(t *testing.T, fixture func(*testing.T, string)) {
+	t.Helper()
 	for _, name := range []string{"fresh", "reload"} {
 		t.Run(name, func(t *testing.T) {
 			root := core.ShortTempDir(t)
 			source := filepath.Join(root, "network", "gradle")
-			toolCacheMust(t, os.MkdirAll(filepath.Join(source, "init.d", "scripts"), 0o755))
+			init := filepath.Join(source, "init.d")
+			toolCacheMust(t, os.MkdirAll(init, 0o755))
+			fixture(t, init)
 			for _, file := range []string{"settings.gradle", "go.mod"} {
 				toolCacheMust(t, os.WriteFile(filepath.Join(root, file), nil, 0o644))
 			}
@@ -1283,7 +1300,7 @@ func TestToolCacheGradleInitLinkFailure(t *testing.T) {
 			launch, err := prepareHarnessPrivateLaunch(t.Context(), core.HarnessKindKimi, core.HarnessRuntimePolicyImage, core.ExecutionPolicyConfiguredApprovals, spec)
 			toolCacheMust(t, err)
 			defer launch.Release()
-			if len(launch.notices) != 1 || !strings.Contains(launch.notices[0].English(), "Shared Gradle build caching was skipped") {
+			if len(launch.notices) != 1 || !strings.Contains(launch.notices[0].English(), "the user Gradle home could not be staged") {
 				t.Fatalf("notices = %v", launch.notices)
 			}
 			for _, got := range []launcherEnvironment{launch.environment, launch.Spec.Environment} {
@@ -1440,6 +1457,62 @@ func TestToolCacheMbxConfigurationMoves(t *testing.T) {
 				toolCacheMust(t, os.RemoveAll(source))
 			}
 		}
+	}
+}
+
+func TestToolCacheManagedPreflightPreservesLiveLaunchers(t *testing.T) {
+	root := core.ShortTempDir(t)
+	tools := filepath.Join(root, "tools")
+	toolCacheMust(t, os.Mkdir(tools, 0o755))
+	manifest := filepath.Join(root, "Makefile")
+	toolCacheMust(t, os.WriteFile(manifest, nil, 0o644))
+	env := toolCacheTestEnvironment(root, root)
+	env["PATH"] = tools
+	env["USERPROFILE"] = env["HOME"]
+	for _, name := range []string{"make", "mbx"} {
+		installTestBuildTool(t, env, tools, name, "printf '<%s>\\n' \"$@\"\n")
+	}
+	// A custom native bridge exercises managed preparation without a download.
+	command, err := os.Executable()
+	toolCacheMust(t, err)
+	config := core.WorkerLaunchConfig{
+		Harness:             core.HarnessKindAntigravity,
+		HarnessRuntime:      core.HarnessRuntimePolicyManaged,
+		ExecutionPolicy:     core.ExecutionPolicyConfiguredApprovals,
+		BridgeCommand:       command,
+		Cwd:                 root,
+		Environment:         env,
+		ExcludedEnvironment: []string{"MJ_MBX_EXEC_ACTIVE"},
+	}
+	if !config.RequiresHarnessPreparation() {
+		t.Fatal("fixture would bypass managed preparation")
+	}
+	prepare := func() *PreparedHarnessLaunch {
+		t.Helper()
+		launch, err := PrepareHarnessLaunch(t.Context(), config.Harness, config.HarnessRuntime, config.ExecutionPolicy, primarySupervisorSpec(&config))
+		toolCacheMust(t, err)
+		return launch
+	}
+	live := prepare()
+	defer live.Release()
+	bin := live.environment["MJ_BUILD_TOOL_BIN"]
+	wrapper := launcherPath(bin, "make")
+	toolCacheMust(t, os.Remove(manifest))
+	nx := env["MJ_NX_HOME_DIR"]
+	toolCacheMust(t, os.Remove(nx))
+	toolCacheMust(t, PrepareManagedHarness(t.Context(), config))
+	if _, err := os.Stat(nx); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("preflight restored the missing Nx root: %v", err)
+	}
+	output, err := toolCacheTestRun(root, live.environment, wrapper, "build")
+	toolCacheMust(t, err)
+	if !strings.Contains(output, "<exec>") || !strings.Contains(output, "<build>") {
+		t.Fatalf("live make launcher lost its mbx settings: %q", output)
+	}
+	next := prepare()
+	defer next.Release()
+	if _, err := os.Lstat(wrapper); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("obsolete launcher %s: %v", wrapper, err)
 	}
 }
 
