@@ -46,7 +46,6 @@ import (
 	"maps"
 	"math"
 	"reflect"
-	"slices"
 	"strings"
 	"unicode/utf8"
 
@@ -162,7 +161,7 @@ func (r *DurableRelay) checkpointMailbox(barrierCommandID string, cut *core.Rela
 	if !r.atCheckpointCut(barrierCommandID, cut) {
 		return core.CanonicalMailbox{}, "the relay is no longer at this checkpoint cut", nil
 	}
-	mailbox = r.mailboxAtCut()
+	mailbox = r.snapshot.MailboxAtCut()
 	// The answer travels in one relay frame, which the relay snapshot that
 	// holds these fields may exceed. Refuse with an answer rather than a
 	// frame the transport would drop.
@@ -170,25 +169,6 @@ func (r *DurableRelay) checkpointMailbox(barrierCommandID string, cut *core.Rela
 		return core.CanonicalMailbox{}, "", err
 	}
 	return mailbox, "", nil
-}
-
-// mailboxAtCut is the mail held now, which at a cut is the mail at the cut.
-// Events leased to a hook come first.
-func (r *DurableRelay) mailboxAtCut() core.CanonicalMailbox {
-	var pendingEvents []core.MailboxEvent
-	if lease := r.snapshot.MailboxHookLease; lease != nil {
-		pendingEvents = slices.Clone(lease.Events)
-	}
-	pendingEvents = append(pendingEvents, r.snapshot.PendingMailboxEvents...)
-	return core.CanonicalMailbox{
-		ScheduledWakes:       core.DeepClone(r.snapshot.ScheduledWakes),
-		PendingEvents:        pendingEvents,
-		DeliveredEventKeys:   maps.Clone(r.snapshot.DeliveredMailboxEventKeys),
-		ReleasedFinishedKeys: slices.Clone(r.snapshot.ReleasedFinishedKeys),
-		FinishedKeyPins:      maps.Clone(r.snapshot.FinishedKeyPins),
-		PromptContexts:       maps.Clone(r.snapshot.MailboxPromptContexts),
-		QuotaInput:           core.CanonicalQuotaInput{},
-	}
 }
 
 // liveSyncQueue is the queue and active turn a capture records. A prompt
@@ -276,7 +256,7 @@ func (r *DurableRelay) liveSyncMailbox(queue []core.QueuedRelayPrompt) (core.Che
 		}
 		wakePrompts[commandID] = blocks
 	}
-	mailbox := r.mailboxAtCut()
+	mailbox := r.snapshot.MailboxAtCut()
 	quotaInput, err := checkpointQuotaInput(&r.snapshot)
 	if err != nil {
 		return core.CheckpointMailboxRead{}, err

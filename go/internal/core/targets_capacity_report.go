@@ -212,7 +212,7 @@ func (r HostCapacityRow) MarshalJSON() ([]byte, error) {
 // storage views (Rust: HostCapacityRow::new).
 func NewHostCapacityRow(target *DeploymentCapacityTarget, state *TargetCapacityState, storage []TargetStorageView) HostCapacityRow {
 	usage := state.Usage
-	views := CapacityStorageViews(target, usage, storage)
+	views := CapacityStorageViews(target, state, storage)
 	filesystems := []HostFilesystemRow{}
 	for _, view := range views {
 		for _, filesystem := range view.Filesystems {
@@ -283,11 +283,19 @@ func (r *HostCapacityRow) Matches(name string) bool {
 	return false
 }
 
+// StorageOnlyReading reports whether the row has disk readings alone.
+func (r *HostCapacityRow) StorageOnlyReading() bool {
+	// The daemon keeps StorageViews locally and sends Filesystems to clients.
+	return !r.HasReading && (len(r.StorageViews) != 0 || len(r.Filesystems) != 0)
+}
+
 // Staleness says why the row's reading cannot be trusted, if it cannot.
 func (r *HostCapacityRow) Staleness(nowEpochSeconds uint64) (string, bool) {
-	// The daemon keeps StorageViews locally and sends Filesystems to clients.
-	hasReading := r.HasReading || len(r.StorageViews) != 0 || len(r.Filesystems) != 0
-	return CapacityStaleness(hasReading, r.ProbeError, r.SampledAtEpochSeconds, nowEpochSeconds)
+	if r.StorageOnlyReading() {
+		// A CPU and memory probe failure says nothing about the age of the disk sample.
+		return CapacityStaleness(false, nil, r.SampledAtEpochSeconds, nowEpochSeconds)
+	}
+	return CapacityStaleness(r.HasReading, r.ProbeError, r.SampledAtEpochSeconds, nowEpochSeconds)
 }
 
 // MemoryPercent is used memory as a whole percent, or false when the total is

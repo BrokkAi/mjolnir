@@ -31,6 +31,8 @@ func TestRecognisesAFullDiskInEveryToolSWords(t *testing.T) {
 		"write: EDQUOT",
 		`write D:\staging: There is not enough space on the disk.`,
 		`write C:\worker: The disk is full.`,
+		`error: "The disk is full."`,
+		`write failed (There is not enough space on the disk.)`,
 		// GNU tar 1.35 on a full tmpfs (#2623).
 		"tar: ./a dir/we:ird: Wrote only 512 of 10240 bytes\ntar: Exiting with failure status due to previous errors",
 		"cannot unpack: /usr/bin/tar: ./-: Wrote only 512 of 10240 bytes",
@@ -43,6 +45,9 @@ func TestRecognisesAFullDiskInEveryToolSWords(t *testing.T) {
 		"Permission denied (publickey)",
 		"ssh: connect to host precision-3260 port 22: Connection timed out",
 		"No such file or directory",
+		`open C:\enospc\log: Access is denied.`,
+		`open C:\the disk is full.txt: Access is denied.`,
+		"The disk is fully encrypted.",
 		"error 280 while writing",
 		"cat: /work/enospc-repro/log: Permission denied",
 		"open /srv/edquot_tests: No such file or directory",
@@ -595,9 +600,19 @@ func TestWindowsSSHStorageOnlyHostReadingAges(t *testing.T) {
 	if reason, stale := refreshed.Staleness(expiry + 1); stale {
 		t.Fatalf("refreshed storage still stale: %s", reason)
 	}
-	refreshed.ProbeError = new("probe failed")
-	refreshed.StorageViews = nil // Omitted from the client response.
-	if _, stale := refreshed.Staleness(expiry + 1); !stale {
-		t.Fatal("a failed probe left retained client readings looking current")
+	row.ProbeError = new("probe failed")
+	client := row
+	client.StorageViews = nil // Omitted from the client response.
+	for _, reading := range []HostCapacityRow{row, client} {
+		if reason, stale := reading.Staleness(expiry); stale {
+			t.Fatalf("CPU probe failure marked recent storage stale: %s", reason)
+		}
+		if reason, stale := reading.Staleness(expiry + 1); !stale || strings.Contains(reason, *row.ProbeError) {
+			t.Fatalf("expected storage to age independently, got %q", reason)
+		}
+	}
+	row.HasReading = true
+	if reason, stale := row.Staleness(oldest); !stale || !strings.Contains(reason, *row.ProbeError) {
+		t.Fatalf("expected retained capacity to be stale on probe failure, got %q", reason)
 	}
 }

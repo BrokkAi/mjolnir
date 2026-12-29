@@ -353,7 +353,7 @@ func TestStorageRoutesDistinguishHostOSOnTheSameSSHLogin(t *testing.T) {
 					t.Fatalf("route %s has targets %v and %d storage probes", route.ID, route.TargetIDs, len(route.StorageProbes))
 				}
 				ssh := templateConnection(templates[route.TargetIDs[0]])
-				if route.StorageProbes[0].StorageConnection() != core.StorageConnectionOf(&ssh) || (len(route.Probes) == 0) != ssh.Os.IsWindows() {
+				if route.StorageProbes[0].StorageConnection() != core.StorageConnectionOf(&ssh) || len(route.Probes) != 1 || route.Probes[0].IsWindowsCommand() != ssh.Os.IsWindows() {
 					t.Errorf("wrong probes for %s", route.TargetIDs[0])
 				}
 			}
