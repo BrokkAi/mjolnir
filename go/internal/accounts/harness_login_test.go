@@ -440,3 +440,77 @@ func TestProfileCredentialFingerprintFollowsUnmaskedShellExports(t *testing.T) {
 		t.Fatal("a masked shell export changed the login")
 	}
 }
+
+func TestProfileCredentialFingerprintTracksShellEndpointsSeparately(t *testing.T) {
+	t.Setenv("MJ_CONFIG_DIR", t.TempDir())
+	for _, tc := range []struct {
+		kind core.HarnessKind
+		name string
+	}{
+		{core.HarnessKindGrok, "GROK_CLI_CHAT_PROXY_BASE_URL"},
+		{core.HarnessKindAntigravity, "CLOUD_CODE_URL"},
+		{core.HarnessKindClaude, "ANTHROPIC_BASE_URL"},
+		{core.HarnessKindClaude, "CLAUDE_CODE_USE_GATEWAY"},
+		{core.HarnessKindCodex, "OPENAI_BASE_URL"},
+		{core.HarnessKindKimi, "KIMI_CODE_BASE_URL"},
+		{core.HarnessKindKimi, "KIMI_CODE_OAUTH_HOST"},
+		{core.HarnessKindKimi, "KIMI_OAUTH_HOST"},
+		{core.HarnessKindDsh, "DEEPSEEK_BASE_URL"},
+		{core.HarnessKindDsh, "DSH_ACP_MODELS"},
+		{core.HarnessKindMuse, "TBH_MINT_BASE_URL"},
+		{core.HarnessKindMuseNative, "TBH_AUTH_BASE_URL"},
+		{core.HarnessKindOpenCode, "NEON_AI_GATEWAY_BASE_URL"},
+		{core.HarnessKindOpenCode, "CUSTOM_ENDPOINT"},
+		{core.HarnessKindOpenCode, "INLINE_ENDPOINT"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			profile := core.NewHarnessProfile(tc.kind, t.TempDir())
+			settings := map[string]string{}
+			if key, ok := tc.kind.APIKeyVariable(); ok {
+				settings[key] = "unchanged"
+			}
+			profile.Environment = core.EnvironmentFromMap(settings)
+			if tc.name == "CUSTOM_ENDPOINT" {
+				const config = `{"provider":{"example":{"options":{"baseURL":"{env:CUSTOM_ENDPOINT}"}}}}`
+				if err := os.WriteFile(filepath.Join(profile.Home, "opencode.jsonc"), []byte(config), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			env := map[string]string{}
+			if tc.name == "INLINE_ENDPOINT" {
+				env["OPENCODE_CONFIG_CONTENT"] = `{"provider":{"example":{"options":{"baseURL":"{env:INLINE_ENDPOINT}"}}}}`
+			}
+			read := func() CredentialObservation {
+				t.Helper()
+				obs, err := profileCredentialDigest(t.Context(), "p", &profile, core.HarnessHostOther, nil, env)
+				if err != nil || !obs.Observable || obs.EnvironmentChanged(profile) {
+					t.Fatalf("expected an observable login with unchanged profile settings: %v", err)
+				}
+				return obs
+			}
+			initial := read()
+			env[tc.name] = "https://first.example"
+			first := read()
+			env["PWD"] = "/unrelated"
+			if read() != first {
+				t.Fatal("unrelated shell change woke discovery")
+			}
+			env[tc.name] = "https://second.example"
+			second := read()
+			delete(env, tc.name)
+			if initial == first || first == second || second == initial || read() != initial {
+				t.Fatal("adding, changing or removing the endpoint did not change discovery inputs")
+			}
+			if first.Credentials != initial.Credentials || second.Credentials != initial.Credentials {
+				t.Fatal("endpoint changes must not reset the rejected login warning")
+			}
+			settings[tc.name] = "profile"
+			profile.Environment = core.EnvironmentFromMap(settings)
+			masked := read()
+			env[tc.name] = "https://ignored.example"
+			if read() != masked {
+				t.Fatal("a shell endpoint hidden by the profile woke discovery")
+			}
+		})
+	}
+}

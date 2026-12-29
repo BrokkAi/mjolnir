@@ -185,7 +185,7 @@ var ClaudeEnvironmentLoginVariables = slices.Concat(
 // hides the saved login, and GROK_CLI_CHAT_PROXY_BASE_URL moves the billing
 // request. XAI_API_KEY is not among them: Grok Build reports billing for a
 // grok.com login only.
-var GrokLoginEnvironment = []string{GrokAuthEnv, GrokAuthPathEnv, GrokLocalAuthEnv, "GROK_CLI_CHAT_PROXY_BASE_URL"}
+var GrokLoginEnvironment = []string{GrokAuthEnv, GrokAuthPathEnv, GrokLocalAuthEnv, GrokChatProxyBaseURLEnv}
 
 // AntigravityLoginEnvironment are the variables through which agy 1.6.1
 // answers `/usage` for something other than the login saved in its home.
@@ -195,11 +195,14 @@ var GrokLoginEnvironment = []string{GrokAuthEnv, GrokAuthPathEnv, GrokLocalAuthE
 // to an LLM gateway that reports no allowances, and CLOUD_CODE_URL sends the
 // quota request to another Code Assist server. Gemini and Google API keys,
 // credential file paths and project names changed nothing.
-var AntigravityLoginEnvironment = []string{AntigravityADCAuthEnv, AntigravityLLMGatewayURLEnv, "CLOUD_CODE_URL"}
+var AntigravityLoginEnvironment = []string{AntigravityADCAuthEnv, AntigravityLLMGatewayURLEnv, AntigravityCloudCodeURLEnv}
 
-// Variables that name a login other than the saved one, shared by the quota
-// probes and credential discovery (accounts.discoveryCredentials).
+// Login and endpoint overrides shared by harnesses and discovery.
 const (
+	ClaudeBaseURLEnv            = "ANTHROPIC_BASE_URL"
+	ClaudeGatewayEnv            = "CLAUDE_CODE_USE_GATEWAY"
+	GrokChatProxyBaseURLEnv     = "GROK_CLI_CHAT_PROXY_BASE_URL"
+	AntigravityCloudCodeURLEnv  = "CLOUD_CODE_URL"
 	KimiAPIKeyEnv               = "KIMI_API_KEY"
 	GrokAuthEnv                 = "GROK_AUTH"
 	GrokAuthPathEnv             = "GROK_AUTH_PATH"
@@ -222,9 +225,9 @@ const (
 // --json` and `claude -p` (#2856).
 func ClaudeEnvironmentAuthFromForTarget(environment map[string]string, target SshHostOs) (ClaudeEnvironmentAuth, bool) {
 	tokens := ClaudeTokenVariablesSetForTarget(environment, target)
-	url, _ := LookupEnvironmentForTarget(environment, "ANTHROPIC_BASE_URL", target)
-	if claudeSwitchOn(environment, "CLAUDE_CODE_USE_GATEWAY", target) && strings.TrimSpace(url) != "" && slices.Contains(tokens, "ANTHROPIC_AUTH_TOKEN") {
-		return ClaudeEnvironmentAuth{Kind: ClaudeEnvironmentAuthToken, Tokens: []string{"ANTHROPIC_AUTH_TOKEN"}, Switch: "CLAUDE_CODE_USE_GATEWAY"}, true
+	url, _ := LookupEnvironmentForTarget(environment, ClaudeBaseURLEnv, target)
+	if claudeSwitchOn(environment, ClaudeGatewayEnv, target) && strings.TrimSpace(url) != "" && slices.Contains(tokens, "ANTHROPIC_AUTH_TOKEN") {
+		return ClaudeEnvironmentAuth{Kind: ClaudeEnvironmentAuthToken, Tokens: []string{"ANTHROPIC_AUTH_TOKEN"}, Switch: ClaudeGatewayEnv}, true
 	}
 	for _, provider := range claudeCloudProviders {
 		if claudeSwitchOn(environment, provider.Switch, target) {

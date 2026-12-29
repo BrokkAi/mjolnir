@@ -218,6 +218,7 @@ func loginCommand(program string, args []string, environment []string) *exec.Cmd
 type CredentialObservation struct {
 	Credentials string
 	Environment [32]byte
+	Endpoints   [32]byte
 	Observable  bool
 }
 
@@ -258,8 +259,9 @@ func profileCredentialDigest(ctx context.Context, profileID string, profile *cor
 	site := core.LaunchSite{OS: core.ThisMachineOS(), Environment: baseEnv}
 	env := profile.EnvironmentAt(site)
 	profile.ExcludeHarnessEnvironment(env)
-	observation := CredentialObservation{Environment: profileEnvironmentDigest(profile)}
-	observation.Credentials, observation.Observable, err = discoveryCredentials(ctx, profileID, profile, host, security, site, env)
+	tokens, endpoints := discoveryEnvironment(profile, site, env)
+	observation := CredentialObservation{Environment: profileEnvironmentDigest(profile), Endpoints: environmentDigest(endpoints)}
+	observation.Credentials, observation.Observable, err = discoveryCredentials(ctx, profileID, profile, host, security, site, env, tokens)
 	return observation, err
 }
 
@@ -269,8 +271,11 @@ func (o CredentialObservation) EnvironmentChanged(profile core.HarnessProfile) b
 	return o.Environment != profileEnvironmentDigest(&profile)
 }
 
-func profileEnvironmentDigest(profile *core.HarnessProfile) (digest [32]byte) {
-	env := profile.EnvironmentAt(core.ProfileOnlySite(core.ThisMachineOS()))
+func profileEnvironmentDigest(profile *core.HarnessProfile) [32]byte {
+	return environmentDigest(profile.EnvironmentAt(core.ProfileOnlySite(core.ThisMachineOS())))
+}
+
+func environmentDigest(env map[string]string) (digest [32]byte) {
 	h := sha256.New()
 	for _, name := range slices.Sorted(maps.Keys(env)) {
 		value := env[name]
@@ -281,7 +286,63 @@ func profileEnvironmentDigest(profile *core.HarnessProfile) (digest [32]byte) {
 	return digest
 }
 
-func discoveryCredentials(ctx context.Context, profileID string, profile *core.HarnessProfile, host core.HarnessHost, security core.CommandExecutor, site core.LaunchSite, env map[string]string) (string, bool, error) {
+// Keep endpoint changes out of the rejected login's warning identity.
+// Only variables the harness reads can wake discovery. The rest of the
+// shell environment can change on every invocation.
+func discoveryEnvironment(profile *core.HarnessProfile, site core.LaunchSite, env map[string]string) (tokens []string, endpoints map[string]string) {
+	var names []string
+	switch profile.Kind {
+	case core.HarnessKindGrok:
+		names = []string{core.GrokChatProxyBaseURLEnv}
+	case core.HarnessKindAntigravity:
+		names = []string{core.AntigravityCloudCodeURLEnv}
+	case core.HarnessKindClaude:
+		names = []string{core.ClaudeBaseURLEnv, core.ClaudeGatewayEnv}
+	case core.HarnessKindKimi:
+		names = []string{kimiBaseURLEnv, kimiCodeOAuthHostEnv}
+		if _, ok := kimiNonempty(env, kimiCodeOAuthHostEnv); !ok {
+			names = append(names, kimiOAuthHostEnv)
+		}
+	case core.HarnessKindDsh:
+		names = []string{"DEEPSEEK_BASE_URL", "DEEPSEEK_MODEL", "DSH_ACP_MODELS"}
+	case core.HarnessKindMuse, core.HarnessKindMuseNative:
+		names = []string{core.MuseMintBaseURLEnv, core.MuseAuthBaseURLEnv}
+	case core.HarnessKindCodex:
+		names = []string{core.OpenAIBaseURLEnv}
+		for _, name := range core.CodexCredentialEnvironment {
+			if name != core.OpenAIBaseURLEnv {
+				tokens = append(tokens, name)
+			}
+		}
+	case core.HarnessKindOpenCode:
+		// The provider inventory mixes credentials with routing settings.
+		// A home can also substitute arbitrary variables in a provider URL.
+		names = []string{"AWS_REGION", "AZURE_RESOURCE_NAME", "CLOUDFLARE_ACCOUNT_ID", "CLOUDFLARE_GATEWAY_ID",
+			"DATABRICKS_HOST", "GOOGLE_VERTEX_LOCATION", "GOOGLE_VERTEX_PROJECT", "INFOMANIAK_PRODUCT_ID",
+			"NEON_AI_GATEWAY_BASE_URL", "SNOWFLAKE_ACCOUNT", "WATSONX_AI_PROJECT_ID"}
+		const content = "OPENCODE_CONFIG_CONTENT"
+		inline, _ := core.LookupEnvironmentForTarget(env, content, site.OS)
+		logins, references := profile.OpencodeEnvironmentInputs(site, inline)
+		for _, name := range logins {
+			if !slices.Contains(names, name) {
+				tokens = append(tokens, name)
+			}
+		}
+		names = append(names, content)
+		names = append(names, references...)
+	case core.HarnessKindMcode, core.HarnessKindCopilot, core.HarnessKindVibe:
+		return nil, nil
+	}
+	endpoints = make(map[string]string)
+	for _, name := range names {
+		if value, ok := core.LookupEnvironmentForTarget(env, name, site.OS); ok && !core.HarnessWithholds(name, site) {
+			endpoints[name] = value
+		}
+	}
+	return tokens, endpoints
+}
+
+func discoveryCredentials(ctx context.Context, profileID string, profile *core.HarnessProfile, host core.HarnessHost, security core.CommandExecutor, site core.LaunchSite, env map[string]string, tokens []string) (string, bool, error) {
 	// OpenCode can use both stored logins and environment keys. Claude
 	// can send multiple tokens. Hash each value under its own variable
 	// name, in the order the harness's credential resolver provides.
@@ -390,10 +451,7 @@ authentication:
 		if stored != nil {
 			parts = append(parts, *stored)
 		}
-		if profile.Kind == core.HarnessKindCodex {
-			addVariables(core.CodexCredentialEnvironment[:]...)
-		}
-		addVariables(profile.OpencodeEnvironmentLogins(site)...)
+		addVariables(tokens...)
 	case core.AuthSchemeAws, core.AuthSchemeCloudProvider, core.AuthSchemeNoAuthentication:
 		return "", false, nil
 	}

@@ -1993,3 +1993,36 @@ func TestNamedReadsShareCredentialCheck(t *testing.T) {
 		})
 	}
 }
+
+func TestShellEndpointChangeRecoversRejectedDiscovery(t *testing.T) {
+	catalogTest(t, func(t *testing.T, ctx context.Context) {
+		config, _ := homesConfig(t.TempDir(), []ProfileCandidate{{ID: "p", Kind: core.HarnessKindGrok}})
+		const endpoint = "GROK_CLI_CHAT_PROXY_BASE_URL"
+		var shell loginShell
+		shell.env.SendReplace(map[string]string{endpoint: "https://first.example", core.GrokAuthEnv: "unchanged"})
+		calls := newCalls()
+		catalog := withProbe(ctx, func(id string) ProbeRun {
+			return func(context.Context) (core.ProfileConfig, error) {
+				calls.Add(1)
+				if shell.env.Borrow()[endpoint] != "" {
+					return core.ProfileConfig{}, errors.New(expiredLoginProbeError)
+				}
+				return TestChoices(id), nil
+			}
+		})
+		catalog.readCredentials = shell.observe
+		catalog.Sync(&config)
+		synctest.Wait()
+		expectCalls(t, calls, 1, "rejected at the first endpoint")
+		shell.env.SendReplace(map[string]string{endpoint: "https://second.example", core.GrokAuthEnv: "unchanged"})
+		catalog.CredentialsChanged()
+		synctest.Wait()
+		expectCalls(t, calls, 2, "retry once at the second endpoint")
+		shell.env.SendReplace(map[string]string{core.GrokAuthEnv: "unchanged"})
+		options, err := catalog.OptionsFor(ctx, &config, "p", ModelSelectionKey{})
+		if err != nil || len(options.Models) != 1 {
+			t.Fatalf("clearing the shell endpoint did not recover discovery: %v", err)
+		}
+		expectCalls(t, calls, 3, "one retry after removing the endpoint")
+	})
+}
