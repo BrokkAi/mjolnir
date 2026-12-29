@@ -41,9 +41,6 @@ func (r *RuntimeState) publishStagingWarning(path string, err error) {
 	if previous == next || previous != nil && next != nil && previous.English() == next.English() {
 		return
 	}
-	if err != nil {
-		slog.Warn("could not check all private staging; the daemon will check again", "error", err)
-	}
 	r.stagingWarning.Store(next)
 	r.publishRevision()
 }
@@ -52,6 +49,7 @@ type stagingSweep struct {
 	// Do not repeat a failed removal (or its ERROR log) on each poll.
 	// Retain only failures still present in the latest disk inventory.
 	unremoved map[string]bool
+	lastErr   string
 }
 
 func (s *stagingSweep) scan(executor core.CommandExecutor) (string, error) {
@@ -85,5 +83,15 @@ func (s *stagingSweep) scan(executor core.CommandExecutor) (string, error) {
 	if len(staging.Failed) > 0 {
 		leftover = staging.Failed[0]
 	}
-	return leftover, errors.Join(err, childErr)
+	// An inspection failure can change while the same leftover remains visible.
+	err = errors.Join(err, childErr)
+	var errText string
+	if err != nil {
+		errText = err.Error()
+	}
+	if errText != "" && errText != s.lastErr {
+		slog.Warn("could not check all private staging; the daemon will check again", "error", err)
+	}
+	s.lastErr = errText
+	return leftover, err
 }

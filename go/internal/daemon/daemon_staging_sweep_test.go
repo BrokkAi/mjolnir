@@ -5,11 +5,44 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
+
+func deadStagingEntry(t *testing.T) string {
+	t.Helper()
+	t.Setenv("MJ_DATA_DIR", t.TempDir())
+	path := filepath.Join(core.CurrentDataLayout().StagingDir(), fmt.Sprintf("p%d-1-234", os.Getpid()))
+	if err := os.MkdirAll(path, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+func TestStagingLogsInspectionChangesBehindTheSameWarning(t *testing.T) {
+	path := deadStagingEntry(t)
+	// An earlier removal failed. The same path stays on the dashboard.
+	sweep := stagingSweep{unremoved: map[string]bool{path: true}}
+	state := RuntimeState{revisions: newRuntimeRevisions(0)}
+	logs := captureLifecycleLogs(t)
+	state.publishStagingWarning(sweep.scan(statusExecutor{}))
+	warning := state.stagingWarning.Load()
+	if warning == nil || !strings.Contains(warning.English(), path) {
+		t.Fatalf("expected a warning for %s", path)
+	}
+	for _, name := range []string{"unknown-one", "unknown-two"} {
+		if err := os.Mkdir(filepath.Join(filepath.Dir(path), name), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		state.publishStagingWarning(sweep.scan(statusExecutor{}))
+		if state.stagingWarning.Load() != warning || !strings.Contains(logs.String(), name) {
+			t.Fatalf("expected the same banner and an immediate log for %s, got %s", name, logs)
+		}
+	}
+}
 
 func TestStartupSweepsDefaultAndDevStaging(t *testing.T) {
 	home := t.TempDir()
