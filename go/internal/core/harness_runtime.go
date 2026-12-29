@@ -316,7 +316,7 @@ func WindowsHarnessStoragePaths(environment map[string]string) []string {
 	paths := []string{windowsTemporaryPath(environment)}
 	base, set := LookupEnvironmentForTarget(environment, "LocalAppData", SshHostOsWindows)
 	if !set {
-		base = "%LOCALAPPDATA%"
+		base = windowsStorageLoginPrefix + "LOCALAPPDATA"
 	} else if !IsAbsoluteIncludingUNCForSSH(SshHostOsWindows, base) {
 		return paths
 	}

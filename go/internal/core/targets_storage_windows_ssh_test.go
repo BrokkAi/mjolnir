@@ -13,7 +13,8 @@ func TestWindowsSSHStorage(t *testing.T) {
 	const temp = mount + `\absent`
 	const missing = `Z:\missing`
 	login := map[string]string{"USERPROFILE": home, "SYSTEMROOT": system, "TEMP": temp}
-	input, parse, err := windowsStorageBatch([]string{home, "%TEMP%", temp, missing, system}, login)
+	tempAlias := WindowsHarnessStoragePaths(nil)[0]
+	input, parse, err := windowsStorageBatch([]string{home, tempAlias, temp, missing, system}, login)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -31,7 +32,7 @@ func TestWindowsSSHStorage(t *testing.T) {
 	fs := sample.Filesystems
 	if sample.Home == nil || *sample.Home != home || !slices.Equal(sample.UnmeasuredPaths, []string{missing}) || len(fs) != 2 ||
 		!slices.Equal(fs[0].Paths, []string{home, system}) || fs[0].QuotaLimited ||
-		!slices.Equal(fs[1].Paths, []string{"%TEMP%", temp}) || !fs[1].QuotaLimited || fs[1].AvailableBytes != 3*4096 || fs[1].TotalBytes != 100*4096 {
+		!slices.Equal(fs[1].Paths, []string{tempAlias, temp}) || !fs[1].QuotaLimited || fs[1].AvailableBytes != 3*4096 || fs[1].TotalBytes != 100*4096 {
 		t.Fatalf("sample %+v", sample)
 	}
 }
@@ -131,18 +132,60 @@ func TestWindowsSSHStorageUsesWorkerTempPrecedence(t *testing.T) {
 
 func TestWindowsSSHStorageLiteralPercentPrefix(t *testing.T) {
 	const home = `C:\Users\dev`
-	login := map[string]string{"USERPROFILE": home, "LOCALAPPDATA": `D:\local`}
-	for path, want := range map[string]string{
-		`%projects\work`:      home + `\%projects\work`,
-		`%TMP%files\work`:     home + `\%TMP%files\work`,
-		`%LOCALAPPDATA%\Temp`: `D:\local\Temp`,
-		`%USERPROFILE%`:       home,
-	} {
-		if got := windowsStoragePath(path, login); got != want {
-			t.Errorf("resolved %q as %q, want %q", path, got, want)
+	login := map[string]string{"USERPROFILE": home, "LOCALAPPDATA": `D:\local`, "TMP": `D:\temp`, "SYSTEMROOT": `C:\Windows`}
+	literals := []string{`%projects\work`, `%TMP%files\work`, `%TMP%/projects`, `%USERPROFILE%`, `%LOCALAPPDATA%\mjolnir\harnesses`}
+	generated := WindowsHarnessStoragePaths(nil)
+	input, parse, err := windowsStorageBatch(slices.Concat(literals, generated), login)
+	if err != nil {
+		t.Fatal(err)
+	}
+	operands := strings.Split(strings.TrimSuffix(string(input), "\x00"), "\x00")
+	if strings.ContainsAny(string(input), "*|") {
+		t.Fatalf("unresolved login aliases in stat operands: %q", input)
+	}
+	var output strings.Builder
+	for _, path := range operands {
+		if strings.HasPrefix(path, `D:\`) {
+			output.WriteString(path + "\t2\t4096\t10000000\t9000000\t9000000\x00")
+		} else {
+			output.WriteString(path + "\t1\t4096\t10000000\t0\t0\x00")
 		}
 	}
-	if got := NormalizeTargetPath(`%projects\work`, new(home)); got != "c:/users/dev/%projects/work" {
-		t.Errorf("literal workspace alias %q", got)
+	sample, err := parse(CommandOutput{Stdout: []byte(output.String())})
+	if err != nil {
+		t.Fatal(err)
+	}
+	view := TargetStorageViewEvaluate("win", sample.Home, sample.Filesystems, nil, func(*FilesystemSpace) *string { return nil }, nil)
+	check := func(alias, absolute, mount string, full bool) {
+		t.Helper()
+		if !slices.Contains(operands, absolute) {
+			t.Errorf("missing operand %q in %q", absolute, operands)
+		}
+		for _, path := range []string{alias, absolute} {
+			fs := view.FilesystemFor(path)
+			_, refused := view.RefuseWrite(path, 1, "upload")
+			if fs == nil || fs.Mount != mount || refused != full {
+				t.Errorf("path %q: filesystem %+v refused %v, want %s refused %v", path, fs, refused, mount, full)
+			}
+		}
+	}
+	for _, path := range literals {
+		check(path, home+`\`+strings.ReplaceAll(path, "/", `\`), "volume 1", true)
+	}
+	check(generated[0], `D:\temp`, "volume 2", false)
+	check(generated[1], `D:\local\mjolnir\harnesses`, "volume 2", false)
+	check(generated[2], `D:\local\mjolnir\node`, "volume 2", false)
+}
+
+func TestWindowsSSHStorageLiteralTempOverride(t *testing.T) {
+	const home = `C:\Users\dev`
+	login := map[string]string{"USERPROFILE": home, "TMP": `D:\temp`}
+	alias := WindowsHarnessStoragePaths(map[string]string{"TEMP": `%TMP%\work`})[0]
+	if got := windowsStoragePath(alias, login); got != login["TMP"] {
+		t.Fatalf("TMP should win: %q", got)
+	}
+	delete(login, "TMP")
+	if got := windowsStoragePath(alias, login); got != home+`\%TMP%\work` {
+		t.Fatalf("literal TEMP override resolved to %q", got)
 	}
 }

@@ -448,6 +448,10 @@ func LocalHomePath(relative string) string {
 	return filepath.Join(home, relative)
 }
 
+// Only generated storage aliases refer to the SSH login environment.
+// '*' cannot start a literal Windows filename, while '%' can.
+const windowsStorageLoginPrefix = "*"
+
 // GetTempPath tries each name in order in the merged environment. A TEMP
 // override still loses to a nonempty login TMP. Keep the unresolved choices
 // together as a single alias until the probe reads that login. A pipe cannot
@@ -457,7 +461,7 @@ func windowsTemporaryPath(overrides map[string]string) string {
 	for _, key := range []string{"TMP", "TEMP", "USERPROFILE", "SYSTEMROOT"} {
 		value, set := LookupEnvironmentForTarget(overrides, key, SshHostOsWindows)
 		if !set {
-			choices = append(choices, "%"+key+"%")
+			choices = append(choices, windowsStorageLoginPrefix+key)
 		} else if value != "" {
 			choices = append(choices, value)
 			break
@@ -466,20 +470,10 @@ func windowsTemporaryPath(overrides map[string]string) string {
 	return strings.Join(choices, "|")
 }
 
-// Only the probe's own placeholders stand for environment variables.
-// A percent sign is also legal in a literal Windows directory name.
-func windowsStoragePlaceholder(path string) (key, rest string) {
-	first, rest, _ := strings.Cut(path, `\`)
-	switch first {
-	case "%LOCALAPPDATA%", "%TMP%", "%TEMP%", "%USERPROFILE%", "%SYSTEMROOT%":
-		return strings.Trim(first, "%"), rest
-	}
-	return "", ""
-}
-
 func windowsStoragePath(path string, login map[string]string) string {
 	for candidate := range strings.SplitSeq(path, "|") {
-		if key, rest := windowsStoragePlaceholder(TextForSSH(SshHostOsWindows, candidate)); key != "" {
+		if ref, ok := strings.CutPrefix(candidate, windowsStorageLoginPrefix); ok {
+			key, rest, _ := strings.Cut(TextForSSH(SshHostOsWindows, ref), `\`)
 			base := login[key]
 			if base == "" {
 				continue
@@ -493,8 +487,7 @@ func windowsStoragePath(path string, login map[string]string) string {
 
 func windowsStorageAbsolute(path, home string) string {
 	path = WindowsPathWithoutVerbatimPrefix(TextForSSH(SshHostOsWindows, path))
-	key, _ := windowsStoragePlaceholder(path)
-	if windowsPathIsAbsolute(path) || strings.HasPrefix(path, `\`) || key != "" {
+	if windowsPathIsAbsolute(path) || strings.HasPrefix(path, `\`) || strings.HasPrefix(path, windowsStorageLoginPrefix) {
 		return path
 	}
 	path, _ = cutHomeForSSH(SshHostOsWindows, path)
