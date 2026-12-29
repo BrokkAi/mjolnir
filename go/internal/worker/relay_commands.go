@@ -440,7 +440,7 @@ func (r *DurableRelay) resolveTurnInterruptTarget() core.TurnInterruptTarget {
 			return core.TurnInterruptTargetGoalResume{CommandID: commandID}
 		}
 	}
-	if retry := r.snapshot.CapacityRetry; retry != nil && !retry.Submitted {
+	if retry := r.snapshot.CapacityRetry; retry.Armed() {
 		return core.TurnInterruptTargetCapacityRetry{CommandID: retry.CommandID}
 	}
 	if recovery := r.snapshot.Continuation.QuotaRecovery; recovery != nil && !recovery.Submitted {
@@ -1714,11 +1714,7 @@ func (r *DurableRelay) submitAuthenticationRetry(expected uint64, login string) 
 }
 
 func (r *DurableRelay) CapacityRetryDeadline() (int64, bool) {
-	retry := r.snapshot.CapacityRetry
-	if retry == nil || retry.Submitted {
-		return 0, false
-	}
-	return retry.RetryAtMs, true
+	return r.snapshot.CapacityRetry.Deadline()
 }
 
 // SubmitDueCapacityRetry admits a due retry through the same durable queue as
