@@ -1,6 +1,12 @@
 // Port of mj-core/src/state/handback_machine/observer_model.rs.
 //
 // An observer is replaced when a parked child wakes for new input.
+//
+// The noticed turn is durable (the sub-agent record); the coordinator's
+// dispatch cache is not. That cache is the delegation loop's running
+// completions (completionIDs) and its retry entries (retry), and a daemon
+// restart starts with both empty (daemon_delegation.go: startCompletions,
+// observed, completionFinished).
 
 package core
 
@@ -23,7 +29,14 @@ type obsState struct {
 	observerLive bool
 	observed     bool
 	queryReply   bool
-	redispatched bool
+	// The dispatch cache: a completion of the turn is running, and a retry
+	// entry holds the settled turn until the next observation.
+	judging bool
+	held    bool
+	// History: the woken turn was judged, and a judgement reminded the child
+	// of a turn whose notice the parent already has.
+	judged   bool
+	reminded bool
 }
 
 type obsAction int
@@ -39,6 +52,7 @@ const (
 	obsActionQueryReply
 	obsActionLoseQueryReply
 	obsActionRedispatch
+	obsActionJudge
 )
 
 // obsActions lists every action with its required faults, as the Rust
@@ -51,10 +65,18 @@ var obsActions = []struct {
 	{obsActionCrashWorker, []hbFault{hbFaultWorkerCrash}}, {obsActionRestartWorker, nil},
 	{obsActionLoseObserver, nil}, {obsActionWake, nil},
 	{obsActionQueryWorker, []hbFault{hbFaultQuery}}, {obsActionQueryReply, nil}, {obsActionLoseQueryReply, nil},
-	{obsActionRedispatch, nil},
+	{obsActionRedispatch, nil}, {obsActionJudge, nil},
 }
 
-type observerModel struct{}
+type observerModel struct {
+	// heldAcrossObservations is the dispatch cache before #1807: it keeps the
+	// settled turn when the observer is replaced, and only a daemon restart
+	// empties it.
+	heldAcrossObservations bool
+	// judgeFromCache reads the settled turn from the dispatch cache instead
+	// of the store.
+	judgeFromCache bool
+}
 
 func obsRequiredFaults() uint64 {
 	var mask uint64
@@ -72,6 +94,8 @@ func (m observerModel) InitStates() []obsState {
 		daemonUp:     true,
 		workerUp:     true,
 		observerLive: true,
+		// The turn was settled before the child parked.
+		held: true,
 	}}
 }
 
@@ -104,8 +128,11 @@ func (m observerModel) Actions(s obsState) []obsAction {
 			out = append(out, obsActionLoseQueryReply)
 		}
 	}
-	if s.daemonUp && s.waking && s.observed && !s.redispatched {
+	if s.daemonUp && s.waking && s.observed {
 		out = append(out, obsActionRedispatch)
+	}
+	if s.daemonUp && s.judging {
+		out = append(out, obsActionJudge)
 	}
 	return out
 }
@@ -118,6 +145,8 @@ func (m observerModel) NextState(s obsState, action obsAction) (obsState, bool) 
 		n.observerLive = false
 		n.observed = false
 		n.queryReply = false
+		n.judging = false
+		n.held = false
 		n.faults.fire(hbFaultDaemonCrash)
 	case obsActionRestartDaemon:
 		n.daemonUp = true
@@ -127,7 +156,9 @@ func (m observerModel) NextState(s obsState, action obsAction) (obsState, bool) 
 	case obsActionRestartWorker:
 		n.workerUp = true
 	case obsActionLoseObserver:
+		// An ended observer drops the child's retry entry.
 		n.observerLive = false
+		n.held = n.held && m.heldAcrossObservations
 	case obsActionWake:
 		n.waking = true
 		n.observerLive = true
@@ -144,14 +175,31 @@ func (m observerModel) NextState(s obsState, action obsAction) (obsState, bool) 
 		n.queryReply = false
 		n.observed = true
 		n.observerLive = true
+		// An observation ends a retry entry that waits for one.
+		n.held = n.held && m.heldAcrossObservations
 	case obsActionLoseQueryReply:
 		n.queryReply = false
 		n.faults.fire(hbFaultQuery)
 	case obsActionRedispatch:
-		if !DispatchCompletion(false, false) {
+		if !DispatchCompletion(s.judging, s.held) {
 			return obsState{}, false
 		}
-		n.redispatched = true
+		n.judging = true
+	case obsActionJudge:
+		// The completion reads the noticed turn from the store.
+		image := ChildFinishImage{CompletedOrdinal: 1}
+		if s.noticed.some {
+			image.NoticedTurn = hbU64(s.noticed.value)
+		}
+		if m.judgeFromCache && !s.held {
+			image.NoticedTurn = nil
+		}
+		effects := Recover(&image)
+		n.reminded = n.reminded || slices.Contains(effects, ChildEffectOf(ChildEffectKindRemind))
+		// A settled completion holds the turn until the next observation.
+		n.judging = false
+		n.held = true
+		n.judged = true
 	}
 	return n, true
 }
@@ -159,7 +207,7 @@ func (m observerModel) NextState(s obsState, action obsAction) (obsState, bool) 
 func (s obsState) Clone() obsState { return s }
 
 func (s obsState) Key() string {
-	return fmt.Sprintf("faults=%d/%d\nnoticed=%d/%t\nwaking=%t daemon=%t worker=%t\nobserver=%t observed=%t query=%t redispatched=%t\n", s.faults.allowed, s.faults.fired, s.noticed.value, s.noticed.some, s.waking, s.daemonUp, s.workerUp, s.observerLive, s.observed, s.queryReply, s.redispatched)
+	return fmt.Sprintf("faults=%d/%d\nnoticed=%d/%t\nwaking=%t daemon=%t worker=%t\nobserver=%t observed=%t query=%t\njudging=%t held=%t judged=%t reminded=%t\n", s.faults.allowed, s.faults.fired, s.noticed.value, s.noticed.some, s.waking, s.daemonUp, s.workerUp, s.observerLive, s.observed, s.queryReply, s.judging, s.held, s.judged, s.reminded)
 }
 
 func (m observerModel) Name() string { return "observer" }
@@ -175,24 +223,28 @@ func (m observerModel) Moves(s obsState) iter.Seq2[string, obsState] {
 	}
 }
 
-func (m observerModel) terminal(s obsState) bool {
-	for range m.Moves(s) {
-		return false
+// quiescent: nothing is left to happen but a process crash. A crash would
+// empty the dispatch cache, so a state that waits for one has not settled.
+func (m observerModel) quiescent(s obsState) bool {
+	for _, action := range m.Actions(s) {
+		if _, ok := m.NextState(s, action); ok && action != obsActionCrashDaemon && action != obsActionCrashWorker {
+			return false
+		}
 	}
 	return true
 }
 
-func TestObserverReplacementProperties(t *testing.T) {
-	t.Parallel()
-	model := observerModel{}
-	sys := modelcheck.New(model.InitStates()...).Actor(model).Acyclic("acyclic")
-	sys.Reachable("settled_turn_redispatched", func(s obsState) bool { return s.redispatched })
+func (m observerModel) system() *modelcheck.System[obsState] {
+	sys := modelcheck.New(m.InitStates()...).Actor(m).Acyclic("acyclic")
+	sys.Reachable("settled_turn_redispatched", func(s obsState) bool { return s.judged })
+	// A woken child's settled turn is judged again for parking (#1807).
 	sys.Invariant("waking_settles", func(s obsState) error {
-		if model.terminal(s) && !(s.waking && s.daemonUp && s.workerUp && s.observed) {
+		if m.quiescent(s) && !(s.waking && s.daemonUp && s.workerUp && s.observed && s.judged) {
 			return fmt.Errorf("waking did not settle")
 		}
 		return nil
 	})
+	hbInvariant(sys, "settled_turn_not_reminded_again", func(s obsState) bool { return !s.reminded })
 	for _, entry := range obsActions {
 		for _, fault := range entry.faults {
 			var name string
@@ -209,13 +261,51 @@ func TestObserverReplacementProperties(t *testing.T) {
 			sys.Reachable(name, func(s obsState) bool { return s.faults.hasFired(fault) })
 		}
 	}
-	res := sys.Check(t, modelcheck.Options{})
+	// A restart empties the dispatch cache, and the turn it settled before
+	// is judged again.
+	sys.Reachable("judged_after_daemon_restart", func(s obsState) bool {
+		return s.judged && s.faults.hasFired(hbFaultDaemonCrash)
+	})
+	return sys
+}
+
+var obsWitnesses = []string{"daemon_crash_reachable", "worker_crash_reachable", "query_reply_loss_reachable", "judged_after_daemon_restart"}
+
+func TestObserverReplacementProperties(t *testing.T) {
+	t.Parallel()
+	res := observerModel{}.system().Check(t, modelcheck.Options{})
 	if res.Truncated {
 		t.Fatal("exploration truncated")
 	}
-	for _, name := range []string{"daemon_crash_reachable", "worker_crash_reachable", "query_reply_loss_reachable"} {
+	for _, name := range obsWitnesses {
 		if _, ok := res.Witness(name); !ok {
-			t.Errorf("missing fault witness %s", name)
+			t.Errorf("missing witness %s", name)
 		}
 	}
+}
+
+// Before #1807 the coordinator kept the settled turn across the observer's
+// replacement, so a woken child was never judged again unless the daemon
+// restarted in between.
+func TestDispatchCacheKeepsTheSettledTurnAcrossObserversMutant(t *testing.T) {
+	t.Parallel()
+	res := observerModel{heldAcrossObservations: true}.system().Explore(modelcheck.Options{})
+	hbRequireFaults(t, res, obsWitnesses)
+	v, ok := res.Violation("waking_settles")
+	if !ok {
+		t.Fatal("mutant survived")
+	}
+	if last := v.Trace[len(v.Trace)-1].State; last.faults.hasFired(hbFaultDaemonCrash) {
+		t.Fatalf("the counterexample needs a restart: %s", modelcheck.FormatViolation(v))
+	}
+	t.Log(modelcheck.FormatViolation(v))
+}
+
+// The cache is empty whenever a woken turn is judged, so a judgement that
+// reads it reminds the child of a turn the parent was already told about.
+func TestJudgementReadsTheDispatchCacheMutant(t *testing.T) {
+	t.Parallel()
+	res := observerModel{judgeFromCache: true}.system().Explore(modelcheck.Options{})
+	hbRequireFaults(t, res, obsWitnesses)
+	hbRequireViolation(t, res, "settled_turn_not_reminded_again")
 }

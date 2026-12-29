@@ -1,6 +1,13 @@
 // Port of mj-core/src/state/handback_machine/park_gate_model.rs.
 //
 // Parent mailbox and turn facts evolve independently of the park decision.
+//
+// The park itself is the C1 park (state_child_park_machine.go) as the
+// controller runs it (controller_subagent_park.go: stopIdleWorker): the
+// worker is stopped, then the daemon records Parked. Between the two, a lost
+// stop reply or a daemon crash leaves a Running record over a stopped worker,
+// and the session manager restarts that worker
+// (session_manager_recovery.go), after which the child is judged again.
 
 package core
 
@@ -118,6 +125,13 @@ type pgState struct {
 	unsafePark      bool
 	heldUndelivered bool
 	refreshed       bool
+
+	// stopping: the daemon's park stopped the child's worker and has not
+	// recorded Parked; in memory. childStopped: the child's worker is down.
+	// restarted: history, a stopped worker was restarted.
+	stopping     bool
+	childStopped bool
+	restarted    bool
 }
 
 type pgAction int
@@ -139,13 +153,16 @@ const (
 	pgActionLoseReply
 	pgActionRefresh
 	pgActionPark
+	pgActionRecordPark
+	pgActionLoseStopReply
+	pgActionRestartChild
 )
 
 var pgAllActions = []pgAction{
 	pgActionCrashDaemon, pgActionRestartDaemon, pgActionCrashWorker, pgActionRestartWorker,
 	pgActionAccept, pgActionDeliver, pgActionAdvance, pgActionIdle, pgActionEndActive,
 	pgActionDrainQueue, pgActionProcessesExit, pgActionQuery, pgActionReply, pgActionLoseReply,
-	pgActionRefresh, pgActionPark,
+	pgActionRefresh, pgActionPark, pgActionRecordPark, pgActionLoseStopReply, pgActionRestartChild,
 }
 
 func (a pgAction) faults() []hbFault {
@@ -156,6 +173,8 @@ func (a pgAction) faults() []hbFault {
 		return []hbFault{hbFaultWorkerCrash}
 	case pgActionQuery:
 		return []hbFault{hbFaultQuery}
+	case pgActionPark:
+		return []hbFault{hbFaultParkConfirm}
 	default:
 		return nil
 	}
@@ -163,6 +182,9 @@ func (a pgAction) faults() []hbFault {
 
 type parkGateModel struct {
 	mutant bool
+	// noRecovery: nothing restarts a worker whose park stopped it but never
+	// recorded Parked (C1's NoActorRecovery).
+	noRecovery bool
 }
 
 func (m parkGateModel) InitStates() []pgState {
@@ -222,7 +244,7 @@ func (m parkGateModel) Actions(s pgState) []pgAction {
 	if s.live {
 		out = append(out, pgActionProcessesExit)
 	}
-	if s.daemon && s.worker && s.reply.isNone() && s.observed.isNone() {
+	if s.daemon && s.worker && s.reply.isNone() && s.observed.isNone() && !s.childStopped {
 		out = append(out, pgActionQuery)
 	}
 	if s.daemon && s.reply.some {
@@ -234,8 +256,17 @@ func (m parkGateModel) Actions(s pgState) []pgAction {
 	if s.daemon && s.observed.some && !s.refreshed && !s.parked {
 		out = append(out, pgActionRefresh)
 	}
-	if s.daemon && s.observed.some && !s.parked {
+	if s.daemon && s.observed.some && !s.parked && !s.childStopped {
 		out = append(out, pgActionPark)
+	}
+	if s.daemon && s.stopping {
+		out = append(out, pgActionRecordPark)
+		if s.faults.available(hbFaultParkConfirm) {
+			out = append(out, pgActionLoseStopReply)
+		}
+	}
+	if s.daemon && s.childStopped && !s.stopping && !s.parked && !m.noRecovery {
+		out = append(out, pgActionRestartChild)
 	}
 	return out
 }
@@ -247,6 +278,7 @@ func (m parkGateModel) NextState(s pgState, a pgAction) (pgState, bool) {
 		n.daemon = false
 		n.reply = hbOption[pgFacts]{}
 		n.observed = hbOption[pgFacts]{}
+		n.stopping = false
 		n.faults.fire(hbFaultDaemonCrash)
 	case pgActionRestartDaemon:
 		n.daemon = true
@@ -297,8 +329,28 @@ func (m parkGateModel) NextState(s pgState, a pgAction) (pgState, bool) {
 		if !slices.Contains(SettleChildStep(&image), ChildEffectOf(ChildEffectKindPark)) {
 			return pgState{}, false
 		}
+		running := SessionStateRunning
+		if _, stop := ParkDecisionOf(&ParkInput{Record: &running, Barrier: BarrierOutcomeReached{}}).(ParkDecisionStop); !stop {
+			return pgState{}, false
+		}
+		// The worker stops here; the observation the park judged is spent.
+		n.observed = hbOption[pgFacts]{}
+		n.stopping = true
+		n.childStopped = true
+		n.unsafePark = n.unsafePark || s.live && (!s.accepted || !s.delivered || !s.latest || !s.idle || s.active || s.queued)
+	case pgActionRecordPark:
+		n.stopping = false
 		n.parked = true
-		n.unsafePark = s.live && (!s.accepted || !s.delivered || !s.latest || !s.idle || s.active || s.queued)
+	case pgActionLoseStopReply:
+		// The stop's reply is lost: the park fails and records nothing.
+		n.stopping = false
+		n.faults.fire(hbFaultParkConfirm)
+	case pgActionRestartChild:
+		if WorkerRestartMachineRecoveryOf("dead", false, false) != WorkerRestartMachineRecoveryDead {
+			return pgState{}, false
+		}
+		n.childStopped = false
+		n.restarted = true
 	}
 	return n, true
 }
@@ -306,7 +358,7 @@ func (m parkGateModel) NextState(s pgState, a pgAction) (pgState, bool) {
 func (s pgState) Clone() pgState { return s }
 
 func (s pgState) Key() string {
-	return fmt.Sprintf("faults=%d/%d\nprocess=%t/%t\nparent=%t/%t/%t/%t/%t/%t/%t\nreply=%v/%t observed=%v/%t\nparked=%t unsafe=%t held=%t refreshed=%t\n", s.faults.allowed, s.faults.fired, s.daemon, s.worker, s.accepted, s.delivered, s.latest, s.idle, s.active, s.queued, s.live, s.reply.value, s.reply.some, s.observed.value, s.observed.some, s.parked, s.unsafePark, s.heldUndelivered, s.refreshed)
+	return fmt.Sprintf("faults=%d/%d\nprocess=%t/%t\nparent=%t/%t/%t/%t/%t/%t/%t\nreply=%v/%t observed=%v/%t\nparked=%t stopping=%t child_stopped=%t restarted=%t\nunsafe=%t held=%t refreshed=%t\n", s.faults.allowed, s.faults.fired, s.daemon, s.worker, s.accepted, s.delivered, s.latest, s.idle, s.active, s.queued, s.live, s.reply.value, s.reply.some, s.observed.value, s.observed.some, s.parked, s.stopping, s.childStopped, s.restarted, s.unsafePark, s.heldUndelivered, s.refreshed)
 }
 
 func (m parkGateModel) Name() string { return "park" }
@@ -322,6 +374,16 @@ func (m parkGateModel) Moves(s pgState) iter.Seq2[string, pgState] {
 	}
 }
 
+// quiescent: nothing is left to happen but a process crash.
+func (m parkGateModel) quiescent(s pgState) bool {
+	for _, action := range m.Actions(s) {
+		if _, ok := m.NextState(s, action); ok && action != pgActionCrashDaemon && action != pgActionCrashWorker {
+			return false
+		}
+	}
+	return true
+}
+
 func (m parkGateModel) system() *modelcheck.System[pgState] {
 	sys := modelcheck.New(m.InitStates()...).Actor(m).Acyclic("acyclic")
 	sys.Invariant("safe_park", func(s pgState) error {
@@ -330,6 +392,12 @@ func (m parkGateModel) system() *modelcheck.System[pgState] {
 		}
 		return nil
 	})
+	// A stopped worker under a Running record is restarted or parked.
+	hbInvariant(sys, "record_matches_worker", func(s pgState) bool {
+		return !m.quiescent(s) || !s.childStopped || s.parked
+	})
+	sys.Reachable("daemon_down_before_park_recorded", func(s pgState) bool { return !s.daemon && s.childStopped && !s.parked })
+	sys.Reachable("parked_after_restart", func(s pgState) bool { return s.parked && s.restarted })
 	for _, action := range pgAllActions {
 		for _, fault := range action.faults() {
 			var name string
@@ -340,6 +408,8 @@ func (m parkGateModel) system() *modelcheck.System[pgState] {
 				name = "worker_crash"
 			case hbFaultQuery:
 				name = "query_reply_loss"
+			case hbFaultParkConfirm:
+				name = "stop_reply_loss"
 			default:
 				panic("add a witness for each action fault")
 			}
@@ -349,6 +419,8 @@ func (m parkGateModel) system() *modelcheck.System[pgState] {
 	return sys
 }
 
+var pgWitnesses = []string{"daemon_crash", "worker_crash", "query_reply_loss", "stop_reply_loss", "daemon_down_before_park_recorded", "parked_after_restart"}
+
 func TestParentFactsGateParking(t *testing.T) {
 	t.Parallel()
 	m := parkGateModel{mutant: false}
@@ -356,6 +428,18 @@ func TestParentFactsGateParking(t *testing.T) {
 	if res.Truncated {
 		t.Fatal("exploration truncated")
 	}
+	for _, name := range pgWitnesses {
+		if _, ok := res.Witness(name); !ok {
+			t.Errorf("missing witness %s", name)
+		}
+	}
+}
+
+func TestStoppedChildIsNeverRestartedMutant(t *testing.T) {
+	t.Parallel()
+	res := parkGateModel{noRecovery: true}.system().Explore(modelcheck.Options{})
+	hbRequireFaults(t, res, []string{"daemon_crash", "worker_crash", "query_reply_loss", "stop_reply_loss", "daemon_down_before_park_recorded"})
+	hbRequireViolation(t, res, "record_matches_worker")
 }
 
 func TestUndeliveredReportIsIgnoredMutant(t *testing.T) {
@@ -365,7 +449,7 @@ func TestUndeliveredReportIsIgnoredMutant(t *testing.T) {
 	if res.Truncated {
 		t.Fatal("exploration truncated")
 	}
-	for _, name := range []string{"daemon_crash", "worker_crash", "query_reply_loss"} {
+	for _, name := range []string{"daemon_crash", "worker_crash", "query_reply_loss", "stop_reply_loss"} {
 		if _, ok := res.Witness(name); !ok {
 			t.Errorf("missing fault witness %s", name)
 		}
