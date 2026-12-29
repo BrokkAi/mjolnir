@@ -5547,8 +5547,7 @@ func (a *ApiBackend) CreateBundle(ctx context.Context, source string, exactSourc
 	if exactSources != nil {
 		sources = *exactSources
 	}
-	// Only inspection uses ctx. A started save finishes before we release
-	// the slot and the request's upgrade admission.
+	// A started save finishes before we release the slot and admission.
 	created, err := a.exports.CreateBundleFromSources(ctx, sources, false, nil)
 	if err != nil {
 		return failed(err)
@@ -5585,16 +5584,17 @@ func (a *ApiBackend) CreateProject(ctx context.Context, request core.CreateProje
 		slog.Warn("project creation failed", "error", err.Error())
 		return server.InnerErr[core.CreatedProject, core.Refusal](core.RefusalPreconditionf("The project could not be created. The daemon log has the reason."))
 	}
-	if request.UseExisting {
+	if request.UseExisting && request.TargetID == "" && request.Directory == "" {
 		defer admission.Release()
 		created, err := a.createProject(ctx, configured, request, admission)
+		err = creationPreparationError(err)
 		if err != nil && ctx.Err() != nil && !isUpgradeHandoffRefusal(err) {
 			return result{}, ctx.Err()
 		}
 		return answer(created, err), nil
 	}
-	// A created repository cannot be taken back, so the work finishes even if
-	// the HTTP client disconnects.
+	// Neither creating a repository nor moving a checkout into place can
+	// be rolled back. Finish both even if the HTTP client disconnects.
 	detached := context.WithoutCancel(ctx)
 	joined, joinErr := core.Spawn(func() result {
 		defer admission.Release()

@@ -275,3 +275,91 @@ func TestCreatedRepositoryWhoseSaveFailsIsRefusedWithoutTheSaveError(t *testing.
 		})
 	}
 }
+
+func TestExistingRepositoryCloneKeepsAdmissionAfterDisconnect(t *testing.T) {
+	if !inIsolatedParkedTest(t) {
+		return
+	}
+	_, _, state := restoreFixture(t, func(config *core.Config, _ string) {
+		config.Targets["here"] = core.TargetTemplateLocalBare{}
+	})
+	backend := NewApiBackend(state.sessionManager.Client(), noSessionStates, delegationExports{state})
+	programs := t.TempDir()
+	gate := filepath.Join(programs, "release")
+	if err := syscall.Mkfifo(gate, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	release, err := os.OpenFile(gate, os.O_RDWR, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer release.Close()
+	const gh = `#!/bin/sh
+set -eu
+case "$1 $2" in
+"repo view") echo me/fresh ;;
+"repo clone")
+	[ "$3" = me/fresh ]
+	mkdir -p "$4/.git"
+	touch "$CLONE_CONTROL/started"
+	read -r _ < "$CLONE_CONTROL/release"
+	echo fresh > "$4/README" ;;
+*) exit 2 ;;
+esac
+`
+	if err := os.WriteFile(filepath.Join(programs, "gh"), []byte(gh), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("CLONE_CONTROL", programs)
+	t.Setenv("PATH", programs+string(os.PathListSeparator)+os.Getenv("PATH"))
+	admission, err := core.UpgradeActivity("project creation")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, disconnect := context.WithCancel(t.Context())
+	defer disconnect()
+	dir := filepath.Join(t.TempDir(), "fresh")
+	done := make(chan error, 1)
+	go func() {
+		result, err := backend.CreateProject(ctx, core.CreateProjectRequest{
+			Repository: "fresh", UseExisting: true, TargetID: "here", Directory: dir,
+		}, admission)
+		if err == nil && result.Failed {
+			err = result.Err
+		}
+		done <- err
+	}()
+	func() {
+		defer func() {
+			if _, err := release.WriteString("finish\n"); err != nil {
+				t.Fatal(err)
+			}
+		}()
+		eventually(t, "gh starts cloning", func() bool {
+			select {
+			case err := <-done:
+				t.Fatalf("project creation returned before clone: %v", err)
+			default:
+			}
+			_, err := os.Stat(filepath.Join(programs, "started"))
+			return err == nil
+		})
+		disconnect()
+		if err := waitForResult(t, done, "disconnected project creation"); err == nil {
+			t.Error("disconnected request succeeded while clone was blocked")
+		}
+		if labels := core.UpgradeActiveLabels(); !slices.Contains(labels, "project creation") {
+			t.Errorf("admission released during clone: %v", labels)
+		}
+	}()
+	eventually(t, "project creation releases admission", func() bool {
+		return !slices.Contains(core.UpgradeActiveLabels(), "project creation")
+	})
+	entries, err := os.ReadDir(dir)
+	if err != nil || len(entries) != 2 || entries[0].Name() != ".git" || !entries[0].IsDir() || entries[1].Name() != "README" {
+		t.Fatalf("published checkout = %v, err = %v", entries, err)
+	}
+	if data, err := os.ReadFile(filepath.Join(dir, "README")); err != nil || string(data) != "fresh\n" {
+		t.Fatalf("published README = %q, err = %v", data, err)
+	}
+}

@@ -1070,6 +1070,9 @@ func (r *RuntimeState) CreateBundleFromSources(ctx context.Context, sources []st
 		}
 		var created controller.QuickBundleCreation
 		err = r.updateBundles(func() (core.Config, error) {
+			if creation == nil && ctx.Err() != nil {
+				return core.Config{}, ctx.Err()
+			}
 			var err error
 			created, err = project.Persist(creation)
 			return created.Config, err

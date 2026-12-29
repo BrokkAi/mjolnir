@@ -511,3 +511,50 @@ func TestCreateBundleClientDisconnectStopsBlockedGitInspection(t *testing.T) {
 	}
 	assertNoRestoreRegistration(t, before)
 }
+
+// Hide the underlying cancel context so WithCancel registers through
+// AfterFunc. prepareBeforeAdmission detaches its child after its last
+// cancellation check, just before the save waits for configMutation.
+type bundleInspectionContext struct {
+	context.Context
+	detached chan struct{}
+}
+
+func (c bundleInspectionContext) Value(any) any { return nil }
+
+func (c bundleInspectionContext) AfterFunc(f func()) func() bool {
+	stop := context.AfterFunc(c.Context, f)
+	return func() bool {
+		stopped := stop()
+		close(c.detached)
+		return stopped
+	}
+}
+
+func TestCreateBundleClientDisconnectWhileWaitingForConfigMutation(t *testing.T) {
+	if !inIsolatedParkedTest(t) {
+		return
+	}
+	_, _, state := restoreFixture(t, func(*core.Config, string) {})
+	before := restoreConfigContents(t)
+	clientCtx, disconnect := context.WithCancel(t.Context())
+	defer disconnect()
+	ctx := bundleInspectionContext{clientCtx, make(chan struct{})}
+	done := make(chan error, 1)
+	state.configMutation.Lock()
+	go func() {
+		_, err := state.CreateBundleFromSources(ctx, []string{"https://github.com/example/disconnected.git"}, true, nil)
+		done <- err
+	}()
+	select {
+	case <-ctx.detached:
+	case <-time.After(daemonTestWait):
+		t.Error("bundle inspection did not detach")
+	}
+	disconnect()
+	state.configMutation.Unlock()
+	if err := <-done; !errors.Is(err, context.Canceled) {
+		t.Errorf("CreateBundleFromSources returned %v, want context.Canceled", err)
+	}
+	assertNoRestoreRegistration(t, before)
+}
