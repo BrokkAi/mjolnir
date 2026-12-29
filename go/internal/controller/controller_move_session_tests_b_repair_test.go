@@ -900,8 +900,7 @@ func recoverCheckpointImage(t *testing.T, mirror bool) {
 	file, err := core.NewFileAttachmentRef(data, "other.txt", "text/plain")
 	requireNoError(t, err)
 	requireNoError(t, source.InstallFile(&file, data))
-	artifacts, err := source.ArchiveArtifacts()
-	requireNoError(t, err)
+	artifacts := parentAttachmentArtifacts(t, &source)
 	artifacts = append(artifacts, core.NativeArtifact{RelativePath: "projects/claude-history.jsonl", Data: core.NativeArtifactDataBytes("{}\n"), Mode: 0600})
 	repo := NetworkCheckpointRepository(id)
 	repo.StagedPatch = []byte("unrelated staged changes")
@@ -971,8 +970,7 @@ func recoverParentQuotaImage(t *testing.T, mirror bool) {
 	} else {
 		source := core.AttachmentStoreWorker(t.TempDir())
 		requireNoError(t, source.Install(&ref, image))
-		input.NativeArtifacts, err = source.ArchiveArtifacts()
-		requireNoError(t, err)
+		input.NativeArtifacts = parentAttachmentArtifacts(t, &source)
 		input.Session.HarnessKind = core.HarnessKindClaude
 		input.Session.ProfileID = InPlaceSourceProfile
 		archive := WriteCheckpointArchiveInput(t.TempDir(), id, input)
@@ -1051,11 +1049,20 @@ func parentMirrorImage(t *testing.T) (core.AttachmentRef, []byte) {
 	return ref, image
 }
 
+func parentAttachmentArtifacts(t *testing.T, source *core.AttachmentStore) []core.NativeArtifact {
+	t.Helper()
+	var artifacts []core.NativeArtifact
+	requireNoError(t, source.VisitArchiveArtifacts(func(a core.NativeArtifact) error {
+		artifacts = append(artifacts, a)
+		return nil
+	}))
+	return artifacts
+}
+
 func olderParentCheckpoint(t *testing.T, source *core.AttachmentStore) core.CheckpointMetadata {
 	t.Helper()
 	const id = core.LatchRelaySession
-	artifacts, err := source.ArchiveArtifacts()
-	requireNoError(t, err)
+	artifacts := parentAttachmentArtifacts(t, source)
 	input := CheckpointArchiveInput(id, 0, nil, artifacts)
 	input.Session.HarnessKind = core.HarnessKindClaude
 	input.Session.ProfileID = InPlaceSourceProfile
