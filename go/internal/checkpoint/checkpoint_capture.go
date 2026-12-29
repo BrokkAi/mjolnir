@@ -3,6 +3,7 @@
 package checkpoint
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -311,6 +312,7 @@ func ExportCheckpointWithNativeState(spec *CheckpointExportSpec, git GitCommandR
 		return TargetCheckpoint{}, err
 	}
 	sha, archiveManifest, err := writeArchiveHashedRepositoryPayloads(
+		context.Background(),
 		outputPath,
 		&spec.Session,
 		&spec.Target,
