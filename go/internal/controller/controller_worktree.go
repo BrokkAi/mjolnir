@@ -3409,7 +3409,7 @@ func createManagedCloneWithSnapshot(executor core.CommandExecutor, checkout *cor
 			if err := initializeManagedClone(executor, checkout, staging, objectFormat); err != nil {
 				return nil, err
 			}
-			sessionID, ok := core.ProjectFileName(checkout.WorktreeRoot)
+			sessionID, ok := core.ProjectFileNameForSSH(managedTargetOS(checkout.Target), checkout.WorktreeRoot)
 			if !ok {
 				return nil, errors.New("cutoff clone has no session ID")
 			}
