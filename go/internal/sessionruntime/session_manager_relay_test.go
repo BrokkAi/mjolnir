@@ -9,9 +9,11 @@
 package sessionruntime
 
 import (
+	"bufio"
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -760,6 +762,68 @@ func TestATickPublishesWhatALiveSyncCatchUpApplied(t *testing.T) {
 	if published := views.Borrow().Snapshot.Materialized.AppliedEventOrdinal; published < applied {
 		t.Fatalf("published frontier %d is behind the %d the live sync applied", published, applied)
 	}
+}
+
+func TestFinalLiveSyncDispatchDuringProjection(t *testing.T) {
+	const child = "MJ_TEST_FINAL_SYNC_PROJECTION_CHILD"
+	if !smIsChild(child) {
+		smRunInIsolatedChild(t, child, "TestFinalLiveSyncDispatchDuringProjection")
+		return
+	}
+	synctest.Test(t, func(t *testing.T) {
+		writer := store.InstallIsolatedTestWriter()
+		defer writer.Shutdown()
+		proxy := targets.RegisterInProcessProxy(LeasedRelayTarget("").Spec.Program, func(lookup func(string) (string, bool), stdin io.Reader, stdout, _ io.Writer, killed <-chan struct{}) {
+			worker.ServeLeasedRelayOn(lookup, stdin, stdout, killed)
+		})
+		t.Cleanup(proxy.Unregister)
+		actor, _ := smActorWithoutLoop(t.Context(), t, smRelayRoot(t))
+		ordinal, err := actor.connection.SubmitAccepted(t.Context(), smNewCommandID(t, "prompt"), smPrompt("hello"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		actor.updates.controlWait = &actorControlWait{}
+		// Forward the history reply, then hold back Attach while the final
+		// request is dispatched to the actor busy catching up the projection.
+		client := actor.connection.Client
+		replies := client.output
+		reader, hold := io.Pipe()
+		defer reader.Close()
+		client.output = bufio.NewReader(io.MultiReader(reader, replies))
+		caughtUp := make(chan error, 1)
+		go func() {
+			caughtUp <- actor.catchUpForLiveSync(ProjectionRequest{ctx: t.Context(), Ordinal: ordinal})
+		}()
+		history, err := replies.ReadBytes('\n')
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := hold.Write(history); err != nil {
+			t.Fatal(err)
+		}
+
+		lookup, manager := async.NewMpsc[ManagerCommand](1)
+		control := SessionManagerControl{Commands: lookup}
+		send, commands := async.NewMpsc[ActorCommand](1)
+		done := make(chan error, 1)
+		go func() {
+			_, err := control.FinalLiveSync(t.Context(), core.LeasedRelaySession, "final", nil, false, &FinalSyncSelection{})
+			done <- err
+		}()
+		find, _ := manager.Recv(t.Context())
+		find.(ManagerCommandSession).Reply.Send(&ManagedSessionHandle{Commands: send, controlWait: actor.updates.controlWait})
+		time.Sleep(relayHandshakeTimeout + time.Second)
+		hold.Close()
+		if err := <-caughtUp; err != nil {
+			t.Fatal(err)
+		}
+		command, _ := commands.Recv(t.Context())
+		final := command.(ActorCommandFinalLiveSync)
+		final.Reply.Send(async.Result[FinalSyncReceipt]{})
+		if err := <-done; err != nil {
+			t.Fatalf("dispatch expired during projection catch-up: %v", err)
+		}
+	})
 }
 
 func smRelayRequestsLogged(relayRoot string) int {

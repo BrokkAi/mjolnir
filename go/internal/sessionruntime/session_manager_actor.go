@@ -1280,7 +1280,7 @@ func (a *sessionActor) catchUpForLiveSync(request ProjectionRequest) error {
 	// The tick publishes what this catch-up applies; an idle session's next one
 	// can be seconds away.
 	a.schedule.noLaterThan(0)
-	if _, err := a.connection.SyncInPlace(ctx); err != nil {
+	if _, err := a.connection.SyncInPlace(a.controlContext(ctx)); err != nil {
 		if errors.Is(err, errPollingStopped) {
 			return errSyncCancelled
 		}
@@ -1311,7 +1311,7 @@ func (a *sessionActor) handleActivity(activity ConnectionActivity) (stop bool) {
 		var delivered error
 		connection := a.connection
 		if a.runUntilRetired(func(ctx context.Context) {
-			delivered = connection.deliverGuardianReview(ctx, activity.Result)
+			delivered = connection.deliverGuardianReview(a.controlContext(ctx), activity.Result)
 		}) {
 			return true
 		}
@@ -1456,7 +1456,7 @@ func (a *sessionActor) deliver(submission DeferredSubmit) {
 		a.memoryPending = true
 		scheduleMemorySync(&a.target, a.connection, a.memorySlot, &a.memory, &a.memoryPending)
 	}
-	snapshot, err := DeliverSubmit(a.ctx, &a.target, &a.connection, submission, a.updates, a.syncConnection)
+	snapshot, err := DeliverSubmit(a.controlContext(a.ctx), &a.target, &a.connection, submission, a.updates, a.syncConnection)
 	switch {
 	case err != nil:
 		a.syncFailed(err)
@@ -2403,7 +2403,7 @@ func (a *sessionActor) handleCommand(command ActorCommand) (stop bool) {
 		}
 		// A job whose exchange broke the connection leaves it to the next
 		// sync, which reconnects like any other failure.
-		command.Job.Run(a.ctx, a.connection.Client)
+		command.Job.Run(a.controlContext(a.ctx), a.connection.Client)
 	case ActorCommandStopBackgroundTask:
 		a.handleStopBackgroundTask(command)
 	case ActorCommandLease:
@@ -2612,7 +2612,7 @@ func (a *sessionActor) relayOperation(operation string, failed string, receiverC
 		if a.connection == nil {
 			return errors.New("relay is disconnected")
 		}
-		err := request(a.ctx)
+		err := request(a.controlContext(a.ctx))
 		a.syncFailed(err)
 		return err
 	}()
@@ -2645,13 +2645,14 @@ func (a *sessionActor) handleInstallPromptContext(command ActorCommandInstallPro
 		if err != nil {
 			return err
 		}
-		if _, err := SubmitActorCommand(a.ctx, a.updates.SessionGate, &a.target, &a.connection, commandID, core.RelayCommandInstallPromptContext{Text: command.Text}, a.syncConnection); err != nil {
+		ctx := a.controlContext(a.ctx)
+		if _, err := SubmitActorCommand(ctx, a.updates.SessionGate, &a.target, &a.connection, commandID, core.RelayCommandInstallPromptContext{Text: command.Text}, a.syncConnection); err != nil {
 			return err
 		}
 		if a.connection == nil {
 			return errors.New("relay is disconnected")
 		}
-		synced, err := a.connection.Sync(a.ctx)
+		synced, err := a.connection.Sync(ctx)
 		a.syncFailed(err)
 		snapshot = synced
 		return err
@@ -2760,7 +2761,7 @@ func (a *sessionActor) handleLease(command ActorCommandLease) {
 			reply.Send(async.Result[*ManagedSessionLease]{Err: core.InterruptSuspendRefusalf("cannot suspend atomically: worker predates atomic suspend refusal; restart or upgrade the worker, or pass --interrupt")})
 			return
 		}
-		_, busy, err := a.connection.ReserveSuspendIdle(a.ctx, suspend.CommandID)
+		_, busy, err := a.connection.ReserveSuspendIdle(a.controlContext(a.ctx), suspend.CommandID)
 		switch {
 		case err != nil:
 			a.dropConnection()
@@ -2942,7 +2943,7 @@ func (a *sessionActor) leaseUnverified(command ActorCommandLease, mode LeaseMode
 	// barrier's publication is itself the change that wakes the wait.
 	seedDigest, seedOrdinal := "", status.LatestOrdinal
 	if core.RelayRequestSupportedAt(core.RelayRequestWaitForChange{AfterOrdinal: 0}, client.ProtocolVersion()) {
-		digest, ordinal, seedErr := seedUnverifiedWait(reqCtx, client)
+		digest, ordinal, seedErr := seedUnverifiedWait(controlCtx, client)
 		if seedErr != nil {
 			client.Close()
 			if reply.IsClosed() {
@@ -2959,7 +2960,7 @@ func (a *sessionActor) leaseUnverified(command ActorCommandLease, mode LeaseMode
 	}
 	// The worker refuses a replacement nobody asked for while a session
 	// terminal's shell is live; the mode says which kind this is.
-	reserved, err := client.ReserveIdle(reqCtx, commandID, mode.Replacement.Unrequested())
+	reserved, err := client.ReserveIdle(controlCtx, commandID, mode.Replacement.Unrequested())
 	if err != nil || !reserved {
 		slog.Debug("unverified worker idle reservation refused; upgrade deferred", "session_id", id, "error", err)
 		client.Close()
@@ -2974,7 +2975,7 @@ func (a *sessionActor) leaseUnverified(command ActorCommandLease, mode LeaseMode
 	// idleness behind the holding barrier — the same gate the synced
 	// reservation path applies. The caller's reservation timeout bounds
 	// the wait by dropping its reply, which the loop observes.
-	readyCursor, err := a.waitUnverifiedBarrierReady(reqCtx, client, &status, commandID, idleContext, reply, seedDigest, seedOrdinal)
+	readyCursor, err := a.waitUnverifiedBarrierReady(controlCtx, client, &status, commandID, idleContext, reply, seedDigest, seedOrdinal)
 	if err != nil {
 		// Dropping the connection releases the barrier.
 		client.Close()
@@ -3108,12 +3109,13 @@ func workerBuildIsCurrent(build *string) bool {
 // the suspend reservation held. held is false when it must not lease: failure
 // is then what to tell the requester, or nil when the requester is gone.
 func (a *sessionActor) holdIdleSuspend(reply *async.OneshotSender[async.Result[*ManagedSessionLease]], commandID string) (held bool, failure error) {
+	ctx := a.controlContext(a.ctx)
 	deadline := time.Now().Add(idleSuspendBarrierTimeout)
 	for {
 		if reply.IsClosed() {
 			return false, nil
 		}
-		snapshot, err := a.connection.Sync(a.ctx)
+		snapshot, err := a.connection.Sync(ctx)
 		if err != nil {
 			a.syncFailed(err)
 			return false, err
@@ -3121,7 +3123,7 @@ func (a *sessionActor) holdIdleSuspend(reply *async.OneshotSender[async.Result[*
 		operational := snapshot.Operational.Get()
 		ready := operational.Execution == core.RelayExecutionStateClosed ||
 			(operational.CheckpointBarrier != nil && *operational.CheckpointBarrier == commandID && operational.CheckpointReady != nil)
-		_, busy, err := a.connection.ReserveSuspendIdle(a.ctx, commandID)
+		_, busy, err := a.connection.ReserveSuspendIdle(ctx, commandID)
 		switch {
 		case err != nil:
 			return false, err
@@ -3231,7 +3233,7 @@ func (a *sessionActor) shutdown() {
 		a.connection = nil
 		if a.ctx.Err() != nil {
 			connection.Close()
-		} else if err := connection.Detach(a.ctx); err != nil {
+		} else if err := connection.Detach(a.controlContext(a.ctx)); err != nil {
 			slog.Warn("could not detach relay connection during session actor shutdown", "session_id", id, "error", err)
 		}
 	}
