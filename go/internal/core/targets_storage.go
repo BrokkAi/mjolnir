@@ -642,6 +642,7 @@ func (c CommandSpec) Wrapping(inner *CommandSpec) CommandSpec {
 		return c
 	}
 	c.Purpose = inner.Purpose
+	c.identityProbe = inner.identityProbe
 	c.SensitiveOutput = inner.SensitiveOutput
 	c.writesPath = inner.writesPath
 	c.shutdownOnly = c.shutdownOnly || inner.shutdownOnly

@@ -11264,6 +11264,11 @@
         "internal/tui/dialogs_render.go"
       ]
     },
+    "In Advanced Security Settings for %s, make your account the owner, disable inheritance and grant access only to your account.": {
+      "in": [
+        "internal/setup/doctor_harness.go"
+      ]
+    },
     "In [profiles.%[1]s.environment], match the capitalization of %[2]s so the harness can read it": {
       "in": [
         "internal/core/config_harness.go"
@@ -15453,7 +15458,11 @@
     },
     "Project %s changed while the session was starting, so no session was created. Start the session again.": {
       "in": [
-        "internal/controller/controller.go",
+        "internal/controller/controller.go"
+      ]
+    },
+    "Project %s changed while this request was running. Try again.": {
+      "in": [
         "internal/controller/project_launch.go"
       ]
     },
@@ -20785,6 +20794,11 @@
         "internal/controller/controller_resume_repair.go"
       ]
     },
+    "The external worktree destination %s uses a link. Replace the link at `.mj` or `.mj/worktrees` with a real directory and try again.": {
+      "in": [
+        "internal/checkpoint/archive_git.go"
+      ]
+    },
     "The first prompt. `-` reads it from standard input": {
       "in": [
         "internal/cli/api_commands.go"
@@ -20885,14 +20899,29 @@
         "internal/server/server_actions.go"
       ]
     },
+    "The linked worktree at %s blocks the `.mj/worktrees` destination for external worktrees. Move or recreate it outside `.mj` and try again.": {
+      "in": [
+        "internal/checkpoint/archive_git.go"
+      ]
+    },
     "The linked worktree path %s is not valid UTF-8. Move or recreate the worktree at a UTF-8 path and try again.": {
       "in": [
         "internal/checkpoint/snapshot.go"
       ]
     },
+    "The linked worktree path %s is unsafe. Move or recreate the worktree outside any `.git` directory and try again.": {
+      "in": [
+        "internal/checkpoint/archive_git.go"
+      ]
+    },
     "The list could not be refreshed.": {
       "in": [
         "internal/cli/dashboard_io.go"
+      ]
+    },
+    "The local Git URL for %s is invalid. Use a `file://` URL with an absolute UTF-8 path and no NUL bytes, then try again.": {
+      "in": [
+        "internal/checkpoint/snapshot.go"
       ]
     },
     "The login user on %s holds %d of its %d kernel keyring quota, and `kernel.keys.maxkeys` is %d.": {
@@ -21242,6 +21271,11 @@
     "The same settings cannot start this session. Dismiss, then follow the guidance below.": {
       "in": [
         "internal/tui/dialogs_render.go"
+      ]
+    },
+    "The saved Git origin has an invalid `file://` URL. Keep the recovery copy and start a new session from the original repository or a backup.": {
+      "in": [
+        "internal/checkpoint/snapshot.go"
       ]
     },
     "The session command queue could not accept the resend; try again": {
@@ -30687,7 +30721,7 @@
     },
     "target \"%s\" is not a container target; `cpus` and `memory_bytes` size container sessions only": {
       "in": [
-        "internal/daemon/daemon_capacity.go",
+        "internal/daemon/daemon_create.go",
         "internal/server/server_api_sessions.go"
       ]
     },

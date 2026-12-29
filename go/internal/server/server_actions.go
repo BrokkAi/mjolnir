@@ -3,6 +3,7 @@
 package server
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -404,7 +405,10 @@ type ControllerActionTurnControl struct {
 
 // ControllerActionNew creates a session.
 type ControllerActionNew struct {
-	LaunchConfig *core.Config `json:"-"`
+	// Preparation ends with the HTTP request or server shutdown. Once
+	// registered, the session belongs to the daemon.
+	Preparation  context.Context `json:"-"`
+	LaunchConfig *core.Config    `json:"-"`
 	// DirectoryLaunch asks the daemon to bind ProjectDirectory at admission.
 	// An empty DiscoveredSource uses the local checkout as the source.
 	DirectoryLaunch  bool   `json:"-"`

@@ -68,10 +68,9 @@ func (r *RuntimeState) MachineInstallMbx(ctx context.Context, request client.Ins
 // Rust: `MachinesOperations::machine_validate_project_directory`.
 func (r *RuntimeState) MachineValidateProjectDirectory(ctx context.Context, request client.ValidateProjectDirectoryRequest) (client.PreflightNew, error) {
 	config := WithConfigOf(r, func(config *core.Config) core.Config { return *config })
-	deadline := 30 * time.Second
-	return processProbe(ctx, &deadline, func(executor *core.CancellableProcessExecutor) (client.PreflightNew, error) {
+	return prepareBeforeAdmission(ctx, r.shutdown, nil, 0, func(_ context.Context, executor core.CancellableProcessExecutor) (client.PreflightNew, error) {
 		directory := request.Directory
-		return runNewPreflightWithExecutor(config, "", request.TargetID, &directory, executor)
+		return runNewPreflightWithExecutor(config, "", request.TargetID, &directory, executor.WithIdentityProbeTimeout(30*time.Second))
 	})
 }
 

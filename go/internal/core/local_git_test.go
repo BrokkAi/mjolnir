@@ -283,11 +283,17 @@ type defaultBranchProbe struct {
 
 func (e defaultBranchProbe) Execute(command *CommandSpec) (CommandOutput, error) {
 	if index := slices.Index(command.Args, "ls-remote"); index >= 0 {
+		if !command.identityProbe {
+			return CommandOutput{}, errors.New("missing identity probe marker on ls-remote")
+		}
 		*e.probes++
 		rewritten := *command
 		rewritten.Args = slices.Clone(command.Args)
 		rewritten.Args[slices.Index(rewritten.Args, "--")+1] = e.source
 		return e.ProcessExecutor.Execute(&rewritten)
+	}
+	if command.identityProbe {
+		return CommandOutput{}, fmt.Errorf("metadata command %s marked as an identity probe", command.Purpose)
 	}
 	return e.ProcessExecutor.Execute(command)
 }

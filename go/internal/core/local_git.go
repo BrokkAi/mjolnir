@@ -18,6 +18,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 	"unicode"
 	"unicode/utf8"
 
@@ -991,6 +992,25 @@ func initialIdentityRemote(path string, executor CommandExecutor) (remotes []str
 	return remotes, initial, &initialURL, nil
 }
 
+type identityProbeExecutor struct {
+	CancellableProcessExecutor
+	timeout time.Duration
+}
+
+// WithIdentityProbeTimeout bounds only the network fallback in IdentityFetchURL.
+// Use an untimed executor or pause its deadline first. Each probe gets a fresh
+// deadline in place of any operation deadline and keeps the caller's cancellation.
+func (e CancellableProcessExecutor) WithIdentityProbeTimeout(timeout time.Duration) CommandExecutor {
+	return identityProbeExecutor{CancellableProcessExecutor: e, timeout: timeout}
+}
+
+func (e identityProbeExecutor) Execute(command *CommandSpec) (CommandOutput, error) {
+	if command.identityProbe {
+		return e.WithDeadline(e.timeout).Execute(command)
+	}
+	return e.CancellableProcessExecutor.Execute(command)
+}
+
 // IdentityFetchURL: the default branch's fetch remote identifies the
 // project. Feature-branch tracking and push destinations describe execution,
 // not repository identity.
@@ -1054,7 +1074,7 @@ func IdentityFetchURL(path string, executor CommandExecutor) (*string, error) {
 	}
 	// The remote answers when the cache does not show its default branch.
 	if defaultBranch == "" {
-		branch, err := probeDefaultBranch(path, initial, initialURL, executor)
+		branch, err := probeDefaultBranch(path, initial, initialURL, executor, true)
 		if err != nil {
 			return nil, err
 		}

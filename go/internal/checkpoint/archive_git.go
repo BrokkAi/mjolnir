@@ -3862,8 +3862,18 @@ func discoverLinkedWorktrees(runner GitCommandRunner, repository string) ([]link
 	return discoverLinkedWorktreesScoped(runner, repository, worktreeScopeInCloneOnly)
 }
 
-// discoverLinkedWorktreesScoped is discoverLinkedWorktrees for scope.
-//
+func discoverLinkedWorktreesScoped(runner GitCommandRunner, repository string, scope worktreeScope) ([]linkedWorktreeDirectory, error) {
+	return discoverLinkedWorktreesFor(runner, repository, scope, nil)
+}
+
+// Inventory has a checkout key for the user. Other callers keep the diagnostic.
+func worktreeLayoutError(key *CheckoutKey, relative string, cause error, remedy l10n.Text) error {
+	if key == nil {
+		return cause
+	}
+	return core.RefusalPreconditionf(remedy, formatScopedPath(*key, filepath.ToSlash(relative))).Wrap(cause)
+}
+
 // A worktree is "ours" by Git's own definition of the same repository: the
 // common Git directory that `git rev-parse` names inside it is the
 // checkout's. A registered worktree whose directory is gone holds nothing
@@ -3878,7 +3888,7 @@ func discoverLinkedWorktrees(runner GitCommandRunner, repository string) ([]link
 // cannot be read hides whether, and where, it is a worktree. Each may hold
 // work. The worktrees found are then returned with an *unreadableCheckoutError
 // naming the folder.
-func discoverLinkedWorktreesScoped(runner GitCommandRunner, repository string, scope worktreeScope) ([]linkedWorktreeDirectory, error) {
+func discoverLinkedWorktreesFor(runner GitCommandRunner, repository string, scope worktreeScope, key *CheckoutKey) ([]linkedWorktreeDirectory, error) {
 	topLevel, err := core.Canonicalize(repository)
 	if err != nil {
 		return nil, err
@@ -3973,7 +3983,7 @@ func discoverLinkedWorktreesScoped(runner GitCommandRunner, repository string, s
 		}
 		if relative, ok := gitStripPrefix(directory, topLevel); ok {
 			if err := validateWorktreeRelativePath(relative); err != nil {
-				return nil, err
+				return nil, worktreeLayoutError(key, relative, err, "The linked worktree path %s is unsafe. Move or recreate the worktree outside any `.git` directory and try again.")
 			}
 			found = append(found, linkedWorktreeDirectory{relative: relative, directory: directory})
 		} else if scope == worktreeScopeIncludeExternalRoot {
@@ -3993,7 +4003,8 @@ func discoverLinkedWorktreesScoped(runner GitCommandRunner, repository string, s
 	if len(external) > 0 {
 		for _, tree := range found {
 			if archivePathStartsWith(".mj/worktrees", tree.relative) {
-				return nil, errors.New("external worktree destination is inside another worktree")
+				err := errors.New("external worktree destination is inside another worktree")
+				return nil, worktreeLayoutError(key, tree.relative, err, "The linked worktree at %s blocks the `.mj/worktrees` destination for external worktrees. Move or recreate it outside `.mj` and try again.")
 			}
 		}
 	}
@@ -4010,6 +4021,9 @@ func discoverLinkedWorktreesScoped(runner GitCommandRunner, repository string, s
 				return nil, err
 			}
 			if err := ensureNoSymlinkAncestors(topLevel, relative); err != nil {
+				if errors.Is(err, errTraversesSymlink) {
+					return nil, worktreeLayoutError(key, ".mj/worktrees", err, "The external worktree destination %s uses a link. Replace the link at `.mj` or `.mj/worktrees` with a real directory and try again.")
+				}
 				return nil, err
 			}
 			occupied := true
@@ -6998,6 +7012,8 @@ func walkWorktree(root string, relative string, throughJunctions bool) (fs.FileI
 	return nil, fmt.Errorf("unsafe path '%s'", relative)
 }
 
+var errTraversesSymlink = errors.New("traverses a symlink")
+
 // ensureNoSymlinkAncestors refuses a path whose already-existing
 // intermediate directories include a symlink or a Windows junction, so a
 // restore can never be redirected out of `root`.
@@ -7014,7 +7030,7 @@ func ensureNoSymlinkAncestors(root string, relative string) error {
 		switch {
 		case err == nil:
 			if core.ModeIsLink(metadata.Mode()) {
-				return fmt.Errorf("path '%s' traverses a symlink", relative)
+				return fmt.Errorf("path '%s' %w", relative, errTraversesSymlink)
 			}
 		case errors.Is(err, fs.ErrNotExist):
 			return nil

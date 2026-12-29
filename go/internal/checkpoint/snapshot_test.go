@@ -3618,22 +3618,27 @@ func TestOriginRepositoryInTheTeardownMustMove(t *testing.T) {
 	}
 }
 
-func requireOriginRefusal(t *testing.T, err error) core.Refusal {
+func requireCheckpointRefusal(t *testing.T, err error) core.Refusal {
 	t.Helper()
 	refusal, ok := errors.AsType[core.Refusal](err)
 	if !ok || refusal.Kind() != core.RefusalKindPrecondition || refusal.Unwrap() == nil {
-		t.Fatalf("expected a repairable origin refusal with a cause, got %v", err)
+		t.Fatalf("expected a repairable checkpoint refusal with a cause, got %v", err)
 	}
 	return refusal
 }
 
-func requireOriginPreflightRefusal(t *testing.T, checkout, scope, remedy string, private ...string) {
+func requireScopedPreflightRefusal(t *testing.T, checkout, scope, remedy string, private ...string) {
 	t.Helper()
 	_, err := SuspendPreflight(&core.WorkerSuspendPreflightSpec{Repositories: []core.WorkerPreflightRepo{
 		{ID: "first", Path: newSnapRepoIn(core.ShortTempDir(t), "sha1").checkout},
 		{ID: "project", Path: checkout},
 	}}, SystemGit{})
-	refusal := requireOriginRefusal(t, err)
+	requireLocalizedRefusal(t, err, scope, remedy, private...)
+}
+
+func requireLocalizedRefusal(t *testing.T, err error, scope, remedy string, private ...string) {
+	t.Helper()
+	refusal := requireCheckpointRefusal(t, err)
 	seen := map[string]bool{}
 	for _, language := range []l10n.Language{"en", "es", "fr", "pt-BR"} {
 		message := refusal.MessageIn(l10n.For(language))
@@ -3701,18 +3706,18 @@ func TestReviewTenthSharedOriginAndRecursiveAlternatesMustBeIndependent(t *testi
 	malformed := append(slices.Clone(original), []byte("\"unterminated\n")...)
 	snapMustDo(os.WriteFile(alternates, malformed, 0o644))
 	_, err = CaptureWorkspaceSnapshot(fileGit{}, root.checkout, CheckoutOwnershipManaged(), filepath.Join(root.temp, "invalid-provider.pack"), anyConsent(), nil)
-	message := requireOriginRefusal(t, err).Unwrap().Error()
+	message := requireCheckpointRefusal(t, err).Unwrap().Error()
 	if !strings.Contains(message, "cannot inspect local origin object storage") || !strings.Contains(message, last) ||
 		!strings.Contains(message, "repair its objects/info/alternates") || !strings.Contains(message, filepath.Base(first)) {
 		t.Fatal(message)
 	}
-	requireOriginPreflightRefusal(t, root.checkout, core.CheckoutKey{RepositoryID: "project"}.ScopedPath("origin"),
+	requireScopedPreflightRefusal(t, root.checkout, core.CheckoutKey{RepositoryID: "project"}.ScopedPath("origin"),
 		"objects/info/alternates", root.temp, filepath.Base(last), filepath.Base(first), "unterminated")
 	// Spelled without its .git suffix, the origin is still repaired in the
 	// repository Git's transport opens.
 	snapGit(root.checkout, "remote", "set-url", "origin", strings.TrimSuffix(last, ".git"))
 	_, err = CaptureWorkspaceSnapshot(fileGit{}, root.checkout, CheckoutOwnershipManaged(), filepath.Join(root.temp, "invalid-provider-shorthand.pack"), anyConsent(), nil)
-	if !strings.Contains(requireOriginRefusal(t, err).Unwrap().Error(), "git -C "+core.PosixQuote(last)+" repack -a -d") {
+	if !strings.Contains(requireCheckpointRefusal(t, err).Unwrap().Error(), "git -C "+core.PosixQuote(last)+" repack -a -d") {
 		t.Fatalf("%v", err)
 	}
 	// A read error does not establish that an entry is malformed.
@@ -5167,6 +5172,23 @@ func TestExplicitRemoteExclusionDeltaOverridesCollidingOrigin(t *testing.T) {
 	})
 }
 
+func TestMalformedExclusionRemoteDoesNotBlameTheCheckoutOrigin(t *testing.T) {
+	t.Parallel()
+	r := newSnapRepo(t)
+	for _, ownership := range []CheckoutOwnership{CheckoutOwnershipRaw(nil), CheckoutOwnershipManaged()} {
+		input := RepositoryInput{
+			ID:         "project",
+			Checkout:   r.checkout,
+			Ownership:  ownership,
+			Exclusions: ExclusionSource{Kind: ExclusionSourceRemote, Remote: "file://missing-path"},
+		}
+		_, err := EstimateRepositoryDelta(fileGit{}, input)
+		if _, refused := core.RefusalOf(err); refused || err == nil || err.Error() != "local file origin has no path" {
+			t.Errorf("raw=%t: want the file URL parse error, got %v", ownership.Raw, err)
+		}
+	}
+}
+
 func TestExplicitRemoteRawCaptureWithoutConfiguredOrigin(t *testing.T) {
 	r := newSnapRepo(t)
 	snapGit(r.checkout, "remote", "remove", "origin")
@@ -6012,5 +6034,79 @@ func TestPreparedSubmodulePositions(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// A file URL that names no absolute path, or a path with a NUL byte, is the
+// person's to correct in the checkout's origin or .gitmodules. The refusal
+// names that setting and the `file://` form, never the URL.
+func TestSuspendPreflightExplainsAMalformedLocalFileOrigin(t *testing.T) {
+	t.Parallel()
+	for name, url := range map[string]string{
+		"host without a path": "file://secrethost",
+		"NUL byte in path":    "file:///secret%00path",
+	} {
+		t.Run("origin "+name, func(t *testing.T) {
+			t.Parallel()
+			root := newSnapRepo(t)
+			snapGit(root.checkout, "remote", "set-url", "origin", url)
+			requireScopedPreflightRefusal(t, root.checkout, core.CheckoutKey{RepositoryID: "project"}.ScopedPath("origin"),
+				"file://", root.temp, "secret")
+		})
+		t.Run("deinitialized submodule "+name, func(t *testing.T) {
+			t.Parallel()
+			root, module := newSnapRepo(t), newSnapRepo(t)
+			snapGit(root.checkout, "submodule", "add", "--force", module.origin, "sub")
+			snapGit(root.checkout, "config", "-f", ".gitmodules", "submodule.sub.url", url)
+			snapGit(root.checkout, "add", ".gitmodules")
+			snapGit(root.checkout, "commit", "-m", "submodule")
+			snapGit(root.checkout, "submodule", "deinit", "-f", "sub")
+			snapMustDo(os.RemoveAll(filepath.Join(root.checkout, ".git/modules")))
+			requireScopedPreflightRefusal(t, root.checkout, core.CheckoutKey{RepositoryID: "project"}.ScopedPath(".gitmodules"),
+				"file://", root.temp, "secret")
+		})
+	}
+}
+
+func TestSuspendPreflightKeepsAValidLocalFileOriginAndUnclassifiedGitFailures(t *testing.T) {
+	t.Parallel()
+	root := newSnapRepo(t)
+	snapGit(root.checkout, "remote", "set-url", "origin", "file://"+filepath.ToSlash(root.origin))
+	spec := &core.WorkerSuspendPreflightSpec{Repositories: []core.WorkerPreflightRepo{{ID: "project", Path: root.checkout}}}
+	if _, err := SuspendPreflight(spec, SystemGit{}); err != nil {
+		t.Fatal(err)
+	}
+	for _, command := range []string{"ls-remote", "worktree"} {
+		_, err := SuspendPreflight(spec, failPreflightCommand(command))
+		if _, refused := core.RefusalOf(err); !errors.Is(err, errInjectedGit) || refused {
+			t.Fatalf("%s failure should stay a Git error: %v", command, err)
+		}
+	}
+}
+
+type failPreflightCommand string
+
+func (g failPreflightCommand) Run(repository string, command *GitCommand) (GitOutput, error) {
+	if slices.Contains(command.Arguments, string(g)) {
+		return GitOutput{}, errInjectedGit
+	}
+	return SystemGit{}.Run(repository, command)
+}
+
+func TestResolveRecordedOriginRefusesAMalformedFileURLInSafeWords(t *testing.T) {
+	t.Parallel()
+	for _, origin := range []string{"file:/secret/path", "file://secrethost", "file:///secret%00path", "file:///secret%ffpath"} {
+		_, err := ResolveRecordedOrigin(origin, "/srv/session/checkout")
+		requireLocalizedRefusal(t, err, "", "file://", "secret", "/srv/session")
+	}
+	local, err := ResolveRecordedOrigin("file:///srv/origin.git", "/srv/session/checkout")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := (RecordedOriginLocal{Origin: LocalRecordedOrigin{URL: "file:///srv/origin.git", Path: "/srv/origin.git"}}); runtime.GOOS != "windows" && local != want {
+		t.Fatalf("%+v != %+v", local, want)
+	}
+	if _, err := ResolveRecordedOrigin("https://example.invalid/repo.git", "/srv/session/checkout"); err != nil {
+		t.Fatal(err)
 	}
 }

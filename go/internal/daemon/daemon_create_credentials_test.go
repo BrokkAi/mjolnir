@@ -311,28 +311,7 @@ func savedBundleWithheld(t *testing.T, repoint bool) {
 		}}
 	})
 	request := client.CreateSessionRequest{WorkspaceID: f.session.WorkspaceID, ProfileID: "codex", TargetTemplateID: "podman", BundleID: "multi", Title: "multi"}
-	const hook = "fresh_create_after_capacity"
-	root := t.TempDir()
-	core.EnableTestHooks()
-	t.Setenv("MJ_CHAOS_ISOLATED", "1")
-	t.Setenv("MJ_TEST_HOOK", hook)
-	t.Setenv("MJ_TEST_HOOK_DIR", root)
-	var registered client.RegisteredSession
-	done := make(chan error, 1)
-	go func() {
-		var err error
-		registered, err = admitRestore(t, f.state, request)
-		done <- err
-	}()
-	pollDaemonTest(t, daemonTestWait, "capacity admission", func() bool {
-		select {
-		case err := <-done:
-			t.Fatalf("launch ended before capacity hook: %v", err)
-		default:
-		}
-		_, err := os.Stat(filepath.Join(root, hook+".reached"))
-		return err == nil
-	})
+	complete := pauseFreshCreateAfterCapacity(t, f.state, request, nil)
 	f.config.Github.SessionCredentials = true
 	if repoint {
 		target := f.config.Targets["podman"].(core.TargetTemplateLocalPodman)
@@ -340,8 +319,8 @@ func savedBundleWithheld(t *testing.T, repoint bool) {
 		f.config.Targets["podman"] = target
 	}
 	resumeMust(t, f.config.Save())
-	resumeMust(t, os.WriteFile(filepath.Join(root, hook+".continue"), nil, 0600))
-	resumeMust(t, <-done)
+	registered, err := complete()
+	resumeMust(t, err)
 	if !registered.Session.NoGithubCredentials {
 		t.Error("registered session gained GitHub credentials after skipping installation validation")
 	}
@@ -398,29 +377,7 @@ func TestFreshCreateProfileChangedDuringCapacity(t *testing.T) {
 				request.ProjectDirectory = &project
 				request.TargetTemplateID = "bare"
 			}
-			const hook = "fresh_create_after_capacity"
-			root := t.TempDir()
-			core.EnableTestHooks()
-			t.Setenv("MJ_CHAOS_ISOLATED", "1")
-			t.Setenv("MJ_TEST_HOOK", hook)
-			t.Setenv("MJ_TEST_HOOK_DIR", root)
-			var registered client.RegisteredSession
-			done := make(chan error, 1)
-			go func() {
-				var err error
-				registered, err = admitPlaced(t, f.state, request, placement)
-				done <- err
-			}()
-			pollDaemonTest(t, daemonTestWait, "capacity admission", func() bool {
-				select {
-				case err := <-done:
-					t.Fatalf("launch ended before capacity hook: %v", err)
-				default:
-				}
-				_, err := os.Stat(filepath.Join(root, hook+".reached"))
-				return err == nil
-			})
-
+			complete := pauseFreshCreateAfterCapacity(t, f.state, request, placement)
 			switch kind {
 			case "invalid":
 				resumeMust(t, os.WriteFile(core.ConfigPath(), []byte("["), 0600))
@@ -438,8 +395,7 @@ func TestFreshCreateProfileChangedDuringCapacity(t *testing.T) {
 			if kind != "invalid" {
 				resumeMust(t, f.config.Save())
 			}
-			resumeMust(t, os.WriteFile(filepath.Join(root, hook+".continue"), nil, 0600))
-			err := <-done
+			registered, err := complete()
 			if kind == "unrelated" || kind == "pinned" {
 				resumeMust(t, err)
 				return
@@ -454,6 +410,87 @@ func TestFreshCreateProfileChangedDuringCapacity(t *testing.T) {
 			}
 			if after.Sessions.Len() != 1 || after.Sessions.GetShared(f.session.ID) == nil {
 				t.Errorf("expected only fixture session, got %d sessions", after.Sessions.Len())
+			}
+		})
+	}
+}
+
+func pauseFreshCreateAfterCapacity(t *testing.T, state *RuntimeState, request client.CreateSessionRequest, placement *createPlacement) func() (client.RegisteredSession, error) {
+	t.Helper()
+	const hook = "fresh_create_after_capacity"
+	root := t.TempDir()
+	core.EnableTestHooks()
+	t.Setenv("MJ_CHAOS_ISOLATED", "1")
+	t.Setenv("MJ_TEST_HOOK", hook)
+	t.Setenv("MJ_TEST_HOOK_DIR", root)
+	var registered client.RegisteredSession
+	done := make(chan error, 1)
+	go func() {
+		var err error
+		registered, err = admitPlaced(t, state, request, placement)
+		done <- err
+	}()
+	pollDaemonTest(t, daemonTestWait, "capacity admission", func() bool {
+		select {
+		case err := <-done:
+			t.Fatalf("launch ended before capacity hook: %v", err)
+		default:
+		}
+		_, err := os.Stat(filepath.Join(root, hook+".reached"))
+		return err == nil
+	})
+	return func() (client.RegisteredSession, error) {
+		t.Helper()
+		resumeMust(t, os.WriteFile(filepath.Join(root, hook+".continue"), nil, 0600))
+		err := <-done
+		return registered, err
+	}
+}
+
+func TestFreshCreateShutdownAfterCapacity(t *testing.T) {
+	for _, kind := range []string{"handoff", "explicit"} {
+		t.Run(kind, func(t *testing.T) {
+			if !inIsolatedParkedTest(t) {
+				return
+			}
+			f := configuredCapacityCommitFixture(t, core.SessionStateStopped, func(config *core.Config, _ *core.SessionRecord) {
+				config.Bundles["app"] = core.ProjectBundle{PrimaryRepo: "app", Repositories: []core.ProjectRepository{{ID: "app", Github: ptrTo("acme/app"), Destination: "app"}}}
+			})
+			shutdown, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			f.state.shutdown = shutdown
+			request := client.CreateSessionRequest{WorkspaceID: f.session.WorkspaceID, ProfileID: "codex", TargetTemplateID: "podman", BundleID: "app", Title: "app"}
+			complete := pauseFreshCreateAfterCapacity(t, f.state, request, nil)
+			if _, free := f.state.containerAdmission.TryLock(); free {
+				f.state.containerAdmission.Unlock()
+				t.Error("hard memory limit did not hold capacity through registration")
+			}
+			if kind == "handoff" && !core.UpgradeGate().TryClose() {
+				t.Error("fresh create held upgrade admission before registration")
+			}
+			cancel()
+			registered, err := complete()
+			if kind == "handoff" {
+				if !isUpgradeHandoffRefusal(err) {
+					t.Errorf("expected typed handoff refusal, got %v", err)
+				}
+			} else if isUpgradeHandoffRefusal(err) || !errors.Is(err, core.ErrOperationCancelled) {
+				t.Errorf("expected explicit shutdown cancellation, got %v", err)
+			}
+			if _, free := f.state.containerAdmission.TryLock(); !free {
+				t.Error("shutdown left capacity admission locked")
+			} else {
+				f.state.containerAdmission.Unlock()
+			}
+			after, err := store.LoadState()
+			resumeMust(t, err)
+			if registered.Session.ID != "" || after.Sessions.Len() != 1 || after.Sessions.GetShared(f.session.ID) == nil {
+				t.Errorf("registered %q, expected only fixture session, got %d sessions", registered.Session.ID, after.Sessions.Len())
+			}
+			intents, err := store.LoadSessionCreateIntents()
+			resumeMust(t, err)
+			if len(intents) != 0 {
+				t.Errorf("left %d create intents", len(intents))
 			}
 		})
 	}
