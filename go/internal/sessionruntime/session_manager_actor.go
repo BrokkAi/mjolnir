@@ -1591,6 +1591,17 @@ func (a *sessionActor) handleTick() (stop bool) {
 	return a.tickFailed(tick.err)
 }
 
+// Observe only the actor's control dial. Other users of the same target
+// (reviewers and background syncs) do not block actor dispatch.
+func (a *sessionActor) controlTarget() *sessiontypes.RelaySessionTarget {
+	if a.connection != nil || a.updates.controlSSH == nil {
+		return &a.target
+	}
+	target := a.target
+	target.Spec = target.Spec.Observe(a.updates.controlSSH.observe)
+	return &target
+}
+
 // tickSync is what one tick's sync produced.
 type tickSync struct {
 	snapshot   *core.ManagedSessionSnapshot
@@ -1610,7 +1621,7 @@ func (a *sessionActor) syncForTick(ctx context.Context) (tick tickSync) {
 		Recorder:   a.updates.GuardianStats,
 		History:    a.updates.History,
 	}
-	snapshot, err := syncActorConnectionReads(ctx, a.updates.SessionGate, &a.target, &a.connection, &reads, cpuDue, &cpuReply, &a.repairWaiting)
+	snapshot, err := syncActorConnectionReads(ctx, a.updates.SessionGate, a.controlTarget(), &a.connection, &reads, cpuDue, &cpuReply, &a.repairWaiting)
 	if err != nil {
 		tick.err = err
 		return tick
@@ -1756,7 +1767,7 @@ func (a *sessionActor) syncConnection(ctx context.Context) (*core.ManagedSession
 	if a.rootWriteRunning() {
 		return nil, &RelayJobDeferred{Reason: RelayJobReconnecting}
 	}
-	snapshot, err := syncActorConnectionWithRepair(ctx, a.updates.SessionGate, &a.target, &a.connection, &a.repairWaiting)
+	snapshot, err := syncActorConnectionWithRepair(ctx, a.updates.SessionGate, a.controlTarget(), &a.connection, &a.repairWaiting)
 	if err != nil {
 		a.syncFailed(err)
 		return nil, err
@@ -2894,7 +2905,7 @@ func (a *sessionActor) leaseUnverified(command ActorCommandLease, mode LeaseMode
 	if reply.IsClosed() {
 		return false
 	}
-	client, err := ConnectRelayClient(reqCtx, &a.target.Spec, id)
+	client, err := ConnectRelayClient(reqCtx, &a.controlTarget().Spec, id)
 	if err != nil {
 		if reply.IsClosed() {
 			return false

@@ -503,7 +503,13 @@ func TestFinalLiveSyncProgressExtendsActiveWait(t *testing.T) {
 			done <- err
 		}()
 		find, _ := manager.Recv(t.Context())
-		find.(ManagerCommandSession).Reply.Send(&ManagedSessionHandle{Commands: send})
+		queue := core.ProvisionStage{Kind: core.ProvisionStageWaitingForSshConnection}
+		queued := core.CommandActivity{Kind: core.CommandActivityStageStarted, Stage: queue}
+		admitted := core.CommandActivity{Kind: core.CommandActivityStageFinished, Stage: queue}
+		// An outstanding actor dial cannot mask a stalled bulk operation.
+		controlSSH := &actorSSHQueue{}
+		controlSSH.observe(queued)
+		find.(ManagerCommandSession).Reply.Send(&ManagedSessionHandle{Commands: send, controlSSH: controlSSH})
 		command, _ := receive.Recv(t.Context())
 		final := command.(ActorCommandFinalLiveSync)
 		target := liveSyncTarget()
@@ -514,10 +520,14 @@ func TestFinalLiveSyncProgressExtendsActiveWait(t *testing.T) {
 		scheduleLiveSync(liveSyncWorker{target: &target, protocol: &protocol, caller: final.Context}, slot, &task, &pending,
 			func(ctx context.Context, _ sessiontypes.RelaySessionTarget, guard *core.ProjectMemorySyncGuard, _ string) error {
 				defer guard.Release()
-				queue := core.ProvisionStage{Kind: core.ProvisionStageWaitingForSshConnection}
-				final.wait.observeSSHQueue(core.CommandActivity{Kind: core.CommandActivityStageStarted, Stage: queue})
+				final.wait.observeSSHQueue(queued)
+				final.wait.observeSSHQueue(queued)
+				final.wait.observeSSHQueue(admitted)
+				if err := core.LiveSyncProgress(ctx); err != nil {
+					t.Error(err)
+				}
 				time.Sleep(relayHistoryTimeout + time.Second)
-				final.wait.observeSSHQueue(core.CommandActivity{Kind: core.CommandActivityStageFinished, Stage: queue})
+				final.wait.observeSSHQueue(admitted)
 				time.Sleep(relayHistoryTimeout - time.Second)
 				if err := core.LiveSyncProgress(ctx); err != nil {
 					t.Errorf("early cancellation: %v", err)

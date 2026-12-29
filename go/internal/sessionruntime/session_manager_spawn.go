@@ -400,10 +400,11 @@ func activeActorHandle(sessionID string, actors map[string]ActorRegistration, de
 		return nil, false
 	}
 	return &ManagedSessionHandle{
-		SessionID: sessionID,
-		Commands:  actor.Commands,
-		Releases:  actor.Releases,
-		View:      actor.View.Reader(),
+		controlSSH: actor.controlSSH,
+		SessionID:  sessionID,
+		Commands:   actor.Commands,
+		Releases:   actor.Releases,
+		View:       actor.View.Reader(),
 	}, true
 }
 

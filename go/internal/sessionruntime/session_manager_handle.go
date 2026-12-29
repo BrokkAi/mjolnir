@@ -106,6 +106,7 @@ func (r *StartingSessionRegistration) Close() {
 // is copied freely; View is this handle's own place in the session's views
 // (clone the handle for another holder). A handle holds nothing to release.
 type ManagedSessionHandle struct {
+	controlSSH          *actorSSHQueue
 	nameHistoryMessages func([]*core.TranscriptItem) error
 
 	SessionID string
@@ -138,6 +139,43 @@ type FinalSyncSelection struct {
 	ValidateBeforePublish func() error
 }
 
+// A reconnect can already be waiting for SSH when a final sync is sent.
+// The actor cannot receive commands during a synchronous dial, so subscribe
+// at dispatch. Only dispatch and the head's worker wait run a clock here.
+type actorSSHQueue struct {
+	mu      sync.Mutex
+	queued  int
+	waiters map[*finalWait]struct{}
+}
+
+func (q *actorSSHQueue) observe(activity core.CommandActivity) {
+	delta := sshQueueChange(activity)
+	if delta == 0 {
+		return
+	}
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	q.queued += delta
+	for w := range q.waiters {
+		w.controlQueue(q.queued)
+	}
+}
+
+func (q *actorSSHQueue) watch(w *finalWait) func() {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	if q.waiters == nil {
+		q.waiters = make(map[*finalWait]struct{})
+	}
+	q.waiters[w] = struct{}{}
+	w.controlQueue(q.queued)
+	return func() {
+		q.mu.Lock()
+		delete(q.waiters, w)
+		q.mu.Unlock()
+	}
+}
+
 type finalWaitPhase int
 
 const (
@@ -157,18 +195,37 @@ type finalWait struct {
 	phase     finalWaitPhase
 	remaining time.Duration
 	since     time.Time
+	sshQueued int
 }
 
-// The active deadline also excludes SSH admission, both on the bulk
-// connection and on a legacy worker's independent control connection.
-func (w *finalWait) observeSSHQueue(activity core.CommandActivity) {
-	if activity.Stage.Kind != core.ProvisionStageWaitingForSshConnection {
-		return
+func sshQueueChange(activity core.CommandActivity) int {
+	if activity.Stage.Kind == core.ProvisionStageWaitingForSshConnection {
+		switch activity.Kind {
+		case core.CommandActivityStageStarted:
+			return 1
+		case core.CommandActivityStageFinished:
+			return -1
+		case core.CommandActivityStdinStarted, core.CommandActivityStdinBytes, core.CommandActivityStdinFinished:
+			return 0
+		}
 	}
-	if activity.Kind == core.CommandActivityStageStarted {
-		w.transition(finalWaitQueued)
-	} else if activity.Kind == core.CommandActivityStageFinished {
-		w.transition(finalWaitRunning)
+	return 0
+}
+
+func (w *finalWait) controlQueue(queued int) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.phase != finalWaitRunning {
+		w.update(w.phase, queued)
+	}
+}
+
+// Once scheduled, only the bulk session and its legacy probe can pause us.
+func (w *finalWait) observeSSHQueue(activity core.CommandActivity) {
+	if delta := sshQueueChange(activity); delta != 0 {
+		w.mu.Lock()
+		defer w.mu.Unlock()
+		w.update(w.phase, w.sshQueued+delta)
 	}
 }
 
@@ -178,26 +235,37 @@ func (w *finalWait) transition(next finalWaitPhase) {
 	}
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	if w.ctx.Err() != nil || (next == w.phase && next != finalWaitRunning) {
+	queued := w.sshQueued
+	if next == finalWaitRunning && w.phase != finalWaitRunning {
+		queued = 0 // Detach from the actor's control queue.
+	}
+	w.update(next, queued)
+}
+
+// update runs under mu. SSH admission suspends the current phase without
+// replacing it. A slot wait also preserves the worker budget across passes.
+func (w *finalWait) update(next finalWaitPhase, queued int) {
+	if w.ctx.Err() != nil || (next == w.phase && queued == w.sshQueued && next != finalWaitRunning) {
 		return
 	}
-	// Once expiry wins, neither repeated passes nor late progress can rearm it.
-	if w.phase != finalWaitQueued && !w.timer.Stop() {
-		return
-	}
-	if w.phase == finalWaitMissingWorker {
+	if w.phase != finalWaitQueued && w.sshQueued == 0 {
+		if !w.timer.Stop() {
+			return // Expiry won.
+		}
 		w.remaining -= time.Since(w.since)
 	}
-	w.phase = next
-	switch next {
-	case finalWaitDispatch, finalWaitQueued:
-		// Dispatch starts at creation. The queue has no operation deadline.
-	case finalWaitMissingWorker:
-		w.since = time.Now()
-		w.timer.Reset(w.remaining)
-	case finalWaitRunning:
-		w.timer.Reset(relayHistoryTimeout)
+	if w.phase == finalWaitDispatch && next != finalWaitDispatch {
+		w.remaining = relayHandshakeTimeout
 	}
+	w.phase, w.sshQueued = next, queued
+	if queued != 0 || next == finalWaitQueued {
+		return
+	}
+	if next == finalWaitRunning {
+		w.remaining = relayHistoryTimeout
+	}
+	w.since = time.Now()
+	w.timer.Reset(w.remaining)
 }
 
 // FinalLiveSync runs a final live sync of the session. A nil repositories
@@ -206,7 +274,7 @@ func (w *finalWait) transition(next finalWaitPhase) {
 // checkout may supply a prior generation for Git inheritance.
 func (c SessionManagerControl) FinalLiveSync(ctx context.Context, sessionID string, trigger string, repositories *[]core.SyncRepository, historyOnly bool, selection *FinalSyncSelection) (FinalSyncReceipt, error) {
 	wait, cancel := context.WithCancelCause(ctx)
-	clock := &finalWait{ctx: wait, phase: finalWaitDispatch, remaining: relayHandshakeTimeout}
+	clock := &finalWait{ctx: wait, phase: finalWaitDispatch, remaining: relayHandshakeTimeout, since: time.Now()}
 	clock.timer = time.AfterFunc(relayHandshakeTimeout, func() {
 		cancel(fmt.Errorf("final live sync for %s made no progress: %w", sessionID, context.DeadlineExceeded))
 	})
@@ -229,6 +297,10 @@ func (c SessionManagerControl) FinalLiveSync(ctx context.Context, sessionID stri
 	}
 	if actor == nil {
 		return FinalSyncReceipt{}, fmt.Errorf("cannot perform final live sync for %s: the session's worker must be running and registered as its desired target", sessionID)
+	}
+	if actor.controlSSH != nil {
+		unwatch := actor.controlSSH.watch(clock)
+		defer unwatch()
 	}
 	var validation *publishValidation
 	if selection.ValidateBeforePublish != nil {
