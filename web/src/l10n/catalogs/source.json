@@ -1228,6 +1228,11 @@
         "desktop/electron/main.ts"
       ]
     },
+    "Actual size": {
+      "in": [
+        "web/src/features/notifications/DecisionCardItem.tsx"
+      ]
+    },
     "Add entry": {
       "in": [
         "web/src/features/settings/SettingsView.tsx"
@@ -1955,6 +1960,7 @@
         "desktop/src/app/PhoneDialog.tsx",
         "web/src/features/conversation/OverlaySheet.tsx",
         "web/src/features/lifecycle/SessionActionModal.tsx",
+        "web/src/features/notifications/DecisionCardItem.tsx",
         "web/src/features/settings/ProfileLoginDialog.tsx"
       ]
     },
@@ -3230,6 +3236,11 @@
     "Finish the project and resource choices above.": {
       "in": [
         "web/src/features/new-session/NewSessionView.tsx"
+      ]
+    },
+    "Fit to window": {
+      "in": [
+        "web/src/features/notifications/DecisionCardItem.tsx"
       ]
     },
     "Fix the rejected settings before saving.": {

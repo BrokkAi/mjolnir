@@ -1,6 +1,6 @@
 import { ActionCardAbandonButton, ActionCardBadge, ActionCardOption, ActionCardShell, CARD_BUTTON_CLASS, CARD_PRIMARY_BUTTON_CLASS } from '../../components/ActionCard';
 import { newCommandId } from '../conversation/Composer';
-import { useState } from 'react';
+import { useLayoutEffect, useRef, useState } from 'react';
 import type { DecisionCard, DecisionImageRef, DecisionResponseKind, SessionRow } from '../../api/types';
 import { InlineMarkdown, MarkdownContent } from '../../components/MarkdownContent';
 import { t, tf } from '../../l10n';
@@ -76,8 +76,11 @@ export function DecisionCardItem({ card, row, workspaceName, now, active, onSkip
       {block.type === 'markdown' ? <MarkdownContent text={block.text} compact /> : block.type === 'table' ? <>
         <div className="overflow-x-auto"><table className="w-full text-left text-sm"><thead><tr>{block.headers.map((h, j) => <th className="border-b border-line p-2" key={j}><InlineMarkdown text={h} /></th>)}</tr></thead><tbody>{block.rows.map((cells, j) => <tr key={j}>{cells.map((cell, k) => <td className="border-b border-line p-2" key={k}><InlineMarkdown text={cell} /></td>)}</tr>)}</tbody></table></div>
         {block.note && <MarkdownContent compact className="text-muted" text={block.note} />}
-      </> : block.type === 'image' ? <ImageCaption image={block} card={card} />
-        : <><ImageCaption image={block.left} card={card} /><ImageCaption image={block.right} card={card} /></>}
+      </> : block.type === 'image' ? <EvidenceImage image={block} card={card} />
+        : <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+          <EvidenceImage image={block.left} other={block.right} card={card} />
+          <EvidenceImage image={block.right} other={block.left} card={card} />
+        </div>}
     </section>)}
     <div className="mt-3 flex flex-wrap gap-2">{card.context_qa?.map((qa, i) => { const qaKey = qa.id && qaCounts.get(qa.id) === 1 ? `id:${qa.id}` : `idx:${i}`; return <div key={qaKey} className="w-full"><button type="button" className={`${button} w-full py-2 text-left`} aria-expanded={expanded.includes(qaKey)} onClick={() => setExpanded(old => old.includes(qaKey) ? old.filter(id => id !== qaKey) : [...old, qaKey])}>? {i + 1} <InlineMarkdown text={qa.question} /></button>{expanded.includes(qaKey) && <div className="p-2"><MarkdownContent text={qa.answer} compact />{qa.citation && <MarkdownContent compact className="text-muted" text={qa.citation} />}</div>}</div>; })}</div>
     {card.user_questions?.map((item, i) => <section key={i} className="mt-3">
@@ -102,10 +105,52 @@ export function DecisionCardItem({ card, row, workspaceName, now, active, onSkip
   </ActionCardShell>;
 }
 
-function ImageCaption({ image, card }: { image: DecisionImageRef; card: DecisionCard }) {
-  const name = image.label || image.path.split(/[\\/]/).filter(Boolean).at(-1) || image.path;
+function imageName(image: DecisionImageRef) {
+  return image.label || image.path.split(/[\\/]/).filter(Boolean).at(-1) || image.path;
+}
+
+function EvidenceImage({ image, other, card }: { image: DecisionImageRef; other?: DecisionImageRef; card: DecisionCard }) {
+  const navigate = useUiStore(state => state.navigate);
+  const selected = useUiStore(state => state.route.name === 'priority' ? state.route.image : undefined);
+  const name = imageName(image);
   const artifact = card.artifacts?.find(a => a.artifact_id === image.artifact_id);
-  return <div className="break-words">
+  const ready = artifact?.status === 'ready';
+  const open = ready && selected?.decisionId === card.decision_id && selected.artifactId === artifact.artifact_id;
+  const src = ready ? `/api/v1/sessions/${encodeURIComponent(card.session_id)}/decisions/${encodeURIComponent(card.decision_id)}/artifacts/${encodeURIComponent(artifact.artifact_id)}` : undefined;
+  const show = (artifactId: string, natural: boolean, replace = false) =>
+    navigate({ name: 'priority', image: { decisionId: card.decision_id, artifactId, natural } }, { replace });
+  const close = () => navigate({ name: 'priority' }, { replace: true });
+  const sibling = other && card.artifacts?.find(a => a.artifact_id === other.artifact_id && a.status === 'ready');
+  const dialog = useRef<HTMLDialogElement>(null);
+  useLayoutEffect(() => {
+    const el = dialog.current;
+    if (!el) return;
+    if (!el.open) el.showModal();
+    return () => { if (el.open) el.close(); };
+  }, [open]);
+
+  return <div className="min-w-0 break-words">
+    {ready && <button type="button" className="block w-full cursor-zoom-in" onClick={() => show(artifact.artifact_id, false)}>
+      <img className="mx-auto h-auto max-w-full" src={src} alt={name} width={artifact.width} height={artifact.height} />
+    </button>}
+    {open && <dialog ref={dialog} aria-label={name} className="m-auto rounded-lg bg-bg text-fg backdrop:bg-black/80"
+      onCancel={event => { event.preventDefault(); close(); }}
+      onKeyDown={event => event.stopPropagation()}
+      onClick={event => { if (event.target === event.currentTarget) close(); }}>
+      <div className="flex h-[90dvh] w-[92vw] flex-col">
+        <div className="flex flex-wrap items-center gap-2 p-2">
+          <span className="me-auto">{name}</span>
+          {other && sibling && <button type="button" className={CARD_BUTTON_CLASS} onClick={() => show(sibling.artifact_id, selected.natural, true)}>{imageName(other)}</button>}
+          <button type="button" className={CARD_BUTTON_CLASS} onClick={() => show(artifact.artifact_id, !selected.natural, true)}>
+            {selected.natural ? t('Fit to window') : t('Actual size')}
+          </button>
+          <button type="button" className={CARD_BUTTON_CLASS} onClick={close}>{t('Close')}</button>
+        </div>
+        <div className="min-h-0 grow overflow-auto overscroll-contain">
+          <img className={selected.natural ? 'mx-auto max-w-none' : 'h-full w-full object-contain'} src={src} alt={name} />
+        </div>
+      </div>
+    </dialog>}
     <p>{name}</p>
     {artifact?.status === 'pending' && <p className="text-sm text-muted">{t('Copying image…')}</p>}
     {artifact?.status === 'ready' && <p className="text-sm text-muted">{t('Image ready')}</p>}

@@ -2,7 +2,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-libra
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import type { DecisionCard } from '../../../api/types';
 import { useSessionStore } from '../../../stores/useSessionStore';
-import { useUiStore } from '../../../stores/useUiStore';
+import { syncRouteFromLocation, useUiStore } from '../../../stores/useUiStore';
 import { liveRow } from '../../../test-utils';
 import { DecisionCardItem } from '../DecisionCardItem';
 import { submitDecision } from '../submitDecision';
@@ -243,7 +243,7 @@ it('shows image titles, captions and the copy status for each referenced artifac
       { artifact_id: 'detail', status: 'failed' },
     ],
   };
-  render(<DecisionCardItem card={images} row={row} now={10} />);
+  const view = render(<DecisionCardItem card={images} row={row} now={10} />);
   expect(screen.getByRole('heading', { name: 'Results' })).toBeInTheDocument();
   expect(screen.getByRole('heading', { name: 'Comparison' })).toBeInTheDocument();
   for (const [name, status] of [
@@ -251,5 +251,40 @@ it('shows image titles, captions and the copy status for each referenced artifac
     ['Before', 'Image ready'], ['After', 'Image could not be copied: File missing'],
   ]) {
     expect(screen.getByText(name).nextElementSibling).toHaveTextContent(status);
+  }
+  expect(screen.getAllByRole('img')).toEqual([screen.getByAltText('Before')]);
+  expect(screen.getByAltText('Before')).toHaveAttribute('src', '/api/v1/sessions/s1/decisions/d1/artifacts/a');
+
+  // jsdom lacks native dialog methods. Escape fires cancel in the browser.
+  Object.defineProperties(HTMLDialogElement.prototype, {
+    showModal: { configurable: true, value(this: HTMLDialogElement) { this.open = true; } },
+    close: { configurable: true, value(this: HTMLDialogElement) { this.open = false; } },
+  });
+  try {
+    const ready: DecisionCard = { ...images, artifacts: ['a', 'b', 'detail'].map(artifact_id => ({ artifact_id, status: 'ready' })) };
+    view.rerender(<DecisionCardItem card={ready} row={row} now={10} />);
+    expect(screen.getByAltText('detail.png')).toBeInTheDocument();
+    expect(screen.getByAltText('Before').closest('section')?.querySelector('.sm\\:grid-cols-2 img[alt="After"]')).toBeTruthy();
+    fireEvent.click(screen.getByAltText('Before'));
+    expect(location.hash).toBe('#priority/decision:d1/a/fit');
+    fireEvent.click(screen.getByRole('button', { name: 'Actual size' }));
+    expect(location.hash).toBe('#priority/decision:d1/a/100');
+    fireEvent.click(screen.getByRole('dialog').querySelector('button')!);
+    expect(screen.getByRole('dialog')).toHaveAccessibleName('After');
+    fireEvent(screen.getByRole('dialog'), new Event('cancel'));
+    expect(location.hash).toBe('#priority');
+
+    act(() => {
+      location.hash = '#priority/decision:d1/b/100';
+      syncRouteFromLocation();
+      useSessionStore.getState().handleSignedOut();
+    });
+    expect(useUiStore.getState()).toMatchObject({ priorityTab: 'notifications', pendingDecisionId: 'd1' });
+    expect(screen.getByRole('dialog')).toHaveAccessibleName('After');
+    expect(screen.getByRole('button', { name: 'Fit to window' })).toBeInTheDocument();
+  } finally {
+    view.unmount();
+    Reflect.deleteProperty(HTMLDialogElement.prototype, 'showModal');
+    Reflect.deleteProperty(HTMLDialogElement.prototype, 'close');
   }
 });

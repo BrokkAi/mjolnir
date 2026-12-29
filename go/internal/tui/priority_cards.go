@@ -49,6 +49,7 @@ type cardContent struct {
 	// which would keep every card in that list. The copies of decision and
 	// request are shallow, because nothing edits what is published.
 	decision *core.DecisionCard
+	previews []*decisionImage
 	request  *core.ElicitationRequest
 	draft    *chat.ElicitationDraft
 }
@@ -56,6 +57,8 @@ type cardContent struct {
 // cardContentFacts are the content inputs compared with ==, so a new one is
 // always compared.
 type cardContentFacts struct {
+	imageHeight int
+	zoom        bool
 	cardSurface
 	prefix, text string
 	// Markdown before and after the message, including the joining newlines.
@@ -110,7 +113,7 @@ type cardSurface struct {
 func (in *cardContent) equal(other *cardContent) bool {
 	sameRequest := in.request == other.request || in.request != nil && other.request != nil && in.request.Equal(other.request)
 	sameDraft := in.draft == other.draft || in.draft != nil && other.draft != nil && in.draft.Equal(other.draft)
-	return in.cardContentFacts == other.cardContentFacts && sameRequest && sameDraft && reflect.DeepEqual(in.decision, other.decision)
+	return in.cardContentFacts == other.cardContentFacts && slices.Equal(in.previews, other.previews) && sameRequest && sameDraft && reflect.DeepEqual(in.decision, other.decision)
 }
 
 func (in *cardInputs) equal(other *cardInputs) bool {
@@ -326,6 +329,11 @@ func (c *streamContext) decisionInputs(entry *NotificationEntry) cardInputs {
 	state.ensure()
 	card := *entry.decision
 	in.decision = &card
+	in.previews = state.images.prepare(&card, c.conversation || c.isActive(entry))
+	if len(in.previews) > 0 {
+		in.imageHeight = c.viewport.Dy()
+		in.zoom = state.images.zoom == card.DecisionID && (c.conversation || c.isActive(entry))
+	}
 	in.selected = state.selected[card.DecisionID]
 	if open := state.expanded[card.DecisionID]; len(open) > 0 {
 		expanded := make([]byte, len(card.ContextQA))
@@ -414,6 +422,9 @@ func (l *cardLayout) addDecisionRows(rows []decisionRow) {
 		enabled := body.control != nil && (body.control.Kind == decisionControlQA || !l.inputs.blocked)
 		l.appendRow(streamRow{text: body.text, selectable: body.selectable, continuation: body.continuation, paint: func(c *streamContext, _ *NotificationEntry, frame *chat.Frame, row uv.Rectangle) {
 			frame.RenderWidget(chat.NewParagraph(chat.TextFrom(body.line)), row)
+			for _, strip := range body.strips {
+				strip.draw(frame.Buffer(), row)
+			}
 			if body.control != nil {
 				target := *body.control
 				target.Conversation = c.conversation
@@ -1184,6 +1195,7 @@ func (d *DashboardState) drawSessionDecisions(frame *chat.Frame, available uv.Re
 	panel := chat.Panel(focused).WithPadding(chat.Padding{Left: 1, Right: 1})
 	ctx := newStreamContext(d, panel.Inner(available).Dx(), focused)
 	ctx.conversation = true
+	_, ctx.viewport = chat.SplitConversation(available, available.Dy())
 	entry := d.decisionEntry(card)
 	if focused {
 		ctx.active = entry.key()

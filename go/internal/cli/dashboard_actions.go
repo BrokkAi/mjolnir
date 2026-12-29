@@ -308,12 +308,7 @@ func applyDashboardAction(ctx context.Context, c *dashboardContext, action tui.D
 			return err
 		}
 	case tui.DashboardActionVerifyAccount:
-		// The browser belongs on the computer the person sits at.
-		if runningOverSSH(os.LookupEnv) {
-			return c.copyText(action.URL, copiedVerificationLinkNotice())
-		}
-		c.dashboard.SetNotice(l10n.T("Opening the verification page in the browser. Refresh quotas when you have verified the account."))
-		spawnOpenVerification(action.URL, c.dashboardIoTx)
+		c.openOrCopy(action.URL, "open the account verification page", copiedVerificationLinkNotice(), l10n.T("Opening the verification page in the browser. Refresh quotas when you have verified the account."))
 	case tui.DashboardActionToggleTranscriptRendering:
 		dashboard, visible := c.dashboardAndVisibleChat()
 		applyChatToggle(dashboard, visible, chatToggleTranscriptRendering)
@@ -1859,4 +1854,15 @@ func spawnKeepListing(c *dashboardContext, request *tui.DashboardActionListKeep)
 type targetTestHandle struct {
 	run       uint64
 	cancelled *atomic.Bool
+}
+
+func (c *dashboardContext) openOrCopy(link, operation, copied, opening string) {
+	if runningOverSSH(os.LookupEnv) {
+		if err := c.copyText(link, copied); err != nil {
+			c.dashboard.SetFailureNotice(err.Error())
+		}
+		return
+	}
+	c.dashboard.SetNotice(opening)
+	spawnOpenBrowser(link, operation, copied, c.dashboardIoTx)
 }

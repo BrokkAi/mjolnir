@@ -309,20 +309,21 @@ func (d *TargetActionsDialog) Clone() TargetActionsDialog {
 
 // WebDialog shows how to reach the web viewer, or why it could not start.
 type WebDialog struct {
-	loading           bool
-	viewerURL         *string
-	viewerCode        *string
-	fallbackReason    *string
-	message           *string
-	qr                *string
-	failedAddress     *netip.AddrPort
-	portConflict      bool
-	inspecting        bool
-	listeners         []client.WebListenerProcess
-	listenerIndex     int
-	inspectionMessage *string
-	confirmStop       *client.WebListenerProcess
-	form              chat.Dialog[DialogControl]
+	decisionID, artifactID string
+	loading                bool
+	viewerURL              *string
+	viewerCode             *string
+	fallbackReason         *string
+	message                *string
+	qr                     *string
+	failedAddress          *netip.AddrPort
+	portConflict           bool
+	inspecting             bool
+	listeners              []client.WebListenerProcess
+	listenerIndex          int
+	inspectionMessage      *string
+	confirmStop            *client.WebListenerProcess
+	form                   chat.Dialog[DialogControl]
 }
 
 // webDialogLoading is WebDialog::loading: the dialog while the viewer
@@ -885,22 +886,28 @@ func (d *DashboardState) confirmDialog(confirmation Confirmation) ConfirmDialog 
 	return dialog
 }
 
-func (d *DashboardState) ApplyWebAccess(access client.WebViewerAccess) {
+func (d *DashboardState) ApplyWebAccess(access client.WebViewerAccess) string {
 	current, ok := openMode[ModeWeb](d.mode)
 	if !ok {
-		return
+		return ""
 	}
 	if _, starting := access.(client.WebViewerAccessStarting); starting {
 		current.loading = true
 		current.resetForm()
-		return
+		return ""
 	}
 	dialog := webDialogLoading()
+	// Recovering the viewer from this dialog still opens the image.
+	dialog.decisionID, dialog.artifactID = current.decisionID, current.artifactID
 	dialog.loading = false
 	switch access := access.(type) {
 	case client.WebViewerAccessStarting:
 		panic("web access starting is handled above")
 	case client.WebViewerAccessReady:
+		if current.artifactID != "" {
+			d.mode = ModeDashboard{}
+			return decisionImageURL(access.ViewerURL, current.decisionID, current.artifactID)
+		}
 		viewerURL, viewerCode := access.ViewerURL, access.ViewerCode
 		dialog.viewerURL = &viewerURL
 		dialog.viewerCode = &viewerCode
@@ -925,6 +932,7 @@ func (d *DashboardState) ApplyWebAccess(access client.WebViewerAccess) {
 	}
 	dialog.resetForm()
 	*current.WebDialog = dialog
+	return ""
 }
 
 // dialogsCloneString is a copy of an optional string, so the copy owns its value

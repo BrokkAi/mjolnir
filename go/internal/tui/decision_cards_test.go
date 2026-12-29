@@ -3,8 +3,13 @@
 package tui
 
 import (
+	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
+	"image"
+	"image/color"
+	"image/png"
 	"net/http"
 	"reflect"
 	"slices"
@@ -514,8 +519,58 @@ func TestGoldenDecisionCards(t *testing.T) {
 	setDecisionCardsForTest(dashboard, []core.DecisionCard{primary, second, failed})
 	var updated strings.Builder
 	renderAppendDashboardGolden(&updated, "image copied", 80, 85, dashboard)
-	if strings.Contains(updated.String(), "Copying image…") || strings.Count(updated.String(), "Image ready") != 2 {
+	if strings.Contains(updated.String(), "Copying image…") || strings.Count(updated.String(), "Loading image…") != 2 {
 		t.Fatalf("stale image status:\n%s", updated.String())
+	}
+
+	failed.Artifacts = slices.Clone(failed.Artifacts)
+	failed.Artifacts[2].Status = core.DecisionArtifactStatusReady
+	setDecisionCardsForTest(dashboard, []core.DecisionCard{primary, second, failed})
+	renderAppendDashboardGolden(&output, "loading images", 120, 80, dashboard)
+	requests := dashboard.TakeDecisionImageRequests()
+	if len(requests) != 3 {
+		t.Fatalf("got %d image requests", len(requests))
+	}
+	for _, req := range requests {
+		img, err := req.Load(previewFixture{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		dashboard.ApplyDecisionImage(req, img, err)
+	}
+	renderAppendDashboardGolden(&output, "ready images", 120, 80, dashboard)
+	typeDecisionText(dashboard, "zv")
+	if draft := dashboard.decisionReplyMut(failed.DecisionID, failed.SessionID).editor.SingleLinePromptText(); draft != "zv" {
+		t.Fatal(draft)
+	}
+	dashboard.HandleKey(key(tea.KeyTab))
+	dashboard.HandleKey(key('z'))
+	if dashboard.notifications.decisions.images.zoom != failed.DecisionID {
+		t.Fatal("zoom did not toggle")
+	}
+	renderAppendDashboardGolden(&output, "zoom images", 120, 80, dashboard)
+	dashboard.HandleKey(key('z'))
+	for _, enabled := range []bool{true, false} {
+		if _, ok := dashboard.HandleKey(key('v')).(DashboardActionLoadWebAccess); !ok {
+			t.Fatal("expected viewer request")
+		}
+		if enabled {
+			if link := dashboard.ApplyWebAccess(client.WebViewerAccessReady{ViewerURL: "https://host.ts.net/"}); link != "https://host.ts.net/#priority/decision:dec_3/img0/fit" {
+				t.Fatal(link)
+			}
+		} else {
+			if link := dashboard.ApplyWebAccess(client.WebViewerAccessUnavailable{Message: "Viewer disabled"}); link != "" {
+				t.Fatal(link)
+			}
+			renderAppendDashboardGolden(&output, "viewer disabled", 120, 48, dashboard)
+			// Recovering the viewer from that dialog still opens the image.
+			if link := dashboard.ApplyWebAccess(client.WebViewerAccessReady{ViewerURL: "https://host.ts.net/"}); link != "https://host.ts.net/#priority/decision:dec_3/img0/fit" {
+				t.Fatal(link)
+			}
+		}
+	}
+	if len(dashboard.TakeDecisionImageRequests()) != 0 {
+		t.Fatal("refetched ready image")
 	}
 
 	dashboard.HandleKey(altKey('s'))
@@ -1514,5 +1569,83 @@ func TestPriorityStatusKeepsMarkdownBoundaries(t *testing.T) {
 				t.Fatalf("active=%v, source %q: styled rows or copy joins differ from a single document", active, source)
 			}
 		}
+	}
+}
+
+type previewFixture struct{}
+
+func (previewFixture) DecisionArtifact(context.Context, string, string, string) ([]byte, string, error) {
+	img := image.NewRGBA(image.Rect(0, 0, 8, 2))
+	for x := range 8 {
+		img.SetRGBA(x, 0, color.RGBA{255, 0, 0, 255})
+		img.SetRGBA(x, 1, color.RGBA{0, 0, 255, 255})
+	}
+	var out bytes.Buffer
+	err := png.Encode(&out, img)
+	return out.Bytes(), "image/png", err
+}
+
+func TestDecisionImageRequestLifetime(t *testing.T) {
+	d := decisionFixtureDashboard()
+	card := decisionFixtureCard("dec_1", "d1")
+	card.Evidence = []core.DecisionEvidenceBlock{core.DecisionEvidenceImage{ArtifactID: "a", Path: "test.png"}}
+	card.Artifacts = []core.DecisionArtifact{{ArtifactID: "a", Status: core.DecisionArtifactStatusReady}}
+	d.ShowPriority()
+	d.SetPriorityTab(PriorityTabNotifications)
+	d.focus = FocusNotifications
+	render := func() string {
+		var out strings.Builder
+		renderAppendDashboardGolden(&out, "decision", 120, 60, d)
+		return out.String()
+	}
+	request := func() DecisionImageRequest {
+		setDecisionCardsForTest(d, []core.DecisionCard{card})
+		if !strings.Contains(render(), "Loading image…") {
+			t.Fatal("render must return before fetch")
+		}
+		requests := d.TakeDecisionImageRequests()
+		if len(requests) != 1 {
+			t.Fatalf("got %d requests", len(requests))
+		}
+		return requests[0]
+	}
+	old := request()
+	setDecisionCardsForTest(d, nil)
+	if old.Context.Err() == nil {
+		t.Fatal("stale request still active")
+	}
+	fresh := request()
+	d.ApplyDecisionImage(old, nil, fmt.Errorf("stale"))
+	if !strings.Contains(render(), "Loading image…") {
+		t.Fatal("stale completion replaced new request")
+	}
+	d.ApplyDecisionImage(fresh, nil, fmt.Errorf("unavailable"))
+	if !strings.Contains(render(), "Image preview failed: unavailable") || len(d.TakeDecisionImageRequests()) > 0 {
+		t.Fatal("missing error or repeated failed request")
+	}
+
+	// Artifact IDs are unique only within a card.
+	other := decisionFixtureCard("dec_2", "d2")
+	other.Evidence, other.Artifacts = card.Evidence, card.Artifacts
+	images := &d.notifications.decisions.images
+	setDecisionCardsForTest(d, []core.DecisionCard{card, other})
+	first, second := images.prepare(&card, true), images.prepare(&other, true)
+	if len(first) != 1 || len(second) != 1 || first[0] == second[0] {
+		t.Fatal("cards share one image entry")
+	}
+	if requests := d.TakeDecisionImageRequests(); len(requests) != 1 || requests[0].DecisionID != "dec_2" {
+		t.Fatalf("want one request for the second card, got %+v", requests)
+	}
+	d.ApplyDecisionImage(fresh, image.NewRGBA(image.Rect(0, 0, 2, 2)), nil)
+	if got := images.prepare(&other, true); got[0].pixels != nil || got[0].err != nil {
+		t.Fatal("one card's result reached the other card")
+	}
+	third := decisionFixtureCard("dec_3", "d3")
+	third.Evidence, third.Artifacts = card.Evidence, card.Artifacts
+	setDecisionCardsForTest(d, []core.DecisionCard{card, other, third})
+	images.prepare(&third, true)
+	setDecisionCardsForTest(d, []core.DecisionCard{card, other})
+	if len(d.TakeDecisionImageRequests()) != 0 {
+		t.Fatal("a closed card's queued request survived")
 	}
 }
