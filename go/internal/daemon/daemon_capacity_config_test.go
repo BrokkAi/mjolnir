@@ -1055,3 +1055,47 @@ func TestRetainedSSHLoginPreservesNitroPoolUntilItRunsAnotherContainerKind(t *te
 		})
 	}
 }
+
+// #1911: The refusal should direct callers to live target information.
+func TestBareOrchestratorDirectsToListTargets(t *testing.T) {
+	isolateTestStore(t)
+	config := capacityConfig(map[string]core.TargetTemplate{
+		"bare":     core.TargetTemplateLocalBare{},
+		"a-remote": sshPodman(core.SshConnection{Host: "remote"}),
+	})
+	check := func(state *RuntimeState, repos *[]string, advice string) {
+		t.Helper()
+		request := core.SubagentToolRequest{
+			RequestID: "bare-spawn",
+			Action: core.SubagentToolActionSpawnOrchestrator{
+				TaskName: "orchestrate", Instructions: "coordinate", Target: ptrTo("bare"), Repos: repos,
+			},
+		}
+		_, err := state.startOrchestratorSession(t.Context(), "parent", request, nil)
+		want := `Bare target "bare" requires an existing project directory. ` + advice
+		if err == nil || err.Error() != want {
+			t.Errorf("got %v, want %q", err, want)
+		}
+	}
+	const choose = "Use list_targets to choose an enabled container target"
+	repos := &[]string{"https://github.com/example/project.git"}
+	state := newCapacityConfigFixture(t, config, nil).state
+	check(state, repos, choose+" for repository URLs")
+	check(state, nil, choose+" and supply repos with repository URLs")
+	setProject := func(repositories ...core.ProjectRepository) {
+		feedEditSessions(state, func(sessions *core.SnapshotMap[string, core.SessionRecord]) {
+			sessions.GetMut("parent").Project = &core.ProjectBundleSnapshot{Bundle: core.ProjectBundle{
+				PrimaryRepo: "hel", Repositories: repositories,
+			}}
+		})
+	}
+	setProject()
+	check(state, nil, choose+" and supply repos with repository URLs")
+	setProject(core.ProjectRepository{ID: "hel", Destination: "hel"})
+	check(state, nil, choose+" and supply repos with repository URLs")
+	setProject(core.ProjectRepository{ID: "hel", Destination: "hel", Github: ptrTo("example/hel")})
+	check(state, nil, choose)
+
+	config.DisabledTargets = map[string]struct{}{"a-remote": {}}
+	check(newCapacityConfigFixture(t, config, nil).state, repos, "Please configure and choose a container target for repository URLs")
+}

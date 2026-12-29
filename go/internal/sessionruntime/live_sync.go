@@ -103,6 +103,14 @@ func syncCancelled(ctx context.Context) error {
 	return nil
 }
 
+// syncAdvanced reports a completed step at a cancellation point.
+func syncAdvanced(ctx context.Context) error {
+	if core.LiveSyncProgress(ctx) != nil {
+		return errSyncCancelled
+	}
+	return nil
+}
+
 // classifySyncCancel turns an error that ended a wait because ctx was
 // cancelled into errSyncCancelled, while preserving any real failure that
 // raced with preemption.
@@ -126,7 +134,7 @@ func transfer(ctx context.Context, source SyncByteSource, path string, syncType 
 	hash := sha256.New()
 	var done uint64
 	for done < length {
-		if err := syncCancelled(ctx); err != nil {
+		if err := syncAdvanced(ctx); err != nil {
 			return "", err
 		}
 		n := min(length-done, chunk)
@@ -172,7 +180,7 @@ func logIntegrity(ctx context.Context, path string, length uint64, previousLen u
 	remaining := length - fullChunks*chunk
 	buf := make([]byte, chunk)
 	for remaining > 0 {
-		if err := syncCancelled(ctx); err != nil {
+		if err := syncAdvanced(ctx); err != nil {
 			return nil, "", err
 		}
 		n := min(remaining, chunk)
@@ -208,6 +216,9 @@ func copyChunks(ctx context.Context, input io.Reader, output io.Writer, syncType
 				return writeErr
 			}
 			recordMaterializerWrite(ctx, syncType, n)
+			if err := syncAdvanced(ctx); err != nil {
+				return err
+			}
 		}
 		if errors.Is(err, io.EOF) {
 			return nil
@@ -268,7 +279,7 @@ func createPrivateDir(ctx context.Context, path string) error {
 }
 
 func createPrivateOSFile(path string) (*os.File, error) {
-	return os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	return core.CreateOwnerOnlyFile(path)
 }
 
 // pathComponentsAllNormal is Rust's `Path::new(path).components().all(|c|
@@ -347,7 +358,7 @@ func materializeGenerationWithIntent(ctx context.Context, sessionDir string, pub
 	// the exclusive sync slot, and readers are limited to the published prefix.
 	for i := range publishedFiles {
 		old := &publishedFiles[i]
-		if err := syncCancelled(ctx); err != nil {
+		if err := syncAdvanced(ctx); err != nil {
 			return BuiltGeneration{}, err
 		}
 		if !isLogSyncType(old.SyncType) {
@@ -462,7 +473,7 @@ func materializeGenerationWithIntent(ctx context.Context, sessionDir string, pub
 		gitOrdinal = &value
 	}
 	for index, item := range items {
-		if err := syncCancelled(ctx); err != nil {
+		if err := syncAdvanced(ctx); err != nil {
 			return BuiltGeneration{}, err
 		}
 		if item.Path == "" || !pathComponentsAllNormal(item.Path) {
@@ -613,7 +624,7 @@ func materializeGenerationWithIntent(ctx context.Context, sessionDir string, pub
 		}
 		files = append(files, f)
 	}
-	if err := syncCancelled(ctx); err != nil {
+	if err := syncAdvanced(ctx); err != nil {
 		return BuiltGeneration{}, err
 	}
 	var gitNotices []string
@@ -656,7 +667,7 @@ func materializeGenerationWithIntent(ctx context.Context, sessionDir string, pub
 			return BuiltGeneration{}, err
 		}
 	}
-	if err := syncCancelled(ctx); err != nil {
+	if err := syncAdvanced(ctx); err != nil {
 		return BuiltGeneration{}, err
 	}
 	manifestBytes, err := core.SerdeJSON(manifest)
@@ -706,7 +717,7 @@ func materializeGenerationWithIntent(ctx context.Context, sessionDir string, pub
 		return BuiltGeneration{}, err
 	}
 	for _, entry := range entries {
-		if err := syncCancelled(ctx); err != nil {
+		if err := syncAdvanced(ctx); err != nil {
 			return BuiltGeneration{}, err
 		}
 		relative := filepath.Join(core.SessionMirrorLiveDir, entry.Name())

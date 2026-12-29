@@ -1117,6 +1117,7 @@ func TestLegacyAttachedHistoryOnlyPreflight(t *testing.T) {
 				}
 			}
 			_, results["actual"] = ctl.checkOriginDeltaPreflight(id, &core.SuspendConsent{HistoryOnly: true}, nil, nil, executor)
+			results["before publish"] = validateHistoryOnlyBeforePublish(t.Context(), ctl.State.Sessions.Index(id), &ctl.Config, executor)
 			if kind == "dangling" {
 				results["validate"] = ValidateHistoryOnlySuspend(ctl.State.Sessions.Index(id), &ctl.Config, executor)
 			}

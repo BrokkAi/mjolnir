@@ -1096,7 +1096,7 @@ func TestSuspendQuiescePOSIXCommandUnchanged(t *testing.T) {
 	}
 }
 
-// Seed an operation-matched restart file from a pre-248 daemon.
+// Seed an operation-matched restart file from a pre-250 daemon.
 func (o *originDeltaSuspend) recordRestart(errorArg error, executor core.CommandExecutor) error {
 	// The first rollback decision belongs to the operation, even across handoff.
 	if o.restart != nil {

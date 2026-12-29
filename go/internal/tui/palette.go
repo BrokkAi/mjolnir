@@ -280,7 +280,7 @@ func paletteSessionFacts(dashboard *DashboardState, session *core.SessionRecord)
 		default:
 			continue
 		}
-		facts = append(facts, fact(l10n.T("Disk"), condition+": "+filesystem.View.Explanation(filesystem.Filesystem)))
+		facts = append(facts, fact(l10n.T("Disk"), condition+": "+filesystem.View.ExplanationWords(filesystem.Filesystem).In(l10n.Current())))
 	}
 
 	checkout, err := dashboard.state.Get().Checkout(session.ID)

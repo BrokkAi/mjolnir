@@ -8,7 +8,7 @@ This repository keeps its ExecPlan rules in `.agents/PLANS.md`. Maintain this do
 
 When a Mjolnir daemon stops a running or parked session to suspend, close, or move it across targets, a refusal or cancellation can require rolling back and restoring the original worker. Today, that rollback decision is written to a target-side JSON file (`suspend-restart.json`), sometimes without holding daemon upgrade admission (during yielded stop polling), and is skipped for parked sessions or written before the session is marked `Closing`. If the daemon restarts or hands off during the rollback window, or if a target read or stop wait fails on a pinned Move recovery, the replacement daemon can forget the first rollback reason, advance into capture/publication, leave the source stopped, or publish a terminal Move failure beside an unsettled `Closing` session.
 
-After this change, SQLite is the single authoritative owner of every rollback decision: `sessions.closing_consent` owns ordinary Suspend/Close rollbacks (with a breaking schema revision 248 so older builds cannot erase the reason field), and active cross-target `MoveOperation.Error` paired with durable `Closing` state owns cross-target Move source-capture rollbacks. Every rollback decision is persisted once while holding daemon upgrade admission, before yielding for stop waits, probes, or barrier cleanup, and remains discoverable and retryable through one shared predicate until the source session is durably restored. Production code stops writing `suspend-restart.json`, while keeping matched legacy reads and cleanup so an in-flight pre-upgrade rollback still settles cleanly. A developer can observe the change by running the new migration, controller, and Move recovery tests, which fail before the change and pass after.
+After this change, SQLite is the single authoritative owner of every rollback decision: `sessions.closing_consent` owns ordinary Suspend/Close rollbacks (with a breaking schema revision 250 so older builds cannot erase the reason field), and active cross-target `MoveOperation.Error` paired with durable `Closing` state owns cross-target Move source-capture rollbacks. Every rollback decision is persisted once while holding daemon upgrade admission, before yielding for stop waits, probes, or barrier cleanup, and remains discoverable and retryable through one shared predicate until the source session is durably restored. Production code stops writing `suspend-restart.json`, while keeping matched legacy reads and cleanup so an in-flight pre-upgrade rollback still settles cleanly. A developer can observe the change by running the new migration, controller, and Move recovery tests, which fail before the change and pass after.
 
 ## Progress
 
@@ -18,6 +18,7 @@ After this change, SQLite is the single authoritative owner of every rollback de
 - [x] (2026-12-29 00:22Z) Phase 1 validation: Verified red-before-fix (`repro-unfixed.log`), green-after-fix, build, `gofmt`, 3-OS `vet`, scoped `golangci-lint`, check-only `l10ncheck`, and focused `-race` suites with zero skips; hand back for parent audit.
 - [x] (2026-12-29 00:42Z) Addressed the audit of pre-Closing refusals and stale parked identity, then reran static checks, Windows test compilation and the controller race suite.
 - [x] (2026-12-29) Rebased onto `origin/master` 2f0216cde2. Upstream took revision 247 for `decisionArtifactsRevision`, so `rollbackReasonRevision` is now 248 and its migration runs after the decision-artifacts migration.
+- [x] (2026-12-29) Merged `origin/master` 75ca033070. Upstream took compatible revisions 248 (`pendingFormRevision`) and 249 (`finishReportIndexRevision`), so `rollbackReasonRevision` is now 250 and its migration runs last.
 - [ ] Phase 2: Commit on clean `master` (`Refs #3457` or `Fixes #3457` per remaining scope of #3457), pass before-push code review and full non-race suites, and land on `origin/master`.
 
 ## Surprises & Discoveries
@@ -37,15 +38,15 @@ After this change, SQLite is the single authoritative owner of every rollback de
 
 ## Decision Log
 
-- Decision: Require a readable first target probe for legacy restart and refusal promotion. A pinned pre-248 Move whose first probe fails retains the current terminal failure behavior.
+- Decision: Require a readable first target probe for legacy restart and refusal promotion. A pinned pre-250 Move whose first probe fails retains the current terminal failure behavior.
   Rationale: Treating an unreadable record as a veto could displace the actual refusal. The one-time upgrade window ends when a readable legacy veto is promoted or a new controller commits a veto directly.
   Date/Author: 2026-12-28 / parent orchestrator.
 
 - Decision: Land unified durable rollback decisions and retire the `suspend-restart.json` production writer in one coherent Slice 3 rather than splitting Move recording from ordinary close and writer retirement.
-  Rationale: Keeping `suspend-restart.json` writes active alongside SQLite would preserve dual ownership, target I/O under upgrade admission, and the unadmitted write inside `waitForStopOutcome`. Folding schema revision 248, single-owner SQLite writes, the unified pending-reconciliation predicate, and writer retirement into one slice eliminates every split-brain edge case by construction.
+  Rationale: Keeping `suspend-restart.json` writes active alongside SQLite would preserve dual ownership, target I/O under upgrade admission, and the unadmitted write inside `waitForStopOutcome`. Folding schema revision 250, single-owner SQLite writes, the unified pending-reconciliation predicate, and writer retirement into one slice eliminates every split-brain edge case by construction.
   Date/Author: 2026-12-28 / parent orchestrator.
 
-- Decision: Make schema revision 248 a breaking bump (raising `schema_compatibility` floor from 247 to 248).
+- Decision: Make schema revision 250 a breaking bump (raising `schema_compatibility` floor from 247 to 250).
   Rationale: All typed `closing_consent` writers (`saveClosingConsentRecord` in `go/internal/store/database_sessions.go`) rewrite the entire JSON column; an older binary writing cancellation or accepted origins would silently drop the new `rollback_reason` field.
   Date/Author: 2026-12-28 / parent orchestrator.
 
@@ -63,7 +64,7 @@ After this change, SQLite is the single authoritative owner of every rollback de
 
 (2026-12-29 00:22Z) Phase 1 produced an unstaged prototype in the detached worktree. All five baseline failures are covered by the passing focused run (29 cases). Race runs passed for core (36), store (89), and controller (41) without skips. The build, gofmt, three vet targets, scoped lint, localization check and both Windows test compilations passed. Phase 2 remains with the parent.
 
-(2026-12-28 23:16Z) A pinned pre-248 Move still fails terminally if its first target probe fails before a legacy decision is readable. Once promoted, the durable veto survives target read failures.
+(2026-12-28 23:16Z) A pinned pre-250 Move still fails terminally if its first target probe fails before a legacy decision is readable. Once promoted, the durable veto survives target read failures.
 
 ## Context and Orientation
 
@@ -71,7 +72,7 @@ Mjolnir's daemon (control plane) runs lifecycle operations in `go/internal/contr
 
 Key files and roles (relative to repository root):
 
-- `go/internal/store/database.go` and `go/internal/store/database_schema.go`: SQLite schema revision constants (`schemaVersion`, currently 247 `decisionArtifactsRevision` with compatibility floor 247) and forward migrations (`unconfirmedResizeRevision` at rev 245 is the template for a breaking migration).
+- `go/internal/store/database.go` and `go/internal/store/database_schema.go`: SQLite schema revision constants (`schemaVersion`, currently 249 `finishReportIndexRevision` with compatibility floor 247) and forward migrations (`unconfirmedResizeRevision` at rev 245 is the template for a breaking migration).
 - `go/internal/store/database_schema_test.go`: Schema migration and compatibility tests (`minimumCompatibleVersion`, `rewindSchemaMetadata`, `TestClosingCancelForwardMigration`, `TestUnconfirmedResizeForwardMigration`, `TestSchemaEc2DestroyRequestsCompatibleMigration`).
 - `go/internal/store/database_sessions.go`: Owns `sessions.closing_consent` JSON (`closingConsentRecord`, `decodeClosingConsent`, `saveClosingConsentRecord`, `RecordClosingCancelRequested`, `LoadClosingCancelRequested`, `saveSuspensionIntent`, `transitionParkedForCloseWith`) and `SaveCheckpointRollback`.
 - `go/internal/store/database_session_move.go`: Owns `MoveOperation` persistence (`SaveMoveSourceCut`, `SaveMoveOutcome`, `saveMoveOperationWith`, `RecordParkedMoveAttempt`, Move rollback recording).
@@ -82,7 +83,7 @@ Key files and roles (relative to repository root):
 
 ## Plan of Work
 
-1. **Schema revision 248 (breaking).** In `go/internal/store/database.go`, add `rollbackReasonRevision` (248, `decisionArtifactsRevision + 1`) as `schemaVersion`. In `go/internal/store/database_schema.go`, append a breaking `BEGIN IMMEDIATE` migration after revision 247 (following `unconfirmedResizeRevision` at 245) that raises `schema_compatibility` to 248, records the migration timestamp in `schema_migrations`, and sets `user_version = 248`. Update `go/internal/store/database_schema_test.go` (`minimumCompatibleVersion` and forward/refusal tests for 247/247 -> 248/248 while keeping `TestSchemaEc2DestroyRequestsCompatibleMigration` and the decision-artifacts migration test intact).
+1. **Schema revision 250 (breaking).** In `go/internal/store/database.go`, add `rollbackReasonRevision` (250, `finishReportIndexRevision + 1`) as `schemaVersion`. In `go/internal/store/database_schema.go`, append a breaking `BEGIN IMMEDIATE` migration after revision 249 (following `unconfirmedResizeRevision` at 245) that raises `schema_compatibility` to 250, records the migration timestamp in `schema_migrations`, and sets `user_version = 250`. Update `go/internal/store/database_schema_test.go` (`minimumCompatibleVersion`, `rewindSchemaMetadata` for revisions 247-249, and forward/refusal tests for 249/247 -> 250/250 while keeping `TestSchemaEc2DestroyRequestsCompatibleMigration` and the decision-artifacts migration test intact).
 
 2. **Durable rollback owners in SQLite.**
    - In `go/internal/store/database_sessions.go`, add an optional `RollbackReason string` (`json:"rollback_reason,omitempty"`) to `closingConsentRecord`. Update `saveClosingConsentRecord` and all callers (`saveSuspensionIntent`, `RecordClosingAcceptedOriginsIfUnset`, `RecordClosingCancelRequested`) so existing `RollbackReason` is preserved across updates. Add a first-writer-wins rollback recorder (and loader returning both cancel flag and optional reason) that sets `CancelRequested = true`, sets `RollbackReason` if currently empty, and returns `(winningReason string, owned bool, err error)` so rollback callers know whether they still own the `Closing` session; preserve `RecordClosingCancelRequested`'s benign stale no-op for external cancellation clicks. Keep legacy `CancelRequested == true && RollbackReason == ""` mapping to `cancellationReason` at read time.
@@ -125,7 +126,7 @@ In Phase 2, run the full non-race suites via a `subtle` worker (`-timeout=0`) on
 
 Before the production edits (against unmodified `origin/master`), the new regression tests must fail (`repro-unfixed.log`), demonstrating:
 
-1. Schema migration: 247/247 -> 248/248 forward upgrade succeeds and revision 247 refuses to open a 248 store.
+1. Schema migration: 249/247 -> 250/250 forward upgrade succeeds and revision 249 refuses to open a 250 store.
 2. Ordinary close & parked rollback durability: a recorded rollback reason (for both running and parked sessions, pinned and unpinned) survives handoff after interrupting before settlement, without any `suspend-restart.json` file written on the target, and preserves the first recorded reason across retries.
 3. Cross-target Move pinned and pre-Closing rollback durability:
    - Pinned Move rollback encountering a failed probe or stop wait through `RecoverMoveManagedControlled` stays active in `Capturing` with the pin and original `Error` intact (not published `Failed`), and a subsequent recovery restores the source harness/Parked state and releases the source with no destination created.
@@ -148,7 +149,7 @@ Every SQLite rollback write uses first-writer-wins semantics and explicit owners
 
 In `go/internal/store/database.go` and `go/internal/store/database_schema.go`:
 
-    rollbackReasonRevision = 248 // breaking bump; raises schema_compatibility floor to 248
+    rollbackReasonRevision = 250 // breaking bump; raises schema_compatibility floor to 250
 
 In `go/internal/store/database_sessions.go`:
 

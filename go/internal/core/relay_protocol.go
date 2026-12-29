@@ -4091,6 +4091,20 @@ type RelayResponsePayload interface {
 	isRelayResponsePayload()
 }
 
+// RelayResponsePayloadLiveSyncProgress is an interim reply on a bulk
+// connection. It has the request ID and protocol of the pending sync call.
+type RelayResponsePayloadLiveSyncProgress struct {
+	// Sequence advances with completed work in this request. Updates may be coalesced.
+	Sequence uint64 `json:"sequence"`
+}
+
+func (RelayResponsePayloadLiveSyncProgress) isRelayResponsePayload() {}
+
+func (v RelayResponsePayloadLiveSyncProgress) MarshalJSONTo(enc *jsontext.Encoder) error {
+	type plain RelayResponsePayloadLiveSyncProgress
+	return relayWriteAdjacent(enc, "type", "data", "live_sync_progress", plain(v))
+}
+
 // RelayResponsePayloadSyncPrepared answers PrepareSync.
 type RelayResponsePayloadSyncPrepared struct {
 	PrepareID           string                 `json:"prepare_id"`
@@ -5325,6 +5339,7 @@ func (v RelayResponsePayloadReviewRepositories) MarshalJSONTo(enc *jsontext.Enco
 var relayResponsePayloadVariants = map[string]func(json.RawMessage) (RelayResponsePayload, error){
 	"keep_s3_scanned":           relayContentVariant[RelayResponsePayloadKeepS3Scanned, RelayResponsePayload]("data", false),
 	"keep_s3_uploaded":          relayContentVariant[RelayResponsePayloadKeepS3Uploaded, RelayResponsePayload]("data", false),
+	"live_sync_progress":        relayContentVariant[RelayResponsePayloadLiveSyncProgress, RelayResponsePayload]("data", false),
 	"sync_prepared":             relayContentVariant[RelayResponsePayloadSyncPrepared, RelayResponsePayload]("data", false),
 	"sync_range":                relayContentVariant[RelayResponsePayloadSyncRange, RelayResponsePayload]("data", false),
 	"sync_released":             relayVariant[RelayResponsePayloadSyncReleased, RelayResponsePayload](false),

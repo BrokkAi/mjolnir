@@ -148,7 +148,7 @@ func (g SystemGit) Run(repository string, command *GitCommand) (GitOutput, error
 	default:
 		output, err = core.CaptureWithInput(g.Context, process, command.Stdin)
 	}
-	return finishedGit(repository, output, err)
+	return g.finishedGit(repository, output, err)
 }
 
 // RunToFile runs Git with its stdout written directly to output. The caller
@@ -162,13 +162,16 @@ func (g SystemGit) RunToFile(repository string, command *GitCommand, output *os.
 	} else {
 		result, err = core.RunWithInputToFile(process, command.Stdin, output)
 	}
-	return finishedGit(repository, result, err)
+	return g.finishedGit(repository, result, err)
 }
 
 // finishedGit is a command's result. A repository that Git could not enter is
 // an error, not a status: callers read a nonzero status as an answer about the
 // repository, such as "it has no origin".
-func finishedGit(repository string, output core.ProcessOutput, err error) (GitOutput, error) {
+func (g SystemGit) finishedGit(repository string, output core.ProcessOutput, err error) (GitOutput, error) {
+	if err == nil && core.HasLiveSyncProgress(g.Context) {
+		err = core.LiveSyncProgress(g.Context)
+	}
 	if err != nil {
 		return GitOutput{}, fmt.Errorf("run git in %s: %w", repository, err)
 	}
@@ -2155,7 +2158,7 @@ func collectUnstagedPatch[B repositoryPayloadBody](runner *frozenCheckout, repos
 // trees. A file `git rm --cached` left on disk is in neither, because
 // collectUntrackedTar carries it.
 func unstagedTrees(runner *frozenCheckout, repository string, head string, unmergedPaths []string, env [][2]string) (index string, work string, err error) {
-	temporary, err := copyIndex(runner.index.path)
+	temporary, err := copyIndex(runner, runner.index.path)
 	if err != nil {
 		return "", "", err
 	}
@@ -3526,8 +3529,8 @@ func writeWorktreeLink(base, name, prefix, target string, useRelative bool) erro
 			target = rel
 		}
 	}
-	// The replacement keeps the permissions of the file it replaces,
-	// as Git's in-place write does, so a shared checkout stays shared.
+	// Keep shared checkouts shared. Retain the old mode on Unix and
+	// inherit the Git directory's ACL on Windows.
 	dir, err := core.ConfinedDirOpenRoot(base)
 	if err != nil {
 		return err
@@ -3536,7 +3539,7 @@ func writeWorktreeLink(base, name, prefix, target string, useRelative bool) erro
 		return fmt.Errorf("write %s: %w", filepath.Join(base, name), fs.ErrNotExist)
 	}
 	defer dir.Close() //nolint:errcheck // the write syncs and reports its own errors
-	if err := dir.WriteAtomically(name, []byte(prefix+filepath.ToSlash(target)+"\n"), core.PublishReplace); err != nil {
+	if err := dir.WriteOrdinaryAtomically(name, []byte(prefix+filepath.ToSlash(target)+"\n"), core.PublishReplace); err != nil {
 		return fmt.Errorf("write %s: %w", filepath.Join(base, name), err)
 	}
 	return nil
@@ -3606,7 +3609,7 @@ func PrepareCheckoutPublication(runner GitCommandRunner, stage, staged string) e
 			return nil
 		}
 	}
-	return core.AtomicWrite(record, body)
+	return core.AtomicWriteOrdinaryExisting(record, body)
 }
 
 // FinishCheckoutPublication runs after staged is renamed to destination,

@@ -4,18 +4,24 @@
 package sessionruntime
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"errors"
+	"io"
 	"log/slog"
+	"net"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/sessiontypes"
+	"github.com/BrokkAi/mjolnir/go/internal/store"
+	"github.com/BrokkAi/mjolnir/go/internal/targets"
 )
 
 func TestFinalSyncCancellationReleasesExclusion(t *testing.T) {
@@ -476,5 +482,480 @@ func TestPreemptedSyncsStayOwed(t *testing.T) {
 	actor.handleMemoryDone(err)
 	if !actor.memoryPending {
 		t.Fatal("the preempted project-memory sync was lost")
+	}
+}
+
+func TestFinalLiveSyncSchedulingTimeout(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		commands, _ := async.NewMpsc[ManagerCommand](1)
+		control := SessionManagerControl{Commands: commands}
+		start := time.Now()
+		_, err := control.FinalLiveSync(t.Context(), "session", "final", nil, false, &FinalSyncSelection{})
+		if !errors.Is(err, context.DeadlineExceeded) || time.Since(start) != relayHandshakeTimeout {
+			t.Fatalf("waiting for manager took %s: %v", time.Since(start), err)
+		}
+	})
+}
+
+func TestFinalLiveSyncProgressExtendsActiveWait(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		commands, manager := async.NewMpsc[ManagerCommand](1)
+		control := SessionManagerControl{Commands: commands}
+		send, receive := async.NewMpsc[ActorCommand](1)
+		done := make(chan error, 1)
+		go func() {
+			_, err := control.FinalLiveSync(t.Context(), "session", "final", nil, false, &FinalSyncSelection{})
+			done <- err
+		}()
+		find, _ := manager.Recv(t.Context())
+		queue := core.ProvisionStage{Kind: core.ProvisionStageWaitingForSshConnection}
+		queued := core.CommandActivity{Kind: core.CommandActivityStageStarted, Stage: queue}
+		admitted := core.CommandActivity{Kind: core.CommandActivityStageFinished, Stage: queue}
+		// An outstanding actor dial cannot mask a stalled bulk operation.
+		controlWait := &actorControlWait{}
+		controlWait.change(1)
+		defer controlWait.change(-1)
+		find.(ManagerCommandSession).Reply.Send(&ManagedSessionHandle{Commands: send, controlWait: controlWait})
+		command, _ := receive.Recv(t.Context())
+		final := command.(ActorCommandFinalLiveSync)
+		target := liveSyncTarget()
+		protocol := core.RelayLiveSyncProtocol
+		var task syncTask
+		pending := &final.Trigger
+		slot := &core.ProjectMemorySyncSlot{}
+		scheduleLiveSync(liveSyncWorker{target: &target, protocol: &protocol, caller: final.Context}, slot, &task, &pending,
+			func(ctx context.Context, _ sessiontypes.RelaySessionTarget, guard *core.ProjectMemorySyncGuard, _ string) error {
+				defer guard.Release()
+				final.wait.observeSSHQueue(queued)
+				final.wait.observeSSHQueue(queued)
+				final.wait.observeSSHQueue(admitted)
+				if err := core.LiveSyncProgress(ctx); err != nil {
+					t.Error(err)
+				}
+				time.Sleep(relayHistoryTimeout + time.Second)
+				final.wait.observeSSHQueue(admitted)
+				time.Sleep(relayHistoryTimeout - time.Second)
+				if err := core.LiveSyncProgress(ctx); err != nil {
+					t.Errorf("early cancellation: %v", err)
+				}
+				<-ctx.Done()
+				return errSyncCancelled
+			})
+		start := time.Now()
+		if err := <-done; !errors.Is(err, context.DeadlineExceeded) || time.Since(start) != 3*relayHistoryTimeout {
+			t.Fatalf("active wait took %s: %v", time.Since(start), err)
+		}
+		if _, err := task.task.Join(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+	})
+}
+
+func TestFinalLiveSyncDuringActorControl(t *testing.T) {
+	for _, mode := range []string{"pipeline", "timed call", "untimed call", "failed dials", "cancel"} {
+		t.Run(mode, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				controlWait := &actorControlWait{}
+				lookup, manager := async.NewMpsc[ManagerCommand](1)
+				control := SessionManagerControl{Commands: lookup}
+				send, commands := async.NewMpsc[ActorCommand](1)
+				caller, cancel := context.WithCancel(t.Context())
+				defer cancel()
+				type result struct {
+					err error
+					at  time.Time
+				}
+				done := make(chan result, 1)
+				go func() {
+					_, err := control.FinalLiveSync(caller, SessionID, "final", nil, false, &FinalSyncSelection{})
+					done <- result{err, time.Now()}
+				}()
+				find, _ := manager.Recv(caller)
+				find.(ManagerCommandSession).Reply.Send(&ManagedSessionHandle{Commands: send, controlWait: controlWait})
+				command, _ := commands.Recv(caller)
+				final := command.(ActorCommandFinalLiveSync)
+				final.wait.transition(finalWaitMissingWorker)
+				// The actor outlives the final sync caller.
+				actor := sessionActor{updates: CoalescedUpdateSender{controlWait: controlWait}}
+				ctx := actor.controlContext(t.Context())
+				start := time.Now()
+				want, cause := relayHandshakeTimeout, context.DeadlineExceeded
+				switch mode {
+				case "failed dials":
+					spec := core.NewCommandSpec("test-final-sync-dial", nil)
+					proxy := targets.RegisterInProcessProxy(spec.Program, func(_ func(string) (string, bool), _ io.Reader, _, _ io.Writer, killed <-chan struct{}) {
+						<-killed // Let each hello time out.
+					})
+					defer proxy.Unregister()
+					for range 2 {
+						time.Sleep(relayHandshakeTimeout / 3) // Backoff spends the same budget across attempts.
+						if _, err := ConnectRelayClient(ctx, &spec, SessionID); err == nil {
+							t.Fatal("silent proxy connected")
+						}
+						want += relayHandshakeTimeout
+					}
+				default:
+					controller, worker := net.Pipe()
+					defer controller.Close()
+					defer worker.Close()
+					relay := duplexRelayClient(controller, SessionID)
+					delay := relayHandshakeTimeout + time.Second
+					go func() {
+						req, err := readRequestFrame(bufio.NewReader(worker))
+						if err != nil {
+							t.Error(err)
+							return
+						}
+						time.Sleep(delay)
+						state := core.NewRelaySnapshot(SessionID)
+						payload := core.RelayResponsePayloadAttached{State: state.OperationalState(), ThroughDigest: core.RelayEventGenesisDigest}
+						if err := writeResponseFrame(worker, core.RelayResponseEnvelope{
+							RequestID: req.RequestID, ProtocolVersion: req.ProtocolVersion,
+							Body: core.RelayResponseBodyOk{Payload: payload},
+						}); err != nil {
+							t.Error(err)
+						}
+					}()
+					attach := relay.attachRequest(0, core.RelayEventGenesisDigest)
+					if mode == "cancel" {
+						want, cause = relayHandshakeTimeout+time.Millisecond, context.Canceled
+						time.AfterFunc(want, cancel)
+					}
+					var err error
+					switch mode {
+					case "pipeline":
+						_, err = relay.CallMany(ctx, []core.RelayRequest{attach})
+						want += delay
+					case "untimed call":
+						_, err = relay.callWithDeadline(ctx, attach, nil)
+					default:
+						_, err = relay.CallWithTimeout(ctx, attach, relayHistoryTimeout)
+						if mode != "cancel" {
+							want += delay
+						}
+					}
+					if err != nil {
+						t.Fatal(err)
+					}
+				}
+				if got := <-done; !errors.Is(got.err, cause) || got.at.Sub(start) != want {
+					t.Fatalf("worker wait took %s, want %s: %v", got.at.Sub(start), want, got.err)
+				}
+			})
+		})
+	}
+}
+
+func TestFinalLiveSyncActorHandoffs(t *testing.T) {
+	const child = "MJ_TEST_FINAL_ACTOR_HANDOFFS"
+	if !smIsChild(child) {
+		smRunInIsolatedChild(t, child, "TestFinalLiveSyncActorHandoffs")
+		return
+	}
+	synctest.Test(t, func(t *testing.T) {
+		writer := store.InstallIsolatedTestWriter()
+		defer writer.Shutdown()
+		session := store.CheckpointTestSession(SessionID)
+		if err := store.SaveSession(&session); err != nil {
+			t.Fatal(err)
+		}
+		target := smTarget("final-handoff-relay")
+		target.SessionID = SessionID
+		proxy := targets.RegisterInProcessProxy(target.Spec.Program, func(_ func(string) (string, bool), stdin io.Reader, stdout, _ io.Writer, _ <-chan struct{}) {
+			reader := bufio.NewReader(stdin)
+			for _, payload := range []core.RelayResponsePayload{
+				core.RelayResponsePayloadHello{Negotiated: core.RelayProtocolVersion, SessionID: SessionID, RelayVersion: "test"},
+				core.RelayResponsePayloadSyncPrepared{PrepareID: "empty"},
+				core.RelayResponsePayloadSyncReleased{},
+			} {
+				req, err := readRequestFrame(reader)
+				if err != nil {
+					return // Cancellation closes the connection without releasing.
+				}
+				if err := writeResponseFrame(stdout, core.RelayResponseEnvelope{
+					ProtocolVersion: req.ProtocolVersion, RequestID: req.RequestID, Body: core.RelayResponseBodyOk{Payload: payload},
+				}); err != nil {
+					t.Error(err)
+					return
+				}
+			}
+		})
+		defer proxy.Unregister()
+		for _, mode := range []string{"remaining", "cancel", "progress", "publication", "receipt"} {
+			checkFinalHandoff(t, target, mode)
+		}
+	})
+}
+
+func checkFinalHandoff(t *testing.T, target sessiontypes.RelaySessionTarget, mode string) {
+	t.Helper()
+	send, commands := async.NewMpsc[ActorCommand](1)
+	_, retirement := async.NewWatch(false)
+	_, recovery := async.NewWatch(target.WorkerRecovery)
+	updates, _ := CoalescedUpdateChannel()
+	updates.controlWait = &actorControlWait{}
+	updates.SyncRepositories.Set(func(string, *[]core.SyncRepository) (SyncInputs, error) { return SyncInputs{}, nil })
+	actor := newSessionActor(t.Context(), target, NewActorCommandQueue(commands, target.SessionID),
+		async.NewUnbounded[ReturnedConnection](), retirement, async.NewWatchCell(client.ManagedSessionView{}), updates, recovery)
+	defer actor.stopStorage()
+	controller, peer := net.Pipe()
+	defer controller.Close()
+	defer peer.Close()
+	relay := duplexRelayClient(controller, SessionID)
+	snapshot := core.NewRelaySnapshot(SessionID)
+	state := snapshot.OperationalState()
+	actor.connection = &StandaloneSession{Client: relay, Operational: core.NewSharedSnapshot(state)}
+	lookup, manager := async.NewMpsc[ManagerCommand](1)
+	control := SessionManagerControl{Commands: lookup}
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	done := make(chan error, 1)
+	go func() {
+		receipt, err := control.FinalLiveSync(ctx, SessionID, "final", nil, false, &FinalSyncSelection{})
+		if err == nil {
+			receipt.SyncExclusion.Release()
+		}
+		done <- err
+	}()
+	find, _ := manager.Recv(ctx)
+	find.(ManagerCommandSession).Reply.Send(&ManagedSessionHandle{Commands: send, controlWait: updates.controlWait})
+	command, _ := commands.Recv(ctx)
+	actor.handleCommand(command)
+
+	// Start a bounded Attach now and let the test decide when the page arrives.
+	page := func(ctx context.Context) func() {
+		reply := make(chan error, 1)
+		go func() {
+			_, err := relay.CallMany(actor.controlContext(ctx), []core.RelayRequest{relay.attachRequest(0, core.RelayEventGenesisDigest)})
+			reply <- err
+		}()
+		req, err := readRequestFrame(bufio.NewReader(peer))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return func() {
+			if err := readinessPeerReply(peer, req, core.RelayResponsePayloadAttached{State: state, ThroughDigest: core.RelayEventGenesisDigest}); err != nil {
+				t.Fatal(err)
+			}
+			if err := <-reply; err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	finish := page(t.Context()) // Already in flight when the projection request arrives.
+	actor.beginPass()
+	select {
+	case <-actor.projection.Ready():
+	case <-actor.memory.task.Done():
+		actor.handleMemoryDone(nil)
+		t.Fatalf("ended before projection: %v", <-done)
+	}
+	request, _ := actor.projection.Recv(ctx)
+	const spent = 2 * time.Minute
+	var want error
+	var elapsed time.Duration
+	start := time.Now()
+	switch mode {
+	case "remaining", "progress":
+		time.Sleep(500 * time.Second)
+		finish()
+		time.Sleep(spent)
+		if mode == "progress" {
+			page(request.ctx)() // Only this request's own page renews its clock.
+		}
+		finish = page(t.Context())
+		time.Sleep(500 * time.Second)
+		finish()
+		start = time.Now()
+		elapsed = relayHistoryTimeout - spent
+		if mode == "progress" {
+			elapsed = relayHistoryTimeout
+		}
+		want = context.DeadlineExceeded
+	case "cancel":
+		cancel()
+		synctest.Wait()
+		if len(done) == 0 {
+			t.Error("cancellation waited for the actor's outstanding page")
+		}
+		finish()
+		want = context.Canceled
+	case "publication":
+		started, release := make(chan struct{}), make(chan struct{})
+		setPublishHook(&livePublishHook{started: started, release: release})
+		request.Reply.Send(nil)
+		<-started
+		time.Sleep(500 * time.Second)
+		finish()
+		finish = page(t.Context())
+		<-command.(ActorCommandFinalLiveSync).Context.Done()
+		finish()
+		close(release)
+		elapsed, want = relayHistoryTimeout, context.DeadlineExceeded
+	case "receipt":
+		request.Reply.Send(nil)
+		<-actor.memory.task.Done()
+		time.Sleep(500 * time.Second)
+		finish()
+		finish = page(t.Context())
+		time.Sleep(500 * time.Second)
+		finish()
+		elapsed = 1000 * time.Second
+	}
+	if _, err := actor.memory.task.Join(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	actor.handleMemoryDone(nil)
+	if err := <-done; !errors.Is(err, want) || time.Since(start) != elapsed {
+		t.Errorf("%s: got %v after %v, want %v after %v", mode, err, time.Since(start), want, elapsed)
+	}
+}
+
+func TestFinalLiveSyncCancellationAndRetirement(t *testing.T) {
+	target := smTarget("sh")
+	_, commands := async.NewMpsc[ActorCommand](1)
+	_, retirement := async.NewWatch(false)
+	_, recovery := async.NewWatch(target.WorkerRecovery)
+	updates, _ := CoalescedUpdateChannel()
+	actor := newSessionActor(t.Context(), target, NewActorCommandQueue(commands, target.SessionID),
+		async.NewUnbounded[ReturnedConnection](), retirement, async.NewWatchCell(client.ManagedSessionView{}), updates, recovery)
+	defer actor.stopStorage()
+	ctx, cancel := context.WithCancel(t.Context())
+	reply, result := async.NewOneshot[async.Result[FinalSyncReceipt]]()
+	actor.handleCommand(ActorCommandFinalLiveSync{Context: ctx, Trigger: "final", Reply: reply})
+	actor.beginPass()
+	actor.schedule.deadline = time.Now().Add(time.Hour)
+	cancel()
+	if _, ok := actor.nextEvent().(evMemoryReady); !ok {
+		t.Fatal("cancellation did not wake the actor")
+	}
+	actor.beginPass()
+	if value, pending, err := result.TryRecv(); pending || err != nil || !errors.Is(value.Err, context.Canceled) || actor.livePending != nil || len(actor.finalPending) != 0 {
+		t.Fatalf("cancelled request remained pending or triggered work: %v %v", value.Err, err)
+	}
+	if err := actor.catchUpForLiveSync(ProjectionRequest{ctx: ctx, Final: true}); !isSyncCancelled(err) {
+		t.Fatalf("queued projection: %v", err)
+	}
+	active, response := async.NewOneshot[async.Result[FinalSyncReceipt]]()
+	actor.finalActive = active
+	actor.shutdown()
+	if value, pending, err := response.TryRecv(); pending || err != nil || value.Err == nil {
+		t.Fatalf("retired actor reply: %v %v", value.Err, err)
+	}
+}
+
+func TestFinalLiveSyncWorkerWait(t *testing.T) {
+	for _, mode := range []string{"missing", "checkpoint", "cancel", "shutdown"} {
+		t.Run(mode, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				target := smTarget("sh")
+				send, commands := async.NewMpsc[ActorCommand](1)
+				_, retirement := async.NewWatch(false)
+				_, recovery := async.NewWatch(target.WorkerRecovery)
+				updates, _ := CoalescedUpdateChannel()
+				actor := newSessionActor(t.Context(), target, NewActorCommandQueue(commands, target.SessionID),
+					async.NewUnbounded[ReturnedConnection](), retirement, async.NewWatchCell(client.ManagedSessionView{}), updates, recovery)
+				defer actor.stopStorage()
+				lookup, manager := async.NewMpsc[ManagerCommand](1)
+				control := SessionManagerControl{Commands: lookup}
+				ctx, cancel := context.WithCancel(t.Context())
+				defer cancel()
+				guard, err := actor.memorySlot.Checkpoint(ctx)
+				if err != nil {
+					t.Fatal(err)
+				}
+				selection := &FinalSyncSelection{Exclusion: guard}
+				done := make(chan error, 1)
+				go func() {
+					_, err := control.FinalLiveSync(ctx, target.SessionID, "final", nil, false, selection)
+					done <- err
+				}()
+				find, _ := manager.Recv(ctx)
+				find.(ManagerCommandSession).Reply.Send(&ManagedSessionHandle{Commands: send})
+				command, _ := commands.Recv(ctx)
+				reader := make(chan *core.ProjectMemorySyncGuard, 1)
+				if mode != "missing" {
+					go func() {
+						g, e := actor.memorySlot.Checkpoint(t.Context())
+						if e != nil {
+							t.Error(e)
+						}
+						reader <- g
+					}()
+					synctest.Wait()
+				}
+				actor.handleCommand(command)
+				actor.beginPass()
+				if mode != "missing" {
+					held := <-reader
+					actor.beginPass() // Observe the checkpoint holding the slot.
+					time.Sleep(relayHandshakeTimeout + time.Second)
+					synctest.Wait()
+					select {
+					case err := <-done:
+						t.Fatalf("expired behind checkpoint: %v", err)
+					default:
+					}
+					switch mode {
+					case "cancel":
+						cancel()
+					case "shutdown":
+						actor.shutdown()
+					case "checkpoint":
+						actor.schedule.deadline = time.Now().Add(time.Hour)
+						go func() { time.Sleep(time.Second); held.Release() }()
+						if _, ok := actor.nextEvent().(evMemoryReady); !ok {
+							t.Fatal("slot release did not wake actor")
+						}
+						actor.beginPass()
+					}
+					if mode != "checkpoint" {
+						err := <-done
+						if err == nil || mode == "cancel" && !errors.Is(err, context.Canceled) {
+							t.Fatalf("queued result: %v", err)
+						}
+						if mode == "cancel" {
+							actor.beginPass()
+						}
+						if _, ok := actor.memorySlot.TryExclusive(); ok {
+							t.Fatal("released reader guard")
+						}
+						held.Release()
+					}
+				}
+				if mode == "missing" || mode == "checkpoint" {
+					start := time.Now()
+					for i := range 3 {
+						if mode == "checkpoint" && i == 1 {
+							// A second reader pauses the existing worker wait without renewing it.
+							g, err := actor.memorySlot.Checkpoint(ctx)
+							if err != nil {
+								t.Fatal(err)
+							}
+							actor.beginPass()
+							pause := 2 * relayHandshakeTimeout
+							time.Sleep(pause)
+							start = start.Add(pause)
+							g.Release()
+							actor.beginPass()
+						}
+						time.Sleep(relayHandshakeTimeout / 4)
+						actor.beginPass()
+					}
+					if err := <-done; !errors.Is(err, context.DeadlineExceeded) || time.Since(start) != relayHandshakeTimeout {
+						t.Fatalf("worker wait %v: %v", time.Since(start), err)
+					}
+					actor.beginPass()
+				}
+				if selection.Exclusion != nil || len(actor.finalPending) != 0 || actor.livePending != nil {
+					t.Fatal("retained selection or unexpected pending sync")
+				}
+				free, ok := actor.memorySlot.TryExclusive()
+				if !ok {
+					t.Fatal("slot leaked")
+				}
+				free.Release()
+			})
+		})
 	}
 }

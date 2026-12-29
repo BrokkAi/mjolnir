@@ -530,7 +530,7 @@ func TestCheckpointCarriesSubagentReportsAndRestoresThemBesideTheRepositories(t 
 func TestSubagentReportsPastTheLimitKeepTheNewestFiles(t *testing.T) {
 	t.Parallel()
 	temp := t.TempDir()
-	if artifacts, _, err := collectSubagentReports(temp, nil); err != nil || len(artifacts) != 0 {
+	if artifacts, _, err := collectSubagentReports(t.Context(), temp, nil); err != nil || len(artifacts) != 0 {
 		t.Fatalf("no report directory, nothing to carry: %v, %v", artifactPaths(artifacts), err)
 	}
 	reports := filepath.Join(temp, core.ReportRootDir, "c")
@@ -544,7 +544,7 @@ func TestSubagentReportsPastTheLimitKeepTheNewestFiles(t *testing.T) {
 		checkpointNoError(t, os.Symlink(old, filepath.Join(reports, "link.log")))
 	}
 	artifacts, omitted := func() ([]core.NativeArtifact, CheckpointReportOmissions) {
-		artifacts, omitted, err := collectSubagentReports(temp, nil)
+		artifacts, omitted, err := collectSubagentReports(t.Context(), temp, nil)
 		checkpointNoError(t, err)
 		return artifacts, omitted
 	}()

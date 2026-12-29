@@ -148,6 +148,7 @@ func TestRelayWireWritesEmptyCollectionsAsSerdeDoes(t *testing.T) {
 		"set_review_open":           `{"open":false}`,
 		"keep_s3_scanned":           `{"files":[],"skipped_symlinks":0}`,
 		"keep_s3_uploaded":          `{"uploads":[]}`,
+		"live_sync_progress":        `{"sequence":1}`,
 		"sync_prepared":             `{"prepare_id":"","files":[],"worker_fields_ordinal":0,"git":[]}`,
 		"sync_range":                `{"data":""}`,
 		"record_local_handback":     `{"handback":{"command_id":"","message":"","recorded_at_ms":0}}`,
@@ -1376,8 +1377,8 @@ func TestCrashReportsProtocolBoundary(t *testing.T) {
 }
 
 func TestRetireFinishedKeysProtocolBoundary(t *testing.T) {
-	if RelayProtocolVersion != RelayWorkerLogReportsProtocol || RelayMergeAutostashProtocol != 133 || RelayParkCommitProtocol != 132 || RelayOperationEditsProtocol != 131 || RelayIdleParkProtocol != 130 || RelayLastReplyIDProtocol != 128 || RelayChildOracleProtocol != 127 || RelayHistoryV4Protocol != 126 || RelayIdleMoveProtocol != 125 || RelayHistoryV3Protocol != 124 || RelaySessionTerminalInputProtocol != 123 || RelayOverrideTreesProtocol != 122 || RelaySkipCheckoutHoldersProtocol != 121 || RelayKeepS3Protocol != 120 || RelayRetireFinishedKeysProtocol != 117 || RelayNoticeWordsProtocol != 118 {
-		t.Fatalf("protocol version = %d, keep S3 gate = %d, retirement gate = %d, notice words = %d; want 134, 120, 117, 118", RelayProtocolVersion, RelayKeepS3Protocol, RelayRetireFinishedKeysProtocol, RelayNoticeWordsProtocol)
+	if RelayProtocolVersion != RelayLiveSyncProgressProtocol || RelayLiveSyncProgressProtocol != 135 || RelayWorkerLogReportsProtocol != 134 || RelayMergeAutostashProtocol != 133 || RelayParkCommitProtocol != 132 || RelayOperationEditsProtocol != 131 || RelayIdleParkProtocol != 130 || RelayLastReplyIDProtocol != 128 || RelayChildOracleProtocol != 127 || RelayHistoryV4Protocol != 126 || RelayIdleMoveProtocol != 125 || RelayHistoryV3Protocol != 124 || RelaySessionTerminalInputProtocol != 123 || RelayOverrideTreesProtocol != 122 || RelaySkipCheckoutHoldersProtocol != 121 || RelayKeepS3Protocol != 120 || RelayRetireFinishedKeysProtocol != 117 || RelayNoticeWordsProtocol != 118 {
+		t.Fatalf("protocol version = %d, keep S3 gate = %d, retirement gate = %d, notice words = %d; want 135, 120, 117, 118", RelayProtocolVersion, RelayKeepS3Protocol, RelayRetireFinishedKeysProtocol, RelayNoticeWordsProtocol)
 	}
 	for _, request := range []RelayRequest{RelayRequestRetireFinishedKeys{}, RelayRequestListPinnedFinishedKeys{}} {
 		if RelayRequestSupportedAt(request, 116) || !RelayRequestSupportedAt(request, 117) {

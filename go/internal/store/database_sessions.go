@@ -5127,6 +5127,10 @@ type SessionResumeOptions struct {
 	// RebindWorkspaceID moves the session and its detached drafts to this
 	// workspace in the transaction that accepts the resume.
 	RebindWorkspaceID *string
+	// CommitGrant decides, inside the transaction that reopens a stopped
+	// session's kept target and immediately before it commits, whether the
+	// resume still goes ahead (false: a cancel won). Nil grants.
+	CommitGrant func() bool
 }
 
 func clearSubagentAutoSuspendAndParkedAt(tx Queryer, sessionID string) error {

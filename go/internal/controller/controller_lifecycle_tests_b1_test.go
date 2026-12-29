@@ -223,7 +223,7 @@ func TestRemovingACachedContainerReleasesItsWorkspacesFromTheSharedCache(t *test
 	_, err = store.PublishTestGeneration(sessionID, 1, 0, "complete", string(manifest), false)
 	requireNoError(t, err)
 	err = store.WorkerTestScope(context.Background(), sessionID, func(ctx context.Context) error {
-		return controller.cleanupStoppedTargetWith(ctx, sessionID, executor, func(*core.SessionRecord) error { return nil })
+		return controller.cleanupStoppedTargetWith(ctx, sessionID, executor, func(*core.SessionRecord) error { return nil }, false)
 	})
 	requireNoError(t, err)
 

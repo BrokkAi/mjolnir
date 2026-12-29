@@ -975,7 +975,7 @@ func ApiSessionFromViewer(session *ViewerSession, localizer l10n.Localizer) ApiS
 		HasError:                  session.HasError,
 		Error:                     session.LaunchError,
 		ErrorKind:                 session.LaunchErrorKind,
-		StorageProblem:            session.StorageProblem,
+		StorageProblem:            viewerTextIn(session.StorageProblem, session.StorageProblemWords, localizer),
 		ProfileLoginError:         nil,
 		CreatedAt:                 session.CreatedAt,
 		UpdatedAt:                 session.UpdatedAt,

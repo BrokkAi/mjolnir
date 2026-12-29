@@ -151,7 +151,7 @@ func TestSuspendRecoveryRollback(t *testing.T) {
 	}
 }
 
-// A pre-248 controller wrote the refusal to the target and the user's
+// A pre-250 controller wrote the refusal to the target and the user's
 // cancellation to SQLite without a reason. Promotion keeps the refusal.
 func TestSuspendRecoveryLegacyRefusalWithCancel(t *testing.T) {
 	if !inIsolatedStore(t) {

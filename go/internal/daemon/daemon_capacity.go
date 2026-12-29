@@ -1421,10 +1421,10 @@ func announceFullHosts(state *RuntimeState, announced map[string]struct{}) {
 			key := disk + "\n" + filesystem.Mount
 			if _, known := announced[key]; !known {
 				announced[key] = struct{}{}
-				explanation := view.Explanation(filesystem)
+				explanation := view.ExplanationWords(filesystem)
 				if own {
 					if ids := state.storageConnectionTargetIDs(view.Connection); len(ids) != 0 {
-						explanation = strings.Join(ids, ", ") + ": " + explanation
+						explanation = l10n.Msg("%s: %s", strings.Join(ids, ", "), explanation)
 					}
 				}
 				state.pushNoticef("",

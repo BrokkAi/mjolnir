@@ -440,10 +440,10 @@ func (r *DurableRelay) resolveTurnInterruptTarget() core.TurnInterruptTarget {
 			return core.TurnInterruptTargetGoalResume{CommandID: commandID}
 		}
 	}
-	if retry := r.snapshot.CapacityRetry; retry != nil && !retry.Submitted {
+	if retry := r.snapshot.CapacityRetry; retry.Armed() {
 		return core.TurnInterruptTargetCapacityRetry{CommandID: retry.CommandID}
 	}
-	if recovery := r.snapshot.Continuation.QuotaRecovery; recovery != nil && !recovery.Submitted {
+	if recovery := r.snapshot.Continuation.QuotaRecovery; recovery.Armed() {
 		return core.TurnInterruptTargetQuotaRecovery{CompletedCommandID: recovery.CompletedCommandID}
 	}
 	return nil
@@ -1631,17 +1631,10 @@ func (r *DurableRelay) authenticationRetryIntentRecord() *core.RetryIntentRecord
 	if r.snapshot.TurnCompletion != nil {
 		completion = r.completionFacts(r.snapshot.TurnCompletion.CommandID)
 	}
-	_, closing := r.pendingCloseBarrierID()
 	return core.RetryIntentOf(&core.IntentFacts{
-		Claude: r.verdictHarness != nil && *r.verdictHarness == core.HarnessKindClaude,
-		// Waits on a person (assessment questions, a paused or
-		// budget-limited goal) or ends the session (close barrier):
-		// withdrawn, not delayed.
-		WithdrawnByState: len(r.snapshot.AssessmentQuestions) > 0 ||
-			r.snapshot.Goal.BudgetLimited() ||
-			(r.snapshot.Goal.Snapshot != nil && r.snapshot.Goal.Snapshot.Status == "paused") ||
-			closing,
-		Completion: completion,
+		Claude:           r.verdictHarness != nil && *r.verdictHarness == core.HarnessKindClaude,
+		WithdrawnByState: r.snapshot.BlocksAutomaticRetry(),
+		Completion:       completion,
 	})
 }
 
@@ -1714,18 +1707,13 @@ func (r *DurableRelay) submitAuthenticationRetry(expected uint64, login string) 
 }
 
 func (r *DurableRelay) CapacityRetryDeadline() (int64, bool) {
-	retry := r.snapshot.CapacityRetry
-	if retry == nil || retry.Submitted {
-		return 0, false
-	}
-	return retry.RetryAtMs, true
+	return r.snapshot.CapacityRetry.Deadline()
 }
 
 // SubmitDueCapacityRetry admits a due retry through the same durable queue as
 // an external prompt. The fired monotonic timer names the persisted deadline.
 func (r *DurableRelay) SubmitDueCapacityRetry(dueDeadlineMs int64) (bool, error) {
-	_, closing := r.pendingCloseBarrierID()
-	if !r.mayRetryDispatchNow(core.RetryKindCapacity{PendingClose: closing, DueDeadlineMs: dueDeadlineMs}) {
+	if !r.mayRetryDispatchNow(core.RetryKindCapacity{DueDeadlineMs: dueDeadlineMs}) {
 		return false, nil
 	}
 	id := r.snapshot.CapacityRetry.CommandID
@@ -1904,15 +1892,11 @@ func (r *DurableRelay) recordInterruption(event core.DispatchEventInterrupt) (ui
 	command := core.RelayCommandKindOf(r.snapshot.Dispatches[commandID].Command)
 	ordinal, err := r.appendRelayEvent(&commandID, recorded)
 	if err != nil {
-		var budget *core.RelayBudgetExceeded
-		_, dispatched := r.snapshot.Dispatches[commandID]
-		if !errors.As(err, &budget) || !dispatched || recorded.ContinuationID == nil {
+		smaller := r.snapshot.SmallerInterruption(recorded, err)
+		if smaller == nil {
 			return 0, err
 		}
-		// Staging rejected the larger receipt before any journal write.
-		// Terminalizing the original releases its payload.
-		recorded.ContinuationID = nil
-		ordinal, err = r.appendRelayEvent(&commandID, recorded)
+		ordinal, err = r.appendRelayEvent(&commandID, *smaller)
 		if err != nil {
 			return 0, err
 		}

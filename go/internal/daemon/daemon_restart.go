@@ -372,7 +372,7 @@ func (r *RuntimeState) restartAdmittedInner(ctx context.Context, sessionAdmissio
 				return nil, err
 			}
 		}
-		return r.upgradeContainerAdmitted(ctx, sessionAdmission, &loaded, control, intent, nil)
+		return nil, r.prepareContainerImage(&loaded, control, intent)
 	}
 
 	// A completed in-place restore or fallback resume can only be Running
@@ -587,31 +587,52 @@ func containerUpgradeGuidance(err error, committed bool) error {
 	return core.RefusalPreconditionMsg(words).Final().Wrap(err)
 }
 
-func (r *RuntimeState) upgradeContainerAdmitted(ctx context.Context, sessionAdmission *core.SessionAdmission, loaded *controller.Controller, control LifecycleControl, intent store.SessionRestartIntent, prepared *controller.PreparedWorker) (daemonLifecycleResult, error) {
+// Reserve the tag before the first host command so cancellation and recovery
+// can clean it up even if preparation stops after tagging. Pulling, tagging and
+// checking the image need neither the running worker nor its permit.
+func (r *RuntimeState) prepareContainerImage(loaded *controller.Controller, control LifecycleControl, intent store.SessionRestartIntent) error {
+	plan := intent.ContainerUpgrade
+	if !plan.ImagePinReserved {
+		plan.ImagePinReserved = true
+		if err := store.PrepareContainerUpgrade(intent.SessionID, intent.OperationID, *plan); err != nil {
+			return err
+		}
+	}
+	committed := intent.IsCommittedContainerUpgrade()
+	return &lifecyclePreparation{
+		prepare: func(ctx context.Context, cancelled *atomic.Bool) (*controller.PreparedWorker, error) {
+			return prepareBeforeAdmission(ctx, control.shutdown, cancelled, 0, func(_ context.Context, inner core.CancellableProcessExecutor) (*controller.PreparedWorker, error) {
+				executor := newDaemonStageReportingExecutor(inner, r, intent.SessionID)
+				stage := core.NewProvisionStageGuard(&executor, core.ProvisionStage{Kind: core.ProvisionStagePullingImage})
+				defer stage.End()
+				return nil, plan.Prepare(committed, &executor)
+			})
+		},
+		settle: func(ctx context.Context, state *RuntimeState, id string, control LifecycleControl, admission core.SessionAdmission, failure *controller.PreparedWorker) (daemonLifecycleResult, error) {
+			if failure != nil {
+				return nil, containerUpgradeGuidance(failure.Err, committed)
+			}
+			// The guarded write checks that this operation still owns the
+			// upgrade before the source or its replacement can be touched.
+			if err := store.PrepareContainerUpgrade(id, intent.OperationID, *plan); err != nil {
+				return nil, err
+			}
+			return state.upgradeContainerAdmitted(ctx, &admission, loaded, control, intent, nil)
+		},
+	}
+}
+
+func (r *RuntimeState) upgradeContainerAdmitted(ctx context.Context, sessionAdmission *core.SessionAdmission, accepted *controller.Controller, control LifecycleControl, intent store.SessionRestartIntent, prepared *controller.PreparedWorker) (daemonLifecycleResult, error) {
+	loaded, err := reloadAcceptedController(accepted)
+	if err != nil {
+		return nil, err
+	}
 	plan := intent.ContainerUpgrade
 	sessionID := intent.SessionID
 	committed := intent.IsCommittedContainerUpgrade()
 	executor := newDaemonStageReportingExecutor(control.executor(), r, sessionID)
 	if err := executor.BeginResumableWork(); err != nil {
 		return nil, err
-	}
-	if prepared == nil {
-		if !plan.ImagePinReserved {
-			plan.ImagePinReserved = true
-			if err := store.PrepareContainerUpgrade(sessionID, intent.OperationID, *plan); err != nil {
-				return nil, err
-			}
-		}
-		if err := func() error {
-			stage := core.NewProvisionStageGuard(&executor, core.ProvisionStage{Kind: core.ProvisionStagePullingImage})
-			defer stage.End()
-			if err := plan.Prepare(committed, &executor); err != nil {
-				return err
-			}
-			return store.PrepareContainerUpgrade(sessionID, intent.OperationID, *plan)
-		}(); err != nil {
-			return nil, containerUpgradeGuidance(err, committed)
-		}
 	}
 	operationID := intent.OperationID
 	worker := controller.LifecycleWorker{Prepared: prepared, Request: &lifecyclePreparation{
@@ -629,11 +650,7 @@ func (r *RuntimeState) upgradeContainerAdmitted(ctx context.Context, sessionAdmi
 			if saved == nil || saved.OperationID != operationID || saved.ContainerUpgrade == nil {
 				return nil, core.RefusalPreconditionf("The container upgrade changed while this request waited. Retry the upgrade.")
 			}
-			current, err := reloadAcceptedController(loaded)
-			if err != nil {
-				return nil, err
-			}
-			return state.upgradeContainerAdmitted(ctx, &admission, &current, control, *saved, prepared)
+			return state.upgradeContainerAdmitted(ctx, &admission, &loaded, control, *saved, prepared)
 		},
 	}}
 	if err := loaded.UpgradeContainerWorker(ctx, sessionAdmission, sessionID, plan,

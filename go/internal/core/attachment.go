@@ -6,11 +6,13 @@ package core
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -743,6 +745,15 @@ func (s *AttachmentStore) MaterializeFile(reference *FileAttachmentRef) (string,
 // of prompt references. Writers publish by rename, so readers can ignore
 // unfinished temporary files and verify each digest without a store lock.
 func (s *AttachmentStore) VisitArchiveArtifacts(visit func(NativeArtifact) error) error {
+	return s.VisitArchiveArtifactsContext(context.Background(), visit)
+}
+
+// VisitArchiveArtifactsContext observes cancellation and live sync progress
+// while scanning entries and reading each blob.
+func (s *AttachmentStore) VisitArchiveArtifactsContext(ctx context.Context, visit func(NativeArtifact) error) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	entries, err := os.ReadDir(s.root)
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil
@@ -751,6 +762,9 @@ func (s *AttachmentStore) VisitArchiveArtifacts(visit func(NativeArtifact) error
 		return err
 	}
 	for _, entry := range entries {
+		if err := LiveSyncProgress(ctx); err != nil {
+			return err
+		}
 		digest := entry.Name()
 		if !attachmentIsDigest(digest) {
 			continue
@@ -765,7 +779,12 @@ func (s *AttachmentStore) VisitArchiveArtifacts(visit func(NativeArtifact) error
 		if info.Size() > MaxFileBytes {
 			return errors.New("attachment exceeds file budget")
 		}
-		data, err := os.ReadFile(filepath.Join(s.root, digest))
+		file, err := os.Open(filepath.Join(s.root, digest))
+		if err != nil {
+			return err
+		}
+		data, err := io.ReadAll(LiveSyncReader(ctx, file))
+		file.Close() //nolint:errcheck // read-only handle
 		if err != nil {
 			return err
 		}

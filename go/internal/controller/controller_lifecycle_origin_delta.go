@@ -471,7 +471,7 @@ func originDeltaSuspendLoad(controller *Controller, sessionID string, executor c
 	if err != nil {
 		return originDeltaSuspend{}, err
 	}
-	// A pre-248 controller may have left a matching restart record.
+	// A pre-250 controller may have left a matching restart record.
 	// Workers can still update their request and receipt after this load.
 	rollback, _, err := decodeWire[core.SuspendReceipt](root, core.WorkerSuspendRestart, records[2])
 	if err != nil {
@@ -648,7 +648,7 @@ func (o *originDeltaSuspend) loadClosingCancellation() error {
 	if err != nil {
 		return err
 	}
-	// A reasonless pre-248 flag keeps the matched legacy refusal.
+	// A reasonless pre-250 flag keeps the matched legacy refusal.
 	if cancelled && (reason != "" || o.restart == nil) {
 		if reason == "" {
 			reason = o.cancellationReason()
