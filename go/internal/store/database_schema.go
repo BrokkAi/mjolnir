@@ -576,9 +576,14 @@ func openWritableCheckingFence(path string, refuseFenced bool) (*Connection, err
 			return nil, err
 		}
 		if store != "" {
-			if err := os.MkdirAll(store, 0o777); err != nil {
+			if err := core.CreateOwnerOnlyDirectory(store); err != nil {
 				return nil, fmt.Errorf("create Mjolnir data directory %s: %w", store, err)
 			}
+		}
+	}
+	if runtime.GOOS == "windows" {
+		if err := core.PreparePrivateDatabase(path); err != nil {
+			return nil, err
 		}
 	}
 	connection, err := OpenConnection(path)

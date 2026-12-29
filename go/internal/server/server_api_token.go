@@ -30,6 +30,9 @@ func APITokenPath() string {
 // replaced loudly: refusing to start the daemon over a damaged token file
 // would be a worse answer than asking the caller to re-read the file.
 func LoadOrCreateAPIToken(path string) (string, error) {
+	if err := core.RestrictExistingPrivateFile(path); err != nil {
+		return "", err
+	}
 	data, err := os.ReadFile(path)
 	switch {
 	case err == nil:

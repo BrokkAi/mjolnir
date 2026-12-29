@@ -187,6 +187,9 @@ func TestVapidFirstRequestsPublishOneKeyAndRetireTheirStaging(t *testing.T) {
 		t.Fatal("concurrent requests published different keys")
 	}
 	path := core.CurrentDataLayout().WebPushVAPID()
+	if err := core.CheckOwnerOnlyPath(path, 0o600); err != nil {
+		t.Fatal(err)
+	}
 	if entries, err := os.ReadDir(filepath.Dir(path)); err != nil || len(entries) != 1 || entries[0].Name() != filepath.Base(path) {
 		t.Fatalf("expected only the published key in its directory, got %v, %v", entries, err)
 	}

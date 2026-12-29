@@ -9,9 +9,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
-	"os"
 	"path/filepath"
-	"runtime"
 	"strings"
 
 	_ "modernc.org/sqlite"
@@ -67,17 +65,9 @@ func relayDBOpenConnection(root string) (*relayDBConnection, error) {
 // relayDBOpenConnectionAt establishes exclusive WAL on an explicit database
 // path (live or staged).
 func relayDBOpenConnectionAt(path string) (*relayDBConnection, error) {
-	file, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE, 0o600)
-	if err != nil {
-		return nil, fmt.Errorf("open %s: %w", path, err)
+	if err := core.PreparePrivateDatabase(path); err != nil {
+		return nil, err
 	}
-	if runtime.GOOS != "windows" {
-		if err := file.Chmod(0o600); err != nil {
-			file.Close() //nolint:errcheck // already failing; the earlier error is reported
-			return nil, err
-		}
-	}
-	file.Close() //nolint:errcheck // opened only to create and chmod the file; nothing is written
 	// Rust's bundled SQLite enforces foreign keys on every connection; the
 	// option sets the flag when the connection opens, which reads no file.
 	db, err := sql.Open("sqlite", core.SQLiteFileURI(path, "mode=rwc&_txlock=immediate&_pragma=foreign_keys(1)"))

@@ -49,6 +49,9 @@ func CookieKeyPath() string {
 // all end with the key the first of them wrote. The key file itself is
 // replaced atomically, so the unlocked read below never sees a partial key.
 func LoadOrCreateCookieKey(path string) ([]byte, error) {
+	if err := core.RestrictExistingPrivateFile(path); err != nil {
+		return nil, err
+	}
 	if key, err := os.ReadFile(path); err == nil && len(key) >= CookieKeyBytes {
 		return key, nil
 	}

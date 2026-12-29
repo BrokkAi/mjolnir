@@ -483,7 +483,7 @@ func installArchive(ctx context.Context, path string, manifest *core.ArchiveMani
 		return fmt.Errorf("create archive directory %s: %w", parent, err)
 	}
 
-	temporary, err := os.CreateTemp(parent, ".tmp")
+	temporary, err := core.CreateOwnerOnlyTemp(parent, ".tmp")
 	if err != nil {
 		return fmt.Errorf("create temporary archive in %s: %w", parent, err)
 	}
@@ -496,9 +496,6 @@ func installArchive(ctx context.Context, path string, manifest *core.ArchiveMani
 			core.RemoveLeftover(temporary.Name(), core.LeftoverScratch)
 		}
 	}()
-	if err := restrictArchivePermissions(temporary.Name()); err != nil {
-		return err
-	}
 	if err := writeZip(ctx, temporary, parent, manifest, payloads); err != nil {
 		return err
 	}
@@ -517,9 +514,6 @@ func installArchive(ctx context.Context, path string, manifest *core.ArchiveMani
 		return fmt.Errorf("atomically replace %s: %w", path, err)
 	}
 	installed = true
-	if err := restrictArchivePermissions(path); err != nil {
-		return err
-	}
 	return core.SyncDirectory(parent)
 }
 
@@ -1695,7 +1689,7 @@ func writeZip(ctx context.Context, output io.Writer, spoolParent string, manifes
 		return err
 	}
 	// os.MkdirTemp creates the spool readable by its owner only (0700).
-	spool, err := os.MkdirTemp(spoolParent, ".tmp")
+	spool, err := core.CreateOwnerOnlyTempDir(spoolParent, ".tmp")
 	if err != nil {
 		return fmt.Errorf("create ZIP compression spool: %w", err)
 	}
@@ -1866,7 +1860,7 @@ func compressStreamEntry(ctx context.Context, entry *streamEntry, directory stri
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	temporary, err := os.CreateTemp(directory, ".tmp")
+	temporary, err := core.CreateOwnerOnlyTemp(directory, ".tmp")
 	if err != nil {
 		return nil, err
 	}
@@ -3043,8 +3037,14 @@ func digestReader(reader io.Reader) (string, error) {
 	return core.LowerHex(digest.Sum(nil)), nil
 }
 
-func restrictArchivePermissions(path string) error {
+// restrictGitWrittenFile makes a file that Git created, and so Git's umask or
+// the directory's inherited ACL governs, private to this user. Files this
+// package creates itself use core.CreateOwnerOnlyTemp instead.
+func restrictGitWrittenFile(path string) error {
 	if runtime.GOOS == "windows" {
+		if err := core.RestrictExistingPrivateFile(path); err != nil {
+			return fmt.Errorf("restrict %s to the current user: %w", path, err)
+		}
 		return nil
 	}
 	if err := os.Chmod(path, 0o600); err != nil {

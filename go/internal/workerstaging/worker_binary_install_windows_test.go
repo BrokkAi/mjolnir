@@ -20,6 +20,12 @@ func TestProfileArchiveSpoolDeletesOnCloseBeyondMaxPath(t *testing.T) {
 		t.Fatal(err)
 	}
 	path := file.Name()
+	if err := core.CheckOwnerOnlyFile(file); err != nil {
+		t.Error(err)
+	}
+	if _, err := core.InspectSecretStaging(); err != nil {
+		t.Error(err)
+	}
 	if err := file.Close(); err != nil {
 		t.Fatal(err)
 	}

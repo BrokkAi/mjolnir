@@ -248,6 +248,9 @@ type Vapid struct {
 // it on first use (Rust's Vapid::load).
 func VapidLoad() (*Vapid, error) {
 	path := core.CurrentDataLayout().WebPushVAPID()
+	if err := core.RestrictExistingPrivateFile(path); err != nil {
+		return nil, err
+	}
 	directory := filepath.Dir(path)
 	if err := core.CreateCredentialDirectory(directory); err != nil {
 		return nil, err
@@ -289,7 +292,7 @@ func VapidLoad() (*Vapid, error) {
 // syncs it, and links it to path unless path already exists (tempfile's
 // persist_noclobber). A path that appeared meanwhile is kept.
 func webPushPublishNoClobber(directory, path string, document []byte) error {
-	file, err := os.CreateTemp(directory, ".tmp")
+	file, err := core.CreateOwnerOnlyTemp(directory, ".tmp")
 	if err != nil {
 		return err
 	}

@@ -1356,11 +1356,11 @@ func RunBoundedWithInput(ctx context.Context, command *exec.Cmd, input []byte, m
 // application-readiness barrier.
 func SpawnDetached(command *exec.Cmd, logPath string) (uint32, error) {
 	if parent := filepath.Dir(logPath); parent != "" {
-		if err := os.MkdirAll(parent, 0o777); err != nil {
+		if err := CreateOwnerOnlyDirectory(parent); err != nil {
 			return 0, fmt.Errorf("create detached process log directory %s: %w", parent, err)
 		}
 	}
-	log, err := os.OpenFile(logPath, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
+	log, _, err := OpenOwnerOnlyAppend(logPath)
 	if err != nil {
 		return 0, fmt.Errorf("open detached process log %s: %w", logPath, err)
 	}

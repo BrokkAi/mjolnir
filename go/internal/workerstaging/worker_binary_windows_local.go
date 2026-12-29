@@ -34,7 +34,7 @@ func localWindows(locator *core.TargetsTargetLocator) bool {
 // launch configuration, ownership marker and peer metadata into it, as the
 // POSIX local install does with `mkdir` and `cp`.
 func installLocalWindowsWorkerFiles(workerRoot string, files []workerFile, settingsName string) error {
-	if err := os.MkdirAll(workerRoot, 0o700); err != nil {
+	if err := core.CreateOwnerOnlyDirectory(workerRoot); err != nil {
 		return fmt.Errorf("create local worker directory %s: %w", workerRoot, rustIOError(err))
 	}
 	for _, file := range files {

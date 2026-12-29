@@ -125,7 +125,7 @@ func (t *mailboxHookTiming) finish() {
 	if info, err := os.Stat(path); err == nil && info.Size() > 1024*1024 {
 		_ = os.Rename(path, filepath.Join(root, "mailbox-hook-timing.jsonl.1"))
 	}
-	file, err := os.OpenFile(path, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
+	file, _, err := core.OpenOwnerOnlyAppend(path)
 	if err != nil {
 		return
 	}

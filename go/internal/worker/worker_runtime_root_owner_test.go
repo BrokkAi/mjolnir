@@ -11,6 +11,21 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
 
+// The worker root holds the session transcript and harness homes; it must
+// never be traversable by other local users (#1409).
+func TestAcquiredWorkerRootIsOwnerOnly(t *testing.T) {
+	parent := t.TempDir()
+	root := filepath.Join(parent, "worker-root")
+	owner, err := WorkerRootOwnerAcquire(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer owner.Release()
+	if err := core.CheckOwnerOnlyPath(root, 0o700); err != nil {
+		t.Fatal(err)
+	}
+}
+
 // Hard-won: #1257: a forked pre-exec child keeps the flock after the Rust owner drops.
 func TestRootIsExclusiveBeforeAControlSocketExistsAndReleasedOnDrop(t *testing.T) {
 	root := t.TempDir()

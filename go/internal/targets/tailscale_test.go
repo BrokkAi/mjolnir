@@ -7,7 +7,6 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -56,6 +55,9 @@ func (e *tailscaleFakeExecutor) Execute(command *core.CommandSpec) (core.Command
 	defer e.mu.Unlock()
 	e.commands = append(e.commands, *command)
 	if e.issueFiles && len(command.Args) > 0 && command.Args[0] == "cert" {
+		if err := core.CheckOwnerOnlyPath(filepath.Dir(command.Args[4]), 0o700); err != nil {
+			return core.CommandOutput{}, err
+		}
 		if err := os.WriteFile(command.Args[2], []byte("-----BEGIN CERTIFICATE-----\ncert\n"), 0o666); err != nil {
 			return core.CommandOutput{}, err
 		}
@@ -173,13 +175,14 @@ func TestPersistedPrivateKeyIsOwnerOnly(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	info, err := os.Stat(tls.KeyPath())
-	if err != nil {
-		t.Fatal(err)
+	stage := filepath.Dir(executor.commands[1].Args[4])
+	if filepath.Dir(stage) != directory || filepath.Dir(executor.commands[1].Args[2]) != stage {
+		t.Fatalf("expected both outputs in a private subdirectory of %s, got %q", directory, executor.commands[1].Args)
 	}
-	// Windows has no file modes (Go reports every writable file as 0666);
-	// an owner-only ACL there is #1788.
-	if mode := info.Mode().Perm(); runtime.GOOS != "windows" && mode != 0o600 {
-		t.Fatalf("key mode = %o, want 600", mode)
+	if _, err := os.Stat(stage); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("expected staging directory %s to be removed, stat returned %v", stage, err)
+	}
+	if err := core.CheckOwnerOnlyPath(tls.KeyPath(), 0o600); err != nil {
+		t.Fatal(err)
 	}
 }

@@ -380,7 +380,7 @@ func writeMetadata(path string, metadata any) error {
 	if path == "" || parent == path {
 		return errors.New("daemon metadata path has no parent")
 	}
-	if err := os.MkdirAll(parent, 0o777); err != nil {
+	if err := core.CreateOwnerOnlyDirectory(parent); err != nil {
 		return fmt.Errorf("create daemon data directory %s: %w", parent, err)
 	}
 	body, err := core.SerdeJSONPretty(metadata)
