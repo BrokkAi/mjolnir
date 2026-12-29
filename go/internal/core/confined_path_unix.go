@@ -44,8 +44,8 @@ func openFileNoFollow(parent *os.File, name string) (*os.File, error) {
 }
 
 // createFileNoFollow creates a new file only readable by its owner until
-// the caller sets its permissions.
-func createFileNoFollow(parent *os.File, name string) (*os.File, error) {
+// the caller sets its permissions. The publish mode does not matter on Unix.
+func createFileNoFollow(parent *os.File, name string, _ Publish) (*os.File, error) {
 	return openAt(parent, name, unix.O_WRONLY|unix.O_CREAT|unix.O_EXCL|unix.O_NOFOLLOW, 0o600)
 }
 

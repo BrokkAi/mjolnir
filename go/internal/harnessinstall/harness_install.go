@@ -1612,7 +1612,7 @@ func installInto(ctx context.Context, harnessRoot, finalPath string, harness cor
 	}
 	// The receipt goes in before the rename: a published directory is always
 	// complete, so nothing can observe or collect a half-installed tree.
-	if err := core.AtomicWrite(filepath.Join(staging, core.ManifestFile), body); err != nil {
+	if err := core.AtomicWriteOrdinaryExisting(filepath.Join(staging, core.ManifestFile), body); err != nil {
 		return err
 	}
 	kept = true

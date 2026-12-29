@@ -79,13 +79,15 @@ type ConfinedEntry struct {
 	Kind EntryKind
 }
 
-// Publish is whether ConfinedDir.WriteAtomically may replace an existing
-// file.
+// Publish controls replacement and Windows access for confined writes.
 type Publish int
 
 const (
 	PublishReplace Publish = iota
 	PublishCreateNew
+	// PublishReplaceOrdinary is for shared metadata such as Git links.
+	// It inherits the directory ACL on Windows. Unix follows PublishReplace.
+	PublishReplaceOrdinary
 )
 
 // PublishError is a sealed interface over PublishErrorNotARegularFile,
@@ -341,9 +343,9 @@ func (d *ConfinedDir) ReadToString(name string) (*string, error) {
 
 // WriteAtomically publishes `body` as the file `name` in this directory
 // through a temporary file in this directory, so a reader sees the old file
-// or the complete new one. A new file is readable by its owner only; a
-// replaced file keeps its permissions. Refuses a `name` that is not a
-// regular file, such as a link, rather than replacing it.
+// or the complete new one. Unix preserves the mode of a replaced file and
+// creates new files privately. Windows uses a private ACL except for
+// PublishReplaceOrdinary. Refuses non-regular files, including links.
 func (d *ConfinedDir) WriteAtomically(name string, body []byte, publish Publish) PublishError {
 	length := uint64(len(body))
 	_, err := d.WriteAtomicallyFromReader(name, bytes.NewReader(body), &length, publish)
@@ -389,7 +391,7 @@ func (d *ConfinedDir) writeAtomicallyFromReader(name string, reader io.Reader, e
 }
 
 func (d *ConfinedDir) publish(name, temporary, path string, reader io.Reader, expectedLen *uint64, publish Publish, permissions *fs.FileMode) (uint64, PublishError) {
-	file, err := createFileNoFollow(d.dir, temporary)
+	file, err := createFileNoFollow(d.dir, temporary, publish)
 	if err != nil {
 		return 0, PublishErrorFailed{fmt.Errorf("create a temporary file for %s: %w", path, err)}
 	}
@@ -442,7 +444,7 @@ func (d *ConfinedDir) publish(name, temporary, path string, reader io.Reader, ex
 		return 0, failure
 	}
 	switch publish {
-	case PublishReplace:
+	case PublishReplace, PublishReplaceOrdinary:
 		// A rename replaces whatever entry holds `name` at that moment, a
 		// link included, and never follows it.
 		if err := renameAt(d.dir, temporary, name); err != nil {

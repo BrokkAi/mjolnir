@@ -250,3 +250,41 @@ func TestWindowsACLCheckOwnerOnlyFile(t *testing.T) {
 		})
 	}
 }
+
+// An ordinary replacement of a private file must restore inherited sharing.
+// Publishing private state over the same path must remove it again.
+func TestWindowsACLAtomicReplacement(t *testing.T) {
+	parent := aclTestShared(t)
+	dir, err := ConfinedDirOpenRoot(parent)
+	must(t, err)
+	defer func() { must(t, dir.Close()) }()
+	confined := func(mode Publish) func(string, []byte) error {
+		return func(path string, body []byte) error {
+			return dir.WriteAtomically(filepath.Base(path), body, mode)
+		}
+	}
+	for _, tc := range []struct {
+		name              string
+		private, ordinary func(string, []byte) error
+	}{
+		{"atomic", AtomicWriteExisting, AtomicWriteOrdinaryExisting},
+		{"confined", confined(PublishReplace), confined(PublishReplaceOrdinary)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			path := filepath.Join(parent, tc.name)
+			must(t, tc.private(path, []byte("old")))
+			aclTestPrivate(t, path, false)
+			must(t, tc.ordinary(path, []byte("metadata")))
+			if sd := aclTestDescriptor(t, path); !strings.Contains(sd, "ID;FA;;;WD)") {
+				t.Fatalf("expected inherited Everyone access, got %s", sd)
+			}
+			body, err := os.ReadFile(path)
+			must(t, err)
+			if string(body) != "metadata" {
+				t.Fatalf("unexpected metadata %q", body)
+			}
+			must(t, tc.private(path, []byte("private")))
+			aclTestPrivate(t, path, false)
+		})
+	}
+}

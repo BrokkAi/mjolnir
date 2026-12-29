@@ -39,6 +39,10 @@ func TestADirectorySwappedForALinkAfterOpeningDoesNotRedirectChanges(t *testing.
 	if err := notes.WriteAtomically("new.md", []byte("sync content"), PublishCreateNew); err != nil {
 		t.Fatal(err)
 	}
+	must(notes.WriteAtomically("old.md", []byte("gitdir: ../admin"), PublishReplaceOrdinary))
+	if body, err := os.ReadFile(filepath.Join(rootPath, "moved/old.md")); err != nil || string(body) != "gitdir: ../admin" {
+		t.Fatalf("ordinary replacement in opened directory = %q, %v", body, err)
+	}
 	must(notes.RemoveFile("old.md"))
 
 	if content, err := os.ReadFile(filepath.Join(rootPath, "moved/new.md")); err != nil || string(content) != "sync content" {

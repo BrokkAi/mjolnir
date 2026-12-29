@@ -3526,8 +3526,8 @@ func writeWorktreeLink(base, name, prefix, target string, useRelative bool) erro
 			target = rel
 		}
 	}
-	// The replacement keeps the permissions of the file it replaces,
-	// as Git's in-place write does, so a shared checkout stays shared.
+	// Keep shared checkouts shared. Retain the old mode on Unix and
+	// inherit the Git directory's ACL on Windows.
 	dir, err := core.ConfinedDirOpenRoot(base)
 	if err != nil {
 		return err
@@ -3536,7 +3536,7 @@ func writeWorktreeLink(base, name, prefix, target string, useRelative bool) erro
 		return fmt.Errorf("write %s: %w", filepath.Join(base, name), fs.ErrNotExist)
 	}
 	defer dir.Close() //nolint:errcheck // the write syncs and reports its own errors
-	if err := dir.WriteAtomically(name, []byte(prefix+filepath.ToSlash(target)+"\n"), core.PublishReplace); err != nil {
+	if err := dir.WriteAtomically(name, []byte(prefix+filepath.ToSlash(target)+"\n"), core.PublishReplaceOrdinary); err != nil {
 		return fmt.Errorf("write %s: %w", filepath.Join(base, name), err)
 	}
 	return nil
@@ -3606,7 +3606,7 @@ func PrepareCheckoutPublication(runner GitCommandRunner, stage, staged string) e
 			return nil
 		}
 	}
-	return core.AtomicWrite(record, body)
+	return core.AtomicWriteOrdinaryExisting(record, body)
 }
 
 // FinishCheckoutPublication runs after staged is renamed to destination,

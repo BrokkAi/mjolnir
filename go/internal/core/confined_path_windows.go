@@ -65,11 +65,16 @@ func openFileNoFollow(parent *os.File, name string) (*os.File, error) {
 	return os.Open(path)
 }
 
-func createFileNoFollow(parent *os.File, name string) (*os.File, error) {
-	return CreateOwnerOnlyFile(confinedName(parent, name))
+// Both openers create the temporary file exclusively.
+func createFileNoFollow(parent *os.File, name string, publish Publish) (*os.File, error) {
+	path := confinedName(parent, name)
+	if publish == PublishReplaceOrdinary {
+		return createOrdinaryFile(path)
+	}
+	return CreateOwnerOnlyFile(path)
 }
 
-// createFileNoFollow already supplied the private DACL at creation.
+// createFileNoFollow establishes the requested access at creation.
 func restrictNewFile(*os.File) error { return nil }
 
 func reopenDir(dir *os.File, _ string) (*os.File, error) { return os.Open(dir.Name()) }
