@@ -282,33 +282,12 @@ func watchDraining(ctx context.Context, enabled bool) (drained <-chan struct{}, 
 	if !enabled {
 		return nil, func() {}
 	}
-	watchCtx, cancel := context.WithCancel(ctx)
-	fired := make(chan struct{})
-	var joined sync.WaitGroup
-	joined.Add(1)
-	go func() {
-		defer joined.Done()
-		if core.UpgradeGate().WaitUntilDraining(watchCtx) == nil {
-			close(fired)
-		}
-	}()
-	return fired, func() {
-		cancel()
-		joined.Wait()
-	}
+	return core.UpgradeGate().CancelOnDrain(ctx, nil)
 }
 
 // cancelOnDrain cancels restartable preparation as soon as handoff drains.
 func cancelOnDrain(ctx context.Context, cancel context.CancelFunc) (<-chan struct{}, func()) {
-	draining, stop := watchDraining(ctx, true)
-	go func() {
-		select {
-		case <-draining:
-			cancel()
-		case <-ctx.Done():
-		}
-	}()
-	return draining, stop
+	return core.UpgradeGate().CancelOnDrain(ctx, cancel)
 }
 
 // waitPreparation keeps the blocking task owned until its work

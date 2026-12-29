@@ -82,7 +82,7 @@ func automaticSetupIsDue(marker string, configPath string) (bool, error) {
 }
 
 func runSetupTransaction(configPath string, instanceData string, cancelled func() bool, accepted func(), beforeSave func() error, discover func() ([]DiscoveredHome, *string, error)) (client.FirstRunSetupReport, bool, error) {
-	if err := os.MkdirAll(instanceData, 0o777); err != nil {
+	if err := core.CreateOwnerOnlyDirectory(instanceData); err != nil {
 		return client.FirstRunSetupReport{}, false, l10n.Errorf("create setup state directory: %w", err)
 	}
 	layout := core.DataLayoutAt(instanceData)

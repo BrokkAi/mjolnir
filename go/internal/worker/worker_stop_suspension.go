@@ -96,7 +96,27 @@ func disappeared(err error) error {
 	return err
 }
 
-func terminateSessionProcesses(root string, sessionID string, capture *core.SuspendCapture, mode suspendDrain, publisher *suspendProgressPublisher) error {
+// recordSessionTree is this worker's descendants as they are now, by pid and
+// start: what stopTreeCollect reaches from its children. The worker records
+// it just before it ends the harness, because on macOS, which has no
+// subreaper, ending a detached writer's parent hands the writer to launchd,
+// and the system can hide its session marker (#2161). The record is nil
+// when the process table cannot be read.
+func recordSessionTree() *stopTree {
+	table, err := processTableList()
+	if err != nil {
+		slog.Warn("could not record the session's processes before ending the harness; the suspend can miss one that it detached", "error", err)
+		return nil
+	}
+	self := uint32(os.Getpid())
+	tree := stopTreeCollect(table, self, false, 0, func(entry *processEntry) bool { return entry.ppid == self })
+	return &tree
+}
+
+// terminateSessionProcesses stops the session's processes. A cooperative
+// drain also owns sessionTree's members while each is the same process, and
+// what they have started since; sessionTree is nil for the checkpoint drain.
+func terminateSessionProcesses(root string, sessionID string, capture *core.SuspendCapture, mode suspendDrain, publisher *suspendProgressPublisher, sessionTree *stopTree) error {
 	cooperative := mode != drainCheckpoint
 	if !cooperative {
 		if _, err := core.ValidateCaptureAcceptance(root, capture); err != nil {
@@ -142,9 +162,16 @@ func terminateSessionProcesses(root string, sessionID string, capture *core.Susp
 		}
 		return false
 	}
+	// The record is carried from pass to pass, so a process started by a
+	// member that has since exited stays in it.
+	var recorded stopTree
+	if sessionTree != nil {
+		recorded = *sessionTree
+	}
 	owns := func(entry *processEntry) bool {
 		return slices.ContainsFunc(sessionIDs, func(id string) bool { return markedProcess(entry.pid, id) }) ||
-			(cooperative && treeContains(entry))
+			(cooperative && treeContains(entry)) ||
+			slices.ContainsFunc(recorded.members, func(member processEntry) bool { return entry.isLiveInstanceOf(&member) })
 	}
 
 	// The drain waits for each process it killed by that process's pid and
@@ -169,6 +196,9 @@ func terminateSessionProcesses(root string, sessionID string, capture *core.Susp
 		table, err := processTableList()
 		if err != nil {
 			return err
+		}
+		if sessionTree != nil {
+			recorded = recorded.refreshed(table)
 		}
 		progress := core.SuspendProgress{Operation: capture.Operation}
 		for i := range table {

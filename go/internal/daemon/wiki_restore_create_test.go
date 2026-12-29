@@ -249,11 +249,11 @@ func TestFailedDirectoryRegistrationLeavesNoProject(t *testing.T) {
 	}
 	assertNoRestoreRegistration(t, before)
 
-	// A genuine bare launch still validates at.
+	// A genuine bare launch with at reaches the controller, which refuses the unborn repository.
 	request.DiscoveredSource = ""
 	_, err = admitRestore(t, state, request)
-	if refusal, ok := core.RefusalOf(err); !ok || refusal.Kind() != core.RefusalKindUnusable || !strings.Contains(err.Error(), "`at` requires `bundle_id`") {
-		t.Fatalf("expected bare target to refuse at without a bundle, got %v", err)
+	if refusal, ok := core.RefusalOf(err); !ok || refusal.Kind() != core.RefusalKindUnusable || !strings.Contains(err.Error(), "has no commit yet") {
+		t.Fatalf("expected bare target to refuse an unborn repository, got %v", err)
 	}
 	assertNoRestoreRegistration(t, before)
 

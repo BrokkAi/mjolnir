@@ -18,6 +18,14 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 )
 
+// An accepted repair holds upgrade admission. Keep its deadline running
+// through checkout discovery and verification as well as the write.
+type repairExecutor struct {
+	core.CancellableProcessExecutor
+}
+
+func (repairExecutor) PauseDeadline() *core.DeadlinePause { return core.DeadlinePauseNone() }
+
 // A Go launch can ask about tracking before its project is saved. Resolve
 // the same candidate again on confirmation, then check each proposed repair
 // against the current checkout as for any saved project.
@@ -28,6 +36,7 @@ func preflightProject(c *controller.Controller, bundleID string, directory *stri
 	if err := core.ValidateAbsoluteInput(*directory); err != nil {
 		return "", err
 	}
+	defer executor.PauseDeadline().End()
 	p, err := controller.PrepareLaunchProjectWithExecutor(c.Config, []string{*directory}, false, executor)
 	if err != nil {
 		return "", err
@@ -41,8 +50,8 @@ func (r *RuntimeState) NewSessionRemoteRepairs(ctx context.Context, request clie
 	configOnly := WithConfigOf(r, func(config *core.Config) controller.Controller {
 		return controller.ConfigOnlyController(*config)
 	})
-	deadline := 30 * time.Second
-	return processProbe(ctx, &deadline, func(executor *core.CancellableProcessExecutor) ([]core.LocalRemoteRepair, error) {
+	return prepareBeforeAdmission(ctx, r.shutdown, nil, 0, func(_ context.Context, running core.CancellableProcessExecutor) ([]core.LocalRemoteRepair, error) {
+		executor := running.WithDeadline(30 * time.Second).WithIdentityProbeTimeout(30 * time.Second)
 		id, err := preflightProject(&configOnly, request.BundleID, request.ProjectDirectory, executor)
 		if err != nil {
 			return nil, err
@@ -61,7 +70,7 @@ func (r *RuntimeState) RepairRepositoryRemotes(ctx context.Context, request clie
 		return controller.ConfigOnlyController(*config)
 	})
 	if _, err := terminalBlocking(ctx, func() (struct{}, error) {
-		executor := core.NewCancellableProcessExecutor(new(atomic.Bool)).WithDeadline(30 * time.Second)
+		executor := repairExecutor{core.CancellableProcessExecutorWithTimeout(30 * time.Second)}
 		id, err := preflightProject(&configOnly, request.BundleID, request.ProjectDirectory, &executor)
 		if err != nil {
 			return struct{}{}, err

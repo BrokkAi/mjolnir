@@ -666,6 +666,20 @@ func TestTheFileRouteServesFilesAndZippedDirectoriesWithThePathTheyResolvedTo(t 
 	if got := response.Body.String(); got != "file bytes" {
 		t.Fatalf("body = %q", got)
 	}
+	if got := response.Header().Get(FetchedOSHeader); got != "posix" {
+		t.Fatalf("target system = %q", got)
+	}
+
+	// A Windows target says so, also for a path written with slashes.
+	windowsApp, windowsBackend := fetch(checkpoint.FetchedKindFile, "//server/share/README.md", []byte("share bytes"))
+	windowsBackend.file.SourceOS = core.SshHostOsWindows
+	response = get(windowsApp, `\\server\share\README.md`)
+	if got := response.Header().Get(FetchedOSHeader); got != "windows" {
+		t.Fatalf("target system = %q", got)
+	}
+	if resolved, ok := DecodeFetchedPath([]byte(response.Header().Get(FetchedPathHeader))); !ok || resolved != "//server/share/README.md" {
+		t.Fatalf("resolved path = %q, %v", resolved, ok)
+	}
 
 	// Incompressible input keeps the gzip encoder from reading the whole
 	// artifact before emitting its first frame.

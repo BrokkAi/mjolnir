@@ -1320,7 +1320,7 @@ func (c *Controller) exportPolicyWithDirectory(sessionID string, executor core.C
 	if err != nil {
 		return 0, err
 	}
-	if _, hasDirectory := checkout.ProjectDirectory(); owns && !hasDirectory {
+	if owns {
 		_, cutoff, err := sessionHistoryCutoff(session)
 		if err != nil {
 			return 0, err
@@ -1419,10 +1419,7 @@ func (c *Controller) suspendRepositorySpecs(sessionID string, exportPolicy check
 		}
 		excludeCommits := []string{}
 		if hasCutoff {
-			excludeCommits = append(excludeCommits, cutoff.Head)
-			if cutoff.Base != nil && !slices.Contains(excludeCommits, *cutoff.Base) {
-				excludeCommits = append(excludeCommits, *cutoff.Base)
-			}
+			excludeCommits = cutoff.Commits()
 		}
 		cutoffRepo := func(id string, path string, exclude []string) core.WorkerPreflightRepo {
 			keepDir := checkpoint.CheckoutKeepDir(path)
@@ -4674,6 +4671,7 @@ func (c *Controller) destroyStoppedSessionSteps(ctx context.Context, sessionID s
 	if err := removeSessionMirrorData(sessionID); err != nil {
 		return "", false, err
 	}
+	releaseDestroyedSessionPins(&session, executor)
 	attachments, err := core.AttachmentStoreController(sessionID)
 	if err != nil {
 		return "", false, err
@@ -5227,6 +5225,7 @@ func (c *Controller) forceDestroySessionSteps(ctx context.Context, sessionID str
 		if err := removeSessionMirrorData(sessionID); err != nil {
 			return DestroyOutcome{}, err
 		}
+		releaseDestroyedSessionPins(&session, executor)
 		attachments, err := core.AttachmentStoreController(sessionID)
 		if err != nil {
 			return DestroyOutcome{}, err
@@ -5299,6 +5298,55 @@ func (g cancellableLaunchGit) Run(repository string, command *checkpoint.GitComm
 		return checkpoint.GitOutput{}, errors.New("destroy cancelled before removing raw launch record")
 	}
 	return output, err
+}
+
+// Only after removing the archives and mirror can Destroy release the
+// commits they rely on. An unavailable source need not block deletion now.
+func releaseDestroyedSessionPins(session *core.SessionRecord, executor core.CommandExecutor) {
+	if err := removeCutoffSourcePins(session, executor); err != nil {
+		slog.Warn("could not remove source cutoff pins during Destroy, continuing",
+			"session_id", session.ID, "target_id", session.TargetTemplateID, "error", alternateErrorText(err))
+	}
+}
+
+func removeCutoffSourcePins(session *core.SessionRecord, executor core.CommandExecutor) error {
+	cutoff, ok, err := sessionHistoryCutoff(session)
+	if err != nil || !ok {
+		return err
+	}
+	refs, err := cutoffSourceRefs(session.ID, cutoff.Commits())
+	if err != nil {
+		return err
+	}
+	var seen []*core.ManagedWorktree
+	remove := func(worktree *core.ManagedWorktree, runtime *core.TargetRuntimeSettings) error {
+		if worktree == nil || worktree.Kind != core.ManagedCheckoutKindClone {
+			return nil
+		}
+		if _, terminated, err := placementEc2Terminated(runtime); err != nil || terminated {
+			return err
+		}
+		if slices.ContainsFunc(seen, func(other *core.ManagedWorktree) bool {
+			return other.SourceRepository == worktree.SourceRepository && other.Target.SameLocation(worktree.Target)
+		}) {
+			return nil
+		}
+		seen = append(seen, worktree)
+		if present, err := sourceRepositoryHoldsGit(executor, worktree); err != nil || !present {
+			return err
+		}
+		return deleteCutoffSourceRefs(executor, worktree, refs)
+	}
+
+	// Retrying an interrupted create clears the session's checkout. Its
+	// reclaimed environment still records where that attempt wrote pins.
+	environments, failures := store.WorkerEnvironments(session.ID)
+	for _, env := range slices.Backward(environments) {
+		if env.OwnerSessionID == session.ID {
+			failures = errors.Join(failures, remove(env.Placement.ManagedWorktree, env.Placement.Runtime))
+		}
+	}
+	return errors.Join(failures, remove(session.ManagedWorktree, session.TargetRuntime))
 }
 
 func (c *Controller) removeRawLaunchRecord(session *core.SessionRecord, executor core.CommandExecutor) error {

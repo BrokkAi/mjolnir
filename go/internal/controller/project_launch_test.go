@@ -2,6 +2,7 @@ package controller
 
 import (
 	"context"
+	"errors"
 	"os"
 	"strings"
 	"testing"
@@ -262,7 +263,7 @@ func TestLaunchProjectCanonicalCollision(t *testing.T) {
 	if winner != "widget-2" {
 		t.Fatalf("bare launch allocated %q", winner)
 	}
-	_, err = store.WriteCatalogProjects(func(tx *store.Transaction) (struct{}, error) {
+	_, err = store.WriteCatalogProjects(nil, func(tx *store.Transaction) (struct{}, error) {
 		return struct{}{}, p.storeProjects(tx, nil)
 	})
 	if _, ok := core.RefusalOf(err); !ok {
@@ -383,5 +384,58 @@ func checkLaunchRecovery(t *testing.T, local bool) {
 	// Reaching Podman preflight requires recovering the project from the snapshot.
 	if err == nil || !strings.Contains(err.Error(), "podman --version") {
 		t.Fatalf("expected Podman preflight failure, got %v", err)
+	}
+}
+
+func TestPersistProjectNameConflict(t *testing.T) {
+	if !inRegistrationChild(t, "MJ_TEST_PERSIST_PROJECT_CONFLICT") {
+		return
+	}
+	installIsolatedWriter(t)
+	prepare := func(sources []string) *LaunchProject {
+		t.Helper()
+		p, err := PrepareProjectSources(sources, false, core.ProcessExecutor{})
+		requireNoError(t, err)
+		return p
+	}
+	first := prepare([]string{"https://github.com/one/widget.git"})
+	sources := []string{"https://github.com/two/widget.git"}
+	second := prepare(sources)
+	_, err := first.Persist(nil)
+	requireNoError(t, err)
+	if _, err := second.Persist(nil); !errors.Is(err, ErrProjectNameTaken) {
+		t.Fatalf("expected name conflict, got %v", err)
+	}
+	_, _, found, err := store.CatalogProjectByKey(second.projectKey)
+	requireNoError(t, err)
+	if found {
+		t.Fatal("conflicting save registered the second project")
+	}
+
+	for range 2 {
+		created, err := PersistProjectSources(sources, false)
+		requireNoError(t, err)
+		if created.BundleID != "widget-2" {
+			t.Fatalf("expected widget-2, got %q", created.BundleID)
+		}
+	}
+	config, err := core.ConfigLoad()
+	requireNoError(t, err)
+	for want, p := range map[string]*LaunchProject{"widget": first, "widget-2": second} {
+		if !core.ValueEqual(config.Bundles[want], p.Config.Bundles[p.BundleID]) {
+			t.Errorf("wrong bundle saved for %s", want)
+		}
+		id, _, found, err := store.CatalogProjectByKey(p.projectKey)
+		requireNoError(t, err)
+		if !found || id != want {
+			t.Errorf("catalog ID %q, want %q", id, want)
+		}
+	}
+
+	existing := prepare(sources)
+	delete(config.Bundles, existing.BundleID)
+	saveBundles(t, config.Bundles)
+	if _, err := existing.Persist(nil); err == nil || errors.Is(err, ErrProjectNameTaken) {
+		t.Fatalf("expected a non-retryable removal error, got %v", err)
 	}
 }

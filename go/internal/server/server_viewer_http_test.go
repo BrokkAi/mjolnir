@@ -4,6 +4,7 @@
 package server
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -1037,6 +1038,41 @@ func TestALoopbackPreflightAnswersAnInfrastructureFailureAsAServerError(t *testi
 		if response.Code != tc.status || !strings.Contains(response.Body.String(), tc.err.Error()) {
 			t.Errorf("got %d %s, want %d with %q", response.Code, response.Body, tc.status, tc.err)
 		}
+	}
+}
+
+type preflightHandoffBackend struct{ viewerTestBackend }
+
+func (*preflightHandoffBackend) PreflightNew(_ context.Context, _ client.NewSessionPreflightRequest, _ bool, admission *core.UpgradeWork, _ context.Context) (InnerResult[client.PreflightNew, PreflightFailure], error) {
+	admission.Release()
+	return InnerResult[client.PreflightNew, PreflightFailure]{}, core.UpgradeHandoffWaitingRefusal()
+}
+
+func TestPreflightNewAnswersAnUpgradeHandoffAs503(t *testing.T) {
+	app := newPlainViewerApp(t)
+	app.server.options.SetLoopbackToken("terminal-token")
+	app.server.options.SetSubagentBackend(&preflightHandoffBackend{})
+	handler := serve(app.server.options)
+	for name, headers := range map[string]map[string]string{
+		"web":      {"Cookie": testViewerCookie()},
+		"terminal": {"Authorization": "Bearer terminal-token"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			headers["Content-Type"] = "application/json"
+			done := startViewerRequest(handler, http.MethodPost, "/api/v1/preflight/new", headers,
+				`{"profile_id":"codex-1","bundle_id":"hel","target_id":"podman"}`)
+			response := awaitResponse(t, done)
+			if response.Code != http.StatusServiceUnavailable {
+				t.Fatalf("status = %d, want 503: %s", response.Code, response.Body)
+			}
+			got, _ := jsonValue(t, response.Body.String()).(map[string]any)
+			if got["code"] != core.HandoffRefusalCode {
+				t.Fatalf("body = %v, want code %q", got, core.HandoffRefusalCode)
+			}
+			if response.Header().Get("Retry-After") != "1" || response.Header().Get(UpgradeHeader) != "pending" {
+				t.Fatalf("headers = %v, want the handoff retry marks", response.Header())
+			}
+		})
 	}
 }
 

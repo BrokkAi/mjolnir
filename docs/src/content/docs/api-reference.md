@@ -386,15 +386,18 @@ it.
 Four fields choose where the session starts:
 
 - `at`: a full commit object ID to start the workspace at. Before the first
-  prompt, the bundle's primary repository is checked out at that commit. HEAD
-  is detached unless `branch` is given. Requires `bundle_id`.
+  prompt, Mjolnir checks out the commit in the bundle's primary repository
+  or, for `project_directory` on a supported bare target, in a managed clone
+  of that checkout. HEAD is detached unless `branch` is given.
 - `branch`: with `at`, the name of a new local branch created at that commit.
   Without `at`, the existing branch checked out in an isolated clone; otherwise
   the remote default is used.
 - `base`: the Git revision `mj diff` compares against, when it is not `at`. It
   defaults to `at`. It does not move the checkout. A bundle session resolves it
-  in the fresh clone, so name a commit SHA, a tag, or `origin/<branch>`. For a
-  raw project's managed worktree without `at`, the worktree also starts here.
+  in the fresh clone, so name a commit SHA, a tag, or `origin/<branch>`. A
+  session started with `project_directory` resolves it locally in the directory
+  on the target. For a raw project's managed worktree without `at`, the
+  worktree also starts here.
 - `no_later_history`: with `at`, give the workspace only `at`, `base` and
   their ancestors. See [Start without later history](#start-without-later-history).
 
@@ -411,21 +414,18 @@ To start a bundle session at an exact commit on a new private branch:
 }
 ```
 
-`at` always applies to the bundle's primary repository (its configured
-`primary_repo`). Other repositories in the bundle start at their remote
-defaults. `at` must be a full commit object ID, not a branch, tag, abbreviated
-SHA, or revision expression. Mjolnir fetches the exact object from origin if
-needed and refuses an unavailable commit. A moving remote branch cannot change
-the selected revision.
+`at` must be a full commit object ID. With `project_directory` on a bare
+target, the source checkout supplies the commit. With a bundle, Mjolnir
+fetches it from origin if needed for the primary repository (`primary_repo`).
+Other repositories start at their remote defaults. An unavailable commit
+fails preparation. A moving remote branch cannot change the selected revision.
 
-With `at`, `branch` creates a new local branch without an upstream. Preparation
-never pushes or modifies the source checkout. Existing branches, dirty
-workspaces, and invalid selections fail visibly. `at` cannot be combined with
-`project_directory` alone or with `create_managed_worktree: false`. A raw
-project's `branch` and `base` choose where its managed worktree starts, so
-they cannot be combined with `create_managed_worktree: false` either. Without
-`create_managed_worktree`, either one gives the session a managed worktree,
-even when `project_directory` is a linked worktree.
+With `at`, `branch` creates a new local branch without an upstream.
+Preparation leaves the source checkout's HEAD and branches alone. An existing
+local branch in a bundle workspace or an invalid selection fails visibly.
+On a bare target, any of `at`, `branch` or `base` requires a managed clone,
+even when `project_directory` is a linked worktree. Omit
+`create_managed_worktree` or set it to `true`.
 
 ### Start without later history
 
@@ -445,8 +445,7 @@ after `at`, for example to review a pull request as it stood:
 }
 ```
 
-The workspace is not a clone. Mjolnir runs `git init`, fetches `at` and `base`
-by object ID, which brings their whole history and nothing later, and checks
+Mjolnir runs `git init`, fetches `at` and `base` by object ID, and checks
 out `at`. The workspace then holds:
 
 - the full history up to `at` and `base`: both commits and every ancestor
@@ -457,13 +456,14 @@ out `at`. The workspace then holds:
 
 On container targets with a GitHub repository, the clone cache does not mount
 its mirror. It mounts a Git bundle that holds only the same history, and the
-workspace fetches from it. Elsewhere, the workspace fetches from the network.
+workspace fetches from it. A bare directory session fetches from the source
+checkout on the target. Other workspaces fetch from the network.
 
 Requirements:
 
 - `at` must be given, and `base`, if given, must be a full commit object ID.
   There are no remote branches or tags to resolve a name against.
-- The bundle must have one repository. Others would start with their whole
+- The project must have one repository. Others would start with their whole
   history.
 
 Resume and Move keep the limit. When they restore the workspace from a
@@ -476,8 +476,13 @@ from the workspace, including one the agent added. It then checks that no
 remote-tracking branches or tags are left, and the Resume or Move fails if it
 finds any, including a tag the agent created. Other limits:
 
-- On a local bare target the session keeps its own workspace. It is never
-  placed in a checkout on the host.
+- With `project_directory`, the session keeps its own clone under
+  `<source>/.mj/clones/<session-id>`. Resume on the same target rebuilds it
+  from the history in the source repository. Keep the session on that host.
+  Until you destroy the session, Mjolnir keeps `at` and `base` reachable in the
+  source repository under `refs/mj/cutoff/<session-id>/` without changing
+  HEAD, branches, tags or working files.
+  The clone has no origin for a move to an isolated target.
 - The session cannot be suspended or moved while the workspace has
   initialized Git submodules. Mjolnir refuses to save the checkpoint, because
   restoring them would need later history.
@@ -485,8 +490,9 @@ finds any, including a tag the agent created. Other limits:
   rebuilding the workspace elsewhere would need later history. Resume the
   session and export from there.
 
-What the agent can still reach: this limits the Git history in the workspace.
-It is not a network sandbox. The agent can still run `git fetch <url>`, call
+The limit covers Git history in the workspace. On a bare host the agent can
+still read other accessible directories, including the source checkout.
+The agent can still run `git fetch <url>`, call
 the GitHub API or `gh`, or read the web, any of which can show later work. To
 give the agent one later revision on purpose, ask it to run
 `git fetch --no-tags <url> <sha>`. That fetches only the commit and its
@@ -1058,7 +1064,10 @@ has `name`, `kind` (`file`, `directory`, `symlink`, or `other`), `size` in
 bytes, `modified` as RFC 3339 in UTC or `null`, and `target` for a symlink. A
 directory lists its entries in name order; a file lists itself. Either way the
 `x-mj-fetched-path` header names where the path resolved on the target,
-form-urlencoded because a path need not be valid header text.
+form-urlencoded because a path need not be valid header text. The
+`x-mj-fetched-os` header says which system the target runs, `posix` or
+`windows`, so a client can tell a drive or network path from a POSIX one. A
+daemon that predates it sends no such header; read that as `posix`.
 
 On Linux a file name can hold bytes that are not valid UTF-8. JSON cannot carry
 them, so `name` shows U+FFFD in their place and the entry also has

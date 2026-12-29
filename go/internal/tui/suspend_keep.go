@@ -75,7 +75,7 @@ func (b *keepBrowser) up() {
 // still has a display name, but cannot be opened.
 func (l *keepLevel) entryPath(entry wiretypes.ListedEntry) (path, name string, err error) {
 	os := core.SshHostOsPosix
-	if core.IsAbsoluteIncludingUNCForSSH(core.SshHostOsWindows, l.path) {
+	if core.IsAbsoluteForSSH(core.SshHostOsWindows, l.path) {
 		os = core.SshHostOsWindows
 	}
 	if entry.EncodedPath == "" {

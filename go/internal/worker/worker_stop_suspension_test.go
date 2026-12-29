@@ -372,7 +372,7 @@ func TestMismatchedCaptureRefusalKeepsUnrelatedMarkedProcessAlive(t *testing.T) 
 	child := spawnMarkedChild(t, unrelated)
 	wrong := accepted
 	wrong.ChildSessions = []string{unrelated}
-	result := terminateSessionProcesses(root, "test-parent", &wrong, drainCheckpoint, nil)
+	result := terminateSessionProcesses(root, "test-parent", &wrong, drainCheckpoint, nil, nil)
 	alive := processAlive(child)
 	if result == nil {
 		t.Fatal("a mismatched capture was not refused")
@@ -417,7 +417,7 @@ func TestFinishRefusesMismatchedScopeAndPreservesChild(t *testing.T) {
 		ChildSessions: []string{unrelated},
 	}
 	flushFailed := "flush failed"
-	if err := finishSuspend(context.Background(), root, "test-parent", request, &flushFailed, nil); err != nil {
+	if err := finishSuspend(context.Background(), root, "test-parent", request, &flushFailed, nil, nil); err != nil {
 		t.Fatal(err)
 	}
 	alive := processAlive(child)
@@ -468,7 +468,7 @@ func TestIdleSuspendDrainsBorrowersOnlyAtCheckpoint(t *testing.T) {
 		if err != nil || !found {
 			t.Fatalf("read idle request: %v", err)
 		}
-		if err := finishSuspend(t.Context(), root, "test-parent", request, nil, nil); err != nil {
+		if err := finishSuspend(t.Context(), root, "test-parent", request, nil, nil, nil); err != nil {
 			t.Fatal(err)
 		}
 		return

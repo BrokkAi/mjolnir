@@ -24,7 +24,7 @@ import (
 
 // Hard-won: #1991: the replacement uploaded a worker after stopping the source.
 func TestContainerWorkerUpload(t *testing.T) {
-	for _, mode := range []string{"custom", "release-image", "development-image", "no-host-worker", "architecture", "missing-worker", "committed", "committed-stopped", "committed-upload-error", "recovered", "cancel", "fail", "drain", "config", "restored-link", "no-tools", "no-sh", "no-uname", "old-path", "empty-path", "committed-image-without-uname", "committed-image-without-tar", "committed-missing-bind", "source-replaced"} {
+	for _, mode := range []string{"custom", "release-image", "development-image", "no-host-worker", "architecture", "missing-worker", "committed", "committed-stopped", "committed-upload-error", "recovered", "recover-cold", "cancel", "fail", "drain", "config", "restored-link", "no-tools", "no-sh", "no-uname", "old-path", "empty-path", "committed-image-without-uname", "committed-image-without-tar", "committed-missing-bind", "source-replaced"} {
 		// The isolated child's filter matches suffixes, so no mode may end with another.
 		t.Run(mode, func(t *testing.T) { checkContainerWorkerUpload(t, mode) })
 	}
@@ -39,7 +39,18 @@ func checkContainerWorkerUpload(t *testing.T, mode string) {
 		core.Install(core.BuildIdentity{BuildID: build, WorkerBuildID: build, ReleaseImageCarriesWorker: true})
 	}
 	const id = core.LatchRelaySession
-	recovered := mode == "recovered" || mode == "restored-link"
+	// A retained root with an unusable worker needs a liveness probe before
+	// restore. Recovery starts without the previous daemon's private pin.
+	cold := mode == "recover-cold"
+	recovered := mode == "recovered" || mode == "restored-link" || cold
+	wantProbes := map[string]string{
+		"architecture":  "pin 78 direct",
+		"release-image": "78 pin direct",
+		"recover-cold":  "78 pin 78 direct",
+	}[mode]
+	if wantProbes != "" {
+		t.Setenv("MJ_TEST_RETAINED_ROOT", "1")
+	}
 	// The previous daemon stopped after the commit. The source still exists.
 	committed := strings.HasPrefix(mode, "committed")
 	// The replacement lacks the worker that its image reported.
@@ -129,8 +140,12 @@ func checkContainerWorkerUpload(t *testing.T, mode string) {
 	write := func(name string, value string) { t.Helper(); must(os.WriteFile(path(name), []byte(value), 0600)) }
 	if recovered {
 		write("replaced", plan.OperationID)
-		if mode == "recovered" {
+		if mode == "recovered" || cold {
 			must(os.Remove(path("hel")))
+		}
+		if cold {
+			// The digest matches, but the installed worker cannot execute.
+			must(os.WriteFile(path("hel"), data, 0600))
 		}
 	}
 	if mode == "committed-stopped" {
@@ -153,6 +168,9 @@ func checkContainerWorkerUpload(t *testing.T, mode string) {
 	}
 	exists := func(name string) bool { _, err := os.Stat(path(name)); return err == nil }
 	defer func() {
+		if attempted, err := os.ReadFile(path("forbidden")); err == nil {
+			t.Errorf("forbidden post-stop worker staging: %s", attempted)
+		}
 		if t.Failed() {
 			log, _ := os.ReadFile(path("log"))
 			t.Logf("%s %v", log, resumeNoticeTexts(state))
@@ -175,7 +193,7 @@ func checkContainerWorkerUpload(t *testing.T, mode string) {
 		waitForUploadWithoutHandoffAdmission(t)
 		saved, err := store.LoadSessionRestart(id)
 		must(err)
-		if saved == nil || saved.OperationID != plan.OperationID || (saved.Phase == store.SessionRestartPhaseRecreatingContainer) != (recovered || late || committed) || saved.ContainerUpgrade.ControlStateRestored != (recovered || late) {
+		if saved == nil || saved.OperationID != plan.OperationID || (saved.Phase == store.SessionRestartPhaseRecreatingContainer) != (recovered || late || committed) || saved.ContainerUpgrade.ControlStateRestored != (recovered && !cold || late) {
 			t.Fatalf("wrong intent during upload: %+v", saved)
 		}
 	}
@@ -267,6 +285,13 @@ func checkContainerWorkerUpload(t *testing.T, mode string) {
 	aborted := mode == "cancel" || mode == "fail" || mode == "committed-upload-error"
 	if !aborted && mode != "restored-link" {
 		wait("promote")
+		if wantProbes != "" {
+			events, err := os.ReadFile(path("probes"))
+			must(err)
+			if strings.TrimSpace(string(events)) != wantProbes {
+				t.Fatalf("replacement liveness before promotion = %q, want %q", events, wantProbes)
+			}
+		}
 		if len(gate.ForegroundReservationLabels(id)) == 0 {
 			t.Fatal("promotion without foreground admission")
 		}

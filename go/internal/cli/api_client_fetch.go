@@ -94,6 +94,14 @@ func (c *apiClient) fetchOnce(ctx context.Context, session, path string, list bo
 	if !found {
 		return nil, l10n.Errorf("the daemon did not say where the path resolved; it predates `mj fetch`")
 	}
+	// A daemon that predates the header sends none; its paths are read as
+	// POSIX.
+	var sourceOS core.SshHostOs
+	if values := response.Header.Values(server.FetchedOSHeader); len(values) > 0 {
+		if err := sourceOS.UnmarshalText([]byte(values[0])); err != nil {
+			return nil, l10n.Errorf("the daemon answered a fetch with the unknown target system %s", core.RustDebugString(core.LossyUTF8([]byte(values[0]))))
+		}
+	}
 	expected := response.ContentLength
 	file, err := checkpoint.CreateFetchSpool()
 	if err != nil {
@@ -108,7 +116,12 @@ func (c *apiClient) fetchOnce(ctx context.Context, session, path string, list bo
 		file.Close() //nolint:errcheck // already failing; the earlier error is reported
 		return nil, l10n.Errorf("incomplete fetch download: expected %d bytes, received %d", expected, received)
 	}
-	return checkpoint.FetchedPathFromFile(kind, resolved, file)
+	fetched, err := checkpoint.FetchedPathFromFile(kind, resolved, file)
+	if err != nil {
+		return nil, err
+	}
+	fetched.SourceOS = sourceOS
+	return fetched, nil
 }
 
 // spoolFetchedBody copies the body into the spool chunk by chunk, telling a

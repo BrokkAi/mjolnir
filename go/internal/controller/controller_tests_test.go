@@ -744,11 +744,9 @@ func TestRegistrationRejectsAStartCommitItCannotHonour(t *testing.T) {
 			options.Branch = ctlStr("town..run")
 			expected = "`branch` \"town..run\" is not a valid Git branch name"
 		case "raw":
-			// Only `at` is under test. A Windows target refuses `branch`
-			// before it reads `at` (#1791), which its own tests cover.
 			options.Branch = nil
-			options.ProjectDirectory = ctlStr(core.LocalPathFixture("/project"))
-			expected = "`at` requires `bundle_id`"
+			options.ProjectDirectory = ctlStr(t.TempDir())
+			expected = "not in a Git repository"
 		case "no_isolated_workspace":
 			no := false
 			options.CreateManagedWorktree = &no

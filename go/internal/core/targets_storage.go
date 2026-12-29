@@ -539,7 +539,7 @@ func NormalizeTargetPath(path string, home *string) string {
 	path = strings.TrimSpace(path)
 	// The SSH login identifies the target's path syntax, even on a POSIX
 	// controller. Keep Windows absolute paths independent of that login.
-	if home != nil && IsAbsoluteIncludingUNCForSSH(SshHostOsWindows, *home) {
+	if home != nil && IsAbsoluteForSSH(SshHostOsWindows, *home) {
 		path = windowsStorageAbsolute(path, *home)
 		return strings.ToLower(strings.ReplaceAll(strings.TrimRight(path, `\`), `\`, "/"))
 	}
@@ -642,6 +642,7 @@ func (c CommandSpec) Wrapping(inner *CommandSpec) CommandSpec {
 		return c
 	}
 	c.Purpose = inner.Purpose
+	c.identityProbe = inner.identityProbe
 	c.SensitiveOutput = inner.SensitiveOutput
 	c.writesPath = inner.writesPath
 	c.shutdownOnly = c.shutdownOnly || inner.shutdownOnly
@@ -1002,7 +1003,7 @@ func (v *TargetStorageView) MatchStoragePath(path string, pending iter.Seq[strin
 	for i := range v.Filesystems {
 		filesystem := &v.Filesystems[i]
 		for _, base := range filesystem.Paths {
-			if v.Home != nil && IsAbsoluteIncludingUNCForSSH(SshHostOsWindows, *v.Home) {
+			if v.Home != nil && IsAbsoluteForSSH(SshHostOsWindows, *v.Home) {
 				base = NormalizeTargetPath(base, v.Home)
 			}
 			if len(base) >= bestLength && pathWithin(path, base) {

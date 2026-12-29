@@ -11,6 +11,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"reflect"
 	"strings"
 	"testing"
@@ -264,6 +265,35 @@ func TestViewerOnlyRoutesAnswerACookieAndRefuseTheAPITokenAndTheLoopbackCredenti
 		if calls := recorded.calls.All()[before:]; !reflect.DeepEqual(calls, []string{route.call}) {
 			t.Fatalf("%s %s: backend calls = %v, want %q", route.method, route.path, calls, route.call)
 		}
+	}
+}
+
+type disconnectCreateBackend struct {
+	*profileBackend
+	disconnect context.CancelFunc
+	observed   chan error
+}
+
+func (b *disconnectCreateBackend) TerminalStartCreateSession(ctx context.Context, _ client.CreateSessionRequest) (client.RegisteredSession, error) {
+	b.disconnect()
+	b.observed <- ctx.Err()
+	return client.RegisteredSession{}, ctx.Err()
+}
+
+func TestDisconnectCancelsCreatePreparation(t *testing.T) {
+	ctx, disconnect := context.WithCancel(t.Context())
+	defer disconnect()
+	backend := &disconnectCreateBackend{profileBackend: &profileBackend{}, disconnect: disconnect, observed: make(chan error, 1)}
+	fixture := apiOptionsWithClientState(t, &FakeBackend{dashboardBackend: backend}, nil, absentPreferencesPath(t), nil)
+	fixture.options.SetLoopbackToken("terminal-token")
+	body := mustMarshal(t, client.CreateSessionRequest{AdditionalMounts: []core.AdditionalMount{}})
+	req := httptest.NewRequestWithContext(ctx, http.MethodPost, "/api/v1/sessions/create", strings.NewReader(body))
+	req.Header.Set("Authorization", "Bearer terminal-token")
+	req.Header.Set("Content-Type", "application/json")
+	response := httptest.NewRecorder()
+	serve(fixture.options).ServeHTTP(response, req)
+	if ctx.Err() == nil || <-backend.observed != context.Canceled {
+		t.Fatalf("status=%d body=%s", response.Code, response.Body.String())
 	}
 }
 

@@ -37,23 +37,12 @@ func cloneProjectConfig(config core.Config) core.Config {
 // PrepareLaunchProject resolves the sources and predicts the catalog's
 // canonical ID without saving either the config or the catalog.
 func PrepareLaunchProject(original core.Config, sources []string, discovered bool) (*LaunchProject, error) {
-	return prepareLaunchProject(original, sources, discovered, &core.ProcessExecutor{}, projectCatalogExecutor)
+	return PrepareLaunchProjectWithExecutor(original, sources, discovered, projectCatalogExecutor())
 }
 
-// PrepareLaunchProjectForAdmission carries cancellation through discovery
-// and gives each snapshot its own catalog deadline.
-func PrepareLaunchProjectForAdmission(original core.Config, sources []string, discovered bool, executor core.CancellableProcessExecutor) (*LaunchProject, error) {
-	return prepareLaunchProject(original, sources, discovered, executor, func() core.CommandExecutor {
-		return executor.WithDeadline(projectCatalogTimeout)
-	})
-}
-
-// PrepareLaunchProjectWithExecutor shares one preflight budget across discovery and both snapshots.
+// PrepareLaunchProjectWithExecutor carries the caller's cancellation through
+// source discovery and both checkout snapshots.
 func PrepareLaunchProjectWithExecutor(original core.Config, sources []string, discovered bool, executor core.CommandExecutor) (*LaunchProject, error) {
-	return prepareLaunchProject(original, sources, discovered, executor, func() core.CommandExecutor { return executor })
-}
-
-func prepareLaunchProject(original core.Config, sources []string, discovered bool, executor core.CommandExecutor, snapshotExecutor func() core.CommandExecutor) (*LaunchProject, error) {
 	config := cloneProjectConfig(original)
 	id, notices, err := addProjectSources(&config, sources, discovered, executor)
 	if err != nil {
@@ -66,13 +55,13 @@ func prepareLaunchProject(original core.Config, sources []string, discovered boo
 	p := &LaunchProject{original: cloneProjectConfig(original), sourceID: id}
 	p.Notices = notices
 	if old, ok := original.Bundles[id]; ok && !bundle.SameRepositoryDefinition(old) {
-		accepted, err := mjimport.Snapshot(&old, snapshotExecutor(), true)
+		accepted, err := mjimport.Snapshot(&old, executor, true)
 		if err != nil {
 			return nil, err
 		}
 		p.previous = &accepted
 	}
-	project, err := mjimport.Snapshot(&bundle, snapshotExecutor(), false)
+	project, err := mjimport.Snapshot(&bundle, executor, false)
 	if err != nil {
 		return nil, err
 	}
@@ -130,7 +119,7 @@ func prepareLaunchProject(original core.Config, sources []string, discovered boo
 }
 
 func (p *LaunchProject) changed() error {
-	return core.RefusalPreconditionf("Project %s changed while the session was starting, so no session was created. Start the session again.", core.RustDebugString(p.BundleID))
+	return core.RefusalPreconditionf("Project %s changed while this request was running. Try again.", core.RustDebugString(p.BundleID))
 }
 
 // Apply preserves unrelated settings saved while discovery was running.
@@ -142,8 +131,7 @@ func (p *LaunchProject) Apply(config *core.Config) (bool, error) {
 	}
 	matches := func(other core.Config) bool {
 		for _, id := range ids {
-			if !sameLaunchEntry(config.Bundles, other.Bundles, id) ||
-				!sameLaunchEntry(config.Images.Bundles, other.Images.Bundles, id) {
+			if !sameProjectSettings(config, &other, id) {
 				return false
 			}
 		}
@@ -158,6 +146,10 @@ func (p *LaunchProject) Apply(config *core.Config) (bool, error) {
 	config.Bundles = mergeLaunchEntries(config.Bundles, p.Config.Bundles, ids, cloneBundle)
 	config.Images.Bundles = mergeLaunchEntries(config.Images.Bundles, p.Config.Images.Bundles, ids, maps.Clone[map[string]string])
 	return true, nil
+}
+
+func sameProjectSettings(a, b *core.Config, id string) bool {
+	return sameLaunchEntry(a.Bundles, b.Bundles, id) && sameLaunchEntry(a.Images.Bundles, b.Images.Bundles, id)
 }
 
 func sameLaunchEntry[V any](a, b map[string]V, id string) bool {

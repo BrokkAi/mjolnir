@@ -46,6 +46,9 @@ func (c *Controller) PreflightNewSession(bundleID string, targetID string, proje
 		if projectDirectory == nil {
 			return NewSessionPreflight{}, errors.New("project directory is required for a bare target")
 		}
+		// Host Git metadata can take longer than the network probe budget.
+		// Keep the caller's cancellation active throughout validation.
+		defer executor.PauseDeadline().End()
 		directory, plainDirectory, err := c.ResolveAndClassifyProjectDirectory(targetID, *projectDirectory, executor)
 		if err != nil {
 			return NewSessionPreflight{}, err
@@ -83,7 +86,9 @@ func (c *Controller) PreflightNewSession(bundleID string, targetID string, proje
 	}
 	// Each checkout is read once: a second read could fail where the first
 	// did not, and would add nothing.
+	metadata := executor.PauseDeadline()
 	sources, repairs, err := core.ResolveBundleRepositories(&bundle, executor)
+	metadata.End()
 	if err != nil {
 		return NewSessionPreflight{}, err
 	}

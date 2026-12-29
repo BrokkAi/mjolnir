@@ -818,12 +818,22 @@ type SubagentToolActionSpawn struct {
 
 // SubagentToolActionSpawnOrchestrator starts a depth-1 orchestrator that may
 // delegate to depth-2 workers. Target and Repos are nil when not given.
+//
+// ProjectDirectory, At and Branch apply to a bare target only and are nil
+// when not given; the wire omits them then, so a request without them is
+// unchanged. ProjectDirectory is an existing absolute checkout on the
+// target's host and excludes Repos. At is a full commit object ID, checked
+// out detached, or with Branch on a new private branch created there. Branch
+// alone is an existing branch.
 type SubagentToolActionSpawnOrchestrator struct {
 	TaskName            string    `json:"task_name"`
 	Instructions        string    `json:"instructions"`
 	Target              *string   `json:"target"`
 	Repos               *[]string `json:"repos"`
 	NoGithubCredentials bool      `json:"no_github_credentials" serde:"default"`
+	ProjectDirectory    *string   `json:"project_directory,omitempty"`
+	At                  *string   `json:"at,omitempty"`
+	Branch              *string   `json:"branch,omitempty"`
 }
 
 // SubagentToolActionListAgents lists a parent's children, optionally
