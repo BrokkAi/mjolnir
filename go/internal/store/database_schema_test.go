@@ -31,7 +31,7 @@ import (
 // minimumCompatibleVersion is the expected compatibility floor shared by
 // migration regressions. Compatible migrations advance the revision without
 // changing this contract.
-const minimumCompatibleVersion int64 = unconfirmedResizeRevision
+const minimumCompatibleVersion int64 = decisionArtifactsRevision
 
 // forgetVerifiedSchema forgets that this process verified a database's
 // schema. Only tests need it: they simulate a store written by an older
@@ -2842,7 +2842,9 @@ func rewindSchemaMetadata(t testing.TB, connection Queryer, version int64) {
 	t.Helper()
 	schemaTestExec(t, connection, fmt.Sprintf("PRAGMA user_version = %d;", version))
 	schemaTestExec(t, connection, "DELETE FROM schema_migrations WHERE version > ?1", version)
-	if version >= launchedAwsProviderRevision && version < closingCancelRevision {
+	if version >= unconfirmedResizeRevision && version < decisionArtifactsRevision {
+		schemaTestExec(t, connection, "UPDATE schema_compatibility SET minimum_compatible_version=?1", unconfirmedResizeRevision)
+	} else if version >= launchedAwsProviderRevision && version < closingCancelRevision {
 		schemaTestExec(t, connection, "UPDATE schema_compatibility SET minimum_compatible_version=?1", launchedAwsProviderRevision)
 	} else if version >= moveRefusalRevision && version < launchedAwsProviderRevision {
 		schemaTestExec(t, connection, "UPDATE schema_compatibility SET minimum_compatible_version=?1", moveRefusalRevision)
@@ -2863,6 +2865,10 @@ func stampSchemaVersion(t testing.TB, path string, version int64) {
 		return
 	}
 	connection := schemaTestOpen(t, path)
+	if version < decisionArtifactsRevision {
+		schemaTestExec(t, connection, "DROP TRIGGER IF EXISTS decision_artifacts_card_closed")
+		schemaTestExec(t, connection, "DROP TABLE IF EXISTS decision_artifacts")
+	}
 	if version < ec2DestroyRequestsRevision {
 		schemaTestExec(t, connection, "DROP TABLE IF EXISTS ec2_destroy_requests")
 	}

@@ -484,6 +484,10 @@ func TestGoldenDecisionCards(t *testing.T) {
 	failed := decisionFixtureCard("dec_3", "f1")
 	failed.CreatedAtMs = now.Add(-5*time.Minute - 30*time.Second).UnixMilli()
 	failed.Headline = "Retry the flaky build?"
+	failed.Evidence = append(failed.Evidence,
+		core.DecisionEvidenceImage{Title: "Dashboard", ArtifactID: "img0", Path: "out/dashboard.png"},
+		core.DecisionEvidenceImagePair{Title: "Latency", Left: core.DecisionImageRef{ArtifactID: "img1", Path: "out/before.png", Label: "Before"}, Right: core.DecisionImageRef{ArtifactID: "img2", Path: "out/after.png"}})
+	failed.Artifacts = []core.DecisionArtifact{{ArtifactID: "img0", Status: core.DecisionArtifactStatusPending}, {ArtifactID: "img1", Status: core.DecisionArtifactStatusReady}, {ArtifactID: "img2", Status: core.DecisionArtifactStatusFailed, Error: "file missing"}}
 	serveAttention(dashboard, []string{"d1", "d2"}, core.SessionAttentionNeedsInput)
 	setDecisionCardsForTest(dashboard, []core.DecisionCard{primary, second, failed})
 	dashboard.ShowPriority()
@@ -503,7 +507,16 @@ func TestGoldenDecisionCards(t *testing.T) {
 	renderAppendDashboardGolden(&output, "second card", 120, 60, dashboard)
 
 	dashboard.HandleKey(altKey('s'))
-	renderAppendDashboardGolden(&output, "failed session's card at a narrow width", 80, 60, dashboard)
+	renderAppendDashboardGolden(&output, "failed session's card at a narrow width", 80, 85, dashboard)
+
+	failed.Artifacts = slices.Clone(failed.Artifacts)
+	failed.Artifacts[0].Status = core.DecisionArtifactStatusReady
+	setDecisionCardsForTest(dashboard, []core.DecisionCard{primary, second, failed})
+	var updated strings.Builder
+	renderAppendDashboardGolden(&updated, "image copied", 80, 85, dashboard)
+	if strings.Contains(updated.String(), "Copying image…") || strings.Count(updated.String(), "Image ready") != 2 {
+		t.Fatalf("stale image status:\n%s", updated.String())
+	}
 
 	dashboard.HandleKey(altKey('s'))
 	renderAppendDashboardGolden(&output, "every decision card skipped", 120, 44, dashboard)
@@ -1369,7 +1382,10 @@ func TestDecisionCardDrawsWithoutTerminalControls(t *testing.T) {
 			Note:    "Note" + payload,
 		},
 		core.DecisionEvidenceMarkdown{Title: "Md" + payload, Text: "```\nfenced" + payload + "\n```\n"},
+		core.DecisionEvidenceImage{Title: "Img" + payload, Path: "a.png", Label: "Label" + payload},
+		core.DecisionEvidenceImagePair{Title: "Pair" + payload, Left: core.DecisionImageRef{Path: "l.png", Label: "Left" + payload}, Right: core.DecisionImageRef{Path: "r.png", Label: "Right" + payload}},
 	}
+	card.Artifacts = []core.DecisionArtifact{{ArtifactID: "dec_esc-a1", Status: core.DecisionArtifactStatusFailed, Error: "Err" + payload}}
 	card.ContextQA = []core.DecisionQA{{ID: "qa\u202e", Question: "Q" + payload, Answer: "A `" + payload + "`", Citation: "C" + payload}}
 	raw := core.DecisionCard{}
 	data, err := json.Marshal(card)
