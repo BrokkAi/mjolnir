@@ -20,6 +20,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/url"
+	"os"
 	"slices"
 	"sort"
 	"strings"
@@ -619,6 +620,23 @@ func (p *GithubAppTokenProvider) installationDetails(ctx context.Context, instal
 		return installationResponse{}, fmt.Errorf("GitHub returned installation %d while checking installation %d", installation.ID, installationID)
 	}
 	return installation, nil
+}
+
+// Check permissions on the same open file we read, even if the path is replaced.
+func readPrivateKeyFile(path string) ([]byte, error) {
+	file, err := os.Open(path)
+	if err != nil {
+		return nil, fmt.Errorf("open GitHub App private key %s: %w", path, err)
+	}
+	defer file.Close() //nolint:errcheck // read-only handle
+	if err := checkPrivateKeyFile(file); err != nil {
+		return nil, err
+	}
+	contents, err := io.ReadAll(file)
+	if err != nil {
+		return nil, fmt.Errorf("read GitHub App private key %s: %w", path, err)
+	}
+	return contents, nil
 }
 
 func (p *GithubAppTokenProvider) appJWT(ctx context.Context) (string, error) {

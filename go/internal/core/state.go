@@ -4694,19 +4694,24 @@ func (r *SessionRecord) ProjectName(config *Config) string {
 // targets identify the project directory they open directly; workspace
 // targets already identify the provisioned environment on their own.
 func (r *SessionRecord) ProjectTarget(config *Config, targetID string) string {
-	var project *string
-	switch checkout := r.RecordCheckout().Effective().(type) {
+	return TargetLabel(config, targetID, SourceProjectDirectory(r.RecordCheckout()))
+}
+
+// SourceProjectDirectory returns the original directory selected on a bare
+// target, which can be a subdirectory of a managed checkout's source repository.
+func SourceProjectDirectory(checkout Checkout) *string {
+	switch c := checkout.Effective().(type) {
 	case CheckoutManagedWorktree:
-		directory := checkout.Worktree.SourceProjectDirectory
-		project = &directory
+		source := c.Worktree.SourceProjectDirectory
+		return &source
 	case CheckoutAttached:
-		path := checkout.Path
-		project = &path
+		return &c.Path
 	case CheckoutManagedWorkspace:
+		return nil
 	case CheckoutBorrowed:
 		panic("effective checkout resolves borrowing")
 	}
-	return TargetLabel(config, targetID, project)
+	panic(fmt.Sprintf("unclassified checkout %T", checkout))
 }
 
 // ProjectSource is the stable source identity used to group sessions.

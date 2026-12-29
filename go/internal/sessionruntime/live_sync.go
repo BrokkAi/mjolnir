@@ -268,7 +268,7 @@ func createPrivateDir(ctx context.Context, path string) error {
 }
 
 func createPrivateOSFile(path string) (*os.File, error) {
-	return os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	return core.CreateOwnerOnlyFile(path)
 }
 
 // pathComponentsAllNormal is Rust's `Path::new(path).components().all(|c|
