@@ -10,7 +10,6 @@ import (
 	"context"
 	"fmt"
 	"os"
-	"os/exec"
 	"strings"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
@@ -59,11 +58,10 @@ func startSupervisedBridge(_ context.Context, spec *AcpSupervisorSpec) (*supervi
 			inherited[name] = value
 		}
 	}
-	environment := supervisorEnvironment(spec, inherited)
-	command := exec.Command(spec.Command, spec.Args...)
-	command.Env = workerRuntimeEnvironmentList(environment)
-	command.Dir = spec.Cwd
-	command.Stderr = os.Stderr
+	command, err := spec.bridgeCommand(inherited)
+	if err != nil {
+		return nil, err
+	}
 	stdinRead, childStdin, err := os.Pipe()
 	if err != nil {
 		return nil, fmt.Errorf("launch supervised ACP bridge %s: %w", spec.Command, err)

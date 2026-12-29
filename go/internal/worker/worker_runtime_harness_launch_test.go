@@ -6,10 +6,12 @@ package worker
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -421,6 +423,72 @@ func TestImageMuseProviderRunsUnderTheSelectedNodeAheadOfProjectShims(t *testing
 		}
 		if used, err := os.ReadFile(ran); err != nil || strings.TrimSpace(string(used)) != "image "+want {
 			t.Fatalf("muse ran as %q, want %q: %v", used, "image "+want, err)
+		}
+	}
+}
+
+func TestCodexDecisionToolsPreserveBridgeConfig(t *testing.T) {
+	model := "custom"
+	for _, selected := range []*string{nil, &model} {
+		env := map[string]string{}
+		want := `{"tools":{"experimental_request_user_input":{"enabled":false}}}`
+		if selected != nil {
+			env[codexConfigEnv] = `{"hooks":{"stop":[]},"tools":{"other":true,"experimental_request_user_input":{"enabled":true,"other":1}},"tools.experimental_request_user_input.enabled":true}`
+			want = `{"model":"custom","hooks":{"stop":[]},"tools":{"other":true,"experimental_request_user_input":{"enabled":false,"other":1}},"tools.experimental_request_user_input.enabled":false}`
+		}
+		if err := pinAcceptedBridgeSelectors(core.HarnessKindCodex, env, selected); err != nil {
+			t.Fatal(err)
+		}
+		original := env[codexConfigEnv]
+		spec := AcpSupervisorSpec{DecisionHarness: core.HarnessKindCodex, Environment: env}
+		if err := spec.prepareBridgeProcess(nil); err != nil {
+			t.Fatal(err)
+		}
+		var gotConfig, wantConfig any
+		if err := json.Unmarshal([]byte(spec.Environment[codexConfigEnv]), &gotConfig); err != nil {
+			t.Fatal(err)
+		}
+		if err := json.Unmarshal([]byte(want), &wantConfig); err != nil {
+			t.Fatal(err)
+		}
+		if !reflect.DeepEqual(gotConfig, wantConfig) || env[codexConfigEnv] != original {
+			t.Fatalf("bridge %v, original %v, want %s", gotConfig, env, want)
+		}
+	}
+	for _, invalid := range []string{`[]`, `{"tools":true}`, `{"tools":{"experimental_request_user_input":null}}`} {
+		spec := AcpSupervisorSpec{DecisionHarness: core.HarnessKindCodex, Environment: map[string]string{codexConfigEnv: invalid}}
+		if err := spec.prepareBridgeProcess(nil); err == nil || !strings.Contains(err.Error(), codexConfigEnv) {
+			t.Fatalf("config %s: %v", invalid, err)
+		}
+	}
+}
+
+func TestNativeQuestionsYieldOnlyToGrantedDecisions(t *testing.T) {
+	parent, message, child := core.SubagentMcpRoleParent, core.SubagentMcpRoleMessageOnly, core.SubagentMcpRoleChild
+	for _, tc := range []struct {
+		role              *core.SubagentMcpRole
+		builtIn, suppress bool
+	}{
+		{&parent, true, true},
+		{&message, true, true},
+		{&child, true, false},
+		{nil, true, false},
+		{&parent, false, false},
+	} {
+		env := map[string]string{opencodeContent: `{"permissions":[{"action":"question","resource":"*","effect":"allow"}]}`}
+		launch := PreparedHarnessLaunch{harness: core.HarnessKindOpenCode, usesBridgeProviders: tc.builtIn, Spec: AcpSupervisorSpec{Environment: env}}
+		launch.setDecisionGrant(tc.role)
+		bridge := launch.Spec
+		if err := bridge.prepareBridgeProcess(nil); err != nil {
+			t.Fatal(err)
+		}
+		want := [][]string{{"question", "allow"}}
+		if tc.suppress {
+			want = append(want, []string{"question", "deny"})
+		}
+		got := jsonGhRulesTestRules(t, bridge.Environment[opencodeContent], "action", "effect")
+		if !slices.EqualFunc(got, want, slices.Equal) || strings.Contains(env[opencodeContent], "deny") {
+			t.Fatalf("case %+v: rules %v, want %v, original %v", tc, got, want, env)
 		}
 	}
 }

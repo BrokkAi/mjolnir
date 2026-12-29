@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"fmt"
 	"log/slog"
+	"os"
 	"path/filepath"
 	"slices"
 
@@ -14,7 +15,7 @@ import (
 // Vibe requires workspace trust to load project instructions. Recompute it
 // after a move or a launch reload, using the paths the bridge will actually see.
 // Vibe resolves Windows junctions, which only core.EvalSymlinks follows.
-func stageVibeWorkspaceTrust(spec *LaunchSpec) error {
+func stageVibeProfile(spec *LaunchSpec) error {
 	home, _ := core.LookupEnvironment(spec.Environment, spec.Harness.HomeEnv())
 	if home == "" {
 		return nil // A standalone bridge can manage its own home.
@@ -29,6 +30,26 @@ func stageVibeWorkspaceTrust(spec *LaunchSpec) error {
 	}
 	if err := core.AtomicWrite(filepath.Join(home, "trusted_folders.toml"), body.Bytes()); err != nil {
 		return fmt.Errorf("write Mistral Vibe workspace trust: %w", err)
+	}
+
+	// Vibe appends disabled_tools across layers. Keep our denial separate
+	// so a reload can withdraw it without disturbing the user's choices.
+	root, ok := spec.workerRoot()
+	sessionID, _ := core.LookupEnvironment(spec.Environment, "MJ_SESSION_ID")
+	if !ok || !privateStagedHome(root, sessionID, home) {
+		return nil
+	}
+	dir := filepath.Join(home, "config.d")
+	path := filepath.Join(dir, "mjolnir-session.toml")
+	if !dirOrAbsent(dir) || !regularFileOrAbsent(path) {
+		return fmt.Errorf("expected a private Mistral Vibe configuration file at %q", path)
+	}
+	if spec.offersDecisions() {
+		if err := core.AtomicWrite(path, []byte("disabled_tools = [\"ask_user_question\"]\n")); err != nil {
+			return fmt.Errorf("write Mistral Vibe session configuration: %w", err)
+		}
+	} else if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
+		return fmt.Errorf("remove Mistral Vibe session configuration: %w", err)
 	}
 	return nil
 }

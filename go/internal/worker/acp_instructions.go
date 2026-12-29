@@ -48,8 +48,7 @@ func compose(ctx context.Context, spec *LaunchSpec, mcpAvailable bool, events *R
 		HistoryTools:    mcpAvailable && spec.ProjectMemory != nil && spec.ProjectMemory.HistorySocket != nil,
 		InstructionRole: spec.InstructionRole,
 	}
-	if socket := spec.SubagentMCPSocket; socket != nil && mcpAvailable &&
-		(spec.Harness != core.HarnessKindClaude || socket.ProfileRegistration) {
+	if socket := spec.SubagentMCPSocket; mcpAvailable && socket.givesAgentTools(spec.Harness) {
 		facts.Agents = &core.AgentTools{
 			Role:                 socket.Role,
 			ReviewTools:          socket.ReviewTools,

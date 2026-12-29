@@ -35,7 +35,7 @@ func TestVibeWorkspaceTrustResolvesLinksAndReplacesOldPaths(t *testing.T) {
 		Cwd:                   link,
 		AdditionalDirectories: []string{workspace, "linked worktree", "removed worktree"},
 	}
-	if err := stageVibeWorkspaceTrust(&spec); err != nil {
+	if err := stageVibeProfile(&spec); err != nil {
 		t.Fatal(err)
 	}
 	var file struct {
@@ -55,4 +55,55 @@ func TestVibeWorkspaceTrustResolvesLinksAndReplacesOldPaths(t *testing.T) {
 	if !slices.Equal(file.Trusted, want) {
 		t.Fatalf("trusted paths = %q, want %q", file.Trusted, want)
 	}
+}
+
+func TestVibeDecisionToolReload(t *testing.T) {
+	root := t.TempDir()
+	bridge := filepath.Join(root, "bridge.json")
+	home := filepath.Join(root, "profiles", "session")
+	dir := filepath.Join(home, "config.d")
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	user := filepath.Join(dir, "user.toml")
+	const original = "disabled_tools = ['bash']\n"
+	if err := os.WriteFile(user, []byte(original), 0600); err != nil {
+		t.Fatal(err)
+	}
+	spec := LaunchSpec{
+		Harness: core.HarnessKindVibe, BridgeSpecPath: &bridge, Cwd: root,
+		Environment: map[string]string{"VIBE_HOME": home, "MJ_SESSION_ID": "session"},
+	}
+	path := filepath.Join(dir, "mjolnir-session.toml")
+	stage := func(id string, socket *SubagentMcpSocket, disabled bool) {
+		t.Helper()
+		spec.Environment["MJ_SESSION_ID"] = id
+		spec.SubagentMCPSocket = socket
+		if err := stageVibeProfile(&spec); err != nil {
+			t.Fatal(err)
+		}
+		if disabled {
+			var config struct {
+				Disabled []string `toml:"disabled_tools"`
+			}
+			if _, err := toml.DecodeFile(path, &config); err != nil {
+				t.Fatal(err)
+			}
+			if !slices.Equal(config.Disabled, []string{"ask_user_question"}) {
+				t.Fatalf("disabled tools = %q", config.Disabled)
+			}
+		} else if _, err := os.Stat(path); !os.IsNotExist(err) {
+			t.Fatalf("expected no session configuration, stat error = %v", err)
+		}
+		if data, err := os.ReadFile(user); err != nil || string(data) != original {
+			t.Fatalf("user configuration = %q, error = %v", data, err)
+		}
+	}
+	parent := &SubagentMcpSocket{Role: core.SubagentMcpRoleParent}
+	stage("other", parent, false)
+	stage("session", parent, true)
+	stage("other", nil, true)
+	stage("session", &SubagentMcpSocket{Role: core.SubagentMcpRoleChild}, false)
+	stage("session", &SubagentMcpSocket{Role: core.SubagentMcpRoleMessageOnly}, true)
+	stage("session", nil, false)
 }
