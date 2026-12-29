@@ -8,6 +8,7 @@ package core
 import (
 	"bytes"
 	"context"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -282,5 +283,53 @@ func TestRunCapturingStdoutCollectsMoreThanOnePipeBuffer(t *testing.T) {
 	}
 	if !output.Status.Success() || len(output.Stdout) != 512*1024 {
 		t.Fatalf("status %v, stdout %d bytes", output.Status, len(output.Stdout))
+	}
+}
+
+// The Windows launcher cannot use Cmd.Start to arrange the output copies.
+// Exercise its pipe ownership and wait semantics on every platform.
+func TestOwnedOutputPipesJoinCopiesAndPreserveExitStatus(t *testing.T) {
+	command := exec.Command(TestPython(), "-c",
+		"import os; os.write(1, b'a'*262144); os.write(2, b'b'*262144); os._exit(23)")
+	var combined bytes.Buffer
+	command.Stdout, command.Stderr = &combined, &combined
+	prepareOwnedGroup(command)
+	job, wait, err := spawnWithOutputPipes(command)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer job.close()
+	defer NewProcessGroupGuard(command.Process.Pid).Close()
+	var exit *exec.ExitError
+	if err := wait(); !errors.As(err, &exit) || exit.ProcessState != command.ProcessState || exit.ExitCode() != 23 {
+		t.Fatalf("wait = %v, state = %v", err, command.ProcessState)
+	}
+	want := append(bytes.Repeat([]byte{'a'}, 262144), bytes.Repeat([]byte{'b'}, 262144)...)
+	if !bytes.Equal(combined.Bytes(), want) {
+		t.Fatalf("combined output was reordered or truncated (%d bytes)", combined.Len())
+	}
+}
+
+func TestOwnedOutputPipesBoundDrainAfterLeaderExit(t *testing.T) {
+	command := exec.Command(TestPython(), "-c", `import os, subprocess, sys
+os.write(1, b'a'*262144)
+os.write(2, b'b'*262144)
+subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"], stdout=sys.stdout, stderr=sys.stderr)
+`)
+	var stdout, stderr bytes.Buffer
+	command.Stdout, command.Stderr = &stdout, &stderr
+	command.WaitDelay = time.Second
+	prepareOwnedGroup(command)
+	job, wait, err := spawnWithOutputPipes(command)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer job.close()
+	defer NewProcessGroupGuard(command.Process.Pid).Close()
+	if err := wait(); !errors.Is(err, exec.ErrWaitDelay) || !command.ProcessState.Success() {
+		t.Fatalf("wait = %v, state = %v", err, command.ProcessState)
+	}
+	if stdout.Len() != 262144 || stderr.Len() != 262144 {
+		t.Fatalf("stdout %d and stderr %d after deadline", stdout.Len(), stderr.Len())
 	}
 }

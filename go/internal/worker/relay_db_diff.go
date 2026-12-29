@@ -137,6 +137,7 @@ var relayDBParts = []relayDBPart{
 		{"mailbox_hook_lease", func(s *core.RelaySnapshot) any { return s.MailboxHookLease }},
 	}},
 	{"mailbox_pending", []relayDBPartField{
+		{"scheduled_wakes", func(s *core.RelaySnapshot) any { return s.ScheduledWakes }},
 		{"pending_mailbox_events", func(s *core.RelaySnapshot) any { return s.PendingMailboxEvents }},
 		{"released_finished_keys", func(s *core.RelaySnapshot) any { return s.ReleasedFinishedKeys }},
 		{"finished_key_pins", func(s *core.RelaySnapshot) any { return s.FinishedKeyPins }},

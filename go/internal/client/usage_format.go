@@ -99,6 +99,8 @@ type SessionActivity struct {
 	// BackgroundCommands are commands the agent left running with nothing
 	// waiting on them.
 	BackgroundCommands []core.BackgroundCommand
+	// ScheduledWakes are display-only and do not affect activity.
+	ScheduledWakes []core.ScheduledWakeSummary
 	// ActiveAgentTerminals are agent-owned terminals still running in the relay.
 	ActiveAgentTerminals []core.ActiveAgentTerminal
 	// ActiveUserShells are user shells still owned by the relay. These are
@@ -122,6 +124,7 @@ func SessionActivityOf(operational *core.RelayOperationalState) SessionActivity 
 		PromptInFlight:       operational.ActivePrompt != nil,
 		IdleSinceMs:          cloneInt64(operational.IdleSinceMs),
 		BackgroundCommands:   slices.Clone(operational.BackgroundCommands),
+		ScheduledWakes:       slices.Clone(operational.ScheduledWakes),
 		ActiveAgentTerminals: slices.Clone(operational.ActiveAgentTerminals),
 		ActiveUserShells:     slices.Clone(operational.ActiveUserShells),
 	}

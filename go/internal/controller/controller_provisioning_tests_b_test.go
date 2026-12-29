@@ -62,8 +62,7 @@ func TestFailedNodePreflightRetainsErrorBeforeProvisioning(t *testing.T) {
 	installIsolatedWriter(t)
 	config := sshDockerRegistrationConfig(t)
 	config.Targets["docker"] = provBGuardianSSHBare()
-	requireNoError(t, config.Save())
-	controller := &Controller{Config: config, State: core.NewStateState()}
+	controller := launchController(t, config)
 	registration, err := controller.registerSessionWithExecutor(
 		"codex",
 		"project",
@@ -142,8 +141,7 @@ func TestAFailedLaunchIsRecordedBeforeItsTargetIsRemoved(t *testing.T) {
 	installIsolatedWriter(t)
 	config := sshDockerRegistrationConfig(t)
 	config.Targets["remote"] = provBGuardianSSHBare()
-	requireNoError(t, config.Save())
-	controller := &Controller{Config: config, State: core.NewStateState()}
+	controller := launchController(t, config)
 	registration, err := controller.registerSessionWithExecutor(
 		"codex",
 		"project",
@@ -269,8 +267,7 @@ func TestFinalLaunchRefusalKeepsItsKindThroughStartupCleanup(t *testing.T) {
 	installIsolatedWriter(t)
 	config := sshDockerRegistrationConfig(t)
 	config.Targets["remote"] = provBGuardianSSHBare()
-	requireNoError(t, config.Save())
-	controller := &Controller{Config: config, State: core.NewStateState()}
+	controller := launchController(t, config)
 	registration, err := controller.registerSessionWithExecutor(
 		"codex",
 		"project",

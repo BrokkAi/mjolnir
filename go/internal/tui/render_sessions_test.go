@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/BrokkAi/mjolnir/go/internal/chat"
+	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
 
@@ -96,5 +97,25 @@ func TestSelectionScrollsTheWayTheTableDid(t *testing.T) {
 				}
 			}
 		}
+	}
+}
+
+func TestScheduledWakesLeaveDashboardIdle(t *testing.T) {
+	state := core.RelayOperationalState{
+		Execution:      core.RelayExecutionStateIdle,
+		ScheduledWakes: []core.ScheduledWakeSummary{{ID: "wake"}, {ID: "cron"}},
+	}
+	detail := SessionDetail{activity: client.SessionActivityOf(&state)}
+	facts := SessionRowFacts{detail: &detail, hasVerdict: true, ownIdle: true}
+	if !detail.activity.IsIdle(nil) || detail.activity.IsWorking(nil, false) {
+		t.Fatal("scheduled wakes counted as work")
+	}
+	if got := facts.clock(false); got != "Idle · Scheduled (2)" {
+		t.Errorf("activity clock = %q", got)
+	}
+	state.ScheduledWakes = nil
+	detail.activity = client.SessionActivityOf(&state)
+	if got := facts.clock(false); got != "Idle" {
+		t.Errorf("activity clock after removal = %q", got)
 	}
 }
