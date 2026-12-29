@@ -44,6 +44,21 @@ func (l *smLockedLog) count(level, message string) int {
 	return found
 }
 
+func checkDirectoryFailureWarning(t *testing.T, logs *smLockedLog, id, diagnostic, obstruction string) {
+	t.Helper()
+	// The text handler escapes Windows backslashes and quoted POSIX paths.
+	failure := fmt.Sprintf("failure=%q", diagnostic)
+	current := logs.count("WARN", "current_obstruction=") == 0
+	if obstruction != "" {
+		current = logs.count("WARN", fmt.Sprintf("current_obstruction=%q", obstruction)) == 1
+	}
+	if logs.count("WARN", "") != 1 || logs.count("WARN", "session_id="+id+" ") != 1 || logs.count("WARN", failure) != 1 || !current {
+		logs.mu.Lock()
+		defer logs.mu.Unlock()
+		t.Fatalf("want one session warning with failure %q and current obstruction %q: %s", diagnostic, obstruction, logs.text.String())
+	}
+}
+
 // Each fixture owns its isolated store; fence commands are answered by the
 // stand-in while all other commands exercise the real recovery plan.
 func ownedRecoveryChild(t *testing.T) bool {

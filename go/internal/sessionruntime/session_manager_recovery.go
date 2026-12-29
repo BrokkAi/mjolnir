@@ -729,7 +729,7 @@ func recoverWorkerWithAdmission(ctx context.Context, plan sessiontypes.WorkerRec
 			return WorkerRecoveryOutcome{}, err
 		}
 		startupFailure := exit.HarnessFailedToOpen()
-		confirmedAbsent := false
+		var probe startupDirectoryProbe
 		if startupFailure == nil {
 			if missing, err := workspaceMissing(executor, &plan, observedRevision); err != nil {
 				return WorkerRecoveryOutcome{}, err
@@ -743,17 +743,18 @@ func recoverWorkerWithAdmission(ctx context.Context, plan sessiontypes.WorkerRec
 			switch {
 			case errors.Is(err, core.ErrPathNotDirectory):
 				// The entry blocks startup but still belongs to the session.
+				probe.obstruction = err
 			case err != nil:
 				return WorkerRecoveryOutcome{}, err
 			case present:
 				exit, startupFailure = nil, nil
 			default:
-				confirmedAbsent = true
+				probe.confirmedAbsent = true
 			}
 		}
 		if startupFailure != nil {
 			if sessionID != nil && observedState != nil {
-				outcome, err := settleStartupFailure(ctx, &plan, *sessionID, executor, startupFailure, *observedState, observedRevision, confirmedAbsent)
+				outcome, err := settleStartupFailure(ctx, &plan, *sessionID, executor, startupFailure, *observedState, observedRevision, probe)
 				if err != nil {
 					return WorkerRecoveryOutcome{}, err
 				}
@@ -1049,9 +1050,15 @@ func containerMissing(ctx context.Context, plan *sessiontypes.WorkerRecoveryPlan
 	return WorkerRecoveryOutcome{Kind: WorkerRecoveryOutcomeKindHarnessStartupFailed}, nil
 }
 
+// Only a positive absence permits loss. A zero probe keeps the placement.
+type startupDirectoryProbe struct {
+	confirmedAbsent bool
+	obstruction     error
+}
+
 // settleStartupFailure fences a dead launch before reporting a missing
 // workspace or recording a harness failure. A changed record suppresses it.
-func settleStartupFailure(ctx context.Context, plan *sessiontypes.WorkerRecoveryPlan, sessionID string, executor core.CommandExecutor, failure *core.WorkerHarnessStartupFailure, state core.SessionState, revision string, confirmedAbsent bool) (*WorkerRecoveryOutcome, error) {
+func settleStartupFailure(ctx context.Context, plan *sessiontypes.WorkerRecoveryPlan, sessionID string, executor core.CommandExecutor, failure *core.WorkerHarnessStartupFailure, state core.SessionState, revision string, probe startupDirectoryProbe) (*WorkerRecoveryOutcome, error) {
 	settling, err := core.UpgradeActivityUnlessDraining("worker startup failure settlement")
 	if err != nil {
 		return nil, err
@@ -1072,7 +1079,10 @@ func settleStartupFailure(ctx context.Context, plan *sessiontypes.WorkerRecovery
 		if state != core.SessionStateRunning && state != core.SessionStateDisconnected {
 			return &WorkerRecoveryOutcome{Kind: WorkerRecoveryOutcomeKindSuppressed}, nil
 		}
-		if confirmedAbsent {
+		switch {
+		case probe.obstruction != nil:
+			detail = workerstaging.WorkspaceObstructedDetail(sessionID)
+		case probe.confirmedAbsent:
 			// The live probe confirmed absence and the launch is settled.
 			// The store chooses the remedy from the recovery copy.
 			return &WorkerRecoveryOutcome{
@@ -1081,9 +1091,9 @@ func settleStartupFailure(ctx context.Context, plan *sessiontypes.WorkerRecovery
 				workspaceFailure: failure.Message,
 				ObservedRevision: revision,
 			}, nil
+		default:
+			detail = workerstaging.WorkspaceMissingDetail(sessionID)
 		}
-		// Keep the placement for an obstruction or a non-bare target.
-		detail = workerstaging.WorkspaceMissingDetail(sessionID)
 	}
 	// Only a live record fails here. A `Closing` record belongs to its close,
 	// which finishes from a worker started without its harness
@@ -1095,7 +1105,11 @@ func settleStartupFailure(ctx context.Context, plan *sessiontypes.WorkerRecovery
 	if failed == nil {
 		return &WorkerRecoveryOutcome{Kind: WorkerRecoveryOutcomeKindSuppressed}, nil
 	}
-	slog.Warn("worker failed before configuring its harness", "session_id", sessionID, "failure", failure.Error())
+	log := slog.With("session_id", sessionID, "failure", failure.Error())
+	if probe.obstruction != nil {
+		log = log.With("current_obstruction", probe.obstruction.Error())
+	}
+	log.Warn("worker failed before configuring its harness")
 	return nil, nil
 }
 

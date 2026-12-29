@@ -1892,7 +1892,7 @@ func checkWorkingDirectory(ctx context.Context, root, cwd string, timeout time.D
 		problem = fmt.Sprintf("its file system did not respond within %s", preparationDurationDebug(timeout))
 	default:
 		problem = core.IOErrorDisplay(err)
-		permanent = errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ENOTDIR)
+		permanent = errors.Is(err, fs.ErrNotExist) || core.IsPathNotDirectory(err)
 	}
 	message := fmt.Sprintf("worker working directory %s is unavailable: %s", cwd, problem)
 	RecordStartupFailure(root, step, message)

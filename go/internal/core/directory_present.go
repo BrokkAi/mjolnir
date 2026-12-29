@@ -6,7 +6,6 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
-	"syscall"
 )
 
 // ErrPathNotDirectory marks a file or dangling link at or above a directory path.
@@ -32,7 +31,7 @@ func DirectoryPresent(path string) (bool, error) {
 			}
 			return current == path, nil
 		}
-		if pathNotDirectory(err) {
+		if IsPathNotDirectory(err) {
 			return false, fmt.Errorf("%w: %w", ErrPathNotDirectory, err)
 		}
 		if !errors.Is(err, fs.ErrNotExist) {
@@ -47,10 +46,6 @@ func DirectoryPresent(path string) (bool, error) {
 	}
 }
 
-func pathNotDirectory(err error) bool {
-	return errors.Is(err, syscall.ENOTDIR) || windowsNotDirectory(err)
-}
-
 func directoryLinkError(path string, err error) error {
 	if errors.Is(err, fs.ErrNotExist) {
 		// A link to an unavailable drive is inconclusive.
@@ -63,7 +58,7 @@ func directoryLinkError(path string, err error) error {
 				return fmt.Errorf("cannot inspect %s: %s", path, volumeErr)
 			}
 		}
-	} else if !pathNotDirectory(err) {
+	} else if !IsPathNotDirectory(err) {
 		return fmt.Errorf("cannot inspect %s: %w", path, err)
 	}
 	// Never expose the link target's ErrNotExist as absence.

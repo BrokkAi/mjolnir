@@ -471,18 +471,9 @@ func provePathAbsent(path, answer string, requireDirectory bool) string {
 			continue
 		}
 		if requireDirectory {
-			// A link may lead through an unsearchable directory. With -L,
-			// find matches -type l for broken links but fails on lookup errors.
-			candidate := strings.TrimRight(ancestor, "/")
-			if !strings.HasPrefix(candidate, "/") {
-				candidate = "./" + candidate
-			}
-			fmt.Fprintf(&missing, `p=%s; if [ ! -d "$p" ] && { [ -e "$p" ] || [ -L "$p" ]; }; then
-    if [ ! -e "$p" ]; then
-        broken=$(find -L "$p" -maxdepth 0 -type l -print) && [ -n "$broken" ] || exit 1
-    fi
-    printf 'not-directory\n'; exit 0
-fi; `, core.PosixQuote(candidate))
+			// POSIX test cannot distinguish a dangling link from EACCES or EIO
+			// looking up its target. Both return ErrPathNotDirectory to keep placement.
+			fmt.Fprintf(&missing, `p=%s; if [ ! -d "$p" ] && { [ -e "$p" ] || [ -L "$p" ]; }; then printf 'not-directory\n'; exit 0; fi; `, core.PosixQuote(strings.TrimRight(ancestor, "/")))
 		}
 		parent, ok := pathParent(ancestor)
 		if !ok || parent == "" {
@@ -1269,6 +1260,11 @@ const missingWorkingDirectory = "the worker working directory is missing"
 // deciding the session's fate knows whether a recovery copy can restore it.
 func WorkspaceMissingDetail(sessionID string) string {
 	return WithWorkspaceTrace(sessionID, missingWorkingDirectory)
+}
+
+// WorkspaceObstructedDetail gives recovery steps without exposing the private path.
+func WorkspaceObstructedDetail(sessionID string) string {
+	return fmt.Sprintf("the worker working directory is not a directory; restore the directory, then resume the session, or run `%s` on the computer that runs Mjolnir to see why", core.MjCommand("trace --session "+sessionID))
 }
 
 // WithWorkspaceTrace adds the same trace command before and after the

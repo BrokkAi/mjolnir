@@ -64,7 +64,7 @@ func TestWindowsMissingInstalledWorkerCannotSettleStartupFailure(t *testing.T) {
 		t.Fatal(err)
 	}
 	_, err = store.WorkerTestRunBlocking(context.Background(), id, "settle failed startup", executor, func(ctx context.Context) (struct{}, error) {
-		_, err := settleStartupFailure(ctx, &plan, id, executor, &core.WorkerHarnessStartupFailure{Message: "failure"}, session.State, "", false)
+		_, err := settleStartupFailure(ctx, &plan, id, executor, &core.WorkerHarnessStartupFailure{Message: "failure"}, session.State, "", startupDirectoryProbe{})
 		return struct{}{}, err
 	})
 	var required *launchfence.WorkerInstallRequired

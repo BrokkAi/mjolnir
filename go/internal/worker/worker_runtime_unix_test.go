@@ -188,12 +188,16 @@ func TestHistoryRoundTripsLargeRepliesWithoutDelegationOrDurableEvents(t *testin
 
 func TestWorkingDirectoryExitDistinguishesMissingFromUnreadable(t *testing.T) {
 	const cwd = "private-checkout"
-	for _, cause := range []error{os.ErrNotExist, os.ErrPermission, syscall.ENOSPC} {
+	notDirectory := syscall.ENOTDIR
+	if runtime.GOOS == "windows" {
+		notDirectory = syscall.Errno(267) // ERROR_DIRECTORY
+	}
+	for _, cause := range []error{os.ErrNotExist, notDirectory, os.ErrPermission, syscall.ENOSPC} {
 		root := t.TempDir()
 		err := checkWorkingDirectory(t.Context(), root, cwd, time.Minute, func(string) (os.FileInfo, error) {
 			return nil, &os.PathError{Op: "stat", Path: cwd, Err: cause}
 		})
-		if cause == os.ErrNotExist {
+		if cause == os.ErrNotExist || cause == notDirectory {
 			exit := checkExitRecordNoSpace(t, root, err, true, new(false))
 			if !exit.Failure.WorkingDirectoryUnavailable() || !strings.Contains(exit.Failure.Message, cwd) {
 				t.Fatalf("missing directory diagnostic = %+v", exit.Failure)

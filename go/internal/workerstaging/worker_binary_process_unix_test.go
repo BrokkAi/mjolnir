@@ -91,17 +91,31 @@ func TestDirectoryPresenceNeverReportsAnExistingPathAbsent(t *testing.T) {
 	if err := os.Symlink("unsearchable/below", filepath.Join(root, "inaccessible-link")); err != nil {
 		t.Fatal(err)
 	}
+	executor := &workerTestExecutor{execute: func(command *core.CommandSpec) (core.CommandOutput, error) {
+		run := exec.Command(command.Program, command.Args...)
+		run.Dir = "/"
+		if os.Geteuid() == 0 {
+			run.SysProcAttr = &syscall.SysProcAttr{Credential: &syscall.Credential{Uid: 65534, Gid: 65534}}
+		}
+		output, err := run.Output()
+		if err != nil {
+			var exit *exec.ExitError
+			if !errors.As(err, &exit) {
+				t.Fatal(err)
+			}
+			return core.CommandOutput{Status: exit.ExitCode(), Stdout: output, Stderr: exit.Stderr}, nil
+		}
+		return core.CommandOutput{Stdout: output}, nil
+	}}
 	for _, name := range []string{"unreadable", "unreadable/missing", "unsearchable/below", "inaccessible-link"} {
 		path := filepath.Join(root, name)
-		for _, command := range []core.CommandSpec{DirectoryPresenceCommand(locator, path), WorkerRecoveryCommand(locator, path)} {
-			run := exec.Command(command.Program, command.Args...)
-			run.Dir = "/"
-			if os.Geteuid() == 0 {
-				run.SysProcAttr = &syscall.SysProcAttr{Credential: &syscall.Credential{Uid: 65534, Gid: 65534}}
-			}
-			if output, err := run.Output(); err == nil || len(output) != 0 {
-				t.Errorf("%s, %s: printed %q (%v), want an error", name, command.Purpose, output, err)
-			}
+		available, err := DirectoryAvailable(locator, path, executor)
+		if available || err == nil || (name != "inaccessible-link" && errors.Is(err, core.ErrPathNotDirectory)) {
+			t.Errorf("%s: available=%v, error=%v, want inspection failure", name, available, err)
+		}
+		command := WorkerRecoveryCommand(locator, path)
+		if output, err := executor.Execute(&command); err != nil || output.Status == 0 || len(output.Stdout) != 0 {
+			t.Errorf("%s: recovery output=%+v (%v), want unknown", name, output, err)
 		}
 	}
 }

@@ -570,7 +570,7 @@ func TestWindowsRecoveryTypedMissingWorkingDirectoryIsWorkspaceMissing(t *testin
 	}
 	t.Setenv("MJ_INSTANCE", "directory-obstruction")
 	const directory = `D:\work\private-checkout`
-	const diagnostic = "worker working directory " + directory + " is unavailable: path is not a directory"
+	const diagnostic = "worker working directory " + directory + " is unavailable: The system cannot find the path specified. (os error 3)"
 	owned, probe := windowsExitFixture(t, "windows-missing-directory")
 	owned.plan.Workspace = &sessiontypes.WorkerWorkspace{Directory: directory}
 	var observed MissingTargetObservation
@@ -659,16 +659,10 @@ func TestWindowsRecoveryTypedMissingWorkingDirectoryIsWorkspaceMissing(t *testin
 		t.Fatalf("want Error at original placement: %+v, %v", failed, err)
 	}
 	trace := "mj --instance=directory-obstruction trace --session " + id
-	if !strings.Contains(*failed.LastError, trace) || strings.Contains(*failed.LastError, "private-checkout") || *failed.LastError != workerstaging.WorkspaceMissingDetail(id) {
+	if !strings.Contains(*failed.LastError, trace) || strings.Contains(*failed.LastError, "private-checkout") || *failed.LastError != workerstaging.WorkspaceObstructedDetail(id) {
 		t.Fatalf("want safe trace guidance: %q", *failed.LastError)
 	}
-	// The text handler quotes the diagnostic and escapes Windows backslashes.
-	detail := strings.ReplaceAll(diagnostic, `\`, `\\`)
-	if logs.count("WARN", "") != 1 || logs.count("WARN", "session_id="+id+" ") != 1 || logs.count("WARN", detail) != 1 {
-		logs.mu.Lock()
-		defer logs.mu.Unlock()
-		t.Fatalf("want one session warning with the obstruction diagnostic: %s", logs.text.String())
-	}
+	checkDirectoryFailureWarning(t, logs, id, diagnostic, directory+" is not a directory")
 }
 
 func TestWindowsRecoveryLocalizedStartupDiskFull(t *testing.T) {

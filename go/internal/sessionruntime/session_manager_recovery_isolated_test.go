@@ -234,7 +234,7 @@ func TestRecoveryStopsAtAMarkedHarnessStartupFailure(t *testing.T) {
 	}
 }
 
-func markedDirectoryFailure(t *testing.T, directory, problem string) (*ownedRecoveryFixture, string) {
+func markedDirectoryFailure(t *testing.T, directory string) (*ownedRecoveryFixture, string) {
 	t.Helper()
 	root := filepath.Join(t.TempDir(), core.LeasedRelaySession)
 	if err := os.Mkdir(root, 0o700); err != nil {
@@ -251,7 +251,7 @@ func markedDirectoryFailure(t *testing.T, directory, problem string) (*ownedReco
 	if err != nil {
 		t.Fatal(err)
 	}
-	diagnostic := "worker working directory " + directory + " is unavailable: " + problem
+	diagnostic := "worker working directory " + directory + " is unavailable: no such file or directory"
 	exit := fmt.Sprintf(`{"launch_id":"current","reason":%q,"harness_startup_failure":{"message":%q,"kind":"working_directory_unavailable","no_space":false}}`, diagnostic, diagnostic)
 	if err := os.WriteFile(filepath.Join(root, core.WorkerLaunchStateFile), launch, 0o600); err != nil {
 		t.Fatal(err)
@@ -280,7 +280,7 @@ func TestPOSIXRecoveryRechecksMarkedWorkingDirectory(t *testing.T) {
 		return
 	}
 	directory := filepath.Join(t.TempDir(), "private checkout")
-	owned, _ := markedDirectoryFailure(t, directory, "no such file")
+	owned, _ := markedDirectoryFailure(t, directory)
 	owned.plan.Workspace = &sessiontypes.WorkerWorkspace{Target: core.ManagedWorktreeTargetLocal{}, Directory: directory}
 	var observations []MissingTargetObservation
 	owned.missingTarget = func(_ context.Context, _ string, obs MissingTargetObservation) (bool, func(), error) {
@@ -335,6 +335,7 @@ func TestPOSIXRecoveryStopsAtObstructedWorkingDirectory(t *testing.T) {
 			if obstruction == "file_ancestor" {
 				directory = filepath.Join(path, "project")
 			}
+			owned, diagnostic := markedDirectoryFailure(t, directory)
 			if obstruction == "dangling_link" {
 				if err := os.Symlink("missing-destination", path); err != nil {
 					t.Fatal(err)
@@ -342,7 +343,6 @@ func TestPOSIXRecoveryStopsAtObstructedWorkingDirectory(t *testing.T) {
 			} else if err := os.WriteFile(path, nil, 0o600); err != nil {
 				t.Fatal(err)
 			}
-			owned, diagnostic := markedDirectoryFailure(t, directory, "path is not a directory")
 			owned.plan.Workspace = &sessiontypes.WorkerWorkspace{Target: core.ManagedWorktreeTargetLocal{}, Directory: directory}
 			expectPrivateDirectoryFailure(t, owned, directory, diagnostic)
 		})
@@ -355,7 +355,7 @@ func TestMarkedDirectoryFailureWithoutWorkspaceKeepsDiagnosticInDaemonLog(t *tes
 	}
 	t.Setenv("MJ_INSTANCE", "directory-failure")
 	const directory = "/private/checkout"
-	owned, diagnostic := markedDirectoryFailure(t, directory, "no such file")
+	owned, diagnostic := markedDirectoryFailure(t, directory)
 	expectPrivateDirectoryFailure(t, owned, directory, diagnostic)
 }
 
@@ -377,15 +377,17 @@ func expectPrivateDirectoryFailure(t *testing.T, owned *ownedRecoveryFixture, di
 	if !owned.plan.SourceTarget.SameResource(failed.Target) {
 		t.Fatalf("failed session lost its placement: %+v", failed.Target)
 	}
+	want := workerstaging.WorkspaceMissingDetail(id)
+	var obstruction string
+	if owned.plan.Workspace != nil {
+		want = workerstaging.WorkspaceObstructedDetail(id)
+		obstruction = "not a directory: " + core.RustDebugString(directory)
+	}
 	trace := "mj --instance=directory-failure trace --session " + id
-	if strings.Contains(*failed.LastError, directory) || !strings.Contains(*failed.LastError, trace) {
-		t.Fatalf("last error names the path or lacks %q: %q", trace, *failed.LastError)
+	if *failed.LastError != want || strings.Contains(*failed.LastError, directory) || !strings.Contains(*failed.LastError, trace) {
+		t.Fatalf("last error = %q, want path-free %q with %q", *failed.LastError, want, trace)
 	}
-	if logs.count("WARN", "") != 1 || logs.count("WARN", "session_id="+id+" ") != 1 || logs.count("WARN", diagnostic) != 1 {
-		logs.mu.Lock()
-		defer logs.mu.Unlock()
-		t.Fatalf("want one session warning with the original diagnostic: %s", logs.text.String())
-	}
+	checkDirectoryFailureWarning(t, logs, id, diagnostic, obstruction)
 }
 
 func probeAndRestartPlan() sessiontypes.WorkerRecoveryPlan {
