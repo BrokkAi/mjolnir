@@ -7342,6 +7342,11 @@
         "internal/chat/chat_active_dispatch.go"
       ]
     },
+    "Copied image link": {
+      "in": [
+        "internal/cli/dashboard_io.go"
+      ]
+    },
     "Copied session ID": {
       "in": [
         "internal/cli/dashboard_actions.go"
@@ -11080,6 +11085,11 @@
         "internal/chat/chat_input_state.go"
       ]
     },
+    "Image preview failed: %s": {
+      "in": [
+        "internal/tui/decision_cards.go"
+      ]
+    },
     "Image ready": {
       "in": [
         "internal/tui/decision_cards.go"
@@ -11988,6 +11998,11 @@
     "Loading history": {
       "in": [
         "internal/tui/resume.go"
+      ]
+    },
+    "Loading image…": {
+      "in": [
+        "internal/tui/decision_cards.go"
       ]
     },
     "Loading projects…": {
@@ -14309,6 +14324,11 @@
     "Opening New session finds what it can run; Detect runtimes checks now.": {
       "in": [
         "internal/tui/setup_results.go"
+      ]
+    },
+    "Opening image in browser…": {
+      "in": [
+        "internal/cli/dashboard_io.go"
       ]
     },
     "Opening imported session…": {
@@ -19822,6 +19842,11 @@
       "in": [
         "internal/chat/components_dialog.go",
         "internal/tui/dialogs_container.go"
+      ]
+    },
+    "Tab then z zoom · v browser": {
+      "in": [
+        "internal/tui/decision_cards.go"
       ]
     },
     "Tab to Ask or Steer · Alt+1-9 choose": {
@@ -32943,6 +32968,11 @@
     "wrote %d bytes to %s": {
       "in": [
         "internal/cli/api_commands.go"
+      ]
+    },
+    "z zoom · v browser": {
+      "in": [
+        "internal/tui/decision_cards.go"
       ]
     },
     "zone %s is outside the requested regions": {

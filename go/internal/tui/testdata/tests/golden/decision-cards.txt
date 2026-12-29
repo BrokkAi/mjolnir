@@ -234,7 +234,7 @@ Alt+g session · Alt+s skip · Alt+↑ scroll · Alt+a view · Tab pane │ ctrl
 │                                      ││┃                                     ▐
 │                                      ││┃ Latency                             ▐
 │                                      ││┃ Before                              ▐
-│                                      ││┃ Image ready                         ▐
+│                                      ││┃ Loading image…                      ▐
 │                                      ││┃ after.png                           ▐
 │                                      ││┃ Image could not be copied: file     ▐
 │                                      ││┃ missing                             ▐
@@ -252,7 +252,7 @@ Alt+g session · Alt+s skip · Alt+↑ scroll · Alt+a view · Tab pane │ ctrl
 │                                      ││┃ ▾ ?1 What does Redis cost per       ▐
 │                                      ││┃      month?                         ▐
 │                                      ││┃ ▾ ?2 Can we roll back?              ▐
-│                                      ││┃ Tab to Ask or Steer · Alt+1-9 choo… ▐
+│                                      ││┃ Tab then z zoom · v browser · Tab … ▐
 │                                      ││┃ Quick reply:                        ▐
 │                                      ││┃  Ask   Steer   Go to Session        ▐
 │                                      ││┃  Dismiss   Skip                     ▐
@@ -267,6 +267,347 @@ Alt+g session · Alt+s skip · Alt+↑ scroll · Alt+a view · Tab pane │ ctrl
 │ + 2 refreshing…                                                              │
 ╰──────────────────────────────────────────────────────────────────────────────╯
 Alt+g session · Alt+s skip · Alt+↑ scroll │ ctrl+b then : / ? palette
+=== loading images (120x80) ===
+╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Priority ────────────────────────────────────────────────────────────────────╮
+│ default ×1                         ≡ ││ Activity (7)   Notifications (4)                                     ‹ 4/4 › │
+╰──────────────────────────────────────╯│                                                                              │
+╭ Sessions ───────────────── ▁   ▄   □ ╮││                                                                             │
+│ Create   Open   Filter: _____________│││ Context                                                                     │
+│                                      │││ ▴ ?1 What does Redis cost per month?                                        │
+│› Priority  4 · 7                     │││     About $180 for the smallest HA pair.                                    │
+│  5m ago  Which storage backend shoul…│││     — infra/pricing.md                                                      │
+│                                      │││ ▾ ?2 Can we roll back?                                                      │
+│hel ──────────────────────────────────│││                                                                             │
+│  ? Migrate the cache               ⋯ │││ You asked                                                                   │
+│  ? Question  podman [1]  codex-1     │││ What changes?                                                               │
+│  │ No messages yet                   │││ Option 2 chosen · Tab to actions · Alt+2 clears                             │
+│  │                                   │││ Quick reply: Prefer the cheaper one.                                        │
+│                                      │││  Ask (keep paused)   Steer & resume                                         │
+│  ? Refactor billing                ⋯ │││  Confirm option 2   Go to Session   Skip                                    │
+│  Question  podman [2]  codex-1       ││                                                                              │
+│  │ No messages yet                   ││                                                                              │
+│  │                                   ││  Newest question · hel (1)                                                   │
+│                                      │││  QUESTION  hel · Newest question · age unknown                              │
+│  × Broken build                    ⋯ │││ Which approach should we take?                                              │
+│  Idle  podman [3]  codex-1           │││ The question stays here until you answer or clear it.                       │
+│  │ No messages yet                   │││ Click this card, or move to it with Alt+[ and Alt+], to answer the form     │
+│  │                                   │││ here; or use Go to Session.                                                 │
+│                                      │││  Go to Session   Skip                                                       │
+│  ! Important update                ⋯ ││                                                                              │
+│  Idle  podman [4]  codex-1           ││                                                                              │
+│  │ No messages yet                   ││  Broken build · hel (1)                                                      │
+│  │                                   ││┃  DECISION  default · Broken build · 5m ago                                  │
+│                                      ││┃ Retry the flaky build?                                                      │
+│  ? Newest question                 ⋯ ││┃ Both pass the load test; they differ in what they cost to run.              │
+│  Question  podman [5]  codex-1       ││┃                                                                             │
+│  │ No messages yet                   ││┃ Recommendation: Postgres, because it is one fewer service to operate.       │
+│  │                                   ││┃                                                                             │
+│                                      ││┃ Load test                                                                   │
+│  ? Older question                  ⋯ ││┃ Backend   p50   p99                                                         ▐
+│  Question  podman [6]  codex-1       ││┃ ────────  ────  ─────                                                       ▐
+│  │ No messages yet                   ││┃ Postgres  2 ms  14 ms                                                       ▐
+│  │                                   ││┃ Redis     1 ms  10 ms                                                       ▐
+│                                      ││┃ 1M keys, 8 clients.                                                         ▐
+│                                      ││┃                                                                             ▐
+│                                      ││┃ Notes                                                                       ▐
+│                                      ││┃ # Risk                                                                      ▐
+│                                      ││┃                                                                             ▐
+│                                      ││┃ Redis needs a new on-call runbook.                                          ▐
+│                                      ││┃                                                                             ▐
+│                                      ││┃ Dashboard                                                                   ▐
+│                                      ││┃ dashboard.png                                                               ▐
+│                                      ││┃ Loading image…                                                              ▐
+│                                      ││┃                                                                             ▐
+│                                      ││┃ Latency                                                                     ▐
+│                                      ││┃ Before                                                                      ▐
+│                                      ││┃ Loading image…                                                              ▐
+│                                      ││┃ after.png                                                                   ▐
+│                                      ││┃ Loading image…                                                              ▐
+│                                      ││┃                                                                             ▐
+│                                      ││┃   1  Use Postgres  recommended                                              ▐
+│                                      ││┃      No new service; p99 is 4 ms slower.                                    ▐
+│                                      ││┃   2  Use Redis                                                              ▐
+│                                      ││┃      Faster, but adds a service to run.                                     ▐
+│                                      ││┃   3  Decide later                                                           ▐
+│                                      ││┃      Blocks the migration.                                                  ▐
+│                                      ││┃                                                                             ▐
+│                                      ││┃ Context                                                                     ▐
+│                                      ││┃ ▾ ?1 What does Redis cost per month?                                        ▐
+│                                      ││┃ ▾ ?2 Can we roll back?                                                      ▐
+│                                      ││┃ Tab then z zoom · v browser · Tab to Ask or Steer · Alt+1-9 choose · Alt+q… ▐
+│                                      ││┃ Quick reply:                                                                ▐
+│                                      ││┃  Ask   Steer   Go to Session   Dismiss   Skip                               ▐
+│                                      │╰──────────────────────────────────────────────────────────────────────────────╯
+│                                      │╭ Targets ▾ ──────────────────────────────────────────────────────────── ▁   ▄ ╮
+│                                      ││  Host / fleet  Targets  CPU  RAM                                 Add machine │
+│                                      │╰──────────────────────────────────────────────────────────────────────────────╯
+│                                      │╭ Profiles ▾ (not refreshed)──────────────────────────────────────────── ▁   ▄ ╮
+│                                      ││ANTHROPIC                                                                     │
+│                                      ││ + refreshing…                                                                │
+│                                      ││OPENAI                                                                        │
+│                                      ││ + 2 refreshing…                                                              │
+╰──────────────────────────────────────╯╰──────────────────────────────────────────────────────────────────────────────╯
+Alt+g session · Alt+s skip · Alt+↑ scroll · Alt+a view · Tab pane │ ctrl+b then g sessions · o next (×1) · : / ? palette
+=== ready images (120x80) ===
+╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Priority ────────────────────────────────────────────────────────────────────╮
+│ default ×1                         ≡ ││ Activity (7)   Notifications (4)                                     ‹ 4/4 › │
+╰──────────────────────────────────────╯│                                                                              │
+╭ Sessions ───────────────── ▁   ▄   □ ╮││                                                                             │
+│ Create   Open   Filter: _____________│││ Context                                                                     │
+│                                      │││ ▴ ?1 What does Redis cost per month?                                        │
+│› Priority  4 · 7                     │││     About $180 for the smallest HA pair.                                    │
+│  5m ago  Which storage backend shoul…│││     — infra/pricing.md                                                      │
+│                                      │││ ▾ ?2 Can we roll back?                                                      │
+│hel ──────────────────────────────────│││                                                                             │
+│  ? Migrate the cache               ⋯ │││ You asked                                                                   │
+│  ? Question  podman [1]  codex-1     │││ What changes?                                                               │
+│  │ No messages yet                   │││ Option 2 chosen · Tab to actions · Alt+2 clears                             │
+│  │                                   │││ Quick reply: Prefer the cheaper one.                                        │
+│                                      │││  Ask (keep paused)   Steer & resume                                         │
+│  ? Refactor billing                ⋯ │││  Confirm option 2   Go to Session   Skip                                    │
+│  Question  podman [2]  codex-1       ││                                                                              │
+│  │ No messages yet                   ││                                                                              │
+│  │                                   ││  Newest question · hel (1)                                                   │
+│                                      │││  QUESTION  hel · Newest question · age unknown                              │
+│  × Broken build                    ⋯ │││ Which approach should we take?                                              │
+│  Idle  podman [3]  codex-1           │││ The question stays here until you answer or clear it.                       │
+│  │ No messages yet                   │││ Click this card, or move to it with Alt+[ and Alt+], to answer the form     │
+│  │                                   │││ here; or use Go to Session.                                                 │
+│                                      │││  Go to Session   Skip                                                       │
+│  ! Important update                ⋯ ││                                                                              │
+│  Idle  podman [4]  codex-1           ││                                                                              │
+│  │ No messages yet                   ││  Broken build · hel (1)                                                      │
+│  │                                   ││┃  DECISION  default · Broken build · 5m ago                                  │
+│                                      ││┃ Retry the flaky build?                                                      │
+│  ? Newest question                 ⋯ ││┃ Both pass the load test; they differ in what they cost to run.              │
+│  Question  podman [5]  codex-1       ││┃                                                                             │
+│  │ No messages yet                   ││┃ Recommendation: Postgres, because it is one fewer service to operate.       ▐
+│  │                                   ││┃                                                                             ▐
+│                                      ││┃ Load test                                                                   ▐
+│  ? Older question                  ⋯ ││┃ Backend   p50   p99                                                         ▐
+│  Question  podman [6]  codex-1       ││┃ ────────  ────  ─────                                                       ▐
+│  │ No messages yet                   ││┃ Postgres  2 ms  14 ms                                                       ▐
+│  │                                   ││┃ Redis     1 ms  10 ms                                                       ▐
+│                                      ││┃ 1M keys, 8 clients.                                                         ▐
+│                                      ││┃                                                                             ▐
+│                                      ││┃ Notes                                                                       ▐
+│                                      ││┃ # Risk                                                                      ▐
+│                                      ││┃                                                                             ▐
+│                                      ││┃ Redis needs a new on-call runbook.                                          ▐
+│                                      ││┃                                                                             ▐
+│                                      ││┃ Dashboard                                                                   ▐
+│                                      ││┃ dashboard.png                                                               ▐
+│                                      ││┃ ▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀                                       ▐
+│                                      ││┃ ▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀                                       ▐
+│                                      ││┃ ▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀                                       ▐
+│                                      ││┃ ▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀                                       ▐
+│                                      ││┃ ▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀                                       ▐
+│                                      ││┃                                                                             ▐
+│                                      ││┃ Latency                                                                     ▐
+│                                      ││┃ Before                                after.png                             ▐
+│                                      ││┃ ▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀ ▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀ ▐
+│                                      ││┃ ▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀ ▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀ ▐
+│                                      ││┃ ▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀ ▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀ ▐
+│                                      ││┃ ▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀ ▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀ ▐
+│                                      ││┃ ▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀ ▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀ ▐
+│                                      ││┃                                                                             ▐
+│                                      ││┃   1  Use Postgres  recommended                                              ▐
+│                                      ││┃      No new service; p99 is 4 ms slower.                                    ▐
+│                                      ││┃   2  Use Redis                                                              ▐
+│                                      ││┃      Faster, but adds a service to run.                                     │
+│                                      ││┃   3  Decide later                                                           │
+│                                      ││┃      Blocks the migration.                                                  │
+│                                      ││┃                                                                             │
+│                                      │╰──────────────────────────────────────────────────────────────────────────────╯
+│                                      │╭ Targets ▾ ──────────────────────────────────────────────────────────── ▁   ▄ ╮
+│                                      ││  Host / fleet  Targets  CPU  RAM                                 Add machine │
+│                                      │╰──────────────────────────────────────────────────────────────────────────────╯
+│                                      │╭ Profiles ▾ (not refreshed)──────────────────────────────────────────── ▁   ▄ ╮
+│                                      ││ANTHROPIC                                                                     │
+│                                      ││ + refreshing…                                                                │
+│                                      ││OPENAI                                                                        │
+│                                      ││ + 2 refreshing…                                                              │
+╰──────────────────────────────────────╯╰──────────────────────────────────────────────────────────────────────────────╯
+Alt+g session · Alt+s skip · Alt+↑ scroll · Alt+a view · Tab pane │ ctrl+b then g sessions · o next (×1) · : / ? palette
+=== zoom images (120x80) ===
+╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Priority ────────────────────────────────────────────────────────────────────╮
+│ default ×1                         ≡ ││ Activity (7)   Notifications (4)                                     ‹ 4/4 › │
+╰──────────────────────────────────────╯│                                                                              │
+╭ Sessions ───────────────── ▁   ▄   □ ╮│  Broken build · hel (1)                                                      │
+│ Create   Open   Filter: _____________││┃  DECISION  default · Broken build · 5m ago                                  │
+│                                      ││┃ Retry the flaky build?                                                      │
+│› Priority  4 · 7                     ││┃ Both pass the load test; they differ in what they cost to run.              │
+│  5m ago  Which storage backend shoul…││┃                                                                             │
+│                                      ││┃ Recommendation: Postgres, because it is one fewer service to operate.       │
+│hel ──────────────────────────────────││┃                                                                             │
+│  ? Migrate the cache               ⋯ ││┃ Load test                                                                   │
+│  ? Question  podman [1]  codex-1     ││┃ Backend   p50   p99                                                         │
+│  │ No messages yet                   ││┃ ────────  ────  ─────                                                       │
+│  │                                   ││┃ Postgres  2 ms  14 ms                                                       │
+│                                      ││┃ Redis     1 ms  10 ms                                                       │
+│  ? Refactor billing                ⋯ ││┃ 1M keys, 8 clients.                                                         │
+│  Question  podman [2]  codex-1       ││┃                                                                             │
+│  │ No messages yet                   ││┃ Notes                                                                       │
+│  │                                   ││┃ # Risk                                                                      │
+│                                      ││┃                                                                             │
+│  × Broken build                    ⋯ ││┃ Redis needs a new on-call runbook.                                          │
+│  Idle  podman [3]  codex-1           ││┃                                                                             │
+│  │ No messages yet                   ││┃ Dashboard                                                                   │
+│  │                                   ││┃ dashboard.png                                                               │
+│                                      ││┃ ▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀ │
+│  ! Important update                ⋯ ││┃ ▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀ │
+│  Idle  podman [4]  codex-1           ││┃ ▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀ │
+│  │ No messages yet                   ││┃ ▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀ │
+│  │                                   ││┃ ▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀ │
+│                                      ││┃ ▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀ │
+│  ? Newest question                 ⋯ ││┃ ▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀ │
+│  Question  podman [5]  codex-1       ││┃ ▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀ │
+│  │ No messages yet                   ││┃ ▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀ │
+│  │                                   ││┃                                                                             │
+│                                      ││┃ Latency                                                                     │
+│  ? Older question                  ⋯ ││┃ Before                                                                      │
+│  Question  podman [6]  codex-1       ││┃ ▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀ │
+│  │ No messages yet                   ││┃ ▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀ │
+│  │                                   ││┃ ▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀ │
+│                                      ││┃ ▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀ │
+│                                      ││┃ ▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀ ▐
+│                                      ││┃ ▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀ ▐
+│                                      ││┃ ▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀ ▐
+│                                      ││┃ ▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀ ▐
+│                                      ││┃ ▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀ ▐
+│                                      ││┃ after.png                                                                   ▐
+│                                      ││┃ ▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀ ▐
+│                                      ││┃ ▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀ ▐
+│                                      ││┃ ▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀ ▐
+│                                      ││┃ ▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀ ▐
+│                                      ││┃ ▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀ ▐
+│                                      ││┃ ▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀ ▐
+│                                      ││┃ ▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀ ▐
+│                                      ││┃ ▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀ ▐
+│                                      ││┃ ▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀ ▐
+│                                      ││┃                                                                             ▐
+│                                      ││┃   1  Use Postgres  recommended                                              ▐
+│                                      ││┃      No new service; p99 is 4 ms slower.                                    ▐
+│                                      ││┃   2  Use Redis                                                              ▐
+│                                      ││┃      Faster, but adds a service to run.                                     ▐
+│                                      ││┃   3  Decide later                                                           ▐
+│                                      ││┃      Blocks the migration.                                                  ▐
+│                                      ││┃                                                                             ▐
+│                                      ││┃ Context                                                                     ▐
+│                                      ││┃ ▾ ?1 What does Redis cost per month?                                        ▐
+│                                      ││┃ ▾ ?2 Can we roll back?                                                      ▐
+│                                      ││┃ z zoom · v browser · Tab to Ask or Steer · Alt+1-9 choose · Alt+q 1-9 cont… ▐
+│                                      ││┃ Quick reply: zv                                                             ▐
+│                                      ││┃  Ask   Steer   Go to Session   Dismiss   Skip                               ▐
+│                                      │╰──────────────────────────────────────────────────────────────────────────────╯
+│                                      │╭ Targets ▾ ──────────────────────────────────────────────────────────── ▁   ▄ ╮
+│                                      ││  Host / fleet  Targets  CPU  RAM                                 Add machine │
+│                                      │╰──────────────────────────────────────────────────────────────────────────────╯
+│                                      │╭ Profiles ▾ (not refreshed)──────────────────────────────────────────── ▁   ▄ ╮
+│                                      ││ANTHROPIC                                                                     │
+│                                      ││ + refreshing…                                                                │
+│                                      ││OPENAI                                                                        │
+│                                      ││ + 2 refreshing…                                                              │
+╰──────────────────────────────────────╯╰──────────────────────────────────────────────────────────────────────────────╯
+Alt+g session · Alt+s skip · Alt+↑ scroll · Alt+a view · Tab actions │ ctrl+b then g sessions · : / ? palette
+=== image opened with viewer code (120x48) ===
+╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Priority ────────────────────────────────────────────────────────────────────╮
+│ default ×1                         ≡ ││ Activity (7)   Notifications (4)                                     ‹ 4/4 › │
+╰──────────────────────────────────────╯│                                                                              │
+╭ Sessions ───────────────── ▁   ▄   □ ╮│┃ Notes                                                                       │
+│ Create   Open   Filter: _____________││┃ # Risk                                                                      │
+│                                      ││┃                                                                             │
+│› Priority  4 · 7                     ││┃ Redis needs a new on-call runbook.                                          │
+│  5m ago  Which storage backend shoul…││┃                                                                             │
+│                                      ││┃ Dashboard                                                                   │
+│hel ──────────────────────────────────││┃ dashboard.png                                                               │
+│  ? Migrate the cache               ⋯ ││┃ ▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀                                       │
+│  ? Question  podman [1]  codex-1     ││┃ ▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀                                       │
+│  │ No messages yet                   ││┃ ▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀                                       │
+│  │                                   ││┃ ▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀                                       │
+│                                      ││┃ ▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀                                       │
+│  ? Refactor billing                ⋯ ││┃                                                                             │
+│  Question  podman [2]  codex-1       ││┃ Latency                                                                     │
+│  │ No messages yet                   ││┃ Before                                after.png                             │
+│  │                                   ││┃ ▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀ ▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀ │
+│                                                                                  ▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀ │
+│  × Broken build                                                                  ▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀ │
+│  Idle  podman [3]  codex-1           ╭ × Web viewer ──────────────────────────╮  ▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀ │
+│  │ No messages yet                   │Web: https://host.ts.net/               │  ▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀ │
+│  │                                   │Viewer code: 123-456                    │                                      │
+│                                      │                                        │                                      │
+│  ! Important update                  │                                        │                                      │
+│  Idle  podman [4]  codex-1           ╰────────────────────────────────────────╯                                      │
+│  │ No messages yet                                                                                                   │
+│  │                                                                                                                   │
+│                                      ││┃      Blocks the migration.                                                  ▐
+│  ? Newest question                 ⋯ ││┃                                                                             ▐
+│  Question  podman [5]  codex-1       ││┃ Context                                                                     ▐
+│  │ No messages yet                   ││┃ ▾ ?1 What does Redis cost per month?                                        ▐
+│  │                                   ││┃ ▾ ?2 Can we roll back?                                                      ▐
+│                                      ││┃ z zoom · v browser · Tab to Ask or Steer · Alt+1-9 choose · Alt+q 1-9 cont… ▐
+│  ? Older question                  ⋯ ││┃ Quick reply: zv                                                             ▐
+│  Question  podman [6]  codex-1       ││┃  Ask   Steer   Go to Session   Dismiss   Skip                               ▐
+│  │ No messages yet                   │╰──────────────────────────────────────────────────────────────────────────────╯
+│  │                                   │╭ Targets ▾ ──────────────────────────────────────────────────────────── ▁   ▄ ╮
+│                                      ││  Host / fleet  Targets  CPU  RAM                                 Add machine │
+│                                      │╰──────────────────────────────────────────────────────────────────────────────╯
+│                                      │╭ Profiles ▾ (not refreshed)──────────────────────────────────────────── ▁   ▄ ╮
+│                                      ││ANTHROPIC                                                                     │
+│                                      ││ + refreshing…                                                                │
+│                                      ││OPENAI                                                                        │
+│                                      ││ + 2 refreshing…                                                              │
+╰──────────────────────────────────────╯╰──────────────────────────────────────────────────────────────────────────────╯
+Alt+g session · Alt+s skip · Alt+↑ scroll · Alt+a view · Tab actions │ ctrl+b then g sessions · : / ? palette
+=== viewer disabled (120x48) ===
+╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Priority ────────────────────────────────────────────────────────────────────╮
+│ default ×1                         ≡ ││ Activity (7)   Notifications (4)                                     ‹ 4/4 › │
+╰──────────────────────────────────────╯│                                                                              │
+╭ Sessions ───────────────── ▁   ▄   □ ╮│┃ Notes                                                                       │
+│ Create   Open   Filter: _____________││┃ # Risk                                                                      │
+│                                      ││┃                                                                             │
+│› Priority  4 · 7                     ││┃ Redis needs a new on-call runbook.                                          │
+│  5m ago  Which storage backend shoul…││┃                                                                             │
+│                                      ││┃ Dashboard                                                                   │
+│hel ──────────────────────────────────││┃ dashboard.png                                                               │
+│  ? Migrate the cache               ⋯ ││┃ ▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀                                       │
+│  ? Question  podman [1]  codex-1     ││┃ ▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀                                       │
+│  │ No messages yet                   ││┃ ▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀                                       │
+│  │                                   ││┃ ▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀                                       │
+│                                      ││┃ ▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀                                       │
+│  ? Refactor billing                ⋯ ││┃                                                                             │
+│  Question  podman [2]  codex-1       ││┃ Latency                                                                     │
+│  │ No messages yet                   ││┃ Before                                after.png                             │
+│  │                                   ││┃ ▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀ ▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀ │
+│                                                                                            ▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀ │
+│  × Broken build                                                                            ▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀ │
+│  Idle  podman [3]  codex-  ╭ × Web viewer ──────────────────────────────────────────────╮  ▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀ │
+│  │ No messages yet         │Viewer disabled                                             │  ▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀ │
+│  │                         │                                                            │                            │
+│                            │                                                            │                            │
+│  ! Important update        ╰────────────────────────────────────────────────────────────╯                            │
+│  Idle  podman [4]  codex-                                                                                            │
+│  │ No messages yet                                                                                                   │
+│  │                                   ││┃   3  Decide later                                                           │
+│                                      ││┃      Blocks the migration.                                                  ▐
+│  ? Newest question                 ⋯ ││┃                                                                             ▐
+│  Question  podman [5]  codex-1       ││┃ Context                                                                     ▐
+│  │ No messages yet                   ││┃ ▾ ?1 What does Redis cost per month?                                        ▐
+│  │                                   ││┃ ▾ ?2 Can we roll back?                                                      ▐
+│                                      ││┃ z zoom · v browser · Tab to Ask or Steer · Alt+1-9 choose · Alt+q 1-9 cont… ▐
+│  ? Older question                  ⋯ ││┃ Quick reply: zv                                                             ▐
+│  Question  podman [6]  codex-1       ││┃  Ask   Steer   Go to Session   Dismiss   Skip                               ▐
+│  │ No messages yet                   │╰──────────────────────────────────────────────────────────────────────────────╯
+│  │                                   │╭ Targets ▾ ──────────────────────────────────────────────────────────── ▁   ▄ ╮
+│                                      ││  Host / fleet  Targets  CPU  RAM                                 Add machine │
+│                                      │╰──────────────────────────────────────────────────────────────────────────────╯
+│                                      │╭ Profiles ▾ (not refreshed)──────────────────────────────────────────── ▁   ▄ ╮
+│                                      ││ANTHROPIC                                                                     │
+│                                      ││ + refreshing…                                                                │
+│                                      ││OPENAI                                                                        │
+│                                      ││ + 2 refreshing…                                                              │
+╰──────────────────────────────────────╯╰──────────────────────────────────────────────────────────────────────────────╯
+Alt+g session · Alt+s skip · Alt+↑ scroll · Alt+a view · Tab actions │ ctrl+b then g sessions · : / ? palette
 === every decision card skipped (120x44) ===
 ╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Priority ────────────────────────────────────────────────────────────────────╮
 │ default ×1                         ≡ ││ Activity (7)   Notifications (4)                                     ‹ 4/4 › │
@@ -294,7 +635,7 @@ Alt+g session · Alt+s skip · Alt+↑ scroll │ ctrl+b then : / ? palette
 │  │                                   │││  Ask (keep paused)   Steer & resume                                         │
 │                                      │││  Confirm option 2   Go to Session   Skip                                    │
 │  ! Important update                ⋯ ││                                                                              │
-│  Idle  podman [4]  codex-1           ││                                                                              ▐
+│  Idle  podman [4]  codex-1           ││                                                                              │
 │  │ No messages yet                   ││  Newest question · hel (1)                                                   ▐
 │  │                                   ││┃  QUESTION  hel · Newest question · age unknown                              ▐
 │                                      ││┃ Loading form…                                                               ▐

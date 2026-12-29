@@ -71,6 +71,7 @@ type decisionInFlight struct {
 // decisionPaneState is the pane's client-local state for Decision Cards,
 // keyed by decision id. It is pruned when the daemon stops publishing a card.
 type decisionPaneState struct {
+	images decisionImages
 	// Only a button focus may activate this exact card and action.
 	button SurfaceControlDecision
 	// selected is the option highlighted for confirmation. Selecting never
@@ -137,6 +138,7 @@ func (d *DashboardState) SetDecisionCards(cards []core.DecisionCard) {
 	state := &d.notifications.decisions
 	state.ensure()
 	published := newPublishedDecisions(cards)
+	state.images.prune(published)
 	prune := func(id string) bool { return published.byID[id] == nil }
 	for id := range state.selected {
 		if prune(id) {
@@ -285,6 +287,28 @@ func (d *DashboardState) handleDecisionKey(key tea.KeyPressMsg, card *core.Decis
 		if isDigit {
 			if digit <= len(card.ContextQA) {
 				d.toggleDecisionContext(card, digit-1)
+			}
+			return DashboardActionNone{}
+		}
+	}
+	if key.Mod == 0 && (key.Code == 'z' || key.Code == 'v') && d.focus != FocusNotifications && d.focus != FocusDecisionReply {
+		if id, ok := readyArtifact(card, ""); ok {
+			if !key.IsRepeat {
+				if key.Code == 'v' {
+					dialog := webDialogLoading()
+					dialog.decisionID, dialog.artifactID = card.DecisionID, id
+					d.mode = ModeWeb{&dialog}
+					return DashboardActionLoadWebAccess{}
+				}
+				// z on a failed preview fetches it again instead of zooming.
+				if state.images.clearFailed(card.DecisionID) {
+					return DashboardActionNone{}
+				}
+				if state.images.zoom == card.DecisionID {
+					state.images.zoom, state.images.reveal = "", ""
+				} else {
+					state.images.zoom, state.images.reveal, state.images.zoomButton = card.DecisionID, card.DecisionID, state.button
+				}
 			}
 			return DashboardActionNone{}
 		}
@@ -568,6 +592,7 @@ func decisionFailureText(err error) string {
 // decisionRow is one drawn row of a card's body. The control is on the
 // first row of an item only, because a control has one hitbox.
 type decisionRow struct {
+	strips       []decisionStrip
 	line         chat.Line
 	control      *SurfaceControlDecision
 	selectable   *chat.SelectableText
@@ -576,8 +601,11 @@ type decisionRow struct {
 }
 
 type decisionRows struct {
-	rows  []decisionRow
-	width int
+	previews []*decisionImage
+	height   int
+	zoom     bool
+	rows     []decisionRow
+	width    int
 }
 
 func (r *decisionRows) blank() { r.rows = append(r.rows, decisionRow{}) }
@@ -765,7 +793,7 @@ func (r *decisionRows) take() []decisionRow {
 	return section
 }
 
-// decisionImageName is how a terminal names an image it does not draw: the
+// decisionImageName is the caption for an image: the
 // agent's label, else the file's name. The label was sanitized by Drawn; the
 // path is data, shown escaped.
 func decisionImageName(ref core.DecisionImageRef) string {
@@ -778,6 +806,28 @@ func decisionImageName(ref core.DecisionImageRef) string {
 	return core.VisiblePath(ref.Path)
 }
 
+func (r *decisionRows) loaded(id string) *decisionImage {
+	for _, p := range r.previews {
+		if p.request.ArtifactID == id {
+			return p
+		}
+	}
+	return nil
+}
+
+func (r *decisionRows) pair(pair core.DecisionEvidenceImagePair, artifacts []core.DecisionArtifact) {
+	left, right := r.loaded(pair.Left.ArtifactID), r.loaded(pair.Right.ArtifactID)
+	a, b := decisionImageName(pair.Left), decisionImageName(pair.Right)
+	column := (r.width - 1) / 2
+	if !r.zoom && left != nil && right != nil && left.pixels != nil && right.pixels != nil && column >= max(cellWidth(a), cellWidth(b), 1) {
+		r.text(a+strings.Repeat(" ", column+1-cellWidth(a))+b, chat.Style{}, 0)
+		r.preview(left, right)
+		return
+	}
+	r.image(pair.Left, artifacts)
+	r.image(pair.Right, artifacts)
+}
+
 func (r *decisionRows) image(ref core.DecisionImageRef, artifacts []core.DecisionArtifact) {
 	r.text(decisionImageName(ref), chat.Style{}, 0)
 	for _, a := range artifacts {
@@ -788,7 +838,16 @@ func (r *decisionRows) image(ref core.DecisionImageRef, artifacts []core.Decisio
 		case core.DecisionArtifactStatusPending:
 			r.text(l10n.T("Copying image…"), chat.Muted(), 0)
 		case core.DecisionArtifactStatusReady:
-			r.text(l10n.T("Image ready"), chat.Muted(), 0)
+			switch p := r.loaded(a.ArtifactID); {
+			case p == nil:
+				r.text(l10n.T("Image ready"), chat.Muted(), 0)
+			case p.err != nil:
+				r.text(l10n.F("Image preview failed: %s", core.SanitizeTerminalText(p.err.Error())), chat.Style{}.Foreground(chat.ThemePalette().Error), 0)
+			case p.pixels == nil:
+				r.text(l10n.T("Loading image…"), chat.Muted(), 0)
+			default:
+				r.preview(p)
+			}
 		case core.DecisionArtifactStatusFailed:
 			message := l10n.T("Image could not be copied")
 			if a.Error != "" {
@@ -800,8 +859,9 @@ func (r *decisionRows) image(ref core.DecisionImageRef, artifacts []core.Decisio
 	}
 }
 
-func (b *decisionBody) layoutStatic(card *core.DecisionCard, width int) {
-	rows := decisionRows{width: width}
+func (b *decisionBody) layoutStatic(in *cardInputs) {
+	card, width := in.decision, in.width
+	rows := decisionRows{width: width, height: in.imageHeight, zoom: in.zoom, previews: in.previews}
 	bold := chat.Style{}.Add(chat.ModifierBold)
 	rows.text(card.Headline, bold, 0)
 	if strings.TrimSpace(card.Summary) != "" {
@@ -840,8 +900,7 @@ func (b *decisionBody) layoutStatic(card *core.DecisionCard, width int) {
 			if block.Title != "" {
 				rows.text(block.Title, bold, 0)
 			}
-			rows.image(block.Left, card.Artifacts)
-			rows.image(block.Right, card.Artifacts)
+			rows.pair(block, card.Artifacts)
 		}
 	}
 	rows.blank()
@@ -872,7 +931,7 @@ func (b *decisionBody) layoutStatic(card *core.DecisionCard, width int) {
 func (b *decisionBody) sections(in *cardInputs) [][]decisionRow {
 	card := in.decision
 	if b.intro == nil {
-		b.layoutStatic(card, in.width)
+		b.layoutStatic(in)
 	}
 	glyphs := chat.ThemeGlyphs()
 	bold := chat.Style{}.Add(chat.ModifierBold)
@@ -969,12 +1028,20 @@ func (c *streamContext) decisionStatusText(card *core.DecisionCard, active bool)
 	if active && state.qaArmed == card.DecisionID {
 		return l10n.F("Context: press 1–%d to toggle, Esc to cancel.", len(card.ContextQA)), chat.Muted()
 	}
+	prefix := ""
+	if _, ok := readyArtifact(card, ""); active && ok {
+		prefix = l10n.T("z zoom · v browser")
+		if c.dashboard.focus == FocusNotifications || c.dashboard.focus == FocusDecisionReply {
+			prefix = l10n.T("Tab then z zoom · v browser")
+		}
+		prefix += " · "
+	}
 	navigation := c.conversation && c.dashboard.focus == FocusSessionDecisions
 	if _, index, chosen := c.dashboard.selectedDecisionOption(card); chosen && (active || !c.conversation) {
 		if !navigation {
-			return l10n.F("Option %d chosen · Tab to actions · Alt+%d clears", index+1, index+1), chat.Muted()
+			return prefix + l10n.F("Option %d chosen · Tab to actions · Alt+%d clears", index+1, index+1), chat.Muted()
 		}
-		return l10n.F("Option %d chosen · Enter edit reply · Alt+%d clears", index+1, index+1), chat.Muted()
+		return prefix + l10n.F("Option %d chosen · Enter edit reply · Alt+%d clears", index+1, index+1), chat.Muted()
 	}
 	// The keys act on the active card, so only it advertises them.
 	if !active {
@@ -987,7 +1054,7 @@ func (c *streamContext) decisionStatusText(card *core.DecisionCard, active bool)
 	if len(card.ContextQA) > 0 {
 		hints = append(hints, l10n.T("Alt+q 1-9 context"))
 	}
-	return strings.Join(hints, " · "), chat.Muted()
+	return prefix + strings.Join(hints, " · "), chat.Muted()
 }
 
 // sessionDecision uses the last painted card identity, so a feed update
@@ -1046,6 +1113,13 @@ func (d *DashboardState) decisionReplyKey(pressed paneKey, repeat bool, card *co
 		return nil
 	}
 	target := &d.notifications.decisions.button
+	// While z holds the view on the image, the focused control may be out of
+	// view: Enter or Esc ends the zoom and shows it instead of acting.
+	if d.focus == button && (pressed.code == tea.KeyEnter || pressed.code == tea.KeyEscape) && d.zoomHoldsView(card.DecisionID) {
+		images := &d.notifications.decisions.images
+		images.zoom, images.reveal = "", ""
+		return DashboardActionNone{}
+	}
 	switch pressed.code {
 	case tea.KeyEnter:
 		if d.focus != button || pressed.modifiers != 0 || repeat || target.DecisionID != card.DecisionID {

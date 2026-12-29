@@ -8,7 +8,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, typ
 import { useShallow } from 'zustand/react/shallow';
 import type { DecisionCard, NotificationCard, PriorityItem, SessionRow, ViewerLaunchFailure } from '../../api/types';
 import { PushBanner } from '../push/PushBanner';
-import { acknowledgeWorkOnOpen, useServerNow, useSessionStore, visiblePriorityNotificationItems } from '../../stores/useSessionStore';
+import { acknowledgeWorkOnOpen, sameCursor, useServerNow, useSessionStore, visiblePriorityNotificationItems } from '../../stores/useSessionStore';
 import { priorityLaunchFailures } from '../../stores/selectors';
 import { setActivityViewing, useActivitySinceViewed, useTrackedActivity } from '../../stores/activitySinceViewed';
 import { usePendingDecisionInputGuard, useUiStore, type PriorityAnchor, type PriorityTab } from '../../stores/useUiStore';
@@ -333,6 +333,23 @@ export default function NotificationsView({ emptyAction }: NotificationsViewProp
   const workspaces = useSessionStore(state => state.meta?.workspaces);
   const sessionsById = useSessionStore(state => state.sessionsById);
   const decisionCards = useSessionStore(state => state.decisionCards);
+  const image = useUiStore(state => state.route.name === 'priority' ? state.route.image : undefined);
+  // A snapshot or delta can precede its separate decision card batch.
+  const cardsCurrent = useSessionStore(state => state.auth === 'signed_in' && sameCursor(state.cursor, state.decisionCardsCursor));
+  useEffect(() => {
+    if (!image || !cardsCurrent) return;
+    const ui = useUiStore.getState();
+    if (ui.route.name !== 'priority' || ui.route.image !== image) return;
+    const card = decisionCards.find(item => item.decision_id === image.decisionId);
+    if (card?.status === 'open' && sessionsById[card.session_id]) {
+      const artifact = card.artifacts?.find(item => item.artifact_id === image.artifactId);
+      if (artifact && artifact.status !== 'failed') return;
+    }
+    ui.pushToast('info', t('This image is no longer available'));
+    ui.setPendingDecisionId(null);
+    ui.navigate({ name: 'priority' }, { replace: true });
+  }, [image, cardsCurrent, decisionCards, sessionsById]);
+
   const priorityNotifications = useSessionStore(state => state.meta?.priority_notifications);
   const priorityActivity = useSessionStore(state => state.meta?.priority_activity);
   const liveLaunchFailures = useSessionStore(useShallow(priorityLaunchFailures));
