@@ -97,15 +97,6 @@ func TestRecoveryFencedExitEvidence(t *testing.T) {
 			t.Fatalf("diagnosis for %q = %v", tc.id, diagnosed)
 		}
 	}
-	// A prior bridge diagnostic cannot overrule an explicit startup verdict.
-	marker = `,"harness_startup_failure":{"message":"failed to open","no_space":false}`
-	reason = "failed to open\nACP bridge stderr:\nThe disk is full."
-	if _, err := deadWorkerExit(&plan, &id, executor); err != nil {
-		t.Fatal(err)
-	}
-	if _, _, blocked := targets.WorkerRestartProblem(&plan.Storage); blocked {
-		t.Fatal("unrelated bridge stderr marked storage full")
-	}
 	launchID, reason, marker = "old", "no space left on device", ""
 	if _, err := deadWorkerExit(&plan, &id, executor); err != nil {
 		t.Fatal(err)
@@ -132,24 +123,27 @@ func TestRecoveryFencedExitEvidence(t *testing.T) {
 		t.Fatal("matching exit did not mark storage full")
 	}
 
-	// Both workers report the full disk to storage. Only the new one
-	// knows it caused the startup failure, so it can retry after a reading.
-	reason = "ACP bridge exited with status 1\nACP bridge stderr:\nThe disk is full."
+	// A full disk in retained stderr warrants a storage reading, but by
+	// itself cannot establish that opening the same harness will succeed.
 	for _, tc := range []struct {
-		host, marker string
-		retry        bool
+		host, cause, verdict string
+		wait, retry          bool
 	}{
-		{"legacy-bridge", `,"harness_startup_failure":{"message":"ACP bridge exited with status 1"}`, false},
-		{"current-bridge", `,"harness_startup_failure":{"message":"ACP bridge exited with status 1","no_space":true}`, true},
+		{"native-full", "Espace disque insuffisant", `,"no_space":true`, true, true},
+		{"native-denied", "access denied", `,"no_space":false`, false, false},
+		{"ambiguous-bridge", "ACP bridge exited with status 1", "", true, false},
+		{"missing-history", "has no native history for session X", "", true, false},
+		{"full-on-open", "write: no space left on device", "", true, true},
 	} {
-		// Each host must enter its own wait.
-		plan.Storage.Host, marker = tc.host, tc.marker
+		plan.Storage.Host = tc.host
+		reason = tc.cause + "\nACP bridge stderr:\nThe disk is full."
+		marker = fmt.Sprintf(`,"harness_startup_failure":{"message":%q%s}`, tc.cause, tc.verdict)
 		exit, err = deadWorkerExit(&plan, &id, executor)
-		if err != nil || exit == nil || !exit.ReportsNoSpace() || (exit.HarnessFailedToOpen() == nil) != tc.retry {
+		if err != nil || exit == nil || exit.ReportsNoSpace() != tc.wait || (exit.HarnessFailedToOpen() == nil) != tc.retry {
 			t.Fatalf("%s startup evidence = %+v, %v", tc.host, exit, err)
 		}
-		if _, _, blocked := targets.WorkerRestartProblem(&plan.Storage); !blocked {
-			t.Fatalf("%s startup stderr did not mark storage full", tc.host)
+		if _, _, blocked := targets.WorkerRestartProblem(&plan.Storage); blocked != tc.wait {
+			t.Fatalf("%s storage blocked = %t, want %t", tc.host, blocked, tc.wait)
 		}
 	}
 }
