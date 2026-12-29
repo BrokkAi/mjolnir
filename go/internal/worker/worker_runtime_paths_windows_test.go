@@ -109,3 +109,43 @@ func TestWindowsIntegrationRegistrationsAreAvailable(t *testing.T) {
 		t.Fatalf("history MCP = %#v", got)
 	}
 }
+
+func TestWindowsDistinctDirectorySpellings(t *testing.T) {
+	for _, tc := range []struct{ ordinary, verbatim string }{
+		{`C:\repo.`, `\\?\C:\repo.`},
+		{`\\server\share\repo.`, `\\?\UNC\server\share\repo.`},
+	} {
+		if workerRuntimePathEqual(tc.ordinary, tc.verbatim) || gitSandboxPathCompare(tc.ordinary, tc.verbatim) == 0 ||
+			gitSandboxStartsWith(tc.verbatim+`\child`, tc.ordinary) {
+			t.Errorf("conflated %q and %q", tc.ordinary, tc.verbatim)
+		}
+		config := core.WorkerLaunchConfig{Cwd: tc.ordinary, WritableDirectories: []string{tc.verbatim}}
+		if got := acpAdditionalDirectories(&config); !reflect.DeepEqual(got, config.WritableDirectories) {
+			t.Errorf("cwd %q dropped distinct writable directory %q: got %q", tc.ordinary, tc.verbatim, got)
+		}
+	}
+}
+
+func TestWindowsMbxRootVolumes(t *testing.T) {
+	for _, tc := range []struct {
+		parent, child string
+		want          bool
+	}{
+		{`C:\cache`, `c:/cache/targets`, true},
+		{`C:\cache`, `D:\cache\targets`, false},
+		{`C:\cache`, `\\?\c:\cache\targets`, true},
+		{`C:\cache.`, `\\?\c:\cache.\targets`, false},
+		{`C:\cache.`, `\\?\c:\cache\targets`, true},
+		{`\\?\C:\cache`, `c:\cache\targets`, true},
+		{`\\?\C:\cache`, `C:\Cache\targets`, false},
+		{`\\host\share\cache`, `\\?\UNC\host\share\cache\targets`, true},
+		{`\\?\UNC\host\share\cache`, `\\host\share\cache\targets`, true},
+		{`\\host\share\cache`, `\\?\UNC\host\other\cache\targets`, false},
+		{`\\host\share\cache`, `//host/share/cache/targets`, true},
+		{`\\host\share\cache`, `\\host\other\cache\targets`, false},
+	} {
+		if got := rawLexicallyEnters(tc.parent, tc.child); got != tc.want {
+			t.Errorf("rawLexicallyEnters(%q, %q) = %t, want %t", tc.parent, tc.child, got, tc.want)
+		}
+	}
+}

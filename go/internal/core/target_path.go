@@ -173,6 +173,41 @@ func windowsVolumeNameLen(path string) int {
 	}
 }
 
+// WindowsPathWithoutVerbatimPrefix gives a drive or UNC name its ordinary
+// spelling for comparison or display. Keep the original path for filesystem
+// operations. Other device namespaces have no ordinary spelling.
+func WindowsPathWithoutVerbatimPrefix(path string) string {
+	rest, ok := strings.CutPrefix(path, `\\?\`)
+	if !ok {
+		return path
+	}
+	if len(rest) >= 2 && rest[1] == ':' && isSSHASCIILetter(rest[0]) && (len(rest) == 2 || rest[2] == '\\') {
+		return rest
+	}
+	if len(rest) > 4 && strings.EqualFold(rest[:4], `UNC\`) {
+		server, share, _ := strings.Cut(rest[4:], `\`)
+		if server != "" && share != "" && share[0] != '\\' {
+			return `\\` + rest[4:]
+		}
+	}
+	return path
+}
+
+// IsWindowsVerbatimFilesystemPath recognizes an extended drive or UNC path
+// whose components can be joined without reinterpreting raw slashes or dots.
+func IsWindowsVerbatimFilesystemPath(path string) bool {
+	ordinary := WindowsPathWithoutVerbatimPrefix(path)
+	if ordinary == path || len(ordinary) == 2 || strings.Contains(path, "/") {
+		return false
+	}
+	for name := range strings.SplitSeq(path, `\`) {
+		if name == "." || name == ".." {
+			return false
+		}
+	}
+	return true
+}
+
 // IsWindowsAbsolute is whether `path` starts at a drive root of a Windows
 // target (`C:\` or `C:/`), whatever this controller's operating system is.
 func IsWindowsAbsolute(path string) bool {
