@@ -66,6 +66,38 @@ func TestExpandsAWindowsHomeWithItsOwnSeparators(t *testing.T) {
 	}
 }
 
+// An SSH host's separators decide what `~` is, whatever this controller is:
+// a Windows host also takes `~\`, and on a POSIX host `\` is a name character.
+func TestExpandsHomeByTheSSHHostsSeparators(t *testing.T) {
+	windows, posix := `C:\Users\Jörg`, "/home/dev"
+	for _, row := range []struct {
+		os         SshHostOs
+		home, path string
+		want       string
+	}{
+		{SshHostOsWindows, windows, "~", windows},
+		{SshHostOsWindows, windows, `~\Doc`, `C:\Users\Jörg\Doc`},
+		{SshHostOsWindows, windows, `~\Documents\`, `C:\Users\Jörg\Documents`},
+		{SshHostOsWindows, windows, `~/dir\日本語`, `C:\Users\Jörg\dir\日本語`},
+		{SshHostOsWindows, windows, `\~\x`, `\~\x`},
+		{SshHostOsPosix, posix, "~", posix},
+		{SshHostOsPosix, posix, `~/foo\bar`, `/home/dev/foo\bar`},
+	} {
+		expanded, err := ExpandHomeForSSH(row.os, row.path, &row.home)
+		if err != nil || expanded != row.want {
+			t.Errorf("%s %q expanded to %q, %v; want %q", row.os, row.path, expanded, err, row.want)
+		}
+	}
+	for _, named := range []string{`~\Doc`, `~alice/x`} {
+		if _, err := ExpandHomeForSSH(SshHostOsPosix, named, &posix); err == nil {
+			t.Errorf("a POSIX host expanded %q", named)
+		}
+	}
+	if _, err := ExpandHomeForSSH(SshHostOsWindows, `~alice\x`, &windows); err == nil {
+		t.Error("a Windows host expanded a named user")
+	}
+}
+
 // The expected texts are what a compiled Rust 1.99.1 prints for
 // `format!("{:?}", OsStr::from_bytes(bytes))`.
 func TestRustOsStrDebugMatchesWhatRustPrints(t *testing.T) {

@@ -47,7 +47,7 @@ func (c *Controller) CompletePath(host core.CompletionHost, prefix string, kind 
 		return core.PathCompletion{}, fmt.Errorf("unknown completion host %T", host)
 	}
 	var home *string
-	needsHome, err := core.NeedsHome(prefix)
+	needsHome, err := cacheHost.NeedsHome(prefix)
 	if err != nil {
 		return core.PathCompletion{}, err
 	}
@@ -58,7 +58,7 @@ func (c *Controller) CompletePath(host core.CompletionHost, prefix string, kind 
 		}
 		home = &resolved
 	}
-	lookup, err := core.ExpandHome(prefix, home)
+	lookup, err := cacheHost.ExpandHome(prefix, home)
 	if err != nil {
 		return core.PathCompletion{}, err
 	}
@@ -95,6 +95,9 @@ func (c *Controller) CompletePath(host core.CompletionHost, prefix string, kind 
 	// sixteen thousand entries unreachable without deleting what the
 	// completion itself typed.
 	insert := core.CommonInsert(prefix, candidates)
+	if cacheHost.SSH != nil {
+		insert = core.CommonInsertForSSH(cacheHost.SSH.Os, prefix, candidates)
+	}
 	truncated := len(candidates) > core.MaxCandidates
 	if truncated {
 		candidates = candidates[:core.MaxCandidates]
@@ -109,13 +112,14 @@ func (c *Controller) CompletePath(host core.CompletionHost, prefix string, kind 
 // Return a candidate in the shape the user typed: a path under a home that
 // was expanded for the host goes back to `~/...`. It reads home as ExpandHome
 // joined it: a Windows home with either separator, whatever this controller
-// is. ok is false for a candidate outside home.
+// is, and without regard to case, as the host compares names. ok is false for
+// a candidate outside home.
 func foldHome(candidate string, home string) (string, bool) {
 	var suffix string
 	var ok bool
 	trailing := strings.HasSuffix(candidate, "/")
 	if core.IsWindowsAbsolute(home) {
-		suffix, ok = core.StripPrefixForSSH(core.SshHostOsWindows, candidate, home)
+		suffix, ok = core.StripWindowsPrefixIgnoringCase(candidate, home)
 		trailing = trailing || strings.HasSuffix(candidate, `\`)
 	} else {
 		suffix, ok = core.PathStripPrefix(candidate, home)

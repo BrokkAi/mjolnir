@@ -82,14 +82,34 @@ func userHomeAsSet() (string, bool) {
 // supported.
 func NeedsHome(path string) (bool, error) {
 	components := pathComponents(path)
-	if len(components) == 0 {
+	if len(components) == 0 || components[0].kind != pathComponentNormal {
 		return false, nil
 	}
-	first := components[0]
-	if first.text == "~" {
+	return homeShorthand(components[0].text)
+}
+
+// NeedsHomeForSSH is NeedsHome for a path on an SSH host running os, read by
+// that host's separators whatever this controller is: a Windows host also
+// takes `~\`, and on a POSIX host `\` is an ordinary character.
+func NeedsHomeForSSH(os SshHostOs, path string) (bool, error) {
+	separators := "/"
+	if os.IsWindows() {
+		separators = `/\`
+	}
+	first := path
+	if end := strings.IndexAny(path, separators); end >= 0 {
+		first = path[:end]
+	}
+	return homeShorthand(first)
+}
+
+// homeShorthand reads the first component of a path: `~` asks for home, and
+// another name starting with `~` names a user, which is refused.
+func homeShorthand(first string) (bool, error) {
+	if first == "~" {
 		return true, nil
 	}
-	if first.kind == pathComponentNormal && strings.HasPrefix(first.text, "~") {
+	if strings.HasPrefix(first, "~") {
 		return false, RefusalUnusablef("Named-user paths are unsupported; use ~/ or an explicit path.")
 	}
 	return false, nil
@@ -105,11 +125,8 @@ func ExpandHome(path string, home *string) (string, error) {
 	if !needs {
 		return path, nil
 	}
-	if home == nil {
-		return "", errors.New("Cannot expand ~: the home directory is unavailable.")
-	}
-	if !IsProjectAbsolute(*home) {
-		return "", errors.New("Cannot expand ~: the home directory must be absolute.")
+	if err := usableHome(home); err != nil {
+		return "", err
 	}
 	rest := ""
 	for _, component := range pathComponents(path)[1:] {
@@ -120,6 +137,36 @@ func ExpandHome(path string, home *string) (string, error) {
 		return JoinForSSH(SshHostOsWindows, *home, rest), nil
 	}
 	return Join(*home, rest), nil
+}
+
+// ExpandHomeForSSH is ExpandHome for a path on an SSH host running os, read
+// and joined by that host's separators (see NeedsHomeForSSH).
+func ExpandHomeForSSH(os SshHostOs, path string, home *string) (string, error) {
+	needs, err := NeedsHomeForSSH(os, path)
+	if err != nil {
+		return "", err
+	}
+	if !needs {
+		return path, nil
+	}
+	if err := usableHome(home); err != nil {
+		return "", err
+	}
+	rest := namedComponentsForSSH(os, path)[1:]
+	if len(rest) == 0 {
+		return *home, nil
+	}
+	return JoinForSSH(os, *home, strings.Join(rest, "/")), nil
+}
+
+func usableHome(home *string) error {
+	if home == nil {
+		return errors.New("Cannot expand ~: the home directory is unavailable.")
+	}
+	if !IsProjectAbsolute(*home) {
+		return errors.New("Cannot expand ~: the home directory must be absolute.")
+	}
+	return nil
 }
 
 // ExpandLocal is ExpandHome with this user's home. It asks for the home only

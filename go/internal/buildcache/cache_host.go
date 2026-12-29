@@ -149,22 +149,45 @@ func (h CacheHost) IsLocal() bool { return h.SSH == nil }
 // ResolveTargetInputPath resolves the login home on the machine that owns an
 // editable path.
 func ResolveTargetInputPath(target core.TargetTemplate, path string, executor core.CommandExecutor) (string, error) {
-	needsHome, err := core.NeedsHome(path)
+	host, err := CacheHostForPathTarget(target)
+	if err != nil {
+		return "", err
+	}
+	return host.ResolveInputPath(path, executor)
+}
+
+// ResolveInputPath expands a leading `~` in path to this host's login home,
+// asking the host for it only when path has one.
+func (h CacheHost) ResolveInputPath(path string, executor core.CommandExecutor) (string, error) {
+	needsHome, err := h.NeedsHome(path)
 	if err != nil {
 		return "", err
 	}
 	if !needsHome {
 		return path, nil
 	}
-	host, err := CacheHostForPathTarget(target)
+	home, err := h.Home(executor)
 	if err != nil {
 		return "", err
 	}
-	home, err := host.Home(executor)
-	if err != nil {
-		return "", err
+	return h.ExpandHome(path, &home)
+}
+
+// NeedsHome is core.NeedsHome read by this host's separators: an SSH host's
+// own, whatever this controller is.
+func (h CacheHost) NeedsHome(path string) (bool, error) {
+	if h.SSH == nil {
+		return core.NeedsHome(path)
 	}
-	return core.ExpandHome(path, &home)
+	return core.NeedsHomeForSSH(h.SSH.Os, path)
+}
+
+// ExpandHome is core.ExpandHome read and joined by this host's separators.
+func (h CacheHost) ExpandHome(path string, home *string) (string, error) {
+	if h.SSH == nil {
+		return core.ExpandHome(path, home)
+	}
+	return core.ExpandHomeForSSH(h.SSH.Os, path, home)
 }
 
 // HostPlatform is a cache host's operating system, which decides which of

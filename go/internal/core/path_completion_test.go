@@ -84,17 +84,18 @@ func TestWindowsSSHCompletionListsOneDirectoryInOneCmdLine(t *testing.T) {
 			kind:  CompletionKindDirectories,
 			line:  prefix + `"C:\Users\Jörg\."` + directories,
 			stdout: cmdUnicodeListing(cmdLine("mj:directories"), cmdLine("projects"), cmdLine("PROTO"), cmdLine("AppData"),
-				// An unpaired surrogate is not text.
-				append(cmdLine("pro"), 0xD800)),
-			want: []string{`C:\Users\Jörg\PROTO\`, `C:\Users\Jörg\projects\`},
+				// An unpaired surrogate is not text; U+FFFD itself is a character.
+				append(cmdLine("pro"), 0xD800), cmdLine("pro\uFFFDx")),
+			want: []string{`C:\Users\Jörg\PROTO\`, `C:\Users\Jörg\projects\`, "C:\\Users\\Jörg\\pro\uFFFDx\\"},
 		},
 		{
-			name:   "drive root with forward slashes, any kind",
-			typed:  `C:/`,
-			kind:   CompletionKindAny,
-			line:   prefix + `"C:\."` + withFiles,
-			stdout: cmdUnicodeListing(cmdLine("mj:directories"), cmdLine("Program Files"), cmdLine("Users"), cmdLine("mj:files"), cmdLine("pagefile.sys")),
-			want:   []string{"C:/Program Files/", "C:/Users/", "C:/pagefile.sys"},
+			name:  "drive root with forward slashes, any kind",
+			typed: `C:/`,
+			kind:  CompletionKindAny,
+			line:  prefix + `"C:\."` + withFiles,
+			stdout: cmdUnicodeListing(cmdLine("mj:directories"), cmdLine("Program Files"), cmdLine("Users"),
+				cmdLine("mj:files"), cmdLine("pagefile.sys"), cmdLine("report\uFFFD.txt"), append(cmdLine("bad"), 0xDC00)),
+			want: []string{"C:/Program Files/", "C:/Users/", "C:/pagefile.sys", "C:/report\uFFFD.txt"},
 		},
 		{
 			name:  "cmd metacharacters and Unicode",
@@ -158,6 +159,29 @@ func TestWindowsSSHCompletionSendsNoCommandForAnUnquotablePath(t *testing.T) {
 		got, err := SSHCompletions(&ssh, typed, CompletionKindAny, executor)
 		if err != nil || len(got) != 0 {
 			t.Fatalf("%q: completions = %q, %v", typed, got, err)
+		}
+	}
+}
+
+// A Windows host matches names as it compares them, so the text they share
+// extends what was typed in another case or with the other separator. A POSIX
+// host's names differ in case.
+func TestCommonInsertForSSHExtendsWindowsTextAsTheHostComparesNames(t *testing.T) {
+	for _, test := range []struct {
+		os         SshHostOs
+		typed      string
+		candidates []string
+		want       string
+	}{
+		{SshHostOsWindows, `C:\p`, []string{`C:\Projects\`, `C:\Proposals\`}, `C:\Pro`},
+		{SshHostOsWindows, `C:\p`, []string{`C:\PROFILES\`, `C:\projects\`}, `C:\PRO`},
+		{SshHostOsWindows, `~\p`, []string{"~/Projects/", "~/Proposals/"}, "~/Pro"},
+		{SshHostOsWindows, `C:\x`, []string{`C:\Projects\`, `C:\Proposals\`}, ""},
+		{SshHostOsPosix, "/srv/p", []string{"/srv/Projects/", "/srv/Proposals/"}, ""},
+	} {
+		got := CommonInsertForSSH(test.os, test.typed, test.candidates)
+		if test.want == "" && got != nil || test.want != "" && (got == nil || *got != test.want) {
+			t.Errorf("%s %q %q: insert = %v, want %q", test.os, test.typed, test.candidates, got, test.want)
 		}
 	}
 }

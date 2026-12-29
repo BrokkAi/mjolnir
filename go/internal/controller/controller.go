@@ -2070,24 +2070,13 @@ func finishConfigMapRename[T any](entries map[string]T, oldID string, newID stri
 // Resolve the login home on a configured machine, for the Settings screen's
 // path fields. A machine, not a runtime, is what owns a home directory.
 func ResolveMachineInputPath(machine core.Machine, path string, executor core.CommandExecutor) (string, error) {
-	needsHome, err := core.NeedsHome(path)
-	if err != nil {
-		return "", err
-	}
-	if !needsHome {
-		return path, nil
-	}
 	// An EC2 instance does not exist until a session starts, so the only home
 	// this screen can resolve is this machine's.
 	host, err := buildcache.CacheHostForPathMachine(machine)
 	if err != nil {
 		return "", err
 	}
-	home, err := host.Home(executor)
-	if err != nil {
-		return "", err
-	}
-	return core.ExpandHome(path, &home)
+	return host.ResolveInputPath(path, executor)
 }
 
 func now() string {

@@ -17,6 +17,8 @@ import (
 	"os"
 	"slices"
 	"strings"
+	"unicode"
+	"unicode/utf16"
 	"unicode/utf8"
 )
 
@@ -297,15 +299,14 @@ func sshWindowsCompletions(ssh *SshTarget, prefix string, kind CompletionKind, e
 		return nil, err
 	}
 	directories, files := parseWindowsCompletionListing(output.Stdout)
-	wanted := strings.ToUpper(fragment)
 	matches := []string{}
 	for _, name := range directories {
-		if strings.HasPrefix(strings.ToUpper(name), wanted) {
+		if _, ok := cutWindowsPrefix(name, fragment); ok {
 			matches = append(matches, directory+name+separator)
 		}
 	}
 	for _, name := range files {
-		if kind == CompletionKindAny && strings.HasPrefix(strings.ToUpper(name), wanted) {
+		if _, ok := cutWindowsPrefix(name, fragment); ok && kind == CompletionKindAny {
 			matches = append(matches, directory+name)
 		}
 	}
@@ -344,27 +345,88 @@ func windowsCompletionLine(directory string, kind CompletionKind) (string, error
 // parseWindowsCompletionListing reads what windowsCompletionLine prints. The
 // listing starts at its first line, after anything the outer shell's AutoRun
 // printed; without it, `cd` failed and there is nothing to list. A name with
-// U+FFFD, which an unpaired surrogate decodes to, is skipped.
+// an unpaired surrogate, which no text can spell, is skipped.
 func parseWindowsCompletionListing(stdout []byte) (directories, files []string) {
 	start := bytes.Index(stdout, utf16LE(windowsCompletionDirectories+"\r\n"))
 	if start < 0 {
 		return nil, nil
 	}
-	text, ok := DecodeUTF16LE(stdout[start:])
+	units, ok := utf16LEUnits(stdout[start:])
 	if !ok {
 		slog.Debug("path completion listing is not UTF-16", "bytes", len(stdout)-start)
 		return nil, nil
 	}
-	section := &directories
-	for name := range strings.SplitSeq(strings.TrimPrefix(text, windowsCompletionDirectories+"\r\n"), "\r\n") {
-		switch {
-		case name == windowsCompletionFiles:
+	var section *[]string
+	// No file name has a line break, and neither unit is half of a
+	// surrogate pair, so the units split into lines as they are.
+	for _, line := range splitUTF16Lines(units) {
+		name := utf16.Decode(line)
+		switch text := string(name); {
+		case text == windowsCompletionDirectories:
+			section = &directories
+		case text == windowsCompletionFiles:
 			section = &files
-		case name != "" && !strings.ContainsRune(name, utf8.RuneError):
-			*section = append(*section, name)
+		case text != "" && section != nil && slices.Equal(utf16.Encode(name), line):
+			*section = append(*section, text)
 		}
 	}
 	return directories, files
+}
+
+// splitUTF16Lines splits units at each LF, dropping a CR before it.
+func splitUTF16Lines(units []uint16) [][]uint16 {
+	var lines [][]uint16
+	for len(units) > 0 {
+		end := slices.Index(units, '\n')
+		if end < 0 {
+			end = len(units)
+		}
+		line := units[:end]
+		if n := len(line); n > 0 && line[n-1] == '\r' {
+			line = line[:n-1]
+		}
+		lines = append(lines, line)
+		units = units[min(end+1, len(units)):]
+	}
+	return lines
+}
+
+// sameWindowsName is whether a and b are one character in a Windows path,
+// as the host compares them: either separator, and letters without regard
+// to case (rune by rune, like NTFS's upcase table).
+func sameWindowsName(a, b rune) bool {
+	return a == b || unicode.ToUpper(a) == unicode.ToUpper(b) ||
+		(a == '/' || a == '\\') && (b == '/' || b == '\\')
+}
+
+// cutWindowsPrefix is strings.CutPrefix with sameWindowsName.
+func cutWindowsPrefix(text, prefix string) (string, bool) {
+	for _, want := range prefix {
+		got, size := utf8.DecodeRuneInString(text)
+		if size == 0 || !sameWindowsName(got, want) {
+			return "", false
+		}
+		text = text[size:]
+	}
+	return text, true
+}
+
+// StripWindowsPrefixIgnoringCase is StripPrefixForSSH on a Windows path with
+// names compared as the host compares them (see sameWindowsName). It shapes
+// completion text only; nothing may decide access with it, because
+// StripPrefixForSSH's exact spelling is what keeps a prefix from widening.
+func StripWindowsPrefixIgnoringCase(target, base string) (string, bool) {
+	rest, ok := cutWindowsPrefix(target, strings.TrimRight(base, `/\`))
+	if !ok {
+		return "", false
+	}
+	if rest == "" {
+		return "", true
+	}
+	if rest[0] != '/' && rest[0] != '\\' {
+		return "", false
+	}
+	return strings.ReplaceAll(rest[1:], `\`, "/"), true
 }
 
 // sshCompletionScript prints the names in directory $1 that match the find
@@ -379,6 +441,21 @@ const sshCompletionScript = `CDPATH= cd -P -- "$1" 2>/dev/null || exit 0; ` +
 // CommonInsert returns the single match or the extra shared path prefix
 // that a client can insert without choosing between candidates.
 func CommonInsert(prefix string, candidates []string) *string {
+	return commonInsert(prefix, candidates, func(a, b rune) bool { return a == b })
+}
+
+// CommonInsertForSSH is CommonInsert for candidates from an SSH host running
+// os. A Windows host matched them as it compares names (sameWindowsName), so
+// they share a prefix and extend the typed text the same way; the inserted
+// text is spelled as the first candidate spells it.
+func CommonInsertForSSH(os SshHostOs, prefix string, candidates []string) *string {
+	if os.IsWindows() {
+		return commonInsert(prefix, candidates, sameWindowsName)
+	}
+	return CommonInsert(prefix, candidates)
+}
+
+func commonInsert(prefix string, candidates []string, same func(a, b rune) bool) *string {
 	if len(candidates) == 0 {
 		return nil
 	}
@@ -390,14 +467,20 @@ func CommonInsert(prefix string, candidates []string) *string {
 	for _, next := range candidates[1:] {
 		other := []rune(next)
 		n := 0
-		for n < len(common) && n < len(other) && common[n] == other[n] {
+		for n < len(common) && n < len(other) && same(common[n], other[n]) {
 			n++
 		}
 		common = common[:n]
 	}
-	text := string(common)
-	if len(text) > len(prefix) && strings.HasPrefix(text, prefix) {
-		return &text
+	typed := []rune(prefix)
+	if len(common) <= len(typed) {
+		return nil
 	}
-	return nil
+	for index, character := range typed {
+		if !same(character, common[index]) {
+			return nil
+		}
+	}
+	text := string(common)
+	return &text
 }

@@ -194,14 +194,21 @@ func utf16LE(text string) []byte {
 // DecodeUTF16LE reads what `cmd /u` writes. It fails on an odd number of
 // bytes; an unpaired surrogate becomes U+FFFD.
 func DecodeUTF16LE(data []byte) (string, bool) {
+	units, ok := utf16LEUnits(data)
+	return string(utf16.Decode(units)), ok
+}
+
+// utf16LEUnits is data's UTF-16LE code units, or false for an odd number of
+// bytes.
+func utf16LEUnits(data []byte) ([]uint16, bool) {
 	if len(data)%2 != 0 {
-		return "", false
+		return nil, false
 	}
 	units := make([]uint16, len(data)/2)
 	for i := range units {
 		units[i] = binary.LittleEndian.Uint16(data[i*2:])
 	}
-	return string(utf16.Decode(units)), true
+	return units, true
 }
 
 // WindowsTerminalShell is the words that start an interactive PowerShell in
