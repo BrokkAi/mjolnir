@@ -554,15 +554,25 @@ func (e blockedWindowsRecoveryUpload) ExecuteWithStdinWithoutDeadline(_ *core.Co
 }
 
 func TestWindowsRecoveryUploadDoesNotHoldAdmission(t *testing.T) {
+	if !ownedRecoveryChild(t) {
+		return
+	}
 	source := filepath.Join(t.TempDir(), "worker")
 	if err := os.WriteFile(source, []byte(core.WorkerBuildStamp()), 0600); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("MJ_WORKER_BINARY", source)
-	locator := &core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorSshBare, SSH: &core.SshTarget{Destination: "windows", Os: core.SshHostOsWindows}}
-	plan := sessiontypes.WorkerRecoveryPlan{WindowsProbeLocator: locator, WindowsProbeRoot: `worker`}
+	pinTestWindowsRecoverySource(t, source)
+
+	session := core.LeasedRelaySession
+	target := core.TargetLocatorSshBare{Host: "windows", Workspace: "D:/work/" + session}
+	ssh := &core.SshTarget{Destination: target.Host, Os: core.SshHostOsWindows}
+	owned := newOwnedRecoveryFixture(t, sessiontypes.WorkerRecoveryPlan{
+		SourceTarget:        target,
+		WindowsProbeLocator: &core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorSshBare, SSH: ssh, Workspace: target.Workspace},
+		WindowsProbeRoot:    core.WindowsWorkerDataRoot(),
+	})
 	gate := core.NewRecoveryGate()
-	session := "018f9dd2-a3b4-7c8d-9000-123456789abc"
 	started, release := make(chan struct{}), make(chan struct{})
 	unblock := sync.OnceFunc(func() { close(release) })
 	defer unblock()
@@ -570,7 +580,7 @@ func TestWindowsRecoveryUploadDoesNotHoldAdmission(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	go func() {
-		_, err := recoverWorkerForSession(ctx, gate, plan, false, &session, func(executor core.CancellableProcessExecutor) core.CommandExecutor {
+		_, err := recoverWorkerForSession(ctx, gate, owned.plan, false, &session, func(executor core.CancellableProcessExecutor) core.CommandExecutor {
 			return blockedWindowsRecoveryUpload{executor, started, release}
 		})
 		result <- err
