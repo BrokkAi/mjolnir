@@ -33,6 +33,12 @@ const parityGrandchild = "MJ_PARITY_STOP_GRANDCHILD"
 const parityUnlock = "MJ_PARITY_STOP_UNLOCK"
 const parityPhase = "MJ_PARITY_STOP_PHASE"
 
+// parityStopEvent gives the helper worker a stop event. "graceful" listens on
+// it as a worker does and releases the lock when it is set; "ignore" stops
+// listening before its startup record, so the event exists but nothing
+// answers it.
+const parityStopEvent = "MJ_PARITY_STOP_EVENT"
+
 func parityWaitPath(t *testing.T, path string) {
 	t.Helper()
 	deadline := time.Now().Add(10 * time.Second)
@@ -80,6 +86,23 @@ func parityHelper(t *testing.T) bool {
 		t.Fatal(err)
 	}
 	defer job.Close()
+	stopEvent := os.Getenv(parityStopEvent)
+	var stops chan os.Signal
+	if stopEvent != "" {
+		if err := CreateWorkerStopEvent(pid, birth); err != nil {
+			t.Fatal(err)
+		}
+		stops = make(chan os.Signal, 2)
+		stopListening, err := notifyExternalStop(stops)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if stopEvent == "ignore" {
+			stopListening()
+		} else {
+			defer stopListening()
+		}
+	}
 	phased := os.Getenv(parityPhase) != ""
 	if phased {
 		parityWrite(t, filepath.Join(root, "locked"), []byte("ready"))
@@ -115,6 +138,11 @@ func parityHelper(t *testing.T) bool {
 		defer guard.Drop()
 		parityWrite(t, filepath.Join(root, "bound"), []byte("ready"))
 	}
+	if stopEvent == "graceful" {
+		<-stops
+		parityWrite(t, filepath.Join(root, "flushed"), []byte("ready"))
+		owner.Release()
+	}
 	if os.Getenv(parityUnlock) != "" {
 		owner.Release()
 		parityWrite(t, filepath.Join(root, "unlocked"), []byte("ready"))
@@ -130,7 +158,7 @@ type parityProcess struct {
 	grandchild windows.Handle
 }
 
-func parityStart(t *testing.T, root string, unlock, phase bool) *parityProcess {
+func parityStart(t *testing.T, root string, unlock, phase bool, env ...string) *parityProcess {
 	t.Helper()
 	exe, err := os.Executable()
 	if err != nil {
@@ -144,6 +172,7 @@ func parityStart(t *testing.T, root string, unlock, phase bool) *parityProcess {
 	if phase {
 		cmd.Env = append(cmd.Env, parityPhase+"=1")
 	}
+	cmd.Env = append(cmd.Env, env...)
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
 	}
@@ -367,4 +396,79 @@ func TestUnlockedProbeKeepsRecordBoundToGeneration(t *testing.T) {
 	if err != nil || string(data) != "replacement" {
 		t.Fatalf("record=%q err=%v", data, err)
 	}
+}
+
+// stopAndTime stops the helper worker in root with grace and returns how long
+// the stop took.
+func stopAndTime(t *testing.T, root string, grace time.Duration) time.Duration {
+	t.Helper()
+	started := time.Now()
+	if err := WorkerStopStop(root, grace); err != nil {
+		t.Fatal(err)
+	}
+	return time.Since(started)
+}
+
+func assertFlushed(t *testing.T, root string, want bool) {
+	t.Helper()
+	_, err := os.Stat(filepath.Join(root, "flushed"))
+	if got := err == nil; got != want || (err != nil && !os.IsNotExist(err)) {
+		t.Fatalf("flushed=%v want=%v (%v)", got, want, err)
+	}
+}
+
+func TestGracefulStopLetsWorkerReleaseLockBeforeJobDrain(t *testing.T) {
+	if parityHelper(t) {
+		return
+	}
+	root := t.TempDir()
+	p := parityStart(t, root, false, false, parityStopEvent+"=graceful")
+	if took := stopAndTime(t, root, TermGrace); took >= TermGrace {
+		t.Fatalf("graceful stop took %s, its whole grace", took)
+	}
+	assertFlushed(t, root, true)
+	p.assertStopped(t)
+}
+
+func TestGracefulStopTerminatesJobAfterGraceWhenWorkerDoesNotAnswer(t *testing.T) {
+	if parityHelper(t) {
+		return
+	}
+	root := t.TempDir()
+	p := parityStart(t, root, false, false, parityStopEvent+"=ignore")
+	const grace = 300 * time.Millisecond
+	if took := stopAndTime(t, root, grace); took < grace {
+		t.Fatalf("stop took %s, less than its grace", took)
+	}
+	assertFlushed(t, root, false)
+	p.assertStopped(t)
+	held, err := WorkerRootOwnerIsHeld(root)
+	if err != nil || held {
+		t.Fatalf("held=%v err=%v", held, err)
+	}
+}
+
+// A worker built before the stop event is terminated at once: its grace
+// would only delay the same end.
+func TestGracefulStopOfWorkerWithoutStopEventTerminatesJobAtOnce(t *testing.T) {
+	if parityHelper(t) {
+		return
+	}
+	root := t.TempDir()
+	p := parityStart(t, root, false, false)
+	if took := stopAndTime(t, root, TermGrace); took >= TermGrace {
+		t.Fatalf("stop of a worker without a stop event took %s, its whole grace", took)
+	}
+	p.assertStopped(t)
+}
+
+func TestKillSkipsStopEvent(t *testing.T) {
+	if parityHelper(t) {
+		return
+	}
+	root := t.TempDir()
+	p := parityStart(t, root, false, false, parityStopEvent+"=graceful")
+	stopAndTime(t, root, 0)
+	assertFlushed(t, root, false)
+	p.assertStopped(t)
 }

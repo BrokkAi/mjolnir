@@ -4,3 +4,4 @@ stop: cd /d "%USERPROFILE%" && ".local\share\hel\workers\contract\hel.exe" "work
 stop --kill: cd /d "%USERPROFILE%" && ".local\share\hel\workers\contract\hel.exe" "worker" "stop" "--kill" "--root" ".local\share\hel\workers\contract"
 startup: {"pid":1234,"process_birth":"birth/one"}
 job: Local\mj-worker-1234-birth-one
+stop event: Local\mj-worker-stop-1234-birth-one

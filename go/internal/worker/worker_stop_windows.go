@@ -44,9 +44,11 @@ func rawWorkerStartupRecord(root string) *rawWorkerRecord {
 func stopThisWorker(string) error { return nil }
 
 // WorkerStopStop is worker_stop::stop: stop the worker for root and
-// everything it started, then return. The worker's named job is terminated,
-// and the stop returns once its lock is free.
-func WorkerStopStop(root string, _ time.Duration) error {
+// everything it started, then return. grace is how long the worker may take
+// to stop on its own after its stop event is set, as Unix gives it after
+// TERM; zero, or a worker without a stop event, terminates its named job at
+// once. The stop returns once the lock is free and the job is gone.
+func WorkerStopStop(root string, grace time.Duration) error {
 	recordDeadline := time.Now().Add(workerStopRecordWait)
 	var pid uint32
 	var birth string
@@ -72,8 +74,20 @@ func WorkerStopStop(root string, _ time.Duration) error {
 		}
 		time.Sleep(workerStopPollInterval)
 	}
-	deadline := time.Now().Add(workerStopKillWait)
 	jobName := core.WorkerJobName(pid, birth)
+	if grace > 0 {
+		released, err := stopWorkerGracefully(root, pid, birth, grace)
+		if err != nil {
+			return err
+		}
+		if released {
+			// What the worker left in its job ends as Unix kills what
+			// outlived it in its tree.
+			_, err := core.TerminateAndWaitNamedJob(jobName, workerStopKillWait)
+			return err
+		}
+	}
+	deadline := time.Now().Add(workerStopKillWait)
 	found, err := core.TerminateAndWaitNamedJob(jobName, max(time.Until(deadline), 0))
 	if err != nil {
 		return err
@@ -97,6 +111,32 @@ func WorkerStopStop(root string, _ time.Duration) error {
 		}
 		if !time.Now().Before(deadline) {
 			return fmt.Errorf("worker lock in %s still held after terminating job %s", root, jobName)
+		}
+		time.Sleep(workerStopPollInterval)
+	}
+}
+
+// stopWorkerGracefully sets the stop event of the worker with this pid and
+// birth and waits up to grace for it to release root's lock. False when the
+// worker has no stop event, because it predates it or runs in another Windows
+// session, and when it still holds the lock after grace; the caller then
+// terminates its job.
+func stopWorkerGracefully(root string, pid uint32, birth string, grace time.Duration) (bool, error) {
+	signalled, err := core.SignalNamedEvent(core.WorkerStopEventName(pid, birth))
+	if err != nil || !signalled {
+		return false, err
+	}
+	deadline := time.Now().Add(grace)
+	for {
+		held, err := WorkerRootOwnerIsHeld(root)
+		if err != nil {
+			return false, err
+		}
+		if !held {
+			return true, nil
+		}
+		if !time.Now().Before(deadline) {
+			return false, nil
 		}
 		time.Sleep(workerStopPollInterval)
 	}

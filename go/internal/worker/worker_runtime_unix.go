@@ -2327,6 +2327,12 @@ func runDaemonBody(ctx context.Context, owner *WorkerRootOwner, config core.Work
 	stopSignals := make(chan os.Signal, 2)
 	signal.Notify(stopSignals, os.Interrupt, syscall.SIGTERM)
 	defer signal.Stop(stopSignals)
+	// On Windows a graceful stop sets the worker's stop event instead.
+	stopExternalStop, err := notifyExternalStop(stopSignals)
+	if err != nil {
+		return err
+	}
+	defer stopExternalStop()
 	// Interrupt and terminate stop the worker gracefully; so does the
 	// caller's context.
 	stopping := func() <-chan struct{} {

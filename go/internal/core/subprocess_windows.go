@@ -376,13 +376,67 @@ func (j *OwnedJob) TerminateAndWait(exitCode uint32, timeout time.Duration) erro
 // WorkerJobName is the name of the job a worker with this pid and process
 // birth puts itself in.
 func WorkerJobName(pid uint32, processBirth string) string {
+	return workerObjectName("mj-worker", pid, processBirth)
+}
+
+// WorkerStopEventName is the name of the event a worker with this pid and
+// process birth waits on for a graceful stop, which Windows has in place of
+// SIGTERM. Like the job's name it carries the birth, so a stop never signals
+// a later process that reuses the pid.
+func WorkerStopEventName(pid uint32, processBirth string) string {
+	return workerObjectName("mj-worker-stop", pid, processBirth)
+}
+
+// workerObjectName is the session-local name of a kernel object that belongs
+// to the worker with this pid and process birth.
+func workerObjectName(prefix string, pid uint32, processBirth string) string {
 	sanitized := strings.Map(func(r rune) rune {
 		if r < 0x80 && (r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || r == '-' || r == '_') {
 			return r
 		}
 		return '-'
 	}, processBirth)
-	return fmt.Sprintf(`Local\mj-worker-%d-%s`, pid, sanitized)
+	return fmt.Sprintf(`Local\%s-%d-%s`, prefix, pid, sanitized)
+}
+
+// CreateNamedEvent creates the unsignaled manual-reset event called name,
+// with the default security of this process's token and a handle that
+// children do not inherit. A name another process already holds is an
+// error, because the name must identify this process alone.
+func CreateNamedEvent(name string) (windows.Handle, error) {
+	wide, err := windows.UTF16PtrFromString(name)
+	if err != nil {
+		return 0, err
+	}
+	handle, err := windows.CreateEvent(nil, 1, 0, wide)
+	if err != nil {
+		if handle != 0 {
+			_ = windows.CloseHandle(handle)
+		}
+		return 0, fmt.Errorf("create event %s: %w", name, err)
+	}
+	return handle, nil
+}
+
+// SignalNamedEvent sets the event called name; false when no such event
+// exists.
+func SignalNamedEvent(name string) (bool, error) {
+	wide, err := windows.UTF16PtrFromString(name)
+	if err != nil {
+		return false, err
+	}
+	handle, err := windows.OpenEvent(windows.EVENT_MODIFY_STATE, false, wide)
+	if err != nil {
+		if errors.Is(err, windows.ERROR_FILE_NOT_FOUND) {
+			return false, nil
+		}
+		return false, fmt.Errorf("open event %s: %w", name, err)
+	}
+	defer func() { _ = windows.CloseHandle(handle) }()
+	if err := windows.SetEvent(handle); err != nil {
+		return false, fmt.Errorf("set event %s: %w", name, err)
+	}
+	return true, nil
 }
 
 // TerminateAndWaitNamedJob terminates the job called name and waits for it;
