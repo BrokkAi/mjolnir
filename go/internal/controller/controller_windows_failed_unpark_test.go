@@ -7,6 +7,8 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -18,6 +20,7 @@ import (
 
 type failedWakeReadOnlyExecutor struct {
 	core.ProcessExecutor
+	wantDigest   string
 	present      bool
 	liveness     string
 	launchID     string
@@ -35,6 +38,11 @@ func (e *failedWakeReadOnlyExecutor) Execute(command *core.CommandSpec) (core.Co
 			return core.CommandOutput{Status: e.layoutStatus}, nil
 		}
 		return core.CommandOutput{Status: 1, Stdout: []byte(core.WindowsHomeEntered + "\r\n")}, nil
+	case "verify shared Mjolnir worker":
+		if e.wantDigest != "" && strings.Contains(strings.Join(command.Args, " "), e.wantDigest) {
+			return core.CommandOutput{Stderr: []byte("hel-run-start\n\nhel-run-exit: 0\n")}, nil
+		}
+		return core.CommandOutput{}, errors.New("unexpected store verification")
 	case "detect target platform":
 		e.platforms++
 		return core.CommandOutput{Stdout: []byte("AMD64\n")}, nil
@@ -44,6 +52,9 @@ func (e *failedWakeReadOnlyExecutor) Execute(command *core.CommandSpec) (core.Co
 		}
 		if !strings.Contains(strings.Join(command.Args, " "), "windows-probe") {
 			return core.CommandOutput{}, fmt.Errorf("unexpected command: %v", command.Args)
+		}
+		if !strings.Contains(strings.Join(command.Args, " "), e.wantDigest) {
+			return core.CommandOutput{}, errors.New("wrong exit digest")
 		}
 		e.reads++
 		if !e.present {
@@ -69,10 +80,15 @@ func TestFailedUnparkWindowsLiveOrUnknownSkipsEvidence(t *testing.T) {
 	}
 }
 
-func TestFailedUnparkWindowsEvidencePresent(t *testing.T) { failedUnparkWindowsEvidence(t, true) }
-func TestFailedUnparkWindowsEvidenceAbsent(t *testing.T)  { failedUnparkWindowsEvidence(t, false) }
+func TestFailedUnparkWindowsEvidencePresent(t *testing.T) {
+	failedUnparkWindowsEvidence(t, true, false)
+}
+func TestFailedUnparkWindowsEvidenceAbsent(t *testing.T) {
+	failedUnparkWindowsEvidence(t, false, false)
+}
 
-func failedUnparkWindowsEvidence(t *testing.T, present bool) {
+func TestFailedUnparkWindowsLateBuild(t *testing.T) { failedUnparkWindowsEvidence(t, true, true) }
+func failedUnparkWindowsEvidence(t *testing.T, present, late bool) {
 	t.Helper()
 	if !subagentParkInChild(t) {
 		return
@@ -88,7 +104,22 @@ func failedUnparkWindowsEvidence(t *testing.T, present bool) {
 	previous := slog.Default()
 	slog.SetDefault(slog.New(log))
 	defer slog.SetDefault(previous)
-	workerstaging.PinnedWorkerBinarySources.Set(&workerstaging.WorkerBinarySourceSnapshot{Entries: map[workerstaging.WorkerBinarySourceKey]workerstaging.WorkerBinarySourceResult{{Arch: "x86_64", Requirement: workerstaging.WorkerBinaryRequirementWindows}: {Availability: workerstaging.WorkerBinaryAvailabilityRemote{URL: server.URL, SHA256: strings.Repeat("a", 64)}}}})
+	backend := &core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorSshBare, SSH: &core.SshTarget{Destination: "windows", Os: core.SshHostOsWindows}}
+	executor := &failedWakeReadOnlyExecutor{present: present, liveness: "dead"}
+	result := workerstaging.WorkerBinarySourceResult{Availability: workerstaging.WorkerBinaryAvailabilityRemote{URL: server.URL, SHA256: strings.Repeat("a", 64)}}
+	if late {
+		result = workerstaging.WorkerBinarySourceResult{Error: "missing at startup"}
+		source := filepath.Join(t.TempDir(), "worker")
+		requireNoError(t, os.WriteFile(source, []byte(core.WorkerBuildStamp()), 0600))
+		t.Setenv("MJ_WORKER_BINARY", source)
+		digest, err := core.WorkerExecutableDigest(source)
+		requireNoError(t, err)
+		executor.wantDigest = digest
+	}
+	workerstaging.PinnedWorkerBinarySources.Set(&workerstaging.WorkerBinarySourceSnapshot{Entries: map[workerstaging.WorkerBinarySourceKey]workerstaging.WorkerBinarySourceResult{{Arch: "x86_64", Requirement: workerstaging.WorkerBinaryRequirementWindows}: result}})
+	if late {
+		requireNoError(t, workerstaging.PrepareWindowsCleanupWorker(t.Context(), executor, backend))
+	}
 	controller := wakingController(t, t.TempDir(), 0)
 	owner, err := store.WorkerTestPermit(context.Background(), core.LatchRelaySession, "failed wake evidence")
 	requireNoError(t, err)
@@ -99,8 +130,7 @@ func failedUnparkWindowsEvidence(t *testing.T, present bool) {
 	ctx := owner.ScopeBlocking(context.Background())
 	target := controller.State.Sessions.Index(core.LatchRelaySession).Target
 	requireNoError(t, store.BeginSessionUnpark(ctx, core.LatchRelaySession, &store.WorkerRestartIntent{OperationID: owner.OperationID(), Target: target}, nil, nil))
-	backend := &core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorSshBare, SSH: &core.SshTarget{Destination: "windows", Os: core.SshHostOsWindows}}
-	executor := &failedWakeReadOnlyExecutor{present: present, liveness: "dead", launchID: owner.OperationID()}
+	executor.launchID = owner.OperationID()
 	fenced := newFenceFixtureExecutor(t, executor)
 	_, err = controller.settleFailedUnpark(ctx, owner, core.LatchRelaySession, failedWakeBoot{ID: owner.OperationID()}, errors.New("connection failed"), fenced, backend, "worker")
 	warnings := strings.Join(log.At(slog.LevelWarn), "\n")
