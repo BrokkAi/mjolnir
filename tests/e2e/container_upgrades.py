@@ -585,24 +585,28 @@ def unused_timer_wait():
         try:
             self.cli("daemon", "stop", check=False)
         finally:
-            # Only sessions created in this driver's isolated store may be removed.
-            database = self.data / "mj.sqlite3"
-            if database.exists():
-                with sqlite3.connect(f"file:{database}?mode=ro", uri=True) as connection:
-                    has_sessions = connection.execute(
-                        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='sessions'"
-                    ).fetchone() is not None
-                    owned = [row[0] for row in connection.execute("SELECT session_id FROM sessions")] if has_sessions else []
-                for session in owned:
-                    assert session.replace("-", "").isalnum()
-                    for kind in ["container", "volume"]:
-                        extra = ["--all"] if kind == "container" else []
-                        names = self.podman(kind, "ls", *extra, "--filter", f"label=dev.mj.session={session}", "--format", "{{.ID}}" if kind == "container" else "{{.Name}}", check=False).split()
-                        for name in names:
-                            self.podman(kind, "rm", "--force", name, check=False)
-            for image in getattr(self, "built_images", ()):
-                self.podman("image", "rm", image, check=False)
-            self.cleanup_owned()
+            try:
+                # Only sessions created in this driver's isolated store may be removed.
+                database = self.data / "mj.sqlite3"
+                if database.exists():
+                    with sqlite3.connect(f"file:{database}?mode=ro", uri=True) as connection:
+                        has_sessions = connection.execute(
+                            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='sessions'"
+                        ).fetchone() is not None
+                        owned = [row[0] for row in connection.execute("SELECT session_id FROM sessions")] if has_sessions else []
+                    for session in owned:
+                        assert session.replace("-", "").isalnum()
+                        for kind in ["container", "volume"]:
+                            extra = ["--all"] if kind == "container" else []
+                            names = self.podman(kind, "ls", *extra, "--filter", f"label=dev.mj.session={session}", "--format", "{{.ID}}" if kind == "container" else "{{.Name}}", check=False).split()
+                            for name in names:
+                                self.podman(kind, "rm", "--force", name, check=False)
+            finally:
+                try:
+                    for image in getattr(self, "built_images", ()):
+                        self.podman("image", "rm", image, check=False)
+                finally:
+                    self.cleanup_owned()
 
 
 def main():
