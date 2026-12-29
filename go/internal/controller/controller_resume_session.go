@@ -869,14 +869,11 @@ func (c *Controller) resumeSessionWithOriginUnderPermit(ctx context.Context, ses
 		}
 		plan = client.ResumePlanRawToWorkspace
 	}
-	isHistoryCutoffOriginDelta := false
-	if manifestHasHistoryCutoffOriginDelta(archiveManifest) {
-		_, hasCutoff, err := sessionHistoryCutoff(&previous)
-		if err != nil {
-			return none, err
-		}
-		isHistoryCutoffOriginDelta = hasCutoff
+	cutoff, hasCutoff, err := sessionHistoryCutoff(&previous)
+	if err != nil {
+		return none, err
 	}
+	isHistoryCutoffOriginDelta := hasCutoff && manifestHasHistoryCutoffOriginDelta(archiveManifest)
 	originDelta := checkpoint.ManifestUsesOriginDelta(archiveManifest)
 	rawHistoryOnly := isAttachedCheckout && plan == client.ResumePlanRawToWorkspace &&
 		(markedHistoryOnly || (loss != nil && historyOnlyArchive && selectedIsLegacy))
@@ -892,7 +889,7 @@ func (c *Controller) resumeSessionWithOriginUnderPermit(ctx context.Context, ses
 			return delta != nil && !delta.HistoryCutoff && delta.OriginURL == nil
 		})
 		if originless {
-			return none, originlessRawRefusal()
+			return none, client.OriginlessRawRefusal()
 		}
 		if isHistoryCutoffOriginDelta && plan == client.ResumePlanWorkspaceToRaw {
 			return none, core.RefusalPreconditionf("A history-cutoff session cannot be resumed into a bare checkout.").Final()
@@ -1362,7 +1359,7 @@ func (c *Controller) resumeSessionWithOriginUnderPermit(ctx context.Context, ses
 	result, resultErr := func() (core.MaterializedSession, error) {
 		if originDelta {
 			switch {
-			case isHistoryCutoffOriginDelta || plan == client.ResumePlanRawToWorkspace:
+			case plan == client.ResumePlanRawToWorkspace:
 				// Provisioning clones from the origin/bundle; restore_into_target
 				// then applies the origin-delta snapshot into the workspace.
 			case plan == client.ResumePlanWorkspaceToRaw:
@@ -1379,7 +1376,11 @@ func (c *Controller) resumeSessionWithOriginUnderPermit(ctx context.Context, ses
 					remoteOriginDeltaCloneRestore = true
 				}
 			case previousManagedWorktree != nil:
-				outcome, err := restoreManagedCloneOriginDelta(executor, previousManagedWorktree, archivePath, archiveManifest, checkoutToken)
+				var roots []string
+				if hasCutoff {
+					roots = cutoff.Commits()
+				}
+				outcome, err := restoreManagedCloneOriginDelta(executor, previousManagedWorktree, archivePath, archiveManifest, checkoutToken, roots...)
 				if err != nil {
 					return none, err
 				}
@@ -1423,7 +1424,7 @@ func (c *Controller) resumeSessionWithOriginUnderPermit(ctx context.Context, ses
 				// restore_into_target applies the original legacy archive
 				// directly (preserving archived untracked files & stashes).
 			} else {
-				if historyOnlyArchive && worktree.Kind == core.ManagedCheckoutKindClone {
+				if historyOnlyArchive && worktree.Kind == core.ManagedCheckoutKindClone && previous.Checkout == nil {
 					freshHead, restored, err := restoreManagedCloneFreshHead(executor, worktree, checkoutToken)
 					if err != nil {
 						return none, err
@@ -1436,7 +1437,7 @@ func (c *Controller) resumeSessionWithOriginUnderPermit(ctx context.Context, ses
 						recreatedManagedWorktree = true
 					}
 				} else {
-					recreatedManagedWorktree, err = restoreManagedWorktree(executor, sessionID, worktree, checkoutToken)
+					recreatedManagedWorktree, err = restoreManagedWorktreeAt(executor, sessionID, worktree, checkoutToken, previous.Checkout)
 					if err != nil {
 						return none, err
 					}
@@ -1681,8 +1682,7 @@ func (c *Controller) resumeSessionWithOriginUnderPermit(ctx context.Context, ses
 		case lostRawHistoryOnly:
 			restoreRepositories = false
 		case originDelta:
-			restoreRepositories = isHistoryCutoffOriginDelta ||
-				plan == client.ResumePlanRawToWorkspace ||
+			restoreRepositories = plan == client.ResumePlanRawToWorkspace ||
 				remoteOriginDeltaCloneRestore ||
 				(plan == client.ResumePlanInPlace &&
 					resumedProjectDirectory == nil &&

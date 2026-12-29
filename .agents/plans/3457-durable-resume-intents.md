@@ -8,7 +8,7 @@ This document lives at `.agents/plans/3457-durable-resume-intents.md` and must b
 
 When a user (or an automatic parent-resume / idle-child wake) resumes a session whose retained environment needs in-place repair or reopening—such as restarting a missing worker, recovering missing parent relay state, restoring a missing checkout while a live parent finishes its turn, recreating a removed retained container, or reopening a kept stopped container—the daemon acknowledges acceptance immediately so the CLI does not hit its 120-second request timeout and the dashboard's Quit command stays responsive. Before this change, that early acknowledgment had no durable record in SQLite: if the daemon handed off during an upgrade or restarted while worker preparation or repair was running, the next daemon saw an ordinary `Error` session and silently dropped the accepted Resume.
 
-After this change, every accepted retained-environment Resume repair persists a compact durable intent row in SQLite (`session_resume_intents`, schema revision 251) before acceptance is signaled to the caller and before any preparation pass or repair side effect runs. Across daemon handoffs and restarts, the next daemon automatically resumes the exact accepted operation under the same lifecycle join key and finishes it, yields to a later cancellation or Destroy, or settles a real terminal failure—without duplicating queue-clear commands over newer prompts, without silently accepting a pre-recovery parent worker after checkout restoration, and without leaving stale intent rows behind.
+After this change, every accepted retained-environment Resume repair persists a compact durable intent row in SQLite (`session_resume_intents`, schema revision 252) before acceptance is signaled to the caller and before any preparation pass or repair side effect runs. Across daemon handoffs and restarts, the next daemon automatically resumes the exact accepted operation under the same lifecycle join key and finishes it, yields to a later cancellation or Destroy, or settles a real terminal failure—without duplicating queue-clear commands over newer prompts, without silently accepting a pre-recovery parent worker after checkout restoration, and without leaving stale intent rows behind.
 
 You can observe this working in isolated Go tests under `go/internal/store`, `go/internal/controller`, and `go/internal/daemon`: a daemon stopped immediately after accepting a retained-environment Resume (during worker preparation, during checkout recovery's busy-parent wait, after kept-target reopen, or before `Running` publication) starts a second `RuntimeState` against the same SQLite store, finishes the repair to `Running` with the requested workspace and swapped worker boot, preserves prompts queued after an already-applied clear, and leaves zero rows in `session_resume_intents` on a third startup.
 
@@ -27,6 +27,7 @@ You can observe this working in isolated Go tests under `go/internal/store`, `go
   - [x] (2026-12-29) Committed as 200148b3e3. Review round 1 found four defects introduced by the slice: an owed checkout swap ran after recovery-source selection; an identical retry was refused by a restored Move queue hold; the checkout-swap admission wait ignored cancellation; the intent was retired before the work after Running publication finished. All four are being fixed (Decision Log).
   - [x] (2026-12-29) Round 2 fixes committed as 3e600ab07d. Review round 2 found that the swap boot was written before checkout publication but read as proof of it, and that a post_running child replay skipped finishResume.
   - [x] (2026-12-29) Round 3 fixes committed as 573546df5c. Review round 3 found that a handoff or crash between the target's checkout publication and the daemon's checkout_published write lost the publication fact, and that a dead parent skipped parent-data recovery. Check-in approved making the target's receipt and ready marker the owner of publication (Decision Log).
+  - [x] (2026-12-29) Merged origin/master (which took rev 251 for #3256) and sequenced resumeIntentRevision as breaking schema revision 252.
   - [ ] Round 4 fixes, review, full non-race suites, merge and push (remaining).
 
 ## Surprises & Discoveries
@@ -55,10 +56,10 @@ You can observe this working in isolated Go tests under `go/internal/store`, `go
 
 ## Decision Log
 
-- Decision: Persist accepted retained-environment Resume repairs in a dedicated STRICT SQLite table `session_resume_intents` (schema revision 251) rather than deferring client acknowledgment past preparation and repair windows (Option A) or overloading `session_create_intents` / `session_restart_intents` / `worker_restart_intents`.
+- Decision: Persist accepted retained-environment Resume repairs in a dedicated STRICT SQLite table `session_resume_intents` (schema revision 252) rather than deferring client acknowledgment past preparation and repair windows (Option A) or overloading `session_create_intents` / `session_restart_intents` / `worker_restart_intents`.
   Rationale: Deferring acknowledgment stalls `mj resume` (120s HTTP timeout), blocks dashboard Quit on minutes-long uploads or unbounded busy-parent waits, and reverses the documented asynchronous admission contract. Existing intent tables model different state machines (`Provisioning`/`Disconnected` create, stop/recreate Restart, single-pass worker boot without workspace/queue/subagent semantics). One small intent table keyed by `session_id` keeps single ownership of "retained repair unfinished".
   Date/Author: 2026-12-29 / Parent orchestrator (following blind oracle review).
-- Decision: Classify schema revision 251 (`resumeIntentRevision`) as breaking by raising `schema_compatibility.minimum_compatible_version` to 251.
+- Decision: Classify schema revision 252 (`resumeIntentRevision`) as breaking by raising `schema_compatibility.minimum_compatible_version` to 252.
   Rationale: Unlike `session_create_intents` (which only applies to `Provisioning`/`Disconnected`), a session with a retained Resume intent sits in `Error` with its retained target—a state an older unaware daemon can validly repair, cancel, or re-enter later. Leaving an orphaned `session_resume_intents` row (for example with `DiscardQueue=true`) across an older daemon's edits could cause a newer daemon to discard newer prompts on later startup. Per `AGENTS.md` schema rules, uncertainty about older-writer safety requires a breaking floor bump. No worker or transport protocol epoch changes are needed because the table is daemon-local.
   Date/Author: 2026-12-29 / Parent orchestrator (following blind oracle review).
 - Decision: Keep EC2 host-replacement Resume, live-Running no-ops, and full-restore `AcceptResumedSession` out of `session_resume_intents`.
@@ -69,7 +70,7 @@ You can observe this working in isolated Go tests under `go/internal/store`, `go
   Date/Author: 2026-12-29 / Parent orchestrator.
 
 - Decision: Store `phase` and `origin` without SQLite `CHECK(... IN ...)` constraints; validate both in Go (`validSessionResumeIntentKinds`). Keep `CHECK(reopened_kept IN (0, 1))`, which is a boolean, not an evolving enum.
-  Rationale: `AGENTS.md` forbids evolving enums in `CHECK` constraints so that a new value never forces a table rebuild. Revision 251 is unpushed, so its migration can still change.
+  Rationale: `AGENTS.md` forbids evolving enums in `CHECK` constraints so that a new value never forces a table rebuild. Revision 252 is unpushed, so its migration can still change.
   Date/Author: 2026-12-29 / Parent orchestrator (audit of the Phase 1 prototype).
 - Decision: Register `session_resume_intents` in the store's table inventories (workspace export and migrate blockers); retire an intent in the writes that supersede it (`saveSuspensionIntent`, `saveLostIfNoCheckpointWith`) and at startup when the session is `Stopped`, `Parked` or `Lost`; exclude sessions owned by Resume recovery from Restart recovery; clear a recorded checkout swap boot when the parent is no longer alive.
   Rationale: A committed intent never legitimately coexists with `Stopped`, `Parked` or `Lost`, because `ReopenKeptEnvironment` moves `Stopped` to `Error` in the transaction that inserts it; replaying it after a later Suspend would resume over the person's newer choice. One recovery owner per session.
@@ -104,10 +105,10 @@ When a daemon handoff interrupts any of those windows, the client has already re
 
 ### Milestone 1: Durable Resume Intent Schema and Store Primitives (`go/internal/store`)
 
-In `go/internal/store/database.go`, define `const resumeIntentRevision int64 = rollbackReasonRevision + 1` (revision 251) and advance `const schemaVersion int64 = resumeIntentRevision`.
+In `go/internal/store/database.go`, define `const resumeIntentRevision int64 = sourceStateRevision + 1` (revision 252) and advance `const schemaVersion int64 = resumeIntentRevision`.
 
 In `go/internal/store/database_schema.go`, add the migration block for `version < resumeIntentRevision` inside a `BEGIN IMMEDIATE` transaction that:
-- Raises `schema_compatibility.minimum_compatible_version` to `resumeIntentRevision` (`251`).
+- Raises `schema_compatibility.minimum_compatible_version` to `resumeIntentRevision` (`252`).
 - Creates `session_resume_intents`:
 
       CREATE TABLE IF NOT EXISTS session_resume_intents (
@@ -123,7 +124,7 @@ In `go/internal/store/database_schema.go`, add the migration block for `version 
           updated_at TEXT NOT NULL
       ) STRICT;
 
-- Records `resumeIntentRevision` in `schema_migrations` and sets `PRAGMA user_version = 251`.
+- Records `resumeIntentRevision` in `schema_migrations` and sets `PRAGMA user_version = 252`.
 
 Create `go/internal/store/database_session_resume.go` (matching the structure of `database_session_create.go` and `database_session_restart.go`) providing:
 - Typed constants and structs: `SessionResumePhase` (`repairing`, `checkout_published`, `post_running`), `SessionResumeOrigin` (`ordinary`, `parent`, `auto_suspended`), and `SessionResumeIntent` carrying `SessionID`, `OperationID`, `Phase`, `BindingEnvironmentID`, `Origin`, `ReopenedKept`, `Request` (`core.ResumeSessionRequest`), and `CheckoutSwapBootID` (`*string`).
@@ -137,7 +138,7 @@ Update existing transactional boundaries in `go/internal/store`:
 - `markSessionWorkerConnectedInWorkspaceTo` / `markSessionWorkerConnectedWith` (`go/internal/store/database_sessions.go:4580-4635`): accept optional resume-intent settlement parameters `(resumeOperationID *string, keepPostRunning bool)` so publishing `Running` (and rebinding the workspace) atomically either deletes `(session_id, operation_id)` or advances its `phase` to `'post_running'` in the exact same SQLite commit.
 - `BeginSessionDestroy` (`go/internal/store/database_environments.go:1329-1352`) and `AcceptResumedSession` (in `go/internal/store/database_sessions.go`): delete any `session_resume_intents` row for `session_id` inside the same transaction so a superseding Destroy or full-restore transition never leaves a stale repair intent behind.
 
-Add isolated store tests (in `go/internal/store/database_session_resume_test.go` and the existing migration fixture tests) verifying 250-to-251 forward migration, rejection by a reader checking `minimum_compatible_version < 251`, idempotent re-acceptance, atomic rollback on denied `grant`, atomic kept-reopen + intent commit, atomic settlement on `Running` publication and `BeginSessionDestroy`, and cascade delete on session removal.
+Add isolated store tests (in `go/internal/store/database_session_resume_test.go` and the existing migration fixture tests) verifying 251-to-252 forward migration, rejection by a reader checking `minimum_compatible_version < 252`, idempotent re-acceptance, atomic rollback on denied `grant`, atomic kept-reopen + intent commit, atomic settlement on `Running` publication and `BeginSessionDestroy`, and cascade delete on session removal.
 
 ### Milestone 2: Single Controller Acceptance Boundary and Replay-Safe Repairs (`go/internal/controller`)
 
@@ -196,7 +197,7 @@ After implementation, add focused regression tests (extending the isolated latch
 8. Destroy preemption: `BeginSessionDestroy` preempts/waits and atomically retires any `session_resume_intents` row; next startup does not replay Resume.
 9. Dormant `AwaitsWorkerReload` Move paired with an accepted Resume intent: startup routes the pair to Resume reconciliation without launching two owners or losing Move queue holds.
 10. Removed retained container (`recoverRemovedResumeContainer`): shutdown interruption preserves state without writing a generic `LastError` and replays on next daemon.
-11. Isolated SQLite migration test (rev 250 -> 251) and older-daemon compatibility refusal test.
+11. Isolated SQLite migration test (rev 251 -> 252) and older-daemon compatibility refusal test.
 
 ## Concrete Steps
 
@@ -225,7 +226,7 @@ Full non-race validation (Phase 2 only, run once in a single `subtle` worker wit
 Acceptance requires all of the following observable outcomes:
 - The unfixed reproduction test fails on pristine `origin/master` because the second daemon leaves the session in `Error` after handoff during `prep.Request`, and passes after the change with the session reaching `Running` and `session_resume_intents` empty.
 - All 11 falsification test scenarios above pass in both non-race and `-race` modes with zero `t.Skip` additions.
-- Forward migration from revision 250 to revision 251 succeeds on an isolated SQLite fixture, `PRAGMA user_version` is 251, `schema_compatibility.minimum_compatible_version` is 251, and an older-version compatibility check rejects the migrated database.
+- Forward migration from revision 251 to revision 252 succeeds on an isolated SQLite fixture, `PRAGMA user_version` is 252, `schema_compatibility.minimum_compatible_version` is 252, and an older-version compatibility check rejects the migrated database.
 - `go-dev build ./...`, 3-OS `go-dev vet ./...`, Windows amd64 `test -c` for touched packages, scoped `golangci-lint` (0 issues), check-only `l10ncheck`, and full non-race suites (`core`, `store`, `controller`, `daemon`, `l10n`) all pass with zero failures and zero new skips.
 
 ## Idempotence and Recovery

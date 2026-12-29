@@ -2842,7 +2842,9 @@ func rewindSchemaMetadata(t testing.TB, connection Queryer, version int64) {
 	t.Helper()
 	schemaTestExec(t, connection, fmt.Sprintf("PRAGMA user_version = %d;", version))
 	schemaTestExec(t, connection, "DELETE FROM schema_migrations WHERE version > ?1", version)
-	if version >= rollbackReasonRevision && version < resumeIntentRevision {
+	if version >= sourceStateRevision && version < resumeIntentRevision {
+		schemaTestExec(t, connection, "UPDATE schema_compatibility SET minimum_compatible_version=?1", sourceStateRevision)
+	} else if version >= rollbackReasonRevision && version < sourceStateRevision {
 		schemaTestExec(t, connection, "UPDATE schema_compatibility SET minimum_compatible_version=?1", rollbackReasonRevision)
 	} else if version >= decisionArtifactsRevision && version < rollbackReasonRevision {
 		schemaTestExec(t, connection, "UPDATE schema_compatibility SET minimum_compatible_version=?1", decisionArtifactsRevision)
@@ -6793,6 +6795,21 @@ func TestSchemaRollbackReasonMigration(t *testing.T) {
 	state := schemaTestState(t, db)
 	schemaTestExpectState(t, state, schemaVersion, minimumCompatibleVersion)
 	schemaTestIncompatible(t, state.ensureSupportedBy(249), minimumCompatibleVersion)
+}
+
+func TestSchemaSourceStateMigration(t *testing.T) {
+	previous := sourceStateRevision - 1
+	path := dtDatabase(t, "store.sqlite3")
+	dtOK(t, schemaTestWriter(t, path).Close())
+	stampSchemaVersion(t, path, previous)
+	db := schemaTestOpen(t, path)
+	schemaTestExpectState(t, schemaTestState(t, db), previous, previous)
+	dtOK(t, db.Close())
+	db = schemaTestWriter(t, path)
+	defer db.Close()
+	state := schemaTestState(t, db)
+	schemaTestExpectState(t, state, schemaVersion, minimumCompatibleVersion)
+	schemaTestIncompatible(t, state.ensureSupportedBy(previous), minimumCompatibleVersion)
 }
 
 func TestSchemaResumeIntentMigration(t *testing.T) {

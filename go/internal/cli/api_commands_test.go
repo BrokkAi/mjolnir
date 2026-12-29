@@ -1570,7 +1570,7 @@ func TestEveryLaunchRefusalNamesTheFlagsInEveryLanguage(t *testing.T) {
 		flags   []string
 	}{
 		{"Could not discover a project in %s for target %s: %v. Supply a `bundle_id`, or use a bare target to open the directory.", []any{"/src/profile_id/app", "t", "no remote"}, []string{"--bundle"}},
-		{"`at` requires `bundle_id`: it checks out the bundle's primary repository", nil, []string{"--at", "--bundle"}},
+		{"`no_later_history` requires `at`: it limits the history of that checkout", nil, []string{"--no-later-history", "--at"}},
 		{"`bundle_id` is required for container targets", nil, []string{"--bundle"}},
 		{"container targets require `bundle_id`, not `project_directory`", nil, []string{"--bundle", "--project-directory"}},
 		{"harness conflicts with `profile_id`", nil, []string{"--profile"}},

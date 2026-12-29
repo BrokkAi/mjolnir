@@ -510,10 +510,6 @@ func startSession(ctx context.Context, state *serverState, r *http.Request) (*Re
 	case request.ProjectDirectory == nil:
 		return nil, ApiFailureBadRequestf("supply `bundle_id`, `project_directory`, or both")
 	}
-	// `at` checks out the bundle's primary repository, so it needs a bundle.
-	if request.At != nil && bundleID == "" && !directoryLaunch {
-		return nil, ApiFailureBadRequestf("`at` requires `bundle_id`: it checks out the bundle's primary repository")
-	}
 	resourceAllocation, sizeOverride := requestedContainerSize(request.Cpus, request.MemoryBytes)
 	created := ControllerActionNew{
 		Preparation:              preparation,

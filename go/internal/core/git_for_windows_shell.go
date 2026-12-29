@@ -33,19 +33,19 @@ func GitForWindowsShell(git, name string) (string, error) {
 // gitForWindowsRoot recognizes both the PATH wrappers and the toolchain
 // binary. The path may be local or reported by a Windows SSH target.
 func gitForWindowsRoot(git string) (string, bool) {
-	dir, _ := ProjectParent(git)
-	root, ok := ProjectParent(dir)
+	dir, _ := ProjectParentForSSH(SshHostOsWindows, git)
+	root, ok := ProjectParentForSSH(SshHostOsWindows, dir)
 	if !ok {
 		return "", false
 	}
-	name, _ := ProjectFileName(dir)
+	name, _ := ProjectFileNameForSSH(SshHostOsWindows, dir)
 	switch strings.ToLower(name) {
 	case "cmd":
 	case "bin":
-		toolchain, _ := ProjectFileName(root)
+		toolchain, _ := ProjectFileNameForSSH(SshHostOsWindows, root)
 		switch strings.ToLower(toolchain) {
 		case "ucrt64", "mingw64", "mingw32", "clangarm64":
-			return ProjectParent(root)
+			return ProjectParentForSSH(SshHostOsWindows, root)
 		}
 	default:
 		return "", false

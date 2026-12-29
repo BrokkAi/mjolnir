@@ -1031,6 +1031,33 @@ func TestAWindowsGitPathIsKeptAsGitPrintedIt(t *testing.T) {
 	}
 }
 
+// A linked worktree stands for the parent of its `.git` common directory as
+// the repository's machine reads both paths: on a Windows share or verbatim
+// drive, and in a POSIX `//srv` directory, which is not a share (#1974).
+func TestALinkedWorktreesMainTreeIsReadOnItsMachinesSystem(t *testing.T) {
+	notBare := func(string, []string) (string, error) { return "false\n", nil }
+	for _, tc := range []struct {
+		os                        SshHostOs
+		worktree, gitOutput, main string
+	}{
+		{SshHostOsWindows, `\\server\share\wt`, "//server/share/repo/.git", "//server/share/repo"},
+		{SshHostOsWindows, `\\server\share\wt`, "../repo/.git", `\\server\share\repo`},
+		{SshHostOsWindows, `\\server\share\wt`, "//server/share/.git", "//server/share"},
+		{SshHostOsWindows, `\\?\C:\wt`, "../.git", `\\?\C:\`},
+		{SshHostOsWindows, `\\?\UNC\server\share\wt`, "../.git", `\\?\UNC\server\share\`},
+		{SshHostOsPosix, "//srv/wt", "//srv/.git", "//srv"},
+		{SshHostOsPosix, `/srv/a\b/wt`, "../.git", `/srv/a\b`},
+	} {
+		common, err := ResolveGitPath(tc.os, tc.worktree, tc.gitOutput)
+		if err != nil {
+			t.Fatalf("ResolveGitPath(%s, %q, %q): %v", tc.os, tc.worktree, tc.gitOutput, err)
+		}
+		if got, err := MainWorkingTree(tc.os, tc.worktree, common, notBare); err != nil || got != tc.main {
+			t.Errorf("MainWorkingTree(%s, %q, %q) = %q, %v; want %q", tc.os, tc.worktree, common, got, err, tc.main)
+		}
+	}
+}
+
 // The branch header comes from the target's own git, whatever its version, so
 // real git writes every form the parser reads.
 func TestGitStatusReadsTheBranchHeaderRealGitWrites(t *testing.T) {

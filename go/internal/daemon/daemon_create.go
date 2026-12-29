@@ -258,6 +258,17 @@ func (r *RuntimeState) startOrchestratorSession(ctx context.Context, parentID st
 	if err := controller.RequireManagedCloneTarget(template); err != nil {
 		return controller.OrchestratorRegistration{}, err
 	}
+	bare := core.IsBareProjectTarget(template)
+	directory := spawn.ProjectDirectory
+	if directory != nil && repos != nil {
+		return controller.OrchestratorRegistration{}, errors.New("repos and project_directory are mutually exclusive")
+	}
+	if !bare && (directory != nil || spawn.At != nil || spawn.Branch != nil) {
+		return controller.OrchestratorRegistration{}, errors.New("project_directory, at and branch require a bare target")
+	}
+	if bare && directory != nil && targetID != parent.TargetTemplateID {
+		return controller.OrchestratorRegistration{}, fmt.Errorf("project_directory on bare target %s requires the parent's target %s", core.RustDebugString(targetID), core.RustDebugString(parent.TargetTemplateID))
+	}
 	if repos != nil {
 		if len(*repos) == 0 {
 			return controller.OrchestratorRegistration{}, errors.New("repos must contain at least one repository URL")
@@ -268,9 +279,7 @@ func (r *RuntimeState) startOrchestratorSession(ctx context.Context, parentID st
 			}
 		}
 	}
-	bare := core.IsBareProjectTarget(template)
-	var directory *string
-	if bare {
+	if bare && directory == nil {
 		directory = core.SourceProjectDirectory(parent.RecordCheckout())
 		if repos != nil || targetID != parent.TargetTemplateID || directory == nil {
 			advice := "Please configure and choose a container target"
@@ -307,10 +316,17 @@ func (r *RuntimeState) startOrchestratorSession(ctx context.Context, parentID st
 		}
 		bundleID, project = launchProject.BundleID, &launchProject.Project
 		bundleSize = launchProject.Config.BundleContainerSize(bundleID)
+	} else if bare {
+		if spawn.ProjectDirectory == nil && project.PrimaryIsPlainDirectory() {
+			return controller.OrchestratorRegistration{}, errors.New(noCloneableProject)
+		}
+		if err := core.ValidateAbsoluteInput(*directory); err != nil {
+			return controller.OrchestratorRegistration{}, fmt.Errorf("project_directory: %w", err)
+		}
+		// The directory's own catalog ID is assigned in the child transaction.
+		bundleID, project = "", nil
 	} else {
-		// Older bare sessions may have no snapshot. The source directory
-		// is checked on the target before registration.
-		if (bare && project.PrimaryIsPlainDirectory()) || (!bare && !parentProjectCloneableInContainer(project)) {
+		if !parentProjectCloneableInContainer(project) {
 			return controller.OrchestratorRegistration{}, errors.New(noCloneableProject)
 		}
 		bundleSize = config.BundleContainerSize(bundleID)
@@ -365,21 +381,35 @@ func (r *RuntimeState) startOrchestratorSession(ctx context.Context, parentID st
 		}
 		selection = &chosen
 	}
-	// Resolve the inherited source before the admission that commits it.
-	type inheritedDirectory struct {
-		path  string
-		plain core.PlainDirectoryReason
-	}
-	var resolved inheritedDirectory
+	// Read the source even for legacy parents that have no project snapshot.
+	var registerDirectory store.RegisterProject
 	if directory != nil {
-		resolved, err = prepareBeforeAdmission(ctx, r.shutdown, nil, 0, func(_ context.Context, executor core.CancellableProcessExecutor) (inheritedDirectory, error) {
+		source, err := prepareBeforeAdmission(ctx, r.shutdown, nil, 0, func(_ context.Context, executor core.CancellableProcessExecutor) (*controller.PreparedDirectoryProject, error) {
+			probe := executor.WithIdentityProbeTimeout(reportRootTimeout)
 			loaded := controller.ConfigOnlyController(config)
-			path, plain, err := loaded.ResolveAndClassifyProjectDirectory(targetID, *directory, executor.WithIdentityProbeTimeout(reportRootTimeout))
-			return inheritedDirectory{path, plain}, err
+			path, err := loaded.ResolveInputPath(targetID, *directory, probe)
+			if err != nil {
+				return nil, err
+			}
+			// Local resolution classifies unborn repositories itself. SSH
+			// checks for a commit separately from resolving the identity.
+			if _, remote := template.(core.TargetTemplateSshBare); remote {
+				if err := loaded.ValidateProjectDirectory(targetID, path, probe); err != nil {
+					return nil, err
+				}
+			}
+			return controller.PrepareDirectoryProject(template, path, probe)
 		})
 		if err != nil {
-			return controller.OrchestratorRegistration{}, err
+			return controller.OrchestratorRegistration{}, fmt.Errorf("project_directory: %w", err)
 		}
+		if source.Plain != "" {
+			if spawn.ProjectDirectory == nil {
+				return controller.OrchestratorRegistration{}, errors.New(noCloneableProject)
+			}
+			return controller.OrchestratorRegistration{}, errors.New("project_directory must be a Git checkout with a commit to create a managed clone")
+		}
+		directory, project, registerDirectory = &source.Directory, source.Project, source.Register
 	}
 	// Admission resolves the child's default from its own capacity sample; the
 	// allocation it returns is the one the placement below stores on the child.
@@ -409,14 +439,8 @@ func (r *RuntimeState) startOrchestratorSession(ctx context.Context, parentID st
 				return controller.OrchestratorRegistration{}, err
 			}
 		}
-		if directory != nil {
-			if !core.ValueEqual(template, loaded.Config.Targets[targetID]) {
-				return controller.OrchestratorRegistration{}, core.RefusalPreconditionf("Target %s configuration changed during launch admission", targetID)
-			}
-			if resolved.plain != "" {
-				return controller.OrchestratorRegistration{}, errors.New(noCloneableProject)
-			}
-			directory = &resolved.path
+		if directory != nil && !core.ValueEqual(template, loaded.Config.Targets[targetID]) {
+			return controller.OrchestratorRegistration{}, core.RefusalPreconditionf("Target %s configuration changed during launch admission", targetID)
 		}
 		model := selection.Model
 		return loaded.RegisterOrchestratorWithManager(sessiontypes.RegisterSubagentRequest{
@@ -443,6 +467,9 @@ func (r *RuntimeState) startOrchestratorSession(ctx context.Context, parentID st
 			LaunchProject:      launchProject,
 			Project:            project,
 			Directory:          directory,
+			RegisterDirectory:  registerDirectory,
+			At:                 spawn.At,
+			Branch:             spawn.Branch,
 			Allocation:         capacity.allocation,
 			MachineFingerprint: capacity.machineFingerprint,
 		}, &r.sessionManager)

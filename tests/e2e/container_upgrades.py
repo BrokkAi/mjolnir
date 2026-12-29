@@ -4,6 +4,8 @@
 Build mj with the test hooks (`GOFLAGS=-tags=mjtesthooks,testhooks go/scripts/build.sh`,
 which also builds its matching worker, go/bin/mj-worker).
 The old mj must be the official 2.51.0 release, with its bundled worker beside it.
+The Podman engine must have `--base-image` (default `ghcr.io/brokkai/mjolnir/session-base:latest`)
+cached locally; the old-to-new regression derives two distinct local test images from it.
 Every invocation uses the named instance and this driver's private directories.
 Pass --settings-only for the size and mounts case on the current build. The
 Podman host must delegate CPU and memory controllers for that case.
@@ -14,6 +16,8 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import shlex
+import shutil
 import signal
 import sqlite3
 import subprocess
@@ -25,10 +29,33 @@ from test_hook_chaos import wait_hook
 
 
 WAIT = 120
-OLD_IMAGE = "ghcr.io/brokkai/mjolnir/session-base:2.51.0"
-NEW_IMAGE = "ghcr.io/brokkai/mjolnir/session-base:2.52.0"
+OLD_IMAGE = "ghcr.io/brokkai/mjolnir/session-base:latest"
+OLD_CODEX_INSTALL_ID = "brokkai-codex-acp-1.13.7_codex-0.160.1"
+OLD_CODEX_ACP_VERSION = "1.13.7"
 SOURCE_HOOK = "container_upgrade_source_retained_before_replacement"
 READY_HOOK = "container_upgrade_worker_ready_before_retirement"
+
+
+_PODMAN_ENV_KEYS = (
+    "HOME",
+    "XDG_CONFIG_HOME",
+    "XDG_DATA_HOME",
+    "XDG_CACHE_HOME",
+    "XDG_RUNTIME_DIR",
+    "PATH",
+    "CONTAINERS_STORAGE_CONF",
+    "CONTAINERS_STORAGE_CONF_OVERRIDE",
+    "CONTAINERS_CONF",
+    "CONTAINERS_CONF_OVERRIDE",
+    "CONTAINERS_REGISTRIES_CONF",
+)
+_PODMAN_PATH_KEYS = {
+    "CONTAINERS_STORAGE_CONF",
+    "CONTAINERS_STORAGE_CONF_OVERRIDE",
+    "CONTAINERS_CONF",
+    "CONTAINERS_CONF_OVERRIDE",
+    "CONTAINERS_REGISTRIES_CONF",
+}
 
 
 class Regression(Lab):
@@ -36,7 +63,29 @@ class Regression(Lab):
         self.args = args
         self.instance = args.instance
         self.sessions = []
+        self.built_images = []
+        self.image_run_id = uuid.uuid4().hex[:12]
         super().__init__(args.mj, "container-upgrades", 1326)
+
+    def _install_host_podman_shim(self):
+        real = shutil.which("podman")
+        if real is None:
+            raise ScenarioFailure("podman is required on PATH")
+        host_bin = self.root / "host-bin"
+        host_bin.mkdir(exist_ok=True)
+        shim = host_bin / "podman"
+        lines = ["#!/bin/sh"]
+        for key in _PODMAN_ENV_KEYS:
+            value = os.environ.get(key)
+            if value is None:
+                lines.append(f"unset {key}")
+                continue
+            if key in _PODMAN_PATH_KEYS and value:
+                value = str(Path(value).absolute())
+            lines.append(f"export {key}={shlex.quote(value)}")
+        lines.append(f'exec {shlex.quote(str(Path(real).absolute()))} "$@"')
+        shim.write_text("\n".join(lines) + "\n")
+        shim.chmod(0o700)
 
     def environment(self):
         env = super().environment()
@@ -44,6 +93,9 @@ class Regression(Lab):
                    GH_CONFIG_DIR=str(self.runtime_root / "empty-gh"))
         for name in ["GH_TOKEN", "GITHUB_TOKEN", "OPENAI_API_KEY", "ANTHROPIC_API_KEY", "MJ_SESSION_ID"]:
             env.pop(name, None)
+        host_bin = self.root / "host-bin"
+        if host_bin.is_dir():
+            env["PATH"] = f"{host_bin}{os.pathsep}{env['PATH']}"
         return env
 
     def cli(self, *arguments, old=False, check=True):
@@ -71,7 +123,12 @@ class Regression(Lab):
         assert self.request("POST", "/auth/session", {"code": code})[0] == 204
 
     def record(self, session):
-        record = self.session_record(session)
+        if (self.data / "api-endpoint.json").exists():
+            record = self.session_record(session)
+        else:
+            record = self.daemon_request(
+                {"action": "session_record", "arguments": {"session_id": session}}
+            )["value"]
         if record is None:
             raise ScenarioFailure(f"session {session} has no record")
         return record
@@ -121,11 +178,14 @@ with socket.socket(socket.AF_UNIX) as connection:
 
     def prompt(self, session, text):
         command = "container-regression-" + uuid.uuid4().hex
-        self.submit_session_command(
-            session, command,
-            {"type": "prompt", "data": {"prompt": [{"type": "text", "text": text}]}},
-            timeout=WAIT,
-        )
+        payload = {"type": "prompt", "data": {"prompt": [{"type": "text", "text": text}]}}
+        if (self.data / "api-endpoint.json").exists():
+            self.submit_session_command(session, command, payload, timeout=WAIT)
+        else:
+            self.daemon_request({
+                "action": "submit_session_command",
+                "arguments": {"session_id": session, "command_id": command, "command": payload},
+            }, timeout=WAIT)
         self.wait(lambda: self.working(session), f"accepted prompt {text}")
         return command
 
@@ -187,18 +247,94 @@ with socket.socket(socket.AF_UNIX) as connection:
         assert status == 202, response
         snapshot = self.old_snapshot if old else self.snapshot
         def ready():
-            return next((row["id"] for row in snapshot()["sessions"]
-                         if row.get("title") == title and row.get("state") == "running"), None)
+            for row in snapshot()["sessions"]:
+                if row.get("title") != title:
+                    continue
+                if row.get("state") == "running":
+                    return row["id"]
+                if row.get("state") == "error":
+                    diag = sorted((self.data / "diagnostics").glob("*")) if (self.data / "diagnostics").exists() else []
+                    detail = diag[-1].read_text()[-2000:] if diag else ""
+                    logs = sorted((self.data / "logs").glob("mj-daemon-*.log")) if (self.data / "logs").exists() else []
+                    if logs:
+                        lines = [line for line in logs[-1].read_text().splitlines() if 'path="/api/' not in line]
+                        detail += "\n--- daemon log ---\n" + "\n".join(lines[-25:])
+                    raise AssertionError(f"{title} failed: {row!r}\n{detail}")
+            return None
         session = self.wait(ready, title + " ready")
         self.sessions.append(session)
         return session
+
+    def checkpoint_digest(self, session):
+        with sqlite3.connect(f"file:{self.data / 'mj.sqlite3'}?mode=ro", uri=True) as database:
+            row = database.execute(
+                "SELECT sha256 FROM session_checkpoints WHERE session_id=? ORDER BY rowid DESC LIMIT 1",
+                (session,),
+            ).fetchone()
+            return row[0] if row else None
+
+    def mj_version(self):
+        result = subprocess.run(
+            [str(self.args.mj.resolve()), "--version"],
+            env=self.environment(), capture_output=True, text=True, timeout=WAIT,
+        )
+        if result.returncode:
+            raise ScenarioFailure(f"mj --version: {result.stderr}")
+        tokens = result.stdout.strip().split()
+        if not tokens:
+            raise ScenarioFailure(f"empty mj --version output: {result.stdout!r}")
+        return tokens[-1]
+
+    def build_variant_image(self, base_image, variant):
+        run_id = getattr(self, "image_run_id", None) or uuid.uuid4().hex[:12]
+        tag = f"localhost/mj-container-upgrade/{run_id}:{variant}"
+        context = self.runtime_root / "empty-image-context"
+        context.mkdir(exist_ok=True)
+        # v2.51.0 expects /home/hel (for git config --global) and `gh` on PATH
+        # (present in legacy agent-dev images, absent from session-base:latest;
+        # without `gh`, v2.51.0 runs `apt-get` in parallel with harness prep).
+        # Include run_id in the label so concurrent runs never share image IDs.
+        self.podman(
+            "build", "--pull=never", "--quiet", "--tag", tag, "-f", "-", str(context),
+            input=(
+                f"FROM {base_image}\n"
+                "USER 0:0\n"
+                "RUN mkdir -p /home/hel /usr/local/bin && printf '#!/bin/sh\\nexit 0\\n' >/usr/local/bin/gh && chmod 755 /usr/local/bin/gh\n"
+                f"LABEL dev.mj.test.container-upgrade={run_id}-{variant}\n"
+            ),
+        )
+        self.built_images.append(tag)
+        return tag
+
+    def seed_old_codex_install(self):
+        bridge = self.runtime_root / "fake_acp.py"
+        install = self.runtime_root / "cache/mjolnir/harnesses/codex" / OLD_CODEX_INSTALL_ID
+        bin_dir = install / "node_modules/.bin"
+        bin_dir.mkdir(parents=True, exist_ok=True)
+        entrypoint = bin_dir / "codex-acp"
+        entrypoint.write_text(
+            "#!/bin/sh\n"
+            f'if [ "$#" -eq 1 ] && [ "$1" = --version ]; then echo {OLD_CODEX_ACP_VERSION}; exit 0; fi\n'
+            f'exec /usr/bin/python3 {json.dumps(str(bridge))} "$@"\n'
+        )
+        entrypoint.chmod(0o700)
+        codex = bin_dir / "codex"
+        codex.write_text("#!/bin/sh\n# deterministic reliability fixture\nexit 0\n")
+        codex.chmod(0o700)
+        (install / "mj-harness.json").write_text(
+            json.dumps({"schema": 1, "harness": "codex", "install_id": OLD_CODEX_INSTALL_ID}) + "\n"
+        )
 
     def legacy_intent(self, session, *, removed=False):
         self.cli("daemon", "stop")
         with sqlite3.connect(self.data / "mj.sqlite3") as database:
             if removed:
-                checkpoint, = database.execute("SELECT sha256 FROM session_checkpoints WHERE session_id=?", (session,)).fetchone()
-                digest = checkpoint
+                row = database.execute(
+                    "SELECT sha256 FROM session_checkpoints WHERE session_id=? ORDER BY rowid DESC LIMIT 1",
+                    (session,),
+                ).fetchone()
+                assert row is not None, f"missing session_checkpoints row for {session}"
+                digest = row[0]
                 database.execute("UPDATE sessions SET state='destroying' WHERE session_id=?", (session,))
             else:
                 digest = None
@@ -220,6 +356,7 @@ with socket.socket(socket.AF_UNIX) as connection:
 
     def prepare_container_fixture(self, image=OLD_IMAGE):
         self.prepare(fake_acp_prompt_delay_ms=0)
+        self._install_host_podman_shim()
         (self.runtime_root / "empty-gh").mkdir()
         (self.runtime_root / "releases").mkdir()
         (self.runtime_root / "build-cache").mkdir()
@@ -263,7 +400,7 @@ def unused_timer_wait():
         config.write_text(body + '\n[github.watch]\nenabled = false\n[machines.local]\nkind = "local"\nbuild_cache = { enabled = false }\n')
 
     def run_settings_replacement(self):
-        self.prepare_container_fixture("ghcr.io/brokkai/mjolnir/session-base:latest")
+        self.prepare_container_fixture(getattr(self.args, "base_image", OLD_IMAGE))
         config = self.config / "config.toml"
         config.write_text(replace_present(config.read_text(), "[targets.podman]\n", '[targets.podman]\ncpus = "2.5"\nmemory = "5g"\n'))
         self.cli("workspaces", "create", "Container settings replacement")
@@ -285,7 +422,7 @@ def unused_timer_wait():
         mount = {"source": str(mount_source), "destination": "/mnt/extra", "access": "ro"}
         size = {"kind": "container", "cpus": 3, "memory_bytes": 8 << 30}
         move = json.loads(self.cli("move", "--session", session, "--cpus", "3", "--memory-gib", "8", "--dry-run", "--json").stdout)
-        assert move["container_upgrade"]["settings"]["resource_allocation"] == size, move
+        assert move.get("container_resize") is True and move["selection"]["resource_allocation"] == size, move
         status, preview = self.request("POST", "/api/v1/actions", {
             "action": "set-container-settings", "session_id": session,
             "resource_allocation": size, "mounts": [fixture, mount]}, timeout=WAIT)
@@ -340,7 +477,12 @@ def unused_timer_wait():
         print(json.dumps({"instance": self.instance, "result": "passed", "artifacts": str(self.root)}), flush=True)
 
     def run_regression(self):
-        self.prepare_container_fixture()
+        base_image = getattr(self.args, "base_image", OLD_IMAGE)
+        old_image = self.build_variant_image(base_image, "old")
+        new_image = self.build_variant_image(base_image, "new")
+        self.prepare_container_fixture(old_image)
+        self.seed_old_codex_install()
+        expected_version = self.mj_version()
         self.cli("workspaces", "create", "Container upgrade regression", old=True)
         mounts = [{"source": str(self.runtime_root), "destination": str(self.runtime_root), "access": "rw"},
                   {"source": str(self.runtime_root / "build-cache"), "destination": "/build-cache", "access": "rw"}]
@@ -355,13 +497,18 @@ def unused_timer_wait():
         workspace_path = record["container_workspace"]
         self.podman("exec", self.container(session), "sh", "-c",
             'set -eu; mkdir -p "$1/uncovered-cache"; printf workspace >"$1/uncovered-cache/marker"; printf cache >/build-cache/marker; printf manual >/manually-installed-tool', "mj-regression", workspace_path)
+        # Let the 2.51.0 daemon complete one turn and write a real checkpoint row
+        # so the later removed-container legacy recovery exercises real 2.51.0 data.
+        self.prompt(session, "finish initial turn for 2.51.0 checkpoint")
+        self.release(session, "finish initial turn for 2.51.0 checkpoint")
+        self.wait(lambda: self.checkpoint_digest(session), "2.51.0 checkpoint recorded")
         first = self.prompt(session, "hold across daemon upgrade and cancellation")
         old_status = self.worker_status(session)
         assert "2.51.0" in json.dumps(old_status["hello"]), old_status["hello"]
         # A normal new-client request exercises automatic daemon replacement.
         self.cli("sessions", "--json")
         self.authenticate()
-        assert "2.52.0" in self.cli("daemon", "status").stdout
+        assert expected_version in self.cli("daemon", "status").stdout
         assert self.working(session)["command_id"] == first
         assert self.inspect(session)["Id"] == original["Id"]
         self.check_storage(session, original, manual=True)
@@ -375,8 +522,8 @@ def unused_timer_wait():
         assert self.working(session)["command_id"] == first
         assert self.inspect(session)["Id"] == original["Id"]
         config = self.config / "config.toml"
-        config.write_text(replace_present(config.read_text(), OLD_IMAGE, NEW_IMAGE))
-        self.wait(lambda: self.request("GET", f"/api/v1/sessions/{session}/container-upgrade")[1].get("target_image") == NEW_IMAGE, "configuration refresh")
+        config.write_text(replace_present(config.read_text(), old_image, new_image))
+        self.wait(lambda: self.request("GET", f"/api/v1/sessions/{session}/container-upgrade")[1].get("target_image") == new_image, "configuration refresh")
         newer = self.create_session(workspace, mounts, "new-default-image")
         assert self.inspect(newer)["Image"] != original["Image"]
         assert self.inspect(session)["Id"] == original["Id"]
@@ -438,18 +585,28 @@ def unused_timer_wait():
         try:
             self.cli("daemon", "stop", check=False)
         finally:
-            # Only sessions created in this driver's isolated store may be removed.
-            database = self.data / "mj.sqlite3"
-            if database.exists():
-                with sqlite3.connect(f"file:{database}?mode=ro", uri=True) as connection:
-                    owned = [row[0] for row in connection.execute("SELECT session_id FROM sessions")]
-                for session in owned:
-                    assert session.replace("-", "").isalnum()
-                    for kind in ["container", "volume"]:
-                        names = self.podman(kind, "ls", "--filter", f"label=dev.mj.session={session}", "--format", "{{.ID}}" if kind == "container" else "{{.Name}}", check=False).split()
-                        for name in names:
-                            self.podman(kind, "rm", "--force", name, check=False)
-            self.cleanup_owned()
+            try:
+                # Only sessions created in this driver's isolated store may be removed.
+                database = self.data / "mj.sqlite3"
+                if database.exists():
+                    with sqlite3.connect(f"file:{database}?mode=ro", uri=True) as connection:
+                        has_sessions = connection.execute(
+                            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='sessions'"
+                        ).fetchone() is not None
+                        owned = [row[0] for row in connection.execute("SELECT session_id FROM sessions")] if has_sessions else []
+                    for session in owned:
+                        assert session.replace("-", "").isalnum()
+                        for kind in ["container", "volume"]:
+                            extra = ["--all"] if kind == "container" else []
+                            names = self.podman(kind, "ls", *extra, "--filter", f"label=dev.mj.session={session}", "--format", "{{.ID}}" if kind == "container" else "{{.Name}}", check=False).split()
+                            for name in names:
+                                self.podman(kind, "rm", "--force", name, check=False)
+            finally:
+                try:
+                    for image in getattr(self, "built_images", ()):
+                        self.podman("image", "rm", image, check=False)
+                finally:
+                    self.cleanup_owned()
 
 
 def main():
@@ -457,6 +614,7 @@ def main():
     parser.add_argument("--mj", type=Path, required=True)
     parser.add_argument("--old-mj", type=Path)
     parser.add_argument("--settings-only", action="store_true", help="run the settings replacement case on the current build")
+    parser.add_argument("--base-image", default=OLD_IMAGE, help="cached session image used to derive distinct old/new test images")
     parser.add_argument("--worker", type=Path, required=True)
     parser.add_argument("--instance", required=True)
     args = parser.parse_args()

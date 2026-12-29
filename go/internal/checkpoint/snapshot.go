@@ -1347,6 +1347,7 @@ func localSnapshotRef(name string) bool {
 		(strings.HasPrefix(name, "refs/mj/") &&
 			!strings.HasPrefix(name, "refs/mj/snapshot/") &&
 			!strings.HasPrefix(name, "refs/mj/restore/") &&
+			!strings.HasPrefix(name, "refs/mj/cutoff/") &&
 			!core.IsReviewBaselinePin(name))
 }
 

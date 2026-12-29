@@ -643,7 +643,7 @@ func MainWorktreeRoot(root string) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("canonicalize common Git directory %s: %w", common, err)
 	}
-	main, err := MainWorkingTree(directory, canonicalCommon, func(directory string, args []string) (string, error) {
+	main, err := MainWorkingTree(ThisMachineOS(), directory, canonicalCommon, func(directory string, args []string) (string, error) {
 		command := exec.Command("git", append([]string{"-C", directory}, args...)...)
 		output, err := RunWithInput(command, nil)
 		if err != nil {
@@ -720,7 +720,8 @@ func IsCheckoutTop(ctx context.Context, directory string) (bool, error) {
 //
 // A repository with a main working tree keeps its Git directory in `.git` at
 // that tree's top level, so a linked worktree stands for the parent of a
-// common directory named `.git`. A bare repository has no main working tree,
+// common directory named `.git`, as the machine (of operating system os) reads
+// both paths. A bare repository has no main working tree,
 // whatever its directory is called (`git clone --bare <url> .git` is a common
 // layout for keeping worktrees side by side), so each of its worktrees stands
 // for itself, as with a bare `app.git`. Any other common directory, such as a
@@ -729,11 +730,11 @@ func IsCheckoutTop(ctx context.Context, directory string) (bool, error) {
 // git runs Git with args in directory on that machine and returns its
 // standard output; it is called only for a linked worktree of a `.git`
 // directory, with that worktree as directory.
-func MainWorkingTree(checkoutRoot string, common string, git func(directory string, args []string) (string, error)) (string, error) {
-	if name, ok := ProjectFileName(common); !ok || name != ".git" {
+func MainWorkingTree(os SshHostOs, checkoutRoot string, common string, git func(directory string, args []string) (string, error)) (string, error) {
+	if name, ok := ProjectFileNameForSSH(os, common); !ok || name != ".git" {
 		return checkoutRoot, nil
 	}
-	parent, ok := ProjectParent(common)
+	parent, ok := ProjectParentForSSH(os, common)
 	if !ok || parent == checkoutRoot {
 		return checkoutRoot, nil
 	}
