@@ -482,7 +482,7 @@ type sessionActor struct {
 	lifecycle               ActorLifecycle
 	deferredSubmits         []DeferredSubmit
 	nextLeaseID             uint64
-	crashReports            *crashReportOwner
+	workerReports           *workerReportOwner
 	reviewerTasks           *async.JoinSet[struct{}]
 	// reviewerConnections and reviewerTails are keyed by role.
 	reviewerConnections map[reviewerKey]*cachedRelayClient
@@ -540,7 +540,7 @@ func runSessionActorInner(ctx context.Context, target sessiontypes.RelaySessionT
 	defer commands.Close()
 	defer updates.Release()
 	// Even an actor panic must finish its crash task before replacement.
-	defer actor.crashReports.stop()
+	defer actor.workerReports.stop()
 	actor.run()
 }
 
@@ -553,8 +553,8 @@ func (a *sessionActor) reconnectDelayBase() time.Duration {
 
 // newSessionActor is the state of an actor that has not run yet.
 func newSessionActor(ctx context.Context, target sessiontypes.RelaySessionTarget, commands *ActorCommandQueue, releases *async.Unbounded[ReturnedConnection], retirement *async.WatchReceiver[bool], viewTx *async.WatchCell[client.ManagedSessionView], updates CoalescedUpdateSender, workerRecovery *async.WatchReceiver[*sessiontypes.WorkerRecoveryPlan]) *sessionActor {
-	crashReports := newCrashReportOwner(ctx, target.SessionID)
-	ctx = context.WithValue(ctx, crashReportOwnerKey{}, crashReports)
+	workerReports := newWorkerReportOwner(ctx, target.SessionID)
+	ctx = context.WithValue(ctx, workerReportOwnerKey{}, workerReports)
 	reviewerContext, reviewerCancel := context.WithCancel(ctx)
 	storageChanged, stopStorage := targetsStorageSubscribe()
 	return &sessionActor{
@@ -570,7 +570,7 @@ func newSessionActor(ctx context.Context, target sessiontypes.RelaySessionTarget
 		credentialsOwed:     true,
 		nextCPURead:         time.Now(),
 		nextLeaseID:         1,
-		crashReports:        crashReports,
+		workerReports:       workerReports,
 		reviewerTasks:       async.NewJoinSet[struct{}](),
 		reviewerConnections: map[reviewerKey]*cachedRelayClient{},
 		reviewerTails:       map[reviewerKey]*async.OneshotReceiver[struct{}]{},
@@ -3122,7 +3122,7 @@ func (a *sessionActor) shutdown() {
 		a.joinRootWrite()
 	}
 	id := a.target.SessionID
-	a.crashReports.stop()
+	a.workerReports.stop()
 	a.updates.CredentialWakes.InvalidateProfile(id)
 	// Retirement cancels the sync; the task keeps the slot until all
 	// already-started blocking filesystem work has completed.
@@ -3874,15 +3874,19 @@ func syncConnectionOnce(ctx context.Context, gate *core.RecoveryGate, target *se
 		if err := observeWorkerReadiness(ctx, target, fresh, &snapshot, observation); err != nil {
 			return nil, err
 		}
-		if owner, ok := ctx.Value(crashReportOwnerKey{}).(*crashReportOwner); ok && fresh.Client.ProtocolVersion() >= core.RelayCrashReportsProtocol {
+		if owner, ok := ctx.Value(workerReportOwnerKey{}).(*workerReportOwner); ok && fresh.Client.ProtocolVersion() >= core.RelayCrashReportsProtocol {
 			page, err := fresh.Client.CrashReports(ctx, []string{}, "")
 			if err != nil {
 				if fresh.Client.abandoned != nil || RelayTransportDeadMarks(err) || ctx.Err() != nil {
 					return nil, err
 				}
 				slog.Warn("could not read session worker crashes; reports remain for the next attachment", "session_id", target.SessionID, "error", err)
-			} else if len(page.Reports) != 0 {
-				owner.start(*target, page)
+			}
+			// Worker logs are read only on the reporting task's own
+			// connection, so a slow read never holds up this attachment.
+			logs := fresh.Client.ProtocolVersion() >= core.RelayWorkerLogReportsProtocol
+			if len(page.Reports) != 0 || logs {
+				owner.start(*target, page, logs)
 			}
 		}
 		*connection = fresh

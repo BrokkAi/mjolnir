@@ -396,7 +396,7 @@ func dsRecoverAll(t *testing.T, snapshot *RelaySnapshot) {
 			CommandID:    ptrTo(id),
 			Observation:  record.Observation,
 		}
-		if _, ok := dsLast(DispatchStep(&m, DispatchEventPreparedInterrupt{Event: event})).(DispatchEffectPersistJournal); !ok {
+		if _, ok := dsLast(DispatchStep(&m, DispatchEventPreparedJournal{Event: event})).(DispatchEffectPersistJournal); !ok {
 			panic("the interruption was not persisted")
 		}
 		next := snapshot.Clone()
@@ -624,7 +624,7 @@ func (m *dsSteeringModel) NextState(old dsState, action dsAction) (dsState, bool
 			CommandID:    ptrTo("steer"),
 			Observation:  record.Observation,
 		}
-		persist, ok := dsStep(&s.snapshot, DispatchEventPreparedInterrupt{Event: event}).(DispatchEffectPersistJournal)
+		persist, ok := dsStep(&s.snapshot, DispatchEventPreparedJournal{Event: event}).(DispatchEffectPersistJournal)
 		if !ok {
 			panic("steer interruption persistence")
 		}
@@ -638,7 +638,7 @@ func (m *dsSteeringModel) NextState(old dsState, action dsAction) (dsState, bool
 		event := *s.pendingEvent
 		s.pendingWrite, s.pendingEvent = nil, nil
 		machine := NewDispatchMachine(s.snapshot.Clone())
-		DispatchStep(&machine, DispatchEventPreparedInterrupt{Event: event})
+		DispatchStep(&machine, DispatchEventPreparedJournal{Event: event})
 		DispatchStep(&machine, DispatchEventJournalCommitted{Durable: &next})
 		s.snapshot = machine.snapshot().Clone()
 	case dsActionRolledBack, dsActionUnknownWritten, dsActionUnknownUnwritten:
@@ -646,7 +646,7 @@ func (m *dsSteeringModel) NextState(old dsState, action dsAction) (dsState, bool
 		event := *s.pendingEvent
 		s.pendingWrite, s.pendingEvent = nil, nil
 		machine := NewDispatchMachine(s.snapshot.Clone())
-		DispatchStep(&machine, DispatchEventPreparedInterrupt{Event: event})
+		DispatchStep(&machine, DispatchEventPreparedJournal{Event: event})
 		DispatchStep(&machine, DispatchEventJournalCommitted{})
 		s.failureLeft = false
 		switch action.kind {
@@ -1027,5 +1027,197 @@ func TestStaleTargetAdvertisementMutantIsCaught(t *testing.T) {
 		}
 		t.Logf("stale %s advertisement", name)
 		dmMutantCheck(t, model.system(), "advertises_current_target")
+	}
+}
+
+// Before claim, the turn and queue can advance independently. Probe each
+// boundary with the same controls, including ones addressed to later turns.
+// Only selection is observed here, before any rejection is committed.
+type dsSelection struct {
+	turn, head string
+	uncertain  bool
+}
+
+func (s dsSelection) Clone() dsSelection { return s }
+func (s dsSelection) Key() string {
+	return fmt.Sprintf("turn=%s\nhead=%s\nuncertain=%t", s.turn, s.head, s.uncertain)
+}
+
+type dsSelector struct{ omit string }
+
+func (dsSelector) Name() string { return "dispatch" }
+func (dsSelector) Moves(s dsSelection) iter.Seq2[string, dsSelection] {
+	return func(yield func(string, dsSelection) bool) {
+		var turns []string
+		switch s.turn {
+		case "active":
+			turns = []string{"replacement", "settled"}
+		case "settled":
+			turns = []string{"resume"}
+		case "resume":
+			turns = []string{"autonomous", "resume-ended", "paused"}
+		case "autonomous":
+			turns = []string{"new-turn", "new-stop", "applied", "missing"}
+		}
+		for _, turn := range turns {
+			next := s
+			next.turn = turn
+			if !yield(turn, next) {
+				return
+			}
+		}
+		if s.head == "prompt" {
+			for _, head := range []string{"next", ""} {
+				next := s
+				next.head = head
+				if !yield("head="+head, next) {
+					return
+				}
+			}
+		}
+		if !s.uncertain {
+			s.uncertain = true
+			yield("unconfirmed steer", s)
+		}
+	}
+}
+
+func (m dsSelector) fixture(s dsSelection) (RelaySnapshot, *StoredHarnessTurn) {
+	snapshot := NewRelaySnapshot("selection")
+	const queued, pending, flying = RelayDispatchStateQueued, RelayDispatchStatePending, RelayDispatchStateInFlight
+	add := func(id string, state RelayDispatchState, command RelayCommand) {
+		snapshot.Dispatches[id] = RelayDispatchRecord{Command: command, State: state}
+		snapshot.HandledCommands[id] = HandledRelayCommand{AcceptedOrdinal: uint64(len(snapshot.HandledCommands) + 1)}
+	}
+	exact := func(target TurnInterruptTarget) RelayCommand { return RelayCommandCancelTurnTarget{Target: target} }
+	// Reverse acceptance order makes sorting observable for both events.
+	add("steer", pending, dsSteer())
+	add("restart", queued, exact(TurnInterruptTargetQueuedRestart{CommandID: "active"}))
+	add("goal", pending, exact(TurnInterruptTargetGoalResume{CommandID: "resume"}))
+	claimed := flying
+	if m.omit == "in-flight" {
+		claimed = pending
+	}
+	add("claimed", claimed, RelayCommandCancelTurnFor{ActivePromptID: "gone"})
+	add("capacity", pending, exact(TurnInterruptTargetCapacityRetry{CommandID: "active"}))
+	add("cancel", queued, RelayCommandCancelTurnFor{ActivePromptID: "active"})
+	add("auto", queued, exact(TurnInterruptTargetAutonomous{StartOrdinal: 42}))
+	add("apply", queued, RelayCommandApplyQueuedFor{ActivePromptID: "active", QueuedCommandID: "prompt"})
+	add("active-id", pending, exact(TurnInterruptTargetActivePrompt{CommandID: "active"}))
+	add("z", queued, RelayCommandBeginCheckpoint{})
+	add("preserve", queued, RelayCommandBeginCheckpoint{PreservesUncertainSteering: m.omit != "preserve"})
+	add("pending", pending, RelayCommandBeginCheckpoint{})
+	add("a", queued, RelayCommandBeginCheckpoint{})
+
+	var turn *StoredHarnessTurn
+	switch s.turn {
+	case "active", "replacement":
+		if m.omit == "turn" {
+			s.turn = "active"
+		}
+		snapshot.ActivePrompt = &ActiveRelayPrompt{CommandID: s.turn}
+		// A prompt takes precedence even while a resume is still in flight.
+		add("resume", flying, RelayCommandGoalControl{Action: GoalControlActionResume})
+	case "paused":
+		add("resume", flying, RelayCommandGoalControl{Action: GoalControlActionPause})
+	case "resume-ended":
+		add("resume", pending, RelayCommandGoalControl{Action: GoalControlActionResume})
+	case "settled":
+	default:
+		add("resume", flying, RelayCommandGoalControl{Action: GoalControlActionResume})
+		if s.turn != "resume" {
+			turn = &StoredHarnessTurn{Autonomous: true, FirstOrdinal: 42}
+			stop := &HarnessTurnCancel{FirstOrdinal: 42}
+			switch s.turn {
+			case "new-turn":
+				turn.FirstOrdinal++
+			case "new-stop":
+				stop.FirstOrdinal++
+			case "applied":
+				stop.Applied = m.omit != "applied"
+			case "missing":
+				stop = nil
+			}
+			snapshot.HarnessTurn = turn
+			snapshot.CancellingHarnessTurn = stop
+		}
+	}
+	if s.head != "" {
+		snapshot.QueuedPrompts = []QueuedRelayPrompt{{CommandID: s.head}}
+	}
+	if m.omit == "head" {
+		snapshot.QueuedPrompts = []QueuedRelayPrompt{{CommandID: "prompt"}}
+	}
+	if s.uncertain && m.omit != "uncertainty" {
+		snapshot.Steering = &SteeringOperation{Status: SteeringStatusUnconfirmed, QueuedPromptID: "prompt"}
+	}
+	return snapshot, turn
+}
+
+func (m dsSelector) check(s dsSelection) error {
+	snapshot, turn := m.fixture(s)
+	check := func(event DispatchEvent, want []DispatchEventReject) error {
+		effect := dsStep(&snapshot, event)
+		got, ok := effect.(DispatchEffectRejections)
+		if !ok || !slices.Equal(got.Rejections, want) {
+			return fmt.Errorf("%T returned %+v, want %+v", event, effect, want)
+		}
+		return nil
+	}
+	var controls, checkpoints []DispatchEventReject
+	reject := func(id, message string) DispatchEventReject {
+		return DispatchEventReject{CommandID: id, Reason: OutcomeReasonAdmissionRejected, Message: message}
+	}
+	interrupt := func(id string) DispatchEventReject { return reject(id, InterruptTurnChanged) }
+	apply := reject("apply", PublicRefusalTurnChangedBeforeDelivery)
+	auto, goal := interrupt("auto"), interrupt("goal")
+	if s.turn == "active" {
+		if s.head != "prompt" {
+			controls = append(controls, apply)
+		}
+		controls = append(controls, auto, goal)
+	} else {
+		controls = append(controls, interrupt("active-id"), apply)
+		if s.turn != "autonomous" {
+			controls = append(controls, auto)
+		}
+		controls = append(controls, interrupt("cancel"), interrupt("capacity"))
+		if s.turn != "resume" {
+			controls = append(controls, goal)
+		}
+		controls = append(controls, interrupt("restart"), reject("steer", PublicRefusalTurnChangedBeforeDelivery))
+	}
+	if err := check(DispatchEventCheckControls{CancellableTurn: turn}, controls); err != nil {
+		return err
+	}
+	if s.uncertain {
+		checkpoints = []DispatchEventReject{reject("a", PublicRefusalUncertainSteering), reject("z", PublicRefusalUncertainSteering)}
+	}
+	return check(DispatchEventCheckCheckpoints{}, checkpoints)
+}
+
+func (m dsSelector) system() *modelcheck.System[dsSelection] {
+	sys := modelcheck.New(dsSelection{turn: "active", head: "prompt"}).Actor(m)
+	sys.Invariant("exact_rejections", m.check)
+	sys.Reachable("queue_only", func(s dsSelection) bool { return s.turn == "active" && s.head == "next" })
+	sys.Reachable("empty_after_replacement", func(s dsSelection) bool { return s.turn == "replacement" && s.head == "" })
+	sys.Reachable("resume_then_stop", func(s dsSelection) bool { return s.turn == "applied" && s.uncertain })
+	return sys
+}
+
+func TestDispatchRejectionsFollowChangingTargets(t *testing.T) {
+	t.Parallel()
+	if (dsSelector{}).system().Check(t, modelcheck.Options{}).Truncated {
+		t.Fatal("truncated rejection search")
+	}
+}
+
+func TestDispatchRejectionMutantsAreCaught(t *testing.T) {
+	t.Parallel()
+	for _, omit := range []string{"head", "turn", "in-flight", "applied", "uncertainty", "preserve"} {
+		t.Run(omit, func(t *testing.T) {
+			t.Parallel()
+			dmMutantCheck(t, dsSelector{omit: omit}.system(), "exact_rejections")
+		})
 	}
 }

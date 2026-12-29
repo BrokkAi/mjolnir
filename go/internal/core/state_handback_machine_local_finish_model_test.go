@@ -167,3 +167,52 @@ func TestWrongFinishSourceMutant(t *testing.T) {
 		t.Log(modelcheck.FormatViolation(v))
 	}
 }
+
+func TestLocalTurnFinishAfterPromotion(t *testing.T) {
+	t.Parallel()
+	busy := LocalFinishDeferToDaemon{Reason: LocalDeferReasonBusy}
+	unfinished := LocalFinishDeferToDaemon{Reason: LocalDeferReasonUnfinished}
+	report := LocalFinishReport{Source: FinishSourceLastMessage}
+	for _, tc := range []struct {
+		name     string
+		snapshot RelaySnapshot
+		ctx      LocalFinishContext
+		want     LocalFinish
+	}{
+		{"wake", RelaySnapshot{PendingMailboxEvents: []MailboxEvent{{Wake: true}}}, LocalFinishContext{}, busy},
+		{"close", RelaySnapshot{Dispatches: map[string]RelayDispatchRecord{"close": {Command: RelayCommandClose{}, State: RelayDispatchStatePending}}}, LocalFinishContext{}, busy},
+		{"steer before diagnostic", RelaySnapshot{}, LocalFinishContext{ActiveMailboxSteer: true, HasDiagnostic: true}, busy},
+		{"hook", RelaySnapshot{}, LocalFinishContext{ActiveHookLease: true}, busy},
+		{"kimi", RelaySnapshot{}, LocalFinishContext{KimiTaskPending: true}, unfinished},
+		{"capacity", RelaySnapshot{CapacityRetry: &CapacityRetry{}}, LocalFinishContext{}, unfinished},
+		{"quota", RelaySnapshot{Continuation: ContinuationState{QuotaRecovery: &QuotaRecovery{}}}, LocalFinishContext{}, unfinished},
+		{"submitted", RelaySnapshot{CapacityRetry: &CapacityRetry{Submitted: true}, Continuation: ContinuationState{QuotaRecovery: &QuotaRecovery{Submitted: true}}}, LocalFinishContext{}, report},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			tc.snapshot.Execution = RelayExecutionStateIdle
+			tc.ctx.CommandID = "prompt"
+			tc.ctx.StopReason = "end_turn"
+			if got, _ := tc.snapshot.LocalTurnFinish(tc.ctx); got != tc.want {
+				t.Fatalf("got %#v, want %#v", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestLocalTurnFinishLatestMatchingHandback(t *testing.T) {
+	t.Parallel()
+	ctx := LocalFinishContext{CommandID: "prompt", SteeredCommandID: new("steer"), StopReason: "end_turn", HandbackRequired: true}
+	for _, latest := range []string{"prompt", "steer"} {
+		s := RelaySnapshot{Execution: RelayExecutionStateIdle, RecordedHandbacks: []SubagentHandback{
+			{CommandID: "prompt", Message: "old"},
+			{CommandID: "steer", Message: "older steer"},
+			{CommandID: latest, Message: "latest"},
+			{CommandID: "other", Message: "unrelated"},
+		}}
+		got, message := s.LocalTurnFinish(ctx)
+		if got != (LocalFinishReport{Source: FinishSourceHandback}) || message == nil || *message != "latest" {
+			t.Fatalf("expected latest %s handback, got %#v, %v", latest, got, message)
+		}
+	}
+}

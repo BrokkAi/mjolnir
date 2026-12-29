@@ -2325,7 +2325,9 @@ func recordRuntimeEventLocked(relay *DurableRelay, inFlight map[string]core.Rela
 		return err
 	case core.RuntimeEventCommandInterrupted:
 		delete(inFlight, event.RequestID)
-		_, err := relay.recordInterruption(event.RequestID, event.Reason, event.Message, event.Words)
+		_, err := relay.recordInterruption(core.DispatchEventInterrupt{
+			CommandID: event.RequestID, Reason: event.Reason, Message: event.Message, Words: event.Words,
+		})
 		return err
 	case core.RuntimeEventCancelApplied:
 		delete(inFlight, event.RequestID)
@@ -2390,7 +2392,9 @@ func recordRuntimeEventLocked(relay *DurableRelay, inFlight map[string]core.Rela
 					continue
 				}
 			}
-			if _, err := relay.recordInterruption(entry.commandID, core.OutcomeReasonWorkerRestarted, event.Message, event.Words); err != nil {
+			if _, err := relay.recordInterruption(core.DispatchEventInterrupt{
+				CommandID: entry.commandID, Reason: core.OutcomeReasonWorkerRestarted, Message: event.Message, Words: event.Words,
+			}); err != nil {
 				return err
 			}
 		}
@@ -2714,12 +2718,8 @@ func dispatchUserShells(relay *RelayCell, userShells *UserShellRegistry) (uint64
 			cancellation := userShells.Cancel(command.ShellCommandID)
 			commandID := claimed.CommandID
 			observedOrdinal, err = RelayWriteResult(relay, func(guard *DurableRelay) (uint64, error) {
-				if cancellation == UserShellCancelOutcomeNotRunning &&
-					slices.ContainsFunc(guard.OperationalState().ActiveUserShells, func(shell core.ActiveUserShell) bool {
-						return shell.CommandID == command.ShellCommandID
-					}) {
-					if _, err := guard.recordWordedInterruption(command.ShellCommandID, core.OutcomeReasonRequestedCancellation,
-						l10n.Msg("shell command was cancelled before it started")); err != nil {
+				if interrupt := guard.snapshot.UnstartedShellInterruption(command.ShellCommandID, cancellation == UserShellCancelOutcomeNotRunning); interrupt != nil {
+					if _, err := guard.recordInterruption(*interrupt); err != nil {
 						return 0, err
 					}
 				}
@@ -2987,7 +2987,9 @@ func reportFatal(fatal chan<- error, err error, sessionID, reason string) {
 	select {
 	case fatal <- err:
 	default:
-		slog.Error("could not deliver relay fatal failure to daemon", "session_id", sessionID, "reason", reason, "error", "no available capacity")
+		// The channel holds one failure: a stop is already pending, and the
+		// line above recorded this failure.
+		slog.Debug("a fatal relay failure is already pending; the worker stops for it", "session_id", sessionID, "reason", reason)
 	}
 }
 

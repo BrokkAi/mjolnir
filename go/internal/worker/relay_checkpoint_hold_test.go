@@ -206,6 +206,37 @@ func TestAReleasedBarrierJournalsWhatWaitedInOrder(t *testing.T) {
 	}
 }
 
+func TestInvalidGoalUpdateLeavesCheckpointHoldIntact(t *testing.T) {
+	relay := holdConfigured(t, t.TempDir())
+	defer relay.Shutdown()
+	cut := readyCheckpoint(relay, "goal-barrier")
+	holdRecordNotice(t, relay, "before title")
+	rtMust(relay.RecordSessionUpdate(holdNotification(t, "held title")))
+
+	var invalid acpschema.SessionUpdate
+	rtNoErr(json.Unmarshal([]byte(`{"sessionUpdate":"session_info_update","_meta":{"mjGoalCapability":false}}`), &invalid))
+	if _, err := relay.RecordSessionUpdate(invalid); err == nil || !strings.Contains(err.Error(), "decode goal capability") {
+		t.Fatalf("invalid goal capability returned %v", err)
+	}
+	holdRecordNotice(t, relay, "after title")
+	if !relay.WorkerWritesHeld() || relay.LatestOrdinal() != cut.Ordinal {
+		t.Fatalf("invalid update disturbed cut %d, latest %d", cut.Ordinal, relay.LatestOrdinal())
+	}
+
+	released := submitRelay(relay, "goal-release", core.RelayCommandReleaseCheckpoint{BarrierCommandID: "goal-barrier"})
+	var updates []uint64
+	for _, event := range holdJournal(t, relay) {
+		if _, ok := event.Observation.(core.RelayObservationSessionUpdate); ok && event.Ordinal > cut.Ordinal {
+			updates = append(updates, event.Ordinal)
+		}
+	}
+	before := holdNoticeAt(t, relay, "before title")
+	after := holdNoticeAt(t, relay, "after title")
+	if !holdTitleRecorded(t, relay, "held title") || len(updates) != 1 || !(released < before && before < updates[0] && updates[0] < after) {
+		t.Fatalf("release %d, notices %d and %d, updates %v", released, before, after, updates)
+	}
+}
+
 // A barrier whose controller disconnects ends the hold the same way.
 func TestACancelledBarrierJournalsWhatWaited(t *testing.T) {
 	relay := holdConfigured(t, t.TempDir())
@@ -644,6 +675,54 @@ func relayWithQueuedRecovery(t *testing.T, root string, legacy bool) (*DurableRe
 		interrupt = core.RelayCommandCancelTurn{}
 	}
 	return relay, interrupt
+}
+
+func TestLocalBatchPublicationGatesInterruptionSettlement(t *testing.T) {
+	for _, fault := range []string{"publication", "idle clock", "none"} {
+		t.Run(fault, func(t *testing.T) {
+			relay, cancel := relayWithQueuedRecovery(t, t.TempDir(), false)
+			id := "cancel-recovery"
+			batch := relay.newRelayEventBatch()
+			rtMust(relay.stageRelayEvent(&batch, &id, core.RelayObservationCommandQueued{CommandID: id, Command: cancel, CreatedAtMs: 1}))
+			rtNoErr(relay.stageRelayLocalFinish(&batch, id))
+			// A legacy snapshot without an idle bit forces a settlement write.
+			batch.after[len(batch.after)-1].ActivityWasIdle = nil
+			machine := core.NewDispatchMachine(relay.snapshot.Clone())
+			before := machine.Snapshot()
+			want := batch.current().LatestOrdinal
+			switch fault {
+			case "publication":
+				relay.injectCommitWriteFault()
+				want = relay.snapshot.LatestOrdinal
+			case "idle clock":
+				relay.injectCommitWriteFaultAfter(1)
+			}
+			settle, err := relay.commitRelayEventBatch(&machine, &batch)
+			if (err == nil) != (fault == "none") || (settle != nil) != (fault == "none") || relay.db.fault != nil {
+				t.Fatalf("settle returned %t, err %v, pending fault %v", settle != nil, err, relay.db.fault)
+			}
+			// Reporting the unchanged live image as a successful publication
+			// would replace the machine's owned snapshot at the same ordinal.
+			if fault == "publication" && machine.Snapshot() != before {
+				t.Fatal("rollback replaced the dispatch snapshot")
+			}
+			rtEqual(t, machine.Snapshot().LatestOrdinal, want)
+			rtEqual(t, relay.db.committedSnapshot().LatestOrdinal, want)
+			if fault != "publication" {
+				if machine.Snapshot().ActivityWasIdle != nil {
+					t.Fatal("dispatch saw a later settlement instead of the published batch")
+				}
+				for _, commandID := range []string{id, core.RestartContinuationID("original-turn")} {
+					if machine.Snapshot().HandledCommands[commandID].TerminalOrdinal == nil {
+						t.Fatalf("dispatch missed terminal receipt for %s", commandID)
+					}
+				}
+			}
+			if settle != nil {
+				rtNoErr(settle())
+			}
+		})
+	}
 }
 
 // A relay-local command is accepted and finished in one commit: whichever

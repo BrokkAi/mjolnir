@@ -5,39 +5,18 @@
 package worker
 
 import (
-	"context"
 	"fmt"
-	"io"
 	"os"
 	"os/exec"
 	"syscall"
-
-	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
 
-// spawnTerminalShell starts line under `sh -c` in its own process group,
-// with exactly spawn's environment, a null stdin and piped stdout and
-// stderr.
-func spawnTerminalShell(ctx context.Context, line string, spawn *TerminalSpawn) (*exec.Cmd, io.ReadCloser, io.ReadCloser, error) {
-	environment := map[string]string{}
-	for _, pair := range spawn.Env {
-		environment[pair[0]] = pair[1]
-	}
-	core.RemoveHarnessWithheldEnvironment(environment)
-	command := childCommand("sh", []string{"-c", line}, environment)
-	command.Dir = spawn.Cwd
-	// ACP has no terminal-input method, so nothing ever writes to the child;
-	// a null stdin (exec's default) also rules out the write-while-draining
-	// deadlock.
-	//
-	// Own the group so a kill reaches descendants holding the pipes open.
-	setOwnProcessGroup(command)
-	stdout, stderr, err := startWithOutputPipes(ctx, command)
-	if err != nil {
-		return nil, nil, nil, fmt.Errorf("spawn client terminal: %s: %w", line, err)
-	}
-	return command, stdout, stderr, nil
+func terminalCommand(spawn *TerminalSpawn, environment map[string]string) (*exec.Cmd, error) {
+	return childCommand("sh", []string{"-c", ShellLine(spawn.Command, spawn.Args)}, environment), nil
 }
+
+// A reaped Unix leader has no handle to release. Its PID can be reused.
+func finishTerminalTree(userShellTree) {}
 
 // setOwnProcessGroup puts command's child in a process group of its own
 // (Rust's `process_group(0)`), so a kill reaches descendants holding its
@@ -48,10 +27,6 @@ func setOwnProcessGroup(command *exec.Cmd) {
 	}
 	command.SysProcAttr.Setpgid = true
 	command.SysProcAttr.Pgid = 0
-}
-
-func killTerminalProcessGroup(pid int) {
-	core.TerminateProcessGroup(pid, syscall.SIGKILL)
 }
 
 // terminalExitFromStatus is the ACP exit of a reaped terminal child.

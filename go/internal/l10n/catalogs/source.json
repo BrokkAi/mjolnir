@@ -3201,6 +3201,11 @@
         "internal/controller/ec2_create.go"
       ]
     },
+    "%s exceeds the %d-byte limit": {
+      "in": [
+        "internal/checkpoint/archive_fetch.go"
+      ]
+    },
     "%s exited with %s: %s%s": {
       "in": [
         "internal/controller/ec2_aws.go"
@@ -3412,7 +3417,8 @@
     },
     "%s is not a regular file": {
       "in": [
-        "internal/checkpoint/archive.go"
+        "internal/checkpoint/archive.go",
+        "internal/checkpoint/archive_fetch.go"
       ]
     },
     "%s is not a regular file, but dsh-acp accepts instructions only from a regular AGENTS.md. Replace it with a regular file.": {
@@ -3749,8 +3755,8 @@
     },
     "%s set to %s": {
       "in": [
-        "internal/transcript/transcript.go",
-        "internal/worker/relay_commands.go"
+        "internal/core/relay_dispatch_machine.go",
+        "internal/transcript/transcript.go"
       ]
     },
     "%s sets wire_api = %s for model provider %s; Codex only supports \"responses\"": {
@@ -7336,6 +7342,11 @@
         "internal/chat/chat_active_dispatch.go"
       ]
     },
+    "Copied image link": {
+      "in": [
+        "internal/cli/dashboard_io.go"
+      ]
+    },
     "Copied session ID": {
       "in": [
         "internal/cli/dashboard_actions.go"
@@ -7382,6 +7393,11 @@
     "Copy to the terminal clipboard failed: %s": {
       "in": [
         "internal/cli/dashboard_surface.go"
+      ]
+    },
+    "Copying image…": {
+      "in": [
+        "internal/tui/decision_cards.go"
       ]
     },
     "Correct or remove the entry in [profiles.%s] in config.toml. `%s` lists the exact values the profile advertises.": {
@@ -9869,7 +9885,7 @@
     },
     "Execution policy restored": {
       "in": [
-        "internal/worker/relay_commands.go"
+        "internal/core/relay_dispatch_machine.go"
       ]
     },
     "Existing bundle to run. Bare targets use `--project-directory` instead": {
@@ -10681,7 +10697,7 @@
     },
     "Goal: %s": {
       "in": [
-        "internal/worker/relay_commands.go"
+        "internal/core/relay_dispatch_machine.go"
       ]
     },
     "Google OAuth login": {
@@ -11044,6 +11060,16 @@
         "internal/daemon/daemon_process_run.go"
       ]
     },
+    "Image could not be copied": {
+      "in": [
+        "internal/tui/decision_cards.go"
+      ]
+    },
+    "Image could not be copied: %s": {
+      "in": [
+        "internal/tui/decision_cards.go"
+      ]
+    },
     "Image paste is unavailable in a text answer field": {
       "in": [
         "internal/chat/chat_input_state.go"
@@ -11057,6 +11083,16 @@
     "Image paste is unavailable while searching history": {
       "in": [
         "internal/chat/chat_input_state.go"
+      ]
+    },
+    "Image preview failed: %s": {
+      "in": [
+        "internal/tui/decision_cards.go"
+      ]
+    },
+    "Image ready": {
+      "in": [
+        "internal/tui/decision_cards.go"
       ]
     },
     "Import": {
@@ -11962,6 +11998,11 @@
     "Loading history": {
       "in": [
         "internal/tui/resume.go"
+      ]
+    },
+    "Loading image…": {
+      "in": [
+        "internal/tui/decision_cards.go"
       ]
     },
     "Loading projects…": {
@@ -14283,6 +14324,11 @@
     "Opening New session finds what it can run; Detect runtimes checks now.": {
       "in": [
         "internal/tui/setup_results.go"
+      ]
+    },
+    "Opening image in browser…": {
+      "in": [
+        "internal/cli/dashboard_io.go"
       ]
     },
     "Opening imported session…": {
@@ -18158,8 +18204,8 @@
     },
     "Session mode: %s": {
       "in": [
-        "internal/transcript/projection_observation.go",
-        "internal/worker/relay_commands.go"
+        "internal/core/relay_dispatch_machine.go",
+        "internal/transcript/projection_observation.go"
       ]
     },
     "Session must be running (idle) or parked to fix suspend blockers (current state: %s).": {
@@ -19798,6 +19844,11 @@
         "internal/tui/dialogs_container.go"
       ]
     },
+    "Tab then z zoom · v browser": {
+      "in": [
+        "internal/tui/decision_cards.go"
+      ]
+    },
     "Tab to Ask or Steer · Alt+1-9 choose": {
       "in": [
         "internal/tui/decision_cards.go"
@@ -20649,7 +20700,7 @@
     },
     "The harness accepted the %s change but no longer offers this setting": {
       "in": [
-        "internal/worker/relay_commands.go"
+        "internal/core/relay_dispatch_machine.go"
       ]
     },
     "The harness changed from %s to %s. Start the session again.": {
@@ -22727,7 +22778,7 @@
     },
     "User cancelled queued restart recovery": {
       "in": [
-        "internal/worker/relay_commands.go"
+        "internal/core/relay_dispatch_machine.go"
       ]
     },
     "User messages only": {
@@ -25601,6 +25652,11 @@
         "internal/tui/resume.go"
       ]
     },
+    "decision artifact not found": {
+      "in": [
+        "internal/server/server_decisions.go"
+      ]
+    },
     "decision not found": {
       "in": [
         "internal/server/server_decisions.go"
@@ -27100,6 +27156,11 @@
     "matches": {
       "in": [
         "internal/chat/components.go"
+      ]
+    },
+    "max-bytes cannot be combined with list=true": {
+      "in": [
+        "internal/checkpoint/archive_fetch.go"
       ]
     },
     "max_chars must be 1–64000": {
@@ -30126,7 +30187,7 @@
     },
     "shell command was cancelled before it started": {
       "in": [
-        "internal/worker/worker_runtime_unix_dispatch.go"
+        "internal/core/relay_dispatch_machine.go"
       ]
     },
     "show available Mjolnir and agent commands": {
@@ -32907,6 +32968,11 @@
     "wrote %d bytes to %s": {
       "in": [
         "internal/cli/api_commands.go"
+      ]
+    },
+    "z zoom · v browser": {
+      "in": [
+        "internal/tui/decision_cards.go"
       ]
     },
     "zone %s is outside the requested regions": {

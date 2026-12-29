@@ -64,8 +64,44 @@ type DecisionEvidenceMarkdown struct {
 	Text  string `json:"text"`
 }
 
-func (DecisionEvidenceTable) isDecisionEvidenceBlock()    {}
-func (DecisionEvidenceMarkdown) isDecisionEvidenceBlock() {}
+// DecisionImageRef names an image file in the session's working directory.
+// ArtifactID is the daemon's name for the copy it keeps; an agent never
+// supplies it.
+type DecisionImageRef struct {
+	Path       string `json:"path"`
+	Label      string `json:"label,omitempty"`
+	ArtifactID string `json:"artifact_id,omitempty"`
+}
+
+// UnmarshalJSON refuses members the reference does not define, as the
+// evidence block that holds it does.
+func (r *DecisionImageRef) UnmarshalJSON(data []byte) error {
+	type plain DecisionImageRef
+	return transcriptStrictDecode(data, (*plain)(r), true)
+}
+
+type DecisionEvidenceImage struct {
+	Title      string `json:"title,omitempty"`
+	Path       string `json:"path"`
+	Label      string `json:"label,omitempty"`
+	ArtifactID string `json:"artifact_id,omitempty"`
+}
+
+// Ref is the image the block shows.
+func (b DecisionEvidenceImage) Ref() DecisionImageRef {
+	return DecisionImageRef{Path: b.Path, Label: b.Label, ArtifactID: b.ArtifactID}
+}
+
+type DecisionEvidenceImagePair struct {
+	Title string           `json:"title,omitempty"`
+	Left  DecisionImageRef `json:"left"`
+	Right DecisionImageRef `json:"right"`
+}
+
+func (DecisionEvidenceTable) isDecisionEvidenceBlock()     {}
+func (DecisionEvidenceMarkdown) isDecisionEvidenceBlock()  {}
+func (DecisionEvidenceImage) isDecisionEvidenceBlock()     {}
+func (DecisionEvidenceImagePair) isDecisionEvidenceBlock() {}
 func (b DecisionEvidenceTable) MarshalJSON() ([]byte, error) {
 	type plain DecisionEvidenceTable
 	return transcriptMarshalTagged("type", "table", plain(b))
@@ -73,6 +109,15 @@ func (b DecisionEvidenceTable) MarshalJSON() ([]byte, error) {
 func (b DecisionEvidenceMarkdown) MarshalJSON() ([]byte, error) {
 	type plain DecisionEvidenceMarkdown
 	return transcriptMarshalTagged("type", "markdown", plain(b))
+}
+
+func (b DecisionEvidenceImage) MarshalJSON() ([]byte, error) {
+	type plain DecisionEvidenceImage
+	return transcriptMarshalTagged("type", "image", plain(b))
+}
+func (b DecisionEvidenceImagePair) MarshalJSON() ([]byte, error) {
+	type plain DecisionEvidenceImagePair
+	return transcriptMarshalTagged("type", "image_pair", plain(b))
 }
 
 // DecodeDecisionEvidence decodes the tagged evidence array used by cards and appends.
@@ -102,11 +147,77 @@ func DecodeDecisionEvidence(data []byte) ([]DecisionEvidenceBlock, error) {
 				return nil, err
 			}
 			out = append(out, v)
+		case "image":
+			var v DecisionEvidenceImage
+			if err := transcriptStrictDecode(item, &v, true, "type"); err != nil {
+				return nil, err
+			}
+			out = append(out, v)
+		case "image_pair":
+			var v DecisionEvidenceImagePair
+			if err := transcriptStrictDecode(item, &v, true, "type"); err != nil {
+				return nil, err
+			}
+			out = append(out, v)
 		default:
 			return nil, fmt.Errorf("unknown decision evidence type %q", tag.Type)
 		}
 	}
 	return out, nil
+}
+
+// DecisionArtifactStatus is where the daemon's copy of an image stands.
+type DecisionArtifactStatus string
+
+const (
+	DecisionArtifactStatusPending DecisionArtifactStatus = "pending"
+	DecisionArtifactStatusReady   DecisionArtifactStatus = "ready"
+	DecisionArtifactStatusFailed  DecisionArtifactStatus = "failed"
+)
+
+// DecisionArtifact is the metadata of the daemon's copy of one image a card
+// shows, in creation order. The bytes are served by the artifact route, never
+// carried on the card.
+type DecisionArtifact struct {
+	ArtifactID string                 `json:"artifact_id"`
+	Status     DecisionArtifactStatus `json:"status"`
+	MimeType   string                 `json:"mime_type,omitempty"`
+	Width      int                    `json:"width,omitempty"`
+	Height     int                    `json:"height,omitempty"`
+	Error      string                 `json:"error,omitempty"`
+}
+
+// DecisionArtifactSource is an image the daemon is to copy: the ID it gave
+// the reference and the path the agent wrote.
+type DecisionArtifactSource struct{ ArtifactID, Path string }
+
+// AssignDecisionArtifactIDs returns evidence with an ID on every image
+// reference, and the references that got one, in order. held is how many
+// images the card already has. The caller's slice is left as it was.
+func AssignDecisionArtifactIDs(decisionID string, held int, evidence []DecisionEvidenceBlock) ([]DecisionEvidenceBlock, []DecisionArtifactSource) {
+	out := slices.Clone(evidence)
+	var sources []DecisionArtifactSource
+	assign := func(ref *DecisionImageRef) {
+		held++
+		ref.ArtifactID = fmt.Sprintf("%s-a%d", decisionID, held)
+		sources = append(sources, DecisionArtifactSource{ArtifactID: ref.ArtifactID, Path: ref.Path})
+	}
+	for i, block := range out {
+		switch block := block.(type) {
+		case DecisionEvidenceImage:
+			ref := block.Ref()
+			assign(&ref)
+			block.ArtifactID = ref.ArtifactID
+			out[i] = block
+		case DecisionEvidenceImagePair:
+			assign(&block.Left)
+			assign(&block.Right)
+			out[i] = block
+		case DecisionEvidenceTable, DecisionEvidenceMarkdown:
+			// no image to name
+		}
+	}
+	return out, sources
 }
 
 type DecisionUserQuestion struct {
@@ -134,6 +245,9 @@ type DecisionCard struct {
 	Options        []DecisionOption        `json:"options"`
 	Evidence       []DecisionEvidenceBlock `json:"evidence,omitempty"`
 	ContextQA      []DecisionQA            `json:"context_qa,omitempty"`
+	// Artifacts is the metadata of the copies of the card's images, set by
+	// the store; the evidence names them by ArtifactID.
+	Artifacts []DecisionArtifact `json:"artifacts,omitempty"`
 }
 
 // Drawn is the card as a terminal draws it: SanitizeTerminalText removes
@@ -178,7 +292,20 @@ func (c *DecisionCard) Drawn() DecisionCard {
 			block.Title = SanitizeTerminalText(block.Title)
 			block.Text = SanitizeTerminalText(block.Text)
 			drawn.Evidence[i] = block
+		case DecisionEvidenceImage:
+			block.Title = SanitizeTerminalText(block.Title)
+			block.Label = SanitizeTerminalText(block.Label)
+			drawn.Evidence[i] = block
+		case DecisionEvidenceImagePair:
+			block.Title = SanitizeTerminalText(block.Title)
+			block.Left.Label = SanitizeTerminalText(block.Left.Label)
+			block.Right.Label = SanitizeTerminalText(block.Right.Label)
+			drawn.Evidence[i] = block
 		}
+	}
+	drawn.Artifacts = slices.Clone(c.Artifacts)
+	for i := range drawn.Artifacts {
+		drawn.Artifacts[i].Error = SanitizeTerminalText(drawn.Artifacts[i].Error)
 	}
 	drawn.ContextQA = slices.Clone(c.ContextQA)
 	for i := range drawn.ContextQA {
@@ -368,6 +495,17 @@ func ValidateDecisionContext(e []DecisionEvidenceBlock, qa []DecisionQA) error {
 			if strings.TrimSpace(v.Text) == "" {
 				return fmt.Errorf("markdown text required")
 			}
+		case DecisionEvidenceImage:
+			if err := validateDecisionImageRef(v.Ref()); err != nil {
+				return err
+			}
+		case DecisionEvidenceImagePair:
+			if err := validateDecisionImageRef(v.Left); err != nil {
+				return err
+			}
+			if err := validateDecisionImageRef(v.Right); err != nil {
+				return err
+			}
 		default:
 			return fmt.Errorf("invalid evidence")
 		}
@@ -384,6 +522,18 @@ func ValidateDecisionContext(e []DecisionEvidenceBlock, qa []DecisionQA) error {
 		if strings.TrimSpace(q.Question) == "" || strings.TrimSpace(q.Answer) == "" {
 			return fmt.Errorf("question and answer required")
 		}
+	}
+	return nil
+}
+
+// validateDecisionImageRef refuses an image without a path, and an artifact ID
+// the agent wrote: the daemon alone names its copies.
+func validateDecisionImageRef(r DecisionImageRef) error {
+	if strings.TrimSpace(r.Path) == "" {
+		return fmt.Errorf("image path required")
+	}
+	if r.ArtifactID != "" {
+		return fmt.Errorf("image artifact_id is assigned by the daemon")
 	}
 	return nil
 }
