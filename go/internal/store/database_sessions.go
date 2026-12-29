@@ -2062,7 +2062,7 @@ func publishAdoptionConnectedWith(connection *Connection, expected *core.Session
 		if current.NativeSessionID != nil {
 			return core.SessionRecord{}, errors.New("adoption attachment ownership changed")
 		}
-		if err := markSessionWorkerConnectedWith(tx, expected.ID, nativeSessionID, updatedAt, nil, false); err != nil {
+		if err := markSessionWorkerConnectedWith(tx, expected.ID, nativeSessionID, updatedAt, nil); err != nil {
 			return core.SessionRecord{}, err
 		}
 	}
@@ -4551,18 +4551,17 @@ func setSessionACPTitleTo(path string, sessionID string, title *string) error {
 // When ctx carries the session's worker permit, the boot's pending
 // AWS settings are published in the same write.
 func MarkSessionWorkerConnected(ctx context.Context, sessionID string, nativeSessionID *string, updatedAt string) (core.WorkerAWS, error) {
-	return MarkSessionWorkerConnectedInWorkspace(ctx, sessionID, nativeSessionID, updatedAt, nil, nil, false)
+	return MarkSessionWorkerConnectedInWorkspace(ctx, sessionID, nativeSessionID, updatedAt, nil, nil)
 }
 
 // MarkSessionWorkerConnectedInWorkspace marks the worker connected and, when
 // workspaceID is set, moves the session and its detached drafts to that
 // workspace in the same transaction. A non-nil resumeOperationID settles that
-// Resume operation's intent in the same commit: deleted, or with
-// keepPostRunning advanced to post_running.
-func MarkSessionWorkerConnectedInWorkspace(ctx context.Context, sessionID string, nativeSessionID *string, updatedAt string, workspaceID *string, resumeOperationID *string, keepPostRunning bool) (core.WorkerAWS, error) {
+// Resume operation by advancing its intent to post_running.
+func MarkSessionWorkerConnectedInWorkspace(ctx context.Context, sessionID string, nativeSessionID *string, updatedAt string, workspaceID *string, resumeOperationID *string) (core.WorkerAWS, error) {
 	ownsWorker := Current(ctx, sessionID) != nil
 	return submitDatabaseWrite("mark_session_worker_connected", func(*Connection) (core.WorkerAWS, error) {
-		return markSessionWorkerConnectedInWorkspaceTo(DatabasePath(), sessionID, nativeSessionID, updatedAt, ownsWorker, workspaceID, resumeOperationID, keepPostRunning)
+		return markSessionWorkerConnectedInWorkspaceTo(DatabasePath(), sessionID, nativeSessionID, updatedAt, ownsWorker, workspaceID, resumeOperationID)
 	})
 }
 
@@ -4586,10 +4585,10 @@ func adoptNativeSessionIDTo(path string, sessionID string, nativeSessionID strin
 }
 
 func markSessionWorkerConnectedTo(path string, sessionID string, nativeSessionID *string, updatedAt string, ownsWorker bool) (core.WorkerAWS, error) {
-	return markSessionWorkerConnectedInWorkspaceTo(path, sessionID, nativeSessionID, updatedAt, ownsWorker, nil, nil, false)
+	return markSessionWorkerConnectedInWorkspaceTo(path, sessionID, nativeSessionID, updatedAt, ownsWorker, nil, nil)
 }
 
-func markSessionWorkerConnectedInWorkspaceTo(path string, sessionID string, nativeSessionID *string, updatedAt string, ownsWorker bool, workspaceID *string, resumeOperationID *string, keepPostRunning bool) (core.WorkerAWS, error) {
+func markSessionWorkerConnectedInWorkspaceTo(path string, sessionID string, nativeSessionID *string, updatedAt string, ownsWorker bool, workspaceID *string, resumeOperationID *string) (core.WorkerAWS, error) {
 	if isRustBlank(updatedAt) {
 		return core.WorkerAWS{}, errors.New("worker connection timestamp is empty")
 	}
@@ -4608,7 +4607,7 @@ func markSessionWorkerConnectedInWorkspaceTo(path string, sessionID string, nati
 			return core.WorkerAWS{}, err
 		}
 	}
-	if err := markSessionWorkerConnectedWith(tx, sessionID, nativeSessionID, updatedAt, resumeOperationID, keepPostRunning); err != nil {
+	if err := markSessionWorkerConnectedWith(tx, sessionID, nativeSessionID, updatedAt, resumeOperationID); err != nil {
 		return core.WorkerAWS{}, err
 	}
 	var boot *string
@@ -4629,7 +4628,7 @@ func markSessionWorkerConnectedInWorkspaceTo(path string, sessionID string, nati
 	return aws, tx.Commit()
 }
 
-func markSessionWorkerConnectedWith(tx *Transaction, sessionID string, nativeSessionID *string, updatedAt string, resumeOperationID *string, keepPostRunning bool) error {
+func markSessionWorkerConnectedWith(tx *Transaction, sessionID string, nativeSessionID *string, updatedAt string, resumeOperationID *string) error {
 	if err := updateOneSession(tx, sessionID, `UPDATE sessions
          SET state = 'running', close_kind = NULL,
              native_session_id = coalesce(?2, native_session_id),
@@ -4641,14 +4640,8 @@ func markSessionWorkerConnectedWith(tx *Transaction, sessionID string, nativeSes
 	if err := clearSubagentAutoSuspendAndParkedAt(tx, sessionID); err != nil {
 		return err
 	}
-	// A Resume repair finishes in this write: nothing of it is left for a
-	// later daemon, or only the work after Running.
 	if resumeOperationID != nil {
-		if keepPostRunning {
-			if err := AdvanceSessionResumeIntentPostRunning(tx, sessionID, *resumeOperationID); err != nil {
-				return err
-			}
-		} else if err := deleteSessionResumeIntentWith(tx, sessionID, resumeOperationID); err != nil {
+		if err := AdvanceSessionResumeIntentPostRunning(tx, sessionID, *resumeOperationID); err != nil {
 			return err
 		}
 	}

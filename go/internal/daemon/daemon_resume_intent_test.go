@@ -12,10 +12,12 @@ import (
 	"testing"
 	"time"
 
+	"github.com/BrokkAi/mjolnir/go/internal/checkpoint"
 	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
+	"github.com/BrokkAi/mjolnir/go/internal/worker"
 )
 
 // A retained-environment Resume that the daemon accepted must finish under the
@@ -51,6 +53,10 @@ func TestAcceptedRetainedResumeOfDisconnectedRunningSession(t *testing.T) {
 	exerciseResumeHandoff(t, "running")
 }
 
+func TestAcceptedRetainedResumeAfterPublication(t *testing.T) { exerciseResumeHandoff(t, "published") }
+func TestAcceptedRetainedResumeParentAfterPublication(t *testing.T) {
+	exerciseResumeHandoff(t, "published-parent")
+}
 func exerciseResumeHandoff(t *testing.T, at string) {
 	t.Helper()
 	if !resumeInIsolatedLiveParentTest(t) {
@@ -112,6 +118,55 @@ func exerciseResumeHandoff(t *testing.T, at string) {
 	session.ProjectDirectory = &clone.checkout
 	resumeSaveSession(t, session)
 	request := resumeRequest(session.ID, session.WorkspaceID, session.LastProfile, session.TargetTemplateID)
+	if strings.HasPrefix(at, "published") {
+		origin := store.SessionResumeOriginOrdinary
+		if at == "published-parent" {
+			origin = store.SessionResumeOriginParent
+		}
+		env, err := store.SessionEnvironment(session.ID)
+		resumeMust(t, err)
+		data, err := json.Marshal(request)
+		resumeMust(t, err)
+		op := "post-publication"
+		resumeMust(t, store.AcceptSessionResumeIntent(store.SessionResumeIntent{SessionID: session.ID, OperationID: op, Origin: origin, Phase: store.SessionResumePhaseRepairing, BindingEnvironmentID: env.ID, RequestJSON: data}, nil))
+		receipt := filepath.Join(root, "resume-parent-recovery.json")
+		spec, err := json.Marshal(checkpoint.CheckpointRestoreSpec{QueuePolicy: checkpoint.QueueRestorePolicyRestore})
+		resumeMust(t, err)
+		seed, err := json.Marshal(core.RestoredRelaySeed{EventFrontierDigest: core.RelayEventGenesisDigest, QueuedPrompts: []core.CanonicalQueuedPrompt{}})
+		resumeMust(t, err)
+		resumeMust(t, os.WriteFile(receipt, spec, 0600))
+		resumeMust(t, os.WriteFile(filepath.Join(root, "resume-parent-current-seed.json"), seed, 0600))
+		resumeMust(t, store.WorkerTestScope(t.Context(), session.ID, func(ctx context.Context) error {
+			if err := store.BeginWorkerRestart(ctx, session.ID, &store.WorkerRestartIntent{OperationID: store.Current(ctx, session.ID).OperationID(), Target: session.Target}); err != nil {
+				return err
+			}
+			_, err := store.MarkSessionWorkerConnectedInWorkspace(ctx, session.ID, nil, session.UpdatedAt, nil, &op)
+			return err
+		}))
+		channels, state := serveLiveSession(t, clone.relayRoot, false)
+		defer func() { resumeMust(t, channels.Shutdown.Shutdown(t.Context())) }()
+		_, _, err = state.recoverResumes(t.Context(), nil, nil)
+		resumeMust(t, err)
+		pollDaemonTest(t, 10*time.Second, "post-publication retirement", func() bool {
+			row, err := store.LoadSessionResumeIntent(session.ID)
+			resumeMust(t, err)
+			return row == nil
+		})
+		restart, err := store.LoadWorkerRestart(session.ID)
+		resumeMust(t, err)
+		if _, err := os.Stat(receipt); !os.IsNotExist(err) || restart != nil {
+			t.Fatalf("unsettled receipt %v restart %+v", err, restart)
+		}
+		events, err := worker.ReadRelayEvents(clone.relayRoot)
+		resumeMust(t, err)
+		for _, event := range events {
+			if _, notice := event.Observation.(core.RelayObservationNotice); notice && event.CommandID != nil && *event.CommandID == "resume-parent-store-"+core.RelayEventGenesisDigest {
+				return
+			}
+		}
+		t.Fatal("missing parent recovery notice")
+		return
+	}
 	if at == "prepare" {
 		workspace, err := store.CreateWorkspace("Rebound by Resume")
 		resumeMust(t, err)
@@ -213,14 +268,26 @@ func exerciseResumeHandoff(t *testing.T, at string) {
 		return
 	}
 	// Second daemon over the same store.
-	resumeMust(t, os.WriteFile(release, nil, 0600))
+	if at != "move" {
+		resumeMust(t, os.WriteFile(release, nil, 0600))
+	}
 	secondChannels, second := serveLiveSession(t, clone.relayRoot, false)
 	moves, _, err := store.LoadMoveRecovery()
 	resumeMust(t, err)
 	owned, remaining, err := second.recoverResumes(t.Context(), moves, nil)
 	resumeMust(t, err)
-	if at == "move" && (len(remaining) != 0 || !sessionruntime.MoveHasPendingQueue(session.ID)) {
-		t.Fatal("lost dormant Move ownership")
+	if at == "move" {
+		if len(remaining) != 0 || !sessionruntime.MoveHasPendingQueue(session.ID) {
+			t.Fatal("lost dormant Move ownership")
+		}
+		row, err := store.LoadSessionResumeIntent(session.ID)
+		resumeMust(t, err)
+		joined, err := second.startResumeSession(acceptCtx, request, NewLifecycleControl())
+		resumeMust(t, err)
+		if row == nil || joined.receipt.OperationID != row.OperationID {
+			t.Fatalf("retry got %+v for %+v", joined.receipt, row)
+		}
+		resumeMust(t, os.WriteFile(release, nil, 0600))
 	}
 	if len(owned) != 1 {
 		t.Fatal(owned)
@@ -268,6 +335,7 @@ func TestAcceptedRetainedResumeAfterRunningOnlyContinuesChildren(t *testing.T) {
 	workspace, err := store.CreateWorkspace("Resume children")
 	resumeMust(t, err)
 	parent := runtimeTestSession("11111111111111111111111111111111", workspace.ID, core.SessionStateRunning)
+	parent.Target = core.TargetLocatorLocalBare{WorkerRoot: filepath.Join(t.TempDir(), parent.ID)}
 	resumeSaveSession(t, &parent)
 	child := runtimeTestSession("22222222222222222222222222222222", workspace.ID, core.SessionStateStopped)
 	resumeRegisterSubagent(t, &child, runtimeTestSubagent(child.ID, parent.ID), true)

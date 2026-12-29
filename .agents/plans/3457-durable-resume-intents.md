@@ -24,7 +24,8 @@ You can observe this working in isolated Go tests under `go/internal/store`, `go
   - [x] (2026-12-29) Parent line-by-line audit of the prototype; six audit fixes requested (see Decision Log).
   - [x] (2026-12-29) Audit fixes applied and validated; parent delta check clean. #3256 has not landed, so this slice keeps revision 251.
   - [x] (2026-12-29) Applied onto `origin/master` d76d760615 (still at revision 250). Startup recovery also excludes sessions owned by Resume recovery from Create recovery, and `TestSchemaResumeIntentMigration` compares against `schemaVersion` and `minimumCompatibleVersion` so later revisions do not break it.
-  - [ ] Before-push review and full non-race suites (remaining).
+  - [x] (2026-12-29) Committed as 200148b3e3. Review round 1 found four defects introduced by the slice: an owed checkout swap ran after recovery-source selection; an identical retry was refused by a restored Move queue hold; the checkout-swap admission wait ignored cancellation; the intent was retired before the work after Running publication finished. All four are being fixed (Decision Log).
+  - [ ] Round 2 fixes, review, full non-race suites, merge and push (remaining).
 
 ## Surprises & Discoveries
 
@@ -71,6 +72,9 @@ You can observe this working in isolated Go tests under `go/internal/store`, `go
 - Decision: Register `session_resume_intents` in the store's table inventories (workspace export and migrate blockers); retire an intent in the writes that supersede it (`saveSuspensionIntent`, `saveLostIfNoCheckpointWith`) and at startup when the session is `Stopped`, `Parked` or `Lost`; exclude sessions owned by Resume recovery from Restart recovery; clear a recorded checkout swap boot when the parent is no longer alive.
   Rationale: A committed intent never legitimately coexists with `Stopped`, `Parked` or `Lost`, because `ReopenKeptEnvironment` moves `Stopped` to `Error` in the transaction that inserts it; replaying it after a later Suspend would resume over the person's newer choice. One recovery owner per session.
   Date/Author: 2026-12-29 / Parent orchestrator (audit of the Phase 1 prototype).
+
+- Running publication now advances session_resume_intents to post_running for every origin (instead of deleting on parent/auto_suspended or skipping post-publication repair on replay), so FinishWorkerRestart and finishParentRecoveryNotice survive a crash between Running publication and outer lifecycle retirement.
+  Date/Author: 2026-12-29 / Parent orchestrator (review round 1 of commit 200148b3e3).
 
 ## Outcomes & Retrospective
 

@@ -384,7 +384,7 @@ func (c *Controller) restartParentAfterCheckoutRecoveryAttempt(ctx context.Conte
 	// A drain that lapses without a handoff is not a reason to abandon the
 	// repair: wait for it to lapse or for the gate to close. Holding nothing
 	// while waiting lets the handoff close.
-	swap, err := core.UpgradeGate().EnterAfterDraining("resume checkout worker swap")
+	swap, err := core.UpgradeGate().EnterAfterDrainingContext(ctx, "resume checkout worker swap")
 	if err != nil {
 		return false, core.MaterializedSession{}, err
 	}

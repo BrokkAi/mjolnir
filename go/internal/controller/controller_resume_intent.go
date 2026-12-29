@@ -49,13 +49,11 @@ func (r resumeRepair) clearQueueID(sessionID string) (string, error) {
 	return prefix + "-" + core.LowerHex(digest[:16]), nil
 }
 
-// connectedSettlement is what the write that publishes Running does with the
-// Resume's row: delete it, or with keepPostRunning move it to post_running.
-func (r resumeRepair) connectedSettlement() (operationID *string, keepPostRunning bool) {
+func (r resumeRepair) connectedSettlement() *string {
 	if r.durable == nil {
-		return nil, false
+		return nil
 	}
-	return &r.durable.intent.OperationID, r.durable.keepPostRunning
+	return &r.durable.intent.OperationID
 }
 
 // durableRepair is one Resume operation's view of its intent row.
@@ -63,8 +61,7 @@ type durableRepair struct {
 	intent store.SessionResumeIntent
 	// grant decides, inside the transaction that inserts the row, whether the
 	// Resume still goes ahead (false: a cancel won). Nil grants.
-	grant           func() bool
-	keepPostRunning bool
+	grant func() bool
 	// replay: an earlier pass (of this daemon or the last) already stored the
 	// row, so the environment it names is the one this pass must repair.
 	replay bool
@@ -86,8 +83,7 @@ func loadDurableRepair(sessionID string, options *store.SessionResumeOptions) (*
 			Origin:      asked.Origin,
 			RequestJSON: asked.RequestJSON,
 		},
-		grant:           options.CommitGrant,
-		keepPostRunning: asked.HasPostRunningChildren,
+		grant: options.CommitGrant,
 	}
 	stored, err := store.LoadSessionResumeIntent(sessionID)
 	if err != nil {
@@ -198,14 +194,28 @@ const unidentifiedParentBoot = "legacy-without-startup"
 // liveParentBoot is the launch that wrote the startup record of the live
 // parent worker: its identity as a boot, which a replacement does not share.
 func liveParentBoot(executor core.CommandExecutor, backend *core.TargetsTargetLocator, sessionID, root string) (string, error) {
+	liveness, err := workerstaging.ProbeWorkerLiveness(executor, backend, sessionID, root)
+	if err != nil {
+		return "", err
+	}
+	status := strings.TrimSpace(core.LossyUTF8(liveness.Stdout))
+	if liveness.Status != 0 || (status != "alive" && status != "starting" && status != "dead") {
+		return "", core.RefusalPreconditionf("Could not check the parent worker before checkout recovery. Everything was kept. Try Resume again.")
+	}
+	if status == "dead" {
+		return "", nil
+	}
 	probe, err := workerstaging.ProbeWorker(executor, backend, sessionID, root)
 	if err != nil {
 		return "", err
 	}
-	if probe.Startup == nil {
-		return unidentifiedParentBoot, nil
+	if probe.Startup != nil {
+		return probe.Startup.LaunchID, nil
 	}
-	return probe.Startup.LaunchID, nil
+	if status == "starting" {
+		return "", core.RefusalPreconditionf("The parent worker is starting. Try Resume again once it starts.")
+	}
+	return unidentifiedParentBoot, nil
 }
 
 // owedCheckoutSwap finishes the swap checkout recovery recorded before it
@@ -244,28 +254,15 @@ func (c *Controller) owedCheckoutSwap(ctx context.Context, sessionID string, res
 // restored checkout, the live parent boot that predates it. A parent that is
 // not running owes nothing: its repair starts a worker on the new checkout.
 func (c *Controller) recordCheckoutSwapOwed(sessionID string, resume resumeRepair, backend *core.TargetsTargetLocator, root string, executor core.CommandExecutor) error {
-	liveness, err := workerstaging.ProbeWorkerLiveness(executor, backend, sessionID, root)
-	if err != nil {
-		return err
-	}
-	if liveness.Status != 0 {
-		return core.RefusalPreconditionf("Could not check the parent worker before checkout recovery. Everything was kept. Try Resume again.")
-	}
-	status := strings.TrimSpace(core.LossyUTF8(liveness.Stdout))
-	switch status {
-	case "alive", "starting":
-	default:
-		if resume.durable.swapBoot() != nil {
-			return resume.durable.recordSwapBoot(sessionID, nil)
-		}
-		return nil
-	}
 	boot, err := liveParentBoot(executor, backend, sessionID, root)
 	if err != nil {
 		return err
 	}
-	if boot == unidentifiedParentBoot && status == "starting" {
-		return core.RefusalPreconditionf("The parent worker is starting. Try Resume again once it starts.")
+	if boot == "" {
+		if resume.durable.swapBoot() == nil {
+			return nil
+		}
+		return resume.durable.recordSwapBoot(sessionID, nil)
 	}
 	return resume.durable.recordSwapBoot(sessionID, &boot)
 }

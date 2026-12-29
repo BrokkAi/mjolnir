@@ -367,6 +367,21 @@ func (c *Controller) resumeSessionWithOriginUnderPermit(ctx context.Context, ses
 			return none, c.settleRepairFailure(sessionID, executor, errors.New("the kept target changed while Resume reopened it; Resume again"))
 		}
 	}
+	resume := resumeRepair{discardQueue: discardQueue, rebindWorkspaceID: options.RebindWorkspaceID, durable: durable}
+	// The checkout is already published. A live parent still owes its swap
+	// even if full recovery would now choose a different history source.
+	if durable.replaying() && durable.swapBoot() != nil {
+		if err := acceptRepair(); err != nil {
+			return none, err
+		}
+		result, owed, err := c.owedCheckoutSwap(ctx, sessionID, resume, prep, executor)
+		if err != nil && err != prep.Request {
+			return none, c.settleRepairFailure(sessionID, executor, err)
+		}
+		if owed || err != nil {
+			return result, err
+		}
+	}
 	var pinnedGeneration *int64
 	if moveOperation != nil && moveOperation.SourceSnapshot == nil && moveOperation.Checkpoint == nil {
 		generation, err := store.LoadSuspendGeneration(sessionID)
@@ -432,7 +447,7 @@ func (c *Controller) resumeSessionWithOriginUnderPermit(ctx context.Context, ses
 			return none, errors.New("the session's checkpoint changed; run Resume again")
 		}
 	}
-	resume := resumeRepair{discardQueue: discardQueue, rebindWorkspaceID: options.RebindWorkspaceID, durable: durable}
+
 	if condition != nil {
 		_, retainedContainerMissing := condition.(resumeEnvironmentRetainedContainerMissing)
 		if previous.State == core.SessionStateRunning && !retainedContainerMissing && !durable.replaying() {
@@ -505,11 +520,6 @@ func (c *Controller) resumeSessionWithOriginUnderPermit(ctx context.Context, ses
 			}
 			var worker retainedWorker = retainedWorkerMissing{}
 			if _, live := environment.(resumeEnvironmentLiveWorker); live {
-				// A parent that predates a recovered checkout is replaced
-				// before it counts as healthy.
-				if result, owed, err := c.owedCheckoutSwap(ctx, sessionID, resume, prep, executor); owed || err != nil {
-					return result, err
-				}
 				// Live observation may settle a Move and clear queued prompts
 				// before reporting harness failure. It must never be replayed.
 				prep = LifecycleWorker{}

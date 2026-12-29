@@ -733,11 +733,6 @@ func (r *RuntimeState) admitLifecycleLocked(lifecycleOwner *runtimeStateOwner, s
 			return startedLifecycle{}, core.RefusalPreconditionf("session %s is closing; its worker was not started", sessionID)
 		}
 	}
-	// A replay resumes the owner of a dormant in-place reload. The queue
-	// remains held against new work throughout that reconciliation.
-	if start.replayResumeID == nil && !core.LifecycleAllowedWithPendingMoveQueue(moveLifecycleRequest(kind)) && sessionruntime.MoveHasPendingQueue(sessionID) {
-		return startedLifecycle{}, core.MoveQueueHeldRefusal()
-	}
 	if kind == lifecycleKindMove {
 		if committed := lifecycleOwner.committed(); committed != nil {
 			if operation := committed.Moves.GetShared(sessionID); operation != nil &&
@@ -813,6 +808,12 @@ func (r *RuntimeState) admitLifecycleLocked(lifecycleOwner *runtimeStateOwner, s
 			acceptance:       active.acceptance.Clone(),
 			destroyAdmission: destroyAdmission,
 		}, nil
+	}
+
+	// A replay resumes the owner of a dormant in-place reload. The queue
+	// remains held against new work throughout that reconciliation.
+	if start.replayResumeID == nil && !core.LifecycleAllowedWithPendingMoveQueue(moveLifecycleRequest(kind)) && sessionruntime.MoveHasPendingQueue(sessionID) {
+		return startedLifecycle{}, core.MoveQueueHeldRefusal()
 	}
 
 	// A new lifecycle. What it takes before it is registered is released on

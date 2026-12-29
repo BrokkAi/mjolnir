@@ -607,21 +607,10 @@ func (c *Controller) repairExistingEnvironment(ctx context.Context, sessionID st
 			value := *native
 			nativeSessionID = &value
 		}
-		// Running and the end of the Resume's durable row are one write.
-		resumeOperationID, keepPostRunning := resume.connectedSettlement()
-		if err := c.markWorkerConnected(ctx, sessionID, nativeSessionID, resume.rebindWorkspaceID, resumeOperationID, keepPostRunning); err != nil {
+		if err := c.markWorkerConnected(ctx, sessionID, nativeSessionID, resume.rebindWorkspaceID, resume.connectedSettlement()); err != nil {
 			return core.MaterializedSession{}, err
 		}
-		intent, err := store.LoadWorkerRestart(sessionID)
-		if err != nil {
-			return core.MaterializedSession{}, err
-		}
-		if intent != nil && reflect.DeepEqual(c.State.Sessions.Index(sessionID).Target, intent.Target) {
-			if err := store.FinishWorkerRestart(ctx, sessionID, intent.OperationID); err != nil {
-				return core.MaterializedSession{}, err
-			}
-		}
-		notice, err := c.finishParentRecoveryNotice(ctx, sessionID, &backend, root, resume.discardQueue, executor, relay)
+		notice, err := c.finishPublishedRepair(ctx, sessionID, &backend, root, resume.discardQueue, executor, relay)
 		if err != nil {
 			return core.MaterializedSession{}, err
 		}
@@ -635,9 +624,38 @@ func (c *Controller) repairExistingEnvironment(ctx context.Context, sessionID st
 		return snapshot.Materialized, nil
 	}()
 	if err != nil {
+		// Checkout recovery settles the whole swap, including admission.
+		if reservation != nil {
+			return core.MaterializedSession{}, err
+		}
 		return core.MaterializedSession{}, c.settleRepairFailure(sessionID, executor, err)
 	}
 	return result, nil
+}
+
+// FinishPublishedResume replays only the work after publishing Running.
+func (c *Controller) FinishPublishedResume(ctx context.Context, sessionID string, discardQueue bool, executor core.CommandExecutor) error {
+	_, err := store.Run(ctx, sessionID, "finish published resume", executor, func(ctx context.Context) (bool, error) {
+		backend, root, err := c.workerPlacement(ctx, sessionID)
+		if err != nil {
+			return false, err
+		}
+		return c.finishPublishedRepair(ctx, sessionID, &backend, root, discardQueue, executor, nil)
+	})
+	return err
+}
+
+func (c *Controller) finishPublishedRepair(ctx context.Context, sessionID string, backend *core.TargetsTargetLocator, root string, discardQueue bool, executor core.CommandExecutor, relay *sessionruntime.StandaloneSession) (bool, error) {
+	intent, err := store.LoadWorkerRestart(sessionID)
+	if err != nil {
+		return false, err
+	}
+	if intent != nil && reflect.DeepEqual(c.State.Sessions.Index(sessionID).Target, intent.Target) {
+		if err := store.FinishWorkerRestart(ctx, sessionID, intent.OperationID); err != nil {
+			return false, err
+		}
+	}
+	return c.finishParentRecoveryNotice(ctx, sessionID, backend, root, discardQueue, executor, relay)
 }
 
 // repairInterrupted reports whether a daemon handoff or shutdown stopped the
@@ -1053,7 +1071,13 @@ func restoreParentRelay(executor core.CommandExecutor, backend *core.TargetsTarg
 }
 
 func (c *Controller) finishParentRecoveryNotice(ctx context.Context, sessionID string, backend *core.TargetsTargetLocator, root string, discardQueue bool, executor core.CommandExecutor, relay *sessionruntime.StandaloneSession) (bool, error) {
+	var connected *sessionruntime.StandaloneSession
 	recorded := false
+	defer func() {
+		if connected != nil {
+			connected.Close()
+		}
+	}()
 	for {
 		recovery := workerstaging.WorkerRecoveryCommand(backend, root)
 		output, err := executor.Execute(&recovery)
@@ -1074,6 +1098,20 @@ func (c *Controller) finishParentRecoveryNotice(ctx context.Context, sessionID s
 			return recorded, nil
 		}
 		session := c.State.Sessions.Index(sessionID)
+		if relay == nil {
+			plan, err := targets.ReconnectPlan(backend, sessionID)
+			if err != nil {
+				return false, err
+			}
+			if len(plan.Commands) == 0 {
+				return false, errors.New("missing reconnect command")
+			}
+			connected, err = sessionruntime.ConnectStartedWorkerWithTimeout(ctx, &plan.Commands[0], sessionID, executor, backend, root, workerRestartTimeout)
+			if err != nil {
+				return false, err
+			}
+			relay = connected
+		}
 		recordCheckpoint := session.Checkpoint
 		var parentSource restoreSource
 		if kind == "partial" {
@@ -2128,7 +2166,11 @@ func (c *Controller) recoverMissingCheckout(ctx context.Context, sessionID strin
 	}
 	switch strings.TrimSpace(core.LossyUTF8(liveness.Stdout)) {
 	case "alive", "starting":
-		return c.restartWorkerAfterCheckoutRecovery(ctx, sessionID, resume, staged, executor)
+		result, err := c.restartWorkerAfterCheckoutRecovery(ctx, sessionID, resume, staged, executor)
+		if err != nil {
+			return core.MaterializedSession{}, c.settleRepairFailure(sessionID, executor, err)
+		}
+		return result, nil
 	case "dead":
 		return c.recoverMissingParentData(ctx, sessionID, resume, executor, prep)
 	default:

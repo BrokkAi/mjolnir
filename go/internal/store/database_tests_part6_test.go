@@ -402,11 +402,11 @@ func TestResumePublicationMovesWorkspaceAtomicallyWithDetachedDrafts(t *testing.
 		Text: "moves with repair publication",
 	}))
 	missing := "missing-workspace"
-	_, err = markSessionWorkerConnectedInWorkspaceTo(database, repair.ID, nil, "2030-01-01T00:00:00Z", false, &missing, nil, false)
+	_, err = markSessionWorkerConnectedInWorkspaceTo(database, repair.ID, nil, "2030-01-01T00:00:00Z", false, &missing, nil)
 	dtTrue(t, err != nil)
 	dtEqual(t, dtMust(WorkspaceForSessionAt(database, repair.ID)), dtPtr(source.ID))
 	dtEqual(t, len(dtMust(listDetachedDraftsAt(database, source.ID))), 2)
-	_, err = markSessionWorkerConnectedInWorkspaceTo(database, repair.ID, nil, "2030-01-01T00:00:00Z", false, &destination.ID, nil, false)
+	_, err = markSessionWorkerConnectedInWorkspaceTo(database, repair.ID, nil, "2030-01-01T00:00:00Z", false, &destination.ID, nil)
 	dtOK(t, err)
 	dtEqual(t, dtMust(WorkspaceForSessionAt(database, repair.ID)), dtPtr(destination.ID))
 	repairState := dtSessionOf(dtMust(LoadStateFrom(database)), repair.ID)

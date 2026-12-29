@@ -133,28 +133,29 @@ func TestSessionResumeIntentIsRetiredByTheWriteThatEndsTheRepair(t *testing.T) {
 	if !mailboxIsolatedChild(t, t.Name(), "MJ_TEST_RESUME_INTENT_RETIRE") {
 		return
 	}
-	connect := func(id string, operationID *string, keepPostRunning bool) error {
-		_, err := markSessionWorkerConnectedInWorkspaceTo(DatabasePath(), id, nil, "2030-01-01T00:00:00Z", false, nil, operationID, keepPostRunning)
+	connect := func(id string, operationID *string) error {
+		_, err := markSessionWorkerConnectedInWorkspaceTo(DatabasePath(), id, nil, "2030-01-01T00:00:00Z", false, nil, operationID)
 		return err
 	}
 
 	_, done := resumeIntentFixture(t, "resume-running", core.SessionStateError)
+	done.Origin = SessionResumeOriginParent
 	mailboxTestMust(t, AcceptSessionResumeIntent(done, nil))
 	stale := "resume-op-stale"
-	mailboxTestMust(t, connect(done.SessionID, &stale, false))
+	mailboxTestMust(t, connect(done.SessionID, &stale))
 	if resumeIntentOf(t, done.SessionID) == nil {
 		t.Fatal("publishing Running for another operation retired the row")
 	}
-	mailboxTestMust(t, connect(done.SessionID, &done.OperationID, false))
+	mailboxTestMust(t, connect(done.SessionID, &done.OperationID))
 	durable, err := ReadDurableSessionRecord(done.SessionID)
 	mailboxTestMust(t, err)
-	if resumeIntentOf(t, done.SessionID) != nil || durable.State != core.SessionStateRunning {
+	if row := resumeIntentOf(t, done.SessionID); row == nil || row.Phase != SessionResumePhasePostRunning || durable.State != core.SessionStateRunning {
 		t.Fatalf("publishing Running left row %+v, state %v", resumeIntentOf(t, done.SessionID), durable.State)
 	}
 
 	_, fanOut := resumeIntentFixture(t, "resume-post-running", core.SessionStateError)
 	mailboxTestMust(t, AcceptSessionResumeIntent(fanOut, nil))
-	mailboxTestMust(t, connect(fanOut.SessionID, &fanOut.OperationID, true))
+	mailboxTestMust(t, connect(fanOut.SessionID, &fanOut.OperationID))
 	if stored := resumeIntentOf(t, fanOut.SessionID); stored == nil || stored.Phase != SessionResumePhasePostRunning {
 		t.Fatalf("publishing Running for a parent left %+v, want post_running", stored)
 	}

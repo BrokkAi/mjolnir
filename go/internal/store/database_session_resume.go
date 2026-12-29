@@ -27,7 +27,7 @@ const (
 	// SessionResumePhaseRepairing: the repair has not published Running.
 	SessionResumePhaseRepairing SessionResumePhase = "repairing"
 	// SessionResumePhasePostRunning: Running is published; only the work
-	// after it (a parent's child fan-out) remains.
+	// after it (recovery receipts and any child resumes) remains.
 	SessionResumePhasePostRunning SessionResumePhase = "post_running"
 )
 
@@ -74,10 +74,6 @@ type SessionResumeDurable struct {
 	OperationID string
 	Origin      SessionResumeOrigin
 	RequestJSON json.RawMessage
-	// HasPostRunningChildren: the Running publication moves the row to
-	// post_running (the parent's child fan-out is still owed) instead of
-	// deleting it.
-	HasPostRunningChildren bool
 }
 
 func validSessionResumeIntentKinds(intent *SessionResumeIntent) error {

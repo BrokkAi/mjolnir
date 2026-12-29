@@ -699,6 +699,17 @@ func (r *RuntimeState) startResumeSessionInner(ctx context.Context, request clie
 				}
 			}()
 			if replay != nil && replay.Phase == store.SessionResumePhasePostRunning {
+				loaded, err := blocking(ctx, controller.ControllerLoad)
+				if err != nil {
+					return nil, err
+				}
+				executor := newDaemonStageReportingExecutor(control.executor(), state, sessionID)
+				if err := loaded.FinishPublishedResume(ctx, sessionID, request.DiscardQueue, &executor); err != nil {
+					return nil, err
+				}
+				if !fanOut {
+					return daemonLifecycleResultDone{}, nil
+				}
 				return state.finishResume(ctx, sessionID, &control, fanOut)
 			}
 			session, err := blocking(ctx, func() (*core.SessionRecord, error) { return store.ReadDurableSessionRecord(sessionID) })
@@ -930,7 +941,7 @@ func (r *RuntimeState) startResumeSessionInner(ctx context.Context, request clie
 			if replacement == nil {
 				active := withOwner(state, func(owner *runtimeStateOwner) *activeLifecycle { return owner.lifecycle[sessionID] })
 				options.Durable = &store.SessionResumeDurable{
-					OperationID: active.operationID, Origin: origin, RequestJSON: requestJSON, HasPostRunningChildren: fanOut,
+					OperationID: active.operationID, Origin: origin, RequestJSON: requestJSON,
 				}
 				options.CommitGrant = func() bool {
 					// Publish before reading the control. Cancel reads the ID

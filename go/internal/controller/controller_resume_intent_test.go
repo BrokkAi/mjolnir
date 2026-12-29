@@ -16,6 +16,7 @@ import (
 
 	acpschema "github.com/BrokkAi/acp-go/schema"
 
+	"github.com/BrokkAi/mjolnir/go/internal/checkpoint"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
@@ -41,7 +42,11 @@ func (e *swapObservingExecutor) Execute(command *core.CommandSpec) (core.Command
 // A drain that lapses without a handoff leaves the checkout repair running:
 // it waits for the lapse, takes the swap and finishes, where it used to give
 // up on the first refusal.
-func TestCheckoutRestartResumesAfterALapsedDrain(t *testing.T) {
+func TestCheckoutRestartResumesAfterALapsedDrain(t *testing.T) { exerciseCheckoutDrain(t, "expire") }
+func TestCheckoutRestartCancelledDuringDrain(t *testing.T)     { exerciseCheckoutDrain(t, "cancel") }
+func TestCheckoutRestartInterruptedDuringDrain(t *testing.T)   { exerciseCheckoutDrain(t, "close") }
+
+func exerciseCheckoutDrain(t *testing.T, end string) {
 	// Closing the process gate is permanent; run alone with a private store.
 	if !stagedIsolated(t) {
 		return
@@ -54,13 +59,21 @@ func TestCheckoutRestartResumesAfterALapsedDrain(t *testing.T) {
 	stagedInstallLatchRelayProxy(t, fixture.WorkerRoot, worker.SeedSourceRelay(fixture.WorkerRoot))
 	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
 	defer cancel()
+	var repair resumeRepair
+	if end == "close" {
+		env, err := store.SessionEnvironment(id)
+		requireNoError(t, err)
+		intent := store.SessionResumeIntent{SessionID: id, OperationID: "swap-handoff", Phase: store.SessionResumePhaseRepairing, BindingEnvironmentID: env.ID, Origin: store.SessionResumeOriginOrdinary, CheckoutSwapBootID: ctlStr("old-boot")}
+		requireNoError(t, store.AcceptSessionResumeIntent(intent, nil))
+		repair.durable = &durableRepair{intent: intent, replay: true}
+	}
 	gate := core.UpgradeGate()
 	gate.BeginDraining()
 	executor := &swapObservingExecutor{RecordingProcessExecutor: stagedMoveExecutor()}
 	result := make(chan error, 1)
 	go func() {
 		result <- store.WorkerTestScope(ctx, id, func(ctx context.Context) error {
-			_, err := c.restartWorkerAfterCheckoutRecovery(ctx, id, resumeRepair{}, &workerlaunch.StagedWorkerProfile{}, executor)
+			_, err := c.restartWorkerAfterCheckoutRecovery(ctx, id, repair, &workerlaunch.StagedWorkerProfile{}, executor)
 			return err
 		})
 	}()
@@ -69,6 +82,30 @@ func TestCheckoutRestartResumesAfterALapsedDrain(t *testing.T) {
 	case err := <-result:
 		t.Fatalf("the repair ended while the drain was still in force: %v", err)
 	default:
+	}
+	if end != "expire" {
+		if end == "cancel" {
+			cancel()
+		} else if !gate.TryClose() {
+			t.Fatal("gate still busy")
+		}
+		select {
+		case err := <-result:
+			if end == "cancel" && !errors.Is(err, context.Canceled) || end == "close" && !repairInterrupted(executor, err) {
+				t.Fatalf("%s: %v", end, err)
+			}
+			if end == "close" {
+				row, err := store.LoadSessionResumeIntent(id)
+				requireNoError(t, err)
+				if row == nil || row.OperationID != repair.durable.intent.OperationID || row.CheckoutSwapBootID == nil {
+					t.Fatalf("handoff lost the pending swap: %+v", row)
+				}
+			}
+		case <-time.After(3 * time.Second):
+			gate.ExpireDrainForTest()
+			t.Fatalf("swap did not unwind during drain: %v", <-result)
+		}
+		return
 	}
 	gate.ExpireDrainForTest()
 	select {
@@ -211,6 +248,12 @@ func TestReplayedCheckoutRecoverySwapsOnlyTheBootThatPredatesIt(t *testing.T) {
 			prepare := errors.New("the daemon prepares the replacement worker first")
 			err = store.WorkerTestScope(t.Context(), id, func(ctx context.Context) error {
 				var err error
+				if !replacementLaunched {
+					options := store.SessionResumeOptions{Durable: &store.SessionResumeDurable{OperationID: intent.OperationID, Origin: intent.Origin}}
+					receipt := checkoutArchivePreflight(t, c, id)
+					_, err = c.ResumeSessionWithConfirmedLoss(ctx, id, "", "", options, receipt, nil, executor, func() {}, nil, LifecycleWorker{Request: prepare}, nil)
+					return err
+				}
 				_, owed, err = c.owedCheckoutSwap(ctx, id, resumeRepair{durable: durable}, LifecycleWorker{Request: prepare}, executor)
 				return err
 			})
@@ -225,8 +268,8 @@ func TestReplayedCheckoutRecoverySwapsOnlyTheBootThatPredatesIt(t *testing.T) {
 			}
 			// The old boot is not healthy: the swap goes on, here as far as asking
 			// for the replacement worker, and stays owed.
-			if !owed || !errors.Is(err, prepare) || stored.CheckoutSwapBootID == nil || *stored.CheckoutSwapBootID != "old-boot" {
-				t.Fatalf("the boot that predates the checkout was accepted as healthy: owed=%v stored=%+v err=%v", owed, stored.CheckoutSwapBootID, err)
+			if !errors.Is(err, prepare) || stored.CheckoutSwapBootID == nil || *stored.CheckoutSwapBootID != "old-boot" {
+				t.Fatalf("swap preparation was not requested: stored=%+v err=%v", stored.CheckoutSwapBootID, err)
 			}
 		})
 	}
@@ -349,4 +392,29 @@ func TestReplayedResumeAfterInPlaceMoveAdoption(t *testing.T) {
 	if after := tbLoadSession(t); after.State != core.SessionStateRunning || after.LastProfile != InPlaceDestinationProfile {
 		t.Fatalf("after replay state=%v profile=%q", after.State, after.LastProfile)
 	}
+}
+
+func checkoutArchivePreflight(t *testing.T, c *Controller, id string) *core.ResumeRepositorySourceReceipt {
+	t.Helper()
+	session := c.State.Sessions.GetMut(id)
+	input := CheckpointArchiveInput(id, 10, []checkpoint.RepositorySnapshot{NetworkCheckpointRepository(id)}, nil)
+	archive := WriteCheckpointArchiveInput(t.TempDir(), id, input)
+	archive.CreatedAt = "2000-01-01T00:00:00Z"
+	session.Checkpoint = &archive
+	requireNoError(t, store.SaveSession(session))
+	root := core.CurrentDataLayout().SessionMirrorBuildDir(id, "")
+	requireNoError(t, os.MkdirAll(root, 0700))
+	fields, err := core.SerdeJSON(core.SyncWorkerFields{})
+	requireNoError(t, err)
+	requireNoError(t, os.WriteFile(filepath.Join(root, "fields"), fields, 0600))
+	manifest := checkpoint.Manifest{Files: []checkpoint.ManifestFile{wholeFileManifestEntry("fields.json", "fields", fields)}, HistoryOnly: true, Git: core.GitCaptureBorrowed{}, Trigger: "test"}
+	publishTestGeneration(t, id, 1, "one", mustMarshalManifest(t, &manifest))
+	git, err := selectRestoreSource(session, &c.Config, restoreScopeGitOnly, nil)
+	requireNoError(t, err)
+	full, err := selectRestoreSource(session, &c.Config, restoreScopeFullRestore, nil)
+	requireNoError(t, err)
+	if !git.HistoryOnlyFallback || full.Mirror == nil {
+		t.Fatalf("want archive for checkout and mirror for history: git=%+v full=%+v", git, full)
+	}
+	return &core.ResumeRepositorySourceReceipt{CheckpointSha256: restoreSourceIdReceiptKey(resumeRestoreSourceId(git.Source))}
 }

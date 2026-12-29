@@ -1299,14 +1299,13 @@ func (c *Controller) rememberLaunchDirectory(sessionID string) error {
 }
 
 func (c *Controller) MarkWorkerConnected(ctx context.Context, sessionID string, nativeSessionID *string) error {
-	return c.markWorkerConnected(ctx, sessionID, nativeSessionID, nil, nil, false)
+	return c.markWorkerConnected(ctx, sessionID, nativeSessionID, nil, nil)
 }
 
 // markWorkerConnected publishes a connected worker and, when workspaceID is
 // set, moves the session and its detached drafts there in the same write. A
-// Resume's durable row (resumeOperationID) ends in that write, or with
-// keepPostRunning moves on to the work owed after Running.
-func (c *Controller) markWorkerConnected(ctx context.Context, sessionID string, nativeSessionID *string, workspaceID *string, resumeOperationID *string, keepPostRunning bool) error {
+// durable Resume advances to post_running in that write.
+func (c *Controller) markWorkerConnected(ctx context.Context, sessionID string, nativeSessionID *string, workspaceID *string, resumeOperationID *string) error {
 	session := c.State.Sessions.GetShared(sessionID)
 	if session == nil {
 		return fmt.Errorf("unknown session %s", sessionID)
@@ -1315,7 +1314,7 @@ func (c *Controller) markWorkerConnected(ctx context.Context, sessionID string, 
 		return fmt.Errorf("session %s has no provisioned target", sessionID)
 	}
 	updatedAt := now()
-	aws, err := store.MarkSessionWorkerConnectedInWorkspace(ctx, sessionID, nativeSessionID, updatedAt, workspaceID, resumeOperationID, keepPostRunning)
+	aws, err := store.MarkSessionWorkerConnectedInWorkspace(ctx, sessionID, nativeSessionID, updatedAt, workspaceID, resumeOperationID)
 	if err != nil {
 		return err
 	}
