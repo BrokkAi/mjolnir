@@ -771,13 +771,6 @@ func TestSpawnOrchestratorChecksDestinationAndDoesNotSaveRejectedProjects(t *tes
 		config.Targets[id] = template
 	}
 	config.DisabledTargets["disabled"] = struct{}{}
-	// Loading adds the default local targets, and on macOS `apple-container`
-	// sorts before "container". Save them turned off so the refusal below
-	// names the container target this test configures on every platform.
-	config = config.WithLocalTargets()
-	for id := range config.DefaultTargets {
-		config.DisabledTargets[id] = struct{}{}
-	}
 	if err := config.Save(); err != nil {
 		t.Fatal(err)
 	}
@@ -804,7 +797,9 @@ func TestSpawnOrchestratorChecksDestinationAndDoesNotSaveRejectedProjects(t *tes
 	}{
 		{str("unknown"), nil, "unknown runtime"},
 		{str("disabled"), nil, "turned off"},
-		{nil, repos(urls...), "use container target \"container\""},
+		{nil, repos(), "at least one repository URL"},
+		{nil, repos("file:///local"), "invalid repository URL"},
+		{nil, repos(urls...), "Use list_targets to choose an enabled container target for repository URLs"},
 		{str("container"), nil, "no cloneable project bundle"},
 		{str("container"), repos(), "at least one repository URL"},
 		// Reaching selection twice must leave even a valid project unsaved.
@@ -1136,7 +1131,7 @@ func TestOrchestratorRegistrationHoldsAdmissionUntilScheduled(t *testing.T) {
 	parent := runtimeTestSession("0123456789abcdef0123456789abcdef", workspace.ID, core.SessionStateRunning)
 	parent.TargetTemplateID = "local"
 	parent.Target = core.TargetLocatorLocalBare{WorkerRoot: filepath.Join(t.TempDir(), parent.ID)}
-	directory := t.TempDir()
+	directory := controller.CommittedRepository(t)
 	parent.ProjectDirectory = &directory
 	parent.Subagents = &core.SubagentPolicy{Mode: core.SubagentPolicyMjolnir, Orchestrators: true}
 	parent.Project = &core.ProjectBundleSnapshot{Bundle: bundle, Identities: map[string]core.RepositoryIdentity{"app": core.RepositoryIdentityFromRemote(github)}, NetworkSources: map[string]core.NetworkGitSource{}}

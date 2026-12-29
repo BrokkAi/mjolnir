@@ -189,6 +189,18 @@ func (r *RuntimeState) startCreateSessionWithDefaults(ctx context.Context, reque
 	return registered, nil
 }
 
+func parentProjectCloneableInContainer(project *core.ProjectBundleSnapshot) bool {
+	if project == nil || len(project.Bundle.Repositories) == 0 || project.PrimaryIsPlainDirectory() {
+		return false
+	}
+	for i := range project.Bundle.Repositories {
+		if _, ok := project.RecordedSource(&project.Bundle.Repositories[i]); !ok {
+			return false
+		}
+	}
+	return true
+}
+
 func (r *RuntimeState) startOrchestratorSession(ctx context.Context, parentID string, request core.SubagentToolRequest, prepared *store.PreparedDelegation) (controller.OrchestratorRegistration, error) {
 	spawn, isSpawn := request.Action.(core.SubagentToolActionSpawnOrchestrator)
 	if !isSpawn {
@@ -246,17 +258,6 @@ func (r *RuntimeState) startOrchestratorSession(ctx context.Context, parentID st
 	if err := controller.RequireManagedCloneTarget(template); err != nil {
 		return controller.OrchestratorRegistration{}, err
 	}
-	bare := core.IsBareProjectTarget(template)
-	bareError := func() error {
-		container := "configure and choose a container target"
-		for id, candidate := range config.EnabledTargets() {
-			if core.IsContainerTarget(candidate) {
-				container = "use container target " + core.RustDebugString(id)
-				break
-			}
-		}
-		return fmt.Errorf("Bare target %s requires an existing project directory. Please %s for repository URLs", core.RustDebugString(targetID), container)
-	}
 	if repos != nil {
 		if len(*repos) == 0 {
 			return controller.OrchestratorRegistration{}, errors.New("repos must contain at least one repository URL")
@@ -267,22 +268,31 @@ func (r *RuntimeState) startOrchestratorSession(ctx context.Context, parentID st
 			}
 		}
 	}
-
+	bare := core.IsBareProjectTarget(template)
 	var directory *string
 	if bare {
-		if repos != nil {
-			return controller.OrchestratorRegistration{}, bareError()
+		directory = core.SourceProjectDirectory(parent.RecordCheckout())
+		if repos != nil || targetID != parent.TargetTemplateID || directory == nil {
+			advice := "Please configure and choose a container target"
+			for _, candidate := range config.EnabledTargets() {
+				if core.IsContainerTarget(candidate) {
+					advice = "Use list_targets to choose an enabled container target"
+					break
+				}
+			}
+			if repos != nil {
+				advice += " for repository URLs"
+			} else if !parentProjectCloneableInContainer(parent.Project) {
+				advice += " and supply repos with repository URLs"
+			}
+			return controller.OrchestratorRegistration{}, fmt.Errorf("Bare target %s requires an existing project directory. %s", core.RustDebugString(targetID), advice)
 		}
-		if parent.ProjectDirectory == nil || targetID != parent.TargetTemplateID {
-			return controller.OrchestratorRegistration{}, bareError()
-		}
-		inherited := *parent.ProjectDirectory
-		directory = &inherited
 	}
-	var bundleID string
-	var project *core.ProjectBundleSnapshot
-	var bundleSize *core.HostContainerSize
+
+	const noCloneableProject = "parent has no cloneable project bundle. Supply repos with repository URLs on a container target"
 	var launchProject *controller.LaunchProject
+	bundleID, project := parent.BundleID, parent.Project
+	var bundleSize *core.HostContainerSize
 	noGithubCredentials := parent.NoGithubCredentials || spawn.NoGithubCredentials
 	if repos != nil {
 		launchProject, err = prepareBeforeAdmission(ctx, nil, nil, 0, func(_ context.Context, executor core.CancellableProcessExecutor) (*controller.LaunchProject, error) {
@@ -291,31 +301,17 @@ func (r *RuntimeState) startOrchestratorSession(ctx context.Context, parentID st
 		if err != nil {
 			return controller.OrchestratorRegistration{}, err
 		}
-		bundleID = launchProject.BundleID
+		bundleID, project = launchProject.BundleID, &launchProject.Project
 		bundleSize = launchProject.Config.BundleContainerSize(bundleID)
-		project = &launchProject.Project
 		if err := validateLaunchGithub(ctx, &launchProject.Config, bundleID, noGithubCredentials); err != nil {
 			return controller.OrchestratorRegistration{}, err
 		}
 	} else {
-		inherited := parent.Project
-		if inherited == nil || inherited.PrimaryIsPlainDirectory() {
-			return controller.OrchestratorRegistration{}, errors.New("parent has no cloneable project bundle. Supply repos with repository URLs on a container target")
+		// Older bare sessions may have no snapshot. The source directory
+		// is checked on the target before registration.
+		if (bare && project.PrimaryIsPlainDirectory()) || (!bare && !parentProjectCloneableInContainer(project)) {
+			return controller.OrchestratorRegistration{}, errors.New(noCloneableProject)
 		}
-		cloneable := bare
-		if !cloneable {
-			cloneable = true
-			for _, repository := range inherited.Bundle.Repositories {
-				if _, networked := inherited.NetworkSources[repository.ID]; repository.Github == nil && !networked {
-					cloneable = false
-					break
-				}
-			}
-		}
-		if !cloneable {
-			return controller.OrchestratorRegistration{}, errors.New("parent has no cloneable project bundle. Supply repos with repository URLs")
-		}
-		bundleID, project = parent.BundleID, inherited
 		bundleSize = config.BundleContainerSize(bundleID)
 	}
 	sizing, sized := snapshotTargetContainerSizing(template, &projection.Metadata, targetID, bundleSize)
@@ -323,7 +319,7 @@ func (r *RuntimeState) startOrchestratorSession(ctx context.Context, parentID st
 		// The published-resolution size is checked now, before placement
 		// selection; admission re-resolves against its own capacity sample
 		// and re-checks the clamped result there.
-		published := core.SessionResourceAllocationContainer{Cpus: sizing.def.Cpus, MemoryBytes: sizing.def.MemoryBytes}
+		published := core.SessionResourceAllocationContainer(sizing.def)
 		if err := published.ValidateMinimumUsefulContainer(); err != nil {
 			return controller.OrchestratorRegistration{}, err
 		}
@@ -399,9 +395,12 @@ func (r *RuntimeState) startOrchestratorSession(ctx context.Context, parentID st
 		var resolved *string
 		if directory != nil {
 			executor := core.CancellableProcessExecutorWithTimeout(reportRootTimeout)
-			path, err := loaded.ResolveProjectDirectory(targetID, *directory, &executor)
+			path, plain, err := loaded.ResolveAndClassifyProjectDirectory(targetID, *directory, &executor)
 			if err != nil {
 				return controller.OrchestratorRegistration{}, err
+			}
+			if plain != "" {
+				return controller.OrchestratorRegistration{}, errors.New(noCloneableProject)
 			}
 			resolved = &path
 		}

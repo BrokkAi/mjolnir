@@ -4227,3 +4227,365 @@ func TestMailboxPinMutantsAreCaught(t *testing.T) {
 		})
 	}
 }
+
+// A park question can finish before the harness settles its side of the
+// turn. Attribution outlives quietness, but cannot follow a new prompt.
+type dmJournalTurnState struct {
+	phase       string
+	open, rated bool
+}
+
+func (s dmJournalTurnState) Clone() dmJournalTurnState { return s }
+func (s dmJournalTurnState) Key() string               { return fmt.Sprint(s) }
+
+type dmJournalTurnModel struct{ mutant string }
+
+func (dmJournalTurnModel) Name() string { return "turn" }
+func (dmJournalTurnModel) Moves(s dmJournalTurnState) iter.Seq2[string, dmJournalTurnState] {
+	return func(yield func(string, dmJournalTurnState) bool) {
+		var phases []string
+		switch s.phase {
+		case "":
+			for _, open := range []bool{false, true} {
+				for _, rated := range []bool{false, true} {
+					if !yield("ask", dmJournalTurnState{phase: "asking", open: open, rated: rated}) {
+						return
+					}
+				}
+			}
+		case "asking":
+			phases = []string{"worked", "tail", "settled"}
+		case "worked":
+			phases = []string{"settled"}
+		case "tail":
+			phases = []string{"ordinary", "settled"}
+		}
+		for _, phase := range phases {
+			s.phase = phase
+			if !yield(phase, s) {
+				return
+			}
+		}
+	}
+}
+
+func (m dmJournalTurnModel) check(s dmJournalTurnState) error {
+	if s.phase == "" {
+		return nil
+	}
+	v := NewRelaySnapshot("turn")
+	question := ParkQuestionCommandID(1)
+	v.ActivePrompt = &ActiveRelayPrompt{CommandID: question, StartedAtMs: 12}
+	v.HandledCommands[question] = HandledRelayCommand{AcceptedOrdinal: 3}
+	v.ApplyHarnessTurnStarted(13, 4)
+	var owner *string
+	switch s.phase {
+	case "asking", "worked":
+		owner = &question
+	case "tail":
+		v.ActivePrompt = nil
+		owner = &question
+	case "ordinary":
+		v.ActivePrompt = &ActiveRelayPrompt{CommandID: "next"}
+	case "settled":
+		v.ActivePrompt, v.HarnessTurn = nil, nil
+	}
+	if s.phase == "worked" {
+		call := acpschema.SessionUpdate{Kind: acpschema.SessionUpdateKindToolCall, ToolCall: &acpschema.ToolCall{ToolCallID: "run", Title: "Bash"}}
+		work, _ := v.JournalSessionUpdate(RelayObservationSessionUpdate{Update: call}, 5, s.rated, ParkToolCalls{})
+		if _, err := v.ApplySessionUpdate(&work, 5, 14); err != nil {
+			return err
+		}
+	}
+	open := ""
+	if s.open {
+		open = "agent:earlier"
+		v.MessageStream = &MessageStream{Open: open}
+	}
+	switch m.mutant {
+	case "lose-tail":
+		v.HarnessTurn = nil
+	case "lose-prompt":
+		if s.phase == "ordinary" {
+			v.ActivePrompt = nil
+		}
+	case "forget-work":
+		v.ParkInquiry = nil
+	case "lose-open":
+		v.MessageStream = nil
+	}
+	other := "other"
+	notice := RelayObservationNotice{Message: "line"}
+	warning := RelayObservationWarning{Message: "event"}
+	for _, probe := range []struct {
+		id   *string
+		obs  RelayObservation
+		want *string
+	}{
+		{nil, notice, nil}, {nil, warning, owner}, {&other, notice, &other}, {&other, warning, &other},
+	} {
+		got := v.JournalCommandID(probe.id, probe.obs)
+		if m.mutant == "attribute-notice" && probe.id == nil && probe.obs == notice {
+			got = owner
+		}
+		if m.mutant == "alias-id" && probe.id != nil {
+			got = probe.id
+		}
+		if !reflect.DeepEqual(got, probe.want) || (got != nil && got == probe.id) {
+			return fmt.Errorf("%s: incorrect journal owner for %T", s.phase, probe.obs)
+		}
+	}
+	quiet := s.phase == "asking"
+	for _, id := range []*string{nil, &other, &question} {
+		explicit := id
+		if m.mutant == "inherit-completion" && id == nil {
+			explicit = owner
+		}
+		completion := RelayObservationCommandCompleted{CommandID: question, Outcome: RelayCommandOutcomePrompt{}}
+		got := v.JournalCompletion(explicit, completion)
+		if got.Outcome.(RelayCommandOutcomePrompt).Quiet != (quiet && id == &question) {
+			return fmt.Errorf("%s: wrong quiet completion (explicit %t, question %t)", s.phase, id != nil, id == &question)
+		}
+	}
+	return m.checkUpdates(&v, quiet, open, s.rated)
+}
+
+func (m dmJournalTurnModel) checkUpdates(v *RelaySnapshot, quiet bool, open string, rated bool) error {
+	ordinal, classify := uint64(8), rated
+	if m.mutant == "wrong-ordinal" {
+		ordinal++
+	}
+	if m.mutant == "lose-rating" {
+		classify = false
+	}
+	prepare := func(update acpschema.SessionUpdate, calls ParkToolCalls) (RelayObservationSessionUpdate, ParkToolCalls) {
+		return v.JournalSessionUpdate(RelayObservationSessionUpdate{Update: update}, ordinal, classify, calls)
+	}
+	unnamed := open
+	if unnamed == "" {
+		unnamed = "agent:8"
+	}
+	for _, named := range []bool{false, true} {
+		chunk := &acpschema.ContentChunk{Content: credentialsTextBlock("answer")}
+		want := unnamed
+		if named {
+			want = "agent:message"
+			if m.mutant != "lose-name" {
+				chunk.MessageID = ptrTo(acpschema.MessageId("message"))
+			}
+		}
+		if quiet {
+			want = ""
+		}
+		got, _ := prepare(acpschema.SessionUpdate{Kind: acpschema.SessionUpdateKindAgentMessageChunk, AgentMessageChunk: chunk}, ParkToolCalls{})
+		if got.Quiet != quiet || got.ParkWork != nil || got.ReplyItem != want || got.Unrated != (want != "" && !rated) {
+			return fmt.Errorf("text: quiet %t item %q unrated %t, want quiet %t item %q rated %t", got.Quiet, got.ReplyItem, got.Unrated, quiet, want, rated)
+		}
+	}
+
+	tool := func(id acpschema.ToolCallId, title string) acpschema.SessionUpdate {
+		return acpschema.SessionUpdate{Kind: acpschema.SessionUpdateKindToolCall, ToolCall: &acpschema.ToolCall{ToolCallID: id, Title: title}}
+	}
+	work := tool("build", "Bash")
+	if m.mutant == "lose-tool" {
+		work.ToolCall.Title = "ToolSearch"
+	}
+	got, _ := prepare(work, ParkToolCalls{})
+	var marker *ParkWork
+	if quiet {
+		marker = &ParkWork{CommandID: ParkQuestionCommandID(1), AcceptedOrdinal: 3, StartedAtMs: 12}
+	}
+	if got.Quiet || !reflect.DeepEqual(got.ParkWork, marker) || got.ReplyItem != open || got.Unrated != (open != "" && !rated) {
+		return fmt.Errorf("tool: wrong work marker %v or closing item %q", got.ParkWork, got.ReplyItem)
+	}
+	if !quiet {
+		return nil
+	}
+
+	// Learning a second answer call must not teach the first state its
+	// ID. Progress can be retitled, and a new question can reuse the ID.
+	search, first := prepare(tool("search", "ToolSearch"), ParkToolCalls{})
+	answer, both := prepare(tool("answer", "mcp__mj-util__park"), first)
+	if !search.Quiet || !answer.Quiet || search.ReplyItem != "" || answer.ReplyItem != "" {
+		return fmt.Errorf("park lookup or answer began work")
+	}
+	progress := acpschema.SessionUpdate{Kind: acpschema.SessionUpdateKindToolCallUpdate,
+		ToolCallUpdate: &acpschema.ToolCallUpdate{ToolCallID: "answer"}}
+	untitled, prior := prepare(progress, first)
+	progress.ToolCallUpdate.Title = ptrTo("other")
+	if m.mutant == "lose-call" {
+		both = first
+	}
+	unknown, _ := prepare(progress, prior)
+	known, _ := prepare(progress, both)
+	if !untitled.Quiet || unknown.Quiet || unknown.ParkWork == nil || !known.Quiet || known.ParkWork != nil || known.ReplyItem != "" {
+		return fmt.Errorf("incorrect answer call history")
+	}
+	if m.mutant != "reuse-call" {
+		v.ActivePrompt = &ActiveRelayPrompt{CommandID: ParkQuestionCommandID(2)}
+	}
+	reused, _ := prepare(progress, both)
+	if reused.Quiet || reused.ParkWork == nil || reused.ParkWork.CommandID != ParkQuestionCommandID(2) {
+		return fmt.Errorf("call recognition escaped its question")
+	}
+	return nil
+}
+
+func (m dmJournalTurnModel) system() *modelcheck.System[dmJournalTurnState] {
+	return modelcheck.New(dmJournalTurnState{}).Actor(m).Invariant("journal_turn", m.check)
+}
+
+func TestJournalTurnAttributionAndReplies(t *testing.T) {
+	t.Parallel()
+	sys := dmJournalTurnModel{}.system().Acyclic("settles")
+	sys.Reachable("worked", func(s dmJournalTurnState) bool { return s.phase == "worked" && s.rated })
+	sys.Reachable("tail", func(s dmJournalTurnState) bool { return s.phase == "tail" && !s.rated && s.open })
+	dmCheck(t, sys, "worked", "tail")
+}
+
+func TestJournalTurnMutantsAreCaught(t *testing.T) {
+	t.Parallel()
+	for _, mutant := range []string{"lose-tail", "lose-prompt", "forget-work", "lose-open", "attribute-notice",
+		"alias-id", "inherit-completion", "lose-rating", "lose-name", "wrong-ordinal", "lose-tool", "lose-call", "reuse-call"} {
+		t.Run(mutant, func(t *testing.T) {
+			t.Parallel()
+			dmMutantCheck(t, dmJournalTurnModel{mutant}.system(), "journal_turn")
+		})
+	}
+}
+
+// A budget error can reject the append or come from settlement after the
+// receipt is durable. Replay each cut on the same in-flight prompt.
+type dmInterruptionState struct {
+	cancelled    bool
+	first, retry string
+}
+
+func (s dmInterruptionState) Clone() dmInterruptionState { return s }
+func (s dmInterruptionState) Key() string                { return fmt.Sprint(s) }
+
+func (s dmInterruptionState) retryable() bool {
+	return !s.cancelled && (s.first == "budget" || s.first == "wrapped")
+}
+
+type dmInterruptionModel struct{ mutant string }
+
+func (dmInterruptionModel) Name() string { return "interrupt" }
+func (dmInterruptionModel) Moves(s dmInterruptionState) iter.Seq2[string, dmInterruptionState] {
+	return func(yield func(string, dmInterruptionState) bool) {
+		if s.first == "" {
+			for _, cancelled := range []bool{false, true} {
+				for _, result := range []string{"budget", "wrapped", "write", "settlement", "success"} {
+					if !yield(result, dmInterruptionState{cancelled: cancelled, first: result}) {
+						return
+					}
+				}
+			}
+		} else if s.retry == "" && s.retryable() {
+			for _, result := range []string{"budget", "write", "settlement", "success"} {
+				s.retry = result
+				if !yield("retry "+result, s) {
+					return
+				}
+			}
+		}
+	}
+}
+
+func (m dmInterruptionModel) check(s dmInterruptionState) error {
+	if s.first == "" {
+		return nil
+	}
+	v := NewRelaySnapshot("interrupt")
+	dmAdd(&v, "turn", dmPrompt(), 1)
+	if err := v.ApplyCommandStarted("turn", 0, 2); err != nil {
+		return err
+	}
+	setDispatchState(&v, "turn", RelayDispatchStateInFlight)
+	if s.cancelled {
+		v.CancellingPromptID = new("turn")
+	}
+	words := l10n.Msg("Worker restarted.")
+	event := DispatchEventInterrupt{CommandID: "turn", Reason: OutcomeReasonWorkerRestarted, Message: words.English(), Words: &words}
+	decision := dsStep(&v, event).(DispatchEffectInterrupted)
+	record := decision.Decision.(InterruptDecisionRecord).Observation.(RelayObservationCommandInterrupted)
+	if (record.ContinuationID == nil) != s.cancelled {
+		return fmt.Errorf("wrong restart decision for %v", s)
+	}
+	budget := EnsureByteBudget(2, 1, "state")
+	for attempt, result := range []string{s.first, s.retry} {
+		if result == "" {
+			break
+		}
+		var failure error
+		switch result {
+		case "success", "settlement":
+			if err := v.ApplyCommandInterrupted(record.CommandID, record.Command, record.Message, record.Reason, record.ContinuationID, 3, 0); err != nil {
+				return err
+			}
+			if result == "settlement" {
+				failure = budget
+				if m.mutant == "stale-dispatch" {
+					v.Dispatches["turn"] = RelayDispatchRecord{Command: dmPrompt(), State: RelayDispatchStateInFlight}
+				}
+			}
+		case "budget":
+			failure = budget
+		case "wrapped":
+			failure = fmt.Errorf("stage: %w", budget)
+			if m.mutant == "lose-cause" {
+				failure = fmt.Errorf("stage: %s", budget)
+			}
+		case "write":
+			failure = fmt.Errorf("%s", budget) // Same text, no typed cause.
+			if m.mutant == "mask-write" {
+				failure = budget
+			}
+		}
+		if m.mutant == "invent-continuation" && record.ContinuationID == nil {
+			record.ContinuationID = new("invented")
+		}
+		smaller := v.SmallerInterruption(record, failure)
+		want := attempt == 0 && s.retryable()
+		if (smaller != nil) != want {
+			return fmt.Errorf("retry after %v attempt %d = %t", s, attempt+1, smaller != nil)
+		}
+		if smaller == nil {
+			break
+		}
+		switch m.mutant {
+		case "retain-continuation":
+			smaller.ContinuationID = record.ContinuationID
+		case "drop-words":
+			smaller.Words = nil
+		}
+		record.ContinuationID = nil
+		if !reflect.DeepEqual(*smaller, record) {
+			return fmt.Errorf("retry changed receipt for %v: %+v", s, *smaller)
+		}
+		record = *smaller
+	}
+	return nil
+}
+
+func (m dmInterruptionModel) system() *modelcheck.System[dmInterruptionState] {
+	return modelcheck.New(dmInterruptionState{}).Actor(m).Invariant("smaller_receipt", m.check)
+}
+
+func TestInterruptionRetryAfterBudgetRejection(t *testing.T) {
+	t.Parallel()
+	sys := dmInterruptionModel{}.system().Acyclic("settles")
+	sys.Reachable("retry", func(s dmInterruptionState) bool { return s.first == "wrapped" && s.retry == "success" })
+	sys.Reachable("published", func(s dmInterruptionState) bool { return !s.cancelled && s.first == "settlement" })
+	dmCheck(t, sys, "retry", "published")
+}
+
+func TestInterruptionRetryMutantsAreCaught(t *testing.T) {
+	t.Parallel()
+	for _, mutant := range []string{"stale-dispatch", "invent-continuation", "mask-write", "lose-cause", "retain-continuation", "drop-words"} {
+		t.Run(mutant, func(t *testing.T) {
+			t.Parallel()
+			dmMutantCheck(t, dmInterruptionModel{mutant}.system(), "smaller_receipt")
+		})
+	}
+}

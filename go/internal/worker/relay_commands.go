@@ -1904,15 +1904,11 @@ func (r *DurableRelay) recordInterruption(event core.DispatchEventInterrupt) (ui
 	command := core.RelayCommandKindOf(r.snapshot.Dispatches[commandID].Command)
 	ordinal, err := r.appendRelayEvent(&commandID, recorded)
 	if err != nil {
-		var budget *core.RelayBudgetExceeded
-		_, dispatched := r.snapshot.Dispatches[commandID]
-		if !errors.As(err, &budget) || !dispatched || recorded.ContinuationID == nil {
+		smaller := r.snapshot.SmallerInterruption(recorded, err)
+		if smaller == nil {
 			return 0, err
 		}
-		// Staging rejected the larger receipt before any journal write.
-		// Terminalizing the original releases its payload.
-		recorded.ContinuationID = nil
-		ordinal, err = r.appendRelayEvent(&commandID, recorded)
+		ordinal, err = r.appendRelayEvent(&commandID, *smaller)
 		if err != nil {
 			return 0, err
 		}

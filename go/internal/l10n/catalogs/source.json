@@ -18103,22 +18103,22 @@
         "internal/daemon/daemon_resume.go"
       ]
     },
-    "Session %s's checkout in %s on host %s, retained by its stopped target %s, may hold the only complete copy of its work, because no verified recovery copy covers it. Mjolnir cannot read, export or resume that checkout. Copy the work out of it on the target before you destroy the session, which can delete it.": {
+    "Session %s's checkout in %s on host %s, retained by its stopped target %s, may hold the only complete copy of its work, because no verified recovery copy covers it. Mjolnir cannot read or export that checkout while the session is stopped. Resume the session to restart its target in place, or copy the work out of it on the target before you destroy the session, which can delete it.": {
       "in": [
         "internal/core/state.go"
       ]
     },
-    "Session %s's checkout in %s, retained by its stopped target %s, may hold the only complete copy of its work, because no verified recovery copy covers it. Mjolnir cannot read, export or resume that checkout. Copy the work out of it on the target before you destroy the session, which can delete it.": {
+    "Session %s's checkout in %s, retained by its stopped target %s, may hold the only complete copy of its work, because no verified recovery copy covers it. Mjolnir cannot read or export that checkout while the session is stopped. Resume the session to restart its target in place, or copy the work out of it on the target before you destroy the session, which can delete it.": {
       "in": [
         "internal/core/state.go"
       ]
     },
-    "Session %s's checkout on host %s, retained by its stopped target %s, may hold the only complete copy of its work, because no verified recovery copy covers it. Mjolnir cannot read, export or resume that checkout. Copy the work out of it on the target before you destroy the session, which can delete it.": {
+    "Session %s's checkout on host %s, retained by its stopped target %s, may hold the only complete copy of its work, because no verified recovery copy covers it. Mjolnir cannot read or export that checkout while the session is stopped. Resume the session to restart its target in place, or copy the work out of it on the target before you destroy the session, which can delete it.": {
       "in": [
         "internal/core/state.go"
       ]
     },
-    "Session %s's checkout, retained by its stopped target %s, may hold the only complete copy of its work, because no verified recovery copy covers it. Mjolnir cannot read, export or resume that checkout. Copy the work out of it on the target before you destroy the session, which can delete it.": {
+    "Session %s's checkout, retained by its stopped target %s, may hold the only complete copy of its work, because no verified recovery copy covers it. Mjolnir cannot read or export that checkout while the session is stopped. Resume the session to restart its target in place, or copy the work out of it on the target before you destroy the session, which can delete it.": {
       "in": [
         "internal/core/state.go"
       ]
@@ -20467,6 +20467,11 @@
         "internal/daemon/daemon_container_upgrade.go"
       ]
     },
+    "The container of session %s's stopped target %s is gone, so Resume cannot restart it in place. Any work its workspace storage kept stays on the target until you destroy the session.": {
+      "in": [
+        "internal/controller/controller_resume.go"
+      ]
+    },
     "The container of this session no longer exists, and there is no recovery copy to resume from. Start a new session to continue the work.": {
       "in": [
         "internal/controller/controller_subagent_park.go"
@@ -21326,6 +21331,7 @@
     "The target's connection settings changed since the session was suspended; restore them to resume, or destroy the session": {
       "in": [
         "internal/controller/controller.go",
+        "internal/controller/controller_resume.go",
         "internal/daemon/daemon_resume.go"
       ]
     },

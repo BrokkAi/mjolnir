@@ -1244,11 +1244,15 @@ func (SubmitResultFlush) isSubmitResult()         {}
 func (SubmitResultNeedsDigest) isSubmitResult()   {}
 func (SubmitResultNeedsActivity) isSubmitResult() {}
 
+func relayBudgetExceeded(err error) bool {
+	var budget *RelayBudgetExceeded
+	return errors.As(err, &budget)
+}
+
 // CommandAcceptanceRefusal maps a full queue only during acceptance.
 // Preparation and settlement failures still reach the caller as errors.
 func CommandAcceptanceRefusal(err error) *RelayProtocolError {
-	var budget *RelayBudgetExceeded
-	if !errors.As(err, &budget) {
+	if !relayBudgetExceeded(err) {
 		return nil
 	}
 	return new(NewRelayProtocolError(RelayErrorCodeInvalidState, "The session queue is full. Wait for queued prompts to run or remove queued input, then try again.", false, nil))
@@ -1921,6 +1925,53 @@ func ackMailboxHook(event DispatchEventAckMailboxHook) DispatchEffectMailboxAck 
 	return ack
 }
 
+// JournalCommandID assigns unkeyed events to the park question even while
+// its harness turn is settling. Notices belong only to their own command.
+// Inspect the recorded observation, since clamping can replace it.
+func (s *RelaySnapshot) JournalCommandID(commandID *string, recorded RelayObservation) *string {
+	if commandID != nil {
+		return ptrTo(*commandID)
+	}
+	if _, notice := recorded.(RelayObservationNotice); !notice {
+		if question := s.ParkQuestionTurn(); question != "" {
+			return &question
+		}
+	}
+	return nil
+}
+
+// JournalCompletion uses the explicit command, before turn attribution.
+// Mark a park prompt quiet only while the question has done no work.
+func (s *RelaySnapshot) JournalCompletion(commandID *string, completed RelayObservationCommandCompleted) RelayObservationCommandCompleted {
+	if prompt, ok := completed.Outcome.(RelayCommandOutcomePrompt); ok && commandID != nil &&
+		IsParkQuestion(*commandID) && s.QuietParkQuestion() {
+		prompt.Quiet = true
+		completed.Outcome = prompt
+	}
+	return completed
+}
+
+// JournalSessionUpdate uses the same turn for the quiet decision, work
+// marker and reply. A quiet answer must never open or extend a reply.
+func (s *RelaySnapshot) JournalSessionUpdate(value RelayObservationSessionUpdate, ordinal uint64, rated bool, calls ParkToolCalls) (RelayObservationSessionUpdate, ParkToolCalls) {
+	if s.QuietParkQuestion() {
+		active := s.ActivePrompt
+		var work bool
+		calls, work = calls.observe(active.CommandID, &value.Update)
+		if work {
+			value.ParkWork = &ParkWork{
+				CommandID:       active.CommandID,
+				AcceptedOrdinal: s.HandledCommands[active.CommandID].AcceptedOrdinal,
+				StartedAtMs:     active.StartedAtMs,
+			}
+		} else {
+			value.Quiet = true
+		}
+	}
+	s.RecordReplyItem(&value, ordinal, rated)
+	return value, calls
+}
+
 // A journal acknowledgement may consume only its own reservation.
 type MailboxLeaseAck uint8
 
@@ -2148,6 +2199,17 @@ type InterruptDecisionRecord struct{ Observation RelayObservation }
 
 func (InterruptDecisionAlreadyTerminal) isInterruptDecision() {}
 func (InterruptDecisionRecord) isInterruptDecision()          {}
+
+// SmallerInterruption uses the snapshot after a failed append. If settlement
+// failed after publication, the original dispatch is already gone. Only a
+// rejected continuation can shrink by releasing the original prompt payload.
+func (s *RelaySnapshot) SmallerInterruption(recorded RelayObservationCommandInterrupted, err error) *RelayObservationCommandInterrupted {
+	if _, dispatched := s.Dispatches[recorded.CommandID]; !dispatched || recorded.ContinuationID == nil || !relayBudgetExceeded(err) {
+		return nil
+	}
+	recorded.ContinuationID = nil
+	return &recorded
+}
 
 // debugAssert is Rust's debug_assert!: a programming error, checked where
 // Rust's debug builds check it (tests).

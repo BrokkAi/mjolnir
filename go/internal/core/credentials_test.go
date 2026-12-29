@@ -290,14 +290,8 @@ func TestCanonicalWriteIsOwnerOnlyAndReplacesThePreviousFile(t *testing.T) {
 	if !snapshot.Present || string(bytes) != string(kimiCredentials(t, 2)) {
 		t.Fatalf("read %+v %s", snapshot, bytes)
 	}
-	if runtime.GOOS != "windows" {
-		info, err := os.Stat(path)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if mode := info.Mode().Perm(); mode != 0o600 {
-			t.Fatalf("mode %o", mode)
-		}
+	if err := CheckOwnerOnlyPath(path, 0o600); err != nil {
+		t.Fatal(err)
 	}
 }
 
@@ -555,15 +549,6 @@ func TestAQueuedPeriodicSyncIsNotQueuedTwice(t *testing.T) {
 	}
 }
 
-func credentialsMode(t *testing.T, path string) os.FileMode {
-	t.Helper()
-	info, err := os.Stat(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return info.Mode().Perm()
-}
-
 func TestGithubTokensAreValidatedFingerprintedAndRemovedSafely(t *testing.T) {
 	if _, err := ValidateGithubToken([]byte("")); err == nil {
 		t.Fatal("empty")
@@ -583,9 +568,8 @@ func TestGithubTokensAreValidatedFingerprintedAndRemovedSafely(t *testing.T) {
 	if installed != GithubTokenSnapshotOf("controller-token") {
 		t.Fatalf("installed %+v", installed)
 	}
-	// Windows has no file modes; an owner-only ACL there is #1788.
-	if mode := credentialsMode(t, path); runtime.GOOS != "windows" && mode != 0o600 {
-		t.Fatalf("mode %o", mode)
+	if err := CheckOwnerOnlyPath(path, 0o600); err != nil {
+		t.Fatal(err)
 	}
 	state, token, err := ReadGithubToken(path)
 	if err != nil {
@@ -629,12 +613,11 @@ func TestClaudeSetupTokensRoundTripThroughAnOwnerOnlyProfileDirectory(t *testing
 	if token, ok, err := ReadClaudeOauthToken(path); err != nil || !ok || token != "sk-ant-oat01-example" {
 		t.Fatalf("read %q %v %v", token, ok, err)
 	}
-	// Windows has no file modes; an owner-only ACL there is #1788.
-	if mode := credentialsMode(t, path); runtime.GOOS != "windows" && mode != 0o600 {
-		t.Fatalf("file mode %o", mode)
+	if err := CheckOwnerOnlyPath(path, 0o600); err != nil {
+		t.Fatal(err)
 	}
-	if mode := credentialsMode(t, directory); runtime.GOOS != "windows" && mode != 0o700 {
-		t.Fatalf("directory mode %o", mode)
+	if err := CheckOwnerOnlyPath(directory, 0o700); err != nil {
+		t.Fatal(err)
 	}
 
 	// Rotating the token replaces the file in place.

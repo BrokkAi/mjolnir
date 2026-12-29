@@ -18,6 +18,10 @@ func OpenForReading(path string) (*os.File, error) {
 
 // OpenWindowsFile opens an ordinary file with deletion sharing and long-path support.
 func OpenWindowsFile(path string, access, disposition, flags uint32) (*os.File, error) {
+	return openWindowsFile(path, access, disposition, flags, nil)
+}
+
+func openWindowsFile(path string, access, disposition, flags uint32, security *windows.SecurityAttributes) (*os.File, error) {
 	extended, err := ExtendedLengthPath(path)
 	if err != nil {
 		return nil, &os.PathError{Op: "open", Path: path, Err: err}
@@ -28,7 +32,7 @@ func OpenWindowsFile(path string, access, disposition, flags uint32) (*os.File, 
 	}
 	handle, err := windows.CreateFile(name, access,
 		windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE|windows.FILE_SHARE_DELETE,
-		nil, disposition, flags, 0)
+		security, disposition, flags, 0)
 	if err != nil {
 		return nil, &os.PathError{Op: "open", Path: path, Err: err}
 	}
