@@ -5282,25 +5282,43 @@ func releaseDestroyedSessionPins(session *core.SessionRecord, executor core.Comm
 }
 
 func removeCutoffSourcePins(session *core.SessionRecord, executor core.CommandExecutor) error {
-	worktree := session.ManagedWorktree
-	if worktree == nil || worktree.Kind != core.ManagedCheckoutKindClone {
-		return nil
-	}
 	cutoff, ok, err := sessionHistoryCutoff(session)
 	if err != nil || !ok {
-		return err
-	}
-	if terminated, err := sessionRecordedEc2Terminated(session); err != nil || terminated {
-		return err
-	}
-	if present, err := sourceRepositoryHoldsGit(executor, worktree); err != nil || !present {
 		return err
 	}
 	refs, err := cutoffSourceRefs(session.ID, cutoff.Commits())
 	if err != nil {
 		return err
 	}
-	return deleteCutoffSourceRefs(executor, worktree, refs)
+	var seen []*core.ManagedWorktree
+	remove := func(worktree *core.ManagedWorktree, runtime *core.TargetRuntimeSettings) error {
+		if worktree == nil || worktree.Kind != core.ManagedCheckoutKindClone {
+			return nil
+		}
+		if _, terminated, err := placementEc2Terminated(runtime); err != nil || terminated {
+			return err
+		}
+		if slices.ContainsFunc(seen, func(other *core.ManagedWorktree) bool {
+			return other.SourceRepository == worktree.SourceRepository && other.Target.SameLocation(worktree.Target)
+		}) {
+			return nil
+		}
+		seen = append(seen, worktree)
+		if present, err := sourceRepositoryHoldsGit(executor, worktree); err != nil || !present {
+			return err
+		}
+		return deleteCutoffSourceRefs(executor, worktree, refs)
+	}
+
+	// Retrying an interrupted create clears the session's checkout. Its
+	// reclaimed environment still records where that attempt wrote pins.
+	environments, failures := store.WorkerEnvironments(session.ID)
+	for _, env := range slices.Backward(environments) {
+		if env.OwnerSessionID == session.ID {
+			failures = errors.Join(failures, remove(env.Placement.ManagedWorktree, env.Placement.Runtime))
+		}
+	}
+	return errors.Join(failures, remove(session.ManagedWorktree, session.TargetRuntime))
 }
 
 func (c *Controller) removeRawLaunchRecord(session *core.SessionRecord, executor core.CommandExecutor) error {

@@ -3,6 +3,7 @@
 package controller
 
 import (
+	"context"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -1156,5 +1157,54 @@ func TestPinnedProjectDirectory(t *testing.T) {
 			requireNoError(t, removeCutoffSourcePins(session, executor))
 			checkPins(t, "")
 		})
+	}
+}
+
+func TestDestroyAfterInterruptedCutoffCreate(t *testing.T) {
+	if !inIsolatedStore(t) {
+		return
+	}
+	installIsolatedWriter(t)
+	config := registrationConfig()
+	config.Targets["local"] = core.TargetTemplateLocalBare{}
+	c := launchController(t, config)
+	executor := core.ProcessExecutor{}
+	source := CommittedRepository(t)
+	git := func(args ...string) string { return store.TestGit(source, args) }
+	at := git("rev-parse", "HEAD")
+	const pins = "refs/mj/cutoff/"
+	sibling := pins + "sibling/" + at
+	git("update-ref", sibling, at)
+
+	options := launchOptions(nil)
+	options.ProjectDirectory, options.At, options.NoLaterHistory = &source, &at, true
+	reg, err := c.RegisterSessionReportingReview("codex", "", "local", "interrupted", options)
+	requireNoError(t, err)
+	checkout, _, err := c.planManagedRawWorktree(reg.ID, executor, core.FixedGithubToken(nil))
+	requireNoError(t, err)
+	requireNoError(t, c.reserveProvisioningTarget(reg.ID, core.TargetLocatorLocalBare{WorkerRoot: filepath.Join(t.TempDir(), reg.ID)}))
+	requireNoError(t, checkout.Execute(executor))
+
+	// Recovery retires the clone, then fails before planning its replacement.
+	delete(c.Config.Profiles, "codex")
+	err = store.WorkerTestScopeAsync(t.Context(), reg.ID, func(ctx context.Context) error {
+		return c.RunCreate(ctx, reg.ID, executor, false, true, func() error { panic("unexpected commit") }, func() bool { return false })
+	})
+	if err == nil || !strings.Contains(err.Error(), "harness profile disappeared before provisioning") {
+		t.Fatalf("expected retry to fail before checkout planning, got %v", err)
+	}
+	requireNoError(t, c.Reload())
+	if c.State.Sessions.GetShared(reg.ID).ManagedWorktree != nil {
+		t.Fatal("interrupted create retained its checkout plan")
+	}
+	if got := git("rev-parse", pins+reg.ID+"/"+at); got != at {
+		t.Fatalf("source pin before destroy = %s, want %s", got, at)
+	}
+	requireNoError(t, store.WorkerTestScopeAsync(t.Context(), reg.ID, func(ctx context.Context) error {
+		_, err := c.ForceDestroySession(ctx, reg.ID, executor, BranchDispositionDelete)
+		return err
+	}))
+	if got := git("for-each-ref", "--format=%(refname)", pins); got != sibling {
+		t.Fatalf("source pins after destroy = %q, want only %q", got, sibling)
 	}
 }
