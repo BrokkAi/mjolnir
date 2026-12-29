@@ -7249,6 +7249,11 @@
         "web/src/features/settings/GitIdentityCard.tsx"
       ]
     },
+    "This image is no longer available": {
+      "in": [
+        "web/src/features/notifications/NotificationsView.tsx"
+      ]
+    },
     "This index was written by an older daemon. Run Sync to rebuild it.": {
       "in": [
         "web/src/features/resume/WikiPanel.tsx"

@@ -305,9 +305,9 @@ func (d *DashboardState) handleDecisionKey(key tea.KeyPressMsg, card *core.Decis
 					return DashboardActionNone{}
 				}
 				if state.images.zoom == card.DecisionID {
-					state.images.zoom = ""
+					state.images.zoom, state.images.reveal = "", ""
 				} else {
-					state.images.zoom = card.DecisionID
+					state.images.zoom, state.images.reveal, state.images.zoomButton = card.DecisionID, card.DecisionID, state.button
 				}
 			}
 			return DashboardActionNone{}

@@ -3,7 +3,8 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import type { DecisionCard } from '../../../api/types';
 import { useSessionStore } from '../../../stores/useSessionStore';
 import { syncRouteFromLocation, useUiStore } from '../../../stores/useUiStore';
-import { liveRow } from '../../../test-utils';
+import NotificationsView from '../NotificationsView';
+import { liveRow, snapshot } from '../../../test-utils';
 import { DecisionCardItem } from '../DecisionCardItem';
 import { submitDecision } from '../submitDecision';
 
@@ -358,5 +359,38 @@ it('reports a failed image load and loads the image again on Retry', () => {
     cleanup();
     Reflect.deleteProperty(HTMLDialogElement.prototype, 'showModal');
     Reflect.deleteProperty(HTMLDialogElement.prototype, 'close');
+  }
+});
+
+function openImageLink() {
+  useUiStore.getState().navigate({ name: 'priority', image: { decisionId: 'd1', artifactId: 'chart', natural: false } });
+  useSessionStore.getState().applySnapshot(snapshot([row]));
+  useSessionStore.setState({ auth: 'signed_in' });
+  useSessionStore.getState().applyFrame({ kind: 'decision_cards_reset' });
+  render(<NotificationsView />);
+  expect(location.hash).toBe('#priority/decision:d1/chart/fit');
+  expect(useUiStore.getState().toasts).toEqual([]);
+}
+
+it('waits for the card feed before replacing an expired image link without adding history', () => {
+  openImageLink();
+  const length = history.length;
+  act(() => { useSessionStore.getState().applyFrame({ kind: 'decision_cards_synced' }); });
+  expect(useUiStore.getState().toasts.map(toast => toast.text)).toEqual(['This image is no longer available']);
+  expect(useUiStore.getState().pendingDecisionId).toBeNull();
+  expect(location.hash).toBe('#priority');
+  expect(history.length).toBe(length);
+});
+
+it('keeps the image link while the copy is pending and when it becomes ready', () => {
+  openImageLink();
+  const { applyFrame } = useSessionStore.getState();
+  for (const status of ['pending', 'ready'] as const) {
+    act(() => {
+      applyFrame({ kind: 'decision_card', card: { ...card, artifacts: [{ artifact_id: 'chart', status }] } });
+      if (status === 'pending') applyFrame({ kind: 'decision_cards_synced' });
+    });
+    expect(location.hash).toBe('#priority/decision:d1/chart/fit');
+    expect(useUiStore.getState().toasts).toEqual([]);
   }
 });

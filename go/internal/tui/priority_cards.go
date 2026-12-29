@@ -126,6 +126,8 @@ type cardLayout struct {
 	rows   []streamRow
 	// reply is the card's Quick reply row, or -1.
 	reply int
+	// image is the card's first row of image pixels, or -1.
+	image int
 	// content is the content the card last showed, or nil. A live form takes
 	// its place without dropping it; shownContent says whether it is current.
 	content *laidContent
@@ -184,7 +186,7 @@ func layoutCard(previous *cardLayout, inputs cardInputs) *cardLayout {
 		previous.inputs = inputs
 		return previous
 	}
-	l := &cardLayout{inputs: inputs, reply: -1}
+	l := &cardLayout{inputs: inputs, reply: -1, image: -1}
 	if previous != nil {
 		l.content = previous.content
 	}
@@ -419,6 +421,9 @@ func (l *cardLayout) buildDecision() {
 // addDecisionRows registers options and context items when drawn.
 func (l *cardLayout) addDecisionRows(rows []decisionRow) {
 	for _, body := range rows {
+		if l.image < 0 && len(body.strips) > 0 {
+			l.image = len(l.rows)
+		}
 		enabled := body.control != nil && (body.control.Kind == decisionControlQA || !l.inputs.blocked)
 		l.appendRow(streamRow{text: body.text, selectable: body.selectable, continuation: body.continuation, paint: func(c *streamContext, _ *NotificationEntry, frame *chat.Frame, row uv.Rectangle) {
 			frame.RenderWidget(chat.NewParagraph(chat.TextFrom(body.line)), row)
@@ -1212,7 +1217,10 @@ func (d *DashboardState) drawSessionDecisions(frame *chat.Frame, available uv.Re
 	body.Max.Y -= len(footer)
 	pane.rows, pane.height = len(rows), body.Dy()
 	pane.top = min(max(0, pane.top), pane.rows-pane.height)
-	if d.focus == FocusDecisionButton {
+	switch {
+	case layout.image >= 0 && d.notifications.decisions.images.takeReveal(card.DecisionID):
+		pane.top = max(0, min(layout.image, pane.rows-pane.height))
+	case d.focus == FocusDecisionButton && !d.zoomHoldsView(card.DecisionID):
 		pane.top = ctx.revealButton(rows, min(layout.reply, len(rows)), 0, pane.top, pane.height)
 	}
 	frame.RenderWidget(panel, area)

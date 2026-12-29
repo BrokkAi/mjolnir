@@ -14,7 +14,6 @@ import (
 	uv "github.com/charmbracelet/ultraviolet"
 	"golang.org/x/image/draw"
 
-	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
 
@@ -24,7 +23,6 @@ type DecisionImageRequest struct {
 	// Width and Height are the most pixels the card can draw: the zoomed
 	// preview in the current pane. Load keeps no more than that.
 	Width, Height int
-	decode        *async.Semaphore
 }
 
 type decisionImage struct {
@@ -46,13 +44,30 @@ type decisionImages struct {
 	entries map[decisionImageKey]*decisionImage
 	queued  []DecisionImageRequest
 	zoom    string
-	// frame counts drawn frames, so a failed or too small preview is
-	// fetched once more when its card becomes active again, never while it
-	// stays active.
+	// zoomButton is the button focused when z zoomed the card. While it
+	// stays focused the view follows the image, not the button.
+	zoomButton SurfaceControlDecision
+	// reveal is a zoomed card whose image the next layout scrolls to.
+	reveal string
+	// frame counts drawn frames, so a failed preview is fetched once more
+	// when its card becomes active again, never while it stays active.
 	frame uint64
-	// decode lets one image be decoded at a time: a decoded raster can be
-	// far larger than the preview kept from it.
-	decode *async.Semaphore
+}
+
+// zoomHoldsView reports a card zoomed from the button still focused, whose
+// view stays on the image instead of revealing the button.
+func (d *DashboardState) zoomHoldsView(decisionID string) bool {
+	s := &d.notifications.decisions.images
+	return decisionID != "" && s.zoom == decisionID && s.zoomButton == d.notifications.decisions.button
+}
+
+// takeReveal reports, once, that z asked to show this card's image.
+func (s *decisionImages) takeReveal(decisionID string) bool {
+	if decisionID == "" || s.reveal != decisionID {
+		return false
+	}
+	s.reveal = ""
+	return true
 }
 
 // fitPreviewSize is the largest size with the source's aspect ratio that
@@ -80,16 +95,17 @@ func (e *decisionImage) aspect() image.Point {
 	return e.pixels.Bounds().Size()
 }
 
-// undersized reports a loaded preview with fewer pixels than the pane can
-// now draw from the artifact.
-func (e *decisionImage) undersized(maxW, maxH int) bool {
-	if e.pixels == nil {
-		return false
+// needsLarger reports a pane that can draw more of the image than the
+// entry's request asked for. It compares requests, not results, so a new
+// request at this size never needs another, whatever the image decodes to.
+func (e *decisionImage) needsLarger(maxW, maxH int) bool {
+	maxW, maxH = max(1, maxW), max(1, maxH)
+	if e.native.X <= 0 || e.native.Y <= 0 {
+		return maxW > e.request.Width || maxH > e.request.Height
 	}
-	size := e.aspect()
-	wantW, wantH := fitPreviewSize(size.X, size.Y, maxW, maxH)
-	got := e.pixels.Bounds()
-	return wantW > got.Dx() || wantH > got.Dy()
+	wantW, wantH := fitPreviewSize(e.native.X, e.native.Y, maxW, maxH)
+	gotW, gotH := fitPreviewSize(e.native.X, e.native.Y, e.request.Width, e.request.Height)
+	return wantW > gotW || wantH > gotH
 }
 
 // An artifact ID is unique only within its card.
@@ -112,7 +128,6 @@ func (s *decisionImages) prune(cards publishedDecisions) {
 		entry.cancel()
 		delete(s.entries, key)
 	}
-	s.queued = slices.DeleteFunc(s.queued, func(r DecisionImageRequest) bool { return r.Context.Err() != nil })
 }
 
 func readyArtifact(card *core.DecisionCard, id string) (string, bool) {
@@ -135,7 +150,8 @@ func (s *decisionImages) prepare(card *core.DecisionCard, active bool, maxW, max
 		key := decisionImageKey{card.DecisionID, a.ArtifactID}
 		entry := s.entries[key]
 		if entry != nil && active {
-			if entry.shown+1 < s.frame && (entry.err != nil || entry.undersized(maxW, maxH)) {
+			if entry.err != nil && entry.shown+1 < s.frame || entry.err == nil && entry.needsLarger(maxW, maxH) {
+				entry.cancel()
 				delete(s.entries, key)
 				entry = nil
 			} else {
@@ -146,13 +162,10 @@ func (s *decisionImages) prepare(card *core.DecisionCard, active bool, maxW, max
 			if s.entries == nil {
 				s.entries = make(map[decisionImageKey]*decisionImage)
 			}
-			if s.decode == nil {
-				s.decode = async.NewSemaphore(1)
-			}
 			ctx, cancel := context.WithCancel(context.Background())
 			req := DecisionImageRequest{
 				SessionID: card.SessionID, DecisionID: card.DecisionID, ArtifactID: a.ArtifactID, Context: ctx,
-				Width: max(1, maxW), Height: max(1, maxH), decode: s.decode,
+				Width: max(1, maxW), Height: max(1, maxH),
 			}
 			entry = &decisionImage{request: req, cancel: cancel, native: image.Pt(a.Width, a.Height), shown: s.frame}
 			s.entries[key] = entry
@@ -178,11 +191,12 @@ func (s *decisionImages) clearFailed(decisionID string) bool {
 	return cleared
 }
 
-// TakeDecisionImageRequests runs once after every drawn frame.
+// TakeDecisionImageRequests runs once after every drawn frame. It returns
+// the requests still wanted: a closed card or a larger pane cancels one.
 func (d *DashboardState) TakeDecisionImageRequests() []DecisionImageRequest {
 	s := &d.notifications.decisions.images
 	s.frame++
-	requests := s.queued
+	requests := slices.DeleteFunc(s.queued, func(r DecisionImageRequest) bool { return r.Context.Err() != nil })
 	s.queued = nil
 	return requests
 }
@@ -199,13 +213,6 @@ func (r DecisionImageRequest) Load(api DecisionImageClient) (image.Image, error)
 	data, _, err := api.DecisionArtifact(r.Context, r.SessionID, r.DecisionID, r.ArtifactID)
 	if err != nil {
 		return nil, err
-	}
-	if r.decode != nil {
-		permit, err := r.decode.Acquire(r.Context)
-		if err != nil {
-			return nil, err
-		}
-		defer permit.Release()
 	}
 	img, _, err := image.Decode(bytes.NewReader(data))
 	if err != nil {

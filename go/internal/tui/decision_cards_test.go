@@ -6,7 +6,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"image"
 	"image/color"
@@ -21,7 +20,6 @@ import (
 	tea "charm.land/bubbletea/v2"
 	uv "github.com/charmbracelet/ultraviolet"
 
-	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/chat"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
@@ -1714,8 +1712,8 @@ func TestDecisionImageRequestLifetime(t *testing.T) {
 		t.Fatal("zoom fetched the image again")
 	}
 
-	// A preview keeps only the pixels the pane can draw. It is fetched larger
-	// only when its card comes back to a pane that can draw more of it.
+	// A preview keeps only the pixels the pane can draw, and is fetched once
+	// more, larger, when its pane can draw more of the image.
 	var encoded bytes.Buffer
 	if err := png.Encode(&encoded, image.NewRGBA(image.Rect(0, 0, 400, 100))); err != nil {
 		t.Fatal(err)
@@ -1738,18 +1736,18 @@ func TestDecisionImageRequestLifetime(t *testing.T) {
 		{true, 80, 120, 0, 80, 20},
 		{false, 80, 120, 0, 80, 20},
 		{true, 80, 120, 0, 80, 20},
-		// Shrinking, or growing while the card stays active.
+		// Shrinking keeps what was fetched.
 		{true, 40, 60, 0, 80, 20},
-		{true, 160, 120, 0, 80, 20},
-		// Coming back to a wider pane fetches once.
-		{false, 160, 120, 0, 80, 20},
+		// Growing while the card stays active fetches once at the new size.
 		{true, 160, 120, 1, 160, 40},
-		// Growing along the axis that does not limit it.
+		{true, 160, 120, 0, 160, 40},
+		// Growing along the axis that does not limit the image.
+		{true, 160, 240, 0, 160, 40},
 		{false, 160, 240, 0, 160, 40},
 		{true, 160, 240, 0, 160, 40},
 		// Up to the image's own size, and no further.
-		{false, 800, 800, 0, 160, 40},
 		{true, 800, 800, 1, 400, 100},
+		{true, 1600, 1600, 0, 400, 100},
 		{false, 1600, 1600, 0, 400, 100},
 		{true, 1600, 1600, 0, 400, 100},
 	} {
@@ -1770,19 +1768,50 @@ func TestDecisionImageRequestLifetime(t *testing.T) {
 	if rgba, ok := small.(*image.RGBA); !ok || len(rgba.Pix) != 80*20*4 {
 		t.Fatalf("kept %T, not an 80x20 raster", small)
 	}
+}
 
-	// Waiting for the decode permit ends with the request.
-	decode := async.NewSemaphore(1)
-	held, err := decode.Acquire(context.Background())
-	if err != nil {
-		t.Fatal(err)
+// z from a focused action scrolls to the zoomed image and keeps it in view
+// on later frames, instead of revealing the action below it.
+func TestZoomFromAnActionShowsTheImage(t *testing.T) {
+	d := decisionFixtureDashboard()
+	card := decisionFixtureCard("dec_1", "d1")
+	card.Summary = strings.Repeat("A line of context.\n\n", 20)
+	card.Evidence = []core.DecisionEvidenceBlock{core.DecisionEvidenceImage{ArtifactID: "a", Path: "chart.png"}}
+	card.Artifacts = []core.DecisionArtifact{{ArtifactID: "a", Status: core.DecisionArtifactStatusReady, Width: 40, Height: 20}}
+	setDecisionCardsForTest(d, []core.DecisionCard{card})
+	d.ShowPriority()
+	d.SetPriorityTab(PriorityTabNotifications)
+	d.focus = FocusNotifications
+	render := func() string {
+		var out strings.Builder
+		renderAppendDashboardGolden(&out, "zoom", 120, 30, d)
+		return out.String()
 	}
-	waiting, cancel := context.WithCancel(context.Background())
-	cancel()
-	if _, err := (DecisionImageRequest{Context: waiting, Width: 80, Height: 120, decode: decode}).Load(api); !errors.Is(err, context.Canceled) {
-		t.Fatalf("got %v, want the request's cancellation", err)
+	render()
+	pixels := image.NewRGBA(image.Rect(0, 0, 40, 20))
+	for _, req := range d.TakeDecisionImageRequests() {
+		d.ApplyDecisionImage(req, pixels, nil)
 	}
-	held.Release()
+	typeDecisionText(d, "x")
+	d.HandleKey(key(tea.KeyTab))
+	if d.focus != FocusPriorityButton {
+		t.Fatalf("Tab focused %v, not an action", d.focus)
+	}
+	if out := render(); !strings.Contains(out, "Go to Session") {
+		t.Fatalf("the focused action is not in view:\n%s", out)
+	}
+	d.HandleKey(key('z'))
+	zoomed := render()
+	if strings.Contains(zoomed, "Go to Session") || strings.Count(zoomed, "▀▀▀▀") < 10 {
+		t.Fatalf("z left the zoomed image out of view:\n%s", zoomed)
+	}
+	if again := render(); again != zoomed {
+		t.Fatalf("a later frame moved the view off the image:\n%s", again)
+	}
+	d.HandleKey(key('z'))
+	if out := render(); !strings.Contains(out, "Go to Session") {
+		t.Fatalf("unzooming did not return to the focused action:\n%s", out)
+	}
 }
 
 // decisionImageBytes answers every artifact request with the same image.

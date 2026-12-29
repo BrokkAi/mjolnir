@@ -1619,6 +1619,7 @@
     "This directory is empty.": "Este diretório está vazio.",
     "This host has %s GiB of RAM left; choose less.": "Este host tem %s GiB de RAM restantes; escolha menos.",
     "This host sets the Git author per repository directory. Sessions use each repository's configured identity, so a global value saved here is only a fallback.": "Este host define o autor do Git por diretório de repositório. As sessões usam a identidade configurada de cada repositório, então um valor global salvo aqui é só uma alternativa.",
+    "This image is no longer available": "Esta imagem não está mais disponível",
     "This index was written by an older daemon. Run Sync to rebuild it.": "Este índice foi gravado por um daemon mais antigo. Sincronize para reconstruí-lo.",
     "This is Mjolnir's default size.": "Este é o tamanho padrão do Mjolnir.",
     "This is the project's default size.": "Este é o tamanho padrão do projeto.",
