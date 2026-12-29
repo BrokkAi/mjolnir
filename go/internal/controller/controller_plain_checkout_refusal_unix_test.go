@@ -57,7 +57,7 @@ func TestRegistrationRefusesACheckoutRequestInAFolderWithoutACommit(t *testing.T
 		{name: "when available and direct", directory: plain, whenAvailable: true, create: &no, refused: true},
 		{name: "when available on a container", target: "podman", whenAvailable: true, refused: true},
 	} {
-		controller := registrationController(config)
+		controller := launchController(t, config)
 		options := launchOptions(nil)
 		target := "local"
 		if tc.target != "" {

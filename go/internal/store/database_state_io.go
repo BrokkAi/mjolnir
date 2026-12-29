@@ -278,10 +278,26 @@ func optionalPathBlob(path *string) any {
 // A configuration the person has to fix, such as an entry whose secret is
 // missing, is the reason a request fails, not an internal error, so that
 // failure carries a refusal.
-func LoadConfigAndState() (core.Config, core.StateState, error) {
+// ConfigLoadRefusal reports a configuration that cannot be loaded as a
+// settings problem the person can fix and retry.
+func ConfigLoadRefusal(err error) error {
+	return core.RefusalPrecondition(err.Error()).Wrap(err)
+}
+
+// LoadConfig loads the configuration, reporting a load failure as
+// ConfigLoadRefusal does.
+func LoadConfig() (core.Config, error) {
 	config, err := core.ConfigLoad()
 	if err != nil {
-		return core.Config{}, core.StateState{}, core.RefusalPrecondition(err.Error()).Wrap(err)
+		return core.Config{}, ConfigLoadRefusal(err)
+	}
+	return config, nil
+}
+
+func LoadConfigAndState() (core.Config, core.StateState, error) {
+	config, err := LoadConfig()
+	if err != nil {
+		return core.Config{}, core.StateState{}, err
 	}
 	state, err := LoadState()
 	if err != nil {
