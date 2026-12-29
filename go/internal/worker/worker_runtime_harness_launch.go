@@ -239,7 +239,7 @@ func prepareHarnessLaunchInner(ctx context.Context, harness core.HarnessKind, po
 	}
 	before := maps.Clone(environment)
 	launch.notices = restoreToolCacheRoots(environment)
-	if err := toolCachePrepare(spec.Cwd, environment); err != nil {
+	if err := launch.toolCachePrepare(spec.Cwd, environment); err != nil {
 		launch.Release()
 		return nil, err
 	}
@@ -658,7 +658,7 @@ func linkBuildCacheConfiguration(ctx context.Context, environment map[string]str
 	if err := os.MkdirAll(directory, 0o777); err != nil {
 		return fmt.Errorf("create mbx configuration lookup directory: %w", err)
 	}
-	if err := linkConfiguration(source, destination); err != nil {
+	if err := linkConfiguration(source, destination, os.Symlink); err != nil {
 		return fmt.Errorf("link shared mbx configuration: %w", err)
 	}
 	return nil

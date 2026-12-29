@@ -124,6 +124,18 @@ func toolCacheTestRun(cwd string, env map[string]string, command string, args ..
 	return text, nil
 }
 
+// Ordinary cache fixtures expect preparation without any fallback notices.
+func toolCachePrepare(cwd string, environment launcherEnvironment) error {
+	var launch PreparedHarnessLaunch
+	if err := launch.toolCachePrepare(cwd, environment); err != nil {
+		return err
+	}
+	if len(launch.notices) != 0 {
+		return fmt.Errorf("unexpected cache notices: %v", launch.notices)
+	}
+	return nil
+}
+
 func toolCacheMust(t *testing.T, err error) {
 	t.Helper()
 	if err != nil {
@@ -1240,6 +1252,49 @@ func TestToolCacheRootNxHomeMismatch(t *testing.T) {
 	toolCacheMust(t, toolCachePrepare(checkout, env))
 	if _, ok := env["MJ_NX_HOME_DIR"]; ok || !strings.Contains(logs.String(), "WARN") || !strings.Contains(logs.String(), "Nx") {
 		t.Fatalf("Nx mount = %q, logs = %q", env["MJ_NX_HOME_DIR"], logs.String())
+	}
+}
+
+func TestToolCacheGradleInitLinkFailure(t *testing.T) {
+	original := installGradleDirLink
+	t.Cleanup(func() { installGradleDirLink = original })
+	installGradleDirLink = func(source, destination string) error {
+		return errors.New("cannot create a junction to a network share")
+	}
+	for _, name := range []string{"fresh", "reload"} {
+		t.Run(name, func(t *testing.T) {
+			root := core.ShortTempDir(t)
+			source := filepath.Join(root, "network", "gradle")
+			toolCacheMust(t, os.MkdirAll(filepath.Join(source, "init.d", "scripts"), 0o755))
+			for _, file := range []string{"settings.gradle", "go.mod"} {
+				toolCacheMust(t, os.WriteFile(filepath.Join(root, file), nil, 0o644))
+			}
+			env := toolCacheTestEnvironment(root, root)
+			env["PATH"] = root
+			env["USERPROFILE"] = env["HOME"]
+			env["GRADLE_USER_HOME"] = source
+			if name == "reload" {
+				env["MJ_ORIGINAL_GRADLE_USER_HOME"] = source
+				env["GRADLE_USER_HOME"] = filepath.Join(root, "previous")
+			}
+			command, err := os.Executable()
+			toolCacheMust(t, err)
+			spec := AcpSupervisorSpec{Command: command, Cwd: root, Environment: env, ExcludedEnvironment: []string{"GOCACHE"}}
+			launch, err := prepareHarnessPrivateLaunch(t.Context(), core.HarnessKindKimi, core.HarnessRuntimePolicyImage, core.ExecutionPolicyConfiguredApprovals, spec)
+			toolCacheMust(t, err)
+			defer launch.Release()
+			if len(launch.notices) != 1 || !strings.Contains(launch.notices[0].English(), "Shared Gradle build caching was skipped") {
+				t.Fatalf("notices = %v", launch.notices)
+			}
+			for _, got := range []launcherEnvironment{launch.environment, launch.Spec.Environment} {
+				if _, ok := got.get("MJ_ORIGINAL_GRADLE_USER_HOME"); ok || got["GRADLE_USER_HOME"] != source {
+					t.Errorf("Gradle home = %q, original = %q", got["GRADLE_USER_HOME"], got["MJ_ORIGINAL_GRADLE_USER_HOME"])
+				}
+				if got["GOCACHE"] != filepath.Join(env["MJ_TOOL_CACHE_DIR"], "go") || got["MJ_BUILD_TOOL_BIN"] == "" {
+					t.Errorf("other caches not prepared: GOCACHE = %q, bin = %q", got["GOCACHE"], got["MJ_BUILD_TOOL_BIN"])
+				}
+			}
+		})
 	}
 }
 

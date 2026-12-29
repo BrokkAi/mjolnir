@@ -18501,6 +18501,11 @@
         "internal/client/settings_schema.go"
       ]
     },
+    "Shared Gradle build caching was skipped because a Gradle init.d directory could not be linked; this session uses its original Gradle home.": {
+      "in": [
+        "internal/worker/worker_runtime_tool_cache.go"
+      ]
+    },
     "Shared admission budget for compiles (e.g. 8GiB). `none` disables weighting; not a hard cap. Blank keeps mbx default.": {
       "in": [
         "internal/client/settings_schema.go"

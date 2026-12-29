@@ -88,7 +88,7 @@ func restoreToolCacheRoot(path string) error {
 	return err
 }
 
-func toolCachePrepare(cwd string, environment launcherEnvironment) error {
+func (launch *PreparedHarnessLaunch) toolCachePrepare(cwd string, environment launcherEnvironment) error {
 	// Nx uses ~/.nx independently of the general cache. Native Windows has
 	// no bind mount, so never grant the login profile's cache to another home.
 	home, hasHome := homeFromEnvironment(environment)
@@ -184,8 +184,12 @@ func toolCachePrepare(cwd string, environment launcherEnvironment) error {
 	// Keep Gradle root-only: a single generated GRADLE_USER_HOME/gradle.properties
 	// cannot carry independent org.gradle.caching defaults for multiple builds.
 	if toolCacheHasAny([]string{cwd}, []string{"settings.gradle", "settings.gradle.kts", "build.gradle", "build.gradle.kts"}) {
-		if err := prepareGradle(cwd, home, private, projectCache, environment); err != nil {
+		notice, err := prepareGradle(cwd, home, private, projectCache, environment)
+		if err != nil {
 			return err
+		}
+		if notice != nil {
+			launch.notices = append(launch.notices, *notice)
 		}
 	}
 	if nxMismatch && !rootNx && toolCacheHasAny(roots[1:], []string{"nx.json"}) {
@@ -724,23 +728,45 @@ func writeLauncher(path string, body string) error {
 	return writeExecutable(path, "#!/bin/sh\nset -eu\n"+body)
 }
 
-func prepareGradle(cwd string, home string, private string, shared string, environment launcherEnvironment) error {
+func prepareGradle(cwd, home, private, shared string, environment launcherEnvironment) (*l10n.Message, error) {
 	// Only task outputs are shared. Dependency locks and daemons in one user
 	// home cannot coordinate across separate container network namespaces.
 	destination := core.Join(private, "gradle")
-	source, ok := environment.get("MJ_ORIGINAL_GRADLE_USER_HOME")
-	if !ok {
+	source, reloading := environment.get("MJ_ORIGINAL_GRADLE_USER_HOME")
+	if !reloading {
+		var ok bool
 		source, ok = environment.get("GRADLE_USER_HOME")
-	}
-	if !ok {
-		source = core.Join(home, ".gradle")
+		if !ok {
+			source = core.Join(home, ".gradle")
+		}
 	}
 	if !filepath.IsAbs(source) {
 		source = core.Join(cwd, source)
 	}
 	if workerRuntimePathEqual(source, destination) {
-		return errors.New("Gradle cache preparation lost its original user home")
+		return nil, errors.New("Gradle cache preparation lost its original user home")
 	}
+	if err := stageGradleHome(cwd, source, destination, shared); err != nil {
+		linkErr, ok := errors.AsType[*gradleInitLinkError](err)
+		if !ok {
+			return nil, err
+		}
+		// Windows junctions cannot target network shares. Keep the original
+		// home so Gradle still sees all user initialization on this launch.
+		if reloading {
+			environment.set("GRADLE_USER_HOME", source)
+			environment.unset("MJ_ORIGINAL_GRADLE_USER_HOME")
+		}
+		slog.Warn("shared Gradle build cache skipped; could not link Gradle init directory", "source", linkErr.path, "error", linkErr.err)
+		notice := l10n.Msg("Shared Gradle build caching was skipped because a Gradle init.d directory could not be linked; this session uses its original Gradle home.")
+		return &notice, nil
+	}
+	environment.set("MJ_ORIGINAL_GRADLE_USER_HOME", source)
+	environment.set("GRADLE_USER_HOME", destination)
+	return nil, nil
+}
+
+func stageGradleHome(cwd, source, destination, shared string) error {
 	init := core.Join(destination, "init.d")
 	if err := os.MkdirAll(init, 0o777); err != nil {
 		return err
@@ -814,12 +840,7 @@ func prepareGradle(cwd string, home string, private string, shared string, envir
 	}
 	cachePath := strings.ReplaceAll(string(encoded), "$", `\$`)
 	script := fmt.Sprintf("gradle.settingsEvaluated { settings ->\n    if (settings.buildCache.local.directory == null) {\n        settings.buildCache.local.directory = new File(%s)\n    }\n}\n", cachePath)
-	if err := core.AtomicWriteExisting(core.Join(init, generated), []byte(script)); err != nil {
-		return err
-	}
-	environment.set("MJ_ORIGINAL_GRADLE_USER_HOME", source)
-	environment.set("GRADLE_USER_HOME", destination)
-	return nil
+	return core.AtomicWriteExisting(core.Join(init, generated), []byte(script))
 }
 
 func removeGradleInit(path string) error {
@@ -830,6 +851,23 @@ func removeGradleInit(path string) error {
 	return err
 }
 
+type gradleInitLinkError struct {
+	path string
+	err  error
+}
+
+func (e *gradleInitLinkError) Error() string { return e.err.Error() }
+func (e *gradleInitLinkError) Unwrap() error { return e.err }
+
+var installGradleDirLink = core.InstallDirectoryLink
+
+func linkGradleInitDirectory(source, destination string) error {
+	if err := installGradleDirLink(source, destination); err != nil {
+		return &gradleInitLinkError{path: source, err: err}
+	}
+	return nil
+}
+
 func syncGradleInit(source, destination string) error {
 	info, err := os.Stat(source)
 	switch {
@@ -838,7 +876,10 @@ func syncGradleInit(source, destination string) error {
 	case err != nil:
 		return err
 	case runtime.GOOS != "windows":
-		return linkConfiguration(source, destination)
+		if info.IsDir() {
+			return linkConfiguration(source, destination, linkGradleInitDirectory)
+		}
+		return linkConfiguration(source, destination, os.Symlink)
 	case !info.IsDir():
 		data, err := os.ReadFile(source)
 		if err != nil {
@@ -863,7 +904,7 @@ func syncGradleInit(source, destination string) error {
 	if err := removeGradleInit(destination); err != nil {
 		return err
 	}
-	return core.InstallDirectoryLink(source, destination)
+	return linkGradleInitDirectory(source, destination)
 }
 
 func toolCacheReadOptional(path string) (string, error) {
@@ -889,7 +930,7 @@ func hasGradleCacheProperty(text string) bool {
 	return false
 }
 
-func linkConfiguration(source string, destination string) error {
+func linkConfiguration(source, destination string, install func(string, string) error) error {
 	if target, err := os.Readlink(destination); err == nil && workerRuntimePathEqual(target, source) {
 		return nil
 	}
@@ -903,7 +944,7 @@ func linkConfiguration(source string, destination string) error {
 	}
 	defer core.RemoveAllLeftover(staging, core.LeftoverScratch)
 	link := filepath.Join(staging, "config")
-	if err := os.Symlink(source, link); err != nil {
+	if err := install(source, link); err != nil {
 		return err
 	}
 	return os.Rename(link, destination)
