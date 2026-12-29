@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/checkpoint"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
@@ -168,11 +169,11 @@ func TestDecisionImagesAreCopiedAfterTheCardWriteReturns(t *testing.T) {
 		readDecisionImageFile = func(ctx context.Context, _, _ string, _ checkpoint.FetchMode) (checkpoint.FetchedPath, error) {
 			return fetch(ctx)
 		}
-		job, ok, err := store.NextPendingDecisionArtifact()
+		job, ok, err := store.NextPendingDecisionArtifactForSession(lead.ID)
 		if err != nil || !ok {
 			t.Fatalf("missing pending image: %v", err)
 		}
-		if err := state.copyDecisionArtifact(ctx, job); err != nil {
+		if err := state.copyDecisionArtifact(ctx, job, async.NewSemaphore(1)); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -219,8 +220,109 @@ func TestDecisionImagesAreCopiedAfterTheCardWriteReturns(t *testing.T) {
 	if got := decisionArtifactStatus(t, lead.ID, "dec_interrupted"); got.Status != core.DecisionArtifactStatusPending {
 		t.Fatalf("interrupted: %+v", got)
 	}
-	job, ok, err := store.NextPendingDecisionArtifact()
+	job, ok, err := store.NextPendingDecisionArtifactForSession(lead.ID)
 	if err != nil || !ok || job.ArtifactID != "dec_interrupted-a1" {
 		t.Fatalf("the next daemon starts %+v: %v", job, err)
+	}
+}
+
+// Hold a drain after its empty query, so a wake for its next row arrives
+// while the supervisor still considers it active.
+func TestDecisionImagesFetchIndependentlyAndShareOneDecodePermit(t *testing.T) {
+	if !isolatedTestStore(t, daemonTestsModule) {
+		return
+	}
+	workspace, err := store.CreateWorkspace("images")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{"slow", "fast"} {
+		session := runtimeTestSession(id, workspace.ID, core.SessionStateRunning)
+		if err := store.SaveSession(&session); err != nil {
+			t.Fatal(err)
+		}
+	}
+	state := testRuntimeStateLoadingTheStore(t)
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	state.shutdown = ctx
+	wait := func(ch <-chan struct{}, what string) {
+		t.Helper()
+		select {
+		case <-ch:
+		case <-ctx.Done():
+			t.Fatalf("waiting for %s: %v", what, ctx.Err())
+		}
+	}
+	fetching := make(chan struct{}, 2)
+	release := make(chan struct{})
+	oldRead, oldOptimize := readDecisionImageFile, optimizeDecisionImage
+	defer func() { readDecisionImageFile, optimizeDecisionImage = oldRead, oldOptimize }()
+	readDecisionImageFile = func(ctx context.Context, _, path string, _ checkpoint.FetchMode) (checkpoint.FetchedPath, error) {
+		f := fetchedPNG(t)
+		if path != "first.png" {
+			fetching <- struct{}{}
+			select {
+			case <-release:
+			case <-ctx.Done():
+			}
+		}
+		return *f, nil
+	}
+	var shared atomic.Pointer[async.Semaphore]
+	var decoding atomic.Int32
+	optimizeDecisionImage = func(data []byte) (client.OptimizedImage, error) {
+		if decoding.Add(1) != 1 || shared.Load().AvailablePermits() != 0 {
+			t.Error("decode was not exclusive")
+		}
+		defer decoding.Add(-1)
+		return oldOptimize(data)
+	}
+	propose := func(session, id string) {
+		t.Helper()
+		_, err := state.ProposeDecision(ctx, store.ProposeDecisionInput{SessionID: session, RequestID: id, Proposal: core.DecisionProposalInput{Headline: "Choose", Options: []core.DecisionOption{{ID: "a", Label: "A"}}, Evidence: []core.DecisionEvidenceBlock{core.DecisionEvidenceImage{Path: id + ".png"}}}})
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	exiting := make(chan struct{}, 3)
+	finish := make(chan struct{})
+	stopped := make(chan struct{})
+	go func() {
+		defer close(stopped)
+		state.superviseDecisionArtifacts(func(ctx context.Context, id string, decode *async.Semaphore) {
+			if !shared.CompareAndSwap(nil, decode) && shared.Load() != decode {
+				t.Error("drains have different decode permits")
+			}
+			state.drainSessionDecisionArtifacts(ctx, id, decode)
+			exiting <- struct{}{}
+			select {
+			case <-finish:
+			case <-ctx.Done():
+			}
+		})
+	}()
+	defer func() { cancel(); <-stopped }()
+	propose("slow", "blocked")
+	wait(fetching, "slow fetch")
+	revisions := state.Revisions()
+	defer revisions.Close()
+	before := revisions.Borrow()
+	propose("fast", "first")
+	wait(exiting, "fast drain exit")
+	if got := decisionArtifactStatus(t, "fast", "dec_first"); got.Status != core.DecisionArtifactStatusReady || revisions.Borrow() < before+2 {
+		t.Fatalf("fast image did not finish and publish while slow fetch was blocked: %+v", got)
+	}
+	propose("fast", "second")
+	eventually(t, "wake consumed while drain still active", func() bool { return len(state.decisionArtifactsWake) == 0 })
+	close(finish)
+	wait(fetching, "second fast fetch after drain exit")
+	close(release)
+	wait(exiting, "one drain")
+	wait(exiting, "both drains")
+	for session, id := range map[string]string{"fast": "dec_second", "slow": "dec_blocked"} {
+		if got := decisionArtifactStatus(t, session, id); got.Status != core.DecisionArtifactStatusReady {
+			t.Fatalf("%s: %+v", id, got)
+		}
 	}
 }

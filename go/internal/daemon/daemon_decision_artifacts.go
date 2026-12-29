@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"time"
 
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/checkpoint"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
@@ -15,6 +16,7 @@ import (
 // readDecisionImageFile reads one file from a session's working directory.
 // Tests replace it.
 var readDecisionImageFile = read
+var optimizeDecisionImage = client.OptimizeDecisionImage
 
 // The store owns the queue. A buffered wake covers a commit between the
 // copier finding no work and going to sleep, even when other wakes coalesce.
@@ -25,47 +27,88 @@ func (r *RuntimeState) wakeDecisionArtifacts() {
 	}
 }
 
-// One copier bounds memory to one fetch and decode across all cards.
-// Interrupted copies stay pending for the next daemon.
 func (r *RuntimeState) runDecisionArtifacts() {
+	r.superviseDecisionArtifacts(r.drainSessionDecisionArtifacts)
+}
+
+// Fetch independently per session, sharing one permit for the memory-heavy
+// read and decode. Only the supervisor changes active.
+func (r *RuntimeState) superviseDecisionArtifacts(drain func(context.Context, string, *async.Semaphore)) {
 	ctx := r.shutdown
+	active := make(map[string]struct{})
+	done := make(chan string)
+	decode := async.NewSemaphore(1)
 	r.wakeDecisionArtifacts() // drain copies inherited at startup
-	delay := time.Second
-	for {
+	for ctx.Err() == nil {
 		select {
 		case <-ctx.Done():
 			return
 		case <-r.decisionArtifactsWake:
+		case id := <-done:
+			// Rescan even if a wake for a new image arrived just before this
+			// drain exited, while the session was still marked active.
+			delete(active, id)
 		}
+		delay := time.Second
 		for ctx.Err() == nil {
-			job, ok, err := store.NextPendingDecisionArtifact()
-			if err == nil && ok {
-				err = r.copyDecisionArtifact(ctx, job)
-			}
+			sessions, err := store.PendingDecisionArtifactSessions()
 			if err != nil {
-				slog.Error("decision image store operation failed, retrying", "artifact_id", job.ArtifactID, "error", err, "delay", delay)
-				select {
-				case <-ctx.Done():
-					return
-				case <-time.After(delay):
-				}
-				delay = min(delay*2, 30*time.Second)
+				delay = decisionArtifactRetry(ctx, "", err, delay)
 				continue
 			}
-			delay = time.Second
-			if !ok {
-				break
+			for _, id := range sessions {
+				if _, ok := active[id]; ok {
+					continue
+				}
+				active[id] = struct{}{}
+				goLogged("decision artifact copy", func() {
+					defer func() {
+						select {
+						case done <- id:
+						case <-ctx.Done():
+						}
+					}()
+					drain(ctx, id, decode)
+				})
 			}
+			break
 		}
 	}
+}
+
+func (r *RuntimeState) drainSessionDecisionArtifacts(ctx context.Context, sessionID string, decode *async.Semaphore) {
+	delay := time.Second
+	for ctx.Err() == nil {
+		job, ok, err := store.NextPendingDecisionArtifactForSession(sessionID)
+		if err == nil {
+			if !ok {
+				return
+			}
+			err = r.copyDecisionArtifact(ctx, job, decode)
+		}
+		if err != nil {
+			delay = decisionArtifactRetry(ctx, sessionID, err, delay)
+			continue
+		}
+		delay = time.Second
+	}
+}
+
+func decisionArtifactRetry(ctx context.Context, sessionID string, err error, delay time.Duration) time.Duration {
+	slog.Error("decision image store operation failed, retrying", "session_id", sessionID, "error", err, "delay", delay)
+	select {
+	case <-ctx.Done():
+	case <-time.After(delay):
+	}
+	return min(delay*2, 30*time.Second)
 }
 
 // copyDecisionArtifact fetches an image the agent named, re-encodes it with
 // the same bound as an image a person pastes, and records the result or the
 // reason it could not. One attempt: a failed copy shows as failed on the card.
-func (r *RuntimeState) copyDecisionArtifact(ctx context.Context, job store.DecisionArtifactJob) error {
+func (r *RuntimeState) copyDecisionArtifact(ctx context.Context, job store.DecisionArtifactJob, decode *async.Semaphore) error {
 	started := time.Now()
-	image, err := fetchDecisionImage(ctx, job)
+	image, err := fetchDecisionImage(ctx, job, decode)
 	if ctx.Err() != nil {
 		return nil
 	}
@@ -91,7 +134,7 @@ func (r *RuntimeState) copyDecisionArtifact(ctx context.Context, job store.Decis
 	return nil
 }
 
-func fetchDecisionImage(ctx context.Context, job store.DecisionArtifactJob) (client.OptimizedImage, error) {
+func fetchDecisionImage(ctx context.Context, job store.DecisionArtifactJob, decode *async.Semaphore) (client.OptimizedImage, error) {
 	fetched, err := readDecisionImageFile(ctx, job.SessionID, job.SourcePath, checkpoint.FetchMode{MaxBytes: client.MaxImageInputBytes})
 	if err != nil {
 		return client.OptimizedImage{}, err
@@ -100,9 +143,17 @@ func fetchDecisionImage(ctx context.Context, job store.DecisionArtifactJob) (cli
 	if fetched.Kind != checkpoint.FetchedKindFile || fetched.Len() > client.MaxImageInputBytes {
 		return client.OptimizedImage{}, fmt.Errorf("%s is not an image file within the %d-byte limit", job.SourcePath, client.MaxImageInputBytes)
 	}
-	data, err := io.ReadAll(fetched.Reader())
+	permit, err := decode.Acquire(ctx)
 	if err != nil {
 		return client.OptimizedImage{}, err
 	}
-	return client.OptimizeDecisionImage(data)
+	defer permit.Release()
+	if err := ctx.Err(); err != nil {
+		return client.OptimizedImage{}, err
+	}
+	data := make([]byte, fetched.Len())
+	if _, err := io.ReadFull(fetched.Reader(), data); err != nil {
+		return client.OptimizedImage{}, err
+	}
+	return optimizeDecisionImage(data)
 }

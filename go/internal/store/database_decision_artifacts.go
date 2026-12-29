@@ -132,20 +132,37 @@ func sweepDecisionArtifactsWith(conn *Connection) (struct{}, error) {
 	return struct{}{}, err
 }
 
-// NextPendingDecisionArtifact returns the oldest copy owed to an open card.
-func NextPendingDecisionArtifact() (DecisionArtifactJob, bool, error) {
+// PendingDecisionArtifactSessions lists sessions in order of their oldest pending image.
+func PendingDecisionArtifactSessions() ([]string, error) {
+	conn, err := openReader(DatabasePath())
+	if err != nil {
+		return nil, err
+	}
+	defer conn.Close()
+	return pendingDecisionArtifactSessionsWith(conn)
+}
+
+func pendingDecisionArtifactSessionsWith(q Queryer) ([]string, error) {
+	return queryTextColumn(q, `SELECT d.session_id FROM decision_artifacts a
+ JOIN decision_cards d ON d.decision_id=a.decision_id
+ WHERE a.status='pending' AND d.status='open'
+ GROUP BY d.session_id ORDER BY MIN(a.rowid) ASC`)
+}
+
+// NextPendingDecisionArtifactForSession returns the session's oldest outstanding copy.
+func NextPendingDecisionArtifactForSession(sessionID string) (DecisionArtifactJob, bool, error) {
 	conn, err := openReader(DatabasePath())
 	if err != nil {
 		return DecisionArtifactJob{}, false, err
 	}
 	defer conn.Close()
-	return nextPendingDecisionArtifactWith(conn)
+	return nextPendingDecisionArtifactWith(conn, sessionID)
 }
 
-func nextPendingDecisionArtifactWith(q Queryer) (DecisionArtifactJob, bool, error) {
+func nextPendingDecisionArtifactWith(q Queryer, sessionID string) (DecisionArtifactJob, bool, error) {
 	var job DecisionArtifactJob
 	err := q.QueryRow(`SELECT a.artifact_id,d.session_id,a.decision_id,a.source_path FROM decision_artifacts a
- JOIN decision_cards d ON d.decision_id=a.decision_id WHERE a.status='pending' AND d.status='open' ORDER BY a.rowid ASC LIMIT 1`).Scan(&job.ArtifactID, &job.SessionID, &job.DecisionID, &job.SourcePath)
+ JOIN decision_cards d ON d.decision_id=a.decision_id WHERE d.session_id=?1 AND a.status='pending' AND d.status='open' ORDER BY a.rowid ASC LIMIT 1`, sessionID).Scan(&job.ArtifactID, &job.SessionID, &job.DecisionID, &job.SourcePath)
 	if errors.Is(err, sql.ErrNoRows) {
 		return job, false, nil
 	}

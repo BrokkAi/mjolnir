@@ -80,7 +80,7 @@ func TestDecisionImagesEndWithTheirCard(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	job, ok, err := nextPendingDecisionArtifactWith(conn)
+	job, ok, err := nextPendingDecisionArtifactWith(conn, "lead")
 	if err != nil || !ok || job != (DecisionArtifactJob{"dec_img-a1", "lead", "dec_img", "a.png"}) {
 		t.Fatalf("first job: %+v %v", job, err)
 	}
@@ -246,14 +246,28 @@ func TestSweepDecisionArtifactsDeletesOrphansAndKeepsPending(t *testing.T) {
 	// What the trigger would have deleted, as an older or interrupted write
 	// could have left it.
 	schemaTestExec(t, conn, "INSERT INTO decision_artifacts(artifact_id,decision_id,source_path,status,created_at_ms) VALUES('stale','dec_closed','s.png','pending',1)")
+	if _, ok, err := nextPendingDecisionArtifactWith(conn, "other"); err != nil || ok {
+		t.Fatalf("other session inherited pending image: %v %v", ok, err)
+	}
 	if _, err := sweepDecisionArtifactsWith(conn); err != nil {
 		t.Fatal(err)
 	}
-	job, ok, err := nextPendingDecisionArtifactWith(conn)
+	job, ok, err := nextPendingDecisionArtifactWith(conn, "lead")
 	if err != nil || !ok || job != (DecisionArtifactJob{"dec_open-a1", "lead", "dec_open", "p.png"}) {
 		t.Fatalf("pending: %+v %v", job, err)
 	}
 	if ids := dtQueryColumn[string](t, conn, "SELECT artifact_id FROM decision_artifacts ORDER BY rowid"); !reflect.DeepEqual(ids, []string{"dec_open-a1", "dec_open-a2"}) {
 		t.Fatalf("kept: %v", ids)
+	}
+	other := imageProposal("other", core.DecisionEvidenceImage{Path: "a.png"}, core.DecisionEvidenceImage{Path: "b.png"})
+	other.SessionID = "other"
+	if _, err := proposeDecisionWith(conn, other); err != nil {
+		t.Fatal(err)
+	}
+	if ids, err := pendingDecisionArtifactSessionsWith(conn); err != nil || !reflect.DeepEqual(ids, []string{"lead", "other"}) {
+		t.Fatalf("sessions: %v %v", ids, err)
+	}
+	if job, ok, err := nextPendingDecisionArtifactWith(conn, "other"); err != nil || !ok || job.ArtifactID != "dec_other-a1" {
+		t.Fatalf("other session: %+v %v", job, err)
 	}
 }
