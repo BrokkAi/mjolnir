@@ -12,6 +12,8 @@ import (
 	"github.com/BurntSushi/toml"
 )
 
+const vibeSessionFragment = "# Managed by Mjolnir.\ndisabled_tools = [\"ask_user_question\"]\n"
+
 // Vibe requires workspace trust to load project instructions. Recompute it
 // after a move or a launch reload, using the paths the bridge will actually see.
 // Vibe resolves Windows junctions, which only core.EvalSymlinks follows.
@@ -42,14 +44,27 @@ func stageVibeProfile(spec *LaunchSpec) error {
 	dir := filepath.Join(home, "config.d")
 	path := filepath.Join(dir, "mjolnir-session.toml")
 	if !dirOrAbsent(dir) || !regularFileOrAbsent(path) {
-		return fmt.Errorf("expected a private Mistral Vibe configuration file at %q", path)
+		slog.Warn("leaving Mistral Vibe question settings unchanged because the fragment path is in use", "path", path)
+		return nil
 	}
-	if spec.offersDecisions() {
-		if err := core.AtomicWrite(path, []byte("disabled_tools = [\"ask_user_question\"]\n")); err != nil {
+	// The filename alone does not establish ownership in an existing home.
+	fragment, err := os.ReadFile(path)
+	switch {
+	case os.IsNotExist(err):
+		if !spec.offersDecisions() {
+			return nil
+		}
+		if err := core.AtomicWrite(path, []byte(vibeSessionFragment)); err != nil {
 			return fmt.Errorf("write Mistral Vibe session configuration: %w", err)
 		}
-	} else if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
-		return fmt.Errorf("remove Mistral Vibe session configuration: %w", err)
+	case err != nil:
+		slog.Warn("could not check ownership of the Mistral Vibe configuration fragment", "path", path, "error", err)
+	case string(fragment) != vibeSessionFragment:
+		slog.Warn("preserving a user-supplied Mistral Vibe configuration fragment", "path", path)
+	case !spec.offersDecisions():
+		if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
+			return fmt.Errorf("remove Mistral Vibe session configuration: %w", err)
+		}
 	}
 	return nil
 }

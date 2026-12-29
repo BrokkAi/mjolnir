@@ -465,6 +465,11 @@ func TestCodexDecisionToolsPreserveBridgeConfig(t *testing.T) {
 
 func TestNativeQuestionsYieldOnlyToGrantedDecisions(t *testing.T) {
 	parent, message, child := core.SubagentMcpRoleParent, core.SubagentMcpRoleMessageOnly, core.SubagentMcpRoleChild
+	muse := PreparedHarnessLaunch{harness: core.HarnessKindMuse, usesBridgeProviders: true}
+	muse.setDecisionGrant(&parent)
+	if muse.Spec.DecisionHarness != "" {
+		t.Fatal("muse-acp has not yet advertised HTTP MCP support")
+	}
 	for _, tc := range []struct {
 		role              *core.SubagentMcpRole
 		builtIn, suppress bool

@@ -102,8 +102,37 @@ func TestVibeDecisionToolReload(t *testing.T) {
 	parent := &SubagentMcpSocket{Role: core.SubagentMcpRoleParent}
 	stage("other", parent, false)
 	stage("session", parent, true)
+	stage("session", parent, true)
 	stage("other", nil, true)
 	stage("session", &SubagentMcpSocket{Role: core.SubagentMcpRoleChild}, false)
 	stage("session", &SubagentMcpSocket{Role: core.SubagentMcpRoleMessageOnly}, true)
 	stage("session", nil, false)
+}
+
+func TestVibePreservesConflictingSessionConfiguration(t *testing.T) {
+	for _, conflict := range []string{"config.d", "config.d/mjolnir-session.toml", "config.d/mjolnir-session.toml/user.toml"} {
+		t.Run(conflict, func(t *testing.T) {
+			root := t.TempDir()
+			bridge := filepath.Join(root, "bridge.json")
+			home := filepath.Join(root, "profiles", "session")
+			path := filepath.Join(home, conflict)
+			const original = "disabled_tools = ['bash']\n"
+			if err := core.AtomicWrite(path, []byte(original)); err != nil {
+				t.Fatal(err)
+			}
+			spec := LaunchSpec{
+				Harness: core.HarnessKindVibe, BridgeSpecPath: &bridge, Cwd: root,
+				Environment: map[string]string{"VIBE_HOME": home, "MJ_SESSION_ID": "session"},
+			}
+			for _, socket := range []*SubagentMcpSocket{{Role: core.SubagentMcpRoleParent}, nil} {
+				spec.SubagentMCPSocket = socket
+				if err := stageVibeProfile(&spec); err != nil {
+					t.Errorf("conflicting configuration blocked startup: %v", err)
+				}
+				if data, err := os.ReadFile(path); err != nil || string(data) != original {
+					t.Errorf("socket %v: user configuration = %q, error = %v", socket, data, err)
+				}
+			}
+		})
+	}
 }

@@ -331,7 +331,7 @@ func applyHarnessNodePath(environment map[string]string, spec *AcpSupervisorSpec
 // These bridges receive mj-agents over ACP or through their profile.
 // Only the worker's own launchers accept the corresponding flags.
 func (l *PreparedHarnessLaunch) setDecisionGrant(role *core.SubagentMcpRole) {
-	if l.usesBridgeProviders && role.OffersDecisions() {
+	if l.usesBridgeProviders && role.OffersDecisions() && !l.harness.MCPServersNeedAdvertisedHTTP() {
 		l.Spec.DecisionHarness = l.harness
 	}
 }
