@@ -1091,7 +1091,7 @@ func TestBareOrchestratorSuggestsLocalContainerWithCapacity(t *testing.T) {
 		return config
 	}
 	repos := &[]string{"https://github.com/example/project.git"}
-	check := func(state *RuntimeState, repos *[]string, when, want string) {
+	check := func(state *RuntimeState, repos *[]string, when string, wants ...string) {
 		t.Helper()
 		request := core.SubagentToolRequest{
 			RequestID: "bare-spawn",
@@ -1100,9 +1100,19 @@ func TestBareOrchestratorSuggestsLocalContainerWithCapacity(t *testing.T) {
 			},
 		}
 		_, err := state.startOrchestratorSession(t.Context(), "parent", request, nil)
-		if err == nil || !strings.Contains(err.Error(), want) {
-			t.Errorf("%s: got %v, want %q", when, err, want)
+		if err != nil && strings.Contains(err.Error(), "retry when capacity is available") {
+			t.Errorf("%s: got %v, want no retry advice", when, err)
 		}
+		for _, want := range wants {
+			if err == nil || !strings.Contains(err.Error(), want) {
+				t.Errorf("%s: got %v, want %q", when, err, want)
+			}
+		}
+	}
+	setParentProject := func(state *RuntimeState, project *core.ProjectBundleSnapshot) {
+		feedEditSessions(state, func(sessions *core.SnapshotMap[string, core.SessionRecord]) {
+			sessions.GetMut("parent").Project = project
+		})
 	}
 	// The host reserves 20% of 40 GiB, leaving 32 GiB for containers.
 	hosts := map[string]uint64{core.LocalCapacityHostID: 40, "ssh:remote": 40}
@@ -1132,18 +1142,26 @@ func TestBareOrchestratorSuggestsLocalContainerWithCapacity(t *testing.T) {
 	fill(state, hard, "docker", container(2, 20<<30))
 	check(state, repos, "12 GiB available fits separate repos", local)
 	check(state, &[]string{"https://github.com/example/hel.git"}, "12 GiB available cannot fit existing URL project", remote)
+	setParentProject(state, &core.ProjectBundleSnapshot{Bundle: hard.Bundles["hel"]})
 	check(state, nil, "12 GiB available cannot fit parent bundle", remote)
+	setParentProject(state, &core.ProjectBundleSnapshot{Bundle: core.ProjectBundle{
+		PrimaryRepo: "hel", Repositories: []core.ProjectRepository{{ID: "hel", Destination: "hel"}},
+	}})
+	check(state, nil, "12 GiB available fits default allocation for unknown replacement", `use container target "docker" and supply repos with repository URLs`)
 	fill(state, hard, "podman", container(2, 10<<30))
 	check(state, repos, "2 GiB available cannot fit default size", remote)
 	fill(state, hard, "a-remote", container(2, 32<<30))
-	check(state, repos, "both hard limits refuse", "No enabled container target is currently available for this project; check list_targets and retry when capacity is available")
+	check(state, repos, "both hard limits refuse", "No enabled container target can launch this project (a-remote:",
+		"; b-remote:", "; docker:", "; podman:", "). Check list_targets or configure a container target")
 
 	state = newCapacityConfigFixture(t, hard, hosts).state
 	fill(state, hard, "podman", nil)
 	check(state, repos, "incomplete local budget with hard limit", remote)
 
 	bare := capacityConfig(map[string]core.TargetTemplate{"bare": core.TargetTemplateLocalBare{}})
-	check(newCapacityConfigFixture(t, bare, nil).state, repos, "no containers", "configure and choose a container target")
+	bareOnly := newCapacityConfigFixture(t, bare, nil).state
+	check(bareOnly, repos, "no containers", "configure and choose a container target")
+	check(bareOnly, nil, "no containers and repos must be supplied", "configure and choose a container target and supply repos with repository URLs")
 
 	const op = "11111111111111111111111111111111"
 	ec2 := configFor(false)
@@ -1156,7 +1174,23 @@ func TestBareOrchestratorSuggestsLocalContainerWithCapacity(t *testing.T) {
 	check(state, repos, "available EC2 host", remote)
 	resumeMust(t, store.RecordEc2Termination(store.Ec2TerminatedOperationRecord{Operation: op, TargetName: "a-remote", Region: "region"}))
 	check(state, repos, "terminated EC2 host", local)
+	ec2Only := capacityConfig(map[string]core.TargetTemplate{
+		"bare":     core.TargetTemplateLocalBare{},
+		"a-remote": ec2.Targets["a-remote"],
+	})
+	check(newCapacityConfigFixture(t, ec2Only, hosts).state, repos, "only a terminated EC2 host", "a-remote: "+core.Ec2TerminatedRefusal("a-remote").Error())
+
+	dockerOnly := capacityConfig(map[string]core.TargetTemplate{
+		"bare":   core.TargetTemplateLocalBare{},
+		"docker": hard.Targets["docker"],
+	})
+	check(newCapacityConfigFixture(t, dockerOnly, tiny).state, repos, "only a container below the useful minimum", "docker: container sessions need at least")
+	dockerState := newCapacityConfigFixture(t, dockerOnly, hosts).state
+	fill(dockerState, dockerOnly, "docker", container(2, 28<<30))
+	check(dockerState, repos, "only container refuses hard RAM", "docker: this session asks for")
 
 	t.Setenv("PATH", t.TempDir())
 	check(newCapacityConfigFixture(t, soft, hosts).state, repos, "missing local engines", remote)
+	check(newCapacityConfigFixture(t, dockerOnly, hosts).state, nil, "only a missing local engine and repos must be supplied",
+		"docker: "+targets.EngineNotInstalled("Docker"), ", and supply repos with repository URLs")
 }
