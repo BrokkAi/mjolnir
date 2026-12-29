@@ -128,3 +128,21 @@ func TestWindowsSSHStorageUsesWorkerTempPrecedence(t *testing.T) {
 		}
 	}
 }
+
+func TestWindowsSSHStorageLiteralPercentPrefix(t *testing.T) {
+	const home = `C:\Users\dev`
+	login := map[string]string{"USERPROFILE": home, "LOCALAPPDATA": `D:\local`}
+	for path, want := range map[string]string{
+		`%projects\work`:      home + `\%projects\work`,
+		`%TMP%files\work`:     home + `\%TMP%files\work`,
+		`%LOCALAPPDATA%\Temp`: `D:\local\Temp`,
+		`%USERPROFILE%`:       home,
+	} {
+		if got := windowsStoragePath(path, login); got != want {
+			t.Errorf("resolved %q as %q, want %q", path, got, want)
+		}
+	}
+	if got := NormalizeTargetPath(`%projects\work`, new(home)); got != "c:/users/dev/%projects/work" {
+		t.Errorf("literal workspace alias %q", got)
+	}
+}

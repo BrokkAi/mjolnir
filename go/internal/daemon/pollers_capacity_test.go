@@ -2300,16 +2300,20 @@ func twoLoginRunner(fails map[string]bool) capacityResourceRunner {
 	}
 }
 
+func windowsStorageLoginOutput() []byte {
+	const login = "USERPROFILE=C:\\Users\\dev\r\nLOCALAPPDATA=C:\\Users\\dev\\AppData\\Local\r\nTMP=C:\\Windows\\Temp\r\nTEMP=C:\\Windows\\Temp\r\nSYSTEMROOT=C:\\Windows\r\nGIT=C:\\Program Files\\Git\\cmd\\git.exe*C:\\Program Files\\Git\r\n"
+	encoded := []byte{}
+	for _, unit := range utf16.Encode([]rune(login)) {
+		encoded = append(encoded, byte(unit), byte(unit>>8))
+	}
+	return encoded
+}
+
 // A Windows host is measured in two commands through the runner, a login query
 // and one stat batch whose operands travel on stdin. A changed planned path is
 // a different probe for the outage and wait bookkeeping, though its command
 // line is the same.
 func TestWindowsHostStorageIsMeasuredInTwoCommandsAndPlannedPathsIdentifyTheProbe(t *testing.T) {
-	const login = "USERPROFILE=C:\\Users\\dev\r\nLOCALAPPDATA=C:\\Users\\dev\\AppData\\Local\r\nTMP=C:\\Windows\\Temp\r\nTEMP=C:\\Windows\\Temp\r\nSYSTEMROOT=C:\\Windows\r\nGIT=C:\\Program Files\\Git\\cmd\\git.exe\r\n"
-	encoded := []byte{}
-	for _, unit := range utf16.Encode([]rune(login)) {
-		encoded = append(encoded, byte(unit), byte(unit>>8))
-	}
 	ssh := core.SshTarget{Destination: "dev@" + sshStorageHost, SSHArgs: []string{}, Os: core.SshHostOsWindows}
 	target := sshStorageTarget(false)
 	target.StorageProbes = []core.CommandSpec{targets.SSHHostStorageCommand(&ssh, []string{`C:\Users\dev\work`})}
@@ -2321,7 +2325,7 @@ func TestWindowsHostStorageIsMeasuredInTwoCommandsAndPlannedPathsIdentifyTheProb
 	run := func(_ context.Context, command *core.CommandSpec) (core.CommandOutput, error) {
 		input, sensitive := command.SensitiveStdin()
 		if !sensitive {
-			return core.CommandOutput{Stdout: encoded}, nil
+			return core.CommandOutput{Stdout: windowsStorageLoginOutput()}, nil
 		}
 		var rows strings.Builder
 		for operand := range strings.SplitSeq(strings.TrimSuffix(string(input), "\x00"), "\x00") {
@@ -2338,6 +2342,56 @@ func TestWindowsHostStorageIsMeasuredInTwoCommandsAndPlannedPathsIdentifyTheProb
 	if sample.Host != probeStorageHost(&target.StorageProbes[0]) || sample.Connection != target.StorageProbes[0].StorageConnection() ||
 		sample.Home == nil || *sample.Home != `C:\Users\dev` || len(sample.Filesystems) == 0 {
 		t.Fatalf("sample %+v", sample)
+	}
+}
+
+func TestWindowsHostStoragePartialCoverage(t *testing.T) {
+	const healthy = `C:\Users\dev\work`
+	const missing = `D:\private-project\work`
+	ssh := core.SshTarget{Destination: "dev@" + sshStorageHost, Os: core.SshHostOsWindows}
+	target := sshStorageTarget(false)
+	target.StorageProbes = []core.CommandSpec{targets.SSHHostStorageCommand(&ssh, []string{healthy, missing})}
+	probe := &target.StorageProbes[0]
+	answers := collectHostStorage(context.Background(), &target, func(_ context.Context, command *core.CommandSpec) (core.CommandOutput, error) {
+		input, sensitive := command.SensitiveStdin()
+		if !sensitive {
+			return core.CommandOutput{Stdout: windowsStorageLoginOutput()}, nil
+		}
+		var rows strings.Builder
+		for operand := range strings.SplitSeq(strings.TrimSuffix(string(input), "\x00"), "\x00") {
+			if strings.HasPrefix(operand, "C:") {
+				rows.WriteString(operand + "\t2ccca6e200000000\t4096\t100\t60\t50\x00")
+			}
+		}
+		return core.CommandOutput{Status: 123, Stdout: []byte(rows.String()), Stderr: []byte("stat failed for " + missing)}, nil
+	})
+	if len(answers) != 1 || !answers[0].answered || answers[0].err == nil {
+		t.Fatalf("want an answered probe with a partial coverage error, got %+v", answers)
+	}
+	samples := answeredStorage(answers)
+	if len(samples) != 1 || samples[0].Host != probeStorageHost(probe) || samples[0].Connection != probe.StorageConnection() ||
+		len(samples[0].Filesystems) != 1 || samples[0].Filesystems[0].AvailableBytes != 4096*50 ||
+		!slices.Contains(samples[0].Filesystems[0].Paths, healthy) || !slices.Contains(samples[0].UnmeasuredPaths, missing) {
+		t.Fatalf("partial reading lost: %+v", samples)
+	}
+
+	var logs bytes.Buffer
+	previous := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
+	t.Cleanup(func() { slog.SetDefault(previous) })
+	probes := newCapacityProbeState()
+	probes.settleFreeSpace(&target, probe, answers[0].err, true)
+	key := freeSpaceSource{targetID: target.ID, connection: probe.StorageConnection()}
+	if outage := probes.freeSpace[key]; outage == nil || outage.failures != 1 || outage.skipRounds != 0 {
+		t.Fatalf("want a retry wait for the connection, got %+v", outage)
+	}
+	if !strings.Contains(logs.String(), `level=WARN msg="free-space probe failed"`) || !strings.Contains(logs.String(), "retry_in_ms=30000 ssh_destination="+ssh.Destination) {
+		t.Fatalf("missing connection warning: %s", logs.String())
+	}
+	for _, text := range []string{errorChainText(answers[0].err), logs.String()} {
+		if strings.Contains(text, "private-project") || strings.Contains(text, "D:") || strings.Contains(text, "C:") {
+			t.Fatalf("storage failure revealed a path: %s", text)
+		}
 	}
 }
 

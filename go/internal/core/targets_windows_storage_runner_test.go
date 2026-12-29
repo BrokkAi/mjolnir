@@ -13,7 +13,7 @@ func TestWindowsStorageRunnerKeepsPathsPrivate(t *testing.T) {
 	const path = `D:\private & 花`
 	ssh := windowsHostTarget()
 	probe := SSHWindowsStorageCommand(&ssh, []string{path})
-	login := "UserProfile=C:\\Users\\花\r\nSystemRoot=C:\\Windows\r\nGIT=C:\\Program Files\\Git\\mingw64\\bin\\git.exe\r\n"
+	login := "UserProfile=C:\\Users\\花\r\nSystemRoot=C:\\Windows\r\nGIT=C:\\Program Files\\Git\\mingw64\\bin\\git.exe*C:\\Program Files\\Git\r\n"
 	data, err := binary.Append(nil, binary.LittleEndian, utf16.Encode([]rune(login)))
 	if err != nil {
 		t.Fatal(err)
@@ -47,6 +47,35 @@ func TestWindowsStorageRejectsBrokenLogin(t *testing.T) {
 		}
 		if _, err := windowsStorageLogin(data); err == nil {
 			t.Fatalf("accepted %q", login)
+		}
+	}
+}
+
+func TestWindowsStorageSkipsUnusableGitEntries(t *testing.T) {
+	ssh := windowsHostTarget()
+	probe := SSHWindowsStorageCommand(&ssh, []string{`C:\work`})
+	line := probe.Args[len(probe.Args)-1]
+	for _, fragment := range []string{`where git.exe`, `if exist "%~fR\usr\bin\xargs.exe"`, `if exist "%~fR\usr\bin\stat.exe"`} {
+		if !strings.Contains(line, fragment) {
+			t.Errorf("login query lacks %q: %s", fragment, line)
+		}
+	}
+	for _, layout := range []string{"cmd", "bin", `mingw64\bin`, `mingw32\bin`, `ucrt64\bin`, `clangarm64\bin`} {
+		login := strings.Join([]string{
+			`USERPROFILE=C:\Users\dev`, `SystemRoot=C:\Windows`,
+			`GIT=C:\shims\git.exe*C:\`,
+			`GIT=C:\chocolatey\bin\git.exe*C:\`,
+			`GIT=C:\bad\cmd\other.exe*C:\bad`,
+			`GIT=C:\Git\` + layout + `\git.exe*C:\Git`,
+			`GIT=C:\later\cmd\git.exe*C:\later`, "",
+		}, "\r\n")
+		data, err := binary.Append(nil, binary.LittleEndian, utf16.Encode([]rune(login)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		env, err := windowsStorageLogin(data)
+		if err != nil || env["GITROOT"] != `C:\Git` {
+			t.Errorf("layout %s: root %q, error %v", layout, env["GITROOT"], err)
 		}
 	}
 }

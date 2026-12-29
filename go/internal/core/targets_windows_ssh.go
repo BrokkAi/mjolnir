@@ -425,7 +425,13 @@ func SSHWindowsDirectProbeCommand(ssh *SshTarget, args []string, purpose string)
 // exists. set prints values without interpreting shell metacharacters. Let
 // cmd /u emit the where results too, so stdout has a single encoding.
 func SSHWindowsStorageCommand(ssh *SshTarget, paths []string) CommandSpec {
-	const line = `cmd /d /u /c "set USERPROFILE&set LOCALAPPDATA&set TMP&set TEMP&set SYSTEMROOT&for /f "delims=" %G in ('where git.exe') do @echo GIT=%G"`
+	// Wrappers and toolchain binaries are one or two levels below the
+	// install root. Pair the candidate with the root where both tools
+	// exist so gitForWindowsRoot can verify the layout. Windows paths
+	// cannot contain '*'.
+	const line = `cmd /d /u /c "set USERPROFILE&set LOCALAPPDATA&set TMP&set TEMP&set SYSTEMROOT&` +
+		`for /f "delims=" %G in ('where git.exe') do @for %R in ("%~dpG.." "%~dpG..\..") do ` +
+		`@if exist "%~fR\usr\bin\xargs.exe" if exist "%~fR\usr\bin\stat.exe" echo GIT=%G*%~fR"`
 	probe := windowsSSHCommand(SshTrafficClassControl, ssh, windowsDirect(line, nil))
 	probe.windowsStoragePaths = slices.Clone(paths)
 	probe.SensitiveOutput = true
@@ -459,10 +465,19 @@ func windowsStorageLogin(data []byte) (map[string]string, error) {
 				return nil, invalid
 			}
 		case "GIT":
-			// where lists matches in search order.
-			if login[key] != "" {
+			if login["GITROOT"] != "" {
 				continue
 			}
+			git, tools, paired := strings.Cut(value, "*")
+			if !paired || !IsAbsoluteIncludingUNCForSSH(SshHostOsWindows, git) {
+				continue
+			}
+			name, _ := ProjectFileName(git)
+			root, ok := gitForWindowsRoot(git)
+			if ok && strings.EqualFold(name, "git.exe") && strings.EqualFold(root, tools) {
+				login["GITROOT"] = root
+			}
+			continue
 		default:
 			// set also reports longer variable names sharing the prefix.
 			continue
@@ -496,11 +511,9 @@ func MeasureWindowsSSHStorage(probe *CommandSpec, run func(*CommandSpec) (Comman
 	if err != nil {
 		return empty, err
 	}
-	git := login["GIT"]
-	name, _ := ProjectFileName(git)
-	root, ok := gitForWindowsRoot(git)
-	if !ok || !IsAbsoluteIncludingUNCForSSH(SshHostOsWindows, git) || !strings.EqualFold(name, "git.exe") {
-		return empty, errors.New("could not locate a Git for Windows installation on PATH")
+	root := login["GITROOT"]
+	if root == "" {
+		return empty, errors.New("could not locate Git for Windows with xargs and stat on PATH")
 	}
 	input, parse, err := windowsStorageBatch(probe.windowsStoragePaths, login)
 	if err != nil {

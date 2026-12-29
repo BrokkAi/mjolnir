@@ -42,6 +42,20 @@ func TestWindowsStorageMeasuresMissingPathsAtAnExistingAncestor(t *testing.T) {
 // exists. Windows user names need not round-trip through the OEM code page.
 func TestWindowsSSHStorageCommandOnWindows(t *testing.T) {
 	dir := t.TempDir()
+	// Neither a forwarding shim nor a bin wrapper without the tools
+	// should hide the actual Git installation later on PATH.
+	var search []string
+	for _, subdir := range []string{"shims", filepath.Join("chocolatey", "bin")} {
+		entry := filepath.Join(dir, subdir)
+		if err := os.MkdirAll(entry, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(entry, "git.exe"), nil, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		search = append(search, entry)
+	}
+	t.Setenv("PATH", strings.Join(append(search, os.Getenv("PATH")), string(os.PathListSeparator)))
 	home := filepath.Join(dir, "Zoë & 花")
 	ssh := windowsHostTarget()
 	probe := SSHWindowsStorageCommand(&ssh, []string{home})

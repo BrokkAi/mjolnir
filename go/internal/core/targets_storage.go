@@ -466,12 +466,21 @@ func windowsTemporaryPath(overrides map[string]string) string {
 	return strings.Join(choices, "|")
 }
 
+// Only the probe's own placeholders stand for environment variables.
+// A percent sign is also legal in a literal Windows directory name.
+func windowsStoragePlaceholder(path string) (key, rest string) {
+	first, rest, _ := strings.Cut(path, `\`)
+	switch first {
+	case "%LOCALAPPDATA%", "%TMP%", "%TEMP%", "%USERPROFILE%", "%SYSTEMROOT%":
+		return strings.Trim(first, "%"), rest
+	}
+	return "", ""
+}
+
 func windowsStoragePath(path string, login map[string]string) string {
 	for candidate := range strings.SplitSeq(path, "|") {
-		first, rest, _ := strings.Cut(TextForSSH(SshHostOsWindows, candidate), `\`)
-		switch first {
-		case "%LOCALAPPDATA%", "%TMP%", "%TEMP%", "%USERPROFILE%", "%SYSTEMROOT%":
-			base := login[strings.Trim(first, "%")]
+		if key, rest := windowsStoragePlaceholder(TextForSSH(SshHostOsWindows, candidate)); key != "" {
+			base := login[key]
 			if base == "" {
 				continue
 			}
@@ -484,7 +493,8 @@ func windowsStoragePath(path string, login map[string]string) string {
 
 func windowsStorageAbsolute(path, home string) string {
 	path = WindowsPathWithoutVerbatimPrefix(TextForSSH(SshHostOsWindows, path))
-	if windowsPathIsAbsolute(path) || strings.HasPrefix(path, `\`) || strings.HasPrefix(path, "%") {
+	key, _ := windowsStoragePlaceholder(path)
+	if windowsPathIsAbsolute(path) || strings.HasPrefix(path, `\`) || key != "" {
 		return path
 	}
 	path, _ = cutHomeForSSH(SshHostOsWindows, path)

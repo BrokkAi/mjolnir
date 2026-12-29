@@ -1030,7 +1030,10 @@ func collectHostStorage(ctx context.Context, target *core.DeploymentCapacityTarg
 					return storageAnswer{answered: true, err: err}
 				}
 				sample.Host, sample.Connection = probeStorageHost(&command), command.StorageConnection()
-				return storageAnswer{answered: true, samples: []core.HostStorageSample{sample}}
+				if len(sample.UnmeasuredPaths) != 0 {
+					err = errors.New("Windows free-space probe could not measure all configured paths")
+				}
+				return storageAnswer{answered: true, samples: []core.HostStorageSample{sample}, err: err}
 			}
 			output, err := run(ctx, &command)
 			switch {

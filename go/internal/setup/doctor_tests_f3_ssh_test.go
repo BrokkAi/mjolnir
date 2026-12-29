@@ -650,7 +650,7 @@ func TestDoctorJudgesEachSSHConnectionsReachabilityOnce(t *testing.T) {
 // without their paths beside what was measured: a healthy disk is then a
 // warning and a full one stays fixable.
 func TestDoctorMeasuresAWindowsConnectionThroughGitTools(t *testing.T) {
-	const login = "USERPROFILE=C:\\Users\\dev\r\nLOCALAPPDATA=C:\\Users\\dev\\AppData\\Local\r\nTMP=C:\\Windows\\Temp\r\nTEMP=C:\\Windows\\Temp\r\nSYSTEMROOT=C:\\Windows\r\nGIT=C:\\Program Files\\Git\\cmd\\git.exe\r\n"
+	const login = "USERPROFILE=C:\\Users\\dev\r\nLOCALAPPDATA=C:\\Users\\dev\\AppData\\Local\r\nTMP=C:\\Windows\\Temp\r\nTEMP=C:\\Windows\\Temp\r\nSYSTEMROOT=C:\\Windows\r\nGIT=C:\\Program Files\\Git\\cmd\\git.exe*C:\\Program Files\\Git\r\n"
 	units := utf16.Encode([]rune(login))
 	encoded := make([]byte, 0, 2*len(units))
 	for _, unit := range units {
