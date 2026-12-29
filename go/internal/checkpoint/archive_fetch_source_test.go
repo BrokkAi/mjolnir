@@ -52,21 +52,32 @@ func TestFetchSourceMapsEveryRouteToStorageNames(t *testing.T) {
 			t.Fatalf("%q: got %q, %v; want %q", tc.source, got, err, tc.want)
 		}
 	}
-	// Both Windows destinations refuse what is not a drive or network path.
-	for _, source := range []string{`\\.\pipe\name`, `\\?\Volume{1}\file`, `relative\file`, `\\`, `\\server`, `1:\file`} {
-		for _, destination := range []core.SshHostOs{posix, win} {
-			if got, err := (&FetchedPath{Path: source, SourceOS: win}).SourceForStore(destination); err == nil {
-				t.Fatalf("%q mapped to %q for %q; want a refusal", source, got, destination)
-			}
+	// A Windows source on no drive or share, such as a volume GUID path the
+	// worker resolved, keeps its components on a Windows worker, as before
+	// network paths, and never reads as a share below mj-fetch-unc. A POSIX
+	// worker refuses it, as before.
+	for _, source := range []string{`\\?\Volume{0b2c6e4a-1f3d-4c5e-9a7b-2d8f6e1c3b5a}\notes.txt`, `\\.\pipe\name`, `\\server`} {
+		fetched := &FetchedPath{Path: source, SourceOS: win}
+		if got, err := fetched.SourceForStore(win); err != nil || got != FetchComponents(source, `/\`) || strings.Contains(got, fetchNetworkName) {
+			t.Fatalf("%q mapped to %q, %v for a Windows worker", source, got, err)
+		}
+		if got, err := fetched.SourceForStore(posix); err == nil {
+			t.Fatalf("%q mapped to %q for a POSIX worker; want a refusal", source, got)
 		}
 	}
-	// The save on this machine reports the refusal instead of naming a copy.
-	refused := fetchedFrom(t, FetchedKindFile, win, `relative\file`, "x")
-	if _, err := refused.LocalPath(t.TempDir(), "s"); err == nil {
-		t.Error("LocalPath named a copy of a source that is not a path")
+	// The save on this machine keeps such a copy, at the name LocalPath gives.
+	temp := t.TempDir()
+	volume := fetchedFrom(t, FetchedKindFile, win, `\\?\Volume{0b2c6e4a-1f3d-4c5e-9a7b-2d8f6e1c3b5a}\notes.txt`, "on a volume")
+	local, err := volume.LocalPath(temp, "s")
+	if err != nil {
+		t.Fatal(err)
 	}
-	if _, err := refused.Save(t.TempDir(), "s"); err == nil {
-		t.Error("Save stored a source that is not a path")
+	saved, err := volume.Save(temp, "s")
+	if err != nil || saved.Path != local || saved.Source != volume.Path {
+		t.Fatalf("saved %+v, %v; want %s", saved, err, local)
+	}
+	if data, err := os.ReadFile(saved.Path); err != nil || string(data) != "on a volume" {
+		t.Fatalf("%s holds %q, %v", saved.Path, data, err)
 	}
 	// A Windows destination keeps a share's lowercase, safe names as they are
 	// and digests every other one, each to its own name.

@@ -94,7 +94,8 @@ func (c *apiClient) fetchOnce(ctx context.Context, session, path string, list bo
 	if !found {
 		return nil, l10n.Errorf("the daemon did not say where the path resolved; it predates `mj fetch`")
 	}
-	// A daemon that predates the header only had POSIX targets' paths here.
+	// A daemon that predates the header sends none; its paths are read as
+	// POSIX.
 	var sourceOS core.SshHostOs
 	if values := response.Header.Values(server.FetchedOSHeader); len(values) > 0 {
 		if err := sourceOS.UnmarshalText([]byte(values[0])); err != nil {

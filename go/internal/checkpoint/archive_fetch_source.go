@@ -7,15 +7,26 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
 
-// SourceForStore maps the fetched path into the source argument a destination
-// of the given OS stores the copy under: the daemon's `worker store-fetch`
-// argument, and the names FetchedPath.Save and LocalPath give the copy on this
-// machine. It is the only place that turns a source path into storage names.
-// The original source stays in Path.
+// SourceForStore is the source argument of a destination worker's
+// `worker store-fetch`: storageNames for that destination. A POSIX worker
+// takes a Windows source only on a drive or share, as it did before network
+// paths, because it reads the first components as that volume.
+func (p *FetchedPath) SourceForStore(destination core.SshHostOs) (string, error) {
+	if p.SourceOS == core.SshHostOsWindows && destination != core.SshHostOsWindows &&
+		!core.IsFilesystemPathForSSH(core.SshHostOsWindows, p.Path) {
+		return "", fmt.Errorf("Windows fetch source is not a drive or network path: %s", p.Path)
+	}
+	return p.storageNames(destination), nil
+}
+
+// storageNames maps the fetched path into the names a destination of the given
+// OS stores the copy under: the worker command's source, and the names Save and
+// LocalPath give the copy on this machine. It is the only place that turns a
+// source path into storage names. The original source stays in Path.
 //
-// A Windows source must be a drive or network path, whatever the destination.
-// Windows-to-POSIX maps the Windows drive (such as C:) or network share (such
-// as //server/share) to the first POSIX components. Windows-to-Windows keeps a
+// A Windows source on a drive or share (core.WindowsDriveOrSharePath) maps to
+// a POSIX destination with the drive (such as C:) or share (such as
+// //server/share) as its first components. A Windows destination keeps a
 // drive path as it is, because a Windows volume made its names. It puts a
 // network path below the reserved name fetchNetworkName, because the
 // destination drops the volume: this keeps the server and share, so two shares
@@ -24,30 +35,32 @@ import (
 // on a Windows destination: windowsStoreFetchComponent keeps a lowercase,
 // conservatively Windows-safe name as it is and digests every other one,
 // because a Windows volume treats / and \ alike, folds case, limits a name's
-// length, and refuses or alters device and trailing-dot or space names. Every
+// length, and refuses or alters device and trailing-dot or space names. Any
+// other Windows source, such as a volume GUID path the worker resolved, keeps
+// its components as they are, split on the destination's separators. Every
 // destination gets FetchComponent's names, because its command line must be
 // text, and stores the copy under them as they are.
-func (p *FetchedPath) SourceForStore(destination core.SshHostOs) (string, error) {
+func (p *FetchedPath) storageNames(destination core.SshHostOs) string {
 	source := p.Path
 	switch {
 	case p.SourceOS == core.SshHostOsWindows:
-		if !core.IsFilesystemPathForSSH(core.SshHostOsWindows, source) {
-			return "", fmt.Errorf("Windows fetch source is not a drive or network path: %s", source)
+		ordinary, onDriveOrShare := core.WindowsDriveOrSharePath(source)
+		switch {
+		case !onDriveOrShare && destination == core.SshHostOsWindows:
+			return FetchComponents(source, `/\`)
+		case !onDriveOrShare:
+			return FetchComponents(source, "/")
+		case destination != core.SshHostOsWindows:
+			return FetchComponents(strings.ReplaceAll(ordinary, `\`, "/"), "/")
 		}
-		// A verbatim drive or UNC path names the same volume as its ordinary
-		// spelling.
-		windowsPath := core.WindowsPathWithoutVerbatimPrefix(core.TextForSSH(core.SshHostOsWindows, source))
-		if destination != core.SshHostOsWindows {
-			return FetchComponents(strings.ReplaceAll(windowsPath, `\`, "/"), "/"), nil
+		if share, network := strings.CutPrefix(ordinary, `\\`); network {
+			return fetchNetworkName + `\` + mapComponents(share, `\`, windowsStoreFetchComponent)
 		}
-		if share, network := strings.CutPrefix(windowsPath, `\\`); network {
-			return fetchNetworkName + `\` + mapComponents(share, `\`, windowsStoreFetchComponent), nil
-		}
-		return FetchComponents(source, `/\`), nil
+		return FetchComponents(source, `/\`)
 	case destination == core.SshHostOsWindows:
-		return mapComponents(source, "/", windowsStoreFetchComponent), nil
+		return mapComponents(source, "/", windowsStoreFetchComponent)
 	default:
-		return FetchComponents(source, "/"), nil
+		return FetchComponents(source, "/")
 	}
 }
 
