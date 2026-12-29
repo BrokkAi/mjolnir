@@ -1373,6 +1373,7 @@ func readAllRefs(runner GitCommandRunner, checkout string) (map[string]string, e
 	if err != nil {
 		return nil, err
 	}
+	ctx, _ := localGitContext(runner)
 	refs := map[string]string{}
 	for _, line := range gitLines(string(output)) {
 		fields := strings.Split(line, "\x00")
@@ -1389,6 +1390,9 @@ func readAllRefs(runner GitCommandRunner, checkout string) (map[string]string, e
 		// Keep local symbolic aliases as ordinary refs at their resolved OID.
 		if localSnapshotRef(name) || (symbolic == "" && strings.HasPrefix(name, "refs/remotes/")) {
 			refs[name] = oid
+		}
+		if err := core.LiveSyncProgress(ctx); err != nil {
+			return nil, err
 		}
 	}
 	return refs, nil
@@ -1976,7 +1980,7 @@ func privateIndex(runner GitCommandRunner, checkout string) (snapshotTempFile, e
 	if err != nil {
 		return snapshotTempFile{}, err
 	}
-	return copyIndex(index)
+	return copyIndex(runner, index)
 }
 
 var errCheckoutMoved = errors.New("HEAD or index changed during capture; retry the checkpoint")
@@ -2026,14 +2030,14 @@ func freezeCheckout(runner GitCommandRunner, checkout string) (*frozenCheckout, 
 			return nil, errCheckoutMoved
 		}
 	}
-	index, err := copyOpenIndex(path, input)
+	index, err := copyOpenIndex(runner, path, input)
 	if err != nil {
 		return nil, err
 	}
 	return &frozenCheckout{inner: runner, directory: checkout, head: head, index: index}, nil
 }
 
-func copyIndex(index string) (snapshotTempFile, error) {
+func copyIndex(runner GitCommandRunner, index string) (snapshotTempFile, error) {
 	input, err := openIndex(index)
 	if err != nil {
 		return snapshotTempFile{}, err
@@ -2041,10 +2045,10 @@ func copyIndex(index string) (snapshotTempFile, error) {
 	if input != nil {
 		defer input.Close() //nolint:errcheck // read-only handle
 	}
-	return copyOpenIndex(index, input)
+	return copyOpenIndex(runner, index, input)
 }
 
-func copyOpenIndex(index string, input *os.File) (snapshotTempFile, error) {
+func copyOpenIndex(runner GitCommandRunner, index string, input *os.File) (snapshotTempFile, error) {
 	parent, ok := checkpointParent(index)
 	if !ok {
 		return snapshotTempFile{}, errors.New("index has no parent")
@@ -2059,7 +2063,8 @@ func copyOpenIndex(index string, input *os.File) (snapshotTempFile, error) {
 		temporary.remove()
 		return temporary, nil
 	}
-	info, err := snapshotCopyOpenFile(input, temporary.path)
+	ctx, _ := localGitContext(runner)
+	info, err := snapshotCopyOpenFile(ctx, input, temporary.path)
 	if err != nil {
 		temporary.remove()
 		return snapshotTempFile{}, err
@@ -2078,7 +2083,7 @@ func copyOpenIndex(index string, input *os.File) (snapshotTempFile, error) {
 // original stages available to Git while converting conflicts to edits.
 func (runner *frozenCheckout) workingState() (*string, []string, error) {
 	checkout := runner.directory
-	temporary, err := copyIndex(runner.index.path)
+	temporary, err := copyIndex(runner, runner.index.path)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -4996,12 +5001,16 @@ func packPrerequisites(runner GitCommandRunner, checkout string, tips []string, 
 	if err != nil {
 		return nil, err
 	}
+	ctx, _ := localGitContext(runner)
 	boundary := map[string]bool{}
 	for _, line := range gitLines(text) {
 		if oid, ok := strings.CutPrefix(line, "-"); ok {
 			boundary[oid] = true
 		} else {
 			delete(omitted, line)
+		}
+		if err := core.LiveSyncProgress(ctx); err != nil {
+			return nil, err
 		}
 	}
 	for oid := range omitted {
@@ -7083,11 +7092,11 @@ func snapshotCopyFile(source string, destination string) error {
 		return err
 	}
 	defer input.Close() //nolint:errcheck // read-only handle
-	_, err = snapshotCopyOpenFile(input, destination)
+	_, err = snapshotCopyOpenFile(context.Background(), input, destination)
 	return err
 }
 
-func snapshotCopyOpenFile(input *os.File, destination string) (fs.FileInfo, error) {
+func snapshotCopyOpenFile(ctx context.Context, input *os.File, destination string) (fs.FileInfo, error) {
 	info, err := input.Stat()
 	if err != nil {
 		return nil, err
@@ -7096,7 +7105,7 @@ func snapshotCopyOpenFile(input *os.File, destination string) (fs.FileInfo, erro
 	if err != nil {
 		return nil, err
 	}
-	if _, err := io.Copy(output, input); err != nil {
+	if _, err := io.Copy(output, core.LiveSyncReader(ctx, input)); err != nil {
 		output.Close() //nolint:errcheck // already failing; the earlier error is reported
 		return nil, err
 	}

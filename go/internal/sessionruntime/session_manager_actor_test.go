@@ -10,6 +10,7 @@ import (
 	"log/slog"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/async"
@@ -476,5 +477,89 @@ func TestPreemptedSyncsStayOwed(t *testing.T) {
 	actor.handleMemoryDone(err)
 	if !actor.memoryPending {
 		t.Fatal("the preempted project-memory sync was lost")
+	}
+}
+
+func TestFinalLiveSyncSchedulingTimeout(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		commands, _ := async.NewMpsc[ManagerCommand](1)
+		control := SessionManagerControl{Commands: commands}
+		start := time.Now()
+		_, err := control.FinalLiveSync(t.Context(), "session", "final", nil, false, &FinalSyncSelection{})
+		if !errors.Is(err, context.DeadlineExceeded) || time.Since(start) != relayHandshakeTimeout {
+			t.Fatalf("waiting for manager took %s: %v", time.Since(start), err)
+		}
+	})
+}
+
+func TestFinalLiveSyncProgressExtendsActiveWait(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		commands, manager := async.NewMpsc[ManagerCommand](1)
+		control := SessionManagerControl{Commands: commands}
+		send, receive := async.NewMpsc[ActorCommand](1)
+		done := make(chan error, 1)
+		go func() {
+			_, err := control.FinalLiveSync(t.Context(), "session", "final", nil, false, &FinalSyncSelection{})
+			done <- err
+		}()
+		find, _ := manager.Recv(t.Context())
+		find.(ManagerCommandSession).Reply.Send(&ManagedSessionHandle{Commands: send})
+		command, _ := receive.Recv(t.Context())
+		final := command.(ActorCommandFinalLiveSync)
+		target := liveSyncTarget()
+		protocol := core.RelayLiveSyncProtocol
+		var task syncTask
+		pending := &final.Trigger
+		slot := &core.ProjectMemorySyncSlot{}
+		scheduleLiveSync(liveSyncWorker{target: &target, protocol: &protocol, caller: final.Context}, slot, &task, &pending,
+			func(ctx context.Context, _ sessiontypes.RelaySessionTarget, guard *core.ProjectMemorySyncGuard, _ string) error {
+				defer guard.Release()
+				time.Sleep(relayHistoryTimeout - time.Second)
+				if err := core.LiveSyncProgress(ctx); err != nil {
+					t.Errorf("early cancellation: %v", err)
+				}
+				<-ctx.Done()
+				return errSyncCancelled
+			})
+		start := time.Now()
+		if err := <-done; !errors.Is(err, context.DeadlineExceeded) || time.Since(start) != 2*relayHistoryTimeout-time.Second {
+			t.Fatalf("active wait took %s: %v", time.Since(start), err)
+		}
+		if _, err := task.task.Join(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+	})
+}
+
+func TestFinalLiveSyncCancellationAndRetirement(t *testing.T) {
+	target := smTarget("sh")
+	_, commands := async.NewMpsc[ActorCommand](1)
+	_, retirement := async.NewWatch(false)
+	_, recovery := async.NewWatch(target.WorkerRecovery)
+	updates, _ := CoalescedUpdateChannel()
+	actor := newSessionActor(t.Context(), target, NewActorCommandQueue(commands, target.SessionID),
+		async.NewUnbounded[ReturnedConnection](), retirement, async.NewWatchCell(client.ManagedSessionView{}), updates, recovery)
+	defer actor.stopStorage()
+	ctx, cancel := context.WithCancel(t.Context())
+	reply, result := async.NewOneshot[async.Result[FinalSyncReceipt]]()
+	actor.handleCommand(ActorCommandFinalLiveSync{Context: ctx, Trigger: "final", Reply: reply})
+	actor.beginPass()
+	actor.schedule.deadline = time.Now().Add(time.Hour)
+	cancel()
+	if _, ok := actor.nextEvent().(evMemoryReady); !ok {
+		t.Fatal("cancellation did not wake the actor")
+	}
+	actor.beginPass()
+	if value, pending, err := result.TryRecv(); pending || err != nil || !errors.Is(value.Err, context.Canceled) || actor.livePending != nil || len(actor.finalPending) != 0 {
+		t.Fatalf("cancelled request remained pending or triggered work: %v %v", value.Err, err)
+	}
+	if err := actor.catchUpForLiveSync(ProjectionRequest{ctx: ctx, Final: true}); !isSyncCancelled(err) {
+		t.Fatalf("queued projection: %v", err)
+	}
+	active, response := async.NewOneshot[async.Result[FinalSyncReceipt]]()
+	actor.finalActive = active
+	actor.shutdown()
+	if value, pending, err := response.TryRecv(); pending || err != nil || value.Err == nil {
+		t.Fatalf("retired actor reply: %v %v", value.Err, err)
 	}
 }

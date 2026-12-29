@@ -108,7 +108,7 @@ func (prepared *preparedSync) stage(ctx context.Context, root string, known []co
 		return nil, err
 	}
 	launch.HarnessHome = endpoint.Home
-	builder := newSyncBuilder(prepared, known)
+	builder := newSyncBuilder(ctx, prepared, known)
 	ordinal := fields.Ordinal
 	encodedFields, err := core.SerdeJSON(fields)
 	if err != nil {
@@ -122,7 +122,7 @@ func (prepared *preparedSync) stage(ctx context.Context, root string, known []co
 		return nil, err
 	}
 	if nativeID != nil {
-		selected, err := checkpoint.CollectNativeSyncArtifacts(launch.Harness, launch.HarnessHome, *nativeID, true, derived)
+		selected, err := checkpoint.CollectNativeSyncArtifacts(ctx, launch.Harness, launch.HarnessHome, *nativeID, true, derived)
 		if err != nil {
 			return nil, err
 		}
@@ -143,7 +143,7 @@ func (prepared *preparedSync) stage(ctx context.Context, root string, known []co
 			}
 		}
 	}
-	supplemental, _, err := checkpoint.CollectCheckpointSupplementalArtifacts(root, launch.HarnessHome, launch.Cwd, reportDirectories)
+	supplemental, _, err := checkpoint.CollectCheckpointSupplementalArtifactsContext(ctx, root, launch.HarnessHome, launch.Cwd, reportDirectories)
 	if err != nil {
 		return nil, err
 	}
@@ -265,7 +265,7 @@ func (prepared *preparedSync) stage(ctx context.Context, root string, known []co
 				}
 				if snapshot.Pack != nil {
 					path := prefix + "/pack"
-					if err := builder.add(checkpoint.PrepareStagedWhole(path, *snapshot.Pack, builder.known[path])); err != nil {
+					if err := builder.add(checkpoint.PrepareStagedWhole(ctx, path, *snapshot.Pack, builder.known[path])); err != nil {
 						return nil, err
 					}
 				}
@@ -273,6 +273,9 @@ func (prepared *preparedSync) stage(ctx context.Context, root string, known []co
 			}
 		}
 		git = append(git, core.RepositoryGitCapture{ID: id, Capture: capture})
+		if err := core.LiveSyncProgress(ctx); err != nil {
+			return nil, err
+		}
 	}
 	if err := core.ReachTestHook("live_sync_worker_prepared"); err != nil {
 		return nil, err
@@ -288,19 +291,20 @@ func (prepared *preparedSync) stage(ctx context.Context, root string, known []co
 // Only preparation needs the previous inventory. The connection keeps
 // just the paths needed to serve ranges once preparation finishes.
 type syncBuilder struct {
+	ctx context.Context
 	*preparedSync
 	known map[string]*core.KnownFile
 	files []core.SyncFile
 }
 
-func newSyncBuilder(prepared *preparedSync, known []core.KnownFile) *syncBuilder {
+func newSyncBuilder(ctx context.Context, prepared *preparedSync, known []core.KnownFile) *syncBuilder {
 	byPath := make(map[string]*core.KnownFile, len(known))
 	for i := range known {
 		if _, present := byPath[known[i].Path]; !present {
 			byPath[known[i].Path] = &known[i]
 		}
 	}
-	return &syncBuilder{preparedSync: prepared, known: byPath}
+	return &syncBuilder{ctx: ctx, preparedSync: prepared, known: byPath}
 }
 
 func (b *syncBuilder) nextPath() string {
@@ -308,7 +312,7 @@ func (b *syncBuilder) nextPath() string {
 }
 
 func (b *syncBuilder) addBytes(path string, data []byte) error {
-	return b.add(checkpoint.PrepareWholeBytes(path, data, b.nextPath(), b.known[path]))
+	return b.add(checkpoint.PrepareWholeBytes(b.ctx, path, data, b.nextPath(), b.known[path]))
 }
 
 func (b *syncBuilder) addArtifact(artifact core.NativeArtifact, syncType core.SyncType, derived bool) error {
@@ -326,9 +330,9 @@ func (b *syncBuilder) addArtifact(artifact core.NativeArtifact, syncType core.Sy
 	case core.NativeArtifactDataFile:
 		if syncType == core.SyncTypeSqlitePages && !derived {
 			// Untransformed databases are read in one transaction.
-			return b.add(checkpoint.PrepareSqliteDirect(path, string(data), b.nextPath(), b.known[path]))
+			return b.add(checkpoint.PrepareSqliteDirect(b.ctx, path, string(data), b.nextPath(), b.known[path]))
 		}
-		return b.add(checkpoint.PrepareFile(path, string(data), b.nextPath(), syncType, b.known[path]))
+		return b.add(checkpoint.PrepareFile(b.ctx, path, string(data), b.nextPath(), syncType, b.known[path]))
 	default:
 		return errors.New("native artifact has no data")
 	}
@@ -344,7 +348,7 @@ func (b *syncBuilder) add(file checkpoint.PreparedFile, err error) error {
 	}
 	b.paths[path] = file.ReadPath
 	b.files = append(b.files, file.File)
-	return nil
+	return core.LiveSyncProgress(b.ctx)
 }
 
 // singleNormalComponent is whether id, as a Rust path, is exactly one normal
@@ -368,7 +372,7 @@ func singleNormalComponent(id string) bool {
 
 // readLiveSync serves len bytes at offset of one prepared file, base64
 // encoded.
-func readLiveSync(prepared *preparedSync, id string, file string, offset uint64, length uint64) (core.RelayResponsePayload, error) {
+func readLiveSync(ctx context.Context, prepared *preparedSync, id string, file string, offset uint64, length uint64) (core.RelayResponsePayload, error) {
 	if prepared.id != id {
 		return nil, errors.New("unknown prepare id")
 	}
@@ -399,7 +403,10 @@ func readLiveSync(prepared *preparedSync, id string, file string, offset uint64,
 		return nil, err
 	}
 	data := make([]byte, length)
-	if err := readFully(input, data); err != nil {
+	if err := readFully(core.LiveSyncReader(ctx, input), data); err != nil {
+		return nil, err
+	}
+	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
 	return core.RelayResponsePayloadSyncRange{Data: base64.StdEncoding.EncodeToString(data)}, nil
@@ -418,14 +425,53 @@ func readFully(input io.Reader, buffer []byte) error {
 
 // releaseLiveSync removes the prepared sync's staging. The caller drops the
 // sync itself.
-func releaseLiveSync(prepared *preparedSync, id string) (core.RelayResponsePayload, error) {
+func releaseLiveSync(ctx context.Context, prepared *preparedSync, id string) (core.RelayResponsePayload, error) {
 	if prepared.id != id {
 		return nil, errors.New("unknown prepare id")
 	}
-	if err := removeDirAllStrict(prepared.directory); err != nil {
+	if err := removeStagingProgress(ctx, prepared.directory); err != nil {
 		return nil, fmt.Errorf("remove live sync staging: %w", err)
 	}
 	return core.RelayResponsePayloadSyncReleased{}, nil
+}
+
+// removeStagingProgress is removeDirAllStrict for a staging directory, one
+// top-level entry at a time through the no-follow remover. It reports each
+// completed entry and stops between entries when ctx ends; the connection's
+// deferred drop then finishes the removal.
+func removeStagingProgress(ctx context.Context, path string) error {
+	info, err := os.Lstat(path)
+	if err != nil {
+		return err
+	}
+	if !info.IsDir() {
+		return removeDirAllStrict(path)
+	}
+	directory, err := core.OpenDirNoFollow(path)
+	if err != nil {
+		return err
+	}
+	defer directory.Close() //nolint:errcheck // read-only handle
+	names, err := directory.Readdirnames(-1)
+	if err != nil {
+		return err
+	}
+	for _, name := range names {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		outcome, err := core.RemoveEntryIn(directory, name)
+		if err != nil {
+			return err
+		}
+		if outcome.IsLeftovers() {
+			return fmt.Errorf("%s still has entries after removal", outcome.LeftoversPath)
+		}
+		if err := core.LiveSyncProgress(ctx); err != nil {
+			return err
+		}
+	}
+	return core.RemoveDirAllChecked(path)
 }
 
 // Use the same target settings and published Git setup as branch export.

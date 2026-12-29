@@ -119,6 +119,7 @@ func runOrdinaryLiveSync(ctx context.Context, target *sessiontypes.RelaySessionT
 // ProjectionRequest asks the actor to catch its projection up to an ordinal;
 // Reply carries the result.
 type ProjectionRequest struct {
+	ctx     context.Context
 	Ordinal uint64
 	Final   bool
 	Reply   *async.OneshotSender[error]
@@ -188,7 +189,11 @@ func runLiveSyncInner(ctx context.Context, target *sessiontypes.RelaySessionTarg
 	if err := syncCancelled(ctx); err != nil {
 		return nil, err
 	}
-	client, err := ConnectRelayClient(ctx, &bulkSpec, sessionID)
+	// Cover the wait for a bulk proxy (including SSH session acquisition)
+	// before hello has a pipe on which to enforce its own deadline.
+	connect, stop := context.WithTimeout(ctx, relayHandshakeTimeout)
+	client, err := ConnectRelayClient(connect, &bulkSpec, sessionID)
+	stop()
 	if err != nil {
 		return nil, classifySyncCancel(ctx, err)
 	}
@@ -327,14 +332,18 @@ func runLiveSyncInner(ctx context.Context, target *sessiontypes.RelaySessionTarg
 		}
 		ordinal := int64(workerFieldsOrdinal)
 		publishStarted := time.Now()
-		if hook := takePublishHook(); hook != nil {
-			hook.started <- struct{}{}
-			<-hook.release
-		}
 		if inputs.validation != nil {
 			if err := inputs.validation.await(ctx); err != nil {
 				return nil, err
 			}
+		}
+		if err := syncAdvanced(ctx); err != nil {
+			return nil, err
+		}
+		// Once publication starts, finish it under the slot even if preempted.
+		if hook := takePublishHook(); hook != nil {
+			hook.started <- struct{}{}
+			<-hook.release
 		}
 		// An error after submission can mean the commit succeeded. Let the
 		// startup sweep decide from the durable row in that case.
@@ -360,6 +369,10 @@ func runLiveSyncInner(ctx context.Context, target *sessiontypes.RelaySessionTarg
 				}
 			}
 			for _, path := range built.Unreferenced {
+				if core.LiveSyncProgress(ctx) != nil {
+					// The next sweep also collects unreferenced files.
+					break
+				}
 				if err := os.Remove(path); err != nil && !errors.Is(err, fs.ErrNotExist) {
 					slog.Warn("live sync file cleanup failed", "session_id", sessionID, "error", err.Error(), "path", path)
 				}
@@ -376,7 +389,7 @@ func runLiveSyncInner(ctx context.Context, target *sessiontypes.RelaySessionTarg
 		return nil, fmt.Errorf("unknown publish outcome %T", outcome)
 	}
 	receipt, resultErr := result()
-	if ctx.Err() != nil {
+	if ctx.Err() != nil || client.abandoned != nil {
 		return receipt, resultErr
 	}
 	released, releaseErr := client.Call(ctx, core.RelayRequestReleaseSync{PrepareID: prepareID})
@@ -421,7 +434,7 @@ func syncKeepS3AfterPublication(ctx context.Context, sessionID string, client *R
 
 func awaitProjectionRendezvous(ctx context.Context, projection *async.Unbounded[ProjectionRequest], ordinal uint64, final bool) error {
 	reply, applied := async.NewOneshot[error]()
-	if err := projection.Send(ProjectionRequest{Ordinal: ordinal, Final: final, Reply: reply}); err != nil {
+	if err := projection.Send(ProjectionRequest{ctx: ctx, Ordinal: ordinal, Final: final, Reply: reply}); err != nil {
 		return errors.New("session actor stopped before projection rendezvous")
 	}
 	return recvSyncRendezvous(ctx, applied, "session actor dropped projection rendezvous")

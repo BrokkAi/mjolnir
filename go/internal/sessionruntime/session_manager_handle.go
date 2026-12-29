@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"sync"
 	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/async"
@@ -142,9 +143,37 @@ type FinalSyncSelection struct {
 // list, including an empty list for native-only capture. Only a missing
 // checkout may supply a prior generation for Git inheritance.
 func (c SessionManagerControl) FinalLiveSync(ctx context.Context, sessionID string, trigger string, repositories *[]core.SyncRepository, historyOnly bool, selection *FinalSyncSelection) (FinalSyncReceipt, error) {
+	// Bound the initial wait for a worker and slot, then allow the longest
+	// silent relay operation (history attachment) between progress reports.
+	wait, cancel := context.WithCancelCause(ctx)
+	timer := time.AfterFunc(relayHandshakeTimeout, func() {
+		cancel(fmt.Errorf("final live sync for %s made no progress: %w", sessionID, context.DeadlineExceeded))
+	})
+	var mu sync.Mutex
+	ctx = core.WithLiveSyncProgress(wait, func() {
+		mu.Lock()
+		defer mu.Unlock()
+		// Concurrent reports and late work cannot restart an expired or
+		// stopped timer.
+		if wait.Err() == nil && timer.Stop() {
+			timer.Reset(relayHistoryTimeout)
+		}
+	})
+	defer func() {
+		cancel(nil)
+		mu.Lock()
+		timer.Stop()
+		mu.Unlock()
+	}()
+	syncError := func(err error) error {
+		if errors.Is(err, context.Canceled) && ctx.Err() != nil {
+			return context.Cause(ctx)
+		}
+		return err
+	}
 	actor, err := c.FindSession(ctx, sessionID)
 	if err != nil {
-		return FinalSyncReceipt{}, err
+		return FinalSyncReceipt{}, syncError(err)
 	}
 	if actor == nil {
 		return FinalSyncReceipt{}, fmt.Errorf("cannot perform final live sync for %s: the session's worker must be running and registered as its desired target", sessionID)
@@ -164,7 +193,7 @@ func (c SessionManagerControl) FinalLiveSync(ctx context.Context, sessionID stri
 		selection:    selection.Exclusion,
 		Reply:        reply,
 	}); err != nil {
-		return FinalSyncReceipt{}, fmt.Errorf("session actor stopped before final live sync: %w", err)
+		return FinalSyncReceipt{}, syncError(fmt.Errorf("session actor stopped before final live sync: %w", err))
 	}
 	// The queued command owns the exclusion, even if the caller goes away.
 	selection.Exclusion = nil
@@ -177,7 +206,7 @@ func (c SessionManagerControl) FinalLiveSync(ctx context.Context, sessionID stri
 		if value, pending, _ := response.TryRecv(); !pending && value.Value.SyncExclusion != nil {
 			value.Value.SyncExclusion.Release()
 		}
-		return FinalSyncReceipt{}, fmt.Errorf("session actor stopped during final live sync: %w", err)
+		return FinalSyncReceipt{}, syncError(fmt.Errorf("session actor stopped during final live sync: %w", err))
 	}
 	return result.Value, result.Err
 }

@@ -422,7 +422,9 @@ const (
 	// RelayMergeAutostashProtocol: a live sync keeps edits Git set aside for
 	// `git merge --squash --autostash` (#2695).
 	RelayMergeAutostashProtocol uint32 = 133
-	RelayProtocolVersion               = RelayMergeAutostashProtocol
+	// A bulk connection can report work completed before its final sync reply.
+	RelayLiveSyncProgressProtocol uint32 = 134
+	RelayProtocolVersion                 = RelayLiveSyncProgressProtocol
 	// Connection-only worker CPU measurements.
 	RelayCpuUsageProtocol uint32 = 29
 

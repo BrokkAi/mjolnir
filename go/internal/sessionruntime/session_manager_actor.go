@@ -183,12 +183,17 @@ func scheduleLiveSync(worker liveSyncWorker, slot *core.ProjectMemorySyncSlot, t
 	if !ok {
 		return
 	}
+	if core.LiveSyncProgress(worker.caller) != nil {
+		guard.Release()
+		return
+	}
 	trigger := **pending
 	*pending = nil
 	ctx, cancel := context.WithCancel(turn)
 	stopCaller := func() bool { return false }
 	if worker.caller != nil {
 		stopCaller = context.AfterFunc(worker.caller, cancel)
+		ctx = core.WithLiveSyncProgress(ctx, func() { _ = core.LiveSyncProgress(worker.caller) })
 	}
 	task.cancel = cancel
 	target := *worker.target
@@ -769,7 +774,7 @@ func (a *sessionActor) beginPass() bool {
 	for len(a.finalPending) > 0 && a.finalPending[0].ctx != nil && a.finalPending[0].ctx.Err() != nil {
 		pending := a.finalPending[0]
 		a.finalPending = a.finalPending[1:]
-		pending.reply.Send(async.Result[FinalSyncReceipt]{Err: pending.ctx.Err()})
+		pending.reply.Send(async.Result[FinalSyncReceipt]{Err: context.Cause(pending.ctx)})
 	}
 	if a.connection != nil {
 		if a.connection.memorySyncTrigger {
@@ -787,7 +792,7 @@ func (a *sessionActor) beginPass() bool {
 	if a.updates.SessionGate.IsClosed() {
 		a.memoryPending = false
 		a.livePending = nil
-	} else {
+	} else if len(a.finalPending) == 0 {
 		scheduleMemorySync(&a.target, a.connection, a.memorySlot, &a.memory, &a.memoryPending)
 	}
 	wasIdle := a.memory.task == nil
@@ -841,21 +846,21 @@ func (a *sessionActor) beginPass() bool {
 						return nil, errors.New("live sync repository provider is unavailable")
 					}
 					id := target.SessionID
-					providing := core.SpawnBlocking(func() async.Result[SyncInputs] {
-						inputs, err := repositoryProvider(id, selectedRepositories)
-						return async.Result[SyncInputs]{Value: inputs, Err: err}
+					providerCtx, cancel := context.WithTimeout(ctx, reviewCaptureTimeout)
+					provided, err := core.FileReadOffRuntime(providerCtx, "live sync repositories", func() (SyncInputs, error) {
+						if err := providerCtx.Err(); err != nil {
+							return SyncInputs{}, err
+						}
+						return repositoryProvider(id, selectedRepositories)
 					})
-					provided, err := providing.Join(ctx)
+					cancel()
 					if err != nil {
 						return nil, classifySyncCancel(ctx, err)
 					}
-					if provided.Err != nil {
-						return nil, provided.Err
-					}
 					if isFinal {
-						provided.Value.prior = prior
-						provided.Value.validation = validation
-						publication, err := runFinalLiveSync(ctx, &target, guard, trigger, provided.Value, historyOnly, projection)
+						provided.prior = prior
+						provided.validation = validation
+						publication, err := runFinalLiveSync(ctx, &target, guard, trigger, provided, historyOnly, projection)
 						if err != nil {
 							return nil, err
 						}
@@ -866,7 +871,7 @@ func (a *sessionActor) beginPass() bool {
 							SyncExclusion:       guard,
 						}, nil
 					}
-					_, err = runOrdinaryLiveSync(ctx, &target, guard, trigger, provided.Value, projection, keepS3Provider)
+					_, err = runOrdinaryLiveSync(ctx, &target, guard, trigger, provided, projection, keepS3Provider)
 					return nil, err
 				}()
 				// The receipt carries the exclusion on; every other end releases
@@ -946,7 +951,10 @@ func (a *sessionActor) nextEvent() actorEvent {
 	waits := newBlockingWaits(a.ctx)
 	var activityDone <-chan ConnectionActivity
 	var ownerDone, repairDone <-chan bool
-	var memoryDone <-chan struct{}
+	var memoryDone, finalCanceled <-chan struct{}
+	if len(a.finalPending) > 0 && a.finalPending[0].ctx != nil {
+		finalCanceled = a.finalPending[0].ctx.Done()
+	}
 	now := time.Now()
 	liveReady := a.liveSyncReady(now)
 	if (a.memoryPending || len(a.finalPending) > 0 || (a.livePending != nil && liveReady)) && a.memory.task == nil && a.connection != nil {
@@ -1034,6 +1042,8 @@ func (a *sessionActor) nextEvent() actorEvent {
 		} else {
 			event = evProjection{request: request}
 		}
+	case <-finalCanceled:
+		event = evMemoryReady{}
 	case <-memoryDone:
 		event = evMemoryReady{}
 	case <-retryTimer:
@@ -1213,6 +1223,9 @@ func (a *sessionActor) handle(event actorEvent) (stop bool) {
 // catchUpForLiveSync catches the projection up to ordinal before a live sync
 // publishes, so every published mirror satisfies capture_ordinal <= frontier.
 func (a *sessionActor) catchUpForLiveSync(request ProjectionRequest) error {
+	if request.ctx != nil && request.ctx.Err() != nil {
+		return errSyncCancelled
+	}
 	ctx := a.ctx
 	if !request.Final {
 		if a.updates.SessionGate.IsClosed() {
@@ -1235,11 +1248,23 @@ func (a *sessionActor) catchUpForLiveSync(request ProjectionRequest) error {
 	if a.connection.Materialized.AppliedEventOrdinal >= ordinal {
 		return nil
 	}
+	if request.ctx != nil {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithCancel(ctx)
+		defer cancel()
+		stop := context.AfterFunc(request.ctx, cancel)
+		defer stop()
+		ctx = core.WithLiveSyncProgress(ctx, func() { _ = core.LiveSyncProgress(request.ctx) })
+	}
 	// The tick publishes what this catch-up applies; an idle session's next one
 	// can be seconds away.
 	a.schedule.noLaterThan(0)
 	if _, err := a.connection.SyncInPlace(ctx); err != nil {
 		if errors.Is(err, errPollingStopped) {
+			return errSyncCancelled
+		}
+		if ctx.Err() != nil {
+			a.dropConnection()
 			return errSyncCancelled
 		}
 		a.syncFailed(err)
@@ -3143,7 +3168,11 @@ func (a *sessionActor) shutdown() {
 			}
 		}()
 	}
-	// A final sync that never ran has no one to answer it.
+	// The retired task can still deliver a receipt to the cleanup above.
+	if a.finalActive != nil {
+		a.finalActive.Send(async.Result[FinalSyncReceipt]{Err: errors.New("session manager stopped")})
+		a.finalActive = nil
+	}
 	for _, pending := range a.finalPending {
 		pending.reply.Send(async.Result[FinalSyncReceipt]{Err: errors.New("session manager stopped")})
 	}

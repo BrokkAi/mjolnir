@@ -241,6 +241,35 @@ func (capture *suspendCapture) hold(ctx context.Context, executor core.CommandEx
 	})
 }
 
+// Shutdown interrupts resumable work through the executor. Share that signal
+// with the actor and the caller waiting to validate or receive its publication.
+func (capture *suspendCapture) finalLiveSync(ctx context.Context, executor core.CommandExecutor, sessionID, operation string, repositories *[]core.SyncRepository, historyOnly bool) (sessionruntime.FinalSyncReceipt, error) {
+	wait, finish := core.CommandExecutorCancellationContext(ctx, executor, "final suspend sync")
+	receipt, err := capture.manager.FinalLiveSync(wait, sessionID, operation, repositories, historyOnly, &capture.selection)
+	if err == nil {
+		capture.selection.Exclusion = receipt.SyncExclusion
+	}
+	finish(&err)
+	return receipt, err
+}
+
+// A legacy checkout probe can stall in path resolution before it starts
+// Git. Only the reader's snapshots and its own cancellable Git executor
+// may outlive the caller waiting to publish.
+func validateHistoryOnlyBeforePublish(ctx context.Context, session *core.SessionRecord, config *core.Config, executor core.CommandExecutor) error {
+	const purpose = "validate history-only checkout before publication"
+	bounded, cancel := context.WithTimeout(ctx, checkpointBarrierTimeout)
+	defer cancel()
+	return core.RunWithCommandExecutorContext(bounded, executor, purpose, func(wait context.Context) error {
+		record, settings := core.DeepClone(session), core.DeepClone(config)
+		_, err := core.FileReadOffRuntime(wait, purpose, func() (struct{}, error) {
+			probe := core.NewCancellableProcessExecutor(new(atomic.Bool)).WithCancellation(wait)
+			return struct{}{}, ValidateHistoryOnlySuspend(record, settings, probe)
+		})
+		return err
+	})
+}
+
 // Take the relay out of its slot, leaving the slot empty (Rust's
 // `Option::take`). The caller owns what it took.
 func takeHeldRelay(held *controllerRelayLease) controllerRelayLease {
@@ -1100,17 +1129,15 @@ func (c *Controller) takeFinalCheckpoint(ctx context.Context, admission *core.Se
 		// A legacy folder may become a checkout during transfer. Reject the
 		// new copy before publication replaces the last mirror containing Git.
 		selection.ValidateBeforePublish = func() error {
-			err := ValidateHistoryOnlySuspend(c.State.Sessions.Index(sessionID), &c.Config, executor)
+			err := validateHistoryOnlyBeforePublish(ctx, c.State.Sessions.Index(sessionID), &c.Config, executor)
 			if executor.ShutdownInterrupted() {
 				return core.OperationCancelled("final suspend sync interrupted by daemon shutdown")
 			}
 			return err
 		}
 	}
-	receipt, failure := manager.FinalLiveSync(ctx, sessionID, operation, repositories, historyOnly, selection)
-	if failure == nil {
-		selection.Exclusion = receipt.SyncExclusion
-	} else if _, refused := core.RefusalOf(failure); !refused {
+	receipt, failure := capture.finalLiveSync(ctx, executor, sessionID, operation, repositories, historyOnly)
+	if _, refused := core.RefusalOf(failure); failure != nil && !refused {
 		failure = fmt.Errorf("final suspend live sync failed: %w", failure)
 	}
 	if err := executor.EndResumableWork("record final suspend sync"); err != nil {

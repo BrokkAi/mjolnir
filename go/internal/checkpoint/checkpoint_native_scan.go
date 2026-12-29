@@ -168,13 +168,19 @@ type NativeSyncArtifact struct {
 // CollectNativeSyncArtifacts selects the native artifacts of a live sync and
 // how each is transferred. A SQLite database is snapshotted into staging
 // rather than into memory.
-func CollectNativeSyncArtifacts(harness core.HarnessKind, home string, sessionID string, allowEmpty bool, staging string) ([]NativeSyncArtifact, error) {
-	artifacts, err := collectNativeArtifactsImpl(harness, home, sessionID, allowEmpty, nil, &staging)
+func CollectNativeSyncArtifacts(ctx context.Context, harness core.HarnessKind, home string, sessionID string, allowEmpty bool, staging string) ([]NativeSyncArtifact, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	artifacts, err := collectNativeArtifactsImpl(ctx, harness, home, sessionID, allowEmpty, nil, &staging)
 	if err != nil {
 		return nil, err
 	}
 	synced := make([]NativeSyncArtifact, 0, len(artifacts))
 	for _, artifact := range artifacts {
+		if err := core.LiveSyncProgress(ctx); err != nil {
+			return nil, err
+		}
 		path := artifact.RelativePath
 		name, _ := checkpointFileName(path)
 		if !utf8.ValidString(name) {
@@ -201,14 +207,14 @@ func CollectNativeSyncArtifacts(harness core.HarnessKind, home string, sessionID
 		}
 		synced = append(synced, NativeSyncArtifact{Artifact: artifact, SyncType: syncType, Derived: derived})
 	}
-	return synced, nil
+	return synced, ctx.Err()
 }
 
 func collectNativeArtifactsCached(harness core.HarnessKind, home string, sessionID string, allowEmpty bool, cache *codexScanCache) ([]core.NativeArtifact, error) {
-	return collectNativeArtifactsImpl(harness, home, sessionID, allowEmpty, cache, nil)
+	return collectNativeArtifactsImpl(context.Background(), harness, home, sessionID, allowEmpty, cache, nil)
 }
 
-func collectNativeArtifactsImpl(harness core.HarnessKind, home string, sessionID string, allowEmpty bool, cache *codexScanCache, staging *string) ([]core.NativeArtifact, error) {
+func collectNativeArtifactsImpl(ctx context.Context, harness core.HarnessKind, home string, sessionID string, allowEmpty bool, cache *codexScanCache, staging *string) ([]core.NativeArtifact, error) {
 	if err := ValidateComponent(sessionID, "native session ID"); err != nil {
 		return nil, err
 	}
@@ -225,18 +231,18 @@ func collectNativeArtifactsImpl(harness core.HarnessKind, home string, sessionID
 	for _, relative := range roots {
 		root := core.Join(home, relative)
 		if checkpointIsDir(root) {
-			if err := collectNativeTree(harness, home, root, sessionID, false, &probe, &output, staging); err != nil {
+			if err := collectNativeTree(ctx, harness, home, root, sessionID, false, &probe, &output, staging); err != nil {
 				return nil, err
 			}
 		}
 	}
 	if harness == core.HarnessKindKimi && len(output) > 0 {
-		if err := collectKimiRegistryArtifacts(home, sessionID, &output); err != nil {
+		if err := collectKimiRegistryArtifacts(ctx, home, sessionID, &output); err != nil {
 			return nil, err
 		}
 	}
 	if harness == core.HarnessKindClaude {
-		if err := collectClaudeMemoryArtifacts(home, sessionID, &output); err != nil {
+		if err := collectClaudeMemoryArtifacts(ctx, home, sessionID, &output); err != nil {
 			return nil, err
 		}
 	}
@@ -442,7 +448,7 @@ func collectMuseImportArtifacts(home string, sessionID string, sourcePath string
 		return nil, errors.New("Muse native session ID does not match its source path")
 	}
 	output := []core.NativeArtifact{}
-	if err := collectNativeTree(core.HarnessKindMuse, sessionsRoot, directory, sessionID, false, &codexProbeContext{}, &output, nil); err != nil {
+	if err := collectNativeTree(context.Background(), core.HarnessKindMuse, sessionsRoot, directory, sessionID, false, &codexProbeContext{}, &output, nil); err != nil {
 		return nil, err
 	}
 	if len(output) == 0 {
@@ -455,9 +461,12 @@ func collectMuseImportArtifacts(home string, sessionID string, sourcePath string
 	return output, nil
 }
 
-func collectKimiRegistryArtifacts(home string, sessionID string, output *[]core.NativeArtifact) error {
+func collectKimiRegistryArtifacts(ctx context.Context, home string, sessionID string, output *[]core.NativeArtifact) error {
 	sourceWorkspace, found := "", false
 	for i := range *output {
+		if err := core.LiveSyncProgress(ctx); err != nil {
+			return err
+		}
 		if workspace, ok := kimiSourceWorkspace((*output)[i].RelativePath, sessionID); ok {
 			sourceWorkspace, found = workspace, true
 			break
@@ -472,7 +481,7 @@ func collectKimiRegistryArtifacts(home string, sessionID string, output *[]core.
 	info, err := os.Lstat(workspacesPath)
 	switch {
 	case err == nil:
-		if err := collectKimiWorkspaceRegistry(workspacesPath, info, sourceWorkspace, output); err != nil {
+		if err := collectKimiWorkspaceRegistry(ctx, workspacesPath, info, sourceWorkspace, output); err != nil {
 			return err
 		}
 	case errors.Is(err, fs.ErrNotExist):
@@ -484,7 +493,7 @@ func collectKimiRegistryArtifacts(home string, sessionID string, output *[]core.
 	info, err = os.Lstat(indexPath)
 	switch {
 	case err == nil:
-		return collectKimiSessionIndex(indexPath, info, sessionID, output)
+		return collectKimiSessionIndex(ctx, indexPath, info, sessionID, output)
 	case errors.Is(err, fs.ErrNotExist):
 		return nil
 	default:
@@ -494,17 +503,25 @@ func collectKimiRegistryArtifacts(home string, sessionID string, output *[]core.
 
 // collectKimiWorkspaceRegistry selects the session's source workspace from
 // Kimi's workspace registry.
-func collectKimiWorkspaceRegistry(workspacesPath string, info fs.FileInfo, sourceWorkspace string, output *[]core.NativeArtifact) error {
+func collectKimiWorkspaceRegistry(ctx context.Context, workspacesPath string, info fs.FileInfo, sourceWorkspace string, output *[]core.NativeArtifact) error {
 	if checkpointIsSymlink(info) || !info.Mode().IsRegular() {
 		return errors.New("Kimi workspace registry is not a regular file")
 	}
-	body, err := os.ReadFile(workspacesPath)
+	file, err := os.Open(workspacesPath)
+	if err != nil {
+		return err
+	}
+	defer file.Close() //nolint:errcheck // read-only handle
+	body, err := io.ReadAll(core.LiveSyncReader(ctx, file))
 	if err != nil {
 		return err
 	}
 	workspaces, err := jsonvalue.Parse(body)
 	if err != nil {
 		return fmt.Errorf("parse Kimi workspace registry: %w", err)
+	}
+	if err := core.LiveSyncProgress(ctx); err != nil {
+		return err
 	}
 	registry, _ := workspaces.(jsonvalue.Object)
 	entries, _ := registry.Get("workspaces")
@@ -532,7 +549,7 @@ func collectKimiWorkspaceRegistry(workspacesPath string, info fs.FileInfo, sourc
 
 // collectKimiSessionIndex selects the session's entries from Kimi's session
 // index.
-func collectKimiSessionIndex(indexPath string, info fs.FileInfo, sessionID string, output *[]core.NativeArtifact) error {
+func collectKimiSessionIndex(ctx context.Context, indexPath string, info fs.FileInfo, sessionID string, output *[]core.NativeArtifact) error {
 	if checkpointIsSymlink(info) || !info.Mode().IsRegular() {
 		return errors.New("Kimi session index is not a regular file")
 	}
@@ -542,7 +559,7 @@ func collectKimiSessionIndex(indexPath string, info fs.FileInfo, sessionID strin
 	}
 	defer index.Close() //nolint:errcheck // read-only handle
 	var entries []byte
-	reader := bufio.NewReader(index)
+	reader := bufio.NewReader(core.LiveSyncReader(ctx, index))
 	for lineNumber := 0; ; lineNumber++ {
 		line, more, err := checkpointReadLine(reader)
 		if err != nil {
@@ -550,6 +567,9 @@ func collectKimiSessionIndex(indexPath string, info fs.FileInfo, sessionID strin
 		}
 		if !more {
 			break
+		}
+		if err := core.LiveSyncProgress(ctx); err != nil {
+			return err
 		}
 		if strings.TrimSpace(line) == "" {
 			continue
@@ -635,9 +655,12 @@ func kimiSourceWorkspace(relativePath string, sessionID string) (string, bool) {
 // transcript. On a LocalBare target the harness home is the user's real
 // `~/.claude`, which holds memory for every unrelated project; only the
 // session's own project memory may leave the machine.
-func collectClaudeMemoryArtifacts(home string, sessionID string, output *[]core.NativeArtifact) error {
+func collectClaudeMemoryArtifacts(ctx context.Context, home string, sessionID string, output *[]core.NativeArtifact) error {
 	var slugs []string
 	for i := range *output {
+		if err := core.LiveSyncProgress(ctx); err != nil {
+			return err
+		}
 		if slug, ok := claudeSessionProjectSlug((*output)[i].RelativePath, sessionID); ok {
 			slugs = append(slugs, slug)
 		}
@@ -648,7 +671,7 @@ func collectClaudeMemoryArtifacts(home string, sessionID string, output *[]core.
 	for _, slug := range slices.Compact(slugs) {
 		root := core.Join(core.Join(core.Join(home, "projects"), slug), "memory")
 		if info, err := os.Stat(root); err == nil && info.IsDir() {
-			if err := collectClaudeMemoryTree(home, root, output); err != nil {
+			if err := collectClaudeMemoryTree(ctx, home, root, output); err != nil {
 				return err
 			}
 		}
@@ -673,9 +696,12 @@ func claudeSessionProjectSlug(relativePath string, sessionID string) (string, bo
 	return "", false
 }
 
-func collectClaudeMemoryTree(home string, path string, output *[]core.NativeArtifact) error {
+func collectClaudeMemoryTree(ctx context.Context, home string, path string, output *[]core.NativeArtifact) error {
 	info, err := os.Lstat(path)
 	if err != nil {
+		return err
+	}
+	if err := core.LiveSyncProgress(ctx); err != nil {
 		return err
 	}
 	if checkpointIsSymlink(info) {
@@ -687,7 +713,7 @@ func collectClaudeMemoryTree(home string, path string, output *[]core.NativeArti
 			return err
 		}
 		for _, entry := range entries {
-			if err := collectClaudeMemoryTree(home, core.Join(path, entry.Name()), output); err != nil {
+			if err := collectClaudeMemoryTree(ctx, home, core.Join(path, entry.Name()), output); err != nil {
 				return err
 			}
 		}
@@ -711,15 +737,18 @@ func collectClaudeMemoryTree(home string, path string, output *[]core.NativeArti
 	return nil
 }
 
-func collectNativeTree(harness core.HarnessKind, home string, path string, sessionID string, insideSession bool, probe *codexProbeContext, output *[]core.NativeArtifact, staging *string) error {
+func collectNativeTree(ctx context.Context, harness core.HarnessKind, home string, path string, sessionID string, insideSession bool, probe *codexProbeContext, output *[]core.NativeArtifact, staging *string) error {
 	if harness == core.HarnessKindVibe {
 		relative, ok := checkpointStripPrefix(path, home)
 		if !ok || !isVibeNativeArtifact(relative, sessionID) {
-			return nil
+			return core.LiveSyncProgress(ctx)
 		}
 	}
 	info, err := os.Lstat(path)
 	if err != nil {
+		return err
+	}
+	if err := core.LiveSyncProgress(ctx); err != nil {
 		return err
 	}
 	if checkpointIsSymlink(info) {
@@ -740,7 +769,7 @@ func collectNativeTree(harness core.HarnessKind, home string, path string, sessi
 			return err
 		}
 		for _, entry := range entries {
-			if err := collectNativeTree(harness, home, core.Join(path, entry.Name()), sessionID, inside, probe, output, staging); err != nil {
+			if err := collectNativeTree(ctx, harness, home, core.Join(path, entry.Name()), sessionID, inside, probe, output, staging); err != nil {
 				return err
 			}
 		}
@@ -762,7 +791,7 @@ func collectNativeTree(harness core.HarnessKind, home string, path string, sessi
 	case core.HarnessKindCodex:
 		selected = (strings.Contains(name, sessionID) &&
 			(strings.HasSuffix(name, ".jsonl") || strings.HasSuffix(name, ".jsonl.zst"))) ||
-			(strings.HasSuffix(name, ".jsonl") && codexProbeSelects(probe, path, relative, info, sessionID))
+			(strings.HasSuffix(name, ".jsonl") && codexProbeSelects(ctx, probe, path, relative, info, sessionID))
 	case core.HarnessKindClaude:
 		selected = inside || name == sessionID+".jsonl"
 	case core.HarnessKindKimi:
@@ -787,7 +816,7 @@ func collectNativeTree(harness core.HarnessKind, home string, path string, sessi
 		return fmt.Errorf("unknown harness kind %q", string(harness))
 	}
 	if !selected {
-		return nil
+		return ctx.Err()
 	}
 	if err := validateRelativePath(relative); err != nil {
 		return err
@@ -805,7 +834,7 @@ func collectNativeTree(harness core.HarnessKind, home string, path string, sessi
 					return err
 				}
 			}
-			snapshot, err := sqliteNativeDatabaseSnapshotFile(harness, path, staging)
+			snapshot, err := sqliteNativeDatabaseSnapshotFile(ctx, harness, path, staging)
 			if err != nil {
 				return err
 			}
@@ -1140,7 +1169,7 @@ var opencodeLoginTables = [3]string{"credential", "account", "control_account"}
 // logins are in another file, so its conversation database needs nothing
 // removed.
 func sqliteNativeDatabaseSnapshot(harness core.HarnessKind, path string) ([]byte, error) {
-	snapshot, err := sqliteNativeDatabaseSnapshotFile(harness, path, nil)
+	snapshot, err := sqliteNativeDatabaseSnapshotFile(context.Background(), harness, path, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -1151,10 +1180,9 @@ func sqliteNativeDatabaseSnapshot(harness core.HarnessKind, path string) ([]byte
 // sqliteNativeDatabaseSnapshotFile is that snapshot left in a private
 // temporary file, in staging when it is given. The caller closes and removes
 // it.
-func sqliteNativeDatabaseSnapshotFile(harness core.HarnessKind, path string, staging *string) (*os.File, error) {
+func sqliteNativeDatabaseSnapshotFile(ctx context.Context, harness core.HarnessKind, path string, staging *string) (*os.File, error) {
 	if harness == core.HarnessKindOpenCode {
-		return sqliteSnapshotFileIn(path, "OpenCode", staging, func(copy *sql.Conn) error {
-			ctx := context.Background()
+		return sqliteSnapshotFileIn(ctx, path, "OpenCode", staging, func(copy *sql.Conn) error {
 			for _, table := range opencodeLoginTables {
 				var exists bool
 				if err := copy.QueryRowContext(ctx,
@@ -1174,7 +1202,7 @@ func sqliteNativeDatabaseSnapshotFile(harness core.HarnessKind, path string, sta
 			return err
 		})
 	}
-	return sqliteSnapshotFileIn(path, harness.DisplayName(), staging, func(*sql.Conn) error { return nil })
+	return sqliteSnapshotFileIn(ctx, path, harness.DisplayName(), staging, func(*sql.Conn) error { return nil })
 }
 
 // sqliteSnapshot is a consistent copy of a database a harness may be
@@ -1199,12 +1227,12 @@ func sqliteSnapshot(path string, label string, edit func(*sql.Conn) error) ([]by
 // temporary file. The caller closes and removes it (Rust NamedTempFile
 // removes it on drop), for example with removeSqliteSnapshotFile.
 func sqliteSnapshotFile(path string, label string, edit func(*sql.Conn) error) (*os.File, error) {
-	return sqliteSnapshotFileIn(path, label, nil, edit)
+	return sqliteSnapshotFileIn(context.Background(), path, label, nil, edit)
 }
 
 // sqliteSnapshotFileIn is sqliteSnapshotFile with the temporary file made
 // in staging, when it is given.
-func sqliteSnapshotFileIn(path string, label string, staging *string, edit func(*sql.Conn) error) (*os.File, error) {
+func sqliteSnapshotFileIn(ctx context.Context, path string, label string, staging *string, edit func(*sql.Conn) error) (*os.File, error) {
 	directory := ""
 	if staging != nil {
 		directory = *staging
@@ -1213,7 +1241,7 @@ func sqliteSnapshotFileIn(path string, label string, staging *string, edit func(
 	if err != nil {
 		return nil, fmt.Errorf("create %s snapshot file: %w", label, err)
 	}
-	if err := sqliteCopyInto(path, scratch.Name(), label, edit); err != nil {
+	if err := sqliteCopyInto(ctx, path, scratch.Name(), label, edit); err != nil {
 		removeSqliteSnapshotFile(scratch)
 		return nil, fmt.Errorf("snapshot %s database %s: %w", label, path, err)
 	}
@@ -1234,10 +1262,9 @@ const (
 )
 
 // sqliteCopyInto copies every page of the database at source into the
-// database file at destination in one backup step, then applies edit to the
+// database file at destination in one read transaction, then applies edit to the
 // copy and moves any log the copy keeps into its file.
-func sqliteCopyInto(source string, destination string, label string, edit func(*sql.Conn) error) error {
-	ctx := context.Background()
+func sqliteCopyInto(ctx context.Context, source string, destination string, label string, edit func(*sql.Conn) error) error {
 	sourceDB, err := sql.Open("sqlite", core.SQLiteFileURI(source, "mode=ro"))
 	if err != nil {
 		return err
@@ -1252,10 +1279,16 @@ func sqliteCopyInto(source string, destination string, label string, edit func(*
 	if _, err := sourceConn.ExecContext(ctx, "PRAGMA busy_timeout = 5000"); err != nil {
 		return err
 	}
-	// SQLite's backup takes the destination as a path, whatever its
-	// encoding. Copying every page in one step reads them all in one
-	// transaction, so the copy is consistent, write-ahead log included.
-	err = sourceConn.Raw(func(driverConn any) error {
+	// Hold a single snapshot across backup steps. Without an open read
+	// transaction a concurrent commit could restart every step.
+	if _, err := sourceConn.ExecContext(ctx, "BEGIN"); err != nil {
+		return err
+	}
+	var version int
+	if err := sourceConn.QueryRowContext(ctx, "PRAGMA schema_version").Scan(&version); err != nil {
+		return err
+	}
+	err = sourceConn.Raw(func(driverConn any) (result error) {
 		backuper, ok := driverConn.(interface {
 			NewBackup(string) (*sqlite.Backup, error)
 		})
@@ -1266,40 +1299,53 @@ func sqliteCopyInto(source string, destination string, label string, edit func(*
 		if err != nil {
 			return err
 		}
-		deadline := time.Now().Add(5 * time.Second)
+		defer func() {
+			if err := backup.Finish(); result == nil {
+				result = err
+			}
+		}()
+		var deadline time.Time
 		for {
-			more, err := backup.Step(-1)
-			if err == nil && !more {
-				break
+			if err := ctx.Err(); err != nil {
+				return err
 			}
-			state := "More"
-			if err != nil {
-				var failure *sqlite.Error
-				if !errors.As(err, &failure) {
-					// The step's failure is the one to report; Finish
-					// only releases the backup and repeats it.
-					_ = backup.Finish()
+			// Yield between batches to observe cancellation on large databases.
+			more, err := backup.Step(128)
+			if err == nil {
+				if err := core.LiveSyncProgress(ctx); err != nil {
 					return err
 				}
-				switch failure.Code() & 0xff {
-				case sqliteBusy:
-					state = "Busy"
-				case sqliteLocked:
-					state = "Locked"
-				default:
-					_ = backup.Finish()
-					return err
+				if !more {
+					return nil
 				}
-			}
-			// A writer held the database; wait it out, briefly.
-			if time.Now().Before(deadline) {
-				time.Sleep(50 * time.Millisecond)
+				deadline = time.Time{}
 				continue
 			}
-			_ = backup.Finish()
-			return fmt.Errorf("%s's database stayed busy (%s)", label, state)
+			var failure *sqlite.Error
+			if !errors.As(err, &failure) {
+				return err
+			}
+			var state string
+			switch failure.Code() & 0xff {
+			case sqliteBusy:
+				state = "Busy"
+			case sqliteLocked:
+				state = "Locked"
+			default:
+				return err
+			}
+			if deadline.IsZero() {
+				deadline = time.Now().Add(5 * time.Second)
+			}
+			if !time.Now().Before(deadline) {
+				return fmt.Errorf("%s's database stayed busy (%s)", label, state)
+			}
+			select {
+			case <-ctx.Done():
+				return ctx.Err()
+			case <-time.After(50 * time.Millisecond):
+			}
 		}
-		return backup.Finish()
 	})
 	if err != nil {
 		return err
@@ -1360,7 +1406,7 @@ func kimiSessionArtifact(relative string, sessionID string) bool {
 // local time, historical rollouts are never rewritten, and hel's own restore
 // rewrites the files it installs with a fresh mtime. A rollout last modified
 // before the session was created cannot mention that session.
-func codexProbeSelects(probe *codexProbeContext, path string, relative string, info fs.FileInfo, sessionID string) bool {
+func codexProbeSelects(ctx context.Context, probe *codexProbeContext, path string, relative string, info fs.FileInfo, sessionID string) bool {
 	// An unreadable mtime or a non-UUIDv7 session ID fails open into the
 	// probe.
 	if probe.floorMs != nil {
@@ -1374,7 +1420,7 @@ func codexProbeSelects(probe *codexProbeContext, path string, relative string, i
 			return false
 		}
 	}
-	if codexRolloutHasThreadID(path, sessionID) {
+	if codexRolloutHasThreadID(ctx, path, sessionID) {
 		return true
 	}
 	if probe.cache != nil {
@@ -1383,13 +1429,13 @@ func codexProbeSelects(probe *codexProbeContext, path string, relative string, i
 	return false
 }
 
-func codexRolloutHasThreadID(path string, threadID string) bool {
+func codexRolloutHasThreadID(ctx context.Context, path string, threadID string) bool {
 	file, err := os.Open(path)
 	if err != nil {
 		return false
 	}
 	defer file.Close() //nolint:errcheck // read-only handle
-	reader := bufio.NewReader(file)
+	reader := bufio.NewReader(core.LiveSyncReader(ctx, file))
 	for range 8 {
 		line, err := reader.ReadString('\n')
 		if err != nil && !errors.Is(err, io.EOF) {

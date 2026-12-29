@@ -1385,7 +1385,7 @@ func TestLiveSyncSqliteStagingKeepsWalAndRemovesCredentials(t *testing.T) {
 	execTestDatabase(t, live, "PRAGMA journal_mode=WAL")
 	execTestDatabase(t, live, "PRAGMA wal_autocheckpoint=0")
 	execTestDatabase(t, live, "CREATE TABLE credential (secret TEXT); INSERT INTO credential VALUES ('secret'); CREATE TABLE session (value TEXT); INSERT INTO session VALUES ('live');")
-	selected := checkpointMust(CollectNativeSyncArtifacts(core.HarnessKindOpenCode, home, "session", false, staging))(t)
+	selected := checkpointMust(CollectNativeSyncArtifacts(t.Context(), core.HarnessKindOpenCode, home, "session", false, staging))(t)
 	if len(selected) != 1 {
 		t.Fatalf("selected %d artifacts: %+v", len(selected), selected)
 	}

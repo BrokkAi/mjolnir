@@ -42,20 +42,27 @@ type IdleWorkspaceLease struct {
 // worker that Restart or Suspend is about to stop: it cancels the running one,
 // waits for it to end, and lets none start until the guard is released. The
 // session's actor runs a cancelled sync again afterwards. Take it without
-// daemon handoff admission, because the wait has no bound of its own, and
+// daemon handoff admission, so shutdown can interrupt the wait, and
 // before the idle lease, so the lease never takes the connection from a
 // running sync. A swap that retries on its own takes the slot only when it is
 // free, so that its attempts never keep a sync from finishing.
 func holdLiveSyncForWorkerStop(ctx context.Context, executor core.CommandExecutor, manager *sessionruntime.SessionManagerControl, sessionID string) (*core.ProjectMemorySyncGuard, error) {
-	// The wait is for a slot, so it does not count against a deadline.
+	// Give the slot its own idle reservation window. Waiting must not use up
+	// the deadline for the operation that follows.
 	slotWait := executor.PauseDeadline()
 	defer slotWait.End()
-	wait, finish := core.CommandExecutorCancellationContext(ctx, executor, "wait for live sync before stopping the worker")
+	bounded, cancel := context.WithTimeout(ctx, idleWorkerReservationTimeout)
+	defer cancel()
+	wait, finish := core.CommandExecutorCancellationContext(bounded, executor, "wait for live sync before stopping the worker")
 	guard, err := manager.HoldLiveSync(wait, sessionID)
+	// A free slot can win even when cancellation is already observable.
+	if err == nil {
+		err = wait.Err()
+	}
 	finish(&err)
 	if err != nil {
 		guard.Release()
-		return nil, err
+		return nil, fmt.Errorf("wait for live sync before stopping the worker: %w", err)
 	}
 	return guard, nil
 }

@@ -70,6 +70,12 @@ func (BoundedFrameErrorTooLarge) isBoundedFrameError() {}
 // its newline. The limit is enforced while reading, so an unterminated stream
 // never buffers more than the limit.
 func ReadBoundedFrame(reader *bufio.Reader, maximumBytes int) (BoundedFrame, error) {
+	return ReadBoundedFrameWithProgress(reader, maximumBytes, nil)
+}
+
+// ReadBoundedFrameWithProgress also reports each part read from the wire,
+// including a partial frame on a slow bulk connection.
+func ReadBoundedFrameWithProgress(reader *bufio.Reader, maximumBytes int, progress func()) (BoundedFrame, error) {
 	var frame []byte
 	for {
 		if _, err := reader.Peek(1); err != nil {
@@ -91,6 +97,9 @@ func ReadBoundedFrame(reader *bufio.Reader, maximumBytes int) (BoundedFrame, err
 			return nil, BoundedFrameErrorTooLarge{}
 		}
 		frame = append(frame, available[:content]...)
+		if progress != nil {
+			progress()
+		}
 		if newline >= 0 {
 			// Discarding bytes already buffered cannot fail.
 			_, _ = reader.Discard(content + 1)
