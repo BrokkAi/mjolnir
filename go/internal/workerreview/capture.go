@@ -212,20 +212,14 @@ func capturePushableCommits(runner checkpoint.GitCommandRunner, root string, ses
 	if defaultRef != nil {
 		def = &defaultRef.Ref
 	}
-	headRef, err := captureRun(runner, root, []string{"symbolic-ref", "-q", "HEAD"})
+	headRef, err := checkpoint.SymbolicHead(runner, root)
 	if err != nil {
 		return PushCapture{}, err
 	}
-	if headRef.Status != 0 && headRef.Status != 1 {
-		return PushCapture{}, fmt.Errorf("read HEAD branch: %s", captureLossy(headRef.Stderr))
-	}
-	headRefValid := utf8.Valid(headRef.Stdout)
-	branchUTF8 := headRefValid || headRef.Status == 1
+	branchUTF8 := utf8.ValidString(headRef)
 	var branch *string
-	if headRefValid {
-		if name, ok := strings.CutPrefix(strings.TrimSpace(string(headRef.Stdout)), "refs/heads/"); ok {
-			branch = &name
-		}
+	if branchUTF8 {
+		branch = core.LocalBranchName(headRef)
 	}
 	onDefault := branch != nil && (*branch == "main" || *branch == "master" || (defaultRef != nil && defaultRef.Branch == *branch))
 	originID, err := originURLID(runner, root)

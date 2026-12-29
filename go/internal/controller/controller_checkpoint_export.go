@@ -477,15 +477,12 @@ func scratchWorktree(record *core.SessionRecord, directory string, topLevel stri
 		SourceProjectDirectory: "",
 		SourceRepository:       filepath.Join(directory, "no-local-source"),
 		WorktreeRoot:           topLevel,
-		Branch:                 "",
+		Branch:                 stringOrEmpty(metadata.Branch),
 		Target:                 core.ManagedWorktreeTargetLocal{},
 	}
 	if recorded != nil {
 		worktree.SourceProjectDirectory = recorded.SourceProjectDirectory
 		worktree.SourceRepository = recorded.SourceRepository
-	}
-	if branch := metadata.BranchName(); branch != nil {
-		worktree.Branch = *branch
 	}
 	if record.ManagedWorktree != nil && record.ManagedWorktree.BaseCommit != nil {
 		base := *record.ManagedWorktree.BaseCommit

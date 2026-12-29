@@ -835,13 +835,11 @@ func collectGitIdentity(runner GitCommandRunner, repository string, head Snapsho
 	if err != nil {
 		return collectedGitIdentity{}, err
 	}
-	// A symbolic ref outside refs/heads/ is recorded detached at its commit.
-	var branch *string
-	if name, ok := strings.CutPrefix(head.Name, "refs/heads/"); ok {
-		if err := validateHeadName(name); err != nil {
+	branch := head.BranchName()
+	if branch != nil {
+		if err := validateHeadName(*branch); err != nil {
 			return collectedGitIdentity{}, err
 		}
-		branch = &name
 	}
 	return collectedGitIdentity{origin: origin, pushURLs: pushURLs, head: head, branch: branch}, nil
 }
@@ -4438,13 +4436,9 @@ func prepareLinkedWorktrees[B repositoryPayloadBody](
 			return nil, fmt.Errorf("%s: %w", describe("read the HEAD"), err)
 		}
 		headCommit := head.Commit
-		var branch *string
-		if head.Kind != core.SnapshotHeadDetached {
-			short, ok := strings.CutPrefix(head.Name, "refs/heads/")
-			if !ok {
-				return nil, fmt.Errorf("linked worktree %s has HEAD at %s, not a branch", name, head.Name)
-			}
-			branch = &short
+		branch := head.BranchName()
+		if head.Kind != core.SnapshotHeadDetached && branch == nil {
+			return nil, fmt.Errorf("linked worktree %s has HEAD at %s, not a branch", name, head.Name)
 		}
 		prepared[index].branch = branch
 		locked, err := gitPaths(runner, directory, []string{"locked"})
@@ -5550,20 +5544,16 @@ func readBranchHolders(runner GitCommandRunner, repository string, excludeCurren
 		return nil, err
 	}
 	if excludeCurrent {
-		current, err := runGit(runner, repository, []string{"symbolic-ref", "--quiet", "HEAD"}, nil)
+		current, err := SymbolicHead(runner, repository)
 		if err != nil {
 			return nil, err
 		}
-		switch current.Status {
-		case 0:
-			head, err := branches.Resolve(strings.TrimRight(string(current.Stdout), "\r\n"))
+		if current != "" {
+			head, err := branches.Resolve(current)
 			if err != nil {
 				return nil, err
 			}
 			branches.Checkouts[head]--
-		case 1: // detached
-		default:
-			return nil, gitFailure("read current restore branch", &current)
 		}
 		// Another registration may disappear during the read. Identify
 		// our own by name without resolving the other directories.
@@ -7373,7 +7363,7 @@ func resolveCommit(runner GitCommandRunner, topLevel string, base string) (strin
 // from a seed repository also holds what the seed gained since. Nil bundles
 // every local branch and tag of a checkout that owns its Git directory. A
 // linked worktree shares branches and tags with its siblings, so it bundles
-// only its own `HEAD` and the branch checked out there.
+// only its own `HEAD` and the ref it names, if any.
 func SessionBundleBytes(runner GitCommandRunner, repository string, base *string, branch *string, fallbackOrigin bool, selectedRefs []string) ([]byte, SessionExportError) {
 	failed := func(err error) ([]byte, SessionExportError) {
 		return nil, SessionExportErrorFailed{Err: err}
@@ -7419,34 +7409,21 @@ func SessionBundleBytes(runner GitCommandRunner, repository string, base *string
 	if err != nil {
 		return failed(err)
 	}
-	head, err := headOID(runner, topLevel)
+	head, err := readHeadBytes(runner, topLevel)
 	if err != nil {
 		return failed(err)
 	}
-	if head != "" {
+	if head.Commit != "" {
 		revisions.tips = []string{"HEAD"}
 	}
 	ownRefs := selectedRefs
-	if selectedRefs == nil && !ownsGitDir && head == "" {
+	if selectedRefs == nil && !ownsGitDir {
 		ownRefs = []string{}
-	} else if selectedRefs == nil && !ownsGitDir {
-		// Git lets one worktree hold a branch, and it names the same commit
-		// as `HEAD`; a detached `HEAD` has none.
-		branch, err := runGit(runner, topLevel, []string{"symbolic-ref", "--quiet", "HEAD"}, nil)
-		if err != nil {
-			return failed(err)
-		}
-		switch branch.Status {
-		case 0:
-			name, err := trimOutput(branch.Stdout, "read the checked-out branch")
-			if err != nil {
+		if head.Commit != "" && head.Name != "" {
+			if err := validateHeadName(head.Name); err != nil {
 				return failed(err)
 			}
-			ownRefs = []string{name}
-		case 1:
-			ownRefs = []string{}
-		default:
-			return failed(gitFailure("read the checked-out branch", &branch))
+			ownRefs = []string{head.Name}
 		}
 	}
 	if ownRefs == nil {
