@@ -110,27 +110,27 @@ func SpawnChildInJob(command *exec.Cmd) (*OwnedJob, error) {
 	if err != nil {
 		return nil, err
 	}
-	err = withWindowsSpawnGate(func() error {
-		process, err := createWindowsProcess(command, [3]*os.File{stdin, stdout, stderr}, sys, windows.Handle(job.handle))
-		if err != nil {
-			return ClassifyStartFailure(command, err)
-		}
-		defer func() { _ = windows.CloseHandle(process.Process) }()
-		// Keep the original handle open so even an already-exited child's
-		// PID cannot be reused while os.FindProcess acquires its handle.
-		child, err := os.FindProcess(int(process.ProcessId))
-		if err != nil {
-			job.close()
-			_, waitErr := windows.WaitForSingleObject(process.Process, windows.INFINITE)
-			return errors.Join(err, waitErr)
-		}
-		command.Process = child
-		return nil
+	// Once CreateProcess returns, the child is in the worker's job, where
+	// quiescence finds it; only the creation needs the spawn gate.
+	var process *windows.ProcessInformation
+	err = withWindowsSpawnGate(func() (err error) {
+		process, err = createWindowsProcess(command, [3]*os.File{stdin, stdout, stderr}, sys, windows.Handle(job.handle))
+		return err
 	})
 	if err != nil {
 		job.close()
-		return nil, err
+		return nil, ClassifyStartFailure(command, err)
 	}
+	defer func() { _ = windows.CloseHandle(process.Process) }()
+	// Keep the original handle open so even an already-exited child's
+	// PID cannot be reused while os.FindProcess acquires its handle.
+	child, err := os.FindProcess(int(process.ProcessId))
+	if err != nil {
+		job.close()
+		_, waitErr := windows.WaitForSingleObject(process.Process, windows.INFINITE)
+		return nil, errors.Join(err, waitErr)
+	}
+	command.Process = child
 	return job, nil
 }
 
