@@ -394,35 +394,99 @@ func (j *OwnedJob) TerminateAndWait(exitCode uint32, timeout time.Duration) erro
 // WorkerJobName is the name of the job a worker with this pid and process
 // birth puts itself in.
 func WorkerJobName(pid uint32, processBirth string) string {
+	return workerObjectName("mj-worker", pid, processBirth)
+}
+
+// WorkerStopEventName is the name of the event a worker with this pid and
+// process birth waits on for a graceful stop, which Windows has in place of
+// SIGTERM. Like the job's name it carries the birth, so a stop never signals
+// a later process that reuses the pid.
+func WorkerStopEventName(pid uint32, processBirth string) string {
+	return workerObjectName("mj-worker-stop", pid, processBirth)
+}
+
+// workerObjectName is the session-local name of a kernel object that belongs
+// to the worker with this pid and process birth.
+func workerObjectName(prefix string, pid uint32, processBirth string) string {
 	sanitized := strings.Map(func(r rune) rune {
 		if r < 0x80 && (r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || r == '-' || r == '_') {
 			return r
 		}
 		return '-'
 	}, processBirth)
-	return fmt.Sprintf(`Local\mj-worker-%d-%s`, pid, sanitized)
+	return fmt.Sprintf(`Local\%s-%d-%s`, prefix, pid, sanitized)
+}
+
+// CreateNamedEvent creates the unsignaled manual-reset event called name,
+// with the default security of this process's token and a handle that
+// children do not inherit. A name another process already holds is an
+// error, because the name must identify this process alone.
+func CreateNamedEvent(name string) (windows.Handle, error) {
+	wide, err := windows.UTF16PtrFromString(name)
+	if err != nil {
+		return 0, err
+	}
+	handle, err := windows.CreateEvent(nil, 1, 0, wide)
+	if err != nil {
+		if handle != 0 {
+			_ = windows.CloseHandle(handle)
+		}
+		return 0, fmt.Errorf("create event %s: %w", name, err)
+	}
+	return handle, nil
+}
+
+// SignalNamedEvent sets the event called name; false when no such event
+// exists.
+func SignalNamedEvent(name string) (bool, error) {
+	wide, err := windows.UTF16PtrFromString(name)
+	if err != nil {
+		return false, err
+	}
+	handle, err := windows.OpenEvent(windows.EVENT_MODIFY_STATE, false, wide)
+	if err != nil {
+		if errors.Is(err, windows.ERROR_FILE_NOT_FOUND) {
+			return false, nil
+		}
+		return false, fmt.Errorf("open event %s: %w", name, err)
+	}
+	defer func() { _ = windows.CloseHandle(handle) }()
+	if err := windows.SetEvent(handle); err != nil {
+		return false, fmt.Errorf("set event %s: %w", name, err)
+	}
+	return true, nil
 }
 
 // TerminateAndWaitNamedJob terminates the job called name and waits for it;
 // false when no such job exists.
 func TerminateAndWaitNamedJob(name string, timeout time.Duration) (bool, error) {
-	wide, err := windows.UTF16PtrFromString(name)
-	if err != nil {
+	job, found, err := OpenNamedJob(name)
+	if err != nil || !found {
 		return false, err
 	}
-	handle, _, callError := procOpenJobObjectW.Call(uintptr(jobObjectTerminate|jobObjectQuery), 0, uintptr(unsafe.Pointer(wide)))
-	if handle == 0 {
-		if errors.Is(callError, windows.ERROR_FILE_NOT_FOUND) {
-			return false, nil
-		}
-		return false, callError
-	}
-	job := &OwnedJob{handle: handle}
 	defer job.close()
 	if err := job.TerminateAndWait(1, timeout); err != nil {
 		return false, err
 	}
 	return true, nil
+}
+
+// OpenNamedJob opens the job called name to terminate and wait for it; false
+// when no such job exists. While the handle is open the job outlives its
+// other handles, so KILL_ON_JOB_CLOSE cannot start an unawaited teardown.
+func OpenNamedJob(name string) (*OwnedJob, bool, error) {
+	wide, err := windows.UTF16PtrFromString(name)
+	if err != nil {
+		return nil, false, err
+	}
+	handle, _, callError := procOpenJobObjectW.Call(uintptr(jobObjectTerminate|jobObjectQuery), 0, uintptr(unsafe.Pointer(wide)))
+	if handle == 0 {
+		if errors.Is(callError, windows.ERROR_FILE_NOT_FOUND) {
+			return nil, false, nil
+		}
+		return nil, false, callError
+	}
+	return &OwnedJob{handle: handle}, true, nil
 }
 
 // ProcessBirthIdentity is the birth identity of process pid: its creation
@@ -460,37 +524,41 @@ func parseWindowsBirthFiletime(birth string) (uint64, bool) {
 }
 
 // WaitForProcessExitByBirth waits, up to timeout, for the process pid whose
-// birth identity is processBirth to exit. A process that is gone, or whose pid
-// another process now holds, needs no wait.
-func WaitForProcessExitByBirth(pid uint32, processBirth string, timeout time.Duration) error {
+// birth identity is processBirth to exit, and reports whether it did. A
+// process that is gone, or whose pid another process now holds, has exited.
+// A timeout is not an error: it returns false.
+func WaitForProcessExitByBirth(pid uint32, processBirth string, timeout time.Duration) (bool, error) {
 	expected, ok := parseWindowsBirthFiletime(processBirth)
 	if !ok {
-		return errors.New("invalid Windows process birth identity")
+		return false, errors.New("invalid Windows process birth identity")
 	}
 	handle, err := windows.OpenProcess(windows.PROCESS_QUERY_LIMITED_INFORMATION|processSynchronize, false, pid)
 	if err != nil {
 		if errors.Is(err, windows.ERROR_INVALID_PARAMETER) || errors.Is(err, windows.ERROR_NOT_FOUND) {
-			return nil
+			return true, nil
 		}
-		return fmt.Errorf("open process %d: %w", pid, err)
+		return false, fmt.Errorf("open process %d: %w", pid, err)
 	}
 	defer windows.CloseHandle(handle)
 	birth, err := processCreationTime(handle)
 	if err != nil {
-		return fmt.Errorf("get process creation time: %w", err)
+		return false, fmt.Errorf("get process creation time: %w", err)
 	}
 	if birth != expected {
-		return nil
+		return true, nil
 	}
-	millis := uint32(min(timeout.Milliseconds(), int64(^uint32(0)-1)))
+	millis := uint32(min(max(timeout, 0).Milliseconds(), int64(^uint32(0)-1)))
 	event, err := windows.WaitForSingleObject(handle, millis)
-	if err != nil {
-		return fmt.Errorf("wait for process exit: %w", err)
+	switch {
+	case err != nil:
+		return false, fmt.Errorf("wait for process exit: %w", err)
+	case event == windows.WAIT_OBJECT_0:
+		return true, nil
+	case event == uint32(windows.WAIT_TIMEOUT):
+		return false, nil
+	default:
+		return false, fmt.Errorf("wait for process %d: unexpected wait result %d", pid, event)
 	}
-	if event == uint32(windows.WAIT_TIMEOUT) {
-		return fmt.Errorf("process %d did not exit before teardown deadline", pid)
-	}
-	return nil
 }
 
 // SpawnDetachedWorkerWindows starts command detached from this process, its
