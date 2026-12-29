@@ -7,6 +7,7 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -22,18 +23,22 @@ type projectPreflightHost struct {
 	linux, cancelled bool
 	// hung is a shell that never answers `uname` before the probe's
 	// deadline; onProbe runs while the host is being asked.
-	hung         bool
-	onProbe      func()
-	uname        int
-	present      bool
-	ensureErr    error
-	publications int
-	commands     int
-	ensures      int
+	hung          bool
+	onProbe       func()
+	onCancelCheck func()
+	uname         int
+	present       bool
+	ensureErr     error
+	publications  int
+	commands      int
+	ensures       int
 }
 
 func (h *projectPreflightHost) CancellationRequested() bool { return h.cancelled || h.hung }
 func (h *projectPreflightHost) CancellationRequestedWithoutDeadline() bool {
+	if h.onCancelCheck != nil {
+		h.onCancelCheck()
+	}
 	return h.cancelled
 }
 func (h *projectPreflightHost) Execute(command *core.CommandSpec) (core.CommandOutput, error) {
@@ -197,6 +202,15 @@ func TestDetectLaunchWindows(t *testing.T) {
 	if n, err := detectLaunchWindows(&config, bare, path, host); err != nil || n != nil || config.Targets["win"].SSHConnection().Os.IsWindows() || read() != original {
 		t.Fatalf("deadline notice=%v err=%v", n, err)
 	}
+	t.Run("handoff during probe", func(t *testing.T) {
+		gate := core.UpgradeGate()
+		defer gate.ExpireDrainForTest()
+		h := &projectPreflightHost{t: t, onProbe: gate.BeginDraining}
+		n, err := detectLaunchWindows(&config, bare, path, h)
+		if !isUpgradeHandoffRefusal(err) || n != nil || read() != original {
+			t.Fatalf("draining notice=%v err=%v config=%s", n, err, read())
+		}
+	})
 	host.hung = false
 	config.Targets["podman"] = core.TargetTemplateSshPodman{SSH: bare.SSH, ContainerTemplate: core.ContainerTemplate{Image: "example.test/image"}}
 	if _, err := detectLaunchWindows(&config, config.Targets["podman"], path, host); err == nil || !strings.Contains(err.Error(), "Remove that runtime") || read() != original {
@@ -233,8 +247,20 @@ func TestDetectLaunchWindows(t *testing.T) {
 		t.Fatalf("stale notice=%v err=%v", n, err)
 	}
 	concurrent := config
+	held := func() bool { return slices.Contains(core.UpgradeActiveLabels(), "windows detection save") }
+	sawSave := false
+	// ConfigUpdateToCancellable checks cancellation under the config lock.
+	host.onCancelCheck = func() { sawSave = sawSave || held() }
+	host.onProbe = func() {
+		if held() {
+			t.Fatal("SSH probe held save admission")
+		}
+	}
 	if n, err := detectLaunchWindows(&config, bare, path, host); err != nil || n == nil || !config.Targets["win"].SSHConnection().Os.IsWindows() {
 		t.Fatalf("Windows notice=%v err=%v", n, err)
+	}
+	if !sawSave || held() {
+		t.Fatalf("save admitted=%v remaining work=%v", sawSave, core.UpgradeActiveLabels())
 	}
 	disk, err := core.ConfigLoadFrom(path)
 	if err != nil || !disk.Machines["win"].(core.MachineSsh).SSH.Os.IsWindows() {

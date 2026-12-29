@@ -1016,6 +1016,11 @@ func detectLaunchWindows(config *core.Config, target core.TargetTemplate, path s
 	// that has nothing to record ends with errNothingToRecord instead.
 	errNothingToRecord := errors.New("no Windows machine edit needed")
 	var latest core.Config
+	work, err := core.UpgradeActivityUnlessDraining("windows detection save")
+	if err != nil {
+		return nil, err
+	}
+	defer work.Release()
 	_, _, err = core.ConfigUpdateToCancellable(path, executor.CancellationRequestedWithoutDeadline, func(disk *core.Config) (struct{}, error) {
 		updated, changed, err := disk.WithDetectedWindows(id, *asked)
 		if err != nil {
