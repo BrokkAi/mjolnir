@@ -3,7 +3,8 @@
 // Bounded model of one sub-agent's worker ownership: park, wake, close and
 // startup-failure stop, under crashes, a draining handoff, worker
 // replacement and concurrent input. It runs the production decisions of
-// child_park_machine, move_machine and worker_restart_machine.
+// child_park_machine, mailbox_delivery_machine, move_machine and
+// worker_restart_machine.
 //
 // The durable store (record, native id, restart intent, outbox mail, startup
 // group) is separate from the volatile daemon world (lifecycle registry,
@@ -90,6 +91,18 @@ const (
 	cpMutantTeardownKeepsIntent
 	// Wake preparation and readiness hold handoff admission.
 	cpMutantHoldsAdmissionAcrossWaits
+	// #1819: yield between the durable wake write and its reply.
+	cpMutantYieldsDuringLaunch
+	// #1819: the launch takes admission while a handoff drains.
+	cpMutantLaunchIgnoresDrain
+	// #1819: a registered close alone settles pending mail.
+	cpMutantCloseDropsMail
+	// A permanent close reports a fenced attempt as a definite failure.
+	cpMutantCloseFailsAttempt
+	// A close forgets an attempt recorded before the actor could submit.
+	cpMutantCloseForgetsRecordedAttempt
+	// A sweep trusts the parked record despite the registered close.
+	cpMutantMailIgnoresClose
 	// A foreground lifecycle that does not queue behind the park writes the
 	// close while the park still holds a stale clone.
 	cpMutantCloseBypassesRegistry
@@ -158,6 +171,26 @@ const (
 	cpInpRefused
 )
 
+type cpMailState uint8
+
+const (
+	cpNoMail cpMailState = iota
+	cpPendingMail
+	cpRecordedMail  // durable attempt with a submit still to run in this daemon
+	cpAttemptedMail // durable attempt awaiting another sweep
+)
+
+func (mail cpMailState) hasAttempt() bool {
+	return mail == cpRecordedMail || mail == cpAttemptedMail
+}
+
+func (mail cpMailState) row() OutboxRow {
+	if mail.hasAttempt() {
+		return OutboxRow{AttemptID: new("attempt")}
+	}
+	return OutboxRow{}
+}
+
 type cpPStep uint8
 
 const (
@@ -174,7 +207,7 @@ type cpUStep uint8
 const (
 	cpUStepAdmitted cpUStep = iota
 	cpUStepDecided
-	cpUStepPrepared
+	cpUStepLaunching
 	cpUStepCommitted
 	cpUStepStarted
 	// cpUStepRolledBack: rollback written, intent not yet released (only
@@ -354,6 +387,9 @@ const (
 	cpRejectionDropped     uint32 = 1 << 14
 	cpWoke                 uint32 = 1 << 15
 	cpBusyLeftRunning      uint32 = 1 << 16
+	cpMailDroppedOnClose   uint32 = 1 << 17
+	cpLostMailUncertainty  uint32 = 1 << 18
+	cpWrongCloseSweep      uint32 = 1 << 19
 )
 
 type cpState struct {
@@ -361,7 +397,7 @@ type cpState struct {
 	rec    cpRec
 	native bool
 	intent cpPhase
-	mail   bool
+	mail   cpMailState
 	group  cpGroup
 	// legacyIntent: the intent predates the wake protocol (a legacy row).
 	legacyIntent bool
@@ -467,10 +503,10 @@ const (
 	cpUnparkFails
 	cpInputDeliver
 	cpMailDeliver
-	cpUnparkRequest
+	cpMailSubmit
 	cpUnparkAdmit
 	cpUnparkDecide
-	cpUnparkPrepare
+	cpUnparkAdmitLaunch
 	cpUnparkCommit
 	cpUnparkStart
 	cpUnparkObserve
@@ -570,17 +606,136 @@ func cpCanSubmit(s *cpState) bool {
 	return s.worker == cpWorkerAlive && s.ready && !cpLeased(s)
 }
 
+// cpMailDisposition reads the durable snapshot only. The model covers a
+// permanent child close and terminal (archived) errors.
+func cpMailDisposition(rec cpRec) RecipientDisposition {
+	state := rec.st()
+	var durable *CloseKind
+	if rec == cpRecClosing {
+		durable = new(CloseKindClose)
+	}
+	return RecipientDispositionOf(&state, durable, nil, rec == cpRecError, true, false)
+}
+
+// A durable close settles attempted mail as uncertain. Unattempted mail
+// waits for a sweep refusal or the final Stopped prune.
+func (c *cpChild) settleMail(s *cpState, policy UnattemptedDisposition) {
+	if s.mail == cpNoMail {
+		return
+	}
+	row := s.mail.row()
+	if c.mutant == cpMutantCloseForgetsRecordedAttempt && s.mail == cpRecordedMail && s.rec == cpRecClosing {
+		row.AttemptID = nil
+	}
+	decision := SettleForRecipient(&row, cpMailDisposition(s.rec), policy, "closed")
+	if s.mail.hasAttempt() {
+		if c.mutant == cpMutantCloseFailsAttempt && s.mail == cpAttemptedMail {
+			decision = RowDecisionFailed{Reason: "closed"}
+		}
+		// Keep the verdict before collapsing settled rows out of the outbox.
+		if _, uncertain := decision.(RowDecisionUncertain); !uncertain {
+			s.ghost |= cpLostMailUncertainty
+		}
+	}
+	if _, unchanged := decision.(RowDecisionUnchanged); !unchanged {
+		s.mail = cpNoMail
+	}
+}
+
+// A close may register between the delivery's wake request and admission.
+func (s *cpState) requestWake() {
+	if s.lc.kind == cpLcNone && !s.draining && s.closeWait == cpOptNone {
+		s.wakePending = true
+	}
+}
+
+// deliverMail models one sweep of a parent's message. The registered close
+// suppresses a wake, but only the durable snapshot decides recipient readiness.
+func (c *cpChild) deliverMail(s *cpState) {
+	d := DeliveryRecover("child", []DeliveryRow{{Key: "mail"}})
+	step := func(event DeliveryEvent) DeliveryEffect {
+		effects := DeliveryStep(&d, event)
+		if len(effects) != 1 {
+			panic("expected one mailbox delivery effect")
+		}
+		return effects[0]
+	}
+	persist := step(DeliveryEventSweep{AttemptID: "attempt"}).(DeliveryEffectPersistRow)
+	closingParked := s.closeReq && s.rec == cpRecParked
+	parked := c.life(s).WantsWake()
+	if c.mutant == cpMutantMailIgnoresClose && closingParked {
+		parked = true
+	}
+	observed := step(DeliveryEventRecipientObserved{Parked: parked, Unpark: true})
+	if !isDeliveryEffect[DeliveryEffectProceed](observed) {
+		if closingParked {
+			s.ghost |= cpWrongCloseSweep
+		}
+		if isDeliveryEffect[DeliveryEffectUnpark](observed) {
+			s.requestWake()
+		}
+		return
+	}
+	disposition := cpMailDisposition(s.rec)
+	ready := step(DeliveryEventRecipientReady{State: s.rec.st(), Disposition: disposition, RefuseClosed: true})
+	if closingParked && !isDeliveryEffect[DeliveryEffectHold](ready) {
+		s.ghost |= cpWrongCloseSweep
+	}
+	if isDeliveryEffect[DeliveryEffectRefuse](ready) {
+		c.settleMail(s, UnattemptedDispositionFail)
+		return
+	}
+	if !isDeliveryEffect[DeliveryEffectProceed](ready) || !cpCanSubmit(s) {
+		return
+	}
+	row := s.mail.row()
+	if _, ok := ApplyRow(&row, persist.Event).(RowDecisionBeginAttempt); !ok {
+		panic("pending mail must allow an attempt")
+	}
+	if !isDeliveryEffect[DeliveryEffectSubmit](step(DeliveryEventAttemptRecorded{})) {
+		panic("recorded attempt must submit")
+	}
+	if s.mail == cpPendingMail {
+		// BeginMailboxAttempt committed. A close can beat actor submission.
+		s.mail = cpRecordedMail
+		return
+	}
+	// Replacing a retry's attempt ID adds no evidence. Collapse it into
+	// submission so a persistent fence cannot produce a retry cycle.
+	s.submitMail()
+}
+
+// SubmitActorCommand checks the gate and recipient again at submission.
+func (s *cpState) submitMail() {
+	var active *CloseKind
+	if s.closeReq {
+		active = new(CloseKindClose)
+	}
+	fence := SubmissionFence(cpMailDisposition(s.rec), active, RelayCommandDeliverMailboxEvent{})
+	if fence.Refuse || !s.rec.st().HasLiveWorker() || !cpCanSubmit(s) {
+		s.mail = cpAttemptedMail
+		return
+	}
+	s.mail = cpNoMail
+	s.queued = true
+}
+
 // holdsAdmission: whether a lifecycle step holds daemon-handoff admission.
 func (c *cpChild) holdsAdmission(lc cpLc) bool {
 	switch lc.kind {
 	case cpLcNone:
 		return false
 	case cpLcUnpark:
-		// Preparation and readiness are resumable: a handoff cancels them.
-		if lc.ustep == cpUStepPrepared || lc.ustep == cpUStepStarted {
+		// The lifecycle yields before staging and entering the foreground
+		// gate. Launch holds through the start reply, then yields for readiness.
+		switch lc.ustep {
+		case cpUStepAdmitted, cpUStepDecided, cpUStepStarted:
 			return c.mutant == cpMutantHoldsAdmissionAcrossWaits
+		case cpUStepLaunching:
+			return !(c.mutant == cpMutantYieldsDuringLaunch && lc.sent == cpSentYes)
+		case cpUStepCommitHalf, cpUStepCommitted, cpUStepRolledBack:
+			return true
 		}
-		return true
 	case cpLcPark, cpLcClose:
 		return true
 	}
@@ -660,6 +815,10 @@ func (c *cpChild) startsCommitted(lc cpLc) bool {
 }
 
 func cpReleaseWorld(n *cpState) {
+	// Only the submit continuation is volatile.
+	if n.mail == cpRecordedMail {
+		n.mail = cpAttemptedMail
+	}
 	n.lc = cpLc{}
 	// The connection drops with the daemon, and the worker releases its
 	// barrier.
@@ -689,7 +848,7 @@ func (c *cpChild) parkMayRetry(s *cpState) bool {
 	case c.mutant == cpMutantParkNeverRetries:
 		return false
 	case s.parkBlock == cpBlockerMail:
-		return !s.mail
+		return s.mail == cpNoMail
 	case s.parkBlock == cpBlockerWork:
 		return cpIdle(s)
 	case s.parkBlock == cpBlockerAdmission:
@@ -799,7 +958,7 @@ func (c *cpChild) Actions(s cpState) []cpAction {
 	if c.fault(&s, cpSend) && s.inp == cpInpNone {
 		push(cpSendInput)
 	}
-	if c.fault(&s, cpMail) && !s.mail {
+	if c.fault(&s, cpMail) && s.mail == cpNoMail {
 		push(cpMailArrives)
 	}
 	if c.fault(&s, cpCloseFault) &&
@@ -903,15 +1062,12 @@ func (c *cpChild) Actions(s cpState) []cpAction {
 	if s.inp == cpInpWaiting {
 		push(cpInputDeliver)
 	}
-	if s.mail {
+	switch s.mail {
+	case cpNoMail:
+	case cpRecordedMail:
+		push(cpMailSubmit)
+	case cpPendingMail, cpAttemptedMail:
 		push(cpMailDeliver)
-	}
-	if s.lc.kind == cpLcNone &&
-		!s.draining &&
-		s.closeWait == cpOptNone &&
-		!s.wakePending &&
-		(s.inp == cpInpWaiting || s.mail) {
-		push(cpUnparkRequest)
 	}
 	if s.wakePending && s.lc.kind == cpLcNone {
 		push(cpUnparkAdmit)
@@ -924,7 +1080,7 @@ func (c *cpChild) Actions(s cpState) []cpAction {
 			if lost {
 				switch step {
 				// The commit's reply: a plain error, nothing to probe.
-				case cpUStepPrepared:
+				case cpUStepLaunching:
 					push(cpUnparkFails)
 				// The start's and the activation's replies: the caller
 				// takes its error path and probes the worker.
@@ -937,14 +1093,15 @@ func (c *cpChild) Actions(s cpState) []cpAction {
 		case step == cpUStepAdmitted && sent == cpSentNo:
 			push(cpUnparkDecide)
 		case step == cpUStepDecided && sent == cpSentNo:
-			push(cpUnparkPrepare)
-		case step == cpUStepPrepared && sent == cpSentNo:
-			// The cancel check and the commit are separate: a close can land
-			// between them, so the commit is still offered.
-			push(cpUnparkCommit)
+			// EndResumableWork waits for a drain without holding admission.
 			if cancelled {
 				push(cpAbortUnpark)
+			} else if !s.draining || c.mutant == cpMutantLaunchIgnoresDrain {
+				push(cpUnparkAdmitLaunch)
 			}
+		case step == cpUStepLaunching && sent == cpSentNo:
+			// A close can still land after the cancel check, before BeginUnpark.
+			push(cpUnparkCommit)
 		case step == cpUStepCommitHalf:
 			push(cpFinishCommit)
 		case step == cpUStepCommitted && sent == cpSentNo:
@@ -1075,7 +1232,7 @@ func (c *cpChild) NextState(s cpState, action cpAction) (cpState, bool) {
 		}
 	case cpMailArrives:
 		n.used |= cpMail
-		n.mail = true
+		n.mail = cpPendingMail
 	case cpPersonClose:
 		destroy := action.flag
 		n.used |= cpCloseFault
@@ -1239,7 +1396,7 @@ func (c *cpChild) NextState(s cpState, action cpAction) (cpState, bool) {
 			return none, false
 		}
 		failure, cancelled := s.lc.failure, s.lc.cancelled
-		mail := s.mail && c.mutant != cpMutantParkIgnoresMail
+		mail := s.mail != cpNoMail && c.mutant != cpMutantParkIgnoresMail
 		if decision := ParkPrecheck(s.closeReq, failure, mail); decision != nil {
 			n.lc = cpLc{}
 			n.parkBlock = cpBlockerNone
@@ -1252,7 +1409,7 @@ func (c *cpChild) NextState(s cpState, action cpAction) (cpState, bool) {
 				n.stopOutcome = cpSomeOutcome(outcome)
 			}
 		} else {
-			if s.mail && !failure {
+			if s.mail != cpNoMail && !failure {
 				n.ghost |= cpTasksWithMail
 			}
 			n.lc = cpPark(failure, cpPStepPrechecked, cancelled, cpSentNo)
@@ -1411,31 +1568,24 @@ func (c *cpChild) NextState(s cpState, action cpAction) (cpState, bool) {
 		switch {
 		case s.rec == cpRecClosing || s.rec == cpRecStopped || s.rec == cpRecError || s.closeReq:
 			n.inp = cpInpRefused
-		case !c.life(&s).WantsWake() && cpCanSubmit(&s):
+		case c.life(&s).WantsWake():
+			n.requestWake()
+		case cpCanSubmit(&s):
 			n.inp = cpInpDelivered
 			n.queued = true
 		default:
 			return none, false
 		}
 	case cpMailDeliver:
-		switch {
-		case s.rec == cpRecClosing || s.rec == cpRecStopped || s.rec == cpRecError || s.closeReq:
-			n.mail = false
-		case !c.life(&s).WantsWake() && cpCanSubmit(&s):
-			n.mail = false
-			n.queued = true
-		default:
-			return none, false
+		if c.mutant == cpMutantCloseDropsMail && s.closeReq {
+			n.mail = cpNoMail
+		} else {
+			c.deliverMail(&n)
 		}
+	case cpMailSubmit:
+		n.submitMail()
 
 	// ---- unpark -------------------------------------------------------
-	// The caller's snapshot: the child needs a wake. The lifecycle admission
-	// follows and decides.
-	case cpUnparkRequest:
-		if !c.life(&s).WantsWake() {
-			return none, false
-		}
-		n.wakePending = true
 	case cpUnparkAdmit:
 		n.wakePending = false
 		if s.draining {
@@ -1444,15 +1594,10 @@ func (c *cpChild) NextState(s cpState, action cpAction) (cpState, bool) {
 		}
 		closeVisible := s.closeReq && c.mutant != cpMutantAdmissionIgnoresRegisteredClose
 		if UnparkAdmissionOf(&UnparkAdmissionInput{CloseRequested: closeVisible}) != UnparkAdmissionAdmit {
-			// The child is closing; the delivery is refused, or the mailbox
-			// retries and then fails the event.
+			// A refused wake does not settle the outbox. The next sweep
+			// checks the durable recipient.
 			if s.inp == cpInpWaiting {
 				n.inp = cpInpRefused
-			} else {
-				n.retries++
-				if n.retries >= 2 {
-					n.mail = false
-				}
 			}
 			return n, true
 		}
@@ -1482,11 +1627,12 @@ func (c *cpChild) NextState(s cpState, action cpAction) (cpState, bool) {
 			n.lc = cpLc{}
 			if s.inp == cpInpWaiting {
 				n.inp = cpInpRefused
-			} else {
-				// The mailbox retries a refused wake, then fails the event.
+			} else if !s.closeReq {
+				// Only count retries while the mailbox still wants a wake.
+				// A concurrent close leaves settlement to the durable record.
 				n.retries++
 				if n.retries >= 2 {
-					n.mail = false
+					n.mail = cpNoMail
 				}
 			}
 		case UnparkDecisionRetireDeadIntent:
@@ -1499,12 +1645,15 @@ func (c *cpChild) NextState(s cpState, action cpAction) (cpState, bool) {
 		default:
 			panic("unclassified unpark decision")
 		}
-	case cpUnparkPrepare:
+	case cpUnparkAdmitLaunch:
 		if s.lc.kind != cpLcUnpark {
 			return none, false
 		}
-		n.lc = cpUnpark(cpUStepPrepared, s.lc.cancelled, cpSentNo)
-	// begin_subagent_unpark: the store commits, the reply follows.
+		if s.draining {
+			n.ghost |= cpAdmittedDraining
+		}
+		n.lc = cpUnpark(cpUStepLaunching, s.lc.cancelled, cpSentNo)
+	// BeginUnpark: the store commits, the reply follows.
 	case cpUnparkCommit:
 		if s.lc.kind != cpLcUnpark {
 			return none, false
@@ -1527,7 +1676,7 @@ func (c *cpChild) NextState(s cpState, action cpAction) (cpState, bool) {
 				n.lc = cpUnpark(cpUStepCommitHalf, cancelled, cpSentNo)
 			} else {
 				n.rec = cpRecRunning
-				n.lc = cpUnpark(cpUStepPrepared, cancelled, cpSentYes)
+				n.lc = cpUnpark(cpUStepLaunching, cancelled, cpSentYes)
 			}
 		}
 	// start_worker_durably: the worker is spawned, the reply follows.
@@ -1560,7 +1709,7 @@ func (c *cpChild) NextState(s cpState, action cpAction) (cpState, bool) {
 		}
 		cancelled := s.lc.cancelled
 		switch s.lc.ustep {
-		case cpUStepPrepared:
+		case cpUStepLaunching:
 			n.lc = cpUnpark(cpUStepCommitted, cancelled, cpSentNo)
 		case cpUStepCommitted:
 			n.lc = cpUnpark(cpUStepStarted, cancelled, cpSentNo)
@@ -1650,6 +1799,7 @@ func (c *cpChild) NextState(s cpState, action cpAction) (cpState, bool) {
 	// ---- close --------------------------------------------------------
 	case cpCloseRecord:
 		n.rec = cpRecClosing
+		c.settleMail(&n, UnattemptedDispositionKeep)
 	case cpCloseQueue:
 		n.closeWait = s.closeRegistered
 		n.closeRegistered = cpOptNone
@@ -1671,6 +1821,7 @@ func (c *cpChild) NextState(s cpState, action cpAction) (cpState, bool) {
 			return none, false
 		}
 		n.rec = cpRecClosing
+		c.settleMail(&n, UnattemptedDispositionKeep)
 		n.lc = cpClose(s.lc.destroy, cpCStepCommitted)
 	case cpCloseStop:
 		if s.lc.kind != cpLcClose {
@@ -1682,6 +1833,7 @@ func (c *cpChild) NextState(s cpState, action cpAction) (cpState, bool) {
 		n.lc = cpClose(s.lc.destroy, cpCStepStopped)
 	case cpCloseSettle:
 		n.rec = cpRecStopped
+		c.settleMail(&n, UnattemptedDispositionPrune)
 		if c.mutant != cpMutantTeardownKeepsIntent {
 			n.intent = cpPhaseNone
 		}
@@ -1708,6 +1860,9 @@ func (c *cpChild) NextState(s cpState, action cpAction) (cpState, bool) {
 	default:
 		panic("unclassified child action")
 	}
+	if s.mail != cpNoMail && n.mail == cpNoMail && n.closeReq && (n.rec == cpRecRunning || n.rec == cpRecParked) {
+		n.ghost |= cpMailDroppedOnClose
+	}
 	if n == s {
 		return none, false
 	}
@@ -1728,7 +1883,7 @@ func (s cpState) Key() string {
 	b = strconv.AppendUint(b, uint64(s.intent), 10)
 	b = append(b, '\n')
 	b = append(b, "mail="...)
-	b = strconv.AppendBool(b, s.mail)
+	b = strconv.AppendUint(b, uint64(s.mail), 10)
 	b = append(b, '\n')
 	b = append(b, "group="...)
 	b = strconv.AppendUint(b, uint64(s.group), 10)
@@ -1931,6 +2086,22 @@ func cpStartupResolved(s cpState) bool {
 }
 
 func cpProperties(m *cpChild) []cpProperty {
+	// Check ordering witnesses on enabled edges without retaining history
+	// in every state. The close here is the non-destroying variant.
+	follow := func(s cpState, kinds ...cpActionKind) (cpState, bool) {
+		for _, kind := range kinds {
+			action := cpAction{kind: kind}
+			if !slices.Contains(m.Actions(s), action) {
+				return cpState{}, false
+			}
+			next, ok := m.NextState(s, action)
+			if !ok {
+				return cpState{}, false
+			}
+			s = next
+		}
+		return s, true
+	}
 	terminal := func(s cpState) bool {
 		for _, action := range m.Actions(s) {
 			if _, ok := m.NextState(s, action); ok {
@@ -1941,7 +2112,7 @@ func cpProperties(m *cpChild) []cpProperty {
 	}
 	finishedAndIdle := func(s cpState) bool {
 		return s.rec == cpRecRunning && s.brief == cpBriefDone && s.group == cpGroupAccepted &&
-			cpIdle(&s) && !s.mail && s.inp != cpInpWaiting
+			cpIdle(&s) && s.mail == cpNoMail && s.inp != cpInpWaiting
 	}
 	return []cpProperty{
 		// S1 and its quiescent half.
@@ -1990,13 +2161,26 @@ func cpProperties(m *cpChild) []cpProperty {
 		}),
 		// S6, and liveness of input.
 		cpAlways("input_resolved", func(s cpState) bool { return !terminal(s) || s.inp != cpInpWaiting }),
-		cpAlways("mail_resolved", func(s cpState) bool { return !terminal(s) || !s.mail }),
+		cpAlways("mail_resolved", func(s cpState) bool { return s.mail == cpNoMail || !terminal(s) }),
+		cpAlways("registered_close_does_not_settle_mail", func(s cpState) bool {
+			return s.ghost&cpMailDroppedOnClose == 0
+		}),
+		cpAlways("closed_attempt_is_uncertain", func(s cpState) bool {
+			return s.ghost&cpLostMailUncertainty == 0
+		}),
+		cpAlways("parked_close_proceeds_then_holds_mail", func(s cpState) bool {
+			return s.ghost&cpWrongCloseSweep == 0
+		}),
 		// S7.
 		cpAlways("admission_not_held_across_waits", func(s cpState) bool {
-			return !(s.lc.kind == cpLcUnpark && (s.lc.ustep == cpUStepPrepared || s.lc.ustep == cpUStepStarted) &&
-				m.holdsAdmission(s.lc))
+			waiting := s.lc.ustep == cpUStepAdmitted || s.lc.ustep == cpUStepDecided || s.lc.ustep == cpUStepStarted
+			return s.lc.kind != cpLcUnpark || !waiting || !m.holdsAdmission(s.lc)
 		}),
-		cpAlways("park_defers_while_draining", func(s cpState) bool { return s.ghost&cpAdmittedDraining == 0 }),
+		cpAlways("wake_launch_holds_admission", func(s cpState) bool {
+			launching := s.lc.ustep == cpUStepLaunching || s.lc.ustep == cpUStepCommitted
+			return s.lc.kind != cpLcUnpark || !launching || m.holdsAdmission(s.lc)
+		}),
+		cpAlways("park_and_wake_defer_while_draining", func(s cpState) bool { return s.ghost&cpAdmittedDraining == 0 }),
 		cpAlways("declined_park_leaves_the_registry", func(s cpState) bool {
 			return s.ghost&cpDeferTouchedRegistry == 0
 		}),
@@ -2051,6 +2235,44 @@ func cpProperties(m *cpChild) []cpProperty {
 			return s.ghost&cpRejectionDropped == 0
 		}),
 		// Witnesses: the model reaches the interesting endings.
+		cpReachable("handoff_during_foreground_wait", func(s cpState) bool {
+			return s.lc.kind == cpLcUnpark && s.lc.ustep == cpUStepAdmitted && s.draining &&
+				slices.Contains(m.Actions(s), cpAction{kind: cpHandoffComplete})
+		}),
+		cpReachable("handoff_during_wake_preparation", func(s cpState) bool {
+			return s.lc.kind == cpLcUnpark && s.lc.ustep == cpUStepDecided && s.draining &&
+				slices.Contains(m.Actions(s), cpAction{kind: cpHandoffComplete})
+		}),
+		cpReachable("running_close_reaches_mail_submission", func(s cpState) bool {
+			if !s.closeReq || s.rec != cpRecRunning || s.mail != cpPendingMail || s.queued {
+				return false
+			}
+			fenced, ok := follow(s, cpMailDeliver, cpMailSubmit)
+			return ok && fenced.mail == cpAttemptedMail && !fenced.queued
+		}),
+		cpReachable("close_fences_recorded_mail", func(s cpState) bool {
+			if s.closeReq || s.rec != cpRecRunning || s.mail != cpRecordedMail || s.queued || !cpCanSubmit(&s) {
+				return false
+			}
+			fenced, ok := follow(s, cpPersonClose, cpMailSubmit)
+			return ok && fenced.mail == cpAttemptedMail && !fenced.queued
+		}),
+		cpReachable("mail_submitted_before_close", func(s cpState) bool {
+			if s.rec != cpRecRunning || s.mail != cpRecordedMail || s.queued {
+				return false
+			}
+			closed, ok := follow(s, cpMailSubmit, cpPersonClose)
+			return ok && closed.queued && closed.mail == cpNoMail
+		}),
+		cpReachable("parked_close_holds_mail_until_cleanup", func(s cpState) bool {
+			if s.rec != cpRecParked || s.mail != cpPendingMail || s.closeRegistered == cpOptNone || s.wakePending {
+				return false
+			}
+			// A sweep that misses Proceed or Hold records a violation.
+			sweep := cpAction{kind: cpMailDeliver}
+			_, changed := m.NextState(s, sweep)
+			return !changed && s.ghost&cpWrongCloseSweep == 0 && slices.Contains(m.Actions(s), sweep)
+		}),
 		cpReachable("a_daemon_crash_fires", func(s cpState) bool { return s.used&cpCrash != 0 }),
 		cpReachable("a_worker_crash_fires", func(s cpState) bool { return s.used&cpWorkerCrash != 0 }),
 		cpReachable("a_lost_reply_fires", func(s cpState) bool { return s.used&cpReplyLost != 0 }),
@@ -2125,7 +2347,8 @@ func TestFinishedChildSurvivesDaemonCrashAndHandoff(t *testing.T) {
 	t.Parallel()
 	cpCheckBase(t, "finished/crash+drain",
 		cpNewChild(cpScenarioFinished, cpEnvironment|cpDrain|cpSend|cpMail).
-			witnessing("a_child_gets_parked", "a_parked_child_is_woken"))
+			witnessing("a_child_gets_parked", "a_parked_child_is_woken",
+				"handoff_during_foreground_wait", "handoff_during_wake_preparation"))
 }
 
 func TestFinishedChildSurvivesWorkerCrashAndReplacement(t *testing.T) {
@@ -2139,7 +2362,8 @@ func TestFinishedChildSurvivesACloseAtAnyStep(t *testing.T) {
 	t.Parallel()
 	cpCheckBase(t, "finished/close",
 		cpNewChild(cpScenarioFinished, cpEnvironment|cpCloseFault|cpSend|cpMail).
-			witnessing("a_child_gets_parked"))
+			witnessing("a_child_gets_parked", "running_close_reaches_mail_submission",
+				"close_fences_recorded_mail", "mail_submitted_before_close"))
 }
 
 func TestParkedChildWakesOrRollsBackUnderFaults(t *testing.T) {
@@ -2153,7 +2377,7 @@ func TestParkedChildCloseRacesAWake(t *testing.T) {
 	t.Parallel()
 	cpCheckBase(t, "parked/close",
 		cpNewChild(cpScenarioParked, cpEnvironment|cpSend|cpMail|cpCloseFault).
-			witnessing("a_parked_child_is_woken"))
+			witnessing("a_parked_child_is_woken", "parked_close_holds_mail_until_cleanup"))
 }
 
 func TestLegacyBootIntentIsRetiredOnlyWhenTheWorkerIsDead(t *testing.T) {
@@ -2210,7 +2434,7 @@ func TestDeeperStartingChild(t *testing.T) {
 var cpMutantProperties = []string{
 	"one_owner_of_the_worker",
 	"rejection_never_dropped",
-	"park_defers_while_draining",
+	"park_and_wake_defer_while_draining",
 	"declined_park_leaves_the_registry",
 	"parked_has_no_live_worker",
 	"one_owner_of_the_worker",
@@ -2235,6 +2459,10 @@ var cpMutantProperties = []string{
 	"closing_is_never_woken",
 	"parked_or_stopped_has_no_intent",
 	"admission_not_held_across_waits",
+	"wake_launch_holds_admission",
+	"registered_close_does_not_settle_mail",
+	"closed_attempt_is_uncertain",
+	"parked_close_proceeds_then_holds_mail",
 }
 
 func cpMutantTest(t *testing.T, mutant cpMutant, scenario cpScenario, faults uint16, property string) {
@@ -2257,7 +2485,7 @@ func TestDeferredAdmissionGuardsTheFailedStartStopMutant(t *testing.T) {
 // a69665ce7
 func TestParkAdmittedWhileHandoffDrainsMutant(t *testing.T) {
 	t.Parallel()
-	cpMutantTest(t, cpMutantParkIgnoresDrain, cpScenarioFinished, cpDrain, "park_defers_while_draining")
+	cpMutantTest(t, cpMutantParkIgnoresDrain, cpScenarioFinished, cpDrain, "park_and_wake_defer_while_draining")
 }
 
 // 4ab96beb2
@@ -2398,6 +2626,38 @@ func TestTeardownLeavesTheBootIntentMutant(t *testing.T) {
 func TestHoldingAdmissionAcrossWakeWaitsMutant(t *testing.T) {
 	t.Parallel()
 	cpMutantTest(t, cpMutantHoldsAdmissionAcrossWaits, cpScenarioParked, cpSend, "admission_not_held_across_waits")
+}
+
+func TestHandoffBeforeWakeCommitReplyMutant(t *testing.T) {
+	t.Parallel()
+	cpMutantTest(t, cpMutantYieldsDuringLaunch, cpScenarioParked, cpSend, "wake_launch_holds_admission")
+}
+
+func TestWakeLaunchWhileHandoffDrainsMutant(t *testing.T) {
+	t.Parallel()
+	cpMutantTest(t, cpMutantLaunchIgnoresDrain, cpScenarioParked, cpSend|cpDrain, "park_and_wake_defer_while_draining")
+}
+
+func TestRegisteredCloseDropsPendingMailMutant(t *testing.T) {
+	t.Parallel()
+	for _, scenario := range []cpScenario{cpScenarioFinished, cpScenarioParked} {
+		cpMutantTest(t, cpMutantCloseDropsMail, scenario, cpMail|cpCloseFault, "registered_close_does_not_settle_mail")
+	}
+}
+
+func TestCloseFailsFencedMailAttemptMutant(t *testing.T) {
+	t.Parallel()
+	cpMutantTest(t, cpMutantCloseFailsAttempt, cpScenarioFinished, cpMail|cpCloseFault, "closed_attempt_is_uncertain")
+}
+
+func TestCloseForgetsRecordedMailBeforeSubmissionMutant(t *testing.T) {
+	t.Parallel()
+	cpMutantTest(t, cpMutantCloseForgetsRecordedAttempt, cpScenarioFinished, cpMail|cpCloseFault, "closed_attempt_is_uncertain")
+}
+
+func TestMailboxWakesParkedChildAfterCloseMutant(t *testing.T) {
+	t.Parallel()
+	cpMutantTest(t, cpMutantMailIgnoresClose, cpScenarioParked, cpMail|cpCloseFault, "parked_close_proceeds_then_holds_mail")
 }
 
 // 6a662bf71 and 1319afce6 show up as loops: a recurring action without a

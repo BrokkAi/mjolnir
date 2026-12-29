@@ -2882,7 +2882,7 @@
         "internal/setup/doctor_harness.go"
       ]
     },
-    "%s Image %s is present on %s. Run `mj doctor --json --smoke` to verify a disposable run.": {
+    "%s Image %s is present on %s. Run `%s` to verify a disposable run.": {
       "in": [
         "internal/setup/doctor_ssh.go"
       ]
@@ -10098,27 +10098,27 @@
         "internal/tui/dialogs_render.go"
       ]
     },
-    "Fix the configured image or Apple container runtime on %s, then run `mj doctor --json --smoke` again.": {
+    "Fix the configured image or Apple container runtime on %s, then run `%s` again.": {
       "in": [
         "internal/setup/doctor_ssh.go"
       ]
     },
-    "Fix the configured image or Docker runtime on %s, then run `mj doctor --json --smoke` again.": {
+    "Fix the configured image or Docker runtime on %s, then run `%s` again.": {
       "in": [
         "internal/setup/doctor_ssh.go"
       ]
     },
-    "Fix the configured image or Docker runtime, then run `mj doctor --json --smoke` again.": {
+    "Fix the configured image or Docker runtime, then run `%s` again.": {
       "in": [
         "internal/setup/doctor_harness.go"
       ]
     },
-    "Fix the configured image or Podman runtime on %s, then run `mj doctor --json --smoke` again.": {
+    "Fix the configured image or Podman runtime on %s, then run `%s` again.": {
       "in": [
         "internal/setup/doctor_ssh.go"
       ]
     },
-    "Fix the configured image or Podman runtime, then run `mj doctor --json --smoke` again.": {
+    "Fix the configured image or Podman runtime, then run `%s` again.": {
       "in": [
         "internal/setup/doctor_harness.go"
       ]
@@ -10128,7 +10128,7 @@
         "internal/setup/doctor.go"
       ]
     },
-    "Fix the configured image or the sandbox engine on %s, then run `mj doctor --json --smoke` again.": {
+    "Fix the configured image or the sandbox engine on %s, then run `%s` again.": {
       "in": [
         "internal/setup/doctor_ssh.go"
       ]
@@ -10138,7 +10138,7 @@
         "internal/setup/doctor_ssh.go"
       ]
     },
-    "Fix the host as the message says, or recreate it with `mj ec2 create --runtime nitro`.": {
+    "Fix the host as the message says, or recreate it with `%s`.": {
       "in": [
         "internal/setup/doctor_ssh.go"
       ]
@@ -15497,22 +15497,22 @@
         "internal/core/targets.go"
       ]
     },
-    "Pull it on %s with `ssh %s container image pull %s`, or run `mj doctor --json --smoke`.": {
+    "Pull it on %s with `ssh %s container image pull %s`, or run `%s`.": {
       "in": [
         "internal/setup/doctor_ssh.go"
       ]
     },
-    "Pull it on %s with `ssh %s docker pull %s`, or run `mj doctor --json --smoke`.": {
+    "Pull it on %s with `ssh %s docker pull %s`, or run `%s`.": {
       "in": [
         "internal/setup/doctor_ssh.go"
       ]
     },
-    "Pull it with `docker pull %s`, or run `mj doctor --json --smoke`.": {
+    "Pull it with `docker pull %s`, or run `%s`.": {
       "in": [
         "internal/setup/doctor_harness.go"
       ]
     },
-    "Pull it with `podman pull %s` or run `mj doctor --json --smoke` to verify the full pull-and-run path.": {
+    "Pull it with `podman pull %s` or run `%s` to verify the full pull-and-run path.": {
       "in": [
         "internal/setup/doctor_harness.go"
       ]
@@ -15735,7 +15735,7 @@
         "internal/cli/ec2_destroy.go"
       ]
     },
-    "Raise `fs.inotify.max_user_instances` and `user.max_inotify_instances` from %d to %d with sysctl on %s; hosts mj makes get /etc/sysctl.d/90-mj-limits.conf from `mj ec2 create` or `mj ec2 tune`.": {
+    "Raise `fs.inotify.max_user_instances` and `user.max_inotify_instances` from %d to %d with sysctl on %s; hosts mj makes get /etc/sysctl.d/90-mj-limits.conf from `%s` or `%s`.": {
       "in": [
         "internal/setup/doctor_ssh.go"
       ]
@@ -16085,7 +16085,7 @@
         "internal/setup/doctor_ssh.go"
       ]
     },
-    "Remote rootless Podman %s is available via %s. Run `mj doctor --json --smoke` to verify the image end to end.": {
+    "Remote rootless Podman %s is available via %s. Run `%s` to verify the image end to end.": {
       "in": [
         "internal/setup/doctor_ssh.go"
       ]
@@ -17242,6 +17242,11 @@
         "internal/setup/doctor_harness.go"
       ]
     },
+    "Run `%s` to verify remote attachments.": {
+      "in": [
+        "internal/setup/doctor_ssh.go"
+      ]
+    },
     "Run `%s`. Interrupted authentication-failed work continues when the new login reaches its worker.": {
       "in": [
         "internal/setup/doctor_harness.go"
@@ -17255,11 +17260,6 @@
     "Run `chmod 600 %s`.": {
       "in": [
         "internal/setup/doctor_harness.go"
-      ]
-    },
-    "Run `mj doctor --json --smoke` to verify remote attachments.": {
-      "in": [
-        "internal/setup/doctor_ssh.go"
       ]
     },
     "Run `mj doctor` for non-interactive validation.": {
@@ -20700,6 +20700,11 @@
         "internal/server/server_actions.go"
       ]
     },
+    "The linked worktree path %s is not valid UTF-8. Move or recreate the worktree at a UTF-8 path and try again.": {
+      "in": [
+        "internal/checkpoint/snapshot.go"
+      ]
+    },
     "The list could not be refreshed.": {
       "in": [
         "internal/cli/dashboard_io.go"
@@ -21203,6 +21208,11 @@
       "in": [
         "internal/tui/availability.go",
         "internal/tui/wizards_dashboard_resume.go"
+      ]
+    },
+    "The submodule path %s is not valid UTF-8. Change it to a UTF-8 path in Git, stage the change and try again.": {
+      "in": [
+        "internal/checkpoint/snapshot.go"
       ]
     },
     "The target is confirmed absent and this session has no checkpoint to restore. Run `%s` to clean up its remaining resources.": {
@@ -22738,7 +22748,7 @@
         "internal/setup/doctor_ssh.go"
       ]
     },
-    "Verify `ssh %s` succeeds, then run `mj doctor` again.": {
+    "Verify `ssh %s` succeeds, then run `%s` again.": {
       "in": [
         "internal/setup/doctor_ssh.go"
       ]
@@ -29532,7 +29542,7 @@
         "internal/cli/daemon.go"
       ]
     },
-    "run `mj doctor --json --smoke` to verify a disposable sandbox": {
+    "run `%s` to verify a disposable sandbox": {
       "in": [
         "internal/setup/doctor_ssh.go"
       ]
