@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
 	"maps"
 	"os"
@@ -17,6 +18,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/BrokkAi/acp-go/schema"
@@ -1485,4 +1487,103 @@ func TestAReadinessRefusalKeepsItsCauseInTheDiagnosticsNotTheMessage(t *testing.
 	if !strings.Contains(failure.diagnostics, home) {
 		t.Errorf("the diagnostics lost the cause: %q", failure.diagnostics)
 	}
+}
+
+func TestSyncRetriesRefusedAPIKeyOnlyAfterLiveSecretRotation(t *testing.T) {
+	log := core.NewCapturedLog()
+	if !targets.GlobalLogInIsolatedChild(t, "profile_config::tests", t.Name(), t.TempDir(), log) {
+		return
+	}
+	dir := t.TempDir()
+	path := filepath.Join(dir, "config.toml")
+	settings := fmt.Sprintf(`version = %d
+[profiles.p]
+kind = "mcode"
+home = %q
+[profiles.p.environment]
+MINIMAX_API_KEY = { from_secret = "KEY" }
+`, core.ConfigVersion, t.TempDir())
+	if err := os.WriteFile(path, []byte(settings), 0600); err != nil {
+		t.Fatal(err)
+	}
+	load := func(t *testing.T, value string) *core.Config {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(dir, core.SecretsFile), []byte(fmt.Sprintf("KEY = %q\n", value)), 0600); err != nil {
+			t.Fatal(err)
+		}
+		config, err := core.ConfigLoadFrom(path)
+		if err != nil {
+			t.Fatal("could not load test configuration")
+		}
+		if !config.Profiles["p"].AuthScheme().IsAPIKey() {
+			t.Fatal("expected API-key authentication")
+		}
+		if got, _ := config.Profiles["p"].Environment.Get("MINIMAX_API_KEY", core.ThisMachineOS()); got != value {
+			t.Fatal("API key did not resolve")
+		}
+		return &config
+	}
+	const second = "synthetic-second"
+	const refused = "synthetic-refused"
+	live := load(t, refused)
+	key := live.Profiles["p"].CapabilitiesKey("p")
+	catalogTest(t, func(t *testing.T, shutdown context.Context) {
+		calls := newCalls()
+		hold := newGate(false)
+		catalog := withProbe(shutdown, func(id string) ProbeRun {
+			return func(ctx context.Context) (core.ProfileConfig, error) {
+				var value string
+				switch calls.Add(1) {
+				case 1:
+					value = refused
+				case 2:
+					value = second
+					hold.wait(ctx)
+				default:
+					return TestChoices(id), nil
+				}
+				message := "401 Unauthorized: Incorrect API key provided: " + value
+				return core.ProfileConfig{}, &probeFailure{message: message, diagnostics: message}
+			}
+		})
+		checkLog := func(want int) {
+			t.Helper()
+			events := strings.Join(log.AtOrAbove(slog.LevelDebug), "\n")
+			if strings.Contains(events, refused) || strings.Contains(events, second) {
+				t.Fatal("discovery logged a refused API key")
+			}
+			warnings := strings.Join(log.At(slog.LevelWarn), "\n")
+			if got := strings.Count(warnings, " message=profile discovery waiting for new credentials "); got != want {
+				t.Fatalf("got %d credential warnings, want %d", got, want)
+			}
+		}
+		catalog.Sync(live)
+		synctest.Wait()
+		state := catalog.Snapshot().Get().Profiles[key].Choices
+		if state.Kind != core.CapabilityStateFailed || state.Error == "" || strings.Contains(state.Error, refused) {
+			t.Fatal("expected a client-visible refusal without the API key")
+		}
+		catalog.Sync(load(t, refused))
+		next := load(t, second)
+		if next.Profiles["p"].CapabilitiesKey("p") != key {
+			t.Fatal("rotation changed the profile identity")
+		}
+		catalog.Ensure(next)
+		time.Sleep(time.Minute)
+		synctest.Wait()
+		expectCalls(t, calls, 1, "unchanged live key and different draft")
+		checkLog(1)
+		catalog.Sync(next)
+		synctest.Wait()
+		expectCalls(t, calls, 2, "live rotation")
+		// A refusal arriving after another rotation belongs to the old key.
+		catalog.Sync(load(t, "synthetic-third"))
+		hold.send(true)
+		synctest.Wait()
+		expectCalls(t, calls, 3, "rotation during discovery")
+		checkLog(2)
+		if catalog.Snapshot().Get().Profiles[key].Choices.Kind != core.CapabilityStateReady {
+			t.Fatal("latest live key did not recover discovery")
+		}
+	})
 }

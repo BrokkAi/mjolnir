@@ -8,14 +8,19 @@ package profilecatalog
 
 import (
 	"context"
+	"errors"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/targets"
 )
 
 func pollHome(t *testing.T, home string, kind core.HarnessKind, previous *homeFiles) homeFiles {
@@ -826,4 +831,99 @@ func TestDshCatalogTracksCompatibilityGrantsAndRevocations(t *testing.T) {
 			t.Errorf("discovery did not track the grant and revocation in %s", sdk)
 		}
 	}
+}
+
+// An outage can give way to an expired login reported only on stderr.
+func TestDiscoveryRetryWaitsForNewCredentialsAfterLoginExpires(t *testing.T) {
+	log := core.NewCapturedLog()
+	if !targets.GlobalLogInIsolatedChild(t, "profile_catalog::tests", t.Name(), t.TempDir(), log) {
+		return
+	}
+	catalogTest(t, func(t *testing.T, shutdown context.Context) {
+		config, homes := homesConfig(t.TempDir(), []ProfileCandidate{{ID: "solo", Kind: core.HarnessKindCodex}})
+		writeCodexAuthJSON(t, homes["solo"], "expired")
+		calls := newCalls()
+		catalog := withProbe(shutdown, func(profile string) ProbeRun {
+			return func(context.Context) (core.ProfileConfig, error) {
+				switch calls.Add(1) {
+				case 1:
+					return core.ProfileConfig{}, errors.New("network is unreachable")
+				case 2:
+					return core.ProfileConfig{}, &probeFailure{message: "worker exited", diagnostics: expiredLoginProbeError}
+				}
+				return TestChoices(profile), nil
+			}
+		})
+		catalog.SyncNow(shutdown, &config)
+		synctest.Wait()
+		expectCalls(t, calls, 1, "startup failed offline")
+		time.Sleep(retryDelays[0])
+		synctest.Wait()
+		expectCalls(t, calls, 2, "the retry hit an expired login")
+		time.Sleep(2 * core.SyncInterval)
+		synctest.Wait()
+		expectCalls(t, calls, 2, "rejected credentials stay parked")
+		warnings := strings.Join(log.At(slog.LevelWarn), "\n")
+		if strings.Count(warnings, " message=profile discovery waiting for new credentials ") != 1 {
+			t.Fatalf("want one credential warning, got %s", warnings)
+		}
+
+		writeCodexAuthJSON(t, homes["solo"], "renewed")
+		time.Sleep(core.SyncInterval)
+		synctest.Wait()
+		expectCalls(t, calls, 3, "credential polling retried discovery")
+		key := config.Profiles["solo"].CapabilitiesKey("solo")
+		if catalog.Snapshot().Get().Profiles[key].Choices.Kind != core.CapabilityStateReady {
+			t.Fatal("discovery did not publish the recovered profile")
+		}
+	})
+}
+
+// A login refusal must also pause refreshes while stale choices are served.
+func TestExpiredChoicesWaitForNewCredentialsAfterRefreshRefusal(t *testing.T) {
+	log := core.NewCapturedLog()
+	if !targets.GlobalLogInIsolatedChild(t, "profile_catalog::tests", t.Name(), t.TempDir(), log) {
+		return
+	}
+	catalogTest(t, func(t *testing.T, shutdown context.Context) {
+		root := t.TempDir()
+		config, homes := homesConfig(root, []ProfileCandidate{{ID: "solo", Kind: core.HarnessKindCodex}})
+		writeHomeModel(t, root, "solo", "old")
+		writeCodexAuthJSON(t, homes["solo"], "expired")
+		calls := newCalls()
+		catalog := withProbe(shutdown, func(profile string) ProbeRun {
+			return func(context.Context) (core.ProfileConfig, error) {
+				switch calls.Add(1) {
+				case 2, 3: // default and current model
+					return core.ProfileConfig{}, errors.New(expiredLoginProbeError)
+				}
+				choices, err := readHomeChoices(homes, profile)
+				choices.ObservedAt = time.Now().Add(-ChoicesLifetime).Unix()
+				return choices, err
+			}
+		})
+		catalog.SyncNow(shutdown, &config)
+		synctest.Wait()
+		time.Sleep(refreshCheckInterval)
+		synctest.Wait()
+		expectCalls(t, calls, 3, "both expiry refreshes failed")
+		if got := strings.Count(strings.Join(log.At(slog.LevelWarn), "\n"), " message=profile discovery waiting for new credentials "); got != 1 {
+			t.Fatalf("two entries rejected the same login, got %d warnings", got)
+		}
+		writeHomeModel(t, root, "solo", "new")
+		time.Sleep(refreshCheckInterval)
+		synctest.Wait()
+		if !modelIs(currentModel(catalog, "solo"), "old") {
+			t.Fatal("the failed refresh must keep serving the old choices")
+		}
+		expectCalls(t, calls, 3, "neither the edit nor expiry retries rejected credentials")
+
+		writeCodexAuthJSON(t, homes["solo"], "renewed")
+		time.Sleep(core.SyncInterval)
+		synctest.Wait()
+		expectCalls(t, calls, 5, "credential polling refreshed both entries")
+		if !modelIs(currentModel(catalog, "solo"), "new") {
+			t.Fatal("the refresh did not publish the edited model")
+		}
+	})
 }

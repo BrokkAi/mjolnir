@@ -3,6 +3,8 @@
 package accounts
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"io/fs"
 	"os"
@@ -162,5 +164,64 @@ func TestTheSetupTokenLoginNamesTheSitesWhereAnotherCredentialGoesAhead(t *testi
 				t.Fatalf("got\n%s", strings.Join(got, "\n"))
 			}
 		})
+	}
+}
+
+// On a Mac the Keychain item is Claude's only login. A stored setup token or
+// an environment token stands in for it, and a locked Keychain is unknown,
+// not absent.
+func TestProfileCredentialFingerprintReadsTheKeychainLoginUnderTokenPrecedence(t *testing.T) {
+	t.Setenv("MJ_CONFIG_DIR", t.TempDir())
+	profile := core.NewHarnessProfile(core.HarnessKindClaude, t.TempDir())
+	read := func(security core.CommandExecutor) (string, error) {
+		return profileCredentialDigest(context.Background(), "profile", &profile, core.HarnessHostMacOs, security)
+	}
+	holding := func(access string) core.CommandExecutor {
+		return FakeKeychainHolding([]byte(`{"claudeAiOauth":{"accessToken":"` + access + `"}}`))
+	}
+
+	one, err := read(holding("keychain-access-one"))
+	if err != nil || one == "" || strings.Contains(one, "keychain-access-one") {
+		t.Fatalf("a Keychain login: %q, %v", one, err)
+	}
+	if renewed, err := read(holding("keychain-access-two")); err != nil || renewed == "" || renewed == one {
+		t.Fatalf("a renewed login: %q after %q, %v", renewed, one, err)
+	}
+	if missing, err := read(NewFakeKeychain()); err != nil || missing != "" {
+		t.Fatalf("no Keychain item: %q, %v", missing, err)
+	}
+	if locked, err := read(NewFakeKeychain().Locked()); err == nil || locked != "" {
+		t.Fatalf("a locked Keychain: %q, %v", locked, err)
+	}
+
+	const setupToken = "sk-ant-oat01-setup-token-value"
+	if err := core.WriteClaudeOauthToken(core.ClaudeOauthTokenPath("profile"), []byte(setupToken)); err != nil {
+		t.Fatal(err)
+	}
+	stored, err := read(holding("keychain-access-one"))
+	if err != nil || stored == "" || stored == one || strings.Contains(stored, setupToken) {
+		t.Fatalf("a setup token: %q, %v", stored, err)
+	}
+	if again, err := read(NewFakeKeychain().Locked()); err != nil || again != stored {
+		t.Fatalf("the Keychain was read under a setup token: %q, %v", again, err)
+	}
+	profile.Environment = core.EnvironmentFromMap(map[string]string{"ANTHROPIC_API_KEY": "sk-env-token"})
+	if env, err := read(NewFakeKeychain().Locked()); err != nil || env == "" || env == stored {
+		t.Fatalf("an environment token: %q, %v", env, err)
+	}
+}
+
+func TestProfileCredentialFingerprintReportsCancellationInsteadOfADigest(t *testing.T) {
+	profile := core.NewHarnessProfile(core.HarnessKindDsh, t.TempDir())
+	profile.Environment = core.EnvironmentFromMap(map[string]string{"DEEPSEEK_API_KEY": "sk-key"})
+	cancelled, cancel := context.WithCancel(context.Background())
+	cancel()
+	if digest, err := ProfileCredentialFingerprint(cancelled, "profile", &profile); !errors.Is(err, context.Canceled) || digest != "" {
+		t.Fatalf("a cancelled context: %q, %v", digest, err)
+	}
+	keychain := FakeKeychainHolding([]byte(`{"claudeAiOauth":{"accessToken":"x"}}`))
+	claude := core.NewHarnessProfile(core.HarnessKindClaude, t.TempDir())
+	if _, err := profileCredentialDigest(cancelled, "profile", &claude, core.HarnessHostMacOs, keychain); !errors.Is(err, context.Canceled) || len(keychain.Calls()) != 0 {
+		t.Fatalf("a cancelled context read the Keychain: %v, %d calls", err, len(keychain.Calls()))
 	}
 }

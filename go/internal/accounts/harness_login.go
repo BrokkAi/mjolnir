@@ -19,6 +19,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"time"
 	"unicode"
 	"unicode/utf8"
@@ -206,11 +207,90 @@ func loginCommand(program string, args []string, environment []string) *exec.Cmd
 	return command
 }
 
+// ProfileCredentialFingerprint identifies the credentials discovery can use
+// on this machine. An empty fingerprint means no observable credential.
+// Read errors (including a locked Keychain) do not establish a change.
+func ProfileCredentialFingerprint(ctx context.Context, profileID string, profile *core.HarnessProfile) (string, error) {
+	security := core.NewCancellableProcessExecutor(new(atomic.Bool)).
+		WithCancellation(ctx).WithDeadline(KeychainReadTimeout)
+	return profileCredentialDigest(ctx, profileID, profile, core.HarnessHostCurrent(), security)
+}
+
+func profileCredentialDigest(ctx context.Context, profileID string, profile *core.HarnessProfile, host core.HarnessHost, security core.CommandExecutor) (string, error) {
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+	site := core.ProfileOnlySite(core.ThisMachineOS())
+	env := profile.EnvironmentAt(site)
+	// OpenCode can use both stored logins and environment keys. Claude
+	// can send multiple tokens. Hash each value under its own variable
+	// name, in the order the harness's credential resolver provides.
+	var parts []string
+	addVariables := func(names ...string) {
+		for _, name := range names {
+			value, _ := core.LookupEnvironmentForTarget(env, name, site.OS)
+			parts = append(parts, name+"="+core.CredentialFingerprint([]byte(value)))
+		}
+	}
+	switch scheme := profile.AuthSchemeAt(nil, site).(type) {
+	case core.AuthSchemeApiKey:
+		if profile.SuppliesAPIKey(scheme.EnvKey, site) {
+			addVariables(scheme.EnvKey)
+		}
+	case core.AuthSchemeInlineApiKey:
+		if key, ok := profile.CodexProviderAPIKey(site); ok {
+			return core.CredentialFingerprint([]byte(key)), nil
+		}
+	case core.AuthSchemeNativeLogin, core.AuthSchemeNativeLoginStore:
+		if profile.Kind == core.HarnessKindClaude {
+			if auth, ok := core.ClaudeEnvironmentAuthFromForTarget(env, site.OS); ok {
+				addVariables(auth.Tokens...)
+				break
+			}
+			// Like staging, ignore an unreadable setup token and use the login.
+			if token, stored, err := core.ReadClaudeOauthToken(core.ClaudeOauthTokenPath(profileID)); err == nil && stored {
+				return core.CredentialFingerprint([]byte(token)), nil
+			}
+			if _, mac := profile.Kind.LoginStore(host, profile.Home).(core.HarnessLoginStoreMacKeychain); mac {
+				login, err := ReadClaudeKeychainLogin(security)
+				if ctx.Err() != nil {
+					return "", ctx.Err()
+				}
+				if err != nil {
+					return "", err
+				}
+				switch login := login.(type) {
+				case KeychainLoginPresent:
+					return core.CredentialFingerprint(login.Login), nil
+				case KeychainLoginMissing:
+					return "", nil
+				case KeychainLoginUnreadable:
+					return "", fmt.Errorf("read Claude login from the macOS Keychain: security exited with status %d", login.Status)
+				}
+			}
+		}
+		stored, err := profileCredentialFingerprint(profile)
+		if err != nil {
+			return "", err
+		}
+		if stored != nil {
+			parts = append(parts, *stored)
+		}
+		addVariables(profile.OpencodeEnvironmentLogins(site)...)
+	case core.AuthSchemeAws, core.AuthSchemeCloudProvider, core.AuthSchemeNoAuthentication:
+		// No login or key managed by the profile.
+	}
+	if len(parts) == 0 {
+		return "", nil
+	}
+	return core.CredentialFingerprint([]byte(strings.Join(parts, "\n"))), nil
+}
+
 // profileCredentialFingerprint is the credential fingerprint a login is
 // expected to change; nil when the profile holds no login. The login is the
 // harness's own, whatever this machine would read from the profile instead.
 func profileCredentialFingerprint(profile *core.HarnessProfile) (*string, error) {
-	if _, stored := profile.AuthScheme().(core.AuthSchemeNativeLoginStore); stored {
+	if profile.Kind.KeepsLoginsInDatabase() {
 		logins, err := ProfileLogins(profile)
 		if err != nil {
 			return nil, err

@@ -6062,6 +6062,7 @@
     "profile %s: `third_party_models` applies only to an Antigravity profile": "perfil %s: `third_party_models` solo se aplica a un perfil de Antigravity",
     "profile %s: `utility_model` applies only to a profile that can serve Mjolnir's own inference": "perfil %s: `utility_model` solo se aplica a un perfil que puede servir a la inferencia propia de Mjolnir",
     "profile %s: `utility_model` must be a model name or left unset": "perfil %s: `utility_model` debe ser un nombre de modelo o quedar vacío",
+    "profile authentication failed: sign in again or update the API key": "falló la autenticación del perfil. Vuelve a iniciar sesión o actualiza la clave de API",
     "profile detection cancelled": "detección de perfiles cancelada",
     "project": "proyecto",
     "project %q changed or is no longer saved; worker continues running; retry recover adopt with --bundle selecting a saved project": "el proyecto %q cambió o ya no está guardado; el worker sigue en ejecución; vuelve a intentar recover adopt con --bundle eligiendo un proyecto guardado",

@@ -28477,6 +28477,11 @@
         "internal/core/config_harness.go"
       ]
     },
+    "profile authentication failed: sign in again or update the API key": {
+      "in": [
+        "internal/profilecatalog/profile_catalog.go"
+      ]
+    },
     "profile detection cancelled": {
       "in": [
         "internal/setup/setup_startup.go"

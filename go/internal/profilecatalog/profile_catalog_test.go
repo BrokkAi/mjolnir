@@ -460,6 +460,109 @@ func TestFailuresAreReportedAndOnlyTheOwnerRetriesAfterBackoff(t *testing.T) {
 	})
 }
 
+// expiredLoginProbeError is the discovery failure a Codex probe reports for
+// a login the harness refused as expired.
+const expiredLoginProbeError = "create ACP session (ACP auth_required): Authentication required: Your session has expired. Sign in again to continue."
+
+// writeCodexAuthJSON writes a Codex home's auth.json carrying token, in the
+// shape `codex login` stores.
+func writeCodexAuthJSON(t *testing.T, home, token string) {
+	t.Helper()
+	if err := os.MkdirAll(home, 0o777); err != nil {
+		t.Fatal(err)
+	}
+	login := fmt.Sprintf("{\"auth_mode\":\"chatgpt\",\"OPENAI_API_KEY\":null,\"tokens\":{\"access_token\":%q,\"refresh_token\":%q,\"id_token\":%q}}\n", token, "refresh-"+token, "id-"+token)
+	path := filepath.Join(home, "auth.json")
+	if err := os.WriteFile(path, []byte(login), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// Reusing the expired login cannot recover discovery, even after backoff.
+func TestExpiredLoginDoesNotRetryOnATimerWithUnchangedCredentials(t *testing.T) {
+	catalogTest(t, func(t *testing.T, shutdown context.Context) {
+		ctx := context.Background()
+		root := t.TempDir()
+		config, homes := homesConfig(root, []ProfileCandidate{{ID: "parent", Kind: core.HarnessKindCodex}})
+		writeCodexAuthJSON(t, homes["parent"], "expired-access-token")
+		calls := newCalls()
+		catalog := withProbe(shutdown, func(profile string) ProbeRun {
+			return func(context.Context) (core.ProfileConfig, error) {
+				calls.Add(1)
+				return core.ProfileConfig{}, errors.New(expiredLoginProbeError)
+			}
+		})
+		catalog.SyncNow(ctx, &config)
+		synctest.Wait()
+		expectCalls(t, calls, 1, "the startup probe")
+		key := newCacheKey(config.Profiles["parent"].CapabilitiesKey("parent"), nil)
+		in, unlock := catalog.lock()
+		failed := in.entries[key]
+		unlock()
+		if failed.kind != entryFailed {
+			t.Fatalf("entry kind %v, want a failed entry", failed.kind)
+		}
+		if failed.retryAt != nil {
+			t.Errorf("retryAt = %v, want nil: an expired login must wait for changed credentials, not the owner's timer", *failed.retryAt)
+		}
+		time.Sleep(retryDelays[0] + time.Second)
+		synctest.Wait()
+		expectCalls(t, calls, 1, "unchanged credentials are not retried on the timer")
+	})
+}
+
+// A named read after sign-in must recover before the next background check.
+func TestExpiredLoginReprobesOnNamedReadWhenCredentialsChange(t *testing.T) {
+	catalogTest(t, func(t *testing.T, shutdown context.Context) {
+		ctx := context.Background()
+		root := t.TempDir()
+		config, homes := homesConfig(root, []ProfileCandidate{{ID: "parent", Kind: core.HarnessKindCodex}})
+		writeCodexAuthJSON(t, homes["parent"], "expired-access-token")
+		calls := newCalls()
+		catalog := withProbe(shutdown, func(profile string) ProbeRun {
+			return func(context.Context) (core.ProfileConfig, error) {
+				calls.Add(1)
+				login, err := os.ReadFile(filepath.Join(homes[profile], "auth.json"))
+				if err != nil {
+					return core.ProfileConfig{}, err
+				}
+				if strings.Contains(string(login), "expired-") {
+					return core.ProfileConfig{}, core.RefusalPrecondition(expiredLoginProbeError + " expired-access-token")
+				}
+				return TestChoices(profile), nil
+			}
+		})
+		catalog.SyncNow(ctx, &config)
+		synctest.Wait()
+		expectCalls(t, calls, 1, "the startup probe")
+		_, err := catalog.Capabilities(ctx, []string{"parent"})
+		if refusal, ok := core.RefusalOf(err); !ok || refusal.Kind() != core.RefusalKindPrecondition || strings.Contains(err.Error(), "expired-access-token") {
+			t.Fatal("expected a precondition refusal without the expired token")
+		}
+		expectCalls(t, calls, 1, "a read with unchanged credentials serves the cached failure")
+
+		writeCodexAuthJSON(t, homes["parent"], "renewed-access-token")
+		cancelled, cancel := context.WithCancel(ctx)
+		cancel()
+		if _, err := catalog.Capabilities(cancelled, []string{"parent"}); !errors.Is(err, context.Canceled) {
+			t.Fatalf("cancelled credential check returned %v", err)
+		}
+		synctest.Wait()
+		expectCalls(t, calls, 1, "a cancelled lookup cannot start recovery")
+
+		// No clock advance: signing in again must re-probe on the named
+		// read itself, not at the owner's next timer tick.
+		choices, err := catalog.Capabilities(ctx, []string{"parent"})
+		if err != nil {
+			t.Fatalf("named read after signing in again failed instead of re-probing: %v (calls=%d)", err, calls.Load())
+		}
+		if len(choices) != 1 || !modelIs(choices[0].Model, "parent-model") {
+			t.Fatalf("choices %+v", choices)
+		}
+		expectCalls(t, calls, 2, "changed credentials re-probed once")
+	})
+}
+
 // requestWhileHeld is `catalog.fetch_settled(&config, "parent", None).await`
 // for a request that claims the entry's first probe: the request runs in its
 // own goroutine, and the probe is released once the request waits for it (see
@@ -696,8 +799,8 @@ func TestADisabledProfileRetriesAFailureOnlyWhenRequestedAgain(t *testing.T) {
 		reported := func() (retryable bool, ongoing bool) {
 			in, unlock := catalog.lock()
 			defer unlock()
-			retryable, ongoing = in.reportedFailures[key]
-			return retryable, ongoing
+			episode := in.failures[key]
+			return episode != nil && episode.trigger == retryAfterDelay, episode != nil
 		}
 		if retryable, ongoing := reported(); !ongoing || !retryable {
 			t.Fatalf("the failure episode is %v, %v; want a retryable one", retryable, ongoing)
