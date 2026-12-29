@@ -9,6 +9,7 @@ package accounts
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -207,22 +208,44 @@ func loginCommand(program string, args []string, environment []string) *exec.Cmd
 	return command
 }
 
+// CredentialObservation keeps discovery inputs comparable without retaining
+// secrets. Only Credentials identifies a change of login for warnings.
+type CredentialObservation struct {
+	Credentials string
+	Environment [32]byte
+	Observable  bool
+}
+
 // ProfileCredentialFingerprint identifies the credentials discovery can use
 // on this machine. Observable means a profile key is supplied or a native
 // login can be tracked, even when the login is missing or unreadable.
 // Read errors (including a locked Keychain) do not establish a change.
-func ProfileCredentialFingerprint(ctx context.Context, profileID string, profile *core.HarnessProfile) (digest string, observable bool, err error) {
+func ProfileCredentialFingerprint(ctx context.Context, profileID string, profile *core.HarnessProfile) (CredentialObservation, error) {
 	security := core.NewCancellableProcessExecutor(new(atomic.Bool)).
 		WithCancellation(ctx).WithDeadline(KeychainReadTimeout)
 	return profileCredentialDigest(ctx, profileID, profile, core.HarnessHostCurrent(), security)
 }
 
-func profileCredentialDigest(ctx context.Context, profileID string, profile *core.HarnessProfile, host core.HarnessHost, security core.CommandExecutor) (digest string, observable bool, err error) {
+func profileCredentialDigest(ctx context.Context, profileID string, profile *core.HarnessProfile, host core.HarnessHost, security core.CommandExecutor) (CredentialObservation, error) {
 	if err := ctx.Err(); err != nil {
-		return "", false, err
+		return CredentialObservation{}, err
 	}
 	site := core.ProfileOnlySite(core.ThisMachineOS())
 	env := profile.EnvironmentAt(site)
+	var observation CredentialObservation
+	h := sha256.New()
+	for _, name := range slices.Sorted(maps.Keys(env)) {
+		value := env[name]
+		// Prefix both fields with byte lengths, including for multiline values.
+		_, _ = fmt.Fprintf(h, "%d:%s%d:%s", len(name), name, len(value), value)
+	}
+	copy(observation.Environment[:], h.Sum(nil))
+	var err error
+	observation.Credentials, observation.Observable, err = discoveryCredentials(ctx, profileID, profile, host, security, site, env)
+	return observation, err
+}
+
+func discoveryCredentials(ctx context.Context, profileID string, profile *core.HarnessProfile, host core.HarnessHost, security core.CommandExecutor, site core.LaunchSite, env map[string]string) (string, bool, error) {
 	// OpenCode can use both stored logins and environment keys. Claude
 	// can send multiple tokens. Hash each value under its own variable
 	// name, in the order the harness's credential resolver provides.
@@ -275,7 +298,17 @@ func profileCredentialDigest(ctx context.Context, profileID string, profile *cor
 				}
 			}
 		}
-		stored, err := profileCredentialFingerprint(profile)
+		var stored *string
+		var err error
+		if profile.Kind == core.HarnessKindKimi {
+			auth, resolveErr := KimiRuntimeAuthResolve(profile.Home, env)
+			if resolveErr != nil {
+				return "", true, resolveErr
+			}
+			stored, err = credentialFileFingerprint(profile.Kind, auth.CredentialsPath)
+		} else {
+			stored, err = profileCredentialFingerprint(profile)
+		}
 		if err != nil {
 			return "", true, err
 		}
@@ -310,7 +343,11 @@ func profileCredentialFingerprint(profile *core.HarnessProfile) (*string, error)
 		fingerprint := core.CredentialFingerprint(logins)
 		return &fingerprint, nil
 	}
-	snapshot, _, err := core.ReadCredentialFile(profile.Kind, core.HarnessAuthenticationMarker(profile.Kind, profile.Home))
+	return credentialFileFingerprint(profile.Kind, core.HarnessAuthenticationMarker(profile.Kind, profile.Home))
+}
+
+func credentialFileFingerprint(kind core.HarnessKind, path string) (*string, error) {
+	snapshot, _, err := core.ReadCredentialFile(kind, path)
 	if err != nil {
 		return nil, err
 	}

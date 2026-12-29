@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/profilecatalog"
 )
 
@@ -68,6 +69,9 @@ func profileConfig(ctx context.Context, state *serverState, r *http.Request) (*R
 func discoveryFailure(ctx context.Context, context string, err error) *ApiFailure {
 	if _, ok := core.RefusalOf(err); ok {
 		return ApiFailureFromError(ctx, err)
+	}
+	if worded, ok := err.(l10n.Worded); ok && !worded.Words().IsZero() {
+		return NewApiFailureMsg(http.StatusServiceUnavailable, worded.Words())
 	}
 	detail := err.Error()
 	if strings.HasPrefix(detail, context+": ") {

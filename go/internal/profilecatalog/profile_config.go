@@ -550,18 +550,37 @@ func finishDirectDiscovery(profileID string, discovery Discovery, err error) (co
 	if err != nil {
 		failure = err
 	}
-	switch {
-	case failure == nil:
-	case DiscoveryIsUnsupported(failure):
+	if failure == nil {
+		return discovery.Choices, nil
+	}
+	diagnostics, _, reason := safeDiscoveryFailure(failure)
+	if DiscoveryIsUnsupported(reason) {
 		// A permanent platform limitation, not a failure.
-		slog.Debug("profile discovery unsupported", "profile_id", profileID, "error", failure.Error())
-	default:
-		slog.Warn("profile discovery failed", "profile_id", profileID, "error", failure.Error(), "diagnostics", probeDiagnostics(failure))
+		slog.Debug("profile discovery unsupported", "profile_id", profileID, "error", reason.Error())
+	} else {
+		slog.Warn("profile discovery failed", "profile_id", profileID, "error", reason.Error(), "diagnostics", diagnostics)
 	}
 	if err != nil {
-		return core.ProfileConfig{}, err
+		return core.ProfileConfig{}, reason
 	}
 	return discovery.Choices, nil
+}
+
+// Either worker stream may echo a rejected key. Keep the refusal category
+// and a translatable reason, never the original output or wrapped cause.
+func safeDiscoveryFailure(err error) (diagnostics string, rejected bool, reason error) {
+	diagnostics = probeDiagnostics(err)
+	if !core.TextReportsAuthFailure(err.Error()) && !core.TextReportsAuthFailure(diagnostics) {
+		if refusal, ok := core.RefusalOf(err); ok {
+			return diagnostics, false, refusal
+		}
+		return diagnostics, false, err
+	}
+	words := l10n.Msg("profile authentication failed: sign in again or update the API key")
+	if _, ok := core.RefusalOf(err); ok {
+		return "", true, core.RefusalPreconditionMsg(words)
+	}
+	return "", true, l10n.NewError("%s", words)
 }
 
 // Discovery is what discovery returned, and whether the harness actually

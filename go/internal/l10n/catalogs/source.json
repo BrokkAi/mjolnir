@@ -2578,6 +2578,7 @@
         "internal/daemon/server_runtime_api.go",
         "internal/l10n/message.go",
         "internal/profilecatalog/profile_catalog.go",
+        "internal/profilecatalog/profile_config.go",
         "internal/review/driver.go",
         "internal/review/review.go",
         "internal/reviewhost/review_host_dispatch.go",
@@ -28479,7 +28480,7 @@
     },
     "profile authentication failed: sign in again or update the API key": {
       "in": [
-        "internal/profilecatalog/profile_catalog.go"
+        "internal/profilecatalog/profile_config.go"
       ]
     },
     "profile detection cancelled": {

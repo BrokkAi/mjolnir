@@ -259,74 +259,53 @@ var retryDelays = [6]time.Duration{
 	15 * 60 * time.Second,
 }
 
-type retryTrigger int
+type failureCause int
 
 const (
-	retryAfterDelay retryTrigger = iota
-	retryAfterLogin
-	retryUnsupported
+	transientFailure failureCause = iota
+	authenticationFailure
+	unsupportedDiscovery
 )
 
-// A credential rejection stays attached to the credentials the probe
-// started with, even when cached choices hide the failure.
+// The login identifies a rejection for reporting. The full observation and
+// home digest tell us whether a later probe would use different inputs.
 type failureEpisode struct {
-	trigger     retryTrigger
-	credentials string
-	// A fresh home edit can correct a rejected endpoint even when the
-	// credentials are unchanged. The edit does not start a new log episode.
+	cause      failureCause
+	login      accounts.CredentialObservation
 	homeDigest *[32]byte
 }
 
 func (e failureEpisode) sameCause(other *failureEpisode) bool {
-	return other != nil && e.trigger == other.trigger && e.credentials == other.credentials
+	return other != nil && e.cause == other.cause && e.login.Credentials == other.login.Credentials
 }
 
-// attemptError is a failed attempt: its reason, whether a later attempt
-// could succeed, and the catalog-input digest the attempt read before it ran
-// — the home state the failure is about, which a retry window should arm
-// against so a fresh edit bypasses it.
+func (e failureEpisode) waitsForLogin() bool {
+	return e.cause == authenticationFailure && e.login.Observable
+}
+
+func (e failureEpisode) retriesOnTimer() bool {
+	return e.cause != unsupportedDiscovery && !e.waitsForLogin()
+}
+
+// A failed attempt keeps one safe error for all readers. Diagnostics
+// belong only in the failure report.
 type attemptError struct {
-	message string
-	// diagnostics is the worker's own log of the failure. It goes to the
-	// failure report and never into message, which clients read.
+	reason      error
 	diagnostics string
-	// refusal is the refusal the failure carries, kept so a reader serving
-	// the cached message still reports it as the person's to fix.
-	refusal *core.Refusal
-	episode failureEpisode
+	episode     failureEpisode
 }
 
-func newAttemptError(err error, homeDigest *[32]byte, login *string) *attemptError {
-	episode := failureEpisode{trigger: retryAfterDelay, homeDigest: homeDigest}
-	message, diagnostics := err.Error(), probeDiagnostics(err)
-	var refusal *core.Refusal
-	if found, ok := core.RefusalOf(err); ok {
-		refusal = &found
+func newAttemptError(err error, homeDigest *[32]byte, login accounts.CredentialObservation) *attemptError {
+	diagnostics, rejected, reason := safeDiscoveryFailure(err)
+	episode := failureEpisode{cause: transientFailure, homeDigest: homeDigest}
+	switch {
+	case rejected:
+		episode.cause, episode.login = authenticationFailure, login
+	case DiscoveryIsUnsupported(err):
+		episode.cause = unsupportedDiscovery
 	}
-	// Either stream may echo a rejected key. Keep the refusal category
-	// without retaining its original words or wrapped cause.
-	if core.TextReportsAuthFailure(message) || core.TextReportsAuthFailure(diagnostics) {
-		sanitizedMessage := l10n.Msg("profile authentication failed: sign in again or update the API key")
-		if refusal != nil {
-			safe := core.RefusalPreconditionMsg(sanitizedMessage)
-			refusal = &safe
-		}
-		message, diagnostics = sanitizedMessage.English(), ""
-		if login != nil {
-			episode.trigger, episode.credentials = retryAfterLogin, *login
-		}
-	} else if DiscoveryIsUnsupported(err) {
-		episode.trigger = retryUnsupported
-	}
-	return &attemptError{
-		message:     message,
-		diagnostics: diagnostics,
-		refusal:     refusal,
-		episode:     episode,
-	}
+	return &attemptError{reason: reason, diagnostics: diagnostics, episode: episode}
 }
-
-func (e *attemptError) Error() string { return e.message }
 
 // probeAttempt is Rust's `Attempt`, a `futures::Shared` boxed future: one
 // probe that runs at most once, started by whoever waits on it first, with
@@ -386,19 +365,13 @@ const (
 )
 
 // entry is Rust's `Entry` enum: Pending(attempt), Ready(choices) or
-// Failed{attempt, error, refusal, retry_at}.
+// Failed{attempt, retry_at}.
 type entry struct {
 	kind entryKind
 	// attempt is the owning attempt of a Pending or Failed entry.
 	attempt *probeAttempt
 	// choices is a Ready entry's answer.
 	choices core.ProfileConfig
-	// err is a Failed entry's message.
-	err string
-	// refusal is the refusal a Failed entry's failure carries, kept so a
-	// reader serving the cached message still reports it as the person's to
-	// fix.
-	refusal *core.Refusal
 	// retryAt is when the owner's backoff probes again; nil when nothing will
 	// retry on its own.
 	retryAt *time.Time
@@ -409,7 +382,7 @@ func (e entry) state() core.CapabilityState[core.ProfileConfig] {
 	case entryReady:
 		return core.CapabilityState[core.ProfileConfig]{Kind: core.CapabilityStateReady, Value: cloneChoices(e.choices)}
 	case entryFailed:
-		return core.CapabilityState[core.ProfileConfig]{Kind: core.CapabilityStateFailed, Error: e.err}
+		return core.CapabilityState[core.ProfileConfig]{Kind: core.CapabilityStateFailed, Error: e.attempt.err.reason.Error()}
 	case entryPending:
 		return core.CapabilityState[core.ProfileConfig]{Kind: core.CapabilityStatePending}
 	}
@@ -486,9 +459,9 @@ func (c *ProfileCatalog) reportProbeResult(in *inner, key cacheKey, outcome prob
 	if failure != nil || outcome.probed {
 		in.reportProbe(key, failure)
 	}
-	if failure != nil && failure.episode.trigger == retryAfterLogin {
-		// A change notification during the probe may have found nothing
-		// waiting yet. Compare once now against the pre-probe snapshot.
+	if in.waitingForLogin(key) {
+		// A change notification can miss a pending probe or cache read.
+		// Compare once now against the rejected observation.
 		c.CredentialsChanged()
 	}
 }
@@ -509,9 +482,9 @@ func (in *inner) reportProbe(key cacheKey, failure *attemptError) {
 		return
 	}
 	previous := in.failures[key]
-	episode := failure.episode
+	episode := &failure.episode
 	repeated := episode.sameCause(previous)
-	if episode.trigger == retryAfterLogin {
+	if episode.cause == authenticationFailure {
 		// Default and model refreshes can reject the same login together.
 		for other, ongoing := range in.failures {
 			if other.identity == key.identity && episode.sameCause(ongoing) {
@@ -520,16 +493,16 @@ func (in *inner) reportProbe(key cacheKey, failure *attemptError) {
 			}
 		}
 	}
-	in.failures[key] = &episode
+	in.failures[key] = episode
 	switch {
 	case repeated:
-		slog.Debug("profile discovery still failing", "profile_id", profile, "harness", harness, "model", debugModel(key), "error", failure.message, "diagnostics", failure.diagnostics)
-	case episode.trigger == retryAfterLogin:
-		slog.Warn("profile discovery waiting for new credentials", "profile_id", profile, "harness", harness, "model", debugModel(key), "error", failure.message)
-	case episode.trigger == retryAfterDelay:
-		slog.Warn("profile discovery failed", "profile_id", profile, "harness", harness, "model", debugModel(key), "error", failure.message, "diagnostics", failure.diagnostics)
+		slog.Debug("profile discovery still failing", "profile_id", profile, "harness", harness, "model", debugModel(key), "error", failure.reason.Error(), "diagnostics", failure.diagnostics)
+	case episode.waitsForLogin():
+		slog.Warn("profile discovery waiting for new credentials", "profile_id", profile, "harness", harness, "model", debugModel(key), "error", failure.reason.Error())
+	case episode.retriesOnTimer():
+		slog.Warn("profile discovery failed", "profile_id", profile, "harness", harness, "model", debugModel(key), "error", failure.reason.Error(), "diagnostics", failure.diagnostics)
 	default:
-		slog.Info("profile capabilities stay unknown", "profile_id", profile, "harness", harness, "model", debugModel(key), "error", failure.message, "diagnostics", failure.diagnostics)
+		slog.Info("profile capabilities stay unknown", "profile_id", profile, "harness", harness, "model", debugModel(key), "error", failure.reason.Error(), "diagnostics", failure.diagnostics)
 	}
 }
 
@@ -794,7 +767,7 @@ func (c *ProfileCatalog) Snapshot() core.SharedSnapshot[core.ProfileCapabilities
 				case entryReady:
 					state = core.CapabilityState[[]core.SessionConfigChoice]{Kind: core.CapabilityStateReady, Value: nonNilChoices(slices.Clone(e.choices.Efforts))}
 				case entryFailed:
-					state = core.CapabilityState[[]core.SessionConfigChoice]{Kind: core.CapabilityStateFailed, Error: e.err}
+					state = core.CapabilityState[[]core.SessionConfigChoice]{Kind: core.CapabilityStateFailed, Error: e.attempt.err.reason.Error()}
 				default:
 					state = core.CapabilityState[[]core.SessionConfigChoice]{Kind: core.CapabilityStatePending}
 				}
@@ -1090,6 +1063,14 @@ func (c *ProfileCatalog) claimEnabled(in *inner, shared *core.Config, adopt bool
 	for _, id := range slices.Sorted(maps.Keys(shared.Profiles)) {
 		profile := shared.Profiles[id]
 		if !profile.Enabled {
+			// Only adoption updates an existing disabled owner. Its next
+			// named read must use the new secrets, without warming it now.
+			if adopt {
+				if def, identity, ok := in.liveDefinition(id); ok {
+					def.config = shared
+					in.definitions[identity] = def
+				}
+			}
 			continue
 		}
 		identity := profile.CapabilitiesKey(id)
@@ -1184,7 +1165,7 @@ func (in *inner) settledDigest(key cacheKey) *[32]byte {
 
 func (in *inner) waitingForLogin(key cacheKey) bool {
 	failure := in.failures[key]
-	return failure != nil && failure.trigger == retryAfterLogin
+	return failure != nil && failure.waitsForLogin()
 }
 
 // CredentialsChanged asks the catalog to check rejected credentials. A
@@ -1241,23 +1222,27 @@ func (c *ProfileCatalog) checkCredentials(ctx context.Context, named string) {
 		checks[key.identity].failures[key] = failure
 	}
 	unlock()
-	var waiting sync.WaitGroup
+	// Files and login databases can block even after a named read is
+	// cancelled. Abandon the wait, keeping the pre-claim context check.
+	var reads []*core.JoinHandle[struct{}]
 	for identity, check := range checks {
-		waiting.Go(func() {
+		reads = append(reads, core.SpawnBlockingIn(ctx, func() struct{} {
 			c.reprobeChangedLogin(ctx, identity, check.def, check.failures)
-		})
+			return struct{}{}
+		}))
 	}
-	waiting.Wait()
+	for _, read := range reads {
+		if _, err := read.Join(ctx); err != nil && ctx.Err() == nil {
+			slog.Warn("could not check rejected profile credentials, will retry during credential sync")
+		}
+	}
 }
 
 func (c *ProfileCatalog) reprobeChangedLogin(ctx context.Context, identity string, def definition, observed map[cacheKey]*failureEpisode) {
 	profile := def.config.Profiles[def.id]
-	credentials, observable, err := accounts.ProfileCredentialFingerprint(ctx, def.id, &profile)
+	login, err := accounts.ProfileCredentialFingerprint(ctx, def.id, &profile)
 	if err != nil {
 		slog.Debug("could not check rejected profile credentials", "profile_id", def.id)
-		return
-	}
-	if !observable {
 		return
 	}
 	var started []startedAttempt
@@ -1270,7 +1255,9 @@ func (c *ProfileCatalog) reprobeChangedLogin(ctx context.Context, identity strin
 		return
 	}
 	for key, failure := range observed {
-		if credentials == failure.credentials || in.failures[key] != failure {
+		// A parked login was observable. Switching to external credentials
+		// is itself a change, even when both fingerprints are empty.
+		if login == failure.login || in.failures[key] != failure {
 			continue
 		}
 		switch in.entries[key].kind {
@@ -1306,18 +1293,35 @@ func (c *ProfileCatalog) RereadFailed(profileID string) {
 		unlock()
 		return
 	}
-	started := c.claimFailed(in, def, identity, nil)
+	started := c.claimFailed(in, def, identity, true)
 	unlock()
 	c.launchClaims(started)
 }
 
-func (c *ProfileCatalog) claimFailed(in *inner, def definition, identity string, skip func(cacheKey) bool) []startedAttempt {
+func (c *ProfileCatalog) claimFailed(in *inner, def definition, identity string, sessionObserved bool) []startedAttempt {
 	var started []startedAttempt
 	for _, key := range sortedCacheKeys(in.entries) {
-		if key.identity != identity || in.entries[key].kind != entryFailed || (skip != nil && skip(key)) {
+		if key.identity != identity || in.entries[key].kind != entryFailed {
 			continue
 		}
-		attempt := c.attempt(&def, key.modelOption())
+		var attempt *probeAttempt
+		if in.waitingForLogin(key) {
+			// A session can supply only one model. Never fall through a
+			// cache miss to a worker with the same rejected login.
+			if !sessionObserved {
+				continue
+			}
+			profile := def.config.Profiles[def.id]
+			choices, ok := loadChoices(def.id, key.modelOption(), fingerprint(&profile))
+			if !ok || !IsCurrent(&choices) {
+				continue
+			}
+			attempt = newProbeAttempt(func() (probeOutcome, *attemptError) {
+				return probeOutcome{choices: choices}, nil
+			})
+		} else {
+			attempt = c.attempt(&def, key.modelOption())
+		}
 		in.entries[key] = entry{kind: entryPending, attempt: attempt}
 		started = append(started, startedAttempt{key: key, attempt: attempt})
 	}
@@ -1926,14 +1930,10 @@ func (c *ProfileCatalog) buildAttempt(def *definition, model *string, refresh bo
 			}
 		}
 		profile := config.Profiles[id]
-		var login *string
-		if credentials, observable, readErr := accounts.ProfileCredentialFingerprint(cancellation, id, &profile); observable {
-			// Distinguish an unreadable login from a missing one so a
-			// subsequent successful read can wake a rejected probe.
-			if readErr != nil {
-				credentials = "unreadable"
-			}
-			login = &credentials
+		login, readErr := accounts.ProfileCredentialFingerprint(cancellation, id, &profile)
+		if readErr != nil {
+			// A later successful read can wake even a missing login.
+			login.Credentials = "unreadable"
 		}
 		discovery, err := probe()
 		if err != nil {
@@ -2004,15 +2004,13 @@ func (c *ProfileCatalog) drive(key cacheKey, attempt *probeAttempt) {
 			// The same delay the owner sleeps below, so a reader can say when
 			// the next attempt is due.
 			var retryAt *time.Time
-			if def := in.definitions[key.identity]; failure.episode.trigger == retryAfterDelay && in.probesAutomatically(&def) {
+			if def := in.definitions[key.identity]; failure.episode.retriesOnTimer() && in.probesAutomatically(&def) {
 				due := time.Now().Add(delay)
 				retryAt = &due
 			}
 			in.entries[key] = entry{
 				kind:    entryFailed,
 				attempt: attempt,
-				err:     failure.message,
-				refusal: failure.refusal,
 				retryAt: retryAt,
 			}
 		}
@@ -2022,7 +2020,7 @@ func (c *ProfileCatalog) drive(key cacheKey, attempt *probeAttempt) {
 			c.spawn(claimed.key, claimed.attempt)
 		}
 		// Credential changes and new definitions claim their own attempts.
-		if failure == nil || failure.episode.trigger != retryAfterDelay {
+		if failure == nil || !failure.episode.retriesOnTimer() {
 			return
 		}
 		failures++
@@ -2096,11 +2094,11 @@ func (c *ProfileCatalog) fetch(ctx context.Context, config *core.Config, id stri
 				return core.ProfileConfig{}, ctx.Err()
 			}
 			if failure != nil {
-				return core.ProfileConfig{}, failedEntryError(failure.message, failure.refusal, nil, false)
+				return core.ProfileConfig{}, failure.reason
 			}
 			defaultModel = outcome.choices.Model
 		default:
-			return core.ProfileConfig{}, failedEntryError(cached.err, cached.refusal, cached.retryAt, true)
+			return core.ProfileConfig{}, cached.failedEntryError(true)
 		}
 	} else {
 		defaultModel = selected
@@ -2185,7 +2183,7 @@ func (c *ProfileCatalog) fetchSettledFor(ctx context.Context, config *core.Confi
 	var refreshes []*refreshOwner
 	if !source.Profiles[id].Enabled {
 		// Disabled profiles have no background retries or refreshes.
-		started = append(started, c.claimFailed(in, in.definitions[identity], identity, in.waitingForLogin)...)
+		started = append(started, c.claimFailed(in, in.definitions[identity], identity, false)...)
 		refreshes = c.claimRefreshes(in, func(key cacheKey, choices *core.ProfileConfig) bool {
 			return key.identity == identity && in.expired(key, choices)
 		}, true)
@@ -2250,7 +2248,7 @@ func (c *ProfileCatalog) fetchSettledFor(ctx context.Context, config *core.Confi
 			return cloneChoices(current.choices), nil
 		case entryFailed:
 			cached := waitedKey == nil || *waitedKey != readKey
-			return core.ProfileConfig{}, failedEntryError(current.err, current.refusal, current.retryAt, cached)
+			return core.ProfileConfig{}, current.failedEntryError(cached)
 		case entryPending:
 			waited := readKey
 			waitedKey = &waited
@@ -2276,20 +2274,15 @@ func (c *ProfileCatalog) fetchSettledFor(ctx context.Context, config *core.Confi
 // fixes the profile, which the home watch picks up, or restarts the daemon,
 // or waits for the owner's next attempt. The refusal, when the failure
 // carries one, travels with it.
-func failedEntryError(message string, refusal *core.Refusal, retryAt *time.Time, servedFromCache bool) error {
-	if !servedFromCache || retryAt == nil {
-		if refusal != nil {
-			return *refusal
-		}
-		return errors.New(message)
+func (e entry) failedEntryError(servedFromCache bool) error {
+	reason := e.attempt.err.reason
+	if !servedFromCache || e.retryAt == nil {
+		return reason
 	}
-	var base any = message
-	if refusal != nil {
-		base = *refusal
-	}
-	remaining := max(int64(time.Until(*retryAt)/time.Second), 1)
-	words := l10n.Msg("%s (cached failure; fix the profile configuration, run `%s`, or retry in %ds)", base, core.MjCommand("daemon restart"), remaining)
-	if refusal == nil {
+	remaining := max(int64(time.Until(*e.retryAt)/time.Second), 1)
+	words := l10n.Msg("%s (cached failure; fix the profile configuration, run `%s`, or retry in %ds)", reason, core.MjCommand("daemon restart"), remaining)
+	refusal, ok := core.RefusalOf(reason)
+	if !ok {
 		return l10n.NewError("%s", words)
 	}
 	var kept core.Refusal

@@ -1480,9 +1480,9 @@ func TestAReadinessRefusalKeepsItsCauseInTheDiagnosticsNotTheMessage(t *testing.
 	if err == nil {
 		t.Fatal("a broken configuration was ready")
 	}
-	failure := newAttemptError(err, nil, nil)
-	if strings.Contains(failure.message, home) {
-		t.Errorf("the message names the home: %s", failure.message)
+	failure := newAttemptError(err, nil, accounts.CredentialObservation{})
+	if strings.Contains(failure.reason.Error(), home) {
+		t.Errorf("the message names the home: %s", failure.reason.Error())
 	}
 	if !strings.Contains(failure.diagnostics, home) {
 		t.Errorf("the diagnostics lost the cause: %q", failure.diagnostics)
@@ -1497,11 +1497,11 @@ func TestSyncRetriesCodexNativeLoginAfterSecretRotation(t *testing.T) {
 	testSecretRotation(t, "codex", "OPENAI_API_KEY")
 }
 
-func testSecretRotation(t *testing.T, kind, variable string) {
+func secretProfileLoader(t *testing.T, kind, variable string) func(*testing.T, string) *core.Config {
 	t.Helper()
-	log := core.NewCapturedLog()
-	if !targets.GlobalLogInIsolatedChild(t, "profile_config::tests", t.Name(), t.TempDir(), log) {
-		return
+	token := ""
+	if kind == "claude" {
+		token = `ANTHROPIC_AUTH_TOKEN = { from_secret = "TOKEN" }`
 	}
 	dir := t.TempDir()
 	path := filepath.Join(dir, "config.toml")
@@ -1511,19 +1511,41 @@ kind = %q
 home = %q
 [profiles.p.environment]
 %s = { from_secret = "KEY" }
-`, core.ConfigVersion, kind, t.TempDir(), variable)
+%s
+`, core.ConfigVersion, kind, t.TempDir(), variable, token)
 	if err := os.WriteFile(path, []byte(settings), 0600); err != nil {
 		t.Fatal(err)
 	}
-	load := func(t *testing.T, value string) *core.Config {
+	return func(t *testing.T, value string) *core.Config {
 		t.Helper()
-		if err := os.WriteFile(filepath.Join(dir, core.SecretsFile), []byte(fmt.Sprintf("KEY = %q\n", value)), 0600); err != nil {
+		if err := os.WriteFile(filepath.Join(dir, core.SecretsFile), []byte(fmt.Sprintf("TOKEN = \"fixed-token\"\nKEY = %q\n", value)), 0600); err != nil {
 			t.Fatal(err)
 		}
 		config, err := core.ConfigLoadFrom(path)
 		if err != nil {
 			t.Fatal("could not load test configuration")
 		}
+		env := config.Profiles["p"].Environment
+		if got, _ := env.Get("ANTHROPIC_AUTH_TOKEN", core.ThisMachineOS()); kind == "claude" && got != "fixed-token" {
+			t.Fatal("expected fixed Claude environment token")
+		}
+		if got, _ := env.Get(variable, core.ThisMachineOS()); got != value {
+			t.Fatal("secret did not resolve")
+		}
+		return &config
+	}
+}
+
+func testSecretRotation(t *testing.T, kind, variable string) {
+	t.Helper()
+	log := core.NewCapturedLog()
+	if !targets.GlobalLogInIsolatedChild(t, "profile_config::tests", t.Name(), t.TempDir(), log) {
+		return
+	}
+	loadProfile := secretProfileLoader(t, kind, variable)
+	load := func(t *testing.T, value string) *core.Config {
+		t.Helper()
+		config := loadProfile(t, value)
 		scheme := config.Profiles["p"].AuthScheme()
 		if kind == "codex" {
 			if _, ok := scheme.(core.AuthSchemeNativeLogin); !ok {
@@ -1532,10 +1554,7 @@ home = %q
 		} else if !scheme.IsAPIKey() {
 			t.Fatal("expected API-key authentication")
 		}
-		if got, _ := config.Profiles["p"].Environment.Get(variable, core.ThisMachineOS()); got != value {
-			t.Fatal("API key did not resolve")
-		}
-		return &config
+		return config
 	}
 	const second = "synthetic-second"
 	const refused = "synthetic-refused"
@@ -1599,5 +1618,150 @@ home = %q
 		if catalog.Snapshot().Get().Profiles[key].Choices.Kind != core.CapabilityStateReady {
 			t.Fatal("latest live key did not recover discovery")
 		}
+	})
+}
+
+func rejectedDiscovery(t *testing.T, ctx context.Context, config *core.Config, refusals int64) (*ProfileCatalog, *atomic.Int64) {
+	t.Helper()
+	calls := newCalls()
+	catalog := withProbe(ctx, func(id string) ProbeRun {
+		return func(context.Context) (core.ProfileConfig, error) {
+			if calls.Add(1) <= refusals {
+				return core.ProfileConfig{}, core.RefusalPrecondition(expiredLoginProbeError)
+			}
+			return TestChoices(id), nil
+		}
+	})
+	catalog.Sync(config)
+	synctest.Wait()
+	if !config.Profiles["p"].Enabled {
+		expectCalls(t, calls, 0, "disabled at startup")
+		if _, err := catalog.fetchSettled(ctx, config, "p", nil); err == nil {
+			t.Fatal("expected initial rejection")
+		}
+	}
+	time.Sleep(time.Minute)
+	synctest.Wait()
+	expectCalls(t, calls, 1, "parked rejection")
+	return catalog, calls
+}
+
+func TestSyncRetriesClaudeAfterBaseURLRotation(t *testing.T) {
+	load := secretProfileLoader(t, "claude", "ANTHROPIC_BASE_URL")
+	before, after := load(t, "https://old.example"), load(t, "https://new.example")
+	key := before.Profiles["p"].CapabilitiesKey("p")
+	if after.Profiles["p"].CapabilitiesKey("p") != key {
+		t.Fatal("endpoint rotation changed profile identity")
+	}
+	catalogTest(t, func(t *testing.T, ctx context.Context) {
+		catalog, calls := rejectedDiscovery(t, ctx, before, 1)
+		catalog.Sync(after)
+		synctest.Wait()
+		expectCalls(t, calls, 2, "changed endpoint with unchanged token")
+		if catalog.Snapshot().Get().Profiles[key].Choices.Kind != core.CapabilityStateReady {
+			t.Fatal("new endpoint did not recover discovery")
+		}
+	})
+}
+
+func TestSyncRetriesClaudeOnSwitchToBedrockThenBacksOff(t *testing.T) {
+	load := secretProfileLoader(t, "claude", "CLAUDE_CODE_USE_BEDROCK")
+	before, after := load(t, "0"), load(t, "1")
+	if _, ok := before.Profiles["p"].AuthScheme().(core.AuthSchemeNativeLogin); !ok {
+		t.Fatal("expected native login")
+	}
+	if _, ok := after.Profiles["p"].AuthScheme().(core.AuthSchemeAws); !ok {
+		t.Fatal("expected Bedrock")
+	}
+	if before.Profiles["p"].CapabilitiesKey("p") != after.Profiles["p"].CapabilitiesKey("p") {
+		t.Fatal("switch changed profile identity")
+	}
+	catalogTest(t, func(t *testing.T, ctx context.Context) {
+		catalog, calls := rejectedDiscovery(t, ctx, before, 2)
+		catalog.Sync(after)
+		synctest.Wait()
+		expectCalls(t, calls, 2, "switch to Bedrock")
+		catalog.CredentialsChanged()
+		synctest.Wait()
+		expectCalls(t, calls, 2, "unchanged Bedrock during backoff")
+		time.Sleep(retryDelays[0])
+		synctest.Wait()
+		expectCalls(t, calls, 3, "Bedrock backoff elapsed")
+	})
+}
+
+func TestDisabledProfileRetriesRotatedSecretOnNamedRead(t *testing.T) {
+	load := secretProfileLoader(t, "mcode", "MINIMAX_API_KEY")
+	before, after := load(t, "old"), load(t, "new")
+	for _, config := range []*core.Config{before, after} {
+		p := config.Profiles["p"]
+		p.Enabled = false
+		config.Profiles["p"] = p
+	}
+	if before.Profiles["p"].CapabilitiesKey("p") != after.Profiles["p"].CapabilitiesKey("p") {
+		t.Fatal("rotation changed disabled profile identity")
+	}
+	catalogTest(t, func(t *testing.T, ctx context.Context) {
+		catalog, calls := rejectedDiscovery(t, ctx, before, 1)
+		catalog.Sync(after)
+		time.Sleep(time.Minute)
+		synctest.Wait()
+		expectCalls(t, calls, 1, "disabled after rotation")
+		if _, err := catalog.fetchSettled(ctx, after, "p", nil); err != nil {
+			t.Fatal(err)
+		}
+		expectCalls(t, calls, 2, "named read after rotation")
+	})
+}
+
+func TestKimiDeploymentLoginWakesRejectedDiscovery(t *testing.T) {
+	config, homes := homesConfig(t.TempDir(), []ProfileCandidate{{ID: "p", Kind: core.HarnessKindKimi}})
+	env := map[string]string{"KIMI_CODE_BASE_URL": "https://api.kimi.ai/coding/v1", "KIMI_CODE_OAUTH_HOST": "https://auth.kimi.ai"}
+	p := config.Profiles["p"]
+	p.Environment = core.EnvironmentFromMap(env)
+	config.Profiles["p"] = p
+	auth, err := accounts.KimiRuntimeAuthResolve(homes["p"], env)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if filepath.Base(auth.CredentialsPath) == "kimi-code.json" {
+		t.Fatal("expected deployment-specific credentials")
+	}
+	if err := os.MkdirAll(filepath.Dir(auth.CredentialsPath), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(auth.CredentialsPath, []byte(`{"access_token":"old-login"}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	catalogTest(t, func(t *testing.T, ctx context.Context) {
+		catalog, calls := rejectedDiscovery(t, ctx, &config, 1)
+		if err := os.WriteFile(auth.CredentialsPath, []byte(`{"access_token":"new-login"}`), 0600); err != nil {
+			t.Fatal(err)
+		}
+		catalog.CredentialsChanged()
+		synctest.Wait()
+		expectCalls(t, calls, 2, "deployment login rotated")
+	})
+}
+
+func TestMissingLoginSwitchesToExternalCredentialsOnNamedRead(t *testing.T) {
+	config, _ := homesConfig(t.TempDir(), []ProfileCandidate{{ID: "p", Kind: core.HarnessKindCodex}})
+	profile := config.Profiles["p"]
+	if err := os.MkdirAll(profile.Home, 0700); err != nil {
+		t.Fatal(err)
+	}
+	catalogTest(t, func(t *testing.T, ctx context.Context) {
+		catalog, calls := rejectedDiscovery(t, ctx, &config, 1)
+		if err := os.WriteFile(filepath.Join(profile.Home, "config.toml"), []byte("model_provider = \"amazon-bedrock-runtime\"\n"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if _, ok := profile.AuthScheme().(core.AuthSchemeAws); !ok {
+			t.Fatal("expected Bedrock")
+		}
+		// Both credential digests are empty. Read before the home watch runs.
+		if _, err := catalog.UnrestrictedCapabilities(ctx, "p"); err != nil {
+			t.Fatal(err)
+		}
+		expectCalls(t, calls, 2, "the authentication source changed")
 	})
 }

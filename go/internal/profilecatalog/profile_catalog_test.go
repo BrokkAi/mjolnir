@@ -23,6 +23,7 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/BrokkAi/mjolnir/go/internal/accounts"
 	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/l10n"
@@ -535,7 +536,7 @@ func TestCloudAuthFailureRetriesOnBackoff(t *testing.T) {
 		in, unlock := catalog.lock()
 		failed := in.entries[key]
 		unlock()
-		if failed.refusal == nil || strings.Contains(failed.refusal.Error(), "synthetic-key") || strings.Contains(failed.err, "synthetic-key") {
+		if refusal, ok := core.RefusalOf(failed.failedEntryError(true)); !ok || strings.Contains(refusal.Error(), "synthetic-key") {
 			t.Fatal("expected a sanitized authentication refusal")
 		}
 		if failed.retryAt == nil {
@@ -552,27 +553,83 @@ func TestSessionChoicesRecoverRejectedLogin(t *testing.T) {
 		config, _ := homesConfig(t.TempDir(), []ProfileCandidate{{ID: "session", Kind: core.HarnessKindCodex}})
 		profile := config.Profiles["session"]
 		source := fingerprint(&profile)
+		calls := newCalls()
 		catalog := withProbe(shutdown, func(id string) ProbeRun {
 			return func(context.Context) (core.ProfileConfig, error) {
-				if cached, ok := loadChoices(id, nil, source); ok {
-					return cached, nil
-				}
+				calls.Add(1)
 				return core.ProfileConfig{}, errors.New(expiredLoginProbeError)
 			}
 		})
 		catalog.SyncNow(shutdown, &config)
 		synctest.Wait()
 		key := profile.CapabilitiesKey("session")
-		if catalog.Snapshot().Get().Profiles[key].Choices.Kind != core.CapabilityStateFailed {
-			t.Fatal("expected local discovery to fail")
-		}
 		observed := TestChoices("session")
+		observed.ObservedAt = time.Now().Unix()
+		storeChoices("session", source, observed.Model, &observed)
+		catalog.RereadFailed("session")
+		synctest.Wait()
+		expectCalls(t, calls, 1, "a model-only observation cannot retry the rejected default")
+		if catalog.Snapshot().Get().Profiles[key].Choices.Kind != core.CapabilityStateFailed {
+			t.Fatal("model-specific choices answered a default request")
+		}
+
 		storeChoices("session", source, nil, &observed)
 		catalog.RereadFailed("session")
 		synctest.Wait()
 		got := catalog.Snapshot().Get().Profiles[key].Choices
 		if got.Kind != core.CapabilityStateReady || !sameChoices(got.Value, observed) {
 			t.Fatal("the session's cached choices did not recover the failed profile")
+		}
+		time.Sleep(ChoicesLifetime + refreshCheckInterval)
+		synctest.Wait()
+		expectCalls(t, calls, 1, "a session's choices do not clear the local login rejection")
+	})
+}
+
+func TestDirectDiscoverySanitizesRejectedCredentials(t *testing.T) {
+	log := core.NewCapturedLog()
+	if !targets.GlobalLogInIsolatedChild(t, "profile_catalog::tests", t.Name(), t.TempDir(), log) {
+		return
+	}
+	rejected := &probeFailure{message: "worker exited: k-17", diagnostics: "ACP auth_required: k-23"}
+	_, err := finishDirectDiscovery("direct", Discovery{}, rejected)
+	if err == nil || strings.Contains(err.Error(), "k-17") || strings.Contains(err.Error(), "k-23") {
+		t.Error("direct discovery did not sanitize the worker error")
+	}
+	if _, err := finishDirectDiscovery("direct", Discovery{Choices: TestChoices("direct"), Failure: rejected}, nil); err != nil {
+		t.Fatal("expected stale choices")
+	}
+	events := strings.Join(log.AtOrAbove(slog.LevelDebug), "\n")
+	if strings.Contains(events, "k-17") || strings.Contains(events, "k-23") {
+		t.Fatal("direct discovery exposed worker output in the log")
+	}
+}
+
+func TestCloudAuthFailureAfterOutageIsReportedOnce(t *testing.T) {
+	log := core.NewCapturedLog()
+	if !targets.GlobalLogInIsolatedChild(t, "profile_catalog::tests", t.Name(), t.TempDir(), log) {
+		return
+	}
+	catalogTest(t, func(t *testing.T, shutdown context.Context) {
+		config, _ := homesConfig(t.TempDir(), []ProfileCandidate{{ID: "cloud", Kind: core.HarnessKindClaude}})
+		profile := config.Profiles["cloud"]
+		profile.Environment = core.EnvironmentFromMap(map[string]string{"CLAUDE_CODE_USE_BEDROCK": "1"})
+		config.Profiles["cloud"] = profile
+		calls := newCalls()
+		catalog := withProbe(shutdown, func(id string) ProbeRun {
+			return func(context.Context) (core.ProfileConfig, error) {
+				if calls.Add(1) == 1 {
+					return core.ProfileConfig{}, errors.New("offline")
+				}
+				return core.ProfileConfig{}, errors.New(expiredLoginProbeError)
+			}
+		})
+		catalog.SyncNow(shutdown, &config)
+		time.Sleep(retryDelays[0] + retryDelays[1])
+		synctest.Wait()
+		expectCalls(t, calls, 3, "the external login retries on backoff")
+		if count := strings.Count(strings.Join(log.At(slog.LevelWarn), "\n"), "profile authentication failed"); count != 1 {
+			t.Fatalf("got %d authentication warnings after outage, want one", count)
 		}
 	})
 }
@@ -866,7 +923,7 @@ func TestADisabledProfileRetriesAFailureOnlyWhenRequestedAgain(t *testing.T) {
 			in, unlock := catalog.lock()
 			defer unlock()
 			episode := in.failures[key]
-			return episode != nil && episode.trigger == retryAfterDelay, episode != nil
+			return episode != nil && episode.retriesOnTimer(), episode != nil
 		}
 		if retryable, ongoing := reported(); !ongoing || !retryable {
 			t.Fatalf("the failure episode is %v, %v; want a retryable one", retryable, ongoing)
@@ -877,7 +934,7 @@ func TestADisabledProfileRetriesAFailureOnlyWhenRequestedAgain(t *testing.T) {
 		if retryable, ongoing := reported(); !ongoing || !retryable {
 			t.Fatalf("the failure episode is %v, %v; want a retryable one", retryable, ongoing)
 		}
-		unsupported := newAttemptError(DiscoveryUnsupported{}, nil, nil)
+		unsupported := newAttemptError(DiscoveryUnsupported{}, nil, accounts.CredentialObservation{})
 		report := func(failure *attemptError) {
 			in, unlock := catalog.lock()
 			defer unlock()
@@ -894,7 +951,7 @@ func TestADisabledProfileRetriesAFailureOnlyWhenRequestedAgain(t *testing.T) {
 		if _, ongoing := reported(); ongoing {
 			t.Fatal("the recovered probe left its failure episode open")
 		}
-		next := newAttemptError(errors.New("new failure"), nil, nil)
+		next := newAttemptError(errors.New("new failure"), nil, accounts.CredentialObservation{})
 		report(next)
 		report(next)
 		report(nil)
