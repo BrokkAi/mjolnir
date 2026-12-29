@@ -209,18 +209,18 @@ func TestCreatedRepositoryWhoseSaveFailsIsRefusedWithoutTheSaveError(t *testing.
 	installProjectCreationGH(t, "create", "https://github.com/me/$3")
 	secret := "/secret/host/path/config.toml"
 	cases := []struct {
-		name   string
-		err    error
-		want   string
-		french string
-		warn   bool
+		name      string
+		err       error
+		want      string
+		french    string
+		wantError bool
 	}{
 		{
-			name:   "save error",
-			err:    &fs.PathError{Op: "open", Path: secret, Err: syscall.EACCES},
-			want:   "me/fresh is on GitHub, but it could not be saved as a project. Check the daemon log, then use the existing repository.",
-			french: "me/fresh est sur GitHub, mais n'a pas pu être enregistré comme projet. Consultez le journal du démon, puis utilisez le dépôt existant.",
-			warn:   true,
+			name:      "save error",
+			err:       &fs.PathError{Op: "open", Path: secret, Err: syscall.EACCES},
+			want:      "me/fresh is on GitHub, but it could not be saved as a project. Check the daemon log, then use the existing repository.",
+			french:    "me/fresh est sur GitHub, mais n'a pas pu être enregistré comme projet. Consultez le journal du démon, puis utilisez le dépôt existant.",
+			wantError: true,
 		},
 		{
 			name:   "refusal",
@@ -261,16 +261,16 @@ func TestCreatedRepositoryWhoseSaveFailsIsRefusedWithoutTheSaveError(t *testing.
 			if code, ok := result.Err.Code(); !ok || code != core.GithubRepositoryExistsCode {
 				t.Errorf("refusal code = %q, %v; want %q", code, ok, core.GithubRepositoryExistsCode)
 			}
-			var warnings []string
+			var failures []string
 			for _, line := range strings.Split(logs.String(), "\n") {
 				if strings.Contains(line, "level=WARN") || strings.Contains(line, "level=ERROR") {
-					warnings = append(warnings, line)
+					failures = append(failures, line)
 				}
 			}
 			switch {
-			case !tc.warn && len(warnings) != 0:
-				t.Errorf("a refused save logged\n%s", strings.Join(warnings, "\n"))
-			case tc.warn && (len(warnings) != 1 || !strings.Contains(warnings[0], secret)):
+			case !tc.wantError && len(failures) != 0:
+				t.Errorf("a refused save logged\n%s", strings.Join(failures, "\n"))
+			case tc.wantError && (len(failures) != 1 || !strings.Contains(failures[0], "level=ERROR") || !strings.Contains(failures[0], secret)):
 				t.Errorf("daemon log does not keep the save error in one line:\n%s", logs.String())
 			}
 		})

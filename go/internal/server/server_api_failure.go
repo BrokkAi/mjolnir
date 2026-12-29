@@ -274,6 +274,17 @@ func withRefusalShape(shape core.Refusal, words l10n.Message) core.Refusal {
 	return refusal
 }
 
+// IsOperationalFailure reports a failed viewer operation whose cause belongs
+// in the error log. Keep the log call and typed error at the failure site so
+// telemetry can identify the operation and classify its cause.
+func IsOperationalFailure(err error) bool {
+	if err == nil || core.IsExpectedOperationError(err) || IsCallerFailure(err) {
+		return false
+	}
+	failure, ok := requestFailure(err)
+	return !ok || failure.Code == nil || *failure.Code != DaemonHandoffCode
+}
+
 // IsCallerFailure reports whether the caller can correct a rejected request.
 func IsCallerFailure(err error) bool {
 	_, ok := CallerFailureWords(err)

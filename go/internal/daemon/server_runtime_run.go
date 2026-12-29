@@ -681,6 +681,7 @@ func startAPI(ctx context.Context, listener net.Listener, loopbackToken string, 
 					continue
 				}
 				actionID := completed.actionID
+				control := actionCancellations[actionID]
 				delete(actionCancellations, actionID)
 				sessionID := completed.sessionID
 				if owned, found := actionSessions[actionID]; found {
@@ -736,15 +737,9 @@ func startAPI(ctx context.Context, listener net.Listener, loopbackToken string, 
 						}
 					}
 				}
-				if completed.failure != nil {
-					attributes := []any{"action_id", actionID, "reference", reference, "error", completed.failure.detail}
-					if sessionID != nil {
-						attributes = append(attributes, "session_id", *sessionID)
-					}
-					slog.Warn("phone action failed", attributes...)
-				}
 				var recordedError *string
 				if completed.failure != nil {
+					completed.failure.log(actionID, sessionID, control.lifecycle)
 					detail := completed.failure.detail
 					recordedError = &detail
 				}
@@ -934,7 +929,7 @@ func spawnPhoneAction(ctx context.Context, spawn phoneActionSpawn) {
 			if admissionReply != nil {
 				admissionReply.Drop()
 			}
-			internal := phoneActionFailureInternal(fmt.Sprintf("phone action task failed: %v", joinErr))
+			internal := phoneActionFailureOf(fmt.Errorf("phone action task failed: %w", joinErr))
 			failure = &internal
 		}
 		var noticeSession string
@@ -999,7 +994,7 @@ func runPhoneAction(ctx context.Context, spawn *phoneActionSpawn, admissionReply
 		if admissionReply != nil && *admissionReply != nil {
 			return core.RefusalPreconditionf("operation cancelled")
 		}
-		return errors.New("phone action cancelled")
+		return core.OperationCancelled("phone action cancelled")
 	}
 	// Move admission can probe an uncached host and load the
 	// store. Keep that preparation off the control loop,

@@ -476,7 +476,10 @@ func finishPhoneLifecycle(reply client.LifecycleCompletion) error {
 			if outcome.Recovery != nil {
 				recovery = *outcome.Recovery
 			}
-			return fmt.Errorf("Move %s: %s", outcome.Outcome, recovery)
+			if outcome.Outcome == "cancelled" {
+				return core.OperationCancelled("Move cancelled: " + recovery)
+			}
+			return errors.New("Move failed: " + recovery)
 		default:
 			return fmt.Errorf("Move returned an unknown outcome: %s", outcome.Outcome)
 		}

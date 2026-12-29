@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/async"
+	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/server"
@@ -34,6 +35,7 @@ const maxConcurrentPreflights int = 4
 // be published on the session; failures without either use generic guidance.
 type phoneActionFailure struct {
 	unavailable *l10n.Message
+	cause       error
 	detail      string
 	refusal     *core.Refusal
 	reason      *sessiontypes.LifecycleFailureReason
@@ -41,7 +43,7 @@ type phoneActionFailure struct {
 
 // Rust: `PhoneActionFailure::of`.
 func phoneActionFailureOf(errorArg error) phoneActionFailure {
-	failure := phoneActionFailure{detail: errorChainText(errorArg)}
+	failure := phoneActionFailure{cause: errorArg, detail: errorChainText(errorArg)}
 	var selection *sessionruntime.GithubBundleSelectionError
 	if worded, ok := errorArg.(l10n.Worded); ok && errors.As(errorArg, &selection) && selection.Kind == sessionruntime.GithubBundleSelectionErrorKindProvider {
 		words := worded.Words()
@@ -57,11 +59,28 @@ func phoneActionFailureOf(errorArg error) phoneActionFailure {
 	return failure
 }
 
-// A failure with no safe reason to report, such as a task that died
-// before the action could say anything about itself.
-// Rust: `PhoneActionFailure::internal`.
-func phoneActionFailureInternal(detail string) phoneActionFailure {
-	return phoneActionFailure{detail: detail}
+func (p *phoneActionFailure) log(actionID uint64, sessionID *string, lifecycle *LifecycleControl) {
+	if p.unavailable != nil || !server.IsOperationalFailure(p.cause) {
+		return
+	}
+	// Waiters receive a rebuilt lifecycle error, which keeps the outcome
+	// flags even when the original cause is no longer attached.
+	if failure, ok := errors.AsType[*rebuiltLifecycleFailure](p.cause); ok && (failure.cancellationOnly || failure.retryScheduled || failure.wakeBootPending) {
+		return
+	}
+	if errors.Is(p.cause, controller.ErrReplacementResumeHandedOff) || (p.reason != nil && *p.reason == sessiontypes.LifecycleFailureReasonSuspendPending) {
+		return
+	}
+	if lifecycle != nil {
+		if cancelled, forFailure, _ := lifecycle.cancelState(); !forFailure && (cancelled || lifecycle.StoppedForShutdown()) {
+			return
+		}
+	}
+	attributes := []any{"action_id", actionID, "reference", actionReference(actionID), "error", p.cause}
+	if sessionID != nil {
+		attributes = append(attributes, "session_id", *sessionID)
+	}
+	slog.Error("phone action failed", attributes...)
 }
 
 // phoneNoticeAction is an action whose failure the conversation records.

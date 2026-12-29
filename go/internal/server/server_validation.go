@@ -1205,7 +1205,9 @@ func requireListedWorkspace(ctx context.Context, state *serverState, id string) 
 	}
 	workspace, err := state.subagent.Workspace(ctx, id)
 	if err != nil {
-		slog.Warn("workspace lookup failed", "error", err.Error())
+		if IsOperationalFailure(err) {
+			slog.Error("workspace lookup failed", "error", err)
+		}
 		return newApiErrorf(http.StatusInternalServerError, "could not read the workspace list")
 	}
 	if workspace == nil {

@@ -1109,7 +1109,8 @@ func (l *lifecycleFailure) intoError() error {
 	if l.replacementResumeHandedOff {
 		return controller.ErrReplacementResumeHandedOff
 	}
-	var rebuilt error = &rebuiltLifecycleFailure{detail: l.detail, cause: l.cause, refusal: l.refusal, reason: l.reason, noPendingSuspension: l.noPendingSuspension}
+	copied := *l
+	var rebuilt error = (*rebuiltLifecycleFailure)(&copied)
 	if l.localStore {
 		rebuilt = &store.LocalFailure{Cause: rebuilt}
 	}
@@ -1120,13 +1121,7 @@ func (l *lifecycleFailure) intoError() error {
 // the text of every layer of the original error, the refusal and the reason
 // included, so they are carried as values errors.As finds, not as causes whose
 // text would be repeated after it (#3023).
-type rebuiltLifecycleFailure struct {
-	detail              string
-	cause               string
-	refusal             *core.Refusal
-	reason              *sessiontypes.LifecycleFailureReason
-	noPendingSuspension bool
-}
+type rebuiltLifecycleFailure lifecycleFailure
 
 func (e *rebuiltLifecycleFailure) Error() string { return e.detail }
 

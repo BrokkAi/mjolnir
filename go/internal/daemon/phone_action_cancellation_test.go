@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/async"
+	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/server"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
@@ -61,7 +62,7 @@ func TestPhoneDestroyCancelledAfterAcceptanceDoesNotStart(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), daemonTestWait)
 	defer cancel()
 	result, ok := done.Recv(ctx)
-	if !ok || result.failure == nil || !strings.Contains(result.failure.detail, "phone action cancelled") {
+	if !ok || result.failure == nil || result.failure.detail != "phone action cancelled" || !errors.Is(result.failure.cause, core.ErrOperationCancelled) {
 		t.Fatalf("cancelled outcome: %+v", result)
 	}
 	current, err := store.LoadSessionRecord(session.ID)
@@ -211,5 +212,51 @@ func TestCancelledPhoneResumeStopsWaitingForParkOrFence(t *testing.T) {
 				t.Fatalf("after cancellation: %s active = %t, receivers = %d", name, active, finish.ReceiverCount())
 			}
 		})
+	}
+}
+
+func TestPhoneActionFailureLogReference(t *testing.T) {
+	logs := captureLifecycleLogs(t)
+	session := "published-session"
+	failure := phoneActionFailureOf(errors.New("connection lost"))
+	outcome := failure.outcome(actionReference(71)).(server.ActionOutcomeFailed)
+	failure.log(71, &session, nil)
+	got := logs.String()
+	if strings.Count(got, "phone action failed") != 1 {
+		t.Fatalf("expected one failure log, got %q", got)
+	}
+	for _, field := range []string{"level=ERROR", "action_id=71", "reference=" + outcome.Reference, "session_id=" + session, `error="connection lost"`} {
+		if !strings.Contains(got, field) {
+			t.Errorf("missing %q in %q", field, got)
+		}
+	}
+}
+
+func TestPhoneActionCancellationDoesNotLogFailure(t *testing.T) {
+	logs := captureLifecycleLogs(t)
+	recovery := "Resume"
+	err := finishPhoneLifecycle(client.LifecycleCompletionMoveOutcome{Outcome: core.MoveOutcome{Outcome: "cancelled", Recovery: &recovery}})
+	if !errors.Is(err, core.ErrOperationCancelled) || err.Error() != "Move cancelled: Resume" {
+		t.Fatalf("Move cancellation = %v", err)
+	}
+	move := phoneActionFailureOf(err)
+	move.log(1, nil, nil)
+	for _, cause := range []error{context.Canceled, core.RetryScheduled(errors.New("retrying"))} {
+		failed := lifecycleFailureOf(cause)
+		phone := phoneActionFailureOf(failed.intoError())
+		phone.log(1, nil, nil)
+	}
+	rebuilt := phoneActionFailureOf(errors.New("work stopped"))
+	person, shutdown := NewLifecycleControl(), NewLifecycleControl()
+	person.RequestCancel("close")
+	shutdown.cancelForShutdown()
+	rebuilt.log(2, nil, &person)
+	rebuilt.log(3, nil, &shutdown)
+	committed := NewLifecycleControl()
+	committed.GrantCommit()
+	committed.interrupt()
+	rebuilt.log(4, nil, &committed)
+	if strings.Contains(logs.String(), "phone action failed") {
+		t.Fatalf("logged cancellation: %s", logs)
 	}
 }
