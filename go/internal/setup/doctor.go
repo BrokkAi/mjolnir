@@ -29,6 +29,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
+	"github.com/BrokkAi/mjolnir/go/internal/workerlaunch"
 	"github.com/BrokkAi/mjolnir/go/internal/workerstaging"
 )
 
@@ -199,6 +200,7 @@ func RunWithConfigPath(configPath string, executor core.CommandExecutor, applePl
 	if check, ok := retiredHarnessSessionsCheck(); ok {
 		results = append(results, check)
 	}
+	results = append(results, secretStagingChecks(executor)...)
 	// The engines are checked before the profiles, which are judged by the
 	// runtimes that can be used, and reported after them.
 	podman := podmanChecks(runtimes, executor, options.Smoke, &applePlatform)
@@ -571,6 +573,38 @@ const retiredHarnessSessionsCheckID = "store.retired_harnesses"
 // Nested in `retired_harness_sessions_check` in Rust.
 const retiredHarnessSessionsCheckTitle l10n.Text = "Retired-harness sessions"
 
+func secretStagingChecks(executor core.CommandExecutor) []DoctorCheck {
+	staging, err := core.InspectSecretStaging()
+	unused, _, processErr := workerlaunch.CheckStagingChildren(executor, staging.Dead)
+	err = errors.Join(err, processErr)
+	var checks []DoctorCheck
+	for _, path := range append(unused, staging.Failed...) {
+		checks = append(checks, doctorCheckWarning(
+			doctorCheckID("staging.unused", path),
+			l10n.T("Leftover private data"),
+			path,
+			l10n.T("This path may contain sensitive data. Remove it only after confirming that no process still uses it."),
+		))
+	}
+	for _, path := range staging.Legacy {
+		checks = append(checks, doctorCheckWarning(
+			doctorCheckID("staging.legacy", path),
+			l10n.T("Private files may still be in use"),
+			path,
+			l10n.F("An older daemon created this directory without recording its process ID. Run `%s` to restart the daemon and clean up unused directories.", core.MjCommand("daemon restart")),
+		))
+	}
+	if err != nil {
+		checks = append(checks, DoctorCheck{
+			ID:     "staging.scan",
+			Title:  l10n.T("Could not check temporary private data"),
+			Status: CheckStatusWarning,
+			Detail: err.Error(),
+		})
+	}
+	return checks
+}
+
 // Report the environment a session worker on this machine starts from.
 //
 // Show the shell, how long its startup took, and the Node tools a session will
@@ -810,11 +844,15 @@ func RenderHuman(checks []DoctorCheck, output io.Writer) error {
 	return nil
 }
 
+func doctorSmokeCommand() string {
+	return core.MjCommand("doctor --json --smoke")
+}
+
 func SetupInstructions(platform InstructionsPlatform) string {
 	mj := core.MjCommand("")
 	doctor := core.MjCommand("doctor")
 	doctorJSON := core.MjCommand("doctor --json")
-	smoke := core.MjCommand("doctor --json --smoke")
+	smoke := doctorSmokeCommand()
 	githubRewrites := strings.Join(rewriteCommands(), "\n")
 	// Rust's `\` at the end of a line in these string literals also drops the
 	// next line's indentation, so the numbered steps' continuation lines start
@@ -1668,7 +1706,7 @@ func AppleContainerCheck(platform *targets.ApplePlatform, executor core.CommandE
 			"runtime.apple-container",
 			l10n.T("Apple container runtime"),
 			l10n.F("Disposable run/exec/remove smoke test failed: %s", alternate(err)),
-			l10n.F("Fix the configured image or container runtime, then run `%s` again.", core.MjCommand("doctor --json --smoke")),
+			l10n.F("Fix the configured image or container runtime, then run `%s` again.", doctorSmokeCommand()),
 		)
 	}
 	return doctorCheckReady(

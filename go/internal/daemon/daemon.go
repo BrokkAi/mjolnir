@@ -340,8 +340,11 @@ type RuntimeState struct {
 	// tracker, or a park that needs a session's facts stored (settlePublishedSession).
 	activityFlush sync.Mutex
 	workComplete  sync.Mutex
-	decisionLogMu sync.Mutex
-	decisionLog   *core.DecisionLog
+	// workCompleteCache is what the last work-complete pass saw, so the next
+	// revisits only what changed. Guarded by workComplete.
+	workCompleteCache workCompleteReconcile
+	decisionLogMu     sync.Mutex
+	decisionLog       *core.DecisionLog
 
 	ec2Replacement             atomic.Pointer[ec2ReplacementService]
 	forceDestroyPreemptTimeout time.Duration
@@ -414,6 +417,8 @@ type RuntimeState struct {
 	// Bounded: a surface that never attaches must not make this grow.
 	notices      async.Mutex[[]surfaceNotice]
 	nextNoticeID atomic.Uint64
+	// Unlike notices this warning stays until the disk inventory clears it.
+	stagingWarning atomic.Pointer[l10n.Message]
 	// Dashboard requests made on the person's behalf (`mj ui`).
 	uiRequests async.Mutex[uiRequestBoard]
 	// What the quota poller last published, and how to wake it. The poller

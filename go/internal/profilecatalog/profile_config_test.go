@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
 	"maps"
 	"os"
@@ -17,6 +18,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/BrokkAi/acp-go/schema"
@@ -249,7 +251,7 @@ func TestLiveAntigravityProfileDiscoveryReadsBaseModelsAndEfforts(t *testing.T) 
 	}
 	t.Setenv("MJ_DATA_DIR", t.TempDir())
 	profile := core.NewHarnessProfile(core.HarnessKindAntigravity, home)
-	choices, err := probeProfile("antigravity-discovery-test", &profile, map[string]string{}, nil, new(atomic.Bool))
+	choices, err := probeProfile("antigravity-discovery-test", &profile, nil, new(atomic.Bool))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -308,7 +310,7 @@ func TestLiveMuseProfileDiscoveryReadsStagedLoginAndCatalog(t *testing.T) {
 	t.Setenv("MJ_DATA_DIR", t.TempDir())
 	profile := core.NewHarnessProfile(core.HarnessKindMuse, home)
 	profile.LegacySubagents = nil
-	choices, err := probeProfile("muse-discovery-1284-test", &profile, map[string]string{}, nil, new(atomic.Bool))
+	choices, err := probeProfile("muse-discovery-1284-test", &profile, nil, new(atomic.Bool))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -379,7 +381,7 @@ func TestLiveOpencodeProfileDiscoveryOffersLoginsFromItsDatabase(t *testing.T) {
 	for _, home := range []string{stored, legacy} {
 		profile := core.NewHarnessProfile(core.HarnessKindOpenCode, home)
 		profile.LegacySubagents = nil
-		choices, err := probeProfile("opencode-database-login-test", &profile, map[string]string{}, nil, new(atomic.Bool))
+		choices, err := probeProfile("opencode-database-login-test", &profile, nil, new(atomic.Bool))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -621,6 +623,7 @@ func TestProfileProbeClaudeKeychain(t *testing.T) {
 	root := t.TempDir()
 	t.Setenv("HOME", root)
 	t.Setenv("USERPROFILE", root)
+	t.Setenv("MJ_CONFIG_DIR", filepath.Join(root, "config"))
 	t.Setenv("MJ_DATA_DIR", filepath.Join(root, "data"))
 	worker := filepath.Join(root, "worker")
 	if err := os.WriteFile(worker, workerstaging.StampedWorker(nil), 0o600); err != nil {
@@ -653,15 +656,14 @@ func TestProfileProbeClaudeKeychain(t *testing.T) {
 			if err := os.WriteFile(filepath.Join(profile.Home, ".credentials.json"), []byte(fileLogin), 0o600); err != nil {
 				t.Fatal(err)
 			}
-			env := map[string]string{}
 			if tc.token != "" {
-				env[tc.token] = "configured"
+				profile.Environment = core.EnvironmentFromMap(map[string]string{tc.token: "configured"})
 			}
 			executor := &discoveryExecutor{FakeKeychain: tc.keychain}
 			if tc.keychain == nil {
 				executor.FakeKeychain = accounts.NewFakeKeychain()
 			}
-			if _, err := probeProfileOn("test", &profile, env, nil, tc.host, executor.withDeadline); err != nil {
+			if _, err := probeProfileOn("test", &profile, nil, tc.host, executor.withDeadline); err != nil {
 				t.Fatal(err)
 			}
 			if (len(executor.Calls()) != 0) != (tc.keychain != nil) {
@@ -675,10 +677,31 @@ func TestProfileProbeClaudeKeychain(t *testing.T) {
 			}
 		})
 	}
+	t.Run("tilde home", func(t *testing.T) {
+		home := filepath.Join(root, "local-profile")
+		if err := os.MkdirAll(home, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(home, ".credentials.json"), []byte(renewed), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		profile := configProfile(core.HarnessKindClaude, "~/local-profile")
+		key := fingerprint(&profile)
+		executor := &discoveryExecutor{FakeKeychain: accounts.NewFakeKeychain()}
+		if _, err := probeProfileOn("test", &profile, nil, core.HarnessHostOther, executor.withDeadline); err != nil {
+			t.Fatal(err)
+		}
+		if string(executor.login) != stripped {
+			t.Fatal("the staged probe did not use the renewed file login")
+		}
+		if profile.Home != "~/local-profile" || fingerprint(&profile) != key {
+			t.Fatal("local staging changed the configured profile")
+		}
+	})
 	t.Run("malformed", func(t *testing.T) {
 		profile := configProfile(core.HarnessKindClaude, t.TempDir())
 		executor := &discoveryExecutor{FakeKeychain: accounts.FakeKeychainHolding([]byte("malformed-private-login"))}
-		_, err := probeProfileOn("test", &profile, nil, nil, core.HarnessHostMacOs, executor.withDeadline)
+		_, err := probeProfileOn("test", &profile, nil, core.HarnessHostMacOs, executor.withDeadline)
 		if err == nil || !strings.Contains(err.Error(), "Keychain") || strings.Contains(err.Error(), "private-login") || executor.home != "" {
 			t.Fatal("invalid Keychain data should fail before worker launch without exposing the item")
 		}
@@ -708,12 +731,13 @@ func TestProfileProbeClaudeKeychainRetirement(t *testing.T) {
 	root := t.TempDir()
 	t.Setenv("HOME", root)
 	t.Setenv("USERPROFILE", root)
+	t.Setenv("MJ_CONFIG_DIR", filepath.Join(root, "config"))
 	t.Setenv("MJ_DATA_DIR", filepath.Join(root, "data"))
 	profile := configProfile(core.HarnessKindClaude, t.TempDir())
 	ctx, retire := context.WithCancel(t.Context())
 	defer retire()
 	_, err := serializedUntil(t.Context(), "keychain-test", ctx, func(cancelled *atomic.Bool) (core.ProfileConfig, error) {
-		return probeProfileOn("keychain-test", &profile, nil, nil, core.HarnessHostMacOs, func(timeout time.Duration) core.CommandExecutor {
+		return probeProfileOn("keychain-test", &profile, nil, core.HarnessHostMacOs, func(timeout time.Duration) core.CommandExecutor {
 			return retiringKeychain{core.NewCancellableProcessExecutor(cancelled).WithDeadline(timeout), retire}
 		})
 	})
@@ -1478,11 +1502,353 @@ func TestAReadinessRefusalKeepsItsCauseInTheDiagnosticsNotTheMessage(t *testing.
 	if err == nil {
 		t.Fatal("a broken configuration was ready")
 	}
-	failure := newAttemptError(err, nil)
-	if strings.Contains(failure.message, home) {
-		t.Errorf("the message names the home: %s", failure.message)
+	failure := newAttemptError(err, nil, accounts.CredentialObservation{})
+	if strings.Contains(failure.reason.Error(), home) {
+		t.Errorf("the message names the home: %s", failure.reason.Error())
 	}
 	if !strings.Contains(failure.diagnostics, home) {
 		t.Errorf("the diagnostics lost the cause: %q", failure.diagnostics)
+	}
+}
+
+func TestSyncRetriesRefusedAPIKeyOnlyAfterLiveSecretRotation(t *testing.T) {
+	testSecretRotation(t, "mcode", "MINIMAX_API_KEY")
+}
+
+func TestSyncRetriesCodexNativeLoginAfterSecretRotation(t *testing.T) {
+	testSecretRotation(t, "codex", "OPENAI_API_KEY")
+}
+
+func secretProfileLoader(t *testing.T, kind, variable string) func(*testing.T, string) *core.Config {
+	t.Helper()
+	token := ""
+	if kind == "claude" {
+		token = `ANTHROPIC_AUTH_TOKEN = { from_secret = "TOKEN" }`
+	}
+	dir := t.TempDir()
+	path := filepath.Join(dir, "config.toml")
+	settings := fmt.Sprintf(`version = %d
+[profiles.p]
+kind = %q
+home = %q
+[profiles.p.environment]
+%s = { from_secret = "KEY" }
+%s
+`, core.ConfigVersion, kind, t.TempDir(), variable, token)
+	if err := os.WriteFile(path, []byte(settings), 0600); err != nil {
+		t.Fatal(err)
+	}
+	return func(t *testing.T, value string) *core.Config {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(dir, core.SecretsFile), []byte(fmt.Sprintf("TOKEN = \"fixed-token\"\nKEY = %q\n", value)), 0600); err != nil {
+			t.Fatal(err)
+		}
+		config, err := core.ConfigLoadFrom(path)
+		if err != nil {
+			t.Fatal("could not load test configuration")
+		}
+		env := config.Profiles["p"].Environment
+		if got, _ := env.Get("ANTHROPIC_AUTH_TOKEN", core.ThisMachineOS()); kind == "claude" && got != "fixed-token" {
+			t.Fatal("expected fixed Claude environment token")
+		}
+		if got, _ := env.Get(variable, core.ThisMachineOS()); got != value {
+			t.Fatal("secret did not resolve")
+		}
+		return &config
+	}
+}
+
+func testSecretRotation(t *testing.T, kind, variable string) {
+	t.Helper()
+	log := core.NewCapturedLog()
+	if !targets.GlobalLogInIsolatedChild(t, "profile_config::tests", t.Name(), t.TempDir(), log) {
+		return
+	}
+	loadProfile := secretProfileLoader(t, kind, variable)
+	load := func(t *testing.T, value string) *core.Config {
+		t.Helper()
+		config := loadProfile(t, value)
+		scheme := config.Profiles["p"].AuthScheme()
+		if kind == "codex" {
+			if _, ok := scheme.(core.AuthSchemeNativeLogin); !ok {
+				t.Fatal("expected built-in Codex login")
+			}
+		} else if !scheme.IsAPIKey() {
+			t.Fatal("expected API-key authentication")
+		}
+		return config
+	}
+	const second = "synthetic-second"
+	const refused = "synthetic-refused"
+	live := load(t, refused)
+	key := live.Profiles["p"].CapabilitiesKey("p")
+	catalogTest(t, func(t *testing.T, shutdown context.Context) {
+		calls := newCalls()
+		hold := newGate(false)
+		catalog := withProbe(shutdown, func(id string) ProbeRun {
+			return func(ctx context.Context) (core.ProfileConfig, error) {
+				var value string
+				switch calls.Add(1) {
+				case 1:
+					value = refused
+				case 2:
+					value = second
+					hold.wait(ctx)
+				default:
+					return TestChoices(id), nil
+				}
+				message := "401 Unauthorized: Incorrect API key provided: " + value
+				return core.ProfileConfig{}, &probeFailure{message: message, diagnostics: message}
+			}
+		})
+		checkLog := func(want int) {
+			t.Helper()
+			events := strings.Join(log.AtOrAbove(slog.LevelDebug), "\n")
+			if strings.Contains(events, refused) || strings.Contains(events, second) {
+				t.Fatal("discovery logged a refused API key")
+			}
+			warnings := strings.Join(log.At(slog.LevelWarn), "\n")
+			if got := strings.Count(warnings, " message=profile discovery waiting for new credentials "); got != want {
+				t.Fatalf("got %d credential warnings, want %d", got, want)
+			}
+		}
+		catalog.Sync(live)
+		synctest.Wait()
+		state := catalog.Snapshot().Get().Profiles[key].Choices
+		if state.Kind != core.CapabilityStateFailed || state.Error == "" || strings.Contains(state.Error, refused) {
+			t.Fatal("expected a client-visible refusal without the API key")
+		}
+		catalog.Sync(load(t, refused))
+		next := load(t, second)
+		if next.Profiles["p"].CapabilitiesKey("p") != key {
+			t.Fatal("rotation changed the profile identity")
+		}
+		catalog.Ensure(next)
+		time.Sleep(time.Minute)
+		synctest.Wait()
+		expectCalls(t, calls, 1, "unchanged live key and different draft")
+		checkLog(1)
+		catalog.Sync(next)
+		synctest.Wait()
+		expectCalls(t, calls, 2, "live rotation")
+		// A refusal arriving after another rotation belongs to the old key.
+		catalog.Sync(load(t, "synthetic-third"))
+		hold.send(true)
+		synctest.Wait()
+		expectCalls(t, calls, 3, "rotation during discovery")
+		checkLog(2)
+		if catalog.Snapshot().Get().Profiles[key].Choices.Kind != core.CapabilityStateReady {
+			t.Fatal("latest live key did not recover discovery")
+		}
+	})
+}
+
+func rejectedDiscovery(t *testing.T, ctx context.Context, config *core.Config, refusals int64) (*ProfileCatalog, *atomic.Int64) {
+	t.Helper()
+	calls := newCalls()
+	catalog := withProbe(ctx, func(id string) ProbeRun {
+		return func(context.Context) (core.ProfileConfig, error) {
+			if calls.Add(1) <= refusals {
+				return core.ProfileConfig{}, core.RefusalPrecondition(expiredLoginProbeError)
+			}
+			return TestChoices(id), nil
+		}
+	})
+	catalog.Sync(config)
+	synctest.Wait()
+	if !config.Profiles["p"].Enabled {
+		expectCalls(t, calls, 0, "disabled at startup")
+		if _, err := catalog.fetchSettled(ctx, config, "p", nil); err == nil {
+			t.Fatal("expected initial rejection")
+		}
+	}
+	time.Sleep(time.Minute)
+	synctest.Wait()
+	expectCalls(t, calls, 1, "parked rejection")
+	return catalog, calls
+}
+
+func TestSyncRetriesClaudeAfterBaseURLRotation(t *testing.T) {
+	load := secretProfileLoader(t, "claude", "ANTHROPIC_BASE_URL")
+	before, after := load(t, "https://old.example"), load(t, "https://new.example")
+	key := before.Profiles["p"].CapabilitiesKey("p")
+	if after.Profiles["p"].CapabilitiesKey("p") != key {
+		t.Fatal("endpoint rotation changed profile identity")
+	}
+	catalogTest(t, func(t *testing.T, ctx context.Context) {
+		catalog, calls := rejectedDiscovery(t, ctx, before, 1)
+		catalog.Sync(after)
+		synctest.Wait()
+		expectCalls(t, calls, 2, "changed endpoint with unchanged token")
+		if catalog.Snapshot().Get().Profiles[key].Choices.Kind != core.CapabilityStateReady {
+			t.Fatal("new endpoint did not recover discovery")
+		}
+	})
+}
+
+func TestSyncRetriesClaudeOnSwitchToBedrockThenBacksOff(t *testing.T) {
+	load := secretProfileLoader(t, "claude", "CLAUDE_CODE_USE_BEDROCK")
+	before, after := load(t, "0"), load(t, "1")
+	if _, ok := before.Profiles["p"].AuthScheme().(core.AuthSchemeNativeLogin); !ok {
+		t.Fatal("expected native login")
+	}
+	if _, ok := after.Profiles["p"].AuthScheme().(core.AuthSchemeAws); !ok {
+		t.Fatal("expected Bedrock")
+	}
+	if before.Profiles["p"].CapabilitiesKey("p") != after.Profiles["p"].CapabilitiesKey("p") {
+		t.Fatal("switch changed profile identity")
+	}
+	catalogTest(t, func(t *testing.T, ctx context.Context) {
+		catalog, calls := rejectedDiscovery(t, ctx, before, 2)
+		catalog.Sync(after)
+		synctest.Wait()
+		expectCalls(t, calls, 2, "switch to Bedrock")
+		catalog.CredentialsChanged()
+		synctest.Wait()
+		expectCalls(t, calls, 2, "unchanged Bedrock during backoff")
+		time.Sleep(retryDelays[0])
+		synctest.Wait()
+		expectCalls(t, calls, 3, "Bedrock backoff elapsed")
+	})
+}
+
+func TestDisabledProfileRetriesRotatedSecretOnNamedRead(t *testing.T) {
+	load := secretProfileLoader(t, "mcode", "MINIMAX_API_KEY")
+	before, after := load(t, "old"), load(t, "new")
+	for _, config := range []*core.Config{before, after} {
+		p := config.Profiles["p"]
+		p.Enabled = false
+		config.Profiles["p"] = p
+	}
+	if before.Profiles["p"].CapabilitiesKey("p") != after.Profiles["p"].CapabilitiesKey("p") {
+		t.Fatal("rotation changed disabled profile identity")
+	}
+	catalogTest(t, func(t *testing.T, ctx context.Context) {
+		catalog, calls := rejectedDiscovery(t, ctx, before, 1)
+		catalog.Sync(after)
+		time.Sleep(time.Minute)
+		synctest.Wait()
+		expectCalls(t, calls, 1, "disabled after rotation")
+		if _, err := catalog.fetchSettled(ctx, after, "p", nil); err != nil {
+			t.Fatal(err)
+		}
+		expectCalls(t, calls, 2, "named read after rotation")
+	})
+}
+
+func TestKimiDeploymentLoginWakesRejectedDiscovery(t *testing.T) {
+	config, homes := homesConfig(t.TempDir(), []ProfileCandidate{{ID: "p", Kind: core.HarnessKindKimi}})
+	env := map[string]string{"KIMI_CODE_BASE_URL": "https://api.kimi.ai/coding/v1", "KIMI_CODE_OAUTH_HOST": "https://auth.kimi.ai"}
+	p := config.Profiles["p"]
+	p.Environment = core.EnvironmentFromMap(env)
+	config.Profiles["p"] = p
+	auth, err := accounts.KimiRuntimeAuthResolve(homes["p"], env)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if filepath.Base(auth.CredentialsPath) == "kimi-code.json" {
+		t.Fatal("expected deployment-specific credentials")
+	}
+	if err := os.MkdirAll(filepath.Dir(auth.CredentialsPath), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(auth.CredentialsPath, []byte(`{"access_token":"old-login"}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	catalogTest(t, func(t *testing.T, ctx context.Context) {
+		catalog, calls := rejectedDiscovery(t, ctx, &config, 1)
+		if err := os.WriteFile(auth.CredentialsPath, []byte(`{"access_token":"new-login"}`), 0600); err != nil {
+			t.Fatal(err)
+		}
+		catalog.CredentialsChanged()
+		synctest.Wait()
+		expectCalls(t, calls, 2, "deployment login rotated")
+	})
+}
+
+func TestMissingLoginSwitchesToExternalCredentialsOnNamedRead(t *testing.T) {
+	config, _ := homesConfig(t.TempDir(), []ProfileCandidate{{ID: "p", Kind: core.HarnessKindCodex}})
+	profile := config.Profiles["p"]
+	if err := os.MkdirAll(profile.Home, 0700); err != nil {
+		t.Fatal(err)
+	}
+	catalogTest(t, func(t *testing.T, ctx context.Context) {
+		catalog, calls := rejectedDiscovery(t, ctx, &config, 1)
+		if err := os.WriteFile(filepath.Join(profile.Home, "config.toml"), []byte("model_provider = \"amazon-bedrock-runtime\"\n"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if _, ok := profile.AuthScheme().(core.AuthSchemeAws); !ok {
+			t.Fatal("expected Bedrock")
+		}
+		// Both credential digests are empty. Read before the home watch runs.
+		if _, err := catalog.UnrestrictedCapabilities(ctx, "p"); err != nil {
+			t.Fatal(err)
+		}
+		expectCalls(t, calls, 2, "the authentication source changed")
+	})
+}
+
+func TestAntigravityADCUsesBackoffAfterNativeLoginRejection(t *testing.T) {
+	load := secretProfileLoader(t, "antigravity", "AGY_ADC_AUTH")
+	native, adc := load(t, ""), load(t, "true")
+	if native.Profiles["p"].CapabilitiesKey("p") != adc.Profiles["p"].CapabilitiesKey("p") {
+		t.Fatal("switch changed profile identity")
+	}
+	catalogTest(t, func(t *testing.T, ctx context.Context) {
+		catalog, calls := rejectedDiscovery(t, ctx, native, 2)
+		catalog.Sync(adc)
+		synctest.Wait()
+		expectCalls(t, calls, 2, "switch to ADC")
+		time.Sleep(retryDelays[0])
+		synctest.Wait()
+		expectCalls(t, calls, 3, "ADC authentication can recover on backoff")
+	})
+}
+
+func TestAntigravitySwitchBackToNativeDoesNotWaitForADCBackoff(t *testing.T) {
+	load := secretProfileLoader(t, "antigravity", "AGY_ADC_AUTH")
+	adc, native := load(t, "true"), load(t, "")
+	catalogTest(t, func(t *testing.T, ctx context.Context) {
+		calls := newCalls()
+		catalog := withProbe(ctx, func(id string) ProbeRun {
+			return func(context.Context) (core.ProfileConfig, error) {
+				calls.Add(1)
+				return core.ProfileConfig{}, errors.New(expiredLoginProbeError)
+			}
+		})
+		catalog.Sync(adc)
+		synctest.Wait()
+		expectCalls(t, calls, 1, "ADC refused")
+		catalog.Sync(native)
+		synctest.Wait()
+		expectCalls(t, calls, 2, "native login selected")
+		time.Sleep(core.SyncInterval)
+		synctest.Wait()
+		expectCalls(t, calls, 2, "native login parked")
+	})
+}
+
+func TestLocalReadinessPreservesMissingCredentialName(t *testing.T) {
+	home := t.TempDir()
+	const config = `model_provider = "proxy"
+[model_providers.proxy]
+name = "Proxy"
+base_url = "https://example.com/v1"
+wire_api = "responses"
+env_key = "invalid_grant"
+`
+	if err := os.WriteFile(filepath.Join(home, "config.toml"), []byte(config), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	profile := core.NewHarnessProfile(core.HarnessKindCodex, home)
+	_, err := probeProfile("proxy", &profile, nil, new(atomic.Bool))
+	want, ok := core.RefusalOf(err)
+	if !ok {
+		t.Fatalf("expected a readiness refusal, got %v", err)
+	}
+	diagnostics, rejected, reason := safeDiscoveryFailure(err)
+	got, ok := core.RefusalOf(reason)
+	if rejected || !ok || !got.Equal(want) || !strings.Contains(diagnostics, "invalid_grant") {
+		t.Fatalf("readiness failure misclassified: rejected=%t, reason=%v, diagnostics=%q", rejected, reason, diagnostics)
 	}
 }

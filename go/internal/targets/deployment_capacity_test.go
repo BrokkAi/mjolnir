@@ -280,3 +280,42 @@ func TestRoutesGiveEachConnectionOneEntryAndOneProbe(t *testing.T) {
 		t.Errorf("the live-only probe does not measure the session's workspace: %s", args)
 	}
 }
+
+func TestCapacityFiltersInactiveSessionsBeforeSorting(t *testing.T) {
+	state := core.NewStateState()
+	state.Sessions.Insert("inactive", core.SessionRecord{ID: "inactive", State: core.SessionStateStopped})
+	state.Sessions.Insert("live", core.SessionRecord{ID: "live", State: core.SessionStateRunning})
+	if got := activeCapacitySessions(&state); len(got) != 1 || got[0].ID != "live" {
+		t.Fatal("unexpected active sessions", got)
+	}
+}
+
+func TestDeploymentCapacityRoutesWithStoredUsesProvidedSnapshot(t *testing.T) {
+	config := core.DefaultConfig()
+	config.Targets = map[string]core.TargetTemplate{
+		"local-docker": core.TargetTemplateLocalDocker{},
+	}
+	state := core.NewStateState()
+	stored := config.WithLocalTargets()
+	t.Setenv("PATH", t.TempDir())
+	got := DeploymentCapacityRoutesWithStored(&config, &state, stored, func() ([]string, error) { return nil, nil })
+	without := DeploymentCapacityRoutesWithStored(&config, &state, core.Config{}, func() ([]string, error) { return nil, nil })
+	wantPaths := localRuntimeStoragePaths(config.Targets["local-docker"])
+	if len(wantPaths) == 0 {
+		t.Fatal("expected local-docker runtime storage paths")
+	}
+	localPaths := func(hosts []core.DeploymentCapacityTarget) []string {
+		for _, host := range hosts {
+			if host.Local {
+				return host.LocalStoragePaths
+			}
+		}
+		return nil
+	}
+	if !slices.Contains(localPaths(got), wantPaths[0]) {
+		t.Fatalf("expected provided stored snapshot to include %s even when PATH lacks docker, got %v", wantPaths[0], localPaths(got))
+	}
+	if slices.Contains(localPaths(without), wantPaths[0]) {
+		t.Fatalf("expected empty stored snapshot to omit %s, got %v", wantPaths[0], localPaths(without))
+	}
+}

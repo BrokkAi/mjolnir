@@ -449,3 +449,69 @@ func utilityWakeLevels(got string) string {
 	}
 	return strings.Join(levels, " ")
 }
+
+func utilMCPBlockMonitorLookup(t *testing.T, root string) (*UtilMCPShutdownGuard, func()) {
+	t.Helper()
+	guard := utilMCPTestService(t, root, utilMCPTestRelay(t, root), newDispatchWakeChannel())
+	t.Cleanup(guard.Shutdown)
+	gate := &utilMCPMonitorGate{reached: make(chan struct{}), release: make(chan struct{})}
+	t.Cleanup(func() { close(gate.release) })
+	guard.service.monitorBeforeResolveMu.Lock()
+	guard.service.monitorBeforeResolve = gate
+	guard.service.monitorBeforeResolveMu.Unlock()
+	return guard, func() {
+		t.Helper()
+		select {
+		case <-gate.reached:
+		case <-time.After(10 * time.Second):
+			t.Fatal("monitor did not reach shell lookup")
+		}
+	}
+}
+
+func TestUtilMcpMonitorShutdownDuringShellLookup(t *testing.T) {
+	root := core.ShortTempDir(t)
+	guard, waitForLookup := utilMCPBlockMonitorLookup(t, root)
+	client, err := core.ConnectLocalStream(filepath.Join(root, UtilMCPSocket))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer client.Close()
+	if _, err := client.Write([]byte(`{"tool":"monitor","arguments":{"description":"blocked","command":"true"}}` + "\n")); err != nil {
+		t.Fatal(err)
+	}
+	waitForLookup()
+	done := make(chan struct{})
+	go func() {
+		guard.Shutdown()
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("shutdown waited for monitor shell lookup")
+	}
+}
+
+func TestUtilMcpMonitorCallerCancellationDuringShellLookup(t *testing.T) {
+	guard, waitForLookup := utilMCPBlockMonitorLookup(t, core.ShortTempDir(t))
+	ctx, cancel := context.WithCancel(guard.service.ctx)
+	defer cancel()
+	done := make(chan error, 1)
+	go func() {
+		_, err := utilMCPMonitorStart(ctx, guard.service, jsonvalue.Object{
+			{Key: "description", Value: "blocked"}, {Key: "command", Value: "true"},
+		})
+		done <- err
+	}()
+	waitForLookup()
+	cancel()
+	select {
+	case err := <-done:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("monitor start returned %v, want context.Canceled", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("cancelled caller waited for monitor shell lookup")
+	}
+}

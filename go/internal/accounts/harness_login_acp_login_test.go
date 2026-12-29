@@ -319,6 +319,7 @@ func TestTheVibeLoginChecksTheKeyPathBeforeSignIn(t *testing.T) {
 func vibeLoginFixture(t *testing.T) (*core.HarnessProfile, string) {
 	t.Helper()
 	root := t.TempDir()
+	t.Setenv("MJ_DATA_DIR", filepath.Join(root, "data"))
 	xdgCache := filepath.Join(root, "cache")
 	cacheRoot, err := core.ManagedHarnessCacheRoot(map[string]string{"XDG_CACHE_HOME": xdgCache, "HOME": root, "LocalAppData": xdgCache})
 	if err != nil {

@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, type ReactNode } from 'react';
 import { AlertTriangle, ArrowLeft, Bot, Eye, FileDiff, GitBranch, LoaderCircle, Play, RefreshCw, X } from 'lucide-react';
 import { isSummaryRow } from '@/api/types';
-import { containerUpgradeHoldText } from '@/features/lifecycle/ContainerUpgradeHold';
+import { recoveryHoldText } from '@/features/lifecycle/ContainerUpgradeHold';
 import type { SessionRow, ViewerSession } from '@/api/types';
 import { transitionLabel } from '@/features/dashboard/SessionCard';
 import { Composer, configSelection } from '@/features/conversation/Composer';
@@ -16,7 +16,7 @@ import { refreshSessionDetail, selectDetailError, selectSessionRow, useRetainedS
 import { resolveSendAndNext } from './decisionInbox';
 import { connectionName } from './bridge';
 import { useActiveConnection } from './connectionsStore';
-import { isHistoryOnly, useTranscriptStore } from '@/stores/useTranscriptStore';
+import { combineConversationErrors, isHistoryOnly, useTranscriptStore } from '@/stores/useTranscriptStore';
 import { useUiStore } from '@/stores/useUiStore';
 import { t, tf } from '@/l10n';
 import { FIND_SELECTION } from './FindBar';
@@ -40,10 +40,6 @@ function ErrorCard({ message, onRetry }: { message: string; onRetry: () => void 
       <div className="mt-2"><Button onClick={onRetry}><RefreshCw size={13} aria-hidden /> {t('Try again')}</Button></div>
     </div>
   );
-}
-
-function combineConversationErrors(...messages: Array<string | null | undefined>): string {
-  return [...new Set(messages.filter((message): message is string => Boolean(message)))].join(' · ');
 }
 
 function ConversationErrorBanner({ message, onRetry }: { message: string; onRetry: () => void }) {
@@ -233,7 +229,7 @@ export function Conversation({ sessionId, pane }: { sessionId: string; pane: 'ma
     // including a session marked missing by a 404 while the row remains live.
     // One banner carries both errors when the transcript failed too, so there
     // is only one Retry action.
-    const combinedError = combineConversationErrors(detailError, cached.error);
+    const combinedError = combineConversationErrors(detailError, cached);
     const fullRowError = cached.hasLoaded ? combinedError : '';
     body = (
       <>
@@ -300,7 +296,7 @@ export function Conversation({ sessionId, pane }: { sessionId: string; pane: 'ma
         </>
       ) : (
         <p className="shrink-0 border-t border-line bg-surface px-3 py-3 text-center text-[12px] text-muted">
-          {(session && containerUpgradeHoldText(session)) ?? (session && isHistoryOnly(session)
+          {(session && recoveryHoldText(session)) ?? (session && isHistoryOnly(session)
             ? t('This session has stopped. Its stored history is shown read-only.')
             : detail
               ? notLiveMessage(detail)

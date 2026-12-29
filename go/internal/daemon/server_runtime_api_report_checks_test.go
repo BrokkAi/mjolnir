@@ -516,3 +516,150 @@ func TestParentSeesAccountHoldOnlyForPendingWake(t *testing.T) {
 		t.Fatal("wake without hold still depends on account state")
 	}
 }
+
+func TestReportReconcileChecksSuppressedParkedHostLoss(t *testing.T) {
+	if !isolatedTestStore(t, apiTestsModule) {
+		return
+	}
+	const id = "child-1"
+	backend, exports := parkedReportedChildren(t, id)
+	record := exports.records[id]
+	if err := store.SaveSession(&record); err != nil {
+		t.Fatal(err)
+	}
+	key := core.ParentMessageEventKey("lost")
+	event := core.MailboxEvent{Key: key, Source: "parent", Wake: true, CreatedAtMs: 7, Body: core.MailboxEventBodyParentMessage{Text: "keep going"}}
+	encoded, err := json.Marshal(event)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.EnqueueMailboxEvent(key, id, string(encoded), true, true); err != nil {
+		t.Fatal(err)
+	}
+	state, ok, err := store.MarkParkedTargetMissingIfCurrent(id, "host lost", "2026-12-01T00:00:00Z", record.UpdatedAt)
+	if err != nil || !ok || state != core.SessionStateLost {
+		t.Fatalf("mark lost: %v %v %v", state, ok, err)
+	}
+	lost := record
+	lost.State = state
+	exports.records[id] = lost
+	reconcileReports(t, backend, 1)
+	if len(reportsByChild(t)) != 0 || len(unreviewedParents(t)) != 0 {
+		t.Fatal("suppressed child was reported or still unchecked")
+	}
+	exports.loaded()
+	reconcileReports(t, backend, 1)
+	if got := exports.loaded(); len(got) != 0 {
+		t.Fatalf("reloaded suppressed child %v", got)
+	}
+	if err := store.MarkMailboxEventFailed(key, "recipient unavailable"); err != nil {
+		t.Fatal(err)
+	}
+	reconcileReports(t, backend, 2)
+	if got := reportsByChild(t)[id]; got != 1 {
+		t.Fatalf("want one failure notice, got %d", got)
+	}
+	exports.loaded()
+	exports.records[id] = record
+	if err := store.SaveSession(&record); err != nil {
+		t.Fatal(err)
+	}
+	reconcileReports(t, backend, 1)
+	if got := exports.loaded(); !slices.Equal(got, []string{id}) || reportsByChild(t)[id] != 2 {
+		t.Fatalf("after recovery loaded %v reports %v", got, reportsByChild(t))
+	}
+}
+
+type racingReviewExports struct {
+	*checkedChildrenExports
+	opened, closed bool
+	parks          int
+}
+
+func (e *racingReviewExports) ChildReview(_ context.Context, stringID string) childReview {
+	if stringID == "child-1" && !e.closed {
+		if e.opened {
+			return childReviewOpen
+		}
+		e.opened = true
+	}
+	return childReviewClosed
+}
+func (e *racingReviewExports) HoldChildSettlement(ctx context.Context, id string) (childReview, func()) {
+	return e.ChildReview(ctx, id), func() {}
+}
+
+func (e *racingReviewExports) ParkSubagent(context.Context, string, uint64) (core.ParkOutcome, error) {
+	e.parks++
+	return core.ParkOutcomeParked, nil
+}
+
+func TestReviewStartsBeforeFinishEnqueue(t *testing.T) {
+	if !isolatedTestStore(t, apiTestsModule) {
+		return
+	}
+	backend, exports := parkedReportedChildren(t, "child-1", "child-2")
+	race := &racingReviewExports{checkedChildrenExports: exports}
+	backend.exports = race
+	reconcile := func() {
+		if err := backend.reconcileParentReports(t.Context(), "parent-1"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	report, err := backend.reconcileChildReport(t.Context(), "parent-1", "child-1", 9)
+	if _, ok := report.(childReportAwaiting); err != nil || !ok {
+		t.Fatalf("review opened before enqueue: report=%T err=%v", report, err)
+	}
+	relation, err := store.LoadSubagent("child-1")
+	if err != nil || relation == nil {
+		t.Fatal(err)
+	}
+	if got := reportsByChild(t); got["child-1"] != 0 || got["child-2"] != 1 || relation.ReportedFinish != nil {
+		t.Fatalf("during review reports=%v reported finish=%v", got, relation.ReportedFinish)
+	}
+	race.closed = true
+	reconcile()
+	reconcile()
+	if got := reportsByChild(t); got["child-1"] != 1 || got["child-2"] != 1 {
+		t.Fatal(got)
+	}
+}
+
+func TestSettleChildRetriesReviewWithoutANewObservation(t *testing.T) {
+	if !isolatedTestStore(t, apiTestsModule) {
+		return
+	}
+	backend, exports := parkedReportedChildren(t, "child-1")
+	race := &racingReviewExports{checkedChildrenExports: exports}
+	backend.exports = race
+	turn := finishedTurnOutcome("task-1")
+	if err := store.MarkSubagentTurnNoticed("child-1", turn.CompletedOrdinal); err != nil {
+		t.Fatal(err)
+	}
+	relation, err := store.LoadSubagent("child-1")
+	if err != nil || relation == nil {
+		t.Fatal(err)
+	}
+	settle := func() (childCompletion, error) {
+		work, err := core.UpgradeActivityUnlessDraining("test child settlement")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return settleChild(t.Context(), nil, backend, work, *relation, childSeen{}, turn, false)
+	}
+	// The first attempt loses the hold. The second sees the same open review at the early read.
+	for range 2 {
+		done, err := settle()
+		requireCompletion[childCompletionRetryPark](t, done, err)
+	}
+	if got := reportsByChild(t); len(got) != 0 || race.parks != 0 {
+		t.Fatalf("during review: reports=%v parks=%d", got, race.parks)
+	}
+	// The review ends without publishing another child observation.
+	race.closed = true
+	done, err := settle()
+	requireCompletion[childCompletionSettled](t, done, err)
+	if got := reportsByChild(t); got["child-1"] != 1 || race.parks != 1 {
+		t.Fatalf("after review: reports=%v parks=%d", got, race.parks)
+	}
+}

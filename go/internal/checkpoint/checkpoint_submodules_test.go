@@ -4,6 +4,8 @@ package checkpoint
 
 import (
 	"bytes"
+	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -13,6 +15,9 @@ import (
 	"strings"
 	"sync"
 	"testing"
+
+	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 )
 
 // scriptedGitKey is the directory a command runs in and its subcommand.
@@ -164,7 +169,7 @@ func TestOnlyCheckedOutRegisteredSubmodulesAreInspectedAndUnregisteredGitlinksAr
 	if directories := git.directories(); !reflect.DeepEqual(directories, ran) {
 		t.Fatalf("Git never runs in an unregistered gitlink or a submodule that is not checked out: %v", directories)
 	}
-	err := rejectDirtySubmodules(git, project)
+	err := rejectDirtySubmodules(git, project, CheckoutKey{})
 	if err == nil || err.Error() != "submodules vendor/clean/inner, vendor/dirty have uncommitted changes; commit or stash them, then try again" {
 		t.Fatalf("error = %v", err)
 	}
@@ -182,7 +187,7 @@ func TestAGitFailureWhileInspectingSubmodulesKeepsItsStderr(t *testing.T) {
 		}},
 	)
 
-	err := rejectDirtySubmodules(git, top)
+	err := rejectDirtySubmodules(git, top, CheckoutKey{})
 
 	if err == nil || err.Error() != "failed to inspect submodules: fatal: index file corrupt" {
 		t.Fatalf("error = %v", err)
@@ -236,13 +241,13 @@ func TestARealCheckoutRefusesADirtySubmoduleButNotAnUnregisteredGitlink(t *testi
 		!checkpointSamePaths(inspection.Unregistered, []string{"projectsrc/tailscale"}) {
 		t.Fatalf("inspection = %+v", inspection)
 	}
-	err := rejectDirtySubmodules(SystemGit{}, project)
+	err := rejectDirtySubmodules(SystemGit{}, project, CheckoutKey{})
 	if err == nil || err.Error() != "submodule vendor/library has uncommitted changes; commit or stash them, then try again" {
 		t.Fatalf("error = %v", err)
 	}
 
 	git(filepath.Join(top, "vendor/library"), "checkout", "--", "lib.txt")
-	if err := rejectDirtySubmodules(SystemGit{}, project); err != nil {
+	if err := rejectDirtySubmodules(SystemGit{}, project, CheckoutKey{}); err != nil {
 		t.Fatalf("an unregistered gitlink never blocks the checkpoint: %v", err)
 	}
 }
@@ -274,7 +279,7 @@ func TestEveryGitlinkIsInspectedWhileGitmodulesIsInConflict(t *testing.T) {
 			recordIndexEntries(t, top, entries)
 			checkpointWriteFile(t, filepath.Join(top, ".gitmodules"), []byte(test.onDisk))
 
-			if err := rejectDirtySubmodules(SystemGit{}, top); err != nil {
+			if err := rejectDirtySubmodules(SystemGit{}, top, CheckoutKey{}); err != nil {
 				t.Fatalf("a clean gitlink was refused: %v", err)
 			}
 			checkpointWriteFile(t, filepath.Join(nested, "unsaved.txt"), []byte("unsaved\n"))
@@ -297,6 +302,14 @@ func TestBothReadersOfGitmodulesFindEverySubmoduleOrFail(t *testing.T) {
 	const other = "[submodule \"other\"]\n\tpath = other\n"
 	const good = other + "[submodule \"module\"]\n\tpath = module\n\turl = /library\n"
 	const broken = other + "=======\n[submodule \"module\"]\n\tpath = module\n"
+	const empty = good + "[submodule \"unset\"]\n\tpath =\n"
+	const syntax = "Git found a syntax error on line 3."
+	const missingPath = "A submodule path is empty."
+	const working = "Mjolnir checked the working copy of .gitmodules. %s Correct the file, stage it and try again."
+	const restore = " %s Restore or create a valid working copy, stage it and try again."
+	const staged = "Mjolnir checked the staged copy of .gitmodules because the working file is missing." + restore
+	const committed = "Mjolnir checked the committed copy of .gitmodules because the working file and index entry are missing." + restore
+	const conflict = "Mjolnir checked the committed copy of .gitmodules because the file has an unresolved merge conflict. %s Review both sides, resolve the conflict, stage the valid result and try again."
 	for name, test := range map[string]struct {
 		// The versions of .gitmodules. An empty one does not exist, and
 		// without a commit there is no HEAD.
@@ -304,22 +317,25 @@ func TestBothReadersOfGitmodulesFindEverySubmoduleOrFail(t *testing.T) {
 		head, index, onDisk   string
 		conflicted            bool
 		archiveCheck, liveCut string
+		source, problem       string
 	}{
 		"no commit and no file":                 {archiveCheck: unregistered, liveCut: unregistered},
 		"no commit, deleted on disk":            {index: good, archiveCheck: registered, liveCut: registered},
 		"no commit, in conflict":                {conflicted: true, onDisk: good, archiveCheck: registered, liveCut: unregistered},
 		"deleted on disk":                       {commit: true, head: good, index: good, archiveCheck: registered, liveCut: registered},
 		"deleted on disk and in the index":      {commit: true, head: good, archiveCheck: registered, liveCut: registered},
-		"broken on disk":                        {commit: true, head: good, index: good, onDisk: broken, archiveCheck: refused, liveCut: refused},
-		"broken in the index, not on disk":      {commit: true, head: good, index: broken, archiveCheck: refused, liveCut: refused},
-		"broken in HEAD and nowhere else":       {commit: true, head: broken, archiveCheck: refused, liveCut: refused},
+		"broken on disk":                        {commit: true, head: good, index: good, onDisk: broken, archiveCheck: refused, liveCut: refused, source: working, problem: syntax},
+		"broken in the index, not on disk":      {commit: true, head: good, index: broken, archiveCheck: refused, liveCut: refused, source: staged, problem: syntax},
+		"broken in HEAD and nowhere else":       {commit: true, head: broken, archiveCheck: refused, liveCut: refused, source: committed, problem: syntax},
 		"in conflict, HEAD registers it":        {commit: true, head: good, conflicted: true, onDisk: "<<<<<<<\n", archiveCheck: registered, liveCut: registered},
 		"in conflict, only the disk has it":     {commit: true, head: other, conflicted: true, onDisk: good, archiveCheck: registered, liveCut: unregistered},
-		"in conflict, HEAD broken":              {commit: true, head: broken, conflicted: true, onDisk: good, archiveCheck: registered, liveCut: refused},
+		"in conflict, HEAD broken":              {commit: true, head: broken, conflicted: true, onDisk: good, archiveCheck: registered, liveCut: refused, source: conflict, problem: syntax},
+		"in conflict, HEAD empty path":          {commit: true, head: empty, conflicted: true, onDisk: good, archiveCheck: registered, liveCut: refused, source: conflict, problem: missingPath},
 		"URL that is not UTF-8":                 {onDisk: strings.ReplaceAll(good, "library", "\xff"), archiveCheck: registered, liveCut: registered},
 		"name that is not UTF-8":                {onDisk: strings.ReplaceAll(good, "\"module\"", "\"\xff\""), archiveCheck: registered, liveCut: registered},
 		"URL with no value":                     {onDisk: strings.ReplaceAll(good, "url = /library", "url"), archiveCheck: registered, liveCut: registered},
-		"another submodule's path has no value": {onDisk: good + "[submodule \"unset\"]\n\tpath\n", archiveCheck: refused, liveCut: refused},
+		"another submodule's path has no value": {onDisk: good + "[submodule \"unset\"]\n\tpath\n", archiveCheck: refused, liveCut: refused, source: working, problem: missingPath},
+		"empty path":                            {onDisk: empty, archiveCheck: refused, liveCut: refused, source: working, problem: missingPath},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -350,7 +366,42 @@ func TestBothReadersOfGitmodulesFindEverySubmoduleOrFail(t *testing.T) {
 				checkpointWriteFile(t, filepath.Join(top, ".gitmodules"), []byte(test.onDisk))
 			}
 
+			unmerged := func() []byte { return git(top, "ls-files", "-u", "--", ".gitmodules") }
+			var stages []byte
+			if test.conflicted && test.liveCut == refused {
+				stages = unmerged()
+				if !bytes.Contains(stages, []byte(" 2\t")) || !bytes.Contains(stages, []byte(" 3\t")) {
+					t.Fatalf("missing conflict stages: %q", stages)
+				}
+			}
+			checkRefusal := func(err error) {
+				t.Helper()
+				refusal, ok := core.RefusalOf(err)
+				if !ok || refusal.Kind() != core.RefusalKindPrecondition {
+					t.Errorf("expected a repairable .gitmodules problem, got %v", err)
+					return
+				}
+				private := "bad config line"
+				if test.problem == missingPath {
+					private = "unset"
+				}
+				if cause := errors.Unwrap(err); cause == nil || !strings.Contains(cause.Error(), private) {
+					t.Errorf("lost diagnostic %q: %v", private, cause)
+				}
+				if want := fmt.Sprintf(test.source, test.problem); refusal.Message() != want {
+					t.Errorf("got %q, want %q", refusal.Message(), want)
+				}
+				for _, language := range []l10n.Language{"en", "es", "fr", "pt-BR"} {
+					message := refusal.MessageIn(l10n.For(language))
+					if !strings.Contains(message, ".gitmodules") || strings.Contains(message, private) || strings.Contains(message, top) || (language != "en" && (strings.Contains(message, "Mjolnir checked") || strings.Contains(message, test.problem))) {
+						t.Errorf("unsafe or untranslated %s message: %q", language, message)
+					}
+				}
+			}
 			inspection, err := InspectSubmodules(SystemGit{}, top)
+			if test.archiveCheck == refused {
+				checkRefusal(err)
+			}
 			got := registered
 			switch {
 			case err != nil:
@@ -364,6 +415,9 @@ func TestBothReadersOfGitmodulesFindEverySubmoduleOrFail(t *testing.T) {
 				t.Errorf("archive check: %s, want %s (error %v)", got, test.archiveCheck, err)
 			}
 			live, err := inspectSnapshotSubmodules(SystemGit{}, top, CheckoutKey{}, nil, false)
+			if test.liveCut == refused {
+				checkRefusal(err)
+			}
 			got = registered
 			switch {
 			case err != nil:
@@ -376,8 +430,126 @@ func TestBothReadersOfGitmodulesFindEverySubmoduleOrFail(t *testing.T) {
 			if got != test.liveCut {
 				t.Errorf("live snapshot: %s, want %s (error %v)", got, test.liveCut, err)
 			}
+			if len(stages) != 0 {
+				if after := unmerged(); !bytes.Equal(after, stages) {
+					t.Fatalf("refusal changed conflict stages: %q -> %q", stages, after)
+				}
+				git(top, "add", ".gitmodules")
+				if after := unmerged(); len(after) != 0 {
+					t.Fatalf("staging left conflict entries: %q", after)
+				}
+				retry, err := inspectSnapshotSubmodules(SystemGit{}, top, CheckoutKey{}, nil, false)
+				if err != nil || len(retry.initialized) != 1 || retry.initialized[0].Path != "module" {
+					t.Fatalf("snapshot after resolving conflict: %+v, %v", retry, err)
+				}
+			}
 		})
 	}
+}
+
+func checkGitmodulesScope(t *testing.T, err error, key core.CheckoutKey, root string) {
+	t.Helper()
+	refusal, ok := core.RefusalOf(err)
+	if !ok || refusal.Kind() != core.RefusalKindPrecondition {
+		t.Errorf("expected a repairable .gitmodules problem, got %v", err)
+		return
+	}
+	want := key.ScopedPath(".gitmodules")
+	for _, language := range []l10n.Language{"en", "es", "fr", "pt-BR"} {
+		message := refusal.MessageIn(l10n.For(language))
+		if strings.Contains(message, root) || strings.Contains(message, "private") || strings.Contains(message, "bad config line") || strings.Contains(message, "fatal:") || (language != "en" && message == refusal.Message()) {
+			t.Errorf("unsafe or untranslated %s message: %q", language, message)
+		}
+		if !strings.Contains(message, want) {
+			t.Errorf("%s message missing %q: %q", language, want, message)
+		}
+	}
+}
+
+func TestNestedGitmodulesRefusalNamesTheCheckout(t *testing.T) {
+	root := newSnapRepoIn(core.ShortTempDir(t), "sha1")
+	module := newSnapRepoIn(core.ShortTempDir(t), "sha1")
+	addSubmodule(module, newSnapRepoIn(core.ShortTempDir(t), "sha1"))
+	snapGit(root.checkout, "submodule", "add", "--name", "private-outer", module.origin, "libs/nested")
+	snapGit(root.checkout, "commit", "-am", "registered nested module")
+	snapGit(root.checkout, "submodule", "update", "--init", "--recursive")
+	for name, line := range map[string]string{"malformed": "=======", "empty path": "path ="} {
+		t.Run(name, func(t *testing.T) {
+			file := filepath.Join(root.checkout, "libs", "nested", ".gitmodules")
+			checkpointWriteFile(t, file, []byte("[submodule \"private-inner\"]\n"+line+"\n"))
+			key := core.CheckoutKey{CheckoutPath: "libs/nested"}
+			_, err := InspectSubmodules(SystemGit{}, root.checkout)
+			checkGitmodulesScope(t, err, key, root.checkout)
+			key.RepositoryID = "project"
+			_, err = SuspendPreflight(&core.WorkerSuspendPreflightSpec{
+				Repositories: []core.WorkerPreflightRepo{{ID: key.RepositoryID, Path: root.checkout}},
+			}, SystemGit{})
+			checkGitmodulesScope(t, err, key, root.checkout)
+		})
+	}
+}
+
+func TestSuspendPreflightIdentifiesTheBrokenGitmodulesLine(t *testing.T) {
+	t.Parallel()
+	root := newSnapRepoIn(core.ShortTempDir(t), "sha1")
+	addSubmodule(root, newSnapRepoIn(core.ShortTempDir(t), "sha1"))
+	checkpointWriteFile(t, filepath.Join(root.checkout, ".gitmodules"), []byte("[submodule \"private\"]\n=======\n"))
+	_, err := SuspendPreflight(&core.WorkerSuspendPreflightSpec{
+		Repositories: []core.WorkerPreflightRepo{
+			{ID: "first", Path: newSnapRepoIn(core.ShortTempDir(t), "sha1").checkout},
+			{ID: "project", Path: root.checkout},
+		},
+	}, SystemGit{})
+	checkGitmodulesScope(t, err, core.CheckoutKey{RepositoryID: "project"}, root.checkout)
+	refusal, ok := core.RefusalOf(err)
+	if !ok || !strings.Contains(refusal.MessageIn(l10n.For("fr")), "ligne 2") {
+		t.Fatalf("expected a localized .gitmodules syntax error on line 2, got %v", err)
+	}
+}
+
+func TestLinkedWorktreeGitmodulesRefusalNamesTheCheckout(t *testing.T) {
+	t.Parallel()
+	root := newSnapRepoIn(core.ShortTempDir(t), "sha1")
+	addSubmodule(root, newSnapRepoIn(core.ShortTempDir(t), "sha1"))
+	snapGit(root.checkout, "worktree", "add", "--detach", "lane")
+	checkpointWriteFile(t, filepath.Join(root.checkout, "lane", ".gitmodules"), []byte("[submodule \"private\"]\npath =\n"))
+	key := CheckoutKey{RepositoryID: "project", CheckoutPath: "lane"}
+	_, err := SuspendPreflight(&core.WorkerSuspendPreflightSpec{
+		Repositories: []core.WorkerPreflightRepo{{ID: key.RepositoryID, Path: root.checkout}},
+	}, SystemGit{})
+	checkGitmodulesScope(t, err, key, root.checkout)
+	_, err = collectCheckpointRepositories(root.temp, []CheckpointRepositorySpec{{
+		ID:                  key.RepositoryID,
+		RelativeDestination: filepath.Base(root.checkout),
+		Capture:             CheckpointRepositoryCapture{Mode: CheckpointRepositoryCaptureManagedClone, BaseCommit: snapGit(root.checkout, "rev-parse", "HEAD")},
+	}}, SystemGit{}, root.temp)
+	checkGitmodulesScope(t, err, key, root.checkout)
+}
+
+func TestGitmodulesProbeErrorsStayPrivate(t *testing.T) {
+	t.Parallel()
+	repo := t.TempDir()
+	initRepository(t, repo)
+	file := gitmodulesSource{gitmodulesWorking, []string{"--file", ".gitmodules"}}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	_, err := readGitmodules(SystemGit{Context: ctx}, repo, file, CheckoutKey{}, "")
+	if _, refused := core.RefusalOf(err); refused || !errors.Is(err, context.Canceled) {
+		t.Fatalf("cancelled probe: %v", err)
+	}
+	check := func(version gitmodulesSource) {
+		t.Helper()
+		_, err := readGitmodules(SystemGit{}, repo, version, CheckoutKey{}, "")
+		if _, refused := core.RefusalOf(err); refused || err == nil {
+			t.Errorf("misclassified %v probe: %v", version, err)
+		}
+	}
+	check(file)
+	check(gitmodulesSource{gitmodulesStaged, []string{"--blob", ":.gitmodules"}})
+	// Git's syntax diagnostic for the repository config differs only in the source.
+	checkpointWriteFile(t, filepath.Join(repo, ".gitmodules"), nil)
+	checkpointWriteFile(t, filepath.Join(repo, ".git", "config"), []byte("[broken\n"))
+	check(file)
 }
 
 func submoduleGitArgs(args ...string) []string {
@@ -437,7 +609,7 @@ func TestAConflictInGitmodulesKeepsTheSubmodulesOfBothSides(t *testing.T) {
 
 	for _, relative := range []string{"", "linked"} {
 		checkout := filepath.Join(lab.source, relative)
-		if err := rejectDirtySubmodules(SystemGit{}, checkout); err != nil {
+		if err := rejectDirtySubmodules(SystemGit{}, checkout, CheckoutKey{}); err != nil {
 			t.Fatalf("%q: clean submodules were refused: %v", relative, err)
 		}
 		for _, side := range []string{"ours", "theirs"} {

@@ -3,83 +3,155 @@ package daemon
 import (
 	"context"
 	"errors"
-	"io/fs"
 	"log/slog"
-	"os"
-	"path/filepath"
+	"maps"
 	"slices"
-	"strings"
 	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/workerlaunch"
 )
 
-// leftoverStaging lists the staging directories (core.CreateSecretStaging) of
-// earlier daemons. The daemon calls it while it owns the store and before it
-// stages anything itself, so every directory listed belonged to a daemon that
-// is gone.
-func leftoverStaging() []string {
-	directory, err := core.SecretStagingDir()
-	if err != nil {
-		slog.Warn("could not locate what an earlier daemon staged; the next start tries again", "error", err)
-		return nil
-	}
-	entries, err := os.ReadDir(directory)
-	if err != nil {
-		if !errors.Is(err, fs.ErrNotExist) {
-			slog.Warn("could not list what an earlier daemon staged; the next start tries again",
-				"path", directory, "error", err)
-		}
-		return nil
-	}
-	leftovers := make([]string, 0, len(entries))
-	for _, entry := range entries {
-		leftovers = append(leftovers, filepath.Join(directory, entry.Name()))
-	}
-	return leftovers
-}
-
-// removeLeftoverStaging removes each of leftovers once no running process
-// names it. A worker that an earlier daemon started on a staged directory
-// stops when that daemon dies, but it can still be stopping when this daemon
-// starts, and would recreate what was removed under it. Cancelling ctx ends
-// the wait; the next start removes the rest.
-func removeLeftoverStaging(ctx context.Context, executor core.CommandExecutor, leftovers []string) {
-	if len(leftovers) == 0 {
-		return
-	}
-	started, removed := time.Now(), 0
-	for delay := time.Second; ; delay = min(2*delay, time.Minute) {
-		running, ok := workerlaunch.RunningProcessArguments(executor)
-		if !ok {
-			slog.Warn("left what an earlier daemon staged in place; the next start tries again", "count", len(leftovers))
-			return
-		}
-		leftovers = slices.DeleteFunc(leftovers, func(path string) bool {
-			// The earlier daemon may have spelled the data directory in another
-			// way, through a link for example. The random name is the same.
-			name := filepath.Join(filepath.Base(filepath.Dir(path)), filepath.Base(path))
-			if slices.ContainsFunc(running, func(arguments string) bool { return strings.Contains(arguments, name) }) {
-				return false
-			}
-			// A failure is reported there, and the next start tries again.
-			if core.RemoveAllLeftover(path, core.LeftoverSecret) {
-				removed++
-			}
-			return true
-		})
-		if len(leftovers) == 0 {
-			if removed > 0 {
-				slog.Info("cleared what an earlier daemon staged", "count", removed, "elapsed", time.Since(started))
-			}
-			return
-		}
-		slog.Debug("a process still uses what an earlier daemon staged", "count", len(leftovers), "retry_in", delay)
+// A cleanup can fail in a different process, and a user can remove a
+// leftover by hand. Neither changes the store or necessarily changes the
+// staging root's mtime (an existing lease can just become unlocked).
+func (r *RuntimeState) removeLeftoverStaging(ctx context.Context, sweep stagingSweep) {
+	for ctx.Err() == nil {
+		sweep.scan(ctx, r)
 		select {
 		case <-ctx.Done():
 			return
-		case <-time.After(delay):
+		case <-time.After(5 * time.Second):
 		}
 	}
+}
+
+// Only this task writes the warning. The feed can retain the immutable
+// words for as long as a client holds a snapshot.
+func (r *RuntimeState) publishStagingWarning(path string, err error) {
+	var next *l10n.Message
+	switch {
+	case path != "":
+		next = new(l10n.Msg("Run `%s` to check temporary private data left at %s.", core.MjCommand("doctor"), path))
+	case err != nil:
+		next = new(l10n.Msg("Could not check temporary private data. Run `%s`.", core.MjCommand("doctor")))
+	}
+	previous := r.stagingWarning.Load()
+	if previous == next || previous != nil && next != nil && previous.English() == next.English() {
+		return
+	}
+	r.stagingWarning.Store(next)
+	r.publishRevision()
+}
+
+type stagingSweep struct {
+	inspect func() (core.SecretStagingInventory, error)
+	check   func(core.CommandExecutor, []string) ([]string, []string, error)
+	remove  func(string, core.Leftover) bool
+
+	// A failed removal is retried only on the next daemon start.
+	unremoved map[string]bool
+	lastErr   string
+}
+
+func newStagingSweep() stagingSweep {
+	return stagingSweep{
+		inspect:   core.InspectSecretStaging,
+		check:     workerlaunch.CheckStagingChildren,
+		remove:    core.RemoveAllLeftover,
+		unremoved: make(map[string]bool),
+	}
+}
+
+// Publish confirmed failures before waiting on unrelated I/O. Only this
+// loop changes the warning or remembers failures across passes.
+func (s *stagingSweep) scan(ctx context.Context, r *RuntimeState) {
+	staging, inspectErr := blockingTask(ctx, "inspect private staging", s.inspect)
+	if ctx.Err() != nil {
+		return
+	}
+	paths := append(staging.Dead, staging.Legacy...)
+	var leftover string
+	if len(staging.Failed) > 0 {
+		leftover = staging.Failed[0]
+	} else {
+		// Keep a known failure visible while checking the other paths.
+		for _, path := range paths {
+			if s.unremoved[path] {
+				leftover = path
+				break
+			}
+		}
+	}
+	if leftover != "" || inspectErr != nil {
+		r.publishStagingWarning(leftover, inspectErr)
+	}
+
+	var unused []string
+	var childErr error
+	if len(paths) > 0 {
+		deadline := 15 * time.Second
+		check := s.check
+		unused, childErr = processProbe(ctx, &deadline, func(probe *core.CancellableProcessExecutor) ([]string, error) {
+			unused, _, err := check(probe, paths)
+			return unused, err
+		})
+		if ctx.Err() != nil {
+			return
+		}
+	}
+	err := errors.Join(inspectErr, childErr)
+	if err == nil {
+		// Only a complete inventory can retire a previous failure.
+		maps.DeleteFunc(s.unremoved, func(path string, _ bool) bool { return !slices.Contains(paths, path) })
+	}
+	r.publishStagingWarning(leftover, err)
+	s.logInspectionError(err)
+
+	started, removed := time.Now(), 0
+	remove := s.remove
+	for _, path := range unused {
+		if ctx.Err() != nil {
+			return
+		}
+		if !s.unremoved[path] {
+			// Only this verified dead path can outlive cancellation.
+			gone, removeErr := blockingTask(ctx, "remove private staging", func() (bool, error) {
+				return remove(path, core.LeftoverSecret), nil
+			})
+			if ctx.Err() != nil {
+				return
+			}
+			if removeErr != nil {
+				slog.Error("could not remove private staging", "path", path, "error", removeErr)
+			}
+			if gone {
+				removed++
+				continue
+			}
+			s.unremoved[path] = true
+		}
+		if leftover == "" {
+			leftover = path
+			r.publishStagingWarning(leftover, err)
+		}
+	}
+	if ctx.Err() != nil {
+		return
+	}
+	if removed > 0 {
+		slog.Info("cleared private staging", "count", removed, "elapsed", time.Since(started))
+	}
+}
+
+func (s *stagingSweep) logInspectionError(err error) {
+	var errText string
+	if err != nil {
+		errText = err.Error()
+	}
+	if errText != "" && errText != s.lastErr {
+		slog.Warn("could not check all private staging; the daemon will check again", "error", err)
+	}
+	s.lastErr = errText
 }

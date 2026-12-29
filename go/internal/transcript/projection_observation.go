@@ -372,6 +372,10 @@ func projectObservation(current *core.MaterializedSession, index *ProjectionInde
 		if err := projectCommandStarted(current, index, event, &observation, mutation); err != nil {
 			return err
 		}
+	case core.RelayObservationPromptRequeued:
+		if err := projectPromptRequeued(current, index, event, &observation, mutation); err != nil {
+			return err
+		}
 	case core.RelayObservationCommandCompleted:
 		if err := projectCommandCompleted(current, index, event, &observation, mutation); err != nil {
 			return err
@@ -904,6 +908,47 @@ func projectCommandStarted(
 		item.LastChangedAtMs = max(item.LastChangedAtMs, startedAtMs)
 		upsert(mutation, item)
 	}
+	return nil
+}
+
+// projectPromptRequeued undoes projectCommandStarted for a prompt that never
+// reached the harness: its start row goes, and it waits at the head of the
+// queue under its own ID and acceptance, so its start after restore draws it
+// once. It has no outcome: the turn has not happened.
+func projectPromptRequeued(
+	current *core.MaterializedSession,
+	index *ProjectionIndex,
+	event *core.RelayEvent,
+	observation *core.RelayObservationPromptRequeued,
+	mutation *core.MaterializedSessionMutation,
+) error {
+	commandID := observation.CommandID
+	active := current.ActiveTurn
+	if active == nil || active.CommandID != commandID || active.SteeredInto != nil {
+		return fmt.Errorf("requeued prompt %s is not the active turn", commandID)
+	}
+	var content []any
+	for _, stableID := range []string{"user:" + commandID, core.HarnessTurnItemPrefix + commandID} {
+		item := index.get(stableID)
+		if item == nil {
+			continue
+		}
+		if body, ok := item.Body.(core.TranscriptBodyUser); ok {
+			content = queuedContentValues(body.Content)
+		}
+		mutation.Transcript = append(mutation.Transcript, core.TranscriptMutationRemove{StableID: stableID})
+	}
+	setQueue(mutation, queueCommand(current.QueuedPrompts, core.MaterializedQueuedPrompt{
+		CommandID:       commandID,
+		Kind:            core.QueuedCommandKindPrompt{},
+		Content:         content,
+		QueuedAtMs:      observation.QueuedAtMs,
+		AcceptedOrdinal: active.AcceptedOrdinal,
+	}, true))
+	closeStreams(index, mutation, event.RecordedAtMs)
+	setExecution(mutation, core.MaterializedExecutionStateIdle{})
+	clearActiveTurn(mutation)
+	mutation.RequeuedCommandID = commandID
 	return nil
 }
 

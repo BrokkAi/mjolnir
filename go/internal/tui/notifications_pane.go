@@ -1619,24 +1619,27 @@ func (d *DashboardState) DisplayedNotificationParentID() (string, bool) {
 // WantedSummarySessions is the one owner for the existing background
 // summary-hydration selection: session id to its viewed-through ordinal.
 func (d *DashboardState) WantedSummarySessions() map[string]uint64 {
-	panes := map[string]struct{}{}
-	for _, entry := range d.PaneSessions() {
-		panes[entry.SessionID] = struct{}{}
-	}
 	state := d.state.Get()
-	activeWorkspace, hasWorkspace := d.ActiveWorkspaceID()
-	subagentParent, hasSubagentParent := d.SubagentParentID()
+	index := d.synchronizedRowIndex()
 	wanted := map[string]uint64{}
-	for session := range state.Sessions.Values() {
-		if d.IsNativeAgent(session.ID) {
-			continue
+	add := func(id string) {
+		if session := state.Sessions.GetShared(id); session != nil && !d.IsNativeAgent(id) {
+			wanted[id] = session.ViewedThroughEventOrdinal
 		}
-		_, shown := panes[session.ID]
-		inWorkspace := hasWorkspace && session.WorkspaceID == activeWorkspace && session.State.IsActive()
-		child := state.Subagents.GetShared(session.ID)
-		inFamily := child != nil && hasSubagentParent && child.ParentSessionID == subagentParent
-		if shown || inWorkspace || inFamily {
-			wanted[session.ID] = session.ViewedThroughEventOrdinal
+	}
+	for _, entry := range d.PaneSessions() {
+		add(entry.SessionID)
+	}
+	if workspace, ok := d.ActiveWorkspaceID(); ok {
+		for id := range index.live {
+			if state.Sessions.GetShared(id).WorkspaceID == workspace {
+				add(id)
+			}
+		}
+	}
+	if parent, ok := d.SubagentParentID(); ok {
+		for id := range index.children[parent] {
+			add(id)
 		}
 	}
 	if session, ok := d.DisplayedNotificationSessionID(); ok {

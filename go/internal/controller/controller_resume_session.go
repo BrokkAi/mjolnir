@@ -202,6 +202,20 @@ type directMoveSource struct {
 	keepDir    *string
 }
 
+// Resume must not start or replace a worker to find out whether Move still
+// owns it. Only a read-only confirmation of container loss ends the Move.
+func (c *Controller) settleMissingMoveContainer(ctx context.Context, sessionID string, executor core.CommandExecutor) error {
+	starting, err := store.StartingParkedMoveID(sessionID)
+	if err != nil || starting == "" {
+		return err
+	}
+	missing, err := c.confirmedContainerMissing(ctx, sessionID, executor)
+	if err != nil || !missing {
+		return err
+	}
+	return c.recordMissingMoveContainer(ctx, sessionID)
+}
+
 // Rust: the body of `resume_session_with_origin`, run under the session's
 // worker permit (`worker_lifecycle::run`).
 // A Resume that launches a profile whose account is held (accountHolds) is
@@ -236,12 +250,20 @@ func (c *Controller) resumeSessionWithOriginUnderPermit(ctx context.Context, ses
 		}
 	}
 	transferringWorkspace := moveOperation != nil
+	if _, missing := classification.(TargetLossClassificationMissing); missing && !transferringWorkspace {
+		if err := c.settleMissingMoveContainer(ctx, sessionID, executor); err != nil {
+			return none, err
+		}
+	}
 	storedMove, err := store.LoadMoveOperation(sessionID)
 	if err != nil {
 		return none, err
 	}
 	if !transferringWorkspace {
 		if err := ValidateResumeMove(storedMove); err != nil {
+			return none, err
+		}
+		if err := store.RequireNoStartingParkedMove(sessionID); err != nil {
 			return none, err
 		}
 	}
@@ -918,12 +940,12 @@ func (c *Controller) resumeSessionWithOriginUnderPermit(ctx context.Context, ses
 	// The raw-to-workspace notice is written where the conversion snapshot
 	// is taken, because it reports the branch the container arrives on.
 	if workspaceToRaw := worktreeResumeConversionWorkspaceToRaw(conversion); workspaceToRaw != nil {
-		if branch := recorded.BranchName(); branch != nil {
+		if recorded != nil && recorded.Branch != nil {
 			resumeNotices = append(resumeNotices, l10n.Msg(
 				"This session moved out of its %s target and into %s. Its branch %s is now %s.",
 				previous.TargetTemplateID,
 				workspaceToRaw.worktree.WorktreeRoot,
-				*branch,
+				*recorded.Branch,
 				workspaceToRaw.worktree.Branch,
 			))
 		} else {

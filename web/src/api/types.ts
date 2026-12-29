@@ -1188,6 +1188,8 @@ export interface SnapshotMetadata {
   capacity?: ViewerTargetCapacity[];
   launch_failures?: ViewerLaunchFailure[];
   notices?: RuntimeNotice[];
+  /** Localized by the daemon. An empty string clears the warning in a delta. */
+  staging_warning?: string;
 }
 
 export interface ViewerSnapshotWire extends SnapshotMetadata {
@@ -1319,6 +1321,7 @@ export interface TranscriptCursor {
 
 /** `go/internal/client/transcript.go` `HistoryEntry`. */
 export interface HistoryEntry {
+  tool?: BrowserTranscriptEntry;
   stable_id: string;
   position: number;
   role: string;

@@ -5,8 +5,10 @@ package daemon
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"sync"
 	"testing"
@@ -214,5 +216,155 @@ func TestFirstWorkerTargetPublicationExcludesAnOwnedInterruptedCreate(t *testing
 	release()
 	if _, err := runtimeStateWaitLifecycleResult(t.Context(), result); err != nil {
 		t.Fatalf("the create's result: %v", err)
+	}
+}
+
+// A target prepared while the store fails lacks its recovery plan, and its
+// actor then cannot finish a pending boot. The refresher prepares it again once
+// the store answers, though no record or setting changed.
+func TestTargetRefresherRetriesRecoveryAfterStoreFailureWithoutSessionChanges(t *testing.T) {
+	if !isolatedTestStore(t, daemonTestsModule) {
+		return
+	}
+	configureTopLevel(t, core.HarnessKindCodex)
+	record := saveTopLevel(t, "session-1", core.SessionStateRunning)
+	project := t.TempDir()
+	record.ProjectDirectory = &project
+	record.Target = core.TargetLocatorLocalBare{WorkerRoot: filepath.Join(t.TempDir(), record.ID)}
+	if err := store.SaveSession(&record); err != nil {
+		t.Fatal(err)
+	}
+	state := testRuntimeStateLoadingTheStore(t)
+	committed, err := store.SubscribeCommittedState()
+	if err != nil {
+		t.Fatal(err)
+	}
+	state.committed = committed
+	repair := startupUnreadable(t, "session_memory_keys")
+	published, receiver := async.NewWatch([]sessiontypes.RelaySessionTarget{})
+	defer receiver.Close()
+	cancellation := newCancellationToken(context.Background())
+	refresher := spawnManagerTargetRefresher(published, cancellation, state)
+	defer func() {
+		cancelToken(cancellation)
+		if _, err := refresher.Join(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+	}()
+	waitCtx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	if err := receiver.Changed(waitCtx); err != nil {
+		t.Fatal(err)
+	}
+	if first := receiver.Borrow(); len(first) != 1 || first[0].SessionID != record.ID || first[0].WorkerRecovery != nil {
+		t.Fatalf("expected one worker without a recovery plan, got %+v", first)
+	}
+	repair()
+	for {
+		if err := receiver.Changed(waitCtx); err != nil {
+			t.Fatalf("the target still lacks a recovery plan after store repair: %v", err)
+		}
+		if next := receiver.Borrow(); len(next) == 1 && next[0].SessionID == record.ID && next[0].WorkerRecovery != nil {
+			return
+		}
+	}
+}
+
+func TestConfigRefreshReusesInstalledConfigUntilContentsChange(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.toml")
+	write := func(minutes string) {
+		t.Helper()
+		content := fmt.Sprintf("version = %d\n[advanced]\nauto_afk_minutes = %s\n", core.ConfigVersion, minutes)
+		if err := os.WriteFile(path, []byte(content), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("3")
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var cache configRefreshSnapshot
+	var installed core.SharedSnapshot[core.Config]
+	load := func() core.Config {
+		t.Helper()
+		config, err := cache.loadConfig(path, installed)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return config
+	}
+	first := load()
+	installed = core.NewSharedSnapshot(first)
+	cache.installed = installed
+	reused := load()
+	if reflect.ValueOf(reused.Targets).Pointer() != reflect.ValueOf(first.Targets).Pointer() {
+		t.Fatal("unchanged config was parsed again")
+	}
+	write("7")
+	if err := os.Chtimes(path, info.ModTime(), info.ModTime()); err != nil {
+		t.Fatal(err)
+	}
+	if got := load().Advanced.AutoAfkMinutes; got != 7 {
+		t.Fatalf("same-size rewrite gave %d minutes", got)
+	}
+}
+
+func TestConfigRefreshMissingFilesAndSecretRewrite(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.toml")
+	secrets := core.SecretsPathBeside(path)
+	var cache configRefreshSnapshot
+	load := func() core.Config {
+		t.Helper()
+		config, err := cache.loadConfig(path, cache.installed)
+		if err != nil {
+			t.Fatal(err)
+		}
+		cache.installed = core.NewSharedSnapshot(config)
+		return config
+	}
+	first := load()
+	if cache.config.path != path || cache.secrets.path != secrets || reflect.ValueOf(first.Targets).Pointer() != reflect.ValueOf(load().Targets).Pointer() {
+		t.Fatal("missing files were not cached")
+	}
+	body := fmt.Sprintf("version = %d\n[profiles.codex]\nkind = \"codex\"\nhome = \"/home/me/.codex\"\n[profiles.codex.environment]\nPROVIDER_API_KEY = { from_secret = \"KEY\" }\n", core.ConfigVersion)
+	if err := os.WriteFile(path, []byte(body), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := load().Profiles["codex"].EnsureReadyAt("codex", core.ProfileOnlySite(core.ThisMachineOS())); err == nil {
+		t.Fatal("expected missing secret error")
+	}
+	for _, want := range []string{"one", "two"} {
+		writeRefreshInput(t, secrets, `KEY = "`+want+`"`)
+		if got, _ := load().Profiles["codex"].Environment.Get("PROVIDER_API_KEY", core.ThisMachineOS()); got != want {
+			t.Fatalf("got %q, want %q", got, want)
+		}
+	}
+}
+
+func writeRefreshInput(t *testing.T, path, contents string) {
+	t.Helper()
+	if err := os.WriteFile(path, []byte(contents), 0600); err != nil {
+		t.Fatal(err)
+	}
+	stamp := time.Unix(1700000000, 0)
+	if err := os.Chtimes(path, stamp, stamp); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestConfigRefreshPreferencesRewrite(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "go.json")
+	var cache configRefreshSnapshot
+	for _, want := range []string{"one", "two"} {
+		writeRefreshInput(t, path, `{"version":2,"projects":[],"recent":{"profile_id":"`+want+`","target_id":"local","bundle_id":"b"}}`)
+		recent, err := cache.loadRecent(path, cache.recent)
+		if err != nil || recent == nil || recent.ProfileID != want {
+			t.Fatalf("want %q, got %#v, %v", want, recent, err)
+		}
+		cache.recent = recent
+		if again, err := cache.loadRecent(path, recent); err != nil || again != recent {
+			t.Fatalf("unchanged preferences parsed again: %v", err)
+		}
 	}
 }

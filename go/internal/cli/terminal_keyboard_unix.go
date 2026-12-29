@@ -1,74 +1,48 @@
 //go:build unix
 
-// Port of crossterm's supports_keyboard_enhancement on Unix, which the
-// terminal guard asks before it enters.
-
 package cli
 
 import (
 	"context"
-	"log/slog"
+	"regexp"
 	"time"
+
+	"github.com/charmbracelet/x/ansi"
 )
 
-// terminalKeyboardQuery asks for the Kitty keyboard protocol's flags
-// (`CSI ? u`) and then for the primary device attributes (DA1). A terminal
-// that does not speak the protocol answers only DA1, which every terminal
-// answers, in order, so DA1 ends the wait.
-const terminalKeyboardQuery = "\x1b[?u\x1b[c"
+// Ask both keyboard questions in one round trip. DA1 ends the wait even
+// when the terminal ignores both.
+const terminalKeyboardQuery = ansi.RequestKittyKeyboard + ansi.QueryModifyOtherKeys + ansi.RequestPrimaryDeviceAttributes
 
 // terminalKeyboardAnswerTimeout is as long as crossterm waits for the
 // answer.
 const terminalKeyboardAnswerTimeout = 2 * time.Second
 
-// supportsKeyboardEnhancement is whether the terminal reports its Kitty
-// keyboard flags, which is what lets it report keys unambiguously. A terminal
-// that does not answer before ctx ends, or answers with an error, does not
-// support it. Call in raw mode, before anything else reads the terminal's input.
-func supportsKeyboardEnhancement(ctx context.Context, terminal *terminalGuard) bool {
-	supported, err := askKeyboardEnhancement(ctx, terminal)
-	if err != nil {
-		slog.Warn("could not ask the terminal about keyboard enhancement", "error", err)
-		return false
-	}
-	return supported
-}
+var (
+	kittyFlagsReply = regexp.MustCompile(`\x1b\[\?[0-9]+u`)
+	// xterm answers with the exact command that restores the previous level.
+	// Only change levels 0 and 1. Level 2 already reports modified keys.
+	modifyOtherKeysReply = regexp.MustCompile(`\x1b\[>4;[01]m`)
+)
 
-func askKeyboardEnhancement(ctx context.Context, terminal *terminalGuard) (bool, error) {
+// askTerminalKeyboard runs in raw mode before the input reader starts.
+func askTerminalKeyboard(ctx context.Context, terminal *terminalGuard) (keyboardMode, error) {
 	input, err := consoleInput(terminal.console)
 	if err != nil {
-		return false, err
+		return keyboardMode{}, err
 	}
 	if err := terminal.write(terminalKeyboardQuery); err != nil {
-		return false, err
+		return keyboardMode{}, err
 	}
 	replies, err := readTerminalReplies(ctx, terminal, input, time.Now().Add(terminalKeyboardAnswerTimeout))
 	if err != nil {
-		return false, err
+		return keyboardMode{}, err
 	}
-	return keyboardFlagsReply(replies), nil
-}
-
-// keyboardFlagsReply is whether replies hold a Kitty keyboard flags reply,
-// `ESC [ ? <digits> u`.
-func keyboardFlagsReply(replies []byte) bool {
-	search := 0
-	for {
-		offset := findSequence(replies[search:], []byte("\x1b[?"))
-		if offset < 0 {
-			return false
-		}
-		start := search + offset + 3
-		digits := 0
-		for _, b := range replies[start:] {
-			if b < '0' || b > '9' {
-				break
-			}
-			digits++
-		}
-		if end := start + digits; digits > 0 && end < len(replies) && replies[end] == 'u' {
-			return true
-		}
-		search = start
+	if kittyFlagsReply.Match(replies) {
+		return keyboardMode{enable: keyboardEnhancementPush, restore: keyboardEnhancementPop}, nil
 	}
+	if previous := modifyOtherKeysReply.Find(replies); previous != nil {
+		return keyboardMode{enable: ansi.SetModifyOtherKeys2, restore: string(previous)}, nil
+	}
+	return keyboardMode{}, nil
 }

@@ -6,6 +6,9 @@ package daemon
 
 import (
 	"context"
+	"encoding/json"
+	"encoding/json/jsontext"
+	jsonv2 "encoding/json/v2"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -41,16 +44,19 @@ type messageRowDeps = core.SnapshotMap[wiretypes.TailMapKey, []string]
 type messageDependencies = core.SnapshotMap[string, messageRowDeps]
 
 type runtimeHistory struct {
-	priorityTailRevs         map[string]priorityTailRevCache
-	prioritySessions         map[string]core.PriorityProjectionSession
-	prioritySources          prioritySources
-	priorityNotificationsRev uint64
-	priorityActivityRev      uint64
+	priorityWorkReplyIDs, priorityWorkCompleteIDs map[string]struct{}
+	own                                           ownVerdictCache
+	stampedWorkComplete                           map[string]struct{}
+	priorityTailRevs                              map[string]priorityTailRevCache
+	prioritySessions                              map[string]core.PriorityProjectionSession
+	prioritySources                               prioritySources
+	priorityNotificationsRev                      uint64
+	priorityActivityRev                           uint64
 	// Keep arrivals independent of the live alert list and of the rate
 	// at which the SQLite writer consumes publications.
 	launchArrivals   []core.ActivityFeedEntry
-	pendingActivity  []wiretypes.RuntimeProjection
-	lastActivity     []core.ActivityFeedEntry
+	pendingActivity  []activitySnapshot
+	live             liveActivityIndex
 	lastActivityFeed *core.ActivityFeed
 	// activityRows are the rows the feed was published from, never changed
 	// after they are published.
@@ -179,11 +185,11 @@ func (c *mapSizeCache[V]) size(next core.SnapshotMap[string, V]) (int, error) {
 		if value != nil {
 			var one core.SnapshotMap[string, V]
 			one.Insert(key, *value)
-			encoded, err := core.SerdeJSON(one)
+			n, err := serializedSize(one)
 			if err != nil {
 				return 0, err
 			}
-			changes[key] = len(encoded) - 2
+			changes[key] = n - 2
 			total += changes[key]
 		}
 	}
@@ -202,7 +208,68 @@ func (c *mapSizeCache[V]) size(next core.SnapshotMap[string, V]) (int, error) {
 	return 2 + total + commas, nil
 }
 
+type countingWriter int
+
+func (c *countingWriter) Write(p []byte) (int, error) {
+	*c += countingWriter(len(p))
+	return len(p), nil
+}
+func serializedSize(v any) (int, error) {
+	var cw countingWriter
+	err := jsonv2.MarshalWrite(&cw, core.SerdeCollections(v), json.DefaultOptionsV1(), jsontext.EscapeForHTML(false), jsontext.EscapeForJS(false), jsontext.PreserveRawStrings(false))
+	return int(cw), err
+}
+
+type sharedSnapshotSizeCache[T any] struct {
+	last, placeholder     core.SharedSnapshot[T]
+	size, placeholderSize int
+	valid                 bool
+}
+
+// RuntimeMetadata writes nil collection snapshots as empty collections.
+func sharedFieldSize[T any](value core.SharedSnapshot[T]) (int, error) {
+	v := reflect.ValueOf(value.Get()).Elem()
+	if (v.Kind() == reflect.Map || v.Kind() == reflect.Slice) && v.IsNil() {
+		return 2, nil
+	}
+	return serializedSize(value)
+}
+
+// Replace the field with a shared zero value and count only the difference.
+func (c *sharedSnapshotSizeCache[T]) replace(field *core.SharedSnapshot[T], extra *int) error {
+	if !c.valid || !c.last.PtrEq(*field) {
+		if !c.valid {
+			var zero T
+			c.placeholder = core.NewSharedSnapshot(zero)
+			n, err := sharedFieldSize(c.placeholder)
+			if err != nil {
+				return err
+			}
+			c.placeholderSize = n
+		}
+		n, err := sharedFieldSize(*field)
+		if err != nil {
+			return err
+		}
+		c.last, c.size, c.valid = *field, n, true
+	}
+	*field = c.placeholder
+	*extra += c.size - c.placeholderSize
+	return nil
+}
+
 type metadataSizeCache struct {
+	defaultConfig       core.SharedSnapshot[core.Config]
+	sizes               mapSizeCache[core.HostContainerSize]
+	config              sharedSnapshotSizeCache[core.Config]
+	quotas              sharedSnapshotSizeCache[wiretypes.QuotaSnapshot]
+	storage             sharedSnapshotSizeCache[[]core.TargetStorageView]
+	hostCapacities      sharedSnapshotSizeCache[[]wiretypes.RuntimeHostCapacity]
+	containerCapacities sharedSnapshotSizeCache[map[string]wiretypes.RuntimeContainerCapacity]
+	profileCapabilities sharedSnapshotSizeCache[core.ProfileCapabilitiesSnapshot]
+	availability        sharedSnapshotSizeCache[wiretypes.RuntimeAvailability]
+	launchRecency       sharedSnapshotSizeCache[[]wiretypes.LaunchRecency]
+
 	attention  mapSizeCache[core.SessionAttention]
 	frontiers  mapSizeCache[uint64]
 	dismissals mapSizeCache[core.NotificationDismissal]
@@ -212,8 +279,7 @@ type metadataSizeCache struct {
 
 func (c *metadataSizeCache) deltaSize(delta wiretypes.RuntimeDelta) (int, error) {
 	if delta.Metadata == nil {
-		encoded, err := core.SerdeJSON(delta)
-		return len(encoded), err
+		return serializedSize(delta)
 	}
 	metadata := *delta.Metadata
 	extra := 0
@@ -223,6 +289,45 @@ func (c *metadataSizeCache) deltaSize(delta wiretypes.RuntimeDelta) (int, error)
 		}
 		extra += n - 2
 		return nil
+	}
+	if metadata.Config.PtrEq(core.SharedSnapshot[core.Config]{}) {
+		if c.defaultConfig.PtrEq(core.SharedSnapshot[core.Config]{}) {
+			c.defaultConfig = core.NewSharedSnapshot(core.DefaultConfig())
+		}
+		metadata.Config = c.defaultConfig
+	}
+	// MountHistory is browser-only (json:"-"). ContainerSizes omits the entire member when empty.
+	if !metadata.ContainerSizes.IsEmpty() {
+		n, err := c.sizes.size(metadata.ContainerSizes)
+		if err != nil {
+			return 0, err
+		}
+		extra += len(`,"container_sizes":`) + n
+		metadata.ContainerSizes = core.SnapshotMap[string, core.HostContainerSize]{}
+	}
+	if err := c.config.replace(&metadata.Config, &extra); err != nil {
+		return 0, err
+	}
+	if err := c.quotas.replace(&metadata.Quotas, &extra); err != nil {
+		return 0, err
+	}
+	if err := c.storage.replace(&metadata.Storage, &extra); err != nil {
+		return 0, err
+	}
+	if err := c.hostCapacities.replace(&metadata.HostCapacities, &extra); err != nil {
+		return 0, err
+	}
+	if err := c.containerCapacities.replace(&metadata.ContainerCapacities, &extra); err != nil {
+		return 0, err
+	}
+	if err := c.profileCapabilities.replace(&metadata.ProfileCapabilities, &extra); err != nil {
+		return 0, err
+	}
+	if err := c.availability.replace(&metadata.Availability, &extra); err != nil {
+		return 0, err
+	}
+	if err := c.launchRecency.replace(&metadata.LaunchRecency, &extra); err != nil {
+		return 0, err
 	}
 	if err := add(c.attention.size(metadata.SessionAttention)); err != nil {
 		return 0, err
@@ -248,8 +353,8 @@ func (c *metadataSizeCache) deltaSize(delta wiretypes.RuntimeDelta) (int, error)
 		metadata.NotificationCards = &empty
 	}
 	delta.Metadata = &metadata
-	encoded, err := core.SerdeJSON(delta)
-	return len(encoded) + extra, err
+	n, err := serializedSize(delta)
+	return n + extra, err
 }
 
 func (r *runtimeHistory) ensureIncarnation() (string, error) {
@@ -820,6 +925,10 @@ func (r *RuntimeState) captureRuntime() (wiretypes.RuntimeCursor, error) {
 		full.Metadata.DefaultWorkspaceExists = committed.Workspaces.DefaultWorkspaceExists
 	}
 	full.Metadata.Reviews = reviews
+	if words := r.stagingWarning.Load(); words != nil {
+		full.Metadata.StagingWarningWords = words
+		full.Metadata.StagingWarning = words.English()
+	}
 	r.notices.With(func(notices *[]surfaceNotice) {
 		full.Metadata.Notices = make([]wiretypes.RuntimeNotice, 0, len(*notices))
 		public := make([]wiretypes.RuntimeNotice, 0, len(*notices))
@@ -954,13 +1063,13 @@ func (r *RuntimeState) captureRuntime() (wiretypes.RuntimeCursor, error) {
 		full.Metadata.LaunchRecency = history.full.Metadata.LaunchRecency
 	}
 	nowMs := core.EpochMillis()
-	projectActivityWithChildren(&full, &history.attentionSource, committed, history.committed, history.activeChildren.update(&full), nowMs)
+	projectActivityWithChildren(&full, &history.attentionSource, committed, history.committed, history.activeChildren.update(&full), nowMs, &history.own)
 	source := full
 	updateAttention(&history.attentionSource, &full, committed, history.lastActivityFeed, feed)
 	full.ActivityLaunches = history.launchArrivals
 	effectiveWork := filterDismissedWorkComplete(history.openWorkComplete, activity)
 	full.ActivityWork = effectiveWork
-	stampWorkComplete(&full, effectiveWork)
+	stamped := stampWorkCompleteIncremental(&full, effectiveWork, history.stampedWorkComplete)
 	if history.incarnation == "" {
 		if r.activity.incarnation != "" {
 			history.incarnation = r.activity.incarnation
@@ -1012,7 +1121,9 @@ func (r *RuntimeState) captureRuntime() (wiretypes.RuntimeCursor, error) {
 	full.Sessions = sessions
 	stampNeedsPerson(&full, &history.full)
 	nextDeps := history.nameMessages(&full)
+	full.ActivityIndexed = true
 	if err := history.retain(full, browser); err != nil {
+		history.own = nil
 		return wiretypes.RuntimeCursor{}, err
 	}
 	source.Metadata.UnreadFrontiers = full.Metadata.UnreadFrontiers
@@ -1028,6 +1139,7 @@ func (r *RuntimeState) captureRuntime() (wiretypes.RuntimeCursor, error) {
 	history.attentionSource = source
 	history.nativeOwners = native
 	history.committed = committed
+	history.stampedWorkComplete = stamped
 	history.recordActivityTransitions(&full)
 	history.launchArrivals = nil
 	history.full = full
@@ -1522,4 +1634,39 @@ func (h *runtimeHistory) nameMessages(full *wiretypes.RuntimeProjection) message
 	}
 	full.Transcripts = named
 	return nextDeps
+}
+
+// Only current candidates and previously stamped verdicts can change.
+// Publish the returned set together with the retained verdict tree.
+func stampWorkCompleteIncremental(full *wiretypes.RuntimeProjection, notices map[string]core.WorkCompleteNotice, previous map[string]struct{}) map[string]struct{} {
+	stamped := make(map[string]struct{}, len(notices))
+	for id := range previous {
+		if _, ok := notices[id]; ok {
+			continue
+		}
+		if verdict := full.Verdicts.GetShared(id); verdict != nil && verdict.WorkComplete != nil {
+			full.Verdicts.GetMut(id).WorkComplete = nil
+		}
+	}
+	for id, candidate := range notices {
+		verdict := full.Verdicts.GetShared(id)
+		if verdict == nil {
+			continue
+		}
+
+		var notice *core.WorkCompleteNotice
+		record := full.Records.GetShared(id)
+		attention := full.Metadata.SessionAttention.GetShared(id)
+		if record != nil && record.State.CanShowWorkComplete() && !record.Archived && !record.NotificationsIgnored && !full.Subagents.ContainsKey(id) && verdict.SubtreeIdle && (attention == nil || (*attention != core.SessionAttentionNeedsInput && *attention != core.SessionAttentionFailed && *attention != core.SessionAttentionUnreachable)) {
+			stamped[id] = struct{}{}
+			candidate.CanIgnore = true
+			notice = &candidate
+		}
+		if !reflect.DeepEqual(verdict.WorkComplete, notice) {
+			updated := *verdict
+			updated.WorkComplete = notice
+			full.Verdicts.Insert(id, updated)
+		}
+	}
+	return stamped
 }

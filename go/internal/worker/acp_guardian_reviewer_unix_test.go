@@ -553,3 +553,70 @@ func acpFeaturesJSONFile(t *testing.T, path string) any {
 	}
 	return acpFeaturesJSON(t, string(data))
 }
+
+func TestDecisionToolsStayOutOfGuardianLaunch(t *testing.T) {
+	const policy = core.ExecutionPolicyConfiguredApprovals
+	for _, h := range []core.HarnessKind{core.HarnessKindCopilot, core.HarnessKindMuseNative, core.HarnessKindGrok, core.HarnessKindCodex} {
+		shell, script := core.FallbackLaunch(h, policy)
+		direct := h.BridgeArgs(policy)
+		for _, args := range [][]string{direct, script} {
+			command := h.ID()
+			if slices.Equal(args, script) {
+				command = shell
+			}
+			root := t.TempDir()
+			path := filepath.Join(root, "acp-supervisor.json")
+			primary := AcpSupervisorSpec{Command: command, Args: args, DecisionHarness: h, Cwd: root, Environment: map[string]string{"GROK_ASK_USER_QUESTION": "true"}}
+			if err := primary.writeSpec(path); err != nil {
+				t.Fatal(err)
+			}
+			launch, err := reviewerLaunch(&LaunchSpec{Harness: h, Args: []string{"--spec", path}, BridgeSpecPath: &path})
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { reviewerRemoveDirectory(launch.directory) })
+			reviewer, err := AcpSupervisorSpecRead(launch.args[1])
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := primary.prepareBridgeProcess(nil); err != nil {
+				t.Fatal(err)
+			}
+			if reviewer.DecisionHarness != "" || reviewer.Environment["GROK_ASK_USER_QUESTION"] != "true" || strings.Contains(reviewer.Environment[codexConfigEnv], "experimental_request_user_input") {
+				t.Fatalf("%s reviewer inherited decisions: %+v", h, reviewer)
+			}
+			check := func(got []string, flag string) {
+				t.Helper()
+				if slices.Equal(args, script) {
+					if len(got) != 2 || got[0] != "-c" || strings.Count(got[1], " "+flag) != 2 {
+						t.Fatalf("%s script %q missing %s", h, got, flag)
+					}
+				} else if !slices.Equal(got, append(slices.Clone(direct), strings.Fields(flag)...)) {
+					t.Fatalf("%s arguments %q, expected %s", h, got, flag)
+				}
+			}
+			if h != core.HarnessKindCopilot && !slices.Equal(reviewer.Args, args) {
+				t.Fatalf("%s reviewer args %q", h, reviewer.Args)
+			}
+			switch h {
+			case core.HarnessKindCopilot:
+				check(primary.Args, "--excluded-tools ask_user")
+				check(reviewer.Args, "--allow-all-paths")
+				if strings.Contains(strings.Join(reviewer.Args, " "), "ask_user") {
+					t.Fatal("reviewer excluded ask_user")
+				}
+			case core.HarnessKindMuseNative:
+				check(primary.Args, "--disable-request-user-input")
+			case core.HarnessKindGrok:
+				if primary.Environment["GROK_ASK_USER_QUESTION"] != "false" {
+					t.Fatal("Grok question tool enabled")
+				}
+			case core.HarnessKindCodex:
+				if !strings.Contains(primary.Environment[codexConfigEnv], "experimental_request_user_input") {
+					t.Fatal("Codex tool configuration missing")
+				}
+			default:
+			}
+		}
+	}
+}

@@ -9,7 +9,6 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
@@ -677,6 +676,26 @@ func launchCredentialSettings(settings []byte) (core.WorkerLaunchConfig, error) 
 	return core.WorkerLaunchConfig{Harness: launch.Harness, HarnessHome: launch.Home, Environment: launch.Environment, TargetEnvironment: launch.TargetEnvironment, AcceptedReloadOperationID: launch.AcceptedReloadOperationID}, nil
 }
 
+// SettleDeadWorkerForRepair retires an abandoned boot before replacement.
+// Only Move recovery can interpret the fenced journal of a parked Move.
+func SettleDeadWorkerForRepair(ctx context.Context, owner *store.WorkerPermit, target core.TargetLocator, executor core.CommandExecutor, locator *core.TargetsTargetLocator, workerRoot string) error {
+	id := owner.SessionID()
+	if err := store.RequireNoStartingParkedMove(id); err != nil {
+		return err
+	}
+	output, err := ProbeWorkerLiveness(executor, locator, id, workerRoot)
+	if err != nil {
+		return err
+	}
+	if output.Status != 0 || strings.TrimSpace(lossyText(output.Stdout)) != "dead" {
+		return errors.New("worker replacement is still booting; reconnect before restarting it")
+	}
+	if err := FenceDeadWorker(ctx, owner, executor, locator, workerRoot); err != nil {
+		return err
+	}
+	return owner.SettleDeadRestart(ctx, target)
+}
+
 // StartWorkerDurably: every accepted boot is protected by the durable
 // replacement state machine. This includes provisioning and resume, not
 // just automatic upgrades. ctx is the context the owner's restart records
@@ -718,17 +737,7 @@ func StartWorkerDurablyWithAwsProfile(ctx context.Context, owner *store.WorkerPe
 			return err
 		}
 		if effect == core.WorkerRestartMachineEffectProbeDeadAndSettle {
-			output, err := ProbeWorkerLiveness(executor, locator, id, workerRoot)
-			if err != nil {
-				return err
-			}
-			if output.Status != 0 || strings.TrimSpace(lossyText(output.Stdout)) != "dead" {
-				return errors.New("another worker replacement is still booting")
-			}
-			if err := FenceDeadWorker(ctx, owner, executor, locator, workerRoot); err != nil {
-				return err
-			}
-			if err := owner.SettleDeadRestart(ctx, target); err != nil {
+			if err := SettleDeadWorkerForRepair(ctx, owner, target, executor, locator, workerRoot); err != nil {
 				return err
 			}
 		}
@@ -1640,54 +1649,11 @@ func runWindowsWorkerOperation(executor core.CommandExecutor, locator *core.Targ
 // NewPinnedWindowsStoreRunnerReadOnly uses the daemon's pinned digest without
 // downloading, publishing or waiting on the target store lock.
 func NewPinnedWindowsStoreRunnerReadOnly(executor core.CommandExecutor, locator *core.TargetsTargetLocator) (*WindowsStoreRunner, error) {
-	_, digest, err := windowsPinnedCleanupSource(context.Background(), executor, locator)
+	_, digest, err := windowsPinnedSource(context.Background(), executor, locator, false)
 	if err != nil {
 		return nil, err
 	}
 	return newWindowsStoreRunnerReadOnlyDigest(executor, locator, digest), nil
-}
-
-// windowsPinnedCleanupSource chooses the same startup-pinned source and digest
-// for preparation and read-only cleanup.
-func windowsPinnedCleanupSource(ctx context.Context, executor core.CommandExecutor, locator *core.TargetsTargetLocator) (WorkerBinaryAvailability, string, error) {
-	platform, err := TargetPlatform(locator, executor)
-	if err != nil {
-		return nil, "", err
-	}
-	snapshot := PinnedWorkerBinarySources.Get()
-	if snapshot == nil {
-		return nil, "", windowsWorkerPinFailure(errors.New("worker sources were not pinned at startup"))
-	}
-	key := WorkerBinarySourceKey{Arch: platform.Architecture, Requirement: WorkerBinaryRequirementForOs(platform.Os)}
-	pinned, found := snapshot.Entries[key]
-	if !found || pinned.Availability == nil {
-		return nil, "", windowsWorkerPinFailure(fmt.Errorf("Windows worker source unavailable at daemon startup: %s", pinned.Error))
-	}
-	source := pinned.Availability
-	var digest string
-	switch value := source.(type) {
-	case WorkerBinaryAvailabilityRemote:
-		if err := ValidateWorkerSHA256(value.SHA256); err != nil {
-			return nil, "", windowsWorkerPinFailure(err)
-		}
-		digest = strings.ToLower(value.SHA256)
-	case WorkerBinaryAvailabilityLocal:
-		parent := filepath.Dir(value.Path)
-		if snapshot.cacheRoot != "" && filepath.Clean(filepath.Dir(parent)) == filepath.Clean(snapshot.cacheRoot) && filepath.Base(value.Path) == pinnedWorkerFileName() && ValidateWorkerSHA256(filepath.Base(parent)) == nil {
-			digest = strings.ToLower(filepath.Base(parent))
-		} else {
-			if err := ctx.Err(); err != nil {
-				return nil, "", err
-			}
-			digest, err = core.WorkerExecutableDigest(value.Path)
-			if err != nil {
-				return nil, "", windowsWorkerPinFailure(err)
-			}
-		}
-	default:
-		return nil, "", windowsWorkerPinFailure(errors.New("unrecognized pinned worker source"))
-	}
-	return source, digest, nil
 }
 
 // RunWindowsStoreOperationWithInput runs the already prepared helper with input.

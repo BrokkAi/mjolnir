@@ -84,6 +84,17 @@ type supervisorOutcome struct {
 	deadline *time.Time
 }
 
+func (s AcpSupervisorSpec) bridgeCommand(inherited map[string]string) (*exec.Cmd, error) {
+	if err := s.prepareBridgeProcess(inherited); err != nil {
+		return nil, err
+	}
+	command := exec.Command(s.Command, s.Args...)
+	command.Env = workerRuntimeEnvironmentList(s.Environment)
+	command.Dir = s.Cwd
+	command.Stderr = os.Stderr
+	return command, nil
+}
+
 func runACPSupervisorWithStreamsInner(ctx context.Context, spec AcpSupervisorSpec, parentStdin io.Reader, parentStdoutWriter io.Writer) (supervisorOutcome, error) {
 	var none supervisorOutcome
 	bridge, err := startSupervisedBridge(ctx, &spec)

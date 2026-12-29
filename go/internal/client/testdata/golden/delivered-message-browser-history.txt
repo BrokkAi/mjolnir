@@ -81,12 +81,40 @@
       "recorded_at_ms": 1000
     },
     {
+      "tool": {
+        "stable_id": "tool:tool-ask",
+        "id": 11,
+        "updated_seq": 13,
+        "role": "tool",
+        "label": "Tool · waiting for approval",
+        "recorded_at_ms": 1,
+        "lines": [
+          "cargo test"
+        ],
+        "glyph": "?",
+        "tone": "approval",
+        "tool_status": "waiting for approval"
+      },
       "stable_id": "tool:tool-ask",
       "position": 11,
       "role": "tool",
       "text": "cargo test"
     },
     {
+      "tool": {
+        "stable_id": "tool:tool-queued",
+        "id": 12,
+        "updated_seq": 13,
+        "role": "tool",
+        "label": "Tool · running",
+        "recorded_at_ms": 1,
+        "lines": [
+          "cargo test"
+        ],
+        "glyph": "●",
+        "tone": "running",
+        "tool_status": "running"
+      },
       "stable_id": "tool:tool-queued",
       "position": 12,
       "role": "tool",

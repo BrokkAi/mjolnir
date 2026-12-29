@@ -154,7 +154,7 @@ const (
 )
 
 func selectRestoreSource(session *core.SessionRecord, config *core.Config, scope restoreScope, exactGeneration *int64) (restoreSelection, error) {
-	return selectRestoreSourceOf(session, config, scope, exactGeneration)
+	return selectRestoreSourceContext(context.Background(), session, config, scope, exactGeneration)
 }
 
 // The exact recovery copy Resume would select for a gone source.

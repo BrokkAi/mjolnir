@@ -11,11 +11,13 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"syscall"
 	"testing"
 
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	mjsetup "github.com/BrokkAi/mjolnir/go/internal/setup"
 )
 
 // The daemon is killed while a profile probe that never finishes uses a staged
@@ -59,7 +61,9 @@ home = %q
 environment = { XDG_CACHE_HOME = %q }
 `, home, environment["XDG_CACHE_HOME"]), 0o666)
 
-	staging := core.DataLayoutAt(filepath.Join(root, "data")).StagingDir()
+	layout := core.DataLayoutAt(filepath.Join(root, "data"))
+	staging := layout.StagingDir()
+	legacyStaging := layout.LegacyStagingDir()
 	// probed waits until a daemon's probe runs its harness and returns the
 	// staged directories that hold the login.
 	probed := func() []string {
@@ -76,9 +80,16 @@ environment = { XDG_CACHE_HOME = %q }
 	if len(crashed) == 0 {
 		t.Fatal("the running probe has no staged login")
 	}
-	// It sorts first, so the sweep has passed it once the others are gone.
-	held := filepath.Join(staging, "0-held")
-	mustMkdirAll(t, held)
+	// Held sorts before sentinel within the legacy root, so the sweep has
+	// passed it once the sentinel is gone, whatever root it visits first.
+	held := filepath.Join(legacyStaging, "1000000000")
+	sentinel := filepath.Join(legacyStaging, "2000000000")
+	// An unknown owner must not interrupt retries for the held entry.
+	unknown := filepath.Join(staging, fmt.Sprintf("p%d-0-456", os.Getpid()))
+	if err := os.MkdirAll(legacyStaging, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	mustMkdirAll(t, sentinel, held, unknown)
 	mustWrite(t, filepath.Join(held, "login"), []byte(login), 0o600)
 	// The holder names it through a link, as a process of a daemon that was
 	// started with another spelling of the data directory does.
@@ -86,7 +97,7 @@ environment = { XDG_CACHE_HOME = %q }
 	if err := os.Symlink(filepath.Join(root, "data"), link); err != nil {
 		t.Fatal(err)
 	}
-	holder := spawn(t, exec.Command("tail", "-f", filepath.Join(link, "staging", "0-held", "login")))
+	holder := spawn(t, exec.Command("tail", "-f", filepath.Join(link, filepath.Base(legacyStaging), "1000000000", "login")))
 
 	sendSignal(t, int(first.Pid), syscall.SIGKILL)
 	waitForDaemonExit(t, func() bool { return !client.ProcessIsAlive(first.Pid) }, "the killed daemon did not exit")
@@ -98,6 +109,9 @@ environment = { XDG_CACHE_HOME = %q }
 
 	startHostDaemon(t, storage)
 	waitForManualDaemonReady(t, func() bool {
+		if exists(sentinel) {
+			return false
+		}
 		for _, path := range crashed {
 			if exists(path) {
 				return false
@@ -112,8 +126,11 @@ environment = { XDG_CACHE_HOME = %q }
 
 	holder.kill()
 	waitForManualDaemonReady(t, func() bool { return !exists(held) }, "the daemon left a directory nobody uses any more")
+	if !exists(unknown) {
+		t.Fatal("swept staging with unknown start time")
+	}
 	for _, path := range own {
-		if path != held && !exists(path) {
+		if !exists(path) {
 			t.Fatalf("the daemon removed %s, which its own probe uses", path)
 		}
 	}
@@ -153,4 +170,107 @@ func stagedWith(t *testing.T, staging, text string) []string {
 		}
 	}
 	return found
+}
+
+func TestDaemonKeepsSecretStagingOfAnotherLiveProcess(t *testing.T) {
+	storage := upgradeStorage(t)
+	t.Setenv("MJ_DATA_DIR", filepath.Join(storage.path(), "data"))
+	t.Setenv("MJ_WORKER_BINARY", workerExecutable(t))
+
+	// The test process owns the directory without naming it in its arguments.
+	privateStage, err := core.CreateSecretStaging()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer privateStage.Drop()
+	live := privateStage.Path
+	login := filepath.Join(live, "login")
+	mustWrite(t, login, []byte("live"), 0o600)
+	// A second operation by the same live process fails to clean up.
+	// The directory remover refuses a regular file even when running as root.
+	failed, err := core.CreateSecretStaging()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer failed.Drop()
+	if err := os.Remove(failed.Path); err != nil {
+		t.Fatal(err)
+	}
+	const payload = "S2-SENSITIVE-PAYLOAD-MARKER"
+	mustWrite(t, failed.Path, []byte(payload), 0o600)
+	failedRoot := filepath.Dir(failed.Path)
+	dashboard := func(want bool) {
+		t.Helper()
+		data := filepath.Join(storage.path(), "data")
+		endpoint, err := client.ReadAPIEndpointFrom(client.APIEndpointPathIn(data))
+		if err != nil || endpoint == nil {
+			t.Fatalf("the daemon published no API endpoint: %v", err)
+		}
+		api, err := client.NewHttpDaemonClient("http://"+endpoint.Address.String(), endpoint.Token)
+		if err != nil {
+			t.Fatal(err)
+		}
+		waitForManualDaemonReady(t, func() bool {
+			startup, err := api.DashboardStartup(t.Context(), "staging-warning", "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			warning := startup.Runtime.Projection.Metadata.StagingWarning
+			if strings.Contains(warning, payload) || strings.Contains(warning, filepath.Dir(live)) {
+				t.Fatalf("staging warning disclosed live or private content: %q", warning)
+			}
+			if !want {
+				return warning == ""
+			}
+			return strings.Contains(warning, failedRoot) && strings.Contains(warning, "doctor")
+		}, fmt.Sprintf("dashboard warning for %s did not reach expected state (present=%t)", failedRoot, want))
+	}
+	checkWarnings := func(want bool) {
+		t.Helper()
+		command := upgradeCommand(t, storage, "doctor", "--json")
+		agentIsolationUnder(t, storage.path()).apply(command)
+		output, err := core.RunWithInput(command, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var checks []mjsetup.DoctorCheck
+		if err := json.Unmarshal(output.Stdout, &checks); err != nil {
+			t.Fatalf("doctor: %v: %s", err, output.Stderr)
+		}
+		found := false
+		for _, check := range checks {
+			if check.Detail == filepath.Dir(live) {
+				t.Fatal("doctor reported an active login")
+			}
+			if check.Detail == failedRoot && check.Status == mjsetup.CheckStatusWarning {
+				found = true
+			}
+		}
+		if found != want {
+			t.Fatalf("doctor warning for %s = %t, want %t", failedRoot, found, want)
+		}
+		dashboard(want)
+	}
+	// The PID has been reused. Only the recorded start time differs.
+	leftover := filepath.Join(filepath.Dir(failedRoot), fmt.Sprintf("p%d-%d-123", os.Getpid(), uint64(1)<<63))
+	mustMkdirAll(t, leftover)
+	first := startHostDaemon(t, storage)
+	waitForManualDaemonReady(t, func() bool { return !exists(leftover) }, "daemon did not sweep staging")
+	// Releasing the lease changes neither the staging root nor the store.
+	checkWarnings(false)
+	if err := failed.Release(); err == nil {
+		t.Fatal("cleanup unexpectedly succeeded")
+	}
+	checkWarnings(true)
+	sendSignal(t, int(first.Pid), syscall.SIGKILL)
+	waitForDaemonExit(t, func() bool { return !client.ProcessIsAlive(first.Pid) }, "the killed daemon did not exit")
+	startHostDaemon(t, storage)
+	checkWarnings(true)
+	if !exists(login) {
+		t.Fatalf("daemon swept %s while its owner was alive", login)
+	}
+	if err := os.RemoveAll(failedRoot); err != nil {
+		t.Fatal(err)
+	}
+	checkWarnings(false)
 }

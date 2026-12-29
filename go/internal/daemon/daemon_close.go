@@ -820,14 +820,32 @@ func checkPreparedSuspendParticipant(ctx context.Context, prepared suspendPrepar
 	return entry, nil
 }
 
-// checkSuspendPreparation compares every participant with its admitted placement.
-func checkSuspendPreparation(ctx context.Context, sessionID string, cascadeOwned bool) error {
+// Check under session admission, before either Suspend or permanent child
+// close records an intent that would take the wake away from Move recovery.
+func checkSuspendPreparation(ctx context.Context, sessionID string, cascadeOwned bool, invocation suspendInvocation) error {
 	prepared, _ := ctx.Value(suspendPreparationKey{}).(suspendPreparation)
-	loaded, err := blocking(ctx, controller.ControllerLoad)
+	ids, err := blocking(ctx, func() ([]string, error) {
+		loaded, err := controller.ControllerLoad()
+		if err != nil {
+			return nil, err
+		}
+		ids := suspendParticipantIDs(&loaded, sessionID, cascadeOwned)
+		for _, id := range ids {
+			// An accepted parent must finish. The cascade checks each child
+			// under its own admission and reports any refusal to the parent.
+			if invocation == suspendInvocationRecovery && id != sessionID {
+				continue
+			}
+			if err := store.RequireNoStartingParkedMove(id); err != nil {
+				return nil, err
+			}
+		}
+		return ids, nil
+	})
 	if err != nil {
 		return err
 	}
-	for _, id := range suspendParticipantIDs(&loaded, sessionID, cascadeOwned) {
+	for _, id := range ids {
 		if _, err := checkPreparedSuspendParticipant(ctx, prepared, id); err != nil {
 			return err
 		}
@@ -870,7 +888,7 @@ func (r *RuntimeState) suspendOriginWork(ctx context.Context, sessionID string, 
 		return nil, errors.New("unknown session")
 	}
 	cascadeOwned := invocation == suspendInvocationStandalone || invocation == suspendInvocationPermanentClose || (recovery != nil && !recovery.autoSuspended)
-	if err := checkSuspendPreparation(ctx, sessionID, cascadeOwned); err != nil {
+	if err := checkSuspendPreparation(ctx, sessionID, cascadeOwned, invocation); err != nil {
 		if errors.Is(err, errWindowsCreateDestinationChanged) {
 			return nil, core.RefusalPreconditionf("The session placement changed during suspension preparation; retry the suspension.").Final()
 		}
@@ -1707,7 +1725,7 @@ func (r *RuntimeState) CloseSubagentRequest(ctx context.Context, sessionID strin
 					return nil, core.OperationCancelled("operation cancelled before the session began to stop")
 				}
 				runSuspendTestHook(ctx, &childCloseBeforeCommitTestHook)
-				if err := checkSuspendPreparation(ctx, sessionID, false); err != nil {
+				if err := checkSuspendPreparation(ctx, sessionID, false, suspendInvocationPermanentClose); err != nil {
 					if errors.Is(err, errWindowsCreateDestinationChanged) {
 						return daemonLifecycleResultDone{retryPreparation: true}, nil
 					}

@@ -567,13 +567,58 @@ func TestToolCachePrepareDetectsImmediateChildManifests(t *testing.T) {
 	})
 }
 
+func TestRawLexicallyEnters(t *testing.T) {
+	for _, tc := range []struct {
+		child string
+		want  bool
+	}{
+		{"/cache/./targets", true},
+		{"/cache-other/targets", false},
+		{"/cache/../outside", false},
+		// Only Unix looks up link before the parent steps.
+		{"/cache/link/../../outside", runtime.GOOS != "windows"},
+	} {
+		if got := rawLexicallyEnters(testHostPath("/cache"), testHostPath(tc.child)); got != tc.want {
+			t.Errorf("rawLexicallyEnters(/cache, %q) = %t, want %t", tc.child, got, tc.want)
+		}
+	}
+}
+
+func TestHostMbxConfigRejectsDifferentOpenedFile(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "config.toml")
+	other := filepath.Join(dir, "other.toml")
+	for _, name := range []string{path, other} {
+		toolCacheMust(t, os.WriteFile(name, []byte("# identical contents"), 0o600))
+	}
+	candidate := resolveMbxPathWithLookups(path, false)
+	info, err := mbxPathInfo(path)
+	toolCacheMust(t, err)
+	toolCacheMust(t, candidate.checkConfig(info, nil))
+	opened, err := mbxPathInfo(other)
+	toolCacheMust(t, err)
+	if err := candidate.checkConfig(opened, nil); err == nil {
+		t.Fatal("accepted a different file under the same parent")
+	}
+}
+
 func TestHostMbxWritableDirectoriesFollowTrustedConfig(t *testing.T) {
-	skipOnWindows(t, windowsLacksToolCaches)
 	configBaseFor := func(home string) (string, string) {
+		if runtime.GOOS == "windows" {
+			return filepath.Join(home, "Roaming"), filepath.Join(home, "Local")
+		}
 		if runtime.GOOS == "darwin" {
 			return filepath.Join(home, "Library", "Application Support"), filepath.Join(home, "Library", "Caches")
 		}
 		return filepath.Join(home, ".config"), filepath.Join(home, ".cache")
+	}
+
+	profile := func(home string) map[string]string {
+		if runtime.GOOS == "windows" {
+			roaming, local := configBaseFor(home)
+			return map[string]string{"AppData": roaming, "LocalAppData": local}
+		}
+		return map[string]string{"HOME": home}
 	}
 
 	t.Run("grants_existing_configured_roots_and_ignores_checkout_target_symlink", func(t *testing.T) {
@@ -586,13 +631,13 @@ func TestHostMbxWritableDirectoriesFollowTrustedConfig(t *testing.T) {
 		for _, dir := range []string{home, cwd, cacheDir, targetRoot, escapeDir} {
 			toolCacheMust(t, os.MkdirAll(dir, 0o755))
 		}
-		toolCacheMust(t, os.Symlink(escapeDir, filepath.Join(cwd, "target")))
+		toolCacheMust(t, core.InstallDirectoryLink(escapeDir, filepath.Join(cwd, "target")))
 		configBase, _ := configBaseFor(home)
 		configPath := filepath.Join(configBase, "mbx", "config.toml")
 		toolCacheMust(t, os.MkdirAll(filepath.Dir(configPath), 0o755))
 		toolCacheMust(t, os.WriteFile(configPath, fmt.Appendf(nil, "cache_dir = %q\n[target]\nroot = %q\n", cacheDir, targetRoot), 0o600))
 
-		env := map[string]string{"HOME": home}
+		env := profile(home)
 		want := []string{gitSandboxCanonical(cacheDir), gitSandboxCanonical(targetRoot)}
 		for _, harness := range []core.HarnessKind{core.HarnessKindCodex, core.HarnessKindClaude, core.HarnessKindDsh, core.HarnessKindMuse} {
 			config := launchConfig("/profile")
@@ -629,7 +674,7 @@ func TestHostMbxWritableDirectoriesFollowTrustedConfig(t *testing.T) {
 		cacheDir := filepath.Join(root, "cache")
 		alias := filepath.Join(root, "targets-link")
 		toolCacheMust(t, os.MkdirAll(cacheDir, 0o755))
-		toolCacheMust(t, os.Symlink(cacheDir, alias))
+		toolCacheMust(t, core.InstallDirectoryLink(cacheDir, alias))
 		canonicalCache := gitSandboxCanonical(cacheDir)
 
 		config := launchConfig("/profile")
@@ -652,9 +697,32 @@ func TestHostMbxWritableDirectoriesFollowTrustedConfig(t *testing.T) {
 			t.Fatalf("alias target = %q, want %q", got, []string{canonicalCache})
 		}
 
+		if got := acpSessionDirectories(&config, map[string]string{"MBX_CACHE_DIR": alias}); !slices.Equal(got, []string{canonicalCache}) {
+			t.Fatalf("external cache alias = %q, want %q", got, canonicalCache)
+		}
+
 		config.Cwd = alias
 		if got := acpSessionDirectories(&config, aliasEnv); len(got) != 0 {
 			t.Fatalf("cwd alias = %q, want empty", got)
+		}
+	})
+
+	t.Run("ignores_link_cycle", func(t *testing.T) {
+		root := t.TempDir()
+		first, second := filepath.Join(root, "first"), filepath.Join(root, "second")
+		toolCacheMust(t, core.InstallDirectoryLink(second, first))
+		toolCacheMust(t, core.InstallDirectoryLink(first, second))
+		config := launchConfig("/profile")
+		config.Harness = core.HarnessKindCodex
+		config.Cwd = filepath.Join(root, "checkout")
+		if got := acpSessionDirectories(&config, map[string]string{"MBX_CACHE_DIR": first}); len(got) != 0 {
+			t.Fatalf("cyclic cache = %q, want empty", got)
+		}
+		// A cycle in an existing writable root prevents checking whether
+		// even an otherwise usable cache depends on that root.
+		env := map[string]string{"MBX_CACHE_DIR": t.TempDir()}
+		if got := hostMbxWritableDirectories(env, []string{first}, false); len(got) != 0 {
+			t.Fatalf("unresolved writable root granted %q", got)
 		}
 	})
 
@@ -666,17 +734,23 @@ func TestHostMbxWritableDirectoriesFollowTrustedConfig(t *testing.T) {
 		defaultCache := filepath.Join(cacheBase, "mbx")
 		toolCacheMust(t, os.MkdirAll(defaultCache, 0o755))
 		toolCacheMust(t, os.MkdirAll(bin, 0o755))
-		toolCacheMust(t, os.WriteFile(filepath.Join(bin, "mbx"), []byte("#!/bin/sh\n"), 0o755))
+		executable, pathKey := "mbx", "PATH"
+		if runtime.GOOS == "windows" {
+			executable, pathKey = "mbx.exe", "Path"
+		}
+		toolCacheMust(t, os.WriteFile(filepath.Join(bin, executable), []byte("#!/bin/sh\n"), 0o755))
 
 		config := launchConfig("/profile")
 		config.Harness = core.HarnessKindCodex
 		config.Cwd = filepath.Join(root, "checkout")
 
-		if got := acpSessionDirectories(&config, map[string]string{"HOME": home}); len(got) != 0 {
+		if got := acpSessionDirectories(&config, profile(home)); len(got) != 0 {
 			t.Fatalf("without mbx on PATH = %q, want empty", got)
 		}
+		env := profile(home)
+		env[pathKey] = bin
 		want := []string{gitSandboxCanonical(defaultCache)}
-		if got := acpSessionDirectories(&config, map[string]string{"HOME": home, "PATH": bin}); !slices.Equal(got, want) {
+		if got := acpSessionDirectories(&config, env); !slices.Equal(got, want) {
 			t.Fatalf("with mbx on PATH = %q, want %q", got, want)
 		}
 	})
@@ -709,7 +783,7 @@ func TestHostMbxWritableDirectoriesFollowTrustedConfig(t *testing.T) {
 		config := launchConfig("/profile")
 		config.Harness = core.HarnessKindCodex
 		config.Cwd = filepath.Join(root, "checkout")
-		if got := acpSessionDirectories(&config, map[string]string{"HOME": home}); len(got) != 0 {
+		if got := acpSessionDirectories(&config, profile(home)); len(got) != 0 {
 			t.Fatalf("malformed config = %q, want empty", got)
 		}
 		if !strings.Contains(logs.String(), "host mbx configuration is unreadable") {
@@ -727,9 +801,9 @@ func TestHostMbxWritableDirectoriesFollowTrustedConfig(t *testing.T) {
 		for _, dir := range []string{home, cacheDir, outside, realSub} {
 			toolCacheMust(t, os.MkdirAll(dir, 0o755))
 		}
-		toolCacheMust(t, os.Symlink(outside, filepath.Join(cacheDir, "targets")))
-		toolCacheMust(t, os.Symlink(outside, filepath.Join(cacheDir, "views")))
-		toolCacheMust(t, os.Symlink(cacheDir, alias))
+		toolCacheMust(t, core.InstallDirectoryLink(outside, filepath.Join(cacheDir, "targets")))
+		toolCacheMust(t, core.InstallDirectoryLink(outside, filepath.Join(cacheDir, "views")))
+		toolCacheMust(t, core.InstallDirectoryLink(cacheDir, alias))
 		canonicalCache := gitSandboxCanonical(cacheDir)
 
 		config := launchConfig("/profile")
@@ -751,7 +825,7 @@ func TestHostMbxWritableDirectoriesFollowTrustedConfig(t *testing.T) {
 		configPath := filepath.Join(configBase, "mbx", "config.toml")
 		toolCacheMust(t, os.MkdirAll(filepath.Dir(configPath), 0o755))
 		toolCacheMust(t, os.WriteFile(configPath, fmt.Appendf(nil, "cache_dir = %q\n[target]\nroot = \"views\"\n", cacheDir), 0o600))
-		if got := acpSessionDirectories(&config, map[string]string{"HOME": home}); !slices.Equal(got, []string{canonicalCache}) {
+		if got := acpSessionDirectories(&config, profile(home)); !slices.Equal(got, []string{canonicalCache}) {
 			t.Fatalf("escaping relative target = %q, want %q", got, []string{canonicalCache})
 		}
 
@@ -767,7 +841,7 @@ func TestHostMbxWritableDirectoriesFollowTrustedConfig(t *testing.T) {
 		// An external symlink whose destination chains directly through an entry
 		// inside the writable cache to an outside directory is rejected too.
 		extHop := filepath.Join(root, "ext-hop")
-		toolCacheMust(t, os.Symlink(filepath.Join(cacheDir, "targets"), extHop))
+		toolCacheMust(t, core.InstallDirectoryLink(filepath.Join(cacheDir, "targets"), extHop))
 		extHopEnv := map[string]string{
 			"MBX_CACHE_DIR":   cacheDir,
 			"MBX_TARGET_ROOT": extHop,
@@ -803,7 +877,7 @@ func TestHostMbxWritableDirectoriesFollowTrustedConfig(t *testing.T) {
 		toolCacheMust(t, os.MkdirAll(filepath.Dir(configPath), 0o755))
 		toolCacheMust(t, os.WriteFile(configPath, fmt.Appendf(nil, "cache_dir = %q\n", first), 0o600))
 
-		env := map[string]string{"HOME": home}
+		env := profile(home)
 		config := launchConfig("/profile")
 		config.Harness = core.HarnessKindGrok
 		config.Cwd = filepath.Join(root, "checkout")
@@ -825,7 +899,7 @@ func TestHostMbxWritableDirectoriesFollowTrustedConfig(t *testing.T) {
 		}
 	})
 
-	t.Run("resolves_dotdot_after_symlink_before_cleaning", func(t *testing.T) {
+	t.Run("resolves_dotdot_with_native_semantics", func(t *testing.T) {
 		root := t.TempDir()
 		realParent := filepath.Join(root, "real")
 		realSub := filepath.Join(realParent, "sub")
@@ -837,10 +911,10 @@ func TestHostMbxWritableDirectoriesFollowTrustedConfig(t *testing.T) {
 			toolCacheMust(t, os.MkdirAll(dir, 0o755))
 		}
 		link := filepath.Join(root, "link")
-		toolCacheMust(t, os.Symlink(realSub, link))
+		toolCacheMust(t, core.InstallDirectoryLink(realSub, link))
 		cacheLink := filepath.Join(root, "cache-link")
-		toolCacheMust(t, os.Symlink(realCache, cacheLink))
-		toolCacheMust(t, os.Symlink(outside, filepath.Join(realCache, "sub")))
+		toolCacheMust(t, core.InstallDirectoryLink(realCache, cacheLink))
+		toolCacheMust(t, core.InstallDirectoryLink(outside, filepath.Join(realCache, "sub")))
 
 		config := launchConfig("/profile")
 		config.Harness = core.HarnessKindCodex
@@ -852,6 +926,10 @@ func TestHostMbxWritableDirectoriesFollowTrustedConfig(t *testing.T) {
 			"MBX_TARGET_ROOT": "../targets",
 		}
 		want := []string{gitSandboxCanonical(realCache), gitSandboxCanonical(realTargets)}
+		if runtime.GOOS == "windows" {
+			// Win32 collapses ".." before following the junction.
+			want = []string{gitSandboxCanonical(decoyCache)}
+		}
 		if got := acpSessionDirectories(&config, env); !slices.Equal(got, want) {
 			t.Fatalf("symlink dotdot env = %q, want %q", got, want)
 		}
@@ -881,10 +959,10 @@ func TestHostMbxWritableDirectoriesFollowTrustedConfig(t *testing.T) {
 		extraLink := filepath.Join(extraWorkspace, "targets")
 		toolCacheLink := filepath.Join(toolCache, "targets")
 		extViaCwd := filepath.Join(root, "ext-via-cwd")
-		toolCacheMust(t, os.Symlink(outside, cwdLink))
-		toolCacheMust(t, os.Symlink(outside, extraLink))
-		toolCacheMust(t, os.Symlink(outside, toolCacheLink))
-		toolCacheMust(t, os.Symlink(cwdLink, extViaCwd))
+		toolCacheMust(t, core.InstallDirectoryLink(outside, cwdLink))
+		toolCacheMust(t, core.InstallDirectoryLink(outside, extraLink))
+		toolCacheMust(t, core.InstallDirectoryLink(outside, toolCacheLink))
+		toolCacheMust(t, core.InstallDirectoryLink(cwdLink, extViaCwd))
 
 		config := launchConfig("/profile")
 		config.Harness = core.HarnessKindCodex
@@ -927,20 +1005,20 @@ func TestHostMbxWritableDirectoriesFollowTrustedConfig(t *testing.T) {
 		}
 	})
 
-	t.Run("matches_cache_identity_on_case_insensitive_volume", func(t *testing.T) {
+	t.Run("matches_cache_identity_through_alternate_spelling", func(t *testing.T) {
 		root := t.TempDir()
 		upper := filepath.Join(root, "Cache")
 		lower := filepath.Join(root, "cache")
 		outside := filepath.Join(root, "outside")
 		toolCacheMust(t, os.MkdirAll(upper, 0o755))
 		toolCacheMust(t, os.MkdirAll(outside, 0o755))
-		upperInfo, err := os.Stat(upper)
-		toolCacheMust(t, err)
-		lowerInfo, err := os.Stat(lower)
-		if err != nil || !os.SameFile(upperInfo, lowerInfo) {
-			t.Skip("filesystem is case-sensitive")
+		// On a case-sensitive filesystem create the alternate name explicitly.
+		if _, err := os.Stat(lower); errors.Is(err, fs.ErrNotExist) {
+			toolCacheMust(t, core.InstallDirectoryLink(upper, lower))
+		} else {
+			toolCacheMust(t, err)
 		}
-		toolCacheMust(t, os.Symlink(outside, filepath.Join(upper, "views")))
+		toolCacheMust(t, core.InstallDirectoryLink(outside, filepath.Join(upper, "views")))
 		config := launchConfig("/profile")
 		config.Harness = core.HarnessKindCodex
 		config.Cwd = filepath.Join(root, "checkout")
@@ -963,18 +1041,17 @@ func TestHostMbxWritableDirectoriesFollowTrustedConfig(t *testing.T) {
 			toolCacheMust(t, os.MkdirAll(dir, 0o755))
 		}
 		configBody := fmt.Appendf(nil, "cache_dir = %q\n[target]\nroot = %q\n", cacheDir, targetRoot)
-		repoConfig := filepath.Join(cwd, "mbx.toml")
+		repoConfig := filepath.Join(cwd, "config.toml")
 		cacheConfig := filepath.Join(cacheDir, "config.toml")
 		toolCacheMust(t, os.WriteFile(repoConfig, configBody, 0o600))
 		toolCacheMust(t, os.WriteFile(cacheConfig, configBody, 0o600))
 		configBase, _ := configBaseFor(home)
-		configPath := filepath.Join(configBase, "mbx", "config.toml")
-		toolCacheMust(t, os.MkdirAll(filepath.Dir(configPath), 0o755))
+		toolCacheMust(t, os.MkdirAll(configBase, 0o755))
 
 		config := launchConfig("/profile")
 		config.Harness = core.HarnessKindCodex
 		config.Cwd = cwd
-		env := map[string]string{"HOME": home}
+		env := profile(home)
 
 		for _, tc := range []struct {
 			name   string
@@ -984,12 +1061,21 @@ func TestHostMbxWritableDirectoriesFollowTrustedConfig(t *testing.T) {
 			{"workspace_symlink", repoConfig, "inside a writable root"},
 			{"cache_dir_symlink", cacheConfig, "inside a configured mbx root"},
 		} {
-			_ = os.Remove(configPath)
-			toolCacheMust(t, os.Symlink(tc.target, configPath))
+			configDir := filepath.Join(configBase, "mbx")
+			if runtime.GOOS == "windows" {
+				toolCacheMust(t, core.InstallDirectoryLink(filepath.Dir(tc.target), configDir))
+			} else {
+				toolCacheMust(t, os.Mkdir(configDir, 0o755))
+				toolCacheMust(t, os.Symlink(tc.target, filepath.Join(configDir, "config.toml")))
+			}
 			var logs bytes.Buffer
 			restoreLog := testSupportUseSlog(slog.New(slog.NewTextHandler(&logs, nil)))
 			got := acpSessionDirectories(&config, env)
 			restoreLog()
+			if runtime.GOOS != "windows" {
+				toolCacheMust(t, os.Remove(filepath.Join(configDir, "config.toml")))
+			}
+			toolCacheMust(t, os.Remove(configDir))
 			if len(got) != 0 {
 				t.Fatalf("%s: got %q, want empty", tc.name, got)
 			}

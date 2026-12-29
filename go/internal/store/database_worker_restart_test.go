@@ -529,41 +529,7 @@ func TestParkedMoveStartIgnoresActorReportsWhileTheMoveIsActive(t *testing.T) {
 	} {
 		t.Run(report.name, func(t *testing.T) {
 			record := session(report.name, "project")
-			record.State = core.SessionStateParked
-			if err := SaveSession(&record); err != nil {
-				t.Fatal(err)
-			}
-			operation := core.MoveOperation{
-				OperationID: "move-" + record.ID,
-				Selection:   core.MoveSelection{SessionID: record.ID},
-				Phase:       core.MovePhaseDestinationStarting,
-				InPlace:     true,
-				Queue:       core.ResumeQueueDispositionStart,
-			}
-			if err := SaveMoveOperation(&operation); err != nil {
-				t.Fatal(err)
-			}
-			owner, err := WorkerTestPermit(context.Background(), record.ID, "wake the session")
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer owner.Release()
-			ctx := owner.ScopeBlocking(context.Background())
-			destination := record
-			destination.LastProfile = "destination"
-			intent := WorkerRestartIntent{OperationID: owner.OperationID(), Target: record.Target}
-			if err := BeginSessionUnpark(ctx, record.ID, &intent, &destination, nil); err != nil {
-				t.Fatal(err)
-			}
-			woken, err := LoadSessionRecord(record.ID)
-			if err != nil {
-				t.Fatal(err)
-			}
-			started, err := LoadWorkerRestart(record.ID)
-			if err != nil || started == nil || !started.HasParkedSource {
-				t.Fatalf("start = %+v, %v", started, err)
-			}
-
+			owner, operation, woken, started := startParkedMoveForTest(t, record)
 			if err := report.make(owner, woken); err != nil {
 				t.Fatal(err)
 			}
@@ -865,4 +831,125 @@ func TestWorkerRestartAWSActivation(t *testing.T) {
 	}
 	check(unpinned)
 	activate(unpinned)
+}
+
+// A pending upgrade still needs its source. Only a committed replacement
+// can explain the container's disappearance.
+func TestMissingContainerFailsOnlyCurrentParkedMove(t *testing.T) {
+	const childEnv = "MJ_TEST_MOVE_CONTAINER_GONE"
+	if _, ok := os.LookupEnv(childEnv); !ok {
+		targets.NewIsolatedTest(targets.TestName(
+			"mj_store::database::worker_restart::tests",
+			"TestMissingContainerFailsOnlyCurrentParkedMove",
+		)).
+			Env(childEnv, "1").
+			IsolatedStore(t.TempDir()).
+			Run(t)
+		return
+	}
+	writer := InstallIsolatedTestWriter()
+	defer writer.Shutdown()
+
+	for _, name := range []string{"current", "pending", "committed"} {
+		t.Run(name, func(t *testing.T) {
+			record := session(name+"-session", "project")
+			record.Checkpoint = nil
+			owner, operation, woken, boot := startParkedMoveForTest(t, record)
+			ctx := owner.ScopeBlocking(context.Background())
+			check := func(target core.TargetLocator, revision string, want bool) {
+				t.Helper()
+				changed, err := FailParkedMoveForMissingContainer(ctx, record.ID, target, revision)
+				if err != nil || changed != want {
+					t.Fatalf("changed = %t, %v, want %t", changed, err, want)
+				}
+			}
+			check(record.Target, "stale", false)
+			wrong := record.Target.(core.TargetLocatorLocalPodman)
+			wrong.ContainerID = "other"
+			check(wrong, woken.UpdatedAt, false)
+			if owned, err := ParkedMoveOwnsBoot(record.ID); err != nil || !owned {
+				t.Fatalf("ownership = %t, %v", owned, err)
+			}
+			if name != "current" {
+				dtMust(BeginContainerUpgrade(record.ID, "upgrade", new(atomic.Bool), targets.ContainerUpgradeTestPlan(record.ID), nil))
+			}
+			if name == "committed" {
+				// Replacement waits for the Move to settle before it can commit.
+				if dtMust(TryCommitContainerUpgrade(record.ID, "upgrade", nil)).IsCommitted() {
+					t.Fatal("upgrade committed across the pending Move")
+				}
+				ready := core.RelayOperationalState{NativeSessionID: new("destination-thread")}
+				receipt := ParkedMoveReceipt{MoveID: operation.OperationID, BootID: boot.OperationID, State: ParkedMoveApplied}
+				dtMust(ActivateWorkerRestart(ctx, record.ID, boot.OperationID, &ready, &receipt))
+				if !dtMust(TryCommitContainerUpgrade(record.ID, "upgrade", nil)).IsCommitted() {
+					t.Fatal("upgrade did not commit after Move completion")
+				}
+				current := dtMust(LoadSessionRecord(record.ID))
+				check(current.Target, current.UpdatedAt, false)
+				// The general loss writer must also ignore this observation.
+				if _, changed, err := MarkSessionTargetMissingIfCurrent(record.ID, "missing", "later", current.UpdatedAt); err != nil || changed {
+					t.Fatalf("missing container during replacement: changed=%t, %v", changed, err)
+				}
+				return
+			}
+			check(record.Target, woken.UpdatedAt, true)
+			stored, err := LoadSessionRecord(record.ID)
+			if err != nil || stored.State != core.SessionStateError || stored.LastProfile != "destination" || stored.LastError == nil {
+				t.Fatalf("session = %+v, %v", stored, err)
+			}
+			check(record.Target, stored.UpdatedAt, false)
+			if !stored.HasResumeSource(nil) {
+				t.Fatal("the retained destination no longer offers Resume")
+			}
+			if notices, err := LoadSessionNotices(record.ID); err != nil || len(notices) != 1 || notices[0].CommandID != operation.NoticeCommandID() {
+				t.Fatalf("failure notices = %+v, %v", notices, err)
+			}
+			if boot, err := LoadWorkerRestart(record.ID); err != nil || boot != nil {
+				t.Fatalf("boot = %+v, %v", boot, err)
+			}
+			if move, err := LoadMoveOperation(record.ID); err != nil || move.Phase != core.MovePhaseFailed {
+				t.Fatalf("move = %+v, %v", move, err)
+			}
+		})
+	}
+}
+
+func startParkedMoveForTest(t *testing.T, record core.SessionRecord) (*WorkerPermit, core.MoveOperation, *core.SessionRecord, *WorkerRestartIntent) {
+	t.Helper()
+	record.State = core.SessionStateParked
+	if err := SaveSession(&record); err != nil {
+		t.Fatal(err)
+	}
+	operation := core.MoveOperation{
+		OperationID:     "move-" + record.ID,
+		Selection:       core.MoveSelection{SessionID: record.ID, ProfileID: new("destination")},
+		SourceProfileID: record.LastProfile,
+		Phase:           core.MovePhaseDestinationStarting,
+		InPlace:         true,
+		Queue:           core.ResumeQueueDispositionStart,
+	}
+	if err := SaveMoveOperation(&operation); err != nil {
+		t.Fatal(err)
+	}
+	owner, err := WorkerTestPermit(context.Background(), record.ID, "wake the session")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(owner.Release)
+	ctx := owner.ScopeBlocking(context.Background())
+	destination := record
+	destination.LastProfile = *operation.Selection.ProfileID
+	intent := WorkerRestartIntent{OperationID: owner.OperationID(), Target: record.Target}
+	if err := BeginSessionUnpark(ctx, record.ID, &intent, &destination, nil); err != nil {
+		t.Fatal(err)
+	}
+	woken, err := LoadSessionRecord(record.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	started, err := LoadWorkerRestart(record.ID)
+	if err != nil || started == nil || !started.HasParkedSource {
+		t.Fatalf("start = %+v, %v", started, err)
+	}
+	return owner, operation, woken, started
 }

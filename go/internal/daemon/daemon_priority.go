@@ -1,6 +1,7 @@
 package daemon
 
 import (
+	"maps"
 	"reflect"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
@@ -11,19 +12,26 @@ import (
 // prioritySources are the per-session maps the cached Priority sessions were
 // last brought up to date with.
 type prioritySources struct {
-	records    core.SnapshotMap[string, core.SessionRecord]
-	moves      core.SnapshotMap[string, core.MoveOperation]
-	subagents  core.SnapshotMap[string, core.SubagentMetadata]
-	attention  core.SnapshotMap[string, core.SessionAttention]
-	dismissals core.SnapshotMap[string, core.NotificationDismissal]
-	verdicts   core.SnapshotMap[string, wiretypes.SessionVerdict]
+	incarnation   string
+	feed          *core.ActivityFeed
+	feedReplies   map[string]struct{}
+	transcripts   core.SnapshotMap[string, wiretypes.SessionTail]
+	rows          map[string]store.ActivityRow
+	forms         []core.ActivityFeedEntry
+	cards         core.SnapshotMap[string, core.DecisionCard]
+	notifications *core.PriorityNotifications
+	activity      *core.PriorityActivity
+	records       core.SnapshotMap[string, core.SessionRecord]
+	moves         core.SnapshotMap[string, core.MoveOperation]
+	subagents     core.SnapshotMap[string, core.SubagentMetadata]
+	attention     core.SnapshotMap[string, core.SessionAttention]
+	dismissals    core.SnapshotMap[string, core.NotificationDismissal]
+	verdicts      core.SnapshotMap[string, wiretypes.SessionVerdict]
 }
 
 // projectPriority constructs both views from the same runtime publication.
 // Session inputs are kept between publications and rebuilt only for sessions
-// whose records or other per-session facts changed; cards, forms and the feed
-// are read whole each time, so every ordered Activity transition in the feed
-// reaches the projection.
+// whose records or other per-session facts changed.
 func (h *runtimeHistory) projectPriority(p *wiretypes.RuntimeProjection, feed *core.ActivityFeed) {
 	in := core.PriorityProjectionInput{Incarnation: h.incarnation, Feed: feed, RecordedSeq: h.recordedSeq}
 	for _, f := range p.ActivityForms {
@@ -31,9 +39,29 @@ func (h *runtimeHistory) projectPriority(p *wiretypes.RuntimeProjection, feed *c
 			in.Forms = append(in.Forms, f)
 		}
 	}
-	tails := h.updatePriorityTailRevisions(p, feed)
-	h.refreshPrioritySessions(p, tails)
+	before := h.prioritySources
+	tails, revisionsChanged := h.updatePriorityTailRevisions(p, feed)
+	sessionsChanged := h.refreshPrioritySessions(p, tails)
+	h.prioritySources.incarnation = h.incarnation
+	h.prioritySources.feed = feed
+	h.prioritySources.transcripts = p.Transcripts
+	h.prioritySources.rows = h.activityRows
+	h.prioritySources.forms = in.Forms
+	h.prioritySources.cards = p.DecisionCards
+	defer func() {
+		h.prioritySources.notifications = p.PriorityNotifications
+		h.prioritySources.activity = p.PriorityActivity
+	}()
+	// Each Activity publication owns immutable rows, including rows outside the feed.
+	if !sessionsChanged && !revisionsChanged && before.notifications != nil && before.activity != nil &&
+		before.notifications == h.full.PriorityNotifications && before.activity == h.full.PriorityActivity &&
+		before.incarnation == h.incarnation && before.feed == feed && reflect.ValueOf(before.rows).Pointer() == reflect.ValueOf(h.activityRows).Pointer() &&
+		before.cards == p.DecisionCards && reflect.DeepEqual(before.forms, in.Forms) {
+		p.PriorityNotifications, p.PriorityActivity = before.notifications, before.activity
+		return
+	}
 	in.Sessions = h.prioritySessions
+	in.WorkCompleteIDs = h.priorityWorkCompleteIDs
 	// Use the same deck that delivers full card bodies to clients.
 	for _, card := range p.DecisionCards.All() {
 		in.Cards = append(in.Cards, *card)
@@ -75,7 +103,11 @@ func (h *runtimeHistory) recordedSeq(event core.ActivityFeedEntry) uint64 {
 
 // refreshPrioritySessions rebuilds the cached Priority input of each session
 // whose facts changed since the last projection, plus the sessions in dirty.
-func (h *runtimeHistory) refreshPrioritySessions(p *wiretypes.RuntimeProjection, dirty map[string]struct{}) {
+func (h *runtimeHistory) refreshPrioritySessions(p *wiretypes.RuntimeProjection, dirty map[string]struct{}) bool {
+	changed := false
+	if h.priorityWorkCompleteIDs == nil {
+		h.priorityWorkCompleteIDs = map[string]struct{}{}
+	}
 	if h.prioritySessions == nil {
 		h.prioritySessions = map[string]core.PriorityProjectionSession{}
 	}
@@ -89,6 +121,10 @@ func (h *runtimeHistory) refreshPrioritySessions(p *wiretypes.RuntimeProjection,
 	for id := range dirty {
 		record := p.Records.GetShared(id)
 		if record == nil {
+			if _, ok := h.prioritySessions[id]; ok {
+				changed = true
+			}
+			delete(h.priorityWorkCompleteIDs, id)
 			delete(h.prioritySessions, id)
 			continue
 		}
@@ -114,16 +150,34 @@ func (h *runtimeHistory) refreshPrioritySessions(p *wiretypes.RuntimeProjection,
 		if cached, ok := h.priorityTailRevs[id]; ok {
 			s.ContentRevisions = cached.revs
 		}
+		if s.WorkComplete != nil {
+			h.priorityWorkCompleteIDs[id] = struct{}{}
+		} else {
+			delete(h.priorityWorkCompleteIDs, id)
+		}
+		old, ok := h.prioritySessions[id]
+		if !ok || !prioritySessionEqual(old, s) {
+			changed = true
+		}
 		h.prioritySessions[id] = s
 	}
-	h.prioritySources = prioritySources{
-		records:    p.Records,
-		moves:      p.Moves,
-		subagents:  p.Subagents,
-		attention:  p.Metadata.SessionAttention,
-		dismissals: p.Metadata.NotificationDismissals,
-		verdicts:   p.Verdicts,
-	}
+	h.prioritySources.records = p.Records
+	h.prioritySources.moves = p.Moves
+	h.prioritySources.subagents = p.Subagents
+	h.prioritySources.attention = p.Metadata.SessionAttention
+	h.prioritySources.dismissals = p.Metadata.NotificationDismissals
+	h.prioritySources.verdicts = p.Verdicts
+	return changed
+}
+
+// Compare the fields ProjectPriority reads. Tail revisions change in place
+// and are tracked separately by updatePriorityTailRevisions.
+func prioritySessionEqual(a, b core.PriorityProjectionSession) bool {
+	return a.DecisionVisible == b.DecisionVisible && a.IsSubagent == b.IsSubagent && a.Attention == b.Attention &&
+		a.FailureGen == b.FailureGen && a.Record.State == b.Record.State && a.Record.Archived == b.Record.Archived &&
+		a.Record.NotificationsIgnored == b.Record.NotificationsIgnored && a.Record.WorkCompleteIgnored == b.Record.WorkCompleteIgnored &&
+		a.Record.DecisionsDiscardedThroughOrdinal == b.Record.DecisionsDiscardedThroughOrdinal &&
+		(a.WorkComplete == b.WorkComplete || a.WorkComplete != nil && b.WorkComplete != nil && *a.WorkComplete == *b.WorkComplete)
 }
 
 // markPriorityChanges adds every session whose entry differs between before
@@ -137,39 +191,56 @@ func markPriorityChanges[V any](dirty map[string]struct{}, before, after core.Sn
 
 // updatePriorityTailRevisions follows only tails referenced by Priority. It
 // returns the sessions whose revision map was created or dropped.
-func (h *runtimeHistory) updatePriorityTailRevisions(p *wiretypes.RuntimeProjection, feed *core.ActivityFeed) map[string]struct{} {
+func (h *runtimeHistory) updatePriorityTailRevisions(p *wiretypes.RuntimeProjection, feed *core.ActivityFeed) (map[string]struct{}, bool) {
+	revisionsChanged := false
 	replaced := map[string]struct{}{}
-	referenced := map[string]struct{}{}
-	if feed != nil {
-		for e := range feed.References() {
-			if e.ReplyID != "" {
-				referenced[e.SessionID] = struct{}{}
-				continue
-			}
-			if e.Completion != nil {
-				if msg, ok := e.Completion.Message.(core.EntryMessageFound); ok && msg.Value != "" {
-					referenced[e.SessionID] = struct{}{}
+	// Revisit only changed references or changed tails. In particular, don't
+	// walk the Activity feed again on every transcript update.
+	candidates := map[string]struct{}{}
+	if h.prioritySources.feed != feed {
+		next := map[string]struct{}{}
+		if feed != nil {
+			for e := range feed.References() {
+				if e.ReplyID != "" {
+					next[e.SessionID] = struct{}{}
+					continue
+				}
+				if e.Completion != nil {
+					if msg, ok := e.Completion.Message.(core.EntryMessageFound); ok && msg.Value != "" {
+						next[e.SessionID] = struct{}{}
+					}
 				}
 			}
 		}
+
+		maps.Copy(candidates, h.prioritySources.feedReplies)
+		maps.Copy(candidates, next)
+		h.prioritySources.feedReplies = next
 	}
-	for id, verdict := range p.Verdicts.All() {
-		if verdict.WorkComplete != nil && verdict.WorkComplete.ReplyID != "" {
-			referenced[id] = struct{}{}
+	if h.priorityWorkReplyIDs == nil {
+		h.priorityWorkReplyIDs = map[string]struct{}{}
+	}
+	for id, verdict := range h.prioritySources.verdicts.Changes(p.Verdicts, sessionVerdictsEqual) {
+		candidates[id] = struct{}{}
+		if verdict != nil && verdict.WorkComplete != nil && verdict.WorkComplete.ReplyID != "" {
+			h.priorityWorkReplyIDs[id] = struct{}{}
+		} else {
+			delete(h.priorityWorkReplyIDs, id)
 		}
 	}
+	markPriorityChanges(candidates, h.prioritySources.transcripts, p.Transcripts)
 	if h.priorityTailRevs == nil {
 		h.priorityTailRevs = map[string]priorityTailRevCache{}
 	}
-	for id := range h.priorityTailRevs {
-		if _, ok := referenced[id]; !ok || p.Transcripts.GetShared(id) == nil {
-			delete(h.priorityTailRevs, id)
-			replaced[id] = struct{}{}
-		}
-	}
-	for id := range referenced {
+	for id := range candidates {
+		_, feedReply := h.prioritySources.feedReplies[id]
+		_, workReply := h.priorityWorkReplyIDs[id]
 		tail := p.Transcripts.GetShared(id)
-		if tail == nil {
+		if (!feedReply && !workReply) || tail == nil {
+			if _, ok := h.priorityTailRevs[id]; ok {
+				delete(h.priorityTailRevs, id)
+				replaced[id] = struct{}{}
+			}
 			continue
 		}
 		cached, ok := h.priorityTailRevs[id]
@@ -177,26 +248,35 @@ func (h *runtimeHistory) updatePriorityTailRevisions(p *wiretypes.RuntimeProject
 			cached.revs = map[string]uint64{}
 			replaced[id] = struct{}{}
 		}
-		var removed []string
+		// A replacement may keep the same stable ID and ordinal. Compare
+		// the final revisions so harmless tail edits don't invalidate both views.
+		updates := map[string]*uint64{}
 		var changed []*core.TranscriptItem
 		for key, item := range cached.items.Changes(tail.Items, func(a, b **core.TranscriptItem) bool { return *a == *b }) {
 			if old := cached.items.GetShared(key); old != nil && *old != nil {
-				removed = append(removed, (*old).StableID)
+				updates[(*old).StableID] = nil
 			}
 			if item != nil && *item != nil {
 				changed = append(changed, *item)
 			}
 		}
-		for _, id := range removed {
-			delete(cached.revs, id)
-		}
 		for _, item := range changed {
-			if item.LatestContentEventOrdinal != nil {
-				cached.revs[item.StableID] = *item.LatestContentEventOrdinal
+			updates[item.StableID] = item.LatestContentEventOrdinal
+		}
+		for stable, ordinal := range updates {
+			old, ok := cached.revs[stable]
+			if ordinal == nil {
+				if ok {
+					delete(cached.revs, stable)
+					revisionsChanged = true
+				}
+			} else if !ok || old != *ordinal {
+				cached.revs[stable] = *ordinal
+				revisionsChanged = true
 			}
 		}
 		cached.items = tail.Items
 		h.priorityTailRevs[id] = cached
 	}
-	return replaced
+	return replaced, revisionsChanged || len(replaced) > 0
 }

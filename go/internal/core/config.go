@@ -3096,10 +3096,19 @@ func ConfigLanguageFrom(path string) (language string, ok bool) {
 func ConfigLoadFrom(path string) (Config, error) {
 	contents, err := os.ReadFile(path)
 	if errors.Is(err, fs.ErrNotExist) {
-		return DefaultConfig(), nil
+		return ConfigLoadFromBytes(path, nil, false, nil)
 	}
 	if err != nil {
 		return Config{}, fmt.Errorf("read Mjolnir config %s: %w", path, err)
+	}
+	return ConfigLoadFromBytes(path, contents, true, nil)
+}
+
+// ConfigLoadFromBytes parses a captured configuration. A nil resolver uses
+// the same adjacent secrets file as ConfigLoadFrom.
+func ConfigLoadFromBytes(path string, contents []byte, exists bool, resolver *SecretResolver) (Config, error) {
+	if !exists {
+		return DefaultConfig(), nil
 	}
 	if strings.TrimSpace(string(contents)) == "" {
 		return DefaultConfig(), nil
@@ -3169,7 +3178,9 @@ func ConfigLoadFrom(path string) (Config, error) {
 		return read{config, err}
 	}
 	var result read
-	if currentSecretScope().resolver == nil && SecretsPathBeside(path) == SecretsPath() {
+	if resolver != nil {
+		result = WithSecretResolver(*resolver, load)
+	} else if currentSecretScope().resolver == nil && SecretsPathBeside(path) == SecretsPath() {
 		result = load()
 	} else {
 		result = WithSecretResolver(SecretResolverBeside(path), load)

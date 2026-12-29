@@ -78,6 +78,7 @@ func (m *RuntimeMetadata) Equal(other *RuntimeMetadata) bool {
 		slices.EqualFunc(m.Notices, other.Notices, func(a, b RuntimeNotice) bool {
 			return a.ID == b.ID && a.SessionID == b.SessionID && a.Text == b.Text
 		}) &&
+		m.StagingWarning == other.StagingWarning &&
 		slices.Equal(m.CreationNoticeIDs, other.CreationNoticeIDs) &&
 		sliceEqual(m.UIRequests, other.UIRequests, uiRequestEqual) &&
 		recentLaunchEqual(m.RecentLaunch, other.RecentLaunch) &&

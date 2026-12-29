@@ -607,11 +607,7 @@ func userDataLocalDir() (string, bool) {
 // Development builds are the ones run from a Go build or test directory; an
 // installed mj lives elsewhere. action names the refused step.
 func EnsureMayControlStore(store, action string) error {
-	executable, err := os.Executable()
-	if err != nil {
-		return nil
-	}
-	if buildDir, ok := developmentBuildControllingDefaultStore(executable, store, defaultDataDir()); ok {
+	if buildDir, ok := protectedStoreBuild(store); ok {
 		return fmt.Errorf("refusing to %s: this is a development build from %s and %s is the "+
 			"default Mjolnir instance, which holds live sessions. Development builds may "+
 			"read the default instance but never start, replace, stop, or migrate it. "+
@@ -621,22 +617,31 @@ func EnsureMayControlStore(store, action string) error {
 	return nil
 }
 
+func protectedStoreBuild(store string) (string, bool) {
+	executable, err := os.Executable()
+	if err != nil {
+		return "", false
+	}
+	return developmentBuildControllingDefaultStore(executable, store, defaultDataDir())
+}
+
 // developmentBuildControllingDefaultStore is the pure form of
 // EnsureMayControlStore: the development build directory holding executable,
 // when store is the default instance's data directory.
 func developmentBuildControllingDefaultStore(executable, store, defaultStore string) (string, bool) {
-	same := false
-	canonicalStore, errStore := Canonicalize(store)
-	canonicalDefault, errDefault := Canonicalize(defaultStore)
-	if errStore == nil && errDefault == nil {
-		same = canonicalStore == canonicalDefault
-	} else {
-		same = samePath(store, defaultStore)
-	}
-	if !same {
+	if !sameStore(store, defaultStore) {
 		return "", false
 	}
 	return developmentBuildDir(executable)
+}
+
+func sameStore(store, defaultStore string) bool {
+	canonicalStore, errStore := Canonicalize(store)
+	canonicalDefault, errDefault := Canonicalize(defaultStore)
+	if errStore == nil && errDefault == nil {
+		return canonicalStore == canonicalDefault
+	}
+	return samePath(store, defaultStore)
 }
 
 // developmentBuildMarker marks a directory that development builds of the Go
@@ -944,4 +949,76 @@ func decodeTOMLDocument(text string) (map[string]any, error) {
 		document = map[string]any{}
 	}
 	return document, nil
+}
+
+func NamedInstanceDataLayout(name string) (DataLayout, error) {
+	if err := ValidateID("instance", name); err != nil {
+		return DataLayout{}, err
+	}
+	return DataLayoutAt(filepath.Join(defaultDataDir(), instanceDir, name)), nil
+}
+
+// ResolveStoreRoot resolves symbolic links and Windows junctions through the
+// deepest existing ancestor of path while keeping any non-existent trailing
+// components, refusing dangling links.
+func ResolveStoreRoot(path string) (string, error) {
+	abs, err := filepath.Abs(ResolveParentSteps(path))
+	if err != nil {
+		return "", err
+	}
+	tail := ""
+	for cur := abs; ; cur = filepath.Dir(cur) {
+		resolved, err := EvalSymlinks(cur)
+		if err == nil {
+			if tail == "" {
+				return resolved, nil
+			}
+			return filepath.Join(resolved, tail), nil
+		}
+		if !os.IsNotExist(err) || filepath.Dir(cur) == cur {
+			return "", err
+		}
+		if _, lerr := os.Lstat(cur); lerr == nil {
+			return "", fmt.Errorf("%s is a dangling symbolic link", cur)
+		} else if !os.IsNotExist(lerr) {
+			return "", lerr
+		}
+		if tail == "" {
+			tail = filepath.Base(cur)
+		} else {
+			tail = filepath.Join(filepath.Base(cur), tail)
+		}
+	}
+}
+
+func canonicalStorePrefix(path string) (string, error) {
+	resolved, err := ResolveStoreRoot(path)
+	if err != nil {
+		return "", err
+	}
+	if runtime.GOOS == "windows" || runtime.GOOS == "darwin" {
+		resolved = strings.ToLower(resolved)
+	}
+	return resolved, nil
+}
+
+func SameOrOverlappingStoreDirs(sourceRoot, destRoot string) error {
+	src, err := canonicalStorePrefix(sourceRoot)
+	if err != nil {
+		return err
+	}
+	dst, err := canonicalStorePrefix(destRoot)
+	if err != nil {
+		return err
+	}
+	if IsWithin(src, dst) {
+		return fmt.Errorf("destination %s contains the source store", destRoot)
+	}
+	if IsWithin(dst, src) {
+		instances := filepath.Join(src, instanceDir)
+		if filepath.Dir(dst) != instances {
+			return fmt.Errorf("destination %s lies inside the source store %s", destRoot, sourceRoot)
+		}
+	}
+	return nil
 }

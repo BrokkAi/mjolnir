@@ -110,11 +110,24 @@ func pathComponents(path string) []pathComponent {
 
 // pathJoin is Rust's `Path::join`: an absolute part replaces the base,
 // otherwise a separator is added unless the base already ends in one. It
-// does not clean the result.
+// does not clean the result, except that Windows resolves `.` and `..` in a
+// nonempty relative part appended to a valid verbatim drive or UNC base, as
+// `PathBuf::push` does (std/src/path.rs).
 func pathJoin(base, part string) string {
 	if runtime.GOOS == "windows" {
 		if filepath.IsAbs(part) || filepath.VolumeName(part) != "" {
 			return part
+		}
+		if part != "" && strings.HasPrefix(base, `\\?\`) {
+			part = filepath.FromSlash(part)
+			if core.IsWindowsVerbatimFilesystemPath(base) {
+				volume := filepath.VolumeName(base)
+				rest := base[len(volume):]
+				if isPathSeparator(part[0]) {
+					rest = ""
+				}
+				return volume + filepath.Join(`\`, rest, part)
+			}
 		}
 		if part != "" && isPathSeparator(part[0]) {
 			return filepath.VolumeName(base) + part

@@ -7,6 +7,7 @@
 package controller
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -240,12 +241,12 @@ type verifiedMirror struct {
 	selected selectedMirror
 }
 
-func verifyPublishedMirror(generation *store.SessionMirrorRecord, scope restoreScope) (*verifiedMirror, error) {
+func verifyPublishedMirror(ctx context.Context, generation *store.SessionMirrorRecord, scope restoreScope) (*verifiedMirror, error) {
 	manifest, digest, err := readPublishedManifest(generation)
 	if err != nil {
 		return nil, err
 	}
-	return verifyMirrorContents(generation, scope, *manifest, digest)
+	return verifyMirrorContents(ctx, generation, scope, *manifest, digest)
 }
 
 func holdsCopiedGit(manifest *checkpoint.Manifest) bool {
@@ -268,7 +269,7 @@ func readPublishedManifest(generation *store.SessionMirrorRecord) (*checkpoint.M
 // intact, says it holds no Git, so it cannot rebuild a lost checkout.
 var errHistoryOnlyMirrorHasNoGit = errors.New("history-only mirror has no captured Git")
 
-func verifyMirrorContents(generation *store.SessionMirrorRecord, scope restoreScope, manifest checkpoint.Manifest, digest string) (*verifiedMirror, error) {
+func verifyMirrorContents(ctx context.Context, generation *store.SessionMirrorRecord, scope restoreScope, manifest checkpoint.Manifest, digest string) (*verifiedMirror, error) {
 	if manifest.HistoryOnly && holdsCopiedGit(&manifest) {
 		return nil, errors.New("history-only mirror contains Git data")
 	}
@@ -279,7 +280,7 @@ func verifyMirrorContents(generation *store.SessionMirrorRecord, scope restoreSc
 		manifest.Files = slices.DeleteFunc(manifest.Files, func(file checkpoint.ManifestFile) bool { return !strings.HasPrefix(file.Path, "git/") })
 	}
 	directory := core.CurrentDataLayout().SessionMirrorBuildDir(generation.SessionID, "")
-	verified, err := checkpoint.VerifyPublishedMirror(directory, manifest)
+	verified, err := checkpoint.VerifyPublishedMirror(ctx, directory, manifest)
 	if err != nil {
 		return nil, fmt.Errorf("verify published mirror files: %w", err)
 	}
@@ -329,19 +330,19 @@ func chronoRFC3339Error(context string, text string) (time.Time, error) {
 
 // Resume can use a verified fallback. Automatic archival removes every
 // copy, so it must inspect them all, including any verification failures.
-func verifiedRecoveryCopies(session *core.SessionRecord, config *core.Config, scope restoreScope, mirror *store.SessionMirrorRecord, includeArchive bool) ([]restoreCandidate, restoreFailures) {
+func verifiedRecoveryCopies(ctx context.Context, session *core.SessionRecord, config *core.Config, scope restoreScope, mirror *store.SessionMirrorRecord, includeArchive bool) ([]restoreCandidate, restoreFailures) {
 	var candidates []restoreCandidate
 	var failures restoreFailures
 	if archive := session.Checkpoint; archive != nil && includeArchive {
-		candidate, err := archiveRestoreCandidate(session, config, archive)
+		candidate, err := archiveRestoreCandidate(ctx, session, config, archive)
 		if err != nil {
 			failures = append(failures, restoreFailure{copy: "archive " + archive.ArchivePath, err: err})
 		} else {
 			candidates = append(candidates, candidate)
 		}
 	}
-	if mirror != nil {
-		candidate, err := mirrorRestoreCandidate(session, config, scope, mirror)
+	if mirror != nil && ctx.Err() == nil {
+		candidate, err := mirrorRestoreCandidate(ctx, session, config, scope, mirror)
 		if err != nil {
 			failures = append(failures, restoreFailure{copy: "mirror " + mirror.BuildDir, err: err})
 		} else {
@@ -389,7 +390,7 @@ func portableRecoveryCopies(session *core.SessionRecord, config *core.Config, ca
 	return portable, failures, nil
 }
 
-func selectRestoreSourceOf(session *core.SessionRecord, config *core.Config, scope restoreScope, exactGeneration *int64) (restoreSelection, error) {
+func selectRestoreSourceContext(ctx context.Context, session *core.SessionRecord, config *core.Config, scope restoreScope, exactGeneration *int64) (restoreSelection, error) {
 	mirror, err := store.LoadPublishedGeneration(session.ID)
 	if err != nil {
 		return restoreSelection{}, err
@@ -397,7 +398,11 @@ func selectRestoreSourceOf(session *core.SessionRecord, config *core.Config, sco
 	if exactGeneration != nil && mirror != nil && mirror.Generation != *exactGeneration {
 		return restoreSelection{}, errors.New("lifecycle checkpoint generation is no longer published")
 	}
-	candidates, failures := verifiedRecoveryCopies(session, config, scope, mirror, exactGeneration == nil)
+	candidates, failures := verifiedRecoveryCopies(ctx, session, config, scope, mirror, exactGeneration == nil)
+	// A cancelled request must not fall back to another copy or report damage.
+	if err := ctx.Err(); err != nil {
+		return restoreSelection{}, err
+	}
 	if exactGeneration != nil && len(candidates) == 0 {
 		if len(failures) == 0 {
 			failures = append(failures, restoreFailure{
@@ -462,8 +467,8 @@ func selectRestoreSourceOf(session *core.SessionRecord, config *core.Config, sco
 	}, nil
 }
 
-func archiveRestoreCandidate(session *core.SessionRecord, config *core.Config, archive *core.CheckpointMetadata) (restoreCandidate, error) {
-	verified, err := verifyResumeCheckpoint(session.ID, archive)
+func archiveRestoreCandidate(ctx context.Context, session *core.SessionRecord, config *core.Config, archive *core.CheckpointMetadata) (restoreCandidate, error) {
+	verified, err := verifyResumeCheckpointUnless(session.ID, archive, func() bool { return ctx.Err() != nil })
 	if err != nil {
 		return restoreCandidate{}, err
 	}
@@ -518,8 +523,8 @@ func archiveRestoreCandidate(session *core.SessionRecord, config *core.Config, a
 	}, nil
 }
 
-func mirrorRestoreCandidate(session *core.SessionRecord, config *core.Config, scope restoreScope, mirror *store.SessionMirrorRecord) (restoreCandidate, error) {
-	verified, err := verifyPublishedMirror(mirror, scope)
+func mirrorRestoreCandidate(ctx context.Context, session *core.SessionRecord, config *core.Config, scope restoreScope, mirror *store.SessionMirrorRecord) (restoreCandidate, error) {
+	verified, err := verifyPublishedMirror(ctx, mirror, scope)
 	if err != nil {
 		return restoreCandidate{}, err
 	}

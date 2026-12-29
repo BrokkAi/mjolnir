@@ -535,6 +535,9 @@ func outsideHarness(observation core.RelayObservation) bool {
 		return false
 	case core.RelayObservationUserShellOutput:
 		return true
+	// The requeued prompt never reached the harness.
+	case core.RelayObservationPromptRequeued:
+		return true
 	case core.RelayObservationCommandCompleted:
 		switch observation.Outcome.(type) {
 		case core.RelayCommandOutcomeUserShell, core.RelayCommandOutcomeUserShellCancelled:

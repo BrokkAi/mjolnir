@@ -27,6 +27,7 @@ import (
 	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/async"
+	"github.com/BrokkAi/mjolnir/go/internal/buildcache"
 	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/l10n"
@@ -1130,8 +1131,8 @@ func spawnCapacityService(state *RuntimeState, cancellation context.Context) *co
 	refresh, refreshRequests := async.NewWatch(uint64(0))
 	targets.InstallNoSpaceObserver()
 	detachReports := targets.AttachRefresh(fullHostReports)
-	projection := state.activeControllerProjection()
-	publishProbePlan(targetsTx, projection.DeploymentCapacityTargets(), nil)
+	var plan capacityPlanInputs
+	publishProbePlan(targetsTx, plan.update(state, true), nil)
 	statesTx, statesRx := async.NewWatch(capacityReadings{})
 	feed := capacityFeed{
 		targets: targetsTx.Subscribe(),
@@ -1195,14 +1196,14 @@ func spawnCapacityService(state *RuntimeState, cancellation context.Context) *co
 				stopStorage()
 				refreshTimer, refreshAt = nil, nil
 				revisions.BorrowAndUpdate()
-				refreshProbeTargets(state, targetsTx, statesTx, nil)
+				plan.refreshProbeTargets(state, targetsTx, statesTx, nil)
 			case <-refreshRequests.ChangedReady():
 				stopStorage()
 				if err := refreshRequests.Changed(cancellation); err != nil {
 					return struct{}{}
 				}
 				generation := refreshRequests.BorrowAndUpdate()
-				refreshProbeTargets(state, targetsTx, statesTx, &generation)
+				plan.refreshProbeTargets(state, targetsTx, statesTx, &generation)
 			case <-storageChanged:
 				stopStorage()
 				_, version, closed := storage.Read()
@@ -1210,6 +1211,7 @@ func spawnCapacityService(state *RuntimeState, cancellation context.Context) *co
 					return struct{}{}
 				}
 				storageSeen = version
+				plan = capacityPlanInputs{}
 				announceFullHosts(state, fullHosts)
 				state.publishRevision()
 			case <-readings.Ready():
@@ -1267,10 +1269,66 @@ func recordCapacityUpdate(statesTx *async.WatchSender[capacityReadings], update 
 	})
 }
 
-// Re-read probe inputs, including mbx's paths, before scheduling a refresh.
-func refreshProbeTargets(state *RuntimeState, targetsTx *async.WatchSender[capacityProbeSet], statesTx *async.WatchSender[capacityReadings], refreshGeneration *uint64) {
-	projection := state.activeControllerProjection()
-	probeTargets := projection.DeploymentCapacityTargets()
+type capacityPlanInputs struct {
+	config         core.SharedSnapshot[core.Config]
+	active         members
+	state          core.StateState
+	paths, engines []string
+}
+
+func (p *capacityPlanInputs) matches(n *capacityPlanInputs) bool {
+	if !p.config.PtrEq(n.config) || !slices.Equal(p.paths, n.paths) || !slices.Equal(p.engines, n.engines) ||
+		!p.active.Equal(n.active, func(_, _ *struct{}) bool { return true }) {
+		return false
+	}
+	// An inactive owner can still supply an active session's checkout.
+	for id := range n.active.Keys() {
+		owner, ok := n.state.EnvironmentOwnerID(id)
+		old, had := p.state.EnvironmentOwnerID(id)
+		if ok != had || owner != old || p.state.Sessions.GetShared(id) != n.state.Sessions.GetShared(id) ||
+			(ok && p.state.Sessions.GetShared(owner) != n.state.Sessions.GetShared(owner)) {
+			return false
+		}
+	}
+	return true
+}
+
+// Return nil only for an unchanged automatic request.
+func (p *capacityPlanInputs) update(state *RuntimeState, force bool) []core.DeploymentCapacityTarget {
+	n := withOwner(state, func(owner *runtimeStateOwner) capacityPlanInputs {
+		return capacityPlanInputs{config: owner.configSnapshot, active: owner.indexes.active, state: owner.controller().State}
+	})
+	paths, err := buildcache.LocalStoragePaths()
+	n.paths = paths
+	config := n.config.Get()
+	stored := targets.StoredTargets(config)
+	n.engines = slices.Sorted(maps.Keys(stored.Targets))
+	if !force && err == nil && p.matches(&n) {
+		return nil
+	}
+	projected := core.NewStateState()
+	for id := range n.active.Keys() {
+		projected.Sessions.CopyEntry(n.state.Sessions, id, true)
+		projected.CopyEnvironmentOf(&n.state, id)
+	}
+	result := targets.DeploymentCapacityRoutesWithStored(config, &projected, stored, func() ([]string, error) { return paths, err })
+	// Keep only the records used by the plan. CopyEntry preserves identity.
+	n.state = projected
+	*p = n
+	if err != nil {
+		*p = capacityPlanInputs{}
+	}
+	if result == nil {
+		return []core.DeploymentCapacityTarget{}
+	}
+	return result
+}
+
+func (p *capacityPlanInputs) refreshProbeTargets(state *RuntimeState, targetsTx *async.WatchSender[capacityProbeSet], statesTx *async.WatchSender[capacityReadings], refreshGeneration *uint64) {
+	probeTargets := p.update(state, refreshGeneration != nil)
+	if probeTargets == nil {
+		return
+	}
 	statesTx.SendIfModified(func(states *capacityReadings) bool {
 		// Publish an edited copy: readers hold the old map.
 		kept := capacityReadings{}

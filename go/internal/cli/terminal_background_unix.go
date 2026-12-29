@@ -66,7 +66,7 @@ func askTerminalBackground(ctx context.Context, terminal *terminalGuard) (*chat.
 func consoleInput(console uv.Console) (int, error) {
 	file, ok := console.Reader().(interface{ Fd() uintptr })
 	if !ok {
-		return 0, fmt.Errorf("the terminal input %T has no file descriptor", console.Reader()) //l10n:ignore only logged (slog.Warn in queryTerminalBackground and supportsKeyboardEnhancement)
+		return 0, fmt.Errorf("the terminal input %T has no file descriptor", console.Reader()) //l10n:ignore only logged (slog.Warn in queryTerminalBackground and terminalGuard.enter)
 	}
 	return int(file.Fd()), nil
 }
