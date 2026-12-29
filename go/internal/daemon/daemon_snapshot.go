@@ -188,39 +188,18 @@ func gainsMachine(before, after *core.Config) bool {
 	return false
 }
 
-// Definitive missing-target evidence belongs to the daemon, including
-// when no terminal is attached. Generic connection failures stay transient.
-func (r *RuntimeState) missingTargetRecord(sessionID string, view *client.ManagedSessionView) (string, string, bool) {
-	if view.Error == nil || view.Error.Kind != wiretypes.ViewErrorKindTargetMissing {
-		return "", "", false
-	}
-	detail := view.Error.Detail()
-	if view.Connected {
-		return "", "", false
-	}
-	type record struct{ detail, updatedAt string }
-	found := withOwner(r, func(owner *runtimeStateOwner) *record {
+func (r *RuntimeState) missingTargetEligible(sessionID, observedRevision string) bool {
+	return withOwner(r, func(owner *runtimeStateOwner) bool {
 		if owner.lifecycleOwnsPlacement(sessionID) {
-			return nil
+			return false
+		}
+		if _, closing := owner.inProgressCloseKind(sessionID); closing {
+			return false
 		}
 		session := owner.controller().State.Sessions.GetShared(sessionID)
-		if session == nil || (session.State != core.SessionStateRunning && session.State != core.SessionStateDisconnected) {
-			return nil
-		}
-		// A Move may have finished since the actor released its permit.
-		// Never attach an old observation to the replacement placement.
-		observed := view.ObservedRevision
-		if observed == "" {
-			observed = session.UpdatedAt
-		} else if observed != session.UpdatedAt {
-			return nil
-		}
-		return &record{detail: detail, updatedAt: observed}
+		return session != nil && session.UpdatedAt == observedRevision &&
+			(session.State == core.SessionStateRunning || session.State == core.SessionStateDisconnected)
 	})
-	if found == nil {
-		return "", "", false
-	}
-	return found.detail, found.updatedAt, true
 }
 
 // lifecycleOwnsPlacement is whether a running lifecycle operation, or a
@@ -352,15 +331,43 @@ func (r *RuntimeState) observeTargetWith(ctx context.Context, sessionID string,
 	return true
 }
 
-func (r *RuntimeState) persistMissingTarget(ctx context.Context, sessionID string, detail string, observedUpdatedAt string) {
-	r.persistMissingTargetInner(ctx, sessionID, detail, nil, observedUpdatedAt, false)
+type missingTargetWrite struct {
+	state   core.SessionState
+	changed bool
+	detail  string
 }
 
-// Repeat the remedy the store recorded with the missing working directory.
-func (r *RuntimeState) persistMissingWorkspace(ctx context.Context, sessionID string, observedUpdatedAt string) {
-	r.persistMissingTargetInner(ctx, sessionID, "", func(recovery store.WorkspaceRecovery) string {
-		return sessionruntime.RecordedWorkspaceMissingDetail(sessionID, recovery)
-	}, observedUpdatedAt, false)
+// The actor holds relay recovery until the conditional write returns.
+// Reloading the controller must wait until it releases that permit.
+func (r *RuntimeState) recordMissingTarget(ctx context.Context, sessionID string, obs sessionruntime.MissingTargetObservation, spawnFollowup func(func(context.Context))) (bool, func(), error) {
+	activity, err := core.UpgradeActivityUnlessDraining("missing target record")
+	if err != nil {
+		return false, nil, err
+	}
+	defer activity.Release()
+	if !r.missingTargetEligible(sessionID, obs.ObservedRevision) {
+		return false, nil, nil
+	}
+	if err := ctx.Err(); err != nil {
+		return false, nil, err
+	}
+	updatedAt := time.Now().UTC().Format("2006-01-02T15:04:05.000000000Z")
+	result := missingTargetWrite{detail: obs.Detail}
+	if obs.WorkspaceMissing {
+		result.state, result.detail, result.changed, err = store.MarkSessionWorkspaceMissingIfCurrent(sessionID, func(recovery store.WorkspaceRecovery) string {
+			return sessionruntime.RecordedWorkspaceMissingDetail(sessionID, recovery)
+		}, updatedAt, obs.ObservedRevision)
+	} else {
+		result.state, result.changed, err = store.MarkSessionTargetMissingIfCurrent(sessionID, obs.Detail, updatedAt, obs.ObservedRevision)
+	}
+	if err != nil || !result.changed {
+		return false, nil, err
+	}
+	return true, func() {
+		spawnFollowup(func(taskCtx context.Context) {
+			r.finishMissingTargetCommit(taskCtx, sessionID, result, updatedAt, false)
+		})
+	}, nil
 }
 
 func releasePlacementConfig(guard *core.ConfigReadGuard, sessionID string) {
@@ -370,87 +377,50 @@ func releasePlacementConfig(guard *core.ConfigReadGuard, sessionID string) {
 }
 
 func (r *RuntimeState) persistRemovedHost(ctx context.Context, sessionID string, detail string, observedUpdatedAt string) {
-	r.persistMissingTargetInner(ctx, sessionID, detail, nil, observedUpdatedAt, true)
-}
+	admission, refusal := r.sessionGateField.TryEnterForeground(sessionID, "removed host observation", core.LifecycleOriginAutomatic)
+	if refusal != nil {
+		return
+	}
+	defer admission.Release()
+	attached, err := r.lossAffectedWorkerIsAttached(ctx, sessionID)
+	if err != nil {
+		slog.Warn("could not inspect worker attachment", "session_id", sessionID, "error", err)
+		return
+	}
+	if attached {
+		return
+	}
 
-// persistMissingTargetInner records detail, or, when wordDetail is set, the
-// detail the store words with it from the workspace recovery decision.
-func (r *RuntimeState) persistMissingTargetInner(ctx context.Context, sessionID string, detail string, wordDetail func(recovery store.WorkspaceRecovery) string, observedUpdatedAt string, checkRemoved bool) {
-	var admission *core.ForegroundAdmission
-	if checkRemoved {
-		held, refusal := r.sessionGateField.TryEnterForeground(sessionID, "removed host observation", core.LifecycleOriginAutomatic)
-		if refusal != nil {
-			return
-		}
-		admission = held
-		defer admission.Release()
-		attached, err := r.lossAffectedWorkerIsAttached(ctx, sessionID)
+	updatedAt := time.Now().UTC().Format("2006-01-02T15:04:05.000000000Z")
+	result, err := blocking(ctx, func() (missingTargetWrite, error) {
+		config, guard, err := core.ConfigLoadLocked()
 		if err != nil {
-			slog.Warn("could not inspect worker attachment", "session_id", sessionID, "error", err)
-			return
+			return missingTargetWrite{}, err
 		}
-		if attached {
-			return
+		defer releasePlacementConfig(guard, sessionID)
+		session, err := store.ReadDurableSessionRecord(sessionID)
+		if err != nil {
+			return missingTargetWrite{}, err
 		}
-	}
-	type missingTargetWrite struct {
-		state   core.SessionState
-		changed bool
-		detail  string
-	}
-	failureReported := false
-	var changed missingTargetWrite
-	var committedAt string
-	for {
-		// This timestamp is the optimistic revision of this exact write.
-		updatedAt := time.Now().UTC().Format("2006-01-02T15:04:05.000000000Z")
-		result, err := blocking(ctx, func() (missingTargetWrite, error) {
-			if checkRemoved {
-				config, guard, err := core.ConfigLoadLocked()
-				if err != nil {
-					return missingTargetWrite{}, err
-				}
-				defer releasePlacementConfig(guard, sessionID)
-				session, err := store.ReadDurableSessionRecord(sessionID)
-				if err != nil {
-					return missingTargetWrite{}, err
-				}
-				if session == nil {
-					return missingTargetWrite{}, nil
-				}
-				if _, lost := controller.RemovedPlacementLoss(session, &config); !lost {
-					return missingTargetWrite{}, nil
-				}
-				state, written, err := store.MarkRemovedHostSessionMissingIfCurrent(sessionID, detail, updatedAt, observedUpdatedAt)
-				return missingTargetWrite{state: state, changed: written, detail: detail}, err
-			}
-			if wordDetail != nil {
-				state, recorded, written, err := store.MarkSessionWorkspaceMissingIfCurrent(sessionID, wordDetail, updatedAt, observedUpdatedAt)
-				if err != nil {
-					return missingTargetWrite{}, err
-				}
-				return missingTargetWrite{state: state, changed: written, detail: recorded}, nil
-			}
-			state, written, err := store.MarkSessionTargetMissingIfCurrent(sessionID, detail, updatedAt, observedUpdatedAt)
-			if err != nil {
-				return missingTargetWrite{}, err
-			}
-			return missingTargetWrite{state: state, changed: written, detail: detail}, nil
-		})
-		if err == nil {
-			changed, committedAt = result, updatedAt
-			break
+		if session == nil {
+			return missingTargetWrite{}, nil
 		}
-		if checkRemoved {
-			slog.Warn("removed-host observation deferred until configuration refresh", "session_id", sessionID, "error", err)
-			return
+		if _, lost := controller.RemovedPlacementLoss(session, &config); !lost {
+			return missingTargetWrite{}, nil
 		}
-		r.reportMissingTargetRetry(sessionID, err, &failureReported)
-		if !sleepUnlessDone(ctx, 10*time.Second) {
-			return
-		}
+		state, written, err := store.MarkRemovedHostSessionMissingIfCurrent(sessionID, detail, updatedAt, observedUpdatedAt)
+		return missingTargetWrite{state: state, changed: written, detail: detail}, err
+	})
+	if err != nil {
+		slog.Warn("removed-host observation deferred until configuration refresh", "session_id", sessionID, "error", err)
+		return
 	}
 	admission.Release()
+	r.finishMissingTargetCommit(ctx, sessionID, result, updatedAt, true)
+}
+
+func (r *RuntimeState) finishMissingTargetCommit(ctx context.Context, sessionID string, changed missingTargetWrite, committedAt string, checkRemoved bool) {
+	failureReported := false
 	// Keep the committed outcome through reload retries. Rewriting would
 	// now return None and lose the one-time notice or Lost cleanup.
 	for {

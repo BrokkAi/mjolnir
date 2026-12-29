@@ -351,6 +351,10 @@ func smMissingWorkspaceTarget(t *testing.T, missing, restarted string) sessionty
 	}
 }
 
+func smRecordMissingTarget(context.Context, string, MissingTargetObservation) (bool, func(), error) {
+	return true, nil, nil
+}
+
 // Hard-won: #1444: a missing workspace kept producing alternating relay errors.
 func TestMissingWorkspaceActorParksUntilItsTargetChanges(t *testing.T) {
 	const child = "MJ_TEST_MISSING_WORKSPACE_ACTOR_CHILD"
@@ -373,6 +377,7 @@ func TestMissingWorkspaceActorParksUntilItsTargetChanges(t *testing.T) {
 		restarted := filepath.Join(directory, "worker-restarted")
 		target := smMissingWorkspaceTarget(t, missing, restarted)
 		manager := SpawnSessionManagerForTest(t, context.Background(), nil, nil)
+		manager.Control.InstallMissingTargetHandler(smRecordMissingTarget)
 		manager.Targets.SendReplace([]sessiontypes.RelaySessionTarget{target})
 		handle, err := manager.Control.WaitForSession(context.Background(), core.LeasedRelaySession, 5*time.Second)
 		if err != nil {
@@ -451,6 +456,7 @@ func TestMissingWorkspaceActorRetriesWhenRecoveryPlanChanges(t *testing.T) {
 	}
 	target := smMissingWorkspaceTarget(t, missing, restarted)
 	manager := SpawnSessionManagerForTest(t, context.Background(), nil, nil)
+	manager.Control.InstallMissingTargetHandler(smRecordMissingTarget)
 	manager.Targets.SendReplace([]sessiontypes.RelaySessionTarget{target})
 	handle, err := manager.Control.WaitForSession(context.Background(), core.LeasedRelaySession, 5*time.Second)
 	if err != nil {

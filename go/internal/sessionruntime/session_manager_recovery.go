@@ -278,8 +278,8 @@ const (
 // RecoverWorkerForSession probes the session's worker and restarts it when it
 // needs one. With allowRestart false it reads the same evidence but returns
 // RestartDeferred instead of launching a replacement.
-func RecoverWorkerForSession(ctx context.Context, gate *core.RecoveryGate, plan sessiontypes.WorkerRecoveryPlan, restartUnresponsive, allowRestart bool, sessionID *string, offer DeadWorkerPark) (WorkerRecoveryOutcome, error) {
-	return recoverWithPark(ctx, gate, plan, restartUnresponsive, allowRestart, sessionID, func(executor core.CancellableProcessExecutor) core.CommandExecutor { return executor }, offer)
+func RecoverWorkerForSession(ctx context.Context, gate *core.RecoveryGate, plan sessiontypes.WorkerRecoveryPlan, restartUnresponsive, allowRestart bool, sessionID *string, offer DeadWorkerPark, missingTarget MissingTargetHandler) (WorkerRecoveryOutcome, error) {
+	return recoverWithPark(ctx, gate, plan, restartUnresponsive, allowRestart, sessionID, func(executor core.CancellableProcessExecutor) core.CommandExecutor { return executor }, offer, missingTarget)
 }
 
 type recoveryWait struct {
@@ -316,10 +316,10 @@ func eligibleRecoverySession(id string, target core.TargetLocator) (*core.Sessio
 }
 
 func recoverWorkerForSession(ctx context.Context, gate *core.RecoveryGate, plan sessiontypes.WorkerRecoveryPlan, restartUnresponsive bool, sessionID *string, wrap func(core.CancellableProcessExecutor) core.CommandExecutor) (WorkerRecoveryOutcome, error) {
-	return recoverWithPark(ctx, gate, plan, restartUnresponsive, true, sessionID, wrap, nil)
+	return recoverWithPark(ctx, gate, plan, restartUnresponsive, true, sessionID, wrap, nil, nil)
 }
 
-func recoverWithPark(ctx context.Context, gate *core.RecoveryGate, plan sessiontypes.WorkerRecoveryPlan, restartUnresponsive, allowRestart bool, sessionID *string, wrap func(core.CancellableProcessExecutor) core.CommandExecutor, offer DeadWorkerPark) (WorkerRecoveryOutcome, error) {
+func recoverWithPark(ctx context.Context, gate *core.RecoveryGate, plan sessiontypes.WorkerRecoveryPlan, restartUnresponsive, allowRestart bool, sessionID *string, wrap func(core.CancellableProcessExecutor) core.CommandExecutor, offer DeadWorkerPark, missingTarget MissingTargetHandler) (WorkerRecoveryOutcome, error) {
 	if !allowRecoveryWithoutSession && sessionID == nil {
 		return WorkerRecoveryOutcome{}, errors.New("worker recovery requires a session identity")
 	}
@@ -461,6 +461,7 @@ func recoverWithPark(ctx context.Context, gate *core.RecoveryGate, plan sessiont
 		}
 		retriedPreparation, retriedControl := false, false
 		for {
+			var finish func()
 			outcome, err := func() (WorkerRecoveryOutcome, error) {
 				var attempt *core.RecoveryAttempt
 				if sessionID != nil {
@@ -485,8 +486,34 @@ func recoverWithPark(ctx context.Context, gate *core.RecoveryGate, plan sessiont
 				}
 				executor := core.NewCancellableProcessExecutor(cancelled).WithDeadline(workerRestartTimeout)
 				result, err := recoverWorkerWithAdmission(work, plan, restartUnresponsive, allowRestart, sessionID, admission, wrap(executor), state, staged, probe, &offer)
-				return result, err
+				if err != nil || sessionID == nil || (result.Kind != WorkerRecoveryOutcomeKindTargetMissing && result.Kind != WorkerRecoveryOutcomeKindWorkspaceMissing) {
+					return result, err
+				}
+				// The worker permit is released, but Move still cannot replace
+				// this placement until the conditional write has finished.
+				if attempt != nil && attempt.Cancelled() {
+					return WorkerRecoveryOutcome{Kind: WorkerRecoveryOutcomeKindSuppressed}, nil
+				}
+				if missingTarget == nil {
+					return WorkerRecoveryOutcome{}, errors.New("missing target handler is missing")
+				}
+				recorded, postCommit, err := missingTarget(work, *sessionID, MissingTargetObservation{
+					WorkspaceMissing: result.Kind == WorkerRecoveryOutcomeKindWorkspaceMissing,
+					Detail:           result.TargetMissing,
+					ObservedRevision: result.ObservedRevision,
+				})
+				if err != nil {
+					return WorkerRecoveryOutcome{}, err
+				}
+				if !recorded {
+					return WorkerRecoveryOutcome{Kind: WorkerRecoveryOutcomeKindSuppressed}, nil
+				}
+				finish = postCommit
+				return result, nil
 			}()
+			if finish != nil {
+				finish()
+			}
 			var needsInstall *launchfence.WorkerInstallRequired
 			probe, needsControl := errors.AsType[*recoveryControlNeeded](err)
 			if needsControl {

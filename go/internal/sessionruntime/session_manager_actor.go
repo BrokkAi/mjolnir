@@ -2151,7 +2151,11 @@ func (a *sessionActor) recoverWorker(cause error) {
 	if !a.recoverAfterParkRefusal && a.updates.DeadWorkerPark != nil {
 		offer, _ = a.updates.DeadWorkerPark.Get()
 	}
-	outcome, err := RecoverWorkerForSession(a.ctx, a.updates.SessionGate, plan, restartUnresponsive, a.restartDue(), &id, offer)
+	var missingTarget MissingTargetHandler
+	if a.updates.MissingTarget != nil {
+		missingTarget, _ = a.updates.MissingTarget.Get()
+	}
+	outcome, err := RecoverWorkerForSession(a.ctx, a.updates.SessionGate, plan, restartUnresponsive, a.restartDue(), &id, offer, missingTarget)
 	// This result supersedes any cause the previous probe found.
 	a.recoveryDetail = l10n.Message{}
 	if err != nil {
@@ -2232,8 +2236,8 @@ func (a *sessionActor) recoverWorker(cause error) {
 		a.schedule.after(reconnectDelay(a.reconnectDelayBase(), a.failures))
 	case WorkerRecoveryOutcomeKindSuppressed:
 		slog.Info("automatic worker recovery suppressed by durable lifecycle or target change", "session_id", id)
-		// Suppression performed no probe. Retry recovery on the next
-		// backed-off reconnect when ownership permits.
+		// A probe whose observation was rejected also needs a fresh
+		// attempt on the next backed-off reconnect.
 		a.lastRecoveryProbe = time.Time{}
 		// Only the desired-target owner retires this actor. Exiting here
 		// makes reconciliation respawn it with a fresh failure count,
@@ -2253,13 +2257,7 @@ func (a *sessionActor) recoverWorker(cause error) {
 		}
 		a.finalPending = nil
 		a.livePending = nil
-		failure := &wiretypes.ViewError{Kind: wiretypes.ViewErrorKindTargetMissing, Message: detail}
-		PublishView(id, client.ManagedSessionView{
-			Snapshot:         a.viewTx.Borrow().Snapshot,
-			Error:            failure,
-			WorkspaceMissing: outcome.Kind == WorkerRecoveryOutcomeKindWorkspaceMissing,
-			ObservedRevision: outcome.ObservedRevision,
-		}, a.viewTx, a.updates)
+		a.publishFailure(&wiretypes.ViewError{Kind: wiretypes.ViewErrorKindTargetMissing, Message: detail})
 	}
 	// Refusal, suppression and a park offer clear the probe timestamp.
 	// Only a completed probe ends a run of probe errors.
@@ -4158,9 +4156,6 @@ func observeWorkerReadiness(ctx context.Context, target *sessiontypes.RelaySessi
 // to published rows independent of that frontier, such as recipient renames.
 // Neither path needs to walk the transcript on each sync tick.
 func ViewIsUnchanged(current *client.ManagedSessionView, next *client.ManagedSessionView) bool {
-	if current.ObservedRevision != next.ObservedRevision || current.WorkspaceMissing != next.WorkspaceMissing {
-		return false
-	}
 	if current.TailRevision != next.TailRevision || current.Connected != next.Connected || !core.ValueEqual(current.Error, next.Error) {
 		return false
 	}

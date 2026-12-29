@@ -930,3 +930,74 @@ func TestAWorkerThatKeepsDyingBacksOffAndNamesItsExit(t *testing.T) {
 		t.Fatalf("state = %s, last error = %v", failed.State, failed.LastError)
 	}
 }
+
+func TestMissingWorkspaceActorRetriesUnrecordedLoss(t *testing.T) {
+	if !isolatedProjectionChild(t, "MJ_RECOVERY_UNRECORDED_LOSS_CHILD") {
+		return
+	}
+	writer := store.InstallIsolatedTestWriter()
+	defer writer.Shutdown()
+	smRegisterWithRecoveryTarget(t)
+	for _, tc := range []struct {
+		name string
+		err  error
+	}{
+		{"rejected", nil},
+		{"error", errors.New("recording failed")},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			a, _, _ := smRecoveryActor(t)
+			dir := t.TempDir()
+			probes := filepath.Join(dir, "probes")
+			t.Setenv("MJ_PROBES", probes)
+			plan := a.target.WorkerRecovery
+			plan.Workspace = &sessiontypes.WorkerWorkspace{Target: core.ManagedWorktreeTargetLocal{}, Directory: filepath.Join(dir, "missing")}
+			plan.LivenessProbe = smControlPlan(core.NewCommandSpec("sh", []string{"-c", `echo probe >> "$MJ_PROBES"; echo dead`}))
+			calls, finishes := 0, 0
+			a.updates.MissingTarget.Set(func(_ context.Context, id string, obs MissingTargetObservation) (bool, func(), error) {
+				calls++
+				if !obs.WorkspaceMissing || !a.updates.SessionGate.IsBusy(id) {
+					t.Errorf("expected workspace loss under recovery admission, got %+v", obs)
+				}
+				if calls == 1 {
+					return false, nil, tc.err
+				}
+				return true, func() {
+					finishes++
+					if a.updates.SessionGate.IsBusy(id) || a.targetMissing() {
+						t.Error("finish must run after admission release and before terminal publication")
+					}
+				}, nil
+			})
+			fail := func() {
+				t.Helper()
+				if a.tickFailed(NewRelayTransportDead("relay proxy exited")) {
+					t.Fatal("actor stopped")
+				}
+			}
+			a.failures = unreachableFailureThreshold - 1
+			start := time.Now()
+			fail()
+			delay := reconnectDelay(a.reconnectDelayBase(), a.failures)
+			if calls != 1 || a.targetMissing() || a.schedule.deadline.Before(start.Add(delay)) {
+				t.Fatalf("first loss: calls=%d view=%v reconnect in %v, want at least %v", calls, a.viewTx.Borrow().Error, a.schedule.deadline.Sub(start), delay)
+			}
+			if tc.err != nil {
+				if a.probeErrorStreak != 1 || a.recoveryProbeCooledDown() {
+					t.Fatal("recording error did not back off the probe")
+				}
+				fail()
+				if calls != 1 || a.targetMissing() {
+					t.Fatal("retried loss during probe cooldown")
+				}
+				a.recoveryClock(0, restartCooldownFor(1))
+			} else if !a.lastRecoveryProbe.IsZero() {
+				t.Fatal("rejected observation delayed the next probe")
+			}
+			fail()
+			if calls != 2 || finishes != 1 || !a.targetMissing() || smFileLines(t, probes) != 2 {
+				t.Fatalf("retry: calls=%d finishes=%d view=%v probes=%d", calls, finishes, a.viewTx.Borrow().Error, smFileLines(t, probes))
+			}
+		})
+	}
+}

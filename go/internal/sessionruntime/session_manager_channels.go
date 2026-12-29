@@ -468,6 +468,7 @@ type CoalescedUpdateSender struct {
 	SessionGate        *core.RecoveryGate
 	CredentialWakes    *CredentialWakes
 	HarnessFailure     *async.OnceLock[HarnessFailureHandler]
+	MissingTarget      *async.OnceLock[MissingTargetHandler]
 	SessionUnreachable *async.OnceLock[func(string)]
 	DeadWorkerPark     *async.OnceLock[DeadWorkerPark]
 	GuardianStage1     *async.OnceLock[GuardianStage1]
@@ -787,6 +788,7 @@ func CoalescedUpdateChannel() (CoalescedUpdateSender, *SessionManagerUpdates) {
 		SessionGate:         core.NewRecoveryGate(),
 		CredentialWakes:     NewCredentialWakes(),
 		HarnessFailure:      &async.OnceLock[HarnessFailureHandler]{},
+		MissingTarget:       &async.OnceLock[MissingTargetHandler]{},
 		SessionUnreachable:  &async.OnceLock[func(string)]{},
 		DeadWorkerPark:      &async.OnceLock[DeadWorkerPark]{},
 		GuardianStage1:      &async.OnceLock[GuardianStage1]{},

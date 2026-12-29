@@ -3691,7 +3691,7 @@ func TestLastChildDeletionRevisitsLostParent(t *testing.T) {
 	path := core.GoPreferencesPath()
 	resumeMust(t, os.MkdirAll(filepath.Dir(path), 0o755))
 	resumeMust(t, os.WriteFile(path, []byte("{"), 0o600))
-	state.persistMissingTarget(t.Context(), parent.ID, "gone", parent.UpdatedAt)
+	state.persistMissingTarget(t, parent.ID, "gone", parent.UpdatedAt)
 	if got := resumeDurableRecord(t, parent.ID).FailureKind(); got != core.SessionFailureTargetMissing {
 		t.Fatalf("loss evidence = %q", got)
 	}
@@ -3703,7 +3703,7 @@ func TestLastChildDeletionRevisitsLostParent(t *testing.T) {
 	if resumeDurableRecord(t, parent.ID) == nil {
 		t.Fatal("discard cascaded to a surviving child")
 	}
-	state.persistMissingTarget(t.Context(), child.ID, "gone", child.UpdatedAt)
+	state.persistMissingTarget(t, child.ID, "gone", child.UpdatedAt)
 	for _, id := range []string{child.ID, parent.ID} {
 		state.refreshBackgroundPolicies(t.Context(), tasks)
 		for result, ok := tasks.JoinNext(t.Context()); ok; result, ok = tasks.JoinNext(t.Context()) {

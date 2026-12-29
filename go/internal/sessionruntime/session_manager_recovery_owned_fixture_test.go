@@ -33,14 +33,15 @@ func ownedRecoveryChild(t *testing.T) bool {
 }
 
 type ownedRecoveryFixture struct {
-	offer    DeadWorkerPark
-	t        *testing.T
-	plan     sessiontypes.WorkerRecoveryPlan
-	record   worker.LaunchRecord
-	initial  worker.LaunchRecord
-	settings []byte
-	wrap     func(core.CancellableProcessExecutor) core.CommandExecutor
-	gate     *core.RecoveryGate
+	offer         DeadWorkerPark
+	missingTarget MissingTargetHandler
+	t             *testing.T
+	plan          sessiontypes.WorkerRecoveryPlan
+	record        worker.LaunchRecord
+	initial       worker.LaunchRecord
+	settings      []byte
+	wrap          func(core.CancellableProcessExecutor) core.CommandExecutor
+	gate          *core.RecoveryGate
 	// deferRestart runs recovery as the actor does while a restart waits.
 	deferRestart bool
 }
@@ -112,7 +113,7 @@ func (f *ownedRecoveryFixture) run(restart bool) (WorkerRecoveryOutcome, error) 
 			underlying = f.wrap(executor)
 		}
 		return &ownedRecoveryExecutor{CommandExecutor: underlying, f: f}
-	}, f.offer)
+	}, f.offer, f.missingTarget)
 }
 func (f *ownedRecoveryFixture) expect(restart bool, want WorkerRecoveryOutcomeKind) {
 	f.t.Helper()

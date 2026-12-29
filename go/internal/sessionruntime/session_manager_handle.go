@@ -43,6 +43,7 @@ type SessionManagerControl struct {
 	SessionGate        *core.RecoveryGate
 	CredentialWakes    *CredentialWakes
 	HarnessFailure     *async.OnceLock[HarnessFailureHandler]
+	MissingTarget      *async.OnceLock[MissingTargetHandler]
 	SessionUnreachable *async.OnceLock[func(string)]
 	DeadWorkerPark     *async.OnceLock[DeadWorkerPark]
 	GuardianStage1     *async.OnceLock[GuardianStage1]
@@ -400,6 +401,12 @@ func (c SessionManagerControl) InstallGuardianStage1(classifier GuardianStage1) 
 func (c SessionManagerControl) InstallHarnessFailureHandler(handler HarnessFailureHandler) {
 	if !c.HarnessFailure.Set(handler) {
 		panic("readiness failure handler installed once")
+	}
+}
+
+func (c SessionManagerControl) InstallMissingTargetHandler(handler MissingTargetHandler) {
+	if !c.MissingTarget.Set(handler) {
+		panic("missing target handler installed once")
 	}
 }
 

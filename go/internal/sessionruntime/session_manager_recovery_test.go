@@ -36,7 +36,7 @@ func init() {
 
 // recoverWorker is Rust's cfg(test) `recover_worker`.
 func recoverWorker(plan sessiontypes.WorkerRecoveryPlan, restartUnresponsive bool) (WorkerRecoveryOutcome, error) {
-	return RecoverWorkerForSession(context.Background(), core.NewRecoveryGate(), plan, restartUnresponsive, true, nil, nil)
+	return RecoverWorkerForSession(context.Background(), core.NewRecoveryGate(), plan, restartUnresponsive, true, nil, nil, nil)
 }
 
 // recoveryShell is the POSIX shell the recovery fixtures run their target

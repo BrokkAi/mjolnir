@@ -562,6 +562,11 @@ func TestWindowsRecoveryTypedMissingWorkingDirectoryIsWorkspaceMissing(t *testin
 	const diagnostic = "worker working directory " + directory + " is unavailable: system error 3"
 	owned, probe := windowsExitFixture(t, "windows-missing-directory")
 	owned.plan.Workspace = &sessiontypes.WorkerWorkspace{Directory: directory}
+	var observed MissingTargetObservation
+	owned.missingTarget = func(_ context.Context, _ string, obs MissingTargetObservation) (bool, func(), error) {
+		observed = obs
+		return true, nil, nil
+	}
 	exit := func(launch string) string {
 		return fmt.Sprintf(`{"launch_id":%q,"reason":%q,"harness_startup_failure":{"message":%q,"kind":"working_directory_unavailable","no_space":false}}`, launch, diagnostic, diagnostic)
 	}
@@ -582,8 +587,8 @@ func TestWindowsRecoveryTypedMissingWorkingDirectoryIsWorkspaceMissing(t *testin
 	if err != nil || record == nil {
 		t.Fatalf("session: %v", err)
 	}
-	if outcome.ObservedRevision == "" || outcome.ObservedRevision != record.UpdatedAt {
-		t.Errorf("workspace loss revision = %q, want %q", outcome.ObservedRevision, record.UpdatedAt)
+	if observed != (MissingTargetObservation{WorkspaceMissing: true, ObservedRevision: record.UpdatedAt}) {
+		t.Errorf("missing workspace observation = %+v, want only the marker and revision %q", observed, record.UpdatedAt)
 	}
 	if record.LastError != nil {
 		t.Errorf("worker diagnosis saved as LastError instead of awaiting the recovery-copy decision: %q", *record.LastError)
@@ -791,7 +796,7 @@ func TestWindowsRecoveryUnavailablePinGuidance(t *testing.T) {
 			outcome, err := recoverWithPark(context.Background(), core.NewRecoveryGate(), plan, false, test.allowRestart, nil, func(executor core.CancellableProcessExecutor) core.CommandExecutor {
 				fixture.CancellableProcessExecutor = executor
 				return fixture
-			}, nil)
+			}, nil, nil)
 			if fixture.probes != 2 || fixture.staged || fixture.restarted {
 				t.Errorf("unexpected recovery: %+v", fixture)
 			}
