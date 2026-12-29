@@ -531,11 +531,11 @@ func codexBoundedRequest(ctx context.Context, logger *slog.Logger, client **Code
 		}
 		failure := codexAsQueryError(err)
 		diagnostics := discardFailedClient(ctx, logger, client, failure.needsFreshClient())
-		refused := failure.nullRefreshAccount && codexGrantRefused(diagnostics, startedHere)
+		refused := codexGrantRefused(diagnostics, startedHere)
 		return codexRequestOutcome{
 			failure:              failure,
 			refused:              refused,
-			suspectCachedRefusal: !startedHere && !refused && failure.nullRefreshAccount && codexGrantRefused(diagnostics, true),
+			suspectCachedRefusal: !startedHere && !refused && codexGrantRefused(diagnostics, true),
 		}
 	case <-timer.C:
 	case <-ctx.Done():
@@ -619,25 +619,34 @@ func refreshLoginWithCacheRoot(ctx context.Context, logger *slog.Logger, client 
 	return nil
 }
 
-// In Codex 0.177.1 a 400 invalid_grant makes the refresh RPC return a
-// null account. A bad client or non-OAuth 400 leaves the account in use.
-// A 401, including one from a gateway, always gives a null account. Only
-// a grant-specific diagnostic distinguishes those refusals. On a cached
-// process a status line can still be in the pipe from a previous request,
-// so only a grant-specific diagnostic is conclusive there too.
+// In Codex 0.177.1 a recognized OAuth grant refusal logs either a
+// grant-specific reason sentence (during implicit refreshes) or a
+// `status=400 Bad Request` / `status=401 Unauthorized` line without a
+// `Encountered unknown response while refreshing token` warning. Gateway
+// 401s, non-OAuth 400s, and 5xx responses all log that warning under
+// `codex_login::auth::manager=warn`. On a cached process a status line
+// can still be in the pipe from a previous request, so only a
+// grant-specific sentence is conclusive there; status-only lines trigger
+// one fresh confirmation.
 func codexGrantRefused(diagnostics []string, startedHere bool) bool {
-	const manager = "codex_login::auth::manager: Failed to refresh token"
+	const manager = "codex_login::auth::manager: "
+	const failed = manager + "Failed to refresh token"
+	const unknown = manager + "Encountered unknown response while refreshing token"
 	const reason = ": Your access token could not be refreshed because your refresh token "
 	const signIn = ". Please log out and sign in again."
-	var badRequest, ambiguous bool
+	var statusRefusal, ambiguous bool
 	for _, line := range diagnostics {
-		_, detail, ok := strings.Cut(line, manager)
+		if strings.Contains(line, unknown) {
+			ambiguous = true
+			continue
+		}
+		_, detail, ok := strings.Cut(line, failed)
 		if !ok {
 			continue
 		}
 		switch detail {
-		case " status=400 Bad Request":
-			badRequest = true
+		case " status=400 Bad Request", " status=401 Unauthorized":
+			statusRefusal = true
 		case reason + "has expired" + signIn,
 			reason + "was revoked" + signIn,
 			reason + "was already used" + signIn:
@@ -646,7 +655,7 @@ func codexGrantRefused(diagnostics []string, startedHere bool) bool {
 			ambiguous = true
 		}
 	}
-	return startedHere && badRequest && !ambiguous
+	return startedHere && statusRefusal && !ambiguous
 }
 
 // spawnAppServer starts `codex app-server` from launcher, with the
@@ -659,10 +668,11 @@ func spawnAppServer(launcher, cwd string, env map[string]string) (*targets.Proxy
 	// login. An API key from the profile's environment or the daemon's own
 	// would let Codex use the key instead (#1160).
 	spec.EnvRemove = append([]string(nil), core.CodexCredentialEnvironment[:]...)
-	// Its stderr is kept for diagnostics. At error level app-server reports
-	// a rejected token refresh; a broader level inherited from the daemon
-	// would add HTTP request bodies that carry the refresh token.
-	core.SetEnvironmentForTarget(spec.Env, "RUST_LOG", "error", core.ThisMachineOS())
+	// Its stderr is kept for diagnostics. `codex_login::auth::manager=warn`
+	// adds "Encountered unknown response while refreshing token" when a 400
+	// or 401 was not a recognized OAuth refusal code, without logging HTTP
+	// request bodies or tokens.
+	core.SetEnvironmentForTarget(spec.Env, "RUST_LOG", "error,codex_login::auth::manager=warn", core.ThisMachineOS())
 	stdio, err := targets.SpawnProxy(&spec)
 	if err != nil {
 		if core.IsProgramNotFound(err) {
@@ -690,11 +700,10 @@ const (
 // codexQueryError is Rust's QueryError: expected and detail belong to
 // NotInstalled, detail also to Launch, protocol to Protocol.
 type codexQueryError struct {
-	kind               codexQueryErrorKind
-	expected           *string
-	detail             *string
-	protocol           codexProtocolError
-	nullRefreshAccount bool
+	kind     codexQueryErrorKind
+	expected *string
+	detail   *string
+	protocol codexProtocolError
 }
 
 type codexProtocolError int
@@ -776,8 +785,7 @@ func (e codexQueryError) Error() string {
 func classifyAccount(result any) error {
 	account, ok := jvGet(result, "account")
 	if !ok || account == nil {
-		required, _ := jvBool(jvGet(result, "requiresOpenaiAuth"))
-		return codexQueryError{kind: codexQueryNotSignedIn, nullRefreshAccount: ok && required}
+		return codexQueryError{kind: codexQueryNotSignedIn}
 	}
 	if kind, ok := jvStr(jvGet(account, "type")); ok && kind == "chatgpt" {
 		return nil

@@ -819,7 +819,9 @@ func TestCodexRetriesRefusedRenewalOnlyAfterRefreshTokenChanges(t *testing.T) {
 	// Codex 0.177.1 returns the same null account for rejected grants and
 	// transient failures. Only diagnostics from this renewal distinguish them.
 	const manager = "ERROR codex_login::auth::manager: Failed to refresh token"
+	const unknown = "\nWARN codex_login::auth::manager: Encountered unknown response while refreshing token"
 	const badRequest = manager + " status=400 Bad Request"
+	const unauthorized = manager + " status=401 Unauthorized"
 	for _, tc := range []struct {
 		name         string
 		diagnostic   string
@@ -829,8 +831,11 @@ func TestCodexRetriesRefusedRenewalOnlyAfterRefreshTokenChanges(t *testing.T) {
 	}{
 		{"bad request", badRequest, true, true, false},
 		{"cached bad request", badRequest, false, true, true},
+		{"recognized unauthorized", unauthorized, true, true, false},
+		{"cached recognized unauthorized", unauthorized, false, true, true},
 		{"already used", manager + ": Your access token could not be refreshed because your refresh token was already used. Please log out and sign in again.", true, true, false},
-		{"unauthorized", manager + " status=401 Unauthorized", false, false, false},
+		{"gateway unauthorized", unauthorized + unknown, false, false, false},
+		{"non-oauth bad request", badRequest + unknown, false, false, false},
 		{"forbidden", manager + " status=403 Forbidden", false, false, false},
 		{"earlier bad request", "", false, false, true},
 	} {
@@ -961,5 +966,57 @@ printf '%s\n' '{"id":2,"result":{"account":null,"requiresOpenaiAuth":true}}'
 		if codexMessage(request, "/params/refreshToken") != false {
 			t.Fatal("expected an ordinary quota read without proactive rotation")
 		}
+	}
+}
+
+func TestRateLimitsReadImplicitRefreshRefusalStopsQuotaPollsUntilTheGrantChanges(t *testing.T) {
+	const manager = "ERROR codex_login::auth::manager: Failed to refresh token"
+	const unknown = "\nWARN codex_login::auth::manager: Encountered unknown response while refreshing token"
+	for _, tc := range []struct {
+		name       string
+		diagnostic string
+		refused    bool
+	}{
+		{"already used sentence", manager + ": Your access token could not be refreshed because your refresh token was already used. Please log out and sign in again.", true},
+		{"recognized unauthorized", manager + " status=401 Unauthorized", true},
+		{"gateway unauthorized", manager + " status=401 Unauthorized" + unknown, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			directory := t.TempDir()
+			path := filepath.Join(directory, "auth.json")
+			if err := os.WriteFile(path, []byte(`{"tokens":{"access_token":"opaque","refresh_token":"original"}}`), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			environment, log := fakeCodexAppServer(directory, `#!/bin/sh
+echo started >> "$CODEX_USAGE_TEST_LOG.starts"
+IFS= read -r line || exit 1
+printf '%s\n' '{"id":1,"result":{}}'
+IFS= read -r line || exit 1
+IFS= read -r line || exit 1
+printf '%s\n' "$line" >> "$CODEX_USAGE_TEST_LOG"
+printf '%s\n' '{"id":2,"result":{"account":{"type":"chatgpt","planType":"plus"}}}'
+IFS= read -r line || exit 1
+printf '%s\n' "$line" >> "$CODEX_USAGE_TEST_LOG"
+printf '%s\n' "$RL_ERROR" >&2
+printf '%s\n' '{"id":3,"error":{"code":-32603,"message":"failed to fetch codex rate limits: 401 Unauthorized"}}'
+`)
+			environment["RL_ERROR"] = tc.diagnostic
+			wantStarts := []int{1, 1, 2}
+			if !tc.refused {
+				wantStarts = []int{1, 2, 3}
+			}
+			for i, want := range wantStarts {
+				if i == 2 {
+					replaceRefreshToken(t, path, "original")
+				}
+				outcome := pollCodexProfile(t.Context(), directory, environment)
+				if outcome.Report.Error == nil {
+					t.Fatalf("poll %d: expected error", i)
+				}
+				if got := codexStarts(log); got != want {
+					t.Fatalf("poll %d: got %d app-server starts, want %d", i, got, want)
+				}
+			}
+		})
 	}
 }
