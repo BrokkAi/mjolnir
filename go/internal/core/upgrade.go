@@ -493,11 +493,13 @@ func (g *Gate) WaitForResumableWaiterForTest(ctx context.Context) error {
 }
 
 // ExpireDrainForTest ends the current drain as if its client stopped
-// asking.
+// asking. Clearing the timestamp rather than backdating it keeps a real-clock
+// drain from looking unexpired inside a later testing/synctest bubble, whose
+// synthetic clock starts in 2000.
 func (g *Gate) ExpireDrainForTest() {
 	g.mu.Lock()
-	expired := time.Now().Add(-drainLapse)
-	g.state.drainRequested = &expired
+	g.state.drainRequested = nil
+	g.state.handoffWait = nil
 	g.publishLocked()
 	g.mu.Unlock()
 }
