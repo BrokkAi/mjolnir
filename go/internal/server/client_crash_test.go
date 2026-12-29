@@ -59,16 +59,10 @@ func TestClientCrashHandoff(t *testing.T) {
 			t.Fatal(err)
 		}
 		c.Close()
-		// Crash once the policy's file has replaced the header-only one.
-		for deadline := time.Now().Add(30 * time.Second); ; {
+		// Crash once the policy's file is registered.
+		for deadline := time.Now().Add(30 * time.Second); client.CrashCaptureFileForTest() == ""; {
 			if time.Now().After(deadline) {
 				t.Fatal("capture never followed the daemon's policy")
-			}
-			files, _ := filepath.Glob(filepath.Join(dir, "*.crash"))
-			if len(files) == 1 {
-				if data, err := os.ReadFile(files[0]); err == nil && bytes.Contains(data, []byte(`"capture":"local"`)) {
-					break
-				}
 			}
 			time.Sleep(5 * time.Millisecond)
 		}
@@ -104,8 +98,8 @@ func TestClientCrashHandoff(t *testing.T) {
 		t.Fatalf("policy requests %d", n)
 	}
 	files, err := filepath.Glob(filepath.Join(core.DataLayoutAt(tmp).LogsDir(), "*.crash"))
-	// The policy's file replaced the header-only one registered at start.
-	if err != nil || len(files) != 1 {
+	// The off file registered at start, and the policy's file.
+	if err != nil || len(files) != 2 {
 		t.Fatalf("files %v err %v stderr %s", files, err, out.Stderr)
 	}
 	pattern := regexp.MustCompile(fmt.Sprintf(`^mj-cli-%d-([0-9]+)-([a-f0-9]{32})\.crash$`, out.Status.Pid()))
@@ -130,6 +124,7 @@ func TestClientCrashHandoff(t *testing.T) {
 		switch {
 		case h.Capture == telemetry.CaptureLocal && h.Executable != "" && h.InstanceID == daemonA && crashed && category == "panic" && sample == nil:
 			name, nonce, sample = filepath.Base(file), h.Launch, data
+		case h.Capture == telemetry.CaptureOff && !crashed:
 		default:
 			t.Fatalf("unexpected capture %s", data)
 		}

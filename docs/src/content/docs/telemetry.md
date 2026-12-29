@@ -38,8 +38,10 @@ the facts an event contains, with stack frames checked against the `mj`
 executable on that computer, so this also works when the daemon runs over SSH or
 in a container. A crash goes only to the daemon whose decision covered it: after
 you switch to another daemon, earlier crash files wait until you use the first
-one again. `DO_NOT_TRACK` or `CI` in the client's environment stops it from
-sending anything. A process that exits normally removes its crash file. A crash
+one again. When the daemon restarts, an open dashboard captures crashes off
+until the new daemon answers, then follows its decision. `DO_NOT_TRACK` or `CI`
+in the client's environment stops it from sending anything. A process that
+exits normally, even with an error, removes its crash file. A crash
 file stays on disk, marked `.crash.handled` after the daemon has taken or
 declined it.
 
@@ -125,6 +127,7 @@ Some failures do not produce an event:
 - A worker crash before it owns its root directory.
 - A dashboard or command crash before the process has the daemon's answer on how to capture crashes, or in a command that never connects. Its crash file stays a local diagnostic.
 - A dashboard or command crash whose file no later connected `mj` process reads, for example because every later command exits before the handover finishes.
+- A dashboard crash after the daemon restarted and before the new daemon answered.
 - A process killed with `SIGKILL`, a power loss, or another death without a Go crash trace.
 - A worker crash when no later worker runs from the same root, such as when the target is gone or the session is destroyed, or when only lifecycle operations attach to it.
 - An error still waiting in memory when the daemon stops or dies, before it is written to a file. The error that ends a daemon run is logged after collection has stopped, so it stays in the daemon's log only.

@@ -3,6 +3,7 @@ package client
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"io"
 	"net"
 	"net/http"
@@ -122,11 +123,8 @@ func waitCapture(t *testing.T, c *crashCapture, cond func(*crashCapture) bool) {
 	}
 }
 
-func activeHeader(t *testing.T, c *crashCapture) telemetry.CrashHeader {
+func crashHeader(t *testing.T, path string) telemetry.CrashHeader {
 	t.Helper()
-	c.mu.Lock()
-	path := c.active
-	c.mu.Unlock()
 	data, err := os.ReadFile(path)
 	if err != nil {
 		t.Fatal(err)
@@ -138,6 +136,15 @@ func activeHeader(t *testing.T, c *crashCapture) telemetry.CrashHeader {
 	}
 	return h
 }
+
+// enabledFile is the registered policy file, "" while capture is off.
+func enabledFile(c *crashCapture) string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.enabled
+}
+
+func applied(c *crashCapture) bool { return c.current != nil && c.current.applied }
 
 // startTestCapture registers this process's capture in a fresh data
 // directory, with or without its logs directory.
@@ -166,21 +173,37 @@ func startTestCapture(t *testing.T, logs bool) (*crashCapture, string) {
 	return c, dir
 }
 
-func crashFiles(t *testing.T, dir string) []string {
+// crashFiles is the crash files in dir other than the off file registered
+// at start.
+func crashFiles(t *testing.T, c *crashCapture, dir string) []string {
 	t.Helper()
 	files, err := filepath.Glob(filepath.Join(dir, "*.crash"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	return files
+	c.mu.Lock()
+	off := c.offPath
+	c.mu.Unlock()
+	var others []string
+	for _, file := range files {
+		if file != off {
+			others = append(others, file)
+		}
+	}
+	return others
 }
 
-// The policy a daemon answers on its HTTP API decides capture, whatever the
-// connection asked for Identity, and only a daemon start or SSH forward not
-// asked before starts an attempt.
+// forward is an SSH forward whose HTTP proxy is server.
+func forward(server *httptest.Server) *SshLease {
+	return &SshLease{httpProxy: &SshHttpProxy{address: netip.MustParseAddrPort(strings.TrimPrefix(server.URL, "http://")), token: "proxy"}}
+}
+
+// The policy a daemon start answers on its HTTP API decides capture until
+// another start is observed. Only that start's own answer stands for it.
 func TestClientCrashPolicyAttempts(t *testing.T) {
 	daemon := telemetry.ClientCrashInstanceID("daemon")
 	local := telemetry.ClientCrashPolicy{Capture: telemetry.CaptureLocal, InstanceID: daemon}
+	off := telemetry.ClientCrashPolicy{Capture: telemetry.CaptureOff, InstanceID: daemon}
 	const pid = 4242
 
 	t.Run("identity", func(t *testing.T) {
@@ -208,17 +231,57 @@ func TestClientCrashPolicyAttempts(t *testing.T) {
 		// A control-protocol command: the daemon closes the connection as
 		// soon as it has answered Identity.
 		identifyOverPipe(t, pid, "start-1")
-		waitCapture(t, c, func(c *crashCapture) bool { return c.settled && c.current == nil })
-		if h := activeHeader(t, c); h.Capture != telemetry.CaptureLocal || h.InstanceID != daemon || h.Executable == "" {
+		waitCapture(t, c, func(c *crashCapture) bool { return applied(c) && c.enabled != "" })
+		if h := crashHeader(t, enabledFile(c)); h.Capture != telemetry.CaptureLocal || h.InstanceID != daemon || h.Executable == "" {
 			t.Fatalf("header %+v", h)
 		}
-		// The policy file replaced the header-only one.
-		if files := crashFiles(t, dir); len(files) != 1 {
+		if files := crashFiles(t, c, dir); len(files) != 1 {
 			t.Fatalf("files %v", files)
 		}
+		// The applied start is not asked again.
 		identifyOverPipe(t, pid, "start-1")
 		if n := requests.Load(); n != 1 {
-			t.Fatalf("policy requests %d after settling", n)
+			t.Fatalf("policy requests %d after applying", n)
+		}
+	})
+
+	t.Run("restarted", func(t *testing.T) {
+		c, dir := startTestCapture(t, true)
+		answers := make(chan telemetry.ClientCrashPolicy)
+		var requests atomic.Int32
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			requests.Add(1)
+			answerPolicy(t, w, <-answers)
+		}))
+		defer server.Close()
+		defer close(answers)
+		publishAPI(t, server, pid, "start-1")
+		identifyOverPipe(t, pid, "start-1")
+		answers <- local
+		waitCapture(t, c, func(c *crashCapture) bool { return applied(c) && c.enabled != "" })
+		first := enabledFile(c)
+		// A new daemon start returns capture to off before it is asked,
+		// and while its answer is pending.
+		publishAPI(t, server, pid, "start-2")
+		identifyOverPipe(t, pid, "start-2")
+		if enabled := enabledFile(c); enabled != "" {
+			t.Fatalf("capture follows the previous start while the new one is asked: %s", enabled)
+		}
+		if _, err := os.Stat(first); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("previous policy file remains: %v", err)
+		}
+		answers <- off
+		waitCapture(t, c, func(c *crashCapture) bool { return applied(c) && c.current.daemon.instance == "start-2" })
+		if enabled := enabledFile(c); enabled != "" || len(crashFiles(t, c, dir)) != 0 {
+			t.Fatalf("capture under an off start: %s", enabled)
+		}
+		// From off back to on with a third start.
+		publishAPI(t, server, pid, "start-3")
+		identifyOverPipe(t, pid, "start-3")
+		answers <- local
+		waitCapture(t, c, func(c *crashCapture) bool { return applied(c) && c.enabled != "" })
+		if h := crashHeader(t, enabledFile(c)); h.Capture != telemetry.CaptureLocal || len(crashFiles(t, c, dir)) != 1 || requests.Load() != 3 {
+			t.Fatalf("header %+v requests %d", h, requests.Load())
 		}
 	})
 
@@ -236,24 +299,24 @@ func TestClientCrashPolicyAttempts(t *testing.T) {
 			case <-release:
 			}
 			<-release
-			answerPolicy(t, w, telemetry.ClientCrashPolicy{Capture: telemetry.CaptureOff, InstanceID: daemon})
+			answerPolicy(t, w, off)
 		}))
 		defer stalled.Close()
 		defer close(release)
 		healthy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { answerPolicy(t, w, local) }))
 		defer healthy.Close()
-		forward := func(server *httptest.Server) *SshLease {
-			return &SshLease{httpProxy: &SshHttpProxy{address: netip.MustParseAddrPort(strings.TrimPrefix(server.URL, "http://")), token: "proxy"}}
-		}
 		identity := DaemonIdentity{InstanceID: "start-1"}
 		first := forward(stalled)
 		observeDaemon(crashEndpoint{identity: identity, ssh: true, lease: first})
 		<-entered
+		c.mu.Lock()
+		stale := c.current
+		c.mu.Unlock()
 		// The same daemon through the same forward joins the pending attempt.
 		observeDaemon(crashEndpoint{identity: identity, ssh: true, lease: first})
 		// A new forward to the same daemon replaces it without waiting.
 		observeDaemon(crashEndpoint{identity: identity, ssh: true, lease: forward(healthy)})
-		waitCapture(t, c, func(c *crashCapture) bool { return c.settled })
+		waitCapture(t, c, func(c *crashCapture) bool { return applied(c) && c.enabled != "" })
 		select {
 		case <-cancelled:
 		case <-time.After(10 * time.Second):
@@ -263,12 +326,54 @@ func TestClientCrashPolicyAttempts(t *testing.T) {
 			t.Fatal("a pending attempt for the same forward was asked again")
 		}
 		release <- struct{}{}
-		waitCapture(t, c, func(c *crashCapture) bool { return c.current == nil })
-		if h := activeHeader(t, c); h.Capture != telemetry.CaptureLocal {
+		// A replaced attempt that completes anyway installs nothing.
+		path, f, ok := c.create(off)
+		if !ok {
+			t.Fatal("create")
+		}
+		if c.apply(stale, path, f, false) {
+			t.Fatal("a replaced attempt applied its answer")
+		}
+		_ = f.Close()
+		_ = os.Remove(path)
+		if h := crashHeader(t, enabledFile(c)); h.Capture != telemetry.CaptureLocal {
 			t.Fatalf("header %+v", h)
 		}
-		if files := crashFiles(t, dir); len(files) != 1 {
+		if files := crashFiles(t, c, dir); len(files) != 1 {
 			t.Fatalf("files %v", files)
+		}
+	})
+
+	t.Run("unanswered", func(t *testing.T) {
+		// A forward answers 502 when it cannot reach the daemon; that is
+		// not the daemon's answer, so the next Identity asks again. A
+		// daemon without the route answers 404, which stands for its start.
+		c, _ := startTestCapture(t, true)
+		var requests atomic.Int32
+		statuses := []int{http.StatusBadGateway, 0}
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if status := statuses[requests.Add(1)-1]; status != 0 {
+				w.WriteHeader(status)
+				return
+			}
+			answerPolicy(t, w, local)
+		}))
+		defer server.Close()
+		lease := forward(server)
+		identity := DaemonIdentity{InstanceID: "start-1"}
+		observeDaemon(crashEndpoint{identity: identity, ssh: true, lease: lease})
+		waitCapture(t, c, func(c *crashCapture) bool { return c.current == nil && requests.Load() == 1 })
+		observeDaemon(crashEndpoint{identity: identity, ssh: true, lease: lease})
+		waitCapture(t, c, func(c *crashCapture) bool { return applied(c) && c.enabled != "" })
+
+		old := httptest.NewServer(http.NotFoundHandler())
+		defer old.Close()
+		replaced := forward(old)
+		observeDaemon(crashEndpoint{identity: DaemonIdentity{InstanceID: "start-2"}, ssh: true, lease: replaced})
+		waitCapture(t, c, func(c *crashCapture) bool { return applied(c) && c.current.daemon.instance == "start-2" })
+		observeDaemon(crashEndpoint{identity: DaemonIdentity{InstanceID: "start-2"}, ssh: true, lease: replaced})
+		if enabled := enabledFile(c); enabled != "" || requests.Load() != 2 {
+			t.Fatalf("enabled %q requests %d", enabled, requests.Load())
 		}
 	})
 
@@ -299,12 +404,12 @@ func TestClientCrashPolicyAttempts(t *testing.T) {
 		waitCapture(t, c, func(c *crashCapture) bool { return c.current == nil })
 		identifyOverPipe(t, pid, "start-2")
 		c.mu.Lock()
-		active, settled := c.active, c.settled
+		enabled, offFile := c.enabled, c.off
 		c.mu.Unlock()
-		if active != "" || settled || requests.Load() != 1 {
-			t.Fatalf("active %q settled %v requests %d", active, settled, requests.Load())
+		if enabled != "" || offFile != nil || requests.Load() != 1 {
+			t.Fatalf("enabled %q off %v requests %d", enabled, offFile, requests.Load())
 		}
-		if files := crashFiles(t, dir); len(files) != 0 {
+		if files, _ := filepath.Glob(filepath.Join(dir, "*.crash")); len(files) != 0 {
 			t.Fatalf("files %v", files)
 		}
 	})
@@ -322,18 +427,15 @@ func TestClientCrashPolicyAttempts(t *testing.T) {
 		publishAPI(t, server, pid, "start-1")
 		identifyOverPipe(t, pid, "start-1")
 		waitCapture(t, c, func(c *crashCapture) bool { return c.current == nil && requests.Load() == 1 })
-		c.mu.Lock()
-		active, settled := c.active, c.settled
-		c.mu.Unlock()
-		if active != "" || settled {
-			t.Fatalf("active %q settled %v", active, settled)
+		if enabled := enabledFile(c); enabled != "" {
+			t.Fatalf("enabled %q", enabled)
 		}
 		if err := core.CreateOwnerOnlyDirectory(dir); err != nil {
 			t.Fatal(err)
 		}
 		identifyOverPipe(t, pid, "start-1")
-		waitCapture(t, c, func(c *crashCapture) bool { return c.settled && c.current == nil })
-		if h := activeHeader(t, c); h.Capture != telemetry.CaptureLocal || requests.Load() != 2 {
+		waitCapture(t, c, func(c *crashCapture) bool { return applied(c) && c.enabled != "" })
+		if h := crashHeader(t, enabledFile(c)); h.Capture != telemetry.CaptureLocal || requests.Load() != 2 {
 			t.Fatalf("header %+v requests %d", h, requests.Load())
 		}
 	})

@@ -57,10 +57,6 @@ var crashExecutable = sync.OnceValue(func() string {
 	return digest
 })
 
-// CrashExecutable is the digest crash headers record for this executable,
-// computed once per process.
-func CrashExecutable() string { return crashExecutable() }
-
 // OpenCrashFile registers a fresh crash file or reopens one after re-exec.
 func OpenCrashFile(path string, header CrashHeader, appendOnly bool) error {
 	var f *os.File
@@ -83,14 +79,15 @@ func OpenCrashFile(path string, header CrashHeader, appendOnly bool) error {
 
 // CreateCrashFile creates a new crash file holding only its header. The
 // caller registers it with RegisterCrashFile and closes it; a file that
-// could not be written is removed.
+// could not be written is removed. The executable is hashed before the
+// file exists, so an exit during the hash leaves no file behind.
 func CreateCrashFile(path string, header CrashHeader) (*os.File, error) {
+	if header.Capture == CaptureLocal || header.Capture == CaptureUpload {
+		header.Executable = crashExecutable()
+	}
 	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
 	if err != nil {
 		return nil, err
-	}
-	if header.Capture == CaptureLocal || header.Capture == CaptureUpload {
-		header.Executable = crashExecutable()
 	}
 	data, err := json.Marshal(header)
 	if err == nil {

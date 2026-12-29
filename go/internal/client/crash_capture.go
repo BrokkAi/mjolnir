@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net/http"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -24,9 +25,8 @@ import (
 )
 
 // crashCapture is this process's one owner of client crash capture: the
-// registered crash file, the daemon policy it was captured under, and the
-// background attempt that asks a daemon for that policy and hands over
-// earlier crashes.
+// file the runtime writes crashes to, and the observation of the daemon
+// start whose policy that file follows.
 type crashCapture struct {
 	dir, process string
 	id           core.WorkerIdentity
@@ -36,29 +36,35 @@ type crashCapture struct {
 	cancel context.CancelFunc
 
 	mu sync.Mutex
-	// active is the file the runtime writes crashes to, "" when none.
-	active string
-	// settled: capture follows a daemon's deliberate answer, or the
-	// environment forbids reporting. No attempt starts after it.
-	settled bool
+	// off is the capture-off file registered at start, kept open so the
+	// runtime can switch back to it; nil when it could not be created.
+	off     *os.File
+	offPath string
+	// enabled is the registered file of a daemon start's local or upload
+	// policy, "" while the runtime writes to off.
+	enabled string
+	// current observes the daemon start whose policy capture follows or
+	// is being asked; nil before the first or after a failed attempt.
+	current *crashObservation
+	// vetoed: DO_NOT_TRACK or CI forbids reporting for the whole process.
+	vetoed bool
 	// closed: the process finished normally.
 	closed bool
-	// current is the running attempt; last is the daemon the latest attempt
-	// asked, which is not asked again.
-	current *crashAttempt
-	last    crashDaemon
 }
 
-// crashDaemon names one daemon start reached through one connection: a new
-// daemon start or a new SSH forward is a different one. The weak pointer
-// names the forward without keeping it open.
+// crashDaemon names one daemon start reached through one connection. The
+// weak pointer names the SSH forward without keeping it open.
 type crashDaemon struct {
 	instance string
 	lease    weak.Pointer[SshLease]
 }
 
-type crashAttempt struct {
-	cancel context.CancelFunc
+// crashObservation is one daemon start's policy: pending while its attempt
+// asks for it, applied once capture follows the answer.
+type crashObservation struct {
+	daemon  crashDaemon
+	cancel  context.CancelFunc
+	applied bool
 }
 
 // crashEndpoint is what an attempt needs from the connection that observed
@@ -87,17 +93,17 @@ func StartCrashCapture(kind ProcessKind) {
 	if path, f, ok := c.create(telemetry.ClientCrashPolicy{Capture: telemetry.CaptureOff}); ok {
 		if err := telemetry.RegisterCrashFile(f); err != nil {
 			slog.Warn("register client crash file", "error", err)
+			_ = f.Close()
 			_ = removeExpiredLog(path)
 		} else {
-			c.active = path
+			c.off, c.offPath = f, path
 		}
-		_ = f.Close()
 	}
 	registeredCrash.Store(c)
 }
 
 // FinishCrashCapture stops capture after a normal exit, cancels any attempt
-// without waiting for it, and removes the file, which holds no crash. It
+// without waiting for it, and removes the files, which hold no crash. It
 // must not run while a panic unwinds: the runtime writes the crash after
 // deferred calls.
 func FinishCrashCapture() {
@@ -112,17 +118,23 @@ func FinishCrashCapture() {
 	}
 	c.closed = true
 	c.cancel()
-	active := c.active
-	c.active = ""
-	if active != "" {
-		if err := telemetry.StopCrashCapture(); err != nil {
-			slog.Warn("stop client crash capture", "error", err)
-			active = ""
-		}
+	var files []string
+	if err := telemetry.StopCrashCapture(); err != nil {
+		// The runtime may still write to a file; keep both.
+		slog.Warn("stop client crash capture", "error", err)
+	} else {
+		files = []string{c.enabled, c.offPath}
 	}
+	if c.off != nil {
+		_ = c.off.Close()
+	}
+	c.off, c.offPath, c.enabled = nil, "", ""
 	c.mu.Unlock()
-	if active != "" {
-		if err := removeExpiredLog(active); err != nil {
+	for _, path := range files {
+		if path == "" {
+			continue
+		}
+		if err := removeExpiredLog(path); err != nil {
 			slog.Warn("remove client crash file", "error", err)
 		}
 	}
@@ -149,58 +161,106 @@ func (c *crashCapture) create(policy telemetry.ClientCrashPolicy) (string, *os.F
 }
 
 // observeDaemon is called after a daemon answered Identity on a connection.
-// It starts an attempt for a daemon not asked before, cancelling one still
-// running for another, and never waits.
+// It never waits.
 func observeDaemon(endpoint crashEndpoint) {
 	if c := registeredCrash.Load(); c != nil {
 		c.observe(endpoint)
 	}
 }
 
+// observe starts an attempt for a daemon start not yet applied. A start
+// already applied, or pending through the same forward, needs nothing. A
+// different start first returns capture to the off file, so no crash is
+// captured under the previous start's policy while the new one is asked.
 func (c *crashCapture) observe(endpoint crashEndpoint) {
 	daemon := crashDaemon{instance: endpoint.identity.InstanceID, lease: weak.Make(endpoint.lease)}
 	c.mu.Lock()
-	if c.closed || c.settled || daemon == c.last {
+	if c.closed || c.vetoed {
 		c.mu.Unlock()
 		return
 	}
-	if c.current != nil {
-		c.current.cancel()
+	stale := ""
+	if current := c.current; current != nil {
+		if current.daemon.instance == daemon.instance && (current.applied || current.daemon.lease == daemon.lease) {
+			c.mu.Unlock()
+			return
+		}
+		current.cancel()
+		if current.daemon.instance != daemon.instance {
+			stale = c.captureOffLocked()
+		}
 	}
 	ctx, cancel := context.WithCancel(c.ctx)
-	attempt := &crashAttempt{cancel: cancel}
-	c.current, c.last = attempt, daemon
+	observation := &crashObservation{daemon: daemon, cancel: cancel}
+	c.current = observation
 	c.mu.Unlock()
+	removeSupersededCrash(stale)
 	go func() {
 		defer runtime.KeepAlive(endpoint.lease)
-		defer c.release(attempt)
+		defer c.release(observation)
 		defer func() {
 			if p := async.CapturePanic(recover()); p != nil {
 				slog.Error("client crash handoff panicked", "panic", p.Error(), "stack", p.Stack)
 			}
 		}()
-		c.run(ctx, attempt, endpoint)
+		c.run(ctx, observation, endpoint)
 	}()
 }
 
-// release ends attempt, if it is still the current one.
-func (c *crashCapture) release(attempt *crashAttempt) {
+// captureOffLocked makes the runtime write crashes to the off file, or to
+// nothing when there is none, and returns the enabled file it replaced.
+func (c *crashCapture) captureOffLocked() string {
+	if c.enabled == "" {
+		return ""
+	}
+	var err error
+	if c.off != nil {
+		err = telemetry.RegisterCrashFile(c.off)
+	} else {
+		err = telemetry.StopCrashCapture()
+	}
+	if err != nil {
+		slog.Warn("return client crash capture to off", "error", err)
+		if err := telemetry.StopCrashCapture(); err != nil {
+			slog.Warn("stop client crash capture", "error", err)
+			return ""
+		}
+	}
+	stale := c.enabled
+	c.enabled = ""
+	return stale
+}
+
+func removeSupersededCrash(path string) {
+	if path == "" {
+		return
+	}
+	if err := removeExpiredLog(path); err != nil {
+		slog.Warn("remove superseded client crash file", "error", err)
+	}
+}
+
+// release ends observation's attempt. An attempt that ended without an
+// answer for its start lets the next Identity ask again.
+func (c *crashCapture) release(observation *crashObservation) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	attempt.cancel()
-	if c.current == attempt {
+	observation.cancel()
+	if c.current == observation && !observation.applied {
 		c.current = nil
 	}
 }
 
 const clientCrashPath = "/api/v1/telemetry/client-crash"
 
-// run asks the daemon for its policy, captures under it, and then hands over
-// earlier crashes once. Whatever the daemon start answers stands for that
-// start; a failure before it answers lets the next Identity ask again.
-func (c *crashCapture) run(ctx context.Context, attempt *crashAttempt, endpoint crashEndpoint) {
+// run asks the daemon start for its policy, captures under it, and then
+// hands over earlier crashes once. Only the daemon's own answer stands for
+// its start: a missing endpoint, a transport failure, a server error (an
+// SSH forward answers 502 for an unreachable daemon) or a local file
+// failure leaves the observation pending, so the next Identity asks again.
+func (c *crashCapture) run(ctx context.Context, observation *crashObservation, endpoint crashEndpoint) {
 	if telemetry.EnvironmentVetoes(os.Getenv) {
-		if c.settle(attempt, telemetry.ClientCrashPolicy{}, "", nil) {
+		if c.apply(observation, "", nil, true) {
 			c.scan(ctx, nil, telemetry.ClientCrashPolicy{})
 		}
 		return
@@ -208,29 +268,31 @@ func (c *crashCapture) run(ctx context.Context, attempt *crashAttempt, endpoint 
 	baseURL, token, ok, err := directAPIEndpoint(endpoint.ssh, endpoint.lease, endpoint.pid, &endpoint.identity)
 	if err != nil || !ok {
 		slog.Debug("no daemon endpoint for client crashes", "error", err)
-		c.forget(attempt)
 		return
 	}
 	api, err := NewHttpDaemonClient(baseURL, token)
 	if err != nil {
 		slog.Debug("connect for client crashes", "error", err)
-		c.forget(attempt)
 		return
 	}
 	policy, err := httpPostJSONPrivate[telemetry.ClientCrashPolicy](ctx, api, clientCrashPath, telemetry.ClientCrashRequest{})
 	if err != nil {
 		slog.Debug("query client crash policy", "error", err)
-		var answered *HttpApiError
-		if !errors.As(err, &answered) {
-			c.forget(attempt)
+		var refused *HttpApiError
+		if errors.As(err, &refused) && refused.Status < http.StatusInternalServerError {
+			// A daemon without the route, or one that refuses it, captures
+			// nothing for this start.
+			c.apply(observation, "", nil, false)
 		}
 		return
 	}
 	if !policy.Deliberate() {
+		// The daemon could not decide at start; capture stays off for it.
+		c.apply(observation, "", nil, false)
 		return
 	}
 	if policy.Capture == telemetry.CaptureOff {
-		if c.settle(attempt, policy, "", nil) {
+		if c.apply(observation, "", nil, false) {
 			c.scan(ctx, api, policy)
 		}
 		return
@@ -239,11 +301,9 @@ func (c *crashCapture) run(ctx context.Context, attempt *crashAttempt, endpoint 
 	// normal exit never waits for them.
 	path, f, ok := c.create(policy)
 	if !ok {
-		// A local failure: the next Identity may try this daemon again.
-		c.forget(attempt)
 		return
 	}
-	installed := c.settle(attempt, policy, path, f)
+	installed := c.apply(observation, path, f, false)
 	if err := f.Close(); err != nil && installed {
 		slog.Debug("close registered client crash file", "error", err)
 	}
@@ -254,44 +314,44 @@ func (c *crashCapture) run(ctx context.Context, attempt *crashAttempt, endpoint 
 	c.scan(ctx, api, policy)
 }
 
-// settle makes capture follow policy if attempt is still current and the
-// process has not finished: with a file, it registers it in place of the
-// active one. It reports whether capture is now settled by this attempt.
-func (c *crashCapture) settle(attempt *crashAttempt, policy telemetry.ClientCrashPolicy, path string, f *os.File) bool {
+// apply makes capture follow observation's answer if it is still current
+// and the process has not finished: with a file, it registers it. veto
+// ends capture changes for the process. It reports whether the answer was
+// applied.
+func (c *crashCapture) apply(observation *crashObservation, path string, f *os.File, veto bool) bool {
 	c.mu.Lock()
-	if c.current != attempt || c.closed || c.settled {
+	if c.current != observation || c.closed {
 		c.mu.Unlock()
 		return false
 	}
-	previous := ""
+	// Capture is off while a start is pending; stale is set only when
+	// returning to off failed.
+	stale := ""
 	if f != nil {
 		if err := telemetry.RegisterCrashFile(f); err != nil {
 			slog.Warn("register client crash file", "error", err)
-			c.last = crashDaemon{}
 			c.mu.Unlock()
 			return false
 		}
-		previous, c.active = c.active, path
+		stale, c.enabled = c.enabled, path
 	}
-	c.settled = true
+	observation.applied = true
+	c.vetoed = c.vetoed || veto
 	c.mu.Unlock()
-	if previous != "" {
-		// The runtime now writes crashes to the new file only.
-		if err := removeExpiredLog(previous); err != nil {
-			slog.Warn("remove superseded client crash file", "error", err)
-		}
-	}
+	removeSupersededCrash(stale)
 	return true
 }
 
-// forget lets a later Identity ask attempt's daemon again, unless the
-// attempt was superseded or the process finished.
-func (c *crashCapture) forget(attempt *crashAttempt) {
+// CrashCaptureFileForTest is the registered policy file, "" while capture
+// is off.
+func CrashCaptureFileForTest() string {
+	c := registeredCrash.Load()
+	if c == nil {
+		return ""
+	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if c.current == attempt && !c.closed {
-		c.last = crashDaemon{}
-	}
+	return c.enabled
 }
 
 // RunCrashHandoffForTest scans dir as a settled attempt would, with the

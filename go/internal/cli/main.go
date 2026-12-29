@@ -3230,7 +3230,7 @@ func loginInner(ctx context.Context, args loginArgs) error {
 		return err
 	}
 	if status != 0 {
-		os.Exit(status)
+		return &exitStatus{code: status}
 	}
 	return nil
 }
