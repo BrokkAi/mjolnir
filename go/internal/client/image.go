@@ -98,13 +98,13 @@ func guessImageFormat(data []byte) imageFormat {
 	return imageFormatUnknown
 }
 
-// OptimizeDecisionImage is OptimizeImage for an image an agent put on a
-// Decision Card: only PNG and JPEG, the formats every viewer draws.
+// OptimizeDecisionImage re-encodes PNG and JPEG pixels for a Decision Card
+// so the stored copy excludes source metadata and trailing data.
 func OptimizeDecisionImage(data []byte) (OptimizedImage, error) {
 	if format := guessImageFormat(data); format != imageFormatPNG && format != imageFormatJPEG {
 		return OptimizedImage{}, errors.New("unsupported image format (expected PNG or JPEG)")
 	}
-	return OptimizeImage(data)
+	return optimizeImage(data, true)
 }
 
 // OptimizeImage decodes and optimizes a JPEG, PNG, or WebP image.
@@ -113,6 +113,10 @@ func OptimizeDecisionImage(data []byte) (OptimizedImage, error) {
 // resized. EXIF orientation is applied before deciding the output
 // dimensions.
 func OptimizeImage(data []byte) (OptimizedImage, error) {
+	return optimizeImage(data, false)
+}
+
+func optimizeImage(data []byte, alwaysReencode bool) (OptimizedImage, error) {
 	if len(data) > MaxImageInputBytes {
 		return OptimizedImage{}, errors.New("image input exceeds the 64 MiB limit")
 	}
@@ -161,9 +165,22 @@ func OptimizeImage(data []byte) (OptimizedImage, error) {
 	img := dynamicImage{image: normalizeDecoded(decoded), bytesPerPixel: bytesPerPixel}
 	img = img.applyOrientation(orientation)
 
+	// A decision image keeps PNG's lossless pixels when they fit; only the
+	// source's metadata and trailing bytes are dropped.
+	if alwaysReencode && format == imageFormatPNG {
+		encoded, fits, err := encodePNG(img.image)
+		if err != nil {
+			return OptimizedImage{}, err
+		}
+		if fits {
+			bounds := img.image.Bounds()
+			return OptimizedImage{Bytes: encoded, MimeType: "image/png", Width: uint32(bounds.Dx()), Height: uint32(bounds.Dy())}, nil
+		}
+	}
+
 	// A normal JPEG or PNG can keep its original metadata and compression
 	// when it already fits.
-	if orientation == orientationNoTransforms && (format == imageFormatJPEG || format == imageFormatPNG) &&
+	if !alwaysReencode && orientation == orientationNoTransforms && (format == imageFormatJPEG || format == imageFormatPNG) &&
 		len(data) <= maxOutputBytes {
 		cloned, err := cloneBytes(data)
 		if err != nil {

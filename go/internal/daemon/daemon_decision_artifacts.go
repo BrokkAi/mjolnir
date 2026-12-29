@@ -38,6 +38,7 @@ func (r *RuntimeState) superviseDecisionArtifacts(drain func(context.Context, st
 	active := make(map[string]struct{})
 	done := make(chan string)
 	decode := async.NewSemaphore(1)
+	var backoff decisionArtifactBackoff
 	r.wakeDecisionArtifacts() // drain copies inherited at startup
 	for ctx.Err() == nil {
 		select {
@@ -49,13 +50,13 @@ func (r *RuntimeState) superviseDecisionArtifacts(drain func(context.Context, st
 			// drain exited, while the session was still marked active.
 			delete(active, id)
 		}
-		delay := time.Second
 		for ctx.Err() == nil {
 			sessions, err := store.PendingDecisionArtifactSessions()
 			if err != nil {
-				delay = decisionArtifactRetry(ctx, "", err, delay)
+				backoff.failed(ctx, "", err)
 				continue
 			}
+			backoff.succeeded("")
 			for _, id := range sessions {
 				if _, ok := active[id]; ok {
 					continue
@@ -77,30 +78,48 @@ func (r *RuntimeState) superviseDecisionArtifacts(drain func(context.Context, st
 }
 
 func (r *RuntimeState) drainSessionDecisionArtifacts(ctx context.Context, sessionID string, decode *async.Semaphore) {
-	delay := time.Second
+	var backoff decisionArtifactBackoff
 	for ctx.Err() == nil {
 		job, ok, err := store.NextPendingDecisionArtifactForSession(sessionID)
-		if err == nil {
-			if !ok {
-				return
-			}
+		if err == nil && ok {
 			err = r.copyDecisionArtifact(ctx, job, decode)
 		}
+		if ctx.Err() != nil {
+			return
+		}
 		if err != nil {
-			delay = decisionArtifactRetry(ctx, sessionID, err, delay)
+			backoff.failed(ctx, sessionID, err)
 			continue
 		}
-		delay = time.Second
+		backoff.succeeded(sessionID)
+		if !ok {
+			return
+		}
 	}
 }
 
-func decisionArtifactRetry(ctx context.Context, sessionID string, err error, delay time.Duration) time.Duration {
-	slog.Error("decision image store operation failed, retrying", "session_id", sessionID, "error", err, "delay", delay)
+// A zero delay means no retry is in progress.
+type decisionArtifactBackoff struct{ delay time.Duration }
+
+func (b *decisionArtifactBackoff) failed(ctx context.Context, sessionID string, err error) {
+	if b.delay == 0 {
+		b.delay = time.Second
+		slog.Warn("decision image store operation failed, retrying with backoff", "session_id", sessionID, "error", err, "delay", b.delay)
+	} else {
+		slog.Debug("decision image store retry failed", "session_id", sessionID, "error", err, "delay", b.delay)
+	}
 	select {
 	case <-ctx.Done():
-	case <-time.After(delay):
+	case <-time.After(b.delay):
 	}
-	return min(delay*2, 30*time.Second)
+	b.delay = min(b.delay*2, 30*time.Second)
+}
+
+func (b *decisionArtifactBackoff) succeeded(sessionID string) {
+	if b.delay != 0 {
+		slog.Info("decision image store operation recovered", "session_id", sessionID)
+		b.delay = 0
+	}
 }
 
 // copyDecisionArtifact fetches an image the agent named, re-encodes it with

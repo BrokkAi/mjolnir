@@ -8,8 +8,10 @@ import (
 	"image/png"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/async"
@@ -324,5 +326,25 @@ func TestDecisionImagesFetchIndependentlyAndShareOneDecodePermit(t *testing.T) {
 		if got := decisionArtifactStatus(t, session, id); got.Status != core.DecisionArtifactStatusReady {
 			t.Fatalf("%s: %+v", id, got)
 		}
+	}
+}
+
+func TestDecisionArtifactBackoffLogsFailureAndRecoveryOnce(t *testing.T) {
+	logs := captureLifecycleLogs(t)
+	synctest.Test(t, func(t *testing.T) {
+		var backoff decisionArtifactBackoff
+		for _, want := range []time.Duration{time.Second, 2 * time.Second, 4 * time.Second, 8 * time.Second, 16 * time.Second, 30 * time.Second, 30 * time.Second} {
+			start := time.Now()
+			backoff.failed(t.Context(), "images", errors.New("store unavailable"))
+			if got := time.Since(start); got != want {
+				t.Fatalf("retry waited %v, want %v", got, want)
+			}
+		}
+		backoff.succeeded("images")
+		backoff.succeeded("images")
+	})
+	text := logs.String()
+	if strings.Count(text, "level=WARN msg=\"decision image store") != 1 || strings.Contains(text, "level=ERROR msg=\"decision image store") || strings.Count(text, "level=INFO msg=\"decision image store operation recovered\"") != 1 {
+		t.Fatalf("unexpected decision image retry logs:\n%s", text)
 	}
 }

@@ -83,10 +83,9 @@ func respondDecisionAction(ctx context.Context, state *serverState, action Contr
 	return JSONResponse(http.StatusOK, client.DecisionResponse(out)), nil
 }
 
-// decisionArtifact answers with the stored copy of an image on a Decision
-// Card. The bytes are the daemon's own re-encoding, served under the stored
-// MIME type; the shared response layer adds nosniff, no-store and the
-// content security policy.
+// decisionArtifact serves the pixels the daemon re-encoded for a Decision
+// Card under the stored MIME type. The shared response layer adds nosniff,
+// no-store and the content security policy.
 func decisionArtifact(ctx context.Context, state *serverState, r *http.Request) (*Response, error) {
 	backend, err := dashboardBackend(state)
 	if err != nil {
