@@ -253,7 +253,7 @@ const (
 	// The rejection is written only when the pass owns the delivery entry, at
 	// its generation: the status rule applied to the evidence.
 	ldMutantEvidenceNeedsGeneration
-	// A newer delivery entry discards the old install's read-back.
+	// Re-registration during an install discards that install's read-back.
 	ldMutantNewerEntryDropsEvidence
 	// An unreadable login concludes only the pass's own entry: a session that
 	// left the list and came back keeps its old pending entry.
@@ -589,6 +589,8 @@ type ldFlight struct {
 	next    ldNext
 	refused bool
 	snap    ldSnap
+	// A newer generation registered after this push was sent.
+	reregistered bool
 }
 
 type ldBudget struct {
@@ -611,20 +613,20 @@ func ldFaults() ldBudget {
 // the state.
 type ldEvents struct {
 	// lost: one bit per request kind and outcome whose reply was lost.
-	lost                          uint8
-	sentWhileUnavailable          bool
-	regressed                     bool
-	falseConfirmation             bool
-	refusedWithoutEvidence        bool
-	refusedAReplacedLogin         bool
-	retriedIntoBusy               bool
-	staleWake                     bool
-	jobLooped                     bool
-	introducedRefreshToken        bool
-	skippedStripPush              bool
-	registeredForADepartedTarget  bool
-	repeatedRejectedInstall       bool
-	registeredBeforeRejectedReply bool
+	lost                         uint8
+	sentWhileUnavailable         bool
+	regressed                    bool
+	falseConfirmation            bool
+	refusedWithoutEvidence       bool
+	refusedAReplacedLogin        bool
+	retriedIntoBusy              bool
+	staleWake                    bool
+	jobLooped                    bool
+	introducedRefreshToken       bool
+	skippedStripPush             bool
+	registeredForADepartedTarget bool
+	repeatedRejectedInstall      bool
+	lateReplyRejectionRemembered bool
 	// rejected is the login a worker rejected, as it read back, and the value
 	// of the session's target when it did, while the daemon that learned of it
 	// still runs.
@@ -1367,13 +1369,12 @@ func (m ldDelivery) beginDelivery(s *ldState, i int, stamp uint8) {
 	if s.daemon.member[i] != ldMemberThis && entry != before {
 		s.ev.registeredForADepartedTarget = true
 	}
-	// Witness registration while the rejected reply is already in flight.
-	// A newer entry observed at reply time alone could predate the send.
-	if f := s.flights[i]; f.ok && f.v.next == ldNextPush && !f.v.refused {
-		job := s.daemon.jobs[i]
-		if entry != nil && entry.generation > uint64(m.passStamp(s, job.pass, i)) &&
-			ldStepIsPushMismatch(m.step(&job, ldStepInput{kind: ldStepInstalled, snap: f.v.snap})) {
-			s.ev.registeredBeforeRejectedReply = true
+	// Keep the ordering on this request so a lost reply cannot count
+	// toward a later install's witness.
+	if f := &s.flights[i]; f.ok && f.v.next == ldNextPush && entry != nil &&
+		entry.generation == pass.Generation && pass.Generation > uint64(m.passStamp(s, s.daemon.jobs[i].pass, i)) {
+		if prev := s.daemon.delivery[i]; prev == nil || prev.generation < pass.Generation {
+			f.v.reregistered = true
 		}
 	}
 	m.saveRegistry(s, i, r)
@@ -2042,11 +2043,13 @@ func (m ldDelivery) complete(s *ldState, i int, flight ldFlight, delivered bool)
 				if m.mutant == ldMutantEvidenceNeedsGeneration && !r.mayChange(DeliveryChangeConclude, pass) {
 					evidence = nil
 				}
-				if entry := r.deliveries[pass.Target.SessionID]; m.mutant == ldMutantNewerEntryDropsEvidence &&
-					entry != nil && entry.generation > pass.Generation {
+				if m.mutant == ldMutantNewerEntryDropsEvidence && flight.reregistered {
 					evidence = nil
 				}
 				r.ConcludeDelivery(pass, job.reqFp, ldConcluded, evidence)
+				if flight.reregistered && r.DeliveryMismatch(pass.Target, job.reqFp, &readBack) {
+					s.ev.lateReplyRejectionRemembered = true
+				}
 				m.saveRegistry(s, i, r)
 			}
 		}
@@ -3459,26 +3462,17 @@ func (s ldState) Key() string {
 	ldKeyBool(&b, s.workers[1].alterNext)
 	b.WriteByte('\n')
 	b.WriteString("flights=")
-	buf = strconv.AppendInt(buf[:0], int64(s.flights[0].v.next), 10)
-	b.Write(buf)
-	b.WriteByte(',')
-	ldKeyBool(&b, s.flights[0].v.refused)
-	buf = strconv.AppendInt(buf[:0], int64(s.flights[0].v.snap.v.g), 10)
-	b.Write(buf)
-	b.WriteByte(',')
-	ldKeyBool(&b, s.flights[0].v.snap.v.refresh)
-	ldKeyBool(&b, s.flights[0].v.snap.ok)
-	ldKeyBool(&b, s.flights[0].ok)
-	buf = strconv.AppendInt(buf[:0], int64(s.flights[1].v.next), 10)
-	b.Write(buf)
-	b.WriteByte(',')
-	ldKeyBool(&b, s.flights[1].v.refused)
-	buf = strconv.AppendInt(buf[:0], int64(s.flights[1].v.snap.v.g), 10)
-	b.Write(buf)
-	b.WriteByte(',')
-	ldKeyBool(&b, s.flights[1].v.snap.v.refresh)
-	ldKeyBool(&b, s.flights[1].v.snap.ok)
-	ldKeyBool(&b, s.flights[1].ok)
+	for _, flight := range s.flights {
+		b.Write(strconv.AppendInt(buf[:0], int64(flight.v.next), 10))
+		b.WriteByte(',')
+		ldKeyBool(&b, flight.v.refused)
+		ldKeyBool(&b, flight.v.reregistered)
+		b.Write(strconv.AppendInt(buf[:0], int64(flight.v.snap.v.g), 10))
+		b.WriteByte(',')
+		ldKeyBool(&b, flight.v.snap.v.refresh)
+		ldKeyBool(&b, flight.v.snap.ok)
+		ldKeyBool(&b, flight.ok)
+	}
 	b.WriteByte('\n')
 	b.WriteString("budget=")
 	buf = strconv.AppendInt(buf[:0], int64(s.budget.crash), 10)
@@ -3555,7 +3549,7 @@ func (s ldState) Key() string {
 	ldKeyBool(&b, s.ev.skippedStripPush)
 	ldKeyBool(&b, s.ev.registeredForADepartedTarget)
 	ldKeyBool(&b, s.ev.repeatedRejectedInstall)
-	ldKeyBool(&b, s.ev.registeredBeforeRejectedReply)
+	ldKeyBool(&b, s.ev.lateReplyRejectionRemembered)
 	b.WriteString(s.ev.rejected.v.fp)
 	b.WriteByte(',')
 	buf = strconv.AppendInt(buf[:0], int64(s.ev.rejected.v.readBack.v.g), 10)
@@ -3848,8 +3842,8 @@ func (m ldDelivery) Properties() []ldProperty {
 			}
 			return false
 		}),
-		ldReachable("a_returning_pass_registers_before_the_rejected_reply", func(s ldState) bool {
-			return s.ev.registeredBeforeRejectedReply
+		ldReachable("a_late_rejection_is_remembered_after_reregistration", func(s ldState) bool {
+			return s.ev.lateReplyRejectionRemembered
 		}),
 		ldReachable("a_rejected_install_is_remembered", func(s ldState) bool {
 			for i := 0; i < m.sessions; i++ {
@@ -3969,7 +3963,7 @@ func ldRequiredWitnesses(name string) []string {
 	case "configure":
 		return []string{"a_worker_retries_its_failed_turn"}
 	case "returning_in_flight":
-		return []string{"a_rejected_install_is_remembered", "a_returning_pass_registers_before_the_rejected_reply"}
+		return []string{"a_late_rejection_is_remembered_after_reregistration"}
 	case "lagging", "returning_rejection":
 		return []string{"a_rejected_install_is_remembered"}
 	}
