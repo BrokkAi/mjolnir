@@ -68,8 +68,8 @@ func CheckMoveActivity(preparation *core.MovePreparation, state *core.RelayOpera
 
 // PrepareMoveWorker prepares, outside the session's admission, what an
 // accepted Move asked its worker for through LifecycleWorker.Request: the wake
-// of a parked session, or for a live in-place reload the Windows project
-// memory helper (inPlaceMemorySeed).
+// of a parked session, or for a live in-place reload the Windows helper
+// for staging memory or reading a committed launch after a daemon upgrade.
 func (c *Controller) PrepareMoveWorker(ctx context.Context, sessionID string, executor core.CommandExecutor) *PreparedWorker {
 	if session := c.State.Sessions.GetShared(sessionID); session != nil && session.State == core.SessionStateParked {
 		return c.PrepareWake(ctx, sessionID, executor)
@@ -78,22 +78,31 @@ func (c *Controller) PrepareMoveWorker(ctx context.Context, sessionID string, ex
 	if err != nil {
 		return &PreparedWorker{Err: err}
 	}
-	seed, err := c.prepareWindowsMemorySeed(sessionID, &backend, executor)
+	seed, err := workerstaging.PrepareWindowsMemorySeedRunner(executor, &backend)
 	if err != nil {
 		return &PreparedWorker{Err: err}
 	}
 	return &PreparedWorker{Backend: backend, Seed: seed}
 }
 
-// inPlaceMemorySeed is the helper a live in-place reload seeds the candidate's
-// project memory with, nil when the session needs none. A Windows host reached
-// over SSH needs it published before the session permit is taken, so without
-// it the Move asks for it (worker.Request) and starts again once it is ready.
-func (c *Controller) inPlaceMemorySeed(operation *core.MoveOperation, worker LifecycleWorker) (*workerstaging.WindowsStoreRunner, error) {
-	id := operation.Selection.SessionID
+// A surviving worker may predate the daemon's pinned Windows executable.
+// Request publication only when the read proves the helper unavailable.
+func (worker LifecycleWorker) moveLaunchReadError(err error) error {
+	if !errors.Is(err, targets.ErrWindowsHelperUnavailable) {
+		return err
+	}
+	if worker.Prepared != nil && worker.Prepared.Err != nil {
+		return worker.Prepared.Err
+	}
+	if worker.Prepared == nil && worker.Request != nil {
+		return worker.Request
+	}
+	return err
+}
+
+func (c *Controller) inPlaceMemorySeed(id string, worker LifecycleWorker) (*workerstaging.WindowsStoreRunner, error) {
 	session := c.State.Sessions.GetShared(id)
-	// A completed handoff has staged its candidate already.
-	if !operation.InPlace || operation.InPlaceState.HandoffComplete() || session == nil || session.Target == nil {
+	if session == nil || session.Target == nil {
 		return nil, nil
 	}
 	backend, err := targets.BackendLocator(session.Target, session, &c.Config)

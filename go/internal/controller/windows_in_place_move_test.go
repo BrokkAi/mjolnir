@@ -51,48 +51,6 @@ func windowsInPlaceMoveFixture(t *testing.T) (Controller, core.MoveOperation, co
 	return controller, operation, backend, root
 }
 
-// A Windows in-place Move needs its project memory helper published before the
-// session permit, so the Move asks its lifecycle for it before it touches the
-// source (#1794).
-func TestWindowsInPlaceMoveAsksForItsMemoryHelperBeforeTouchingTheSource(t *testing.T) {
-	const marker = "MJ_TEST_WINDOWS_IN_PLACE_MOVE_SEED_REQUEST"
-	if os.Getenv(marker) == "" {
-		targets.NewIsolatedTest(targets.TestName("controller::tests", t.Name())).IsolatedStore(t.TempDir()).Env(marker, "1").Run(t)
-		return
-	}
-	controller, operation, backend, _ := windowsInPlaceMoveFixture(t)
-	id := operation.Selection.SessionID
-	admission := store.SessionAdmission(id)
-	defer admission.Release()
-	asked := errors.New("the lifecycle prepares the helper")
-	failed := errors.New("the helper could not be published")
-	for _, tc := range []struct {
-		name   string
-		worker LifecycleWorker
-		want   error
-	}{
-		{"not prepared yet", LifecycleWorker{Request: asked}, asked},
-		{"preparation failed", LifecycleWorker{Request: asked, Prepared: &PreparedWorker{Err: failed}}, failed},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			// No relay or session manager exists: the Move must stop first.
-			err := controller.ExecuteMove(t.Context(), &admission, &operation, nil, &checkpointTestsExecutor{}, nil, MoveSourceRelay{}, tc.worker)
-			if !errors.Is(err, tc.want) {
-				t.Fatalf("ExecuteMove = %v, want %v", err, tc.want)
-			}
-		})
-	}
-	// Prepared for this placement, the Move hands the helper on to staging.
-	helper := filepath.Join(t.TempDir(), "hel.exe")
-	requireNoError(t, os.WriteFile(helper, []byte(core.WorkerBuildStamp()), 0o600))
-	seed, err := workerstaging.NewWindowsStoreRunnerReadOnly(&checkpointTestsExecutor{}, &backend, helper)
-	requireNoError(t, err)
-	got, err := controller.inPlaceMemorySeed(&operation, LifecycleWorker{Prepared: &PreparedWorker{Backend: backend, Seed: seed}})
-	if err != nil || got != seed {
-		t.Fatalf("prepared helper = %v, %v", got, err)
-	}
-}
-
 // Staging the reload candidate of a Windows session with project memory fails
 // without the prepared helper, and goes on to the target with it (Gap A of
 // #1794).
@@ -129,14 +87,47 @@ func TestWindowsInPlaceReloadStagesWithThePreparedMemoryHelper(t *testing.T) {
 	}
 }
 
-func TestWindowsInPlaceRecoveryStarted(t *testing.T)      { windowsRecovery(t, true, "") }
-func TestWindowsInPlaceRecoveryBeforeCommit(t *testing.T) { windowsRecovery(t, false, "") }
+type windowsMoveCase struct {
+	started, missing, noMemory, fresh, fail, cancel bool
+	quotaTurn                                       string
+}
 
+func TestWindowsInPlaceRecoveryStarted(t *testing.T) {
+	windowsRecovery(t, windowsMoveCase{started: true})
+}
+func TestWindowsInPlaceRecoveryMissingHelper(t *testing.T) {
+	windowsRecovery(t, windowsMoveCase{started: true, missing: true})
+}
+func TestWindowsInPlaceRecoveryMissingHelperWithoutMemory(t *testing.T) {
+	windowsRecovery(t, windowsMoveCase{started: true, missing: true, noMemory: true})
+}
+func TestWindowsInPlaceRecoveryBeforeCommit(t *testing.T) { windowsRecovery(t, windowsMoveCase{}) }
+func TestWindowsInPlaceFreshHold(t *testing.T)            { windowsRecovery(t, windowsMoveCase{fresh: true}) }
+func TestWindowsInPlacePreparationFailure(t *testing.T) {
+	windowsRecovery(t, windowsMoveCase{fail: true})
+}
+func TestWindowsInPlacePreparationCancellation(t *testing.T) {
+	windowsRecovery(t, windowsMoveCase{cancel: true})
+}
 func TestWindowsInPlaceRecoveryQuotaTurnReplaced(t *testing.T) {
-	windowsRecovery(t, false, "quota-turn-b")
+	windowsRecovery(t, windowsMoveCase{quotaTurn: "quota-turn-b"})
 }
 func TestWindowsInPlaceRecoveryQuotaAssessmentSuperseded(t *testing.T) {
-	windowsRecovery(t, false, "quota-turn-a")
+	windowsRecovery(t, windowsMoveCase{quotaTurn: "quota-turn-a"})
+}
+
+func windowsSubmit(t *testing.T, relay *worker.DurableRelay, id string) {
+	t.Helper()
+	response := relay.Handle(core.RelayRequestEnvelope{
+		RequestID: id, ProtocolVersion: core.RelayProtocolVersion,
+		Request: core.RelayRequestSubmit{
+			CommandID: id,
+			Command:   core.RelayCommandPrompt{Prompt: core.PromptBlocks()},
+		},
+	})
+	if _, ok := response.Body.(core.RelayResponseBodyOk); !ok {
+		t.Fatalf("%+v", response.Body)
+	}
 }
 
 func windowsQuotaStop(t *testing.T, root, id string, status core.Status) {
@@ -145,16 +136,7 @@ func windowsQuotaStop(t *testing.T, root, id string, status core.Status) {
 	requireNoError(t, err)
 	defer relay.Shutdown()
 	if status == core.StatusDeferred {
-		response := relay.Handle(core.RelayRequestEnvelope{
-			RequestID: id, ProtocolVersion: core.RelayProtocolVersion,
-			Request: core.RelayRequestSubmit{
-				CommandID: id,
-				Command:   core.RelayCommandPrompt{Prompt: core.PromptBlocks()},
-			},
-		})
-		if _, ok := response.Body.(core.RelayResponseBodyOk); !ok {
-			t.Fatalf("%+v", response.Body)
-		}
+		windowsSubmit(t, relay, id)
 		_, err = relay.ClaimPendingCommands(true)
 		requireNoError(t, err)
 		_, err = relay.RecordCommandCompleted(id, core.RelayCommandOutcomePrompt{StopReason: "quota_limit"})
@@ -172,15 +154,17 @@ func windowsQuotaStop(t *testing.T, root, id string, status core.Status) {
 }
 
 // Recover a durable dispatch hold with the real session manager and relay.
-func windowsRecovery(t *testing.T, started bool, quotaTurn string) {
+func windowsRecovery(t *testing.T, tc windowsMoveCase) {
+	started, quotaTurn := tc.started, tc.quotaTurn
 	if !stagedIsolated(t) {
 		return
 	}
 	// The stand-in writes the target's relative memory replica here.
 	t.Chdir(t.TempDir())
 	ctx := t.Context()
-	c, _, backend, _ := windowsInPlaceMoveFixture(t)
+	c, _, _, _ := windowsInPlaceMoveFixture(t)
 	c.Config.Profiles["other"] = loggedInCodexProfile(t, t.TempDir())
+	c.State.Sessions.IndexMut(core.LatchRelaySession).NoProjectMemory = tc.noMemory
 	op := InPlaceOperation(&c, "other")
 	op.Phase = core.MovePhaseCapturing
 	workerRoot := filepath.Join(t.TempDir(), core.LatchRelaySession)
@@ -193,17 +177,46 @@ func windowsRecovery(t *testing.T, started bool, quotaTurn string) {
 		op.QuotaStopReason = new("quota_limit")
 		op.QuotaContinuation = new(core.QuotaMoveContinuationPrompt)
 		op.Queue = core.ResumeQueueDispositionStart
-		windowsQuotaStop(t, root, *op.QuotaCompletedCommandID, core.StatusDeferred)
+		windowsQuotaStop(t, root, quotaTurn, core.StatusDeferred)
+	} else if !started {
+		relay, err := worker.DurableRelayOpen(root, core.LatchRelaySession, "1.0.0")
+		requireNoError(t, err)
+		windowsSubmit(t, relay, "active-turn")
+		_, err = relay.ClaimPendingCommands(true)
+		requireNoError(t, err)
+		windowsSubmit(t, relay, "queued-turn")
+		if !tc.fresh {
+			// The interrupted daemon left a hold, then the source turn ended.
+			response := relay.Handle(core.RelayRequestEnvelope{
+				RequestID: "hold-move", ProtocolVersion: core.RelayProtocolVersion,
+				Request: core.RelayRequestHoldInPlaceMoveDispatch{
+					OperationID: op.OperationID, ExpectedStoreID: *relay.OperationalState().StoreID,
+				},
+			})
+			if _, ok := response.Body.(core.RelayResponseBodyOk); !ok {
+				t.Fatalf("hold: %+v", response.Body)
+			}
+			_, err = relay.RecordCommandCompleted("active-turn", core.RelayCommandOutcomePrompt{StopReason: "end_turn"})
+			requireNoError(t, err)
+		}
+		relay.Shutdown()
+		op.AcknowledgeInterruption = true
 	}
-	worker.SeedInPlaceHold(root, op.OperationID, started)
 	snap := tcRelaySnapshot(t, root)
-	op.InPlaceState.FenceDispatch(*snap.OperationalState().StoreID)
+	storeID := *snap.OperationalState().StoreID
+	if !tc.fresh {
+		if started || quotaTurn != "" {
+			worker.SeedInPlaceHold(root, op.OperationID, started)
+		}
+		op.InPlaceState.FenceDispatch(storeID)
+	}
 	requireNoError(t, store.SaveMoveOperation(&op))
 	source := filepath.Join(t.TempDir(), "hel.exe")
 	requireNoError(t, os.WriteFile(source, []byte(core.WorkerBuildStamp()), 0600))
 	workerstaging.PinnedWorkerBinarySources.Set(&workerstaging.WorkerBinarySourceSnapshot{Entries: map[workerstaging.WorkerBinarySourceKey]workerstaging.WorkerBinarySourceResult{
 		{Arch: "x86_64", Requirement: workerstaging.WorkerBinaryRequirementWindows}: {Availability: workerstaging.WorkerBinaryAvailabilityLocal{Path: source}},
 	}})
+	missing := tc.missing
 	readLaunch, seeded := false, false
 	executor := &checkpointTestsExecutor{executeWithStdin: func(cmd *core.CommandSpec, input io.Reader) (core.CommandOutput, error) {
 		// Mirror candidate files into the local stand-in worker root.
@@ -231,6 +244,16 @@ func windowsRecovery(t *testing.T, started bool, quotaTurn string) {
 		return core.CommandOutput{Stderr: []byte("hel-run-start\n\nhel-run-exit: 0\n")}, nil
 	}, execute: func(cmd *core.CommandSpec) (core.CommandOutput, error) {
 
+		if cmd.Purpose == "verify shared Mjolnir worker" {
+			if tc.cancel {
+				requireNoError(t, store.RequestMoveCancellation(core.LatchRelaySession))
+				return core.CommandOutput{}, context.Canceled
+			}
+			missing = false
+			if tc.fail {
+				return core.CommandOutput{}, errors.New("publication failed")
+			}
+		}
 		if cmd.Purpose == "detect target platform" {
 			return core.CommandOutput{Stdout: []byte("AMD64\r\n")}, nil
 		}
@@ -238,6 +261,9 @@ func windowsRecovery(t *testing.T, started bool, quotaTurn string) {
 			return core.CommandOutput{Status: 1, Stdout: []byte(core.WindowsHomeEntered + "\r\n")}, nil
 		}
 		out := core.CommandOutput{Stderr: []byte("hel-run-start\n\nhel-run-exit: 0\n")}
+		if missing && strings.Contains(cmd.Args[len(cmd.Args)-1], "read-suspend-records") {
+			return core.CommandOutput{Status: 1, Stdout: []byte("hel-run-missing\r\n")}, nil
+		}
 		if _, name, ok := strings.Cut(cmd.Args[len(cmd.Args)-1], `"--name" "`); ok {
 			name = strings.TrimSuffix(name, `"`)
 			out.Stdout = targets.AppendSuspendProbe(nil, name, nil, 44)
@@ -252,54 +278,74 @@ func windowsRecovery(t *testing.T, started bool, quotaTurn string) {
 	defer admission.Release()
 	channels := StartSourceRelayManager(ctx, root)
 	request := errors.New("prepare seed")
-	outcome, err := c.RecoverMoveManagedControlled(ctx, &admission, op, executor, &channels.Control, LifecycleWorker{Request: request})
+	var outcome core.MoveOutcome
+	var err error
+	if tc.fresh {
+		err = c.ExecuteMove(ctx, &admission, &op, nil, executor, &channels.Control, MoveSourceRelay{}, LifecycleWorker{Request: request})
+	} else {
+		outcome, err = c.RecoverMoveManagedControlled(ctx, &admission, op, executor, &channels.Control, LifecycleWorker{Request: request})
+	}
 	if outcome.Error != nil {
 		t.Log(*outcome.Error)
 	}
 	requireNoError(t, channels.Shutdown.Shutdown(ctx))
-	if started {
-		if seeded || !readLaunch || err != nil || outcome.Outcome != "completed" || tcLoadSession(t).LastProfile != "other" {
-			t.Fatalf("started: %+v %v", outcome, err)
+	if !started || tc.missing {
+		saved := tcLoadMove(t)
+		snap = tcRelaySnapshot(t, root)
+		hold := snap.OperationalState().InPlaceMoveHold
+		if expected, ok := saved.InPlaceState.ExpectedStoreIDOf(); seeded || !errors.Is(err, request) || tcLoadSession(t).LastProfile != "codex" ||
+			!ok || expected != storeID || hold == nil || hold.OperationID != op.OperationID || stagedSubagentAdmissionOpen(t, root) {
+			t.Fatalf("suspension: %+v %v state=%+v hold=%+v", outcome, err, saved.InPlaceState, hold)
 		}
-	} else if saved := tcLoadMove(t); seeded || !errors.Is(err, request) || tcLoadSession(t).LastProfile != "codex" || saved.InPlaceState.IsFenced() {
-		t.Fatalf("before commit: %+v %v", outcome, err)
-	}
-	snap = tcRelaySnapshot(t, root)
-	if snap.OperationalState().InPlaceMoveHold != nil || !stagedSubagentAdmissionOpen(t, root) {
-		t.Fatal("relay still held")
-	}
-
-	if !started {
-		if quotaTurn != "" {
-			status := core.StatusDeferred
-			if quotaTurn == *op.QuotaCompletedCommandID {
-				status = core.StatusSuperseded
+		if !started && quotaTurn == "" {
+			if ids := saved.InPlaceState.HeldCommandIDs(); len(ids) != 1 || ids[0] != "queued-turn" || len(snap.QueuedPrompts) != 1 || snap.QueuedPrompts[0].CommandID != "queued-turn" {
+				t.Fatalf("held=%v queued=%v active=%v", ids, snap.QueuedPrompts, snap.ActivePrompt)
 			}
-			windowsQuotaStop(t, root, quotaTurn, status)
 		}
-		seed, err := workerstaging.NewWindowsStoreRunnerReadOnly(executor, &backend, source)
-		requireNoError(t, err)
+		if quotaTurn == "quota-turn-a" {
+			windowsQuotaStop(t, root, quotaTurn, core.StatusSuperseded)
+		}
+		prepared := c.PrepareMoveWorker(ctx, core.LatchRelaySession, executor)
+		if tc.fail || tc.cancel {
+			if prepared.Err == nil {
+				t.Fatal("publication unexpectedly succeeded")
+			}
+		} else {
+			requireNoError(t, prepared.Err)
+		}
 		channels = StartSourceRelayManager(ctx, root)
-		outcome, err = c.RecoverMoveManagedControlled(ctx, &admission, tcLoadMove(t), executor, &channels.Control, LifecycleWorker{Prepared: &PreparedWorker{Backend: backend, Seed: seed}})
+		outcome, err = c.RecoverMoveManagedControlled(ctx, &admission, tcLoadMove(t), executor, &channels.Control, LifecycleWorker{Prepared: prepared})
 		requireNoError(t, channels.Shutdown.Shutdown(ctx))
 		if outcome.Error != nil {
 			t.Log(*outcome.Error)
 		}
-		if quotaTurn != "" {
+		if tc.fail || tc.cancel || quotaTurn != "" {
+			want := "failed"
+			if tc.cancel {
+				want = "cancelled"
+			}
 			requests := string(tbReadFile(t, filepath.Join(root, "in-place-move-requests.log")))
 			snap = tcRelaySnapshot(t, root)
 			saved, loadErr := store.LoadMoveOperation(core.LatchRelaySession)
 			requireNoError(t, loadErr)
-			if err != nil || outcome.Outcome != "failed" || seeded || tcLoadSession(t).LastProfile != "codex" ||
+			if err != nil || outcome.Outcome != want || seeded || tcLoadSession(t).LastProfile != "codex" ||
 				strings.Contains(requests, "restart_harness_in_place") || strings.Contains(requests, "submit_front") ||
 				snap.OperationalState().InPlaceMoveHold != nil || !stagedSubagentAdmissionOpen(t, root) ||
 				(saved != nil && saved.InPlaceState.IsFenced()) {
-				t.Fatalf("superseded: %+v %v requests=%s", outcome, err, requests)
+				t.Fatalf("unwind: %+v %v requests=%s", outcome, err, requests)
 			}
 			return
 		}
-		if !seeded || err != nil || outcome.Outcome != "completed" || tcLoadSession(t).LastProfile != "other" {
-			t.Fatalf("prepared: %+v %v", outcome, err)
-		}
+	}
+	snap = tcRelaySnapshot(t, root)
+	// Reopening the stand-in can resume the interrupted active turn.
+	// The held prompt must have been discarded, never promoted.
+	if !started && !strings.Contains(string(tbReadFile(t, filepath.Join(root, "in-place-move-requests.log"))), "discard_held_move_commands") {
+		t.Fatal("missing discard of held queue")
+	}
+	if seeded == started || (started && !readLaunch) || err != nil || outcome.Outcome != "completed" || tcLoadSession(t).LastProfile != "other" ||
+		snap.OperationalState().InPlaceMoveHold != nil || !stagedSubagentAdmissionOpen(t, root) ||
+		len(snap.QueuedPrompts) != 0 || (snap.ActivePrompt != nil && snap.ActivePrompt.CommandID == "queued-turn") {
+		t.Fatalf("settled: %+v %v queued=%v active=%v", outcome, err, snap.QueuedPrompts, snap.ActivePrompt)
 	}
 }

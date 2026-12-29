@@ -179,17 +179,7 @@ func (c *Controller) executeMoveOwned(ctx context.Context, admission *core.Sessi
 		return c.finishInPlaceDispatchReleasedOnRelay(ctx, operation, conn)
 	}
 	if !operation.QueueAdmissionStarted {
-		// A fenced retry must ask the worker whether it already started
-		// the harness before requesting a helper for a new candidate.
-		var seed *workerstaging.WindowsStoreRunner
-		if !operation.InPlaceState.IsFenced() {
-			var err error
-			seed, err = c.inPlaceMemorySeed(operation, worker)
-			if err != nil {
-				return err
-			}
-		}
-		finished, err := c.executeMovePreAdmission(ctx, admission, operation, preparation, executor, manager, sourceRelay, worker, seed)
+		finished, err := c.executeMovePreAdmission(ctx, admission, operation, preparation, executor, manager, sourceRelay, worker)
 		if err != nil {
 			return err
 		}
@@ -212,7 +202,7 @@ func (c *Controller) executeMoveOwned(ctx context.Context, admission *core.Sessi
 // and capture, the in-place swap, or the cross-target restore. It reports
 // true when the Move is finished, which is the case for an in-place swap
 // (Rust returns `Ok(())` from `execute_move` there).
-func (c *Controller) executeMovePreAdmission(ctx context.Context, admission *core.SessionAdmission, operation *core.MoveOperation, preparation *core.MovePreparation, executor core.CommandExecutor, manager *sessionruntime.SessionManagerControl, sourceRelay *MoveSourceRelay, worker LifecycleWorker, seed *workerstaging.WindowsStoreRunner) (bool, error) {
+func (c *Controller) executeMovePreAdmission(ctx context.Context, admission *core.SessionAdmission, operation *core.MoveOperation, preparation *core.MovePreparation, executor core.CommandExecutor, manager *sessionruntime.SessionManagerControl, sourceRelay *MoveSourceRelay, worker LifecycleWorker) (bool, error) {
 	id := operation.Selection.SessionID
 	sourceSnapshotMissing, err := retainedMoveSnapshotIsMissing(operation, &c.Config, executor)
 	if err != nil {
@@ -310,7 +300,7 @@ func (c *Controller) executeMovePreAdmission(ctx context.Context, admission *cor
 		}
 	}
 	if operation.InPlace {
-		return true, c.executeInPlaceSwap(ctx, admission, operation, executor, manager, sourceRelay, worker, seed)
+		return true, c.executeInPlaceSwap(ctx, admission, operation, executor, manager, sourceRelay, worker)
 	}
 	return false, c.executeCrossTargetMove(ctx, admission, operation, preparation, executor, manager, sourceRelay)
 }
@@ -318,7 +308,7 @@ func (c *Controller) executeMovePreAdmission(ctx context.Context, admission *cor
 // A same-target Move: the harness is replaced inside the retained
 // environment by a staged reload of the live worker, never by sealing the
 // relay, taking a handoff archive or stopping the worker process tree.
-func (c *Controller) executeInPlaceSwap(ctx context.Context, admission *core.SessionAdmission, operation *core.MoveOperation, executor core.CommandExecutor, manager *sessionruntime.SessionManagerControl, sourceRelay *MoveSourceRelay, worker LifecycleWorker, seed *workerstaging.WindowsStoreRunner) error {
+func (c *Controller) executeInPlaceSwap(ctx context.Context, admission *core.SessionAdmission, operation *core.MoveOperation, executor core.CommandExecutor, manager *sessionruntime.SessionManagerControl, sourceRelay *MoveSourceRelay, worker LifecycleWorker) error {
 	id := operation.Selection.SessionID
 	// Same-target Move uses staged reload (Relay Protocol 91): never seal the relay, never take a handoff
 	// archive, and never stop the worker process tree.
@@ -519,9 +509,13 @@ func (c *Controller) executeInPlaceSwap(ctx context.Context, admission *core.Ses
 		liveNativeSessionID:     &liveNativeSessionID,
 		reloadProgress:          &reloadProgress,
 		worker:                  worker,
-		memorySeed:              seed,
 	})
 	if postHold != nil {
+		// Preparation suspends this Move. The next pass resumes the same
+		// durable hold, including its queue and closed sub-agent admission.
+		if worker.Request != nil && errors.Is(postHold, worker.Request) {
+			return postHold
+		}
 		if reloadProgress == inPlaceReloadProgressBeforeCommit || reloadProgress == inPlaceReloadProgressFailedAfterCommit ||
 			(reloadProgress == inPlaceReloadProgressStarted && operation.InPlaceState.HandoffComplete()) {
 			if reloadProgress == inPlaceReloadProgressBeforeCommit {
@@ -634,7 +628,7 @@ type inPlacePostHoldState struct {
 	liveNativeSessionID     **string
 	reloadProgress          *inPlaceReloadProgress
 	// worker is the Move's lifecycle preparation, asked for the Windows
-	// project memory helper when a fenced retry still stages a candidate.
+	// helper once the worker reports its reload status.
 	worker LifecycleWorker
 	// memorySeed is that helper, nil until prepared or when none is needed.
 	memorySeed *workerstaging.WindowsStoreRunner
@@ -677,7 +671,7 @@ func (c *Controller) executeInPlacePostHold(ctx context.Context, operation *core
 			case hold.ReloadPhase != nil && hold.ReloadPhase.Phase == core.InPlaceReloadPhaseFailedAfterCommit:
 				message := hold.ReloadPhase.Message
 				if err := c.settleRecoveredReloadFailure(operation, executor, message); err != nil {
-					return err
+					return state.worker.moveLaunchReadError(err)
 				}
 				*state.reloadProgress = inPlaceReloadProgressFailedAfterCommit
 				return errors.New(message)
@@ -696,13 +690,11 @@ func (c *Controller) executeInPlacePostHold(ctx context.Context, operation *core
 	}
 	if !operation.InPlaceState.HandoffComplete() {
 		if *state.reloadProgress != inPlaceReloadProgressStarted {
-			if state.memorySeed == nil {
-				seed, err := c.inPlaceMemorySeed(operation, state.worker)
-				if err != nil {
-					return err
-				}
-				state.memorySeed = seed
+			seed, err := c.inPlaceMemorySeed(id, state.worker)
+			if err != nil {
+				return err
 			}
+			state.memorySeed = seed
 			if err := EnsureWorkerSupportsInPlaceMove(id, state.protocolVersion, idleMovePurpose(operation)); err != nil {
 				return err
 			}
@@ -774,6 +766,14 @@ func (c *Controller) executeInPlacePostHold(ctx context.Context, operation *core
 			}
 			utilityHandoff = &handoff
 		}
+		var launch core.WorkerLaunchConfig
+		var found bool
+		if *state.reloadProgress == inPlaceReloadProgressStarted {
+			launch, found, err = c.committedInPlaceLaunch(operation, executor)
+			if err != nil {
+				return state.worker.moveLaunchReadError(err)
+			}
+		}
 		if err := c.applyInPlaceDestination(operation); err != nil {
 			return err
 		}
@@ -781,10 +781,6 @@ func (c *Controller) executeInPlacePostHold(ctx context.Context, operation *core
 			c.State.Sessions.IndexMut(id).NativeSessionID = *state.liveNativeSessionID
 		}
 		if *state.reloadProgress == inPlaceReloadProgressStarted {
-			launch, found, err := c.committedInPlaceLaunch(operation, executor)
-			if err != nil {
-				return err
-			}
 			if found {
 				launch.WorkerAWS(sourceBackend.HostOS()).Apply(c.State.Sessions.IndexMut(id))
 			}
