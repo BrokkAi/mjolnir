@@ -190,7 +190,7 @@ func (r *RuntimeState) startCreateSessionWithDefaults(ctx context.Context, reque
 }
 
 func parentProjectCloneableInContainer(project *core.ProjectBundleSnapshot) bool {
-	if project == nil || project.PrimaryIsPlainDirectory() {
+	if project == nil || len(project.Bundle.Repositories) == 0 || project.PrimaryIsPlainDirectory() {
 		return false
 	}
 	for i := range project.Bundle.Repositories {
@@ -199,65 +199,6 @@ func parentProjectCloneableInContainer(project *core.ProjectBundleSnapshot) bool
 		}
 	}
 	return true
-}
-
-// Prefer launches without a RAM warning, then those with a soft RAM warning,
-// then unmeasured hard-limit targets. Prefer local targets within each tier.
-// EnabledTargets breaks ties by ID.
-func suggestedContainerTarget(ctx context.Context, metadata *wiretypes.RuntimeMetadata, bundleSize *core.HostContainerSize) (best string, hasContainer bool, blockers []string, err error) {
-	config := metadata.Config.Get()
-	availability := metadata.Availability.Get()
-	var bestRank int
-	for id, target := range config.EnabledTargets() {
-		sizing, ok := snapshotTargetContainerSizing(target, metadata, id, bundleSize)
-		if !ok {
-			continue
-		}
-		hasContainer = true
-		blocked := func(reason string) {
-			blockers = append(blockers, fmt.Sprintf("%s: %s", id, reason))
-		}
-		if reason, missing := availability.Targets[id].MissingReason(); missing {
-			blocked(reason)
-			continue
-		}
-		allocation := core.SessionResourceAllocationContainer(sizing.def)
-		if err := allocation.ValidateMinimumUsefulContainer(); err != nil {
-			blocked(err.Error())
-			continue
-		}
-		rank := 0
-		reason, hardLimit := core.ContainerMemoryHardLimitReason(target)
-		if capacity := sizing.capacity; capacity != nil {
-			if hardLimit && capacity.Refuses(allocation, true) {
-				blocked(capacity.RefusalMessage(allocation, reason.Explanation()))
-				continue
-			}
-			if _, overcommitted := capacity.OvercommitWords(allocation); overcommitted {
-				rank = 2
-			}
-		} else if hardLimit {
-			rank = 4
-		}
-		if target.SSHConnection() != nil {
-			rank++
-		}
-		if best != "" && rank >= bestRank {
-			continue
-		}
-		if err := checkEc2Launch(ctx, config.Ec2TargetOperation(id), id); err != nil {
-			if refusal, refused := core.RefusalOf(err); refused {
-				blocked(refusal.Error())
-				continue
-			}
-			return "", true, nil, err
-		}
-		best, bestRank = id, rank
-		if rank == 0 {
-			break
-		}
-	}
-	return best, hasContainer, blockers, nil
 }
 
 func (r *RuntimeState) startOrchestratorSession(ctx context.Context, parentID string, request core.SubagentToolRequest, prepared *store.PreparedDelegation) (controller.OrchestratorRegistration, error) {
@@ -317,10 +258,6 @@ func (r *RuntimeState) startOrchestratorSession(ctx context.Context, parentID st
 	if err := controller.RequireManagedCloneTarget(template); err != nil {
 		return controller.OrchestratorRegistration{}, err
 	}
-	bare := core.IsBareProjectTarget(template)
-	var launchProject *controller.LaunchProject
-	bundleID, project := parent.BundleID, parent.Project
-	projectConfig := &config
 	if repos != nil {
 		if len(*repos) == 0 {
 			return controller.OrchestratorRegistration{}, errors.New("repos must contain at least one repository URL")
@@ -330,54 +267,43 @@ func (r *RuntimeState) startOrchestratorSession(ctx context.Context, parentID st
 				return controller.OrchestratorRegistration{}, fmt.Errorf("invalid repository URL: %w", err)
 			}
 		}
-		launchProject, err = prepareBeforeAdmission(ctx, nil, nil, 0, func(_ context.Context, executor core.CancellableProcessExecutor) (*controller.LaunchProject, error) {
-			if bare {
-				// Resolve the project's size for the hint without checking a
-				// worker on a target that cannot launch these URLs.
-				return controller.PrepareLaunchProjectForAdmission(config, *repos, false, executor)
+	}
+	bare := core.IsBareProjectTarget(template)
+	var directory *string
+	if bare {
+		directory = core.SourceProjectDirectory(parent.RecordCheckout())
+		if repos != nil || targetID != parent.TargetTemplateID || directory == nil {
+			advice := "Please configure and choose a container target"
+			for _, candidate := range config.EnabledTargets() {
+				if core.IsContainerTarget(candidate) {
+					advice = "Use list_targets to choose an enabled container target"
+					break
+				}
 			}
+			if repos != nil {
+				advice += " for repository URLs"
+			} else if !parentProjectCloneableInContainer(parent.Project) {
+				advice += " and supply repos with repository URLs"
+			}
+			return controller.OrchestratorRegistration{}, fmt.Errorf("Bare target %s requires an existing project directory. %s", core.RustDebugString(targetID), advice)
+		}
+	}
+
+	const noCloneableProject = "parent has no cloneable project bundle. Supply repos with repository URLs on a container target"
+	var launchProject *controller.LaunchProject
+	bundleID, project := parent.BundleID, parent.Project
+	var bundleSize *core.HostContainerSize
+	noGithubCredentials := parent.NoGithubCredentials || spawn.NoGithubCredentials
+	if repos != nil {
+		launchProject, err = prepareBeforeAdmission(ctx, nil, nil, 0, func(_ context.Context, executor core.CancellableProcessExecutor) (*controller.LaunchProject, error) {
 			return prepareLaunchProject(config, targetID, *repos, false, executor)
 		})
 		if err != nil {
 			return controller.OrchestratorRegistration{}, err
 		}
 		bundleID, project = launchProject.BundleID, &launchProject.Project
-		projectConfig = &launchProject.Config
-	}
-	bundleSize := projectConfig.BundleContainerSize(bundleID)
-	var directory *string
-	if bare {
-		directory = core.SourceProjectDirectory(parent.RecordCheckout())
-		if repos != nil || targetID != parent.TargetTemplateID || directory == nil {
-			needsRepos := repos == nil && !parentProjectCloneableInContainer(project)
-			if needsRepos {
-				// The replacement URLs may resolve to a different bundle.
-				bundleSize = nil
-			}
-			suggested, hasContainer, blockers, err := suggestedContainerTarget(ctx, &projection.Metadata, bundleSize)
-			if err != nil {
-				return controller.OrchestratorRegistration{}, err
-			}
-			suffix := " for repository URLs"
-			if needsRepos {
-				suffix = " and supply repos with repository URLs"
-			}
-			advice := "Please configure and choose a container target" + suffix
-			if suggested != "" {
-				advice = "Please use container target " + core.RustDebugString(suggested) + suffix
-			} else if hasContainer {
-				advice = "No enabled container target can launch this project (" + strings.Join(blockers, "; ") + "). Check list_targets or configure a container target"
-				if needsRepos {
-					advice += "," + suffix
-				}
-			}
-			return controller.OrchestratorRegistration{}, fmt.Errorf("Bare target %s requires an existing project directory. %s", core.RustDebugString(targetID), advice)
-		}
-	}
-	const noCloneableProject = "parent has no cloneable project bundle. Supply repos with repository URLs on a container target"
-	noGithubCredentials := parent.NoGithubCredentials || spawn.NoGithubCredentials
-	if launchProject != nil {
-		if err := validateLaunchGithub(ctx, projectConfig, bundleID, noGithubCredentials); err != nil {
+		bundleSize = launchProject.Config.BundleContainerSize(bundleID)
+		if err := validateLaunchGithub(ctx, &launchProject.Config, bundleID, noGithubCredentials); err != nil {
 			return controller.OrchestratorRegistration{}, err
 		}
 	} else {
@@ -386,6 +312,7 @@ func (r *RuntimeState) startOrchestratorSession(ctx context.Context, parentID st
 		if (bare && project.PrimaryIsPlainDirectory()) || (!bare && !parentProjectCloneableInContainer(project)) {
 			return controller.OrchestratorRegistration{}, errors.New(noCloneableProject)
 		}
+		bundleSize = config.BundleContainerSize(bundleID)
 	}
 	sizing, sized := snapshotTargetContainerSizing(template, &projection.Metadata, targetID, bundleSize)
 	if sized {
