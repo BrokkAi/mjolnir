@@ -23,6 +23,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
 	"github.com/BrokkAi/mjolnir/go/internal/worker"
+	"github.com/BrokkAi/mjolnir/go/internal/workerstaging"
 )
 
 // A container upgrade closes its connection to the replacement worker on
@@ -35,6 +36,8 @@ func TestContainerUpgradeClosesOrHandsOnItsWorkerConnection(t *testing.T) { //no
 		"committed retry, needs preparation":     {retryFailed: true, needsPreparation: true},
 		"committed retry, missing image worker":  {retryFailed: true, missingImage: true},
 		"committed retry, stop fails":            {retryFailed: true, stopFails: true},
+		"committed retry, unserved root":         {retryFailed: true, unserved: true},
+		"committed retry, private stop fails":    {retryFailed: true, unserved: true, directStopFails: true},
 		"no reservation, harness fails":          {harnessFails: true},
 		"no reservation, finishing record fails": {finishFails: true},
 		"reserved":                               {reserved: true},
@@ -97,8 +100,12 @@ type upgradeConnectionCase struct {
 	needsPreparation bool
 	missingImage     bool
 	stopFails        bool
-	harnessFails     bool // The replacement's harness never becomes ready.
-	finishFails      bool // The store refuses to finish the worker restart.
+	// The retained root's worker answers status 78 to every installed control,
+	// so the replacement's private pin must run them directly.
+	unserved        bool
+	directStopFails bool
+	harnessFails    bool // The replacement's harness never becomes ready.
+	finishFails     bool // The store refuses to finish the worker restart.
 }
 
 func checkUpgradeConnection(t *testing.T, tc upgradeConnectionCase) {
@@ -176,6 +183,16 @@ func checkUpgradeConnection(t *testing.T, tc upgradeConnectionCase) {
 	replaced := !tc.reserved
 	var actions []string
 	alive := !tc.harnessFails
+	var stopped bool
+	var candidatePath string
+	direct := func(command *core.CommandSpec, subcommand string) error {
+		want := []string{candidatePath, "worker", subcommand, "--root", workerRoot}
+		if n := len(command.Args); n < len(want) || !slices.Equal(command.Args[n-len(want):], want) {
+			t.Errorf("%s ran %v, want it to end with %v", command.Purpose, command.Args, want)
+			return errors.New("not the private candidate's direct command")
+		}
+		return nil
+	}
 	engine := &checkpointTestsExecutor{}
 	engine.execute = func(command *core.CommandSpec) (core.CommandOutput, error) {
 		switch command.Purpose {
@@ -183,7 +200,20 @@ func checkUpgradeConnection(t *testing.T, tc upgradeConnectionCase) {
 			return core.CommandOutput{Stdout: []byte("absent\n")}, nil
 		case "inspect worker launch state":
 			return core.CommandOutput{Status: 1, Stdout: []byte("absent\n")}, nil
+		case "link image worker and collect store", "link shared Mjolnir worker into session", "install the prepared Mjolnir control worker":
+			if candidatePath != "" {
+				t.Errorf("%s: unexpected worker staging after the private candidate", command.Purpose)
+				return core.CommandOutput{}, errors.New("unexpected worker staging")
+			}
+		case "install the prepared Mjolnir worker":
+			if tc.unserved {
+				actions = append(actions, "promote")
+			}
 		case "stop Mjolnir worker daemon":
+			if tc.unserved {
+				actions = append(actions, "installed stop 78")
+				return core.CommandOutput{Status: targets.WorkerControlUnstagedStatus}, nil
+			}
 			actions = append(actions, "stop")
 			if tc.stopFails {
 				return core.CommandOutput{}, errors.New("injected stop failure")
@@ -195,7 +225,25 @@ func checkUpgradeConnection(t *testing.T, tc upgradeConnectionCase) {
 			if tc.retryFailed {
 				return core.CommandOutput{}, os.Remove(preparation)
 			}
-		case "probe Mjolnir worker daemon liveness":
+		case "stop failed replacement worker":
+			actions = append(actions, "direct stop")
+			if err := direct(command, "stop"); err != nil {
+				return core.CommandOutput{}, err
+			}
+			if tc.directStopFails {
+				return core.CommandOutput{Status: 1, Stderr: []byte("injected direct stop failure")}, nil
+			}
+			stopped, alive = true, false
+		case "probe Mjolnir worker daemon liveness", "probe replacement worker liveness":
+			if command.Purpose == "probe replacement worker liveness" {
+				actions = append(actions, "direct probe")
+				if err := direct(command, "liveness"); err != nil {
+					return core.CommandOutput{}, err
+				}
+			} else if tc.unserved && !stopped {
+				actions = append(actions, "probe 78")
+				return core.CommandOutput{Status: targets.WorkerControlUnstagedStatus}, nil
+			}
 			if !alive {
 				return core.CommandOutput{Stdout: []byte("dead\n")}, nil
 			}
@@ -242,6 +290,14 @@ func checkUpgradeConnection(t *testing.T, tc upgradeConnectionCase) {
 	if !tc.needsPreparation {
 		replacement.Prepared = &PreparedWorker{Backend: backend, ImageWorker: tc.missingImage}
 	}
+	if tc.unserved {
+		candidate, err := workerstaging.StageWorkerBinaryForUpgrade(executor, &backend, id, workerstaging.WorkerInstallImage{})
+		requireNoError(t, err)
+		replacement.Prepared.Candidate = candidate
+		defer replacement.Prepared.Close()
+		candidatePath, err = candidate.Executable()
+		requireNoError(t, err)
+	}
 	var upgraded bool
 	// An attempt gives way to a sync that is running.
 	for !upgraded && err == nil && ctx.Err() == nil {
@@ -258,6 +314,11 @@ func checkUpgradeConnection(t *testing.T, tc upgradeConnectionCase) {
 		if upgraded || err == nil || !strings.Contains(err.Error(), "injected stop failure") {
 			t.Fatalf("the upgrade returned %v, %v; want the stop failure", upgraded, err)
 		}
+	case tc.directStopFails:
+		wantActions = []string{"probe 78", "direct probe", "installed stop 78", "direct stop"}
+		if upgraded || err == nil || !strings.Contains(err.Error(), "injected direct stop failure") {
+			t.Fatalf("the upgrade returned %v, %v; want the direct stop failure", upgraded, err)
+		}
 	case tc.harnessFails:
 		wantActions = []string{"start"}
 		if err == nil || !strings.Contains(err.Error(), "broken harness") {
@@ -269,6 +330,8 @@ func checkUpgradeConnection(t *testing.T, tc upgradeConnectionCase) {
 		}
 	case err != nil || !upgraded:
 		t.Fatalf("the upgrade returned %v, %v", upgraded, err)
+	case tc.unserved:
+		wantActions = []string{"probe 78", "direct probe", "installed stop 78", "direct stop", "promote", "start"}
 	case tc.retryFailed:
 		wantActions = []string{"stop", "start"}
 	}
