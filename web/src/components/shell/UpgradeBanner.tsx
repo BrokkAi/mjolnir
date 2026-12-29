@@ -2,11 +2,25 @@ import { LoaderCircle, WifiOff } from 'lucide-react';
 import { t } from '../../l10n';
 import { selectConnection, useSessionStore } from '../../stores/useSessionStore';
 
+export function UpgradeBanner() {
+  const warning = useSessionStore(state => state.meta?.staging_warning);
+  return (
+    <>
+      <ConnectionBanner />
+      {warning && (
+        <p role="status" className="shrink-0 bg-warn/15 px-4 py-2 text-sm text-warn">
+          {warning}
+        </p>
+      )}
+    </>
+  );
+}
+
 /**
  * Says why the app is not live. An upgrade handoff is reported as such: the
  * app waits and sends the same requests again once the new daemon answers.
  */
-export function UpgradeBanner() {
+function ConnectionBanner() {
   const connection = useSessionStore(selectConnection);
   if (connection === 'upgrading') {
     return (
