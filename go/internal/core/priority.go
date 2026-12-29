@@ -94,10 +94,10 @@ type PriorityNotifications struct {
 	Count             int            `json:"count"`
 	WaitingSessionIDs []string       `json:"waiting_session_ids"`
 	// UnlistedItems still wait, but Items leaves them out while their session
-	// cannot show them: its worker is unreachable or has not reported yet, or
-	// the session has failed. A form also waits while a lifecycle operation
-	// holds its session. Each keeps the ID it has in Items. Count and
-	// WaitingSessionIDs cover Items only.
+	// cannot show them: its worker is unreachable or has not reported yet,
+	// the session has failed, or, for a form, a lifecycle operation holds the
+	// session. Each keeps the ID it has in Items. Count and WaitingSessionIDs
+	// cover Items only.
 	UnlistedItems []PriorityItem `json:"unlisted_items,omitempty"`
 }
 type PriorityActivity struct {
@@ -376,9 +376,10 @@ type PriorityProjectionInput struct {
 	Cards           []DecisionCard
 	Forms           []ActivityFeedEntry
 	// WaitingForms and OpenWork still wait though Forms and the sessions'
-	// WorkComplete may leave them out: the forms a worker last reported or the
-	// Activity feed recorded, and the finished work nobody has acknowledged,
-	// by session. Those that Items does not list become UnlistedItems.
+	// WorkComplete may leave them out: the forms a worker last reported or,
+	// before it reports after a restart, the store still holds pending, and
+	// the finished work nobody has acknowledged, by session. Those that Items
+	// does not list become UnlistedItems.
 	WaitingForms []ActivityFeedEntry
 	OpenWork     map[string]WorkCompleteNotice
 	Feed         *ActivityFeed

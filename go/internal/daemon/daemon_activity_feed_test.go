@@ -1462,6 +1462,10 @@ func TestActivityFlushSkipsUnrelatedChanges(t *testing.T) {
 	p.Records.GetMut("child").Archived = true
 	p.Sessions.Remove("child")
 	flush()
+	// Streamed output changes a tracked session's transcript and nothing else.
+	streamed := core.MaterializedSessionEmpty("parent")
+	p.Transcripts.Insert("parent", attnTail(&streamed, 0))
+	flush()
 	if c == nil || r.activity.reconciled != c {
 		t.Fatal("unrelated changes repeated reconciliation")
 	}
@@ -1478,10 +1482,6 @@ func TestActivityFlushSkipsUnrelatedChanges(t *testing.T) {
 		},
 		"live": func(q *wiretypes.RuntimeProjection) {
 			q.ActivityForms = []core.ActivityFeedEntry{{Kind: core.ActivityForm, SessionID: "parent"}}
-		},
-		"transcript": func(q *wiretypes.RuntimeProjection) {
-			m := core.MaterializedSessionEmpty("parent")
-			q.Transcripts.Insert("parent", attnTail(&m, 0))
 		},
 		"native":    func(q *wiretypes.RuntimeProjection) { q.ActivityNativeSeq++ },
 		"decision":  func(q *wiretypes.RuntimeProjection) { q.ActivityDecisionSeq++ },

@@ -34,7 +34,7 @@ type prioritySources struct {
 // projectPriority constructs both views from the same runtime publication.
 // Session inputs are kept between publications and rebuilt only for sessions
 // whose records or other per-session facts changed.
-func (h *runtimeHistory) projectPriority(p *wiretypes.RuntimeProjection, feed *core.ActivityFeed) {
+func (h *runtimeHistory) projectPriority(p *wiretypes.RuntimeProjection, feed *core.ActivityFeed, committed *store.CommittedState) {
 	in := core.PriorityProjectionInput{Incarnation: h.incarnation, Feed: feed, RecordedSeq: h.recordedSeq, OpenWork: p.ActivityWork}
 	for _, f := range p.ActivityForms {
 		if p.LiveFormSessions.ContainsKey(f.SessionID) && p.LiveFormSessions.ContainsKey(f.Holder) {
@@ -44,7 +44,7 @@ func (h *runtimeHistory) projectPriority(p *wiretypes.RuntimeProjection, feed *c
 			in.WaitingForms = append(in.WaitingForms, f)
 		}
 	}
-	in.WaitingForms = append(in.WaitingForms, h.recordedForms(p)...)
+	in.WaitingForms = append(in.WaitingForms, h.unreportedForms(p, committed)...)
 	before := h.prioritySources
 	tails, revisionsChanged := h.updatePriorityTailRevisions(p, feed)
 	sessionsChanged := h.refreshPrioritySessions(p, tails)
@@ -110,23 +110,27 @@ func (h *runtimeHistory) recordedSeq(event core.ActivityFeedEntry) uint64 {
 	return row.Seq
 }
 
-// recordedForms is the forms the Activity writer recorded that the runtime's
-// inventory no longer carries but the writer keeps open (activityResolved):
-// for example those of a worker that has not reported since the daemon
-// started.
-func (h *runtimeHistory) recordedForms(p *wiretypes.RuntimeProjection) []core.ActivityFeedEntry {
+// unreportedForms is the recorded questions of holders that have not
+// reported since the daemon started, while the store still holds them
+// pending. The store says whether a question waits; the Activity row gives
+// back how it was shown. Native requests come from the committed native
+// agents, so they never need this.
+func (h *runtimeHistory) unreportedForms(p *wiretypes.RuntimeProjection, committed *store.CommittedState) []core.ActivityFeedEntry {
+	if committed == nil || len(h.activityForms) == 0 {
+		return nil
+	}
 	carried := map[string]bool{}
 	for _, f := range p.ActivityForms {
 		carried[activityKey(f)] = true
 	}
-	lifecycles := activityLifecycles(p)
 	var forms []core.ActivityFeedEntry
-	for key, row := range h.activityRows {
-		if row.Kind == core.ActivityForm && !row.Historical && !carried[key] && !activityResolved(p, row, lifecycles) {
-			// A row's Seq is its place in the feed, not the form's occurrence,
-			// so it must not reach the item ID; RecordedSeq gives it back.
-			form := row.ActivityFeedEntry
-			form.Seq = 0
+	for _, form := range h.activityForms {
+		turn := committed.Turns.GetShared(form.Holder)
+		if turn == nil || p.Transcripts.ContainsKey(form.Holder) || carried[activityKey(form)] {
+			continue
+		}
+		seq, pending := turn.PendingFormSeqs[form.RequestID]
+		if pending && !core.FormOccurrenceChanged(form, core.ActivityFeedEntry{OccurrenceSeq: seq, CreatedAtMs: turn.PendingFormTimes[form.RequestID]}) {
 			forms = append(forms, form)
 		}
 	}

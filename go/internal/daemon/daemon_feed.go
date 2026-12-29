@@ -61,6 +61,8 @@ type runtimeHistory struct {
 	// activityRows are the rows the feed was published from, never changed
 	// after they are published.
 	activityRows map[string]store.ActivityRow
+	// activityForms are the open questions among them (activityPublication.forms).
+	activityForms []core.ActivityFeedEntry
 
 	workCompleteLoaded   bool
 	workCompleteStoreRev uint64
@@ -1073,11 +1075,11 @@ func (r *RuntimeState) captureRuntime() (wiretypes.RuntimeCursor, error) {
 			return wiretypes.RuntimeCursor{}, err
 		}
 	}
-	history.activityRows = nil
+	history.activityRows, history.activityForms = nil, nil
 	if activity != nil {
-		history.activityRows = activity.state.Rows
+		history.activityRows, history.activityForms = activity.state.Rows, activity.forms
 	}
-	history.projectPriority(&full, feed)
+	history.projectPriority(&full, feed, committed)
 	history.lastActivityFeed = feed
 	// Preserve decorated rows as well as the attention tree across polls.
 	sessions := history.full.Sessions

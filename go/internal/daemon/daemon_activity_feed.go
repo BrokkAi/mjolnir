@@ -31,6 +31,10 @@ type activityPublication struct {
 	state               *store.ActivityState
 	feed                *core.ActivityFeed
 	sessions, decisions map[string]struct{}
+	// forms are the recorded non-native questions, in key order. A worker
+	// that has not reported since the daemon started may still owe one
+	// (unreportedForms).
+	forms []core.ActivityFeedEntry
 }
 
 func pendingAnswer(r store.ActivityRow) bool {
@@ -47,6 +51,14 @@ func (o *activityOwner) publish(s *store.ActivityState) {
 		c.sessions[r.SessionID] = struct{}{}
 		if r.Kind == core.ActivityForm {
 			c.sessions[r.Holder] = struct{}{}
+			if !r.Historical && !r.Native {
+				// A row's Seq is its place in the feed, not the form's
+				// occurrence, so it must not reach the item ID; RecordedSeq
+				// gives it back.
+				form := r.ActivityFeedEntry
+				form.Seq = 0
+				c.forms = append(c.forms, form)
+			}
 		}
 		if r.Kind == core.ActivityDecision {
 			c.decisions[r.DecisionID] = struct{}{}
@@ -62,6 +74,7 @@ func (o *activityOwner) publish(s *store.ActivityState) {
 	bySeq := func(a, b core.ActivityFeedEntry) int { return cmp.Compare(a.Seq, b.Seq) }
 	slices.SortFunc(f.Entries, bySeq)
 	slices.SortFunc(f.Answers, bySeq)
+	slices.SortFunc(c.forms, func(a, b core.ActivityFeedEntry) int { return cmp.Compare(activityKey(a), activityKey(b)) })
 	o.reconciled = nil
 	o.current.Store(c)
 }
@@ -452,12 +465,7 @@ func activityResolved(p *wiretypes.RuntimeProjection, r store.ActivityRow, lifec
 			return true
 		}
 	case core.ActivityForm:
-		// The holder's last report ends the request, even while a lifecycle
-		// operation holds the session. Without one, wait for the holder's
-		// authoritative publication below.
-		if elicitationDropped(p, id, r) {
-			return true
-		}
+		// Wait for the holder's authoritative publication below.
 	}
 	v := p.Sessions.GetShared(id)
 	if record.State == core.SessionStateCheckpointing || record.State == core.SessionStateParked || p.Moves.ContainsKey(id) {
@@ -467,33 +475,6 @@ func activityResolved(p *wiretypes.RuntimeProjection, r store.ActivityRow, lifec
 		return false
 	}
 	return !record.State.IsActive() || v != nil && v.Connected
-}
-
-// elicitationDropped is whether the holder's last report, which its transcript
-// tail keeps while the worker is unreachable, no longer lists the elicitation
-// r: it has ended. Native requests are not in that report.
-func elicitationDropped(p *wiretypes.RuntimeProjection, holder string, r store.ActivityRow) bool {
-	tail := p.Transcripts.GetShared(holder)
-	if r.Kind != core.ActivityForm || r.Native || tail == nil {
-		return false
-	}
-	slot := core.FormSlotKey(holder, false, r.RequestID)
-	return !slices.ContainsFunc(tail.Header.PendingElicitations, func(request core.ElicitationRequest) bool {
-		return core.FormSlotKey(holder, false, request.ID) == slot
-	})
-}
-
-// activityLifecycles is the sessions with a lifecycle operation in progress,
-// for activityResolved.
-func activityLifecycles(p *wiretypes.RuntimeProjection) map[string]struct{} {
-	if len(p.Metadata.Lifecycles) == 0 {
-		return nil
-	}
-	lifecycles := make(map[string]struct{}, len(p.Metadata.Lifecycles))
-	for _, op := range p.Metadata.Lifecycles {
-		lifecycles[op.SessionID] = struct{}{}
-	}
-	return lifecycles
 }
 
 // A slot can be reused between two publications. A missing raise time
@@ -542,7 +523,13 @@ func reconcileActivity(s *store.ActivityState, p *wiretypes.RuntimeProjection, a
 
 func reconcileLiveActivity(s *store.ActivityState, p *wiretypes.RuntimeProjection, live, arrivals []core.ActivityFeedEntry) {
 	fresh, keys := activityCandidates(s, p, live, arrivals)
-	lifecycles := activityLifecycles(p)
+	var lifecycles map[string]struct{}
+	if len(p.Metadata.Lifecycles) > 0 {
+		lifecycles = make(map[string]struct{}, len(p.Metadata.Lifecycles))
+		for _, op := range p.Metadata.Lifecycles {
+			lifecycles[op.SessionID] = struct{}{}
+		}
+	}
 	for key, r := range s.Rows {
 		if record := p.Records.GetShared(r.SessionID); record.CompletionDiscarded(r.Completion) {
 			r.AnswerDismissed = true
@@ -789,8 +776,6 @@ func (c *activityReconciliation) unchanged(current *activityPublication, p *wire
 		slices.EqualFunc(prev.Metadata.Lifecycles, p.Metadata.Lifecycles, func(a, b wiretypes.RuntimeLifecycleView) bool { return a.SessionID == b.SessionID }) &&
 		!trackedActivityChanged(prev.Records, p.Records, current.sessions) &&
 		!trackedActivityChanged(prev.Sessions, p.Sessions, current.sessions) &&
-		// elicitationDropped reads each form holder's tail; publish tracks holders.
-		!trackedActivityChanged(prev.Transcripts, p.Transcripts, current.sessions) &&
 		!trackedActivityChanged(prev.Moves, p.Moves, current.sessions) &&
 		!trackedActivityChanged(prev.ActivityOpenCards, p.ActivityOpenCards, current.decisions)
 }
