@@ -4,13 +4,16 @@
 package core
 
 import (
-	"golang.org/x/sys/unix"
+	"context"
+	"errors"
 	"net"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
+
+	"golang.org/x/sys/unix"
 )
 
 func TestAUnixSocketIsNotRegularRatherThanAnError(t *testing.T) {
@@ -45,23 +48,61 @@ func TestAFifoOrALinkToOneAtACredentialPathIsRefusedWithoutBlocking(t *testing.T
 	if err := os.Symlink(pipe, link); err != nil {
 		t.Fatal(err)
 	}
-	done := make(chan []error, 1)
+	done := make(chan struct{})
 	go func() {
-		var results []error
 		for _, path := range []string{pipe, link} {
 			_, _, err := ReadCredentialFile(HarnessKindCodex, path)
-			results = append(results, err)
-		}
-		done <- results
-	}()
-	select {
-	case results := <-done:
-		for _, err := range results {
 			if err == nil || !strings.Contains(err.Error(), "not a regular file") {
-				t.Fatalf("expected non-regular error: %v", err)
+				t.Errorf("expected non-regular error: %v", err)
+			}
+			// The path could have changed since the credential writer
+			// created its directory. The open itself must reject a FIFO.
+			if err := syncDirectoryChain(path); err == nil {
+				t.Errorf("synced a FIFO as a directory: %s", path)
 			}
 		}
+		close(done)
+	}()
+	select {
+	case <-done:
 	case <-time.After(10 * time.Second):
-		t.Fatal("a credential read blocked on a FIFO")
+		t.Fatal("a credential read or directory sync blocked on a FIFO")
+	}
+}
+
+// Installing a login must repair its private directory before the guard
+// tries to sync it. Taking a read lock alone must leave a shared home alone.
+func TestCredentialInstallRepairsPrivateDirectoryBeforeLocking(t *testing.T) {
+	home := t.TempDir()
+	path := filepath.Join(home, "auth.json")
+	if err := os.Chmod(home, 0o750); err != nil {
+		t.Fatal(err)
+	}
+	guard, err := CredentialWriteGuardAcquire(t.Context(), HarnessKindCodex, path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	guard.Release()
+	if mode := credentialsMode(t, home); mode != 0o750 {
+		t.Fatalf("after locking, mode = %o, want 0750", mode)
+	}
+	data := codexCredentials(t, "2026-01-01T00:00:00Z")
+	cancelled, cancel := context.WithCancel(t.Context())
+	cancel()
+	if _, err := InstallCredentialsIfNewer(cancelled, HarnessKindCodex, path, data); !errors.Is(err, context.Canceled) {
+		t.Fatalf("cancelled install: %v", err)
+	}
+	if mode := credentialsMode(t, home); mode != 0o750 {
+		t.Fatalf("after cancelled install, mode = %o, want 0750", mode)
+	}
+	if err := os.Chmod(home, 0o300); err != nil {
+		t.Fatal(err)
+	}
+	install, err := InstallCredentialsIfNewer(t.Context(), HarnessKindCodex, path, data)
+	if err != nil || !install.Installed {
+		t.Fatalf("install = %+v, err = %v", install, err)
+	}
+	if mode := credentialsMode(t, home); mode != 0o700 {
+		t.Fatalf("after installing, mode = %o, want 0700", mode)
 	}
 }

@@ -16,3 +16,6 @@ func openRefusedNonRegular(path string, err error, stat func(string) (fs.FileInf
 	return statErr == nil && !info.Mode().IsRegular()
 }
 func openSyncDirectory(path string) (*os.File, error) { return os.Open(path) }
+
+// Windows has no directory fsync.
+func syncDirectoryChain(path string) error { return SyncDirectory(path) }
