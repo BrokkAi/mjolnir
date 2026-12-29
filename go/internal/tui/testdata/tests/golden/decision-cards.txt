@@ -510,6 +510,55 @@ Alt+g session · Alt+s skip · Alt+↑ scroll · Alt+a view · Tab pane │ ctrl
 │                                      ││ + 2 refreshing…                                                              │
 ╰──────────────────────────────────────╯╰──────────────────────────────────────────────────────────────────────────────╯
 Alt+g session · Alt+s skip · Alt+↑ scroll · Alt+a view · Tab actions │ ctrl+b then g sessions · : / ? palette
+=== image opened with viewer code (120x48) ===
+╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Priority ────────────────────────────────────────────────────────────────────╮
+│ default ×1                         ≡ ││ Activity (7)   Notifications (4)                                     ‹ 4/4 › │
+╰──────────────────────────────────────╯│                                                                              │
+╭ Sessions ───────────────── ▁   ▄   □ ╮│┃ Notes                                                                       │
+│ Create   Open   Filter: _____________││┃ # Risk                                                                      │
+│                                      ││┃                                                                             │
+│› Priority  4 · 7                     ││┃ Redis needs a new on-call runbook.                                          │
+│  5m ago  Which storage backend shoul…││┃                                                                             │
+│                                      ││┃ Dashboard                                                                   │
+│hel ──────────────────────────────────││┃ dashboard.png                                                               │
+│  ? Migrate the cache               ⋯ ││┃ ▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀                                       │
+│  ? Question  podman [1]  codex-1     ││┃ ▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀                                       │
+│  │ No messages yet                   ││┃ ▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀                                       │
+│  │                                   ││┃ ▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀                                       │
+│                                      ││┃ ▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀                                       │
+│  ? Refactor billing                ⋯ ││┃                                                                             │
+│  Question  podman [2]  codex-1       ││┃ Latency                                                                     │
+│  │ No messages yet                   ││┃ Before                                after.png                             │
+│  │                                   ││┃ ▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀ ▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀ │
+│                                                                                  ▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀ │
+│  × Broken build                                                                  ▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀ │
+│  Idle  podman [3]  codex-1           ╭ × Web viewer ──────────────────────────╮  ▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀ │
+│  │ No messages yet                   │Web: https://host.ts.net/               │  ▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀ │
+│  │                                   │Viewer code: 123-456                    │                                      │
+│                                      │                                        │                                      │
+│  ! Important update                  │                                        │                                      │
+│  Idle  podman [4]  codex-1           ╰────────────────────────────────────────╯                                      │
+│  │ No messages yet                                                                                                   │
+│  │                                                                                                                   │
+│                                      ││┃      Blocks the migration.                                                  ▐
+│  ? Newest question                 ⋯ ││┃                                                                             ▐
+│  Question  podman [5]  codex-1       ││┃ Context                                                                     ▐
+│  │ No messages yet                   ││┃ ▾ ?1 What does Redis cost per month?                                        ▐
+│  │                                   ││┃ ▾ ?2 Can we roll back?                                                      ▐
+│                                      ││┃ z zoom · v browser · Tab to Ask or Steer · Alt+1-9 choose · Alt+q 1-9 cont… ▐
+│  ? Older question                  ⋯ ││┃ Quick reply: zv                                                             ▐
+│  Question  podman [6]  codex-1       ││┃  Ask   Steer   Go to Session   Dismiss   Skip                               ▐
+│  │ No messages yet                   │╰──────────────────────────────────────────────────────────────────────────────╯
+│  │                                   │╭ Targets ▾ ──────────────────────────────────────────────────────────── ▁   ▄ ╮
+│                                      ││  Host / fleet  Targets  CPU  RAM                                 Add machine │
+│                                      │╰──────────────────────────────────────────────────────────────────────────────╯
+│                                      │╭ Profiles ▾ (not refreshed)──────────────────────────────────────────── ▁   ▄ ╮
+│                                      ││ANTHROPIC                                                                     │
+│                                      ││ + refreshing…                                                                │
+│                                      ││OPENAI                                                                        │
+│                                      ││ + 2 refreshing…                                                              │
+╰──────────────────────────────────────╯╰──────────────────────────────────────────────────────────────────────────────╯
+Alt+g session · Alt+s skip · Alt+↑ scroll · Alt+a view · Tab actions │ ctrl+b then g sessions · : / ? palette
 === viewer disabled (120x48) ===
 ╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Priority ────────────────────────────────────────────────────────────────────╮
 │ default ×1                         ≡ ││ Activity (7)   Notifications (4)                                     ‹ 4/4 › │

@@ -265,15 +265,27 @@ it('shows image titles, captions and the copy status for each referenced artifac
     view.rerender(<DecisionCardItem card={ready} row={row} now={10} />);
     expect(screen.getByAltText('detail.png')).toBeInTheDocument();
     expect(screen.getByAltText('Before').closest('section')?.querySelector('.sm\\:grid-cols-2 img[alt="After"]')).toBeTruthy();
-    fireEvent.click(screen.getByAltText('Before'));
-    expect(location.hash).toBe('#priority/decision:d1/a/fit');
-    fireEvent.click(screen.getByRole('button', { name: 'Actual size' }));
-    expect(location.hash).toBe('#priority/decision:d1/a/100');
-    fireEvent.click(screen.getByRole('dialog').querySelector('button')!);
-    expect(screen.getByRole('dialog')).toHaveAccessibleName('After');
-    fireEvent(screen.getByRole('dialog'), new Event('cancel'));
-    expect(location.hash).toBe('#priority');
 
+    // An image opened from a card changes neither the route nor history, on
+    // Priority or inside a conversation.
+    for (const conversation of [false, true]) {
+      view.rerender(<DecisionCardItem card={ready} row={row} now={10} conversation={conversation} />);
+      act(() => useUiStore.getState().navigate(conversation ? { name: 'conversation', sessionId: 's1' } : { name: 'priority' }));
+      const [hash, length] = [location.hash, history.length];
+      fireEvent.click(screen.getByAltText('Before'));
+      expect(screen.getByRole('dialog')).toHaveAccessibleName('Before');
+      fireEvent.click(screen.getByRole('button', { name: 'Actual size' }));
+      fireEvent.click(screen.getByRole('dialog').querySelector('button')!);
+      expect(screen.getByRole('dialog')).toHaveAccessibleName('After');
+      expect(screen.getByRole('button', { name: 'Fit to window' })).toBeInTheDocument();
+      fireEvent(screen.getByRole('dialog'), new Event('cancel'));
+      expect(screen.queryByRole('dialog')).toBeNull();
+      expect([location.hash, history.length]).toEqual([hash, length]);
+    }
+
+    // A link to an image opens it on Priority at its zoom, keeps it across
+    // sign-in, and closes to Priority without adding history.
+    view.rerender(<DecisionCardItem card={ready} row={row} now={10} />);
     act(() => {
       location.hash = '#priority/decision:d1/b/100';
       syncRouteFromLocation();
@@ -281,7 +293,22 @@ it('shows image titles, captions and the copy status for each referenced artifac
     });
     expect(useUiStore.getState()).toMatchObject({ priorityTab: 'notifications', pendingDecisionId: 'd1' });
     expect(screen.getByRole('dialog')).toHaveAccessibleName('After');
-    expect(screen.getByRole('button', { name: 'Fit to window' })).toBeInTheDocument();
+    const length = history.length;
+    fireEvent.click(screen.getByRole('button', { name: 'Fit to window' }));
+    expect(location.hash).toBe('#priority/decision:d1/b/fit');
+    fireEvent.click(screen.getByRole('dialog').querySelector('button')!);
+    expect(location.hash).toBe('#priority/decision:d1/a/fit');
+    fireEvent.click(screen.getByRole('button', { name: 'Close' }));
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect([location.hash, history.length]).toEqual(['#priority', length]);
+
+    // A card inside a conversation ignores a Priority link.
+    act(() => {
+      location.hash = '#priority/decision:d1/b/100';
+      syncRouteFromLocation();
+    });
+    view.rerender(<DecisionCardItem card={ready} row={row} now={10} conversation />);
+    expect(screen.queryByRole('dialog')).toBeNull();
   } finally {
     view.unmount();
     Reflect.deleteProperty(HTMLDialogElement.prototype, 'showModal');

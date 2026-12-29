@@ -900,13 +900,16 @@ func (d *DashboardState) ApplyWebAccess(access client.WebViewerAccess) string {
 	// Recovering the viewer from this dialog still opens the image.
 	dialog.decisionID, dialog.artifactID = current.decisionID, current.artifactID
 	dialog.loading = false
+	link := ""
 	switch access := access.(type) {
 	case client.WebViewerAccessStarting:
 		panic("web access starting is handled above")
 	case client.WebViewerAccessReady:
+		// The image opens once. The dialog stays, because a browser that is
+		// not signed in to the viewer needs the code shown here.
 		if current.artifactID != "" {
-			d.mode = ModeDashboard{}
-			return decisionImageURL(access.ViewerURL, current.decisionID, current.artifactID)
+			link = decisionImageURL(access.ViewerURL, current.decisionID, current.artifactID)
+			dialog.decisionID, dialog.artifactID = "", ""
 		}
 		viewerURL, viewerCode := access.ViewerURL, access.ViewerCode
 		dialog.viewerURL = &viewerURL
@@ -932,7 +935,7 @@ func (d *DashboardState) ApplyWebAccess(access client.WebViewerAccess) string {
 	}
 	dialog.resetForm()
 	*current.WebDialog = dialog
-	return ""
+	return link
 }
 
 // dialogsCloneString is a copy of an optional string, so the copy owns its value

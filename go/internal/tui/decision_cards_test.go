@@ -555,9 +555,16 @@ func TestGoldenDecisionCards(t *testing.T) {
 			t.Fatal("expected viewer request")
 		}
 		if enabled {
-			if link := dashboard.ApplyWebAccess(client.WebViewerAccessReady{ViewerURL: "https://host.ts.net/"}); link != "https://host.ts.net/#priority/decision:dec_3/img0/fit" {
+			ready := client.WebViewerAccessReady{ViewerURL: "https://host.ts.net/", ViewerCode: "123-456"}
+			if link := dashboard.ApplyWebAccess(ready); link != "https://host.ts.net/#priority/decision:dec_3/img0/fit" {
 				t.Fatal(link)
 			}
+			// The sign-in code stays on screen while the browser opens.
+			renderAppendDashboardGolden(&output, "image opened with viewer code", 120, 48, dashboard)
+			if link := dashboard.ApplyWebAccess(ready); link != "" {
+				t.Fatalf("a refreshed viewer dialog opened the image again: %s", link)
+			}
+			dashboard.HandleKey(key(tea.KeyEscape))
 		} else {
 			if link := dashboard.ApplyWebAccess(client.WebViewerAccessUnavailable{Message: "Viewer disabled"}); link != "" {
 				t.Fatal(link)
@@ -567,6 +574,7 @@ func TestGoldenDecisionCards(t *testing.T) {
 			if link := dashboard.ApplyWebAccess(client.WebViewerAccessReady{ViewerURL: "https://host.ts.net/"}); link != "https://host.ts.net/#priority/decision:dec_3/img0/fit" {
 				t.Fatal(link)
 			}
+			dashboard.HandleKey(key(tea.KeyEscape))
 		}
 	}
 	if len(dashboard.TakeDecisionImageRequests()) != 0 {
