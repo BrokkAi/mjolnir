@@ -6,6 +6,7 @@ package sessionruntime
 import (
 	"bufio"
 	"context"
+	"errors"
 	"io"
 	"net"
 	"testing"
@@ -67,6 +68,41 @@ func writeResponseFrame(writer io.Writer, response core.RelayResponseEnvelope) e
 	}
 	_, err = writer.Write(append(frame, '\n'))
 	return err
+}
+
+// projectOverPipe joins the peer before returning its observations. A nil
+// payload closes the pipe without a reply, as on a lost acknowledgement.
+func projectOverPipe(s *StandaloneSession, catchUp RelayCatchUp, serve func(core.RelayRequest) (core.RelayResponsePayload, error)) (projectionErr, peerErr error) {
+	controller, worker := net.Pipe()
+	s.Client = duplexRelayClient(controller, s.Materialized.SessionID)
+	run := func() error {
+		defer worker.Close()
+		reader := bufio.NewReader(worker)
+		for {
+			envelope, err := readRequestFrame(reader)
+			if errors.Is(err, io.EOF) || errors.Is(err, io.ErrClosedPipe) {
+				return nil
+			}
+			if err != nil {
+				return err
+			}
+			payload, err := serve(envelope.Request)
+			if err != nil || payload == nil {
+				return err
+			}
+			if err := writeResponseFrame(worker, core.RelayResponseEnvelope{
+				RequestID: envelope.RequestID, ProtocolVersion: envelope.ProtocolVersion,
+				Body: core.RelayResponseBodyOk{Payload: payload},
+			}); err != nil {
+				return err
+			}
+		}
+	}
+	peer := make(chan error, 1)
+	go func() { peer <- run() }()
+	projectionErr = s.applyCatchUp(context.Background(), catchUp)
+	s.Client.Close()
+	return projectionErr, <-peer
 }
 
 // requireEqual fails the test unless want and got are equal as Rust's derived
