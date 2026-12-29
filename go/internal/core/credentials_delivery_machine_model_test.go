@@ -10,8 +10,9 @@
 // each reply, DesiredLogin, LockedEvidence and RefusalVerdict for a failed
 // turn's evidence, RetryIntentOf and RetryOwner for the worker's retry,
 // holdVerdict for a parent's wait on a child, and TargetAdmissionOf for
-// whether a sync may use a session. The conclusion of a reconciliation is
-// RejectedLogins.syncConclusion, and the two install rules are
+// whether a sync may use a session. RejectedLogins registers and confirms
+// deliveries, remembers rejected installs and concludes reconciliations.
+// The two install rules are
 // InstallOutcomeOf. Mutants replace one decision with the defect a past fix
 // removed, by feeding the production function the facts the defect used.
 //
@@ -195,18 +196,14 @@ func ldDesired(kind HarnessKind, canon ldSnap) ldSnap {
 
 // ldFp is the access-token identity a login is judged by: Claude's token
 // hash, the whole file for others.
-func ldFp(kind HarnessKind, snap ldSnap) modelOpt[uint16] {
+func ldFp(kind HarnessKind, snap ldSnap) string {
 	if !snap.ok {
-		return modelOpt[uint16]{}
+		return ""
 	}
 	if kind == HarnessKindClaude {
-		return modelSome(uint16(snap.v.g) << 1)
+		return ldTok(snap.v.g)
 	}
-	value := uint16(snap.v.g) << 1
-	if snap.v.refresh {
-		value |= 1
-	}
-	return modelSome(value)
+	return ldSnapshot(kind, snap).Fingerprint
 }
 
 type ldMutant int
@@ -239,6 +236,8 @@ const (
 	ldMutantStaleRereadSession
 	// DesiredLogin stops stripping the refresh token from Claude's copy.
 	ldMutantDesiredKeepsRefreshToken
+	// Adoption ends the job before it strips the legacy Claude copy.
+	ldMutantPulledAfterAdoption
 	// A step that failed (a refused install, a request that never reached the
 	// worker) leaves the delivery pending instead of ending it.
 	ldMutantFailedDeliveryStaysPending
@@ -254,6 +253,8 @@ const (
 	// The rejection is written only when the pass owns the delivery entry, at
 	// its generation: the status rule applied to the evidence.
 	ldMutantEvidenceNeedsGeneration
+	// A newer delivery entry discards the old install's read-back.
+	ldMutantNewerEntryDropsEvidence
 	// An unreadable login concludes only the pass's own entry: a session that
 	// left the list and came back keeps its old pending entry.
 	ldMutantUnreadableDoesNotRegister
@@ -313,9 +314,9 @@ const (
 var ldMutantNames = [...]string{
 	"None", "AdmissionIgnoresLifecycle", "LifecycleSkipsConnectionWait", "NoWakeOnRelease",
 	"WakeKeepsStaleLogin", "ConcludeOnPush", "RegistrationIgnoresView",
-	"NoViewMeansNoPublication", "StaleRereadSession", "DesiredKeepsRefreshToken",
+	"NoViewMeansNoPublication", "StaleRereadSession", "DesiredKeepsRefreshToken", "PulledAfterAdoption",
 	"FailedDeliveryStaysPending", "PassReadsNewerPublication", "UnreadableClearsMismatch",
-	"RegisterClearsRejection", "EvidenceNeedsGeneration", "UnreadableDoesNotRegister",
+	"RegisterClearsRejection", "EvidenceNeedsGeneration", "NewerEntryDropsEvidence", "UnreadableDoesNotRegister",
 	"EmptyEntrySkipsTheRule", "SettleUnconditionally", "SkipWithoutSettling",
 	"OtherProfileViewIgnored", "PassReusesStaleReading", "PinnedLoginDelivered",
 	"WorkerInstallsUnconditionally", "NoRefusalConcluded", "FailedTokenJudgedCurrent",
@@ -452,38 +453,11 @@ type ldPass struct {
 	registered bool
 }
 
-// ldDState is Pending (the zero value) or Concluded { confirmed }.
-type ldDState struct {
-	concluded bool
-	confirmed bool
-}
-
 var (
-	ldPending        = ldDState{}
-	ldConcluded      = ldDState{concluded: true}
-	ldConfirmedState = ldDState{concluded: true, confirmed: true}
+	ldPending        LoginDeliveryState = LoginDeliveryStatePending{}
+	ldConcluded      LoginDeliveryState = LoginDeliveryStateConcluded{}
+	ldConfirmedState                    = loginDeliveryStateWorkerHoldsCurrentLogin()
 )
-
-type ldDeliv struct {
-	fp uint16
-	// owner is the profile whose pass registered it: 0 is this one, 1 the one
-	// the session moved to.
-	owner uint8
-	// stamp is the generation of the target the pass registered it for.
-	stamp uint8
-	state ldDState
-}
-
-// ldRejection is what a worker read back from a rejected install of a login:
-// a fact about that login and that target, kept apart from the delivery
-// entry, so a new generation of the same target does not erase it.
-type ldRejection struct {
-	fp       uint16
-	readBack ldSnap
-	// value is the target's value (it changes only when the session's target
-	// is retargeted in place), not its generation.
-	value uint8
-}
 
 type ldView struct {
 	held    modelOpt[uint8]
@@ -545,7 +519,7 @@ type ldJob struct {
 	sess       ldSnap
 	unchanged  bool
 	pulled     bool
-	reqFp      modelOpt[uint16]
+	reqFp      string
 	evidence   modelOpt[uint8]
 	superseded bool
 	// rereads is how many times LoginStepOf sent the job round again.
@@ -585,14 +559,15 @@ type ldDaemon struct {
 	channelMember [ldS]ldMember
 	// waiting is a pass's job that waits for the session's previous job (the
 	// session's deliveries run one at a time).
-	waiting   [ldS]modelOpt[uint8]
-	ticks     uint8
-	owed      [ldS]bool
-	wake      [ldS]bool
-	pulled    bool
-	syncNow   bool
-	delivery  [ldS]modelOpt[ldDeliv]
-	rejection [ldS]modelOpt[ldRejection]
+	waiting [ldS]modelOpt[uint8]
+	ticks   uint8
+	owed    [ldS]bool
+	wake    [ldS]bool
+	pulled  bool
+	syncNow bool
+	// Registry entries are immutable snapshots. Each transition edits a private copy.
+	delivery  [ldS]*loginDelivery
+	rejection [ldS]*installRejection
 	// valued is the generations at which a session's target took a new value
 	// (bit n is generation n); a target that left and came back keeps its
 	// value.
@@ -636,17 +611,20 @@ func ldFaults() ldBudget {
 // the state.
 type ldEvents struct {
 	// lost: one bit per request kind and outcome whose reply was lost.
-	lost                         uint8
-	sentWhileUnavailable         bool
-	regressed                    bool
-	falseConfirmation            bool
-	refusedWithoutEvidence       bool
-	refusedAReplacedLogin        bool
-	retriedIntoBusy              bool
-	staleWake                    bool
-	jobLooped                    bool
-	registeredForADepartedTarget bool
-	repeatedRejectedInstall      bool
+	lost                          uint8
+	sentWhileUnavailable          bool
+	regressed                     bool
+	falseConfirmation             bool
+	refusedWithoutEvidence        bool
+	refusedAReplacedLogin         bool
+	retriedIntoBusy               bool
+	staleWake                     bool
+	jobLooped                     bool
+	introducedRefreshToken        bool
+	skippedStripPush              bool
+	registeredForADepartedTarget  bool
+	repeatedRejectedInstall       bool
+	registeredBeforeRejectedReply bool
 	// rejected is the login a worker rejected, as it read back, and the value
 	// of the session's target when it did, while the daemon that learned of it
 	// still runs.
@@ -654,7 +632,7 @@ type ldEvents struct {
 }
 
 type ldRejected struct {
-	fp       uint16
+	fp       string
 	readBack ldSnap
 	value    uint8
 }
@@ -906,9 +884,7 @@ func (m ldDelivery) renewed() ldDelivery {
 
 func ldStripped(g uint8) ldSnap { return modelSome(ldLogin{g: g}) }
 
-// ldClaude builds a Claude scenario over one profile whose first session
-// holds a stripped login of generation 1 and, with two sessions, the second
-// does too.
+// ldClaude starts the profile at generation 1 with the given session copies.
 func ldClaude(mutant ldMutant, sessions int, held [ldS]ldSnap, actions func(*ldBudget)) ldDelivery {
 	return ldScenario(mutant, HarnessKindClaude, sessions, modelSome(ldFull(1)), held, actions)
 }
@@ -998,7 +974,7 @@ func ldReturningInFlight(mutant ldMutant) ldDelivery {
 	return ldClaude(mutant, 1, ldOneStripped, func(b *ldBudget) {
 		b.alter = 1
 		b.flicker = 1
-	}).renewed().splitRegistration().withTicks(2)
+	}).renewed().splitRegistration().overlapping().withTicks(2)
 }
 
 // ldLagging: a session's target is published anew while the worker's install
@@ -1092,6 +1068,11 @@ func ldPull(mutant ldMutant) ldDelivery {
 	return ldScenario(mutant, HarnessKindCodex, 2, full, [ldS]ldSnap{full, full}, func(b *ldBudget) {
 		b.refresh = 1
 	}).onlyFirstFaulty()
+}
+
+// An older Claude worker still holds a refresh token and has renewed first.
+func ldLegacyClaude(mutant ldMutant) ldDelivery {
+	return ldClaude(mutant, 1, [ldS]ldSnap{modelSome(ldFull(2))}, func(*ldBudget) {})
 }
 
 // ldRace: a harness refreshes in the session while the daemon pushes it a
@@ -1243,13 +1224,13 @@ func (m ldDelivery) needsAttention(s *ldState) bool {
 		if w.alive && w.life == ldLifeLive && s.canon.ok && w.held != ldDesired(m.kind, s.canon) {
 			return true
 		}
-		if d := s.daemon.delivery[i]; d.ok && d.v.state == ldPending {
+		if d := s.daemon.delivery[i]; d != nil && d.state == ldPending {
 			return true
 		}
 		if f := s.daemon.failure[i]; f.ok && !f.v.concl.ok {
 			return true
 		}
-		if !s.daemon.delivery[i].ok && w.alive && w.life == ldLifeLive {
+		if s.daemon.delivery[i] == nil && w.alive && w.life == ldLifeLive {
 			return true
 		}
 	}
@@ -1276,111 +1257,126 @@ func ldHoldsConnection(job *ldJob) bool {
 	return job.phase.kind == ldJReady || job.phase.kind == ldJWaiting
 }
 
-// deliveryFp is `ProfileLogin::fingerprint` of a reading, for the registry.
-func (m ldDelivery) deliveryFp(reading *ldReading) modelOpt[uint16] {
-	return ldFp(m.kind, reading.login)
+// A pass keeps the target value it read, even when its generation has
+// since left the list. ProfileHome distinguishes in-place retargets.
+func (m ldDelivery) passTarget(s *ldState, i int, owner ldMember, stamp uint8) PassTarget {
+	target := CredentialSyncTarget{
+		SessionID: ldSid(i), ProfileID: "p", Harness: m.kind,
+		ProfileHome: strconv.Itoa(int(m.valueAt(s, i, stamp))),
+	}
+	if owner == ldMemberOther {
+		target.ProfileID = "q"
+	}
+	return PassTarget{Target: &target, Generation: uint64(stamp)}
 }
 
-func (m ldDelivery) markConfirmed(s *ldState, i int) {
-	delivery := s.daemon.delivery[i]
-	if !delivery.ok {
-		return
+func (m ldDelivery) heldFingerprint(view ldView) *string {
+	if !view.held.ok {
+		return nil
 	}
-	var reported modelOpt[uint16]
-	if view := s.daemon.view[i]; view.ok && view.v.held.ok {
-		reported = ldFp(m.kind, modelSome(ldLogin{g: view.v.held.v, refresh: !m.kind.CopiesOmitRefreshToken()}))
-	}
-	if reported != modelSome(delivery.v.fp) {
-		s.ev.falseConfirmation = true
-	}
-	updated := delivery.v
-	updated.state = ldConfirmedState
-	s.daemon.delivery[i] = modelSome(updated)
+	fp := ldFp(m.kind, modelSome(ldFull(view.held.v)))
+	return &fp
 }
 
-func (m ldDelivery) endDelivery(s *ldState, i int, requested modelOpt[uint16], passStamp uint8) {
-	var now modelOpt[uint16]
-	if s.daemon.published.ok {
-		now = m.deliveryFp(&s.daemon.published.v)
+func (m ldDelivery) observe(r *RejectedLogins, i int, view ldView) {
+	profile := "p"
+	if view.moved {
+		profile = "q"
 	}
-	if requested.ok && now == requested && s.daemon.delivery[i].ok {
-		delivery := s.daemon.delivery[i].v
-		if delivery.fp == requested.v &&
-			m.entryUpdate(s, i, DeliveryChangeConclude, modelSome(ldPair{delivery.owner, delivery.stamp}), 0, passStamp) ==
-				EntryUpdateReplace {
-			delivery.state = ldConcluded
-			s.daemon.delivery[i] = modelSome(delivery)
+	r.ObserveWorker(profile, ldSid(i), &WorkerPublication{Held: m.heldFingerprint(view)})
+}
+
+// registry reconstructs just this session at a decision boundary. Restore
+// the last publication before the entry so it cannot confirm it twice.
+func (m ldDelivery) registry(s *ldState, i int) *RejectedLogins {
+	d := &s.daemon
+	id := ldSid(i)
+	r := &RejectedLogins{}
+	if view := d.view[i]; view.ok && m.mutant != ldMutantRegistrationIgnoresView {
+		m.observe(r, i, view.v)
+	}
+	if entry := d.delivery[i]; entry != nil {
+		snapshot := *entry
+		r.deliveries = map[string]*loginDelivery{id: &snapshot}
+	}
+	if rejection := d.rejection[i]; rejection != nil {
+		snapshot := *rejection
+		r.rejections = map[string]*installRejection{id: &snapshot}
+	}
+	if m.mutant != ldMutantSettleUnconditionally &&
+		!(m.mutant == ldMutantEmptyEntrySkipsTheRule && d.delivery[i] == nil) {
+		var targets []CredentialSyncTarget
+		if d.member[i] != ldMemberNeither {
+			targets = []CredentialSyncTarget{*m.passTarget(s, i, d.member[i], d.stamp[i]).Target}
+		}
+		stamp := uint64(d.stamp[i])
+		r.published = stampedTargetPublication(stamp, targets, func(*CredentialSyncTarget) uint64 { return stamp })
+	}
+	return r
+}
+
+func (m ldDelivery) saveRegistry(s *ldState, i int, r *RejectedLogins) {
+	id := ldSid(i)
+	entry := r.deliveries[id]
+	prev := s.daemon.delivery[i]
+	if entry != nil && entry.state == ldConfirmedState &&
+		(prev == nil || prev.state != ldConfirmedState || prev.fingerprint != entry.fingerprint) {
+		view := s.daemon.view[i]
+		held := m.heldFingerprint(view.v)
+		if !view.ok || view.v.moved || held == nil || *held != entry.fingerprint {
+			s.ev.falseConfirmation = true
 		}
 	}
+	s.daemon.delivery[i] = entry
+	s.daemon.rejection[i] = r.rejections[id]
 }
 
-// beginDelivery is `RejectedLogins::start_delivery`, for the pass's reading.
-func (m ldDelivery) beginDelivery(s *ldState, i int, passStamp uint8) {
+func (m ldDelivery) endDelivery(s *ldState, i int, requested string, passStamp uint8) {
+	if requested != "" && s.daemon.published.ok && ldFp(m.kind, s.daemon.published.v.login) == requested {
+		r := m.registry(s, i)
+		r.EndDelivery(m.passTarget(s, i, ldMemberThis, passStamp), &requested, "")
+		m.saveRegistry(s, i, r)
+	}
+}
+
+func (m ldDelivery) beginDelivery(s *ldState, i int, stamp uint8) {
 	if !s.daemon.published.ok {
 		return
 	}
+	r := m.registry(s, i)
+	pass := m.passTarget(s, i, ldMemberThis, stamp)
+	id := pass.Target.SessionID
+	before := r.deliveries[id]
 	reading := s.daemon.published.v
 	if reading.error {
-		// The pass could not read the login. It has registered (the caller
-		// checked the rule): it records that on its own entry and keeps what
-		// the entry saved (a rejected install), or, when the entry is not its
-		// own (the session left and came back at a new generation), replaces
-		// it with a concluded one. One mutant replaces the entry always, as a
-		// settlement does; another never replaces a stale one.
-		if m.mutant == ldMutantUnreadableClearsMismatch {
-			s.daemon.rejection[i] = modelOpt[ldRejection]{}
-			s.daemon.delivery[i] = modelSome(ldDeliv{owner: 0, stamp: passStamp, state: ldConcluded})
-		} else if delivery := s.daemon.delivery[i]; delivery.ok &&
-			m.entryUpdate(s, i, DeliveryChangeConclude, modelSome(ldPair{delivery.v.owner, delivery.v.stamp}), 0, passStamp) ==
-				EntryUpdateReplace {
-			updated := delivery.v
-			updated.state = ldConcluded
-			s.daemon.delivery[i] = modelSome(updated)
-		} else if m.mutant != ldMutantUnreadableDoesNotRegister {
-			s.daemon.delivery[i] = modelSome(ldDeliv{owner: 0, stamp: passStamp, state: ldConcluded})
+		switch m.mutant {
+		case ldMutantUnreadableClearsMismatch:
+			r.SettleDelivery(pass, "")
+		case ldMutantUnreadableDoesNotRegister:
+			r.EndDelivery(pass, nil, "")
+		default:
+			r.UnreadableDelivery(pass, "")
 		}
-		return
+	} else if fp := ldFp(m.kind, reading.login); fp != "" {
+		if m.mutant == ldMutantRegisterClearsRejection && before != nil && before.generation != pass.Generation {
+			delete(r.rejections, id)
+		}
+		r.StartDelivery(pass, fp)
 	}
-	fingerprint := m.deliveryFp(&reading)
-	if !fingerprint.ok {
-		return
+	entry := r.deliveries[id]
+	if s.daemon.member[i] != ldMemberThis && entry != before {
+		s.ev.registeredForADepartedTarget = true
 	}
-	var held modelOpt[uint8]
-	if view := s.daemon.view[i]; view.ok {
-		held = view.v.held
-	}
-	var readingG modelOpt[uint8]
-	if reading.login.ok {
-		readingG = modelSome(reading.login.v.g)
-	}
-	confirmed := m.mutant != ldMutantRegistrationIgnoresView && held == readingG
-	// A login the worker rejected is not sent again while the worker's copy
-	// is what it read back. The rejection is kept while the login and the
-	// target's value are the ones it was recorded for, whatever the
-	// generation, and goes when either changes or the worker holds the login.
-	value := m.valueAt(s, i, passStamp)
-	rejection := s.daemon.rejection[i]
-	kept := !confirmed &&
-		rejection.ok && rejection.v.fp == fingerprint.v && rejection.v.value == value &&
-		(m.mutant != ldMutantRegisterClearsRejection ||
-			!s.daemon.delivery[i].ok || s.daemon.delivery[i].v.stamp == passStamp)
-	if !kept {
-		s.daemon.rejection[i] = modelOpt[ldRejection]{}
-	}
-	if kept {
-		if delivery := s.daemon.delivery[i]; delivery.ok && delivery.v.owner == 0 && delivery.v.fp == fingerprint.v {
-			// The entry follows the new generation and keeps its state.
-			updated := delivery.v
-			updated.stamp = passStamp
-			s.daemon.delivery[i] = modelSome(updated)
-			return
+	// Witness registration while the rejected reply is already in flight.
+	// A newer entry observed at reply time alone could predate the send.
+	if f := s.flights[i]; f.ok && f.v.next == ldNextPush && !f.v.refused {
+		job := s.daemon.jobs[i]
+		if entry != nil && entry.generation > uint64(m.passStamp(s, job.pass, i)) &&
+			ldStepIsPushMismatch(m.step(&job, ldStepInput{kind: ldStepInstalled, snap: f.v.snap})) {
+			s.ev.registeredBeforeRejectedReply = true
 		}
 	}
-	state := ldPending
-	if confirmed {
-		state = ldConfirmedState
-	}
-	s.daemon.delivery[i] = modelSome(ldDeliv{fp: fingerprint.v, owner: 0, stamp: passStamp, state: state})
+	m.saveRegistry(s, i, r)
 }
 
 // valueAt is the value of a session's target at generation stamp: how many
@@ -1392,53 +1388,6 @@ func (m ldDelivery) valueAt(s *ldState, i int, stamp uint8) uint8 {
 		return 0
 	}
 	return uint8(bits.OnesCount32(masked))
-}
-
-// entryUpdate is `delivery_entry_update` for a pass of this profile (0) at
-// generation passStamp and the entry the session has, (owner, stamp), with
-// the consumed publication as the model has it: a Live session is this
-// profile's, a Moved one the other's, any other is not a target, each at the
-// consumed generation.
-func (m ldDelivery) entryUpdate(
-	s *ldState,
-	i int,
-	change DeliveryChange,
-	entry modelOpt[ldPair],
-	passOwner uint8,
-	passStamp uint8,
-) EntryUpdate {
-	// The model takes membership, profile and generation from the consumed
-	// publication, as production does. In lagging_membership, reading the
-	// worker's live state instead changes no end state: an old pass that
-	// registers a pending entry for a departed target is settled by the next
-	// pass either way.
-	member := s.daemon.member[i]
-	zero, one := uint8(0), uint8(1)
-	consumed := uint64(s.daemon.stamp[i])
-	var current CurrentTarget[uint8]
-	switch member {
-	case ldMemberThis:
-		current = CurrentTarget[uint8]{Kind: CurrentTargetKindTarget, Target: Stamped[uint8]{Target: &zero, Generation: consumed}}
-	case ldMemberOther:
-		current = CurrentTarget[uint8]{Kind: CurrentTargetKindTarget, Target: Stamped[uint8]{Target: &one, Generation: consumed}}
-	case ldMemberNeither:
-		current = CurrentTarget[uint8]{Kind: CurrentTargetKindNotTarget}
-	}
-	passTarget := &zero
-	if passOwner != 0 {
-		passTarget = &one
-	}
-	pass := Stamped[uint8]{Target: passTarget, Generation: uint64(passStamp)}
-	equal := func(a, b *uint8) bool { return *a == *b }
-	if m.mutant == ldMutantSettleUnconditionally {
-		return DeliveryEntryUpdate(change, &pass, CurrentTarget[uint8]{Kind: CurrentTargetKindUnknown}, pass, equal)
-	}
-	var stamped *Stamped[uint8]
-	if entry.ok {
-		owner := entry.v.a
-		stamped = &Stamped[uint8]{Target: &owner, Generation: uint64(entry.v.b)}
-	}
-	return DeliveryEntryUpdate(change, stamped, current, pass, equal)
 }
 
 // passStamp is the pass's generation of a session's target.
@@ -1484,11 +1433,9 @@ func (m ldDelivery) consume(s *ldState, i int) {
 	inPlace := s.daemon.retargeted[i]
 	s.daemon.retargeted[i] = false
 	if inPlace {
-		if delivery := s.daemon.delivery[i]; delivery.ok && delivery.v.owner == 0 && delivery.v.stamp == old {
-			updated := delivery.v
-			updated.state = ldConcluded
-			s.daemon.delivery[i] = modelSome(updated)
-		}
+		r := m.registry(s, i)
+		r.EndDelivery(m.passTarget(s, i, ldMemberThis, old), nil, "")
+		m.saveRegistry(s, i, r)
 	}
 }
 
@@ -1506,23 +1453,7 @@ func (m ldDelivery) registerPass(s *ldState, slot int) {
 		if !targets[i] {
 			continue
 		}
-		var entry modelOpt[ldPair]
-		if d := s.daemon.delivery[i]; d.ok {
-			entry = modelSome(ldPair{d.v.owner, d.v.stamp})
-		}
-		// The rule decides with no entry as well: a target that is no longer
-		// the session's current one registers nothing. The mutant skips it
-		// when the registry is empty.
-		allowed := (!entry.ok && m.mutant == ldMutantEmptyEntrySkipsTheRule) ||
-			m.entryUpdate(s, i, DeliveryChangeRegister, entry, 0, stamps[i]) == EntryUpdateReplace
-		if allowed {
-			// A registration for a target that is no longer the session's
-			// current one is stale.
-			if s.daemon.member[i] != ldMemberThis {
-				s.ev.registeredForADepartedTarget = true
-			}
-			m.beginDelivery(s, i, stamps[i])
-		}
+		m.beginDelivery(s, i, stamps[i])
 		if s.daemon.jobs[i].phase.kind == ldJIdle {
 			job := ldIdleJob
 			job.phase = ldJPhase{kind: ldJQueued}
@@ -1569,19 +1500,15 @@ func (m ldDelivery) verdict(s *ldState, i int) (LoginFailureVerdict, bool) {
 		}
 	}
 	var delivery LoginDeliveryState
-	if d.delivery[i].ok && d.delivery[i].v.owner == 0 {
-		if d.delivery[i].v.state.concluded {
-			delivery = LoginDeliveryStateConcluded{Reason: ""}
-		} else {
-			delivery = LoginDeliveryStatePending{}
-		}
+	if entry := d.delivery[i]; entry != nil && entry.target.ProfileID == "p" {
+		delivery = entry.state
 	}
 	view := d.view[i]
 	if view.ok && m.mutant == ldMutantOtherProfileViewIgnored && view.v.moved {
 		view = modelOpt[ldView]{}
 	}
 	var predicted *string
-	if m.mutant == ldMutantDaemonPredictsRetry && d.delivery[i].ok && d.delivery[i].v.state != ldPending {
+	if m.mutant == ldMutantDaemonPredictsRetry && d.delivery[i] != nil && d.delivery[i].state != ldPending {
 		predicted = &failed
 	}
 	var facts *viewFacts
@@ -1714,6 +1641,10 @@ func (m ldDelivery) step(job *ldJob, input ldStepInput) LoginStep {
 			HoldsRefreshToken: CredentialHoldsRefreshToken(kind, ldBytes(kind, input.login)),
 		})
 	case ldStepAdopted:
+		if m.mutant == ldMutantPulledAfterAdoption {
+			// Apply the adoption rule for a harness that keeps its refresh token.
+			view.Kind = HarnessKindCodex
+		}
 		incoming := ldSnapshot(kind, modelSome(input.incoming))
 		retained := ldSnapshot(kind, input.retained)
 		return LoginStepOf(&view, LoginReplyAdopted{
@@ -1800,7 +1731,11 @@ func (m ldDelivery) finish(s *ldState, i int, how ldFinish) {
 	awaitsWorker := !failed && (unchanged.ok || pushed)
 	if awaitsWorker {
 		if m.mutant == ldMutantConcludeOnPush && pushed {
-			m.markConfirmed(s, i)
+			r := m.registry(s, i)
+			if entry := r.deliveries[ldSid(i)]; entry != nil {
+				entry.state = ldConfirmedState
+			}
+			m.saveRegistry(s, i, r)
 		}
 	} else if !(failed && m.mutant == ldMutantFailedDeliveryStaysPending) {
 		passStamp := m.passStamp(s, job.pass, i)
@@ -2024,12 +1959,11 @@ func (m ldDelivery) serve(s *ldState, i int, next ldNext, job *ldJob, refuse boo
 			incomingSnap = CredentialSnapshotOf(kind, incomingBytes)
 		}
 		incoming := ldLoginOf(kind, &incomingSnap)
-		// A login the worker rejected is not sent again while the session's
-		// target is the generation it was rejected at, and the worker's copy
-		// is what it read back.
+		// Rejection is about the target value and the worker's read-back,
+		// even if the target has since returned at another generation.
 		value := m.valueAt(s, i, m.passStamp(s, job.pass, i))
 		if rejected := s.ev.rejected; rejected.ok &&
-			modelSome(rejected.v.fp) == job.reqFp && rejected.v.readBack == held && rejected.v.value == value {
+			rejected.v.fp == job.reqFp && rejected.v.readBack == held && rejected.v.value == value {
 			s.ev.repeatedRejectedInstall = true
 		}
 		currentSnapshot := ldSnapshot(kind, held)
@@ -2083,13 +2017,13 @@ func (m ldDelivery) complete(s *ldState, i int, flight ldFlight, delivered bool)
 	case ldNextState:
 		// The worker's copy is the one a rejected install read back as: the
 		// same login is not sent again.
-		value := m.valueAt(s, i, m.passStamp(s, job.pass, i))
-		if rejection := s.daemon.rejection[i]; rejection.ok &&
-			modelSome(rejection.v.fp) == job.reqFp &&
-			rejection.v.readBack == flight.snap &&
-			rejection.v.value == value {
-			m.finish(s, i, ldFinish{failed: true})
-			return
+		if s.daemon.rejection[i] != nil {
+			pass := m.passTarget(s, i, ldMemberThis, m.passStamp(s, job.pass, i))
+			held := ldSnapshot(kind, flight.snap)
+			if m.registry(s, i).DeliveryMismatch(pass.Target, job.reqFp, &held) {
+				m.finish(s, i, ldFinish{failed: true})
+				return
+			}
 		}
 		s.daemon.jobs[i].sess = flight.snap
 		copied := s.daemon.jobs[i]
@@ -2097,44 +2031,23 @@ func (m ldDelivery) complete(s *ldState, i int, flight ldFlight, delivered bool)
 		m.advance(s, i, step)
 	case ldNextPush:
 		step := m.step(&job, ldStepInput{kind: ldStepInstalled, snap: flight.snap})
-		if ldStepIsPushMismatch(step) && job.reqFp.ok {
-			fp := job.reqFp.v
-			passStamp := m.passStamp(s, job.pass, i)
-			value := m.valueAt(s, i, passStamp)
-			s.ev.rejected = modelSome(ldRejected{fp: fp, readBack: flight.snap, value: value})
-			// The evidence is kept while the install is of the profile's
-			// current login and the consumed publication does not give the
-			// session another target (it may be out of the list and come back
-			// unchanged), whatever the generation or whose entry it is now.
-			// The mutant also needs the pass to own the entry, as the status
-			// write does.
-			ownsEntry := false
-			if delivery := s.daemon.delivery[i]; delivery.ok && delivery.v.fp == fp {
-				ownsEntry = m.entryUpdate(s, i, DeliveryChangeConclude,
-					modelSome(ldPair{delivery.v.owner, delivery.v.stamp}), 0, passStamp) == EntryUpdateReplace
-			}
-			currentLogin := s.daemon.published.ok && m.deliveryFp(&s.daemon.published.v) == modelSome(fp)
-			var currentTarget bool
-			switch s.daemon.member[i] {
-			case ldMemberThis:
-				currentTarget = value == m.valueAt(s, i, s.daemon.stamp[i])
-			case ldMemberNeither:
-				currentTarget = true
-			case ldMemberOther:
-				currentTarget = false
-			}
-			if currentLogin && currentTarget && (m.mutant != ldMutantEvidenceNeedsGeneration || ownsEntry) {
-				s.daemon.rejection[i] = modelSome(ldRejection{fp: fp, readBack: flight.snap, value: value})
-			}
-		}
-		if ldStepIsPushMismatch(step) {
-			if delivery := s.daemon.delivery[i]; delivery.ok && modelSome(delivery.v.fp) == job.reqFp &&
-				m.entryUpdate(s, i, DeliveryChangeConclude,
-					modelSome(ldPair{delivery.v.owner, delivery.v.stamp}), 0, m.passStamp(s, job.pass, i)) ==
-					EntryUpdateReplace {
-				updated := delivery.v
-				updated.state = ldConcluded
-				s.daemon.delivery[i] = modelSome(updated)
+		if ldStepIsPushMismatch(step) && job.reqFp != "" {
+			stamp := m.passStamp(s, job.pass, i)
+			s.ev.rejected = modelSome(ldRejected{fp: job.reqFp, readBack: flight.snap, value: m.valueAt(s, i, stamp)})
+			if s.daemon.published.ok && ldFp(kind, s.daemon.published.v.login) == job.reqFp {
+				r := m.registry(s, i)
+				pass := m.passTarget(s, i, ldMemberThis, stamp)
+				readBack := ldSnapshot(kind, flight.snap)
+				evidence := &readBack
+				if m.mutant == ldMutantEvidenceNeedsGeneration && !r.mayChange(DeliveryChangeConclude, pass) {
+					evidence = nil
+				}
+				if entry := r.deliveries[pass.Target.SessionID]; m.mutant == ldMutantNewerEntryDropsEvidence &&
+					entry != nil && entry.generation > pass.Generation {
+					evidence = nil
+				}
+				r.ConcludeDelivery(pass, job.reqFp, ldConcluded, evidence)
+				m.saveRegistry(s, i, r)
 			}
 		}
 		m.advance(s, i, step)
@@ -2182,6 +2095,11 @@ func (m ldDelivery) complete(s *ldState, i int, flight ldFlight, delivered bool)
 			s.daemon.jobs[i].pulled = true
 		}
 		m.advance(s, i, step)
+		// A later pass can repair the copy. This job must request the push.
+		if installed && kind.CopiesOmitRefreshToken() &&
+			s.daemon.jobs[i].phase != (ldJPhase{kind: ldJReady, next: ldNextPush}) {
+			s.ev.skippedStripPush = true
+		}
 	}
 }
 
@@ -2266,11 +2184,9 @@ func (m ldDelivery) Actions(s ldState) []ldAction {
 				// lock in time, it reads plainly.
 				out = append(out, ldAction{kind: ldActStart, trigger: ldTrigger{kind: ldTriggerCause, i: index}, flag: !s.renewing})
 			}
-			// Scoped wakes and pulls start when no pass runs, and so does the
-			// periodic pass: the overlap that matters is a periodic pass
-			// still delivering when a renewal's pass and a failure's pass
-			// start.
-			if d.wake[i] && idle {
+			// A returning session can register while its previous job
+			// still owns the connection. The jobs themselves serialize.
+			if d.wake[i] {
 				out = append(out, ldAction{kind: ldActStart, trigger: ldTrigger{kind: ldTriggerWake, i: index}})
 			}
 		}
@@ -2292,7 +2208,7 @@ func (m ldDelivery) Actions(s ldState) []ldAction {
 		// mutant never queues it.
 		if d.member[i] == ldMemberOther &&
 			m.mutant != ldMutantSkipWithoutSettling &&
-			(!d.delivery[i].ok || d.delivery[i].v.owner != 1) {
+			(d.delivery[i] == nil || d.delivery[i].target.ProfileID != "q") {
 			out = append(out, ldAction{kind: ldActOtherPass, i: i})
 		}
 		// Jobs and their requests.
@@ -2500,24 +2416,14 @@ func (m ldDelivery) NextState(last ldState, action ldAction) (ldState, bool) {
 			m.registerPass(&s, slot)
 		}
 	case ldActOtherPass:
-		// The new profile's pass takes the session from the consumed
-		// publication and registers or settles its entry through the one
-		// rule, replacing the old profile's.
-		var entry modelOpt[ldPair]
-		if d := s.daemon.delivery[i]; d.ok {
-			entry = modelSome(ldPair{d.v.owner, d.v.stamp})
+		r := m.registry(&s, i)
+		pass := m.passTarget(&s, i, ldMemberOther, s.daemon.stamp[i])
+		if m.qRegisters {
+			r.StartDelivery(pass, "other")
+		} else {
+			r.SettleDelivery(pass, "")
 		}
-		stamp := s.daemon.stamp[i]
-		if m.entryUpdate(&s, i, DeliveryChangeRegister, entry, 1, stamp) == EntryUpdateReplace {
-			s.daemon.rejection[i] = modelOpt[ldRejection]{}
-			// It registers a delivery of its own when it has a login to
-			// deliver, and settles when it has none.
-			state := ldConcluded
-			if m.qRegisters {
-				state = ldPending
-			}
-			s.daemon.delivery[i] = modelSome(ldDeliv{fp: 0, owner: 1, stamp: stamp, state: state})
-		}
+		m.saveRegistry(&s, i, r)
 	case ldActRegister:
 		if pass := s.daemon.passes[i]; !pass.ok || pass.v.registered {
 			return last, false
@@ -2614,7 +2520,7 @@ func (m ldDelivery) NextState(last ldState, action ldAction) (ldState, bool) {
 			pass:       jobPass,
 			cur:        cur,
 			unchanged:  true,
-			reqFp:      m.deliveryFp(&cur),
+			reqFp:      ldFp(kind, cur.login),
 			evidence:   evidence,
 			superseded: pinned.ok && publishedG > pinnedG,
 		}
@@ -2653,16 +2559,10 @@ func (m ldDelivery) NextState(last ldState, action ldAction) (ldState, bool) {
 		m.complete(&s, i, flight.v, false)
 	case ldActPublish:
 		view := m.recorded(s.daemon.view[i], m.publication(&s.workers[i]))
+		r := m.registry(&s, i)
+		m.observe(r, i, view)
 		s.daemon.view[i] = modelSome(view)
-		if delivery := s.daemon.delivery[i]; delivery.ok && delivery.v.state == ldPending {
-			var held ldSnap
-			if view.held.ok {
-				held = modelSome(ldLogin{g: view.held.v, refresh: !kind.CopiesOmitRefreshToken()})
-			}
-			if ldFp(kind, held) == modelSome(delivery.v.fp) {
-				m.markConfirmed(&s, i)
-			}
-		}
+		m.saveRegistry(&s, i, r)
 	case ldActConclude:
 		pass := s.daemon.toConclude[i]
 		if !pass.ok {
@@ -2803,8 +2703,8 @@ func (m ldDelivery) NextState(last ldState, action ldAction) (ldState, bool) {
 			ldDropView(&s, i)
 			s.daemon.owed[i] = false
 			s.daemon.wake[i] = false
-			s.daemon.delivery[i] = modelOpt[ldDeliv]{}
-			s.daemon.rejection[i] = modelOpt[ldRejection]{}
+			s.daemon.delivery[i] = nil
+			s.daemon.rejection[i] = nil
 			s.daemon.failure[i] = modelOpt[ldFailure]{}
 			s.daemon.pendingCause[i] = false
 			s.daemon.toConclude[i] = modelOpt[ldPass]{}
@@ -2912,6 +2812,14 @@ func (m ldDelivery) NextState(last ldState, action ldAction) (ldState, bool) {
 		for index := range s.workers {
 			// Background work the daemon ran is gone.
 			s.workers[index].leased = false
+		}
+	}
+	// A legacy copy may retain its original token until the first write.
+	if kind.CopiesOmitRefreshToken() {
+		for index, w := range s.workers {
+			if w.held != last.workers[index].held && w.held.ok && w.held.v.refresh {
+				s.ev.introducedRefreshToken = true
+			}
 		}
 	}
 	return s, true
@@ -3137,54 +3045,31 @@ func (s ldState) Key() string {
 	ldKeyBool(&b, s.daemon.wake[1])
 	ldKeyBool(&b, s.daemon.pulled)
 	ldKeyBool(&b, s.daemon.syncNow)
-	buf = strconv.AppendInt(buf[:0], int64(s.daemon.delivery[0].v.fp), 10)
-	b.Write(buf)
-	b.WriteByte(',')
-	buf = strconv.AppendInt(buf[:0], int64(s.daemon.delivery[0].v.owner), 10)
-	b.Write(buf)
-	b.WriteByte(',')
-	buf = strconv.AppendInt(buf[:0], int64(s.daemon.delivery[0].v.stamp), 10)
-	b.Write(buf)
-	b.WriteByte(',')
-	ldKeyBool(&b, s.daemon.delivery[0].v.state.concluded)
-	ldKeyBool(&b, s.daemon.delivery[0].v.state.confirmed)
-	ldKeyBool(&b, s.daemon.delivery[0].ok)
-	buf = strconv.AppendInt(buf[:0], int64(s.daemon.delivery[1].v.fp), 10)
-	b.Write(buf)
-	b.WriteByte(',')
-	buf = strconv.AppendInt(buf[:0], int64(s.daemon.delivery[1].v.owner), 10)
-	b.Write(buf)
-	b.WriteByte(',')
-	buf = strconv.AppendInt(buf[:0], int64(s.daemon.delivery[1].v.stamp), 10)
-	b.Write(buf)
-	b.WriteByte(',')
-	ldKeyBool(&b, s.daemon.delivery[1].v.state.concluded)
-	ldKeyBool(&b, s.daemon.delivery[1].v.state.confirmed)
-	ldKeyBool(&b, s.daemon.delivery[1].ok)
-	buf = strconv.AppendInt(buf[:0], int64(s.daemon.rejection[0].v.fp), 10)
-	b.Write(buf)
-	b.WriteByte(',')
-	buf = strconv.AppendInt(buf[:0], int64(s.daemon.rejection[0].v.readBack.v.g), 10)
-	b.Write(buf)
-	b.WriteByte(',')
-	ldKeyBool(&b, s.daemon.rejection[0].v.readBack.v.refresh)
-	ldKeyBool(&b, s.daemon.rejection[0].v.readBack.ok)
-	buf = strconv.AppendInt(buf[:0], int64(s.daemon.rejection[0].v.value), 10)
-	b.Write(buf)
-	b.WriteByte(',')
-	ldKeyBool(&b, s.daemon.rejection[0].ok)
-	buf = strconv.AppendInt(buf[:0], int64(s.daemon.rejection[1].v.fp), 10)
-	b.Write(buf)
-	b.WriteByte(',')
-	buf = strconv.AppendInt(buf[:0], int64(s.daemon.rejection[1].v.readBack.v.g), 10)
-	b.Write(buf)
-	b.WriteByte(',')
-	ldKeyBool(&b, s.daemon.rejection[1].v.readBack.v.refresh)
-	ldKeyBool(&b, s.daemon.rejection[1].v.readBack.ok)
-	buf = strconv.AppendInt(buf[:0], int64(s.daemon.rejection[1].v.value), 10)
-	b.Write(buf)
-	b.WriteByte(',')
-	ldKeyBool(&b, s.daemon.rejection[1].ok)
+	for i, entry := range s.daemon.delivery {
+		ldKeyBool(&b, entry != nil)
+		if entry != nil {
+			b.WriteString(entry.target.ProfileID)
+			b.WriteString(entry.target.ProfileHome)
+			b.WriteByte(',')
+			b.Write(strconv.AppendUint(buf[:0], entry.generation, 10))
+			b.WriteByte(',')
+			b.WriteString(entry.fingerprint)
+			b.WriteByte(',')
+			ldKeyBool(&b, entry.state == ldPending)
+			ldKeyBool(&b, entry.state == ldConfirmedState)
+		}
+		rejection := s.daemon.rejection[i]
+		ldKeyBool(&b, rejection != nil)
+		if rejection != nil {
+			b.WriteString(rejection.target.ProfileID)
+			b.WriteString(rejection.target.ProfileHome)
+			b.WriteByte(',')
+			b.WriteString(rejection.fingerprint)
+			b.WriteByte(',')
+			b.WriteString(rejection.readBack.Fingerprint)
+			b.WriteByte(',')
+		}
+	}
 	buf = strconv.AppendInt(buf[:0], int64(s.daemon.valued[0]), 10)
 	b.Write(buf)
 	b.WriteByte(',')
@@ -3279,10 +3164,8 @@ func (s ldState) Key() string {
 	ldKeyBool(&b, s.daemon.jobs[0].sess.ok)
 	ldKeyBool(&b, s.daemon.jobs[0].unchanged)
 	ldKeyBool(&b, s.daemon.jobs[0].pulled)
-	buf = strconv.AppendInt(buf[:0], int64(s.daemon.jobs[0].reqFp.v), 10)
-	b.Write(buf)
+	b.WriteString(s.daemon.jobs[0].reqFp)
 	b.WriteByte(',')
-	ldKeyBool(&b, s.daemon.jobs[0].reqFp.ok)
 	buf = strconv.AppendInt(buf[:0], int64(s.daemon.jobs[0].evidence.v), 10)
 	b.Write(buf)
 	b.WriteByte(',')
@@ -3321,10 +3204,8 @@ func (s ldState) Key() string {
 	ldKeyBool(&b, s.daemon.jobs[1].sess.ok)
 	ldKeyBool(&b, s.daemon.jobs[1].unchanged)
 	ldKeyBool(&b, s.daemon.jobs[1].pulled)
-	buf = strconv.AppendInt(buf[:0], int64(s.daemon.jobs[1].reqFp.v), 10)
-	b.Write(buf)
+	b.WriteString(s.daemon.jobs[1].reqFp)
 	b.WriteByte(',')
-	ldKeyBool(&b, s.daemon.jobs[1].reqFp.ok)
 	buf = strconv.AppendInt(buf[:0], int64(s.daemon.jobs[1].evidence.v), 10)
 	b.Write(buf)
 	b.WriteByte(',')
@@ -3670,10 +3551,12 @@ func (s ldState) Key() string {
 	ldKeyBool(&b, s.ev.retriedIntoBusy)
 	ldKeyBool(&b, s.ev.staleWake)
 	ldKeyBool(&b, s.ev.jobLooped)
+	ldKeyBool(&b, s.ev.introducedRefreshToken)
+	ldKeyBool(&b, s.ev.skippedStripPush)
 	ldKeyBool(&b, s.ev.registeredForADepartedTarget)
 	ldKeyBool(&b, s.ev.repeatedRejectedInstall)
-	buf = strconv.AppendInt(buf[:0], int64(s.ev.rejected.v.fp), 10)
-	b.Write(buf)
+	ldKeyBool(&b, s.ev.registeredBeforeRejectedReply)
+	b.WriteString(s.ev.rejected.v.fp)
 	b.WriteByte(',')
 	buf = strconv.AppendInt(buf[:0], int64(s.ev.rejected.v.readBack.v.g), 10)
 	b.Write(buf)
@@ -3765,16 +3648,11 @@ func (m ldDelivery) Properties() []ldProperty {
 		ldInvariant("a_refusal_is_never_of_a_replaced_login", func(s ldState) bool {
 			return !s.ev.refusedAReplacedLogin
 		}),
-		ldInvariant("no_claude_copy_carries_a_refresh_token", func(s ldState) bool {
-			if !m.kind.CopiesOmitRefreshToken() {
-				return true
-			}
-			for _, w := range s.workers {
-				if w.held.ok && w.held.v.refresh {
-					return false
-				}
-			}
-			return true
+		ldInvariant("no_claude_copy_gains_a_refresh_token", func(s ldState) bool {
+			return !s.ev.introducedRefreshToken
+		}),
+		ldInvariant("claude_adoption_requests_a_stripped_push", func(s ldState) bool {
+			return !s.ev.skippedStripPush
 		}),
 		ldInvariant("a_job_settles_without_looping", func(s ldState) bool {
 			return !s.ev.jobLooped
@@ -3873,8 +3751,8 @@ func (m ldDelivery) Properties() []ldProperty {
 			holds := true
 			for i := 0; i < m.sessions; i++ {
 				w := &s.workers[i]
-				if w.alive && w.life == ldLifeLive && s.daemon.delivery[i].ok &&
-					s.daemon.delivery[i].v.state == ldPending {
+				if w.alive && w.life == ldLifeLive && s.daemon.delivery[i] != nil &&
+					s.daemon.delivery[i].state == ldPending {
 					holds = false
 				}
 			}
@@ -3920,13 +3798,18 @@ func (m ldDelivery) Properties() []ldProperty {
 			}
 			for i := 0; i < m.sessions; i++ {
 				delivery := s.daemon.delivery[i]
-				if delivery.ok && delivery.v.state == ldConfirmedState &&
-					modelSome(delivery.v.fp) == ldFp(m.kind, s.canon) &&
+				if delivery != nil && delivery.state == ldConfirmedState &&
+					delivery.fingerprint == ldFp(m.kind, s.canon) &&
 					s.workers[i].held == ldDesired(m.kind, s.canon) {
 					return true
 				}
 			}
 			return false
+		}),
+		ldReachable("a_legacy_claude_copy_is_adopted_and_stripped", func(s ldState) bool {
+			initial := m.held[0]
+			return m.kind == HarnessKindClaude && initial.ok && initial.v.refresh &&
+				s.canon == initial && s.workers[0].held == ldStripped(initial.v.g)
 		}),
 		ldReachable("a_pulled_login_is_adopted", func(s ldState) bool {
 			var initial uint8
@@ -3965,9 +3848,12 @@ func (m ldDelivery) Properties() []ldProperty {
 			}
 			return false
 		}),
+		ldReachable("a_returning_pass_registers_before_the_rejected_reply", func(s ldState) bool {
+			return s.ev.registeredBeforeRejectedReply
+		}),
 		ldReachable("a_rejected_install_is_remembered", func(s ldState) bool {
 			for i := 0; i < m.sessions; i++ {
-				if s.daemon.rejection[i].ok {
+				if s.daemon.rejection[i] != nil {
 					return true
 				}
 			}
@@ -4015,18 +3901,20 @@ func (m ldDelivery) Properties() []ldProperty {
 func (m ldDelivery) faultWitnesses() []string {
 	b := &m.budget
 	witnesses := []string{"daemon_crash_fired", "worker_crash_fired", "reply_lost_state"}
-	// A push is needed when a session can hold less than the profile: a
-	// renewal, a wake from park, or a copy that starts behind.
+	// A newer legacy Claude copy needs both a pull and a stripped push.
 	pushes := b.renew > 0 || m.renewing
+	pulls := b.refresh > 0
 	for i := 0; i < m.sessions; i++ {
 		if m.held[i] != ldDesired(m.kind, m.canon) {
 			pushes = true
+		}
+		if m.held[i].ok && m.held[i].v.refresh && m.held[i].v.g > m.canon.v.g {
+			pulls = true
 		}
 	}
 	if pushes {
 		witnesses = append(witnesses, "reply_lost_install")
 	}
-	pulls := b.refresh > 0
 	if pulls {
 		witnesses = append(witnesses, "reply_lost_read")
 	}
@@ -4068,6 +3956,8 @@ func ldRequiredWitnesses(name string) []string {
 		}
 	case "refusal":
 		return []string{"a_refusal_is_recorded"}
+	case "legacy_claude":
+		return []string{"a_legacy_claude_copy_is_adopted_and_stripped"}
 	case "pull":
 		return []string{"a_pulled_login_is_adopted"}
 	case "overlap":
@@ -4078,7 +3968,9 @@ func ldRequiredWitnesses(name string) []string {
 		return []string{"a_rejected_install_is_remembered", "an_unreadable_login_is_read"}
 	case "configure":
 		return []string{"a_worker_retries_its_failed_turn"}
-	case "lagging", "returning_rejection", "returning_in_flight":
+	case "returning_in_flight":
+		return []string{"a_rejected_install_is_remembered", "a_returning_pass_registers_before_the_rejected_reply"}
+	case "lagging", "returning_rejection":
 		return []string{"a_rejected_install_is_remembered"}
 	}
 	return nil
@@ -4208,6 +4100,11 @@ func TestLoginDeliveryMachineRefusalScenario(t *testing.T) {
 	ldCheckScenario(t, "refusal", ldRefusal)
 }
 
+func TestLoginDeliveryMachineLegacyClaudeScenario(t *testing.T) {
+	t.Parallel()
+	ldCheckScenario(t, "legacy_claude", ldLegacyClaude)
+}
+
 func TestLoginDeliveryMachinePullScenario(t *testing.T) {
 	t.Parallel()
 	ldCheckScenario(t, "pull", ldPull)
@@ -4284,13 +4181,15 @@ var ldMutants = []ldMutantRow{
 	{ldMutantFailedDeliveryStaysPending, "renewal", "a_delivery_ends"},
 	{ldMutantNoViewMeansNoPublication, "failure", "a_connected_worker_without_a_view_holds_the_child"},
 	{ldMutantStaleRereadSession, "race", "a_job_settles_without_looping"},
-	{ldMutantDesiredKeepsRefreshToken, "renewal", "no_claude_copy_carries_a_refresh_token"},
+	{ldMutantDesiredKeepsRefreshToken, "renewal", "no_claude_copy_gains_a_refresh_token"},
+	{ldMutantPulledAfterAdoption, "legacy_claude", "claude_adoption_requests_a_stripped_push"},
 	{ldMutantOtherProfileViewIgnored, "profile_move", "a_moved_childs_wait_ends"},
 	{ldMutantUnreadableDoesNotRegister, "return_unreadable", "a_delivery_ends"},
 	{ldMutantPassReadsNewerPublication, "lagging", "a_rejected_install_is_not_sent_again"},
 	{ldMutantUnreadableClearsMismatch, "mismatch", "a_rejected_install_is_not_sent_again"},
 	{ldMutantRegisterClearsRejection, "returning_rejection", "a_rejected_install_is_not_sent_again"},
 	{ldMutantEvidenceNeedsGeneration, "returning_in_flight", "a_rejected_install_is_not_sent_again"},
+	{ldMutantNewerEntryDropsEvidence, "returning_in_flight", "a_rejected_install_is_not_sent_again"},
 	{ldMutantEmptyEntrySkipsTheRule, "stale_pass", "a_pass_registers_nothing_for_a_target_the_session_has_left"},
 	{ldMutantSettleUnconditionally, "stale_pass", "a_pass_registers_nothing_for_a_target_the_session_has_left"},
 	{ldMutantSkipWithoutSettling, "profile_move", "a_moved_childs_wait_ends"},
@@ -4344,6 +4243,8 @@ func ldScenarioNamed(name string) ldScenarioFn {
 		return ldWithdrawal
 	case "configure":
 		return ldConfigure
+	case "legacy_claude":
+		return ldLegacyClaude
 	case "pull":
 		return ldPull
 	case "race":
@@ -4426,6 +4327,11 @@ func TestLoginDeliveryMachineMutantStaleRereadSession(t *testing.T) {
 	ldMutantTest(t, ldMutantStaleRereadSession)
 }
 
+func TestLoginDeliveryMachineMutantPulledAfterAdoption(t *testing.T) {
+	t.Parallel()
+	ldMutantTest(t, ldMutantPulledAfterAdoption)
+}
+
 func TestLoginDeliveryMachineMutantDesiredKeepsRefreshToken(t *testing.T) {
 	t.Parallel()
 	ldMutantTest(t, ldMutantDesiredKeepsRefreshToken)
@@ -4459,6 +4365,11 @@ func TestLoginDeliveryMachineMutantRegisterClearsRejection(t *testing.T) {
 func TestLoginDeliveryMachineMutantEvidenceNeedsGeneration(t *testing.T) {
 	t.Parallel()
 	ldMutantTest(t, ldMutantEvidenceNeedsGeneration)
+}
+
+func TestLoginDeliveryMachineMutantNewerEntryDropsEvidence(t *testing.T) {
+	t.Parallel()
+	ldMutantTest(t, ldMutantNewerEntryDropsEvidence)
 }
 
 func TestLoginDeliveryMachineMutantEmptyEntrySkipsTheRule(t *testing.T) {
