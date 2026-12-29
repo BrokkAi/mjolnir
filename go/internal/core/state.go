@@ -5667,11 +5667,12 @@ func (s *StateState) CheckoutForRecord(sessionID string, session *SessionRecord)
 // A session whose owner is unknown to this projection is judged by its own
 // record.
 func (s *StateState) ConfigurationIssue(session *SessionRecord, config *Config) (string, bool) {
-	issue, ok := s.configurationIssueWords(session, config)
+	issue, ok := s.ConfigurationIssueWords(session, config)
 	return issue.English(), ok
 }
 
-func (s *StateState) configurationIssueWords(session *SessionRecord, config *Config) (l10n.Message, bool) {
+// ConfigurationIssueWords keeps the repair advice in pieces for each reader.
+func (s *StateState) ConfigurationIssueWords(session *SessionRecord, config *Config) (l10n.Message, bool) {
 	checkout, err := s.CheckoutForRecord(session.ID, session)
 	if err != nil {
 		checkout = session.RecordCheckout()
@@ -5681,7 +5682,7 @@ func (s *StateState) configurationIssueWords(session *SessionRecord, config *Con
 
 // ValidateSessionConfiguration is ConfigurationIssue as a refusal.
 func (s *StateState) ValidateSessionConfiguration(session *SessionRecord, config *Config) error {
-	if issue, ok := s.configurationIssueWords(session, config); ok {
+	if issue, ok := s.ConfigurationIssueWords(session, config); ok {
 		return RefusalPreconditionMsg(issue)
 	}
 	return nil

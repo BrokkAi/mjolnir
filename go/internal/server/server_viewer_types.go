@@ -1417,7 +1417,8 @@ type ViewerTargetStorage struct {
 	ReservedBytes uint64                `json:"reserved_bytes"`
 	Condition     core.StorageCondition `json:"condition"`
 	// Detail is the sentence a full or low filesystem owes the person.
-	Detail *string `json:"detail,omitempty" serde:"default"`
+	Detail      *string       `json:"detail,omitempty" serde:"default"`
+	DetailWords *l10n.Message `json:"-"`
 }
 
 // ViewerTargetStorageList is `ViewerTargetStorage::list`.
@@ -1437,8 +1438,9 @@ func ViewerTargetStorageList(views []*core.TargetStorageView, fleet bool) []View
 				entry.Machine = &host
 			}
 			if filesystem.Condition != core.StorageConditionOk {
-				detail := view.Explanation(filesystem)
-				entry.Detail = &detail
+				words := view.ExplanationWords(filesystem)
+				entry.Detail = new(words.English())
+				entry.DetailWords = &words
 			}
 			list = append(list, entry)
 		}

@@ -973,10 +973,11 @@ func (v *TargetStorageView) failedWriteDetail(filesystem *FilesystemView) *strin
 // write there, or on the host when no measurement placed it, failed for lack
 // of space, without the write's raw error.
 func (v *TargetStorageView) Explanation(filesystem *FilesystemView) string {
-	return v.explanationWords(filesystem).English()
+	return v.ExplanationWords(filesystem).English()
 }
 
-func (v *TargetStorageView) explanationWords(filesystem *FilesystemView) l10n.Message {
+// ExplanationWords keeps the disk measurement and any write failure in one localizable explanation.
+func (v *TargetStorageView) ExplanationWords(filesystem *FilesystemView) l10n.Message {
 	free := FormatBytes(filesystem.AvailableBytes)
 	var text l10n.Message
 	if filesystem.QuotaLimited {
@@ -1051,7 +1052,7 @@ func (v *TargetStorageView) ProblemFor(paths []string) (string, bool) {
 func (v *TargetStorageView) problemWordsFor(paths []string) (l10n.Message, bool) {
 	var explanation l10n.Message
 	if filesystem := v.FullFor(paths); filesystem != nil {
-		explanation = v.explanationWords(filesystem)
+		explanation = v.ExplanationWords(filesystem)
 	} else {
 		// A failure no measurement has placed yet holds every path.
 		var ok bool
