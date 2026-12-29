@@ -694,6 +694,8 @@ func newCliCommand(parsed *cli) *cobra.Command {
 			func(flags *pflag.FlagSet) {
 				path(flags, &windowsProbe.root, "root", "")
 				text(flags, &windowsProbe.mode, "mode", "")
+				optionalString(flags, &windowsProbe.home, "home", "")
+				optionalString(flags, &windowsProbe.harness, "harness", "")
 				optionalString(flags, &windowsProbe.settingsName, "settings_name", "")
 				optionalString(flags, &windowsProbe.startupName, "startup_name", "")
 				optionalString(flags, &windowsProbe.exitName, "exit_name", "")

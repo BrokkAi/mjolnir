@@ -940,12 +940,12 @@ func (c *Controller) resumeSessionWithOriginUnderPermit(ctx context.Context, ses
 	// The raw-to-workspace notice is written where the conversion snapshot
 	// is taken, because it reports the branch the container arrives on.
 	if workspaceToRaw := worktreeResumeConversionWorkspaceToRaw(conversion); workspaceToRaw != nil {
-		if branch := recorded.BranchName(); branch != nil {
+		if recorded != nil && recorded.Branch != nil {
 			resumeNotices = append(resumeNotices, l10n.Msg(
 				"This session moved out of its %s target and into %s. Its branch %s is now %s.",
 				previous.TargetTemplateID,
 				workspaceToRaw.worktree.WorktreeRoot,
-				*branch,
+				*recorded.Branch,
 				workspaceToRaw.worktree.Branch,
 			))
 		} else {

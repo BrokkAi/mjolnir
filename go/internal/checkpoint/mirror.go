@@ -5,6 +5,7 @@
 package checkpoint
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
@@ -284,16 +285,23 @@ func OpenPublishedFile(sessionDir string, file *ManifestFile) (io.ReadCloser, er
 // reads to its recorded length, and its chunk, page or whole-file hashes match
 // what it holds.
 func ValidatePublishedFiles(sessionDir string, manifest *Manifest) error {
+	return validatePublishedFiles(context.Background(), sessionDir, manifest)
+}
+
+func validatePublishedFiles(ctx context.Context, sessionDir string, manifest *Manifest) error {
 	paths := map[string]struct{}{}
 	for index := range manifest.Files {
-		if err := validatePublishedFile(sessionDir, &manifest.Files[index], paths); err != nil {
+		if err := validatePublishedFile(ctx, sessionDir, &manifest.Files[index], paths); err != nil {
 			return err
 		}
 	}
-	return nil
+	return ctx.Err()
 }
 
-func validatePublishedFile(sessionDir string, file *ManifestFile, paths map[string]struct{}) error {
+func validatePublishedFile(ctx context.Context, sessionDir string, file *ManifestFile, paths map[string]struct{}) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	if _, err := core.ArchivePathText(file.Path); err != nil {
 		return err
 	}
@@ -306,6 +314,7 @@ func validatePublishedFile(sessionDir string, file *ManifestFile, paths map[stri
 		return err
 	}
 	defer reader.Close()
+	checked := contextReader{ctx, reader}
 	var unit uint64
 	switch file.SyncType {
 	case core.SyncTypeAppendLog, core.SyncTypeCompressedAppendLog:
@@ -327,7 +336,7 @@ func validatePublishedFile(sessionDir string, file *ManifestFile, paths map[stri
 	index := 0
 	for remaining > 0 {
 		count := min(remaining, unit)
-		if err := readExact(reader, buffer[:count]); err != nil {
+		if err := readExact(checked, buffer[:count]); err != nil {
 			return err
 		}
 		whole.Write(buffer[:count])
@@ -486,8 +495,8 @@ type VerifiedPublishedMirror struct {
 }
 
 // VerifyPublishedMirror verifies the files of the generation in directory.
-func VerifyPublishedMirror(directory string, manifest Manifest) (*VerifiedPublishedMirror, error) {
-	if err := ValidatePublishedFiles(directory, &manifest); err != nil {
+func VerifyPublishedMirror(ctx context.Context, directory string, manifest Manifest) (*VerifiedPublishedMirror, error) {
+	if err := validatePublishedFiles(ctx, directory, &manifest); err != nil {
 		return nil, err
 	}
 	return &VerifiedPublishedMirror{directory: directory, manifest: manifest}, nil
@@ -561,6 +570,7 @@ type RepositoryIDMapping struct {
 // SynthesizeVerifiedMirrorArchive synthesizes from files already verified
 // while the publication slot is held.
 func SynthesizeVerifiedMirrorArchive(
+	ctx context.Context,
 	verified *VerifiedPublishedMirror,
 	canonical core.CanonicalSessionSnapshot,
 	session core.SessionManifest,
@@ -571,7 +581,7 @@ func SynthesizeVerifiedMirrorArchive(
 	outDir string,
 	supplemental ...core.NativeArtifact,
 ) (*TransientArchive, error) {
-	return synthesizeMirrorArchiveInner(verified.directory, &verified.manifest, canonical, session, target, bundle,
+	return synthesizeMirrorArchiveInner(ctx, verified.directory, &verified.manifest, canonical, session, target, bundle,
 		repositoryTemplates, repositoryIDMapping, outDir, supplemental...)
 }
 
@@ -595,11 +605,12 @@ func SynthesizeMirrorArchive(
 	if err := ValidatePublishedFiles(sessionMirrorDir, manifest); err != nil {
 		return nil, err
 	}
-	return synthesizeMirrorArchiveInner(sessionMirrorDir, manifest, canonical, session, target, bundle,
+	return synthesizeMirrorArchiveInner(context.Background(), sessionMirrorDir, manifest, canonical, session, target, bundle,
 		repositoryTemplates, repositoryIDMapping, outDir)
 }
 
 func synthesizeMirrorArchiveInner(
+	ctx context.Context,
 	sessionMirrorDir string,
 	manifest *Manifest,
 	canonical core.CanonicalSessionSnapshot,
@@ -611,6 +622,9 @@ func synthesizeMirrorArchiveInner(
 	outDir string,
 	supplemental ...core.NativeArtifact,
 ) (*TransientArchive, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	if err := os.MkdirAll(outDir, 0o777); err != nil {
 		return nil, err
 	}
@@ -628,6 +642,9 @@ func synthesizeMirrorArchiveInner(
 	type gitFiles struct{ metadata, checkout, pack *string }
 	git := map[string]*gitFiles{}
 	for index := range manifest.Files {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		file := &manifest.Files[index]
 		isNative := strings.HasPrefix(file.Path, core.LiveSyncNativePrefix)
 		sourcePrimary := bundle.PrimaryRepository
@@ -641,7 +658,7 @@ func synthesizeMirrorArchiveInner(
 			continue
 		}
 		path := filepath.Join(directory, fmt.Sprintf("payload-%d", index))
-		if err := copyPublishedFile(sessionMirrorDir, file, path); err != nil {
+		if err := copyPublishedFile(ctx, sessionMirrorDir, file, path); err != nil {
 			return nil, err
 		}
 		if isNative {
@@ -685,6 +702,9 @@ func synthesizeMirrorArchiveInner(
 	}
 	repositories := []RepositorySnapshotOf[stagedPayload]{}
 	for _, template := range repositoryTemplates {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		metadata := template
 		if metadata.ReviewRefsMetadataOnly {
 			if repositoryIDMapping != nil && metadata.ID == repositoryIDMapping.Source {
@@ -714,7 +734,7 @@ func synthesizeMirrorArchiveInner(
 		if files.checkout == nil {
 			return nil, errors.New("mirror Git checkout metadata missing")
 		}
-		data, err := os.ReadFile(*files.checkout)
+		data, err := readStagedMetadata(ctx, *files.checkout)
 		if err != nil {
 			return nil, err
 		}
@@ -731,7 +751,7 @@ func synthesizeMirrorArchiveInner(
 		if files.metadata == nil {
 			return nil, errors.New("mirror Git metadata missing")
 		}
-		data, err = os.ReadFile(*files.metadata)
+		data, err = readStagedMetadata(ctx, *files.metadata)
 		if err != nil {
 			return nil, err
 		}
@@ -755,12 +775,24 @@ func synthesizeMirrorArchiveInner(
 		return nil, errors.New("mirror has Git data without a repository")
 	}
 	path := filepath.Join(directory, "archive.hel.zip")
-	digest, archiveManifest, err := writeArchiveHashedRepositoryPayloads(path, &session, &target, &bundle, &canonical, native, repositories)
+	digest, archiveManifest, err := writeArchiveHashedRepositoryPayloads(ctx, path, &session, &target, &bundle, &canonical, native, repositories)
 	if err != nil {
+		return nil, err
+	}
+	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
 	succeeded = true
 	return &TransientArchive{Path: path, Sha256: digest, Manifest: archiveManifest, directory: directory}, nil
+}
+
+func readStagedMetadata(ctx context.Context, path string) ([]byte, error) {
+	file, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer file.Close() //nolint:errcheck // read-only handle
+	return io.ReadAll(contextReader{ctx, file})
 }
 
 // GitPart identifies a Git part of a mirror: the repository and file a path
@@ -785,7 +817,7 @@ func GitPart(path string, primary string) (repositoryID string, name string, ok 
 
 // copyPublishedFile writes a published file's logical bytes to destination,
 // which must come out exactly the recorded length.
-func copyPublishedFile(sessionMirrorDir string, file *ManifestFile, destination string) error {
+func copyPublishedFile(ctx context.Context, sessionMirrorDir string, file *ManifestFile, destination string) error {
 	output, err := os.Create(destination)
 	if err != nil {
 		return err
@@ -795,7 +827,7 @@ func copyPublishedFile(sessionMirrorDir string, file *ManifestFile, destination 
 		output.Close() //nolint:errcheck // already failing; the earlier error is reported
 		return err
 	}
-	copied, err := io.Copy(output, reader)
+	copied, err := io.Copy(output, contextReader{ctx, reader})
 	reader.Close()
 	if err != nil {
 		output.Close() //nolint:errcheck // already failing; the earlier error is reported

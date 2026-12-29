@@ -4,8 +4,13 @@ package daemon
 
 import (
 	"context"
+	"crypto/sha256"
+	"errors"
+	"fmt"
+	"io/fs"
 	"log/slog"
 	"maps"
+	"os"
 	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/async"
@@ -98,6 +103,7 @@ func spawnManagerTargetRefresher(targetsArg *async.WatchSender[[]sessiontypes.Re
 		var credentialInstalled *credentialKey
 		var auth providerAuthCache
 		var authProfiles *map[string]core.HarnessProfile
+		var snapshot configRefreshSnapshot
 		var staged *refresherStagedSources
 		removedTasks := async.NewJoinSet[string]()
 		defer func() {
@@ -321,7 +327,7 @@ func spawnManagerTargetRefresher(targetsArg *async.WatchSender[[]sessiontypes.Re
 					}
 					staged = nil
 				case <-refresh:
-					return refreshDaemonConfiguration(cancellation, state, inputs, &auth, &authProfiles, &staged, removedTasks, removedInflight)
+					return refreshDaemonConfiguration(cancellation, state, inputs, &auth, &authProfiles, &staged, &snapshot, removedTasks, removedInflight)
 				}
 				return false
 			}()
@@ -339,6 +345,69 @@ type refresherStagedSources struct {
 	staged sessionruntime.StagedCredentialSessions
 }
 
+type refreshFile struct {
+	path   string
+	exists bool
+	hash   [sha256.Size]byte
+}
+
+// A read failure other than absence must never produce a cache hit.
+func readRefreshFile(path string) (refreshFile, []byte, error) {
+	data, err := os.ReadFile(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return refreshFile{path: path}, nil, err
+	}
+	if err != nil {
+		return refreshFile{}, nil, err
+	}
+	return refreshFile{path: path, exists: true, hash: sha256.Sum256(data)}, data, nil
+}
+
+type configRefreshSnapshot struct {
+	config, secrets, prefs refreshFile
+	installed              core.SharedSnapshot[core.Config]
+	recent                 *core.RecentLaunch
+}
+
+func (s *configRefreshSnapshot) loadConfig(path string, installed core.SharedSnapshot[core.Config]) (core.Config, error) {
+	secrets := core.SecretsPathBeside(path)
+	c, cData, cErr := readRefreshFile(path)
+	k, kData, kErr := readRefreshFile(secrets)
+	if c.path != "" && k.path != "" && c == s.config && k == s.secrets && installed.PtrEq(s.installed) {
+		return *installed.Get(), nil
+	}
+	s.config, s.secrets = refreshFile{}, refreshFile{}
+	if c.path == "" {
+		return core.Config{}, fmt.Errorf("read Mjolnir config %s: %w", path, cErr)
+	}
+	resolver := core.SecretResolverFromSecretsBytes(secrets, kData, kErr)
+	config, err := core.ConfigLoadFromBytes(path, cData, c.exists, &resolver)
+	if err != nil {
+		return core.Config{}, err
+	}
+	if k.path != "" {
+		s.config, s.secrets = c, k
+	}
+	return config.WithLocalTargets(), nil
+}
+
+func (s *configRefreshSnapshot) loadRecent(path string, held *core.RecentLaunch) (*core.RecentLaunch, error) {
+	file, body, readErr := readRefreshFile(path)
+	if file.path != "" && file == s.prefs && held == s.recent {
+		return held, nil
+	}
+	s.prefs = refreshFile{}
+	if file.path == "" {
+		return nil, fmt.Errorf("read fast-start preferences: %w", readErr)
+	}
+	preferences, err := core.GoPreferencesLoadBytes(body, file.exists)
+	if err != nil {
+		return nil, err
+	}
+	s.prefs = file
+	return preferences.Recent, nil
+}
+
 // refreshDaemonConfiguration is the `refresh.tick()` arm of the target
 // refresher: observe the staged credentials, re-read the configuration and the
 // recent launch, and install them. It reports whether the refresher stops.
@@ -349,6 +418,7 @@ func refreshDaemonConfiguration(
 	auth *providerAuthCache,
 	authProfiles **map[string]core.HarnessProfile,
 	stagedSources **refresherStagedSources,
+	snapshot *configRefreshSnapshot,
 	removedTasks *async.JoinSet[string],
 	removedInflight removedHostRefreshes,
 ) (stop bool) {
@@ -366,6 +436,8 @@ func refreshDaemonConfiguration(
 	}
 	inactivity := state.configMutation.Lock()
 	defer state.configMutation.Unlock()
+	next := *snapshot
+	installed := withOwner(state, func(owner *runtimeStateOwner) core.SharedSnapshot[core.Config] { return owner.configSnapshot })
 	cache := cloneProviderAuthCache(*auth)
 	type refreshedConfiguration struct {
 		config        core.Config
@@ -373,7 +445,7 @@ func refreshDaemonConfiguration(
 		recentChanged bool
 	}
 	refreshed, joinErr, cancelled := awaitBlocking(cancellation, func() async.Result[refreshedConfiguration] {
-		config, err := core.ConfigLoad()
+		config, err := next.loadConfig(core.ConfigPath(), installed)
 		if err != nil {
 			return async.Result[refreshedConfiguration]{Err: err}
 		}
@@ -382,18 +454,24 @@ func refreshDaemonConfiguration(
 			// a refresh cannot reinstall an older file snapshot.
 			state.recentLaunchUpdate.Lock()
 			defer state.recentLaunchUpdate.Unlock()
-			preferences, err := core.GoPreferencesLoad(core.GoPreferencesPath())
+			held := state.recentLaunch.Borrow()
+			recent, err := next.loadRecent(core.GoPreferencesPath(), held)
 			if err != nil {
 				return false, err
 			}
-			recent := preferences.Recent
-			return state.recentLaunch.SendIfModified(func(held **core.RecentLaunch) bool {
+			if recent == held {
+				next.recent = held
+				return false, nil
+			}
+			changed := state.recentLaunch.SendIfModified(func(held **core.RecentLaunch) bool {
 				if sharedValuesEqual(*held, recent) {
 					return false
 				}
 				*held = recent
 				return true
-			}), nil
+			})
+			next.recent = state.recentLaunch.Borrow()
+			return changed, nil
 		}()
 		if err != nil {
 			return async.Result[refreshedConfiguration]{Err: err}
@@ -427,8 +505,10 @@ func refreshDaemonConfiguration(
 	changed := withOwner(state, func(owner *runtimeStateOwner) bool {
 		changed := !core.ValueEqual(owner.controller().Config, config)
 		owner.installConfig(config)
+		next.installed = owner.configSnapshot
 		return changed
 	})
+	*snapshot = next
 	if changed || recentChanged {
 		state.publishRevision()
 	}

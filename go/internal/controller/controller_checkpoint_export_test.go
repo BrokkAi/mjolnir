@@ -654,13 +654,13 @@ func TestMirrorOnlyCheckpointExportsAFetchableGitBundle(t *testing.T) {
 		t.Fatalf("a native restore of the retired harness's mirror: %v", err)
 	}
 	generation := requireMirrorSource(t, selected)
-	repair, err := controller.mirrorRepairArchiveSelected(&record, &generation, true, &selected)
+	repair, err := controller.mirrorRepairArchiveSelected(ctx, &record, &generation, true, &selected)
 	requireNoError(t, err)
 	requireNoError(t, repair.Close())
 	// Export only consumes Git and must tolerate corrupt worker fields.
 	requireNoError(t, os.WriteFile(filepath.Join(dir, "fields"), []byte("corrupt"), 0o666))
 	record.State = core.SessionStateLost
-	source, err := controller.CheckpointForExport(&record, guard)
+	source, err := controller.CheckpointForExport(ctx, &record, guard)
 	requireNoError(t, err)
 	stored, ok := source.(ExportSourceStoredCopy)
 	if !ok {

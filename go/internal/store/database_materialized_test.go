@@ -44,6 +44,16 @@ func TestTranscriptPageAndOldUnsettledScanUseMetadataIndexes(t *testing.T) {
 		}
 		return strings.Join(details, "\n")
 	}
+	interrupt := explain(nextInterruptSQL, "session", core.TurnInterruptedItemPrefix, prefixUpperBound(core.TurnInterruptedItemPrefix), 1, "tool")
+	t.Log(interrupt)
+	if !strings.Contains(interrupt, "sqlite_autoindex_materialized_transcript_items_1 (session_id=? AND stable_id>? AND stable_id<?)") || strings.Contains(interrupt, "materialized_transcript_position") {
+		t.Fatal(interrupt)
+	}
+	boundary := explain(interruptBoundarySQL, "session", 1, "tool", 10, "marker", core.HarnessTurnItemPrefix, prefixUpperBound(core.HarnessTurnItemPrefix))
+	t.Log(boundary)
+	if !strings.Contains(boundary, "materialized_transcript_position (session_id=? AND (position,stable_id)>(?,?) AND (position,stable_id)<(?,?))") {
+		t.Fatal(boundary)
+	}
 	pending := explain(pendingToolDetailsSQL, "session", 100, false, 0, "", 33)
 	if !strings.Contains(pending, "tool_detail_pending_position") || strings.Contains(pending, "TEMP B-TREE") {
 		t.Fatal(pending)

@@ -12,6 +12,7 @@ import (
 	"bytes"
 	"cmp"
 	"encoding/json"
+	"encoding/json/jsontext"
 	"errors"
 	"fmt"
 	"iter"
@@ -80,12 +81,18 @@ func FeedDecodeStruct(data []byte, v any, denyUnknown bool, required ...string) 
 // a sorted JSON array.
 type SortedStringSet map[string]struct{}
 
-func (s SortedStringSet) MarshalJSON() ([]byte, error) {
-	names := slices.Sorted(maps.Keys(s))
-	if names == nil {
-		names = []string{}
+func (s SortedStringSet) MarshalJSON() ([]byte, error) { return core.SerdeJSON(s) }
+
+func (s SortedStringSet) MarshalJSONTo(enc *jsontext.Encoder) error {
+	if err := enc.WriteToken(jsontext.BeginArray); err != nil {
+		return err
 	}
-	return FeedMarshalJSON(names)
+	for _, name := range slices.Sorted(maps.Keys(s)) {
+		if err := enc.WriteToken(jsontext.String(name)); err != nil {
+			return err
+		}
+	}
+	return enc.WriteToken(jsontext.EndArray)
 }
 
 func (s *SortedStringSet) UnmarshalJSON(data []byte) error {
@@ -116,9 +123,11 @@ type RuntimeCursor struct {
 	SubagentParents SortedStringSet `json:"subagent_parents,omitempty"`
 }
 
-func (c RuntimeCursor) MarshalJSON() ([]byte, error) {
+func (c RuntimeCursor) MarshalJSON() ([]byte, error) { return core.SerdeJSON(c) }
+
+func (c RuntimeCursor) MarshalJSONTo(enc *jsontext.Encoder) error {
 	type plain RuntimeCursor
-	return FeedMarshalJSON(plain(c))
+	return core.SerdeEncode(enc, plain(c))
 }
 
 func (c *RuntimeCursor) UnmarshalJSON(data []byte) error {
@@ -242,9 +251,11 @@ func (v SessionVerdict) RecoveryHold() core.RecoveryHold {
 	return v.ContainerUpgrade
 }
 
-func (v SessionVerdict) MarshalJSON() ([]byte, error) {
+func (v SessionVerdict) MarshalJSON() ([]byte, error) { return core.SerdeJSON(v) }
+
+func (v SessionVerdict) MarshalJSONTo(enc *jsontext.Encoder) error {
 	type plain SessionVerdict
-	return FeedMarshalJSON(plain(v))
+	return core.SerdeEncode(enc, plain(v))
 }
 
 // Equal is Rust's derived PartialEq.
@@ -391,7 +402,9 @@ type RuntimeProjection struct {
 	DecisionCards core.SnapshotMap[string, core.DecisionCard] `json:"-"`
 }
 
-func (p RuntimeProjection) MarshalJSON() ([]byte, error) {
+func (p RuntimeProjection) MarshalJSON() ([]byte, error) { return core.SerdeJSON(p) }
+
+func (p RuntimeProjection) MarshalJSONTo(enc *jsontext.Encoder) error {
 	type plain RuntimeProjection
 	value := plain(p)
 	if value.SubagentParents == nil {
@@ -404,7 +417,7 @@ func (p RuntimeProjection) MarshalJSON() ([]byte, error) {
 	if !value.EnvironmentOwners.IsEmpty() {
 		wrapped.EnvironmentOwners = &value.EnvironmentOwners
 	}
-	return FeedMarshalJSON(wrapped)
+	return core.SerdeEncode(enc, wrapped)
 }
 
 // Equal is Rust's derived PartialEq.
@@ -621,19 +634,17 @@ func NewScopedProjection(full *RuntimeProjection, parents map[string]struct{}) S
 	result.Sessions = full.Sessions.Filtered(func(id string, view *RuntimeSessionView) bool {
 		return kept.ContainsKey(id) && !view.MaterializedOnly
 	})
-	result.Verdicts = full.Verdicts.Filtered(func(id string, _ *SessionVerdict) bool {
-		if kept.ContainsKey(id) {
-			return true
-		}
-		agent := full.NativeAgents.GetShared(id)
-		return agent != nil && kept.ContainsKey(agent.Agent.OwnerSessionID)
-	})
 	result.Moves = full.Moves.Filtered(func(id string, _ *core.MoveOperation) bool { return kept.ContainsKey(id) })
 	result.SessionCPU = full.SessionCPU.Filtered(func(id string, _ *SessionCpuView) bool { return kept.ContainsKey(id) })
 	result.Transcripts = full.Transcripts.Filtered(func(id string, _ *SessionTail) bool { return kept.ContainsKey(id) })
 	result.NativeAgents = full.NativeAgents.Filtered(func(_ string, agent *core.NativeAgentSummary) bool {
 		return kept.ContainsKey(agent.Agent.OwnerSessionID)
 	})
+	keptOrNative := func(id string) bool { return kept.ContainsKey(id) || result.NativeAgents.ContainsKey(id) }
+	result.Verdicts = full.Verdicts.Filtered(func(id string, _ *SessionVerdict) bool { return keptOrNative(id) })
+	result.Metadata.SessionAttention = full.Metadata.SessionAttention.Filtered(func(id string, _ *core.SessionAttention) bool { return keptOrNative(id) })
+	result.Metadata.UnreadFrontiers = full.Metadata.UnreadFrontiers.Filtered(func(id string, _ *uint64) bool { return kept.ContainsKey(id) })
+	result.Metadata.NotificationDismissals = full.Metadata.NotificationDismissals.Filtered(func(id string, _ *core.NotificationDismissal) bool { return kept.ContainsKey(id) })
 	return ScopedProjection{Projection: result, selection: selection}
 }
 
@@ -678,6 +689,9 @@ func (s *ScopedProjection) Advance(before, after *RuntimeProjection) ScopedProje
 	if before.PriorityActivity != after.PriorityActivity {
 		result.PriorityActivity = core.TerminalPriorityActivity(after.PriorityActivity)
 	}
+	attention := result.Metadata.SessionAttention
+	frontiers := result.Metadata.UnreadFrontiers
+	dismissals := result.Metadata.NotificationDismissals
 	result.Metadata = after.Metadata
 	result.DecisionCards = after.DecisionCards
 
@@ -748,25 +762,26 @@ func (s *ScopedProjection) Advance(before, after *RuntimeProjection) ScopedProje
 		keep := agent != nil && records.ContainsKey(agent.Agent.OwnerSessionID)
 		result.NativeAgents.CopyEntry(after.NativeAgents, id, keep)
 	}
+	// Candidates already include every attention change and every moved
+	// record. Native agents can also enter or leave with their owner.
+	maps.Copy(candidates, agents)
+	keptOrNative := func(id string) bool { return records.ContainsKey(id) || result.NativeAgents.ContainsKey(id) }
+	for _, id := range slices.Sorted(maps.Keys(candidates)) {
+		attention.CopyEntry(after.Metadata.SessionAttention, id, keptOrNative(id))
+	}
+	followRecords(&frontiers, before.Metadata.UnreadFrontiers, after.Metadata.UnreadFrontiers, records, moved, feedComparableEqual[uint64])
+	followRecords(&dismissals, before.Metadata.NotificationDismissals, after.Metadata.NotificationDismissals, records, moved, notificationDismissalEqual)
+	result.Metadata.SessionAttention = attention
+	result.Metadata.UnreadFrontiers = frontiers
+	result.Metadata.NotificationDismissals = dismissals
+
 	verdicts := maps.Clone(moved)
+	maps.Copy(verdicts, agents)
 	for id := range before.Verdicts.Changes(after.Verdicts, sessionVerdictEqual) {
 		verdicts[id] = struct{}{}
 	}
-	for _, prefix := range owned {
-		for id := range core.SnapshotMapKeysWithPrefix(after.Verdicts, prefix) {
-			verdicts[id] = struct{}{}
-		}
-		for id := range core.SnapshotMapKeysWithPrefix(before.Verdicts, prefix) {
-			verdicts[id] = struct{}{}
-		}
-	}
 	for _, id := range slices.Sorted(maps.Keys(verdicts)) {
-		keep := records.ContainsKey(id)
-		if !keep {
-			agent := after.NativeAgents.GetShared(id)
-			keep = agent != nil && records.ContainsKey(agent.Agent.OwnerSessionID)
-		}
-		result.Verdicts.CopyEntry(after.Verdicts, id, keep)
+		result.Verdicts.CopyEntry(after.Verdicts, id, keptOrNative(id))
 	}
 	return ScopedProjection{Projection: result, selection: selection}
 }
@@ -805,13 +820,15 @@ func ContainerCapacityOf(capacities map[string]RuntimeContainerCapacity, targetI
 	return core.HostContainerCapacity{}, false
 }
 
-func (c RuntimeContainerCapacity) MarshalJSON() ([]byte, error) {
+func (c RuntimeContainerCapacity) MarshalJSON() ([]byte, error) { return core.SerdeJSON(c) }
+
+func (c RuntimeContainerCapacity) MarshalJSONTo(enc *jsontext.Encoder) error {
 	type plain RuntimeContainerCapacity
 	value := plain(c)
 	if value.TargetIDs == nil {
 		value.TargetIDs = []string{}
 	}
-	return FeedMarshalJSON(value)
+	return core.SerdeEncode(enc, value)
 }
 
 func (c *RuntimeContainerCapacity) UnmarshalJSON(data []byte) error {
@@ -832,13 +849,15 @@ type NotificationCard struct {
 	Form      *CardForm                  `json:"form"`
 }
 
-func (c NotificationCard) MarshalJSON() ([]byte, error) {
+func (c NotificationCard) MarshalJSON() ([]byte, error) { return core.SerdeJSON(c) }
+
+func (c NotificationCard) MarshalJSONTo(enc *jsontext.Encoder) error {
 	type plain NotificationCard
 	value := plain(c)
 	if value.Entries == nil {
 		value.Entries = []core.NotificationStackEntry{}
 	}
-	return FeedMarshalJSON(struct {
+	return core.SerdeEncode(enc, struct {
 		plain
 		HasDecisionForm bool `json:"has_decision_form,omitempty"`
 	}{value, c.DecisionForm() != nil})
@@ -1222,9 +1241,11 @@ type RuntimeMetadata struct {
 	FailedLaunchRetries SortedStringSet `json:"failed_launch_retries,omitempty"`
 }
 
-// MarshalJSON writes the metadata as serde does: absent lists and maps as
+func (m RuntimeMetadata) MarshalJSON() ([]byte, error) { return core.SerdeJSON(m) }
+
+// MarshalJSONTo writes the metadata as serde does: absent lists and maps as
 // [] and {}, including inside the shared snapshots.
-func (m RuntimeMetadata) MarshalJSON() ([]byte, error) {
+func (m RuntimeMetadata) MarshalJSONTo(enc *jsontext.Encoder) error {
 	type plain RuntimeMetadata
 	value := plain(m)
 	if value.AlertEvents == nil {
@@ -1275,7 +1296,7 @@ func (m RuntimeMetadata) MarshalJSON() ([]byte, error) {
 	if !value.ContainerSizes.IsEmpty() {
 		wrapped.ContainerSizes = &value.ContainerSizes
 	}
-	return FeedMarshalJSON(wrapped)
+	return core.SerdeEncode(enc, wrapped)
 }
 
 // RuntimeHostCapacity is one host or fleet and whether the daemon owes it a
@@ -1424,8 +1445,19 @@ type TailKey struct {
 	StableID string
 }
 
-func (k TailKey) MarshalJSON() ([]byte, error) {
-	return FeedMarshalJSON([]any{k.Position, k.StableID})
+func (k TailKey) MarshalJSON() ([]byte, error) { return core.SerdeJSON(k) }
+
+func (k TailKey) MarshalJSONTo(enc *jsontext.Encoder) error {
+	if err := enc.WriteToken(jsontext.BeginArray); err != nil {
+		return err
+	}
+	if err := enc.WriteToken(jsontext.Uint(k.Position)); err != nil {
+		return err
+	}
+	if err := enc.WriteToken(jsontext.String(k.StableID)); err != nil {
+		return err
+	}
+	return enc.WriteToken(jsontext.EndArray)
 }
 
 func (k *TailKey) UnmarshalJSON(data []byte) error {
@@ -1704,32 +1736,34 @@ func (r SessionTailReply) In(l l10n.Localizer) SessionTailReply {
 	return r
 }
 
-func (r SessionTailReply) MarshalJSON() ([]byte, error) {
+func (r SessionTailReply) MarshalJSON() ([]byte, error) { return core.SerdeJSON(r) }
+
+func (r SessionTailReply) MarshalJSONTo(enc *jsontext.Encoder) error {
 	switch r.Kind {
 	case SessionTailReplyTail:
 		if r.Header == nil {
-			return nil, errors.New("a tail reply has no header")
+			return errors.New("a tail reply has no header")
 		}
 		header, err := serializeClientProjection(r.Header)
 		if err != nil {
-			return nil, err
+			return err
 		}
 		items := r.Items
 		if items == nil {
 			items = []*core.TranscriptItem{}
 		}
-		return FeedMarshalJSON(struct {
+		return core.SerdeEncode(enc, struct {
 			Kind   string                 `json:"kind"`
 			Header json.RawMessage        `json:"header"`
 			Window core.ProjectionWindow  `json:"window"`
 			Items  []*core.TranscriptItem `json:"items"`
 		}{"tail", header, r.Window, items})
 	case SessionTailReplyNoTail:
-		return []byte(`{"kind":"no_tail"}`), nil
+		return enc.WriteValue(jsontext.Value(`{"kind":"no_tail"}`))
 	case SessionTailReplyResetRequired:
-		return []byte(`{"kind":"reset_required"}`), nil
+		return enc.WriteValue(jsontext.Value(`{"kind":"reset_required"}`))
 	}
-	return nil, fmt.Errorf("unknown session tail reply kind %d", r.Kind)
+	return fmt.Errorf("unknown session tail reply kind %d", r.Kind)
 }
 
 func (r *SessionTailReply) UnmarshalJSON(data []byte) error {
@@ -1797,20 +1831,27 @@ type TranscriptItems struct {
 	Removes []TailKey
 }
 
-func (i TranscriptItems) MarshalJSON() ([]byte, error) {
+func (i TranscriptItems) MarshalJSON() ([]byte, error) { return core.SerdeJSON(i) }
+
+func (i TranscriptItems) MarshalJSONTo(enc *jsontext.Encoder) error {
+	return i.encode(enc, "")
+}
+
+func (i TranscriptItems) encode(enc *jsontext.Encoder, kind string) error {
 	var header json.RawMessage
 	if i.Header != nil {
 		var err error
 		if header, err = serializeClientProjection(i.Header); err != nil {
-			return nil, err
+			return err
 		}
 	}
-	return FeedMarshalJSON(struct {
+	return core.SerdeEncode(enc, struct {
+		Kind    string                 `json:"kind,omitempty"`
 		Header  json.RawMessage        `json:"header,omitempty"`
 		Window  *core.ProjectionWindow `json:"window,omitempty"`
 		Upserts []*core.TranscriptItem `json:"upserts,omitempty"`
 		Removes []TailKey              `json:"removes,omitempty"`
-	}{header, i.Window, i.Upserts, i.Removes})
+	}{kind, header, i.Window, i.Upserts, i.Removes})
 }
 
 func (i *TranscriptItems) UnmarshalJSON(data []byte) error {
@@ -1849,23 +1890,18 @@ type TranscriptChange struct {
 	Items TranscriptItems
 }
 
-func (c TranscriptChange) MarshalJSON() ([]byte, error) {
+func (c TranscriptChange) MarshalJSON() ([]byte, error) { return core.SerdeJSON(c) }
+
+func (c TranscriptChange) MarshalJSONTo(enc *jsontext.Encoder) error {
 	switch c.Kind {
 	case TranscriptChangeItems:
-		items, err := c.Items.MarshalJSON()
-		if err != nil {
-			return nil, err
-		}
-		if string(items) == "{}" {
-			return []byte(`{"kind":"items"}`), nil
-		}
-		return append([]byte(`{"kind":"items",`), items[1:]...), nil
+		return c.Items.encode(enc, "items")
 	case TranscriptChangeRefetch:
-		return []byte(`{"kind":"refetch"}`), nil
+		return enc.WriteValue(jsontext.Value(`{"kind":"refetch"}`))
 	case TranscriptChangeRemoved:
-		return []byte(`{"kind":"removed"}`), nil
+		return enc.WriteValue(jsontext.Value(`{"kind":"removed"}`))
 	}
-	return nil, fmt.Errorf("unknown transcript change kind %d", c.Kind)
+	return fmt.Errorf("unknown transcript change kind %d", c.Kind)
 }
 
 func (c *TranscriptChange) UnmarshalJSON(data []byte) error {
@@ -1911,20 +1947,22 @@ type SessionCpuView struct {
 	Reason string
 }
 
-func (v SessionCpuView) MarshalJSON() ([]byte, error) {
+func (v SessionCpuView) MarshalJSON() ([]byte, error) { return core.SerdeJSON(v) }
+
+func (v SessionCpuView) MarshalJSONTo(enc *jsontext.Encoder) error {
 	switch v.State {
 	case SessionCpuViewMeasured:
-		return FeedMarshalJSON(struct {
+		return core.SerdeEncode(enc, struct {
 			State string               `json:"state"`
 			Usage core.SessionCpuUsage `json:"usage"`
 		}{"measured", v.Usage})
 	case SessionCpuViewUnavailable:
-		return FeedMarshalJSON(struct {
+		return core.SerdeEncode(enc, struct {
 			State  string `json:"state"`
 			Reason string `json:"reason"`
 		}{"unavailable", v.Reason})
 	}
-	return nil, fmt.Errorf("unknown session CPU view state %d", v.State)
+	return fmt.Errorf("unknown session CPU view state %d", v.State)
 }
 
 func (v *SessionCpuView) UnmarshalJSON(data []byte) error {
@@ -1963,12 +2001,23 @@ type KeyChange[T any] struct {
 	Value *T
 }
 
-func (c KeyChange[T]) MarshalJSON() ([]byte, error) {
-	var value any
-	if c.Value != nil {
-		value = c.Value
+func (c KeyChange[T]) MarshalJSON() ([]byte, error) { return core.SerdeJSON(c) }
+
+func (c KeyChange[T]) MarshalJSONTo(enc *jsontext.Encoder) error {
+	return encodeKeyChange(enc, c.ID, c.Value)
+}
+
+func encodeKeyChange(enc *jsontext.Encoder, id string, value any) error {
+	if err := enc.WriteToken(jsontext.BeginArray); err != nil {
+		return err
 	}
-	return FeedMarshalJSON([]any{c.ID, value})
+	if err := enc.WriteToken(jsontext.String(id)); err != nil {
+		return err
+	}
+	if err := core.SerdeEncode(enc, value); err != nil {
+		return err
+	}
+	return enc.WriteToken(jsontext.EndArray)
 }
 
 func (c *KeyChange[T]) UnmarshalJSON(data []byte) error {
@@ -2004,8 +2053,10 @@ type KeyedTranscriptChange struct {
 	Change TranscriptChange
 }
 
-func (c KeyedTranscriptChange) MarshalJSON() ([]byte, error) {
-	return FeedMarshalJSON([]any{c.ID, c.Change})
+func (c KeyedTranscriptChange) MarshalJSON() ([]byte, error) { return core.SerdeJSON(c) }
+
+func (c KeyedTranscriptChange) MarshalJSONTo(enc *jsontext.Encoder) error {
+	return encodeKeyChange(enc, c.ID, c.Change)
 }
 
 func (c *KeyedTranscriptChange) UnmarshalJSON(data []byte) error {
@@ -2045,7 +2096,9 @@ type RuntimeDelta struct {
 	DecisionCardsDeferred bool `json:"decision_cards_deferred,omitempty"`
 }
 
-func (d RuntimeDelta) MarshalJSON() ([]byte, error) {
+func (d RuntimeDelta) MarshalJSON() ([]byte, error) { return core.SerdeJSON(d) }
+
+func (d RuntimeDelta) MarshalJSONTo(enc *jsontext.Encoder) error {
 	type plain RuntimeDelta
 	value := plain(d)
 	if value.Records == nil {
@@ -2069,7 +2122,7 @@ func (d RuntimeDelta) MarshalJSON() ([]byte, error) {
 	if value.SessionCPU == nil {
 		value.SessionCPU = KeyChanges[SessionCpuView]{}
 	}
-	return FeedMarshalJSON(value)
+	return core.SerdeEncode(enc, value)
 }
 
 func (d *RuntimeDelta) UnmarshalJSON(data []byte) error {
@@ -2104,29 +2157,44 @@ type RuntimeFrame struct {
 	Changes    *RuntimeDelta
 }
 
-func (f RuntimeFrame) MarshalJSON() ([]byte, error) {
+func (f RuntimeFrame) MarshalJSON() ([]byte, error) { return core.SerdeJSON(f) }
+
+func (f RuntimeFrame) MarshalJSONTo(enc *jsontext.Encoder) error {
 	switch f.Kind {
 	case RuntimeFrameSnapshot:
 		if f.Projection == nil {
-			return nil, errors.New("a snapshot frame has no projection")
+			return errors.New("a snapshot frame has no projection")
 		}
-		return FeedMarshalJSON(map[string]any{"Snapshot": struct {
+		return encodeRuntimeFrame(enc, "Snapshot", struct {
 			Cursor     RuntimeCursor      `json:"cursor"`
 			Projection *RuntimeProjection `json:"projection"`
-		}{f.Cursor, f.Projection}})
+		}{f.Cursor, f.Projection})
 	case RuntimeFrameDelta:
 		if f.Changes == nil {
-			return nil, errors.New("a delta frame has no changes")
+			return errors.New("a delta frame has no changes")
 		}
-		return FeedMarshalJSON(map[string]any{"Delta": struct {
+		return encodeRuntimeFrame(enc, "Delta", struct {
 			From    RuntimeCursor `json:"from"`
 			Cursor  RuntimeCursor `json:"cursor"`
 			Changes *RuntimeDelta `json:"changes"`
-		}{f.From, f.Cursor, f.Changes}})
+		}{f.From, f.Cursor, f.Changes})
 	case RuntimeFrameResetRequired:
-		return []byte(`"ResetRequired"`), nil
+		return enc.WriteToken(jsontext.String("ResetRequired"))
 	}
-	return nil, fmt.Errorf("unknown runtime frame kind %d", f.Kind)
+	return fmt.Errorf("unknown runtime frame kind %d", f.Kind)
+}
+
+func encodeRuntimeFrame(enc *jsontext.Encoder, tag string, body any) error {
+	if err := enc.WriteToken(jsontext.BeginObject); err != nil {
+		return err
+	}
+	if err := enc.WriteToken(jsontext.String(tag)); err != nil {
+		return err
+	}
+	if err := core.SerdeEncode(enc, body); err != nil {
+		return err
+	}
+	return enc.WriteToken(jsontext.EndObject)
 }
 
 func (f *RuntimeFrame) UnmarshalJSON(data []byte) error {

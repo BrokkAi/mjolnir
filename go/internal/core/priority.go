@@ -3,6 +3,7 @@ package core
 import (
 	"fmt"
 	"iter"
+	"maps"
 	"slices"
 	"sort"
 	"strconv"
@@ -356,11 +357,13 @@ type PriorityProjectionSession struct {
 }
 
 type PriorityProjectionInput struct {
-	Incarnation string
-	Sessions    map[string]PriorityProjectionSession
-	Cards       []DecisionCard
-	Forms       []ActivityFeedEntry
-	Feed        *ActivityFeed
+	// WorkCompleteIDs optionally indexes sessions with a work-complete notice.
+	WorkCompleteIDs map[string]struct{}
+	Incarnation     string
+	Sessions        map[string]PriorityProjectionSession
+	Cards           []DecisionCard
+	Forms           []ActivityFeedEntry
+	Feed            *ActivityFeed
 	// RecordedSeq is the Activity sequence an event was first recorded at, or 0
 	// when it is not recorded yet. The daemon records an event once, so the
 	// sequence outlives a list that drops the item and shows it again.
@@ -460,7 +463,11 @@ func ProjectPriority(in PriorityProjectionInput) (PriorityNotifications, Priorit
 			}
 		}
 	}
-	for sid := range in.Sessions {
+	idsWithWork := maps.Keys(in.Sessions)
+	if in.WorkCompleteIDs != nil {
+		idsWithWork = maps.Keys(in.WorkCompleteIDs)
+	}
+	for sid := range idsWithWork {
 		// Read the field in place: most sessions have no notice, and copying
 		// each record to find that out dominates with thousands of sessions.
 		if in.Sessions[sid].WorkComplete == nil {

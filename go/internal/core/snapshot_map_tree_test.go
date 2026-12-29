@@ -443,3 +443,23 @@ func BenchmarkSnapshotMapStringGetShared(b *testing.B) {
 	}
 	benchSink = sink
 }
+
+func TestSnapshotJSONSizeAndEncoding(t *testing.T) {
+	var m SnapshotMap[string, uint64]
+	m.Insert("z", math.MaxUint64)
+	m.Insert("a", 0)
+	m.store("nil", nil)
+	for _, value := range []any{m, NewSharedSnapshot(m)} {
+		const want = `{"a":0,"nil":null,"z":18446744073709551615}`
+		for _, encode := range []func(any) ([]byte, error){SerdeJSON, json.Marshal} {
+			data, err := encode(value)
+			if err != nil || string(data) != want {
+				t.Fatalf("%T: got %s, %v", value, data, err)
+			}
+		}
+		size, err := SerdeJSONSize(value)
+		if err != nil || size != len(want) {
+			t.Fatalf("%T: size %d, %v, want %d", value, size, err, len(want))
+		}
+	}
+}

@@ -8,6 +8,7 @@ import (
 	"archive/zip"
 	"bytes"
 	"compress/zlib"
+	"context"
 	"crypto/sha256"
 	"database/sql"
 	"encoding/binary"
@@ -41,11 +42,11 @@ func prepareArchive(input *ArchiveInput) (core.ArchiveManifest, []pendingPayload
 }
 
 func prepareArchiveWithPartSize(input *ArchiveInput, partBytes int) (core.ArchiveManifest, []pendingPayload, error) {
-	return prepareArchiveViewWithPartSize(input.view(), partBytes)
+	return prepareArchiveViewWithPartSize(context.Background(), input.view(), partBytes)
 }
 
 func writeArchiveInstalledWithPartSize(path string, input *ArchiveInput, partBytes int) error {
-	_, err := writeArchiveInstalledView(path, input.view(), partBytes)
+	_, err := writeArchiveInstalledView(context.Background(), path, input.view(), partBytes)
 	return err
 }
 
@@ -683,7 +684,7 @@ func archiveWriteZip(t testing.TB, path, spoolParent string, manifest *core.Arch
 		t.Fatal(err)
 	}
 	defer file.Close()
-	if err := writeZip(file, spoolParent, manifest, payloads); err != nil {
+	if err := writeZip(context.Background(), file, spoolParent, manifest, payloads); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -770,7 +771,7 @@ func TestOversizedPayloadsShardIntoPartsAndReadBackWhole(t *testing.T) {
 	}
 	var compressed []*os.File
 	for index := len(entries) - 1; index >= 0; index-- {
-		file, err := compressStreamEntry(&entries[index], directory)
+		file, err := compressStreamEntry(context.Background(), &entries[index], directory)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -793,7 +794,7 @@ func TestOversizedPayloadsShardIntoPartsAndReadBackWhole(t *testing.T) {
 	}
 	defer output.Close()
 	writer := zip.NewWriter(output)
-	err = appendStreamEntries(writer, entries, compressed)
+	err = appendStreamEntries(context.Background(), writer, entries, compressed)
 	archiveAssertErrorContains(t, err, "payload source grew during export")
 }
 
@@ -3664,7 +3665,10 @@ func TestALinkedWorktreesBundleHoldsOnlyItsOwnHeadNotItsSiblingsRefs(t *testing.
 	git(main, "tag", "sibling-tag")
 	git(main, "checkout", "-q", "main")
 	worktree := filepath.Join(temp, "worktree")
-	git(main, "worktree", "add", "-q", "-b", "session", worktree, base)
+	// Trimming the branch's nonbreaking space would bundle a sibling's commit.
+	const branch = "session\u00a0"
+	git(main, "branch", "session", other)
+	git(main, "worktree", "add", "-q", "-b", branch, worktree, base)
 
 	// Nothing of the worktree's own beyond the base: the sibling's commits
 	// are not its work.
@@ -3687,8 +3691,8 @@ func TestALinkedWorktreesBundleHoldsOnlyItsOwnHeadNotItsSiblingsRefs(t *testing.
 	}
 	bundle := filepath.Join(temp, "session.bundle")
 	archiveWriteFile(t, bundle, bundleBytes)
-	heads := gitLine(main, "bundle", "list-heads", bundle)
-	if !strings.Contains(heads, head) || !strings.Contains(heads, "refs/heads/session") {
+	heads := string(git(main, "bundle", "list-heads", bundle))
+	if !strings.Contains(heads, head+" refs/heads/"+branch) {
 		t.Fatalf("%s", heads)
 	}
 	for _, foreign := range []string{"refs/heads/other", "refs/heads/main", "sibling-tag", other} {
@@ -3710,6 +3714,22 @@ func TestALinkedWorktreesBundleHoldsOnlyItsOwnHeadNotItsSiblingsRefs(t *testing.
 	if missing.Status == 0 {
 		t.Fatal("the sibling's commit travelled in the bundle")
 	}
+
+	t.Run("symbolic tag HEAD", func(t *testing.T) {
+		t.Parallel()
+		const tag = "refs/tags/session-tip"
+		git(worktree, "update-ref", tag, head)
+		git(worktree, "symbolic-ref", "HEAD", tag)
+		data, err := SessionBundleBytes(SystemGit{}, worktree, &base, nil, false, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		path := filepath.Join(temp, "tagged.bundle")
+		archiveWriteFile(t, path, data)
+		if got := gitLine(main, "bundle", "list-heads", path, tag); got != head+" "+tag {
+			t.Fatalf("bundle entry for %s = %q, want %s %s", tag, got, head, tag)
+		}
+	})
 }
 
 func TestASessionDiffIncludesSubmodulePointerChangesDespiteGitIgnoreSettings(t *testing.T) {
@@ -5009,7 +5029,7 @@ func TestPurgeDetectsUntrackedStashEntriesInAShardedBundleWithoutBufferingBlobs(
 	if err := restrictArchivePermissions(temporary.Name()); err != nil {
 		t.Fatal(err)
 	}
-	if err := writeZip(temporary, directory, &manifest, payloads); err != nil {
+	if err := writeZip(context.Background(), temporary, directory, &manifest, payloads); err != nil {
 		t.Fatal(err)
 	}
 	if err := temporary.Sync(); err != nil {
@@ -5157,6 +5177,36 @@ func TestOlderArchivesWithoutTerminalDetailMetadataStillRestoreFullOutput(t *tes
 
 	archive := archiveMust[VerifiedArchiveMetadata](t)(VerifyArchiveStreaming(path))
 	archiveAssertSameJSON(t, legacy.CanonicalSession.Transcript[2], archive.CanonicalSession.Transcript[2])
+}
+
+func TestCancelWhileWritingStoredGitPack(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	pack := filepath.Join(dir, "pack")
+	checkpointNoError(t, os.WriteFile(pack, make([]byte, 1<<20), 0o600))
+	source := input()
+	source.Repositories = source.Repositories[:1]
+	originDeltaRepository(&source.Repositories[0])
+	source.Repositories[0].OriginDeltaPack = &pack
+	manifest, payloads, err := prepareArchive(&source)
+	checkpointNoError(t, err)
+
+	// Stop consuming partway through the uncompressed pack. The next
+	// read after cancellation must end the ZIP before the rest is written.
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	reader, writer := io.Pipe()
+	defer reader.Close()
+	go func() {
+		writer.CloseWithError(writeZip(ctx, writer, dir, &manifest, payloads))
+	}()
+	_, err = io.CopyN(io.Discard, reader, 128<<10)
+	checkpointNoError(t, err)
+	cancel()
+	remaining, err := io.Copy(io.Discard, reader)
+	if !errors.Is(err, context.Canceled) || remaining >= (1<<20)-(128<<10) {
+		t.Fatalf("after cancellation wrote %d bytes, error %v", remaining, err)
+	}
 }
 
 func TestMirrorArchiveTrimsPublishedLogsAndRemovesStaging(t *testing.T) {

@@ -82,7 +82,7 @@ func (c *Controller) SessionWorkingContext(sessionID string, executor core.Comma
 		return client.SessionWorkingContext{Cwd: cwd, Problem: core.GitStatusPlainFolder}, false, nil
 	}
 	const purpose = "read current session branch"
-	output, err := checkoutGit(executor, &backend, sessionID, cwd, symbolicHeadArgs(), purpose)
+	output, err := checkoutGit(executor, &backend, sessionID, cwd, core.SymbolicHeadArgs(), purpose)
 	if err != nil {
 		return client.SessionWorkingContext{}, false, err
 	}

@@ -20,7 +20,6 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
-	"sync"
 	"syscall"
 	"time"
 
@@ -682,158 +681,13 @@ func (RefusalKindSignInPolicy) describe() string {
 	return "the provider's sign-in policy refused the renewed login, which consumed the refresh token"
 }
 
-// claudeSlot is a login slot: who may renew it, and the one record of it. The
-// record is the refresh token the provider refused, and how; it lives in this
-// process's memory, so a restarted daemon (an upgrade that fixed a client ID,
-// say) tries once more and records it again.
-type claudeSlot struct {
-	// owner is held by whoever is renewing. The hold moves into the
-	// goroutine that runs `claude auth login`, so the renewal outlives a
-	// caller that is cancelled, and its outcome is recorded before the slot
-	// is free.
-	owner  chan struct{}
-	mutex  sync.Mutex
-	record claudeRecord
-}
-
-// claudeRecord is the refusal record, with a version that grows on every
-// change. A reader that observes the stored login snapshots the version first
-// and may change the record afterwards only if the version is still the one
-// it saw: an observation that another change overtook (a refusal recorded
-// for a newer login while this read was in flight) cannot change the record.
-// The lock is held for the snapshot and the compare-and-change, never across
-// a read of the login.
-type claudeRecord struct {
-	refused *claudeRefusal
-	version uint64
-}
-
-type claudeRefusal struct {
-	fingerprint uint64
-	kind        RefusalKind
-}
-
-func newClaudeSlot() *claudeSlot {
-	return &claudeSlot{owner: make(chan struct{}, 1)}
-}
-
-// lockOwner takes the slot's renewal hold; the returned function gives it up.
-func (s *claudeSlot) lockOwner(ctx context.Context) (func(), error) {
-	select {
-	case s.owner <- struct{}{}:
-		return func() { <-s.owner }, nil
-	case <-ctx.Done():
-		return nil, ctx.Err()
-	}
-}
-
-func (s *claudeSlot) version() uint64 {
-	s.mutex.Lock()
-	defer s.mutex.Unlock()
-	return s.record.version
-}
-
-// refused is the refusal as it stands now: the token and how it was refused,
-// read together so an answer built from it agrees with itself.
-func (s *claudeSlot) refused() *claudeRefusal {
-	s.mutex.Lock()
-	defer s.mutex.Unlock()
-	if s.record.refused == nil {
-		return nil
-	}
-	refused := *s.record.refused
-	return &refused
-}
-
-// setRefused sets the record, whatever it was: for the exchange's own outcome
-// and for tests. Every change bumps the version.
-func (s *claudeSlot) setRefused(refused *claudeRefusal) {
-	s.mutex.Lock()
-	defer s.mutex.Unlock()
-	s.record.refused = refused
-	s.record.version++
-}
-
-// endRecordOnSignOut: a login confirmed missing ends the record, if nothing
-// changed it since seen, the version before the read.
-func (s *claudeSlot) endRecordOnSignOut(seen uint64) {
-	s.mutex.Lock()
-	defer s.mutex.Unlock()
-	if s.record.version == seen && s.record.refused != nil {
-		s.record.refused = nil
-		s.record.version++
-	}
-}
-
-// endRecordIfLoginChanged: a changed login is not the one that was refused:
-// the record ends, if nothing changed it since seen, the version before the
-// read.
-func (s *claudeSlot) endRecordIfLoginChanged(seen uint64, current *uint64) {
-	s.mutex.Lock()
-	defer s.mutex.Unlock()
-	if s.record.version == seen && s.record.refused != nil &&
-		(current == nil || *current != s.record.refused.fingerprint) {
-		s.record.refused = nil
-		s.record.version++
-	}
-}
-
-// recordOutcome is what the exchange left: a refusal is recorded against the
-// token that was spent, a success ends the record, and a failure that is not
-// a refusal (a network error, a server error) leaves it as it was.
-func (s *claudeSlot) recordOutcome(output core.CommandOutput, executeErr error, spent *uint64) {
-	if executeErr != nil {
-		return
-	}
-	switch err := refreshOutcome(output).(type) {
-	case nil:
-		s.setRefused(nil)
-	case ClaudeUsageErrorRefreshRefused:
-		if spent != nil {
-			s.setRefused(&claudeRefusal{fingerprint: *spent, kind: err.Kind})
-		} else {
-			s.setRefused(nil)
-		}
-	default:
-	}
-}
-
-var (
-	claudeSlotsMutex sync.Mutex
-	claudeSlots      = map[string]*claudeSlot{}
-)
-
-// slotRecord is the slot's record, keyed by the canonical directory of its
-// credential file, the one LockSlot names: two profile ids on one home share
-// it. Holding its lock is holding the slot's renewal: the daemon has one
-// place that can spend a Claude refresh token, whichever path asked.
-func slotRecord(source LoginSource) *claudeSlot {
-	directory := filepath.Dir(source.marker())
-	canonical, err := core.EvalSymlinks(directory)
-	if err != nil {
-		canonical = directory
-	}
-	key := canonical
-	if spec, err := core.LockSlot(core.HarnessKindClaude, canonical); err == nil {
-		key = spec.Home
-	}
-	claudeSlotsMutex.Lock()
-	defer claudeSlotsMutex.Unlock()
-	slot, ok := claudeSlots[key]
-	if !ok {
-		slot = newClaudeSlot()
-		claudeSlots[key] = slot
-	}
-	return slot
-}
-
 // renewLogin is the slot's only renewer: finds the slot, then renewSlot does
 // the work.
 func renewLogin(ctx context.Context, source LoginSource, reason ClaudeRenewReason, nowMs int64, environment map[string]string, executor core.CommandExecutor, launcher ClaudeLauncher, gate *core.Gate) (ClaudeFound, error) {
 	// nowMs was sampled by the caller just before this call: the time since
 	// is counted from here, so a wait for the slot is counted too.
 	started := time.Now()
-	slot := slotRecord(source)
+	slot := slotRecord(core.HarnessKindClaude, source.marker())
 	return renewSlot(ctx, slot, source, reason, claudeClock{nowMs: nowMs, started: started}, environment, executor, launcher, gate)
 }
 
@@ -857,7 +711,7 @@ func (c claudeClock) now() int64 {
 // read that needs no exchange does not wait for a renewal that is running: a
 // probe that finds a valid access token uses it, which is as good as it was
 // when that renewal began.
-func renewSlot(ctx context.Context, slot *claudeSlot, source LoginSource, reason ClaudeRenewReason, clock claudeClock, environment map[string]string, executor core.CommandExecutor, launcher ClaudeLauncher, gate *core.Gate) (ClaudeFound, error) {
+func renewSlot(ctx context.Context, slot *refreshSlot, source LoginSource, reason ClaudeRenewReason, clock claudeClock, environment map[string]string, executor core.CommandExecutor, launcher ClaudeLauncher, gate *core.Gate) (ClaudeFound, error) {
 	var rule core.RefreshRule
 	switch reason.(type) {
 	case ClaudeReasonScheduled:
@@ -868,7 +722,7 @@ func renewSlot(ctx context.Context, slot *claudeSlot, source LoginSource, reason
 	// Whether this process could spend the login, and when it is due. A
 	// refresh token the login lacks, or (for the scheduled check) an expiry it
 	// does not name, leaves nothing to renew.
-	facts := func(credentials any, atMs int64, refused *uint64) core.GrantFacts {
+	facts := func(credentials any, atMs int64) core.GrantFacts {
 		var expiresAt *int64
 		if oauth, ok := quotaJSONGet(credentials, "claudeAiOauth"); ok {
 			if expires, ok := oauthExpiresAt(oauth); ok {
@@ -899,20 +753,7 @@ func renewSlot(ctx context.Context, slot *claudeSlot, source LoginSource, reason
 			Refusal:            refusal,
 			AccessPresent:      accessText != "",
 			RefreshFingerprint: exchangeFingerprint(credentials),
-			RefusedFingerprint: refused,
 		}
-	}
-	refusalFingerprint := func(record *claudeRefusal) *uint64 {
-		if record == nil {
-			return nil
-		}
-		return &record.fingerprint
-	}
-	refusalKind := func(record *claudeRefusal) RefusalKind {
-		if record == nil {
-			return RefusalKindHTTP{Status: 0}
-		}
-		return record.kind
 	}
 	// The record's own short lock covers its changes; the exclusive hold is
 	// for exchanging. The version is taken before the read: what this read saw
@@ -926,16 +767,14 @@ func renewSlot(ctx context.Context, slot *claudeSlot, source LoginSource, reason
 		return nil, err
 	}
 	if !present {
-		slot.endRecordOnSignOut(seen)
+		slot.signedOut(seen)
 		return ClaudeFoundNotSignedIn{}, nil
 	}
 	// Every decision is judged at the moment of the read it uses, after any
 	// wait for the slot and for the locks.
 	firstMs := clock.now()
-	slot.endRecordIfLoginChanged(seen, facts(credentials, firstMs, nil).RefreshFingerprint)
-	// One read of the record serves the decision and the answer built from it.
-	record := slot.refused()
-	first := facts(credentials, firstMs, refusalFingerprint(record))
+	first := facts(credentials, firstMs)
+	refusal := slot.observe(seen, &first)
 	switch decision := core.RefreshDecisionOf(rule, &first, firstMs, core.RefreshAdmissionOpen, nil).(type) {
 	case core.RefreshDecisionWait:
 		if decision.DueAtMs == nil {
@@ -943,7 +782,7 @@ func renewSlot(ctx context.Context, slot *claudeSlot, source LoginSource, reason
 		}
 		return ClaudeFoundCurrent{DueAtMs: *decision.DueAtMs, Credentials: credentials}, nil
 	case core.RefreshDecisionRefused:
-		return ClaudeFoundRefused{Kind: refusalKind(record)}, nil
+		return ClaudeFoundRefused{Kind: refusal.(ClaudeUsageErrorRefreshRefused).Kind}, nil
 	case core.RefreshDecisionReuse:
 		// A usage request takes a login it can use as it finds it.
 		return ClaudeFoundRenewed{ByThisCall: false, Credentials: credentials}, nil
@@ -997,16 +836,15 @@ func renewSlot(ctx context.Context, slot *claudeSlot, source LoginSource, reason
 	}
 	if !present {
 		// Signed out while this check waited for the lock.
-		slot.endRecordOnSignOut(seen)
+		slot.signedOut(seen)
 		return ClaudeFoundNotSignedIn{}, nil
 	}
 	// The waits for the slot and for the lock took time: the reread login is
 	// judged at the moment it was read, not at the moment the check began, and
 	// a renewal that held the slot meanwhile may have changed it.
 	lockedMs := clock.now()
-	slot.endRecordIfLoginChanged(seen, facts(active, lockedMs, nil).RefreshFingerprint)
-	record = slot.refused()
-	locked := facts(active, lockedMs, refusalFingerprint(record))
+	locked := facts(active, lockedMs)
+	refusal = slot.observe(seen, &locked)
 	switch core.RefreshDecisionOf(rule, &first, lockedMs, core.RefreshAdmissionOpen, &locked).(type) {
 	case core.RefreshDecisionWait:
 		return unrenewable(active, lockedMs), nil
@@ -1014,7 +852,7 @@ func renewSlot(ctx context.Context, slot *claudeSlot, source LoginSource, reason
 		// Another daemon or Claude Code renewed it while this one waited.
 		return ClaudeFoundRenewed{ByThisCall: false, Credentials: active}, nil
 	case core.RefreshDecisionRefused:
-		return ClaudeFoundRefused{Kind: refusalKind(record)}, nil
+		return ClaudeFoundRefused{Kind: refusal.(ClaudeUsageErrorRefreshRefused).Kind}, nil
 	case core.RefreshDecisionExchange:
 	case core.RefreshDecisionLock, core.RefreshDecisionDefer:
 		return nil, ClaudeUsageErrorRefresh{Value: "the renewal decision did not follow the lock"}
@@ -1313,7 +1151,7 @@ type renewal struct {
 	// ownership is the slot's hold, released last: after the outcome is
 	// recorded.
 	ownership func()
-	slot      *claudeSlot
+	slot      *refreshSlot
 	// spent is the fingerprint of the refresh token the exchange spends.
 	spent   *uint64
 	program claudeProgram
@@ -1472,7 +1310,14 @@ func runClaudeRefresh(credentials any, source LoginSource, environment map[strin
 		output, executeErr = executor.Execute(&command)
 		// Record the outcome here, still holding the locks and the slot, so
 		// it is recorded whether or not anyone is still waiting for it.
-		held.slot.recordOutcome(output, executeErr, held.spent)
+		if executeErr == nil {
+			executeErr = successfulRefreshOutput(output)
+			if executeErr == nil {
+				held.slot.clear()
+			} else if refusal, ok := executeErr.(ClaudeUsageErrorRefreshRefused); ok {
+				held.slot.refuse(held.spent, refusal)
+			}
+		}
 	}()
 	admission.Release()
 	if executeErr != nil {
@@ -1481,16 +1326,12 @@ func runClaudeRefresh(credentials any, source LoginSource, environment map[strin
 		}
 		return ClaudeUsageErrorRefresh{Value: executeErr.Error()}
 	}
-	return successfulRefreshOutput(output)
+	return nil
 }
 
+// A clean exit succeeds. Otherwise distinguish a refused grant from a
+// retryable failure while the owner still holds the login slot.
 func successfulRefreshOutput(output core.CommandOutput) error {
-	return refreshOutcome(output)
-}
-
-// refreshOutcome is the exchange's result as an error: nil for a clean exit,
-// RefreshRefused when the provider refused the token, Refresh otherwise.
-func refreshOutcome(output core.CommandOutput) error {
 	if output.Status == 0 {
 		return nil
 	}

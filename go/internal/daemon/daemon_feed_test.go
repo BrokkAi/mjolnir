@@ -2671,3 +2671,40 @@ func TestStagingWarningSurvivesNoticeEvictionAndClears(t *testing.T) {
 		t.Fatal("browser retained cleared warning")
 	}
 }
+
+func TestMetadataSizeCacheSharedFields(t *testing.T) {
+	var c metadataSizeCache
+	var d wiretypes.RuntimeDelta
+	check := func() {
+		t.Helper()
+		data, err := core.SerdeJSON(d)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if n, err := c.deltaSize(d); err != nil || n != len(data) {
+			t.Fatalf("size=%d err=%v want %d", n, err, len(data))
+		}
+	}
+	check()
+	m := &wiretypes.RuntimeMetadata{}
+	d.Metadata = m
+	check()
+	m.Config = core.NewSharedSnapshot(core.DefaultConfig())
+	m.Quotas = core.NewSharedSnapshot(wiretypes.QuotaSnapshot{Probing: wiretypes.SortedStringSet{"test": {}}})
+	m.Storage = core.NewSharedSnapshot([]core.TargetStorageView{{}})
+	m.HostCapacities = core.NewSharedSnapshot([]wiretypes.RuntimeHostCapacity{{}})
+	m.ContainerCapacities = core.NewSharedSnapshot(map[string]wiretypes.RuntimeContainerCapacity{"a": {}})
+	m.ProfileCapabilities = core.NewSharedSnapshot(core.ProfileCapabilitiesSnapshot{Profiles: map[string]core.ProfileCapabilities{"p": {}}})
+	m.Availability = core.NewSharedSnapshot(wiretypes.RuntimeAvailability{MachinesWithoutRuntime: map[string]string{"a": "b"}})
+	m.LaunchRecency = core.NewSharedSnapshot([]wiretypes.LaunchRecency{{BundleID: "abc<&"}})
+	check()
+	m.ContainerSizes.Insert("x", core.HostContainerSize{Cpus: 2})
+	m.MountHistory.Insert("x", []string{"not serialized"})
+	check()
+	check()
+	m.ContainerSizes.Remove("x")
+	m.Storage = core.NewSharedSnapshot([]core.TargetStorageView(nil))
+	check()
+	m.ContainerSizes.Insert("y", core.HostContainerSize{Cpus: 4})
+	check()
+}
