@@ -29,6 +29,8 @@ func TestRecognisesAFullDiskInEveryToolSWords(t *testing.T) {
 		"cp: error writing '/home/u/.cache/mjolnir/uploads/x': Disk quota exceeded",
 		"write failed (os error 28)",
 		"write: EDQUOT",
+		`write D:\staging: There is not enough space on the disk.`,
+		`write C:\worker: The disk is full.`,
 		// GNU tar 1.35 on a full tmpfs (#2623).
 		"tar: ./a dir/we:ird: Wrote only 512 of 10240 bytes\ntar: Exiting with failure status due to previous errors",
 		"cannot unpack: /usr/bin/tar: ./-: Wrote only 512 of 10240 bytes",
@@ -505,5 +507,31 @@ func TestABorrowedSessionWritesToItsOwnersAttachedDirectories(t *testing.T) {
 	attached := slices.DeleteFunc(paths.All(), func(path string) bool { return !strings.HasPrefix(path, "/srv/attached/") })
 	if !slices.Equal(attached, []string{"/srv/attached/applied"}) {
 		t.Errorf("the borrowed session writes to attached directories %v, want only its owner's applied /srv/attached/applied", attached)
+	}
+}
+
+// A Windows SSH worker opens relative paths below its login, and can write
+// a different drive or mounted directory through an absolute path.
+func TestWindowsSSHStorageMatchesTheLongestTargetPath(t *testing.T) {
+	home := `C:\Users\Zoë`
+	view := TargetStorageViewEvaluate("build", &home, []FilesystemSpace{
+		{Mount: `C:\`, Paths: []string{home}, AvailableBytes: 20 << 30},
+		{Mount: `C:\Users\Zoë\Work\`, Paths: []string{home + `\Work`}},
+		{Mount: `D:\`, Paths: []string{`D:\Local Data`}},
+	}, nil, func(*FilesystemSpace) *string { return nil }, nil)
+	for path, want := range map[string]string{
+		`.local/share/hel/workers/1`: `C:\`,
+		`~\Work\project`:             `C:\Users\Zoë\Work\`,
+		`c:/Users/zoë/workbench`:     `C:\`,
+		`d:/local data/mjolnir/node`: `D:\`,
+		`D:\Local Database`:          "",
+	} {
+		var got string
+		if fs := view.FilesystemFor(path); fs != nil {
+			got = fs.Mount
+		}
+		if got != want {
+			t.Errorf("%q landed on %q, want %q", path, got, want)
+		}
 	}
 }

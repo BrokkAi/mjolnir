@@ -1022,6 +1022,9 @@ func collectHostStorage(ctx context.Context, target *core.DeploymentCapacityTarg
 				return storageAnswer{answered: true, err: err}
 			}
 			samples := targets.StorageSamples(output.Stdout, probeStorageHost(&command))
+			if command.IsWindowsCommand() && len(samples) == 0 {
+				return storageAnswer{answered: true, err: errors.New("incomplete Windows free-space measurement")}
+			}
 			for sample := range samples {
 				samples[sample].Connection = command.StorageConnection()
 			}

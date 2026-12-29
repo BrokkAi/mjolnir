@@ -34,3 +34,23 @@ func TestWindowsStorageMeasuresMissingPathsAtAnExistingAncestor(t *testing.T) {
 		t.Fatalf("%v", filesystems[0].Paths)
 	}
 }
+
+// Run the exact remote command line as OpenSSH does, before any hel.exe
+// exists. Windows user names need not round-trip through the OEM code page.
+func TestWindowsSSHStorageCommandOnWindows(t *testing.T) {
+	dir := t.TempDir()
+	home := filepath.Join(dir, "Zoë & 花")
+	ssh := windowsHostTarget()
+	command := SSHWindowsStorageCommand(&ssh, []string{dir})
+	out, err := runWindowsLine(command.Args[len(command.Args)-1],
+		"USERPROFILE="+home, "LocalAppData="+dir, "TEMP="+dir)
+	if err != nil {
+		t.Fatalf("probe failed: %v", err)
+	}
+	gotHome, spaces := ParseStorageLines(out)
+	native := MeasureWindowsFilesystems([]string{dir})
+	if gotHome == nil || *gotHome != home || len(spaces) != 1 || len(native) != 1 ||
+		!strings.EqualFold(spaces[0].Mount, native[0].Mount) || spaces[0].TotalBytes != native[0].TotalBytes {
+		t.Fatalf("storage=%+v, native=%+v, output length=%d", spaces, native, len(out))
+	}
+}

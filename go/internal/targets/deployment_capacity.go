@@ -42,11 +42,6 @@ func capacityGroups(config *core.Config, activeRecords iter.Seq[*core.SessionRec
 		case core.TargetTemplateSshBare, core.TargetTemplateSshPodman, core.TargetTemplateSshDocker,
 			core.TargetTemplateSshAppleContainer, core.TargetTemplateSshNitro:
 			ssh := TemplateSSH(template)
-			// The capacity probe is a POSIX script; a Windows host is
-			// not sampled.
-			if ssh.Os.IsWindows() {
-				continue
-			}
 			host.ID, host.Host = core.SSHCapacityHostID(ssh.Host), ssh.Host
 			if byRoute {
 				connection := core.SshTargetFromSshConnection(&ssh)
@@ -226,14 +221,10 @@ func DeploymentCapacityTargets(config *core.Config, state *core.StateState, read
 }
 
 // DeploymentCapacityRoutes is DeploymentCapacityTargets for the entries
-// CapacityHosts groups: one SSH connection each, with one CPU and memory
-// probe (the Nitro one when the connection has a Nitro target) and the storage
-// probe of that connection alone. A connection only a live session uses, which
-// no configured target reaches, has an entry of its own with no targets and
-// the ordinary POSIX probe, so the daemon can still tell which machine the
-// retained session is on. A Windows connection has none. A session whose
-// connection cannot be resolved has its absolute paths measured through every
-// connection to its host.
+// CapacityHosts groups. Each SSH connection has its own storage probe.
+// POSIX connections also sample CPU and memory (including the Nitro pool
+// for Nitro targets). A connection only a live session uses gets an entry
+// of its own with no targets.
 func DeploymentCapacityRoutes(config *core.Config, state *core.StateState, readLocalStoragePaths func() ([]string, error)) []core.DeploymentCapacityTarget {
 	return deploymentCapacity(config, state, StoredTargets(config), readLocalStoragePaths, true)
 }
@@ -415,12 +406,11 @@ func (l liveStorage) uncoveredHosts(hosts []core.DeploymentCapacityTarget, byRou
 		}
 		host := untargeted(core.SSHCapacityHostID(name), name)
 		switch {
-		case !routes.resolved:
+		case len(routes.routes) == 0:
 			message := fmt.Sprintf("live sessions write to %s, whose SSH connection is unknown: %s", name, strings.Join(routes.failures, "; "))
 			host.ProbeError = &message
-		case len(routes.routes) == 0 || byRoute:
-			// The capacity probe is a POSIX script, as for a configured
-			// Windows host; or the entries of its routes are made above.
+		case byRoute:
+			// Each route already has its own entry above.
 			continue
 		default:
 			for _, route := range routes.routes {
@@ -451,18 +441,12 @@ type storageRoute struct {
 
 // liveRoutes are the connections the live sessions on one host run through.
 type liveRoutes struct {
-	// routes are the distinct connections to the host (core.SameSshTarget),
-	// in session ID order, each with its sessions' paths. A Windows host has
-	// none: no probe samples it.
+	// routes are the distinct connections to the host (SSHTargetsEqual),
+	// in session ID order, each with its sessions' paths.
 	routes []storageRoute
-	// unresolved are the absolute paths of the sessions whose connection is
-	// not one to the host. They do not depend on the connection; their
-	// relative paths cannot be read against any home.
+	// A different login can measure only paths absolute on its OS.
 	unresolved []string
-	// resolved is whether some session's connection is one to the host, a
-	// Windows one included; failures say why the others are not.
-	resolved bool
-	failures []string
+	failures   []string
 }
 
 // routesTo is how the live sessions on the host name connect to it.
@@ -472,9 +456,7 @@ func (l liveStorage) routesTo(name string) liveRoutes {
 		session := live.session
 		unresolved := func(reason string) {
 			out.failures = append(out.failures, fmt.Sprintf("session %s: %s", session.ID, reason))
-			out.unresolved = append(out.unresolved, slices.DeleteFunc(slices.Clone(live.paths), func(path string) bool {
-				return !core.IsAbsoluteForSSH(core.SshHostOsPosix, path)
-			})...)
+			out.unresolved = append(out.unresolved, live.paths...)
 		}
 		switch {
 		case live.err != nil:
@@ -483,11 +465,8 @@ func (l liveStorage) routesTo(name string) liveRoutes {
 			// A session that recorded no connection takes its target's
 			// current one, which can be another host.
 			unresolved("its target now connects to " + live.ssh.Destination)
-		case live.ssh.Os.IsWindows():
-			out.resolved = true
 		default:
-			out.resolved = true
-			at := slices.IndexFunc(out.routes, func(known storageRoute) bool { return core.SameSshTarget(&known.ssh, live.ssh) })
+			at := indexOfRoute(out.routes, live.ssh)
 			if at < 0 {
 				out.routes = append(out.routes, storageRoute{ssh: *live.ssh})
 				at = len(out.routes) - 1
@@ -576,7 +555,7 @@ func addLocalStoragePaths(host *core.DeploymentCapacityTarget, config *core.Conf
 }
 
 // addSSHHostConnections gives an SSH host, the capacity entry at index, one
-// capacity probe per configured connection, and records each connection as a
+// CPU probe per configured POSIX connection, and records each connection as a
 // storage route owned by the first entry that configures it (addLiveRoutes
 // gives the live sessions' routes). A route measures what that connection can
 // read, against its own home and quota: the common SSH host paths, the runtime
@@ -591,7 +570,12 @@ func addSSHHostConnections(host *core.DeploymentCapacityTarget, index int, confi
 		template := config.Targets[targetID]
 		position := connectionIndex(host.StableIdentity, template)
 		if measured(targetID) {
-			pushUnique(&connections[position].Paths, sshRuntimeStoragePaths(template))
+			paths := &connections[position].Paths
+			pushUnique(paths, sshRuntimeStoragePaths(template))
+			if template.HostOS().IsWindows() {
+				settings := core.TargetRuntimeSettingsFromTemplate(template)
+				pushUnique(paths, windowsCacheDrives(config, settings.Environment))
+			}
 		}
 	}
 	host.StableIdentity.StorageConnections = []string{}
@@ -601,10 +585,10 @@ func addSSHHostConnections(host *core.DeploymentCapacityTarget, index int, confi
 		if at := indexOfRoute(*routes, &connection.SSH); at >= 0 {
 			(*routes)[at].paths = append((*routes)[at].paths, connection.Paths...)
 		} else {
-			*routes = append(*routes, storageRoute{ssh: connection.SSH, paths: append(sshHostStoragePaths(), connection.Paths...), owner: index})
+			*routes = append(*routes, storageRoute{ssh: connection.SSH, paths: append(sshHostStoragePaths(connection.SSH.Os), connection.Paths...), owner: index})
 		}
 		switch {
-		case len(host.TargetIDs) == 0 && !byRoute:
+		case connection.SSH.Os.IsWindows(), len(host.TargetIDs) == 0 && !byRoute:
 		case host.StableIdentity.SamplesNitroPool():
 			host.Probes = append(host.Probes, SSHNitroHostCapacityCommand(&connection.SSH))
 		default:
@@ -613,8 +597,25 @@ func addSSHHostConnections(host *core.DeploymentCapacityTarget, index int, confi
 	}
 }
 
+// Before launch, measure both the target default and every enabled profile's
+// override. The directory can be private, so keep only the drive in the plan.
+func windowsCacheDrives(config *core.Config, target map[string]string) []string {
+	var drives []string
+	add := func(environment map[string]string) {
+		base, _ := core.LookupEnvironmentForTarget(environment, "LocalAppData", core.SshHostOsWindows)
+		if drive := core.WindowsStorageDrive(base); drive != "" {
+			drives = append(drives, drive+`\`)
+		}
+	}
+	add(target)
+	for _, profile := range config.EnabledProfiles() {
+		add(profile.Environment.Resolved(core.SshHostOsWindows))
+	}
+	return drives
+}
+
 func indexOfRoute(routes []storageRoute, ssh *core.SshTarget) int {
-	return slices.IndexFunc(routes, func(known storageRoute) bool { return core.SameSshTarget(&known.ssh, ssh) })
+	return slices.IndexFunc(routes, func(known storageRoute) bool { return SSHTargetsEqual(known.ssh, *ssh) })
 }
 
 // addLiveRoutes gives each route the paths of the live sessions that run
@@ -637,14 +638,20 @@ func addLiveRoutes(hosts []core.DeploymentCapacityTarget, live liveStorage, rout
 		for _, route := range sessions.routes {
 			at := indexOfRoute(*routes, &route.ssh)
 			if at < 0 {
-				*routes = append(*routes, storageRoute{ssh: route.ssh, paths: sshHostStoragePaths(), owner: owner})
+				*routes = append(*routes, storageRoute{ssh: route.ssh, paths: sshHostStoragePaths(route.ssh.Os), owner: owner})
 				at = len(*routes) - 1
 			}
 			(*routes)[at].paths = append((*routes)[at].paths, route.paths...)
 		}
 		for index := range *routes {
-			if core.SSHHostName((*routes)[index].ssh.Destination) == name {
-				(*routes)[index].paths = append((*routes)[index].paths, sessions.unresolved...)
+			route := &(*routes)[index]
+			if core.SSHHostName(route.ssh.Destination) != name {
+				continue
+			}
+			for _, path := range sessions.unresolved {
+				if core.IsAbsoluteForSSH(route.ssh.Os, path) {
+					route.paths = append(route.paths, path)
+				}
 			}
 		}
 	}
@@ -669,9 +676,9 @@ func TemplateSSH(template core.TargetTemplate) core.SshConnection {
 	panic(fmt.Sprintf("target template %T has no SSH connection", template))
 }
 
-// SSHTargetsEqual reports whether two SSH targets use the same connection.
+// SSHTargetsEqual reports whether two SSH targets use the same connection and host OS.
 func SSHTargetsEqual(left, right core.SshTarget) bool {
-	return left.Destination == right.Destination && slices.Equal(left.SSHArgs, right.SSHArgs)
+	return core.SameStorageTarget(left, right)
 }
 
 // sortedDedup is `paths.sort(); paths.dedup()`.
@@ -684,7 +691,10 @@ func sortedDedup(paths []string) []string {
 // The directories Mjolnir writes to on an SSH host whatever runs there,
 // relative to the SSH user's home where they live there: the upload staging
 // and binary caches. Each is measured at its nearest existing ancestor.
-func sshHostStoragePaths() []string {
+func sshHostStoragePaths(hostOS core.SshHostOs) []string {
+	if hostOS.IsWindows() {
+		return []string{core.WindowsWorkerDataRoot()}
+	}
 	return []string{
 		core.RemoteCacheDirectory,
 		core.DefaultBuildCacheDirectory,
@@ -699,8 +709,8 @@ func sshRuntimeStoragePaths(template core.TargetTemplate) []string {
 	paths := []string{}
 	switch template := template.(type) {
 	case core.TargetTemplateSshBare:
-		paths = append(paths, core.RemoteWorkersDirectory)
-		paths = append(paths, core.RemoteProfilesDirectory)
+		paths = append(paths, core.TextForSSH(template.SSH.Os, core.RemoteWorkersDirectory),
+			core.TextForSSH(template.SSH.Os, core.RemoteProfilesDirectory))
 		// A prefix that names no directory gets no session, so there is
 		// nothing to measure.
 		if prefix, ok := core.WorkspacePrefixForSSH(template.SSH.Os, template.WorkspacePrefix); ok {

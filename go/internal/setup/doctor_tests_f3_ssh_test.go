@@ -491,6 +491,12 @@ func TestDoctorJudgesEachSSHConnectionsReachabilityOnce(t *testing.T) {
 	// The checks that would probe alice's or bob's connection.
 	aliceProbed := []string{"build-cache.host:ssh:" + alice, "build-cache.remote:alice-nitro", "git.ssh-bare:alice", "sshd:alice", "sshd:alice-nitro", "sshd:alice-podman", "worker.target:alice"}
 	bobProbed := []string{"build-cache.host:ssh:" + bob, "sshd:bob"}
+	windowsProbed := []string{"git.ssh-bare:alice-windows", "worker.target:alice-windows"}
+	windowsFix := "Verify `ssh alice@example.test fsutil volume diskfree %SystemDrive%` succeeds, then run `" + core.MjCommand("doctor") + "` again."
+	const (
+		posixName   = "alice@example.test (alice, alice-nitro, alice-podman)"
+		windowsName = "alice@example.test (alice-windows)"
+	)
 	for _, c := range []struct {
 		name string
 		// unreachable are the connections whose access probe fails.
@@ -508,27 +514,29 @@ func TestDoctorJudgesEachSSHConnectionsReachabilityOnce(t *testing.T) {
 		notChecked []string
 	}{
 		{"an unreachable connection is not probed again", []string{alice},
-			map[string]core.CommandOutput{alice: timedOut, bob: roomy}, []string{bob},
+			map[string]core.CommandOutput{aliceWindows: failed("Access denied"), bob: roomy}, []string{aliceWindows, bob},
 			CheckStatusWarning,
-			"/: 42.95 GB free. Free space through alice@example.test was not measured because its SSH access check failed",
-			"Fix the failed SSH access check for this host first.", aliceProbed},
+			"/: 42.95 GB free. Free space through " + posixName + " was not measured because its SSH access check failed; " +
+				"Could not measure free space through " + windowsName + ": Access denied",
+			"Fix the failed SSH access check for this host first. " + windowsFix, aliceProbed},
 		{"a Windows login's failure is its own", []string{aliceWindows},
 			map[string]core.CommandOutput{alice: roomy, bob: roomy}, []string{alice, bob},
-			CheckStatusReady, "/: 42.95 GB free.", "", []string{"git.ssh-bare:alice-windows", "worker.target:alice-windows"}},
+			CheckStatusWarning, "/: 42.95 GB free. Free space through " + windowsName + " was not measured because its SSH access check failed",
+			"Fix the failed SSH access check for this host first.", windowsProbed},
 		{"every connection drops after its access check", nil,
-			map[string]core.CommandOutput{alice: dropped, bob: dropped}, []string{alice, bob},
+			map[string]core.CommandOutput{alice: dropped, aliceWindows: dropped, bob: dropped}, []string{alice, aliceWindows, bob},
 			CheckStatusWarning,
-			"Could not measure free space through alice@example.test: Connection closed by 192.0.2.7 port 22; " +
+			"Could not measure free space through " + posixName + ": Connection closed by 192.0.2.7 port 22; " +
+				"Could not measure free space through " + windowsName + ": Connection closed by 192.0.2.7 port 22; " +
 				"Could not measure free space through bob@example.test: Connection closed by 192.0.2.7 port 22",
-			"Check that the host is reachable and `df` runs on it.", nil},
+			"Check that the host is reachable and `df` runs on it. " + windowsFix, nil},
 		{"one connection drops after its access check", nil,
-			map[string]core.CommandOutput{alice: dropped, bob: roomy}, []string{alice, bob},
+			map[string]core.CommandOutput{alice: roomy, aliceWindows: dropped, bob: roomy}, []string{alice, aliceWindows, bob},
 			CheckStatusWarning,
-			"/: 42.95 GB free. Could not measure free space through alice@example.test: Connection closed by 192.0.2.7 port 22",
-			"Check that the host is reachable and `df` runs on it.", nil},
-		{"no connection reaches the host", []string{alice, bob},
-			map[string]core.CommandOutput{alice: timedOut, bob: timedOut}, nil,
-			"", "", "", append(slices.Clone(aliceProbed), bobProbed...)},
+			"/: 42.95 GB free. Could not measure free space through " + windowsName + ": Connection closed by 192.0.2.7 port 22",
+			windowsFix, nil},
+		{"no connection reaches the host", []string{alice, aliceWindows, bob},
+			nil, nil, "", "", "", slices.Concat(aliceProbed, windowsProbed, bobProbed)},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			path := filepath.Join(t.TempDir(), "config.toml")
@@ -540,9 +548,7 @@ func TestDoctorJudgesEachSSHConnectionsReachabilityOnce(t *testing.T) {
 					return failed(""), nil
 				}
 				destination := *command.SSHDestination
-				// A command built for a POSIX host quotes its remote
-				// arguments for the shell; one built for Windows does not.
-				posix := strings.HasPrefix(command.Args[len(command.Args)-1], "'")
+				posix := !command.IsWindowsCommand()
 				if !posix {
 					destination = aliceWindows
 				}

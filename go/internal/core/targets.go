@@ -1012,8 +1012,7 @@ func (c HostCapacityConnection) equal(other HostCapacityConnection) bool {
 }
 
 func (c HostCapacityConnection) sameSource(other HostCapacityConnection) bool {
-	return c.SSH.Destination == other.SSH.Destination &&
-		slices.Equal(c.SSH.SSHArgs, other.SSH.SSHArgs)
+	return SameStorageTarget(c.SSH, other.SSH)
 }
 
 // HostCapacityIdentity is the stable host probe inputs excluding live

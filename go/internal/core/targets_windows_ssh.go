@@ -418,3 +418,37 @@ func SSHWindowsDirectProbeCommand(ssh *SshTarget, args []string, purpose string)
 	line, err := WindowsDirectCommandLine(args)
 	return probeState(ssh, windowsDirect(line, err), purpose, sshProbeLineCommand)
 }
+
+// WindowsStorageDrive returns the drive letter and colon of an absolute
+// target path. No user-supplied directory text reaches cmd.exe.
+func WindowsStorageDrive(path string) string {
+	path = WindowsPathWithoutVerbatimPrefix(path)
+	if !IsWindowsAbsolute(path) {
+		return ""
+	}
+	return strings.ToUpper(path[:2])
+}
+
+// SSHWindowsStorageCommand also works before the first worker is staged.
+// cmd /u preserves the login's Unicode paths. The outer cmd and fsutil
+// emit ordinary text, separated from the environment by the first marker.
+// A failed volume aborts the sample so another drive cannot lift its hold.
+func SSHWindowsStorageCommand(ssh *SshTarget, paths []string) CommandSpec {
+	drives := map[string]bool{}
+	for _, path := range paths {
+		if drive := WindowsStorageDrive(path); drive != "" {
+			drives[drive] = true
+		}
+	}
+	volumes := []string{`"%USERPROFILE%"`, `"%LOCALAPPDATA%"`, `"%TEMP%"`}
+	extra := sortedKeys(drives)
+	for _, drive := range extra {
+		volumes = append(volumes, drive+`\`)
+	}
+	// Delayed expansion prints just these values without interpreting
+	// metacharacters or exposing other variables sharing their prefixes.
+	line := `echo mj-windows-storage&cmd /d /u /v:on /c "echo USERPROFILE=!USERPROFILE!&echo LOCALAPPDATA=!LOCALAPPDATA!&echo TEMP=!TEMP!" && ` +
+		`echo mj-drives=` + strings.Join(extra, "") + `&for %I in (` + strings.Join(volumes, " ") +
+		`) do @(echo mj-volume=%~dI&"%SystemRoot%\System32\fsutil.exe" volume diskfree %~dI || exit /b 1)&echo mj-end`
+	return windowsSSHCommand(SshTrafficClassControl, ssh, windowsDirect(line, nil))
+}

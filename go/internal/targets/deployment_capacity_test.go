@@ -319,3 +319,96 @@ func TestDeploymentCapacityRoutesWithStoredUsesProvidedSnapshot(t *testing.T) {
 		t.Fatalf("expected empty stored snapshot to omit %s, got %v", wantPaths[0], localPaths(without))
 	}
 }
+
+// The same SSH login can be configured with both host operating systems.
+// Doctor groups by host, while the daemon schedules each route separately.
+func TestStorageRoutesDistinguishHostOSOnTheSameSSHLogin(t *testing.T) {
+	user := "alice"
+	posix := core.TargetTemplateSshBare{SSH: core.SshConnection{Host: "example.test", User: &user}}
+	windows := posix
+	windows.SSH.Os = core.SshHostOsWindows
+	noLocalPaths := func() ([]string, error) { return nil, nil }
+	for name, templates := range map[string]map[string]core.TargetTemplate{
+		"POSIX first":   {"a": posix, "b": windows},
+		"Windows first": {"a": windows, "b": posix},
+	} {
+		t.Run(name, func(t *testing.T) {
+			config := core.DefaultConfig()
+			config.Targets = templates
+			state := core.NewStateState()
+			hosts := DeploymentCapacityTargets(&config, &state, noLocalPaths)
+			if len(hosts) != 1 || len(hosts[0].StableIdentity.Connections) != 2 || len(hosts[0].StorageProbes) != 2 {
+				t.Fatal("doctor must measure both connections on one host")
+			}
+			probes := hosts[0].StorageProbes
+			if probes[0].StorageConnection() == probes[1].StorageConnection() {
+				t.Fatal("Windows and POSIX probes share a storage board entry")
+			}
+			routes := DeploymentCapacityRoutes(&config, &state, noLocalPaths)
+			if len(routes) != 2 || routes[0].StableIdentity.SameSource(routes[1].StableIdentity) {
+				t.Fatal("the daemon must schedule independent Windows and POSIX readings")
+			}
+			for _, route := range routes {
+				if len(route.TargetIDs) != 1 || len(route.StorageProbes) != 1 {
+					t.Fatalf("route %s has targets %v and %d storage probes", route.ID, route.TargetIDs, len(route.StorageProbes))
+				}
+				ssh := templateConnection(templates[route.TargetIDs[0]])
+				if route.StorageProbes[0].StorageConnection() != core.StorageConnectionOf(&ssh) || (len(route.Probes) == 0) != ssh.Os.IsWindows() {
+					t.Errorf("wrong probes for %s", route.TargetIDs[0])
+				}
+			}
+		})
+	}
+}
+
+// The installation can land on a separate volume from both the SSH login
+// and a live session's workspace. Paths may contain cmd metacharacters.
+func TestWindowsSSHStoragePlansOverrideAndWorkspaceDrives(t *testing.T) {
+	template := core.TargetTemplateSshBare{
+		SSH:             core.SshConnection{Host: "win", Os: core.SshHostOsWindows},
+		WorkspacePrefix: `E:\New projects`,
+	}
+	config := core.DefaultConfig()
+	config.Targets = map[string]core.TargetTemplate{"win": template}
+	profile := core.HarnessProfile{Enabled: true}
+	profile.Environment.Insert("LoCalAppData", `d:\Cache & 100% private`)
+	config.Profiles = map[string]core.HarnessProfile{"dev": profile}
+	state := core.NewStateState()
+	probe := func(want string) core.CommandSpec {
+		t.Helper()
+		routes := DeploymentCapacityRoutes(&config, &state, func() ([]string, error) { return nil, nil })
+		if len(routes) != 1 || len(routes[0].StorageProbes) != 1 {
+			t.Fatalf("got routes %+v", routes)
+		}
+		command := routes[0].StorageProbes[0]
+		line := command.Args[len(command.Args)-1]
+		if !command.IsWindowsCommand() || !strings.Contains(line, "mj-drives="+want+"&") || strings.Contains(line, "private") {
+			t.Fatalf("unexpected Windows storage command %q", line)
+		}
+		return command
+	}
+	probe("D:E:")
+	session := core.SessionRecord{
+		ID: "live", TargetTemplateID: "win", LastProfile: "dev", State: core.SessionStateRunning,
+		Target: core.TargetLocatorSshBare{Host: "win", Workspace: `F:\old\live`},
+	}
+	state.Sessions.Insert(session.ID, session)
+	state.EnvironmentOwners.Insert(session.ID, session.ID)
+	command := probe("D:E:F:")
+	paths, err := state.SessionStorage(&session, &config)
+	if err != nil || paths.Connection != command.StorageConnection() || !slices.Contains(paths.All(), `d:\Cache & 100% private\mjolnir\harnesses`) {
+		t.Fatalf("session storage %+v, %v", paths, err)
+	}
+
+	// Bare templates have no environment table. Exercise the target-only
+	// override at the runtime settings boundary used by the planner.
+	config.Profiles["dev"] = core.HarnessProfile{Enabled: true}
+	settings := core.TargetRuntimeSettingsFromTemplate(template)
+	settings.Environment["LOCALAPPDATA"] = `G:\private`
+	if drives := windowsCacheDrives(&config, settings.Environment); !slices.Contains(drives, `G:\`) {
+		t.Fatalf("target cache missing from planned drives %q", drives)
+	}
+	session.TargetRuntime = &settings
+	state.Sessions.Insert(session.ID, session)
+	probe("E:F:G:")
+}

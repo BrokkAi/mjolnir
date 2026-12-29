@@ -237,7 +237,7 @@ func NewHostCapacityRow(target *DeploymentCapacityTarget, state *TargetCapacityS
 		StorageViews:          views,
 		SampledAtEpochSeconds: state.SampledAtEpochSeconds,
 		ProbeError:            state.ProbeError,
-		OnDemand:              state.OnDemand,
+		OnDemand:              target.Kind == DeploymentCapacityKindAwsFleet && state.OnDemand,
 	}
 	if instances, ok := state.FleetInstances(target); ok {
 		row.FleetInstances = &instances

@@ -8,12 +8,13 @@
 //
 // Free space is kept per filesystem: a host can have a full `~/Projects`
 // beside a healthy `/`, and a write is judged by the filesystem it lands on.
-// Paths are target text (POSIX on every target Mjolnir writes to), so they
+// Paths are target text, independent of the controller's own OS, so they
 // are interpreted here, at that boundary, and nowhere else.
 
 package core
 
 import (
+	"bytes"
 	"cmp"
 	"crypto/sha256"
 	"encoding/json"
@@ -47,6 +48,8 @@ import (
 func ReportsNoSpace(text string) bool {
 	lower := ASCIILowercase(text)
 	if strings.Contains(lower, "no space left on device") ||
+		strings.Contains(lower, "there is not enough space on the disk") ||
+		strings.Contains(lower, "the disk is full") ||
 		strings.Contains(lower, "os error 28)") ||
 		strings.Contains(lower, "disk quota exceeded") {
 		return true
@@ -299,7 +302,23 @@ func (s *StateState) SessionStorage(session *SessionRecord, config *Config) (Ses
 		projectDirectory = &directory
 	}
 	paths := SessionStoragePathsOf(session.Target, session.ID, session.HarnessKind, projectDirectory)
-	paths.Connection = sessionStorageConnection(session, config)
+	locator, err := RecordedBackendLocator(session.Target, session.ID, session.TargetTemplateID, session.TargetRuntime, session.MachineID, config)
+	if err == nil {
+		paths.Connection = StorageConnectionOf(locator.SSH)
+		if locator.SSH != nil && locator.SSH.Os.IsWindows() {
+			paths.Others = slices.DeleteFunc(paths.Others, func(p string) bool { return p == TemporaryDirectory })
+			paths.Others = append(paths.Others, "%TEMP%")
+			if projectDirectory != nil {
+				paths.Others = append(paths.Others, *projectDirectory)
+			}
+			site := ProfileOnlySite(SshHostOsWindows)
+			if session.TargetRuntime != nil {
+				site.Environment = session.TargetRuntime.Environment
+			}
+			env := config.Profiles[session.LastProfile].EnvironmentAt(site)
+			paths.Others = append(paths.Others, WindowsManagedStoragePaths(env)...)
+		}
+	}
 	// A borrowing session writes to the directories its owner's environment
 	// attaches.
 	owner := cmp.Or(checkout.Owner(), session)
@@ -308,17 +327,6 @@ func (s *StateState) SessionStorage(session *SessionRecord, config *Config) (Ses
 		paths.BuildCache = session.BuildCache.HostPaths()
 	}
 	return paths, nil
-}
-
-// sessionStorageConnection is the connection session's commands run through
-// under config, the composition targets.BackendLocator uses. It is empty when
-// the session runs on this machine or resolves to no connection.
-func sessionStorageConnection(session *SessionRecord, config *Config) string {
-	locator, err := RecordedBackendLocator(session.Target, session.ID, session.TargetTemplateID, session.TargetRuntime, session.MachineID, config)
-	if err != nil {
-		return ""
-	}
-	return StorageConnectionOf(locator.SSH)
 }
 
 // SessionStoragePathsOf is SessionStoragePaths for a recorded target
@@ -446,6 +454,20 @@ func LocalHomePath(relative string) string {
 // for ssh and scp.
 func NormalizeTargetPath(path string, home *string) string {
 	path = strings.TrimSpace(path)
+	// The SSH login identifies the target's path syntax, even on a POSIX
+	// controller. Keep Windows absolute paths independent of that login.
+	if home != nil && IsWindowsAbsolute(*home) {
+		path = WindowsPathWithoutVerbatimPrefix(TextForSSH(SshHostOsWindows, path))
+		if !windowsPathIsAbsolute(path) && !strings.HasPrefix(path, `\`) && !strings.HasPrefix(path, "%") {
+			path, _ = cutHomeForSSH(SshHostOsWindows, path)
+			path = strings.TrimPrefix(path, `.\`)
+			if path == "~" || path == "." {
+				path = ""
+			}
+			path = JoinForSSH(SshHostOsWindows, *home, path)
+		}
+		return strings.ToLower(strings.ReplaceAll(strings.TrimRight(path, `\`), `\`, "/"))
+	}
 	var joined string
 	if strings.HasPrefix(path, "/") {
 		joined = path
@@ -893,6 +915,9 @@ func (v *TargetStorageView) FilesystemFor(path string) *FilesystemView {
 	for i := range v.Filesystems {
 		filesystem := &v.Filesystems[i]
 		for _, base := range filesystem.Paths {
+			if v.Home != nil && IsWindowsAbsolute(*v.Home) {
+				base = NormalizeTargetPath(base, v.Home)
+			}
 			// Rust's max_by_key keeps the last of equal maxima.
 			if pathWithin(path, base) && len(base) >= bestLength {
 				best, bestLength = filesystem, len(base)
@@ -1130,7 +1155,8 @@ func (v *TargetStorageView) failedWriteWords() l10n.Message {
 // connections across timeouts. Other logins to the same host may see
 // different filesystems and quotas.
 func CapacityStorageViews(target *DeploymentCapacityTarget, usage *DeploymentCapacityUsage, views []TargetStorageView) []*TargetStorageView {
-	if usage == nil {
+	// A storage-only SSH host has no CPU or memory usage.
+	if usage == nil && (target.Kind != DeploymentCapacityKindHost || len(target.Probes) != 0 || len(target.StorageProbes) == 0) {
 		return nil
 	}
 	if target.Kind == DeploymentCapacityKindHost {
@@ -1290,9 +1316,12 @@ for hel_path in "$@"; do
 done
 `
 
-// ParseStorageLines parses StorageProbeScript output into the probing user's
+// ParseStorageLines parses the storage probe output into the probing user's
 // home and one entry per filesystem, each listing the measured paths on it.
 func ParseStorageLines(output []byte) (home *string, filesystems []FilesystemSpace) {
+	if bytes.HasPrefix(output, []byte("mj-windows-storage")) {
+		return parseWindowsStorage(output)
+	}
 	text := targetsLossyText(output)
 	lines := targetsLines(text)
 	for _, line := range lines {
@@ -1413,8 +1442,14 @@ func quotaRoomBytes(row string, now *uint64) (string, uint64, bool) {
 	return mount, roomKiB * 1024, true
 }
 
+// SameStorageTarget compares probe sources. Two targets can share an
+// SSH transport but need different commands for their configured OS.
+func SameStorageTarget(left, right SshTarget) bool {
+	return left.Os == right.Os && SameSshTarget(&left, &right)
+}
+
 // StorageConnectionOf names the SSH connection a storage probe or command
-// reaches: the hex SHA-256 of its connection key, the destination and every
+// reaches: the hex SHA-256 of its OS and connection key, the destination and every
 // `ssh` argument, so two targets that differ in any of them (a `-o HostName`,
 // a port, a configuration file) are different connections, each with its own
 // home, quota and disk. It is opaque: it holds none of the key's text, so it
@@ -1423,7 +1458,13 @@ func StorageConnectionOf(ssh *SshTarget) string {
 	if ssh == nil {
 		return ""
 	}
-	digest := sha256.Sum256([]byte(connectionKey(ssh, SshTrafficClassControl)))
+	key := connectionKey(ssh, SshTrafficClassControl)
+	// Keep existing POSIX keys. Windows can share the transport but measures
+	// different paths with a different probe.
+	if ssh.Os.IsWindows() {
+		key = "windows\x00" + key
+	}
+	digest := sha256.Sum256([]byte(key))
 	return LowerHex(digest[:])
 }
 
