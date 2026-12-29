@@ -14,14 +14,12 @@ package buildcache
 
 import (
 	"bytes"
-	"encoding/binary"
 	"errors"
 	"fmt"
 	"runtime"
 	"strings"
 	"sync"
 	"time"
-	"unicode/utf16"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
@@ -70,12 +68,10 @@ const homePurpose = "resolve remote home directory"
 func parseHomeOutput(output *core.CommandOutput, os core.SshHostOs) (string, error) {
 	if output.Status != 0 {
 		detail := trimmedLossy(output.Stderr)
-		if os.IsWindows() && bytes.Contains(output.Stderr, []byte{0}) && len(output.Stderr)%2 == 0 {
-			units := make([]uint16, len(output.Stderr)/2)
-			for i := range units {
-				units[i] = binary.LittleEndian.Uint16(output.Stderr[i*2:])
+		if os.IsWindows() && bytes.Contains(output.Stderr, []byte{0}) {
+			if text, ok := core.DecodeUTF16LE(output.Stderr); ok {
+				detail = strings.TrimSpace(text)
 			}
-			detail = strings.TrimSpace(string(utf16.Decode(units)))
 		}
 		return "", fmt.Errorf("Could not resolve remote home: %s", detail)
 	}
@@ -105,15 +101,11 @@ func parseHomeOutput(output *core.CommandOutput, os core.SshHostOs) (string, err
 		if start < 0 {
 			return "", errors.New("Remote USERPROFILE is missing or empty")
 		}
-		data := output.Stdout[start:]
-		if len(data)%2 != 0 {
+		text, ok := core.DecodeUTF16LE(output.Stdout[start:])
+		if !ok {
 			return "", errors.New("Remote home is not valid UTF-16LE")
 		}
-		units := make([]uint16, len(data)/2)
-		for i := range units {
-			units[i] = binary.LittleEndian.Uint16(data[i*2:])
-		}
-		home, _, _ = strings.Cut(string(utf16.Decode(units)), "\r\n")
+		home, _, _ = strings.Cut(text, "\r\n")
 		if home == "" {
 			return "", errors.New("Remote USERPROFILE is missing or empty")
 		}

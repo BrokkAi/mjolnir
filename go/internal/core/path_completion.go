@@ -9,6 +9,7 @@
 package core
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -216,11 +217,14 @@ func LocalCompletions(prefix string, kind CompletionKind) []string {
 // SSHCompletions completes a path through the configured SSH target.
 //
 // The SSH connection timeout and noninteractive mode keep a completion
-// request from blocking a screen when a host is unavailable. The login shell
-// only starts sh, which gets the prefix as arguments.
+// request from blocking a screen when a host is unavailable. On a POSIX host
+// the login shell only starts sh, which gets the prefix as arguments.
 func SSHCompletions(ssh *SshTarget, prefix string, kind CompletionKind, executor CommandExecutor) ([]string, error) {
 	if prefix == "" {
 		return []string{}, nil
+	}
+	if ssh.Os.IsWindows() {
+		return sshWindowsCompletions(ssh, prefix, kind, executor)
 	}
 	directory, fragment := "", prefix
 	if end := strings.LastIndexByte(prefix, '/'); end >= 0 {
@@ -230,20 +234,7 @@ func SSHCompletions(ssh *SshTarget, prefix string, kind CompletionKind, executor
 	if lookup == "" {
 		lookup = "."
 	}
-	remoteCommand := RemoteCommandLine([]string{"sh", "-c", sshCompletionScript, "mj-complete", lookup, FindLiteral.Replace(fragment) + "*"})
-	args := slices.Clone(ssh.SSHArgs)
-	args = append(args,
-		"-o", "BatchMode=yes",
-		"-o", "ConnectTimeout=3",
-		"-o", "ServerAliveInterval=2",
-		"-o", "ServerAliveCountMax=1",
-	)
-	PushConnectionReuseArgs(&args, ssh)
-	args = append(args, ssh.Destination, remoteCommand)
-	command := NewCommandSpec("ssh", args).
-		WithSSHDestination(ssh.Destination).
-		WithUnsharedSSHHost(ssh).
-		WithPurpose("complete remote mount directory")
+	command := sshCompletionCommand(ssh, RemoteCommandLine([]string{"sh", "-c", sshCompletionScript, "mj-complete", lookup, FindLiteral.Replace(fragment) + "*"}))
 	output, err := executor.Execute(&command)
 	if err != nil {
 		return nil, err
@@ -262,6 +253,118 @@ func SSHCompletions(ssh *SshTarget, prefix string, kind CompletionKind, executor
 	}
 	slices.Sort(matches)
 	return slices.Compact(matches), nil
+}
+
+// sshCompletionCommand runs remoteLine for a completion: fail-fast, and on a
+// shared connection only when one is already up.
+func sshCompletionCommand(ssh *SshTarget, remoteLine string) CommandSpec {
+	args := slices.Clone(ssh.SSHArgs)
+	args = append(args,
+		"-o", "BatchMode=yes",
+		"-o", "ConnectTimeout=3",
+		"-o", "ServerAliveInterval=2",
+		"-o", "ServerAliveCountMax=1",
+	)
+	PushConnectionReuseArgs(&args, ssh)
+	args = append(args, ssh.Destination, remoteLine)
+	return NewCommandSpec("ssh", args).
+		WithSSHDestination(ssh.Destination).
+		WithUnsharedSSHHost(ssh).
+		WithPurpose("complete remote mount directory")
+}
+
+// sshWindowsCompletions completes a path on a Windows host. The text splits at
+// its last `/` or `\`, and a candidate keeps the directory as typed: a
+// directory ends with the separator typed last, or `\` when there is none.
+// Names match without regard to case, as the host resolves them, and a path
+// without a drive is relative to the profile directory, as in
+// windowsLineInHome.
+func sshWindowsCompletions(ssh *SshTarget, prefix string, kind CompletionKind, executor CommandExecutor) ([]string, error) {
+	directory, fragment, separator := "", prefix, `\`
+	if end := strings.LastIndexAny(prefix, `/\`); end >= 0 {
+		directory, fragment, separator = prefix[:end+1], prefix[end+1:], prefix[end:end+1]
+	}
+	line, err := windowsCompletionLine(directory, kind)
+	if err != nil {
+		// cmd.exe cannot take such a path in quotes, and no Windows
+		// directory has one: nothing completes it.
+		slog.Debug("path completion directory cannot be named on a Windows host", "path", directory, "error", err)
+		return []string{}, nil
+	}
+	command := sshCompletionCommand(ssh, line).withWindowsState(WindowsCommand{Kind: WindowsCommandDirect})
+	output, err := executor.Execute(&command)
+	if err != nil {
+		return nil, err
+	}
+	directories, files := parseWindowsCompletionListing(output.Stdout)
+	wanted := strings.ToUpper(fragment)
+	matches := []string{}
+	for _, name := range directories {
+		if strings.HasPrefix(strings.ToUpper(name), wanted) {
+			matches = append(matches, directory+name+separator)
+		}
+	}
+	for _, name := range files {
+		if kind == CompletionKindAny && strings.HasPrefix(strings.ToUpper(name), wanted) {
+			matches = append(matches, directory+name)
+		}
+	}
+	slices.Sort(matches)
+	return slices.Compact(matches), nil
+}
+
+// The lines a Windows completion listing prints before its directories and
+// its files. A `:` is in no file name, so neither can be an entry.
+const (
+	windowsCompletionDirectories = "mj:directories"
+	windowsCompletionFiles       = "mj:files"
+)
+
+// windowsCompletionLine is the cmd.exe line that lists directory on a Windows
+// host: after windowsCompletionDirectories each directory, a link or junction
+// to one included, then, for CompletionKindAny, after windowsCompletionFiles
+// each other entry, hidden ones included. `cmd /u` writes the names as UTF-16
+// whatever the host's code page is.
+//
+// The path is the line's only input. It reaches only the outer cmd.exe, as a
+// WindowsDirectCommandLine argument of `cd`, and ends in `.`, which names the
+// directory itself, so it never ends in `\`. The inner cmd.exe is named by its
+// absolute path, never looked up in the directory it lists.
+func windowsCompletionLine(directory string, kind CompletionKind) (string, error) {
+	path, err := WindowsDirectCommandLine([]string{TextForSSH(SshHostOsWindows, directory+".")})
+	// Cleared DIRCMD keeps the switches a user presets for dir, such as /s,
+	// /l or /p, out of the listing.
+	listing := "set DIRCMD=& echo " + windowsCompletionDirectories + "& dir /b /a:d"
+	if kind == CompletionKindAny {
+		listing += " & echo " + windowsCompletionFiles + "& dir /b /a:-d"
+	}
+	return windowsLineInHome(`cd /d `+path+` && "%SystemRoot%\System32\cmd.exe" /d /u /c "`+listing+`"`, err)
+}
+
+// parseWindowsCompletionListing reads what windowsCompletionLine prints. The
+// listing starts at its first line, after anything the outer shell's AutoRun
+// printed; without it, `cd` failed and there is nothing to list. A name with
+// U+FFFD, which an unpaired surrogate decodes to, is skipped.
+func parseWindowsCompletionListing(stdout []byte) (directories, files []string) {
+	start := bytes.Index(stdout, utf16LE(windowsCompletionDirectories+"\r\n"))
+	if start < 0 {
+		return nil, nil
+	}
+	text, ok := DecodeUTF16LE(stdout[start:])
+	if !ok {
+		slog.Debug("path completion listing is not UTF-16", "bytes", len(stdout)-start)
+		return nil, nil
+	}
+	section := &directories
+	for name := range strings.SplitSeq(strings.TrimPrefix(text, windowsCompletionDirectories+"\r\n"), "\r\n") {
+		switch {
+		case name == windowsCompletionFiles:
+			section = &files
+		case name != "" && !strings.ContainsRune(name, utf8.RuneError):
+			*section = append(*section, name)
+		}
+	}
+	return directories, files
 }
 
 // sshCompletionScript prints the names in directory $1 that match the find
