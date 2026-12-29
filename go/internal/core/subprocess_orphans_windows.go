@@ -35,16 +35,20 @@ func SealWindowsWorkerSpawns() {
 }
 
 func spawnChild(command *exec.Cmd) error {
+	return withWindowsSpawnGate(command.Start)
+}
+
+func withWindowsSpawnGate(start func() error) error {
 	gate := windowsWorkerSpawns.Load()
 	if gate == nil {
-		return command.Start()
+		return start()
 	}
 	gate.mu.Lock()
 	defer gate.mu.Unlock()
 	if gate.sealed {
 		return errors.New("worker is quiescing its checkout")
 	}
-	return command.Start()
+	return start()
 }
 
 // PauseWindowsWorkerSpawns holds the spawn decision until a checkpoint-only
