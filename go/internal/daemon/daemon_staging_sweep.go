@@ -102,9 +102,11 @@ func (s *stagingSweep) scan(ctx context.Context, r *RuntimeState) {
 		}
 	}
 	err := errors.Join(inspectErr, childErr)
-	if childErr != nil && leftover == "" {
-		r.publishStagingWarning("", err)
+	if err == nil {
+		// Only a complete inventory can retire a previous failure.
+		maps.DeleteFunc(s.unremoved, func(path string, _ bool) bool { return !slices.Contains(paths, path) })
 	}
+	r.publishStagingWarning(leftover, err)
 	s.logInspectionError(err)
 
 	started, removed := time.Now(), 0
@@ -138,14 +140,9 @@ func (s *stagingSweep) scan(ctx context.Context, r *RuntimeState) {
 	if ctx.Err() != nil {
 		return
 	}
-	if err == nil {
-		// Only a complete inventory can retire a previous failure.
-		maps.DeleteFunc(s.unremoved, func(path string, _ bool) bool { return !slices.Contains(paths, path) })
-	}
 	if removed > 0 {
 		slog.Info("cleared private staging", "count", removed, "elapsed", time.Since(started))
 	}
-	r.publishStagingWarning(leftover, err)
 }
 
 func (s *stagingSweep) logInspectionError(err error) {

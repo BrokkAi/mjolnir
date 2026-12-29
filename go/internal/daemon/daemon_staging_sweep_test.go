@@ -43,13 +43,12 @@ func TestStagingProbeDeadlineStartsAfterInventory(t *testing.T) {
 }
 
 func TestStagingWarningPrecedesBlockedRemoval(t *testing.T) {
-	for _, source := range []string{"live owner", "earlier removal"} {
+	for _, source := range []string{"live owner", "earlier removal", "resolved"} {
 		t.Run(source, func(t *testing.T) {
 			first := deadStagingEntry(t)
-			blocked := first + "5"
-			if err := os.Mkdir(blocked, 0o700); err != nil {
-				t.Fatal(err)
-			}
+			state := RuntimeState{revisions: newRuntimeRevisions(0)}
+			sweep := newStagingSweep()
+			blocked := first
 			want := first
 			if source == "live owner" {
 				stage, err := core.CreateSecretStaging()
@@ -67,11 +66,25 @@ func TestStagingWarningPrecedesBlockedRemoval(t *testing.T) {
 				if stage.Release() == nil {
 					t.Fatal("expected cleanup to fail")
 				}
-				blocked = first
+			} else {
+				if source == "resolved" {
+					sweep.remove = func(string, core.Leftover) bool { return false }
+					sweep.scan(t.Context(), &state)
+					if warning := state.stagingWarning.Load(); warning == nil || !strings.Contains(warning.English(), first) {
+						t.Fatal("missing initial warning")
+					}
+					if err := os.Remove(first); err != nil {
+						t.Fatal(err)
+					}
+					want = ""
+				}
+				blocked = first + "5"
+				if err := os.Mkdir(blocked, 0o700); err != nil {
+					t.Fatal(err)
+				}
 			}
-			state := RuntimeState{revisions: newRuntimeRevisions(0)}
 			started, release := make(chan struct{}), make(chan struct{})
-			remove := func(path string, _ core.Leftover) bool {
+			sweep.remove = func(path string, _ core.Leftover) bool {
 				if path == blocked {
 					close(started)
 					<-release
@@ -80,8 +93,6 @@ func TestStagingWarningPrecedesBlockedRemoval(t *testing.T) {
 			}
 			ctx, cancel := context.WithCancel(t.Context())
 			var work sync.WaitGroup
-			sweep := newStagingSweep()
-			sweep.remove = remove
 			work.Go(func() { state.removeLeftoverStaging(ctx, sweep) })
 			t.Cleanup(func() {
 				cancel()
@@ -93,7 +104,12 @@ func TestStagingWarningPrecedesBlockedRemoval(t *testing.T) {
 			case <-time.After(5 * time.Second):
 				t.Fatal("removal never started")
 			}
-			if warning := state.stagingWarning.Load(); warning == nil || !strings.Contains(warning.English(), want) {
+			warning := state.stagingWarning.Load()
+			if want == "" {
+				if warning != nil {
+					t.Fatalf("resolved warning still visible during unrelated removal: %s", warning.English())
+				}
+			} else if warning == nil || !strings.Contains(warning.English(), want) {
 				t.Fatalf("expected warning for %s before removing %s", want, blocked)
 			}
 		})
