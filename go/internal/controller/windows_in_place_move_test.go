@@ -7,10 +7,12 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
 	"github.com/BrokkAi/mjolnir/go/internal/worker"
@@ -154,9 +156,29 @@ func windowsQuotaStop(t *testing.T, root, id string, status core.Status) {
 }
 
 // Recover a durable dispatch hold with the real session manager and relay.
+// windowsRecoveryIsolated is stagedIsolated without a fake worker binary,
+// which these cases never start: it runs the test in its own process, with
+// the stand-in relay's settings, and reports whether this is that process.
+func windowsRecoveryIsolated(t *testing.T) bool {
+	t.Helper()
+	if _, isChild := os.LookupEnv("MJ_TEST_STAGED_MOVE_CHILD"); isChild {
+		executable, err := os.Executable()
+		requireNoError(t, err)
+		t.Setenv("MJ_TEST_FENCE_READ_WORKER", executable)
+		return true
+	}
+	runIsolatedChild(t, targets.NewIsolatedTest(targets.TestName("controller::move_session::tests::staged_in_place_tests", t.Name())).
+		Env("MJ_TEST_STAGED_MOVE_CHILD", "1").
+		Env("MJ_TEST_RECORD_IN_PLACE_MOVE_REQUESTS", "1").
+		Env(core.LatchRelayMaxProtocol, strconv.FormatUint(uint64(core.RelayProtocolVersion), 10)).
+		Env(core.LatchRecordSubagentAdmission, "1").
+		IsolatedStore(t.TempDir()))
+	return false
+}
+
 func windowsRecovery(t *testing.T, tc windowsMoveCase) {
 	started, quotaTurn := tc.started, tc.quotaTurn
-	if !stagedIsolated(t) {
+	if !windowsRecoveryIsolated(t) {
 		return
 	}
 	// The stand-in writes the target's relative memory replica here.
@@ -168,6 +190,9 @@ func windowsRecovery(t *testing.T, tc windowsMoveCase) {
 	op := InPlaceOperation(&c, "other")
 	op.Phase = core.MovePhaseCapturing
 	workerRoot := filepath.Join(t.TempDir(), core.LatchRelaySession)
+	// Registered after the root, so it runs first: the stand-in relay child
+	// has ended before the root is removed.
+	t.Cleanup(func() { sessionruntime.WaitForRelayProxiesForTest(t) })
 	requireNoError(t, os.MkdirAll(workerRoot, 0700))
 	stagedWriteCommittedLaunch(t, workerRoot, op.OperationID)
 	launch := tbReadFile(t, filepath.Join(workerRoot, "launch.json"))
@@ -289,6 +314,7 @@ func windowsRecovery(t *testing.T, tc windowsMoveCase) {
 		t.Log(*outcome.Error)
 	}
 	requireNoError(t, channels.Shutdown.Shutdown(ctx))
+	sessionruntime.WaitForRelayProxiesForTest(t)
 	if !started || tc.missing {
 		saved := tcLoadMove(t)
 		snap = tcRelaySnapshot(t, root)
@@ -316,6 +342,7 @@ func windowsRecovery(t *testing.T, tc windowsMoveCase) {
 		channels = StartSourceRelayManager(ctx, root)
 		outcome, err = c.RecoverMoveManagedControlled(ctx, &admission, tcLoadMove(t), executor, &channels.Control, LifecycleWorker{Prepared: prepared})
 		requireNoError(t, channels.Shutdown.Shutdown(ctx))
+		sessionruntime.WaitForRelayProxiesForTest(t)
 		if outcome.Error != nil {
 			t.Log(*outcome.Error)
 		}
