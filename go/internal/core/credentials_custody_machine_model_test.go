@@ -35,6 +35,7 @@ package core
 import (
 	"fmt"
 	"iter"
+	"slices"
 	"strconv"
 
 	"github.com/BrokkAi/mjolnir/go/internal/modelcheck"
@@ -539,25 +540,38 @@ type custodian struct {
 
 type cuScenario func(cuMutant) custodian
 
-func cuGrantBytes(owner, rot uint8) []byte {
-	return []byte(fmt.Sprintf(
-		`{"last_refresh":"2026-12-01T00:00:%02dZ","owner":%d,"tokens":{"refresh_token":"r%d%d"}}`,
-		rot, owner, owner, rot))
+func (m custodian) grantBytes(owner, rot uint8) []byte {
+	switch m.kind {
+	case HarnessKindCodex:
+		return []byte(fmt.Sprintf(
+			`{"last_refresh":"2026-12-01T00:00:%02dZ","owner":%d,"tokens":{"refresh_token":"r%d%d"}}`,
+			rot, owner, owner, rot))
+	case HarnessKindKimi:
+		return []byte(fmt.Sprintf(
+			`{"expires_at":%d,"access_token":"a%d-%d","refresh_token":"r%d-%d"}`,
+			1_800_000_000+int64(rot), owner, rot, owner, rot))
+	default:
+		panic(fmt.Sprintf("unsupported custody harness %v", m.kind))
+	}
 }
 
 // cuSnapshots memoises the snapshot of each grant: the model asks for the
 // same few at every step.
 var cuSnapshots sync.Map
 
-func cuSnapshot(grant modelOpt[cuGrant]) CredentialSnapshot {
+func (m custodian) snapshot(grant modelOpt[cuGrant]) CredentialSnapshot {
 	if !grant.ok || grant.v.rot == 0 {
 		return CredentialSnapshotAbsent()
 	}
-	if cached, found := cuSnapshots.Load(grant.v); found {
+	key := struct {
+		kind  HarnessKind
+		grant cuGrant
+	}{m.kind, grant.v}
+	if cached, found := cuSnapshots.Load(key); found {
 		return cached.(CredentialSnapshot)
 	}
-	snapshot := CredentialSnapshotOf(HarnessKindCodex, cuGrantBytes(grant.v.owner, grant.v.rot))
-	cuSnapshots.Store(grant.v, snapshot)
+	snapshot := CredentialSnapshotOf(m.kind, m.grantBytes(grant.v.owner, grant.v.rot))
+	cuSnapshots.Store(key, snapshot)
 	return snapshot
 }
 
@@ -598,18 +612,18 @@ func cuRowAuthorizes(rows *[cuOps]modelOpt[uint8], id, owner uint8, harness Harn
 	}, pending) != nil
 }
 
-func cuReceiptFingerprint(receipt cuReceipt) string {
-	return CredentialFingerprint(cuGrantBytes(receipt.owner, receipt.rot))
+func (m custodian) receiptFingerprint(receipt cuReceipt) string {
+	return CredentialFingerprint(m.grantBytes(receipt.owner, receipt.rot))
 }
 
-// cuAdoptInto is install_if_newer into a profile's login.
-func cuAdoptInto(state *cuState, profile, rot uint8) bool {
+// adoptInto is install_if_newer into a profile's login.
+func (m custodian) adoptInto(state *cuState, profile, rot uint8) bool {
 	var current modelOpt[cuGrant]
 	if state.pgen[profile] > 0 {
 		current = modelSome(cuGrant{profile, state.pgen[profile]})
 	}
-	canonical := cuSnapshot(current)
-	incoming := cuSnapshot(modelSome(cuGrant{profile, rot}))
+	canonical := m.snapshot(current)
+	incoming := m.snapshot(modelSome(cuGrant{profile, rot}))
 	if Reconcile(&canonical, &incoming) == SyncActionPull {
 		state.pgen[profile] = rot
 		return true
@@ -994,9 +1008,15 @@ func (m custodian) callsHarvest(path StopPath) bool {
 	return m.harvestEverywhere || path.CallsHarvest()
 }
 
+// The Move hold is already active when the restart arrives, before the
+// worker captures the receipt and writes the reload WAL.
+func (w *cuWorker) retiredLoginsDeferred() bool {
+	return w.held || w.wal
+}
+
 // page is the worker's answer to a page request.
 func (m custodian) page(state *cuState, cursor modelOpt[uint8]) cuReply {
-	if state.worker.wal {
+	if state.worker.retiredLoginsDeferred() {
 		return cuReply{kind: cuReplyPage, deferred: true}
 	}
 	var first modelOpt[cuItem]
@@ -1028,10 +1048,10 @@ func (m custodian) ackEffect(s *cuState, id uint8, listed cuReceipt) cuReply {
 	held := s.worker.receipts[id]
 	var heldView Held = HeldNothing{}
 	if held.ok {
-		heldView = HeldLogin{Fingerprint: cuReceiptFingerprint(held.v)}
+		heldView = HeldLogin{Fingerprint: m.receiptFingerprint(held.v)}
 	}
-	expected := cuReceiptFingerprint(listed)
-	plan := AckPlanOf(s.worker.wal, heldView, expected)
+	expected := m.receiptFingerprint(listed)
+	plan := AckPlanOf(s.worker.retiredLoginsDeferred(), heldView, expected)
 	if plan == AckRefuseChanged && m.mutant == cuMutantAckUnconditional {
 		plan = AckDelete
 	}
@@ -1166,7 +1186,7 @@ func (m custodian) deliver(s *cuState, conn cuConn, flight cuFlight) {
 		case ReceiptPlanRefuse, ReceiptPlanRetain:
 			m.drainContinue(s, more)
 		case ReceiptPlanAdopt, ReceiptPlanDiscardWithoutAdopting:
-			if plan == ReceiptPlanAdopt && cuAdoptInto(s, receipt.owner, receipt.rot) {
+			if plan == ReceiptPlanAdopt && m.adoptInto(s, receipt.owner, receipt.rot) {
 				cuSet(&s.witness, cuWReceiptAdopted)
 			}
 			if m.mutant == cuMutantClearRowBeforeAck {
@@ -1319,16 +1339,16 @@ func (m custodian) restore(s *cuState) {
 	case cuLoginLink:
 		destination = DestinationLink{}
 	case cuLoginCopy:
-		destination = DestinationRegular{Bytes: cuGrantBytes(home.login.owner, home.login.rot)}
+		destination = DestinationRegular{Bytes: m.grantBytes(home.login.owner, home.login.rot)}
 	}
 	facts := RestoreFacts{
 		SharesProfileLogin:    candidate.link,
 		SameProfileAndHarness: receipt.ok && receipt.v.owner == candidate.dest,
 		Destination:           destination,
-		Kind:                  HarnessKindCodex,
+		Kind:                  m.kind,
 	}
 	if receipt.ok {
-		facts.Receipt = cuGrantBytes(receipt.v.owner, receipt.v.rot)
+		facts.Receipt = m.grantBytes(receipt.v.owner, receipt.v.rot)
 		facts.HasReceipt = true
 	}
 	same := facts.SameProfileAndHarness
@@ -1715,7 +1735,7 @@ func (m custodian) NextState(last cuState, action cuAction) (cuState, bool) {
 		if s.pgen[s.sess] > 0 {
 			canonical = modelSome(cuGrant{s.sess, s.pgen[s.sess]})
 		}
-		canonicalSnapshot, copySnapshot := cuSnapshot(canonical), cuSnapshot(copy)
+		canonicalSnapshot, copySnapshot := m.snapshot(canonical), m.snapshot(copy)
 		switch Reconcile(&canonicalSnapshot, &copySnapshot) {
 		case SyncActionPull:
 			if !m.trueCustody(&s).HoldsPullableCopy() {
@@ -1728,7 +1748,7 @@ func (m custodian) NextState(last cuState, action cuAction) (cuState, bool) {
 				cuSet(&s.ghost, cuGPullAcross)
 			}
 			cuSet(&s.witness, cuWPulled)
-			cuAdoptInto(&s, s.sess, copy.v.rot)
+			m.adoptInto(&s, s.sess, copy.v.rot)
 			s.sync = cuSyncPh{}
 		case SyncActionPush:
 			s.sync = cuSyncPh{kind: cuSyncPushSent, rot: s.pgen[s.sess]}
@@ -1804,7 +1824,7 @@ func (m custodian) NextState(last cuState, action cuAction) (cuState, bool) {
 				cuSet(&s.ghost, cuGHarvestAcross)
 			}
 			cuSet(&s.witness, cuWHarvestAdopts)
-			cuAdoptInto(&s, s.sess, copy.v.rot)
+			m.adoptInto(&s, s.sess, copy.v.rot)
 		}
 		s.stop.ph = cuStopPh{kind: cuStopHarvested}
 	case cuActStopFinish:
@@ -2843,4 +2863,64 @@ func TestLoginCustodyMachineAFailedAcknowledgementDoesNotMakeASerializedScanUnsa
 			cuNoViolation(t, checker, property.name)
 		}
 	}
+}
+
+// Let a drain race the restart, with either a fresh page request or an
+// acknowledgement of the matching receipt listed before the hold.
+func TestLoginCustodyMachineReloadHoldBeforeWAL(t *testing.T) {
+	t.Parallel()
+	m := cuUnserialized(cuMutantNone)
+	step := func(s cuState, kind cuActionKind) cuState {
+		t.Helper()
+		want := cuAction{kind: kind, conn: cuConnDrain}
+		if !slices.Contains(m.Actions(s), want) {
+			t.Fatalf("unreachable action %v", want)
+		}
+		next, ok := m.NextState(s, want)
+		if !ok {
+			t.Fatalf("rejected action %v", want)
+		}
+		return next
+	}
+	list := step(m.init, cuActMoveBegin)
+	ack := step(step(list, cuActDrainStart), cuActDeliver)
+	for _, action := range []cuActionKind{cuActMoveRestart, cuActReap, cuActCapture} {
+		list, ack = step(list, action), step(ack, action)
+		if list.worker.wal || ack.worker.wal {
+			t.Fatalf("after %s: expected a pre-WAL request", cuActionNames[action])
+		}
+		page := step(list, cuActDrainStart).flights[cuConnDrain].v.reply
+		if page.kind != cuReplyPage || !page.deferred || page.item.ok || page.more {
+			t.Errorf("after %s: wanted an empty deferred page, got %+v", cuActionNames[action], page)
+		}
+		next := step(ack, cuActDrainAckSend)
+		if next.flights[cuConnDrain].v.reply.kind != cuReplyRefused || next.worker.receipts != ack.worker.receipts {
+			t.Errorf("after %s: acknowledgement was not refused with receipts intact", cuActionNames[action])
+		}
+	}
+}
+
+// The two same-profile reloads straddle the retired Kimi grant. Check
+// adoption against the expiry in the bytes used for restoration.
+func TestLoginCustodyMachineKimiExpiryOrdering(t *testing.T) {
+	t.Parallel()
+	check := func(scenario cuScenario, wantAdopt bool) {
+		t.Helper()
+		m := scenario(cuMutantNone)
+		s := m.init
+		login := s.home.v.login
+		dest := s.pgen[login.owner]
+		for _, rot := range []uint8{dest, login.rot} {
+			parsed := CredentialSnapshotOf(HarnessKindKimi, m.grantBytes(login.owner, rot))
+			cached := m.snapshot(modelSome(cuGrant{login.owner, rot}))
+			if parsed.FreshnessEpochMs == nil || !cached.Equal(parsed) {
+				t.Errorf("generation %d: adoption and restoration require the same Kimi expires_at", rot)
+			}
+		}
+		if m.adoptInto(&s, login.owner, login.rot) != wantAdopt {
+			t.Errorf("wrong Kimi expiry order for destination %d and receipt %d", dest, login.rot)
+		}
+	}
+	check(cuReloadSame, true)
+	check(cuReloadSameStale, false)
 }

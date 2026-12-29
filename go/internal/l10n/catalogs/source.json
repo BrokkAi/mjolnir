@@ -1622,7 +1622,7 @@
       ],
       "other": "  and %d more (v to view all)"
     },
-    "  error details: run `mj sessions --session %s`": {
+    "  error details: run `%s`": {
       "in": [
         "internal/cli/api_commands.go"
       ]
@@ -2578,6 +2578,7 @@
         "internal/daemon/server_runtime_api.go",
         "internal/l10n/message.go",
         "internal/profilecatalog/profile_catalog.go",
+        "internal/profilecatalog/profile_config.go",
         "internal/review/driver.go",
         "internal/review/review.go",
         "internal/reviewhost/review_host_dispatch.go",
@@ -2882,7 +2883,7 @@
         "internal/setup/doctor_harness.go"
       ]
     },
-    "%s Image %s is present on %s. Run `mj doctor --json --smoke` to verify a disposable run.": {
+    "%s Image %s is present on %s. Run `%s` to verify a disposable run.": {
       "in": [
         "internal/setup/doctor_ssh.go"
       ]
@@ -4010,7 +4011,7 @@
         "internal/server/server_api_subagents.go"
       ]
     },
-    "%s. Or use HTTPS: on %s, run `gh auth login` then `gh auth setup-git` (it records gh's absolute path, which non-interactive SSH needs when gh is not on PATH), then run `%s` and `%s`. Rerun `mj doctor` afterwards.": {
+    "%s. Or use HTTPS: on %s, run `gh auth login` then `gh auth setup-git` (it records gh's absolute path, which non-interactive SSH needs when gh is not on PATH), then run `%s` and `%s`. Rerun `%s` afterwards.": {
       "in": [
         "internal/setup/doctor_github.go"
       ]
@@ -4428,12 +4429,12 @@
         "internal/cli/api_commands.go"
       ]
     },
-    "--workspace NAME (see `mj workspaces`)": {
+    "--workspace NAME (see `%s`)": {
       "in": [
         "internal/cli/api_commands.go"
       ]
     },
-    "--workspace NAME (this instance has none yet. Create one with `mj workspaces create NAME`)": {
+    "--workspace NAME (this instance has none yet. Create one with `%s`)": {
       "in": [
         "internal/cli/api_commands.go"
       ]
@@ -4464,7 +4465,7 @@
         "internal/core/suspend_consent.go"
       ]
     },
-    ".mj/keep/: %s, not saved by suspend; copy out anything you need first, for example with `mj fetch`": {
+    ".mj/keep/: %s, not saved by suspend; copy out anything you need first, for example with `%s`": {
       "in": [
         "internal/cli/api_commands.go"
       ]
@@ -4962,7 +4963,7 @@
         "internal/chat/chat_active_render.go"
       ]
     },
-    "Add a line such as `models = [%s]` under [profiles.%s] in config.toml, listing the models you want. `mj models --profile %s --unrestricted` lists every value.": {
+    "Add a line such as `models = [%s]` under [profiles.%s] in config.toml, listing the models you want. `%s` lists every value.": {
       "in": [
         "internal/setup/doctor_catalog.go"
       ]
@@ -6680,6 +6681,11 @@
         "internal/core/state.go"
       ]
     },
+    "Cleanup warning: %s": {
+      "in": [
+        "internal/cli/workspaces_export.go"
+      ]
+    },
     "Clear a configured GPU index to allow automatic WebGPU selection. DirectML uses the default adapter. Takes effect when the background server next starts.": {
       "in": [
         "internal/client/settings_schema.go"
@@ -7368,7 +7374,7 @@
         "internal/cli/dashboard_surface.go"
       ]
     },
-    "Correct or remove the entry in [profiles.%s] in config.toml. `mj models --profile %s --unrestricted` lists the exact values the profile advertises.": {
+    "Correct or remove the entry in [profiles.%s] in config.toml. `%s` lists the exact values the profile advertises.": {
       "in": [
         "internal/setup/doctor_catalog.go"
       ]
@@ -7452,6 +7458,11 @@
     "Could not check temporary private data": {
       "in": [
         "internal/setup/doctor.go"
+      ]
+    },
+    "Could not check temporary private data. Run `%s`.": {
+      "in": [
+        "internal/daemon/daemon_staging_sweep.go"
       ]
     },
     "Could not check the container engine on %s: %s": {
@@ -8483,6 +8494,11 @@
         "internal/cli/daemon.go"
       ]
     },
+    "Database: %s": {
+      "in": [
+        "internal/cli/workspaces_export.go"
+      ]
+    },
     "Decision": {
       "in": [
         "internal/tui/notifications_pane.go",
@@ -8668,7 +8684,13 @@
     },
     "Destination instance name": {
       "in": [
-        "internal/cli/migrate.go"
+        "internal/cli/migrate.go",
+        "internal/cli/workspaces_export.go"
+      ]
+    },
+    "Destination instance: %s": {
+      "in": [
+        "internal/cli/workspaces_export.go"
       ]
     },
     "Destination is live; retry queue admission on this same destination. Already accepted work may have effects.": {
@@ -9885,6 +9907,16 @@
         "internal/cli/simple.go"
       ]
     },
+    "Export a workspace's sessions to a new instance database": {
+      "in": [
+        "internal/cli/main.go"
+      ]
+    },
+    "Exported workspace %s (%s) to %s.": {
+      "in": [
+        "internal/cli/workspaces_export.go"
+      ]
+    },
     "Expose NVIDIA GPUs to the container: \"all\" or comma-separated device IDs (for example \"0,1\"). Leave blank to disable.": {
       "in": [
         "internal/client/settings_schema.go"
@@ -10067,27 +10099,27 @@
         "internal/tui/dialogs_render.go"
       ]
     },
-    "Fix the configured image or Apple container runtime on %s, then run `mj doctor --json --smoke` again.": {
+    "Fix the configured image or Apple container runtime on %s, then run `%s` again.": {
       "in": [
         "internal/setup/doctor_ssh.go"
       ]
     },
-    "Fix the configured image or Docker runtime on %s, then run `mj doctor --json --smoke` again.": {
+    "Fix the configured image or Docker runtime on %s, then run `%s` again.": {
       "in": [
         "internal/setup/doctor_ssh.go"
       ]
     },
-    "Fix the configured image or Docker runtime, then run `mj doctor --json --smoke` again.": {
+    "Fix the configured image or Docker runtime, then run `%s` again.": {
       "in": [
         "internal/setup/doctor_harness.go"
       ]
     },
-    "Fix the configured image or Podman runtime on %s, then run `mj doctor --json --smoke` again.": {
+    "Fix the configured image or Podman runtime on %s, then run `%s` again.": {
       "in": [
         "internal/setup/doctor_ssh.go"
       ]
     },
-    "Fix the configured image or Podman runtime, then run `mj doctor --json --smoke` again.": {
+    "Fix the configured image or Podman runtime, then run `%s` again.": {
       "in": [
         "internal/setup/doctor_harness.go"
       ]
@@ -10097,7 +10129,7 @@
         "internal/setup/doctor.go"
       ]
     },
-    "Fix the configured image or the sandbox engine on %s, then run `mj doctor --json --smoke` again.": {
+    "Fix the configured image or the sandbox engine on %s, then run `%s` again.": {
       "in": [
         "internal/setup/doctor_ssh.go"
       ]
@@ -10107,7 +10139,7 @@
         "internal/setup/doctor_ssh.go"
       ]
     },
-    "Fix the host as the message says, or recreate it with `mj ec2 create --runtime nitro`.": {
+    "Fix the host as the message says, or recreate it with `%s`.": {
       "in": [
         "internal/setup/doctor_ssh.go"
       ]
@@ -12078,6 +12110,11 @@
         "internal/tui/wizards_resources.go"
       ]
     },
+    "MJ_DATA_DIR is set. Open the destination with env -u MJ_DATA_DIR -u MJ_CONFIG_DIR mj --instance %s": {
+      "in": [
+        "internal/cli/workspaces_export.go"
+      ]
+    },
     "MJ_SESSION_ID is not valid Unicode": {
       "in": [
         "internal/cli/api_commands.go"
@@ -13785,7 +13822,7 @@
         "internal/setup/doctor_catalog.go"
       ]
     },
-    "Not checked: %s. Start Mjolnir and rerun `mj doctor` once its models are discovered.": {
+    "Not checked: %s. Start Mjolnir and rerun `%s` once its models are discovered.": {
       "in": [
         "internal/setup/doctor_catalog.go"
       ]
@@ -13908,12 +13945,12 @@
         "internal/client/settings_view.go"
       ]
     },
-    "On %s, run %s, then rerun `mj doctor`.": {
+    "On %s, run %s, then rerun `%s`.": {
       "in": [
         "internal/setup/doctor_github.go"
       ]
     },
-    "On %s, run `gh auth login` then `gh auth setup-git` (it records gh's absolute path, which non-interactive SSH needs when gh is not on PATH). Or, if that host uses a GitHub SSH key, remove the rewrite with `git config --global --unset-all url.https://github.com/.insteadOf`. Rerun `mj doctor` afterwards.": {
+    "On %s, run `gh auth login` then `gh auth setup-git` (it records gh's absolute path, which non-interactive SSH needs when gh is not on PATH). Or, if that host uses a GitHub SSH key, remove the rewrite with `git config --global --unset-all url.https://github.com/.insteadOf`. Rerun `%s` afterwards.": {
       "in": [
         "internal/setup/doctor_github.go"
       ]
@@ -13943,7 +13980,7 @@
         "internal/client/settings_schema.go"
       ]
     },
-    "On the host, put these lines in /etc/ssh/sshd_config.d/60-mj-mux.conf:\n%s\nThis works only if sshd_config includes sshd_config.d/*.conf (most Linux distributions do). Otherwise add the settings to sshd_config itself. Run `sudo sshd -t` to validate before reloading. On Linux with systemd, reload with `sudo systemctl reload \"$(systemctl show -p Id --value sshd.service)\"`. On macOS, launchd starts sshd for each new connection, so reconnect to apply the settings. Reconnect existing SSH masters, then rerun `mj doctor` to verify the effective values.": {
+    "On the host, put these lines in /etc/ssh/sshd_config.d/60-mj-mux.conf:\n%s\nThis works only if sshd_config includes sshd_config.d/*.conf (most Linux distributions do). Otherwise add the settings to sshd_config itself. Run `sudo sshd -t` to validate before reloading. On Linux with systemd, reload with `sudo systemctl reload \"$(systemctl show -p Id --value sshd.service)\"`. On macOS, launchd starts sshd for each new connection, so reconnect to apply the settings. Reconnect existing SSH masters, then rerun `%s` to verify the effective values.": {
       "in": [
         "internal/setup/doctor_sshd.go"
       ]
@@ -14288,6 +14325,11 @@
         "internal/tui/combined.go"
       ]
     },
+    "Operational sessions: %d. History-only sessions: %d.": {
+      "in": [
+        "internal/cli/workspaces_export.go"
+      ]
+    },
     "Operator away: off": {
       "in": [
         "internal/cli/main.go"
@@ -14473,7 +14515,8 @@
     },
     "Override the destination data directory": {
       "in": [
-        "internal/cli/migrate.go"
+        "internal/cli/migrate.go",
+        "internal/cli/workspaces_export.go"
       ]
     },
     "Overriding review…": {
@@ -15068,7 +15111,8 @@
       "in": [
         "internal/cli/api_commands.go",
         "internal/cli/history_commands.go",
-        "internal/cli/main.go"
+        "internal/cli/main.go",
+        "internal/cli/workspaces_export.go"
       ]
     },
     "Print the result as JSON: the listing with `--ls`, otherwise where the copy landed": {
@@ -15454,22 +15498,22 @@
         "internal/core/targets.go"
       ]
     },
-    "Pull it on %s with `ssh %s container image pull %s`, or run `mj doctor --json --smoke`.": {
+    "Pull it on %s with `ssh %s container image pull %s`, or run `%s`.": {
       "in": [
         "internal/setup/doctor_ssh.go"
       ]
     },
-    "Pull it on %s with `ssh %s docker pull %s`, or run `mj doctor --json --smoke`.": {
+    "Pull it on %s with `ssh %s docker pull %s`, or run `%s`.": {
       "in": [
         "internal/setup/doctor_ssh.go"
       ]
     },
-    "Pull it with `docker pull %s`, or run `mj doctor --json --smoke`.": {
+    "Pull it with `docker pull %s`, or run `%s`.": {
       "in": [
         "internal/setup/doctor_harness.go"
       ]
     },
-    "Pull it with `podman pull %s` or run `mj doctor --json --smoke` to verify the full pull-and-run path.": {
+    "Pull it with `podman pull %s` or run `%s` to verify the full pull-and-run path.": {
       "in": [
         "internal/setup/doctor_harness.go"
       ]
@@ -15692,7 +15736,7 @@
         "internal/cli/ec2_destroy.go"
       ]
     },
-    "Raise `fs.inotify.max_user_instances` and `user.max_inotify_instances` from %d to %d with sysctl on %s; hosts mj makes get /etc/sysctl.d/90-mj-limits.conf from `mj ec2 create` or `mj ec2 tune`.": {
+    "Raise `fs.inotify.max_user_instances` and `user.max_inotify_instances` from %d to %d with sysctl on %s; hosts mj makes get /etc/sysctl.d/90-mj-limits.conf from `%s` or `%s`.": {
       "in": [
         "internal/setup/doctor_ssh.go"
       ]
@@ -16042,7 +16086,7 @@
         "internal/setup/doctor_ssh.go"
       ]
     },
-    "Remote rootless Podman %s is available via %s. Run `mj doctor --json --smoke` to verify the image end to end.": {
+    "Remote rootless Podman %s is available via %s. Run `%s` to verify the image end to end.": {
       "in": [
         "internal/setup/doctor_ssh.go"
       ]
@@ -16094,6 +16138,11 @@
     "Remove container storage": {
       "in": [
         "internal/core/targets.go"
+      ]
+    },
+    "Remove exported sessions, history, and files from the source instance after export succeeds": {
+      "in": [
+        "internal/cli/workspaces_export.go"
       ]
     },
     "Remove failed files or wait for attachments to finish": {
@@ -16168,11 +16217,21 @@
         "internal/cli/main.go"
       ]
     },
+    "Removed the sessions from the source instance and kept the default workspace.": {
+      "in": [
+        "internal/cli/workspaces_export.go"
+      ]
+    },
     "Removed the slopcop login from %d session.": {
       "in": [
         "internal/daemon/pollers_credential_sync.go"
       ],
       "other": "Removed the slopcop login from %d sessions."
+    },
+    "Removed the workspace and its sessions from the source instance.": {
+      "in": [
+        "internal/cli/workspaces_export.go"
+      ]
     },
     "Removed; kept so the old name says what replaced it": {
       "in": [
@@ -17164,14 +17223,29 @@
         "internal/setup/doctor.go"
       ]
     },
+    "Run `%s` on the daemon host to check temporary private data.": {
+      "in": [
+        "internal/server/server_viewer_wire.go"
+      ]
+    },
     "Run `%s` so new sessions use the rebuilt worker. Sessions already running keep their worker until they are quiet enough to be upgraded.": {
       "in": [
         "internal/setup/doctor.go"
       ]
     },
+    "Run `%s` to check temporary private data left at %s.": {
+      "in": [
+        "internal/daemon/daemon_staging_sweep.go"
+      ]
+    },
     "Run `%s` to sign in to Mistral and save a key in the profile home.": {
       "in": [
         "internal/setup/doctor_harness.go"
+      ]
+    },
+    "Run `%s` to verify remote attachments.": {
+      "in": [
+        "internal/setup/doctor_ssh.go"
       ]
     },
     "Run `%s`. Interrupted authentication-failed work continues when the new login reaches its worker.": {
@@ -17187,11 +17261,6 @@
     "Run `chmod 600 %s`.": {
       "in": [
         "internal/setup/doctor_harness.go"
-      ]
-    },
-    "Run `mj doctor --json --smoke` to verify remote attachments.": {
-      "in": [
-        "internal/setup/doctor_ssh.go"
       ]
     },
     "Run `mj doctor` for non-interactive validation.": {
@@ -18249,6 +18318,11 @@
         "internal/core/state.go"
       ]
     },
+    "Sessions with attachments: %d. Sessions with mirrors: %d.": {
+      "in": [
+        "internal/cli/workspaces_export.go"
+      ]
+    },
     "Sessions with unknown cost: %d": {
       "in": [
         "internal/cli/api_commands.go"
@@ -19220,6 +19294,11 @@
     "Stopping source": {
       "in": [
         "internal/controller/controller_move_session_execute.go"
+      ]
+    },
+    "Stopping source daemon briefly to export workspace; running workers in other workspaces continue.": {
+      "in": [
+        "internal/cli/workspaces_export.go"
       ]
     },
     "Stopping sub-agents before suspend without checkpoint failed for session %s: %s. Continuing best-effort teardown.": {
@@ -20622,6 +20701,11 @@
         "internal/server/server_actions.go"
       ]
     },
+    "The linked worktree path %s is not valid UTF-8. Move or recreate the worktree at a UTF-8 path and try again.": {
+      "in": [
+        "internal/checkpoint/snapshot.go"
+      ]
+    },
     "The list could not be refreshed.": {
       "in": [
         "internal/cli/dashboard_io.go"
@@ -21125,6 +21209,11 @@
       "in": [
         "internal/tui/availability.go",
         "internal/tui/wizards_dashboard_resume.go"
+      ]
+    },
+    "The submodule path %s is not valid UTF-8. Change it to a UTF-8 path in Git, stage the change and try again.": {
+      "in": [
+        "internal/checkpoint/snapshot.go"
       ]
     },
     "The target is confirmed absent and this session has no checkpoint to restore. Run `%s` to clean up its remaining resources.": {
@@ -22146,6 +22235,11 @@
         "internal/client/settings_schema.go"
       ]
     },
+    "Tool detail files: %d. Checkpoint archives: %d.": {
+      "in": [
+        "internal/cli/workspaces_export.go"
+      ]
+    },
     "Tool details unavailable: %s": {
       "in": [
         "internal/chat/chat_transcript.go"
@@ -22655,7 +22749,7 @@
         "internal/setup/doctor_ssh.go"
       ]
     },
-    "Verify `ssh %s` succeeds, then run `mj doctor` again.": {
+    "Verify `ssh %s` succeeds, then run `%s` again.": {
       "in": [
         "internal/setup/doctor_ssh.go"
       ]
@@ -23213,6 +23307,11 @@
         "internal/tui/workspaces.go"
       ]
     },
+    "Workspace name or ID to export; defaults to the sole workspace": {
+      "in": [
+        "internal/cli/workspaces_export.go"
+      ]
+    },
     "Workspace name, 1-64 characters. Naming one that already exists selects it instead of failing, so this is safe to run before every session": {
       "in": [
         "internal/cli/api_commands.go"
@@ -23590,6 +23689,11 @@
         "internal/tui/resume.go"
       ]
     },
+    "`%s` returns once the session is suspended": {
+      "in": [
+        "internal/cli/api_commands.go"
+      ]
+    },
     "`%s` suspends every session and stops the daemon.": {
       "in": [
         "internal/cli/main.go"
@@ -23746,7 +23850,7 @@
         "internal/cli/daemon.go"
       ]
     },
-    "`mj prompt` sends as the user, so it cannot run inside a session (MJ_SESSION_ID is set). Send with `mj message`, then follow with `mj wait`.": {
+    "`mj prompt` sends as the user, so it cannot run inside a session (MJ_SESSION_ID is set). Send with `%s`, then follow with `%s`.": {
       "in": [
         "internal/cli/api_commands.go"
       ]
@@ -23754,11 +23858,6 @@
     "`mj recover destroy` removes a container or an EC2 instance only when --resource names it. Nothing was changed. To destroy a worker of session %s on target %s, run its command:\n%s": {
       "in": [
         "internal/controller/controller_recovery_scan.go"
-      ]
-    },
-    "`mj wait --session %s` returns once the session is suspended": {
-      "in": [
-        "internal/cli/api_commands.go"
       ]
     },
     "`models` lists %s that the profile does not advertise, so it is not offered.": {
@@ -24934,6 +25033,11 @@
         "internal/tui/actions.go"
       ]
     },
+    "conflicting workspace arguments %q and %q": {
+      "in": [
+        "internal/cli/workspaces_export.go"
+      ]
+    },
     "connect to move daemon: %w": {
       "in": [
         "internal/cli/main.go"
@@ -25046,7 +25150,7 @@
         "internal/cli/main.go"
       ]
     },
-    "continue it with `mj resume --history %s`": {
+    "continue it with `%s`": {
       "in": [
         "internal/cli/api_commands.go"
       ]
@@ -25814,7 +25918,7 @@
         "internal/cli/api_commands.go"
       ]
     },
-    "error: verification required. Open this link in a browser signed in to that account, then run `mj quota --refresh`: %s": {
+    "error: verification required. Open this link in a browser signed in to that account, then run `%s`: %s": {
       "in": [
         "internal/cli/api_commands.go"
       ]
@@ -26005,7 +26109,7 @@
         "internal/tui/wizards.go"
       ]
     },
-    "follow it with `mj review status --session %s`": {
+    "follow it with `%s`": {
       "in": [
         "internal/cli/api_commands.go"
       ]
@@ -26282,7 +26386,7 @@
         "internal/setup/doctor.go"
       ]
     },
-    "input is pending; inspect it with `mj elicitations --session %s`, answer with `mj respond --session %s --elicitation <id> '<json>'`, or use `mj prompt --return-on-input`": {
+    "input is pending; inspect it with `%s`, answer with `%s`, or use `%s`": {
       "in": [
         "internal/cli/api_commands.go"
       ]
@@ -26534,7 +26638,7 @@
         "internal/cli/main.go"
       ]
     },
-    "it finishes in the background; check removal with `mj sessions --session %s`": {
+    "it finishes in the background; check removal with `%s`": {
       "in": [
         "internal/cli/api_commands.go"
       ]
@@ -27098,7 +27202,7 @@
         "internal/cli/api_commands.go"
       ]
     },
-    "mj new: there is no target named %q. This instance has no targets (see `mj hosts`).": {
+    "mj new: there is no target named %q. This instance has no targets (see `%s`).": {
       "in": [
         "internal/cli/api_commands.go"
       ]
@@ -27312,7 +27416,7 @@
         "internal/server/server_api_checkpoints.go"
       ]
     },
-    "name the session as an option: `mj suspend --session %s`": {
+    "name the session as an option: `%s`": {
       "in": [
         "internal/cli/api_commands.go"
       ]
@@ -27897,7 +28001,7 @@
         "internal/tui/session_usage_report.go"
       ]
     },
-    "only committed work was pushed; uncommitted changes stay in the session (`mj diff --session %s` shows all of its work)": {
+    "only committed work was pushed; uncommitted changes stay in the session (`%s` shows all of its work)": {
       "in": [
         "internal/cli/api_commands.go"
       ]
@@ -28512,6 +28616,11 @@
         "internal/core/config_harness.go"
       ]
     },
+    "profile authentication failed: sign in again or update the API key": {
+      "in": [
+        "internal/profilecatalog/profile_config.go"
+      ]
+    },
     "profile detection cancelled": {
       "in": [
         "internal/setup/setup_startup.go"
@@ -28770,7 +28879,7 @@
         "internal/chat/chat_attachments.go"
       ]
     },
-    "read cleanup warnings with `mj notices --session %s`": {
+    "read cleanup warnings with `%s`": {
       "in": [
         "internal/cli/api_commands.go"
       ]
@@ -29439,7 +29548,7 @@
         "internal/cli/daemon.go"
       ]
     },
-    "run `mj doctor --json --smoke` to verify a disposable sandbox": {
+    "run `%s` to verify a disposable sandbox": {
       "in": [
         "internal/setup/doctor_ssh.go"
       ]
@@ -32475,7 +32584,7 @@
         "internal/cli/api_commands.go"
       ]
     },
-    "watch it with `mj wait --session %s`": {
+    "watch it with `%s`": {
       "in": [
         "internal/cli/api_commands.go"
       ]
@@ -32670,6 +32779,11 @@
       "in": [
         "internal/cli/dashboard_run.go",
         "internal/cli/dashboard_workspace_settings.go"
+      ]
+    },
+    "workspace name or ID cannot be empty": {
+      "in": [
+        "internal/cli/workspaces_export.go"
       ]
     },
     "workspace pane sizes": {

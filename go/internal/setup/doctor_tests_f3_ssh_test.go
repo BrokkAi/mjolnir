@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
 )
 
@@ -851,5 +852,65 @@ func TestLocalGithubSSHProbeRunsThroughGuard(t *testing.T) {
 	}
 	if _, err := os.Stat(marker); err != nil {
 		t.Fatalf("ssh did not run: %v", err)
+	}
+}
+
+func TestSSHDoctorAdviceNamesInstance(t *testing.T) {
+	defer l10n.Configure(string(l10n.Active()))
+	ssh := core.SshTargetFromSshConnection(f3Ptr(sshConnection()))
+	config := core.DefaultConfig()
+	config.Targets["remote"] = core.TargetTemplateSshNitro{SSH: sshConnection(), ContainerTemplate: container("ubuntu:24.04")}
+	for _, tc := range []struct{ language, instance, command string }{
+		{"en", "", "mj"},
+		{"en", "-work", "mj --instance=-work"},
+		{"es", "-work", "mj --instance=-work"},
+	} {
+		t.Run(tc.language+tc.instance, func(t *testing.T) {
+			t.Setenv("MJ_INSTANCE", tc.instance)
+			l10n.Configure(tc.language)
+			want := func(text, args string) {
+				t.Helper()
+				command := "`" + tc.command + " " + args + "`"
+				if !strings.Contains(text, command) {
+					t.Errorf("missing %q in %q", command, text)
+				}
+			}
+			sshd := newFakeExecutor(respond(output("maxsessions 10\nmaxstartups 10:30:100\n")))
+			want(f3Remediation(t, sshdCheck("remote", &ssh, sshd)), "doctor")
+			noPassword := f3Exit(128, "", "no password")
+			for _, responses := range [][]fakeResponse{
+				{f3Rewritten(), f3Unrewritten(), f3Greeting(), noPassword},
+				{f3Rewritten(), f3Unrewritten(), f3Denied(), f3Credential()},
+				{f3Unrewritten(), f3Unrewritten(), f3Denied(), noPassword},
+			} {
+				check, _ := f3RunGithubAccess(responses...)
+				want(f3Remediation(t, check), "doctor")
+			}
+
+			want(notChecked("ds8bit", "offline").Detail, "doctor")
+			large := catalogOpenrouter(LargeCatalog + 1)
+			want(f3Remediation(t, catalogCheckOf(t, nil, large)), "models --profile ds8bit --unrestricted")
+			profile := catalogProfile("missing")
+			want(f3Remediation(t, catalogCheck("-work", &profile, &large)), "models --profile=-work --unrestricted")
+
+			podman := sshPodmanProbeExecutor(t, lingerProbe{0, "yes\n", ""})
+			ready, _ := sshPodmanCheck("remote", &ssh, "ubuntu:24.04", newSSHReachability(podman), podman, false)
+			want(ready.Detail, "doctor --json --smoke")
+			limits := newFakeExecutor(respond(output("keys.used=10\nkeys.quota=4096\ninotify.max_user_instances=128\nmaxstartups=10:30:100\n")))
+			advice := f3Remediation(t, sshPodmanLimitsCheck("remote", &ssh, limits))
+			want(advice, "ec2 create")
+			want(advice, "ec2 tune")
+
+			nitro := func(firecracker string, inspect ...fakeResponse) DoctorCheck {
+				executor := newFakeExecutor(append([]fakeResponse{respond(output("")), respond(output(nitroReport(49152, firecracker)))}, inspect...)...)
+				return sshNitroCheck(&config, "remote", &ssh, newSSHReachability(executor), executor, false)
+			}
+			want(nitro("1.18.0", respond(output("sha256:0123"))).Detail, "doctor --json --smoke")
+			inspectFailure := nitro("1.18.0", respond(failed("inspect failed")))
+			want(f3Remediation(t, inspectFailure), "doctor")
+			missing := nitro("")
+			want(missing.Detail, "ec2 create --runtime nitro")
+			want(f3Remediation(t, missing), "ec2 create --runtime nitro")
+		})
 	}
 }

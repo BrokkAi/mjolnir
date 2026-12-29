@@ -23,6 +23,7 @@ import (
 
 	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/review"
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 	"github.com/BrokkAi/mjolnir/go/internal/sessiontypes"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
@@ -866,15 +867,16 @@ func TestUnparkStoppedByShutdownReportsNoFailedWake(t *testing.T) {
 		t.Fatal(err)
 	}
 	const (
-		stoppedChild   = "66666666666666666666666666666666"
-		failedChild    = "88888888888888888888888888888888"
-		cancelledChild = "99999999999999999999999999999999"
-		handedOffChild = "77777777777777777777777777777777"
-		preparingChild = "44444444444444444444444444444444"
-		gateChild      = "33333333333333333333333333333333"
+		unrecordedChild = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+		stoppedChild    = "66666666666666666666666666666666"
+		failedChild     = "88888888888888888888888888888888"
+		cancelledChild  = "99999999999999999999999999999999"
+		handedOffChild  = "77777777777777777777777777777777"
+		preparingChild  = "44444444444444444444444444444444"
+		gateChild       = "33333333333333333333333333333333"
 	)
 	// The work below never runs the worker, so the children need no target.
-	children := []string{stoppedChild, failedChild, cancelledChild, handedOffChild, preparingChild, gateChild}
+	children := []string{unrecordedChild, stoppedChild, failedChild, cancelledChild, handedOffChild, preparingChild, gateChild}
 	for _, id := range children {
 		child := runtimeTestSession(id, workspace.ID, core.SessionStateParked)
 		subagent := runtimeTestSubagent(id, parkTestParent)
@@ -890,6 +892,7 @@ func TestUnparkStoppedByShutdownReportsNoFailedWake(t *testing.T) {
 	previous := slog.Default()
 	t.Cleanup(func() { slog.SetDefault(previous) })
 	pending := fmt.Errorf("check whether the failed unpark worker exited: interrupted: %w", controller.ErrWakeBootPending)
+	unrecorded := fmt.Errorf("%w (could not record failed wake: disk I/O error)", errors.New("the worker exited: startup failed"))
 	// The handoff closes the gate, so it runs last.
 	for _, spec := range []struct {
 		name         string
@@ -904,6 +907,7 @@ func TestUnparkStoppedByShutdownReportsNoFailedWake(t *testing.T) {
 		{"daemon stop", stoppedChild, pending, false, false, false, false, 0},
 		{"daemon stop before launch", preparingChild, nil, false, false, true, false, 0},
 		{"session gate closed before launch", gateChild, nil, false, false, true, true, 0},
+		{"daemon stop after known unrecorded failure", unrecordedChild, unrecorded, false, false, false, false, 1},
 		{"failure", failedChild, errors.New("worker exited before it was ready"), false, false, false, false, 1},
 		{"owner cancel", cancelledChild, pending, true, false, false, false, 1},
 		{"handoff", handedOffChild, pending, false, true, false, false, 0},
@@ -1069,6 +1073,8 @@ func TestShutdownInterruptsAStopThatHangsAndLeavesItToTheNextDaemon(t *testing.T
 	upgrades := WorkerUpgradeCoordinatorSpawn(channels.Control, recovery)
 	state := runtimeStateNewWithControllerLoader(channels.Control, loaded, recovery, upgrades.Observer(), controller.ControllerLoad)
 
+	// The idle park must reach the worker, past the review startup gate.
+	reviewHostReady(t, state)
 	parks := make(chan error, 3)
 	go func() {
 		cause := "startup rejected"
@@ -1323,5 +1329,31 @@ func TestShutdownInterruptsTheRollbackOfACreateAndTheNextDaemonFinishesIt(t *tes
 		if _, err := os.Stat(filepath.Join(root, id)); !errors.Is(err, os.ErrNotExist) {
 			t.Fatalf("session %s: the worker root is still there: %v", id, err)
 		}
+	}
+}
+
+func TestHousekeepingParkWaitsForOpenReview(t *testing.T) {
+	if !inIsolatedParkedTest(t) {
+		return
+	}
+	installIsolatedWriter(t)
+	parent := runtimeTestSession(parkTestParent, core.DefaultWorkspaceID, core.SessionStateRunning)
+	parkedMust(t, store.SaveSession(&parent))
+	child := runtimeTestSession(parkTestChild, parent.WorkspaceID, core.SessionStateRunning)
+	subagent := runtimeTestSubagent(child.ID, parent.ID)
+	parkedMust(t, store.SaveSubagentSession(&child, &subagent))
+	reviewer := runtimeTestSession("reviewer", parent.WorkspaceID, core.SessionStateDisconnected)
+	relation := runtimeTestSubagent(reviewer.ID, parkTestChild)
+	relation.Kind = core.SubagentKindReviewer
+	parkedMust(t, store.RegisterSubagentWithStartup(&reviewer, &relation, nil, nil, nil, true))
+	id := "park-review"
+	driver, _ := review.TurnReviewDriverStart(core.TurnReviewSeed{Task: "review", UserMessages: []core.UserMessage{}, Declined: []core.ReviewOverride{}}, id, 1)
+	driver.DeltaCaptured([]core.RepoDelta{{Root: t.TempDir(), CurrentTree: "new", Patch: "+change", ChangedLines: 1}})
+	group := core.ActiveReviewGroup{Driver: driver.Snapshot(), Reviewers: []core.ResolvedReviewSettings{{}}, Registrations: []core.ReviewerRegistration{{Role: "reviewer-1", RequestKey: relation.RequestKey, ChildSessionID: &reviewer.ID}}}
+	parkedMust(t, store.SaveTurnReviewState(parkTestChild, &core.TurnReviewState{OpenReviews: []core.OpenReview{{Active: &id, ActiveGroup: &group}}}))
+	state, _, _ := testRuntimeStateLoadingTheStoreWithLiveRecovery(t)
+	pollDaemonTest(t, 10*time.Second, "review restoration", func() bool { _, ok := state.ReviewHost().View(parkTestChild); return ok })
+	if got := parkOutcomeOf(t, t.Context(), state); got != controller.ParkOutcomeBusy {
+		t.Fatal(got)
 	}
 }

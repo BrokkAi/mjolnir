@@ -555,6 +555,7 @@ func reviewerLaunch(spec *LaunchSpec) (ReviewerLaunch, error) {
 	if err != nil {
 		return ReviewerLaunch{}, err
 	}
+	supervisor.DecisionHarness = ""
 	switch spec.Harness {
 	case core.HarnessKindMcode:
 		// mcode's session instructions ride on the supervisor's arguments;
@@ -602,12 +603,7 @@ func reviewerLaunch(spec *LaunchSpec) (ReviewerLaunch, error) {
 // ACP's additional directories included. This flag drops only that question:
 // every edit and shell command still asks, and is refused.
 func reviewerCopilotArgs(args []string) []string {
-	const acp, readable = " --acp", " --acp --allow-all-paths"
-	if len(args) == 2 && args[0] == "-c" {
-		// The launch script for a target's own Copilot.
-		return []string{args[0], strings.ReplaceAll(args[1], acp, readable)}
-	}
-	return append(slices.Clone(args), "--allow-all-paths")
+	return bridgeFlags(args, "--acp", "--allow-all-paths")
 }
 
 func reviewerRemoveDirectory(directory string) {

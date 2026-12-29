@@ -459,10 +459,13 @@ func (c AwsCredentials) Install(home, targetHome string) (CredentialSnapshot, er
 	if err != nil {
 		return CredentialSnapshot{}, err
 	}
-	if err := AtomicWrite(filepath.Join(home, AwsCredentialsConfigFile), configuration); err != nil {
+	if err := CreateCredentialDirectory(home); err != nil {
 		return CredentialSnapshot{}, err
 	}
-	if err := AtomicWrite(filepath.Join(home, AwsCredentialsEmptyCredentialsFile), []byte{}); err != nil {
+	if err := AtomicWriteExisting(filepath.Join(home, AwsCredentialsConfigFile), configuration); err != nil {
+		return CredentialSnapshot{}, err
+	}
+	if err := AtomicWriteExisting(filepath.Join(home, AwsCredentialsEmptyCredentialsFile), []byte{}); err != nil {
 		return CredentialSnapshot{}, err
 	}
 	// The scope record goes first, so the secret is never published without
@@ -473,13 +476,13 @@ func (c AwsCredentials) Install(home, targetHome string) (CredentialSnapshot, er
 		if err != nil {
 			return CredentialSnapshot{}, fmt.Errorf("encode AWS credential scope: %w", err)
 		}
-		if err := AtomicWrite(filepath.Join(home, AwsCredentialsScopeFile), record); err != nil {
+		if err := AtomicWriteExisting(filepath.Join(home, AwsCredentialsScopeFile), record); err != nil {
 			return CredentialSnapshot{}, err
 		}
 	} else if err := removeIfPresent(filepath.Join(home, AwsCredentialsScopeFile)); err != nil {
 		return CredentialSnapshot{}, err
 	}
-	if err := AtomicWrite(filepath.Join(home, AwsCredentialsSharedCredentialsFile), bytes); err != nil {
+	if err := AtomicWriteExisting(filepath.Join(home, AwsCredentialsSharedCredentialsFile), bytes); err != nil {
 		return CredentialSnapshot{}, err
 	}
 	return AwsCredentialsSnapshot(bytes), nil

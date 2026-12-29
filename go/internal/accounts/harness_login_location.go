@@ -3,7 +3,6 @@ package accounts
 import (
 	"context"
 	"fmt"
-	"os"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/harnessinstall"
@@ -13,15 +12,8 @@ import (
 // environment, including the profile's configured home and any ambient tool
 // environment the harness' shebangs and child tools need.
 func locatedLogin(ctx context.Context, profile *core.HarnessProfile) (harnessinstall.Located, map[string]string, error) {
-	_, statErr := os.Stat(profile.Home)
-	createdHome := statErr != nil
-	if err := os.MkdirAll(profile.Home, 0o777); err != nil {
+	if err := core.CreateCredentialDirectory(profile.Home); err != nil {
 		return harnessinstall.Located{}, nil, fmt.Errorf("create the harness profile home %s for sign-in: %w", profile.Home, err)
-	}
-	if createdHome {
-		if err := os.Chmod(profile.Home, 0o700); err != nil {
-			return harnessinstall.Located{}, nil, fmt.Errorf("restrict permissions on the harness profile home %s: %w", profile.Home, err)
-		}
 	}
 	environment := configuredLoginEnvironment(profile)
 	// A login or managed setup runs in the person's terminal, not in an

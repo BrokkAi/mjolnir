@@ -666,7 +666,7 @@ func saveLogin(home string, document any, grant *tokenGrant, now int64) error {
 		return err
 	}
 	body = append(body, '\n')
-	if err := core.AtomicWrite(filepath.Join(home, "auth.json"), body); err != nil {
+	if err := core.AtomicWriteExisting(filepath.Join(home, "auth.json"), body); err != nil {
 		return fmt.Errorf("save the refreshed Muse login: %w", err)
 	}
 	return nil

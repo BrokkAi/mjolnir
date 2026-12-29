@@ -5956,6 +5956,8 @@ BEGIN SELECT RAISE(ABORT, 'injected migration failure'); END;`)
 		{pruneSupersededStartupStepsSQL, []string{"SCAN old USING COVERING INDEX startup_steps_session_sequence", "SEARCH latest USING COVERING INDEX startup_steps_session_sequence"}, nil},
 		{nextStartupStepSessionSQL, []string{"SEARCH step USING COVERING INDEX startup_steps_session_sequence (session_id>?)"}, []any{""}},
 		{pruneOrphanedStartupStepsSQL, []string{"SEARCH startup_steps USING COVERING INDEX startup_steps_session_sequence (session_id=?)"}, []any{"", 1}},
+		// The prune starts from pending rows and probes sessions by key: its cost must not grow with the stopped sessions ever created.
+		{stoppedChildrenWithPendingMessagesSQL, []string{"SCAN mailbox_outbox USING INDEX mailbox_outbox_pending_target", "SEARCH s USING INDEX sqlite_autoindex_sessions_1 (session_id=?)", "SEARCH o EXISTS USING INDEX mailbox_outbox_pending_target (target_session_id=?)"}, nil},
 	} {
 		rows, err := connection.Query("EXPLAIN QUERY PLAN "+tc.query, tc.arguments...)
 		schemaTestMust(t, err)

@@ -836,7 +836,11 @@ func (h *windowsLaunchHost) Execute(command *core.CommandSpec) (core.CommandOutp
 	if line == "echo %PROCESSOR_ARCHITECTURE%" {
 		stdout = []byte("AMD64\r\n")
 	}
-	return core.CommandOutput{Status: 0, Stdout: stdout, Stderr: []byte{}}, nil
+	stderr := []byte{}
+	if strings.Contains(line, "--hel-run") {
+		stderr = []byte("hel-run-start\n\nhel-run-exit: 0\n")
+	}
+	return core.CommandOutput{Status: 0, Stdout: stdout, Stderr: stderr}, nil
 }
 
 func (h *windowsLaunchHost) ExecuteWithStdin(command *core.CommandSpec, input io.Reader) (core.CommandOutput, error) {
@@ -1183,19 +1187,20 @@ func TestRefreshProfileMemorySeed(t *testing.T) {
 	session.Target = core.TargetLocatorLocalBare{WorkerRoot: root}
 	session.TargetTemplateID = "localhost"
 	workerLaunchMust(t, store.SaveSession(&session))
-	refresh := func() {
+	stage := func(kind workerstaging.WorkerFilePreparationKind) {
 		t.Helper()
 		state := workerLaunchValue[core.StateState](t)(store.LoadState())
 		store.WorkerTestScope(context.Background(), id, func(ctx context.Context) struct{} {
-			preparation := workerstaging.WorkerFilePreparation{Kind: workerstaging.WorkerFilePreparationRefreshProfile, CheckMemoryReplica: true}
+			preparation := workerstaging.WorkerFilePreparation{Kind: kind, CheckMemoryReplica: true}
 			_, _, err := StageWorkerFilesFor(ctx, &config, &state, id, &backend, root, core.ProcessExecutor{}, preparation, workerstaging.LaunchHistoryStored{}, nil)
 			workerLaunchMust(t, err)
 			return struct{}{}
 		})
 	}
-	// Publish the previous launch and ownership using the normal staging path.
-	refresh()
+	// Publish the previous launch and ownership using the initial install path.
+	stage(workerstaging.WorkerFilePreparationInstall)
 	settings := workerLaunchValue[string](t)(core.CurrentLocalWorkerSettingsPath(root))
+	originalSettings := string(workerLaunchReadFile(t, settings))
 	memory := workerLaunchValue[core.WorkerLaunchConfig](t)(core.WorkerLaunchConfigRead(settings)).ProjectMemory
 	seed := core.ProjectMemorySeedRoot(memory.BaselineRoot)
 	workerLaunchMust(t, os.RemoveAll(seed))
@@ -1212,6 +1217,7 @@ func TestRefreshProfileMemorySeed(t *testing.T) {
 		"missing replica", "changed replica", "corrupt replica", "stale seed",
 		"different project", "different root", "profile swap",
 	} {
+		workerLaunchWriteFile(t, settings, originalSettings)
 		workerLaunchMust(t, os.RemoveAll(seed))
 		workerLaunchMust(t, core.RenderMemoryTree(memory.Root, &tree, false))
 		workerLaunchWriteFile(t, record, string(data))
@@ -1247,7 +1253,7 @@ func TestRefreshProfileMemorySeed(t *testing.T) {
 			session.LastProfile = "other"
 			workerLaunchMust(t, store.SaveSession(&session))
 		}
-		refresh()
+		stage(workerstaging.WorkerFilePreparationRefreshProfile)
 		if scenario == "intact" {
 			if _, err := os.Lstat(seed); !errors.Is(err, os.ErrNotExist) {
 				t.Errorf("intact refresh should omit seed, lstat returned %v", err)

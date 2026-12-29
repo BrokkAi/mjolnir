@@ -1,0 +1,15 @@
+Export a workspace's sessions to a new instance database
+
+Usage: mj workspaces export [OPTIONS] <--dest-instance <DEST_INSTANCE>|--dest-data-dir <DEST_DATA_DIR>> [WORKSPACE]
+
+Arguments:
+  [WORKSPACE]  Workspace name or ID to export; defaults to the sole workspace
+
+Options:
+      --dest-instance <DEST_INSTANCE>  Destination instance name
+  -i, --instance <NAME>                Isolate configuration, database, daemon, and logs under `instances/<name>`. This is a different `mj` world, not a harness profile; explicit `MJ_CONFIG_DIR`/`MJ_DATA_DIR` still take precedence [env: MJ_INSTANCE=]
+      --dest-data-dir <DEST_DATA_DIR>  Override the destination data directory
+      --no-splash                      Start the dashboard without the animated startup splash, for example over a slow remote connection [env: MJ_NO_SPLASH=]
+      --remove                         Remove exported sessions, history, and files from the source instance after export succeeds
+      --json                           Print the response as JSON instead of text
+  -h, --help                           Print help

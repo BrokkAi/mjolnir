@@ -198,6 +198,52 @@ func TestKimiProfilePrepPreservesConfiguredRulesAndIsIdempotent(t *testing.T) {
 
 // Hard-won: 3ab26c4b9: Kimi prompted for its own project history tools.
 func TestKimiMCPRulesFollowLaunchAndPreserveUserRules(t *testing.T) {
+	t.Run("native question follows decision grant", func(t *testing.T) {
+		_, home := ghRulesStagedProfile(t)
+		path := filepath.Join(home, "config.toml")
+		original := "[tools]\nother = true\ndisabled = ['Write']\n"
+		ghRulesWrite(t, path, original)
+		parent := workerSocket(core.SubagentMcpRoleParent)
+		child := workerSocket(core.SubagentMcpRoleChild)
+		spec := LaunchSpec{Harness: core.HarnessKindKimi, ExecutionPolicy: core.ExecutionPolicyUnconstrained}
+		apply := func(socket *SubagentMcpSocket) {
+			t.Helper()
+			spec.SubagentMCPSocket = socket
+			if err := configureKimiMCPRules(home, &spec); err != nil {
+				t.Fatal(err)
+			}
+		}
+		check := func(home, want string) {
+			t.Helper()
+			got, err := readStagedTOML(filepath.Join(home, "config.toml"), "read config")
+			if err != nil {
+				t.Fatal(err)
+			}
+			expected, err := core.TOMLTableFromStr(want)
+			if err != nil || !reflect.DeepEqual(got["tools"], expected["tools"]) {
+				t.Fatalf("tools %v, want %s (%v)", got["tools"], want, err)
+			}
+		}
+		apply(&parent)
+		apply(&parent)
+		check(home, "[tools]\nother = true\ndisabled = ['Write', 'AskUserQuestion']\nmjolnir_disabled_question = true")
+		env := map[string]string{"KIMI_CODE_HOME": home}
+		if err := reviewerStageHome(t.TempDir(), &spec, env, nil); err != nil {
+			t.Fatal(err)
+		}
+		check(env["KIMI_CODE_HOME"], original)
+		apply(&child)
+		check(home, original)
+		for _, user := range []string{"['AskUserQuestion']", "'malformed'", "[123]"} {
+			before := "[tools]\ndisabled = " + user + "\n"
+			ghRulesWrite(t, path, before)
+			apply(&parent)
+			apply(nil)
+			if got := ghRulesRead(t, path); got != before {
+				t.Fatalf("user config %q changed to %q", before, got)
+			}
+		}
+	})
 	t.Run("single rule table", func(t *testing.T) {
 		_, home := ghRulesStagedProfile(t)
 		path := filepath.Join(home, "config.toml")
