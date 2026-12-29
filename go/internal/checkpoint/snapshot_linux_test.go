@@ -5,6 +5,7 @@
 package checkpoint
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"slices"
@@ -15,6 +16,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 )
 
 // Hard-won: #1635: snapshot packing failed with EXDEV when repository and capture directory were on different filesystems.
@@ -324,5 +326,58 @@ func TestPrivateIndexKeepsEditWhenIndexReplacedDuringCopy(t *testing.T) {
 	out := snapMust(gitSuccess(fileGit{}, checkout, &GitCommand{Arguments: []string{"diff", "--name-only"}, Env: [][2]string{{"GIT_INDEX_FILE", copied.path}}}, "diff private index"))
 	if strings.TrimSpace(string(out)) != "file" {
 		t.Fatalf("git diff --name-only = %q, want file", out)
+	}
+}
+
+// Linux permits paths that Git can track but a checkpoint cannot encode.
+func TestSuspendPreflightScopesNonUTF8CheckoutPaths(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct{ kind, lane, path, action string }{
+		{"worktree", "", "lane-\xff", "Move the worktree"},
+		{"submodule", "", "lib-\xff", "stage the change"},
+		{"nested submodule", "lane", "lib-\xff", "stage the change"},
+	} {
+		t.Run(tc.kind, func(t *testing.T) {
+			t.Parallel()
+			root := newSnapRepoIn(core.ShortTempDir(t), "sha1").checkout
+			if tc.lane != "" {
+				snapGit(root, "worktree", "add", "--detach", tc.lane, "HEAD")
+			}
+			if tc.kind == "worktree" {
+				snapGit(root, "worktree", "add", "--detach", tc.path, "HEAD")
+			} else {
+				module := newSnapRepoIn(core.ShortTempDir(t), "sha1")
+				snapGit(filepath.Join(root, tc.lane), "submodule", "add", "--name", "lib", module.origin, tc.path)
+			}
+			key := core.CheckoutKey{RepositoryID: "project", CheckoutPath: tc.lane}
+			_, err := SuspendPreflight(&core.WorkerSuspendPreflightSpec{
+				Repositories: []core.WorkerPreflightRepo{
+					{ID: "first", Path: newSnapRepoIn(core.ShortTempDir(t), "sha1").checkout},
+					{ID: key.RepositoryID, Path: root},
+				},
+			}, SystemGit{})
+			var refusal core.Refusal
+			if !errors.As(err, &refusal) || refusal.Kind() != core.RefusalKindPrecondition {
+				t.Fatalf("expected a repairable path error, got %q", err)
+			}
+			if cause := refusal.Unwrap(); cause == nil || !strings.Contains(cause.Error(), tc.path) {
+				t.Errorf("missing private path diagnostic: %q", cause)
+			}
+			if !strings.Contains(refusal.Message(), tc.action) {
+				t.Errorf("missing repair instruction %q in %q", tc.action, refusal.Message())
+			}
+			want := key.ScopedPath(tc.path)
+			seen := map[string]bool{}
+			for _, language := range []l10n.Language{"en", "es", "fr", "pt-BR"} {
+				message := refusal.MessageIn(l10n.For(language))
+				if !utf8.ValidString(message) || strings.Contains(message, root) || seen[message] {
+					t.Errorf("unsafe or untranslated %s message: %q", language, message)
+				}
+				seen[message] = true
+				if !strings.Contains(message, want) || !strings.Contains(message, "UTF-8") {
+					t.Errorf("%s message should explain how to fix %q: %q", language, want, message)
+				}
+			}
+		})
 	}
 }

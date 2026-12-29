@@ -32,6 +32,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 )
 
 const rawNotice = "raw checkout is kept; teardown audits are skipped; untracked files and unsupported Git state do not travel with the snapshot"
@@ -5873,6 +5874,16 @@ func problemLines(problems string) []string {
 	return slices.DeleteFunc(strings.Split(problems, "\n"), func(line string) bool { return strings.TrimSpace(line) == "" })
 }
 
+// Only name a path the caller can repair inside this checkout. Other archive
+// validation failures stay private.
+func checkSnapshotPath(key CheckoutKey, path string, remedy l10n.Text) error {
+	_, err := slashPath(path)
+	if err != nil && !utf8.ValidString(path) && validateWorktreeRelativePath(path) == nil {
+		return core.RefusalPreconditionf(remedy, formatScopedPath(key, path)).Wrap(err)
+	}
+	return err
+}
+
 // inventoryCollect inventories one checkout (the inner `collect` of
 // Rust's workspace_inventory_scoped).
 func inventoryCollect(runner GitCommandRunner, checkout string, raw bool, nested []string, key CheckoutKey, originOverride *string, historyCutoff bool) (WorkspaceInventory, error) {
@@ -5894,8 +5905,8 @@ func inventoryCollect(runner GitCommandRunner, checkout string, raw bool, nested
 		modulePaths = append(modulePaths, module.Path)
 	}
 	for _, path := range modulePaths {
-		if _, err := slashPath(path); err != nil {
-			return WorkspaceInventory{}, fmt.Errorf("snapshot paths must be UTF-8; rename %s: %w", path, err)
+		if err := checkSnapshotPath(key, path, "The submodule path %s is not valid UTF-8. Change it to a UTF-8 path in Git, stage the change and try again."); err != nil {
+			return WorkspaceInventory{}, err
 		}
 	}
 	paths = append(paths, submodules.untracked...)
@@ -6049,8 +6060,8 @@ func workspaceInventoryScoped(runner GitCommandRunner, checkout string, ownershi
 		return WorkspaceInventory{}, err
 	}
 	for _, tree := range nested {
-		if _, err := slashPath(tree.relative); err != nil {
-			return WorkspaceInventory{}, fmt.Errorf("snapshot paths must be UTF-8; rename %s: %w", tree.relative, err)
+		if err := checkSnapshotPath(key, tree.relative, "The linked worktree path %s is not valid UTF-8. Move the worktree to a UTF-8 path in Git and try again."); err != nil {
+			return WorkspaceInventory{}, err
 		}
 	}
 	var rootChildren []string
