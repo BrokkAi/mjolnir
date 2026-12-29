@@ -3024,7 +3024,8 @@ func createManagedWorktreeAt(executor core.CommandExecutor, worktree *core.Manag
 		return err
 	}
 	if worktree.Kind == core.ManagedCheckoutKindClone {
-		_, err := createManagedCloneWithSnapshot(executor, worktree, cloneSeedModeFreshBranch{exact: exact}, githubToken)
+		seed := cloneSeedModeFreshBranch{exact: exact, restoring: requirement == primaryCheckoutRequirementAny}
+		_, err := createManagedCloneWithSnapshot(executor, worktree, seed, githubToken)
 		return err
 	}
 	if requirement == primaryCheckoutRequirementClean {
@@ -3085,7 +3086,12 @@ func createManagedWorktreeAt(executor core.CommandExecutor, worktree *core.Manag
 //sumtype:decl
 type cloneSeedMode interface{ isCloneSeedMode() }
 
-type cloneSeedModeFreshBranch struct{ exact *core.ExactCheckout }
+type cloneSeedModeFreshBranch struct {
+	exact *core.ExactCheckout
+	// Repair can rebuild a missing checkout before applying its checkpoint.
+	// A failed repair must leave that checkpoint's pins in place.
+	restoring bool
+}
 
 type cloneSeedModeFreshHead struct{}
 
@@ -3286,6 +3292,7 @@ func createManagedCloneWithSnapshot(executor core.CommandExecutor, checkout *cor
 		return nil, err
 	}
 	published := false
+	var launchPins []string
 	seedFromSource := true
 	objectFormat, snapshot := cloneSeedModeSnapshotObjectFormat(mode)
 	var exact *core.ExactCheckout
@@ -3402,9 +3409,23 @@ func createManagedCloneWithSnapshot(executor core.CommandExecutor, checkout *cor
 			if err := initializeManagedClone(executor, checkout, staging, objectFormat); err != nil {
 				return nil, err
 			}
-			for _, id := range cutoffRoots {
-				if !core.IsObjectID(id) {
-					return nil, errors.New("invalid history cutoff prerequisite")
+			sessionID, ok := core.ProjectFileName(checkout.WorktreeRoot)
+			if !ok {
+				return nil, errors.New("cutoff clone has no session ID")
+			}
+			refs, err := cutoffSourceRefs(sessionID, cutoffRoots)
+			if err != nil {
+				return nil, err
+			}
+			// The checkpoint omits these objects. Keep them in the source
+			// before the first fetch, even if its branches move later.
+			for i, ref := range refs {
+				if _, err := managedGitStdout(executor, checkout.Target, checkout.SourceRepository,
+					[]string{"--git-dir=.git", "update-ref", "--no-deref", ref, cutoffRoots[i]}, "pin cutoff commit in source"); err != nil {
+					return nil, err
+				}
+				if seed, fresh := mode.(cloneSeedModeFreshBranch); fresh && !seed.restoring {
+					launchPins = append(launchPins, ref)
 				}
 			}
 			if err := seedCloneFromSource(executor, checkout, staging, false, cutoffRoots...); err != nil {
@@ -3527,6 +3548,11 @@ func createManagedCloneWithSnapshot(executor core.CommandExecutor, checkout *cor
 		cleanup = checkout.WorktreeRoot
 	}
 	if createErr != nil {
+		if !published && len(launchPins) != 0 {
+			if err := deleteCutoffSourceRefs(executor, checkout, launchPins); err != nil {
+				slog.Warn("failed to remove cutoff pins after clone creation failed", "checkout", checkout.WorktreeRoot, "error", err)
+			}
+		}
 		if _, err := targets.RemoveTreeOnManagedTarget(executor, checkout.Target, cleanup, "remove failed managed clone staging directory"); err != nil {
 			return nil, fmt.Errorf("%w (creating the clone failed first: %v)", err, createErr)
 		}
@@ -5483,15 +5509,38 @@ func preserveRetainedManagedWorktreeBranch(executor core.CommandExecutor, worktr
 	return "", fmt.Errorf("check retained managed worktree recovery ref failed with status %d: %s", output.Status, strings.TrimSpace(lossyText(output.Stderr)))
 }
 
+func cutoffSourceRefs(sessionID string, roots []string) ([]string, error) {
+	if err := core.ValidateSessionID(sessionID); err != nil {
+		return nil, err
+	}
+	refs := make([]string, len(roots))
+	for i, oid := range roots {
+		if !core.IsObjectID(oid) {
+			return nil, errors.New("invalid history cutoff prerequisite")
+		}
+		refs[i] = "refs/mj/cutoff/" + sessionID + "/" + oid
+	}
+	return refs, nil
+}
+
+func deleteCutoffSourceRefs(executor core.CommandExecutor, worktree *core.ManagedWorktree, refs []string) error {
+	var failures error
+	for _, ref := range refs {
+		_, err := managedGitStdout(core.NewShutdownOnly(executor), worktree.Target, worktree.SourceRepository,
+			[]string{"--git-dir=.git", "update-ref", "--no-deref", "-d", ref}, "remove cutoff pin from source")
+		failures = errors.Join(failures, err)
+	}
+	return failures
+}
+
 // Whether retiring a managed clone still depends on its launch commit in
 // `source_repository`.
 //
 // Legacy checkpoints resume a clone by re-cloning `source_repository` and
 // selecting `base_commit`, so retiring the clone requires that commit to
-// remain reachable there. `OriginDelta` checkpoints seed from `origin` and
-// carry every other required object in their pack, and permanent destroys or
-// rollbacks do not retain a legacy recovery checkpoint, so they do not depend
-// on `source_repository`.
+// remain reachable there. Ordinary origin deltas seed from origin and carry
+// other required objects in their pack. A bare cutoff delta instead relies
+// on refs/mj/cutoff/<session-id>/ in SourceRepository until Destroy.
 type cloneRetirementPrerequisite int
 
 const (

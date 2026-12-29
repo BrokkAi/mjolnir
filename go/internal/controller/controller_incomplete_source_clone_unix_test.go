@@ -330,7 +330,7 @@ func TestManagedCloneRestoringACutoffSnapshotOfAShallowCheckoutTakesNothingFromO
 		Kind:                   core.ManagedCheckoutKindClone,
 		SourceProjectDirectory: source,
 		SourceRepository:       source,
-		WorktreeRoot:           filepath.Join(source, ".mj/clones/cutoff"),
+		WorktreeRoot:           filepath.Join(source, ".mj/clones/cutoff-session"),
 		Branch:                 "session",
 		Target:                 core.ManagedWorktreeTargetLocal{},
 		BaseCommit:             &cutoff,

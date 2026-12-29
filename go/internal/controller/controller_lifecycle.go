@@ -4643,6 +4643,7 @@ func (c *Controller) destroyStoppedSessionSteps(ctx context.Context, sessionID s
 	if err := removeSessionMirrorData(sessionID); err != nil {
 		return "", false, err
 	}
+	releaseDestroyedSessionPins(&session, executor)
 	attachments, err := core.AttachmentStoreController(sessionID)
 	if err != nil {
 		return "", false, err
@@ -5196,6 +5197,7 @@ func (c *Controller) forceDestroySessionSteps(ctx context.Context, sessionID str
 		if err := removeSessionMirrorData(sessionID); err != nil {
 			return DestroyOutcome{}, err
 		}
+		releaseDestroyedSessionPins(&session, executor)
 		attachments, err := core.AttachmentStoreController(sessionID)
 		if err != nil {
 			return DestroyOutcome{}, err
@@ -5268,6 +5270,37 @@ func (g cancellableLaunchGit) Run(repository string, command *checkpoint.GitComm
 		return checkpoint.GitOutput{}, errors.New("destroy cancelled before removing raw launch record")
 	}
 	return output, err
+}
+
+// Only after removing the archives and mirror can Destroy release the
+// commits they rely on. An unavailable source need not block deletion now.
+func releaseDestroyedSessionPins(session *core.SessionRecord, executor core.CommandExecutor) {
+	if err := removeCutoffSourcePins(session, executor); err != nil {
+		slog.Warn("could not remove source cutoff pins during Destroy, continuing",
+			"session_id", session.ID, "target_id", session.TargetTemplateID, "error", alternateErrorText(err))
+	}
+}
+
+func removeCutoffSourcePins(session *core.SessionRecord, executor core.CommandExecutor) error {
+	worktree := session.ManagedWorktree
+	if worktree == nil || worktree.Kind != core.ManagedCheckoutKindClone {
+		return nil
+	}
+	cutoff, ok, err := sessionHistoryCutoff(session)
+	if err != nil || !ok {
+		return err
+	}
+	if terminated, err := sessionRecordedEc2Terminated(session); err != nil || terminated {
+		return err
+	}
+	if present, err := sourceRepositoryHoldsGit(executor, worktree); err != nil || !present {
+		return err
+	}
+	refs, err := cutoffSourceRefs(session.ID, cutoff.Commits())
+	if err != nil {
+		return err
+	}
+	return deleteCutoffSourceRefs(executor, worktree, refs)
 }
 
 func (c *Controller) removeRawLaunchRecord(session *core.SessionRecord, executor core.CommandExecutor) error {

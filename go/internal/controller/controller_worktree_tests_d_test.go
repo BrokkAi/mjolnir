@@ -977,18 +977,40 @@ func TestPinnedProjectDirectory(t *testing.T) {
 	controller := launchController(t, config)
 	executor := core.ProcessExecutor{}
 	source := CommittedRepository(t)
-	base := store.TestGit(source, []string{"rev-parse", "HEAD"})
-	store.TestGit(source, []string{"commit", "--allow-empty", "-m", "pin"})
-	at := store.TestGit(source, []string{"rev-parse", "HEAD"})
-	store.TestGit(source, []string{"commit", "--allow-empty", "-m", "later"})
-	later := store.TestGit(source, []string{"rev-parse", "HEAD"})
-	store.TestGit(source, []string{"tag", "later"})
-	store.TestGit(source, []string{"remote", "add", "origin", wtcBareRepository(t)})
-	store.TestGit(source, []string{"push", "-u", "origin", "master", "--tags"})
+	sourceGit := func(args ...string) string { return store.TestGit(source, args) }
+	base := sourceGit("rev-parse", "HEAD")
+	sourceGit("commit", "--allow-empty", "-m", "pin")
+	at := sourceGit("rev-parse", "HEAD")
+	sourceGit("commit", "--allow-empty", "-m", "later")
+	later := sourceGit("rev-parse", "HEAD")
+	sourceGit("tag", "later")
+	sourceGit("remote", "add", "origin", wtcBareRepository(t))
+	sourceGit("push", "-u", "origin", "master", "--tags")
+
+	const pins = "refs/mj/cutoff/"
+	other := pins + "other-session/" + base
+	sourceGit("update-ref", other, base)
+	checkPins := func(t *testing.T, id string) {
+		t.Helper()
+		want := map[string]string{other: base}
+		if id != "" {
+			for _, root := range []string{at, base} {
+				want[pins+id+"/"+root] = root
+			}
+		}
+		got := make(map[string]string)
+		for line := range strings.SplitSeq(sourceGit("for-each-ref", "--format=%(refname) %(objectname)", pins), "\n") {
+			ref, oid, _ := strings.Cut(line, " ")
+			got[ref] = oid
+		}
+		if !reflect.DeepEqual(got, want) {
+			t.Fatalf("source pins = %v, want %v", got, want)
+		}
+	}
 
 	t.Run("cutoff requires a commit as base", func(t *testing.T) {
-		store.TestGit(source, []string{"-c", "user.name=Test", "-c", "user.email=test@example.com", "tag", "-a", "tagged", "-m", "tag", base})
-		tag := store.TestGit(source, []string{"rev-parse", "tagged"})
+		sourceGit("-c", "user.name=Test", "-c", "user.email=test@example.com", "tag", "-a", "tagged", "-m", "tag", base)
+		tag := sourceGit("rev-parse", "tagged")
 		options := launchOptions(nil)
 		options.ProjectDirectory, options.At, options.Base, options.NoLaterHistory = &source, &at, &tag, true
 		reg, err := controller.RegisterSessionReportingReview("codex", "", "local", "tag base", options)
@@ -996,6 +1018,16 @@ func TestPinnedProjectDirectory(t *testing.T) {
 		if _, err := controller.prepareManagedRawWorktree(reg.ID, executor); err == nil || !strings.Contains(err.Error(), "not a commit object") {
 			t.Fatalf("expected refusal for tag object, got %v", err)
 		}
+		checkPins(t, "")
+
+		// A valid base lets launch create the pins before checkout rejects the tag.
+		options.At, options.Base = &tag, &base
+		reg, err = controller.RegisterSessionReportingReview("codex", "", "local", "tag checkout", options)
+		requireNoError(t, err)
+		if _, err := controller.prepareManagedRawWorktree(reg.ID, executor); err == nil || !strings.Contains(err.Error(), "exact checkout object is not a commit") {
+			t.Fatalf("expected checkout to reject tag object, got %v", err)
+		}
+		checkPins(t, "")
 	})
 
 	for _, tc := range []struct {
@@ -1043,10 +1075,10 @@ func TestPinnedProjectDirectory(t *testing.T) {
 				}
 				if tc.branch != "" {
 					if tc.branch == "master" {
-						if got := store.TestGit(source, []string{"rev-parse", "refs/heads/master"}); got != later {
+						if got := sourceGit("rev-parse", "refs/heads/master"); got != later {
 							t.Fatalf("source master = %s, want %s", got, later)
 						}
-					} else if got := store.TestGit(source, []string{"branch", "--list", tc.branch}); got != "" {
+					} else if got := sourceGit("branch", "--list", tc.branch); got != "" {
 						t.Fatalf("private branch leaked to source: %s", got)
 					}
 					if got := git("for-each-ref", "--format=%(upstream)", "refs/heads/"+tc.branch); got != "" {
@@ -1054,6 +1086,7 @@ func TestPinnedProjectDirectory(t *testing.T) {
 					}
 				}
 				if tc.cutoff {
+					checkPins(t, reg.ID)
 					if git("remote") != "" || git("tag", "-l", "later") != "" ||
 						strings.Contains(git("cat-file", "--batch-all-objects", "--batch-check=%(objectname)"), later) {
 						t.Fatal("limited clone exposes a remote, later tag or later commit")
@@ -1063,6 +1096,16 @@ func TestPinnedProjectDirectory(t *testing.T) {
 			check(at)
 			if !tc.cutoff {
 				return
+			}
+
+			// Leave only the session's source pin keeping at reachable.
+			sourceGit("reset", "--hard", base)
+			sourceGit("tag", "-d", "later")
+			sourceGit("remote", "remove", "origin")
+			sourceGit("reflog", "expire", "--expire=now", "--all")
+			sourceGit("gc", "--prune=now")
+			if got := sourceGit("cat-file", "-t", at); got != "commit" {
+				t.Fatalf("source pin %s after gc has type %q, want commit", at, got)
 			}
 
 			session.State = core.SessionStateRunning
@@ -1105,9 +1148,13 @@ func TestPinnedProjectDirectory(t *testing.T) {
 			_, err = restoreManagedCloneOriginDelta(executor, &managed, path, &manifest, nil, (*repo.Cutoff)...)
 			requireNoError(t, err)
 			check(head)
-			if got := store.TestGit(managed.WorktreeRoot, []string{"cat-file", "-t", at}); got != "commit" {
-				t.Fatalf("restored pin %s has type %q, want commit", at, got)
+			for _, oid := range []string{head, at, base} {
+				if got := store.TestGit(managed.WorktreeRoot, []string{"cat-file", "-t", oid}); got != "commit" {
+					t.Fatalf("restored object %s has type %q, want commit", oid, got)
+				}
 			}
+			requireNoError(t, removeCutoffSourcePins(session, executor))
+			checkPins(t, "")
 		})
 	}
 }

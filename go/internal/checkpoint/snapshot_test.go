@@ -204,6 +204,16 @@ func TestUnreadableCheckoutRefusalRoundTrip(t *testing.T) {
 	}
 }
 
+func TestLocalSnapshotRefExcludesCutoffPins(t *testing.T) {
+	t.Parallel()
+	if localSnapshotRef("refs/mj/cutoff/sess-1/0123456789abcdef0123456789abcdef01234567") {
+		t.Fatal("a source cutoff pin must not be a local snapshot ref")
+	}
+	if !localSnapshotRef("refs/mj/base") {
+		t.Fatal("an ordinary refs/mj/ ref must remain a local snapshot ref")
+	}
+}
+
 func TestLiveCaptureDirtyAndStashRestore(t *testing.T) {
 	t.Parallel()
 	r := newSnapRepo(t)

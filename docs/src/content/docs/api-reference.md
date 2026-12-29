@@ -479,6 +479,9 @@ finds any, including a tag the agent created. Other limits:
 - With `project_directory`, the session keeps its own clone under
   `<source>/.mj/clones/<session-id>`. Resume on the same target rebuilds it
   from the history in the source repository. Keep the session on that host.
+  Until you destroy the session, Mjolnir keeps `at` and `base` reachable in the
+  source repository under `refs/mj/cutoff/<session-id>/` without changing
+  HEAD, branches, tags or working files.
   The clone has no origin for a move to an isolated target.
 - The session cannot be suspended or moved while the workspace has
   initialized Git submodules. Mjolnir refuses to save the checkpoint, because
