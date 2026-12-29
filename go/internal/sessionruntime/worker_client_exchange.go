@@ -420,7 +420,7 @@ func (c *RelayClient) callWithDeadline(ctx context.Context, request core.RelayRe
 	return payload, err
 }
 
-func (c *RelayClient) callHello(ctx context.Context, request core.RelayRequest, timeout time.Duration) (core.RelayResponsePayload, error) {
+func (c *RelayClient) callHello(ctx context.Context, request core.RelayRequest) (core.RelayResponsePayload, error) {
 	operation := core.RelayRequestMethodName(request)
 	requestID := c.requestID()
 	envelope := core.RelayRequestEnvelope{
@@ -430,7 +430,7 @@ func (c *RelayClient) callHello(ctx context.Context, request core.RelayRequest, 
 	}
 	// Not logged here: a proxy the SSH server turned away also fails hello,
 	// and only the connect that classifies it knows which it was.
-	return c.exchange(ctx, &envelope, operation, &timeout, ExchangeKindHandshake)
+	return c.exchange(ctx, &envelope, operation, nil, ExchangeKindHandshake)
 }
 
 // Allow the existing review capture budget between observable steps of

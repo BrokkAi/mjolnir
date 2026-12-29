@@ -15,11 +15,9 @@ type legacySyncObserver struct {
 // Only one observation runs at a time. Receiving its result transfers
 // ownership of control back to the exchange.
 func (o *legacySyncObserver) start(ctx context.Context, dial func(context.Context) (*RelayClient, error)) {
-	timeout := relayObservationTimeout
-	if o.control == nil {
-		timeout = relayHandshakeTimeout
-	}
-	probe, cancel := context.WithTimeout(ctx, timeout)
+	// Dial owns the handshake deadline after SSH acquisition. Status
+	// already uses the relay observation deadline.
+	probe, cancel := context.WithCancel(ctx)
 	o.cancel = cancel
 	result := make(chan error, 1)
 	o.result = result

@@ -514,6 +514,10 @@ func TestFinalLiveSyncProgressExtendsActiveWait(t *testing.T) {
 		scheduleLiveSync(liveSyncWorker{target: &target, protocol: &protocol, caller: final.Context}, slot, &task, &pending,
 			func(ctx context.Context, _ sessiontypes.RelaySessionTarget, guard *core.ProjectMemorySyncGuard, _ string) error {
 				defer guard.Release()
+				queue := core.ProvisionStage{Kind: core.ProvisionStageWaitingForSshConnection}
+				final.wait.observeSSHQueue(core.CommandActivity{Kind: core.CommandActivityStageStarted, Stage: queue})
+				time.Sleep(relayHistoryTimeout + time.Second)
+				final.wait.observeSSHQueue(core.CommandActivity{Kind: core.CommandActivityStageFinished, Stage: queue})
 				time.Sleep(relayHistoryTimeout - time.Second)
 				if err := core.LiveSyncProgress(ctx); err != nil {
 					t.Errorf("early cancellation: %v", err)
@@ -522,7 +526,7 @@ func TestFinalLiveSyncProgressExtendsActiveWait(t *testing.T) {
 				return errSyncCancelled
 			})
 		start := time.Now()
-		if err := <-done; !errors.Is(err, context.DeadlineExceeded) || time.Since(start) != 2*relayHistoryTimeout-time.Second {
+		if err := <-done; !errors.Is(err, context.DeadlineExceeded) || time.Since(start) != 3*relayHistoryTimeout {
 			t.Fatalf("active wait took %s: %v", time.Since(start), err)
 		}
 		if _, err := task.task.Join(t.Context()); err != nil {

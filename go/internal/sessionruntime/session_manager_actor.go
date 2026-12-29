@@ -831,8 +831,10 @@ func (a *sessionActor) beginPass() bool {
 	historyOnly := false
 	finalCoversLive := false
 	var caller context.Context
+	var wait *finalWait
 	if isFinal {
 		caller = a.finalPending[0].ctx
+		wait = a.finalPending[0].wait
 		selectedRepositories = a.finalPending[0].repositories
 		prior = a.finalPending[0].prior
 		validation = a.finalPending[0].validation
@@ -850,7 +852,7 @@ func (a *sessionActor) beginPass() bool {
 				phase = finalWaitMissingWorker
 			}
 		}
-		a.finalPending[0].wait.transition(phase)
+		wait.transition(phase)
 	}
 	if a.liveSyncReady(time.Now()) {
 		scheduleLiveSync(liveSyncWorker{target: &a.target, protocol: protocol, caller: caller}, a.memorySlot, &a.memory, pendingTrigger,
@@ -872,6 +874,9 @@ func (a *sessionActor) beginPass() bool {
 						return nil, classifySyncCancel(ctx, err)
 					}
 					if isFinal {
+						if wait != nil {
+							target.Spec = target.Spec.Observe(wait.observeSSHQueue)
+						}
 						provided.prior = prior
 						provided.validation = validation
 						publication, err := runFinalLiveSync(ctx, &target, guard, trigger, provided, historyOnly, projection)

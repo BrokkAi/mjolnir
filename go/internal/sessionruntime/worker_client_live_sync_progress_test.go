@@ -262,7 +262,7 @@ func TestLiveSyncLegacyObservation(t *testing.T) {
 							case "cancel":
 								time.AfterFunc(time.Second, cancel)
 								fallthrough
-							case "timeout", "partial":
+							case "partial":
 								<-ctx.Done()
 								return nil, ctx.Err()
 							}
@@ -282,6 +282,10 @@ func TestLiveSyncLegacyObservation(t *testing.T) {
 									statuses++
 									if mode == "status failure" {
 										return
+									}
+									if mode == "timeout" {
+										// Leave the Status request unanswered until the probe closes.
+										continue
 									}
 									snapshot := core.NewRelaySnapshot(SessionID)
 									if err := writeResponseFrame(control, core.RelayResponseEnvelope{RequestID: req.RequestID, ProtocolVersion: version, Body: core.RelayResponseBodyOk{Payload: core.RelayResponsePayloadStatus{State: snapshot.OperationalState()}}}); err != nil {
@@ -337,7 +341,7 @@ func TestLiveSyncLegacyObservation(t *testing.T) {
 					case "partial", "after hello":
 						want += window + time.Second
 					case "timeout":
-						want += relayHandshakeTimeout
+						want += window + relayObservationTimeout
 					case "status failure":
 						want += window
 					case "cancel":

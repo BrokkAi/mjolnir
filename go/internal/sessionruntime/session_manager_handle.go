@@ -147,7 +147,8 @@ const (
 	finalWaitRunning
 )
 
-// finalWait owns one request's clock. Only the actor changes queue state.
+// finalWait owns one request's clock. The actor reports slot waits and
+// the SSH session reports waits for another master opener.
 // The first progress report comes from scheduleLiveSync after StartTurn.
 type finalWait struct {
 	mu        sync.Mutex
@@ -156,6 +157,19 @@ type finalWait struct {
 	phase     finalWaitPhase
 	remaining time.Duration
 	since     time.Time
+}
+
+// The active deadline also excludes SSH admission, both on the bulk
+// connection and on a legacy worker's independent control connection.
+func (w *finalWait) observeSSHQueue(activity core.CommandActivity) {
+	if activity.Stage.Kind != core.ProvisionStageWaitingForSshConnection {
+		return
+	}
+	if activity.Kind == core.CommandActivityStageStarted {
+		w.transition(finalWaitQueued)
+	} else if activity.Kind == core.CommandActivityStageFinished {
+		w.transition(finalWaitRunning)
+	}
 }
 
 func (w *finalWait) transition(next finalWaitPhase) {

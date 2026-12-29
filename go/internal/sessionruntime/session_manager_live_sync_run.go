@@ -189,11 +189,7 @@ func runLiveSyncInner(ctx context.Context, target *sessiontypes.RelaySessionTarg
 	if err := syncCancelled(ctx); err != nil {
 		return nil, err
 	}
-	// Cover the wait for a bulk proxy (including SSH session acquisition)
-	// before hello has a pipe on which to enforce its own deadline.
-	connect, stop := context.WithTimeout(ctx, relayHandshakeTimeout)
-	client, err := ConnectRelayClient(connect, &bulkSpec, sessionID)
-	stop()
+	client, err := ConnectRelayClient(ctx, &bulkSpec, sessionID)
 	if err != nil {
 		return nil, classifySyncCancel(ctx, err)
 	}
