@@ -1677,7 +1677,8 @@ func TestInPlaceMoveDrainsTheQueueOfANativeSource(t *testing.T) { //nolint:tpara
 	// The automatic Move must belong to a pending, quota-stopped turn.
 	sourceRelay := worker.SeedSourceRelay(workerRoot)
 	relay := moveSessionOpenRelay(t, sourceRelay)
-	moveSessionSeedQuotaAssessment(t, relay, "native-source-quota-turn")
+	operation.QuotaCompletedCommandID = new("native-source-quota-turn")
+	moveSessionSeedQuotaAssessment(t, relay, *operation.QuotaCompletedCommandID)
 	relay.Shutdown()
 	// An accepted mutation stays pending at the worker while its effect runs.
 	request := moveSessionToolRequest("native-mutation", 1, core.SubagentToolActionSendMessage{

@@ -317,6 +317,9 @@ func (c *Controller) PrepareMoveSessionControlled(ctx context.Context, catalog *
 	}
 	selection = resolved.Selection
 	inPlace, resolvedByDefault := resolved.InPlace, resolved.ResolvedByDefault
+	if err := c.EnsureWindowsMoveInPlace(source.ID, &targetID, inPlace); err != nil {
+		return none, err
+	}
 	if c.State.MoveKeepsTarget(source.ID) && !(inPlace && targetID == source.TargetTemplateID) {
 		detail := "environment unavailable"
 		if targetID != source.TargetTemplateID {
