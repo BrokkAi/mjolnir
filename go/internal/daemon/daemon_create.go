@@ -94,7 +94,7 @@ func (r *RuntimeState) startCreateSessionWithDefaults(ctx context.Context, reque
 		if apiBackend == nil {
 			return client.RegisteredSession{}, errors.New("session selection backend is unavailable")
 		}
-		backend, err := subagentBackendOf(apiBackend)
+		backend, err := subagentBackendOf(apiBackend.forLaunch(r, &config))
 		if err != nil {
 			return client.RegisteredSession{}, err
 		}
@@ -983,7 +983,7 @@ func (r *RuntimeState) startCreateSessionInner(ctx context.Context, request clie
 	alternatives = alternatives || expectedHarness != nil
 	// A placement holds a reservation for its target, so it cannot follow
 	// a repointed target.
-	placed := request.Provider != nil || request.ProviderOfProfile != nil || expectedHarness != nil
+	placed := snapshot != nil || request.Provider != nil || request.ProviderOfProfile != nil || expectedHarness != nil
 	original := request
 	missingProjectHelperRetries := 0
 restart:

@@ -217,6 +217,9 @@ func TestPreDrawnProviderProfileIsCheckedAtTheChosenTarget(t *testing.T) {
 	}
 	t.Setenv("MY_KEY", "")
 	config := core.DefaultConfig()
+	signedIn.Models = []string{"restricted-model"}
+	windowsOnly.Models = []string{"available-model"}
+	proxy.Models = []string{"available-model"}
 	config.Profiles = map[string]core.HarnessProfile{"codex-windows": windowsOnly, "codex-signed-in": signedIn, "codex-proxy": proxy}
 	config.Targets["win"] = core.TargetTemplateSshBare{SSH: core.SshConnection{Host: "win", Os: core.SshHostOsWindows}, WorkspacePrefix: ".local/share/hel/workspaces", Permissions: core.PermissionModeGuardian}
 	config.Targets["pos"] = core.TargetTemplateSshBare{SSH: core.SshConnection{Host: "pos", Os: core.SshHostOsPosix}, WorkspacePrefix: ".local/share/hel/workspaces", Permissions: core.PermissionModeGuardian}
@@ -239,7 +242,7 @@ func TestPreDrawnProviderProfileIsCheckedAtTheChosenTarget(t *testing.T) {
 	catalog := profilecatalog.NewProfileCatalogWithProbe(func(string) profilecatalog.ProbeRun {
 		return func(context.Context) (core.ProfileConfig, error) {
 			model := "available-model"
-			return core.ProfileConfig{Model: &model, Models: []core.SessionConfigChoice{{Value: model, Name: model}}, Efforts: []core.SessionConfigChoice{}, ObservedAt: time.Now().Unix()}, nil
+			return core.ProfileConfig{Model: &model, Models: []core.SessionConfigChoice{{Value: model, Name: model}, {Value: "restricted-model", Name: "restricted-model"}}, Efforts: []core.SessionConfigChoice{}, ObservedAt: time.Now().Unix()}, nil
 		}
 	})
 	catalog.SyncNow(t.Context(), &config)
@@ -264,6 +267,27 @@ func TestPreDrawnProviderProfileIsCheckedAtTheChosenTarget(t *testing.T) {
 		if got, err := selectAt(profile, "pos", &moved.ID); err != nil || got != profile {
 			t.Errorf("move of %s to pos: selected %q, %v; want the named profile", profile, got, err)
 		}
+	}
+	// Save without reloading either the controller or catalog.
+	runtime.profileCatalog.Set(catalog)
+	config.Targets["win"] = config.Targets["pos"]
+	if err := config.Save(); err != nil {
+		t.Fatal(err)
+	}
+	request := client.CreateSessionRequest{WorkspaceID: workspace.ID, TargetTemplateID: "win", ProfileID: "codex-windows", Provider: windowsOnly.QuotaProvider()}
+	if _, err := runtime.startCreateSession(t.Context(), request); err == nil || !strings.Contains(err.Error(), "codex-windows") {
+		t.Errorf("repointed target should reject Windows login before registration: %v", err)
+	}
+	config.Subagents.Primary = []core.SubagentChoice{{Model: "restricted-model"}}
+	signedIn.Models = []string{"other-model"}
+	config.Profiles["codex-signed-in"] = signedIn
+	if err := config.Save(); err != nil {
+		t.Fatal(err)
+	}
+	request.Provider = nil
+	request.ProfileID = ""
+	if _, err := runtime.startCreateSession(t.Context(), request); err == nil || !strings.Contains(err.Error(), "restricted-model") {
+		t.Errorf("primary should reject model excluded on disk before registration: %v", err)
 	}
 }
 

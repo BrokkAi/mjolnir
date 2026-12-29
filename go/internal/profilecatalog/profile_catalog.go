@@ -2598,11 +2598,14 @@ func (c *ProfileCatalog) ConfiguredCandidates() ([]ProfileCandidate, error) {
 	if err != nil {
 		return nil, err
 	}
+	return ConfiguredCandidates(&config), nil
+}
+func ConfiguredCandidates(config *core.Config) []ProfileCandidate {
 	candidates := []ProfileCandidate{}
 	for id, profile := range config.EnabledProfiles() {
 		candidates = append(candidates, ProfileCandidate{ID: id, Kind: profile.Kind})
 	}
-	return candidates, nil
+	return candidates
 }
 
 func (c *ProfileCatalog) ModelCapabilities(ctx context.Context, profile string, model string) (core.ProfileConfig, error) {
