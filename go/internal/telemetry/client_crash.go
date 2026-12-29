@@ -49,6 +49,23 @@ type ClientCrashPolicy struct {
 	Outcome     string `json:"outcome,omitempty"`
 }
 
+// Deliberate reports whether the policy is a daemon's decision a client can
+// capture under: a known level, bound to a daemon, with consent only and
+// always for upload. Anything else, including an unavailable decision, says
+// nothing about what the user chose.
+func (p ClientCrashPolicy) Deliberate() bool {
+	if p.Unavailable || !consentPattern.MatchString(p.InstanceID) || p.InstanceID == "" {
+		return false
+	}
+	switch p.Capture {
+	case CaptureOff, CaptureLocal:
+		return p.Consent == ""
+	case CaptureUpload:
+		return ValidConsent(p.Consent)
+	}
+	return false
+}
+
 type ClientCrashRequest struct {
 	Report *ClientCrash `json:"report,omitempty"`
 }

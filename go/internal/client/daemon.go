@@ -2435,6 +2435,10 @@ func (c *DaemonClient) Endpoint(ctx context.Context) (DaemonEndpoint, error) {
 }
 
 func (c *DaemonClient) matchingLocalAPIEndpoint(identity *DaemonIdentity) (*APIEndpointMetadata, error) {
+	return matchingLocalAPIEndpoint(c.metadata.Pid, identity)
+}
+
+func matchingLocalAPIEndpoint(pid uint32, identity *DaemonIdentity) (*APIEndpointMetadata, error) {
 	if identity.InstanceID == "" {
 		return nil, nil
 	}
@@ -2442,7 +2446,7 @@ func (c *DaemonClient) matchingLocalAPIEndpoint(identity *DaemonIdentity) (*APIE
 	if err != nil {
 		return nil, err
 	}
-	if endpoint == nil || endpoint.Pid != c.metadata.Pid || endpoint.InstanceID != identity.InstanceID ||
+	if endpoint == nil || endpoint.Pid != pid || endpoint.InstanceID != identity.InstanceID ||
 		endpoint.Token == "" {
 		return nil, nil
 	}
@@ -2452,19 +2456,25 @@ func (c *DaemonClient) matchingLocalAPIEndpoint(identity *DaemonIdentity) (*APIE
 // DirectAPIEndpoint is the daemon's direct HTTP API base URL and bearer
 // token, or ok false when it has published none this client can reach.
 func (c *DaemonClient) DirectAPIEndpoint(identity *DaemonIdentity) (baseURL, token string, ok bool, err error) {
-	defer func() {
-		if ok {
-			scheduleCrashHandoff(baseURL, token, c.sshLease)
-		}
-	}()
-	if connector := c.Connector(); connector != nil && connector.IsSSH() {
-		if c.sshLease == nil {
+	return directAPIEndpoint(c.isSSH(), c.sshLease, c.metadata.Pid, identity)
+}
+
+func (c *DaemonClient) isSSH() bool {
+	connector := c.Connector()
+	return connector != nil && connector.IsSSH()
+}
+
+// directAPIEndpoint is DirectAPIEndpoint for a connection described by its
+// parts, so a background task can resolve it after the client has gone.
+func directAPIEndpoint(ssh bool, lease *SshLease, pid uint32, identity *DaemonIdentity) (baseURL, token string, ok bool, err error) {
+	if ssh {
+		if lease == nil {
 			return "", "", false, nil
 		}
-		baseURL, token, ok = c.sshLease.APIEndpoint()
+		baseURL, token, ok = lease.APIEndpoint()
 		return baseURL, token, ok, nil
 	}
-	endpoint, err := c.matchingLocalAPIEndpoint(identity)
+	endpoint, err := matchingLocalAPIEndpoint(pid, identity)
 	if err != nil || endpoint == nil {
 		return "", "", false, err
 	}
@@ -2636,6 +2646,11 @@ func (c *DaemonClient) LaunchIdentity(ctx context.Context) (*string, error) {
 func (c *DaemonClient) Identity(ctx context.Context) (DaemonIdentity, error) {
 	reply, err := c.Request(ctx, DaemonActionIdentity{})
 	matched, err := daemonExpect[DaemonReplyIdentity](reply, err, "unexpected daemon identity reply")
+	if err == nil {
+		// The connection reached a daemon this process may hand its crashes
+		// to; Request has already followed any upgrade refusal.
+		observeDaemon(crashEndpoint{identity: matched.Identity, ssh: c.isSSH(), lease: c.sshLease, pid: c.metadata.Pid})
+	}
 	return matched.Identity, err
 }
 

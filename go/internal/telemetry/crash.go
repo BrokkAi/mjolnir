@@ -63,32 +63,57 @@ func CrashExecutable() string { return crashExecutable() }
 
 // OpenCrashFile registers a fresh crash file or reopens one after re-exec.
 func OpenCrashFile(path string, header CrashHeader, appendOnly bool) error {
-	flags := os.O_WRONLY | os.O_CREATE | os.O_EXCL
+	var f *os.File
+	var err error
 	if appendOnly {
-		flags = os.O_WRONLY | os.O_APPEND
+		f, err = os.OpenFile(path, os.O_WRONLY|os.O_APPEND, 0600)
+	} else {
+		f, err = CreateCrashFile(path, header)
 	}
-	f, err := os.OpenFile(path, flags, 0600)
 	if err != nil {
 		return err
 	}
-	if !appendOnly {
-		if header.Capture == CaptureLocal || header.Capture == CaptureUpload {
-			header.Executable = crashExecutable()
-		}
-		var data []byte
-		data, err = json.Marshal(header)
-		if err == nil {
-			_, err = fmt.Fprintf(f, "mj-crash %s\n", data)
-		}
-	}
-	if err == nil {
-		err = debug.SetCrashOutput(f, debug.CrashOptions{})
-	}
+	err = RegisterCrashFile(f)
 	closeErr := f.Close()
 	if err != nil {
 		return err
 	}
 	return closeErr
+}
+
+// CreateCrashFile creates a new crash file holding only its header. The
+// caller registers it with RegisterCrashFile and closes it; a file that
+// could not be written is removed.
+func CreateCrashFile(path string, header CrashHeader) (*os.File, error) {
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
+	if err != nil {
+		return nil, err
+	}
+	if header.Capture == CaptureLocal || header.Capture == CaptureUpload {
+		header.Executable = crashExecutable()
+	}
+	data, err := json.Marshal(header)
+	if err == nil {
+		_, err = fmt.Fprintf(f, "mj-crash %s\n", data)
+	}
+	if err != nil {
+		_ = f.Close()
+		_ = os.Remove(path)
+		return nil, err
+	}
+	return f, nil
+}
+
+// RegisterCrashFile makes the runtime also write a fatal crash report to f,
+// in place of any earlier file. The runtime keeps its own descriptor, so
+// the caller still closes f; once this succeeds, closing cannot undo it.
+func RegisterCrashFile(f *os.File) error {
+	return debug.SetCrashOutput(f, debug.CrashOptions{})
+}
+
+// StopCrashCapture stops writing crash reports to any registered file.
+func StopCrashCapture() error {
+	return debug.SetCrashOutput(nil, debug.CrashOptions{})
 }
 
 const CrashSampleSize = 4096

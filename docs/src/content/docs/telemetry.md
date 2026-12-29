@@ -31,8 +31,9 @@ that earlier consent cannot be uploaded after you turn uploading on again.
 
 Dashboard and command crashes follow the daemon's decision. Each dashboard or
 `mj` process writes its crashes to a file in its own `<data dir>/logs/`. Once
-the process connects to a daemon, it asks the daemon how to capture crashes and
-hands over crash files left by earlier processes that have exited. It sends only
+the process reaches a daemon, it asks the daemon in the background how to
+capture crashes and hands over crash files left by earlier processes that have
+exited. It sends only
 the facts an event contains, with stack frames checked against the `mj`
 executable on that computer, so this also works when the daemon runs over SSH or
 in a container. A crash goes only to the daemon whose decision covered it: after
@@ -122,7 +123,7 @@ Some failures do not produce an event:
 
 - A daemon crash before it owns its store, or after it releases the store while exiting.
 - A worker crash before it owns its root directory.
-- A dashboard or command crash before the process first connects to a daemon, or in a command that never connects. Its crash file stays a local diagnostic.
+- A dashboard or command crash before the process has the daemon's answer on how to capture crashes, or in a command that never connects. Its crash file stays a local diagnostic.
 - A dashboard or command crash whose file no later connected `mj` process reads, for example because every later command exits before the handover finishes.
 - A process killed with `SIGKILL`, a power loss, or another death without a Go crash trace.
 - A worker crash when no later worker runs from the same root, such as when the target is gone or the session is destroyed, or when only lifecycle operations attach to it.
