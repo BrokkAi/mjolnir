@@ -3,6 +3,7 @@
 package worker
 
 import (
+	"errors"
 	"fmt"
 	"math"
 	"os"
@@ -13,31 +14,53 @@ import (
 	"syscall"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/harnessinstall"
 	"golang.org/x/sys/windows"
 )
 
 func terminalCommand(spawn *TerminalSpawn, environment map[string]string) (*exec.Cmd, error) {
+	if spawn.Command == "" {
+		return nil, errors.New("empty client terminal command")
+	}
 	// With no separate arguments the command is shell text, as on Unix.
 	if len(spawn.Args) == 0 {
 		return terminalScriptCommand(spawn.Command, environment)
 	}
 
-	direct := childCommand(spawn.Command, spawn.Args, environment)
-	direct.Dir = spawn.Cwd
-	path, err := core.WindowsApplication(direct)
-	if windowsTerminalLookupMiss(spawn.Command, err) {
-		if !strings.EqualFold(spawn.Command, "cmd") && !strings.EqualFold(spawn.Command, "cmd.exe") {
-			return terminalShellWords(spawn.Command, spawn.Args, environment)
-		}
-		direct, err = terminalSystemCmd(spawn.Args, environment)
+	program := spawn.Command
+	var direct *exec.Cmd
+	if windowsTerminalBare(program) {
+		// Only the lookup sees an absolute PATH. The child gets the original.
+		cwd, err := filepath.Abs(spawn.Cwd)
 		if err != nil {
 			return nil, err
 		}
-	} else if err != nil {
-		return nil, err
-	} else {
-		direct.Path = path
+		path, hasPath := core.LookupEnvironment(environment, "PATH")
+		path, err = resolveRelativePathEntries(path, cwd)
+		if err != nil {
+			return nil, err
+		}
+		if resolved, found := harnessinstall.FindExecutableOnPath(program, path, hasPath); found {
+			program = resolved
+		} else if strings.EqualFold(program, "cmd") || strings.EqualFold(program, "cmd.exe") {
+			direct, err = terminalSystemCmd(spawn.Args, environment)
+			if err != nil {
+				return nil, err
+			}
+		} else {
+			return terminalShellWords(program, spawn.Args, environment)
+		}
 	}
+	if direct == nil {
+		direct = childCommand(program, spawn.Args, environment)
+	}
+	direct.Args[0] = spawn.Command
+	direct.Dir = spawn.Cwd
+	path, err := core.WindowsApplication(direct)
+	if err != nil {
+		return nil, err
+	}
+	direct.Path = path
 	if windowsTerminalBatch(direct.Path) {
 		return terminalShellWords(direct.Path, spawn.Args, environment)
 	}

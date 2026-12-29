@@ -24,13 +24,11 @@ import (
 	"maps"
 	"os"
 	"os/exec"
-	"path/filepath"
 	"slices"
 	"strings"
 	"unicode/utf8"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
-	"github.com/BrokkAi/mjolnir/go/internal/harnessinstall"
 )
 
 // DefaultWorkerLogFilter is the default diagnostics filter: it includes the
@@ -73,14 +71,10 @@ func childCommand(program string, args []string, environment map[string]string) 
 	for _, name := range slices.Sorted(maps.Keys(environment)) {
 		command.Env = append(command.Env, name+"="+environment[name])
 	}
-	if path, ok := core.LookupEnvironment(environment, "PATH"); ok && filepath.Base(program) == program {
-		if resolved, found := harnessinstall.FindExecutableOnPath(program, path, ok); found {
+	if path, ok := core.LookupEnvironment(environment, "PATH"); ok && !strings.ContainsAny(program, `/\`) {
+		if resolved, found := core.LookPathIn(program, path); found {
 			command.Path = resolved
 			command.Err = nil
-		} else if command.Err == nil {
-			// A hit on the worker's PATH is not a hit on the child's.
-			command.Path = program
-			command.Err = &exec.Error{Name: program, Err: exec.ErrNotFound}
 		}
 	}
 	return command

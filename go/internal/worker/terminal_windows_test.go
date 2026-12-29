@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -102,21 +103,7 @@ func TestWindowsTerminalCommandArguments(t *testing.T) {
 		spawn.Cwd = cwd
 		spawn.Env = env
 		spawn.OutputByteLimit = 64 << 10
-		id, err := registry.Create(t.Context(), spawn)
-		if err != nil {
-			t.Fatal(err)
-		}
-		exit, ok := registry.ExitReceiver(id)
-		if !ok {
-			t.Fatal("no exit receiver")
-		}
-		ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
-		defer cancel()
-		status := WaitForExit(ctx, exit)
-		output, ok := registry.Output(id)
-		if !ok || status.ExitCode == nil || *status.ExitCode != 0 || output.Truncated || output.Output != want {
-			t.Fatalf("exit %+v, truncated=%t, output = %q, want %q", status, output.Truncated, output.Output, want)
-		}
+		checkTerminalOutput(t, registry, spawn, want)
 	}
 	for _, name := range []string{"tool.cmd", "tool", `.\tools with spaces\tool`, filepath.Join(bin, "tool")} {
 		t.Run(name, func(t *testing.T) {
@@ -184,4 +171,62 @@ func TestWindowsTerminalCommandArguments(t *testing.T) {
 		fixture.Args = append(fixture.Args, args...)
 		check(t, fixture, fmt.Sprintf("%q", args))
 	})
+}
+
+func TestWindowsTerminalRelativePathUsesSpawnCwd(t *testing.T) {
+	cwd := t.TempDir()
+	bin := filepath.Join(cwd, "tools")
+	if err := os.Mkdir(bin, 0700); err != nil {
+		t.Fatal(err)
+	}
+	const arg = `embedded"quote`
+	fixture := terminalProgram(t, TerminalSpawn{}, "argv", arg)
+	tool := filepath.Join(bin, "tool.exe")
+	if err := copyReloadFile(fixture.Command, tool, 0700); err != nil {
+		t.Fatal(err)
+	}
+
+	reports, _ := newRuntimeEventChannel(16)
+	registry, err := NewTerminalRegistry(reports)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer registry.Shutdown(context.Background())
+	for _, decoy := range []bool{false, true} {
+		t.Run(fmt.Sprintf("workerDecoy=%t", decoy), func(t *testing.T) {
+			t.Chdir(t.TempDir())
+			if decoy {
+				if err := os.Mkdir("tools", 0700); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(filepath.Join("tools", "tool.cmd"), []byte("@exit /b 17\r\n"), 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			root := os.Getenv("SystemRoot")
+			spawn := TerminalSpawn{
+				Command:         "tool",
+				Args:            fixture.Args,
+				Cwd:             cwd,
+				Env:             [][2]string{{"Path", "tools"}, {"SystemRoot", root}},
+				OutputByteLimit: 4096,
+			}
+			cmd, err := terminalCommand(&spawn, map[string]string{"Path": "tools", "SystemRoot": root})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !strings.EqualFold(cmd.Path, tool) || cmd.Args[0] != "tool" || !slices.Contains(cmd.Env, "Path=tools") {
+				t.Fatalf("expected %q with argv[0]=tool and Path=tools, got path %q, args %q, env %q", tool, cmd.Path, cmd.Args, cmd.Env)
+			}
+			checkTerminalOutput(t, registry, spawn, fmt.Sprintf("%q", []string{arg}))
+		})
+	}
+}
+
+func TestWindowsTerminalRejectsEmptyCommand(t *testing.T) {
+	for _, args := range [][]string{nil, {"arg"}} {
+		if cmd, err := terminalCommand(&TerminalSpawn{Args: args}, nil); err == nil || cmd != nil {
+			t.Fatalf("empty command with args %q returned %v, %v", args, cmd, err)
+		}
+	}
 }

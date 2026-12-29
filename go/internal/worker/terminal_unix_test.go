@@ -108,3 +108,38 @@ func TestTerminalRawCommandReportsShellExitCode(t *testing.T) {
 		t.Fatalf("exit %v", exited)
 	}
 }
+
+func checkTerminalOutput(t *testing.T, registry *TerminalRegistry, spawn TerminalSpawn, want string) {
+	t.Helper()
+	id, err := registry.Create(t.Context(), spawn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	exit, ok := registry.ExitReceiver(id)
+	if !ok {
+		t.Fatal("no exit receiver")
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+	defer cancel()
+	status := WaitForExit(ctx, exit)
+	output, ok := registry.Output(id)
+	if !ok || status.ExitCode == nil || *status.ExitCode != 0 || output.Truncated || output.Output != want {
+		t.Fatalf("exit %+v, truncated=%t, output = %q, want %q", status, output.Truncated, output.Output, want)
+	}
+}
+
+func TestTerminalStartsWithIsolatedPath(t *testing.T) {
+	reports, _ := newRuntimeEventChannel(16)
+	registry, err := NewTerminalRegistry(reports)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer registry.Shutdown(context.Background())
+	for _, path := range []string{t.TempDir(), ""} {
+		spawn := terminalProgram(t, TerminalSpawn{Command: `printf 'path=%s' "$PATH"`}, "path")
+		spawn.Env = [][2]string{{"PATH", path}}
+		spawn.Cwd = t.TempDir()
+		spawn.OutputByteLimit = 4096
+		checkTerminalOutput(t, registry, spawn, "path="+path)
+	}
+}

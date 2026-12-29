@@ -1,9 +1,7 @@
 package worker
 
 import (
-	"errors"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"testing"
 
@@ -40,21 +38,11 @@ func TestWindowsTerminalResolvedPrograms(t *testing.T) {
 	if windowsTerminalBatch(`C:\bin\tool.cmd.exe`) {
 		t.Fatal("native executable classified as batch")
 	}
-	for _, tc := range []struct {
-		command string
-		err     error
-		want    bool
-	}{
-		{"echo", exec.ErrNotFound, true},
-		{"echo", exec.ErrDot, false},
-		{"echo", os.ErrPermission, false},
-		{`.\tools\setup`, exec.ErrNotFound, false},
-		{`C:cmd.exe`, exec.ErrNotFound, false},
-		{"bin/cmd", exec.ErrNotFound, false},
+	for name, bare := range map[string]bool{
+		"echo": true, "cmd.exe": true, "": false, `.\tools\setup`: false, `C:cmd.exe`: false, "bin/cmd": false,
 	} {
-		err := &exec.Error{Name: tc.command, Err: tc.err}
-		if got := windowsTerminalLookupMiss(tc.command, err); got != tc.want {
-			t.Errorf("lookup miss for %v = %t, want %t", err, got, tc.want)
+		if windowsTerminalBare(name) != bare {
+			t.Errorf("bare program %q: want %t", name, bare)
 		}
 	}
 }
@@ -89,11 +77,15 @@ func TestChildCommandKeepsSuppliedPathOnMiss(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Chdir(t.TempDir())
-	t.Setenv("PATH", filepath.Dir(exe))
-	for _, path := range []string{t.TempDir(), "."} {
-		cmd := childCommand(filepath.Base(exe), nil, map[string]string{"PATH": path})
-		if !errors.Is(cmd.Err, exec.ErrNotFound) {
-			t.Errorf("PATH %q: got %q, %v, want lookup miss", path, cmd.Path, cmd.Err)
+	t.Setenv("PATH", filepath.Dir(exe)+string(os.PathListSeparator)+os.Getenv("PATH"))
+	spawn := TerminalSpawn{Command: filepath.Base(exe), Args: []string{"arg"}, Cwd: t.TempDir()}
+	for _, env := range []map[string]string{nil, {"PATH": ""}, {"PATH": t.TempDir()}, {"PATH": "."}} {
+		cmd, err := terminalCommand(&spawn, env)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if filepath.Base(cmd.Path) == spawn.Command {
+			t.Errorf("environment %v selected worker-only executable %q", env, cmd.Path)
 		}
 	}
 }

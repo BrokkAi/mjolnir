@@ -1,8 +1,6 @@
 package worker
 
 import (
-	"errors"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"unicode"
@@ -10,10 +8,9 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
 
-// A built-in can be absent from PATH. An explicit path or an error such
-// as exec.ErrDot must not cause a second lookup by the shell.
-func windowsTerminalLookupMiss(program string, err error) bool {
-	return !strings.ContainsAny(program, `:/\`) && errors.Is(err, exec.ErrNotFound)
+// Only bare names can be shell built-ins. An explicit path stands on its own.
+func windowsTerminalBare(program string) bool {
+	return program != "" && !strings.ContainsAny(program, `:/\`)
 }
 
 func windowsTerminalBatch(path string) bool {
