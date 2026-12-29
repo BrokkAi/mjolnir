@@ -14,6 +14,7 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"runtime/pprof"
 	"slices"
 	"strconv"
 	"strings"
@@ -1610,4 +1611,96 @@ func TestAbandonedCredentialReadsCannotClaimProbes(t *testing.T) {
 			})
 		})
 	}
+}
+
+func TestReadyChoicesDoNotWaitForCredentialCheck(t *testing.T) {
+	catalogTest(t, func(t *testing.T, ctx context.Context) {
+		config, homes := homesConfig(t.TempDir(), []ProfileCandidate{{ID: "a", Kind: core.HarnessKindCodex}})
+		calls := newCalls()
+		catalog := withProbe(ctx, func(string) ProbeRun {
+			return func(context.Context) (core.ProfileConfig, error) {
+				switch calls.Add(1) {
+				case 1:
+					return TestChoices("cached"), nil
+				case 2:
+					return core.ProfileConfig{}, errors.New(expiredLoginProbeError)
+				default:
+					return TestChoices("updated"), nil
+				}
+			}
+		})
+		hold, release, reads := holdCredentialRead(catalog, "a")
+		defer release.send(true)
+		catalog.Sync(&config)
+		synctest.Wait()
+		catalog.Recheck("a")
+		synctest.Wait()
+		expectCalls(t, calls, 2, "refresh refused")
+
+		writeCodexAuthJSON(t, homes["a"], "renewed")
+		hold.Store(true)
+		done := make(chan error, 1)
+		go func() {
+			choices, err := catalog.UnrestrictedCapabilities(ctx, "a")
+			if err == nil && !sameChoices(choices, TestChoices("cached")) {
+				err = errors.New("did not serve the cached choices")
+			}
+			done <- err
+		}()
+		synctest.Wait()
+		expectCalls(t, reads, 1, "named read requested a credential check")
+		select {
+		case err := <-done:
+			if err != nil {
+				t.Fatal(err)
+			}
+		default:
+			t.Fatal("cached choices blocked on the credential check")
+		}
+		hold.Store(false)
+		release.send(true)
+		synctest.Wait()
+		expectCalls(t, calls, 3, "background check refreshed the rejected login")
+		if !modelIs(currentModel(catalog, "a"), "updated-model") {
+			t.Fatal("new choices did not publish")
+		}
+	})
+}
+
+func TestCredentialWatchersFollowLiveAdoption(t *testing.T) {
+	catalogTest(t, func(t *testing.T, ctx context.Context) {
+		// An idle draft watcher does no I/O. Count the actual parked
+		// goroutines after the bubble settles to catch leaked watchers.
+		watchers := func() int {
+			t.Helper()
+			synctest.Wait()
+			var stacks strings.Builder
+			if err := pprof.Lookup("goroutine").WriteTo(&stacks, 2); err != nil {
+				t.Fatal(err)
+			}
+			return strings.Count(stacks.String(), ".(*ProfileCatalog).watchDefinitionCredentials(")
+		}
+		baseline := watchers()
+		expectWatchers := func(want int, stage string) {
+			t.Helper()
+			if got := watchers() - baseline; got != want {
+				t.Errorf("%s left %d credential watchers, want %d", stage, got, want)
+			}
+		}
+		catalog := withProbe(ctx, CountingProbe(newCalls()))
+		empty := TestConfig(nil)
+		catalog.Sync(&empty)
+		preview := TestConfig([]ProfileCandidate{{ID: "preview", Kind: core.HarnessKindCodex}})
+		if _, err := catalog.fetchSettledFor(ctx, &preview, "preview", nil, true); err != nil {
+			t.Fatal(err)
+		}
+		draft := TestConfig([]ProfileCandidate{{ID: "draft", Kind: core.HarnessKindCodex}})
+		catalog.Ensure(&draft)
+		expectWatchers(0, "unsaved drafts")
+		catalog.Sync(&draft)
+		catalog.Sync(&draft)
+		expectWatchers(1, "repeated adoption")
+		catalog.Sync(&empty)
+		expectWatchers(0, "retirement")
+	})
 }

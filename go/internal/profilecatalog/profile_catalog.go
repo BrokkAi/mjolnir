@@ -408,6 +408,8 @@ type definition struct {
 	// cancellation is a child of the catalog's (Rust: `child_token`).
 	cancellation context.Context
 	cancel       context.CancelFunc
+	// Only Sync starts a credential watcher, on first live adoption.
+	watching bool
 }
 
 // homeEditRetry is when the watch may launch the next re-probe for an
@@ -1089,6 +1091,11 @@ func (c *ProfileCatalog) claimEnabled(in *inner, shared *core.Config, adopt bool
 			wanted[model] = true
 		}
 		started = append(started, c.claimDefinition(in, shared, id, identity, adopt)...)
+		if def := in.definitions[identity]; adopt && !def.watching {
+			def.watching = true
+			in.definitions[identity] = def
+			go c.watchDefinitionCredentials(def.cancellation, identity)
+		}
 	}
 	return started
 }
@@ -1140,7 +1147,6 @@ func (c *ProfileCatalog) claimDefinition(in *inner, shared *core.Config, id, ide
 		attempt = c.attempt(&def, nil)
 	}
 	in.definitions[identity] = def
-	go c.watchDefinitionCredentials(cancellation, identity)
 	if e, ok := in.entries[key]; ok && e.kind == entryReady {
 		started = append(started, c.claimModels(in, &def, identity, &e.choices, in.settledDigest(key))...)
 	}
@@ -2199,21 +2205,15 @@ func (c *ProfileCatalog) fetchSettledFor(ctx context.Context, config *core.Confi
 		}, true)
 	}
 	key := newCacheKey(identity, model)
-	checkLogin := in.waitingForLogin(key) || in.waitingForLogin(newCacheKey(identity, nil))
 	unlock()
 	c.launchClaims(started)
 	c.launchRefreshes(refreshes)
-	if checkLogin {
-		c.checkCredentials(ctx, identity, false)
-		if err := ctx.Err(); err != nil {
-			return core.ProfileConfig{}, err
-		}
-	}
 	revisions := c.subscribe()
 	defer revisions.close()
 	// The entry this call last waited on a probe for. A failure it waited for
 	// is fresh; any other is a cached one, and says so.
 	var waitedKey *cacheKey
+	checkedLogin := false
 	for {
 		// Subscribe before inspecting ownership, so completion cannot be
 		// missed. Readers never drive or publish the supervisor's attempt.
@@ -2228,7 +2228,8 @@ func (c *ProfileCatalog) fetchSettledFor(ctx context.Context, config *core.Confi
 			return core.ProfileConfig{}, retiredProfile(id)
 		}
 		cancellation := def.cancellation
-		defaultEntry, ok := in.entries[newCacheKey(key.identity, nil)]
+		defaultKey := newCacheKey(identity, nil)
+		defaultEntry, ok := in.entries[defaultKey]
 		if !ok {
 			unlock()
 			return core.ProfileConfig{}, errors.New("default claimed by ensure")
@@ -2238,7 +2239,7 @@ func (c *ProfileCatalog) fetchSettledFor(ctx context.Context, config *core.Confi
 		readKey := key
 		if existing, ok := in.entries[key]; key.hasModel && defaultEntry.kind != entryReady {
 			current = defaultEntry
-			readKey = newCacheKey(key.identity, nil)
+			readKey = defaultKey
 		} else if ok {
 			current = existing
 		} else {
@@ -2247,6 +2248,12 @@ func (c *ProfileCatalog) fetchSettledFor(ctx context.Context, config *core.Confi
 			in.publication = nil
 			in.entries[key] = current
 			started = attempt
+		}
+		parked := in.waitingForLogin(readKey)
+		if current.kind == entryReady && def.watching && (parked || key.hasModel && in.waitingForLogin(defaultKey)) {
+			// The last successful choices are usable even if a refresh
+			// rejected the login. Let the owner check it asynchronously.
+			c.CredentialsChanged()
 		}
 		unlock()
 		if started != nil {
@@ -2258,6 +2265,16 @@ func (c *ProfileCatalog) fetchSettledFor(ctx context.Context, config *core.Confi
 			return cloneChoices(current.choices), nil
 		case entryFailed:
 			cached := waitedKey == nil || *waitedKey != readKey
+			if cached && parked && !checkedLogin {
+				// Only a cached rejection blocking delivery warrants a
+				// synchronous check. Rejoin the owner after checking once.
+				checkedLogin = true
+				c.checkCredentials(ctx, identity, false)
+				if err := ctx.Err(); err != nil {
+					return core.ProfileConfig{}, err
+				}
+				continue
+			}
 			return core.ProfileConfig{}, current.failedEntryError(cached)
 		case entryPending:
 			waited := readKey
