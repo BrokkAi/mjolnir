@@ -369,6 +369,21 @@ test('a button pressed while the connection is down acts when it returns, on the
   assert.deepEqual([app.sent.length, app.errors.length], [2, 1]);
 });
 
+test('an unlisted item this desktop never saw listed takes no place in the tray, and one it saw keeps its alert', async () => {
+  // The app opens while six workers cannot be reached.
+  const app = await desktop();
+  const lost = ['a', 'b', 'c', 'd', 'e', 'f'].map(id => session(id, 'unreachable'));
+  const forms = lost.map(row => question(row.id, 'q1'));
+  assert.deepEqual(app.list(lost, [], [], forms), []);
+  assert.deepEqual(app.open(), []);
+  // A question this desktop alerted for stays open once its worker drops; the
+  // ones it never saw still take no place.
+  const shown = at(1, question('s', 'q1'));
+  assert.deepEqual(app.list([...lost, session('s', 'needs_input')], [shown], [], forms), ids(shown));
+  assert.deepEqual(app.list([...lost, session('s', 'unreachable')], [], [], [...forms, shown]), []);
+  assert.deepEqual(app.open(), ids(shown));
+});
+
 test('a press made while away acts only on an item the daemon still says waits, though its worker cannot report it', async () => {
   const app = await desktop();
   const live = [session('u', 'idle'), session('w', 'idle')];

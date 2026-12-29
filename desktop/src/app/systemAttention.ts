@@ -41,6 +41,20 @@ function openItems(
     : [];
 }
 
+/**
+ * The items whose alerts may stay on screen: those listed, and those still
+ * waiting unlisted that this desktop saw listed. An unlisted item it never saw
+ * has no alert to keep.
+ */
+function alertedItems(
+  notifications: PriorityNotifications | undefined,
+  pending: SessionState['pendingPriorityActions'],
+  baseline: AttentionBaseline | null,
+): PriorityItem[] {
+  const listed = new Set(notifications?.items.map(item => item.id));
+  return openItems(notifications, pending).filter(item => listed.has(item.id) || baseline?.seen.has(item.id));
+}
+
 async function performAction(event: NotificationAction, context: AttentionContext): Promise<void> {
   const state = useSessionStore.getState();
   const { intent } = event;
@@ -119,7 +133,7 @@ export function useSystemAttention(): void {
       notificationCount: connected ? visiblePriorityNotificationCount(notifications, pending) : 0,
       badgeCount,
       working: connected ? Object.values(rows).filter(row => row.verdict.working && !isSuspending(row)).length : 0,
-      urgent: connected ? openItems(notifications, pending).flatMap(item => {
+      urgent: connected ? alertedItems(notifications, pending, seen.current).flatMap(item => {
         const sessionId = item.session_id;
         const target = { itemId: item.id, sessionId, targetSessionId: priorityTargetSessionId(item) };
         if (item.kind === 'decision') {
