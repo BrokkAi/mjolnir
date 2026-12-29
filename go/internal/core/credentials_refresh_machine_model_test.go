@@ -1258,8 +1258,8 @@ func (m rmLogin) daemonExists(r int) bool { return r == 0 || (r == 1 && m.second
 // expectedRecord is whether the slot's record should hold a refusal: the
 // provider refused the refresh token the stored login holds (a ghost of the
 // daemon's history, not its record), and nothing else.
-func (m rmLogin) expectedRecord(w *rmWorld) bool {
-	return m.recordsRefusals() && w.canon.ok && w.refusedSeen[0]&rmBit(w.canon.v.stamp) != 0
+func (w *rmWorld) expectedRecord() bool {
+	return w.canon.ok && w.refusedSeen[0]&rmBit(w.canon.v.stamp) != 0
 }
 
 // reconcileRecord: a check reads the stored login and reconciles the owner's
@@ -1290,11 +1290,6 @@ func (m rmLogin) checkEnded(w *rmWorld, r int) {
 		w.checked = true
 	}
 }
-
-// recordsRefusals: only Claude's production path records a refused refresh
-// token (#1832): the daemon's Codex, Kimi and Muse renewals pass no refused
-// fingerprint, so they send a refused token again, here as in production.
-func (m rmLogin) recordsRefusals() bool { return m.env.kind == HarnessKindClaude }
 
 // wantsRefresh is whether refresher r may start a refresh now.
 func (m rmLogin) wantsRefresh(s rmState, r int) (rmGrant, rmDecisionKind, bool) {
@@ -1574,7 +1569,7 @@ func (m rmLogin) Actions(s rmState) []rmAction {
 			}
 		}
 		if r == 0 && rs.step.kind == rmStepIdle &&
-			w.ownerRefused[0].ok != m.expectedRecord(w) {
+			w.ownerRefused[0].ok != w.expectedRecord() {
 			due := false
 			if w.canon.ok {
 				due = m.decision(w.canon.v, RefreshAdmissionOpen, rmOptGrant{}, w.now, false,
@@ -2138,7 +2133,7 @@ func (m rmLogin) complete(w *rmWorld, flight rmFlight, delivered bool) {
 				w.refusedSeen[r] |= rmBit(token.stamp)
 				// The owner records it, for every path.
 				dropped := w.refreshers[r].cancelled && m.mutant == rmMutantCancellationDropsRecord
-				if r < 2 && !dropped && m.recordsRefusals() {
+				if r < 2 && !dropped {
 					w.ownerRefused[r] = modelSome(token)
 				}
 			}
@@ -2657,7 +2652,7 @@ func rmProperties(m rmLogin) []rmProperty {
 			return !s.world.reusedWhileDue
 		}),
 		// A refresh token the provider refused for good is not sent again by
-		// the task that saw it refused. Known defect #1832.
+		// the task that saw it refused.
 		rmInvariant("refused_refresh_token_is_not_retried", func(s rmState) bool {
 			return !s.world.retriedRefused
 		}),
@@ -2671,7 +2666,7 @@ func rmProperties(m rmLogin) []rmProperty {
 		// whatever it found, the record holds exactly while the stored
 		// login's refresh token is the one the provider refused.
 		rmInvariant("refusal_record_follows_the_stored_login", func(s rmState) bool {
-			return !s.world.checked || s.world.ownerRefused[0].ok == m.expectedRecord(&s.world)
+			return !s.world.checked || s.world.ownerRefused[0].ok == s.world.expectedRecord()
 		}),
 		// A usage query that waited for the lock uses a valid replacement
 		// login, whether or not it carries a refresh token.
@@ -2843,15 +2838,9 @@ func rmRequiredWitnesses(name string, kind HarnessKind) []string {
 	case "handoff":
 		return []string{"exchange_renews"}
 	case "schedule", "refusal":
-		// Only Claude's production path records a refusal to skip.
-		if kind == HarnessKindClaude {
-			return []string{"refused_token_is_skipped"}
-		}
+		return []string{"refused_token_is_skipped"}
 	case "usage":
-		if kind == HarnessKindClaude {
-			return []string{"usage_query_renews", "refused_token_is_skipped"}
-		}
-		return []string{"usage_query_renews"}
+		return []string{"usage_query_renews", "refused_token_is_skipped"}
 	case "adoption":
 		return []string{"copy_adopted"}
 	case "copies":
@@ -2928,17 +2917,6 @@ func TestLoginRefreshMachineWithAFaultOffIsRefused(t *testing.T) {
 
 var rmKinds = [4]HarnessKind{HarnessKindClaude, HarnessKindCodex, HarnessKindKimi, HarnessKindMuse}
 
-// rmKnownRetries is what the harness's production path does with a refused
-// refresh token: only Claude's records it (#1832). The others send it again,
-// which the model shows as this property failing; see
-// TestLoginRefreshMachineKnownDefectOtherHarnessesRetryARefusedToken.
-func rmKnownRetries(kind HarnessKind) []string {
-	if kind == HarnessKindClaude {
-		return nil
-	}
-	return []string{"refused_refresh_token_is_not_retried"}
-}
-
 func TestLoginRefreshMachineRefreshScenario(t *testing.T) {
 	t.Parallel()
 	for _, kind := range rmKinds {
@@ -2956,14 +2934,14 @@ func TestLoginRefreshMachineOutsiderScenario(t *testing.T) {
 func TestLoginRefreshMachineScheduleScenario(t *testing.T) {
 	t.Parallel()
 	for _, kind := range rmKinds {
-		rmCheckScenario(t, "schedule", rmSchedule(kind, rmMutantNone), rmKnownRetries(kind))
+		rmCheckScenario(t, "schedule", rmSchedule(kind, rmMutantNone), nil)
 	}
 }
 
 func TestLoginRefreshMachineRefusalScenario(t *testing.T) {
 	t.Parallel()
 	for _, kind := range rmKinds {
-		known := append([]string(nil), rmKnownRetries(kind)...)
+		var known []string
 		if kind != HarnessKindCodex {
 			known = append(known,
 				"canonical_never_regresses",
@@ -3054,14 +3032,14 @@ func TestLoginRefreshMachineReusesAReplacementThatCannotRefresh(t *testing.T) {
 func TestLoginRefreshMachineSignoutScenario(t *testing.T) {
 	t.Parallel()
 	for _, kind := range rmKinds {
-		rmCheckScenario(t, "signout", rmSignout(kind, rmMutantNone), rmKnownRetries(kind))
+		rmCheckScenario(t, "signout", rmSignout(kind, rmMutantNone), nil)
 	}
 }
 
 func TestLoginRefreshMachineUsageScenario(t *testing.T) {
 	t.Parallel()
 	for _, kind := range rmKinds {
-		rmCheckScenario(t, "usage", rmUsage(kind, rmMutantNone), rmKnownRetries(kind))
+		rmCheckScenario(t, "usage", rmUsage(kind, rmMutantNone), nil)
 	}
 }
 
@@ -3243,25 +3221,8 @@ func TestLoginRefreshMachineKnownDefectALoginDuringARenewalIsOverwritten(t *test
 	}
 }
 
-// Known defect (#1860): the daemon's Codex, Kimi and Muse renewals pass no
-// refused fingerprint, so they send a refused refresh token again at every
-// interval. Flip this test when they record it.
-func TestLoginRefreshMachineKnownDefectOtherHarnessesRetryARefusedToken(t *testing.T) {
-	t.Parallel()
-	for _, kind := range rmKinds {
-		if kind == HarnessKindClaude {
-			continue
-		}
-		checker := rmRun(t, rmSchedule(kind, rmMutantNone))
-		if _, found := checker.Discovery("refused_refresh_token_is_not_retried"); !found {
-			t.Errorf("%v", kind)
-		}
-	}
-}
-
-// For Claude, a refusal of a refresh token (HTTP 400, 401 or 403) stops every
-// exchange of that token, by the scheduled check and by the usage query alike,
-// until the stored login changes (#1832). A server error stops nothing.
+// A permanent refusal stops both scheduled and usage exchanges of the same
+// refresh token until the stored login changes. A server error allows a retry.
 func TestLoginRefreshMachineARefusedRefreshTokenIsNotRetried(t *testing.T) {
 	t.Parallel()
 	require := func(checker *rmResult, name string) {
@@ -3270,16 +3231,18 @@ func TestLoginRefreshMachineARefusedRefreshTokenIsNotRetried(t *testing.T) {
 			t.Fatalf("no discovery for %s", name)
 		}
 	}
-	checker := rmRun(t, rmSchedule(HarnessKindClaude, rmMutantNone))
-	checker.AssertNoDiscovery(t, "refused_refresh_token_is_not_retried")
-	checker.AssertNoDiscovery(t, "sign_in_notice_matches_the_login")
-	require(checker, "grant_lost_then_sign_in")
-	require(checker, "refused_token_is_skipped")
-	checker = rmRun(t, rmUsage(HarnessKindClaude, rmMutantNone))
-	checker.AssertNoDiscovery(t, "refused_refresh_token_is_not_retried")
-	checker.AssertNoDiscovery(t, "sign_in_only_after_the_provider_refused")
-	require(checker, "usage_query_renews")
-	require(checker, "refused_token_is_skipped")
+	for _, kind := range rmKinds {
+		checker := rmRun(t, rmSchedule(kind, rmMutantNone))
+		checker.AssertNoDiscovery(t, "refused_refresh_token_is_not_retried")
+		checker.AssertNoDiscovery(t, "sign_in_notice_matches_the_login")
+		require(checker, "grant_lost_then_sign_in")
+		require(checker, "refused_token_is_skipped")
+		checker = rmRun(t, rmUsage(kind, rmMutantNone))
+		checker.AssertNoDiscovery(t, "refused_refresh_token_is_not_retried")
+		checker.AssertNoDiscovery(t, "sign_in_only_after_the_provider_refused")
+		require(checker, "usage_query_renews")
+		require(checker, "refused_token_is_skipped")
+	}
 }
 
 // Where the provider does not rotate refresh tokens, copies cannot diverge,

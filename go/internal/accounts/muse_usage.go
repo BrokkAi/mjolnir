@@ -433,11 +433,16 @@ func (l *museLogin) grantFacts(refusal core.RefreshRefusal) core.GrantFacts {
 		ms := saturatingMulSeconds(*l.expiresAt)
 		expiresAtMs = &ms
 	}
+	var fingerprint *uint64
+	if l.refreshToken != nil {
+		fingerprint = refreshFingerprint(*l.refreshToken)
+	}
 	return core.GrantFacts{
-		Refreshable:   l.refreshToken != nil,
-		ExpiresAtMs:   expiresAtMs,
-		Refusal:       refusal,
-		AccessPresent: true,
+		Refreshable:        l.refreshToken != nil,
+		ExpiresAtMs:        expiresAtMs,
+		Refusal:            refusal,
+		AccessPresent:      true,
+		RefreshFingerprint: fingerprint,
 	}
 }
 
@@ -462,8 +467,13 @@ func freshAccessToken(ctx context.Context, logger *slog.Logger, httpClient *http
 	if !ok {
 		return "", errors.New("Muse logins are refreshed ahead of expiry")
 	}
+	slot := slotRecord(core.HarnessKindMuse, filepath.Join(home, "auth.json"))
+	seen := slot.version()
 	initial, err := readLogin(ctx, home)
 	if err != nil {
+		if errors.Is(err, errMuseSignedOut) {
+			slot.signedOut(seen)
+		}
 		return "", err
 	}
 	now := int64(core.EpochSeconds())
@@ -473,6 +483,7 @@ func freshAccessToken(ctx context.Context, logger *slog.Logger, httpClient *http
 		initialRefusal = core.RefreshRefusalRefused
 	}
 	first := initial.grantFacts(initialRefusal)
+	refusedErr := slot.observe(seen, &first)
 	switch core.RefreshDecisionOf(rule, &first, nowMs, core.RefreshAdmissionOpen, nil).(type) {
 	case core.RefreshDecisionWait:
 		// Nothing here can renew it, or it is not due: a stored API key, a
@@ -482,8 +493,13 @@ func freshAccessToken(ctx context.Context, logger *slog.Logger, httpClient *http
 			return "", loginRejected{}
 		}
 		return initial.accessToken, nil
+	case core.RefreshDecisionRefused:
+		if rejected != nil && initial.accessToken != *rejected {
+			return initial.accessToken, nil
+		}
+		return "", refusedErr
 	case core.RefreshDecisionLock:
-	case core.RefreshDecisionDefer, core.RefreshDecisionReuse, core.RefreshDecisionExchange, core.RefreshDecisionRefused:
+	case core.RefreshDecisionDefer, core.RefreshDecisionReuse, core.RefreshDecisionExchange:
 		return "", errors.New("the Muse refresh decision skipped the lock")
 	}
 
@@ -493,8 +509,12 @@ func freshAccessToken(ctx context.Context, logger *slog.Logger, httpClient *http
 		return "", err
 	}
 	defer lock.Release()
+	seen = slot.version()
 	active, err := readLogin(ctx, home)
 	if err != nil {
+		if errors.Is(err, errMuseSignedOut) {
+			slot.signedOut(seen)
+		}
 		return "", err
 	}
 	// The wait for the lock took time: judge the reread login at the moment
@@ -513,17 +533,29 @@ func freshAccessToken(ctx context.Context, logger *slog.Logger, httpClient *http
 	}
 	locked := active.grantFacts(refusal)
 	locked.Refreshable = true
-	if _, exchange := core.RefreshDecisionOf(rule, &first, lockedMs, core.RefreshAdmissionOpen, &locked).(core.RefreshDecisionExchange); !exchange {
+	refusedErr = slot.observe(seen, &locked)
+	switch core.RefreshDecisionOf(rule, &first, lockedMs, core.RefreshAdmissionOpen, &locked).(type) {
+	case core.RefreshDecisionExchange:
+	case core.RefreshDecisionRefused:
+		return "", refusedErr
+	case core.RefreshDecisionWait, core.RefreshDecisionReuse:
 		return active.accessToken, nil
+	case core.RefreshDecisionLock, core.RefreshDecisionDefer:
+		return "", errors.New("the Muse refresh decision did not follow the lock")
 	}
 	if active.refreshToken == nil {
 		return "", loginRejected{}
 	}
 	grant, err := refreshGrant(ctx, httpClient, authBaseURL, *active.refreshToken)
 	if err != nil {
+		// Only Meta's own refusal is recorded, under the lock Muse also takes.
+		if errors.As(err, new(loginRejected)) {
+			slot.refuse(locked.RefreshFingerprint, err)
+			return "", err
+		}
 		// Ahead of expiry the current token still works; the failure is
 		// logged and the refresh is tried again on the next poll.
-		if rejected == nil && !errors.As(err, new(loginRejected)) {
+		if rejected == nil {
 			logger.Warn("could not refresh the Muse login ahead of expiry",
 				"home", quotaDisplay(home),
 				"error", quotaDisplay(err.Error()),
@@ -573,12 +605,12 @@ func refreshGrant(ctx context.Context, httpClient *http.Client, authBaseURL stri
 	payload, parseErr := jsonvalue.Parse(answer)
 	parsed := parseErr == nil
 	if !quotaStatusSuccess(status) {
+		if refusedGrant(status, answer) {
+			return tokenGrant{}, loginRejected{}
+		}
 		code, hasCode := "", false
 		if parsed {
 			code, hasCode = quotaJSONGetString(payload, "error")
-		}
-		if hasCode && code == "invalid_grant" {
-			return tokenGrant{}, loginRejected{}
 		}
 		// Anything else is reported as it is: it may mean the request itself
 		// is wrong, which "login expired" would hide.
@@ -655,11 +687,14 @@ func museMarshalPretty(value any) ([]byte, error) {
 	return pretty.Bytes(), nil
 }
 
+// errMuseSignedOut: auth.json does not exist, the one confirmed sign-out.
+var errMuseSignedOut = errors.New("Muse login required: auth.json is missing; sign in to Muse")
+
 func readLogin(ctx context.Context, home string) (museLogin, error) {
 	file, err := os.Open(filepath.Join(home, "auth.json"))
 	if err != nil {
 		if errors.Is(err, fs.ErrNotExist) {
-			return museLogin{}, errors.New("Muse login required: auth.json is missing; sign in to Muse")
+			return museLogin{}, errMuseSignedOut
 		}
 		return museLogin{}, errors.New("Muse credentials are unavailable")
 	}

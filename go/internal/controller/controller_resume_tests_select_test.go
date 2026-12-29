@@ -593,7 +593,7 @@ func TestRestoreSourceVerificationFallsBackAndReportsEveryFailure(t *testing.T) 
 	publishTestGeneration(t, session.ID, 1, "no-fields", mustMarshalManifest(t, &missingFields))
 	generation, err := store.LoadPublishedGeneration(session.ID)
 	requireNoError(t, err)
-	if _, err := verifyPublishedMirror(generation, restoreScopeFullRestore); err == nil {
+	if _, err := verifyPublishedMirror(t.Context(), generation, restoreScopeFullRestore); err == nil {
 		t.Fatal("a mirror without worker fields verified")
 	}
 	selection, err := selectRestoreSource(&session, &config, restoreScopeFullRestore, nil)
@@ -605,7 +605,7 @@ func TestRestoreSourceVerificationFallsBackAndReportsEveryFailure(t *testing.T) 
 	publishTestGeneration(t, session.ID, 2, "wrong-ordinal", mustMarshalManifest(t, &wrongOrdinal))
 	generation, err = store.LoadPublishedGeneration(session.ID)
 	requireNoError(t, err)
-	if _, err := verifyPublishedMirror(generation, restoreScopeFullRestore); err == nil {
+	if _, err := verifyPublishedMirror(t.Context(), generation, restoreScopeFullRestore); err == nil {
 		t.Fatal("a mirror with the wrong worker fields ordinal verified")
 	}
 	selection, err = selectRestoreSource(&session, &config, restoreScopeFullRestore, nil)

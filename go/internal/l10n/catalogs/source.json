@@ -4687,6 +4687,11 @@
         "internal/setup/doctor.go"
       ]
     },
+    "A submodule path is empty.": {
+      "in": [
+        "internal/checkpoint/checkpoint_submodules.go"
+      ]
+    },
     "A turn is currently running; suspend will ask before interrupting.": {
       "in": [
         "internal/tui/dialogs_render.go"
@@ -10395,6 +10400,11 @@
         "internal/core/local_git.go"
       ]
     },
+    "Git found a syntax error on line %d.": {
+      "in": [
+        "internal/checkpoint/checkpoint_submodules.go"
+      ]
+    },
     "Git identity checked; start the new session again.": {
       "in": [
         "internal/tui/dialogs_git_identity.go"
@@ -12450,6 +12460,26 @@
     "Mjolnir cannot verify whether it exited. Verify that no container daemon is running, then run `%s` to clear the stale record.": {
       "in": [
         "internal/cli/daemon.go"
+      ]
+    },
+    "Mjolnir checked the committed copy of %s because the file has an unresolved merge conflict. %s Review both sides, resolve the conflict, stage the valid result and try again.": {
+      "in": [
+        "internal/checkpoint/checkpoint_submodules.go"
+      ]
+    },
+    "Mjolnir checked the committed copy of %s because the working file and index entry are missing. %s Restore or create a valid working copy, stage it and try again.": {
+      "in": [
+        "internal/checkpoint/checkpoint_submodules.go"
+      ]
+    },
+    "Mjolnir checked the staged copy of %s because the working file is missing. %s Restore or create a valid working copy, stage it and try again.": {
+      "in": [
+        "internal/checkpoint/checkpoint_submodules.go"
+      ]
+    },
+    "Mjolnir checked the working copy of %s. %s Correct the file, stage it and try again.": {
+      "in": [
+        "internal/checkpoint/checkpoint_submodules.go"
       ]
     },
     "Mjolnir configuration": {
@@ -21889,6 +21919,11 @@
     "This session's container upgrade stopped after it committed, and its source and storage are kept. Retry the upgrade, or remove the session with `mj destroy --session %s`.": {
       "in": [
         "internal/core/state.go"
+      ]
+    },
+    "This session's project bundle %s is missing. Restore its original definition in `config.toml` and try again.": {
+      "in": [
+        "internal/controller/controller_lifecycle.go"
       ]
     },
     "This session's project bundle has more than one repository, and only a single-repository bundle can move into an isolated workspace.": {

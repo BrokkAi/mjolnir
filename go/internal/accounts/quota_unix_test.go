@@ -148,15 +148,26 @@ read_and_log
 printf '%s\n' '{"id":1,"result":{}}'
 read_and_log
 read_and_log
-printf '%s\n' '{"auth_mode":"chatgpt","tokens":{"access_token":"rotated"}}' > "$CODEX_AUTH_FILE"
+printf '%s\n' '{"auth_mode":"chatgpt","tokens":{"access_token":"rotated","refresh_token":"next"}}' > "$CODEX_AUTH_FILE"
 printf '%s\n' '{"id":2,"result":{"account":{"type":"chatgpt"}}}'
 read_and_log
 printf '%s\n' '{"id":3,"result":{"account":{"type":"chatgpt"}}}'
 read_and_log
 printf '%s\n' '{"id":4,"result":{"rateLimitResetCredits":{"availableCount":1},"rateLimits":{"primary":{"usedPercent":25,"windowDurationMins":300},"credits":{"hasCredits":true,"unlimited":false,"balance":"12.75"}}}}'
+read_and_log
+printf '%s\n' '{"id":5,"result":{"account":{"type":"chatgpt"}}}'
+read_and_log
+printf '%s\n' '{"id":6,"result":{"rateLimits":{"primary":{"usedPercent":26,"windowDurationMins":300}}}}'
 `)
 
-	outcome := pollCodexProfile(t.Context(), directory, environment)
+	root := managedCodexCacheRoot(directory)
+	request := codexQuotaRequest(directory, environment)
+	outcome, client := refreshProfileWithCacheRoot(t.Context(), slog.Default(), request, nil, &root)
+	defer func() {
+		if client != nil {
+			client.Shutdown(t.Context(), slog.Default())
+		}
+	}()
 
 	if outcome.Report.Error != nil {
 		t.Fatalf("error = %q", *outcome.Report.Error)
@@ -192,6 +203,11 @@ printf '%s\n' '{"id":4,"result":{"rateLimitResetCredits":{"availableCount":1},"r
 		if got := codexMessage(message, want.pointer); got != want.value {
 			t.Fatalf("message %d %s = %v", index, want.pointer, got)
 		}
+	}
+	original := client
+	outcome, client = refreshProfileWithCacheRoot(t.Context(), slog.Default(), request, client, &root)
+	if outcome.Report.Error != nil || client == nil || client != original {
+		t.Fatal("the next poll must reuse the app-server that rotated the grant")
 	}
 }
 
@@ -796,5 +812,327 @@ func TestDroppingAProfileFromTheConfigurationStopsItsCodexQuotaClient(t *testing
 
 	if !processIsGone(pid) {
 		t.Fatal("a profile removed from the configuration must not leave its `codex app-server` child running")
+	}
+}
+
+func TestCodexRetriesRefusedRenewalOnlyAfterRefreshTokenChanges(t *testing.T) {
+	// Codex 0.177.1 returns the same null account for rejected grants and
+	// transient failures. Only diagnostics from this renewal distinguish them.
+	const manager = "ERROR codex_login::auth::manager: Failed to refresh token"
+	const unknown = "\nWARN codex_login::auth::manager: Encountered unknown response while refreshing token"
+	const badRequest = manager + " status=400 Bad Request"
+	const unauthorized = manager + " status=401 Unauthorized"
+	for _, tc := range []struct {
+		name         string
+		diagnostic   string
+		changeToken  bool
+		refused      bool
+		confirmFresh bool
+	}{
+		{"bad request", badRequest, true, true, false},
+		{"cached bad request", badRequest, false, true, true},
+		{"recognized unauthorized", unauthorized, true, true, false},
+		{"cached recognized unauthorized", unauthorized, false, true, true},
+		{"already used", manager + ": Your access token could not be refreshed because your refresh token was already used. Please log out and sign in again.", true, true, false},
+		{"gateway unauthorized", unauthorized + unknown, false, false, false},
+		{"non-oauth bad request", badRequest + unknown, false, false, false},
+		{"forbidden", manager + " status=403 Forbidden", false, false, false},
+		{"earlier bad request", "", false, false, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			directory := t.TempDir()
+			writeCodexAuth(t, directory, 10*time.Hour, time.Hour)
+			environment, log := fakeCodexAppServer(directory, `#!/bin/sh
+echo started >> "$CODEX_USAGE_TEST_LOG.starts"
+id=0
+while IFS= read -r line; do
+    printf '%s\n' "$line" >> "$CODEX_USAGE_TEST_LOG"
+    case "$line" in
+        *'"method":"initialized"'*) continue ;;
+    esac
+    id=$((id + 1))
+    case "$line" in
+        *'"refreshToken":true'*)
+            # An empty RENEWAL_ERROR finishes the earlier poll's pending
+            # diagnostic only after the new refresh request arrives.
+            printf '%s\n' "$RENEWAL_ERROR" >&2
+            result='{"account":null,"requiresOpenaiAuth":true}' ;;
+        *'"method":"account/read"'*)
+            if [ -z "$RENEWAL_ERROR" ]; then
+                printf '%s' "$EARLIER_ERROR" >&2
+            fi
+            result='{"account":{"type":"chatgpt"}}' ;;
+        *'"method":"account/rateLimits/read"'*) result='{"rateLimits":{"primary":{"usedPercent":25,"windowDurationMins":300}}}' ;;
+        *) result='{}' ;;
+    esac
+    printf '{"id":%s,"result":%s}\n' "$id" "$result"
+done
+`)
+			environment["RENEWAL_ERROR"] = tc.diagnostic
+			environment["EARLIER_ERROR"] = badRequest
+			request := codexQuotaRequest(directory, environment)
+			root := managedCodexCacheRoot(directory)
+			var client *CodexUsageClient
+			defer func() {
+				if client != nil {
+					client.Shutdown(t.Context(), slog.Default())
+				}
+			}()
+			poll := func(wantRenewals int) {
+				t.Helper()
+				_, client = refreshProfileWithCacheRoot(t.Context(), slog.Default(), request, client, &root)
+				count := 0
+				for _, message := range codexRequestLog(t, log) {
+					if codexMessage(message, "/params/refreshToken") == true {
+						count++
+					}
+				}
+				if count != wantRenewals {
+					t.Fatalf("got %d refresh requests, want %d", count, wantRenewals)
+				}
+			}
+			poll(0)
+			if client == nil {
+				t.Fatal("expected cached client after quota read")
+			}
+			writeCodexAuth(t, directory, 10*time.Minute, 50*time.Minute)
+			if tc.changeToken {
+				replaceRefreshToken(t, environment["CODEX_AUTH_FILE"], "refresh")
+			}
+			firstRenewals := 1
+			if tc.confirmFresh {
+				firstRenewals = 2
+			}
+			poll(firstRenewals)
+			messages := codexRequestLog(t, log)
+			if !tc.refused {
+				if codexMessage(messages[4], "/params/refreshToken") != true {
+					t.Fatal("expected renewal on the cached server")
+				}
+				poll(firstRenewals + 1)
+				return
+			}
+			wantMessages := 7
+			if tc.confirmFresh {
+				wantMessages = 8
+			}
+			if codexStarts(log) != 2 || len(messages) != wantMessages || codexMessage(messages[len(messages)-1], "/params/refreshToken") != true {
+				t.Fatalf("refusal must be confirmed on a fresh server, got %d starts and %v", codexStarts(log), messages)
+			}
+			poll(firstRenewals)
+			if codexStarts(log) != 2 || len(codexRequestLog(t, log)) != len(messages) {
+				t.Fatal("refused grant started a server or sent another request")
+			}
+			writeCodexAuth(t, directory, 10*time.Minute, 50*time.Minute)
+			if !tc.changeToken {
+				replaceRefreshToken(t, environment["CODEX_AUTH_FILE"], "refresh")
+			}
+			poll(firstRenewals + 1)
+		})
+	}
+}
+
+func TestImplicitCodexRefreshRefusalStopsQuotaPollsUntilTheGrantChanges(t *testing.T) {
+	directory := t.TempDir()
+	// No JWT expiry for the daemon to rotate proactively. App-server can
+	// still refresh on startup or while answering the quota probe.
+	path := filepath.Join(directory, "auth.json")
+	if err := os.WriteFile(path, []byte(`{"tokens":{"access_token":"opaque","refresh_token":"original"}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	environment, log := fakeCodexAppServer(directory, `#!/bin/sh
+echo started >> "$CODEX_USAGE_TEST_LOG.starts"
+IFS= read -r line || exit 1
+printf '%s\n' '{"id":1,"result":{}}'
+IFS= read -r line || exit 1
+IFS= read -r line || exit 1
+printf '%s\n' "$line" >> "$CODEX_USAGE_TEST_LOG"
+echo "ERROR codex_login::auth::manager: Failed to refresh token: Your access token could not be refreshed because your refresh token was revoked. Please log out and sign in again." >&2
+printf '%s\n' '{"id":2,"result":{"account":null,"requiresOpenaiAuth":true}}'
+`)
+	for i, want := range []int{1, 1, 2} {
+		if i == 2 {
+			replaceRefreshToken(t, path, "original")
+		}
+		outcome := pollCodexProfile(t.Context(), directory, environment)
+		if outcome.Report.Error == nil || *outcome.Report.Error != "not signed in with ChatGPT" {
+			t.Fatalf("poll %d: error = %v", i, outcome.Report.Error)
+		}
+		if got := codexStarts(log); got != want {
+			t.Fatalf("poll %d: got %d app-server starts, want %d", i, got, want)
+		}
+	}
+	for _, request := range codexRequestLog(t, log) {
+		if codexMessage(request, "/params/refreshToken") != false {
+			t.Fatal("expected an ordinary quota read without proactive rotation")
+		}
+	}
+}
+
+func TestRateLimitsReadImplicitRefreshRefusalStopsQuotaPollsUntilTheGrantChanges(t *testing.T) {
+	const manager = "ERROR codex_login::auth::manager: Failed to refresh token"
+	const unknown = "\nWARN codex_login::auth::manager: Encountered unknown response while refreshing token"
+	for _, tc := range []struct {
+		name       string
+		diagnostic string
+		refused    bool
+	}{
+		{"already used sentence", manager + ": Your access token could not be refreshed because your refresh token was already used. Please log out and sign in again.", true},
+		{"recognized unauthorized", manager + " status=401 Unauthorized", true},
+		{"bad request with generic sentence", manager + " status=400 Bad Request\n" + manager + ": Your access token could not be refreshed. Please log out and sign in again.", true},
+		{"generic sentence alone", manager + ": Your access token could not be refreshed. Please log out and sign in again.", false},
+		{"gateway unauthorized", manager + " status=401 Unauthorized" + unknown, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			directory := t.TempDir()
+			path := filepath.Join(directory, "auth.json")
+			if err := os.WriteFile(path, []byte(`{"tokens":{"access_token":"opaque","refresh_token":"original"}}`), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			environment, log := fakeCodexAppServer(directory, `#!/bin/sh
+echo started >> "$CODEX_USAGE_TEST_LOG.starts"
+IFS= read -r line || exit 1
+printf '%s\n' '{"id":1,"result":{}}'
+IFS= read -r line || exit 1
+IFS= read -r line || exit 1
+printf '%s\n' "$line" >> "$CODEX_USAGE_TEST_LOG"
+printf '%s\n' '{"id":2,"result":{"account":{"type":"chatgpt","planType":"plus"}}}'
+IFS= read -r line || exit 1
+printf '%s\n' "$line" >> "$CODEX_USAGE_TEST_LOG"
+printf '%s\n' "$RL_ERROR" >&2
+printf '%s\n' '{"id":3,"error":{"code":-32603,"message":"failed to fetch codex rate limits: 401 Unauthorized"}}'
+`)
+			environment["RL_ERROR"] = tc.diagnostic
+			wantStarts := []int{1, 1, 2}
+			if !tc.refused {
+				wantStarts = []int{1, 2, 3}
+			}
+			for i, want := range wantStarts {
+				if i == 2 {
+					replaceRefreshToken(t, path, "original")
+				}
+				outcome := pollCodexProfile(t.Context(), directory, environment)
+				if outcome.Report.Error == nil {
+					t.Fatalf("poll %d: expected error", i)
+				}
+				if got := codexStarts(log); got != want {
+					t.Fatalf("poll %d: got %d app-server starts, want %d", i, got, want)
+				}
+			}
+		})
+	}
+}
+
+func TestStaleCachedCodexRefusalSentenceDoesNotPoisonReplacementGrant(t *testing.T) {
+	directory := t.TempDir()
+	writeCodexAuth(t, directory, 10*time.Hour, time.Hour)
+	environment, log := fakeCodexAppServer(directory, `#!/bin/sh
+echo started >> "$CODEX_USAGE_TEST_LOG.starts"
+first=0
+if [ ! -f "$CODEX_USAGE_TEST_LOG.first" ]; then
+    first=1
+    : > "$CODEX_USAGE_TEST_LOG.first"
+fi
+id=0
+call=0
+while IFS= read -r line; do
+    case "$line" in
+        *'"method":"initialized"'*) continue ;;
+    esac
+    id=$((id + 1))
+    case "$line" in
+        *'"method":"initialize"'*)
+            printf '{"id":%s,"result":{}}\n' "$id" ;;
+        *'"refreshToken":true'*)
+            printf '%s\n' '{"auth_mode":"chatgpt","tokens":{"access_token":"rotated","refresh_token":"grant-b"}}' > "$CODEX_AUTH_FILE"
+            printf '{"id":%s,"result":{"account":{"type":"chatgpt"}}}\n' "$id" ;;
+        *'"method":"account/read"'*)
+            printf '{"id":%s,"result":{"account":{"type":"chatgpt"}}}\n' "$id" ;;
+        *'"method":"account/rateLimits/read"'*)
+            call=$((call + 1))
+            if [ "$first" -eq 1 ] && [ "$call" -eq 1 ]; then
+                # Implicit refresh refusal logged during an earlier succeeding call on grant A.
+                echo "ERROR codex_login::auth::manager: Failed to refresh token: Your access token could not be refreshed because your refresh token was already used. Please log out and sign in again." >&2
+                printf '{"id":%s,"result":{"rateLimits":{"primary":{"usedPercent":20,"windowDurationMins":300}}}}\n' "$id"
+            elif [ "$first" -eq 1 ]; then
+                # Later unrelated failure on the same cached process after grant B was adopted.
+                printf '{"id":%s,"error":{"code":-32603,"message":"temporary backend outage"}}\n' "$id"
+            else
+                printf '{"id":%s,"result":{"rateLimits":{"primary":{"usedPercent":30,"windowDurationMins":300}}}}\n' "$id"
+            fi ;;
+        *) printf '{"id":%s,"result":{}}\n' "$id" ;;
+    esac
+done
+`)
+	request := codexQuotaRequest(directory, environment)
+	root := managedCodexCacheRoot(directory)
+	var client *CodexUsageClient
+	defer func() {
+		if client != nil {
+			client.Shutdown(t.Context(), slog.Default())
+		}
+	}()
+
+	// Poll 1: succeeds on grant A while logging an implicit refusal sentence.
+	outcome, client := refreshProfileWithCacheRoot(t.Context(), slog.Default(), request, client, &root)
+	if outcome.Report.Error != nil || client == nil {
+		t.Fatalf("poll 1: err=%v client=%v", outcome.Report.Error, client)
+	}
+	// Poll 2: proactive renewal rotates grant A -> grant B on the same cached
+	// process, then rateLimits fails transiently; the fresh confirmation on
+	// grant B succeeds and must NOT poison grant B.
+	writeCodexAuth(t, directory, 10*time.Minute, 50*time.Minute)
+	outcome, client = refreshProfileWithCacheRoot(t.Context(), slog.Default(), request, client, &root)
+	if outcome.Report.Error != nil {
+		t.Fatalf("poll 2 must succeed on fresh confirmation of grant B, got %q", *outcome.Report.Error)
+	}
+	if codexStarts(log) != 2 {
+		t.Fatalf("expected fresh confirmation process, got %d starts", codexStarts(log))
+	}
+	// Poll 3: grant B stays usable.
+	outcome, client = refreshProfileWithCacheRoot(t.Context(), slog.Default(), request, client, &root)
+	if outcome.Report.Error != nil {
+		t.Fatalf("poll 3: grant B was poisoned: %q", *outcome.Report.Error)
+	}
+}
+
+func TestCodexMidRPCSwapDoesNotPoisonNewGrant(t *testing.T) {
+	directory := t.TempDir()
+	path := filepath.Join(directory, "auth.json")
+	if err := os.WriteFile(path, []byte(`{"tokens":{"access_token":"opaque","refresh_token":"grant-a"}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	environment, log := fakeCodexAppServer(directory, `#!/bin/sh
+echo started >> "$CODEX_USAGE_TEST_LOG.starts"
+first=0
+if [ ! -f "$CODEX_USAGE_TEST_LOG.first" ]; then
+    first=1
+    : > "$CODEX_USAGE_TEST_LOG.first"
+fi
+IFS= read -r line || exit 1
+printf '%s\n' '{"id":1,"result":{}}'
+IFS= read -r line || exit 1
+IFS= read -r line || exit 1
+if [ "$first" -eq 1 ]; then
+    # Simulate a native Codex login saving valid grant-b before grant-a's refusal returns.
+    printf '%s\n' '{"tokens":{"access_token":"opaque","refresh_token":"grant-b"}}' > "$CODEX_AUTH_FILE"
+    echo "ERROR codex_login::auth::manager: Failed to refresh token status=401 Unauthorized" >&2
+    printf '%s\n' '{"id":2,"result":{"account":null,"requiresOpenaiAuth":true}}'
+    exit 0
+fi
+printf '%s\n' '{"id":2,"result":{"account":{"type":"chatgpt"}}}'
+IFS= read -r line || exit 1
+printf '%s\n' '{"id":3,"result":{"rateLimits":{"primary":{"usedPercent":15,"windowDurationMins":300}}}}'
+`)
+	first := pollCodexProfile(t.Context(), directory, environment)
+	if first.Report.Error == nil {
+		t.Fatal("first poll should report grant-a's failure")
+	}
+	second := pollCodexProfile(t.Context(), directory, environment)
+	if second.Report.Error != nil {
+		t.Fatalf("second poll must succeed with newly saved grant-b, got %q", *second.Report.Error)
+	}
+	if codexStarts(log) != 2 {
+		t.Fatalf("got %d starts, want 2", codexStarts(log))
 	}
 }

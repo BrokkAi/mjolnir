@@ -294,26 +294,30 @@ func TestACodexRefreshMarginIsAnHourOrATenthOfTheTokenLife(t *testing.T) {
 	hour := int64(3_600_000)
 	now := int64(1_800_000_000_000)
 	at := func(value int64) *int64 { return &value }
+	due := func(expiry, refreshed *int64) bool {
+		facts := codexGrantFacts(expiry, refreshed)
+		return codexLoginNeedsRefresh(&facts, now)
+	}
 	// A short-lived token: the flat hour decides.
-	if !codexLoginNeedsRefresh(at(now+hour/2), at(now-hour/2), now) {
+	if !due(at(now+hour/2), at(now-hour/2)) {
 		t.Fatal("a token half an hour from expiry is refreshed")
 	}
-	if codexLoginNeedsRefresh(at(now+2*hour), at(now-hour), now) {
+	if due(at(now+2*hour), at(now-hour)) {
 		t.Fatal("a token two hours from expiry is not refreshed")
 	}
 	// A long-lived token: a tenth of its life is wider than the hour.
-	if !codexLoginNeedsRefresh(at(now+3*hour), at(now-40*hour), now) {
+	if !due(at(now+3*hour), at(now-40*hour)) {
 		t.Fatal("a tenth of a long life is the margin")
 	}
 	// Without a last refresh, only the flat hour is known.
-	if !codexLoginNeedsRefresh(at(now+hour/2), nil, now) {
+	if !due(at(now+hour/2), nil) {
 		t.Fatal("the flat hour without a last refresh")
 	}
-	if codexLoginNeedsRefresh(at(now+3*hour), nil, now) {
+	if due(at(now+3*hour), nil) {
 		t.Fatal("three hours left without a last refresh")
 	}
 	// An unreadable expiry is not a reason to spend the refresh token.
-	if codexLoginNeedsRefresh(nil, at(now-hour), now) {
+	if due(nil, at(now-hour)) {
 		t.Fatal("an unreadable expiry")
 	}
 }
@@ -1183,5 +1187,161 @@ func TestOpencodeStaysUnreportedWhenAStoredLoginIsOauth(t *testing.T) {
 	outcome, _ := refreshProfileWithCacheRoot(t.Context(), slog.Default(), request, nil, nil)
 	if outcome.Report.Extra == nil || *outcome.Report.Extra != NotReportedLabel {
 		t.Fatalf("extra = %v", outcome.Report.Extra)
+	}
+}
+
+func replaceRefreshToken(t *testing.T, path, old string) {
+	t.Helper()
+	body, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	updated := strings.Replace(string(body), strconv.Quote(old), `"replacement"`, 1)
+	if updated == string(body) {
+		t.Fatal("missing refresh token in fixture")
+	}
+	if err := os.WriteFile(path, []byte(updated), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+type grantTransport func(*http.Request) *http.Response
+
+func (send grantTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	defer req.Body.Close()
+	return send(req), nil
+}
+
+func writeExpiredKimiLogin(t *testing.T, auth KimiRuntimeAuth) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(auth.CredentialsPath), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(auth.CredentialsPath, []byte(`{"access_token":"stale","refresh_token":"old-refresh","expires_at":1700000000}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestAStaleGrantReadNeitherInheritsNorClearsANewerRefusal(t *testing.T) {
+	var slot refreshSlot
+	seen := slot.version()
+	old := core.GrantFacts{RefreshFingerprint: refreshFingerprint("old")}
+	current := core.GrantFacts{RefreshFingerprint: refreshFingerprint("current")}
+	slot.refuse(current.RefreshFingerprint, loginRejected{})
+	if err := slot.observe(seen, &old); err != nil || old.RefusedFingerprint != nil {
+		t.Fatalf("stale grant inherited a refusal: %v, %v", err, old.RefusedFingerprint)
+	}
+	if err := slot.observe(slot.version(), &current); err == nil || current.RefusedFingerprint == nil {
+		t.Fatal("stale grant erased the newer refusal")
+	}
+}
+
+func TestRenewalRetriesOnlyTransientFailuresUntilRefreshTokenChanges(t *testing.T) {
+	for _, provider := range []string{"Kimi", "Muse"} {
+		for _, tc := range []struct {
+			name    string
+			status  int
+			body    string
+			refused bool
+		}{
+			{"refused", http.StatusBadRequest, `{"error":"invalid_grant"}`, true},
+			{"unauthorizedGrant", http.StatusUnauthorized, `{"error":"invalid_grant"}`, true},
+			{"bare401", http.StatusUnauthorized, "", false},
+			{"bare403", http.StatusForbidden, "", false},
+			{"client", http.StatusUnauthorized, `{"error":"invalid_client"}`, false},
+			{"badClient", http.StatusBadRequest, `{"error":"invalid_client"}`, false},
+			{"policy", http.StatusForbidden, "Access denied by organization policy", false},
+			{"unavailable", http.StatusServiceUnavailable, `{"error":"invalid_grant"}`, false},
+			{"gateway", http.StatusUnauthorized, "<html>Gateway login required</html>", false},
+			{"proxy", http.StatusForbidden, `{"error":"proxy access denied"}`, false},
+		} {
+			t.Run(provider+"/"+tc.name, func(t *testing.T) {
+				home := t.TempDir()
+				const host = "https://provider.invalid"
+				path := filepath.Join(home, "auth.json")
+				var attempts []string
+				client := &http.Client{Transport: grantTransport(func(req *http.Request) *http.Response {
+					grant := req.PostFormValue("refresh_token")
+					attempts = append(attempts, grant)
+					if grant == "replacement" {
+						const fresh = `{"access_token":"fresh-access","refresh_token":"fresh-refresh","expires_in":3600,"token_type":"Bearer"}`
+						return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(fresh))}
+					}
+					return &http.Response{StatusCode: tc.status, Body: io.NopCloser(strings.NewReader(tc.body))}
+				})}
+				var renew func(*string) (string, error)
+				if provider == "Kimi" {
+					path = filepath.Join(home, "credentials", "kimi-code.json")
+					auth := KimiRuntimeAuth{OAuthHost: host, CredentialsPath: path}
+					writeExpiredKimiLogin(t, auth)
+					renew = func(rejected *string) (string, error) {
+						return EnsureFreshKimiToken(t.Context(), client, &auth, rejected != nil, rejected)
+					}
+				} else {
+					writeMuseLogin(t, home, "stale", 1_700_000_000)
+					renew = func(rejected *string) (string, error) {
+						return freshAccessToken(t.Context(), slog.Default(), client, home, host, rejected)
+					}
+				}
+				_, first := renew(nil)
+				_, replay := renew(nil)
+				if tc.refused {
+					if first == nil || replay == nil || first.Error() != replay.Error() {
+						t.Fatalf("initial refusal = %v, replay = %v", first, replay)
+					}
+					stale := "stale"
+					if _, err := renew(&stale); err == nil {
+						t.Fatal("forced renewal ignored refusal")
+					}
+				}
+				replaceRefreshToken(t, path, "old-refresh")
+				if token, err := renew(nil); err != nil || token != "fresh-access" {
+					t.Fatalf("replacement returned %q, %v", token, err)
+				}
+				body, err := os.ReadFile(path)
+				if err != nil {
+					t.Fatal(err)
+				}
+				saved := museParse(t, string(body))
+				if provider == "Muse" {
+					saved, _ = quotaJSONPointer(saved, "/providers/meta")
+				}
+				if quotaJSONIndex(saved, "access_token") != "fresh-access" || quotaJSONIndex(saved, "refresh_token") != "fresh-refresh" {
+					t.Fatalf("saved credentials = %s", body)
+				}
+				if token, err := renew(nil); err != nil || token != "fresh-access" {
+					t.Fatalf("reusing saved login returned %q, %v", token, err)
+				}
+				want := []string{"old-refresh", "replacement"}
+				if !tc.refused {
+					want = []string{"old-refresh", "old-refresh", "replacement"}
+				}
+				if !slices.Equal(attempts, want) {
+					t.Fatalf("refreshes = %q, want %q", attempts, want)
+				}
+			})
+		}
+	}
+}
+
+type stalledKimiBody struct{ t *testing.T }
+
+func (body stalledKimiBody) Read([]byte) (int, error) {
+	body.t.Error("read the stalled response body before adopting the replacement login")
+	return 0, io.ErrUnexpectedEOF
+}
+
+func TestKimiRecoversDiskLoginBeforeReadingRefusalBody(t *testing.T) {
+	auth := KimiRuntimeAuth{OAuthHost: "https://provider.invalid", CredentialsPath: filepath.Join(t.TempDir(), "credentials", "kimi-code.json")}
+	writeExpiredKimiLogin(t, auth)
+	client := &http.Client{Transport: grantTransport(func(*http.Request) *http.Response {
+		fresh := fmt.Sprintf(`{"access_token":"fresh","refresh_token":"replacement","expires_at":%d}`, time.Now().Add(time.Hour).Unix())
+		if err := os.WriteFile(auth.CredentialsPath, []byte(fresh), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return &http.Response{StatusCode: http.StatusUnauthorized, Body: io.NopCloser(stalledKimiBody{t})}
+	})}
+	if token, err := EnsureFreshKimiToken(t.Context(), client, &auth, false, nil); err != nil || token != "fresh" {
+		t.Fatalf("token = %q, err = %v", token, err)
 	}
 }
