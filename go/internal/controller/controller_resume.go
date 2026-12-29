@@ -327,7 +327,12 @@ func templateNamesRetainedPlacement(template core.TargetTemplate, locator core.T
 	if template == nil {
 		return true
 	}
-	if template.KindName() != core.LocatorKindName(locator) {
+	// A session migrated from another Mjolnir host keeps the host-bare
+	// locator the migration wrote where a local bare checkout was; its
+	// configured target is an ssh-bare one.
+	_, hostBare := locator.(core.TargetLocatorSshHostBare)
+	_, sshBare := template.(core.TargetTemplateSshBare)
+	if template.KindName() != core.LocatorKindName(locator) && !(hostBare && sshBare) {
 		return false
 	}
 	connection, ok := core.TargetRuntimeSettingsFromTemplate(template).Connection.(core.TargetConnectionSsh)

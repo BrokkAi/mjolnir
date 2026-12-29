@@ -17,6 +17,7 @@ import (
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
+	"github.com/BrokkAi/mjolnir/go/internal/workerlaunch"
 )
 
 // keptTargetIDs makes each fixture's session distinct, so subtests share one
@@ -533,4 +534,77 @@ func TestAStaleDeferredCleanupAndAReopenOfAKeptTargetExcludeEachOther(t *testing
 			t.Fatalf("the refused reopen changed the store: %+v (record %+v)", after, *after.record)
 		}
 	})
+}
+
+// The records of the stop that kept a target are stale once its worker is
+// known to be dead: a repair that finds the worker missing, or that just
+// installed it (parent runtime rebuilt), clears them before it launches the
+// new one. A reserved swap replaces a worker that was alive until now, so the
+// records it finds are not the stop's and stay.
+func TestRepairClearsTheStopRecordsOfAKeptTargetOnlyForADeadWorker(t *testing.T) {
+	if !inIsolatedStore(t) {
+		return
+	}
+	installIsolatedWriter(t)
+	const clear = "clear worker suspend records"
+	for _, tc := range []struct {
+		name   string
+		worker func(t *testing.T) retainedWorker
+		want   bool
+	}{
+		{"missing", func(*testing.T) retainedWorker { return retainedWorkerMissing{} }, true},
+		{"installed", func(*testing.T) retainedWorker {
+			return retainedWorkerInstalled{value: &workerlaunch.StagedWorkerProfile{}}
+		}, true},
+		{"reserved swap", func(t *testing.T) retainedWorker {
+			swap, err := core.UpgradeActivityUnlessDraining("kept target swap test")
+			requireNoError(t, err)
+			return retainedWorkerReserved{v0: swap, v1: &workerlaunch.StagedWorkerProfile{}}
+		}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			controller, keptTargetID := keptTargetController(t)
+			reopened := *controller.State.Sessions.GetShared(keptTargetID)
+			reopened.State = core.SessionStateError
+			reopened.LastError, reopened.LastFailure = nil, nil
+			requireNoError(t, store.ReopenKeptEnvironment(&reopened, nil))
+			controller.State.Sessions.Insert(keptTargetID, reopened)
+			host := &keptTargetHost{t: t, id: keptTargetID, state: "running"}
+
+			// The host cannot launch a worker, so the repair ends after the
+			// step under test.
+			_ = store.WorkerTestScope(context.Background(), keptTargetID, func(ctx context.Context) error {
+				_, err := controller.repairExistingEnvironment(ctx, keptTargetID, tc.worker(t), false, host.executor(), nil, LifecycleWorker{}, nil)
+				return err
+			})
+
+			if cleared := slices.Contains(host.ran(), clear); cleared != tc.want {
+				t.Fatalf("commands = %v, cleared = %v, want %v", host.ran(), cleared, tc.want)
+			}
+		})
+	}
+}
+
+// A session migrated from another Mjolnir host keeps a host-bare locator
+// while its target is configured as ssh-bare. Resume keeps its place as long
+// as the SSH connection still names that host.
+func TestATemplateNamesTheHostBarePlacementAMigratedSessionKept(t *testing.T) {
+	locator := core.TargetLocatorSshHostBare{Host: "builder.test", DataRoot: "/var/lib/mj"}
+	backend, err := core.TargetsTargetLocatorFromRecordedTarget(core.RecordedTarget{
+		Locator: locator,
+		Runtime: &core.TargetRuntimeSettings{Kind: "ssh-host-bare", Connection: core.TargetConnectionSsh{SSH: core.SshConnection{Host: "builder.test", ExtraArgs: []string{}}}},
+	})
+	requireNoError(t, err)
+	for _, tc := range []struct {
+		host string
+		want bool
+	}{
+		{"builder.test", true},
+		{"other-builder.test", false},
+	} {
+		template := core.TargetTemplateSshBare{SSH: core.SshConnection{Host: tc.host, ExtraArgs: []string{}}}
+		if got := templateNamesRetainedPlacement(template, locator, &backend); got != tc.want {
+			t.Fatalf("template for %s names the host-bare placement = %v, want %v", tc.host, got, tc.want)
+		}
+	}
 }

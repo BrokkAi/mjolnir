@@ -400,7 +400,6 @@ func (c *Controller) repairExistingEnvironment(ctx context.Context, sessionID st
 	}
 	var swapAdmission *core.UpgradeWork
 	if reserved, ok := workerState.(retainedWorkerReserved); ok {
-		workerState = retainedWorkerInstalled{value: reserved.v1}
 		swapAdmission = reserved.v0
 	}
 	// Dropping the reservation gives it up in Rust, on every exit from the
@@ -516,12 +515,21 @@ func (c *Controller) repairExistingEnvironment(ctx context.Context, sessionID st
 		}
 		relay := attached
 		if relay == nil {
-			if _, missing := workerState.(retainedWorkerMissing); missing {
-				// The container is running again. Records of an earlier
-				// suspend would make the next Suspend of the new worker
-				// find that stop's receipt instead of asking for a fresh
-				// quiescence; removing them is idempotent, so a retry
-				// after a failed start does it again.
+			// A worker that is missing or was just installed here is dead,
+			// and the container is running again. A reserved swap replaces
+			// a worker that was alive until now: it is installed from here
+			// on, as every later step treats it, but its stop records are
+			// not stale.
+			_, missing := workerState.(retainedWorkerMissing)
+			_, recovered := workerState.(retainedWorkerInstalled)
+			if reserved, swapping := workerState.(retainedWorkerReserved); swapping {
+				workerState = retainedWorkerInstalled{value: reserved.v1}
+			}
+			if missing || recovered {
+				// Records of an earlier suspend would make the next Suspend
+				// of the new worker find that stop's receipt instead of
+				// asking for a fresh quiescence; removing them is
+				// idempotent, so a retry after a failed start does it again.
 				if err := clearSuspendRecordsAtTarget(&backend, sessionID, executor); err != nil {
 					return core.MaterializedSession{}, fmt.Errorf("clear the stopped target's suspend records before Resume restarts it: %w", err)
 				}

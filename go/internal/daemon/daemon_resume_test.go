@@ -2488,6 +2488,82 @@ func TestReserveResumeContainerCapacityLeasesTheSizeOfAContainerResumeKeeps(t *t
 	}
 }
 
+// A reopened kept target is an Error session whose container record already
+// charges the pool before its container starts. Resume retried after that
+// (the start failed, or the daemon handed off) replaces its own charge, so a
+// hard-limit pool that holds the container once admits it again; a larger
+// request, which Resume in place cannot give the same container, still faces
+// the pool without the old charge and is refused.
+func TestReserveResumeContainerCapacityDoesNotChargeAReopenedContainerTwice(t *testing.T) {
+	if !inIsolatedParkedTest(t) {
+		return
+	}
+	installIsolatedWriter(t)
+	ctx, cancel := context.WithTimeout(t.Context(), resumeTestTimeout)
+	defer cancel()
+
+	config := core.DefaultConfig()
+	enforced := true
+	config.Targets["strict"] = core.TargetTemplateLocalPodman{ContainerTemplate: core.ContainerTemplate{Image: "unused-test-image", MemoryHardLimit: &enforced}}
+	resumeMust(t, config.Save())
+	workspace, err := store.CreateWorkspace("Hard pool retry")
+	resumeMust(t, err)
+	container := func(cpus, memoryGiB uint64) core.SessionResourceAllocation {
+		return core.SessionResourceAllocationContainer{Cpus: cpus, MemoryBytes: memoryGiB << 30}
+	}
+	session := runtimeTestSession("hard-pool-retry", workspace.ID, core.SessionStateError)
+	session.TargetTemplateID = "strict"
+	session.ResourceAllocation = container(2, 10)
+	containerID, err := core.ResourceName(session.ID)
+	resumeMust(t, err)
+	session.Target = core.TargetLocatorLocalPodman{ContainerID: containerID, WorkspaceStorage: core.PodmanWorkspaceLocatorContainerLayer{}}
+	resumeSaveSession(t, &session)
+	state := testRuntimeStateFollowingStore(t)
+
+	targetsTx, _ := async.NewWatch(capacityProbeSet{targets: []core.DeploymentCapacityTarget{{
+		ID: "local", Host: "local", TargetIDs: []string{"strict"}, Kind: core.DeploymentCapacityKindHost, Local: true,
+	}}})
+	reading := defaultCapacityReading()
+	reading.latest.Usage = &core.DeploymentCapacityUsage{
+		CPUPercent: ptrTo(uint8(0)), MemoryTotalBytes: 16 << 30, LogicalCores: 4, Storage: []core.HostStorageSample{},
+	}
+	_, states := async.NewWatch(capacityReadings{"local": reading})
+	refresh, _ := async.NewWatch(uint64(0))
+	if !state.capacity.Set(capacityFeed{targets: targetsTx.Subscribe(), states: states, refresh: refresh}) {
+		t.Fatal("the capacity feed was already set")
+	}
+
+	// The host keeps a reserve back, so 16 GiB of RAM leaves 12.8 GiB: room
+	// for the 10 GiB container once, not twice.
+	for _, tc := range []struct {
+		name    string
+		request core.SessionResourceAllocation
+		refused bool
+	}{
+		{"the container's own size", nil, false},
+		{"the same size requested", container(2, 10), false},
+		{"a larger restore", container(2, 14), true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			capacity, err := state.reserveResumeContainerCapacity(ctx, &client.ResumeSessionRequest{
+				SessionID:          session.ID,
+				WorkspaceID:        workspace.ID,
+				ProfileID:          session.LastProfile,
+				TargetTemplateID:   "strict",
+				ResourceAllocation: tc.request,
+			})
+			if tc.refused {
+				if refusal, ok := core.RefusalOf(err); !ok || refusal.Message() == "" {
+					t.Fatalf("a request the pool cannot hold was admitted: %v", err)
+				}
+				return
+			}
+			resumeMust(t, err)
+			capacity.Drop()
+		})
+	}
+}
+
 // With nothing published yet, the sizeless default is resolved inside
 // admission from the sample admission itself takes, so the reserved (and
 // returned) allocation is clamped to those totals — not left unclamped

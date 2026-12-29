@@ -157,6 +157,11 @@ func (r *RuntimeState) reserveResumeContainerCapacity(ctx context.Context, reque
 			allocation:       request.ResourceAllocation,
 			defaultForBundle: &session.BundleID,
 			sessionID:        &request.SessionID,
+			// The session's own record may already charge a container (a
+			// reopened target, a failed session kept in place); this resume
+			// replaces that charge and must not be refused for sharing the
+			// pool with itself.
+			replaced: map[string]struct{}{request.SessionID: {}},
 		}
 		if launch.allocation == nil {
 			launch.allocation = session.ResourceAllocation
