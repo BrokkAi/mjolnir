@@ -636,6 +636,25 @@ func TestExportWorkspaceSweepsAbandonedStageDir(t *testing.T) {
 			}
 		}
 	})
+
+	t.Run("same-directory alias owner matches via file identity", func(t *testing.T) {
+		dstDir := filepath.Join(t.TempDir(), "ExportStore")
+		exportTestCheck(t, core.CreateOwnerOnlyDirectory(dstDir))
+		alias := filepath.Join(t.TempDir(), "exportstore")
+		if err := os.Symlink(dstDir, alias); err != nil {
+			t.Skip(err)
+		}
+		stage := filepath.Join(dstDir, exportStagePrefix+"aliased")
+		exportTestCheck(t, core.CreateOwnerOnlyDirectory(stage))
+		data, err := json.Marshal(exportStageOwner{DestRoot: alias})
+		exportTestCheck(t, err)
+		exportTestCheck(t, core.AtomicWrite(filepath.Join(stage, exportStageOwnerFile), data))
+		owned, err := isOwnedExportStageDir(core.DataLayoutAt(dstDir), filepath.Base(stage))
+		exportTestCheck(t, err)
+		if !owned {
+			t.Fatal("expected alias pointing to same destination directory to match ownership")
+		}
+	})
 }
 
 func TestExportWorkspaceMigratesLegacyV1Store(t *testing.T) {

@@ -632,7 +632,18 @@ func isOwnedExportStageDir(dst core.DataLayout, name string) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	return owner.DestRoot == wantRoot, nil
+	if owner.DestRoot == wantRoot {
+		return true, nil
+	}
+	ownerInfo, err := os.Stat(owner.DestRoot)
+	if err != nil {
+		return false, nil
+	}
+	dstInfo, err := os.Stat(wantRoot)
+	if err != nil {
+		return false, err
+	}
+	return os.SameFile(ownerInfo, dstInfo), nil
 }
 
 func exportRecoveryEntries(dst core.DataLayout) (markers, stages []string, err error) {
