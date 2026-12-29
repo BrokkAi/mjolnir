@@ -106,3 +106,59 @@ func TestCredentialInstallRepairsPrivateDirectoryBeforeLocking(t *testing.T) {
 		t.Fatalf("after installing, mode = %o, want 0700", mode)
 	}
 }
+
+// A shared /home can allow traversal but neither listing nor creation.
+// Only a writable ancestor can hold a new entry from a concurrent writer.
+func TestCredentialWriteUnderSearchOnlyAncestor(t *testing.T) {
+	ancestor := t.TempDir()
+	home := filepath.Join(ancestor, "user")
+	if err := os.Mkdir(home, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(ancestor, 0o111); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := os.Chmod(ancestor, 0o700); err != nil {
+			t.Error(err)
+		}
+	})
+
+	// Privileged test processes may still be able to open the directory.
+	probe, err := openSyncDirectory(ancestor)
+	if err == nil {
+		_ = probe.Close()
+	} else if !errors.Is(err, os.ErrPermission) {
+		t.Fatal(err)
+	}
+	unreadable := err != nil
+	if unreadable {
+		if err := CreateCredentialDirectory(ancestor); !errors.Is(err, os.ErrPermission) {
+			t.Fatalf("expected permission error syncing unreadable leaf, got %v", err)
+		}
+	}
+	dir := filepath.Join(home, "codex")
+	if err := CreateCredentialDirectory(dir); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, "auth.json")
+	data := codexCredentials(t, "2026-01-01T00:00:00Z")
+	if install, err := InstallCredentialsIfNewer(t.Context(), HarnessKindCodex, path, data); err != nil || !install.Installed {
+		t.Fatalf("install = %+v, err = %v", install, err)
+	}
+	if err := WriteCredentialFile(HarnessKindCodex, path, data); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := os.Chmod(ancestor, 0o300); err != nil {
+		t.Fatal(err)
+	}
+	err = WriteCredentialFile(HarnessKindCodex, path, data)
+	if unreadable {
+		if !errors.Is(err, os.ErrPermission) || !strings.Contains(err.Error(), ancestor) {
+			t.Fatalf("expected permission error syncing writable ancestor %s, got %v", ancestor, err)
+		}
+	} else if err != nil {
+		t.Fatal(err)
+	}
+}
