@@ -3665,7 +3665,10 @@ func TestALinkedWorktreesBundleHoldsOnlyItsOwnHeadNotItsSiblingsRefs(t *testing.
 	git(main, "tag", "sibling-tag")
 	git(main, "checkout", "-q", "main")
 	worktree := filepath.Join(temp, "worktree")
-	git(main, "worktree", "add", "-q", "-b", "session", worktree, base)
+	// Trimming the branch's nonbreaking space would bundle a sibling's commit.
+	const branch = "session\u00a0"
+	git(main, "branch", "session", other)
+	git(main, "worktree", "add", "-q", "-b", branch, worktree, base)
 
 	// Nothing of the worktree's own beyond the base: the sibling's commits
 	// are not its work.
@@ -3688,8 +3691,8 @@ func TestALinkedWorktreesBundleHoldsOnlyItsOwnHeadNotItsSiblingsRefs(t *testing.
 	}
 	bundle := filepath.Join(temp, "session.bundle")
 	archiveWriteFile(t, bundle, bundleBytes)
-	heads := gitLine(main, "bundle", "list-heads", bundle)
-	if !strings.Contains(heads, head) || !strings.Contains(heads, "refs/heads/session") {
+	heads := string(git(main, "bundle", "list-heads", bundle))
+	if !strings.Contains(heads, head+" refs/heads/"+branch) {
 		t.Fatalf("%s", heads)
 	}
 	for _, foreign := range []string{"refs/heads/other", "refs/heads/main", "sibling-tag", other} {
@@ -3711,6 +3714,22 @@ func TestALinkedWorktreesBundleHoldsOnlyItsOwnHeadNotItsSiblingsRefs(t *testing.
 	if missing.Status == 0 {
 		t.Fatal("the sibling's commit travelled in the bundle")
 	}
+
+	t.Run("symbolic tag HEAD", func(t *testing.T) {
+		t.Parallel()
+		const tag = "refs/tags/session-tip"
+		git(worktree, "update-ref", tag, head)
+		git(worktree, "symbolic-ref", "HEAD", tag)
+		data, err := SessionBundleBytes(SystemGit{}, worktree, &base, nil, false, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		path := filepath.Join(temp, "tagged.bundle")
+		archiveWriteFile(t, path, data)
+		if got := gitLine(main, "bundle", "list-heads", path, tag); got != head+" "+tag {
+			t.Fatalf("bundle entry for %s = %q, want %s %s", tag, got, head, tag)
+		}
+	})
 }
 
 func TestASessionDiffIncludesSubmodulePointerChangesDespiteGitIgnoreSettings(t *testing.T) {

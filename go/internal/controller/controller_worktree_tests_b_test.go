@@ -4,6 +4,7 @@
 package controller
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -110,32 +111,57 @@ func TestARawCheckoutThatStayedPutGetsNoConversationLine(t *testing.T) {
 	}
 }
 
+// Older origin deltas stored the full ref in Branch and newer ones the short
+// name. Both must agree with the checkout.
 func TestARawCheckoutComparesBranchNamesForOriginDeltaCheckpoints(t *testing.T) {
-	config := ResumeCompatibilityConfig()
+	checkout, _, remote := CheckoutWithNetworkRemote(t)
+	store.TestGit(checkout, []string{"switch", "-c", "feature/export"})
+	requireNoError(t, os.WriteFile(filepath.Join(checkout, "nested/file.txt"), []byte("session commit\n"), 0o666))
+	store.TestGit(checkout, []string{"commit", "-am", "session commit"})
+	store.TestGit(checkout, []string{"tag", "feature/export"})
+	source, err := core.ResolveLocalRepository(checkout, core.ProcessExecutor{})
+	requireNoError(t, err)
+	git := executorGitLocal(&FixtureRemoteExecutor{remote: remote})
+	captured, err := captureLegacyRawCheckoutSnapshot(checkout, "project", &source.Network, "project", &git)
+	requireNoError(t, err)
+	t.Cleanup(func() { requireNoError(t, captured.cleanup()) })
+	metadata := captured.repository.Metadata
+	if metadata.OriginDelta == nil || stringOrEmpty(metadata.Branch) != "feature/export" {
+		t.Fatalf("captured branch = %q, want an origin delta on feature/export", stringOrEmpty(metadata.Branch))
+	}
 	session := ManagedRawSession(core.ManagedWorktreeTargetLocal{})
-	directory := *session.ProjectDirectory
-	headCommit := strings.Repeat("a", 40)
-	executor := checkoutPositionExecutor(headCommit, ctlStr("refs/heads/main"))
-	live, err := rawCheckoutPosition(&session, &config, directory, executor)
+	read := func(metadata core.RepositoryMetadata, branch string) *core.RepositoryMetadata {
+		t.Helper()
+		metadata.Branch = &branch
+		data, err := json.Marshal(&metadata)
+		requireNoError(t, err)
+		var decoded core.RepositoryMetadata
+		requireNoError(t, json.Unmarshal(data, &decoded))
+		return &decoded
+	}
+	live, err := readCheckoutPosition(core.ProcessExecutor{}, core.ManagedWorktreeTargetLocal{}, checkout)
 	requireNoError(t, err)
 
-	for _, branch := range []string{"refs/heads/main", "main"} {
-		recorded := recordedRepository(headCommit, &branch)
-		recorded.OriginDelta = &core.WorkspaceSnapshotMetadata{
-			Head: core.SnapshotHead{Kind: core.SnapshotHeadBranch, Name: "refs/heads/main"},
+	for _, stored := range []string{"refs/heads/feature/export", "feature/export"} {
+		recorded := read(metadata, stored)
+		if stringOrEmpty(recorded.Branch) != "feature/export" || recorded.OriginDelta.Head.Name != "refs/heads/feature/export" {
+			t.Fatalf("stored %q read as branch %q on %q", stored, stringOrEmpty(recorded.Branch), recorded.OriginDelta.Head.Name)
 		}
-		if notice, ok := rawCheckoutDivergenceNotice(directory, recorded, &live); ok {
-			t.Errorf("unchanged %q reported: %s", branch, notice.English())
+		if scratch := scratchWorktree(&session, t.TempDir(), checkout, recorded); scratch.Branch != "feature/export" {
+			t.Errorf("stored %q: export scratch branch = %q", stored, scratch.Branch)
 		}
-		moved := checkoutPosition{headCommit: headCommit, branch: ctlStr("other")}
-		if notice, ok := rawCheckoutDivergenceNotice(directory, recorded, &moved); !ok || !strings.Contains(notice.English(), "(main) to aaaaaaaaaaaa (other)") {
-			t.Errorf("branch change from %q: %s", branch, notice.English())
+		if notice, ok := rawCheckoutDivergenceNotice(*session.ProjectDirectory, recorded, &live); ok {
+			t.Errorf("stored %q: unchanged checkout reported: %s", stored, notice.English())
+		}
+		moved := checkoutPosition{headCommit: live.headCommit, branch: ctlStr("other")}
+		if notice, ok := rawCheckoutDivergenceNotice(*session.ProjectDirectory, recorded, &moved); !ok || !strings.Contains(notice.English(), "(feature/export) to "+live.headCommit[:12]+" (other)") {
+			t.Errorf("stored %q: branch change: %q", stored, notice.English())
 		}
 	}
 
 	// Without a delta, refs/heads/ can be part of the branch name itself.
-	legacy := recordedRepository(headCommit, ctlStr("refs/heads/main"))
-	if notice, ok := rawCheckoutDivergenceNotice(directory, legacy, &live); !ok || !strings.Contains(notice.English(), "(refs/heads/main)") {
+	legacy := read(*recordedRepository(live.headCommit, nil), "refs/heads/main")
+	if notice, ok := rawCheckoutDivergenceNotice(*session.ProjectDirectory, legacy, &live); !ok || !strings.Contains(notice.English(), "(refs/heads/main)") {
 		t.Fatalf("legacy branch name lost: %s", notice.English())
 	}
 }

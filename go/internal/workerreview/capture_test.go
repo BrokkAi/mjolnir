@@ -1070,7 +1070,11 @@ func TestStackedCaptureUsesPrerequisiteEvenWhenTrackingItAndAfterItAdvances(t *t
 	testsGit(root, "checkout", "-qb", "feat-a")
 	a1 := pushTestCommit(t, root, "prerequisite")
 	testsGit(root, "push", "-q", "origin", "feat-a")
-	testsGit(root, "checkout", "-qb", "feat-b", "origin/feat-a")
+	// A same-named tag must not change the branch, and trimming its
+	// nonbreaking space would mistake it for the default branch.
+	const branch = "main\u00a0"
+	testsGit(root, "checkout", "-qb", branch, "origin/feat-a")
+	testsGit(root, "tag", branch)
 	empty := pushTestCapture(t, root, initial)
 	if got := pushTestBaseCommit(empty.Base); got != a1 {
 		t.Fatal(got)
@@ -1092,7 +1096,7 @@ func TestStackedCaptureUsesPrerequisiteEvenWhenTrackingItAndAfterItAdvances(t *t
 	testsGit(root, "checkout", "-q", "feat-a")
 	pushTestCommit(t, root, "advanced prerequisite")
 	testsGit(root, "push", "-q", "origin", "feat-a")
-	testsGit(root, "checkout", "-q", "feat-b")
+	testsGit(root, "checkout", "-q", branch)
 	advanced := pushTestCapture(t, root, initial)
 	if got := pushTestBaseCommit(advanced.Base); got != a1 {
 		t.Fatal(got)
