@@ -584,3 +584,45 @@ func TestAddProbedRuntimesAfterWorkspaceEdit(t *testing.T) {
 		})
 	}
 }
+
+func TestWindowsMachineDraftDiscovery(t *testing.T) {
+	for _, mode := range []string{"direct", "merge", "stale", "refused"} {
+		t.Run(mode, func(t *testing.T) {
+			cfg := core.DefaultConfig()
+			m := core.MachineSsh{SSH: core.SshConnection{Host: "win.test"}, WorkspacePrefix: core.DefaultWorkspacePrefix}
+			win := m.SSH
+			win.Os = core.SshHostOsWindows
+			probe := wiretypes.MachineRuntimeProbe{MachineID: "win", Machine: m, Finding: wiretypes.MachineFindingAnswered{Runtimes: []wiretypes.DaemonPair[string, core.TargetTemplate]{{First: "win", Second: core.TargetTemplateSshBare{SSH: win, WorkspacePrefix: m.WorkspacePrefix, Permissions: core.PermissionModeGuardian}}}}}
+			if mode == "stale" {
+				m.SSH.Host = "other.test"
+			}
+			if mode == "refused" {
+				m.WorkspacePrefix = "/srv/work"
+			}
+			cfg.Machines["win"] = m
+			_, draft := DraftOpen(&cfg)
+			var added []string
+			var err error
+			if mode == "merge" {
+				merge, e := MergeDetection(&draft, cfg, SetupDetection{Scope: DetectScopeRuntimes, Config: core.DefaultConfig(), Machines: []wiretypes.MachineRuntimeProbe{probe}}, nil)
+				added, err = merge.Added, e
+			} else {
+				added, err = AddProbedRuntimes(&draft, &cfg, &probe)
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			saved, err := ConfigFromDraft(draft)
+			if err != nil {
+				t.Fatal(err)
+			}
+			want := mode == "direct" || mode == "merge"
+			if (len(added) == 1) != want || saved.Machines["win"].(core.MachineSsh).SSH.Os.IsWindows() != want || (saved.Targets["win"] != nil) != want {
+				t.Fatal(added, saved.Machines, saved.Targets)
+			}
+			if mode == "refused" && len(probe.Finding.(wiretypes.MachineFindingAnswered).Rejected) != 1 {
+				t.Fatal(probe)
+			}
+		})
+	}
+}

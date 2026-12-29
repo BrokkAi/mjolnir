@@ -374,6 +374,47 @@ func renamedSSHMachine(ssh SshConnection, before, after map[MachineID]MachineSsh
 	return MachineSsh{}, false
 }
 
+// WithDetectedWindows is c with the SSH machine machineID recorded as a
+// Windows host, after a probe over asked found that it runs Windows. This is
+// the one place that record changes. The machine and every runtime on it take
+// the new operating system together, because saving matches a runtime to its
+// machine by the whole connection. changed is false when there is nothing to
+// record: the machine already records Windows, or it no longer reaches asked,
+// so the answer describes a host this configuration does not name. A Windows
+// machine runs a bare harness only, so another runtime on it, or a workspace
+// directory Windows cannot use, refuses the change and names the fix.
+func (c Config) WithDetectedWindows(machineID MachineID, asked SshConnection) (updated Config, changed bool, err error) {
+	machine, ok := c.Machines[machineID].(MachineSsh)
+	asked.Os = SshHostOsPosix
+	if !ok || !SSHConnectionEqual(machine.SSH, asked) {
+		return c, false, nil
+	}
+	var runtimes []string
+	// MachineRuntimes walks runtimes in id order, so the refusal names the
+	// same runtime every time a machine has several that are not bare.
+	for id, target := range c.MachineRuntimes(machineID) {
+		if _, bare := target.(TargetTemplateSshBare); !bare {
+			return c, false, RefusalPreconditionf(
+				"%s runs Windows, where Mjolnir runs only a bare harness, but runtime %s (%s) runs on its machine %s. Remove that runtime in Settings › Runtimes, or point it at a Linux or macOS machine.",
+				asked.Host, id, RuntimeKindName(target), string(machineID))
+		}
+		runtimes = append(runtimes, id)
+	}
+	machine.SSH.Os = SshHostOsWindows
+	if err := machine.WorkspacePrefixError(machineID); err != nil {
+		return c, false, err
+	}
+	c.Machines = maps.Clone(c.Machines)
+	c.Machines[machineID] = machine
+	c.Targets = maps.Clone(c.Targets)
+	for _, id := range runtimes {
+		bare := c.Targets[id].(TargetTemplateSshBare)
+		bare.SSH.Os = SshHostOsWindows
+		c.Targets[id] = bare
+	}
+	return c, true, nil
+}
+
 // StoredTarget is one runtime as the configuration file stores it: a kind,
 // the machine it runs on, and the settings that belong to the runtime rather
 // than the host (tag = "kind", kebab-case). Fields of this type are read with

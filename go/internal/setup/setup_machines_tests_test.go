@@ -352,16 +352,85 @@ func TestALinuxMachineIsNeverAskedForAppleContainer(t *testing.T) {
 	}
 }
 
-// A Windows machine is never probed for runtimes: the POSIX batch would only be
-// refused, and it runs a bare harness alone.
-func TestAWindowsMachineIsNotProbedForRuntimes(t *testing.T) {
-	machine := sshMachine("win.example.test").(core.MachineSsh)
-	machine.SSH.Os = core.SshHostOsWindows
-	forbidden := &executorFunc{run: func(*core.CommandSpec) (core.CommandOutput, error) {
-		panic("a Windows machine runs no probe")
+func TestWindowsMachineDiscovery(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.toml")
+	var probes []MachineProbe
+	var batches, cmd int
+	arch := "AMD64\r\n"
+	executor := &executorFunc{run: func(c *core.CommandSpec) (core.CommandOutput, error) {
+		if c.Args[len(c.Args)-1] == "echo %PROCESSOR_ARCHITECTURE%" {
+			cmd++
+			return output(arch), nil
+		}
+		batches++
+		return core.CommandOutput{Status: 1, Stderr: []byte("'sh' is not recognized")}, nil
 	}}
-	if _, probed := ProbeMachine(mustMachineID(t, "win"), machine, forbidden); probed {
-		t.Fatal("a Windows machine is not probed")
+	_, _, err := core.ConfigUpdateTo(path, func(c *core.Config) (struct{}, error) {
+		for _, id := range []core.MachineID{"blocked", "fresh", "existing"} {
+			m := sshMachine(string(id) + ".example.test")
+			c.Machines[id] = m
+			if id != "fresh" {
+				kind := RuntimeKindBare
+				if id == "blocked" {
+					kind = RuntimeKindPodman
+				}
+				name, target, _ := machineRuntime(string(id), m, kind)
+				c.Targets[name] = target
+			}
+		}
+		return struct{}{}, nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := core.ConfigLoadFrom(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []core.MachineID{"blocked", "fresh", "existing"} {
+		p, _ := ProbeMachine(id, cfg.Machines[id], executor)
+		if got := p.Runtimes(); len(got) != 1 || !got[0].Target.(core.TargetTemplateSshBare).SSH.Os.IsWindows() {
+			t.Fatalf("%+v", p)
+		}
+		probes = append(probes, p)
+	}
+	changed, err := AddMachineRuntimes(path, probes, func() bool { return false })
+	if err != nil || len(changed) != 2 || len(changed["fresh"]) != 1 || changed["existing"] == nil || !strings.Contains(probes[0].found()[0].Detail, "blocked-podman") {
+		t.Fatalf("%v %v %+v", changed, err, probes)
+	}
+	cfg, err = core.ConfigLoadFrom(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{"fresh", "existing"} {
+		if !cfg.Targets[id].(core.TargetTemplateSshBare).SSH.Os.IsWindows() {
+			t.Fatal(id)
+		}
+	}
+	win := cfg.Machines["fresh"]
+	again, _ := ProbeMachine("fresh", win, executor)
+	if batches != 3 || cmd != 4 || len(again.Runtimes()) != 1 {
+		t.Fatalf("%d %d %+v", batches, cmd, again)
+	}
+	arch = "%PROCESSOR_ARCHITECTURE%\r\n"
+	failed, _ := ProbeMachine("fresh", win, executor)
+	if !strings.Contains(fmt.Sprint(failed.Outcome), "reg delete") {
+		t.Fatal(failed)
+	}
+	literal, _ := ProbeMachine("blocked", cfg.Machines["blocked"], executor)
+	if !strings.Contains(literal.Outcome.(MachineProbeOutcomeUnreachable).Detail, "not recognized") {
+		t.Fatal(literal)
+	}
+}
+
+func TestLinuxMachineUsesOneBatch(t *testing.T) {
+	calls := 0
+	p, _ := ProbeMachine("linux", sshMachine("linux.test"), &executorFunc{run: func(c *core.CommandSpec) (core.CommandOutput, error) {
+		calls++
+		return core.CommandOutput{Stdout: machineProbeFixture(machineProbeResult{"platform", 0, []byte("Linux x86_64"), ""})}, nil
+	}})
+	if calls != 1 || len(p.Runtimes()) != 1 || p.HostOS.IsWindows() {
+		t.Fatal(calls, p)
 	}
 }
 
@@ -369,7 +438,10 @@ func TestAWindowsMachineIsNotProbedForRuntimes(t *testing.T) {
 // connectivity check always classified it.
 func TestAMachineWhoseSSHFailsIsUnreachableWithTheSSHError(t *testing.T) {
 	refused := func(stderr *string) core.CommandExecutor {
-		return &executorFunc{run: func(*core.CommandSpec) (core.CommandOutput, error) {
+		return &executorFunc{run: func(command *core.CommandSpec) (core.CommandOutput, error) {
+			if command.Args[len(command.Args)-1] == "echo %PROCESSOR_ARCHITECTURE%" {
+				t.Fatal("unexpected Windows probe")
+			}
 			if stderr != nil {
 				return core.CommandOutput{Status: 255, Stdout: []byte{}, Stderr: []byte(*stderr)}, nil
 			}

@@ -196,6 +196,9 @@ func discoveries(report *setup.AvailabilityReport) (string, bool) {
 	}
 	// Rust walks a `BTreeMap`: by machine id.
 	for _, machine := range slices.Sorted(maps.Keys(report.AddedRuntimes)) {
+		if len(report.AddedRuntimes[machine]) == 0 {
+			continue
+		}
 		sentences = append(sentences, fmt.Sprintf("Added runtimes for %s: %s.", machine, strings.Join(report.AddedRuntimes[machine], ", ")))
 	}
 	if len(sentences) == 0 {
@@ -367,7 +370,7 @@ func project(report *setup.AvailabilityReport, config *core.Config, engines *ins
 	if report != nil {
 		for index := range report.Machines {
 			probe := &report.Machines[index]
-			if current, found := config.Machines[probe.MachineID]; found && reflect.DeepEqual(current, probe.Machine) {
+			if current, found := config.Machines[probe.MachineID]; found && (reflect.DeepEqual(current, probe.Machine) || reflect.DeepEqual(current, probe.EffectiveMachine())) {
 				machines[string(probe.MachineID)] = probe
 			}
 		}
@@ -525,8 +528,7 @@ func project(report *setup.AvailabilityReport, config *core.Config, engines *ins
 func availabilityTargetFinding(config *core.Config, id string, target core.TargetTemplate, report *setup.AvailabilityReport, machines map[string]*setup.MachineProbe) targetFinding {
 	unknown := targetFindingVerdict{value: wiretypes.AvailabilityVerdict{Kind: wiretypes.AvailabilityVerdictUnknown}}
 	available := targetFindingVerdict{value: wiretypes.AvailabilityVerdict{Kind: wiretypes.AvailabilityVerdictAvailable}}
-	// The configured directory decides this even before a probe completes,
-	// and on Windows, where there is no runtime probe.
+	// The configured directory decides this even before a probe completes.
 	machineID, configured := core.TargetMachineID(target, config.Machines)
 	if bare, ok := target.(core.TargetTemplateSshBare); ok {
 		machine, found := config.Machines[machineID].(core.MachineSsh)

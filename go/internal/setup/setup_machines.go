@@ -16,6 +16,7 @@ import (
 	"io"
 	"iter"
 	"maps"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -35,6 +36,10 @@ type MachineProbe struct {
 	// only, so it is applied only while the configuration still names the
 	// machine unchanged.
 	Machine core.Machine
+	// HostOS is the operating system the host answered as. It differs from
+	// Machine's only when a host recorded as POSIX answered as Windows; the
+	// runtimes found are on EffectiveMachine.
+	HostOS  core.SshHostOs
 	Outcome MachineProbeOutcome
 }
 
@@ -68,7 +73,7 @@ type MachineRuntime struct {
 // It reports whether the workspace directory ruled out an otherwise usable Bare runtime.
 // Use it only while the configuration still matches the probed machine.
 func (p MachineProbe) WithMachineSettings() (MachineProbe, bool) {
-	machine, ssh := p.Machine.(core.MachineSsh)
+	machine, ssh := p.EffectiveMachine().(core.MachineSsh)
 	answered, ok := p.Outcome.(MachineProbeOutcomeAnswered)
 	if !ssh || !ok {
 		return p, false
@@ -88,12 +93,22 @@ func (p MachineProbe) WithMachineSettings() (MachineProbe, bool) {
 	return p, false
 }
 
+// EffectiveMachine is Machine with the operating system the host answered
+// as. Machine itself stays the machine as asked, for stale-answer checks.
+func (p MachineProbe) EffectiveMachine() core.Machine {
+	if m, ok := p.Machine.(core.MachineSsh); ok && p.HostOS.IsWindows() {
+		m.SSH.Os = p.HostOS
+		return m
+	}
+	return p.Machine
+}
+
 // The usable runtimes, as configuration entries under the ids they
 // would like.
 func (m *MachineProbe) Runtimes() []MachineRuntime {
 	runtimes := []MachineRuntime{}
 	for runtime := range m.Usable() {
-		if id, target, ok := machineRuntime(string(m.MachineID), m.Machine, runtime.Kind); ok {
+		if id, target, ok := machineRuntime(string(m.MachineID), m.EffectiveMachine(), runtime.Kind); ok {
 			runtimes = append(runtimes, MachineRuntime{ID: id, Target: target})
 		}
 	}
@@ -134,7 +149,7 @@ func (m *MachineProbe) found() []RuntimeProbe {
 // Probe the runtimes `machine` can run. `None` for this machine, whose
 // runtimes the local discovery finds.
 func ProbeMachine(machineID core.MachineID, machine core.Machine, executor core.CommandExecutor) (MachineProbe, bool) {
-	var outcome MachineProbeOutcome
+	probe := MachineProbe{MachineID: machineID, Machine: machine}
 	switch machine := machine.(type) {
 	case core.MachineLocal:
 		return MachineProbe{}, false
@@ -142,16 +157,12 @@ func ProbeMachine(machineID core.MachineID, machine core.Machine, executor core.
 	case core.MachineAwsEc2:
 		return MachineProbe{}, false
 	case core.MachineSsh:
-		// The probe is a POSIX script, and a Windows machine runs a bare
-		// harness only: there is nothing for it to find.
-		if machine.SSH.Os.IsWindows() {
-			return MachineProbe{}, false
-		}
-		outcome = probeSSHMachine(&machine.SSH, executor)
+		probe.HostOS = machine.SSH.Os
+		probe.Outcome = probe.probeSSHMachine(&machine.SSH, executor)
 	default:
 		panic(fmt.Sprintf("unknown machine %T", machine))
 	}
-	return MachineProbe{MachineID: machineID, Machine: machine, Outcome: outcome}, true
+	return probe, true
 }
 
 // MachineEntry is a machine under its id (Rust's tuple `(MachineId, Machine)`).
@@ -280,6 +291,8 @@ type recordedMachine struct {
 	answers map[string]core.CommandOutput
 	// Why the batch itself did not run, handed to the connectivity check.
 	failure error
+	// A remote shell that refused the batch but answered cmd.
+	windows *targets.TargetPlatform
 }
 
 // Rust: `CommandExecutor::pause_deadline`.
@@ -349,9 +362,12 @@ func recordMachine(target *core.SshTarget, executor core.CommandExecutor) *recor
 	switch {
 	case err != nil:
 		return &recordedMachine{answers: map[string]core.CommandOutput{}, failure: err}
-	// The script always exits 0, so any other status is SSH's own: the
-	// connectivity check classifies it from what SSH printed.
 	case output.Status != 0:
+		if targets.RemoteShellRefused(output) {
+			if platform, ok := targets.ConfirmWindowsSSHHost(executor, target); ok {
+				return &recordedMachine{windows: &platform}
+			}
+		}
 		return &recordedMachine{answers: map[string]core.CommandOutput{connected: output}}
 	}
 	found := targets.ParseFramedProbes(output.Stdout, machineProbeFrames)
@@ -368,9 +384,25 @@ func recordMachine(target *core.SshTarget, executor core.CommandExecutor) *recor
 
 // Connectivity first: a runtime probe on a host that does not answer would
 // report a runtime problem the user does not have.
-func probeSSHMachine(ssh *core.SshConnection, executor core.CommandExecutor) MachineProbeOutcome {
+func (p *MachineProbe) probeSSHMachine(ssh *core.SshConnection, executor core.CommandExecutor) MachineProbeOutcome {
 	target := core.SshTargetFromSshConnection(ssh)
+	if ssh.Os.IsWindows() {
+		platform, err := targets.DetectSSHPlatform(executor, &target)
+		if err != nil {
+			detail := alternate(err)
+			failure := classifySSHStderr(detail)
+			if isCommandTimedOut(err) || core.IsProgramNotFound(err) {
+				return MachineProbeOutcomeUnreachable{Detail: detail, Remediation: sshLaunchFailureRemediation(err, &target), AnsweredNothing: isCommandTimedOut(err)}
+			}
+			return MachineProbeOutcomeUnreachable{Detail: detail, Remediation: sshFailureRemediation(failure, detail, &target), AnsweredNothing: failure == sshFailureUnreachable}
+		}
+		return windowsMachineAnswer(target.Destination, platform)
+	}
 	recorded := recordMachine(&target, executor)
+	if recorded.windows != nil {
+		p.HostOS = core.SshHostOsWindows
+		return windowsMachineAnswer(target.Destination, *recorded.windows)
+	}
 	// The batch's deadline expiring says only that the check did not finish:
 	// SSH may still have been connecting (a configured `ConnectTimeout` beats
 	// the probe's) or a runtime command may have hung. Replayed as the
@@ -403,20 +435,7 @@ func probeSSHMachine(ssh *core.SshConnection, executor core.CommandExecutor) Mac
 	platform, platformErr := machinesProbePlatform(&target, recorded)
 	var bare RuntimeProbe
 	if platformErr == nil {
-		var system string
-		switch platform.Os {
-		case targets.TargetOsLinux:
-			system = "Linux"
-		case targets.TargetOsDarwin:
-			system = "macOS"
-		case targets.TargetOsWindows:
-			system = "Windows"
-		}
-		bare = RuntimeProbe{
-			Kind:   RuntimeKindBare,
-			Status: CheckStatusReady,
-			Detail: l10n.F("%s runs %s on %s, which the Mjolnir worker supports.", destination, system, platform.Architecture),
-		}
+		bare = readyBare(destination, platform)
 	} else {
 		remediation := l10n.T("Mjolnir workers run on Linux and macOS, on x86_64 or arm64.")
 		bare = RuntimeProbe{
@@ -479,6 +498,31 @@ func probeSSHMachine(ssh *core.SshConnection, executor core.CommandExecutor) Mac
 		appleContainerObservationCheck("runtime.ssh-apple-container", l10n.T("Remote Apple container runtime"), observation),
 	)
 	return MachineProbeOutcomeAnswered{Value: []RuntimeProbe{bare, podman, docker, appleContainer}}
+}
+
+func readyBare(destination string, platform targets.TargetPlatform) RuntimeProbe {
+	var system string
+	switch platform.Os {
+	case targets.TargetOsLinux:
+		system = "Linux"
+	case targets.TargetOsDarwin:
+		system = "macOS"
+	case targets.TargetOsWindows:
+		system = "Windows"
+	}
+	return RuntimeProbe{
+		Kind:   RuntimeKindBare,
+		Status: CheckStatusReady,
+		Detail: l10n.F("%s runs %s on %s, which the Mjolnir worker supports.", destination, system, platform.Architecture),
+	}
+}
+
+func windowsMachineAnswer(destination string, platform targets.TargetPlatform) MachineProbeOutcomeAnswered {
+	probes := []RuntimeProbe{readyBare(destination, platform)}
+	for _, kind := range []RuntimeKind{RuntimeKindPodman, RuntimeKindDocker, RuntimeKindAppleContainer} {
+		probes = append(probes, RuntimeProbe{Kind: kind, Status: CheckStatusUnsupported, Detail: l10n.T("A Windows machine runs only a bare harness.")})
+	}
+	return MachineProbeOutcomeAnswered{Value: probes}
 }
 
 // The platform the host reports, which decides whether a worker can run on
@@ -580,56 +624,63 @@ func engineRuntimeID(machineID string, engine string) string {
 // under the configuration file's lock. A runtime switched off with
 // `enabled = false` is still configured, so its kind is never added again.
 // A machine that changed or was removed while it was probed is left as it
-// is now. Returns the runtimes added, by machine; the file is not touched
-// when there are none.
+// is now. Each changed machine has an entry, empty for an OS-only edit.
+// A refused OS change is reported on that probe alone.
 func AddMachineRuntimes(configPath string, probes []MachineProbe, cancelled func() bool) (map[core.MachineID]map[string]core.TargetTemplate, error) {
-	additions := func(config *core.Config) map[core.MachineID]map[string]core.TargetTemplate {
-		result := map[core.MachineID]map[string]core.TargetTemplate{}
-		for _, probe := range probes {
-			found := func(yield func(string, core.TargetTemplate) bool) {
-				configured, _ := probe.WithMachineSettings()
+	if cancelled() {
+		return nil, l10n.Errorf("machine runtime detection cancelled")
+	}
+	var changed map[core.MachineID]map[string]core.TargetTemplate
+	unchanged := errors.New("no machine changes")
+	_, _, err := core.ConfigUpdateToCancellable(configPath, cancelled, func(latest *core.Config) (struct{}, error) {
+		changed = map[core.MachineID]map[string]core.TargetTemplate{}
+		for i, probe := range probes {
+			id := probe.MachineID
+			promoted := false
+			if asked, ok := probe.Machine.(core.MachineSsh); ok && asked.SSH.Os.IsPosix() && probe.HostOS.IsWindows() {
+				if !reflect.DeepEqual(latest.Machines[id], asked) {
+					continue
+				}
+				updated, ok, err := latest.WithDetectedWindows(id, asked.SSH)
+				if err != nil {
+					detail := l10n.Current().Reason(err)
+					// The same refusal explains both the missing Bare runtime
+					// and any configured container runtime on this machine.
+					var rejected []RuntimeProbe
+					for _, runtime := range probe.found() {
+						rejected = append(rejected, RuntimeProbe{Kind: runtime.Kind, Status: CheckStatusFixable, Detail: detail})
+					}
+					probes[i].Outcome = MachineProbeOutcomeAnswered{Value: rejected}
+					continue
+				}
+				*latest = updated
+				promoted = ok
+			}
+			configured, _ := probe.WithMachineSettings()
+			added := latest.MachineRuntimeAdditions(id, probe.EffectiveMachine(), func(yield func(string, core.TargetTemplate) bool) {
 				for _, runtime := range configured.Runtimes() {
 					if !yield(runtime.ID, runtime.Target) {
 						return
 					}
 				}
+			})
+			if promoted || len(added) > 0 {
+				if latest.Targets == nil {
+					latest.Targets = map[string]core.TargetTemplate{}
+				}
+				maps.Copy(latest.Targets, added)
+				changed[id] = added
 			}
-			added := config.MachineRuntimeAdditions(probe.MachineID, probe.Machine, found)
-			if len(added) > 0 {
-				result[probe.MachineID] = added
-			}
 		}
-		return result
-	}
-	if cancelled() {
-		return nil, l10n.Errorf("machine runtime detection cancelled")
-	}
-	// Leave the file untouched on the common launch that adds nothing.
-	existing, err := core.ConfigLoadFrom(configPath)
-	if err != nil {
-		return nil, err
-	}
-	if len(additions(&existing)) == 0 {
-		return map[core.MachineID]map[string]core.TargetTemplate{}, nil
-	}
-	_, added, err := core.ConfigUpdateToCancellable(configPath, cancelled, func(latest *core.Config) (map[core.MachineID]map[string]core.TargetTemplate, error) {
-		// Decide against the latest file under its lock, so a concurrent
-		// Settings save or another client's probe is preserved and never
-		// doubled.
-		added := map[core.MachineID]map[string]core.TargetTemplate{}
-		if latest.Targets == nil {
-			latest.Targets = map[string]core.TargetTemplate{}
+		if len(changed) == 0 {
+			return struct{}{}, unchanged
 		}
-		for machineID, runtimes := range additions(latest) {
-			maps.Copy(latest.Targets, runtimes)
-			added[machineID] = runtimes
-		}
-		return added, nil
+		return struct{}{}, nil
 	})
-	if err != nil {
+	if err != nil && !errors.Is(err, unchanged) {
 		return nil, err
 	}
-	return added, nil
+	return changed, nil
 }
 
 // cloneSSHConnection copies an SSH connection so a runtime derived from a

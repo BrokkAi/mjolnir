@@ -76,7 +76,7 @@ func MachineRuntimeIDs(draft any, machineID string) []string {
 // the machine answers; the runtimes are stored as running on the machine and
 // take those from it, so the answer still applies.
 func AddProbedRuntimes(draft *any, current *core.Config, probe *wiretypes.MachineRuntimeProbe) ([]string, error) {
-	projected, ok := settingsHere().probeForDraft(current, *probe)
+	projected, ok := settingsHere().probeForDraft(draft, current, probe)
 	if !ok {
 		return nil, nil
 	}
@@ -85,7 +85,8 @@ func AddProbedRuntimes(draft *any, current *core.Config, probe *wiretypes.Machin
 
 // Keep the host answer reusable across edits. Only the copy for this draft
 // knows whether Bare can use the current workspace directory.
-func (s SettingsText) probeForDraft(current *core.Config, probe wiretypes.MachineRuntimeProbe) (wiretypes.MachineRuntimeProbe, bool) {
+func (s SettingsText) probeForDraft(draft *any, current *core.Config, original *wiretypes.MachineRuntimeProbe) (wiretypes.MachineRuntimeProbe, bool) {
+	probe := *original
 	asked, ssh := probe.Machine.(core.MachineSsh)
 	if !ssh {
 		return probe, true
@@ -104,10 +105,28 @@ func (s SettingsText) probeForDraft(current *core.Config, probe wiretypes.Machin
 	answer.Rejected = slices.Clip(answer.Rejected)
 	for _, candidate := range candidates {
 		if bare, ok := candidate.Second.(core.TargetTemplateSshBare); ok {
-			if err := now.WorkspacePrefixError(probe.MachineID); err != nil {
+			var err error
+			promoting := bare.SSH.Os.IsWindows() && now.SSH.Os.IsPosix()
+			if promoting {
+				var changed bool
+				*current, changed, err = current.WithDetectedWindows(probe.MachineID, asked.SSH)
+				if changed {
+					now = current.Machines[probe.MachineID].(core.MachineSsh)
+					probe.Machine = now
+					// Settings keeps the answer under the connection it just recorded.
+					original.Machine = now
+					settingsIndexMut(draft, []any{"machines", probe.MachineID.String(), "os"}, func(v *any) { *v = "windows" })
+				}
+			} else {
+				err = now.WorkspacePrefixError(probe.MachineID)
+			}
+			if err != nil {
 				answer.Rejected = append(answer.Rejected, wiretypes.RejectedRuntime{
 					Kind: "bare", Label: "Bare", Detail: s.loc.Reason(err),
 				})
+				if promoting {
+					original.Finding = answer
+				}
 				continue
 			}
 			bare.WorkspacePrefix = now.WorkspacePrefix

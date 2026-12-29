@@ -958,6 +958,77 @@ func launchTargetRepointed(ctx context.Context, config *core.Config, targetID st
 	return err == nil && !reflect.DeepEqual(target, config.Targets[targetID])
 }
 
+// detectLaunchWindows asks the host of a target recorded as POSIX whether it
+// runs Windows, and on a Windows answer applies the promotion to the launch
+// snapshot config only. With a configuration path (Create) it records the
+// answer in that file first and returns the notice that says so; without one
+// (the wizard's preflight) it changes nothing on disk. Other answers and
+// probe failures change nothing: provisioning reports an unanswered host.
+func detectLaunchWindows(config *core.Config, target core.TargetTemplate, path string, executor core.CommandExecutor) (*l10n.Message, error) {
+	asked := target.SSHConnection()
+	if asked == nil || !asked.Os.IsPosix() {
+		return nil, nil
+	}
+	ssh := core.SshTargetFromSshConnection(asked)
+	platform, err := targets.DetectSSHPlatform(executor, &ssh)
+	if executor.CancellationRequested() || errors.Is(err, core.ErrOperationCancelled) {
+		return nil, core.ErrOperationCancelled
+	}
+	if err != nil || platform.Os != targets.TargetOsWindows {
+		return nil, nil
+	}
+	id, ok := core.TargetMachineID(target, config.Machines)
+	if !ok {
+		return nil, nil
+	}
+	corrected, _, err := config.WithDetectedWindows(id, *asked)
+	if err != nil {
+		return nil, err
+	}
+	if path == "" {
+		*config = corrected
+		return nil, nil
+	}
+
+	// ConfigUpdate saves on success, even for an empty edit. Skip that write
+	// when another launch already recorded Windows or the machine moved.
+	unchanged := errors.New("no Windows machine edit needed")
+	alreadyRecorded := errors.New("Windows machine already recorded")
+	_, _, err = core.ConfigUpdateToCancellable(path, executor.CancellationRequested, func(disk *core.Config) (bool, error) {
+		updated, changed, err := disk.WithDetectedWindows(id, *asked)
+		if err != nil {
+			return false, err
+		}
+		if !changed {
+			machine, ok := disk.Machines[id].(core.MachineSsh)
+			windows := *asked
+			windows.Os = core.SshHostOsWindows
+			if ok && core.SSHConnectionEqual(machine.SSH, windows) {
+				return false, alreadyRecorded
+			}
+			return false, unchanged
+		}
+		*disk = updated
+		return true, nil
+	})
+	if errors.Is(err, alreadyRecorded) {
+		*config = corrected
+		return nil, nil
+	}
+	if errors.Is(err, unchanged) {
+		return nil, nil
+	}
+	if err != nil {
+		if executor.CancellationRequested() {
+			return nil, core.ErrOperationCancelled
+		}
+		return nil, err
+	}
+	*config = corrected
+	notice := l10n.Msg("Mjolnir detected Windows on %s and recorded it on machine %s.", asked.Host, string(id))
+	return &notice, nil
+}
+
 func (r *RuntimeState) startCreateSessionInner(ctx context.Context, request client.CreateSessionRequest, control LifecycleControl, publication *async.OneshotReceiver[async.Result[struct{}]], defaults createDefaults, downgradeDelegation bool, placement *createPlacement, sizeOverride core.ContainerSizeOverride, discoveryRemovedCredentials bool, initial ...store.StartupStepEntry) (client.RegisteredSession, *l10n.Message, []l10n.Message, error) {
 	// The registration step is the one the publication's owner waits on: an
 	// admission refused before a create owns the receiver drops it here, as
@@ -1021,7 +1092,7 @@ restart:
 	config, kind, providerKey, remembered := inputs.config, inputs.kind, inputs.providerKey, inputs.remembered
 	var launchProject *controller.LaunchProject
 	var policy core.SubagentPolicy
-	var delegationNotice *l10n.Message
+	var delegationNotice, windowsNotice *l10n.Message
 	var subagentPreference store.SubagentPreferenceWrite
 	var validationRelease func()
 	var preparedTarget *preparedCreateTarget
@@ -1093,6 +1164,20 @@ restart:
 	if request.ProjectDirectory != nil {
 		if err = core.ValidateAbsoluteInput(*request.ProjectDirectory); err != nil {
 			goto failed
+		}
+	}
+	// Learn whether a host recorded as POSIX runs Windows before anything
+	// reads the target's operating system: path rules, project preparation,
+	// capacity and the Windows destination below. A disabled target is
+	// refused where it always was, without contacting its host.
+	if selected, disabled := config.EnsureTargetEnabled(request.TargetTemplateID); disabled == nil {
+		if ssh := selected.SSHConnection(); ssh != nil && ssh.Os.IsPosix() {
+			windowsNotice, err = prepareBeforeAdmission(ctx, control.shutdown, control.Cancelled, 0, func(_ context.Context, executor core.CancellableProcessExecutor) (*l10n.Message, error) {
+				return detectLaunchWindows(&config, selected, core.ConfigPath(), executor)
+			})
+			if err != nil {
+				goto failed
+			}
 		}
 	}
 	// Empty bundle plus a directory is an unbound launch. Prepare a
@@ -1295,6 +1380,9 @@ prepareDestination:
 		admissionTiming.SetSessionID(registered.Session.ID)
 		endAdmissionTiming()
 		notices := registration.notices(launchProject, discoveryRemovedCredentials, delegationNotice, capacity.warning)
+		if windowsNotice != nil {
+			notices = append(notices, *windowsNotice)
+		}
 		if !policy.UsesMjolnir() && (request.OracleChoice != nil || delegationNotice != nil) {
 			notices = append(notices, l10n.Msg("The oracle (ask_oracle) requires Mjolnir delegation and is inactive for this session."))
 		}

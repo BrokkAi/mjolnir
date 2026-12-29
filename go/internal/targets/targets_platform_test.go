@@ -40,7 +40,7 @@ func TestDetectsSupportedPlatformsAndRejectsUnknownResponses(t *testing.T) {
 	}
 }
 
-func TestAWindowsHostIsProbedAndAPosixSettingForOneNamesTheFix(t *testing.T) {
+func TestWindowsHostDetectionAndRecordedPlatformMismatch(t *testing.T) {
 	// A host that answers the way `cmd.exe` does: `uname` is not a command,
 	// and cmd reports the processor architecture Windows names.
 	var commands []string
@@ -74,15 +74,39 @@ func TestAWindowsHostIsProbedAndAPosixSettingForOneNamesTheFix(t *testing.T) {
 	// Configured as POSIX, `uname` fails once, cmd answers once.
 	commands = nil
 	ssh.Os = core.SshHostOsPosix
-	_, err = ProbeSSHPlatform(host, &ssh)
-	if err == nil {
-		t.Fatal("expected an error")
+	detected, err := DetectSSHPlatform(host, &ssh)
+	if err != nil || detected != platform || len(commands) != 2 {
+		t.Fatalf("%v %v %v", detected, err, commands)
 	}
-	if message := err.Error(); !strings.Contains(message, `os = "windows"`) || !strings.Contains(message, "config.toml") {
-		t.Fatal(message)
+	commands = nil
+	_, err = ProbeSSHPlatform(host, &ssh)
+	var mismatch *WindowsHostRecordedAsPosixError
+	if !errors.As(err, &mismatch) || mismatch.Platform != platform || strings.Contains(err.Error(), "config.toml") || strings.Contains(err.Error(), "os = ") {
+		t.Fatal(err)
 	}
 	if len(commands) != 2 {
 		t.Fatal(commands)
+	}
+
+	// Only a shell that refused `uname` is asked about Windows: neither
+	// SSH's own failure nor an answer that cannot be read is evidence, even
+	// from a host that would echo a Windows architecture.
+	for _, uname := range []core.CommandOutput{
+		{Status: core.SSHTransportExitStatus, Stderr: []byte("ssh: connect to host win.test port 22: Connection refused")},
+		{Status: 0, Stdout: []byte{}},
+	} {
+		commands = nil
+		answers := &testExecutor{execute: func(command *core.CommandSpec) (core.CommandOutput, error) {
+			line := command.Args[len(command.Args)-1]
+			commands = append(commands, line)
+			if line == "echo %PROCESSOR_ARCHITECTURE%" {
+				return core.CommandOutput{Stdout: []byte("AMD64\r\n")}, nil
+			}
+			return uname, nil
+		}}
+		if _, err := DetectSSHPlatform(answers, &ssh); err == nil || len(commands) != 1 {
+			t.Fatalf("status %d: %v after %q", uname.Status, err, commands)
+		}
 	}
 }
 

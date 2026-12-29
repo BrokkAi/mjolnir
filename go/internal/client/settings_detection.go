@@ -96,7 +96,7 @@ func (s SettingsText) MergeDetection(
 		maps.Copy(current.Targets, additions.Targets)
 		for index := range detection.Machines {
 			probe := &detection.Machines[index]
-			projected, ok := s.probeForDraft(&current, *probe)
+			projected, ok := s.probeForDraft(draft, &current, probe)
 			if !ok {
 				continue
 			}

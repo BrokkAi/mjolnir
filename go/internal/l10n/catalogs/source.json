@@ -3733,6 +3733,11 @@
         "internal/tui/setup_results.go"
       ]
     },
+    "%s runs Windows, where Mjolnir runs only a bare harness, but runtime %s (%s) runs on its machine %s. Remove that runtime in Settings › Runtimes, or point it at a Linux or macOS machine.": {
+      "in": [
+        "internal/core/config_machines.go"
+      ]
+    },
     "%s save task failed: %w": {
       "in": [
         "internal/cli/dashboard_workspace_settings.go"
@@ -4575,6 +4580,11 @@
     "A Move did not deliver your queued prompts; they were returned to your draft.": {
       "in": [
         "internal/store/database_startup.go"
+      ]
+    },
+    "A Windows machine runs only a bare harness.": {
+      "in": [
+        "internal/setup/setup_machines.go"
       ]
     },
     "A checkpoint does not preserve the whole environment.": {
@@ -12684,6 +12694,11 @@
       ]
     },
     "Mjolnir delegation is unavailable. Using sub-agent mode %s for this session. %s": {
+      "in": [
+        "internal/daemon/daemon_create.go"
+      ]
+    },
+    "Mjolnir detected Windows on %s and recorded it on machine %s.": {
       "in": [
         "internal/daemon/daemon_create.go"
       ]
