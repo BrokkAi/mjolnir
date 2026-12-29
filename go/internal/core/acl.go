@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 )
 
 // CreateOwnerOnlyTemp opens a new private sibling for writers that must stream
@@ -37,4 +38,38 @@ func checkGrantSIDs(user string, grants []string) error {
 		}
 	}
 	return nil
+}
+
+// PreparePrivateDatabase opens the main file privately before SQLite can
+// create it. Repair existing recovery files in place without manufacturing
+// empty journals or changing their contents.
+func PreparePrivateDatabase(path string) error {
+	file, err := OpenOwnerOnlyFile(path)
+	if err != nil {
+		return fmt.Errorf("open %s: %w", path, err)
+	}
+	if runtime.GOOS != "windows" {
+		return errors.Join(file.Chmod(0o600), file.Close())
+	}
+	if err := file.Close(); err != nil {
+		return err
+	}
+	for _, suffix := range []string{"-wal", "-shm", "-journal"} {
+		if err := RestrictExistingPrivateFile(path + suffix); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// TruncateOwnerOnlyFile repairs an existing file before clearing its contents.
+func TruncateOwnerOnlyFile(path string) (*os.File, error) {
+	file, err := OpenOwnerOnlyFile(path)
+	if err != nil {
+		return nil, err
+	}
+	if err := file.Truncate(0); err != nil {
+		return nil, errors.Join(err, file.Close())
+	}
+	return file, nil
 }

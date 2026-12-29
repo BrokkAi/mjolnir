@@ -2,8 +2,10 @@ package core
 
 import (
 	"crypto/rand"
+	"encoding/binary"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -50,16 +52,41 @@ func ownerSecurity(directory bool) (*windows.SecurityAttributes, error) {
 // CreateOwnerOnlyFile creates a new private file for writing. Apply the DACL
 // at CREATE_NEW, before another account can open the temporary file.
 func CreateOwnerOnlyFile(path string) (*os.File, error) {
+	return createOwnerOnlyFile(path, windows.GENERIC_READ|windows.GENERIC_WRITE, windows.FILE_ATTRIBUTE_NORMAL)
+}
+
+// CreateOwnerOnlySpool creates a private Windows transfer file whose lifetime
+// is tied to its open handles, including when the process exits unexpectedly.
+func CreateOwnerOnlySpool(directory, prefix string) (*os.File, error) {
+	for {
+		var nonce [8]byte
+		if _, err := rand.Read(nonce[:]); err != nil {
+			return nil, err
+		}
+		path := filepath.Join(directory, fmt.Sprintf("%s%x", prefix, nonce))
+		file, err := createOwnerOnlyFile(path, windows.GENERIC_READ|windows.GENERIC_WRITE,
+			windows.FILE_ATTRIBUTE_TEMPORARY|windows.FILE_FLAG_DELETE_ON_CLOSE)
+		if !errors.Is(err, os.ErrExist) {
+			return file, err
+		}
+	}
+}
+
+func createOwnerOnlyFile(path string, access, flags uint32) (*os.File, error) {
 	security, err := ownerSecurity(false)
 	if err != nil {
 		return nil, err
 	}
-	file, err := openWindowsFile(path, windows.GENERIC_READ|windows.GENERIC_WRITE, windows.CREATE_NEW, windows.FILE_ATTRIBUTE_NORMAL, security)
+	file, err := openWindowsFile(path, access, windows.CREATE_NEW, flags, security)
 	if err != nil {
 		return nil, err
 	}
 	if err := requirePersistentACLs(file); err != nil {
-		return nil, errors.Join(err, file.Close(), os.Remove(path))
+		err = errors.Join(err, file.Close())
+		if flags&windows.FILE_FLAG_DELETE_ON_CLOSE == 0 {
+			err = errors.Join(err, os.Remove(path))
+		}
+		return nil, err
 	}
 	return file, nil
 }
@@ -71,12 +98,39 @@ const privateFileACLAccess uint32 = windows.FILE_READ_ATTRIBUTES | windows.READ_
 // OpenOwnerOnlyFile opens or creates a private file without truncating it.
 // OPEN_ALWAYS ignores the security descriptor for an existing file.
 func OpenOwnerOnlyFile(path string) (*os.File, error) {
+	return openOwnerOnlyFile(path, windows.GENERIC_WRITE, windows.OPEN_ALWAYS)
+}
+
+// ReadOwnerOnlyFile reads a managed credential through the same handle
+// whose ACL we secured, even if another process replaces the path.
+func ReadOwnerOnlyFile(path string) ([]byte, error) {
+	file, err := openOwnerOnlyFile(path, windows.GENERIC_READ, windows.OPEN_EXISTING)
+	if err != nil {
+		return nil, err
+	}
+	defer file.Close() //nolint:errcheck // read-only handle
+	return io.ReadAll(file)
+}
+
+// OpenOwnerOnlyAppend reports whether this writer created the file, so only
+// one writer emits a header. Without FILE_WRITE_DATA, writes always append.
+func OpenOwnerOnlyAppend(path string) (*os.File, bool, error) {
+	const appendAccess = windows.FILE_GENERIC_WRITE &^ windows.FILE_WRITE_DATA
+	file, err := createOwnerOnlyFile(path, appendAccess|windows.FILE_READ_ATTRIBUTES, windows.FILE_ATTRIBUTE_NORMAL)
+	if !errors.Is(err, os.ErrExist) {
+		return file, err == nil, err
+	}
+	file, err = openOwnerOnlyFile(path, appendAccess, windows.OPEN_EXISTING)
+	return file, false, err
+}
+
+func openOwnerOnlyFile(path string, access, disposition uint32) (*os.File, error) {
 	security, err := ownerSecurity(false)
 	if err != nil {
 		return nil, err
 	}
-	file, err := openWindowsFile(path, windows.GENERIC_WRITE|privateFileACLAccess,
-		windows.OPEN_ALWAYS, windows.FILE_FLAG_OPEN_REPARSE_POINT, security)
+	file, err := openWindowsFile(path, access|privateFileACLAccess,
+		disposition, windows.FILE_FLAG_OPEN_REPARSE_POINT, security)
 	if err != nil {
 		return nil, err
 	}
@@ -93,19 +147,37 @@ func CreateOwnerOnlyTempDir(parent, prefix string) (string, error) {
 	if parent == "" {
 		parent = os.TempDir()
 	}
-	path := filepath.Join(parent, prefix+rand.Text())
+	// Keep MkdirTemp's decimal suffix for the secret staging sweeper.
+	for {
+		var nonce [4]byte
+		if _, err := rand.Read(nonce[:]); err != nil {
+			return "", err
+		}
+		path := filepath.Join(parent, fmt.Sprintf("%s%d", prefix, binary.LittleEndian.Uint32(nonce[:])))
+		err := createOwnerOnlyDirectoryExclusive(path)
+		if errors.Is(err, os.ErrExist) {
+			continue
+		}
+		if err != nil {
+			return "", err
+		}
+		return path, nil
+	}
+}
+
+func createOwnerOnlyDirectoryExclusive(path string) error {
 	extended, err := ExtendedLengthPath(path)
 	if err != nil {
-		return "", err
+		return err
 	}
 	security, err := ownerSecurity(true)
 	if err != nil {
-		return "", err
+		return err
 	}
 	if err := createPrivateDirectory(extended, security); err != nil {
-		return "", &os.PathError{Op: "mkdir", Path: path, Err: err}
+		return &os.PathError{Op: "mkdir", Path: path, Err: err}
 	}
-	return path, nil
+	return nil
 }
 
 func createPrivateDirectory(path string, security *windows.SecurityAttributes) error {
@@ -225,6 +297,27 @@ func createDirectoryTree(path string, security *windows.SecurityAttributes) erro
 	}
 	if !info.IsDir() {
 		return windows.ERROR_DIRECTORY
+	}
+	return nil
+}
+
+// RestrictExistingPrivateFile upgrades a managed file without replacing it.
+// Missing files are left to the normal writer.
+func RestrictExistingPrivateFile(path string) error {
+	file, err := OpenWindowsFile(path, privateFileACLAccess, windows.OPEN_EXISTING, windows.FILE_FLAG_OPEN_REPARSE_POINT)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	defer file.Close() //nolint:errcheck // metadata handle only
+	security, err := ownerSecurity(false)
+	if err != nil {
+		return err
+	}
+	if err := secureExisting(file, security); err != nil {
+		return fmt.Errorf("restrict %s: %w", path, err)
 	}
 	return nil
 }

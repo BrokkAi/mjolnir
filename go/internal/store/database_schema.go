@@ -576,9 +576,14 @@ func openWritableCheckingFence(path string, refuseFenced bool) (*Connection, err
 			return nil, err
 		}
 		if store != "" {
-			if err := os.MkdirAll(store, 0o777); err != nil {
+			if err := core.CreateOwnerOnlyDirectory(store); err != nil {
 				return nil, fmt.Errorf("create Mjolnir data directory %s: %w", store, err)
 			}
+		}
+	}
+	if runtime.GOOS == "windows" {
+		if err := core.PreparePrivateDatabase(path); err != nil {
+			return nil, err
 		}
 	}
 	connection, err := OpenConnection(path)
@@ -7108,6 +7113,18 @@ PRAGMA user_version=%[1]d;`, pendingFormRevision)); err != nil {
                 VALUES (%[1]d, strftime('%%Y-%%m-%%dT%%H:%%M:%%fZ', 'now'));
             PRAGMA user_version=%[1]d;
             COMMIT;`, finishReportIndexRevision)); err != nil {
+			return err
+		}
+	}
+
+	// Breaking: older closing_consent writers discard rollback_reason.
+	if version < rollbackReasonRevision {
+		if _, err := connection.Exec(fmt.Sprintf(`BEGIN IMMEDIATE;
+            UPDATE schema_compatibility SET minimum_compatible_version = %[1]d WHERE singleton = 1;
+            INSERT INTO schema_migrations(version, applied_at)
+                VALUES (%[1]d, strftime('%%Y-%%m-%%dT%%H:%%M:%%fZ', 'now'));
+            PRAGMA user_version=%[1]d;
+            COMMIT;`, rollbackReasonRevision)); err != nil {
 			return err
 		}
 	}

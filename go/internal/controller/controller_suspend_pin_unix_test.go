@@ -110,7 +110,8 @@ func TestHistoryOnlyEligibilityBeforeSuspendPin(t *testing.T) {
 	backend := core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorLocalBare, WorkerRoot: root}
 	daemon := captureWorkerManager(t, ctx, backend, id, func(_ string, repos *[]core.SyncRepository) (sessionruntime.SyncInputs, error) {
 		if repos == nil {
-			return sessionruntime.SyncInputsFromRepositories(nil), nil
+			// A background sync would publish a native-only generation over the prior mirror.
+			return sessionruntime.SyncInputs{}, errors.New("background live sync is disabled for this test")
 		}
 		if len(*repos) == 0 && !preparing.Load() {
 			checkPriorGit("before final sync")

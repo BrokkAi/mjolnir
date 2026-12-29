@@ -114,6 +114,7 @@ func currentUnsettledMove(id string) (core.MoveOperation, bool, error) {
 		operation.RecoverySession != nil,
 		operation.CheckpointRetained(),
 		suspendGeneration != nil,
+		operation.Error != nil,
 	) {
 		return *operation, true, nil
 	}

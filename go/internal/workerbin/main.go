@@ -1235,7 +1235,7 @@ func runCommand(ctx context.Context, parsed command, owner *worker.WorkerRootOwn
 			}
 			return nil
 		}
-		return os.MkdirAll(command.path, 0700)
+		return core.CreateOwnerOnlyDirectory(command.path)
 	case workerCommandCheckMemoryReplica:
 		var check worker.MemoryReplicaCheck
 		if err := json.NewDecoder(os.Stdin).Decode(&check); err != nil {

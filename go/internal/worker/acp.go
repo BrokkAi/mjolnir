@@ -1531,7 +1531,7 @@ func runBridge(ctx context.Context, spec *LaunchSpec, requests *async.MpscReceiv
 			// Under the worker root, which Destroy removes, for every launch
 			// that has one.
 			directory, _ := launch.workerRoot()
-			file, err := os.CreateTemp(directory, ".tmp")
+			file, err := core.CreateOwnerOnlyTemp(directory, ".tmp")
 			if err != nil {
 				return nil, err
 			}

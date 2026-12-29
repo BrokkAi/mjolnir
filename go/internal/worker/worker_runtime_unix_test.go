@@ -3264,13 +3264,7 @@ func TestControlSocketModeAndLongPathGuardCleanup(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	info, err := os.Stat(socket)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if mode := info.Mode().Perm(); testHasOwnerOnlyModes() && mode != 0o600 {
-		t.Fatalf("mode %o", mode)
-	}
+	requireOwnerOnly(t, socket, 0o600)
 	// The listener and the guard are dropped in Rust's order.
 	listener.Close()
 	guard.Drop()

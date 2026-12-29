@@ -48,6 +48,9 @@ func TestWindowsPrivateWriterAtomicReplacement(t *testing.T) {
 	if err != nil || !bytes.Equal(got, body) {
 		t.Fatalf("config: %v", err)
 	}
+	if err := core.CheckOwnerOnlyPath(dest, 0o600); err != nil {
+		t.Fatal(err)
+	}
 	output = run(nil, len(body))
 	if output.Status.Success() {
 		t.Fatal("missing input succeeded")
@@ -73,5 +76,27 @@ func TestWindowsPrivateWriterAtomicReplacement(t *testing.T) {
 	got, err = os.ReadFile(dest)
 	if err != nil || !bytes.Equal(got, body) {
 		t.Fatalf("initial config: %v", err)
+	}
+}
+
+type privateFileReadFunc func([]byte) (int, error)
+
+func (read privateFileReadFunc) Read(p []byte) (int, error) { return read(p) }
+
+func TestWindowsPrivateWriterSecuresStagingBeforeRead(t *testing.T) {
+	dir := t.TempDir()
+	input := strings.NewReader("launch")
+	err := writePrivateFile(filepath.Join(dir, "launch.json"), "6", privateFileReadFunc(func(p []byte) (int, error) {
+		entries, err := os.ReadDir(dir)
+		if err != nil || len(entries) != 1 {
+			t.Fatalf("staging files at read = %v, %v", entries, err)
+		}
+		if err := core.CheckOwnerOnlyPath(filepath.Join(dir, entries[0].Name()), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return input.Read(p)
+	}))
+	if err != nil {
+		t.Fatal(err)
 	}
 }

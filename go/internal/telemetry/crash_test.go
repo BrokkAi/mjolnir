@@ -161,6 +161,9 @@ func TestCrashFiles(t *testing.T) {
 			if ctx.Err() != nil {
 				t.Fatalf("helper timed out: %s", output.String())
 			}
+			if err := core.CheckOwnerOnlyPath(path, 0o600); err != nil {
+				t.Fatal(err)
+			}
 			data, err := os.ReadFile(path)
 			if err != nil {
 				t.Fatalf("read crash: %v; output: %s", err, output.String())

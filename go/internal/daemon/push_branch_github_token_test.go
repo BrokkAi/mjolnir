@@ -66,7 +66,7 @@ func configureTestGithubApp(t *testing.T) *githubAppTransport {
 	key, err := rsa.GenerateKey(rand.Reader, 2048)
 	liveMust(t, err)
 	keyPath := filepath.Join(t.TempDir(), "app.pem")
-	liveMust(t, os.WriteFile(keyPath, pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(key)}), 0o600))
+	liveMust(t, core.AtomicWrite(keyPath, pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(key)})))
 	_, _, err = core.ConfigUpdate(func(config *core.Config) (struct{}, error) {
 		config.Github.App = &core.GithubAppConfig{AppID: 1, PrivateKeyPath: keyPath}
 		return struct{}{}, nil

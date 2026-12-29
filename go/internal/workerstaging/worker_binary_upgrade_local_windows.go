@@ -26,10 +26,10 @@ func installLocalWindowsWorkerAt(executor core.CommandExecutor, store, root, des
 	if cancelled() {
 		return core.ErrOperationCancelled
 	}
-	if err := os.MkdirAll(store, 0700); err != nil {
+	if err := core.CreateOwnerOnlyDirectory(store); err != nil {
 		return err
 	}
-	uploadDir, err := os.MkdirTemp(store, ".upload-")
+	uploadDir, err := core.CreateOwnerOnlyTempDir(store, ".upload-")
 	if err != nil {
 		return err
 	}

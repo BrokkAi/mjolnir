@@ -21,7 +21,6 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
-	"runtime"
 	"strings"
 	"time"
 
@@ -121,34 +120,7 @@ func WriteAPIEndpointTo(path string, metadata *APIEndpointMetadata) error {
 	if err != nil {
 		return err
 	}
-	// os.CreateTemp creates the file with mode 0600 on Unix, as Rust's
-	// NamedTempFile does.
-	file, err := os.CreateTemp(parent, ".tmp")
-	if err != nil {
-		return err
-	}
-	temporary := file.Name()
-	if _, err = file.Write(body); err == nil {
-		err = file.Sync()
-	}
-	if closed := file.Close(); err == nil {
-		err = closed
-	}
-	if err != nil {
-		_ = os.Remove(temporary)
-		return err
-	}
-	if runtime.GOOS == "windows" {
-		if err := os.Remove(path); err != nil && !errors.Is(err, fs.ErrNotExist) {
-			_ = os.Remove(temporary)
-			return fmt.Errorf("replace %s: %w", path, err)
-		}
-	}
-	if err := os.Rename(temporary, path); err != nil {
-		_ = os.Remove(temporary)
-		return fmt.Errorf("publish %s: %w", path, err)
-	}
-	return nil
+	return core.AtomicWriteExisting(path, body)
 }
 
 // RemoveAPIEndpointIfMatching removes api-endpoint.json when matches accepts
