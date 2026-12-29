@@ -672,6 +672,8 @@ func (r *RuntimeState) startSuspendSessionOriginEpisode(ctx context.Context, ses
 	accepted, acceptance := async.NewWatch[*async.Result[struct{}]](nil)
 	start := lifecycleStartRequest(string(encoded), nil, &control)
 	start.origin = origin
+	start.checkpointWorker = refused == nil
+	start.withoutCheckpoint = consent.WithoutCheckpoint
 	if invocation == suspendInvocationIdleParked {
 		label := "idle parked orchestrator auto-suspend"
 		start.idleAutoSuspend = true
@@ -1634,6 +1636,7 @@ func (r *RuntimeState) CloseSubagentRequest(ctx context.Context, sessionID strin
 		}
 		runSuspendTestHook(ctx, &childClosePreparedTestHook)
 		start := lifecycleStartRequest(string(encoded), nil, &control).automatic()
+		start.checkpointWorker = true
 		label := "subagent close admission"
 		start.deferrableAdmission = &label
 		started, err := r.admitPermanentCloseLifecycle(ctx, sessionID, lifecycleKindSuspend,

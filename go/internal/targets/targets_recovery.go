@@ -403,6 +403,22 @@ func (p *ParkedContainer) State(executor core.CommandExecutor) (ContainerState, 
 }
 
 func (p *ParkedContainer) stateWithProbe(executor core.CommandExecutor, probe bool) (ContainerState, error) {
+	state, err := p.checkState(executor, probe, false)
+	if errors.Is(err, ErrContainerNeedsRecovery) {
+		// Start reconciles an interrupted stop for admitted callers.
+		return ContainerStateStopped, nil
+	}
+	return state, err
+}
+
+// PrepareForWorkerStaging may start a cleanly stopped owned container.
+// Keep inspection and start under the same recovery lock. Finishing a
+// stop or reconciling stale state requires admission.
+func (p *ParkedContainer) PrepareForWorkerStaging(executor core.CommandExecutor, mayStart bool) (ContainerState, error) {
+	return p.checkState(executor, p.endpoint.Engine == "podman", mayStart)
+}
+
+func (p *ParkedContainer) checkState(executor core.CommandExecutor, probe, mayStart bool) (ContainerState, error) {
 	if p.plan == nil {
 		return p.appleContainerState(executor)
 	}
@@ -427,7 +443,16 @@ func (p *ParkedContainer) stateWithProbe(executor core.CommandExecutor, probe bo
 	if state == recoveryInspectRunning {
 		return ContainerStateRunning, nil
 	}
-	return ContainerStateStopped, nil
+	if state != recoveryInspectStopped {
+		return 0, ErrContainerNeedsRecovery
+	}
+	if !mayStart {
+		return ContainerStateStopped, nil
+	}
+	if _, err := observed.startStopped(executor, p.plan); err != nil {
+		return 0, err
+	}
+	return ContainerStateRunning, nil
 }
 
 // Start starts the container when it is stopped.
@@ -459,6 +484,10 @@ const (
 	// Apple is still stopping the container. It cannot be entered or started.
 	ContainerStateStopping
 )
+
+// ErrContainerNeedsRecovery requires the session owner to finish a Podman
+// stop or reconcile a stale running state before staging can continue.
+var ErrContainerNeedsRecovery = errors.New("the container needs recovery before worker preparation")
 
 var ErrContainerStopping = errors.New("the container is stopping. Wait for it to stop and try again")
 
@@ -519,7 +548,11 @@ func EnsureRecoveryTargetRunning(executor core.CommandExecutor, plan *core.Targe
 		}
 	case recoveryInspectStopped:
 	}
-	start := recoveryCommand(observed.ContainerEndpoint, "start stopped", "start", observed.ContainerID)
+	return observed.startStopped(executor, plan)
+}
+
+func (o *recoveryObservation) startStopped(executor core.CommandExecutor, plan *core.TargetRecoveryPlan) (core.TargetRecoveryOutcome, error) {
+	start := recoveryCommand(o.ContainerEndpoint, "start stopped", "start", o.ContainerID)
 	output, err := executor.Execute(&start)
 	if err != nil {
 		return 0, err
@@ -527,14 +560,14 @@ func EnsureRecoveryTargetRunning(executor core.CommandExecutor, plan *core.Targe
 	if _, err := core.CheckedCommandOutput(&start, output); err != nil {
 		return 0, fmt.Errorf("start confirmed stopped container session target: %w", err)
 	}
-	after, err := inspectRecoveryTarget(executor, plan, observed.ContainerID)
+	after, err := inspectRecoveryTarget(executor, plan, o.ContainerID)
 	if err != nil {
 		return 0, fmt.Errorf("verify container session target after starting it: %w", err)
 	}
 	if after.status != "running" {
 		return 0, fmt.Errorf("container session target reported %s after start", core.RustDebugString(after.status))
 	}
-	if podman {
+	if o.Engine == "podman" {
 		probed, err := after.probe(executor)
 		if err != nil {
 			return 0, fmt.Errorf("verify container session target after starting it: %w", err)

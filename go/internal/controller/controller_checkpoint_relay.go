@@ -5,13 +5,202 @@ package controller
 import (
 	"context"
 	"errors"
+	"reflect"
+	"strings"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
+	"github.com/BrokkAi/mjolnir/go/internal/workerstaging"
 )
+
+// A Move can still own its source while the session record describes
+// a provisional destination. Never prepare that destination for rollback.
+func (c *Controller) checkpointSource(id string, moveID *string) (*core.SessionRecord, error) {
+	session := c.State.Sessions.GetShared(id)
+	if session == nil {
+		return nil, nil
+	}
+	if moveID == nil {
+		owns, known := c.State.OwnsEnvironment(id)
+		if !known {
+			return nil, errors.New("session has no environment binding")
+		}
+		switch CloseRouteFor(session, owns) {
+		case CloseRouteDone, CloseRouteDeferredCleanup, CloseRouteSettleWithoutCheckpoint:
+			return nil, nil
+		default:
+			return session, nil
+		}
+	}
+	move, err := store.LoadMoveOperation(id)
+	if err != nil {
+		return nil, err
+	}
+	if move == nil || move.OperationID != *moveID {
+		// A new Move has not published its operation yet.
+		if core.CrossTargetMoveCapturesSource(session.State) {
+			return session, nil
+		}
+		return nil, nil
+	}
+	if !move.RetainsSourceEnvironment() || move.IsResolved() {
+		return nil, nil
+	}
+	if !move.HoldsSourceEnvironment() || move.RecoverySession == nil || executeTargetsEqual(session.Target, move.RecoverySession.Target) {
+		return session, nil
+	}
+	env, err := store.MoveSourceEnvironment(*moveID)
+	if err != nil {
+		return nil, err
+	}
+	source := move.RecoverySession
+	if env == nil || env.OwnerSessionID != id || env.Phase != store.EnvironmentPhaseActive || !executeTargetsEqual(env.Placement.Target, source.Target) {
+		return nil, errors.New("Move no longer owns its checkpoint source")
+	}
+	return source, nil
+}
+
+// PrepareCheckpointWorker pins only the executable. A broken harness is
+// precisely when the session may need a checkpoint-only replacement.
+// A sealed relay or a child with no journal may never need this result.
+func (c *Controller) PrepareCheckpointWorker(id string, moveID *string, executor core.CommandExecutor) *PreparedWorker {
+	session, err := c.checkpointSource(id, moveID)
+	if err != nil {
+		return &PreparedWorker{Err: err}
+	}
+	if session == nil || session.Target == nil {
+		return nil
+	}
+	terminated, err := SessionConfirmedTerminatedEc2(session)
+	if err != nil {
+		return &PreparedWorker{Err: err}
+	}
+	if terminated {
+		return nil
+	}
+	backend, err := targets.BackendLocator(session.Target, session, &c.Config)
+	if err != nil {
+		return &PreparedWorker{Err: err}
+	}
+	root, err := core.WorkerRoot(&backend, id)
+	if err != nil {
+		return &PreparedWorker{Err: err}
+	}
+	if _, windows := targets.WindowsTargetOf(&backend); windows {
+		return prepareWorkerRefresh(&backend, id, executor, false)
+	}
+	container, err := targets.ParkedContainerOf(&backend, id)
+	if err != nil {
+		return &PreparedWorker{Err: err}
+	}
+	if container != nil {
+		// A pending parent upgrade waits for running borrowers to close.
+		// Only a committed replacement bars them from the running target.
+		if err := store.EnsureContainerParentAvailable(id); err != nil {
+			return &PreparedWorker{Err: err}
+		}
+		upgrading, err := store.ContainerUpgradeRecorded(id)
+		if err != nil {
+			return &PreparedWorker{Err: err}
+		}
+		mayStart := !core.IsBorrowed(&backend) && !upgrading
+		state, err := container.PrepareForWorkerStaging(executor, mayStart)
+		if err != nil {
+			return &PreparedWorker{Backend: backend, Err: err}
+		}
+		switch state {
+		case targets.ContainerStateMissing:
+			return nil
+		case targets.ContainerStateStopped:
+			if upgrading {
+				return &PreparedWorker{Err: core.BorrowRefusalContainerUpgrading{}}
+			}
+			return nil
+		case targets.ContainerStateStopping:
+			return &PreparedWorker{Err: targets.ErrContainerStopping}
+		case targets.ContainerStateRemovalInterrupted:
+			return &PreparedWorker{Err: removalInterruptedRefusal(session.HasRecoveryCopy())}
+		case targets.ContainerStateRunning:
+		}
+	}
+	// A private pin must not create a missing worker root.
+	probe := workerstaging.WorkerRecoveryCommand(&backend, root)
+	output, err := targets.ExecuteChecked(executor, probe)
+	if err != nil {
+		return &PreparedWorker{Err: err}
+	}
+	if strings.TrimSpace(string(output.Stdout)) == "absent" {
+		return nil
+	}
+	worker, err := workerstaging.WorkerInstallForTarget(&backend, executor)
+	if err != nil {
+		return &PreparedWorker{Err: err}
+	}
+	candidate, err := workerstaging.StageWorkerBinaryForUpgrade(executor, &backend, id, worker)
+	return &PreparedWorker{Backend: backend, Candidate: candidate, Err: err}
+}
+
+// RecoverCheckpointContainer rechecks the source under the worker permit.
+// Only its owner can finish an interrupted stop. A borrower must leave
+// its parent's container alone even if preparation observed stale state.
+func (c *Controller) RecoverCheckpointContainer(owner *store.WorkerPermit, moveID *string, expected core.TargetsTargetLocator, executor core.CommandExecutor) (core.TargetRecoveryOutcome, error) {
+	id := owner.SessionID()
+	source, err := c.checkpointSource(id, moveID)
+	if err != nil {
+		return 0, err
+	}
+	if source == nil || source.Target == nil {
+		return core.TargetRecoveryOutcomeMissing, nil
+	}
+	backend, err := targets.BackendLocator(source.Target, source, &c.Config)
+	if err != nil {
+		return 0, err
+	}
+	if !reflect.DeepEqual(expected, backend) {
+		return 0, errors.New("checkpoint worker's placement changed before container recovery")
+	}
+	plan, err := targets.TargetRecoveryPlan(&backend, id)
+	if err != nil || plan == nil {
+		return core.TargetRecoveryOutcomeNotRequired, err
+	}
+	upgrading, err := store.ContainerUpgradeRecorded(id)
+	if err != nil {
+		return 0, err
+	}
+	if upgrading {
+		return 0, core.BorrowRefusalContainerUpgrading{}
+	}
+	return targets.EnsureRecoveryTargetRunning(executor, plan)
+}
+
+// The original preparation belongs to the lifecycle. A rollback or second
+// capture in this pass reuses the installation made by the first start.
+type checkpointWorkerKey string
+
+func WithCheckpointWorker(ctx context.Context, id string, prepared *PreparedWorker) context.Context {
+	return context.WithValue(ctx, checkpointWorkerKey(id), &LifecycleWorker{Prepared: prepared})
+}
+
+func checkpointWorker(ctx context.Context, id string) *LifecycleWorker {
+	worker, _ := ctx.Value(checkpointWorkerKey(id)).(*LifecycleWorker)
+	return worker
+}
+
+// Check before committing to a live stop as well as at the restart itself.
+// A successful reattachment does not need the preparation to have succeeded.
+func checkCheckpointWorker(ctx context.Context, id string, backend *core.TargetsTargetLocator) error {
+	worker := checkpointWorker(ctx, id)
+	if worker == nil {
+		return nil // This caller owns its installation.
+	}
+	if worker.Prepared == nil {
+		return errors.New("no checkpoint worker was prepared for this session")
+	}
+	return worker.Prepared.checkPlacement(*backend, "checkpoint worker")
+}
 
 // `source_relay` is the connection a Move holds on its source. When it
 // holds none yet, this leases one and keeps it for the caller.
@@ -69,6 +258,9 @@ func (c *Controller) prepareMoveSourceCheckpoint(ctx context.Context, admission 
 			}
 			if executor.CancellationRequested() || operation.CancellationRequested {
 				return struct{}{}, core.OperationCancelled("Move cancelled before source recovery")
+			}
+			if err := checkCheckpointWorker(ctx, sessionID, &backend); err != nil {
+				return struct{}{}, err
 			}
 			// A running sync reads the worker over its own connection, which
 			// the relay lease does not end. Join it before the replacement

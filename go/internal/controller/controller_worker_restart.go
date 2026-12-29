@@ -1282,6 +1282,11 @@ func (c *Controller) restartWorkerWithInstalledBinary(ctx context.Context, sessi
 			if err := owner.VerifyTarget(target); err != nil {
 				return sessionruntime.StandaloneSession{}, err
 			}
+			if !restart.Prepared {
+				if err := checkCheckpointWorker(ctx, sessionID, restart.Backend); err != nil {
+					return sessionruntime.StandaloneSession{}, err
+				}
+			}
 			pending, err := store.LoadWorkerRestart(sessionID)
 			if err != nil {
 				return sessionruntime.StandaloneSession{}, err
@@ -1377,16 +1382,23 @@ func (c *Controller) startInstalledWorker(ctx context.Context, sessionID string,
 		// Everything up to the first successful connection either fails with no
 		// worker running or cannot tell: the marker covers all of it.
 		if err := func() error {
-			// Copy through hel.next and rename. scp/cp onto a still-mapped hel
-			// fails with ETXTBSY ("dest open ... Failure") even after SIGKILL,
-			// and prepare_worker_files writes that path in place.
 			if !restart.Prepared {
-				worker, err := workerstaging.WorkerInstallForTarget(restart.Backend, executor)
-				if err != nil {
-					return err
-				}
-				if err := workerstaging.ReplaceInstalledWorkerBinary(ctx, executor, restart.Backend, sessionID, worker); err != nil {
-					return fmt.Errorf("%s: %w", restart.Messages.Replace, err)
+				if worker := checkpointWorker(ctx, sessionID); worker != nil {
+					if pin := worker.Prepared.Candidate; pin != nil {
+						if err := pin.InstallWithExecutor(owner, executor); err != nil {
+							return fmt.Errorf("%s: %w", restart.Messages.Replace, err)
+						}
+						worker.installed()
+					}
+				} else {
+					// This caller has no checkpoint preparation pass.
+					worker, err := workerstaging.WorkerInstallForTarget(restart.Backend, executor)
+					if err != nil {
+						return err
+					}
+					if err := workerstaging.ReplaceInstalledWorkerBinary(ctx, executor, restart.Backend, sessionID, worker); err != nil {
+						return fmt.Errorf("%s: %w", restart.Messages.Replace, err)
+					}
 				}
 				if restart.Launch != nil {
 					if err := c.prepareLaunchConfig(ctx, sessionID, restart.Backend, restart.Launch, executor); err != nil {

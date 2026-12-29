@@ -510,6 +510,9 @@ func (c *Controller) prepareCheckpointStop(ctx context.Context, admission *core.
 				// Handoff restores consent, but a reservation cannot survive
 				// loss of the old daemon connection or worker replacement.
 				stopped := func() error {
+					if err := checkCheckpointWorker(ctx, sessionID, &attempt.backend); err != nil {
+						return err
+					}
 					if (idleSuspend || attempt.skipCheckoutHolders) && manager == nil {
 						return errors.New("suspend requires a session manager to verify worker protocol")
 					}

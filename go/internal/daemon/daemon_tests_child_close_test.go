@@ -414,7 +414,11 @@ func TestChildCloseYieldsHandoffAndReplaysItsDurableRequestWithTheFinalJournal(t
 			return err
 		})
 		childCloseWait(t, 10*time.Second, 10*time.Millisecond, "the durable child close must release upgrade admission", func() bool {
-			yielded := withOwner(state, func(owner *runtimeStateOwner) bool {
+			// Private worker preparation also yields. Interrupt the relay
+			// wait only after this close has actually committed.
+			session, err := store.LoadSessionRecord(core.LatchRelaySession)
+			parkedMust(t, err)
+			yielded := session != nil && session.State == core.SessionStateClosing && withOwner(state, func(owner *runtimeStateOwner) bool {
 				active, ok := owner.lifecycle[core.LatchRelaySession]
 				if !ok || !active.isRunning() {
 					return false

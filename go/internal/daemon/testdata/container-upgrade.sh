@@ -11,6 +11,28 @@ case "$*" in
     "update "*) echo x >>updated ;;
     exec*) if [ -f killed ] && [ ! -f replaced ]; then exit 1; fi ;;
 esac
+# Checkpoint preparation may observe a stale container but only the
+# admitted recovery can stop and start it. Hold each boundary for the test.
+case "$MJ_TEST_MODE $*" in
+    checkpoint-*" exec "*" sh -c :")
+        if [ ! -f first-probe ]; then touch first-probe; hold first-probe.release; fi
+        if [ -f started ]; then
+            if [ "$MJ_TEST_MODE" != checkpoint-stale-again ] || [ ! -f verified ]; then
+                touch verified
+                exit 0
+            fi
+        fi
+        echo "Error: OCI runtime error: crun: container not running" >&2
+        exit 126 ;;
+    checkpoint-*" stop --time 0 "*)
+        echo x >>stops
+        hold stop.release
+        touch killed
+        exit ;;
+    checkpoint-*" start "*)
+        echo x >>starts
+        hold start.release ;;
+esac
 # Run the script of an image check as an image with only these commands would.
 image_check() {
     path=$MJ_TEST_REMOTE/image

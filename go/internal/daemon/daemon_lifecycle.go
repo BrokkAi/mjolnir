@@ -22,6 +22,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 	"github.com/BrokkAi/mjolnir/go/internal/sessiontypes"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
+	"github.com/BrokkAi/mjolnir/go/internal/targets"
 )
 
 type parkDeadEc2Host struct{}
@@ -42,6 +43,10 @@ func (p *parkDeferred) Error() string {
 var errAutomaticQuotaRecoveryDisabled = errors.New("automatic quota recovery is disabled")
 
 type lifecycleStart struct {
+	// Suspend and Move can need a checkpoint worker after
+	// stopping the source, when it is too late to replay their work.
+	checkpointWorker       bool
+	withoutCheckpoint      bool
 	idleAutoSuspend        bool
 	automaticQuotaRecovery bool
 	origin                 core.LifecycleOrigin
@@ -1035,6 +1040,8 @@ func (r *RuntimeState) admitLifecycleLocked(lifecycleOwner *runtimeStateOwner, s
 	// The task owns what was taken above from here on, and releases it.
 	held.disarm()
 	task := &lifecycleTask{
+		checkpointWorker:        start.checkpointWorker,
+		withoutCheckpoint:       start.withoutCheckpoint,
 		state:                   r,
 		parkedResume:            start.parkedResume,
 		sessionID:               sessionID,
@@ -1185,6 +1192,9 @@ type lifecycleOutcome struct {
 // it, and publishes the result. It is owned by the daemon, not by whoever
 // requested the lifecycle, so the operation finishes if the requester leaves.
 type lifecycleTask struct {
+	checkpointWorker        bool
+	withoutCheckpoint       bool
+	recoveredContainer      bool
 	parkedResume            *client.ResumeSessionRequest
 	state                   *RuntimeState
 	sessionID               string
@@ -1255,7 +1265,9 @@ func (t *lifecycleTask) run() {
 		if t.parkAdmission != nil {
 			admission = t.parkAdmission
 		} else {
-			if kind == lifecycleKindUnpark {
+			if prepared == nil && t.checkpointWorker && !t.settling && !t.recoveredContainer {
+				prepared, foregroundErr = t.prepareBetweenPasses(ctx, &executor, &lifecyclePreparation{prepare: t.prepareCheckpointWorker})
+			} else if kind == lifecycleKindUnpark {
 				foregroundErr = executor.BeginResumableWork()
 				if foregroundErr == nil {
 					watchCtx, stopWatch := context.WithCancel(ctx)
@@ -1806,6 +1818,33 @@ type lifecyclePreparation struct {
 
 func (*lifecyclePreparation) Error() string { return "lifecycle needs preparation" }
 
+func (t *lifecycleTask) prepareCheckpointWorker(ctx context.Context, cancelled *atomic.Bool) (*controller.PreparedWorker, error) {
+	return prepareBeforeAdmission(ctx, t.operationControl.shutdown, cancelled, 0, func(ctx context.Context, inner core.CancellableProcessExecutor) (*controller.PreparedWorker, error) {
+		loaded, err := controller.ControllerLoad()
+		if err != nil {
+			return &controller.PreparedWorker{Err: err}, nil
+		}
+		if t.kind == lifecycleKindSuspend {
+			// A Move can fence while Close waits for registration. Even
+			// without an archive, its settlement may need a dead relay.
+			if owns, _ := loaded.State.OwnsEnvironment(t.sessionID); t.withoutCheckpoint && owns {
+				move, err := store.LoadMoveOperation(t.sessionID)
+				if err != nil {
+					return &controller.PreparedWorker{Err: err}, nil
+				}
+				if move == nil || !move.AwaitsWorkerReload() {
+					return nil, nil
+				}
+			}
+			if err := loaded.EnsureSupportedOnWindowsTarget(t.sessionID, nil, "suspend"); err != nil {
+				return &controller.PreparedWorker{Err: err}, nil
+			}
+		}
+		executor := newDaemonStageReportingExecutor(inner, t.state, t.sessionID)
+		return loaded.PrepareCheckpointWorker(t.sessionID, t.moveOperationID, &executor), nil
+	})
+}
+
 // A handoff interrupts preparation. If the drain lapses instead of closing
 // the gate, the accepted operation still owns the request and must retry.
 func (t *lifecycleTask) prepareBetweenPasses(ctx context.Context, executor core.CommandExecutor, request *lifecyclePreparation) (*controller.PreparedWorker, error) {
@@ -1876,6 +1915,32 @@ func (t *lifecycleTask) execute(ctx context.Context, sessionAdmission core.Sessi
 			return lifecycleOutcome{err: err}
 		}
 		defer workerOwner.Release()
+		if t.checkpointWorker && !t.settling {
+			checkpoint := wake
+			wake = nil
+			if checkpoint != nil && errors.Is(checkpoint.Err, targets.ErrContainerNeedsRecovery) {
+				// Reconcile at most once, before work has made any changes.
+				// The next pass stages the binary outside this permit.
+				if t.recoveredContainer {
+					return lifecycleOutcome{err: checkpoint.Err}
+				}
+				t.recoveredContainer = true
+				loaded, err := controller.ControllerLoad()
+				if err != nil {
+					return lifecycleOutcome{err: err}
+				}
+				executor := newDaemonStageReportingExecutor(t.operationControl.executor(), state, sessionID)
+				outcome, err := loaded.RecoverCheckpointContainer(workerOwner, t.moveOperationID, checkpoint.Backend, &executor)
+				if err != nil {
+					return lifecycleOutcome{err: err}
+				}
+				if outcome == core.TargetRecoveryOutcomeStarted || outcome == core.TargetRecoveryOutcomeAlreadyRunning {
+					return lifecycleOutcome{err: &lifecyclePreparation{prepare: t.prepareCheckpointWorker}}
+				}
+				checkpoint = nil
+			}
+			ctx = controller.WithCheckpointWorker(ctx, sessionID, checkpoint)
+		}
 		value, err := t.work(workerOwner.Scope(ctx), state, sessionID, t.operationControl, sessionAdmission, wake)
 		return lifecycleOutcome{value: value, err: err}
 	})

@@ -131,6 +131,26 @@ func TestStoppedOwnedPodmanTargetIsStartedAndReinspected(t *testing.T) {
 	}
 }
 
+func TestWorkerStagingOnlyStartsCleanlyStoppedOwnedContainers(t *testing.T) {
+	name := mustResourceName(t, testSession)
+	owner := parkedForListing(t, localPodmanLocator(name, core.TargetsPodmanWorkspaceLocator{}), testSession)
+	child := parkedForListing(t, borrowedChildLocator(t), borrowedChild)
+	stopped := recoveryPodmanList(name, "exited", testSession, "true")
+	running := recoveryPodmanList(name, "running", testSession, "true")
+	check := func(p *ParkedContainer, mayStart bool, want ContainerState, wantErr error, outputs ...core.CommandOutput) {
+		t.Helper()
+		executor := newPodmanPreflightExecutor(outputs...)
+		state, err := p.PrepareForWorkerStaging(executor, mayStart)
+		if !errors.Is(err, wantErr) || state != want || len(executor.seen) != len(outputs) {
+			t.Fatalf("worker staging with mayStart=%v: state %v, error %v, commands %v", mayStart, state, err, executor.seen)
+		}
+	}
+	check(child, false, ContainerStateStopped, nil, stopped)
+	check(child, false, ContainerStateRunning, nil, running, podmanOutput(""))
+	check(owner, true, 0, ErrContainerNeedsRecovery, running, core.CommandOutput{Status: 1, Stderr: []byte("Error: OCI runtime error: crun: container not running")})
+	check(owner, true, ContainerStateRunning, nil, stopped, podmanOutput("container-id\n"), podmanInspection(name, "running", testSession, "true"), podmanOutput(""))
+}
+
 func TestRunningPodmanTargetIsNotStarted(t *testing.T) {
 	executor := newPodmanPreflightExecutor(
 		recoveryPodmanList(mustResourceName(t, testSession), "running", testSession, "true"),

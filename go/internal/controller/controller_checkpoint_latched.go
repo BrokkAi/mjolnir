@@ -35,6 +35,9 @@ func (c *Controller) recoverCheckpointBarrier(ctx context.Context, sessionID str
 	if !checkpointBarrierNeedsWorkerRestart(errorArg) {
 		return nil, errorArg
 	}
+	if err := checkCheckpointWorker(ctx, sessionID, backend); err != nil {
+		return barrierRecoveryOutcomeCloseRejected{value: err}, nil
+	}
 	// Commit the explicit stop before replacing a live harness with a
 	// checkpoint-only worker. An aborted close must never need rollback.
 	if beforeEscalating != nil {
