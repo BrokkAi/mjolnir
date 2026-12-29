@@ -4538,12 +4538,12 @@ func CaptureLiveWorkspaceSnapshotWithCutoff(inner GitCommandRunner, checkout str
 		}
 		// Only managed restores without a history cutoff fetch submodules.
 		inspectModules := managed && !historyCutoff
-		tree, conflicts, err := cut.captureSnapshotTree(runner, directory, relative, head, op, inspectModules)
+		tree, conflicts, err := cut.captureSnapshotTree(runner, directory, relative, head, op, inspectModules, key)
 		if errors.Is(err, errCheckoutMoved) {
 			unstable = true
 			// Working state is skipped, but restore still needs the live gitlinks.
 			tree = SnapshotWorktree{Head: head, RelativePath: relative}
-			err = captureTreeSubmodules(runner, directory, &tree, inspectModules)
+			err = captureTreeSubmodules(runner, directory, &tree, inspectModules, key)
 			return tree, nil, err
 		}
 		return tree, conflicts, err
@@ -4834,7 +4834,7 @@ func capturePreparedWorkspace(runner GitCommandRunner, repository RepositoryInpu
 		if err := operations.add(runner, directory, own.Operation); err != nil {
 			return SnapshotWorktree{}, nil, err
 		}
-		tree, conflicts, err := cut.captureSnapshotTree(runner, directory, relative, head, own.Operation, true)
+		tree, conflicts, err := cut.captureSnapshotTree(runner, directory, relative, head, own.Operation, true, own.Checkout)
 		if err != nil {
 			return SnapshotWorktree{}, nil, err
 		}
@@ -4941,14 +4941,14 @@ func scopedValues[T any](entries []Scoped[T]) []T {
 	return values
 }
 
-func captureTreeSubmodules(runner GitCommandRunner, directory string, tree *SnapshotWorktree, inspectModules bool) error {
+func captureTreeSubmodules(runner GitCommandRunner, directory string, tree *SnapshotWorktree, inspectModules bool, key CheckoutKey) error {
 	if !inspectModules {
 		tree.InitializedSubmodules = []SnapshotSubmodule{}
 		links, err := snapshotIndexGitlinks(runner, directory)
 		tree.IndexGitlinks = links
 		return err
 	}
-	modules, err := inspectSnapshotSubmodules(runner, directory, CheckoutKey{CheckoutPath: tree.RelativePath}, nil, false)
+	modules, err := inspectSnapshotSubmodules(runner, directory, key, nil, false)
 	if err != nil {
 		return err
 	}
@@ -4959,14 +4959,14 @@ func captureTreeSubmodules(runner GitCommandRunner, directory string, tree *Snap
 
 // The primary checkout and linked worktrees each have their own index.
 // Read gitlinks and tracked edits from the same copy, even during live sync.
-func (cut PinnedWorkspaceCut) captureSnapshotTree(runner GitCommandRunner, directory, relative string, head SnapshotHead, operation *GitOperation, inspectModules bool) (SnapshotWorktree, []string, error) {
+func (cut PinnedWorkspaceCut) captureSnapshotTree(runner GitCommandRunner, directory, relative string, head SnapshotHead, operation *GitOperation, inspectModules bool, key CheckoutKey) (SnapshotWorktree, []string, error) {
 	frozen, err := cut.freezeCheckout(runner, directory, head)
 	if err != nil {
 		return SnapshotWorktree{}, nil, err
 	}
 	defer frozen.index.remove()
 	tree := SnapshotWorktree{Head: head, RelativePath: relative}
-	if err := captureTreeSubmodules(frozen, directory, &tree, inspectModules); err != nil {
+	if err := captureTreeSubmodules(frozen, directory, &tree, inspectModules, key); err != nil {
 		return SnapshotWorktree{}, nil, err
 	}
 	state, conflicts, err := frozen.workingState()

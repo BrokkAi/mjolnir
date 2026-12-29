@@ -1367,7 +1367,7 @@ func (c *Controller) stageParentAttachments(record *core.SessionRecord, selectio
 	session := core.SessionManifest{ID: record.ID, HarnessKind: record.HarnessKind}
 	target := core.TargetManifest{TemplateID: record.TargetTemplateID, TargetKind: "attachments", Details: map[string]string{}}
 	bundle := core.BundleManifest{ID: record.BundleID}
-	generated, err := checkpoint.SynthesizeVerifiedMirrorArchive(blobs, emptyRepairSnapshot(), session, target, bundle,
+	generated, err := checkpoint.SynthesizeVerifiedMirrorArchive(context.Background(), blobs, emptyRepairSnapshot(), session, target, bundle,
 		nil, nil, core.CurrentDataLayout().MirrorArchiveTempDir(), supplemental...)
 	if err != nil {
 		return nil, verifiedResumeArchive{}, err

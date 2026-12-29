@@ -4387,22 +4387,13 @@ func refusedLookup(err error) (*fs.PathError, bool) {
 	return lookup, ok && errors.Is(lookup.Err, fs.ErrPermission)
 }
 
-// linkedWorktreeDirectoriesForHistory returns the absolute directories of
-// the checkout's linked worktrees, for checks that must run in each of them.
-func linkedWorktreeDirectoriesForHistory(runner GitCommandRunner, repository string, history GitHistoryMode) ([]string, error) {
+// Keep both the directory to inspect and its checkout-relative name for refusals.
+func linkedWorktreeDirectoriesForHistory(runner GitCommandRunner, repository string, history GitHistoryMode) ([]linkedWorktreeDirectory, error) {
 	checkout, err := locateCheckout(runner, repository)
 	if err != nil {
 		return nil, err
 	}
-	worktrees, err := discoverLinkedWorktreesScoped(runner, checkout.topLevel, worktreeScopeForHistory(history))
-	if err != nil {
-		return nil, err
-	}
-	directories := make([]string, 0, len(worktrees))
-	for _, worktree := range worktrees {
-		directories = append(directories, worktree.directory)
-	}
-	return directories, nil
+	return discoverLinkedWorktreesScoped(runner, checkout.topLevel, worktreeScopeForHistory(history))
 }
 
 // prepareLinkedWorktrees reads each worktree's HEAD, lock and (for a clone)

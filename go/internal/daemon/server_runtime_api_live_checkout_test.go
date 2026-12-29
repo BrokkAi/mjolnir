@@ -30,7 +30,7 @@ func (s stoppedLocatorExports) ChildParkSnapshot(id string) (core.SessionRecord,
 }
 
 // StoppedCheckoutKept asks the controller loaded from the test's store.
-func (s stoppedLocatorExports) StoppedCheckoutKept(_ context.Context, id string) (bool, error) {
+func (s stoppedLocatorExports) StoppedCheckoutKept(ctx context.Context, id string) (bool, error) {
 	loaded, err := controller.ControllerLoad()
 	if err != nil {
 		return false, err
@@ -39,7 +39,7 @@ func (s stoppedLocatorExports) StoppedCheckoutKept(_ context.Context, id string)
 	if !found {
 		return false, errors.New("session is missing")
 	}
-	return loaded.StoppedCheckoutKept(&session)
+	return loaded.StoppedCheckoutKept(ctx, &session)
 }
 
 // A stopped session keeps its locator while cleanup of its target is
