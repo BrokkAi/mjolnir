@@ -417,6 +417,17 @@ func untoldFailedDeliveriesWith(connection Queryer, parent string, notices []Fai
 	return untold, nil
 }
 
+// Index malformed events under a non-text sentinel so they cannot block
+// migration. Still visit them and let json_extract report the original error.
+// The partial index matches the ASCII case folding of LIKE 'subagent-finished-%'.
+const finishChildExpression = `CASE WHEN json_valid(event_json,2)
+    THEN json_extract(event_json, '$.body.report.child_session_id') ELSE x'' END`
+
+const finishReportForChild = `report.target_session_id = ?1
+           AND substr(report.event_key,1,18) = 'subagent-finished-' COLLATE NOCASE
+           AND ` + finishChildExpression + ` IN (?2, x'')
+           AND json_extract(report.event_json, '$.body.report.child_session_id') = ?2`
+
 // failuresListedInReports is the failed requests that child's reports to
 // parent listed as failed; false when the parent has nothing to be told of
 // its messages to child.
@@ -439,9 +450,7 @@ func failuresListedInReports(connection Queryer, parent, child string) (map[stri
 	rows, err := connection.Query(`SELECT DISTINCT json_extract(delivery.value, '$.request_id')
          FROM mailbox_outbox AS report,
               json_each(report.event_json, '$.body.report.message_deliveries') AS delivery
-         WHERE report.target_session_id = ?1
-           AND report.event_key LIKE 'subagent-finished-%'
-           AND json_extract(report.event_json, '$.body.report.child_session_id') = ?2
+         WHERE `+finishReportForChild+`
            AND IFNULL(json_extract(report.event_json, '$.body.report.oracle'), 0) = 0
            AND json_extract(delivery.value, '$.status') = 'failed'`, parent, child)
 	if err != nil {
@@ -515,9 +524,7 @@ func failuresToldByAcceptedRows(connection Queryer, parent, child string, failed
 	listings, err := valuesQueryMap(connection, `SELECT DISTINCT report.event_key, json_extract(delivery.value, '$.request_id')
          FROM mailbox_outbox AS report,
               json_each(report.event_json, '$.body.report.message_deliveries') AS delivery
-         WHERE report.target_session_id = ?1
-           AND report.event_key LIKE 'subagent-finished-%'
-           AND json_extract(report.event_json, '$.body.report.child_session_id') = ?2
+         WHERE `+finishReportForChild+`
            AND IFNULL(json_extract(report.event_json, '$.body.report.oracle'), 0) = 0
            AND json_extract(delivery.value, '$.status') = 'failed'
            AND json_extract(delivery.value, '$.request_id') IN (SELECT value FROM json_each(?3))`,
@@ -699,23 +706,17 @@ func unansweredKeysListedInReports(connection Queryer, parent, child string) (ma
 	// delivery failure (including an unaccepted /clear) or an accepted
 	// report the parent later discarded did not tell the parent anything,
 	// so a later finish must still name those keys.
-	keys, err := valuesQueryMap(connection,
+	keys, err := queryTextColumn(connection,
 		`SELECT DISTINCT keys.value
          FROM mailbox_outbox AS report
          LEFT JOIN mailbox_delivery_state AS state
            ON state.session_id = report.target_session_id
           AND state.event_key = report.event_key
          CROSS JOIN json_each(report.event_json, '$.body.report.unanswered_event_keys') AS keys
-         WHERE report.target_session_id=?1
-           AND report.event_key LIKE 'subagent-finished-%'
-           AND json_extract(report.event_json, '$.body.report.child_session_id')=?2
+         WHERE `+finishReportForChild+`
            AND report.failure IS NULL
            AND state.discarded_reason IS NULL`,
-		[]any{parent, child}, func(rows *sql.Rows) (string, error) {
-			var key string
-			err := rows.Scan(&key)
-			return key, err
-		})
+		parent, child)
 	if err != nil {
 		return nil, err
 	}

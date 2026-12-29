@@ -5,6 +5,7 @@ package store
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"math"
 	"os"
 	"path/filepath"
@@ -467,6 +468,24 @@ func TestCommittedFormTimeUsesTheRecordedRaiseAcrossUpdatesAndRestart(t *testing
 				return err
 			}
 			defer tx.Rollback()
+			if index == 1 {
+				// Unstructured input and events without a text ID have no occurrence.
+				if err := insertAPIEvent(tx, "session", 98, core.ApiEventDataInputRequired{}); err != nil {
+					return err
+				}
+				if _, err := tx.Exec(`INSERT INTO api_events(session_id, recorded_at_ms, body) VALUES
+ ('session',98,'{"type":"input_resolved","data":{}}'),
+ ('session',98,'{"type":"input_required","data":{"request":{"id":42}}}')`); err != nil {
+					return err
+				}
+				var count int
+				if err := tx.QueryRow("SELECT count(*) FROM pending_form_raises WHERE session_id='session'").Scan(&count); err != nil {
+					return err
+				}
+				if count != 1 {
+					return fmt.Errorf("got %d pending raises, want only form", count)
+				}
+			}
 			request := core.ElicitationRequest{
 				ID:      "form",
 				Message: strconv.FormatInt(min(raisedAt, 99), 10),
@@ -508,6 +527,9 @@ func TestCommittedFormTimeUsesTheRecordedRaiseAcrossUpdatesAndRestart(t *testing
 	if err := owner.Shutdown(); err != nil {
 		t.Fatal(err)
 	}
+	// Upgrade with a reused request still pending. The migration must
+	// rebuild its occurrence from the pre-upgrade event stream.
+	stampSchemaVersion(t, path, pendingFormRevision-1)
 	owner = committedTestWriter(t, path)
 	if got := committedSnapshot(t, owner.writer).Turns.Index("session").PendingFormSeqs["form"]; got != lastSeq {
 		t.Fatalf("restarted form sequence = %d, want %d", got, lastSeq)
