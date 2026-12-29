@@ -170,11 +170,11 @@ func withoutCheckpointMessage(controller *Controller, record *core.SessionRecord
 	}
 	return fmt.Sprintf("The %s native history for session %s%s is missing and no recovery "+
 		"archive holds it. %s; no blank conversation was started under this session. Read the "+
-		"transcript with `mj transcript --session %[2]s` (or `mj-memory`), export work with "+
-		"`mj diff --session %[2]s`, `mj export --session %[2]s`, or `mj fetch "+
-		"--session %[2]s`, then start a fresh session with `mj new`; run `mj destroy "+
+		"transcript with `%[5]s transcript --session %[2]s` (or `mj-memory`), export work with "+
+		"`%[5]s diff --session %[2]s`, `%[5]s export --session %[2]s`, or `%[5]s fetch "+
+		"--session %[2]s`, then start a fresh session with `%[5]s new`; run `%[5]s destroy "+
 		"--session %[2]s` only after verifying the replacement.",
-		harness, record.ID, native, kept)
+		harness, record.ID, native, kept, core.MjCommand(""))
 }
 
 func mismatchedCheckpointMessage(controller *Controller, record *core.SessionRecord, backend *core.TargetsTargetLocator, archivedNative string) string {
@@ -190,10 +190,10 @@ func mismatchedCheckpointMessage(controller *Controller, record *core.SessionRec
 	}
 	return fmt.Sprintf("The recovery archive holds %s native session %s, but session "+
 		"%s expects native session %s. %s. Supply a matching recovery "+
-		"archive, or read the transcript with `mj transcript --session %[3]s`, export work "+
-		"with `mj export --session %[3]s`, start a fresh session with `mj new`, and run `mj "+
+		"archive, or read the transcript with `%[6]s transcript --session %[3]s`, export work "+
+		"with `%[6]s export --session %[3]s`, start a fresh session with `%[6]s new`, and run `%[6]s "+
 		"destroy --session %[3]s` only after verifying the replacement.",
-		harness, archivedNative, record.ID, expected, kept)
+		harness, archivedNative, record.ID, expected, kept, core.MjCommand(""))
 }
 
 // Release a dispatch hold that no fenced Move owns, after a Move or a
