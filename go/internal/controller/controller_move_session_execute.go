@@ -179,11 +179,17 @@ func (c *Controller) executeMoveOwned(ctx context.Context, admission *core.Sessi
 		return c.finishInPlaceDispatchReleasedOnRelay(ctx, operation, conn)
 	}
 	if !operation.QueueAdmissionStarted {
-		seed, err := c.inPlaceMemorySeed(operation, worker)
-		if err != nil {
-			return err
+		// A fenced retry must ask the worker whether it already started
+		// the harness before requesting a helper for a new candidate.
+		var seed *workerstaging.WindowsStoreRunner
+		if !operation.InPlaceState.IsFenced() {
+			var err error
+			seed, err = c.inPlaceMemorySeed(operation, worker)
+			if err != nil {
+				return err
+			}
 		}
-		finished, err := c.executeMovePreAdmission(ctx, admission, operation, preparation, executor, manager, sourceRelay, seed)
+		finished, err := c.executeMovePreAdmission(ctx, admission, operation, preparation, executor, manager, sourceRelay, worker, seed)
 		if err != nil {
 			return err
 		}
@@ -206,7 +212,7 @@ func (c *Controller) executeMoveOwned(ctx context.Context, admission *core.Sessi
 // and capture, the in-place swap, or the cross-target restore. It reports
 // true when the Move is finished, which is the case for an in-place swap
 // (Rust returns `Ok(())` from `execute_move` there).
-func (c *Controller) executeMovePreAdmission(ctx context.Context, admission *core.SessionAdmission, operation *core.MoveOperation, preparation *core.MovePreparation, executor core.CommandExecutor, manager *sessionruntime.SessionManagerControl, sourceRelay *MoveSourceRelay, seed *workerstaging.WindowsStoreRunner) (bool, error) {
+func (c *Controller) executeMovePreAdmission(ctx context.Context, admission *core.SessionAdmission, operation *core.MoveOperation, preparation *core.MovePreparation, executor core.CommandExecutor, manager *sessionruntime.SessionManagerControl, sourceRelay *MoveSourceRelay, worker LifecycleWorker, seed *workerstaging.WindowsStoreRunner) (bool, error) {
 	id := operation.Selection.SessionID
 	sourceSnapshotMissing, err := retainedMoveSnapshotIsMissing(operation, &c.Config, executor)
 	if err != nil {
@@ -304,7 +310,7 @@ func (c *Controller) executeMovePreAdmission(ctx context.Context, admission *cor
 		}
 	}
 	if operation.InPlace {
-		return true, c.executeInPlaceSwap(ctx, admission, operation, executor, manager, sourceRelay, seed)
+		return true, c.executeInPlaceSwap(ctx, admission, operation, executor, manager, sourceRelay, worker, seed)
 	}
 	return false, c.executeCrossTargetMove(ctx, admission, operation, preparation, executor, manager, sourceRelay)
 }
@@ -312,7 +318,7 @@ func (c *Controller) executeMovePreAdmission(ctx context.Context, admission *cor
 // A same-target Move: the harness is replaced inside the retained
 // environment by a staged reload of the live worker, never by sealing the
 // relay, taking a handoff archive or stopping the worker process tree.
-func (c *Controller) executeInPlaceSwap(ctx context.Context, admission *core.SessionAdmission, operation *core.MoveOperation, executor core.CommandExecutor, manager *sessionruntime.SessionManagerControl, sourceRelay *MoveSourceRelay, seed *workerstaging.WindowsStoreRunner) error {
+func (c *Controller) executeInPlaceSwap(ctx context.Context, admission *core.SessionAdmission, operation *core.MoveOperation, executor core.CommandExecutor, manager *sessionruntime.SessionManagerControl, sourceRelay *MoveSourceRelay, worker LifecycleWorker, seed *workerstaging.WindowsStoreRunner) error {
 	id := operation.Selection.SessionID
 	// Same-target Move uses staged reload (Relay Protocol 91): never seal the relay, never take a handoff
 	// archive, and never stop the worker process tree.
@@ -512,6 +518,7 @@ func (c *Controller) executeInPlaceSwap(ctx context.Context, admission *core.Ses
 		candidateID:             &candidateID,
 		liveNativeSessionID:     &liveNativeSessionID,
 		reloadProgress:          &reloadProgress,
+		worker:                  worker,
 		memorySeed:              seed,
 	})
 	if postHold != nil {
@@ -626,8 +633,10 @@ type inPlacePostHoldState struct {
 	candidateID             **string
 	liveNativeSessionID     **string
 	reloadProgress          *inPlaceReloadProgress
-	// memorySeed is the Windows project memory helper prepared before the
-	// session permit; nil when the session needs none.
+	// worker is the Move's lifecycle preparation, asked for the Windows
+	// project memory helper when a fenced retry still stages a candidate.
+	worker LifecycleWorker
+	// memorySeed is that helper, nil until prepared or when none is needed.
 	memorySeed *workerstaging.WindowsStoreRunner
 }
 
@@ -687,7 +696,13 @@ func (c *Controller) executeInPlacePostHold(ctx context.Context, operation *core
 	}
 	if !operation.InPlaceState.HandoffComplete() {
 		if *state.reloadProgress != inPlaceReloadProgressStarted {
-			// Already-started legacy holds settle above.
+			if state.memorySeed == nil {
+				seed, err := c.inPlaceMemorySeed(operation, state.worker)
+				if err != nil {
+					return err
+				}
+				state.memorySeed = seed
+			}
 			if err := EnsureWorkerSupportsInPlaceMove(id, state.protocolVersion, idleMovePurpose(operation)); err != nil {
 				return err
 			}

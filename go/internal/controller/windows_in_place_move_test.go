@@ -2,14 +2,18 @@ package controller
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
+	"github.com/BrokkAi/mjolnir/go/internal/worker"
 	"github.com/BrokkAi/mjolnir/go/internal/workerstaging"
 )
 
@@ -18,7 +22,7 @@ import (
 func windowsInPlaceMoveFixture(t *testing.T) (Controller, core.MoveOperation, core.TargetsTargetLocator, string) {
 	t.Helper()
 	installIsolatedWriter(t)
-	const id = "0123456789abcdef0123456789abcdef"
+	const id = core.LatchRelaySession
 	template := core.TargetTemplateSshBare{SSH: core.SshConnection{Host: "win.test", Os: core.SshHostOsWindows}, WorkspacePrefix: ".local/share/hel/workspaces"}
 	runtime := core.TargetRuntimeSettingsFromTemplate(template)
 	config := core.DefaultConfig()
@@ -72,7 +76,7 @@ func TestWindowsInPlaceMoveAsksForItsMemoryHelperBeforeTouchingTheSource(t *test
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			// No relay or session manager exists: the Move must stop first.
-			err := controller.ExecuteMove(t.Context(), &admission, &operation, nil, core.ProcessExecutor{}, nil, MoveSourceRelay{}, tc.worker)
+			err := controller.ExecuteMove(t.Context(), &admission, &operation, nil, &checkpointTestsExecutor{}, nil, MoveSourceRelay{}, tc.worker)
 			if !errors.Is(err, tc.want) {
 				t.Fatalf("ExecuteMove = %v, want %v", err, tc.want)
 			}
@@ -81,7 +85,7 @@ func TestWindowsInPlaceMoveAsksForItsMemoryHelperBeforeTouchingTheSource(t *test
 	// Prepared for this placement, the Move hands the helper on to staging.
 	helper := filepath.Join(t.TempDir(), "hel.exe")
 	requireNoError(t, os.WriteFile(helper, []byte(core.WorkerBuildStamp()), 0o600))
-	seed, err := workerstaging.NewWindowsStoreRunnerReadOnly(core.ProcessExecutor{}, &backend, helper)
+	seed, err := workerstaging.NewWindowsStoreRunnerReadOnly(&checkpointTestsExecutor{}, &backend, helper)
 	requireNoError(t, err)
 	got, err := controller.inPlaceMemorySeed(&operation, LifecycleWorker{Prepared: &PreparedWorker{Backend: backend, Seed: seed}})
 	if err != nil || got != seed {
@@ -122,5 +126,114 @@ func TestWindowsInPlaceReloadStagesWithThePreparedMemoryHelper(t *testing.T) {
 	}
 	if err := reload(seed); errors.Is(err, workerstaging.ErrWindowsWorkerNeedsPreparation) || err == nil {
 		t.Fatalf("with the helper: %v", err)
+	}
+}
+
+func TestWindowsInPlaceRecoveryStarted(t *testing.T)      { windowsRecovery(t, true) }
+func TestWindowsInPlaceRecoveryBeforeCommit(t *testing.T) { windowsRecovery(t, false) }
+
+// Recover a durable dispatch hold with the real session manager and relay.
+func windowsRecovery(t *testing.T, started bool) {
+	if !stagedIsolated(t) {
+		return
+	}
+	// The stand-in writes the target's relative memory replica here.
+	t.Chdir(t.TempDir())
+	ctx := t.Context()
+	c, _, backend, _ := windowsInPlaceMoveFixture(t)
+	c.Config.Profiles["other"] = loggedInCodexProfile(t, t.TempDir())
+	op := InPlaceOperation(&c, "other")
+	op.Phase = core.MovePhaseCapturing
+	workerRoot := filepath.Join(t.TempDir(), core.LatchRelaySession)
+	requireNoError(t, os.MkdirAll(workerRoot, 0700))
+	stagedWriteCommittedLaunch(t, workerRoot, op.OperationID)
+	launch := tbReadFile(t, filepath.Join(workerRoot, "launch.json"))
+	root := worker.SeedSourceRelay(workerRoot)
+	worker.SeedInPlaceHold(root, op.OperationID, started)
+	snap := tcRelaySnapshot(t, root)
+	op.InPlaceState.FenceDispatch(*snap.OperationalState().StoreID)
+	requireNoError(t, store.SaveMoveOperation(&op))
+	source := filepath.Join(t.TempDir(), "hel.exe")
+	requireNoError(t, os.WriteFile(source, []byte(core.WorkerBuildStamp()), 0600))
+	workerstaging.PinnedWorkerBinarySources.Set(&workerstaging.WorkerBinarySourceSnapshot{Entries: map[workerstaging.WorkerBinarySourceKey]workerstaging.WorkerBinarySourceResult{
+		{Arch: "x86_64", Requirement: workerstaging.WorkerBinaryRequirementWindows}: {Availability: workerstaging.WorkerBinaryAvailabilityLocal{Path: source}},
+	}})
+	readLaunch, seeded := false, false
+	executor := &checkpointTestsExecutor{executeWithStdin: func(cmd *core.CommandSpec, input io.Reader) (core.CommandOutput, error) {
+		// Mirror candidate files into the local stand-in worker root.
+		line := cmd.Args[len(cmd.Args)-1]
+		if strings.Contains(line, "windows-memory-seed") {
+			seeded = true
+		}
+		data, err := io.ReadAll(input)
+		requireNoError(t, err)
+		if _, suffix, ok := strings.Cut(line, `\reload-candidates\`); ok {
+			relative, _, _ := strings.Cut(suffix, `"`)
+			path := filepath.Join(workerRoot, core.ReloadCandidatesDir, strings.ReplaceAll(relative, `\`, "/"))
+			requireNoError(t, os.MkdirAll(filepath.Join(filepath.Dir(path), "profile"), 0700))
+			if filepath.Base(path) == core.ReloadCandidateManifestFile {
+				var manifest core.ReloadCandidateManifest
+				requireNoError(t, json.Unmarshal(data, &manifest))
+				manifest.TargetProfileHome = filepath.Join(workerRoot, "profile")
+				data, err = json.Marshal(manifest)
+				requireNoError(t, err)
+			}
+			if filepath.Base(path) != "profile" {
+				requireNoError(t, os.WriteFile(path, data, 0600))
+			}
+		}
+		return core.CommandOutput{Stderr: []byte("hel-run-start\n\nhel-run-exit: 0\n")}, nil
+	}, execute: func(cmd *core.CommandSpec) (core.CommandOutput, error) {
+
+		if cmd.Purpose == "detect target platform" {
+			return core.CommandOutput{Stdout: []byte("AMD64\r\n")}, nil
+		}
+		if cmd.Purpose == "inspect worker launch state" {
+			return core.CommandOutput{Status: 1, Stdout: []byte(core.WindowsHomeEntered + "\r\n")}, nil
+		}
+		out := core.CommandOutput{Stderr: []byte("hel-run-start\n\nhel-run-exit: 0\n")}
+		if _, name, ok := strings.Cut(cmd.Args[len(cmd.Args)-1], `"--name" "`); ok {
+			name = strings.TrimSuffix(name, `"`)
+			out.Stdout = targets.AppendSuspendProbe(nil, name, nil, 44)
+			if name == "launch.json" {
+				readLaunch = true
+				out.Stdout = targets.AppendSuspendProbe(nil, name, launch, 0)
+			}
+		}
+		return out, nil
+	}}
+	admission := store.SessionAdmission(core.LatchRelaySession)
+	defer admission.Release()
+	channels := StartSourceRelayManager(ctx, root)
+	request := errors.New("prepare seed")
+	outcome, err := c.RecoverMoveManagedControlled(ctx, &admission, op, executor, &channels.Control, LifecycleWorker{Request: request})
+	if outcome.Error != nil {
+		t.Log(*outcome.Error)
+	}
+	requireNoError(t, channels.Shutdown.Shutdown(ctx))
+	if started {
+		if seeded || !readLaunch || err != nil || outcome.Outcome != "completed" || tcLoadSession(t).LastProfile != "other" {
+			t.Fatalf("started: %+v %v", outcome, err)
+		}
+	} else if saved := tcLoadMove(t); seeded || !errors.Is(err, request) || tcLoadSession(t).LastProfile != "codex" || saved.InPlaceState.IsFenced() {
+		t.Fatalf("before commit: %+v %v", outcome, err)
+	}
+	snap = tcRelaySnapshot(t, root)
+	if snap.OperationalState().InPlaceMoveHold != nil || !stagedSubagentAdmissionOpen(t, root) {
+		t.Fatal("relay still held")
+	}
+
+	if !started {
+		seed, err := workerstaging.NewWindowsStoreRunnerReadOnly(executor, &backend, source)
+		requireNoError(t, err)
+		channels = StartSourceRelayManager(ctx, root)
+		outcome, err = c.RecoverMoveManagedControlled(ctx, &admission, tcLoadMove(t), executor, &channels.Control, LifecycleWorker{Prepared: &PreparedWorker{Backend: backend, Seed: seed}})
+		requireNoError(t, channels.Shutdown.Shutdown(ctx))
+		if outcome.Error != nil {
+			t.Log(*outcome.Error)
+		}
+		if !seeded || err != nil || outcome.Outcome != "completed" || tcLoadSession(t).LastProfile != "other" {
+			t.Fatalf("prepared: %+v %v", outcome, err)
+		}
 	}
 }

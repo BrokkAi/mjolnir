@@ -1780,8 +1780,15 @@ func TestParkedWindowsSSHChildInPlaceMoveIsPreparedButCrossTargetMoveIsRefused(t
 	state, err := store.LoadState()
 	requireNoError(t, err)
 	controller := Controller{Config: config, State: state}
+	executor := &checkpointTestsExecutor{execute: func(cmd *core.CommandSpec) (core.CommandOutput, error) {
+		if cmd.Program == "ssh" && cmd.Args[len(cmd.Args)-1] == "echo %PROCESSOR_ARCHITECTURE%" {
+			return core.CommandOutput{Stdout: []byte("AMD64\r\n")}, nil
+		}
+		t.Fatalf("unexpected Windows command: %+v", cmd)
+		return core.CommandOutput{}, nil
+	}}
 	profile := "other"
-	prepared, err := controller.PrepareMoveSessionControlled(context.Background(), nil, core.MoveSelection{SessionID: id, ProfileID: &profile}, core.ProcessExecutor{}, nil, nil)
+	prepared, err := controller.PrepareMoveSessionControlled(context.Background(), nil, core.MoveSelection{SessionID: id, ProfileID: &profile}, executor, nil, nil)
 	requireNoError(t, err)
 	if !prepared.InPlace {
 		t.Fatalf("a profile switch on the child's own Windows target is not in place: %+v", prepared)
@@ -1790,7 +1797,7 @@ func TestParkedWindowsSSHChildInPlaceMoveIsPreparedButCrossTargetMoveIsRefused(t
 	config.Targets["elsewhere"] = core.TargetTemplateSshBare{SSH: core.SshConnection{Host: "other.test", Os: core.SshHostOsWindows}, Permissions: core.PermissionModeGuardian}
 	controller.Config = config
 	elsewhere := "elsewhere"
-	_, err = controller.PrepareMoveSessionControlled(context.Background(), nil, core.MoveSelection{SessionID: id, ProfileID: &profile, TargetTemplateID: &elsewhere}, core.ProcessExecutor{}, nil, nil)
+	_, err = controller.PrepareMoveSessionControlled(context.Background(), nil, core.MoveSelection{SessionID: id, ProfileID: &profile, TargetTemplateID: &elsewhere}, executor, nil, nil)
 	if err == nil || !strings.Contains(err.Error(), "#1795") {
 		t.Fatalf("parked Windows cross-target Move: %v", err)
 	}
