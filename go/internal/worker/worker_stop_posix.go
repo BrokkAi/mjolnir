@@ -170,6 +170,7 @@ func stopWithin(root string, termGrace, killWait, recordWait time.Duration) erro
 type stopTree struct {
 	leader           uint32
 	leaderLeadsGroup bool
+	foreignGroup     uint32 // The worker inherited this group. Its children may still share it after it exits.
 	members          []processEntry
 	// groups are the process groups of members that the stop signals as a
 	// whole, in order.
@@ -179,10 +180,18 @@ type stopTree struct {
 // stopTreeSnapshot is the leader, its group when it leads one, and what
 // stopTreeCollect reaches from them.
 func stopTreeSnapshot(table []processEntry, leader uint32) stopTree {
-	leaderLeadsGroup := slices.ContainsFunc(table, func(entry processEntry) bool {
-		return entry.pid == leader && entry.pgid == leader
-	})
-	return stopTreeCollect(table, leader, leaderLeadsGroup, func(entry *processEntry) bool {
+	var leaderLeadsGroup bool
+	var foreignGroup uint32
+	for _, entry := range table {
+		if entry.pid == leader {
+			leaderLeadsGroup = entry.pgid == leader
+			if !leaderLeadsGroup {
+				foreignGroup = entry.pgid
+			}
+			break
+		}
+	}
+	return stopTreeCollect(table, leader, leaderLeadsGroup, foreignGroup, func(entry *processEntry) bool {
 		return entry.pid == leader || (leaderLeadsGroup && entry.pgid == leader)
 	})
 }
@@ -197,7 +206,7 @@ func stopTreeSnapshot(table []processEntry, leader uint32) stopTree {
 // members have all exited is therefore missed, as a descendant started after
 // the last look is.
 func (t *stopTree) refreshed(table []processEntry) stopTree {
-	return stopTreeCollect(table, t.leader, t.leaderLeadsGroup, func(entry *processEntry) bool {
+	return stopTreeCollect(table, t.leader, t.leaderLeadsGroup, t.foreignGroup, func(entry *processEntry) bool {
 		return slices.ContainsFunc(t.members, func(member processEntry) bool {
 			return entry.isLiveInstanceOf(&member)
 		}) || (t.leaderLeadsGroup && entry.pgid == t.leader)
@@ -208,10 +217,10 @@ func (t *stopTree) refreshed(table []processEntry) stopTree {
 // entry reached from one: its children, and the members of its group, until
 // nothing new is reached. A process can share a member's group without
 // descending from it, such as the child of a detached helper whose parent
-// exited, and it can start processes and groups of its own. Group 0 and 1
-// are not groups of ours, and this process's group holds this stop, so they
-// are not followed; this process is never a member.
-func stopTreeCollect(table []processEntry, leader uint32, leaderLeadsGroup bool, isSeed func(*processEntry) bool) stopTree {
+// exited, and it can start processes and groups of its own. Never follow groups 0 and 1,
+// the stop's own group, or a group the worker inherited from its parent.
+// This process is never a member.
+func stopTreeCollect(table []processEntry, leader uint32, leaderLeadsGroup bool, foreignGroup uint32, isSeed func(*processEntry) bool) stopTree {
 	own, ownGroup := uint32(os.Getpid()), uint32(syscall.Getpgrp())
 	children, groupMembers := map[uint32][]int{}, map[uint32][]int{}
 	for index := range table {
@@ -239,14 +248,14 @@ func stopTreeCollect(table []processEntry, leader uint32, leaderLeadsGroup bool,
 			include(child)
 		}
 		// Once for each group, or a group of n would be walked n times.
-		if group := entry.pgid; group > 1 && group != ownGroup && !followed[group] {
+		if group := entry.pgid; group > 1 && group != ownGroup && group != foreignGroup && !followed[group] {
 			followed[group] = true
 			for _, member := range groupMembers[group] {
 				include(member)
 			}
 		}
 	}
-	tree := stopTree{leader: leader, leaderLeadsGroup: leaderLeadsGroup, groups: slices.Sorted(maps.Keys(followed))}
+	tree := stopTree{leader: leader, leaderLeadsGroup: leaderLeadsGroup, foreignGroup: foreignGroup, groups: slices.Sorted(maps.Keys(followed))}
 	for index, entry := range table {
 		if included[index] {
 			tree.members = append(tree.members, entry)
