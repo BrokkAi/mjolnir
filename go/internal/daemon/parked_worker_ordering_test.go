@@ -388,7 +388,7 @@ func checkWorkerUpload(t *testing.T, mode string, data []byte) {
 	if labels := gate.ForegroundReservationLabels(id); len(labels) != 0 {
 		t.Fatalf("upload held foreground %v", labels)
 	}
-	waitForUploadWithoutHandoffAdmission(t)
+	waitForCommandWithoutHandoffAdmission(t)
 	if mode == "wake-held" {
 		holdForVerification(state, s.LastProfile)
 		write("upload.release", nil)
@@ -469,7 +469,7 @@ esac
 			// worker like the first attempt.
 			done = make(chan error)
 			wait("upload")
-			waitForUploadWithoutHandoffAdmission(t)
+			waitForCommandWithoutHandoffAdmission(t)
 			if labels := gate.ForegroundReservationLabels(id); len(labels) != 0 {
 				t.Fatalf("the retry's upload held foreground %v", labels)
 			}
@@ -609,12 +609,11 @@ esac
 	}
 }
 
-// waitForUploadWithoutHandoffAdmission needs an upload that the fixture is
-// blocking: an admission the upload held could then never end, while a short
-// database read by another task does.
-func waitForUploadWithoutHandoffAdmission(t *testing.T) {
+// The fixture blocks the command so any admission it holds cannot end.
+// Allow short database reads by other tasks to finish.
+func waitForCommandWithoutHandoffAdmission(t *testing.T) {
 	t.Helper()
-	startupTestWaitUntil(t, daemonTestWait, "the blocked upload to hold no handoff admission", func() bool {
+	startupTestWaitUntil(t, daemonTestWait, "the blocked command to hold no handoff admission", func() bool {
 		return len(core.UpgradeGate().ActiveLabels()) == 0
 	})
 }
@@ -771,7 +770,7 @@ echo dead
 		t.Errorf("upload held foreground %v", labels)
 	}
 	if !t.Failed() {
-		waitForUploadWithoutHandoffAdmission(t)
+		waitForCommandWithoutHandoffAdmission(t)
 	} else if labels := core.UpgradeGate().ActiveLabels(); len(labels) != 0 {
 		t.Errorf("upload held handoff admission %v", labels)
 	}
@@ -902,9 +901,10 @@ func checkStalePodmanCheckpoint(t *testing.T, mode string) {
 		if foreground() != admitted {
 			t.Fatalf("foreground admission at %s, want %v: %s", marker, admitted, read("log"))
 		}
-		if marker == "upload" {
-			waitForUploadWithoutHandoffAdmission(t)
-		} else if parkedFileExists(path("upload")) {
+		// Recovery keeps foreground admission, but even a stalled stop or
+		// start must let the daemon hand off.
+		waitForCommandWithoutHandoffAdmission(t)
+		if marker != "upload" && parkedFileExists(path("upload")) {
 			t.Fatalf("upload before recovery at %s", marker)
 		}
 		write(release)

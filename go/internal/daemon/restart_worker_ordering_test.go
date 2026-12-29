@@ -192,7 +192,7 @@ esac
 		if labels := gate.ForegroundReservationLabels(id); len(labels) != 0 {
 			t.Fatalf("Restart upload held foreground %v", labels)
 		}
-		waitForUploadWithoutHandoffAdmission(t)
+		waitForCommandWithoutHandoffAdmission(t)
 		// A worker permit retains its admission until its last clone is released.
 		attempt, refusal := gate.TryStart(id, core.BackgroundWorkWorkerObservation)
 		if refusal != nil {

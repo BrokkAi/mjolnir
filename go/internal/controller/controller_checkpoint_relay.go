@@ -173,7 +173,13 @@ func (c *Controller) RecoverCheckpointContainer(owner *store.WorkerPermit, moveI
 	if upgrading {
 		return 0, core.BorrowRefusalContainerUpgrading{}
 	}
-	return targets.EnsureRecoveryTargetRunning(executor, plan)
+	var outcome core.TargetRecoveryOutcome
+	err = suspendResumableWork(executor, "checkpoint container recovery", func() error {
+		var recoverErr error
+		outcome, recoverErr = targets.EnsureRecoveryTargetRunning(executor, plan)
+		return recoverErr
+	})
+	return outcome, err
 }
 
 // The original preparation belongs to the lifecycle. A rollback or second
