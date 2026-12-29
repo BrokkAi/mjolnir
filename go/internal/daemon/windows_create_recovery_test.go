@@ -449,6 +449,7 @@ printf called > "$MJ_TEST_RETRY_SSH"
 printf 'MJOLNIR-SSH-SESSION-STARTED\n'
 case "$*" in
  *tar.exe*) cat >/dev/null; : > "$MJ_TEST_RETRY_UPLOAD"; exit 1;;
+ *--hel-run*) printf 'hel-run-missing\r\n'; exit 1;;
  *) printf 'AMD64\n';;
 esac
 `
