@@ -21,10 +21,21 @@ func TestAWindowsNetworkPathProjectIsAcceptedByEveryConsumer(t *testing.T) {
 		}
 	}
 	// Windows reads a device namespace and an incomplete network name as
-	// absolute, but neither names a directory.
+	// absolute, but neither names a project directory.
 	for _, path := range []string{`\\server`, `\\`, `//server`, `\\.\pipe\name`, `\\?\Volume{1}\repo`, `\\?\UNC\server`, `1:\repo`} {
-		if ValidateBareProjectPath(SshHostOsWindows, path) == nil || projectDirectoryIsSafe(path, false, SshHostOsWindows) || IsAbsoluteForSSH(SshHostOsWindows, path) {
+		if ValidateBareProjectPath(SshHostOsWindows, path) == nil || projectDirectoryIsSafe(path, false, SshHostOsWindows) || IsFilesystemPathForSSH(SshHostOsWindows, path) {
 			t.Errorf("accepted %q as a project directory", path)
+		}
+	}
+	// Settings that only need a path Windows reads as absolute keep taking
+	// them: a target's writable_paths may name a directory on a volume
+	// without a drive letter.
+	for _, path := range []string{`\\?\Volume{0b2c6e4a-1f3d-4c5e-9a7b-2d8f6e1c3b5a}\scratch`, `\\.\pipe\name`, `\\server`} {
+		if !IsAbsoluteForSSH(SshHostOsWindows, path) {
+			t.Errorf("IsAbsoluteForSSH refused %q", path)
+		}
+		if got, belowHome, ok := WritablePathForSSH(SshHostOsWindows, path); !ok || belowHome || got != path {
+			t.Errorf("writable path %q read as %q, %v, %v", path, got, belowHome, ok)
 		}
 	}
 	for _, path := range []string{`\\server\share\..\other`, `//server/share/repo/../x`} {

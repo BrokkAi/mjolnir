@@ -31,7 +31,7 @@ func (p *FetchedPath) SourceForStore(destination core.SshHostOs) (string, error)
 	source := p.Path
 	switch {
 	case p.SourceOS == core.SshHostOsWindows:
-		if !core.IsAbsoluteForSSH(core.SshHostOsWindows, source) {
+		if !core.IsFilesystemPathForSSH(core.SshHostOsWindows, source) {
 			return "", fmt.Errorf("Windows fetch source is not a drive or network path: %s", source)
 		}
 		// A verbatim drive or UNC path names the same volume as its ordinary

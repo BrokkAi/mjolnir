@@ -245,28 +245,37 @@ func HasParentDirForSSH(os SshHostOs, path string) bool {
 	return slices.Contains(parts, "..")
 }
 
-// IsAbsoluteForSSH is IsAbsolute for a target of the given operating system.
-// On Windows it accepts a path on a filesystem (see
-// windowsFilesystemPathIsAbsolute); it refuses a drive-relative `C:x`, a path
-// that starts at the current drive's root, a device namespace and an
-// incomplete network name. On POSIX `\` is an ordinary character, also when
-// this controller is Windows.
+// IsAbsoluteForSSH is IsAbsolute for a target of the given operating system:
+// whether that machine reads path as absolute. On Windows that is every path
+// Windows reads so, including a network, verbatim or device path; it refuses a
+// drive-relative `C:x` and a path that starts at the current drive's root. On
+// POSIX `\` is an ordinary character, also when this controller is Windows.
+// Where the path must name a project or fetched directory, use
+// IsFilesystemPathForSSH.
 func IsAbsoluteForSSH(os SshHostOs, path string) bool {
 	switch os {
 	case SshHostOsPosix:
 		return strings.HasPrefix(path, "/")
 	case SshHostOsWindows:
-		return windowsFilesystemPathIsAbsolute(path)
+		return windowsPathIsAbsolute(path)
 	}
 	panic("unclassified SSH host os " + string(os))
 }
 
-// windowsFilesystemPathIsAbsolute is windowsPathIsAbsolute for a path on a
-// filesystem: on a drive (`C:\x`, `C:/x`) or below a network share
-// (`\\server\share\x`, `//server/share/x`), also spelled verbatim (`\\?\C:\x`,
-// `\\?\UNC\server\share\x`). A device namespace (`\\.\pipe\x`,
-// `\\?\Volume{…}\`) and an incomplete network name (`\\`, `\\server`) name no
-// directory, though Windows reads them as absolute.
+// IsFilesystemPathForSSH is whether path is absolute and on a filesystem of a
+// machine running os, so that it can name a project or a fetched file there. On
+// POSIX that is IsAbsoluteForSSH. On Windows it is a path on a drive (`C:\x`,
+// `C:/x`) or below a network share (`\\server\share\x`, `//server/share/x`),
+// also spelled verbatim (`\\?\C:\x`, `\\?\UNC\server\share\x`). It refuses a
+// device namespace (`\\.\pipe\x`, `\\?\Volume{…}\`) and an incomplete network
+// name (`\\`, `\\server`), which Windows reads as absolute.
+func IsFilesystemPathForSSH(os SshHostOs, path string) bool {
+	if os == SshHostOsWindows {
+		return windowsFilesystemPathIsAbsolute(path)
+	}
+	return IsAbsoluteForSSH(os, path)
+}
+
 func windowsFilesystemPathIsAbsolute(path string) bool {
 	if !windowsPathIsAbsolute(path) {
 		return false

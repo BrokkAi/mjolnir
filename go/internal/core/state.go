@@ -4950,7 +4950,7 @@ func projectDirectoryIsSafe(directory string, localBare bool, hostOS SshHostOs) 
 	// controller; a Windows host reads a drive, network or verbatim path.
 	var absolute bool
 	if hostOS.IsWindows() {
-		absolute = IsAbsoluteForSSH(hostOS, directory)
+		absolute = IsFilesystemPathForSSH(hostOS, directory)
 	} else {
 		absolute = IsAbsoluteOnHostOrTarget(directory)
 	}

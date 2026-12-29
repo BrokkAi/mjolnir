@@ -718,7 +718,7 @@ func probeCheckout(path string, host *RemoteProjectHost, executor CommandExecuto
 			return checkoutProbe{}, RepositoryUnavailableDirectory{Path: path}
 		}
 	} else {
-		if !IsAbsoluteForSSH(host.OS, path) {
+		if !IsFilesystemPathForSSH(host.OS, path) {
 			return checkoutProbe{}, errors.New("remote project directory must be absolute")
 		}
 		directory = path
