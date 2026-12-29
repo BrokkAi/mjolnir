@@ -343,8 +343,11 @@ it('reports a failed image load and loads the image again on Retry', () => {
 
     // In the lightbox the failure belongs to the image shown: Retry loads it
     // again, and the other image of the pair starts without it.
+    // Thumbnails load as they near the viewport; an opened image at once.
+    expect(screen.getByAltText('Old chart')).toHaveAttribute('loading', 'lazy');
     fireEvent.click(screen.getByAltText('Old chart'));
     const dialog = screen.getByRole('dialog');
+    expect(within(dialog).getByAltText('Old chart')).not.toHaveAttribute('loading');
     fireEvent.error(within(dialog).getByAltText('Old chart'));
     expect(within(dialog).queryByAltText('Old chart')).toBeNull();
     expect(within(dialog).getByText('Image could not be loaded')).toBeInTheDocument();

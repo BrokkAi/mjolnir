@@ -212,7 +212,7 @@ function EvidenceImage({ image, card, onOpen }: { image: DecisionImageRef; card:
   const load = useImageLoad(ready ? artifactSrc(card, artifact.artifact_id) : '');
   return <div className="min-w-0 break-words">
     {ready && !load.failed && <button type="button" className="block w-full cursor-zoom-in" onClick={() => onOpen({ artifactId: artifact.artifact_id, natural: false })}>
-      <img key={load.attempt} className="mx-auto h-auto max-w-full" src={artifactSrc(card, artifact.artifact_id)} alt={name} width={artifact.width} height={artifact.height} onError={load.onError} />
+      <img key={load.attempt} loading="lazy" className="mx-auto h-auto max-w-full" src={artifactSrc(card, artifact.artifact_id)} alt={name} width={artifact.width} height={artifact.height} onError={load.onError} />
     </button>}
     <p>{name}</p>
     {artifact?.status === 'pending' && <p className="text-sm text-muted">{t('Copying image…')}</p>}

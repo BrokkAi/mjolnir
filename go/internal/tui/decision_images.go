@@ -220,19 +220,20 @@ type DecisionImageClient interface {
 	DecisionArtifact(context.Context, string, string, string) ([]byte, string, error)
 }
 
-// Load fetches, decodes and reduces one image while holding the decode
-// permit, so neither its bytes nor its raster overlap another load's.
+// Load fetches one image, then decodes and reduces it while holding the
+// decode permit, so its raster never overlaps another load's. The fetch
+// holds nothing: its bytes are at most core.MaxImageBytes.
 func (r DecisionImageRequest) Load(api DecisionImageClient) (image.Image, error) {
+	data, _, err := api.DecisionArtifact(r.Context, r.SessionID, r.DecisionID, r.ArtifactID)
+	if err != nil {
+		return nil, err
+	}
 	if r.decode != nil {
 		permit, err := r.decode.Acquire(r.Context)
 		if err != nil {
 			return nil, err
 		}
 		defer permit.Release()
-	}
-	data, _, err := api.DecisionArtifact(r.Context, r.SessionID, r.DecisionID, r.ArtifactID)
-	if err != nil {
-		return nil, err
 	}
 	img, _, err := image.Decode(bytes.NewReader(data))
 	if err != nil {

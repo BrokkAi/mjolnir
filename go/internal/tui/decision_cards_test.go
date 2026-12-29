@@ -1772,7 +1772,7 @@ func TestDecisionImageRequestLifetime(t *testing.T) {
 	}
 
 	// A load waiting for the decode permit ends with its request, without
-	// fetching.
+	// decoding.
 	decode := async.NewSemaphore(1)
 	held, err := decode.Acquire(context.Background())
 	if err != nil {
@@ -1780,7 +1780,7 @@ func TestDecisionImageRequestLifetime(t *testing.T) {
 	}
 	waiting, cancel := context.WithCancel(context.Background())
 	cancel()
-	if _, err := (DecisionImageRequest{Context: waiting, Width: 80, Height: 120, decode: decode}).Load(decisionImageFetchRefused{t}); !errors.Is(err, context.Canceled) {
+	if _, err := (DecisionImageRequest{Context: waiting, Width: 80, Height: 120, decode: decode}).Load(decisionImageBytes("not an image")); !errors.Is(err, context.Canceled) {
 		t.Fatalf("got %v, want the request's cancellation", err)
 	}
 	held.Release()
@@ -1828,14 +1828,22 @@ func TestZoomFromAnActionShowsTheImage(t *testing.T) {
 	if out := render(); !strings.Contains(out, "Go to Session") {
 		t.Fatalf("unzooming did not return to the focused action:\n%s", out)
 	}
-}
 
-// decisionImageFetchRefused fails a test that fetches.
-type decisionImageFetchRefused struct{ t *testing.T }
-
-func (f decisionImageFetchRefused) DecisionArtifact(context.Context, string, string, string) ([]byte, string, error) {
-	f.t.Fatal("fetched while waiting for the decode permit")
-	return nil, "", nil
+	// Enter or Esc while zoomed acts on nothing out of view: it ends the zoom
+	// and shows the focused action, and the next Enter activates it.
+	for _, exit := range []rune{tea.KeyEnter, tea.KeyEscape} {
+		d.HandleKey(key('z'))
+		render()
+		if action := d.HandleKey(key(exit)); action != (DashboardActionNone{}) {
+			t.Fatalf("%v while zoomed acted: %#v", exit, action)
+		}
+		if out := render(); d.notifications.decisions.images.zoom != "" || d.focus != FocusPriorityButton || !strings.Contains(out, "Go to Session") {
+			t.Fatalf("%v did not end the zoom on the focused action:\n%s", exit, out)
+		}
+	}
+	if action := d.HandleKey(key(tea.KeyEnter)); action == (DashboardActionNone{}) {
+		t.Fatal("Enter on the shown action did nothing")
+	}
 }
 
 // decisionImageBytes answers every artifact request with the same image.

@@ -1113,6 +1113,13 @@ func (d *DashboardState) decisionReplyKey(pressed paneKey, repeat bool, card *co
 		return nil
 	}
 	target := &d.notifications.decisions.button
+	// While z holds the view on the image, the focused control may be out of
+	// view: Enter or Esc ends the zoom and shows it instead of acting.
+	if d.focus == button && (pressed.code == tea.KeyEnter || pressed.code == tea.KeyEscape) && d.zoomHoldsView(card.DecisionID) {
+		images := &d.notifications.decisions.images
+		images.zoom, images.reveal = "", ""
+		return DashboardActionNone{}
+	}
 	switch pressed.code {
 	case tea.KeyEnter:
 		if d.focus != button || pressed.modifiers != 0 || repeat || target.DecisionID != card.DecisionID {
