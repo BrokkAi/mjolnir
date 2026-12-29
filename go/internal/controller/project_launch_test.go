@@ -72,6 +72,32 @@ func TestPrepareLaunchProjectKeepsHiddenCanonicalUntilRegistration(t *testing.T)
 	}
 }
 
+func TestLaunchProjectRefusesOrchestratorCredentialsEnabledAfterPreparation(t *testing.T) {
+	if !inRegistrationChild(t, "MJ_TEST_ORCHESTRATOR_CREDENTIAL_DRIFT") {
+		return
+	}
+	installIsolatedWriter(t)
+	config := registrationConfig()
+	config.Github.SessionCredentials = false
+	requireNoError(t, config.SaveTo(core.ConfigPath()))
+	original, err := core.ConfigLoad()
+	requireNoError(t, err)
+	p, err := PrepareLaunchProject(original, []string{"https://github.com/org/discovered.git"}, true)
+	requireNoError(t, err)
+
+	// The standalone orchestrator builds its record from the later settings.
+	config.Github.SessionCredentials = true
+	requireNoError(t, config.SaveTo(core.ConfigPath()))
+	session := core.SessionRecord{LastProfile: "codex", TargetTemplateID: "podman", BundleID: p.BundleID, NoGithubCredentials: false}
+	_, err = admitLaunchProject(p, &session, func(store.RegisterProject) (bool, error) {
+		t.Fatal("registration reached with unvalidated GitHub credentials")
+		return false, nil
+	})
+	if refusal, ok := core.RefusalOf(err); !ok || refusal.Kind() != core.RefusalKindPrecondition || !strings.Contains(err.Error(), "Launch settings changed") {
+		t.Fatalf("expected launch settings refusal, got %v", err)
+	}
+}
+
 // Both launches prepare before either acquires the config lock. Interleave
 // settings saves at that boundary without relying on goroutine scheduling.
 func TestLaunchProjectAdmissionRechecksTargetAndReusesDiscovery(t *testing.T) {
