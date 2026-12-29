@@ -4009,7 +4009,7 @@ func prepareHarnessPrivateWith(
 	freezeHandoff := newStepHandoff((*gitSetup).remove)
 	preparedHarness, err := boundedPreparationStep(ctx, &harnessBudget, func(ctx context.Context) (*PreparedHarnessLaunch, error) {
 		defer freezeHandoff.deliver(freezing)
-		prepared, err := prepareHarnessPrivateLaunch(ctx, config.Harness, config.HarnessRuntime, config.ExecutionPolicy, primarySupervisorSpec(config))
+		prepared, err := PrepareHarnessLaunch(ctx, config.Harness, config.HarnessRuntime, config.ExecutionPolicy, primarySupervisorSpec(config))
 		if err != nil {
 			return nil, err
 		}
