@@ -250,6 +250,42 @@ func TestAStalledWorkingDirectoryEndsTheWorkerStart(t *testing.T) {
 	}
 }
 
+// The exit record is written for every cause, and the log level follows what a
+// person has to do: nothing for a cancellation or a refusal, something for a
+// real error even when a cancellation is joined to it.
+func TestWorkerExitLogLevelFollowsTheCause(t *testing.T) {
+	const refusalText = "cannot prove these processes belong to this session; stop them, then retry"
+	diskError := errors.New("write the journal: disk quota exceeded")
+	for _, tc := range []struct {
+		name    string
+		err     error
+		level   slog.Level
+		refusal string
+	}{
+		{"an error", diskError, slog.LevelError, ""},
+		{"a cancelled operation", fmt.Errorf("close the session: %w", core.OperationCancelled("the close was cancelled")), slog.LevelDebug, ""},
+		{"a cancellation joined to an error", errors.Join(context.Canceled, diskError), slog.LevelError, ""},
+		{"a refusal", fmt.Errorf("stop the worker: %w", core.RefusalPrecondition(refusalText)), slog.LevelInfo, refusalText},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			logs := newRuntimeRelayCapturedLog()
+			t.Cleanup(testSupportUseSlog(slog.New(slog.NewTextHandler(logs, &slog.HandlerOptions{Level: slog.LevelDebug}))))
+			record := checkExitRecordNoSpace(t, root, tc.err, false, nil)
+			output, _ := logs.current()
+			if !strings.Contains(output, "level="+tc.level.String()+` msg="Mjolnir worker exited with an error"`) {
+				t.Errorf("want worker exit at %s, got %s", tc.level, output)
+			}
+			if record.Reason != WorkerExitReason(tc.err) {
+				t.Errorf("exit record reason = %q, want %q", record.Reason, WorkerExitReason(tc.err))
+			}
+			if tc.refusal == "" && record.Refusal != nil || tc.refusal != "" && (record.Refusal == nil || *record.Refusal != tc.refusal) {
+				t.Errorf("exit record refusal = %v, want %q", record.Refusal, tc.refusal)
+			}
+		})
+	}
+}
+
 func preparationTestRelay(t *testing.T, root string) *RelayCell {
 	t.Helper()
 	durable, err := openRelay(t, root, "preparation-test", "1.0.0")
@@ -807,6 +843,7 @@ func (e preparationWriteError) Unwrap() error { return e.cause }
 
 type recordedWorkerExit struct {
 	Reason  string                            `json:"reason"`
+	Refusal *string                           `json:"refusal"`
 	NoSpace *bool                             `json:"no_space"`
 	Failure *core.WorkerHarnessStartupFailure `json:"harness_startup_failure"`
 }

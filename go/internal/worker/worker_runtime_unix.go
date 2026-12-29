@@ -5790,7 +5790,7 @@ func serveClientWithSharedCredentials(ctx context.Context, stream net.Conn, rela
 				return ctx.Err()
 			}
 			if err != nil {
-				slog.Error("relay request handling failed", "error", err, "session_id", sessionID, "operation", operation)
+				slog.Error("relay request handling failed", "error", err, "session_id", sessionID, "method", operation)
 				return err
 			}
 			if ok, isOk := response.Body.(core.RelayResponseBodyOk); isOk {

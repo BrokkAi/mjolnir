@@ -2987,7 +2987,9 @@ func reportFatal(fatal chan<- error, err error, sessionID, reason string) {
 	select {
 	case fatal <- err:
 	default:
-		slog.Error("could not deliver relay fatal failure to daemon", "session_id", sessionID, "reason", reason, "error", "no available capacity")
+		// The channel holds one failure: a stop is already pending, and the
+		// line above recorded this failure.
+		slog.Debug("a fatal relay failure is already pending; the worker stops for it", "session_id", sessionID, "reason", reason)
 	}
 }
 
