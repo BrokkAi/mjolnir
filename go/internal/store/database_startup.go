@@ -363,7 +363,7 @@ func recordCancelledStartupTurnWith(conn Queryer, commandID string) error {
 	var ordinal *uint64
 	found, err := valuesOptional(conn.QueryRow(`SELECT session_id,accepted_ordinal FROM startup_steps
              WHERE command_id=?1 AND phase='cancelling'
-               AND CASE WHEN json_valid(step_json) THEN json_type(step_json, '$.ApiPrompt')='object' ELSE 0 END`,
+               AND CASE WHEN json_valid(step_json) THEN json_type(step_json, '$.ApiPrompt') IS 'object' ELSE 0 END`,
 		commandID).Scan(&sessionID, &ordinal))
 	if err != nil || !found {
 		return err
@@ -404,7 +404,7 @@ func recordLateStartupTurnWith(conn Queryer, sessionID string, accepted *core.Ma
 	var phase string
 	var apiPrompt bool
 	found, err = valuesOptional(conn.QueryRow(`SELECT phase,
-             CASE WHEN json_valid(step_json) THEN json_type(step_json, '$.ApiPrompt')='object' ELSE 0 END
+             CASE WHEN json_valid(step_json) THEN json_type(step_json, '$.ApiPrompt') IS 'object' ELSE 0 END
              FROM startup_steps WHERE command_id=?1 AND session_id=?2`, accepted.CommandID, sessionID).Scan(&phase, &apiPrompt))
 	switch {
 	case err != nil:

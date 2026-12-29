@@ -251,7 +251,8 @@ func projectStartupRelay(t *testing.T, childID string, relay *worker.DurableRela
 // receipt still records the turn the parent waits for, also when startup
 // pruned the dismissed step first. A receipt projected while the step is
 // unfinished records nothing until the step is accepted, and another prompt
-// the child took records nothing (#2351).
+// the child took records nothing, whatever its own unfinished step holds
+// (#2351).
 func TestALateReceiptOfACancelledChildPromptRecordsItsTurn(t *testing.T) {
 	if !startupPromptTestStore(t) {
 		return
@@ -367,6 +368,33 @@ func TestALateReceiptOfACancelledChildPromptRecordsItsTurn(t *testing.T) {
 	})
 	if got := awaited("delivered-child"); got != delivered.acceptedOrdinal {
 		t.Errorf("awaited turn after acceptance = %d, want %d", got, delivered.acceptedOrdinal)
+	}
+
+	// Receipts for prompts whose unfinished steps are not API prompts, or
+	// cannot be read, are projected and record nothing.
+	others := start("other-steps-child")
+	for _, step := range []struct{ commandID, body string }{
+		{"queued-message", `{"SessionMessage":{"sender_id":"parent","sender_title":"parent","text":"hi","created_at_ms":1}}`},
+		{"terminal-prompt", `{"Prompt":{"text":"typed at the terminal"}}`},
+		{"unreadable-step", `not json`},
+	} {
+		startupRetryExec(t, `INSERT INTO startup_steps(session_id,command_id,step_json) VALUES('other-steps-child',?1,?2)`, step.commandID, step.body)
+		_, err := others.relay.RecordObservation(core.RelayObservationCommandQueued{CommandID: step.commandID, Command: core.RelayCommandPrompt{
+			Prompt: []acpschema.ContentBlock{{Kind: acpschema.ContentBlockKindText, Text: &acpschema.TextContent{Text: step.commandID}}},
+		}})
+		movesMust(t, err)
+	}
+	projectStartupRelay(t, "other-steps-child", others.relay)
+	for _, commandID := range []string{"queued-message", "terminal-prompt", "unreadable-step"} {
+		if _, accepted, err := store.LoadPromptAcceptance("other-steps-child", commandID); err != nil || !accepted {
+			t.Errorf("the receipt of %s was not projected: accepted %v, %v", commandID, accepted, err)
+		}
+		if got := phase(commandID); got != "pending" {
+			t.Errorf("the step %s is %s, want pending", commandID, got)
+		}
+	}
+	if got := awaited("other-steps-child"); got != 0 {
+		t.Errorf("awaited turn = %d from prompts that are not the child's startup prompt", got)
 	}
 	movesMust(t, state.cancelAndJoinStartupPrompts(t.Context()))
 }
