@@ -485,18 +485,29 @@ func ContainerUploadOwnershipArgs(engine string, containerID string, workerRoot 
 	return append(args, paths...)
 }
 
-// Write a whole policy snapshot. Only an accepted launch links it into live homes.
+// All borrowers share directory. Receive the whole snapshot before locking
+// that stable directory, and pin the live inode only for a private stage.
 const writeMbxConfigScript = `export LC_ALL=C
 set -eu
 directory=$1
 shift
-mkdir -p -- "$directory"
-chmod -- 700 "$directory"
-temporary=$(mktemp "$directory/.config.XXXXXX")
+mkdir -p -m 700 -- "$directory"
+if [ "$policy" = "$directory" ]; then
+    chmod -- 700 "$directory"
+else
+    mkdir -m 700 -- "$policy"
+fi
+temporary=$(mktemp "$policy/.config.XXXXXX")
 trap 'rm -f -- "$temporary"' EXIT HUP INT TERM
 cat > "$temporary"
 chmod -- 600 "$temporary"
-mv -f -- "$temporary" "$directory/config.toml"
+(
+    flock -x 9
+    mv -Tf -- "$temporary" "$policy/config.toml"
+    if [ "$policy" != "$directory" ] && [ -e "$directory/config.toml" ]; then
+        ln -- "$directory/config.toml" "$policy/base"
+    fi
+) 9<"$directory"
 trap - EXIT HUP INT TERM
 `
 
@@ -508,7 +519,20 @@ const linkMbxConfigScript = `for root in "$HOME/.config" "$@"; do
 done
 `
 
-const mbxConfigScript = writeMbxConfigScript + linkMbxConfigScript
+const mbxConfigScript = `policy=$1
+` + writeMbxConfigScript + linkMbxConfigScript
+
+// The first writer to replace a shared base wins. A superseded candidate
+// still links its homes to the current policy and promotes its own launchers.
+const publishMbxConfigScript = `chmod -- 700 "$directory"
+(
+    flock -x 9
+    if { [ -e "$policy/base" ] && [ "$directory/config.toml" -ef "$policy/base" ]; } ||
+       { [ ! -e "$policy/base" ] && [ ! -e "$directory/config.toml" ]; }; then
+        mv -Tf -- "$policy/config.toml" "$directory/config.toml"
+    fi
+) 9<"$directory"
+` + linkMbxConfigScript
 
 const inspectLegacyMbxScript = `set -eu
 bin=$1
@@ -781,8 +805,9 @@ func (p *PreparedMbx) configCommand() []string {
 	if p.name == "" {
 		return append([]string{"sh", "-c", mbxConfigScript, "mj-mbx-config", p.policy()}, p.configRoots...)
 	}
-	return []string{"sh", "-c", `mkdir -m 700 -- "$2" || exit 1
-` + writeMbxConfigScript, "mj-mbx-config", p.policy(), p.root()}
+	return []string{"sh", "-c", `policy=$2
+mkdir -m 700 -- "$3" || exit 1
+` + writeMbxConfigScript, "mj-mbx-config", ContainerMbxConfigDirectory, p.policy(), p.root()}
 }
 
 func (p *PreparedMbx) StagePolicy(configuration string) (bool, error) {
@@ -839,9 +864,7 @@ stage=$1 worker=$2 policy=$3 directory=$4
 shift 4
 `
 	if p.locator.Kind != core.TargetsTargetLocatorSshNitro {
-		script += `chmod -- 700 "$directory"
-mv -Tf -- "$policy/config.toml" "$directory/config.toml"
-` + linkMbxConfigScript
+		script += publishMbxConfigScript
 	}
 	if p.ready == mbxComplete {
 		script += PromoteWorkerBinary + `
