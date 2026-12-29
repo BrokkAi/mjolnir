@@ -788,6 +788,10 @@ func serveUnverifiedCacheRelay(revalidated string) error {
 		case core.RelayRequestAttach:
 			payload = core.RelayResponsePayloadAttached{State: state, ThroughOrdinal: state.LatestOrdinal, ThroughDigest: state.LatestDigest}
 		case core.RelayRequestReserveIdle:
+			if _, err := os.Stat(filepath.Join(os.Getenv(core.LatchRelayRoot), "upgrade-held-reviewer")); err == nil {
+				payload = core.RelayResponsePayloadIdleReservation{}
+				break
+			}
 			state.CheckpointBarrier = &request.CommandID
 			state.CheckpointReady = &core.RelayCursor{Ordinal: state.LatestOrdinal, Digest: state.LatestDigest}
 			payload = core.RelayResponsePayloadIdleReservation{Ordinal: &state.LatestOrdinal}
@@ -889,7 +893,7 @@ func testAutomaticWorkerUpgradeCacheWarning(t *testing.T, unverified bool) {
 		runtime: state, Session: session, Config: core.NewSharedSnapshot(ctl.Config),
 		WorkerBuild: buildOf("old-build"), Quiet: true, Unverified: unverified,
 	}
-	upgrade := func(fail string) {
+	upgrade := func(fail string) (controller.WorkerUpgradeOutcome, func(context.Context) bool, error) {
 		t.Helper()
 		t.Setenv("MJ_TEST_CACHE_UPGRADE", fail)
 		attempt, refusal := channels.Control.SessionGate.TryStart(session.ID, core.BackgroundWorkWorkerPreparation)
@@ -897,20 +901,49 @@ func testAutomaticWorkerUpgradeCacheWarning(t *testing.T, unverified bool) {
 			t.Fatal(refusal)
 		}
 		defer attempt.Release()
-		outcome, _, err := attemptWorkerUpgrade(channels.Control)(observation, attempt)
+		return attemptWorkerUpgrade(channels.Control)(observation, attempt)
+	}
+	requireFailure := func(fail string) {
+		t.Helper()
+		outcome, _, err := upgrade(fail)
 		if err == nil || !strings.Contains(err.Error(), "fixture failed at "+fail) {
 			t.Fatalf("expected failure at %s, got %v, %v", fail, outcome, err)
 		}
 	}
-	upgrade("prepare-harness")
-	state.notices.With(func(entries *[]surfaceNotice) {
-		if len(*entries) != 0 {
-			t.Errorf("failed preparation published notices: %+v", *entries)
+	requireFailure("prepare-harness")
+	if notices := noticeTexts(state); len(notices) != 0 {
+		t.Fatalf("failed preparation published notices: %v", notices)
+	}
+
+	// A reviewer can refuse the reservation even after preparation succeeds.
+	reviewer := filepath.Join(os.Getenv("MJ_DATA_DIR"), "relay", "upgrade-held-reviewer")
+	if err := os.WriteFile(reviewer, []byte("review capture still running"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	outcome, park, err := upgrade("container ls")
+	if _, deferred := outcome.(controller.WorkerUpgradeOutcomeDeferred); !deferred || park != nil || err != nil {
+		t.Fatalf("expected reservation refusal, got %T, park=%t, error=%v", outcome, park != nil, err)
+	}
+	if notices := noticeTexts(state); len(notices) != 0 {
+		t.Fatalf("refused reservation published notices: %v", notices)
+	}
+	if phase, err := store.WorkerRestartPhaseOf(session.ID); err != nil || phase != nil {
+		t.Fatalf("expected no restart after refusal, got phase %v, error %v", phase, err)
+	}
+	if unverified {
+		if _, err := os.Stat(revalidated); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("expected no barrier revalidation after refusal, got %v", err)
 		}
-	})
+	}
+	if err := os.Remove(reviewer); err != nil {
+		t.Fatal(err)
+	}
+	if !unverified {
+		controller.WaitUntilTheActorServesAgain(t.Context(), handle)
+	}
 
 	// The stop path checks the container after installing the reserved replacement.
-	upgrade("container ls")
+	requireFailure("container ls")
 	if unverified {
 		if _, err := os.Stat(revalidated); err != nil {
 			t.Fatalf("bare relay reservation was not revalidated: %v", err)
