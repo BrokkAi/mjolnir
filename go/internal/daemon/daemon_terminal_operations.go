@@ -364,13 +364,6 @@ func (r *RuntimeState) TerminalCancelLifecycle(ctx context.Context, sessionID st
 
 // Rust: `TerminalOperations::terminal_cancel_move`.
 func (r *RuntimeState) TerminalCancelMove(ctx context.Context, sessionID string, operationID *string) error {
-	// `mj move --cancel` takes the ids `mj move` takes.
-	sessionID, err := withOwner2(r, func(owner *runtimeStateOwner) (string, error) {
-		return resolveSessionTarget(&owner.controller().State, targetResolutionScopeHuman{}, sessionID)
-	})
-	if err != nil {
-		return err
-	}
 	outcome, err := r.cancelMoveLifecycle(ctx, sessionID, operationID)
 	if err != nil {
 		return err
