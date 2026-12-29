@@ -1,26 +1,34 @@
-// Port of the `cfg(not(unix))` parts of mj-worker/src/terminal.rs.
-
 //go:build windows
 
 package worker
 
 import (
-	"context"
-	"errors"
-	"io"
+	"fmt"
 	"math"
 	"os"
 	"os/exec"
+	"path/filepath"
+	"syscall"
+
+	"golang.org/x/sys/windows"
 )
 
-func spawnTerminalShell(context.Context, string, *TerminalSpawn) (*exec.Cmd, io.ReadCloser, io.ReadCloser, error) {
-	return nil, nil, nil, errors.New("client terminals need Unix process groups")
+// A structured request carries literal arguments. Only a whole command
+// line needs cmd.exe, whose /s /c takes the text between the outer quotes.
+func terminalCommand(spawn *TerminalSpawn, environment map[string]string) (*exec.Cmd, error) {
+	if len(spawn.Args) != 0 {
+		return childCommand(spawn.Command, spawn.Args, environment), nil
+	}
+	system, err := windows.GetSystemDirectory()
+	if err != nil {
+		return nil, fmt.Errorf("locate client terminal shell: %w", err)
+	}
+	command := childCommand(filepath.Join(system, "cmd.exe"), nil, environment)
+	command.SysProcAttr = &syscall.SysProcAttr{CmdLine: `cmd.exe /d /v:off /s /c "` + spawn.Command + `"`}
+	return command, nil
 }
 
-// setOwnProcessGroup does nothing: process groups are a Unix facility.
-func setOwnProcessGroup(*exec.Cmd) {}
-
-func killTerminalProcessGroup(int) {}
+func finishTerminalTree(tree userShellTree) { tree.Close() }
 
 // terminalExitFromStatus reports the exit code only; there are no signals.
 // Rust reads the code as an i32, so a code past i32's range (a Windows

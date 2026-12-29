@@ -1010,7 +1010,35 @@ func (j *OwnedJob) WorkerMembers(ids []uint32) ([]WorkerIdentity, error) {
 // TerminateWorkerMember pins the process, checks its birth and job membership,
 // and terminates the handle rather than a potentially reused process ID.
 func (j *OwnedJob) TerminateWorkerMember(identity WorkerIdentity) error {
-	handle, err := windows.OpenProcess(windows.PROCESS_TERMINATE|windows.PROCESS_QUERY_LIMITED_INFORMATION|windows.SYNCHRONIZE, false, identity.Pid)
+	return j.withWorkerMember(identity, windows.PROCESS_TERMINATE, func(handle windows.Handle) error {
+		if err := windows.TerminateProcess(handle, 1); err != nil {
+			return fmt.Errorf("terminate job process %d: %w", identity.Pid, err)
+		}
+		return nil
+	})
+}
+
+// WorkerMemberImage returns the executable only for a live member of this
+// job with the requested birth identity.
+func (j *OwnedJob) WorkerMemberImage(identity WorkerIdentity) (image string, found bool, err error) {
+	err = j.withWorkerMember(identity, 0, func(handle windows.Handle) error {
+		// The longest path Windows supports, in UTF-16 units.
+		buffer := make([]uint16, 32_768)
+		size := uint32(len(buffer))
+		if err := windows.QueryFullProcessImageName(handle, 0, &buffer[0], &size); err != nil {
+			return fmt.Errorf("read the executable of process %d: %w", identity.Pid, err)
+		}
+		image = windows.UTF16ToString(buffer[:size])
+		found = true
+		return nil
+	})
+	return image, found, err
+}
+
+// Keep the same handle from the identity checks through the operation so
+// PID reuse cannot redirect it to another process.
+func (j *OwnedJob) withWorkerMember(identity WorkerIdentity, access uint32, use func(windows.Handle) error) error {
+	handle, err := windows.OpenProcess(access|windows.PROCESS_QUERY_LIMITED_INFORMATION|windows.SYNCHRONIZE, false, identity.Pid)
 	if errors.Is(err, windows.ERROR_INVALID_PARAMETER) || errors.Is(err, windows.ERROR_NOT_FOUND) {
 		return nil
 	}
@@ -1043,13 +1071,13 @@ func (j *OwnedJob) TerminateWorkerMember(identity WorkerIdentity) error {
 	if wait != uint32(windows.WAIT_TIMEOUT) {
 		return fmt.Errorf("unexpected job process wait result %d", wait)
 	}
-	if err := windows.TerminateProcess(handle, 1); err != nil {
-		// The process may have exited between the wait and termination.
+	if err := use(handle); err != nil {
+		// The process may have exited after the wait.
 		wait, waitErr := windows.WaitForSingleObject(handle, 0)
 		if waitErr == nil && wait == windows.WAIT_OBJECT_0 {
 			return nil
 		}
-		return fmt.Errorf("terminate job process %d: %w", identity.Pid, err)
+		return err
 	}
 	return nil
 }

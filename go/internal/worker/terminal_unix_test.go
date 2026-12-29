@@ -7,12 +7,12 @@ package worker
 import (
 	"context"
 	"os"
+	"runtime"
 	"testing"
 	"time"
 )
 
 func TestTerminalEnvironmentIsCompleteNotAnAmbientOverlay(t *testing.T) {
-	skipOnWindows(t, windowsLacksClientTerminals)
 	reports, _ := newRuntimeEventChannel(16)
 	registry, err := NewTerminalRegistry(reports)
 	if err != nil {
@@ -22,12 +22,14 @@ func TestTerminalEnvironmentIsCompleteNotAnAmbientOverlay(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	id, err := registry.Create(t.Context(), TerminalSpawn{
-		Command:         `printf '%s|%s|%s' "${HOME-unset}" "${CARGO_MANIFEST_DIR-unset}" "$SESSION_SETTING"`,
-		Env:             [][2]string{{"SESSION_SETTING", "explicit"}},
-		Cwd:             cwd,
-		OutputByteLimit: 4096,
-	})
+	t.Setenv("CARGO_MANIFEST_DIR", "ambient")
+	spawn := terminalProgram(t, TerminalSpawn{
+		Command: `printf '%s|%s|%s' "${HOME-unset}" "${CARGO_MANIFEST_DIR-unset}" "$SESSION_SETTING"`,
+	}, "env")
+	spawn.Env = [][2]string{{"SESSION_SETTING", "explicit"}}
+	spawn.Cwd = cwd
+	spawn.OutputByteLimit = 4096
+	id, err := registry.Create(t.Context(), spawn)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -55,14 +57,17 @@ func TestTerminalEnvironmentIsCompleteNotAnAmbientOverlay(t *testing.T) {
 // before the restart.
 // Hard-won: 69fc70a7: terminal IDs were reused across Kimi connection restarts.
 func TestANewConnectionNeverReusesAnEarlierConnectionsTerminalID(t *testing.T) {
-	skipOnWindows(t, windowsLacksClientTerminals)
 	reports, _ := newRuntimeEventChannel(16)
 	cwd, err := os.Getwd()
 	if err != nil {
 		t.Fatal(err)
 	}
 	spawn := func() TerminalSpawn {
-		return TerminalSpawn{Command: "true", Cwd: cwd, OutputByteLimit: 1024}
+		command := "true"
+		if runtime.GOOS == "windows" {
+			command = "exit /b 0"
+		}
+		return TerminalSpawn{Command: command, Cwd: cwd, OutputByteLimit: 1024}
 	}
 	beforeRestart, err := NewTerminalRegistry(reports)
 	if err != nil {
@@ -88,4 +93,18 @@ func TestANewConnectionNeverReusesAnEarlierConnectionsTerminalID(t *testing.T) {
 	}
 	beforeRestart.Shutdown(context.Background())
 	afterRestart.Shutdown(context.Background())
+}
+
+func TestTerminalRawCommandReportsShellExitCode(t *testing.T) {
+	runner := startScriptedRuntime(t)
+	defer runner.stop(t)
+	command := "exit 23"
+	if runtime.GOOS == "windows" {
+		command = "exit /b 23"
+	}
+	id := createTerminal(t, &runner.agent, map[string]any{"sessionId": "scripted", "command": command, "args": []string{}})
+	exited := runner.agent.call(t, "terminal/wait_for_exit", terminalParams(id))
+	if acpTestsGet(exited, "result", "exitCode") != float64(23) || acpTestsHas(exited, "result", "signal") {
+		t.Fatalf("exit %v", exited)
+	}
 }
