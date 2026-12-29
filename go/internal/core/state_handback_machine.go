@@ -95,7 +95,7 @@ func (s *RelaySnapshot) LocalTurnFinish(ctx LocalFinishContext) (LocalFinish, *s
 		ctx.HasDiagnostic ||
 		s.CapacityRetry.Armed() ||
 		s.RetryAssessment != nil ||
-		(s.Continuation.QuotaRecovery != nil && !s.Continuation.QuotaRecovery.Submitted) ||
+		s.Continuation.QuotaRecovery.Armed() ||
 		ctx.KimiTaskPending
 	var message *string
 	for _, handback := range slices.Backward(s.RecordedHandbacks) {

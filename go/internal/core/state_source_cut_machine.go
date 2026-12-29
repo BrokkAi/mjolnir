@@ -149,11 +149,7 @@ func SourceCutMachineRequiredProtocol(idleMove, mirrorSuspend, idleSuspend, skip
 func SourceCutMachineQuotaRecovery(operational *RelayOperationalState) *QuotaRecovery {
 	continuation := &operational.Continuation
 	recovery := continuation.QuotaRecovery
-	if recovery == nil {
-		return nil
-	}
-	if !continuation.QuotaSuppressed &&
-		!recovery.Submitted &&
+	if recovery.Armed() && !continuation.QuotaSuppressed &&
 		continuation.UserCommandID != nil && *continuation.UserCommandID == recovery.UserCommandID &&
 		continuation.CompletedCommandID != nil && *continuation.CompletedCommandID == recovery.CompletedCommandID {
 		return recovery

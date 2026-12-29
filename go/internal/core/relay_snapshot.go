@@ -1531,7 +1531,7 @@ func (s *RelayOperationalState) RunningTurnOrRetry() (string, bool) {
 		{s.HarnessTurn != nil, "the harness is in a turn"},
 		{s.Goal.Running(), "a goal is running"},
 		{s.CapacityRetry.Armed(), "a capacity retry is armed"},
-		{s.Continuation.QuotaRecovery != nil && !s.Continuation.QuotaRecovery.Submitted, "a quota recovery is armed"},
+		{s.Continuation.QuotaRecovery.Armed(), "a quota recovery is armed"},
 	} {
 		if check.fired {
 			return check.name, true
@@ -1600,7 +1600,7 @@ func (s *RelayOperationalState) IdleFor(context *IdleContext) IdleVerdict {
 			adjusted.suspendTurn = "steering is settling"
 		case s.AuthenticationRetryIntent != nil:
 			adjusted.suspendTurn = "an authentication retry is waiting"
-		case adjusted.movePurpose != MovePurposeQuotaRetry && s.Continuation.QuotaRecovery != nil && !s.Continuation.QuotaRecovery.Submitted:
+		case adjusted.movePurpose != MovePurposeQuotaRetry && s.Continuation.QuotaRecovery.Armed():
 			adjusted.suspendTurn = "a quota recovery is armed"
 		}
 	}

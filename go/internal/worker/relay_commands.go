@@ -443,7 +443,7 @@ func (r *DurableRelay) resolveTurnInterruptTarget() core.TurnInterruptTarget {
 	if retry := r.snapshot.CapacityRetry; retry.Armed() {
 		return core.TurnInterruptTargetCapacityRetry{CommandID: retry.CommandID}
 	}
-	if recovery := r.snapshot.Continuation.QuotaRecovery; recovery != nil && !recovery.Submitted {
+	if recovery := r.snapshot.Continuation.QuotaRecovery; recovery.Armed() {
 		return core.TurnInterruptTargetQuotaRecovery{CompletedCommandID: recovery.CompletedCommandID}
 	}
 	return nil
