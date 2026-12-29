@@ -1735,12 +1735,10 @@ func TestInPlaceMoveHoldDrainsAndBlocksCredentialRequestsUntilReleased(t *testin
 
 // Hard-won: #1672: in-place Move restarted the harness without the session Git setup
 func TestRestartHarnessInPlacePreservesSessionGitEnvironment(t *testing.T) {
-	skipOnWindows(t, windowsLacksInPlaceReload)
 	exerciseGitSetupRestart(t, false)
 }
 
 func TestRejectedOptOutRestartPreservesLiveGitSetupAndToken(t *testing.T) {
-	skipOnWindows(t, windowsLacksInPlaceReload)
 	exerciseGitSetupRestart(t, true)
 }
 
@@ -1748,12 +1746,20 @@ func exerciseGitSetupRestart(t *testing.T, rejectOptOut bool) {
 	t.Helper()
 	root := t.TempDir()
 	launch := launchConfig(root)
+	prepareReloadLaunch(t, root, &launch)
 	launch.Cwd = root
 	launch.Harness = core.HarnessKindClaude
 	launch.Environment = map[string]string{"CLAUDE_CONFIG_DIR": root}
-	launch.TargetEnvironment = map[string]string{"PATH": "/usr/bin:/bin"}
+	launch.TargetEnvironment["PATH"] = "/usr/bin:/bin"
 	launch.ExcludedEnvironment = append(slices.Clone(launch.ExcludedEnvironment), "MJ_TOOL_CACHE_DIR")
+	if runtime.GOOS == "windows" {
+		launch.TargetEnvironment["PATH"] = os.Getenv("PATH")
+	}
 	gitInclude := filepath.Join(root, "image-gitconfig")
+	quotedInclude, err := quoteGitConfigValue(gitInclude)
+	if err != nil {
+		t.Fatal(err)
+	}
 	launch.TargetEnvironment[core.SessionGitConfigIncludePath] = gitInclude
 	durable, err := openRelay(t, root, launch.SessionID, "1.0.0")
 	if err != nil {
@@ -1779,9 +1785,10 @@ func exerciseGitSetupRestart(t *testing.T, rejectOptOut bool) {
 	}
 	defer startup.launch.Release()
 	sourceConfig := filepath.Join(startup.gitSetup.path, "gitconfig")
-	sourceWrapper := filepath.Join(startup.gitSetup.path, "bin", "gh")
+	sourceWrapper := newGithubCliPaths(startup.gitSetup.path).wrapper
 	expected := startup.launch.Spec.Environment
-	expectedPath := filepath.SplitList(expected["PATH"])
+	startupPath, _ := core.LookupEnvironment(expected, "PATH")
+	expectedPath := filepath.SplitList(startupPath)
 	if !slices.Contains(expectedPath, filepath.Join(startup.gitSetup.path, "bin")) {
 		t.Fatalf("the accepted Git setup remains on PATH: %q", expectedPath)
 	}
@@ -1797,7 +1804,7 @@ func exerciseGitSetupRestart(t *testing.T, rejectOptOut bool) {
 		return body
 	}
 	sourceConfigBefore := readFile(sourceConfig)
-	if !strings.Contains(string(sourceConfigBefore), gitInclude) {
+	if !strings.Contains(string(sourceConfigBefore), quotedInclude) {
 		t.Fatal("the session gitconfig does not include the image's")
 	}
 	sourceWrapperBefore := readFile(sourceWrapper)
@@ -1864,7 +1871,7 @@ func exerciseGitSetupRestart(t *testing.T, rejectOptOut bool) {
 	}
 	candidateConfig := environments.spec["GIT_CONFIG_GLOBAL"]
 	candidateDir := filepath.Dir(candidateConfig)
-	if relative, err := filepath.Rel(root, candidateDir); err != nil || relative == ".." || strings.HasPrefix(relative, "../") {
+	if relative, err := filepath.Rel(root, candidateDir); err != nil || !filepath.IsLocal(relative) {
 		t.Fatalf("candidate setup %s is outside %s", candidateDir, root)
 	}
 	if candidateConfig == sourceConfig {
@@ -1891,27 +1898,28 @@ func exerciseGitSetupRestart(t *testing.T, rejectOptOut bool) {
 		if ok, isOk := response.Body.(core.RelayResponseBodyOk); !isOk || !reflect.DeepEqual(ok.Payload, core.RelayResponsePayload(core.RelayResponsePayloadHarnessRestartedInPlace{})) {
 			t.Fatalf("response = %#v", response.Body)
 		}
-		replacementPath := filepath.SplitList(environments.spec["PATH"])
+		candidatePath, _ := core.LookupEnvironment(environments.spec, "PATH")
+		replacementPath := filepath.SplitList(candidatePath)
 		sourceIndex := slices.Index(expectedPath, filepath.Join(filepath.Dir(sourceConfig), "bin"))
 		if sourceIndex < 0 {
 			t.Fatalf("the accepted Git setup is on PATH: %q", expectedPath)
 		}
 		if replacementPath[sourceIndex] != filepath.Join(candidateDir, "bin") {
-			t.Fatalf("replacement PATH %q does not hold the candidate's bin where the startup PATH held the source's", environments.spec["PATH"])
+			t.Fatalf("replacement PATH %q does not hold the candidate's bin where the startup PATH held the source's", candidatePath)
 		}
 		if !slices.Equal(replacementPath[:sourceIndex], expectedPath[:sourceIndex]) {
-			t.Fatalf("replacement PATH %q, startup %q", environments.spec["PATH"], expected["PATH"])
+			t.Fatalf("replacement PATH %q, startup %q", candidatePath, startupPath)
 		}
 		if !slices.Equal(replacementPath[sourceIndex+1:], expectedPath[sourceIndex+1:]) {
-			t.Fatalf("replacement PATH %q, startup %q", environments.spec["PATH"], expected["PATH"])
+			t.Fatalf("replacement PATH %q, startup %q", candidatePath, startupPath)
 		}
 		for _, name := range []string{"PATH", "GIT_CONFIG_GLOBAL"} {
-			want, wantOK := environments.spec[name]
-			if got, ok := environments.shell[name]; ok != wantOK || got != want {
+			want, wantOK := core.LookupEnvironment(environments.spec, name)
+			if got, ok := core.LookupEnvironment(environments.shell, name); ok != wantOK || got != want {
 				t.Errorf("shell %s = %q, supervisor %q", name, got, want)
 			}
 		}
-		if !strings.Contains(string(readFile(candidateConfig)), gitInclude) {
+		if !strings.Contains(string(readFile(candidateConfig)), quotedInclude) {
 			t.Fatal("the candidate gitconfig does not include the image's")
 		}
 		if exportEnvironment["GIT_CONFIG_GLOBAL"] != candidateConfig {
@@ -1930,7 +1938,6 @@ func exerciseGitSetupRestart(t *testing.T, rejectOptOut bool) {
 }
 
 func TestRestartRefusesWhileATimedOutPreparationWriterIsLive(t *testing.T) {
-	skipOnWindows(t, windowsLacksInPlaceReload)
 	// Rust tracks the blocking work of every step, whether the step itself
 	// is a blocking one or an async one that spawns blocking work. Go runs
 	// both kinds on goroutines, so the stalled writer is each kind in turn.
@@ -2066,6 +2073,7 @@ func exerciseTimedOutPreparationWriterRefusal(
 		})
 	})
 	launch := launchConfig(root)
+	prepareReloadLaunch(t, root, &launch)
 	launch.Cwd = root
 	endpoint, endpointErr := credentialEndpoint(&launch)
 	credentials := newSharedCredentials(credentialEndpointResult{endpoint: endpoint, err: endpointErr})
@@ -2391,7 +2399,6 @@ func TestWaitForChangeSubscribesToLazilyStartedSubagents(t *testing.T) {
 
 // Hard-won: d796c7d91: in-place reload discarded the new MCP registration mode.
 func TestRestartHarnessInPlaceLazilyStartsSubagentSocket(t *testing.T) {
-	skipOnWindows(t, windowsLacksInPlaceReload)
 	root := t.TempDir()
 	durable, err := openRelay(t, root, "session-1", "1.0.0")
 	if err != nil {
@@ -2403,6 +2410,7 @@ func TestRestartHarnessInPlaceLazilyStartsSubagentSocket(t *testing.T) {
 		storeID = *guard.OperationalState().StoreID
 	})
 	config := launchConfig(root)
+	prepareReloadLaunch(t, root, &config)
 	config.Cwd = root
 	config.Harness = core.HarnessKindAntigravity
 	config.Subagents = core.SubagentPolicy{Mode: core.SubagentPolicyMjolnir}
@@ -2644,7 +2652,6 @@ func TestSubscriptionOnlyEndpointDoesNotExposeSubagentSocket(t *testing.T) {
 
 // Hard-won: e2c147489: an in-place profile switch discarded Claude's agent and review tools.
 func TestRestartHarnessInPlaceDoesNotOverwriteSupervisorSpecWhenRejected(t *testing.T) {
-	skipOnWindows(t, windowsLacksInPlaceReload)
 	root := t.TempDir()
 	supervisorPath := filepath.Join(root, "acp-supervisor.json")
 	launchPath := filepath.Join(root, "launch.json")
@@ -2667,6 +2674,8 @@ func TestRestartHarnessInPlaceDoesNotOverwriteSupervisorSpecWhenRejected(t *test
 	// No hold active -> rejected without touching acp-supervisor.json or
 	// credentials.
 	launch := launchConfig(root)
+	prepareReloadLaunch(t, root, &launch)
+	launch.Cwd = root
 	endpoint, endpointErr := credentialEndpoint(&launch)
 	initialCredentials := credentialEndpointResult{endpoint: endpoint, err: endpointErr}
 	shared := newSharedCredentials(initialCredentials)
@@ -2793,7 +2802,7 @@ func TestRestartHarnessInPlaceDoesNotOverwriteSupervisorSpecWhenRejected(t *test
 		}
 		config := readJSON(".claude.json")
 		for _, server := range []string{"mj-agents", "mj-review"} {
-			if command := at(config, "mcpServers", server, "command"); command != filepath.Join(root, "hel") {
+			if command := at(config, "mcpServers", server, "command"); command != expectedTestWorker(root) {
 				t.Errorf("%s command = %v", server, command)
 			}
 		}
@@ -2826,6 +2835,9 @@ func TestRestartHarnessInPlaceDoesNotOverwriteSupervisorSpecWhenRejected(t *test
 		t.Fatal(err)
 	}
 	updatedLaunch := launchConfig(destHome)
+	updatedLaunch.WindowsWorkerStore = launch.WindowsWorkerStore
+	updatedLaunch.TargetEnvironment = maps.Clone(launch.TargetEnvironment)
+	updatedLaunch.BridgeCommand = launch.BridgeCommand
 	updatedLaunch.Harness = core.HarnessKindClaude
 	if err := json.Unmarshal([]byte(`{"mode":"mjolnir"}`), &updatedLaunch.Subagents); err != nil {
 		t.Fatal(err)

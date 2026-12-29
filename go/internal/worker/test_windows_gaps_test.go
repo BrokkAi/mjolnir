@@ -9,7 +9,6 @@ import (
 // it. A test of one of them skips with its reason on Windows, so the
 // Windows lane names the test and the issue; elsewhere it runs.
 const (
-	windowsLacksInPlaceReload      = "#1794: a Windows worker does not reload its harness in place or switch its profile"
 	windowsLacksClientTerminals    = "#1797: a Windows worker runs no ACP client terminals; they need Unix process groups (terminal_windows.go)"
 	windowsLacksCheckpointAndMove  = "#1795: a Windows worker does not checkpoint, suspend or move live"
 	windowsLacksGhRules            = "#1796: a Windows worker stages no gh rules into a harness profile"

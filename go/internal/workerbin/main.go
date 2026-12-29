@@ -992,7 +992,7 @@ func workerMain(argv []string) int {
 			if err := prepareRootOwner(owner, parsed.loginEnvironmentReady); err != nil {
 				return err
 			}
-			if parsed.workerRootLockFD == nil && runtime.GOOS != "windows" {
+			if parsed.workerRootLockFD == nil {
 				if err := worker.CleanFencedReloadCandidates(exitRoot); err != nil {
 					return fmt.Errorf("clean fenced reload candidates: %w", err)
 				}
