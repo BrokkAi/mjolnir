@@ -1938,7 +1938,9 @@ func (r *RuntimeState) settleRefusedStartupStep(ctx context.Context, sessionID s
 }
 
 // recheckRefusedProfile asks the catalog to discover the session's profile
-// again once a required startup setting was refused. The model and effort
+// again once a required startup setting was refused, or its session ended
+// before taking it: a failed child's cleanup can delete its record before the
+// worker's refusal is read. The model and effort
 // were chosen from the catalog's answer for that profile, so the refusal is
 // evidence the answer is out of date. The catalog stays the only owner of
 // what a profile offers: it re-probes, and the next placement reads the
@@ -2269,6 +2271,7 @@ func (r *RuntimeState) drainStartupStep(ctx context.Context, sessionID string, p
 		if err := r.failStartupGroup(ctx, sessionID, *step.GroupID, ended.Error(), nil); err != nil {
 			return err
 		}
+		r.recheckRefusedProfile(sessionID, profile, decoded)
 		slog.Info("session ended before startup delivery", "session_id", sessionID, "state", ended.state)
 		return nil
 	case startupRefused(step, decoded, err):
