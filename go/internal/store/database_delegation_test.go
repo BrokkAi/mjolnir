@@ -9,6 +9,7 @@ import (
 	"os"
 	"reflect"
 	"slices"
+	"sync"
 	"testing"
 	"time"
 
@@ -280,13 +281,26 @@ func TestNoticeQueuedBehindASettlementKeepsTheReportedFinish(t *testing.T) {
 	identity := delegationDecode[core.SubagentFinishIdentity](t, `{
             "kind":"turn", "start_position":1, "completed_ordinal":1, "state":"completed"
         }`)
-	queued := func(writes int) {
+	entered, release := make(chan struct{}), make(chan struct{})
+	var releaseOnce sync.Once
+	releaseWriter := func() { releaseOnce.Do(func() { close(release) }) }
+	defer releaseWriter()
+	// queued waits until the writer's queue holds writes jobs, and fails at
+	// once when a submission returns before it reached the queue.
+	queued := func(writes int, submissions ...chan error) {
 		t.Helper()
 		for len(writer.Writer().sender) < writes {
+			for _, submission := range submissions {
+				select {
+				case err := <-submission:
+					releaseWriter()
+					t.Fatalf("a write returned before it was queued: %v", err)
+				default:
+				}
+			}
 			time.Sleep(time.Millisecond)
 		}
 	}
-	entered, release := make(chan struct{}), make(chan struct{})
 	held := make(chan error, 1)
 	go func() {
 		_, err := submitDatabaseWrite("hold the writer", func(*Connection) (struct{}, error) {
@@ -296,16 +310,20 @@ func TestNoticeQueuedBehindASettlementKeepsTheReportedFinish(t *testing.T) {
 		})
 		held <- err
 	}()
-	<-entered
+	select {
+	case <-entered:
+	case err := <-held:
+		t.Fatalf("the held write did not run: %v", err)
+	}
 	settled := make(chan error, 1)
 	go func() {
 		settled <- EnqueueSubagentReports("parent", []SubagentFinishReport{{Identity: identity, Report: report}}, nil)
 	}()
-	queued(1)
+	queued(1, settled)
 	noticed := make(chan error, 1)
 	go func() { noticed <- MarkSubagentTurnNoticed("child", 1) }()
-	queued(2)
-	close(release)
+	queued(2, settled, noticed)
+	releaseWriter()
 	delegationMust(t, <-held)
 	delegationMust(t, <-settled)
 	delegationMust(t, <-noticed)

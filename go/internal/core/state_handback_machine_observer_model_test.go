@@ -33,8 +33,8 @@ type obsState struct {
 	// entry holds the settled turn until the next observation.
 	judging bool
 	held    bool
-	// History: the woken turn was judged, and a judgement reminded the child
-	// of a turn whose notice the parent already has.
+	// The running daemon judged the woken turn; history: a judgement
+	// reminded the child of a turn whose notice the parent already has.
 	judged   bool
 	reminded bool
 }
@@ -147,6 +147,8 @@ func (m observerModel) NextState(s obsState, action obsAction) (obsState, bool) 
 		n.queryReply = false
 		n.judging = false
 		n.held = false
+		// judged counts a judgement by the running daemon only.
+		n.judged = false
 		n.faults.fire(hbFaultDaemonCrash)
 	case obsActionRestartDaemon:
 		n.daemonUp = true
