@@ -485,6 +485,20 @@ func ContainerUploadOwnershipArgs(engine string, containerID string, workerRoot 
 	return append(args, paths...)
 }
 
+// As in seedLockPrelude, lock the shell's inherited fd so the lock survives
+// the helper and is released when the subshell closes the directory.
+const lockMbxDirectoryScript = `
+    if command -v flock >/dev/null 2>&1; then
+        flock -x 9 </dev/null
+    elif command -v perl >/dev/null 2>&1; then
+        perl -MFcntl=:flock -e 'open(my $f, "<&=", 9) or die $!; flock($f, LOCK_EX) or die $!' </dev/null
+    elif command -v python3 >/dev/null 2>&1; then
+        python3 -c 'import fcntl; fcntl.flock(9, fcntl.LOCK_EX)' </dev/null
+    else
+        echo "mbx policy staging requires flock, perl, or python3" >&2
+        exit 1
+    fi`
+
 // All borrowers share directory. Receive the whole snapshot before locking
 // that stable directory, and pin the live inode only for a private stage.
 const writeMbxConfigScript = `export LC_ALL=C
@@ -501,8 +515,7 @@ temporary=$(mktemp "$policy/.config.XXXXXX")
 trap 'rm -f -- "$temporary"' EXIT HUP INT TERM
 cat > "$temporary"
 chmod -- 600 "$temporary"
-(
-    flock -x 9
+(` + lockMbxDirectoryScript + `
     mv -Tf -- "$temporary" "$policy/config.toml"
     if [ "$policy" != "$directory" ] && [ -e "$directory/config.toml" ]; then
         ln -- "$directory/config.toml" "$policy/base"
@@ -525,8 +538,7 @@ const mbxConfigScript = `policy=$1
 // The first writer to replace a shared base wins. A superseded candidate
 // still links its homes to the current policy and promotes its own launchers.
 const publishMbxConfigScript = `chmod -- 700 "$directory"
-(
-    flock -x 9
+(` + lockMbxDirectoryScript + `
     if { [ -e "$policy/base" ] && [ "$directory/config.toml" -ef "$policy/base" ]; } ||
        { [ ! -e "$policy/base" ] && [ ! -e "$directory/config.toml" ]; }; then
         mv -Tf -- "$policy/config.toml" "$directory/config.toml"

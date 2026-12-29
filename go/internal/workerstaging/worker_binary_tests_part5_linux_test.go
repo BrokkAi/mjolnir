@@ -707,3 +707,57 @@ exec podman "$@"
 		t.Fatalf("Nitro policy changed: %q", got)
 	}
 }
+
+func TestMbxDirectoryLockWithoutFlock(t *testing.T) {
+	for _, fallback := range []string{"perl", "python3"} {
+		t.Run(fallback, func(t *testing.T) {
+			host := newSSHContainerHost(t, "1.30.0")
+			host.path = filepath.SplitList(host.path)[0]
+			for _, name := range []string{"env", "sh", "sed", "mkdir", "chmod", "mktemp", "cat", "rm", "ln", fallback} {
+				if err := os.Symlink(filepath.Join("/usr/bin", name), filepath.Join(host.path, name)); err != nil {
+					t.Fatal(err)
+				}
+			}
+			// Probe a separate open of the shared directory at each rename.
+			// Policy writes must conflict (42), home relinks must succeed (0).
+			core.InstallScriptOnlyFake(host.path, "mv", `#!/bin/sh
+/usr/bin/flock -n -E 42 "$FAKE_HEL/mbx-config" /bin/true
+echo "$?" >> "$FAKE_LOG.probes"
+exec /usr/bin/mv "$@"
+`)
+			policy := filepath.Join(host.hel, "mbx-config/config.toml")
+			writeFixture(t, policy, []byte("old"))
+			before := host.files(t)
+			if _, err := host.stage(t, "live", nil); err != nil {
+				t.Fatal(err)
+			}
+			executor := host.executor(t)
+			locator := sshPodmanLocator()
+			p, err := NewPreparedMbx(executor, &locator, filepath.Base(host.workerRoot), host.workerRoot, []string{host.reviewerConfigRoot})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := p.StageSSHContainerMbx(mbxPolicy, nil); err != nil {
+				p.Close()
+				t.Fatal(err)
+			}
+			if got := readFixture(t, policy); got != "live" {
+				t.Errorf("before publish: %q", got)
+			}
+			err = p.Publish(executor)
+			p.Close()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := readFixture(t, policy); got != mbxPolicy {
+				t.Errorf("after publish: %q", got)
+			}
+			if got := strings.Fields(readFixture(t, host.log+".probes")); !slices.Equal(got, []string{"42", "0", "0", "42", "42", "0", "0"}) {
+				t.Errorf("lock probes at live write, private stage and publish: %v", got)
+			}
+			if got := host.files(t); !slices.Equal(got, before) {
+				t.Fatalf("after close: %q, want %q", got, before)
+			}
+		})
+	}
+}
