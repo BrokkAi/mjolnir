@@ -1689,8 +1689,9 @@ func flushRelayForShutdown(relay *RelayCell) error {
 // finishAcceptedSuspendOf stops the worker for request (Rust:
 // finish_accepted_suspend): the client task ends, the relay is flushed, and
 // the suspend receipt is written. abortClients and clientDone are the client
-// task's cancellation and completion.
-func finishAcceptedSuspendOf(relay *RelayCell, abortClients context.CancelFunc, clientDone <-chan struct{}, root, sessionID string, request core.SuspendRequest) error {
+// task's cancellation and completion. sessionTree is the worker's processes
+// as recorded before the harness was ended; nil when nothing was recorded.
+func finishAcceptedSuspendOf(relay *RelayCell, abortClients context.CancelFunc, clientDone <-chan struct{}, root, sessionID string, request core.SuspendRequest, sessionTree *stopTree) error {
 	// A quiescence accepted over the relay owns the request: the worker
 	// stops for it, whichever signal woke the daemon.
 	if accepted := relay.quiesceShutdown.closeAndWait(context.Background()); accepted != nil {
@@ -1710,7 +1711,7 @@ func finishAcceptedSuspendOf(relay *RelayCell, abortClients context.CancelFunc, 
 	}
 	relay.joinSuspendWriters()
 	stopWatch()
-	return finishSuspend(context.Background(), root, sessionID, request, flushError, relay.suspendProgress)
+	return finishSuspend(context.Background(), root, sessionID, request, flushError, relay.suspendProgress, sessionTree)
 }
 
 func (relay *RelayCell) joinSuspendWriters() {
@@ -1732,14 +1733,18 @@ func (relay *RelayCell) joinSuspendWriters() {
 // finishSignalShutdownOf ends the daemon for an interrupt or terminate (Rust:
 // finish_signal_shutdown): it stops for a quiescence that was accepted, and
 // otherwise flushes the relay and returns. stopPreparation is nil when no
-// preparation runs.
-func finishSignalShutdownOf(relay *RelayCell, abortClients context.CancelFunc, clientDone <-chan struct{}, root, sessionID string, stopPreparation func()) error {
+// preparation runs; the session's processes are recorded just before it
+// runs, unless sessionTree already holds a record.
+func finishSignalShutdownOf(relay *RelayCell, abortClients context.CancelFunc, clientDone <-chan struct{}, root, sessionID string, stopPreparation func(), sessionTree *stopTree) error {
 	accepted := relay.quiesceShutdown.closeAndWait(context.Background())
 	if stopPreparation != nil {
+		if sessionTree == nil {
+			sessionTree = recordSessionTree()
+		}
 		stopPreparation()
 	}
 	if accepted != nil {
-		return finishAcceptedSuspendOf(relay, abortClients, clientDone, root, sessionID, *accepted)
+		return finishAcceptedSuspendOf(relay, abortClients, clientDone, root, sessionID, *accepted, sessionTree)
 	}
 	abortClients()
 	<-clientDone
@@ -2410,11 +2415,16 @@ func runDaemonBody(ctx context.Context, owner *WorkerRootOwner, config core.Work
 	// flushRelay journals what the relay holds in memory before a clean
 	// exit or a suspend: buffered streamed text and the acknowledgement.
 	flushRelay := func() error { return flushRelayForShutdown(relay) }
+	// sessionTree is this worker's processes as they were just before it
+	// began to end the preparation or the harness. Ending them can hand a
+	// detached descendant to launchd, after which only this record names it
+	// (#2161).
+	var sessionTree *stopTree
 	finishAcceptedSuspend := func(request core.SuspendRequest) error {
-		return finishAcceptedSuspendOf(relay, abortClients, clientTask.Done(), root, suspendSessionID, request)
+		return finishAcceptedSuspendOf(relay, abortClients, clientTask.Done(), root, suspendSessionID, request, sessionTree)
 	}
 	finishSignalShutdown := func(stopPreparation func()) error {
-		return finishSignalShutdownOf(relay, abortClients, clientTask.Done(), root, suspendSessionID, stopPreparation)
+		return finishSignalShutdownOf(relay, abortClients, clientTask.Done(), root, suspendSessionID, stopPreparation, sessionTree)
 	}
 	// startSuspendWait waits for a suspend request on its own goroutine until
 	// stop; the select it feeds ends with it, as Rust drops the future.
@@ -2480,6 +2490,7 @@ func runDaemonBody(ctx context.Context, owner *WorkerRootOwner, config core.Work
 		return relayFatal(report)
 	case suspended := <-suspendRequests:
 		stopSuspendWait()
+		sessionTree = recordSessionTree()
 		// Joined on this path too, so the preparation has taken its writer
 		// before the deferred close of the gate, and the close joins it.
 		stopPreparation(preparationCancel, prepTask)
@@ -2545,6 +2556,10 @@ func runDaemonBody(ctx context.Context, owner *WorkerRootOwner, config core.Work
 		return fmt.Errorf("harness preparation task stopped: unknown outcome %T", outcome)
 	}
 	defer running.releaseLeases()
+	endHarness := func() {
+		sessionTree = recordSessionTree()
+		running.acpShutdown()
+	}
 
 	var suspendRequest *core.SuspendRequest
 	var suspendErr error
@@ -2565,7 +2580,7 @@ func runDaemonBody(ctx context.Context, owner *WorkerRootOwner, config core.Work
 		for {
 			select {
 			case suspended := <-externalSuspends:
-				running.acpShutdown()
+				endHarness()
 				stopFailedCoordinator(running.eventAbort, running.eventTask)
 				_, _ = running.acpTask.Join(context.Background())
 				if suspended.err != nil {
@@ -2593,14 +2608,14 @@ func runDaemonBody(ctx context.Context, owner *WorkerRootOwner, config core.Work
 					return stopPeerAndReturn(running.acpTask, running.acpShutdown, result.err, "relay coordinator failed")
 				case result.accepted != nil:
 					suspendRequest = result.accepted
-					running.acpShutdown()
+					endHarness()
 					_, _ = running.acpTask.Join(context.Background())
 					return nil
 				case parked():
 					coordinatorDone, acpDone = nil, nil
 					continue
 				}
-				running.acpShutdown()
+				endHarness()
 				acpResult, acpJoinErr = running.acpTask.Join(context.Background())
 			case <-acpDone:
 				acpResult, acpJoinErr = running.acpTask.Join(context.Background())
@@ -2618,7 +2633,7 @@ func runDaemonBody(ctx context.Context, owner *WorkerRootOwner, config core.Work
 				}
 			case <-stopping:
 				suspendRequest = relay.quiesceShutdown.closeAndWait(context.Background())
-				running.acpShutdown()
+				endHarness()
 				stopFailedCoordinator(running.eventAbort, running.eventTask)
 				_, _ = running.acpTask.Join(context.Background())
 				return nil
