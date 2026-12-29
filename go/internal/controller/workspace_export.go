@@ -20,6 +20,15 @@ import (
 
 var exportSyncDir = core.SyncDirectory
 
+// Opened for writing because FlushFileBuffers requires write access on Windows.
+func syncExportFile(path string) error {
+	f, err := os.OpenFile(path, os.O_WRONLY, 0)
+	if err != nil {
+		return err
+	}
+	return errors.Join(f.Sync(), f.Close())
+}
+
 type WorkspaceExportOptions struct {
 	Workspace, DestInstance, DestDataDir *string
 	Remove                               bool
@@ -919,6 +928,9 @@ func publishWorkspace(stage, dst core.DataLayout, ancestorsToSync []string) (pub
 	}
 	if err = os.Link(stage.Database(), dst.Database()); err != nil {
 		return false, err
+	}
+	if err = syncExportFile(dst.Database()); err != nil {
+		return true, err
 	}
 	if err = exportSyncDir(dst.Root()); err != nil {
 		return true, err

@@ -481,3 +481,35 @@ func TestWorkspaceExportMovedSession(t *testing.T) {
 		})
 	}
 }
+
+func TestWorkspaceExportPreservesHostSnapshotCache(t *testing.T) {
+	c, l := exportFixture(t)
+	schemaTestExec(t, c, `INSERT INTO host_snapshot_cache(session_id,host,sha256,path,written_at)
+ VALUES('a','local','sha-a','/cache/a.hel.zip','2026-12-28T00:00:00Z'),
+ ('other','local','sha-other','/cache/other.hel.zip','2026-12-28T00:00:00Z')`)
+	p, err := InspectWorkspaceExport(c, l, "default", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dst := core.DataLayoutAt(t.TempDir()).Database()
+	if _, err := ExportWorkspaceDatabase(l.Database(), dst, p, nil, true); err != nil {
+		t.Fatal(err)
+	}
+	if err := PurgeExportedWorkspace(l.Database(), p); err != nil {
+		t.Fatal(err)
+	}
+	var srcCount, dstCount int
+	schemaTestRow(t, c, "SELECT count(*) FROM host_snapshot_cache WHERE session_id='a'", nil, &srcCount)
+	if srcCount != 1 {
+		t.Fatalf("source host_snapshot_cache rows for purged session=%d, want 1", srcCount)
+	}
+	d, err := OpenConnectionReadOnly(dst)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d.Close()
+	schemaTestRow(t, d, "SELECT count(*) FROM host_snapshot_cache", nil, &dstCount)
+	if dstCount != 0 {
+		t.Fatalf("destination host_snapshot_cache rows=%d, want 0", dstCount)
+	}
+}
