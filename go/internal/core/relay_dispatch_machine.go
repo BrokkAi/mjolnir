@@ -20,8 +20,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 )
 
-// RetryKind is the retry's worker-owned barriers, evaluated at the same
-// serialized cut.
+// RetryKind carries the inputs specific to a retry attempt.
 //
 //sumtype:decl
 type RetryKind interface {
@@ -35,7 +34,6 @@ type RetryKindAuthentication struct {
 
 // RetryKindCapacity is Rust's RetryKind::Capacity.
 type RetryKindCapacity struct {
-	PendingClose  bool
 	DueDeadlineMs int64
 }
 
@@ -76,6 +74,15 @@ func QueuedTurnTarget(snapshot *RelaySnapshot, steer bool) RelayCommand {
 	return RelayCommandApplyQueuedFor{ActivePromptID: active, QueuedCommandID: queued}
 }
 
+// BlocksAutomaticRetry reports whether the work waits on a person or the
+// session is ending. This withdraws authentication intent and prevents a
+// due capacity retry from entering the queue.
+func (s *RelaySnapshot) BlocksAutomaticRetry() bool {
+	_, closing := s.PendingCloseBarrierID()
+	return closing || len(s.AssessmentQuestions) > 0 || s.Goal.BudgetLimited() ||
+		(s.Goal.Snapshot != nil && s.Goal.Snapshot.Status == "paused")
+}
+
 // mayRetryDispatchNow reports whether an automatic retry may enter the queue
 // at this instant.
 func mayRetryDispatchNow(snapshot *RelaySnapshot, facts ActivityFacts, kind RetryKind) bool {
@@ -89,11 +96,7 @@ func mayRetryDispatchNow(snapshot *RelaySnapshot, facts ActivityFacts, kind Retr
 		facts.CapacityRetryArmed = false
 		deadline, armed := snapshot.CapacityRetry.Deadline()
 		return armed && deadline == kind.DueDeadlineMs &&
-			len(snapshot.AssessmentQuestions) == 0 &&
-			!snapshot.Goal.BudgetLimited() &&
-			!(snapshot.Goal.Snapshot != nil && snapshot.Goal.Snapshot.Status == "paused") &&
-			QuietOf(&facts).IsYes() &&
-			!kind.PendingClose
+			!snapshot.BlocksAutomaticRetry() && QuietOf(&facts).IsYes()
 	}
 	panic(fmt.Sprintf("unknown retry kind %T", kind))
 }
