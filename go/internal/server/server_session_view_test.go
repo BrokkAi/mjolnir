@@ -19,8 +19,8 @@ func (*childListBackend) ListSubagents(context.Context, string) ([]core.Subagent
 
 // Every route that looks up one session answers from the daemon's newest view
 // when the cached watch does not list the session yet (#3367): exactly as it
-// answers when the watch lists it. Only configuration checks read the newest
-// view even on a hit (#3379).
+// answers when the watch lists it. Configuration checks (#3379) and interrupts
+// (#1803) read the newest view even on a hit.
 // A failed read of that view is a 503 with a fixed text, never "unknown
 // session", and a session neither view lists is unknown. The fake does not
 // advance the watch, so a route that re-reads the watch after the lookup
@@ -120,7 +120,7 @@ func TestASessionMissingFromTheCachedViewIsLookedUpInTheDaemonsNewestView(t *tes
 				server.options.browser.Views = func(*wiretypes.RuntimeCursor) (BrowserViews, error) {
 					switch mode {
 					case "control":
-						if route.path != s+"/resume" && route.path != "/preflight/resume" && route.path != "/moves/prepare" {
+						if route.path != s+"/interrupt-turn" && route.path != s+"/resume" && route.path != "/preflight/resume" && route.path != "/moves/prepare" {
 							t.Error("read on cache hit")
 						}
 					case "failed":
@@ -208,5 +208,78 @@ func TestAnInterruptThatCannotReadItsSessionLeavesTheHeldPromptHeld(t *testing.T
 	interrupt(http.StatusAccepted, "")
 	if !withdrawn(unknown) {
 		t.Fatal("an interrupt of an unknown session did not withdraw its held prompt")
+	}
+}
+
+// #1803: a stale idle watch refused or silently swallowed an interrupt of a running turn.
+func TestInterruptTurnUsesCurrentSessionWhenWatchLags(t *testing.T) {
+	setTurn := func(snapshot *ViewerSnapshot, running bool) {
+		session := firstSession(snapshot)
+		session.Capabilities.InterruptTurn = running
+		session.ActivityState = &core.ActivityState{Kind: core.ActivityStateIdle}
+		if running {
+			session.ActivePromptID = new("running")
+			session.ActivityState.Kind = core.ActivityStateTurn
+		}
+	}
+	for _, tc := range []struct {
+		name                   string
+		running, held, browser bool
+	}{
+		{name: "running", running: true},
+		{name: "browser running", running: true, browser: true},
+		{name: "running with held prompt", running: true, held: true},
+		{name: "idle with held prompt", held: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			server := apiOptionsWithClientState(t, &FakeBackend{}, func(snapshot *ViewerSnapshot) {
+				setTurn(snapshot, !tc.running)
+			}, absentPreferencesPath(t), nil)
+			current := sampleSnapshot()
+			current.Revision++
+			setTurn(&current, tc.running)
+			server.options.browser.Views = func(*wiretypes.RuntimeCursor) (BrowserViews, error) {
+				return BrowserViews{Current: &current}, nil
+			}
+			var hold *heldPrompt
+			if tc.held {
+				hold = server.options.heldPrompts.hold("session-1")
+				defer hold.Close()
+			}
+			path, headers, body := "/api/v1/sessions/session-1/interrupt-turn", apiBearer, ""
+			if tc.browser {
+				path = "/api/v1/actions"
+				headers = map[string]string{"Cookie": testViewerCookie(), "Content-Type": "application/json"}
+				body = `{"action":"interrupt-turn","session_id":"session-1"}`
+			}
+			done := startViewerRequest(serve(server.options), http.MethodPost, path, headers, body)
+			select {
+			case <-server.actions.Ready():
+				action := receiveAction(t, server.actions)
+				action.Reply.Send(AcceptedOutcome())
+				if !tc.running || action.Action != (ControllerActionInterruptTurn{SessionID: "session-1"}) {
+					t.Errorf("unexpected action: %#v", action.Action)
+				}
+			case response := <-done:
+				if tc.running || response.Code != http.StatusAccepted {
+					t.Errorf("interrupt returned %d %s without a controller action", response.Code, response.Body.String())
+				}
+				done = nil
+			case <-contextWithin(t).Done():
+				t.Fatal("interrupt did not respond or reach the controller")
+			}
+			if done != nil {
+				if response := awaitResponse(t, done); response.Code != http.StatusAccepted {
+					t.Errorf("interrupt returned %d %s", response.Code, response.Body.String())
+				}
+			}
+			if hold != nil {
+				select {
+				case <-hold.withdrawnReady():
+				default:
+					t.Error("held prompt was not withdrawn")
+				}
+			}
+		})
 	}
 }

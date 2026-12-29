@@ -14,6 +14,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"iter"
+	"math"
 
 	"github.com/BrokkAi/mjolnir/go/internal/modelcheck"
 	"os"
@@ -1311,6 +1312,258 @@ func TestRestartDispositionMutantsAreCaught(t *testing.T) {
 		t.Run(mutant, func(t *testing.T) {
 			t.Parallel()
 			dmMutantCheck(t, dmRestartModel{mutant: mutant}.system(), "restart_disposition")
+		})
+	}
+}
+
+// The worker first journals a batch of starts and then selects pending
+// claims. A runtime drain can advance the checkpoint cut before or after
+// other work arrives. Each decision gets the full caller-supplied limit.
+type dmClaimState struct {
+	work string
+	cut  uint64
+	one  bool
+}
+
+func (s dmClaimState) Clone() dmClaimState { return s }
+func (s dmClaimState) Key() string         { return dmLines([]any{s.work, s.cut, s.one}) }
+
+var dmCheckpointHolds = []string{"prompt", "autonomous", "settling", "acp-pending", "acp-running", "shell-pending", "shell-running"}
+
+type dmClaimModel struct{ mutant string }
+
+func (dmClaimModel) Name() string { return "claims" }
+func (dmClaimModel) Moves(s dmClaimState) iter.Seq2[string, dmClaimState] {
+	return func(yield func(string, dmClaimState) bool) {
+		if s.work == "" {
+			for _, work := range slices.Concat(dmCheckpointHolds, []string{"installed", "controls", "harness-controls", "idle", "pending", "plan", "hook", "no-barrier"}) {
+				if !yield(work, dmClaimState{work, s.cut, s.one}) {
+					return
+				}
+			}
+		}
+		if !s.one && !yield("limit to one", dmClaimState{s.work, s.cut, true}) {
+			return
+		}
+		switch s.cut {
+		case 0:
+			yield("drain to just before checkpoint", dmClaimState{s.work, 9, s.one})
+		case 9:
+			yield("drain through checkpoint", dmClaimState{s.work, 10, s.one})
+		}
+	}
+}
+
+func (m dmClaimModel) check(s dmClaimState) error {
+	snapshot := NewRelaySnapshot("claims")
+	add := func(id string, command RelayCommand, ordinal uint64, state RelayDispatchState) {
+		snapshot.Dispatches[id] = RelayDispatchRecord{Command: command, State: state}
+		snapshot.HandledCommands[id] = HandledRelayCommand{AcceptedOrdinal: ordinal}
+	}
+	const queued, pending = RelayDispatchStateQueued, RelayDispatchStatePending
+	if s.work != "no-barrier" {
+		add("later", RelayCommandBeginCheckpoint{}, 11, queued)
+		add("z-tie", RelayCommandBeginCheckpoint{}, 10, queued)
+		add("seal", RelayCommandBeginCheckpoint{}, 10, queued)
+	}
+	maximum := math.MaxInt
+	if s.one {
+		maximum = 1
+	}
+	var cut *uint64
+	if s.cut != 0 {
+		cut = &s.cut
+	}
+	start := DispatchEventSelectStarts{Maximum: maximum, MaxCheckpointOrdinal: cut}
+	claim := DispatchEventSelectClaims{Maximum: maximum, MaxCheckpointOrdinal: cut, SteeringUsesAcp: true}
+	var starts, claims []string
+	switch s.work {
+	case "":
+		if s.cut == 10 {
+			starts = []string{"seal"}
+		}
+	case "prompt":
+		if m.mutant != s.work {
+			snapshot.ActivePrompt = &ActiveRelayPrompt{CommandID: "active"}
+		}
+	case "autonomous":
+		if m.mutant != s.work {
+			snapshot.HarnessTurn = &StoredHarnessTurn{}
+		}
+	case "settling":
+		if m.mutant != s.work {
+			snapshot.Steering = &SteeringOperation{Status: SteeringStatusPending}
+		}
+	case "acp-pending", "acp-running", "shell-pending", "shell-running":
+		// A missing receipt prevents selection but does not make a busy relay idle.
+		if m.mutant != s.work {
+			command := dmPrompt()
+			if strings.HasPrefix(s.work, "shell") {
+				command = RelayCommandRunUserShell{}
+			}
+			state := pending
+			if strings.HasSuffix(s.work, "running") {
+				state = RelayDispatchStateInFlight
+			}
+			snapshot.Dispatches["busy"] = RelayDispatchRecord{Command: command, State: state}
+		}
+	case "installed":
+		add("seal", RelayCommandBeginCheckpoint{}, 10, pending)
+		add("earlier", RelayCommandGoalControl{}, 2, pending)
+		add("later-goal", RelayCommandGoalControl{}, 13, queued)
+		if m.mutant != "installed" {
+			snapshot.CheckpointBarrier = ptrTo("seal")
+		}
+		if s.cut == 10 {
+			claims = []string{"seal"}
+		}
+	case "controls":
+		snapshot.ActivePrompt = &ActiveRelayPrompt{CommandID: "active"}
+		if m.mutant != "active-order" {
+			snapshot.HandledCommands["active"] = HandledRelayCommand{AcceptedOrdinal: 3}
+		}
+		add("clear", RelayCommandClearContext{}, 1, queued)
+		add("early", dmClose(), 2, queued)
+		add("late", dmClose(), 4, queued)
+		add("steer", RelayCommandSteer{}, 5, queued)
+		add("for", RelayCommandCancelTurnFor{}, 6, queued)
+		add("apply", RelayCommandApplyQueuedFor{}, 7, queued)
+		add("equal", RelayCommandCancelTurnFor{}, 10, queued)
+		add("after", RelayCommandCancelTurnFor{}, 11, queued)
+		add("cancel", RelayCommandCancelTurn{}, 12, queued)
+		add("exact", RelayCommandCancelTurnTarget{}, 13, queued)
+		add("goal", RelayCommandGoalControl{}, 14, queued)
+		starts = []string{"early", "steer", "for", "apply", "cancel", "exact", "goal"}
+	case "harness-controls":
+		if m.mutant != "prompt-only" {
+			snapshot.HarnessTurn = &StoredHarnessTurn{}
+		}
+		add("clear", RelayCommandClearContext{}, 1, queued)
+		add("cancel", RelayCommandCancelTurn{}, 12, queued)
+		add("exact", RelayCommandCancelTurnTarget{}, 13, queued)
+		starts = []string{"cancel", "exact"}
+	case "idle":
+		add("clear", RelayCommandClearContext{}, 5, queued)
+		add("restore", RelayCommandRestoreExecutionMode{}, 1, queued)
+		add("shell", RelayCommandRunUserShell{}, 2, queued)
+		add("late", RelayCommandCancelTurn{}, 12, queued)
+		add("goal", RelayCommandGoalControl{}, 13, queued)
+		starts = []string{"clear", "goal"}
+	case "no-barrier":
+		// Missing receipts and the strict upper bound still apply without a barrier.
+		add("unaccepted", RelayCommandGoalControl{}, 1, queued)
+		if m.mutant != "receipt" {
+			delete(snapshot.HandledCommands, "unaccepted")
+		}
+		add("clear", RelayCommandClearContext{}, 12, queued)
+		add("last", dmClose(), math.MaxUint64, queued)
+		starts = []string{"clear"}
+	case "pending":
+		// Older pending work competes with starts for the claim limit.
+		add("old", RelayCommandGoalControl{}, 1, pending)
+		add("z", RelayCommandGoalControl{}, 2, queued)
+		add("a", RelayCommandGoalControl{}, 2, queued)
+		starts = []string{"a", "z"}
+		claims = []string{"old", "a", "z"}
+	case "plan", "hook":
+		add("steer", RelayCommandSteer{}, 1, pending)
+		add("prompt", dmPrompt(), 2, pending)
+		add("goal", RelayCommandGoalControl{}, 3, pending)
+		if s.work == "plan" {
+			if m.mutant != "plan" {
+				snapshot.Config = map[string]string{PlanRecoveryID: string(AskPlan)}
+			}
+			claims = []string{"goal"}
+		} else {
+			claim.SteeringUsesAcp = m.mutant == "hook"
+			claims = []string{"prompt", "goal"}
+		}
+	}
+	if claims == nil {
+		claims = starts
+	}
+	if s.one && len(starts) > 1 {
+		starts = starts[:1]
+	}
+	if s.one && len(claims) > 1 {
+		claims = claims[:1]
+	}
+	switch m.mutant {
+	case "start-cut":
+		start.MaxCheckpointOrdinal = ptrTo(uint64(10))
+	case "claim-cut":
+		claim.MaxCheckpointOrdinal = ptrTo(uint64(10))
+	case "start-limit":
+		start.Maximum = math.MaxInt
+	case "claim-limit":
+		claim.Maximum = math.MaxInt
+	case "no-bypass", "no-exact":
+		if s.work == "controls" {
+			id := "cancel"
+			if m.mutant == "no-exact" {
+				id = "exact"
+			}
+			add(id, RelayCommandCancelTurnFor{}, snapshot.HandledCommands[id].AcceptedOrdinal, queued)
+		}
+	case "goal-waits":
+		if s.work == "idle" {
+			add("goal", dmClose(), 13, queued)
+		}
+	case "cross-checkpoint":
+		if s.work == "controls" {
+			add("after", RelayCommandCancelTurn{}, 11, queued)
+		}
+	case "no-clear-hold":
+		if s.work == "controls" {
+			add("clear", dmClose(), 1, queued)
+		}
+	case "tie-break":
+		if s.work == "pending" {
+			snapshot.HandledCommands["z"] = HandledRelayCommand{AcceptedOrdinal: 1}
+		}
+	}
+	ids := dsStep(&snapshot, start).(DispatchEffectStartCommands).CommandIDs
+	if !slices.Equal(ids, starts) {
+		return fmt.Errorf("start %v, want %v", ids, starts)
+	}
+	for i, id := range ids {
+		if m.mutant != "stale-snapshot" {
+			if err := snapshot.ApplyCommandStarted(id, 0, 20+uint64(i)); err != nil {
+				return err
+			}
+		}
+	}
+	got := dsStep(&snapshot, claim).(DispatchEffectClaimable).Claims
+	var want []DispatchClaimable
+	for _, id := range claims {
+		want = append(want, DispatchClaimable{CommandID: id, Ordinal: snapshot.HandledCommands[id].AcceptedOrdinal})
+	}
+	if !slices.Equal(got, want) {
+		return fmt.Errorf("claim %v, want %v", got, want)
+	}
+	return nil
+}
+
+func (m dmClaimModel) system() *modelcheck.System[dmClaimState] {
+	return modelcheck.New(dmClaimState{}).Actor(m).Invariant("claim_order", m.check)
+}
+
+func TestQueuedStartsPrecedePendingClaimSelection(t *testing.T) {
+	t.Parallel()
+	sys := dmClaimModel{}.system().Acyclic("settles")
+	sys.Reachable("limited_claim_at_cut", func(s dmClaimState) bool { return s.one && s.cut == 10 && s.work == "pending" })
+	dmCheck(t, sys, "limited_claim_at_cut")
+}
+
+func TestClaimOrderMutantsAreCaught(t *testing.T) {
+	t.Parallel()
+	for _, mutant := range slices.Concat(dmCheckpointHolds, []string{
+		"installed", "active-order", "plan", "hook", "start-cut", "claim-cut", "start-limit", "claim-limit",
+		"no-bypass", "goal-waits", "no-exact", "cross-checkpoint", "no-clear-hold", "tie-break", "receipt", "stale-snapshot", "prompt-only",
+	}) {
+		t.Run(mutant, func(t *testing.T) {
+			t.Parallel()
+			dmMutantCheck(t, dmClaimModel{mutant: mutant}.system(), "claim_order")
 		})
 	}
 }

@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"math"
 	"slices"
 	"testing"
 
@@ -347,6 +348,11 @@ type DispatchEventSteeringTransition struct{ Transition SteeringEvent }
 
 type DispatchEventFinalizeSteering struct{}
 
+type DispatchEventSelectStarts struct {
+	Maximum              int
+	MaxCheckpointOrdinal *uint64
+}
+
 // DispatchEventSelectClaims: MaxCheckpointOrdinal is Rust's Option<u64>.
 type DispatchEventSelectClaims struct {
 	Maximum              int
@@ -396,6 +402,7 @@ func (DispatchEventAutomaticSteerCheckpoint) isDispatchEvent() {}
 func (DispatchEventAutomaticSteerClose) isDispatchEvent()      {}
 func (DispatchEventSteeringTransition) isDispatchEvent()       {}
 func (DispatchEventFinalizeSteering) isDispatchEvent()         {}
+func (DispatchEventSelectStarts) isDispatchEvent()             {}
 func (DispatchEventSelectClaims) isDispatchEvent()             {}
 func (DispatchEventInterrupt) isDispatchEvent()                {}
 func (DispatchEventValidateCompletion) isDispatchEvent()       {}
@@ -441,6 +448,8 @@ type DispatchClaimable struct {
 	CommandID string
 }
 
+type DispatchEffectStartCommands struct{ CommandIDs []string }
+
 type DispatchEffectClaimable struct{ Claims []DispatchClaimable }
 
 // DispatchEffectQueuePromotion opens the queue. A nil ID means the queue
@@ -483,6 +492,7 @@ func (DispatchEffectReply) isDispatchEffect()                         {}
 func (DispatchEffectInterrupted) isDispatchEffect()                   {}
 func (DispatchEffectCompletionValidation) isDispatchEffect()          {}
 func (DispatchEffectOutcome) isDispatchEffect()                       {}
+func (DispatchEffectStartCommands) isDispatchEffect()                 {}
 func (DispatchEffectClaimable) isDispatchEffect()                     {}
 func (DispatchEffectQueuePromotion) isDispatchEffect()                {}
 func (DispatchEffectSteerValid) isDispatchEffect()                    {}
@@ -523,6 +533,78 @@ func (snapshot *RelaySnapshot) AcceptedCommandIDs(keep func(RelayDispatchRecord)
 		return cmp.Or(ordinals, cmp.Compare(a, b))
 	})
 	return ids
+}
+
+func (snapshot *RelaySnapshot) EffectfulCommandInProgress() bool {
+	for _, dispatch := range snapshot.Dispatches {
+		if (RelayCommandIsEffectfulACP(dispatch.Command) || RelayCommandIsEffectfulUserShell(dispatch.Command)) &&
+			(dispatch.State == RelayDispatchStatePending || dispatch.State == RelayDispatchStateInFlight) {
+			return true
+		}
+	}
+	return false
+}
+
+func (snapshot *RelaySnapshot) NextQueuedCheckpoint() (string, uint64, bool) {
+	ids := snapshot.AcceptedCommandIDs(func(dispatch RelayDispatchRecord) bool {
+		_, checkpoint := dispatch.Command.(RelayCommandBeginCheckpoint)
+		return checkpoint && dispatch.State == RelayDispatchStateQueued
+	})
+	if len(ids) == 0 {
+		return "", 0, false
+	}
+	return ids[0], snapshot.HandledCommands[ids[0]].AcceptedOrdinal, true
+}
+
+func selectStarts(snapshot *RelaySnapshot, event DispatchEventSelectStarts) []string {
+	if snapshot.CheckpointBarrier != nil || event.Maximum == 0 {
+		return nil
+	}
+	barrier, ordinal, queued := snapshot.NextQueuedCheckpoint()
+	if !queued {
+		ordinal = math.MaxUint64
+	}
+	controls := snapshot.queuedControlsBefore(ordinal)
+	if len(controls) > 0 {
+		return controls[:min(len(controls), event.Maximum)]
+	}
+	if queued && event.MaxCheckpointOrdinal != nil && ordinal <= *event.MaxCheckpointOrdinal &&
+		!snapshot.EffectfulCommandInProgress() && !snapshot.TurnInProgress() &&
+		(snapshot.Steering == nil || !snapshot.Steering.IsSettling()) {
+		return []string{barrier}
+	}
+	return nil
+}
+
+func (snapshot *RelaySnapshot) queuedControlsBefore(before uint64) []string {
+	ids := snapshot.AcceptedCommandIDs(func(dispatch RelayDispatchRecord) bool {
+		return dispatch.State == RelayDispatchStateQueued &&
+			RelayCommandIsEffectfulACP(dispatch.Command) && !RelayCommandIsQueueEntry(dispatch.Command)
+	})
+	activeOrdinal := uint64(math.MaxUint64)
+	if active := snapshot.ActivePrompt; active != nil {
+		if handled, ok := snapshot.HandledCommands[active.CommandID]; ok {
+			activeOrdinal = handled.AcceptedOrdinal
+		}
+	}
+	running := snapshot.TurnInProgress()
+	return slices.DeleteFunc(ids, func(id string) bool {
+		accepted := snapshot.HandledCommands[id].AcceptedOrdinal
+		// Only controls operating on the running turn may follow the
+		// active prompt. Fewer still may cross a queued checkpoint.
+		switch snapshot.Dispatches[id].Command.(type) {
+		case RelayCommandGoalControl:
+			return false
+		case RelayCommandCancelTurn, RelayCommandCancelTurnTarget:
+			return !running && accepted >= before
+		case RelayCommandSteer, RelayCommandCancelTurnFor, RelayCommandApplyQueuedFor:
+			return accepted >= before
+		case RelayCommandClearContext:
+			return running || accepted >= before
+		default:
+			return accepted > activeOrdinal || accepted >= before
+		}
+	})
 }
 
 // The durable target survives until the control completes, even if the
@@ -802,20 +884,17 @@ func DispatchStep(machine *DispatchMachine, event DispatchEvent) []DispatchEffec
 		default:
 		}
 		return []DispatchEffect{effect}
+	case DispatchEventSelectStarts:
+		return []DispatchEffect{DispatchEffectStartCommands{CommandIDs: selectStarts(machine.snapshot(), event)}}
 	case DispatchEventSelectClaims:
 		snapshot := machine.snapshot()
 		barrier := snapshot.CheckpointBarrier
 		var claimable []DispatchClaimable
-		ids := make([]string, 0, len(snapshot.Dispatches))
-		for id := range snapshot.Dispatches {
-			ids = append(ids, id)
-		}
-		slices.Sort(ids)
+		ids := snapshot.AcceptedCommandIDs(func(dispatch RelayDispatchRecord) bool {
+			return dispatch.State == RelayDispatchStatePending
+		})
 		for _, id := range ids {
 			dispatch := snapshot.Dispatches[id]
-			if dispatch.State != RelayDispatchStatePending {
-				continue
-			}
 			// A prompt may already have been promoted before Plan restoration failed.
 			_, steer := dispatch.Command.(RelayCommandSteer)
 			if snapshot.PlanDecisionPending() && (steer || RelayCommandIsQueueEntry(dispatch.Command)) {
@@ -824,10 +903,7 @@ func DispatchStep(machine *DispatchMachine, event DispatchEvent) []DispatchEffec
 			if !event.SteeringUsesAcp && steer {
 				continue
 			}
-			handled, ok := snapshot.HandledCommands[id]
-			if !ok {
-				continue
-			}
+			handled := snapshot.HandledCommands[id]
 			if barrier != nil {
 				if id != *barrier {
 					continue
@@ -838,15 +914,6 @@ func DispatchStep(machine *DispatchMachine, event DispatchEvent) []DispatchEffec
 			}
 			claimable = append(claimable, DispatchClaimable{Ordinal: handled.AcceptedOrdinal, CommandID: id})
 		}
-		slices.SortStableFunc(claimable, func(a, b DispatchClaimable) int {
-			switch {
-			case a.Ordinal < b.Ordinal:
-				return -1
-			case a.Ordinal > b.Ordinal:
-				return 1
-			}
-			return 0
-		})
 		if len(claimable) > event.Maximum {
 			claimable = claimable[:event.Maximum]
 		}

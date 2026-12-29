@@ -1680,9 +1680,10 @@ func (r *DurableRelay) ensureInitialCommandsSucceeded() error {
 		}
 		receipt, ok := r.snapshot.HandledCommands[initial.CommandID]
 		if ok && receipt.Failure != nil {
-			// A typed startup failure: the worker exits with it in
-			// worker-exit.json before the brief is released.
+			// Even if the refusal mentions a full disk, restarting after
+			// space returns only reads this same terminal receipt.
 			return core.WorkerHarnessStartupFailure{
+				NoSpace: new(false),
 				Message: fmt.Sprintf("initial worker command %s (%s) failed: %s",
 					initial.CommandID, relayCommandKindDebug(core.RelayCommandKindOf(initial.Command)), *receipt.Failure),
 			}

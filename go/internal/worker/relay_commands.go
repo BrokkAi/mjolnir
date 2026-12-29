@@ -988,7 +988,7 @@ func (r *DurableRelay) admitInPlaceHarnessRestart(operationID, expectedStoreID s
 	if refusal := r.quiescedRejection(); refusal != nil {
 		return 0, refusal
 	}
-	if r.turnInProgress() || r.effectfulCommandInProgress() {
+	if r.turnInProgress() || r.snapshot.EffectfulCommandInProgress() {
 		return 0, relayProtocolRefusal(core.RelayErrorCodeInvalidState,
 			"cannot restart harness in place while a turn or effectful command is in progress", true)
 	}
@@ -1947,37 +1947,17 @@ func (r *DurableRelay) ClaimPendingCommandsWithCheckpointLimit(acpSessionConfigu
 			}
 		}
 	}
-	if r.snapshot.CheckpointBarrier == nil {
-		if barrierID, barrierOrdinal, ok := r.nextQueuedCheckpoint(); ok {
-			earlierControls := r.queuedControlsBefore(barrierOrdinal)
-			if len(earlierControls) > 0 {
-				if len(earlierControls) > maximum {
-					earlierControls = earlierControls[:maximum]
-				}
-				if err := r.startQueuedControls(earlierControls); err != nil {
-					return nil, err
-				}
-				// Checkpoint admission and command promotion use the same
-				// relay-owned turn-boundary predicate.
-			} else if maxCheckpointOrdinal != nil && barrierOrdinal <= *maxCheckpointOrdinal &&
-				!r.effectfulCommandInProgress() &&
-				!(r.snapshot.Steering != nil && r.snapshot.Steering.IsSettling()) &&
-				!r.turnInProgress() {
-				if _, err := r.appendRelayEvent(&barrierID, core.RelayObservationCommandStarted{
-					CommandID:   barrierID,
-					StartedAtMs: core.EpochMillis(),
-				}); err != nil {
-					return nil, err
-				}
-			}
-		} else {
-			controls := r.queuedControlsBefore(math.MaxUint64)
-			if len(controls) > maximum {
-				controls = controls[:maximum]
-			}
-			if err := r.startQueuedControls(controls); err != nil {
-				return nil, err
-			}
+	startMachine := core.DispatchMachineBorrowed(&r.snapshot)
+	starts := dispatchLastEffect(core.DispatchStep(&startMachine, core.DispatchEventSelectStarts{
+		Maximum:              maximum,
+		MaxCheckpointOrdinal: maxCheckpointOrdinal,
+	})).(core.DispatchEffectStartCommands)
+	for _, id := range starts.CommandIDs {
+		if _, err := r.appendRelayEvent(&id, core.RelayObservationCommandStarted{
+			CommandID:   id,
+			StartedAtMs: core.EpochMillis(),
+		}); err != nil {
+			return nil, err
 		}
 	}
 
@@ -2247,7 +2227,7 @@ func (r *DurableRelay) automaticSteerActivePrompt() bool {
 	if _, ok := cheap.(core.DispatchEffectAutomaticSteerNeedsCheckpoint); !ok {
 		return false
 	}
-	_, _, queuedCheckpoint := r.nextQueuedCheckpoint()
+	_, _, queuedCheckpoint := r.snapshot.NextQueuedCheckpoint()
 	checkpoint := dispatchLastEffect(core.DispatchStep(&machine, core.DispatchEventAutomaticSteerCheckpoint{Pending: queuedCheckpoint}))
 	if _, ok := checkpoint.(core.DispatchEffectAutomaticSteerNeedsClose); !ok {
 		return false
@@ -2365,7 +2345,7 @@ func (r *DurableRelay) ClaimPendingUserShellCommandsUpTo(maximumRuns int) ([]cor
 		return nil, nil
 	}
 	barrierOrdinal := uint64(math.MaxUint64)
-	if _, ordinal, ok := r.nextQueuedCheckpoint(); ok {
+	if _, ordinal, ok := r.snapshot.NextQueuedCheckpoint(); ok {
 		barrierOrdinal = ordinal
 	}
 	cancelledShells := map[string]struct{}{}
@@ -2440,115 +2420,6 @@ func (r *DurableRelay) ClaimPendingUserShellCommandsUpTo(maximumRuns int) ([]cor
 		}
 	}
 	return claimed, nil
-}
-
-func (r *DurableRelay) startQueuedControls(commandIDs []string) error {
-	for _, commandID := range commandIDs {
-		id := commandID
-		if _, err := r.appendRelayEvent(&id, core.RelayObservationCommandStarted{
-			CommandID:   commandID,
-			StartedAtMs: core.EpochMillis(),
-		}); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
-func (r *DurableRelay) queuedControlsBefore(beforeOrdinal uint64) []string {
-	var activePromptOrdinal *uint64
-	if active := r.snapshot.ActivePrompt; active != nil {
-		if handled, ok := r.snapshot.HandledCommands[active.CommandID]; ok {
-			ordinal := handled.AcceptedOrdinal
-			activePromptOrdinal = &ordinal
-		}
-	}
-	type control struct {
-		accepted  uint64
-		commandID string
-	}
-	var controls []control
-	for _, commandID := range slices.Sorted(maps.Keys(r.snapshot.Dispatches)) {
-		dispatch := r.snapshot.Dispatches[commandID]
-		if dispatch.State != core.RelayDispatchStateQueued ||
-			!core.RelayCommandIsEffectfulACP(dispatch.Command) ||
-			core.RelayCommandIsQueueEntry(dispatch.Command) {
-			continue
-		}
-		handled, ok := r.snapshot.HandledCommands[commandID]
-		if !ok {
-			continue
-		}
-		accepted := handled.AcceptedOrdinal
-		// Preserve controls accepted before the active prompt (they must
-		// reach ACP first), but keep later controls queued until that prompt
-		// finishes, apart from controls that operate on the running turn.
-		if activePromptOrdinal != nil && accepted > *activePromptOrdinal {
-			switch dispatch.Command.(type) {
-			case core.RelayCommandSteer, core.RelayCommandCancelTurnFor,
-				core.RelayCommandCancelTurnTarget, core.RelayCommandApplyQueuedFor, core.RelayCommandCancelTurn,
-				core.RelayCommandGoalControl:
-			default:
-				continue
-			}
-		}
-		runningTurn := r.turnInProgress()
-		// Context clearing must also wait for the running turn.
-		if _, clear := dispatch.Command.(core.RelayCommandClearContext); runningTurn && clear {
-			continue
-		}
-		cancelTurn := false
-		switch dispatch.Command.(type) {
-		case core.RelayCommandCancelTurn, core.RelayCommandCancelTurnTarget:
-			cancelTurn = true
-		default:
-		}
-		_, goalControl := dispatch.Command.(core.RelayCommandGoalControl)
-		if accepted < beforeOrdinal || (runningTurn && cancelTurn) || goalControl {
-			controls = append(controls, control{accepted: accepted, commandID: commandID})
-		}
-	}
-	slices.SortStableFunc(controls, func(a, b control) int { return cmp.Compare(a.accepted, b.accepted) })
-	ids := make([]string, 0, len(controls))
-	for _, control := range controls {
-		ids = append(ids, control.commandID)
-	}
-	return ids
-}
-
-func (r *DurableRelay) effectfulCommandInProgress() bool {
-	for _, dispatch := range r.snapshot.Dispatches {
-		if (core.RelayCommandIsEffectfulACP(dispatch.Command) || core.RelayCommandIsEffectfulUserShell(dispatch.Command)) &&
-			(dispatch.State == core.RelayDispatchStatePending || dispatch.State == core.RelayDispatchStateInFlight) {
-			return true
-		}
-	}
-	return false
-}
-
-// nextQueuedCheckpoint is the earliest accepted queued checkpoint barrier
-// and its accepted ordinal.
-func (r *DurableRelay) nextQueuedCheckpoint() (string, uint64, bool) {
-	var (
-		best     string
-		ordinal  uint64
-		hasFound bool
-	)
-	for _, commandID := range slices.Sorted(maps.Keys(r.snapshot.Dispatches)) {
-		dispatch := r.snapshot.Dispatches[commandID]
-		if _, checkpoint := dispatch.Command.(core.RelayCommandBeginCheckpoint); !checkpoint ||
-			dispatch.State != core.RelayDispatchStateQueued {
-			continue
-		}
-		handled, ok := r.snapshot.HandledCommands[commandID]
-		if !ok {
-			continue
-		}
-		if !hasFound || handled.AcceptedOrdinal < ordinal {
-			best, ordinal, hasFound = commandID, handled.AcceptedOrdinal, true
-		}
-	}
-	return best, ordinal, hasFound
 }
 
 func (r *DurableRelay) turnHandedBack(completed string) bool {
