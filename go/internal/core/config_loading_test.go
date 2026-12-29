@@ -216,3 +216,74 @@ func TestConfigLoadFromMissingAndUnreadable(t *testing.T) {
 		t.Fatalf("read error missing path: %v", err)
 	}
 }
+
+func TestSameOrOverlappingStoreDirs(t *testing.T) {
+	root := t.TempDir()
+	src := filepath.Join(root, "store")
+	if err := os.MkdirAll(filepath.Join(src, "sessions"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := SameOrOverlappingStoreDirs(src, filepath.Join(src, "instances", "other")); err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{
+		root,
+		src,
+		filepath.Join(src, "instances"),
+		filepath.Join(src, "instances", "other", "sessions", "s1", "attachments", "export"),
+		filepath.Join(src, ".mj-workspace-export-stage.backup"),
+		filepath.Join(src, "tool-details", "missing"),
+		filepath.Join(src, "sessions"),
+	} {
+		if SameOrOverlappingStoreDirs(src, path) == nil {
+			t.Error(path)
+		}
+	}
+	alias := filepath.Join(root, "alias")
+	if err := os.Symlink(filepath.Join(src, "sessions"), alias); err == nil {
+		if SameOrOverlappingStoreDirs(src, filepath.Join(alias, "missing", "new")) == nil {
+			t.Fatal("accepted symlink into source")
+		}
+		resolved, err := ResolveStoreRoot(filepath.Join(alias, "missing", "new"))
+		if err != nil || !strings.HasSuffix(resolved, filepath.Join("sessions", "missing", "new")) {
+			t.Fatalf("ResolveStoreRoot: %q, %v", resolved, err)
+		}
+	}
+	dangling := filepath.Join(root, "dangling")
+	if err := os.Symlink(filepath.Join(root, "absent"), dangling); err == nil {
+		if _, err := ResolveStoreRoot(filepath.Join(dangling, "child")); err == nil {
+			t.Fatal("accepted dangling symlink")
+		}
+	}
+}
+
+func TestNamedInstanceDataLayout(t *testing.T) {
+	t.Setenv("MJ_INSTANCE", "source")
+	t.Setenv("MJ_DATA_DIR", t.TempDir())
+	dst, err := NamedInstanceDataLayout("dst")
+	if err != nil || dst.Root() != filepath.Join(defaultDataDir(), "instances", "dst") {
+		t.Fatal(dst, err)
+	}
+}
+
+func TestRecoveryCommandsUseCurrentInstance(t *testing.T) {
+	for instance, command := range map[string]string{"": "mj", "-work": "mj --instance=-work"} {
+		t.Setenv(InstanceEnv, instance)
+		fence := StoreFenced{IsCopy: true}
+		if got := fence.Error(); strings.Count(got, "`"+command+" daemon unfence`") != 2 {
+			t.Errorf("instance %q, fence instructions and agent warning: %s", instance, got)
+		}
+		move := MovePreparation{SourceRecovery: &MoveRecoveryNotice{}, SourceTargetTemplateID: "source"}
+		move.Selection.SessionID = "s"
+		for _, target := range []string{"source", "other"} {
+			move.Selection.TargetTemplateID = &target
+			want := target
+			if target == "source" {
+				want = "<target>"
+			}
+			if got, ok := move.RecoveryHint(); !ok || !strings.Contains(got, "`"+command+" resume --session s --target "+want+"`") {
+				t.Errorf("instance %q, target %q, recovery hint: %s", instance, target, got)
+			}
+		}
+	}
+}

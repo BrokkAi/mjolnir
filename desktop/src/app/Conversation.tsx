@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, type ReactNode } from 'react';
 import { AlertTriangle, ArrowLeft, Bot, Eye, FileDiff, GitBranch, LoaderCircle, Play, RefreshCw, X } from 'lucide-react';
 import { isSummaryRow } from '@/api/types';
-import { containerUpgradeHoldText } from '@/features/lifecycle/ContainerUpgradeHold';
+import { recoveryHoldText } from '@/features/lifecycle/ContainerUpgradeHold';
 import type { SessionRow, ViewerSession } from '@/api/types';
 import { transitionLabel } from '@/features/dashboard/SessionCard';
 import { Composer, configSelection } from '@/features/conversation/Composer';
@@ -296,7 +296,7 @@ export function Conversation({ sessionId, pane }: { sessionId: string; pane: 'ma
         </>
       ) : (
         <p className="shrink-0 border-t border-line bg-surface px-3 py-3 text-center text-[12px] text-muted">
-          {(session && containerUpgradeHoldText(session)) ?? (session && isHistoryOnly(session)
+          {(session && recoveryHoldText(session)) ?? (session && isHistoryOnly(session)
             ? t('This session has stopped. Its stored history is shown read-only.')
             : detail
               ? notLiveMessage(detail)

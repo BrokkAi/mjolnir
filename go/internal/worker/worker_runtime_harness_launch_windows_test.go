@@ -29,7 +29,7 @@ func TestAmbientPathOverrideIsCaseInsensitiveAndResolvesBridge(t *testing.T) {
 		s.Environment = maps.Clone(s.Environment)
 		s.Args = append([]string(nil), s.Args...)
 		s.ExcludedEnvironment = append([]string(nil), s.ExcludedEnvironment...)
-		return prepareHarnessPrivateLaunch(context.Background(), core.HarnessKindKimi, core.HarnessRuntimePolicyAmbient, core.ExecutionPolicyConfiguredApprovals, s)
+		return PrepareHarnessLaunch(context.Background(), core.HarnessKindKimi, core.HarnessRuntimePolicyAmbient, core.ExecutionPolicyConfiguredApprovals, s)
 	}
 	prepared, err := prepare(spec)
 	if err != nil {

@@ -170,9 +170,53 @@ func editStagedHarnessTOML(home string, edit func(map[string]any, string) (bool,
 
 const kimiManagedMCPRule = "Mjolnir managed MCP tool"
 
+// The marker lives only in the staged home. Never claim a user exclusion.
+func reconcileKimiQuestion(config map[string]any, disable bool) bool {
+	const marker = "mjolnir_disabled_question"
+	const question = "AskUserQuestion"
+	tools, ok := config["tools"].(map[string]any)
+	if !ok {
+		if config["tools"] != nil || !disable {
+			return false
+		}
+		tools = map[string]any{}
+		config["tools"] = tools
+	}
+	if tools[marker] != nil && tools[marker] != true {
+		return false
+	}
+	if !disable && tools[marker] != true {
+		return false
+	}
+	disabled, ok := stagedTOMLArray(tools, "disabled")
+	if !ok {
+		return false
+	}
+	for _, name := range disabled {
+		if _, ok := name.(string); !ok {
+			return false
+		}
+	}
+	index := slices.Index(disabled, question)
+	if disable {
+		if index >= 0 {
+			return false
+		}
+		tools["disabled"] = append(disabled, question)
+		tools[marker] = true
+	} else {
+		delete(tools, marker)
+		if index >= 0 {
+			tools["disabled"] = slices.Delete(disabled, index, index+1)
+		}
+	}
+	return true
+}
+
 // configureKimiMCPRules reconciles only Mjolnir's rules in the staged home.
 func configureKimiMCPRules(home string, spec *LaunchSpec) error {
 	return editStagedHarnessTOML(home, func(config map[string]any, path string) (bool, error) {
+		_, hadPermission := config["permission"]
 		permission, err := permissionTable(config, path)
 		if err != nil {
 			return false, err
@@ -199,8 +243,12 @@ func configureKimiMCPRules(home string, spec *LaunchSpec) error {
 				}
 			}
 		}
+		changed := reconcileKimiQuestion(config, spec.offersDecisions())
 		if slices.EqualFunc(rules, kept, reflect.DeepEqual) {
-			return false, nil
+			if !hadPermission {
+				delete(config, "permission")
+			}
+			return changed, nil
 		}
 		permission["rules"] = kept
 		return true, nil

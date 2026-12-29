@@ -308,7 +308,7 @@ func runImage(ctx context.Context, args imageArgs) error {
 			if followErr != nil {
 				return followErr
 			}
-			return l10n.Errorf("unknown image operation on the current daemon; rerun mj image build")
+			return l10n.Errorf("unknown image operation on the current daemon; rerun %s", core.MjCommand("image build"))
 		}
 		fmt.Fprintln(os.Stderr, l10n.T("The daemon was replaced; resubmitting this reproducible image operation once."))
 		api = next
@@ -346,7 +346,7 @@ func printImageResult(result *client.ImageResult, status bool) error {
 // image, and whether it matches the current recipe.
 func renderImageStatus(status []client.ImageStatus) string {
 	if len(status) == 0 {
-		return "No project images are recorded. Run mj image build to publish one.\n"
+		return fmt.Sprintf("No project images are recorded. Run %s to publish one.\n", core.MjCommand("image build"))
 	}
 	var out strings.Builder
 	for _, entry := range status {

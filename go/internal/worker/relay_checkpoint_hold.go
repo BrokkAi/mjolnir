@@ -105,6 +105,13 @@ func (r *DurableRelay) WorkerWritesHeld() bool {
 		(r.holdEndedFor == nil || *r.holdEndedFor != *barrier)
 }
 
+// workerReserved excludes local admissions while a checkpoint or a
+// replacement holds the relay. Called only on the relay writer.
+func (r *DurableRelay) workerReserved() bool {
+	return r.isQuiesced() || r.checkpointOnly || r.snapshot.Execution == core.RelayExecutionStateClosed ||
+		r.snapshot.CheckpointBarrier != nil || r.pendingCheckpointBarrier()
+}
+
 // closeCutRefusal is why a Close at this cut must be refused, or false when
 // the cut is still the one the barrier made. The only place Close acceptance
 // reads the cut: the barrier, its ready cursor, the journal frontier, and
@@ -174,6 +181,7 @@ func (r *DurableRelay) mailboxAtCut() core.CanonicalMailbox {
 	}
 	pendingEvents = append(pendingEvents, r.snapshot.PendingMailboxEvents...)
 	return core.CanonicalMailbox{
+		ScheduledWakes:       core.DeepClone(r.snapshot.ScheduledWakes),
 		PendingEvents:        pendingEvents,
 		DeliveredEventKeys:   maps.Clone(r.snapshot.DeliveredMailboxEventKeys),
 		ReleasedFinishedKeys: slices.Clone(r.snapshot.ReleasedFinishedKeys),

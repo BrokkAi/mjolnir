@@ -99,7 +99,7 @@ func TestHistoryOnlyEligibilityBeforeSuspendPin(t *testing.T) {
 		if mirror.Generation != 1 || mirror.BuildDir != "prior" {
 			t.Errorf("%s: published %d/%s, want 1/prior", when, mirror.Generation, mirror.BuildDir)
 		}
-		verified, err := verifyPublishedMirror(mirror, restoreScopeGitOnly)
+		verified, err := verifyPublishedMirror(t.Context(), mirror, restoreScopeGitOnly)
 		if err != nil || !holdsCopiedGit(verified.Manifest()) {
 			t.Errorf("%s: prior Git unreadable: %v", when, err)
 		}

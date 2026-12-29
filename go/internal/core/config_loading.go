@@ -356,14 +356,28 @@ func InstanceName() (string, bool) {
 	return trimmed, trimmed != ""
 }
 
-// MjCommand formats a suggested command for the current instance. Startup
-// validates the name with ValidateID, allowing only ASCII letters, digits,
+// MjCommand formats a suggested command for the current instance.
+func MjCommand(arguments string) string {
+	instance, _ := InstanceName()
+	return MjCommandForInstance(instance, arguments)
+}
+
+// MjProfileOption keeps a leading dash in a profile ID from starting a new flag.
+func MjProfileOption(id string) string {
+	if strings.HasPrefix(id, "-") {
+		return "--profile=" + id
+	}
+	return "--profile " + id
+}
+
+// MjCommandForInstance formats a command for a specific instance, such as
+// the destination of a workspace export. ValidateID allows only ASCII letters, digits,
 // '.', '-' and '_', so the instance name needs no shell quoting. The name is
 // joined with '=' so one that begins with '-' parses as the option's value
 // rather than as another flag.
-func MjCommand(arguments string) string {
+func MjCommandForInstance(instance, arguments string) string {
 	command := "mj"
-	if instance, ok := InstanceName(); ok {
+	if instance != "" {
 		command += " --instance=" + instance
 	}
 	if arguments != "" {
@@ -949,4 +963,76 @@ func decodeTOMLDocument(text string) (map[string]any, error) {
 		document = map[string]any{}
 	}
 	return document, nil
+}
+
+func NamedInstanceDataLayout(name string) (DataLayout, error) {
+	if err := ValidateID("instance", name); err != nil {
+		return DataLayout{}, err
+	}
+	return DataLayoutAt(filepath.Join(defaultDataDir(), instanceDir, name)), nil
+}
+
+// ResolveStoreRoot resolves symbolic links and Windows junctions through the
+// deepest existing ancestor of path while keeping any non-existent trailing
+// components, refusing dangling links.
+func ResolveStoreRoot(path string) (string, error) {
+	abs, err := filepath.Abs(ResolveParentSteps(path))
+	if err != nil {
+		return "", err
+	}
+	tail := ""
+	for cur := abs; ; cur = filepath.Dir(cur) {
+		resolved, err := EvalSymlinks(cur)
+		if err == nil {
+			if tail == "" {
+				return resolved, nil
+			}
+			return filepath.Join(resolved, tail), nil
+		}
+		if !os.IsNotExist(err) || filepath.Dir(cur) == cur {
+			return "", err
+		}
+		if _, lerr := os.Lstat(cur); lerr == nil {
+			return "", fmt.Errorf("%s is a dangling symbolic link", cur)
+		} else if !os.IsNotExist(lerr) {
+			return "", lerr
+		}
+		if tail == "" {
+			tail = filepath.Base(cur)
+		} else {
+			tail = filepath.Join(filepath.Base(cur), tail)
+		}
+	}
+}
+
+func canonicalStorePrefix(path string) (string, error) {
+	resolved, err := ResolveStoreRoot(path)
+	if err != nil {
+		return "", err
+	}
+	if runtime.GOOS == "windows" || runtime.GOOS == "darwin" {
+		resolved = strings.ToLower(resolved)
+	}
+	return resolved, nil
+}
+
+func SameOrOverlappingStoreDirs(sourceRoot, destRoot string) error {
+	src, err := canonicalStorePrefix(sourceRoot)
+	if err != nil {
+		return err
+	}
+	dst, err := canonicalStorePrefix(destRoot)
+	if err != nil {
+		return err
+	}
+	if IsWithin(src, dst) {
+		return fmt.Errorf("destination %s contains the source store", destRoot)
+	}
+	if IsWithin(dst, src) {
+		instances := filepath.Join(src, instanceDir)
+		if filepath.Dir(dst) != instances {
+			return fmt.Errorf("destination %s lies inside the source store %s", destRoot, sourceRoot)
+		}
+	}
+	return nil
 }

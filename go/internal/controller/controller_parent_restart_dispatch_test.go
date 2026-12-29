@@ -28,8 +28,7 @@ func TestParentRestartDispatch(t *testing.T) {
 	source := core.AttachmentStoreWorker(t.TempDir())
 	requireNoError(t, source.Install(&ref, image))
 	requireNoError(t, source.InstallFile(&link, file))
-	artifacts, err := source.ArchiveArtifacts()
-	requireNoError(t, err)
+	artifacts := parentAttachmentArtifacts(t, &source)
 	imageBlock, err := json.Marshal(ref.ContentBlock())
 	requireNoError(t, err)
 	fileBlock, err := json.Marshal(link.ContentBlock())
@@ -96,7 +95,7 @@ func TestParentRestartDispatch(t *testing.T) {
 				Ordinal: prior.EventFrontier,
 				Mailbox: core.CheckpointMailboxRead{Mailbox: core.CanonicalMailbox{QuotaInput: tc.quota}},
 			}}
-			capture.restoreQuotaInput(&prior)
+			capture.restoreProjectedMailbox(&prior, parentRestartHandoff)
 			seed, err := checkpoint.RelaySeedForRestore(&prior, core.HarnessKindCodex, false, checkpoint.QueueRestorePolicyRestore)
 			requireNoError(t, err)
 			missing, err := seedParentRestarts(&seed, &prior, 8192)
@@ -286,24 +285,24 @@ func TestParentQuotaInputRequiresMatchingFrontier(t *testing.T) {
 	for _, recovery := range []parentRecoveryCopy{archive, mirror} {
 		advanced := projected
 		advanced.EventFrontier++
-		recovery.restoreQuotaInput(&advanced)
+		recovery.restoreProjectedMailbox(&advanced, parentRestartHandoff)
 		if advanced.Mailbox != nil {
 			t.Fatal("restored quota input from an earlier event")
 		}
 		current := projected
-		recovery.restoreQuotaInput(&current)
+		recovery.restoreProjectedMailbox(&current, parentRestartHandoff)
 		if !reflect.DeepEqual(current.Mailbox, &core.CanonicalMailbox{QuotaInput: quota}) {
 			t.Fatalf("expected only pending quota input, got %+v", current.Mailbox)
 		}
 	}
 	diverged := projected
 	diverged.EventFrontierDigest = strings.Repeat("b", 64)
-	archive.restoreQuotaInput(&diverged)
+	archive.restoreProjectedMailbox(&diverged, parentRestartHandoff)
 	if diverged.Mailbox != nil {
 		t.Fatal("restored quota input from a different event at the same ordinal")
 	}
 	fallback := archived
-	archive.restoreQuotaInput(&fallback)
+	archive.restoreProjectedMailbox(&fallback, parentRestartHandoff)
 	if fallback.Mailbox != archived.Mailbox {
 		t.Fatal("replaced the archive fallback mailbox")
 	}

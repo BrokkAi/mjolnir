@@ -1199,3 +1199,17 @@ func TestGitDirectoriesAreCompletedOnlyUnderConfiguredApprovals(t *testing.T) {
 	}
 	gitSandboxExpectAdminDirs(t, gitDir, info.Mode())
 }
+
+func TestAMissingChildOfAnApprovedRootsAliasIsInsideIt(t *testing.T) {
+	root := t.TempDir()
+	alias := filepath.Join(t.TempDir(), "alias")
+	if err := core.InstallDirectoryLink(root, alias); err != nil {
+		t.Fatal(err)
+	}
+	if !gitSandboxInside([]string{alias}, filepath.Join(root, "missing", "child")) {
+		t.Error("missing child of approved alias denied")
+	}
+	if gitSandboxInside([]string{filepath.Join(root, "Repo")}, filepath.Join(root, "repo", "x")) {
+		t.Error("unverified alternate spelling authorized")
+	}
+}

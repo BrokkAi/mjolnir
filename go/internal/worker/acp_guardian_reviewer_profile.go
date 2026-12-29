@@ -208,6 +208,7 @@ func reviewerStageHome(directory string, spec *LaunchSpec, environment map[strin
 				delete(config, key)
 			}
 			if harness == core.HarnessKindKimi {
+				reconcileKimiQuestion(config, false)
 				// Kimi 2.10.0 writes inside its own Git worktree without asking,
 				// and the reviewer's working directory looks like one.
 				config["permission"] = map[string]any{"rules": []map[string]any{

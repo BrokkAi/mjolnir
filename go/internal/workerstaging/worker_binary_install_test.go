@@ -171,14 +171,6 @@ func TestLegacyDetectionDistinguishesGrepMissMatchAndFailure(t *testing.T) {
 		t.Skip("Linux only, as in Rust")
 	}
 	temp := t.TempDir()
-	source := filepath.Join(temp, "shared config")
-	if err := os.MkdirAll(source, 0o777); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(source, "config.toml"), []byte("[cache]\n"), 0o666); err != nil {
-		t.Fatal(err)
-	}
-	roots := filepath.Join(temp, "config roots")
 	home := filepath.Join(temp, "home")
 	legacy := filepath.Join(temp, "legacy")
 	for _, directory := range []string{legacy, home} {
@@ -189,9 +181,9 @@ func TestLegacyDetectionDistinguishesGrepMissMatchAndFailure(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(legacy, "mbx"), []byte("private copied mbx binary"), 0o666); err != nil {
 		t.Fatal(err)
 	}
-	args := []string{legacy, source, roots}
+	args := []string{legacy}
 
-	legacyOutput := mbxExecuteScript(t, checkLegacyMbxAndLinkConfigScript, args, nil, &home)
+	legacyOutput := mbxExecuteScript(t, inspectLegacyMbxScript, args, nil, &home)
 	if legacyOutput.Status != 0 || string(legacyOutput.Stdout) != "legacy" {
 		t.Fatalf("legacy: status %d stdout %q stderr %q", legacyOutput.Status, legacyOutput.Stdout, legacyOutput.Stderr)
 	}
@@ -199,7 +191,7 @@ func TestLegacyDetectionDistinguishesGrepMissMatchAndFailure(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(legacy, "mbx"), []byte("#!/bin/sh\n# mjolnir-mbx-shim\n"), 0o666); err != nil {
 		t.Fatal(err)
 	}
-	newOutput := mbxExecuteScript(t, checkLegacyMbxAndLinkConfigScript, args, nil, &home)
+	newOutput := mbxExecuteScript(t, inspectLegacyMbxScript, args, nil, &home)
 	if newOutput.Status != 0 || string(newOutput.Stdout) != "new" {
 		t.Fatalf("new: status %d stdout %q stderr %q", newOutput.Status, newOutput.Stdout, newOutput.Stderr)
 	}
@@ -217,7 +209,7 @@ func TestLegacyDetectionDistinguishesGrepMissMatchAndFailure(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(legacy, "mbx"), []byte("private copied mbx binary"), 0o666); err != nil {
 		t.Fatal(err)
 	}
-	failed := mbxExecuteScript(t, checkLegacyMbxAndLinkConfigScript, args, &tools, &home)
+	failed := mbxExecuteScript(t, inspectLegacyMbxScript, args, &tools, &home)
 	if failed.Status == 0 {
 		t.Fatal("a failed grep passed the inspection")
 	}
@@ -232,13 +224,13 @@ func TestLegacyDetectionErrorsAreReturnedToTheCaller(t *testing.T) {
 			return commandOutputOf(1, "", "could not inspect the Mjolnir mbx shim marker in /worker/bin/mbx (grep exited 2)"), nil
 		},
 	}
-	_, err := LinkLegacyMbxConfiguration(failedInspection, &core.TargetsTargetLocator{
+	_, err := inspectLegacyMbx(failedInspection, &core.TargetsTargetLocator{
 		Kind:        core.TargetsTargetLocatorLocalPodman,
 		ContainerID: "mj-test-container",
 		WorkspaceStorage: core.TargetsPodmanWorkspaceLocator{
 			Kind: core.TargetsPodmanWorkspaceLocatorContainerLayer,
 		},
-	}, "/worker", "/var/lib/hel/workers/session/mbx-config", nil)
+	}, "/worker")
 	if err == nil {
 		t.Fatal("a failed inspection succeeded")
 	}

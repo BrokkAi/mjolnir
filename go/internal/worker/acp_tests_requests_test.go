@@ -1157,6 +1157,46 @@ func TestOnlyUpdatesForToolCallsCreatedOnTheLiveConnectionAreRelayed(t *testing.
 	}
 }
 
+func TestClaudeDisallowedToolsOnSessionOpen(t *testing.T) {
+	delegation := []string{"Agent", "Task", "ListAgents", "SendMessage", "Workflow"}
+	reviewer := core.InstructionRoleReviewer
+	for _, tc := range []struct {
+		name        string
+		role        core.SubagentMcpRole
+		registered  bool
+		mode        core.SubagentPolicyMode
+		instruction *core.InstructionRole
+		want        []string
+	}{
+		{"parent", core.SubagentMcpRoleParent, true, core.SubagentPolicyMjolnir, nil, append(delegation, "AskUserQuestion")},
+		{"message only", core.SubagentMcpRoleMessageOnly, true, core.SubagentPolicyNative, nil, []string{"AskUserQuestion"}},
+		{"shared message only", core.SubagentMcpRoleMessageOnly, false, core.SubagentPolicyNative, nil, nil},
+		{"no socket", "", false, core.SubagentPolicyNative, nil, nil},
+		{"reviewer", "", false, core.SubagentPolicyNone, &reviewer, delegation},
+		{"child", core.SubagentMcpRoleChild, true, core.SubagentPolicyNone, nil, delegation},
+		{"orchestrator", core.SubagentMcpRoleOrchestrator, true, core.SubagentPolicyMjolnir, nil, delegation},
+		{"fetch only", core.SubagentMcpRoleFetchOnly, true, core.SubagentPolicyNone, nil, delegation},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			spec := reloadFallbackSpec(core.HarnessKindClaude)
+			spec.SubagentPolicy = core.SubagentPolicy{Mode: tc.mode}
+			spec.InstructionRole = tc.instruction
+			if tc.role != "" {
+				socket := workerSocket(tc.role)
+				socket.ProfileRegistration = tc.registered
+				spec.SubagentMCPSocket = &socket
+			}
+			fresh, resume, load := acpTestsOpenRequests(t, &spec, true)
+			for method, request := range map[string]any{"new": fresh, "load": load, "resume": resume} {
+				got, present := acpTestsPointer(request, "/_meta/claudeCode/options/disallowedTools")
+				if present != (tc.want != nil) || !acpTestsJSONEqual(t, got, tc.want) {
+					t.Errorf("session/%s disallowedTools = %v (present %v), want %#v", method, got, present, tc.want)
+				}
+			}
+		})
+	}
+}
+
 // Suppression follows the stored policy, including None without an MCP socket.
 func TestNativeDelegationFollowsPolicyIndependentlyOfTheMcpSocket(t *testing.T) {
 	spec := acpTestsSpec(core.HarnessKindClaude, "/worker/mj", "/workspace/app")

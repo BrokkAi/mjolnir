@@ -84,7 +84,7 @@ func TestWorkerRuntimeWindowsPaths(t *testing.T) {
 		t.Fatal("sandbox missed git ancestor")
 	}
 	config := core.WorkerLaunchConfig{Cwd: `\\server\share`, WritableDirectories: []string{`\\server\share\`}}
-	if got := acpAdditionalDirectories(&config); len(got) != 0 {
+	if got := acpAdditionalDirectories(&config, &directorySet{}); len(got) != 0 {
 		t.Fatalf("duplicate working directory: %q", got)
 	}
 	home := t.TempDir()
@@ -120,7 +120,7 @@ func TestWindowsDistinctDirectorySpellings(t *testing.T) {
 			t.Errorf("conflated %q and %q", tc.ordinary, tc.verbatim)
 		}
 		config := core.WorkerLaunchConfig{Cwd: tc.ordinary, WritableDirectories: []string{tc.verbatim}}
-		if got := acpAdditionalDirectories(&config); !reflect.DeepEqual(got, config.WritableDirectories) {
+		if got := acpAdditionalDirectories(&config, &directorySet{}); !reflect.DeepEqual(got, config.WritableDirectories) {
 			t.Errorf("cwd %q dropped distinct writable directory %q: got %q", tc.ordinary, tc.verbatim, got)
 		}
 	}

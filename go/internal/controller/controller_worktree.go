@@ -1618,7 +1618,7 @@ func ValidateHistoryOnlySuspend(session *core.SessionRecord, config *core.Config
 			}
 		}
 	}
-	return core.RefusalPreconditionf("This checkout has no recorded network origin, so --history-only cannot rebuild it. If the checkout is available, suspend without --history-only. If the host is lost, use mj suspend --without-checkpoint --yes or mj destroy.").Final().Wrap(err)
+	return core.RefusalPreconditionf("This checkout has no recorded network origin, so --history-only cannot rebuild it. If the checkout is available, suspend without --history-only. If the host is lost, use %s or %s.", core.MjCommand("suspend --without-checkpoint --yes"), core.MjCommand("destroy")).Final().Wrap(err)
 }
 
 func localAttachedCheckout(session *core.SessionRecord, config *core.Config) bool {
@@ -2301,12 +2301,6 @@ func untrackedBytes(executor core.CommandExecutor, checkoutPath string) (uint64,
 	return total, nil
 }
 
-// Always ask for the full ref. With a tag named topic, --short can call
-// branch topic "heads/topic", which may itself name another branch.
-func symbolicHeadArgs() []string {
-	return []string{"symbolic-ref", "--quiet", "HEAD"}
-}
-
 // checkoutHead returns the full symbolic ref and the local branch name.
 // A detached HEAD has neither value. Only refs/heads/ names a branch.
 func checkoutHead(output core.CommandOutput, purpose string) (ref, branch string, err error) {
@@ -2317,15 +2311,11 @@ func checkoutHead(output core.CommandOutput, purpose string) (ref, branch string
 	if err != nil {
 		return "", "", err
 	}
-	branch, ok := strings.CutPrefix(ref, "refs/heads/")
-	if !ok {
-		return ref, "", nil
-	}
-	return ref, branch, nil
+	return ref, stringOrEmpty(core.LocalBranchName(ref)), nil
 }
 
 func managedCheckoutHead(executor core.CommandExecutor, target core.ManagedWorktreeTarget, directory, purpose string) (string, string, error) {
-	command := managedGitCommand(core.SshTrafficClassControl, target, directory, symbolicHeadArgs(), purpose)
+	command := managedGitCommand(core.SshTrafficClassControl, target, directory, core.SymbolicHeadArgs(), purpose)
 	output, err := executor.Execute(&command)
 	if err != nil {
 		return "", "", err
@@ -2364,7 +2354,7 @@ func readCheckoutPosition(executor core.CommandExecutor, target core.ManagedWork
 		}
 	}
 	const purpose = "resolve checkout branch"
-	branchOutput, err := run(symbolicHeadArgs(), purpose)
+	branchOutput, err := run(core.SymbolicHeadArgs(), purpose)
 	if err != nil {
 		return checkoutPosition{}, err
 	}
@@ -2470,7 +2460,7 @@ func rawCheckoutDivergenceNotice(directory string, recorded *core.RepositoryMeta
 	if recorded == nil {
 		return l10n.Message{}, false
 	}
-	branch := recorded.BranchName()
+	branch := recorded.Branch
 	// A branch with no commit yet is a position too; only a record that names
 	// neither a commit nor a branch has nothing to compare.
 	if (recorded.HeadCommit == "" && branch == nil) ||
@@ -2515,11 +2505,11 @@ func shortCommit(headCommit string) string {
 // round trip. The directory is a positional argument, never script text. A
 // required answer that fails ends the script, since the rest could only
 // repeat the failure; the upstream is asked only for a named branch.
-const rawProjectProbes = `probe toplevel git -C "$1" rev-parse --show-toplevel || exit 0
+var rawProjectProbes = `probe toplevel git -C "$1" rev-parse --show-toplevel || exit 0
 probe prefix git -C "$1" rev-parse --show-prefix || exit 0
 probe git_dir git -C "$1" rev-parse --absolute-git-dir || exit 0
 probe common_git_dir git -C "$1" rev-parse --path-format=absolute --git-common-dir || exit 0
-if probe branch git -C "$1" symbolic-ref --quiet HEAD; then
+if probe branch git -C "$1" ` + strings.Join(core.SymbolicHeadArgs(), " ") + `; then
     probe upstream git -C "$1" for-each-ref --format='%(upstream:short)' "$out"
 fi
 exit 0
@@ -2606,7 +2596,7 @@ func inspectRawProject(executor core.CommandExecutor, target core.ManagedWorktre
 		return rawProjectInspection{}, err
 	}
 	const purpose = "resolve raw project branch"
-	output, err := run("branch", purpose, symbolicHeadArgs()...)
+	output, err := run("branch", purpose, core.SymbolicHeadArgs()...)
 	if err != nil {
 		return rawProjectInspection{}, err
 	}

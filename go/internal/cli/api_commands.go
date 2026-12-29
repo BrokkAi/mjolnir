@@ -1952,7 +1952,7 @@ func refuseUnknownTarget(named string, targets []server.LaunchTarget) error {
 		ids = append(ids, target.ID)
 	}
 	if len(ids) == 0 {
-		return l10n.Errorf("mj new: there is no target named %q. This instance has no targets (see `mj hosts`).", named)
+		return l10n.Errorf("mj new: there is no target named %q. This instance has no targets (see `%s`).", named, core.MjCommand("hosts"))
 	}
 	return l10n.Errorf("mj new: there is no target named %q. Pass --target with one of: %s", named, strings.Join(ids, ", "))
 }
@@ -2114,9 +2114,9 @@ func inferNewSessionInputs(ctx context.Context, args *newArgs, requestedWorkspac
 				id := listed[0].ID
 				chosenWorkspace = &id
 			case knownEmpty:
-				open = append(open, l10n.T("--workspace NAME (this instance has none yet. Create one with `mj workspaces create NAME`)"))
+				open = append(open, l10n.F("--workspace NAME (this instance has none yet. Create one with `%s`)", core.MjCommand("workspaces create NAME")))
 			case len(listed) == 0:
-				open = append(open, l10n.T("--workspace NAME (see `mj workspaces`)"))
+				open = append(open, l10n.F("--workspace NAME (see `%s`)", core.MjCommand("workspaces")))
 			default:
 				names := make([]string, 0, len(listed))
 				for _, workspace := range listed {
@@ -2279,7 +2279,7 @@ func promptFrom(ctx context.Context, args promptArgs, callingSession *string) er
 	// A prompt sent this way reads exactly as the user's own. An agent sends
 	// as itself instead, and its message is labelled with its session.
 	if callingSession != nil {
-		return l10n.Errorf("`mj prompt` sends as the user, so it cannot run inside a session (MJ_SESSION_ID is set). Send with `mj message`, then follow with `mj wait`.")
+		return l10n.Errorf("`mj prompt` sends as the user, so it cannot run inside a session (MJ_SESSION_ID is set). Send with `%s`, then follow with `%s`.", core.MjCommand("message"), core.MjCommand("wait"))
 	}
 	text, err := readPrompt(args.text, args.promptFile)
 	if err != nil {
@@ -2593,7 +2593,8 @@ func waitReportLines(response *server.WaitResponse) []string {
 	}
 	if response.Outcome == sessionruntime.WaitOutcomeTimeout && len(response.PendingElicitations) > 0 {
 		sessionID := response.Session.ID
-		lines = append(lines, l10n.F("input is pending; inspect it with `mj elicitations --session %s`, answer with `mj respond --session %s --elicitation <id> '<json>'`, or use `mj prompt --return-on-input`", sessionID, sessionID))
+		lines = append(lines, l10n.F("input is pending; inspect it with `%s`, answer with `%s`, or use `%s`",
+			core.MjCommand("elicitations --session "+sessionID), core.MjCommand("respond --session "+sessionID+" --elicitation <id> '<json>'"), core.MjCommand("prompt --return-on-input")))
 	}
 	// Why the turn ended, when the worker recorded a reason.
 	if diagnostic := response.Diagnostic; diagnostic != nil && response.Outcome != sessionruntime.WaitOutcomeFinished && !said(diagnostic.Message) {
@@ -2863,7 +2864,7 @@ func export(ctx context.Context, args exportArgs) error {
 		printReportLine(l10n.F("pushed %s to %s", result.branch.Branch, result.branch.Remote))
 		// A push carries commits and nothing else, and the agent may have
 		// left work it never committed (F-13).
-		printReportLine(l10n.F("only committed work was pushed; uncommitted changes stay in the session (`mj diff --session %s` shows all of its work)", args.session))
+		printReportLine(l10n.F("only committed work was pushed; uncommitted changes stay in the session (`%s` shows all of its work)", core.MjCommand("diff --session "+args.session)))
 		return nil
 	case exportResultBytes:
 		format := "patch"
@@ -3048,7 +3049,7 @@ func sessions(ctx context.Context, args sessionsArgs, requestedWorkspace *string
 			fmt.Println(l10n.F("  profile %s: %s", core.SanitizeTerminalText(session.ProfileID), core.SanitizeTerminalText(*session.ProfileLoginError)))
 		}
 		if session.Attention == core.SessionAttentionFailed {
-			printReportLine(l10n.F("  error details: run `mj sessions --session %s`", session.ID))
+			printReportLine(l10n.F("  error details: run `%s`", core.MjCommand("sessions --session "+session.ID)))
 		}
 	}
 	return nil
@@ -3194,7 +3195,7 @@ func wikiSessionLines(info *client.WikiSessionInfo) []string {
 	if info.NothingToRestore {
 		lines = append(lines, l10n.T("it cannot be continued: it never received a prompt"))
 	} else {
-		lines = append(lines, l10n.F("continue it with `mj resume --history %s`", info.WikiID))
+		lines = append(lines, l10n.F("continue it with `%s`", core.MjCommand("resume --history "+info.WikiID)))
 	}
 	return lines
 }
@@ -3269,7 +3270,7 @@ func suspend(ctx context.Context, args suspendArgs) error {
 		fmt.Fprintln(os.Stderr, core.VisibleReport(l10n.F("warning: %s", *accepted.Warning)))
 	}
 	printReportLine(l10n.F("suspension accepted for %s", session))
-	printReportLine(l10n.F("`mj wait --session %s` returns once the session is suspended", session))
+	printReportLine(l10n.F("`%s` returns once the session is suspended", core.MjCommand("wait --session "+session)))
 	return nil
 }
 
@@ -3451,8 +3452,8 @@ func formatSuspendDryRun(preflight *core.SuspendPreflight) string {
 		if len(preflight.KeepDirs) == 0 && estimate.KeepDirBytes == 0 {
 			out.WriteString(".mj/keep/: 0 B\n")
 		} else {
-			line(l10n.F(".mj/keep/: %s, not saved by suspend; copy out anything you need first, for example with `mj fetch`",
-				core.KeepSizeLabel(estimate.KeepDirBytes, preflight.KeepDirBytesIncomplete, formatHumanBytes, formatHumanBytesDown)))
+			line(l10n.F(".mj/keep/: %s, not saved by suspend; copy out anything you need first, for example with `%s`",
+				core.KeepSizeLabel(estimate.KeepDirBytes, preflight.KeepDirBytesIncomplete, formatHumanBytes, formatHumanBytesDown), core.MjCommand("fetch")))
 		}
 		for _, dir := range preflight.KeepDirs {
 			fmt.Fprintf(&out, "  - %s\n", dir.Title)
@@ -3533,8 +3534,8 @@ func destroy(ctx context.Context, args destroyArgs) error {
 		})
 	}
 	printReportLine(l10n.F("destruction accepted for %s", args.session))
-	printReportLine(l10n.F("it finishes in the background; check removal with `mj sessions --session %s`", args.session))
-	printReportLine(l10n.F("read cleanup warnings with `mj notices --session %s`", args.session))
+	printReportLine(l10n.F("it finishes in the background; check removal with `%s`", core.MjCommand("sessions --session "+args.session)))
+	printReportLine(l10n.F("read cleanup warnings with `%s`", core.MjCommand("notices --session "+args.session)))
 	return nil
 }
 
@@ -3545,7 +3546,7 @@ func suspendSessionID(args *suspendArgs) (string, error) {
 	case args.session != nil && args.misplacedSession == nil:
 		return *args.session, nil
 	case args.session == nil && args.misplacedSession != nil:
-		return "", l10n.Errorf("name the session as an option: `mj suspend --session %s`", *args.misplacedSession)
+		return "", l10n.Errorf("name the session as an option: `%s`", core.MjCommand("suspend --session "+*args.misplacedSession))
 	case args.session != nil:
 		return "", l10n.Errorf("name the session once, with --session")
 	}
@@ -3591,7 +3592,7 @@ func resume(ctx context.Context, args resumeArgs) error {
 		return printJSON(response)
 	}
 	printReportLine(l10n.F("resuming %s on profile %s and target %s", response.SessionID, response.ProfileID, response.TargetID))
-	printReportLine(l10n.F("watch it with `mj wait --session %s`", response.SessionID))
+	printReportLine(l10n.F("watch it with `%s`", core.MjCommand("wait --session "+response.SessionID)))
 	return nil
 }
 
@@ -3725,7 +3726,7 @@ func reportWikiContinuation(args *resumeArgs, action, wikiID, sessionID string, 
 		})
 	}
 	printReportLine(summary())
-	printReportLine(l10n.F("watch it with `mj wait --session %s`", sessionID))
+	printReportLine(l10n.F("watch it with `%s`", core.MjCommand("wait --session "+sessionID)))
 	return nil
 }
 
@@ -3871,7 +3872,7 @@ func review(ctx context.Context, args reviewArgs) error {
 			return printJSON(started)
 		}
 		printReportLine(l10n.F("review started on %s", command.args.session))
-		printReportLine(l10n.F("follow it with `mj review status --session %s`", command.args.session))
+		printReportLine(l10n.F("follow it with `%s`", core.MjCommand("review status --session "+command.args.session)))
 		return nil
 	case reviewCommandStatus:
 		if command.args.json {
@@ -4777,7 +4778,7 @@ func quotaRow(id string, profile *core.HarnessProfile, snapshot *wiretypes.Quota
 	default:
 		if label, ok := report.ErrorLabel(); ok {
 			if report.AccountVerificationURL != nil {
-				status = l10n.F("error: verification required. Open this link in a browser signed in to that account, then run `mj quota --refresh`: %s", *report.AccountVerificationURL)
+				status = l10n.F("error: verification required. Open this link in a browser signed in to that account, then run `%s`: %s", core.MjCommand("quota --refresh"), *report.AccountVerificationURL)
 			} else if limit, ok := report.RateLimitLabel(now); ok {
 				status = l10n.F("error: %s (%s)", label, limit)
 			} else {

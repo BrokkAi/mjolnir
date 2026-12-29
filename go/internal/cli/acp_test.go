@@ -626,9 +626,13 @@ func TestStartupWaitReportsMissingSessionsAndItsDeadline(t *testing.T) {
 		t.Fatalf("missing session: %v", missing)
 	}
 	daemon.script("session-1", lookStarting)
-	timeout := acpWaitForSessionStart(context.Background(), client, "session-1", 50*time.Millisecond, 5*time.Millisecond)
-	if timeout == nil || !strings.Contains(timeout.Error(), "did not become ready") {
-		t.Fatalf("deadline: %v", timeout)
+	for _, tc := range []struct{ instance, prefix string }{{"", "mj"}, {"-work", "mj --instance=-work"}} {
+		t.Setenv("MJ_INSTANCE", tc.instance)
+		timeout := acpWaitForSessionStart(context.Background(), client, "session-1", 50*time.Millisecond, 5*time.Millisecond)
+		if timeout == nil || !strings.Contains(timeout.Error(), "did not become ready") ||
+			!strings.Contains(timeout.Error(), "`"+tc.prefix+" sessions --session session-1`") {
+			t.Fatalf("deadline: %v", timeout)
+		}
 	}
 	if prompted := daemon.prompted(); len(prompted) != 0 {
 		t.Fatalf("prompted = %v, want none", prompted)
@@ -952,21 +956,28 @@ func TestOnlyARepeatedSignalEndsTheWaitForTheExitPolicy(t *testing.T) {
 }
 
 func TestATurnThatWillNotStopIsNotDestroyed(t *testing.T) {
-	client, daemon := startAcpFakeDaemon(t, fakeTurn{})
-	daemon.script("session-1", lookWorking)
-	adapter := adapterWith(client, exitPolicyDestroy, "session-1")
-	working(adapter, "session-1")
+	// The suggested retry names the instance the adapter runs in.
+	for _, tc := range []struct{ instance, prefix string }{{"", "mj"}, {"-work", "mj --instance=-work"}} {
+		t.Setenv("MJ_INSTANCE", tc.instance)
+		client, daemon := startAcpFakeDaemon(t, fakeTurn{})
+		daemon.script("session-1", lookWorking)
+		adapter := adapterWith(client, exitPolicyDestroy, "session-1")
+		working(adapter, "session-1")
 
-	err := leave(adapter)
-	if err == nil {
-		t.Fatal("a running turn is not destroyed")
-	}
+		err := leave(adapter)
+		if err == nil {
+			t.Fatal("a running turn is not destroyed")
+		}
 
-	message := err.Error()
-	if !strings.Contains(message, "session-1") || !strings.Contains(message, "was not destroyed") {
-		t.Fatalf("the consumer is told which session was left and why: %s", message)
+		message := err.Error()
+		if !strings.Contains(message, "session-1") || !strings.Contains(message, "was not destroyed") {
+			t.Fatalf("the consumer is told which session was left and why: %s", message)
+		}
+		if want := "`" + tc.prefix + " destroy --session session-1` removes it"; !strings.Contains(message, want) {
+			t.Fatalf("message %q lacks %q", message, want)
+		}
+		equalCalls(t, daemon.lifecycleCalls(), []string{"interrupt session-1"}, "lifecycle calls")
 	}
-	equalCalls(t, daemon.lifecycleCalls(), []string{"interrupt session-1"}, "lifecycle calls")
 }
 
 func TestAFailedSuspensionIsReportedRatherThanClaimed(t *testing.T) {

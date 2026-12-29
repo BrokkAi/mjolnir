@@ -145,7 +145,8 @@ func (s *upgradeState) destroyWaitHolds(logger *slog.Logger) bool {
 	if time.Since(*s.destroyWaitStarted) < bound {
 		return true
 	}
-	logger.Warn("daemon stops with session destroys unfinished; each session comes back and needs `mj destroy` again",
+	logger.Warn("daemon stops with session destroys unfinished; retry each destroy after restart",
+		"retry_command", MjCommand("destroy --session <id>"),
 		"sessions", fmt.Sprintf("%q", s.destroying), "bound_seconds", bound.Seconds())
 	return false
 }

@@ -253,7 +253,7 @@ func (t *IsolatedTest) output(ctx context.Context) (core.ProcessOutput, error) {
 // may keep both pipes open until we kill the tree, and on Unix reaping the
 // leader first would allow its process group ID to be recycled.
 func runIsolated(ctx context.Context, command *exec.Cmd) error {
-	tree, err := startIsolatedTree(command)
+	tree, wait, err := startIsolatedTree(command)
 	if err != nil {
 		return err
 	}
@@ -270,7 +270,7 @@ func runIsolated(ctx context.Context, command *exec.Cmd) error {
 	if canceled != nil {
 		err = <-exited
 	}
-	waitErr := command.Wait()
+	waitErr := wait()
 	if cause := errors.Join(canceled, err, killErr); cause != nil {
 		return cause
 	}

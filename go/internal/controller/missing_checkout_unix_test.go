@@ -968,6 +968,39 @@ func TestMoveConfirmationRefusesFailedInventoryOnOneTerminalLine(t *testing.T) {
 	}
 }
 
+func TestSuspendPreflightRefusesMissingConfiguredBundle(t *testing.T) {
+	if !inIsolatedStore(t) {
+		return
+	}
+	installIsolatedWriter(t)
+	const sessionID = "suspend-missing-bundle"
+	const bundleID = "lost-project"
+	controller, workerRoot := interruptedLocalSuspendFixture(t, t.TempDir(), sessionID)
+	controller.State.Sessions.IndexMut(sessionID).BundleID = bundleID
+	PersistControllerFixture(&controller)
+	// An accepted suspend still needs origin-delta capture after the bundle disappears.
+	requireNoError(t, core.WorkerSuspendWrite(workerRoot, core.WorkerSuspendAccepted, "private-operation"))
+
+	_, err := controller.SuspendPreflight(sessionID, true, false, false, core.ProcessExecutor{})
+	refusal, ok := core.RefusalOf(err)
+	if !ok || refusal.Kind() != core.RefusalKindPrecondition {
+		t.Fatalf("expected a localized missing bundle refusal, got %v", err)
+	}
+	english := refusal.Message()
+	if !strings.Contains(english, bundleID) || !strings.Contains(strings.ToLower(english), "restore") {
+		t.Fatalf("expected instructions to restore the missing bundle, got %q", english)
+	}
+	for _, language := range []l10n.Language{"es", "fr", "pt-BR"} {
+		message := refusal.MessageIn(l10n.For(language))
+		if message == english || !strings.Contains(message, bundleID) || !strings.Contains(message, "config.toml") {
+			t.Errorf("%s refusal = %q", language, message)
+		}
+		if strings.Contains(message, workerRoot) || strings.Contains(message, "private-operation") {
+			t.Errorf("unexpected diagnostic in refusal: %q", message)
+		}
+	}
+}
+
 // #2502: the check passed even though Suspend refused the missing directory.
 func TestSuspendPreflightMissingManagedDirectory(t *testing.T) {
 	if !inIsolatedStore(t) {

@@ -1163,3 +1163,29 @@ func TestALaunchRestoresARemovedToolCacheAndStartsWithoutOneItCannotCreate(t *te
 		t.Fatalf("the person was told %q, want one notice naming %s and one naming %s", told, absent, unmounted)
 	}
 }
+
+func TestSessionDirectoriesDropAliasesOfGrantedDirectories(t *testing.T) {
+	cwd, extra, parent := t.TempDir(), t.TempDir(), t.TempDir()
+	writable, cache, missing := filepath.Join(parent, "work"), filepath.Join(parent, "cache"), filepath.Join(parent, "missing")
+	if err := core.InstallDirectoryLink(cwd, writable); err != nil {
+		t.Fatal(err)
+	}
+	if err := core.InstallDirectoryLink(extra, cache); err != nil {
+		t.Fatal(err)
+	}
+	config := core.WorkerLaunchConfig{Cwd: cwd, AdditionalDirectories: []string{extra}, WritableDirectories: []string{writable}}
+	env := map[string]string{"MJ_TOOL_CACHE_DIR": cache, "MJ_TOOL_CACHE_HOME": missing}
+	got := resolveSessionDirectories(&config, env)
+	if !slices.Equal(got.additional, []string{extra, missing}) || !slices.Contains(got.toolCache, cache) {
+		t.Fatalf("directories: %+v", got)
+	}
+	// An empty Cwd names no directory, not the worker's own working directory.
+	here, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	empty := core.WorkerLaunchConfig{WritableDirectories: []string{here}}
+	if got := acpAdditionalDirectories(&empty, &directorySet{lookup: true}); !slices.Equal(got, []string{here}) {
+		t.Fatalf("empty Cwd dropped the worker's working directory: %q", got)
+	}
+}

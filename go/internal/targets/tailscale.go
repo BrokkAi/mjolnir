@@ -75,9 +75,6 @@ func prepareTailscaleTLSWithBinary(root string, binary string, executor core.Com
 	if err != nil {
 		return nil, err
 	}
-	if err := os.MkdirAll(root, 0o777); err != nil {
-		return nil, fmt.Errorf("create web viewer TLS directory %s: %w", root, err)
-	}
 	tls := &TailscaleTLS{
 		tailscale: identity,
 		certPath:  filepath.Join(root, certFile),
@@ -112,7 +109,7 @@ func discoverWithBinary(binary string, executor core.CommandExecutor) (tailscale
 
 func mintCertificate(identity *tailscale, certPath string, keyPath string, executor core.CommandExecutor) error {
 	parent := filepath.Dir(certPath)
-	if err := os.MkdirAll(parent, 0o777); err != nil {
+	if err := core.CreateCredentialDirectory(parent); err != nil {
 		return fmt.Errorf("create web viewer TLS directory %s: %w", parent, err)
 	}
 	suffix, err := temporarySuffix()
@@ -144,10 +141,10 @@ func mintCertificate(identity *tailscale, certPath string, keyPath string, execu
 	if err := validatePEM(cert, key); err != nil {
 		return err
 	}
-	if err := core.AtomicWrite(certPath, cert); err != nil {
+	if err := core.AtomicWriteExisting(certPath, cert); err != nil {
 		return err
 	}
-	return core.AtomicWrite(keyPath, key)
+	return core.AtomicWriteExisting(keyPath, key)
 }
 
 func temporarySuffix() (string, error) {

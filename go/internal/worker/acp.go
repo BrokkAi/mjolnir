@@ -1491,7 +1491,7 @@ func runBridge(ctx context.Context, spec *LaunchSpec, requests *async.MpscReceiv
 		return nil, err
 	}
 	if launch.Harness == core.HarnessKindVibe {
-		if err := stageVibeWorkspaceTrust(&launch); err != nil {
+		if err := stageVibeProfile(&launch); err != nil {
 			return nil, err
 		}
 	}

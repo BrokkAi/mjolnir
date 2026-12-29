@@ -1,7 +1,6 @@
 package workerlaunch
 
 import (
-	"errors"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -16,9 +15,9 @@ func CheckStagingChildren(executor core.CommandExecutor, paths []string) (unused
 	if len(paths) == 0 {
 		return nil, nil, nil
 	}
-	running, ok := RunningProcessArguments(executor)
-	if !ok {
-		return nil, nil, errors.New("cannot check running processes for private staging")
+	running, err := runningProcessArguments(executor)
+	if err != nil {
+		return nil, nil, err
 	}
 	for _, path := range paths {
 		// The spelling of the data directory may differ (e.g. through a link).

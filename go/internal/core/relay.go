@@ -900,6 +900,21 @@ func SerdeJSON(v any) ([]byte, error) {
 		jsontext.EscapeForHTML(false), jsontext.EscapeForJS(false), jsontext.PreserveRawStrings(false))
 }
 
+type countingWriter int
+
+func (w *countingWriter) Write(p []byte) (int, error) {
+	*w += countingWriter(len(p))
+	return len(p), nil
+}
+
+// SerdeJSONSize counts SerdeJSON bytes without retaining the output.
+func SerdeJSONSize(v any) (int, error) {
+	var w countingWriter
+	err := jsonv2.MarshalWrite(&w, SerdeCollections(v), json.DefaultOptionsV1(),
+		jsontext.EscapeForHTML(false), jsontext.EscapeForJS(false), jsontext.PreserveRawStrings(false))
+	return int(w), err
+}
+
 // SerdeStringLiteralError is why serde_json refuses to decode the JSON
 // string literal raw (quotes included) as a Rust String, where
 // encoding/json accepts it: invalid UTF-8, or a \u escape naming an unpaired
@@ -1174,9 +1189,11 @@ func serdeTagHasOption(options, option string) bool {
 	return false
 }
 
-// relayEncode writes v into enc as SerdeJSON writes it, except that enc's own
+func relayEncode(enc *jsontext.Encoder, v any) error { return SerdeEncode(enc, v) }
+
+// SerdeEncode writes v into enc as SerdeJSON writes it, except that enc's own
 // options decide which characters are escaped beyond what JSON requires.
-func relayEncode(enc *jsontext.Encoder, v any) error {
+func SerdeEncode(enc *jsontext.Encoder, v any) error {
 	return jsonv2.MarshalEncode(enc, SerdeCollections(v), jsontext.PreserveRawStrings(false))
 }
 

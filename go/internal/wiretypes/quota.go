@@ -7,6 +7,7 @@ package wiretypes
 import (
 	"crypto/sha256"
 	"encoding/json"
+	"encoding/json/jsontext"
 	"errors"
 	"fmt"
 	"math"
@@ -162,7 +163,9 @@ type QuotaSnapshot struct {
 	ReserveSolverError *string `json:"reserve_solver_error,omitempty"`
 }
 
-func (s QuotaSnapshot) MarshalJSON() ([]byte, error) {
+func (s QuotaSnapshot) MarshalJSON() ([]byte, error) { return core.SerdeJSON(s) }
+
+func (s QuotaSnapshot) MarshalJSONTo(enc *jsontext.Encoder) error {
 	type plain QuotaSnapshot
 	value := plain(s)
 	if value.Reports == nil {
@@ -171,7 +174,7 @@ func (s QuotaSnapshot) MarshalJSON() ([]byte, error) {
 	if value.Probing == nil {
 		value.Probing = SortedStringSet{}
 	}
-	return FeedMarshalJSON(value)
+	return core.SerdeEncode(enc, value)
 }
 
 func (s *QuotaSnapshot) UnmarshalJSON(data []byte) error {
@@ -229,13 +232,15 @@ func HashAccountIdentity(harness core.HarnessKind, rawID string) string {
 	return core.LowerHex(digest[:])
 }
 
-func (q ProfileQuota) MarshalJSON() ([]byte, error) {
+func (q ProfileQuota) MarshalJSON() ([]byte, error) { return core.SerdeJSON(q) }
+
+func (q ProfileQuota) MarshalJSONTo(enc *jsontext.Encoder) error {
 	type plain ProfileQuota
 	value := plain(q)
 	if value.Windows == nil {
 		value.Windows = []QuotaWindow{}
 	}
-	return FeedMarshalJSON(value)
+	return core.SerdeEncode(enc, value)
 }
 
 func (q *ProfileQuota) UnmarshalJSON(data []byte) error {

@@ -9,8 +9,6 @@ package worker
 import (
 	"errors"
 	"math"
-
-	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
 
 // ReviewerAdmission is a reviewer lease. The primary relay owns admission.
@@ -28,11 +26,7 @@ func reviewerAdmissionAcquire(relay *RelayCell, label string) (*ReviewerAdmissio
 	// stands for, so one that was inserted is always held by a lease that
 	// releases it.
 	return RelayWriteResult(relay, func(owner *DurableRelay) (*ReviewerAdmission, error) {
-		if owner.isQuiesced() ||
-			owner.checkpointOnly ||
-			owner.snapshot.Execution == core.RelayExecutionStateClosed ||
-			owner.snapshot.CheckpointBarrier != nil ||
-			owner.pendingCheckpointBarrier() {
+		if owner.workerReserved() {
 			return nil, errors.New("worker is reserved for checkpoint or replacement; reviewer work was not admitted")
 		}
 		if owner.nextReviewerAdmission == math.MaxUint64 {

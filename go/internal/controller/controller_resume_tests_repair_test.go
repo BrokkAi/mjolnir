@@ -406,3 +406,65 @@ func TestDirectMoveUsesSourceSnapshotWhenOlderRecoveryCopyFails(t *testing.T) {
 		t.Fatalf("legacy archive should not contact its source: %s", alternateErrorText(err))
 	}
 }
+
+func TestMissingParentRepairRestoresExactMailbox(t *testing.T) {
+	if !resumeOriginTestsInChild(t, "MJ_TEST_PROJECTED_MAILBOX_CHILD") {
+		return
+	}
+	installIsolatedWriter(t)
+	const id = "0123456789abcdef0123456789abcdef"
+	session, _ := resumeOriginMissingNativeHistorySession(t, t.TempDir(), id)
+	requireNoError(t, store.SaveSession(&session))
+	prior := resumeOriginClaudePriorSnapshot()
+	projection, err := transcript.MaterializedSessionFromCanonical(id, &prior)
+	requireNoError(t, err)
+	requireNoError(t, store.SaveMaterializedSession(&projection))
+
+	wakes := []core.ScheduledWake{{ID: "daily", Cron: "0 9 * * *", Prompt: "check", NextFireAtMs: 1234, Recurring: true}}
+	quota := core.CanonicalQuotaInput{Pending: []json.RawMessage{json.RawMessage(`{"type":"text","text":"prior input"}`)}}
+	schedules := core.CanonicalMailbox{ScheduledWakes: wakes}
+	input := core.CanonicalMailbox{QuotaInput: quota}
+	both := core.CanonicalMailbox{ScheduledWakes: wakes, QuotaInput: quota}
+	archive := func(mailbox core.CanonicalMailbox) parentRecoveryCopy {
+		snapshot := prior
+		snapshot.Mailbox = &mailbox
+		return parentRecoveryCopy{archived: &snapshot}
+	}
+	fields := func(mailbox core.CanonicalMailbox) parentRecoveryCopy {
+		return parentRecoveryCopy{fields: &core.SyncWorkerFields{
+			Ordinal: prior.EventFrontier, Mailbox: core.CheckpointMailboxRead{Mailbox: mailbox},
+		}}
+	}
+	older, diverged, olderFields := archive(both), archive(both), fields(both)
+	older.archived.EventFrontier--
+	diverged.archived.EventFrontierDigest = strings.Repeat("b", 64)
+	olderFields.fields.Ordinal--
+	const restore, discard = checkpoint.QueueRestorePolicyRestore, checkpoint.QueueRestorePolicyDiscard
+	for _, tc := range []struct {
+		name    string
+		copy    parentRecoveryCopy
+		restart parentRestartContext
+		queue   checkpoint.QueueRestorePolicy
+		want    *core.CanonicalMailbox
+	}{
+		{"archive handoff", archive(both), parentRestartHandoff, restore, &both},
+		{"fields handoff", fields(both), parentRestartHandoff, discard, &both},
+		{"archive native", archive(both), parentRestartNative, discard, &schedules},
+		{"fields native", fields(both), parentRestartNative, restore, &schedules},
+		{"schedules alone", archive(schedules), parentRestartHandoff, discard, &schedules},
+		{"quota alone", fields(input), parentRestartHandoff, restore, &input},
+		{"older archive", older, parentRestartHandoff, restore, nil},
+		{"different digest", diverged, parentRestartHandoff, discard, nil},
+		{"older fields", olderFields, parentRestartHandoff, restore, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, _, err := currentParentProjection(id, tc.copy, tc.restart, tc.queue)
+			requireNoError(t, err)
+			seed, err := checkpoint.RelaySeedForRestore(&got, core.HarnessKindCodex, tc.restart == parentRestartNative, tc.queue)
+			requireNoError(t, err)
+			if !reflect.DeepEqual(seed.Mailbox, tc.want) {
+				t.Fatalf("seed mailbox = %+v, want %+v", seed.Mailbox, tc.want)
+			}
+		})
+	}
+}

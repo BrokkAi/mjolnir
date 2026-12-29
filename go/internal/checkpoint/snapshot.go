@@ -32,6 +32,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 )
 
 const rawNotice = "raw checkout is kept; teardown audits are skipped; untracked files and unsupported Git state do not travel with the snapshot"
@@ -1640,8 +1641,10 @@ func validateHeadName(name string) error {
 	return nil
 }
 
-func symbolicHead(runner GitCommandRunner, checkout string) (string, error) {
-	symbolic, err := runGit(runner, checkout, []string{"symbolic-ref", "-q", "HEAD"}, nil)
+// SymbolicHead returns the full ref as Git wrote it, or "" for detached HEAD.
+// Callers storing it as text must check for invalid UTF-8.
+func SymbolicHead(runner GitCommandRunner, checkout string) (string, error) {
+	symbolic, err := runGit(runner, checkout, core.SymbolicHeadArgs(), nil)
 	if err != nil {
 		return "", err
 	}
@@ -1656,7 +1659,7 @@ func symbolicHead(runner GitCommandRunner, checkout string) (string, error) {
 }
 
 func readHeadBytes(runner GitCommandRunner, checkout string) (SnapshotHead, error) {
-	name, err := symbolicHead(runner, checkout)
+	name, err := SymbolicHead(runner, checkout)
 	if err != nil {
 		return SnapshotHead{}, err
 	}
@@ -1668,7 +1671,7 @@ func readHeadBytes(runner GitCommandRunner, checkout string) (SnapshotHead, erro
 		if err != nil {
 			return SnapshotHead{}, err
 		}
-		name, err = symbolicHead(runner, checkout)
+		name, err = SymbolicHead(runner, checkout)
 		if err != nil {
 			return SnapshotHead{}, err
 		}
@@ -1693,7 +1696,7 @@ func readHeadBytes(runner GitCommandRunner, checkout string) (SnapshotHead, erro
 		head.Commit, err = gitText(runner, checkout, []string{"show-ref", "--verify", "--hash", name})
 		return head, err
 	case 1:
-		if !strings.HasPrefix(name, "refs/heads/") {
+		if head.BranchName() == nil {
 			return SnapshotHead{}, fmt.Errorf("HEAD names %s, which does not exist and is not a branch", core.RustOsStrDebug(name))
 		}
 		return head, nil
@@ -4589,12 +4592,12 @@ func CaptureLiveWorkspaceSnapshotWithCutoff(inner GitCommandRunner, checkout str
 		}
 		// Only managed restores without a history cutoff fetch submodules.
 		inspectModules := managed && !historyCutoff
-		tree, conflicts, err := cut.captureSnapshotTree(runner, directory, relative, head, op, inspectModules)
+		tree, conflicts, err := cut.captureSnapshotTree(runner, directory, relative, head, op, inspectModules, key)
 		if errors.Is(err, errCheckoutMoved) {
 			unstable = true
 			// Working state is skipped, but restore still needs the live gitlinks.
 			tree = SnapshotWorktree{Head: head, RelativePath: relative}
-			err = captureTreeSubmodules(runner, directory, &tree, inspectModules)
+			err = captureTreeSubmodules(runner, directory, &tree, inspectModules, key)
 			return tree, nil, err
 		}
 		return tree, conflicts, err
@@ -4885,7 +4888,7 @@ func capturePreparedWorkspace(runner GitCommandRunner, repository RepositoryInpu
 		if err := operations.add(runner, directory, own.Operation); err != nil {
 			return SnapshotWorktree{}, nil, err
 		}
-		tree, conflicts, err := cut.captureSnapshotTree(runner, directory, relative, head, own.Operation, true)
+		tree, conflicts, err := cut.captureSnapshotTree(runner, directory, relative, head, own.Operation, true, own.Checkout)
 		if err != nil {
 			return SnapshotWorktree{}, nil, err
 		}
@@ -4992,14 +4995,14 @@ func scopedValues[T any](entries []Scoped[T]) []T {
 	return values
 }
 
-func captureTreeSubmodules(runner GitCommandRunner, directory string, tree *SnapshotWorktree, inspectModules bool) error {
+func captureTreeSubmodules(runner GitCommandRunner, directory string, tree *SnapshotWorktree, inspectModules bool, key CheckoutKey) error {
 	if !inspectModules {
 		tree.InitializedSubmodules = []SnapshotSubmodule{}
 		links, err := snapshotIndexGitlinks(runner, directory)
 		tree.IndexGitlinks = links
 		return err
 	}
-	modules, err := inspectSnapshotSubmodules(runner, directory, CheckoutKey{CheckoutPath: tree.RelativePath}, nil, false)
+	modules, err := inspectSnapshotSubmodules(runner, directory, key, nil, false)
 	if err != nil {
 		return err
 	}
@@ -5010,14 +5013,14 @@ func captureTreeSubmodules(runner GitCommandRunner, directory string, tree *Snap
 
 // The primary checkout and linked worktrees each have their own index.
 // Read gitlinks and tracked edits from the same copy, even during live sync.
-func (cut PinnedWorkspaceCut) captureSnapshotTree(runner GitCommandRunner, directory, relative string, head SnapshotHead, operation *GitOperation, inspectModules bool) (SnapshotWorktree, []string, error) {
+func (cut PinnedWorkspaceCut) captureSnapshotTree(runner GitCommandRunner, directory, relative string, head SnapshotHead, operation *GitOperation, inspectModules bool, key CheckoutKey) (SnapshotWorktree, []string, error) {
 	frozen, err := cut.freezeCheckout(runner, directory, head)
 	if err != nil {
 		return SnapshotWorktree{}, nil, err
 	}
 	defer frozen.index.remove()
 	tree := SnapshotWorktree{Head: head, RelativePath: relative}
-	if err := captureTreeSubmodules(frozen, directory, &tree, inspectModules); err != nil {
+	if err := captureTreeSubmodules(frozen, directory, &tree, inspectModules, key); err != nil {
 		return SnapshotWorktree{}, nil, err
 	}
 	state, conflicts, err := frozen.workingState()
@@ -5928,6 +5931,16 @@ func problemLines(problems string) []string {
 	return slices.DeleteFunc(strings.Split(problems, "\n"), func(line string) bool { return strings.TrimSpace(line) == "" })
 }
 
+// Only name a path the caller can repair inside this checkout. Other archive
+// validation failures stay private.
+func checkSnapshotPath(key CheckoutKey, path string, remedy l10n.Text) error {
+	_, err := slashPath(path)
+	if err != nil && !utf8.ValidString(path) && validateWorktreeRelativePath(path) == nil {
+		return core.RefusalPreconditionf(remedy, formatScopedPath(key, path)).Wrap(err)
+	}
+	return err
+}
+
 // inventoryCollect inventories one checkout (the inner `collect` of
 // Rust's workspace_inventory_scoped).
 func inventoryCollect(runner GitCommandRunner, checkout string, raw bool, nested []string, key CheckoutKey, originOverride *string, historyCutoff bool) (WorkspaceInventory, error) {
@@ -5949,8 +5962,8 @@ func inventoryCollect(runner GitCommandRunner, checkout string, raw bool, nested
 		modulePaths = append(modulePaths, module.Path)
 	}
 	for _, path := range modulePaths {
-		if _, err := slashPath(path); err != nil {
-			return WorkspaceInventory{}, fmt.Errorf("snapshot paths must be UTF-8; rename %s: %w", path, err)
+		if err := checkSnapshotPath(key, path, "The submodule path %s is not valid UTF-8. Change it to a UTF-8 path in Git, stage the change and try again."); err != nil {
+			return WorkspaceInventory{}, err
 		}
 	}
 	paths = append(paths, submodules.untracked...)
@@ -6104,8 +6117,8 @@ func workspaceInventoryScoped(runner GitCommandRunner, checkout string, ownershi
 		return WorkspaceInventory{}, err
 	}
 	for _, tree := range nested {
-		if _, err := slashPath(tree.relative); err != nil {
-			return WorkspaceInventory{}, fmt.Errorf("snapshot paths must be UTF-8; rename %s: %w", tree.relative, err)
+		if err := checkSnapshotPath(key, tree.relative, "The linked worktree path %s is not valid UTF-8. Move or recreate the worktree at a UTF-8 path and try again."); err != nil {
+			return WorkspaceInventory{}, err
 		}
 	}
 	var rootChildren []string

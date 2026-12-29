@@ -477,6 +477,10 @@ func appendRules(rules *hujson.Array, wanted []jsonGhRulesRule) {
 // `automations` is on when absent, and only an administrator's OpenCode
 // settings load later (#2290).
 func configureOpencodeRules(policy core.ExecutionPolicy, denials openCodeDenials, environment map[string]string) error {
+	return appendOpencodeRules(environment, opencodeRules(policy, denials), policy == core.ExecutionPolicyConfiguredApprovals)
+}
+
+func appendOpencodeRules(environment map[string]string, wanted []jsonGhRulesRule, disableAutomations bool) error {
 	original, ok := core.LookupEnvironment(environment, opencodeContent)
 	if !ok {
 		original = "{}"
@@ -492,8 +496,8 @@ func configureOpencodeRules(policy core.ExecutionPolicy, denials openCodeDenials
 	// OpenCode 2.2.7 concatenates native permission arrays across config
 	// documents. Keeping this as its own document preserves even scalar
 	// legacy defaults.
-	appendRules(rules, opencodeRules(policy, denials))
-	if policy == core.ExecutionPolicyConfiguredApprovals {
+	appendRules(rules, wanted)
+	if disableAutomations {
 		jsonGhRulesSetMember(object, "automations", hujson.Bool(false))
 	}
 	if updated := document.String(); updated != original {

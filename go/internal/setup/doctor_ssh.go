@@ -449,7 +449,7 @@ func sshPodmanRuntimeCheck(checkID string, title string, ssh *core.SshTarget, im
 		return doctorCheckReady(
 			checkID,
 			title,
-			l10n.F("Remote rootless Podman %s is available via %s. Run `mj doctor --json --smoke` to verify the image end to end.", preflight.Version, destination),
+			l10n.F("Remote rootless Podman %s is available via %s. Run `%s` to verify the image end to end.", preflight.Version, destination, doctorSmokeCommand()),
 		)
 	}
 
@@ -474,7 +474,7 @@ func sshPodmanRuntimeCheck(checkID string, title string, ssh *core.SshTarget, im
 			checkID,
 			title,
 			l10n.F("Disposable run/exec/remove smoke test failed for image %s on %s: %s", image, destination, alternate(err)),
-			l10n.F("Fix the configured image or Podman runtime on %s, then run `mj doctor --json --smoke` again.", destination),
+			l10n.F("Fix the configured image or Podman runtime on %s, then run `%s` again.", destination, doctorSmokeCommand()),
 		)
 	}
 }
@@ -672,7 +672,7 @@ func sshPodmanLimitsCheck(id string, ssh *core.SshTarget, executor core.CommandE
 			checkID,
 			title,
 			l10n.F("%s Rootless containers share the login user's inotify instances; the Ubuntu default of 128 fails worker bootstrap with `Too many open files` at about 30 containers.", detail),
-			l10n.F("Raise `fs.inotify.max_user_instances` and `user.max_inotify_instances` from %d to %d with sysctl on %s; hosts mj makes get /etc/sysctl.d/90-mj-limits.conf from `mj ec2 create` or `mj ec2 tune`.", max, inotifyInstancesHealthy, destination),
+			l10n.F("Raise `fs.inotify.max_user_instances` and `user.max_inotify_instances` from %d to %d with sysctl on %s; hosts mj makes get /etc/sysctl.d/90-mj-limits.conf from `%s` or `%s`.", max, inotifyInstancesHealthy, destination, core.MjCommand("ec2 create"), core.MjCommand("ec2 tune")),
 		)
 	}
 	if limits.keyringIsUnderPressure() {
@@ -986,7 +986,7 @@ func machineRuntimeCheck(probe MachineProbe) DoctorCheck {
 			checkID,
 			title,
 			l10n.F("Machine %s has no runtime, so no session can run there. It can run these runtimes: %s.", id, strings.Join(kinds, ", ")),
-			l10n.T("Start `mj` to add them."),
+			l10n.F("Start `%s` to add them.", core.MjCommand("")),
 		)
 	default:
 		panic(fmt.Sprintf("unknown MachineProbeOutcome %T", outcome))
@@ -1042,7 +1042,7 @@ func sshDockerCheck(id string, ssh *core.SshTarget, image string, reachability *
 				checkID,
 				title,
 				l10n.F("Disposable run/exec/remove smoke test failed for image %s on %s: %s", image, destination, alternate(err)),
-				l10n.F("Fix the configured image or Docker runtime on %s, then run `mj doctor --json --smoke` again.", destination),
+				l10n.F("Fix the configured image or Docker runtime on %s, then run `%s` again.", destination, doctorSmokeCommand()),
 			)
 		}
 		return check.withPreflightWarnings(preflight.Warnings)
@@ -1065,7 +1065,7 @@ func sshDockerCheck(id string, ssh *core.SshTarget, image string, reachability *
 					l10n.F("Remote Docker %s is available via %s; image %s is present.", preflight.Version, destination, image),
 					imageWorkerSummary(output.Stdout),
 				),
-				l10n.T("Run `mj doctor --json --smoke` to verify remote attachments."),
+				l10n.F("Run `%s` to verify remote attachments.", doctorSmokeCommand()),
 			),
 		)
 	case err == nil:
@@ -1073,7 +1073,7 @@ func sshDockerCheck(id string, ssh *core.SshTarget, image string, reachability *
 			checkID,
 			title,
 			l10n.F("Image %s is not present in remote Docker storage on %s: %s", image, destination, strings.TrimSpace(core.LossyUTF8(output.Stderr))),
-			l10n.F("Pull it on %s with `ssh %s docker pull %s`, or run `mj doctor --json --smoke`.", destination, destination, image),
+			l10n.F("Pull it on %s with `ssh %s docker pull %s`, or run `%s`.", destination, destination, image, doctorSmokeCommand()),
 		)
 	default:
 		check = DoctorCheckFixable(
@@ -1128,7 +1128,7 @@ func sshAppleContainerCheck(id string, ssh *core.SshTarget, image string, reacha
 				checkID,
 				title,
 				l10n.F("Disposable run/exec/remove smoke test failed for image %s on %s: %s", image, destination, alternate(err)),
-				l10n.F("Fix the configured image or Apple container runtime on %s, then run `mj doctor --json --smoke` again.", destination),
+				l10n.F("Fix the configured image or Apple container runtime on %s, then run `%s` again.", destination, doctorSmokeCommand()),
 			)
 		}
 		return doctorCheckReady(
@@ -1151,14 +1151,14 @@ func sshAppleContainerCheck(id string, ssh *core.SshTarget, image string, reacha
 		return doctorCheckReady(
 			checkID,
 			title,
-			l10n.F("%s Image %s is present on %s. Run `mj doctor --json --smoke` to verify a disposable run.", check.Detail, image, destination),
+			l10n.F("%s Image %s is present on %s. Run `%s` to verify a disposable run.", check.Detail, image, destination, doctorSmokeCommand()),
 		)
 	case err == nil:
 		return DoctorCheckFixable(
 			checkID,
 			title,
 			l10n.F("Image %s is not present in Apple container storage on %s: %s", image, destination, strings.TrimSpace(core.LossyUTF8(output.Stderr))),
-			l10n.F("Pull it on %s with `ssh %s container image pull %s`, or run `mj doctor --json --smoke`.", destination, destination, image),
+			l10n.F("Pull it on %s with `ssh %s container image pull %s`, or run `%s`.", destination, destination, image, doctorSmokeCommand()),
 		)
 	default:
 		return DoctorCheckFixable(
@@ -1207,7 +1207,7 @@ func sshNitroCheck(config *core.Config, id string, ssh *core.SshTarget, reachabi
 		if errors.As(err, &unavailable) {
 			remediation = l10n.F("Start a session on target %s, or use Test in the Targets pane: the first use installs the sandbox engine on %s.", id, destination)
 		} else {
-			remediation = l10n.T("Fix the host as the message says, or recreate it with `mj ec2 create --runtime nitro`.")
+			remediation = l10n.F("Fix the host as the message says, or recreate it with `%s`.", core.MjCommand("ec2 create --runtime nitro"))
 		}
 		return DoctorCheckFixable(checkID, title, alternate(err), remediation)
 	}
@@ -1235,7 +1235,7 @@ func sshNitroCheck(config *core.Config, id string, ssh *core.SshTarget, reachabi
 				checkID,
 				title,
 				l10n.F("Disposable run/exec/remove smoke test failed for image %s on %s: %s", image, destination, alternate(err)),
-				l10n.F("Fix the configured image or the sandbox engine on %s, then run `mj doctor --json --smoke` again.", destination),
+				l10n.F("Fix the configured image or the sandbox engine on %s, then run `%s` again.", destination, doctorSmokeCommand()),
 			)
 		}
 		detail = append(detail, l10n.F("disposable run/exec/remove smoke test passed for image %s", image))
@@ -1255,24 +1255,23 @@ func sshNitroCheck(config *core.Config, id string, ssh *core.SshTarget, reachabi
 		case err == nil && output.Status != 255 && strings.Contains(core.LossyUTF8(output.Stderr), "image not known"):
 			missing = true
 			detail = append(detail, l10n.F("image %s will download on first use", image))
-		case err == nil:
-			return DoctorCheckFixable(
-				checkID,
-				title,
-				l10n.F("Could not inspect Nitro sandbox image %s on %s: %s", image, destination, strings.TrimSpace(core.LossyUTF8(output.Stderr))),
-				l10n.F("Verify `ssh %s` succeeds, then run `mj doctor` again.", destination),
-			)
 		default:
+			var reason string
+			if err != nil {
+				reason = errOuter(err)
+			} else {
+				reason = strings.TrimSpace(core.LossyUTF8(output.Stderr))
+			}
 			return DoctorCheckFixable(
 				checkID,
 				title,
-				l10n.F("Could not inspect Nitro sandbox image %s on %s: %s", image, destination, errOuter(err)),
-				l10n.F("Verify `ssh %s` succeeds, then run `mj doctor` again.", destination),
+				l10n.F("Could not inspect Nitro sandbox image %s on %s: %s", image, destination, reason),
+				l10n.F("Verify `ssh %s` succeeds, then run `%s` again.", destination, core.MjCommand("doctor")),
 			)
 		}
 	}
 	if !smoke {
-		detail = append(detail, l10n.T("run `mj doctor --json --smoke` to verify a disposable sandbox"))
+		detail = append(detail, l10n.F("run `%s` to verify a disposable sandbox", doctorSmokeCommand()))
 	}
 	text := joinClauses(detail) + "."
 	switch {

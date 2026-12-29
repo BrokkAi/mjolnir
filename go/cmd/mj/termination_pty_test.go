@@ -35,10 +35,11 @@ const readyMarker = "No live session"
 
 const (
 	// Fixture setup includes daemon initialization; interaction and exit remain bounded separately.
-	startupTimeout           = 30 * time.Second
-	ptyTimeout               = 5 * time.Second
-	deviceAttributesQuery    = "\x1b[?u\x1b[c"
-	deviceAttributesResponse = "\x1b[?1;2c"
+	startupTimeout = 30 * time.Second
+	ptyTimeout     = 5 * time.Second
+	// The fixture reports modifyOtherKeys level 1 before device attributes.
+	deviceAttributesQuery    = "\x1b[?u\x1b[?4m\x1b[c"
+	deviceAttributesResponse = "\x1b[>4;1m\x1b[?1;2c"
 	// backgroundQuery is the terminal-background question mj asks first, and
 	// backgroundResponse is this fixture terminal's answer: a white
 	// background, then device attributes.
@@ -1131,6 +1132,11 @@ func TestSigtermRestoresRealPtyTerminal(t *testing.T) {
 	if leaveScreen < 0 {
 		t.Fatalf("missing alternate-screen leave: %q", text)
 	}
+	enableKeys := strings.Index(text, "\x1b[>4;2m")
+	restoreKeys := strings.Index(text, "\x1b[>4;1m")
+	if enableKeys < 0 || restoreKeys <= enableKeys || restoreKeys >= leaveScreen {
+		t.Fatalf("modifyOtherKeys was not raised to 2 and restored to 1 before leaving the alternate screen: %q", text)
+	}
 	if disableMouseCapture >= leaveScreen {
 		t.Fatalf("mouse capture was disabled after leaving the alternate screen: %q", text)
 	}
@@ -1549,9 +1555,60 @@ func TestASignalEndsAStartWhoseTerminalAcceptsNoOutput(t *testing.T) {
 	}
 }
 
-// The terminal stops a start in the background (`mj &`) as soon as it sets the
-// terminal's modes. A signal must still end it, as `kill %1` does: the signal,
-// and a continue so that it arrives.
+func TestForegroundedDashboardRestoresModesChangedWhileStopped(t *testing.T) {
+	storage, command := dashboardPtyCommand(t, true, false, false, nil, nil, setupDone, nil)
+	// Act as a job-control shell so we can observe the exact stop signal
+	// and give mj the foreground without restoring modes on its behalf.
+	const shell = `import os, signal, subprocess, sys, termios
+job = subprocess.Popen(sys.argv[1:], preexec_fn=os.setpgrp)
+def abort(signum, frame):
+    sys.exit(1)
+signal.signal(signal.SIGTERM, abort)
+try:
+    _, status = os.waitpid(job.pid, os.WUNTRACED)
+    if not os.WIFSTOPPED(status) or os.WSTOPSIG(status) != signal.SIGTTOU:
+        sys.exit("expected SIGTTOU, got wait status %d" % status)
+    modes = termios.tcgetattr(0)
+    modes[0] ^= termios.ICRNL
+    termios.tcsetattr(0, termios.TCSANOW, modes)
+    os.tcsetpgrp(0, job.pid)
+    os.killpg(job.pid, signal.SIGCONT)
+    sys.exit(job.wait())
+finally:
+    job.kill()
+    job.wait()`
+	python, err := exec.LookPath("python3")
+	if err != nil {
+		t.Fatal(err)
+	}
+	command.Args = append([]string{python, "-c", shell, command.Path}, command.Args[1:]...)
+	command.Path = python
+	fixture := openDashboardPty(t, storage, command)
+	t.Cleanup(func() {
+		if fixture.child.tryWait() == nil {
+			_ = fixture.child.command.Process.Signal(syscall.SIGTERM)
+			<-fixture.child.done
+		}
+	})
+	master, output := fixture.master, fixture.output
+	waitForReady(t, fixture.child.child, master, output, readyMarker)
+	if modes := readTermios(t, master); modes.Lflag&(unix.ICANON|unix.ECHO) != 0 {
+		t.Fatalf("foreground dashboard did not enter raw mode: %#x", modes.Lflag)
+	}
+	if _, err := master.WriteString(quitKey); err != nil {
+		t.Fatal(err)
+	}
+	if status := waitForExit(t, fixture.child.child, master, output, "dashboard quit"); !status.Success() {
+		t.Fatalf("dashboard quit: %s", status)
+	}
+	want := *fixture.originalTermios
+	want.Iflag ^= unix.ICRNL
+	requireRestoredFlags(t, master, &want)
+}
+
+// The terminal stops a start in the background (`mj &`) before raw mode.
+// A signal must still end it, as `kill %1` does by sending the signal and
+// a continue so that it arrives.
 func TestASignalEndsAStartInTheBackground(t *testing.T) {
 	for _, signal := range []syscall.Signal{syscall.SIGTERM, syscall.SIGHUP} {
 		t.Run(signal.String(), func(t *testing.T) {

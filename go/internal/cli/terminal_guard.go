@@ -10,9 +10,8 @@
 // of (ultraviolet's cancellable reader and terminal reader), with the ESC
 // bytes that are the Escape key decided as crossterm decides them.
 //
-// Terminal modes use crossterm's sequences, except the Kitty keyboard
-// enhancement push happens after entering the alternate screen so it lands
-// on the alternate screen's own flag stack (matching restoreLocked's pop).
+// Keyboard modes are enabled and restored inside the alternate screen so
+// Kitty's push and pop use the same flag stack.
 
 package cli
 
@@ -82,6 +81,12 @@ const terminalInputStopWait = 500 * time.Millisecond
 // writes. They take no time unless the terminal has stopped accepting output.
 const terminalExitWait = 2 * terminalInputStopWait
 
+// keyboardMode pairs a terminal command with its inverse. The zero value
+// leaves keyboard reporting alone.
+type keyboardMode struct {
+	enable, restore string
+}
+
 // terminalGuard owns the terminal while a dashboard runs. The dashboard's
 // loop calls it, except for closeForExit and leaveRawModeForHangup.
 //
@@ -104,8 +109,8 @@ type terminalGuard struct {
 	// terminal: claimed before raw mode is enabled, released after the
 	// terminal is restored.
 	noticeOwnership *terminalNoticeOwnership
-	// keyboardEnhancement is whether unambiguous key reporting was turned on.
-	keyboardEnhancement bool
+	// restoreKeyboard undoes the keyboard mode change, if any.
+	restoreKeyboard string
 	// screenTaken is whether the alternate screen, mouse capture and
 	// bracketed paste were turned on.
 	screenTaken bool
@@ -220,7 +225,10 @@ func (g *terminalGuard) enter(termination context.Context, askBackground func(co
 	if termination.Err() != nil {
 		return errTerminalEntryInterrupted
 	}
-	keyboardEnhancement := supportsKeyboardEnhancement(termination, g)
+	keyboard, err := askTerminalKeyboard(termination, g)
+	if err != nil {
+		slog.Warn("could not ask the terminal about keyboard enhancement", "error", err)
+	}
 	if termination.Err() != nil {
 		return errTerminalEntryInterrupted
 	}
@@ -240,10 +248,10 @@ func (g *terminalGuard) enter(termination context.Context, askBackground func(co
 	// because terminals keep independent Kitty flag stacks for the main and
 	// alternate screens: pushing before 1049h left the alternate screen in
 	// legacy mode and leaked flag 1 onto the main shell on exit.
-	if keyboardEnhancement {
+	if keyboard.enable != "" {
 		if err := take(func() error {
-			g.keyboardEnhancement = true
-			return g.writeLocked(keyboardEnhancementPush)
+			g.restoreKeyboard = keyboard.restore
+			return g.writeLocked(keyboard.enable)
 		}); err != nil {
 			return l10n.Errorf("enable unambiguous terminal key reporting: %w", err)
 		}
@@ -490,9 +498,9 @@ func (g *terminalGuard) restoreLocked() {
 				slog.Warn("could not clear the terminal title", "error", err)
 			}
 		}
-		if g.keyboardEnhancement {
-			if err := g.writeLocked(keyboardEnhancementPop); err != nil {
-				slog.Warn("could not restore terminal keyboard enhancement flags", "error", err)
+		if g.restoreKeyboard != "" {
+			if err := g.writeLocked(g.restoreKeyboard); err != nil {
+				slog.Warn("could not restore terminal keyboard mode", "error", err)
 			}
 		}
 		// Leaving an alternate screen that was never entered would move the
@@ -541,7 +549,7 @@ func (g *terminalGuard) enterRawMode() error {
 	if g.rawModeLeft {
 		return errTerminalEntryInterrupted
 	}
-	if err := setTerminalModes(func() error {
+	if err := retryTerminalOperation(func() error {
 		_, err := g.console.MakeRaw()
 		return err
 	}); err != nil {
@@ -564,7 +572,7 @@ func (g *terminalGuard) leaveRawModeLocked() error {
 		return nil
 	}
 	g.rawModeLeft = true
-	return setTerminalModes(g.console.Restore)
+	return retryTerminalOperation(g.console.Restore)
 }
 
 // readRaw reads terminal input that has already arrived, for the questions of
@@ -581,13 +589,12 @@ func (g *terminalGuard) readRaw(read func() (int, error)) (int, error) {
 	return read()
 }
 
-// setTerminalModes runs set, which changes the terminal's modes, until no
-// signal interrupts it. Linux restarts such a call by itself. macOS reports
-// EINTR, also when the signal is the one that stops a process in the
-// background for making the call, and the call then changed nothing.
-func setTerminalModes(set func() error) error {
+// Linux restarts an interrupted terminal operation itself. macOS returns
+// EINTR even for the SIGTTOU that stopped a background job. Retry so a
+// job continued in the background stops again.
+func retryTerminalOperation(op func() error) error {
 	for {
-		if err := set(); !errors.Is(err, syscall.EINTR) {
+		if err := op(); !errors.Is(err, syscall.EINTR) {
 			return err
 		}
 	}

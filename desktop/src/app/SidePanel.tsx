@@ -1,7 +1,7 @@
 import { useEffect, useRef, type ReactNode } from 'react';
 import { Bot, Eye, FileDiff, Info, LoaderCircle, RotateCw, X } from 'lucide-react';
 import { DiffWarning, pickFileLabel, untrackedLabel, useSessionDiff } from '@/features/conversation/SessionDiffSheet';
-import { containerUpgradeHoldText } from '@/features/lifecycle/ContainerUpgradeHold';
+import { recoveryHoldText } from '@/features/lifecycle/ContainerUpgradeHold';
 import type { SessionRow } from '@/api/types';
 import { describeError } from '@/features/conversation/format';
 import { refreshSessionDetail, selectDetailError, selectSessionRow, serverNow, useSessionStore } from '@/stores/useSessionStore';
@@ -34,7 +34,7 @@ function Changes({ session }: { session: SessionRow }) {
   if (session.lifecycle !== 'live') {
     return (
       <Empty>
-        {containerUpgradeHoldText(session) ?? (session.lifecycle === 'suspended'
+        {recoveryHoldText(session) ?? (session.lifecycle === 'suspended'
           ? t('This session is suspended, so its working tree is not loaded. Resume it to see its changes.')
           : t('Changes appear once the session is live.'))}
       </Empty>

@@ -96,7 +96,15 @@ func ReadBoundedFrameWithProgress(reader *bufio.Reader, maximumBytes int, progre
 		if len(frame)+content > maximumBytes {
 			return nil, BoundedFrameErrorTooLarge{}
 		}
-		frame = append(frame, available[:content]...)
+		if len(frame) == 0 && newline >= 0 {
+			frame = make([]byte, content)
+			copy(frame, available[:content])
+		} else {
+			if len(frame) == 0 && content >= 32*1024 {
+				frame = make([]byte, 0, min(maximumBytes, content*4))
+			}
+			frame = append(frame, available[:content]...)
+		}
 		if progress != nil {
 			progress()
 		}

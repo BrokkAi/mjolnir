@@ -291,6 +291,7 @@ func TestACheckpointWithNoRecordedBaseExportsEditsFromItsSavedHeadAndSaysSo(t *t
 	// record names none either.
 	record := stoppedExportSession(t, &fixture, exportOriginDeltaRepository(t, &fixture, ""))
 
+	t.Setenv(core.InstanceEnv, "")
 	patch, err := ExportCheckpointPatch(&record, core.ProcessExecutor{}, nil)
 	requireNoError(t, err)
 	if !bytes.Equal(patch.Bytes, exportLivePatch(t, &fixture, "HEAD")) {
@@ -319,6 +320,12 @@ func TestACheckpointWithNoRecordedBaseExportsEditsFromItsSavedHeadAndSaysSo(t *t
 	}
 	if !strings.Contains(notice, "already pushed are on origin") {
 		t.Fatalf("%s", notice)
+	}
+	t.Setenv(core.InstanceEnv, "-work")
+	patch, err = ExportCheckpointPatch(&record, core.ProcessExecutor{}, nil)
+	requireNoError(t, err)
+	if patch.Notice == nil || !strings.Contains(*patch.Notice, "unpushed commits are in `mj --instance=-work export --kind bundle`") {
+		t.Fatal("missing named instance in export notice")
 	}
 }
 
@@ -654,13 +661,13 @@ func TestMirrorOnlyCheckpointExportsAFetchableGitBundle(t *testing.T) {
 		t.Fatalf("a native restore of the retired harness's mirror: %v", err)
 	}
 	generation := requireMirrorSource(t, selected)
-	repair, err := controller.mirrorRepairArchiveSelected(&record, &generation, true, &selected)
+	repair, err := controller.mirrorRepairArchiveSelected(ctx, &record, &generation, true, &selected)
 	requireNoError(t, err)
 	requireNoError(t, repair.Close())
 	// Export only consumes Git and must tolerate corrupt worker fields.
 	requireNoError(t, os.WriteFile(filepath.Join(dir, "fields"), []byte("corrupt"), 0o666))
 	record.State = core.SessionStateLost
-	source, err := controller.CheckpointForExport(&record, guard)
+	source, err := controller.CheckpointForExport(ctx, &record, guard)
 	requireNoError(t, err)
 	stored, ok := source.(ExportSourceStoredCopy)
 	if !ok {
@@ -806,12 +813,15 @@ func TestALegacyCheckpointExportsItsStoredBundleWithoutOriginOrACheckout(t *test
 	// A legacy checkpoint with no commits is refused, not served empty.
 	fixture = newExportFixture(t, false)
 	record = stoppedExportSession(t, &fixture, exportLegacyRepository(t, &fixture, "project"))
-	_, err = ExportCheckpointBundle(&record, core.ProcessExecutor{}, nil)
-	if !errors.As(err, &refused) {
-		t.Fatalf("a checkpoint without commits has no bundle: %v", err)
-	}
-	if !strings.Contains(refused.Error(), "mj export --kind patch") {
-		t.Fatalf("%s", refused.Error())
+	for _, tc := range []struct{ instance, prefix string }{{"", "mj"}, {"-work", "mj --instance=-work"}} {
+		t.Setenv(core.InstanceEnv, tc.instance)
+		_, err = ExportCheckpointBundle(&record, core.ProcessExecutor{}, nil)
+		if !errors.As(err, &refused) {
+			t.Fatalf("a checkpoint without commits has no bundle: %v", err)
+		}
+		if !strings.Contains(refused.Error(), tc.prefix+" export --kind patch") {
+			t.Fatalf("%s", refused.Error())
+		}
 	}
 }
 

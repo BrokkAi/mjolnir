@@ -312,6 +312,13 @@ export interface ViewerBackgroundTask {
   can_stop: boolean;
 }
 
+/** A wakeup or cron job the agent scheduled: a future event, not running work. */
+export interface ViewerScheduledWake {
+  id: string;
+  description: string;
+  next_fire_at_ms: number;
+}
+
 export interface ViewerOperationStage {
   label: string;
   started_at_epoch_seconds: number;
@@ -719,6 +726,7 @@ export interface ViewerSession {
   queued_prompts?: ViewerQueuedPrompt[];
   active_user_shells?: ViewerUserShell[];
   background_tasks?: ViewerBackgroundTask[];
+  scheduled_wakes?: ViewerScheduledWake[];
   pending_elicitations?: ElicitationRequest[];
   conversation_available: boolean;
   prompt_images_supported: boolean;
@@ -1188,6 +1196,8 @@ export interface SnapshotMetadata {
   capacity?: ViewerTargetCapacity[];
   launch_failures?: ViewerLaunchFailure[];
   notices?: RuntimeNotice[];
+  /** Localized by the daemon. An empty string clears the warning in a delta. */
+  staging_warning?: string;
 }
 
 export interface ViewerSnapshotWire extends SnapshotMetadata {

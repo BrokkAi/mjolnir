@@ -7339,7 +7339,7 @@ func TestAcpWorkspaceRootsAddTheMemoryReplicaOutsideControllerAttachments(t *tes
 			MCPDelivery:     core.ProjectMemoryMcpDeliveryAcp,
 		}
 
-		if got := acpAdditionalDirectories(&config); !slices.Equal(got, []string{workspace, memoryRoot}) {
+		if got := acpAdditionalDirectories(&config, &directorySet{}); !slices.Equal(got, []string{workspace, memoryRoot}) {
 			t.Fatalf("%v receives its replica only in the ACP workspace roots: %q", harness, got)
 		}
 	}
@@ -7355,7 +7355,7 @@ func TestAcpWorkspaceRootsAddTheMemoryReplicaOutsideControllerAttachments(t *tes
 			RepositoryRoots: map[string]string{},
 			MCPDelivery:     core.ProjectMemoryMcpDeliveryAcp,
 		}
-		if got := acpAdditionalDirectories(&config); len(got) != 0 {
+		if got := acpAdditionalDirectories(&config, &directorySet{}); len(got) != 0 {
 			t.Fatalf("%v: ACP roots = %q", harness, got)
 		}
 	}
@@ -7379,7 +7379,7 @@ func TestABorrowedChildsPreservedOwnerRootsReachTheSandboxButNotReviewDiscovery(
 		if harness == core.HarnessKindMuse {
 			expected = []string{workspace}
 		}
-		if got := acpAdditionalDirectories(&config); !slices.Equal(got, expected) {
+		if got := acpAdditionalDirectories(&config, &directorySet{}); !slices.Equal(got, expected) {
 			t.Fatalf("%s: %q, want %q", harness, got, expected)
 		}
 		if got := reviewerWorkspaceDirectories(&config); !slices.Equal(got, []string{workspace}) {
@@ -11246,7 +11246,7 @@ func TestCheckpointSnapshotFenceWaitsForDisconnectedDeliveryApply(t *testing.T) 
 		default:
 			return fenced{err: fmt.Errorf("unexpected fence: %#v", response.Body)}
 		}
-		artifacts, _, err := checkpoint.CollectCheckpointSupplementalArtifacts(relayRoot, home, workspace, &reports)
+		artifacts, _, err := checkpoint.CollectCheckpointReportsAndMemory(relayRoot, home, workspace, &reports)
 		if err != nil {
 			return fenced{err: err}
 		}

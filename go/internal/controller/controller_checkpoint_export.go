@@ -351,7 +351,7 @@ func patchFromScratch(scratch *ScratchCheckout, executor core.CommandExecutor) (
 	if savedHead == "" {
 		savedHead = "HEAD"
 	}
-	notice := fmt.Sprintf("%s, so the patch holds the uncommitted tracked changes relative to saved HEAD %s; unpushed commits are in `mj export --kind bundle`, and commits already pushed are on origin", reason, savedHead)
+	notice := fmt.Sprintf("%s, so the patch holds the uncommitted tracked changes relative to saved HEAD %s; unpushed commits are in `%s`, and commits already pushed are on origin", reason, savedHead, core.MjCommand("export --kind bundle"))
 	return CheckpointPatch{Bytes: patch, Notice: &notice}, nil
 }
 
@@ -361,8 +361,6 @@ type CheckpointBundle struct {
 	Repository string
 	Bytes      []byte
 }
-
-const noCommitsRefusal l10n.Text = "no commits beyond the session base; use `mj export --kind patch` for uncommitted edits"
 
 // The bundle a live export would produce, from the stored checkpoint.
 //
@@ -420,7 +418,9 @@ func ExportCheckpointBundle(record *core.SessionRecord, executor core.CommandExe
 // The committed bundle an older checkpoint stored for its primary repository.
 func storedBundle(checkpointArg *verifiedCheckpoint, executor core.CommandExecutor) (CheckpointBundle, error) {
 	primary := &checkpointArg.primary
-	refusal := func() error { return exportRefused(noCommitsRefusal) }
+	refusal := func() error {
+		return exportRefused("no commits beyond the session base; use `%s` for uncommitted edits", core.MjCommand("export --kind patch"))
+	}
 	if primary.CommittedBundlePath == "" {
 		return CheckpointBundle{}, refusal()
 	}
@@ -477,15 +477,12 @@ func scratchWorktree(record *core.SessionRecord, directory string, topLevel stri
 		SourceProjectDirectory: "",
 		SourceRepository:       filepath.Join(directory, "no-local-source"),
 		WorktreeRoot:           topLevel,
-		Branch:                 "",
+		Branch:                 stringOrEmpty(metadata.Branch),
 		Target:                 core.ManagedWorktreeTargetLocal{},
 	}
 	if recorded != nil {
 		worktree.SourceProjectDirectory = recorded.SourceProjectDirectory
 		worktree.SourceRepository = recorded.SourceRepository
-	}
-	if branch := metadata.BranchName(); branch != nil {
-		worktree.Branch = *branch
 	}
 	if record.ManagedWorktree != nil && record.ManagedWorktree.BaseCommit != nil {
 		base := *record.ManagedWorktree.BaseCommit

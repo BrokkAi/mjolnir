@@ -481,8 +481,7 @@ func provisionBundleForTokenTest(t *testing.T, target, url string, noGithubCrede
 	bundle := config.Bundles["project"]
 	bundle.Repositories[0].Github = &url
 	config.Bundles["project"] = bundle
-	requireNoError(t, config.Save())
-	controller := &Controller{Config: config, State: core.NewStateState()}
+	controller := launchController(t, config)
 	options := launchOptions([]core.AdditionalMount{})
 	options.NoGithubCredentials = noGithubCredentials
 	sessionID, err := controller.RegisterSessionWithResources("codex", "project", "docker", "token placement", options)
@@ -688,8 +687,7 @@ func TestStaleWorkerFailsBeforeAnyContainerIsCreated(t *testing.T) {
 	}
 	installIsolatedWriter(t)
 	config := sshDockerRegistrationConfig(t)
-	requireNoError(t, config.Save())
-	controller := &Controller{Config: config, State: core.NewStateState()}
+	controller := launchController(t, config)
 	options := launchOptions([]core.AdditionalMount{})
 	options.NotificationsIgnored = true
 	session, err := controller.RegisterSessionWithResources("codex", "project", "docker", "stale worker", options)
@@ -736,8 +734,7 @@ func TestFailedSshDockerPreflightRetainsDurableErrorRecord(t *testing.T) {
 	}
 	installIsolatedWriter(t)
 	config := sshDockerRegistrationConfig(t)
-	requireNoError(t, config.Save())
-	controller := &Controller{Config: config, State: core.NewStateState()}
+	controller := launchController(t, config)
 	sessionID, err := controller.RegisterSessionWithResources("codex", "project", "docker", "failed image", launchOptions([]core.AdditionalMount{}))
 	requireNoError(t, err)
 	loaded, err := store.LoadState()

@@ -32,6 +32,7 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/BrokkAi/mjolnir/go/internal/accounts"
 	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
@@ -68,6 +69,21 @@ func choiceValues(choices []core.SessionConfigChoice) []string {
 // build is Rust's `ProfileCatalog::build` with the test's shutdown token.
 func build(shutdown context.Context, probe Probe, modelProbe ModelProbe) *ProfileCatalog {
 	return BuildProfileCatalog(shutdown, probe, modelProbe)
+}
+
+// Each read sees one immutable login environment, or nil for a failed shell.
+type loginShell struct {
+	env async.WatchCell[map[string]string]
+}
+
+func (s *loginShell) observe(ctx context.Context, id string, profile *core.HarnessProfile) (accounts.CredentialObservation, error) {
+	return accounts.ProfileCredentialFingerprintWithEnv(ctx, id, profile, func(context.Context) (map[string]string, error) {
+		env := s.env.Borrow()
+		if env == nil {
+			return nil, errors.New("login shell unavailable")
+		}
+		return env, nil
+	})
 }
 
 // withProbe is Rust's `ProfileCatalog::with_probe` with the test's shutdown

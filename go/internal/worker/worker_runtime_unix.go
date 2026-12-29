@@ -2248,6 +2248,14 @@ func runDaemonBody(ctx context.Context, owner *WorkerRootOwner, config core.Work
 			return guard.OperationalState().Execution == core.RelayExecutionStateClosed
 		})
 	}
+	// On Windows a graceful stop sets the worker's stop event, which arrives
+	// here as SIGTERM, sealed relay or not.
+	stopSignals := make(chan os.Signal, 2)
+	stopExternalStop, err := notifyExternalStop(stopSignals)
+	if err != nil {
+		return err
+	}
+	defer stopExternalStop()
 	if checkpointOnly || executionClosed() {
 		// A durable close is a seal, including across target or daemon
 		// restarts. Keep the relay attachable so the controller can catch up
@@ -2285,11 +2293,15 @@ func runDaemonBody(ctx context.Context, owner *WorkerRootOwner, config core.Work
 			served <- serveTerminalRelay(serveContext, listener, relay, wakes, credentials, runtime, fatal, fatal)
 		}()
 		// No signal handler is installed for a sealed relay, as in Rust: a
-		// signal ends the process. The caller's context still stops it.
+		// signal ends the process. The caller's context and the Windows stop
+		// event still stop it.
 		select {
 		case err := <-served:
 			return err
 		case <-ctx.Done():
+			stopServing()
+			return nil
+		case <-stopSignals:
 			stopServing()
 			return nil
 		}
@@ -2324,7 +2336,6 @@ func runDaemonBody(ctx context.Context, owner *WorkerRootOwner, config core.Work
 	preparationContext, preparationCancel := context.WithCancel(context.Background())
 	defer cancelPreparationOnDrop(preparationCancel).Close()
 	dispatchWake := newDispatchWakeChannel()
-	stopSignals := make(chan os.Signal, 2)
 	signal.Notify(stopSignals, os.Interrupt, syscall.SIGTERM)
 	defer signal.Stop(stopSignals)
 	// Interrupt and terminate stop the worker gracefully; so does the
@@ -3480,7 +3491,7 @@ func applyProfileConfiguration(
 			if stepCtx.Err() != nil {
 				return struct{}{}, errors.New("preparation cancelled before configuring the DSH profile")
 			}
-			return struct{}{}, configureDshHomePatch(root, sessionID, home, suppressNative)
+			return struct{}{}, configureDshHomePatch(root, sessionID, home, suppressNative, subagentRole)
 		}); err != nil {
 			return false, false, nil, fmt.Errorf("prepare DSH profile: %w", err)
 		}
@@ -4009,10 +4020,11 @@ func prepareHarnessPrivateWith(
 	freezeHandoff := newStepHandoff((*gitSetup).remove)
 	preparedHarness, err := boundedPreparationStep(ctx, &harnessBudget, func(ctx context.Context) (*PreparedHarnessLaunch, error) {
 		defer freezeHandoff.deliver(freezing)
-		prepared, err := prepareHarnessPrivateLaunch(ctx, config.Harness, config.HarnessRuntime, config.ExecutionPolicy, primarySupervisorSpec(config))
+		prepared, err := PrepareHarnessLaunch(ctx, config.Harness, config.HarnessRuntime, config.ExecutionPolicy, primarySupervisorSpec(config))
 		if err != nil {
 			return nil, err
 		}
+		prepared.setDecisionGrant(subagentRole)
 		if err := freezeNodeEntrypoints(ctx, freezing.path, prepared); err != nil {
 			prepared.Release()
 			return nil, err

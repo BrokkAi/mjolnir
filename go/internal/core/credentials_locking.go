@@ -40,17 +40,18 @@ func CredentialWriteGuardAcquireWithin(ctx context.Context, kind HarnessKind, ma
 	if !ok {
 		return nil, errors.New("credential marker has no parent")
 	}
-	if err := os.MkdirAll(parent, 0o777); err != nil {
-		return nil, err
-	}
-	canonical, err := Canonicalize(parent)
+	canonical, err := prepareCredentialDirectory(parent, false)
 	if err != nil {
-		return nil, fmt.Errorf("resolve credential home: %w", err)
+		return nil, err
 	}
 	spec, err := LockSlot(kind, canonical)
 	if err != nil {
 		return nil, err
 	}
+	return acquireCredentialWriteGuard(ctx, spec, claudeWait)
+}
+
+func acquireCredentialWriteGuard(ctx context.Context, spec LockSpec, claudeWait time.Duration) (*CredentialWriteGuard, error) {
 	guard := &CredentialWriteGuard{}
 	deadline := time.Now().Add(claudeWait)
 	for _, step := range spec.Steps {
@@ -136,17 +137,11 @@ func InstallSessionCredentials(ctx context.Context, kind HarnessKind, path strin
 }
 
 func installCredentials(ctx context.Context, kind HarnessKind, path string, bytes []byte, policy InstallPolicy) (CredentialInstall, error) {
-	if err := ValidateCredentialPayload(kind, bytes); err != nil {
-		return CredentialInstall{}, err
+	if _, ok := credentialParent(path); !ok {
+		return CredentialInstall{}, errors.New("credential marker has no parent")
 	}
-	guard, err := CredentialWriteGuardAcquire(ctx, kind, path)
-	if err != nil {
-		return CredentialInstall{}, err
-	}
-	// Blocking writes cannot be cancelled: ownership follows the write.
-	defer guard.Release()
 	incoming := CredentialSnapshotOf(kind, bytes)
-	return ReplaceCredentialFile(ctx, kind, path, bytes, func(current CredentialSnapshot, currentBytes []byte) bool {
+	return replaceCredentialFile(ctx, kind, path, bytes, true, func(current CredentialSnapshot, currentBytes []byte) bool {
 		return InstallOutcomeOf(policy, kind, &current, currentBytes, &incoming, bytes) == InstallOutcomeReplace
 	})
 }
@@ -167,22 +162,31 @@ func installCredentials(ctx context.Context, kind HarnessKind, path string, byte
 // drops a grant it already spent, so a hold that runs long costs far more than
 // the window it closes (#1839).
 func ReplaceCredentialFile(ctx context.Context, kind HarnessKind, path string, bytes []byte, wanted func(current CredentialSnapshot, currentBytes []byte) bool) (CredentialInstall, error) {
-	if err := ValidateCredentialPayload(kind, bytes); err != nil {
+	return replaceCredentialFile(ctx, kind, path, bytes, false, wanted)
+}
+
+func replaceCredentialFile(ctx context.Context, kind HarnessKind, path string, bytes []byte, takeGuard bool, wanted func(CredentialSnapshot, []byte) bool) (CredentialInstall, error) {
+	if err := ctx.Err(); err != nil {
 		return CredentialInstall{}, err
 	}
-	if err := refuseSymlinkedToken("credential", path); err != nil {
-		return CredentialInstall{}, err
-	}
-	if err := prepareCredentialParent(path); err != nil {
-		return CredentialInstall{}, err
-	}
-	canonical, err := Canonicalize(filepath.Dir(path))
+	canonical, err := prepareCredentialWrite(kind, path, bytes)
 	if err != nil {
-		return CredentialInstall{}, fmt.Errorf("resolve credential home: %w", err)
+		return CredentialInstall{}, err
 	}
 	spec, err := LockSlot(kind, canonical)
 	if err != nil {
 		return CredentialInstall{}, err
+	}
+	if takeGuard {
+		guard, err := acquireCredentialWriteGuard(ctx, spec, ClaudeRefreshLockWait)
+		if err != nil {
+			return CredentialInstall{}, err
+		}
+		defer guard.Release()
+		// The destination may have changed while we waited for the lock.
+		if err := refuseSymlinkedToken("credential", path); err != nil {
+			return CredentialInstall{}, err
+		}
 	}
 	if commit, ok := spec.Native.(NativeLockingCommitOnly); ok {
 		return commitCredentialFile(ctx, kind, path, bytes, commit, wanted)
@@ -194,7 +198,10 @@ func ReplaceCredentialFile(ctx context.Context, kind HarnessKind, path string, b
 	if !wanted(current, currentBytes) {
 		return CredentialInstall{Snapshot: current, Installed: false}, nil
 	}
-	if err := WriteCredentialFile(kind, path, bytes); err != nil {
+	if err := refuseSymlinkedToken("credential", path); err != nil {
+		return CredentialInstall{}, err
+	}
+	if err := AtomicWriteExisting(path, bytes); err != nil {
 		return CredentialInstall{}, err
 	}
 	return CredentialInstall{Snapshot: CredentialSnapshotOf(kind, bytes), Installed: true}, nil
@@ -321,7 +328,7 @@ func acquireFileLock(ctx context.Context, path string, wait *time.Duration) (*Fi
 // taken: proper-lockfile requires the sentinel to exist.
 func prepareDirectoryLock(sentinel string) error {
 	if parent, ok := credentialParent(sentinel); ok {
-		if err := os.MkdirAll(parent, 0o777); err != nil {
+		if err := CreateCredentialDirectory(parent); err != nil {
 			return fmt.Errorf("prepare OAuth lock directory: %w", err)
 		}
 	}

@@ -1358,7 +1358,7 @@ func replaceInstalledFiles(ctx context.Context, files []stagedFile, rename func(
 		if err != nil {
 			err = fmt.Errorf("install %s: %w", file.target, err)
 			if failures := restoreInstalledFiles(replaced, rename); len(failures) != 0 {
-				return fmt.Errorf("%w; files of two releases are installed, run `mj update` again to repair this: %s", err, strings.Join(failures, "; "))
+				return fmt.Errorf("%w; files of two releases are installed, run `%s` again to repair this: %s", err, core.MjCommand("update"), strings.Join(failures, "; "))
 			}
 			return err
 		}

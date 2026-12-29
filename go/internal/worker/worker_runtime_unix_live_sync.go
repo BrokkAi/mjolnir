@@ -143,20 +143,33 @@ func (prepared *preparedSync) stage(ctx context.Context, root string, known []co
 			}
 		}
 	}
-	supplemental, _, err := checkpoint.CollectCheckpointSupplementalArtifactsContext(ctx, root, launch.HarnessHome, launch.Cwd, reportDirectories)
+	addSupplemental := func(artifact core.NativeArtifact) error {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		text, err := core.ArchivePathText(artifact.RelativePath)
+		if err != nil {
+			return err
+		}
+		if _, present := prepared.paths[core.LiveSyncNativePrefix+text]; present {
+			return nil
+		}
+		return builder.addArtifact(artifact, core.SyncTypeWholeFile, true)
+	}
+	attachments := core.AttachmentStoreWorker(root)
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if err := attachments.VisitArchiveArtifacts(addSupplemental); err != nil {
+		return nil, err
+	}
+	supplemental, _, err := checkpoint.CollectCheckpointReportsAndMemoryContext(ctx, root, launch.HarnessHome, launch.Cwd, reportDirectories)
 	if err != nil {
 		return nil, err
 	}
 	for _, artifact := range supplemental {
-		text, err := core.ArchivePathText(artifact.RelativePath)
-		if err != nil {
+		if err := addSupplemental(artifact); err != nil {
 			return nil, err
-		}
-		path := core.LiveSyncNativePrefix + text
-		if _, present := prepared.paths[path]; !present {
-			if err := builder.addArtifact(artifact, core.SyncTypeWholeFile, true); err != nil {
-				return nil, err
-			}
 		}
 	}
 	// Every Git command of the capture ends when ctx does.

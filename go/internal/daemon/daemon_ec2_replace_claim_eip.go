@@ -381,7 +381,7 @@ func ec2ClaimEIPRelease(ctx context.Context, r *RuntimeState, row core.Ec2HostRe
 	advance := func(phase core.Ec2HostReplacementPhase, msg string) (core.Ec2HostReplacementRecord, bool, error) {
 		if op := ec2ReplacementAttempt(row); op != nil && phase != core.Ec2ReplacementPhaseProvisioning {
 			phase = core.Ec2ReplacementPhasePaused
-			msg += l10n.F(" Clean up the replacement with mj ec2 destroy %s --region %s", *op, row.Region)
+			msg += l10n.F(" Clean up the replacement with %s", ec2DestroyCommand(*op, row.Region))
 		}
 		updated, changed, err := store.UpdateEc2HostReplacementCAS(row.TargetName, row.ReplacementID, core.Ec2ReplacementPhaseReleasingOldEIP, func(current *core.Ec2HostReplacementRecord) error {
 			if phase == core.Ec2ReplacementPhasePaused {

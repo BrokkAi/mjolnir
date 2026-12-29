@@ -57,6 +57,12 @@ type Ec2KeepS3Policy struct {
 	AwsProfile      *string
 }
 
+// InstanceSessionPrefix separates copies of the same session in different stores.
+func (p Ec2KeepS3Policy) InstanceSessionPrefix(instanceID, sessionID string) string {
+	return p.SessionPrefix(instanceID + "/" + sessionID)
+}
+
+// SessionPrefix is the legacy location for sessions already saved before instance scoping.
 func (p Ec2KeepS3Policy) SessionPrefix(sessionID string) string {
 	prefix := sessionID + "/"
 	if p.BasePrefix != "" {

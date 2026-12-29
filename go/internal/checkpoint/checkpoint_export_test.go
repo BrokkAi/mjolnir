@@ -4,6 +4,7 @@
 package checkpoint
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -496,6 +497,37 @@ func TestCodexRootArchiveThroughput(t *testing.T) {
 	}
 }
 
+func TestCheckpointFreezesAttachmentsWithoutChangingTheArchive(t *testing.T) {
+	t.Parallel()
+	relay, snapshot := t.TempDir(), t.TempDir()
+	store := core.AttachmentStoreWorker(relay)
+	archive := input()
+	archive.NativeArtifacts = nil
+	for _, data := range [][]byte{nil, bytes.Repeat([]byte("attachment"), 32*1024)} {
+		ref := checkpointMust(core.NewFileAttachmentRef(data, "test.bin", "application/octet-stream"))(t)
+		checkpointNoError(t, store.InstallFile(&ref, data))
+		archive.NativeArtifacts = append(archive.NativeArtifacts, core.NativeArtifact{
+			RelativePath: filepath.Join(core.ArchiveAttachmentDir, ref.Sha256),
+			Data:         core.NativeArtifactDataBytes(data),
+			Mode:         0o600,
+		})
+	}
+	checkpointSortArtifacts(archive.NativeArtifacts)
+	want := checkpointMust(WriteArchiveHashed(filepath.Join(t.TempDir(), "bytes.zip"), &archive))(t)
+	archive.NativeArtifacts = checkpointMust(collectCheckpointNativeArtifacts(&archive.Session, relay,
+		t.TempDir(), t.TempDir(), nil, true, noNativeCheckpointState{}, snapshot))(t)
+	for _, artifact := range archive.NativeArtifacts {
+		source, ok := artifact.Data.(core.NativeArtifactDataFile)
+		if !ok || !checkpointPathStartsWith(string(source), snapshot) {
+			t.Fatalf("%s was not staged in the private snapshot", artifact.RelativePath)
+		}
+	}
+	checkpointNoError(t, store.RemoveSessionData())
+	if got := checkpointMust(WriteArchiveHashed(filepath.Join(t.TempDir(), "files.zip"), &archive))(t); got != want {
+		t.Fatalf("file-backed archive digest %s differs from in-memory digest %s", got, want)
+	}
+}
+
 func TestCheckpointCollectsTheConfiguredMemoryReplicaForNonClaudeHarnesses(t *testing.T) {
 	t.Parallel()
 	temp := t.TempDir()
@@ -540,7 +572,7 @@ func TestCheckpointCollectsTheConfiguredMemoryReplicaForNonClaudeHarnesses(t *te
 	checkpointNoError(t, launch.Write(filepath.Join(spec.RelayRoot, "launch.json")))
 
 	artifacts := checkpointMust(collectCheckpointNativeArtifacts(&spec.Session, spec.RelayRoot, spec.HarnessHome,
-		spec.WorkspaceRoot, nil, false, noNativeCheckpointState{}))(t)
+		spec.WorkspaceRoot, nil, false, noNativeCheckpointState{}, t.TempDir()))(t)
 	if !slices.ContainsFunc(artifacts, func(artifact core.NativeArtifact) bool {
 		return checkpointPathEqual(artifact.RelativePath, "projects/replica/memory/MEMORY.md") &&
 			string(artifactBytes(t, &artifact)) == "remember this"
@@ -713,7 +745,7 @@ func TestCheckpointCollectsMemoryFromALegacyWorkerLaunchConfig(t *testing.T) {
 	checkpointWriteFile(t, filepath.Join(spec.RelayRoot, "launch.json"), checkpointMust(json.MarshalIndent(legacyLaunch, "", "  "))(t))
 
 	artifacts := checkpointMust(collectCheckpointNativeArtifacts(&spec.Session, spec.RelayRoot, spec.HarnessHome,
-		spec.WorkspaceRoot, nil, false, noNativeCheckpointState{}))(t)
+		spec.WorkspaceRoot, nil, false, noNativeCheckpointState{}, t.TempDir()))(t)
 
 	if !slices.ContainsFunc(artifacts, func(artifact core.NativeArtifact) bool {
 		return checkpointPathEqual(artifact.RelativePath, "projects/replica/memory/MEMORY.md") &&

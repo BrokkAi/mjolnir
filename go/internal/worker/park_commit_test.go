@@ -194,3 +194,38 @@ func TestAToolRequestAndAParkNeverBothSucceed(t *testing.T) {
 	}
 	t.Logf("the request won %d times, the park %d times", requests, parks)
 }
+
+func TestScheduledWakeBlocksOnlyParking(t *testing.T) {
+	const want = "1 wakeup(s) or cron job(s) are scheduled"
+	for _, job := range []core.ScheduledWake{
+		{ID: "wakeup-test", Reason: "timer", Prompt: "report"},
+		{ID: "cron", Cron: "* * * * *", Prompt: "report"},
+	} {
+		job.NextFireAtMs = time.Now().Add(time.Hour).UnixMilli()
+		id := job.ID
+		if job.Cron == "" {
+			id = ""
+		}
+		t.Run(job.ID+"/reserve", func(t *testing.T) {
+			f := newParkCommitFixture(t)
+			service := utilMCPService{ctx: t.Context(), relay: f.relay}
+			rtMust(service.changeSchedule(id, &job))
+			if ordinal, reason := requestPark(t, f.relay, "park-command", 0, parkNoProcesses); ordinal != nil || reason != want {
+				t.Fatalf("park with pending wake: ordinal=%v reason=%q", ordinal, reason)
+			}
+			rtMust(service.changeSchedule(id, nil))
+			if ordinal, reason := requestPark(t, f.relay, "after-delete", 0, parkNoProcesses); ordinal == nil {
+				t.Fatalf("park after deletion refused: %s", reason)
+			}
+		})
+		t.Run(job.ID+"/commit", func(t *testing.T) {
+			f := newParkCommitFixture(t)
+			service := utilMCPService{ctx: t.Context(), relay: f.relay}
+			rtMust(service.changeSchedule(id, &job))
+			f.reserve(t)
+			if reason := f.commit(t, f.ready()); reason != want {
+				t.Fatalf("park after replacement reservation refused with %q, want %q", reason, want)
+			}
+		})
+	}
+}

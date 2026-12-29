@@ -438,9 +438,21 @@ func TestWindowsRetryValidatesBeforeHostAndRefusesUnpreparedDestination(t *testi
 		t.Fatal(err)
 	}
 	marker := filepath.Join(root, "ssh-called")
+	uploaded := filepath.Join(root, "upload-called")
 	t.Setenv("MJ_TEST_RETRY_SSH", marker)
+	t.Setenv("MJ_TEST_RETRY_UPLOAD", uploaded)
+	t.Setenv("MJ_WORKER_BINARY", core.TestWorkerExecutable())
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
-	ssh := "#!/bin/sh\nprintf called > \"$MJ_TEST_RETRY_SSH\"\nprintf 'MJOLNIR-SSH-SESSION-STARTED\\nAMD64\\n'\n"
+	// The empty pin is filled at preparation, so the upload is what fails.
+	ssh := `#!/bin/sh
+printf called > "$MJ_TEST_RETRY_SSH"
+printf 'MJOLNIR-SSH-SESSION-STARTED\n'
+case "$*" in
+ *tar.exe*) cat >/dev/null; : > "$MJ_TEST_RETRY_UPLOAD"; exit 1;;
+ *--hel-run*) printf 'hel-run-missing\r\n'; exit 1;;
+ *) printf 'AMD64\n';;
+esac
+`
 	core.InstallScriptOnlyFake(bin, "ssh", ssh)
 	workerstaging.PinnedWorkerBinarySources.Set(&workerstaging.WorkerBinarySourceSnapshot{Entries: map[workerstaging.WorkerBinarySourceKey]workerstaging.WorkerBinarySourceResult{}})
 	config := core.DefaultConfig()
@@ -467,11 +479,14 @@ func TestWindowsRetryValidatesBeforeHostAndRefusesUnpreparedDestination(t *testi
 		t.Fatalf("invalid retry contacted host: %v", err)
 	}
 	request.TargetTemplateID = "winbox"
-	if _, err := state.startResumeSession(t.Context(), request, NewLifecycleControl()); err == nil || !strings.Contains(err.Error(), "startup") {
-		t.Fatalf("missing pinned worker: %v", err)
+	if _, err := state.startResumeSession(t.Context(), request, NewLifecycleControl()); err == nil || !strings.Contains(err.Error(), "prepare Windows launch destination") {
+		t.Fatalf("failed preparation: %v", err)
 	}
 	if _, err := os.Stat(marker); err != nil {
 		t.Fatalf("valid retry did not inspect destination: %v", err)
+	}
+	if _, err := os.Stat(uploaded); err != nil {
+		t.Fatalf("preparation did not reach the upload: %v", err)
 	}
 	current, err := store.LoadSessionRecord(session.ID)
 	if err != nil || current == nil || current.State != core.SessionStateStartupCleanup || current.Target != nil {
@@ -802,13 +817,16 @@ func TestFreshCreateRepointedDuringCapacity(t *testing.T) {
 		missing int
 		// container repoints a prepared Windows target to a container, before
 		// admission reads the configuration.
-		container bool
+		container            bool
+		unreachable, managed bool
 	}{
-		{"posix-to-posix", false, 0, false},
-		{"posix-to-windows", true, 0, false},
-		{"windows-helper-evicted", true, 1, false},
-		{"windows-helper-evicted-twice", true, 2, false},
-		{"windows-to-container", false, 0, true},
+		{name: "posix-to-posix"},
+		{name: "posix-to-windows", windows: true},
+		{name: "windows-helper-evicted", windows: true, missing: 1},
+		{name: "windows-helper-evicted-twice", windows: true, missing: 2},
+		{name: "windows-to-container", container: true},
+		{name: "unreachable-to-bare", unreachable: true},
+		{name: "container-to-bare-managed", managed: true},
 	} {
 		name, windows := scenario.name, scenario.windows
 		t.Run(name, func(t *testing.T) {
@@ -826,7 +844,7 @@ func TestFreshCreateRepointedDuringCapacity(t *testing.T) {
 			core.EnableTestHooks()
 			t.Setenv("MJ_CHAOS_ISOLATED", "1")
 			hook := "fresh_create_after_capacity"
-			if scenario.container {
+			if scenario.container || scenario.unreachable {
 				hook = "fresh_create_before_capacity"
 			}
 			t.Setenv("MJ_TEST_HOOK", hook)
@@ -892,6 +910,12 @@ esac
 				config.Bundles["app"] = core.ProjectBundle{PrimaryRepo: "app", Repositories: []core.ProjectRepository{{ID: "app", Github: &github, Destination: "app"}}}
 			}
 			config.Targets["box"] = template
+			if scenario.unreachable {
+				// A hard limit refuses admission without a capacity reading for the old host.
+				config.Targets["box"] = core.TargetTemplateSshPodman{SSH: template.SSH, ContainerTemplate: core.ContainerTemplate{Image: "old", MemoryHardLimit: ptrTo(true)}}
+			} else if scenario.managed {
+				config.Targets["box"] = core.TargetTemplateLocalPodman{ContainerTemplate: core.ContainerTemplate{Image: "old"}}
+			}
 			if err := config.Save(); err != nil {
 				t.Fatal(err)
 			}
@@ -913,6 +937,9 @@ esac
 				project = `C:\checkout`
 			}
 			request := client.CreateSessionRequest{WorkspaceID: workspace.ID, ProfileID: "codex", BundleID: core.RawProjectContextID(project), ProjectDirectory: &project, TargetTemplateID: "box", Subagents: &policy, AdditionalMounts: []core.AdditionalMount{}, Title: name}
+			if scenario.managed {
+				request.CreateManagedWorktree = ptrTo(true)
+			}
 			if scenario.container {
 				request.BundleID, request.ProjectDirectory = "app", nil
 			}

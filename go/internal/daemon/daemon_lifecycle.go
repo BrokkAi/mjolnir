@@ -1508,17 +1508,21 @@ func (t *lifecycleTask) run() {
 		return accepted != nil && accepted.Err == nil
 	})
 	// Input can be waiting on a wake without a receipt, so the conversation
-	// hears of every failed one, except when the daemon's store stopped it
-	// before its start was saved. A refusal or a cancellation decides instead
-	// when there is one. Whoever asked for such a wake is still waiting:
-	// queued input and mail try again and report that themselves, and anyone
-	// else gets the error.
-	unsavedWake := false
+	// hears of every failed one, except one that the daemon's store stopped. A
+	// refusal or a cancellation decides instead when there is one. Before its
+	// start is saved, whoever asked for such a wake is still waiting: queued
+	// input and mail try again and report that themselves, and anyone else gets
+	// the error. After that, the controller returns the store's failure only
+	// while the boot is still the store's to settle, never once the worker is
+	// known to have failed: the session stays Running with its boot, and the
+	// session's actor finishes it.
+	savedWake := lifecycleWasAccepted
+	storeStoppedWake := false
 	if failure, failed := lifecycleFailureOfResult(outcome); failed {
-		unsavedWake = failure.localStore && kind == lifecycleKindUnpark && !lifecycleWasAccepted &&
+		storeStoppedWake = failure.localStore && kind == lifecycleKindUnpark &&
 			failure.refusal == nil && !cancelled && !cancelledForFailure && !stopped
 		// Every reader of the result gets this decision, not only this report.
-		failure.localStore = unsavedWake
+		failure.localStore = storeStoppedWake
 		// A policy refusal before BeginUnpark is returned to the caller.
 		// Only an actual wake failure also needs a conversation notice.
 		if kind == lifecycleKindUnpark && !failure.wakeRefused {
@@ -1604,7 +1608,9 @@ func (t *lifecycleTask) run() {
 			// an expected interruption here, even when a rollback turned
 			// the cancellation into text (#2050).
 			slog.Info("lifecycle operation stopped by daemon exit", "session_id", sessionID, "kind", kind.logLabel(), "reference", t.operationReference, "error", outcomeFailure.detail)
-		case unsavedWake:
+		case storeStoppedWake && savedWake:
+			slog.Warn("a started session wake could not use the daemon's store; the session's actor finishes it", "session_id", sessionID, "reference", t.operationReference, "error", outcomeFailure.detail)
+		case storeStoppedWake:
 			slog.Debug("a session wake could not use the daemon's store; its requester retries or is told", "session_id", sessionID, "reference", t.operationReference, "error", outcomeFailure.detail)
 		default:
 			slog.Error("lifecycle operation failed", "session_id", sessionID, "kind", kind.logLabel(), "reference", t.operationReference, "cancel_cause", cancelCause, "error", outcomeFailure.detail)
@@ -1645,7 +1651,7 @@ func (t *lifecycleTask) run() {
 	// The retry owner reports the failure once across attempts.
 	var failureNotice *l10n.Message
 	deadHostCancelled := failed && deadHostInterrupted && failure.cancellationOnly
-	if moved, isMove := result.Value.(daemonLifecycleResultMove); failed && !deadHostCancelled && !failure.retryScheduled && !handedOff && lifecycleWasAccepted && !unsavedWake {
+	if moved, isMove := result.Value.(daemonLifecycleResultMove); failed && !deadHostCancelled && !failure.retryScheduled && !handedOff && lifecycleWasAccepted && !storeStoppedWake {
 		notice := failure.publicWords(kind.failurePrefixWords(), t.operationReference)
 		failureNotice = &notice
 	} else if result.Err == nil && isMove {

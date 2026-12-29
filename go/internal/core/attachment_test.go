@@ -13,6 +13,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -211,10 +212,56 @@ func TestFileAttachmentNamesAndMetadataAreSafe(t *testing.T) {
 	}
 }
 
+func TestVisitArchiveArtifactsStopsBeforeCorruptBlob(t *testing.T) {
+	store := NewAttachmentStore(t.TempDir())
+	first := LowerHex(attachmentDigest(nil))
+	for _, name := range []string{first, strings.Repeat("f", 64)} {
+		if err := os.WriteFile(filepath.Join(store.Root(), name), nil, 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	stop := errors.New("stop")
+	err := store.VisitArchiveArtifacts(func(a NativeArtifact) error {
+		if a.RelativePath != filepath.Join(ArchiveAttachmentDir, first) {
+			t.Fatalf("visited %q", a.RelativePath)
+		}
+		return stop
+	})
+	if err != stop {
+		t.Fatalf("got %v, want callback error unchanged", err)
+	}
+	if _, err := os.Stat(attachmentWithExtension(store.Root(), "lock")); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("expected no lock file after archive read, got %v", err)
+	}
+}
+
+func TestVisitArchiveArtifactsRejectsInvalidBlobs(t *testing.T) {
+	check := func(want string, create func(string) error) {
+		t.Helper()
+		store := NewAttachmentStore(t.TempDir())
+		if err := create(filepath.Join(store.Root(), LowerHex(attachmentDigest(nil)))); err != nil {
+			t.Fatal(err)
+		}
+		err := store.VisitArchiveArtifacts(func(a NativeArtifact) error {
+			t.Fatalf("visited invalid blob %q", a.RelativePath)
+			return nil
+		})
+		if err == nil || err.Error() != want {
+			t.Fatalf("got %v, want %q", err, want)
+		}
+	}
+	check("attachment is not a regular file", func(path string) error { return os.Mkdir(path, 0700) })
+	if runtime.GOOS != "windows" {
+		check("attachment is not a regular file", func(path string) error { return os.Symlink("missing", path) })
+	}
+	check("attachment exceeds file budget", func(path string) error { return os.WriteFile(path, make([]byte, MaxFileBytes+1), 0600) })
+	check("corrupt attachment in checkpoint", func(path string) error { return os.WriteFile(path, []byte("changed"), 0600) })
+}
+
 func TestFileAttachmentCheckpointPreservesBlobsAndResolvesWorkerPath(t *testing.T) {
 	store := AttachmentStoreWorker(t.TempDir())
 	restored := AttachmentStoreWorker(t.TempDir())
-	data := bytes.Repeat([]byte{0xa5}, MaxImageBytes+1)
+	data := bytes.Repeat([]byte{0xa5}, MaxFileBytes)
 	reference, err := NewFileAttachmentRef(data, "input.bin", "application/octet-stream")
 	if err != nil {
 		t.Fatal(err)
@@ -250,25 +297,27 @@ func TestFileAttachmentCheckpointPreservesBlobsAndResolvesWorkerPath(t *testing.
 		t.Fatalf("materialized file was not repaired: %v", err)
 	}
 
-	artifacts, err := store.ArchiveArtifacts()
+	if err := os.WriteFile(filepath.Join(store.Root(), ".tmp123"), data[:1], 0600); err != nil {
+		t.Fatal(err)
+	}
+	count := 0
+	err = store.VisitArchiveArtifacts(func(artifact NativeArtifact) error {
+		count++
+		blob, ok := artifact.Data.(NativeArtifactDataBytes)
+		if !ok || artifact.Mode != 0600 || artifact.RelativePath != filepath.Join(ArchiveAttachmentDir, LowerHex(attachmentDigest(blob))) {
+			t.Fatalf("unexpected attachment %q (%T, %o)", artifact.RelativePath, artifact.Data, artifact.Mode)
+		}
+		installed, err := restored.RestoreArtifact(artifact.RelativePath, blob)
+		if err == nil && !installed {
+			t.Fatalf("artifact %s was not restored", artifact.RelativePath)
+		}
+		return err
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(artifacts) != 2 {
-		t.Fatalf("%d artifacts", len(artifacts))
-	}
-	for _, artifact := range artifacts {
-		artifactBytes, err := NativeArtifactDataBytesOf(artifact.Data)
-		if err != nil {
-			t.Fatal(err)
-		}
-		restoredArtifact, err := restored.RestoreArtifact(artifact.RelativePath, artifactBytes)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if !restoredArtifact {
-			t.Fatalf("artifact %s was not restored", artifact.RelativePath)
-		}
+	if count != 2 {
+		t.Fatalf("%d artifacts", count)
 	}
 	read, err := restored.ReadFile(&empty)
 	if err != nil {
@@ -348,5 +397,44 @@ func TestFileAttachmentURIsWithALineBreakAreInvalid(t *testing.T) {
 	}
 	if decoded, err := FileAttachmentRefFromURI(uri); err != nil || *decoded != reference {
 		t.Fatalf("the intact URI = %+v, %v", decoded, err)
+	}
+}
+
+func TestAttachmentStoreCopyArtifacts(t *testing.T) {
+	s, err := AttachmentStoreControllerAt(DataLayoutAt(t.TempDir()), "test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	dst := filepath.Join(t.TempDir(), "attachments")
+	if n, d, e := s.CopyArtifactsTo(dst); n != 0 || d || e != nil {
+		t.Fatal(n, d, e)
+	}
+	if err := os.MkdirAll(s.Root(), 0700); err != nil {
+		t.Fatal(err)
+	}
+	data := bytes.Repeat([]byte("photo"), 20000)
+	name := LowerHex(attachmentDigest(data))
+	for _, file := range []string{name, ".temp"} {
+		if err := os.WriteFile(filepath.Join(s.Root(), file), data, 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if n, d, e := s.CopyArtifactsTo(dst); n != 1 || d || e != nil {
+		t.Fatal(n, d, e)
+	}
+	if got, err := os.ReadFile(filepath.Join(dst, name)); err != nil || !bytes.Equal(got, data) {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(s.Root(), name), nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := s.CopyArtifactsTo(t.TempDir()); err == nil {
+		t.Fatal("accepted corruption")
+	}
+	if err := s.RemoveSessionData(); err != nil {
+		t.Fatal(err)
+	}
+	if n, d, e := s.CopyArtifactsTo(dst); n != 0 || !d || e != nil {
+		t.Fatal(n, d, e)
 	}
 }

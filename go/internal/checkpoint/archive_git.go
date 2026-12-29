@@ -838,13 +838,11 @@ func collectGitIdentity(runner GitCommandRunner, repository string, head Snapsho
 	if err != nil {
 		return collectedGitIdentity{}, err
 	}
-	// A symbolic ref outside refs/heads/ is recorded detached at its commit.
-	var branch *string
-	if name, ok := strings.CutPrefix(head.Name, "refs/heads/"); ok {
-		if err := validateHeadName(name); err != nil {
+	branch := head.BranchName()
+	if branch != nil {
+		if err := validateHeadName(*branch); err != nil {
 			return collectedGitIdentity{}, err
 		}
-		branch = &name
 	}
 	return collectedGitIdentity{origin: origin, pushURLs: pushURLs, head: head, branch: branch}, nil
 }
@@ -4392,22 +4390,13 @@ func refusedLookup(err error) (*fs.PathError, bool) {
 	return lookup, ok && errors.Is(lookup.Err, fs.ErrPermission)
 }
 
-// linkedWorktreeDirectoriesForHistory returns the absolute directories of
-// the checkout's linked worktrees, for checks that must run in each of them.
-func linkedWorktreeDirectoriesForHistory(runner GitCommandRunner, repository string, history GitHistoryMode) ([]string, error) {
+// Keep both the directory to inspect and its checkout-relative name for refusals.
+func linkedWorktreeDirectoriesForHistory(runner GitCommandRunner, repository string, history GitHistoryMode) ([]linkedWorktreeDirectory, error) {
 	checkout, err := locateCheckout(runner, repository)
 	if err != nil {
 		return nil, err
 	}
-	worktrees, err := discoverLinkedWorktreesScoped(runner, checkout.topLevel, worktreeScopeForHistory(history))
-	if err != nil {
-		return nil, err
-	}
-	directories := make([]string, 0, len(worktrees))
-	for _, worktree := range worktrees {
-		directories = append(directories, worktree.directory)
-	}
-	return directories, nil
+	return discoverLinkedWorktreesScoped(runner, checkout.topLevel, worktreeScopeForHistory(history))
 }
 
 // prepareLinkedWorktrees reads each worktree's HEAD, lock and (for a clone)
@@ -4450,13 +4439,9 @@ func prepareLinkedWorktrees[B repositoryPayloadBody](
 			return nil, fmt.Errorf("%s: %w", describe("read the HEAD"), err)
 		}
 		headCommit := head.Commit
-		var branch *string
-		if head.Kind != core.SnapshotHeadDetached {
-			short, ok := strings.CutPrefix(head.Name, "refs/heads/")
-			if !ok {
-				return nil, fmt.Errorf("linked worktree %s has HEAD at %s, not a branch", name, head.Name)
-			}
-			branch = &short
+		branch := head.BranchName()
+		if head.Kind != core.SnapshotHeadDetached && branch == nil {
+			return nil, fmt.Errorf("linked worktree %s has HEAD at %s, not a branch", name, head.Name)
 		}
 		prepared[index].branch = branch
 		locked, err := gitPaths(runner, directory, []string{"locked"})
@@ -5562,20 +5547,16 @@ func readBranchHolders(runner GitCommandRunner, repository string, excludeCurren
 		return nil, err
 	}
 	if excludeCurrent {
-		current, err := runGit(runner, repository, []string{"symbolic-ref", "--quiet", "HEAD"}, nil)
+		current, err := SymbolicHead(runner, repository)
 		if err != nil {
 			return nil, err
 		}
-		switch current.Status {
-		case 0:
-			head, err := branches.Resolve(strings.TrimRight(string(current.Stdout), "\r\n"))
+		if current != "" {
+			head, err := branches.Resolve(current)
 			if err != nil {
 				return nil, err
 			}
 			branches.Checkouts[head]--
-		case 1: // detached
-		default:
-			return nil, gitFailure("read current restore branch", &current)
 		}
 		// Another registration may disappear during the read. Identify
 		// our own by name without resolving the other directories.
@@ -7117,6 +7098,17 @@ type SessionExportErrorRefused struct {
 	Err   error
 }
 
+// Older workers send these formats with the command inside the message.
+// Keep their translations until those workers are replaced.
+var (
+	_ = l10n.Msg("no session base recorded; choose one with `mj diff --base <commit>`")
+	_ = l10n.Msg("%s; choose one with `mj diff --base <commit>`", "")
+	_ = l10n.Msg("no commits beyond the session base; use `mj export --kind patch` for uncommitted edits")
+	_ = l10n.Msg("no commits beyond origin; use `mj export --kind patch` for uncommitted edits")
+	_ = l10n.Msg("no session base is recorded and the checkout has no origin refs to bundle against; use `mj export --kind patch` for uncommitted edits")
+	_ = l10n.Msg("untracked path(s) cannot be diffed: %s — use `mj fetch` to read untracked files", "")
+)
+
 // sessionRefused is the refusal l10n.Msg(format, args...) words.
 func sessionRefused(format l10n.Text, args ...any) SessionExportErrorRefused {
 	return SessionExportErrorRefused{Words: l10n.Msg(format, args...)}
@@ -7259,7 +7251,7 @@ func unrecordedSessionBase(runner GitCommandRunner, repository string) (string, 
 		return "", SessionExportErrorFailed{Err: err}
 	}
 	if head != "" {
-		return "", sessionRefused("no session base recorded; choose one with `mj diff --base <commit>`")
+		return "", sessionRefused("no session base recorded; choose one with `%s`", core.MjCommand("diff --base <commit>"))
 	}
 	empty, err := EmptyTreeID(runner, repository)
 	if err != nil {
@@ -7342,7 +7334,7 @@ func resolveSessionDiffStart(runner GitCommandRunner, repository string, base *s
 			}
 			// Git removes a commit no ref or reflog reaches, such as the
 			// launch commit of a branch since rewritten (#2712).
-			exportErr = sessionRefused("%s; choose one with `mj diff --base <commit>`", refusal.Words)
+			exportErr = sessionRefused("%s; choose one with `%s`", refusal.Words, core.MjCommand("diff --base <commit>"))
 		}
 		return sessionDiffStart{topLevel: topLevel, commit: commit, tree: commit, recorded: true}, exportErr
 	}
@@ -7385,7 +7377,7 @@ func resolveCommit(runner GitCommandRunner, topLevel string, base string) (strin
 // from a seed repository also holds what the seed gained since. Nil bundles
 // every local branch and tag of a checkout that owns its Git directory. A
 // linked worktree shares branches and tags with its siblings, so it bundles
-// only its own `HEAD` and the branch checked out there.
+// only its own `HEAD` and the ref it names, if any.
 func SessionBundleBytes(runner GitCommandRunner, repository string, base *string, branch *string, fallbackOrigin bool, selectedRefs []string) ([]byte, SessionExportError) {
 	failed := func(err error) ([]byte, SessionExportError) {
 		return nil, SessionExportErrorFailed{Err: err}
@@ -7408,7 +7400,7 @@ func SessionBundleBytes(runner GitCommandRunner, repository string, base *string
 			return nil, exportErr
 		}
 		revisions.exclusions = []string{resolved}
-		noneMessage = "no commits beyond the session base; use `mj export --kind patch` for uncommitted edits"
+		noneMessage = "no commits beyond the session base; use `%s` for uncommitted edits"
 	case fallbackOrigin:
 		origin, err := originObjects(runner, topLevel)
 		if err != nil {
@@ -7416,10 +7408,10 @@ func SessionBundleBytes(runner GitCommandRunner, repository string, base *string
 		}
 		if len(origin) == 0 {
 			return nil, sessionRefused(
-				"no session base is recorded and the checkout has no origin refs to bundle against; use `mj export --kind patch` for uncommitted edits")
+				"no session base is recorded and the checkout has no origin refs to bundle against; use `%s` for uncommitted edits", core.MjCommand("export --kind patch"))
 		}
 		revisions.exclusions = origin
-		noneMessage = "no commits beyond origin; use `mj export --kind patch` for uncommitted edits"
+		noneMessage = "no commits beyond origin; use `%s` for uncommitted edits"
 	default:
 		return nil, sessionRefused("no session base recorded")
 	}
@@ -7431,34 +7423,21 @@ func SessionBundleBytes(runner GitCommandRunner, repository string, base *string
 	if err != nil {
 		return failed(err)
 	}
-	head, err := headOID(runner, topLevel)
+	head, err := readHeadBytes(runner, topLevel)
 	if err != nil {
 		return failed(err)
 	}
-	if head != "" {
+	if head.Commit != "" {
 		revisions.tips = []string{"HEAD"}
 	}
 	ownRefs := selectedRefs
-	if selectedRefs == nil && !ownsGitDir && head == "" {
+	if selectedRefs == nil && !ownsGitDir {
 		ownRefs = []string{}
-	} else if selectedRefs == nil && !ownsGitDir {
-		// Git lets one worktree hold a branch, and it names the same commit
-		// as `HEAD`; a detached `HEAD` has none.
-		branch, err := runGit(runner, topLevel, []string{"symbolic-ref", "--quiet", "HEAD"}, nil)
-		if err != nil {
-			return failed(err)
-		}
-		switch branch.Status {
-		case 0:
-			name, err := trimOutput(branch.Stdout, "read the checked-out branch")
-			if err != nil {
+		if head.Commit != "" && head.Name != "" {
+			if err := validateHeadName(head.Name); err != nil {
 				return failed(err)
 			}
-			ownRefs = []string{name}
-		case 1:
-			ownRefs = []string{}
-		default:
-			return failed(gitFailure("read the checked-out branch", &branch))
+			ownRefs = []string{head.Name}
 		}
 	}
 	if ownRefs == nil {
@@ -7468,14 +7447,14 @@ func SessionBundleBytes(runner GitCommandRunner, repository string, base *string
 		revisions.tips = append(revisions.tips, slices.Compact(slices.Sorted(slices.Values(ownRefs)))...)
 	}
 	if len(revisions.tips) == 0 && !revisions.branchesAndTags {
-		return nil, sessionRefused(noneMessage)
+		return nil, sessionRefused(noneMessage, core.MjCommand("export --kind patch"))
 	}
 	count, err := revisions.count(runner, topLevel, "count commits beyond the session base")
 	if err != nil {
 		return failed(err)
 	}
 	if count == 0 {
-		return nil, sessionRefused(noneMessage)
+		return nil, sessionRefused(noneMessage, core.MjCommand("export --kind patch"))
 	}
 	command := revisions.bundleCommand()
 	bundle, err := gitSuccess(runner, topLevel, &command, "create the session bundle")
@@ -7550,8 +7529,8 @@ func sessionDiffWithMode(runner GitCommandRunner, repository string, base *strin
 				untracked[index] = gitRustDebugString(name)
 			}
 			return SessionDiff{}, sessionRefused(
-				"untracked path(s) cannot be diffed: %s — use `mj fetch` to read untracked files",
-				strings.Join(untracked, ", "))
+				"untracked path(s) cannot be diffed: %s — use `%s` to read untracked files",
+				strings.Join(untracked, ", "), core.MjCommand("fetch"))
 		}
 		if result.Diff, err = sessionPatch(runner, repository, start.tree, paths); err != nil {
 			return failed(err)
@@ -7740,7 +7719,7 @@ func summarizeSessionDiff(runner GitCommandRunner, repository string, base strin
 		if result.Diff != "" {
 			text.WriteByte('\n')
 		}
-		text.WriteString("Untracked files (use `mj fetch` to read):\n")
+		fmt.Fprintf(&text, "Untracked files (use `%s` to read):\n", core.MjCommand("fetch"))
 		for _, path := range result.UntrackedFiles {
 			if strings.ContainsFunc(path, unicode.IsControl) {
 				path = gitRustDebugString(path)

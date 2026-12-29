@@ -2161,3 +2161,35 @@ func TestRelaySeedPreservesPendingPlanDecision(t *testing.T) {
 		}
 	}
 }
+
+func TestScheduledWakesSurviveCheckpointWithoutQueuedPrompts(t *testing.T) {
+	t.Parallel()
+	temp := t.TempDir()
+	spec, _ := checkpointFixture(t, temp)
+	expires := int64(7000)
+	wakes := []core.ScheduledWake{
+		{ID: "once", Cron: "0 0 29 2 *", Prompt: "check", NextFireAtMs: 5000, ExpiresAtMs: &expires},
+		{ID: "timer", Reason: "pending", Prompt: "review", NextFireAtMs: 6000},
+	}
+	spec.CanonicalSession.Mailbox = &core.CanonicalMailbox{ScheduledWakes: wakes}
+	checkpointMust(ExportCheckpoint(&spec))(t)
+	archive := checkpointMust(ReadArchiveVerified(spec.OutputPath))(t)
+	if archive.Manifest.SchemaVersion != core.ArchiveSchemaVersionScheduledWakes {
+		t.Fatalf("scheduled wakes exported under schema %d", archive.Manifest.SchemaVersion)
+	}
+	seed := restoredSeed(t, restoreInto(t, temp, &spec, true))
+	if seed.Mailbox == nil || !reflect.DeepEqual(seed.Mailbox.ScheduledWakes, wakes) {
+		t.Fatalf("restored mailbox = %+v, want scheduled wakes %+v", seed.Mailbox, wakes)
+	}
+	older := filepath.Join(temp, "older.zip")
+	copyArchiveWithSchema(t, spec.OutputPath, older, core.ArchiveSchemaVersionMailbox)
+	if _, err := ReadArchiveVerified(older); err == nil || !strings.Contains(err.Error(), "scheduled wakes require archive schema") {
+		t.Fatalf("archive with schedules under older schema read as %v", err)
+	}
+	invalid := filepath.Join(temp, "duplicate.zip")
+	spec.CanonicalSession.Mailbox.ScheduledWakes = append(wakes, wakes[0])
+	copyArchiveWithCanonicalSession(t, spec.OutputPath, invalid, &spec.CanonicalSession)
+	if _, err := ReadArchiveVerified(invalid); err == nil || !strings.Contains(err.Error(), "duplicate archived scheduled wake") {
+		t.Fatalf("archive with duplicate scheduled wake read as %v", err)
+	}
+}

@@ -2940,6 +2940,11 @@
         "web/src/features/conversation/Composer.tsx"
       ]
     },
+    "Due now": {
+      "in": [
+        "web/src/features/conversation/LiveActivityBars.tsx"
+      ]
+    },
     "EC2: %s (%d vCPU · %s GiB RAM)": {
       "in": [
         "web/src/features/move/MoveView.tsx"
@@ -4181,6 +4186,11 @@
         "desktop/electron/daemon.ts"
       ]
     },
+    "Mjolnir is not responding": {
+      "in": [
+        "desktop/electron/main.ts"
+      ]
+    },
     "Mjolnir is upgrading. Your requests will go through when it is back.": {
       "in": [
         "web/src/components/shell/UpgradeBanner.tsx"
@@ -4450,6 +4460,11 @@
     "Next": {
       "in": [
         "web/src/features/elicitation/ElicitationCard.tsx"
+      ]
+    },
+    "Next in %s": {
+      "in": [
+        "web/src/features/conversation/LiveActivityBars.tsx"
       ]
     },
     "Next match": {
@@ -6016,6 +6031,11 @@
         "web/src/features/settings/ManagedSetupDialog.tsx"
       ]
     },
+    "Scheduled wakes (%d)": {
+      "in": [
+        "web/src/features/conversation/LiveActivityBars.tsx"
+      ]
+    },
     "Search": {
       "in": [
         "web/src/features/resume/WikiPanel.tsx"
@@ -6916,6 +6936,11 @@
         "desktop/electron/installer.ts"
       ]
     },
+    "The Mjolnir window is not responding.": {
+      "in": [
+        "desktop/electron/main.ts"
+      ]
+    },
     "The Mjolnir window stopped unexpectedly.": {
       "in": [
         "desktop/electron/main.ts"
@@ -7812,6 +7837,11 @@
         "web/src/features/targets/TargetsView.tsx"
       ]
     },
+    "Wait": {
+      "in": [
+        "desktop/electron/main.ts"
+      ]
+    },
     "Wait for every attachment to finish uploading.": {
       "in": [
         "web/src/features/conversation/Composer.tsx"
@@ -7961,6 +7991,11 @@
     "You asked": {
       "in": [
         "web/src/features/notifications/DecisionCardItem.tsx"
+      ]
+    },
+    "You can wait for it to respond or reload it. Reloading discards anything that is not saved yet, such as settings you changed but did not save, or the newest text in a message draft.": {
+      "in": [
+        "desktop/electron/main.ts"
       ]
     },
     "Your decision": {
