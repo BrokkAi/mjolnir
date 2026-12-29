@@ -1485,7 +1485,7 @@ func TestActivityFlushSkipsUnrelatedChanges(t *testing.T) {
 	} {
 		q := p
 		change(&q)
-		if c.unchanged(r.activity.current.Load(), &q, liveActivity(&q)) {
+		if c.unchanged(r.activity.current.Load(), &q, 0, liveActivity(&q)) {
 			t.Errorf("skipped %s change", name)
 		}
 	}
@@ -1497,5 +1497,33 @@ func TestActivityFlushSkipsUnrelatedChanges(t *testing.T) {
 	r.activity.publish(s)
 	if r.activity.reconciled != nil {
 		t.Fatal("publication retained stale reconciliation")
+	}
+}
+
+func TestReconcileLiveActivityPreservesIndexedCompletion(t *testing.T) {
+	p := attnRuntime()
+	cards := core.NewSnapshotMap[string, wiretypes.NotificationCard]()
+	cards.Insert("parent", wiretypes.NotificationCard{Entries: []core.NotificationStackEntry{{CompletedOrdinal: 12, Message: core.EntryMessageNone{}}}})
+	p.Metadata.NotificationCards = &cards
+	var idx liveActivityIndex
+	idx.update(&p)
+	live := idx.cachedEvents
+	if len(live) != 1 || live[0].Completion == nil {
+		t.Fatalf("expected one indexed completion, got %+v", live)
+	}
+	input := live[0].Completion
+	prior := live[0]
+	located := *input
+	located.Message = core.EntryMessageFound{Value: "reply"}
+	prior.Completion = &located
+	prior.Seq = 1
+	key := activityKey(prior)
+	s := store.ActivityState{Rows: map[string]store.ActivityRow{key: {ActivityFeedEntry: prior, State: store.ActivityRetained}}, HighWaterSeq: 1, Cutoffs: map[string]uint64{}}
+	reconcileLiveActivity(&s, &p, live, nil)
+	if got := s.Rows[key].Completion; got == nil || got.Message != located.Message {
+		t.Fatalf("lost located reply: %+v", got)
+	}
+	if _, ok := input.Message.(core.EntryMessageNone); !ok || live[0].Completion != input || idx.bySession["parent"][0].Completion != input {
+		t.Fatal("reconciliation changed the indexed completion")
 	}
 }

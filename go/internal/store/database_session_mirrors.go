@@ -57,6 +57,10 @@ func MirrorManifestSHA256(data []byte) string {
 // ReadManifest verifies the inventory of this particular generation. File
 // failures belong to the restore candidate, not the database lookup.
 func (m *SessionMirrorRecord) ReadManifest() ([]byte, string, error) {
+	return m.ReadManifestAt(core.CurrentDataLayout())
+}
+
+func (m *SessionMirrorRecord) ReadManifestAt(layout core.DataLayout) ([]byte, string, error) {
 	if !m.manifestSHA256.Valid {
 		data := []byte(m.LegacyManifestJSON)
 		return data, MirrorManifestSHA256(data), nil
@@ -65,7 +69,7 @@ func (m *SessionMirrorRecord) ReadManifest() ([]byte, string, error) {
 	if !core.IsLowerHexSha256(digest) {
 		return nil, "", errors.New("invalid mirror manifest SHA-256")
 	}
-	data, err := m.readManifestFile()
+	data, err := m.readManifestFile(layout)
 	if err != nil {
 		return nil, "", fmt.Errorf("read mirror manifest for %s/%s: %w", m.SessionID, m.BuildDir, err)
 	}
@@ -80,11 +84,11 @@ func validMirrorDirectory(sessionID, build string) bool {
 		!strings.EqualFold(build, core.SessionMirrorLiveDir)
 }
 
-func (m *SessionMirrorRecord) readManifestFile() ([]byte, error) {
+func (m *SessionMirrorRecord) readManifestFile(layout core.DataLayout) ([]byte, error) {
 	if !validMirrorDirectory(m.SessionID, m.BuildDir) {
 		return nil, errors.New("invalid mirror directory")
 	}
-	root, err := core.ConfinedDirOpenRoot(core.CurrentDataLayout().SessionMirrorBuildDir("", ""))
+	root, err := core.ConfinedDirOpenRoot(layout.SessionMirrorBuildDir("", ""))
 	if err != nil {
 		return nil, err
 	}
@@ -309,9 +313,13 @@ func LoadPublishedGeneration(sessionID string) (*SessionMirrorRecord, error) {
 		return nil, err
 	}
 	defer connection.Close()
+	return publishedGenerationWith(connection, sessionID)
+}
+
+func publishedGenerationWith(connection Queryer, sessionID string) (*SessionMirrorRecord, error) {
 	var record SessionMirrorRecord
 	var harness, profile sql.NullString
-	err = connection.QueryRow("SELECT m.session_id, m.generation, m.capture_ordinal, m.published_at, m.build_dir, m.manifest_json, m.manifest_sha256, EXISTS(SELECT 1 FROM session_mirror_seals s WHERE s.session_id=m.session_id AND s.generation=m.generation), c.harness_kind, c.profile_id FROM session_mirrors m LEFT JOIN session_mirror_captures c ON c.session_id=m.session_id AND c.generation=m.generation WHERE m.session_id=?1", sessionID).
+	err := connection.QueryRow("SELECT m.session_id, m.generation, m.capture_ordinal, m.published_at, m.build_dir, m.manifest_json, m.manifest_sha256, EXISTS(SELECT 1 FROM session_mirror_seals s WHERE s.session_id=m.session_id AND s.generation=m.generation), c.harness_kind, c.profile_id FROM session_mirrors m LEFT JOIN session_mirror_captures c ON c.session_id=m.session_id AND c.generation=m.generation WHERE m.session_id=?1", sessionID).
 		Scan(&record.SessionID, &record.Generation, &record.CaptureOrdinal, &record.PublishedAt, &record.BuildDir, &record.LegacyManifestJSON, &record.manifestSHA256, &record.IsSealed, &harness, &profile)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil

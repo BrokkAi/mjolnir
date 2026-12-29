@@ -147,7 +147,16 @@ func (c *Controller) syncSessionKeepToS3(ctx context.Context, sessionID string, 
 	if err != nil {
 		return err
 	}
-	prefix := policy.SessionPrefix(sessionID)
+	instanceID, err := store.DaemonInstanceID()
+	if err != nil {
+		return err
+	}
+	prefix := policy.InstanceSessionPrefix(instanceID, sessionID)
+	// Keep using a legacy destination until the bucket or base prefix changes.
+	legacyPrefix := policy.SessionPrefix(sessionID)
+	if saved != nil && saved.Bucket == policy.Bucket && saved.Prefix == legacyPrefix {
+		prefix = legacyPrefix
+	}
 	matchingSaved := saved != nil && saved.Bucket == policy.Bucket && saved.Prefix == prefix
 	resolvedRegion := policy.Region
 	if matchingSaved && !policy.IsDefaultBucket && saved.Region != "" {

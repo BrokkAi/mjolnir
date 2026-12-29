@@ -124,3 +124,38 @@ func BenchmarkChildProjection(b *testing.B) {
 		})
 	}
 }
+
+func TestLatestUnreadMatchesSummary(t *testing.T) {
+	c := dtOpen(t, dtDatabase(t, "unread.sqlite"))
+	dtMust(c.Exec(`CREATE TEMP TABLE materialized_sessions(session_id,last_turn_outcome_json);
+ INSERT INTO materialized_sessions VALUES ('s',NULL);
+ CREATE TEMP TABLE materialized_transcript_items(session_id,stable_id,position,latest_content_event_ordinal,body_json)`))
+	check := func() {
+		t.Helper()
+		agent, interruptions, err := readMaterializedUnreadOrdinals(c, "s")
+		if err != nil {
+			t.Fatal(err)
+		}
+		var want *uint64
+		for _, v := range append(agent, interruptions...) {
+			if want == nil || v > *want {
+				want = &v
+			}
+		}
+		got := dtMust(readLatestUnreadEventOrdinal(c, "s"))
+		if !reflect.DeepEqual(got, want) {
+			t.Fatalf("latest %v, agent %v interruptions %v", got, agent, interruptions)
+		}
+	}
+	check()
+	for i, content := range []string{`{"type":"text","text":"   "}`, `{"type":"image"}`, `{"type":"text","text":"answer"}`} {
+		dtMust(c.Exec("INSERT INTO materialized_transcript_items VALUES ('s',?,?,?,?)", fmt.Sprint(i), i+1, []int{100, 7, 6}[i], `{"chunks":[{"content":`+content+`}]}`))
+		check()
+	}
+	dtMust(c.Exec("INSERT INTO materialized_transcript_items VALUES ('s',?,9,NULL,'{}')", core.WorkInterruptedItemPrefix+"9"))
+	check()
+	start := uint64(10)
+	body := dtMust(serializeTurnOutcome(&core.MaterializedTurnOutcome{CompletedOrdinal: ^uint64(0), TurnStartPosition: &start, Outcome: core.TurnOutcomeKindInterrupted{Message: "stopped"}}))
+	dtMust(c.Exec("UPDATE materialized_sessions SET last_turn_outcome_json=?", body))
+	check()
+}
