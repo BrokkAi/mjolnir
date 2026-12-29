@@ -184,7 +184,7 @@ func NewKimiAuth(home string, environment map[string]string) (*KimiAuth, error) 
 	}
 	core.HarnessKindKimi.ConfigureProfileHomeEnvironment(home, core.HarnessHostCurrent(), environment)
 	var apiKey *string
-	if key, ok := core.LookupEnvironment(environment, "KIMI_API_KEY"); ok {
+	if key, ok := core.LookupEnvironment(environment, core.KimiAPIKeyEnv); ok {
 		if key = strings.TrimSpace(key); key != "" {
 			apiKey = &key
 		}

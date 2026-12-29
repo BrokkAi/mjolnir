@@ -232,17 +232,27 @@ func profileCredentialDigest(ctx context.Context, profileID string, profile *cor
 	}
 	site := core.ProfileOnlySite(core.ThisMachineOS())
 	env := profile.EnvironmentAt(site)
-	var observation CredentialObservation
+	observation := CredentialObservation{Environment: environmentDigest(env)}
+	var err error
+	observation.Credentials, observation.Observable, err = discoveryCredentials(ctx, profileID, profile, host, security, site, env)
+	return observation, err
+}
+
+// EnvironmentChanged detects switches away from an external login without
+// reading a native credential store.
+func (o CredentialObservation) EnvironmentChanged(profile core.HarnessProfile) bool {
+	return o.Environment != environmentDigest(profile.EnvironmentAt(core.ProfileOnlySite(core.ThisMachineOS())))
+}
+
+func environmentDigest(env map[string]string) (digest [32]byte) {
 	h := sha256.New()
 	for _, name := range slices.Sorted(maps.Keys(env)) {
 		value := env[name]
 		// Prefix both fields with byte lengths, including for multiline values.
 		_, _ = fmt.Fprintf(h, "%d:%s%d:%s", len(name), name, len(value), value)
 	}
-	copy(observation.Environment[:], h.Sum(nil))
-	var err error
-	observation.Credentials, observation.Observable, err = discoveryCredentials(ctx, profileID, profile, host, security, site, env)
-	return observation, err
+	copy(digest[:], h.Sum(nil))
+	return digest
 }
 
 func discoveryCredentials(ctx context.Context, profileID string, profile *core.HarnessProfile, host core.HarnessHost, security core.CommandExecutor, site core.LaunchSite, env map[string]string) (string, bool, error) {
@@ -259,6 +269,7 @@ func discoveryCredentials(ctx context.Context, profileID string, profile *core.H
 			parts = append(parts, name+"="+core.CredentialFingerprint([]byte(value)))
 		}
 	}
+authentication:
 	switch scheme := profile.AuthSchemeAt(nil, site).(type) {
 	case core.AuthSchemeApiKey:
 		if !profile.SuppliesAPIKey(scheme.EnvKey, site) {
@@ -271,10 +282,17 @@ func discoveryCredentials(ctx context.Context, profileID string, profile *core.H
 		}
 		return "", false, nil
 	case core.AuthSchemeNativeLogin, core.AuthSchemeNativeLoginStore:
-		if profile.Kind == core.HarnessKindClaude {
+		// Resolve login overrides before opening the native store. Endpoint
+		// overrides (CLOUD_CODE_URL, GROK_CLI_CHAT_PROXY_BASE_URL) keep it.
+		supplied := func(name string) (string, bool) {
+			value, ok := core.LookupEnvironmentForTarget(env, name, site.OS)
+			return value, ok && strings.TrimSpace(value) != ""
+		}
+		switch profile.Kind {
+		case core.HarnessKindClaude:
 			if auth, ok := core.ClaudeEnvironmentAuthFromForTarget(env, site.OS); ok {
 				addVariables(auth.Tokens...)
-				break
+				break authentication
 			}
 			// Like staging, ignore an unreadable setup token and use the login.
 			if token, stored, err := core.ReadClaudeOauthToken(core.ClaudeOauthTokenPath(profileID)); err == nil && stored {
@@ -297,6 +315,30 @@ func discoveryCredentials(ctx context.Context, profileID string, profile *core.H
 					return "", true, fmt.Errorf("read Claude login from the macOS Keychain: security exited with status %d", login.Status)
 				}
 			}
+		case core.HarnessKindKimi:
+			if key, ok := supplied(core.KimiAPIKeyEnv); ok {
+				return core.CredentialFingerprint([]byte(strings.TrimSpace(key))), true, nil
+			}
+		case core.HarnessKindGrok:
+			if _, ok := supplied(core.GrokAuthPathEnv); ok {
+				return "", false, nil
+			}
+			if _, ok := supplied(core.GrokLocalAuthEnv); ok {
+				return "", false, nil
+			}
+			if token, ok := supplied(core.GrokAuthEnv); ok {
+				return core.CredentialFingerprint([]byte(token)), true, nil
+			}
+		case core.HarnessKindAntigravity:
+			if _, ok := supplied(core.AntigravityADCAuthEnv); ok {
+				return "", false, nil
+			}
+			if _, ok := supplied(core.AntigravityLLMGatewayURLEnv); ok {
+				return "", false, nil
+			}
+		case core.HarnessKindCodex, core.HarnessKindOpenCode, core.HarnessKindMuse, core.HarnessKindMuseNative,
+			core.HarnessKindDsh, core.HarnessKindMcode, core.HarnessKindCopilot, core.HarnessKindVibe:
+			// Environment tokens can supplement the saved login below.
 		}
 		var stored *string
 		var err error

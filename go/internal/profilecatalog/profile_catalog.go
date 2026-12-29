@@ -283,6 +283,12 @@ func (e failureEpisode) waitsForLogin() bool {
 	return e.cause == authenticationFailure && e.login.Observable
 }
 
+// An external login keeps its backoff unless a configuration change
+// selects different discovery inputs, e.g. switching from ADC to native.
+func (e failureEpisode) needsCredentialCheck(def definition) bool {
+	return e.cause == authenticationFailure && (e.login.Observable || e.login.EnvironmentChanged(def.config.Profiles[def.id]))
+}
+
 func (e failureEpisode) retriesOnTimer() bool {
 	return e.cause != unsupportedDiscovery && !e.waitsForLogin()
 }
@@ -456,12 +462,13 @@ func (c *ProfileCatalog) reportProbeResult(in *inner, key cacheKey, outcome prob
 	if failure == nil {
 		failure = outcome.failure
 	}
+	wasWaiting := in.waitingForLogin(key)
 	if failure != nil || outcome.probed {
 		in.reportProbe(key, failure)
 	}
-	if in.waitingForLogin(key) {
-		// A change notification can miss a pending probe or cache read.
-		// Compare once now against the rejected observation.
+	if wasWaiting || (failure != nil && failure.episode.needsCredentialCheck(in.definitions[key.identity])) {
+		// Reconcile a change missed during a pending probe or cache read,
+		// and disarm the timer when the last rejection clears.
 		c.CredentialsChanged()
 	}
 }
@@ -607,7 +614,8 @@ type ProfileCatalog struct {
 	notice       NoticeCallback
 	// revisions is tokio's watch channel of the publication revision.
 	revisions                  *async.WatchCell[uint64]
-	credentialWake             chan struct{}
+	credentialWake             async.WatchCell[struct{}]
+	readCredentials            func(context.Context, string, *core.HarnessProfile) (accounts.CredentialObservation, error)
 	legacyReviewUpgradeStarted atomic.Bool
 	configPath                 *string
 	// quotaReports is the daemon's latest quota report per profile. Without
@@ -628,7 +636,7 @@ func NewProfileCatalog(cancellation context.Context) *ProfileCatalog {
 	return &ProfileCatalog{
 		cancellation:      cancellation,
 		revisions:         async.NewWatchCell[uint64](0),
-		credentialWake:    make(chan struct{}, 1),
+		readCredentials:   accounts.ProfileCredentialFingerprint,
 		homeEditRetryWait: homeEditRetryWait,
 	}
 }
@@ -822,11 +830,9 @@ func (c *ProfileCatalog) Sync(config *core.Config) {
 	if first {
 		c.startRefreshing()
 		c.startWatchingHomes()
-		go c.watchCredentials()
-	} else {
-		// The same secret name may now resolve to a different key.
-		c.CredentialsChanged()
 	}
+	// The same secret name may now resolve to a different key.
+	c.CredentialsChanged()
 	if config.Review.IsLegacy() && c.configPath != nil && !c.legacyReviewUpgradeStarted.Swap(true) {
 		go c.upgradeLegacyReviewUntilDone()
 	}
@@ -1134,6 +1140,7 @@ func (c *ProfileCatalog) claimDefinition(in *inner, shared *core.Config, id, ide
 		attempt = c.attempt(&def, nil)
 	}
 	in.definitions[identity] = def
+	go c.watchDefinitionCredentials(cancellation, identity)
 	if e, ok := in.entries[key]; ok && e.kind == entryReady {
 		started = append(started, c.claimModels(in, &def, identity, &e.choices, in.settledDigest(key))...)
 	}
@@ -1173,74 +1180,77 @@ func (in *inner) waitingForLogin(key cacheKey) bool {
 // login), and can arrive after a newer change. Only accounts' observation
 // of the current credential authorizes a retry.
 func (c *ProfileCatalog) CredentialsChanged() {
-	select {
-	case c.credentialWake <- struct{}{}:
-	default:
-	}
+	c.credentialWake.SendReplace(struct{}{})
 }
 
-func (c *ProfileCatalog) watchCredentials() {
-	// Native logins and other daemons can change credentials without
-	// telling us. Reconcile those on the credential sync cadence.
-	ticker := time.NewTicker(core.SyncInterval)
-	defer ticker.Stop()
-	for {
+// One watcher per definition keeps a blocked login read local to its owner.
+// Subscribe before taking the snapshot so changes during a read coalesce
+// into another pass. Never retain a config across adoption.
+func (c *ProfileCatalog) watchDefinitionCredentials(ctx context.Context, identity string) {
+	for ctx.Err() == nil {
+		changed := c.credentialWake.Changed()
+		parked := c.checkCredentials(ctx, identity, true)
+		var timer *time.Timer
+		var tick <-chan time.Time
+		if parked {
+			// Native login tools and other daemons may not notify us.
+			timer = time.NewTimer(core.SyncInterval)
+			tick = timer.C
+		}
 		select {
-		case <-c.cancellation.Done():
-			return
-		case <-c.credentialWake:
-		case <-ticker.C:
+		case <-ctx.Done():
+		case <-changed:
+		case <-tick:
 		}
-		c.checkCredentials(c.cancellation, "")
+		if timer != nil {
+			timer.Stop()
+		}
 	}
 }
 
-// checkCredentials checks only rejected entries. A named request can check
-// a disabled profile too. Never hold the catalog lock across a Keychain
-// read, and never take credentials from the caller's configuration.
-func (c *ProfileCatalog) checkCredentials(ctx context.Context, named string) {
-	type check struct {
-		def      definition
-		failures map[cacheKey]*failureEpisode
-	}
-	checks := map[string]*check{}
+// checkCredentials snapshots one owner's rejected entries. Only a named
+// request can check a disabled or draft profile. A retired definition's
+// context ends its wait, even when a file or database read cannot stop.
+func (c *ProfileCatalog) checkCredentials(ctx context.Context, identity string, automatic bool) (parked bool) {
 	in, unlock := c.lock()
+	def, ok := in.definitions[identity]
+	if ctx.Err() != nil || !ok || def.cancellation.Err() != nil {
+		unlock()
+		return false
+	}
+	if automatic && (def.config != in.live || !in.probesAutomatically(&def)) {
+		unlock()
+		return false
+	}
+	var failures map[cacheKey]*failureEpisode
 	for key, failure := range in.failures {
-		if !in.waitingForLogin(key) || (named != "" && key.identity != named) {
+		if key.identity != identity || !failure.needsCredentialCheck(def) {
 			continue
 		}
-		def := in.definitions[key.identity]
-		if def.cancellation.Err() != nil || (named == "" && !in.probesAutomatically(&def)) {
-			continue
+		parked = parked || failure.waitsForLogin()
+		if in.entries[key].kind != entryPending && in.refreshing[key] == nil {
+			if failures == nil {
+				failures = map[cacheKey]*failureEpisode{}
+			}
+			failures[key] = failure
 		}
-		if in.entries[key].kind == entryPending || in.refreshing[key] != nil {
-			continue
-		}
-		if checks[key.identity] == nil {
-			checks[key.identity] = &check{def: def, failures: map[cacheKey]*failureEpisode{}}
-		}
-		checks[key.identity].failures[key] = failure
 	}
 	unlock()
-	// Files and login databases can block even after a named read is
-	// cancelled. Abandon the wait, keeping the pre-claim context check.
-	var reads []*core.JoinHandle[struct{}]
-	for identity, check := range checks {
-		reads = append(reads, core.SpawnBlockingIn(ctx, func() struct{} {
-			c.reprobeChangedLogin(ctx, identity, check.def, check.failures)
+	if len(failures) != 0 {
+		_, err := core.SpawnBlockingIn(ctx, func() struct{} {
+			c.reprobeChangedLogin(ctx, identity, def, failures)
 			return struct{}{}
-		}))
-	}
-	for _, read := range reads {
-		if _, err := read.Join(ctx); err != nil && ctx.Err() == nil {
-			slog.Warn("could not check rejected profile credentials, will retry during credential sync")
+		}).Join(ctx)
+		if err != nil && ctx.Err() == nil {
+			slog.Warn("could not check rejected profile credentials, will retry during credential sync", "profile_id", def.id)
 		}
 	}
+	return parked
 }
 
 func (c *ProfileCatalog) reprobeChangedLogin(ctx context.Context, identity string, def definition, observed map[cacheKey]*failureEpisode) {
 	profile := def.config.Profiles[def.id]
-	login, err := accounts.ProfileCredentialFingerprint(ctx, def.id, &profile)
+	login, err := c.readCredentials(ctx, def.id, &profile)
 	if err != nil {
 		slog.Debug("could not check rejected profile credentials", "profile_id", def.id)
 		return
@@ -1930,7 +1940,7 @@ func (c *ProfileCatalog) buildAttempt(def *definition, model *string, refresh bo
 			}
 		}
 		profile := config.Profiles[id]
-		login, readErr := accounts.ProfileCredentialFingerprint(cancellation, id, &profile)
+		login, readErr := c.readCredentials(cancellation, id, &profile)
 		if readErr != nil {
 			// A later successful read can wake even a missing login.
 			login.Credentials = "unreadable"
@@ -2194,7 +2204,7 @@ func (c *ProfileCatalog) fetchSettledFor(ctx context.Context, config *core.Confi
 	c.launchClaims(started)
 	c.launchRefreshes(refreshes)
 	if checkLogin {
-		c.checkCredentials(ctx, identity)
+		c.checkCredentials(ctx, identity, false)
 		if err := ctx.Err(); err != nil {
 			return core.ProfileConfig{}, err
 		}

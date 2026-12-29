@@ -1765,3 +1765,43 @@ func TestMissingLoginSwitchesToExternalCredentialsOnNamedRead(t *testing.T) {
 		expectCalls(t, calls, 2, "the authentication source changed")
 	})
 }
+
+func TestAntigravityADCUsesBackoffAfterNativeLoginRejection(t *testing.T) {
+	load := secretProfileLoader(t, "antigravity", "AGY_ADC_AUTH")
+	native, adc := load(t, ""), load(t, "true")
+	if native.Profiles["p"].CapabilitiesKey("p") != adc.Profiles["p"].CapabilitiesKey("p") {
+		t.Fatal("switch changed profile identity")
+	}
+	catalogTest(t, func(t *testing.T, ctx context.Context) {
+		catalog, calls := rejectedDiscovery(t, ctx, native, 2)
+		catalog.Sync(adc)
+		synctest.Wait()
+		expectCalls(t, calls, 2, "switch to ADC")
+		time.Sleep(retryDelays[0])
+		synctest.Wait()
+		expectCalls(t, calls, 3, "ADC authentication can recover on backoff")
+	})
+}
+
+func TestAntigravitySwitchBackToNativeDoesNotWaitForADCBackoff(t *testing.T) {
+	load := secretProfileLoader(t, "antigravity", "AGY_ADC_AUTH")
+	adc, native := load(t, "true"), load(t, "")
+	catalogTest(t, func(t *testing.T, ctx context.Context) {
+		calls := newCalls()
+		catalog := withProbe(ctx, func(id string) ProbeRun {
+			return func(context.Context) (core.ProfileConfig, error) {
+				calls.Add(1)
+				return core.ProfileConfig{}, errors.New(expiredLoginProbeError)
+			}
+		})
+		catalog.Sync(adc)
+		synctest.Wait()
+		expectCalls(t, calls, 1, "ADC refused")
+		catalog.Sync(native)
+		synctest.Wait()
+		expectCalls(t, calls, 2, "native login selected")
+		time.Sleep(core.SyncInterval)
+		synctest.Wait()
+		expectCalls(t, calls, 2, "native login parked")
+	})
+}

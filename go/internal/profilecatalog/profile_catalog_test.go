@@ -1493,3 +1493,121 @@ func TestStaleWaiterCannotJoinDraft(t *testing.T) {
 		}
 	})
 }
+
+// Hold one observation after it has captured the old login. A real file
+// read can stay blocked even after the caller or definition is cancelled.
+func holdCredentialRead(catalog *ProfileCatalog, id string) (*atomic.Bool, *gate, *atomic.Int64) {
+	hold := new(atomic.Bool)
+	release := newGate(false)
+	reads := newCalls()
+	read := catalog.readCredentials
+	catalog.readCredentials = func(ctx context.Context, profile string, p *core.HarnessProfile) (accounts.CredentialObservation, error) {
+		login, err := read(ctx, profile, p)
+		if profile == id && hold.Load() {
+			reads.Add(1)
+			release.wait(context.Background())
+		}
+		return login, err
+	}
+	return hold, release, reads
+}
+
+func TestBlockedCredentialReadDoesNotDelayOtherProfiles(t *testing.T) {
+	catalogTest(t, func(t *testing.T, shutdown context.Context) {
+		config, homes := homesConfig(t.TempDir(), []ProfileCandidate{{ID: "a", Kind: core.HarnessKindCodex}, {ID: "b", Kind: core.HarnessKindCodex}})
+		calls := map[string]*atomic.Int64{"a": newCalls(), "b": newCalls()}
+		catalog := withProbe(shutdown, func(id string) ProbeRun {
+			return func(context.Context) (core.ProfileConfig, error) {
+				if calls[id].Add(1) == 1 {
+					return core.ProfileConfig{}, errors.New(expiredLoginProbeError)
+				}
+				return TestChoices(id), nil
+			}
+		})
+		hold, release, reads := holdCredentialRead(catalog, "a")
+		defer release.send(true)
+		catalog.Sync(&config)
+		synctest.Wait()
+		hold.Store(true)
+		catalog.CredentialsChanged()
+		synctest.Wait()
+		expectCalls(t, reads, 1, "A is blocked")
+		time.Sleep(core.SyncInterval)
+		synctest.Wait()
+		writeCodexAuthJSON(t, homes["b"], "new-b")
+		writeCodexAuthJSON(t, homes["a"], "new-a")
+		for range 3 {
+			catalog.CredentialsChanged()
+			synctest.Wait()
+		}
+		expectCalls(t, reads, 1, "wakes and ticks must not pile up blocked reads")
+		expectCalls(t, calls["a"], 1, "A's stale read is still held")
+		expectCalls(t, calls["b"], 2, "B recovered independently")
+		if catalog.Snapshot().Get().Profiles[config.Profiles["b"].CapabilitiesKey("b")].Choices.Kind != core.CapabilityStateReady {
+			t.Fatal("B did not publish before A was released")
+		}
+		hold.Store(false)
+		release.send(true)
+		synctest.Wait()
+		expectCalls(t, calls["a"], 2, "a wake during A's read must cause a fresh check")
+	})
+}
+
+func TestAbandonedCredentialReadsCannotClaimProbes(t *testing.T) {
+	for _, reason := range []string{"retired", "cancelled named request"} {
+		t.Run(reason, func(t *testing.T) {
+			catalogTest(t, func(t *testing.T, shutdown context.Context) {
+				config, homes := homesConfig(t.TempDir(), []ProfileCandidate{{ID: "a", Kind: core.HarnessKindCodex}})
+				calls := newCalls()
+				catalog := withProbe(shutdown, func(string) ProbeRun {
+					return func(context.Context) (core.ProfileConfig, error) {
+						calls.Add(1)
+						return core.ProfileConfig{}, errors.New(expiredLoginProbeError)
+					}
+				})
+				hold, release, reads := holdCredentialRead(catalog, "a")
+				defer release.send(true)
+				catalog.Sync(&config)
+				synctest.Wait()
+				writeCodexAuthJSON(t, homes["a"], "different")
+				hold.Store(true)
+				want := int64(1)
+				if reason == "retired" {
+					catalog.CredentialsChanged()
+					synctest.Wait()
+					expectCalls(t, reads, 1, "background check started")
+					hold.Store(false)
+					empty := core.DefaultConfig()
+					catalog.Sync(&empty)
+					catalog.Sync(&config)
+					synctest.Wait()
+					want++
+					expectCalls(t, calls, want, "the replacement owns a new attempt")
+				} else {
+					ctx, cancel := context.WithCancel(shutdown)
+					defer cancel()
+					done := make(chan error, 1)
+					go func() {
+						_, err := catalog.UnrestrictedCapabilities(ctx, "a")
+						done <- err
+					}()
+					synctest.Wait()
+					expectCalls(t, reads, 1, "named check started")
+					cancel()
+					synctest.Wait()
+					select {
+					case err := <-done:
+						if !errors.Is(err, context.Canceled) {
+							t.Fatalf("got %v", err)
+						}
+					default:
+						t.Fatal("named check waited for the blocked read")
+					}
+				}
+				release.send(true)
+				synctest.Wait()
+				expectCalls(t, calls, want, "abandoned read must not probe")
+			})
+		})
+	}
+}

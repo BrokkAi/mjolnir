@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -261,5 +262,92 @@ func TestProfileEnvironmentChangesDiscoveryWithoutChangingLogin(t *testing.T) {
 	}
 	if changed := read(map[string]string{"A": "one\nB=two"}); changed.Environment == first.Environment || changed.Credentials != first.Credentials {
 		t.Fatal("multiline environment value should change only the environment digest")
+	}
+}
+
+// The credential source is decided before the saved login is read. Every
+// native read below fails (the login path is a directory and Kimi's
+// configuration does not parse), so a source that avoids the read answers
+// without an error. A variable counts when it is not blank.
+func TestEnvironmentCredentialSourceIsDecidedBeforeTheNativeLoginIsRead(t *testing.T) {
+	t.Setenv("MJ_CONFIG_DIR", t.TempDir())
+	const (
+		supplied = iota // observable, by the supplied token
+		external        // a login outside the profile: not observable
+		native          // the saved login: read, and here fails
+	)
+	for _, check := range []struct {
+		name     string
+		kind     core.HarnessKind
+		variable string
+		source   int
+	}{
+		{"kimi key", core.HarnessKindKimi, "KIMI_API_KEY", supplied},
+		{"grok login record", core.HarnessKindGrok, "GROK_AUTH", supplied},
+		{"grok login file", core.HarnessKindGrok, "GROK_AUTH_PATH", external},
+		{"grok hidden login", core.HarnessKindGrok, "GROK_LOCAL_AUTH", external},
+		{"antigravity application default credentials", core.HarnessKindAntigravity, "AGY_ADC_AUTH", external},
+		{"antigravity gateway", core.HarnessKindAntigravity, "AGY_LLM_GATEWAY_URL", external},
+		{"kimi endpoint", core.HarnessKindKimi, "KIMI_CODE_BASE_URL", native},
+		{"grok billing endpoint", core.HarnessKindGrok, "GROK_CLI_CHAT_PROXY_BASE_URL", native},
+		{"antigravity quota endpoint", core.HarnessKindAntigravity, "CLOUD_CODE_URL", native},
+	} {
+		t.Run(check.name, func(t *testing.T) {
+			home := t.TempDir()
+			if check.kind == core.HarnessKindKimi {
+				if err := os.WriteFile(filepath.Join(home, "config.toml"), []byte("not = [toml"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := os.MkdirAll(core.HarnessAuthenticationMarker(check.kind, home), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			profile := core.NewHarnessProfile(check.kind, home)
+			profile.Environment = core.EnvironmentFromMap(map[string]string{check.variable: "https://value.example"})
+			obs, err := ProfileCredentialFingerprint(context.Background(), "profile", &profile)
+			switch check.source {
+			case supplied:
+				if err != nil || !obs.Observable || obs.Credentials == "" {
+					t.Fatalf("%+v, %v", obs, err)
+				}
+			case external:
+				if err != nil || obs.Observable || obs.Credentials != "" {
+					t.Fatalf("%+v, %v", obs, err)
+				}
+			case native:
+				if err == nil || !obs.Observable {
+					t.Fatalf("%+v, %v", obs, err)
+				}
+			}
+		})
+	}
+}
+
+// A supplied token's fingerprint follows the token.
+func TestSuppliedNativeTokenFingerprintChangesWhenTheTokenRotates(t *testing.T) {
+	t.Setenv("MJ_CONFIG_DIR", t.TempDir())
+	for _, check := range []struct {
+		kind     core.HarnessKind
+		variable string
+	}{
+		{core.HarnessKindKimi, "KIMI_API_KEY"},
+		{core.HarnessKindGrok, "GROK_AUTH"},
+	} {
+		t.Run(check.variable, func(t *testing.T) {
+			home := t.TempDir()
+			read := func(token string) string {
+				t.Helper()
+				profile := core.NewHarnessProfile(check.kind, home)
+				profile.Environment = core.EnvironmentFromMap(map[string]string{check.variable: token})
+				obs, err := ProfileCredentialFingerprint(context.Background(), "profile", &profile)
+				if err != nil || !obs.Observable || obs.Credentials == "" || strings.Contains(obs.Credentials, token) {
+					t.Fatalf("invalid token fingerprint, observable=%t, err=%v", obs.Observable, err)
+				}
+				return obs.Credentials
+			}
+			if read("token-one") == read("token-two") {
+				t.Fatal("a rotated token kept its fingerprint")
+			}
+		})
 	}
 }

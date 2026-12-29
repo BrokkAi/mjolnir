@@ -185,7 +185,7 @@ var ClaudeEnvironmentLoginVariables = slices.Concat(
 // hides the saved login, and GROK_CLI_CHAT_PROXY_BASE_URL moves the billing
 // request. XAI_API_KEY is not among them: Grok Build reports billing for a
 // grok.com login only.
-var GrokLoginEnvironment = []string{"GROK_AUTH", "GROK_AUTH_PATH", "GROK_LOCAL_AUTH", "GROK_CLI_CHAT_PROXY_BASE_URL"}
+var GrokLoginEnvironment = []string{GrokAuthEnv, GrokAuthPathEnv, GrokLocalAuthEnv, "GROK_CLI_CHAT_PROXY_BASE_URL"}
 
 // AntigravityLoginEnvironment are the variables through which agy 1.6.1
 // answers `/usage` for something other than the login saved in its home.
@@ -195,7 +195,18 @@ var GrokLoginEnvironment = []string{"GROK_AUTH", "GROK_AUTH_PATH", "GROK_LOCAL_A
 // to an LLM gateway that reports no allowances, and CLOUD_CODE_URL sends the
 // quota request to another Code Assist server. Gemini and Google API keys,
 // credential file paths and project names changed nothing.
-var AntigravityLoginEnvironment = []string{"AGY_ADC_AUTH", "AGY_LLM_GATEWAY_URL", "CLOUD_CODE_URL"}
+var AntigravityLoginEnvironment = []string{AntigravityADCAuthEnv, AntigravityLLMGatewayURLEnv, "CLOUD_CODE_URL"}
+
+// Variables that name a login other than the saved one, shared by the quota
+// probes and credential discovery (accounts.discoveryCredentials).
+const (
+	KimiAPIKeyEnv               = "KIMI_API_KEY"
+	GrokAuthEnv                 = "GROK_AUTH"
+	GrokAuthPathEnv             = "GROK_AUTH_PATH"
+	GrokLocalAuthEnv            = "GROK_LOCAL_AUTH"
+	AntigravityADCAuthEnv       = "AGY_ADC_AUTH"
+	AntigravityLLMGatewayURLEnv = "AGY_LLM_GATEWAY_URL"
+)
 
 // ClaudeEnvironmentAuthFromForTarget is how Claude Code on target
 // authenticates given environment, when not with its own login: gateway
