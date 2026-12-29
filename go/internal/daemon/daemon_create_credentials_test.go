@@ -351,7 +351,7 @@ func savedBundleWithheld(t *testing.T, repoint bool) {
 }
 
 func TestFreshCreateProfileChangedDuringCapacity(t *testing.T) {
-	for _, kind := range []string{"saved", "directory", "provider", "pinned", "disabled", "subagents", "unrelated"} {
+	for _, kind := range []string{"saved", "invalid", "directory", "provider", "pinned", "disabled", "subagents", "unrelated"} {
 		t.Run(kind, func(t *testing.T) {
 			if !inIsolatedParkedTest(t) {
 				return
@@ -368,7 +368,7 @@ func TestFreshCreateProfileChangedDuringCapacity(t *testing.T) {
 				request.Provider = core.QuotaProviderOpenAI{}
 				placement = &createPlacement{alternatives: kind == "provider"}
 			}
-			if kind != "directory" {
+			if kind != "directory" && kind != "invalid" {
 				request.BundleID = "app"
 			} else {
 				project := t.TempDir()
@@ -399,6 +399,8 @@ func TestFreshCreateProfileChangedDuringCapacity(t *testing.T) {
 			})
 
 			switch kind {
+			case "invalid":
+				resumeMust(t, os.WriteFile(core.ConfigPath(), []byte("["), 0600))
 			case "disabled":
 				f.config.DisabledTargets["podman"] = struct{}{}
 			case "subagents":
@@ -410,7 +412,9 @@ func TestFreshCreateProfileChangedDuringCapacity(t *testing.T) {
 				profile.Home = filepath.Join(t.TempDir(), "replacement")
 				f.config.Profiles["codex"] = profile
 			}
-			resumeMust(t, f.config.Save())
+			if kind != "invalid" {
+				resumeMust(t, f.config.Save())
+			}
 			resumeMust(t, os.WriteFile(filepath.Join(root, hook+".continue"), nil, 0600))
 			err := <-done
 			if kind == "unrelated" || kind == "pinned" {
