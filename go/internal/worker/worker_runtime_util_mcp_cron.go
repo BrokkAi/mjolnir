@@ -212,12 +212,19 @@ func (s *utilMCPService) runScheduledWakes() {
 		// Carry failures forward only for jobs still in the relay.
 		previous := retries
 		retries = make(map[string]*scheduledWakeRetry, len(previous))
+		dueAt := func(job core.ScheduledWake) time.Time {
+			at := time.UnixMilli(wakeDeadline(job))
+			if retry := retries[job.ID]; retry != nil && retry.retryAt.After(at) {
+				return retry.retryAt
+			}
+			return at
+		}
 		var next time.Time
 		for _, job := range jobs {
 			if retry := previous[job.ID]; retry != nil {
 				retries[job.ID] = retry
 			}
-			at := time.UnixMilli(wakeDeadline(job))
+			at := dueAt(job)
 			if next.IsZero() || at.Before(next) {
 				next = at
 			}
@@ -229,7 +236,7 @@ func (s *utilMCPService) runScheduledWakes() {
 			if s.ctx.Err() != nil {
 				return
 			}
-			if wakeDeadline(job) > time.Now().UnixMilli() {
+			if dueAt(job).After(time.Now()) {
 				continue
 			}
 			sent, err := RelayWriteResult(s.relay, func(r *DurableRelay) (bool, error) {
@@ -242,14 +249,12 @@ func (s *utilMCPService) runScheduledWakes() {
 			if retry.result(job.ID, err) {
 				delete(retries, job.ID)
 			} else {
+				retry.retryAt = time.Now().Add(scheduledWakeRetryInterval)
 				retries[job.ID] = retry
 			}
 			if sent {
 				_ = s.dispatch.trySend()
 			}
-		}
-		if len(retries) > 0 {
-			s.waitForSchedule(time.Now().Add(scheduledWakeRetryInterval))
 		}
 	}
 }

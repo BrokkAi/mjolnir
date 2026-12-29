@@ -163,8 +163,9 @@ func wakeFailureReason(err error) string {
 const scheduledWakeRetryInterval = time.Second
 
 type scheduledWakeRetry struct {
-	reason string
-	since  time.Time
+	reason  string
+	since   time.Time
+	retryAt time.Time
 }
 
 func (r *scheduledWakeRetry) result(key string, err error) bool {

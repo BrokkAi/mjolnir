@@ -462,6 +462,64 @@ func TestUtilMcpScheduledWakeRetriesPerJob(t *testing.T) {
 	}
 }
 
+func TestUtilMcpScheduledWakeRetryDoesNotDelayEarlierJob(t *testing.T) {
+	root := core.ShortTempDir(t)
+	relay := utilMCPTestRelay(t, root)
+	prompt := strings.Repeat("x", core.RelayMailboxByteBudget/2)
+	if err := RelayWriteValue(relay, func(r *DurableRelay) error {
+		return r.DeliverAgentWake(core.UtilMCPServer, "seed", prompt)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now()
+	fireAt := now.Add(150 * time.Millisecond).UnixMilli()
+	expiresAt := now.Add(500 * time.Millisecond).UnixMilli()
+	// large fails immediately on mailbox space; small becomes due and expires
+	// before large's one-second retry interval elapses.
+	relay.Write(func(r *DurableRelay) {
+		r.snapshot.ScheduledWakes = []core.ScheduledWake{
+			{ID: "large", Cron: "* * * * *", Prompt: prompt, NextFireAtMs: 1},
+			{ID: "small", Cron: "* * * * *", Prompt: "deliver before expiry", NextFireAtMs: fireAt, ExpiresAtMs: &expiresAt},
+		}
+	})
+	guard := utilMCPTestService(t, root, relay, newDispatchWakeChannel())
+	defer guard.Shutdown()
+	wantKey := fmt.Sprintf("small-%d", fireAt)
+	deadline := time.After(5 * time.Second)
+	for {
+		type wakeStatus struct {
+			delivered bool
+			pending   bool
+		}
+		status := RelayReadValue(relay, func(r *DurableRelay) wakeStatus {
+			hasSmall := false
+			for _, job := range r.snapshot.ScheduledWakes {
+				if job.ID == "small" {
+					hasSmall = true
+					break
+				}
+			}
+			for _, event := range r.snapshot.PendingMailboxEvents {
+				if event.Key == wantKey {
+					return wakeStatus{delivered: true, pending: hasSmall}
+				}
+			}
+			return wakeStatus{pending: hasSmall}
+		})
+		if status.delivered {
+			return
+		}
+		if !status.pending {
+			t.Fatal("small wake expired without being delivered during large wake retry backoff")
+		}
+		select {
+		case <-deadline:
+			t.Fatal("timed out waiting for small wake delivery")
+		case <-time.After(10 * time.Millisecond):
+		}
+	}
+}
+
 func utilityWakeLevels(got string) string {
 	var levels []string
 	for line := range strings.Lines(got) {
