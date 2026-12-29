@@ -18604,6 +18604,11 @@
         "internal/client/settings_schema.go"
       ]
     },
+    "Shared Gradle build caching was skipped because the user Gradle home could not be staged; this session uses its original Gradle home.": {
+      "in": [
+        "internal/worker/worker_runtime_tool_cache.go"
+      ]
+    },
     "Shared admission budget for compiles (e.g. 8GiB). `none` disables weighting; not a hard cap. Blank keeps mbx default.": {
       "in": [
         "internal/client/settings_schema.go"

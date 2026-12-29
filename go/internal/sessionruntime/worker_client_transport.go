@@ -188,13 +188,17 @@ func ReadBoundedFrame(ctx context.Context, reader *bufio.Reader, kind ExchangeKi
 }
 
 func ReadBoundedFrameWithLimit(ctx context.Context, reader *bufio.Reader, maximumBytes int, kind ExchangeKind) (line string, ok bool, err error) {
+	return readRelayFrame(ctx, reader, maximumBytes, kind, nil)
+}
+
+func readRelayFrame(ctx context.Context, reader *bufio.Reader, maximumBytes int, kind ExchangeKind, progress func()) (string, bool, error) {
 	if err := ctx.Err(); err != nil {
 		return "", false, err
 	}
 	// A failed read and a half-written frame are transport deaths; the limit
 	// and encoding failures are protocol violations that a worker restart
 	// would not fix, so only the first two carry the marker.
-	frame, err := core.ReadBoundedFrame(reader, maximumBytes)
+	frame, err := core.ReadBoundedFrameWithProgress(reader, maximumBytes, progress)
 	if err != nil {
 		var ioFailure core.BoundedFrameErrorIo
 		if errors.As(err, &ioFailure) {

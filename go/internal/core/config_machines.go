@@ -173,7 +173,7 @@ func machineValidate(m Machine, id MachineID) error {
 				debugString(string(id)), debugString(LocalMachineID))
 		}
 		if m.TargetBuildCache != nil {
-			return m.TargetBuildCache.validate(string(id))
+			return m.TargetBuildCache.validate(string(id), ThisMachineOS())
 		}
 		return nil
 	case MachineSsh:
@@ -187,7 +187,7 @@ func machineValidate(m Machine, id MachineID) error {
 			return err
 		}
 		if m.TargetBuildCache != nil {
-			return m.TargetBuildCache.validate(string(id))
+			return m.TargetBuildCache.validate(string(id), m.SSH.Os)
 		}
 		return nil
 	case MachineAwsEc2:

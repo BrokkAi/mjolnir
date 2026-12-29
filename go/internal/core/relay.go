@@ -424,7 +424,9 @@ const (
 	RelayMergeAutostashProtocol uint32 = 133
 	// RelayWorkerLogReportsProtocol adds probes, pages and acknowledgements for worker errors.
 	RelayWorkerLogReportsProtocol uint32 = 134
-	RelayProtocolVersion                 = RelayWorkerLogReportsProtocol
+	// A bulk connection can report work completed before its final sync reply.
+	RelayLiveSyncProgressProtocol uint32 = 135
+	RelayProtocolVersion                 = RelayLiveSyncProgressProtocol
 	// Connection-only worker CPU measurements.
 	RelayCpuUsageProtocol uint32 = 29
 

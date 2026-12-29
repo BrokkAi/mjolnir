@@ -123,24 +123,35 @@ func TestCaptureWithInputCancellationKillsItsProcessGroup(t *testing.T) {
 // A cancelled capture lets its child clean up, even when that writes more than
 // the pipes hold, and still ends when the child ignores the request (#2487).
 func TestCaptureWithInputCancellationGivesItsChildTimeToCleanUp(t *testing.T) {
+	const cleanup = `trap 'head -c 262144 /dev/zero; head -c 262144 /dev/zero >&2; : > "$2"; exit' TERM; echo $$ > "$1"; while :; do sleep 0.05; done`
 	for _, test := range []struct {
 		name, script string
 		cleansUp     bool
+		toFile       bool
 	}{
-		{"the child cleans up",
-			`trap 'head -c 262144 /dev/zero; head -c 262144 /dev/zero >&2; : > "$2"; exit' TERM; echo $$ > "$1"; while :; do sleep 0.05; done`, true},
+		{"the child cleans up", cleanup, true, false},
+		{"the child cleans up with redirected stdout", cleanup, true, true},
 		// The shell ends at once, and the command it runs takes longer (#2509).
-		{"a descendant cleans up", `sh -c 'trap "sleep 0.2; : > \"$2\"; exit" TERM; echo $$ > "$1"; while :; do sleep 0.05; done' child "$1" "$2"; echo next`, true},
-		{"the child ignores the request", `trap '' TERM; echo $$ > "$1"; while :; do sleep 0.05; done`, false},
+		{"a descendant cleans up", `sh -c 'trap "sleep 0.2; : > \"$2\"; exit" TERM; echo $$ > "$1"; while :; do sleep 0.05; done' child "$1" "$2"; echo next`, true, false},
+		{"the child ignores the request", `trap '' TERM; echo $$ > "$1"; while :; do sleep 0.05; done`, false, false},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			temp := t.TempDir()
 			pidFile, cleaned := filepath.Join(temp, "pid"), filepath.Join(temp, "cleaned")
-			ctx, cancel := context.WithCancel(context.Background())
+			ctx, cancel := context.WithCancel(WithLiveSyncProgress(t.Context(), func() {}))
 			defer cancel()
+			var output *os.File
+			if test.toFile {
+				file, err := os.CreateTemp(temp, "pack")
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer file.Close()
+				output = file
+			}
 			result := make(chan error, 1)
 			go func() {
-				_, err := CaptureWithInput(ctx, exec.Command("sh", "-c", test.script, "fixture", pidFile, cleaned), nil)
+				_, err := captureWithInputStdio(ctx, exec.Command("sh", "-c", test.script, "fixture", pidFile, cleaned), nil, output)
 				result <- err
 			}()
 			pid := subprocessReadPID(t, pidFile)
