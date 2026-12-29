@@ -379,4 +379,18 @@ func TestBareMachineAnswerAcrossWorkspaceRepair(t *testing.T) {
 		t.Fatal(err)
 	}
 	check("~/work")
+
+	win := machine.SSH
+	win.Os = core.SshHostOsWindows
+	probe.Finding = wiretypes.MachineFindingAnswered{Runtimes: []wiretypes.DaemonPair[string, core.TargetTemplate]{
+		{First: "builder", Second: core.TargetTemplateSshBare{SSH: win, Permissions: core.PermissionModeGuardian}},
+	}}
+	if err := client.Stage(&dialog.draft, []string{"machines", "builder", "workspace_prefix"}, core.DefaultWorkspacePrefix); err != nil {
+		t.Fatal(err)
+	}
+	dialog.beginMachineCheck("builder")
+	dialog.machineChecked("builder", SetupDetection{Machines: []wiretypes.MachineRuntimeProbe{probe}}, nil)
+	if lines := dialog.machineCheckLines(160); len(lines) < 2 || !strings.Contains(lines[1].String(), "Detected Windows on builder.example.test") {
+		t.Fatalf("promoted machine page: %v", lines)
+	}
 }

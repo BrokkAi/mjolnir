@@ -19,6 +19,9 @@ type RejectedRuntime struct {
 	// being recorded at all, such as a Windows host that still has a
 	// container runtime: a summary of what the machine runs still gives it.
 	Blocks bool `json:"blocks,omitempty"`
+	// WorkspaceBlocked marks a usable host runtime excluded by the draft
+	// directory. Detect reports it, but the machine page describes the host.
+	WorkspaceBlocked bool `json:"-"`
 }
 
 func (r *RejectedRuntime) UnmarshalJSON(data []byte) error {

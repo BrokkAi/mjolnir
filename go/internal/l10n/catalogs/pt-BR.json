@@ -1050,6 +1050,7 @@
     "%s review": "%s resumo",
     "%s runs %s on %s, which the Mjolnir worker supports.": "%s executa %s em %s, o que o worker do Mjolnir suporta.",
     "%s runs %s.": "%s executa %s.",
+    "%s runs Windows, and machine %s already records it as a Windows host, so machine %s would describe the same host. Remove one of the two machines in Settings › Machines.": "%s roda Windows, e a máquina %s já o registra como host Windows, então a máquina %s descreveria o mesmo host. Remova uma das duas máquinas em Configurações › Máquinas.",
     "%s runs Windows, where Mjolnir runs only a bare harness, but runtime %s (%s) runs on its machine %s. Remove that runtime in Settings › Runtimes, or point it at a Linux or macOS machine.": "%s roda Windows, onde o Mjolnir só roda um harness bare, mas o ambiente de execução %s (%s) roda na máquina %s. Remova esse ambiente de execução em Configurações › Ambientes de execução ou aponte-o para uma máquina Linux ou macOS.",
     "%s save task failed: %w": "A tarefa de salvamento falhou (%s): %w",
     "%s sessions cannot spawn Mjolnir sub-agents": "As sessões %s não podem iniciar subagentes do Mjolnir",

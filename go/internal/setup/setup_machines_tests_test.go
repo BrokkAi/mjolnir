@@ -378,6 +378,12 @@ func TestWindowsMachineDiscovery(t *testing.T) {
 				c.Targets[name] = target
 			}
 		}
+		// dup-win already records dup's host as Windows, so dup's Windows
+		// answer is refused on its own probe while the others still save.
+		c.Machines["dup"] = sshMachine("dup.example.test")
+		twin := sshMachine("dup.example.test").(core.MachineSsh)
+		twin.SSH.Os = core.SshHostOsWindows
+		c.Machines["dup-win"] = twin
 		return struct{}{}, nil
 	})
 	if err != nil {
@@ -387,7 +393,7 @@ func TestWindowsMachineDiscovery(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, id := range []core.MachineID{"blocked", "fresh", "existing"} {
+	for _, id := range []core.MachineID{"blocked", "fresh", "existing", "dup"} {
 		p, _ := ProbeMachine(id, cfg.Machines[id], executor)
 		if got := p.Runtimes(); len(got) != 1 || !got[0].Target.(core.TargetTemplateSshBare).SSH.Os.IsWindows() {
 			t.Fatalf("%+v", p)
@@ -395,7 +401,7 @@ func TestWindowsMachineDiscovery(t *testing.T) {
 		probes = append(probes, p)
 	}
 	added, recorded, err := AddMachineRuntimes(path, probes, func() bool { return false })
-	if err != nil || len(added) != 1 || len(added["fresh"]) != 1 || !slices.Equal(recorded, []core.MachineID{"existing", "fresh"}) || !strings.Contains(probes[0].found()[0].Detail, "blocked-podman") {
+	if err != nil || len(added) != 1 || len(added["fresh"]) != 1 || !slices.Equal(recorded, []core.MachineID{"existing", "fresh"}) || !strings.Contains(probes[0].found()[0].Detail, "blocked-podman") || !strings.Contains(probes[3].found()[0].Detail, "machine dup-win already records it") {
 		t.Fatalf("%v %v %v %+v", added, recorded, err, probes)
 	}
 	cfg, err = core.ConfigLoadFrom(path)
@@ -409,7 +415,10 @@ func TestWindowsMachineDiscovery(t *testing.T) {
 	}
 	win := cfg.Machines["fresh"]
 	again, _ := ProbeMachine("fresh", win, executor)
-	if batches != 3 || cmd != 4 || len(again.Runtimes()) != 1 {
+	if !cfg.Machines["dup"].(core.MachineSsh).SSH.Os.IsPosix() {
+		t.Fatal(cfg.Machines["dup"])
+	}
+	if batches != 4 || cmd != 5 || len(again.Runtimes()) != 1 {
 		t.Fatalf("%d %d %+v", batches, cmd, again)
 	}
 	arch = "%PROCESSOR_ARCHITECTURE%\r\n"

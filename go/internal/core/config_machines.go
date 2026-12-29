@@ -381,8 +381,9 @@ func renamedSSHMachine(ssh SshConnection, before, after map[MachineID]MachineSsh
 // machine by the whole connection. changed is false when there is nothing to
 // record: the machine already records Windows, or it no longer reaches asked,
 // so the answer describes a host this configuration does not name. A Windows
-// machine runs a bare harness only, so another runtime on it, or a workspace
-// directory Windows cannot use, refuses the change and names the fix.
+// machine runs a bare harness only, so another runtime on it, a workspace
+// directory Windows cannot use, or another machine already recording the
+// host as Windows refuses the change and names the fix.
 func (c Config) WithDetectedWindows(machineID MachineID, asked SshConnection) (updated Config, changed bool, err error) {
 	machine, ok := c.Machines[machineID].(MachineSsh)
 	asked.Os = SshHostOsPosix
@@ -401,6 +402,16 @@ func (c Config) WithDetectedWindows(machineID MachineID, asked SshConnection) (u
 		runtimes = append(runtimes, id)
 	}
 	machine.SSH.Os = SshHostOsWindows
+	// Another machine may already record this host as Windows; recording it
+	// here too would make two machines describe the same host.
+	for _, otherID := range sortedKeys(c.Machines) {
+		other, ok := c.Machines[otherID].(MachineSsh)
+		if ok && otherID != machineID && SSHConnectionEqual(other.SSH, machine.SSH) {
+			return c, false, RefusalPreconditionf(
+				"%s runs Windows, and machine %s already records it as a Windows host, so machine %s would describe the same host. Remove one of the two machines in Settings › Machines.",
+				asked.Host, string(otherID), string(machineID))
+		}
+	}
 	if err := machine.WorkspacePrefixError(machineID); err != nil {
 		return c, false, err
 	}

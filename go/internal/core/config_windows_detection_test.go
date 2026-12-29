@@ -32,6 +32,15 @@ func TestWithDetectedWindows(t *testing.T) {
 	if _, changed, err := cfg.WithDetectedWindows("win", SshConnection{Host: "other.test"}); changed || err != nil {
 		t.Fatal(changed, err)
 	}
+	// A second machine already records the host as Windows: recording this
+	// one too would make the configuration invalid, so it is refused.
+	twin := cfg.Machines["win"].(MachineSsh)
+	twin.SSH.Os = SshHostOsWindows
+	collision := cfg
+	collision.Machines = map[MachineID]Machine{"win": cfg.Machines["win"], "win-twin": twin}
+	if _, changed, err := collision.WithDetectedWindows("win", ssh); changed || err == nil || !strings.Contains(err.Error(), "machine win-twin already records it") {
+		t.Fatal(changed, err)
+	}
 	cfg.Targets["container"] = TargetTemplateSshPodman{SSH: ssh}
 	if _, changed, err := cfg.WithDetectedWindows("win", ssh); changed || err == nil || cfg.Machines["win"].(MachineSsh).SSH.Os.IsWindows() {
 		t.Fatal(changed, err)

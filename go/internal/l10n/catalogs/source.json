@@ -3738,6 +3738,11 @@
         "internal/tui/setup_results.go"
       ]
     },
+    "%s runs Windows, and machine %s already records it as a Windows host, so machine %s would describe the same host. Remove one of the two machines in Settings › Machines.": {
+      "in": [
+        "internal/core/config_machines.go"
+      ]
+    },
     "%s runs Windows, where Mjolnir runs only a bare harness, but runtime %s (%s) runs on its machine %s. Remove that runtime in Settings › Runtimes, or point it at a Linux or macOS machine.": {
       "in": [
         "internal/core/config_machines.go"

@@ -42,7 +42,7 @@ func MergeDetection(
 	draft *any,
 	current core.Config,
 	detection SetupDetection,
-	answered func(probe *wiretypes.MachineRuntimeProbe, added []string),
+	answered func(probe wiretypes.MachineRuntimeProbe, added []string),
 ) (DetectionMerge, error) {
 	return settingsHere().MergeDetection(draft, current, detection, answered)
 }
@@ -52,7 +52,7 @@ func (s SettingsText) MergeDetection(
 	draft *any,
 	current core.Config,
 	detection SetupDetection,
-	answered func(probe *wiretypes.MachineRuntimeProbe, added []string),
+	answered func(probe wiretypes.MachineRuntimeProbe, added []string),
 ) (DetectionMerge, error) {
 	merge := DetectionMerge{Rejected: slices.Clone(detection.RejectedRuntimes)}
 	additions := current.SetupAdditions(detection.Config)
@@ -96,20 +96,19 @@ func (s SettingsText) MergeDetection(
 			current.Targets = map[string]core.TargetTemplate{}
 		}
 		maps.Copy(current.Targets, additions.Targets)
-		for index := range detection.Machines {
-			probe := &detection.Machines[index]
-			projected, ok := s.probeForDraft(draft, &current, probe)
+		for _, host := range detection.Machines {
+			probe, ok := s.probeForDraft(draft, &current, host)
 			if !ok {
 				continue
 			}
-			finding, isAnswered := projected.Finding.(wiretypes.MachineFindingAnswered)
+			finding, isAnswered := probe.Finding.(wiretypes.MachineFindingAnswered)
 			if !isAnswered {
 				if answered != nil {
 					answered(probe, nil)
 				}
 				// The machine's own reason and fix stay separate fields:
 				// each surface shows them apart.
-				if unreachable, ok := projected.Finding.(wiretypes.MachineFindingUnreachable); ok {
+				if unreachable, ok := probe.Finding.(wiretypes.MachineFindingUnreachable); ok {
 					remediation := unreachable.Remediation
 					merge.Rejected = append(merge.Rejected, wiretypes.RejectedRuntime{
 						Label:       probe.MachineID.String(),
@@ -127,7 +126,7 @@ func (s SettingsText) MergeDetection(
 				runtime.Label = s.loc.F("%s on %s", runtime.Label, probe.MachineID)
 				merge.Rejected = append(merge.Rejected, runtime)
 			}
-			added, err := addProjectedRuntimes(draft, &current, projected)
+			added, err := addProjectedRuntimes(draft, &current, probe)
 			if err != nil {
 				return DetectionMerge{}, err
 			}
