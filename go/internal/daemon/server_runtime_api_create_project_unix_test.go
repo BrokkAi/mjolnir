@@ -7,6 +7,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"syscall"
@@ -35,10 +36,12 @@ func (e failingSaveExports) CreateBundleFromSources(context.Context, []string, b
 	return controller.QuickBundleCreation{}, e.err
 }
 
-func installProjectCreationGH(t *testing.T) {
+// installProjectCreationGH installs a gh that answers `repo <verb>` by
+// echoing output, which may name the repository argument as $3.
+func installProjectCreationGH(t *testing.T, verb, output string) {
 	t.Helper()
 	programs := t.TempDir()
-	gh := "#!/bin/sh\n[ \"$1 $2\" = \"repo create\" ] || exit 2\necho \"https://github.com/me/$3\"\n"
+	gh := "#!/bin/sh\n[ \"$1 $2\" = \"repo " + verb + "\" ] || exit 2\necho \"" + output + "\"\n"
 	if err := os.WriteFile(filepath.Join(programs, "gh"), []byte(gh), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -65,7 +68,7 @@ func TestCreatedRepositoryIsSavedWhenUpgradeDrainsAfterCreation(t *testing.T) {
 		return
 	}
 	installIsolatedWriter(t)
-	installProjectCreationGH(t)
+	installProjectCreationGH(t, "create", "https://github.com/me/$3")
 	state := testRuntimeStateLoadingTheStore(t)
 	backend := NewApiBackend(state.sessionManager.Client(), noSessionStates, drainBeforeProjectSaveExports{delegationExports{state}, t})
 	defer core.UpgradeGate().ExpireDrainForTest()
@@ -104,13 +107,68 @@ func TestCreatedRepositoryIsSavedWhenUpgradeDrainsAfterCreation(t *testing.T) {
 	}
 }
 
+// Looking up an existing repository leaves the import safe to retry
+// when handoff interrupts it before the save.
+func TestExistingRepositoryIsRefusedWhenUpgradeDrainsBeforeSave(t *testing.T) {
+	if !resumeInIsolatedLiveParentTest(t) {
+		return
+	}
+	installIsolatedWriter(t)
+	installProjectCreationGH(t, "view", "me/fresh")
+	state := testRuntimeStateLoadingTheStore(t)
+	backend := NewApiBackend(state.sessionManager.Client(), noSessionStates, drainBeforeProjectSaveExports{delegationExports{state}, t})
+	defer core.UpgradeGate().ExpireDrainForTest()
+	beforeConfig, err := core.ConfigLoad()
+	if err != nil {
+		t.Fatal(err)
+	}
+	beforeCatalog, err := store.ReadProjectCatalog()
+	if err != nil {
+		t.Fatal(err)
+	}
+	admission, err := core.UpgradeActivity("project creation")
+	if err != nil {
+		t.Fatal(err)
+	}
+	result, err := backend.CreateProject(t.Context(), core.CreateProjectRequest{Repository: "fresh", UseExisting: true}, admission)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !result.Failed {
+		t.Fatalf("existing repository was saved while draining: %#v", result.Value)
+	}
+	if !isUpgradeHandoffRefusal(result.Err) {
+		t.Fatalf("result refusal = %v, want typed handoff refusal", result.Err)
+	}
+	if !core.UpgradeIsDraining() {
+		t.Fatal("upgrade is not draining after the refused save")
+	}
+	if labels := core.UpgradeActiveLabels(); len(labels) != 0 {
+		t.Fatalf("admission leaked after the refused save: %v", labels)
+	}
+	afterConfig, err := core.ConfigLoad()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(beforeConfig.Bundles, afterConfig.Bundles) {
+		t.Fatalf("refused save changed the config bundles: before %#v, after %#v", beforeConfig.Bundles, afterConfig.Bundles)
+	}
+	afterCatalog, err := store.ReadProjectCatalog()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(beforeCatalog.Projects, afterCatalog.Projects) {
+		t.Fatalf("refused save changed the catalog: before %#v, after %#v", beforeCatalog.Projects, afterCatalog.Projects)
+	}
+}
+
 // When the repository is on GitHub but the project save fails, the refusal
 // the viewer shows names the repository and offers to use it, and keeps the
 // save's own error, which can name host paths, in the daemon log only: one
 // WARN line. A save the daemon refused keeps that refusal's text, in the
 // reader's language when it has one, and logs no WARN.
 func TestCreatedRepositoryWhoseSaveFailsIsRefusedWithoutTheSaveError(t *testing.T) {
-	installProjectCreationGH(t)
+	installProjectCreationGH(t, "create", "https://github.com/me/$3")
 	secret := "/secret/host/path/config.toml"
 	cases := []struct {
 		name   string

@@ -5605,6 +5605,9 @@ func (a *ApiBackend) createProject(ctx context.Context, configured controller.Co
 	// relative path as `owner/name`.
 	bundle, err := a.exports.CreateBundleFromSources(ctx, []string{"https://github.com/" + created.Repository}, true, creation)
 	if err != nil {
+		if request.UseExisting && isUpgradeHandoffRefusal(err) {
+			return core.CreatedProject{}, err
+		}
 		// bundleFailure logs the save's own error, which can name host paths.
 		var words l10n.Message
 		switch failure := bundleFailure(err).(type) {
@@ -5684,6 +5687,10 @@ func (a *ApiBackend) PreflightNew(ctx context.Context, request client.NewSession
 		}
 		interruption := func() error {
 			if shutdown.Err() != nil {
+				// An immediate handoff can stop the server before the drain watcher runs.
+				if !admitted && !core.UpgradeGate().IsOpen() {
+					return core.UpgradeHandoffWaitingRefusal()
+				}
 				return viewerUnavailable()
 			}
 			select {

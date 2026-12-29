@@ -319,6 +319,9 @@ func (state *serverState) discoverProject(ctx context.Context, directory, target
 		source, stripped, err := core.DiscoverCheckoutSource(resolved, executor)
 		return lookup{source: source, stripped: stripped, err: err}
 	}).Join(context.WithoutCancel(probe))
+	if state.shutdown != nil && state.shutdown.Err() != nil {
+		return "", false, apiFailureShutdown(state)
+	}
 	if err != nil {
 		return "", false, ApiFailureUnavailablef("project lookup failed: %v", err)
 	}

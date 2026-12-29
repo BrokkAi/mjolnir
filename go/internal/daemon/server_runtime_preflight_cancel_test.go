@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"sync/atomic"
 	"testing"
@@ -150,6 +151,34 @@ func assertPreflightHandoff(t *testing.T, err error) {
 }
 
 func TestQueuedPreflightNewInterruptedByDrain(t *testing.T) {
+	testQueuedPreflightNew(t, func(*testing.T, context.CancelFunc) {
+		core.UpgradeGate().BeginDraining()
+	}, assertPreflightHandoff)
+}
+
+func TestQueuedPreflightNewHandoffBeforeShutdown(t *testing.T) {
+	testQueuedPreflightNew(t, func(t *testing.T, cancel context.CancelFunc) {
+		// Shutdown can follow closure before the drain watcher runs.
+		closed := core.UpgradeGate().TryClose()
+		cancel()
+		if !closed {
+			t.Error("queued read-only preflight prevented gate closure")
+		}
+	}, assertPreflightHandoff)
+}
+
+func TestQueuedPreflightNewExplicitShutdown(t *testing.T) {
+	testQueuedPreflightNew(t, func(t *testing.T, cancel context.CancelFunc) {
+		cancel()
+	}, func(t *testing.T, err error) {
+		if isUpgradeHandoffRefusal(err) || !reflect.DeepEqual(err, viewerUnavailable()) {
+			t.Fatalf("PreflightNew outer error = %v, want viewer unavailable", err)
+		}
+	})
+}
+
+func testQueuedPreflightNew(t *testing.T, interrupt func(*testing.T, context.CancelFunc), check func(*testing.T, error)) {
+	t.Helper()
 	// Keep the process gate's replacement notification channels inside
 	// this test's subprocess. They belong to the synctest bubble.
 	if !inIsolatedParkedTest(t) {
@@ -158,28 +187,28 @@ func TestQueuedPreflightNewInterruptedByDrain(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		gate := core.UpgradeGate()
 		gate.ExpireDrainForTest() // create the notification channel inside the bubble
-		defer gate.ExpireDrainForTest()
+
 		backend := &ApiBackend{exports: listingExports{}, preflightSlots: async.NewSemaphore(0)}
-		ctx, cancel := context.WithCancel(context.Background())
+		shutdown, cancel := context.WithCancel(context.Background())
 		defer cancel()
 		done := make(chan error, 1)
 		go func() {
-			_, err := backend.PreflightNew(ctx, client.NewSessionPreflightRequest{}, false, nil, context.Background())
+			_, err := backend.PreflightNew(context.Background(), client.NewSessionPreflightRequest{}, false, nil, shutdown)
 			done <- err
 		}()
 		synctest.Wait()
 		select {
 		case err := <-done:
-			t.Fatalf("preflight returned before drain with no slot available: %v", err)
+			t.Fatalf("preflight returned before interruption with no slot available: %v", err)
 		default:
 		}
-		gate.BeginDraining()
+		interrupt(t, cancel)
 		synctest.Wait()
 		select {
 		case err := <-done:
-			assertPreflightHandoff(t, err)
+			check(t, err)
 		default:
-			t.Fatal("drain did not interrupt the queued preflight")
+			t.Fatal("queued preflight did not return after interruption")
 		}
 	})
 }
