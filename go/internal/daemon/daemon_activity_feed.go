@@ -452,7 +452,12 @@ func activityResolved(p *wiretypes.RuntimeProjection, r store.ActivityRow, lifec
 			return true
 		}
 	case core.ActivityForm:
-		// Wait for the holder's authoritative publication below.
+		// The holder's last report ends the request, even while a lifecycle
+		// operation holds the session. Without one, wait for the holder's
+		// authoritative publication below.
+		if elicitationDropped(p, id, r) {
+			return true
+		}
 	}
 	v := p.Sessions.GetShared(id)
 	if record.State == core.SessionStateCheckpointing || record.State == core.SessionStateParked || p.Moves.ContainsKey(id) {
@@ -461,7 +466,7 @@ func activityResolved(p *wiretypes.RuntimeProjection, r store.ActivityRow, lifec
 	if _, active := lifecycles[id]; active {
 		return false
 	}
-	return !record.State.IsActive() || v != nil && v.Connected || elicitationDropped(p, id, r)
+	return !record.State.IsActive() || v != nil && v.Connected
 }
 
 // elicitationDropped is whether the holder's last report, which its transcript

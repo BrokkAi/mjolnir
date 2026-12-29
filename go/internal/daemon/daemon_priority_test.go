@@ -1400,6 +1400,29 @@ func TestPriorityItemKeepsItsSequenceWhileUnlisted(t *testing.T) {
 	still(state, "answered, then unreachable", now)
 	state = start()
 	still(state, "restarted after an answer", now)
+	// A question answered just before a lifecycle operation starts does not
+	// wait while the operation runs, though the Activity writer has not yet
+	// seen the answer.
+	show(state, true)
+	back(state, "reconnected after an answer", now)
+	second := ""
+	for id := range now {
+		if strings.Contains(id, `"q2"`) {
+			second = id
+		}
+	}
+	requests = nil
+	show(state, true)
+	setState(core.SessionStateCheckpointing)
+	held, unlisted, _ := capture(state)
+	_, isListed := held[second]
+	_, isWaiting := unlisted[second]
+	if second == "" || isListed || isWaiting {
+		t.Fatalf("answered, then checkpointing: listed %v, still waiting %v, want neither to hold %q", held, unlisted, second)
+	}
+	setState(core.SessionStateRunning)
+	delete(now, second)
+	back(state, "after the operation", now)
 	// Finished work listed before the Activity writer records it still waits
 	// when its worker becomes unreachable.
 	if _, err := store.ApplyWorkCompleteTransitions([]store.WorkCompleteMutation{{Row: store.WorkCompleteRow{SessionID: late, State: store.WorkCompleteStateOpen, EpisodeID: "episode"}}}); err != nil {
