@@ -294,6 +294,7 @@ func TestOnlyAWakeWithoutAKnownFailureIsLeftPendingForHandoff(t *testing.T) {
 		{"dead matching exit", matching, false, true, unreadable, reason},
 		{"dead connection failure", matching, false, true, connection, connection.Error()},
 		{"dead cancelled matching exit", matching, false, true, cancelled, reason},
+		{"dead executor-cancelled matching exit", matching, false, true, core.OperationCancelled("operation cancelled while waiting for ACP runtime startup"), reason},
 		{"alive without exit", "", true, false, unreadable, ""},
 		{"alive matching exit", matching, true, false, unreadable, reason},
 		{"alive missing directory", missingDir, true, true, unreadable, "workspace disappeared"},
