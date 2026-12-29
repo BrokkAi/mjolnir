@@ -2578,6 +2578,7 @@
         "internal/daemon/server_runtime_api.go",
         "internal/l10n/message.go",
         "internal/profilecatalog/profile_catalog.go",
+        "internal/profilecatalog/profile_config.go",
         "internal/review/driver.go",
         "internal/review/review.go",
         "internal/reviewhost/review_host_dispatch.go",
@@ -7457,6 +7458,11 @@
     "Could not check temporary private data": {
       "in": [
         "internal/setup/doctor.go"
+      ]
+    },
+    "Could not check temporary private data. Run `%s`.": {
+      "in": [
+        "internal/daemon/daemon_staging_sweep.go"
       ]
     },
     "Could not check the container engine on %s: %s": {
@@ -17217,9 +17223,19 @@
         "internal/setup/doctor.go"
       ]
     },
+    "Run `%s` on the daemon host to check temporary private data.": {
+      "in": [
+        "internal/server/server_viewer_wire.go"
+      ]
+    },
     "Run `%s` so new sessions use the rebuilt worker. Sessions already running keep their worker until they are quiet enough to be upgraded.": {
       "in": [
         "internal/setup/doctor.go"
+      ]
+    },
+    "Run `%s` to check temporary private data left at %s.": {
+      "in": [
+        "internal/daemon/daemon_staging_sweep.go"
       ]
     },
     "Run `%s` to sign in to Mistral and save a key in the profile home.": {
@@ -28598,6 +28614,11 @@
     "profile %s: `utility_model` must be a model name or left unset": {
       "in": [
         "internal/core/config_harness.go"
+      ]
+    },
+    "profile authentication failed: sign in again or update the API key": {
+      "in": [
+        "internal/profilecatalog/profile_config.go"
       ]
     },
     "profile detection cancelled": {

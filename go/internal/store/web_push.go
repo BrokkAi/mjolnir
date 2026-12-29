@@ -249,7 +249,7 @@ type Vapid struct {
 func VapidLoad() (*Vapid, error) {
 	path := core.CurrentDataLayout().WebPushVAPID()
 	directory := filepath.Dir(path)
-	if err := os.MkdirAll(directory, 0o777); err != nil {
+	if err := core.CreateCredentialDirectory(directory); err != nil {
 		return nil, err
 	}
 	if _, err := os.Stat(path); errors.Is(err, os.ErrNotExist) {

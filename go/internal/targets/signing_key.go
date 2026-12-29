@@ -73,7 +73,7 @@ func LoadOrCreateCookieKey(path string) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	if err := core.AtomicWrite(path, generated[:]); err != nil {
+	if err := core.AtomicWriteExisting(path, generated[:]); err != nil {
 		return nil, fmt.Errorf("persist Mjolnir phone cookie key %s: %w", path, err)
 	}
 	return generated[:], nil
@@ -83,10 +83,9 @@ func LoadOrCreateCookieKey(path string) ([]byte, error) {
 // path.
 func lockCookieKey(path string) (*core.FileLock, error) {
 	lockPath := path + ".lock"
-	if parent := filepath.Dir(lockPath); parent != "" && parent != "." {
-		if err := os.MkdirAll(parent, 0o777); err != nil {
-			return nil, fmt.Errorf("create phone cookie key directory %s: %w", parent, err)
-		}
+	parent := filepath.Dir(lockPath)
+	if err := core.CreateCredentialDirectory(parent); err != nil {
+		return nil, fmt.Errorf("create phone cookie key directory %s: %w", parent, err)
 	}
 	file, err := os.OpenFile(lockPath, os.O_CREATE|os.O_RDWR, 0o600)
 	if err != nil {
