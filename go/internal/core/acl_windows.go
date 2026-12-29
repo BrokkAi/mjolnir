@@ -5,6 +5,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -98,6 +99,17 @@ const privateFileACLAccess uint32 = windows.FILE_READ_ATTRIBUTES | windows.READ_
 // OPEN_ALWAYS ignores the security descriptor for an existing file.
 func OpenOwnerOnlyFile(path string) (*os.File, error) {
 	return openOwnerOnlyFile(path, windows.GENERIC_WRITE, windows.OPEN_ALWAYS)
+}
+
+// ReadOwnerOnlyFile reads a managed credential through the same handle
+// whose ACL we secured, even if another process replaces the path.
+func ReadOwnerOnlyFile(path string) ([]byte, error) {
+	file, err := openOwnerOnlyFile(path, windows.GENERIC_READ, windows.OPEN_EXISTING)
+	if err != nil {
+		return nil, err
+	}
+	defer file.Close() //nolint:errcheck // read-only handle
+	return io.ReadAll(file)
 }
 
 // OpenOwnerOnlyAppend reports whether this writer created the file, so only

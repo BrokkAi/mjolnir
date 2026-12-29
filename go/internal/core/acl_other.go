@@ -26,6 +26,11 @@ func OpenOwnerOnlyFile(path string) (*os.File, error) {
 	return os.OpenFile(path, os.O_WRONLY|os.O_CREATE, 0o600)
 }
 
+// ReadOwnerOnlyFile reads a managed credential without changing its Unix mode.
+func ReadOwnerOnlyFile(path string) ([]byte, error) {
+	return os.ReadFile(path)
+}
+
 // CheckOwnerOnlyPath verifies the expected private mode on a file or directory.
 func CheckOwnerOnlyPath(path string, want os.FileMode) error {
 	info, err := os.Stat(path)

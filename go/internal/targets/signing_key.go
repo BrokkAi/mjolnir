@@ -49,26 +49,18 @@ func CookieKeyPath() string {
 // all end with the key the first of them wrote. The key file itself is
 // replaced atomically, so the unlocked read below never sees a partial key.
 func LoadOrCreateCookieKey(path string) ([]byte, error) {
-	// Only a key we keep needs repair. A damaged key may be replaceable
-	// even when we cannot change its permissions.
-	reuse := func(key []byte) ([]byte, error) {
-		if err := core.RestrictExistingPrivateFile(path); err != nil {
-			return nil, err
-		}
+	if key, err := core.ReadOwnerOnlyFile(path); err == nil && len(key) >= CookieKeyBytes {
 		return key, nil
-	}
-	if key, err := os.ReadFile(path); err == nil && len(key) >= CookieKeyBytes {
-		return reuse(key)
 	}
 	creating, err := lockCookieKey(path)
 	if err != nil {
 		return nil, err
 	}
 	defer creating.Drop()
-	key, err := os.ReadFile(path)
+	key, err := core.ReadOwnerOnlyFile(path)
 	switch {
 	case err == nil && len(key) >= CookieKeyBytes:
-		return reuse(key)
+		return key, nil
 	case err == nil:
 		slog.Warn("phone cookie key is too short; generating a new key signs every phone out", "minimum_bytes", CookieKeyBytes,
 			"path", path, "bytes", len(key))
