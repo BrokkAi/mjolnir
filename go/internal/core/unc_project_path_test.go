@@ -17,6 +17,13 @@ func TestAWindowsNetworkPathProjectIsAcceptedByEveryConsumer(t *testing.T) {
 			t.Errorf("discovery refused %q", path)
 		}
 	}
+	// Windows reads a device namespace and an incomplete network name as
+	// absolute, but neither names a directory.
+	for _, path := range []string{`\\server`, `\\`, `//server`, `\\.\pipe\name`, `\\?\Volume{1}\repo`, `\\?\UNC\server`, `1:\repo`} {
+		if ValidateBareProjectPath(SshHostOsWindows, path) == nil || projectDirectoryIsSafe(path, false, SshHostOsWindows) || IsAbsoluteForSSH(SshHostOsWindows, path) {
+			t.Errorf("accepted %q as a project directory", path)
+		}
+	}
 	for _, path := range []string{`\\server\share\..\other`, `//server/share/repo/../x`} {
 		if ValidateBareProjectPath(SshHostOsWindows, path) == nil || projectDirectoryIsSafe(path, false, SshHostOsWindows) {
 			t.Errorf("accepted %q with a parent component", path)

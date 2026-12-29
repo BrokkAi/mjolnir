@@ -246,19 +246,38 @@ func HasParentDirForSSH(os SshHostOs, path string) bool {
 }
 
 // IsAbsoluteForSSH is IsAbsolute for a target of the given operating system.
-// On Windows it accepts a drive path (`C:\x`, `C:/x`), a network path
-// (`\\server\share\x`, `//server/share/x`) and a verbatim path (`\\?\C:\x`,
-// `\\?\UNC\server\share\x`); it refuses a drive-relative `C:x` and a path
-// that starts at the current drive's root. On POSIX `\` is an ordinary
-// character, also when this controller is Windows.
+// On Windows it accepts a path on a filesystem (see
+// windowsFilesystemPathIsAbsolute); it refuses a drive-relative `C:x`, a path
+// that starts at the current drive's root, a device namespace and an
+// incomplete network name. On POSIX `\` is an ordinary character, also when
+// this controller is Windows.
 func IsAbsoluteForSSH(os SshHostOs, path string) bool {
 	switch os {
 	case SshHostOsPosix:
 		return strings.HasPrefix(path, "/")
 	case SshHostOsWindows:
-		return windowsPathIsAbsolute(path)
+		return windowsFilesystemPathIsAbsolute(path)
 	}
 	panic("unclassified SSH host os " + string(os))
+}
+
+// windowsFilesystemPathIsAbsolute is windowsPathIsAbsolute for a path on a
+// filesystem: on a drive (`C:\x`, `C:/x`) or below a network share
+// (`\\server\share\x`, `//server/share/x`), also spelled verbatim (`\\?\C:\x`,
+// `\\?\UNC\server\share\x`). A device namespace (`\\.\pipe\x`,
+// `\\?\Volume{…}\`) and an incomplete network name (`\\`, `\\server`) name no
+// directory, though Windows reads them as absolute.
+func windowsFilesystemPathIsAbsolute(path string) bool {
+	if !windowsPathIsAbsolute(path) {
+		return false
+	}
+	ordinary := WindowsPathWithoutVerbatimPrefix(TextForSSH(SshHostOsWindows, path))
+	if IsWindowsAbsolute(ordinary) {
+		return true
+	}
+	rest, network := strings.CutPrefix(ordinary, `\\`)
+	server, share, _ := strings.Cut(rest, `\`)
+	return network && server != "" && server != "." && server != "?" && share != "" && share[0] != '\\'
 }
 
 // TextForSSH is Text for a target of the given operating system: a Windows

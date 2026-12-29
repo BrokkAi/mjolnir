@@ -77,7 +77,11 @@ func storeBaseArguments(session string) []string {
 // fetchSourceForStore maps a source path into an argument the destination's
 // worker store-fetch can turn into a unique location on its filesystem.
 // Windows-to-POSIX maps the Windows drive (such as C:) or network share (such
-// as //server/share) to the first POSIX components. POSIX-to-Windows passes
+// as //server/share) to the first POSIX components. Windows-to-Windows keeps a
+// drive path as it is, and puts a network path below the reserved name
+// windowsStoreFetchNetwork, because the destination drops the volume: this
+// keeps the server and share, so two shares stay apart and a share root still
+// has a name. POSIX-to-Windows passes
 // through only conservatively Windows-safe lowercase components and digests
 // every other component, because a Windows volume treats / and \ alike, folds
 // case, and alters reserved or trailing-dot/space names. Every destination gets
@@ -85,17 +89,13 @@ func storeBaseArguments(session string) []string {
 // stores the copy under them as they are. The original source stays with the
 // daemon.
 func fetchSourceForStore(source string, sourceOS, destinationOS core.SshHostOs) (string, error) {
+	absolute := sourceOS == core.SshHostOsWindows && core.IsAbsoluteForSSH(core.SshHostOsWindows, source)
+	// A verbatim drive or UNC path names the same volume as its ordinary
+	// spelling.
+	windowsPath := core.WindowsPathWithoutVerbatimPrefix(core.TextForSSH(core.SshHostOsWindows, source))
 	switch {
 	case sourceOS == core.SshHostOsWindows && destinationOS == core.SshHostOsPosix:
-		// A verbatim drive or UNC path names the same volume as its ordinary
-		// spelling. Only a drive path or a complete `\\server\share` path names
-		// a volume: a device namespace (`\\.\`, other `\\?\` names) and an
-		// incomplete `\\` or `\\server` have none.
-		windowsPath := core.WindowsPathWithoutVerbatimPrefix(core.TextForSSH(core.SshHostOsWindows, source))
-		rest, network := strings.CutPrefix(windowsPath, `\\`)
-		server, share, _ := strings.Cut(rest, `\`)
-		network = network && server != "" && server != "." && server != "?" && share != "" && share[0] != '\\'
-		if !network && !core.IsWindowsAbsolute(windowsPath) {
+		if !absolute {
 			return "", fmt.Errorf("Windows fetch source is not a drive or network path: %s", source)
 		}
 		return checkpoint.FetchComponents(strings.ReplaceAll(windowsPath, `\`, "/"), "/"), nil
@@ -108,11 +108,20 @@ func fetchSourceForStore(source string, sourceOS, destinationOS core.SshHostOs) 
 		}
 		return strings.Join(parts, "/"), nil
 	case sourceOS == core.SshHostOsWindows:
+		if share, network := strings.CutPrefix(windowsPath, `\\`); absolute && network {
+			return windowsStoreFetchNetwork + `\` + checkpoint.FetchComponents(share, `\`), nil
+		}
 		return checkpoint.FetchComponents(source, `/\`), nil
 	default:
 		return checkpoint.FetchComponents(source, "/"), nil
 	}
 }
+
+// windowsStoreFetchNetwork is the first name of a fetched network path on a
+// Windows destination. It has checkpoint.FetchDigestPrefix, which
+// checkpoint.FetchComponent never leaves on a name of the source, and is not a
+// digest, so no drive path's names can spell it.
+const windowsStoreFetchNetwork = checkpoint.FetchDigestPrefix + "unc"
 
 // windowsStoreFetchComponent keeps a component only when it is conservatively
 // safe on Windows and already lowercase; otherwise it replaces it with a
