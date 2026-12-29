@@ -497,31 +497,66 @@ func checkParkedCancellation(t *testing.T, repeat bool) {
 }
 
 func TestChildCloseHonorsClosingCancellation(t *testing.T) {
-	checkUnsealedCancellation(t, true)
+	checkUnsealedCancellation(t, true, "")
 }
 
 func TestSuspendWithoutCheckpointHonorsClosingCancellation(t *testing.T) {
-	checkUnsealedCancellation(t, false)
+	checkUnsealedCancellation(t, false, "")
 }
 
-func checkUnsealedCancellation(t *testing.T, child bool) {
+// A close accepted from Error or Lost that finds a live harness on its unsealed
+// relay runs the session again: Error or Lost would keep that harness out of
+// the sessions that are polled, and its old failure no longer applies.
+func TestChildCloseOfAnErrorSessionWithALiveHarnessRunsAgain(t *testing.T) {
+	checkUnsealedCancellation(t, true, core.SessionStateError)
+}
+
+func TestChildCloseOfALostSessionWithALiveHarnessRunsAgain(t *testing.T) {
+	checkUnsealedCancellation(t, true, core.SessionStateLost)
+}
+
+func TestSuspendOfAnErrorSessionWithALiveHarnessRunsAgain(t *testing.T) {
+	checkUnsealedCancellation(t, false, core.SessionStateError)
+}
+
+func TestSuspendOfALostSessionWithALiveHarnessRunsAgain(t *testing.T) {
+	checkUnsealedCancellation(t, false, core.SessionStateLost)
+}
+
+// source is the state the close was accepted from when it is Error or Lost.
+func checkUnsealedCancellation(t *testing.T, child bool, source core.SessionState) {
 	if !checkpointTestsInCloseCutChild(t, core.LateHarnessNotification) {
 		return
 	}
 	controller, channels := suspendUpgradeFixture(t)
 	const id = core.LatchRelaySession
 	session := controller.State.Sessions.IndexMut(id)
-	session.State = core.SessionStateClosing
 	consent := core.SuspendConsent{WithoutCheckpoint: !child, ConfirmNoCheckpoint: !child}
+	if source != "" {
+		session.State = source
+		session.SetLastFailure(core.SessionFailureDestruction, "destroy failed")
+		requireNoError(t, store.SaveLifecycleSession(session))
+		// The intent keeps an Error or Lost row where it is and records it as
+		// the source of the close that publishes Closing next.
+		requireNoError(t, store.SaveSuspensionIntent(session, nil, &consent))
+	}
+	session.State = core.SessionStateClosing
 	requireNoError(t, store.SaveLifecycleSession(session))
-	requireNoError(t, store.SaveSuspensionIntent(session, nil, &consent))
+	if source == "" {
+		requireNoError(t, store.SaveSuspensionIntent(session, nil, &consent))
+	}
 	requireNoError(t, store.RecordClosingCancelRequested(session))
+	stored, err := store.LoadSessionRecord(id)
+	requireNoError(t, err)
+	if source != "" && stored.StateBeforeClose() != source {
+		t.Fatalf("the close was accepted from %v, want %v", stored.StateBeforeClose(), source)
+	}
+	controller.State.Sessions.Insert(id, *stored)
 	admission := store.SessionAdmission(id)
 	defer admission.Release()
 	before := func(context.Context) error {
 		return errors.New("cancelled close entered teardown")
 	}
-	var err error
 	if child {
 		relation := failedSubagentRelation(id)
 		controller.State.Subagents.Insert(id, core.SubagentMetadataFrom(&relation))
@@ -531,6 +566,17 @@ func checkUnsealedCancellation(t *testing.T, child bool) {
 	}
 	if !errors.Is(err, ErrCloseCancelledBeforeCommit) || controller.State.Sessions.Index(id).State != core.SessionStateRunning {
 		t.Fatalf("recovery = %v, state = %v", err, controller.State.Sessions.Index(id).State)
+	}
+	durable, err := store.LoadSessionRecord(id)
+	requireNoError(t, err)
+	live := controller.State.Sessions.Index(id)
+	if durable.State != core.SessionStateRunning || !durable.HasPollableTarget() || !live.HasPollableTarget() ||
+		durable.Target == nil || durable.LastError != nil || live.LastError != nil {
+		t.Fatalf("after the cancelled close: durable %v (pollable %v, target %v, last error %v), memory last error %v",
+			durable.State, durable.HasPollableTarget(), durable.Target != nil, durable.LastError, live.LastError)
+	}
+	if vetoed, err := store.LoadClosingCancelRequested(id); err != nil || vetoed {
+		t.Fatalf("the closing cancellation was not cleared: %v, %v", vetoed, err)
 	}
 }
 

@@ -217,11 +217,10 @@ func TestRecoveryOfAParkedOwnersCloseWithoutAcceptanceAcceptsAsParked(t *testing
 	}
 }
 
-// An Error or Lost session's Suspend that stops after publishing Closing, here
-// because the worker cannot restart, leaves a Closing row the store remembers
-// the source of. A controller that finds it after a crash rolls an unsealed
-// close back to that state, keeping its failure and, for Lost, its
-// confirmed-missing target. Any other Closing goes back to Running.
+// A Suspend of an Error or Lost session that is refused before it touches the
+// worker rolls back to that state, keeping its failure and, for Lost, its
+// confirmed-missing target. The rollback does not return it to Running: no
+// harness was observed.
 func TestUnsealedCloseOfAnInterruptedSuspendRestoresErrorOrLost(t *testing.T) {
 	skipLocalBareOnWindows(t)
 	if !inIsolatedStore(t) {
@@ -273,49 +272,39 @@ func TestUnsealedCloseOfAnInterruptedSuspendRestoresErrorOrLost(t *testing.T) {
 			requireNoError(t, err)
 			defer shutdownLatchSessionManager(ctx, t, manager)
 			admission := store.SessionAdmission(id)
-			// The suspend publishes Closing, then cannot start its worker (the
-			// fixture has no worker program) and leaves the close to retry.
-			_, suspendErr := controller.SuspendSessionManagedControlledReserved(ctx, &admission, id, core.ProcessExecutor{}, &manager.Control,
-				&core.SuspendConsent{}, func(context.Context) error { return nil }, SuspendSettlementSuspend, CheckpointRetryAfterRepair, nil)
-			if suspendErr == nil {
-				t.Fatal("the suspend succeeded without a worker")
+			// The Suspend publishes Closing, then the borrowers' stop is
+			// refused before any worker is stopped, started, or probed. Its
+			// rollback has no live harness to account for, so the session
+			// goes back to the state the close was accepted from.
+			_, suspendErr := controller.SuspendSessionManagedControlledReserved(ctx, &admission, id, &borrowerRefusingExecutor{}, &manager.Control,
+				&core.SuspendConsent{Interrupt: true}, func(context.Context) error { return nil }, SuspendSettlementSuspend, CheckpointRetryAfterRepair, nil)
+			if suspendErr == nil || !strings.Contains(alternateErrorText(suspendErr), "borrower stop refused") {
+				t.Fatalf("the suspend error = %v, want the borrower stop refusal", suspendErr)
 			}
-			// A fresh controller reads the row the first one left.
-			closing, err := store.LoadSessionRecord(id)
-			requireNoError(t, err)
-			if closing.State != core.SessionStateClosing || closing.StateBeforeClose() != tc.wantState {
-				t.Fatalf("after the interrupted suspend: state %v from %v, want Closing from %v: %v",
-					closing.State, closing.StateBeforeClose(), tc.wantState, alternateErrorText(suspendErr))
-			}
-			if got := stateAfterUnsealedClose(closing); got != tc.wantState {
-				t.Fatalf("an unsealed close returns to %v, want %v", got, tc.wantState)
-			}
-			// A rollback that restarted the harness runs the session again.
-			if got := stateWithLiveHarness(closing); got != core.SessionStateRunning {
-				t.Fatalf("a rollback with a live harness records %v, want Running", got)
-			}
-			restored := *closing
-			applyCloseCheckpointFailure(&restored, closing, errors.New("interrupted"), now(), nil)
-			requireNoError(t, store.SaveLifecycleSession(&restored))
 			after, err := store.LoadSessionRecord(id)
 			requireNoError(t, err)
-			if after.State != tc.wantState || after.FailureKind() != wantFailure || after.LastError == nil || *after.LastError != *closing.LastError {
-				t.Fatalf("restored state %v, failure %q %v; want %v, %q %v", after.State, after.FailureKind(), after.LastError,
-					tc.wantState, wantFailure, closing.LastError)
+			if after.State != tc.wantState || after.FailureKind() != wantFailure {
+				t.Fatalf("after the refused suspend: state %v, failure %q; want %v, %q", after.State, after.FailureKind(), tc.wantState, wantFailure)
+			}
+			if !tc.lost && (after.LastError == nil || *after.LastError != "destroy failed") {
+				t.Fatalf("last error = %v, want the destroy failure kept", after.LastError)
 			}
 			if tc.lost && after.PlacementLoss != core.SessionFailureTargetMissing {
 				t.Fatalf("placement loss = %q, want target_missing", after.PlacementLoss)
 			}
 		})
 	}
-	// A Closing row without a recorded Error or Lost source, whether or not it
-	// came from Parked, goes back to Running: its relay is still open.
-	for _, source := range []core.SessionState{"", core.SessionStateParked} {
-		unsourced := core.SessionRecord{State: core.SessionStateClosing, CloseSource: source}
-		if got := stateAfterUnsealedClose(&unsourced); got != core.SessionStateRunning {
-			t.Fatalf("a Closing row from %q returns to %v, want Running", source, got)
-		}
-	}
+}
+
+// borrowerRefusingExecutor refuses to stop the workers borrowing the session's
+// environment, which a Suspend that interrupts must do before it stops the
+// session's own worker.
+type borrowerRefusingExecutor struct {
+	core.ProcessExecutor
+}
+
+func (*borrowerRefusingExecutor) StopBorrowedWorkersBeforeQuiesce(context.Context) error {
+	return errors.New("borrower stop refused")
 }
 
 func TestLifecycleRecoversRecordedRollbackAfterPublication(t *testing.T) {
@@ -631,6 +620,36 @@ func TestLifecycleInvalidPublishedMirrorRestartsRetainedWorker(t *testing.T) {
 			IsolatedStore(t.TempDir()))
 		return
 	}
+	checkInvalidPublishedMirror(t, "")
+}
+
+// A close accepted from Error or Lost whose final mirror fails verification
+// while its harness is still running: the recovery sees the live worker, so it
+// starts nothing and the session runs again, without the failure it had.
+func TestLifecycleInvalidPublishedMirrorOfAnErrorOrLostSessionWithALiveWorkerRunsAgain(t *testing.T) {
+	skipLocalBareOnWindows(t)
+	const child = "MJ_INVALID_SUSPEND_MIRROR_FAILED_SOURCE"
+	source := os.Getenv(child)
+	if source == "" {
+		name := targets.TestName(lifecycleTestsModule, t.Name())
+		for _, source := range []core.SessionState{core.SessionStateError, core.SessionStateLost} {
+			t.Run(string(source), func(t *testing.T) {
+				runIsolatedChild(t, targets.NewIsolatedTest(name).
+					Env(child, string(source)).
+					Env("MJ_INSTANCE", "invalid-suspend-mirror-failed").
+					Env("MJ_WORKER_BINARY", core.FakeWorkerDispatcher()).
+					IsolatedStore(t.TempDir()))
+			})
+		}
+		return
+	}
+	checkInvalidPublishedMirror(t, core.SessionState(source))
+}
+
+// source is Error or Lost when the close was accepted from that state, with
+// the retained worker still alive; empty for a dead worker the rollback
+// restarts.
+func checkInvalidPublishedMirror(t *testing.T, source core.SessionState) {
 	installIsolatedWriter(t)
 	ctx := context.Background()
 	data, set := os.LookupEnv("MJ_DATA_DIR")
@@ -653,14 +672,48 @@ func TestLifecycleInvalidPublishedMirrorRestartsRetainedWorker(t *testing.T) {
 	PersistControllerFixture(&controller)
 	marker := filepath.Join(workerRoot, "started")
 	proxy := LatchRelayProxyCommand(filepath.Join(data, "relay"))
-	core.InstallFakeWorker(workerRoot, "hel", fmt.Sprintf(
-		"case \"$1 $2\" in\n'worker liveness') if [ -e '%[1]s' ]; then echo alive; else echo dead; fi;;\n'worker run') touch '%[1]s';;\n'worker proxy') %[2]s;;\n*) exit 1;;\nesac\n",
-		marker, proxy))
+	liveness := fmt.Sprintf("if [ -e '%s' ]; then echo alive; else echo dead; fi", marker)
+	if source != "" {
+		backend, _, err := controller.workerPlacement(ctx, core.LatchRelaySession)
+		requireNoError(t, err)
+		launch, err := controller.currentWorkerLaunchConfig(core.LatchRelaySession, &backend)
+		requireNoError(t, err)
+		launch.RunMode = core.WorkerRunModeHarness
+		requireNoError(t, launch.Write(filepath.Join(workerRoot, "launch.json")))
+		liveness = "echo alive"
+		session := controller.State.Sessions.IndexMut(core.LatchRelaySession)
+		session.State = source
+		session.SetLastFailure(core.SessionFailureDestruction, "destroy failed")
+		requireNoError(t, store.SaveLifecycleSession(session))
+		// The intent keeps an Error or Lost row where it is and records it as
+		// the source of the close that publishes Closing next.
+		requireNoError(t, store.SaveSuspensionIntent(session, nil, &core.SuspendConsent{}))
+		session.State = core.SessionStateClosing
+		requireNoError(t, store.SaveLifecycleSession(session))
+		stored, err := store.LoadSessionRecord(core.LatchRelaySession)
+		requireNoError(t, err)
+		if stored.StateBeforeClose() != source {
+			t.Fatalf("the close was accepted from %v, want %v", stored.StateBeforeClose(), source)
+		}
+		controller.State.Sessions.Insert(core.LatchRelaySession, *stored)
+	}
+	dispatcher := core.FakeWorkerDispatcher()
+	if source != "" {
+		// Only the script-only dispatcher lets the script answer the
+		// liveness probe the rollback makes.
+		dispatcher = core.ScriptOnlyFakeDispatcher()
+	}
+	core.InstallFakeWorkerFrom(dispatcher, workerRoot, "hel", fmt.Sprintf(
+		"case \"$1 $2\" in\n'worker liveness') %[3]s;;\n'worker build-id') echo '%[4]s';;\n'worker run') touch '%[1]s';;\n'worker proxy') %[2]s;;\n*) exit 1;;\nesac\n",
+		marker, proxy, liveness, core.WorkerBuildStamp()))
 	_, err := store.PublishTestGeneration(core.LatchRelaySession, 1, 0, "invalid", "{}", false)
 	requireNoError(t, err)
 	requireNoError(t, store.RecordSuspendGeneration(core.LatchRelaySession, 1, false))
 	admission := store.SessionAdmission(core.LatchRelaySession)
 	var childStopped atomic.Bool
+	if _, statErr := os.Stat(marker); statErr == nil {
+		t.Fatal("a worker was started before the recovery")
+	}
 	_, err = controller.RecoverInterruptedCloseManaged(
 		ctx,
 		&admission,
@@ -683,9 +736,20 @@ func TestLifecycleInvalidPublishedMirrorRestartsRetainedWorker(t *testing.T) {
 	if childStopped.Load() {
 		t.Fatal("verification failure must not cascade to owned children")
 	}
-	requireDetachedWorkerStarted(t, marker)
+	if source == "" {
+		requireDetachedWorkerStarted(t, marker)
+	} else if _, statErr := os.Stat(marker); statErr == nil {
+		t.Fatalf("a worker was already running, and the rollback started another: %s", alternateErrorText(err))
+	}
 	if got := controller.State.Sessions.Index(core.LatchRelaySession).State; got != core.SessionStateRunning {
 		t.Fatalf("state = %v", got)
+	}
+	if source != "" {
+		durable, err := store.LoadSessionRecord(core.LatchRelaySession)
+		requireNoError(t, err)
+		if durable.State != core.SessionStateRunning || durable.LastError != nil {
+			t.Fatalf("durable state = %v, last error %v; want Running without one", durable.State, durable.LastError)
+		}
 	}
 	if _, err := os.Stat(checkout); err != nil {
 		t.Fatalf("the checkout went: %v", err)
