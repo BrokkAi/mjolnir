@@ -14,40 +14,23 @@ import (
 	"strings"
 	"syscall"
 	"testing"
-	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
 
-// hiddenWriterHelper is set in the environment of the test binary when it
-// runs as a hidden writer: it hides its environment and stays until killed.
-const hiddenWriterHelper = "MJ_TEST_HIDDEN_WRITER"
-
-func TestSuspensionHiddenWriterHelper(t *testing.T) {
-	if os.Getenv(hiddenWriterHelper) == "" {
-		return
-	}
-	hideOwnEnvironment(t)
-	time.Sleep(10 * time.Minute)
-}
-
-// startHiddenWriter starts a writer carrying sessionID's marker from a shell
-// in a session of its own, as `setsid nohup writer &` from an agent's shell
-// does, and returns once the writer has hidden its marker. The shell exits
-// at once unless parentStays, when it stays until killed.
+// startHiddenWriter starts a /bin/sleep writer from a shell in a session of
+// its own, as `setsid nohup writer &` from an agent's shell does, with the
+// session marker hiddenWriterEnvironment gives it, which this process cannot
+// read. The shell exits at once unless parentStays, when it stays until
+// killed.
 func startHiddenWriter(t *testing.T, sessionID string, parentStays bool) (processEntry, *exec.Cmd) {
 	t.Helper()
-	program, arguments := hiddenWriterCommand(t)
-	quoted := make([]string, 0, len(arguments)+1)
-	for _, word := range append([]string{program}, arguments...) {
-		quoted = append(quoted, "'"+strings.ReplaceAll(word, "'", `'\''`)+"'")
-	}
-	script := strings.Join(quoted, " ") + " </dev/null >/dev/null 2>&1 & echo $!"
+	script := "/bin/sleep 600 </dev/null >/dev/null 2>&1 & echo $!"
 	if parentStays {
 		script += "; exec /bin/sleep 600"
 	}
 	parent := exec.Command("/bin/sh", "-c", script)
-	parent.Env = append(os.Environ(), hiddenWriterHelper+"=1", "MJ_SESSION_ID="+sessionID)
+	parent.Env = append(os.Environ(), hiddenWriterEnvironment(sessionID)...)
 	parent.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
 	stdout, err := parent.StdoutPipe()
 	if err != nil {
@@ -68,22 +51,27 @@ func startHiddenWriter(t *testing.T, sessionID string, parentStays bool) (proces
 	if err != nil {
 		t.Fatalf("read the writer's pid from %q: %v", line, err)
 	}
+	// Until the writer's identity is read, it is known by its pid alone.
+	var writer processEntry
+	t.Cleanup(func() {
+		if writer.pid == 0 {
+			_ = syscall.Kill(int(pid), syscall.SIGKILL)
+			return
+		}
+		killIfStill(&writer)
+	})
 	if !parentStays {
 		if err := parent.Wait(); err != nil {
 			t.Fatalf("the writer's parent failed: %v", err)
 		}
 	}
-	writer := testSupportWaitFor("the hidden writer to start", func() processEntry {
-		for {
-			if entry, found, err := processTableLookup(uint32(pid)); err == nil && found && !entry.zombie && hiddenWriterReady(entry.pid) {
-				return entry
-			}
-			time.Sleep(10 * time.Millisecond)
-		}
-	})
-	t.Cleanup(func() { killIfStill(&writer) })
+	entry, found, err := processTableLookup(uint32(pid))
+	if err != nil || !found || entry.zombie {
+		t.Fatalf("look up writer %d: found %t, error %v", pid, found, err)
+	}
+	writer = entry
 	if markedProcess(writer.pid, sessionID) {
-		t.Fatalf("precondition: writer %d still shows its session marker", writer.pid)
+		t.Fatalf("precondition: writer %d shows its session marker", writer.pid)
 	}
 	return writer, parent
 }
