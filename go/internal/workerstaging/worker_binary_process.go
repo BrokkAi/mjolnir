@@ -1176,18 +1176,17 @@ type WorkerExitRecord struct {
 	Refusal *string `json:"refusal"`
 	// At is when the worker stopped, as RFC 3339.
 	At                    *string                           `json:"at"`
+	NoSpace               *bool                             `json:"no_space,omitempty"`
 	HarnessStartupFailure *core.WorkerHarnessStartupFailure `json:"harness_startup_failure"`
 }
 
 // UnmarshalJSON decodes as serde's derived Deserialize does: `reason` is
 // required and the rest default to absent.
 func (r *WorkerExitRecord) UnmarshalJSON(data []byte) error {
+	type record WorkerExitRecord
 	var wire struct {
-		LaunchID              string                            `json:"launch_id"`
-		Reason                *string                           `json:"reason"`
-		Refusal               *string                           `json:"refusal"`
-		At                    *string                           `json:"at"`
-		HarnessStartupFailure *core.WorkerHarnessStartupFailure `json:"harness_startup_failure"`
+		record
+		Reason *string `json:"reason"`
 	}
 	if err := json.Unmarshal(data, &wire); err != nil {
 		return err
@@ -1195,7 +1194,8 @@ func (r *WorkerExitRecord) UnmarshalJSON(data []byte) error {
 	if wire.Reason == nil {
 		return errors.New("missing field `reason`")
 	}
-	*r = WorkerExitRecord{LaunchID: wire.LaunchID, Reason: *wire.Reason, Refusal: wire.Refusal, At: wire.At, HarnessStartupFailure: wire.HarnessStartupFailure}
+	*r = WorkerExitRecord(wire.record)
+	r.Reason = *wire.Reason
 	return nil
 }
 
@@ -1212,6 +1212,20 @@ func (r *WorkerExitRecord) Timestamp() (uint64, bool) {
 	return uint64(at.Unix()), true
 }
 
+// ReportsNoSpace tells the storage owner about a failed write. Older workers
+// could leave the only disk-full diagnostic in the bridge stderr in Reason,
+// even when they also recorded a startup failure.
+func (r *WorkerExitRecord) ReportsNoSpace() bool {
+	failure := r.HarnessStartupFailure
+	if failure != nil && failure.NoSpace != nil {
+		return *failure.NoSpace
+	}
+	if r.NoSpace != nil {
+		return *r.NoSpace
+	}
+	return (failure != nil && core.ReportsNoSpace(failure.Message)) || core.ReportsNoSpace(r.Reason)
+}
+
 // HarnessFailedToOpen is the marked failure of a harness that could not
 // open its session, which starting the same harness again would only
 // repeat. Nil when there is none.
@@ -1222,7 +1236,7 @@ func (r *WorkerExitRecord) Timestamp() (uint64, bool) {
 // cause, because Reason also carries the bridge's stderr, which can mention
 // an earlier, unrelated full disk.
 func (r *WorkerExitRecord) HarnessFailedToOpen() *core.WorkerHarnessStartupFailure {
-	if r == nil || r.HarnessStartupFailure == nil || core.ReportsNoSpace(r.HarnessStartupFailure.Message) {
+	if r == nil || r.HarnessStartupFailure == nil || r.HarnessStartupFailure.IsNoSpace() {
 		return nil
 	}
 	return r.HarnessStartupFailure

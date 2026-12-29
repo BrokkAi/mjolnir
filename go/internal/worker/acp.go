@@ -804,8 +804,7 @@ func runWithGuardian(ctx context.Context, spec LaunchSpec, requests *async.MpscR
 	// The final reports go out after shutdown too.
 	reporting := context.WithoutCancel(ctx)
 	if result != nil {
-		fault := core.RuntimeEventSessionFault{Message: "ACP runtime failed: " + WorkerExitReason(result)}
-		if err := emitRuntimeEvent(reporting, events, fault); err != nil {
+		if err := emitRuntimeEvent(reporting, events, sessionFault(result)); err != nil {
 			return fmt.Errorf("report ACP runtime failure: %v: %w", result, err)
 		}
 	}
@@ -813,6 +812,13 @@ func runWithGuardian(ctx context.Context, spec LaunchSpec, requests *async.MpscR
 		return err
 	}
 	return result
+}
+
+func sessionFault(result error) core.RuntimeEventSessionFault {
+	return core.RuntimeEventSessionFault{
+		NativeNoSpace: core.NativeNoSpace(result),
+		Message:       "ACP runtime failed: " + WorkerExitReason(result),
+	}
 }
 
 // nameMcodeModelVariants: MiniMax Code lists a model once per variant: a

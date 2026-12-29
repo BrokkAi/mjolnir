@@ -23,6 +23,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -797,6 +798,125 @@ func preparationStartupFailure(t *testing.T, stop preparationStop) core.WorkerHa
 		t.Fatalf("untyped preparation failure: %v", failed.Value)
 	}
 	return failure
+}
+
+type preparationWriteError struct{ cause error }
+
+func (e preparationWriteError) Error() string { return "write failed" }
+func (e preparationWriteError) Unwrap() error { return e.cause }
+
+type recordedWorkerExit struct {
+	Reason  string                            `json:"reason"`
+	NoSpace *bool                             `json:"no_space"`
+	Failure *core.WorkerHarnessStartupFailure `json:"harness_startup_failure"`
+}
+
+func checkExitRecordNoSpace(t *testing.T, root string, err error, startup bool, want *bool) recordedWorkerExit {
+	t.Helper()
+	if err := Reserve(root); err != nil {
+		t.Fatal(err)
+	}
+	RecordWorkerError(root, err)
+	data, err := os.ReadFile(filepath.Join(root, exitEvidenceFile()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var record recordedWorkerExit
+	if err := json.Unmarshal(data, &record); err != nil {
+		t.Fatal(err)
+	}
+	got := record.NoSpace
+	if record.Failure != nil {
+		if got != nil {
+			t.Fatal("duplicate no_space verdict")
+		}
+		got = record.Failure.NoSpace
+	}
+	if (record.Failure != nil) != startup || !reflect.DeepEqual(got, want) {
+		t.Fatalf("unexpected exit record: %s", strings.TrimSpace(string(data)))
+	}
+	return record
+}
+
+func openingExit(t *testing.T, configuration sessionConfiguration, event core.RuntimeEvent, want *bool) recordedWorkerExit {
+	t.Helper()
+	root := t.TempDir()
+	relay := preparationTestRelay(t, root)
+	startup := newHarnessStartup()
+	_, failure := recordRuntimeEventWithStartup(relay, map[string]core.RelayCommand{}, event, &configuration, nil, &startup)
+	if failure == nil {
+		t.Fatal("opening failure did not stop the worker")
+	}
+	return checkExitRecordNoSpace(t, root, failure, true, want)
+}
+
+func TestOpeningFaultExitRecord(t *testing.T) {
+	const stderr = bridgeStderrContext + "\nwrite: no space left on device"
+	withStderr := func(cause string) error {
+		return fmt.Errorf("%s: %w", stderr, errors.New(cause))
+	}
+	for name, configuration := range map[string]sessionConfiguration{
+		"opening": sessionConfigurationOpening,
+		"reload":  sessionConfigurationOpeningReload,
+	} {
+		t.Run(name, func(t *testing.T) {
+			for _, tc := range []struct {
+				name    string
+				err     error
+				native  *bool
+				noSpace bool
+			}{
+				{"ENOSPC", preparationWriteError{syscall.ENOSPC}, new(true), true},
+				{"EDQUOT", preparationWriteError{syscall.EDQUOT}, new(true), true},
+				{"ERROR_DISK_FULL", preparationWriteError{syscall.Errno(112)}, new(runtime.GOOS == "windows"), runtime.GOOS == "windows"},
+				{"ERROR_HANDLE_DISK_FULL", preparationWriteError{syscall.Errno(39)}, new(runtime.GOOS == "windows"), runtime.GOOS == "windows"},
+				{"misleading_path", &os.PathError{Op: "open", Path: "no space left on device", Err: syscall.EACCES}, new(false), false},
+				{"missing_history", withStderr("no rollout found for thread id missing-thread"), nil, false},
+				{"bridge_crash", withStderr("ACP bridge exited with status 1"), nil, false},
+				{"disk_full", withStderr("write: no space left on device"), nil, true},
+			} {
+				t.Run(tc.name, func(t *testing.T) {
+					record := openingExit(t, configuration, sessionFault(tc.err), tc.native)
+					want := "ACP runtime failed: " + WorkerExitCause(tc.err)
+					if record.Failure.Message != want || record.Failure.IsNoSpace() != tc.noSpace {
+						t.Fatalf("startup failure = %+v, want %q with IsNoSpace=%t", record.Failure, want, tc.noSpace)
+					}
+					if tc.native == nil && !strings.Contains(record.Reason, stderr) {
+						t.Fatalf("missing bridge stderr in reason %q", record.Reason)
+					}
+				})
+			}
+		})
+	}
+}
+
+func TestOpeningReloadStoppedExitRecord(t *testing.T) {
+	openingExit(t, sessionConfigurationOpeningReload, core.RuntimeEventStopped{}, new(false))
+}
+
+func TestPreparationExitRecordPreservesNoSpace(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		err  error
+		want bool
+	}{
+		{"ENOSPC", preparationWriteError{syscall.ENOSPC}, true},
+		{"ERROR_DISK_FULL", preparationWriteError{syscall.Errno(112)}, runtime.GOOS == "windows"},
+		{"ERROR_HANDLE_DISK_FULL", preparationWriteError{syscall.Errno(39)}, runtime.GOOS == "windows"},
+		{"misleading_path", &os.PathError{Op: "open", Path: "no space left on device", Err: syscall.EACCES}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			checkExitRecordNoSpace(t, root, tc.err, false, &tc.want)
+			status := async.NewWatchCell(preparationSnapshot{
+				state: core.HarnessPreparationPreparing{Step: "subagent-profile", SinceMs: time.Now().UnixMilli()},
+			})
+			_, stop := supervisePreparation(t.Context(), root, &preparationGate{}, status, func(context.Context) (struct{}, error) {
+				return struct{}{}, tc.err
+			})
+			checkExitRecordNoSpace(t, root, preparationStartupFailure(t, stop), true, &tc.want)
+		})
+	}
 }
 
 func TestPanickingPreparationEndsWithATypedStartupFailure(t *testing.T) {
