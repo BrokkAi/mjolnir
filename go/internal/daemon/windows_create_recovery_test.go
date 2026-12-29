@@ -438,14 +438,17 @@ func TestWindowsRetryValidatesBeforeHostAndRefusesUnpreparedDestination(t *testi
 		t.Fatal(err)
 	}
 	marker := filepath.Join(root, "ssh-called")
+	uploaded := filepath.Join(root, "upload-called")
 	t.Setenv("MJ_TEST_RETRY_SSH", marker)
+	t.Setenv("MJ_TEST_RETRY_UPLOAD", uploaded)
+	t.Setenv("MJ_WORKER_BINARY", core.TestWorkerExecutable())
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
 	// The empty pin is filled at preparation, so the upload is what fails.
 	ssh := `#!/bin/sh
 printf called > "$MJ_TEST_RETRY_SSH"
 printf 'MJOLNIR-SSH-SESSION-STARTED\n'
 case "$*" in
- *tar.exe*) cat >/dev/null; exit 1;;
+ *tar.exe*) cat >/dev/null; : > "$MJ_TEST_RETRY_UPLOAD"; exit 1;;
  *) printf 'AMD64\n';;
 esac
 `
@@ -480,6 +483,9 @@ esac
 	}
 	if _, err := os.Stat(marker); err != nil {
 		t.Fatalf("valid retry did not inspect destination: %v", err)
+	}
+	if _, err := os.Stat(uploaded); err != nil {
+		t.Fatalf("preparation did not reach the upload: %v", err)
 	}
 	current, err := store.LoadSessionRecord(session.ID)
 	if err != nil || current == nil || current.State != core.SessionStateStartupCleanup || current.Target != nil {
