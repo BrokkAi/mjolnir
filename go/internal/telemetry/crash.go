@@ -9,6 +9,7 @@ import (
 	"runtime"
 	"runtime/debug"
 	"strings"
+	"sync"
 
 	"github.com/BrokkAi/mjolnir/go/internal/buildid"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
@@ -16,16 +17,17 @@ import (
 
 // CrashHeader identifies the process and capture policy at crash time.
 type CrashHeader struct {
-	Schema   int    `json:"schema"`
-	Process  string `json:"process"`
-	Version  string `json:"version"`
-	Revision string `json:"revision"`
-	Channel  string `json:"channel"`
-	OS       string `json:"os"`
-	Arch     string `json:"arch"`
-	Launch   string `json:"launch"`
-	Capture  string `json:"capture"`
-	Consent  string `json:"consent"`
+	Schema     int    `json:"schema"`
+	Process    string `json:"process"`
+	Version    string `json:"version"`
+	Revision   string `json:"revision"`
+	Channel    string `json:"channel"`
+	OS         string `json:"os"`
+	Arch       string `json:"arch"`
+	Launch     string `json:"launch"`
+	Capture    string `json:"capture"`
+	Consent    string `json:"consent"`
+	Executable string `json:"executable,omitempty"`
 }
 
 // NewCrashHeader identifies this process with capture disabled.
@@ -46,6 +48,12 @@ func buildChannel() string {
 	return channel
 }
 
+// A revision alone cannot distinguish local changes, build flags or toolchains.
+var crashExecutable = sync.OnceValue(func() string {
+	digest, _ := core.RunningExecutableDigest()
+	return digest
+})
+
 // OpenCrashFile registers a fresh crash file or reopens one after re-exec.
 func OpenCrashFile(path string, header CrashHeader, appendOnly bool) error {
 	flags := os.O_WRONLY | os.O_CREATE | os.O_EXCL
@@ -57,6 +65,9 @@ func OpenCrashFile(path string, header CrashHeader, appendOnly bool) error {
 		return err
 	}
 	if !appendOnly {
+		if header.Capture == CaptureLocal || header.Capture == CaptureUpload {
+			header.Executable = crashExecutable()
+		}
 		var data []byte
 		data, err = json.Marshal(header)
 		if err == nil {
@@ -73,13 +84,15 @@ func OpenCrashFile(path string, header CrashHeader, appendOnly bool) error {
 	return closeErr
 }
 
+const crashSampleSize = 4096
+
 // CrashCategory returns only fixed labels, never text from the crash itself,
 // and whether the sample holds a crash: anything after the header line. The
 // runtime writes to a crash file only when the process crashes, so any byte
 // counts; the Unix take command in workerstaging applies the same rule.
 func CrashCategory(sample []byte) (string, bool) {
-	if len(sample) > 4096 {
-		sample = sample[:4096]
+	if len(sample) > crashSampleSize {
+		sample = sample[:crashSampleSize]
 	}
 	if bytes.HasPrefix(sample, []byte("mj-crash ")) {
 		i := bytes.IndexByte(sample, '\n')

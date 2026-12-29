@@ -9,10 +9,13 @@ import (
 	"path/filepath"
 	"runtime"
 	"runtime/debug"
+	"slices"
 	"strings"
 	"syscall"
 	"testing"
 	"time"
+
+	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
 
 func TestCrashHelper(t *testing.T) {
@@ -21,16 +24,24 @@ func TestCrashHelper(t *testing.T) {
 		return
 	}
 	path := os.Getenv("MJ_TEST_CRASH_PATH")
-	if err := OpenCrashFile(path, CrashHeader{Schema: 1, Process: "worker", Launch: "test-launch", Capture: "off"}, mode == "reexec-child"); err != nil {
+	header := CrashHeader{Schema: 1, Process: "worker", Launch: "test-launch", Capture: "off"}
+	if os.Getenv("MJ_TEST_CRASH_DAEMON") != "" { // An enabled daemon crash, with a forged trace in the panic value.
+		header = NewCrashHeader("daemon", "test-launch")
+		header.Capture = CaptureLocal
+		// This is a genuine stack with matching symbols and offsets, but
+		// from a different goroutine. It must not enter the event.
+		crashPanicValue = "canary /home/canary/private\n\n" + string(debug.Stack())
+	}
+	if err := OpenCrashFile(path, header, mode == "reexec-child"); err != nil {
 		t.Fatal(err)
 	}
 	switch mode {
 	case "panic", "reexec-child":
-		go func() { panic("test panic") }()
+		go crashOuter(crashPanic)
 		select {}
 	case "nil":
-		var p *int
-		*p = 1
+		go crashOuter(crashNil)
+		select {}
 	case "overflow":
 		// A throw that fires under the race detector too, where a deadlock
 		// is not reported.
@@ -51,6 +62,22 @@ func TestCrashHelper(t *testing.T) {
 		}
 		os.Exit(1)
 	}
+}
+
+var crashPanicValue = "test panic"
+
+// crashOuter and its callee are two product frames in a goroutine's trace.
+//
+//go:noinline
+func crashOuter(inner func()) { inner() }
+
+//go:noinline
+func crashPanic() { panic(crashPanicValue) }
+
+//go:noinline
+func crashNil() {
+	var p *int
+	*p = 1
 }
 
 // recurse grows the stack until the runtime stops the process.
@@ -142,5 +169,78 @@ func TestCrashCategoryBoundaries(t *testing.T) {
 		if got != tc.category || has != tc.hasCrash {
 			t.Errorf("category=%q hasCrash=%v, want %q %v", got, has, tc.category, tc.hasCrash)
 		}
+	}
+}
+
+func TestDaemonCrashEventStacktrace(t *testing.T) {
+	for _, tc := range []struct{ mode, inner string }{{"panic", "crashPanic"}, {"nil", "crashNil"}} {
+		t.Run(tc.mode, func(t *testing.T) {
+			crash := filepath.Join(t.TempDir(), "crash")
+			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+			defer cancel()
+			cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestCrashHelper$")
+			cmd.Env = append(os.Environ(), "MJ_TEST_CRASH_MODE="+tc.mode, "MJ_TEST_CRASH_PATH="+crash, "MJ_TEST_CRASH_DAEMON=1")
+			if out, err := core.RunWithInput(cmd, nil); err != nil || out.Status.Success() {
+				t.Fatalf("helper did not crash: %v %s", err, out.Stderr)
+			}
+			data, err := os.ReadFile(crash)
+			if err != nil {
+				t.Fatal(err)
+			}
+			sample := data[:min(len(data), 4096)] // What the daemon reads.
+			frames := func(sample []byte) []CrashFrame {
+				event, _, ok := CrashEvent(sample, "daemon", Decision{Collect: true})
+				if encoded, _ := json.Marshal(event); !ok || bytes.Contains(encoded, []byte("canary")) {
+					t.Fatalf("event ok=%v: %s", ok, encoded)
+				}
+				if st := event.Exception.Values[0].Stacktrace; st != nil {
+					return st.Frames
+				}
+				return nil
+			}
+			got, want := frames(sample), []string{"internal/telemetry.crashOuter", "internal/telemetry." + tc.inner}
+			if len(got) != len(want) {
+				t.Fatalf("frames %+v, want %v\n%s", got, want, sample)
+			}
+			for i, f := range got { // Oldest first.
+				if f.Function != want[i] || f.Filename != "internal/telemetry/crash_test.go" || f.Line <= 0 {
+					t.Fatalf("frame %d: %+v, want %s", i, f, want[i])
+				}
+			}
+
+			var h CrashHeader
+			if err := json.Unmarshal(sample[len("mj-crash "):bytes.IndexByte(sample, '\n')], &h); err != nil || len(h.Executable) != 64 {
+				t.Fatalf("header %+v: %v", h, err)
+			}
+			stack := sample[bytes.LastIndex(sample, []byte("\n\ngoroutine ")):]
+			if tc.mode == "panic" {
+				fatal := sampleFor(t, h, "fatal error: concurrent map writes"+string(stack))
+				if verified := frames(fatal); !slices.Equal(verified, got) {
+					t.Errorf("fatal error frames %+v, want %+v", verified, got)
+				}
+			}
+
+			// Each mutation must leave a category-only event.
+			body := bytes.LastIndex(sample, []byte("[running]:\n")) + len("[running]:\n")
+			after := func(old, new string) []byte { // The first old in the real trace becomes new.
+				return append(append([]byte{}, sample[:body]...), bytes.Replace(sample[body:], []byte(old), []byte(new), 1)...)
+			}
+			for name, mutated := range map[string][]byte{
+				"other version":              bytes.Replace(sample, []byte(h.Version), []byte("0.0.0"), 1),
+				"other revision":             bytes.Replace(sample, []byte(h.Revision), []byte("ffffff0"), 1),
+				"other executable":           bytes.Replace(sample, []byte(h.Executable), bytes.Repeat([]byte("0"), 64), 1),
+				"truncated first frame":      sample[:body+5],
+				"malformed line":             after(".go:", ".go:x"),
+				"different file":             after("crash_test.go:", "canary.go:"),
+				"receiver without arguments": after(tc.inner+"()", "(*Bar)"),
+				"unknown function":           after(tc.inner+"(", "canary("),
+				"ambiguous second stack":     append(bytes.Clone(sample), stack...),
+				"malformed offset":           after(" +0x", " +0xg"),
+			} {
+				if got := frames(mutated); len(got) != 0 {
+					t.Errorf("%s: frames %+v", name, got)
+				}
+			}
+		})
 	}
 }
