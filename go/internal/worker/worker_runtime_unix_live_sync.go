@@ -157,10 +157,7 @@ func (prepared *preparedSync) stage(ctx context.Context, root string, known []co
 		return builder.addArtifact(artifact, core.SyncTypeWholeFile, true)
 	}
 	attachments := core.AttachmentStoreWorker(root)
-	if err := ctx.Err(); err != nil {
-		return nil, err
-	}
-	if err := attachments.VisitArchiveArtifacts(addSupplemental); err != nil {
+	if err := attachments.VisitArchiveArtifactsContext(ctx, addSupplemental); err != nil {
 		return nil, err
 	}
 	supplemental, _, err := checkpoint.CollectCheckpointReportsAndMemoryContext(ctx, root, launch.HarnessHome, launch.Cwd, reportDirectories)
