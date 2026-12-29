@@ -28,6 +28,8 @@ type DetectionMerge struct {
 	// FoundAny is whether the run found anything for its section, whether
 	// or not the draft already had it.
 	FoundAny bool
+	// WindowsRecorded lists machines whose OS changed to Windows in the draft.
+	WindowsRecorded []string
 }
 
 // MergeDetection adds what detection found to draft. current is the draft's
@@ -40,7 +42,7 @@ func MergeDetection(
 	draft *any,
 	current core.Config,
 	detection SetupDetection,
-	answered func(probe *wiretypes.MachineRuntimeProbe, added []string),
+	answered func(probe wiretypes.MachineRuntimeProbe, added []string),
 ) (DetectionMerge, error) {
 	return settingsHere().MergeDetection(draft, current, detection, answered)
 }
@@ -50,7 +52,7 @@ func (s SettingsText) MergeDetection(
 	draft *any,
 	current core.Config,
 	detection SetupDetection,
-	answered func(probe *wiretypes.MachineRuntimeProbe, added []string),
+	answered func(probe wiretypes.MachineRuntimeProbe, added []string),
 ) (DetectionMerge, error) {
 	merge := DetectionMerge{Rejected: slices.Clone(detection.RejectedRuntimes)}
 	additions := current.SetupAdditions(detection.Config)
@@ -94,20 +96,19 @@ func (s SettingsText) MergeDetection(
 			current.Targets = map[string]core.TargetTemplate{}
 		}
 		maps.Copy(current.Targets, additions.Targets)
-		for index := range detection.Machines {
-			probe := &detection.Machines[index]
-			projected, ok := s.probeForDraft(&current, *probe)
+		for _, host := range detection.Machines {
+			probe, ok := s.probeForDraft(draft, &current, host)
 			if !ok {
 				continue
 			}
-			finding, isAnswered := projected.Finding.(wiretypes.MachineFindingAnswered)
+			finding, isAnswered := probe.Finding.(wiretypes.MachineFindingAnswered)
 			if !isAnswered {
 				if answered != nil {
 					answered(probe, nil)
 				}
 				// The machine's own reason and fix stay separate fields:
 				// each surface shows them apart.
-				if unreachable, ok := projected.Finding.(wiretypes.MachineFindingUnreachable); ok {
+				if unreachable, ok := probe.Finding.(wiretypes.MachineFindingUnreachable); ok {
 					remediation := unreachable.Remediation
 					merge.Rejected = append(merge.Rejected, wiretypes.RejectedRuntime{
 						Label:       probe.MachineID.String(),
@@ -117,12 +118,15 @@ func (s SettingsText) MergeDetection(
 				}
 				continue
 			}
+			if finding.WindowsRecorded {
+				merge.WindowsRecorded = append(merge.WindowsRecorded, probe.MachineID.String())
+			}
 			merge.FoundAny = merge.FoundAny || len(finding.Runtimes) > 0
 			for _, runtime := range finding.Rejected {
 				runtime.Label = s.loc.F("%s on %s", runtime.Label, probe.MachineID)
 				merge.Rejected = append(merge.Rejected, runtime)
 			}
-			added, err := addProjectedRuntimes(draft, &current, projected)
+			added, err := addProjectedRuntimes(draft, &current, probe)
 			if err != nil {
 				return DetectionMerge{}, err
 			}
@@ -147,6 +151,9 @@ func DetectionNotice(scope DetectScope, merge DetectionMerge, readiness map[stri
 // DetectionNotice is DetectionNotice in s's language.
 func (s SettingsText) DetectionNotice(scope DetectScope, merge DetectionMerge, readiness map[string]*string, leftOut string) string {
 	var sentences []string
+	for _, id := range merge.WindowsRecorded {
+		sentences = append(sentences, s.windowsRecordedNotice(id))
+	}
 	switch {
 	case len(merge.Added) > 0 && scope == DetectScopeProfiles:
 		sentences = append(sentences, s.loc.F("Added agent profiles: %s.", strings.Join(merge.Added, ", ")))
@@ -162,7 +169,7 @@ func (s SettingsText) DetectionNotice(scope DetectScope, merge DetectionMerge, r
 		sentences = append(sentences, s.loc.T("Every coding agent found on this machine already has a profile."))
 	case !merge.FoundAny:
 		sentences = append(sentences, s.loc.T("No usable runtime was found."))
-	default:
+	case len(merge.WindowsRecorded) == 0:
 		sentences = append(sentences, s.loc.T("Every usable runtime found is already listed."))
 	}
 	if leftOut != "" {

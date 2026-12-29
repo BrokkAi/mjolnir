@@ -957,7 +957,132 @@ func launchTargetRepointed(ctx context.Context, config *core.Config, targetID st
 	return err == nil && !reflect.DeepEqual(target, config.Targets[targetID])
 }
 
-func (r *RuntimeState) startCreateSessionInner(ctx context.Context, request client.CreateSessionRequest, control LifecycleControl, publication *async.OneshotReceiver[async.Result[struct{}]], defaults createDefaults, downgradeDelegation bool, placement *createPlacement, sizeOverride core.ContainerSizeOverride, discoveryRemovedCredentials bool, initial ...store.StartupStepEntry) (client.RegisteredSession, *l10n.Message, []l10n.Message, error) {
+// windowsRecording is a Windows detection that Create saved to config.toml.
+// private names the host; public names only the machine.
+type windowsRecording struct {
+	machine core.MachineID
+	private l10n.Message
+}
+
+func (edit windowsRecording) report(r *RuntimeState, notices []l10n.Message, err error) ([]l10n.Message, error) {
+	if err == nil {
+		return append(notices, edit.private), nil
+	}
+	// Failed creates have no session or creation notices. The saved change is
+	// in the notice feed and in the error, for callers that show only the error.
+	r.pushNoticeWithPublicTextf(edit.private, recordedWindows(edit.machine))
+	return nil, l10n.NewError("%s Recorded that machine %s runs Windows.", err, string(edit.machine))
+}
+
+// detectLaunchWindows asks the host of a target recorded as POSIX whether it
+// runs Windows. Without a configuration path (the wizard's preflight) a
+// Windows answer corrects only the launch snapshot. With one (Create) the
+// answer is decided and recorded against that file under its lock, and the
+// snapshot takes the machine as the file now holds it, with the notice that
+// says so. Other answers and probe failures, including the probe's own
+// deadline, change nothing: provisioning reports an unanswered host. Only the
+// user or the daemon stopping the launch makes this a cancellation.
+func detectLaunchWindows(config *core.Config, target core.TargetTemplate, path string, executor core.CommandExecutor) (*windowsRecording, error) {
+	asked := target.SSHConnection()
+	if asked == nil || !asked.Os.IsPosix() {
+		return nil, nil
+	}
+	ssh := core.SshTargetFromSshConnection(asked)
+	platform, err := targets.DetectSSHPlatform(executor, &ssh)
+	if executor.CancellationRequestedWithoutDeadline() {
+		return nil, core.ErrOperationCancelled
+	}
+	if err != nil || platform.Os != targets.TargetOsWindows {
+		return nil, nil
+	}
+	id, ok := core.TargetMachineID(target, config.Machines)
+	if !ok {
+		return nil, nil
+	}
+	// The wizard's preflight corrects only its snapshot. A launched target
+	// that is not bare cannot run on Windows whatever the file holds now, so
+	// Create refuses it with the snapshot's reason before touching the file.
+	if _, bare := target.(core.TargetTemplateSshBare); !bare || path == "" {
+		corrected, _, err := config.WithDetectedWindows(id, *asked)
+		if err != nil {
+			return nil, err
+		}
+		*config = corrected
+		return nil, nil
+	}
+
+	// ConfigUpdate saves on success, even for an empty edit, so an edit
+	// that has nothing to record ends with errNothingToRecord instead.
+	errNothingToRecord := errors.New("no Windows machine edit needed")
+	var latest core.Config
+	work, err := core.UpgradeActivityUnlessDraining("windows detection save")
+	if err != nil {
+		return nil, err
+	}
+	defer work.Release()
+	_, _, err = core.ConfigUpdateToCancellable(path, executor.CancellationRequestedWithoutDeadline, func(disk *core.Config) (struct{}, error) {
+		updated, changed, err := disk.WithDetectedWindows(id, *asked)
+		if err != nil {
+			return struct{}{}, err
+		}
+		if !changed {
+			latest = *disk
+			return struct{}{}, errNothingToRecord
+		}
+		*disk = updated
+		latest = updated
+		return struct{}{}, nil
+	})
+	recorded := err == nil
+	if err != nil && !errors.Is(err, errNothingToRecord) {
+		if executor.CancellationRequestedWithoutDeadline() {
+			return nil, core.ErrOperationCancelled
+		}
+		return nil, err
+	}
+	// The file may hold the machine under another connection by now; then
+	// the answer is about a host it no longer names, and the launch goes on
+	// with its snapshot as for any other configuration drift.
+	windows := *asked
+	windows.Os = core.SshHostOsWindows
+	if machine, ok := latest.Machines[id].(core.MachineSsh); !ok || !core.SSHConnectionEqual(machine.SSH, windows) {
+		return nil, nil
+	}
+	adoptRecordedMachine(config, &latest, id)
+	if !recorded {
+		// Another launch or discovery recorded it first and said so.
+		return nil, nil
+	}
+	notice := l10n.Msg("Mjolnir detected Windows on %s and recorded it on machine %s.", asked.Host, string(id))
+	return &windowsRecording{machine: id, private: notice}, nil
+}
+
+// adoptRecordedMachine gives the launch snapshot machine id and its runtimes
+// as the locked file holds them, and nothing else from the file. A runtime
+// the snapshot still has on that machine but the file no longer does (one
+// removed while the host was asked) leaves the snapshot too.
+func adoptRecordedMachine(snapshot *core.Config, latest *core.Config, id core.MachineID) {
+	before := maps.Collect(snapshot.MachineRuntimes(id))
+	snapshot.Machines = maps.Clone(snapshot.Machines)
+	snapshot.Machines[id] = latest.Machines[id]
+	snapshot.Targets = maps.Clone(snapshot.Targets)
+	snapshot.DisabledTargets = maps.Clone(snapshot.DisabledTargets)
+	for runtimeID := range before {
+		delete(snapshot.Targets, runtimeID)
+		delete(snapshot.DisabledTargets, runtimeID)
+	}
+	for runtimeID, runtime := range latest.MachineRuntimes(id) {
+		snapshot.Targets[runtimeID] = runtime
+		if _, disabled := latest.DisabledTargets[runtimeID]; disabled {
+			if snapshot.DisabledTargets == nil {
+				snapshot.DisabledTargets = map[string]struct{}{}
+			}
+			snapshot.DisabledTargets[runtimeID] = struct{}{}
+		}
+	}
+}
+
+func (r *RuntimeState) startCreateSessionInner(ctx context.Context, request client.CreateSessionRequest, control LifecycleControl, publication *async.OneshotReceiver[async.Result[struct{}]], defaults createDefaults, downgradeDelegation bool, placement *createPlacement, sizeOverride core.ContainerSizeOverride, discoveryRemovedCredentials bool, initial ...store.StartupStepEntry) (session client.RegisteredSession, review *l10n.Message, notices []l10n.Message, createErr error) {
 	// The registration step is the one the publication's owner waits on: an
 	// admission refused before a create owns the receiver drops it here, as
 	// Rust drops it with the failed future.
@@ -984,6 +1109,13 @@ func (r *RuntimeState) startCreateSessionInner(ctx context.Context, request clie
 	// a repointed target.
 	placed := snapshot != nil || request.Provider != nil || request.ProviderOfProfile != nil || expectedHarness != nil
 	original := request
+	// A repointed target can restart admission after an edit is already on disk.
+	var recordings []windowsRecording
+	defer func() {
+		for _, edit := range recordings {
+			notices, createErr = edit.report(r, notices, createErr)
+		}
+	}()
 	missingProjectHelperRetries := 0
 restart:
 	request = original
@@ -1092,6 +1224,27 @@ restart:
 	if request.ProjectDirectory != nil {
 		if err = core.ValidateAbsoluteInput(*request.ProjectDirectory); err != nil {
 			goto failed
+		}
+	}
+	// Learn whether a host recorded as POSIX runs Windows before anything
+	// reads the target's operating system: path rules, project preparation,
+	// capacity and the Windows destination below. A disabled target is
+	// refused where it always was, without contacting its host.
+	if selected, disabled := config.EnsureTargetEnabled(request.TargetTemplateID); disabled == nil {
+		if ssh := selected.SSHConnection(); ssh != nil && ssh.Os.IsPosix() {
+			// Bounded like the project directory check before registration
+			// (30 seconds): a host whose shell hangs falls through to
+			// provisioning, which reports it.
+			var windowsNotice *windowsRecording
+			windowsNotice, err = prepareBeforeAdmission(ctx, control.shutdown, control.Cancelled, 30*time.Second, func(_ context.Context, executor core.CancellableProcessExecutor) (*windowsRecording, error) {
+				return detectLaunchWindows(&config, selected, core.ConfigPath(), executor)
+			})
+			if windowsNotice != nil {
+				recordings = append(recordings, *windowsNotice)
+			}
+			if err != nil {
+				goto failed
+			}
 		}
 	}
 	// Empty bundle plus a directory is an unbound launch. Prepare a
@@ -1293,7 +1446,7 @@ prepareDestination:
 		registered := registration.registered
 		admissionTiming.SetSessionID(registered.Session.ID)
 		endAdmissionTiming()
-		notices := registration.notices(launchProject, discoveryRemovedCredentials, delegationNotice, capacity.warning)
+		notices = registration.notices(launchProject, discoveryRemovedCredentials, delegationNotice, capacity.warning)
 		if !policy.UsesMjolnir() && (request.OracleChoice != nil || delegationNotice != nil) {
 			notices = append(notices, l10n.Msg("The oracle (ask_oracle) requires Mjolnir delegation and is inactive for this session."))
 		}

@@ -142,33 +142,88 @@ func LocalPlatform() (TargetPlatform, error) {
 	return TargetPlatform{Os: os, Architecture: architecture}, nil
 }
 
-// ProbeSSHPlatform probes a bare SSH host's platform as configured. When a
-// host configured as POSIX fails `uname`, it asks once whether it is a
-// Windows host, and if so says which setting to change instead of reporting a
-// failed `uname`.
-func ProbeSSHPlatform(executor core.CommandExecutor, ssh *core.SshTarget) (TargetPlatform, error) {
-	probe := func(ssh *core.SshTarget) (TargetPlatform, error) {
-		output, err := ExecuteChecked(executor, SSHPlatformProbe(ssh))
-		if err != nil {
-			return TargetPlatform{}, err
-		}
-		text, err := libFromUTF8(output.Stdout)
-		if err != nil {
-			return TargetPlatform{}, err
-		}
-		platform, parseErr := TargetPlatformParse(text)
-		if parseErr != nil && ssh.Os == core.SshHostOsWindows {
-			return TargetPlatform{}, fmt.Errorf("Windows platform probe returned %s: %w", core.RustDebugString(text), parseErr)
-		}
-		return platform, parseErr
+func parseSSHPlatform(command *core.CommandSpec, raw core.CommandOutput, ssh *core.SshTarget) (TargetPlatform, error) {
+	output, err := CheckOutput(command, raw)
+	if err != nil {
+		return TargetPlatform{}, err
 	}
-	platform, err := probe(ssh)
-	if err != nil && ssh.Os == core.SshHostOsPosix {
-		asWindows := ssh.Clone()
-		asWindows.Os = core.SshHostOsWindows
-		if windows, windowsErr := probe(&asWindows); windowsErr == nil && windows.Os == TargetOsWindows {
-			return TargetPlatform{}, fmt.Errorf("%s is a Windows host; set os = \"windows\" on its machine in config.toml", ssh.Destination)
+	text, err := libFromUTF8(output.Stdout)
+	if err != nil {
+		return TargetPlatform{}, err
+	}
+	platform, parseErr := TargetPlatformParse(text)
+	if parseErr != nil && ssh.Os == core.SshHostOsWindows {
+		return TargetPlatform{}, fmt.Errorf("Windows platform probe returned %s: %w", core.RustDebugString(text), parseErr)
+	}
+	return platform, parseErr
+}
+
+// ResolvePOSIXPlatform checks an inconclusive uname result after SSH completed.
+// Only the outer SSH status indicates transport failure, never a batch frame.
+func ResolvePOSIXPlatform(executor core.CommandExecutor, ssh *core.SshTarget, sshStatus int, platform TargetPlatform, err error) (TargetPlatform, error) {
+	if err == nil && platform.Os != TargetOsWindows {
+		return platform, nil
+	}
+	if sshStatus != core.SSHTransportExitStatus {
+		if windows, ok := ConfirmWindowsSSHHost(executor, ssh); ok {
+			return windows, nil
 		}
+	}
+	if err == nil {
+		err = errors.New("invalid target platform response: uname reported Windows")
+	}
+	return TargetPlatform{}, err
+}
+
+// ConfirmWindowsSSHHost asks a host recorded as POSIX, whose POSIX probe
+// was inconclusive, whether it is a Windows host
+// whose OpenSSH default shell is cmd.exe. Only an answer naming a supported
+// Windows architecture confirms it; any other answer or failure leaves the
+// caller's own diagnosis standing.
+func ConfirmWindowsSSHHost(executor core.CommandExecutor, ssh *core.SshTarget) (TargetPlatform, bool) {
+	asWindows := ssh.Clone()
+	asWindows.Os = core.SshHostOsWindows
+	platform, err := DetectSSHPlatform(executor, &asWindows)
+	return platform, err == nil && platform.Os == TargetOsWindows
+}
+
+// DetectSSHPlatform is the one place Mjolnir learns what a bare SSH host
+// runs. It asks as the host is recorded; a host recorded as POSIX whose
+// `uname` is inconclusive is asked once whether it runs Windows. The platform's Os
+// says which, so a caller that owns the machine's record can correct it.
+func DetectSSHPlatform(executor core.CommandExecutor, ssh *core.SshTarget) (TargetPlatform, error) {
+	command := SSHPlatformProbe(ssh)
+	output, err := executor.Execute(&command)
+	if err != nil {
+		return TargetPlatform{}, err
+	}
+	platform, err := parseSSHPlatform(&command, output, ssh)
+	if ssh.Os.IsPosix() {
+		return ResolvePOSIXPlatform(executor, ssh, output.Status, platform, err)
+	}
+	return platform, err
+}
+
+// WindowsHostRecordedAsPosixError is a host that answered as Windows while
+// its machine is still recorded as Linux or macOS. Creating a session and
+// probing the machine record the answer; this is what an operation that runs
+// on the record as it stands reports instead of acting on the wrong one.
+type WindowsHostRecordedAsPosixError struct {
+	Destination string
+	Platform    TargetPlatform
+}
+
+func (e *WindowsHostRecordedAsPosixError) Error() string {
+	return fmt.Sprintf("%s runs Windows, but its machine is recorded as a Linux or macOS host; open the machine in Settings and choose Detect runtimes to record it", e.Destination)
+}
+
+// ProbeSSHPlatform is DetectSSHPlatform for an operation that runs on the
+// host as recorded: a Windows answer from a host recorded as POSIX is a
+// WindowsHostRecordedAsPosixError, never a Windows plan for POSIX commands.
+func ProbeSSHPlatform(executor core.CommandExecutor, ssh *core.SshTarget) (TargetPlatform, error) {
+	platform, err := DetectSSHPlatform(executor, ssh)
+	if err == nil && platform.Os == TargetOsWindows && ssh.Os.IsPosix() {
+		return TargetPlatform{}, &WindowsHostRecordedAsPosixError{Destination: ssh.Destination, Platform: platform}
 	}
 	return platform, err
 }

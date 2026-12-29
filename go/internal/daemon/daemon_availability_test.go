@@ -14,6 +14,7 @@ import (
 
 	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/setup"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
 	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
@@ -588,5 +589,24 @@ image = "example.invalid/agent:latest"
 		if len(notes) != 1 || !strings.Contains(notes[0].Full, "Settings › Runtimes") {
 			t.Errorf("workspace repair is not the next step for %+v: %+v", outcome, notes)
 		}
+	}
+}
+
+// A check that only recorded a machine as a Windows host changed the user's
+// configuration all the same, so the discovery notice says so, and does not
+// claim it added runtimes there.
+func TestAvailabilityDiscoveriesReportARecordedWindowsMachine(t *testing.T) {
+	report := setup.AvailabilityReport{
+		AddedProfiles:   []string{"codex"},
+		AddedRuntimes:   map[core.MachineID][]string{"linux": {"linux-podman"}},
+		RecordedWindows: []core.MachineID{"win"},
+	}
+	words, found := discoveries(&report)
+	text := words.English()
+	if words.In(l10n.For("es")) == text {
+		t.Fatal("discovery notice lost its translated sentences")
+	}
+	if want := "Added agent profiles: codex. Added runtimes for linux: linux-podman. Recorded that machine win runs Windows."; !found || text != want {
+		t.Fatalf("%q, want %q", text, want)
 	}
 }

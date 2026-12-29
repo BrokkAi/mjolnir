@@ -8,7 +8,7 @@
 // for an agent installed since the configuration was written, a runtime for
 // an engine a machine newly runs) and reports, for everything configured,
 // whether it is there. This computer is checked directly; each SSH machine
-// with one SSH call (`probe_machine`).
+// with one SSH call unless the POSIX batch needs Windows confirmation.
 
 package setup
 
@@ -35,6 +35,8 @@ type AvailabilityReport struct {
 	AddedProfiles []string
 	// The runtimes this check added, by machine.
 	AddedRuntimes map[core.MachineID][]string
+	// The machines this check recorded as Windows hosts, in id order.
+	RecordedWindows []core.MachineID
 }
 
 // ProfileCheck is one entry of [AvailabilityReport.Profiles]: the profile as
@@ -142,18 +144,23 @@ func CheckAvailability(configPath string, executor core.CommandExecutor, cancell
 	if cancelled() {
 		return AvailabilityReport{}, l10n.Errorf("availability check cancelled")
 	}
-	addedByMachine, err := AddMachineRuntimes(configPath, machineProbes, cancelled)
+	addedByMachine, recordedWindows, err := AddMachineRuntimes(configPath, machineProbes, cancelled)
 	if err != nil {
 		return AvailabilityReport{}, err
 	}
 	addedRuntimes := map[core.MachineID][]string{}
-	for machine, runtimes := range addedByMachine {
-		addedRuntimes[machine] = slices.Sorted(maps.Keys(runtimes))
-		maps.Copy(targetTemplates, runtimes)
-	}
 	latest, err := core.ConfigLoadFrom(configPath)
 	if err != nil {
 		return AvailabilityReport{}, err
+	}
+	// A changed machine's runtimes are reported as the file now holds them:
+	// the ones added, and the ones a recorded operating system changed.
+	for machine, runtimes := range addedByMachine {
+		addedRuntimes[machine] = slices.Sorted(maps.Keys(runtimes))
+		maps.Copy(targetTemplates, maps.Collect(latest.MachineRuntimes(machine)))
+	}
+	for _, machine := range recordedWindows {
+		maps.Copy(targetTemplates, maps.Collect(latest.MachineRuntimes(machine)))
 	}
 	// The runtimes a session can start on, as the picker offers them.
 	sessions := latest.WithLocalTargets()
@@ -168,6 +175,8 @@ func CheckAvailability(configPath string, executor core.CommandExecutor, cancell
 		Machines:      machineProbes,
 		AddedProfiles: added,
 		AddedRuntimes: addedRuntimes,
+
+		RecordedWindows: recordedWindows,
 	}, nil
 }
 
