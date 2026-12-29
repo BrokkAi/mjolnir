@@ -16,15 +16,20 @@ import (
 
 func TestHistoricalMoveDoesNotOwnAnUnrelatedClosingSession(t *testing.T) {
 	t.Parallel()
+	for _, veto := range []bool{false, true} {
+		if MoveAwaitsSourceStopReconciliation(false, MovePhaseCapturing, false, SessionStateClosing, false, false, true, veto) != veto {
+			t.Fatalf("pinned source, veto %v", veto)
+		}
+	}
 	for _, phase := range []MovePhase{MovePhaseFailed, MovePhaseCancelled} {
-		if MoveAwaitsSourceStopReconciliation(false, phase, false, SessionStateClosing, false, false, false) {
+		if MoveAwaitsSourceStopReconciliation(false, phase, false, SessionStateClosing, false, false, false, false) {
 			t.Fatalf("a %s Move owns an unrelated closing session", phase)
 		}
 	}
-	if !MoveAwaitsSourceStopReconciliation(false, MovePhaseCapturing, false, SessionStateClosing, false, false, false) {
+	if !MoveAwaitsSourceStopReconciliation(false, MovePhaseCapturing, false, SessionStateClosing, false, false, false, false) {
 		t.Fatal("a capturing Move does not await the source stop")
 	}
-	if MoveAwaitsSourceStopReconciliation(false, MovePhaseCapturing, false, SessionStateClosing, false, true, false) {
+	if MoveAwaitsSourceStopReconciliation(false, MovePhaseCapturing, false, SessionStateClosing, false, true, false, false) {
 		t.Fatal("a capturing Move with a checkpoint awaits the source stop")
 	}
 }
@@ -706,7 +711,7 @@ func (m reconcileModel) NextState(s reconcileState, action reconcileAction) (rec
 	switch s.phase {
 	case reconcilePhaseFailedStop:
 		awaiting := MoveAwaitsSourceStopReconciliation(
-			false, MovePhaseCapturing, false, SessionStateClosing, false, false, false)
+			false, MovePhaseCapturing, false, SessionStateClosing, false, false, false, false)
 		switch FailedSourceCutOutcomeOf(s.handoff, awaiting && m.mutant != reconcileMutantTerminalBeforeReconcile) {
 		case FailedSourceCutOutcomeHandoffInterrupted:
 			n.phase = reconcilePhasePending

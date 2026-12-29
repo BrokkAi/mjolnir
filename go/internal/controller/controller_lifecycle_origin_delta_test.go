@@ -455,15 +455,12 @@ func TestCutCheckedQuiescenceHandoffYieldsAdmissionAndPreservesPending(t *testin
 			if !attempt.requestRecordedField {
 				t.Fatal("the stop request was not recorded")
 			}
+			session.State = core.SessionStateClosing
+			requireNoError(t, store.SaveSession(&session))
+			controller := lifecycleCController(core.DefaultConfig(), session.ID, session)
+			attempt.controller = &controller
 			requireNoError(t, attempt.waitForStop(ctx, probe))
-			restart, present, err := core.WorkerSuspendRead[core.SuspendReceipt](workerRoot, core.WorkerSuspendRestart)
-			requireNoError(t, err)
-			if !present {
-				t.Fatal("no restart record")
-			}
-			if restart.Operation != originDeltaOperation || restart.Error == nil {
-				t.Fatalf("%+v", restart)
-			}
+			requireClosingRollback(t, session.ID, workerRoot, "suspend was cancelled")
 			return
 		}
 		if result == nil {
@@ -960,19 +957,23 @@ func TestACancellationThatKillsTheRemoteWaitIsRecordedAndTheWaitContinuesUncance
 	root := originDeltaWorkerRoot(t, 2)
 	originDeltaRecordRequest(t, root)
 	cancellable := &originRemoteShell{cancelDuringFirstWait: true}
-	requireNoError(t, originDeltaAttempt(root).waitForStop(context.Background(), cancellable))
+	if !inIsolatedStore(t) {
+		return
+	}
+	installIsolatedWriter(t)
+	session := store.CheckpointTestSession(originDeltaSession)
+	session.State = core.SessionStateClosing
+	requireNoError(t, store.SaveSession(&session))
+	controller := lifecycleCController(core.DefaultConfig(), session.ID, session)
+	attempt := originDeltaAttempt(root)
+	attempt.controller = &controller
+	requireNoError(t, attempt.waitForStop(context.Background(), cancellable))
 	// The killed wait, then the wait that continues on the shutdown-only
 	// view (the shell refuses any other command once cancelled).
 	if got := cancellable.count("wait for suspend worker exit"); got != 2 {
 		t.Fatalf("waits = %d", got)
 	}
-	body, err := os.ReadFile(filepath.Join(root, core.WorkerSuspendRestart))
-	requireNoError(t, err)
-	var restart core.SuspendReceipt
-	requireNoError(t, json.Unmarshal(body, &restart))
-	if restart.Operation != originDeltaOperation || restart.Error == nil || *restart.Error != "suspend was cancelled" {
-		t.Fatalf("%+v", restart)
-	}
+	requireClosingRollback(t, session.ID, root, "suspend was cancelled")
 }
 
 func TestAWorkerWithoutIdentityAliveFailsTheWaitWithItsOwnRefusal(t *testing.T) {
@@ -1092,4 +1093,21 @@ func TestSuspendQuiescePOSIXCommandUnchanged(t *testing.T) {
 	if err != nil || !reflect.DeepEqual(executor.command, want) {
 		t.Fatalf("command = %#v, want %#v: %v", executor.command, want, err)
 	}
+}
+
+// Seed an operation-matched restart file from a pre-248 daemon.
+func (o *originDeltaSuspend) recordRestart(errorArg error, executor core.CommandExecutor) error {
+	// The first rollback decision belongs to the operation, even across handoff.
+	if o.restart != nil {
+		return nil
+	}
+	text := alternateErrorText(errorArg)
+	if err := writeWire(&o.backend, o.sessionID, o.root, core.WorkerSuspendRestart, core.SuspendReceipt{
+		Operation: o.operation,
+		Error:     &text,
+	}, executor); err != nil {
+		return err
+	}
+	o.restart = &text
+	return nil
 }

@@ -1,0 +1,377 @@
+//go:build unix
+
+package controller
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"reflect"
+	"slices"
+	"strings"
+	"sync/atomic"
+	"testing"
+
+	"github.com/BrokkAi/mjolnir/go/internal/async"
+	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
+	"github.com/BrokkAi/mjolnir/go/internal/store"
+)
+
+func TestRecoverMoveCutFailure(t *testing.T) {
+	if !inIsolatedStore(t) {
+		return
+	}
+	installIsolatedWriter(t)
+	c, id, op := cleanMoveCaptureFixture(t)
+	db, err := sql.Open("sqlite", store.DatabasePath())
+	requireNoError(t, err)
+	defer db.Close()
+	_, err = db.Exec("CREATE TRIGGER refuse_cut BEFORE INSERT ON session_moves BEGIN SELECT RAISE(ABORT,'cut refused'); END")
+	requireNoError(t, err)
+	ctx := t.Context()
+	m, err := sessionruntime.SpawnSessionManager(ctx)
+	requireNoError(t, err)
+	defer shutdownLatchSessionManager(ctx, t, m)
+	a := store.SessionAdmission(id)
+	_, err = store.RunAdmitted(ctx, &a, id, func(ctx context.Context) (struct{}, error) {
+		return struct{}{}, c.recoverMoveFinalCapture(ctx, &a, id, &op, core.ProcessExecutor{}, &m.Control)
+	})
+	requireErrorContains(t, err, "cut refused")
+	if op.RecoverySession != nil {
+		t.Fatal("uncommitted source cut leaked into finalization")
+	}
+}
+
+func TestRecoverMovePinnedRollback(t *testing.T) {
+	if !inIsolatedStore(t) {
+		return
+	}
+	installIsolatedWriter(t)
+	ctx := t.Context()
+	id := "pinned-rollback"
+	c, root := interruptedLocalSuspendFixture(t, t.TempDir(), id)
+	checkout := t.TempDir()
+	c.State.Sessions.GetMut(id).ProjectDirectory = &checkout
+	PersistControllerFixture(&c)
+	exec := core.ProcessExecutor{}
+	attempt, err := originDeltaSuspendLoad(&c, id, exec)
+	requireNoError(t, err)
+	requireNoError(t, attempt.accept(exec, true, false))
+	requireNoError(t, attempt.recordRestart(errors.New("first refusal"), exec))
+	_, err = store.PublishGeneration(id, 1, 0, "one", store.MirrorManifestSHA256([]byte("{}")), false)
+	requireNoError(t, err)
+	requireNoError(t, store.RecordSuspendGeneration(id, 1, false))
+	op := SourceRecoveryOperation(c.State.Sessions.Index(id))
+	requireNoError(t, store.SaveMoveOperation(&op))
+	m, err := sessionruntime.SpawnSessionManager(ctx)
+	requireNoError(t, err)
+	defer shutdownLatchSessionManager(ctx, t, m)
+	a := store.SessionAdmission(id)
+	recoverMove := func(e core.CommandExecutor) {
+		t.Helper()
+		out, err := c.RecoverMoveManagedControlled(ctx, &a, op, e, &m.Control, LifecycleWorker{})
+		requireNoError(t, err)
+		saved, err := store.LoadMoveOperation(id)
+		requireNoError(t, err)
+		op = *saved
+		t.Log(out.Outcome, op.Phase)
+	}
+	pending := func() {
+		t.Helper()
+		generation, err := store.LoadSuspendGeneration(id)
+		requireNoError(t, err)
+		if generation == nil || op.Phase != core.MovePhaseCapturing || op.Error == nil || *op.Error != "first refusal" || op.RecoverySession != nil {
+			t.Fatalf("lost pinned rollback: generation %v, phase %v, error %v", generation, op.Phase, op.Error)
+		}
+	}
+	recoverMove(&moveHandoffExecutor{at: "settle stopped worker"})
+	pending()
+	accepted := filepath.Join(root, core.WorkerSuspendAccepted)
+	requireNoError(t, os.Rename(accepted, accepted+".saved"))
+	requireNoError(t, os.Mkdir(accepted, 0700))
+	recoverMove(exec)
+	pending()
+	requireNoError(t, os.Remove(accepted))
+	requireNoError(t, os.Rename(accepted+".saved", accepted))
+	recoverMove(exec)
+	lifecycleCRequireDurableState(t, id, core.SessionStateParked, "")
+	if op.IsActive() || op.DestinationTarget != nil || op.HoldsSourceEnvironment() {
+		t.Fatal("Move did not release its source")
+	}
+	lifecycleCRequireAbsent(t, filepath.Join(root, core.WorkerSuspendRestart), "legacy restart")
+}
+
+func TestSuspendRecoveryRollback(t *testing.T) {
+	if !inIsolatedStore(t) {
+		return
+	}
+	installIsolatedWriter(t)
+	for _, parked := range []bool{true, false} {
+		for _, pin := range []bool{true, false} {
+			id := fmt.Sprintf("rollback-%t-%t", parked, pin)
+			c, root := interruptedLocalSuspendFixture(t, t.TempDir(), id)
+			checkout := t.TempDir()
+			c.State.Sessions.GetMut(id).ProjectDirectory = &checkout
+			PersistControllerFixture(&c)
+			exec := core.ProcessExecutor{}
+			attempt, err := originDeltaSuspendLoad(&c, id, exec)
+			requireNoError(t, err)
+			requireNoError(t, attempt.accept(exec, parked, true))
+			if pin {
+				_, err = store.PublishGeneration(id, 1, 0, "one", store.MirrorManifestSHA256([]byte("{}")), false)
+				requireNoError(t, err)
+				requireNoError(t, store.RecordSuspendGeneration(id, 1, false))
+			}
+			a := store.SessionAdmission(id)
+			previous := *c.State.Sessions.Index(id)
+			for _, msg := range []string{"first refusal", "other refusal"} {
+				attempt, err = originDeltaSuspendLoad(&c, id, exec)
+				requireNoError(t, err)
+				_, err = store.RunAdmitted(t.Context(), &a, id, func(ctx context.Context) (struct{}, error) {
+					return struct{}{}, c.restartAfterRefusedOriginDelta(ctx, &a, id, &moveHandoffExecutor{armed: true}, &suspendCapture{}, &attempt, &previous, errors.New(msg))
+				})
+				if err == nil {
+					t.Fatal("handoff unexpectedly settled")
+				}
+			}
+			lifecycleCRequireAbsent(t, filepath.Join(root, core.WorkerSuspendRestart), "new restart record")
+			attempt, err = originDeltaSuspendLoad(&c, id, exec)
+			requireNoError(t, err)
+			requireNoError(t, attempt.loadClosingCancellation())
+			if attempt.restart == nil || *attempt.restart != "first refusal" {
+				t.Fatalf("%s lost first veto", id)
+			}
+		}
+	}
+}
+
+// A pre-248 controller wrote the refusal to the target and the user's
+// cancellation to SQLite without a reason. Promotion keeps the refusal.
+func TestSuspendRecoveryLegacyRefusalWithCancel(t *testing.T) {
+	if !inIsolatedStore(t) {
+		return
+	}
+	installIsolatedWriter(t)
+	id := "legacy-refusal-cancel"
+	c, _ := interruptedLocalSuspendFixture(t, t.TempDir(), id)
+	checkout := t.TempDir()
+	c.State.Sessions.GetMut(id).ProjectDirectory = &checkout
+	PersistControllerFixture(&c)
+	exec := core.ProcessExecutor{}
+	attempt, err := originDeltaSuspendLoad(&c, id, exec)
+	requireNoError(t, err)
+	requireNoError(t, attempt.accept(exec, true, true))
+	requireNoError(t, attempt.recordRestart(errors.New("first refusal"), exec))
+	requireNoError(t, store.RecordClosingCancelRequested(c.State.Sessions.Index(id)))
+	attempt, err = originDeltaSuspendLoad(&c, id, exec)
+	requireNoError(t, err)
+	requireNoError(t, attempt.loadClosingCancellation())
+	requireNoError(t, attempt.promoteRestart())
+	cancelled, reason, err := store.LoadClosingRollback(id)
+	requireNoError(t, err)
+	if !cancelled || reason != "first refusal" {
+		t.Fatalf("stored rollback = %v %q, want the legacy refusal", cancelled, reason)
+	}
+}
+
+// An acceptance can outlive a failed cleanup. A new stop that has not
+// reached Closing cannot owe a rollback merely because the file exists.
+func TestSuspendRecoveryBeforeClosing(t *testing.T) {
+	if !inIsolatedStore(t) {
+		return
+	}
+	installIsolatedWriter(t)
+	checkout := CommittedRepository(t)
+	for _, id := range []string{"parked-cancel", "parked-preflight", "running-preflight"} {
+		c, root := interruptedLocalSuspendFixture(t, t.TempDir(), id)
+		session := c.State.Sessions.GetMut(id)
+		parked := id != "running-preflight"
+		session.State = core.SessionStateRunning
+		if parked {
+			session.State = core.SessionStateParked
+		}
+		previous := session.State
+		session.ProjectDirectory = &checkout
+		PersistControllerFixture(&c)
+		attempt, err := originDeltaSuspendLoad(&c, id, core.ProcessExecutor{})
+		requireNoError(t, err)
+		requireNoError(t, attempt.accept(core.ProcessExecutor{}, parked, false))
+		var cancelled atomic.Bool
+		want := errHistoryOnlyOrigin
+		if id == "parked-cancel" {
+			cancelled.Store(true)
+			want = core.ErrOperationCancelled
+		}
+		a := store.SessionAdmission(id)
+		_, err = c.suspendSessionControlledWithManager(t.Context(), &a, id,
+			core.NewCancellableProcessExecutor(&cancelled), nil, nil, SourceTargetDispositionDestroy,
+			&core.SuspendConsent{HistoryOnly: true}, nil, nil, nil, SuspendSettlementTemporaryStop, CheckpointRetryAfterRepair)
+		if !errors.Is(err, want) || strings.Contains(err.Error(), "no longer owns") {
+			t.Errorf("%s lost original refusal: %v", id, err)
+		}
+		lifecycleCRequireDurableState(t, id, previous, "")
+		if teExists(filepath.Join(root, core.WorkerSuspendAccepted)) {
+			t.Errorf("%s left the stale acceptance", id)
+		}
+	}
+}
+
+func TestRecoverMoveParkedBeforeClosing(t *testing.T) {
+	if !inIsolatedStore(t) {
+		return
+	}
+	installIsolatedWriter(t)
+	ctx := t.Context()
+	checkout := CommittedRepository(t)
+	for _, stale := range []bool{true, false} {
+		id := fmt.Sprintf("parked-move-%t", stale)
+		c, root := interruptedLocalSuspendFixture(t, t.TempDir(), id)
+		session := c.State.Sessions.GetMut(id)
+		session.State = core.SessionStateParked
+		session.ProjectDirectory = &checkout
+		PersistControllerFixture(&c)
+		op := SourceRecoveryOperation(session)
+		op.OperationID = id
+		requireNoError(t, store.SaveMoveOperation(&op))
+		attempt, err := originDeltaSuspendLoad(&c, id, core.ProcessExecutor{})
+		requireNoError(t, err)
+		// A failed cleanup before an idle park can leave a running acceptance.
+		requireNoError(t, attempt.accept(core.ProcessExecutor{}, !stale, false))
+		if stale {
+			exec := core.ProcessExecutor{}
+			for name, record := range map[string]any{
+				core.WorkerSuspendRequest:  core.SuspendRequest{Operation: attempt.operation, Checkout: attempt.checkout, ChildSessions: attempt.childSessions},
+				core.WorkerSuspendReceipt:  core.SuspendReceipt{Operation: attempt.operation},
+				core.WorkerSuspendProgress: core.SuspendProgress{Operation: attempt.operation},
+			} {
+				requireNoError(t, writeWire(&attempt.backend, id, root, name, record, exec))
+			}
+			requireNoError(t, attempt.recordRestart(errors.New("old refusal"), exec))
+		}
+		a := store.SessionAdmission(id)
+		_, err = c.suspendSessionControlledWithManager(ctx, &a, id,
+			&moveHandoffExecutor{at: "persist source stop", next: true}, nil, &moveSourceCapture{operation: &op},
+			SourceTargetDispositionRetainForInPlaceSwap, &core.SuspendConsent{HistoryOnly: true}, nil, nil, nil,
+			SuspendSettlementTemporaryStop, CheckpointRetryAfterRepair)
+		if !errors.Is(err, errHistoryOnlyOrigin) {
+			t.Fatalf("expected preflight refusal: %v", err)
+		}
+		stored, err := store.LoadMoveOperation(id)
+		requireNoError(t, err)
+		if stale {
+			lifecycleCRequireDurableState(t, id, core.SessionStateParked, "a stale live identity is not a parked stop")
+			for _, name := range allSuspendWireFiles {
+				lifecycleCRequireAbsent(t, filepath.Join(root, name), "stale "+name)
+			}
+			cancelled, reason, err := store.LoadClosingRollback(id)
+			requireNoError(t, err)
+			if cancelled || reason != "" || stored.Error != nil {
+				t.Fatalf("unexpected rollback %v %q or Move error %v", cancelled, reason, stored.Error)
+			}
+			continue
+		}
+		lifecycleCRequireDurableState(t, id, core.SessionStateClosing, "")
+		if stored.Error == nil {
+			t.Fatal("parked refusal missing")
+		}
+		m, err := sessionruntime.SpawnSessionManager(ctx)
+		requireNoError(t, err)
+		defer shutdownLatchSessionManager(ctx, t, m)
+		out, err := c.RecoverMoveManagedControlled(ctx, &a, *stored, core.ProcessExecutor{}, &m.Control, LifecycleWorker{})
+		requireNoError(t, err)
+		lifecycleCRequireDurableState(t, id, core.SessionStateParked, out.Outcome)
+		lifecycleCRequireAbsent(t, filepath.Join(root, core.WorkerSuspendAccepted), "accepted parked stop")
+	}
+}
+
+type refusedMoveStopExecutor struct {
+	noticeRecorder
+	at            string
+	held, refused bool
+	t             *testing.T
+}
+
+func (e *refusedMoveStopExecutor) Execute(cmd *core.CommandSpec) (core.CommandOutput, error) {
+	if slices.Contains(cmd.Args, "--show-toplevel") {
+		return core.CommandOutput{}, errors.New("keep directory refused")
+	}
+	return e.ProcessExecutor.Execute(cmd)
+}
+
+func (e *refusedMoveStopExecutor) HoldsUpgradeAdmission() bool { return e.held }
+
+func (e *refusedMoveStopExecutor) BeginResumableWork() error {
+	if e.refused {
+		e.t.Fatal("continued work after refused readmission")
+	}
+	e.held = false
+	return nil
+}
+
+func (e *refusedMoveStopExecutor) EndResumableWork(label string) error {
+	if label == e.at {
+		e.refused = true
+		return errors.New("lifecycle entry changed")
+	}
+	e.held = true
+	return nil
+}
+
+func TestRefusedMoveStopWaitKeepsLostAdmission(t *testing.T) {
+	if !inIsolatedStore(t) {
+		return
+	}
+	installIsolatedWriter(t)
+	for _, tc := range []struct{ kind, at string }{
+		{"managed", "record suspend quiescence outcome"},
+		{"parked-managed", "settle stopped worker"},
+		{"parked-attached", "clear suspend records"},
+	} {
+		t.Run(tc.at, func(t *testing.T) {
+			ctl, _, op, _, _ := missingMoveSourceFixture(t, tc.kind)
+			executor := &refusedMoveStopExecutor{t: t, held: true, at: tc.at}
+			id := op.Selection.SessionID
+			a := store.SessionAdmission(id)
+			if tc.kind == "parked-attached" {
+				previous := *ctl.State.Sessions.Index(id)
+				restarted, err := store.RunAdmitted(t.Context(), &a, id, func(ctx context.Context) (bool, error) {
+					return ctl.restartRetainedMoveSource(ctx, &a, &op, &previous, executor)
+				})
+				if restarted || err == nil {
+					t.Errorf("Move allowed to continue: restarted=%v err=%v", restarted, err)
+				}
+			} else {
+				_, failure := ctl.suspendSessionControlledWithManager(t.Context(), &a, id, executor, nil, &moveSourceCapture{operation: &op},
+					SourceTargetDispositionRetainForInPlaceSwap, &op.Consent, nil, nil, nil,
+					SuspendSettlementTemporaryStop, CheckpointRetryAfterRepair)
+
+				if failure == nil || !strings.Contains(failure.Error(), "keep directory refused") {
+					t.Errorf("lost preflight refusal: %v", failure)
+				}
+			}
+			if !executor.refused || executor.held {
+				t.Fatal("did not lose admission")
+			}
+			before, err := store.LoadMoveOperation(id)
+			requireNoError(t, err)
+			session, err := store.LoadSessionRecord(id)
+			requireNoError(t, err)
+			out, err := ctl.FinishMoveResult(&op, async.Result[struct{}]{Err: errors.New("keep directory refused")}, executor)
+			requireNoError(t, err)
+			saved, err := store.LoadMoveOperation(id)
+			requireNoError(t, err)
+			after, err := store.LoadSessionRecord(id)
+			requireNoError(t, err)
+			if out.Outcome != "interrupted" || !reflect.DeepEqual(before, saved) || !reflect.DeepEqual(session, after) {
+				t.Fatalf("lost admission settled Move: %s, %v, %v", out.Outcome, saved.Phase, after.State)
+			}
+			if tc.kind != "parked-attached" && (saved.Error == nil || !strings.Contains(*saved.Error, "keep directory refused")) {
+				t.Fatal("missing preflight rollback reason")
+			}
+		})
+	}
+}

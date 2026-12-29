@@ -567,10 +567,7 @@ func TestSuspendMissingCheckoutRollbackHandoff(t *testing.T) {
 	if !errors.Is(err, handoff) || !probed || !settled || yielded {
 		t.Fatalf("rollback did not yield and hand off: %v", err)
 	}
-	restart, ok, err := core.WorkerSuspendRead[core.SuspendReceipt](root, core.WorkerSuspendRestart)
-	if err != nil || !ok || restart.Error == nil || *restart.Error != "capture failed" {
-		t.Fatalf("lost rollback: %v, %v", restart, err)
-	}
+	requireClosingRollback(t, id, root, "capture failed")
 }
 
 func TestResumeMissingCheckoutDanglingLink(t *testing.T) {
@@ -651,7 +648,7 @@ func missingMoveSourceAwaited(t *testing.T, op *core.MoveOperation, session *cor
 	t.Helper()
 	generation, err := store.LoadSuspendGeneration(op.Selection.SessionID)
 	requireNoError(t, err)
-	return core.MoveAwaitsSourceStopReconciliation(op.InPlace, op.Phase, op.QueueAdmissionStarted, session.State, op.RecoverySession != nil, op.CheckpointRetained(), generation != nil)
+	return core.MoveAwaitsSourceStopReconciliation(op.InPlace, op.Phase, op.QueueAdmissionStarted, session.State, op.RecoverySession != nil, op.CheckpointRetained(), generation != nil, op.Error != nil)
 }
 
 // A second pass is one the daemon never makes for a settled Move, so it
@@ -1377,8 +1374,5 @@ func TestSuspendFailedRestartLegacyAdviceHandoff(t *testing.T) {
 	}
 	requireErrorContains(t, err, "session profile is missing")
 	lifecycleCRequireDurableState(t, id, core.SessionStateClosing, err.Error())
-	restart, ok, err := core.WorkerSuspendRead[core.SuspendReceipt](root, core.WorkerSuspendRestart)
-	if err != nil || !ok || restart.Error == nil || *restart.Error != failure.Error() {
-		t.Fatalf("lost rollback: %v, %v", restart, err)
-	}
+	requireClosingRollback(t, id, root, failure.Error())
 }

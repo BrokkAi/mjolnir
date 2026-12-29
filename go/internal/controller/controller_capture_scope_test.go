@@ -28,7 +28,7 @@ import (
 // refused capture restores, which this fixture does not have.
 type scopeExecutor struct {
 	teProcessBase
-	root      string
+	id        string
 	interrupt context.CancelFunc
 	// refuseStart refuses every start, for a rollback with no refused capture.
 	refuseStart bool
@@ -50,8 +50,14 @@ var errScopeHarnessStart = errors.New("the fixture has no harness to restore")
 
 func (e scopeExecutor) Execute(command *core.CommandSpec) (core.CommandOutput, error) {
 	start := command.Purpose == "start detached Mjolnir worker"
-	if start && (e.refuseStart || teExists(filepath.Join(e.root, core.WorkerSuspendRestart))) {
-		return core.CommandOutput{}, errScopeHarnessStart
+	if start {
+		move, err := store.LoadMoveOperation(e.id)
+		if err != nil {
+			return core.CommandOutput{}, err
+		}
+		if e.refuseStart || move != nil && move.Error != nil {
+			return core.CommandOutput{}, errScopeHarnessStart
+		}
 	}
 	output, err := e.teProcessBase.Execute(command)
 	if start && e.interrupt != nil {
@@ -154,7 +160,7 @@ func runCaptureScopeModes(t *testing.T, modes []string, holdBoot func(t *testing
 	// The first daemon probes the source, then hands off.
 	first := daemon()
 	admission := store.SessionAdmission(id)
-	probe := scopeExecutor{root: root}
+	probe := scopeExecutor{id: id}
 	var hold workerBootHold
 	if holdBoot != nil {
 		hold = holdBoot(t, root)
@@ -217,7 +223,7 @@ func runCaptureScopeModes(t *testing.T, modes []string, holdBoot func(t *testing
 
 	second := daemon()
 	admission = store.SessionAdmission(id)
-	executor := scopeExecutor{root: root}
+	executor := scopeExecutor{id: id}
 	if mode == "sealed" || mode == "rollback_probe" {
 		probed, _ := liveWorker()
 		attempt, err := loadMoveSuspend(&controller, id, executor)
@@ -293,9 +299,9 @@ func runCaptureScopeModes(t *testing.T, modes []string, holdBoot func(t *testing
 		if err == nil || pinned != nil {
 			t.Fatalf("captured %+v while an unrelated process held the checkout: %v", pinned, err)
 		}
-		refusal, present, readErr := core.WorkerSuspendRead[core.SuspendReceipt](root, core.WorkerSuspendRestart)
+		refusal, readErr := store.LoadMoveOperation(id)
 		requireNoError(t, readErr)
-		if !present || refusal.Error == nil ||
+		if refusal == nil || refusal.Error == nil ||
 			!strings.Contains(*refusal.Error, "cannot prove these processes belong to this session") ||
 			!strings.Contains(*refusal.Error, strconv.Itoa(holder.Process.Pid)) {
 			t.Fatalf("the refusal does not name the holder %d: %+v (%v)", holder.Process.Pid, refusal, err)

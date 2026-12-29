@@ -544,13 +544,22 @@ func (c *Controller) recoverMoveSourceStop(ctx context.Context, admission *core.
 				}
 				return errMoveSourceStopHandedOff
 			}
-			if probeErr != nil {
-				return probeErr
-			}
 			if readmitted != nil {
 				return readmitted
 			}
+			if probeErr != nil {
+				return probeErr
+			}
 			if probed != nil {
+				if core.MoveAwaitsSourceStopReconciliation(operation.InPlace, operation.Phase, operation.QueueAdmissionStarted, c.State.Sessions.Index(id).State, operation.RecoverySession != nil, operation.CheckpointRetained(), false, operation.Error != nil) {
+					probed.attempt.move = operation
+					if operation.Error != nil {
+						probed.attempt.restart = operation.Error
+					}
+					if err := probed.attempt.promoteRestart(); err != nil {
+						return err
+					}
+				}
 				switch probed.decision {
 				case core.SourceStopRecoverySettleAcceptedStop:
 					if probed.attempt.accepted() && probed.attempt.requestRecorded() && !probed.checkpointOnly {
@@ -718,7 +727,7 @@ func (c *Controller) probeUnsealedSourceStop(ctx context.Context, admission *cor
 	if err != nil {
 		return nil, err
 	}
-	if attempt.accepted() && attempt.requestRecorded() {
+	if attempt.restart != nil || (attempt.accepted() && attempt.requestRecorded()) {
 		return &moveSourceStopProbe{attempt: attempt, decision: core.SourceStopRecoverySettleAcceptedStop}, nil
 	}
 

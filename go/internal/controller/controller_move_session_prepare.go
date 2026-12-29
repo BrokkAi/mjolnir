@@ -149,6 +149,7 @@ func (c *Controller) PrepareMoveSessionControlled(ctx context.Context, catalog *
 			previous.RecoverySession != nil,
 			previous.CheckpointRetained(),
 			generation != nil,
+			previous.Error != nil,
 		) {
 			return none, errors.New("Move source stop is still being reconciled; wait for recovery or cancel the Move")
 		}

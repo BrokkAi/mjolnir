@@ -31,7 +31,7 @@ import (
 // minimumCompatibleVersion is the expected compatibility floor shared by
 // migration regressions. Compatible migrations advance the revision without
 // changing this contract.
-const minimumCompatibleVersion int64 = decisionArtifactsRevision
+const minimumCompatibleVersion int64 = rollbackReasonRevision
 
 // forgetVerifiedSchema forgets that this process verified a database's
 // schema. Only tests need it: they simulate a store written by an older
@@ -6765,4 +6765,18 @@ func TestSchemaEc2DestroyRequestsCompatibleMigration(t *testing.T) {
 	defer db.Close()
 	schemaTestExpectState(t, schemaTestState(t, db), schemaVersion, minimumCompatibleVersion)
 	schemaTestExec(t, db, "SELECT operation, target_name, requested_at FROM ec2_destroy_requests")
+}
+
+func TestSchemaRollbackReasonMigration(t *testing.T) {
+	path := dtDatabase(t, "store.sqlite3")
+	dtOK(t, schemaTestWriter(t, path).Close())
+	stampSchemaVersion(t, path, 247)
+	db := schemaTestOpen(t, path)
+	schemaTestExpectState(t, schemaTestState(t, db), 247, 247)
+	dtOK(t, db.Close())
+	db = schemaTestWriter(t, path)
+	defer db.Close()
+	state := schemaTestState(t, db)
+	schemaTestExpectState(t, state, 248, 248)
+	schemaTestIncompatible(t, state.ensureSupportedBy(247), 248)
 }

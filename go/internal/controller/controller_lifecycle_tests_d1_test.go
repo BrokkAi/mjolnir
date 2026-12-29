@@ -813,7 +813,9 @@ func TestSshBareOriginDeltaQuiescenceRoutesAllWireAndProcessOpsThroughTargetLoca
 		defer capture.release()
 		return struct{}{}, controller.restartAfterRefusedOriginDelta(ctx, &admission, sessionID, fake, capture, &attempt, closing, core.RefusalPrecondition(refusal))
 	})
-	if !fake.workerAlive.Load() || !fake.files.has(core.WorkerSuspendRestart) {
+	cancel, reason, loadErr := store.LoadClosingRollback(sessionID)
+	requireNoError(t, loadErr)
+	if !fake.workerAlive.Load() || fake.files.has(core.WorkerSuspendRestart) || !cancel || !strings.Contains(reason, refusal) {
 		t.Fatal("failed observation stopped the live harness or cleared the restart")
 	}
 	requireErrorContains(t, err, "session profile is missing")
@@ -882,11 +884,42 @@ func TestOriginDeltaMoveCannotReuseAttachedSuspend(t *testing.T) {
 	fake.files.put(core.WorkerSuspendRequest, lifecycleDSerdeJSON(core.SuspendRequest{Operation: original, Checkout: checkout}))
 	attempt = load()
 	requireErrorContains(t, attempt.reconcileAcceptancePolicy(fake, core.SessionStateRunning, false), "in-flight")
-	fake.files.remove(core.WorkerSuspendRequest)
-	attempt = load()
+	requireRecorded := func() {
+		t.Helper()
+		got := load()
+		if got.operation != original || !got.accepted() || !got.requestRecorded() {
+			t.Fatal("in-flight suspend records lost")
+		}
+	}
+	requireRecorded()
+	requireErrorContains(t, attempt.reconcileAcceptancePolicy(fake, core.SessionStateClosing, false), "in-flight")
+	requireRecorded()
 	fake.workerAlive.Store(true)
 	launch, err := controller.currentWorkerLaunchConfig(id, &attempt.backend)
 	requireNoError(t, err)
+	launch.RunMode = core.WorkerRunModeHarness
+	fake.files.put("launch.json", lifecycleDSerdeJSON(launch))
+	requireErrorContains(t, attempt.reconcileAcceptancePolicy(fake, core.SessionStateParked, false), "worker is still running")
+	requireRecorded()
+	launch.RunMode = core.WorkerRunModeCheckpointOnly
+	fake.files.put("launch.json", lifecycleDSerdeJSON(launch))
+	requireErrorContains(t, attempt.reconcileAcceptancePolicy(fake, core.SessionStateParked, false), "during checkpoint capture")
+	requireRecorded()
+	fake.workerAlive.Store(false)
+	requireNoError(t, attempt.reconcileAcceptancePolicy(fake, core.SessionStateParked, false))
+	if attempt.accepted() || attempt.requestRecorded() || fake.files.has(core.WorkerSuspendAccepted) || fake.files.has(core.WorkerSuspendRequest) {
+		t.Fatal("stale running suspend survived")
+	}
+	requireNoError(t, attempt.accept(fake, true, false))
+	if parked := load(); !parked.accepted() || !parked.alreadyQuiescent() || parked.operation == original {
+		t.Fatal("expected a fresh parked acceptance")
+	}
+
+	requireNoError(t, attempt.clearAfterRestart(fake))
+	attempt = load()
+	requireNoError(t, attempt.accept(fake, false, true))
+	original = attempt.operation
+	fake.workerAlive.Store(true)
 	launch.RunMode = core.WorkerRunModeCheckpointOnly
 	fake.files.put("launch.json", lifecycleDSerdeJSON(launch))
 	requireErrorContains(t, attempt.reconcileAcceptancePolicy(fake, core.SessionStateRunning, false), "during checkpoint capture")

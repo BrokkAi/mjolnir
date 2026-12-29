@@ -99,6 +99,10 @@ func (c *crossHarnessProvisionExecutor[E]) ShutdownInterrupted() bool {
 	return c.inner.ShutdownInterrupted()
 }
 
+func (c *crossHarnessProvisionExecutor[E]) HoldsUpgradeAdmission() bool {
+	return c.inner.HoldsUpgradeAdmission()
+}
+
 // Rust: `CommandExecutor::stage_started`.
 func (c *crossHarnessProvisionExecutor[E]) StageStarted(stage core.ProvisionStage) {
 	c.inner.StageStarted(stage)

@@ -52,27 +52,6 @@ func lifecycleCAcceptedOperation(t *testing.T, root string) string {
 	return accepted.Operation()
 }
 
-// Rust: `wire::read::<SuspendReceipt>(root, name).unwrap().unwrap()`.
-func lifecycleCReadReceipt(t *testing.T, root string, name string) core.SuspendReceipt {
-	t.Helper()
-	receipt, present, err := core.WorkerSuspendRead[core.SuspendReceipt](root, name)
-	requireNoError(t, err)
-	if !present {
-		t.Fatalf("no %s in %s", name, root)
-	}
-	return receipt
-}
-
-func lifecycleCRequireReceiptError(t *testing.T, receipt core.SuspendReceipt, operation string, want string) {
-	t.Helper()
-	if receipt.Operation != operation {
-		t.Fatalf("receipt operation = %q, want %q", receipt.Operation, operation)
-	}
-	if receipt.Error == nil || *receipt.Error != want {
-		t.Fatalf("receipt error = %v, want %q", receipt.Error, want)
-	}
-}
-
 func lifecycleCRequireAbsent(t *testing.T, path string, what string) {
 	t.Helper()
 	if _, err := os.Lstat(path); err == nil {
@@ -138,8 +117,7 @@ func TestInterruptedParkedSuspendWithRawExportRestoresParkedOnCancel(t *testing.
 		t.Fatal(lifecycleCLossyChain(err))
 	}
 	lifecycleCRequireSuspendPending(t, err)
-	accepted := lifecycleCAcceptedOperation(t, workerRoot)
-	lifecycleCRequireReceiptError(t, lifecycleCReadReceipt(t, workerRoot, core.WorkerSuspendRestart), accepted, "operation cancelled before parked capture")
+	requireClosingRollback(t, sessionID, workerRoot, "operation cancelled before parked capture")
 	_, recordErr := controller.RecordFailedClose(
 		sessionID,
 		core.SessionFailureClose,
@@ -591,7 +569,7 @@ func TestInterruptedSuspendHonorsDeadWorkersRefusalReceipt(t *testing.T) {
 	if !startup.CancellationRequested() {
 		t.Fatal("the worker probe was never cancelled")
 	}
-	lifecycleCRequireReceiptError(t, lifecycleCReadReceipt(t, workerRoot, core.WorkerSuspendRestart), operation, "suspend was cancelled")
+	requireClosingRollback(t, sessionID, workerRoot, "suspend was cancelled")
 	lifecycleCRequireAbsent(t, filepath.Join(workerRoot, core.WorkerSuspendRequest), "the suspend request")
 	_, err = controller.RecordFailedClose(sessionID, core.SessionFailureClose, l10n.Msg("%s", "cancelled suspend is pending"), reason)
 	requireNoError(t, err)
@@ -601,7 +579,6 @@ func TestInterruptedSuspendHonorsDeadWorkersRefusalReceipt(t *testing.T) {
 	if closingConsent == nil || !reflect.DeepEqual(*closingConsent, consent) {
 		t.Fatalf("closing consent = %v", closingConsent)
 	}
-	requireNoError(t, os.Remove(filepath.Join(workerRoot, core.WorkerSuspendRestart)))
 
 	request := core.SuspendRequest{
 		Operation:     operation,
@@ -724,16 +701,10 @@ func TestFailedMoveKeepLookupRecoversTheAcceptedSuspend(t *testing.T) {
 	if !strings.Contains(errorText, lookupError) {
 		t.Fatal(errorText)
 	}
-	restart, present, err := core.WorkerSuspendRead[core.SuspendReceipt](workerRoot, core.WorkerSuspendRestart)
+	saved, err := store.LoadMoveOperation(name)
 	requireNoError(t, err)
-	if !present {
-		t.Fatal("the accepted suspend must durably request a restart")
-	}
-	if restart.Operation != operation {
-		t.Fatalf("restart operation = %q", restart.Operation)
-	}
-	if restart.Error == nil || !strings.Contains(*restart.Error, lookupError) {
-		t.Fatalf("restart error = %v", restart.Error)
+	if saved.Error == nil || !strings.Contains(*saved.Error, lookupError) {
+		t.Fatalf("missing Move veto: %+v", saved)
 	}
 	// This fixture has no installed worker to restart. Its Closing state must
 	// survive so the durable restart can be retried, instead of claiming Running.
@@ -748,4 +719,14 @@ func TestFailedMoveKeepLookupRecoversTheAcceptedSuspend(t *testing.T) {
 	if got := controller.State.Sessions.Index(name).State; got != core.SessionStateClosing {
 		t.Fatalf("state = %v", got)
 	}
+}
+
+func requireClosingRollback(t *testing.T, id, root, reason string) {
+	t.Helper()
+	cancel, got, err := store.LoadClosingRollback(id)
+	requireNoError(t, err)
+	if !cancel || got != reason {
+		t.Fatalf("rollback for %s: cancelled %v, reason %q, want %q", id, cancel, got, reason)
+	}
+	lifecycleCRequireAbsent(t, filepath.Join(root, core.WorkerSuspendRestart), "restart record")
 }

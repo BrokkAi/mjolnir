@@ -15,7 +15,7 @@ func MoveAwaitsSourceStopReconciliation(
 	sessionState SessionState,
 	hasRecoverySession bool,
 	hasCheckpoint bool,
-	hasSuspendGeneration bool,
+	hasSuspendGeneration, hasRollbackDecision bool,
 ) bool {
 	return !inPlace &&
 		phase == MovePhaseCapturing &&
@@ -23,7 +23,7 @@ func MoveAwaitsSourceStopReconciliation(
 		sessionState == SessionStateClosing &&
 		!hasRecoverySession &&
 		!hasCheckpoint &&
-		!hasSuspendGeneration
+		(!hasSuspendGeneration || hasRollbackDecision)
 }
 
 type FailedSourceCutOutcome int

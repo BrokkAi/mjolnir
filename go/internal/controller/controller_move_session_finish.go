@@ -70,6 +70,12 @@ func (c *Controller) FinishMoveResult(operation *core.MoveOperation, result asyn
 }
 
 func (c *Controller) finishMoveResult(ctx context.Context, operation *core.MoveOperation, result async.Result[struct{}], executor core.CommandExecutor) (core.MoveOutcome, error) {
+	interrupted := func() core.MoveOutcome {
+		return outcome(operation.OperationID, &operation.Selection, "interrupted", nil, moveFinishPtr("Move will continue after the daemon upgrade"))
+	}
+	if !executor.HoldsUpgradeAdmission() {
+		return interrupted(), nil
+	}
 	id := operation.Selection.SessionID
 	if operation.IsParkedMoveStart() {
 		var interruption *string
@@ -112,13 +118,7 @@ func (c *Controller) finishMoveResult(ctx context.Context, operation *core.MoveO
 				(executor.ShutdownInterrupted() || !core.UpgradeGate().IsOpen()))) {
 		// Handoff cancellation is not user cancellation. Leave the durable
 		// phase active so the next daemon resumes the accepted Move.
-		return outcome(
-			operation.OperationID,
-			&operation.Selection,
-			"interrupted",
-			nil,
-			moveFinishPtr("Move will continue after the daemon upgrade"),
-		), nil
+		return interrupted(), nil
 	}
 	saved, err := store.LoadMoveOperation(operation.Selection.SessionID)
 	if err != nil {
@@ -168,6 +168,7 @@ func (c *Controller) finishMoveResult(ctx context.Context, operation *core.MoveO
 			operation.RecoverySession != nil,
 			operation.CheckpointRetained(),
 			hasGeneration,
+			operation.Error != nil,
 		)
 		if core.FailedSourceCutOutcomeOf(false, awaiting) == core.FailedSourceCutOutcomeAwaitStopReconciliation {
 			operation.Phase = core.MovePhaseCapturing
