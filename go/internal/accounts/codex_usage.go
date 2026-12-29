@@ -52,7 +52,11 @@ type CodexUsageStatus interface{ isCodexUsageStatus() }
 
 type CodexUsageStatusAvailable struct{ Report CodexUsageReport }
 
-type CodexUsageStatusUnavailable struct{ Reason string }
+type CodexUsageStatusUnavailable struct {
+	Reason               string
+	refused              bool
+	suspectCachedRefusal bool
+}
 
 func (CodexUsageStatusAvailable) isCodexUsageStatus()   {}
 func (CodexUsageStatusUnavailable) isCodexUsageStatus() {}
@@ -106,6 +110,8 @@ func (l CodexLauncher) prepare(ctx context.Context, env map[string]string) (*quo
 // CodexUsageClient is a running `codex app-server` the quota poller reuses.
 type CodexUsageClient struct {
 	child *targets.ProxyChild
+	// The grant at startup or after this process last rotated the login.
+	refreshFingerprint *uint64
 	// launcher is which launcher started this client; a poll that asks for
 	// another one replaces it.
 	launcher     CodexLauncher
@@ -473,22 +479,25 @@ func codexUsagePrepare(ctx context.Context, client **CodexUsageClient) (*CodexUs
 // discardFailedClient drops a client the failure says is no longer usable,
 // logging what its app-server wrote to stderr so the cause is not lost with
 // the process.
-func discardFailedClient(ctx context.Context, logger *slog.Logger, client **CodexUsageClient, replaceable bool) {
+func discardFailedClient(ctx context.Context, logger *slog.Logger, client **CodexUsageClient, replaceable bool) []string {
 	stale := *client
 	if !replaceable || stale == nil {
-		return
+		return nil
 	}
 	*client = nil
-	if diagnostics := stale.shutdownWithDiagnostics(ctx, logger); len(diagnostics) > 0 {
+	diagnostics := stale.shutdownWithDiagnostics(ctx, logger)
+	if len(diagnostics) > 0 {
 		logger.Warn("Codex quota process diagnostics before restart", "stderr", strings.Join(diagnostics, "\n"))
 	}
+	return diagnostics
 }
 
-// codexRequestOutcome is how a bounded app-server request ended: err is its
-// failure, timedOut that the deadline passed first.
+// Both a proactive renewal and an ordinary account read can spend a grant.
 type codexRequestOutcome struct {
-	err      error
-	timedOut bool
+	failure              *codexQueryError
+	refused              bool
+	suspectCachedRefusal bool
+	timedOut             bool
 }
 
 // codexBoundedRequest starts the client and runs request on it under the
@@ -497,9 +506,11 @@ type codexRequestOutcome struct {
 // its client, which the caller then discards; the client is stopped before
 // this returns, so the abandoned request ends with its pipes.
 func codexBoundedRequest(ctx context.Context, logger *slog.Logger, client **CodexUsageClient, cwd string, env map[string]string, launcher CodexLauncher, prepared **quotaProgram, request func(ctx context.Context, ready *CodexUsageClient) error) codexRequestOutcome {
+	previous := *client
 	if err := codexUsageStart(ctx, logger, client, cwd, env, launcher, prepared); err != nil {
-		return codexRequestOutcome{err: err}
+		return codexRequestOutcome{failure: codexAsQueryError(err)}
 	}
+	startedHere := *client != previous
 	// The request works on its own copy of the slot, so discarding the
 	// client at the deadline does not race with it.
 	slot := *client
@@ -515,7 +526,17 @@ func codexBoundedRequest(ctx context.Context, logger *slog.Logger, client **Code
 	defer timer.Stop()
 	select {
 	case err := <-done:
-		return codexRequestOutcome{err: err}
+		if err == nil {
+			return codexRequestOutcome{}
+		}
+		failure := codexAsQueryError(err)
+		diagnostics := discardFailedClient(ctx, logger, client, failure.needsFreshClient())
+		refused := failure.nullRefreshAccount && codexGrantRefused(diagnostics, startedHere)
+		return codexRequestOutcome{
+			failure:              failure,
+			refused:              refused,
+			suspectCachedRefusal: !startedHere && !refused && failure.nullRefreshAccount && codexGrantRefused(diagnostics, true),
+		}
 	case <-timer.C:
 	case <-ctx.Done():
 	}
@@ -539,28 +560,32 @@ func refreshWithCacheRoot(ctx context.Context, logger *slog.Logger, client **Cod
 		logger.Warn("codex quota query timed out")
 		return CodexUsageStatusUnavailable{Reason: "request timed out"}
 	}
-	if outcome.err != nil {
-		failure := codexAsQueryError(outcome.err)
-		discardFailedClient(ctx, logger, client, failure.needsFreshClient())
+	if failure := outcome.failure; failure != nil {
 		logger.Warn("codex quota query failed", "error", failure)
-		return CodexUsageStatusUnavailable{Reason: failure.unavailableReason()}
+		return CodexUsageStatusUnavailable{
+			Reason:               failure.unavailableReason(),
+			refused:              outcome.refused,
+			suspectCachedRefusal: outcome.suspectCachedRefusal,
+		}
 	}
 	return CodexUsageStatusAvailable{Report: report}
 }
 
 // codexAsQueryError is err as the QueryError every client step returns.
-func codexAsQueryError(err error) codexQueryError {
+func codexAsQueryError(err error) *codexQueryError {
 	var failure codexQueryError
 	if errors.As(err, &failure) {
-		return failure
+		return &failure
 	}
 	detail := err.Error()
-	return codexQueryError{kind: codexQueryLaunch, detail: &detail}
+	return &codexQueryError{kind: codexQueryLaunch, detail: &detail}
 }
 
 // LoginRefreshFailure is why refreshLoginWithCacheRoot could not rotate the
 // login.
 type LoginRefreshFailure struct {
+	refused              bool
+	suspectCachedRefusal bool
 	// Detail is the failure in full, for the log.
 	Detail string
 	// Reason is the failure as refreshWithCacheRoot would report it to the
@@ -584,12 +609,44 @@ func refreshLoginWithCacheRoot(ctx context.Context, logger *slog.Logger, client 
 	if outcome.timedOut {
 		return &LoginRefreshFailure{Detail: "request timed out", Reason: "request timed out"}
 	}
-	if outcome.err != nil {
-		failure := codexAsQueryError(outcome.err)
-		discardFailedClient(ctx, logger, client, failure.needsFreshClient())
-		return &LoginRefreshFailure{Detail: failure.Error(), Reason: failure.unavailableReason()}
+	if failure := outcome.failure; failure != nil {
+		return &LoginRefreshFailure{
+			Detail: failure.Error(), Reason: failure.unavailableReason(),
+			refused:              outcome.refused,
+			suspectCachedRefusal: outcome.suspectCachedRefusal,
+		}
 	}
 	return nil
+}
+
+// In Codex 0.177.1 a 400 invalid_grant makes the refresh RPC return a
+// null account. A bad client or non-OAuth 400 leaves the account in use.
+// A 401, including one from a gateway, always gives a null account. Only
+// a grant-specific diagnostic distinguishes those refusals. On a cached
+// process a status line can still be in the pipe from a previous request,
+// so only a grant-specific diagnostic is conclusive there too.
+func codexGrantRefused(diagnostics []string, startedHere bool) bool {
+	const manager = "codex_login::auth::manager: Failed to refresh token"
+	const reason = ": Your access token could not be refreshed because your refresh token "
+	const signIn = ". Please log out and sign in again."
+	var badRequest, ambiguous bool
+	for _, line := range diagnostics {
+		_, detail, ok := strings.Cut(line, manager)
+		if !ok {
+			continue
+		}
+		switch detail {
+		case " status=400 Bad Request":
+			badRequest = true
+		case reason + "has expired" + signIn,
+			reason + "was revoked" + signIn,
+			reason + "was already used" + signIn:
+			return true
+		default:
+			ambiguous = true
+		}
+	}
+	return startedHere && badRequest && !ambiguous
 }
 
 // spawnAppServer starts `codex app-server` from launcher, with the
@@ -633,10 +690,11 @@ const (
 // codexQueryError is Rust's QueryError: expected and detail belong to
 // NotInstalled, detail also to Launch, protocol to Protocol.
 type codexQueryError struct {
-	kind     codexQueryErrorKind
-	expected *string
-	detail   *string
-	protocol codexProtocolError
+	kind               codexQueryErrorKind
+	expected           *string
+	detail             *string
+	protocol           codexProtocolError
+	nullRefreshAccount bool
 }
 
 type codexProtocolError int
@@ -718,7 +776,8 @@ func (e codexQueryError) Error() string {
 func classifyAccount(result any) error {
 	account, ok := jvGet(result, "account")
 	if !ok || account == nil {
-		return codexQueryError{kind: codexQueryNotSignedIn}
+		required, _ := jvBool(jvGet(result, "requiresOpenaiAuth"))
+		return codexQueryError{kind: codexQueryNotSignedIn, nullRefreshAccount: ok && required}
 	}
 	if kind, ok := jvStr(jvGet(account, "type")); ok && kind == "chatgpt" {
 		return nil
